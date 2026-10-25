@@ -13,7 +13,8 @@ on CPU/GPU (`_int64_matmul_exact`) cannot be used. On TPU, ring matmuls and conv
   ($x \equiv \sum_i d_i 256^i \bmod 2^{64}$);
 * only digit products with $i + j < 8$ survive mod $2^{64}$ (36 of 64);
 * diagonal $s = i + j$ is **one** int8 × int8 → int32 GEMM over the K-concatenation of its
-  $s + 1$ digit pairs (8 GEMMs per matmul; 8 convs for `groups == 1`, 36 otherwise);
+  $s + 1$ digit pairs (8 GEMMs per matmul, 8 convs per convolution; grouped convolutions run as
+  one ungrouped convolution per group, since int8 grouped convolutions were inexact on TPU v5e);
 * the contraction is chunked at $K \le 2^{13}$ so int32 accumulators never overflow
   (the exact bound, attained when every digit is $-128$, is $8 \cdot K \cdot 2^{14} \le 2^{31} - 1$).
 
@@ -51,4 +52,5 @@ that owns a whole VM uses its TPU automatically.
 
 * Correlated-randomness generation and the FSS PRG still use the generic (non-GPU) code paths on TPU,
   with 64-bit integer arithmetic that XLA emulates on 32-bit TPU lanes.
-* Grouped convolutions are limited to a per-group contraction of $2^{17} - 1$.
+* Grouped convolutions are unrolled per group, so very large group counts (e.g. depthwise
+  convolutions over hundreds of channels) compile slowly.

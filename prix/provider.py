@@ -268,62 +268,65 @@ def _int64_matmul_int8(a, b):
     return res
 
 
-# Per-conv contraction bound for int8 digits, K = (C_in / groups) * prod(kernel spatial dims).
-# groups == 1: like the matmul, diagonal s is ONE conv over the channel-concatenation of its
-#   s + 1 digit pairs (8 convs total), so the bound is _MATMUL_MAX_K_INT8.
-# groups > 1: channel concatenation would mix groups, so each of the 36 digit-pair convs runs
-#   separately and is widened to int64 before summing: K * 2^14 <= 2^31 - 1.
-_CONV_MAX_K_INT8 = (1 << 17) - 1
-
-
 def _ring_conv(a, b, **conv_kwargs):
     """
     Exact mod-2^64 `jax.lax.conv_general_dilated` on int64 shares (lhs NC..., rhs OI...).
     Uses the native int64 convolution, or int8 digit convolutions (see `_int64_matmul_int8`)
     when `_use_int8_matmul()` (TPU has no 64-bit convolution hardware).
+
+    On the int8 path a grouped convolution runs as one ungrouped convolution per group
+    (int8 grouped convolutions were observed to be inexact on TPU), and the contraction
+    K = C_in * prod(kernel spatial dims) is split over input channels into chunks of at most
+    _MATMUL_MAX_K_INT8 so the int32 accumulators cannot overflow.
     """
     if not _use_int8_matmul():
         return jax.lax.conv_general_dilated(a, b, **conv_kwargs)
-    grouped = conv_kwargs.get("feature_group_count", 1) != 1
-    max_k = _CONV_MAX_K_INT8 if grouped else _MATMUL_MAX_K_INT8
-    k = b.shape[1] * int(np.prod(b.shape[2:]))  # rhs is (O, I // groups, *spatial)
-    if k > max_k:
-        if grouped:
-            raise ValueError(f"grouped int8 ring conv with contraction size {k} > {max_k}")
-        # Split input channels: conv is linear in the channel sum.
-        c_chunk = max(1, max_k // int(np.prod(b.shape[2:])))
-        res = None
-        for start in range(0, b.shape[1], c_chunk):
-            stop = min(start + c_chunk, b.shape[1])
-            part = _int64_conv_int8(
-                jax.lax.slice_in_dim(a, start, stop, axis=1),
-                jax.lax.slice_in_dim(b, start, stop, axis=1),
-                conv_kwargs,
-            )
-            res = part if res is None else res + part
-        return res
-    return _int64_conv_int8(a, b, conv_kwargs)
+    groups = conv_kwargs.get("feature_group_count", 1)
+    if groups != 1:
+        kw = dict(conv_kwargs, feature_group_count=1)
+        cin_g, cout_g = b.shape[1], b.shape[0] // groups
+        return jnp.concatenate(
+            [
+                _ring_conv(
+                    jax.lax.slice_in_dim(a, g * cin_g, (g + 1) * cin_g, axis=1),
+                    jax.lax.slice_in_dim(b, g * cout_g, (g + 1) * cout_g, axis=0),
+                    **kw,
+                )
+                for g in range(groups)
+            ],
+            axis=1,
+        )
+    spatial = int(np.prod(b.shape[2:]))
+    if b.shape[1] * spatial <= _MATMUL_MAX_K_INT8:
+        return _int64_conv_int8(a, b, conv_kwargs)
+    # Split input channels: conv is linear in the channel sum.
+    c_chunk = max(1, _MATMUL_MAX_K_INT8 // spatial)
+    res = None
+    for start in range(0, b.shape[1], c_chunk):
+        stop = min(start + c_chunk, b.shape[1])
+        part = _int64_conv_int8(
+            jax.lax.slice_in_dim(a, start, stop, axis=1),
+            jax.lax.slice_in_dim(b, start, stop, axis=1),
+            conv_kwargs,
+        )
+        res = part if res is None else res + part
+    return res
 
 
 def _int64_conv_int8(a, b, conv_kwargs):
-    """Single-chunk int8-digit ring convolution (i + j < 8): 8 convs if groups == 1, else 36."""
+    """
+    Single-chunk ungrouped int8-digit ring convolution: like `_int64_matmul_int8`, diagonal
+    s = i + j < 8 is one int8 x int8 -> int32 conv over the channel-concatenation of its
+    s + 1 digit pairs (8 convs total).
+    """
     da, db = _int8_digits(a), _int8_digits(b)
-    grouped = conv_kwargs.get("feature_group_count", 1) != 1
     res = None
     for s in range(8):
-        if grouped:
-            c = None
-            for i in range(s + 1):
-                p = jax.lax.conv_general_dilated(
-                    da[i], db[s - i], preferred_element_type=jnp.int32, **conv_kwargs
-                ).astype(DATATYPE)
-                c = p if c is None else c + p
-        else:
-            lhs = jnp.concatenate([da[i] for i in range(s + 1)], axis=1)
-            rhs = jnp.concatenate([db[s - i] for i in range(s + 1)], axis=1)
-            c = jax.lax.conv_general_dilated(
-                lhs, rhs, preferred_element_type=jnp.int32, **conv_kwargs
-            ).astype(DATATYPE)
+        lhs = jnp.concatenate([da[i] for i in range(s + 1)], axis=1)
+        rhs = jnp.concatenate([db[s - i] for i in range(s + 1)], axis=1)
+        c = jax.lax.conv_general_dilated(
+            lhs, rhs, preferred_element_type=jnp.int32, **conv_kwargs
+        ).astype(DATATYPE)
         term = c if s == 0 else jax.lax.shift_left(c, jnp.asarray(8 * s, dtype=DATATYPE))
         res = term if res is None else res + term
     return res

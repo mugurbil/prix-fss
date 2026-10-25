@@ -50,7 +50,10 @@ QUICK = {"tiny K=1", "K=768", "attention QK^T (batched)", "K=20000 (int8 K-chunk
 
 CONV_CASES = [  # (x shape, w shape, kwargs, label)
     ((8, 64, 32, 32), (128, 64, 3, 3), dict(stride=1, padding=1), "conv2d 3x3 64->128"),
+    ((4, 32, 33, 33), (64, 32, 3, 3), dict(stride=2, padding=1), "conv2d strided"),
+    ((4, 32, 33, 33), (64, 16, 3, 3), dict(stride=1, padding=1, groups=2), "conv2d groups=2"),
     ((4, 32, 33, 33), (64, 16, 3, 3), dict(stride=2, padding=1, groups=2), "conv2d strided, groups=2"),
+    ((2, 16, 32, 32), (16, 1, 3, 3), dict(stride=1, padding=1, groups=16), "conv2d depthwise (groups=16)"),
     ((4, 128, 512), (256, 128, 5), dict(stride=1, padding=2), "conv1d k=5 128->256"),
 ]
 
@@ -155,11 +158,46 @@ def main():
         print(f"{label:34s} {('exact' if exact else 'MISMATCH'):>8s} {ms:8.2f} ms {ms_cpu:12.2f} ms")
         results[f"conv {label}"] = dict(x=xs, w=ws, exact=bool(exact), ms=ms, host_cpu_ms=ms_cpu)
 
+    results["raw int8 conv probe"] = _raw_conv_probe(rng, accel, cpu)
+
     print("\nALL PRIX RING KERNELS BIT-EXACT" if ok else "\nFAILURE: some PriX ring kernel results are not bit-exact")
     if args.out:
         with open(args.out, "w") as f:
             json.dump(results, f, indent=2)
     raise SystemExit(0 if ok else 1)
+
+
+def _raw_conv_probe(rng, accel, cpu):
+    """
+    Diagnostic: plain int8 x int8 -> int32 `conv_general_dilated` on this backend vs. the host
+    CPU, over groups x stride x padding. The values stay far below int32 overflow, so any
+    mismatch is a backend bug, not an arithmetic limit. PriX's ring conv only issues ungrouped
+    int8 convs (grouped convs are split per group); this table shows which variants are safe.
+    """
+    print("\nraw int8 conv (int32 accumulation) on this backend vs. host CPU")
+    print(f"{'groups':>6s} {'stride':>6s} {'padding':>7s} {'result':>10s}")
+    out = {}
+    for groups in (1, 2):
+        for stride in (1, 2):
+            for padding in (0, 1):
+                x = rng.integers(-128, 128, size=(2, 8, 9, 9), dtype=np.int8)
+                w = rng.integers(-128, 128, size=(8, 8 // groups, 3, 3), dtype=np.int8)
+
+                def conv(x, w, groups=groups, stride=stride, padding=padding):
+                    return jax.lax.conv_general_dilated(
+                        x, w, window_strides=(stride, stride), padding=[(padding, padding)] * 2,
+                        feature_group_count=groups, dimension_numbers=("NCHW", "OIHW", "NCHW"),
+                        preferred_element_type=jnp.int32)
+
+                try:
+                    got = np.asarray(jax.jit(conv)(jax.device_put(x, accel), jax.device_put(w, accel)))
+                    ref = np.asarray(jax.jit(conv)(jax.device_put(x, cpu), jax.device_put(w, cpu)))
+                    status = "exact" if np.array_equal(got, ref) else f"MISMATCH ({int((got != ref).sum())}/{ref.size})"
+                except Exception as e:  # noqa: BLE001
+                    status = f"error: {type(e).__name__}"
+                print(f"{groups:6d} {stride:6d} {padding:7d} {status:>10s}")
+                out[f"g{groups}_s{stride}_p{padding}"] = status
+    return out
 
 
 def _native_conv(op, x, w, stride=1, padding=0, dilation=1, groups=1):

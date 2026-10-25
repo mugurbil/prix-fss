@@ -180,10 +180,9 @@ def _conv_checks(provider, rand):
             if not np.array_equal(np.asarray(got), ref[:, :, 0, ::2]):
                 failures.append(f"conv1d[{impl}]: mismatch")
 
-    # Channel chunking (groups == 1) and the grouped-overflow error.
+    # Channel chunking, and grouped convs split into one ungrouped conv per group.
     with mock.patch.object(provider, "_MATMUL_IMPL", "int8"), \
-            mock.patch.object(provider, "_MATMUL_MAX_K_INT8", 20), \
-            mock.patch.object(provider, "_CONV_MAX_K_INT8", 20), jax.disable_jit():
+            mock.patch.object(provider, "_MATMUL_MAX_K_INT8", 20), jax.disable_jit():
         x, w = rand((1, 7, 5, 5)), rand((3, 7, 2, 2))  # K = 28 -> chunks of 5 channels
         with mock.patch.object(provider, "_int64_conv_int8", wraps=provider._int64_conv_int8) as spy:
             got = provider._eval_ring_op("conv2d", jnp.asarray(x), jnp.asarray(w))
@@ -192,11 +191,14 @@ def _conv_checks(provider, rand):
             failures.append("conv2d-chunked: mismatch")
         if cs != [5, 2]:
             failures.append(f"conv2d-chunked: expected channel chunks [5, 2], got {cs}")
-        try:
-            provider._eval_ring_op("conv2d", jnp.asarray(rand((1, 12, 5, 5))), jnp.asarray(rand((4, 6, 2, 2))), groups=2)
-            failures.append("conv2d-grouped: expected ValueError for K > limit")
-        except ValueError:
-            pass
+        x, w = rand((1, 12, 5, 5)), rand((4, 6, 2, 2))  # groups=2, K = 24 per group -> 2 chunks each
+        with mock.patch.object(provider, "_int64_conv_int8", wraps=provider._int64_conv_int8) as spy:
+            got = provider._eval_ring_op("conv2d", jnp.asarray(x), jnp.asarray(w), stride=2, padding=1, groups=2)
+            calls = [(c.args[0].shape[1], c.args[1].shape[0], c.args[2].get("feature_group_count")) for c in spy.call_args_list]
+        if not np.array_equal(np.asarray(got), _ref_conv2d(x, w, 2, 1, 1, 2)):
+            failures.append("conv2d-grouped-split: mismatch")
+        if calls != [(5, 2, 1), (1, 2, 1)] * 2:
+            failures.append(f"conv2d-grouped-split: unexpected per-group calls {calls}")
 
     # Worst-case int32 accumulation for the channel-concatenated conv at the real chunk limit.
     with mock.patch.object(provider, "_MATMUL_IMPL", "int8"), jax.disable_jit():
