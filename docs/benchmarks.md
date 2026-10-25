@@ -208,3 +208,33 @@ GPU session: `Tesla T4` (Google Colab), JAX `0.12.0.1`, commit `5ee61bc`, 3 repe
 <!-- generated:ring_sweep:end -->
 
 Reading: only the FSS/LUT modes (`default`, `wave`, `sigma`) fit a 32-bit ring, at $f \le 12$, with block MAE 2–3× higher than at $f=16$ and only 0.6 bits of headroom (largest TruncPr input $2^{28.4}$ vs. the $2^{29}$ limit, with random weights). SHAFT and the CrypTen-style modes rely on local share truncation, which in 32 bits fails catastrophically with probability $|x|/2^{31}$ per element (thousands of failures per block); the iterative `exp`/`reciprocal` of `poly` and `crypten` also diverge below $f=16$ even in 64 bits. Curl's wavelet LUT products reach $2^{47}$ at $f=16$ and need $f \le 8$.
+
+### 2.6 Network: local, LAN and WAN
+
+`bash benchmarks/run_network.sh` runs one `BERT-base` block ($L=128$, 2 parties) per variant with the TCP transport's built-in network emulation (`PRIX_NET_LATENCY_MS` one-way delay, `PRIX_NET_BANDWIDTH_MBPS` per direction): local (no emulation), LAN (0.5 ms, 1 Gbps) and WAN (20 ms, 100 Mbps). Rounds and online bytes are per block and per party; key bytes at $\lambda = 128$.
+
+<!-- generated:fss_net:begin -->
+| Variant | Rounds | Online MB | Key GB | Local s | LAN s | WAN s | Block MAE |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| PriX default | 69 | 69 | 0.67 | 1.91 | 2.52 | 8.95 | 0.0007 |
+| Wave + SIGMA TR | 69 | 69 | 0.78 | 1.85 | 2.44 | 8.84 | 0.0028 |
+| Wave | 64 | 65 | 0.91 | 4.36 | 4.96 | 10.72 | 0.0028 |
+| SIGMA (ext. LN) | 78 | 82 | 1.16 | 5.12 | 6.14 | 13.58 | 0.00056 |
+| Curl | 139 | 260 | 0.54 | 1.37 | 3.72 | 25.14 | 0.019 |
+| SHAFT | 100 | 459 | 0.76 | 1.81 | 5.66 | 40.61 | 0.0015 |
+<!-- generated:fss_net:end -->
+
+### 2.7 Modern architectures
+
+`benchmark_fss_modes.py --models gemma3_270m,gemma2_2b,qwen3_06b,smollm2_135m,vit_b16,smollm2_135m_full` runs one block of each model from `examples/llms/models/modern.py` (released dimensions, random weights, $L = 128$; ViT $L = 197$) and, for SmolLM2, all 30 layers end to end. Cells: seconds per block (local, 24 vCPUs) / block MAE against float64.
+
+<!-- generated:fss_modern:begin -->
+| Model | PriX default | Wave | SIGMA (ext. LN) | Curl | SHAFT |
+|---|---:|---:|---:|---:|---:|
+| Gemma 3 270M | 1.84 / 0.012 | 4.95 / 0.019 | 3.62 / 0.0045 | 1.28 / 3.5 | 1.91 / 0.65 |
+| Gemma 2 2B | 7.20 / 0.014 | 12.91 / 0.02 | 13.79 / 0.71 | 7.44 / 3.1 | 10.16 / 0.77 |
+| Qwen3 0.6B | 3.83 / 0.0013 | 9.84 / 0.0047 | 13.30 / 0.00043 | 2.35 / 0.028 | 3.74 / 0.012 |
+| SmolLM2 135M | 1.54 / 0.0012 | 3.28 / 0.0047 | 5.79 / 0.00032 | 1.98 / 0.028 | 1.50 / 0.0078 |
+| ViT-B/16 | 3.58 / 0.00073 | 6.71 / 0.0029 | 9.49 / 0.00056 | 2.28 / 0.02 | 4.11 / 0.0011 |
+| SmolLM2 135M, 30 layers | 40.29 / 0.011 | 95.71 / 0.036 | 171.60 / 0.015 | 31.00 / 0.24 | 43.89 / 0.63 |
+<!-- generated:fss_modern:end -->

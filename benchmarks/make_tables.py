@@ -555,6 +555,85 @@ def ring_sweep_tables(d):
     return "\n".join(md)
 
 
+NET_VARIANTS = [("default", "PriX default"), ("wave_sigma_tr", "Wave + SIGMA TR"), ("wave_det", "Wave"),
+                ("sigma_ext", "SIGMA (ext. LN)"), ("curl", "Curl"), ("shaft", "SHAFT")]
+NET_PROFILES = [("local", "Local"), ("lan", "LAN"), ("wan", "WAN")]
+
+
+def net_tables():
+    """docs §2.6 + paper/tables/net.tex: BERT-base block under local / LAN / WAN emulation."""
+    runs = {p: load(f"fss_net_{p}_cpu.json") for p, _ in NET_PROFILES}
+    if not all(runs.values()):
+        return None
+    env = env_of(runs["wan"])
+    PROVENANCE.append(("docs §2.6, tab:net", "run_network.sh (benchmark_fss_modes.py)", "results/fss_net_{local,lan,wan}_cpu.json",
+                       env.get("git_commit"), env.get("timestamp")))
+    md = ["| Variant | Rounds | Online MB | Key GB | Local s | LAN s | WAN s | Block MAE |", "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    tex = []
+    times = {}
+    for v, label in NET_VARIANTS:
+        if any(v not in runs[p] for p, _ in NET_PROFILES):
+            continue
+        m = runs["local"][v]["models"]["bert_base"]
+        ts = [runs[p][v]["models"]["bert_base"]["block_time_s"] for p, _ in NET_PROFILES]
+        times[v] = ts
+        tag = label.replace(" ", "").replace("+", "").replace("(", "").replace(")", "").replace(".", "")
+        for (p, _), t in zip(NET_PROFILES, ts):
+            macro(f"Net{tag}{p.title()}S", f"{t:.2f}")
+        row = [str(m["block_rounds"]), f"{m['online_bytes_1p'] / 1e6:.0f}", f"{m['key_bytes_1p_l128'] / 1e9:.2f}"] + [f"{t:.2f}" for t in ts] + [f"{m['mae']:.2g}"]
+        md.append(f"| {label} | " + " | ".join(row) + " |")
+        tex.append((label, row, ts))
+    best = [min(t[i] for t in times.values()) for i in range(3)]
+    lines = []
+    for label, row, ts in tex:
+        cells = row[:3] + [(f"\\textbf{{{c}}}" if abs(t - b) < 1e-9 else c) for c, t, b in zip(row[3:6], ts, best)] + [row[6]]
+        lines.append(f"{label} & " + " & ".join(cells) + r" \\")
+    if "default" in times and "shaft" in times:
+        macro("NetWanShaftOverDefault", f"{times['shaft'][2] / times['default'][2]:.1f}")
+        macro("NetWanCurlOverDefault", f"{times['curl'][2] / times['default'][2]:.1f}")
+    write(os.path.join(TABLES, "net.tex"),
+          tabular("lrrrrrrr", "Variant & Rounds & Online MB & Key GB & Local s & LAN s & WAN s & MAE \\\\\n\\midrule\n" + "\n".join(lines) + "\n"))
+    return "\n".join(md)
+
+
+MODERN_ROWS = [("gemma3_270m", "Gemma 3 270M"), ("gemma2_2b", "Gemma 2 2B"), ("qwen3_06b", "Qwen3 0.6B"),
+               ("smollm2_135m", "SmolLM2 135M"), ("vit_b16", "ViT-B/16"), ("smollm2_135m_full", "SmolLM2 135M, 30 layers")]
+MODERN_COLS = [("default", "PriX default"), ("wave_det", "Wave"), ("sigma_ext", "SIGMA (ext. LN)"), ("curl", "Curl"), ("shaft", "SHAFT")]
+
+
+def modern_tables():
+    """docs §2.7 + paper/tables/modern.tex: time and MAE per (model, variant)."""
+    d = load("fss_modern_cpu.json")
+    if not d:
+        return None
+    env = env_of(d)
+    PROVENANCE.append(("docs §2.7, tab:modern", "benchmark_fss_modes.py (modern models)", "results/fss_modern_cpu.json", env.get("git_commit"), env.get("timestamp")))
+    cols = [(k, lab) for k, lab in MODERN_COLS if k in d]
+    md = ["| Model | " + " | ".join(lab for _, lab in cols) + " |", "|---|" + "---:|" * len(cols)]
+    tex = []
+    for m, label in MODERN_ROWS:
+        cells_md, cells_tex = [], []
+        for k, _ in cols:
+            r = d[k]["models"].get(m)
+            if r is None:
+                cells_md.append("n/a"); cells_tex.append("--")  # noqa: E702
+                continue
+            t, e = r["block_time_s"], r["mae"]
+            cells_md.append(f"{t:.2f} / {e:.2g}")
+            et = f"{e:.2g}" if e < 0.1 else f"\\textbf{{{e:.2g}}}"
+            cells_tex.append(f"{t:.1f} / {et}")
+            tag = label.split(",")[0].replace(" ", "").replace(".", "").replace("/", "").replace("-", "")
+            tag += "Full" if m.endswith("_full") else ""
+            ktag = k.title().replace("_", "")
+            macro(f"Modern{tag}{ktag}S", f"{t:.2f}")
+            macro(f"Modern{tag}{ktag}Mae", f"{e:.2g}")
+        md.append(f"| {label} | " + " | ".join(cells_md) + " |")
+        tex.append(f"{label} & " + " & ".join(cells_tex) + r" \\")
+    write(os.path.join(TABLES, "modern.tex"),
+          tabular("l" + "r" * len(cols), "Model & " + " & ".join(lab for _, lab in cols) + " \\\\\n\\midrule\n" + "\n".join(tex) + "\n"))
+    return "\n".join(md)
+
+
 def md_hero_caption(cpu, gpu, row="GPT2 (1-Block, seq=16)"):
     """README caption under the hero figure: best PriX/CrypTen speedup on one GPT-2 block, CPU and GPU."""
     def best(d):
@@ -601,6 +680,12 @@ def main():
             replace_block(docs_bench, f"{tag}_env", md_env(d, ["cpu_model", "gpu_model", "python_version", "jax_version", "torch_version", "prix_commit", "timestamp_utc", "loadavg_1m_at_start"]))
     replace_block(docs_bench, "transport", md_transport(cpu, gpu))
     replace_block(os.path.join(ROOT, "README.md"), "hero_caption", md_hero_caption(cpu, gpu))
+    modern_md = modern_tables()
+    if modern_md:
+        replace_block(docs_bench, "fss_modern", modern_md)
+    net_md = net_tables()
+    if net_md:
+        replace_block(docs_bench, "fss_net", net_md)
     ring_md = ring_sweep_tables(load("ring_sweep.json"))
     if ring_md:
         replace_block(docs_bench, "ring_sweep", ring_md)

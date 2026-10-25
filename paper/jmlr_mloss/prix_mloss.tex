@@ -1,0 +1,100 @@
+\documentclass[twoside,11pt]{article}
+\usepackage[abbrvbib]{jmlr2e}
+\usepackage{lastpage}
+\usepackage{booktabs}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{amsmath}
+
+\lstset{basicstyle=\ttfamily\footnotesize, keywordstyle=\color{blue!60!black}, commentstyle=\color{gray},
+        language=Python, columns=fullflexible, frame=lines, aboveskip=4pt, belowskip=2pt}
+
+% All numbers are generated from benchmarks/results/*.json by benchmarks/make_tables.py.
+\input{../tables/numbers}
+\newcommand{\Zring}{\mathbb{Z}_{2^{64}}}
+
+\jmlrheading{}{2027}{1-\pageref{LastPage}}{}{}{}{Mehmet Ugurbil}
+\ShortHeadings{PriX: Private Transformer Inference in JAX}{Ugurbil}
+\firstpageno{1}
+
+\begin{document}
+
+\title{PriX: A JAX Library for Private Transformer Inference\\with Secure Multi-Party Computation}
+
+\author{\name Mehmet Ugurbil \email TODO@TODO\\
+       \addr TODO: affiliation}
+
+\editor{}
+
+\maketitle
+
+\begin{abstract}%
+PriX is an open-source JAX library for running Transformer models under secure multi-party computation (MPC), so that a model owner and a data owner can compute an inference without revealing the weights or the input to each other. It implements eight nonlinearity paradigms from the private-inference literature (CrypTen, PUMA-style piecewise polynomials, SHAFT, Curl, SIGMA, Wave, Fission, and a default preset that combines Wave and SIGMA) behind one CrypTen-style API, selected with a single argument. Protocol steps are compiled into fused XLA kernels on CPU and GPU, and parties communicate over a pickle-free peer-to-peer TCP transport with optional mutual TLS. PriX is MIT-licensed, available on PyPI as \texttt{prix-jax}, and comes with tests, documentation, Colab notebooks and scripts that regenerate every reported number. Code: \url{https://github.com/mugurbil/prix}.
+\end{abstract}
+
+\begin{keywords}
+secure multi-party computation, private inference, function secret sharing, Transformers, JAX
+\end{keywords}
+
+\section{Introduction}
+
+Private Transformer inference with MPC has advanced quickly: polynomial approximations~\citep{knott2021crypten,dong2023puma}, Fourier-series activations~\citep{kei2025shaft}, wavelet look-up tables~\citep{santos2024curl,reis2025wave}, function secret sharing (FSS)~\citep{gupta2024sigma,boyle2015function} and hybrid plaintext evaluators~\citep{ugurbil2025fission}. Each method, however, ships in its own code base (PyTorch forks of CrypTen, C++/CUDA, research prototypes) with its own fixed-point format, truncation and benchmark harness. Comparing two of them, or combining parts of both, means porting one into the other.
+
+PriX puts these methods into one library. Its goals are (i)~a single API in which the nonlinearity paradigm is a configuration choice, so a cross-paper ablation is a \texttt{for} loop; (ii)~performance that makes such ablations cheap, by compiling protocols with XLA instead of dispatching operators eagerly; and (iii)~honest accounting: every protocol reports online rounds, online bytes and the preprocessing key a dealer would send, and every number in the documentation is regenerated from versioned result files.
+
+\section{Design}
+
+\paragraph{Secret-shared arrays.} \texttt{prix.Array} holds an additive share over $\Zring$ of a fixed-point tensor (default $f = 16$ fractional bits) and mirrors the CrypTen tensor API (arithmetic, indexing, reductions, \texttt{softmax}, \texttt{layernorm}, \dots), so CrypTen programs port with few changes. \texttt{prix.nn} provides PyTorch-style layers (\texttt{Linear}, \texttt{MultiheadAttention}, \texttt{LayerNorm}, \texttt{RMSNorm}, convolutions, activations) that run on plaintext JAX arrays and, after \texttt{.encrypt()}, on shares; the plaintext path doubles as the accuracy reference.
+
+\paragraph{Protocols.} Products use Beaver triples; truncation is probabilistic ($\mathsf{TruncPr}$~\citep{escudero2020improved}), local, or SIGMA's faithful truncate-reduce. Comparisons use carry-lookahead circuits or 2-round FSS (DPF/DCF with Grotto prefix-parity trees~\citep{storrier2023grotto}). Look-up tables use Curl's one-hot correlations or Wave's 2-round FSS protocols. A \emph{provider} supplies correlated randomness: \texttt{TFP} simulates a dealer locally for benchmarking, \texttt{TTP} runs a separate dealer process. FSS trees use a fast SplitMix64 PRG by default or, with \texttt{fss\_prg="chacha"}, 128-bit seeds and a ChaCha PRG.
+
+\paragraph{Modes.} A mode is a YAML preset that selects the approximation method, truncation and LUT indexing per function: \texttt{mode="default" | "wave" | "sigma" | "curl" | "poly" | "shaft" | "crypten" | "fission"}. Individual fields can be overridden, which is how new combinations are built; the default preset (Wave's bior(5,3) tables, SIGMA's truncate-reduce indexing, $\mathsf{TruncPr}$ products) is one such combination.
+
+\paragraph{Compilation and transport.} The local work between two openings (Beaver corrections, carry-lookahead rounds, DPF/DCF tree levels, LUT gathers, Fourier combinations) is a \texttt{jax.jit} kernel. Ring matrix products are exact: operands are split into 22- or 16-bit limbs, multiplied with FP64 GEMMs, and only the limb products that survive modulo $2^{64}$ are computed (6 or 10 GEMMs instead of 9 or 16). Each round's openings are batched into one message on a peer-to-peer TCP transport (optional mutual TLS) that runs unchanged on one host or across machines; \texttt{gloo} and shared-memory transports are also available, and an emulation mode adds configurable latency and bandwidth for single-host experiments.
+
+\begin{lstlisting}
+import prix
+
+@prix.mpc.run_multiprocess(world_size=2)
+def demo():
+    x = prix.array([[1.0, -0.5, 2.0]], src=0)                        # party 0's input
+    w = prix.array([[0.5, 1.0], [-1.0, 0.25], [0.8, -0.5]], src=1)  # party 1's weights
+    return (x @ w).gelu().softmax(dim=-1).reconstruct()
+
+for mode in ["default", "wave", "sigma", "curl", "shaft"]:             # cross-paper ablation
+    print(mode, prix.run(demo.__wrapped__, world_size=2, mode=mode))
+\end{lstlisting}
+
+\section{Evaluation}
+
+Table~\ref{tab:net} runs one \texttt{BERT-base} block ($L = 128$, two parties) in six configurations on a 24-vCPU host, with the network emulated as local, LAN (0.5\,ms, 1\,Gbps) or WAN (20\,ms, 100\,Mbps). The ranking depends on the setting: Curl and SHAFT are fastest locally but $\NetWanCurlOverDefault\times$ and $\NetWanShaftOverDefault\times$ slower than the default preset on the WAN, because they send 4--7$\times$ more data. Such comparisons, with identical arithmetic, truncation, accuracy measurement and accounting for every scheme, are what PriX is designed for. The \texttt{sigma} mode reproduces SIGMA's published key sizes within $\SigmaGeluKeyMatchPct\%$.
+
+\begin{table}[t]
+\centering\small
+\input{../tables/net}
+\caption{One \texttt{BERT-base} block, 2 parties, per party: online rounds and bytes, preprocessing key at $\lambda = 128$, latency (s) under three network profiles, and mean absolute error against float64. Best latency per column in bold.}
+\label{tab:net}
+\end{table}
+
+The model zoo covers current open architectures. Table~\ref{tab:modern} runs one block of Gemma~3, Gemma~2 (attention-logit softcapping), Qwen3 (grouped-query attention with QK-norm), SmolLM2 and ViT-B/16 with their released dimensions, and all 30 layers of SmolLM2 end to end ($\ModernSmolLMMFullDefaultS$\,s measured, consistent with $30\times$ the single-block time). Such a sweep surfaces architecture effects that single-model papers do not report: Gemma's post-sublayer normalizations amplify fixed-point error, and several schemes whose approximations assume narrow input ranges fail on some architectures (bold).
+
+\begin{table}[t]
+\centering\small
+\input{../tables/modern}
+\caption{Modern architectures: seconds per block (local, 24 vCPUs) / block MAE against float64. Released model dimensions with random weights, $L = 128$ (ViT: 197). Errors above 0.1 in bold.}
+\label{tab:modern}
+\end{table}
+
+Against the PyTorch CrypTen implementation running the same protocols, PriX has lower latency in $\cpuNumFaster$ of $\cpuNumConfigs$ CPU and $\gpuNumFaster$ of $\gpuNumConfigs$ GPU (Tesla T4) configurations (10 primitives and 5 Transformer blocks in each of 5 modes), with Transformer-block speedups of $\cpuLlmSpeedupMin$--$\cpuLlmSpeedupMax\times$ on CPU and $\gpuLlmSpeedupMin$--$\gpuLlmSpeedupMax\times$ on GPU. The protocol study and all tables are in the accompanying paper~\citep{ugurbil2026prix}.
+
+\section{Software Quality and Availability}
+
+PriX supports Python 3.10--3.13 and JAX on CPU and CUDA GPUs. The repository contains unit and regression tests run in continuous integration (protocol correctness for both providers, key-size accounting against SIGMA's published figures, transport and packaging checks), API and configuration documentation, a security page that states the threat model and limitations (semi-honest security; the default dealer is simulated; SplitMix64 is not a cryptographic PRG), five Colab notebooks, and a model zoo (BERT, GPT-2, GPT-Neo, Llama, ModernBERT, Gemma~2/3, Qwen3, SmolLM2, ViT). \texttt{benchmarks/make\_tables.py} renders every table and number in the documentation and papers from result files that record the commit, host, software versions and load, and fails in CI if any rendered output drifts.
+
+\paragraph{Related software.} CrypTen~\citep{knott2021crypten} and the CrypTen-based Curl and SHAFT run PyTorch eagerly; SPU~\citep{ma2023spu} compiles JAX programs to its own IR executed by a C++ runtime; SIGMA~\citep{gupta2024sigma} is a specialized C++/CUDA FSS implementation; MP-SPDZ~\citep{keller2020mpspdz} is a general-purpose framework with many protocols. PriX is, to our knowledge, the only library that runs all of these nonlinearity paradigms, including FSS and wavelet LUTs, behind one Python API as native XLA kernels on CPU and GPU.
+
+\acks{The author thanks the authors of CrypTen, Curl, SHAFT, SIGMA and Wave for releasing their code.}
+
+\bibliography{../references}
+
+\end{document}

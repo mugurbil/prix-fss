@@ -76,6 +76,9 @@ EXTRA_OVERRIDES = {
                   "functions.inv_sqrt.bior_size_bits": 12, "functions.inv_sqrt.range_scales": [16, 8, 0]},
 }
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from examples.llms.models.modern import MODERN_BLOCKS  # noqa: E402
+
 MODELS = {
     # name: (d_model, heads, ffn, seq_len, n_layers)
     "bert_base": (768, 12, 3072, 128, 12),
@@ -208,15 +211,23 @@ def run_variant(key, n_prim, repeats, models, skip_primitives, skip_sublayers, f
         res["sublayers"]["layernorm_128x768"] = st
 
     for mname in models:
-        d, h, ffn, L, n_layers = MODELS[mname]
+        full = mname.endswith("_full")
+        base = mname[: -len("_full")] if full else mname
         np.random.seed(123)
-        blk = TransformerBlock(d, h, ffn)
+        if base in MODERN_BLOCKS:
+            factory, d, L, n_layers, _ = MODERN_BLOCKS[base]
+            blk = factory(n_layers if full else 1)  # *_full: every layer measured, not extrapolated
+        else:
+            d, h, ffn, L, n_layers = MODELS[mname]
+            blk = TransformerBlock(d, h, ffn)
         x_np = rng.normal(0.0, 0.5, size=(1, L, d)).astype(np.float32)
         blk_ref = np.asarray(blk(x_np), dtype=np.float64)  # plaintext reference before encrypting
         blk.encrypt()
         x = prix.array(x_np, src=0)
         out, st = _timed(lambda: blk(x), max(1, repeats // 2), c)
         st.update(_err(out.reconstruct(), blk_ref))
+        if full:  # the timed run already covers all layers
+            n_layers, st = 1, {**st, "measured_layers": MODERN_BLOCKS[base][3]}
         st.update({
             "n_layers": n_layers,
             "block_rounds": st["rounds"],
@@ -296,7 +307,7 @@ def main():
     p.add_argument("--device", default="cpu", help="'cpu' or 'cuda'")
     p.add_argument("--modes", default=None, help=f"comma-separated subset of {list(VARIANTS) + list(ABLATION_VARIANTS)} (default: all main variants, or the four ablation variants with --ablation)")
     p.add_argument("--ablation", action="store_true", help="run the truncation x LUT-indexing ablation of 2-round Wave instead of the main variants")
-    p.add_argument("--models", default="bert_base,bert_large,gpt2_64", help=f"comma-separated subset of {list(MODELS)} (or '')")
+    p.add_argument("--models", default="bert_base,bert_large,gpt2_64", help=f"comma-separated subset of {list(MODELS) + list(MODERN_BLOCKS)} (or ''); append _full to a modern model to run every layer")
     p.add_argument("--n-prim", type=int, default=1000, help="elements per primitive benchmark")
     p.add_argument("--repeats", type=int, default=3)
     p.add_argument("--skip-primitives", action="store_true")
@@ -313,7 +324,7 @@ def main():
     for v in args.variants:
         assert v in VARIANTS or v in ABLATION_VARIANTS, f"unknown variant {v!r}"
     for m in args.models:
-        assert m in MODELS, f"unknown model {m!r}"
+        assert m in MODELS or m in MODERN_BLOCKS or m.removesuffix("_full") in MODERN_BLOCKS, f"unknown model {m!r}"
 
     results = prix.run(_party_main, args, world_size=2, device=args.device)
     stem = "fss_trunc_ablation" if args.ablation else "fss_modes"

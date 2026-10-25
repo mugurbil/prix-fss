@@ -472,6 +472,20 @@ class Array:
 
         result = self if inplace else self.clone()
 
+        if public and result.precision == 0 and cfg.encoder.precision_bits > 0 and _has_fraction(y):
+            # An integer-valued (precision-0) array, e.g. a comparison bit, combined with a
+            # public non-integer: encoding `y` at precision 0 would round it (0.99998 -> 1).
+            # Promote instead: integer x fixed-point is exact at precision f, no truncation.
+            f = int(cfg.encoder.precision_bits)
+            if additive_func:
+                result.share = result.share * jnp.int64(1 << f)
+                result.precision = f
+            elif op in ("mul", "matmul", "conv1d", "conv2d"):
+                y_enc = encode(y, precision=f, device=self.device)
+                result.share = _eval_ring_op(op, result.share, y_enc, *args, **kwargs)
+                result.precision = f
+                return result
+
         if public:
             if isinstance(y, (int, float, np.number)):
                 if additive_func:
@@ -1378,6 +1392,19 @@ def _beaver_mul_combine(c_share, eps, delta, a_share, b_share, trunc_div: int, i
     if trunc_div > 1:
         res = jax.lax.div(res, jnp.int64(trunc_div))
     return res
+
+
+def _has_fraction(y):
+    """True if public operand `y` (scalar or array) has a non-integer element."""
+    if isinstance(y, (bool, int, np.integer)):
+        return False
+    try:
+        a = np.asarray(y)
+    except Exception:  # noqa: BLE001
+        return False
+    if not np.issubdtype(a.dtype, np.floating):
+        return False
+    return bool(np.any(a != np.round(a)))
 
 
 def _ndim(x):

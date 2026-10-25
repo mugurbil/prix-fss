@@ -755,3 +755,50 @@ class TestNetworkEmulation(unittest.TestCase):
         expected_big = 0.020 + 2e6 * 8 / 100e6  # latency + 2 MB at 100 Mbps = 0.18 s
         self.assertGreater(t_big, expected_big)
         self.assertLess(t_big, expected_big + 0.08)
+
+
+def _fraction_and_exp_range_checks():
+    out = {}
+    b = prix.array(np.array([0.0, 1.0, 1.0], dtype=np.float32), src=0) < 0.5  # precision-0 bits {1, 0, 0}
+    out["bit_times_frac"] = np.asarray((b * 0.25).reconstruct())
+    out["bit_plus_frac"] = np.asarray((b + 0.75).reconstruct())
+    x = np.array([-0.5, -3.0, -17.0, -40.0, -1000.0], dtype=np.float32)
+    out["exp"] = np.asarray(prix.array(x, src=0).exp().reconstruct())
+    out["x"] = x
+    return out
+
+
+def _modern_block_checks():
+    import sys
+    import os
+
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from examples.llms.models.modern import MODERN_BLOCKS
+
+    out = {}
+    for name in ("qwen3_06b", "gemma3_270m", "vit_b16"):
+        factory, d, _, _, _ = MODERN_BLOCKS[name]
+        np.random.seed(0)
+        blk = factory(1)
+        x = np.random.default_rng(1).normal(0, 0.5, (1, 8, d)).astype(np.float32)
+        ref = np.asarray(blk(x), dtype=np.float64)
+        blk.encrypt()
+        out[name] = float(np.abs(np.asarray(blk(prix.array(x, src=0)).reconstruct()) - ref).mean())
+    return out
+
+
+class TestPrecisionAndModels(unittest.TestCase):
+    def test_precision0_times_fraction_and_sigma_exp_range(self):
+        # A precision-0 (bit) array times a public fraction used to round the fraction
+        # (0.99998 -> 1), which made SIGMA's split exp return exp(0) = 1 for x < -16.
+        for mode in ("sigma", "default"):
+            res = _run_preset(_fraction_and_exp_range_checks, mode, {})
+            np.testing.assert_allclose(res["bit_times_frac"], [0.25, 0.0, 0.0], atol=1e-4, err_msg=mode)
+            np.testing.assert_allclose(res["bit_plus_frac"], [1.75, 0.75, 0.75], atol=1e-4, err_msg=mode)
+            np.testing.assert_allclose(res["exp"], np.exp(res["x"].astype(np.float64)), atol=2e-2, err_msg=mode)
+
+    def test_modern_blocks_match_plaintext(self):
+        res = _run_preset(_modern_block_checks, "default", {}, timeout=900)
+        self.assertLess(res["qwen3_06b"], 5e-3)
+        self.assertLess(res["vit_b16"], 5e-3)
+        self.assertLess(res["gemma3_270m"], 3e-2)  # sandwich norms amplify fixed-point error ~9x
