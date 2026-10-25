@@ -16,7 +16,7 @@ import numpy as np
 import prix.communicator as comm
 from prix import ringprobe
 from prix.config import cfg
-from prix.encoder import DATATYPE, FixedPointEncoder, decode, encode, resolve_device, to_jax
+from prix.encoder import DATATYPE, FixedPointEncoder, decode, encode, resolve_device, to_jax, use_fused_kernels
 from prix.provider import _eval_ring_op, _int64_matmul, get_default_provider
 from prix.random import (
     _przs_jit,
@@ -208,7 +208,7 @@ class Array:
         g0 = prix.generators.get("prev")
         g1 = prix.generators.get("next")
         if g0 is not None and g1 is not None:
-            if jax.default_backend() == "gpu":
+            if use_fused_kernels():
                 from prix.random import _use_siphash
 
                 shape = tuple(size)
@@ -1530,7 +1530,7 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
     if (
         op == "mul"
         and x.size() == y.size()
-        and jax.default_backend() == "gpu"
+        and use_fused_kernels()
         and hasattr(provider, "generate_mul_triple_and_pre")
         and not provider.tracing
         and len(provider.tuple_cache) == 0
@@ -1607,7 +1607,7 @@ def _square(x, trunc_div=1):
     provider = get_default_provider()
     is_rank0 = comm.get().get_rank() == 0
     if (
-        jax.default_backend() == "gpu"
+        use_fused_kernels()
         and hasattr(provider, "square_and_pre")
         and not provider.tracing
         and len(provider.tuple_cache) == 0
@@ -1726,7 +1726,7 @@ def _egk_trunc_pr(x, l, m):
     provider = get_default_provider()
     is_rank0 = comm.get().get_rank() == 0
     if (
-        jax.default_backend() == "gpu"
+        use_fused_kernels()
         and hasattr(provider, "egk_rng_and_pre")
         and not provider.tracing
         and len(provider.tuple_cache) == 0

@@ -6,6 +6,8 @@
 # LICENSE file in the root directory of this source tree.
 
 import functools
+import os
+
 import jax
 import numpy as np
 from jax import numpy as jnp
@@ -15,6 +17,22 @@ from prix.config import cfg
 jax.config.update("jax_enable_x64", True)
 
 PRECISION = 16
+
+
+def use_fused_kernels():
+    """
+    True if correlated randomness and Beaver pre-processing should run as fused on-device
+    jit kernels (default on GPU and TPU) instead of host NumPy + transfer (default on CPU).
+    Both paths draw identical PRNG streams, so parties may differ. Override with
+    PRIX_FUSED_KERNELS=1/0 (read on every call).
+    """
+    v = os.environ.get("PRIX_FUSED_KERNELS", "auto").lower()
+    if v in ("1", "true", "on"):
+        return True
+    if v in ("0", "false", "off"):
+        return False
+    return jax.default_backend() in ("gpu", "tpu")
+
 DATATYPE = jnp.int64
 
 

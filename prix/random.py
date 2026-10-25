@@ -13,7 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from prix.config import cfg
-from prix.encoder import DATATYPE, resolve_device, to_jax
+from prix.encoder import DATATYPE, resolve_device, to_jax, use_fused_kernels
 
 
 def _use_siphash():
@@ -243,7 +243,7 @@ def generate_kbit_random_tensor_np(*size, bitlength=None, generator=None, device
 def generate_random_ring_element(*size, ring_size=(2**64), generator=None, device=None, **kwargs):
     """Generate a random element from the signed 64-bit ring Z_{2^64}."""
     shape = _normalize_shape(size)
-    if ring_size == 2**64 and jax.default_backend() == "gpu":
+    if ring_size == 2**64 and use_fused_kernels():
         gen = _get_default_generator(generator, device)
         n = int(np.prod(shape)) if len(shape) > 0 else 1
         seed_u64, offset_u64 = gen.next_offset(n)
@@ -259,7 +259,7 @@ def generate_random_ring_element(*size, ring_size=(2**64), generator=None, devic
 def generate_kbit_random_tensor(*size, bitlength=None, generator=None, device=None, **kwargs):
     """Generate a random k-bit integer tensor in [0, 2^bitlength)."""
     shape = _normalize_shape(size)
-    if (bitlength is None or bitlength > 0) and jax.default_backend() == "gpu":
+    if (bitlength is None or bitlength > 0) and use_fused_kernels():
         gen = _get_default_generator(generator, device)
         n = int(np.prod(shape)) if len(shape) > 0 else 1
         seed_u64, offset_u64 = gen.next_offset(n)

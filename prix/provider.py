@@ -17,7 +17,7 @@ import numpy as np
 import prix.communicator as comm
 from prix.communicator import wire
 from prix.config import cfg
-from prix.encoder import DATATYPE, resolve_device, to_jax
+from prix.encoder import DATATYPE, resolve_device, to_jax, use_fused_kernels
 from prix.random import (
     PRNGGenerator,
     _sm64_raw,
@@ -972,7 +972,7 @@ class TrustedFirstParty(TupleProvider):
         if op == "mul":
             c_shape = jnp.broadcast_shapes(s0, s1)
             _acct_preproc(64 * (int(np.prod(s0)) + int(np.prod(s1)) + int(np.prod(c_shape))))
-            if jax.default_backend() == "gpu":
+            if use_fused_kernels():
                 n0 = int(np.prod(s0)) if len(s0) > 0 else 1
                 n1 = int(np.prod(s1)) if len(s1) > 0 else 1
                 n2 = int(np.prod(c_shape)) if len(c_shape) > 0 else 1
@@ -1017,7 +1017,7 @@ class TrustedFirstParty(TupleProvider):
         shape = tuple(size)
         is_rank0 = self.rank == 0
         _acct_preproc(64 * 2 * int(np.prod(shape)))
-        if jax.default_backend() == "gpu":
+        if use_fused_kernels():
             n = int(np.prod(shape)) if len(shape) > 0 else 1
             c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(2 * n, n if is_rank0 else 0)
             shares = _tfp_square_jit(c_loc, c0, c1, s_loc, sd0, sd1, shape, is_rank0)
@@ -1035,7 +1035,7 @@ class TrustedFirstParty(TupleProvider):
         c_shape = jnp.broadcast_shapes(s0, s1)
         is_rank0 = self.rank == 0
         _acct_preproc(64 * (int(np.prod(s0)) + int(np.prod(s1)) + int(np.prod(c_shape))))
-        if jax.default_backend() == "gpu":
+        if use_fused_kernels():
             n0 = int(np.prod(s0)) if len(s0) > 0 else 1
             n1 = int(np.prod(s1)) if len(s1) > 0 else 1
             n2 = int(np.prod(c_shape)) if len(c_shape) > 0 else 1
@@ -1118,7 +1118,7 @@ class TrustedFirstParty(TupleProvider):
             shape = tuple(size)
             is_rank0 = self.rank == 0
             _acct_preproc(64 * 2 * int(np.prod(shape)))
-            if jax.default_backend() == "gpu":
+            if use_fused_kernels():
                 n = int(np.prod(shape)) if len(shape) > 0 else 1
                 c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(2 * n, n if is_rank0 else 0)
                 shares = _tfp_wrap_rng_jit(c_loc, c0, c1, s_loc, sd0, sd1, shape, is_rank0)
@@ -1157,7 +1157,7 @@ class TrustedFirstParty(TupleProvider):
         shape = tuple(size)
         is_rank0 = self.rank == 0
         _acct_preproc(65 * int(np.prod(shape)))  # 1 ring share + 1 binary share
-        if jax.default_backend() == "gpu":
+        if use_fused_kernels():
             n = int(np.prod(shape)) if len(shape) > 0 else 1
             c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(2 * n, n if is_rank0 else 0)
             shares = _tfp_b2a_rng_jit(c_loc, c0, c1, s_loc, sd0, sd1, shape, is_rank0)
@@ -1183,7 +1183,7 @@ class TrustedFirstParty(TupleProvider):
         shape = tuple(size)
         is_rank0 = self.rank == 0
         _acct_preproc((int(l) + 1) * int(np.prod(shape)))  # r (l-m bits), r' (m bits), b (1 bit)
-        if jax.default_backend() == "gpu":
+        if use_fused_kernels():
             n = int(np.prod(shape)) if len(shape) > 0 else 1
             c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(3 * n, 3 * n if is_rank0 else 0)
             shares = _tfp_egk_rng_jit(c_loc, c0, c1, s_loc, sd0, sd1, shape, int(l - m), int(m), is_rank0)

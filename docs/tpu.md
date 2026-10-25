@@ -50,7 +50,8 @@ that owns a whole VM uses its TPU automatically.
 
 ## Known limitations
 
-* Correlated-randomness generation and the FSS PRG still use the generic (non-GPU) code paths on TPU,
-  with 64-bit integer arithmetic that XLA emulates on 32-bit TPU lanes.
+* Correlated randomness and Beaver pre-processing run as fused on-device kernels on TPU (as on GPU;
+  `PRIX_FUSED_KERNELS=0` forces the host NumPy path). Both paths draw identical PRNG streams, so TPU and
+  CPU parties interoperate (`tests/test_fused.py`). Their 64-bit PRNG arithmetic is emulated on 32-bit TPU lanes.
 * Grouped convolutions are unrolled per group, so very large group counts (e.g. depthwise
   convolutions over hundreds of channels) compile slowly.
