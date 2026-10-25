@@ -144,7 +144,7 @@ def _num_local_tpu_chips():
 def _tpu_chip_env(chip, port):
     """libtpu environment that gives a standalone process exclusive use of one local chip."""
     return {
-        "JAX_PLATFORMS": "tpu",
+        "JAX_PLATFORMS": "tpu,cpu",  # TPU is the default; the CPU backend stays available
         "TPU_VISIBLE_CHIPS": str(chip),
         "TPU_CHIPS_PER_PROCESS_BOUNDS": "1,1,1",
         "TPU_PROCESS_BOUNDS": "1,1,1",

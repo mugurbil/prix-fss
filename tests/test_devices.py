@@ -37,7 +37,7 @@ class TestPlanDevices(unittest.TestCase):
         ports = [e["TPU_PROCESS_PORT"] for _, e in plan]
         self.assertEqual(len(set(ports)), 2)
         for _, e in plan:
-            self.assertEqual(e["JAX_PLATFORMS"], "tpu")
+            self.assertEqual(e["JAX_PLATFORMS"], "tpu,cpu")
             self.assertEqual(e["TPU_CHIPS_PER_PROCESS_BOUNDS"], "1,1,1")
             self.assertEqual(e["ALLOW_MULTIPLE_LIBTPU_LOAD"], "1")
         self.assertEqual(helper_env, {"JAX_PLATFORMS": "cpu"})  # TTP / evaluators never take a chip
@@ -79,7 +79,18 @@ def _backend_and_sum():
     return jax.default_backend(), os.environ.get("JAX_PLATFORMS"), float((x * y).reconstruct().sum())
 
 
+def _numpy_input_device():
+    import numpy as np
+
+    return [prix.array(np.ones(3, dtype=np.float32), src=r).device for r in range(2)]
+
+
 class TestLaunchWithDevices(unittest.TestCase):
+    def test_numpy_inputs_use_default_device(self):
+        # NumPy >= 2 arrays expose `.device == "cpu"`; inheriting it would pin numpy-sourced
+        # shares to the CPU on TPU / GPU parties (and fail on a TPU-only JAX).
+        self.assertEqual(prix.run(_numpy_input_device, world_size=2), [None, None])
+
     def test_device_cpu_and_list(self):
         for device in ("cpu", ["cpu", "cpu"]):
             backend, platforms, total = prix.run(_backend_and_sum, world_size=2, device=device)

@@ -156,7 +156,9 @@ class Array:
         if rank == src:
             assert array is not None or size is not None, "Source must provide data array or size"
 
-        if device is None and array is not None and hasattr(array, "device"):
+        # Inherit placement only from JAX arrays: NumPy >= 2 arrays also have `.device`
+        # (always "cpu"), which would pin numpy-sourced shares to the CPU on GPU / TPU.
+        if device is None and isinstance(array, jax.Array):
             device = array.device
             self.device = device
 
