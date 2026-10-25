@@ -1,0 +1,16 @@
+\begin{tabular}{llp{3.2cm}rr}
+\toprule
+Model & Mode & Change & Before & After \\
+\midrule
+ViT-B/16 & default & gelu with tails (bior: ReLU - LUT(|x|) on |x| < 8) & 0.33 & 0.0032 \\
+ViT-B/16 & default & gelu LUT-only over [-32, 32) & 0.33 & 0.087 \\
+SmolLM2 135M & default & silu with tails & 0.012 & 0.014 \\
+Qwen3 0.6B & sigma & range-extended LayerNorm & 50 & 0.0036 \\
+Gemma 3 270M & default & 64-bit comparisons & 1.3e+02 & 7e+04 \\
+Gemma 3 270M & default & both & 1.3e+02 & 4e+05 \\
+Gemma 3 270M & default & LayerNorm range down to 2\^{}-16 & 1.3e+02 & 2e+07 \\
+Gemma 2 2B & default & 64-bit comparisons & 0.028 & 0.027 \\
+Gemma 2 2B & default & both & 0.028 & 0.0063 \\
+Gemma 2 2B & default & LayerNorm range down to 2\^{}-16 & 0.028 & 0.0063 \\
+\bottomrule
+\end{tabular}

@@ -715,6 +715,66 @@ def real_weight_tables():
     return "\n".join(md)
 
 
+PRG_CONFIGS = [("splitmix64", "SplitMix64"), ("chacha8", "ChaCha8"), ("chacha12", "ChaCha12"), ("chacha20", "ChaCha20")]
+PRG_VARIANTS = [("default", "PriX default"), ("sigma", "SIGMA"), ("wave_det", "Wave")]
+
+
+def prg_table():
+    """paper/tables/prg.tex + docs: seconds per BERT-base block per PRG (rounds/bytes unchanged)."""
+    runs = {k: load(f"fss_prg_cost_cpu_{k}.json") for k, _ in PRG_CONFIGS}
+    if not all(runs.values()):
+        return None
+    env = env_of(runs["chacha12"])
+    PROVENANCE.append(("tab:prg", "benchmark_fss_modes.py --fss-prg", "results/fss_prg_cost_cpu_*.json", env.get("git_commit"), env.get("timestamp")))
+    md = ["| Variant | " + " | ".join(lab for _, lab in PRG_CONFIGS) + " |", "|---|" + "---:|" * len(PRG_CONFIGS)]
+    tex = []
+    for v, lab in PRG_VARIANTS:
+        base = runs["splitmix64"][v]["models"]["bert_base"]["block_time_s"]
+        cells = []
+        for k, _ in PRG_CONFIGS:
+            t = runs[k][v]["models"]["bert_base"]["block_time_s"]
+            cells.append(f"{t:.1f}" if k == "splitmix64" else f"{t:.1f} ({t / base:.1f}$\\times$)")
+            macro(_dw(f"Prg{v.title().replace('_', '')}{k.title()}X"), f"{t / base:.1f}")
+        md.append(f"| {lab} | " + " | ".join(c.replace("$\\times$", "×") for c in cells) + " |")
+        tex.append(f"{lab} & " + " & ".join(cells) + r" \\")
+    write(os.path.join(TABLES, "prg.tex"),
+          tabular("l" + "r" * len(PRG_CONFIGS), "Variant & " + " & ".join(lab for _, lab in PRG_CONFIGS) + " \\\\\n\\midrule\n" + "\n".join(tex) + "\n"))
+    return "\n".join(md)
+
+
+ATTR_FILES = ["real_weights_attribution_cpu.json", "real_weights_attribution_gemma_cpu.json", "real_weights_attribution_sigma_gemma2_cpu.json"]
+ATTR_MODEL = dict(RW_MODELS)
+
+
+def attribution_table():
+    """paper/tables/attribution.tex: baseline vs. one-change MAE for each real-checkpoint failure."""
+    rows = []
+    for fn_ in ATTR_FILES:
+        d = load(fn_)
+        if not d:
+            continue
+        for m, entry in d.items():
+            for variant, cases in entry.get("cases", {}).items():
+                base = cases.get("baseline", {})
+                for label, r in cases.items():
+                    if label == "baseline":
+                        continue
+                    b = base.get("mae")
+                    a = r.get("mae")
+                    if r.get("error"):  # override not supported by that mode's code path; see the direct inv_sqrt test
+                        continue
+                    rows.append((ATTR_MODEL.get(m, m), variant, label, b, a, None))
+    if not rows:
+        return None
+    PROVENANCE.append(("tab:attr", "real_weights_attribution.py", "results/real_weights_attribution*.json", None, None))
+    fmt = lambda v: "--" if v is None else (f"{v:.2g}" if v < 1e4 else f"{v:.0e}")  # noqa: E731
+    tex = [f"{m} & {v.replace('_', '\\_')} & {lab.replace('_', '\\_').replace('^', '\\^{}')} & {fmt(b)} & {('error' if err else fmt(a))} \\\\"
+           for m, v, lab, b, a, err in rows]
+    write(os.path.join(TABLES, "attribution.tex"),
+          tabular("llp{3.2cm}rr", "Model & Mode & Change & Before & After \\\\\n\\midrule\n" + "\n".join(tex) + "\n"))
+    return True
+
+
 def md_hero_caption(cpu, gpu, row="GPT2 (1-Block, seq=16)"):
     """README caption under the hero figure: best PriX/CrypTen speedup on one GPT-2 block, CPU and GPU."""
     def best(d):
@@ -765,6 +825,8 @@ def main():
     if readme_claim:
         replace_block(os.path.join(ROOT, "README.md"), "default_claim", readme_claim)
         replace_block(docs_bench, "default_claim", docs_claim)
+    prg_table()
+    attribution_table()
     rw_md = real_weight_tables()
     if rw_md:
         replace_block(docs_bench, "real_weights", rw_md)

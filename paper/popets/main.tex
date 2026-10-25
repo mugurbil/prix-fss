@@ -192,16 +192,16 @@ TODO: CPU and GPU tables (tables/cpu\_llm, tables/gpu\_llm) and the transport ab
 
 \section{Attribution of Real-Checkpoint Failures}
 \label{app:attr}
-\begin{table}[h]
+\begin{table*}[h]
 \centering\small
-TODO: generated from results/real\_weights\_attribution*.json.
-\caption{One-change ablations for each failure in Table~\ref{tab:real}.}
+\input{../tables/attribution}
+\caption{One-change ablations for the failures in Table~\ref{tab:real}: layer-6 MAE against \texttt{transformers} before and after changing one setting. For SHAFT, the piecewise polynomials and CrypTen, whose code paths do not accept the range-extended table, the $1/\sqrt{x}$ primitive was tested directly: accurate (relative error $\le 10^{-3}$) up to $x = 100$, divergent ($>10^{9}$) from $x = 1024$; SIGMA's and Curl's tables are wrong from $x = 16$.}
 \label{tab:attr}
-\end{table}
+\end{table*}
 
 \section{Current Architectures}
 \label{app:modern}
-\begin{table}[h]
+\begin{table}[H]
 \centering\footnotesize
 \resizebox{\columnwidth}{!}{\input{../tables/modern}}
 \caption{One block per model with released dimensions (random weights), seconds per block / MAE; SmolLM2 also with all 30 layers. Errors above 0.1 in bold.}
@@ -210,11 +210,17 @@ TODO: generated from results/real\_weights\_attribution*.json.
 
 \section{Cost of a Cryptographic PRG}
 \label{app:prg}
-TODO: generated from results/fss\_prg\_cost\_cpu\_*.json (re-run in progress).
+\begin{table}[H]
+\centering\small
+\resizebox{\columnwidth}{!}{\input{../tables/prg}}
+\caption{Local seconds per \texttt{BERT-base} block with SplitMix64 (62-bit seeds, default) and with 128-bit seeds and a ChaCha PRG (8, 12, 20 rounds; slowdown in parentheses). Rounds, bytes and MAE are identical across PRGs; the keys equal the $\lambda=128$ sizes of Table~\ref{tab:net}.}
+\label{tab:prg}
+\end{table}
+Most of the remaining cost is in the comparison DPFs, whose 47-level tree walk runs in a loop that XLA executes on one thread; the Grotto trees of the LUTs, which are unrolled, cost about the same with ChaCha8 as with SplitMix64.
 
 \section{A 32-bit Ring}
 \label{app:ring}
-\begin{table}[h]
+\begin{table}[H]
 \centering\small
 \input{../tables/ring_sweep}
 \caption{Block MAE at precision $f$ in a 64-bit ring; $\times$: the configuration would be incorrect in a 32-bit ring (values at or beyond the $\mathsf{TruncPr}$, comparison or LUT bounds, or $\ge 1$ expected local-truncation failure per block).}
