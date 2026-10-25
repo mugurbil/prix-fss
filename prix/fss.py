@@ -189,11 +189,26 @@ def _u64(w_lo, w_hi):
     return w_lo.astype(jnp.uint64) | (w_hi.astype(jnp.uint64) << jnp.uint64(32))
 
 
-def _chacha_prg4(seed):
+def _lane_select(lo, hi):
+    """Builds a (2, ...) lane array from `lo`, `hi` with a select (fuses; `jnp.stack` does not)."""
+    lane = jax.lax.broadcasted_iota(jnp.int32, (2,) + lo.shape, 0)
+    return jnp.where(lane == 0, lo[None], hi[None])
+
+
+def _is_lane0(a):
+    return jax.lax.broadcasted_iota(jnp.int32, a.shape, 0) == 0
+
+
+def _chacha_prg4(seed, barrier: bool = False):
     """(sL, tL, vL, sR, tR, vR) from one ChaCha block; sL/sR are (2, ...) 128-bit seeds."""
     w = _chacha_block(seed, 0x50524734, _chacha_rounds())  # nonce "PRG4"
-    sL = jnp.stack([_u64(w[0], w[1]) & _SEED_MASK, _u64(w[2], w[3])], axis=0)
-    sR = jnp.stack([_u64(w[4], w[5]) & _SEED_MASK, _u64(w[6], w[7])], axis=0)
+    if barrier:
+        # Top-level (non-loop) use: materialise the 16 words once, otherwise XLA re-computes
+        # the cipher inside every consumer fusion (~90x slower). Inside `fori_loop` bodies the
+        # barrier is ~4x slower than letting XLA fuse, so it is off there.
+        w = jax.lax.optimization_barrier(w)
+    sL = _lane_select(_u64(w[0], w[1]) & _SEED_MASK, _u64(w[2], w[3]))
+    sR = _lane_select(_u64(w[4], w[5]) & _SEED_MASK, _u64(w[6], w[7]))
     tL = (w[8] & jnp.uint32(1)).astype(jnp.uint64)
     tR = (w[9] & jnp.uint32(1)).astype(jnp.uint64)
     vL = jax.lax.bitcast_convert_type(_u64(w[10], w[11]), DATATYPE)
@@ -212,12 +227,12 @@ def _lane0(a, lanes: bool):
 
 def _smask(seed, lanes: bool):
     """Clears the two control-bit positions (bits 0, 1 of the `lo` lane)."""
-    return seed.at[0].set(seed[0] & _SEED_MASK) if lanes else seed & _SEED_MASK
+    return jnp.where(_is_lane0(seed), seed & _SEED_MASK, seed) if lanes else seed & _SEED_MASK
 
 
 def _cw_pack(s_cw, t_cw_L, t_cw_R, lanes: bool):
     tb = t_cw_L | (t_cw_R << jnp.uint64(1))
-    return s_cw.at[0].set(s_cw[0] | tb) if lanes else s_cw | tb
+    return jnp.where(_is_lane0(s_cw), s_cw | tb, s_cw) if lanes else s_cw | tb
 
 
 def _cw_unpack(cw, lanes: bool):
@@ -226,9 +241,9 @@ def _cw_unpack(cw, lanes: bool):
     return _smask(cw, lanes), lo & jnp.uint64(1), (lo >> jnp.uint64(1)) & jnp.uint64(1)
 
 
-def _prg2(seed, lanes: bool):
+def _prg2(seed, lanes: bool, barrier: bool = False):
     if lanes:
-        sL, tL, _, sR, tR, _ = _chacha_prg4(seed)
+        sL, tL, _, sR, tR, _ = _chacha_prg4(seed, barrier)
         return sL, tL, sR, tR
     return _prg2_u64(seed)
 
@@ -860,7 +875,7 @@ def grotto_segment_parities_jit(
     t_tree = jnp.full_like(x_J[None, :], jnp.uint64(party_id))
 
     for lvl in range(J):
-        sL, tL, sR, tR = _prg2(s_tree, lanes)
+        sL, tL, sR, tR = _prg2(s_tree, lanes, barrier=True)
         s_cw, t_cw_L, t_cw_R = _cw_unpack(cw_all[lvl][..., None, :], lanes)
 
         t_is_1 = t_tree == jnp.uint64(1)

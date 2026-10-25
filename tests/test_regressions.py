@@ -715,3 +715,43 @@ class TestDefaultPresetAudit(unittest.TestCase):
         # SIGMA (PoPETs 2024) Table 2 reports a 1.43 KB GeLU key at lambda = 128.
         key_per_elem = prix.run(_sigma_key_size_check, world_size=2, mode="sigma", timeout=180)
         self.assertAlmostEqual(key_per_elem / 1430.0, 1.0, delta=0.05)
+
+
+def _net_emulation_timing():
+    import time
+
+    c = prix.comm.get()
+    small = np.zeros(8, dtype=np.int64)
+    big = np.zeros(250_000, dtype=np.int64)  # 2 MB
+    c.all_reduce(small)
+    c.barrier()
+    t = time.perf_counter()
+    for _ in range(10):
+        c.all_reduce(small)
+    t_small = (time.perf_counter() - t) / 10
+    c.barrier()
+    t = time.perf_counter()
+    c.all_reduce(big)
+    return t_small, time.perf_counter() - t
+
+
+class TestNetworkEmulation(unittest.TestCase):
+    def test_latency_and_bandwidth(self):
+        import os
+
+        old = {k: os.environ.get(k) for k in ("PRIX_NET_LATENCY_MS", "PRIX_NET_BANDWIDTH_MBPS")}
+        try:
+            os.environ["PRIX_NET_LATENCY_MS"] = "20"
+            os.environ["PRIX_NET_BANDWIDTH_MBPS"] = "100"
+            t_small, t_big = prix.run(_net_emulation_timing, world_size=2, timeout=120)
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        self.assertGreater(t_small, 0.020)
+        self.assertLess(t_small, 0.035)
+        expected_big = 0.020 + 2e6 * 8 / 100e6  # latency + 2 MB at 100 Mbps = 0.18 s
+        self.assertGreater(t_big, expected_big)
+        self.assertLess(t_big, expected_big + 0.08)

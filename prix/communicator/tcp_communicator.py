@@ -42,6 +42,19 @@ _HELLO = struct.Struct("<5sI32s")  # magic, rank, session digest
 _MAX_MESSAGE = 1 << 40
 
 
+def _net_emulation():
+    """
+    Optional network emulation for single-host experiments (no root, no `tc`):
+    PRIX_NET_LATENCY_MS (one-way propagation delay) and PRIX_NET_BANDWIDTH_MBPS (per-direction
+    link rate). Returns (latency_s, bytes_per_s) or None when both are unset.
+    """
+    lat = os.environ.get("PRIX_NET_LATENCY_MS")
+    bw = os.environ.get("PRIX_NET_BANDWIDTH_MBPS")
+    if not lat and not bw:
+        return None
+    return (float(lat or 0.0) / 1e3, (float(bw) * 1e6 / 8.0) if bw else float("inf"))
+
+
 def parse_peers(peers):
     """Parses ["host:port", ...] (or a comma-separated string) into [(host, port), ...]."""
     if isinstance(peers, str):
@@ -81,6 +94,8 @@ class _Peer:
         self.sock = sock
         self.out = collections.deque()
         self.ready = collections.deque()
+        self.ready_t = collections.deque()  # monotonic time each frame was fully received
+        self.link_free = 0.0  # emulated link: time the incoming direction becomes idle
         self.eof = False
         self._hdr = bytearray(_LEN.size)
         self._hdr_got = 0
@@ -129,11 +144,13 @@ class _Peer:
                     self._body_got = 0
                     if length == 0:
                         self.ready.append(self._body)
+                        self.ready_t.append(time.monotonic())
                         self._body = None
             else:
                 self._body_got += n
                 if self._body_got == len(self._body):
                     self.ready.append(self._body)
+                    self.ready_t.append(time.monotonic())
                     self._body = None
 
     def pending_tls(self):
@@ -198,6 +215,7 @@ class TCPCommunicator(DistributedCommunicator):
                 "Pass tls={'certfile', 'keyfile', 'cafile'} for anything beyond experiments."
             )
         self._selector = selectors.DefaultSelector()
+        self._net = _net_emulation()
         self._peers = {}
         self._connect_all(total)
 
@@ -336,7 +354,25 @@ class TCPCommunicator(DistributedCommunicator):
             return False
 
         self._progress(ready, self._TIMEOUT_S)
-        return wire.decode(peer.ready.popleft())
+        frame = peer.ready.popleft()
+        t_recv = peer.ready_t.popleft()
+        if self._net is not None:
+            # Loopback delivery is ~instant, so t_recv stands in for the send time. The frame
+            # occupies the emulated link for size / bandwidth after the link is free, then
+            # propagates for `latency`.
+            latency, rate = self._net
+            start = max(t_recv, peer.link_free)
+            peer.link_free = start + (len(frame) + _LEN.size) / rate
+            target = peer.link_free + latency
+            while True:  # keep our own outgoing data moving while we wait
+                for p in self._peers.values():
+                    p.flush_some()
+                    p.read_some()
+                rem = target - time.monotonic()
+                if rem <= 0:
+                    break
+                time.sleep(min(rem, 2e-4))
+        return wire.decode(frame)
 
     def _peer(self, rank):
         try:
