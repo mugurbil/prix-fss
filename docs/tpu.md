@@ -14,7 +14,7 @@ on CPU/GPU (`_int64_matmul_exact`) cannot be used. On TPU, ring matmuls and conv
 * only digit products with $i + j < 8$ survive mod $2^{64}$ (36 of 64);
 * diagonal $s = i + j$ is **one** int8 × int8 → int32 GEMM over the K-concatenation of its
   $s + 1$ digit pairs (8 GEMMs per matmul, 8 convs per convolution; grouped convolutions run as
-  one ungrouped convolution per group, since int8 grouped convolutions were inexact on TPU v5e);
+  one ungrouped convolution per group, since int8 grouped convolutions were inexact on a Colab TPU);
 * the contraction is chunked at $K \le 2^{13}$ so int32 accumulators never overflow
   (the exact bound, attained when every digit is $-128$, is $8 \cdot K \cdot 2^{14} \le 2^{31} - 1$).
 
