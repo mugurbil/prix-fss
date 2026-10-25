@@ -23,15 +23,7 @@ from examples.llms.models.hf_weights import load_layer  # noqa: E402
 EXT_LN = EXTRA_OVERRIDES["sigma_ext"]  # range-extended inv_sqrt (bior_scaled over [2^-8, 2^16))
 WIDE_CMP = {"mpc.fss_bits": 64}                                   # comparisons exact for |x| < 2^30 (was 2^14)
 WIDE_LN = {"functions.inv_sqrt.range_scales": [24, 16, 8, 0]}       # LayerNorm variances down to 2^-16 (was 2^-8)
-GEMMA_# SIGMA (ext. LN) on Gemma 2: copy ONE function's configuration from the default preset at a time.
-_D = {  # default-preset settings for the functions in which sigma.yaml differs
-    "exp": {"functions.exp.method": "bior", "functions.exp.haar_size_bits": 5},
-    "gelu": {"functions.gelu.method": "bior", "functions.gelu.lut_max_bits": 3, "functions.gelu.bior_size_bits": 5, "functions.gelu.haar_size_bits": 5},
-    "reciprocal": {"functions.reciprocal.method": "bior", "functions.reciprocal.haar_size_bits": 8},
-    "sigmoid_tanh": {"functions.sigmoid_tanh.method": "bior"},
-    "fss_bits 48": {"mpc.fss_bits": 48},
-}
-SIGMA_GEMMA2_CASES = {("gemma2_2b", "sigma_ext"): {f"default {k}": v for k, v in _D.items()}}
+GEMMA_CASES = {("gemma2_2b", "sigma_ext"): {f"default {k}": v for k, v in _D.items()}}
 CASES = {
     ("gemma3_270m", "default"): {"64-bit comparisons": WIDE_CMP, "LayerNorm range down to 2^-16": WIDE_LN,
                                  "both": {**WIDE_CMP, **WIDE_LN}},
