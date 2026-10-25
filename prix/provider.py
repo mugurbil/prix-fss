@@ -39,6 +39,16 @@ from prix.random import (
 _MATMUL_MAX_K_22 = 1 << 9
 _MATMUL_MAX_K_16 = 1 << 21
 
+# int8-limb path (TPU MXU: int8 x int8 -> int32). Each operand is split into 8 balanced
+# radix-256 digits in [-128, 127]; diagonal s = i + j (s < 8) is one GEMM over the
+# K-concatenation of (s + 1) digit pairs, so its int32 entries are bounded by
+# 8 * K * 2^14 <= 2^31 - 1  ->  K <= 2^14 - 1 (all digits -128 attains the bound);
+# we use the power of two 2^13 so that we never rely on int32 wrap-around.
+_MATMUL_MAX_K_INT8 = 1 << 13
+
+# Ring matmul implementation: 'auto' (int8 on TPU, float64 limbs elsewhere), 'f64' or 'int8'.
+_MATMUL_IMPL = os.environ.get("PRIX_MATMUL_IMPL", "auto").lower()
+
 
 # ==============================================================================
 # Preprocessing (dealer key) size accounting.
@@ -119,15 +129,20 @@ def _int64_matmul(a, b):
     - For K > 2^21: the contraction is split into chunks of at most 2^21, each computed
       exactly as above, and the partial results are summed mod 2^64.
     On GPU, limbs are stacked along axis 0 to execute a single cublasDgemmStridedBatched kernel.
+    On TPU (no float64 hardware) the int8-limb path `_int64_matmul_int8` is used instead.
     """
+    if _use_int8_matmul():
+        exact_fn, max_k = _int64_matmul_int8, _MATMUL_MAX_K_INT8
+    else:
+        exact_fn, max_k = _int64_matmul_exact, _MATMUL_MAX_K_16
     k = a.shape[-1]
-    if k <= _MATMUL_MAX_K_16:
-        return _int64_matmul_exact(a, b)
+    if k <= max_k:
+        return exact_fn(a, b)
     b_axis = b.ndim - 2 if b.ndim >= 2 else 0
     res = None
-    for start in range(0, k, _MATMUL_MAX_K_16):
-        stop = min(start + _MATMUL_MAX_K_16, k)
-        part = _int64_matmul_exact(
+    for start in range(0, k, max_k):
+        stop = min(start + max_k, k)
+        part = exact_fn(
             jax.lax.slice_in_dim(a, start, stop, axis=a.ndim - 1),
             jax.lax.slice_in_dim(b, start, stop, axis=b_axis),
         )
@@ -207,6 +222,113 @@ def _int64_matmul_exact(a, b):
         return jax.lax.bitcast_convert_type(res, DATATYPE)
 
 
+def _use_int8_matmul():
+    """True if ring matmuls should use int8 limbs (trace-time decision)."""
+    if _MATMUL_IMPL == "int8":
+        return True
+    if _MATMUL_IMPL == "f64":
+        return False
+    return jax.default_backend() == "tpu"
+
+
+def _int8_digits(x):
+    """
+    Splits int64 `x` into 8 balanced radix-256 digits d_i in [-128, 127] (int8) with
+    sum_i d_i * 256^i == x (mod 2^64). The final carry out of digit 7 vanishes mod 2^64.
+    """
+    u = jax.lax.bitcast_convert_type(x, jnp.uint64)
+    carry = jnp.zeros(x.shape, dtype=jnp.int32)
+    digits = []
+    for i in range(8):
+        byte = ((u >> jnp.uint64(8 * i)) & jnp.uint64(0xFF)).astype(jnp.int32) + carry
+        hi = byte >= 128
+        digits.append(jnp.where(hi, byte - 256, byte).astype(jnp.int8))
+        carry = hi.astype(jnp.int32)
+    return digits
+
+
+def _int64_matmul_int8(a, b):
+    """
+    Exact mod-2^64 matmul for a single chunk with K <= _MATMUL_MAX_K_INT8 using only
+    int8 x int8 -> int32 GEMMs (native on the TPU MXU; no float64 or int64 GEMMs).
+
+    With a = sum_i A_i 256^i and b = sum_j B_j 256^j, only digit pairs with i + j < 8
+    survive mod 2^64. Diagonal s is computed as one GEMM by concatenating
+    [A_0 .. A_s] along K against [B_s .. B_0], i.e. 8 GEMMs / 36 digit products total.
+    """
+    da, db = _int8_digits(a), _int8_digits(b)
+    b_axis = b.ndim - 2 if b.ndim >= 2 else 0
+    res = None
+    for s in range(8):
+        lhs = jnp.concatenate([da[i] for i in range(s + 1)], axis=-1)
+        rhs = jnp.concatenate([db[s - i] for i in range(s + 1)], axis=b_axis)
+        c = jnp.matmul(lhs, rhs, preferred_element_type=jnp.int32).astype(DATATYPE)
+        term = c if s == 0 else jax.lax.shift_left(c, jnp.asarray(8 * s, dtype=DATATYPE))
+        res = term if res is None else res + term  # int64 addition wraps mod 2^64
+    return res
+
+
+# Per-conv contraction bound for int8 digits, K = (C_in / groups) * prod(kernel spatial dims).
+# groups == 1: like the matmul, diagonal s is ONE conv over the channel-concatenation of its
+#   s + 1 digit pairs (8 convs total), so the bound is _MATMUL_MAX_K_INT8.
+# groups > 1: channel concatenation would mix groups, so each of the 36 digit-pair convs runs
+#   separately and is widened to int64 before summing: K * 2^14 <= 2^31 - 1.
+_CONV_MAX_K_INT8 = (1 << 17) - 1
+
+
+def _ring_conv(a, b, **conv_kwargs):
+    """
+    Exact mod-2^64 `jax.lax.conv_general_dilated` on int64 shares (lhs NC..., rhs OI...).
+    Uses the native int64 convolution, or int8 digit convolutions (see `_int64_matmul_int8`)
+    when `_use_int8_matmul()` (TPU has no 64-bit convolution hardware).
+    """
+    if not _use_int8_matmul():
+        return jax.lax.conv_general_dilated(a, b, **conv_kwargs)
+    grouped = conv_kwargs.get("feature_group_count", 1) != 1
+    max_k = _CONV_MAX_K_INT8 if grouped else _MATMUL_MAX_K_INT8
+    k = b.shape[1] * int(np.prod(b.shape[2:]))  # rhs is (O, I // groups, *spatial)
+    if k > max_k:
+        if grouped:
+            raise ValueError(f"grouped int8 ring conv with contraction size {k} > {max_k}")
+        # Split input channels: conv is linear in the channel sum.
+        c_chunk = max(1, max_k // int(np.prod(b.shape[2:])))
+        res = None
+        for start in range(0, b.shape[1], c_chunk):
+            stop = min(start + c_chunk, b.shape[1])
+            part = _int64_conv_int8(
+                jax.lax.slice_in_dim(a, start, stop, axis=1),
+                jax.lax.slice_in_dim(b, start, stop, axis=1),
+                conv_kwargs,
+            )
+            res = part if res is None else res + part
+        return res
+    return _int64_conv_int8(a, b, conv_kwargs)
+
+
+def _int64_conv_int8(a, b, conv_kwargs):
+    """Single-chunk int8-digit ring convolution (i + j < 8): 8 convs if groups == 1, else 36."""
+    da, db = _int8_digits(a), _int8_digits(b)
+    grouped = conv_kwargs.get("feature_group_count", 1) != 1
+    res = None
+    for s in range(8):
+        if grouped:
+            c = None
+            for i in range(s + 1):
+                p = jax.lax.conv_general_dilated(
+                    da[i], db[s - i], preferred_element_type=jnp.int32, **conv_kwargs
+                ).astype(DATATYPE)
+                c = p if c is None else c + p
+        else:
+            lhs = jnp.concatenate([da[i] for i in range(s + 1)], axis=1)
+            rhs = jnp.concatenate([db[s - i] for i in range(s + 1)], axis=1)
+            c = jax.lax.conv_general_dilated(
+                lhs, rhs, preferred_element_type=jnp.int32, **conv_kwargs
+            ).astype(DATATYPE)
+        term = c if s == 0 else jax.lax.shift_left(c, jnp.asarray(8 * s, dtype=DATATYPE))
+        res = term if res is None else res + term
+    return res
+
+
 def _eval_ring_op(op, a, b, *args, **kwargs):
     """Evaluate a ring operation ('mul', 'matmul', 'conv1d', 'conv2d') on int64 JAX arrays."""
     if op == "mul":
@@ -221,7 +343,7 @@ def _eval_ring_op(op, a, b, *args, **kwargs):
         s = (stride,) if isinstance(stride, int) else tuple(stride)
         p = [(padding, padding)] if isinstance(padding, int) else [(padding[0], padding[0])]
         d = (dilation,) if isinstance(dilation, int) else tuple(dilation)
-        return jax.lax.conv_general_dilated(
+        return _ring_conv(
             a,
             b,
             window_strides=s,
@@ -241,7 +363,7 @@ def _eval_ring_op(op, a, b, *args, **kwargs):
         else:
             p = [(padding[0], padding[0]), (padding[1], padding[1])]
         d = (dilation, dilation) if isinstance(dilation, int) else tuple(dilation)
-        return jax.lax.conv_general_dilated(
+        return _ring_conv(
             a,
             b,
             window_strides=s,

@@ -8,6 +8,8 @@
 import copy
 import ctypes
 import functools
+import glob
+import itertools
 import logging
 import multiprocessing
 import multiprocessing.connection
@@ -118,6 +120,121 @@ def _dumps(obj):
         return pickle.dumps(obj)
 
 
+# ==============================================================================
+# Device placement for local MPC parties.
+#
+# libtpu lets only one process own a TPU chip, so on a TPU VM every party process is pinned
+# to its own chip through the libtpu environment (the TPU analogue of CUDA_VISIBLE_DEVICES).
+# Processes without a chip (extra parties, the TTP and evaluators) run on CPU. Ring arithmetic
+# is exact mod 2^64 on every backend, so parties on different backends interoperate.
+# ==============================================================================
+
+
+def _num_local_tpu_chips():
+    """Number of TPU chips on this host, detected WITHOUT initializing JAX (which would lock them)."""
+    override = os.environ.get("PRIX_TPU_CHIPS")
+    if override is not None:
+        return int(override)
+    accel = glob.glob("/dev/accel[0-9]*")  # TPU v2-v5e
+    if accel:
+        return len(accel)
+    return len([p for p in glob.glob("/dev/vfio/*") if os.path.basename(p).isdigit()])  # v5p, v6e
+
+
+def _tpu_chip_env(chip, port):
+    """libtpu environment that gives a standalone process exclusive use of one local chip."""
+    return {
+        "JAX_PLATFORMS": "tpu",
+        "TPU_VISIBLE_CHIPS": str(chip),
+        "TPU_CHIPS_PER_PROCESS_BOUNDS": "1,1,1",
+        "TPU_PROCESS_BOUNDS": "1,1,1",
+        "TPU_PROCESS_PORT": str(port),
+        "TPU_PROCESS_ADDRESSES": f"localhost:{port}",
+        "CLOUD_TPU_TASK_ID": "0",
+        "ALLOW_MULTIPLE_LIBTPU_LOAD": "1",
+    }
+
+
+_CPU_ENV = {"JAX_PLATFORMS": "cpu"}
+
+
+def _plan_devices(device, world_size):
+    """
+    Resolves the launcher's `device` argument into per-party (device, env) pairs plus the env
+    for helper processes (TTP / evaluators). Returns None to keep the legacy behaviour (no
+    environment changes; every child uses the default JAX backend).
+
+    `device` may be:
+      - None: "tpu" on a TPU host (detected from /dev, or PRIX_TPU_CHIPS), else legacy behaviour.
+      - "tpu": party r gets chip r; parties beyond the chip count fall back to CPU.
+      - "cpu": every process runs on CPU (JAX_PLATFORMS=cpu).
+      - a list/tuple with one entry per party, each "tpu:<chip>", "tpu" (next free chip) or "cpu".
+      - any other string (e.g. "cuda:0"): passed through unchanged (legacy behaviour).
+    """
+    if isinstance(device, (list, tuple)):
+        if len(device) != world_size:
+            raise ValueError(f"device list has {len(device)} entries for world_size={world_size}")
+        specs = [str(d).lower() for d in device]
+    elif device is None or str(device).lower() == "tpu":
+        n_chips = _num_local_tpu_chips()
+        if n_chips == 0:
+            if device is not None:
+                raise RuntimeError("device='tpu' but no local TPU chips were found (set PRIX_TPU_CHIPS to override)")
+            return None
+        if device is None and os.environ.get("JAX_PLATFORMS", "").lower() == "cpu":
+            return None
+        specs = [f"tpu:{r}" if r < n_chips else "cpu" for r in range(world_size)]
+        if n_chips < world_size:
+            logging.warning(
+                f"PriX: {n_chips} TPU chip(s) for {world_size} parties; parties "
+                f"{list(range(n_chips, world_size))} run on CPU."
+            )
+    elif str(device).lower() == "cpu":
+        return [("cpu", dict(_CPU_ENV))] * world_size, dict(_CPU_ENV)
+    else:
+        return None
+
+    used = {int(s.split(":", 1)[1]) for s in specs if s.startswith("tpu:")}
+    ports = iter(_free_ports(world_size))
+    plan = []
+    for s in specs:
+        if s == "tpu":
+            chip = next(c for c in itertools.count() if c not in used)
+            used.add(chip)
+            s = f"tpu:{chip}"
+        if s.startswith("tpu:"):
+            plan.append(("tpu:0", _tpu_chip_env(int(s.split(":", 1)[1]), next(ports))))
+        elif s == "cpu":
+            plan.append(("cpu", dict(_CPU_ENV)))
+        else:
+            raise ValueError(f"per-party device must be 'tpu', 'tpu:<chip>' or 'cpu', got {s!r}")
+    chips = [e["TPU_VISIBLE_CHIPS"] for _, e in plan if "TPU_VISIBLE_CHIPS" in e]
+    if len(chips) != len(set(chips)):
+        raise ValueError(f"two parties were assigned the same TPU chip: {specs}")
+    if chips and _jax_backend_initialized():
+        import jax
+
+        if any(d.platform == "tpu" for d in jax.devices()):
+            raise RuntimeError(
+                "This process already holds the TPU (JAX ran on it before launching the parties), "
+                "so party processes cannot claim chips. Restart the runtime and launch PriX before "
+                "running any JAX code, or pass device='cpu'."
+            )
+    return plan, dict(_CPU_ENV)
+
+
+def _apply_process_env(env):
+    """Applies a child's device environment before its first JAX backend initialization."""
+    if not env:
+        return
+    os.environ.update(env)
+    if "JAX_PLATFORMS" in env:
+        # JAX reads JAX_PLATFORMS at import time, which a forked child inherited from the parent.
+        import jax
+
+        jax.config.update("jax_platforms", env["JAX_PLATFORMS"])
+
+
 class MultiProcessLauncher:
     """Launches MPC parties, optional TTP server, and optional Fission Evaluator servers."""
 
@@ -211,13 +328,23 @@ class MultiProcessLauncher:
         self.ttp_process = None
         self.eval_processes = []
 
+        # Per-party (device, env) and the env for TTP / evaluator processes; None = legacy.
+        device_plan = _plan_devices(device, world_size)
+        if device_plan is not None:
+            party_plan, helper_env = device_plan
+            self.devices = [d for d, _ in party_plan]
+        else:
+            party_plan, helper_env = [(device, None)] * world_size, None
+            self.devices = None
+
         for rank in range(world_size):
             new_args = copy.deepcopy(fn_args) if fn_args is not None else None
             if new_args is not None and getattr(new_args, "multi_gpu", False):
                 new_args.device = f"cuda:{rank}"
+            planned_device, proc_env = party_plan[rank]
             proc_device = (
-                device
-                if device is not None
+                planned_device
+                if planned_device is not None
                 else (getattr(new_args, "device", None) if new_args is not None else None)
             )
             new_args = pack(new_args) if new_args is not None else None
@@ -238,6 +365,7 @@ class MultiProcessLauncher:
                     self._result_send if rank == 0 else None,
                     shared,
                 ),
+                kwargs={"proc_env": proc_env},
             )
             self.processes.append(process)
 
@@ -259,6 +387,7 @@ class MultiProcessLauncher:
                     None,
                     shared,
                 ),
+                kwargs={"proc_env": helper_env},
             )
 
         for i in range(evaluator_size):
@@ -280,6 +409,7 @@ class MultiProcessLauncher:
                     None,
                     shared,
                 ),
+                kwargs={"proc_env": helper_env},
             )
             self.eval_processes.append(process)
 
@@ -297,7 +427,9 @@ class MultiProcessLauncher:
         cfg_file=None,
         result_queue=None,
         shared=None,
+        proc_env=None,
     ):
+        _apply_process_env(proc_env)
         if isinstance(run_process_fn, bytes):
             run_process_fn = pickle.loads(run_process_fn)
         if isinstance(fn_args, bytes):
@@ -437,6 +569,11 @@ def run(
     over loopback, the same code path as a multi-host deployment; `tls` optionally enables
     mutual TLS) or "shm" (shared memory, a single-host simulation shortcut). The default can
     also be set with the PRIX_TRANSPORT environment variable.
+
+    `device` places the parties: on a TPU VM (default when TPU chips are detected, or
+    `device="tpu"`) party r gets its own chip r and parties without a chip run on CPU;
+    `device="cpu"` forces CPU; a per-party list such as `["tpu:0", "cpu"]` is explicit. See
+    `_plan_devices`. TPU runs must start before any JAX code touches the TPU in this process.
     """
     fn_args = ("__prix_call_args__", (args, kwargs)) if (args or kwargs) else None
     launcher = MultiProcessLauncher(

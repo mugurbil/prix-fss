@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""
+Device placement of local MPC parties (prix.launcher._plan_devices): one TPU chip per
+party on TPU VMs, CPU for parties without a chip and for TTP / evaluator processes.
+
+TPU hosts are simulated with PRIX_TPU_CHIPS; only the planning is checked here (no TPU is
+initialized). The end-to-end tests run real parties on CPU.
+"""
+
+import os
+import unittest
+from unittest import mock
+
+import prix
+from prix import launcher
+
+
+class TestPlanDevices(unittest.TestCase):
+    def test_no_tpu_keeps_legacy_behaviour(self):
+        with mock.patch.dict(os.environ, {"PRIX_TPU_CHIPS": "0"}):
+            self.assertIsNone(launcher._plan_devices(None, 2))
+            self.assertIsNone(launcher._plan_devices("cuda:0", 2))
+            with self.assertRaises(RuntimeError):
+                launcher._plan_devices("tpu", 2)
+
+    def test_one_chip_per_party(self):
+        with mock.patch.dict(os.environ, {"PRIX_TPU_CHIPS": "4", "JAX_PLATFORMS": ""}):
+            plan, helper_env = launcher._plan_devices(None, 2)
+        self.assertEqual([d for d, _ in plan], ["tpu:0", "tpu:0"])  # visible index inside each process
+        self.assertEqual([e["TPU_VISIBLE_CHIPS"] for _, e in plan], ["0", "1"])
+        ports = [e["TPU_PROCESS_PORT"] for _, e in plan]
+        self.assertEqual(len(set(ports)), 2)
+        for _, e in plan:
+            self.assertEqual(e["JAX_PLATFORMS"], "tpu")
+            self.assertEqual(e["TPU_CHIPS_PER_PROCESS_BOUNDS"], "1,1,1")
+            self.assertEqual(e["ALLOW_MULTIPLE_LIBTPU_LOAD"], "1")
+        self.assertEqual(helper_env, {"JAX_PLATFORMS": "cpu"})  # TTP / evaluators never take a chip
+
+    def test_fewer_chips_than_parties(self):
+        with mock.patch.dict(os.environ, {"PRIX_TPU_CHIPS": "1"}):
+            plan, _ = launcher._plan_devices("tpu", 3)
+        self.assertEqual([d for d, _ in plan], ["tpu:0", "cpu", "cpu"])
+        self.assertEqual(plan[1][1], {"JAX_PLATFORMS": "cpu"})
+
+    def test_explicit_lists(self):
+        plan, _ = launcher._plan_devices(["cpu", "tpu:3"], 2)
+        self.assertEqual(plan[0], ("cpu", {"JAX_PLATFORMS": "cpu"}))
+        self.assertEqual(plan[1][1]["TPU_VISIBLE_CHIPS"], "3")
+        plan, _ = launcher._plan_devices(["tpu:0", "tpu"], 2)  # bare "tpu" takes the next free chip
+        self.assertEqual([e["TPU_VISIBLE_CHIPS"] for _, e in plan], ["0", "1"])
+        with self.assertRaises(ValueError):
+            launcher._plan_devices(["tpu:1", "tpu:1"], 2)
+        with self.assertRaises(ValueError):
+            launcher._plan_devices(["cpu"], 2)
+        with self.assertRaises(ValueError):
+            launcher._plan_devices(["cpu", "gpu"], 2)
+
+    def test_jax_platforms_cpu_disables_auto_tpu(self):
+        with mock.patch.dict(os.environ, {"PRIX_TPU_CHIPS": "4", "JAX_PLATFORMS": "cpu"}):
+            self.assertIsNone(launcher._plan_devices(None, 2))
+
+    def test_force_cpu(self):
+        plan, helper_env = launcher._plan_devices("cpu", 2)
+        self.assertEqual(plan, [("cpu", {"JAX_PLATFORMS": "cpu"})] * 2)
+        self.assertEqual(helper_env, {"JAX_PLATFORMS": "cpu"})
+
+
+def _backend_and_sum():
+    import jax
+
+    x = prix.array([1.0, 2.0, 3.0], src=0)
+    y = prix.array([0.5, 0.5, 0.5], src=1)
+    return jax.default_backend(), os.environ.get("JAX_PLATFORMS"), float((x * y).reconstruct().sum())
+
+
+class TestLaunchWithDevices(unittest.TestCase):
+    def test_device_cpu_and_list(self):
+        for device in ("cpu", ["cpu", "cpu"]):
+            backend, platforms, total = prix.run(_backend_and_sum, world_size=2, device=device)
+            self.assertEqual((backend, platforms), ("cpu", "cpu"))
+            self.assertAlmostEqual(total, 3.0, places=3)
+
+    def test_device_cpu_with_ttp_and_evaluator(self):
+        cfg = prix.cfg
+        old = cfg.mpc.provider
+        cfg.mpc.provider = "TTP"
+        try:
+            backend, _, total = prix.run(_backend_and_sum, world_size=2, device="cpu")
+        finally:
+            cfg.mpc.provider = old
+        self.assertEqual(backend, "cpu")
+        self.assertAlmostEqual(total, 3.0, places=3)
+        backend, _, total = prix.run(_backend_and_sum, world_size=2, device="cpu", mode="fission")
+        self.assertEqual(backend, "cpu")
+        self.assertAlmostEqual(total, 3.0, places=3)
+
+
+if __name__ == "__main__":
+    unittest.main()
