@@ -1,0 +1,227 @@
+{
+  "default": {
+    "title": "PriX default (Wave bior(5,3) J=5 + SIGMA TR + EGK, fss_bits=48)",
+    "mode": "default",
+    "config": {
+      "truncation": "egk",
+      "lut_indexing": "sigma",
+      "fss_prg": "splitmix64",
+      "fss_prg_rounds": 12
+    },
+    "primitives": {},
+    "sublayers": {},
+    "models": {
+      "bert_base": {
+        "time_s": 8.952791012998205,
+        "rounds": 69,
+        "online_bytes_1p": 69379968.0,
+        "key_bytes_1p": 429840128.0,
+        "key_bytes_1p_l128": 672167680.0,
+        "mae": 0.0006997324593056072,
+        "max_err": 0.004109084606170654,
+        "n_layers": 12,
+        "block_rounds": 69,
+        "total_rounds": 828,
+        "total_online_gb_1p": 0.832559616,
+        "total_online_gb_2p": 1.665119232,
+        "total_key_gb_1p": 5.158081536,
+        "total_key_gb_1p_l128": 8.06601216,
+        "block_time_s": 8.952791012998205,
+        "total_time_s": 107.43349215597846
+      }
+    }
+  },
+  "wave_det": {
+    "title": "Wave (2-rd Grotto DPF+DCF, lut_indexing=\"wave\")",
+    "mode": "wave",
+    "config": {
+      "truncation": "egk",
+      "lut_indexing": "wave",
+      "fss_prg": "splitmix64",
+      "fss_prg_rounds": 12
+    },
+    "primitives": {},
+    "sublayers": {},
+    "models": {
+      "bert_base": {
+        "time_s": 10.722126698994543,
+        "rounds": 64,
+        "online_bytes_1p": 64642944.0,
+        "key_bytes_1p": 549523200.0,
+        "key_bytes_1p_l128": 913125120.0,
+        "mae": 0.0028141088939810286,
+        "max_err": 0.015723228454589844,
+        "n_layers": 12,
+        "block_rounds": 64,
+        "total_rounds": 768,
+        "total_online_gb_1p": 0.775715328,
+        "total_online_gb_2p": 1.551430656,
+        "total_key_gb_1p": 6.5942784,
+        "total_key_gb_1p_l128": 10.95750144,
+        "block_time_s": 10.722126698994543,
+        "total_time_s": 128.66552038793452
+      }
+    }
+  },
+  "wave_sigma_tr": {
+    "title": "Wave + SIGMA TR (3-rd, lut_indexing=\"sigma\")",
+    "mode": "wave",
+    "config": {
+      "truncation": "egk",
+      "lut_indexing": "sigma",
+      "fss_prg": "splitmix64",
+      "fss_prg_rounds": 12
+    },
+    "primitives": {},
+    "sublayers": {},
+    "models": {
+      "bert_base": {
+        "time_s": 8.838579325005412,
+        "rounds": 69,
+        "online_bytes_1p": 69379968.0,
+        "key_bytes_1p": 483186432.0,
+        "key_bytes_1p_l128": 775714560.0,
+        "mae": 0.002816852172414156,
+        "max_err": 0.015377998352050781,
+        "n_layers": 12,
+        "block_rounds": 69,
+        "total_rounds": 828,
+        "total_online_gb_1p": 0.832559616,
+        "total_online_gb_2p": 1.665119232,
+        "total_key_gb_1p": 5.798237184,
+        "total_key_gb_1p_l128": 9.30857472,
+        "block_time_s": 8.838579325005412,
+        "total_time_s": 106.06295190006495
+      }
+    }
+  },
+  "sigma_ext": {
+    "title": "SIGMA + range-extended inv_sqrt (mode=\"sigma\", bior_scaled LayerNorm)",
+    "mode": "sigma",
+    "config": {
+      "truncation": "egk",
+      "lut_indexing": "sigma",
+      "fss_prg": "splitmix64",
+      "fss_prg_rounds": 12
+    },
+    "primitives": {},
+    "sublayers": {},
+    "models": {
+      "bert_base": {
+        "time_s": 13.583415033994243,
+        "rounds": 78,
+        "online_bytes_1p": 82036608.0,
+        "key_bytes_1p": 667223808.0,
+        "key_bytes_1p_l128": 1157932800.0,
+        "mae": 0.000557801086826501,
+        "max_err": 0.003098592162132263,
+        "n_layers": 12,
+        "block_rounds": 78,
+        "total_rounds": 936,
+        "total_online_gb_1p": 0.984439296,
+        "total_online_gb_2p": 1.968878592,
+        "total_key_gb_1p": 8.006685696,
+        "total_key_gb_1p_l128": 13.8951936,
+        "block_time_s": 13.583415033994243,
+        "total_time_s": 163.0009804079309
+      }
+    }
+  },
+  "curl": {
+    "title": "Curl (mode=\"curl\")",
+    "mode": "curl",
+    "config": {
+      "truncation": "egk",
+      "lut_indexing": "egk",
+      "fss_prg": "splitmix64",
+      "fss_prg_rounds": 12
+    },
+    "primitives": {},
+    "sublayers": {},
+    "models": {
+      "bert_base": {
+        "time_s": 25.139210994006135,
+        "rounds": 139,
+        "online_bytes_1p": 259768320.0,
+        "key_bytes_1p": 535883328.0,
+        "key_bytes_1p_l128": 535883328.0,
+        "mae": 0.019209120031553988,
+        "max_err": 0.09997868537902832,
+        "n_layers": 12,
+        "block_rounds": 139,
+        "total_rounds": 1668,
+        "total_online_gb_1p": 3.11721984,
+        "total_online_gb_2p": 6.23443968,
+        "total_key_gb_1p": 6.430599936,
+        "total_key_gb_1p_l128": 6.430599936,
+        "block_time_s": 25.139210994006135,
+        "total_time_s": 301.6705319280736
+      }
+    }
+  },
+  "shaft": {
+    "title": "SHAFT (mode=\"shaft\")",
+    "mode": "shaft",
+    "config": {
+      "truncation": "crypten",
+      "lut_indexing": "crypten",
+      "fss_prg": "splitmix64",
+      "fss_prg_rounds": 12
+    },
+    "primitives": {},
+    "sublayers": {},
+    "models": {
+      "bert_base": {
+        "time_s": 40.60801847401308,
+        "rounds": 100,
+        "online_bytes_1p": 459337728.0,
+        "key_bytes_1p": 759789568.0,
+        "key_bytes_1p_l128": 759789568.0,
+        "mae": 0.0014861188914812088,
+        "max_err": 0.009171485900878906,
+        "n_layers": 12,
+        "block_rounds": 100,
+        "total_rounds": 1200,
+        "total_online_gb_1p": 5.512052736,
+        "total_online_gb_2p": 11.024105472,
+        "total_key_gb_1p": 9.117474816,
+        "total_key_gb_1p_l128": 9.117474816,
+        "block_time_s": 40.60801847401308,
+        "total_time_s": 487.29622168815695
+      }
+    }
+  },
+  "_env": {
+    "git_commit": "e2080ee",
+    "prix_version": "0.2.1",
+    "host": "ugurbil.c.googlers.com",
+    "loadavg_1m": 4.29736328125,
+    "repeats": 3,
+    "n_prim": 1000,
+    "variants": [
+      "default",
+      "wave_det",
+      "wave_sigma_tr",
+      "sigma_ext",
+      "curl",
+      "shaft"
+    ],
+    "fss_prg": "splitmix64",
+    "fss_prg_rounds": null,
+    "backend": "cpu",
+    "devices": [
+      "cpu:0"
+    ],
+    "jax": "0.12.0",
+    "python": "3.13.15",
+    "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+    "timestamp": "2026-10-25T01:15:49",
+    "cpu": "AMD EPYC 7B12",
+    "net_profile": {
+      "name": "wan",
+      "latency_ms": 20.0,
+      "bandwidth_mbps": 100.0,
+      "method": "PriX TCP transport receive-side emulation (prix/communicator/tcp_communicator.py)"
+    }
+  }
+}
