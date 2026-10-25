@@ -122,8 +122,9 @@ On random weights every scheme in Table~\ref{tab:net} reaches a block MAE betwee
 \item \emph{Look-up-only activations} (Wave, default with LUT-only GELU): one table over $[-8, 8)$ wraps for the $0.06\%$ of ViT inputs outside it; evaluating $\mathrm{ReLU}(x) - T(|x|)$ with one comparison fixes ViT ($0.33 \to 0.0032$), while merely widening the table to $[-32, 32)$ does not ($0.087$).
 \item \emph{Small variances} (Gemma~2): an extra table window down to $2^{-16}$ fixes it ($0.028 \to 0.0063$).
 \item \emph{Ring overflow} (Gemma~3): squaring an entry of $4.2\cdot10^4$ at $f=16$ exceeds the $2^{61}$ bound of $\mathsf{TruncPr}$, so the error is random and no table setting helps. Normalising $(x-\mu)/2^s$ instead---the same result, with $4^s$ times smaller squares---with $s$ chosen per layer from one plaintext calibration pass, fixes it (normalised MAE $1.7\cdot10^3 \to \RwGemmaThreeTwoSevenZeroMDefaultNmae$).
+\item \emph{Amplified table error} (SIGMA on Gemma~2): attention-logit softcapping computes $50\tanh(x/50)$, so the error of SIGMA's zeroth-order $\tanh$ table (step $1/8$, error up to $\approx 0.06$) is multiplied by 50 on the logits; a first-order table fixes it ($0.27 \to 0.0068$).
 \end{itemize}
-Every failure is an input-range failure. The lesson for protocol designers is that a nonlinearity protocol needs an explicit, documented input range and a way to handle inputs outside it, and that the range must be validated on released checkpoints, not on random weights.
+Apart from the last case, every failure is an input-range failure; the last is a resolution failure that the architecture amplifies. The lesson for protocol designers is that a nonlinearity protocol needs an explicit, documented input range and a way to handle inputs outside it, and that the range must be validated on released checkpoints, not on random weights.
 
 \section{RQ3: Composition}
 \label{sec:composition}
