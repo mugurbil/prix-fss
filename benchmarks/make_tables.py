@@ -118,6 +118,14 @@ def texsci(x):
     return f"{m}\\text{{e}}{int(e)}"
 
 
+_DIGIT_WORDS = ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"]
+
+
+def _dw(s):
+    """Spells digits out ('Gemma 3' -> 'GemmaThree') so macro names stay distinct after stripping."""
+    return "".join(_DIGIT_WORDS[int(c)] if c.isdigit() else c for c in str(s))
+
+
 def macro(name, value):
     name = re.sub(r"[^A-Za-z]", "", name)
     MACROS[name] = value
@@ -579,10 +587,10 @@ def ring_sweep_tables(d):
             v = f"{mae:.2g}" if mae < 1e3 else "diverges"
             mc.append(f"{v} {'✓' if ok else '✗'}")
             tc.append(f"{v}" + ("" if ok else r"$^{\times}$"))
-            macro(f"Ring{m.title().replace('_', '')}F{f}Mae", v)
-            macro(f"Ring{m.title().replace('_', '')}F{f}Ok", "yes" if ok else "no")
+            macro(_dw(f"Ring{m.title().replace('_', '')}F{f}Mae"), v)
+            macro(_dw(f"Ring{m.title().replace('_', '')}F{f}Ok"), "yes" if ok else "no")
             if mx is not None:
-                macro(f"Ring{m.title().replace('_', '')}F{f}MaxLog", f"{mx:.1f}")
+                macro(_dw(f"Ring{m.title().replace('_', '')}F{f}MaxLog"), f"{mx:.1f}")
         md.append(f"| {label} | " + " | ".join(mc) + " |")
         tex.append(f"{label} & " + " & ".join(tc) + r" \\")
     write(os.path.join(TABLES, "ring_sweep.tex"),
@@ -657,7 +665,7 @@ def modern_tables():
             cells_md.append(f"{t:.2f} / {e:.2g}")
             et = f"{e:.2g}" if e < 0.1 else f"\\textbf{{{e:.2g}}}"
             cells_tex.append(f"{t:.1f} / {et}")
-            tag = label.split(",")[0].replace(" ", "").replace(".", "").replace("/", "").replace("-", "")
+            tag = _dw(label.split(",")[0].replace(" ", "").replace(".", "p").replace("/", "").replace("-", ""))
             tag += "Full" if m.endswith("_full") else ""
             ktag = k.title().replace("_", "")
             macro(f"Modern{tag}{ktag}S", f"{t:.2f}")
@@ -698,7 +706,8 @@ def real_weight_tables():
             val = f"{r['mae']:.2g}" if r["mae"] < 1e4 else f"{r['mae']:.0e}"
             cm.append(f"**{val}**" if bad else val)
             ct.append(f"\\textbf{{{val}}}" if bad else val)
-            macro(f"Rw{lab.split()[0].replace('.', '')}{v.title().replace('_', '')}Mae", val)
+            macro(_dw(f"Rw{lab.replace(' ', '').replace('.', 'p').replace('/', '').replace('-', '')}{v.title().replace('_', '')}Mae"), val)
+            macro(_dw(f"Rw{lab.replace(' ', '').replace('.', 'p').replace('/', '').replace('-', '')}{v.title().replace('_', '')}Nmae"), f"{r['nmae']:.1g}")
         md.append(f"| {lab} | {e['x_max_abs']:.0f} | " + " | ".join(cm) + " |")
         tex.append(f"{lab} & {e['x_max_abs']:.0f} & " + " & ".join(ct) + r" \\")
     write(os.path.join(TABLES, "real_weights.tex"),

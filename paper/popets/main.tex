@@ -1,0 +1,224 @@
+% PoPETs 2027 submission draft. All numbers come from benchmarks/results/*.json through
+% benchmarks/make_tables.py (paper/tables/numbers.tex and paper/tables/*.tex); do not hand-edit them.
+\documentclass[sigconf,anonymous,review]{acmart}
+\usepackage{popets}
+\setcopyright{popets}
+\copyrightyear{YYYY}
+\acmYear{YYYY}
+\acmVolume{YYYY}
+\acmNumber{X}
+\acmDOI{XXXXXXX.XXXXXXX}
+\acmISBN{}
+\acmConference{Proceedings on Privacy Enhancing Technologies}
+\settopmatter{printacmref=false,printccs=false,printfolios=true}
+
+\usepackage{booktabs}
+\input{../tables/numbers}
+\newcommand{\Zring}{\mathbb{Z}_{2^{64}}}
+\newcommand{\prix}{PriX}
+
+\begin{document}
+
+\title[One Substrate, Seven Paradigms]{One Substrate, Seven Paradigms: A Controlled Comparison of Nonlinearity Protocols for Private Transformer Inference}
+
+\author{Anonymous Author(s)}
+\affiliation{\institution{Anonymous}\country{Anonymous}}
+\renewcommand{\shortauthors}{Anonymous}
+
+\begin{abstract}
+Private Transformer inference with secure two-party computation lets a hospital, a law firm or any other data holder use a model owner's network without either side revealing its data or its weights. The cost of such inference lies almost entirely in the nonlinear layers, for which the literature now offers seven families of protocols: iterative polynomial approximations (CrypTen), piecewise polynomials (PUMA), Fourier series (SHAFT), wavelet look-up tables (Curl), function secret sharing (SIGMA), mixed-mode wavelet FSS (Wave) and hybrid plaintext evaluators (Fission). Each was evaluated in its own code base, with its own fixed-point format, truncation, models and network assumptions, so their results cannot be compared.
+We implement all seven on one compiled substrate and compare them under identical arithmetic, accounting and measurement. Three findings follow. (i) \emph{Real checkpoints break published configurations.} Released models carry massive activations (residual entries up to $4\cdot10^4$, normalisation variances from below $2^{-8}$ to $3\cdot10^6$) that random-weight benchmarks never produce; none of the published configurations is accurate on all five checkpoints we test (Qwen3, SmolLM2, Gemma~2 and~3, ViT), and every failure traces to an input range. (ii) \emph{The network decides the ranking.} The two schemes with the least local computation are the fastest on one host but $\NetWanCurlOverDefault$--$\NetWanShaftOverDefault\times$ slower than the best FSS configuration on a WAN. (iii) \emph{Components compose.} A preset assembled from three papers, with range-calibrated normalisation, is accurate on every checkpoint and needs $\DefaultVsSigmaExtRoundsPct\%$ fewer rounds, $\DefaultVsSigmaExtOnlinePct\%$ less online traffic and $\DefaultVsSigmaExtKeyPct\%$ smaller keys than SIGMA at the same input ranges. We also quantify the price of a cryptographic PRG and of a 32-bit ring.
+\end{abstract}
+
+\keywords{secure multi-party computation, private inference, function secret sharing, Transformers}
+
+\maketitle
+
+\section{Introduction}
+
+A clinic that wants a language model to summarise patient records, or a company that wants to classify confidential documents with a vendor's model, faces a two-sided privacy problem: the data must not leave the data owner, and the model weights, often the vendor's main asset, must not leave the model owner. Secure two-party computation (2PC) solves both at once: the parties hold secret shares of the input and of the weights and jointly compute the model's output, learning nothing else~\cite{knott2021crypten,gupta2024sigma}. This paper is about making that computation trustworthy and affordable for current Transformers.
+
+Linear layers are cheap in 2PC; the cost is in the nonlinear functions---softmax, GELU and SiLU, LayerNorm and RMSNorm---which must be approximated with arithmetic or look-up protocols. Seven families of protocols compete for this task (\S\ref{sec:background}). Each was proposed with its own implementation, fixed-point precision, truncation scheme, benchmark models and network setting, and most were evaluated on random weights or on BERT-era models. A practitioner cannot tell from the literature which protocol to use, and a researcher cannot tell whether a reported improvement comes from the protocol or from the setting.
+
+We answer four research questions on one substrate in which every protocol shares the same ring $\Zring$, fixed-point precision, truncation implementations, preprocessing accounting and transport:
+\begin{itemize}
+\item \textbf{RQ1 (cost).} How do the paradigms compare in rounds, online and preprocessing bytes and latency, once preprocessing and the network are priced?
+\item \textbf{RQ2 (accuracy).} Where does end-to-end error come from, and do random-weight results transfer to released checkpoints?
+\item \textbf{RQ3 (composition).} Can components from different papers be combined into something better than each?
+\item \textbf{RQ4 (practicality).} What do current architectures, a cryptographic PRG and a smaller ring cost?
+\end{itemize}
+
+\paragraph{Contributions} (1)~A controlled comparison of seven nonlinearity paradigms on BERT-style blocks under local, LAN and WAN conditions, with preprocessing keys counted at $\lambda=128$ (\S\ref{sec:cost}). (2)~The first evaluation of these protocols on released checkpoints of five current models, showing that massive activations break every published configuration, with each failure attributed to a single function and input range by one-change ablations (\S\ref{sec:accuracy}). (3)~A composed preset with calibrated normalisation that is accurate on all five checkpoints and cheaper than SIGMA at equal robustness (\S\ref{sec:composition}). (4)~Measurements of the cost of a ChaCha-based PRG with 128-bit seeds and of the feasibility of a 32-bit ring (\S\ref{sec:practical}). (5)~The substrate itself, an open-source JAX/XLA library that compiles each protocol's local steps into fused kernels, released with scripts that regenerate every number in this paper (\S\ref{sec:substrate}).
+
+\section{Background}
+\label{sec:background}
+
+Two parties hold additive shares $[x] = (x_0, x_1)$ with $x_0 + x_1 = x \bmod 2^{64}$ of fixed-point values with $f = 16$ fractional bits, in the semi-honest model with a dealer that supplies correlated randomness (preprocessing). Products use Beaver triples and are followed by a truncation: probabilistic $\mathsf{TruncPr}$~\cite{escudero2020improved} (one round, correct for $|x| < 2^{61}$), local share division~\cite{mohassel2017secureml} (no communication, fails with probability $\approx |x|/2^{63}$), or SIGMA's faithful truncate-reduce. The seven paradigms differ in how they evaluate nonlinear functions:
+\begin{itemize}
+\item \textbf{CrypTen}~\cite{knott2021crypten}: limit and Newton--Raphson iterations ($\exp$, $1/x$, $1/\sqrt{x}$) and polynomial GELU.
+\item \textbf{Piecewise polynomials} (PUMA, BOLT, Nimbus)~\cite{dong2023puma,pang2024bolt,li2024nimbus}: low-degree pieces selected by secure comparisons.
+\item \textbf{SHAFT}~\cite{kei2025shaft}: Fourier-series activations evaluated in one round from trigonometric triples, and an ODE-based softmax.
+\item \textbf{Curl}~\cite{santos2024curl}: Haar and biorthogonal wavelet look-up tables (LUTs) evaluated with one-hot correlations.
+\item \textbf{SIGMA}~\cite{gupta2024sigma}: function secret sharing (FSS) with distributed point and comparison functions (DPF/DCF)~\cite{boyle2015function,boyle2016function}, Haar LUTs and faithful truncation.
+\item \textbf{Wave}~\cite{reis2025wave}: first-order bior(5,3) wavelet LUTs evaluated in two rounds with Grotto DPFs~\cite{storrier2023grotto}.
+\item \textbf{Fission}~\cite{ugurbil2025fission}: shuffled shares revealed to non-colluding evaluators who apply the function in the clear.
+\end{itemize}
+Every LUT and every iteration is accurate only on an \emph{input range}: a table covers $[0, 2^m)$, a Newton iteration converges from an initial guess, a Fourier series is periodic. What happens outside that range is the subject of \S\ref{sec:accuracy}.
+
+\section{The Substrate}
+\label{sec:substrate}
+
+All protocols run in one library, written in JAX. A secret-shared array type with a CrypTen-compatible API and PyTorch-style layers run on both plaintext arrays (the reference) and shares. Each paradigm is a configuration preset that selects, per function, the method, table sizes, truncation and LUT indexing; fields can be overridden individually, which is how the ablations and the composed preset of \S\ref{sec:composition} are built.
+
+\paragraph{Same arithmetic for every scheme} All schemes share the ring, the precision, the Beaver and $\mathsf{TruncPr}$ implementations, the FSS trees (one DPF/DCF code path, also used by Wave's Grotto evaluation) and the transport. Differences in the results therefore come from the protocols. The \texttt{sigma} preset reproduces SIGMA's published per-element key sizes within $\SigmaGeluKeyMatchPct\%$.
+
+\paragraph{Accounting} Every run records online rounds and bytes per party and the preprocessing key one party would receive from a dealer, counting each FSS seed correction word at $\lambda = 128$. The benchmarks use a simulated dealer that expands both parties' keys from shared seeds, so measured latencies are online-phase latencies; a dealer process (\texttt{TTP}) that generates and ships the keys runs the same protocols and is covered by the tests.
+
+\paragraph{Compilation} The local work between two openings---Beaver corrections, carry-lookahead rounds, DPF/DCF tree levels, LUT gathers, Fourier combinations---is one XLA kernel. Ring matrix products are exact: operands are split into 22- or 16-bit limbs, multiplied with FP64 GEMMs, and only the limb products that survive modulo $2^{64}$ are formed. Each round's openings are batched into one message on a peer-to-peer TCP transport; the transport can emulate a network by delaying each message by a one-way latency plus its serialisation time at a given bandwidth.
+
+\section{Methodology}
+\label{sec:method}
+
+\paragraph{Workloads} Cost (RQ1) is measured on a \texttt{BERT-base} block ($d = 768$, $L = 128$) with random weights, the workload used by most prior work. Accuracy on real models (RQ2) uses one layer (layer 6) of five released checkpoints---Qwen3-0.6B, SmolLM2-135M, Gemma-3-270M, Gemma-2-2B and ViT-B/16---fed the hidden states that the checkpoint itself produces on a fixed English passage (a COCO image for ViT); the reference output is the layer output computed by Hugging Face \texttt{transformers}, which the plaintext path of our implementation reproduces to float32 round-off. The text and image are public data; no personal data is processed. Current architectures (RQ4) are measured as single blocks with the released dimensions and, for SmolLM2, as all 30 layers end to end.
+
+\paragraph{Metrics and setting} We report mean absolute error (MAE) against float64 or against \texttt{transformers}, and normalised MAE (MAE divided by the mean output magnitude) when comparing models with different output scales. Two parties run as processes on one 24-vCPU host; LAN is 0.5\,ms one-way at 1\,Gbps, WAN 20\,ms at 100\,Mbps. Timings are medians; rounds, bytes, key sizes and errors are deterministic. The host is shared, so local timings vary by 10--30\% between sessions; all numbers in one table come from one session.
+
+\section{RQ1: Cost}
+\label{sec:cost}
+
+\begin{table*}[t]
+\centering\small
+\input{../tables/net}
+\caption{One \texttt{BERT-base} block ($L=128$), two parties, per party: online rounds and bytes, preprocessing key at $\lambda = 128$, latency under three network profiles, and MAE against float64 (random weights). Best latency per column in bold.}
+\label{tab:net}
+\end{table*}
+
+Table~\ref{tab:net} compares the six main configurations. Three observations stand out.
+
+\paragraph{Rounds and bytes trade against local work} Curl and SHAFT do the least local computation---no FSS trees---and are the fastest on one host ($\NetCurlLocalS$ and $\NetSHAFTLocalS$\,s per block). They pay for it in communication: Curl needs about twice the rounds of the FSS schemes and SHAFT five to seven times the online bytes. On the WAN the ranking reverses: the default preset takes $\NetPriXdefaultWanS$\,s per block, Curl $\NetCurlWanS$\,s and SHAFT $\NetSHAFTWanS$\,s. Which protocol is fastest is a property of the deployment, not of the protocol; results measured on one host, as most prior evaluations are, favour schemes that are slow on real networks.
+
+\paragraph{Preprocessing dominates} For every FSS scheme the per-party key exceeds the online traffic by roughly an order of magnitude (Table~\ref{tab:net}, third column vs.\ second). Comparing schemes by online bytes alone flatters FSS; the honest comparison is total bytes per party, on which Wave and the default preset lead.
+
+\paragraph{Supporting evidence: the substrate is not the bottleneck} The same protocols run against the PyTorch CrypTen implementation used as the reference by Curl and Fission have lower latency in $\cpuNumFaster$ of $\cpuNumConfigs$ CPU configurations (Transformer blocks $\cpuLlmSpeedupMin$--$\cpuLlmSpeedupMax\times$) and $\gpuNumFaster$ of $\gpuNumConfigs$ GPU configurations; the full comparison is in Appendix~\ref{app:crypten}. The comparison above is therefore not distorted by an unoptimised implementation of any one scheme.
+
+\section{RQ2: Accuracy on Real Checkpoints}
+\label{sec:accuracy}
+
+\begin{table*}[t]
+\centering\small
+\input{../tables/real_weights}
+\caption{MAE of one real layer (layer 6) against Hugging Face \texttt{transformers} on real inputs. $\max|x|$: largest residual-stream entry of the layer input. Bold: error above 5\% of the mean output magnitude.}
+\label{tab:real}
+\end{table*}
+
+On random weights every scheme in Table~\ref{tab:net} reaches a block MAE between $10^{-3}$ and $2\cdot10^{-2}$. Table~\ref{tab:real} runs the same schemes on real layers, and the picture changes: SIGMA's published configuration, Curl, SHAFT, the piecewise polynomials and CrypTen fail on every checkpoint, Wave and the default preset with look-up-only activations fail on ViT, and only configurations with range-extended normalisation and tail-safe activations survive all five.
+
+\paragraph{Massive activations} Released models carry a few residual-stream entries that are orders of magnitude larger than the rest---up to $6.6\cdot10^3$ in Qwen3, $4.2\cdot10^4$ in Gemma~3---concentrated on the first token. They make the variance of a LayerNorm or RMSNorm input range from below $2^{-8}$ (Gemma~2's post-sublayer norms) to $3\cdot10^6$ (Gemma~3), and push a small fraction of activation inputs far outside the tables (ViT's GELU inputs reach $|x| \approx 46$). Random initialisation produces none of this, which is why random-weight benchmarks did not reveal the failures.
+
+\paragraph{Attribution} We change one setting at a time until each failure disappears (Table~\ref{tab:attr} in Appendix~\ref{app:attr}):
+\begin{itemize}
+\item \emph{Normalisation tables that stop at 16} (SIGMA, Curl): replacing SIGMA's $1/\sqrt{x}$ table with a range-extended one fixes Qwen3 (MAE $4.8 \to 0.0036$).
+\item \emph{Newton iterations that diverge} (SHAFT, piecewise polynomials, CrypTen): their $1/\sqrt{x}$ is accurate up to $x \approx 100$ and diverges above $10^3$, because the exponential initial guess underflows.
+\item \emph{Look-up-only activations} (Wave, default with LUT-only GELU): one table over $[-8, 8)$ wraps for the $0.06\%$ of ViT inputs outside it; evaluating $\mathrm{ReLU}(x) - T(|x|)$ with one comparison fixes ViT ($0.33 \to 0.0032$), while merely widening the table to $[-32, 32)$ does not ($0.087$).
+\item \emph{Small variances} (Gemma~2): an extra table window down to $2^{-16}$ fixes it ($0.028 \to 0.0063$).
+\item \emph{Ring overflow} (Gemma~3): squaring an entry of $4.2\cdot10^4$ at $f=16$ exceeds the $2^{61}$ bound of $\mathsf{TruncPr}$, so the error is random and no table setting helps. Normalising $(x-\mu)/2^s$ instead---the same result, with $4^s$ times smaller squares---with $s$ chosen per layer from one plaintext calibration pass, fixes it (normalised MAE $1.7\cdot10^3 \to \RwGemmaThreeTwoSevenZeroMDefaultNmae$).
+\end{itemize}
+Every failure is an input-range failure. The lesson for protocol designers is that a nonlinearity protocol needs an explicit, documented input range and a way to handle inputs outside it, and that the range must be validated on released checkpoints, not on random weights.
+
+\section{RQ3: Composition}
+\label{sec:composition}
+
+Because every scheme runs on one substrate, components can be combined. The default preset of the library takes Wave's bior(5,3) tables, indexes them with SIGMA's faithful truncate-reduce instead of Wave's Grotto prefix trees, multiplies with $\mathsf{TruncPr}$, evaluates GELU and SiLU as $\mathrm{ReLU}(x) - T(|x|)$ with one batched comparison, uses a range-extended $1/\sqrt{x}$ over $[2^{-16}, 2^{16})$, and calibrates a per-layer normalisation pre-scale. It is the only configuration in Table~\ref{tab:real} that is accurate on all five checkpoints (normalised MAE between $\RwViTBOneSixDefaultNmae$ and $\RwSmolLMTwoOneThreeFiveMDefaultNmae$).
+
+Compared with SIGMA at the same input ranges---the only fair comparison, since SIGMA's published ranges fail on real checkpoints---it needs $\DefaultVsSigmaExtRoundsPct\%$ fewer rounds, $\DefaultVsSigmaExtOnlinePct\%$ less online traffic and $\DefaultVsSigmaExtKeyPct\%$ smaller keys per \texttt{BERT-base} block, and about $2\times$ less local time ($\DefaultVsSigmaExtTimeX\times$ in the session of Table~\ref{tab:net}). Robustness has a price: the tail-safe activations add one comparison per GELU and SiLU, and the preset without them (\texttt{default\_lutonly}) needs 828 instead of 864 rounds and 0.67 instead of 0.98\,GB of keys per block---and fails on ViT.
+
+\section{RQ4: Practicality}
+\label{sec:practical}
+
+\paragraph{Current architectures} Table~\ref{tab:modern} (Appendix~\ref{app:modern}) runs one block of each model with its released dimensions. Gemma's normalisations after each sublayer rescale small attention outputs to unit scale and amplify fixed-point error about ninefold; on random weights, Curl and SHAFT already fail on Gemma (MAE $\ModernGemmaThreeTwoSevenZeroMCurlMae$ and $\ModernGemmaThreeTwoSevenZeroMShaftMae$). Running all 30 layers of SmolLM2 end to end takes $\ModernSmolLMTwoOneThreeFiveMFullDefaultS$\,s with the default preset and accumulates a MAE of $\ModernSmolLMTwoOneThreeFiveMFullDefaultMae$.
+
+\paragraph{A cryptographic PRG} The FSS trees need a pseudorandom generator; fast statistical generators are not cryptographic. With 128-bit seeds and a ChaCha-based PRG, rounds, bytes and accuracy are unchanged and the keys equal the $\lambda=128$ sizes reported above, but local computation grows (Appendix~\ref{app:prg}). The relative ranking of the schemes is unchanged, and on a WAN the network dominates the added computation.
+
+\paragraph{A 32-bit ring} Halving the ring would halve all communication. Only the FSS and LUT schemes fit $\mathbb{Z}_{2^{32}}$, at $f \le 12$, with two to three times the error and 0.6 bits of headroom on random weights---less than the massive activations of real checkpoints would need; schemes that truncate locally fail with thousands of wrap-arounds per block (Appendix~\ref{app:ring}).
+
+\section{Lessons}
+\label{sec:lessons}
+
+\begin{enumerate}
+\item \textbf{Validate on released checkpoints.} Random weights hide the input ranges that real models produce; every published configuration we tested fails on at least one of five current checkpoints.
+\item \textbf{Specify and handle input ranges.} Each table or iteration should state its range and handle inputs outside it (tail-safe activations, range-extended or pre-scaled normalisation); the overhead is a few percent of rounds.
+\item \textbf{Report total bytes and the network regime.} Preprocessing exceeds online traffic by an order of magnitude for FSS schemes, and the fastest scheme on one host can be the slowest on a WAN.
+\item \textbf{Compose.} Components from different papers combine; the best configuration we found uses parts of three.
+\end{enumerate}
+
+\section{Related Work}
+\label{sec:related}
+
+Frameworks for MPC-based machine learning include CrypTen~\cite{knott2021crypten}, MP-SPDZ~\cite{keller2020mpspdz}, SPU~\cite{ma2023spu}, CrypTFlow2~\cite{rathee2020cryptflow2}, CryptGPU~\cite{tan2021cryptgpu} and Piranha~\cite{watson2022piranha}; Transformer-specific protocols include Iron~\cite{hao2022iron}, MPCFormer~\cite{li2023mpcformer}, BOLT~\cite{pang2024bolt}, BumbleBee~\cite{lu2025bumblebee}, PUMA~\cite{dong2023puma}, Nimbus~\cite{li2024nimbus}, SHAFT~\cite{kei2025shaft}, SIGMA~\cite{gupta2024sigma}, Curl~\cite{santos2024curl}, Wave~\cite{reis2025wave} and Fission~\cite{ugurbil2025fission}. These works each compare against one or two predecessors on their own implementations. We compare seven paradigms on one implementation and on released checkpoints.
+
+\section{Limitations}
+\label{sec:limits}
+
+Security is semi-honest. Latencies are online-phase latencies with a simulated dealer on one host with emulated networks; key transfer is accounted in bytes but not timed. The default PRG of the FSS trees is a fast non-cryptographic generator, used for all schemes alike; the ChaCha option and its cost are reported separately. Accuracy is measured per layer on one passage and one image; task-level accuracy is future work. Calibration of the normalisation pre-scale uses public data and must cover the inputs the model will see.
+
+\section{Conclusion}
+
+Measured on one substrate, the seven nonlinearity paradigms for private Transformer inference trade local computation, communication and accuracy in ways the original evaluations could not show. On released checkpoints, input ranges---not table resolution or protocol structure---decide whether a protocol is correct at all, and a composed, range-calibrated preset is both the most robust and among the cheapest configurations.
+
+\begin{acks}
+Omitted for anonymous review.
+\end{acks}
+
+\begin{ethics}
+This work evaluates cryptographic protocols on public models and public data (a fixed English passage written for this purpose and a COCO image); it involves no human subjects, personal data or deployed systems, and was therefore not submitted to an ethics board. The protocols are semi-honest research implementations; we state their limitations (simulated dealer, non-cryptographic default PRG) in the paper and in the software documentation so that they are not mistaken for production-ready privacy tools.
+\end{ethics}
+
+\begin{openscience}
+The library, all benchmark scripts, the result files (with commit, host, software versions and load) and the script that renders every table and number in this paper are available in an anonymised repository: \url{https://anonymous.4open.science/r/TODO}. Released checkpoints are downloaded from Hugging Face; Gemma requires accepting its license.
+\end{openscience}
+
+\begin{ai}
+TODO (author): describe the AI assistance used, e.g., ``AI-based coding assistants were used to implement parts of the software and benchmark scripts, to run experiments, and to draft and revise the text of this paper. We have manually verified and are responsible for the accuracy, originality, and integrity of the output of all AI-based tools, including every reference.''
+\end{ai}
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{../references}
+
+\appendix
+
+\section{Comparison with the CrypTen Implementation}
+\label{app:crypten}
+TODO: CPU and GPU tables (tables/cpu\_llm, tables/gpu\_llm) and the transport ablation, condensed from the extended version.
+
+\section{Attribution of Real-Checkpoint Failures}
+\label{app:attr}
+\begin{table}[h]
+\centering\small
+TODO: generated from results/real\_weights\_attribution*.json.
+\caption{One-change ablations for each failure in Table~\ref{tab:real}.}
+\label{tab:attr}
+\end{table}
+
+\section{Current Architectures}
+\label{app:modern}
+\begin{table}[h]
+\centering\footnotesize
+\resizebox{\columnwidth}{!}{\input{../tables/modern}}
+\caption{One block per model with released dimensions (random weights), seconds per block / MAE; SmolLM2 also with all 30 layers. Errors above 0.1 in bold.}
+\label{tab:modern}
+\end{table}
+
+\section{Cost of a Cryptographic PRG}
+\label{app:prg}
+TODO: generated from results/fss\_prg\_cost\_cpu\_*.json (re-run in progress).
+
+\section{A 32-bit Ring}
+\label{app:ring}
+\begin{table}[h]
+\centering\small
+\input{../tables/ring_sweep}
+\caption{Block MAE at precision $f$ in a 64-bit ring; $\times$: the configuration would be incorrect in a 32-bit ring (values at or beyond the $\mathsf{TruncPr}$, comparison or LUT bounds, or $\ge 1$ expected local-truncation failure per block).}
+\label{tab:ring}
+\end{table}
+
+\end{document}

@@ -76,7 +76,7 @@ Table~\ref{tab:net} runs one \texttt{BERT-base} block ($L = 128$, two parties) i
 \label{tab:net}
 \end{table}
 
-The model zoo covers current open architectures. Table~\ref{tab:modern} runs one block of Gemma~3, Gemma~2 (attention-logit softcapping), Qwen3 (grouped-query attention with QK-norm), SmolLM2 and ViT-B/16 with their released dimensions, and all 30 layers of SmolLM2 end to end ($\ModernSmolLMMFullDefaultS$\,s measured, consistent with $30\times$ the single-block time). Such a sweep surfaces architecture effects that single-model papers do not report: Gemma's post-sublayer normalizations amplify fixed-point error, and several schemes whose approximations assume narrow input ranges fail on some architectures (bold).
+The model zoo covers current open architectures. Table~\ref{tab:modern} runs one block of Gemma~3, Gemma~2 (attention-logit softcapping), Qwen3 (grouped-query attention with QK-norm), SmolLM2 and ViT-B/16 with their released dimensions, and all 30 layers of SmolLM2 end to end ($\ModernSmolLMTwoOneThreeFiveMFullDefaultS$\,s measured, consistent with $30\times$ the single-block time). Such a sweep surfaces architecture effects that single-model papers do not report: Gemma's post-sublayer normalizations amplify fixed-point error, and several schemes whose approximations assume narrow input ranges fail on some architectures (bold).
 
 \begin{table}[t]
 \centering\small
