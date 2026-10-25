@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""
+Per-party time breakdown of an MPC computation.
+
+Inside a party function (e.g. one passed to `prix.run`):
+
+    import prix.profiling
+
+    with prix.profiling.profile() as prof:
+        y = model(x).reconstruct()
+    parties = prof.gather()          # collective: list of PartyProfile, one per party
+
+Each PartyProfile splits the party's wall-clock time into
+  - comm_ms:    time inside communication calls, i.e. waiting for the other parties (whose
+                compute is on the critical path) plus transfer,
+  - preproc_ms: generating correlated randomness (Beaver triples, FSS keys, ...), minus any
+                communication it performed,
+  - local_ms:   everything else on this party: its share arithmetic, kernels, Python overhead.
+
+JAX dispatches device work asynchronously, so with `sync=True` (default) the profiler waits for
+device results at phase boundaries (outputs of each randomness call, inputs of each
+communication call) to attribute device time to the phase that issued it. This adds a little
+overhead; use the profile to find bottlenecks, and time unprofiled runs for headline numbers.
+"""
+
+import contextlib
+import dataclasses
+import time
+
+import jax
+import numpy as np
+
+_PREPROC_PREFIXES = ("generate_", "square", "wrap_rng", "B2A_rng", "egk_")
+_BACKENDS = ("cpu", "gpu", "tpu")
+
+
+@dataclasses.dataclass
+class PartyProfile:
+    rank: int
+    backend: str
+    total_ms: float
+    comm_ms: float
+    preproc_ms: float
+    rounds: int
+    mbytes: float
+
+    @property
+    def local_ms(self):
+        return max(0.0, self.total_ms - self.comm_ms - self.preproc_ms)
+
+    def row(self):
+        return (
+            f"party {self.rank} ({self.backend}): total {self.total_ms:9.1f} ms | "
+            f"comm wait {self.comm_ms:9.1f} | randomness {self.preproc_ms:8.1f} | "
+            f"local compute {self.local_ms:9.1f} | {self.rounds:5d} rounds {self.mbytes:9.2f} MB sent"
+        )
+
+
+class _Profile:
+    def __init__(self):
+        self.result = None
+
+    def gather(self):
+        """Collective: every party's PartyProfile (call on all parties, after the `with` block)."""
+        import prix
+        from prix import communicator as comm
+
+        r = self.result
+        mine = np.array(
+            [r.total_ms, r.comm_ms, r.preproc_ms, r.rounds, r.mbytes, _BACKENDS.index(r.backend)],
+            dtype=np.float64,
+        )
+        out = []
+        for src in range(comm.get().get_world_size()):
+            v = np.asarray(prix.array(mine, src=src).reconstruct(), dtype=np.float64)
+            out.append(
+                PartyProfile(src, _BACKENDS[int(round(v[5]))], float(v[0]), float(v[1]), float(v[2]),
+                             int(round(v[3])), float(v[4]))
+            )
+        return out
+
+
+def _preproc_method_names(cls):
+    return [
+        n for n in dir(cls)
+        if (n.startswith(_PREPROC_PREFIXES) or n.endswith("_and_pre")) and callable(getattr(cls, n, None))
+    ]
+
+
+@contextlib.contextmanager
+def profile(sync=True):
+    """Profiles the enclosed MPC code on this party; see the module docstring."""
+    from prix import communicator as comm
+    from prix.communicator.communicator import Communicator, _block_until_ready
+    from prix.provider import get_default_provider
+
+    c = comm.get()
+    cls = type(get_default_provider())
+    state = {"depth": 0, "preproc": 0.0}
+
+    def wrap(fn):
+        def timed(self, *args, **kwargs):
+            if state["depth"]:
+                return fn(self, *args, **kwargs)
+            state["depth"] += 1
+            comm0, t0 = c.comm_time, time.perf_counter()
+            try:
+                out = fn(self, *args, **kwargs)
+                if sync:
+                    _block_until_ready(out)
+                return out
+            finally:
+                state["depth"] -= 1
+                state["preproc"] += (time.perf_counter() - t0) - (c.comm_time - comm0)
+
+        return timed
+
+    patched = {}
+    for name in _preproc_method_names(cls):
+        patched[name] = cls.__dict__.get(name)
+        setattr(cls, name, wrap(getattr(cls, name)))
+    old_verbose, old_sync = Communicator.is_verbose(), Communicator.sync_before_timing
+    Communicator.set_verbosity(True)
+    Communicator.sync_before_timing = bool(sync)
+    rounds0, bytes0, comm0 = c.comm_rounds, c.comm_bytes, c.comm_time
+    prof = _Profile()
+    t0 = time.perf_counter()
+    try:
+        yield prof
+    finally:
+        total = time.perf_counter() - t0
+        Communicator.set_verbosity(old_verbose)
+        Communicator.sync_before_timing = old_sync
+        for name, orig in patched.items():
+            if orig is None:
+                delattr(cls, name)
+            else:
+                setattr(cls, name, orig)
+        prof.result = PartyProfile(
+            rank=c.get_rank(),
+            backend=jax.default_backend(),
+            total_ms=1e3 * total,
+            comm_ms=1e3 * (c.comm_time - comm0),
+            preproc_ms=1e3 * state["preproc"],
+            rounds=int(c.comm_rounds - rounds0),
+            mbytes=(c.comm_bytes - bytes0) / 1e6,
+        )

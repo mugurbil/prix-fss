@@ -18,6 +18,9 @@ class Communicator:
 
     BYTES_PER_ELEMENT = 8
     __verbosity = False
+    # When True (set by prix.profiling), verbose logging first waits for the device work
+    # producing a call's arguments, so comm_time measures only waiting + transfer.
+    sync_before_timing = False
 
     @classmethod
     def is_verbose(cls):
@@ -173,6 +176,20 @@ def _num_elements(x):
     return 1
 
 
+def _block_until_ready(tree):
+    """Waits for every JAX array (or PriX Array share) inside nested lists / tuples / dicts."""
+    if hasattr(tree, "share"):
+        tree = tree.share
+    if hasattr(tree, "block_until_ready"):
+        tree.block_until_ready()
+    elif isinstance(tree, (list, tuple)):
+        for item in tree:
+            _block_until_ready(item)
+    elif isinstance(tree, dict):
+        for item in tree.values():
+            _block_until_ready(item)
+
+
 def _logging(func):
     """Decorator that performs logging of communication statistics."""
 
@@ -196,6 +213,8 @@ def _logging(func):
                 first_arg = args[0] if args else None
                 self._log_communication(_num_elements(first_arg))
 
+            if Communicator.sync_before_timing:
+                _block_until_ready((args, kwargs))
             tic = timeit.default_timer()
             result = func(self, *args, **kwargs)
             toc = timeit.default_timer()
