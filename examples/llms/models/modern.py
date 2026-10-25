@@ -19,10 +19,11 @@ the released checkpoints (see `MODERN_BLOCKS`). What each one adds to the protoc
     run all 30 layers end to end.
   - `ViTBlock`     (ViT-B/16, also the SigLIP-B/16 vision tower): pre-LN encoder, 197 tokens.
 
-Simplifications, identical in the plaintext reference and under MPC (so they do not affect the
-reported error): GELU-tanh is evaluated as exact GELU (they differ by <= 3e-4), Gemma's
-`(1 + w)` RMSNorm scale uses `w` initialised to ones, and RoPE uses the interleaved-pair layout
-(an orthogonal re-indexing of the half-split layout, with the same cost).
+The plaintext path matches the Hugging Face layers exactly (RoPE in the half-split
+`rotate_half` layout, GELU-tanh where the model uses it, Gemma's `(1 + w)` RMSNorm scale folded
+into the loaded weight; `hf_weights.py` loads checkpoints). Under MPC, GELU-tanh is evaluated with
+PriX's GELU approximation of the exact GELU; the two functions differ by <= 3e-4, which is part
+of the reported error against the real model.
 """
 
 from dataclasses import dataclass
@@ -50,9 +51,11 @@ def _swap(x, a, b):
 
 def _act(x, name):
     if _private(x):
-        return getattr(x, name)()
+        return getattr(x, "gelu" if name == "gelu_tanh" else name)()
     if name == "gelu":
         return jax.nn.gelu(x, approximate=False)
+    if name == "gelu_tanh":
+        return jax.nn.gelu(x, approximate=True)
     if name == "silu":
         return jax.nn.silu(x)
     if name == "tanh":
@@ -91,16 +94,13 @@ def _rope_tables(head_dim, max_len, theta):
 
 
 def _rope(x, cos, sin):
-    """Interleaved-pair RoPE on (b, t, h, d) with public tables of shape (t_max, d/2)."""
+    """RoPE in the Hugging Face half-split layout on (b, t, h, d); public tables (t_max, d/2)."""
     b, t, h, d = x.shape
     c, s = cos[:t, None, :], sin[:t, None, :]
+    x1, x2 = x[..., : d // 2], x[..., d // 2:]
     if _private(x):
-        xs = x.reshape(b, t, h, d // 2, 2)
-        a, bb = xs[..., 0], xs[..., 1]
-        return prix.stack([a * c - bb * s, bb * c + a * s], dim=-1).reshape(b, t, h, d)
-    xs = jnp.reshape(x, (b, t, h, d // 2, 2))
-    a, bb = xs[..., 0], xs[..., 1]
-    return jnp.reshape(jnp.stack([a * c - bb * s, bb * c + a * s], axis=-1), (b, t, h, d))
+        return prix.cat([x1 * c - x2 * s, x2 * c + x1 * s], dim=-1)
+    return jnp.concatenate([x1 * c - x2 * s, x2 * c + x1 * s], axis=-1)
 
 
 # ----------------------------------------------------------------------------- decoder blocks
@@ -113,7 +113,7 @@ class DecoderConfig:
     head_dim: int
     ffn_dim: int
     n_layers: int
-    act: str = "silu"            # gate activation: silu (SwiGLU) or gelu (GeGLU)
+    act: str = "silu"            # gate activation: silu (SwiGLU), gelu or gelu_tanh (GeGLU)
     qk_norm: bool = False        # Qwen3 / Gemma 3
     sandwich_norm: bool = False  # Gemma 2/3: RMSNorm after attention and after the MLP too
     softcap: float = 0.0         # Gemma 2: attention logit softcapping
@@ -207,10 +207,10 @@ class DecoderStack(nn.Module):
 
 # Dimensions from the released Hugging Face configs.
 GEMMA3_270M = DecoderConfig("Gemma 3 270M", dim=640, n_heads=4, n_kv_heads=1, head_dim=256, ffn_dim=2048,
-                            n_layers=18, act="gelu", qk_norm=True, sandwich_norm=True,
+                            n_layers=18, act="gelu_tanh", qk_norm=True, sandwich_norm=True,
                             query_scale=256 ** -0.5, rope_theta=1e6)
 GEMMA2_2B = DecoderConfig("Gemma 2 2B", dim=2304, n_heads=8, n_kv_heads=4, head_dim=256, ffn_dim=9216,
-                          n_layers=26, act="gelu", sandwich_norm=True, softcap=50.0, query_scale=256 ** -0.5)
+                          n_layers=26, act="gelu_tanh", sandwich_norm=True, softcap=50.0, query_scale=256 ** -0.5)
 QWEN3_06B = DecoderConfig("Qwen3 0.6B", dim=1024, n_heads=16, n_kv_heads=8, head_dim=128, ffn_dim=3072,
                           n_layers=28, qk_norm=True, rope_theta=1e6)
 SMOLLM2_135M = DecoderConfig("SmolLM2 135M", dim=576, n_heads=9, n_kv_heads=3, head_dim=64, ffn_dim=1536,
@@ -221,7 +221,7 @@ SMOLLM2_135M = DecoderConfig("SmolLM2 135M", dim=576, n_heads=9, n_kv_heads=3, h
 class ViTBlock(nn.Module):
     """Pre-LN encoder block (ViT-B/16; the SigLIP-B/16 vision tower has the same shapes)."""
 
-    def __init__(self, dim=768, n_heads=12, ffn_dim=3072, eps=1e-6):
+    def __init__(self, dim=768, n_heads=12, ffn_dim=3072, eps=1e-12):
         super().__init__()
         self.ln1 = nn.LayerNorm(dim, eps=eps)
         self.attn = nn.MultiheadAttention(dim, n_heads)
