@@ -16,8 +16,8 @@ log "WP-M modern models"
 $PY benchmarks/benchmark_fss_modes.py --modes default,wave_det,sigma_ext,curl,shaft \
     --models gemma3_270m,gemma2_2b,qwen3_06b,smollm2_135m,vit_b16,smollm2_135m_full \
     --skip-primitives --skip-sublayers --repeats 2 --out benchmarks/results/fss_modern_cpu.json
-log "WP-0 ring sweep (default only; merged into ring_sweep.json)"
-$PY benchmarks/ring_sweep.py --modes default
+log "WP-0 ring sweep (default, sigma_ext; merged into ring_sweep.json)"
+$PY benchmarks/ring_sweep.py --modes default,sigma_ext
 log "Real weights (Qwen3, SmolLM2, ViT; Gemma once licensed)"
 $PY benchmarks/real_weights.py --models qwen3_06b,smollm2_135m,vit_b16,gemma3_270m,gemma2_2b \
     --variants default,default_lutonly,wave_det,sigma,sigma_ext,curl,shaft,poly,crypten

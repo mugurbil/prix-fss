@@ -22,11 +22,11 @@ from examples.llms.models.hf_weights import load_layer  # noqa: E402
 
 EXT_LN = EXTRA_OVERRIDES["sigma_ext"]  # range-extended inv_sqrt (bior_scaled over [2^-8, 2^16))
 WIDE_CMP = {"mpc.fss_bits": 64}                                   # comparisons exact for |x| < 2^30 (was 2^14)
-WIDE_LN = {"functions.inv_sqrt.range_scales": [24, 16, 8, 0]}       # LayerNorm variances up to 2^24 (was 2^16)
+WIDE_LN = {"functions.inv_sqrt.range_scales": [24, 16, 8, 0]}       # LayerNorm variances down to 2^-16 (was 2^-8)
 GEMMA_CASES = {
-    ("gemma3_270m", "default"): {"64-bit comparisons": WIDE_CMP, "LayerNorm range to 2^24": WIDE_LN,
+    ("gemma3_270m", "default"): {"64-bit comparisons": WIDE_CMP, "LayerNorm range down to 2^-16": WIDE_LN,
                                  "both": {**WIDE_CMP, **WIDE_LN}},
-    ("gemma2_2b", "default"): {"64-bit comparisons": WIDE_CMP, "LayerNorm range to 2^24": WIDE_LN,
+    ("gemma2_2b", "default"): {"64-bit comparisons": WIDE_CMP, "LayerNorm range down to 2^-16": WIDE_LN,
                                "both": {**WIDE_CMP, **WIDE_LN}},
 }
 CASES = {

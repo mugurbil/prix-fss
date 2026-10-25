@@ -59,6 +59,10 @@ def worker(args):
     plain_rel = float(np.abs(np.asarray(blk(x), np.float64) - y).max() / np.abs(y).max())
     if plain_rel > 1e-5:
         return {"error": f"loader mismatch: plaintext relative error {plain_rel:.1e}", "time_s": 0.0, "rounds": 0, "online_bytes_1p": 0.0}
+    # Plaintext calibration of LayerNorm/RMSNorm prescaling (a no-op unless |x| > 2^13).
+    import prix.nn as nn
+
+    prescale = {k: v[1] for k, v in nn.calibrate_norm_prescale(blk, x).items() if v[1] > 0}
     blk.encrypt()
     c = prix.comm.get()
     c.set_verbosity(True)
@@ -70,7 +74,7 @@ def worker(args):
     except Exception as e:  # noqa: BLE001
         res = {"error": f"{type(e).__name__}: {e}"[:300]}
     res.update({"time_s": time.perf_counter() - t, "rounds": int(c.comm_rounds), "online_bytes_1p": float(c.comm_bytes),
-                "plaintext_rel_err": plain_rel})
+                "plaintext_rel_err": plain_rel, "norm_prescale_bits": prescale})
     return res
 
 

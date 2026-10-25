@@ -6,6 +6,7 @@
 # LICENSE file in the root directory of this source tree.
 
 from .module import (
+    calibrate_norm_prescale,
     AdaptiveAvgPool2d,
     AdaptiveMaxPool2d,
     AvgPool2d,
@@ -65,6 +66,7 @@ __all__ = [
     "ModuleList",
     "Parameter",
     "RMSNorm",
+    "calibrate_norm_prescale",
     "ReLU",
     "ReLU6",
     "SILU",

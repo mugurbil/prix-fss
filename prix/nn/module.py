@@ -574,14 +574,61 @@ class Embedding(Module):
         return self.weight[jnp.asarray(x, dtype=jnp.int64)]
 
 
+_NORM_OBSERVER = None  # set by calibrate_norm_prescale: module -> max |input| seen in plaintext
+
+
+def _observe_norm_input(module, x):
+    if _NORM_OBSERVER is not None:
+        m = float(jnp.max(jnp.abs(x)))
+        ms = float(jnp.max(jnp.mean(jnp.square(x - (jnp.mean(x, -1, keepdims=True) if isinstance(module, LayerNorm) else 0.0)), -1)))
+        old = _NORM_OBSERVER.get(module, (0.0, 0.0))
+        _NORM_OBSERVER[module] = (max(old[0], m), max(old[1], ms))
+
+
+def calibrate_norm_prescale(model, *inputs, precision_bits=None, safe_bits=13, var_bits=15):
+    """
+    Plaintext calibration of LayerNorm / RMSNorm prescaling: runs `model(*inputs)` on plaintext
+    inputs, records for every norm module the largest |input| and the largest per-row mean square
+    (variance for LayerNorm), and sets each module's `prescale_bits` to the smallest s with
+      - max|x| / 2^s < 2^safe_bits      (squares stay below the TruncPr bound: at f = 16 the bound
+                                         allows |x| < 2^14.5; 13 leaves a 2.8x margin), and
+      - max mean-square / 4^s < 2^var_bits (inside the default inv_sqrt table, whose top is 2^16).
+    One s per module: rows much smaller than the largest lose s bits of precision (a row with
+    std 1 keeps ~16 - s fractional bits), so calibrate on representative inputs.
+    Returns {module path: (max |x|, prescale_bits)}. Run it before `model.encrypt()`.
+    """
+    global _NORM_OBSERVER
+    from prix.config import cfg
+
+    f = int(precision_bits if precision_bits is not None else cfg.encoder.precision_bits)
+    limit_bits = safe_bits - (f - 16)  # the bound on |x| / 2^s scales as 2^(30.5 - f)
+    _NORM_OBSERVER = {}
+    try:
+        model(*inputs)
+        seen = dict(_NORM_OBSERVER)
+    finally:
+        _NORM_OBSERVER = None
+    report = {}
+    for path, mod in model.named_modules():
+        if mod in seen:
+            mx, ms = seen[mod]
+            bits_abs = math.ceil(math.log2(mx)) - limit_bits if mx > 0 else 0
+            bits_var = math.ceil((math.log2(ms) - var_bits) / 2) if ms > 0 else 0
+            bits = max(0, bits_abs, bits_var)
+            mod.prescale_bits = bits
+            report[path] = (mx, bits)
+    return report
+
+
 class LayerNorm(Module):
     """Layer normalization over the last dimension(s)."""
 
-    def __init__(self, shape, eps=1e-5, bias=True):
+    def __init__(self, shape, eps=1e-5, bias=True, prescale_bits=None):
         super().__init__()
         shape_tuple = (shape,) if isinstance(shape, int) else tuple(shape)
         self.shape = shape_tuple
         self.eps = eps
+        self.prescale_bits = prescale_bits  # None -> cfg.functions.layernorm.prescale_bits
         self.register_parameter("weight", jnp.ones(shape_tuple, dtype=jnp.float32))
         if bias:
             self.register_parameter("bias", jnp.zeros(shape_tuple, dtype=jnp.float32))
@@ -589,7 +636,10 @@ class LayerNorm(Module):
     def forward(self, x):
         b = self.bias if "bias" in self._parameters else None
         if isinstance(x, prix.Array):
-            return x.layernorm(self.weight, b, eps=self.eps)
+            from prix.approximations import layernorm
+
+            return layernorm(x, self.weight, b, eps=self.eps, prescale_bits=self.prescale_bits)
+        _observe_norm_input(self, x)
         mean = jnp.mean(x, axis=-1, keepdims=True)
         var = jnp.var(x, axis=-1, keepdims=True)
         out = (x - mean) / jnp.sqrt(var + self.eps) * self.weight
@@ -611,10 +661,16 @@ class RMSNorm(Module):
             self.eps = eps_or_size
         shape_tuple = (dim,) if isinstance(dim, int) else tuple(dim)
         self.register_parameter("weight", jnp.ones(shape_tuple, dtype=jnp.float32))
+        self.prescale_bits = None  # None -> cfg.functions.layernorm.prescale_bits (see LayerNorm)
 
     def forward(self, x):
         if isinstance(x, prix.Array):
-            return (x * (x.pow(2).mean(-1, keepdim=True) + self.eps).inv_sqrt()) * self.weight
+            from prix.approximations import _prescale_bits, norm_prescale
+
+            s = _prescale_bits(self.prescale_bits)
+            xs = norm_prescale(x, s)  # x / 2^s: same result, 4^s times smaller squares
+            return (xs * (xs.pow(2).mean(-1, keepdim=True) + self.eps / 4.0 ** s).inv_sqrt()) * self.weight
+        _observe_norm_input(self, x)
         return (x * jax.lax.rsqrt(jnp.mean(x * x, axis=-1, keepdims=True) + self.eps)) * self.weight
 
 
