@@ -4,43 +4,43 @@
  & & (\texttt{mode="default"}) & (\texttt{lut\_indexing="wave"}) & (\texttt{lut\_indexing="sigma"}) & (\texttt{lut\_indexing="wave\_prob"}) & (\texttt{mode="sigma"}) & (\texttt{mode="sigma"}, wide $1/\sqrt{x}$) & (\texttt{mode="curl"}) & (\texttt{mode="shaft"}) \\
 \midrule
 \multirow{3}{*}{$\operatorname{GeLU}$}
- & Rounds / Online (B) & 3 / 48.0 & \textbf{2 / 40.0} & 3 / 48.0 & \textbf{2 / 40.0} & 6 / 56.3 & 6 / 56.3 & 4 / 40.0 & 11 / 544.0 \\
- & Key (B, $\lambda{=}128$) & 528 & 768 & 536 & \textbf{152} & 1,488 & 1,488 & 304 & 1,024 \\
- & Time / MAE & $6.8\,\text{ms}$ / $4.12\text{e}-4$ & $8.5\,\text{ms}$ / $1.75\text{e}-3$ & $4.8\,\text{ms}$ / $1.75\text{e}-3$ & $3.0\,\text{ms}$ / $8.13\text{e}-3$ & $15.9\,\text{ms}$ / $3.49\text{e}-4$ & $14.4\,\text{ms}$ / $3.49\text{e}-4$ & $8.9\,\text{ms}$ / $9.40\text{e}-3$ & $14.5\,\text{ms}$ / $9.42\text{e}-4$ \\
+ & Rounds / Online (B) & 6 / 72.3 & \textbf{2 / 40.0} & 3 / 48.0 & \textbf{2 / 40.0} & 6 / 56.3 & 6 / 56.3 & 4 / 40.0 & 11 / 544.0 \\
+ & Key (B, $\lambda{=}128$) & 1,320 & 768 & 536 & \textbf{152} & 1,488 & 1,488 & 304 & 1,024 \\
+ & Time / MAE & $12.8\,\text{ms}$ / $4.35\text{e}-4$ & $6.3\,\text{ms}$ / $1.75\text{e}-3$ & $5.5\,\text{ms}$ / $1.75\text{e}-3$ & $3.8\,\text{ms}$ / $9.27\text{e}-3$ & $17.8\,\text{ms}$ / $3.49\text{e}-4$ & $13.9\,\text{ms}$ / $3.49\text{e}-4$ & $9.6\,\text{ms}$ / $9.25\text{e}-3$ & $19.4\,\text{ms}$ / $9.42\text{e}-4$ \\
 \midrule
 \multirow{3}{*}{$\operatorname{SiLU}$}
- & Rounds / Online (B) & 3 / 48.0 & \textbf{2 / 40.0} & 3 / 48.0 & \textbf{2 / 40.0} & 6 / 56.3 & 6 / 56.3 & 4 / 40.0 & 11 / 544.0 \\
- & Key (B, $\lambda{=}128$) & 552 & 808 & 560 & \textbf{152} & 1,496 & 1,496 & 304 & 1,088 \\
- & Time / MAE & $6.8\,\text{ms}$ / $7.68\text{e}-4$ & $7.5\,\text{ms}$ / $3.47\text{e}-3$ & $6.1\,\text{ms}$ / $3.47\text{e}-3$ & $4.6\,\text{ms}$ / $1.71\text{e}-2$ & $26.1\,\text{ms}$ / $4.96\text{e}-4$ & $22.8\,\text{ms}$ / $4.96\text{e}-4$ & $7.1\,\text{ms}$ / $1.65\text{e}-2$ & $13.4\,\text{ms}$ / $8.55\text{e}-4$ \\
+ & Rounds / Online (B) & 6 / 72.3 & \textbf{2 / 40.0} & 3 / 48.0 & \textbf{2 / 40.0} & 6 / 56.3 & 6 / 56.3 & 4 / 40.0 & 11 / 544.0 \\
+ & Key (B, $\lambda{=}128$) & 1,344 & 808 & 560 & \textbf{152} & 1,496 & 1,496 & 304 & 1,088 \\
+ & Time / MAE & $11.2\,\text{ms}$ / $8.30\text{e}-4$ & $7.4\,\text{ms}$ / $3.47\text{e}-3$ & $5.6\,\text{ms}$ / $3.47\text{e}-3$ & $3.3\,\text{ms}$ / $1.50\text{e}-2$ & $31.5\,\text{ms}$ / $4.96\text{e}-4$ & $22.4\,\text{ms}$ / $4.96\text{e}-4$ & $9.5\,\text{ms}$ / $1.84\text{e}-2$ & $20.7\,\text{ms}$ / $8.54\text{e}-4$ \\
 \midrule
 \multirow{3}{*}{$\operatorname{Sigmoid}$}
  & Rounds / Online (B) & 7 / 88.3 & 6 / 80.3 & 7 / 88.3 & 6 / 80.3 & 7 / 72.3 & 7 / 72.3 & 15 / 592.0 & \textbf{1 / 8.0} \\
  & Key (B, $\lambda{=}128$) & 1,392 & 1,864 & 1,648 & 1,288 & 1,608 & 1,608 & 3,008 & \textbf{136} \\
- & Time / MAE & $21.6\,\text{ms}$ / $7.24\text{e}-5$ & $36.3\,\text{ms}$ / $7.23\text{e}-5$ & $20.8\,\text{ms}$ / $7.25\text{e}-5$ & $15.2\,\text{ms}$ / $3.76\text{e}-4$ & $19.2\,\text{ms}$ / $4.16\text{e}-3$ & $21.9\,\text{ms}$ / $4.16\text{e}-3$ & $21.6\,\text{ms}$ / $3.86\text{e}-4$ & $2.1\,\text{ms}$ / $2.24\text{e}-2$ \\
+ & Time / MAE & $16.4\,\text{ms}$ / $7.25\text{e}-5$ & $32.7\,\text{ms}$ / $7.23\text{e}-5$ & $15.7\,\text{ms}$ / $7.21\text{e}-5$ & $14.5\,\text{ms}$ / $3.27\text{e}-4$ & $20.9\,\text{ms}$ / $4.16\text{e}-3$ & $19.3\,\text{ms}$ / $4.16\text{e}-3$ & $31.8\,\text{ms}$ / $3.77\text{e}-4$ & $3.2\,\text{ms}$ / $2.24\text{e}-2$ \\
 \midrule
 \multirow{3}{*}{$\operatorname{Tanh}$}
  & Rounds / Online (B) & 7 / 88.3 & 6 / 80.3 & 7 / 88.3 & 6 / 80.3 & 7 / 72.3 & 7 / 72.3 & 15 / 592.0 & \textbf{1 / 8.0} \\
  & Key (B, $\lambda{=}128$) & 1,368 & 1,824 & 1,624 & 1,288 & 1,584 & 1,584 & 3,008 & \textbf{136} \\
- & Time / MAE & $19.6\,\text{ms}$ / $1.17\text{e}-4$ & $34.9\,\text{ms}$ / $1.17\text{e}-4$ & $17.2\,\text{ms}$ / $1.17\text{e}-4$ & $19.1\,\text{ms}$ / $6.57\text{e}-4$ & $18.7\,\text{ms}$ / $6.93\text{e}-3$ & $19.3\,\text{ms}$ / $6.93\text{e}-3$ & $23.2\,\text{ms}$ / $6.18\text{e}-4$ & $3.3\,\text{ms}$ / $3.03\text{e}-2$ \\
+ & Time / MAE & $15.8\,\text{ms}$ / $1.17\text{e}-4$ & $33.1\,\text{ms}$ / $1.17\text{e}-4$ & $15.6\,\text{ms}$ / $1.17\text{e}-4$ & $14.3\,\text{ms}$ / $5.98\text{e}-4$ & $19.1\,\text{ms}$ / $6.93\text{e}-3$ & $16.6\,\text{ms}$ / $6.93\text{e}-3$ & $33.4\,\text{ms}$ / $6.03\text{e}-4$ & $2.9\,\text{ms}$ / $3.03\text{e}-2$ \\
 \midrule
 \multirow{3}{*}{$\operatorname{Erf}$}
  & Rounds / Online (B) & 10 / 112.3 & 9 / 104.3 & 10 / 112.3 & 9 / 104.3 & 10 / 96.3 & 10 / 96.3 & 23 / 424.0 & \textbf{1 / 8.0} \\
  & Key (B, $\lambda{=}128$) & 2,144 & 2,856 & 2,656 & 2,320 & 2,616 & 2,616 & 2,728 & \textbf{88} \\
- & Time / MAE & $24.3\,\text{ms}$ / $1.68\text{e}-4$ & $37.9\,\text{ms}$ / $1.68\text{e}-4$ & $24.4\,\text{ms}$ / $1.68\text{e}-4$ & $23.5\,\text{ms}$ / $9.16\text{e}-4$ & $25.4\,\text{ms}$ / $8.93\text{e}-3$ & $24.6\,\text{ms}$ / $8.93\text{e}-3$ & $26.1\,\text{ms}$ / $9.16\text{e}-4$ & $3.1\,\text{ms}$ / $2.37\text{e}-2$ \\
+ & Time / MAE & $21.2\,\text{ms}$ / $1.67\text{e}-4$ & $41.4\,\text{ms}$ / $1.67\text{e}-4$ & $22.0\,\text{ms}$ / $1.68\text{e}-4$ & $17.9\,\text{ms}$ / $9.88\text{e}-4$ & $29.4\,\text{ms}$ / $8.93\text{e}-3$ & $20.5\,\text{ms}$ / $8.93\text{e}-3$ & $39.7\,\text{ms}$ / $9.06\text{e}-4$ & $3.4\,\text{ms}$ / $2.37\text{e}-2$ \\
 \midrule
 \multirow{3}{*}{$\operatorname{nexp}$}
  & Rounds / Online (B) & 6 / 72.1 & \textbf{5 / 64.1} & 6 / 72.1 & \textbf{5 / 64.1} & 12 / 120.1 & 12 / 120.1 & 13 / 224.0 & 8 / 64.0 \\
  & Key (B, $\lambda{=}128$) & 1,328 & 1,816 & 1,584 & 1,200 & 1,624 & 1,624 & 608 & \textbf{128} \\
- & Time / MAE & $11.2\,\text{ms}$ / $6.04\text{e}-4$ & $13.4\,\text{ms}$ / $6.04\text{e}-4$ & $11.6\,\text{ms}$ / $6.04\text{e}-4$ & $12.3\,\text{ms}$ / $2.20\text{e}-3$ & $32.5\,\text{ms}$ / $1.16\text{e}-5$ & $28.3\,\text{ms}$ / $1.06\text{e}-5$ & $15.4\,\text{ms}$ / $2.36\text{e}-3$ & $14.6\,\text{ms}$ / $3.01\text{e}-4$ \\
+ & Time / MAE & $9.2\,\text{ms}$ / $6.04\text{e}-4$ & $13.1\,\text{ms}$ / $6.04\text{e}-4$ & $11.6\,\text{ms}$ / $6.04\text{e}-4$ & $14.6\,\text{ms}$ / $2.38\text{e}-3$ & $36.6\,\text{ms}$ / $1.06\text{e}-5$ & $23.5\,\text{ms}$ / $1.07\text{e}-5$ & $22.7\,\text{ms}$ / $2.41\text{e}-3$ & $19.5\,\text{ms}$ / $3.03\text{e}-4$ \\
 \midrule
 \multirow{3}{*}{$1/x$}
  & Rounds / Online (B) & 3 / 48.0 & \textbf{2 / 40.0} & 3 / 48.0 & \textbf{2 / 40.0} & 3 / 32.0 & 3 / 32.0 & 4 / 40.0 & 28 / 304.0 \\
  & Key (B, $\lambda{=}128$) & 560 & 776 & 560 & \textbf{200} & 504 & 504 & 2,096 & 528 \\
- & Time / MAE & $8.9\,\text{ms}$ / $8.52\text{e}-5$ & $25.9\,\text{ms}$ / $8.54\text{e}-5$ & $8.7\,\text{ms}$ / $8.50\text{e}-5$ & $7.8\,\text{ms}$ / $3.24\text{e}-4$ & $16.4\,\text{ms}$ / $5.36\text{e}-4$ & $14.6\,\text{ms}$ / $5.36\text{e}-4$ & $7.2\,\text{ms}$ / $3.82\text{e}-4$ & $36.7\,\text{ms}$ / $7.82\text{e}-5$ \\
+ & Time / MAE & $6.4\,\text{ms}$ / $8.51\text{e}-5$ & $26.2\,\text{ms}$ / $8.54\text{e}-5$ & $7.5\,\text{ms}$ / $8.50\text{e}-5$ & $9.0\,\text{ms}$ / $3.48\text{e}-4$ & $16.5\,\text{ms}$ / $5.36\text{e}-4$ & $16.4\,\text{ms}$ / $5.36\text{e}-4$ & $13.6\,\text{ms}$ / $3.99\text{e}-4$ & $71.9\,\text{ms}$ / $7.72\text{e}-5$ \\
 \midrule
 \multirow{3}{*}{$1/\sqrt{x}$}
  & Rounds / Online (B) & 6 / 192.3 & 5 / 168.3 & 6 / 192.3 & 5 / 168.3 & 10 / 104.1 & 6 / 192.3 & \textbf{4 / 40.0} & 17 / 184.0 \\
  & Key (B, $\lambda{=}128$) & 3,888 & 5,336 & 4,400 & 2,888 & 1,888 & 4,400 & 8,240 & \textbf{320} \\
- & Time / MAE & $245.7\,\text{ms}$ / $1.85\text{e}-5$ & $1374.7\,\text{ms}$ / $1.83\text{e}-5$ & $250.6\,\text{ms}$ / $1.87\text{e}-5$ & $271.6\,\text{ms}$ / $3.55\text{e}-5$ & $44.4\,\text{ms}$ / $2.25\text{e}-4$ & $266.7\,\text{ms}$ / $1.85\text{e}-5$ & $10.6\,\text{ms}$ / $2.33\text{e}-5$ & $22.0\,\text{ms}$ / $4.65\text{e}-4$ \\
+ & Time / MAE & $248.9\,\text{ms}$ / $1.88\text{e}-5$ & $1303.6\,\text{ms}$ / $1.84\text{e}-5$ & $256.5\,\text{ms}$ / $1.87\text{e}-5$ & $305.6\,\text{ms}$ / $3.59\text{e}-5$ & $48.8\,\text{ms}$ / $2.25\text{e}-4$ & $258.2\,\text{ms}$ / $1.87\text{e}-5$ & $14.5\,\text{ms}$ / $8.95\text{e}-5$ & $43.8\,\text{ms}$ / $4.65\text{e}-4$ \\
 \bottomrule
 \end{tabular}

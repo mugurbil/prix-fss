@@ -53,7 +53,7 @@ from prix.provider import get_preproc_stats, reset_preproc_stats  # noqa: E402
 
 VARIANTS = {
     # key: (mode, lut_indexing, truncation, title)
-    "default": ("default", None, None, 'PriX default (Wave bior(5,3) J=5 + SIGMA TR + EGK, fss_bits=48)'),
+    "default": ("default", None, None, 'PriX default (Wave bior(5,3) J=5 + SIGMA TR + EGK, tail-safe GeLU/SiLU, fss_bits=48)'),
     "wave_det": ("wave", "wave", "egk", 'Wave (2-rd Grotto DPF+DCF, lut_indexing="wave")'),
     "wave_sigma_tr": ("wave", "sigma", "egk", 'Wave + SIGMA TR (3-rd, lut_indexing="sigma")'),
     "wave_prob": ("wave", "wave_prob", "egk", 'Wave-Prob (2-rd, lut_indexing="wave_prob")'),
@@ -63,9 +63,9 @@ VARIANTS = {
     # Range-extended LayerNorm variant of SIGMA (same protocols, only the 1/sqrt(x) domain differs),
     # so the block-MAE gap between `sigma` and `default` can be attributed to range vs. protocol.
     "sigma_ext": ("sigma", None, None, 'SIGMA + range-extended inv_sqrt (mode="sigma", bior_scaled LayerNorm)'),
-    # Default preset with tail-handling GeLU/SiLU (ReLU - LUT(|x|) inside the table domain): robust to
-    # activations outside the table range, which real checkpoints produce (benchmarks/real_weights.py).
-    "default_tails": ("default", None, None, 'PriX default with GeLU/SiLU tails (method="bior")'),
+    # Ablation: the pre-0.3 default with LUT-only GeLU/SiLU (one table over [-2^m, 2^m), no tail handling).
+    # One round cheaper per activation but wrong outside the table range (real ViT checkpoints; benchmarks/real_weights.py).
+    "default_lutonly": ("default", None, None, 'PriX default with LUT-only GeLU/SiLU (no tails; pre-0.3 preset)'),
 }
 # `--ablation`: the four truncation x LUT-indexing combinations of 2-round Wave (paper Table "trunc ablation").
 ABLATION_VARIANTS = {
@@ -75,7 +75,7 @@ ABLATION_VARIANTS = {
     "wave_prob_crypten": ("wave", "wave_prob", "crypten", 'Wave prob. (lut_indexing="wave_prob", truncation="crypten")'),
 }
 EXTRA_OVERRIDES = {
-    "default_tails": {"functions.gelu.method": "bior", "functions.silu.method": "bior"},
+    "default_lutonly": {"functions.gelu.method": "bior-lut-only", "functions.silu.method": "bior-lut-only"},
     "sigma_ext": {"functions.inv_sqrt.method": "bior_scaled", "functions.inv_sqrt.lut_max_bits": 16,
                   "functions.inv_sqrt.bior_size_bits": 12, "functions.inv_sqrt.range_scales": [16, 8, 0]},
 }

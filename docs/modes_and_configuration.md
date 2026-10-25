@@ -84,8 +84,8 @@ def hybrid_curl_shaft():
 | `functions.exp.method` | `"bior"` \| `"haar"` \| `"split"` \| `"limit"` \| `"poly"` \| `"fission"` | Exponential approximation (`iterations`, `bior_size_bits`, `lut_max_bits`, `neg_lut_size`). |
 | `functions.reciprocal.method` | `"bior"` \| `"haar"` \| `"NR"` \| `"fission"` | Reciprocal $1/x$ (`nr_iters`, `bior_size_bits`, `lut_max_bits`). |
 | `functions.inv_sqrt.method` | `"bior"` \| `"haar"` \| `"tailored_haar"` \| `"NR"` \| `"fission"` | Inverse square root $1/\sqrt{x}$ used in `LayerNorm` and `RMSNorm`. |
-| `functions.gelu.method` | `"bior-lut-only"` \| `"haar-lut-only"` \| `"haar"` \| `"fourier"` \| `"erf"` \| `"poly"` \| `"fission"` | GeLU activation (`fs_period`, `fs_terms` for SHAFT Fourier; `bior_size_bits` for Curl/Wave LUT; `"haar"` for SIGMA two-phase ReLU + clip + LUT). |
-| `functions.silu.method` | `"bior-lut-only"` \| `"haar-lut-only"` \| `"haar"` \| `"fourier"` \| `"sigmoid"` \| `"poly"` \| `"fission"` | SiLU / Swish activation (`fs_period`, `fs_terms` for SHAFT Fourier; `"haar"` for SIGMA two-phase ReLU + clip + LUT). |
+| `functions.gelu.method` | `"bior"` \| `"haar"` \| `"bior-lut-only"` \| `"haar-lut-only"` \| `"fourier"` \| `"erf"` \| `"poly"` \| `"fission"` | GeLU activation. `"bior"`/`"haar"`: ReLU(x) − LUT(\|x\|) on \|x\| < 2^`lut_max_bits` with one batched comparison, exact outside the table (`default`: bior; `sigma`: haar, SIGMA's two-phase protocol). `"*-lut-only"`: one table over [−2^m, 2^m), one round cheaper but **wrong outside that range** (Curl/Wave papers; real ViT FFN inputs reach \|x\| ≈ 46). `fs_period`, `fs_terms` for SHAFT Fourier. |
+| `functions.silu.method` | `"bior"` \| `"haar"` \| `"bior-lut-only"` \| `"haar-lut-only"` \| `"fourier"` \| `"sigmoid"` \| `"poly"` \| `"fission"` | SiLU / Swish activation; same tail behaviour as GeLU. |
 | `functions.sigmoid_tanh.method` | `"bior"` \| `"fourier"` \| `"reciprocal"` \| `"chebyshev"` \| `"poly"` \| `"fission"` | Sigmoid and Tanh activations. |
 | `functions.softmax.method` | `"approximation"` \| `"ode"` \| `"fission"` | Softmax (`"ode"` uses SHAFT Forward-Euler ODE with `ode_iter_num`, `ode_ub`, `ode_lb`). |
 | `functions.layernorm.method` | `"approximation"` \| `"fission"` | LayerNorm / RMSNorm normalization method. |
@@ -100,17 +100,17 @@ Each mode's approximations are only accurate on a limited input range, and **inp
 | Function (inputs) | `default` | `wave` | `sigma` | `curl` | `poly` | `shaft` | `crypten` | `fission` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | exp, [-8, 0] | 1e-4 / 0.0139 | 1e-4 / 0.0139 | 8e-6 / 3e-5 | 4e-4 / 0.158 | 2e-3 / 0.0109 | 4e-4 / 2e-3 | 4e-4 / 2e-3 | 4e-6 / 8e-6 |
-| exp, [-4, 2] | 3e-3 / 7.39 | 3e-3 / 7.39 | 3e-5 / 7.39 | 1e-2 / 7.39 | 3e-3 / 0.0115 | 1e-3 / 0.0764 | 1e-3 / 0.0702 | 5e-6 / 5e-5 |
-| log, [0.1, 50] | 2e-5 / 2.7 | 2e-5 / 2.7 | 3e-3 / 0.215 | 1e-5 / 2.7 | 0.0199 / 0.0341 | 0.02 / 0.0335 | 0.0202 / 0.0335 | 4e-6 / 6e-5 |
-| 1/x, [0.1, 50] | 2e-5 / 1.6e4 | 2e-5 / 1.6e4 | 2e-5 / 1.09 | 6e-6 / 1.6e4 | 8e-5 / 8e-4 | 9e-5 / 7e-4 | 9e-5 / 7e-4 | 3e-6 / 6e-4 |
-| 1/sqrt{x}, [0.05, 50] | 2e-5 / 2e-4 | 2e-5 / 2e-4 | 0.124 / 2.89 | 0.125 / 193.21 | 2e-5 / 0.24 | 2e-5 / 0.24 | 2e-5 / 0.24 | 4e-6 / 1e-4 |
+| exp, [-4, 2] | 3e-3 / 7.39 | 3e-3 / 7.39 | 3e-5 / 7.39 | 9e-3 / 7.39 | 3e-3 / 0.0115 | 1e-3 / 0.0685 | 1e-3 / 0.0797 | 5e-6 / 5e-5 |
+| log, [0.1, 50] | 2e-5 / 2.7 | 2e-5 / 2.7 | 3e-3 / 0.215 | 1e-5 / 2.7 | 0.02 / 0.0348 | 0.02 / 0.0339 | 0.02 / 0.0334 | 4e-6 / 6e-5 |
+| 1/x, [0.1, 50] | 2e-5 / 1.6e4 | 2e-5 / 1.6e4 | 2e-5 / 1.09 | 7e-6 / 1.6e4 | 9e-5 / 7e-4 | 8e-5 / 6e-4 | 9e-5 / 7e-4 | 3e-6 / 6e-4 |
+| 1/sqrt{x}, [0.05, 50] | 2e-5 / 2e-4 | 2e-5 / 2e-4 | 0.124 / 2.89 | 0.125 / 193.21 | 2e-5 / 0.239 | 2e-5 / 0.235 | 2e-5 / 0.24 | 4e-6 / 1e-4 |
 | Sigmoid, [-8, 8] | 3e-5 / 5e-4 | 3e-5 / 5e-4 | 4e-4 / 0.0312 | 5e-5 / 4e-3 | 1e-3 / 9e-3 | 0.0187 / 0.5 | 2e-4 / 2e-3 | 4e-6 / 8e-6 |
-| Tanh, [-6, 6] | 2e-5 / 1e-3 | 2e-5 / 1e-3 | 3e-4 / 0.0623 | 2e-5 / 1e-2 | 1e-3 / 0.0176 | 0.0351 / 0.093 | 1e-4 / 4e-3 | 3e-6 / 9e-6 |
+| Tanh, [-6, 6] | 2e-5 / 1e-3 | 2e-5 / 1e-3 | 3e-4 / 0.0623 | 2e-5 / 1e-2 | 1e-3 / 0.0176 | 0.0351 / 0.093 | 1e-4 / 5e-3 | 3e-6 / 9e-6 |
 | Erf, [-4, 4] | 3e-5 / 1e-3 | 3e-5 / 1e-3 | 3e-4 / 0.0703 | 5e-5 / 0.0112 | 2e-3 / 0.015 | 0.0273 / 0.0712 | 0.243 / 5.3e5 | 3e-6 / 8e-6 |
-| GeLU, [-6, 6] | 4e-5 / 4e-3 | 1e-4 / 0.0158 | 6e-5 / 4e-3 | 3e-4 / 0.157 | 4e-4 / 4e-3 | 4e-4 / 4e-3 | 0.919 / 1.1e7 | 3e-6 / 1e-5 |
-| SiLU, [-8, 8] | 2e-4 / 0.0102 | 9e-4 / 0.0377 | 3e-4 / 6e-3 | 3e-3 / 0.471 | 5e-3 / 0.0148 | 6e-4 / 5e-3 | 6e-4 / 2e-3 | 4e-6 / 8e-6 |
-| Softmax (L=32) | 4e-5 / 3e-3 | 4e-5 / 3e-3 | 2e-5 / 2e-3 | 1e-4 / 0.0184 | 6e-4 / 6e-3 | 3e-4 / 0.0523 | 1e-4 / 4e-3 | 4e-6 / 8e-6 |
-| LayerNorm (d=64) | 2e-5 / 2e-4 | 2e-5 / 2e-4 | 3e-4 / 3e-3 | 1e-5 / 9e-5 | 9e-6 / 1e-4 | 9e-6 / 2e-4 | 9e-6 / 2e-4 | 4e-6 / 1e-5 |
+| GeLU, [-6, 6] | 3e-5 / 4e-3 | 1e-4 / 0.0158 | 6e-5 / 4e-3 | 3e-4 / 0.157 | 4e-4 / 4e-3 | 4e-4 / 4e-3 | 0.918 / 1.6e6 | 3e-6 / 1e-5 |
+| SiLU, [-8, 8] | 2e-4 / 9e-3 | 9e-4 / 0.0377 | 3e-4 / 6e-3 | 3e-3 / 0.471 | 5e-3 / 0.0148 | 6e-4 / 5e-3 | 6e-4 / 2e-3 | 4e-6 / 8e-6 |
+| Softmax (L=32) | 4e-5 / 3e-3 | 4e-5 / 3e-3 | 2e-5 / 2e-3 | 1e-4 / 0.0165 | 6e-4 / 6e-3 | 3e-4 / 0.0523 | 1e-4 / 4e-3 | 4e-6 / 8e-6 |
+| LayerNorm (d=64) | 2e-5 / 2e-4 | 2e-5 / 2e-4 | 3e-4 / 3e-3 | 1e-5 / 9e-5 | 1e-5 / 2e-4 | 9e-6 / 2e-4 | 1e-5 / 9e-5 | 4e-6 / 1e-5 |
 
 Each cell is median absolute error / worst-case absolute error over the test grid (10 runs); worst-case values above 1 indicate an input-range violation, not approximation error.
 <!-- generated:accuracy_ranges:end -->

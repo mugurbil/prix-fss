@@ -20,7 +20,9 @@ PriX lets a model owner and a data owner run BERT, GPT-2 or Llama together witho
 
 - **Fast.** MPC protocols compile into fused XLA kernels, with exact 64-bit ring matmuls on FP64 hardware and batched peer-to-peer messaging. No per-operation Python overhead.
 - **Every method, one API.** [Wave](https://doi.org/10.56553/popets-2025-0083), [SIGMA](https://doi.org/10.56553/popets-2024-0107), [Curl](https://eprint.iacr.org/2024/1127), [PUMA](https://arxiv.org/abs/2307.12533)-style polynomials, [SHAFT](https://www.ndss-symposium.org/ndss-paper/shaft-secure-handy-accurate-and-fast-transformer-inference/), [CrypTen](https://arxiv.org/abs/2109.00984) and [Fission](https://eprint.iacr.org/2025/653) are one `mode=` argument away, so comparing papers fairly is a `for` loop, not a port.
-- **Strong default.** The default preset matches SIGMA's accuracy on BERT-base with 20% fewer rounds and 42% smaller keys ([details](docs/benchmarks.md#2-fss-and-wavelet-modes-default-wave-sigma-curl-shaft)).
+<!-- generated:default_claim:begin -->
+- **Strong default.** On BERT-base the default preset needs 8% fewer rounds, 4% less online traffic, 15% smaller keys and 2.1× less CPU time than SIGMA with the same range-extended LayerNorm, at comparable accuracy (block MAE 0.00078 vs. 0.00056), and it stays accurate on real checkpoints where SIGMA's published configuration does not ([details](docs/benchmarks.md#2-fss-and-wavelet-modes-default-wave-sigma-curl-shaft)).
+<!-- generated:default_claim:end -->
 - **Familiar.** A CrypTen-style API (`prix.array`, `prix.nn`, `@prix.mpc.run_multiprocess`), so existing CrypTen code ports with minimal changes ([migration guide](docs/quickstart.md)).
 
 ```python

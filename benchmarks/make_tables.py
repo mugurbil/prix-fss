@@ -58,6 +58,29 @@ ACC_ROWS = [("exp(neg)", r"$\exp$, $[-8, 0]$"), ("exp(mixed)", r"$\exp$, $[-4, 2
 
 MACROS = {}
 PROVENANCE = []
+CLAIMS = {}
+
+
+def _pct(v, more="fewer", less="more"):
+    return f"{abs(v):.0f}% {more if v >= 0 else less}"
+
+
+def md_default_claims():
+    """README bullet + docs §2.1 sentence comparing the default preset with SIGMA (ext. LN)."""
+    if "default_vs_sigma_ext" not in CLAIMS:
+        return None, None
+    cl, tx, mae_d, mae_s, mae_sig = CLAIMS["default_vs_sigma_ext"]
+    parts = f"{_pct(cl['Rounds'])} rounds, {_pct(cl['Online'], 'less', 'more')} online traffic, {_pct(cl['Key'], 'smaller', 'larger')} keys and {tx:.1f}× less CPU time"
+    readme = (f"- **Strong default.** On BERT-base the default preset needs {parts} than SIGMA with the same "
+              f"range-extended LayerNorm, at comparable accuracy (block MAE {mae_d:.2g} vs. {mae_s:.2g}), and it stays accurate on real "
+              f"checkpoints where SIGMA's published configuration does not "
+              f"([details](docs/benchmarks.md#2-fss-and-wavelet-modes-default-wave-sigma-curl-shaft)).")
+    docs = (f"- **vs. SIGMA**: PriX's `sigma` mode reproduces SIGMA's communication and key sizes within {MACROS.get('SigmaGeluKeyMatchPct', '?')}% "
+            f"(Tables 2/5 of their paper). Against SIGMA with the default preset's range-extended LayerNorm (`sigma_ext`, equal robustness), the "
+            f"`default` preset needs **{parts}** (block MAE {mae_d:.2g} vs. {mae_s:.2g}; SIGMA's published configuration gives "
+            f"{mae_sig:.2g} on random weights and fails on real checkpoints, §2.8). SIGMA's C++/CUDA build remains faster per PRG call "
+            f"(AES-NI; PriX is Python/XLA) and ships a cryptographic PRG (PriX: `fss_prg=\"chacha\"`).")
+    return readme, docs
 
 
 # ----------------------------------------------------------------------------- helpers
@@ -346,6 +369,18 @@ def fss_tables(d):
         macro("DefaultVsSigmaTimeX", f"{b['total_time_s'] / a['total_time_s']:.1f}")
         if a.get("mae") and b.get("mae"):
             macro("DefaultVsSigmaMaeX", f"{b['mae'] / a['mae']:.1f}")
+    if "default" in d and "sigma_ext" in d:
+        # Against SIGMA with the same range-extended LayerNorm: equal accuracy and equal robustness
+        # (SIGMA's published LayerNorm table fails on real checkpoints; benchmarks/real_weights.py).
+        a, b = d["default"]["models"]["bert_base"], d["sigma_ext"]["models"]["bert_base"]
+        cl = {"Rounds": 100 * (1 - a["total_rounds"] / b["total_rounds"]),
+              "Online": 100 * (1 - a["total_online_gb_1p"] / b["total_online_gb_1p"]),
+              "Key": 100 * (1 - a["total_key_gb_1p_l128"] / b["total_key_gb_1p_l128"])}
+        for k, v in cl.items():
+            macro(f"DefaultVsSigmaExt{k}Pct", f"{v:.0f}")
+        macro("DefaultVsSigmaExtTimeX", f"{b['total_time_s'] / a['total_time_s']:.1f}")
+        CLAIMS["default_vs_sigma_ext"] = (cl, b["total_time_s"] / a["total_time_s"], a["mae"], b["mae"],
+                                          d["sigma"]["models"]["bert_base"]["mae"] if "sigma" in d else None)
     if "sigma" in d:
         g = d["sigma"]["primitives"]["gelu"]["key_bytes_per_elem_l128"]
         macro("SigmaGeluKeyBytes", f"{g:,.0f}"); macro("SigmaGeluKeyMatchPct", f"{100 * abs(g / 1430 - 1):.0f}")
@@ -634,6 +669,43 @@ def modern_tables():
     return "\n".join(md)
 
 
+RW_MODELS = [("qwen3_06b", "Qwen3 0.6B"), ("smollm2_135m", "SmolLM2 135M"), ("gemma3_270m", "Gemma 3 270M"),
+             ("gemma2_2b", "Gemma 2 2B"), ("vit_b16", "ViT-B/16")]
+RW_VARIANTS = [("default", "PriX default"), ("default_lutonly", "default, LUT-only act."), ("wave_det", "Wave"), ("sigma", "SIGMA"),
+               ("sigma_ext", "SIGMA (ext. LN)"), ("curl", "Curl"), ("shaft", "SHAFT"), ("poly", "Poly"), ("crypten", "CrypTen")]
+
+
+def real_weight_tables():
+    """docs §2.8 + paper/tables/real_weights.tex: MAE vs. transformers on one real layer per model."""
+    d = load("real_weights_cpu.json")
+    if not d:
+        return None
+    env = env_of(d)
+    PROVENANCE.append(("docs §2.8, tab:real_weights", "real_weights.py", "results/real_weights_cpu.json", env.get("git_commit"), env.get("timestamp")))
+    rows = [(m, lab) for m, lab in RW_MODELS if m in d and "6" in d[m]]
+    cols = [(v, lab) for v, lab in RW_VARIANTS if any(v in d[m]["6"]["variants"] for m, _ in rows)]
+    md = ["| Model (layer 6) | max \\|x\\| | " + " | ".join(lab for _, lab in cols) + " |", "|---|---:|" + "---:|" * len(cols)]
+    tex = []
+    for m, lab in rows:
+        e = d[m]["6"]
+        cm, ct = [], []
+        for v, _ in cols:
+            r = e["variants"].get(v)
+            if r is None or "mae" not in r:
+                cm.append("n/a" if r is None else "error"); ct.append("--")  # noqa: E702
+                continue
+            bad = r["nmae"] > 0.05
+            val = f"{r['mae']:.2g}" if r["mae"] < 1e4 else f"{r['mae']:.0e}"
+            cm.append(f"**{val}**" if bad else val)
+            ct.append(f"\\textbf{{{val}}}" if bad else val)
+            macro(f"Rw{lab.split()[0].replace('.', '')}{v.title().replace('_', '')}Mae", val)
+        md.append(f"| {lab} | {e['x_max_abs']:.0f} | " + " | ".join(cm) + " |")
+        tex.append(f"{lab} & {e['x_max_abs']:.0f} & " + " & ".join(ct) + r" \\")
+    write(os.path.join(TABLES, "real_weights.tex"),
+          tabular("lr" + "r" * len(cols), "Model & $\\max|x|$ & " + " & ".join(lab for _, lab in cols) + " \\\\\n\\midrule\n" + "\n".join(tex) + "\n"))
+    return "\n".join(md)
+
+
 def md_hero_caption(cpu, gpu, row="GPT2 (1-Block, seq=16)"):
     """README caption under the hero figure: best PriX/CrypTen speedup on one GPT-2 block, CPU and GPU."""
     def best(d):
@@ -680,6 +752,13 @@ def main():
             replace_block(docs_bench, f"{tag}_env", md_env(d, ["cpu_model", "gpu_model", "python_version", "jax_version", "torch_version", "prix_commit", "timestamp_utc", "loadavg_1m_at_start"]))
     replace_block(docs_bench, "transport", md_transport(cpu, gpu))
     replace_block(os.path.join(ROOT, "README.md"), "hero_caption", md_hero_caption(cpu, gpu))
+    readme_claim, docs_claim = md_default_claims()
+    if readme_claim:
+        replace_block(os.path.join(ROOT, "README.md"), "default_claim", readme_claim)
+        replace_block(docs_bench, "default_claim", docs_claim)
+    rw_md = real_weight_tables()
+    if rw_md:
+        replace_block(docs_bench, "real_weights", rw_md)
     modern_md = modern_tables()
     if modern_md:
         replace_block(docs_bench, "fss_modern", modern_md)

@@ -613,7 +613,7 @@ def _default_preset_checks():
     c.set_verbosity(True)
     out = {}
 
-    # (a) GeLU through SIGMA-TR indexing: 3 rounds, 48 B/elem, deterministic.
+    # (a) Tail-safe GeLU (ReLU - LUT(|x|), SIGMA-TR indexing): 6 rounds, 72.25 B/elem, deterministic.
     x_np = np.linspace(-3.5, 3.5, 256, dtype=np.float32)
     x = prix.array(x_np, src=0)
     c.reset_communication_stats()
@@ -621,6 +621,8 @@ def _default_preset_checks():
     y = x.gelu()
     out["gelu"] = (int(c.comm_rounds), int(c.comm_bytes), np.asarray(y.reconstruct()), get_preproc_stats()["bytes_l128"])
     out["x_np"] = x_np
+    # Tails outside the table domain [-8, 8): real ViT FFN inputs reach |x| ~ 46.
+    out["gelu_tails"] = np.asarray(prix.array(np.array([-50.0, -9.0, 9.0, 46.0], dtype=np.float32), src=0).gelu().reconstruct())
 
     # (b) Softmax with a 128-long row whose denominator is far above the old 64 limit.
     rng = np.random.RandomState(0)
@@ -678,12 +680,13 @@ class TestDefaultPresetAudit(unittest.TestCase):
         for prov in ("TFP", "TTP"):
             res = _run_preset(_default_preset_checks, "default", {"mpc.provider": prov})
 
-            # (a) SIGMA-TR indexed bior(5,3) GeLU: 3 rounds, 48 B/elem, 32-knot accuracy.
+            # (a) Tail-safe SIGMA-TR indexed bior(5,3) GeLU: 6 rounds, 72.25 B/elem, 32-knot accuracy.
             rounds, nbytes, gelu, key_bytes = res["gelu"]
             x64 = res["x_np"].astype(np.float64)
             gelu_ref = 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0)))
-            self.assertEqual(rounds, 3, prov)
-            self.assertEqual(nbytes, 256 * 48, prov)
+            self.assertEqual(rounds, 6, prov)
+            self.assertEqual(nbytes, 18496, prov)  # 256 x 72.25 B
+            np.testing.assert_allclose(res["gelu_tails"], [0.0, 0.0, 9.0, 46.0], atol=2e-3, err_msg=prov)
             np.testing.assert_allclose(gelu, gelu_ref, atol=5e-3, err_msg=prov)
             if prov == "TFP":
                 self.assertGreater(key_bytes, 0)  # accounting active under the simulated dealer
