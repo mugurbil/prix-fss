@@ -566,7 +566,9 @@ class TestChaChaPRG(unittest.TestCase):
             base = _run_preset(_prg_checks, mode, {})
             self.assertEqual(base["lanes"], 1)
             for prov in ("TFP", "TTP"):
-                res = _run_preset(_prg_checks, mode, {"mpc.provider": prov, "mpc.fss_prg": "chacha"})
+                # ChaCha kernels compile and run much slower than SplitMix64; the shared GitHub
+                # runners need more than the default 300 s (the whole test takes about 100 s on a workstation).
+                res = _run_preset(_prg_checks, mode, {"mpc.provider": prov, "mpc.fss_prg": "chacha"}, timeout=900)
                 tag = f"{mode}/{prov}"
                 self.assertEqual(res["lanes"], 2, tag)
                 self.assertEqual(res["provider"], {"TFP": "TrustedFirstParty", "TTP": "TrustedThirdParty"}[prov], tag)

@@ -9,13 +9,15 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
     env:
       JAX_PLATFORMS: cpu
+      # Persistent XLA cache: parties and test runs reuse compiled kernels (ChaCha compiles slowly).
+      JAX_COMPILATION_CACHE_DIR: /tmp/jax_cache
     steps:
       - uses: actions/checkout@v4
 
@@ -39,4 +41,4 @@ jobs:
           python -m build --wheel
           python -m pip uninstall -y prix-jax
           python -m pip install dist/*.whl
-          cd /tmp && python -c "import prix; assert [prix.set_mode(m).mpc.provider for m in ('lut', 'sigma', 'poly', 'shaft', 'crypten', 'fission')]"
+          cd /tmp && python -c "import prix; assert [prix.set_mode(m).mpc.provider for m in ('default', 'wave', 'sigma', 'curl', 'poly', 'shaft', 'crypten', 'fission')]"

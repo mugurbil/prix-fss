@@ -42,8 +42,13 @@ print(demo())
 
 ## Installation
 
+From PyPI:
 ```bash
-pip install prix-jax    # or: git clone https://github.com/mugurbil/prix.git && cd prix && pip install -e .
+pip install prix-jax
+```
+From source:
+```bash
+git clone https://github.com/mugurbil/prix.git && cd prix && pip install -e .
 ```
 Python 3.10–3.13; JAX on CPU, CUDA (`pip install "jax[cuda12]"`) or TPU (bit-exact int8 ring kernels, one chip per party; see [PriX on TPU](docs/tpu.md)).
 
