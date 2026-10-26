@@ -77,9 +77,11 @@ def _public(t):
         import torch
 
         if isinstance(t, torch.Tensor):
-            if t.dtype == torch.bool:
-                return jnp.where(jnp.asarray(t.cpu().numpy()), -1e4, 0.0).astype(jnp.float32)
-            return _np(t)
+            if t.dtype == torch.bool:  # torch: True = not allowed to attend
+                return jnp.where(jnp.asarray(t.cpu().numpy()), -1e9, 0.0).astype(jnp.float32)
+            # -inf / finfo.min masks: keep them finite; prix.nn.MultiheadAttention turns entries
+            # below -1e3 into softmax's mask argument instead of encoding them.
+            return jnp.maximum(_np(t), -1e9)
     except ImportError:
         pass
     return t

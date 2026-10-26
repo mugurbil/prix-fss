@@ -85,13 +85,12 @@ class ModernBertAttention(nn.Module):
 
         attn = query.matmul(key.transpose(2, 3)) / (query.size(-1) ** 0.5)
 
-        if self.layer_id % self.global_attn_every_n_layers != 0:
+        keep = None
+        if self.layer_id % self.global_attn_every_n_layers != 0:  # sliding-window layers
             rows = jnp.arange(attn.shape[2])[:, None]
-            distance = jnp.abs(rows - rows.T)
-            window_mask = (distance <= self.local_attention // 2)[None, None, :, :]
-            attn.share = jnp.where(window_mask, attn.share, jnp.int64(-(2**46)))
+            keep = jnp.abs(rows - rows.T) <= self.local_attention // 2
 
-        attn = attn.softmax(dim=-1)
+        attn = attn.softmax(dim=-1, mask=keep)
 
         emb_rich = attn.matmul(value).transpose(1, 2).reshape(batch_size, seq_len, self.hidden_size)
         emb_rich = self.Wo(emb_rich)

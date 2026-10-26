@@ -16,8 +16,7 @@ trained in plaintext JAX.
 
 For PriX we report the full iteration (`time_s`, randomness generated inline by the simulated
 dealer, the setting CrypTen also runs in) and, with prix.preprocessing, the online part only
-(`online_time_s`). A tiny Transformer block fine-tuning step is timed for PriX only (CrypTen
-cannot differentiate through its attention / GeLU stack).
+(`online_time_s`). A tiny Transformer block fine-tuning step is timed for PriX only.
 
 Usage:
   python benchmarks/benchmark_training.py                                  # PriX only

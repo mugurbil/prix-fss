@@ -22,7 +22,8 @@ Comparisons (SIGMA, PoPETs 2024):
 
 Truncation:
   - `dcf_gen_arith_jit` / `dcf_eval_arith_jit`: single-path arithmetic DCF.
-  - `sigma_tr_trunc`: SIGMA's 1-round faithful Truncate-Reduce (Theorem 4).
+  - `sigma_tr_trunc`: SIGMA's 1-round faithful Truncate-Reduce (Theorem 4), for LUT indexing.
+  - `sigma_ars_trunc`: SIGMA's arithmetic right shift with input gap, for products.
 
 Wavelet look-up tables (Wave, PoPETs 2025):
   - `grotto_segment_parities_jit`: (J + j)-level Grotto DPF with exact bin truncation.
@@ -1327,7 +1328,7 @@ def sigma_ars_trunc(x, truncation: int):
     SIGMA's faithful truncation for fixed-point products (ARS with an input gap): 1 online round
     (8 B/elem), a `truncation`-level arithmetic DCF and shares of (r, r >> f, MSB(r)) per element.
     Exact floor(x / 2^f) for |x| < 2^62, unlike [EGK+20] TruncPr, which is off by one LSB with
-    some probability. Selected with `encoder.truncation: "sigma"` (the `sigma` preset).
+    some probability. Selected with `encoder.trunc_pr: "sigma_ars"` (the `sigma` preset).
     """
     ringprobe.record("trunc_egk", x.share)  # same correctness bound site as TruncPr for the ring probe
     from prix.array import Array, Ptype

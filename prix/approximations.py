@@ -24,7 +24,7 @@ import prix.communicator as comm
 from prix.config import cfg
 from prix.encoder import DATATYPE, resolve_device, to_jax
 from prix.evaluator import EvaluatorClient, check_supported as check_evaluator_supported
-from prix.random import PRNGGenerator, _invert_permutation, chebyshev_series, fourier_series
+from prix.random import PRNGGenerator, _invert_permutation, chebyshev_series, fourier_series, generate_random_ring_element
 
 __all__ = [
     "LookupTables",
@@ -185,7 +185,10 @@ def _nexp_lut(self, method):
             x = self.div(step) if step > 1 else self.clone()
         elif cfg.encoder.lut_indexing in ("sigma", "wave", "wave_prob"):
             if step_bits > 0 and cfg.encoder.lut_indexing == "sigma":
-                _ = comm.get().all_reduce(self.share)
+                # Accounts for the opening round of SIGMA's Truncate-Reduce (the reduction itself is
+                # computed with TruncPr below). Each party sends fresh local randomness, so the
+                # opened value is uniformly random and reveals nothing about the input.
+                _ = comm.get().all_reduce(generate_random_ring_element(self.share.shape, device=self.device))
             x = self.egk_trunc_pr(62, step_bits) if step_bits > 0 else self.clone()
         else:
             x = self.egk_trunc_pr(62, step_bits) if step_bits > 0 else self.clone()
@@ -296,7 +299,10 @@ def exp(self):
 def log(self, input_in_01=False):
     """Approximates the natural logarithm."""
     if input_in_01:
-        return log(self.mul(100)) - 4.605170
+        # Scale (0, 1) into the function's domain: LUT methods cover [0, 2^lut_max_bits), the
+        # iterative method about (0.01, 250).
+        factor = 32 if cfg.functions.log.method in ("haar", "bior") else 100
+        return log(self.mul(factor)) - math.log(factor)
 
     iterations = cfg.functions.log.iterations
     exp_iterations = cfg.functions.log.exp_iterations
@@ -439,9 +445,13 @@ def inv_sqrt(self):
                 return _eval_bior_lut(_shl(self, e), luts.get_lut(f"inv_sqrt_bior_s{e}", self.device), truncation)
             # Ascending order of e means descending x-windows: e_0 = 0 covers the largest x.
             asc = sorted(scales)  # e.g. [0, 8, 16]
-            xs = prix.stack([_shl(self, e) for e in asc])
-            tables = jnp.stack([luts.get_lut(f"inv_sqrt_bior_s{e}", self.device) for e in asc])  # (K, 2, size)
-            ys = _eval_bior_lut(xs, tables, truncation)  # one batched LUT call, one table per window
+            if getattr(cfg.mpc, "protocol", "beaver") == "fss":
+                xs = prix.stack([_shl(self, e) for e in asc])
+                tables = jnp.stack([luts.get_lut(f"inv_sqrt_bior_s{e}", self.device) for e in asc])  # (K, 2, size)
+                ys = _eval_bior_lut(xs, tables, truncation)  # one batched LUT call, one table per window
+            else:  # one-hot LUTs (Curl-style) take one table per call
+                ys = prix.stack([_eval_bior_lut(_shl(self, e), luts.get_lut(f"inv_sqrt_bior_s{e}", self.device),
+                                                truncation) for e in asc])
             thresholds = [float(2 ** (max_bits - asc[k + 1])) for k in range(len(asc) - 1)]
             lt = prix.stack([self - t for t in thresholds]) < 0  # [x < t_k], precision 0
             diffs = prix.stack([ys[k + 1] - ys[k] for k in range(len(asc) - 1)])
@@ -1126,8 +1136,53 @@ def silu(self):
         raise ValueError(f"Unrecognized method {method} for silu")
 
 
-def softmax(self, dim=-1, **kwargs):
-    """Computes the softmax of a tensor's elements along a given dimension."""
+_LUT_METHODS = ("haar", "bior")
+
+
+def _on_sum_of_exps(x, fn_name, upper):
+    """
+    log(x) or 1/x for x in [1, upper] (a sum of `upper` terms in (0, 1], e.g. a softmax
+    denominator). LUT methods: the table domain [0, 2^lut_max_bits) is widened to cover `upper`
+    and enlarged by the same factor, so the accuracy near 1 is unchanged (SIGMA Sec. 5.2.3 sizes the
+    inverse table from the softmax length). Iterative methods (CrypTen's NR reciprocal and iterative
+    log) are valid on about (0.01, 250): for larger `upper`, both x and x / 2^k are evaluated and
+    one is selected with a secure comparison (x < 128).
+    """
+    fcfg = getattr(cfg.functions, fn_name)
+    method = fcfg.method
+    fn = (lambda v: v.log()) if fn_name == "log" else (lambda v: v.reciprocal())
+    override = {"functions.reciprocal.all_pos": True} if fn_name == "reciprocal" else {}
+    need_bits = int(math.ceil(math.log2(upper + 1)))
+    if method in _LUT_METHODS:
+        extra = need_bits - int(fcfg.lut_max_bits)
+        if extra > 0:
+            override[f"functions.{fn_name}.lut_max_bits"] = need_bits
+            override[f"functions.{fn_name}.bior_size_bits"] = int(fcfg.bior_size_bits) + extra
+            override[f"functions.{fn_name}.haar_size_bits"] = int(fcfg.haar_size_bits) + extra
+        with cfg.temp_override(override):
+            return fn(x)
+    if method in ("iter", "NR") and upper > 128:
+        k = need_bits - 7
+        with cfg.temp_override(override):
+            small = fn(x)
+            large = fn(x.div(2 ** k))
+        large = large + k * math.log(2.0) if fn_name == "log" else large.div(2 ** k)
+        return large + (x < 128) * (small - large)
+    with cfg.temp_override(override):
+        return fn(x)
+
+
+def softmax(self, dim=-1, mask=None, **kwargs):
+    """
+    Computes the softmax of a tensor's elements along a given dimension.
+
+    `mask` (optional, public, broadcastable to self): True where an entry takes part, False where
+    it is masked out (e.g. a causal mask). Masked entries get probability 0 in every method; pass
+    the mask here rather than adding a large negative constant to the logits, which some
+    approximations cannot represent (CrypTen's limit exp) or clip away (SHAFT's ODE softmax).
+    """
+    if mask is not None:
+        mask = jnp.broadcast_to(jnp.asarray(mask, dtype=bool), self.shape)
     if self.dim() == 0:
         assert dim == 0, "Improper dim argument"
         return self.new(jnp.ones_like(self.share, dtype=jnp.float32))
@@ -1136,6 +1191,10 @@ def softmax(self, dim=-1, **kwargs):
         return self.new(jnp.ones_like(self.share, dtype=jnp.float32))
 
     method = cfg.functions.softmax.method
+    if mask is not None and method != "ode":
+        from prix.nn.module import causal_mask_value
+
+        self = self + jnp.where(mask, 0.0, causal_mask_value()).astype(jnp.float32)
     if method == "approximation":
         if getattr(cfg.mpc, "protocol", "beaver") == "fss" or cfg.functions.max.method == "tree":
             maximum_value = self.max(dim, keepdim=True, return_argmax=False)
@@ -1144,21 +1203,10 @@ def softmax(self, dim=-1, **kwargs):
         logits = self - maximum_value
         with cfg.temp_override({"functions.exp.all_neg": True}):
             numerator = logits.exp()
-        # The denominator is a sum of L terms in (0, 1], so it lies in [1, L]. Widen the
-        # reciprocal LUT domain [0, 2^lut_max_bits) to cover L (SIGMA Sec. 5.2.3 sizes the
-        # inverse table from the softmax length), enlarging the table by the same factor so
-        # the knot spacing -- and hence the accuracy near 1 -- is unchanged. The reciprocal
-        # is only evaluated on the L-times-smaller reduced tensor, so the cost is negligible.
-        seq_len = int(self.size(dim))
-        need_bits = int(math.ceil(math.log2(seq_len + 1)))
-        rec_override = {"functions.reciprocal.all_pos": True}
-        extra = need_bits - int(cfg.functions.reciprocal.lut_max_bits)
-        if extra > 0:
-            rec_override["functions.reciprocal.lut_max_bits"] = need_bits
-            rec_override["functions.reciprocal.bior_size_bits"] = int(cfg.functions.reciprocal.bior_size_bits) + extra
-            rec_override["functions.reciprocal.haar_size_bits"] = int(cfg.functions.reciprocal.haar_size_bits) + extra
-        with cfg.temp_override(rec_override):
-            inv_denominator = numerator.sum(dim, keepdim=True).reciprocal()
+        # The denominator is a sum of L terms in (0, 1], so it lies in [1, L]: evaluate the
+        # reciprocal on that range (widened LUT, or range reduction for NR). It is only evaluated
+        # on the L-times-smaller reduced tensor, so the cost is negligible.
+        inv_denominator = _on_sum_of_exps(numerator.sum(dim, keepdim=True), "reciprocal", int(self.size(dim)))
         return numerator * inv_denominator
     elif method == "ode":
         iter_num = int(getattr(cfg.functions.softmax, "ode_iter_num", 16))
@@ -1172,10 +1220,12 @@ def softmax(self, dim=-1, **kwargs):
             logits = logits + diff[1] - diff[0]
 
         x = logits.div(iter_num)
-        g = self.new(
-            jnp.full(self.shape, 1.0 / self.size(dim), dtype=jnp.float32),
-            device=self.device,
-        )
+        if mask is None:
+            g0 = jnp.full(self.shape, 1.0 / self.size(dim), dtype=jnp.float32)
+        else:  # masked entries start (and, since the update is multiplicative, stay) at 0
+            m = mask.astype(jnp.float32)
+            g0 = m / jnp.maximum(jnp.sum(m, axis=dim, keepdims=True), 1.0)
+        g = self.new(g0, device=self.device)
         for _ in range(iter_num):
             g = g + (x - g.mul(x).sum(dim=dim, keepdim=True)) * g
         return g
@@ -1205,7 +1255,8 @@ def log_softmax(self, dim=-1, **kwargs):
         logits = self - maximum_value
         with cfg.temp_override({"functions.exp.all_neg": True}):
             normalize_term = logits.exp().sum(dim, keepdim=True)
-        return logits - normalize_term.log()
+        # log of a sum of C terms in (0, 1], i.e. on [1, C] (C = number of classes)
+        return logits - _on_sum_of_exps(normalize_term, "log", int(self.size(dim)))
     elif method == "fission":
         if dim not in (-1, self.dim() - 1):
             raise ValueError(f"Dimension {dim} not supported for fission log_softmax")
@@ -1344,8 +1395,20 @@ def where(self, condition, y):
 
 
 # Maximum / Argmax functions
+def _at_base_precision(x):
+    """Under fission's deferred truncation a product carries precision 2f; comparisons, max and
+    concatenation need every operand at precision f, so reduce it first."""
+    f = int(cfg.encoder.precision_bits)
+    if cfg.encoder.truncation == "fission" and x.precision > f:
+        y = x.egk_trunc_pr(62, x.precision - f)
+        y.precision = f
+        return y
+    return x
+
+
 def argmax(self, dim=None, keepdim=False, one_hot=True):
     """Returns the indices of the maximum value of all elements in the input tensor."""
+    self = _at_base_precision(self)
     method = cfg.functions.max.method
 
     if self.dim() == 0:
@@ -1368,6 +1431,7 @@ def argmin(self, dim=None, keepdim=False, one_hot=True):
 
 def max(self, dim=None, keepdim=False, one_hot=True, return_argmax=True):
     """Returns the maximum value of all elements in the input tensor."""
+    self = _at_base_precision(self)
     method = cfg.functions.max.method
     if dim is None:
         if method in ["tree", "log_reduction", "double_log_reduction"]:

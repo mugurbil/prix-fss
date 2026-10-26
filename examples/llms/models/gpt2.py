@@ -59,12 +59,8 @@ class Attention(nn.Module):
         value = value.reshape(batch_size, seq_len, self.num_heads, self.search_dim).transpose(1, 2)
 
         attn = query.matmul(key) / (query.size(-1) ** 0.5)
-        if mask:
-            ones = jnp.ones_like(attn.share, dtype=jnp.int64)
-            tril_mask = jnp.tril(ones, k=0)
-            triu_mask = jnp.triu(ones, k=1)
-            attn.share = attn.share * tril_mask + jnp.int64(-(2**46)) * triu_mask
-        attn = attn.softmax(dim=-1)
+        keep = jnp.tril(jnp.ones((seq_len, seq_len), dtype=bool)) if mask else None
+        attn = attn.softmax(dim=-1, mask=keep)
 
         y = attn.matmul(value).transpose(1, 2).reshape(batch_size, seq_len, self.embed_dim)
         y = self.c_proj(y)

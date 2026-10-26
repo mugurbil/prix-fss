@@ -78,6 +78,15 @@ def _causal(scores):
     return scores + mask
 
 
+def _causal_softmax(scores):
+    """Causal softmax on (b, h, t, t) scores, with the public mask passed to PriX's softmax."""
+    t = scores.shape[-1]
+    keep = jnp.tril(jnp.ones((t, t), dtype=bool))
+    if _private(scores):
+        return scores.softmax(dim=-1, mask=keep)
+    return jax.nn.softmax(jnp.where(keep, scores, -jnp.inf), axis=-1)
+
+
 def _repeat_kv(x, n_rep):
     """(b, t, kv, d) -> (b, t, kv * n_rep, d)."""
     if n_rep == 1:
@@ -153,7 +162,7 @@ class DecoderAttention(nn.Module):
         scores = scores * (c.query_scale or c.head_dim ** -0.5)
         if c.softcap:
             scores = _act(scores * (1.0 / c.softcap), "tanh") * c.softcap
-        p = _softmax(_causal(scores))
+        p = _causal_softmax(scores)
         out = _reshape(_swap(p @ v, 1, 2), b, t, c.n_heads * c.head_dim)
         return self.wo(out)
 

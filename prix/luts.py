@@ -43,7 +43,7 @@ class _LazyLUTDict(dict):
         if LookupTables._initialized_precision != cfg.encoder.precision_bits:
             self.clear()
             LookupTables._initialized_precision = cfg.encoder.precision_bits
-        if key in LookupTables._BUILTIN_LUT_NAMES or not super().__contains__(key):
+        if LookupTables._is_builtin(key) or not super().__contains__(key):
             LookupTables._build_lut_by_name(key, device=LookupTables._default_device)
         return super().__getitem__(key)
 
@@ -285,11 +285,17 @@ class LookupTables:
         dict.__setitem__(cls.LUTs, name, arr_i64)
 
     @classmethod
+    def _is_builtin(cls, name):
+        """Built-in tables are rebuilt on lookup (from an in-memory cache keyed by their current
+        config), so a `cfg.temp_override` of their range or size takes effect."""
+        return name in cls._BUILTIN_LUT_NAMES or name.startswith("inv_sqrt_bior_s")
+
+    @classmethod
     def get_lut(cls, name, device=None):
         if cls._initialized_precision != cfg.encoder.precision_bits:
             cls.LUTs.clear()
             cls._initialized_precision = cfg.encoder.precision_bits
-        if name in cls._BUILTIN_LUT_NAMES or not dict.__contains__(cls.LUTs, name):
+        if cls._is_builtin(name) or not dict.__contains__(cls.LUTs, name):
             cls._build_lut_by_name(name, device=device or cls._default_device)
         return dict.__getitem__(cls.LUTs, name)
 

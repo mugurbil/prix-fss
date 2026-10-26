@@ -1,3 +1,8 @@
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
 """
 Real-weight accuracy (plan WP-M / RQ2): one layer of each released checkpoint, fed its real input
 hidden states (a fixed English passage; a COCO image for ViT), evaluated under every PriX mode and

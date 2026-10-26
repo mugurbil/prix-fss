@@ -9,7 +9,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -18,6 +18,8 @@ jobs:
       JAX_PLATFORMS: cpu
       # Persistent XLA cache: parties and test runs reuse compiled kernels (ChaCha compiles slowly).
       JAX_COMPILATION_CACHE_DIR: /tmp/jax_cache
+      # The heavy mode x feature matrix tests run on one Python version only.
+      PRIX_SLOW_TESTS: ${{ matrix.python-version == '3.12' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -34,6 +36,10 @@ jobs:
 
       - name: Run unit tests
         run: python -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Generated tables match the results files
+        if: matrix.python-version == '3.12'
+        run: python benchmarks/make_tables.py --check
 
       - name: Build and verify wheel outside source tree
         if: matrix.python-version == '3.12'

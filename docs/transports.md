@@ -11,7 +11,7 @@ PriX parties exchange messages through a **transport**. Pick one based on what y
 > [!NOTE]
 > `"shm"` passes openings through shared memory between processes on one machine. That is a
 > simulation shortcut, not how MPC is deployed, so `"tcp"` is the default. On both our CPU and GPU
-> hosts the two are within 4–5% of each other end to end (and TCP is faster for messages above
+> hosts the two are within about 10% of each other end to end (and TCP is faster for messages above
 > 16 MiB, where shared memory falls back to pickled queues), so there is little reason to
 > use `"shm"`.
 

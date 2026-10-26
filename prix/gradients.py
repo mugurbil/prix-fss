@@ -546,17 +546,26 @@ def _tanh_bwd(ctx, g):
     return [(ctx.args[0], g - g * y.square())]
 
 
+def _exp_neg(t):
+    """exp(-t) for t >= 0; under CrypTen's limit exp the argument is clamped at 256 (its base turns
+    negative below -2^iterations, and exp(-256) is 0 anyway)."""
+    ecfg = getattr(cfg.functions, "exp", None)
+    if ecfg is not None and getattr(ecfg, "method", None) == "limit":
+        t = t - (t - 256.0).relu()
+    return (-t).exp()
+
+
 @rule("erf")
 def _erf_bwd(ctx, g):
     x = ctx.args[0]
-    return [(x, (g * (-x.square()).exp()) * (2.0 / math.sqrt(math.pi)))]
+    return [(x, (g * _exp_neg(x.square())) * (2.0 / math.sqrt(math.pi)))]
 
 
 @rule("gelu")
 def _gelu_bwd(ctx, g):  # Phi(x) + x phi(x)
     x = ctx.args[0]
     cdf = ((x * (1.0 / math.sqrt(2.0))).erf() + 1.0) * 0.5
-    pdf = (x.square() * -0.5).exp() * (1.0 / math.sqrt(2.0 * math.pi))
+    pdf = _exp_neg(x.square() * 0.5) * (1.0 / math.sqrt(2.0 * math.pi))
     return [(x, g * (cdf + x * pdf))]
 
 
@@ -746,7 +755,9 @@ def _max_pool2d_override(fn, x, kernel_size, padding=0, stride=None, dilation=1,
 
 def _xent_forward(ctx, fn, x, target, dim=-1):
     ls = x.log_softmax(dim=dim)
-    ctx.saved["sm"] = ls.exp()
+    # log-softmax is <= 0, but its approximation can come out slightly positive at the top class,
+    # where exp (tabulated for x <= 0 in the LUT modes) would return ~0: clamp at 0 first.
+    ctx.saved["sm"] = (ls - ls.relu()).exp()
     n = int(np.prod(_shape(x))) // _shape(x)[dim] if x.dim() > 1 else 1
     ctx.saved["n"] = n
     return -(ls * target).sum().div(n) if n > 1 else -(ls * target).sum()

@@ -84,6 +84,16 @@ class TestTrainingConverges(unittest.TestCase):
         losses = _run(functools.partial(_train_party, "sgd", 15), mode="default")
         self.assertLess(losses[-1], 0.6 * losses[0], losses)
 
+    @unittest.skipIf(__import__("os").environ.get("PRIX_SLOW_TESTS", "1") == "0", "slow test")
+    def test_every_mode_trains(self):
+        """The same SGD run in every preset: gradients use each mode's own approximations."""
+        bad = []
+        for mode in ("wave", "sigma", "curl", "poly", "shaft", "fission"):
+            losses = _run(functools.partial(_train_party, "sgd", 10), mode=mode)
+            if not losses[-1] < 0.8 * losses[0]:
+                bad.append(f"{mode}: {losses[0]:.3f} -> {losses[-1]:.3f}")
+        self.assertFalse(bad, "; ".join(bad))
+
 
 class _Block(nn.Module):
     def __init__(self, d=8, h=2, ffn=16):

@@ -1,3 +1,8 @@
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
 """
 Empirical accuracy of every PriX nonlinearity in every mode (as shipped), vs exact float64.
 Each function is evaluated REPS times on a fixed grid to catch intermittent failures.

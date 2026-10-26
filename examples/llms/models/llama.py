@@ -133,7 +133,10 @@ class Attention(nn.Module):
         values = values.transpose(1, 2)
 
         scores = xq.matmul(keys.transpose(2, 3)) * (self.inner_dim ** -0.5)
-        scores = scores.softmax(dim=-1)
+        q_len, k_len = scores.shape[-2], scores.shape[-1]
+        # causal mask (query i is position k_len - q_len + i; with a KV cache q_len may be 1)
+        keep = jnp.arange(k_len)[None, :] <= (jnp.arange(q_len)[:, None] + (k_len - q_len))
+        scores = scores.softmax(dim=-1, mask=keep)
 
         output = scores.matmul(values)
         output = output.transpose(1, 2).reshape(batch_size, seq_len, -1)

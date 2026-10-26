@@ -47,18 +47,14 @@ class GPTAttention(nn.Module):
         value = self._split_heads(value)
 
         attn = query.matmul(key.transpose(-1, -2))
+        keep = None
         if mask:
-            if self.layer_id % 2 != 0:
-                rows = jnp.arange(attn.shape[2])[:, None]
-                distance = jnp.abs(rows - rows.T)
-                window_mask = (distance <= 128)[None, None, :, :]
-                attn.share = jnp.where(window_mask, attn.share, jnp.int64(-(2**46)))
-            ones = jnp.ones_like(attn.share, dtype=jnp.int64)
-            tril_mask = jnp.tril(ones, k=0)
-            triu_mask = jnp.triu(ones, k=1)
-            attn = attn * tril_mask
-            attn.share = attn.share + jnp.int64(-(2**46)) * triu_mask
-        attn = attn.softmax(dim=-1)
+            t = attn.shape[2]
+            keep = jnp.tril(jnp.ones((t, t), dtype=bool))
+            if self.layer_id % 2 != 0:  # local attention layers: window of 128
+                rows = jnp.arange(t)[:, None]
+                keep = keep & (jnp.abs(rows - rows.T) <= 128)
+        attn = attn.softmax(dim=-1, mask=keep)
 
         y = attn.matmul(value).transpose(1, 2).reshape(batch_size, seq_len, self.embed_dim)
         y = self.out_proj(y)

@@ -163,6 +163,43 @@ class TestFromFlax(unittest.TestCase):
         np.testing.assert_allclose(y, ref, atol=4e-2 * (1 + np.abs(ref).max()))
 
 
+try:
+    import equinox  # noqa: F401
+    import haiku  # noqa: F401
+
+    HAVE_EQX_HK = True
+except ImportError:
+    HAVE_EQX_HK = False
+
+
+def _eqx_hk_party():
+    import equinox as eqx
+    import haiku as hk
+    import jax
+    import jax.numpy as jnp
+
+    x = np.random.default_rng(0).uniform(-1, 1, size=(3, 6)).astype(np.float32)
+    out = {}
+    mlp = eqx.nn.MLP(6, 4, 8, 2, activation=jax.nn.relu, key=jax.random.PRNGKey(0))
+    params, static = eqx.partition(mlp, eqx.is_array)
+    fn = lambda p, xx: jax.vmap(eqx.combine(p, static))(xx)
+    ref = np.asarray(fn(params, jnp.asarray(x)))
+    out["equinox"] = (np.asarray(prix.nn.from_jax(fn, params, x).encrypt(src=0)(prix.array(x, src=1)).reconstruct()), ref)
+
+    net = hk.without_apply_rng(hk.transform(lambda xx: hk.nets.MLP([8, 4], activation=jax.nn.gelu)(xx)))
+    hp = net.init(jax.random.PRNGKey(1), jnp.asarray(x))
+    ref = np.asarray(net.apply(hp, jnp.asarray(x)))
+    out["haiku"] = (np.asarray(prix.nn.from_jax(net.apply, hp, x).encrypt(src=0)(prix.array(x, src=1)).reconstruct()), ref)
+    return out
+
+
+@unittest.skipUnless(HAVE_EQX_HK, "needs equinox and dm-haiku")
+class TestFromEquinoxHaiku(unittest.TestCase):
+    def test_equinox_and_haiku_mlps(self):
+        for name, (y, ref) in _run(_eqx_hk_party, mode="default").items():
+            np.testing.assert_allclose(y, ref, atol=3e-2 * (1 + np.abs(ref).max()), err_msg=name)
+
+
 def _models_tol(name):
     return {"mlp": 2e-2, "cnn": 3e-2, "attn": 4e-2, "embed": 1e-3}[name]
 

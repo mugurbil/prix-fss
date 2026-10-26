@@ -1,3 +1,8 @@
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
 """
 Ring-width study (plan WP-0): could PriX run over Z_{2^32} instead of Z_{2^64}?
 

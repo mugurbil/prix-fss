@@ -32,6 +32,26 @@ def _assign_(param, value):
     assign(param, value)
 
 
+def _inv_sqrt_small(x):
+    """
+    1/sqrt(x) for the small arguments of Adam (v_hat + eps^2 >= eps^2, often near eps^2 because
+    squared gradients underflow). Below each mode's inv_sqrt domain the argument is scaled up by a
+    public 4^k and selected with a comparison: 1/sqrt(x) = 2^k / sqrt(4^k x).
+    """
+    from prix.config import cfg
+
+    method = cfg.functions.inv_sqrt.method
+    if method == "fission":  # exact (plaintext evaluator)
+        return x.inv_sqrt()
+    # (threshold, log2 s): NR is valid on about [0.15, 150]; the LUT tables on [~0.1, 16) or wider
+    tiers = [(0.15, 8), (6e-4, 12)] if method == "NR" else [(2.0 ** -2, 6), (2.0 ** -6, 10)]
+    y = x.inv_sqrt()
+    for thr, b in tiers:
+        scaled = (x * float(2 ** b)).inv_sqrt() * float(2 ** (b / 2))
+        y = y + (x < thr) * (scaled - y)
+    return y
+
+
 class Optimizer:
     def __init__(self, params, defaults):
         self.params = [p for p in params if isinstance(p, prix.Array)]
@@ -105,5 +125,5 @@ class Adam(Optimizer):
                 st["m"], st["v"] = m, v
                 m_hat = m * float(1.0 / (1 - b1 ** t))
                 v_hat = v * float(1.0 / (1 - b2 ** t))
-                upd = m_hat * (v_hat + float(d["eps"]) ** 2).inv_sqrt()
+                upd = m_hat * _inv_sqrt_small(v_hat + float(d["eps"]) ** 2)
                 _assign_(p, p - upd * float(d["lr"]))

@@ -1,3 +1,8 @@
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
 """
 Attribution for real-weight failures (benchmarks/real_weights.py): reruns a failing (model, mode)
 with ONE configuration change at a time, so each failure is traced to a specific function and

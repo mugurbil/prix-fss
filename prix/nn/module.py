@@ -575,9 +575,14 @@ class MultiheadAttention(Module):
         scale = self.head_dim ** -0.5
         if isinstance(q, prix.Array):
             scores = q.matmul(k.transpose(-2, -1)) * scale
+            keep = None
             if attn_mask is not None:
-                scores = scores + attn_mask
-            ctx = scores.softmax(dim=-1).matmul(v)
+                # Additive float mask: very negative entries (-inf, finfo.min, -1e4, ...) mean
+                # "masked" and go to softmax's mask argument; the finite rest is added.
+                am = jnp.asarray(attn_mask, dtype=jnp.float32)
+                keep = am > -1e3
+                scores = scores + jnp.where(keep, am, 0.0)
+            ctx = scores.softmax(dim=-1, mask=keep).matmul(v)
             ctx = ctx.transpose(1, 2).reshape(b, t, self.embed_dim)
         else:
             scores = jnp.matmul(q, jnp.swapaxes(k, -2, -1)) * scale
@@ -1055,8 +1060,8 @@ class BCELoss(_Loss):
     """Mean binary cross-entropy of probabilities in (0, 1)."""
 
     def forward(self, x, target):
-        if isinstance(x, prix.Array):
-            return -(target * x.log() + (1 - target) * (1 - x).log()).mean()
+        if isinstance(x, prix.Array):  # probabilities: log on (0, 1), scaled into each mode's domain
+            return -(target * x.log(input_in_01=True) + (1 - target) * (1 - x).log(input_in_01=True)).mean()
         return -jnp.mean(target * jnp.log(x) + (1 - target) * jnp.log(1 - x))
 
 
@@ -1168,9 +1173,12 @@ class MLAttention(Module):
         k_n, v = kv[..., :dn], kv[..., dn:]
         # q k^T = q_n k_n^T + q_r k_r^T (the rotary key is shared by all heads: broadcast over h)
         scores = q_n @ _tp(k_n, 2, 3) + q_r @ _tp(k_r, 2, 3)
-        mask = jnp.where(jnp.tril(jnp.ones((t, t), dtype=bool)), 0.0, causal_mask_value()).astype(jnp.float32)
-        scores = scores * self.scale + mask
-        p = scores.softmax(dim=-1) if _is_private(scores) else jax.nn.softmax(scores, axis=-1)
+        keep = jnp.tril(jnp.ones((t, t), dtype=bool))
+        scores = scores * self.scale
+        if _is_private(scores):
+            p = scores.softmax(dim=-1, mask=keep)
+        else:
+            p = jax.nn.softmax(jnp.where(keep, scores, -jnp.inf), axis=-1)
         out = _rs(_tp(p @ v, 1, 2), b, t, h * dv)
         return self.o_proj(out)
 
@@ -1237,7 +1245,7 @@ class MoE(Module):
             m = (s + self.e_score_correction_bias).topk_mask(self.top_k, dim=-1, method=self.topk_method)
             g = s * m
             if self.norm_topk:
-                g = g * g.sum(dim=-1, keepdim=True).reciprocal()
+                g = g * _reciprocal_upto(g.sum(dim=-1, keepdim=True), float(self.top_k))
         else:
             s = jax.nn.sigmoid(logits)
             m = _plain_topk_mask(s + self.e_score_correction_bias, self.top_k)
@@ -1300,6 +1308,19 @@ class MoE(Module):
         if self.n_shared:
             y = y + self.shared_down(self._silu(self.shared_gate(x2)) * self.shared_up(x2))
         return _rs(y, *shape)
+
+
+def _reciprocal_upto(x, upper):
+    """1/x for x in (0, upper]: LUT reciprocals are accurate only for x >~ 1, so scale x by
+    2^(lut_max_bits - 1) / upper first (1/x = s / (s x))."""
+    from prix.config import cfg
+
+    rc = cfg.functions.reciprocal
+    if rc.method in ("haar", "bior"):
+        s = float(2 ** (int(rc.lut_max_bits) - 1)) / float(upper)
+        if s > 1:
+            return (x * s).reciprocal() * s
+    return x.reciprocal()
 
 
 _REVEALED_WARNED = []

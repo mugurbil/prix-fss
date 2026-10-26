@@ -7,8 +7,8 @@ We submit **"PriX: A JAX Library for Private Transformer Inference with Secure M
 - **Software:** PriX, version **TODO (e.g. 0.3.0, the release tagged for review)**
 - **Repository:** https://github.com/mugurbil/prix (tag `vTODO`)
 - **Package:** `pip install prix-jax` (PyPI)
-- **License:** MIT (OSI-approved); every source file carries the license header.
-- **Documentation:** README, `docs/` (quickstart, API reference, modes and configuration, transports, security, benchmarks, provenance), five Colab notebooks under `examples/`.
+- **License:** MIT (OSI-approved); every file of the `prix` package and the benchmark scripts carries the license header.
+- **Documentation:** README, `docs/` (quickstart, API reference, modes and configuration, transports, security, benchmarks, provenance), six Colab notebooks under `examples/`.
 - **Tests and CI:** `pytest tests` (unit, protocol-correctness, provider, transport and packaging tests) runs on every push via GitHub Actions; `benchmarks/make_tables.py --check` verifies that every documented number matches the versioned result files.
 
 **Contribution.** PriX implements eight nonlinearity paradigms from the private-inference literature (CrypTen, PUMA-style piecewise polynomials, SHAFT, Curl, SIGMA, Wave, Fission and a combined default preset) behind one CrypTen-style API, compiles the protocols into XLA kernels for CPU and GPU, and accounts for online and preprocessing cost uniformly, so that published methods can be compared and combined without porting code between frameworks.

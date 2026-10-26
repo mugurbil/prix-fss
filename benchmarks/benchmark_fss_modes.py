@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
 """
 FSS / wavelet-LUT mode benchmark for PriX on CPU or GPU (2 parties, simulated TFP dealer).
 

@@ -599,7 +599,8 @@ class Array:
                     else:
                         raise ValueError(f"Unsupported truncation method {method}")
                 elif y.precision > 0:
-                    result.precision = y.precision
+                    # y may have been truncated above (fission), so use the operand actually multiplied
+                    result.precision = y_arg.precision
         return result
 
     def add(self, y):
@@ -751,6 +752,12 @@ class Array:
 
     def square_(self):
         method = cfg.encoder.truncation
+        f = int(cfg.encoder.precision_bits)
+        if method == "fission" and self.precision > f:
+            # Fission defers truncation (precision 2f after a product); squaring a 2f-precision
+            # share would wrap the ring, so reduce to f first.
+            reduced = self.egk_trunc_pr(62, self.precision - f)
+            self.share, self.precision = reduced.share, f
         do_local_trunc = (
             self.precision > 0
             and method != "egk"
@@ -1679,7 +1686,8 @@ def _truncate(x, y):
     if isinstance(y, (int, float, np.number)):
         y_int = int(y)
         y_arr = jnp.int64(y_int)
-        corr_factor = jnp.int64(4 * ((1 << 62) // y_int))
+        corr = 4 * ((1 << 62) // y_int)  # 2^64 / y, reduced to a signed 64-bit ring element
+        corr_factor = jnp.int64(((corr + (1 << 63)) % (1 << 64)) - (1 << 63))  # y <= 2 overflowed int64
     else:
         y_arr = jnp.asarray(y, dtype=DATATYPE)
         corr_factor = jnp.int64(4) * (jnp.int64(1 << 62) // y_arr)
