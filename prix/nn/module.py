@@ -262,6 +262,7 @@ class Module:
                     if not isinstance(param, prix.Array):
                         enc_param = prix.cryptensor(param, src=src, device=dev)
                         enc_param._is_parameter = True
+                        prix.provider.register_weight(enc_param)
                         if param is not None and prix.comm.get().get_rank() == src:
                             enc_param._plain_encoded = prix.encoder.encode(
                                 param, precision=enc_param.precision, device=dev
@@ -466,6 +467,7 @@ def _assign_(param, value):
     # the model owner) no longer applies.
     param._is_parameter = False
     param._plain_encoded = None
+    param._wview = None
 
 
 class Parameter(Module):

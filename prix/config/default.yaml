@@ -106,6 +106,8 @@ functions:
 mpc:
   active_security: False
   provider: "TFP"
+  dealer: False   # True: an offline dealer (prix.dealer) ships preprocessing bundles before the online phase
+  prng: "splitmix64"       # PRG for Beaver triples / masks: splitmix64 (fast, NOT cryptographic) | siphash24 (keyed PRF)
   fss_prg: "splitmix64"   # PRG for DPF/DCF trees: splitmix64 (62-bit seeds, fast, NOT cryptographic) | chacha (128-bit seeds)
   fss_prg_rounds: 12       # ChaCha rounds when fss_prg == "chacha" (8 | 12 | 20)
   protocol: "fss"

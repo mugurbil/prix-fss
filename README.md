@@ -107,6 +107,7 @@ Every approximation, truncation and bit-width is tunable through `prix.cfg`; see
 | [Modes & configuration](docs/modes_and_configuration.md) | Every preset, every `prix.cfg` knob, valid input ranges per function. |
 | [Benchmarks](docs/benchmarks.md) | CPU/GPU speedups, FSS protocol study with key sizes. Reproduce with `benchmarks/run_all.sh`; every number traces to a results file ([provenance](docs/provenance.md)). |
 | [Transports & multi-host](docs/transports.md) | Peer-to-peer TCP (optional mTLS), shared memory, `gloo`, WAN emulation. |
+| [Offline dealer](docs/dealer.md) | A real dealer: public traces, bundles shipped as files or over TCP, masked static weights, offline costs. |
 | [PriX on TPU](docs/tpu.md) | int8-digit ring kernels, per-party chip placement, `prix.profiling`, [TPU Colab](examples/07_tpu.ipynb). |
 | [Security](docs/security.md) | Threat model, dealer, PRG and input-range caveats. |
 | [API reference](docs/api_reference.md) | `prix.*`, `prix.Array`, `prix.nn`. |

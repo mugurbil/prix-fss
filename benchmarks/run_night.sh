@@ -18,7 +18,7 @@ TAG=${1:-cpu_$(hostname -s)}
 RES=benchmarks/results
 export JAX_PLATFORMS=${JAX_PLATFORMS:-cpu}
 export JAX_COMPILATION_CACHE_DIR=${JAX_COMPILATION_CACHE_DIR:-/tmp/prix_jax_cache}
-STEPS=${STEPS:-"crypten fss fss_online ablation net modern real attribution accuracy ring prg training moe tables"}
+STEPS=${STEPS:-"crypten fss fss_online ablation net modern real attribution accuracy ring prg training moe dealer tables"}
 log() { echo "[$(date +%H:%M:%S) load=$(cut -d' ' -f1 /proc/loadavg)] $*"; }
 run() { log "START $1"; shift; "$@" || log "FAILED (exit $?)"; }
 has() { [[ " $STEPS " == *" $1 "* ]]; }
@@ -56,6 +56,9 @@ has prg && run "PRG cost: SplitMix64 vs ChaCha 8/12/20" bash -c "
       --fss-prg splitmix64 --out '$RES/fss_prg_cost_cpu_splitmix64.json' || exit 1
   for r in 8 12 20; do $PY benchmarks/benchmark_fss_modes.py --modes default,sigma,wave_det --models bert_base \
       --repeats 3 --fss-prg chacha --fss-prg-rounds \$r --out '$RES/fss_prg_cost_cpu_chacha'\$r'.json' || exit 1; done"
+has dealer && run "offline dealer: generation, shipping, setup, online (LAN/WAN for default)" \
+  $PY benchmarks/benchmark_dealer.py --modes default,sigma,wave,curl,shaft,crypten --models bert_base,gpt2_64 \
+    --n 3 --net local,lan,wan --fast
 has training && run "private training vs CrypTen" \
   $PY benchmarks/benchmark_training.py ${CRYPTEN_ROOT:+--crypten-root "$CRYPTEN_ROOT"} --out "$RES/training_cpu.json"
 has moe && run "MoE routing: oblivious vs revealed, pairwise vs argmax top-k (Moonlight shapes)" bash -c "

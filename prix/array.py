@@ -127,6 +127,7 @@ class Array:
         self.device = device
         self._is_parameter = False
         self._plain_encoded = None
+        self._wview = None  # static weight view (prix.provider.register_weight)
         if requires_grad:
             self.requires_grad = True  # prix.autograd
 
@@ -147,6 +148,7 @@ class Array:
             self.ptype = array.ptype
             self._is_parameter = getattr(array, "_is_parameter", False)
             self._plain_encoded = getattr(array, "_plain_encoded", None)
+            self._wview = getattr(array, "_wview", None)
             return
 
         world_size = comm.get().get_world_size()
@@ -972,6 +974,7 @@ class Array:
             result._is_parameter = True
             if getattr(self, "_plain_encoded", None) is not None:
                 result._plain_encoded = self._plain_encoded[index]
+            result._wview = _prov_mod().extend_wview(getattr(self, "_wview", None), "index", index)
         return result
 
     def __setitem__(self, index, value):
@@ -988,6 +991,7 @@ class Array:
             result._is_parameter = True
             if getattr(self, "_plain_encoded", None) is not None:
                 result._plain_encoded = self._plain_encoded.reshape(shape)
+            result._wview = _prov_mod().extend_wview(getattr(self, "_wview", None), "reshape", result.share.shape)
         return result
 
     def view(self, *shape):
@@ -1019,6 +1023,7 @@ class Array:
             result._is_parameter = True
             if getattr(self, "_plain_encoded", None) is not None:
                 result._plain_encoded = jnp.transpose(self._plain_encoded, axes)
+            result._wview = _prov_mod().extend_wview(getattr(self, "_wview", None), "perm", axes)
         return result
 
     def t(self):
@@ -1036,6 +1041,7 @@ class Array:
             result._is_parameter = True
             if getattr(self, "_plain_encoded", None) is not None:
                 result._plain_encoded = jnp.transpose(self._plain_encoded, dims)
+            result._wview = _prov_mod().extend_wview(getattr(self, "_wview", None), "perm", dims)
         return result
 
     def squeeze(self, dim=None):
@@ -1503,6 +1509,12 @@ def _linear_matmul_combine(c_share, eps, y_share, trunc_div: int):
     return res
 
 
+def _prov_mod():
+    import prix.provider as P
+
+    return P
+
+
 # Protocol helper functions
 def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
     """Performs Beaver protocol for additively secret-shared Arrays x and y."""
@@ -1514,13 +1526,18 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
     ):
         if op == "mul" and getattr(x, "_is_parameter", False) and not getattr(y, "_is_parameter", False):
             x, y = y, x
-        if getattr(y, "_is_parameter", False):
+        # A real dealer (TTP) masks the weight instead of seeing it, which needs the weight view;
+        # views it cannot follow (advanced indexing) fall back to a Beaver triple below.
+        if getattr(y, "_is_parameter", False) and (
+            not getattr(provider, "MASKED_WEIGHTS", False) or getattr(y, "_wview", None) is not None
+        ):
             a, c = provider.generate_linear_triple(
                 x.size(),
                 y.size(),
                 op,
                 device=x.device,
                 _w_plain=getattr(y, "_plain_encoded", None),
+                _wview=getattr(y, "_wview", None),
                 *args,
                 **kwargs,
             )
@@ -1865,6 +1882,7 @@ def _evaluate_embed(x, embed_share, embed_obj=None):
     if embed_obj is not None and getattr(embed_obj, "_is_parameter", False):
         embed._is_parameter = True
         embed._plain_encoded = getattr(embed_obj, "_plain_encoded", None)
+        embed._wview = getattr(embed_obj, "_wview", None)
     r, one_hot_r = provider.generate_one_hot(x_flat.size(), size, device=x.device)
 
     with IgnoreEncodings([x_flat, r]):

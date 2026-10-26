@@ -67,6 +67,7 @@ class Preprocessing:
         self.offline_ms = 0.0
         self.n_requests = 0
         self.replayed = False
+        self.meta = None  # bundles from prix.dealer: rank, world size, config hash, ...
 
     def __len__(self):
         return len(self.items)
@@ -296,7 +297,9 @@ class _Replayer:
                 f"{_describe(rec_sig)} at this position"
             )
         w = kwargs.get("_w_plain")
-        if (w is None) != (rec_fp is None) or (
+        if rec_fp == "masked":  # dealer bundle: the masked-weight check happened at setup
+            pass
+        elif (w is None) != (rec_fp is None) or (
             w is not None and int(_weight_fingerprint(w)) != int(rec_fp)
         ):
             raise PreprocessingMismatch(
@@ -304,6 +307,8 @@ class _Replayer:
             )
         if kind == "fused":
             return _fused_replay(name, args, kwargs, payload)
+        if kind == "masked":  # not converted at load time (prix.dealer.prepare): convert now
+            return masked_to_linear(sig, payload)
         return payload
 
 
@@ -345,6 +350,7 @@ def replay(pre):
         raise TypeError("replay() expects a Preprocessing bundle returned by record()")
     if pre.replayed:
         raise PreprocessingMismatch("this Preprocessing bundle was already replayed (single use)")
+    _check_meta(pre)
     pre.replayed = True
     icpt = _Replayer(pre)
     with _session(icpt):
@@ -357,3 +363,150 @@ def replay(pre):
             f"{n} recorded items were not consumed (next: {nxt}); the replayed program is shorter "
             "than the recording"
         )
+
+
+def _check_meta(pre):
+    meta = pre.meta or {}
+    if not meta:
+        return
+    c = _prov.comm.get()
+    if "rank" in meta and int(meta["rank"]) != c.get_rank():
+        raise PreprocessingMismatch(f"bundle is for party {meta['rank']}, but this is party {c.get_rank()}")
+    if "world_size" in meta and int(meta["world_size"]) != c.get_world_size():
+        raise PreprocessingMismatch(
+            f"bundle is for {meta['world_size']} parties, but this session has {c.get_world_size()}"
+        )
+    if "config_hash" in meta:
+        from prix.dealer import config_hash
+
+        if meta["config_hash"] != config_hash():
+            raise PreprocessingMismatch(
+                "bundle was generated for a different configuration (mode / PRNG / precision); "
+                "use the same preset and overrides as the dealer"
+            )
+
+
+def masked_to_linear(sig, payload):
+    """([a], [a.view(b)]) from the dealer -> ([a], [a.view(W)]) with the opened delta = W - b."""
+    from prix.provider import _eval_ring_op, _weight_registry, apply_wview
+
+    _, args, kw = sig
+    kw = dict(kw)
+    wid, chain = kw["_wview"]
+    ent = _weight_registry().get(wid)
+    if ent is None or ent["delta"] is None:
+        raise PreprocessingMismatch(
+            f"static weight {wid!r} has no opened mask: call prix.dealer.bind_setup(setup) after "
+            "encrypting the model"
+        )
+    if ent["base"].share is not ent["share"]:
+        raise PreprocessingMismatch(f"static weight {wid!r} changed after its mask was opened")
+    a, c = payload
+    op = args[2] if len(args) > 2 else kw.get("op", "matmul")
+    c = copy.copy(c)
+    c.share = c.share + _eval_ring_op(op, a.share, apply_wview(ent["delta"], chain))
+    return a, c
+
+
+# ------------------------------------------------------------------------------------------
+# Traces and files (prix.dealer)
+# ------------------------------------------------------------------------------------------
+
+FORMAT_VERSION = 1
+
+
+def trace_of(pre):
+    """The public request sequence of a recording: signatures only (shapes, never values)."""
+    return [sig for sig, _, _ in pre.items]
+
+
+def _enc(v, arrays):
+    """JSON-friendly skeleton of a signature or payload; arrays go to `arrays`."""
+    from prix.array import Array
+
+    if isinstance(v, Array):
+        arrays.append(np.asarray(v.share))
+        return {"A": len(arrays) - 1, "pt": str(v.ptype.value), "p": int(v.precision)}
+    if hasattr(v, "shape") and hasattr(v, "dtype") and not isinstance(v, (np.generic,)):
+        arrays.append(np.asarray(v))
+        return {"a": len(arrays) - 1}
+    if isinstance(v, tuple):
+        return {"t": [_enc(e, arrays) for e in v]}
+    if isinstance(v, list):
+        return {"l": [_enc(e, arrays) for e in v]}
+    if isinstance(v, (bool, np.bool_)):
+        return {"b": bool(v)}
+    if isinstance(v, (np.integer,)):
+        return int(v)
+    if isinstance(v, (np.floating,)):
+        return float(v)
+    if v is None or isinstance(v, (int, float, str)):
+        return v
+    raise TypeError(f"cannot serialize {type(v).__name__} in a preprocessing bundle")
+
+
+def _dec(v, arrays, device=None):
+    from prix.array import Array, Ptype, SENTINEL
+    from prix.encoder import to_jax
+
+    if isinstance(v, dict):
+        if "A" in v:
+            res = Array(src=SENTINEL, precision=v["p"], device=device, ptype=Ptype(v["pt"]))
+            res.share = to_jax(arrays[v["A"]], device=device)
+            return res
+        if "a" in v:
+            a = arrays[v["a"]]
+            return to_jax(a, device=device, dtype=a.dtype)  # keep e.g. uint64 FSS seeds
+        if "t" in v:
+            return tuple(_dec(e, arrays, device) for e in v["t"])
+        if "l" in v:
+            return [_dec(e, arrays, device) for e in v["l"]]
+        if "b" in v:
+            return bool(v["b"])
+    return v
+
+
+def dumps(pre, meta=None):
+    """Serializes a bundle to bytes (an .npz without pickle: arrays + a JSON manifest)."""
+    import io
+    import json
+
+    arrays = []
+    items = [[_enc(sig, arrays), fp if isinstance(fp, (str, type(None))) else int(fp), _enc(payload, arrays)]
+             for sig, fp, payload in pre.items]
+    manifest = dict(meta or getattr(pre, "meta", None) or {})
+    manifest.update(version=FORMAT_VERSION, n_requests=pre.n_requests, items=items)
+    buf = io.BytesIO()
+    np.savez(buf, __manifest__=np.frombuffer(json.dumps(manifest).encode(), dtype=np.uint8),
+             **{f"a{i}": a for i, a in enumerate(arrays)})
+    return buf.getvalue()
+
+
+def loads(data, device=None):
+    """Inverse of `dumps`."""
+    import io
+    import json
+
+    with np.load(io.BytesIO(bytes(data)), allow_pickle=False) as z:
+        manifest = json.loads(z["__manifest__"].tobytes().decode())
+        if manifest.get("version") != FORMAT_VERSION:
+            raise ValueError(f"unsupported preprocessing bundle version {manifest.get('version')!r}")
+        n = sum(1 for k in z.files if k != "__manifest__")
+        arrays = [z[f"a{i}"] for i in range(n)]
+    pre = Preprocessing()
+    for sig, fp, payload in manifest.pop("items"):
+        pre.items.append((_dec(sig, arrays), fp, _dec(payload, arrays, device)))
+    pre.n_requests = manifest.pop("n_requests")
+    pre.nbytes = sum(_nbytes(p[1]) for _, _, p in pre.items)
+    pre.meta = manifest
+    return pre
+
+
+def save(pre, path, meta=None):
+    with open(path, "wb") as f:
+        f.write(dumps(pre, meta))
+
+
+def load(path, device=None):
+    with open(path, "rb") as f:
+        return loads(f.read(), device=device)

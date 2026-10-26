@@ -442,6 +442,34 @@ def md_crypten(d):
     return "\n".join(lat), "\n".join(spd), "\n".join(ops)
 
 
+def dealer_tables(d):
+    """docs/dealer.md: offline costs with a real dealer (benchmark_dealer.py)."""
+    if not d:
+        return None
+    env = d.get("_env", {})
+    rows = ["| Mode · block | Dealer gen. | Shipped / party | Seed-compressed (λ=128) | Setup / model | Receive | Prepare | Online | Rounds |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for key, v in d.items():
+        if key.startswith("_") or "secure" not in v:
+            continue
+        r = v["secure"]
+        rows.append(f"| {key.replace('/', ' · ')} | {r['gen_s']:.2f} s | {r['bundle_mb_1p']:.0f} MB | {r['key_mb_1p_l128']:.0f} MB | "
+                    f"{r['setup_mb_1p']:.0f} MB | {r['recv_s']:.2f} s | {r['prepare_s']:.2f} s | {r['online_s']:.2f} s | {r['rounds']} |")
+    notes = [f"2 parties, one block per inference, CPU (`{env.get('host')}`), cryptographic PRNGs (SipHash-2-4, ChaCha12), "
+             f"medians of {env.get('n')} inferences, commit `{env.get('git_commit')}`. Receive and online times are on loopback."]
+    for key, v in d.items():
+        if key.startswith("_"):
+            continue
+        if "fast" in v:
+            notes.append(f"- {key}: with SplitMix64 (not secure) generation takes {v['fast']['gen_s']:.2f} s instead of {v['secure']['gen_s']:.2f} s.")
+        for net in ("lan", "wan"):
+            if f"secure_{net}" in v:
+                r = v[f"secure_{net}"]
+                notes.append(f"- {key} over emulated {net.upper()}: receiving one bundle takes {r['recv_s']:.1f} s, the online phase {r['online_s']:.1f} s.")
+    PROVENANCE.append(("docs/dealer.md costs", "benchmark_dealer.py", "results/dealer_cpu.json", env.get("git_commit"), env.get("timestamp")))
+    return "\n".join(rows) + "\n\n" + "\n".join(notes)
+
+
 def md_fss_sublayers(d):
     cols = [c for c in FSS_COLS if c[0] in d]
     hdr = "| Benchmark | Metric | " + " | ".join(f"**{c[1]}**" for c in cols) + " |"
@@ -789,6 +817,9 @@ def main():
     net_md = net_tables()
     if net_md:
         replace_block(docs_bench, "fss_net", net_md)
+    dealer_md = dealer_tables(load("dealer_cpu.json"))
+    if dealer_md:
+        replace_block(os.path.join(ROOT, "docs", "dealer.md"), "dealer", dealer_md)
     ring_md = ring_sweep_tables(load("ring_sweep.json"))
     if ring_md:
         replace_block(docs_bench, "ring_sweep", ring_md)

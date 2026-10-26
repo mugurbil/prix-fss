@@ -164,8 +164,25 @@ def _siphash24_raw(seed_u64, offset_u64, shape):
     return jax.lax.bitcast_convert_type((v0 ^ v1 ^ v2 ^ v3).reshape(shape), DATATYPE)
 
 
-def _sm64_raw(seed_u64, offset_u64, shape, use_siphash=False):
-    """Device-native counter-based PRNG/PRF (SplitMix64 or SipHash-2-4)."""
+_TRACED_PRNG = [None]  # the cfg.mpc.prng variant baked into already-compiled kernels
+
+
+def sync_prng_mode():
+    """
+    Kernels that draw randomness inside `jax.jit` read `cfg.mpc.prng` when they are traced.
+    Call this after changing `cfg.mpc.prng` (prix.init and prix.dealer do) so that compiled
+    kernels are rebuilt for the new PRNG instead of silently keeping the old one.
+    """
+    cur = _use_siphash()
+    if _TRACED_PRNG[0] is not None and _TRACED_PRNG[0] != cur:
+        jax.clear_caches()
+    _TRACED_PRNG[0] = cur
+
+
+def _sm64_raw(seed_u64, offset_u64, shape, use_siphash=None):
+    """Device-native counter-based PRNG/PRF (SplitMix64 or SipHash-2-4; default: cfg.mpc.prng)."""
+    if use_siphash is None:
+        use_siphash = _use_siphash()  # read at trace time; see sync_prng_mode
     if use_siphash:
         return _siphash24_raw(seed_u64, offset_u64, shape)
     return _splitmix64_raw(seed_u64, offset_u64, shape)

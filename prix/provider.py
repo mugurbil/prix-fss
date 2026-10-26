@@ -453,6 +453,103 @@ def _dispatch(provider, name, bound, *args, **kwargs):
         _ICPT.depth = 0
 
 
+# ------------------------------------------------------------------------------------------
+# Masked static weights: a real dealer (TTP, prix.dealer) never sees the model weights
+# ------------------------------------------------------------------------------------------
+#
+# A static weight W (an encrypted model parameter) is used with linear triples ([a], [a.W]):
+# online, only x - a is opened. A real dealer cannot compute a.W without W, so it instead gives
+# the parties random shares [b] of a mask per weight; the parties open delta = W - b once (b is
+# uniform, so delta reveals nothing), and per use the dealer sends ([a], [a.view(b)]). Each party
+# then computes [a.view(W)] = [a.view(b)] + [a].view(delta) locally. The online phase is unchanged.
+# A parameter's uses are views of it (transpose, reshape, basic indexing); `_wview` = (weight id,
+# view chain) records which view, so the dealer can apply the same view to b.
+
+_WREG = threading.local()  # per party: weight id -> [base Array, delta cache, share identity]
+
+
+def _weight_registry():
+    reg = getattr(_WREG, "reg", None)
+    if reg is None:
+        reg = _WREG.reg = {}
+    return reg
+
+
+def reset_weight_registry():
+    _WREG.reg = {}
+
+
+def register_weight(arr):
+    """Assigns the encrypted parameter `arr` a weight id (deterministic: encryption order)."""
+    reg = _weight_registry()
+    wid = f"w{len(reg)}"
+    reg[wid] = {"base": arr, "delta": None, "share": None}
+    arr._wview = (wid, ())
+    return wid
+
+
+def _encode_index(index):
+    """JSON-friendly form of a basic index (ints, slices, None, Ellipsis); None if unsupported."""
+    items = index if isinstance(index, tuple) else (index,)
+    out = []
+    for it in items:
+        if isinstance(it, (bool, np.bool_)):
+            return None
+        if isinstance(it, (int, np.integer)):
+            out.append(("i", int(it)))
+        elif isinstance(it, slice):
+            if not all(v is None or isinstance(v, (int, np.integer)) for v in (it.start, it.stop, it.step)):
+                return None
+            out.append(("s", *(None if v is None else int(v) for v in (it.start, it.stop, it.step))))
+        elif it is None:
+            out.append(("n",))
+        elif it is Ellipsis:
+            out.append(("e",))
+        else:
+            return None
+    return tuple(out)
+
+
+def _decode_index(enc):
+    dec = {"i": lambda t: t[1], "s": lambda t: slice(t[1], t[2], t[3]), "n": lambda t: None, "e": lambda t: Ellipsis}
+    return tuple(dec[t[0]](t) for t in enc)
+
+
+def extend_wview(wview, op, arg):
+    """The weight view after applying `op` ('perm' | 'reshape' | 'index') to view `wview`."""
+    if wview is None:
+        return None
+    if op == "index":
+        arg = _encode_index(arg)
+        if arg is None:
+            return None
+    else:
+        arg = tuple(int(v) for v in arg)
+    return (wview[0], wview[1] + ((op, arg),))
+
+
+def apply_wview(x, chain):
+    for op, arg in chain:
+        if op == "perm":
+            x = jnp.transpose(x, arg)
+        elif op == "reshape":
+            x = x.reshape(arg)
+        elif op == "index":
+            x = x[_decode_index(arg)]
+        else:
+            raise ValueError(f"unknown weight view op {op!r}")
+    return x
+
+
+def _weight_entry(wid):
+    ent = _weight_registry().get(wid)
+    if ent is None:
+        raise RuntimeError(f"unknown static weight {wid!r} (encrypt the model with prix.nn before using it)")
+    if ent["share"] is not None and ent["base"].share is not ent["share"]:
+        raise RuntimeError(f"static weight {wid!r} changed after its mask was opened; re-encrypt the model")
+    return ent
+
+
 class TupleProvider:
     """Base class for Beaver tuple and correlated randomness providers."""
 
@@ -1310,7 +1407,8 @@ class TrustedFirstParty(TupleProvider):
             shares, ("arithmetic", "arithmetic", "arithmetic"), device=device, precision=prec
         )
 
-    def generate_linear_triple(self, size0, size1, op="matmul", device=None, _w_plain=None, *args, **kwargs):
+    def generate_linear_triple(self, size0, size1, op="matmul", device=None, _w_plain=None, _wview=None,
+                               *args, **kwargs):
         """
         Generates a static-weight linear correlation (a, c = op(a, W)) where W is
         a model weight parameter of shape `size1`. Only `a` and `c` are shared;
@@ -1449,6 +1547,7 @@ class TrustedThirdParty(TupleProvider):
     """Trusted Third Party provider communicating with a dedicated TTPServer process."""
 
     NAME = "TTP"
+    MASKED_WEIGHTS = True  # static-weight triples use masked weights (the dealer never sees W)
 
     def __init__(self, device=None):
         super().__init__(device=device)
@@ -1637,23 +1736,39 @@ class TrustedThirdParty(TupleProvider):
             Array.from_shares(v, precision=prec, device=device),
         )
 
-    def generate_linear_triple(self, size0, size1, op="matmul", device=None, _w_plain=None, *args, **kwargs):
+    def _weight_delta(self, wid, device):
+        """delta = W - b for static weight `wid`, opened on first use (collective)."""
+        ent = _weight_entry(wid)
+        if ent["delta"] is None:
+            base = ent["base"]
+            generator = TTPClient.get().get_generator(device=device)
+            b = generate_random_ring_element(tuple(base.share.shape), generator=generator, device=device)
+            if comm.get().get_rank() == 0:
+                TTPClient.get().ttp_request("weight_mask", device, wid, tuple(base.share.shape))
+            ent["delta"] = comm.get().all_reduce(base.share - b, op="sum")
+            ent["share"] = base.share
+        return ent["delta"]
+
+    def generate_linear_triple(self, size0, size1, op="matmul", device=None, _w_plain=None, _wview=None,
+                               *args, **kwargs):
+        # Masked static weights: the dealer never sees W (see the comment above register_weight).
         from prix.array import Array
 
+        if _wview is None:
+            raise RuntimeError("TTP static-weight triples need a weight view (_wview); use a Beaver triple")
         if device is None:
             device = self.device
+        wid, chain = _wview
+        delta_view = apply_wview(self._weight_delta(wid, device), chain)
         generator = TTPClient.get().get_generator(device=device)
-        s0, s1 = tuple(size0), tuple(size1)
+        s0 = tuple(size0)
         a = generate_random_ring_element(s0, generator=generator, device=device)
         if comm.get().get_rank() == 0:
-            w_arg = _w_plain if _w_plain is not None else jnp.zeros(s1, dtype=DATATYPE)
-            c = TTPClient.get().ttp_request(
-                "linear_triple", device, s0, s1, op, np.asarray(w_arg, dtype=np.int64), *args, **kwargs
-            )
+            c = TTPClient.get().ttp_request("masked_linear", device, s0, op, wid, chain, *args, **kwargs)
         else:
-            b_dummy = jnp.zeros(s1, dtype=DATATYPE)
-            c_shape = _eval_ring_op(op, a, b_dummy, *args, **kwargs).shape
+            c_shape = _eval_ring_op(op, a, jnp.zeros(delta_view.shape, dtype=DATATYPE), *args, **kwargs).shape
             c = generate_random_ring_element(c_shape, generator=generator, device=device)
+        c = c + _eval_ring_op(op, a, delta_view, *args, **kwargs)
         return (
             Array.from_shares(a, precision=0, device=device),
             Array.from_shares(c, precision=0, device=device),
@@ -1899,7 +2014,8 @@ class TTPServer:
 
     _ALLOWED_RPC_METHODS = frozenset({
         "additive",
-        "linear_triple",
+        "weight_mask",
+        "masked_linear",
         "dcf_cw",
         "dcf_msb",
         "dcf_rA",
@@ -1932,6 +2048,7 @@ class TTPServer:
         self.device = "cpu"
         self._pending_trig_u = None
         self._pending_trig_v = None
+        self._weight_masks = {}  # weight id -> b (the dealer never receives the weights)
         self._setup_generators()
         logging.info("TTPServer Initialized")
 
@@ -2046,10 +2163,15 @@ class TTPServer:
         uv_shape = (int(terms),) + tuple(size)
         return v - self._get_additive_PRSS(uv_shape, remove_rank=True)
 
-    def linear_triple(self, size0, size1, op, w_plain, *args, **kwargs):
-        a = self._get_additive_PRSS(size0)
-        w = jnp.asarray(w_plain, dtype=DATATYPE)
-        c = _eval_ring_op(op, a, w, *args, **kwargs)
+    def weight_mask(self, wid, shape):
+        # Every party draws its share of b from its own stream; the dealer knows their sum.
+        self._weight_masks[str(wid)] = self._get_additive_PRSS(tuple(shape))
+        return jnp.zeros((), dtype=DATATYPE)
+
+    def masked_linear(self, size0, op, wid, chain, *args, **kwargs):
+        a = self._get_additive_PRSS(tuple(size0))
+        b = apply_wview(self._weight_masks[str(wid)], chain)
+        c = _eval_ring_op(op, a, b, *args, **kwargs)
         return c - self._get_additive_PRSS(c.shape, remove_rank=True)
 
     def dcf_cw(self, shape, nbits, mode):

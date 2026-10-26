@@ -87,6 +87,12 @@ def _setup_prng():
     generators["next"] = PRNGGenerator(seed=seed_next)
     generators["local"] = PRNGGenerator(seed=secrets.randbits(64))
     generators["global"] = PRNGGenerator(seed=seed_global)
+    import prix.provider as _provider
+
+    _provider.reset_weight_registry()  # static weight ids restart per session (prix.provider.register_weight)
+    from prix.random import sync_prng_mode
+
+    sync_prng_mode()
 
 
 def set_mode(mode, device=None):
@@ -151,7 +157,7 @@ def init(
         logging.info(f"Comm is already initialized for rank {rank}")
         return
 
-    init_ttp = cfg.mpc.provider == "TTP"
+    init_ttp = cfg.mpc.provider == "TTP" or bool(getattr(cfg.mpc, "dealer", False))  # dealer: the TTP slot
     comm._init(
         rank=rank,
         world_size=world_size,
@@ -171,7 +177,7 @@ def init(
     if rank < comm.get().get_world_size():
         _setup_prng()
         LookupTables(device=device)
-        if init_ttp:
+        if cfg.mpc.provider == "TTP":
             TTPClient._init(device=device)
         if comm.get().get_evaluators_size() > 0:
             EvaluatorClient._init()
@@ -195,6 +201,11 @@ def uninit():
         if comm.get().get_rank() < comm.get().get_world_size():
             TTPClient.uninit()
             EvaluatorClient.uninit()
+            if getattr(cfg.mpc, "dealer", False) and cfg.mpc.provider != "TTP" and comm.get().get_rank() == 0:
+                try:  # releases the network dealer (prix.dealer.DealerServer)
+                    comm.get().send_obj("terminate", comm.get().get_ttp_rank())
+                except Exception:
+                    pass
         comm.uninit()
 
 
@@ -202,18 +213,28 @@ def is_initialized():
     return comm.is_initialized()
 
 
-def serve(rank, world_size, evaluator_size=0, cfg_file=None, mode=None, **comm_kwargs):
+def serve(rank, world_size, evaluator_size=0, cfg_file=None, mode=None, dealer=None, **comm_kwargs):
     """
     Runs a helper process for multi-host deployments: the TTP dealer (rank == world_size when
     `cfg.mpc.provider == "TTP"`) or a Fission evaluator (any later rank). Takes the same
     transport arguments as `prix.init` (e.g. `transport="tcp", peers=[...], tls={...}`) and
-    returns when the MPC parties shut down.
+    returns when the MPC parties shut down. With `dealer=prix.dealer.Job(...)`, rank == world_size
+    is the offline dealer instead (`cfg.mpc.dealer = True` on every process).
     """
+    if dealer is not None:
+        if cfg_file or mode:
+            cfg.load_config(cfg_file or mode)
+        cfg.mpc.dealer = True
+        cfg_file = mode = None
     init(rank, world_size, evaluator_size, cfg_file=cfg_file, mode=mode, **comm_kwargs)
     try:
         if rank < world_size:
             raise ValueError("prix.serve is for TTP/evaluator ranks; MPC parties call prix.init")
-        if cfg.mpc.provider == "TTP" and rank == world_size:
+        if dealer is not None and rank == world_size:
+            from prix.dealer import DealerServer
+
+            DealerServer(dealer)
+        elif cfg.mpc.provider == "TTP" and rank == world_size:
             TTPServer()
         else:
             EvaluatorServer()

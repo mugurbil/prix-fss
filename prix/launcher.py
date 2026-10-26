@@ -252,6 +252,7 @@ class MultiProcessLauncher:
         start_method=None,
         transport=None,
         tls=None,
+        dealer=None,
     ):
         # Support both (world_size, evaluator_size, run_process_fn, fn_args)
         # and (world_size, run_process_fn, fn_args, cfg_file) signatures
@@ -279,7 +280,12 @@ class MultiProcessLauncher:
         self.start_method = _resolve_start_method(start_method)
         ctx = multiprocessing.get_context(self.start_method)
         cfg_snapshot = _config_snapshot()
-        init_ttp = cfg.mpc.provider == "TTP"
+        if dealer is not None:  # offline dealer (prix.dealer.Job) in the TTP slot
+            if caller_config is None:
+                caller_config = copy.deepcopy(object.__getattribute__(cfg, "config"))
+            cfg.mpc.dealer = True
+            cfg_snapshot = _config_snapshot()
+        init_ttp = cfg.mpc.provider == "TTP" or dealer is not None
         if caller_config is not None:
             # Children receive cfg_snapshot explicitly, so the caller's config can be restored now.
             cfg.set_config(caller_config)
@@ -382,8 +388,8 @@ class MultiProcessLauncher:
                     evaluator_size,
                     mailbox,
                     barrier,
-                    TTPServer,
-                    None,
+                    TTPServer if dealer is None else pack(_dealer_server()),
+                    None if dealer is None else pack(dealer),
                     None,
                     cfg_file,
                     None,
@@ -547,6 +553,12 @@ class MultiProcessLauncher:
                 process.terminate()
 
 
+def _dealer_server():
+    from prix.dealer import DealerServer
+
+    return DealerServer
+
+
 def run(
     fn,
     *args,
@@ -560,6 +572,7 @@ def run(
     transport=None,
     tls=None,
     network=None,
+    dealer=None,
     **kwargs,
 ):
     """
@@ -568,6 +581,8 @@ def run(
     `network` emulates a network between the local processes (TCP transport): "lan" (0.5 ms
     one-way, 1 Gbit/s), "wan" (20 ms one-way, 100 Mbit/s), or (latency_ms, bandwidth_mbps).
     Every message waits for its propagation delay and serialization time; no root or `tc` needed.
+    `dealer=prix.dealer.Job(trace, n)` adds an offline dealer process that generates and sends
+    each party its preprocessing bundles (`prix.dealer.receive_setup()` / `receive()`).
 
     `start_method` ('auto' by default, or 'fork' / 'spawn' / 'forkserver') controls how
     parties are started; see `_resolve_start_method`.
@@ -594,6 +609,7 @@ def run(
         start_method=start_method,
         transport=transport,
         tls=tls,
+        dealer=dealer,
     )
     from prix.communicator.tcp_communicator import network_env
 

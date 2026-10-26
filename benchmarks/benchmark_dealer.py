@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""
+Offline phase with a real dealer (prix.dealer): what it costs to generate, ship and load the
+correlated randomness of one Transformer block, next to the online phase it enables.
+
+For each protocol mode and block (2 parties, CPU), a dealer process generates `--n` bundles from
+the block's public trace and streams them over PriX's TCP transport; the parties then run the
+block online from the bundles. Reported per block (one inference):
+
+  trace_s                 recording the public request trace (once per model and shape)
+  gen_s                   dealer time to generate all parties' material for one inference
+                          (each configuration runs one extra, unreported warm-up inference)
+  bundle_mb_1p            bytes actually shipped to ONE party (expanded material, pickle-free .npz)
+  key_mb_1p / _l128       the seed-compressed size a dealer could send instead (prix.provider
+                          accounting; lambda = 128 for FSS seeds), for comparison with SIGMA
+  setup_mb_1p             masked-weight setup shipped once per model (shares of b, |W| words)
+  recv_s                  transfer + deserialization of one bundle at a party
+  prepare_s               local masked-weight conversion of one bundle (untimed online)
+  online_s, rounds, online_mb_1p   the online phase (replay), same protocol as --online-only
+  mae                     block error vs. float64
+
+`--secure` (default) uses the cryptographic PRNGs a real dealer needs (cfg.mpc.prng="siphash24",
+cfg.mpc.fss_prg="chacha"); `--fast` measures SplitMix64 for comparison (not secure). Network
+settings (`--net local,lan,wan`) use `prix.run(network=...)` (the TCP transport's emulation), which
+applies to the dealer's transfer and the online phase alike.
+
+Usage:
+  python benchmarks/benchmark_dealer.py --modes default,sigma --models bert_base --n 3
+"""
+
+import argparse
+import datetime
+import functools
+import json
+import os
+import platform
+import subprocess
+import sys
+import time
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+sys.path.insert(0, HERE)
+
+import prix  # noqa: E402
+
+MODES = {  # key: (preset, overrides)
+    "default": ("default", {}),
+    "sigma": ("sigma", {}),
+    "wave": ("wave", {"encoder.lut_indexing": "wave", "encoder.truncation": "egk"}),
+    "curl": ("curl", {}),
+    "shaft": ("shaft", {}),
+    "crypten": ("crypten", {}),
+}
+MODELS = {"bert_base": (768, 12, 3072, 128), "gpt2_64": (768, 12, 3072, 64), "tiny": (64, 2, 256, 16)}
+NETS = ("local", "lan", "wan")  # prix.run(network=...) profiles: lan 0.5 ms / 1 Gbit/s, wan 20 ms / 100 Mbit/s
+SECURE = {"mpc.prng": "siphash24", "mpc.fss_prg": "chacha"}
+
+
+def _block(d, h, ffn):
+    from benchmark_fss_modes import TransformerBlock
+
+    return TransformerBlock(d, h, ffn)
+
+
+def _trace_step(model):
+    d, h, ffn, L = MODELS[model]
+    np.random.seed(123)
+    blk = _block(d, h, ffn)
+    blk.encrypt(src=0)
+    blk.eval()
+    return blk(prix.array(np.zeros((1, L, d), dtype=np.float32), src=1)).reconstruct()
+
+
+def _party(model, n):
+    import prix.dealer as D
+    import prix.preprocessing as pp
+
+    d, h, ffn, L = MODELS[model]
+    np.random.seed(123)
+    blk = _block(d, h, ffn)
+    x_np = np.random.default_rng(0).normal(0.0, 0.5, size=(1, L, d)).astype(np.float32)
+    ref = np.asarray(blk(x_np), dtype=np.float64)
+    blk.encrypt(src=0)
+    blk.eval()
+    c = prix.comm.get()
+    c.set_verbosity(True)  # rounds / bytes
+    t0 = time.perf_counter()
+    setup = D.receive_setup()
+    t_setup = time.perf_counter() - t0
+    t0 = time.perf_counter()
+    D.bind_setup(setup)
+    t_bind = time.perf_counter() - t0
+    rows = []
+    for i in range(n + 1):  # inference 0 warms up (JIT compilation) and is not reported
+        c.barrier()
+        t0 = time.perf_counter()
+        pre = D.receive()
+        t_recv = time.perf_counter() - t0
+        t0 = time.perf_counter()
+        D.prepare(pre)
+        t_prep = time.perf_counter() - t0
+        x = prix.array(x_np, src=1)
+        c.barrier()
+        c.reset_communication_stats()
+        t0 = time.perf_counter()
+        with pp.replay(pre):
+            out = blk(x)
+            out.share.block_until_ready()
+        t_on = time.perf_counter() - t0
+        rows.append(dict(recv_s=t_recv, prepare_s=t_prep, online_s=t_on, rounds=int(c.comm_rounds),
+                         online_mb_1p=c.comm_bytes / 1e6, bundle_mb_1p=pre.nbytes / 1e6, gen_s=pre.meta["gen_s"]))
+        y = np.asarray(out.reconstruct(), dtype=np.float64)
+    rows = rows[1:]
+    med = {k: float(np.median([r[k] for r in rows])) for k in rows[0]}
+    meta = pre.meta
+    med.update(setup_mb_1p=setup.nbytes / 1e6, setup_recv_s=t_setup, bind_s=t_bind,
+               key_mb_1p=meta["key_bytes_1p"] / 1e6,
+               key_mb_1p_l128=meta["key_bytes_1p_l128"] / 1e6, insecure_fast_prng=meta["insecure_fast_prng"],
+               mae=float(np.abs(y - ref).mean()))
+    return med
+
+
+def run_one(mode, model, n, secure, net):
+    import prix.dealer as D
+
+    preset, ov = MODES[mode]
+    overrides = dict(ov, **(SECURE if secure else {}))
+    with prix.cfg.temp_override({}):
+        prix.cfg.load_config(preset)
+        for k, v in overrides.items():
+            setattr(prix.cfg, k, v)
+        t0 = time.perf_counter()
+        tr = D.trace(functools.partial(_trace_step, model))
+        trace_s = time.perf_counter() - t0
+        res = prix.run(_party, model, n, world_size=2, network=None if net == "local" else net,
+                       dealer=D.Job(tr, n=n + 1, insecure_fast_prng=not secure), timeout=7200)
+    res.update(trace_s=trace_s, trace_requests=len(tr), net=net, secure=secure)
+    return res
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--modes", default="default,sigma,wave,curl,shaft,crypten")
+    ap.add_argument("--models", default="bert_base,gpt2_64")
+    ap.add_argument("--n", type=int, default=3, help="inferences (bundles) per configuration; medians reported")
+    ap.add_argument("--net", default="local", help="comma list of local,lan,wan (first mode/model only for lan/wan)")
+    ap.add_argument("--fast", action="store_true", help="also measure the non-cryptographic PRNG (not secure)")
+    ap.add_argument("--out", default=os.path.join(HERE, "results", "dealer_cpu.json"))
+    a = ap.parse_args()
+    os.environ.setdefault("JAX_PLATFORMS", "cpu")
+    out = {}
+    modes, models, nets = a.modes.split(","), a.models.split(","), a.net.split(",")
+    for mode in modes:
+        for model in models:
+            key = f"{mode}/{model}"
+            out[key] = {"secure": run_one(mode, model, a.n, True, "local")}
+            if a.fast:
+                out[key]["fast"] = run_one(mode, model, a.n, False, "local")
+            if mode == modes[0] and model == models[0]:
+                for net in nets:
+                    if net != "local":
+                        out[key][f"secure_{net}"] = run_one(mode, model, a.n, True, net)
+            r = out[key]["secure"]
+            print(f"{key:20s} gen {r['gen_s']:7.2f} s | bundle {r['bundle_mb_1p']:8.1f} MB (key {r['key_mb_1p_l128']:7.1f} MB) "
+                  f"| recv {r['recv_s']:6.2f} s | online {r['online_s']:6.2f} s, {r['rounds']} rds | MAE {r['mae']:.1e}", flush=True)
+    try:
+        commit = subprocess.check_output(["git", "-C", HERE, "rev-parse", "--short", "HEAD"], text=True).strip()
+    except Exception:  # noqa: BLE001
+        commit = None
+    out["_env"] = dict(git_commit=commit, prix_version=prix.__version__, host=platform.node(), n=a.n,
+                       loadavg_1m=os.getloadavg()[0], python=platform.python_version(),
+                       timestamp=datetime.datetime.now().isoformat(timespec="seconds"), nets=nets)
+    os.makedirs(os.path.dirname(a.out), exist_ok=True)
+    with open(a.out, "w") as f:
+        json.dump(out, f, indent=2)
+    print("wrote", a.out)
+
+
+if __name__ == "__main__":
+    main()
