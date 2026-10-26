@@ -1,7 +1,7 @@
 # PriX on TPU
 
 PriX runs on Cloud TPUs (and Colab TPU runtimes) with bit-exact $\mathbb{Z}_{2^{64}}$ arithmetic.
-Try it: [`examples/prix_tpu_colab.ipynb`](../examples/prix_tpu_colab.ipynb).
+Try it: [`examples/07_tpu.ipynb`](../examples/07_tpu.ipynb).
 
 ## Ring kernels
 

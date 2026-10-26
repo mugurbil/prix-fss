@@ -29,12 +29,6 @@ if has crypten; then
   run "R1 PriX vs CrypTen, rotated order, 5 modes, 5 repeats" \
     $PY benchmarks/benchmark_prix_vs_crypten.py --framework rotate --device cpu --crypten-root "$CRYPTEN_ROOT" \
       --repeats 5 --llm-repeats 5 --comm-stats --out "$RES/${TAG}.json" --overwrite
-  run "R3 transports (gloo, shm)" bash -c "
-    $PY benchmarks/benchmark_prix_vs_crypten.py --framework prix --device cpu --crypten-root '$CRYPTEN_ROOT' \
-      --repeats 5 --llm-repeats 5 --comm-stats --prix-transport gloo --out '$RES/${TAG}.json' &&
-    $PY benchmarks/benchmark_prix_vs_crypten.py --framework prix --device cpu --crypten-root '$CRYPTEN_ROOT' \
-      --repeats 5 --llm-repeats 5 --comm-stats --prix-transport shm --out '$RES/${TAG}.json' &&
-    $PY benchmarks/transport_ablation.py '$RES/${TAG}.json' --fig docs/figures/transport_ablation"
 fi
 has fss && run "R5 FSS modes, inline dealer (totals)" \
   $PY benchmarks/benchmark_fss_modes.py --repeats 5 --models bert_base,bert_large,gpt2_64,gpt2_128

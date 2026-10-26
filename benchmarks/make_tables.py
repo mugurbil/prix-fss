@@ -12,7 +12,7 @@ Generate every number-bearing table of the paper, README and docs from `benchmar
     python benchmarks/make_tables.py --check    # exit 1 if any generated output differs from what is checked in
 
 Inputs (all optional; a missing file just skips its tables):
-    results/cpu_<host>.json           benchmark_prix_vs_crypten.py (+ --prix-transport gloo/shm runs)   -> CPU tables, transport table
+    results/cpu_<host>.json           benchmark_prix_vs_crypten.py                                       -> CPU tables
     results/gpu_<name>.json           same, --device cuda (Colab)                                        -> GPU tables
     results/accuracy_sweep.json       accuracy_sweep.py                                                   -> accuracy table, docs ranges
     results/fss_modes_cpu.json        benchmark_fss_modes.py                                              -> FSS primitives / key-size tables
@@ -231,42 +231,6 @@ def crypten_tables(d, tag, device_label):
     return sp_llm, sp_ops
 
 
-def transport_table(cpu, gpu):
-    """tab:ablation body: geomean speedup per mode for TCP / gloo / shm, blocks and primitives."""
-    sys.path.insert(0, HERE)
-    from transport_ablation import rows, summarize  # noqa: E402
-
-    lines = []
-    for d, label in ((cpu, "CPU"), (gpu, "GPU")):
-        if d is None or not all(k in d for k in ("crypten", "prix", "prix_gloo", "prix_shm")):
-            continue
-        env = env_of(d)
-        host = env.get("cpu_model") if label == "CPU" else env.get("gpu_model")
-        lines.append(rf"\emph{{{label}{' (' + host + ')' if host else ''}}} & & & & & & \\")  # plain row: \multicolumn cannot follow \input
-        for m in MODES5:
-            cells = []
-            for section in ("llm", "micro"):
-                rs = [r for r in rows(d, section) if r["mode"] == m]
-                s = summarize(rs)
-                cells += [f"{s['tcp']:.2f}$\\times$", f"{s['gloo']:.2f}$\\times$", f"{s['shm']:.2f}$\\times$"]
-            lines.append(f"{MODE_SHORT[m]:<17}& " + " & ".join(cells) + r" \\")
-        cells = []
-        for section in ("llm", "micro"):
-            s = summarize(rows(d, section))
-            cells += [f"\\textbf{{{s['tcp']:.2f}$\\times$}}", f"\\textbf{{{s['gloo']:.2f}$\\times$}}", f"\\textbf{{{s['shm']:.2f}$\\times$}}"]
-            macro(f"{label}{'Llm' if section == 'llm' else 'Ops'}TcpGeomean", f"{s['tcp']:.2f}")
-            macro(f"{label}{'Llm' if section == 'llm' else 'Ops'}GlooGeomean", f"{s['gloo']:.2f}")
-            macro(f"{label}{'Llm' if section == 'llm' else 'Ops'}ShmGeomean", f"{s['shm']:.2f}")
-            macro(f"{label}{'Llm' if section == 'llm' else 'Ops'}TcpVsGloo", f"{s['tcp_vs_gloo']:.2f}")
-            macro(f"{label}{'Llm' if section == 'llm' else 'Ops'}ShmVsTcp", f"{s['shm_vs_tcp']:.2f}")
-        lines.append(rf"\textbf{{All modes ({label})}} & " + " & ".join(cells) + r" \\")
-        lines.append(r"\midrule")
-    if lines and lines[-1] == r"\midrule":
-        lines.pop()
-    if lines:
-        write(os.path.join(TABLES, "transport.tex"), body(lines))
-
-
 # ----------------------------------------------------------------------------- accuracy
 def accuracy_table(a):
     if a is None:
@@ -478,23 +442,6 @@ def md_crypten(d):
     return "\n".join(lat), "\n".join(spd), "\n".join(ops)
 
 
-def md_transport(cpu, gpu):
-    sys.path.insert(0, HERE)
-    from transport_ablation import rows, summarize  # noqa: E402
-
-    out = ["| PriX speedup over CrypTen (geomean) | PriX over TCP (default) | PriX over gloo (CrypTen's transport) | PriX over shared memory |", "|---|---:|---:|---:|"]
-    bullets = []
-    for d, label in ((cpu, "CPU"), (gpu, "GPU")):
-        if d is None or not all(k in d for k in ("crypten", "prix", "prix_gloo", "prix_shm")):
-            continue
-        s_llm, s_ops = summarize(rows(d, "llm")), summarize(rows(d, "micro"))
-        n_llm, n_ops = len(rows(d, "llm")), len(rows(d, "micro"))
-        out.append(f"| {label} · Transformer blocks ({n_llm} configs) | **{s_llm['tcp']:.2f}x** | {s_llm['gloo']:.2f}x | {s_llm['shm']:.2f}x |")
-        out.append(f"| {label} · Primitives ({n_ops} configs) | **{s_ops['tcp']:.2f}x** | {s_ops['gloo']:.2f}x | {s_ops['shm']:.2f}x |")
-        bullets.append(f"- **{label}:** over CrypTen's own `gloo` transport PriX is still {s_llm['gloo']:.2f}x faster on Transformer blocks ({s_ops['gloo']:.2f}x on primitives); PriX's TCP transport is {s_llm['tcp_vs_gloo']:.2f}x faster than `gloo` on blocks ({s_ops['tcp_vs_gloo']:.2f}x on primitives); shared memory adds {100 * (s_llm['shm_vs_tcp'] - 1):.0f}% on blocks and {100 * (s_ops['shm_vs_tcp'] - 1):.0f}% on small, round-bound primitives.")
-    return "\n".join(out) + "\n\n" + "\n".join(bullets)
-
-
 def md_fss_sublayers(d):
     cols = [c for c in FSS_COLS if c[0] in d]
     hdr = "| Benchmark | Metric | " + " | ".join(f"**{c[1]}**" for c in cols) + " |"
@@ -552,7 +499,7 @@ def write_provenance():
              "| Table(s) | Script | Results file | PriX commit | Measured |", "|---|---|---|---|---|"]
     for t, s, f, c, ts in PROVENANCE:
         lines.append(f"| {t} | `benchmarks/{s}` | `benchmarks/{f}` | `{c or '?'}` | {ts or '?'} |")
-    lines += ["", "GPU results are produced on Google Colab with `examples/prix_vs_curl_gpu_colab.ipynb` and `examples/prix_fss_wave_sigma_gpu_colab.ipynb` and copied into `benchmarks/results/`."]
+    lines += ["", "GPU results are produced on Google Colab with `examples/05_prix_vs_crypten_gpu.ipynb` and `examples/06_fss_modes_gpu.ipynb` and copied into `benchmarks/results/`."]
     write(os.path.join(ROOT, "docs", "provenance.md"), "\n".join(lines) + "\n")
 
 
@@ -814,7 +761,6 @@ def main():
 
     crypten_tables(cpu, "cpu", "CPU")
     crypten_tables(gpu, "gpu", "GPU")
-    transport_table(cpu, gpu)
     acc_md = accuracy_table(load("accuracy_sweep.json"))
     fss_md = fss_tables(load("fss_modes_cpu.json"))
     ablation_table(load("fss_trunc_ablation_cpu.json"))
@@ -827,7 +773,6 @@ def main():
         if t:
             replace_block(docs_bench, f"{tag}_llm_latency", t[0]); replace_block(docs_bench, f"{tag}_llm_speedup", t[1]); replace_block(docs_bench, f"{tag}_ops", t[2])
             replace_block(docs_bench, f"{tag}_env", md_env(d, ["cpu_model", "gpu_model", "python_version", "jax_version", "torch_version", "prix_commit", "timestamp_utc", "loadavg_1m_at_start"]))
-    replace_block(docs_bench, "transport", md_transport(cpu, gpu))
     replace_block(os.path.join(ROOT, "README.md"), "hero_caption", md_hero_caption(cpu, gpu))
     readme_claim, docs_claim = md_default_claims()
     if readme_claim:
@@ -851,7 +796,7 @@ def main():
     if fss_gpu_md:
         replace_block(docs_bench, "fss_gpu", fss_gpu_md)
         env = env_of(load("fss_modes_gpu.json"))
-        PROVENANCE.append(("docs §2.4 (FSS modes on GPU)", "benchmark_fss_modes.py --device cuda (Colab notebook 05)", "results/fss_modes_gpu.json", env.get("git_commit"), env.get("timestamp")))
+        PROVENANCE.append(("docs §2.4 (FSS modes on GPU)", "benchmark_fss_modes.py --device cuda (Colab notebook 06)", "results/fss_modes_gpu.json", env.get("git_commit"), env.get("timestamp")))
         write_provenance()
     if acc_md:
         replace_block(os.path.join(ROOT, "docs", "modes_and_configuration.md"), "accuracy_ranges", acc_md)

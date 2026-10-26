@@ -7,31 +7,15 @@ Every table on this page is generated from `benchmarks/results/*.json` by `pytho
 
 ## 1. PriX (JAX) vs. CrypTen (PyTorch)
 
-The PyTorch baseline is [jimouris/curl](https://github.com/jimouris/curl) (the CrypTen fork that is the reference implementation of Curl and Fission) augmented with the [SHAFT](https://github.com/andeskyl/SHAFT) reference functions; the `poly` functions (PUMA has no CrypTen version) are ports of PriX's algorithms. Both frameworks run the same five modes with identical configuration; CrypTen communicates through `gloo`, PriX through its own peer-to-peer TCP transport (see §1.1).
+The PyTorch baseline is [jimouris/curl](https://github.com/jimouris/curl) (the CrypTen fork that is the reference implementation of Curl and Fission) augmented with the [SHAFT](https://github.com/andeskyl/SHAFT) reference functions; the `poly` functions (PUMA has no CrypTen version) are ports of PriX's algorithms. Both frameworks run the same five modes with identical configuration; CrypTen communicates through `gloo`, PriX through its own peer-to-peer TCP transport.
 
 <p align="center"><img src="figures/llm_latency.png" alt="GPT-2 block latency, CrypTen vs PriX, CPU and GPU, five modes" width="95%"/></p>
 <p align="center"><img src="figures/llm_speedup.png" alt="PriX speedup over CrypTen on five Transformer blocks" width="95%"/></p>
 <p align="center"><img src="figures/primitive_speedup.png" alt="PriX speedup over CrypTen on ten primitives" width="95%"/></p>
 
-### 1.1 How much does the transport matter?
+### 1.1 Communication
 
-PriX was also run over CrypTen's own `torch.distributed`/`gloo` transport (its 2-party `all_reduce` routed through gloo) and over shared memory, in the same sessions. Nothing else changes.
-
-<p align="center"><img src="figures/transport_ablation.png" alt="Transport ablation" width="95%"/></p>
-
-<!-- generated:transport:begin -->
-| PriX speedup over CrypTen (geomean) | PriX over TCP (default) | PriX over gloo (CrypTen's transport) | PriX over shared memory |
-|---|---:|---:|---:|
-| CPU · Transformer blocks (25 configs) | **4.02x** | 3.39x | 4.42x |
-| CPU · Primitives (50 configs) | **2.81x** | 2.16x | 3.53x |
-| GPU · Transformer blocks (25 configs) | **2.26x** | 2.23x | 2.46x |
-| GPU · Primitives (50 configs) | **2.66x** | 2.34x | 2.98x |
-
-- **CPU:** over CrypTen's own `gloo` transport PriX is still 3.39x faster on Transformer blocks (2.16x on primitives); PriX's TCP transport is 1.19x faster than `gloo` on blocks (1.30x on primitives); shared memory adds 10% on blocks and 26% on small, round-bound primitives.
-- **GPU:** over CrypTen's own `gloo` transport PriX is still 2.23x faster on Transformer blocks (2.34x on primitives); PriX's TCP transport is 1.01x faster than `gloo` on blocks (1.14x on primitives); shared memory adds 9% on blocks and 12% on small, round-bound primitives.
-<!-- generated:transport:end -->
-
-- **Communication is similar but not identical.** In `crypten` mode, rounds agree within one and bytes within 5 %. Two PriX protocol changes explain most other differences: its comparisons open the shared operand of each carry-lookahead AND once instead of twice (a TODO in CrypTen), and in `shaft` mode it batches GeLU/SiLU's two comparisons into one. Shared memory falls back to pickled queues above 16 MiB per opening, which is why TCP is the default.
+- **Communication is similar but not identical.** In `crypten` mode, rounds agree within one and bytes within 5 %. Two PriX protocol changes explain most other differences: its comparisons open the shared operand of each carry-lookahead AND once instead of twice (a TODO in CrypTen), and in `shaft` mode it batches GeLU/SiLU's two comparisons into one.
 
 ### 1.2 CPU
 
