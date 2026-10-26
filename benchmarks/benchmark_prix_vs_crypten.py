@@ -24,6 +24,13 @@ NDSS 2025). Both frameworks are benchmarked in five approximation modes:
 
 Each mode's YAML is deep-merged on top of the framework's default.yaml (so every
 key exists) and the provider is forced to TFP for both frameworks.
+
+Both frameworks simulate the dealer inline, so their latencies include correlated-randomness
+generation ('crypten', 'prix'). `--prix-online-only` additionally times PriX's online phase alone
+('prix_online'): each repeat first records the run's correlated randomness with
+`prix.preprocessing.record` (offline, untimed) and then times its replay. CrypTen has no
+offline/online split, so speedups over CrypTen use 'prix'; 'prix_online' shows how much of
+PriX's latency a real offline phase would remove.
 """
 
 import argparse
@@ -55,6 +62,9 @@ FRAMEWORK_LABELS = {
     "prix": "PriX (JAX)",  # default TCP transport
     "prix_shm": "PriX (JAX, shared-memory transport)",
     "prix_gloo": "PriX (JAX, gloo transport)",
+    "prix_online": "PriX (JAX, online phase only)",
+    "prix_shm_online": "PriX (JAX, shared-memory transport, online phase only)",
+    "prix_gloo_online": "PriX (JAX, gloo transport, online phase only)",
 }
 
 
@@ -69,26 +79,38 @@ class AttrDict(dict):
         self[key] = value
 
 
-def _bench_fn(fn, warmup, repeats, sync_fn=None, barrier=None, comm_get=None, return_samples=False):
+def _bench_fn(fn, warmup, repeats, sync_fn=None, barrier=None, comm_get=None, return_samples=False,
+              prepare=None):
     """
     Median wall time (ms) over `repeats` runs. If `comm_get` is given, also returns the median
     per-run communication statistics recorded by the communicator: time spent inside
     communication calls (ms, includes waiting for the peer), rounds, and bytes sent.
+
+    `prepare`, if given, is called untimed before every run and returns a context manager that
+    the run executes in (PriX online-only: record the randomness, then replay it).
     """
+    import contextlib
+
+    prepare = prepare or contextlib.nullcontext
     for _ in range(warmup):
-        out = fn()
-        if sync_fn is not None:
-            sync_fn(out)
+        with prepare():
+            out = fn()
+            if sync_fn is not None:
+                sync_fn(out)
     times, comm = [], []
     for _ in range(repeats):
+        if barrier is not None:
+            barrier()
+        ctx = prepare()
         if barrier is not None:
             barrier()
         if comm_get is not None:
             comm_get().reset_communication_stats()
         t0 = time.perf_counter()
-        out = fn()
-        if sync_fn is not None:
-            sync_fn(out)
+        with ctx:
+            out = fn()
+            if sync_fn is not None:
+                sync_fn(out)
         times.append((time.perf_counter() - t0) * 1000.0)  # ms
         if comm_get is not None:
             c = comm_get()
@@ -395,7 +417,7 @@ def _llm_specs():
     ]
 
 
-def _run_workload(a, fw, mod, comm, to_private, sync, no_grad):
+def _run_workload(a, fw, mod, comm, to_private, sync, no_grad, prepare_for=None):
     """Runs micro + LLM benchmarks inside one MPC party (config already loaded)."""
     rank = comm.get().get_rank()
     barrier = comm.get().barrier
@@ -409,7 +431,8 @@ def _run_workload(a, fw, mod, comm, to_private, sync, no_grad):
         out["comm"] = {"micro": {}, "llm": {}}
 
     def bench(section, name, fn, warmup, repeats):
-        res = _bench_fn(fn, warmup, repeats, sync, barrier, comm_get, return_samples=True)
+        prepare = prepare_for(fn) if prepare_for is not None else None
+        res = _bench_fn(fn, warmup, repeats, sync, barrier, comm_get, return_samples=True, prepare=prepare)
         ms, stats, samples = res if comm_get is not None else (res[0], None, res[1])
         if rank == 0:
             extra = ""
@@ -499,14 +522,22 @@ def _prix_worker(a):
         if hasattr(x, "share"):
             x.share.block_until_ready()
 
+    prepare_for = None
+    if a.get("online_only"):
+        import prix.preprocessing as pp
+
+        def prepare_for(fn):
+            return lambda: pp.replay(pp.record(fn))  # record is untimed; the run replays it
+
     _run_workload(
-        a, {"gloo": "prix_gloo", "shm": "prix_shm"}.get(a.get("transport"), "prix"), prix, comm,
+        a, {"gloo": "prix_gloo", "shm": "prix_shm"}.get(a.get("transport"), "prix") + ("_online" if a.get("online_only") else ""),
+        prix, comm,
         to_private=lambda v: prix.cryptensor(v, device=device),
-        sync=sync, no_grad=prix.no_grad,
+        sync=sync, no_grad=prix.no_grad, prepare_for=prepare_for,
     )
 
 
-def run_prix(prix_root, device, tmp_dir, modes, bench_args, transport="tcp"):
+def run_prix(prix_root, device, tmp_dir, modes, bench_args, transport="tcp", online_only=False):
     sys.path.insert(0, prix_root)
     from prix.launcher import MultiProcessLauncher
 
@@ -515,8 +546,9 @@ def run_prix(prix_root, device, tmp_dir, modes, bench_args, transport="tcp"):
         if key not in modes:
             continue
         cfg_path = _merged_config(prix_root, cfg_name, tmp_dir, "prix")
-        part = _fresh_part(os.path.join(tmp_dir, f"_prix_{transport}_{key}.json"))
+        part = _fresh_part(os.path.join(tmp_dir, f"_prix_{transport}{'_online' if online_only else ''}_{key}.json"))
         args = AttrDict(config_path=cfg_path, out_path=part, device=device, mode=key, transport=transport,
+                        online_only=online_only,
                         gloo_rendezvous=os.path.join(tmp_dir, f"_prix_gloo_{key}_{os.getpid()}_{time.time_ns()}"),
                         **bench_args)
         launcher = MultiProcessLauncher(
@@ -857,6 +889,12 @@ if __name__ == "__main__":
              "all_reduce over torch.distributed/gloo like CrypTen; 'prix_gloo')",
     )
     parser.add_argument(
+        "--prix-online-only", action="store_true",
+        help="Time PriX's online phase only (record the correlated randomness untimed, time its "
+             "replay); results under 'prix_online'. With --framework all/rotate: add this run "
+             "to the session",
+    )
+    parser.add_argument(
         "--overwrite", action="store_true",
         help="Start with a fresh output JSON instead of merging into an existing --out file",
     )
@@ -878,9 +916,9 @@ if __name__ == "__main__":
         parser.error(f"unknown modes {sorted(unknown)}; choose from {MODE_KEYS}")
 
     if args.framework == "rotate":
-        # Controlled session: for each mode, run PriX (TCP), CrypTen, PriX over gloo and PriX over
-        # shared memory back to back, rotating the order from mode to mode, so slow drift of a
-        # shared host's load does not favour one framework (the paper's stated methodology).
+        # Controlled session: for each mode, run PriX and CrypTen (and PriX online-only) back to
+        # back, rotating the order from mode to mode, so slow drift of a shared host's load does
+        # not favour one framework (the paper's stated methodology).
         if args.overwrite and os.path.exists(args.out):
             os.remove(args.out)
         cmd_base = [
@@ -891,8 +929,9 @@ if __name__ == "__main__":
             "--llm-warmup", str(args.llm_warmup), "--llm-repeats", str(args.llm_repeats),
             "--out", args.out,
         ] + (["--comm-stats"] if args.comm_stats else [])
-        runs = [["--framework", "prix", "--prix-transport", "tcp"], ["--framework", "crypten"],
-                ["--framework", "prix", "--prix-transport", "gloo"], ["--framework", "prix", "--prix-transport", "shm"]]
+        runs = [["--framework", "prix"], ["--framework", "crypten"]]
+        if args.prix_online_only:
+            runs.append(["--framework", "prix", "--prix-online-only"])
         order_log = []
         for i, m in enumerate(modes):
             order = runs[i % len(runs):] + runs[:i % len(runs)]
@@ -904,7 +943,7 @@ if __name__ == "__main__":
         with open(args.out) as f:
             data = json.load(f)
         data.setdefault("metadata", {})["session_order"] = order_log
-        data["metadata"]["session_note"] = "rotated per mode: prix-tcp / crypten / prix-gloo / prix-shm, order shifted by one per mode"
+        data["metadata"]["session_note"] = "rotated per mode: " + " / ".join(" ".join(r[1:]) for r in runs) + ", order shifted by one per mode"
         with open(args.out, "w") as f:
             json.dump(data, f, indent=2)
         subprocess.run(cmd_base[:2] + ["--framework", "report", "--out", args.out], check=True)
@@ -925,6 +964,9 @@ if __name__ == "__main__":
             cmd_base.append("--comm-stats")
         subprocess.run(cmd_base + ["--framework", "prix", "--prix-transport", args.prix_transport], check=True)
         subprocess.run(cmd_base + ["--framework", "crypten"], check=True)
+        if args.prix_online_only:
+            subprocess.run(cmd_base + ["--framework", "prix", "--prix-transport", args.prix_transport,
+                                       "--prix-online-only"], check=True)
         subprocess.run(cmd_base + ["--framework", "report"], check=True)
         sys.exit(0)
 
@@ -951,7 +993,8 @@ if __name__ == "__main__":
                     )
         data["metadata"] = new_meta
         if args.framework == "prix":
-            res = run_prix(args.prix_root, args.device, tmp_dir, modes, bench_args, transport=args.prix_transport)
+            res = run_prix(args.prix_root, args.device, tmp_dir, modes, bench_args, transport=args.prix_transport,
+                           online_only=args.prix_online_only)
         else:
             res = run_crypten(
                 args.crypten_root, args.device, tmp_dir, modes, bench_args, prix_root=args.prix_root
@@ -959,6 +1002,8 @@ if __name__ == "__main__":
         key = args.framework
         if args.framework == "prix" and args.prix_transport != "tcp":
             key = f"prix_{args.prix_transport}"
+        if args.framework == "prix" and args.prix_online_only:
+            key += "_online"
         data.setdefault(key, {}).update(res)
         with open(args.out, "w") as f:
             json.dump(data, f, indent=2)

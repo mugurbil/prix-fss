@@ -26,9 +26,9 @@ has() { [[ " $STEPS " == *" $1 "* ]]; }
 if has crypten; then
   : "${CRYPTEN_ROOT:?set CRYPTEN_ROOT to a jimouris/curl checkout}"
   # Controlled CPU re-run (pre-declared to replace the 56a6672 session): rotating framework order per mode.
-  run "R1 PriX vs CrypTen, rotated order, 5 modes, 5 repeats" \
+  run "R1 PriX vs CrypTen (+ PriX online only), rotated order, 5 modes, 5 repeats" \
     $PY benchmarks/benchmark_prix_vs_crypten.py --framework rotate --device cpu --crypten-root "$CRYPTEN_ROOT" \
-      --repeats 5 --llm-repeats 5 --comm-stats --out "$RES/${TAG}.json" --overwrite
+      --repeats 5 --llm-repeats 5 --comm-stats --prix-online-only --out "$RES/${TAG}.json" --overwrite
 fi
 has fss && run "R5 FSS modes, inline dealer (totals)" \
   $PY benchmarks/benchmark_fss_modes.py --repeats 5 --models bert_base,bert_large,gpt2_64,gpt2_128

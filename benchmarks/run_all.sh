@@ -14,7 +14,7 @@ log() { echo "[$(date +%H:%M:%S) load=$(cut -d' ' -f1 /proc/loadavg)] $*"; }
 
 log "R1  PriX vs CrypTen, 5 modes, both frameworks, 5 repeats, comm stats -> $OUT"
 $PY benchmarks/benchmark_prix_vs_crypten.py --device cpu --crypten-root "$CRYPTEN_ROOT" \
-    --repeats 5 --llm-repeats 5 --comm-stats --out "$OUT" --overwrite
+    --repeats 5 --llm-repeats 5 --comm-stats --prix-online-only --out "$OUT" --overwrite
 log "R4  accuracy sweep, all 8 modes"
 $PY benchmarks/accuracy_sweep.py
 log "R5  FSS modes (default, wave x3, sigma, sigma_ext, curl, shaft), 5 repeats"

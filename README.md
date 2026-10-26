@@ -4,7 +4,7 @@
 [![Tests](https://github.com/mugurbil/prix/actions/workflows/tests.yml/badge.svg)](https://github.com/mugurbil/prix/actions/workflows/tests.yml)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/mugurbil/prix/blob/main/examples/01_quickstart_mpc_basics.ipynb)
 [![GitHub license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/mugurbil/prix/blob/main/LICENSE)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/mugurbil/prix/blob/main/CONTRIBUTING.md)
+[![Contributing](https://img.shields.io/badge/contributing-guide-brightgreen.svg)](https://github.com/mugurbil/prix/blob/main/CONTRIBUTING.md)
 --------------------------------------------------------------------------------
 
 **Fast private Transformer inference in JAX: every major MPC method, one API, CPU or GPU.**
