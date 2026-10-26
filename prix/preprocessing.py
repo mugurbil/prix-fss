@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""
+Offline / online split of an MPC computation by record & replay of correlated randomness.
+
+Inside a party function (e.g. one passed to `prix.run`):
+
+    import prix.preprocessing
+
+    step = lambda: model(x).reconstruct()
+    pre = prix.preprocessing.record(step)        # offline: runs `step` once, stores its randomness
+    with prix.preprocessing.replay(pre):         # online: the same program, randomness served from `pre`
+        y = step()
+
+Every correlated-randomness request (Beaver triples, comparison and truncation masks, one-hot
+LUT masks, trigonometric triples, FSS keys, ...) goes through one of the provider methods in
+`prix.provider.RANDOMNESS_METHODS`. `record` stores the output of each request in call order;
+`replay` serves the requests from the store, so no randomness is generated online. The fused
+on-device kernels that combine randomness with the first input-dependent step (`*_and_pre`) are
+recorded from their unchanged output: only the input-independent part is stored, and replay
+recomputes the cheap input-dependent step on device.
+
+Replay is strict: the request at each position must have the same method and signature as the
+recording (`PreprocessingMismatch` otherwise), material that is left over at the end is an error,
+and a bundle can be replayed only once (correlated randomness must never be reused). Triples for
+static plaintext weights (`generate_linear_triple`) carry a fingerprint of the weights, checked
+in replay.
+
+The record run is a full dry run of `step` (PriX learns the request sequence by running the
+program), so `Preprocessing.offline_ms` includes one online pass. Bundles stay in the memory of
+the device that produced them and in this party's process. Input-sharing masks (`prix.array(...,
+src=...)`), randomness that is part of the online protocol itself (e.g. `prix.rand` for argmax
+tie-breaking), Fission evaluator round trips and the Fission permutation remain online.
+"""
+
+import collections
+import contextlib
+import copy
+import threading
+import time
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from prix import provider as _prov
+
+__all__ = ["Preprocessing", "PreprocessingMismatch", "record", "replay", "active"]
+
+
+class PreprocessingMismatch(RuntimeError):
+    """Raised when a replayed program does not request the recorded randomness."""
+
+
+class Preprocessing:
+    """One party's recorded correlated randomness, in call order (single use)."""
+
+    def __init__(self):
+        self.items = collections.deque()  # (name, signature, payload)
+        self.result = None
+        self.nbytes = 0
+        self.offline_ms = 0.0
+        self.n_requests = 0
+        self.replayed = False
+
+    def __len__(self):
+        return len(self.items)
+
+    def __repr__(self):
+        return (
+            f"Preprocessing({self.n_requests} requests, {self.nbytes / 1e6:.2f} MB, "
+            f"offline {self.offline_ms:.1f} ms{', replayed' if self.replayed else ''})"
+        )
+
+
+# ------------------------------------------------------------------------------------------
+# Signatures
+# ------------------------------------------------------------------------------------------
+
+
+@jax.jit
+def _weight_fingerprint(w):
+    w = jnp.asarray(w).astype(jnp.int64).reshape(-1)
+    return jnp.sum(w * (jnp.arange(w.size, dtype=jnp.int64) + 1))
+
+
+def _norm(v):
+    from prix.array import Array
+
+    if isinstance(v, Array):
+        return ("Array", tuple(v.share.shape), str(v.share.dtype), str(v.ptype.value), int(v.precision))
+    if hasattr(v, "shape") and hasattr(v, "dtype"):
+        return ("array", tuple(v.shape), str(v.dtype))
+    if isinstance(v, (list, tuple)):
+        return tuple(_norm(e) for e in v)
+    if isinstance(v, dict):
+        return tuple(sorted((k, _norm(e)) for k, e in v.items()))
+    if isinstance(v, (np.integer,)):
+        return int(v)
+    if isinstance(v, (np.floating,)):
+        return float(v)
+    return v
+
+
+def _signature(name, args, kwargs):
+    kw = {k: v for k, v in kwargs.items() if k not in ("device", "_w_plain")}
+    return (name, _norm(args), _norm(kw))
+
+
+def _describe(sig):
+    name, args, kw = sig
+    parts = [repr(a) for a in args] + [f"{k}={v!r}" for k, v in kw]
+    return f"{name}({', '.join(parts)})"
+
+
+# ------------------------------------------------------------------------------------------
+# Snapshots and sizes
+# ------------------------------------------------------------------------------------------
+
+
+def _snapshot(v):
+    """Copies the containers and mutable wrappers of a provider output (JAX arrays are immutable)."""
+    from prix.array import Array
+
+    if isinstance(v, Array):
+        return copy.copy(v)
+    if isinstance(v, np.ndarray):
+        return v.copy()
+    if isinstance(v, tuple):
+        return tuple(_snapshot(e) for e in v)
+    if isinstance(v, list):
+        return [_snapshot(e) for e in v]
+    if isinstance(v, dict):
+        return {k: _snapshot(e) for k, e in v.items()}
+    return v
+
+
+def _nbytes(v):
+    from prix.array import Array
+
+    if isinstance(v, Array):
+        return _nbytes(v.share)
+    if hasattr(v, "nbytes") and hasattr(v, "shape"):
+        return int(v.nbytes)
+    if isinstance(v, (list, tuple)):
+        return sum(_nbytes(e) for e in v)
+    if isinstance(v, dict):
+        return sum(_nbytes(e) for e in v.values())
+    return 0
+
+
+# ------------------------------------------------------------------------------------------
+# Fused kernels: store the input-independent part, recompute the pre-step in replay
+# ------------------------------------------------------------------------------------------
+
+
+@jax.jit
+def _mul_pre(x, y, a, b):
+    return jnp.stack([x - a, y - b], axis=0)
+
+
+@jax.jit
+def _square_pre(x, r):
+    return x - r
+
+
+@jax.jit
+def _shl(x, k):
+    return jnp.left_shift(x, k)
+
+
+def _ltz_pre(x, a0, b0, is_rank0):
+    if is_rank0:
+        return jnp.stack([x ^ a0, b0], axis=0)
+    return jnp.stack([a0, x ^ b0], axis=0)
+
+
+def _fused_store(name, args, kwargs, out):
+    """Input-independent payload of a fused `*_and_pre` output."""
+    if name == "generate_mul_triple_and_pre":
+        return tuple(out[1:])  # (a, b, c)
+    if name == "square_and_pre":
+        return tuple(out[1:])  # (r, r2)
+    if name == "egk_rng_and_pre":
+        x = args[0] if args else kwargs["x_share"]
+        l = int(args[1] if len(args) > 1 else kwargs["l"])
+        # enc_c = 2^(63-l) * (x [+ 2^(l-1)] + 2^l b + r''): linear in x, so store enc_c - 2^(63-l) x.
+        base = out[0] - _shl(x, jnp.int64(64 - l - 1))
+        return (base, out[1], out[2])
+    if name == "generate_ltz_rng_and_pre":
+        return (_prov.comm.get().get_rank() == 0, tuple(out[1:]))
+    raise AssertionError(name)
+
+
+def _fused_replay(name, args, kwargs, payload):
+    if name == "generate_mul_triple_and_pre":
+        x = args[0] if args else kwargs["x_share"]
+        y = args[1] if len(args) > 1 else kwargs["y_share"]
+        a, b, c = payload
+        return _mul_pre(x, y, a, b), a, b, c
+    if name == "square_and_pre":
+        x = args[0] if args else kwargs["x_share"]
+        r, r2 = payload
+        return _square_pre(x, r), r, r2
+    if name == "egk_rng_and_pre":
+        x = args[0] if args else kwargs["x_share"]
+        l = int(args[1] if len(args) > 1 else kwargs["l"])
+        base, r_sh, b_sh = payload
+        return base + _shl(x, jnp.int64(64 - l - 1)), r_sh, b_sh
+    if name == "generate_ltz_rng_and_pre":
+        x = args[0] if args else kwargs["x_share"]
+        is_rank0, rest = payload
+        return (_ltz_pre(x, rest[0], rest[1], is_rank0), *rest)
+    raise AssertionError(name)
+
+
+# ------------------------------------------------------------------------------------------
+# Interceptors
+# ------------------------------------------------------------------------------------------
+
+
+_STATE = threading.local()  # per party (parties may be threads, see `prix.init_thread`)
+
+
+def active():
+    """The record or replay session active on this party, or None."""
+    return getattr(_STATE, "active", None)
+
+
+def _check_no_tuple_cache(provider):
+    if object.__getattribute__(provider, "tracing") or len(object.__getattribute__(provider, "tuple_cache")):
+        raise RuntimeError(
+            "prix.preprocessing cannot be combined with the tuple cache (trace / fill_cache / load_cache)"
+        )
+
+
+class _Recorder:
+    def __init__(self, pre):
+        self.pre = pre
+
+    def call(self, provider, name, call, *args, **kwargs):
+        _check_no_tuple_cache(provider)
+        sig = _signature(name, args, kwargs)
+        out = call(*args, **kwargs)
+        if name in _prov.FUSED_RANDOMNESS_METHODS:
+            payload = ("fused", _fused_store(name, args, kwargs, out))
+        else:
+            payload = ("plain", _snapshot(out))
+        fp = None
+        w = kwargs.get("_w_plain")
+        if w is not None:
+            fp = _weight_fingerprint(w)
+        self.pre.items.append((sig, fp, payload))
+        self.pre.nbytes += _nbytes(payload[1])
+        self.pre.n_requests += 1
+        return out
+
+
+class _Replayer:
+    def __init__(self, pre):
+        self.pre = pre
+        self.position = 0
+
+    def call(self, provider, name, call, *args, **kwargs):
+        _check_no_tuple_cache(provider)
+        sig = _signature(name, args, kwargs)
+        self.position += 1
+        if not self.pre.items:
+            raise PreprocessingMismatch(
+                f"call #{self.position} requested {_describe(sig)} but the recording is exhausted"
+            )
+        rec_sig, rec_fp, (kind, payload) = self.pre.items.popleft()
+        if rec_sig != sig:
+            raise PreprocessingMismatch(
+                f"call #{self.position} requested {_describe(sig)} but the recording has "
+                f"{_describe(rec_sig)} at this position"
+            )
+        w = kwargs.get("_w_plain")
+        if (w is None) != (rec_fp is None) or (
+            w is not None and int(_weight_fingerprint(w)) != int(rec_fp)
+        ):
+            raise PreprocessingMismatch(
+                f"call #{self.position} {_describe(sig)}: model weights differ from the recording"
+            )
+        if kind == "fused":
+            return _fused_replay(name, args, kwargs, payload)
+        return payload
+
+
+@contextlib.contextmanager
+def _session(icpt):
+    if active() is not None:
+        raise RuntimeError("a prix.preprocessing record/replay session is already active")
+    _STATE.active = icpt
+    _prov.push_interceptor(icpt)
+    try:
+        yield icpt
+    finally:
+        _prov.pop_interceptor(icpt)
+        _STATE.active = None
+
+
+def record(step, *args, **kwargs):
+    """
+    Runs `step(*args, **kwargs)` once and records every correlated-randomness request it makes.
+
+    Returns a `Preprocessing` bundle for this party (its `.result` is the record run's return
+    value). Collective: call it on every party, like `step` itself.
+    """
+    pre = Preprocessing()
+    t0 = time.perf_counter()
+    with _session(_Recorder(pre)):
+        pre.result = step(*args, **kwargs)
+    from prix.communicator.communicator import _block_until_ready
+
+    _block_until_ready([p for _, _, (_, p) in pre.items])
+    pre.offline_ms = 1e3 * (time.perf_counter() - t0)
+    return pre
+
+
+@contextlib.contextmanager
+def replay(pre):
+    """Serves the enclosed program's randomness requests from `pre` (strict, single use)."""
+    if not isinstance(pre, Preprocessing):
+        raise TypeError("replay() expects a Preprocessing bundle returned by record()")
+    if pre.replayed:
+        raise PreprocessingMismatch("this Preprocessing bundle was already replayed (single use)")
+    pre.replayed = True
+    icpt = _Replayer(pre)
+    with _session(icpt):
+        yield pre
+    if pre.items:
+        n = len(pre.items)
+        nxt = _describe(pre.items[0][0])
+        pre.items.clear()
+        raise PreprocessingMismatch(
+            f"{n} recorded items were not consumed (next: {nxt}); the replayed program is shorter "
+            "than the recording"
+        )

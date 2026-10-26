@@ -19,12 +19,16 @@ For every benchmark we report:
                       (PriX's 62-bit PRG seeds; see prix.provider._acct_preproc)
   key_bytes_1p_l128   the same key re-counted with lambda = 128 seed correction words
                       (16 B / DPF level, as in SIGMA / Orca) for a like-for-like comparison
-  time_ms / time_s    wall-clock of the online phase on the local device
+  time_ms / time_s    wall-clock on the local device (with --online-only: the online phase only)
   mae / max_err       accuracy vs. float64
+With --online-only also:
+  time_offline_s          wall-clock of the record run (randomness generation + one online pass)
+  preproc_held_bytes_1p   correlated randomness ONE party holds for the online phase
 
-IMPORTANT: all latencies are *online-phase* numbers with a simulated dealer; no key material
-is transferred (both parties expand the same seeds). The key sizes above are what a real
-dealer would send. Dealer `Gen` runs inline, so compute is, if anything, over-counted.
+IMPORTANT: the dealer is simulated; no key material is transferred (both parties expand the
+same seeds). The key sizes above are what a real dealer would send. Without --online-only,
+dealer `Gen` runs inline, so time_s includes randomness generation; with --online-only, each
+run's randomness is recorded first and time_s measures only its replay (prix.preprocessing).
 
 Usage:
   python benchmarks/benchmark_fss_modes.py                         # CPU
@@ -116,31 +120,63 @@ def _block_until_ready(arr):
     jax.block_until_ready(arr.share)
 
 
+ONLINE_ONLY = False  # --online-only: time a replay of recorded randomness (prix.preprocessing)
+
+
 def _timed(fn, repeats, c):
-    """Median wall time (s) plus per-run rounds / online bytes / key bytes of `fn()`."""
+    """Median wall time (s) plus per-run rounds / online bytes / key bytes of `fn()`.
+
+    With --online-only, each repeat first records `fn`'s correlated randomness (offline; its
+    wall time is reported as `time_offline_s`, and key bytes come from this run because replay
+    calls no generator) and then times `fn` under replay (`time_s` = online only).
+    """
+    import prix.preprocessing as pp
+
     out = fn()
     _block_until_ready(out)  # warm-up (JIT compile)
-    times, rounds, obytes, kbytes, kbytes_l128 = [], [], [], [], []
+    if ONLINE_ONLY:  # warm up the replay path too
+        pre = pp.record(fn)
+        with pp.replay(pre):
+            _block_until_ready(fn())
+    times, toff, held, rounds, obytes, kbytes, kbytes_l128 = [], [], [], [], [], [], []
     for _ in range(repeats):
+        pre = None
+        if ONLINE_ONLY:
+            c.barrier()
+            reset_preproc_stats()
+            pre = pp.record(fn)
+            toff.append(pre.offline_ms / 1e3)
+            held.append(pre.nbytes)
+            ks = get_preproc_stats()
         c.barrier()
         c.reset_communication_stats()
-        reset_preproc_stats()
+        if pre is None:
+            reset_preproc_stats()
         t0 = time.perf_counter()
-        out = fn()
+        if pre is None:
+            out = fn()
+        else:
+            with pp.replay(pre):
+                out = fn()
         _block_until_ready(out)
         times.append(time.perf_counter() - t0)
         rounds.append(int(c.comm_rounds))
         obytes.append(int(c.comm_bytes))
-        ks = get_preproc_stats()
+        if pre is None:
+            ks = get_preproc_stats()
         kbytes.append(ks["bytes"])
         kbytes_l128.append(ks["bytes_l128"])
-    return out, {
+    st = {
         "time_s": float(np.median(times)),
         "rounds": int(np.median(rounds)),
         "online_bytes_1p": float(np.median(obytes)),
         "key_bytes_1p": float(np.median(kbytes)),
         "key_bytes_1p_l128": float(np.median(kbytes_l128)),
     }
+    if ONLINE_ONLY:
+        st["time_offline_s"] = float(np.median(toff))
+        st["preproc_held_bytes_1p"] = float(np.median(held))
+    return out, st
 
 
 def _err(got, ref):
@@ -277,6 +313,8 @@ def _cpu_model():
 def _party_main(args):
     import jax
 
+    global ONLINE_ONLY
+    ONLINE_ONLY = bool(getattr(args, "online_only", False))
     out = {}
     for key in args.variants:
         out[key] = run_variant(key, args.n_prim, args.repeats, args.models, args.skip_primitives, args.skip_sublayers,
@@ -291,6 +329,7 @@ def _party_main(args):
         "variants": list(args.variants),
         "fss_prg": args.fss_prg or "splitmix64",
         "fss_prg_rounds": args.fss_prg_rounds,
+        "online_only": ONLINE_ONLY,
         "backend": jax.default_backend(),
         "devices": [str(d) for d in jax.devices()],
         "jax": jax.__version__,
@@ -318,6 +357,7 @@ def main():
     p.add_argument("--skip-sublayers", action="store_true")
     p.add_argument("--fss-prg", default=None, choices=["splitmix64", "chacha"], help="PRG for DPF/DCF trees (default: preset's, i.e. splitmix64)")
     p.add_argument("--fss-prg-rounds", type=int, default=None, help="ChaCha rounds (8, 12, 20) when --fss-prg chacha")
+    p.add_argument("--online-only", action="store_true", help="time only the online phase: record each run's correlated randomness first (prix.preprocessing), then time its replay")
     p.add_argument("--out", default=None, help="JSON output path (default: benchmarks/results/fss_modes_<device>.json)")
     args = p.parse_args()
     if args.modes:

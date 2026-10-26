@@ -9,6 +9,7 @@ import functools
 import logging
 import os
 import tempfile
+import threading
 
 import jax
 import jax.numpy as jnp
@@ -379,6 +380,79 @@ def _eval_ring_op(op, a, b, *args, **kwargs):
         raise ValueError(f"Unsupported ring operation: {op}")
 
 
+# ------------------------------------------------------------------------------------------
+# Correlated-randomness interceptors (shared by prix.preprocessing and prix.profiling)
+# ------------------------------------------------------------------------------------------
+
+# Every provider method that hands out correlated randomness. The fused methods also compute
+# the first input-dependent step (e.g. x - a) in the same kernel.
+FUSED_RANDOMNESS_METHODS = frozenset(
+    ["generate_mul_triple_and_pre", "square_and_pre", "egk_rng_and_pre", "generate_ltz_rng_and_pre"]
+)
+RANDOMNESS_METHODS = frozenset(
+    [
+        "generate_additive_triple",
+        "generate_linear_triple",
+        "square",
+        "generate_binary_triple",
+        "generate_spk_triples",
+        "wrap_rng",
+        "B2A_rng",
+        "generate_one_hot",
+        "egk_trunc_pr_rng",
+        "generate_trig_triple",
+        "generate_permutation",
+        "generate_dcf_key",
+        "generate_sigma_tr_key",
+        "generate_wave_key",
+    ]
+) | FUSED_RANDOMNESS_METHODS
+
+_ICPT = threading.local()  # per party: parties may be threads (prix.init_thread)
+
+
+def _interceptors():
+    stack = getattr(_ICPT, "stack", None)
+    if stack is None:
+        stack = _ICPT.stack = []
+    return stack
+
+
+def push_interceptor(icpt, outermost=False):
+    """
+    Installs `icpt`, an object with `.call(provider, name, call, *args, **kwargs)` that must
+    return the request's result (typically by invoking `call(*args, **kwargs)`), on this party.
+    Only the outermost randomness request is intercepted (not requests made from inside one).
+    """
+    stack = _interceptors()
+    if outermost:
+        stack.insert(0, icpt)
+    else:
+        stack.append(icpt)
+
+
+def pop_interceptor(icpt):
+    stack = _interceptors()
+    for i in range(len(stack) - 1, -1, -1):
+        if stack[i] is icpt:
+            del stack[i]
+            return
+    raise ValueError("interceptor is not installed")
+
+
+def _dispatch(provider, name, bound, *args, **kwargs):
+    if getattr(_ICPT, "depth", 0):  # a request made from inside another one
+        return bound(*args, **kwargs)
+    _ICPT.depth = 1
+    try:
+        call = bound
+        for icpt in reversed(list(_interceptors())):  # stack[0] ends up outermost
+            call = functools.partial(icpt.call, provider, name, call)
+        return call(*args, **kwargs)
+    finally:
+        _ICPT.depth = 0
+
+
 class TupleProvider:
     """Base class for Beaver tuple and correlated randomness providers."""
 
@@ -512,6 +586,13 @@ class TupleProvider:
         self._save_requests()
 
     def __getattribute__(self, func_name):
+        if func_name in RANDOMNESS_METHODS and getattr(_ICPT, "stack", None):
+            bound = TupleProvider._resolve(self, func_name)
+            return functools.partial(_dispatch, self, func_name, bound)
+        return TupleProvider._resolve(self, func_name)
+
+    @staticmethod
+    def _resolve(self, func_name):
         if func_name not in TupleProvider.TRACEABLE_FUNCTIONS:
             return object.__getattribute__(self, func_name)
 
