@@ -17,7 +17,7 @@ from prix.launcher import MultiProcessLauncher
 
 
 def get_args():
-    parser = argparse.ArgumentParser(description="Prix LLM Inference")
+    parser = argparse.ArgumentParser(description="PriX LLM Inference")
     parser.add_argument(
         "--world_size",
         type=int,

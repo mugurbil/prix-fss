@@ -26,7 +26,7 @@ def _get_cls():
 def get():
     cls = _get_cls()
     if not cls.is_initialized():
-        raise RuntimeError("Prix not initialized. Please call prix.init() first.")
+        raise RuntimeError("PriX not initialized. Please call prix.init() first.")
     return cls.get()
 
 

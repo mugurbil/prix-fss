@@ -83,7 +83,7 @@ def encode(x, precision=None, device=None):
     if precision is None:
         precision = cfg.encoder.precision_bits
 
-    # Already an encoded/encrypted Prix Array
+    # Already an encoded/encrypted PriX Array
     if hasattr(x, "share"):
         return x
 
