@@ -1208,8 +1208,9 @@ def _wave_bior_r2_jit(hat_4: jnp.ndarray, bvr_sh: jnp.ndarray, j_depth: int, is_
     return y_raw >> jnp.int64(j_depth)
 
 
-@functools.partial(jax.jit, static_argnames=("shape", "j_depth", "is_rank0", "lanes"))
-def _tfp_sigma_tr_key_jit(c_glob, c0, c1, s_glob, s0, s1, shape, j_depth: int, is_rank0: bool, lanes: int = 1):
+@functools.partial(jax.jit, static_argnames=("shape", "j_depth", "is_rank0", "lanes", "with_msb"))
+def _tfp_sigma_tr_key_jit(c_glob, c0, c1, s_glob, s0, s1, shape, j_depth: int, is_rank0: bool, lanes: int = 1,
+                          with_msb: bool = False):
     """
     Vectorized, JIT-compiled TFP dealer for SIGMA's 1-round faithful Truncate-Reduce
     (Pi^TR_{n,f}, Theorem 4 / Wave Figure 5): generates mask `r_tr`, its high/low shares,
@@ -1228,8 +1229,9 @@ def _tfp_sigma_tr_key_jit(c_glob, c0, c1, s_glob, s0, s1, shape, j_depth: int, i
     cw_dcf, v_cw_dcf, g_cw_dcf = dcf_gen_arith_jit(r_lo, k0_dcf, k1_dcf, j_depth)
     s_dcf = k0_dcf if is_rank0 else k1_dcf
 
-    p0 = _sm64_raw(s0, c0, (2, n))
-    p1 = _sm64_raw(s1, c1, (2, n))
+    k = 3 if with_msb else 2
+    p0 = _sm64_raw(s0, c0, (k, n))
+    p1 = _sm64_raw(s1, c1, (k, n))
     diff = p0 - p1
     if is_rank0:
         r_sh = diff[0] + r_i64
@@ -1237,7 +1239,11 @@ def _tfp_sigma_tr_key_jit(c_glob, c0, c1, s_glob, s0, s1, shape, j_depth: int, i
     else:
         r_sh = diff[0]
         r_hi_sh = diff[1]
-    return r_sh, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf
+    if not with_msb:
+        return r_sh, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf
+    msb_r = jax.lax.bitcast_convert_type(r_u >> jnp.uint64(63), DATATYPE)
+    msb_sh = diff[2] + msb_r if is_rank0 else diff[2]
+    return r_sh, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, msb_sh
 
 
 @functools.partial(jax.jit, static_argnames=("party_id", "j_depth"))
@@ -1294,6 +1300,55 @@ def sigma_tr_trunc(x, truncation: int):
         device=x.device,
         ptype=Ptype.arithmetic,
     )
+
+
+_ARS_GAP_BITS = 62  # inputs must satisfy |x| < 2^62 (SIGMA's "ARS with gap"); TruncPr needs |x| < 2^61
+
+
+@functools.partial(jax.jit, static_argnames=("party_id", "f"))
+def _sigma_ars_eval_jit(x_hat, r_hi_sh, msb_r_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, party_id: int, f: int):
+    """
+    Faithful arithmetic right shift by `f` of x, from the opened x_hat = (x + 2^62) + r:
+      floor((x + 2^62) / 2^f) = (x_hat >> f) - (r >> f) - 1{x_hat_lo < r_lo} + 2^(64-f) * w,
+    where the wrap bit w = MSB(r) * (1 - MSB(x_hat)) is linear in the shares of MSB(r) because
+    x + 2^62 lies in [0, 2^63) (the input gap). Subtracting 2^(62-f) gives floor(x / 2^f).
+    """
+    tr = _sigma_tr_eval_jit(x_hat, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, party_id, f)
+    x_hat_u = jax.lax.bitcast_convert_type(x_hat, jnp.uint64)
+    not_msb = (jnp.uint64(1) - (x_hat_u >> jnp.uint64(63))).astype(DATATYPE)
+    out = tr + (jnp.int64(1) << jnp.int64(64 - f)) * msb_r_sh * not_msb
+    if party_id == 0:
+        out = out - (jnp.int64(1) << jnp.int64(_ARS_GAP_BITS - f))
+    return out
+
+
+def sigma_ars_trunc(x, truncation: int):
+    """
+    SIGMA's faithful truncation for fixed-point products (ARS with an input gap): 1 online round
+    (8 B/elem), a `truncation`-level arithmetic DCF and shares of (r, r >> f, MSB(r)) per element.
+    Exact floor(x / 2^f) for |x| < 2^62, unlike [EGK+20] TruncPr, which is off by one LSB with
+    some probability. Selected with `encoder.truncation: "sigma"` (the `sigma` preset).
+    """
+    ringprobe.record("trunc_egk", x.share)  # same correctness bound site as TruncPr for the ring probe
+    from prix.array import Array, Ptype
+    from prix.provider import get_default_provider
+
+    f = int(truncation)
+    if f <= 0:
+        return x
+    shape = x.size()
+    x_flat = x.share.reshape(-1)
+    if int(x_flat.size) == 0:
+        return x
+    party_id = comm.get().get_rank()
+    r_sh, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, msb_sh = get_default_provider().generate_sigma_tr_key(
+        shape, j_depth=f, device=x.device, with_msb=True
+    )
+    shifted = x_flat + jnp.int64(1 << _ARS_GAP_BITS) if party_id == 0 else x_flat
+    x_hat = comm.get().all_reduce(shifted + r_sh.reshape(-1), op="sum")
+    y = _sigma_ars_eval_jit(x_hat, r_hi_sh.reshape(-1), msb_sh.reshape(-1), s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf,
+                            party_id, f)
+    return Array.from_shares(y.reshape(shape), precision=x.precision, device=x.device, ptype=Ptype.arithmetic)
 
 
 def wave_haar_lut(x, lut, truncation=0, probabilistic=None):

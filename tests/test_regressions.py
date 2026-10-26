@@ -835,3 +835,22 @@ class TestNormPrescale(unittest.TestCase):
             # std-1 row keeps ~11 fractional bits, i.e. a few percent error.
             np.testing.assert_allclose(got[rows], ref[rows], atol=6e-2, err_msg=name)
             self.assertLess(float(np.abs(got[3] - ref[3]).max()), 6e-2, name)  # the 40000 row is right
+
+
+def _sigma_ars_values():
+    rng = np.random.default_rng(3)
+    a_i = rng.integers(-2**20, 2**20, 4096).astype(np.int64)
+    b_i = rng.integers(-2**20, 2**20, 4096).astype(np.int64)
+    z = prix.array(a_i / 2.0**16, src=0) * prix.array(b_i / 2.0**16, src=1)
+    enc = z.reconstruct()  # float values
+    return a_i, b_i, np.asarray(enc, dtype=np.float64)
+
+
+class TestSigmaARS(unittest.TestCase):
+    """`sigma` preset: products use SIGMA's faithful ARS (exact floor), not probabilistic TruncPr."""
+
+    def test_sigma_products_are_exact_floor(self):
+        for prov in ("TFP", "TTP"):
+            a_i, b_i, got = _run_preset(_sigma_ars_values, "sigma", {"mpc.provider": prov})
+            exact = np.floor((a_i * b_i) / 2.0**16) / 2.0**16  # floor(a*b*2^16) at f = 16
+            np.testing.assert_array_equal(got, exact, err_msg=prov)

@@ -1721,7 +1721,14 @@ def _egk_post_reveal(c, r_share, b_share, l: int, m: int, is_rank0: bool):
 
 
 def _egk_trunc_pr(x, l, m):
-    """Probabilistic truncation by m bits using the [EGK+20] protocol."""
+    """
+    Secure 1-round truncation by m bits: [EGK+20] probabilistic TruncPr by default, or SIGMA's
+    faithful arithmetic right shift with input gap when `encoder.trunc_pr == "sigma_ars"`.
+    """
+    if getattr(cfg.encoder, "trunc_pr", "egk") == "sigma_ars" and comm.get().get_world_size() == 2:
+        from prix import fss
+
+        return fss.sigma_ars_trunc(x, m)
     ringprobe.record("trunc_egk", x.share)
     provider = get_default_provider()
     is_rank0 = comm.get().get_rank() == 0

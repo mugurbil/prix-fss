@@ -825,7 +825,7 @@ def print_report(data):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Benchmark PriX (JAX) vs CrypTen (PyTorch)")
     parser.add_argument(
-        "--framework", choices=["all", "prix", "crypten", "curl", "report"], default="all",
+        "--framework", choices=["all", "rotate", "prix", "crypten", "curl", "report"], default="all",
         help="'curl' is accepted as an alias for 'crypten'",
     )
     parser.add_argument("--device", default="cpu", help="Device to run on: 'cpu' or 'cuda'")
@@ -870,6 +870,39 @@ if __name__ == "__main__":
     unknown = set(modes) - set(MODE_KEYS)
     if unknown:
         parser.error(f"unknown modes {sorted(unknown)}; choose from {MODE_KEYS}")
+
+    if args.framework == "rotate":
+        # Controlled session: for each mode, run PriX (TCP), CrypTen, PriX over gloo and PriX over
+        # shared memory back to back, rotating the order from mode to mode, so slow drift of a
+        # shared host's load does not favour one framework (the paper's stated methodology).
+        if args.overwrite and os.path.exists(args.out):
+            os.remove(args.out)
+        cmd_base = [
+            sys.executable, os.path.abspath(__file__),
+            "--device", args.device,
+            "--prix-root", args.prix_root, "--crypten-root", args.crypten_root,
+            "--warmup", str(args.warmup), "--repeats", str(args.repeats),
+            "--llm-warmup", str(args.llm_warmup), "--llm-repeats", str(args.llm_repeats),
+            "--out", args.out,
+        ] + (["--comm-stats"] if args.comm_stats else [])
+        runs = [["--framework", "prix", "--prix-transport", "tcp"], ["--framework", "crypten"],
+                ["--framework", "prix", "--prix-transport", "gloo"], ["--framework", "prix", "--prix-transport", "shm"]]
+        order_log = []
+        for i, m in enumerate(modes):
+            order = runs[i % len(runs):] + runs[:i % len(runs)]
+            for r in order:
+                load = os.getloadavg()[0] if hasattr(os, "getloadavg") else None
+                order_log.append({"mode": m, "run": " ".join(r[1:]), "loadavg_1m": load})
+                print(f"[rotate] {m}: {' '.join(r[1:])} (load {load})", flush=True)
+                subprocess.run(cmd_base + ["--modes", m] + r, check=True)
+        with open(args.out) as f:
+            data = json.load(f)
+        data.setdefault("metadata", {})["session_order"] = order_log
+        data["metadata"]["session_note"] = "rotated per mode: prix-tcp / crypten / prix-gloo / prix-shm, order shifted by one per mode"
+        with open(args.out, "w") as f:
+            json.dump(data, f, indent=2)
+        subprocess.run(cmd_base[:2] + ["--framework", "report", "--out", args.out], check=True)
+        sys.exit(0)
 
     if args.framework == "all":
         if args.overwrite and os.path.exists(args.out):

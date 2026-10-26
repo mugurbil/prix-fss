@@ -1304,11 +1304,12 @@ class TrustedFirstParty(TupleProvider):
             c_glob, c0, c1, s_glob, s0, s1, shape, int(nbits), str(mode), is_rank0, lanes
         )
 
-    def generate_sigma_tr_key(self, size, j_depth, device=None):
+    def generate_sigma_tr_key(self, size, j_depth, device=None, with_msb=False):
         """
         Generates the key for SIGMA's 1-round faithful Truncate-Reduce (Pi^TR, Theorem 4):
         shares of the mask `r` and of `r >> j_depth`, plus a single-path `j_depth`-level
-        arithmetic DCF key for the carry `1{x_hat_lo < r_lo}`.
+        arithmetic DCF key for the carry `1{x_hat_lo < r_lo}`; with `with_msb`, also shares of
+        MSB(r) for SIGMA's arithmetic right shift with input gap (`fss.sigma_ars_trunc`).
         """
         import prix
         from prix.fss import _tfp_sigma_tr_key_jit, fss_prg_lanes
@@ -1321,10 +1322,11 @@ class TrustedFirstParty(TupleProvider):
         g1 = prix.generators.get("next")
         lanes = fss_prg_lanes()
         s_glob, c_glob = g_glob.next_offset((3 + 2 * (lanes - 1)) * n)
-        s0, c0 = g0.next_offset(2 * n)
-        s1, c1 = g1.next_offset(2 * n)
-        _acct_fss_key(n, dcf_levels=int(j_depth), ring_elems=2)  # j-level arithmetic DCF + (r, r_hi) shares
-        return _tfp_sigma_tr_key_jit(c_glob, c0, c1, s_glob, s0, s1, shape, int(j_depth), is_rank0, lanes)
+        k = 3 if with_msb else 2
+        s0, c0 = g0.next_offset(k * n)
+        s1, c1 = g1.next_offset(k * n)
+        _acct_fss_key(n, dcf_levels=int(j_depth), ring_elems=k)  # j-level arithmetic DCF + (r, r_hi[, msb_r]) shares
+        return _tfp_sigma_tr_key_jit(c_glob, c0, c1, s_glob, s0, s1, shape, int(j_depth), is_rank0, lanes, bool(with_msb))
 
     def generate_wave_key(self, size, J=5, j_depth=14, mode="bior", device=None):
         """
@@ -1686,7 +1688,7 @@ class TrustedThirdParty(TupleProvider):
                 bvr_sh = generate_random_ring_element((8, n), generator=generator, device=device)
             return r_sh, r_lo_sh, s_dpf, cw_dpf, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, bvr_sh
 
-    def generate_sigma_tr_key(self, size, j_depth, device=None):
+    def generate_sigma_tr_key(self, size, j_depth, device=None, with_msb=False):
         if device is None:
             device = self.device
         generator = TTPClient.get().get_generator(device=device)
@@ -1698,11 +1700,13 @@ class TrustedThirdParty(TupleProvider):
         s_dcf_raw = generate_random_ring_element(_seed_shape(n), generator=generator, device=device)
         s_dcf = _seed(s_dcf_raw)
         if comm.get().get_rank() == 0:
-            cw_dcf_i64 = TTPClient.get().ttp_request("sigma_tr_cw", device, shape, j_i)
+            cw_dcf_i64 = TTPClient.get().ttp_request("sigma_tr_cw", device, shape, j_i, bool(with_msb))
             cw_dcf = jax.lax.bitcast_convert_type(cw_dcf_i64, jnp.uint64)
             v_cw_dcf = TTPClient.get().ttp_request("sigma_tr_dcf_v", device)
             g_cw_dcf = TTPClient.get().ttp_request("sigma_tr_dcf_g", device)
             r_hi_sh = TTPClient.get().ttp_request("sigma_tr_r_hi", device)
+            if with_msb:
+                msb_sh = TTPClient.get().ttp_request("sigma_tr_msb", device)
         else:
             ttp_rank = comm.get().get_ttp_rank()
             old_v = comm.get().is_verbose()
@@ -1719,6 +1723,10 @@ class TrustedThirdParty(TupleProvider):
             v_cw_dcf = to_jax(v_cw_dcf_np, device=device, dtype=DATATYPE)
             g_cw_dcf = to_jax(g_cw_dcf_np, device=device, dtype=DATATYPE)
             r_hi_sh = generate_random_ring_element((n,), generator=generator, device=device)
+            if with_msb:
+                msb_sh = generate_random_ring_element((n,), generator=generator, device=device)
+        if with_msb:
+            return r_sh, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, msb_sh
         return r_sh, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf
 
     @staticmethod
@@ -1825,6 +1833,7 @@ class TTPServer:
         "sigma_tr_dcf_v",
         "sigma_tr_dcf_g",
         "sigma_tr_r_hi",
+        "sigma_tr_msb",
         "square",
         "binary",
         "wraps",
@@ -2093,7 +2102,7 @@ class TTPServer:
             self._pending_wave_bvr = bvr_plain - self._get_additive_PRSS((8, n), remove_rank=True)
         return cw_dpf_i64
 
-    def sigma_tr_cw(self, shape, j_depth):
+    def sigma_tr_cw(self, shape, j_depth, with_msb=False):
         """Dealer side of SIGMA's Truncate-Reduce key: mirrors `TrustedThirdParty.generate_sigma_tr_key`."""
         from prix.fss import dcf_gen_arith_jit
 
@@ -2117,6 +2126,9 @@ class TTPServer:
         self._pending_sigma_tr_dcf_v = v_cw_dcf
         self._pending_sigma_tr_dcf_g = g_cw_dcf
         self._pending_sigma_tr_r_hi = r_hi_i64 - self._get_additive_PRSS((n,), remove_rank=True)
+        if with_msb:  # party 1 draws its msb share from its TTP generator after r_hi (same order as the client)
+            msb_i64 = jax.lax.bitcast_convert_type(r_u >> jnp.uint64(63), DATATYPE)
+            self._pending_sigma_tr_msb = msb_i64 - self._get_additive_PRSS((n,), remove_rank=True)
         return cw_dcf_i64
 
     def sigma_tr_dcf_v(self):
@@ -2127,6 +2139,11 @@ class TTPServer:
     def sigma_tr_dcf_g(self):
         res = self._pending_sigma_tr_dcf_g
         self._pending_sigma_tr_dcf_g = None
+        return res
+
+    def sigma_tr_msb(self):
+        res = self._pending_sigma_tr_msb
+        self._pending_sigma_tr_msb = None
         return res
 
     def sigma_tr_r_hi(self):
