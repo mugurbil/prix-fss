@@ -126,6 +126,26 @@ class Module:
         for _, param in self.named_parameters(recurse=recurse):
             yield param
 
+    def zero_grad(self):
+        """Clears `.grad` of every encrypted parameter."""
+        for param in self.parameters():
+            if isinstance(param, prix.Array):
+                param.grad = None
+
+    def update_parameters(self, learning_rate, grad_threshold=None):
+        """
+        Plain SGD step `p -= learning_rate * p.grad` on every encrypted parameter with a gradient
+        (CrypTen's API; see `prix.optim` for momentum, weight decay and Adam).
+        """
+        assert self.encrypted, "update_parameters expects an encrypted model (call .encrypt())"
+        with prix.no_grad():
+            for param in self.parameters():
+                if isinstance(param, prix.Array) and param.grad is not None:
+                    g = param.grad
+                    if grad_threshold is not None:
+                        g = g.hardtanh(-grad_threshold, grad_threshold)
+                    _assign_(param, param - g * float(learning_rate))
+
     def named_parameters(self, recurse=True, prefix=None):
         for name, param in self._parameters.items():
             param_name = name if prefix is None else prefix + "." + name
@@ -436,6 +456,16 @@ class ModuleDict(Module):
         else:
             for k, v in modules:
                 self[k] = v
+
+
+def _assign_(param, value):
+    """Updates an encrypted parameter in place (keeps its identity, e.g. for optimizer state)."""
+    param.share = value.share
+    param.precision = value.precision
+    # The weights changed: static-weight preprocessing (`_is_parameter`, the plaintext copy held by
+    # the model owner) no longer applies.
+    param._is_parameter = False
+    param._plain_encoded = None
 
 
 class Parameter(Module):
@@ -909,3 +939,129 @@ class AdaptiveMaxPool2d(Module):
 
     def forward(self, x):
         return x.adaptive_max_pool2d(self.output_size)
+
+
+class Flatten(Module):
+    def __init__(self, start_dim=1, end_dim=-1):
+        super().__init__()
+        self.start_dim, self.end_dim = start_dim, end_dim
+
+    def forward(self, x):
+        if isinstance(x, prix.Array):
+            return x.flatten(self.start_dim, self.end_dim)
+        shape = x.shape
+        e = self.end_dim % len(shape)
+        return jnp.reshape(x, shape[: self.start_dim] + (-1,) + shape[e + 1 :])
+
+
+class _BatchNorm(Module):
+    """Batch normalization with running statistics (secret-shared once encrypted)."""
+
+    _reduce_dims = None
+
+    def __init__(self, num_features, eps=1e-5, momentum=0.1, affine=True, track_running_stats=True):
+        super().__init__()
+        self.num_features, self.eps, self.momentum = num_features, eps, momentum
+        self.track_running_stats = track_running_stats
+        if affine:
+            self.register_parameter("weight", jnp.ones((num_features,), dtype=jnp.float32))
+            self.register_parameter("bias", jnp.zeros((num_features,), dtype=jnp.float32))
+        self.register_buffer("running_mean", jnp.zeros((num_features,), dtype=jnp.float32))
+        self.register_buffer("running_var", jnp.ones((num_features,), dtype=jnp.float32))
+
+    def _dims(self, x):
+        return (0,) + tuple(range(2, len(x.shape)))
+
+    def _bshape(self, x):
+        return (1, self.num_features) + (1,) * (len(x.shape) - 2)
+
+    def forward(self, x):
+        dims, bshape = self._dims(x), self._bshape(x)
+        w = self.weight if "weight" in self._parameters else None
+        b = self.bias if "bias" in self._parameters else None
+        if isinstance(x, prix.Array):
+            use_batch = self.training or not self.track_running_stats
+            if use_batch:
+                mean = x.mean(dim=dims, keepdim=True)
+                d = x - mean
+                var = d.square().mean(dim=dims, keepdim=True)
+                if self.track_running_stats and self.training:
+                    with prix.no_grad():
+                        m = float(self.momentum)
+                        rm, rv = self.running_mean, self.running_var
+                        new_m = mean.reshape(self.num_features) * m + rm * (1 - m)
+                        new_v = var.reshape(self.num_features) * m + rv * (1 - m)
+                        self.set_buffer("running_mean", new_m.detach())
+                        self.set_buffer("running_var", new_v.detach())
+            else:
+                d = x - self.running_mean.reshape(bshape)
+                var = self.running_var.reshape(bshape)
+            out = d * (var + self.eps).inv_sqrt()
+            if w is not None:
+                out = out * w.reshape(bshape) + b.reshape(bshape)
+            return out
+        if self.training or not self.track_running_stats:
+            mean = jnp.mean(x, axis=dims, keepdims=True)
+            var = jnp.var(x, axis=dims, keepdims=True)
+        else:
+            mean = jnp.reshape(self.running_mean, bshape)
+            var = jnp.reshape(self.running_var, bshape)
+        out = (x - mean) / jnp.sqrt(var + self.eps)
+        if w is not None:
+            out = out * jnp.reshape(w, bshape) + jnp.reshape(b, bshape)
+        return out
+
+
+class BatchNorm1d(_BatchNorm):
+    pass
+
+
+class BatchNorm2d(_BatchNorm):
+    pass
+
+
+# ------------------------------------------------------------------------------------------
+# Losses (mean reduction). Targets are secret or public; classification targets are one-hot.
+# ------------------------------------------------------------------------------------------
+
+
+class _Loss(Module):
+    def __call__(self, x, target):
+        return self.forward(x, target)
+
+
+class CrossEntropyLoss(_Loss):
+    """Mean cross-entropy of logits against one-hot (or soft) targets; backward is softmax - target."""
+
+    def forward(self, x, target):
+        if isinstance(x, prix.Array):
+            return x.cross_entropy(target)
+        return -jnp.sum(jax.nn.log_softmax(x, axis=-1) * target) / (x.size // x.shape[-1])
+
+
+class MSELoss(_Loss):
+    def forward(self, x, target):
+        d = x - target
+        return d.square().mean() if isinstance(d, prix.Array) else jnp.mean(d * d)
+
+
+class L1Loss(_Loss):
+    def forward(self, x, target):
+        d = x - target
+        return d.abs().mean() if isinstance(d, prix.Array) else jnp.mean(jnp.abs(d))
+
+
+class BCELoss(_Loss):
+    """Mean binary cross-entropy of probabilities in (0, 1)."""
+
+    def forward(self, x, target):
+        if isinstance(x, prix.Array):
+            return -(target * x.log() + (1 - target) * (1 - x).log()).mean()
+        return -jnp.mean(target * jnp.log(x) + (1 - target) * jnp.log(1 - x))
+
+
+class BCEWithLogitsLoss(_Loss):
+    def forward(self, x, target):
+        if isinstance(x, prix.Array):
+            return x.binary_cross_entropy_with_logits(target)
+        return jnp.mean(jax.nn.softplus(x) - target * x)

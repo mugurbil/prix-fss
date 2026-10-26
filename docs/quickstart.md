@@ -35,6 +35,10 @@ PriX preserves CrypTen's familiar entrypoints while running on JAX/XLA and suppo
 | **Temporary config override** | `with cfg.temp_override({...}):` | `with prix.cfg.temp_override({...}):` |
 | **Neural network modules** | `import crypten.nn as nn` | `import prix.nn as nn` |
 | **Encrypt neural network** | `model.encrypt(src=0)` | `model.encrypt(src=0)` |
+| **Import a PyTorch model** | `crypten.nn.from_pytorch(net, dummy_input)` (ONNX) | `prix.nn.from_pytorch(net)` (`torch.fx`, no ONNX) |
+| **Training** | `model.train()`, `loss.backward()`, `model.update_parameters(lr)` | same; plus `prix.optim.SGD` / `prix.optim.Adam` |
+| **Gradients** | `x.requires_grad`, `x.grad`, `crypten.no_grad()` | `x.requires_grad`, `x.grad`, `prix.no_grad()` |
+| **Save / load** | `crypten.save(obj, f, src)`, `crypten.load_from_party(f, src)` | `prix.save(obj, f, src)`, `prix.load(f, src)` (no pickle); `prix.save_shares` / `prix.load_shares` |
 
 ---
 
@@ -95,4 +99,59 @@ def private_attention():
     return y.reconstruct().shape
 
 print(private_attention())  # (1, 8, 32)
+```
+
+### D. Private Training (`backward`, `prix.optim`)
+Every `prix.Array` operation is differentiable. Call `model.train()` after `encrypt()` so the
+parameters require gradients, then train as in CrypTen or PyTorch. Gradients are computed with
+the active mode's own approximations, so training works in every preset:
+
+```python
+import numpy as np
+import prix
+import prix.nn as nn
+
+@prix.mpc.run_multiprocess(world_size=2, mode="crypten")
+def train():
+    model = nn.Sequential(nn.Linear(4, 8), nn.ReLU(), nn.Linear(8, 2)).encrypt(src=0)
+    model.train()
+    x = prix.array(np.random.randn(32, 4).astype(np.float32), src=1)      # data owner
+    y = prix.array(np.eye(2, dtype=np.float32)[np.random.randint(0, 2, 32)], src=1)
+    opt = prix.optim.SGD(model.parameters(), lr=0.5, momentum=0.5)
+    for _ in range(10):
+        opt.zero_grad()
+        loss = nn.CrossEntropyLoss()(model(x), y)
+        loss.backward()
+        opt.step()
+    return loss.reconstruct()
+```
+
+Prefer SGD (with momentum) over Adam: Adam's squared gradients can underflow 16-bit fixed point,
+which is why `prix.optim.Adam` defaults to `eps=1e-2`.
+
+### E. Offline / Online Timing (`prix.preprocessing`)
+In a deployment, correlated randomness is generated before the inputs arrive. To measure only the
+online phase, record a step once and replay it:
+
+```python
+import prix.preprocessing
+
+step = lambda: model(x).reconstruct()
+pre = prix.preprocessing.record(step)       # offline: stores this party's randomness
+with prix.preprocessing.replay(pre):        # online: no randomness is generated
+    y = step()
+```
+
+`prix.profiling.offline_online(step)` returns both phases' per-party profiles, and
+`benchmarks/benchmark_fss_modes.py --online-only` reports online-only latencies.
+
+### F. Importing PyTorch Models
+`prix.nn.from_pytorch` traces a `torch.nn.Module` with `torch.fx` and maps every layer and tensor
+operation to PriX, copying the weights (`pip install torch` first). Unsupported operations raise
+`NotImplementedError` naming the node:
+
+```python
+import torch, prix
+net = torch.nn.Sequential(torch.nn.Linear(784, 128), torch.nn.ReLU(), torch.nn.Linear(128, 10))
+model = prix.nn.from_pytorch(net).encrypt(src=0)
 ```

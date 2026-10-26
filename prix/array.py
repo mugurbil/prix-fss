@@ -127,6 +127,8 @@ class Array:
         self.device = device
         self._is_parameter = False
         self._plain_encoded = None
+        if requires_grad:
+            self.requires_grad = True  # prix.autograd
 
         if src == SENTINEL:
             self.share = None

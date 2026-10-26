@@ -50,6 +50,9 @@ dependencies = [
     "cloudpickle>=2.0",
 ]
 
+[project.optional-dependencies]
+torch = ["torch>=2.0"]  # prix.nn.from_pytorch
+
 [project.urls]
 Homepage = "https://github.com/mugurbil/prix"
 Documentation = "https://github.com/mugurbil/prix/tree/main/docs"

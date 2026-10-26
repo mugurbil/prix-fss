@@ -7,6 +7,14 @@
 
 from .module import (
     calibrate_norm_prescale,
+    MSELoss,
+    L1Loss,
+    Flatten,
+    CrossEntropyLoss,
+    BCEWithLogitsLoss,
+    BCELoss,
+    BatchNorm2d,
+    BatchNorm1d,
     AdaptiveAvgPool2d,
     AdaptiveMaxPool2d,
     AvgPool2d,
@@ -41,7 +49,18 @@ from .module import (
     Tanh,
 )
 
+from .from_pytorch import from_pytorch
+
 __all__ = [
+    "from_pytorch",
+    "MSELoss",
+    "L1Loss",
+    "Flatten",
+    "CrossEntropyLoss",
+    "BCEWithLogitsLoss",
+    "BCELoss",
+    "BatchNorm2d",
+    "BatchNorm1d",
     "AdaptiveAvgPool2d",
     "AdaptiveMaxPool2d",
     "AvgPool2d",

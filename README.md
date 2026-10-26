@@ -83,6 +83,17 @@ def run():
     return model(x).reconstruct().shape
 ```
 
+**Private training, as in CrypTen**
+```python
+model = nn.Sequential(nn.Linear(784, 128), nn.ReLU(), nn.Linear(128, 10)).encrypt(src=0)
+model.train()
+opt = prix.optim.SGD(model.parameters(), lr=0.1, momentum=0.9)
+loss = nn.CrossEntropyLoss()(model(x), y)     # x, y: secret-shared batch and one-hot labels
+loss.backward()
+opt.step()
+```
+PyTorch models convert with `prix.nn.from_pytorch(net)`; `prix.preprocessing` separates the offline and online phases ([quickstart](docs/quickstart.md)).
+
 Every approximation, truncation and bit-width is tunable through `prix.cfg`; see [Modes & configuration](docs/modes_and_configuration.md).
 
 ## Documentation

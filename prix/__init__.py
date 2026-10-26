@@ -34,6 +34,12 @@ from prix.provider import (
     set_default_provider,
 )
 from prix.random import PRNGGenerator, generate_kbit_random_tensor
+from prix import autograd as _autograd
+from prix.autograd import enable_grad, is_grad_enabled, no_grad, set_grad_enabled
+
+_autograd.install()
+from prix import optim  # noqa: E402
+from prix.io import load, load_from_party, load_shares, save, save_shares  # noqa: E402
 
 generators = {}
 
@@ -272,11 +278,6 @@ def eye(n, m=None, device=None, ptype=Ptype.arithmetic):
     return Array(jnp.eye(n, M=m, dtype=jnp.float32), src=0, device=device, ptype=ptype)
 
 
-@contextlib.contextmanager
-def no_grad():
-    yield
-
-
 def trace(tracing=True):
     return get_default_provider().trace(tracing=tracing)
 
@@ -354,6 +355,7 @@ __all__ = [
     "comm",
     "cryptensor",
     "dump_cache",
+    "enable_grad",
     "eye",
     "fill_cache",
     "full",
@@ -362,20 +364,28 @@ __all__ = [
     "init_thread",
     "is_encrypted_array",
     "is_encrypted_tensor",
+    "is_grad_enabled",
     "is_initialized",
+    "load",
     "load_cache",
+    "load_from_party",
+    "load_shares",
     "log",
     "mpc",
     "nn",
     "no_grad",
     "ones",
+    "optim",
     "print",
     "ptype",
     "rand",
     "randn",
     "run",
     "run_multiprocess",
+    "save",
     "save_cache",
+    "save_shares",
+    "set_grad_enabled",
     "set_mode",
     "stack",
     "trace",
