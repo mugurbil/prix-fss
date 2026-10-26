@@ -45,7 +45,7 @@ print(demo())
 ```bash
 pip install prix-jax    # or: git clone https://github.com/mugurbil/prix.git && cd prix && pip install -e .
 ```
-Python 3.10–3.13; JAX on CPU or CUDA (`pip install "jax[cuda12]"`).
+Python 3.10–3.13; JAX on CPU, CUDA (`pip install "jax[cuda12]"`) or TPU (bit-exact int8 ring kernels, one chip per party; see [PriX on TPU](docs/tpu.md)).
 
 ## Quickstart
 
@@ -89,6 +89,7 @@ Every approximation, truncation and bit-width is tunable through `prix.cfg`; see
 | [Modes & configuration](docs/modes_and_configuration.md) | Every preset, every `prix.cfg` knob, valid input ranges per function. |
 | [Benchmarks](docs/benchmarks.md) | CPU/GPU speedups, transport ablation, FSS protocol study with key sizes. Reproduce with `benchmarks/run_all.sh`; every number traces to a results file ([provenance](docs/provenance.md)). |
 | [Transports & multi-host](docs/transports.md) | Peer-to-peer TCP (optional mTLS), shared memory, `gloo`, WAN emulation. |
+| [PriX on TPU](docs/tpu.md) | int8-digit ring kernels, per-party chip placement, `prix.profiling`, [TPU Colab](examples/prix_tpu_colab.ipynb). |
 | [Security](docs/security.md) | Threat model, dealer, PRG and input-range caveats. |
 | [API reference](docs/api_reference.md) | `prix.*`, `prix.Array`, `prix.nn`. |
 | Colab notebooks | [01 MPC basics](examples/01_quickstart_mpc_basics.ipynb) · [02 Nonlinearity ablations](examples/02_approximations_and_ablations.ipynb) · [03 Transformers & LLMs](examples/03_private_transformers_and_llms.ipynb) · [04 PriX vs. CrypTen on GPU](examples/prix_vs_curl_gpu_colab.ipynb) · [05 FSS modes on GPU](examples/prix_fss_wave_sigma_gpu_colab.ipynb) |

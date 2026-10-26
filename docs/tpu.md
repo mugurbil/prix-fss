@@ -48,6 +48,25 @@ Single-chip runtimes (v5e-1, v6e-1) host one TPU party; the other runs on the ho
 all-TPU deployment, run one party per TPU VM over TCP (see [Transports](transports.md)); a party
 that owns a whole VM uses its TPU automatically.
 
+## Profiling
+
+`prix.profiling` splits each party's wall-clock time into communication wait, correlated-randomness
+generation and local compute (plus rounds and bytes), which shows whether an accelerator party is
+actually on the critical path:
+
+```python
+import prix.profiling
+
+def party():
+    ...
+    with prix.profiling.profile() as prof:
+        y = model(x).reconstruct()
+    return [p.row() for p in prof.gather()]   # collective: one PartyProfile per party
+```
+
+On a single-chip runtime the CPU party is the bottleneck, so expect the TPU party to spend most of
+its time waiting.
+
 ## Known limitations
 
 * Correlated randomness and Beaver pre-processing run as fused on-device kernels on TPU (as on GPU;

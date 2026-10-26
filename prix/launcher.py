@@ -156,6 +156,7 @@ def _tpu_chip_env(chip, port):
 
 
 _CPU_ENV = {"JAX_PLATFORMS": "cpu"}
+_PLACEMENT_WARNED = set()  # (chips, parties) combinations already reported in this process
 
 
 def _plan_devices(device, world_size):
@@ -184,7 +185,8 @@ def _plan_devices(device, world_size):
         if device is None and os.environ.get("JAX_PLATFORMS", "").lower() == "cpu":
             return None
         specs = [f"tpu:{r}" if r < n_chips else "cpu" for r in range(world_size)]
-        if n_chips < world_size:
+        if n_chips < world_size and (n_chips, world_size) not in _PLACEMENT_WARNED:
+            _PLACEMENT_WARNED.add((n_chips, world_size))
             logging.warning(
                 f"PriX: {n_chips} TPU chip(s) for {world_size} parties; parties "
                 f"{list(range(n_chips, world_size))} run on CPU."
