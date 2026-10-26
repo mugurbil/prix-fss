@@ -104,6 +104,14 @@ def main():
     for name, (weights, x, y, meta) in loaded.items():
         res[name]["input_ranges"] = input_ranges(name, x, weights, meta)
         print(name, res[name]["input_ranges"], flush=True)
+    import datetime
+    import platform
+    import subprocess
+
+    res["_env"] = {"git_commit": subprocess.run(["git", "-C", os.path.dirname(HERE), "rev-parse", "--short", "HEAD"],
+                                                capture_output=True, text=True).stdout.strip(),
+                   "host": platform.node(), "loadavg_1m": os.getloadavg()[0],
+                   "timestamp": datetime.datetime.now().isoformat(timespec="seconds"), "argv": sys.argv[1:]}
     json.dump(res, open(out_path, "w"), indent=1)
     print(f"Saved {out_path}")
 

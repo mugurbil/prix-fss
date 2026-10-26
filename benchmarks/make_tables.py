@@ -772,7 +772,9 @@ def attribution_table():
                     rows.append((ATTR_MODEL.get(m, m), variant, label, b, a, None))
     if not rows:
         return None
-    PROVENANCE.append(("tab:attr", "real_weights_attribution.py", "results/real_weights_attribution*.json", None, None))
+    env = (load(ATTR_FILES[0]) or {}).get("_env", {})
+    PROVENANCE.append(("tab:attr", "real_weights_attribution.py", "results/real_weights_attribution*.json",
+                       env.get("git_commit"), env.get("timestamp")))
     fmt = lambda v: "--" if v is None else (f"{v:.2g}" if v < 1e4 else f"{v:.0e}")  # noqa: E731
     tex = [f"{m} & {v.replace('_', '\\_')} & {lab.replace('_', '\\_').replace('^', '\\^{}')} & {fmt(b)} & {('error' if err else fmt(a))} \\\\"
            for m, v, lab, b, a, err in rows]
