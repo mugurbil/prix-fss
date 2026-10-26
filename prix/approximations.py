@@ -67,6 +67,7 @@ __all__ = [
     "polynomial",
     "norm",
     "dropout",
+    "topk_mask",
     "weighted_index",
     "weighted_sample",
     "bernoulli",
@@ -1731,6 +1732,47 @@ def dropout(self, p=0.5, training=True, inplace=False):
     else:
         result_tensor = self.div(1 - p)
         return result_tensor.mul(dropout_tensor)
+
+
+def topk_mask(self, k, dim=-1, method="pairwise"):
+    """
+    Secret 0/1 mask with exactly `k` ones along `dim`, marking the k largest entries (ties go to
+    the lower index), e.g. for mixture-of-experts routing. Multiply by it (`x * mask`) to select.
+
+    `method="pairwise"` (default): all E^2 comparisons in one batched comparison, then one more for
+    rank < k, so 2 comparison rounds for any E and k. Ties are broken exactly: entry e' beats e iff
+    2 (s_e' - s_e) + [e' < e] > 0 on the ring, i.e. s_e' > s_e, or equal with e' < e.
+    `method="argmax"`: k rounds of one-hot argmax with the winner masked out (k * E comparisons,
+    k * O(log E) rounds).
+    """
+    n = self.size(dim)
+    k = int(k)
+    if not 0 < k <= n:
+        raise ValueError(f"topk_mask needs 0 < k <= {n}, got {k}")
+    nd = self.dim()
+    d = dim % nd
+    x = self if d == nd - 1 else self.transpose(d, nd - 1)
+    if k == n:
+        mask = x.new(jnp.ones(x.shape, dtype=jnp.float32), precision=0)
+    elif method == "pairwise":
+        diff = x.unsqueeze(-2) - x.unsqueeze(-1)  # [..., e, e'] = s_e' - s_e
+        diff.share = diff.share * 2
+        if diff.rank == 0:
+            idx = jnp.arange(n)
+            diff.share = diff.share + (idx[None, :] < idx[:, None]).astype(diff.share.dtype)
+        beats = (-diff)._ltz()  # [..., e, e'] = 1 iff e' ranks above e
+        rank = beats.sum(dim=-1)
+        mask = (rank - k)._ltz()  # rank < k
+    elif method == "argmax":
+        big = float(2 ** 12)
+        work, mask = x, None
+        for _ in range(k):
+            a = work.argmax(dim=-1, one_hot=True)
+            mask = a if mask is None else mask + a
+            work = work - a * big
+    else:
+        raise ValueError(f"unknown topk_mask method {method!r} (use 'pairwise' or 'argmax')")
+    return mask if d == nd - 1 else mask.transpose(d, nd - 1)
 
 
 def weighted_index(self, dim=None):

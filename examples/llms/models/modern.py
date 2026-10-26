@@ -71,9 +71,10 @@ _MASK_VALUE = -1024.0  # exp(-1024) = 0, and |x| stays far inside the 48-bit FSS
 
 
 def _causal(scores):
-    """Public causal mask on (b, h, t, t) scores: masked logits get a public additive -1024."""
+    """Public causal mask on (b, h, t, t) scores: masked logits get a public additive -1024
+    (-128 under CrypTen's `limit` exp, see `prix.nn.module.causal_mask_value`)."""
     t = scores.shape[-1]
-    mask = jnp.where(jnp.tril(jnp.ones((t, t), dtype=bool)), 0.0, _MASK_VALUE).astype(jnp.float32)
+    mask = jnp.where(jnp.tril(jnp.ones((t, t), dtype=bool)), 0.0, nn.module.causal_mask_value()).astype(jnp.float32)
     return scores + mask
 
 

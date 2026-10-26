@@ -6,7 +6,8 @@ compared with the layer output computed by Hugging Face `transformers`.
 Before any MPC run, the PriX block with the loaded weights must reproduce the `transformers`
 output in plaintext (relative error < 1e-5), which validates the loader.
 
-Usage (from the repository root; needs torch, transformers and a HF login for Gemma):
+Usage (from the repository root; needs torch, transformers and a HF login for Gemma; MoE checkpoints
+are opt-in, e.g. --models moonlight_16b --layers 1 --seq 32):
     JAX_PLATFORMS=cpu python benchmarks/real_weights.py                         # all models, layer 6
     JAX_PLATFORMS=cpu python benchmarks/real_weights.py --models qwen3_06b --layers 2,6,20
 Writes benchmarks/results/real_weights_cpu.json (merged into an existing file).
@@ -29,7 +30,7 @@ sys.path.insert(0, HERE)
 import prix  # noqa: E402
 from prix.config import cfg  # noqa: E402
 from benchmark_fss_modes import EXTRA_OVERRIDES, VARIANTS  # noqa: E402
-from examples.llms.models.hf_weights import REPOS, build_block, load_layer, set_weights  # noqa: E402
+from examples.llms.models.hf_weights import MOE_REPOS, REPOS, build_block, load_layer, load_moe_layer, set_weights  # noqa: E402
 
 # variant -> (mode, lut_indexing, truncation): the FSS-benchmark variants plus the CrypTen-style modes.
 ALL_VARIANTS = {k: v[:3] for k, v in VARIANTS.items()}
@@ -55,7 +56,15 @@ def worker(args):
         cfg.encoder.truncation = trunc
     for k, v in {**EXTRA_OVERRIDES.get(variant, {}), **extra}.items():
         setattr(cfg, k, v)
-    blk = set_weights(build_block(name, meta), weights)
+    if name in MOE_REPOS:  # DeepSeek-V3-family MoE layer (oblivious routing, experts in groups of 16)
+        import dataclasses
+
+        from examples.llms.models import moe
+        from examples.llms.models.hf_weights import _moe_cfg
+
+        blk = set_weights(moe.MoEBlock(dataclasses.replace(_moe_cfg(name), expert_chunk=16), layer=meta["layer"]), weights)
+    else:
+        blk = set_weights(build_block(name, meta), weights)
     plain_rel = float(np.abs(np.asarray(blk(x), np.float64) - y).max() / np.abs(y).max())
     if plain_rel > 1e-5:
         return {"error": f"loader mismatch: plaintext relative error {plain_rel:.1e}", "time_s": 0.0, "rounds": 0, "online_bytes_1p": 0.0}
@@ -90,7 +99,8 @@ def main():
     for name in [m for m in a.models.split(",") if m]:
         for layer in [int(v) for v in a.layers.split(",") if v]:
             try:
-                weights, x, y, meta = load_layer(name, layer, a.seq)
+                loader = load_moe_layer if name in MOE_REPOS else load_layer
+                weights, x, y, meta = loader(name, layer, a.seq)
             except Exception as e:  # noqa: BLE001  (e.g. gated checkpoint without access)
                 print(f"!!! {name} layer {layer}: cannot load ({type(e).__name__}: {str(e)[:120]})", flush=True)
                 continue

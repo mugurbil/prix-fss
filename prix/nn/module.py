@@ -1065,3 +1065,259 @@ class BCEWithLogitsLoss(_Loss):
         if isinstance(x, prix.Array):
             return x.binary_cross_entropy_with_logits(target)
         return jnp.mean(jax.nn.softplus(x) - target * x)
+
+
+# ------------------------------------------------------------------------------------------
+# Multi-head latent attention and mixture of experts (DeepSeek-V3 / Kimi K2 / Moonlight)
+# ------------------------------------------------------------------------------------------
+
+def causal_mask_value():
+    """
+    Public additive value for masked attention logits: -1024 (exp(-1024) = 0, and small enough
+    for 48-bit FSS comparisons), except with CrypTen's `limit` exp, (1 + x/2^n)^(2^n), whose base
+    turns negative below x = -2^n: there it is -2^(n-1) (-128 at n = 8, still exp(-128) ~ 0).
+    """
+    from prix.config import cfg
+
+    exp_cfg = getattr(cfg.functions, "exp", None)
+    if exp_cfg is not None and getattr(exp_cfg, "method", None) == "limit":
+        return -float(2 ** (int(getattr(exp_cfg, "iterations", 8)) - 1))
+    return -1024.0
+
+
+def _is_private(x):
+    return isinstance(x, prix.Array)
+
+
+def _rs(x, *shape):
+    return x.reshape(*shape) if _is_private(x) else jnp.reshape(x, shape)
+
+
+def _tp(x, a, b):
+    return x.transpose(a, b) if _is_private(x) else jnp.swapaxes(x, a, b)
+
+
+def _cat(xs, dim):
+    return prix.cat(xs, dim=dim) if _is_private(xs[0]) else jnp.concatenate(xs, axis=dim)
+
+
+def rope_inv_freq(dim, theta):
+    """Default RoPE inverse frequencies theta^(-2i/dim)."""
+    return 1.0 / (theta ** (np.arange(0, dim, 2, dtype=np.float64) / dim))
+
+
+class MLAttention(Module):
+    """
+    Multi-head latent attention (DeepSeek-V2/V3, Kimi K2, Moonlight), causal, following
+    `transformers.DeepseekV3Attention` (parameter names included, so checkpoints load directly):
+
+        q        = x W_q                      or  RMSNorm(x W_qa) W_qb     (q_lora_rank)
+        [c, k_r] = x W_kva;   [k_n, v] = RMSNorm(c) W_kvb                  (latent of kv_lora_rank)
+        q = [q_n, RoPE(q_r)],  k = [k_n, RoPE(k_r)]   (k_r: one rotary key per token, all heads)
+        out = softmax(q k^T * scale + causal) v W_o
+
+    RoPE uses DeepSeek's interleaved pair layout (`rope_interleave=True`) by default. `inv_freq`
+    overrides the rotary frequencies (e.g. YaRN, computed by the caller) and `softmax_scale` the
+    attention scale (YaRN folds mscale^2 into it). Works on plaintext JAX arrays and on prix.Array.
+    """
+
+    def __init__(self, dim, n_heads, kv_lora_rank, qk_nope_dim, qk_rope_dim, v_dim, q_lora_rank=None,
+                 rope_theta=10000.0, rope_interleave=True, inv_freq=None, softmax_scale=None, norm_eps=1e-6,
+                 max_len=4096):
+        super().__init__()
+        self.n_heads, self.kv_lora_rank = n_heads, kv_lora_rank
+        self.qk_nope_dim, self.qk_rope_dim, self.v_dim = qk_nope_dim, qk_rope_dim, v_dim
+        self.q_lora_rank, self.rope_interleave = q_lora_rank, rope_interleave
+        qk = qk_nope_dim + qk_rope_dim
+        if q_lora_rank is None:
+            self.q_proj = Linear(dim, n_heads * qk, bias=False)
+        else:
+            self.q_a_proj = Linear(dim, q_lora_rank, bias=False)
+            self.q_a_layernorm = RMSNorm(q_lora_rank, norm_eps)
+            self.q_b_proj = Linear(q_lora_rank, n_heads * qk, bias=False)
+        self.kv_a_proj_with_mqa = Linear(dim, kv_lora_rank + qk_rope_dim, bias=False)
+        self.kv_a_layernorm = RMSNorm(kv_lora_rank, norm_eps)
+        self.kv_b_proj = Linear(kv_lora_rank, n_heads * (qk_nope_dim + v_dim), bias=False)
+        self.o_proj = Linear(n_heads * v_dim, dim, bias=False)
+        self.scale = float(softmax_scale) if softmax_scale is not None else qk ** -0.5
+        inv = np.asarray(inv_freq if inv_freq is not None else rope_inv_freq(qk_rope_dim, rope_theta), np.float64)
+        ang = np.outer(np.arange(max_len, dtype=np.float64), inv)
+        object.__setattr__(self, "_cos", jnp.asarray(np.cos(ang), jnp.float32))
+        object.__setattr__(self, "_sin", jnp.asarray(np.sin(ang), jnp.float32))
+
+    def _rope(self, x):
+        """RoPE on (b, h, t, d); interleaved pairs become the half-split layout (a public permutation)."""
+        t, d = x.shape[-2], x.shape[-1]
+        if self.rope_interleave:
+            perm = np.concatenate([np.arange(0, d, 2), np.arange(1, d, 2)])
+            x = x[..., perm]
+        c, s = self._cos[:t], self._sin[:t]
+        x1, x2 = x[..., : d // 2], x[..., d // 2:]
+        return _cat([x1 * c - x2 * s, x2 * c + x1 * s], -1)
+
+    def forward(self, x):
+        b, t, _ = x.shape
+        h, dn, dr, dv = self.n_heads, self.qk_nope_dim, self.qk_rope_dim, self.v_dim
+        q = self.q_proj(x) if self.q_lora_rank is None else self.q_b_proj(self.q_a_layernorm(self.q_a_proj(x)))
+        q = _tp(_rs(q, b, t, h, dn + dr), 1, 2)                              # (b, h, t, dn + dr)
+        q_n, q_r = q[..., :dn], self._rope(q[..., dn:])
+        ckv = self.kv_a_proj_with_mqa(x)                                     # (b, t, r + dr)
+        c, k_r = ckv[..., : self.kv_lora_rank], ckv[..., self.kv_lora_rank:]
+        k_r = self._rope(_rs(k_r, b, 1, t, dr))                              # (b, 1, t, dr)
+        kv = _tp(_rs(self.kv_b_proj(self.kv_a_layernorm(c)), b, t, h, dn + dv), 1, 2)
+        k_n, v = kv[..., :dn], kv[..., dn:]
+        # q k^T = q_n k_n^T + q_r k_r^T (the rotary key is shared by all heads: broadcast over h)
+        scores = q_n @ _tp(k_n, 2, 3) + q_r @ _tp(k_r, 2, 3)
+        mask = jnp.where(jnp.tril(jnp.ones((t, t), dtype=bool)), 0.0, causal_mask_value()).astype(jnp.float32)
+        scores = scores * self.scale + mask
+        p = scores.softmax(dim=-1) if _is_private(scores) else jax.nn.softmax(scores, axis=-1)
+        out = _rs(_tp(p @ v, 1, 2), b, t, h * dv)
+        return self.o_proj(out)
+
+
+def _plain_topk_mask(s, k):
+    n = s.shape[-1]
+    idx = jnp.arange(n)
+    beats = (s[..., None, :] > s[..., :, None]) | ((s[..., None, :] == s[..., :, None]) & (idx[None, :] < idx[:, None]))
+    return (jnp.sum(beats, axis=-1) < k).astype(s.dtype)
+
+
+class MoE(Module):
+    """
+    DeepSeek-V3-style mixture of experts (Kimi K2, Moonlight): sigmoid router with an expert-bias
+    correction for the choice, top-k routing, normalized and scaled gates, SwiGLU experts, plus
+    always-on shared experts:
+
+        s = sigmoid(x W_r^T);  m = topk_mask(s + bias, k);  g = m s / sum(m s) * routed_scale
+        y = sum_e g_e * Expert_e(x) + Shared(x)
+
+    `routing="oblivious"` (default) keeps the routing secret: m is a secret mask and every expert
+    is evaluated on every token, weighted by its secret gate, so nothing about the choice leaks;
+    this costs n_experts / top_k times the expert work of a sparse MoE. `routing="revealed"` opens
+    m and evaluates only the chosen experts: much cheaper, but it reveals which experts each token
+    uses, i.e. information about the input. It is an insecure baseline, for cost comparisons only.
+
+    Expert weights are stacked: w_gate, w_up (E, d, f) and w_down (E, f, d) in x @ W layout.
+    `expert_chunk` evaluates experts in groups of that size (less memory); `expert_loader(lo, hi)`,
+    if set, returns (w_gate, w_up, w_down) for experts lo:hi on demand (e.g. lazily read and
+    secret-shared from a checkpoint), so the full expert set never has to be resident.
+    """
+
+    def __init__(self, dim, n_experts, top_k, ffn_dim, n_shared=0, shared_ffn_dim=None, routed_scale=1.0,
+                 norm_topk=True, routing="oblivious", topk_method="pairwise", expert_chunk=None, expert_loader=None):
+        super().__init__()
+        if routing not in ("oblivious", "revealed"):
+            raise ValueError("routing must be 'oblivious' or 'revealed'")
+        self.dim, self.n_experts, self.top_k, self.ffn_dim = dim, n_experts, top_k, ffn_dim
+        self.routed_scale, self.norm_topk = float(routed_scale), norm_topk
+        self.routing, self.topk_method = routing, topk_method
+        self.expert_chunk, self.expert_loader = expert_chunk, expert_loader
+        self.gate = Linear(dim, n_experts, bias=False)
+        self.register_parameter("e_score_correction_bias", jnp.zeros((n_experts,), dtype=jnp.float32))
+        if expert_loader is None:
+            scale = 1.0 / math.sqrt(dim)
+            for name, shape in (("w_gate", (n_experts, dim, ffn_dim)), ("w_up", (n_experts, dim, ffn_dim)),
+                                ("w_down", (n_experts, ffn_dim, dim))):
+                self.register_parameter(
+                    name, jax.random.uniform(_next_init_key(), shape, jnp.float32, -scale, scale))
+        self.n_shared = n_shared
+        if n_shared:
+            sf = shared_ffn_dim or n_shared * ffn_dim
+            self.shared_gate = Linear(dim, sf, bias=False)
+            self.shared_up = Linear(dim, sf, bias=False)
+            self.shared_down = Linear(sf, dim, bias=False)
+        self.last_mask = None  # plaintext of the routing mask when routing='revealed' (for inspection)
+
+    # -- routing -----------------------------------------------------------------------------
+    def route(self, x2):
+        """(N, d) -> (mask (N, E), gates (N, E)); secret for prix.Array inputs."""
+        logits = self.gate(x2)
+        if _is_private(x2):
+            s = logits.sigmoid()
+            m = (s + self.e_score_correction_bias).topk_mask(self.top_k, dim=-1, method=self.topk_method)
+            g = s * m
+            if self.norm_topk:
+                g = g * g.sum(dim=-1, keepdim=True).reciprocal()
+        else:
+            s = jax.nn.sigmoid(logits)
+            m = _plain_topk_mask(s + self.e_score_correction_bias, self.top_k)
+            g = s * m
+            if self.norm_topk:
+                g = g / (jnp.sum(g, axis=-1, keepdims=True) + 1e-20)
+        return m, g * self.routed_scale
+
+    # -- experts -----------------------------------------------------------------------------
+    def _weights(self, lo, hi):
+        if self.expert_loader is not None:
+            return self.expert_loader(lo, hi)
+        return self.w_gate[lo:hi], self.w_up[lo:hi], self.w_down[lo:hi]
+
+    @staticmethod
+    def _silu(x):
+        return x.silu() if _is_private(x) else jax.nn.silu(x)
+
+    def _experts_dense(self, x2, g):
+        """sum_e g_e Expert_e(x) over all experts (oblivious)."""
+        n = x2.shape[0]
+        chunk = self.expert_chunk or self.n_experts
+        gT = _tp(g, 0, 1)                                                    # (E, N)
+        y = None
+        for lo in range(0, self.n_experts, chunk):
+            hi = min(lo + chunk, self.n_experts)
+            wg, wu, wd = self._weights(lo, hi)
+            hcur = self._silu(x2 @ wg) * (x2 @ wu)                           # (e, N, f)
+            hcur = hcur * _rs(gT[lo:hi], hi - lo, n, 1)                      # gate before down-proj
+            part = (hcur @ wd).sum(dim=0) if _is_private(hcur) else jnp.sum(hcur @ wd, axis=0)
+            y = part if y is None else y + part
+        return y
+
+    def _experts_revealed(self, x2, m, g):
+        """Insecure baseline: opens the routing mask and evaluates only the chosen experts."""
+        _warn_revealed()
+        m_plain = np.asarray(m.reconstruct() if _is_private(m) else m) > 0.5
+        self.last_mask = m_plain
+        y = None
+        for e in range(self.n_experts):
+            tok = np.nonzero(m_plain[:, e])[0]
+            if tok.size == 0:
+                continue
+            wg, wu, wd = self._weights(e, e + 1)
+            xe = x2[tok]
+            he = self._silu(xe @ wg[0]) * (xe @ wu[0])
+            ye = (he @ wd[0]) * _rs(g[tok, e], tok.size, 1)
+            contrib = _scatter_rows(ye, tok, x2.shape[0])
+            y = contrib if y is None else y + contrib
+        return y if y is not None else x2 * 0.0
+
+    def forward(self, x):
+        shape = x.shape
+        x2 = _rs(x, -1, shape[-1])
+        m, g = self.route(x2)
+        if self.routing == "revealed":
+            y = self._experts_revealed(x2, m, g)
+        else:
+            y = self._experts_dense(x2, g)
+        if self.n_shared:
+            y = y + self.shared_down(self._silu(self.shared_gate(x2)) * self.shared_up(x2))
+        return _rs(y, *shape)
+
+
+_REVEALED_WARNED = []
+
+
+def _warn_revealed():
+    if not _REVEALED_WARNED:
+        _REVEALED_WARNED.append(True)
+        import warnings
+
+        warnings.warn("MoE(routing='revealed') opens each token's expert choice, which leaks information "
+                      "about the input; use it only as an insecure cost baseline.", stacklevel=3)
+
+
+def _scatter_rows(rows, idx, n):
+    """Places rows (len(idx), d) at row positions idx of an (n, d) zero matrix (local, public idx)."""
+    if _is_private(rows):
+        out = rows.shallow_copy()
+        out.share = jnp.zeros((n,) + rows.share.shape[1:], rows.share.dtype).at[jnp.asarray(idx)].set(rows.share)
+        return out
+    return jnp.zeros((n,) + rows.shape[1:], rows.dtype).at[jnp.asarray(idx)].set(rows)

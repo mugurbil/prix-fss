@@ -7,6 +7,8 @@
 
 from .module import (
     calibrate_norm_prescale,
+    MoE,
+    MLAttention,
     MSELoss,
     L1Loss,
     Flatten,
@@ -52,6 +54,8 @@ from .module import (
 from .from_pytorch import from_pytorch
 
 __all__ = [
+    "MoE",
+    "MLAttention",
     "from_pytorch",
     "MSELoss",
     "L1Loss",

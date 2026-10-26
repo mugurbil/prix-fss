@@ -85,7 +85,10 @@ EXTRA_OVERRIDES = {
 }
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from examples.llms.models import moe as _moe  # noqa: E402
 from examples.llms.models.modern import MODERN_BLOCKS  # noqa: E402
+
+_moe.register(MODERN_BLOCKS)
 
 MODELS = {
     # name: (d_model, heads, ffn, seq_len, n_layers)
@@ -315,6 +318,8 @@ def _party_main(args):
 
     global ONLINE_ONLY
     ONLINE_ONLY = bool(getattr(args, "online_only", False))
+    _moe.BENCH_OVERRIDES.update({k: v for k, v in (("routing", getattr(args, "moe_routing", None)),
+                                                   ("topk_method", getattr(args, "topk_method", None))) if v})
     out = {}
     for key in args.variants:
         out[key] = run_variant(key, args.n_prim, args.repeats, args.models, args.skip_primitives, args.skip_sublayers,
@@ -330,6 +335,7 @@ def _party_main(args):
         "fss_prg": args.fss_prg or "splitmix64",
         "fss_prg_rounds": args.fss_prg_rounds,
         "online_only": ONLINE_ONLY,
+        "moe_overrides": dict(_moe.BENCH_OVERRIDES),
         "backend": jax.default_backend(),
         "devices": [str(d) for d in jax.devices()],
         "jax": jax.__version__,
@@ -357,6 +363,8 @@ def main():
     p.add_argument("--skip-sublayers", action="store_true")
     p.add_argument("--fss-prg", default=None, choices=["splitmix64", "chacha"], help="PRG for DPF/DCF trees (default: preset's, i.e. splitmix64)")
     p.add_argument("--fss-prg-rounds", type=int, default=None, help="ChaCha rounds (8, 12, 20) when --fss-prg chacha")
+    p.add_argument("--moe-routing", default=None, choices=["oblivious", "revealed"], help="MoE blocks: secret routing (default) or the insecure revealed-routing baseline")
+    p.add_argument("--topk-method", default=None, choices=["pairwise", "argmax"], help="MoE blocks: secure top-k method (default pairwise)")
     p.add_argument("--online-only", action="store_true", help="time only the online phase: record each run's correlated randomness first (prix.preprocessing), then time its replay")
     p.add_argument("--out", default=None, help="JSON output path (default: benchmarks/results/fss_modes_<device>.json)")
     args = p.parse_args()

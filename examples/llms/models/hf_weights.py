@@ -181,3 +181,119 @@ def set_weights(block, weights):
             raise ValueError(f"{path}: checkpoint shape {arr.shape} != block shape {tuple(old.shape)}")
         mod.set_parameter(pname, jnp.asarray(arr, dtype=jnp.float32))
     return block
+
+
+# ----------------------------------------------------------------------------- MoE (DeepSeek-V3 family)
+MOE_REPOS = {"moonlight_16b": "moonshotai/Moonlight-16B-A3B-Instruct", "kimi_k2": "moonshotai/Kimi-K2-Instruct"}
+
+
+def _moe_cfg(name):
+    from examples.llms.models import moe
+
+    return {"moonlight_16b": moe.MOONLIGHT_16B, "kimi_k2": moe.KIMI_K2}[name]
+
+
+def _read_tensors(repo, keys, weight_map):
+    """Reads `keys` from the checkpoint shards (downloaded on demand), dequantizing FP8 blocks."""
+    import torch
+    from huggingface_hub import hf_hub_download
+    from safetensors import safe_open
+
+    out, by_file = {}, {}
+    for k in keys:
+        by_file.setdefault(weight_map[k], []).append(k)
+    for fname, ks in sorted(by_file.items()):
+        with safe_open(hf_hub_download(repo, fname), framework="pt") as f:
+            names = set(f.keys())
+            for k in ks:
+                t = f.get_tensor(k)
+                sk = k[: -len("weight")] + "weight_scale_inv"
+                if t.dtype == torch.float8_e4m3fn and sk in names:  # 128x128 block scales (Kimi K2)
+                    s = f.get_tensor(sk).float()
+                    s = s.repeat_interleave(128, 0)[: t.shape[0]].repeat_interleave(128, 1)[:, : t.shape[1]]
+                    t = t.float() * s
+                out[k] = t.float()
+    return out
+
+
+def _hf_layer(hc, layer, sd, prefix):
+    """A transformers DeepseekV3DecoderLayer loaded from per-expert checkpoint tensors."""
+    import torch
+    from transformers.models.deepseek_v3.modeling_deepseek_v3 import DeepseekV3DecoderLayer
+
+    L = DeepseekV3DecoderLayer(hc, layer).eval()
+    own = {}
+    E = hc.n_routed_experts
+    for k, v in sd.items():
+        if not k.startswith(prefix):
+            continue
+        name = k[len(prefix):]
+        if ".experts." in name:
+            continue
+        own[name] = v
+    if layer >= hc.first_k_dense_replace:
+        gate = [sd[f"{prefix}mlp.experts.{e}.gate_proj.weight"] for e in range(E)]
+        up = [sd[f"{prefix}mlp.experts.{e}.up_proj.weight"] for e in range(E)]
+        down = [sd[f"{prefix}mlp.experts.{e}.down_proj.weight"] for e in range(E)]
+        own["mlp.experts.gate_up_proj"] = torch.stack([torch.cat([g, u], 0) for g, u in zip(gate, up)])
+        own["mlp.experts.down_proj"] = torch.stack(down)
+    own = {k: v for k, v in own.items() if not k.endswith("rotary_emb.inv_freq")}
+    missing, unexpected = L.load_state_dict(own, strict=False)
+    missing = [m for m in missing if "rotary" not in m]
+    if missing or unexpected:
+        raise ValueError(f"layer {layer}: missing {missing}, unexpected {unexpected}")
+    L._experts_implementation = "eager"
+    return L
+
+
+def load_moe_layer(name, layer, seq_len=32):
+    """
+    (weights: MoEBlock path -> np.ndarray, x, y_ref, meta) for layer `layer` of a DeepSeek-V3-family
+    checkpoint (Moonlight, Kimi K2). Only the shards with the embeddings and layers 0..layer are
+    downloaded; the input hidden state is computed by running the embeddings and the earlier layers
+    with transformers' DeepseekV3DecoderLayer on the same English passage as the other models.
+    """
+    import json
+
+    import torch
+    from huggingface_hub import hf_hub_download
+    from transformers import AutoTokenizer, DeepseekV3Config
+    from transformers.models.deepseek_v3.modeling_deepseek_v3 import DeepseekV3RotaryEmbedding
+
+    from examples.llms.models import moe
+
+    repo = MOE_REPOS[name]
+    c = _moe_cfg(name)
+    raw = json.load(open(hf_hub_download(repo, "config.json")))
+    raw = {k: v for k, v in raw.items() if k not in ("auto_map", "architectures", "quantization_config")}
+    try:
+        hc = DeepseekV3Config(**raw)
+    except TypeError:
+        hc = moe.hf_config(c)
+    hc._attn_implementation = "eager"
+    hc._experts_implementation = "eager"
+    wm = json.load(open(hf_hub_download(repo, "model.safetensors.index.json")))["weight_map"]
+    keys = ["model.embed_tokens.weight"] + [k for k in wm if any(k.startswith(f"model.layers.{i}.") for i in range(layer + 1))
+                                             and not k.endswith("weight_scale_inv")]
+    sd = _read_tensors(repo, keys, wm)
+    tok = AutoTokenizer.from_pretrained(repo, trust_remote_code=True)
+    ids = _decoder_inputs(tok, seq_len)
+    with torch.no_grad():
+        h = torch.nn.functional.embedding(ids, sd["model.embed_tokens.weight"])
+        pos = torch.arange(ids.shape[1])[None]
+        cos, sin = DeepseekV3RotaryEmbedding(hc)(h, pos)
+        t = ids.shape[1]
+        mask = torch.full((t, t), float("-inf")).triu(1)[None, None]
+        for i in range(layer + 1):
+            L = _hf_layer(hc, i, sd, f"model.layers.{i}.")
+            x = h
+            h = L(h, attention_mask=mask, position_embeddings=(cos, sin), position_ids=pos)
+            h = h[0] if isinstance(h, tuple) else h
+            if i < layer:
+                del L
+    prefix = f"model.layers.{layer}."
+    lsd = {k[len(prefix):]: v.numpy() for k, v in sd.items() if k.startswith(prefix)}
+    weights = moe.hf_layer_weights(lsd, c)
+    meta = {"repo": repo, "layer": layer, "input": "TEXT", "seq_len": int(ids.shape[1]),
+            "dense": layer < c.first_k_dense}
+    return weights, _np(x), _np(h), meta

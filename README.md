@@ -9,7 +9,7 @@
 
 **Fast private Transformer inference in JAX: every major MPC method, one API, CPU or GPU.**
 
-PriX lets a model owner and a data owner run modern Transformers such as Gemma 3, Qwen3 and ModernBERT together without either side seeing the other's weights or inputs, using secure multi-party computation (MPC).
+PriX lets a model owner and a data owner run modern Transformers such as Gemma 3, Qwen3, ModernBERT and mixture-of-experts models with Kimi K2's architecture together without either side seeing the other's weights or inputs, using secure multi-party computation (MPC).
 
 <p align="center"><img src="https://raw.githubusercontent.com/mugurbil/prix/main/docs/figures/llm_latency.png" alt="GPT-2 block latency, CrypTen vs PriX, CPU and GPU, five modes" width="95%"/></p>
 <!-- generated:hero_caption:begin -->
@@ -92,6 +92,8 @@ loss = nn.CrossEntropyLoss()(model(x), y)     # x, y: secret-shared batch and on
 loss.backward()
 opt.step()
 ```
+**Private mixture of experts (Kimi K2 / Moonlight / DeepSeek-V3)**: `prix.nn.MLAttention` and `prix.nn.MoE` with secret top-k routing (no expert choice is revealed); `examples/llms/models/moe.py` loads real Moonlight layers.
+
 PyTorch models convert with `prix.nn.from_pytorch(net)`; `prix.preprocessing` separates the offline and online phases ([quickstart](docs/quickstart.md)).
 
 Every approximation, truncation and bit-width is tunable through `prix.cfg`; see [Modes & configuration](docs/modes_and_configuration.md).
