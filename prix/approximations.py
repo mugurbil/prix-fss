@@ -1213,15 +1213,45 @@ def log_softmax(self, dim=-1, **kwargs):
         raise ValueError(f"Unrecognized method {method} for log_softmax")
 
 
-def layernorm(self, weight=None, bias=None, eps=1e-5):
-    """Computes layer normalization over the last dimension."""
+def norm_prescale(x, bits):
+    """
+    Returns x / 2^bits (as a fixed-point value at the same precision): a [EGK+20] TruncPr under
+    `truncation="egk"`, otherwise the mode's local truncation. Used by LayerNorm / RMSNorm so
+    that squaring large activations stays inside the ring (see `layernorm`).
+    """
+    if bits <= 0:
+        return x
+    if cfg.encoder.truncation == "egk":
+        return x.egk_trunc_pr(62, int(bits))
+    return x.div(2 ** int(bits))
+
+
+def _prescale_bits(prescale_bits):
+    if prescale_bits is not None:
+        return int(prescale_bits)
+    ln_cfg = getattr(cfg.functions, "layernorm", None)
+    return int(getattr(ln_cfg, "prescale_bits", 0) or 0) if ln_cfg is not None else 0
+
+
+def layernorm(self, weight=None, bias=None, eps=1e-5, prescale_bits=None):
+    """
+    Computes layer normalization over the last dimension.
+
+    `prescale_bits` (default: `cfg.functions.layernorm.prescale_bits`, 0) normalises
+    `d = (x - mean) / 2^s` instead of `x - mean`: `d / sqrt(var(d) + eps / 4^s)` is the same
+    result, but the squares are 4^s times smaller. Needed when activations are so large that
+    `d^2 * 2^(2f)` would exceed the TruncPr bound 2^61 (|d| >~ 2^14 at f = 16; e.g. Gemma 3,
+    whose residual stream reaches |x| ~ 4e4). `prix.nn.calibrate_norm_prescale` picks s from
+    a plaintext pass.
+    """
     ln_cfg = getattr(cfg.functions, "layernorm", None)
     method = ln_cfg.method if ln_cfg is not None else "approximation"
     if method == "approximation":
+        s = _prescale_bits(prescale_bits)
         mean = self.mean(-1, keepdim=True)
-        diff = self - mean
+        diff = norm_prescale(self - mean, s)
         variance = diff.square().mean(-1, keepdim=True)
-        inv_std = (variance + eps).inv_sqrt()
+        inv_std = (variance + eps / 4.0 ** s).inv_sqrt()
         out = diff * inv_std
     elif method == "fission":
         out = permute_reveal_evaluate_share(self, "layernorm", eps=float(eps))

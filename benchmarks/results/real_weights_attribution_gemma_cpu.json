@@ -1,0 +1,158 @@
+{
+ "gemma3_270m": {
+  "input_ranges": {
+   "norm_var_max": 2903502.5,
+   "norm_var_min": 5816.7060546875,
+   "act_in_absmax": 9.037430763244629,
+   "act_in_frac_outside_8": 1.9073486328125e-05,
+   "act_in_frac_outside_16": 0.0
+  },
+  "cases": {
+   "default": {
+    "baseline": {
+     "overrides": {},
+     "mae": 132.78823370541744,
+     "max_err": 3000564.6015625,
+     "nmae": 5.295227390844007,
+     "mae_rest": 29.457600655594295,
+     "max_err_rest": 4031.5185546875,
+     "time_s": 27.34329145902302,
+     "rounds": 133,
+     "online_bytes_1p": 77931744.0,
+     "plaintext_rel_err": 4.8680844700104046e-08
+    },
+    "64-bit comparisons": {
+     "overrides": {
+      "mpc.fss_bits": 64
+     },
+     "mae": 71251.40762664516,
+     "max_err": 1256439986.34375,
+     "nmae": 2841.3090134010145,
+     "mae_rest": 29.456539830441187,
+     "max_err_rest": 4031.17431640625,
+     "time_s": 30.966449266008567,
+     "rounds": 133,
+     "online_bytes_1p": 77931744.0,
+     "plaintext_rel_err": 4.8680844700104046e-08
+    },
+    "both": {
+     "overrides": {
+      "mpc.fss_bits": 64,
+      "functions.inv_sqrt.range_scales": [
+       24,
+       16,
+       8,
+       0
+      ]
+     },
+     "mae": 419898.2067712985,
+     "max_err": 712280702.3984375,
+     "nmae": 16744.378803880034,
+     "mae_rest": 155396.57897959225,
+     "max_err_rest": 315202637.46899414,
+     "time_s": 35.79430607898394,
+     "rounds": 133,
+     "online_bytes_1p": 78014832.0,
+     "plaintext_rel_err": 4.8680844700104046e-08
+    },
+    "LayerNorm range down to 2^-16": {
+     "overrides": {
+      "functions.inv_sqrt.range_scales": [
+       24,
+       16,
+       8,
+       0
+      ]
+     },
+     "mae": 18572331.37876005,
+     "max_err": 1598423808.7471228,
+     "nmae": 740613.1935365115,
+     "mae_rest": 18718565.55856032,
+     "max_err_rest": 1598423808.7471228,
+     "time_s": 28.477012300980277,
+     "rounds": 133,
+     "online_bytes_1p": 78014832.0,
+     "plaintext_rel_err": 4.8680844700104046e-08
+    }
+   }
+  }
+ },
+ "gemma2_2b": {
+  "input_ranges": {
+   "norm_var_max": 408.7396545410156,
+   "norm_var_min": 1.2515209913253784,
+   "act_in_absmax": 3.8530871868133545,
+   "act_in_frac_outside_8": 0.0,
+   "act_in_frac_outside_16": 0.0
+  },
+  "cases": {
+   "default": {
+    "baseline": {
+     "overrides": {},
+     "mae": 0.0284493466460808,
+     "max_err": 809.1181640625,
+     "nmae": 0.02501769705399563,
+     "mae_rest": 0.0058800641661333536,
+     "max_err_rest": 0.18508529663085938,
+     "time_s": 40.335332299000584,
+     "rounds": 118,
+     "online_bytes_1p": 267898880.0,
+     "plaintext_rel_err": 1.3798617185377383e-07
+    },
+    "64-bit comparisons": {
+     "overrides": {
+      "mpc.fss_bits": 64
+     },
+     "mae": 0.026605747341916047,
+     "max_err": 743.0518798828125,
+     "nmae": 0.02339647849125212,
+     "mae_rest": 0.005878194404626516,
+     "max_err_rest": 0.18558120727539062,
+     "time_s": 41.204387650999706,
+     "rounds": 118,
+     "online_bytes_1p": 267898880.0,
+     "plaintext_rel_err": 1.3798617185377383e-07
+    },
+    "both": {
+     "overrides": {
+      "mpc.fss_bits": 64,
+      "functions.inv_sqrt.range_scales": [
+       24,
+       16,
+       8,
+       0
+      ]
+     },
+     "mae": 0.006304231647400115,
+     "max_err": 15.30517578125,
+     "nmae": 0.005543795415582773,
+     "mae_rest": 0.0058911732095287455,
+     "max_err_rest": 0.18717575073242188,
+     "time_s": 40.673474366019946,
+     "rounds": 118,
+     "online_bytes_1p": 267935808.0,
+     "plaintext_rel_err": 1.3798617185377383e-07
+    },
+    "LayerNorm range down to 2^-16": {
+     "overrides": {
+      "functions.inv_sqrt.range_scales": [
+       24,
+       16,
+       8,
+       0
+      ]
+     },
+     "mae": 0.006298993376209674,
+     "max_err": 15.28350830078125,
+     "nmae": 0.0055391890011241415,
+     "mae_rest": 0.005885428732470453,
+     "max_err_rest": 0.18842697143554688,
+     "time_s": 39.552762968989555,
+     "rounds": 118,
+     "online_bytes_1p": 267935808.0,
+     "plaintext_rel_err": 1.3798617185377383e-07
+    }
+   }
+  }
+ }
+}

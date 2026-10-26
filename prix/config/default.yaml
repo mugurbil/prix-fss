@@ -44,7 +44,7 @@ functions:
     lut_max_bits: 6
   inv_sqrt:
     method: "bior_scaled"   # one bior(5,3) table T(v), v in [0, 2^16), evaluated on x*2^e for e in range_scales and selected with 2 FSS comparisons
-    range_scales: [16, 8, 0] # covers x in [2^-8, 2^16) with <= 4e-4 relative error (LayerNorm variance range of BERT/GPT-2/Llama)
+    range_scales: [24, 16, 8, 0] # window e covers x*2^e in [2^8, 2^16): x in [2^-16, 2^16). Gemma 2's post-sublayer norms see variances < 2^-8; larger than 2^16 needs layernorm.prescale_bits
     haar_size_bits: 16
     bior_size_bits: 12       # 2^12 knots over [0, 2^16): spacing 16, but every window is evaluated at v >= 256
     lut_max_bits: 16
@@ -78,16 +78,16 @@ functions:
     fs_period: 16
     fs_terms: 5
   gelu:
-    method: "bior-lut-only"
+    method: "bior"      # ReLU(x) - LUT(|x|) on |x| < 2^lut_max_bits: exact tails, needed for real checkpoints (ViT FFN inputs reach |x| ~ 46)
     haar_size_bits: 5
-    bior_size_bits: 5   # 32-knot bior(5,3): 4x lower interpolation error than 16 knots for ~+5% block time
+    bior_size_bits: 5   # 32-knot bior(5,3) table of GELU(|x|) - ReLU(|x|) over [0, 8)
     lut_max_bits: 3
     fs_period: 8
     fs_terms: 8
   silu:
-    method: "bior-lut-only"
+    method: "bior"      # ReLU(x) - LUT(|x|) on |x| < 2^lut_max_bits: exact tails
     haar_size_bits: 5
-    bior_size_bits: 5   # 32-knot bior(5,3): 4x lower interpolation error than 16 knots for ~+5% block time
+    bior_size_bits: 5   # 32-knot bior(5,3) table of SiLU(|x|) - ReLU(|x|) over [0, 16)
     lut_max_bits: 4
     fs_period: 16
     fs_terms: 12
@@ -101,6 +101,7 @@ functions:
     method: "approximation"
   layernorm:
     method: "approximation"
+    prescale_bits: 0   # normalise (x - mean) / 2^s; set per module with prix.nn.calibrate_norm_prescale for very large activations (Gemma 3)
 mpc:
   active_security: False
   provider: "TFP"

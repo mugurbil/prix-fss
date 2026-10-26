@@ -613,7 +613,7 @@ def _default_preset_checks():
     c.set_verbosity(True)
     out = {}
 
-    # (a) GeLU through SIGMA-TR indexing: 3 rounds, 48 B/elem, deterministic.
+    # (a) Tail-safe GeLU (ReLU - LUT(|x|), SIGMA-TR indexing): 6 rounds, 72.25 B/elem, deterministic.
     x_np = np.linspace(-3.5, 3.5, 256, dtype=np.float32)
     x = prix.array(x_np, src=0)
     c.reset_communication_stats()
@@ -621,6 +621,8 @@ def _default_preset_checks():
     y = x.gelu()
     out["gelu"] = (int(c.comm_rounds), int(c.comm_bytes), np.asarray(y.reconstruct()), get_preproc_stats()["bytes_l128"])
     out["x_np"] = x_np
+    # Tails outside the table domain [-8, 8): real ViT FFN inputs reach |x| ~ 46.
+    out["gelu_tails"] = np.asarray(prix.array(np.array([-50.0, -9.0, 9.0, 46.0], dtype=np.float32), src=0).gelu().reconstruct())
 
     # (b) Softmax with a 128-long row whose denominator is far above the old 64 limit.
     rng = np.random.RandomState(0)
@@ -678,12 +680,13 @@ class TestDefaultPresetAudit(unittest.TestCase):
         for prov in ("TFP", "TTP"):
             res = _run_preset(_default_preset_checks, "default", {"mpc.provider": prov})
 
-            # (a) SIGMA-TR indexed bior(5,3) GeLU: 3 rounds, 48 B/elem, 32-knot accuracy.
+            # (a) Tail-safe SIGMA-TR indexed bior(5,3) GeLU: 6 rounds, 72.25 B/elem, 32-knot accuracy.
             rounds, nbytes, gelu, key_bytes = res["gelu"]
             x64 = res["x_np"].astype(np.float64)
             gelu_ref = 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0)))
-            self.assertEqual(rounds, 3, prov)
-            self.assertEqual(nbytes, 256 * 48, prov)
+            self.assertEqual(rounds, 6, prov)
+            self.assertEqual(nbytes, 18496, prov)  # 256 x 72.25 B
+            np.testing.assert_allclose(res["gelu_tails"], [0.0, 0.0, 9.0, 46.0], atol=2e-3, err_msg=prov)
             np.testing.assert_allclose(gelu, gelu_ref, atol=5e-3, err_msg=prov)
             if prov == "TFP":
                 self.assertGreater(key_bytes, 0)  # accounting active under the simulated dealer
@@ -802,3 +805,31 @@ class TestPrecisionAndModels(unittest.TestCase):
         self.assertLess(res["qwen3_06b"], 5e-3)
         self.assertLess(res["vit_b16"], 5e-3)
         self.assertLess(res["gemma3_270m"], 3e-2)  # sandwich norms amplify fixed-point error ~9x
+
+
+def _prescale_checks():
+    import prix.nn as nn
+
+    rng = np.random.default_rng(0)
+    x = (rng.normal(0, 1, (4, 64)) * np.array([[0.01], [1.0], [300.0], [3000.0]])).astype(np.float32)
+    x[3, 0] = 40000.0  # a Gemma-3-sized massive activation: (x * 2^16)^2 exceeds the 2^61 TruncPr bound
+    out = {"x": x}
+    for name, mod in (("layernorm", nn.LayerNorm(64)), ("rmsnorm", nn.RMSNorm(64, 1e-6))):
+        ref = np.asarray(mod(x), dtype=np.float64)
+        report = nn.calibrate_norm_prescale(mod, x)
+        mod.encrypt()
+        out[name] = (np.asarray(mod(prix.array(x, src=0)).reconstruct()), ref, list(report.values())[0][1])
+    return out
+
+
+class TestNormPrescale(unittest.TestCase):
+    def test_calibrated_prescale_handles_massive_activations(self):
+        res = _run_preset(_prescale_checks, "default", {})
+        for name in ("layernorm", "rmsnorm"):
+            got, ref, bits = res[name]
+            self.assertGreaterEqual(bits, 3, name)  # >= ceil(log2(40000)) - 13; the row variance may need more
+            rows = slice(1, 4)  # row 0 (std 0.01) is below the inv_sqrt range by design
+            # One module-wide s trades precision on small rows for range on large ones: at s = 5 the
+            # std-1 row keeps ~11 fractional bits, i.e. a few percent error.
+            np.testing.assert_allclose(got[rows], ref[rows], atol=6e-2, err_msg=name)
+            self.assertLess(float(np.abs(got[3] - ref[3]).max()), 6e-2, name)  # the 40000 row is right

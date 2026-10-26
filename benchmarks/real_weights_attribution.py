@@ -21,6 +21,23 @@ from real_weights import EXTRA_OVERRIDES, worker  # noqa: E402
 from examples.llms.models.hf_weights import load_layer  # noqa: E402
 
 EXT_LN = EXTRA_OVERRIDES["sigma_ext"]  # range-extended inv_sqrt (bior_scaled over [2^-8, 2^16))
+WIDE_CMP = {"mpc.fss_bits": 64}                                   # comparisons exact for |x| < 2^30 (was 2^14)
+WIDE_LN = {"functions.inv_sqrt.range_scales": [24, 16, 8, 0]}       # LayerNorm variances down to 2^-16 (was 2^-8)
+GEMMA_CASES = {
+    ("gemma3_270m", "default"): {"64-bit comparisons": WIDE_CMP, "LayerNorm range down to 2^-16": WIDE_LN,
+                                 "both": {**WIDE_CMP, **WIDE_LN}},
+    ("gemma2_2b", "default"): {"64-bit comparisons": WIDE_CMP, "LayerNorm range down to 2^-16": WIDE_LN,
+                               "both": {**WIDE_CMP, **WIDE_LN}},
+}
+# SIGMA (ext. LN) on Gemma 2: copy ONE function's configuration from the default preset at a time.
+_D = {  # default-preset settings for the functions in which sigma.yaml differs
+    "exp": {"functions.exp.method": "bior", "functions.exp.haar_size_bits": 5},
+    "gelu": {"functions.gelu.method": "bior", "functions.gelu.lut_max_bits": 3, "functions.gelu.bior_size_bits": 5, "functions.gelu.haar_size_bits": 5},
+    "reciprocal": {"functions.reciprocal.method": "bior", "functions.reciprocal.haar_size_bits": 8},
+    "sigmoid_tanh": {"functions.sigmoid_tanh.method": "bior"},
+    "fss_bits 48": {"mpc.fss_bits": 48},
+}
+SIGMA_GEMMA2_CASES = {("gemma2_2b", "sigma_ext"): {f"default {k}": v for k, v in _D.items()}}
 CASES = {
     # (model, variant): {label: overrides}
     ("vit_b16", "default"): {"gelu with tails (bior: ReLU - LUT(|x|) on |x| < 8)": {"functions.gelu.method": "bior"},
@@ -58,6 +75,13 @@ def input_ranges(name, x, weights, meta):
 
 def main():
     out_path = os.path.join(HERE, "results", "real_weights_attribution_cpu.json")
+    global CASES
+    if "--gemma" in sys.argv:
+        CASES = GEMMA_CASES
+        out_path = out_path.replace("_cpu.json", "_gemma_cpu.json")
+    if "--sigma-gemma2" in sys.argv:
+        CASES = SIGMA_GEMMA2_CASES
+        out_path = out_path.replace("_cpu.json", "_sigma_gemma2_cpu.json")
     res = {}
     loaded = {}
     for (name, variant), tries in CASES.items():
