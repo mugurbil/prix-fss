@@ -15,17 +15,22 @@ import numpy as np
 import prix
 
 
+def _chacha_party():
+    # Run JAX in a party process: initializing JAX in the test runner breaks fork-based tests.
+    import jax.numpy as jnp
+
+    from prix.fss import _chacha_core
+
+    const = [0x61707865, 0x3320646E, 0x79622D32, 0x6B206574]  # "expand 32-byte k"
+    key = [int.from_bytes(bytes(range(4 * i, 4 * i + 4)), "little") for i in range(8)]
+    init = [jnp.uint32(w) for w in const + key + [1, 0x09000000, 0x4A000000, 0x00000000]]
+    return [int(w) for w in _chacha_core(init, 20)]
+
+
 class TestChaChaVector(unittest.TestCase):
     def test_rfc8439_block_function(self):
         """RFC 8439 Sec. 2.3.2: the ChaCha20 block function test vector."""
-        import jax.numpy as jnp
-
-        from prix.fss import _chacha_core
-
-        const = [0x61707865, 0x3320646E, 0x79622D32, 0x6B206574]  # "expand 32-byte k"
-        key = [int.from_bytes(bytes(range(4 * i, 4 * i + 4)), "little") for i in range(8)]
-        init = [jnp.uint32(w) for w in const + key + [1, 0x09000000, 0x4A000000, 0x00000000]]
-        out = [int(w) for w in _chacha_core(init, 20)]
+        out = prix.run(_chacha_party, world_size=1, timeout=300)
         expected = [0xE4E7F110, 0x15593BD1, 0x1FDD0F50, 0xC47120A3, 0xC7F4D1C7, 0x0368C033, 0x9AAA2204, 0x4E6CD4C3,
                     0x466482D2, 0x09AA9F07, 0x05D7C214, 0xA2028BD9, 0xD19C12B5, 0xB94E16DE, 0xE883D0CB, 0x4E3C50A2]
         self.assertEqual(out, expected)
