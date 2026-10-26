@@ -51,9 +51,11 @@ from .module import (
     Tanh,
 )
 
+from .from_jax import from_jax
 from .from_pytorch import from_pytorch
 
 __all__ = [
+    "from_jax",
     "MoE",
     "MLAttention",
     "from_pytorch",

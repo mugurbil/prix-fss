@@ -35,6 +35,7 @@ PriX preserves CrypTen's familiar entrypoints while running on JAX/XLA and suppo
 | **Temporary config override** | `with cfg.temp_override({...}):` | `with prix.cfg.temp_override({...}):` |
 | **Neural network modules** | `import crypten.nn as nn` | `import prix.nn as nn` |
 | **Encrypt neural network** | `model.encrypt(src=0)` | `model.encrypt(src=0)` |
+| **Import a JAX / Flax / Equinox / Haiku model** | not available | `prix.nn.from_jax(apply_fn, params, example_input)` |
 | **Import a PyTorch model** | `crypten.nn.from_pytorch(net, dummy_input)` (ONNX) | `prix.nn.from_pytorch(net)` (`torch.fx`, no ONNX) |
 | **Training** | `model.train()`, `loss.backward()`, `model.update_parameters(lr)` | same; plus `prix.optim.SGD` / `prix.optim.Adam` |
 | **Gradients** | `x.requires_grad`, `x.grad`, `crypten.no_grad()` | `x.requires_grad`, `x.grad`, `prix.no_grad()` |
@@ -154,4 +155,19 @@ operation to PriX, copying the weights (`pip install torch` first). Unsupported 
 import torch, prix
 net = torch.nn.Sequential(torch.nn.Linear(784, 128), torch.nn.ReLU(), torch.nn.Linear(128, 10))
 model = prix.nn.from_pytorch(net).encrypt(src=0)
+```
+
+### G. Importing JAX Models (Flax, Equinox, Haiku, plain JAX)
+`prix.nn.from_jax` traces any `fn(params, *inputs)` with `jax.make_jaxpr` and evaluates the JAX
+primitives with PriX operations; the leaves of `params` become the module's (encryptable,
+trainable) parameters. `jax.nn.gelu` / `relu` / `silu` / `sigmoid` are recognised and use each
+mode's own approximations:
+
+```python
+import flax.linen as fnn, jax, prix
+
+net = fnn.Dense(10)
+params = net.init(jax.random.PRNGKey(0), x_example)
+model = prix.nn.from_jax(net.apply, params, x_example).encrypt(src=0)
+y = model(prix.array(x, src=1))
 ```
