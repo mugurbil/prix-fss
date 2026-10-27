@@ -1,0 +1,23 @@
+name: Research contribution or feature proposal
+description: Propose a new protocol/paper implementation, benchmark reproduction, model family, or backend before opening a PR.
+title: "[Proposal] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Per [`CONTRIBUTING.md`](https://github.com/mugurbil/prix/blob/main/CONTRIBUTING.md), please open an issue to align on scope before starting work on a pull request.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Proposal & paper reference
+      description: What protocol, approximation, model family, or backend do you want to add or benchmark? Include links to the paper or reference code if applicable.
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: Proposed integration in PriX
+      description: Which modules/configs would this touch (e.g. `prix/config/`, `prix/approximations.py`, `prix/fss.py`, `benchmarks/`), and how will it be tested and benchmarked?
+    validations:
+      required: true

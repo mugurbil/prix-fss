@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation & Benchmarks
+    url: https://github.com/mugurbil/prix/tree/main/docs
+    about: Read the quickstart, protocol modes, dealer guide, and benchmark provenance before opening an issue.
+  - name: Security Model & Limitations
+    url: https://github.com/mugurbil/prix/blob/main/docs/security.md
+    about: Details on PriX's semi-honest threat model, providers, and cryptographic PRG settings.

@@ -1,0 +1,61 @@
+name: Bug or accuracy report
+description: Report a bug, numerical discrepancy, or documentation error (no PR needed for small fixes).
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue. Small fixes (typos, doc fixes, one-line bugs) are handled directly from the issue by the maintainer, so you do not need to open a pull request.
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Protocol mode
+      options:
+        - default
+        - wave
+        - sigma
+        - curl
+        - shaft
+        - poly
+        - crypten
+        - fission
+        - multiple / other
+    validations:
+      required: true
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Randomness provider
+      options:
+        - TFP (simulated dealer)
+        - TTP (online dealer)
+        - prix.dealer (offline dealer)
+        - N/A
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Hardware backend
+      options:
+        - CPU
+        - CUDA GPU
+        - Cloud TPU
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction script & output
+      description: Paste a minimal script (`prix.run(...)`) and the traceback or numerical discrepancy.
+      render: python
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: OS, Python version, JAX version (`python -c "import prix, jax; print(prix.__version__, jax.__version__, jax.devices())"`).
+    validations:
+      required: false
