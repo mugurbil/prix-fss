@@ -100,6 +100,8 @@ class _Timer:
     def call(self, provider, name, call, *args, **kwargs):
         from prix.communicator.communicator import _block_until_ready
 
+        if self.sync and args:
+            _block_until_ready(args)
         comm0, t0 = self.c.comm_time, time.perf_counter()
         try:
             out = call(*args, **kwargs)

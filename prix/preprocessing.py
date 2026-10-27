@@ -170,14 +170,27 @@ def _square_pre(x, r):
 
 
 @jax.jit
-def _shl(x, k):
-    return jnp.left_shift(x, k)
+def _egk_store(enc_c, x, k):
+    return enc_c - jnp.left_shift(x, k)
+
+
+@jax.jit
+def _egk_pre(base, x, k):
+    return base + jnp.left_shift(x, k)
+
+
+@jax.jit
+def _ltz_pre0(x, a0, b0):
+    return jnp.stack([x ^ a0, b0], axis=0)
+
+
+@jax.jit
+def _ltz_pre1(x, a0, b0):
+    return jnp.stack([a0, x ^ b0], axis=0)
 
 
 def _ltz_pre(x, a0, b0, is_rank0):
-    if is_rank0:
-        return jnp.stack([x ^ a0, b0], axis=0)
-    return jnp.stack([a0, x ^ b0], axis=0)
+    return _ltz_pre0(x, a0, b0) if is_rank0 else _ltz_pre1(x, a0, b0)
 
 
 def _fused_store(name, args, kwargs, out):
@@ -190,7 +203,7 @@ def _fused_store(name, args, kwargs, out):
         x = args[0] if args else kwargs["x_share"]
         l = int(args[1] if len(args) > 1 else kwargs["l"])
         # enc_c = 2^(63-l) * (x [+ 2^(l-1)] + 2^l b + r''): linear in x, so store enc_c - 2^(63-l) x.
-        base = out[0] - _shl(x, jnp.int64(64 - l - 1))
+        base = _egk_store(out[0], x, jnp.int64(64 - l - 1))
         return (base, out[1], out[2])
     if name == "generate_ltz_rng_and_pre":
         return (_prov.comm.get().get_rank() == 0, tuple(out[1:]))
@@ -211,7 +224,7 @@ def _fused_replay(name, args, kwargs, payload):
         x = args[0] if args else kwargs["x_share"]
         l = int(args[1] if len(args) > 1 else kwargs["l"])
         base, r_sh, b_sh = payload
-        return base + _shl(x, jnp.int64(64 - l - 1)), r_sh, b_sh
+        return _egk_pre(base, x, jnp.int64(64 - l - 1)), r_sh, b_sh
     if name == "generate_ltz_rng_and_pre":
         x = args[0] if args else kwargs["x_share"]
         is_rank0, rest = payload
@@ -249,6 +262,8 @@ class _Recorder:
         out = call(*args, **kwargs)
         if name in _prov.FUSED_RANDOMNESS_METHODS:
             payload = ("fused", _fused_store(name, args, kwargs, out))
+            # Warm up the replay pre-step kernel during record so the first replay is JIT-warm.
+            _fused_replay(name, args, kwargs, payload[1])
         else:
             payload = ("plain", _snapshot(out))
         fp = None
