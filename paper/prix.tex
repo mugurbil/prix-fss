@@ -103,7 +103,7 @@ To resolve both challenges, we design and implement \textbf{PriX} (\emph{Private
 
 \paragraph{Contributions.} Our contributions are:
 \begin{enumerate}
-    \item \textbf{Unified Multi-Protocol Framework:} PriX implements \textbf{CrypTen}~\cite{knott2021crypten}, \textbf{PUMA/BOLT/Nimbus piecewise polynomials}~\cite{dong2023puma,pang2024bolt,li2024nimbus}, \textbf{SHAFT}~\cite{kei2025shaft}, \textbf{Curl}~\cite{santos2024curl}, \textbf{SIGMA}~\cite{gupta2024sigma}, \textbf{Wave}~\cite{reis2025wave}, and \textbf{Fission}~\cite{ugurbil2025fission} under a single API on Python 3.10--3.13 across CPUs, CUDA GPUs, and Cloud TPUs. Users toggle paradigms in one line of code (\texttt{mode} preset selection across all 8 variants).
+    \item \textbf{Unified Multi-Protocol Framework:} PriX implements \textbf{CrypTen}~\cite{knott2021crypten}, \textbf{PUMA\slash BOLT\slash Nimbus piecewise polynomials}~\cite{dong2023puma,pang2024bolt,li2024nimbus}, \textbf{SHAFT}~\cite{kei2025shaft}, \textbf{Curl}~\cite{santos2024curl}, \textbf{SIGMA}~\cite{gupta2024sigma}, \textbf{Wave}~\cite{reis2025wave}, and \textbf{Fission}~\cite{ugurbil2025fission} under a single API on Python 3.10--3.13 across CPUs, CUDA GPUs, and Cloud TPUs. Users toggle paradigms in one line of code (\texttt{mode} preset selection across all 8 variants).
     \item \textbf{XLA Kernel Fusion and Exact Ring GEMM:} PriX compiles local MPC steps via \texttt{@jax.jit}, eliminating eager dispatch overheads. It computes only the 6 or 10 surviving limb products in FP64 $\Zring$ GEMM on CPU and GPU (and exact \texttt{int32}-accumulated \texttt{int8} byte digits on TPU). It provides an offline dealer (\texttt{prix.dealer}) with masked static weights ($\delta = W - b$), secret-shared reverse-mode autograd (\texttt{prix.value\_and\_grad}), and a pickle-free TCP/TLS transport with built-in network emulation.
     \item \textbf{Comprehensive Evaluation and Modern Checkpoints:} We evaluate PriX against CrypTen across 75 configurations on CPU, Tesla T4 GPU, and NVIDIA A100 GPU, as well as private training steps. We benchmark FSS and wavelet protocols, analyze network scaling under local, LAN, and WAN conditions, and evaluate real Hugging Face checkpoints (\texttt{Qwen3-0.6B}, \texttt{SmolLM2-135M}, \texttt{Gemma~2/3}, \texttt{ViT-B/16}, and sparse MoE \texttt{Moonlight-16B-A3B}).
 \end{enumerate}
@@ -335,7 +335,7 @@ Figure~\ref{fig:crypten_speedups} summarizes the results (full 75-configuration 
 \centering
 \caption{End-to-end private training step latency (batch size $B=128$, input dimension $D=64$, 2 parties on CPU) for forward pass, loss, backward autograd, and SGD weight update.}
 \label{tab:training}
-\input{tables/training}
+\resizebox{\textwidth}{!}{\input{tables/training}}
 \end{table}
 
 \subsection{Function Secret Sharing and Wavelet Protocols}
@@ -401,7 +401,7 @@ Figure~\ref{fig:real_weights_heatmap} presents the results:
 \begin{itemize}
     \item \textbf{Numerical Divergence in Legacy Baselines:} On models with wide activation distributions (e.g., Qwen3 with $|x| \approx 6{,}616$), legacy CrypTen, SHAFT, and unextended LUTs suffer severe numerical divergence ($nMAE > 10^3$) due to exponential overflow in Newton--Raphson reciprocal iterations and table domain exhaustion.
     \item \textbf{Robustness of PriX Default:} PriX's \texttt{default} and \texttt{sigma\_ext} maintain tight accuracy across all models (MAE $\le 0.0036$, $nMAE \le 0.007$) due to range-extended inverse square roots and tail-safe $\operatorname{ReLU}$ gating.
-    \item \textbf{Sparse Mixture-of-Experts Evaluation:} Table~\ref{tab:moe} and Table~\ref{tab:real_weights_moe} benchmark \texttt{Moonlight-16B-A3B} (16 experts, Top-2 routing). Revealed routing executes a private MoE layer in \MoeRevealedPairwiseBlockTimeS\,s on CPU (compared to \MoeObliviousArgmaxBlockTimeS\,s for oblivious routing) while shrinking offline preprocessing keys from \MoeObliviousArgmaxKeyGB\,GB to \MoeRevealedArgmaxKeyGB\,GB per block and preserving high precision (MAE \RwMoonlightDefaultMae).
+    \item \textbf{Sparse Mixture-of-Experts Evaluation:} Tables~\ref{tab:moe} and~\ref{tab:real_weights_moe} benchmark \texttt{Moonlight-16B-A3B} (16 experts, Top-2 routing). Revealed routing executes a private MoE layer in \MoeRevealedPairwiseBlockTimeS\,s on CPU (compared to \MoeObliviousArgmaxBlockTimeS\,s for oblivious routing) while shrinking offline preprocessing keys from \MoeObliviousArgmaxKeyGB\,GB to \MoeRevealedArgmaxKeyGB\,GB per block and preserving high precision (MAE \RwMoonlightDefaultMae).
 \end{itemize}
 
 \begin{table}[t]
