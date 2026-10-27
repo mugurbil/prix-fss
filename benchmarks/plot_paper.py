@@ -310,7 +310,6 @@ def plot_fig5_network():
 def plot_fig6_real_weights():
     """Fig 6: Accuracy heatmap across real Hugging Face checkpoints and protocol presets."""
     rw = load_json("real_weights_cpu.json")
-    rw_moe = load_json("real_weights_moe_cpu.json")
 
     models = [
         ("qwen3_06b", "Qwen3-0.6B"),
@@ -318,7 +317,6 @@ def plot_fig6_real_weights():
         ("gemma3_270m", "Gemma 3-270M"),
         ("gemma2_2b", "Gemma 2-2B"),
         ("vit_b16", "ViT-B/16"),
-        ("moonlight_16b", "Moonlight-16B (MoE)"),
     ]
 
     presets = [
@@ -340,12 +338,7 @@ def plot_fig6_real_weights():
         for p_idx, (p_key, _) in enumerate(presets):
             val = None
             nmae = None
-            if m_key == "moonlight_16b":
-                if rw_moe and "moonlight_16b" in rw_moe and p_key in rw_moe["moonlight_16b"]:
-                    entry = rw_moe["moonlight_16b"][p_key]
-                    val = entry.get("mae")
-                    nmae = entry.get("nmae", 0.001)
-            elif rw and m_key in rw and "6" in rw[m_key] and "variants" in rw[m_key]["6"]:
+            if rw and m_key in rw and "6" in rw[m_key] and "variants" in rw[m_key]["6"]:
                 entry = rw[m_key]["6"]["variants"].get(p_key)
                 if entry:
                     val = entry.get("mae")
@@ -370,7 +363,7 @@ def plot_fig6_real_weights():
     colors = ["#238443", "#78c679", "#d9f0a3", "#fed976", "#fd8d3c", "#e31a1c", "#800026"]
     cmap = LinearSegmentedColormap.from_list("acc_cmap", colors)
 
-    fig, ax = plt.subplots(figsize=(7.8, 3.8), dpi=300)
+    fig, ax = plt.subplots(figsize=(7.8, 3.3), dpi=300)
     # Clip for visual contrast: 1e-4 to 10
     display_matrix = np.clip(matrix_nmae, 1e-4, 10.0)
     im = ax.imshow(display_matrix, cmap=cmap, norm=LogNorm(vmin=1e-3, vmax=10.0), aspect="auto")
