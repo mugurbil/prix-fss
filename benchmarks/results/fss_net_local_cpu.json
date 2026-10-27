@@ -12,13 +12,13 @@
     "sublayers": {},
     "models": {
       "bert_base": {
-        "time_s": 2.621998372953385,
+        "time_s": 2.58266509603709,
         "rounds": 72,
         "online_bytes_1p": 78933920.0,
         "key_bytes_1p": 596948800.0,
         "key_bytes_1p_l128": 984141632.0,
-        "mae": 0.0007736014146278499,
-        "max_err": 0.004543811082839966,
+        "mae": 0.000773593573705272,
+        "max_err": 0.004574328660964966,
         "n_layers": 12,
         "block_rounds": 72,
         "total_rounds": 864,
@@ -26,8 +26,8 @@
         "total_online_gb_2p": 1.89441408,
         "total_key_gb_1p": 7.1633856,
         "total_key_gb_1p_l128": 11.809699584,
-        "block_time_s": 2.621998372953385,
-        "total_time_s": 31.46398047544062
+        "block_time_s": 2.58266509603709,
+        "total_time_s": 30.991981152445078
       }
     }
   },
@@ -44,13 +44,13 @@
     "sublayers": {},
     "models": {
       "bert_base": {
-        "time_s": 4.299585550033953,
+        "time_s": 4.483349211979657,
         "rounds": 64,
         "online_bytes_1p": 64642944.0,
         "key_bytes_1p": 549523200.0,
         "key_bytes_1p_l128": 913125120.0,
-        "mae": 0.00281414416086496,
-        "max_err": 0.015784263610839844,
+        "mae": 0.002813992602563644,
+        "max_err": 0.015692710876464844,
         "n_layers": 12,
         "block_rounds": 64,
         "total_rounds": 768,
@@ -58,8 +58,8 @@
         "total_online_gb_2p": 1.551430656,
         "total_key_gb_1p": 6.5942784,
         "total_key_gb_1p_l128": 10.95750144,
-        "block_time_s": 4.299585550033953,
-        "total_time_s": 51.59502660040744
+        "block_time_s": 4.483349211979657,
+        "total_time_s": 53.80019054375589
       }
     }
   },
@@ -76,13 +76,13 @@
     "sublayers": {},
     "models": {
       "bert_base": {
-        "time_s": 1.9689271179959178,
+        "time_s": 1.7228118920465931,
         "rounds": 69,
         "online_bytes_1p": 69379968.0,
         "key_bytes_1p": 483186432.0,
         "key_bytes_1p_l128": 775714560.0,
-        "mae": 0.0028169169809981374,
-        "max_err": 0.015362739562988281,
+        "mae": 0.0028170603020296245,
+        "max_err": 0.015408515930175781,
         "n_layers": 12,
         "block_rounds": 69,
         "total_rounds": 828,
@@ -90,8 +90,8 @@
         "total_online_gb_2p": 1.665119232,
         "total_key_gb_1p": 5.798237184,
         "total_key_gb_1p_l128": 9.30857472,
-        "block_time_s": 1.9689271179959178,
-        "total_time_s": 23.627125415951014
+        "block_time_s": 1.7228118920465931,
+        "total_time_s": 20.673742704559118
       }
     }
   },
@@ -108,22 +108,22 @@
     "sublayers": {},
     "models": {
       "bert_base": {
-        "time_s": 5.343501554976683,
+        "time_s": 6.263708777958527,
         "rounds": 78,
         "online_bytes_1p": 82055072.0,
-        "key_bytes_1p": 667494208.0,
-        "key_bytes_1p_l128": 1158397760.0,
-        "mae": 0.0005579434189808599,
-        "max_err": 0.0030868053436279297,
+        "key_bytes_1p": 1345718080.0,
+        "key_bytes_1p_l128": 2144902976.0,
+        "mae": 0.0005593341799817417,
+        "max_err": 0.0030257701873779297,
         "n_layers": 12,
         "block_rounds": 78,
         "total_rounds": 936,
         "total_online_gb_1p": 0.984660864,
         "total_online_gb_2p": 1.969321728,
-        "total_key_gb_1p": 8.009930496,
-        "total_key_gb_1p_l128": 13.90077312,
-        "block_time_s": 5.343501554976683,
-        "total_time_s": 64.1220186597202
+        "total_key_gb_1p": 16.14861696,
+        "total_key_gb_1p_l128": 25.738835712,
+        "block_time_s": 6.263708777958527,
+        "total_time_s": 75.16450533550233
       }
     }
   },
@@ -140,13 +140,13 @@
     "sublayers": {},
     "models": {
       "bert_base": {
-        "time_s": 1.519920892023947,
+        "time_s": 1.5166136639891192,
         "rounds": 139,
         "online_bytes_1p": 259768320.0,
         "key_bytes_1p": 535883328.0,
         "key_bytes_1p_l128": 535883328.0,
-        "mae": 0.0191496039138197,
-        "max_err": 0.11968004703521729,
+        "mae": 0.01913480054810801,
+        "max_err": 0.10128708183765411,
         "n_layers": 12,
         "block_rounds": 139,
         "total_rounds": 1668,
@@ -154,8 +154,8 @@
         "total_online_gb_2p": 6.23443968,
         "total_key_gb_1p": 6.430599936,
         "total_key_gb_1p_l128": 6.430599936,
-        "block_time_s": 1.519920892023947,
-        "total_time_s": 18.239050704287365
+        "block_time_s": 1.5166136639891192,
+        "total_time_s": 18.19936396786943
       }
     }
   },
@@ -172,13 +172,13 @@
     "sublayers": {},
     "models": {
       "bert_base": {
-        "time_s": 1.8057880210108124,
+        "time_s": 1.71787455806043,
         "rounds": 100,
         "online_bytes_1p": 459337728.0,
         "key_bytes_1p": 759789568.0,
         "key_bytes_1p_l128": 759789568.0,
-        "mae": 0.0014805267671709258,
-        "max_err": 0.009217262268066406,
+        "mae": 0.001482706219759698,
+        "max_err": 0.009461402893066406,
         "n_layers": 12,
         "block_rounds": 100,
         "total_rounds": 1200,
@@ -186,16 +186,16 @@
         "total_online_gb_2p": 11.024105472,
         "total_key_gb_1p": 9.117474816,
         "total_key_gb_1p_l128": 9.117474816,
-        "block_time_s": 1.8057880210108124,
-        "total_time_s": 21.66945625212975
+        "block_time_s": 1.71787455806043,
+        "total_time_s": 20.61449469672516
       }
     }
   },
   "_env": {
-    "git_commit": "70f299e",
+    "git_commit": "9623656",
     "prix_version": "0.2.1",
     "host": "ugurbil.c.googlers.com",
-    "loadavg_1m": 10.22802734375,
+    "loadavg_1m": 5.14599609375,
     "repeats": 3,
     "n_prim": 1000,
     "variants": [
@@ -208,6 +208,8 @@
     ],
     "fss_prg": "splitmix64",
     "fss_prg_rounds": null,
+    "online_only": false,
+    "moe_overrides": {},
     "backend": "cpu",
     "devices": [
       "cpu:0"
@@ -215,7 +217,7 @@
     "jax": "0.12.0",
     "python": "3.13.15",
     "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-    "timestamp": "2026-10-25T12:43:46",
+    "timestamp": "2026-10-27T01:52:56",
     "cpu": "AMD EPYC 7B12",
     "net_profile": {
       "name": "local",

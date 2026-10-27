@@ -104,6 +104,36 @@ shipped per party, the seed-compressed size a dealer could send instead, the one
 transfer under emulated LAN/WAN, load and conversion time, and the online phase.
 
 <!-- generated:dealer:begin -->
+| Mode · block | Dealer gen. | Shipped / party | Seed-compressed (λ=128) | Setup / model | Receive | Prepare | Online | Rounds |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| default · bert_base | 41.43 s | 1066 MB | 984 MB | 57 MB | 5.62 s | 0.00 s | 10.78 s | 72.0 |
+| default · gpt2_64 | 16.07 s | 420 MB | 386 MB | 57 MB | 1.33 s | 0.00 s | 3.80 s | 70.0 |
+| sigma · bert_base | 103.87 s | 2235 MB | 2144 MB | 57 MB | 8.18 s | 0.00 s | 22.78 s | 86.0 |
+| sigma · gpt2_64 | 35.31 s | 889 MB | 852 MB | 57 MB | 2.48 s | 0.00 s | 9.34 s | 84.0 |
+| wave · bert_base | 39.24 s | 979 MB | 913 MB | 57 MB | 2.94 s | 0.00 s | 21.39 s | 64.0 |
+| wave · gpt2_64 | 13.04 s | 340 MB | 314 MB | 57 MB | 1.62 s | 0.00 s | 18.21 s | 62.0 |
+| curl · bert_base | 7.38 s | 592 MB | 536 MB | 57 MB | 1.84 s | 0.00 s | 1.02 s | 139.0 |
+| curl · gpt2_64 | 2.62 s | 237 MB | 213 MB | 57 MB | 0.77 s | 0.00 s | 0.65 s | 138.0 |
+| shaft · bert_base | 7.32 s | 760 MB | 760 MB | 57 MB | 2.08 s | 0.00 s | 1.14 s | 100.0 |
+| shaft · gpt2_64 | 2.40 s | 340 MB | 340 MB | 57 MB | 1.02 s | 0.00 s | 0.74 s | 100.0 |
+| crypten · bert_base | 14.33 s | 557 MB | 555 MB | 57 MB | 1.67 s | 0.00 s | 1.08 s | 199.0 |
+| crypten · gpt2_64 | 8.97 s | 251 MB | 251 MB | 57 MB | 1.35 s | 0.00 s | 1.02 s | 198.0 |
+
+2 parties, one block per inference, CPU (`ugurbil.c.googlers.com`), cryptographic PRNGs (SipHash-2-4, ChaCha12), medians of 3 inferences, commit `9623656`. Receive and online times are on loopback.
+- default/bert_base: with SplitMix64 (not secure) generation takes 2.79 s instead of 41.43 s.
+- default/bert_base over emulated LAN: receiving one bundle takes 12.3 s, the online phase 9.2 s.
+- default/bert_base over emulated WAN: receiving one bundle takes 89.9 s, the online phase 16.2 s.
+- default/gpt2_64: with SplitMix64 (not secure) generation takes 0.87 s instead of 16.07 s.
+- sigma/bert_base: with SplitMix64 (not secure) generation takes 4.23 s instead of 103.87 s.
+- sigma/gpt2_64: with SplitMix64 (not secure) generation takes 1.81 s instead of 35.31 s.
+- wave/bert_base: with SplitMix64 (not secure) generation takes 1.87 s instead of 39.24 s.
+- wave/gpt2_64: with SplitMix64 (not secure) generation takes 0.99 s instead of 13.04 s.
+- curl/bert_base: with SplitMix64 (not secure) generation takes 0.83 s instead of 7.38 s.
+- curl/gpt2_64: with SplitMix64 (not secure) generation takes 0.43 s instead of 2.62 s.
+- shaft/bert_base: with SplitMix64 (not secure) generation takes 0.96 s instead of 7.32 s.
+- shaft/gpt2_64: with SplitMix64 (not secure) generation takes 0.43 s instead of 2.40 s.
+- crypten/bert_base: with SplitMix64 (not secure) generation takes 1.63 s instead of 14.33 s.
+- crypten/gpt2_64: with SplitMix64 (not secure) generation takes 2.07 s instead of 8.97 s.
 <!-- generated:dealer:end -->
 
 Bundles currently carry each party's **expanded** material. A dealer can instead send some of it

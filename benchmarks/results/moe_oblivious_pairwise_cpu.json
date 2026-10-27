@@ -1,0 +1,63 @@
+{
+  "default": {
+    "title": "PriX default (Wave bior(5,3) J=5 + SIGMA TR + EGK, tail-safe GeLU/SiLU, fss_bits=48)",
+    "mode": "default",
+    "config": {
+      "truncation": "egk",
+      "lut_indexing": "sigma",
+      "fss_prg": "splitmix64",
+      "fss_prg_rounds": 12
+    },
+    "primitives": {},
+    "sublayers": {},
+    "models": {
+      "moonlight_moe": {
+        "time_s": 11.990371205029078,
+        "rounds": 180,
+        "online_bytes_1p": 461322736.0,
+        "key_bytes_1p": 2854906048.0,
+        "key_bytes_1p_l128": 4515042752.0,
+        "time_offline_s": 20.91223706502933,
+        "preproc_held_bytes_1p": 3275399936.0,
+        "mae": 0.0019509677543965154,
+        "max_err": 0.014575362205505371,
+        "n_layers": 26,
+        "block_rounds": 180,
+        "total_rounds": 4680,
+        "total_online_gb_1p": 11.994391136,
+        "total_online_gb_2p": 23.988782272,
+        "total_key_gb_1p": 74.227557248,
+        "total_key_gb_1p_l128": 117.391111552,
+        "block_time_s": 11.990371205029078,
+        "total_time_s": 311.749651330756
+      }
+    }
+  },
+  "_env": {
+    "git_commit": "9623656",
+    "prix_version": "0.2.1",
+    "host": "ugurbil.c.googlers.com",
+    "loadavg_1m": 22.71435546875,
+    "repeats": 2,
+    "n_prim": 1000,
+    "variants": [
+      "default"
+    ],
+    "fss_prg": "splitmix64",
+    "fss_prg_rounds": null,
+    "online_only": true,
+    "moe_overrides": {
+      "routing": "oblivious",
+      "topk_method": "pairwise"
+    },
+    "backend": "cpu",
+    "devices": [
+      "cpu:0"
+    ],
+    "jax": "0.12.0",
+    "python": "3.13.15",
+    "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+    "timestamp": "2026-10-27T06:24:15",
+    "cpu": "AMD EPYC 7B12"
+  }
+}

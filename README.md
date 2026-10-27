@@ -13,7 +13,7 @@ PriX lets a model owner and a data owner run modern Transformers such as Gemma 3
 
 <p align="center"><img src="https://raw.githubusercontent.com/mugurbil/prix/main/docs/figures/llm_latency.png" alt="GPT-2 block latency, CrypTen vs PriX, CPU and GPU, five modes" width="95%"/></p>
 <!-- generated:hero_caption:begin -->
-<p align="center"><sub>One GPT-2 block, 2 parties, same protocols on both sides: up to 6.6× faster on CPU and 2.5× on a T4 GPU. <a href="docs/benchmarks.md">More benchmarks</a></sub></p>
+<p align="center"><sub>One GPT-2 block, 2 parties, same protocols on both sides: up to 6.1× faster on CPU and 2.5× on a T4 GPU. <a href="docs/benchmarks.md">More benchmarks</a></sub></p>
 <!-- generated:hero_caption:end -->
 
 ## Why PriX?
@@ -21,7 +21,7 @@ PriX lets a model owner and a data owner run modern Transformers such as Gemma 3
 - **Fast.** MPC protocols compile into fused XLA kernels, with exact 64-bit ring matmuls on FP64 hardware and batched peer-to-peer messaging. No per-operation Python overhead.
 - **Every method, one API.** [Wave](https://doi.org/10.56553/popets-2025-0083), [SIGMA](https://doi.org/10.56553/popets-2024-0107), [Curl](https://eprint.iacr.org/2024/1127), [PUMA](https://arxiv.org/abs/2307.12533)-style polynomials, [SHAFT](https://www.ndss-symposium.org/ndss-paper/shaft-secure-handy-accurate-and-fast-transformer-inference/), [CrypTen](https://arxiv.org/abs/2109.00984) and [Fission](https://eprint.iacr.org/2025/653) are one `mode=` argument away, so comparing papers fairly is a `for` loop, not a port.
 <!-- generated:default_claim:begin -->
-- **Strong default.** On BERT-base the default preset needs 8% fewer rounds, 4% less online traffic, 15% smaller keys and 1.6× less CPU time than SIGMA with the same range-extended LayerNorm, at comparable accuracy (block MAE 0.00078 vs. 0.00056), and it stays accurate on real checkpoints where SIGMA's published configuration does not ([details](docs/benchmarks.md#2-fss-and-wavelet-modes-default-wave-sigma-curl-shaft)).
+- **Strong default.** On BERT-base the default preset needs 8% fewer rounds, 4% less online traffic, 54% smaller keys and 2.7× less CPU time than SIGMA with the same range-extended LayerNorm, at comparable accuracy (block MAE 0.00078 vs. 0.00056), and it stays accurate on real checkpoints where SIGMA's published configuration does not ([details](docs/benchmarks.md#2-fss-and-wavelet-modes-default-wave-sigma-curl-shaft)).
 <!-- generated:default_claim:end -->
 - **Familiar.** A CrypTen-style API (`prix.array`, `prix.nn`, `@prix.mpc.run_multiprocess`), so existing CrypTen code ports with minimal changes ([migration guide](docs/quickstart.md)).
 

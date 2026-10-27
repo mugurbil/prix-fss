@@ -1,0 +1,75 @@
+{
+ "moonlight_16b": {
+  "1": {
+   "meta": {
+    "repo": "moonshotai/Moonlight-16B-A3B-Instruct",
+    "layer": 1,
+    "input": "TEXT",
+    "seq_len": 32,
+    "dense": false
+   },
+   "y_max_abs": 1.259197473526001,
+   "y_rms": 0.06052521988749504,
+   "x_max_abs": 0.24812999367713928,
+   "variants": {
+    "default": {
+     "mae": 0.0011510450026728236,
+     "max_err": 0.01879805326461792,
+     "nmae": 0.03329745721006888,
+     "mae_rest": 0.00114422108032661,
+     "max_err_rest": 0.01879805326461792,
+     "time_s": 49.93621709593572,
+     "rounds": 181,
+     "online_bytes_1p": 461847024.0,
+     "plaintext_rel_err": 1.2307209923322295e-05,
+     "norm_prescale_bits": {}
+    },
+    "sigma_ext": {
+     "mae": 0.0011579199581950306,
+     "max_err": 0.024984020739793777,
+     "nmae": 0.033496336086907094,
+     "mae_rest": 0.0011545466997197015,
+     "max_err_rest": 0.024984020739793777,
+     "time_s": 112.40301624406129,
+     "rounds": 187,
+     "online_bytes_1p": 415012848.0,
+     "plaintext_rel_err": 1.2307209923322295e-05,
+     "norm_prescale_bits": {}
+    },
+    "curl": {
+     "mae": 0.552808651660583,
+     "max_err": 12.019237756729126,
+     "nmae": 15.991661821458974,
+     "mae_rest": 0.49104396484570284,
+     "max_err_rest": 12.019237756729126,
+     "time_s": 63.03945368202403,
+     "rounds": 252,
+     "online_bytes_1p": 5078321664.0,
+     "plaintext_rel_err": 1.2307209923322295e-05,
+     "norm_prescale_bits": {}
+    },
+    "crypten": {
+     "mae": 0.02550061895689648,
+     "max_err": 0.8787696957588196,
+     "nmae": 0.7376825116097431,
+     "mae_rest": 0.02393378326167848,
+     "max_err_rest": 0.8787696957588196,
+     "time_s": 74.80630344792735,
+     "rounds": 393,
+     "online_bytes_1p": 5866909440.0,
+     "plaintext_rel_err": 1.2307209923322295e-05,
+     "norm_prescale_bits": {}
+    }
+   }
+  }
+ },
+ "_env": {
+  "git_commit": "9623656",
+  "seq": 32,
+  "host": "ugurbil.c.googlers.com",
+  "loadavg_1m": 11.20556640625,
+  "timestamp": "2026-10-27T06:45:59",
+  "transformers": "5.20.1",
+  "jax": "0.12.0"
+ }
+}

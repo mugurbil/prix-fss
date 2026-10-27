@@ -10,58 +10,62 @@
    "default": {
     "baseline": {
      "overrides": {},
-     "mae": 0.32711340639744885,
-     "max_err": 491.96337890625,
-     "nmae": 0.16330518316506776,
-     "mae_rest": 0.328771797349081,
-     "max_err_rest": 491.96337890625,
-     "time_s": 19.43236324301688,
-     "rounds": 72,
-     "online_bytes_1p": 127605208.0,
-     "plaintext_rel_err": 3.1915836662088606e-07
+     "mae": 0.0031929371890311257,
+     "max_err": 0.4661865234375,
+     "nmae": 0.0015940135203622492,
+     "mae_rest": 0.003198286622316372,
+     "max_err_rest": 0.4661865234375,
+     "time_s": 24.910893636988476,
+     "rounds": 75,
+     "online_bytes_1p": 142309336.0,
+     "plaintext_rel_err": 3.1915836662088606e-07,
+     "norm_prescale_bits": {}
     },
     "gelu with tails (bior: ReLU - LUT(|x|) on |x| < 8)": {
      "overrides": {
       "functions.gelu.method": "bior"
      },
-     "mae": 0.003195825981565146,
-     "max_err": 0.4688720703125,
-     "nmae": 0.0015954556954142886,
-     "mae_rest": 0.0032012742215859666,
-     "max_err_rest": 0.4688720703125,
-     "time_s": 21.51113181898836,
+     "mae": 0.0032202292833892,
+     "max_err": 0.7816162109375,
+     "nmae": 0.0016076385824383916,
+     "mae_rest": 0.003225818590725466,
+     "max_err_rest": 0.7816162109375,
+     "time_s": 24.55667600489687,
      "rounds": 75,
-     "online_bytes_1p": 142280920.0,
-     "plaintext_rel_err": 3.1915836662088606e-07
+     "online_bytes_1p": 142309336.0,
+     "plaintext_rel_err": 3.1915836662088606e-07,
+     "norm_prescale_bits": {}
     },
     "gelu LUT-only over [-32, 32)": {
      "overrides": {
       "functions.gelu.lut_max_bits": 5,
       "functions.gelu.bior_size_bits": 7
      },
-     "mae": 0.08713504076344682,
-     "max_err": 285.2431640625,
-     "nmae": 0.04350052157349092,
-     "mae_rest": 0.0875689022289339,
-     "max_err_rest": 285.2431640625,
-     "time_s": 24.699323054985143,
-     "rounds": 72,
-     "online_bytes_1p": 127605208.0,
-     "plaintext_rel_err": 3.1915836662088606e-07
+     "mae": 0.0032139440360206733,
+     "max_err": 0.6654052734375,
+     "nmae": 0.0016045007915295472,
+     "mae_rest": 0.0032196614103890985,
+     "max_err_rest": 0.6654052734375,
+     "time_s": 23.161630187998526,
+     "rounds": 75,
+     "online_bytes_1p": 142309336.0,
+     "plaintext_rel_err": 3.1915836662088606e-07,
+     "norm_prescale_bits": {}
     }
    },
    "curl": {
     "baseline": {
      "overrides": {},
-     "mae": 27.43107394053755,
-     "max_err": 480.8680419921875,
-     "nmae": 13.694445004895826,
-     "mae_rest": 27.42792050138679,
-     "max_err_rest": 480.8680419921875,
-     "time_s": 32.57854982599383,
+     "mae": 27.39544892635309,
+     "max_err": 475.2625732421875,
+     "nmae": 13.676659890153132,
+     "mae_rest": 27.392861071625912,
+     "max_err_rest": 475.2625732421875,
+     "time_s": 22.382545607048087,
      "rounds": 150,
      "online_bytes_1p": 484519392.0,
-     "plaintext_rel_err": 3.1915836662088606e-07
+     "plaintext_rel_err": 3.1915836662088606e-07,
+     "norm_prescale_bits": {}
     },
     "range-extended LayerNorm": {
      "overrides": {
@@ -69,16 +73,22 @@
       "functions.inv_sqrt.lut_max_bits": 16,
       "functions.inv_sqrt.bior_size_bits": 12,
       "functions.inv_sqrt.range_scales": [
+       24,
        16,
        8,
        0
       ]
      },
-     "error": "TypeError: mul got incompatible shapes for broadcasting: (591, 2), (2, 4096).",
-     "time_s": 0.9765682860161178,
-     "rounds": 4,
-     "online_bytes_1p": 2430192.0,
-     "plaintext_rel_err": 3.1915836662088606e-07
+     "mae": 0.3517591001922923,
+     "max_err": 491.6651611328125,
+     "nmae": 0.1756090797975002,
+     "mae_rest": 0.35320996749559447,
+     "max_err_rest": 491.6651611328125,
+     "time_s": 22.80542540899478,
+     "rounds": 192,
+     "online_bytes_1p": 484784160.0,
+     "plaintext_rel_err": 3.1915836662088606e-07,
+     "norm_prescale_bits": {}
     }
    }
   }
@@ -95,29 +105,31 @@
    "default": {
     "baseline": {
      "overrides": {},
-     "mae": 0.011690397579488691,
-     "max_err": 0.11266708374023438,
-     "nmae": 0.00547515769308346,
-     "mae_rest": 0.011740114517250828,
-     "max_err_rest": 0.11266708374023438,
-     "time_s": 25.46744195796782,
-     "rounds": 82,
-     "online_bytes_1p": 54013872.0,
-     "plaintext_rel_err": 1.5403910243592095e-08
+     "mae": 0.013699293038952318,
+     "max_err": 0.12841796875,
+     "nmae": 0.006416017005582888,
+     "mae_rest": 0.013749969213034173,
+     "max_err_rest": 0.12743377685546875,
+     "time_s": 20.020800530095585,
+     "rounds": 85,
+     "online_bytes_1p": 58800080.0,
+     "plaintext_rel_err": 1.5403910243592095e-08,
+     "norm_prescale_bits": {}
     },
     "silu with tails": {
      "overrides": {
       "functions.silu.method": "bior"
      },
-     "mae": 0.013702808030630977,
-     "max_err": 0.12811279296875,
-     "nmae": 0.006417663239904662,
-     "mae_rest": 0.013753535181987943,
-     "max_err_rest": 0.12694549560546875,
-     "time_s": 26.36295986996265,
+     "mae": 0.013701045383211548,
+     "max_err": 0.12670135498046875,
+     "nmae": 0.006416837710018867,
+     "mae_rest": 0.013752137574188783,
+     "max_err_rest": 0.12670135498046875,
+     "time_s": 20.111882588942535,
      "rounds": 85,
-     "online_bytes_1p": 58781616.0,
-     "plaintext_rel_err": 1.5403910243592095e-08
+     "online_bytes_1p": 58800080.0,
+     "plaintext_rel_err": 1.5403910243592095e-08,
+     "norm_prescale_bits": {}
     }
    }
   }
@@ -134,15 +146,19 @@
    "sigma": {
     "baseline": {
      "overrides": {},
-     "mae": 49.78207111634071,
-     "max_err": 4825.1468505859375,
-     "nmae": 96.11336344142528,
-     "mae_rest": 45.223055248722694,
-     "max_err_rest": 685.7762096524239,
-     "time_s": 47.649745742965024,
-     "rounds": 131,
-     "online_bytes_1p": 146354336.0,
-     "plaintext_rel_err": 8.651068867934139e-10
+     "mae": 4.804240192351716,
+     "max_err": 81.01190185546875,
+     "nmae": 9.275461492718726,
+     "mae_rest": 4.773206291229966,
+     "max_err_rest": 53.95538806915283,
+     "time_s": 38.65898168599233,
+     "rounds": 133,
+     "online_bytes_1p": 148451488.0,
+     "plaintext_rel_err": 8.651068867934139e-10,
+     "norm_prescale_bits": {
+      "attn_norm": 1,
+      "mlp_norm": 1
+     }
     },
     "range-extended LayerNorm": {
      "overrides": {
@@ -150,34 +166,43 @@
       "functions.inv_sqrt.lut_max_bits": 16,
       "functions.inv_sqrt.bior_size_bits": 12,
       "functions.inv_sqrt.range_scales": [
+       24,
        16,
        8,
        0
       ]
      },
-     "mae": 0.0035825987629563016,
-     "max_err": 0.05810546875,
-     "nmae": 0.00691686001098884,
-     "mae_rest": 0.003596455359423619,
-     "max_err_rest": 0.05615425109863281,
-     "time_s": 49.60340054600965,
-     "rounds": 115,
-     "online_bytes_1p": 146647616.0,
-     "plaintext_rel_err": 8.651068867934139e-10
+     "mae": 0.003610812673254138,
+     "max_err": 0.05897331237792969,
+     "nmae": 0.006971332108146518,
+     "mae_rest": 0.0036255844792184165,
+     "max_err_rest": 0.05897331237792969,
+     "time_s": 41.31973270501476,
+     "rounds": 117,
+     "online_bytes_1p": 148984800.0,
+     "plaintext_rel_err": 8.651068867934139e-10,
+     "norm_prescale_bits": {
+      "attn_norm": 1,
+      "mlp_norm": 1
+     }
     }
    },
    "curl": {
     "baseline": {
      "overrides": {},
-     "mae": 30.74147623070404,
-     "max_err": 258.7104747891426,
-     "nmae": 59.352023960243386,
-     "mae_rest": 30.81684223164592,
-     "max_err_rest": 258.7104747891426,
-     "time_s": 34.70524721901165,
-     "rounds": 172,
-     "online_bytes_1p": 435632128.0,
-     "plaintext_rel_err": 8.651068867934139e-10
+     "mae": 4.4444921735576655,
+     "max_err": 82.640625,
+     "nmae": 8.580902361241858,
+     "mae_rest": 4.408395776659608,
+     "max_err_rest": 55.49680042266846,
+     "time_s": 23.941570649971254,
+     "rounds": 174,
+     "online_bytes_1p": 437729280.0,
+     "plaintext_rel_err": 8.651068867934139e-10,
+     "norm_prescale_bits": {
+      "attn_norm": 1,
+      "mlp_norm": 1
+     }
     },
     "range-extended LayerNorm": {
      "overrides": {
@@ -185,30 +210,43 @@
       "functions.inv_sqrt.lut_max_bits": 16,
       "functions.inv_sqrt.bior_size_bits": 12,
       "functions.inv_sqrt.range_scales": [
+       24,
        16,
        8,
        0
       ]
      },
-     "error": "TypeError: mul got incompatible shapes for broadcasting: (384, 2), (2, 4096).",
-     "time_s": 1.3071603790158406,
-     "rounds": 4,
-     "online_bytes_1p": 2103296.0,
-     "plaintext_rel_err": 8.651068867934139e-10
+     "mae": 0.0924843808564928,
+     "max_err": 1.5935840606689453,
+     "nmae": 0.17855795692271878,
+     "mae_rest": 0.09319073625849295,
+     "max_err_rest": 1.5935840606689453,
+     "time_s": 28.583808335941285,
+     "rounds": 258,
+     "online_bytes_1p": 439965696.0,
+     "plaintext_rel_err": 8.651068867934139e-10,
+     "norm_prescale_bits": {
+      "attn_norm": 1,
+      "mlp_norm": 1
+     }
     }
    },
    "shaft": {
     "baseline": {
      "overrides": {},
-     "mae": 1641121779.7645383,
-     "max_err": 8256704512.374881,
-     "nmae": 3168484768.372212,
-     "mae_rest": 1642619588.5054772,
-     "max_err_rest": 8256704512.374881,
-     "time_s": 14.249180891958531,
+     "mae": 1824240165.7822058,
+     "max_err": 8162300415.356265,
+     "nmae": 3522028194.6188173,
+     "mae_rest": 1823422233.2429514,
+     "max_err_rest": 8162300415.356265,
+     "time_s": 13.903435806045309,
      "rounds": 143,
      "online_bytes_1p": 613025792.0,
-     "plaintext_rel_err": 8.651068867934139e-10
+     "plaintext_rel_err": 8.651068867934139e-10,
+     "norm_prescale_bits": {
+      "attn_norm": 1,
+      "mlp_norm": 1
+     }
     },
     "range-extended LayerNorm": {
      "overrides": {
@@ -216,31 +254,44 @@
       "functions.inv_sqrt.lut_max_bits": 16,
       "functions.inv_sqrt.bior_size_bits": 12,
       "functions.inv_sqrt.range_scales": [
+       24,
        16,
        8,
        0
       ],
       "encoder.lut_indexing": "crypten"
      },
-     "error": "TypeError: mul got incompatible shapes for broadcasting: (384, 2), (2, 4096).",
-     "time_s": 0.8053958039963618,
-     "rounds": 2,
-     "online_bytes_1p": 1051648.0,
-     "plaintext_rel_err": 8.651068867934139e-10
+     "mae": 0.10636783765616986,
+     "max_err": 2.457432746887207,
+     "nmae": 0.20536250119513824,
+     "mae_rest": 0.107204366281479,
+     "max_err_rest": 2.457432746887207,
+     "time_s": 18.790638412931003,
+     "rounds": 159,
+     "online_bytes_1p": 614676480.0,
+     "plaintext_rel_err": 8.651068867934139e-10,
+     "norm_prescale_bits": {
+      "attn_norm": 1,
+      "mlp_norm": 1
+     }
     }
    },
    "crypten": {
     "baseline": {
      "overrides": {},
-     "mae": 1985301354.2798085,
-     "max_err": 8199633920.587959,
-     "nmae": 3832986180.0791035,
-     "mae_rest": 1985841291.9578807,
-     "max_err_rest": 8199633920.587959,
-     "time_s": 23.887467260996345,
+     "mae": 1988133495.2231793,
+     "max_err": 8235084800.598267,
+     "nmae": 3838454144.4627347,
+     "mae_rest": 1988482817.2496097,
+     "max_err_rest": 8235084800.598267,
+     "time_s": 22.20989365398418,
      "rounds": 232,
      "online_bytes_1p": 471255040.0,
-     "plaintext_rel_err": 8.651068867934139e-10
+     "plaintext_rel_err": 8.651068867934139e-10,
+     "norm_prescale_bits": {
+      "attn_norm": 1,
+      "mlp_norm": 1
+     }
     },
     "range-extended LayerNorm": {
      "overrides": {
@@ -248,19 +299,35 @@
       "functions.inv_sqrt.lut_max_bits": 16,
       "functions.inv_sqrt.bior_size_bits": 12,
       "functions.inv_sqrt.range_scales": [
+       24,
        16,
        8,
        0
       ],
       "encoder.lut_indexing": "crypten"
      },
-     "error": "TypeError: mul got incompatible shapes for broadcasting: (384, 2), (2, 4096).",
-     "time_s": 0.6229906509979628,
-     "rounds": 2,
-     "online_bytes_1p": 1051648.0,
-     "plaintext_rel_err": 8.651068867934139e-10
+     "mae": 0.0011440525450980843,
+     "max_err": 0.014780998229980469,
+     "nmae": 0.0022088019963276773,
+     "mae_rest": 0.0011524981700796254,
+     "max_err_rest": 0.014780998229980469,
+     "time_s": 25.856863190070726,
+     "rounds": 248,
+     "online_bytes_1p": 472905728.0,
+     "plaintext_rel_err": 8.651068867934139e-10,
+     "norm_prescale_bits": {
+      "attn_norm": 1,
+      "mlp_norm": 1
+     }
     }
    }
   }
+ },
+ "_env": {
+  "git_commit": "9623656",
+  "host": "ugurbil.c.googlers.com",
+  "loadavg_1m": 3.24755859375,
+  "timestamp": "2026-10-27T02:57:42",
+  "argv": []
  }
 }

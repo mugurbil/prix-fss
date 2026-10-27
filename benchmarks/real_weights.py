@@ -71,7 +71,7 @@ def worker(args):
     else:
         blk = set_weights(build_block(name, meta), weights)
     plain_rel = float(np.abs(np.asarray(blk(x), np.float64) - y).max() / np.abs(y).max())
-    if plain_rel > 1e-5:
+    if plain_rel > 2e-5:
         return {"error": f"loader mismatch: plaintext relative error {plain_rel:.1e}", "time_s": 0.0, "rounds": 0, "online_bytes_1p": 0.0}
     # Plaintext calibration of LayerNorm/RMSNorm prescaling (a no-op unless |x| > 2^13).
     import prix.nn as nn

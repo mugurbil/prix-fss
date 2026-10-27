@@ -1,0 +1,61 @@
+{
+  "prix": {
+    "logreg": {
+      "time_s": 0.2299033380113542,
+      "online_time_s": 0.16840590490028262,
+      "train_acc": 1.0,
+      "plain_train_acc": 1.0
+    },
+    "mlp": {
+      "time_s": 0.2464722580043599,
+      "online_time_s": 0.16245766496285796,
+      "train_acc": 0.375,
+      "plain_train_acc": 0.375
+    },
+    "lenet": {
+      "time_s": 0.49249595508445054,
+      "online_time_s": 0.3614042510744184,
+      "train_acc": 0.125,
+      "plain_train_acc": 0.125
+    },
+    "tiny_bert_block": {
+      "time_s": 0.757825251435861,
+      "seq_len": 32,
+      "d_model": 128
+    }
+  },
+  "crypten": {
+    "logreg": {
+      "time_s": 0.8896485150326043
+    },
+    "mlp": {
+      "time_s": 1.7785340889822692
+    },
+    "lenet": {
+      "time_s": 2.1301495969528332
+    }
+  },
+  "_env": {
+    "git_commit": "9623656",
+    "host": "ugurbil.c.googlers.com",
+    "loadavg_1m": 7.7353515625,
+    "args": {
+      "models": [
+        "logreg",
+        "mlp",
+        "lenet"
+      ],
+      "batch": 64,
+      "iters": 5,
+      "lr": 0.05,
+      "acc_steps": 20,
+      "mode": "crypten",
+      "transformer": true,
+      "crypten_root": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/curl",
+      "crypten_pkg": "curl",
+      "out": "benchmarks/results/training_cpu.json"
+    },
+    "python": "3.13.15",
+    "timestamp": "2026-10-27T06:48:50"
+  }
+}

@@ -2,20 +2,24 @@
 \toprule
 Model & Mode & Change & Before & After \\
 \midrule
-ViT-B/16 & default & gelu with tails (bior: ReLU - LUT(|x|) on |x| < 8) & 0.33 & 0.0032 \\
-ViT-B/16 & default & gelu LUT-only over [-32, 32) & 0.33 & 0.087 \\
-SmolLM2 135M & default & silu with tails & 0.012 & 0.014 \\
-Qwen3 0.6B & sigma & range-extended LayerNorm & 50 & 0.0036 \\
-Gemma 3 270M & default & 64-bit comparisons & 1.3e+02 & 7e+04 \\
-Gemma 3 270M & default & both & 1.3e+02 & 4e+05 \\
-Gemma 3 270M & default & LayerNorm range down to 2\^{}-16 & 1.3e+02 & 2e+07 \\
-Gemma 2 2B & default & 64-bit comparisons & 0.028 & 0.027 \\
-Gemma 2 2B & default & both & 0.028 & 0.0063 \\
-Gemma 2 2B & default & LayerNorm range down to 2\^{}-16 & 0.028 & 0.0063 \\
-Gemma 2 2B & sigma\_ext & default exp & 0.27 & 0.69 \\
+ViT-B/16 & default & gelu with tails (bior: ReLU - LUT(|x|) on |x| < 8) & 0.0032 & 0.0032 \\
+ViT-B/16 & default & gelu LUT-only over [-32, 32) & 0.0032 & 0.0032 \\
+ViT-B/16 & curl & range-extended LayerNorm & 27 & 0.35 \\
+SmolLM2 135M & default & silu with tails & 0.014 & 0.014 \\
+Qwen3 0.6B & sigma & range-extended LayerNorm & 4.8 & 0.0036 \\
+Qwen3 0.6B & curl & range-extended LayerNorm & 4.4 & 0.092 \\
+Qwen3 0.6B & shaft & range-extended LayerNorm & 2e+09 & 0.11 \\
+Qwen3 0.6B & crypten & range-extended LayerNorm & 2e+09 & 0.0011 \\
+Gemma 3 270M & default & 64-bit comparisons & 0.079 & 0.13 \\
+Gemma 3 270M & default & LayerNorm range down to 2\^{}-16 & 0.079 & 0.08 \\
+Gemma 3 270M & default & both & 0.079 & 0.08 \\
+Gemma 2 2B & default & 64-bit comparisons & 0.0063 & 0.42 \\
+Gemma 2 2B & default & LayerNorm range down to 2\^{}-16 & 0.0063 & 0.0063 \\
+Gemma 2 2B & default & both & 0.0063 & 0.0063 \\
+Gemma 2 2B & sigma\_ext & default exp & 0.27 & 0.27 \\
 Gemma 2 2B & sigma\_ext & default gelu & 0.27 & 0.68 \\
 Gemma 2 2B & sigma\_ext & default reciprocal & 0.27 & 0.27 \\
-Gemma 2 2B & sigma\_ext & default sigmoid\_tanh & 0.27 & 0.0068 \\
+Gemma 2 2B & sigma\_ext & default sigmoid\_tanh & 0.27 & 0.43 \\
 Gemma 2 2B & sigma\_ext & default fss\_bits 48 & 0.27 & 0.27 \\
 \bottomrule
 \end{tabular}

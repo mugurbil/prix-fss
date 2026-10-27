@@ -232,8 +232,9 @@ def _crypten_party(args):
 
     import torch
 
+    _orig_export = torch.onnx.export
+    torch.onnx.export = lambda *a, **kw: _orig_export(*a, **{**kw, "dynamo": False})
     crypten = importlib.import_module(args.crypten_pkg)
-    crypten.init()
     torch.manual_seed(0)
     out = {}
     for name in args.models:
@@ -294,12 +295,24 @@ def main():
     if args.crypten_root:
         sys.path.insert(0, args.crypten_root)
         import importlib
+        import torch
 
         crypten = importlib.import_module(args.crypten_pkg)
+        cfg_file = os.path.join(args.crypten_root, "configs", "approximations.yaml")
+        _orig_init = crypten.init
+        crypten.init = lambda config_file=None, party_name=None, device=None: _orig_init(
+            config_file=cfg_file if config_file is None else config_file,
+            party_name=party_name,
+            device=torch.device("cpu") if device is None else device,
+        )
+        crypten.uninit = lambda: None
         results["crypten"] = crypten.mpc.run_multiprocess(world_size=2)(functools.partial(_crypten_party, args))()
         if isinstance(results["crypten"], list):
             results["crypten"] = results["crypten"][0]
+    import subprocess
+    git_commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
     results["_env"] = {
+        "git_commit": git_commit,
         "host": platform.node(),
         "loadavg_1m": os.getloadavg()[0] if hasattr(os, "getloadavg") else None,
         "args": {k: v for k, v in vars(args).items()},

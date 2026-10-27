@@ -213,6 +213,19 @@ def crypten_tables(d, tag, device_label):
                     ct, px = d["crypten"][m][sec][key], d["prix"][m][sec][key]
                     macro(f"{tag}Crypten{m.title()}{name}", f"{ct:.1f}"); macro(f"{tag}Prix{m.title()}{name}", f"{px:.1f}")
                     macro(f"{tag}Sp{m.title()}{name}", f"{ct / px:.2f}")
+                    if "prix_online" in d and key in d["prix_online"].get(m, {}).get(sec, {}):
+                        pxo = d["prix_online"][m][sec][key]
+                        macro(f"{tag}PrixOnline{m.title()}{name}", f"{pxo:.1f}")
+                        macro(f"{tag}SpOnline{m.title()}{name}", f"{ct / pxo:.2f}")
+    if "prix_online" in d:
+        spo_llm = [d["crypten"][m]["llm"][k] / d["prix_online"][m]["llm"][k] for k, _ in LLM_ROWS for m in MODES5 if k in d["prix_online"].get(m, {}).get("llm", {})]
+        spo_ops = [d["crypten"][m]["micro"][k] / d["prix_online"][m]["micro"][k] for k, _ in OP_ROWS for m in MODES5 if k in d["prix_online"].get(m, {}).get("micro", {})]
+        if spo_llm:
+            macro(f"{tag}LlmOnlineSpeedupMin", f"{min(spo_llm):.2f}"); macro(f"{tag}LlmOnlineSpeedupMax", f"{max(spo_llm):.2f}")
+            macro(f"{tag}LlmOnlineSpeedupGeomean", f"{geomean(spo_llm):.2f}")
+        if spo_ops:
+            macro(f"{tag}OpsOnlineSpeedupMin", f"{min(spo_ops):.1f}"); macro(f"{tag}OpsOnlineSpeedupMax", f"{max(spo_ops):.1f}")
+            macro(f"{tag}OpsOnlineSpeedupGeomean", f"{geomean(spo_ops):.2f}")
     relu_ct = [d["crypten"][m]["micro"]["Comparison / ReLU (32x64)"] for m in MODES5[:4]]
     relu_px = [d["prix"][m]["micro"]["Comparison / ReLU (32x64)"] for m in MODES5]
     relu_sp = [d["crypten"][m]["micro"]["Comparison / ReLU (32x64)"] / d["prix"][m]["micro"]["Comparison / ReLU (32x64)"] for m in MODES5]
@@ -268,7 +281,7 @@ def accuracy_table(a):
 
 
 # ----------------------------------------------------------------------------- FSS tables
-def fss_tables(d):
+def fss_tables(d, d_online=None):
     if d is None:
         return None
     env = env_of(d)
@@ -332,8 +345,14 @@ def fss_tables(d):
                 K = k.replace("_", " ").title().replace(" ", "")
                 macro(f"BertBase{K}Rounds", f"{p['total_rounds']:,}"); macro(f"BertBase{K}OnlineGB", f"{p['total_online_gb_1p']:.2f}")
                 macro(f"BertBase{K}KeyGB", f"{p['total_key_gb_1p_l128']:.1f}"); macro(f"BertBase{K}TimeS", f"{p['total_time_s']:.1f}")
+                if d_online and k in d_online and "bert_base" in d_online[k].get("models", {}):
+                    macro(f"BertBase{K}OnlineTimeS", f"{d_online[k]['models']['bert_base']['total_time_s']:.1f}")
                 if p.get("mae") is not None:
                     macro(f"BertBase{K}MAE", f"{p['mae']:.4f}")
+            if d_online and "default" in d_online and "sigma_ext" in d_online:
+                ao = d_online["default"]["models"]["bert_base"]["total_time_s"]
+                bo = d_online["sigma_ext"]["models"]["bert_base"]["total_time_s"]
+                macro("DefaultVsSigmaExtOnlineTimeX", f"{bo / ao:.1f}")
     lines = lines[:-1]
     header = (r"\textbf{Benchmark} & \textbf{Metric} & " + " & ".join(f"\\textbf{{{c[1]}}}" for c in cols) + r" \\" + "\n"
               + " & & " + " & ".join(f"({c[2]})" for c in cols) + r" \\" + "\n" + r"\midrule" + "\n")
@@ -513,6 +532,8 @@ def md_fss_gpu(gpu, cpu, gpu_online=None, cpu_online=None):
             for c, p in zip(keys, G):
                 K = c[0].replace("_", " ").title().replace(" ", "")
                 macro(f"GpuBertBase{K}TimeS", f"{p['total_time_s']:.1f}")
+                if gpu_online and c[0] in gpu_online and mod in gpu_online[c[0]]["models"]:
+                    macro(f"GpuBertBase{K}OnlineTimeS", f"{gpu_online[c[0]]['models'][mod]['total_time_s']:.1f}")
     return "\n".join(out)
 
 
@@ -765,6 +786,124 @@ def attribution_table():
     return True
 
 
+MOE_CONFIGS = [
+    ("oblivious", "pairwise", "Oblivious", "Pairwise tournament"),
+    ("oblivious", "argmax", "Oblivious", "Iterated argmax"),
+    ("revealed", "pairwise", "Revealed indices", "Pairwise tournament"),
+    ("revealed", "argmax", "Revealed indices", "Iterated argmax"),
+]
+
+
+def moe_tables():
+    """docs §2.9 + paper/tables/moe.tex & real_weights_moe.tex: MoE routing 2x2 and Moonlight-16B layer 1."""
+    runs = {(r, t): load(f"moe_{r}_{t}_cpu.json") for r, t, _, _ in MOE_CONFIGS}
+    md_routing, md_rw = None, None
+    if all(runs.values()):
+        env = env_of(runs[("oblivious", "pairwise")])
+        PROVENANCE.append(("docs §2.9, tab:moe", "benchmark_fss_modes.py --models moonlight_moe",
+                           "results/moe_{oblivious,revealed}_{pairwise,argmax}_cpu.json", env.get("git_commit"), env.get("timestamp")))
+        md_rows = ["| Routing | Top-k method | Rounds / blk | 26L Rounds | Online 1P (26L) | Key 1P (λ=128, 26L) | Online time / blk | 26L Online time | Block MAE |",
+                   "|---|---|---:|---:|---:|---:|---:|---:|---:|"]
+        tex_rows = []
+        for r, t, rlab, tlab in MOE_CONFIGS:
+            m = runs[(r, t)]["default"]["models"]["moonlight_moe"]
+            tag = f"Moe{r.title()}{t.title()}"
+            macro(f"{tag}BlockRounds", f"{m['block_rounds']:,}")
+            macro(f"{tag}TotalRounds", f"{m['total_rounds']:,}")
+            macro(f"{tag}OnlineGB", f"{m['total_online_gb_1p']:.2f}")
+            macro(f"{tag}KeyGB", f"{m['total_key_gb_1p_l128']:.1f}")
+            macro(f"{tag}BlockTimeS", f"{m['block_time_s']:.2f}")
+            macro(f"{tag}TotalTimeS", f"{m['total_time_s']:.1f}")
+            macro(f"{tag}Mae", f"{m['mae']:.4f}")
+            md_rows.append(f"| {rlab} | {tlab} | {m['block_rounds']:,} | {m['total_rounds']:,} | {m['total_online_gb_1p']:.2f} GB | "
+                           f"{m['total_key_gb_1p_l128']:.1f} GB | {m['block_time_s']:.2f} s | {m['total_time_s']:.1f} s | {m['mae']:.4f} |")
+            tex_rows.append(f"{rlab} & {tlab} & {m['block_rounds']:,} & {m['total_rounds']:,} & {m['total_online_gb_1p']:.2f} & "
+                            f"{m['total_key_gb_1p_l128']:.1f} & {m['block_time_s']:.2f} & {m['total_time_s']:.1f} & {m['mae']:.4f} \\\\")
+        write(os.path.join(TABLES, "moe.tex"),
+              tabular("llrrrrrrr", "Routing & Top-$k$ & Blk Rds & 26L Rds & Online GB & Key GB & Blk s & 26L s & MAE \\\\\n\\midrule\n" + "\n".join(tex_rows) + "\n"))
+        md_routing = "\n".join(md_rows)
+
+    rw = load("real_weights_moe_cpu.json")
+    if rw and "moonlight_16b" in rw and "1" in rw["moonlight_16b"]:
+        env = env_of(rw)
+        PROVENANCE.append(("docs §2.9, tab:real_weights_moe", "real_weights.py --models moonlight_16b",
+                           "results/real_weights_moe_cpu.json", env.get("git_commit"), env.get("timestamp")))
+        e = rw["moonlight_16b"]["1"]
+        vcols = [("default", "PriX default"), ("sigma_ext", "SIGMA (ext. LN)"), ("crypten", "CrypTen"), ("curl", "Curl")]
+        md_rows = ["| Mode | Block MAE | Max error | NMAE | Rounds | Online 1P | CPU time |",
+                   "|---|---:|---:|---:|---:|---:|---:|"]
+        tex_rows = []
+        for v, lab in vcols:
+            r = e["variants"].get(v)
+            if not r or "mae" not in r:
+                continue
+            tag = f"RwMoonlight{v.title().replace('_', '')}"
+            macro(f"{tag}Mae", f"{r['mae']:.4f}" if r["mae"] < 0.01 else f"{r['mae']:.3f}")
+            macro(f"{tag}Nmae", f"{r['nmae']:.2g}")
+            macro(f"{tag}Rounds", f"{r['rounds']:,}")
+            macro(f"{tag}OnlineMB", f"{r['online_bytes_1p'] / 1e6:.0f}")
+            macro(f"{tag}TimeS", f"{r['time_s']:.1f}")
+            bad = r["nmae"] > 0.05
+            mstr = f"{r['mae']:.4f}" if r["mae"] < 0.01 else f"{r['mae']:.3f}"
+            md_rows.append(f"| {lab} | {'**' + mstr + '**' if bad else mstr} | {r['max_err']:.3f} | {r['nmae']:.3f} | "
+                           f"{r['rounds']:,} | {r['online_bytes_1p'] / 1e6:.0f} MB | {r['time_s']:.1f} s |")
+            tex_rows.append(f"{lab} & {'\\textbf{' + mstr + '}' if bad else mstr} & {r['max_err']:.3f} & {r['nmae']:.3f} & "
+                            f"{r['rounds']:,} & {r['online_bytes_1p'] / 1e6:.0f} & {r['time_s']:.1f} \\\\")
+        write(os.path.join(TABLES, "real_weights_moe.tex"),
+              tabular("lrrrrrr", "Mode & MAE & Max Err & NMAE & Rounds & Online MB & Time s \\\\\n\\midrule\n" + "\n".join(tex_rows) + "\n"))
+        md_rw = "\n".join(md_rows)
+    return md_routing, md_rw
+
+
+TRAIN_MODELS = [
+    ("logreg", "Logistic Regression (batch=64, d=64->2)"),
+    ("mlp", "2-Layer MLP (batch=64, 64->32->4)"),
+    ("lenet", "LeNet-style CNN (batch=64, 1x8x8->4)"),
+]
+
+
+def training_tables(d):
+    """docs §3 + paper/tables/training.tex: private training step time and accuracy vs. CrypTen."""
+    if not d or "prix" not in d:
+        return None
+    env = env_of(d)
+    PROVENANCE.append(("docs §3, tab:training", "benchmark_training.py", "results/training_cpu.json",
+                       env.get("git_commit"), env.get("timestamp")))
+    md = ["| Model | CrypTen step | PriX step (inline) | PriX step (online) | Speedup (inline / online) | Train acc (PriX / plain) |",
+          "|---|---:|---:|---:|---:|---:|"]
+    tex = []
+    for k, lab in TRAIN_MODELS:
+        if k not in d["prix"]:
+            continue
+        p = d["prix"][k]
+        ct = d.get("crypten", {}).get(k, {}).get("time_s")
+        ps, po = p["time_s"], p.get("online_time_s")
+        tag = f"Train{k.title()}"
+        macro(f"{tag}PrixS", f"{ps:.3f}")
+        if po:
+            macro(f"{tag}PrixOnlineS", f"{po:.3f}")
+        if ct:
+            macro(f"{tag}CryptenS", f"{ct:.3f}")
+            macro(f"{tag}SpX", f"{ct / ps:.2f}")
+            if po:
+                macro(f"{tag}SpOnlineX", f"{ct / po:.2f}")
+        ct_str = f"{ct:.3f} s" if ct else "n/a"
+        po_str = f"{po:.3f} s" if po else "n/a"
+        sp_str = f"**{ct / ps:.2f}x** / **{ct / po:.2f}x**" if (ct and po) else (f"**{ct / ps:.2f}x**" if ct else "n/a")
+        sp_tex = f"\\textbf{{{ct / ps:.2f}$\\times$}} / \\textbf{{{ct / po:.2f}$\\times$}}" if (ct and po) else "--"
+        acc_str = f"{p['train_acc']:.3f} / {p['plain_train_acc']:.3f}"
+        md.append(f"| {lab} | {ct_str} | {ps:.3f} s | {po_str} | {sp_str} | {acc_str} |")
+        tex.append(f"{lab} & {f'{ct:.3f}' if ct else '--'} & {ps:.3f} & {f'{po:.3f}' if po else '--'} & {sp_tex} & {acc_str} \\\\")
+    if "tiny_bert_block" in d["prix"]:
+        tb = d["prix"]["tiny_bert_block"]
+        macro("TrainTinyBertPrixS", f"{tb['time_s']:.3f}")
+        md.append(f"| Tiny BERT Block (seq={tb['seq_len']}, d={tb['d_model']}) | n/a | {tb['time_s']:.3f} s | n/a | n/a | n/a |")
+        tex.append(f"Tiny BERT Block ($L={tb['seq_len']}, d={tb['d_model']}$) & -- & {tb['time_s']:.3f} & -- & -- & -- \\\\")
+    write(os.path.join(TABLES, "training.tex"),
+          tabular("lrrrrr", "Model & CrypTen s & PriX s & Online s & Speedup & Train acc \\\\\n\\midrule\n" + "\n".join(tex) + "\n"))
+    return "\n".join(md)
+
+
 def md_hero_caption(cpu, gpu, row="GPT2 (1-Block, seq=16)"):
     """README caption under the hero figure: best PriX/CrypTen speedup on one GPT-2 block, CPU and GPU."""
     def best(d):
@@ -786,10 +925,16 @@ def main():
     global tag_file
     cpu_path = args.cpu or (sorted(glob.glob(os.path.join(RES, "cpu_*.json")), key=os.path.getmtime) or [None])[-1]
     t4_default = os.path.join(RES, "gpu_tesla_t4.json")
+    a100_default = os.path.join(RES, "gpu_nvidia_a100-sxm4-40gb.json")
     gpu_path = args.gpu or (t4_default if os.path.exists(t4_default) else (sorted(glob.glob(os.path.join(RES, "gpu_*.json")), key=os.path.getmtime) or [None])[-1])
-    tag_file = {"cpu": os.path.basename(cpu_path) if cpu_path else "?", "gpu": os.path.basename(gpu_path) if gpu_path else "?"}
+    tag_file = {
+        "cpu": os.path.basename(cpu_path) if cpu_path else "?",
+        "gpu": os.path.basename(gpu_path) if gpu_path else "?",
+        "a100": os.path.basename(a100_default) if os.path.exists(a100_default) else "?",
+    }
     cpu = json.load(open(cpu_path)) if cpu_path else None
     gpu = json.load(open(gpu_path)) if gpu_path else None
+    a100 = json.load(open(a100_default)) if os.path.exists(a100_default) else None
 
     if args.check:
         import subprocess
@@ -797,14 +942,16 @@ def main():
 
     crypten_tables(cpu, "cpu", "CPU")
     crypten_tables(gpu, "gpu", "GPU")
+    if a100:
+        crypten_tables(a100, "a100", "A100")
     acc_md = accuracy_table(load("accuracy_sweep.json"))
-    fss_md = fss_tables(load("fss_modes_cpu.json"))
+    fss_md = fss_tables(load("fss_modes_cpu.json"), load("fss_modes_cpu_online.json"))
     ablation_table(load("fss_trunc_ablation_cpu.json"))
     docs_bench = os.path.join(ROOT, "docs", "benchmarks.md")
     if fss_md:
         replace_block(docs_bench, "fss_bert_base", "\n".join(fss_md.splitlines()[:-1]))
         replace_block(docs_bench, "fss_sublayers", md_fss_sublayers(load("fss_modes_cpu.json")))
-    for d, tag in ((cpu, "cpu"), (gpu, "gpu")):
+    for d, tag in ((cpu, "cpu"), (gpu, "gpu"), (a100, "a100")):
         t = md_crypten(d)
         if t:
             replace_block(docs_bench, f"{tag}_llm_latency", t[0]); replace_block(docs_bench, f"{tag}_llm_speedup", t[1]); replace_block(docs_bench, f"{tag}_ops", t[2])
@@ -839,6 +986,14 @@ def main():
         write_provenance()
     if acc_md:
         replace_block(os.path.join(ROOT, "docs", "modes_and_configuration.md"), "accuracy_ranges", acc_md)
+    moe_routing_md, moe_rw_md = moe_tables()
+    if moe_routing_md:
+        replace_block(docs_bench, "moe_routing", moe_routing_md)
+    if moe_rw_md:
+        replace_block(docs_bench, "real_weights_moe", moe_rw_md)
+    train_md = training_tables(load("training_cpu.json"))
+    if train_md:
+        replace_block(docs_bench, "training", train_md)
     write_macros()
     write_provenance()
     print(f"wrote {len(os.listdir(TABLES))} files to paper/tables, {len(MACROS)} macros, {len(PROVENANCE)} provenance rows")
