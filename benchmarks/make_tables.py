@@ -822,7 +822,12 @@ def attribution_table():
     PROVENANCE.append(("tab:attr", "real_weights_attribution.py", "results/real_weights_attribution*.json",
                        env.get("git_commit"), env.get("timestamp")))
     fmt = lambda v: "--" if v is None else (f"{v:.2g}" if v < 1e4 else f"{v:.0e}")  # noqa: E731
-    tex = [f"{m} & {v.replace('_', '\\_')} & {lab.replace('_', '\\_').replace('^', '\\^{}')} & {fmt(b)} & {('error' if err else fmt(a))} \\\\"
+    def _sanitize_attr(s):
+        s = s.replace("2^-16", "$2^{-16}$")
+        s = s.replace("LUT(|x|) on |x| < 8", "LUT($|x|$) on $|x| < 8$")
+        s = s.replace("[-32, 32)", "$[-32, 32)$")
+        return s.replace("_", "\\_")
+    tex = [f"{m} & {v.replace('_', '\\_')} & {_sanitize_attr(lab)} & {fmt(b)} & {('error' if err else fmt(a))} \\\\"
            for m, v, lab, b, a, err in rows]
     write(os.path.join(TABLES, "attribution.tex"),
           tabular("lllrr", "Model & Mode & Change & Before & After \\\\\n\\midrule\n" + "\n".join(tex) + "\n"))
@@ -899,9 +904,9 @@ def moe_tables():
 
 
 TRAIN_MODELS = [
-    ("logreg", "Logistic Regression (batch=64, d=64->2)"),
-    ("mlp", "2-Layer MLP (batch=64, 64->32->4)"),
-    ("lenet", "LeNet-style CNN (batch=64, 1x8x8->4)"),
+    ("logreg", "Logistic Regression (batch=64, $d=64 \\to 2$)", "Logistic Regression (batch=64, d=64→2)"),
+    ("mlp", "2-Layer MLP (batch=64, $64 \\to 32 \\to 4$)", "2-Layer MLP (batch=64, 64→32→4)"),
+    ("lenet", "LeNet-style CNN (batch=64, $1 \\times 8 \\times 8 \\to 4$)", "LeNet-style CNN (batch=64, 1×8×8→4)"),
 ]
 
 
@@ -915,7 +920,10 @@ def training_tables(d):
     md = ["| Model | CrypTen step | PriX step (inline) | PriX step (online) | Speedup (inline / online) | Train acc (PriX / plain) |",
           "|---|---:|---:|---:|---:|---:|"]
     tex = []
-    for k, lab in TRAIN_MODELS:
+    for item in TRAIN_MODELS:
+        k = item[0]
+        lab_tex = item[1]
+        lab_md = item[2] if len(item) > 2 else lab_tex
         if k not in d["prix"]:
             continue
         p = d["prix"][k]
@@ -935,8 +943,8 @@ def training_tables(d):
         sp_str = f"**{ct / ps:.2f}x** / **{ct / po:.2f}x**" if (ct and po) else (f"**{ct / ps:.2f}x**" if ct else "n/a")
         sp_tex = f"\\textbf{{{ct / ps:.2f}$\\times$}} / \\textbf{{{ct / po:.2f}$\\times$}}" if (ct and po) else "--"
         acc_str = f"{p['train_acc']:.3f} / {p['plain_train_acc']:.3f}"
-        md.append(f"| {lab} | {ct_str} | {ps:.3f} s | {po_str} | {sp_str} | {acc_str} |")
-        tex.append(f"{lab} & {f'{ct:.3f}' if ct else '--'} & {ps:.3f} & {f'{po:.3f}' if po else '--'} & {sp_tex} & {acc_str} \\\\")
+        md.append(f"| {lab_md} | {ct_str} | {ps:.3f} s | {po_str} | {sp_str} | {acc_str} |")
+        tex.append(f"{lab_tex} & {f'{ct:.3f}' if ct else '--'} & {ps:.3f} & {f'{po:.3f}' if po else '--'} & {sp_tex} & {acc_str} \\\\")
     if "tiny_bert_block" in d["prix"]:
         tb = d["prix"]["tiny_bert_block"]
         macro("TrainTinyBertPrixS", f"{tb['time_s']:.3f}")

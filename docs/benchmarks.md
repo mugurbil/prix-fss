@@ -325,8 +325,8 @@ Reading: only `wave` fits a 32-bit ring (at $f \le 12$, with block MAE 2–3× h
 <!-- generated:training:begin -->
 | Model | CrypTen step | PriX step (inline) | PriX step (online) | Speedup (inline / online) | Train acc (PriX / plain) |
 |---|---:|---:|---:|---:|---:|
-| Logistic Regression (batch=64, d=64->2) | 0.890 s | 0.230 s | 0.168 s | **3.87x** / **5.28x** | 1.000 / 1.000 |
-| 2-Layer MLP (batch=64, 64->32->4) | 1.779 s | 0.246 s | 0.162 s | **7.22x** / **10.95x** | 0.375 / 0.375 |
-| LeNet-style CNN (batch=64, 1x8x8->4) | 2.130 s | 0.492 s | 0.361 s | **4.33x** / **5.89x** | 0.125 / 0.125 |
+| Logistic Regression (batch=64, d=64→2) | 0.890 s | 0.230 s | 0.168 s | **3.87x** / **5.28x** | 1.000 / 1.000 |
+| 2-Layer MLP (batch=64, 64→32→4) | 1.779 s | 0.246 s | 0.162 s | **7.22x** / **10.95x** | 0.375 / 0.375 |
+| LeNet-style CNN (batch=64, 1×8×8→4) | 2.130 s | 0.492 s | 0.361 s | **4.33x** / **5.89x** | 0.125 / 0.125 |
 | Tiny BERT Block (seq=32, d=128) | n/a | 0.758 s | n/a | n/a | n/a |
 <!-- generated:training:end -->
