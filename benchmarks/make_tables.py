@@ -825,7 +825,7 @@ def attribution_table():
     tex = [f"{m} & {v.replace('_', '\\_')} & {lab.replace('_', '\\_').replace('^', '\\^{}')} & {fmt(b)} & {('error' if err else fmt(a))} \\\\"
            for m, v, lab, b, a, err in rows]
     write(os.path.join(TABLES, "attribution.tex"),
-          tabular("llp{3.2cm}rr", "Model & Mode & Change & Before & After \\\\\n\\midrule\n" + "\n".join(tex) + "\n"))
+          tabular("lllrr", "Model & Mode & Change & Before & After \\\\\n\\midrule\n" + "\n".join(tex) + "\n"))
     return True
 
 
