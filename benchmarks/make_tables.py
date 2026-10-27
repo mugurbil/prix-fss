@@ -18,7 +18,7 @@ Inputs (all optional; a missing file just skips its tables):
     results/fss_modes_cpu.json        benchmark_fss_modes.py                                              -> FSS primitives / key-size tables
     results/fss_trunc_ablation_cpu.json  benchmark_fss_modes.py --ablation                                -> truncation ablation table
 Outputs:
-    paper/tables/*.tex                tabular bodies, \\input{} by paper/main.tex
+    paper/tables/*.tex                tabular bodies, \\input{} by paper/prix.tex
     paper/tables/numbers.tex          \\newcommand macros for every number quoted in prose
     README.md, docs/benchmarks.md     blocks between <!-- generated:NAME:begin --> / <!-- generated:NAME:end -->
     docs/provenance.md                table -> script -> file -> commit map
@@ -147,7 +147,7 @@ def tabular(colspec, body):
 
 
 def body(lines):
-    """Rows for \\input{} inside a tabular: the last row's `\\\\` is supplied by main.tex (TeX's end-of-file
+    """Rows for \\input{} inside a tabular: the last row's `\\\\` is supplied by prix.tex (TeX's end-of-file
     token would otherwise sit between `\\\\` and `\\bottomrule` and trigger 'Misplaced \\noalign')."""
     text = "\n".join(lines)
     return (text[: -len(r" \\")] if text.endswith(r" \\") else text) + "\n"

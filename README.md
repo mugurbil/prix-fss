@@ -102,7 +102,7 @@ Every approximation, truncation and bit-width is tunable through `prix.cfg`; see
 
 | | |
 |---|---|
-| [Paper (PDF)](paper/main.pdf) · [LaTeX](paper/main.tex) | *PriX: Private Accelerated Transformers via Secure Multi-Party Computation in JAX* |
+| [Paper (PDF)](paper/prix.pdf) · [LaTeX](paper/prix.tex) | *PriX: Private Accelerated Transformers via Secure Multi-Party Computation in JAX* |
 | [Quickstart & CrypTen migration](docs/quickstart.md) | Side-by-side cheat sheet, arithmetic vs. binary sharing, `TFP` vs. `TTP`. |
 | [Modes & configuration](docs/modes_and_configuration.md) | Every preset, every `prix.cfg` knob, valid input ranges per function. |
 | [Benchmarks](docs/benchmarks.md) | CPU/GPU speedups, FSS protocol study with key sizes. Reproduce with `benchmarks/run_all.sh`; every number traces to a results file ([provenance](docs/provenance.md)). |
@@ -127,6 +127,6 @@ Tests: `JAX_PLATFORMS=cpu python -m pytest tests -q`.
 }
 ```
 
-PriX implements protocols from CrypTen (Knott et al., NeurIPS 2021), SIGMA (Gupta et al., PoPETs 2024), Wave (Reis et al., PoPETs 2025), Curl (Santos et al., CAMLIS 2024), PUMA (Dong et al., 2023), SHAFT (Kei & Chow, NDSS 2025), Fission (Ugurbil et al., IEEE CNS 2025) and TruncPr (Escudero et al., CRYPTO 2020); full citations are in the [paper](paper/main.pdf).
+PriX implements protocols from CrypTen (Knott et al., NeurIPS 2021), SIGMA (Gupta et al., PoPETs 2024), Wave (Reis et al., PoPETs 2025), Curl (Santos et al., CAMLIS 2024), PUMA (Dong et al., 2023), SHAFT (Kei & Chow, NDSS 2025), Fission (Ugurbil et al., IEEE CNS 2025) and TruncPr (Escudero et al., CRYPTO 2020); full citations are in the [paper](paper/prix.pdf).
 
 Research prototype; not production-ready. Use at your own risk.
