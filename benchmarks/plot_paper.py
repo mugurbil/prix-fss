@@ -191,59 +191,72 @@ def plot_fig3_crypten_speedup():
 def plot_fig4_fss_landscape():
     """Fig 4: Protocol Pareto trade-off space on BERT-base block: Rounds vs Online GB vs Key size."""
     fss_cpu = load_json("fss_modes_cpu.json")
-    fss_cpu_on = load_json("fss_modes_cpu_online.json")
-    fss_gpu = load_json("fss_modes_gpu.json")
 
     presets = [
-        ("default", "PriX default", PALETTE["default"]),
         ("wave_det", "Wave (det)", PALETTE["wave"]),
+        ("default", "PriX default", PALETTE["default"]),
         ("sigma_ext", "SIGMA-ext", PALETTE["sigma_ext"]),
         ("sigma", "SIGMA (paper)", PALETTE["sigma"]),
         ("curl", "Curl", PALETTE["curl"]),
         ("shaft", "SHAFT", PALETTE["shaft"]),
     ]
 
-    fig, ax = plt.subplots(figsize=(6.2, 3.8), dpi=300)
+    fig, ax = plt.subplots(figsize=(6.8, 4.2), dpi=300)
 
+    pts = {}
     for key, label, color in presets:
         if key not in fss_cpu or "models" not in fss_cpu[key] or "bert_base" not in fss_cpu[key]["models"]:
             continue
         bb = fss_cpu[key]["models"]["bert_base"]
         rounds = bb["block_rounds"]
-        # Online traffic 2-party in MB per block
         online_mb = (bb["online_bytes_1p"] * 2) / (1024 * 1024)
-        # Preprocessing key size in MB
         key_mb = bb.get("key_bytes_1p_l128", bb.get("key_bytes_1p", 0)) / (1024 * 1024)
-        bubble_size = max(40, key_mb * 0.4)
+        pts[key] = (rounds, online_mb, key_mb, label, color)
 
-        ax.scatter(rounds, online_mb, s=bubble_size, color=color, alpha=0.85, edgecolors="#222222", linewidth=1.0, label=label, zorder=5)
+    for key, (rounds, online_mb, key_mb, label, color) in pts.items():
+        s = 50 + (key_mb / 2100.0) * 200
+        ax.scatter(rounds, online_mb, s=s, color=color, alpha=0.85, edgecolors="#111111", linewidth=1.1, zorder=4)
 
-        # Annotate
-        dx, dy = 3, 2
-        if key == "wave_det":
-            dx, dy = 3, -15
-        elif key == "default":
-            dx, dy = -40, -18
-        elif key == "sigma_ext":
-            dx, dy = -50, 10
-        elif key == "sigma":
-            dx, dy = 5, 8
-        elif key == "curl":
-            dx, dy = -35, 12
-        elif key == "shaft":
-            dx, dy = -45, -15
+    # Carefully tuned, non-overlapping callout anchors: (xytext, ha, va)
+    offsets = {
+        "wave_det":  ((50, 45), "center", "top"),
+        "default":   ((54, 280), "center", "bottom"),
+        "sigma_ext": ((82, 330), "center", "bottom"),
+        "sigma":     ((98, 90), "left", "center"),
+        "shaft":     ((100, 950), "center", "bottom"),
+        "curl":      ((139, 580), "center", "bottom"),
+    }
 
-        ax.annotate(f"{label}\n({rounds} rds, {online_mb:.0f} MB)", (rounds, online_mb),
-                    xytext=(rounds + dx, online_mb + dy),
-                    fontsize=8, fontweight="bold", color=color,
-                    arrowprops=dict(arrowstyle="->", color=color, lw=0.8, shrinkA=3, shrinkB=3))
+    for key, (rounds, online_mb, key_mb, label, color) in pts.items():
+        xytext, ha, va = offsets[key]
+        txt = f"{label}\n{rounds} rds · {online_mb:.0f} MB\nkey: {key_mb:.0f} MB"
+        ax.annotate(
+            txt,
+            xy=(rounds, online_mb),
+            xytext=xytext,
+            ha=ha, va=va,
+            fontsize=8,
+            fontweight="bold",
+            color="#222222",
+            bbox=dict(boxstyle="round,pad=0.25", fc="#ffffff", ec=color, lw=1.2, alpha=0.95),
+            arrowprops=dict(arrowstyle="->", color=color, lw=1.0, shrinkA=2, shrinkB=6),
+            zorder=6
+        )
 
-    ax.set_xlabel("Communication Rounds per Transformer Block (lower is better)")
-    ax.set_ylabel("Online Traffic per Block (2-Party, MB, lower is better)")
-    ax.set_title("Protocol Trade-Off Space on BERT-base (Bubble size = Offline key size)", fontweight="bold")
+    # Reference legend for bubble sizes in the upper right
+    for k_val, y_pos in [(500, 750), (1000, 660), (2000, 560)]:
+        s_ref = 50 + (k_val / 2100.0) * 200
+        ax.scatter([146], [y_pos], s=s_ref, color="#888888", alpha=0.5, edgecolors="#333333", zorder=3)
+        ax.text(150, y_pos, f"{k_val} MB key", va="center", fontsize=7.5, color="#555555")
+
+    ax.text(148, 830, "Bubble area:\nOffline key", ha="center", fontsize=8, fontweight="bold", color="#444444")
+
+    ax.set_xlabel("Communication Rounds per Transformer Block (lower is better)", fontsize=9.5)
+    ax.set_ylabel("Online Communication Traffic per Block (2-Party, MB, lower is better)", fontsize=9.5)
+    ax.set_title("Protocol Trade-Off Space on BERT-base Block (d=768, L=16)", fontweight="bold", fontsize=10.5)
     ax.grid(True, linestyle=":", alpha=0.6)
-    ax.set_xlim(50, 200)
-    ax.set_ylim(0, 480)
+    ax.set_xlim(42, 162)
+    ax.set_ylim(0, 1080)
 
     plt.tight_layout()
     fig.savefig(os.path.join(FIGS, "fig4_fss_landscape.pdf"))
