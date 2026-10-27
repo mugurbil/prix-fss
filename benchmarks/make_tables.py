@@ -381,6 +381,38 @@ def fss_tables(d, d_online=None):
     if "sigma" in d:
         g = d["sigma"]["primitives"]["gelu"]["key_bytes_per_elem_l128"]
         macro("SigmaGeluKeyBytes", f"{g:,.0f}"); macro("SigmaGeluKeyMatchPct", f"{100 * abs(g / 1430 - 1):.0f}")
+    bert_presets = [
+        ("default", "PriX default"),
+        ("wave_det", "Wave (det)"),
+        ("sigma", "SIGMA (paper)"),
+        ("sigma_ext", "SIGMA (ext. LN)"),
+        ("curl", "Curl"),
+        ("shaft", "SHAFT"),
+    ]
+    tex_rows = []
+    gpu_on = load("fss_modes_gpu_online.json")
+    for k, lab in bert_presets:
+        if k not in d or "bert_base" not in d[k].get("models", {}):
+            continue
+        p = d[k]["models"]["bert_base"]
+        rds = p["block_rounds"]
+        on_mb = p["online_bytes_1p"] / 1e6
+        key_gb = p["key_bytes_1p_l128"] / 1e9
+        cpu_t = p["block_time_s"]
+        mae = p.get("mae", 0.0)
+        K = k.replace("_", " ").title().replace(" ", "")
+        macro(f"CpuBertBase{K}BlockTimeS", f"{cpu_t:.2f}")
+        gpu_t_str = "--"
+        if gpu_on and k in gpu_on and "bert_base" in gpu_on[k].get("models", {}):
+            gpu_t = gpu_on[k]["models"]["bert_base"]["block_time_s"]
+            gpu_t_str = f"{gpu_t:.3f}"
+            macro(f"GpuBertBase{K}BlockOnlineTimeS", f"{gpu_t:.3f}")
+        tex_rows.append(f"{lab} & {rds} & {on_mb:.1f} & {key_gb:.2f} & {cpu_t:.2f} & {gpu_t_str} & {mae:.5f} \\\\")
+    fss_header = (
+        "\\textbf{Preset} & \\textbf{Rounds} & \\textbf{Online MB} & \\textbf{Key GB} & \\textbf{CPU Time (s)} & \\textbf{A100 Online (s)} & \\textbf{Block MAE} \\\\\n"
+        "\\midrule\n"
+    )
+    write(os.path.join(TABLES, "fss_bert_base.tex"), tabular("lrrrrrr", fss_header + "\n".join(tex_rows) + "\n"))
     # docs/benchmarks.md block
     desc = {"default": "Wave bior(5,3) FSS tables + SIGMA Truncate-Reduce + `[EGK+20]`", "wave_det": "2-round Wave (Grotto DPF + DCF)",
             "wave_sigma_tr": "Wave tables, SIGMA Truncate-Reduce indexing (3 rounds)", "wave_prob": "Wave tables, probabilistic indexing",

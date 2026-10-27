@@ -348,11 +348,19 @@ Figure~\ref{fig:crypten_speedups} summarizes the results (full 75-configuration 
 \label{fig:fss_landscape}
 \end{figure}
 
-Figure~\ref{fig:fss_landscape} visualizes the Pareto frontier across FSS and wavelet protocols on a \texttt{BERT-base} block:
+Table~\ref{tab:fss_summary} and Figure~\ref{fig:fss_landscape} compare the FSS and wavelet protocol landscape on a \texttt{BERT-base} block:
 \begin{itemize}
-    \item \textbf{PriX Default vs. Wave vs. SIGMA:} PriX \texttt{default} achieves 72 communication rounds and 150.6\,MB online traffic per block. Compared to SIGMA with range extension (\texttt{sigma\_ext}), \texttt{default} requires \textbf{\DefaultVsSigmaExtRoundsPct\% fewer rounds, \DefaultVsSigmaExtOnlinePct\% less online traffic, \DefaultVsSigmaExtKeyPct\% smaller preprocessing keys, and \DefaultVsSigmaExtTimeX$\times$ less CPU time} (\DefaultVsSigmaExtOnlineTimeX$\times$ online-only; \textbf{\GpuBertBaseDefaultOnlineTimeS\,s} online on an A100 GPU) at identical numerical fidelity (block MAE \BertBaseDefaultMAE{} vs.\ \BertBaseSigmaExtMAE{}).
-    \item \textbf{Input Range Insight:} In the original SIGMA specification~\cite{gupta2024sigma}, lookup tables are bounded to small dynamic ranges (e.g., LayerNorm variance bounded at 16). In PriX, extending the table domain to match sequence length dynamics (\texttt{sigma\_ext}) drops SIGMA's block MAE from 0.048 to 0.0006, demonstrating that input range coverage is the primary determinant of Transformer accuracy in private LUT evaluation.
+    \item \textbf{PriX Default vs.\ Published SIGMA:} Against the published SIGMA protocol baseline~\cite{gupta2024sigma}, PriX \texttt{default} achieves \textbf{more than $2\times$ better accuracy} (block MAE \BertBaseDefaultMAE{} vs.\ \BertBaseSigmaMAE{}), while running with \textbf{\DefaultVsSigmaRoundsPct\% fewer rounds} (72 vs.\ 86), \textbf{\DefaultVsSigmaOnlinePct\% less online traffic}, \textbf{\DefaultVsSigmaKeyPct\% smaller preprocessing keys} (0.98\,GB vs.\ 2.14\,GB), and \textbf{\DefaultVsSigmaTimeX$\times$ faster CPU time} (\CpuBertBaseDefaultBlockTimeS\,s vs.\ \CpuBertBaseSigmaBlockTimeS\,s; \GpuBertBaseDefaultBlockOnlineTimeS\,s vs.\ \GpuBertBaseSigmaBlockOnlineTimeS\,s online on an A100 GPU).
+    \item \textbf{Range Extension Insight (\texttt{sigma\_ext}):} In the original SIGMA specification~\cite{gupta2024sigma}, lookup tables are bounded to small dynamic ranges (e.g., LayerNorm variance bounded at 16). In PriX, extending the table domain to match sequence length dynamics (\texttt{sigma\_ext}) drops SIGMA's block MAE from \BertBaseSigmaMAE{} to \BertBaseSigmaExtMAE{} (and on real checkpoints in Section~\ref{sec:eval_real_weights}, prevents numerical divergence from MAE 4.8 down to 0.0036). This demonstrates that input range coverage rather than primitive formulation drives Transformer-level accuracy in private LUT evaluation. Against this range-extended variant, \texttt{default} achieves matching fidelity while maintaining \DefaultVsSigmaExtRoundsPct\% fewer rounds and \DefaultVsSigmaExtKeyPct\% smaller keys.
+    \item \textbf{Wave, Curl, and SHAFT Trade-offs:} Wave achieves the lowest round count (64 rounds) and smallest online traffic (65\,MB), but incurs higher local evaluation time on CPU. Curl and SHAFT trade higher communication (139 and 100 rounds; 260\,MB and 459\,MB online) for fast local computation under low-latency links.
 \end{itemize}
+
+\begin{table}[t]
+\centering
+\caption{Protocol performance and accuracy on a \texttt{BERT-base} block ($d=768$, $L=16$, 2 parties on CPU and NVIDIA A100 GPU). PriX default achieves more than $2\times$ lower error than published baseline SIGMA (0.00078 vs.\ 0.00166) with 14 fewer rounds and half the offline key storage. \texttt{SIGMA (ext. LN)} is PriX's range-extended adaptation.}
+\label{tab:fss_summary}
+\resizebox{\textwidth}{!}{\input{tables/fss_bert_base}}
+\end{table}
 
 \subsection{Network Latency Scaling: Local, LAN, and WAN}
 \label{sec:eval_net}
@@ -372,7 +380,7 @@ Figure~\ref{fig:network_scaling} and Table~\ref{tab:net} evaluate protocol perfo
 
 \begin{table}[t]
 \centering
-\caption{Network latency scaling for one \texttt{BERT-base} block across protocol presets.}
+\caption{Network latency scaling for one \texttt{BERT-base} block across protocol presets under Local, LAN, and WAN emulation. Note that SIGMA is evaluated with extended LayerNorm (\texttt{sigma\_ext}); published baseline SIGMA has higher block error (0.0017) and 86 rounds (Table~\ref{tab:fss_summary}).}
 \label{tab:net}
 \resizebox{\textwidth}{!}{\input{tables/net}}
 \end{table}
@@ -677,7 +685,7 @@ Tables~\ref{tab:prg}--\ref{tab:dealer} detail the computational cost of cryptogr
 All experimental results, tables, and figures in this paper are generated deterministically from recorded benchmark JSON outputs using automated scripts:
 \begin{itemize}
     \item \textbf{Benchmark Scripts:} End-to-end benchmark drivers reside in \texttt{benchmarks/} (including scripts for CrypTen comparison, FSS modes, training, dealer, and real checkpoints).
-    \item \textbf{Table and Macro Generation:} Running \texttt{python benchmarks/make\_tables.py} regenerates all 21 TeX tables in \texttt{paper/tables/}, all 1,590 numerical macros in \texttt{paper/tables/numbers.tex}, and the artifact provenance log in \texttt{docs/provenance.md}.
+    \item \textbf{Table and Macro Generation:} Running \texttt{python benchmarks/make\_tables.py} regenerates all 22 TeX tables in \texttt{paper/tables/}, all 1,602 numerical macros in \texttt{paper/tables/numbers.tex}, and the artifact provenance log in \texttt{docs/provenance.md}.
     \item \textbf{Vector Figure Generation:} Running \texttt{python benchmarks/plot\_paper.py} generates Figures 1, 3, 4, 5, and 6 in \texttt{paper/figures/} directly from JSON artifacts.
 \end{itemize}
 
