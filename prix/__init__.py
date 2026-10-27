@@ -10,6 +10,7 @@ __version__ = "0.2.1"
 import builtins
 import contextlib
 import logging
+import os
 import secrets
 from types import SimpleNamespace
 
@@ -121,6 +122,7 @@ def init(
     peers=None,
     tls=None,
     session=None,
+    network=None,
 ):
     """
     Initialize PriX: loads config, initializes communicator, PRNG generators,
@@ -130,9 +132,14 @@ def init(
     order (MPC parties, then the TTP if `cfg.mpc.provider == "TTP"`, then evaluators), and
     optionally `tls={"certfile": ..., "keyfile": ..., "cafile": ...}` for mutually
     authenticated, encrypted channels. Processes with rank >= world_size should call
-    `prix.serve(...)` instead.
+    `prix.serve(...)` instead. `network` ("lan", "wan" or (latency_ms, bandwidth_mbps))
+    emulates a network on this process's TCP connections (pass it on every process).
     """
     jax.config.update("jax_enable_x64", True)
+    if network is not None:
+        from prix.communicator.tcp_communicator import network_env
+
+        os.environ.update(network_env(network))
 
     if mode is not None and cfg_file is None:
         cfg_file = mode

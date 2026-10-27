@@ -559,10 +559,15 @@ def run(
     start_method=None,
     transport=None,
     tls=None,
+    network=None,
     **kwargs,
 ):
     """
     Runs `fn(*args, **kwargs)` across `world_size` MPC parties and returns rank 0's result.
+
+    `network` emulates a network between the local processes (TCP transport): "lan" (0.5 ms
+    one-way, 1 Gbit/s), "wan" (20 ms one-way, 100 Mbit/s), or (latency_ms, bandwidth_mbps).
+    Every message waits for its propagation delay and serialization time; no root or `tc` needed.
 
     `start_method` ('auto' by default, or 'fork' / 'spawn' / 'forkserver') controls how
     parties are started; see `_resolve_start_method`.
@@ -590,7 +595,21 @@ def run(
         transport=transport,
         tls=tls,
     )
-    launcher.start()
+    from prix.communicator.tcp_communicator import network_env
+
+    env = network_env(network)
+    if env and (transport or os.environ.get("PRIX_TRANSPORT", "tcp")) != "tcp":
+        raise ValueError("network emulation needs the TCP transport (transport='tcp')")
+    saved = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)  # inherited by the party processes at start
+    try:
+        launcher.start()
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
     return launcher.join(timeout=timeout)
 
 

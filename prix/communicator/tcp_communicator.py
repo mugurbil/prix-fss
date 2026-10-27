@@ -42,6 +42,39 @@ _HELLO = struct.Struct("<5sI32s")  # magic, rank, session digest
 _MAX_MESSAGE = 1 << 40
 
 
+# Named profiles for `prix.run(..., network=...)` / `prix.init(..., network=...)`:
+# (one-way latency in ms, per-direction bandwidth in Mbit/s). WAN matches benchmarks/run_network.sh.
+NETWORK_PROFILES = {
+    "local": (None, None),  # loopback, no emulation
+    "lan": (0.5, 1000.0),   # 1 ms RTT, 1 Gbit/s
+    "wan": (20.0, 100.0),   # 40 ms RTT, 100 Mbit/s
+}
+
+
+def network_env(network):
+    """
+    PRIX_NET_* environment for `network`: a profile name ("local", "lan", "wan"), a
+    (latency_ms, bandwidth_mbps) pair (either may be None), or a dict with those keys.
+    """
+    if network is None:
+        return {}
+    if isinstance(network, str):
+        if network not in NETWORK_PROFILES:
+            raise ValueError(f"unknown network profile {network!r}; choose from {sorted(NETWORK_PROFILES)} "
+                             "or pass (latency_ms, bandwidth_mbps)")
+        lat, bw = NETWORK_PROFILES[network]
+    elif isinstance(network, dict):
+        lat, bw = network.get("latency_ms"), network.get("bandwidth_mbps")
+    else:
+        lat, bw = network
+    env = {"PRIX_NET_LATENCY_MS": "", "PRIX_NET_BANDWIDTH_MBPS": ""}
+    if lat:
+        env["PRIX_NET_LATENCY_MS"] = str(float(lat))
+    if bw:
+        env["PRIX_NET_BANDWIDTH_MBPS"] = str(float(bw))
+    return env
+
+
 def _net_emulation():
     """
     Optional network emulation for single-host experiments (no root, no `tc`):

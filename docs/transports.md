@@ -152,9 +152,26 @@ Useful environment variables:
 
 ---
 
-## Emulating LAN and WAN on a Single Linux Machine (`tc netem`)
+## Emulating LAN and WAN on One Machine
 
-Following standard practice in MPC evaluations (CrypTen, Curl, SHAFT, PUMA), you can emulate realistic LAN or WAN round-trip latency and bandwidth limits between two terminals on a single Linux machine by shaping the loopback interface (`lo`) with `tc netem`:
+The TCP transport can emulate a network itself, with no root access or `tc`: every message waits
+for its one-way propagation delay and for its serialization time at the given link rate.
+
+```python
+prix.run(fn, world_size=2, network="wan")          # 20 ms one-way (40 ms RTT), 100 Mbit/s
+prix.run(fn, world_size=2, network="lan")          # 0.5 ms one-way, 1 Gbit/s
+prix.run(fn, world_size=2, network=(10, 400))      # (latency_ms, bandwidth_mbps)
+prix.init(rank=r, world_size=2, transport="tcp", peers=PEERS, network="wan")  # multi-terminal: on every process
+```
+
+The same settings are available as environment variables (`PRIX_NET_LATENCY_MS`,
+`PRIX_NET_BANDWIDTH_MBPS`), which is how `benchmarks/run_network.sh` runs the FSS modes under
+local, LAN and WAN profiles. The emulation applies to every TCP connection of the process,
+including the dealer's and Fission evaluators'.
+
+### Alternative: `tc netem`
+
+Following standard practice in MPC evaluations (CrypTen, Curl, SHAFT, PUMA), you can also shape the loopback interface (`lo`) with `tc netem`. This needs root and affects every program on the machine:
 
 ```bash
 # Example A: Emulate a fast datacenter LAN (0.2 ms RTT = 0.1 ms one-way delay, 10 Gbps)

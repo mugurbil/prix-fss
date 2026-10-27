@@ -38,6 +38,7 @@ preprocessing bytes are accounted through `prix.provider._acct_fss_key`.
 """
 
 import functools
+import os
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -1093,6 +1094,36 @@ def _wave_haar_r2_jit(hat_both: jnp.ndarray, bvr_sh: jnp.ndarray, is_rank0: bool
     return -uu * IP_sh - ii * U_sh + C_sh
 
 
+def _bior_tables(tables, widx, j_depth):
+    """(size, 1) shared or (size, n) per-element coefficient tables from (K, 2, size) tables."""
+    c0 = tables[:, 0, :]
+    c1 = jnp.round((tables[:, 1, :] - tables[:, 0, :]) / float(1 << j_depth)).astype(DATATYPE)
+    if tables.shape[0] == 1:  # one shared table: broadcast over the elements
+        return c0[0][:, None], c1[0][:, None]
+    return jnp.take(c0.T, widx, axis=1), jnp.take(c1.T, widx, axis=1)  # window k's table per element
+
+
+def _lut_chunk(size):
+    """
+    Elements per full-domain LUT kernel call. Evaluating a 2^J-entry table expands an
+    (2^J, n) DPF domain plus a few same-sized temporaries, so large n is processed in chunks
+    (default budget 1 GiB per call; PRIX_LUT_MEM_MB or PRIX_LUT_CHUNK override it).
+    """
+    v = os.environ.get("PRIX_LUT_CHUNK")
+    if v:
+        return max(1, int(v))
+    budget = int(float(os.environ.get("PRIX_LUT_MEM_MB", "1024")) * (1 << 20))
+    return max(256, budget // (8 * 8 * int(size)))
+
+
+def _map_chunks(fn, n, chunk, per_elem, **static):
+    """fn(*per_elem, **static) over chunks of the elements (the last axis of every array)."""
+    if n <= chunk or any(int(a.shape[-1]) != n for a in per_elem):
+        return fn(*per_elem, **static)
+    outs = [fn(*[a[..., i:i + chunk] for a in per_elem], **static) for i in range(0, n, chunk)]
+    return jnp.concatenate(outs, axis=-1)
+
+
 @functools.partial(jax.jit, static_argnames=("party_id", "J", "j_depth"))
 def _wave_bior_r1_jit(
     x_open: jnp.ndarray,
@@ -1103,17 +1134,14 @@ def _wave_bior_r1_jit(
     cw_dcf: jnp.ndarray,
     v_cw_dcf: jnp.ndarray,
     g_cw_dcf: jnp.ndarray,
-    luts: jnp.ndarray,
+    tables: jnp.ndarray,
+    widx: jnp.ndarray,
     bvr_sh: jnp.ndarray,
     party_id: int,
     J: int,
     j_depth: int,
 ):
-    c0_table = luts[0]
-    c1_table = jnp.round((luts[1] - luts[0]) / float(1 << j_depth)).astype(DATATYPE)
-    if c0_table.ndim == 1:  # one shared table (size,) -> broadcast over N; else per-element (size, N)
-        c0_table = c0_table[:, None]
-        c1_table = c1_table[:, None]
+    c0_table, c1_table = _bior_tables(tables, widx, j_depth)
 
     x_u = jax.lax.bitcast_convert_type(x_open, jnp.uint64)
     two_J_mask = jnp.uint64((1 << J) - 1)
@@ -1150,17 +1178,14 @@ def _wave_bior_prob_r1_jit(
     x_lsb_sh: jnp.ndarray,
     s_dpf: jnp.ndarray,
     cw_dpf: jnp.ndarray,
-    luts: jnp.ndarray,
+    tables: jnp.ndarray,
+    widx: jnp.ndarray,
     bvr_sh: jnp.ndarray,
     party_id: int,
     J: int,
     j_depth: int,
 ):
-    c0_table = luts[0]
-    c1_table = jnp.round((luts[1] - luts[0]) / float(1 << j_depth)).astype(DATATYPE)
-    if c0_table.ndim == 1:  # one shared table (size,) -> broadcast over N; else per-element (size, N)
-        c0_table = c0_table[:, None]
-        c1_table = c1_table[:, None]
+    c0_table, c1_table = _bior_tables(tables, widx, j_depth)
 
     x_u = jax.lax.bitcast_convert_type(x_open, jnp.uint64)
     two_J_mask = jnp.uint64((1 << J) - 1)
@@ -1398,8 +1423,9 @@ def wave_haar_lut(x, lut, truncation=0, probabilistic=None):
         shape, J=J, j_depth=j_depth, mode="haar", device=x.device
     )
     x_open = comm.get().all_reduce(r_sh - x_flat, op="sum")
-    hat_both_sh = _wave_haar_r1_jit(
-        x_open, s_dpf, cw_dpf, lut_jax, bvr_sh, party_id, J, j_depth
+    hat_both_sh = _map_chunks(
+        lambda xo, s, cw, b: _wave_haar_r1_jit(xo, s, cw, lut_jax, b, party_id, J, j_depth),
+        int(x_open.shape[-1]), _lut_chunk(size), [x_open, s_dpf, cw_dpf, bvr_sh],
     )
     hat_both = comm.get().all_reduce(hat_both_sh, op="sum")
     y_sh = _wave_haar_r2_jit(hat_both, bvr_sh, is_rank0)
@@ -1447,8 +1473,10 @@ def wave_bior_lut(x, luts, truncation, probabilistic=None):
         if len(shape) == 0 or int(shape[0]) != K:
             raise ValueError(f"wave_bior_lut: got {K} tables but input leading dimension {shape[:1]}")
         n_per = int(x_flat.size) // K
-        idx = jnp.repeat(jnp.arange(K, dtype=jnp.int32), n_per)
-        luts_jax = jnp.transpose(luts_jax[idx], (1, 2, 0))  # (2, size, N)
+        widx = jnp.repeat(jnp.arange(K, dtype=jnp.int32), n_per)  # each element's table
+    else:
+        luts_jax = luts_jax[None]  # (1, 2, size): one shared table
+        widx = jnp.zeros((int(x_flat.size),), dtype=jnp.int32)
     if x_flat.size == 0:
         return Array.from_shares(
             jnp.zeros(shape, dtype=DATATYPE),
@@ -1475,8 +1503,9 @@ def wave_bior_lut(x, luts, truncation, probabilistic=None):
             shape, J=J, j_depth=0, mode="bior_prob", device=x.device
         )
         x_open = comm.get().all_reduce(r_sh - x_high_sh, op="sum")
-        hat_4_sh = _wave_bior_prob_r1_jit(
-            x_open, x_lsb_sh, s_dpf, cw_dpf, luts_jax, bvr_sh, party_id, J, j_depth
+        hat_4_sh = _map_chunks(
+            lambda xo, xl, s, cw, w, b: _wave_bior_prob_r1_jit(xo, xl, s, cw, luts_jax, w, b, party_id, J, j_depth),
+            int(x_open.shape[-1]), _lut_chunk(size), [x_open, x_lsb_sh, s_dpf, cw_dpf, widx, bvr_sh],
         )
         hat_4 = comm.get().all_reduce(hat_4_sh, op="sum")
         y_sh = _wave_bior_r2_jit(hat_4, bvr_sh, j_depth, is_rank0)
@@ -1499,20 +1528,12 @@ def wave_bior_lut(x, luts, truncation, probabilistic=None):
         bvr_sh,
     ) = provider.generate_wave_key(shape, J=J, j_depth=j_depth, mode="bior", device=x.device)
     x_open = comm.get().all_reduce(r_sh - x_flat, op="sum")
-    hat_4_sh = _wave_bior_r1_jit(
-        x_open,
-        r_lo_sh,
-        s_dpf,
-        cw_dpf,
-        s_dcf,
-        cw_dcf,
-        v_cw_dcf,
-        g_cw_dcf,
-        luts_jax,
-        bvr_sh,
-        party_id,
-        J,
-        j_depth,
+    hat_4_sh = _map_chunks(
+        lambda xo, rl, s, cw, sd, cwd, vd, gd, w, b: _wave_bior_r1_jit(
+            xo, rl, s, cw, sd, cwd, vd, gd, luts_jax, w, b, party_id, J, j_depth
+        ),
+        int(x_open.shape[-1]), _lut_chunk(size),
+        [x_open, r_lo_sh, s_dpf, cw_dpf, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, widx, bvr_sh],
     )
     hat_4 = comm.get().all_reduce(hat_4_sh, op="sum")
     y_sh = _wave_bior_r2_jit(hat_4, bvr_sh, j_depth, is_rank0)
