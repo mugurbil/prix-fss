@@ -7,6 +7,7 @@
 
 """Regression tests for bugs found in the second audit."""
 
+import os
 import unittest
 
 import numpy as np
@@ -556,6 +557,10 @@ def _prg_checks():
     }
 
 
+slow = unittest.skipIf(os.environ.get("PRIX_SLOW_TESTS", "1") == "0", "slow test (PRIX_SLOW_TESTS=0)")
+
+
+@slow
 class TestChaChaPRG(unittest.TestCase):
     """128-bit-seed ChaCha PRG for DPF/DCF trees (`cfg.mpc.fss_prg = "chacha"`)."""
 
