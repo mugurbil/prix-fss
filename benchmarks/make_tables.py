@@ -474,6 +474,17 @@ def dealer_tables(d):
         r = v["secure"]
         rows.append(f"| {key.replace('/', ' · ')} | {r['gen_s']:.2f} s | {r['bundle_mb_1p']:.0f} MB | {r['key_mb_1p_l128']:.0f} MB | "
                     f"{r['setup_mb_1p']:.0f} MB | {r['recv_s']:.2f} s | {r['prepare_s']:.2f} s | {r['online_s']:.2f} s | {r['rounds']} |")
+    tex_rows = []
+    for key, v in d.items():
+        if key.startswith("_") or "secure" not in v:
+            continue
+        r = v["secure"]
+        parts = key.split("/")
+        mode_label = parts[0]
+        block_label = parts[1].replace("_", "\\_") if len(parts) > 1 else ""
+        tex_rows.append(f"{mode_label} & {block_label} & {r['gen_s']:.2f} & {r['bundle_mb_1p']:.0f} & {r['setup_mb_1p']:.0f} & {r['recv_s']:.2f} & {r['online_s']:.2f} & {r['rounds']} \\\\")
+    tex_body = ("\\toprule\n\\textbf{Preset} & \\textbf{Block} & \\textbf{Dealer Gen. (s)} & \\textbf{Shipped (MB)} & \\textbf{Setup (MB)} & \\textbf{Receive (s)} & \\textbf{Online (s)} & \\textbf{Rounds} \\\\\n\\midrule\n" + "\n".join(tex_rows) + "\n\\bottomrule\n")
+    write(os.path.join(TABLES, "dealer.tex"), tabular("llrrrrrr", tex_body))
     notes = [f"2 parties, one block per inference, CPU (`{env.get('host')}`), cryptographic PRNGs (SipHash-2-4, ChaCha12), "
              f"medians of {env.get('n')} inferences, commit `{env.get('git_commit')}`. Receive and online times are on loopback."]
     for key, v in d.items():
