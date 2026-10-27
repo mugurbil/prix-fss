@@ -487,20 +487,27 @@ def md_fss_sublayers(d):
     return "\n".join(out)
 
 
-def md_fss_gpu(gpu, cpu):
+def md_fss_gpu(gpu, cpu, gpu_online=None, cpu_online=None):
     """CPU vs GPU block time per FSS variant (same protocols; rounds/bytes/MAE are device-independent)."""
     if gpu is None:
         return None
     keys = [c for c in FSS_COLS if c[0] in gpu and c[0] in (cpu or {})]
     env = env_of(gpu)
-    out = [f"GPU session: `{env.get('gpu')}` (Google Colab), JAX `{env.get('jax')}`, commit `{env.get('git_commit')}`, {env.get('repeats')} repeats, both parties on one GPU. CPU column: the session of §2.1/§2.2.", "",
+    gpu_name = env.get("gpu") or "GPU"
+    out = [f"GPU session: `{gpu_name}` (Google Colab), JAX `{env.get('jax')}`, commit `{env.get('git_commit')}`, {env.get('repeats')} repeats, both parties on one GPU. CPU column: the session of §2.1/§2.2.", "",
            "| Model | Metric | " + " | ".join(f"**{c[1]}**" for c in keys) + " |", "|---|---|" + "---:|" * len(keys)]
     for mod, label in [("bert_base", "`BERT-base` (12L)"), ("bert_large", "`BERT-large` (24L)"), ("gpt2_64", "`GPT-2` (12L, L=64)")]:
         G = [gpu[c[0]]["models"].get(mod) for c in keys]; C = [cpu[c[0]]["models"].get(mod) for c in keys]
         if any(p is None for p in G + C):
             continue
         out.append(f"| **{label}** | time, CPU (AMD EPYC 7B12, 24 vCPU) | " + " | ".join(f"{p['total_time_s']:.1f} s" for p in C) + " |")
-        out.append("| | time, GPU (Tesla T4) | " + " | ".join(f"{p['total_time_s']:.1f} s" for p in G) + " |")
+        if cpu_online and all(c[0] in cpu_online and mod in cpu_online[c[0]]["models"] for c in keys):
+            CO = [cpu_online[c[0]]["models"][mod] for c in keys]
+            out.append("| | online time, CPU | " + " | ".join(f"{p['total_time_s']:.1f} s" for p in CO) + " |")
+        out.append(f"| | time, GPU ({gpu_name}) | " + " | ".join(f"{p['total_time_s']:.1f} s" for p in G) + " |")
+        if gpu_online and all(c[0] in gpu_online and mod in gpu_online[c[0]]["models"] for c in keys):
+            GO = [gpu_online[c[0]]["models"][mod] for c in keys]
+            out.append(f"| | online time, GPU ({gpu_name}) | " + " | ".join(f"{p['total_time_s']:.1f} s" for p in GO) + " |")
         out.append("| | block MAE (GPU) | " + " | ".join(f"{p['mae']:.4f}" for p in G) + " |")
         if mod == "bert_base":
             for c, p in zip(keys, G):
@@ -778,7 +785,8 @@ def main():
     args = ap.parse_args()
     global tag_file
     cpu_path = args.cpu or (sorted(glob.glob(os.path.join(RES, "cpu_*.json")), key=os.path.getmtime) or [None])[-1]
-    gpu_path = args.gpu or (sorted(glob.glob(os.path.join(RES, "gpu_*.json")), key=os.path.getmtime) or [None])[-1]
+    t4_default = os.path.join(RES, "gpu_tesla_t4.json")
+    gpu_path = args.gpu or (t4_default if os.path.exists(t4_default) else (sorted(glob.glob(os.path.join(RES, "gpu_*.json")), key=os.path.getmtime) or [None])[-1])
     tag_file = {"cpu": os.path.basename(cpu_path) if cpu_path else "?", "gpu": os.path.basename(gpu_path) if gpu_path else "?"}
     cpu = json.load(open(cpu_path)) if cpu_path else None
     gpu = json.load(open(gpu_path)) if gpu_path else None
@@ -823,7 +831,7 @@ def main():
     ring_md = ring_sweep_tables(load("ring_sweep.json"))
     if ring_md:
         replace_block(docs_bench, "ring_sweep", ring_md)
-    fss_gpu_md = md_fss_gpu(load("fss_modes_gpu.json"), load("fss_modes_cpu.json"))
+    fss_gpu_md = md_fss_gpu(load("fss_modes_gpu.json"), load("fss_modes_cpu.json"), load("fss_modes_gpu_online.json"), load("fss_modes_cpu_online.json"))
     if fss_gpu_md:
         replace_block(docs_bench, "fss_gpu", fss_gpu_md)
         env = env_of(load("fss_modes_gpu.json"))
