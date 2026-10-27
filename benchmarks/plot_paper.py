@@ -201,7 +201,7 @@ def plot_fig4_fss_landscape():
         ("shaft", "SHAFT", PALETTE["shaft"]),
     ]
 
-    fig, ax = plt.subplots(figsize=(6.8, 4.2), dpi=300)
+    fig, ax = plt.subplots(figsize=(7.2, 4.4), dpi=300)
 
     pts = {}
     for key, label, color in presets:
@@ -219,12 +219,12 @@ def plot_fig4_fss_landscape():
 
     # Carefully tuned, non-overlapping callout anchors: (xytext, ha, va)
     offsets = {
-        "wave_det":  ((50, 45), "center", "top"),
-        "default":   ((54, 280), "center", "bottom"),
-        "sigma_ext": ((82, 330), "center", "bottom"),
-        "sigma":     ((98, 90), "left", "center"),
-        "shaft":     ((100, 950), "center", "bottom"),
-        "curl":      ((139, 580), "center", "bottom"),
+        "wave_det":  ((46, 20), "center", "bottom"),
+        "default":   ((48, 230), "center", "bottom"),
+        "sigma_ext": ((78, 300), "center", "bottom"),
+        "sigma":     ((100, 60), "left", "bottom"),
+        "shaft":     ((118, 876), "left", "center"),
+        "curl":      ((139, 360), "center", "top"),
     }
 
     for key, (rounds, online_mb, key_mb, label, color) in pts.items():
@@ -243,20 +243,35 @@ def plot_fig4_fss_landscape():
             zorder=6
         )
 
-    # Reference legend for bubble sizes in the upper right
-    for k_val, y_pos in [(500, 750), (1000, 660), (2000, 560)]:
-        s_ref = 50 + (k_val / 2100.0) * 200
-        ax.scatter([146], [y_pos], s=s_ref, color="#888888", alpha=0.5, edgecolors="#333333", zorder=3)
-        ax.text(150, y_pos, f"{k_val} MB key", va="center", fontsize=7.5, color="#555555")
-
-    ax.text(148, 830, "Bubble area:\nOffline key", ha="center", fontsize=8, fontweight="bold", color="#444444")
+    # Standard clean legend for bubble sizes in the upper left
+    legend_elements = [
+        plt.scatter([], [], s=50 + (500 / 2100.0) * 200, color="#888888", alpha=0.6, edgecolors="#222222", label="500 MB key"),
+        plt.scatter([], [], s=50 + (1000 / 2100.0) * 200, color="#888888", alpha=0.6, edgecolors="#222222", label="1,000 MB key"),
+        plt.scatter([], [], s=50 + (2000 / 2100.0) * 200, color="#888888", alpha=0.6, edgecolors="#222222", label="2,000 MB key"),
+    ]
+    leg = ax.legend(
+        handles=legend_elements,
+        loc="upper left",
+        bbox_to_anchor=(0.03, 0.97),
+        title="Bubble Area: Offline Key",
+        title_fontsize=8.5,
+        fontsize=8,
+        frameon=True,
+        facecolor="#ffffff",
+        edgecolor="#cccccc",
+        framealpha=0.95,
+        borderpad=0.6,
+        labelspacing=0.8,
+        handletextpad=1.0,
+    )
+    leg.get_title().set_fontweight("bold")
 
     ax.set_xlabel("Communication Rounds per Transformer Block (lower is better)", fontsize=9.5)
-    ax.set_ylabel("Online Communication Traffic per Block (2-Party, MB, lower is better)", fontsize=9.5)
+    ax.set_ylabel("Online Communication Traffic per Block (2-Party, MB)", fontsize=9.5)
     ax.set_title("Protocol Trade-Off Space on BERT-base Block (d=768, L=16)", fontweight="bold", fontsize=10.5)
     ax.grid(True, linestyle=":", alpha=0.6)
-    ax.set_xlim(42, 162)
-    ax.set_ylim(0, 1080)
+    ax.set_xlim(34, 168)
+    ax.set_ylim(0, 1050)
 
     plt.tight_layout()
     fig.savefig(os.path.join(FIGS, "fig4_fss_landscape.pdf"))
