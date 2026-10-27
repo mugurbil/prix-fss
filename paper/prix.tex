@@ -11,6 +11,10 @@
 \usepackage{tikz}
 \usetikzlibrary{shapes.geometric, arrows.meta, positioning, fit, calc}
 
+\makeatletter
+\setlength{\@fptop}{0pt}
+\makeatother
+
 \hypersetup{
     colorlinks=true,
     linkcolor=blue!70!black,
@@ -491,7 +495,7 @@ While $\mathsf{TruncPr}$ requires zero communication, applying it across large n
 
 Tables~\ref{tab:cpu_llm}--\ref{tab:a100_ops} provide complete measurements across all 75 benchmark configurations on CPU (AMD EPYC 7B12), Tesla T4 GPU, and NVIDIA A100 GPU.
 
-\begin{table}[h]
+\begin{table}[t]
 \centering
 \caption{End-to-end latency of Transformer blocks on CPU (AMD EPYC 7B12, 2 parties, loopback TCP, $L=16$).}
 \label{tab:cpu_llm}
@@ -508,7 +512,7 @@ Tables~\ref{tab:cpu_llm}--\ref{tab:a100_ops} provide complete measurements acros
 }
 \end{table}
 
-\begin{table}[h]
+\begin{table}[t]
 \centering
 \caption{Latency of elementary MPC primitives and nonlinearities on CPU (AMD EPYC 7B12).}
 \label{tab:cpu_ops}
@@ -523,7 +527,7 @@ Tables~\ref{tab:cpu_llm}--\ref{tab:a100_ops} provide complete measurements acros
 }
 \end{table}
 
-\begin{table}[h]
+\begin{table}[t]
 \centering
 \caption{End-to-end latency of Transformer blocks on NVIDIA Tesla T4 GPU (Google Colab, 2 parties).}
 \label{tab:gpu_llm}
@@ -540,7 +544,7 @@ Tables~\ref{tab:cpu_llm}--\ref{tab:a100_ops} provide complete measurements acros
 }
 \end{table}
 
-\begin{table}[h]
+\begin{table}[t]
 \centering
 \caption{Latency of elementary MPC primitives on NVIDIA Tesla T4 GPU.}
 \label{tab:gpu_ops}
@@ -555,7 +559,7 @@ Tables~\ref{tab:cpu_llm}--\ref{tab:a100_ops} provide complete measurements acros
 }
 \end{table}
 
-\begin{table}[h]
+\begin{table}[t]
 \centering
 \caption{End-to-end latency of Transformer blocks on NVIDIA A100 GPU (2 parties).}
 \label{tab:a100_llm}
@@ -572,7 +576,7 @@ Tables~\ref{tab:cpu_llm}--\ref{tab:a100_ops} provide complete measurements acros
 }
 \end{table}
 
-\begin{table}[h]
+\begin{table}[t]
 \centering
 \caption{Latency of elementary MPC primitives on NVIDIA A100 GPU.}
 \label{tab:a100_ops}
@@ -594,21 +598,21 @@ Tables~\ref{tab:cpu_llm}--\ref{tab:a100_ops} provide complete measurements acros
 
 Tables~\ref{tab:wave_primitives}--\ref{tab:wave_trunc_ablation} present fine-grained FSS primitive costs, key sizes, and truncation ablations.
 
-\begin{table}[h]
+\begin{table}[t]
 \centering
 \caption{Microbenchmarks of FSS primitives on CPU: communication rounds, traffic, key sizes, and execution latency.}
 \label{tab:wave_primitives}
 \resizebox{\textwidth}{!}{\input{tables/fss_primitives}}
 \end{table}
 
-\begin{table}[h]
+\begin{table}[t]
 \centering
 \caption{Offline preprocessing key sizes per layer across model configurations ($\lambda = 128$).}
 \label{tab:keysize}
 \resizebox{\textwidth}{!}{\input{tables/fss_keysize}}
 \end{table}
 
-\begin{table}[h]
+\begin{table}[t]
 \centering
 \caption{Ablation of deterministic vs.\ probabilistic truncation across FSS modes on \texttt{BERT-base}.}
 \label{tab:wave_trunc_ablation}
@@ -622,28 +626,28 @@ Tables~\ref{tab:wave_primitives}--\ref{tab:wave_trunc_ablation} present fine-gra
 
 Tables~\ref{tab:accuracy}--\ref{tab:attr} detail synthetic accuracy sweeps, modern Transformer architectures, real checkpoint evaluations, and root-cause failure attribution.
 
-\begin{table}[h]
+\begin{table}[t]
 \centering
 \caption{Numerical precision sweep across primitives: Mean Absolute Error (MAE) and maximum error vs.\ 64-bit float ground truth.}
 \label{tab:accuracy}
 \resizebox{\textwidth}{!}{\input{tables/accuracy}}
 \end{table}
 
-\begin{table}[h]
+\begin{table}[t]
 \centering
 \caption{Benchmark metrics on modern architectures (\texttt{ModernBERT} and \texttt{Llama} blocks).}
 \label{tab:modern}
 \resizebox{\textwidth}{!}{\input{tables/modern}}
 \end{table}
 
-\begin{table}[h]
+\begin{table}[t]
 \centering
 \caption{Full evaluation on real Hugging Face model checkpoints (Layer 6 output MAE and normalized error).}
 \label{tab:real_weights}
 \resizebox{\textwidth}{!}{\input{tables/real_weights}}
 \end{table}
 
-\begin{table}[h]
+\begin{table}[t]
 \centering
 \footnotesize
 \caption{Failure attribution analysis for real-checkpoint evaluation: identifying the architectural causes of out-of-domain failures.}
@@ -658,21 +662,21 @@ Tables~\ref{tab:accuracy}--\ref{tab:attr} detail synthetic accuracy sweeps, mode
 
 Tables~\ref{tab:prg}--\ref{tab:dealer} detail the computational cost of cryptographic PRNGs, ring width trade-offs, and standalone dealer performance.
 
-\begin{table}[h]
+\begin{table}[t]
 \centering
 \caption{Performance overhead of cryptographic PRNGs (ChaCha8, ChaCha12, ChaCha20) vs.\ SplitMix64 on FSS tree expansion.}
 \label{tab:prg}
 \input{tables/prg}
 \end{table}
 
-\begin{table}[h]
+\begin{table}[t]
 \centering
 \caption{Ring width sweep: comparing arithmetic validity and error bounds over $\mathbb{Z}_{2^{32}}$ vs.\ $\mathbb{Z}_{2^{64}}$.}
 \label{tab:ring_sweep}
 \input{tables/ring_sweep}
 \end{table}
 
-\begin{table}[h]
+\begin{table}[t]
 \centering
 \caption{Offline dealer performance: bundle generation time, file sizes, and TCP distribution latency.}
 \label{tab:dealer}
