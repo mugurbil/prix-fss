@@ -145,7 +145,7 @@ def plot_fig3_crypten_speedup():
         ("ModernBert (1-Block, seq=16)", "ModernBERT"),
     ]
 
-    fig, axes = plt.subplots(1, 3, figsize=(11.5, 3.2), sharey=True, dpi=300)
+    fig, axes = plt.subplots(1, 3, figsize=(11.5, 3.4), sharey=True, dpi=300)
     datasets = [(cpu, "CPU (AMD EPYC)"), (t4, "T4 GPU"), (a100, "A100 GPU")]
     modes = [("crypten", "CrypTen"), ("poly", "Poly"), ("shaft", "SHAFT"), ("curl", "Curl"), ("fission", "Fission")]
     mode_colors = [PALETTE["crypten"], PALETTE["poly"], PALETTE["shaft"], PALETTE["curl"], PALETTE["fission"]]
@@ -171,18 +171,21 @@ def plot_fig3_crypten_speedup():
 
         geomean = float(np.exp(np.mean(np.log(all_speedups))))
         ax.axhline(geomean, color="#d62728", linestyle="--", linewidth=1.2,
-                   label=f"Geomean ({geomean:.1f}x)" if ax_idx == 0 else "")
+                   label="Geomean" if ax_idx == 0 else "")
         ax.axhline(1.0, color="#888888", linestyle=":", linewidth=0.8)
 
-        ax.set_title(title, fontweight="bold")
+        ax.set_title(f"{title} ({geomean:.1f}x geomean)", fontweight="bold", pad=8)
         ax.set_xticks(x)
-        ax.set_xticklabels([m[1] for m in models], rotation=25, ha="right")
+        ax.set_xticklabels([m[1] for m in models], fontsize=8)
+        ax.set_ylim(0, 6.8)
         ax.grid(axis="y", linestyle=":", alpha=0.7)
         if ax_idx == 0:
             ax.set_ylabel("Speedup over CrypTen (x)")
 
-    axes[0].legend(loc="upper left", ncol=2, frameon=True, facecolor="#ffffff", edgecolor="#e0e0e0", fontsize=8)
-    plt.tight_layout()
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 0.99),
+               ncol=6, frameon=True, facecolor="#ffffff", edgecolor="#e0e0e0", fontsize=8.5)
+    plt.tight_layout(rect=[0, 0, 1, 0.91])
     fig.savefig(os.path.join(FIGS, "fig3_crypten_speedup.pdf"))
     plt.close(fig)
     print("Generated paper/figures/fig3_crypten_speedup.pdf")
