@@ -33,7 +33,7 @@ except ImportError:
     _scipy_erf = None
 
 from prix.config import cfg
-from prix.encoder import DATATYPE, resolve_device, to_jax
+from prix.encoder import DATATYPE, replicated_device, resolve_device, to_jax
 
 __all__ = ["LookupTables"]
 
@@ -107,7 +107,7 @@ class LookupTables:
     def _to_jax_lut(cls, arr, device=None):
         arr_i64 = jnp.asarray(cls._to_int64_np(arr), dtype=DATATYPE)
         if device is not None:
-            arr_i64 = jax.device_put(arr_i64, resolve_device(device))
+            arr_i64 = jax.device_put(arr_i64, replicated_device(device))
         return arr_i64
 
     _LUT_CACHE_VERSION = "v2"
@@ -191,7 +191,7 @@ class LookupTables:
             if cached is not None:
                 arr_i64 = jnp.asarray(cached, dtype=DATATYPE)
                 if device is not None:
-                    arr_i64 = jax.device_put(arr_i64, resolve_device(device))
+                    arr_i64 = jax.device_put(arr_i64, replicated_device(device))
                 cls._mem_cache[mem_key] = arr_i64
                 dict.__setitem__(cls.LUTs, name, arr_i64)
                 return
@@ -211,7 +211,7 @@ class LookupTables:
             cls._save_cached_lut(cpath, arr_np)
         arr_i64 = jnp.asarray(arr_np, dtype=DATATYPE)
         if device is not None:
-            arr_i64 = jax.device_put(arr_i64, resolve_device(device))
+            arr_i64 = jax.device_put(arr_i64, replicated_device(device))
         cls._mem_cache[mem_key] = arr_i64
         dict.__setitem__(cls.LUTs, name, arr_i64)
 
@@ -237,7 +237,7 @@ class LookupTables:
             if cached is not None:
                 arr_i64 = jnp.asarray(cached, dtype=DATATYPE)
                 if device is not None:
-                    arr_i64 = jax.device_put(arr_i64, resolve_device(device))
+                    arr_i64 = jax.device_put(arr_i64, replicated_device(device))
                 cls._mem_cache[mem_key] = arr_i64
                 dict.__setitem__(cls.LUTs, name, arr_i64)
                 return
@@ -280,7 +280,7 @@ class LookupTables:
             cls._save_cached_lut(cpath, arr_np)
         arr_i64 = jnp.asarray(arr_np, dtype=DATATYPE)
         if device is not None:
-            arr_i64 = jax.device_put(arr_i64, resolve_device(device))
+            arr_i64 = jax.device_put(arr_i64, replicated_device(device))
         cls._mem_cache[mem_key] = arr_i64
         dict.__setitem__(cls.LUTs, name, arr_i64)
 

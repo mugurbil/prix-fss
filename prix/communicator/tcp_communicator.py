@@ -212,17 +212,21 @@ class TCPCommunicator(DistributedCommunicator):
         tls=None,
         session=None,
         timeout=None,
+        num_streams=None,
     ):
         if cls._instance is not None:
             return
         cls._instance = cls(
             rank, world_size, evaluator_size=evaluator_size, init_ttp=init_ttp,
-            peers=peers, tls=tls, session=session, timeout=timeout,
+            peers=peers, tls=tls, session=session, timeout=timeout, num_streams=num_streams,
         )
 
     def __init__(self, rank, world_size, evaluator_size=0, init_ttp=False, peers=None,
-                 tls=None, session=None, timeout=None):
+                 tls=None, session=None, timeout=None, num_streams=None):
         super().__init__(rank, world_size, evaluator_size=evaluator_size, init_ttp=init_ttp)
+        if num_streams is None:
+            num_streams = int(os.environ.get("PRIX_TCP_STREAMS", "1") or "1")
+        self.num_streams = max(1, int(num_streams))
         peers = peers if peers is not None else os.environ.get("PRIX_PEERS")
         if not peers:
             raise ValueError("transport='tcp' needs `peers`: one 'host:port' per process (or PRIX_PEERS)")
@@ -442,6 +446,8 @@ class TCPCommunicator(DistributedCommunicator):
                 dev = next(iter(devs))
                 if dev != cls._default_device():
                     return dev
+            elif len(devs) > 1:
+                return array.sharding
         return None
 
     @staticmethod
@@ -454,6 +460,10 @@ class TCPCommunicator(DistributedCommunicator):
 
     def _device_put(self, arr, device):
         if isinstance(arr, np.ndarray):
+            if device is not None:
+                from prix.encoder import adapt_sharding
+
+                device = adapt_sharding(device, arr.shape)
             # device_put is about 2x faster than jnp.asarray for large host arrays.
             return jax.device_put(arr, device)
         return arr
@@ -472,9 +482,11 @@ class TCPCommunicator(DistributedCommunicator):
                 self._kv_put(self.rank, dst, payload)
         received = [payload if r == self.rank else self._kv_get(r, self.rank) for r in range(self.world_size)]
         if batched:
-            dev = self._get_device(array[0]) if len(array) else None
             return [
-                self._device_put(self._np_reduce([received[r][k] for r in range(self.world_size)], op), dev)
+                self._device_put(
+                    self._np_reduce([received[r][k] for r in range(self.world_size)], op),
+                    self._get_device(array[k]),
+                )
                 for k in range(len(payload))
             ]
         return self._device_put(self._np_reduce(received, op), self._get_device(array))
@@ -487,9 +499,11 @@ class TCPCommunicator(DistributedCommunicator):
             return None
         received = [payload if r == self.rank else self._kv_get(r, self.rank) for r in range(self.world_size)]
         if batched:
-            dev = self._get_device(array[0]) if len(array) else None
             return [
-                self._device_put(self._np_reduce([received[r][k] for r in range(self.world_size)], op), dev)
+                self._device_put(
+                    self._np_reduce([received[r][k] for r in range(self.world_size)], op),
+                    self._get_device(array[k]),
+                )
                 for k in range(len(payload))
             ]
         return self._device_put(self._np_reduce(received, op), self._get_device(array))

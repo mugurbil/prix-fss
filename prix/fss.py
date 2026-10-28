@@ -46,7 +46,7 @@ import numpy as np
 import prix.communicator as comm
 from prix import ringprobe
 from prix.config import cfg
-from prix.encoder import resolve_device, to_jax
+from prix.encoder import replicated_device, resolve_device, to_jax
 from prix.random import _sm64_raw
 
 DATATYPE = jnp.int64
@@ -59,7 +59,7 @@ def _pack_bits_1d_jit(padded_u64):
     """Packs a 1D uint64 array of length M (multiple of 64) with {0,1} values into M//64 uint64s."""
     blocks = (padded_u64 & jnp.uint64(1)).reshape(-1, 64)
     shifted = blocks << _BIT_SHIFTS_U64[None, :]
-    packed = jnp.bitwise_or.reduce(shifted, axis=1)
+    packed = jnp.sum(shifted, axis=1)
     return jax.lax.bitcast_convert_type(packed, DATATYPE)
 
 
@@ -95,9 +95,13 @@ def unpack_bits(packed_i64, shape):
 def reveal_packed_bits(bit_share):
     """Reveals a binary-shared {0, 1} tensor using 64-to-1 bit-packed all_reduce(op='bxor')."""
     shape = bit_share.shape
+    sharding = getattr(bit_share, "sharding", None)
     packed = pack_bits(bit_share)
     revealed_packed = comm.get().all_reduce(packed, op="bxor")
-    return unpack_bits(revealed_packed, shape)
+    out = unpack_bits(revealed_packed, shape)
+    if isinstance(sharding, jax.sharding.NamedSharding):
+        out = to_jax(out, device=sharding, dtype=DATATYPE)
+    return out
 
 
 @jax.jit
@@ -1393,7 +1397,7 @@ def wave_haar_lut(x, lut, truncation=0, probabilistic=None):
     if probabilistic is None:
         probabilistic = cfg.encoder.lut_indexing == "wave_prob"
 
-    lut_jax = to_jax(lut, device=x.device, dtype=DATATYPE)
+    lut_jax = to_jax(lut, device=replicated_device(x.device), dtype=DATATYPE)
     size = int(lut_jax.shape[0])
     J = int(round(np.log2(size)))
     if (1 << J) != size:
@@ -1455,7 +1459,7 @@ def wave_bior_lut(x, luts, truncation, probabilistic=None):
     if probabilistic is None:
         probabilistic = cfg.encoder.lut_indexing == "wave_prob"
 
-    luts_jax = to_jax(luts, device=x.device, dtype=DATATYPE)
+    luts_jax = to_jax(luts, device=replicated_device(x.device), dtype=DATATYPE)
     size = int(luts_jax.shape[-1])
     J = int(round(np.log2(size)))
     if (1 << J) != size:
@@ -1473,10 +1477,10 @@ def wave_bior_lut(x, luts, truncation, probabilistic=None):
         if len(shape) == 0 or int(shape[0]) != K:
             raise ValueError(f"wave_bior_lut: got {K} tables but input leading dimension {shape[:1]}")
         n_per = int(x_flat.size) // K
-        widx = jnp.repeat(jnp.arange(K, dtype=jnp.int32), n_per)  # each element's table
+        widx = to_jax(jnp.repeat(jnp.arange(K, dtype=jnp.int32), n_per), device=x.device, dtype=jnp.int32)
     else:
         luts_jax = luts_jax[None]  # (1, 2, size): one shared table
-        widx = jnp.zeros((int(x_flat.size),), dtype=jnp.int32)
+        widx = to_jax(jnp.zeros((int(x_flat.size),), dtype=jnp.int32), device=x.device, dtype=jnp.int32)
     if x_flat.size == 0:
         return Array.from_shares(
             jnp.zeros(shape, dtype=DATATYPE),

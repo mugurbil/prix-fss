@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""
+Quantized Mixed-Precision Linear Layers (`Int8Linear`) for PriX.
+
+Quantizes weights to symmetric per-channel INT8 ($W_q \in [-127, 127]$ with FP32 scale
+$s_c = \max_j |W_{c,j}| / 127$) and executes the inner matrix multiplication via 8-bit
+radix-256 limb decomposition with `jax.lax.dot_general(..., preferred_element_type=jnp.int32)`,
+unlocking GPU INT8 Tensor Cores and Cloud TPU INT8 MXUs while preserving exact $\mathbb{Z}_{2^{64}}$
+ring arithmetic before per-channel rescaling.
+"""
+
+import functools
+import math
+import jax
+import jax.numpy as jnp
+
+import prix
+from prix.encoder import DATATYPE
+from prix.nn.module import Linear, Module, _next_init_key
+
+
+@jax.jit
+def _int8_x_int64_matmul_jit(x_i64: jnp.ndarray, w_i8_t: jnp.ndarray) -> jnp.ndarray:
+    """
+    Exact ring matrix multiplication `x_i64 @ w_i8_t (mod 2^64)` where `w_i8_t` is already
+    `int8` in `[-127, 127]` and `x_i64` is decomposed into 8 signed radix-256 `int8` digits.
+    """
+    orig_shape = x_i64.shape
+    k_dim = orig_shape[-1]
+    n_dim = w_i8_t.shape[-1]
+    x_2d = x_i64.reshape(-1, k_dim)
+    u = jax.lax.bitcast_convert_type(x_2d, jnp.uint64)
+
+    digits = []
+    carry = jnp.uint64(0)
+    for _ in range(8):
+        v = (u & jnp.uint64(0xFF)) + carry
+        carry = (v >= jnp.uint64(128)).astype(jnp.uint64)
+        d = v.astype(jnp.int16) - (carry.astype(jnp.int16) << 8)
+        digits.append(d.astype(jnp.int8))
+        u = u >> jnp.uint64(8)
+
+    # Stack all 8 int8 digits of x along batch axis: (8, M, K) @ (K, N) -> (8, M, N) in int32
+    x_digits = jnp.stack(digits, axis=0)
+    prods_i32 = jax.lax.dot_general(
+        x_digits,
+        w_i8_t,
+        dimension_numbers=(((2,), (0,)), ((), ())),
+        preferred_element_type=jnp.int32,
+    )
+    prods_u64 = jax.lax.bitcast_convert_type(prods_i32.astype(jnp.int64), jnp.uint64)
+    shifts = jnp.arange(0, 64, 8, dtype=jnp.uint64)[:, None, None]
+    acc_u64 = jnp.sum(prods_u64 << shifts, axis=0)
+    out_i64 = jax.lax.bitcast_convert_type(acc_u64, DATATYPE)
+    return out_i64.reshape(orig_shape[:-1] + (n_dim,))
+
+
+def quantize_per_channel_int8(weight: jnp.ndarray):
+    """
+    Quantizes a 2D weight tensor `(out_features, in_features)` to symmetric per-channel `int8`
+    values in `[-127, 127]` and a 1D `float32` scale vector `(out_features,)`.
+    """
+    w = jnp.asarray(weight, dtype=jnp.float32)
+    max_abs = jnp.max(jnp.abs(w), axis=-1)
+    scale = jnp.where(max_abs > 0, max_abs / 127.0, jnp.float32(1.0 / 127.0))
+    w_q = jnp.clip(jnp.round(w / scale[:, None]), -127.0, 127.0).astype(jnp.int8)
+    return w_q, scale
+
+
+class Int8Linear(Module):
+    """
+    Per-channel INT8 weight-quantized Linear layer supporting both public quantized weights
+    (`encrypt_weights=False`, 0 rounds, INT8 MXU/TensorCore `dot_general`) and secret-shared
+    quantized weights (`encrypt_weights=True`, precision-0 integer matmul + per-channel scale).
+    """
+
+    def __init__(
+        self,
+        in_features: int,
+        out_features: int,
+        bias: bool = True,
+        encrypt_weights: bool = False,
+        weight=None,
+        bias_val=None,
+    ):
+        super().__init__()
+        self.in_features = int(in_features)
+        self.out_features = int(out_features)
+        self.encrypt_weights = bool(encrypt_weights)
+
+        bound = 1.0 / math.sqrt(max(1, self.in_features))
+        if weight is None:
+            weight = jax.random.uniform(
+                _next_init_key(),
+                (self.out_features, self.in_features),
+                dtype=jnp.float32,
+                minval=-bound,
+                maxval=bound,
+            )
+        w_q, w_scale = quantize_per_channel_int8(weight)
+        object.__setattr__(self, "w_int8", w_q)
+        object.__setattr__(self, "w_scale", w_scale)
+
+        if self.encrypt_weights:
+            self.register_parameter("weight_q", w_q.astype(jnp.float32))
+        if bias:
+            if bias_val is None:
+                bias_val = jax.random.uniform(
+                    _next_init_key(),
+                    (self.out_features,),
+                    dtype=jnp.float32,
+                    minval=-bound,
+                    maxval=bound,
+                )
+            self.register_parameter("bias", jnp.asarray(bias_val, dtype=jnp.float32))
+
+    @classmethod
+    def from_linear(cls, linear_mod: Linear, encrypt_weights: bool = False):
+        has_bias = "bias" in linear_mod._parameters and linear_mod.bias is not None
+        w = linear_mod.weight.get_plain_text() if isinstance(linear_mod.weight, prix.Array) else linear_mod.weight
+        b = (
+            (linear_mod.bias.get_plain_text() if isinstance(linear_mod.bias, prix.Array) else linear_mod.bias)
+            if has_bias
+            else None
+        )
+        return cls(
+            in_features=linear_mod.in_features,
+            out_features=linear_mod.out_features,
+            bias=has_bias,
+            encrypt_weights=encrypt_weights,
+            weight=w,
+            bias_val=b,
+        )
+
+    def encrypt(self, mode=True, src=0):
+        out = super().encrypt(mode=mode, src=src)
+        if mode and self.encrypt_weights and isinstance(getattr(self, "weight_q", None), prix.Array):
+            # Re-encode `weight_q` at precision=0 (exact integer shares in [-127, 127])
+            enc_q = prix.cryptensor(self.w_int8.astype(jnp.int64), src=src, precision=0)
+            enc_q._is_parameter = True
+            prix.provider.register_weight(enc_q)
+            if prix.comm.get().get_rank() == src:
+                enc_q._plain_encoded = self.w_int8.astype(DATATYPE)
+            self.set_parameter("weight_q", enc_q)
+        return out
+
+    def forward(self, x):
+        if isinstance(x, prix.Array):
+            if self.encrypt_weights:
+                w_t = self.weight_q.t()
+                prod_int = x.matmul(w_t)  # precision remains `x.precision` since `w_t.precision == 0`
+                out = prod_int * self.w_scale
+            else:
+                w_i8_t = jnp.swapaxes(self.w_int8, -1, -2)
+                raw_share = _int8_x_int64_matmul_jit(x.share, w_i8_t)
+                prod_int = prix.Array.from_shares(raw_share, precision=x.precision, device=x.device)
+                out = prod_int * self.w_scale
+            if "bias" in self._parameters and self.bias is not None:
+                out = out + self.bias
+            return out
+
+        w_dequant_t = jnp.swapaxes(self.w_int8.astype(jnp.float32) * self.w_scale[:, None], -1, -2)
+        out = jnp.matmul(x, w_dequant_t)
+        if "bias" in self._parameters and self.bias is not None:
+            b = self.bias.get_plain_text() if isinstance(self.bias, prix.Array) else self.bias
+            out = out + b
+        return out
+
+
+__all__ = ["Int8Linear", "quantize_per_channel_int8"]

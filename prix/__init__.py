@@ -39,7 +39,7 @@ from prix import autograd as _autograd
 from prix.autograd import enable_grad, is_grad_enabled, no_grad, set_grad_enabled
 
 _autograd.install()
-from prix import optim  # noqa: E402
+from prix import optim, rag, security, sharding  # noqa: E402
 from prix.io import load, load_from_party, load_shares, save, save_shares  # noqa: E402
 
 generators = {}

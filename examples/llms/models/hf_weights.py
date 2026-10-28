@@ -175,12 +175,203 @@ def set_weights(block, weights):
         *mods, pname = path.split(".")
         mod = block
         for m in mods:
-            mod = getattr(mod, m)
+            mod = mod[int(m)] if m.isdigit() else getattr(mod, m)
         old = mod._parameters[pname]
         if tuple(old.shape) != tuple(arr.shape):
             raise ValueError(f"{path}: checkpoint shape {arr.shape} != block shape {tuple(old.shape)}")
         mod.set_parameter(pname, jnp.asarray(arr, dtype=jnp.float32))
     return block
+
+
+# ----------------------------------------------------------------------------- Full-Model GLUE & ViT Classifiers
+GLUE_MODELS = {
+    "bert_tiny_sst2": ("M-FAC/bert-tiny-finetuned-sst2", "sst2", 2, None),
+    "bert_base_sst2": ("textattack/bert-base-uncased-SST-2", "sst2", 2, None),
+    "bert_base_mrpc": ("textattack/bert-base-uncased-MRPC", "mrpc", 2, None),
+    "bert_base_mnli": ("textattack/bert-base-uncased-MNLI", "mnli", 3, (1, 2, 0)),
+}
+
+GLUE_DATASETS = {
+    "sst2": ("SetFit/sst2", "dev.jsonl", ("text",)),
+    "mrpc": ("SetFit/mrpc", "validation.jsonl", ("text1", "text2")),
+    "mnli": ("SetFit/mnli", "validation_matched.jsonl", ("text1", "text2")),
+}
+
+
+def load_glue_dataset(task, max_samples=None):
+    """
+    Loads the official GLUE validation split for `task` ('sst2', 'mrpc', 'mnli')
+    from Hugging Face Hub via `hf_hub_download` + `pandas`.
+    """
+    import pandas as pd
+    from huggingface_hub import hf_hub_download
+
+    if task not in GLUE_DATASETS:
+        raise ValueError(f"Unknown GLUE task {task!r}. Choose from {list(GLUE_DATASETS)}")
+    ds_repo, fname, text_cols = GLUE_DATASETS[task]
+    path = hf_hub_download(ds_repo, fname, repo_type="dataset")
+    df = pd.read_json(path, lines=True)
+    if max_samples is not None and max_samples < len(df):
+        df = df.iloc[:max_samples].reset_index(drop=True)
+    return df, text_cols
+
+
+def load_bert_classifier(name_or_repo):
+    """
+    Loads a fine-tuned Hugging Face `BertForSequenceClassification` checkpoint into
+    PriX's `BertForSequenceClassification`, returning `(prix_model, tokenizer, hf_model, meta)`.
+    """
+    import torch
+    from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+    from examples.llms.models.bert import BertForSequenceClassification
+
+    if name_or_repo in GLUE_MODELS:
+        repo, task, num_labels, label_perm = GLUE_MODELS[name_or_repo]
+    else:
+        repo, task, num_labels, label_perm = name_or_repo, None, None, None
+
+    tok = AutoTokenizer.from_pretrained(repo)
+    hf_model = AutoModelForSequenceClassification.from_pretrained(repo, torch_dtype=torch.float32).eval()
+    cfg = hf_model.config
+    n_labels = int(num_labels if num_labels is not None else cfg.num_labels)
+    prix_model = BertForSequenceClassification(
+        vocab_size=int(cfg.vocab_size),
+        emb_size=int(cfg.hidden_size),
+        seq_len=int(cfg.max_position_embeddings),
+        n_heads=int(cfg.num_attention_heads),
+        n_layers=int(cfg.num_hidden_layers),
+        num_labels=n_labels,
+        eps=float(cfg.layer_norm_eps),
+    )
+
+    sd = hf_model.state_dict()
+    weights = {}
+    for k, v in sd.items():
+        if k == "bert.embeddings.position_ids":
+            continue
+        arr = _np(v)
+        if label_perm is not None and k in ("classifier.weight", "classifier.bias"):
+            arr = arr[list(label_perm)]
+        weights[k] = arr
+
+    set_weights(prix_model, weights)
+    meta = {
+        "name": name_or_repo,
+        "repo": repo,
+        "task": task,
+        "num_labels": n_labels,
+        "n_layers": int(cfg.num_hidden_layers),
+        "hidden_size": int(cfg.hidden_size),
+        "n_heads": int(cfg.num_attention_heads),
+        "eps": float(cfg.layer_norm_eps),
+        "label_perm": label_perm,
+    }
+    return prix_model, tok, hf_model, meta
+
+
+def load_vit_classifier(repo="google/vit-base-patch16-224", n_images=16):
+    """
+    Loads the full 12-layer Hugging Face `ViTForImageClassification` into `modern.ViTClassifier`,
+    returning `(prix_model, x_embeddings, ref_logits, ref_hidden_states, meta)`.
+    """
+    import torch
+    from PIL import Image
+    from transformers import ViTForImageClassification, ViTImageProcessor
+
+    hf_model = ViTForImageClassification.from_pretrained(
+        repo, torch_dtype=torch.float32, attn_implementation="eager"
+    ).eval()
+    proc = ViTImageProcessor.from_pretrained(repo)
+    eps = float(hf_model.config.layer_norm_eps)
+    n_layers = int(hf_model.config.num_hidden_layers)
+    prix_model = modern.ViTClassifier(
+        dim=int(hf_model.config.hidden_size),
+        n_heads=int(hf_model.config.num_attention_heads),
+        ffn_dim=int(hf_model.config.intermediate_size),
+        n_layers=n_layers,
+        num_labels=int(hf_model.config.num_labels),
+        eps=eps,
+    )
+
+    vit = hf_model.vit
+    w = {}
+    for i in range(n_layers):
+        if hasattr(vit, "layers"):
+            lay = vit.layers[i]
+            at, fc1, fc2 = lay.attention, lay.mlp.fc1, lay.mlp.fc2
+            q, k, v, o = at.q_proj, at.k_proj, at.v_proj, at.o_proj
+        else:
+            lay = vit.encoder.layer[i]
+            at = lay.attention
+            q, k, v, o = at.attention.query, at.attention.key, at.attention.value, at.output.dense
+            fc1, fc2 = lay.intermediate.dense, lay.output.dense
+        p = f"layers.{i}."
+        w.update({
+            p + "ln1.weight": _np(lay.layernorm_before.weight),
+            p + "ln1.bias": _np(lay.layernorm_before.bias),
+            p + "attn.q_proj.weight": _np(q.weight),
+            p + "attn.q_proj.bias": _np(q.bias),
+            p + "attn.k_proj.weight": _np(k.weight),
+            p + "attn.k_proj.bias": _np(k.bias),
+            p + "attn.v_proj.weight": _np(v.weight),
+            p + "attn.v_proj.bias": _np(v.bias),
+            p + "attn.out_proj.weight": _np(o.weight),
+            p + "attn.out_proj.bias": _np(o.bias),
+            p + "ln2.weight": _np(lay.layernorm_after.weight),
+            p + "ln2.bias": _np(lay.layernorm_after.bias),
+            p + "fc1.weight": _np(fc1.weight),
+            p + "fc1.bias": _np(fc1.bias),
+            p + "fc2.weight": _np(fc2.weight),
+            p + "fc2.bias": _np(fc2.bias),
+        })
+    w["layernorm.weight"] = _np(vit.layernorm.weight)
+    w["layernorm.bias"] = _np(vit.layernorm.bias)
+    w["classifier.weight"] = _np(hf_model.classifier.weight)
+    w["classifier.bias"] = _np(hf_model.classifier.bias)
+    set_weights(prix_model, w)
+
+    try:
+        import io
+        import urllib.request
+
+        base_img = Image.open(io.BytesIO(urllib.request.urlopen(IMAGE_URL, timeout=15).read())).convert("RGB")
+        source = IMAGE_URL
+    except Exception:  # noqa: BLE001
+        yy, xx = np.mgrid[0:224, 0:224]
+        base_img = Image.fromarray(
+            (127 + 120 * np.stack([np.sin(xx / 17), np.cos(yy / 23), np.sin((xx + yy) / 31)], -1)).astype(np.uint8)
+        )
+        source = "synthetic"
+
+    imgs = []
+    w_img, h_img = base_img.size
+    for idx in range(n_images):
+        if idx == 0:
+            imgs.append(base_img)
+        elif idx == 1:
+            imgs.append(base_img.transpose(Image.FLIP_LEFT_RIGHT))
+        else:
+            frac = 0.65 + 0.30 * ((idx % 7) / 6.0)
+            cw, ch = int(w_img * frac), int(h_img * frac)
+            ox = int((w_img - cw) * ((idx * 37) % 11) / 10.0)
+            oy = int((h_img - ch) * ((idx * 53) % 11) / 10.0)
+            crop = base_img.crop((ox, oy, ox + cw, oy + ch)).resize((224, 224))
+            if idx % 2 == 1:
+                crop = crop.transpose(Image.FLIP_LEFT_RIGHT)
+            imgs.append(crop)
+
+    with torch.no_grad():
+        px = proc(images=imgs, return_tensors="pt")["pixel_values"]
+        out = hf_model(pixel_values=px, output_hidden_states=True)
+        hs = out.hidden_states
+        x_emb = _np(hs[0])
+        ref_logits = _np(out.logits)
+        ref_hs = [_np(hs[i + 1]) for i in range(n_layers)]
+
+    meta = {"repo": repo, "source": source, "n_images": n_images, "n_layers": n_layers, "eps": eps}
+    del hf_model
+    return prix_model, x_emb, ref_logits, ref_hs, meta
 
 
 # ----------------------------------------------------------------------------- MoE (DeepSeek-V3 family)

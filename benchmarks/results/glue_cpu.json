@@ -1,0 +1,378 @@
+{
+  "_meta": {
+    "git": "71d73dd",
+    "date": "2026-10-28T00:43:35.310918+00:00",
+    "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+    "python": "3.13.15"
+  },
+  "runs": {
+    "bert_tiny_sst2_nfull_s64": {
+      "model": "bert_tiny_sst2",
+      "meta": {
+        "name": "bert_tiny_sst2",
+        "repo": "M-FAC/bert-tiny-finetuned-sst2",
+        "task": "sst2",
+        "num_labels": 2,
+        "n_layers": 2,
+        "hidden_size": 128,
+        "n_heads": 2,
+        "eps": 1e-12,
+        "label_perm": null
+      },
+      "seq_len": 64,
+      "n_samples": 872,
+      "plaintext_rel_err": 1.6100392602706818e-07,
+      "variants": {
+        "default": {
+          "n_samples": 872,
+          "batch_size": 32,
+          "plaintext_acc": 0.8279816513761468,
+          "task_acc": 0.8279816513761468,
+          "acc_delta": 0.0,
+          "agreement": 1.0,
+          "finite_frac": 1.0,
+          "logit_mae": 0.0024314464514203576,
+          "logit_nmae": 0.001512370945285174,
+          "logit_max_err": 0.024549245834350586,
+          "layer_mae": [
+            0.0029403673978311284,
+            0.002231431480668832
+          ],
+          "layer_nmae": [
+            0.0031976014911273606,
+            0.002704766451740469
+          ],
+          "total_time_s": 403.6950810289709,
+          "time_per_sample_s": 0.4629530745745079,
+          "rounds_per_batch": 163,
+          "online_bytes_1p_batch": 373395712.0,
+          "online_mb_per_sample": 11.668616,
+          "plaintext_rel_err": 1.6100392602706818e-07,
+          "norm_prescale_bits": {},
+          "plaintext_f1": 0.8279816513761468,
+          "task_f1": 0.8279816513761468
+        },
+        "wave_det": {
+          "n_samples": 872,
+          "batch_size": 32,
+          "plaintext_acc": 0.8279816513761468,
+          "task_acc": 0.8291284403669725,
+          "acc_delta": 0.0011467889908257645,
+          "agreement": 0.9873853211009175,
+          "finite_frac": 1.0,
+          "logit_mae": 0.05139836233638979,
+          "logit_nmae": 0.03197001923994125,
+          "logit_max_err": 0.6638095378875732,
+          "layer_mae": [
+            0.05932849236439869,
+            0.09420207836573982
+          ],
+          "layer_nmae": [
+            0.06451876584901342,
+            0.11418438049978104
+          ],
+          "total_time_s": 863.2734108689474,
+          "time_per_sample_s": 0.9899924436570497,
+          "rounds_per_batch": 145,
+          "online_bytes_1p_batch": 300485632.0,
+          "online_mb_per_sample": 9.390176,
+          "plaintext_rel_err": 1.6100392602706818e-07,
+          "norm_prescale_bits": {},
+          "plaintext_f1": 0.8279816513761468,
+          "task_f1": 0.830102622576967
+        },
+        "sigma": {
+          "n_samples": 872,
+          "batch_size": 32,
+          "plaintext_acc": 0.8279816513761468,
+          "task_acc": 0.8211009174311926,
+          "acc_delta": -0.006880733944954143,
+          "agreement": 0.9862385321100917,
+          "finite_frac": 1.0,
+          "logit_mae": 0.04664266877166859,
+          "logit_nmae": 0.02901195583378953,
+          "logit_max_err": 2.5935198068618774,
+          "layer_mae": [
+            0.025799569164869224,
+            0.017318033730488375
+          ],
+          "layer_nmae": [
+            0.028056609828037298,
+            0.020991563957991205
+          ],
+          "total_time_s": 857.2588421590626,
+          "time_per_sample_s": 0.9830950024759892,
+          "rounds_per_batch": 195,
+          "online_bytes_1p_batch": 363169536.0,
+          "online_mb_per_sample": 11.349048,
+          "plaintext_rel_err": 1.6100392602706818e-07,
+          "norm_prescale_bits": {},
+          "plaintext_f1": 0.8279816513761468,
+          "task_f1": 0.8206896551724138
+        },
+        "sigma_ext": {
+          "n_samples": 872,
+          "batch_size": 32,
+          "plaintext_acc": 0.8279816513761468,
+          "task_acc": 0.8222477064220184,
+          "acc_delta": -0.005733944954128378,
+          "agreement": 0.9873853211009175,
+          "finite_frac": 1.0,
+          "logit_mae": 0.04671602807682725,
+          "logit_nmae": 0.02905758566109807,
+          "logit_max_err": 2.36532461643219,
+          "layer_mae": [
+            0.0257468906098014,
+            0.017363003463376964
+          ],
+          "layer_nmae": [
+            0.02799932276031931,
+            0.02104607274569744
+          ],
+          "total_time_s": 768.6511328200577,
+          "time_per_sample_s": 0.8814806569037359,
+          "rounds_per_batch": 195,
+          "online_bytes_1p_batch": 363169536.0,
+          "online_mb_per_sample": 11.349048,
+          "plaintext_rel_err": 1.6100392602706818e-07,
+          "norm_prescale_bits": {},
+          "plaintext_f1": 0.8279816513761468,
+          "task_f1": 0.8216340621403913
+        },
+        "curl": {
+          "n_samples": 872,
+          "batch_size": 32,
+          "plaintext_acc": 0.8279816513761468,
+          "task_acc": 0.6731651376146789,
+          "acc_delta": -0.15481651376146788,
+          "agreement": 0.6685779816513762,
+          "finite_frac": 1.0,
+          "logit_mae": 1.4248538230494554,
+          "logit_nmae": 0.886265672024027,
+          "logit_max_err": 5.38762354850769,
+          "layer_mae": [
+            5.226491106624171,
+            20.834245716563345
+          ],
+          "layer_nmae": [
+            5.683723662639099,
+            25.25364070089558
+          ],
+          "total_time_s": 136.6098461439833,
+          "time_per_sample_s": 0.15666266759631112,
+          "rounds_per_batch": 305,
+          "online_bytes_1p_batch": 651042304.0,
+          "online_mb_per_sample": 20.345072,
+          "plaintext_rel_err": 1.6100392602706818e-07,
+          "norm_prescale_bits": {},
+          "plaintext_f1": 0.8279816513761468,
+          "task_f1": 0.7246376811594203
+        },
+        "shaft": {
+          "n_samples": 872,
+          "batch_size": 32,
+          "plaintext_acc": 0.8279816513761468,
+          "task_acc": 0.8096330275229358,
+          "acc_delta": -0.01834862385321101,
+          "agreement": 0.9013761467889908,
+          "finite_frac": 1.0,
+          "logit_mae": 0.6435398973498938,
+          "logit_nmae": 0.4002847943927514,
+          "logit_max_err": 3.0008351802825928,
+          "layer_mae": [
+            0.4456811782005029,
+            0.3502690763526525
+          ],
+          "layer_nmae": [
+            0.4846709975877559,
+            0.4245687376055169
+          ],
+          "total_time_s": 221.93159267306328,
+          "time_per_sample_s": 0.2545087071938799,
+          "rounds_per_batch": 223,
+          "online_bytes_1p_batch": 1693555712.0,
+          "online_mb_per_sample": 52.923616,
+          "plaintext_rel_err": 1.6100392602706818e-07,
+          "norm_prescale_bits": {},
+          "plaintext_f1": 0.8279816513761468,
+          "task_f1": 0.8130630630630631
+        },
+        "poly": {
+          "n_samples": 872,
+          "batch_size": 32,
+          "plaintext_acc": 0.8279816513761468,
+          "task_acc": 0.8119266055045872,
+          "acc_delta": -0.016055045871559592,
+          "agreement": 0.9059633027522935,
+          "finite_frac": 1.0,
+          "logit_mae": 0.6288035332925891,
+          "logit_nmae": 0.3911187077506239,
+          "logit_max_err": 2.9430043697357178,
+          "layer_mae": [
+            0.44299042743527217,
+            0.34829959772350294
+          ],
+          "layer_nmae": [
+            0.4817448501051317,
+            0.4221814898814923
+          ],
+          "total_time_s": 247.19297529000323,
+          "time_per_sample_s": 0.28347818267202207,
+          "rounds_per_batch": 391,
+          "online_bytes_1p_batch": 1671732224.0,
+          "online_mb_per_sample": 52.241632,
+          "plaintext_rel_err": 1.6100392602706818e-07,
+          "norm_prescale_bits": {},
+          "plaintext_f1": 0.8279816513761468,
+          "task_f1": 0.8148984198645598
+        },
+        "crypten": {
+          "n_samples": 872,
+          "batch_size": 32,
+          "plaintext_acc": 0.8279816513761468,
+          "task_acc": 0.5091743119266054,
+          "acc_delta": -0.3188073394495413,
+          "agreement": 0.5068807339449541,
+          "finite_frac": 1.0,
+          "logit_mae": 1418752891.9583404,
+          "logit_nmae": 882470864.6508276,
+          "logit_max_err": 4123934207.696614,
+          "layer_mae": [
+            1394397462.5010571,
+            1423888650.0906258
+          ],
+          "layer_nmae": [
+            1516384452.026788,
+            1725926287.7409947
+          ],
+          "total_time_s": 235.1558877340285,
+          "time_per_sample_s": 0.2696741831812254,
+          "rounds_per_batch": 442,
+          "online_bytes_1p_batch": 1221925888.0,
+          "online_mb_per_sample": 38.185184,
+          "plaintext_rel_err": 1.6100392602706818e-07,
+          "norm_prescale_bits": {},
+          "plaintext_f1": 0.8279816513761468,
+          "task_f1": 0.5069124423963134
+        }
+      }
+    },
+    "bert_base_sst2_n128_s64": {
+      "model": "bert_base_sst2",
+      "meta": {
+        "name": "bert_base_sst2",
+        "repo": "textattack/bert-base-uncased-SST-2",
+        "task": "sst2",
+        "num_labels": 2,
+        "n_layers": 12,
+        "hidden_size": 768,
+        "n_heads": 12,
+        "eps": 1e-12,
+        "label_perm": null
+      },
+      "seq_len": 64,
+      "n_samples": 128,
+      "plaintext_rel_err": 1.44328525312796e-06,
+      "variants": {
+        "default": {
+          "n_samples": 128,
+          "batch_size": 16,
+          "plaintext_acc": 0.9453125,
+          "task_acc": 0.9453125,
+          "acc_delta": 0.0,
+          "agreement": 1.0,
+          "finite_frac": 1.0,
+          "logit_mae": 0.003328854843857698,
+          "logit_nmae": 0.0011071643065270983,
+          "logit_max_err": 0.03317815065383911,
+          "layer_mae": [
+            0.0008430839234832035,
+            0.0014234760647263995,
+            0.0016796532972390456,
+            0.0020360816692129254,
+            0.002384203231433646,
+            0.0027526851545559955,
+            0.00307695264259788,
+            0.0035080382767833785,
+            0.003774283685575331,
+            0.0037348592269925026,
+            0.003629098127521552,
+            0.002313624953357582
+          ],
+          "layer_nmae": [
+            0.0021345493457171614,
+            0.0034325535976591505,
+            0.00427873675248758,
+            0.004774931593959378,
+            0.005398183838518929,
+            0.005782198711323747,
+            0.006240633239323087,
+            0.006727338588148741,
+            0.007120459308034251,
+            0.006884429109444123,
+            0.006414003424098981,
+            0.005619721394186608
+          ],
+          "total_time_s": 1676.947929505026,
+          "time_per_sample_s": 13.101155699258015,
+          "rounds_per_batch": 863,
+          "online_bytes_1p_batch": 6482242176.0,
+          "online_mb_per_sample": 405.140136,
+          "plaintext_rel_err": 1.44328525312796e-06,
+          "norm_prescale_bits": {},
+          "plaintext_f1": 0.9369369369369369,
+          "task_f1": 0.9369369369369369
+        },
+        "wave_det": {
+          "n_samples": 128,
+          "batch_size": 16,
+          "plaintext_acc": 0.9453125,
+          "task_acc": 0.4296875,
+          "acc_delta": -0.515625,
+          "agreement": 0.4375,
+          "finite_frac": 1.0,
+          "logit_mae": 3.2116892306803493,
+          "logit_nmae": 1.0681954746173261,
+          "logit_max_err": 5.637032747268677,
+          "layer_mae": [
+            0.23484408527345332,
+            0.3105678511501922,
+            0.3138414406710927,
+            0.41321292136578264,
+            0.6149389896530153,
+            0.7638483620235675,
+            0.7309069899110711,
+            0.6697000583476281,
+            0.6087293104600633,
+            0.587616585063435,
+            0.617743167565625,
+            0.5916667587002911
+          ],
+          "layer_nmae": [
+            0.5945864635811455,
+            0.7488996978588208,
+            0.7994774331466948,
+            0.9690492592197648,
+            1.3923115579471739,
+            1.6045144164886662,
+            1.4824155539298378,
+            1.2842787591070701,
+            1.1484118963564107,
+            1.08314784508235,
+            1.0917882770741199,
+            1.4371397305651274
+          ],
+          "total_time_s": 2674.1783856379334,
+          "time_per_sample_s": 20.892018637796355,
+          "rounds_per_batch": 765,
+          "online_bytes_1p_batch": 5185609216.0,
+          "online_mb_per_sample": 324.100576,
+          "plaintext_rel_err": 1.44328525312796e-06,
+          "norm_prescale_bits": {},
+          "plaintext_f1": 0.9369369369369369,
+          "task_f1": 0.6010928961748634
+        }
+      }
+    }
+  }
+}
