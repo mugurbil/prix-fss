@@ -385,10 +385,10 @@ The prefix acceptance mask $[\mu_k]$ is computed in $O(1)$ MPC rounds using batc
 
 \subsection{Hybrid BFV Homomorphic Encryption Backend}
 \label{sec:he_linear}
-For deployments where offline Beaver triple dealer communication is constrained, PriX integrates an optional hybrid Homomorphic Encryption (HE) linear layer backend based on the Brakerski--Fan--Vercauteren (BFV) scheme.
+For deployments where offline Beaver triple dealer communication is constrained, PriX integrates an optional hybrid Homomorphic Encryption (HE) linear layer backend based on the Brakerski--Fan--Vercauteren (BFV) scheme~\cite{brakerski2012fully,fan2012somewhat}, adopting the hybrid 2PC inference architecture pioneered in BOLT~\cite{pang2024bolt}, Cheetah~\cite{huang2022cheetah}, and Gazelle~\cite{juvekar2018gazelle}.
 In this hybrid mode (\texttt{mpc.he\_linear: True}), linear projection layers (such as QKV projections and MLP dense layers) are evaluated homomorphically over the polynomial ring $R_q = \mathbb{Z}_q[X] / (X^N + 1)$ with cyclotomic degree $N$ and coefficient modulus $q$.
 The client (Party 0) encrypts its input activation vector $[x]_0$ into BFV ciphertexts $\mathsf{ct} \leftarrow \mathsf{Enc}_{pk}([x]_0)$ and transmits them to the server (Party 1) in a single network round.
-The server evaluates the linear weights homomorphically:
+The server evaluates the linear weights homomorphically via vectorized limb-decomposed BLAS GEMM over $R_q$:
 \begin{equation}
     \mathsf{ct}' = \mathsf{ct} \odot W^T - \Delta \cdot r,
 \end{equation}

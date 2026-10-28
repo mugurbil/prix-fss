@@ -113,7 +113,7 @@ mpc:
   fss_prg_rounds: 12       # ChaCha rounds when fss_prg == "chacha" (8 | 12 | 20)
   protocol: "fss"
   fss_bits: 48   # effective bit-width for FSS comparisons (SIGMA Sec. 5.4.1): exact for |x| < 2^(fss_bits-2), i.e. |x| < 2^30 at f=16; -24% PRG calls vs. 64
-  he_linear: True # Hybrid HE-MPC linear layer evaluation via BFV SIMD homomorphic matmul
+  he_linear: True # Hybrid HE-MPC linear layer evaluation via BFV homomorphic matmul (BOLT, IEEE S&P 2024; Cheetah, USENIX Security 2022)
 nn:
   dpsmpc:
     protocol: "layer_estimation"
