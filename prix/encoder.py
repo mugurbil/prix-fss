@@ -43,10 +43,10 @@ def _default_device():
 
 @functools.lru_cache(maxsize=64)
 def resolve_device(device):
-    """Resolve a device specification (None, str, or jax.Device) to a jax.Device or None."""
+    """Resolve a device specification (None, str, jax.Device, or jax.sharding.Sharding)."""
     if device is None:
         return None
-    if isinstance(device, jax.Device):
+    if isinstance(device, (jax.Device, jax.sharding.Sharding)):
         return device
     if isinstance(device, str):
         dev_str = device.lower()
@@ -61,21 +61,81 @@ def resolve_device(device):
     return device
 
 
+def replicated_device(device):
+    """Returns a replicated `NamedSharding(mesh, P())` when `device` is a `NamedSharding`, else `resolve_device(device)`."""
+    dev = resolve_device(device)
+    if isinstance(dev, jax.sharding.NamedSharding):
+        return jax.sharding.NamedSharding(dev.mesh, jax.sharding.PartitionSpec())
+    return dev
+
+
+def adapt_sharding(device, shape):
+    """Adapts a `jax.sharding.Sharding` (or `jax.Device`) so it is compatible with `shape`."""
+    dev = resolve_device(device)
+    if dev is None or isinstance(dev, jax.Device):
+        return dev
+    if isinstance(dev, jax.sharding.NamedSharding):
+        ndim = len(shape)
+        spec = tuple(dev.spec)
+        mesh = dev.mesh
+        if ndim == 0:
+            return jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec())
+        if ndim == 1:
+            for axis_spec in spec:
+                if axis_spec is not None:
+                    axes = axis_spec if isinstance(axis_spec, tuple) else (axis_spec,)
+                    div = 1
+                    for a in axes:
+                        div *= int(mesh.shape[a])
+                    if shape[0] % div == 0:
+                        return jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec(axis_spec))
+            return jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec())
+        if ndim > len(spec):
+            cand = spec + (None,) * (ndim - len(spec))
+        elif ndim < len(spec):
+            cand = spec[-ndim:]
+            if all(x is None for x in cand):
+                non_none = [x for x in spec if x is not None]
+                if non_none:
+                    cand = (None,) * (ndim - 1) + (non_none[0],)
+        else:
+            cand = spec
+        valid_spec = []
+        for dim_len, axis_spec in zip(shape, cand):
+            if axis_spec is None:
+                valid_spec.append(None)
+            else:
+                axes = axis_spec if isinstance(axis_spec, tuple) else (axis_spec,)
+                div = 1
+                for a in axes:
+                    div *= int(mesh.shape[a])
+                valid_spec.append(axis_spec if (dim_len % div == 0) else None)
+        if all(x is None for x in valid_spec):
+            return jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec())
+        return jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec(*valid_spec))
+    return dev
+
+
 def to_jax(arr, device=None, dtype=DATATYPE):
-    """Convert an array to a JAX array on `device` without redundant device_put calls."""
+    """Convert an array to a JAX array on `device` (or `Sharding`) without redundant device_put calls."""
     if isinstance(arr, jnp.ndarray):
         if arr.dtype != dtype:
             arr = arr.astype(dtype)
         if device is not None:
-            dev = resolve_device(device)
+            dev = adapt_sharding(device, arr.shape)
             if dev is not None and dev != _default_device():
-                arr = jax.device_put(arr, dev)
+                if isinstance(dev, jax.sharding.Sharding):
+                    if arr.sharding != dev:
+                        arr = jax.device_put(arr, dev)
+                elif len(arr.devices()) != 1 or next(iter(arr.devices())) != dev:
+                    arr = jax.device_put(arr, dev)
         return arr
+    arr_np = np.asarray(arr, dtype=dtype)
     if device is not None:
-        dev = resolve_device(device)
+        dev = adapt_sharding(device, arr_np.shape)
         if dev is not None and dev != _default_device():
-            return jax.device_put(np.asarray(arr, dtype=dtype), dev)
-    return jnp.asarray(arr, dtype=dtype)
+            return jax.device_put(arr_np, dev)
+    return jnp.asarray(arr_np, dtype=dtype)
 
 
 def encode(x, precision=None, device=None):

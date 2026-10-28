@@ -245,6 +245,29 @@ class ViTBlock(nn.Module):
         return x + self.fc2(_act(self.fc1(self.ln2(x)), "gelu"))
 
 
+class ViTClassifier(nn.Module):
+    """Full 12-layer ViT-B/16 image classifier (12 ViTBlocks + final LayerNorm + classifier head)."""
+
+    def __init__(self, dim=768, n_heads=12, ffn_dim=3072, n_layers=12, num_labels=1000, eps=1e-12):
+        super().__init__()
+        self.layers = nn.ModuleList([ViTBlock(dim, n_heads, ffn_dim, eps=eps) for _ in range(n_layers)])
+        self.layernorm = nn.LayerNorm(dim, eps=eps)
+        self.classifier = nn.Linear(dim, num_labels)
+
+    def forward(self, x, return_hidden_states=False):
+        hidden_states = []
+        for layer in self.layers:
+            x = layer(x)
+            if return_hidden_states:
+                hidden_states.append(x)
+        normed = self.layernorm(x)
+        cls_token = normed[:, 0]
+        logits = self.classifier(cls_token)
+        if return_hidden_states:
+            return logits, hidden_states
+        return logits
+
+
 # name -> (factory(n_layers), d_model, default sequence length, layers in the full model, label)
 MODERN_BLOCKS = {
     "gemma3_270m": (lambda n=1: DecoderStack(GEMMA3_270M, n), 640, 128, 18, "Gemma 3 270M"),

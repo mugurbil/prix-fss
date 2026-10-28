@@ -260,12 +260,17 @@ class Module:
             for name, param in list(self._parameters.items()):
                 if mode:
                     if not isinstance(param, prix.Array):
-                        enc_param = prix.cryptensor(param, src=src, device=dev)
+                        param_dev = dev
+                        if param_dev is None and isinstance(param, jax.Array):
+                            sh = getattr(param, "sharding", None)
+                            if isinstance(sh, jax.sharding.NamedSharding) or len(param.devices()) > 1:
+                                param_dev = sh
+                        enc_param = prix.cryptensor(param, src=src, device=param_dev)
                         enc_param._is_parameter = True
                         prix.provider.register_weight(enc_param)
                         if param is not None and prix.comm.get().get_rank() == src:
                             enc_param._plain_encoded = prix.encoder.encode(
-                                param, precision=enc_param.precision, device=dev
+                                param, precision=enc_param.precision, device=param_dev
                             )
                         self.set_parameter(name, enc_param)
                 else:
@@ -275,7 +280,12 @@ class Module:
             for name, buffer in list(self._buffers.items()):
                 if mode:
                     if isinstance(buffer, (jnp.ndarray, np.ndarray)):
-                        self.set_buffer(name, prix.cryptensor(buffer, src=src, device=dev))
+                        buf_dev = dev
+                        if buf_dev is None and isinstance(buffer, jax.Array):
+                            sh = getattr(buffer, "sharding", None)
+                            if isinstance(sh, jax.sharding.NamedSharding) or len(buffer.devices()) > 1:
+                                buf_dev = sh
+                        self.set_buffer(name, prix.cryptensor(buffer, src=src, device=buf_dev))
                 else:
                     if isinstance(buffer, prix.Array):
                         self.set_buffer(name, buffer.get_plain_text())

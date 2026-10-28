@@ -53,8 +53,60 @@ from .module import (
 
 from .from_jax import from_jax
 from .from_pytorch import from_pytorch
+from .flash_attention import (
+    FlashMultiheadAttention,
+    coalesced_linear,
+    tiled_online_softmax,
+)
+from .generation import (
+    CachedCausalAttention,
+    CachedDecoderBlock,
+    CachedDecoderLM,
+    KVCache,
+    MLAKVCache,
+    generate_cached,
+    speculative_decode,
+)
+from .lora import (
+    LoRALinear,
+    inject_lora,
+    lora_parameters,
+)
+from .quantized import (
+    Int8Linear,
+    quantize_per_channel_int8,
+)
+from .sharded import (
+    ColumnParallelLinear,
+    ParallelFFN,
+    ParallelMultiheadAttention,
+    RowParallelLinear,
+    ShardedMoE,
+    shard_model_tp,
+)
 
 __all__ = [
+    "FlashMultiheadAttention",
+    "coalesced_linear",
+    "tiled_online_softmax",
+    "KVCache",
+    "MLAKVCache",
+    "CachedCausalAttention",
+    "CachedDecoderBlock",
+    "CachedDecoderLM",
+    "generate_cached",
+    "speculative_decode",
+    "LoRALinear",
+    "inject_lora",
+    "lora_parameters",
+    "Int8Linear",
+    "quantize_per_channel_int8",
+    "ColumnParallelLinear",
+    "RowParallelLinear",
+    "ParallelMultiheadAttention",
+    "ParallelFFN",
+    "ShardedMoE",
+    "shard_model_tp",
     "from_jax",
     "MoE",
     "MLAttention",

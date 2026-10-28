@@ -137,6 +137,8 @@ class InProcessCommunicator(Communicator):
                 dev = next(iter(devs))
                 if dev != cls._default_device():
                     return dev
+            elif len(devs) > 1:
+                return array.sharding
         return None
 
     @staticmethod
@@ -156,7 +158,9 @@ class InProcessCommunicator(Communicator):
     def _from_transport(payload, device=None):
         if isinstance(payload, np.ndarray):
             if device is not None:
-                return jax.device_put(payload, device)
+                from prix.encoder import adapt_sharding
+
+                return jax.device_put(payload, adapt_sharding(device, payload.shape))
             return jnp.asarray(payload)
         return payload
 
@@ -284,12 +288,11 @@ class InProcessCommunicator(Communicator):
             ordered = [gathered[r] for r in range(self.world_size)]
             if batched:
                 num_items = len(array)
-                dev = self._get_device(array[0]) if num_items > 0 else None
                 return [
                     self._reduce_arrays(
                         [ordered[r][k] for r in range(self.world_size)],
                         op=op,
-                        device=dev,
+                        device=self._get_device(array[k]),
                     )
                     for k in range(num_items)
                 ]
@@ -348,15 +351,14 @@ class InProcessCommunicator(Communicator):
                         flat_res = self._my_shm[slot, :total_n] ^ self._peer_shm[peer_slot, :total_n]
                     else:
                         raise NotImplementedError(f"Unsupported reduction op: {op}")
-                    dev = self._get_device(array[0]) if len(array) > 0 else None
                     out = []
                     offset = 0
-                    for p in payload:
+                    for k, p in enumerate(payload):
                         sz = p.size
                         out.append(
                             self._from_transport(
                                 flat_res[offset : offset + sz].reshape(p.shape),
-                                device=dev,
+                                device=self._get_device(array[k]),
                             )
                         )
                         offset += sz

@@ -5,8 +5,11 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
+import ctypes
 import functools
+import os
 import secrets
+import subprocess
 
 import jax
 import jax.numpy as jnp
@@ -17,7 +20,80 @@ from prix.encoder import DATATYPE, resolve_device, to_jax, use_fused_kernels
 
 
 def _use_siphash():
-    return getattr(getattr(cfg, "mpc", None), "prng", "splitmix64") in ("siphash24", "siphash", "crypto")
+    return getattr(getattr(cfg, "mpc", None), "prng", "splitmix64") in (
+        "siphash24",
+        "siphash",
+        "crypto",
+        "aes128",
+        "aes_ni",
+        "aes",
+    )
+
+
+def _use_aes_ni():
+    return getattr(getattr(cfg, "mpc", None), "prng", "splitmix64") in ("aes128", "aes_ni", "aes")
+
+
+_AES_LIB = None
+
+
+def _get_aes_lib():
+    """Loads (or auto-compiles) the x86-64 AES-NI shared library `libprix_aes.so`."""
+    global _AES_LIB
+    if _AES_LIB is not None:
+        return _AES_LIB
+    csrc_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "csrc")
+    so_path = os.path.join(csrc_dir, "libprix_aes.so")
+    c_path = os.path.join(csrc_dir, "aes_prng.c")
+    if not os.path.exists(so_path) and os.path.exists(c_path):
+        try:
+            subprocess.run(
+                ["gcc", "-O3", "-maes", "-msse2", "-fPIC", "-shared", c_path, "-o", so_path],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            _AES_LIB = False
+            return _AES_LIB
+    if os.path.exists(so_path):
+        try:
+            lib = ctypes.CDLL(so_path)
+            lib.prix_aes128_ctr_u64.argtypes = [
+                ctypes.c_uint64,
+                ctypes.c_uint64,
+                ctypes.c_uint64,
+                ctypes.POINTER(ctypes.c_uint64),
+                ctypes.c_size_t,
+            ]
+            lib.prix_aes128_ctr_u64.restype = None
+            _AES_LIB = lib
+            return _AES_LIB
+        except Exception:
+            pass
+    _AES_LIB = False
+    return _AES_LIB
+
+
+def aes128_ctr_np(seed_u64, offset_u64, shape):
+    """Hardware-accelerated AES-128-CTR PRNG using x86-64 AES-NI intrinsics (`libprix_aes.so`)."""
+    shape = tuple(shape) if isinstance(shape, (tuple, list)) else ((int(shape),) if isinstance(shape, int) else ())
+    n = int(np.prod(shape)) if len(shape) > 0 else 1
+    lib = _get_aes_lib()
+    if not lib:
+        return _siphash24_np(seed_u64, offset_u64, shape)
+    out = np.empty(n, dtype=np.uint64)
+    k0 = int(seed_u64) & 0xFFFFFFFFFFFFFFFF
+    k1 = k0 ^ 0x9E3779B97F4A7C15
+    c = int(offset_u64) & 0xFFFFFFFFFFFFFFFF
+    lib.prix_aes128_ctr_u64(
+        ctypes.c_uint64(k0),
+        ctypes.c_uint64(k1),
+        ctypes.c_uint64(c),
+        out.ctypes.data_as(ctypes.POINTER(ctypes.c_uint64)),
+        ctypes.c_size_t(n),
+    )
+    return out.reshape(shape)
 
 
 def _sm64_np(seed_u64, offset_u64, shape):
@@ -100,6 +176,8 @@ class PRNGGenerator:
         n = int(np.prod(shape)) if len(shape) > 0 else 1
         c = self._counter
         self._counter += n
+        if _use_aes_ni():
+            return aes128_ctr_np(self._seed_u64, c, shape)
         if _use_siphash():
             return _siphash24_np(self._seed_u64, c, shape)
         return _sm64_np(self._seed_u64, c, shape)

@@ -16,8 +16,19 @@ import numpy as np
 import prix.communicator as comm
 from prix import ringprobe
 from prix.config import cfg
-from prix.encoder import DATATYPE, FixedPointEncoder, decode, encode, resolve_device, to_jax, use_fused_kernels
+from prix.encoder import (
+    DATATYPE,
+    FixedPointEncoder,
+    adapt_sharding,
+    decode,
+    encode,
+    replicated_device,
+    resolve_device,
+    to_jax,
+    use_fused_kernels,
+)
 from prix.provider import _eval_ring_op, _int64_matmul, get_default_provider
+from prix.sharding import infer_triple_devices
 from prix.random import (
     _przs_jit,
     count_wraps,
@@ -163,7 +174,12 @@ class Array:
         # Inherit placement only from JAX arrays: NumPy >= 2 arrays also have `.device`
         # (always "cpu"), which would pin numpy-sourced shares to the CPU on GPU / TPU.
         if device is None and isinstance(array, jax.Array):
-            device = array.device
+            sh = getattr(array, "sharding", None)
+            device = (
+                sh
+                if (isinstance(sh, jax.sharding.NamedSharding) or len(array.devices()) > 1)
+                else array.device
+            )
             self.device = device
 
         enc_precision = 0 if self.ptype == Ptype.binary else self.precision
@@ -259,6 +275,26 @@ class Array:
     @property
     def rank(self):
         return comm.get().get_rank()
+
+    @property
+    def device(self):
+        s = getattr(self, "share", None)
+        if isinstance(s, jax.Array):
+            sh = getattr(s, "sharding", None)
+            if isinstance(sh, jax.sharding.NamedSharding) or len(s.devices()) > 1:
+                return sh
+        return getattr(self, "_device", None)
+
+    @device.setter
+    def device(self, val):
+        self._device = val
+
+    @property
+    def sharding(self):
+        s = getattr(self, "share", None)
+        if isinstance(s, jax.Array):
+            return getattr(s, "sharding", None)
+        return None
 
     @property
     def scale(self):
@@ -537,10 +573,11 @@ class Array:
                     y_copy.encode_as_(result)
                 elif result.precision < y_copy.precision:
                     result.encode_as_(y_copy)
+                r_sh, y_sh = _align_shares(result.share, y_copy.share)
                 result.share = (
-                    _add_jit(result.share, y_copy.share)
+                    _add_jit(r_sh, y_sh)
                     if op == "add"
-                    else _sub_jit(result.share, y_copy.share)
+                    else _sub_jit(r_sh, y_sh)
                 )
             else:
                 y_arg = y
@@ -875,7 +912,8 @@ class Array:
     # Bitwise operations (for binary shares)
     def __ixor__(self, y):
         if isinstance(y, Array):
-            self.share = self.share ^ y.share
+            r_sh, y_sh = _align_shares(self.share, y.share)
+            self.share = r_sh ^ y_sh
         elif isinstance(y, (int, np.integer, jnp.ndarray, np.ndarray)):
             y_arr = jnp.asarray(y, dtype=DATATYPE)
             if self.rank == 0:
@@ -1515,6 +1553,18 @@ def _prov_mod():
     return P
 
 
+def _align_shares(x_sh, y_sh):
+    sx = getattr(x_sh, "sharding", None)
+    sy = getattr(y_sh, "sharding", None)
+    nx = isinstance(sx, jax.sharding.NamedSharding)
+    ny = isinstance(sy, jax.sharding.NamedSharding)
+    if nx and not ny:
+        y_sh = to_jax(y_sh, device=adapt_sharding(sx, y_sh.shape), dtype=y_sh.dtype)
+    elif ny and not nx:
+        x_sh = to_jax(x_sh, device=adapt_sharding(sy, x_sh.shape), dtype=x_sh.dtype)
+    return x_sh, y_sh
+
+
 # Protocol helper functions
 def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
     """Performs Beaver protocol for additively secret-shared Arrays x and y."""
@@ -1523,59 +1573,77 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
     if (
         getattr(cfg.mpc, "protocol", "beaver") == "fss"
         and not getattr(cfg.mpc, "active_security", False)
+        and op == "mul"
+        and getattr(x, "_is_parameter", False)
+        and not getattr(y, "_is_parameter", False)
     ):
-        if op == "mul" and getattr(x, "_is_parameter", False) and not getattr(y, "_is_parameter", False):
-            x, y = y, x
+        x, y = y, x
+
+    dev_a, dev_b, dev_c = infer_triple_devices(op, x, y)
+    x_sh = to_jax(x.share, device=dev_a, dtype=DATATYPE) if isinstance(dev_a, jax.sharding.NamedSharding) else x.share
+    y_sh = to_jax(y.share, device=dev_b, dtype=DATATYPE) if isinstance(dev_b, jax.sharding.NamedSharding) else y.share
+
+    if (
+        getattr(cfg.mpc, "protocol", "beaver") == "fss"
+        and not getattr(cfg.mpc, "active_security", False)
+    ):
         # A real dealer (TTP) masks the weight instead of seeing it, which needs the weight view;
         # views it cannot follow (advanced indexing) fall back to a Beaver triple below.
         if getattr(y, "_is_parameter", False) and (
             not getattr(provider, "MASKED_WEIGHTS", False) or getattr(y, "_wview", None) is not None
         ):
+            w_plain = getattr(y, "_plain_encoded", None)
+            if w_plain is not None and isinstance(dev_b, jax.sharding.NamedSharding):
+                w_plain = to_jax(w_plain, device=dev_b, dtype=DATATYPE)
             a, c = provider.generate_linear_triple(
                 x.size(),
                 y.size(),
                 op,
-                device=x.device,
-                _w_plain=getattr(y, "_plain_encoded", None),
+                device=(dev_a, dev_c),
+                _w_plain=w_plain,
                 _wview=getattr(y, "_wview", None),
+                _dev_b=dev_b,
                 *args,
                 **kwargs,
             )
-            eps_s = _sub_jit(x.share, a.share)
+            eps_s = _sub_jit(x_sh, a.share)
             epsilon = comm.get().all_reduce(eps_s, op="sum")
             if op == "mul":
-                c.share = _linear_mul_combine(c.share, epsilon, y.share, _trunc_div)
+                c.share = _linear_mul_combine(c.share, epsilon, y_sh, _trunc_div)
             elif op == "matmul":
-                c.share = _linear_matmul_combine(c.share, epsilon, y.share, _trunc_div)
+                c.share = _linear_matmul_combine(c.share, epsilon, y_sh, _trunc_div)
             else:
-                z = _eval_ring_op(op, epsilon, y.share, *args, **kwargs)
+                z = _eval_ring_op(op, epsilon, y_sh, *args, **kwargs)
                 c.share = c.share + z
                 if _trunc_div > 1:
                     c.share = jax.lax.div(c.share, jnp.int64(_trunc_div))
+            if isinstance(dev_c, jax.sharding.NamedSharding):
+                c.share = to_jax(c.share, device=dev_c, dtype=DATATYPE)
             return c
     if (
         op == "mul"
         and x.size() == y.size()
+        and dev_a == dev_b
         and use_fused_kernels()
         and hasattr(provider, "generate_mul_triple_and_pre")
         and not provider.tracing
         and len(provider.tuple_cache) == 0
         and not getattr(cfg.mpc, "active_security", False)
     ):
-        ed_share, a_sh, b_sh, c_sh = provider.generate_mul_triple_and_pre(x.share, y.share)
+        ed_share, a_sh, b_sh, c_sh = provider.generate_mul_triple_and_pre(x_sh, y_sh)
         ed = comm.get().all_reduce(ed_share, op="sum")
         out_share = _beaver_mul_combine_ed(c_sh, ed, a_sh, b_sh, _trunc_div, is_rank0)
-        return Array.from_shares(out_share, precision=0, device=x.device)
+        return Array.from_shares(out_share, precision=0, device=dev_c)
 
     a, b, c = provider.generate_additive_triple(
-        x.size(), y.size(), op, device=x.device, *args, **kwargs
+        x.size(), y.size(), op, device=(dev_a, dev_b, dev_c), *args, **kwargs
     )
 
     if getattr(cfg.mpc, "active_security", False):
         f, g, h = provider.generate_additive_triple(
-            x.size(), y.size(), op, device=x.device, *args, **kwargs
+            x.size(), y.size(), op, device=(dev_a, dev_b, dev_c), *args, **kwargs
         )
-        t = Array.PRSS(a.size(), device=x.device)
+        t = Array.PRSS(a.size(), device=dev_a)
         t_plain = t.get_plain_text()
         rho = (t_plain * a - f).get_plain_text()
         sigma = (b - g).get_plain_text()
@@ -1583,22 +1651,26 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
         if bool(jnp.any(triples_check != 0)):
             raise ValueError("Beaver Triples verification failed!")
 
-    if x.size() == y.size():
-        ed_share = _beaver_pre_same_shape(x.share, y.share, a.share, b.share)
+    if x.size() == y.size() and dev_a == dev_b:
+        ed_share = _beaver_pre_same_shape(x_sh, y_sh, a.share, b.share)
         ed = comm.get().all_reduce(ed_share, op="sum")
         if op == "mul":
             c.share = _beaver_mul_combine_ed(
                 c.share, ed, a.share, b.share, _trunc_div, is_rank0
             )
+            if isinstance(dev_c, jax.sharding.NamedSharding):
+                c.share = to_jax(c.share, device=dev_c, dtype=DATATYPE)
             return c
         elif op == "matmul":
             c.share = _beaver_matmul_combine_ed(
                 c.share, ed, a.share, b.share, _trunc_div, is_rank0
             )
+            if isinstance(dev_c, jax.sharding.NamedSharding):
+                c.share = to_jax(c.share, device=dev_c, dtype=DATATYPE)
             return c
         epsilon, delta = ed[0], ed[1]
     else:
-        eps_s, delta_s = _beaver_pre_diff(x.share, y.share, a.share, b.share)
+        eps_s, delta_s = _beaver_pre_diff(x_sh, y_sh, a.share, b.share)
         epsilon, delta = comm.get().all_reduce([eps_s, delta_s], op="sum", batched=True)
 
     if op == "mul":
@@ -1616,6 +1688,8 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
         if is_rank0:
             z = z + _eval_ring_op(op, epsilon, delta, *args, **kwargs)
         c.share = c.share + z
+    if isinstance(dev_c, jax.sharding.NamedSharding):
+        c.share = to_jax(c.share, device=dev_c, dtype=DATATYPE)
     return c
 
 
@@ -1807,7 +1881,7 @@ def _bior_lut_gather_dot(one_hot_share, z_revealed, luts):
 
 def _evaluate_lut(x, lut):
     """Evaluates a 1D Wavelet Look-Up Table (Haar) on secret-shared Array x."""
-    lut = to_jax(lut, device=x.device, dtype=DATATYPE)
+    lut = to_jax(lut, device=replicated_device(x.device), dtype=DATATYPE)
     size = int(lut.shape[0])
     if (
         comm.get().get_world_size() == 2
@@ -1842,7 +1916,7 @@ def _evaluate_lut(x, lut):
 def _evaluate_bior_lut(x, luts, scale, bias):
     """Evaluates a Bior2.2 Wavelet Look-Up Table on secret-shared Array x."""
     provider = get_default_provider()
-    luts = to_jax(luts, device=x.device, dtype=DATATYPE)
+    luts = to_jax(luts, device=replicated_device(x.device), dtype=DATATYPE)
     size = luts[0].shape[0]
     shape = x.size()
     x_flat = x.flatten()
