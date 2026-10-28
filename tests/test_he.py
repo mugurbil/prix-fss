@@ -198,6 +198,7 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
 
         def _worker():
             cfg.mpc.he_linear = True
+            cfg.mpc.he_backend = "bfv"
             cfg.mpc.he_packing = "coefficient"
             linear = nn.Linear(4, 6, bias=False)
             W = (np.arange(24, dtype=np.float32).reshape(6, 4) % 5) - 2
@@ -215,6 +216,116 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
         res = prix.run(_worker, world_size=2)
         expected = np.array([[1.0, 2.0, -1.0, 0.0]]) @ ((np.arange(24, dtype=np.float32).reshape(6, 4) % 5) - 2).T
         np.testing.assert_allclose(res, expected, atol=1e-3)
+
+    def test_seal_availability(self):
+        self.assertTrue(he.is_seal_available())
+
+    def test_seal_linear_client_server_direct(self):
+        if not he.is_seal_available():
+            self.skipTest("tenseal not available")
+        params = he.SEALParams(poly_modulus_degree=4096, plain_modulus=1073750017, seed=909)
+        client = he.SEALLinearClient(params)
+        pub_ctx = client.export_public_context()
+
+        D_in, D_out = 8, 4
+        rng = np.random.default_rng(1010)
+        W = rng.integers(-10, 10, size=(D_in, D_out), dtype=np.int64)
+        server = he.SEALLinearServer(W, pub_ctx, params)
+
+        x = rng.integers(-50, 50, size=D_in, dtype=np.int64)
+        expected_y = x @ W
+
+        ct_bytes = client.encrypt(x)
+        masked_bytes, server_shares = server.evaluate_linear(ct_bytes, is_1d=True)
+        client_shares = client.decrypt_shares(masked_bytes, is_1d=True)
+
+        reconstructed = client_shares + server_shares
+        np.testing.assert_array_equal(reconstructed, expected_y)
+
+    def test_seal_linear_batch_matrix(self):
+        if not he.is_seal_available():
+            self.skipTest("tenseal not available")
+        params = he.SEALParams(poly_modulus_degree=4096, plain_modulus=1073750017, seed=1111)
+        client = he.SEALLinearClient(params)
+        pub_ctx = client.export_public_context()
+
+        batch_size, D_in, D_out = 4, 16, 8
+        rng = np.random.default_rng(1212)
+        W = rng.integers(-15, 15, size=(D_in, D_out), dtype=np.int64)
+        server = he.SEALLinearServer(W, pub_ctx, params)
+
+        X = rng.integers(-30, 30, size=(batch_size, D_in), dtype=np.int64)
+        expected_Y = X @ W
+
+        ct_bytes = client.encrypt(X)
+        masked_bytes, server_shares = server.evaluate_linear(ct_bytes)
+        client_shares = client.decrypt_shares(masked_bytes, is_1d=False)
+
+        reconstructed = client_shares + server_shares
+        np.testing.assert_array_equal(reconstructed, expected_Y)
+
+    def test_seal_linear_fractional_precision(self):
+        if not he.is_seal_available():
+            self.skipTest("tenseal not available")
+        params = he.SEALParams(poly_modulus_degree=4096, plain_modulus=1073750017, seed=1313)
+        client = he.SEALLinearClient(params)
+        pub_ctx = client.export_public_context()
+
+        W = np.array([[1, 2], [3, 4], [-1, 0], [2, -1]], dtype=np.int64)
+        server = he.SEALLinearServer(W, pub_ctx, params)
+
+        scale = 1 << 16
+        x_float = np.array([[1.5, 2.25, -1.125, 0.5], [-2.0, 0.75, 1.5, -0.25]], dtype=np.float64)
+        x_fixed = np.round(x_float * scale).astype(np.int64)
+
+        ct_bytes = client.encrypt(x_fixed)
+        masked_bytes, server_shares = server.evaluate_linear(ct_bytes)
+        client_shares = client.decrypt_shares(masked_bytes, is_1d=False)
+
+        reconstructed_fixed = client_shares + server_shares
+        reconstructed_float = reconstructed_fixed / scale
+        expected_float = x_float @ W
+        np.testing.assert_allclose(reconstructed_float, expected_float, atol=1e-5)
+
+    def test_he_linear_2party_distributed_seal(self):
+        if not he.is_seal_available():
+            self.skipTest("tenseal not available")
+        import jax.numpy as jnp
+        import prix
+        import prix.nn as nn
+        from prix.config import cfg
+
+        def _worker():
+            cfg.mpc.he_linear = True
+            cfg.mpc.he_backend = "seal"
+            linear = nn.Linear(4, 6, bias=False)
+            W = (np.arange(24, dtype=np.float32).reshape(6, 4) % 5) - 2
+            linear._plaintext_weight = jnp.asarray(W)
+            linear.weight = jnp.asarray(W)
+            linear.encrypt()
+
+            x_plain = np.array([[1.0, 2.0, -1.0, 0.0]], dtype=np.float32)
+            x = prix.array(x_plain, src=0)
+            y = linear(x)
+            rec = y.reconstruct()
+            cfg.mpc.he_linear = False
+            return np.asarray(rec)
+
+        res = prix.run(_worker, world_size=2)
+        expected = np.array([[1.0, 2.0, -1.0, 0.0]]) @ ((np.arange(24, dtype=np.float32).reshape(6, 4) % 5) - 2).T
+        np.testing.assert_allclose(res, expected, atol=1e-3)
+
+    def test_seal_context_caching(self):
+        if not he.is_seal_available():
+            self.skipTest("tenseal not available")
+        he.clear_seal_cache()
+        c1 = he.get_or_create_client()
+        c2 = he.get_or_create_client()
+        self.assertIs(c1, c2)
+        he.clear_seal_cache()
+        c3 = he.get_or_create_client()
+        self.assertIsNot(c1, c3)
+        he.clear_seal_cache()
 
 
 if __name__ == "__main__":

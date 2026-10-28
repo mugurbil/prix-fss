@@ -25,7 +25,7 @@ Accelerations:
 """
 
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 
@@ -475,8 +475,9 @@ def evaluate_he_linear_layer(
     x,
     weight,
     bias=None,
-    params: Optional[BFVParams] = None,
+    params: Optional[Any] = None,
     packing: Optional[str] = None,
+    backend: Optional[str] = None,
 ):
     """Evaluates a linear layer y = x @ weight.T + bias homomorphically.
 
@@ -485,6 +486,11 @@ def evaluate_he_linear_layer(
     adds a uniform mask r, producing masked ciphertext and Server share [y]_1 = [x]_1 @ W.T + r.
     Client decrypts the masked ciphertext to obtain [y]_0 = [x]_0 @ W.T - r.
     The sum [y]_0 + [y]_1 = x @ W.T (mod t).
+
+    Backends:
+      - "seal": Hardware C++ / AVX-512 acceleration via Microsoft SEAL (TenSEAL adapter).
+      - "bfv": Pure Python/NumPy vectorized BFV with Negacyclic NTT.
+      - "auto" (default): Uses Microsoft SEAL if available, falling back to pure BFV.
 
     Fallback:
     If world_size != 2 or when running outside 2PC distributed mode, computes standard
@@ -495,6 +501,7 @@ def evaluate_he_linear_layer(
     from prix.config import cfg
 
     pack_mode = packing or getattr(getattr(cfg, "mpc", None), "he_packing", "coefficient")
+    backend_mode = backend or getattr(getattr(cfg, "mpc", None), "he_backend", "auto")
 
     try:
         c = comm.get()
@@ -523,6 +530,17 @@ def evaluate_he_linear_layer(
             out = out.add(bias) if hasattr(out, "add") else (out + bias)
         return out
 
+    # Determine backend to use
+    use_seal = False
+    if backend_mode == "seal":
+        from prix.he.seal import is_seal_available
+        if not is_seal_available():
+            raise RuntimeError("tenseal is required for backend='seal' but is not available.")
+        use_seal = True
+    elif backend_mode == "auto":
+        from prix.he.seal import is_seal_available
+        use_seal = is_seal_available()
+
     rank = c.get_rank()
     orig_shape = x.shape
     out_features = W.shape[1]
@@ -531,6 +549,60 @@ def evaluate_he_linear_layer(
     x_share_flat = np.asarray(x.share).reshape(-1, in_features)
     n_rows = x_share_flat.shape[0]
 
+    if use_seal:
+        from prix.he.seal import (
+            SEALLinearClient,
+            SEALLinearServer,
+            SEALParams,
+            get_or_create_client,
+        )
+        import prix.he.seal as seal_mod
+
+        seal_params = params if isinstance(params, SEALParams) else SEALParams()
+
+        if rank == 0:
+            send_ctx = (
+                seal_mod._CACHED_CLIENT is None
+                or seal_mod._CACHED_CLIENT.params != seal_params
+            )
+            c.send_obj(send_ctx, dst=1)
+            client = get_or_create_client(seal_params)
+            if send_ctx:
+                c.send_obj(client.export_public_context(), dst=1)
+
+            server_x_share = c.recv_obj(src=1)
+            x_full_fixed = x_share_flat + server_x_share
+            ct_bytes = client.encrypt(x_full_fixed)
+            c.send_obj(ct_bytes, dst=1)
+
+            masked_bytes = c.recv_obj(src=1)
+            dec_share = client.decrypt_shares(masked_bytes)
+            out_share = dec_share.reshape(out_shape)
+        else:
+            need_ctx = c.recv_obj(src=0)
+            if need_ctx:
+                import tenseal as ts
+                pub_bytes = c.recv_obj(src=0)
+                server_ctx = ts.context_from(pub_bytes)
+                seal_mod._CACHED_SERVER_CTX = (server_ctx, seal_params)
+            else:
+                server_ctx, _ = seal_mod._CACHED_SERVER_CTX
+
+            server = SEALLinearServer(W, server_ctx, seal_params)
+            c.send_obj(x_share_flat, dst=0)
+
+            ct_bytes = c.recv_obj(src=0)
+            masked_bytes, server_r = server.evaluate_linear(ct_bytes)
+            c.send_obj(masked_bytes, dst=0)
+            out_share = server_r.reshape(out_shape)
+
+        res = x.clone()
+        res.share = jnp.asarray(out_share, dtype=x.share.dtype)
+        if bias is not None and rank == 0:
+            res = res.add(bias) if hasattr(res, "add") else (res + bias)
+        return res
+
+    # Pure Python/NumPy BFV branch
     f = int(getattr(x, "precision", 16))
     scale = (1 << f) if f > 0 else 1
 

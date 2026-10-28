@@ -19,6 +19,14 @@ from prix.he.bfv import (
     evaluate_he_linear_layer,
     poly_mul_mod_ring,
 )
+from prix.he.seal import (
+    SEALLinearClient,
+    SEALLinearServer,
+    SEALParams,
+    clear_seal_cache,
+    get_or_create_client,
+    is_seal_available,
+)
 
 __all__ = [
     "BFVCiphertext",
@@ -27,6 +35,12 @@ __all__ = [
     "BFVLinearServer",
     "BFVParams",
     "NegacyclicNTT",
+    "SEALLinearClient",
+    "SEALLinearServer",
+    "SEALParams",
+    "clear_seal_cache",
     "evaluate_he_linear_layer",
+    "get_or_create_client",
+    "is_seal_available",
     "poly_mul_mod_ring",
 ]
