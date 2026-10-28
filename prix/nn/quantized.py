@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
+r"""
 Quantized Mixed-Precision Linear Layers (`Int8Linear`) for PriX.
 
 Quantizes weights to symmetric per-channel INT8 ($W_q \in [-127, 127]$ with FP32 scale
