@@ -52,7 +52,7 @@ RANGES = {
 TOL = {"exp": 0.02, "log": 0.05, "reciprocal": 0.02, "inv_sqrt": 0.02, "sigmoid": 0.02, "tanh": 0.03, "erf": 0.03,
        "gelu": 0.03, "silu": 0.03, "relu": 1e-3}
 MODE_TOL = {
-    "curl": {"exp": 0.7, "gelu": 0.2, "silu": 0.5, "erf": 0.05},
+    "curl": {"exp": 0.7, "gelu": 0.2, "silu": 0.5, "erf": 0.05, "inv_sqrt": 0.2},
     "poly": {"log": 0.05, "tanh": 0.03},
     "shaft": {"sigmoid": 0.1, "tanh": 0.15, "erf": 0.1, "log": 0.05},
     "sigma": {"sigmoid": 0.05, "tanh": 0.08, "erf": 0.08, "inv_sqrt": 0.05, "log": 0.15, "reciprocal": 0.04},

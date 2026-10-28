@@ -130,3 +130,5 @@ Tests: `JAX_PLATFORMS=cpu python -m pytest tests -q`.
 PriX implements protocols from CrypTen (Knott et al., NeurIPS 2021), SIGMA (Gupta et al., PoPETs 2024), Wave (Reis et al., PoPETs 2025), Curl (Santos et al., CAMLIS 2024), PUMA (Dong et al., 2023), SHAFT (Kei & Chow, NDSS 2025), Fission (Ugurbil et al., IEEE CNS 2025) and TruncPr (Escudero et al., CRYPTO 2020); full citations are in the [paper](paper/prix.pdf).
 
 Research prototype; not production-ready. Use at your own risk.
+
+This is an independent personal research project and is not an official Google product or project.

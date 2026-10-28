@@ -325,7 +325,7 @@
  },
  "_env": {
   "git_commit": "9623656",
-  "host": "ugurbil.c.googlers.com",
+  "host": "linux-workstation",
   "loadavg_1m": 3.24755859375,
   "timestamp": "2026-10-27T02:57:42",
   "argv": []

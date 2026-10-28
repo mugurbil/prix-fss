@@ -37,7 +37,7 @@
   },
   "_env": {
     "git_commit": "9623656",
-    "host": "ugurbil.c.googlers.com",
+    "host": "linux-workstation",
     "loadavg_1m": 7.7353515625,
     "args": {
       "models": [

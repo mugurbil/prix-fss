@@ -473,7 +473,7 @@
   "_env": {
     "git_commit": "9623656",
     "prix_version": "0.2.1",
-    "host": "ugurbil.c.googlers.com",
+    "host": "linux-workstation",
     "loadavg_1m": 4.91015625,
     "repeats": 3,
     "n_prim": 1000,

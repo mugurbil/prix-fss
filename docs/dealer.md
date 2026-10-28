@@ -119,7 +119,7 @@ transfer under emulated LAN/WAN, load and conversion time, and the online phase.
 | crypten · bert_base | 14.33 s | 557 MB | 555 MB | 57 MB | 1.67 s | 0.00 s | 1.08 s | 199.0 |
 | crypten · gpt2_64 | 8.97 s | 251 MB | 251 MB | 57 MB | 1.35 s | 0.00 s | 1.02 s | 198.0 |
 
-2 parties, one block per inference, CPU (`ugurbil.c.googlers.com`), cryptographic PRNGs (SipHash-2-4, ChaCha12), medians of 3 inferences, commit `9623656`. Receive and online times are on loopback.
+2 parties, one block per inference, CPU (`linux-workstation`), cryptographic PRNGs (SipHash-2-4, ChaCha12), medians of 3 inferences, commit `9623656`. Receive and online times are on loopback.
 - default/bert_base: with SplitMix64 (not secure) generation takes 2.79 s instead of 41.43 s.
 - default/bert_base over emulated LAN: receiving one bundle takes 12.3 s, the online phase 9.2 s.
 - default/bert_base over emulated WAN: receiving one bundle takes 89.9 s, the online phase 16.2 s.

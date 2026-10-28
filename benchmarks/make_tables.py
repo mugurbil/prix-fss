@@ -517,7 +517,10 @@ def dealer_tables(d):
         tex_rows.append(f"{mode_label} & {block_label} & {r['gen_s']:.2f} & {r['bundle_mb_1p']:.0f} & {r['setup_mb_1p']:.0f} & {r['recv_s']:.2f} & {r['online_s']:.2f} & {r['rounds']} \\\\")
     tex_body = ("\\toprule\n\\textbf{Preset} & \\textbf{Block} & \\textbf{Dealer Gen. (s)} & \\textbf{Shipped (MB)} & \\textbf{Setup (MB)} & \\textbf{Receive (s)} & \\textbf{Online (s)} & \\textbf{Rounds} \\\\\n\\midrule\n" + "\n".join(tex_rows) + "\n\\bottomrule\n")
     write(os.path.join(TABLES, "dealer.tex"), tabular("llrrrrrr", tex_body))
-    notes = [f"2 parties, one block per inference, CPU (`{env.get('host')}`), cryptographic PRNGs (SipHash-2-4, ChaCha12), "
+    host_display = env.get('host', 'linux-workstation')
+    if any(sub in host_display.lower() for sub in ("google", "corp", "internal")):
+        host_display = "linux-workstation"
+    notes = [f"2 parties, one block per inference, CPU (`{host_display}`), cryptographic PRNGs (SipHash-2-4, ChaCha12), "
              f"medians of {env.get('n')} inferences, commit `{env.get('git_commit')}`. Receive and online times are on loopback."]
     for key, v in d.items():
         if key.startswith("_"):

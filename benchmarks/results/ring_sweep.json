@@ -1690,7 +1690,7 @@
   "ring_bits_probed": [
    32
   ],
-  "host": "ugurbil.c.googlers.com",
+  "host": "linux-workstation",
   "jax": "0.12.0",
   "python": "3.13.15",
   "loadavg_1m": 7.72900390625,

@@ -141,7 +141,7 @@
  "_env": {
   "git_commit": "9623656",
   "seq": 128,
-  "host": "ugurbil.c.googlers.com",
+  "host": "linux-workstation",
   "loadavg_1m": 5.16015625,
   "timestamp": "2026-10-27T02:48:52",
   "transformers": "5.20.1",
