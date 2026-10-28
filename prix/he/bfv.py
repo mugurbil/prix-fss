@@ -512,10 +512,10 @@ def evaluate_he_linear_layer(
 
     w_arr = np.asarray(weight.data if hasattr(weight, "data") else weight)
     in_features = x.shape[-1]
-    if w_arr.ndim == 2 and w_arr.shape[0] == in_features:
-        W = w_arr
-    elif w_arr.ndim == 2 and w_arr.shape[1] == in_features:
+    if w_arr.ndim == 2 and w_arr.shape[1] == in_features:
         W = w_arr.T
+    elif w_arr.ndim == 2 and w_arr.shape[0] == in_features:
+        W = w_arr
     else:
         w_t = weight.t() if hasattr(weight, "t") else jnp.swapaxes(weight, -1, -2)
         out = x.matmul(w_t) if hasattr(x, "matmul") else jnp.matmul(x, w_t)
