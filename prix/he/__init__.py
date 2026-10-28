@@ -15,6 +15,7 @@ from prix.he.bfv import (
     BFVLinearClient,
     BFVLinearServer,
     BFVParams,
+    evaluate_he_linear_layer,
     poly_mul_mod_ring,
 )
 
@@ -24,5 +25,6 @@ __all__ = [
     "BFVLinearClient",
     "BFVLinearServer",
     "BFVParams",
+    "evaluate_he_linear_layer",
     "poly_mul_mod_ring",
 ]

@@ -72,6 +72,7 @@ class PrixConfig:
 
     _PRESET_FILES = {
         "default": "default.yaml",  # Wave bior(5,3) FSS LUTs + SIGMA TR indexing + EGK product truncation
+        "hybrid_he": "hybrid_he.yaml",  # Hybrid HE-MPC linear evaluation via BFV homomorphic encryption
         "curl": "curl.yaml",
         "wave": "wave.yaml",
         "sigma": "sigma.yaml",

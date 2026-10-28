@@ -516,14 +516,24 @@ class Linear(Module):
         w = jax.random.uniform(
             _next_init_key(), (out_features, in_features), dtype=jnp.float32, minval=-bound, maxval=bound
         )
+        self._plaintext_weight = w
         self.register_parameter("weight", w)
         if bias:
             b = jax.random.uniform(
                 _next_init_key(), (out_features,), dtype=jnp.float32, minval=-bound, maxval=bound
             )
+            self._plaintext_bias = b
             self.register_parameter("bias", b)
 
     def forward(self, x):
+        from prix.config import cfg
+        if cfg.mpc.get("he_linear", False):
+            from prix.array import Array
+            if isinstance(x, Array):
+                from prix.he.bfv import evaluate_he_linear_layer
+                w = getattr(self, "_plaintext_weight", self.weight)
+                b = getattr(self, "_plaintext_bias", self.bias if ("bias" in self._parameters and self.bias is not None) else None)
+                return evaluate_he_linear_layer(x, w, b)
         w_t = self.weight.t() if hasattr(self.weight, "t") else jnp.swapaxes(self.weight, -1, -2)
         output = x.matmul(w_t) if hasattr(x, "matmul") else jnp.matmul(x, w_t)
         if "bias" in self._parameters and self.bias is not None:

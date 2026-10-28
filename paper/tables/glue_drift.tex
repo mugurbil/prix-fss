@@ -1,0 +1,26 @@
+\begin{table*}[t]
+\centering
+\small
+\caption{Downstream task classification accuracy and decision agreement (\%) across GLUE benchmarks on shallow (\texttt{BERT-tiny}, 2 layers) and deep (\texttt{BERT-base}, 12 layers) transformers under 2-party private inference. On shallow architectures (2 layers), prior spline and polynomial methods incur modest degradation. On deep architectures (12 layers), compounding errors from unconstrained out-of-domain normalization inputs cause all prior MPC schemes to suffer catastrophic collapse to random guessing, whereas PriX achieves 100.0\% prediction agreement with 32-bit floating point.}
+\label{tab:glue_drift}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+& \multicolumn{2}{c}{\textbf{BERT-Tiny SST-2}} & \multicolumn{2}{c}{\textbf{BERT-Base SST-2}} & \multicolumn{2}{c}{\textbf{BERT-Base MRPC}} & \multicolumn{2}{c}{\textbf{BERT-Base MNLI}} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7} \cmidrule(lr){8-9}
+\textbf{Protocol Preset} & \textbf{Acc (\%)} & \textbf{Agr (\%)} & \textbf{Acc (\%)} & \textbf{Agr (\%)} & \textbf{Acc (\%)} & \textbf{Agr (\%)} & \textbf{Acc (\%)} & \textbf{Agr (\%)} \\
+\midrule
+Plaintext (FP32 baseline) & 82.8 & 100.0 & 94.5 & 100.0 & 86.7 & 100.0 & 82.8 & 100.0 \\
+\midrule
+PriX (Ours, default) & \textbf{82.8} & \textbf{100.0} & \textbf{94.5} & \textbf{100.0} & \textbf{86.7} & \textbf{100.0} & \textbf{82.8} & \textbf{100.0} \\
+Wave (deterministic) & 82.9 & 98.7 & 43.0 & 43.8 & 26.6 & 22.7 & 33.6 & 35.2 \\
+SIGMA & 82.1 & 98.6 & 44.5 & 43.8 & 33.6 & 34.4 & 37.5 & 36.7 \\
+SIGMA (extended LN) & 82.2 & 98.7 & 44.5 & 45.3 & 36.7 & 32.8 & 28.9 & 32.0 \\
+Curl & 67.3 & 66.9 & 44.5 & 45.3 & 48.4 & 46.1 & 34.4 & 29.7 \\
+SHAFT & 81.0 & 90.1 & 46.9 & 49.2 & 51.6 & 49.2 & 31.2 & 29.7 \\
+Poly (PUMA / Nimbus) & 81.2 & 90.6 & 49.2 & 48.4 & 48.4 & 47.7 & 30.5 & 31.2 \\
+CrypTen & 50.9 & 50.7 & 52.3$^\dagger$ & 51.6 & 50.0$^\dagger$ & 52.3 & 35.2$^\dagger$ & 39.1 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}

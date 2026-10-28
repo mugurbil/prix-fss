@@ -218,6 +218,13 @@ class LookupTables:
     @classmethod
     def generate_bior(cls, max_bits, lut_bits, function, name, negative_values=False, device=None):
         wavelet_method = getattr(cfg.encoder, "wavelet_method", "pywt")
+        # Ensure wave modes strictly use the original PyWT filter-bank wavelet representation
+        # to remain faithful to Reis et al. (PoPETs 2025):
+        if (
+            getattr(cfg.encoder, "lut_indexing", None) in ("wave", "wave_prob")
+            or getattr(cfg.functions, "mode", None) in ("wave", "wave_det")
+        ):
+            wavelet_method = "pywt"
         mem_key = (
             "bior",
             wavelet_method,

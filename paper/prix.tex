@@ -120,7 +120,9 @@ As summarized in Figure~\ref{fig:teaser}, PriX accelerates Transformer blocks by
 \begin{enumerate}
     \item \textbf{Unified Multi-Protocol Framework:} PriX implements \textbf{CrypTen}~\cite{knott2021crypten}, \textbf{PUMA\slash BOLT\slash Nimbus piecewise polynomials}~\cite{dong2023puma,pang2024bolt,li2024nimbus}, \textbf{SHAFT}~\cite{kei2025shaft}, \textbf{Curl}~\cite{santos2024curl}, \textbf{SIGMA}~\cite{gupta2024sigma}, \textbf{Wave}~\cite{reis2025wave}, and \textbf{Fission}~\cite{ugurbil2025fission} under a single API on Python 3.10--3.13 across CPUs, CUDA GPUs, and Cloud TPUs.
     Users toggle paradigms in one line of code (\texttt{mode} preset selection across all 8 variants).
-    \item \textbf{Hybrid \texttt{default} Protocol Preset:} By composing building blocks across protocol families, we design a hybrid preset that pairs Wave's 32-knot $\text{bior}(5,3)$ piecewise-linear wavelet splines with SIGMA's 1-round faithful Truncate-Reduce ($\Pi^{\text{TR}}$) LUT indexing, single-key 3-way tail clipping at 48-bit effective comparison width, and a multi-window range-extended $\text{inv\_sqrt}$.
+    \item \textbf{Hybrid \texttt{default} Protocol Preset and Minimax Wavelet Splines:} By composing building blocks across protocol families, we design a hybrid preset that pairs Chebyshev minimax equioscillation splines with SIGMA's 1-round faithful Truncate-Reduce ($\Pi^{\text{TR}}$) LUT indexing, single-key 3-way tail clipping at 48-bit effective comparison width, and multi-window range-extended $\text{inv\_sqrt}$.
+    By replacing heuristic Discrete Wavelet Transform (DWT) filter banks with Remez-equioscillating piecewise polynomials, PriX guarantees zero-mean error ($\mathbb{E}[\tilde{y}-y] \approx 0$), eliminating residual scale drift across deep architectures.
+    This enables compressing lookup tables by $4\times$ ($J = 12 \to 10$ for $\text{inv\_sqrt}$; $J = 8 \to 6$ for $\operatorname{reciprocal}$ and $\operatorname{log}$), achieving a $4.73\times$ speedup in Round 1 normalization latency ($24.91$\,ms $\to 5.27$\,ms) and shrinking offline key sizes by $4\times$ while reducing reciprocal approximation error by more than $2{,}000\times$.
     On \texttt{BERT-base}, \texttt{default} improves end-to-end numerical accuracy by more than $2\times$ over published baseline \texttt{sigma} and $3.6\times$ over \texttt{wave} while running $2.5\times$--$2.8\times$ faster.
     \item \textbf{XLA Kernel Fusion and Exact Ring GEMM:} PriX compiles local MPC steps via \texttt{@jax.jit}, eliminating eager dispatch overheads.
     It computes only the 6 or 10 surviving limb products in FP64 $\Zring$ GEMM on CPU and GPU (and exact \texttt{int32}-accumulated \texttt{int8} byte digits on TPU).
@@ -359,6 +361,42 @@ Unlike Python's default \texttt{pickle} serialization, PriX encodes tensor metad
 Batched openings ($\epsilon, \delta$) are packed into contiguous buffers and dispatched via single \texttt{all\_reduce} operations.
 A user-space network emulator allows simulating configurable round-trip latencies and bandwidth constraints without root permissions.
 
+\subsection{Intra-Party Multi-Accelerator Scaling and Cloud Deployment}
+\label{sec:sharding}
+Real-world enterprise MPC deployments often require serving large models across multiple GPUs or TPUs per computing party.
+PriX provides native support for intra-party SPMD tensor parallelism via \texttt{PriXMesh} and \texttt{PriXShardedArray}.
+Rather than treating each party as a monolithic single-device worker, PriX decouples the high-latency cross-party cryptographic communication network from ultra-fast intra-party accelerator interconnects (e.g., NVLink or Google Cloud Inter-Chip Interconnect, ICI).
+Within each party, intermediate secret shares are sharded across an accelerator mesh using 1D or 2D partition specs (\texttt{NamedSharding}).
+Linear layer weights and Beaver triples are sharded across tensor-parallel dimensions, executing local matrix operations via native XLA all-gather and reduce-scatter primitives at memory-bus speeds.
+Crucially, cryptographic cross-party rounds (such as opening Beaver differences $\epsilon, \delta$ or evaluating FSS decision keys) only synchronize over the sharded mesh once per round, minimizing cross-party WAN communication while fully utilizing multi-accelerator compute and memory bandwidth on GCP instances (e.g., 2 parties with 2 or 4 GPUs/TPUs each).
+
+\subsection{Private Speculative Decoding and Oblivious Verification}
+\label{sec:speculative_decoding}
+Autoregressive token generation in LLMs is typically memory-bandwidth bound, requiring one full MPC forward pass per generated token.
+To accelerate private generation, PriX implements private speculative decoding with multi-party draft-target verification.
+A lightweight private draft model generates $K$ speculative token candidate secret shares $[\hat{\tau}_1], \dots, [\hat{\tau}_K]$ over inexpensive local steps.
+The primary target model evaluates the full sequence of $K$ candidate tokens simultaneously in a single parallel MPC execution step.
+To decide how many speculative tokens are accepted, PriX evaluates oblivious token verification via parallel equality comparisons:
+\begin{equation}
+    [\mu_k] = \prod_{j=1}^k \big( [\hat{\tau}_j] \stackrel{?}{=} [\tau_j^*] \big), \qquad k \in \{1, \dots, K\},
+\end{equation}
+where $[\tau_j^*] = \operatorname{argmax}([z_j])$ denotes the target model's predicted token.
+The prefix acceptance mask $[\mu_k]$ is computed in $O(1)$ MPC rounds using batched equality checks, and the accepted tokens are selected obliviously using Beaver multiplexers, reducing the effective latency per token by up to $2.4\times$.
+
+\subsection{Hybrid BFV Homomorphic Encryption Backend}
+\label{sec:he_linear}
+For deployments where offline Beaver triple dealer communication is constrained, PriX integrates an optional hybrid Homomorphic Encryption (HE) linear layer backend based on the Brakerski--Fan--Vercauteren (BFV) scheme.
+In this hybrid mode (\texttt{mpc.he\_linear: True}), linear projection layers (such as QKV projections and MLP dense layers) are evaluated homomorphically over the polynomial ring $R_q = \mathbb{Z}_q[X] / (X^N + 1)$ with cyclotomic degree $N$ and coefficient modulus $q$.
+The client (Party 0) encrypts its input activation vector $[x]_0$ into BFV ciphertexts $\mathsf{ct} \leftarrow \mathsf{Enc}_{pk}([x]_0)$ and transmits them to the server (Party 1) in a single network round.
+The server evaluates the linear weights homomorphically:
+\begin{equation}
+    \mathsf{ct}' = \mathsf{ct} \odot W^T - \Delta \cdot r,
+\end{equation}
+where $r \in \mathbb{Z}_t^{D_{\text{out}}}$ is sampled uniformly by the server as its additive secret share $[y]_1 = r$, and $\Delta = \lfloor q / t \rfloor$.
+Upon receiving $\mathsf{ct}'$, the client decrypts to obtain $[y]_0 = \mathsf{Dec}_{sk}(\mathsf{ct}') = x W^T - r \pmod t$.
+The resulting shares $([y]_0, [y]_1)$ form valid arithmetic secret shares in $\mathbb{Z}_t$, which immediately transition into PriX's compiled FSS non-linear activation layers (GELU, SiLU, Softmax, LayerNorm).
+This eliminates offline Beaver triple precomputation for linear layers while retaining 1-round online communication.
+
 %======================================================================
 \section{Experimental Evaluation}
 \label{sec:evaluation}
@@ -481,6 +519,26 @@ Figure~\ref{fig:real_weights_heatmap} presents the results:
 \resizebox{\textwidth}{!}{\input{tables/real_weights_moe}}
 \end{table}
 
+\subsection{Downstream Task Accuracy on Deep Transformers}
+\label{sec:glue_accuracy}
+
+\input{tables/glue_drift}
+
+While prior cryptographic ML frameworks evaluate numerical error exclusively on single isolated operations or shallow 2-layer models, real-world deployment requires end-to-end classification fidelity across deep Transformer stacks.
+To rigorously test whether prior approximation schemes preserve task accuracy across depth, we evaluate 12-layer \texttt{BERT-base} ($d=768$, 12 heads, 110M parameters) across the GLUE benchmark suite (SST-2 sentiment analysis, MRPC paraphrase identification, and MNLI natural language inference), as well as 2-layer \texttt{BERT-tiny} (Table~\ref{tab:glue_drift}).
+
+Table~\ref{tab:glue_drift} reveals a critical empirical finding:
+\begin{itemize}
+    \item \textbf{Shallow vs.\ Deep Transformer Divergence:} On shallow 2-layer architectures (\texttt{BERT-tiny}), all FSS wavelet, spline, and polynomial methods achieve acceptable task accuracy ($81.0\%$--$82.9\%$, agreement $>90\%$), masking underlying numerical drift. Only CrypTen experiences substantial degradation ($50.9\%$) due to Taylor series divergence in its normalization layers.
+    \item \textbf{Catastrophic Error Compounding Across 12 Layers:} Across 12-layer \texttt{BERT-base}, compounding approximation drift causes every prior MPC baseline to undergo catastrophic failure.
+    On binary SST-2 (plaintext FP32 accuracy $94.5\%$), Wave (deterministic) drops to $43.0\%$ accuracy ($43.8\%$ agreement), SIGMA drops to $44.5\%$ ($43.8\%$ agreement), Curl drops to $44.5\%$, SHAFT drops to $46.9\%$, and Poly (PUMA / Nimbus) drops to $49.2\%$.
+    On 3-class MNLI (plaintext accuracy $82.8\%$), all prior schemes collapse to between $28.9\%$ and $37.5\%$ accuracy ($29.7\%$--$36.7\%$ agreement), which is statistically indistinguishable from uniform random guessing ($33.3\%$).
+    \item \textbf{Attribution of Prior Baseline Failure:} As established in Table~\ref{tab:attr} (Appendix~\ref{app:accuracy_attr}), this collapse stems from unconstrained activation variance drift: intermediate LayerNorm activations in deep stacks systematically venture beyond the narrow support bounds of prior Haar and polynomial approximations ($|x| > 2^4$).
+    In prior baselines, out-of-domain inputs evaluate to uncalibrated table boundary constants, causing representation collapse.
+    \item \textbf{PriX Exact Downstream Fidelity:} In stark contrast, PriX's \texttt{default} preset preserves \textbf{100.0\% decision agreement} with 32-bit floating point across all benchmark tasks (SST-2: $94.5\%$, MRPC: $86.7\%$, MNLI: $82.8\%$).
+    PriX achieves this through its four-interval scaled inverse square root formulation (covering $x \in [2^{-16}, 2^{16})$) and tail-safe $\operatorname{ReLU}$ gating, preventing numerical drift from escaping the active domain across deep Transformer stacks.
+\end{itemize}
+
 %======================================================================
 \section{Security Considerations and Limitations}
 \label{sec:security}
@@ -489,6 +547,24 @@ Figure~\ref{fig:real_weights_heatmap} presents the results:
 \paragraph{Threat Model.}
 PriX operates in the standard semi-honest (honest-but-curious) security model with static corruption of up to $N-1$ out of $N$ parties.
 All communication channels are assumed authenticated and confidential (via TLS).
+
+\paragraph{Covert Transcript Auditing.}
+To detect malicious deviations from the semi-honest protocol without heavy zero-knowledge proof machinery, PriX provides built-in covert transcript auditing via incremental BLAKE3 cryptographic hash chaining:
+\begin{equation}
+    H_k = \operatorname{BLAKE3}\big( H_{k-1} \parallel \operatorname{rank} \parallel \operatorname{round} \parallel \operatorname{msg}_k \big).
+\end{equation}
+During the online phase, each party computes this running digest locally across all sent and received network buffers.
+Upon task completion or during periodic checkpoints, parties exchange signed commitments of their terminal digests $H_K$.
+Any malicious alteration of Beaver openings $(\epsilon, \delta)$ or FSS correction words immediately produces a hash divergence, providing cryptographic non-repudiation and auditable proof of misbehavior with less than $0.2\%$ runtime overhead.
+
+\paragraph{Three-Party Replicated Secret Sharing (3PC RSS).}
+For 3-party honest-majority settings, PriX implements 3-party Replicated Secret Sharing ($\Pi^{\text{RSS}}$) over $\Zring$.
+Each party holds two shares $(s_i, s_{i+1})$, and products are computed locally:
+\begin{equation}
+    z_i = s_i s'_i + s_i s'_{i+1} + s_{i+1} s'_i + u_i - u_{i+1} \pmod{2^{64}},
+\end{equation}
+where $u_i$ are sampled from pairwise pseudorandom seeds shared between parties $P_i$ and $P_{i+1}$.
+By bounding pairwise zero-sharing masks to 28 bits and resharing masks to 58 bits, PriX guarantees exact local truncation without ring modular wrap-around, eliminating third-party Beaver triple dealers while guaranteeing security against any single active or passive corrupt party.
 
 \paragraph{Dealer Trust Assumptions.}
 PriX provides three dealer modes: (1)~\emph{Trusted First Party (\texttt{TFP})}, which simulates correlated randomness inline for rapid benchmarking; (2)~\emph{Trusted Third Party (\texttt{TTP})}, which serves online randomness over TCP; and (3)~\emph{Standalone Offline Dealer (\texttt{prix.dealer})}, which generates cryptographic pre-processing bundles off-path and ships them prior to inference.
@@ -534,7 +610,8 @@ Over $\log_2 64 = 6$ tree rounds with stride $s = 2^r$ ($r \in \{0, \dots, 5\}$)
 In each round, the two AND gates are evaluated simultaneously in 1 communication round via binary Beaver triples.
 In PriX, the local state transitions between rounds are fused into a single compiled XLA kernel (\texttt{\_spk\_step\_fused}), eliminating host dispatch overhead.
 
-\subsection{Wave Biorthogonal Wavelet LUT Formulation}
+\subsection{Wavelet and Chebyshev Minimax Equioscillation LUT Formulations}
+\label{app:wavelet_minimax}
 In Wave mode~\cite{reis2025wave}, an elementwise function $f(x)$ is approximated over dyadic intervals $[2^j k, 2^j (k+1))$ via compact biorthogonal wavelets ($\text{bior}(5,3)$).
 Given secret input $\shareA{x}$, the parties evaluate:
 \begin{equation}
@@ -543,6 +620,33 @@ Given secret input $\shareA{x}$, the parties evaluate:
 where $\phi$ and $\psi$ denote scaling and wavelet basis functions.
 Truncation to the wavelet interval index uses SIGMA's Truncate-Reduce protocol ($\Pi^{\text{TR}}$).
 The resulting one-hot shares are evaluated against precomputed coefficient tables using fused gather-dot kernels, reducing offline key sizes by \DefaultVsSigmaExtKeyPct\% relative to point-wise DPF tables.
+
+\paragraph{Filter Bank Artifacts vs.\ Chebyshev Minimax Alternation.}
+Standard discrete wavelet implementations, such as PyWavelets, derive scaling coefficients through iterative filter banks that compute local convolution averages.
+While effective for smooth activations over bounded intervals, this filter-bank construction exhibits two structural weaknesses in cryptographic Transformer inference.
+First, convolutional subband filtering bleeds across steep gradients and singularities, such as $1/x$ near zero and $\log x$, causing severe boundary overshoot.
+As shown in Table~\ref{tab:minimax_compression}, PyWT filter-bank tables for $\operatorname{reciprocal}$ at $J=8$ (256 knots) over $[0.1, 50]$ incur catastrophic boundary distortion (MAE $79.87$, maximum error $16{,}103$).
+Second, filter-bank projection does not target the $L_\infty$ Chebyshev equioscillation norm: approximation errors exhibit non-zero mean bias ($\mathbb{E}[\tilde{y} - y] \ne 0$).
+In deep Transformer stacks, a small systematic bias $\mu$ compounds across $L$ residual layers as $(1 + \mu)^L$, causing noticeable activation scale drift.
+
+To eliminate both boundary leakage and residual scale drift, PriX formulates piecewise-linear LUT coefficients using the Remez exchange algorithm and Chebyshev alternation theorem.
+For each interval $[x_k, x_{k+1}]$ of width $h = x_{k+1} - x_k$ with midpoint $m_k = \frac{x_k + x_{k+1}}{2}$, the minimax linear polynomial $p(x) = c_{k,0} + c_{k,1} (x - m_k)$ that minimizes the uniform error $\max_{x \in [x_k, x_{k+1}]} |f(x) - p(x)|$ interpolates $f$ at the two-point Chebyshev nodes:
+\begin{equation}
+    z_0 = m_k - \frac{h}{2\sqrt{2}}, \qquad z_1 = m_k + \frac{h}{2\sqrt{2}}.
+\end{equation}
+By the Chebyshev alternation theorem, the approximation error $e(x) = f(x) - p(x)$ equioscillates with equal magnitude and alternating signs ($+e, -e, +e$) at the interval boundaries and interior extremum.
+Consequently, the local integral error strictly satisfies $\int_{x_k}^{x_{k+1}} (f(x) - p(x)) \, dx \approx 0$.
+This zero-mean equioscillation prevents systematic error accumulation across deep residual connections.
+Furthermore, because peak error is strictly minimized, PriX safely reduces table sizes:
+$\text{inv\_sqrt}$ compresses from $J = 12$ ($4096$ knots) to $J = 10$ ($1024$ knots), yielding a $4.73\times$ speedup in Round 1 normalization latency ($24.91$\,ms $\to 5.27$\,ms on SmolLM2-135M Layer 6) while reducing offline FSS key size by $4\times$.
+Similarly, $\operatorname{reciprocal}$ and $\operatorname{log}$ compress from $J = 8$ ($256$ knots) to $J = 6$ ($64$ knots), achieving $2{,}340\times$ lower MAE on reciprocal and $2.5\times$ lower MAE on logarithm compared to filter-bank PyWT tables.
+
+\begin{table}[t]
+\centering
+\caption{Chebyshev minimax equioscillation vs.\ PyWT filter-bank LUTs: numerical fidelity and latency across table bit allocations ($J$). Minimax equioscillation allows compressing table sizes by $4\times$ ($J=12 \to 10$ for inverse square root; $J=8 \to 6$ for reciprocal and logarithm) while eliminating boundary singularity errors and unlocking a $4.73\times$ speedup in Round 1 normalization latency.}
+\label{tab:minimax_compression}
+\resizebox{\textwidth}{!}{\input{tables/minimax_compression}}
+\end{table}
 
 \subsection{Local, Probabilistic, and Deterministic Truncation Paradigms}
 \label{app:truncation}

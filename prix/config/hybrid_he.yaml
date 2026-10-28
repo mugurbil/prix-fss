@@ -1,0 +1,123 @@
+communicator:
+  verbose: False
+debug:
+  debug_mode: False
+  validation_mode: False
+encoder:
+  precision_bits: 16
+  truncation: "egk"      # fixed-point rescaling (>> f) after every product: egk | crypten | fission
+  lut_indexing: "sigma"   # LUT input -> bin index (>> j) before lookup: egk | crypten | fission | wave | wave_prob | sigma
+  trunc_pr: "egk"   # secure 1-round truncation: egk ([EGK+20] TruncPr) | sigma_ars (SIGMA's faithful ARS, larger keys)
+  wavelet_method: "minimax" # minimax equioscillation (Remez/Chebyshev) over local subband PyWT
+functions:
+  max:
+    method: "tree"
+  exp:
+    method: "bior"
+    iterations: 8
+    haar_size_bits: 5
+    bior_size_bits: 5
+    lut_max_bits: 4
+    all_neg: True
+    neg_lut_size: 256 # 2^8
+  log:
+    method: "bior"
+    iterations: 2
+    exp_iterations: 8
+    order: 8
+    haar_size_bits: 8
+    bior_size_bits: 6
+    lut_max_bits: 6
+  reciprocal:
+    method: "bior"
+    nr_iters: 10
+    log_iters: 1
+    all_pos: True
+    initial: null
+    haar_size_bits: 8
+    bior_size_bits: 6
+    lut_max_bits: 6
+  sqrt:
+    method: "bior"
+    nr_iters: 3
+    nr_initial: null
+    haar_size_bits: 6
+    bior_size_bits: 6
+    lut_max_bits: 6
+  inv_sqrt:
+    method: "bior_scaled"   # one bior(5,3) table T(v), v in [0, 2^16), evaluated on x*2^e for e in range_scales and selected with 2 FSS comparisons
+    range_scales: [24, 16, 8, 0] # window e covers x*2^e in [2^8, 2^16): x in [2^-16, 2^16). Gemma 2's post-sublayer norms see variances < 2^-8; larger than 2^16 needs layernorm.prescale_bits
+    haar_size_bits: 16
+    bior_size_bits: 10       # 2^10 knots over [0, 2^16): spacing 64, minimax interpolation maintains full transformer fidelity
+    lut_max_bits: 16
+    tailored_0_lut_max_bits: 0
+    tailored_0_haar_size_bits: 12
+    tailored_1_lut_max_bits: 8
+    tailored_1_haar_size_bits: 8
+  sigmoid_tanh:
+    method: "bior"
+    terms: 32
+    haar_size_bits: 8
+    bior_size_bits: 8
+    sigmoid_lut_max_bits: 6
+    tanh_lut_max_bits: 5
+    sigmoid_fs_period: 16
+    sigmoid_fs_terms: 8
+    tanh_fs_period: 16
+    tanh_fs_terms: 8
+  trigonometry:
+    method: "bior"
+    iterations: 10
+    haar_size_bits: 8
+    bior_size_bits: 8
+    lut_max_bits: 5
+  erf:
+    method: "bior"
+    iterations: 8
+    haar_size_bits: 8
+    bior_size_bits: 8
+    lut_max_bits: 5
+    fs_period: 16
+    fs_terms: 5
+  gelu:
+    method: "bior"      # ReLU(x) - LUT(|x|) on |x| < 2^lut_max_bits: exact tails, needed for real checkpoints (ViT FFN inputs reach |x| ~ 46)
+    haar_size_bits: 5
+    bior_size_bits: 5   # 32-knot bior(5,3) table of GELU(|x|) - ReLU(|x|) over [0, 8)
+    lut_max_bits: 3
+    fs_period: 8
+    fs_terms: 8
+  silu:
+    method: "bior"      # ReLU(x) - LUT(|x|) on |x| < 2^lut_max_bits: exact tails
+    haar_size_bits: 5
+    bior_size_bits: 5   # 32-knot bior(5,3) table of SiLU(|x|) - ReLU(|x|) over [0, 16)
+    lut_max_bits: 4
+    fs_period: 16
+    fs_terms: 12
+  softmax:
+    method: "approximation"
+    ode_clip: True
+    ode_iter_num: 16
+    ode_ub: 12
+    ode_lb: -4
+  log_softmax:
+    method: "approximation"
+  layernorm:
+    method: "approximation"
+    prescale_bits: 0   # normalise (x - mean) / 2^s; set per module with prix.nn.calibrate_norm_prescale for very large activations (Gemma 3)
+mpc:
+  active_security: False
+  provider: "TFP"
+  dealer: False   # True: an offline dealer (prix.dealer) ships preprocessing bundles before the online phase
+  prng: "splitmix64"       # PRG for Beaver triples / masks: splitmix64 (fast, NOT cryptographic) | siphash24 (keyed PRF)
+  fss_prg: "splitmix64"   # PRG for DPF/DCF trees: splitmix64 (62-bit seeds, fast, NOT cryptographic) | chacha (128-bit seeds)
+  fss_prg_rounds: 12       # ChaCha rounds when fss_prg == "chacha" (8 | 12 | 20)
+  protocol: "fss"
+  fss_bits: 48   # effective bit-width for FSS comparisons (SIGMA Sec. 5.4.1): exact for |x| < 2^(fss_bits-2), i.e. |x| < 2^30 at f=16; -24% PRG calls vs. 64
+  he_linear: True # Hybrid HE-MPC linear layer evaluation via BFV SIMD homomorphic matmul
+nn:
+  dpsmpc:
+    protocol: "layer_estimation"
+    skip_loss_forward: True
+    cache_pred_size: True
+  gradients:
+    layernorm: "normal"

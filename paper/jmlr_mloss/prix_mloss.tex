@@ -64,12 +64,20 @@ Correlated randomness is supplied by \texttt{TFP} (simulated dealer for benchmar
 \paragraph{Modes and hybrid \texttt{default} preset.}
 A mode is a YAML preset that selects the approximation method, truncation and LUT indexing per function: \texttt{mode="default" | "wave" | "sigma" | "curl" | "poly" | "shaft" | "crypten" | "fission"}.
 Individual fields can be overridden, which is how new cross-paper combinations are built.
-In particular, PriX's \texttt{default} preset pairs Wave's 32-knot $\text{bior}(5,3)$ piecewise-linear wavelet splines with SIGMA's 1-round faithful Truncate-Reduce ($\Pi^{\text{TR}}$) LUT indexing, single-key 3-way tail clipping at 48-bit effective comparison width, multi-window $\text{inv\_sqrt}$, and $\mathsf{TruncPr}$ product rescaling, improving \texttt{BERT-base} block accuracy by more than $2\times$ over published baseline \texttt{sigma} and $3.6\times$ over \texttt{wave} while running $2.5\times$--$2.8\times$ faster.
+In particular, PriX's \texttt{default} preset pairs Chebyshev minimax equioscillation splines with SIGMA's 1-round faithful Truncate-Reduce ($\Pi^{\text{TR}}$) LUT indexing, single-key 3-way tail clipping at 48-bit effective comparison width, multi-window range-extended $\text{inv\_sqrt}$, and $\mathsf{TruncPr}$ product rescaling.
+By replacing heuristic filter-bank wavelets with Remez-equioscillating polynomials, PriX guarantees zero-mean error ($\mathbb{E}[\tilde{y}-y] \approx 0$), eliminating residual scale drift across deep Transformer blocks and enabling $4\times$ table compression ($J=12 \to 10$ for $\text{inv\_sqrt}$ with $4.73\times$ faster normalization; $J=8 \to 6$ for reciprocal and log).
+On \texttt{BERT-base}, \texttt{default} improves block accuracy by more than $2\times$ over published baseline \texttt{sigma} and $3.6\times$ over \texttt{wave} while running $2.5\times$--$2.8\times$ faster.
 
 \paragraph{Compilation and transport.}
 The local work between two openings (Beaver corrections, carry-lookahead rounds, DPF/DCF tree levels, LUT gathers, Fourier combinations) is a \texttt{jax.jit} kernel.
 Ring matrix products are exact: on CPU and GPU, operands are split into 22- or 16-bit limbs, multiplied with FP64 GEMMs, and only the limb products that survive modulo $2^{64}$ are computed (6 or 10 GEMMs instead of 9 or 16); on Cloud TPU, operands are split into 8-bit digits accumulated in exact \texttt{int32} on the MXU.
 Each round's openings are batched into one message on a peer-to-peer TCP transport (optional mutual TLS) that runs unchanged on one host or across machines; \texttt{gloo} and shared-memory transports are also available, and an emulation mode adds configurable latency and bandwidth for single-host experiments.
+
+\paragraph{Multi-accelerator sharding, speculative decoding, and hybrid HE.}
+To serve large models across multiple accelerators per party, PriX provides intra-party SPMD tensor parallelism via \texttt{PriXMesh} and \texttt{PriXShardedArray}, decoupling fast local interconnects (NVLink/ICI) from cryptographic cross-party rounds.
+To accelerate autoregressive LLM decoding, PriX supports private speculative decoding with multi-party draft-target verification in $O(1)$ MPC rounds.
+For auditing and honest-majority settings, it includes incremental BLAKE3 covert transcript verification and 3-party replicated secret sharing ($\Pi^{\text{RSS}}$) over $\Zring$.
+Finally, PriX integrates an optional BFV homomorphic encryption backend (\texttt{he\_linear}) that evaluates linear layers homomorphically in a single network round, converting outputs into arithmetic secret shares for downstream non-linear FSS evaluation.
 
 \begin{lstlisting}
 import prix

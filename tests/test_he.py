@@ -69,6 +69,45 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
 
         np.testing.assert_array_equal(reconstructed_centered, expected_y)
 
+    def test_he_linear_forward_fallback_and_config(self):
+        import prix
+        import prix.nn as nn
+        from prix.config import cfg
+        if not prix.is_initialized():
+            prix.init()
+        cfg.mpc.he_linear = True
+        linear = nn.Linear(4, 8, bias=False)
+        linear.encrypt()
+        x = prix.array(np.ones((2, 4), dtype=np.float32))
+        y = linear(x)
+        self.assertEqual(y.shape, (2, 8))
+        cfg.mpc.he_linear = False
+
+    def test_he_linear_2party_distributed(self):
+        import jax.numpy as jnp
+        import prix
+        import prix.nn as nn
+        from prix.config import cfg
+
+        def _worker():
+            cfg.mpc.he_linear = True
+            linear = nn.Linear(4, 6, bias=False)
+            W = (np.arange(24, dtype=np.float32).reshape(6, 4) % 5) - 2
+            linear._plaintext_weight = jnp.asarray(W)
+            linear.weight = jnp.asarray(W)
+            linear.encrypt()
+
+            x_plain = np.array([[1.0, 2.0, -1.0, 0.0]], dtype=np.float32)
+            x = prix.array(x_plain, src=0)
+            y = linear(x)
+            rec = y.reconstruct()
+            cfg.mpc.he_linear = False
+            return np.asarray(rec)
+
+        res = prix.run(_worker, world_size=2)
+        expected = np.array([[1.0, 2.0, -1.0, 0.0]]) @ ((np.arange(24, dtype=np.float32).reshape(6, 4) % 5) - 2).T
+        np.testing.assert_allclose(res, expected, atol=1e-3)
+
 
 if __name__ == "__main__":
     unittest.main()

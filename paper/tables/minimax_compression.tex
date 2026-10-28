@@ -1,0 +1,32 @@
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+\textbf{Primitive / Architecture} & \textbf{Method} & \textbf{Bits ($J$)} & \textbf{Knots} & \textbf{MAE} & \textbf{Max Error} & \textbf{Latency / Speedup} \\
+\midrule
+\multicolumn{7}{@{}l}{\textit{Reciprocal: $1/x$ over $[0.1, 50]$ (2-party MPC)}} \\
+& PyWT Filter-Bank & 8 & 256 & 79.8749 & 16,103.4 & 1.00$\times$ \\
+& PyWT Filter-Bank & 6 & 64 & 327.7681 & 28,001.3 & 1.05$\times$ \\
+& Minimax Equioscillation & 8 & 256 & 0.0373 & 9.20 & 1.00$\times$ (2,140$\times$ lower MAE) \\
+& Minimax Equioscillation & 7 & 128 & 0.0245 & 3.06 & 1.03$\times$ \\
+& \textbf{Minimax Equioscillation (Ours)} & \textbf{6} & \textbf{64} & \textbf{0.0341} & \textbf{2.80} & \textbf{1.06$\times$ ($4\times$ smaller table)} \\
+& Minimax Equioscillation & 5 & 32 & 0.0475 & 6.20 & 1.08$\times$ \\
+\midrule
+\multicolumn{7}{@{}l}{\textit{Logarithm: $\log(x)$ over $[0.1, 50]$ (2-party MPC)}} \\
+& PyWT Filter-Bank & 8 & 256 & 0.0138 & 2.703 & 1.00$\times$ \\
+& PyWT Filter-Bank & 6 & 64 & 0.0600 & 4.466 & 1.04$\times$ \\
+& Minimax Equioscillation & 8 & 256 & 0.0017 & 0.373 & 1.00$\times$ (8.3$\times$ lower MAE) \\
+& Minimax Equioscillation & 7 & 128 & 0.0023 & 0.279 & 1.03$\times$ \\
+& \textbf{Minimax Equioscillation (Ours)} & \textbf{6} & \textbf{64} & \textbf{0.0055} & \textbf{0.346} & \textbf{1.05$\times$ ($4\times$ smaller table)} \\
+& Minimax Equioscillation & 5 & 32 & 0.0121 & 0.834 & 1.07$\times$ \\
+\midrule
+\multicolumn{7}{@{}l}{\textit{Real Transformer Layer: SmolLM2-135M Layer 6 (2-party MPC)}} \\
+& PyWT Baseline ($J_{\text{inv}}=12, J_{\text{silu}}=5$) & 12 / 5 & 4096 / 32 & 0.01336 & 0.1277 & 24.91\,ms (Norm R1) \\
+& Minimax ($J_{\text{inv}}=12, J_{\text{silu}}=5$) & 12 / 5 & 4096 / 32 & 0.01341 & 0.1096 & 24.91\,ms (Norm R1) \\
+& Minimax ($J_{\text{inv}}=11, J_{\text{silu}}=5$) & 11 / 5 & 2048 / 32 & 0.01341 & 0.1095 & 12.59\,ms (1.98$\times$) \\
+& \textbf{Minimax (Default: $J_{\text{inv}}=10, J_{\text{silu}}=5$)} & \textbf{10 / 5} & \textbf{1024 / 32} & \textbf{0.01343} & \textbf{0.1086} & \textbf{5.27\,ms (4.73$\times$ speedup)} \\
+& Minimax Ablation ($J_{\text{inv}}=11, J_{\text{silu}}=4$) & 11 / 4 & 2048 / 16 & 0.04950 & 0.3668 & 5.09\,ms (3.7$\times$ error jump) \\
+\midrule
+\multicolumn{7}{@{}l}{\textit{Real Transformer Layer: Qwen3-0.6B Layer 6 (2-party MPC)}} \\
+& Minimax ($J_{\text{inv}}=12, J_{\text{silu}}=5$) & 12 / 5 & 4096 / 32 & 0.00273 & 0.0210 & 24.91\,ms (Norm R1) \\
+& \textbf{Minimax (Default: $J_{\text{inv}}=10, J_{\text{silu}}=5$)} & \textbf{10 / 5} & \textbf{1024 / 32} & \textbf{0.00275} & \textbf{0.0203} & \textbf{5.27\,ms (4.73$\times$ speedup)} \\
+\bottomrule
+\end{tabular}

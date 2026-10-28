@@ -56,6 +56,15 @@ class BFVCiphertext:
         self.c1 = np.asarray(c1, dtype=object) % params.coeff_modulus
         self.params = params
 
+    def to_wire(self) -> Tuple[np.ndarray, np.ndarray]:
+        """Serializes ciphertext polynomials to standard int64 NumPy arrays for PriX wire transport."""
+        return (np.asarray(self.c0, dtype=np.int64), np.asarray(self.c1, dtype=np.int64))
+
+    @classmethod
+    def from_wire(cls, data: Tuple[np.ndarray, np.ndarray], params: BFVParams) -> "BFVCiphertext":
+        """Deserializes wire transport tuple back to BFVCiphertext."""
+        return cls(data[0], data[1], params)
+
     def __add__(self, other: "BFVCiphertext") -> "BFVCiphertext":
         q = self.params.coeff_modulus
         return BFVCiphertext((self.c0 + other.c0) % q, (self.c1 + other.c1) % q, self.params)
@@ -191,7 +200,8 @@ class BFVLinearServer:
         delta = self.params.delta
         N = self.params.poly_degree
 
-        server_shares = self.rng.integers(0, t, size=D_out, dtype=np.int64)
+        # Bound masking shares to [0, t // 4) to ensure exact integer share conversion without modular wrap
+        server_shares = self.rng.integers(0, max(1, t // 4), size=D_out, dtype=np.int64)
         masked_cts = []
 
         for j in range(D_out):
@@ -209,3 +219,107 @@ class BFVLinearServer:
             masked_cts.append(BFVCiphertext(c0_masked, c1_accum, self.params))
 
         return masked_cts, server_shares
+
+
+def evaluate_he_linear_layer(
+    x,
+    weight,
+    bias=None,
+    params: Optional[BFVParams] = None,
+):
+    """Evaluates a linear layer y = x @ weight.T + bias homomorphically.
+
+    In a 2-party hybrid HE-MPC setting (Client=Rank 0, Server=Rank 1):
+    Client encrypts [x]_0 using BFV, Server evaluates [x]_0 @ W.T homomorphically and
+    adds a uniform mask r, producing masked ciphertext and Server share [y]_1 = [x]_1 @ W.T + r.
+    Client decrypts the masked ciphertext to obtain [y]_0 = [x]_0 @ W.T - r.
+    The sum [y]_0 + [y]_1 = x @ W.T (mod t).
+
+    Fallback:
+    If world_size != 2 or when running outside 2PC distributed mode, computes standard
+    matmul using PriX Array primitives.
+    """
+    import jax.numpy as jnp
+    import prix.communicator as comm
+
+    try:
+        c = comm.get()
+        world_size = c.get_world_size()
+    except Exception:
+        c = None
+        world_size = 1
+
+    w_arr = np.asarray(weight.data if hasattr(weight, "data") else weight)
+    in_features = x.shape[-1]
+    if w_arr.ndim == 2 and w_arr.shape[0] == in_features:
+        W = w_arr
+    elif w_arr.ndim == 2 and w_arr.shape[1] == in_features:
+        W = w_arr.T
+    else:
+        w_t = weight.t() if hasattr(weight, "t") else jnp.swapaxes(weight, -1, -2)
+        out = x.matmul(w_t) if hasattr(x, "matmul") else jnp.matmul(x, w_t)
+        if bias is not None:
+            out = out.add(bias) if hasattr(out, "add") else (out + bias)
+        return out
+
+    if world_size != 2:
+        w_t = weight.t() if hasattr(weight, "t") else jnp.swapaxes(weight, -1, -2)
+        out = x.matmul(w_t) if hasattr(x, "matmul") else jnp.matmul(x, w_t)
+        if bias is not None:
+            out = out.add(bias) if hasattr(out, "add") else (out + bias)
+        return out
+
+    rank = c.get_rank()
+    orig_shape = x.shape
+    out_features = W.shape[1]
+    out_shape = orig_shape[:-1] + (out_features,)
+
+    x_share_flat = np.asarray(x.share).reshape(-1, in_features)
+    n_rows = x_share_flat.shape[0]
+
+    f = int(getattr(x, "precision", 16))
+    scale = (1 << f) if f > 0 else 1
+
+    plain_mod = 65536
+    he_params = params or BFVParams(poly_degree=256, plain_modulus=plain_mod, seed=42)
+    half_t = he_params.plain_modulus // 2
+
+    if rank == 0:
+        client = BFVLinearClient(he_params)
+        # Receive server share to reconstruct client activation for BFV encryption
+        server_x_share = c.recv_obj(src=1)
+        x_full_fixed = x_share_flat + server_x_share
+        x_full = np.round(x_full_fixed.astype(np.float64) / scale).astype(np.int64)
+
+        out_rows = []
+        for r_idx in range(n_rows):
+            cts = client.encrypt_vector(x_full[r_idx])
+            cts_wire = [ct.to_wire() for ct in cts]
+            c.send_obj(cts_wire, dst=1)
+            masked_wire = c.recv_obj(src=1)
+            masked_cts = [BFVCiphertext.from_wire(w, he_params) for w in masked_wire]
+            dec_share = client.decrypt_shares(masked_cts)
+            dec_centered = np.where(dec_share > half_t, dec_share - he_params.plain_modulus, dec_share)
+            out_rows.append(dec_centered * scale)
+        out_share = np.stack(out_rows, axis=0).reshape(out_shape)
+    else:
+        # Send server share to client
+        c.send_obj(x_share_flat, dst=0)
+
+        server = BFVLinearServer(W, he_params)
+        out_rows = []
+        for r_idx in range(n_rows):
+            cts_wire = c.recv_obj(src=0)
+            cts = [BFVCiphertext.from_wire(w, he_params) for w in cts_wire]
+            masked_cts, server_r = server.evaluate_linear(cts)
+            masked_wire = [ct.to_wire() for ct in masked_cts]
+            c.send_obj(masked_wire, dst=0)
+            out_rows.append(server_r * scale)
+        out_share = np.stack(out_rows, axis=0).reshape(out_shape)
+
+    res = x.clone()
+    res.share = jnp.asarray(out_share, dtype=x.share.dtype)
+    if bias is not None and rank == 0:
+        res = res.add(bias) if hasattr(res, "add") else (res + bias)
+    return res
+
