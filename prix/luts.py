@@ -217,8 +217,10 @@ class LookupTables:
 
     @classmethod
     def generate_bior(cls, max_bits, lut_bits, function, name, negative_values=False, device=None):
+        wavelet_method = getattr(cfg.encoder, "wavelet_method", "pywt")
         mem_key = (
             "bior",
+            wavelet_method,
             name,
             int(cfg.encoder.precision_bits),
             int(max_bits),
@@ -232,7 +234,7 @@ class LookupTables:
         expected_shape = (2, 2 ** (int(lut_bits) + int(bool(negative_values))))
         cpath = None
         try:
-            cpath = cls._cache_path("bior", name, max_bits, lut_bits, negative_values, function=function)
+            cpath = cls._cache_path(f"bior_{wavelet_method}", name, max_bits, lut_bits, negative_values, function=function)
             cached = cls._load_cached_lut(cpath, expected_shape)
             if cached is not None:
                 arr_i64 = jnp.asarray(cached, dtype=DATATYPE)
@@ -246,36 +248,59 @@ class LookupTables:
         scale = 2 ** cfg.encoder.precision_bits
         max_element = 2 ** max_bits
         depth = max_bits + cfg.encoder.precision_bits - lut_bits
-        # The bior2.2 approximation coefficients at level `depth` are local weighted averages of
-        # the function around each knot; sampling the function at 2^sample_bits points per unit
-        # instead of 2^f changes them only by the (negligible) smoothing error but lets us build
-        # tables over wide domains (e.g. [0, 2^16) for the range-extended inv_sqrt) without
-        # materialising 2^(max_bits + f) samples. The wavelet normalisation is then rescaled from
-        # 2^(depth_eff/2) to the 2^(depth/2) that the on-line protocol expects.
-        sample_bits = builtins.min(int(cfg.encoder.precision_bits), builtins.max(lut_bits - max_bits + 2, cls._MAX_BIOR_SAMPLE_BITS - max_bits))
-        sample_scale = 2 ** sample_bits
-        depth_eff = max_bits + sample_bits - lut_bits
-        if negative_values:
-            xs = np.linspace(-max_element + 1.0 / sample_scale, max_element, int(2 * max_element * sample_scale))
-            full = function(xs)
-            coeffs, *_ = pywt.wavedec(full, "bior2.2", level=depth_eff)
-            coeffs = np.stack(
-                [
-                    np.roll(coeffs, -2)[: 2 ** (lut_bits + 1)],
-                    np.roll(coeffs, -3)[: 2 ** (lut_bits + 1)],
-                ]
-            )
+        if wavelet_method == "minimax":
+            num_intervals = 2 ** (int(lut_bits) + int(bool(negative_values)))
+            h = (2.0 * max_element) / float(num_intervals) if negative_values else max_element / float(num_intervals)
+            k = np.arange(num_intervals, dtype=np.float64)
+            xk = -max_element + k * h if negative_values else k * h
+            xkp1 = xk + h
+            mid = 0.5 * (xk + xkp1)
+            delta = h / (2.0 * np.sqrt(2.0))
+            z0 = mid - delta
+            z1 = mid + delta
+            if not negative_values:
+                scale_f = 2.0 ** float(cfg.encoder.precision_bits)
+                min_x = 1.0 / scale_f
+                z0 = np.maximum(z0, min_x)
+            f0 = function(z0)
+            f1 = function(z1)
+            ymid = 0.5 * (f0 + f1)
+            diff = 0.5 * np.sqrt(2.0) * (f1 - f0)
+            c0 = ymid - diff
+            c1 = ymid + diff
+            coeffs = np.stack([c0, c1], axis=0)
+            arr_np = cls._to_int64_np(coeffs * scale * (2 ** depth))
         else:
-            xs = np.linspace(1.0 / sample_scale, max_element, int(max_element * sample_scale))
-            full = function(xs)
-            coeffs, *_ = pywt.wavedec(full, "bior2.2", level=depth_eff)
-            coeffs = np.stack(
-                [
-                    np.roll(coeffs, -2)[: 2 ** lut_bits],
-                    np.roll(coeffs, -3)[: 2 ** lut_bits],
-                ]
-            )
-        arr_np = cls._to_int64_np((coeffs * scale) * (2 ** (depth - 0.5 * depth_eff)))
+            # The bior2.2 approximation coefficients at level `depth` are local weighted averages of
+            # the function around each knot; sampling the function at 2^sample_bits points per unit
+            # instead of 2^f changes them only by the (negligible) smoothing error but lets us build
+            # tables over wide domains (e.g. [0, 2^16) for the range-extended inv_sqrt) without
+            # materialising 2^(max_bits + f) samples. The wavelet normalisation is then rescaled from
+            # 2^(depth_eff/2) to the 2^(depth/2) that the on-line protocol expects.
+            sample_bits = builtins.min(int(cfg.encoder.precision_bits), builtins.max(lut_bits - max_bits + 2, cls._MAX_BIOR_SAMPLE_BITS - max_bits))
+            sample_scale = 2 ** sample_bits
+            depth_eff = max_bits + sample_bits - lut_bits
+            if negative_values:
+                xs = np.linspace(-max_element + 1.0 / sample_scale, max_element, int(2 * max_element * sample_scale))
+                full = function(xs)
+                coeffs, *_ = pywt.wavedec(full, "bior2.2", level=depth_eff)
+                coeffs = np.stack(
+                    [
+                        np.roll(coeffs, -2)[: 2 ** (lut_bits + 1)],
+                        np.roll(coeffs, -3)[: 2 ** (lut_bits + 1)],
+                    ]
+                )
+            else:
+                xs = np.linspace(1.0 / sample_scale, max_element, int(max_element * sample_scale))
+                full = function(xs)
+                coeffs, *_ = pywt.wavedec(full, "bior2.2", level=depth_eff)
+                coeffs = np.stack(
+                    [
+                        np.roll(coeffs, -2)[: 2 ** lut_bits],
+                        np.roll(coeffs, -3)[: 2 ** lut_bits],
+                    ]
+                )
+            arr_np = cls._to_int64_np((coeffs * scale) * (2 ** (depth - 0.5 * depth_eff)))
         if cpath is not None:
             cls._save_cached_lut(cpath, arr_np)
         arr_i64 = jnp.asarray(arr_np, dtype=DATATYPE)

@@ -70,7 +70,13 @@
 \maketitle
 
 \begin{abstract}
-Secure multi-party computation (MPC) can run Transformer inference without revealing the user's input or the model's weights. However, existing protocols are spread across separate research codebases, and CrypTen, the most widely used framework, is archived and slow. We present \textbf{PriX}, an open-source JAX library for private Transformer inference and training. PriX unifies CrypTen, PUMA, SHAFT, Curl, SIGMA, Wave, and Fission under a single API, compiling each protocol's local computation with XLA across CPU, GPU, and TPU. It supports offline preprocessing with a standalone dealer and masked static weights, reverse-mode private autograd, and modern architectures such as Llama, Qwen3, Gemma~3, and Moonlight-16B from real Hugging Face checkpoints. Across standard Transformer blocks, PriX achieves geometric mean speedups of \textbf{\cpuLlmSpeedupGeomean$\times$} over CrypTen on CPU and \textbf{\gpuLlmSpeedupGeomean$\times$} on GPU. Furthermore, PriX's default protocol preset outperforms published baseline SIGMA by over $2\times$ in accuracy with $2.5\times$ faster CPU runtime, establishing a new Pareto frontier across communication rounds, offline storage, and numerical fidelity.
+Secure multi-party computation (MPC) can run Transformer inference without revealing the user's input or the model's weights.
+However, existing protocols are spread across separate research codebases, and CrypTen, the most widely used framework, is archived and slow.
+We present \textbf{PriX}, an open-source JAX library for private Transformer inference and training.
+PriX unifies CrypTen, PUMA, SHAFT, Curl, SIGMA, Wave, and Fission under a single API, compiling each protocol's local computation with XLA across CPU, GPU, and TPU.
+It supports offline preprocessing with a standalone dealer and masked static weights, reverse-mode private autograd, and modern architectures such as Llama, Qwen3, Gemma~3, and Moonlight-16B from real Hugging Face checkpoints.
+Across standard Transformer blocks, PriX achieves geometric mean speedups of \textbf{\cpuLlmSpeedupGeomean$\times$} over CrypTen on CPU and \textbf{\gpuLlmSpeedupGeomean$\times$} on GPU.
+Furthermore, PriX's default protocol preset outperforms published baseline SIGMA by over $2\times$ in accuracy with $2.5\times$ faster CPU runtime, establishing a new Pareto frontier across communication rounds, offline storage, and numerical fidelity.
 \end{abstract}
 
 %======================================================================
@@ -78,9 +84,11 @@ Secure multi-party computation (MPC) can run Transformer inference without revea
 \label{sec:intro}
 %======================================================================
 
-Deploying Transformer models~\cite{vaswani2017attention} on confidential prompts or proprietary parameters requires cryptographic privacy guarantees. Secure Multi-Party Computation (MPC) over the machine ring $\Zring$~\cite{mohassel2017secureml,rathee2020cryptflow2,knott2021crypten,hao2022iron} enables two or more distrusting parties to jointly evaluate neural networks on secret-shared inputs without revealing intermediate activations or model weights.
+Deploying Transformer models~\cite{vaswani2017attention} on confidential prompts or proprietary parameters requires cryptographic privacy guarantees.
+Secure Multi-Party Computation (MPC) over the machine ring $\Zring$~\cite{mohassel2017secureml,rathee2020cryptflow2,knott2021crypten,hao2022iron} enables two or more distrusting parties to jointly evaluate neural networks on secret-shared inputs without revealing intermediate activations or model weights.
 
-Over the past five years, CrypTen~\cite{knott2021crypten} served as the standard Python research platform for machine learning MPC. Building upon CrypTen, recent protocol innovations have substantially improved the round complexity and accuracy of Transformer nonlinearities ($\operatorname{GeLU}$, $\operatorname{SiLU}$, $\operatorname{Softmax}$, $\operatorname{LayerNorm}$, $\operatorname{RMSNorm}$):
+Over the past five years, CrypTen~\cite{knott2021crypten} served as the standard Python research platform for machine learning MPC.
+Building upon CrypTen, recent protocol innovations have substantially improved the round complexity and accuracy of Transformer nonlinearities ($\operatorname{GeLU}$, $\operatorname{SiLU}$, $\operatorname{Softmax}$, $\operatorname{LayerNorm}$, $\operatorname{RMSNorm}$):
 \begin{itemize}
     \item \textbf{Wavelet Approximations and Curl}~\cite{gouert2024ripple,reis2025wave,santos2024curl}: Compressing lookup tables (LUTs) via Haar and Biorthogonal-2.2 wavelet transforms paired with probabilistic truncation ($\mathsf{TruncPr}$)~\cite{escudero2020improved}, shrinking memory and communication footprints.
     \item \textbf{SHAFT}~\cite{kei2025shaft}: Evaluating activations via 1-round trigonometric-triple Fourier series, alongside a constant-round Forward-Euler Ordinary Differential Equation (ODE) solver for $\operatorname{Softmax}$.
@@ -91,8 +99,11 @@ Over the past five years, CrypTen~\cite{knott2021crypten} served as the standard
 
 Despite these algorithmic advances, MPC research for Transformers faces two systems bottlenecks:
 \begin{enumerate}
-    \item \textbf{Ecosystem Fragmentation:} CrypTen was archived in May 2025, and subsequent protocols (Curl, SHAFT, Fission) live in distinct, unmaintained forks, while PUMA and SIGMA exist in separate C++ or SecretFlow SPU repositories~\cite{ma2023spu,gupta2024sigma}. Comparing protocols requires porting architectures across disparate software stacks.
-    \item \textbf{Eager Dispatch Overhead:} In eager PyTorch, every elementary bitwise shift, mask, and ring addition in an MPC circuit is dispatched as an independent CUDA or CPU kernel launch, incurring substantial host-side Python interpreter overhead. A 64-bit carry-lookahead comparison tree~\cite{kogge1973parallel} splits its local work into dozens of tiny launches. Moreover, because BLAS libraries lack native 64-bit integer GEMM, CrypTen computes 9 or 16 pairwise limb products in batched FP64 GEMMs, discarding vanishing cross-terms only after computation.
+    \item \textbf{Ecosystem Fragmentation:} CrypTen was archived in May 2025, and subsequent protocols (Curl, SHAFT, Fission) live in distinct, unmaintained forks, while PUMA and SIGMA exist in separate C++ or SecretFlow SPU repositories~\cite{ma2023spu,gupta2024sigma}.
+    Comparing protocols requires porting architectures across disparate software stacks.
+    \item \textbf{Eager Dispatch Overhead:} In eager PyTorch, every elementary bitwise shift, mask, and ring addition in an MPC circuit is dispatched as an independent CUDA or CPU kernel launch, incurring substantial host-side Python interpreter overhead.
+    A 64-bit carry-lookahead comparison tree~\cite{kogge1973parallel} splits its local work into dozens of tiny launches.
+    Moreover, because BLAS libraries lack native 64-bit integer GEMM, CrypTen computes 9 or 16 pairwise limb products in batched FP64 GEMMs, discarding vanishing cross-terms only after computation.
 \end{enumerate}
 
 \begin{figure}[t]
@@ -102,13 +113,20 @@ Despite these algorithmic advances, MPC research for Transformers faces two syst
 \label{fig:teaser}
 \end{figure}
 
-To resolve both challenges, we design and implement \textbf{PriX} (\emph{Private Accelerated Transformers in JAX}), an open-source framework built on the JAX/XLA compiler ecosystem~\cite{bradbury2018jax}. As summarized in Figure~\ref{fig:teaser}, PriX accelerates Transformer blocks by \textbf{\cpuLlmSpeedupGeomean$\times$} on CPU and \textbf{\gpuLlmSpeedupGeomean$\times$} on GPU over CrypTen, while providing a single API to switch across eight protocol paradigms.
+To resolve both challenges, we design and implement \textbf{PriX} (\emph{Private Accelerated Transformers in JAX}), an open-source framework built on the JAX/XLA compiler ecosystem~\cite{bradbury2018jax}.
+As summarized in Figure~\ref{fig:teaser}, PriX accelerates Transformer blocks by \textbf{\cpuLlmSpeedupGeomean$\times$} on CPU and \textbf{\gpuLlmSpeedupGeomean$\times$} on GPU over CrypTen, while providing a single API to switch across eight protocol paradigms.
 
 \paragraph{Contributions.} Our contributions are:
 \begin{enumerate}
-    \item \textbf{Unified Multi-Protocol Framework:} PriX implements \textbf{CrypTen}~\cite{knott2021crypten}, \textbf{PUMA\slash BOLT\slash Nimbus piecewise polynomials}~\cite{dong2023puma,pang2024bolt,li2024nimbus}, \textbf{SHAFT}~\cite{kei2025shaft}, \textbf{Curl}~\cite{santos2024curl}, \textbf{SIGMA}~\cite{gupta2024sigma}, \textbf{Wave}~\cite{reis2025wave}, and \textbf{Fission}~\cite{ugurbil2025fission} under a single API on Python 3.10--3.13 across CPUs, CUDA GPUs, and Cloud TPUs. Users toggle paradigms in one line of code (\texttt{mode} preset selection across all 8 variants).
-    \item \textbf{XLA Kernel Fusion and Exact Ring GEMM:} PriX compiles local MPC steps via \texttt{@jax.jit}, eliminating eager dispatch overheads. It computes only the 6 or 10 surviving limb products in FP64 $\Zring$ GEMM on CPU and GPU (and exact \texttt{int32}-accumulated \texttt{int8} byte digits on TPU). It provides an offline dealer (\texttt{prix.dealer}) with masked static weights ($\delta = W - b$), secret-shared reverse-mode autograd (\texttt{prix.value\_and\_grad}), and a pickle-free TCP/TLS transport with built-in network emulation.
-    \item \textbf{Comprehensive Evaluation and Modern Checkpoints:} We evaluate PriX against CrypTen across 75 configurations on CPU, Tesla T4 GPU, and NVIDIA A100 GPU, as well as private training steps. We benchmark FSS and wavelet protocols, analyze network scaling under local, LAN, and WAN conditions, and evaluate real Hugging Face checkpoints (\texttt{Qwen3-0.6B}, \texttt{SmolLM2-135M}, \texttt{Gemma~2/3}, \texttt{ViT-B/16}, and sparse MoE \texttt{Moonlight-16B-A3B}).
+    \item \textbf{Unified Multi-Protocol Framework:} PriX implements \textbf{CrypTen}~\cite{knott2021crypten}, \textbf{PUMA\slash BOLT\slash Nimbus piecewise polynomials}~\cite{dong2023puma,pang2024bolt,li2024nimbus}, \textbf{SHAFT}~\cite{kei2025shaft}, \textbf{Curl}~\cite{santos2024curl}, \textbf{SIGMA}~\cite{gupta2024sigma}, \textbf{Wave}~\cite{reis2025wave}, and \textbf{Fission}~\cite{ugurbil2025fission} under a single API on Python 3.10--3.13 across CPUs, CUDA GPUs, and Cloud TPUs.
+    Users toggle paradigms in one line of code (\texttt{mode} preset selection across all 8 variants).
+    \item \textbf{Hybrid \texttt{default} Protocol Preset:} By composing building blocks across protocol families, we design a hybrid preset that pairs Wave's 32-knot $\text{bior}(5,3)$ piecewise-linear wavelet splines with SIGMA's 1-round faithful Truncate-Reduce ($\Pi^{\text{TR}}$) LUT indexing, single-key 3-way tail clipping at 48-bit effective comparison width, and a multi-window range-extended $\text{inv\_sqrt}$.
+    On \texttt{BERT-base}, \texttt{default} improves end-to-end numerical accuracy by more than $2\times$ over published baseline \texttt{sigma} and $3.6\times$ over \texttt{wave} while running $2.5\times$--$2.8\times$ faster.
+    \item \textbf{XLA Kernel Fusion and Exact Ring GEMM:} PriX compiles local MPC steps via \texttt{@jax.jit}, eliminating eager dispatch overheads.
+    It computes only the 6 or 10 surviving limb products in FP64 $\Zring$ GEMM on CPU and GPU (and exact \texttt{int32}-accumulated \texttt{int8} byte digits on TPU).
+    It provides an offline dealer (\texttt{prix.dealer}) with masked static weights ($\delta = W - b$), secret-shared reverse-mode autograd (\texttt{prix.value\_and\_grad}), and a pickle-free TCP/TLS transport with built-in network emulation.
+    \item \textbf{Comprehensive Evaluation and Modern Checkpoints:} We evaluate PriX against CrypTen across 75 configurations on CPU, Tesla T4 GPU, and NVIDIA A100 GPU, as well as private training steps.
+    We benchmark FSS and wavelet protocols, analyze network scaling under local, LAN, and WAN conditions, and evaluate real Hugging Face checkpoints (\texttt{Qwen3-0.6B}, \texttt{SmolLM2-135M}, \texttt{Gemma~2/3}, \texttt{ViT-B/16}, and sparse MoE \texttt{Moonlight-16B-A3B}).
 \end{enumerate}
 
 \paragraph{Getting Started.} Listing~\ref{lst:minimal} illustrates PriX's workflow: defining or importing a model, encrypting parameters across parties, and executing a private forward pass.
@@ -120,6 +138,20 @@ model = prix.nn.from_pytorch(torch_model).encrypt(src=0)
 x = prix.array(np.random.randn(1, 16, 768).astype(np.float32), src=1)
 y = model(x).reconstruct()  # Joint private inference
 \end{lstlisting}
+
+%======================================================================
+\section{Related Work}
+\label{sec:related}
+%======================================================================
+
+\paragraph{MPC Frameworks for Deep Learning.}
+CrypTen~\cite{knott2021crypten} pioneered PyTorch-native MPC, providing a tensor-oriented interface for privacy-preserving machine learning.
+Subsequent systems explored GPU acceleration, such as CrypGPU~\cite{tan2021cryptgpu} and Piranha~\cite{watson2022piranha}, which introduced custom CUDA kernels but remain tied to specific protocol variants.
+SecretFlow SPU~\cite{ma2023spu} compiles MPC via MLIR for general computation, whereas PriX focuses specifically on private Transformer inference, XLA kernel fusion, and multi-protocol unification.
+
+\paragraph{Transformer MPC Protocols.}
+Algorithmic efforts have focused on reducing nonlinearity round complexity: piecewise polynomials in PUMA~\cite{dong2023puma}, BOLT~\cite{pang2024bolt}, and Nimbus~\cite{li2024nimbus}; wavelet-based LUTs in Ripple~\cite{gouert2024ripple}, Wave~\cite{reis2025wave}, and Curl~\cite{santos2024curl}; Fourier series activations in SHAFT~\cite{kei2025shaft}; and Function Secret Sharing in SIGMA~\cite{gupta2024sigma}.
+PriX unifies these protocols into a common compiler framework.
 
 %======================================================================
 \section{Protocol Landscape and Background}
@@ -134,22 +166,25 @@ Real-valued tensors $x \in \mathbb{R}^{d_1 \times \dots \times d_k}$ are mapped 
 \end{equation}
 PriX maintains two secret-sharing representations across $N$ parties (typically $N=2$):
 \begin{itemize}
-    \item \textbf{Additive Arithmetic Sharing ($\shareA{x}$):} Each party $p \in \{0, \dots, N-1\}$ holds $\shareA{x}_p \in \Zring$ such that $\sum_{p=0}^{N-1} \shareA{x}_p \equiv \mathsf{Encode}(x) \pmod{2^{64}}$. Addition $\shareA{x+y} = \shareA{x} + \shareA{y}$ and public scaling $\shareA{c \cdot x} = c \cdot \shareA{x}$ require zero communication. Multiplication $\shareA{x \cdot y}$ uses Beaver triples $(a, b, c = a \cdot b)$ generated in preprocessing~\cite{beaver1991efficient}, opening $\epsilon = x - a$ and $\delta = y - b$ in 1 communication round.
-    \item \textbf{XOR Binary Sharing ($\shareB{x}$):} Each party holds $\shareB{x}_p \in \{0, 1\}^{64}$ such that $\bigoplus_{p=0}^{N-1} \shareB{x}_p = x$. Bitwise XOR and shifts are local; bitwise AND requires 1 round via binary Beaver triples.
+    \item \textbf{Additive Arithmetic Sharing ($\shareA{x}$):} Each party $p \in \{0, \dots, N-1\}$ holds $\shareA{x}_p \in \Zring$ such that $\sum_{p=0}^{N-1} \shareA{x}_p \equiv \mathsf{Encode}(x) \pmod{2^{64}}$.
+    Addition $\shareA{x+y} = \shareA{x} + \shareA{y}$ and public scaling $\shareA{c \cdot x} = c \cdot \shareA{x}$ require zero communication.
+    Multiplication $\shareA{x \cdot y}$ uses Beaver triples $(a, b, c = a \cdot b)$ generated in preprocessing~\cite{beaver1991efficient}, opening $\epsilon = x - a$ and $\delta = y - b$ in 1 communication round.
+    \item \textbf{XOR Binary Sharing ($\shareB{x}$):} Each party holds $\shareB{x}_p \in \{0, 1\}^{64}$ such that $\bigoplus_{p=0}^{N-1} \shareB{x}_p = x$.
+    Bitwise XOR and shifts are local; bitwise AND requires 1 round via binary Beaver triples.
 \end{itemize}
 
 \begin{table}[t]
 \centering
-\caption{The eight protocol presets unified in PriX. Rounds and traffic characterize a single evaluation of an elementwise nonlinearity (such as $\operatorname{GeLU}$).}
+\caption{The eight protocol presets unified in PriX. Rounds and traffic characterize a single evaluation of an elementwise nonlinearity (such as $\operatorname{GeLU}$). Truncation specifies both LUT bin-index reduction (shifting right by $\mathfrak{j}$ bits) and fixed-point multiplication rescaling (shifting right by $f$ bits).}
 \label{tab:protocol_landscape}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{lllccc}
 \toprule
-\textbf{Preset} & \textbf{Activation / Nonlinearity Method} & \textbf{Fixed-Point Truncation} & \textbf{Rounds} & \textbf{Traffic} & \textbf{Parties ($N$)} \\
+\textbf{Preset} & \textbf{Activation / Nonlinearity Method} & \textbf{LUT Indexing / Product Truncation} & \textbf{Rounds} & \textbf{Traffic} & \textbf{Parties ($N$)} \\
 \midrule
-\texttt{default} & Wavelet LUT ($\text{bior}(5,3)$) + Tail-safe $\operatorname{ReLU}$ & SIGMA $\Pi^{\text{TR}}$ / $\mathsf{TruncPr}$ & 6 & Low (72 B/elem) & 2 \\
-\texttt{wave} & Wavelet LUT ($\text{bior}(5,3)$) + Grotto DPF/DCF & Deterministic $\Pi^{\text{TR}}$ & 6 & Low (72 B/elem) & 2 \\
-\texttt{sigma} & Pointwise DPF LUT + Grotto DCF~\cite{gupta2024sigma} & SIGMA $\Pi^{\text{ARS}}$ Truncation & 7 & Moderate & 2 \\
+\texttt{default} & Wavelet LUT ($\text{bior}(5,3)$) + Tail-safe $\operatorname{ReLU}$ & SIGMA $\Pi^{\text{TR}}$ (LUT) / $\mathsf{TruncPr}$ (mul) & 6 & Low (72 B/elem) & 2 \\
+\texttt{wave} & Wavelet LUT ($\text{bior}(5,3)$) + Grotto DPF/DCF & Grotto DPF Tail (LUT) / $\mathsf{TruncPr}$ (mul) & 6 & Low (72 B/elem) & 2 \\
+\texttt{sigma} & Pointwise DPF LUT + Grotto DCF~\cite{gupta2024sigma} & SIGMA $\Pi^{\text{TR}}$ (LUT) / $\Pi^{\text{ARS}}$ (mul) & 7 & Moderate & 2 \\
 \texttt{curl} & Biorthogonal-2.2 Wavelet LUT~\cite{santos2024curl} & Probabilistic $\mathsf{TruncPr}$~\cite{escudero2020improved} & 6 & Moderate & 2 \\
 \texttt{shaft} & 1-Round Fourier Series + ODE Softmax~\cite{kei2025shaft} & Local Truncation ($\mathsf{div\_}$) & 1 & High (trig triples) & 2 \\
 \texttt{poly} & PUMA/BOLT/Nimbus Piecewise Polynomials~\cite{dong2023puma} & Probabilistic $\mathsf{TruncPr}$ & 8--10 & Moderate & 2 \\
@@ -163,9 +198,9 @@ PriX maintains two secret-sharing representations across $N$ parties (typically 
 \subsection{Protocol Presets Landscape}
 Table~\ref{tab:protocol_landscape} contrasts the eight protocol paradigms supported in PriX:
 \begin{itemize}
-    \item \textbf{PriX Default (\texttt{default}):} Combines Wave's compact $\text{bior}(5,3)$ wavelet LUTs~\cite{reis2025wave} with SIGMA's faithful Truncate-Reduce ($\Pi^{\text{TR}}$) indexing and 48-bit comparisons, achieving 6 rounds and 72 bytes per element with bounded error across broad dynamic ranges.
-    \item \textbf{Wave (\texttt{wave}):} Evaluates activations via Grotto prefix-parity trees and biorthogonal wavelet expansion with deterministic truncation~\cite{reis2025wave}.
-    \item \textbf{SIGMA (\texttt{sigma}):} Implements Function Secret Sharing with DPF lookup tables, Grotto DCF comparisons, and $\Pi^{\text{ARS}}$ truncation~\cite{gupta2024sigma}.
+    \item \textbf{PriX Default (\texttt{default}):} Combines Wave's compact $\text{bior}(5,3)$ wavelet LUTs~\cite{reis2025wave} with SIGMA's faithful Truncate-Reduce ($\Pi^{\text{TR}}$) LUT indexing, 48-bit single-key 3-way comparisons, multi-window $\text{inv\_sqrt}$, and $\mathsf{TruncPr}$ product rescaling, achieving 6 rounds and 72 bytes per element with bounded error across broad dynamic ranges.
+    \item \textbf{Wave (\texttt{wave}):} Evaluates activations via $(J + \mathfrak{j})$-level Grotto prefix-parity DPF trees (embedding deterministic LUT index truncation inside the tree traversal) and biorthogonal wavelet expansion~\cite{reis2025wave}.
+    \item \textbf{SIGMA (\texttt{sigma}):} Implements Function Secret Sharing with flat 0th-order DPF lookup tables, $\Pi^{\text{TR}}$ LUT index reduction, Grotto DCF comparisons, and faithful $\Pi^{\text{ARS}}$ product truncation~\cite{gupta2024sigma}.
     \item \textbf{Curl (\texttt{curl}):} Wavelet LUTs evaluated via one-hot correlation vectors and probabilistic truncation~\cite{santos2024curl}.
     \item \textbf{SHAFT (\texttt{shaft}):} 1-round Fourier series activations evaluated using preprocessed trigonometric Beaver triples, paired with an iterative ODE solver for $\operatorname{Softmax}$~\cite{kei2025shaft}.
     \item \textbf{Poly (\texttt{poly}):} Degree-4 piecewise polynomials fitted over partitioned activation intervals, guarded by parallel Kogge--Stone carry-lookahead comparisons~\cite{dong2023puma,pang2024bolt}.
@@ -199,14 +234,18 @@ y = prix_model(x).reconstruct()
 \end{lstlisting}
 
 \subsection{Sparse Mixture-of-Experts (MoE)}
-To support modern architectures such as Moonlight-16B-A3B and DeepSeek-V3, PriX provides \texttt{prix.nn.MoE}. PriX supports two routing strategies:
+To support modern architectures such as Moonlight-16B-A3B and DeepSeek-V3, PriX provides \texttt{prix.nn.MoE}.
+PriX supports two routing strategies:
 \begin{itemize}
-    \item \textbf{Oblivious Routing:} Token-to-expert routing decisions remain secret-shared using multiplexer trees (\texttt{prix.where}) or pairwise comparison matrices. Neither party learns which tokens activate which experts, protecting activation volume metadata at the cost of computing all expert pathways.
-    \item \textbf{Revealed Routing:} The top-$k$ expert indices are revealed after the private gating softmax, while routing weights and expert weights remain secret-shared. This eliminates redundant expert execution, enabling linear scaling with activated parameter count $k$.
+    \item \textbf{Oblivious Routing:} Token-to-expert routing decisions remain secret-shared using multiplexer trees (\texttt{prix.where}) or pairwise comparison matrices.
+    Neither party learns which tokens activate which experts, protecting activation volume metadata at the cost of computing all expert pathways.
+    \item \textbf{Revealed Routing:} The top-$k$ expert indices are revealed after the private gating softmax, while routing weights and expert weights remain secret-shared.
+    This eliminates redundant expert execution, enabling linear scaling with activated parameter count $k$.
 \end{itemize}
 
 \subsection{Private Training via Reverse-Mode Autograd}
-PriX includes a fully differentiable, secret-shared reverse-mode autograd engine (\texttt{prix.autograd}). Researchers can compute gradients of private loss functions directly over secret-shared variables using \texttt{prix.grad} or \texttt{prix.value\_and\_grad}, pairing them with secret-shared optimizers (\texttt{prix.optim.SGD}, \texttt{prix.optim.Adam}):
+PriX includes a fully differentiable, secret-shared reverse-mode autograd engine (\texttt{prix.autograd}).
+Researchers can compute gradients of private loss functions directly over secret-shared variables using \texttt{prix.grad} or \texttt{prix.value\_and\_grad}, pairing them with secret-shared optimizers (\texttt{prix.optim.SGD}, \texttt{prix.optim.Adam}):
 \begin{lstlisting}[style=pythonstyle, caption={Private training step in PriX using secret-shared autograd.}, label={lst:autograd}]
 def loss_fn(weights, x, y_true):
     pred = x @ weights
@@ -219,11 +258,14 @@ opt.step([grads])
 \end{lstlisting}
 
 \subsection{Offline Preprocessing and Standalone Dealer}
-Correlated randomness (Beaver triples, DPF/DCF keys, and truncation masks) can be pre-generated prior to receiving private inputs. PriX provides:
+Correlated randomness (Beaver triples, DPF/DCF keys, and truncation masks) can be pre-generated prior to receiving private inputs.
+PriX provides:
 \begin{itemize}
     \item \textbf{Record-and-Replay Preprocessing (\texttt{prix.preprocessing}):} Records the sequence of provider requests during an untimed trace, allowing subsequent benchmark runs to measure purely online execution.
     \item \textbf{Standalone Offline Dealer (\texttt{prix.dealer}):} A standalone daemon that inspects model shapes via \texttt{prix.dealer.trace}, generates single-use cryptographic randomness bundles using 128-bit ChaCha PRNGs, and transfers them over TCP/TLS before inference.
-    \item \textbf{Masked Static Weights:} For stationary server weights $W$, the dealer provides shares of a random mask $\shareA{b}$. The server publishes $\delta = W - b$ once during setup. In subsequent queries, the dealer distributes vector triples $(\shareA{a}, \shareA{ab})$, and parties locally construct $\shareA{aW} = \shareA{ab} + \shareA{a} \delta$ without shipping large matrix triples or exposing $W$ to the dealer.
+    \item \textbf{Masked Static Weights:} For stationary server weights $W$, the dealer provides shares of a random mask $\shareA{b}$.
+    The server publishes $\delta = W - b$ once during setup.
+    In subsequent queries, the dealer distributes vector triples $(\shareA{a}, \shareA{ab})$, and parties locally construct $\shareA{aW} = \shareA{ab} + \shareA{a} \delta$ without shipping large matrix triples or exposing $W$ to the dealer.
 \end{itemize}
 
 %======================================================================
@@ -284,18 +326,23 @@ Correlated randomness (Beaver triples, DPF/DCF keys, and truncation masks) can b
 \label{fig:architecture}
 \end{figure}
 
-Figure~\ref{fig:architecture} illustrates the four-tier architecture of PriX. Rather than dispatching fine-grained ring operations through eager Python loops, PriX compiles non-communicating protocol segments into unified XLA executables.
+Figure~\ref{fig:architecture} illustrates the four-tier architecture of PriX.
+Rather than dispatching fine-grained ring operations through eager Python loops, PriX compiles non-communicating protocol segments into unified XLA executables.
 
 \subsection{Exact Limb-Decomposed FP64 and TPU Int8 GEMM}
 \label{sec:gemm}
 Because commercial hardware accelerators lack native 64-bit integer matrix engines, PriX maps $\Zring$ GEMM onto high-throughput floating-point or sub-word integer pipelines:
 \begin{itemize}
-    \item \textbf{CPU and GPU (FP64 Limb Decomposition):} Each 64-bit word is split into $L$ limbs of $w$ bits ($A = \sum_i A_i 2^{wi}, B = \sum_j B_j 2^{wj}$). Because arithmetic is strictly modulo $2^{64}$, limb pairs satisfying $(i+j)w \ge 64$ vanish and are pruned:
+    \item \textbf{CPU and GPU (FP64 Limb Decomposition):} Each 64-bit word is split into $L$ limbs of $w$ bits ($A = \sum_i A_i 2^{wi}, B = \sum_j B_j 2^{wj}$).
+    Because arithmetic is strictly modulo $2^{64}$, limb pairs satisfying $(i+j)w \ge 64$ vanish and are pruned:
     \begin{equation}
         A B \equiv \sum_{(i + j)w < 64} (A_i B_j) \, 2^{w(i + j)} \pmod{2^{64}}.
     \end{equation}
-    For $K \le 512$, PriX uses $L=3$ limbs ($w=22$), computing only the \textbf{6} surviving pairs ($i+j \le 2$). For $K > 512$, it uses $L=4$ limbs ($w=16$), computing only the \textbf{10} surviving pairs ($i+j \le 3$), contrasting with CrypTen which computes all 9 or 16 pairs. On GPU, PriX batches the surviving GEMMs into a single tensor contraction.
-    \item \textbf{Cloud TPU (Int8 MXU Accumulation):} On Google TPUs, where FP64 is emulated in software, PriX decomposes 64-bit words into $L=8$ byte limbs ($w=8$) and evaluates the 36 surviving products using \texttt{jax.lax.dot\_general} with \texttt{preferred\_element\_type=jnp.int32}. Contractions are chunked at $K \le 2{,}048$ to prevent 32-bit accumulator overflow, guaranteeing bit-exact $\Zring$ arithmetic on TPU matrix cores.
+    For $K \le 512$, PriX uses $L=3$ limbs ($w=22$), computing only the \textbf{6} surviving pairs ($i+j \le 2$).
+    For $K > 512$, it uses $L=4$ limbs ($w=16$), computing only the \textbf{10} surviving pairs ($i+j \le 3$), contrasting with CrypTen which computes all 9 or 16 pairs.
+    On GPU, PriX batches the surviving GEMMs into a single tensor contraction.
+    \item \textbf{Cloud TPU (Int8 MXU Accumulation):} On Google TPUs, where FP64 is emulated in software, PriX decomposes 64-bit words into $L=8$ byte limbs ($w=8$) and evaluates the 36 surviving products using \texttt{jax.lax.dot\_general} with \texttt{preferred\_element\_type=jnp.int32}.
+    Contractions are chunked at $K \le 2{,}048$ to prevent 32-bit accumulator overflow, guaranteeing bit-exact $\Zring$ arithmetic on TPU matrix cores.
 \end{itemize}
 
 \subsection{XLA Compilation of Local MPC Rounds}
@@ -303,11 +350,14 @@ Between communication steps, PriX fuses local computations using \texttt{@jax.ji
 \begin{itemize}
     \item \textbf{Parallel-Prefix Carry-Lookahead Comparison:} In Kogge--Stone carry circuits, intermediate Set-Propagate-Kill updates $S^{(r+1)} = S^{(r)} \oplus (P^{(r)} \wedge (S^{(r)} \ll s))$ and $P^{(r+1)} = P^{(r)} \wedge (P^{(r)} \ll s)$ are compiled into single fusion blocks, merging Beaver recombination, mask generation, and next-round operand packing.
     \item \textbf{DPF/DCF Tree Traversal:} FSS evaluation functions traverse binary decision trees where PRG expansion and correction word applications are fused across tree levels, avoiding host-accelerator memory round-trips.
-    \item \textbf{Wavelet LUT Gathers and Fourier Combinations:} LUT gathers, wavelet basis reconstructions, and SHAFT trigonometric linear combinations ($\sum \beta_k [\ shareA{s_k} \cos(k\omega\delta) + \shareA{c_k} \sin(k\omega\delta)\ ]$) are fused into single GPU kernels.
+    \item \textbf{Wavelet LUT Gathers and Fourier Combinations:} LUT gathers, wavelet basis reconstructions, and SHAFT trigonometric linear combinations ($\sum \beta_k [ \shareA{s_k} \cos(k\omega\delta) + \shareA{c_k} \sin(k\omega\delta) ]$) are fused into single GPU kernels.
 \end{itemize}
 
 \subsection{Pickle-Free Peer-to-Peer TCP Transport}
-PriX implements a peer-to-peer non-blocking TCP transport using a custom binary framing protocol. Unlike Python's default \texttt{pickle} serialization, PriX encodes tensor metadata in fixed-size headers followed by raw numeric buffers, preventing remote code execution vulnerabilities. Batched openings ($\epsilon, \delta$) are packed into contiguous buffers and dispatched via single \texttt{all\_reduce} operations. A user-space network emulator allows simulating configurable round-trip latencies and bandwidth constraints without root permissions.
+PriX implements a peer-to-peer non-blocking TCP transport using a custom binary framing protocol.
+Unlike Python's default \texttt{pickle} serialization, PriX encodes tensor metadata in fixed-size headers followed by raw numeric buffers, preventing remote code execution vulnerabilities.
+Batched openings ($\epsilon, \delta$) are packed into contiguous buffers and dispatched via single \texttt{all\_reduce} operations.
+A user-space network emulator allows simulating configurable round-trip latencies and bandwidth constraints without root permissions.
 
 %======================================================================
 \section{Experimental Evaluation}
@@ -328,12 +378,15 @@ We benchmark PriX against CrypTen across 5 Transformer configurations ($L=16$): 
 
 Figure~\ref{fig:crypten_speedups} summarizes the results (full 75-configuration metrics are reported in Appendix~\ref{app:full_tables}):
 \begin{itemize}
-    \item \textbf{CPU Speedup:} PriX outperforms CrypTen in \cpuNumFaster{} of \cpuNumConfigs{} configurations on CPU, achieving geometric mean speedups of \textbf{\cpuLlmSpeedupGeomean$\times$} (\textbf{\cpuLlmOnlineSpeedupGeomean$\times$} online-only), with per-model speedups ranging from \cpuLlmSpeedupMin$\times$ to \cpuLlmSpeedupMax$\times$. The speedup is driven by XLA local kernel fusion and FP64 BLAS GEMM.
+    \item \textbf{CPU Speedup:} PriX outperforms CrypTen in \cpuNumFaster{} of \cpuNumConfigs{} configurations on CPU, achieving geometric mean speedups of \textbf{\cpuLlmSpeedupGeomean$\times$} (\textbf{\cpuLlmOnlineSpeedupGeomean$\times$} online-only), with per-model speedups ranging from \cpuLlmSpeedupMin$\times$ to \cpuLlmSpeedupMax$\times$.
+    The speedup is driven by XLA local kernel fusion and FP64 BLAS GEMM.
     \item \textbf{Tesla T4 GPU Speedup:} On an NVIDIA Tesla T4, PriX is faster in \gpuNumFaster{} of \gpuNumConfigs{} configurations, yielding a geometric mean speedup of \textbf{\gpuLlmSpeedupGeomean$\times$} (\gpuLlmSpeedupMin$\times$--\gpuLlmSpeedupMax$\times$).
     \item \textbf{NVIDIA A100 GPU Speedup:} On an A100 GPU, PriX achieves a geometric mean speedup of \textbf{\aLlmSpeedupGeomean$\times$} (\textbf{\aLlmOnlineSpeedupGeomean$\times$} online-only), reaching up to \textbf{\aLlmSpeedupMax$\times$} on ModernBERT in \texttt{poly} mode.
 \end{itemize}
 
-\paragraph{Private Training Step Benchmarks.} Beyond inference, we benchmark private training steps comparing PriX's secret-shared autograd against CrypTen's backward pass on Logistic Regression and a 2-layer MLP. As shown in Table~\ref{tab:training}, PriX executes private training steps \textbf{\TrainLogregSpX$\times$--\TrainMlpSpX$\times$} faster overall (\textbf{\TrainLogregSpOnlineX$\times$--\TrainMlpSpOnlineX$\times$} online-only), demonstrating that XLA kernel fusion accelerates backward gradient computation as effectively as forward passes.
+\paragraph{Private Training Step Benchmarks.}
+Beyond inference, we benchmark private training steps comparing PriX's secret-shared autograd against CrypTen's backward pass on Logistic Regression and a 2-layer MLP.
+As shown in Table~\ref{tab:training}, PriX executes private training steps \textbf{\TrainLogregSpX$\times$--\TrainMlpSpX$\times$} faster overall (\textbf{\TrainLogregSpOnlineX$\times$--\TrainMlpSpOnlineX$\times$} online-only), demonstrating that XLA kernel fusion accelerates backward gradient computation as effectively as forward passes.
 
 \begin{table}[t]
 \centering
@@ -355,8 +408,12 @@ Figure~\ref{fig:crypten_speedups} summarizes the results (full 75-configuration 
 Table~\ref{tab:fss_summary} and Figure~\ref{fig:fss_landscape} compare the FSS and wavelet protocol landscape on a \texttt{BERT-base} block:
 \begin{itemize}
     \item \textbf{PriX Default vs.\ Published SIGMA:} Against the published SIGMA protocol baseline~\cite{gupta2024sigma}, PriX \texttt{default} achieves \textbf{more than $2\times$ better accuracy} (block MAE \BertBaseDefaultMAE{} vs.\ \BertBaseSigmaMAE{}), while running with \textbf{\DefaultVsSigmaRoundsPct\% fewer rounds} (72 vs.\ 86), \textbf{\DefaultVsSigmaOnlinePct\% less online traffic}, \textbf{\DefaultVsSigmaKeyPct\% smaller preprocessing keys} (0.98\,GB vs.\ 2.14\,GB), and \textbf{\DefaultVsSigmaTimeX$\times$ faster CPU time} (\CpuBertBaseDefaultBlockTimeS\,s vs.\ \CpuBertBaseSigmaBlockTimeS\,s; \GpuBertBaseDefaultBlockOnlineTimeS\,s vs.\ \GpuBertBaseSigmaBlockOnlineTimeS\,s online on an A100 GPU).
-    \item \textbf{Range Extension Insight (\texttt{sigma\_ext}):} In the original SIGMA specification~\cite{gupta2024sigma}, lookup tables are bounded to small dynamic ranges (e.g., LayerNorm variance bounded at 16). In PriX, extending the table domain to match sequence length dynamics (\texttt{sigma\_ext}) drops SIGMA's block MAE from \BertBaseSigmaMAE{} to \BertBaseSigmaExtMAE{} (and on real checkpoints in Section~\ref{sec:eval_real_weights}, prevents numerical divergence from MAE 4.8 down to 0.0036). This demonstrates that input range coverage rather than primitive formulation drives Transformer-level accuracy in private LUT evaluation. Against this range-extended variant, \texttt{default} achieves matching fidelity while maintaining \DefaultVsSigmaExtRoundsPct\% fewer rounds and \DefaultVsSigmaExtKeyPct\% smaller keys.
-    \item \textbf{Wave, Curl, and SHAFT Trade-offs:} Wave achieves the lowest round count (64 rounds) and smallest online traffic (65\,MB), but incurs higher local evaluation time on CPU. Curl and SHAFT trade higher communication (139 and 100 rounds; 260\,MB and 459\,MB online) for fast local computation under low-latency links.
+    \item \textbf{Range Extension Insight (\texttt{sigma\_ext}):} In the original SIGMA specification~\cite{gupta2024sigma}, lookup tables are bounded to small dynamic ranges (e.g., LayerNorm variance bounded at 16).
+    In PriX, extending the table domain to match sequence length dynamics (\texttt{sigma\_ext}) drops SIGMA's block MAE from \BertBaseSigmaMAE{} to \BertBaseSigmaExtMAE{} (and on real checkpoints in Section~\ref{sec:eval_real_weights}, prevents numerical divergence from MAE 4.8 down to 0.0036).
+    This demonstrates that input range coverage rather than primitive formulation drives Transformer-level accuracy in private LUT evaluation.
+    Against this range-extended variant, \texttt{default} achieves matching fidelity while maintaining \DefaultVsSigmaExtRoundsPct\% fewer rounds and \DefaultVsSigmaExtKeyPct\% smaller keys.
+    \item \textbf{Wave, Curl, and SHAFT Trade-offs:} Wave achieves the lowest round count (64 rounds) and smallest online traffic (65\,MB), but incurs higher local evaluation time on CPU.
+    Curl and SHAFT trade higher communication (139 and 100 rounds; 260\,MB and 459\,MB online) for fast local computation under low-latency links.
 \end{itemize}
 
 \begin{table}[t]
@@ -379,7 +436,8 @@ Table~\ref{tab:fss_summary} and Figure~\ref{fig:fss_landscape} compare the FSS a
 Figure~\ref{fig:network_scaling} and Table~\ref{tab:net} evaluate protocol performance across simulated network environments using PriX's socket emulator:
 \begin{itemize}
     \item Under low-latency conditions (Local and LAN), execution time is dominated by local arithmetic and XLA kernel evaluation, where \texttt{default} and \texttt{wave} achieve the fastest runtimes (\NetPriXdefaultLocalS\,s and \NetPriXdefaultLanS\,s).
-    \item Under WAN conditions ($40\,\text{ms}$ RTT), round trips dominate total latency. Protocols with fewer rounds scale favorably: \texttt{default} completes a block in \NetPriXdefaultWanS\,s, whereas Curl and SHAFT incur \NetWanCurlOverDefault$\times$ and \NetWanShaftOverDefault$\times$ higher latency, respectively.
+    \item Under WAN conditions ($40\,\text{ms}$ RTT), round trips dominate total latency.
+    Protocols with fewer rounds scale favorably: \texttt{default} completes a block in \NetPriXdefaultWanS\,s, whereas Curl and SHAFT incur \NetWanCurlOverDefault$\times$ and \NetWanShaftOverDefault$\times$ higher latency, respectively.
 \end{itemize}
 
 \begin{table}[t]
@@ -405,7 +463,8 @@ Figure~\ref{fig:real_weights_heatmap} presents the results:
 \begin{itemize}
     \item \textbf{Numerical Divergence in Legacy Baselines:} On models with wide activation distributions (e.g., Qwen3 with $|x| \approx 6{,}616$), legacy CrypTen, SHAFT, and unextended LUTs suffer severe numerical divergence ($nMAE > 10^3$) due to exponential overflow in Newton--Raphson reciprocal iterations and table domain exhaustion.
     \item \textbf{Robustness of PriX Default:} PriX's \texttt{default} and \texttt{sigma\_ext} maintain tight accuracy across all models (MAE $\le 0.0036$, $nMAE \le 0.007$) due to range-extended inverse square roots and tail-safe $\operatorname{ReLU}$ gating.
-    \item \textbf{Sparse Mixture-of-Experts Evaluation:} Tables~\ref{tab:moe} and~\ref{tab:real_weights_moe} benchmark \texttt{Moonlight-16B-A3B} (16 experts, Top-2 routing). Revealed routing executes a private MoE layer in \MoeRevealedPairwiseBlockTimeS\,s on CPU (compared to \MoeObliviousArgmaxBlockTimeS\,s for oblivious routing) while shrinking offline preprocessing keys from \MoeObliviousArgmaxKeyGB\,GB to \MoeRevealedArgmaxKeyGB\,GB per block and preserving high precision (MAE \RwMoonlightDefaultMae).
+    \item \textbf{Sparse Mixture-of-Experts Evaluation:} Tables~\ref{tab:moe} and~\ref{tab:real_weights_moe} benchmark \texttt{Moonlight-16B-A3B} (16 experts, Top-2 routing).
+    Revealed routing executes a private MoE layer in \MoeRevealedPairwiseBlockTimeS\,s on CPU (compared to \MoeObliviousArgmaxBlockTimeS\,s for oblivious routing) while shrinking offline preprocessing keys from \MoeObliviousArgmaxKeyGB\,GB to \MoeRevealedArgmaxKeyGB\,GB per block and preserving high precision (MAE \RwMoonlightDefaultMae).
 \end{itemize}
 
 \begin{table}[t]
@@ -427,27 +486,27 @@ Figure~\ref{fig:real_weights_heatmap} presents the results:
 \label{sec:security}
 %======================================================================
 
-\paragraph{Threat Model.} PriX operates in the standard semi-honest (honest-but-curious) security model with static corruption of up to $N-1$ out of $N$ parties. All communication channels are assumed authenticated and confidential (via TLS).
+\paragraph{Threat Model.}
+PriX operates in the standard semi-honest (honest-but-curious) security model with static corruption of up to $N-1$ out of $N$ parties.
+All communication channels are assumed authenticated and confidential (via TLS).
 
-\paragraph{Dealer Trust Assumptions.} PriX provides three dealer modes: (1)~\emph{Trusted First Party (\texttt{TFP})}, which simulates correlated randomness inline for rapid benchmarking; (2)~\emph{Trusted Third Party (\texttt{TTP})}, which serves online randomness over TCP; and (3)~\emph{Standalone Offline Dealer (\texttt{prix.dealer})}, which generates cryptographic pre-processing bundles off-path and ships them prior to inference. In all modes, model weights are protected via masked static representations ($\delta = W - b$).
+\paragraph{Dealer Trust Assumptions.}
+PriX provides three dealer modes: (1)~\emph{Trusted First Party (\texttt{TFP})}, which simulates correlated randomness inline for rapid benchmarking; (2)~\emph{Trusted Third Party (\texttt{TTP})}, which serves online randomness over TCP; and (3)~\emph{Standalone Offline Dealer (\texttt{prix.dealer})}, which generates cryptographic pre-processing bundles off-path and ships them prior to inference.
+In all modes, model weights are protected via masked static representations ($\delta = W - b$).
 
-\paragraph{Cryptographic PRG Overhead.} By default, PriX uses \texttt{SplitMix64} for high-throughput development. For cryptographic security, setting \texttt{mpc.fss\_prg="chacha"} activates 128-bit ChaCha PRG expansion (RFC 8439). As detailed in Appendix~\ref{app:prg_ring}, ChaCha increases FSS key generation time by $6\times$--$15\times$ without altering online communication rounds or byte counts.
-
-%======================================================================
-\section{Related Work}
-\label{sec:related}
-%======================================================================
-
-\paragraph{MPC Frameworks for Deep Learning.} CrypTen~\cite{knott2021crypten} pioneered PyTorch-native MPC. Subsequent systems explored GPU acceleration, such as CrypGPU~\cite{tan2021cryptgpu} and Piranha~\cite{watson2022piranha}, which introduced custom CUDA kernels but remain tied to specific protocol variants. SecretFlow SPU~\cite{ma2023spu} compiles MPC via MLIR for general computation, whereas PriX focuses specifically on private Transformer inference, XLA kernel fusion, and multi-protocol unification.
-
-\paragraph{Transformer MPC Protocols.} Algorithmic efforts have focused on reducing nonlinearity round complexity: piecewise polynomials in PUMA~\cite{dong2023puma}, BOLT~\cite{pang2024bolt}, and Nimbus~\cite{li2024nimbus}; wavelet-based LUTs in Ripple~\cite{gouert2024ripple}, Wave~\cite{reis2025wave}, and Curl~\cite{santos2024curl}; Fourier series activations in SHAFT~\cite{kei2025shaft}; and Function Secret Sharing in SIGMA~\cite{gupta2024sigma}. PriX unifies these protocols into a common compiler framework.
+\paragraph{Cryptographic PRG Overhead.}
+By default, PriX uses \texttt{SplitMix64} for high-throughput development.
+For cryptographic security, setting \texttt{mpc.fss\_prg="chacha"} activates 128-bit ChaCha PRG expansion (RFC 8439).
+As detailed in Appendix~\ref{app:prg_ring}, ChaCha increases FSS key generation time by $6\times$--$15\times$ without altering online communication rounds or byte counts.
 
 %======================================================================
 \section{Conclusion and Availability}
 \label{sec:conclusion}
 %======================================================================
 
-PriX demonstrates that unifying modern MPC and FSS protocols under an optimizing compiler ecosystem eliminates the trade-off between researcher ergonomics and execution speed. By combining XLA kernel fusion, exact limb-decomposed ring GEMM, and comprehensive protocol coverage, PriX provides a foundation for private Transformer research. PriX will be released as an open-source library under the MIT license upon publication.
+PriX demonstrates that unifying modern MPC and FSS protocols under an optimizing compiler ecosystem eliminates the trade-off between researcher ergonomics and execution speed.
+By combining XLA kernel fusion, exact limb-decomposed ring GEMM, and comprehensive protocol coverage, PriX provides a foundation for private Transformer research.
+PriX will be released as an open-source library under the MIT license upon publication.
 
 \bibliographystyle{plain}
 \bibliography{references}
@@ -461,7 +520,9 @@ PriX demonstrates that unifying modern MPC and FSS protocols under an optimizing
 %======================================================================
 
 \subsection{Kogge--Stone Carry-Lookahead Comparison Circuit}
-The comparison circuit evaluates $\shareA{x} < 0$ by determining the most significant bit (MSB) of the reconstructed ring element. Given arithmetic shares $\shareA{x}_0, \shareA{x}_1 \in \Zring$, the parties first convert their inputs into binary shares $\shareB{x}_0, \shareB{x}_1$. The carry generation is formulated via Set-Propagate-Kill (SPK) signals~\cite{damgard2006unconditionally}:
+The comparison circuit evaluates $\shareA{x} < 0$ by determining the most significant bit (MSB) of the reconstructed ring element.
+Given arithmetic shares $\shareA{x}_0, \shareA{x}_1 \in \Zring$, the parties first convert their inputs into binary shares $\shareB{x}_0, \shareB{x}_1$.
+The carry generation is formulated via Set-Propagate-Kill (SPK) signals~\cite{damgard2006unconditionally}:
 \begin{equation}
     S^{(0)} = \shareB{x}_0 \wedge \shareB{x}_1, \qquad P^{(0)} = \shareB{x}_0 \oplus \shareB{x}_1.
 \end{equation}
@@ -470,22 +531,34 @@ Over $\log_2 64 = 6$ tree rounds with stride $s = 2^r$ ($r \in \{0, \dots, 5\}$)
     S^{(r+1)} = S^{(r)} \oplus \big(P^{(r)} \wedge (S^{(r)} \ll s)\big), \qquad
     P^{(r+1)} = P^{(r)} \wedge (P^{(r)} \ll s).
 \end{equation}
-In each round, the two AND gates are evaluated simultaneously in 1 communication round via binary Beaver triples. In PriX, the local state transitions between rounds are fused into a single compiled XLA kernel (\texttt{\_spk\_step\_fused}), eliminating host dispatch overhead.
+In each round, the two AND gates are evaluated simultaneously in 1 communication round via binary Beaver triples.
+In PriX, the local state transitions between rounds are fused into a single compiled XLA kernel (\texttt{\_spk\_step\_fused}), eliminating host dispatch overhead.
 
 \subsection{Wave Biorthogonal Wavelet LUT Formulation}
-In Wave mode~\cite{reis2025wave}, an elementwise function $f(x)$ is approximated over dyadic intervals $[2^j k, 2^j (k+1))$ via compact biorthogonal wavelets ($\text{bior}(5,3)$). Given secret input $\shareA{x}$, the parties evaluate:
+In Wave mode~\cite{reis2025wave}, an elementwise function $f(x)$ is approximated over dyadic intervals $[2^j k, 2^j (k+1))$ via compact biorthogonal wavelets ($\text{bior}(5,3)$).
+Given secret input $\shareA{x}$, the parties evaluate:
 \begin{equation}
     f(x) \approx \sum_{k} c_{j,k} \, \phi_{j,k}(x) + \sum_{k} d_{j,k} \, \psi_{j,k}(x),
 \end{equation}
-where $\phi$ and $\psi$ denote scaling and wavelet basis functions. Truncation to the wavelet interval index uses SIGMA's Truncate-Reduce protocol ($\Pi^{\text{TR}}$). The resulting one-hot shares are evaluated against precomputed coefficient tables using fused gather-dot kernels, reducing offline key sizes by \DefaultVsSigmaExtKeyPct\% relative to point-wise DPF tables.
+where $\phi$ and $\psi$ denote scaling and wavelet basis functions.
+Truncation to the wavelet interval index uses SIGMA's Truncate-Reduce protocol ($\Pi^{\text{TR}}$).
+The resulting one-hot shares are evaluated against precomputed coefficient tables using fused gather-dot kernels, reducing offline key sizes by \DefaultVsSigmaExtKeyPct\% relative to point-wise DPF tables.
 
-\subsection{Probabilistic vs. Deterministic Truncation and the Signed-Ring Paradox}
-Fixed-point multiplication requires dividing by $2^f$ modulo $2^{64}$. PriX supports two truncation paradigms:
-\begin{itemize}
-    \item \textbf{Deterministic Truncation ($\Pi^{\text{TR}}$ / $\Pi^{\text{ARS}}$):} Computes $\lfloor x / 2^f \rfloor$ exactly using a DCF comparison to detect and correct ring wrap-around ($x + r < 2^{64}$), consuming 1 communication round.
-    \item \textbf{Probabilistic Truncation ($\mathsf{TruncPr}$):} Each party locally shifts their arithmetic share $\lfloor \shareA{x}_p / 2^f \rfloor$, introducing a $\pm 1$ bit error with probability $(x \bmod 2^f) / 2^f$.
-\end{itemize}
-While $\mathsf{TruncPr}$ requires zero communication, applying it across large negative values in two's complement arithmetic incurs a signed-ring wrap hazard: negative numbers near zero have unsigned values near $2^{64}-1$, where local shifts can introduce uncorrectable high-order bit errors unless inputs are guaranteed to stay strictly within $[-2^{63-f}, 2^{63-f})$.
+\subsection{Local, Probabilistic, and Deterministic Truncation Paradigms}
+\label{app:truncation}
+Fixed-point multiplication requires scaling down products by $2^f$ modulo $2^{64}$.
+In cryptographic machine learning, truncation mechanisms balance communication complexity, statistical security, and sign-preservation:
+\begin{enumerate}
+    \item \textbf{Naive Local Arithmetic Right-Shift (CrypTen \texttt{div\_}):}
+    Each party locally shifts its arithmetic share: $\lfloor \shareA{x}_p / 2^f \rfloor$.
+    While this requires zero network communication, it is \textbf{not cryptographically secure}: when secret shares cross the ring boundary ($x_0 + x_1 \ge 2^{64}$), the reconstructed sum incurs an uncorrectable carry error of $2^{64-f}$, corrupting the most significant bits and leaking whether shares wrapped.
+    \item \textbf{Interactive Probabilistic Truncation ($\mathsf{TruncPr}$~\cite{escudero2020improved}):}
+    A provably secure 1-round interactive protocol where parties mask the product with correlated randomness $(r, \lfloor r / 2^f \rfloor)$ and open $x + r$.
+    This masks the input with statistical security parameter $\sigma$ and produces an unbiased truncation $\lfloor x / 2^f \rfloor \pm 1$ without boundary wrap leakage.
+    \item \textbf{Deterministic Truncation ($\Pi^{\text{TR}}$ / $\Pi^{\text{ARS}}$~\cite{gupta2024sigma,reis2025wave}):}
+    Uses an FSS Distributed Comparison Function (DCF) or Distributed Point Function (DPF) key to detect and correct ring wrap-around ($x + r < 2^{64}$) in 1 communication round.
+    This computes the exact integer floor $\lfloor x / 2^f \rfloor$ with zero probabilistic error.
+\end{enumerate}
 
 %======================================================================
 \section{Full PriX vs. CrypTen Benchmark Tables}
@@ -513,7 +586,7 @@ Tables~\ref{tab:cpu_llm}--\ref{tab:a100_ops} provide complete measurements acros
 
 \begin{table}[t]
 \centering
-\caption{Latency of elementary MPC primitives and nonlinearities on CPU (AMD EPYC 7B12).}
+\caption{Latency of elementary MPC primitives and nonlinearities on CPU (AMD EPYC 7B12). Note: In the baseline CrypTen repository~\cite{santos2024curl}, Poly and SHAFT were configured with interactive $\mathsf{TruncPr}$ product truncation, consuming an extra communication round per multiplication, whereas PriX configured local truncation.}
 \label{tab:cpu_ops}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{@{}lrrrrr@{}}
@@ -634,7 +707,7 @@ Tables~\ref{tab:accuracy}--\ref{tab:attr} detail synthetic accuracy sweeps, mode
 
 \begin{table}[t]
 \centering
-\caption{Benchmark metrics on modern architectures (\texttt{ModernBERT} and \texttt{Llama} blocks).}
+\caption{Benchmark latency and numerical error on modern open architectures (Gemma 3, Gemma 2, Qwen3, SmolLM2, and ViT-B/16).}
 \label{tab:modern}
 \resizebox{\textwidth}{!}{\input{tables/modern}}
 \end{table}

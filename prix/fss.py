@@ -1091,6 +1091,8 @@ def grotto_segment_parities_jit(
             jnp.arange(two_J, dtype=jnp.uint64)[:, None]
             + (x_J[None, :] & jnp.uint64(two_J - 1))
         ) & jnp.uint64(two_J - 1)
+        if J > 5:
+            return jnp.take_along_axis(q.astype(jnp.bool_), idx.astype(jnp.int32), axis=0)
         return jnp.take_along_axis(q, idx.astype(jnp.int32), axis=0)
 
     one = jnp.uint64(1)
@@ -1158,7 +1160,7 @@ def grotto_segment_parities_jit(
         + (x_J[None, :].astype(jnp.int32) & jnp.int32(two_J - 1))
     ) & jnp.int32(two_J - 1)
     if J > 5:
-        return jnp.take_along_axis(q.astype(jnp.bool_), idx, axis=0).astype(jnp.uint64)
+        return jnp.take_along_axis(q.astype(jnp.bool_), idx, axis=0)
     return jnp.take_along_axis(q, idx, axis=0)
 
 
@@ -1315,9 +1317,16 @@ def _wave_haar_r1_jit(
         z_lo = jnp.zeros_like(x_u)
 
     p = grotto_segment_parities_jit(x_J, z_lo, s_dpf, cw_dpf, party_id, J, j_depth)
-    v = p.astype(DATATYPE) if party_id == 0 else -p.astype(DATATYPE)
-    u_sh = jnp.sum(v, axis=0)
-    ip_sh = jnp.sum(v * lut[:, None], axis=0)
+    if J <= 5:
+        v = p.astype(DATATYPE) if party_id == 0 else -p.astype(DATATYPE)
+        u_sh = jnp.sum(v, axis=0)
+        ip_sh = jnp.sum(v * lut[:, None], axis=0)
+    else:
+        W_f64 = jnp.stack([jnp.ones_like(lut), lut], axis=0).astype(jnp.float64)
+        if party_id == 1:
+            W_f64 = -W_f64
+        u_ip = jnp.matmul(W_f64, p.astype(jnp.float64)).astype(DATATYPE)
+        u_sh, ip_sh = u_ip[0], u_ip[1]
     return jnp.stack([u_sh + bvr_sh[0], ip_sh + bvr_sh[1]], axis=0)
 
 
@@ -1360,10 +1369,20 @@ def _map_chunks(fn, n, chunk, per_elem, **static):
     return jnp.concatenate(outs, axis=-1)
 
 
-def _bior_inner_products(p, table_2d, party_id: int, J: int, j_depth: int):
-    """Computes `([u], [a_ip], [b_ip])` from segment parities `p` and `(2, 2^J)` `table_2d`."""
-    c0 = table_2d[0]
-    c1 = jnp.round((table_2d[1] - table_2d[0]) / float(1 << j_depth)).astype(DATATYPE)
+def _bior_inner_products(p, table, party_id: int, J: int, j_depth: int):
+    """Computes `([u], [a_ip], [b_ip])` from segment parities `p` and `(2, 2^J)` or `(K, 2, 2^J)` `table`."""
+    if table.ndim == 3:
+        K = int(table.shape[0])
+        c0 = table[:, 0, :]
+        c1 = jnp.round((table[:, 1, :] - table[:, 0, :]) / float(1 << j_depth)).astype(DATATYPE)
+        W_f64 = jnp.stack([jnp.ones_like(c1), c1, c0], axis=1).astype(jnp.float64)
+        if party_id == 1:
+            W_f64 = -W_f64
+        p_k = p.reshape(1 << J, K, -1).transpose(1, 0, 2).astype(jnp.float64)
+        u_a_b = jnp.matmul(W_f64, p_k).astype(DATATYPE).transpose(1, 0, 2).reshape(3, -1)
+        return u_a_b[0], u_a_b[1], u_a_b[2]
+    c0 = table[0]
+    c1 = jnp.round((table[1] - table[0]) / float(1 << j_depth)).astype(DATATYPE)
     if J <= 5:
         v = p.astype(DATATYPE) if party_id == 0 else -p.astype(DATATYPE)
         u_sh = jnp.sum(v, axis=0)
@@ -1736,6 +1755,8 @@ def wave_bior_lut(x, luts, truncation, probabilistic=None):
                 lambda *args: fn_r1(*args, luts_jax[0]),
                 n_per, chunk, per_elem,
             )
+        if int(x_flat.size) <= chunk:
+            return fn_r1(*per_elem, luts_jax)
         outs = []
         for k in range(K):
             sl = [a[..., k * n_per : (k + 1) * n_per] for a in per_elem]

@@ -1201,6 +1201,50 @@ def softmax(self, dim=-1, mask=None, **kwargs):
         else:
             maximum_value = self.max(dim, keepdim=True)[0]
         logits = self - maximum_value
+        if mask is not None and not bool(jnp.all(mask)):
+            # SIGMA-style public-mask packing (cf. expandLowerTriangularMatrix in SIGMA's
+            # gpu_softmax.cu): gather only unmasked entries before evaluating exp() and the
+            # final normalization product, then scatter back into zeros so masked entries have
+            # exact share 0 without spending FSS keys or online traffic on them.
+            idx_keep = jnp.flatnonzero(mask)
+            if idx_keep.size == 0:
+                return self.from_shares(
+                    jnp.zeros_like(self.share),
+                    precision=cfg.encoder.precision_bits,
+                    device=self.device,
+                )
+            logits_keep = logits.flatten()[idx_keep]
+            with cfg.temp_override({"functions.exp.all_neg": True}):
+                num_keep = logits_keep.exp()
+            num_share = (
+                jnp.zeros_like(self.share)
+                .reshape(-1)
+                .at[idx_keep]
+                .set(num_keep.share)
+                .reshape(self.shape)
+            )
+            numerator = self.from_shares(
+                num_share, precision=num_keep.precision, device=self.device
+            )
+            row_sum = numerator.sum(dim, keepdim=True)
+            row_any = jnp.any(mask, axis=dim, keepdims=True)
+            if not bool(jnp.all(row_any)):
+                row_sum = row_sum + jnp.where(row_any, 0.0, 1.0).astype(jnp.float32)
+            inv_denominator = _on_sum_of_exps(
+                row_sum, "reciprocal", int(self.size(dim))
+            )
+            inv_den_keep = inv_denominator.expand(*self.shape).flatten()[idx_keep]
+            out_keep = num_keep * inv_den_keep
+            out_share = (
+                jnp.zeros_like(self.share)
+                .reshape(-1)
+                .at[idx_keep]
+                .set(out_keep.share)
+                .reshape(self.shape)
+            )
+            return self.from_shares(
+                out_share, precision=out_keep.precision, device=self.device
+            )
         with cfg.temp_override({"functions.exp.all_neg": True}):
             numerator = logits.exp()
         # The denominator is a sum of L terms in (0, 1], so it lies in [1, L]: evaluate the
