@@ -28,6 +28,13 @@ from prix.sharding import (
 )
 
 
+def _sharding_spec(arr):
+    sh = getattr(arr, "sharding", None)
+    if sh is None or not hasattr(sh, "spec"):
+        return ()
+    return tuple(sh.spec)
+
+
 def _available_tp_degree():
     n_devs = len(jax.devices())
     world_size = comm.get().get_world_size() if comm.is_initialized() else 2
@@ -50,10 +57,10 @@ def _worker_sharding_and_comm():
     rec = np.asarray(x_col.get_plain_text())
     return {
         "tp": tp,
-        "col_spec": tuple(s_col.sharding.spec),
-        "row_spec": tuple(s_row.sharding.spec),
-        "b_col_spec": tuple(b_col.sharding.spec),
-        "b_row_spec": tuple(b_row.sharding.spec),
+        "col_spec": _sharding_spec(s_col),
+        "row_spec": _sharding_spec(s_row),
+        "b_col_spec": _sharding_spec(b_col),
+        "b_row_spec": _sharding_spec(b_row),
         "max_err": float(np.max(np.abs(rec - x_np))),
     }
 
@@ -119,9 +126,9 @@ def _worker_linear_and_ffn():
     return {
         "tp": tp,
         "diff": diff,
-        "h_spec": tuple(h_sh.sharding.spec),
-        "act_spec": tuple(h_act.sharding.spec),
-        "y_spec": tuple(y_sh.sharding.spec),
+        "h_spec": _sharding_spec(h_sh),
+        "act_spec": _sharding_spec(h_act),
+        "y_spec": _sharding_spec(y_sh),
     }
 
 
@@ -183,8 +190,8 @@ def _worker_parallel_mha_and_moe():
 
     return {
         "tp": tp,
-        "q_heads_spec": tuple(q_heads.sharding.spec),
-        "w_gate_spec": tuple(moe_par.w_gate.sharding.spec),
+        "q_heads_spec": _sharding_spec(q_heads),
+        "w_gate_spec": _sharding_spec(moe_par.w_gate),
         "mha_diff": mha_diff,
         "moe_diff": moe_diff,
     }

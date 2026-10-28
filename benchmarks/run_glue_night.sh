@@ -7,7 +7,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-PY="${PY:-$ROOT/.venv/bin/python3}"
+DEFAULT_PY="$ROOT/.venv/bin/python3"
+if [[ ! -x "$DEFAULT_PY" ]]; then
+  DEFAULT_PY="/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/.venv/bin/python3"
+fi
+PY="${PY:-$DEFAULT_PY}"
+export PYTHONPATH="$ROOT:${PYTHONPATH:-}"
 export JAX_PLATFORMS="${JAX_PLATFORMS:-cpu}"
 OUT="${OUT:-$ROOT/benchmarks/results/glue_cpu.json}"
 

@@ -363,6 +363,11 @@ def main():
 
     for mname in models:
         tag = f"{mname}_n{args.max_samples if args.max_samples > 0 else 'full'}_s{args.seq_len if mname != 'vit_b16' else 197}"
+        existing_variants = doc.get("runs", {}).get(tag, {}).get("variants", {})
+        todo_variants = [v for v in variants if v not in existing_variants or "error" in existing_variants[v]]
+        if not todo_variants:
+            print(f"\n=== Skipping {tag} (all {len(variants)} variants already in {args.out}) ===", flush=True)
+            continue
         print(f"\n=== Preparing {mname} (max_samples={args.max_samples}, seq_len={args.seq_len}) ===", flush=True)
         bundle = _prepare_model_bundle(mname, args.max_samples, args.seq_len)
         print(
@@ -382,6 +387,18 @@ def main():
             },
         )
         for v in variants:
+            if v in entry["variants"] and "error" not in entry["variants"][v]:
+                res = entry["variants"][v]
+                l1 = res["layer_nmae"][0] if res.get("layer_nmae") else float("nan")
+                l_end = res["layer_nmae"][-1] if res.get("layer_nmae") else float("nan")
+                print(
+                    f"  {v:14s} [cached] acc={res['task_acc']*100:5.1f}% (plain {res['plaintext_acc']*100:5.1f}%)  "
+                    f"agree={res['agreement']*100:5.1f}%  logit_nmae={res['logit_nmae']:.4f}  "
+                    f"L1->L{len(res['layer_nmae'])}_nmae={l1:.4f}->{l_end:.4f}  "
+                    f"r={res['rounds_per_batch']}  {res['total_time_s']:.1f}s",
+                    flush=True,
+                )
+                continue
             res = prix.run(worker, (bundle, v, args.batch_size), world_size=2)
             entry["variants"][v] = res
             if "error" in res:
