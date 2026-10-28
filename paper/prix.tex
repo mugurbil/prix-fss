@@ -283,7 +283,7 @@ PriX provides:
     layer/.style={rectangle, rounded corners=4pt, draw=black!75, thick, minimum width=15.8cm, minimum height=2.10cm},
     subbox1/.style={rectangle, rounded corners=3pt, draw=black!55, fill=white, text width=3.10cm, minimum height=0.92cm, inner sep=3pt, align=center, font=\footnotesize},
     subbox2/.style={rectangle, rounded corners=3pt, draw=black!55, fill=white, text width=2.60cm, minimum height=0.92cm, inner sep=3pt, align=center, font=\footnotesize},
-    subbox3/.style={rectangle, rounded corners=3pt, draw=black!55, fill=white, text width=3.10cm, minimum height=0.92cm, inner sep=3pt, align=center, font=\footnotesize},
+    subbox3/.style={rectangle, rounded corners=3pt, draw=black!55, fill=white, text width=3.45cm, minimum height=0.95cm, inner sep=3pt, align=center, font=\footnotesize},
     subbox4/.style={rectangle, rounded corners=3pt, draw=black!55, fill=white, text width=4.30cm, minimum height=0.92cm, inner sep=3pt, align=center, font=\footnotesize},
     arrow/.style={-{Stealth[length=2.5mm, width=2.0mm]}, thick, draw=black!75}
 ]
@@ -305,12 +305,12 @@ PriX provides:
     \node[subbox2, anchor=north] at ($(l2.center)+(6.10, 0.30)$) {\textbf{CrypTen}: Limit\\ / NR / Taylor};
 
     % Layer 3: Compiler Fusion
-    \node[layer, fill=orange!10, below=of l2] (l3) {};
+    \node[layer, fill=orange!10, minimum height=2.45cm, below=of l2] (l3) {};
     \node[anchor=north west, font=\small\bfseries, text=orange!75!black] at ($(l3.north west)+(0.35,-0.14)$) {3. Compiled Local Protocol Steps};
-    \node[subbox3, anchor=north] at ($(l3.center)+(-5.775, 0.30)$) {Exact Limb GEMM\\ FP64 / TPU Int8};
-    \node[subbox3, anchor=north] at ($(l3.center)+(-1.925, 0.30)$) {Fused Kogge--Stone\\ SPK Carry Rounds};
-    \node[subbox3, anchor=north] at ($(l3.center)+(1.925, 0.30)$) {Fused DPF/DCF Tree\\ + Grotto Prefix Parity};
-    \node[subbox3, anchor=north] at ($(l3.center)+(5.775, 0.30)$) {Fused Wavelet Gather\\ + Truncation Steps};
+    \node[subbox3, anchor=north] at ($(l3.center)+(-5.775, 0.45)$) {Exact Limb GEMM\\ FP64 / TPU Int8};
+    \node[subbox3, anchor=north] at ($(l3.center)+(-1.925, 0.45)$) {Fused Kogge--Stone\\ SPK Carry Rounds};
+    \node[subbox3, anchor=north] at ($(l3.center)+(1.925, 0.45)$) {Fused DPF/DCF Tree\\ + Grotto Prefix Parity};
+    \node[subbox3, anchor=north] at ($(l3.center)+(5.775, 0.45)$) {Fused Wavelet Gather\\ + Truncation Steps};
 
     % Layer 4: Transports
     \node[layer, fill=purple!8, below=of l3] (l4) {};
