@@ -26,7 +26,7 @@ functions:
     exp_iterations: 8
     order: 8
     haar_size_bits: 8
-    bior_size_bits: 6
+    bior_size_bits: 8
     lut_max_bits: 6
   reciprocal:
     method: "bior"
@@ -35,7 +35,7 @@ functions:
     all_pos: True
     initial: null
     haar_size_bits: 8
-    bior_size_bits: 6
+    bior_size_bits: 8
     lut_max_bits: 6
   sqrt:
     method: "bior"
