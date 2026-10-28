@@ -167,9 +167,16 @@ class RSS3Share:
         g_prev = prix.generators["prev"]
         enc = encode(x, precision=prec) if rank == src else jnp.zeros(jnp.asarray(x).shape, dtype=DATATYPE)
         shape = enc.shape
-        # Pairwise zero shares: z_i = u_next - u_prev so z_0 + z_1 + z_2 == 0 (mod 2^64)
-        u_next = jnp.asarray(g_next.next_uint64(shape).view(np.int64), dtype=DATATYPE)
-        u_prev = jnp.asarray(g_prev.next_uint64(shape).view(np.int64), dtype=DATATYPE)
+        # Pairwise zero shares with bounded 28-bit mask to ensure cross-products fit in
+        # signed 64-bit integer headroom without wrap-around modulo 2^64 during local truncation:
+        u_next = jnp.asarray(
+            (g_next.next_uint64(shape) & jnp.uint64(0x1FFFFFFF)).astype(np.int64) - jnp.int64(0x10000000),
+            dtype=DATATYPE,
+        )
+        u_prev = jnp.asarray(
+            (g_prev.next_uint64(shape) & jnp.uint64(0x1FFFFFFF)).astype(np.int64) - jnp.int64(0x10000000),
+            dtype=DATATYPE,
+        )
         s0 = u_next - u_prev + (enc if rank == src else jnp.int64(0))
         next_rank = (rank + 1) % 3
         prev_rank = (rank - 1) % 3
@@ -210,13 +217,20 @@ class RSS3Share:
         rank = c.get_rank()
         g_next = prix.generators["next"]
         g_prev = prix.generators["prev"]
-        alpha = jnp.asarray(
-            (g_next.next_uint64(self.shape) - g_prev.next_uint64(self.shape)).view(np.int64),
+        # Sample signed 58-bit resharing mask to preserve exact zero-sum over Z without 64-bit carry wrap
+        u_next = jnp.asarray(
+            (g_next.next_uint64(self.shape) & jnp.uint64(0x03FFFFFFFFFFFFFF)).astype(np.int64)
+            - jnp.int64(0x0200000000000000),
             dtype=DATATYPE,
         )
-        z_i = self.s0 * other.s0 + self.s0 * other.s1 + self.s1 * other.s0 + alpha
-        if self.precision > 0:
-            z_i = jax.lax.div(z_i, jnp.int64(1 << self.precision))
+        u_prev = jnp.asarray(
+            (g_prev.next_uint64(self.shape) & jnp.uint64(0x03FFFFFFFFFFFFFF)).astype(np.int64)
+            - jnp.int64(0x0200000000000000),
+            dtype=DATATYPE,
+        )
+        alpha = u_next - u_prev
+        raw = self.s0 * other.s0 + self.s0 * other.s1 + self.s1 * other.s0 + alpha
+        z_i = raw >> self.precision if self.precision > 0 else raw
         next_rank = (rank + 1) % 3
         prev_rank = (rank - 1) % 3
         c.send_obj(np.asarray(z_i), next_rank)
