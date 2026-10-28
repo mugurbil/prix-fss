@@ -11,6 +11,7 @@ Can be run on a single host with simulated XLA CPU devices:
   XLA_FLAGS="--xla_force_host_platform_device_count=4" JAX_PLATFORMS=cpu pytest tests/test_sharded.py
 """
 
+import unittest
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -73,13 +74,7 @@ def _strip_trailing_none(spec):
 
 
 def test_sharding_and_comm():
-    res = prix.run(_worker_sharding_and_comm, world_size=2)
-    assert res["max_err"] < 1e-4
-    if res["tp"] >= 2:
-        assert _strip_trailing_none(res["col_spec"]) == (None, "tp")
-        assert _strip_trailing_none(res["row_spec"]) == ("tp",)
-        assert _strip_trailing_none(res["b_col_spec"]) == (None, "tp")
-        assert _strip_trailing_none(res["b_row_spec"]) == ("tp",)
+    TestSharded().test_sharding_and_comm()
 
 
 def _worker_linear_and_ffn():
@@ -133,12 +128,7 @@ def _worker_linear_and_ffn():
 
 
 def test_parallel_linear_and_ffn():
-    res = prix.run(_worker_linear_and_ffn, world_size=2)
-    assert res["diff"] < 1e-3, f"Sharded FFN diverged from unsharded reference: {res}"
-    if res["tp"] >= 2:
-        assert res["h_spec"] == (None, None, "tp")
-        assert res["act_spec"] == (None, None, "tp")
-        assert res["y_spec"] == ()
+    TestSharded().test_parallel_linear_and_ffn()
 
 
 def _worker_parallel_mha_and_moe():
@@ -197,10 +187,36 @@ def _worker_parallel_mha_and_moe():
     }
 
 
+class TestSharded(unittest.TestCase):
+    def test_sharding_and_comm(self):
+        res = prix.run(_worker_sharding_and_comm, world_size=2)
+        self.assertLess(res["max_err"], 1e-4)
+        if res["tp"] >= 2:
+            self.assertEqual(_strip_trailing_none(res["col_spec"]), (None, "tp"))
+            self.assertEqual(_strip_trailing_none(res["row_spec"]), ("tp",))
+            self.assertEqual(_strip_trailing_none(res["b_col_spec"]), (None, "tp"))
+            self.assertEqual(_strip_trailing_none(res["b_row_spec"]), ("tp",))
+
+    def test_parallel_linear_and_ffn(self):
+        res = prix.run(_worker_linear_and_ffn, world_size=2)
+        self.assertLess(res["diff"], 1e-3, f"Sharded FFN diverged from unsharded reference: {res}")
+        if res["tp"] >= 2:
+            self.assertEqual(res["h_spec"], (None, None, "tp"))
+            self.assertEqual(res["act_spec"], (None, None, "tp"))
+            self.assertEqual(res["y_spec"], ())
+
+    def test_parallel_mha_and_moe(self):
+        res = prix.run(_worker_parallel_mha_and_moe, world_size=2)
+        self.assertLess(res["mha_diff"], 1e-3, f"ParallelMHA diverged from MultiheadAttention: {res}")
+        self.assertLess(res["moe_diff"], 1e-3, f"ShardedMoE diverged from MoE: {res}")
+        if res["tp"] >= 2:
+            self.assertEqual(_strip_trailing_none(res["q_heads_spec"]), (None, "tp"))
+            self.assertEqual(_strip_trailing_none(res["w_gate_spec"]), ("tp",))
+
+
 def test_parallel_mha_and_moe():
-    res = prix.run(_worker_parallel_mha_and_moe, world_size=2)
-    assert res["mha_diff"] < 1e-3, f"ParallelMHA diverged from MultiheadAttention: {res}"
-    assert res["moe_diff"] < 1e-3, f"ShardedMoE diverged from MoE: {res}"
-    if res["tp"] >= 2:
-        assert _strip_trailing_none(res["q_heads_spec"]) == (None, "tp")
-        assert _strip_trailing_none(res["w_gate_spec"]) == ("tp",)
+    TestSharded().test_parallel_mha_and_moe()
+
+
+if __name__ == "__main__":
+    unittest.main()

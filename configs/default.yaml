@@ -8,6 +8,7 @@ encoder:
   truncation: "egk"      # fixed-point rescaling (>> f) after every product: egk | crypten | fission
   lut_indexing: "sigma"   # LUT input -> bin index (>> j) before lookup: egk | crypten | fission | wave | wave_prob | sigma
   trunc_pr: "egk"   # secure 1-round truncation: egk ([EGK+20] TruncPr) | sigma_ars (SIGMA's faithful ARS, larger keys)
+  wavelet_method: "minimax" # minimax equioscillation (Remez/Chebyshev) over local subband PyWT
 functions:
   max:
     method: "tree"
@@ -25,7 +26,7 @@ functions:
     exp_iterations: 8
     order: 8
     haar_size_bits: 8
-    bior_size_bits: 8
+    bior_size_bits: 6
     lut_max_bits: 6
   reciprocal:
     method: "bior"
@@ -34,7 +35,7 @@ functions:
     all_pos: True
     initial: null
     haar_size_bits: 8
-    bior_size_bits: 8
+    bior_size_bits: 6
     lut_max_bits: 6
   sqrt:
     method: "bior"
@@ -47,7 +48,7 @@ functions:
     method: "bior_scaled"   # one bior(5,3) table T(v), v in [0, 2^16), evaluated on x*2^e for e in range_scales and selected with 2 FSS comparisons
     range_scales: [24, 16, 8, 0] # window e covers x*2^e in [2^8, 2^16): x in [2^-16, 2^16). Gemma 2's post-sublayer norms see variances < 2^-8; larger than 2^16 needs layernorm.prescale_bits
     haar_size_bits: 16
-    bior_size_bits: 12       # 2^12 knots over [0, 2^16): spacing 16, but every window is evaluated at v >= 256
+    bior_size_bits: 10       # 2^10 knots over [0, 2^16): spacing 64, minimax interpolation maintains full transformer fidelity
     lut_max_bits: 16
     tailored_0_lut_max_bits: 0
     tailored_0_haar_size_bits: 12
