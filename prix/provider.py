@@ -1608,21 +1608,29 @@ class TrustedThirdParty(TupleProvider):
 
         if device is None:
             device = self.device
-        generator = TTPClient.get().get_generator(device=device)
+        if isinstance(device, (tuple, list)):
+            dev_a = device[0] if len(device) > 0 else None
+            dev_b = device[1] if len(device) > 1 else dev_a
+            dev_c = device[2] if len(device) > 2 else dev_a
+        else:
+            dev_a = dev_b = dev_c = device
 
-        a = generate_random_ring_element(size0, generator=generator, device=device)
-        b = generate_random_ring_element(size1, generator=generator, device=device)
+        generator = TTPClient.get().get_generator(device=dev_a)
+
+        a = generate_random_ring_element(size0, generator=generator, device=dev_a)
+        b = generate_random_ring_element(size1, generator=generator, device=dev_b)
         if comm.get().get_rank() == 0:
             c = TTPClient.get().ttp_request(
-                "additive", device, size0, size1, op, *args, **kwargs
+                "additive", dev_c, size0, size1, op, *args, **kwargs
             )
         else:
             c_shape = _eval_ring_op(op, a, b, *args, **kwargs).shape
-            c = generate_random_ring_element(c_shape, generator=generator, device=device)
+            generator_c = TTPClient.get().get_generator(device=dev_c) if dev_c != dev_a else generator
+            c = generate_random_ring_element(c_shape, generator=generator_c, device=dev_c)
 
-        a = Array.from_shares(a, precision=0, device=device)
-        b = Array.from_shares(b, precision=0, device=device)
-        c = Array.from_shares(c, precision=0, device=device)
+        a = Array.from_shares(a, precision=0, device=dev_a)
+        b = Array.from_shares(b, precision=0, device=dev_b)
+        c = Array.from_shares(c, precision=0, device=dev_c)
         return a, b, c
 
     def square(self, size, device=None):
@@ -1647,20 +1655,28 @@ class TrustedThirdParty(TupleProvider):
 
         if device is None:
             device = self.device
-        generator = TTPClient.get().get_generator(device=device)
+        if isinstance(device, (tuple, list)):
+            dev_a = device[0] if len(device) > 0 else None
+            dev_b = device[1] if len(device) > 1 else dev_a
+            dev_c = device[2] if len(device) > 2 else dev_a
+        else:
+            dev_a = dev_b = dev_c = device
 
-        a = generate_kbit_random_tensor(size0, generator=generator, device=device)
-        b = generate_kbit_random_tensor(size1, generator=generator, device=device)
+        generator = TTPClient.get().get_generator(device=dev_a)
+
+        a = generate_kbit_random_tensor(size0, generator=generator, device=dev_a)
+        b = generate_kbit_random_tensor(size1, generator=generator, device=dev_b)
 
         if comm.get().get_rank() == 0:
-            c = TTPClient.get().ttp_request("binary", device, size0, size1)
+            c = TTPClient.get().ttp_request("binary", dev_c, size0, size1)
         else:
             size2 = jnp.broadcast_shapes(tuple(size0), tuple(size1))
-            c = generate_kbit_random_tensor(size2, generator=generator, device=device)
+            generator_c = TTPClient.get().get_generator(device=dev_c) if dev_c != dev_a else generator
+            c = generate_kbit_random_tensor(size2, generator=generator_c, device=dev_c)
 
-        a = Array.from_shares(a, precision=0, device=device, ptype="binary")
-        b = Array.from_shares(b, precision=0, device=device, ptype="binary")
-        c = Array.from_shares(c, precision=0, device=device, ptype="binary")
+        a = Array.from_shares(a, precision=0, device=dev_a, ptype="binary")
+        b = Array.from_shares(b, precision=0, device=dev_b, ptype="binary")
+        c = Array.from_shares(c, precision=0, device=dev_c, ptype="binary")
         return a, b, c
 
     def wrap_rng(self, size, device=None):
@@ -1792,10 +1808,11 @@ class TrustedThirdParty(TupleProvider):
         ent = _weight_entry(wid)
         if ent["delta"] is None:
             base = ent["base"]
-            generator = TTPClient.get().get_generator(device=device)
-            b = generate_random_ring_element(tuple(base.share.shape), generator=generator, device=device)
+            w_dev = device if (device is not None and not isinstance(device, (tuple, list))) else getattr(base, "device", None)
+            generator = TTPClient.get().get_generator(device=w_dev)
+            b = generate_random_ring_element(tuple(base.share.shape), generator=generator, device=w_dev)
             if comm.get().get_rank() == 0:
-                TTPClient.get().ttp_request("weight_mask", device, wid, tuple(base.share.shape))
+                TTPClient.get().ttp_request("weight_mask", w_dev, wid, tuple(base.share.shape))
             ent["delta"] = comm.get().all_reduce(base.share - b, op="sum")
             ent["share"] = base.share
         return ent["delta"]
@@ -1809,20 +1826,27 @@ class TrustedThirdParty(TupleProvider):
             raise RuntimeError("TTP static-weight triples need a weight view (_wview); use a Beaver triple")
         if device is None:
             device = self.device
-        wid, chain = _wview
-        delta_view = apply_wview(self._weight_delta(wid, device), chain)
-        generator = TTPClient.get().get_generator(device=device)
-        s0 = tuple(size0)
-        a = generate_random_ring_element(s0, generator=generator, device=device)
-        if comm.get().get_rank() == 0:
-            c = TTPClient.get().ttp_request("masked_linear", device, s0, op, wid, chain, *args, **kwargs)
+        dev_b = kwargs.pop("_dev_b", None)
+        if isinstance(device, (tuple, list)):
+            dev_a = device[0] if len(device) > 0 else None
+            dev_c = device[1] if len(device) > 1 else dev_a
         else:
+            dev_a = dev_c = device
+        wid, chain = _wview
+        delta_view = apply_wview(self._weight_delta(wid, dev_b), chain)
+        generator_a = TTPClient.get().get_generator(device=dev_a)
+        s0 = tuple(size0)
+        a = generate_random_ring_element(s0, generator=generator_a, device=dev_a)
+        if comm.get().get_rank() == 0:
+            c = TTPClient.get().ttp_request("masked_linear", dev_c, s0, op, wid, chain, *args, **kwargs)
+        else:
+            generator_c = TTPClient.get().get_generator(device=dev_c) if dev_c != dev_a else generator_a
             c_shape = _eval_ring_op(op, a, jnp.zeros(delta_view.shape, dtype=DATATYPE), *args, **kwargs).shape
-            c = generate_random_ring_element(c_shape, generator=generator, device=device)
+            c = generate_random_ring_element(c_shape, generator=generator_c, device=dev_c)
         c = c + _eval_ring_op(op, a, delta_view, *args, **kwargs)
         return (
-            Array.from_shares(a, precision=0, device=device),
-            Array.from_shares(c, precision=0, device=device),
+            Array.from_shares(a, precision=0, device=dev_a),
+            Array.from_shares(c, precision=0, device=dev_c),
         )
 
     def generate_dcf_key(self, size, nbits=63, mode="ltz", device=None):
@@ -2033,7 +2057,8 @@ class TTPClient:
                 result = comm.get().recv(src=ttp_rank)
             finally:
                 comm.get().set_verbosity(old_v)
-            dev = resolve_device(device)
+            req_dev = device[0] if isinstance(device, (tuple, list)) and len(device) > 0 else device
+            dev = resolve_device(req_dev)
             if dev is not None:
                 result = jax.device_put(result, dev)
             return result
