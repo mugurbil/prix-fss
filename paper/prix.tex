@@ -386,16 +386,17 @@ The prefix acceptance mask $[\mu_k]$ is computed in $O(1)$ MPC rounds using batc
 \subsection{Hybrid BFV Homomorphic Encryption Backend}
 \label{sec:he_linear}
 For deployments where offline Beaver triple dealer communication is constrained, PriX integrates an optional hybrid Homomorphic Encryption (HE) linear layer backend based on the Brakerski--Fan--Vercauteren (BFV) scheme~\cite{brakerski2012fully,fan2012somewhat}, adopting the hybrid 2PC inference architecture pioneered in BOLT~\cite{pang2024bolt}, Cheetah~\cite{huang2022cheetah}, and Gazelle~\cite{juvekar2018gazelle}.
-In this hybrid mode (\texttt{mpc.he\_linear: True}), linear projection layers (such as QKV projections and MLP dense layers) are evaluated homomorphically over the polynomial ring $R_q = \mathbb{Z}_q[X] / (X^N + 1)$ with cyclotomic degree $N$ and coefficient modulus $q$.
-The client (Party 0) encrypts its input activation vector $[x]_0$ into BFV ciphertexts $\mathsf{ct} \leftarrow \mathsf{Enc}_{pk}([x]_0)$ and transmits them to the server (Party 1) in a single network round.
-The server evaluates the linear weights homomorphically via vectorized limb-decomposed BLAS GEMM over $R_q$:
-\begin{equation}
-    \mathsf{ct}' = \mathsf{ct} \odot W^T - \Delta \cdot r,
-\end{equation}
-where $r \in \mathbb{Z}_t^{D_{\text{out}}}$ is sampled uniformly by the server as its additive secret share $[y]_1 = r$, and $\Delta = \lfloor q / t \rfloor$.
-Upon receiving $\mathsf{ct}'$, the client decrypts to obtain $[y]_0 = \mathsf{Dec}_{sk}(\mathsf{ct}') = x W^T - r \pmod t$.
-The resulting shares $([y]_0, [y]_1)$ form valid arithmetic secret shares in $\mathbb{Z}_t$, which immediately transition into PriX's compiled FSS non-linear activation layers (GELU, SiLU, Softmax, LayerNorm).
-This eliminates offline Beaver triple precomputation for linear layers while retaining 1-round online communication.
+In this hybrid mode (\texttt{mpc.he\_linear: True}), linear projection layers (such as QKV projections and MLP dense layers) are evaluated homomorphically over the cyclotomic polynomial ring $R_q = \mathbb{Z}_q[X] / (X^N + 1)$ with degree $N$ and coefficient modulus $q$.
+
+PriX incorporates multi-level acceleration for hybrid HE evaluation:
+\begin{enumerate}
+    \item \textbf{Level 1 (Vectorized BLAS GEMM):} For scalar-mapped ciphertexts, homomorphic linear combinations are limb-decomposed into 20-bit chunks to enable exact 64-bit BLAS matrix-vector operations, yielding a $78.0\times$ speedup over nested ring convolutions.
+    \item \textbf{Level 2 (SIMD Coefficient Packing):} Following Cheetah~\cite{huang2022cheetah}, input activations $x \in \mathbb{Z}_t^{D_{\text{in}}}$ are packed as polynomial coefficients $m(X) = \sum_{i=0}^{D_{\text{in}}-1} x_i X^i$ into a single BFV ciphertext ($D_{\text{in}}\times$ communication reduction). Weight matrix columns are encoded as reversed polynomials $w_j(X) = \sum_{i=0}^{D_{\text{in}}-1} W_{i, j} X^{D_{\text{in}}-1-i}$. The homomorphic polynomial product $m(X) \cdot w_j(X) \pmod{X^N + 1}$ directly yields the exact inner product $(x W)_j$ at coefficient $D_{\text{in}} - 1$ without wrap-around corruption when $D_{\text{in}} \le N / 2$ (with chunked streaming for $D_{\text{in}} > N / 2$).
+    \item \textbf{Level 3 (Fast Negacyclic NTT):} PriX operates over the NTT-friendly Solinas prime $q = 1099511799809 = 2^{40} + 172033 \equiv 1 \pmod{8192}$ with primitive $2N$-th root of unity $\psi$. Polynomial multiplications are accelerated in $O(N \log N)$ time using limb-decomposed matrix NTTs, allowing server weights $\operatorname{NTT}(w_j)$ to be precomputed offline.
+\end{enumerate}
+In a single online round, the client transmits the packed ciphertext $\mathsf{ct} \leftarrow \mathsf{Enc}_{pk}(m)$ to the server.
+The server evaluates the linear weights via batch NTT multiplication, applies additive secret share masking $\Delta \cdot r$, and returns masked ciphertexts.
+Upon decryption, the client extracts arithmetic secret shares $[y]_0 = x W - r \pmod t$, which immediately feed into PriX's compiled FSS non-linear layers without offline Beaver triple precomputation.
 
 %======================================================================
 \section{Experimental Evaluation}

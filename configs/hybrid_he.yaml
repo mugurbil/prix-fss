@@ -114,6 +114,8 @@ mpc:
   protocol: "fss"
   fss_bits: 48   # effective bit-width for FSS comparisons (SIGMA Sec. 5.4.1): exact for |x| < 2^(fss_bits-2), i.e. |x| < 2^30 at f=16; -24% PRG calls vs. 64
   he_linear: True # Hybrid HE-MPC linear layer evaluation via BFV homomorphic matmul (BOLT, IEEE S&P 2024; Cheetah, USENIX Security 2022)
+  he_packing: "coefficient" # Homomorphic packing mode: coefficient (Cheetah/BOLT SIMD vector packing) | scalar (1 ct per scalar)
+  he_poly_degree: 1024 # Cyclotomic polynomial degree N over R_q = Z_q[X] / (X^N + 1)
 nn:
   dpsmpc:
     protocol: "layer_estimation"
