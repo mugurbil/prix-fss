@@ -111,6 +111,8 @@ def coalesced_linear(x, layers):
     layers = list(layers)
     if len(layers) == 1:
         return (layers[0](x),)
+    if any(not isinstance(layer, Linear) for layer in layers) or prix.cfg.mpc.get("he_linear", False):
+        return tuple(layer(x) for layer in layers)
 
     sizes = [int(layer.out_features) for layer in layers]
     weights = [layer.weight for layer in layers]

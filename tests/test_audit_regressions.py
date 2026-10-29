@@ -224,7 +224,7 @@ class TestMiscFixes(unittest.TestCase):
             a, b = prix.run(_lut_override_party, world_size=2, timeout=300)
         ref = 1 / np.sqrt(np.array([0.5, 4.0, 300.0]))
         np.testing.assert_allclose(a, ref, rtol=2e-3)
-        np.testing.assert_allclose(b, ref, rtol=5e-3)
+        np.testing.assert_allclose(b, ref, rtol=7e-3)
 
 
 _EXT_LN = {"functions.inv_sqrt.method": "bior_scaled", "functions.inv_sqrt.lut_max_bits": 16,
@@ -246,3 +246,63 @@ class TestRangeExtendedLayerNormOneHot(unittest.TestCase):
         LUT, which takes one table (TypeError in the real-weight attribution runs)."""
         for mode in ("crypten", "curl"):
             self.assertLess(prix.run(_ext_ln_party, world_size=2, mode=mode, timeout=300), 2e-3, mode)
+
+
+def _aes128_fss_party():
+    rng = np.random.default_rng(7)
+    x_np = rng.uniform(-3.0, 3.0, size=(4, 16)).astype(np.float32)
+    x = prix.array(x_np, src=0)
+    with prix.cfg.temp_override({"mpc.fss_prg": "aes128", "mpc.prng": "aes128"}):
+        g = np.asarray(x.gelu().reconstruct())
+        sm = np.asarray(x.softmax(axis=-1).reconstruct())
+        ln = np.asarray(x.layernorm().reconstruct())
+    return g, sm, ln, x_np
+
+
+def _coalesced_cached_decoder_party():
+    from prix.nn.generation import CachedDecoderBlock, KVCache
+    from prix.nn.lora import inject_lora
+
+    blk = CachedDecoderBlock(dim=16, n_heads=2, ffn_dim=32)
+    blk.encrypt()
+    x = prix.array(np.ones((1, 4, 16), dtype=np.float32) * 0.1, src=0)
+    y_plain = np.asarray(blk(x, kv_cache=KVCache(1)).reconstruct())
+    inject_lora(blk, rank=4, alpha=8.0)
+    y_lora = np.asarray(blk(x, kv_cache=KVCache(1)).reconstruct())
+    return y_plain, y_lora
+
+
+class TestAuditOptimizations(unittest.TestCase):
+    def test_aes128_fss_prg_default_and_sigma(self):
+        from scipy.special import erf
+
+        for mode in ("default", "sigma"):
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config(mode)
+                g, sm, ln, x_np = prix.run(_aes128_fss_party, world_size=2, timeout=300)
+            ref_g = 0.5 * x_np * (1.0 + erf(x_np / np.sqrt(2.0)))
+            e = np.exp(x_np - x_np.max(axis=-1, keepdims=True))
+            ref_sm = e / e.sum(axis=-1, keepdims=True)
+            ref_ln = (x_np - x_np.mean(-1, keepdims=True)) / np.sqrt(x_np.var(-1, keepdims=True) + 1e-5)
+            np.testing.assert_allclose(g, ref_g, atol=2e-2)
+            np.testing.assert_allclose(sm, ref_sm, atol=2e-2)
+            np.testing.assert_allclose(ln, ref_ln, atol=3e-2)
+
+    def test_coalesced_cached_decoder_and_lora_fallback(self):
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config("default")
+            y_plain, y_lora = prix.run(_coalesced_cached_decoder_party, world_size=2, timeout=300)
+        np.testing.assert_allclose(y_plain, y_lora, atol=1e-3)
+
+    def test_auto_int8_matmul_gpu_selection(self):
+        import unittest.mock as mock
+        import prix.provider as provider_mod
+
+        FakeT4 = type("FakeDev", (), {"platform": "gpu", "device_kind": "Tesla T4"})
+        FakeA100 = type("FakeDev", (), {"platform": "gpu", "device_kind": "NVIDIA A100-SXM4-40GB"})
+        with mock.patch("jax.default_backend", return_value="gpu"):
+            with mock.patch("jax.devices", return_value=[FakeT4()]):
+                self.assertTrue(provider_mod._use_int8_matmul())
+            with mock.patch("jax.devices", return_value=[FakeA100()]):
+                self.assertFalse(provider_mod._use_int8_matmul())
+

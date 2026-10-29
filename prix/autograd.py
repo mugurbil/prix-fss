@@ -31,7 +31,7 @@ import threading
 
 import numpy as np
 
-__all__ = ["no_grad", "enable_grad", "set_grad_enabled", "is_grad_enabled", "install"]
+__all__ = ["no_grad", "enable_grad", "set_grad_enabled", "is_grad_enabled", "value_and_grad", "grad", "install"]
 
 _MODE = threading.local()  # per party (parties may be threads)
 
@@ -271,6 +271,60 @@ def install():
     for name, fn in gradients.NEW_METHODS.items():
         setattr(Array, name, _wrap(name, fn) if name in gradients.RULES else fn)
     _INSTALLED["done"] = True
+
+
+def value_and_grad(fn, argnums=0):
+    """JAX-style functional wrapper returning `(loss, grads)` for `fn(*args, **kwargs)`."""
+    from prix.array import Array
+
+    @functools.wraps(fn)
+    def wrapped(*args, **kwargs):
+        multi = isinstance(argnums, (tuple, list))
+        idxs = tuple(argnums) if multi else (int(argnums),)
+        targets = []
+        prev_req = []
+        for idx in idxs:
+            arg = args[idx]
+            if isinstance(arg, (list, tuple)):
+                for a in arg:
+                    if isinstance(a, Array):
+                        prev_req.append((a, a.requires_grad))
+                        a.requires_grad = True
+                        targets.append(a)
+            elif isinstance(arg, Array):
+                prev_req.append((arg, arg.requires_grad))
+                arg.requires_grad = True
+                targets.append(arg)
+        for a in targets:
+            a.grad = None
+        with enable_grad():
+            val = fn(*args, **kwargs)
+            val.backward()
+        for a, r in prev_req:
+            a.requires_grad = r
+
+        def _extract(idx):
+            arg = args[idx]
+            if isinstance(arg, (list, tuple)):
+                return type(arg)(a.grad if isinstance(a, Array) else None for a in arg)
+            return arg.grad if isinstance(arg, Array) else None
+
+        grads = tuple(_extract(idx) for idx in idxs) if multi else _extract(idxs[0])
+        return val, grads
+
+    return wrapped
+
+
+def grad(fn, argnums=0):
+    """JAX-style functional wrapper returning `grads` for `fn(*args, **kwargs)`."""
+    vg = value_and_grad(fn, argnums=argnums)
+
+    @functools.wraps(fn)
+    def wrapped(*args, **kwargs):
+        _, grads = vg(*args, **kwargs)
+        return grads
+
+    return wrapped
 
 
 def _np_int(x):

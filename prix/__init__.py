@@ -36,7 +36,7 @@ from prix.provider import (
 )
 from prix.random import PRNGGenerator, generate_kbit_random_tensor
 from prix import autograd as _autograd
-from prix.autograd import enable_grad, is_grad_enabled, no_grad, set_grad_enabled
+from prix.autograd import enable_grad, grad, is_grad_enabled, no_grad, set_grad_enabled, value_and_grad
 
 _autograd.install()
 from prix import optim, rag, security, sharding  # noqa: E402
@@ -95,7 +95,18 @@ def _setup_prng():
     sync_prng_mode()
 
 
-def set_mode(mode, device=None):
+def _apply_overrides(overrides):
+    if not overrides:
+        return
+    method_aliases = {"wave": "bior", "sigma": "haar"}
+    for k, v in overrides.items():
+        if "." not in k and hasattr(cfg.functions, k):
+            k = f"functions.{k}.method"
+            v = method_aliases.get(v, v)
+        setattr(cfg, k, v)
+
+
+def set_mode(mode, device=None, overrides=None):
     """
     Switch PriX's MPC approximation backend in one line:
       - 'default': Wave bior(5,3) FSS Wavelet LUTs with SIGMA's 1-round Truncate-Reduce indexing + EGK product truncation (fastest secure preset)
@@ -108,6 +119,7 @@ def set_mode(mode, device=None):
       - 'fission': Fission hybrid plaintext evaluator
     """
     cfg.set_mode(mode)
+    _apply_overrides(overrides)
     if comm.is_initialized() and comm.get().get_rank() < comm.get().get_world_size():
         LookupTables(device=device)
     return cfg
@@ -122,6 +134,7 @@ def init(
     device=None,
     cfg_file=None,
     mode=None,
+    overrides=None,
     use_distributed=False,
     coordinator_address=None,
     transport=None,
@@ -152,6 +165,7 @@ def init(
 
     if cfg_file is not None:
         cfg.load_config(cfg_file)
+    _apply_overrides(overrides)
 
     if comm.is_initialized():
         logging.info(f"Comm is already initialized for rank {rank}")
@@ -388,6 +402,7 @@ __all__ = [
     "fill_cache",
     "full",
     "generators",
+    "grad",
     "init",
     "init_thread",
     "is_encrypted_array",
@@ -418,6 +433,7 @@ __all__ = [
     "stack",
     "trace",
     "uninit",
+    "value_and_grad",
     "where",
     "zeros",
 ]

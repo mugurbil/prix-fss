@@ -29,6 +29,7 @@ import jax.numpy as jnp
 import numpy as np
 
 import prix
+from prix.nn.flash_attention import coalesced_linear
 from prix.nn.module import Linear, Module, ModuleList, RMSNorm
 
 
@@ -192,9 +193,10 @@ class CachedCausalAttention(Module):
         if start_pos is None:
             start_pos = kv_cache.seq_len(self.layer_idx) if kv_cache is not None else 0
 
-        q = _reshape(self.wq(x), b, t_step, self.n_heads, self.head_dim)
-        k = _reshape(self.wk(x), b, t_step, self.n_kv_heads, self.head_dim)
-        v = _reshape(self.wv(x), b, t_step, self.n_kv_heads, self.head_dim)
+        q_raw, k_raw, v_raw = coalesced_linear(x, (self.wq, self.wk, self.wv))
+        q = _reshape(q_raw, b, t_step, self.n_heads, self.head_dim)
+        k = _reshape(k_raw, b, t_step, self.n_kv_heads, self.head_dim)
+        v = _reshape(v_raw, b, t_step, self.n_kv_heads, self.head_dim)
 
         q = _apply_rope_offset(q, self._cos, self._sin, start_pos=start_pos)
         k = _apply_rope_offset(k, self._cos, self._sin, start_pos=start_pos)
@@ -240,9 +242,9 @@ class CachedDecoderBlock(Module):
         self.down_proj = Linear(ffn_dim, dim, bias=False)
 
     def _mlp(self, x):
-        g = self.gate_proj(x)
-        g = g.silu() if _is_private(g) else jax.nn.silu(g)
-        return self.down_proj(g * self.up_proj(x))
+        g_raw, u_raw = coalesced_linear(x, (self.gate_proj, self.up_proj))
+        g = g_raw.silu() if _is_private(g_raw) else jax.nn.silu(g_raw)
+        return self.down_proj(g * u_raw)
 
     def forward(self, x, kv_cache: KVCache = None, start_pos: int = None):
         x = x + self.attn(self.attn_norm(x), kv_cache=kv_cache, start_pos=start_pos)
@@ -285,9 +287,11 @@ class CachedDecoderLM(Module):
 
 
 def _greedy_token(logits_step):
-    """Returns greedy next token index `(B,)` from last-step logits `(B, V)`."""
-    plain = np.asarray(logits_step.get_plain_text() if _is_private(logits_step) else logits_step)
-    return np.argmax(plain, axis=-1).astype(np.int64)
+    """Returns greedy next token index `(B,)` from last-step logits `(B, V)` without revealing logits."""
+    if _is_private(logits_step):
+        idx_enc = logits_step.argmax(dim=-1, one_hot=False)
+        return np.rint(np.asarray(idx_enc.get_plain_text())).reshape(logits_step.shape[0]).astype(np.int64)
+    return np.argmax(np.asarray(logits_step), axis=-1).astype(np.int64)
 
 
 def generate_cached(model: CachedDecoderLM, prompt_emb, new_tokens: int, embed_fn):
@@ -369,13 +373,32 @@ def speculative_decode(
         v_logits = target_model(verify_emb, kv_cache=target_cache)  # (B, cur_gamma + 1, V)
         target_forward_passes += 1
 
-        v_plain = np.asarray(v_logits.get_plain_text() if _is_private(v_logits) else v_logits)
-        target_preds = np.argmax(v_plain, axis=-1).astype(np.int64)  # (B, cur_gamma + 1)
+        if _is_private(v_logits):
+            target_preds_enc = v_logits.argmax(dim=-1, one_hot=False)  # (B, cur_gamma + 1), secret-shared
+            draft_ids_enc = prix.cryptensor(
+                verify_ids[:, 1:].astype(np.float32), precision=target_preds_enc.precision
+            )
+            matches_enc = target_preds_enc[:, :cur_gamma] == draft_ids_enc  # (B, cur_gamma) in {0, 1}
+            # Prefix-AND in MPC so rejected token matches after the first mismatch are never revealed
+            prefix_cols = [matches_enc[:, :1]]
+            for j in range(1, cur_gamma):
+                prefix_cols.append(prefix_cols[-1] * matches_enc[:, j : j + 1])
+            prefix_valid_enc = _cat(prefix_cols, axis=1)
+            n_acc_arr = np.asarray(prefix_valid_enc.sum(dim=1).get_plain_text())
+            n_acc = int(np.min(np.rint(n_acc_arr)))
+            bonus_tok = (
+                np.rint(np.asarray(target_preds_enc[:, n_acc].get_plain_text()))
+                .reshape(verify_ids.shape[0])
+                .astype(np.int64)
+            )
+        else:
+            v_plain = np.asarray(v_logits)
+            target_preds = np.argmax(v_plain, axis=-1).astype(np.int64)  # (B, cur_gamma + 1)
+            matches = (target_preds[:, :cur_gamma] == verify_ids[:, 1:]).astype(np.int64)
+            prefix_valid = np.cumprod(matches, axis=1)
+            n_acc = int(np.min(np.sum(prefix_valid, axis=1)))
+            bonus_tok = target_preds[:, n_acc]
 
-        # Step 4: Prefix-all-ones acceptance (for B=1)
-        matches = (target_preds[:, :cur_gamma] == verify_ids[:, 1:]).astype(np.int64)
-        prefix_valid = np.cumprod(matches, axis=1)
-        n_acc = int(np.min(np.sum(prefix_valid, axis=1)))
         total_accepted_draft += n_acc
 
         for j in range(n_acc):
@@ -383,7 +406,6 @@ def speculative_decode(
                 generated.append(draft_toks[j])
 
         # Bonus token from target_model at position `n_acc`
-        bonus_tok = target_preds[:, n_acc]
         if len(generated) < new_tokens:
             generated.append(bonus_tok)
         cur_tok = bonus_tok

@@ -514,8 +514,8 @@ def dealer_tables(d):
         parts = key.split("/")
         mode_label = parts[0]
         block_label = parts[1].replace("_", "\\_") if len(parts) > 1 else ""
-        tex_rows.append(f"{mode_label} & {block_label} & {r['gen_s']:.2f} & {r['bundle_mb_1p']:.0f} & {r['setup_mb_1p']:.0f} & {r['recv_s']:.2f} & {r['online_s']:.2f} & {r['rounds']} \\\\")
-    tex_body = ("\\toprule\n\\textbf{Preset} & \\textbf{Block} & \\textbf{Dealer Gen. (s)} & \\textbf{Shipped (MB)} & \\textbf{Setup (MB)} & \\textbf{Receive (s)} & \\textbf{Online (s)} & \\textbf{Rounds} \\\\\n\\midrule\n" + "\n".join(tex_rows) + "\n\\bottomrule\n")
+        tex_rows.append(f"{mode_label} & {block_label} & {r['gen_s']:.2f} & {r['bundle_mb_1p']:.0f} & {r['setup_mb_1p']:.0f} & {r['recv_s']:.2f} & {r['online_s']:.2f} & {int(r['rounds'])} \\\\")
+    tex_body = ("\\textbf{Preset} & \\textbf{Block} & \\textbf{Dealer Gen. (s)} & \\textbf{Shipped (MB)} & \\textbf{Setup (MB)} & \\textbf{Receive (s)} & \\textbf{Online (s)} & \\textbf{Rounds} \\\\\n\\midrule\n" + "\n".join(tex_rows))
     write(os.path.join(TABLES, "dealer.tex"), tabular("llrrrrrr", tex_body))
     host_display = env.get('host', 'linux-workstation')
     if any(sub in host_display.lower() for sub in ("google", "corp", "internal")):

@@ -109,10 +109,14 @@ def permute_reveal_evaluate_share(self, func, **extra):
         arr_np = np.asarray(self.share)
         if func in ("layernorm", "softmax", "log_softmax") and arr_np.ndim > 1:
             flat_np = arr_np.reshape(-1, arr_np.shape[-1])
+            perm_np, inv_perm_np = _fresh_perm_np(flat_np.shape[0])
+            col_perm_np, inv_col_perm_np = _fresh_perm_np(flat_np.shape[1])
+            shuffled_np = flat_np[perm_np][:, col_perm_np]
         else:
             flat_np = arr_np.reshape(-1)
-        perm_np, inv_perm_np = _fresh_perm_np(flat_np.shape[0])
-        shuffled_np = flat_np[perm_np]
+            perm_np, inv_perm_np = _fresh_perm_np(flat_np.shape[0])
+            inv_col_perm_np = None
+            shuffled_np = flat_np[perm_np]
 
         eval_rank = communicator.get_world_size() + (1 if communicator.ttp_initialized else 0)
         if communicator.get_rank() == 0:
@@ -123,7 +127,10 @@ def permute_reveal_evaluate_share(self, func, **extra):
             )
         communicator._put_to_mailbox(eval_rank, shuffled_np)
         _, recv_np = communicator._get_from_mailbox(src=eval_rank)
-        out_np = recv_np[inv_perm_np].reshape(shape)
+        if inv_col_perm_np is not None:
+            out_np = recv_np[inv_perm_np][:, inv_col_perm_np].reshape(shape)
+        else:
+            out_np = recv_np[inv_perm_np].reshape(shape)
         out = self.shallow_copy()
         out.share = to_jax(out_np, device=self.device, dtype=DATATYPE)
         out.precision = cfg.encoder.precision_bits
@@ -131,11 +138,18 @@ def permute_reveal_evaluate_share(self, func, **extra):
 
     if func in ("layernorm", "softmax", "log_softmax") and self.dim() > 1:
         result = self.flatten(0, -2)
+        col_perm_np, inv_col_perm_np = _fresh_perm_np(result.size(-1))
+        result = result.shallow_copy()
+        result.share = result.share[:, col_perm_np]
     else:
         result = self.flatten()
+        inv_col_perm_np = None
     result, inv_perm = result.shuffle()
     result = EvaluatorClient.get().evaluator_request(func, result, **extra)
     result = result.unshuffle(inv_perm)
+    if inv_col_perm_np is not None:
+        result = result.shallow_copy()
+        result.share = result.share[:, inv_col_perm_np]
     return result.reshape(shape)
 
 
@@ -406,7 +420,7 @@ def inv_sqrt(self):
     """Computes the inverse square root of the input."""
     method = cfg.functions.inv_sqrt.method
 
-    if method in ("haar", "bior", "bior_scaled", "tailored_haar"):
+    if method in ("haar", "haar_scaled", "bior", "bior_scaled", "tailored_haar"):
         luts = LookupTables(self.device)
         if method == "haar":
             truncation = (
@@ -415,6 +429,32 @@ def inv_sqrt(self):
                 - cfg.functions.inv_sqrt.haar_size_bits
             )
             return _eval_haar_lut(self, luts.get_lut("inv_sqrt_haar", self.device), truncation)
+        elif method == "haar_scaled":
+            # 0th-order piecewise-constant (Haar / DPF step-function, no 1st-order wavelets/slopes)
+            # range-extended 1/sqrt(x) across windows `range_scales` (for SIGMA range-extended baseline).
+            scales = [int(e) for e in getattr(cfg.functions.inv_sqrt, "range_scales", [16, 8, 0])]
+            scales = sorted(set(scales), reverse=True)
+            max_bits = int(cfg.functions.inv_sqrt.lut_max_bits)
+            truncation = max_bits + cfg.encoder.precision_bits - cfg.functions.inv_sqrt.haar_size_bits
+
+            def _shl_haar(arr, k):
+                return arr.from_shares(arr.share * (1 << k), precision=arr.precision, device=arr.device) if k else arr
+
+            if len(scales) == 1:
+                e = scales[0]
+                return _eval_haar_lut(_shl_haar(self, e), luts.get_lut(f"inv_sqrt_haar_s{e}", self.device), truncation)
+            asc = sorted(scales)
+            if getattr(cfg.mpc, "protocol", "beaver") == "fss":
+                xs = prix.stack([_shl_haar(self, e) for e in asc])
+                tables = jnp.stack([luts.get_lut(f"inv_sqrt_haar_s{e}", self.device) for e in asc])  # (K, size)
+                ys = _eval_haar_lut(xs, tables, truncation)
+            else:
+                ys = prix.stack([_eval_haar_lut(_shl_haar(self, e), luts.get_lut(f"inv_sqrt_haar_s{e}", self.device),
+                                                truncation) for e in asc])
+            thresholds = [float(2 ** (max_bits - asc[k + 1])) for k in range(len(asc) - 1)]
+            lt = prix.stack([self - t for t in thresholds]) < 0
+            diffs = prix.stack([ys[k + 1] - ys[k] for k in range(len(asc) - 1)])
+            return ys[0] + (lt * diffs).sum(0)
         elif method == "bior":
             truncation = (
                 cfg.functions.inv_sqrt.lut_max_bits

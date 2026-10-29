@@ -13,6 +13,7 @@ numeric NumPy/JAX arrays and scalars. Decoding never executes code, so a malicio
 at worst send wrong values, not take over the receiving process.
 """
 
+import math
 import struct
 
 import numpy as np
@@ -153,7 +154,7 @@ def decode(buf):
             shape = tuple(_U64.unpack(take(8))[0] for _ in range(ndim))
             nbytes = _U64.unpack(take(8))[0]
             take(take(1)[0])  # alignment padding
-            if nbytes != dt.itemsize * int(np.prod(shape, dtype=np.int64)):
+            if nbytes != dt.itemsize * math.prod(shape):
                 raise ValueError("PriX wire: array size does not match its shape")
             start = pos[0]
             take(nbytes)

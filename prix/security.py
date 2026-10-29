@@ -6,16 +6,16 @@
 # LICENSE file in the root directory of this source tree.
 
 r"""
-Auditable Malicious Security with Abort (`TranscriptAuditor`, `malicious_audit`)
+Compare-View Transcript Auditing (`TranscriptAuditor`, `malicious_audit`)
 and 3-Party Replicated Secret Sharing helpers (`RSS3Share`) for PriX.
 
 1. `TranscriptAuditor` & `malicious_audit`:
-   Implements SPDZ / Falcon style compare-view transcript auditing. While active, every
+   Implements Falcon / compare-view transcript consistency auditing. While active, every
    collective opening (`all_reduce`) records the opened ring elements into a running
    Blake2b-256 cryptographic hash state. Calling `verify()` (automatically invoked on exit
    from `with prix.security.malicious_audit():`) exchanges 256-bit transcript digests across
    all parties in 1 round (32 bytes) and aborts with `SecurityError` if any party observed
-   inconsistent opened values or MAC checks.
+   an inconsistent view of opened protocol messages.
 2. `RSS3Share`:
    Honest-majority 3-party replicated secret sharing over $\mathbb{Z}_{2^{64}}$ where
    $x = x_0 + x_1 + x_2 \pmod{2^{64}}$ and party $i \in \{0, 1, 2\}$ holds the pair

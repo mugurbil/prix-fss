@@ -141,7 +141,7 @@ def inject_lora(model: Module, rank: int = 8, alpha: float = 16.0, target_names=
                     lora_mod = LoRALinear.from_linear(child, rank=rank, alpha=alpha)
                     if child.encrypted:
                         lora_mod.encrypt()
-                    parent.add_module(name, lora_mod)
+                    parent.register_module(name, lora_mod)
             else:
                 _replace(child)
 

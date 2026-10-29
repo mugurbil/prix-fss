@@ -127,16 +127,34 @@ class SEALLinearServer:
         self.W = w_arr
         self.rng = np.random.default_rng(self.params.seed)
 
-    def evaluate_linear(self, client_ct_bytes: bytes, is_1d: bool = False) -> Tuple[bytes, np.ndarray]:
-        """Evaluates homomorphic matrix multiplication in C++ and applies additive share mask."""
+    def evaluate_linear(
+        self,
+        client_ct_bytes: bytes,
+        is_1d: bool = False,
+        server_x_share: Optional[np.ndarray] = None,
+    ) -> Tuple[bytes, np.ndarray]:
+        """Evaluates homomorphic matrix multiplication in C++ and applies additive share mask.
+
+        If `server_x_share` (z_1) is provided, homomorphically incorporates (z_1 @ W) into the
+        masked ciphertext so that Dec(res) + server_shares == (z_0 + z_1) @ W (mod t).
+        """
         import tenseal as ts
 
         client_tensor = ts.bfv_tensor_from(self.ctx, client_ct_bytes)
         res = client_tensor.mm(self.W)
         shape = res.shape
         t = self.params.plain_modulus
-        server_shares = self.rng.integers(0, max(1, t // 4), size=shape, dtype=np.int64)
-        res.sub_(server_shares)
+        bound = max(1, t // 4)
+        server_shares = self.rng.integers(-bound, bound, size=shape, dtype=np.int64)
+        if server_x_share is not None:
+            x1_arr = np.asarray(server_x_share, dtype=np.int64) % t
+            if x1_arr.ndim == 1:
+                x1_arr = x1_arr[None, :]
+            y1_mod_t = (x1_arr @ self.W) % t
+            mask_offset = ((server_shares - y1_mod_t) % t).tolist()
+            res.sub_(mask_offset)
+        else:
+            res.sub_(server_shares.tolist())
         if is_1d and len(server_shares) == 1:
             server_shares = server_shares[0]
         return res.serialize(), server_shares

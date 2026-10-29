@@ -37,6 +37,7 @@ Dealer (TFP) key generation: `_tfp_dcf_key_jit`, `_tfp_wave_key_jit`, `_tfp_sigm
 preprocessing bytes are accounted through `prix.provider._acct_fss_key`.
 """
 
+import ctypes
 import functools
 import os
 import jax
@@ -47,7 +48,7 @@ import prix.communicator as comm
 from prix import ringprobe
 from prix.config import cfg
 from prix.encoder import resolve_device, to_jax
-from prix.random import _sm64_raw
+from prix.random import _get_aes_lib, _sm64_raw
 
 DATATYPE = jnp.int64
 
@@ -145,9 +146,61 @@ _SEED_MASK = ~jnp.uint64(3)
 _TAU = (0x61707865, 0x3120646E, 0x79622D36, 0x6B206574)  # "expand 16-byte k"
 
 
+def _fss_prg_name() -> str:
+    return str(getattr(cfg.mpc, "fss_prg", "splitmix64")).lower()
+
+
+def _use_aes_fss() -> bool:
+    if _fss_prg_name() not in ("aes128", "aes_ni", "aes"):
+        return False
+    if jax.default_backend() != "cpu":
+        return False
+    return bool(_get_aes_lib())
+
+
+def _fss_prg_tag() -> str:
+    if _use_aes_fss():
+        return "aes128"
+    name = _fss_prg_name()
+    if name in ("chacha", "aes128", "aes_ni", "aes"):
+        return f"chacha_{_chacha_rounds()}"
+    return "splitmix64"
+
+
+def _fss_jit(fn=None, *, static_argnames=(), eager_aes: bool = True):
+    """
+    Per-PRG-tag `jax.jit` wrapper so dynamically toggling `cfg.mpc.fss_prg` (e.g. between
+    2-lane `'chacha'` and 2-lane `'aes128'`) or `cfg.mpc.fss_prg_rounds` always re-traces.
+    When `eager_aes=True` and `_use_aes_fss()` is active outside of a traced context, runs `f`
+    directly so the C AES-NI kernel reads XLA CPU buffers zero-copy without `pure_callback` copies.
+    """
+    import types
+
+    def deco(f):
+        cache = {}
+
+        @functools.wraps(f)
+        def wrapper(*args, **kwargs):
+            if eager_aes and _use_aes_fss() and (not args or not isinstance(args[0], jax.core.Tracer)):
+                return f(*args, **kwargs)
+            tag = _fss_prg_tag()
+            jf = cache.get(tag)
+            if jf is None:
+                f_copy = types.FunctionType(
+                    f.__code__, f.__globals__, f"{f.__name__}_{tag}", f.__defaults__, f.__closure__
+                )
+                jf = jax.jit(f_copy, static_argnames=static_argnames)
+                cache[tag] = jf
+            return jf(*args, **kwargs)
+
+        return wrapper
+
+    return deco(fn) if fn is not None else deco
+
+
 def fss_prg_lanes():
-    """2 if FSS seeds are 128-bit (ChaCha PRG), else 1 (62-bit SplitMix64 seeds)."""
-    return 2 if str(getattr(cfg.mpc, "fss_prg", "splitmix64")).lower() == "chacha" else 1
+    """2 if FSS seeds are 128-bit (ChaCha or AES-128 PRG), else 1 (62-bit SplitMix64 seeds)."""
+    return 2 if _fss_prg_name() in ("chacha", "aes128", "aes_ni", "aes") else 1
 
 
 def _chacha_rounds():
@@ -243,8 +296,267 @@ def _cw_unpack(cw, lanes: bool):
     return _smask(cw, lanes), lo & jnp.uint64(1), (lo >> jnp.uint64(1)) & jnp.uint64(1)
 
 
+def _c_u64(arr, shape=None):
+    a = np.asarray(arr)
+    if a.dtype != np.uint64 or not a.flags.c_contiguous:
+        a = np.ascontiguousarray(a, dtype=np.uint64)
+    return a.reshape(shape) if shape is not None and a.shape != shape else a
+
+
+def _c_i64(arr, shape=None):
+    a = np.asarray(arr)
+    if a.dtype != np.int64 or not a.flags.c_contiguous:
+        a = np.ascontiguousarray(a, dtype=np.int64)
+    return a.reshape(shape) if shape is not None and a.shape != shape else a
+
+
+def _aes128_prg2_jax(seed):
+    rest = seed.shape[1:]
+    n = int(np.prod(rest)) if len(rest) > 0 else 1
+
+    def _cb(s_np):
+        lib = _get_aes_lib()
+        s = _c_u64(s_np, (2, n))
+        sL = np.empty((2, n), dtype=np.uint64)
+        tL = np.empty((n,), dtype=np.uint64)
+        sR = np.empty((2, n), dtype=np.uint64)
+        tR = np.empty((n,), dtype=np.uint64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        lib.prix_aes128_prg2(
+            s.ctypes.data_as(u64_p),
+            sL.ctypes.data_as(u64_p),
+            tL.ctypes.data_as(u64_p),
+            sR.ctypes.data_as(u64_p),
+            tR.ctypes.data_as(u64_p),
+            ctypes.c_size_t(n),
+        )
+        return sL.reshape((2,) + rest), tL.reshape(rest), sR.reshape((2,) + rest), tR.reshape(rest)
+
+    if not isinstance(seed, jax.core.Tracer):
+        return tuple(jnp.asarray(r) for r in _cb(seed))
+    sh_s = jax.ShapeDtypeStruct((2,) + rest, jnp.uint64)
+    sh_t = jax.ShapeDtypeStruct(rest, jnp.uint64)
+    return jax.pure_callback(_cb, (sh_s, sh_t, sh_s, sh_t), seed, vmap_method="sequential")
+
+
+def _aes128_prg4_jax(seed):
+    rest = seed.shape[1:]
+    n = int(np.prod(rest)) if len(rest) > 0 else 1
+
+    def _cb(s_np):
+        lib = _get_aes_lib()
+        s = _c_u64(s_np, (2, n))
+        sL = np.empty((2, n), dtype=np.uint64)
+        tL = np.empty((n,), dtype=np.uint64)
+        vL = np.empty((n,), dtype=np.int64)
+        sR = np.empty((2, n), dtype=np.uint64)
+        tR = np.empty((n,), dtype=np.uint64)
+        vR = np.empty((n,), dtype=np.int64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        i64_p = ctypes.POINTER(ctypes.c_int64)
+        lib.prix_aes128_prg4(
+            s.ctypes.data_as(u64_p),
+            sL.ctypes.data_as(u64_p),
+            tL.ctypes.data_as(u64_p),
+            vL.ctypes.data_as(i64_p),
+            sR.ctypes.data_as(u64_p),
+            tR.ctypes.data_as(u64_p),
+            vR.ctypes.data_as(i64_p),
+            ctypes.c_size_t(n),
+        )
+        return (
+            sL.reshape((2,) + rest),
+            tL.reshape(rest),
+            vL.reshape(rest),
+            sR.reshape((2,) + rest),
+            tR.reshape(rest),
+            vR.reshape(rest),
+        )
+
+    if not isinstance(seed, jax.core.Tracer):
+        return tuple(jnp.asarray(r) for r in _cb(seed))
+    sh_s = jax.ShapeDtypeStruct((2,) + rest, jnp.uint64)
+    sh_t = jax.ShapeDtypeStruct(rest, jnp.uint64)
+    sh_v = jax.ShapeDtypeStruct(rest, DATATYPE)
+    return jax.pure_callback(_cb, (sh_s, sh_t, sh_v, sh_s, sh_t, sh_v), seed, vmap_method="sequential")
+
+
+def _aes128_dpf_gen_jax(alpha, k0_0, k1_0, nbits: int):
+    rest = alpha.shape
+    n = int(np.prod(rest)) if len(rest) > 0 else 1
+
+    def _cb(a_np, k0_np, k1_np):
+        lib = _get_aes_lib()
+        a = _c_u64(a_np, (n,))
+        k0 = _c_u64(k0_np, (2, n))
+        k1 = _c_u64(k1_np, (2, n))
+        cw = np.empty((nbits, 2, n), dtype=np.uint64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        lib.prix_aes128_dpf_gen(
+            a.ctypes.data_as(u64_p),
+            k0.ctypes.data_as(u64_p),
+            k1.ctypes.data_as(u64_p),
+            cw.ctypes.data_as(u64_p),
+            ctypes.c_size_t(n),
+            ctypes.c_int(nbits),
+        )
+        return cw.reshape((nbits, 2) + rest)
+
+    if not isinstance(alpha, jax.core.Tracer):
+        return jnp.asarray(_cb(alpha, k0_0, k1_0))
+    sh_cw = jax.ShapeDtypeStruct((nbits, 2) + rest, jnp.uint64)
+    return jax.pure_callback(_cb, sh_cw, alpha, k0_0, k1_0, vmap_method="sequential")
+
+
+def _aes128_dpf_eval_lt_jax(x, s_init, cw_all, party_id: int, nbits: int):
+    orig_shape = x.shape
+    if x.ndim == 2 and s_init.ndim == 3 and s_init.shape[1] == 1:
+        m_queries = int(x.shape[0])
+        n_elems = int(x.shape[1])
+        x_in = x
+        s_in = s_init[:, 0, :]
+        cw_in = cw_all[:, :, 0, :]
+    else:
+        m_queries = 1
+        n_elems = int(np.prod(orig_shape)) if len(orig_shape) > 0 else 1
+        x_in = x if x.shape == (1, n_elems) else x.reshape(1, n_elems)
+        target_s = (2,) + orig_shape
+        target_cw = (nbits, 2) + orig_shape
+        s_b = s_init if s_init.shape == target_s else jnp.broadcast_to(s_init, target_s)
+        cw_b = cw_all if cw_all.shape == target_cw else jnp.broadcast_to(cw_all, target_cw)
+        s_in = s_b if s_b.shape == (2, n_elems) else s_b.reshape(2, n_elems)
+        cw_in = cw_b if cw_b.shape == (nbits, 2, n_elems) else cw_b.reshape(nbits, 2, n_elems)
+
+    def _cb(x_np, s_np, cw_np):
+        lib = _get_aes_lib()
+        xc = _c_u64(x_np)
+        sc = _c_u64(s_np)
+        cwc = _c_u64(cw_np)
+        out = np.empty((m_queries, n_elems), dtype=np.uint64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        lib.prix_aes128_dpf_eval_lt(
+            xc.ctypes.data_as(u64_p),
+            sc.ctypes.data_as(u64_p),
+            cwc.ctypes.data_as(u64_p),
+            out.ctypes.data_as(u64_p),
+            ctypes.c_size_t(m_queries),
+            ctypes.c_size_t(n_elems),
+            ctypes.c_int(party_id),
+            ctypes.c_int(nbits),
+        )
+        return out.reshape(orig_shape)
+
+    if not isinstance(x, jax.core.Tracer):
+        return jnp.asarray(_cb(x_in, s_in, cw_in))
+    sh_out = jax.ShapeDtypeStruct(orig_shape, jnp.uint64)
+    return jax.pure_callback(_cb, sh_out, x_in, s_in, cw_in, vmap_method="sequential")
+
+
+def _aes128_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits: int):
+    rest = alpha.shape
+    n = int(np.prod(rest)) if len(rest) > 0 else 1
+
+    def _cb(a_np, k0_np, k1_np):
+        lib = _get_aes_lib()
+        a = _c_u64(a_np, (n,))
+        k0 = _c_u64(k0_np, (2, n))
+        k1 = _c_u64(k1_np, (2, n))
+        cw = np.empty((nbits, 2, n), dtype=np.uint64)
+        vcw = np.empty((nbits, n), dtype=np.int64)
+        gcw = np.empty((n,), dtype=np.int64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        i64_p = ctypes.POINTER(ctypes.c_int64)
+        lib.prix_aes128_dcf_gen_arith(
+            a.ctypes.data_as(u64_p),
+            k0.ctypes.data_as(u64_p),
+            k1.ctypes.data_as(u64_p),
+            cw.ctypes.data_as(u64_p),
+            vcw.ctypes.data_as(i64_p),
+            gcw.ctypes.data_as(i64_p),
+            ctypes.c_size_t(n),
+            ctypes.c_int(nbits),
+        )
+        return cw.reshape((nbits, 2) + rest), vcw.reshape((nbits,) + rest), gcw.reshape(rest)
+
+    if not isinstance(alpha, jax.core.Tracer):
+        return tuple(jnp.asarray(r) for r in _cb(alpha, k0_0, k1_0))
+    sh_cw = jax.ShapeDtypeStruct((nbits, 2) + rest, jnp.uint64)
+    sh_vcw = jax.ShapeDtypeStruct((nbits,) + rest, DATATYPE)
+    sh_gcw = jax.ShapeDtypeStruct(rest, DATATYPE)
+    return jax.pure_callback(_cb, (sh_cw, sh_vcw, sh_gcw), alpha, k0_0, k1_0, vmap_method="sequential")
+
+
+def _aes128_dcf_eval_arith_jax(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
+    rest = x.shape
+    n = int(np.prod(rest)) if len(rest) > 0 else 1
+
+    def _cb(x_np, s_np, cw_np, vcw_np, gcw_np):
+        lib = _get_aes_lib()
+        xc = _c_u64(x_np, (n,))
+        sc = _c_u64(s_np, (2, n))
+        cwc = _c_u64(cw_np, (nbits, 2, n))
+        vcwc = _c_i64(vcw_np, (nbits, n))
+        gcwc = _c_i64(gcw_np, (n,))
+        out = np.empty((n,), dtype=np.int64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        i64_p = ctypes.POINTER(ctypes.c_int64)
+        lib.prix_aes128_dcf_eval_arith(
+            xc.ctypes.data_as(u64_p),
+            sc.ctypes.data_as(u64_p),
+            cwc.ctypes.data_as(u64_p),
+            vcwc.ctypes.data_as(i64_p),
+            gcwc.ctypes.data_as(i64_p),
+            out.ctypes.data_as(i64_p),
+            ctypes.c_size_t(n),
+            ctypes.c_int(party_id),
+            ctypes.c_int(nbits),
+        )
+        return out.reshape(rest)
+
+    if not isinstance(x, jax.core.Tracer):
+        return jnp.asarray(_cb(x, s_init, cw_all, v_cw_all, g_cw))
+    sh_out = jax.ShapeDtypeStruct(rest, DATATYPE)
+    return jax.pure_callback(_cb, sh_out, x, s_init, cw_all, v_cw_all, g_cw, vmap_method="sequential")
+
+
+def _aes128_grotto_parities_jax(x_J, z_lo, s_init, cw_all, party_id: int, J: int, j_depth: int):
+    n = int(x_J.size)
+    two_J = 1 << J
+    use_bool = J > 5
+    out_dtype = jnp.bool_ if use_bool else jnp.uint64
+
+    def _cb(xj_np, zlo_np, s_np, cw_np):
+        lib = _get_aes_lib()
+        xjc = _c_u64(xj_np, (n,))
+        zloc = _c_u64(zlo_np, (n,))
+        sc = _c_u64(s_np, (2, n))
+        cwc = _c_u64(cw_np, (J + j_depth, 2, n))
+        out = np.empty((two_J, n), dtype=(np.bool_ if use_bool else np.uint64))
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        lib.prix_aes128_grotto_parities(
+            xjc.ctypes.data_as(u64_p),
+            zloc.ctypes.data_as(u64_p),
+            sc.ctypes.data_as(u64_p),
+            cwc.ctypes.data_as(u64_p),
+            ctypes.c_void_p(out.ctypes.data),
+            ctypes.c_size_t(n),
+            ctypes.c_int(party_id),
+            ctypes.c_int(J),
+            ctypes.c_int(j_depth),
+            ctypes.c_int(1 if use_bool else 0),
+        )
+        return out
+
+    if not isinstance(x_J, jax.core.Tracer):
+        return jnp.asarray(_cb(x_J, z_lo, s_init, cw_all))
+    sh_out = jax.ShapeDtypeStruct((two_J, n), out_dtype)
+    return jax.pure_callback(_cb, sh_out, x_J, z_lo, s_init, cw_all, vmap_method="sequential")
+
+
 def _prg2(seed, lanes: bool, barrier: bool = False):
     if lanes:
+        if _use_aes_fss():
+            return _aes128_prg2_jax(seed)
         sL, tL, _, sR, tR, _ = _chacha_prg4(seed, barrier)
         return sL, tL, sR, tR
     return _prg2_u64(seed)
@@ -262,7 +574,7 @@ def cw_from_i64(cw_i64):
     return jax.lax.bitcast_convert_type(cw_i64, jnp.uint64)
 
 
-@functools.partial(jax.jit, static_argnames=("nbits",))
+@_fss_jit(static_argnames=("nbits",))
 def dpf_gen_jit(alpha: jnp.ndarray, k0_0: jnp.ndarray, k1_0: jnp.ndarray, nbits: int = 63):
     """
     Vectorized DPF key generation for prefix comparison `< alpha` on `nbits`-bit unsigned inputs.
@@ -271,6 +583,8 @@ def dpf_gen_jit(alpha: jnp.ndarray, k0_0: jnp.ndarray, k1_0: jnp.ndarray, nbits:
     """
     lanes = _lanes(k0_0, alpha)
     if lanes:
+        if _use_aes_fss():
+            return _aes128_dpf_gen_jax(alpha, k0_0, k1_0, nbits)
         s0 = _smask(k0_0, True)
         s1 = _smask(k1_0, True)
         t0 = jnp.zeros_like(alpha)
@@ -359,7 +673,7 @@ def dpf_gen_jit(alpha: jnp.ndarray, k0_0: jnp.ndarray, k1_0: jnp.ndarray, nbits:
     return cw_all
 
 
-@functools.partial(jax.jit, static_argnames=("party_id", "nbits"))
+@_fss_jit(static_argnames=("party_id", "nbits"))
 def dpf_eval_lt_jit(
     x: jnp.ndarray,
     s_init: jnp.ndarray,
@@ -377,6 +691,8 @@ def dpf_eval_lt_jit(
     seed_mask = ~jnp.uint64(3)
 
     if lanes:
+        if _use_aes_fss():
+            return _aes128_dpf_eval_lt_jax(x, s_init, cw_all, party_id, nbits)
         s0_lo = jnp.broadcast_to(s_init[0] & seed_mask, x.shape) | jnp.uint64(party_id & 1)
         s0_hi = jnp.broadcast_to(s_init[1], x.shape)
         st = jnp.stack([s0_lo, s0_hi], axis=0)
@@ -443,7 +759,7 @@ def dpf_eval_lt_jit(
     return acc & one
 
 
-@functools.partial(jax.jit, static_argnames=("party_id", "nbits"))
+@_fss_jit(static_argnames=("party_id", "nbits"))
 def fss_msb_eval_jit(
     x_hat_i64: jnp.ndarray,
     s_init: jnp.ndarray,
@@ -472,7 +788,7 @@ def fss_msb_eval_jit(
     return out_sh.astype(DATATYPE).reshape(x_hat_i64.shape)
 
 
-@functools.partial(jax.jit, static_argnames=("party_id", "nbits"))
+@_fss_jit(static_argnames=("party_id", "nbits"))
 def fss_msb_eval_3way_jit(
     x_hat_i64: jnp.ndarray,
     w_int: jnp.ndarray,
@@ -558,8 +874,7 @@ def _ltz_abs_lt_combine_jit(x_share, x_hat, rA_share, w_share, z_both, is_rank0:
     return ltz_sh, check_sh, neg_part_sh
 
 
-@functools.partial(
-    jax.jit,
+@_fss_jit(
     static_argnames=("shape", "nbits", "mode", "is_rank0", "lanes"),
 )
 def _tfp_dcf_key_jit(
@@ -778,11 +1093,18 @@ def _prg4_u64(seeds: jnp.ndarray):
 
 
 def _prg4(seed, lanes: bool):
-    return _chacha_prg4(seed) if lanes else _prg4_u64(seed)
+    if lanes:
+        if _use_aes_fss():
+            return _aes128_prg4_jax(seed)
+        return _chacha_prg4(seed)
+    return _prg4_u64(seed)
 
 
 def _convert_g_lanes(seed, lanes: bool):
     if lanes:
+        if _use_aes_fss():
+            _, _, vL, _, _, _ = _aes128_prg4_jax(_smask(seed, True))
+            return vL
         w = _chacha_block(_smask(seed, True), 0x47525043, _chacha_rounds())  # nonce "CPRG"
         return jax.lax.bitcast_convert_type(_u64(w[0], w[1]), DATATYPE)
     return _convert_g(seed)
@@ -797,7 +1119,7 @@ def _convert_g(seeds: jnp.ndarray):
     return jax.lax.bitcast_convert_type(z ^ (z >> jnp.uint64(31)), DATATYPE)
 
 
-@functools.partial(jax.jit, static_argnames=("nbits",))
+@_fss_jit(static_argnames=("nbits",))
 def dcf_gen_arith_jit(alpha: jnp.ndarray, k0_0: jnp.ndarray, k1_0: jnp.ndarray, nbits: int):
     """
     Boyle et al. (2021) arithmetic-output DCF key generation for `< alpha` with payload
@@ -806,6 +1128,8 @@ def dcf_gen_arith_jit(alpha: jnp.ndarray, k0_0: jnp.ndarray, k1_0: jnp.ndarray, 
     """
     lanes = _lanes(k0_0, alpha)
     if lanes:
+        if _use_aes_fss():
+            return _aes128_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits)
         s0 = _smask(k0_0, True)
         s1 = _smask(k1_0, True)
         t0 = jnp.zeros_like(alpha)
@@ -935,7 +1259,7 @@ def dcf_gen_arith_jit(alpha: jnp.ndarray, k0_0: jnp.ndarray, k1_0: jnp.ndarray, 
     return cw_all, v_cw_all, jax.lax.bitcast_convert_type(g_cw_u, DATATYPE)
 
 
-@functools.partial(jax.jit, static_argnames=("party_id", "nbits"))
+@_fss_jit(static_argnames=("party_id", "nbits"))
 def dcf_eval_arith_jit(
     x: jnp.ndarray,
     s_init: jnp.ndarray,
@@ -951,6 +1275,8 @@ def dcf_eval_arith_jit(
     """
     lanes = _lanes(s_init, x)
     if lanes:
+        if _use_aes_fss():
+            return _aes128_dcf_eval_arith_jax(x, s_init, cw_all, v_cw_all, g_cw, party_id, nbits)
         s = _smask(s_init, True)
         t = jnp.full_like(x, jnp.uint64(party_id))
         acc = jnp.zeros(x.shape, dtype=DATATYPE)
@@ -1020,7 +1346,7 @@ def dcf_eval_arith_jit(
     return -out if party_id == 1 else out
 
 
-@functools.partial(jax.jit, static_argnames=("party_id", "J", "j_depth"))
+@_fss_jit(static_argnames=("party_id", "J", "j_depth"))
 def grotto_segment_parities_jit(
     x_J: jnp.ndarray,
     z_lo: jnp.ndarray,
@@ -1044,6 +1370,8 @@ def grotto_segment_parities_jit(
     """
     lanes = _lanes(s_init, x_J)
     if lanes:
+        if _use_aes_fss():
+            return _aes128_grotto_parities_jax(x_J, z_lo, s_init, cw_all, party_id, J, j_depth)
         s_tree = _smask(s_init, True)[..., None, :]
         t_tree = jnp.full_like(x_J[None, :], jnp.uint64(party_id))
 
@@ -1164,8 +1492,7 @@ def grotto_segment_parities_jit(
     return jnp.take_along_axis(q, idx, axis=0)
 
 
-@functools.partial(
-    jax.jit,
+@_fss_jit(
     static_argnames=("shape", "J", "j_depth", "mode", "is_rank0", "lanes"),
 )
 def _tfp_wave_key_jit(
@@ -1296,7 +1623,7 @@ def _tfp_wave_key_jit(
         return r_sh, r_lo_sh, s_dpf, cw_dpf, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, bvr_sh
 
 
-@functools.partial(jax.jit, static_argnames=("party_id", "J", "j_depth"))
+@_fss_jit(static_argnames=("party_id", "J", "j_depth"))
 def _wave_haar_r1_jit(
     x_open: jnp.ndarray,
     s_dpf: jnp.ndarray,
@@ -1317,7 +1644,15 @@ def _wave_haar_r1_jit(
         z_lo = jnp.zeros_like(x_u)
 
     p = grotto_segment_parities_jit(x_J, z_lo, s_dpf, cw_dpf, party_id, J, j_depth)
-    if J <= 5:
+    if lut.ndim == 2:
+        K = int(lut.shape[0])
+        W_f64 = jnp.stack([jnp.ones_like(lut), lut], axis=1).astype(jnp.float64)
+        if party_id == 1:
+            W_f64 = -W_f64
+        p_k = p.reshape(1 << J, K, -1).transpose(1, 0, 2).astype(jnp.float64)
+        u_ip = jnp.matmul(W_f64, p_k).astype(DATATYPE).transpose(1, 0, 2).reshape(2, -1)
+        u_sh, ip_sh = u_ip[0], u_ip[1]
+    elif J <= 5:
         v = p.astype(DATATYPE) if party_id == 0 else -p.astype(DATATYPE)
         u_sh = jnp.sum(v, axis=0)
         ip_sh = jnp.sum(v * lut[:, None], axis=0)
@@ -1396,7 +1731,7 @@ def _bior_inner_products(p, table, party_id: int, J: int, j_depth: int):
     return u_a_b[0], u_a_b[1], u_a_b[2]
 
 
-@functools.partial(jax.jit, static_argnames=("party_id", "J", "j_depth"))
+@_fss_jit(static_argnames=("party_id", "J", "j_depth"))
 def _wave_bior_r1_jit(
     x_open: jnp.ndarray,
     r_lo_sh: jnp.ndarray,
@@ -1438,7 +1773,7 @@ def _wave_bior_r1_jit(
     )
 
 
-@functools.partial(jax.jit, static_argnames=("party_id", "J", "j_depth"))
+@_fss_jit(static_argnames=("party_id", "J", "j_depth"))
 def _wave_bior_prob_r1_jit(
     x_open: jnp.ndarray,
     x_lsb_sh: jnp.ndarray,
@@ -1494,7 +1829,7 @@ def _wave_bior_r2_jit(hat_4: jnp.ndarray, bvr_sh: jnp.ndarray, j_depth: int, is_
     return y_raw >> jnp.int64(j_depth)
 
 
-@functools.partial(jax.jit, static_argnames=("shape", "j_depth", "is_rank0", "lanes", "with_msb"))
+@_fss_jit(static_argnames=("shape", "j_depth", "is_rank0", "lanes", "with_msb"))
 def _tfp_sigma_tr_key_jit(c_glob, c0, c1, s_glob, s0, s1, shape, j_depth: int, is_rank0: bool, lanes: int = 1,
                           with_msb: bool = False):
     """
@@ -1532,7 +1867,7 @@ def _tfp_sigma_tr_key_jit(c_glob, c0, c1, s_glob, s0, s1, shape, j_depth: int, i
     return r_sh, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, msb_sh
 
 
-@functools.partial(jax.jit, static_argnames=("party_id", "j_depth"))
+@_fss_jit(static_argnames=("party_id", "j_depth"))
 def _sigma_tr_eval_jit(
     x_hat: jnp.ndarray,
     r_hi_sh: jnp.ndarray,
@@ -1591,7 +1926,7 @@ def sigma_tr_trunc(x, truncation: int):
 _ARS_GAP_BITS = 62  # inputs must satisfy |x| < 2^62 (SIGMA's "ARS with gap"); TruncPr needs |x| < 2^61
 
 
-@functools.partial(jax.jit, static_argnames=("party_id", "f"))
+@_fss_jit(static_argnames=("party_id", "f"))
 def _sigma_ars_eval_jit(x_hat, r_hi_sh, msb_r_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, party_id: int, f: int):
     """
     Faithful arithmetic right shift by `f` of x, from the opened x_hat = (x + 2^62) + r:
@@ -1654,13 +1989,20 @@ def wave_haar_lut(x, lut, truncation=0, probabilistic=None):
         probabilistic = cfg.encoder.lut_indexing == "wave_prob"
 
     lut_jax = to_jax(lut, device=x.device, dtype=DATATYPE)
-    size = int(lut_jax.shape[0])
+    size = int(lut_jax.shape[-1])
     J = int(round(np.log2(size)))
     if (1 << J) != size:
         raise ValueError(f"wave_haar_lut requires power-of-2 LUT size, got {size}")
     j_depth = int(truncation)
     shape = x.size()
     x_flat = x.share.reshape(-1)
+    if lut_jax.ndim == 2:
+        K = int(lut_jax.shape[0])
+        if len(shape) == 0 or int(shape[0]) != K:
+            raise ValueError(f"wave_haar_lut: got {K} tables but input leading dimension {shape[:1]}")
+    else:
+        lut_jax = lut_jax[None]
+        K = 1
     if x_flat.size == 0:
         return Array.from_shares(
             jnp.zeros(shape, dtype=DATATYPE),
@@ -1672,6 +2014,8 @@ def wave_haar_lut(x, lut, truncation=0, probabilistic=None):
     provider = get_default_provider()
     party_id = comm.get().get_rank()
     is_rank0 = party_id == 0
+    chunk = _lut_chunk(size)
+    n_per = int(x_flat.size) // K
 
     if probabilistic and j_depth > 0:
         x_flat = x_flat >> jnp.int64(j_depth)
@@ -1683,10 +2027,27 @@ def wave_haar_lut(x, lut, truncation=0, probabilistic=None):
         shape, J=J, j_depth=j_depth, mode="haar", device=x.device
     )
     x_open = comm.get().all_reduce(r_sh - x_flat, op="sum")
-    hat_both_sh = _map_chunks(
-        lambda xo, s, cw, b: _wave_haar_r1_jit(xo, s, cw, lut_jax, b, party_id, J, j_depth),
-        int(x_open.shape[-1]), _lut_chunk(size), [x_open, s_dpf, cw_dpf, bvr_sh],
-    )
+    per_elem = [x_open, s_dpf, cw_dpf, bvr_sh]
+    if K == 1:
+        hat_both_sh = _map_chunks(
+            lambda xo, s, cw, b: _wave_haar_r1_jit(xo, s, cw, lut_jax[0], b, party_id, J, j_depth),
+            n_per, chunk, per_elem,
+        )
+    elif int(x_flat.size) <= chunk:
+        hat_both_sh = _wave_haar_r1_jit(x_open, s_dpf, cw_dpf, lut_jax, bvr_sh, party_id, J, j_depth)
+    else:
+        outs = []
+        for k in range(K):
+            sl = [a[..., k * n_per : (k + 1) * n_per] for a in per_elem]
+            outs.append(
+                _map_chunks(
+                    lambda xo, s, cw, b, tbl=lut_jax[k]: _wave_haar_r1_jit(
+                        xo, s, cw, tbl, b, party_id, J, j_depth
+                    ),
+                    n_per, chunk, sl,
+                )
+            )
+        hat_both_sh = jnp.concatenate(outs, axis=-1)
     hat_both = comm.get().all_reduce(hat_both_sh, op="sum")
     y_sh = _wave_haar_r2_jit(hat_both, bvr_sh, is_rank0)
     return Array.from_shares(

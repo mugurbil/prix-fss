@@ -45,7 +45,10 @@ def _get_aes_lib():
     csrc_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "csrc")
     so_path = os.path.join(csrc_dir, "libprix_aes.so")
     c_path = os.path.join(csrc_dir, "aes_prng.c")
-    if not os.path.exists(so_path) and os.path.exists(c_path):
+    need_compile = os.path.exists(c_path) and (
+        not os.path.exists(so_path) or os.path.getmtime(c_path) > os.path.getmtime(so_path)
+    )
+    if need_compile:
         try:
             subprocess.run(
                 ["gcc", "-O3", "-maes", "-msse2", "-fPIC", "-shared", c_path, "-o", so_path],
@@ -54,19 +57,59 @@ def _get_aes_lib():
                 stderr=subprocess.DEVNULL,
             )
         except Exception:
-            _AES_LIB = False
-            return _AES_LIB
+            if not os.path.exists(so_path):
+                _AES_LIB = False
+                return _AES_LIB
     if os.path.exists(so_path):
         try:
             lib = ctypes.CDLL(so_path)
+            u64_p = ctypes.POINTER(ctypes.c_uint64)
+            i64_p = ctypes.POINTER(ctypes.c_int64)
             lib.prix_aes128_ctr_u64.argtypes = [
                 ctypes.c_uint64,
                 ctypes.c_uint64,
                 ctypes.c_uint64,
-                ctypes.POINTER(ctypes.c_uint64),
+                u64_p,
                 ctypes.c_size_t,
             ]
             lib.prix_aes128_ctr_u64.restype = None
+
+            lib.prix_aes128_prg2.argtypes = [u64_p, u64_p, u64_p, u64_p, u64_p, ctypes.c_size_t]
+            lib.prix_aes128_prg2.restype = None
+
+            lib.prix_aes128_prg4.argtypes = [
+                u64_p, u64_p, u64_p, i64_p, u64_p, u64_p, i64_p, ctypes.c_size_t
+            ]
+            lib.prix_aes128_prg4.restype = None
+
+            lib.prix_aes128_dpf_gen.argtypes = [
+                u64_p, u64_p, u64_p, u64_p, ctypes.c_size_t, ctypes.c_int
+            ]
+            lib.prix_aes128_dpf_gen.restype = None
+
+            lib.prix_aes128_dpf_eval_lt.argtypes = [
+                u64_p, u64_p, u64_p, u64_p,
+                ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int, ctypes.c_int
+            ]
+            lib.prix_aes128_dpf_eval_lt.restype = None
+
+            lib.prix_aes128_dcf_gen_arith.argtypes = [
+                u64_p, u64_p, u64_p, u64_p, i64_p, i64_p, ctypes.c_size_t, ctypes.c_int
+            ]
+            lib.prix_aes128_dcf_gen_arith.restype = None
+
+            lib.prix_aes128_dcf_eval_arith.argtypes = [
+                u64_p, u64_p, u64_p, i64_p, i64_p, i64_p,
+                ctypes.c_size_t, ctypes.c_int, ctypes.c_int
+            ]
+            lib.prix_aes128_dcf_eval_arith.restype = None
+
+            lib.prix_aes128_grotto_parities.argtypes = [
+                u64_p, u64_p, u64_p, u64_p, ctypes.c_void_p,
+                ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int
+            ]
+            lib.prix_aes128_grotto_parities.restype = None
+
             _AES_LIB = lib
             return _AES_LIB
         except Exception:
@@ -386,20 +429,24 @@ def _invert_permutation(perm_np):
 
 
 @jax.jit
-def _count_wraps_step(prev, cur, result):
-    next_val = cur + prev
-    result = result - ((prev < 0) & (cur < 0) & (next_val > 0)).astype(DATATYPE)
-    result = result + ((prev > 0) & (cur > 0) & (next_val < 0)).astype(DATATYPE)
-    return next_val, result
+def _count_wraps_scan(stacked):
+    def _body(carry, cur):
+        prev, result = carry
+        next_val = cur + prev
+        result = result - ((prev < 0) & (cur < 0) & (next_val > 0)).astype(DATATYPE)
+        result = result + ((prev > 0) & (cur > 0) & (next_val < 0)).astype(DATATYPE)
+        return (next_val, result), None
+
+    init = (stacked[0], jnp.zeros_like(stacked[0], dtype=DATATYPE))
+    (_, result), _ = jax.lax.scan(_body, init, stacked[1:])
+    return result
 
 
 def count_wraps(share_list):
     """Computes the number of signed 64-bit overflows or underflows in a list of shares."""
-    result = jnp.zeros_like(share_list[0], dtype=DATATYPE)
-    prev = share_list[0]
-    for cur in share_list[1:]:
-        prev, result = _count_wraps_step(prev, cur, result)
-    return result
+    if len(share_list) <= 1:
+        return jnp.zeros_like(share_list[0], dtype=DATATYPE)
+    return _count_wraps_scan(jnp.stack(share_list, axis=0))
 
 
 @functools.lru_cache(maxsize=10)

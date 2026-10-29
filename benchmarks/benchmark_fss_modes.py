@@ -70,9 +70,9 @@ VARIANTS = {
     "sigma": ("sigma", "sigma", "egk", 'SIGMA (mode="sigma")'),
     "curl": ("curl", None, None, 'Curl (mode="curl")'),
     "shaft": ("shaft", None, None, 'SHAFT (mode="shaft")'),
-    # Range-extended LayerNorm variant of SIGMA (same protocols, only the 1/sqrt(x) domain differs),
+    # Range-extended LayerNorm variant of SIGMA (same 0th-order Haar protocols, only the 1/sqrt(x) domain differs),
     # so the block-MAE gap between `sigma` and `default` can be attributed to range vs. protocol.
-    "sigma_ext": ("sigma", None, None, 'SIGMA + range-extended inv_sqrt (mode="sigma", bior_scaled LayerNorm)'),
+    "sigma_ext": ("sigma", None, None, 'SIGMA + range-extended inv_sqrt (mode="sigma", haar_scaled LayerNorm)'),
     # Ablation: the pre-0.3 default with LUT-only GeLU/SiLU (one table over [-2^m, 2^m), no tail handling).
     # One round cheaper per activation but wrong outside the table range (real ViT checkpoints; benchmarks/real_weights.py).
     "default_lutonly": ("default", None, None, 'PriX default with LUT-only GeLU/SiLU (no tails; pre-0.3 preset)'),
@@ -86,8 +86,8 @@ ABLATION_VARIANTS = {
 }
 EXTRA_OVERRIDES = {
     "default_lutonly": {"functions.gelu.method": "bior-lut-only", "functions.silu.method": "bior-lut-only"},
-    "sigma_ext": {"functions.inv_sqrt.method": "bior_scaled", "functions.inv_sqrt.lut_max_bits": 16,
-                  "functions.inv_sqrt.bior_size_bits": 12, "functions.inv_sqrt.range_scales": [24, 16, 8, 0]},
+    "sigma_ext": {"functions.inv_sqrt.method": "haar_scaled", "functions.inv_sqrt.lut_max_bits": 16,
+                  "functions.inv_sqrt.haar_size_bits": 10, "functions.inv_sqrt.range_scales": [24, 16, 8, 0]},
 }
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

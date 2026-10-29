@@ -199,14 +199,19 @@ class LookupTables:
             cpath = None
         scale = 2 ** cfg.encoder.precision_bits
         max_element = 2 ** max_bits
-        depth = max_bits + cfg.encoder.precision_bits - lut_bits
+        sample_bits = builtins.min(
+            int(cfg.encoder.precision_bits),
+            builtins.max(lut_bits - max_bits + 2, cls._MAX_BIOR_SAMPLE_BITS - max_bits),
+        )
+        sample_scale = 2 ** sample_bits
+        depth_eff = max_bits + sample_bits - lut_bits
         if negative_values:
-            xs = np.linspace(-max_element + 1.0 / scale, max_element, int(2 * max_element * scale))
+            xs = np.linspace(-max_element + 1.0 / sample_scale, max_element, int(2 * max_element * sample_scale))
         else:
-            xs = np.linspace(1.0 / scale, max_element, int(max_element * scale))
+            xs = np.linspace(1.0 / sample_scale, max_element, int(max_element * sample_scale))
         full = function(xs)
-        coeffs, *_ = pywt.wavedec(full, "haar", level=depth)
-        arr_np = cls._to_int64_np(coeffs * (2 ** (-depth / 2.0)) * scale)
+        coeffs, *_ = pywt.wavedec(full, "haar", level=depth_eff)
+        arr_np = cls._to_int64_np(coeffs * (2 ** (-depth_eff / 2.0)) * scale)
         if cpath is not None:
             cls._save_cached_lut(cpath, arr_np)
         arr_i64 = jnp.asarray(arr_np, dtype=DATATYPE)
@@ -320,7 +325,11 @@ class LookupTables:
     def _is_builtin(cls, name):
         """Built-in tables are rebuilt on lookup (from an in-memory cache keyed by their current
         config), so a `cfg.temp_override` of their range or size takes effect."""
-        return name in cls._BUILTIN_LUT_NAMES or name.startswith("inv_sqrt_bior_s")
+        return (
+            name in cls._BUILTIN_LUT_NAMES
+            or name.startswith("inv_sqrt_bior_s")
+            or name.startswith("inv_sqrt_haar_s")
+        )
 
     @classmethod
     def get_lut(cls, name, device=None):
@@ -479,6 +488,17 @@ class LookupTables:
             cls.generate_bior(
                 cfg.functions.inv_sqrt.lut_max_bits,
                 cfg.functions.inv_sqrt.bior_size_bits,
+                lambda x, _k=float(2 ** (e / 2)): _k * np.reciprocal(np.sqrt(x)),
+                name,
+                device=device,
+            )
+        elif name.startswith("inv_sqrt_haar_s"):
+            # Window table for the 0th-order (Haar / piecewise-constant) range-extended inv_sqrt:
+            # T_e(v) = 2^(e/2) * v^(-1/2), so that x^(-1/2) = T_e(2^e x).
+            e = int(name[len("inv_sqrt_haar_s"):])
+            cls.generate_haar(
+                cfg.functions.inv_sqrt.lut_max_bits,
+                cfg.functions.inv_sqrt.haar_size_bits,
                 lambda x, _k=float(2 ** (e / 2)): _k * np.reciprocal(np.sqrt(x)),
                 name,
                 device=device,

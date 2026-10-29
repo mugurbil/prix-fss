@@ -136,6 +136,9 @@ class PrixConfig:
         else:
             object.__setattr__(self, "config", config)
 
+    def __reduce__(self):
+        return (_get_global_cfg, ())
+
     def __getattribute__(self, name):
         if name in (
             "config",
@@ -145,6 +148,8 @@ class PrixConfig:
             "get_default_config_path",
             "resolve_config_path",
             "temp_override",
+            "__reduce__",
+            "__reduce_ex__",
         ):
             return object.__getattribute__(self, name)
         try:
@@ -182,3 +187,9 @@ class PrixConfig:
             yield
         finally:
             object.__setattr__(self, "config", old_config)
+
+
+def _get_global_cfg():
+    from prix.config import cfg
+
+    return cfg

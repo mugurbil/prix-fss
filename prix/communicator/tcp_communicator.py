@@ -39,7 +39,7 @@ from .distributed_communicator import DistributedCommunicator
 _MAGIC = b"PRIX\x01"
 _LEN = struct.Struct("<Q")
 _HELLO = struct.Struct("<5sI32s")  # magic, rank, session digest
-_MAX_MESSAGE = 1 << 40
+_MAX_MESSAGE = int(os.environ.get("PRIX_MAX_MESSAGE_BYTES", str(4 << 30)))
 
 
 # Named profiles for `prix.run(..., network=...)` / `prix.init(..., network=...)`:

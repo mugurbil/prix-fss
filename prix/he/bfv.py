@@ -228,7 +228,7 @@ class BFVContext:
         N = self.params.poly_degree
         q = self.params.coeff_modulus
         s = self.rng.choice([-1, 0, 1], size=N).astype(object) % q
-        a = self.rng.integers(0, 1000000, size=N, dtype=np.int64).astype(object) % q
+        a = self.rng.integers(0, q, size=N, dtype=np.int64).astype(object)
         e = self.rng.choice([-1, 0, 1], size=N).astype(object) % q
         p0 = (-poly_mul_mod_ring(a, s, q, N) - e) % q
         p1 = a
@@ -337,9 +337,15 @@ class BFVLinearClient:
 class BFVLinearServer:
     """Server for 2-party hybrid HE-MPC linear layer evaluation."""
 
-    def __init__(self, weight_matrix: np.ndarray, params: Optional[BFVParams] = None):
+    def __init__(
+        self,
+        weight_matrix: np.ndarray,
+        params: Optional[BFVParams] = None,
+        pk: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+    ):
         self.W = np.asarray(weight_matrix, dtype=np.int64)
         self.params = params or BFVParams()
+        self.pk = pk
         self.rng = np.random.default_rng(self.params.seed)
         self.ntt = get_ntt(self.params.poly_degree, self.params.coeff_modulus)
 
@@ -363,16 +369,46 @@ class BFVLinearServer:
                         w_polys[j, chunk_size - 1 - i] = W_k[i, j] % self.params.coeff_modulus
                 self.w_ntt_chunks.append(self.ntt.forward(w_polys))
 
+    def _rerandomize(self, c0_batch: np.ndarray, c1_batch: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """Rerandomizes output ciphertexts with fresh public-key encryption of zero and smudging noise."""
+        if self.pk is None:
+            return c0_batch, c1_batch
+        q = self.params.coeff_modulus
+        N = self.params.poly_degree
+        D_out = c0_batch.shape[0]
+        p0, p1 = self.pk
+        u = self.rng.choice([-1, 0, 1], size=(D_out, N)).astype(np.int64) % q
+        # Smudging noise bounded well below delta // 4 to preserve exact decryption while masking Server W
+        smudge_bound = max(1, min(4096, self.params.delta // 16))
+        e1 = self.rng.integers(-smudge_bound, smudge_bound + 1, size=(D_out, N), dtype=np.int64) % q
+        e2 = self.rng.integers(-smudge_bound, smudge_bound + 1, size=(D_out, N), dtype=np.int64) % q
+        if self.ntt is not None:
+            u_ntt = self.ntt.forward(u)
+            p0_ntt = self.ntt.forward(np.asarray(p0, dtype=np.int64))
+            p1_ntt = self.ntt.forward(np.asarray(p1, dtype=np.int64))
+            r0 = self.ntt.inverse(mul_mod_q(u_ntt, p0_ntt[None, :], q))
+            r1 = self.ntt.inverse(mul_mod_q(u_ntt, p1_ntt[None, :], q))
+        else:
+            r0 = np.stack([poly_mul_mod_ring(p0, u[j], q, N) for j in range(D_out)], axis=0)
+            r1 = np.stack([poly_mul_mod_ring(p1, u[j], q, N) for j in range(D_out)], axis=0)
+        return (c0_batch + r0 + e1) % q, (c1_batch + r1 + e2) % q
+
     def evaluate_linear(
-        self, client_cts: List[BFVCiphertext], packing: Optional[str] = None
+        self,
+        client_cts: List[BFVCiphertext],
+        packing: Optional[str] = None,
+        server_x_share: Optional[np.ndarray] = None,
     ) -> Tuple[List[BFVCiphertext], np.ndarray]:
         """Evaluates linear layer W homomorphically on client ciphertexts.
 
+        If `server_x_share` ([x]_1) is provided, homomorphically incorporates ([x]_1 @ W)
+        into the masked output without revealing [x]_1 to the client.
+
         Returns:
             (masked_cts, server_shares) where:
-            masked_cts = Enc(x @ W - r)
+            masked_cts = Enc((x_0 + x_1) @ W - r)
             server_shares = r
-            Satisfying: [y]_0 + [y]_1 = (x @ W - r) + r = x @ W (mod t).
+            Satisfying: [y]_0 + [y]_1 = x @ W (mod t).
         """
         pack_mode = packing or self.params.packing
         D_in, D_out = self.W.shape
@@ -381,8 +417,14 @@ class BFVLinearServer:
         delta = self.params.delta
         N = self.params.poly_degree
 
-        # Bound masking shares to [0, t // 4) to ensure exact integer share conversion without modular wrap
-        server_shares = self.rng.integers(0, max(1, t // 4), size=D_out, dtype=np.int64)
+        bound = max(1, t // 4)
+        server_shares = self.rng.integers(-bound, bound, size=D_out, dtype=np.int64)
+        if server_x_share is not None:
+            x1_vec = np.asarray(server_x_share, dtype=np.int64).reshape(D_in) % t
+            y1_mod_t = (x1_vec @ self.W) % t
+            mask_offset = (server_shares - y1_mod_t) % t
+        else:
+            mask_offset = server_shares % t
 
         if pack_mode == "coefficient":
             chunk_size = N // 2
@@ -429,8 +471,9 @@ class BFVLinearServer:
 
             # Additive masking at target index chunk_size - 1
             tot_c0[:, chunk_size - 1] = (
-                tot_c0[:, chunk_size - 1] - (delta * server_shares) % q
+                tot_c0[:, chunk_size - 1] - (delta * mask_offset) % q
             ) % q
+            tot_c0, tot_c1 = self._rerandomize(tot_c0, tot_c1)
 
             masked_cts = [
                 BFVCiphertext(tot_c0[j], tot_c1[j], self.params) for j in range(D_out)
@@ -462,8 +505,9 @@ class BFVLinearServer:
             c1_lo_out = (W_f @ C1_lo).astype(np.int64) % q
             c1_accum = ((c1_hi_out << 20) + c1_lo_out) % q
 
-            # Homomorphically subtract Delta * r_j from coefficient 0 of c0
-            c0_accum[:, 0] = (c0_accum[:, 0] - (delta * server_shares) % q) % q
+            # Homomorphically subtract Delta * mask_offset from coefficient 0 of c0
+            c0_accum[:, 0] = (c0_accum[:, 0] - (delta * mask_offset) % q) % q
+            c0_accum, c1_accum = self._rerandomize(c0_accum, c1_accum)
 
             masked_cts = [
                 BFVCiphertext(c0_accum[j], c1_accum[j], self.params) for j in range(D_out)
@@ -546,8 +590,11 @@ def evaluate_he_linear_layer(
     out_features = W.shape[1]
     out_shape = orig_shape[:-1] + (out_features,)
 
-    x_share_flat = np.asarray(x.share).reshape(-1, in_features)
+    x_share_flat = np.asarray(x.share, dtype=np.int64).reshape(-1, in_features)
     n_rows = x_share_flat.shape[0]
+    f = int(getattr(x, "precision", 16))
+    scale = (1 << f) if f > 0 else 1
+    is_int_w = bool(np.all(np.abs(W - np.round(W)) < 1e-6))
 
     if use_seal:
         from prix.he.seal import (
@@ -559,6 +606,25 @@ def evaluate_he_linear_layer(
         import prix.he.seal as seal_mod
 
         seal_params = params if isinstance(params, SEALParams) else SEALParams()
+        t = int(seal_params.plain_modulus)
+        if is_int_w:
+            w_scale = 1
+            x_div = 1
+            out_scale_num = 1
+            out_scale_den = 1
+            W_int = np.round(W).astype(np.int64)
+        else:
+            w_scale = 1 << 10
+            x_div = max(1, scale >> 10)
+            x_eff_scale = max(1, scale // x_div)
+            prod_scale = x_eff_scale * w_scale
+            if prod_scale >= scale:
+                out_scale_num = 1
+                out_scale_den = prod_scale // scale
+            else:
+                out_scale_num = scale // prod_scale
+                out_scale_den = 1
+            W_int = np.round(W * w_scale).astype(np.int64)
 
         if rank == 0:
             send_ctx = (
@@ -570,13 +636,23 @@ def evaluate_he_linear_layer(
             if send_ctx:
                 c.send_obj(client.export_public_context(), dst=1)
 
-            server_x_share = c.recv_obj(src=1)
-            x_full_fixed = x_share_flat + server_x_share
-            ct_bytes = client.encrypt(x_full_fixed)
-            c.send_obj(ct_bytes, dst=1)
+            rng0 = np.random.default_rng(seal_params.seed)
+            z_0 = rng0.integers(0, t, size=x_share_flat.shape, dtype=np.int64)
+            M = t * x_div
+            K = max(1, (1 << 58) // M)
+            k_0 = rng0.integers(-K, K + 1, size=x_share_flat.shape, dtype=np.int64)
+            m_0 = ((z_0 + k_0 * t) * x_div).astype(np.int64)
+            u_0 = (x_share_flat - m_0).astype(np.int64)
+
+            ct_bytes = client.encrypt(z_0)
+            c.send_obj((ct_bytes, u_0), dst=1)
 
             masked_bytes = c.recv_obj(src=1)
             dec_share = client.decrypt_shares(masked_bytes)
+            if out_scale_den > 1:
+                dec_share = np.round(dec_share.astype(np.float64) / out_scale_den).astype(np.int64)
+            elif out_scale_num > 1:
+                dec_share = dec_share * out_scale_num
             out_share = dec_share.reshape(out_shape)
         else:
             need_ctx = c.recv_obj(src=0)
@@ -588,12 +664,17 @@ def evaluate_he_linear_layer(
             else:
                 server_ctx, _ = seal_mod._CACHED_SERVER_CTX
 
-            server = SEALLinearServer(W, server_ctx, seal_params)
-            c.send_obj(x_share_flat, dst=0)
+            server = SEALLinearServer(W_int, server_ctx, seal_params)
+            ct_bytes, u_0 = c.recv_obj(src=0)
+            v_1 = (u_0 + x_share_flat).astype(np.int64)
+            z_1 = (np.round(v_1.astype(np.float64) / x_div).astype(np.int64)) % t
 
-            ct_bytes = c.recv_obj(src=0)
-            masked_bytes, server_r = server.evaluate_linear(ct_bytes)
+            masked_bytes, server_r = server.evaluate_linear(ct_bytes, server_x_share=z_1)
             c.send_obj(masked_bytes, dst=0)
+            if out_scale_den > 1:
+                server_r = np.round(server_r.astype(np.float64) / out_scale_den).astype(np.int64)
+            elif out_scale_num > 1:
+                server_r = server_r * out_scale_num
             out_share = server_r.reshape(out_shape)
 
         res = x.clone()
@@ -603,25 +684,39 @@ def evaluate_he_linear_layer(
         return res
 
     # Pure Python/NumPy BFV branch
-    f = int(getattr(x, "precision", 16))
-    scale = (1 << f) if f > 0 else 1
-
     plain_mod = 65536
     he_params = params or BFVParams(
-        poly_degree=256, plain_modulus=plain_mod, packing=pack_mode, seed=42
+        poly_degree=256, plain_modulus=plain_mod, packing=pack_mode, seed=None
     )
-    half_t = he_params.plain_modulus // 2
+    t = int(he_params.plain_modulus)
+    half_t = t // 2
+    if is_int_w:
+        w_scale = 1
+        x_div = max(1, scale // 64)
+        x_eff_scale = max(1, scale // x_div)
+        out_mul = max(1, scale // x_eff_scale)
+        W_int = np.round(W).astype(np.int64)
+    else:
+        w_scale = 32
+        x_div = max(1, scale // 32)
+        x_eff_scale = max(1, scale // x_div)
+        out_mul = max(1, scale // (x_eff_scale * w_scale))
+        W_int = np.round(W * w_scale).astype(np.int64)
 
     if rank == 0:
         client = BFVLinearClient(he_params)
-        # Receive server share to reconstruct client activation for BFV encryption
-        server_x_share = c.recv_obj(src=1)
-        x_full_fixed = x_share_flat + server_x_share
-        x_full = np.round(x_full_fixed.astype(np.float64) / scale).astype(np.int64)
+        z_0 = client.ctx.rng.integers(0, t, size=x_share_flat.shape, dtype=np.int64)
+        M = t * x_div
+        K = max(1, (1 << 58) // M)
+        k_0 = client.ctx.rng.integers(-K, K + 1, size=x_share_flat.shape, dtype=np.int64)
+        m_0 = ((z_0 + k_0 * t) * x_div).astype(np.int64)
+        u_0 = (x_share_flat - m_0).astype(np.int64)
+        pk_wire = (client.pk[0].astype(np.int64), client.pk[1].astype(np.int64))
+        c.send_obj((pk_wire, u_0), dst=1)
 
         out_rows = []
         for r_idx in range(n_rows):
-            cts = client.encrypt_vector(x_full[r_idx], packing=pack_mode)
+            cts = client.encrypt_vector(z_0[r_idx], packing=pack_mode)
             cts_wire = [ct.to_wire() for ct in cts]
             c.send_obj(cts_wire, dst=1)
             masked_wire = c.recv_obj(src=1)
@@ -630,23 +725,27 @@ def evaluate_he_linear_layer(
                 masked_cts, packing=pack_mode, in_dim=in_features
             )
             dec_centered = np.where(
-                dec_share > half_t, dec_share - he_params.plain_modulus, dec_share
+                dec_share > half_t, dec_share - t, dec_share
             )
-            out_rows.append(dec_centered * scale)
+            out_rows.append(dec_centered * out_mul)
         out_share = np.stack(out_rows, axis=0).reshape(out_shape)
     else:
-        # Send server share to client
-        c.send_obj(x_share_flat, dst=0)
+        pk_wire, u_0 = c.recv_obj(src=0)
+        pk = (pk_wire[0].astype(object), pk_wire[1].astype(object))
+        v_1 = (u_0 + x_share_flat).astype(np.int64)
+        z_1 = (np.round(v_1.astype(np.float64) / x_div).astype(np.int64)) % t
 
-        server = BFVLinearServer(W, he_params)
+        server = BFVLinearServer(W_int, he_params, pk=pk)
         out_rows = []
         for r_idx in range(n_rows):
             cts_wire = c.recv_obj(src=0)
             cts = [BFVCiphertext.from_wire(w, he_params) for w in cts_wire]
-            masked_cts, server_r = server.evaluate_linear(cts, packing=pack_mode)
+            masked_cts, server_r = server.evaluate_linear(
+                cts, packing=pack_mode, server_x_share=z_1[r_idx]
+            )
             masked_wire = [ct.to_wire() for ct in masked_cts]
             c.send_obj(masked_wire, dst=0)
-            out_rows.append(server_r * scale)
+            out_rows.append(server_r * out_mul)
         out_share = np.stack(out_rows, axis=0).reshape(out_shape)
 
     res = x.clone()

@@ -223,13 +223,38 @@ def _int64_matmul_exact(a, b):
         return jax.lax.bitcast_convert_type(res, DATATYPE)
 
 
+def _gpu_has_fast_fp64() -> bool:
+    """
+    Returns True if the primary GPU device has unthrottled datacenter FP64 Tensor Cores
+    (1:2 FP64:FP32 throughput ratio, e.g., NVIDIA V100, A100, H100, H200, B100, B200, GH200).
+    Returns False on inference/consumer GPUs (e.g., Tesla T4, L4, L40, A10, RTX, GTX) where
+    FP64 is throttled to 1:32 or 1:64 of FP32 throughput and INT8 Tensor Cores are >10x faster.
+    """
+    try:
+        devs = jax.devices("gpu")
+        if not devs:
+            return False
+        kind = str(getattr(devs[0], "device_kind", "")).upper()
+        return any(
+            tag in kind
+            for tag in ("V100", "A100", "A800", "H100", "H800", "H200", "GH200", "B100", "B200", "MI2", "MI3")
+        )
+    except Exception:
+        return False
+
+
 def _use_int8_matmul():
     """True if ring matmuls should use int8 limbs (trace-time decision)."""
     if _MATMUL_IMPL == "int8":
         return True
     if _MATMUL_IMPL == "f64":
         return False
-    return jax.default_backend() == "tpu"
+    backend = jax.default_backend()
+    if backend == "tpu":
+        return True
+    if backend == "gpu":
+        return not _gpu_has_fast_fp64()
+    return False
 
 
 def _int8_digits(x):

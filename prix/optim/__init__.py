@@ -69,7 +69,13 @@ class Optimizer:
     def _state(self, p):
         return self.state.setdefault(id(p), {})
 
-    def step(self):
+    def _apply_grads(self, grads):
+        if grads is not None:
+            for p, g in zip(self.params, grads):
+                if g is not None:
+                    p.grad = g
+
+    def step(self, grads=None):
         raise NotImplementedError
 
 
@@ -82,7 +88,8 @@ class SGD(Optimizer):
         super().__init__(params, dict(lr=lr, momentum=momentum, dampening=dampening,
                                       weight_decay=weight_decay, nesterov=nesterov))
 
-    def step(self):
+    def step(self, grads=None):
+        self._apply_grads(grads)
         d = self.defaults
         with prix.no_grad():
             for p in self.params:
@@ -107,7 +114,8 @@ class Adam(Optimizer):
     def __init__(self, params, lr=1e-3, betas=(0.9, 0.999), eps=1e-2, weight_decay=0.0):
         super().__init__(params, dict(lr=lr, betas=tuple(betas), eps=eps, weight_decay=weight_decay))
 
-    def step(self):
+    def step(self, grads=None):
+        self._apply_grads(grads)
         d = self.defaults
         b1, b2 = d["betas"]
         with prix.no_grad():

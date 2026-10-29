@@ -221,11 +221,14 @@ def _rebuild(v):
 
 
 def _check_prng(insecure):
-    prng = getattr(cfg.mpc, "prng", "splitmix64")
-    fss = getattr(cfg.mpc, "fss_prg", "splitmix64")
-    if not insecure and (prng not in ("siphash24", "siphash", "crypto") or fss != "chacha"):
+    prng = str(getattr(cfg.mpc, "prng", "splitmix64")).lower()
+    fss = str(getattr(cfg.mpc, "fss_prg", "splitmix64")).lower()
+    if not insecure and (
+        prng not in ("siphash24", "siphash", "crypto", "aes128", "aes_ni", "aes")
+        or fss not in ("chacha", "aes128", "aes_ni", "aes")
+    ):
         raise ValueError(
-            f"a real dealer needs cryptographic PRNGs (cfg.mpc.prng='siphash24', cfg.mpc.fss_prg='chacha'; "
+            f"a real dealer needs cryptographic PRNGs (cfg.mpc.prng in {{'siphash24','aes128'}}, cfg.mpc.fss_prg in {{'chacha','aes128'}}; "
             f"got {prng!r}, {fss!r}): with SplitMix64 a party could recover the seeds from its own "
             "material and compute the other parties' shares. Pass insecure_fast_prng=True only for "
             "measurements."

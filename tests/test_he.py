@@ -327,6 +327,62 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
         self.assertIsNot(c1, c3)
         he.clear_seal_cache()
 
+    def test_keygen_uniform_public_key_and_rerandomization(self):
+        params = he.BFVParams(poly_degree=256, plain_modulus=65536, seed=42)
+        client = he.BFVLinearClient(params)
+        # Public key p1 = a must be sampled uniformly in [0, q), not bounded by 10^6
+        self.assertGreater(int(np.max(client.pk[1])), 10**9)
+
+        W = np.array([[3, -2], [1, 4], [-1, 2], [2, -3]], dtype=np.int64)
+        server = he.BFVLinearServer(W, params, pk=client.pk)
+        x = np.array([5, -3, 2, 7], dtype=np.int64)
+        cts = client.encrypt_vector(x)
+        masked_cts, r = server.evaluate_linear(cts)
+        c_sh = client.decrypt_shares(masked_cts)
+        rec = (c_sh + r) % params.plain_modulus
+        half_t = params.plain_modulus // 2
+        rec_centered = np.where(rec > half_t, rec - params.plain_modulus, rec)
+        np.testing.assert_array_equal(rec_centered, x @ W)
+
+    def test_he_linear_multilayer_fractional_weights(self):
+        import jax.numpy as jnp
+        import prix
+        import prix.nn as nn
+        from prix.config import cfg
+
+        W1 = np.array([[0.5, -0.25, 0.75, -0.5], [-0.5, 0.5, 0.25, 0.75]], dtype=np.float32)
+        W2 = np.array([[0.75, -0.5], [-0.25, 0.5]], dtype=np.float32)
+        x_plain = np.array([[1.5, -2.0, 0.5, 1.0]], dtype=np.float32)
+        h_ref = np.maximum(0.0, x_plain @ W1.T)
+        expected = h_ref @ W2.T
+
+        for backend in ("bfv", "seal"):
+            if backend == "seal" and not he.is_seal_available():
+                continue
+
+            def _worker(b=backend):
+                cfg.mpc.he_linear = True
+                cfg.mpc.he_backend = b
+                fc1 = nn.Linear(4, 2, bias=False)
+                fc1._plaintext_weight = jnp.asarray(W1)
+                fc1.weight = jnp.asarray(W1)
+                fc1.encrypt()
+
+                fc2 = nn.Linear(2, 2, bias=False)
+                fc2._plaintext_weight = jnp.asarray(W2)
+                fc2.weight = jnp.asarray(W2)
+                fc2.encrypt()
+
+                x = prix.array(x_plain, src=0)
+                h = fc1(x).relu()
+                y = fc2(h)
+                rec = y.reconstruct()
+                cfg.mpc.he_linear = False
+                return np.asarray(rec)
+
+            res = prix.run(_worker, world_size=2)
+            np.testing.assert_allclose(res, expected, atol=5e-2)
+
 
 if __name__ == "__main__":
     unittest.main()

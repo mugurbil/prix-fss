@@ -14,9 +14,9 @@ Unit tests for post-v0.3.0 roadmap features:
   - Workstream 7: Private RAG oblivious top-k retrieval (`prix.rag.ObliviousRetriever`)
 """
 
+import unittest
 import jax.numpy as jnp
 import numpy as np
-import pytest
 
 import prix
 import prix.communicator as comm
@@ -230,3 +230,18 @@ def test_audit_flash_rag_and_rss3():
 
     rss3_err = prix.run(_worker_rss3, world_size=3)
     assert rss3_err < 1e-3
+
+
+class TestRoadmapFeatures(unittest.TestCase):
+    def test_kv_and_speculative(self):
+        test_kv_cache_and_speculative_decoding()
+
+    def test_lora_and_int8(self):
+        test_private_lora_and_int8_linear()
+
+    def test_audit_flash_rag_rss3(self):
+        test_audit_flash_rag_and_rss3()
+
+
+if __name__ == "__main__":
+    unittest.main()
