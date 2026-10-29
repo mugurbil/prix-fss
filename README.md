@@ -13,7 +13,7 @@ PriX lets a model owner and a data owner run modern Transformers such as Gemma 3
 
 <p align="center"><img src="https://raw.githubusercontent.com/mugurbil/prix/main/docs/figures/llm_latency.png" alt="GPT-2 block latency, CrypTen vs PriX, CPU and GPU, five modes" width="95%"/></p>
 <!-- generated:hero_caption:begin -->
-<p align="center"><sub>One GPT-2 block, 2 parties, same protocols on both sides: up to 6.1× faster on CPU and 2.5× on a T4 GPU. <a href="docs/benchmarks.md">More benchmarks</a></sub></p>
+<p align="center"><sub>One GPT-2 block, 2 parties, same protocols on both sides: up to 10.6× faster on CPU and 2.5× on a T4 GPU. <a href="docs/benchmarks.md">More benchmarks</a></sub></p>
 <!-- generated:hero_caption:end -->
 
 ## Why PriX?
