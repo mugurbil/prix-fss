@@ -22,11 +22,11 @@
 & PyWT Baseline ($J_{\text{inv}}=12, J_{\text{silu}}=5$) & 12 / 5 & 4096 / 32 & 0.01336 & 0.1277 & 24.91\,ms (Norm R1) \\
 & Minimax ($J_{\text{inv}}=12, J_{\text{silu}}=5$) & 12 / 5 & 4096 / 32 & 0.01341 & 0.1096 & 24.91\,ms (Norm R1) \\
 & Minimax ($J_{\text{inv}}=11, J_{\text{silu}}=5$) & 11 / 5 & 2048 / 32 & 0.01341 & 0.1095 & 12.59\,ms (1.98$\times$) \\
-& \textbf{Minimax (Default: $J_{\text{inv}}=10, J_{\text{silu}}=5$)} & \textbf{10 / 5} & \textbf{1024 / 32} & \textbf{0.01343} & \textbf{0.1086} & \textbf{5.27\,ms (4.73$\times$ speedup)} \\
+& \textbf{Minimax (Compressed: $J_{\text{inv}}=10, J_{\text{silu}}=5$)} & \textbf{10 / 5} & \textbf{1024 / 32} & \textbf{0.01343} & \textbf{0.1086} & \textbf{5.27\,ms (4.73$\times$ speedup)} \\
 & Minimax Ablation ($J_{\text{inv}}=11, J_{\text{silu}}=4$) & 11 / 4 & 2048 / 16 & 0.04950 & 0.3668 & 5.09\,ms (3.7$\times$ error jump) \\
 \midrule
 \multicolumn{7}{@{}l}{\textit{Real Transformer Layer: Qwen3-0.6B Layer 6 (2-party MPC)}} \\
 & Minimax ($J_{\text{inv}}=12, J_{\text{silu}}=5$) & 12 / 5 & 4096 / 32 & 0.00273 & 0.0210 & 24.91\,ms (Norm R1) \\
-& \textbf{Minimax (Default: $J_{\text{inv}}=10, J_{\text{silu}}=5$)} & \textbf{10 / 5} & \textbf{1024 / 32} & \textbf{0.00275} & \textbf{0.0203} & \textbf{5.27\,ms (4.73$\times$ speedup)} \\
+& \textbf{Minimax (Compressed: $J_{\text{inv}}=10, J_{\text{silu}}=5$)} & \textbf{10 / 5} & \textbf{1024 / 32} & \textbf{0.00275} & \textbf{0.0203} & \textbf{5.27\,ms (4.73$\times$ speedup)} \\
 \bottomrule
 \end{tabular}

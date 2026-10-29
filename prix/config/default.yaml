@@ -15,9 +15,9 @@ functions:
   exp:
     method: "bior"
     iterations: 8
-    haar_size_bits: 5
-    bior_size_bits: 5
-    lut_max_bits: 4
+    haar_size_bits: 6
+    bior_size_bits: 6
+    lut_max_bits: 3
     all_neg: True
     neg_lut_size: 256 # 2^8
   log:
@@ -34,8 +34,8 @@ functions:
     log_iters: 1
     all_pos: True
     initial: null
-    haar_size_bits: 8
-    bior_size_bits: 8
+    haar_size_bits: 10
+    bior_size_bits: 10
     lut_max_bits: 6
   sqrt:
     method: "bior"
@@ -48,7 +48,7 @@ functions:
     method: "bior_scaled"   # one bior(5,3) table T(v), v in [0, 2^16), evaluated on x*2^e for e in range_scales and selected with 2 FSS comparisons
     range_scales: [24, 16, 8, 0] # window e covers x*2^e in [2^8, 2^16): x in [2^-16, 2^16). Gemma 2's post-sublayer norms see variances < 2^-8; larger than 2^16 needs layernorm.prescale_bits
     haar_size_bits: 16
-    bior_size_bits: 11       # 2^11 knots over [0, 2^16): spacing 32, minimax interpolation maintains full transformer fidelity
+    bior_size_bits: 12       # 2^12 knots over [0, 2^16): spacing 16, minimax interpolation maintains full transformer fidelity
     lut_max_bits: 16
     tailored_0_lut_max_bits: 0
     tailored_0_haar_size_bits: 12
@@ -57,10 +57,10 @@ functions:
   sigmoid_tanh:
     method: "bior"
     terms: 32
-    haar_size_bits: 8
-    bior_size_bits: 8
-    sigmoid_lut_max_bits: 6
-    tanh_lut_max_bits: 5
+    haar_size_bits: 9
+    bior_size_bits: 9
+    sigmoid_lut_max_bits: 4
+    tanh_lut_max_bits: 3
     sigmoid_fs_period: 16
     sigmoid_fs_terms: 8
     tanh_fs_period: 16
@@ -82,8 +82,8 @@ functions:
   gelu:
     method: "bior"      # ReLU(x) - LUT(|x|) on |x| < 2^lut_max_bits: exact tails, needed for real checkpoints (ViT FFN inputs reach |x| ~ 46)
     haar_size_bits: 5
-    bior_size_bits: 5   # 32-knot bior(5,3) table of GELU(|x|) - ReLU(|x|) over [0, 8)
-    lut_max_bits: 3
+    bior_size_bits: 5   # 32-knot bior(5,3) table of GELU(|x|) - ReLU(|x|) over [0, 4)
+    lut_max_bits: 2
     fs_period: 8
     fs_terms: 8
   silu:

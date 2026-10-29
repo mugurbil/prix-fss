@@ -657,9 +657,9 @@ For each interval $[x_k, x_{k+1}]$ of width $h = x_{k+1} - x_k$ with midpoint $m
 By the Chebyshev alternation theorem, the approximation error $e(x) = f(x) - p(x)$ equioscillates with equal magnitude and alternating signs ($+e, -e, +e$) at the interval boundaries and interior extremum.
 Consequently, the local integral error strictly satisfies $\int_{x_k}^{x_{k+1}} (f(x) - p(x)) \, dx \approx 0$.
 This zero-mean equioscillation prevents systematic error accumulation across deep residual connections.
-Furthermore, because peak error is strictly minimized, PriX safely reduces table sizes:
-$\text{inv\_sqrt}$ compresses from $J = 12$ ($4096$ knots) to $J = 10$ ($1024$ knots), yielding a $4.73\times$ speedup in Round 1 normalization latency ($24.91$\,ms $\to 5.27$\,ms on SmolLM2-135M Layer 6) while reducing offline FSS key size by $4\times$.
-Similarly, $\operatorname{reciprocal}$ and $\operatorname{log}$ compress from $J = 8$ ($256$ knots) to $J = 6$ ($64$ knots), achieving $2{,}340\times$ lower MAE on reciprocal and $2.5\times$ lower MAE on logarithm compared to filter-bank PyWT tables.
+Furthermore, because peak error is strictly minimized, PriX safely reduces table sizes on RMSNorm LLMs:
+$\text{inv\_sqrt}$ compresses from $J = 12$ ($4096$ knots, used in \texttt{default} for full-range LayerNorm) to $J = 10$ ($1024$ knots), yielding a $4.73\times$ speedup in Round 1 normalization latency ($24.91$\,ms $\to 5.27$\,ms on SmolLM2-135M Layer 6) while reducing offline FSS key size by $4\times$.
+Similarly, $\operatorname{reciprocal}$ and $\operatorname{log}$ over $[0.1, 50]$ compress from $J = 8$ ($256$ knots) to $J = 6$ ($64$ knots), achieving $2{,}340\times$ lower MAE on reciprocal and $2.5\times$ lower MAE on logarithm compared to filter-bank PyWT tables.
 
 \begin{table}[t]
 \centering
