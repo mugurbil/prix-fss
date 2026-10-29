@@ -87,7 +87,7 @@ ABLATION_VARIANTS = {
 EXTRA_OVERRIDES = {
     "default_lutonly": {"functions.gelu.method": "bior-lut-only", "functions.silu.method": "bior-lut-only"},
     "sigma_ext": {"functions.inv_sqrt.method": "haar_scaled", "functions.inv_sqrt.lut_max_bits": 16,
-                  "functions.inv_sqrt.haar_size_bits": 10, "functions.inv_sqrt.range_scales": [24, 16, 8, 0]},
+                  "functions.inv_sqrt.haar_size_bits": 12, "functions.inv_sqrt.range_scales": [20, 12, 6, 0]},
 }
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
