@@ -390,6 +390,7 @@ def fss_tables(d, d_online=None):
         ("shaft", "SHAFT"),
     ]
     tex_rows = []
+    t4_on = load("fss_modes_gpu_t4_online.json")
     gpu_on = load("fss_modes_gpu_online.json")
     for k, lab in bert_presets:
         if k not in d or "bert_base" not in d[k].get("models", {}):
@@ -402,17 +403,22 @@ def fss_tables(d, d_online=None):
         mae = p.get("mae", 0.0)
         K = k.replace("_", " ").title().replace(" ", "")
         macro(f"CpuBertBase{K}BlockTimeS", f"{cpu_t:.2f}")
+        t4_t_str = "--"
+        if t4_on and k in t4_on and "bert_base" in t4_on[k].get("models", {}):
+            t4_t = t4_on[k]["models"]["bert_base"]["block_time_s"]
+            t4_t_str = f"{t4_t:.3f}"
+            macro(f"TFourBertBase{K}BlockOnlineTimeS", f"{t4_t:.3f}")
         gpu_t_str = "--"
         if gpu_on and k in gpu_on and "bert_base" in gpu_on[k].get("models", {}):
             gpu_t = gpu_on[k]["models"]["bert_base"]["block_time_s"]
             gpu_t_str = f"{gpu_t:.3f}"
             macro(f"GpuBertBase{K}BlockOnlineTimeS", f"{gpu_t:.3f}")
-        tex_rows.append(f"{lab} & {rds} & {on_mb:.1f} & {key_gb:.2f} & {cpu_t:.2f} & {gpu_t_str} & {mae:.5f} \\\\")
+        tex_rows.append(f"{lab} & {rds} & {on_mb:.1f} & {key_gb:.2f} & {cpu_t:.2f} & {t4_t_str} & {gpu_t_str} & {mae:.5f} \\\\")
     fss_header = (
-        "\\textbf{Preset} & \\textbf{Rounds} & \\textbf{Online MB} & \\textbf{Key GB} & \\textbf{CPU Time (s)} & \\textbf{A100 Online (s)} & \\textbf{Block MAE} \\\\\n"
+        "\\textbf{Preset} & \\textbf{Rounds} & \\textbf{Online MB} & \\textbf{Key GB} & \\textbf{CPU Time (s)} & \\textbf{T4 Online (s)} & \\textbf{A100 Online (s)} & \\textbf{Block MAE} \\\\\n"
         "\\midrule\n"
     )
-    write(os.path.join(TABLES, "fss_bert_base.tex"), tabular("lrrrrrr", fss_header + "\n".join(tex_rows) + "\n"))
+    write(os.path.join(TABLES, "fss_bert_base.tex"), tabular("lrrrrrrr", fss_header + "\n".join(tex_rows) + "\n"))
     # docs/benchmarks.md block
     desc = {"default": "Wave bior(5,3) FSS tables + SIGMA Truncate-Reduce + `[EGK+20]`", "wave_det": "2-round Wave (Grotto DPF + DCF)",
             "wave_sigma_tr": "Wave tables, SIGMA Truncate-Reduce indexing (3 rounds)", "wave_prob": "Wave tables, probabilistic indexing",
@@ -552,15 +558,17 @@ def md_fss_sublayers(d):
     return "\n".join(out)
 
 
-def md_fss_gpu(gpu, cpu, gpu_online=None, cpu_online=None):
+def md_fss_gpu(gpu, cpu, gpu_online=None, cpu_online=None, t4=None, t4_online=None):
     """CPU vs GPU block time per FSS variant (same protocols; rounds/bytes/MAE are device-independent)."""
-    src_gpu = gpu if gpu is not None else gpu_online
+    src_gpu = gpu if gpu is not None else (gpu_online if gpu_online is not None else (t4 if t4 is not None else t4_online))
     if src_gpu is None:
         return None
     keys = [c for c in FSS_COLS if c[0] in src_gpu and c[0] in (cpu or {})]
     env = env_of(src_gpu)
     gpu_name = env.get("gpu") or "GPU"
-    out = [f"GPU session: `{gpu_name}` (Google Colab), JAX `{env.get('jax')}`, commit `{env.get('git_commit')}`, {env.get('repeats')} repeats, both parties on one GPU. CPU column: the session of §2.1/§2.2.", "",
+    t4_env = env_of(t4 or t4_online)
+    t4_line = f" T4 session: `{t4_env.get('gpu')}` (commit `{t4_env.get('git_commit')}`)." if t4_env else ""
+    out = [f"GPU session: `{gpu_name}` (Google Colab), JAX `{env.get('jax')}`, commit `{env.get('git_commit')}`, {env.get('repeats')} repeats, both parties on one GPU.{t4_line} CPU column: the session of §2.1/§2.2.", "",
            "| Model | Metric | " + " | ".join(f"**{c[1]}**" for c in keys) + " |", "|---|---|" + "---:|" * len(keys)]
     for mod, label in [("bert_base", "`BERT-base` (12L)"), ("bert_large", "`BERT-large` (24L)"), ("gpt2_64", "`GPT-2` (12L, L=64)")]:
         C = [cpu[c[0]]["models"].get(mod) for c in keys] if cpu else []
@@ -570,6 +578,12 @@ def md_fss_gpu(gpu, cpu, gpu_online=None, cpu_online=None):
         if cpu_online and all(c[0] in cpu_online and mod in cpu_online[c[0]]["models"] for c in keys):
             CO = [cpu_online[c[0]]["models"][mod] for c in keys]
             out.append("| | online time, CPU | " + " | ".join(f"{p['total_time_s']:.1f} s" for p in CO) + " |")
+        if t4 and all(c[0] in t4 and mod in t4[c[0]]["models"] for c in keys):
+            GT4 = [t4[c[0]]["models"][mod] for c in keys]
+            out.append("| | time, GPU (Tesla T4) | " + " | ".join(f"{p['total_time_s']:.1f} s" for p in GT4) + " |")
+        if t4_online and all(c[0] in t4_online and mod in t4_online[c[0]]["models"] for c in keys):
+            GT4O = [t4_online[c[0]]["models"][mod] for c in keys]
+            out.append("| | online time, GPU (Tesla T4) | " + " | ".join(f"{p['total_time_s']:.1f} s" for p in GT4O) + " |")
         if gpu and all(c[0] in gpu and mod in gpu[c[0]]["models"] for c in keys):
             G = [gpu[c[0]]["models"][mod] for c in keys]
             out.append(f"| | time, GPU ({gpu_name}) | " + " | ".join(f"{p['total_time_s']:.1f} s" for p in G) + " |")
@@ -580,6 +594,10 @@ def md_fss_gpu(gpu, cpu, gpu_online=None, cpu_online=None):
         if mod == "bert_base":
             for c in keys:
                 K = c[0].replace("_", " ").title().replace(" ", "")
+                if t4 and c[0] in t4 and mod in t4[c[0]]["models"]:
+                    macro(f"TFourBertBase{K}TimeS", f"{t4[c[0]]['models'][mod]['total_time_s']:.1f}")
+                if t4_online and c[0] in t4_online and mod in t4_online[c[0]]["models"]:
+                    macro(f"TFourBertBase{K}OnlineTimeS", f"{t4_online[c[0]]['models'][mod]['total_time_s']:.1f}")
                 if gpu and c[0] in gpu and mod in gpu[c[0]]["models"]:
                     macro(f"GpuBertBase{K}TimeS", f"{gpu[c[0]]['models'][mod]['total_time_s']:.1f}")
                 if gpu_online and c[0] in gpu_online and mod in gpu_online[c[0]]["models"]:
@@ -1036,12 +1054,22 @@ def main():
     ring_md = ring_sweep_tables(load("ring_sweep.json"))
     if ring_md:
         replace_block(docs_bench, "ring_sweep", ring_md)
-    fss_gpu_md = md_fss_gpu(load("fss_modes_gpu.json"), load("fss_modes_cpu.json"), load("fss_modes_gpu_online.json"), load("fss_modes_cpu_online.json"))
+    fss_gpu_md = md_fss_gpu(
+        load("fss_modes_gpu.json"),
+        load("fss_modes_cpu.json"),
+        load("fss_modes_gpu_online.json"),
+        load("fss_modes_cpu_online.json"),
+        t4=load("fss_modes_gpu_t4.json"),
+        t4_online=load("fss_modes_gpu_t4_online.json"),
+    )
     if fss_gpu_md:
         replace_block(docs_bench, "fss_gpu", fss_gpu_md)
         src_f = "fss_modes_gpu.json" if os.path.exists(os.path.join(RES, "fss_modes_gpu.json")) else "fss_modes_gpu_online.json"
         env = env_of(load(src_f))
-        PROVENANCE.append(("docs §2.4 (FSS modes on GPU)", "benchmark_fss_modes.py --device cuda (Colab notebook 06)", f"results/{src_f}", env.get("git_commit"), env.get("timestamp")))
+        PROVENANCE.append(("docs §2.4 (FSS modes on A100 GPU)", "benchmark_fss_modes.py --device cuda (Colab notebook 06)", f"results/{src_f}", env.get("git_commit"), env.get("timestamp")))
+        if os.path.exists(os.path.join(RES, "fss_modes_gpu_t4_online.json")):
+            env_t4 = env_of(load("fss_modes_gpu_t4_online.json"))
+            PROVENANCE.append(("tab:fss_summary (T4 Online), docs §2.4", "benchmark_fss_modes.py --device cuda (Colab notebook 06)", "results/fss_modes_gpu_t4_online.json", env_t4.get("git_commit"), env_t4.get("timestamp")))
         write_provenance()
     if acc_md:
         replace_block(os.path.join(ROOT, "docs", "modes_and_configuration.md"), "accuracy_ranges", acc_md)

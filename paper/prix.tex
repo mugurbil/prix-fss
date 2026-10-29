@@ -428,7 +428,7 @@ Figure~\ref{fig:crypten_speedups} summarizes the results (full 75-configuration 
 \begin{itemize}
     \item \textbf{CPU Speedup:} PriX outperforms CrypTen in \cpuNumFaster{} of \cpuNumConfigs{} configurations on CPU, achieving geometric mean speedups of \textbf{\cpuLlmSpeedupGeomean$\times$} (\textbf{\cpuLlmOnlineSpeedupGeomean$\times$} online-only), with per-model speedups ranging from \cpuLlmSpeedupMin$\times$ to \cpuLlmSpeedupMax$\times$.
     The speedup is driven by XLA local kernel fusion and FP64 BLAS GEMM.
-    \item \textbf{Tesla T4 GPU Speedup:} On an NVIDIA Tesla T4, PriX is faster in \gpuNumFaster{} of \gpuNumConfigs{} configurations, yielding a geometric mean speedup of \textbf{\gpuLlmSpeedupGeomean$\times$} (\gpuLlmSpeedupMin$\times$--\gpuLlmSpeedupMax$\times$, reaching \gpuLlmSpeedupMax$\times$ on ModernBERT in \texttt{poly} mode).
+    \item \textbf{Tesla T4 GPU Speedup:} On an NVIDIA Tesla T4, PriX is faster in \gpuNumFaster{} of \gpuNumConfigs{} configurations, yielding a geometric mean speedup of \textbf{\gpuLlmSpeedupGeomean$\times$} (\textbf{\gpuLlmOnlineSpeedupGeomean$\times$} online-only; \gpuLlmSpeedupMin$\times$--\gpuLlmSpeedupMax$\times$, reaching \gpuLlmSpeedupMax$\times$ on \texttt{BertTiny} in \texttt{shaft} mode).
     \item \textbf{NVIDIA A100 GPU Speedup:} On an A100 GPU, PriX achieves a geometric mean speedup of \textbf{\aLlmSpeedupGeomean$\times$} (\textbf{\aLlmOnlineSpeedupGeomean$\times$} online-only), reaching up to \textbf{\aLlmSpeedupMax$\times$} on \texttt{BertTiny} in \texttt{shaft} mode.
 \end{itemize}
 
@@ -455,7 +455,7 @@ As shown in Table~\ref{tab:training}, PriX executes private training steps \text
 
 Table~\ref{tab:fss_summary} and Figure~\ref{fig:fss_landscape} compare the FSS and wavelet protocol landscape on a \texttt{BERT-base} block:
 \begin{itemize}
-    \item \textbf{PriX Default vs.\ Published SIGMA:} Against the published SIGMA protocol baseline~\cite{gupta2024sigma}, PriX \texttt{default} achieves substantially lower block error (MAE \BertBaseDefaultMAE{} vs.\ \BertBaseSigmaMAE{}), while running with \textbf{\DefaultVsSigmaRoundsPct\% fewer rounds} (72 vs.\ 86), \textbf{\DefaultVsSigmaOnlinePct\% less online traffic}, \textbf{\DefaultVsSigmaKeyPct\% smaller preprocessing keys} (0.98\,GB vs.\ 2.14\,GB), and \textbf{\DefaultVsSigmaTimeX$\times$ faster CPU time} (\CpuBertBaseDefaultBlockTimeS\,s vs.\ \CpuBertBaseSigmaBlockTimeS\,s; \GpuBertBaseDefaultBlockOnlineTimeS\,s vs.\ \GpuBertBaseSigmaBlockOnlineTimeS\,s online on an A100 GPU).
+    \item \textbf{PriX Default vs.\ Published SIGMA:} Against the published SIGMA protocol baseline~\cite{gupta2024sigma}, PriX \texttt{default} achieves substantially lower block error (MAE \BertBaseDefaultMAE{} vs.\ \BertBaseSigmaMAE{}), while running with \textbf{\DefaultVsSigmaRoundsPct\% fewer rounds} (72 vs.\ 86), \textbf{\DefaultVsSigmaOnlinePct\% less online traffic}, \textbf{\DefaultVsSigmaKeyPct\% smaller preprocessing keys} (0.98\,GB vs.\ 2.14\,GB), and \textbf{\DefaultVsSigmaTimeX$\times$ faster CPU time} (\CpuBertBaseDefaultBlockTimeS\,s vs.\ \CpuBertBaseSigmaBlockTimeS\,s on CPU; \TFourBertBaseDefaultBlockOnlineTimeS\,s vs.\ \TFourBertBaseSigmaBlockOnlineTimeS\,s online on a Tesla T4 GPU; \GpuBertBaseDefaultBlockOnlineTimeS\,s vs.\ \GpuBertBaseSigmaBlockOnlineTimeS\,s online on an A100 GPU).
     \item \textbf{Range Extension Insight (\texttt{sigma\_ext}):} In the original SIGMA specification~\cite{gupta2024sigma}, lookup tables are bounded to small dynamic ranges (e.g., LayerNorm variance bounded at 16).
     In PriX, extending the 0th-order Haar DPF table domain across four scale windows $e \in \{24, 16, 8, 0\}$ (\texttt{sigma\_ext}) reduces SIGMA's block MAE on wider variance distributions while retaining 0th-order piecewise-constant step functions.
     Against this range-extended variant, \texttt{default}'s 1st-order Chebyshev minimax splines achieve higher fidelity across deep stacks while maintaining \DefaultVsSigmaExtRoundsPct\% fewer rounds and \DefaultVsSigmaExtKeyPct\% smaller keys.
@@ -465,7 +465,7 @@ Table~\ref{tab:fss_summary} and Figure~\ref{fig:fss_landscape} compare the FSS a
 
 \begin{table}[t]
 \centering
-\caption{Protocol performance and accuracy on a \texttt{BERT-base} block ($d=768$, $L=16$, 2 parties on CPU and NVIDIA A100 GPU). PriX default achieves lower error than published baseline SIGMA (\BertBaseDefaultMAE{} vs.\ \BertBaseSigmaMAE{}) with 14 fewer rounds and less than half the offline key storage. \texttt{SIGMA (ext. LN)} is the range-extended 0th-order LUT adaptation.}
+\caption{Protocol performance and accuracy on a \texttt{BERT-base} block ($d=768$, $L=16$, 2 parties on CPU, NVIDIA Tesla T4 GPU, and NVIDIA A100 GPU). PriX default achieves lower error than published baseline SIGMA (\BertBaseDefaultMAE{} vs.\ \BertBaseSigmaMAE{}) with 14 fewer rounds and less than half the offline key storage. \texttt{SIGMA (ext. LN)} is the range-extended 0th-order LUT adaptation.}
 \label{tab:fss_summary}
 \resizebox{\textwidth}{!}{\input{tables/fss_bert_base}}
 \end{table}
