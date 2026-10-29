@@ -202,25 +202,25 @@ Two parties, CPU, $f=16$, `BERT-base` shapes ($L=128$). Online bytes and preproc
 Rounds, bytes, key sizes and errors are identical to the CPU session (the protocols do not change); only the local compute does. With both parties sharing one `NVIDIA A100-SXM4-40GB` (full-rate FP64 Tensor Cores for PriX's FP64-limb matrix multiplication and vectorized DPF/DCF tree expansion), every FSS variant is **4.7× to 16× faster on the A100 than on the 24-vCPU CPU host** (e.g. `default` on `BERT-base` drops from 31.9 s inline / 20.0 s online on CPU to 5.5 s inline / 4.3 s online on A100, and `sigma_ext` drops from 85.0 s / 57.2 s on CPU to 5.5 s / 5.3 s on A100). SIGMA's published GPU figures include host-to-device key transfer and use custom CUDA kernels, so they are not directly comparable with this column (see the warning above).
 
 <!-- generated:fss_gpu:begin -->
-GPU session: `NVIDIA A100-SXM4-40GB` (Google Colab), JAX `0.12.0.1`, commit `1b3273b`, 3 repeats, both parties on one GPU. CPU column: the session of §2.1/§2.2.
+GPU session: `NVIDIA A100-SXM4-40GB` (Google Colab), JAX `0.11.1`, commit `5b408f4`, 3 repeats, both parties on one GPU. CPU column: the session of §2.1/§2.2.
 
 | Model | Metric | **PriX default** | **Wave** | **Wave + SIGMA TR** | **Wave-Prob** | **SIGMA** | **SIGMA + ext. LN** | **Curl** | **SHAFT** |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | **`BERT-base` (12L)** | time, CPU (AMD EPYC 7B12, 24 vCPU) | 32.1 s | 90.4 s | 49.1 s | 27.9 s | 126.6 s | 64.8 s | 52.3 s | 38.8 s |
 | | online time, CPU | 14.7 s | 59.2 s | 18.2 s | 21.7 s | 36.7 s | 47.8 s | 12.6 s | 24.6 s |
-| | time, GPU (NVIDIA A100-SXM4-40GB) | 5.5 s | 5.4 s | 4.4 s | 4.7 s | 6.8 s | 5.5 s | 11.0 s | 17.5 s |
+| | time, GPU (NVIDIA A100-SXM4-40GB) | 5.9 s | 5.3 s | 5.0 s | 4.2 s | 6.9 s | 6.3 s | 13.6 s | 18.4 s |
 | | online time, GPU (NVIDIA A100-SXM4-40GB) | 4.3 s | 4.7 s | 3.9 s | 3.4 s | 5.5 s | 5.3 s | 10.0 s | 18.3 s |
-| | block MAE (GPU) | 0.0008 | 0.0028 | 0.0028 | 0.0191 | 0.0017 | 0.0006 | 0.0191 | 0.0015 |
+| | block MAE (GPU) | 0.0009 | 0.0028 | 0.0028 | 0.0190 | 0.0016 | 0.0006 | 0.0179 | 0.0015 |
 | **`BERT-large` (24L)** | time, CPU (AMD EPYC 7B12, 24 vCPU) | 132.7 s | 326.8 s | 171.3 s | 65.5 s | 303.6 s | 239.0 s | 193.6 s | 124.7 s |
 | | online time, CPU | 42.4 s | 180.9 s | 58.0 s | 45.9 s | 79.6 s | 84.5 s | 46.7 s | 71.1 s |
-| | time, GPU (NVIDIA A100-SXM4-40GB) | 13.8 s | 11.9 s | 10.6 s | 10.1 s | 14.8 s | 14.1 s | 33.5 s | 54.7 s |
+| | time, GPU (NVIDIA A100-SXM4-40GB) | 13.1 s | 11.8 s | 11.6 s | 9.0 s | 16.3 s | 15.4 s | 31.1 s | 55.5 s |
 | | online time, GPU (NVIDIA A100-SXM4-40GB) | 10.3 s | 10.4 s | 8.9 s | 8.3 s | 12.6 s | 12.6 s | 28.9 s | 45.8 s |
-| | block MAE (GPU) | 0.0008 | 0.0028 | 0.0028 | 0.0192 | 0.0015 | 0.0006 | 0.0189 | 0.0015 |
+| | block MAE (GPU) | 0.0010 | 0.0028 | 0.0028 | 0.0193 | 0.0015 | 0.0006 | 0.0177 | 0.0015 |
 | **`GPT-2` (12L, L=64)** | time, CPU (AMD EPYC 7B12, 24 vCPU) | 23.8 s | 47.2 s | 13.5 s | 15.9 s | 43.0 s | 33.8 s | 27.6 s | 13.1 s |
 | | online time, CPU | 9.9 s | 32.6 s | 11.1 s | 9.0 s | 13.5 s | 13.0 s | 8.5 s | 18.3 s |
-| | time, GPU (NVIDIA A100-SXM4-40GB) | 3.3 s | 3.0 s | 2.9 s | 2.6 s | 3.9 s | 3.4 s | 6.2 s | 9.2 s |
+| | time, GPU (NVIDIA A100-SXM4-40GB) | 3.3 s | 3.1 s | 3.0 s | 2.6 s | 3.7 s | 3.6 s | 7.1 s | 9.8 s |
 | | online time, GPU (NVIDIA A100-SXM4-40GB) | 3.1 s | 2.5 s | 2.5 s | 2.4 s | 3.3 s | 3.0 s | 5.4 s | 7.7 s |
-| | block MAE (GPU) | 0.0008 | 0.0028 | 0.0028 | 0.0195 | 0.0017 | 0.0006 | 0.0192 | 0.0015 |
+| | block MAE (GPU) | 0.0010 | 0.0028 | 0.0028 | 0.0194 | 0.0017 | 0.0006 | 0.0180 | 0.0015 |
 <!-- generated:fss_gpu:end -->
 
 ### 2.4 Deterministic vs. probabilistic truncation (2-round Wave)

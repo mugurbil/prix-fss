@@ -554,30 +554,34 @@ def md_fss_sublayers(d):
 
 def md_fss_gpu(gpu, cpu, gpu_online=None, cpu_online=None):
     """CPU vs GPU block time per FSS variant (same protocols; rounds/bytes/MAE are device-independent)."""
-    if gpu is None:
+    src_gpu = gpu if gpu is not None else gpu_online
+    if src_gpu is None:
         return None
-    keys = [c for c in FSS_COLS if c[0] in gpu and c[0] in (cpu or {})]
-    env = env_of(gpu)
+    keys = [c for c in FSS_COLS if c[0] in src_gpu and c[0] in (cpu or {})]
+    env = env_of(src_gpu)
     gpu_name = env.get("gpu") or "GPU"
     out = [f"GPU session: `{gpu_name}` (Google Colab), JAX `{env.get('jax')}`, commit `{env.get('git_commit')}`, {env.get('repeats')} repeats, both parties on one GPU. CPU column: the session of §2.1/§2.2.", "",
            "| Model | Metric | " + " | ".join(f"**{c[1]}**" for c in keys) + " |", "|---|---|" + "---:|" * len(keys)]
     for mod, label in [("bert_base", "`BERT-base` (12L)"), ("bert_large", "`BERT-large` (24L)"), ("gpt2_64", "`GPT-2` (12L, L=64)")]:
-        G = [gpu[c[0]]["models"].get(mod) for c in keys]; C = [cpu[c[0]]["models"].get(mod) for c in keys]
-        if any(p is None for p in G + C):
+        C = [cpu[c[0]]["models"].get(mod) for c in keys] if cpu else []
+        if not C or any(p is None for p in C):
             continue
         out.append(f"| **{label}** | time, CPU (AMD EPYC 7B12, 24 vCPU) | " + " | ".join(f"{p['total_time_s']:.1f} s" for p in C) + " |")
         if cpu_online and all(c[0] in cpu_online and mod in cpu_online[c[0]]["models"] for c in keys):
             CO = [cpu_online[c[0]]["models"][mod] for c in keys]
             out.append("| | online time, CPU | " + " | ".join(f"{p['total_time_s']:.1f} s" for p in CO) + " |")
-        out.append(f"| | time, GPU ({gpu_name}) | " + " | ".join(f"{p['total_time_s']:.1f} s" for p in G) + " |")
+        if gpu and all(c[0] in gpu and mod in gpu[c[0]]["models"] for c in keys):
+            G = [gpu[c[0]]["models"][mod] for c in keys]
+            out.append(f"| | time, GPU ({gpu_name}) | " + " | ".join(f"{p['total_time_s']:.1f} s" for p in G) + " |")
         if gpu_online and all(c[0] in gpu_online and mod in gpu_online[c[0]]["models"] for c in keys):
             GO = [gpu_online[c[0]]["models"][mod] for c in keys]
             out.append(f"| | online time, GPU ({gpu_name}) | " + " | ".join(f"{p['total_time_s']:.1f} s" for p in GO) + " |")
-        out.append("| | block MAE (GPU) | " + " | ".join(f"{p['mae']:.4f}" for p in G) + " |")
+        out.append("| | block MAE (GPU) | " + " | ".join(f"{src_gpu[c[0]]['models'][mod]['mae']:.4f}" for c in keys) + " |")
         if mod == "bert_base":
-            for c, p in zip(keys, G):
+            for c in keys:
                 K = c[0].replace("_", " ").title().replace(" ", "")
-                macro(f"GpuBertBase{K}TimeS", f"{p['total_time_s']:.1f}")
+                if gpu and c[0] in gpu and mod in gpu[c[0]]["models"]:
+                    macro(f"GpuBertBase{K}TimeS", f"{gpu[c[0]]['models'][mod]['total_time_s']:.1f}")
                 if gpu_online and c[0] in gpu_online and mod in gpu_online[c[0]]["models"]:
                     macro(f"GpuBertBase{K}OnlineTimeS", f"{gpu_online[c[0]]['models'][mod]['total_time_s']:.1f}")
     return "\n".join(out)
@@ -1035,8 +1039,9 @@ def main():
     fss_gpu_md = md_fss_gpu(load("fss_modes_gpu.json"), load("fss_modes_cpu.json"), load("fss_modes_gpu_online.json"), load("fss_modes_cpu_online.json"))
     if fss_gpu_md:
         replace_block(docs_bench, "fss_gpu", fss_gpu_md)
-        env = env_of(load("fss_modes_gpu.json"))
-        PROVENANCE.append(("docs §2.4 (FSS modes on GPU)", "benchmark_fss_modes.py --device cuda (Colab notebook 06)", "results/fss_modes_gpu.json", env.get("git_commit"), env.get("timestamp")))
+        src_f = "fss_modes_gpu.json" if os.path.exists(os.path.join(RES, "fss_modes_gpu.json")) else "fss_modes_gpu_online.json"
+        env = env_of(load(src_f))
+        PROVENANCE.append(("docs §2.4 (FSS modes on GPU)", "benchmark_fss_modes.py --device cuda (Colab notebook 06)", f"results/{src_f}", env.get("git_commit"), env.get("timestamp")))
         write_provenance()
     if acc_md:
         replace_block(os.path.join(ROOT, "docs", "modes_and_configuration.md"), "accuracy_ranges", acc_md)
