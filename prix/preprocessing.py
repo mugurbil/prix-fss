@@ -105,6 +105,8 @@ def _norm(v):
         return int(v)
     if isinstance(v, (np.floating,)):
         return float(v)
+    if hasattr(v, "platform") or "Device" in type(v).__name__:
+        return str(v)
     return v
 
 
@@ -440,6 +442,8 @@ def _enc(v, arrays):
         return int(v)
     if isinstance(v, (np.floating,)):
         return float(v)
+    if hasattr(v, "platform") or "Device" in type(v).__name__:
+        return str(v)
     if v is None or isinstance(v, (int, float, str)):
         return v
     raise TypeError(f"cannot serialize {type(v).__name__} in a preprocessing bundle")

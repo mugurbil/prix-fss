@@ -46,7 +46,7 @@ functions:
     lut_max_bits: 6
   inv_sqrt:
     method: "bior_scaled"   # one bior(5,3) table T(v), v in [0, 2^16), evaluated on x*2^e for e in range_scales and selected with 2 FSS comparisons
-    range_scales: [24, 16, 8, 0] # window e covers x*2^e in [2^8, 2^16): x in [2^-16, 2^16). Gemma 2's post-sublayer norms see variances < 2^-8; larger than 2^16 needs layernorm.prescale_bits
+    range_scales: [20, 12, 6, 0] # windows [2^-16, 2^-4), [2^-4, 16), [16, 1024), [1024, 2^16): exact 1-ULP below 2^-4 and no boundary at x=1.0
     haar_size_bits: 16
     bior_size_bits: 12       # 2^12 knots over [0, 2^16): spacing 16, minimax interpolation maintains full transformer fidelity
     lut_max_bits: 16
