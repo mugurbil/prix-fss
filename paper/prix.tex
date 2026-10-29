@@ -484,7 +484,7 @@ Figure~\ref{fig:network_scaling} and Table~\ref{tab:net} evaluate protocol perfo
 \centering
 \caption{Network latency scaling for one \texttt{BERT-base} block across protocol presets under Local, LAN, and WAN emulation. Note that SIGMA is evaluated with extended LayerNorm (\texttt{sigma\_ext}); published baseline SIGMA has higher block error (0.0017) and 86 rounds (Table~\ref{tab:fss_summary}).}
 \label{tab:net}
-\small
+\footnotesize
 \input{tables/net}
 \end{table}
 
@@ -519,7 +519,7 @@ Figure~\ref{fig:real_weights_heatmap} presents the results:
 \centering
 \caption{Private layer evaluation on real checkpoints of \texttt{Moonlight-16B-A3B} MoE.}
 \label{tab:real_weights_moe}
-\small
+\footnotesize
 \input{tables/real_weights_moe}
 \end{table}
 
@@ -694,7 +694,7 @@ Tables~\ref{tab:cpu_llm}--\ref{tab:a100_ops} provide complete measurements acros
 
 \begin{table}[t]
 \centering
-\caption{Latency of elementary MPC primitives and nonlinearities on CPU (AMD EPYC 7B12). Note: In the baseline CrypTen repository~\cite{santos2024curl}, Poly and SHAFT were configured with interactive $\mathsf{TruncPr}$ product truncation, consuming an extra communication round per multiplication, whereas PriX configured local truncation.}
+\caption{Latency of elementary MPC primitives and nonlinearities on CPU (AMD EPYC 7B12).}
 \label{tab:cpu_ops}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{@{}lrrrrr@{}}
