@@ -223,6 +223,54 @@ openssl x509 -req -in party0.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out p
 
 Any process holding a certificate from this CA is trusted, so use a CA dedicated to one deployment. Hostname checking is off by default because peers are often addressed by IP; pass `"check_hostname": True` in `tls` (and put the hostnames/SANs in the certificates) to enable it.
 
+## Asynchronous Non-Blocking Collectives & Communication-Computation Overlap
+
+In standard MPC, communication rounds are synchronous and block the accelerator/CPU until the cross-party collective finishes. PriX supports asynchronous non-blocking communication primitives and software pipelining to overlap cross-party network data exchange with local accelerator computations.
+
+### Asynchronous Operations (`async_op=True`)
+
+All collective operations (`all_reduce`, `reduce`, `broadcast`, `all_gather`) and tensor decryption/reveal methods (`Array.reveal`, `Array.reconstruct`, `Array.reveal_batch`) accept `async_op=True` and immediately return an `AsyncCommHandle`:
+
+```python
+import prix
+import prix.communicator as comm
+
+# Non-blocking collective dispatch:
+handle = comm.get().all_reduce(tensor_share, op="sum", async_op=True)
+
+# Accelerator can run compute kernels (e.g. GEMM, activations) while data travels across the wire:
+local_result = jnp.dot(a_local, b_local)
+
+# Check completion or await the network result when needed:
+if not handle.is_completed():
+    print("Network transfer still in-flight...")
+revealed_tensor = handle.wait()
+```
+
+### Micro-Batch Pipelining (`prix.pipeline`)
+
+For multi-layer networks and Transformer blocks, `prix.pipeline.MicroBatchPipeline` and `prix.pipeline.pipelined_linear` double-buffer intermediate activations across micro-batches:
+
+```python
+from prix.pipeline import MicroBatchPipeline, pipelined_linear
+
+# 1. Automatic micro-batch scheduling across modules:
+pipeline = MicroBatchPipeline(num_microbatches=4)
+y = pipeline.run(model, x, dim=0)
+
+# 2. Pipelined linear layer with Beaver difference double-buffering:
+# Micro-batch k Beaver difference is exchanged over the network while
+# micro-batch k-1 GEMM combination runs on the TPU/GPU.
+outputs = pipelined_linear(x_microbatches, weight, bias)
+```
+
+### Key Scenarios for Overlap Optimization:
+1. **Batch Transformer Inference ($B \ge 16$)**: Concurrently saturates network bandwidth and TPU/GPU ALUs.
+2. **High-Latency WAN Deployments ($\ge 40\text{ ms}$ RTT)**: Hides long round-trip propagation delays behind compute-intensive feed-forward network (FFN) expansions.
+3. **Private Mixture-of-Experts (MoE)**: Computes shared, unconditional expert layers locally while exchanging router gating and top-$k$ selection masks across parties.
+
+---
+
 ## Security Notes
 
 The transport protects messages in flight. It does not change PriX's threat model (semi-honest parties, non-colluding dealer and evaluators) or its other limitations, such as the non-cryptographic PRNGs; see [Security](security.md).

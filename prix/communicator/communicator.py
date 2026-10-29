@@ -11,6 +11,38 @@ import timeit
 import numpy as np
 
 
+class AsyncCommHandle:
+    """
+    Handle for an asynchronous collective communication operation in PriX.
+    Enables overlapping socket communication with local accelerator execution.
+    """
+
+    def __init__(self, wait_fn, is_completed_fn=None):
+        self._wait_fn = wait_fn
+        self._is_completed_fn = is_completed_fn or (lambda: False)
+        self._completed = False
+        self._result = None
+
+    def wait(self):
+        """
+        Blocks until the collective communication completes, then returns the result.
+        Safe to call multiple times (cached).
+        """
+        if not self._completed:
+            self._result = self._wait_fn()
+            self._completed = True
+        return self._result
+
+    def is_completed(self):
+        """Returns True if the result is ready without blocking."""
+        if self._completed:
+            return True
+        if self._is_completed_fn():
+            self.wait()
+            return True
+        return False
+
+
 class Communicator:
     """
     Abstract class defining the functions that a Communicator should implement.
@@ -217,6 +249,22 @@ def _logging(func):
                 _block_until_ready((args, kwargs))
             tic = timeit.default_timer()
             result = func(self, *args, **kwargs)
+
+            if isinstance(result, AsyncCommHandle):
+                orig_wait = result._wait_fn
+
+                def _timed_wait():
+                    res = orig_wait()
+                    toc = timeit.default_timer()
+                    if func.__name__ in ("broadcast_parallel", "send_obj"):
+                        self._log_eval_communication_time(toc - tic)
+                    else:
+                        self._log_communication_time(toc - tic)
+                    return res
+
+                result._wait_fn = _timed_wait
+                return result
+
             toc = timeit.default_timer()
 
             if func.__name__ in ("broadcast_parallel", "send_obj"):

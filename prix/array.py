@@ -360,37 +360,52 @@ class Array:
 
     # Reveal and Reconstruction
     @staticmethod
-    def reveal_batch(tensor_or_list, dst=None):
+    def reveal_batch(tensor_or_list, dst=None, async_op=False):
         if isinstance(tensor_or_list, Array):
-            return tensor_or_list.reveal(dst=dst)
+            return tensor_or_list.reveal(dst=dst, async_op=async_op)
         assert isinstance(tensor_or_list, list), f"Invalid input type: {type(tensor_or_list)}"
         if not tensor_or_list:
             return []
         op = "bxor" if tensor_or_list[0].ptype == Ptype.binary else "sum"
         shares = [t.share for t in tensor_or_list]
         if dst is None:
-            return comm.get().all_reduce(shares, op=op, batched=True)
-        return comm.get().reduce(shares, dst, op=op, batched=True)
+            return comm.get().all_reduce(shares, op=op, batched=True, async_op=async_op)
+        return comm.get().reduce(shares, dst, op=op, batched=True, async_op=async_op)
 
-    def reveal(self, dst=None):
+    def reveal(self, dst=None, async_op=False):
         """Reveals the raw ring element without fixed-point downscaling."""
         if self.share is None or self.share.size < 1:
-            return jnp.empty(self.share.shape if self.share is not None else (0,), dtype=DATATYPE)
+            empty = jnp.empty(self.share.shape if self.share is not None else (0,), dtype=DATATYPE)
+            if async_op:
+                from prix.communicator import AsyncCommHandle
+                return AsyncCommHandle(lambda: empty, lambda: True)
+            return empty
         op = "bxor" if self.ptype == Ptype.binary else "sum"
         if dst is None:
-            return comm.get().all_reduce(self.share, op=op)
-        return comm.get().reduce(self.share, dst, op=op)
+            return comm.get().all_reduce(self.share, op=op, async_op=async_op)
+        return comm.get().reduce(self.share, dst, op=op, async_op=async_op)
 
-    def reconstruct(self, dst=None):
+    def reconstruct(self, dst=None, async_op=False):
         """Decrypts and decodes the shared Array."""
         if self.share is not None and self.share.size < 1:
-            return jnp.empty(self.share.shape, dtype=jnp.float32)
-        revealed = self.reveal(dst=dst)
+            empty = jnp.empty(self.share.shape, dtype=jnp.float32)
+            if async_op:
+                from prix.communicator import AsyncCommHandle
+                return AsyncCommHandle(lambda: empty, lambda: True)
+            return empty
+        revealed = self.reveal(dst=dst, async_op=async_op)
+        if async_op:
+            from prix.communicator import AsyncCommHandle
+            precision = self.precision
+            return AsyncCommHandle(
+                lambda: decode(revealed.wait(), precision),
+                revealed.is_completed,
+            )
         return decode(revealed, self.precision)
 
-    def get_plain_text(self, dst=None):
+    def get_plain_text(self, dst=None, async_op=False):
         """Alias for reconstruct(dst=dst) for CrypTen/Curl compatibility."""
-        return self.reconstruct(dst=dst)
+        return self.reconstruct(dst=dst, async_op=async_op)
 
     # Rescaling encodings
     def encode_(self, new_precision):

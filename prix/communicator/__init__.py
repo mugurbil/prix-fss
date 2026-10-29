@@ -6,7 +6,7 @@
 # LICENSE file in the root directory of this source tree.
 
 import logging
-from .communicator import Communicator
+from .communicator import Communicator, AsyncCommHandle
 from .distributed_communicator import DistributedCommunicator
 from .process_communicator import InProcessCommunicator
 from .tcp_communicator import TCPCommunicator
@@ -104,6 +104,7 @@ def is_initialized():
 
 __all__ = [
     "Communicator",
+    "AsyncCommHandle",
     "InProcessCommunicator",
     "DistributedCommunicator",
     "TCPCommunicator",

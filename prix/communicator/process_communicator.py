@@ -7,6 +7,7 @@
 
 import functools
 import logging
+import struct
 import threading
 from operator import itemgetter
 
@@ -14,7 +15,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .communicator import Communicator, _logging
+from .communicator import AsyncCommHandle, Communicator, _logging
 
 
 class InProcessCommunicator(Communicator):
@@ -75,6 +76,27 @@ class InProcessCommunicator(Communicator):
             ).reshape(4, self.SHM_SLOT_ELEMS)
         self.reset_communication_stats()
         self._name = f"rank_{rank}"
+        self._seq_id = 0
+        self._received_slots = {}
+
+    def _next_seq_id(self):
+        s = self._seq_id
+        self._seq_id += 1
+        return s
+
+    def _get_peer_slot(self, seq_id):
+        while seq_id not in self._received_slots:
+            msg = self._peer_conn.recv_bytes()
+            peer_seq_id, peer_slot = struct.unpack("<II", msg)
+            self._received_slots[peer_seq_id] = peer_slot
+        return self._received_slots.pop(seq_id)
+
+    def _has_peer_slot(self, seq_id):
+        while self._peer_conn.poll(0):
+            msg = self._peer_conn.recv_bytes()
+            peer_seq_id, peer_slot = struct.unpack("<II", msg)
+            self._received_slots[peer_seq_id] = peer_slot
+        return seq_id in self._received_slots
 
         # Setup evaluator & TTP groups
         eval_base = self.world_size + self.ttp_offset
@@ -102,25 +124,25 @@ class InProcessCommunicator(Communicator):
     def shutdown(cls):
         cls.tls = threading.local()
 
-    def _put_to_mailbox(self, dst, payload):
-        self.mailbox[dst].put((self.rank, payload))
+    def _put_to_mailbox(self, dst, payload, tag=None):
+        self.mailbox[dst].put((self.rank, tag, payload))
 
-    def _get_from_mailbox(self, src=None):
-        if src is None:
-            if self._pending:
-                return self._pending.pop(0)
-            return self.mailbox[self.rank].get()
-
-        for idx, (sender_rank, payload) in enumerate(self._pending):
-            if sender_rank == src:
+    def _get_from_mailbox(self, src=None, tag=None):
+        for idx, (sender_rank, t, payload) in enumerate(self._pending):
+            if (src is None or sender_rank == src) and (tag is None or t == tag):
                 self._pending.pop(idx)
                 return sender_rank, payload
 
         while True:
-            sender_rank, payload = self.mailbox[self.rank].get()
-            if sender_rank == src:
+            item = self.mailbox[self.rank].get()
+            if len(item) == 3:
+                sender_rank, t, payload = item
+            else:
+                sender_rank, payload = item
+                t = None
+            if (src is None or sender_rank == src) and (tag is None or t == tag):
                 return sender_rank, payload
-            self._pending.append((sender_rank, payload))
+            self._pending.append((sender_rank, t, payload))
 
     @staticmethod
     @functools.lru_cache(maxsize=None)
@@ -266,50 +288,52 @@ class InProcessCommunicator(Communicator):
     @_logging
     def reduce(self, array, dst, op="sum", batched=False, async_op=False):
         """Reduces the array data across all parties to `dst`."""
-        if async_op:
-            raise NotImplementedError()
-
         if batched:
             payload = self._to_transport_batch(array)
         else:
             payload = self._to_transport(array)
 
+        seq_id = self._next_seq_id()
         if self.rank != dst:
-            self._put_to_mailbox(dst, payload)
+            self._put_to_mailbox(dst, payload, tag=seq_id)
+            if async_op:
+                return AsyncCommHandle(lambda: None, lambda: True)
             return None
         else:
-            gathered = {self.rank: payload}
-            for other in range(self.world_size):
-                if other == self.rank:
-                    continue
-                _, other_payload = self._get_from_mailbox(src=other)
-                gathered[other] = other_payload
+            def _do_wait():
+                gathered = {self.rank: payload}
+                for other in range(self.world_size):
+                    if other == self.rank:
+                        continue
+                    _, other_payload = self._get_from_mailbox(src=other, tag=seq_id)
+                    gathered[other] = other_payload
 
-            ordered = [gathered[r] for r in range(self.world_size)]
-            if batched:
-                num_items = len(array)
-                return [
-                    self._reduce_arrays(
-                        [ordered[r][k] for r in range(self.world_size)],
+                ordered = [gathered[r] for r in range(self.world_size)]
+                if batched:
+                    num_items = len(array)
+                    return [
+                        self._reduce_arrays(
+                            [ordered[r][k] for r in range(self.world_size)],
+                            op=op,
+                            device=self._get_device(array[k]),
+                        )
+                        for k in range(num_items)
+                    ]
+                else:
+                    dev = self._get_device(array)
+                    return self._reduce_arrays(
+                        ordered,
                         op=op,
-                        device=self._get_device(array[k]),
+                        device=dev,
                     )
-                    for k in range(num_items)
-                ]
-            else:
-                dev = self._get_device(array)
-                return self._reduce_arrays(
-                    ordered,
-                    op=op,
-                    device=dev,
-                )
+
+            if async_op:
+                return AsyncCommHandle(_do_wait, lambda: True)
+            return _do_wait()
 
     @_logging
     def all_reduce(self, array, op="sum", batched=False, async_op=False):
         """Reduces the array data across all parties; all get the final result."""
-        if async_op:
-            raise NotImplementedError()
-
         if batched:
             payload = self._to_transport_batch(array)
         else:
@@ -321,79 +345,101 @@ class InProcessCommunicator(Communicator):
             if not batched and isinstance(payload, np.ndarray) and payload.dtype == np.int64 and payload.size <= self.SHM_SLOT_ELEMS:
                 slot = self._shm_step & 3
                 self._shm_step += 1
+                seq_id = self._next_seq_id()
                 n = payload.size
                 self._my_shm[slot, :n] = payload.reshape(-1)
-                self._peer_conn.send_bytes(bytes([slot]))
-                peer_slot = self._peer_conn.recv_bytes()[0]
-                other = self._peer_shm[peer_slot, :n].reshape(payload.shape)
-                if op == "sum":
-                    res = payload + other
-                elif op in ("xor", "bxor"):
-                    res = payload ^ other
-                else:
-                    raise NotImplementedError(f"Unsupported reduction op: {op}")
-                return self._from_transport(res, device=self._get_device(array))
+                self._peer_conn.send_bytes(struct.pack("<II", seq_id, slot))
+                dev = self._get_device(array)
+
+                def _do_wait():
+                    peer_slot = self._get_peer_slot(seq_id)
+                    other = self._peer_shm[peer_slot, :n].reshape(payload.shape)
+                    if op == "sum":
+                        res = payload + other
+                    elif op in ("xor", "bxor"):
+                        res = payload ^ other
+                    else:
+                        raise NotImplementedError(f"Unsupported reduction op: {op}")
+                    return self._from_transport(res, device=dev)
+
+                if async_op:
+                    return AsyncCommHandle(_do_wait, lambda: self._has_peer_slot(seq_id))
+                return _do_wait()
             elif batched and all(isinstance(p, np.ndarray) and p.dtype == np.int64 for p in payload):
                 total_n = sum(p.size for p in payload)
                 if total_n <= self.SHM_SLOT_ELEMS:
                     slot = self._shm_step & 3
                     self._shm_step += 1
+                    seq_id = self._next_seq_id()
                     offset = 0
                     for p in payload:
                         sz = p.size
                         self._my_shm[slot, offset : offset + sz] = p.reshape(-1)
                         offset += sz
-                    self._peer_conn.send_bytes(bytes([slot]))
-                    peer_slot = self._peer_conn.recv_bytes()[0]
-                    if op == "sum":
-                        flat_res = self._my_shm[slot, :total_n] + self._peer_shm[peer_slot, :total_n]
-                    elif op in ("xor", "bxor"):
-                        flat_res = self._my_shm[slot, :total_n] ^ self._peer_shm[peer_slot, :total_n]
-                    else:
-                        raise NotImplementedError(f"Unsupported reduction op: {op}")
-                    out = []
-                    offset = 0
-                    for k, p in enumerate(payload):
-                        sz = p.size
-                        out.append(
-                            self._from_transport(
-                                flat_res[offset : offset + sz].reshape(p.shape),
-                                device=self._get_device(array[k]),
-                            )
-                        )
-                        offset += sz
-                    return out
+                    self._peer_conn.send_bytes(struct.pack("<II", seq_id, slot))
+                    devices = [self._get_device(a) for a in array]
 
+                    def _do_wait():
+                        peer_slot = self._get_peer_slot(seq_id)
+                        if op == "sum":
+                            flat_res = self._my_shm[slot, :total_n] + self._peer_shm[peer_slot, :total_n]
+                        elif op in ("xor", "bxor"):
+                            flat_res = self._my_shm[slot, :total_n] ^ self._peer_shm[peer_slot, :total_n]
+                        else:
+                            raise NotImplementedError(f"Unsupported reduction op: {op}")
+                        out = []
+                        offset = 0
+                        for k, p in enumerate(payload):
+                            sz = p.size
+                            out.append(
+                                self._from_transport(
+                                    flat_res[offset : offset + sz].reshape(p.shape),
+                                    device=devices[k],
+                                )
+                            )
+                            offset += sz
+                        return out
+
+                    if async_op:
+                        return AsyncCommHandle(_do_wait, lambda: self._has_peer_slot(seq_id))
+                    return _do_wait()
+
+        seq_id = self._next_seq_id()
         for i in range(self.world_size):
             if i != self.rank:
-                self._put_to_mailbox(i, payload)
+                self._put_to_mailbox(i, payload, tag=seq_id)
 
-        gathered = {self.rank: payload}
-        for other in range(self.world_size):
-            if other == self.rank:
-                continue
-            _, other_payload = self._get_from_mailbox(src=other)
-            gathered[other] = other_payload
+        def _do_wait_mailbox():
+            gathered = {self.rank: payload}
+            for other in range(self.world_size):
+                if other == self.rank:
+                    continue
+                _, other_payload = self._get_from_mailbox(src=other, tag=seq_id)
+                gathered[other] = other_payload
 
-        ordered = [gathered[r] for r in range(self.world_size)]
-        if batched:
-            num_items = len(array)
-            dev = self._get_device(array[0]) if num_items > 0 else None
-            return [
-                self._reduce_arrays(
-                    [ordered[r][k] for r in range(self.world_size)],
+            ordered = [gathered[r] for r in range(self.world_size)]
+            if batched:
+                num_items = len(array)
+                dev = self._get_device(array[0]) if num_items > 0 else None
+                return [
+                    self._reduce_arrays(
+                        [ordered[r][k] for r in range(self.world_size)],
+                        op=op,
+                        device=dev,
+                    )
+                    for k in range(num_items)
+                ]
+            else:
+                dev = self._get_device(array)
+                return self._reduce_arrays(
+                    ordered,
                     op=op,
                     device=dev,
                 )
-                for k in range(num_items)
-            ]
-        else:
-            dev = self._get_device(array)
-            return self._reduce_arrays(
-                ordered,
-                op=op,
-                device=dev,
-            )
+
+        if async_op:
+            return AsyncCommHandle(_do_wait_mailbox, lambda: True)
+        return _do_wait_mailbox()
 
     @_logging
     def gather(self, array, dst, async_op=False):
@@ -441,41 +487,48 @@ class InProcessCommunicator(Communicator):
     @_logging
     def all_gather(self, array, async_op=False):
         """Gathers arrays from all parties in a list."""
-        if async_op:
-            raise NotImplementedError()
-
         dev = self._get_device(array)
         payload = self._to_transport(array)
+        seq_id = self._next_seq_id()
         for i in range(self.world_size):
             if i != self.rank:
-                self._put_to_mailbox(i, payload)
+                self._put_to_mailbox(i, payload, tag=seq_id)
 
-        gathered = {self.rank: self._from_transport(payload, device=dev)}
-        for other in range(self.world_size):
-            if other == self.rank:
-                continue
-            _, other_payload = self._get_from_mailbox(src=other)
-            gathered[other] = self._from_transport(other_payload, device=dev)
+        def _do_wait():
+            gathered = {self.rank: self._from_transport(payload, device=dev)}
+            for other in range(self.world_size):
+                if other == self.rank:
+                    continue
+                _, other_payload = self._get_from_mailbox(src=other, tag=seq_id)
+                gathered[other] = self._from_transport(other_payload, device=dev)
+            return [gathered[r] for r in range(self.world_size)]
 
-        return [gathered[r] for r in range(self.world_size)]
+        if async_op:
+            return AsyncCommHandle(_do_wait, lambda: True)
+        return _do_wait()
 
     @_logging
     def broadcast(self, array, src, group=None, async_op=False):
         """Broadcasts the array to all parties in `group`."""
-        if async_op:
-            raise NotImplementedError()
-
         dev = self._get_device(array)
         targets = range(self.world_size) if group is None else group
+        seq_id = self._next_seq_id()
         if self.rank == src:
             payload = self._to_transport(array)
             for i in targets:
                 if i != self.rank:
-                    self._put_to_mailbox(i, payload)
+                    self._put_to_mailbox(i, payload, tag=seq_id)
+            if async_op:
+                return AsyncCommHandle(lambda: self._from_transport(payload, device=dev), lambda: True)
             return self._from_transport(payload, device=dev)
         else:
-            _, payload = self._get_from_mailbox(src=src)
-            return self._from_transport(payload, device=dev)
+            def _do_wait():
+                _, payload = self._get_from_mailbox(src=src, tag=seq_id)
+                return self._from_transport(payload, device=dev)
+
+            if async_op:
+                return AsyncCommHandle(_do_wait, lambda: True)
+            return _do_wait()
 
     @_logging
     def broadcast_parallel(self, inputs_list, src_list, groups_list):

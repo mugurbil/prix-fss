@@ -88,3 +88,13 @@ All modules inherit from `prix.nn.Module` and support `.encrypt(src=0)`, `.decry
 - **Other**: `nn.Identity`, `nn.Dropout`, `nn.MatMul`, `nn.Parameter`
 
 Layers also accept plaintext NumPy/JAX arrays (computed exactly), which gives a plaintext reference for checking MPC accuracy with the same weights. Losses, `Flatten` and `BatchNorm` are not provided.
+
+---
+
+## 4. Communication-Computation Overlap & Pipelining (`import prix.pipeline`)
+
+- **`prix.communicator.AsyncCommHandle`**: Non-blocking handle returned by communicators when `async_op=True`. Exposes `.wait()` (blocks until transfer is complete and returns the payload) and `.is_completed()` (returns boolean completion status without blocking).
+- **`tensor.reveal(dst=None, async_op=False)` / `tensor.reconstruct(dst=None, async_op=False)`**: Asynchronous reveal and decryption primitives returning an `AsyncCommHandle`.
+- **`prix.pipeline.pipelined_linear(x_microbatches, weight, bias=None)`**: Double-buffered linear layer evaluation ($x W^T + b$). Launches the Beaver difference network exchange for micro-batch $k$ concurrently while the local accelerator computes the matrix multiplication and combine operations for micro-batch $k-1$.
+- **`prix.pipeline.MicroBatchPipeline(num_microbatches=2)`**: High-level pipeline scheduler that splits input batches along a dimension, evaluates the model across micro-batches, and merges the outputs.
+- **`prix.pipeline.benchmark_overlap(fn_sync, fn_pipelined, warmup=2, repeat=5)`**: Utility to measure and report wall-clock speedup and time saved from communication-computation overlap.

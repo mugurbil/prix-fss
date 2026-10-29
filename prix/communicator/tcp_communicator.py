@@ -33,10 +33,11 @@ import jax.numpy as jnp
 import numpy as np
 
 from . import wire
-from .communicator import _logging
+from .communicator import AsyncCommHandle, _logging
 from .distributed_communicator import DistributedCommunicator
 
 _MAGIC = b"PRIX\x01"
+_TAG_MAGIC = b"PRIX_TAG\x01"
 _LEN = struct.Struct("<Q")
 _HELLO = struct.Struct("<5sI32s")  # magic, rank, session digest
 _MAX_MESSAGE = int(os.environ.get("PRIX_MAX_MESSAGE_BYTES", str(4 << 30)))
@@ -128,6 +129,8 @@ class _Peer:
         self.out = collections.deque()
         self.ready = collections.deque()
         self.ready_t = collections.deque()  # monotonic time each frame was fully received
+        self.tagged = {}  # seq_id -> (decoded_payload, t_recv, frame_len)
+        self.untagged = collections.deque()  # (decoded_payload, t_recv, frame_len)
         self.link_free = 0.0  # emulated link: time the incoming direction becomes idle
         self.eof = False
         self._hdr = bytearray(_LEN.size)
@@ -150,6 +153,24 @@ class _Peer:
                 self.out.popleft()
             else:
                 self.out[0] = buf[n:]
+
+    def _enqueue_frame(self, body, t_recv):
+        data = wire.decode(body)
+        if isinstance(data, tuple) and len(data) == 3 and data[0] == _TAG_MAGIC:
+            self.tagged[data[1]] = (data[2], t_recv, len(body))
+        else:
+            self.untagged.append((data, t_recv, len(body)))
+
+    def has_tag(self, tag, net=None):
+        if tag not in self.tagged:
+            return False
+        if net is None:
+            return True
+        _, t_recv, frame_len = self.tagged[tag]
+        latency, rate = net
+        start = max(t_recv, self.link_free)
+        target = start + (frame_len + _LEN.size) / rate + latency
+        return time.monotonic() >= target
 
     def read_some(self):
         """Reads whatever is available without blocking and parses complete frames."""
@@ -176,14 +197,12 @@ class _Peer:
                     self._body = bytearray(length)
                     self._body_got = 0
                     if length == 0:
-                        self.ready.append(self._body)
-                        self.ready_t.append(time.monotonic())
+                        self._enqueue_frame(self._body, time.monotonic())
                         self._body = None
             else:
                 self._body_got += n
                 if self._body_got == len(self._body):
-                    self.ready.append(self._body)
-                    self.ready_t.append(time.monotonic())
+                    self._enqueue_frame(self._body, time.monotonic())
                     self._body = None
 
     def pending_tls(self):
@@ -254,7 +273,13 @@ class TCPCommunicator(DistributedCommunicator):
         self._selector = selectors.DefaultSelector()
         self._net = _net_emulation()
         self._peers = {}
+        self._seq_id = 0
         self._connect_all(total)
+
+    def _next_seq_id(self):
+        s = self._seq_id
+        self._seq_id += 1
+        return s
 
     # ------------------------------------------------------------------ setup
     def _connect_all(self, total):
@@ -373,33 +398,44 @@ class TCPCommunicator(DistributedCommunicator):
                 raise TimeoutError(f"PriX TCP: rank {self.rank} timed out waiting for peers")
             self._selector.select(min(remaining, 1.0))
 
-    def _kv_put(self, src, dst, payload):
-        parts = wire.encode(payload)
+    def _kv_put(self, src, dst, payload, tag=None):
+        if tag is not None:
+            wrapped = (_TAG_MAGIC, tag, payload)
+        else:
+            wrapped = payload
+        parts = wire.encode(wrapped)
         peer = self._peer(dst)
         peer.out.append(_LEN.pack(sum(len(p) for p in parts)))
         peer.out.extend(p if isinstance(p, memoryview) else memoryview(p) for p in parts)
         peer.flush_some()
 
-    def _kv_get(self, src, dst):
+    def _kv_get(self, src, dst, tag=None):
         peer = self._peer(src)
 
         def ready():
-            if peer.ready:
-                return True
+            if tag is not None:
+                if tag in peer.tagged:
+                    return True
+            else:
+                if peer.untagged:
+                    return True
             if peer.eof:
                 raise ConnectionError(f"PriX TCP: rank {src} closed the connection")
             return False
 
         self._progress(ready, self._TIMEOUT_S)
-        frame = peer.ready.popleft()
-        t_recv = peer.ready_t.popleft()
+        if tag is not None:
+            payload, t_recv, frame_len = peer.tagged.pop(tag)
+        else:
+            payload, t_recv, frame_len = peer.untagged.popleft()
+
         if self._net is not None:
             # Loopback delivery is ~instant, so t_recv stands in for the send time. The frame
             # occupies the emulated link for size / bandwidth after the link is free, then
             # propagates for `latency`.
             latency, rate = self._net
             start = max(t_recv, peer.link_free)
-            peer.link_free = start + (len(frame) + _LEN.size) / rate
+            peer.link_free = start + (frame_len + _LEN.size) / rate
             target = peer.link_free + latency
             while True:  # keep our own outgoing data moving while we wait
                 for p in self._peers.values():
@@ -409,7 +445,7 @@ class TCPCommunicator(DistributedCommunicator):
                 if rem <= 0:
                     break
                 time.sleep(min(rem, 2e-4))
-        return wire.decode(frame)
+        return payload
 
     def _peer(self, rank):
         try:
@@ -477,36 +513,127 @@ class TCPCommunicator(DistributedCommunicator):
     @_logging
     def all_reduce(self, array, op="sum", batched=False, async_op=False):
         payload = self._host_payload(array, batched)
+        seq_id = self._next_seq_id()
         for dst in range(self.world_size):
             if dst != self.rank:
-                self._kv_put(self.rank, dst, payload)
-        received = [payload if r == self.rank else self._kv_get(r, self.rank) for r in range(self.world_size)]
-        if batched:
-            return [
-                self._device_put(
-                    self._np_reduce([received[r][k] for r in range(self.world_size)], op),
-                    self._get_device(array[k]),
-                )
-                for k in range(len(payload))
+                self._kv_put(self.rank, dst, payload, tag=seq_id)
+
+        devices = [self._get_device(a) for a in array] if batched else self._get_device(array)
+
+        def _do_wait():
+            received = [
+                payload if r == self.rank else self._kv_get(r, self.rank, tag=seq_id)
+                for r in range(self.world_size)
             ]
-        return self._device_put(self._np_reduce(received, op), self._get_device(array))
+            if batched:
+                return [
+                    self._device_put(
+                        self._np_reduce([received[r][k] for r in range(self.world_size)], op),
+                        devices[k],
+                    )
+                    for k in range(len(payload))
+                ]
+            return self._device_put(self._np_reduce(received, op), devices)
+
+        def _is_ready():
+            return all(
+                r == self.rank or self._peer(r).has_tag(seq_id, self._net)
+                for r in range(self.world_size)
+            )
+
+        if async_op:
+            return AsyncCommHandle(_do_wait, _is_ready)
+        return _do_wait()
 
     @_logging
     def reduce(self, array, dst, op="sum", batched=False, async_op=False):
         payload = self._host_payload(array, batched)
+        seq_id = self._next_seq_id()
         if self.rank != dst:
-            self._kv_put(self.rank, dst, payload)
+            self._kv_put(self.rank, dst, payload, tag=seq_id)
+            if async_op:
+                return AsyncCommHandle(lambda: None, lambda: True)
             return None
-        received = [payload if r == self.rank else self._kv_get(r, self.rank) for r in range(self.world_size)]
-        if batched:
-            return [
-                self._device_put(
-                    self._np_reduce([received[r][k] for r in range(self.world_size)], op),
-                    self._get_device(array[k]),
-                )
-                for k in range(len(payload))
+
+        devices = [self._get_device(a) for a in array] if batched else self._get_device(array)
+
+        def _do_wait():
+            received = [
+                payload if r == self.rank else self._kv_get(r, self.rank, tag=seq_id)
+                for r in range(self.world_size)
             ]
-        return self._device_put(self._np_reduce(received, op), self._get_device(array))
+            if batched:
+                return [
+                    self._device_put(
+                        self._np_reduce([received[r][k] for r in range(self.world_size)], op),
+                        devices[k],
+                    )
+                    for k in range(len(payload))
+                ]
+            return self._device_put(self._np_reduce(received, op), devices)
+
+        def _is_ready():
+            return all(
+                r == self.rank or self._peer(r).has_tag(seq_id, self._net)
+                for r in range(self.world_size)
+            )
+
+        if async_op:
+            return AsyncCommHandle(_do_wait, _is_ready)
+        return _do_wait()
+
+    @_logging
+    def broadcast(self, array, src, group=None, async_op=False):
+        seq_id = self._next_seq_id()
+        device = self._get_device(array)
+        if self.rank == src:
+            payload = self._host_payload(array, batched=False)
+            for dst in range(self.world_size):
+                if dst != self.rank:
+                    self._kv_put(self.rank, dst, payload, tag=seq_id)
+            if async_op:
+                return AsyncCommHandle(lambda: array, lambda: True)
+            return array
+        else:
+            def _do_wait():
+                recv_payload = self._kv_get(src, self.rank, tag=seq_id)
+                return self._device_put(recv_payload, device)
+
+            def _is_ready():
+                return self._peer(src).has_tag(seq_id, self._net)
+
+            if async_op:
+                return AsyncCommHandle(_do_wait, _is_ready)
+            return _do_wait()
+
+    @_logging
+    def all_gather(self, array, async_op=False):
+        payload = self._host_payload(array, batched=False)
+        seq_id = self._next_seq_id()
+        for dst in range(self.world_size):
+            if dst != self.rank:
+                self._kv_put(self.rank, dst, payload, tag=seq_id)
+
+        device = self._get_device(array)
+
+        def _do_wait():
+            result = []
+            for r in range(self.world_size):
+                if r == self.rank:
+                    result.append(self._device_put(payload, device))
+                else:
+                    result.append(self._device_put(self._kv_get(r, self.rank, tag=seq_id), device))
+            return result
+
+        def _is_ready():
+            return all(
+                r == self.rank or self._peer(r).has_tag(seq_id, self._net)
+                for r in range(self.world_size)
+            )
+
+        if async_op:
+            return AsyncCommHandle(_do_wait, _is_ready)
+        return _do_wait()
 
     @_logging
     def recv(self, array=None, src=None):

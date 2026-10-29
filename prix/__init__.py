@@ -39,7 +39,8 @@ from prix import autograd as _autograd
 from prix.autograd import enable_grad, grad, is_grad_enabled, no_grad, set_grad_enabled, value_and_grad
 
 _autograd.install()
-from prix import optim, rag, security, sharding  # noqa: E402
+from prix import optim, pipeline, rag, security, sharding  # noqa: E402
+from prix.communicator import AsyncCommHandle  # noqa: E402
 from prix.io import load, load_from_party, load_shares, save, save_shares  # noqa: E402
 
 generators = {}
@@ -385,6 +386,7 @@ mpc = SimpleNamespace(
 
 __all__ = [
     "Array",
+    "AsyncCommHandle",
     "IgnoreEncodings",
     "LookupTables",
     "MultiProcessLauncher",
@@ -419,6 +421,7 @@ __all__ = [
     "no_grad",
     "ones",
     "optim",
+    "pipeline",
     "print",
     "ptype",
     "rand",
