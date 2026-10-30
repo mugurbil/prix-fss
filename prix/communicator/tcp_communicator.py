@@ -156,8 +156,9 @@ class _Peer:
 
     def _enqueue_frame(self, body, t_recv):
         data = wire.decode(body)
-        if isinstance(data, tuple) and len(data) == 3 and data[0] == _TAG_MAGIC:
-            self.tagged[data[1]] = (data[2], t_recv, len(body))
+        if isinstance(data, tuple) and len(data) in (3, 4) and data[0] == _TAG_MAGIC:
+            t_eff = min(t_recv, data[3]) if len(data) == 4 and isinstance(data[3], float) else t_recv
+            self.tagged[data[1]] = (data[2], t_eff, len(body))
         else:
             self.untagged.append((data, t_recv, len(body)))
 
@@ -398,16 +399,24 @@ class TCPCommunicator(DistributedCommunicator):
                 raise TimeoutError(f"PriX TCP: rank {self.rank} timed out waiting for peers")
             self._selector.select(min(remaining, 1.0))
 
+    def _pump_once(self):
+        for peer in self._peers.values():
+            peer.flush_some()
+            peer.read_some()
+
     def _kv_put(self, src, dst, payload, tag=None):
         if tag is not None:
-            wrapped = (_TAG_MAGIC, tag, payload)
+            if self._net is not None:
+                wrapped = (_TAG_MAGIC, tag, payload, time.monotonic())
+            else:
+                wrapped = (_TAG_MAGIC, tag, payload)
         else:
             wrapped = payload
         parts = wire.encode(wrapped)
         peer = self._peer(dst)
         peer.out.append(_LEN.pack(sum(len(p) for p in parts)))
         peer.out.extend(p if isinstance(p, memoryview) else memoryview(p) for p in parts)
-        peer.flush_some()
+        self._pump_once()
 
     def _kv_get(self, src, dst, tag=None):
         peer = self._peer(src)
@@ -536,6 +545,7 @@ class TCPCommunicator(DistributedCommunicator):
             return self._device_put(self._np_reduce(received, op), devices)
 
         def _is_ready():
+            self._pump_once()
             return all(
                 r == self.rank or self._peer(r).has_tag(seq_id, self._net)
                 for r in range(self.world_size)
@@ -573,6 +583,7 @@ class TCPCommunicator(DistributedCommunicator):
             return self._device_put(self._np_reduce(received, op), devices)
 
         def _is_ready():
+            self._pump_once()
             return all(
                 r == self.rank or self._peer(r).has_tag(seq_id, self._net)
                 for r in range(self.world_size)
@@ -600,6 +611,7 @@ class TCPCommunicator(DistributedCommunicator):
                 return self._device_put(recv_payload, device)
 
             def _is_ready():
+                self._pump_once()
                 return self._peer(src).has_tag(seq_id, self._net)
 
             if async_op:
@@ -626,6 +638,7 @@ class TCPCommunicator(DistributedCommunicator):
             return result
 
         def _is_ready():
+            self._pump_once()
             return all(
                 r == self.rank or self._peer(r).has_tag(seq_id, self._net)
                 for r in range(self.world_size)

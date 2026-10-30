@@ -527,17 +527,30 @@ class Linear(Module):
 
     def forward(self, x):
         from prix.config import cfg
+        from prix.array import Array
         if cfg.mpc.get("he_linear", False):
-            from prix.array import Array
             if isinstance(x, Array):
                 from prix.he.bfv import evaluate_he_linear_layer
                 w = getattr(self, "_plaintext_weight", self.weight)
                 b = getattr(self, "_plaintext_bias", self.bias if ("bias" in self._parameters and self.bias is not None) else None)
                 return evaluate_he_linear_layer(x, w, b)
+        bias = self.bias if ("bias" in self._parameters and self.bias is not None) else None
+        if isinstance(x, list) and x and isinstance(x[0], Array) and isinstance(self.weight, Array):
+            from prix.pipeline import PipelinedLinearExecutor
+            return PipelinedLinearExecutor.execute(x, self.weight, bias)
+        if isinstance(x, Array) and isinstance(self.weight, Array):
+            from prix.pipeline import PipelinedLinearExecutor, get_active_pipeline
+            pipe = get_active_pipeline()
+            if pipe is not None and pipe.num_microbatches > 1 and x.ndim > 0:
+                d = pipe.active_dim % x.ndim
+                if x.shape[d] >= pipe.num_microbatches:
+                    mbs = pipe.split_batch(x, dim=d)
+                    outs = PipelinedLinearExecutor.execute(mbs, self.weight, bias)
+                    return pipe.merge_batch(outs, dim=d)
         w_t = self.weight.t() if hasattr(self.weight, "t") else jnp.swapaxes(self.weight, -1, -2)
         output = x.matmul(w_t) if hasattr(x, "matmul") else jnp.matmul(x, w_t)
-        if "bias" in self._parameters and self.bias is not None:
-            output = output.add(self.bias) if hasattr(output, "add") else (output + self.bias)
+        if bias is not None:
+            output = output.add(bias) if hasattr(output, "add") else (output + bias)
         return output
 
 

@@ -47,11 +47,15 @@ class TranscriptAuditor:
         self._hasher = hashlib.blake2b(digest_size=32, person=domain[:16])
         self.num_events = 0
         self.num_bytes = 0
+        self._next_dispatch_seq = 0
+        self._next_commit_seq = 0
+        self._pending_records = {}
+        self._pending_handles = []
 
-    def record(self, opened_array, tag: str = "open"):
+    def _commit_one(self, opened_array, tag: str = "open"):
         if isinstance(opened_array, (list, tuple)):
             for item in opened_array:
-                self.record(item, tag=tag)
+                self._commit_one(item, tag=tag)
             return
         np_arr = np.asarray(opened_array)
         if np_arr.dtype == np.uint64:
@@ -65,10 +69,31 @@ class TranscriptAuditor:
         self.num_events += 1
         self.num_bytes += len(raw)
 
+    def _drain_pending(self):
+        while self._next_commit_seq in self._pending_records:
+            arr, tag = self._pending_records.pop(self._next_commit_seq)
+            self._commit_one(arr, tag=tag)
+            self._next_commit_seq += 1
+
+    def record(self, opened_array, tag: str = "open", seq: int = None):
+        if seq is None:
+            seq = self._next_dispatch_seq
+            self._next_dispatch_seq += 1
+        self._pending_records[seq] = (opened_array, tag)
+        self._drain_pending()
+
+    def _flush_handles(self):
+        while self._pending_handles:
+            h = self._pending_handles.pop(0)
+            h.wait()
+        self._drain_pending()
+
     def digest(self) -> bytes:
+        self._flush_handles()
         return self._hasher.digest()
 
     def hexdigest(self) -> str:
+        self._flush_handles()
         return self._hasher.hexdigest()
 
     def verify(self) -> bytes:
@@ -122,9 +147,23 @@ def malicious_audit(verify_on_exit: bool = True):
     c = comm.get()
     orig_all_reduce = c.all_reduce
 
-    def _audited_all_reduce(array, op="sum", batched=False):
-        res = orig_all_reduce(array, op=op, batched=batched)
-        auditor.record(res, tag=f"all_reduce:{op}")
+    def _audited_all_reduce(array, op="sum", batched=False, async_op=False):
+        seq = auditor._next_dispatch_seq
+        auditor._next_dispatch_seq += 1
+        res = orig_all_reduce(array, op=op, batched=batched, async_op=async_op)
+        tag = f"all_reduce:{op}"
+        if async_op and isinstance(res, comm.AsyncCommHandle):
+            orig_wait = res._wait_fn
+
+            def _audited_wait():
+                val = orig_wait()
+                auditor.record(val, tag=tag, seq=seq)
+                return val
+
+            res._wait_fn = _audited_wait
+            auditor._pending_handles.append(res)
+            return res
+        auditor.record(res, tag=tag, seq=seq)
         return res
 
     c.all_reduce = _audited_all_reduce

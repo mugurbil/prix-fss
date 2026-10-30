@@ -18,7 +18,7 @@ PriX lets a model owner and a data owner run modern Transformers such as Gemma 3
 
 ## Why PriX?
 
-- **Fast.** MPC protocols compile into fused XLA kernels, with exact 64-bit ring matmuls on FP64 hardware and batched peer-to-peer messaging. No per-operation Python overhead.
+- **Fast.** MPC protocols compile into fused XLA kernels, with architecture-aware 64-bit ring matmuls (INT8 TensorCore or FP64 4-limb GEMM), 4-way vectorized AES-NI FSS evaluation, and asynchronous micro-batch software pipelining (`prix.pipeline`). No per-operation Python overhead.
 - **Every method, one API.** [Wave](https://doi.org/10.56553/popets-2025-0083), [SIGMA](https://doi.org/10.56553/popets-2024-0107), [Curl](https://eprint.iacr.org/2024/1127), [PUMA](https://arxiv.org/abs/2307.12533)-style polynomials, [SHAFT](https://www.ndss-symposium.org/ndss-paper/shaft-secure-handy-accurate-and-fast-transformer-inference/), [CrypTen](https://arxiv.org/abs/2109.00984) and [Fission](https://eprint.iacr.org/2025/653) are one `mode=` argument away, so comparing papers fairly is a `for` loop, not a port.
 <!-- generated:default_claim:begin -->
 - **Strong default.** On BERT-base the default preset needs 8% fewer rounds, 4% less online traffic, 55% smaller keys and 2.1× less CPU time than SIGMA with the same range-extended LayerNorm, at comparable accuracy (block MAE 0.00021 vs. 0.0007), and it stays accurate on real checkpoints where SIGMA's published configuration does not ([details](docs/benchmarks.md#2-fss-and-wavelet-modes-default-wave-sigma-curl-shaft)).
@@ -38,7 +38,7 @@ print(demo())
 ```
 
 > [!WARNING]
-> **Research prototype, not for real secrets.** Security is semi-honest, the default dealer is simulated and the FSS PRG is not cryptographic. See [Security](docs/security.md).
+> **Research prototype, not for real secrets.** Default settings use semi-honest security, simulated `TFP` dealing, and `SplitMix64` for fast benchmarking; cryptographic FSS PRGs (`mpc.fss_prg="aes"` or `"chacha"`), compare-view transcript auditing (`mpc.malicious_audit=True`), standalone offline dealing (`prix.dealer`), and 2PC BFV RLWE homomorphic triple generation (`prix.he`) are available via configuration. See [Security](docs/security.md).
 
 ## Installation
 

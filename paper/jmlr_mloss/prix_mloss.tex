@@ -73,11 +73,11 @@ The local work between two openings (Beaver corrections, carry-lookahead rounds,
 Ring matrix products are exact: on CPU and GPU, operands are split into 22- or 16-bit limbs, multiplied with FP64 GEMMs, and only the limb products that survive modulo $2^{64}$ are computed (6 or 10 GEMMs instead of 9 or 16); on Cloud TPU, operands are split into 8-bit digits accumulated in exact \texttt{int32} on the MXU.
 Each round's openings are batched into one message on a peer-to-peer TCP transport (optional mutual TLS) that runs unchanged on one host or across machines; \texttt{gloo} and shared-memory transports are also available, and an emulation mode adds configurable latency and bandwidth for single-host experiments.
 
-\paragraph{Multi-accelerator sharding, speculative decoding, and hybrid HE.}
-To serve large models across multiple accelerators per party, PriX provides intra-party SPMD tensor parallelism via \texttt{PriXMesh} and \texttt{PriXShardedArray}, decoupling fast local interconnects (NVLink/ICI) from cryptographic cross-party rounds.
-To accelerate autoregressive LLM decoding, PriX supports private speculative decoding with multi-party draft-target verification in $O(1)$ MPC rounds.
-For auditing and honest-majority settings, it includes incremental BLAKE3 covert transcript verification and 3-party replicated secret sharing ($\Pi^{\text{RSS}}$) over $\Zring$.
-Finally, PriX integrates an optional BFV homomorphic encryption backend (\texttt{he\_linear}) that evaluates linear layers homomorphically in a single network round, converting outputs into arithmetic secret shares for downstream non-linear FSS evaluation.
+\paragraph{Multi-accelerator sharding, pipelining, speculative decoding, and hybrid HE.}
+To serve large models across multiple accelerators per party, PriX provides intra-party SPMD tensor parallelism via \texttt{PriXMesh} and \texttt{PriXShardedArray}, decoupling fast local interconnects (NVLink/ICI) from cryptographic cross-party rounds, alongside 2-round asynchronous micro-batch software pipelining (\texttt{prix.pipeline}) to overlap TCP communication with accelerator GEMM.
+To accelerate autoregressive LLM decoding, PriX supports private speculative decoding with oblivious prefix-AND draft-target verification in $O(1)$ MPC rounds.
+For auditing and honest-majority settings, it includes incremental BLAKE2b-256 compare-view transcript verification and 3-party replicated secret sharing ($\Pi^{\text{RSS}}$) over $\Zring$.
+Finally, PriX integrates a 2PC BFV RLWE public-key homomorphic encryption backend (\texttt{prix.he}) for dealerless offline Beaver triple generation and single-round linear layers (\texttt{he\_linear}) with $2^{40}$-bit smudging noise and ciphertext rerandomization.
 
 \begin{lstlisting}
 import prix

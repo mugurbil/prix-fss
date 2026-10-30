@@ -36,9 +36,11 @@ def _worker_pipelined_linear():
         x_raw_list.append(x_raw)
         mbs.append(prix.array(x_raw, src=1))
 
-    # Pipelined execution
-    outs = pipelined_linear(mbs, w, b)
+    # Pipelined execution under malicious transcript audit
+    with prix.security.malicious_audit() as auditor:
+        outs = pipelined_linear(mbs, w, b)
     assert len(outs) == 4
+    assert auditor.num_events >= 4
 
     # Verify against standard sequential x @ w.T + b
     for i in range(4):

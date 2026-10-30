@@ -73,11 +73,18 @@ def _worker_async_all_reduce():
     np.testing.assert_allclose(np.asarray(g_res[0]), np.array([1.0], dtype=np.float32), atol=1e-5)
     np.testing.assert_allclose(np.asarray(g_res[1]), np.array([2.0], dtype=np.float32), atol=1e-5)
 
-    # 6. Async int64 all_reduce (tests SHM fast-pipe path)
+    # 6. Async int64 all_reduce (tests SHM fast-pipe path) + >4 concurrent slots (PIPE-5)
     i_val = jnp.array([1000 * (rank + 1), 2000 * (rank + 1)], dtype=jnp.int64)
     i_h0 = comm.all_reduce(i_val, op="sum", async_op=True)
     i_res = i_h0.wait()
     np.testing.assert_allclose(np.asarray(i_res), np.array([3000, 6000], dtype=np.int64))
+
+    many_handles = [
+        comm.all_reduce(jnp.array([k * 10 * (rank + 1)], dtype=jnp.int64), op="sum", async_op=True)
+        for k in range(1, 9)
+    ]
+    for k, h in enumerate(many_handles, start=1):
+        np.testing.assert_allclose(np.asarray(h.wait()), np.array([k * 30], dtype=np.int64))
 
     # 7. Batched async all_reduce
     b1 = jnp.array([1.0, 2.0], dtype=jnp.float32) * (rank + 1)
@@ -86,6 +93,32 @@ def _worker_async_all_reduce():
     batched_res = batched_h.wait()
     np.testing.assert_allclose(np.asarray(batched_res[0]), np.array([3.0, 6.0], dtype=np.float32), atol=1e-5)
     np.testing.assert_allclose(np.asarray(batched_res[1]), np.array([30.0, 60.0], dtype=np.float32), atol=1e-5)
+
+    # 8. Non-blocking is_completed() polling (PIPE-2)
+    p_val = jnp.array([7.0 * (rank + 1)], dtype=jnp.float32)
+    p_h = comm.all_reduce(p_val, op="sum", async_op=True)
+    deadline = time.monotonic() + 5.0
+    while not p_h.is_completed() and time.monotonic() < deadline:
+        time.sleep(1e-3)
+    assert p_h.is_completed()
+    np.testing.assert_allclose(np.asarray(p_h.wait()), np.array([21.0], dtype=np.float32), atol=1e-5)
+
+    # 9. Malicious transcript audit with out-of-order async waits across ranks (PIPE-1)
+    with prix.security.malicious_audit() as auditor:
+        a0 = jnp.array([11 * (rank + 1), 22 * (rank + 1)], dtype=jnp.int64)
+        a1 = jnp.array([33 * (rank + 1), 44 * (rank + 1)], dtype=jnp.int64)
+        ah0 = comm.all_reduce(a0, op="sum", async_op=True)
+        ah1 = comm.all_reduce(a1, op="sum", async_op=True)
+        if rank == 0:
+            # Rank 0 waits out of order (ah1 then ah0), Rank 1 waits in order (ah0 then ah1)
+            r1 = ah1.wait()
+            r0 = ah0.wait()
+        else:
+            r0 = ah0.wait()
+            r1 = ah1.wait()
+        np.testing.assert_allclose(np.asarray(r0), np.array([33, 66], dtype=np.int64))
+        np.testing.assert_allclose(np.asarray(r1), np.array([99, 132], dtype=np.int64))
+    assert auditor.num_events == 2
 
 
 def _worker_async_array():

@@ -251,15 +251,18 @@ def _logging(func):
             result = func(self, *args, **kwargs)
 
             if isinstance(result, AsyncCommHandle):
+                dispatch_time = timeit.default_timer() - tic
                 orig_wait = result._wait_fn
 
                 def _timed_wait():
+                    wait_tic = timeit.default_timer()
                     res = orig_wait()
-                    toc = timeit.default_timer()
+                    wait_toc = timeit.default_timer()
+                    total_comm = dispatch_time + (wait_toc - wait_tic)
                     if func.__name__ in ("broadcast_parallel", "send_obj"):
-                        self._log_eval_communication_time(toc - tic)
+                        self._log_eval_communication_time(total_comm)
                     else:
-                        self._log_communication_time(toc - tic)
+                        self._log_communication_time(total_comm)
                     return res
 
                 result._wait_fn = _timed_wait

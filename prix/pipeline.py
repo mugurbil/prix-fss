@@ -12,6 +12,8 @@ Enables double-buffering and asynchronous overlapping of cross-party cryptograph
 network transfers with local accelerator (GPU/TPU/CPU) operations.
 """
 
+import contextlib
+import threading
 import time
 from typing import Callable, List, Optional, Tuple, Union
 
@@ -31,11 +33,14 @@ from prix.array import (
     _beaver_pre_diff,
     _beaver_matmul_combine,
     _beaver_matmul_combine_ed,
+    _egk_pre_reveal,
+    _egk_post_reveal,
     _linear_matmul_combine,
     _sub_jit,
     encode,
     infer_triple_devices,
     to_jax,
+    use_fused_kernels,
 )
 from prix import ringprobe
 from prix.communicator import AsyncCommHandle
@@ -46,8 +51,16 @@ __all__ = [
     "PipelinedLinearExecutor",
     "pipelined_linear",
     "MicroBatchPipeline",
+    "get_active_pipeline",
     "benchmark_overlap",
 ]
+
+_PIPELINE_TLS = threading.local()
+
+
+def get_active_pipeline() -> Optional["MicroBatchPipeline"]:
+    """Returns the currently active MicroBatchPipeline on this thread, or None."""
+    return getattr(_PIPELINE_TLS, "active", None)
 
 
 class PipelinedLinearExecutor:
@@ -76,14 +89,26 @@ class PipelinedLinearExecutor:
             return []
 
         w_t = weight.t() if hasattr(weight, "t") else jnp.swapaxes(weight, -1, -2)
+        if (
+            isinstance(w_t, Array)
+            and cfg.encoder.truncation == "fission"
+            and w_t.precision > cfg.encoder.precision_bits
+        ):
+            w_t = w_t.egk_trunc_pr(62, w_t.precision - cfg.encoder.precision_bits)
+            w_t.precision = cfg.encoder.precision_bits
+
         provider = get_default_provider()
         results = []
 
-        # Queue of in-flight asynchronous operations:
-        # Each item: (kind, handle, meta, shares, trunc_div, dev_c, original_x)
-        in_flight = []
+        # Two-stage in-flight queues for Round 1 (Beaver opening) and Round 2 (EGK truncation):
+        in_flight_r1 = []
+        in_flight_r2 = []
 
         def _launch_opening(x_k):
+            if cfg.encoder.truncation == "fission" and x_k.precision > cfg.encoder.precision_bits:
+                x_k = x_k.egk_trunc_pr(62, x_k.precision - cfg.encoder.precision_bits)
+                x_k.precision = cfg.encoder.precision_bits
+
             dev_a, dev_b, dev_c = infer_triple_devices("matmul", x_k, w_t)
             x_sh = (
                 to_jax(x_k.share, device=dev_a, dtype=DATATYPE)
@@ -103,7 +128,7 @@ class PipelinedLinearExecutor:
                 and comm.get().get_world_size() <= 2
                 and not ringprobe.ENABLED
             )
-            trunc_div = (1 << x_k.precision) if do_local_trunc else 1
+            trunc_div = (1 << w_t.precision) if do_local_trunc else 1
 
             # Check for masked weights linear triple optimization
             is_param = getattr(w_t, "_is_parameter", False)
@@ -129,7 +154,6 @@ class PipelinedLinearExecutor:
                     _dev_b=dev_b,
                 )
                 eps_s = _sub_jit(x_sh, a.share)
-                # Dispatch asynchronous non-blocking all_reduce over TCP
                 handle = comm.get().all_reduce(eps_s, op="sum", async_op=True)
                 return ("linear", handle, c, y_sh, trunc_div, dev_c, x_k)
 
@@ -146,7 +170,7 @@ class PipelinedLinearExecutor:
                 handle = comm.get().all_reduce([eps_s, delta_s], op="sum", batched=True, async_op=True)
                 return ("general_diff", handle, (a, b, c), (x_sh, y_sh), trunc_div, dev_c, x_k)
 
-        def _complete_compute(item):
+        def _run_gemm_and_launch_trunc(item):
             kind = item[0]
             is_rank0 = comm.get().get_rank() == 0
             if kind == "linear":
@@ -175,42 +199,81 @@ class PipelinedLinearExecutor:
                 if isinstance(dev_c, jax.sharding.NamedSharding):
                     c.share = to_jax(c.share, device=dev_c, dtype=DATATYPE)
                 out = c
-            out.precision = x_k.precision
+            out.precision = x_k.precision if x_k.precision > 0 else w_t.precision
 
-            # Handle fixed-point truncation
+            # Handle fixed-point truncation (async for 1-round EGK TruncPr)
             if trunc_div <= 1 and x_k.precision > 0 and w_t.precision > 0:
                 method = cfg.encoder.truncation
+                if (
+                    method == "egk"
+                    and getattr(cfg.encoder, "trunc_pr", "egk") != "sigma_ars"
+                ):
+                    m = int(w_t.precision)
+                    ringprobe.record("trunc_egk", out.share)
+                    if (
+                        use_fused_kernels()
+                        and hasattr(provider, "egk_rng_and_pre")
+                        and not provider.tracing
+                        and len(provider.tuple_cache) == 0
+                    ):
+                        enc_c_share, r_sh, b_sh = provider.egk_rng_and_pre(out.share, 62, m)
+                    else:
+                        r, r_p, b = provider.egk_trunc_pr_rng(out.size(), 62, m, device=out.device)
+                        enc_c_share = _egk_pre_reveal(
+                            out.share, r.share, r_p.share, b.share, 62, m, is_rank0
+                        )
+                        r_sh, b_sh = r.share, b.share
+                    t_handle = comm.get().all_reduce(enc_c_share, op="sum", async_op=True)
+                    return ("egk_async", out, t_handle, r_sh, b_sh, m, is_rank0)
+                return ("sync_trunc", out, method, x_k.precision, w_t.precision)
+            return ("done", out)
+
+        def _finalize_trunc_and_bias(r2_item):
+            tag = r2_item[0]
+            if tag == "egk_async":
+                _, out, t_handle, r_sh, b_sh, m, is_rank0 = r2_item
+                c_rev = t_handle.wait()
+                y_share = _egk_post_reveal(c_rev, r_sh, b_sh, 62, m, is_rank0)
+                out = Array.from_shares(y_share, precision=out.precision, device=out.device)
+            elif tag == "sync_trunc":
+                _, out, method, x_prec, w_prec = r2_item
                 if method == "crypten":
-                    out = out.div_(2 ** w_t.precision)
+                    out = out.div_(2 ** w_prec)
                 elif method == "egk":
-                    out = out.egk_trunc_pr(62, w_t.precision)
+                    out = out.egk_trunc_pr(62, w_prec)
                 elif method == "fission":
-                    out.precision = x_k.precision + w_t.precision
+                    out.precision = x_prec + w_prec
                 else:
                     raise ValueError(f"Unsupported truncation method {method}")
+            else:
+                _, out = r2_item
 
             if bias is not None:
                 out = out.add(bias) if hasattr(out, "add") else (out + bias)
             return out
 
-        # Double-buffering pipeline loop:
-        # Launch micro-batch k while computing micro-batch k-1
-        for k, mb in enumerate(microbatches):
-            # Launch async communication for current micro-batch
-            staged = _launch_opening(mb)
-            in_flight.append(staged)
+        # Double-buffering pipeline loop across Round 1, GEMM, and Round 2:
+        for mb in microbatches:
+            in_flight_r1.append(_launch_opening(mb))
 
-            # If we have 2 or more in flight, complete the earlier one to overlap
-            if len(in_flight) >= 2:
-                earlier = in_flight.pop(0)
-                out_earlier = _complete_compute(earlier)
-                results.append(out_earlier)
+            if len(in_flight_r1) >= 2:
+                earlier_r1 = in_flight_r1.pop(0)
+                in_flight_r2.append(_run_gemm_and_launch_trunc(earlier_r1))
 
-        # Drain the remaining in-flight micro-batches
-        while in_flight:
-            remaining = in_flight.pop(0)
-            out_rem = _complete_compute(remaining)
-            results.append(out_rem)
+            if len(in_flight_r2) >= 2:
+                earlier_r2 = in_flight_r2.pop(0)
+                results.append(_finalize_trunc_and_bias(earlier_r2))
+
+        while in_flight_r1:
+            rem_r1 = in_flight_r1.pop(0)
+            in_flight_r2.append(_run_gemm_and_launch_trunc(rem_r1))
+            if len(in_flight_r2) >= 2:
+                earlier_r2 = in_flight_r2.pop(0)
+                results.append(_finalize_trunc_and_bias(earlier_r2))
+
+        while in_flight_r2:
+            rem_r2 = in_flight_r2.pop(0)
+            results.append(_finalize_trunc_and_bias(rem_r2))
 
         return results
 
@@ -236,6 +299,7 @@ class MicroBatchPipeline:
         if num_microbatches < 1:
             raise ValueError("num_microbatches must be >= 1")
         self.num_microbatches = num_microbatches
+        self.active_dim = 0
 
     def split_batch(self, x: Array, dim: int = 0) -> List[Array]:
         """Splits an Array along `dim` into `num_microbatches` slices."""
@@ -257,17 +321,22 @@ class MicroBatchPipeline:
 
     def run(self, module_fn: Callable[[Array], Array], x: Array, dim: int = 0) -> Array:
         """
-        Executes `module_fn` over `x` split into micro-batches, overlapping
-        communication with compute across the micro-batches.
+        Executes `module_fn` over `x` with communication-computation overlap across
+        `num_microbatches` micro-batches in linear projections while keeping elementwise
+        nonlinearities batch-fused.
         """
         if self.num_microbatches == 1:
             return module_fn(x)
 
-        mbs = self.split_batch(x, dim=dim)
-        outs = []
-        for mb in mbs:
-            outs.append(module_fn(mb))
-        return self.merge_batch(outs, dim=dim)
+        prev_pipe = getattr(_PIPELINE_TLS, "active", None)
+        prev_dim = self.active_dim
+        _PIPELINE_TLS.active = self
+        self.active_dim = dim
+        try:
+            return module_fn(x)
+        finally:
+            self.active_dim = prev_dim
+            _PIPELINE_TLS.active = prev_pipe
 
 
 def benchmark_overlap(

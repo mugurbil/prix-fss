@@ -78,6 +78,19 @@ class InProcessCommunicator(Communicator):
         self._name = f"rank_{rank}"
         self._seq_id = 0
         self._received_slots = {}
+        self._shm_in_flight = 0
+
+        # Setup evaluator & TTP groups
+        eval_base = self.world_size + self.ttp_offset
+        self.eval_groups = [
+            [[i, eval_base + j] for j in range(self.evaluator_size)]
+            for i in range(self.world_size)
+        ]
+        self.eval_comm_group = [
+            eval_base + i for i in range(self.evaluator_size)
+        ]
+        self.ttp_group = list(range(self.world_size + 1)) if init_ttp else []
+        self.ttp_comm_group = [0, self.world_size] if init_ttp else []
 
     def _next_seq_id(self):
         s = self._seq_id
@@ -97,18 +110,6 @@ class InProcessCommunicator(Communicator):
             peer_seq_id, peer_slot = struct.unpack("<II", msg)
             self._received_slots[peer_seq_id] = peer_slot
         return seq_id in self._received_slots
-
-        # Setup evaluator & TTP groups
-        eval_base = self.world_size + self.ttp_offset
-        self.eval_groups = [
-            [[i, eval_base + j] for j in range(self.evaluator_size)]
-            for i in range(self.world_size)
-        ]
-        self.eval_comm_group = [
-            eval_base + i for i in range(self.evaluator_size)
-        ]
-        self.ttp_group = list(range(self.world_size + 1)) if init_ttp else []
-        self.ttp_comm_group = [0, self.world_size] if init_ttp else []
 
     @classmethod
     def get(cls):
@@ -341,10 +342,11 @@ class InProcessCommunicator(Communicator):
 
         # Validate `op` *before* any handshake so an unsupported op can never
         # leave the two ranks out of step on the shared-memory pipe.
-        if self._peer_conn is not None and op in ("sum", "xor", "bxor"):
+        if self._peer_conn is not None and op in ("sum", "xor", "bxor") and self._shm_in_flight < 4:
             if not batched and isinstance(payload, np.ndarray) and payload.dtype == np.int64 and payload.size <= self.SHM_SLOT_ELEMS:
                 slot = self._shm_step & 3
                 self._shm_step += 1
+                self._shm_in_flight += 1
                 seq_id = self._next_seq_id()
                 n = payload.size
                 self._my_shm[slot, :n] = payload.reshape(-1)
@@ -352,15 +354,18 @@ class InProcessCommunicator(Communicator):
                 dev = self._get_device(array)
 
                 def _do_wait():
-                    peer_slot = self._get_peer_slot(seq_id)
-                    other = self._peer_shm[peer_slot, :n].reshape(payload.shape)
-                    if op == "sum":
-                        res = payload + other
-                    elif op in ("xor", "bxor"):
-                        res = payload ^ other
-                    else:
-                        raise NotImplementedError(f"Unsupported reduction op: {op}")
-                    return self._from_transport(res, device=dev)
+                    try:
+                        peer_slot = self._get_peer_slot(seq_id)
+                        other = self._peer_shm[peer_slot, :n].reshape(payload.shape)
+                        if op == "sum":
+                            res = payload + other
+                        elif op in ("xor", "bxor"):
+                            res = payload ^ other
+                        else:
+                            raise NotImplementedError(f"Unsupported reduction op: {op}")
+                        return self._from_transport(res, device=dev)
+                    finally:
+                        self._shm_in_flight = max(0, self._shm_in_flight - 1)
 
                 if async_op:
                     return AsyncCommHandle(_do_wait, lambda: self._has_peer_slot(seq_id))
@@ -370,35 +375,40 @@ class InProcessCommunicator(Communicator):
                 if total_n <= self.SHM_SLOT_ELEMS:
                     slot = self._shm_step & 3
                     self._shm_step += 1
+                    self._shm_in_flight += 1
                     seq_id = self._next_seq_id()
                     offset = 0
                     for p in payload:
                         sz = p.size
                         self._my_shm[slot, offset : offset + sz] = p.reshape(-1)
                         offset += sz
+                    my_flat = self._my_shm[slot, :total_n].copy()
                     self._peer_conn.send_bytes(struct.pack("<II", seq_id, slot))
                     devices = [self._get_device(a) for a in array]
 
                     def _do_wait():
-                        peer_slot = self._get_peer_slot(seq_id)
-                        if op == "sum":
-                            flat_res = self._my_shm[slot, :total_n] + self._peer_shm[peer_slot, :total_n]
-                        elif op in ("xor", "bxor"):
-                            flat_res = self._my_shm[slot, :total_n] ^ self._peer_shm[peer_slot, :total_n]
-                        else:
-                            raise NotImplementedError(f"Unsupported reduction op: {op}")
-                        out = []
-                        offset = 0
-                        for k, p in enumerate(payload):
-                            sz = p.size
-                            out.append(
-                                self._from_transport(
-                                    flat_res[offset : offset + sz].reshape(p.shape),
-                                    device=devices[k],
+                        try:
+                            peer_slot = self._get_peer_slot(seq_id)
+                            if op == "sum":
+                                flat_res = my_flat + self._peer_shm[peer_slot, :total_n]
+                            elif op in ("xor", "bxor"):
+                                flat_res = my_flat ^ self._peer_shm[peer_slot, :total_n]
+                            else:
+                                raise NotImplementedError(f"Unsupported reduction op: {op}")
+                            out = []
+                            offset = 0
+                            for k, p in enumerate(payload):
+                                sz = p.size
+                                out.append(
+                                    self._from_transport(
+                                        flat_res[offset : offset + sz].reshape(p.shape),
+                                        device=devices[k],
+                                    )
                                 )
-                            )
-                            offset += sz
-                        return out
+                                offset += sz
+                            return out
+                        finally:
+                            self._shm_in_flight = max(0, self._shm_in_flight - 1)
 
                     if async_op:
                         return AsyncCommHandle(_do_wait, lambda: self._has_peer_slot(seq_id))
@@ -450,22 +460,24 @@ class InProcessCommunicator(Communicator):
         dev = self._get_device(array)
         if (
             self._peer_conn is not None
+            and self._shm_in_flight < 4
             and hasattr(array, "dtype")
             and array.dtype == np.int64
             and array.size <= self.SHM_SLOT_ELEMS
         ):
             slot = self._shm_step & 3
             self._shm_step += 1
+            seq_id = self._next_seq_id()
             n = int(array.size)
             if self.rank != dst:
                 payload = self._to_transport(array)
                 self._my_shm[slot, :n] = payload.reshape(-1)
-                self._peer_conn.send_bytes(bytes([slot]))
-                self._peer_conn.recv_bytes()
+                self._peer_conn.send_bytes(struct.pack("<II", seq_id, slot))
+                self._get_peer_slot(seq_id)
                 return None
             else:
-                self._peer_conn.send_bytes(bytes([slot]))
-                peer_slot = self._peer_conn.recv_bytes()[0]
+                self._peer_conn.send_bytes(struct.pack("<II", seq_id, slot))
+                peer_slot = self._get_peer_slot(seq_id)
                 other = self._peer_shm[peer_slot, :n].reshape(array.shape).copy()
                 my_arr = array if isinstance(array, jax.Array) else self._from_transport(array, device=dev)
                 other_arr = self._from_transport(other, device=dev)
