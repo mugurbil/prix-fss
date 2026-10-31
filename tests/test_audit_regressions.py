@@ -113,7 +113,8 @@ class TestRangeFixes(unittest.TestCase):
             self.assertLess(r["softmax512"], 2e-4, f"{mode}: softmax over 512 tokens")
             self.assertLess(r["xent128"], 0.05, f"{mode}: cross-entropy over 128 classes")
             self.assertLess(r["inv_sqrt_small"], 0.05, f"{mode}: Adam's inv_sqrt(1e-4)")
-            recip_tol = 0.20 if mode == "curl" else 0.05
+            # sigma: point-sampled (left-edge) 0th-order tables, SIGMA-faithful since audit 2027 (#4)
+            recip_tol = {"curl": 0.20, "sigma": 0.08}.get(mode, 0.05)
             self.assertLess(r["recip_small"], recip_tol, f"{mode}: MoE gate reciprocal(0.1)")
 
 
