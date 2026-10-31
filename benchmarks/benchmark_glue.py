@@ -16,20 +16,46 @@ Evaluates full 2-layer and 12-layer fine-tuned Hugging Face models across all Pr
   - vit_b16        : google/vit-base-patch16-224 full 12-layer image classification (12 layers, d=768)
 
 Tracks both:
-  1. Downstream task metrics: Classification Accuracy, F1 score, Top-1 Agreement with FP32, Logit MAE/NMAE.
-  2. Layer-by-layer error trajectory: Hidden-state MAE and NMAE after every layer l = 1..L.
+  1. Downstream task metrics: accuracy (+ Wilson 95% CI), F1, top-1 agreement with FP32 (+ CI),
+     exact McNemar test of MPC vs plaintext correctness, logit MAE/NMAE.
+  2. Layer-by-layer error trajectory: hidden-state MAE / NMAE after every layer l = 1..L on the
+     first batch (`layer_mae`, `layer_nmae`), and with --per-layer-all accumulated over EVERY batch
+     (`layer_mae_all`, `layer_bias_all` (signed mean error = drift), `layer_nmae_all`,
+     `layer_cls_mae`, ...; real tokens only, i.e. attention-mask weighted).
+
+ViT has no ground-truth labels here (crops of one COCO image): it reports `agreement` /
+`top5_agreement` only; `task_acc` / `plaintext_acc` are None (audit finding #17).
+
+Sampling (audit finding #8): `--max-samples N --sample {head,random,stratified} --seed S` picks the
+evaluated examples from the validation split (`--max-samples 0` = the full split). The CLI default is
+`stratified` (seeded, exact label proportions); `head` reproduces the pre-2027 first-N runs.
+
+Sharding / resuming (study 2): `--shard-index i --num-shards K` evaluates the contiguous slice
+[i*N/K, (i+1)*N/K) of the sampled split. With `--out-dir DIR` each (model, variant, shard) is written
+to DIR/{model}_{variant}_s{seq}_{sampletag}_shard{i}of{K}.json (merge with merge_glue_shards.py).
+After every batch the MPC logits and per-layer sums are appended to a `.ckpt.jsonl` sidecar; a rerun
+skips the batches already present, but only when the run key (code version + resolved cfg hash +
+model/variant/sample/shard/batch/calibration settings) matches; stale sidecars are set aside.
+Without --out-dir, results are merged into --out (legacy layout) with the same per-batch resume.
+
+Calibration (audit finding #15): the LayerNorm prescale is a public parameter, so by default it is
+calibrated on `--calib-n` examples of the TRAIN split (`--calib-split train`; for ViT on crops of a
+different COCO image), never on the evaluated examples. `--calib-split eval` restores the old
+behaviour (first evaluated batch) for reproduction only.
+
+Provenance (finding #9): every variant result carries `_env` = provenance.variant_env(...) computed in
+the party after the preset was applied.
 
 Usage:
   JAX_PLATFORMS=cpu .venv/bin/python3 benchmarks/benchmark_glue.py --models bert_tiny_sst2 --max-samples 64
-  JAX_PLATFORMS=cpu .venv/bin/python3 benchmarks/benchmark_glue.py --models bert_base_sst2,bert_base_mrpc --max-samples 0
+  JAX_PLATFORMS=cpu .venv/bin/python3 benchmarks/benchmark_glue.py --models bert_base_mrpc --max-samples 0 \\
+      --variants default,sigma_ext --per-layer-all --shard-index 0 --num-shards 4 --out-dir benchmarks/results/glue_full
 """
 
 import argparse
-import datetime
+import hashlib
 import json
 import os
-import platform
-import subprocess
 import sys
 import time
 
@@ -41,123 +67,267 @@ sys.path.insert(0, HERE)
 
 import prix  # noqa: E402
 import prix.nn as nn  # noqa: E402
-from prix.config import cfg  # noqa: E402
-from benchmark_fss_modes import EXTRA_OVERRIDES, VARIANTS  # noqa: E402
+import provenance  # noqa: E402
+from benchmark_fss_modes import all_variant_keys, apply_variant  # noqa: E402
 from examples.llms.models import modern  # noqa: E402
 from examples.llms.models.bert import BertForSequenceClassification  # noqa: E402
 from examples.llms.models.hf_weights import (  # noqa: E402
+    CALIB_IMAGE_URL,
     GLUE_MODELS,
     load_bert_classifier,
     load_glue_dataset,
     load_vit_classifier,
+    sample_tag,
     set_weights,
 )
+from merge_glue_shards import classification_metrics, layer_acc_new, layer_acc_update, layer_fields  # noqa: E402
 
-ALL_VARIANTS = {k: v[:3] for k, v in VARIANTS.items()}
-ALL_VARIANTS.update({"poly": ("poly", None, None), "crypten": ("crypten", None, None)})
 DEFAULT_VARIANTS = ["default", "wave_det", "sigma", "sigma_ext", "curl", "shaft", "poly", "crypten"]
+CACHE_DIR = os.path.join(HERE, "results", "cache", "glue")
+VIT_DEFAULT_N = 64
+KEY_VERSION = 1  # bump when the checkpoint record format changes
 
 
-def _f1_binary(preds, labels):
-    tp = int(np.sum((preds == 1) & (labels == 1)))
-    fp = int(np.sum((preds == 1) & (labels == 0)))
-    fn = int(np.sum((preds == 0) & (labels == 1)))
-    denom = 2 * tp + fp + fn
-    return float(2 * tp / denom) if denom > 0 else 0.0
+def _f1_binary(preds, labels):  # kept for backward compatibility
+    from merge_glue_shards import f1_binary
+
+    return f1_binary(preds, labels)
 
 
 def _extract_weights(model):
     return {k: np.asarray(v, dtype=np.float32) for k, v in model.named_parameters()}
 
 
-def _prepare_model_bundle(model_name, max_samples, seq_len):
-    """Loads checkpoint and dataset once in the parent process and verifies plaintext parity."""
+# ----------------------------------------------------------------------------------------- pure helpers
+def shard_bounds(n, index, num_shards):
+    """Contiguous [start, end) of shard `index` of `num_shards` over n items (covers each item once)."""
+    if not 0 <= index < num_shards:
+        raise ValueError(f"shard index {index} not in [0, {num_shards})")
+    return index * n // num_shards, (index + 1) * n // num_shards
+
+
+def file_stem(model, variant, seq, stag, index, num_shards, repeat=0):
+    rep = f"_rep{repeat}" if repeat else ""
+    return f"{model}_{variant}_s{seq}_{stag}_shard{index}of{num_shards}{rep}"
+
+
+def run_key(fields):
+    """Resume / skip key: sha256 over the JSON of `fields` (must include code id and cfg_hash)."""
+    return hashlib.sha256(json.dumps(fields, sort_keys=True, default=str).encode()).hexdigest()[:20]
+
+
+def key_fields(env, job):
+    """Everything that must match for a checkpointed batch to be reused (finding #9)."""
+    return {
+        "v": KEY_VERSION,
+        "code": provenance.code_id(env),
+        "cfg_hash": env.get("cfg_hash"),
+        **{k: job[k] for k in ("model", "variant", "seq_len", "sample_tag", "shard", "batch_size", "calib",
+                               "per_layer_all", "repeat", "rows_sha")},
+    }
+
+
+def read_checkpoint(path):
+    """(header or None, {start: record}) from a sidecar; tolerates a truncated last line."""
+    header, recs = None, {}
+    if not path or not os.path.exists(path):
+        return header, recs
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # a crash mid-write
+            if "_header" in r:
+                header, recs = r["_header"], {}  # records belong to the latest header
+            elif "start" in r:
+                recs[int(r["start"])] = r
+    return header, recs
+
+
+def _append_jsonl(path, obj):
+    with open(path, "a") as f:
+        f.write(json.dumps(obj) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _rows_sha(rows):
+    return hashlib.sha256(np.asarray(rows, dtype=np.int64).tobytes()).hexdigest()[:16]
+
+
+# ----------------------------------------------------------------------------------------- data + caching
+def _atomic_savez(path, **arrs):
+    tmp = f"{path}.tmp{os.getpid()}.npz"
+    np.savez(tmp, **arrs)
+    os.replace(tmp, path)
+
+
+def _atomic_json(path, obj):
+    tmp = f"{path}.tmp{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump(obj, f)
+    os.replace(tmp, path)
+
+
+def _bert_from_meta(meta):
+    return BertForSequenceClassification(
+        vocab_size=int(meta.get("vocab_size", 30522)),
+        emb_size=meta["hidden_size"],
+        seq_len=int(meta.get("max_position_embeddings", 512)),
+        n_heads=meta["n_heads"],
+        n_layers=meta["n_layers"],
+        num_labels=meta["num_labels"],
+        eps=meta["eps"],
+    )
+
+
+def _load_bert_cached(model_name, cache_dir):
+    """(weights, meta, tokenizer, hf_model or None): PriX weights cached once per model."""
+    from transformers import AutoTokenizer
+
+    repo = GLUE_MODELS[model_name][0]
+    wpath = os.path.join(cache_dir, f"{model_name}_weights.npz")
+    mpath = os.path.join(cache_dir, f"{model_name}_meta.json")
+    if os.path.exists(wpath) and os.path.exists(mpath):
+        with open(mpath) as f:
+            meta = json.load(f)
+        with np.load(wpath) as z:
+            weights = {k: z[k] for k in z.files}
+        return weights, meta, AutoTokenizer.from_pretrained(repo), None
+    prix_model, tok, hf_model, meta = load_bert_classifier(model_name)
+    cfg = hf_model.config
+    meta = {**meta, "vocab_size": int(cfg.vocab_size), "max_position_embeddings": int(cfg.max_position_embeddings),
+            "label_perm": list(meta["label_perm"]) if meta["label_perm"] is not None else None}
+    weights = _extract_weights(prix_model)
+    os.makedirs(cache_dir, exist_ok=True)
+    _atomic_savez(wpath, **weights)
+    _atomic_json(mpath, meta)
+    return weights, meta, tok, hf_model
+
+
+def _tokenize(tok, df, cols, seq_len):
     import torch
 
-    if model_name == "vit_b16":
-        n_imgs = max_samples if (max_samples and max_samples > 0) else 64
-        prix_model, x_emb, ref_logits, ref_hs, meta = load_vit_classifier(n_images=n_imgs)
-        v_logits, v_hs = prix_model(x_emb[: min(4, n_imgs)], return_hidden_states=True)
-        plain_rel = float(
-            np.max(np.abs(np.asarray(v_logits, dtype=np.float64) - ref_logits[: min(4, n_imgs)]))
-            / np.max(np.abs(ref_logits[: min(4, n_imgs)]))
-        )
-        labels = np.argmax(ref_logits, axis=-1).astype(np.int64)
-        return {
-            "kind": "vit",
-            "model_name": model_name,
-            "meta": meta,
-            "weights": _extract_weights(prix_model),
-            "raw_embeddings": x_emb,
-            "attention_mask": None,
-            "labels": labels,
-            "ref_logits": ref_logits.astype(np.float64),
-            "ref_hs_first": [h.astype(np.float64) for h in ref_hs],
-            "plain_rel_err": plain_rel,
-        }
-
-    prix_model, tok, hf_model, meta = load_bert_classifier(model_name)
-    df, cols = load_glue_dataset(meta["task"], max_samples=max_samples if (max_samples and max_samples > 0) else None)
-    if len(cols) == 1:
-        enc = tok(
-            df[cols[0]].tolist(),
-            padding="max_length",
-            truncation=True,
-            max_length=seq_len,
-            return_tensors="pt",
-        )
-    else:
-        enc = tok(
-            df[cols[0]].tolist(),
-            df[cols[1]].tolist(),
-            padding="max_length",
-            truncation=True,
-            max_length=seq_len,
-            return_tensors="pt",
-        )
-
+    texts = [df[c].tolist() for c in cols]
+    enc = tok(*texts, padding="max_length", truncation=True, max_length=seq_len, return_tensors="pt")
     ids = enc["input_ids"].numpy()
     tt = enc.get("token_type_ids", torch.zeros_like(enc["input_ids"])).numpy()
     am = enc["attention_mask"].numpy()
-    labels = df["label"].to_numpy(dtype=np.int64)
+    return ids, tt, am
 
-    ref_logits_list = []
-    ref_hs_first = None
-    bs_ref = 32
+
+def _hf_logits(hf_model, ids, tt, am, label_perm, bs=32):
+    import torch
+
+    out = []
     with torch.no_grad():
-        for i in range(0, len(ids), bs_ref):
-            sub_enc = {k: v[i : i + bs_ref] for k, v in enc.items()}
-            out = hf_model(**sub_enc, output_hidden_states=(i == 0))
-            lg = out.logits.numpy()
-            if meta["label_perm"] is not None:
-                lg = lg[:, list(meta["label_perm"])]
-            ref_logits_list.append(lg)
-            if i == 0:
-                ref_hs_first = [ out.hidden_states[layer_idx + 1].numpy().astype(np.float64) for layer_idx in range(meta["n_layers"]) ]
-    ref_logits = np.concatenate(ref_logits_list, axis=0).astype(np.float64)
+        for i in range(0, len(ids), bs):
+            lg = hf_model(input_ids=torch.as_tensor(ids[i:i + bs]), token_type_ids=torch.as_tensor(tt[i:i + bs]),
+                          attention_mask=torch.as_tensor(am[i:i + bs])).logits.numpy()
+            if label_perm is not None:
+                lg = lg[:, list(label_perm)]
+            out.append(lg)
+    return np.concatenate(out, 0).astype(np.float64) if out else np.zeros((0, 2))
+
+
+def _calib_tag(calib_split, calib_n, calib_seed):
+    return None if calib_split == "eval" else {"split": calib_split, "n": int(calib_n), "seed": int(calib_seed)}
+
+
+def prepare_bundle(model_name, max_samples, seq_len, sample="stratified", seed=0, shard_index=0, num_shards=1,
+                   calib_split="train", calib_n=64, calib_seed=0, cache_dir=CACHE_DIR):
+    """
+    Loads checkpoint + data for one shard (cached under `cache_dir`: PriX weights per model;
+    tokenization, labels, rows and fp32 reference logits per (model, seq, sample tag, shard);
+    calibration tokens per (model, seq, calib split/n/seed)). Returns the bundle dict passed to the
+    party workers.
+    """
+    os.makedirs(cache_dir, exist_ok=True)
+    calib = _calib_tag(calib_split, calib_n, calib_seed)
+    if model_name == "vit_b16":
+        n_imgs = max_samples if (max_samples and max_samples > 0) else VIT_DEFAULT_N
+        prix_model, x_emb, ref_logits, _ref_hs, meta = load_vit_classifier(n_images=n_imgs)
+        s, e = shard_bounds(n_imgs, shard_index, num_shards)
+        chk = min(4, n_imgs)
+        v_logits = prix_model(x_emb[:chk])
+        plain_rel = float(np.max(np.abs(np.asarray(v_logits, np.float64) - ref_logits[:chk])) / np.max(np.abs(ref_logits[:chk])))
+        calib_emb = None
+        if calib is not None:
+            _, calib_emb, _, _, cmeta = load_vit_classifier(n_images=calib_n, image_url=CALIB_IMAGE_URL)
+            calib = {**calib, "split": "calib_image", "source": cmeta["source"]}
+        return {
+            "kind": "vit", "model_name": model_name, "meta": meta, "weights": _extract_weights(prix_model),
+            "raw_embeddings": x_emb[s:e], "attention_mask": None, "labels": None,
+            "ref_logits": ref_logits[s:e].astype(np.float64), "rows": list(range(s, e)), "n_total": n_imgs,
+            "sample_tag": f"n{n_imgs}", "plain_rel_err": plain_rel,
+            "calib_embeddings": calib_emb, "calib_attention_mask": None, "calib": calib,
+        }
+
+    weights, meta, tok, hf_model = _load_bert_cached(model_name, cache_dir)
+    df, cols = load_glue_dataset(meta["task"])
+    n_full = len(df)
+    stag = sample_tag(n_full, max_samples if (max_samples and max_samples > 0) else None, sample, seed)
+    dpath = os.path.join(cache_dir, f"{model_name}_s{seq_len}_{stag}_shard{shard_index}of{num_shards}.npz")
+    if os.path.exists(dpath):
+        with np.load(dpath) as z:
+            d = {k: z[k] for k in z.files}
+    else:
+        df, cols = load_glue_dataset(meta["task"], max_samples=max_samples if (max_samples and max_samples > 0) else None,
+                                     sample=sample, seed=seed)
+        n_total = len(df)
+        s, e = shard_bounds(n_total, shard_index, num_shards)
+        df = df.iloc[s:e].reset_index(drop=True)
+        ids, tt, am = _tokenize(tok, df, cols, seq_len)
+        if hf_model is None:
+            _, _, hf_model, _ = load_bert_classifier(model_name)
+        d = {"ids": ids, "tt": tt, "am": am, "labels": df["label"].to_numpy(np.int64),
+             "rows": df["row"].to_numpy(np.int64), "ref_logits": _hf_logits(hf_model, ids, tt, am, meta["label_perm"]),
+             "n_total": np.int64(n_total)}
+        _atomic_savez(dpath, **d)
+    cal = None
+    if calib is not None:
+        cpath = os.path.join(cache_dir, f"{model_name}_s{seq_len}_calib_{calib_split}_n{calib_n}_seed{calib_seed}.npz")
+        if os.path.exists(cpath):
+            with np.load(cpath) as z:
+                cal = {k: z[k] for k in z.files}
+        else:
+            cdf, ccols = load_glue_dataset(meta["task"], max_samples=calib_n, sample="stratified", seed=calib_seed,
+                                           split=calib_split)
+            cids, ctt, cam = _tokenize(tok, cdf, ccols, seq_len)
+            cal = {"ids": cids, "tt": ctt, "am": cam, "rows": cdf["row"].to_numpy(np.int64)}
+            _atomic_savez(cpath, **cal)
     del hf_model
 
-    raw_emb = np.asarray(prix_model.compute_raw_embeddings(ids, tt), dtype=np.float32)
-    check_n = min(4, len(ids))
-    p_logits, _ = prix_model.forward_from_embeddings(
-        raw_emb[:check_n], attention_mask=am[:check_n], return_hidden_states=True
-    )
-    plain_rel = float(
-        np.max(np.abs(np.asarray(p_logits, dtype=np.float64) - ref_logits[:check_n]))
-        / np.max(np.abs(ref_logits[:check_n]))
-    )
+    prix_model = _bert_from_meta(meta)
+    set_weights(prix_model, weights)
+    raw_emb = np.asarray(prix_model.compute_raw_embeddings(d["ids"], d["tt"]), dtype=np.float32) if len(d["ids"]) else \
+        np.zeros((0, seq_len, meta["hidden_size"]), np.float32)
+    chk = min(4, len(raw_emb))
+    plain_rel = float("nan")
+    if chk:
+        p_logits = prix_model.forward_from_embeddings(raw_emb[:chk], attention_mask=d["am"][:chk])
+        plain_rel = float(np.max(np.abs(np.asarray(p_logits, np.float64) - d["ref_logits"][:chk]))
+                          / np.max(np.abs(d["ref_logits"][:chk])))
+    calib_emb = calib_am = None
+    if cal is not None:
+        calib_emb = np.asarray(prix_model.compute_raw_embeddings(cal["ids"], cal["tt"]), dtype=np.float32)
+        calib_am = cal["am"]
+        calib = {**calib, "rows_sha": _rows_sha(cal["rows"])}
     return {
-        "kind": "bert",
-        "model_name": model_name,
-        "meta": meta,
-        "weights": _extract_weights(prix_model),
-        "raw_embeddings": raw_emb,
-        "attention_mask": am,
-        "labels": labels,
-        "ref_logits": ref_logits,
-        "ref_hs_first": ref_hs_first,
-        "plain_rel_err": plain_rel,
+        "kind": "bert", "model_name": model_name, "meta": meta, "weights": weights,
+        "raw_embeddings": raw_emb, "attention_mask": d["am"], "labels": d["labels"], "ref_logits": d["ref_logits"],
+        "rows": [int(r) for r in d["rows"]], "n_total": int(d["n_total"]), "sample_tag": stag,
+        "plain_rel_err": plain_rel, "calib_embeddings": calib_emb, "calib_attention_mask": calib_am, "calib": calib,
     }
+
+
+def _prepare_model_bundle(model_name, max_samples, seq_len):
+    """Backward-compatible wrapper (head sample, no sharding, legacy eval-batch calibration)."""
+    return prepare_bundle(model_name, max_samples, seq_len, sample="head", calib_split="eval")
 
 
 def _build_from_bundle(bundle):
@@ -165,256 +335,310 @@ def _build_from_bundle(bundle):
     if bundle["kind"] == "vit":
         mdl = modern.ViTClassifier(n_layers=meta["n_layers"], eps=meta["eps"])
     else:
-        mdl = BertForSequenceClassification(
-            vocab_size=30522,
-            emb_size=meta["hidden_size"],
-            seq_len=512,
-            n_heads=meta["n_heads"],
-            n_layers=meta["n_layers"],
-            num_labels=meta["num_labels"],
-            eps=meta["eps"],
-        )
+        mdl = _bert_from_meta(meta)
     set_weights(mdl, bundle["weights"])
     return mdl
 
 
-def worker(args):
-    bundle, variant, batch_size = args
-    mode, lut, trunc = ALL_VARIANTS[variant]
-    prix.set_mode(mode)
-    if lut is not None:
-        cfg.encoder.lut_indexing = lut
-    if trunc is not None:
-        cfg.encoder.truncation = trunc
-    for k, v in EXTRA_OVERRIDES.get(variant, {}).items():
-        setattr(cfg, k, v)
+# ----------------------------------------------------------------------------------------- party worker
+def _forward(mdl, kind, x, am, hs):
+    if kind == "vit":
+        return mdl(x, return_hidden_states=hs)
+    return mdl.forward_from_embeddings(x, attention_mask=am, return_hidden_states=hs)
 
-    mdl = _build_from_bundle(bundle)
-    raw_emb = bundle["raw_embeddings"]
-    am = bundle["attention_mask"]
-    labels = bundle["labels"]
-    ref_logits = bundle["ref_logits"]
-    ref_hs_first = bundle["ref_hs_first"]
-    n_total = len(raw_emb)
-    b0 = min(batch_size, n_total)
 
-    if bundle["kind"] == "vit":
-        prescale = {
-            k: v[1]
-            for k, v in nn.calibrate_norm_prescale(mdl, raw_emb[:b0]).items()
-            if v[1] > 0
-        }
+def _batch_compute(mdl, ref_mdl, bundle, start, end, c, per_layer_all, mpc_forward=None):
+    """Runs one MPC batch; returns its checkpoint record (logits, comm stats, per-layer sums)."""
+    kind = bundle["kind"]
+    raw_emb, am = bundle["raw_embeddings"], bundle["attention_mask"]
+    amb = am[start:end] if am is not None else None
+    need_hs = per_layer_all or start == 0
+    t0 = time.perf_counter()
+    c.reset_communication_stats()
+    if mpc_forward is not None:  # test hook
+        logits_got, hs_got = mpc_forward(start, end, need_hs)
+        rounds, nbytes = 0, 0.0
     else:
-        prescale = {
-            k: v[1]
-            for k, v in nn.calibrate_norm_prescale(
-                mdl, raw_emb[:b0], None, am[:b0]
-            ).items()
-            if v[1] > 0
-        }
+        xb = prix.array(raw_emb[start:end], src=0)
+        out = _forward(mdl, kind, xb, amb, need_hs)
+        rounds, nbytes = int(c.comm_rounds), float(c.comm_bytes)
+        logits_enc, hs_enc = out if need_hs else (out, None)
+        logits_got = np.asarray(logits_enc.reconstruct(), dtype=np.float64)
+        hs_got = [np.asarray(h.reconstruct(), dtype=np.float64) for h in hs_enc] if need_hs else None
+    rec = {"start": int(start), "end": int(end), "logits": logits_got.tolist(), "rounds": rounds, "bytes": nbytes,
+           "time_s": time.perf_counter() - t0}
+    if need_hs:
+        ref_logits, ref_hs = _forward(ref_mdl, kind, raw_emb[start:end], amb, True)  # plaintext fp32 reference
+        ref_hs = [np.asarray(h, dtype=np.float64) for h in ref_hs]
+        hf = bundle["ref_logits"][start:end]
+        rec["ref_model_vs_hf_rel"] = float(np.max(np.abs(np.asarray(ref_logits, np.float64) - hf)) / max(np.max(np.abs(hf)), 1e-12))
+        if start == 0:  # legacy first-batch fields (all tokens, unmasked)
+            rec["layer_mae_first"] = [float(np.abs(g - r).mean()) for g, r in zip(hs_got, ref_hs)]
+            rec["layer_nmae_first"] = [float(np.abs(g - r).mean() / max(np.abs(r).mean(), 1e-12)) for g, r in zip(hs_got, ref_hs)]
+        if per_layer_all:
+            acc = layer_acc_new(len(ref_hs))
+            for li, (g, r) in enumerate(zip(hs_got, ref_hs)):
+                layer_acc_update(acc, li, g, r, amb)
+            rec["layer_acc"] = acc
+    return rec
 
-    mdl.encrypt()
+
+def run_batches(job, mdl, ref_mdl, c, done, ckpt_path, write, mpc_forward=None):
+    """Loops over the shard's batches, reusing `done` records; returns the list of records in order."""
+    bundle, bs = job["bundle"], job["batch_size"]
+    n = len(bundle["raw_embeddings"])
+    recs = []
+    for start in range(0, n, bs):
+        end = min(start + bs, n)
+        if start in done:
+            recs.append({**done[start], "_resumed": True})
+            continue
+        rec = _batch_compute(mdl, ref_mdl, bundle, start, end, c, job["per_layer_all"], mpc_forward)
+        if write and ckpt_path:
+            _append_jsonl(ckpt_path, rec)
+        recs.append(rec)
+        if write or (ckpt_path is None and mpc_forward is None and prix.comm.get().get_rank() == 0):
+            print(f"    [{job['variant']} shard {job['shard']['index']}/{job['shard']['num_shards']}] batch {start}:{end} "
+                  f"{rec['time_s']:.1f}s", flush=True)
+    return recs
+
+
+def summarize(job, recs, prescale, env, wall_s):
+    bundle = job["bundle"]
+    n = len(bundle["raw_embeddings"])
+    mpc_logits = np.concatenate([np.asarray(r["logits"], dtype=np.float64) for r in recs], 0) if recs else \
+        np.zeros((0, bundle["ref_logits"].shape[-1] if len(bundle["ref_logits"]) else 2))
+    res = classification_metrics(bundle["labels"], bundle["ref_logits"], mpc_logits, kind=bundle["kind"],
+                                 num_labels=bundle["meta"].get("num_labels"))
+    computed = [r for r in recs if not r.get("_resumed")]
+    first = recs[0] if recs else {}
+    rounds = [r["rounds"] for r in recs if r.get("rounds")]
+    acc = None
+    if job["per_layer_all"]:
+        from merge_glue_shards import layer_acc_sum
+
+        acc = layer_acc_sum([r.get("layer_acc") for r in recs])
+    res.update({
+        "batch_size": int(job["batch_size"]),
+        "layer_mae": first.get("layer_mae_first"),
+        "layer_nmae": first.get("layer_nmae_first"),
+        "total_time_s": float(sum(r["time_s"] for r in computed)),
+        "wall_time_s": float(wall_s),
+        "computed_samples": int(sum(r["end"] - r["start"] for r in computed)),
+        "resumed_batches": int(len(recs) - len(computed)),
+        "rounds_per_batch": int(np.median(rounds)) if rounds else int(first.get("rounds", 0)),
+        "online_bytes_1p_batch": float(first.get("bytes", 0.0)),
+        "online_mb_per_sample": float(first.get("bytes", 0.0) / max(first.get("end", 1) - first.get("start", 0), 1) / 1e6),
+        "plaintext_rel_err": float(bundle["plain_rel_err"]),
+        "ref_model_vs_hf_rel_max": max([r.get("ref_model_vs_hf_rel", 0.0) for r in recs] or [0.0]),
+        "norm_prescale_bits": prescale,
+        "calib": job["calib"],
+        "per_layer_all": bool(job["per_layer_all"]),
+        "layer_stats": "real tokens (attention mask), plaintext PriX fp32 reference from the same weights",
+        "title": job.get("title"),
+    })
+    res["time_per_sample_s"] = res["total_time_s"] / max(res["computed_samples"], 1)
+    if acc is not None:
+        res.update(layer_fields(acc))
+        res["layer_acc"] = acc
+    res["_env"] = env
+    res["_run_key"] = job.get("_run_key")
+    return res, mpc_logits
+
+
+def worker(job):
+    """Party entry point. `job` is a dict (see main); the legacy (bundle, variant, bs) tuple also works."""
+    if isinstance(job, tuple):
+        bundle, variant, bs = job
+        job = make_job(bundle, variant, bs)
+    bundle = job["bundle"]
+    t_wall = time.perf_counter()
     c = prix.comm.get()
-    c.set_verbosity(True)
-
-    mpc_logits_list = []
-    layer_mae = None
-    layer_nmae = None
-    rounds_first = 0
-    bytes_first = 0.0
-    t_start = time.perf_counter()
-
+    rank = c.get_rank()
     try:
-        for start in range(0, n_total, batch_size):
-            end = min(start + batch_size, n_total)
-            xb = prix.array(raw_emb[start:end], src=0)
-            amb = am[start:end] if am is not None else None
-            is_first = start == 0
-            if is_first:
-                c.reset_communication_stats()
+        title = apply_variant(job["variant"], fss_prg=job.get("fss_prg"), prng=job.get("prng"))
+        job["title"] = title
+        env = provenance.variant_env(extra={**job["env_extra"], "title": title})
+        key = run_key(key_fields(env, job))
+        job["_run_key"] = key
+        env["run_key"] = key
+        header, prior = job.get("prior") or (None, {})
+        valid = header is not None and header.get("key") == key
+        n = len(bundle["raw_embeddings"])
+        starts = list(range(0, n, job["batch_size"]))
+        mask = np.array([1.0 if (valid and s in prior) else 0.0 for s in starts] or [0.0])
+        # rank 0's view of the sidecar decides for both parties (one opening = also a barrier)
+        mask = np.asarray(prix.array(mask, src=0).reconstruct()) > 0.5
+        done = {s: prior[s] for s, m in zip(starts, mask) if m and s in prior}
+        if len(done) != int(mask[: len(starts)].sum()):
+            raise RuntimeError("checkpoint view differs between parties")
+        if valid and len(done) == len(starts) and header.get("prescale") is not None:
+            prescale = header["prescale"]
+            recs = [{**done[s], "_resumed": True} for s in starts]
+            res, mpc_logits = summarize(job, recs, prescale, env, time.perf_counter() - t_wall)
+            return {"result": res, "mpc_logits": mpc_logits.tolist()}
 
-            if bundle["kind"] == "vit":
-                out = mdl(xb, return_hidden_states=is_first)
-            else:
-                out = mdl.forward_from_embeddings(xb, attention_mask=amb, return_hidden_states=is_first)
-
-            if is_first:
-                logits_enc, hs_enc = out
-                rounds_first = int(c.comm_rounds)
-                bytes_first = float(c.comm_bytes)
-                layer_mae = []
-                layer_nmae = []
-                for l_idx, h_enc in enumerate(hs_enc):
-                    h_got = np.asarray(h_enc.reconstruct(), dtype=np.float64)
-                    h_ref = ref_hs_first[l_idx][: (end - start)]
-                    err_l = np.abs(h_got - h_ref)
-                    layer_mae.append(float(err_l.mean()))
-                    layer_nmae.append(float(err_l.mean() / max(np.abs(h_ref).mean(), 1e-12)))
-            else:
-                logits_enc = out
-
-            logits_got = np.asarray(logits_enc.reconstruct(), dtype=np.float64)
-            mpc_logits_list.append(logits_got)
-
-        total_time_s = time.perf_counter() - t_start
-        mpc_logits = np.concatenate(mpc_logits_list, axis=0)
-        finite_mask = np.all(np.isfinite(mpc_logits), axis=-1)
-        finite_frac = float(np.mean(finite_mask))
-
-        plain_preds = np.argmax(ref_logits, axis=-1)
-        mpc_preds = np.where(finite_mask, np.argmax(np.nan_to_num(mpc_logits, nan=-1e9), axis=-1), -1)
-
-        plain_acc = float(np.mean(plain_preds == labels))
-        task_acc = float(np.mean(mpc_preds == labels))
-        agreement = float(np.mean(mpc_preds == plain_preds))
-
-        err_logits = np.abs(mpc_logits - ref_logits)
-        logit_mae = float(np.mean(err_logits)) if np.all(finite_mask) else float("nan")
-        logit_nmae = (
-            float(np.mean(err_logits) / max(np.mean(np.abs(ref_logits)), 1e-12))
-            if np.all(finite_mask)
-            else float("nan")
-        )
-        logit_max_err = float(np.max(err_logits)) if np.all(finite_mask) else float("nan")
-
-        res = {
-            "n_samples": int(n_total),
-            "batch_size": int(batch_size),
-            "plaintext_acc": plain_acc,
-            "task_acc": task_acc,
-            "acc_delta": float(task_acc - plain_acc),
-            "agreement": agreement,
-            "finite_frac": finite_frac,
-            "logit_mae": logit_mae,
-            "logit_nmae": logit_nmae,
-            "logit_max_err": logit_max_err,
-            "layer_mae": layer_mae,
-            "layer_nmae": layer_nmae,
-            "total_time_s": float(total_time_s),
-            "time_per_sample_s": float(total_time_s / max(n_total, 1)),
-            "rounds_per_batch": int(rounds_first),
-            "online_bytes_1p_batch": float(bytes_first),
-            "online_mb_per_sample": float(bytes_first / max(b0, 1) / 1e6),
-            "plaintext_rel_err": float(bundle["plain_rel_err"]),
-            "norm_prescale_bits": prescale,
-        }
-        if bundle["meta"].get("num_labels") == 2 and bundle["kind"] == "bert":
-            res["plaintext_f1"] = _f1_binary(plain_preds, labels)
-            res["task_f1"] = _f1_binary(mpc_preds, labels)
-        if bundle["kind"] == "vit":
-            top5_mpc = np.argsort(np.nan_to_num(mpc_logits, nan=-1e9), axis=-1)[:, -5:]
-            res["top5_agreement"] = float(
-                np.mean([plain_preds[i] in top5_mpc[i] for i in range(n_total)])
-            )
-        return res
+        mdl = _build_from_bundle(bundle)
+        ref_mdl = _build_from_bundle(bundle)  # stays plaintext: fp32 reference hidden states
+        if bundle.get("calib_embeddings") is not None:
+            cx, cam = bundle["calib_embeddings"], bundle.get("calib_attention_mask")
+        else:  # legacy: calibrate on the first evaluated batch (finding #15; reproduction only)
+            b0 = min(job["batch_size"], n)
+            cx, cam = bundle["raw_embeddings"][:b0], (bundle["attention_mask"][:b0] if bundle["attention_mask"] is not None else None)
+        args = (cx,) if bundle["kind"] == "vit" else (cx, None, cam)
+        prescale = {k: v[1] for k, v in nn.calibrate_norm_prescale(mdl, *args).items() if v[1] > 0}
+        if valid and header.get("prescale") is not None and header["prescale"] != prescale:
+            raise RuntimeError(f"prescale {prescale} differs from the checkpoint's {header['prescale']}")
+        ckpt = job.get("ckpt_path")
+        write = rank == 0 and bool(ckpt)
+        if write and not valid:
+            if os.path.exists(ckpt):
+                os.replace(ckpt, f"{ckpt}.stale-{int(time.time())}")
+            _append_jsonl(ckpt, {"_header": {"key": key, "fields": key_fields(env, job), "prescale": prescale,
+                                             "code": provenance.code_id(env), "cfg_hash": env.get("cfg_hash")}})
+        mdl.encrypt()
+        c.set_verbosity(True)
+        recs = run_batches(job, mdl, ref_mdl, c, done, ckpt, write)
+        res, mpc_logits = summarize(job, recs, prescale, env, time.perf_counter() - t_wall)
+        return {"result": res, "mpc_logits": mpc_logits.tolist()}
     except Exception as e:  # noqa: BLE001
-        return {
-            "error": f"{type(e).__name__}: {e}"[:300],
-            "n_samples": int(n_total),
-            "total_time_s": float(time.perf_counter() - t_start),
-        }
+        import traceback
+
+        traceback.print_exc()
+        return {"result": {"error": f"{type(e).__name__}: {e}"[:300], "n_samples": len(bundle["raw_embeddings"]),
+                           "total_time_s": float(time.perf_counter() - t_wall)}, "mpc_logits": None}
+
+
+def make_job(bundle, variant, batch_size, per_layer_all=False, shard=(0, 1), repeat=0, seq_len=None, sample=None,
+             seed=None, ckpt_path=None, fss_prg=None, prng=None):
+    shard = {"index": int(shard[0]), "num_shards": int(shard[1])}
+    seq = seq_len if bundle["kind"] != "vit" else 197
+    job = {
+        "bundle": bundle, "variant": variant, "batch_size": int(batch_size), "per_layer_all": bool(per_layer_all),
+        "model": bundle["model_name"], "seq_len": seq, "sample_tag": bundle.get("sample_tag"), "shard": shard,
+        "calib": bundle.get("calib"), "repeat": int(repeat), "rows_sha": _rows_sha(bundle.get("rows", [])),
+        "ckpt_path": ckpt_path, "fss_prg": fss_prg, "prng": prng,
+    }
+    job["env_extra"] = {
+        "model": job["model"], "variant": variant, "seq_len": seq, "sample": sample, "seed": seed,
+        "sample_tag": job["sample_tag"], "shard": shard, "batch_size": job["batch_size"],
+        "calib": job["calib"], "per_layer_all": job["per_layer_all"], "repeat": job["repeat"],
+        "n_shard": len(bundle["raw_embeddings"]), "n_total": bundle.get("n_total"),
+    }
+    job["prior"] = read_checkpoint(ckpt_path)
+    return job
+
+
+def _print_res(v, res, cached=False):
+    if "error" in res:
+        print(f"  {v:16s} ERROR: {res['error']}", flush=True)
+        return
+    lm = res.get("layer_nmae_all") or res.get("layer_nmae") or []
+    l1, le = (lm[0], lm[-1]) if lm else (float("nan"), float("nan"))
+    acc = res.get("task_acc")
+    accs = f"acc={acc * 100:5.1f}% (plain {res['plaintext_acc'] * 100:5.1f}%)  " if acc is not None else ""
+    print(f"  {v:16s} {'[resumed] ' if cached else ''}{accs}agree={res['agreement'] * 100:5.1f}%  "
+          f"logit_nmae={res['logit_nmae']:.4f}  L1->L{len(lm)}_nmae={l1:.4f}->{le:.4f}  "
+          f"r={res['rounds_per_batch']}  {res['total_time_s']:.1f}s (+{res['resumed_batches']} resumed batches)", flush=True)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument(
-        "--models",
-        default="bert_tiny_sst2,bert_base_sst2,bert_base_mrpc,bert_base_mnli,vit_b16",
-        help="Comma-separated list of models to evaluate",
-    )
-    ap.add_argument(
-        "--variants",
-        default=",".join(DEFAULT_VARIANTS),
-        help="Comma-separated list of PriX presets",
-    )
-    ap.add_argument(
-        "--max-samples",
-        type=int,
-        default=128,
-        help="Number of validation examples to evaluate (0 for full validation split)",
-    )
+    ap.add_argument("--models", default="bert_tiny_sst2,bert_base_sst2,bert_base_mrpc,bert_base_mnli,vit_b16",
+                    help="Comma-separated list of models to evaluate")
+    ap.add_argument("--variants", default=",".join(DEFAULT_VARIANTS),
+                    help=f"Comma-separated list of PriX presets/variants (any of {', '.join(all_variant_keys())})")
+    ap.add_argument("--max-samples", type=int, default=128,
+                    help="Number of validation examples to evaluate (0 for the full validation split)")
+    ap.add_argument("--sample", choices=["head", "random", "stratified"], default="stratified",
+                    help="How --max-samples examples are chosen (head = first N, the pre-2027 behaviour)")
+    ap.add_argument("--seed", type=int, default=0, help="Seed of the random / stratified sample")
     ap.add_argument("--batch-size", type=int, default=16, help="Batch size per MPC forward pass")
-    ap.add_argument("--seq-len", type=int, default=64, help="Sequence length for BERT tasks")
-    ap.add_argument(
-        "--out",
-        default=os.path.join(HERE, "results", "glue_cpu.json"),
-        help="Output JSON path (merged incrementally)",
-    )
+    ap.add_argument("--seq-len", type=int, default=64, help="Sequence length for BERT tasks (truncation)")
+    ap.add_argument("--shard-index", type=int, default=0)
+    ap.add_argument("--num-shards", type=int, default=1,
+                    help="Evaluate the contiguous slice [i*N/K, (i+1)*N/K) of the sampled split")
+    ap.add_argument("--repeats", type=int, default=1,
+                    help="Independent MPC repetitions (fresh MPC randomness each; repeat r>0 gets suffix _rep{r})")
+    ap.add_argument("--per-layer-all", action="store_true",
+                    help="Hidden-state error stats over EVERY batch (layer_mae_all, layer_bias_all, layer_nmae_all, layer_cls_mae)")
+    ap.add_argument("--calib-split", choices=["train", "eval"], default="train",
+                    help="Norm-prescale calibration data: train split (default) or the first evaluated batch (legacy)")
+    ap.add_argument("--calib-n", type=int, default=64)
+    ap.add_argument("--calib-seed", type=int, default=0)
+    ap.add_argument("--fss-prg", default=None, help="FSS PRG override passed to apply_variant (e.g. aes128, chacha, auto)")
+    ap.add_argument("--prng", default=None, help="Beaver/mask PRNG override passed to apply_variant (e.g. aes128)")
+    ap.add_argument("--cache-dir", default=CACHE_DIR)
+    ap.add_argument("--out-dir", default=None,
+                    help="Sharded layout: one JSON per (model, variant, shard) + .ckpt.jsonl sidecars")
+    ap.add_argument("--out", default=os.path.join(HERE, "results", "glue_cpu.json"),
+                    help="Legacy merged output JSON (used when --out-dir is not given)")
     args = ap.parse_args()
-
-    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
-    if os.path.exists(args.out):
-        with open(args.out) as f:
-            doc = json.load(f)
-    else:
-        git = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
-        doc = {
-            "_meta": {
-                "git": git,
-                "date": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                "platform": platform.platform(),
-                "python": platform.python_version(),
-            },
-            "runs": {},
-        }
 
     models = [m.strip() for m in args.models.split(",") if m.strip()]
     variants = [v.strip() for v in args.variants.split(",") if v.strip()]
+    unknown = [v for v in variants if v not in all_variant_keys()]
+    if unknown:
+        raise SystemExit(f"unknown variants {unknown}; choose from {all_variant_keys()}")
+    shard = (args.shard_index, args.num_shards)
+    shard_bounds(1, *shard)  # validates
+
+    if args.out_dir:
+        os.makedirs(args.out_dir, exist_ok=True)
+        doc = None
+        ckpt_dir = args.out_dir
+    else:
+        os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+        doc = json.load(open(args.out)) if os.path.exists(args.out) else {"runs": {}}
+        doc.setdefault("runs", {})
+        doc["_meta_note"] = "file-level _meta (if any) is legacy; provenance is per variant in variants[v]._env"
+        ckpt_dir = os.path.abspath(args.out) + ".ckpt"
+        os.makedirs(ckpt_dir, exist_ok=True)
 
     for mname in models:
-        tag = f"{mname}_n{args.max_samples if args.max_samples > 0 else 'full'}_s{args.seq_len if mname != 'vit_b16' else 197}"
-        existing_variants = doc.get("runs", {}).get(tag, {}).get("variants", {})
-        todo_variants = [v for v in variants if v not in existing_variants or "error" in existing_variants[v]]
-        if not todo_variants:
-            print(f"\n=== Skipping {tag} (all {len(variants)} variants already in {args.out}) ===", flush=True)
-            continue
-        print(f"\n=== Preparing {mname} (max_samples={args.max_samples}, seq_len={args.seq_len}) ===", flush=True)
-        bundle = _prepare_model_bundle(mname, args.max_samples, args.seq_len)
-        print(
-            f"  Loaded {bundle['meta'].get('repo')}: N={len(bundle['raw_embeddings'])}, "
-            f"plaintext_rel_err={bundle['plain_rel_err']:.2e}",
-            flush=True,
-        )
-        entry = doc["runs"].setdefault(
-            tag,
-            {
-                "model": mname,
-                "meta": bundle["meta"],
-                "seq_len": args.seq_len if mname != "vit_b16" else 197,
-                "n_samples": len(bundle["raw_embeddings"]),
-                "plaintext_rel_err": bundle["plain_rel_err"],
-                "variants": {},
-            },
-        )
+        print(f"\n=== Preparing {mname} (max_samples={args.max_samples}, sample={args.sample}, seed={args.seed}, "
+              f"seq_len={args.seq_len}, shard {args.shard_index}/{args.num_shards}) ===", flush=True)
+        t0 = time.perf_counter()
+        bundle = prepare_bundle(mname, args.max_samples, args.seq_len, args.sample, args.seed, args.shard_index,
+                                args.num_shards, args.calib_split, args.calib_n, args.calib_seed, args.cache_dir)
+        seq = args.seq_len if mname != "vit_b16" else 197
+        stag = bundle["sample_tag"]
+        print(f"  {bundle['meta'].get('repo')}: N_total={bundle['n_total']} shard N={len(bundle['raw_embeddings'])} "
+              f"tag={stag} plaintext_rel_err={bundle['plain_rel_err']:.2e} calib={bundle['calib']} "
+              f"({time.perf_counter() - t0:.1f}s)", flush=True)
         for v in variants:
-            if v in entry["variants"] and "error" not in entry["variants"][v]:
-                res = entry["variants"][v]
-                l1 = res["layer_nmae"][0] if res.get("layer_nmae") else float("nan")
-                l_end = res["layer_nmae"][-1] if res.get("layer_nmae") else float("nan")
-                print(
-                    f"  {v:14s} [cached] acc={res['task_acc']*100:5.1f}% (plain {res['plaintext_acc']*100:5.1f}%)  "
-                    f"agree={res['agreement']*100:5.1f}%  logit_nmae={res['logit_nmae']:.4f}  "
-                    f"L1->L{len(res['layer_nmae'])}_nmae={l1:.4f}->{l_end:.4f}  "
-                    f"r={res['rounds_per_batch']}  {res['total_time_s']:.1f}s",
-                    flush=True,
-                )
-                continue
-            res = prix.run(worker, (bundle, v, args.batch_size), world_size=2)
-            entry["variants"][v] = res
-            if "error" in res:
-                print(f"  {v:14s} ERROR: {res['error']}", flush=True)
-            else:
-                l1 = res["layer_nmae"][0] if res.get("layer_nmae") else float("nan")
-                l_end = res["layer_nmae"][-1] if res.get("layer_nmae") else float("nan")
-                print(
-                    f"  {v:14s} acc={res['task_acc']*100:5.1f}% (plain {res['plaintext_acc']*100:5.1f}%)  "
-                    f"agree={res['agreement']*100:5.1f}%  logit_nmae={res['logit_nmae']:.4f}  "
-                    f"L1->L{len(res['layer_nmae'])}_nmae={l1:.4f}->{l_end:.4f}  "
-                    f"r={res['rounds_per_batch']}  {res['total_time_s']:.1f}s",
-                    flush=True,
-                )
-            with open(args.out, "w") as f:
-                json.dump(doc, f, indent=2)
+            for rep in range(args.repeats):
+                stem = file_stem(mname, v, seq, stag, args.shard_index, args.num_shards, rep)
+                ckpt = os.path.join(ckpt_dir, stem + ".ckpt.jsonl")
+                job = make_job(bundle, v, args.batch_size, args.per_layer_all, shard, rep, args.seq_len, args.sample,
+                               args.seed, ckpt, args.fss_prg, args.prng)
+                out = prix.run(worker, job, world_size=2)
+                res = out["result"]
+                _print_res(v if not rep else f"{v}#rep{rep}", res, cached=res.get("resumed_batches", 0) > 0)
+                if args.out_dir:
+                    sdoc = {
+                        "model": mname, "variant": v, "repeat": rep, "kind": bundle["kind"], "seq_len": seq,
+                        "sample": args.sample, "seed": args.seed, "sample_tag": stag, "split": "validation",
+                        "shard": {"index": args.shard_index, "num_shards": args.num_shards},
+                        "n_total": bundle["n_total"], "batch_size": args.batch_size, "calib": bundle["calib"],
+                        "per_layer_all": bool(args.per_layer_all), "num_labels": bundle["meta"].get("num_labels"),
+                        "meta": bundle["meta"], "rows": bundle["rows"],
+                        "labels": None if bundle["labels"] is None else [int(x) for x in bundle["labels"]],
+                        "ref_logits": np.asarray(bundle["ref_logits"]).tolist(),
+                        "mpc_logits": out["mpc_logits"], "result": res,
+                    }
+                    path = os.path.join(args.out_dir, stem + ".json")
+                    _atomic_json(path, sdoc)
+                else:
+                    tag = f"{mname}_{stag}_s{seq}_bs{args.batch_size}" + (
+                        f"_shard{args.shard_index}of{args.num_shards}" if args.num_shards > 1 else "")
+                    entry = doc["runs"].setdefault(tag, {
+                        "model": mname, "meta": bundle["meta"], "seq_len": seq, "sample": args.sample,
+                        "seed": args.seed, "sample_tag": stag, "n_samples": len(bundle["raw_embeddings"]),
+                        "plaintext_rel_err": bundle["plain_rel_err"], "variants": {},
+                    })
+                    entry["variants"][v if not rep else f"{v}#rep{rep}"] = res
+                    _atomic_json(args.out, doc)
 
 
 if __name__ == "__main__":
