@@ -90,6 +90,83 @@ EXTRA_OVERRIDES = {
                   "functions.inv_sqrt.haar_size_bits": 12, "functions.inv_sqrt.range_scales": [20, 12, 6, 0]},
 }
 
+# Default-mode ablation variants (audit study 1) live in benchmarks/variants_ablation.py, owned by
+# the numerics work package. Accepted formats per key: (mode, lut_indexing, truncation, title) or
+# {"mode": ..., "lut_indexing": ..., "truncation": ..., "overrides": {...}, "title": ...}; the
+# module may also define EXTRA_OVERRIDES. Absent module -> no extra variants.
+try:  # noqa: SIM105
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import variants_ablation as _va  # noqa: E402
+
+    NUMERICS_ABLATION = dict(getattr(_va, "ABLATION_VARIANTS", {}))
+    _NUMERICS_OVERRIDES = dict(getattr(_va, "EXTRA_OVERRIDES", {}))
+except Exception:  # noqa: BLE001
+    NUMERICS_ABLATION, _NUMERICS_OVERRIDES = {}, {}
+for _k, _v in NUMERICS_ABLATION.items():
+    if isinstance(_v, dict):
+        _NUMERICS_OVERRIDES.setdefault(_k, dict(_v.get("overrides", {})))
+        _v = (_v["mode"], _v.get("lut_indexing"), _v.get("truncation"), _v.get("title", _k))
+    if _k not in VARIANTS:
+        VARIANTS[_k] = tuple(_v) if len(_v) == 4 else (*_v[:3], _k)
+for _k, _v in _NUMERICS_OVERRIDES.items():
+    EXTRA_OVERRIDES.setdefault(_k, {}).update(_v)
+
+# Variants that are presets without extra knobs (used by the GLUE / real-weight drivers).
+PRESET_VARIANTS = {"poly": ("poly", None, None, 'Piecewise polynomials (mode="poly")'),
+                   "crypten": ("crypten", None, None, 'CrypTen approximations (mode="crypten")')}
+
+
+def variant_spec(key):
+    """(mode, lut_indexing, truncation, title) for any known variant key."""
+    return {**PRESET_VARIANTS, **VARIANTS, **ABLATION_VARIANTS}[key]
+
+
+def all_variant_keys():
+    return list({**VARIANTS, **ABLATION_VARIANTS, **PRESET_VARIANTS})
+
+
+def apply_variant(key, extra=None, fss_prg=None, fss_prg_rounds=None, prng=None):
+    """Loads the variant's preset and applies its knobs + `extra` overrides. Returns the title.
+
+    Must be called inside a party process. PRG overrides are applied last and
+    `prix.random.sync_prng_mode()` is called so compiled kernels follow `cfg.mpc.prng`.
+    """
+    mode, lut_trunc, prod_trunc, title = variant_spec(key)
+    prix.set_mode(mode)
+    if lut_trunc is not None:
+        cfg.encoder.lut_indexing = lut_trunc
+    if prod_trunc is not None:
+        cfg.encoder.truncation = prod_trunc
+    for k, v in {**EXTRA_OVERRIDES.get(key, {}), **(extra or {})}.items():
+        setattr(cfg, k, v)
+    if prng is not None:
+        cfg.mpc.prng = prng
+    if fss_prg is not None:
+        cfg.mpc.fss_prg = _resolve_fss_prg(fss_prg)
+    if fss_prg_rounds is not None:
+        cfg.mpc.fss_prg_rounds = int(fss_prg_rounds)
+    from prix.random import sync_prng_mode
+
+    sync_prng_mode()
+    return title
+
+
+def _resolve_fss_prg(name):
+    """'auto' -> aes128 when the AES-NI kernel loads on this (CPU) backend, else chacha (12 rounds)."""
+    if name != "auto":
+        return name
+    import jax
+
+    try:
+        from prix.random import _get_aes_lib
+
+        if jax.default_backend() == "cpu" and _get_aes_lib():
+            return "aes128"
+    except Exception:  # noqa: BLE001
+        pass
+    return "chacha"
+
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from examples.llms.models import moe as _moe  # noqa: E402
 from examples.llms.models.modern import MODERN_BLOCKS  # noqa: E402
