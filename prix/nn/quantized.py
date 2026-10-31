@@ -144,6 +144,7 @@ class Int8Linear(Module):
             # Re-encode `weight_q` at precision=0 (exact integer shares in [-127, 127])
             enc_q = prix.cryptensor(self.w_int8.astype(jnp.int64), src=src, precision=0)
             enc_q._is_parameter = True
+            enc_q._w_src = int(src)
             prix.provider.register_weight(enc_q)
             if prix.comm.get().get_rank() == src:
                 enc_q._plain_encoded = self.w_int8.astype(DATATYPE)

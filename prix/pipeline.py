@@ -37,6 +37,7 @@ from prix.array import (
     _egk_post_reveal,
     _linear_matmul_combine,
     _sub_jit,
+    _w_src_kw,
     encode,
     infer_triple_devices,
     to_jax,
@@ -152,6 +153,7 @@ class PipelinedLinearExecutor:
                     _w_plain=w_plain,
                     _wview=getattr(w_t, "_wview", None),
                     _dev_b=dev_b,
+                    **_w_src_kw(w_t),
                 )
                 eps_s = _sub_jit(x_sh, a.share)
                 handle = comm.get().all_reduce(eps_s, op="sum", async_op=True)

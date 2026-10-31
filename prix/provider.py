@@ -1339,8 +1339,8 @@ def _share_batch_np(np_tensors, shapes, ptypes, device=None):
     return out
 
 
-def _share_batch(tensors, shapes, ptypes, device=None):
-    """Share a batch of dealer tensors from rank 0 to all parties via PRZS (zero IPC)."""
+def _share_batch(tensors, shapes, ptypes, device=None, src=0):
+    """Share a batch of dealer tensors from rank `src` (default 0) to all parties via PRZS (zero IPC)."""
     from prix.array import Array
 
     rank = comm.get().get_rank()
@@ -1350,7 +1350,7 @@ def _share_batch(tensors, shapes, ptypes, device=None):
         dev_i = device[idx] if is_seq else device
         res = Array.PRZS(shape, device=dev_i, ptype=ptype)
         res.precision = 0
-        if rank == 0:
+        if rank == src:
             if ptype == "binary":
                 res.share = res.share ^ tensors[idx]
             else:
@@ -1632,14 +1632,19 @@ class TrustedFirstParty(TupleProvider):
         )
 
     def generate_linear_triple(self, size0, size1, op="matmul", device=None, _w_plain=None, _wview=None,
-                               _dev_b=None, *args, **kwargs):
+                               _dev_b=None, *args, _w_src=0, **kwargs):
         """
         Generates a static-weight linear correlation (a, c = op(a, W)) where W is
         a model weight parameter of shape `size1`. Only `a` and `c` are shared;
         in the online phase, only `x - a` is opened (0 online bytes for W).
+
+        The simulated dealer's role is played by the party that holds W in plaintext, rank
+        `_w_src` (the public `src` of `.encrypt(src=...)`); it draws `a` locally and adds a.W
+        to its share of `c`. Every party must pass the same `_w_src`.
         """
         s0, s1 = tuple(size0), tuple(size1)
-        is_rank0 = self.rank == 0
+        # "is_rank0" below means "plays the dealer for this weight" (the plaintext holder).
+        is_rank0 = self.rank == int(_w_src or 0)
         dev_a = device[0] if isinstance(device, (tuple, list)) else device
         dev_b = _dev_b if _dev_b is not None else dev_a
         if op == "matmul":
@@ -1685,7 +1690,8 @@ class TrustedFirstParty(TupleProvider):
             a_dummy = jnp.zeros(s0, dtype=DATATYPE)
             b_dummy = jnp.zeros(s1, dtype=DATATYPE)
             c_shape = _eval_ring_op(op, a_dummy, b_dummy, *args, **kwargs).shape
-        return tuple(_share_batch(tensors, (s0, c_shape), ("arithmetic", "arithmetic"), device=device))
+        return tuple(_share_batch(tensors, (s0, c_shape), ("arithmetic", "arithmetic"), device=device,
+                                  src=int(_w_src or 0)))
 
     def generate_dcf_key(self, size, nbits=63, mode="ltz", device=None):
         """
@@ -2013,6 +2019,7 @@ class TrustedThirdParty(TupleProvider):
         if device is None:
             device = self.device
         dev_b = kwargs.pop("_dev_b", None)
+        kwargs.pop("_w_src", None)  # the TTP never sees W; who holds it does not matter here
         if isinstance(device, (tuple, list)):
             dev_a = device[0] if len(device) > 0 else None
             dev_c = device[1] if len(device) > 1 else dev_a

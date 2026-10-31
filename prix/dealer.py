@@ -269,7 +269,9 @@ def _gen_items(provider, trace, rank, masks):
         if name == "generate_linear_triple":
             wid, chain = kw["_wview"]
             w = _prov.apply_wview(masks[wid], chain)
-            out = provider.generate_linear_triple(*args, _w_plain=w if rank == 0 else None, **kw)
+            # The masks play the weight; the party named by `_w_src` (default 0) plays its holder.
+            holder = int(dict(kw).get("_w_src", 0) or 0)
+            out = provider.generate_linear_triple(*args, _w_plain=w if rank == holder else None, **kw)
             item = ("masked", _pp._snapshot(out))
             fp = "masked"
         else:

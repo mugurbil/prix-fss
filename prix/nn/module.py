@@ -267,6 +267,7 @@ class Module:
                                 param_dev = sh
                         enc_param = prix.cryptensor(param, src=src, device=param_dev)
                         enc_param._is_parameter = True
+                        enc_param._w_src = int(src)  # public: who holds the plaintext weight
                         prix.provider.register_weight(enc_param)
                         if param is not None and prix.comm.get().get_rank() == src:
                             enc_param._plain_encoded = prix.encoder.encode(

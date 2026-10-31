@@ -118,8 +118,10 @@ def coalesced_linear(x, layers):
     weights = [layer.weight for layer in layers]
     if any(_is_private(w) for w in weights):
         w_cat = prix.cat(weights, dim=0)
-        if all(getattr(w, "_is_parameter", False) for w in weights):
+        srcs = {getattr(w, "_w_src", 0) for w in weights}
+        if all(getattr(w, "_is_parameter", False) for w in weights) and len(srcs) == 1:
             w_cat._is_parameter = True
+            w_cat._w_src = srcs.pop()
             if all(getattr(w, "_plain_encoded", None) is not None for w in weights):
                 w_cat._plain_encoded = jnp.concatenate([w._plain_encoded for w in weights], axis=0)
         w_t = w_cat.t()

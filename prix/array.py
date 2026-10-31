@@ -139,6 +139,7 @@ class Array:
         self._is_parameter = False
         self._plain_encoded = None
         self._wview = None  # static weight view (prix.provider.register_weight)
+        self._w_src = 0  # rank that holds the plaintext weight (`.encrypt(src=...)`); public
         if requires_grad:
             self.requires_grad = True  # prix.autograd
 
@@ -160,6 +161,7 @@ class Array:
             self._is_parameter = getattr(array, "_is_parameter", False)
             self._plain_encoded = getattr(array, "_plain_encoded", None)
             self._wview = getattr(array, "_wview", None)
+            self._w_src = getattr(array, "_w_src", 0)
             return
 
         world_size = comm.get().get_world_size()
@@ -229,13 +231,13 @@ class Array:
         g1 = prix.generators.get("next")
         if g0 is not None and g1 is not None:
             if use_fused_kernels():
-                from prix.random import _use_siphash
+                from prix.random import prng_tag
 
                 shape = tuple(size)
                 n = int(np.prod(shape)) if len(shape) > 0 else 1
                 s0, c0 = g0.next_offset(n)
                 s1, c1 = g1.next_offset(n)
-                diff = _przs_jit(c0, c1, s0, s1, shape, ptype == Ptype.binary, use_siphash=_use_siphash())
+                diff = _przs_jit(c0, c1, s0, s1, shape, ptype == Ptype.binary, use_siphash=prng_tag())
                 result.share = to_jax(diff, device=device, dtype=DATATYPE)
             else:
                 u0 = g0.next_uint64(size)
@@ -1035,6 +1037,7 @@ class Array:
         result.share = self.share[index]
         if getattr(self, "_is_parameter", False):
             result._is_parameter = True
+            result._w_src = getattr(self, "_w_src", 0)
             if getattr(self, "_plain_encoded", None) is not None:
                 result._plain_encoded = self._plain_encoded[index]
             result._wview = _prov_mod().extend_wview(getattr(self, "_wview", None), "index", index)
@@ -1052,6 +1055,7 @@ class Array:
         result.share = self.share.reshape(shape)
         if getattr(self, "_is_parameter", False):
             result._is_parameter = True
+            result._w_src = getattr(self, "_w_src", 0)
             if getattr(self, "_plain_encoded", None) is not None:
                 result._plain_encoded = self._plain_encoded.reshape(shape)
             result._wview = _prov_mod().extend_wview(getattr(self, "_wview", None), "reshape", result.share.shape)
@@ -1084,6 +1088,7 @@ class Array:
         result.share = jnp.transpose(self.share, axes)
         if getattr(self, "_is_parameter", False):
             result._is_parameter = True
+            result._w_src = getattr(self, "_w_src", 0)
             if getattr(self, "_plain_encoded", None) is not None:
                 result._plain_encoded = jnp.transpose(self._plain_encoded, axes)
             result._wview = _prov_mod().extend_wview(getattr(self, "_wview", None), "perm", axes)
@@ -1102,6 +1107,7 @@ class Array:
         result.share = jnp.transpose(self.share, dims)
         if getattr(self, "_is_parameter", False):
             result._is_parameter = True
+            result._w_src = getattr(self, "_w_src", 0)
             if getattr(self, "_plain_encoded", None) is not None:
                 result._plain_encoded = jnp.transpose(self._plain_encoded, dims)
             result._wview = _prov_mod().extend_wview(getattr(self, "_wview", None), "perm", dims)
@@ -1590,6 +1596,12 @@ def _align_shares(x_sh, y_sh):
     return x_sh, y_sh
 
 
+def _w_src_kw(w):
+    """`{"_w_src": r}` when the static weight `w` is held in plaintext by rank r != 0 (public)."""
+    src = int(getattr(w, "_w_src", 0) or 0)
+    return {"_w_src": src} if src else {}
+
+
 # Protocol helper functions
 def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
     """Performs Beaver protocol for additively secret-shared Arrays x and y."""
@@ -1629,6 +1641,7 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
                 _wview=getattr(y, "_wview", None),
                 _dev_b=dev_b,
                 *args,
+                **_w_src_kw(y),
                 **kwargs,
             )
             eps_s = _sub_jit(x_sh, a.share)
@@ -1999,6 +2012,7 @@ def _evaluate_embed(x, embed_share, embed_obj=None):
         embed._is_parameter = True
         embed._plain_encoded = getattr(embed_obj, "_plain_encoded", None)
         embed._wview = getattr(embed_obj, "_wview", None)
+        embed._w_src = getattr(embed_obj, "_w_src", 0)
     r, one_hot_r = provider.generate_one_hot(x_flat.size(), size, device=x.device)
 
     with IgnoreEncodings([x_flat, r]):
