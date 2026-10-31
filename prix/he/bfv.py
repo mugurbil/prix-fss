@@ -258,7 +258,92 @@ class RNSNTT:
             self.n_inv[l, 0] = pow(N, -1, p)
         self._q3 = self.primes.reshape(L, 1, 1)
 
+    # -- JAX (XLA) path: jitted once per (L, N) for a fixed chunk of polynomials ------------
+    JAX_CHUNK = 16
+    JAX_MIN_BATCH = 4
+
+    def _jax_fns(self):
+        fns = getattr(self, "_jax_cache", None)
+        if fns is not None:
+            return fns
+        fns = (None, None)
+        try:
+            import jax
+            import jax.numpy as jnp
+
+            if jax.config.jax_enable_x64:
+                psi = jnp.asarray(self.psi_br)
+                psi_inv = jnp.asarray(self.psi_inv_br)
+                q3 = jnp.asarray(self._q3)
+                q2 = jnp.asarray(self.primes.reshape(-1, 1))
+                n_inv = jnp.asarray(self.n_inv)
+                N = self.N
+
+                @jax.jit
+                def fwd(a):
+                    B, L = a.shape[0], a.shape[1]
+                    t, m = N, 1
+                    while m < N:
+                        t >>= 1
+                        A = a.reshape(B, L, m, 2, t)
+                        U = A[..., 0, :]
+                        V = (A[..., 1, :] * psi[:, m : 2 * m, None]) % q3
+                        a = jnp.stack([(U + V) % q3, (U - V) % q3], axis=-2).reshape(B, L, N)
+                        m <<= 1
+                    return a
+
+                @jax.jit
+                def inv(a):
+                    B, L = a.shape[0], a.shape[1]
+                    t, m = 1, N
+                    while m > 1:
+                        h = m >> 1
+                        A = a.reshape(B, L, h, 2, t)
+                        U = A[..., 0, :]
+                        V = A[..., 1, :]
+                        D = ((U - V) % q3 * psi_inv[:, h : 2 * h, None]) % q3
+                        a = jnp.stack([(U + V) % q3, D], axis=-2).reshape(B, L, N)
+                        t <<= 1
+                        m = h
+                    return (a * n_inv) % q2
+
+                fns = (fwd, inv)
+        except Exception:  # pragma: no cover - JAX unavailable / misconfigured
+            fns = (None, None)
+        self._jax_cache = fns
+        return fns
+
+    def _run_jax(self, fn, a: np.ndarray) -> np.ndarray:
+        lead = a.shape[:-2]
+        L, N = a.shape[-2:]
+        flat = np.ascontiguousarray(a, dtype=np.int64).reshape(-1, L, N)
+        B = flat.shape[0]
+        C = self.JAX_CHUNK
+        out = np.empty_like(flat)
+        for s0 in range(0, B, C):
+            blk = flat[s0 : s0 + C]
+            nb = blk.shape[0]
+            if nb < C:
+                blk = np.concatenate([blk, np.zeros((C - nb, L, N), dtype=np.int64)])
+            out[s0 : s0 + nb] = np.asarray(fn(blk))[:nb]
+        return out.reshape(lead + (L, N))
+
+    def _batch(self, a) -> int:
+        return int(np.prod(np.shape(a)[:-2])) if np.ndim(a) > 2 else 1
+
     def forward(self, a: np.ndarray) -> np.ndarray:
+        fwd = self._jax_fns()[0]
+        if fwd is not None and self._batch(a) >= self.JAX_MIN_BATCH:
+            return self._run_jax(fwd, np.asarray(a))
+        return self._forward_np(a)
+
+    def inverse(self, a: np.ndarray) -> np.ndarray:
+        inv = self._jax_fns()[1]
+        if inv is not None and self._batch(a) >= self.JAX_MIN_BATCH:
+            return self._run_jax(inv, np.asarray(a))
+        return self._inverse_np(a)
+
+    def _forward_np(self, a: np.ndarray) -> np.ndarray:
         a = np.array(a, dtype=np.int64, copy=True)
         lead = a.shape[:-2]
         L, N = a.shape[-2:]
@@ -277,7 +362,7 @@ class RNSNTT:
             m <<= 1
         return a
 
-    def inverse(self, a: np.ndarray) -> np.ndarray:
+    def _inverse_np(self, a: np.ndarray) -> np.ndarray:
         a = np.array(a, dtype=np.int64, copy=True)
         lead = a.shape[:-2]
         L, N = a.shape[-2:]
@@ -638,7 +723,10 @@ def plan_matmul(n: int, d: int, m: int, params: BFVParams, weight_bits: int) -> 
             n_out = plan.n_rb * plan.n_jb
             n_mul = plan.n_rb * plan.n_kc * plan.n_jb
             n_w = plan.n_kc * plan.n_jb
-            cost = 34 * n_in + 46 * n_out + 4 * n_mul + 13 * n_w
+            # unit = one L-limb NTT of one polynomial (measured with this NumPy implementation):
+            # input ct ~ 4 NTTs (client c1*s, server c0 and c1), output ct ~ 5 (2 INTT, u, client
+            # decrypt), weight poly 1, one ct x pt product ~ 0.3; + wire size (in + 2 out cts).
+            cost = 5 * n_in + 7 * n_out + 1 * n_w + 0.3 * n_mul
             if best_cost is None or cost < best_cost:
                 best, best_cost = plan, cost
     if best is None:
@@ -722,6 +810,10 @@ class BFVLinearClient:
         return extract_targets(self.decrypt_full(reply), plan)
 
 
+WEIGHT_NTT_CACHE_BYTES = 1 << 30  # server-side cache of weight NTTs (process-local)
+_WEIGHT_NTT_CACHE: Dict[Any, np.ndarray] = {}
+
+
 class BFVLinearServer:
     """Server (rank 1) of the HE linear layer: holds the plaintext weights W (d x m, signed)."""
 
@@ -748,6 +840,19 @@ class BFVLinearServer:
         self._pk_ntt = None
         if pk is not None:
             self.set_public_key(pk)
+
+    def _weight_ntt(self, plan: MatmulPlan) -> np.ndarray:
+        """NTT of the packed weight polynomials, cached (bounded LRU keyed by W's bytes + plan)."""
+        key = (hashlib.sha256(self.W.tobytes()).digest(), self.W.shape, self.params, plan.d_c, plan.m_c)
+        hit = _WEIGHT_NTT_CACHE.pop(key, None)
+        if hit is None:
+            hit = self.ctx.ntt.forward(self.ctx.ntt.to_rns(pack_weights(self.W, plan))).astype(np.uint32)
+        _WEIGHT_NTT_CACHE[key] = hit
+        total = sum(v.nbytes for v in _WEIGHT_NTT_CACHE.values())
+        while total > WEIGHT_NTT_CACHE_BYTES and len(_WEIGHT_NTT_CACHE) > 1:
+            old = next(iter(_WEIGHT_NTT_CACHE))
+            total -= _WEIGHT_NTT_CACHE.pop(old).nbytes
+        return hit.astype(np.int64)
 
     def set_public_key(self, pk: Dict[str, Any]) -> None:
         ntt = self.ctx.ntt
@@ -788,7 +893,7 @@ class BFVLinearServer:
         c1_in = expand_uniform_rns(query["c1_seed"], c0_in.shape, ctx.primes)
         X0 = ntt.forward(c0_in)  # (n_rb, n_kc, L, N)
         X1 = ntt.forward(c1_in)
-        Wn = ntt.forward(ntt.to_rns(pack_weights(self.W, plan)))  # (n_kc, n_jb, L, N)
+        Wn = self._weight_ntt(plan)  # (n_kc, n_jb, L, N)
 
         # products, chunked over row blocks to bound memory
         per_rb = plan.n_jb * 2 * L * N * 8
@@ -848,6 +953,7 @@ def clear_he_cache() -> None:
     _CLIENT_SESSIONS.clear()
     _SERVER_SESSIONS.clear()
     _FALLBACK_SESSIONS.clear()
+    _WEIGHT_NTT_CACHE.clear()
 
 
 def _session_dict(store, kind: str, c) -> Dict:
@@ -903,7 +1009,7 @@ def resolve_params(params: Optional[BFVParams] = None) -> BFVParams:
     protocol = str(get("protocol", "beaver"))
     plain_bits = get("he_plain_bits", None)
     if plain_bits is None or plain_bits == "auto":
-        plain_bits = 59
+        plain_bits = 52  # |x W| < 2^51 at scale 2^(f + f_w), i.e. |y| < 2^19 at f = f_w = 16
         if protocol == "fss":
             plain_bits = min(plain_bits, int(get("fss_bits", 64)) - 3)
     return BFVParams(
@@ -1017,8 +1123,8 @@ def evaluate_he_linear_layer(
     else:
         f_w = f_cfg
         plain_w = None
-    int_bits = int(cfg.mpc.get("he_weight_int_bits", 4))
-    weight_bits = f_w + int_bits  # public bound: |W| < 2^int_bits
+    int_bits = int(cfg.mpc.get("he_weight_int_bits", 6))
+    weight_bits = f_w + int_bits  # public bound: |W| < 2^int_bits (64 by default)
 
     he_params = resolve_params(params)
     t = he_params.plain_modulus
