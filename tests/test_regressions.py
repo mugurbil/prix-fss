@@ -310,10 +310,8 @@ class TestRegressions(unittest.TestCase):
     def test_fission_multi_evaluator_and_ttp(self):
         from scipy.special import erf
         for eval_size, prov in ((2, "TFP"), (1, "TTP")):
-            with prix.cfg.temp_override({"mpc.provider": prov}):
-                x_np, g, sm, ln = prix.run(
-                    _fission_multi_eval, world_size=2, evaluator_size=eval_size, mode="fission", timeout=180
-                )
+            x_np, g, sm, ln = _run_preset(_fission_multi_eval, "fission", {"mpc.provider": prov}, timeout=180,
+                                          evaluator_size=eval_size)
             x64 = x_np.astype(np.float64)
             gelu_ref = 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0)))
             ex = np.exp(x64 - np.max(x64, axis=-1, keepdims=True))
@@ -348,8 +346,11 @@ class TestRegressions(unittest.TestCase):
             np.testing.assert_allclose(res["gelu"], gelu_ref, atol=gelu_atol, err_msg=f"{mode}:gelu")
             np.testing.assert_allclose(res["silu"], silu_ref, atol=silu_atol, err_msg=f"{mode}:silu")
             np.testing.assert_allclose(res["sigmoid"], sig_ref, atol=atol, err_msg=f"{mode}:sigmoid")
-            np.testing.assert_allclose(res["tanh"], tanh_ref, atol=atol, err_msg=f"{mode}:tanh")
-            np.testing.assert_allclose(res["erf"], erf_ref, atol=atol, err_msg=f"{mode}:erf")
+            # sigma: SIGMA-faithful left-sampled 0th-order tables (audit 2027 numerics #4): the error is
+            # up to slope x bin width (~0.10 for tanh, ~0.11 for erf near 0), not a bin-mean error.
+            zeroth_atol = 0.12 if mode == "sigma" else atol
+            np.testing.assert_allclose(res["tanh"], tanh_ref, atol=zeroth_atol, err_msg=f"{mode}:tanh")
+            np.testing.assert_allclose(res["erf"], erf_ref, atol=zeroth_atol, err_msg=f"{mode}:erf")
             np.testing.assert_allclose(res["softmax"], sm_ref, atol=atol, err_msg=f"{mode}:softmax")
             np.testing.assert_allclose(res["layernorm"], ln_ref, atol=atol, err_msg=f"{mode}:layernorm")
 
@@ -397,7 +398,11 @@ class TestRegressions(unittest.TestCase):
                 self.assertEqual(py_deps, req_deps)
 
     def test_sigma_fss_protocol(self):
-        res = prix.run(_sigma_fss_checks, world_size=2, mode="sigma", timeout=180)
+        for prov in ("TFP", "TTP"):
+            self._sigma_fss_protocol(prov)
+
+    def _sigma_fss_protocol(self, prov):
+        res = _run_preset(_sigma_fss_checks, "sigma", {"mpc.provider": prov}, timeout=180)
         x_np = res["x_np"]
         relu_rounds, relu_bytes, relu_out = res["relu"]
         self.assertEqual(relu_rounds, 2)
@@ -412,15 +417,15 @@ class TestRegressions(unittest.TestCase):
         np.testing.assert_allclose(neg_out, np.minimum(x_np, 0.0), atol=1e-4)
 
         emb_bytes, emb_got, emb_plain = res["emb"]
-        # Static-weight linear triple: only 4 indices (32B) + 4*64 one-hot (2048B) opened, not 64*16 table (8192B)
-        self.assertEqual(emb_bytes, 4 * 8 + 4 * 64 * 8)
+        # Static-weight linear triple: only 4 indices (32B) + 4*64 one-hot (2048B) opened, not 64*16 table (8192B).
+        # A real dealer (TTP) additionally opens the masked table W - b once per model (setup, 8192B).
+        self.assertEqual(emb_bytes, 4 * 8 + 4 * 64 * 8 + (64 * 16 * 8 if prov == "TTP" else 0), prov)
         np.testing.assert_allclose(emb_got, emb_plain, atol=1e-3)
 
     def test_wave_fss_lut_protocol(self):
         from scipy.special import erf
         for prov in ("TFP", "TTP"):
-            with prix.cfg.temp_override({"mpc.provider": prov}):
-                res = prix.run(_wave_fss_lut_checks, world_size=2, mode="wave", timeout=180)
+            res = _run_preset(_wave_fss_lut_checks, "wave", {"mpc.provider": prov}, timeout=180)
             x64 = res["x_np"].astype(np.float64)
             gelu_ref = 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0)))
 
@@ -570,7 +575,10 @@ class TestChaChaPRG(unittest.TestCase):
         from scipy.special import erf
 
         for mode in ("default", "wave"):  # SIGMA-TR + DPF LUT; Grotto DPF + arithmetic DCF
-            base = _run_preset(_prg_checks, mode, {})
+            # Baseline: SplitMix64 (insecure, explicit) under the simulated dealer, whose key accounting
+            # gives the lambda = 128 key size.
+            base = _run_preset(_prg_checks, mode, {"mpc.provider": "TFP", "mpc.fss_prg": "splitmix64",
+                                                   "mpc.allow_insecure_prng": True})
             self.assertEqual(base["lanes"], 1)
             for prov in ("TFP", "TTP"):
                 # ChaCha kernels compile and run much slower than SplitMix64; the shared GitHub
@@ -602,7 +610,7 @@ if __name__ == "__main__":
 # ----------------------------------------------------------------------------------------------
 
 
-def _run_preset(fn, mode, overrides, timeout=300):
+def _run_preset(fn, mode, overrides, timeout=300, **run_kwargs):
     """Runs `fn` on 2 parties with preset `mode` plus `overrides`.
 
     `prix.run(..., mode=...)` reloads the preset and would discard `cfg.temp_override`
@@ -612,7 +620,9 @@ def _run_preset(fn, mode, overrides, timeout=300):
         prix.cfg.load_config(mode)
         for k, v in overrides.items():
             setattr(prix.cfg, k, v)
-        return prix.run(fn, world_size=2, timeout=timeout)
+        if str(prix.cfg.mpc.provider).upper() == "TFP":
+            prix.cfg.mpc.simulated_dealer = True  # the simulated dealer is an explicit opt-in
+        return prix.run(fn, world_size=2, timeout=timeout, **run_kwargs)
 
 
 def _default_preset_checks():
@@ -689,12 +699,13 @@ class TestDefaultPresetAudit(unittest.TestCase):
         for prov in ("TFP", "TTP"):
             res = _run_preset(_default_preset_checks, "default", {"mpc.provider": prov})
 
-            # (a) Tail-safe SIGMA-TR indexed bior(5,3) GeLU: 6 rounds, 72.25 B/elem, 32-knot accuracy.
+            # (a) Tail-safe SIGMA-TR indexed spline GeLU: 7 rounds, 80.25 B/elem, 32-knot accuracy (the
+            #     exact final >> j of the LUT, encoder.lut_shift = exact, adds 1 round and 8 B/elem).
             rounds, nbytes, gelu, key_bytes = res["gelu"]
             x64 = res["x_np"].astype(np.float64)
             gelu_ref = 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0)))
-            self.assertEqual(rounds, 6, prov)
-            self.assertEqual(nbytes, 18496, prov)  # 256 x 72.25 B
+            self.assertEqual(rounds, 7, prov)
+            self.assertEqual(nbytes, 20544, prov)  # 256 x 80.25 B
             np.testing.assert_allclose(res["gelu_tails"], [0.0, 0.0, 9.0, 46.0], atol=2e-3, err_msg=prov)
             np.testing.assert_allclose(gelu, gelu_ref, atol=5e-3, err_msg=prov)
             if prov == "TFP":
@@ -710,10 +721,10 @@ class TestDefaultPresetAudit(unittest.TestCase):
             np.testing.assert_allclose(res["softmax"], e / e.sum(-1, keepdims=True), atol=1e-3, err_msg=prov)
             np.testing.assert_allclose(res["softmax"].sum(-1), 1.0, atol=5e-3, err_msg=prov)
 
-            # (c) inv_sqrt over [0.005, 60000] within 3e-3 relative error (+2 ULP), 6 rounds.
+            # (c) inv_sqrt over [0.005, 60000] within 3e-3 relative error (+2 ULP), 7 rounds (exact LUT shift).
             inv_rounds, inv = res["inv_sqrt"]
             v = res["inv_sqrt_in"].astype(np.float64)
-            self.assertEqual(inv_rounds, 6, prov)
+            self.assertEqual(inv_rounds, 7, prov)
             np.testing.assert_allclose(inv, v ** -0.5, rtol=3e-3, atol=2.0**-15, err_msg=prov)  # + 2 ULP output quantisation
 
             # (d) Per-window tables are bit-exact with separate evaluations.
@@ -725,7 +736,8 @@ class TestDefaultPresetAudit(unittest.TestCase):
 
     def test_sigma_key_size_matches_paper(self):
         # SIGMA (PoPETs 2024) Table 2 reports a 1.43 KB GeLU key at lambda = 128.
-        key_per_elem = prix.run(_sigma_key_size_check, world_size=2, mode="sigma", timeout=180)
+        # Key accounting runs under the simulated dealer (a real dealer sends the same keys).
+        key_per_elem = _run_preset(_sigma_key_size_check, "sigma", {"mpc.provider": "TFP"}, timeout=180)
         self.assertAlmostEqual(key_per_elem / 1430.0, 1.0, delta=0.05)
 
 
