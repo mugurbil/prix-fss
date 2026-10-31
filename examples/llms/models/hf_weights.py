@@ -49,13 +49,27 @@ TEXT = (
 )
 IMAGE_URL = "http://images.cocodataset.org/val2017/000000039769.jpg"  # two cats; the standard HF docs example
 
+# Calibration inputs (audit 2027, finding #15). The norm prescale is a PUBLIC parameter, so it must be
+# derived from data disjoint from the private evaluation input: a different English passage (no sentence
+# shared with TEXT) and a different COCO val2017 image (a bear in the grass instead of two cats).
+CALIB_TEXT = (
+    "The committee met on a rainy Tuesday morning to review the annual budget of the public library. "
+    "Several members argued that the reading rooms needed new lighting and that the children's section "
+    "should stay open later in the evening. Others pointed out that the roof had leaked twice during the "
+    "winter and that repairs would have to come first. After a long discussion about priorities, costs and "
+    "volunteers, they agreed to ask the city council for a small increase and to hold a book sale in the "
+    "spring. A cold wind blew through the market square while the baker arranged fresh loaves in the window, "
+    "and a dog slept in the doorway of the closed bicycle shop across the street."
+)
+CALIB_IMAGE_URL = "http://images.cocodataset.org/val2017/000000000285.jpg"  # a brown bear; disjoint from IMAGE_URL
+
 
 def _np(t):
     return t.detach().to("cpu").float().numpy()
 
 
-def _decoder_inputs(tok, seq_len):
-    ids = tok(TEXT, return_tensors="pt")["input_ids"]
+def _decoder_inputs(tok, seq_len, text=None):
+    ids = tok(TEXT if text is None else text, return_tensors="pt")["input_ids"]
     while ids.shape[1] < seq_len:  # repeat the passage if it is shorter than seq_len
         import torch
 
@@ -63,8 +77,24 @@ def _decoder_inputs(tok, seq_len):
     return ids[:, :seq_len]
 
 
-def load_layer(name, layer, seq_len=128):
-    """Returns (weights: dict path -> np.ndarray, x, y_ref, meta) for one layer of `name`."""
+def _text_tag(text):
+    if text is None or text == TEXT:
+        return "TEXT"
+    if text == CALIB_TEXT:
+        return "CALIB_TEXT"
+    import hashlib
+
+    return "text:sha256:" + hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+def load_layer(name, layer, seq_len=128, text=None, image_url=None):
+    """
+    Returns (weights: dict path -> np.ndarray, x, y_ref, meta) for one layer of `name`.
+
+    `text` (decoders) / `image_url` (ViT) replace the default evaluation input TEXT / IMAGE_URL, e.g.
+    CALIB_TEXT / CALIB_IMAGE_URL to compute calibration activations disjoint from the evaluated ones.
+    `meta["input"]` records which input was used.
+    """
     import torch
 
     repo = REPOS[name]
@@ -80,8 +110,9 @@ def load_layer(name, layer, seq_len=128):
 
                 from PIL import Image
 
-                img = Image.open(io.BytesIO(urllib.request.urlopen(IMAGE_URL, timeout=30).read())).convert("RGB")
-                source = IMAGE_URL
+                url = IMAGE_URL if image_url is None else image_url
+                img = Image.open(io.BytesIO(urllib.request.urlopen(url, timeout=30).read())).convert("RGB")
+                source = url
             except Exception:  # noqa: BLE001  (offline: fall back to a smooth synthetic image)
                 from PIL import Image
 
@@ -114,7 +145,7 @@ def load_layer(name, layer, seq_len=128):
 
             model = AutoModelForCausalLM.from_pretrained(repo, torch_dtype=torch.float32, attn_implementation="eager").eval()
             tok = AutoTokenizer.from_pretrained(repo)
-            ids = _decoder_inputs(tok, seq_len)
+            ids = _decoder_inputs(tok, seq_len, text)
             hs = model(input_ids=ids, output_hidden_states=True).hidden_states
             hc = model.config.get_text_config() if hasattr(model.config, "get_text_config") else model.config
             lay = model.model.layers[layer]
@@ -148,7 +179,7 @@ def load_layer(name, layer, seq_len=128):
                     rope = float(getattr(hc, "rope_local_base_freq", 10000.0))
             else:
                 raise ValueError(f"{repo}: cannot find rope_theta in the config")
-            meta = {"repo": repo, "layer": layer, "input": "TEXT", "rope_theta": rope,
+            meta = {"repo": repo, "layer": layer, "input": _text_tag(text), "rope_theta": rope,
                     "norm_eps": float(getattr(hc, "rms_norm_eps", 1e-6)),
                     "layer_type": ltype,
                     "sliding_window": getattr(hc, "sliding_window", None)}
@@ -437,12 +468,15 @@ def _hf_layer(hc, layer, sd, prefix):
     return L
 
 
-def load_moe_layer(name, layer, seq_len=32):
+def load_moe_layer(name, layer, seq_len=32, text=None):
     """
     (weights: MoEBlock path -> np.ndarray, x, y_ref, meta) for layer `layer` of a DeepSeek-V3-family
     checkpoint (Moonlight, Kimi K2). Only the shards with the embeddings and layers 0..layer are
     downloaded; the input hidden state is computed by running the embeddings and the earlier layers
-    with transformers' DeepseekV3DecoderLayer on the same English passage as the other models.
+    with transformers' DeepseekV3DecoderLayer on the same English passage as the other models
+    (or on `text`, e.g. CALIB_TEXT). `meta` records the model depth: `n_layers_total` (checkpoint
+    num_hidden_layers, e.g. 27 for Moonlight), `n_dense_layers` (first_k_dense_replace) and
+    `n_moe_layers` (= total - dense for moe_layer_freq 1, e.g. 26 for Moonlight).
     """
     import json
 
@@ -468,7 +502,7 @@ def load_moe_layer(name, layer, seq_len=32):
                                              and not k.endswith("weight_scale_inv")]
     sd = _read_tensors(repo, keys, wm)
     tok = AutoTokenizer.from_pretrained(repo, trust_remote_code=True)
-    ids = _decoder_inputs(tok, seq_len)
+    ids = _decoder_inputs(tok, seq_len, text)
     with torch.no_grad():
         h = torch.nn.functional.embedding(ids, sd["model.embed_tokens.weight"])
         pos = torch.arange(ids.shape[1])[None]
@@ -485,6 +519,11 @@ def load_moe_layer(name, layer, seq_len=32):
     prefix = f"model.layers.{layer}."
     lsd = {k[len(prefix):]: v.numpy() for k, v in sd.items() if k.startswith(prefix)}
     weights = moe.hf_layer_weights(lsd, c)
-    meta = {"repo": repo, "layer": layer, "input": "TEXT", "seq_len": int(ids.shape[1]),
-            "dense": layer < c.first_k_dense}
+    n_total = int(raw.get("num_hidden_layers", getattr(hc, "num_hidden_layers", c.n_layers)))
+    n_dense = int(raw.get("first_k_dense_replace", getattr(hc, "first_k_dense_replace", c.first_k_dense)))
+    freq = int(raw.get("moe_layer_freq", 1) or 1)
+    n_moe = sum(1 for i in range(n_dense, n_total) if i % freq == 0)
+    meta = {"repo": repo, "layer": layer, "input": _text_tag(text), "seq_len": int(ids.shape[1]),
+            "dense": layer < c.first_k_dense, "n_layers_total": n_total, "n_dense_layers": n_dense,
+            "n_moe_layers": n_moe}
     return weights, _np(x), _np(h), meta
