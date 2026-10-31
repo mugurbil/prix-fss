@@ -35,11 +35,18 @@ the dealer never sees the model, only the shapes in the trace.
 
 Security: the dealer must not collude with any party, and its PRNGs must be cryptographic: a party
 holding outputs of a non-cryptographic PRNG (SplitMix64) could recover the seed and the other party's
-shares. `generate` therefore requires `cfg.mpc.prng = "siphash24"` and `cfg.mpc.fss_prg = "chacha"`
-unless `insecure_fast_prng=True` (measurement only; recorded in each bundle's metadata).
+shares. `generate` therefore refuses non-cryptographic PRGs (`cfg.mpc.prng` / `cfg.mpc.fss_prg` must
+resolve to AES-128, ChaCha or SipHash; the default "auto" does) unless `insecure_fast_prng=True`
+(measurement only; recorded in each bundle's metadata). All dealer seeds are 128 bits of OS entropy.
+
+Single use: every inference index gets a fresh random `bundle_id` shared by the parties' bundles.
+`prix.preprocessing.replay` checks that all parties replay the same `bundle_id` and, for bundles
+loaded from bytes or files, records it in a persistent consumed-bundle ledger (see
+`prix.preprocessing.ledger_dir`) so a bundle can never be replayed twice.
 """
 
 import contextlib
+import copy
 import hashlib
 import json
 import secrets
@@ -58,17 +65,33 @@ __all__ = [
     "config_hash", "DealerServer", "write_bundles",
 ]
 
-_HASH_EXCLUDE = {("mpc", "provider"), ("mpc", "dealer")}
+_HASH_EXCLUDE = {
+    ("mpc", "provider"),
+    ("mpc", "dealer"),
+    ("mpc", "simulated_dealer"),
+    ("mpc", "allow_insecure_prng"),
+    ("mpc", "fss_prg_rounds"),  # folded into the resolved fss_prg tag ("chacha12", ...)
+}
 
 
 def config_hash():
-    """Hash of the configuration that dealer and parties must share (provider / dealer excluded)."""
+    """
+    Hash of the configuration that dealer and parties must share (provider / dealer excluded).
+    `mpc.prng` and `mpc.fss_prg` enter as their RESOLVED tags (e.g. "aes128-ni", "chacha12"),
+    so a dealer and parties that would expand different PRGs never get matching hashes.
+    """
+    from prix.fss import fss_prg_tag
+    from prix.random import prng_tag
+
     conf = object.__getattribute__(cfg, "config")
     d = conf.to_dict() if hasattr(conf, "to_dict") else conf
     d = json.loads(json.dumps(d, default=str))
     for sec, key in _HASH_EXCLUDE:
         if isinstance(d.get(sec), dict):
             d[sec].pop(key, None)
+    d.setdefault("mpc", {})
+    d["mpc"]["prng"] = prng_tag()
+    d["mpc"]["fss_prg"] = fss_prg_tag()
     d.pop("debug", None)
     return hashlib.sha256(json.dumps(d, sort_keys=True).encode()).hexdigest()[:16]
 
@@ -123,7 +146,7 @@ class Job:
 
 
 def _trace_party(step):
-    pre = _pp.record(step)
+    pre = _pp._record(step, (), {}, store=False)  # signatures only: nothing is stored
     weights = {wid: tuple(ent["base"].share.shape) for wid, ent in _prov._weight_registry().items()}
     mine = Trace(_pp.trace_of(pre), weights, prix.comm.get().get_world_size(), config_hash()).to_json()
     if prix.comm.get().broadcast_obj(mine, 0) != mine:
@@ -133,11 +156,23 @@ def _trace_party(step):
 
 def trace(step, world_size=2, mode=None, **run_kwargs):
     """
-    Runs `step()` once in a local simulated session (dummy inputs are fine) and returns its
-    `Trace`. `step` builds and encrypts the model and runs one inference, e.g.
+    Runs `step()` once in a local session and returns its `Trace`. `step` builds and encrypts
+    the model and runs one inference on DUMMY inputs, e.g.
     `lambda: model_fn().encrypt()(prix.array(np.zeros(shape), src=1)).reconstruct()`.
+    The tracing session uses the simulated dealer (the provider whose request sequence the
+    dealer replays), which offers no privacy: never trace on real inputs.
     """
-    return Trace.from_json(prix.run(_trace_party, step, world_size=world_size, mode=mode, **run_kwargs))
+    saved = copy.deepcopy(object.__getattribute__(cfg, "config"))
+    try:
+        cfg_file = run_kwargs.pop("cfg_file", None)
+        if mode is not None or cfg_file is not None:
+            cfg.load_config(mode if mode is not None else cfg_file)
+        cfg.mpc.provider = "TFP"
+        cfg.mpc.dealer = False
+        cfg.mpc.simulated_dealer = True  # public dummy inputs only (see above)
+        return Trace.from_json(prix.run(_trace_party, step, world_size=world_size, **run_kwargs))
+    finally:
+        cfg.set_config(saved)
 
 
 # ------------------------------------------------------------------------------------------
@@ -221,18 +256,8 @@ def _rebuild(v):
 
 
 def _check_prng(insecure):
-    prng = str(getattr(cfg.mpc, "prng", "splitmix64")).lower()
-    fss = str(getattr(cfg.mpc, "fss_prg", "splitmix64")).lower()
-    if not insecure and (
-        prng not in ("siphash24", "siphash", "crypto", "aes128", "aes_ni", "aes")
-        or fss not in ("chacha", "aes128", "aes_ni", "aes")
-    ):
-        raise ValueError(
-            f"a real dealer needs cryptographic PRNGs (cfg.mpc.prng in {{'siphash24','aes128'}}, cfg.mpc.fss_prg in {{'chacha','aes128'}}; "
-            f"got {prng!r}, {fss!r}): with SplitMix64 a party could recover the seeds from its own "
-            "material and compute the other parties' shares. Pass insecure_fast_prng=True only for "
-            "measurements."
-        )
+    """Raises unless both resolved PRGs are cryptographic (or `insecure` is set)."""
+    return _prov.check_prg_security(insecure_ok=bool(insecure))
 
 
 def _gen_items(provider, trace, rank, masks):
@@ -268,20 +293,24 @@ def generate(trace, n=1, insecure_fast_prng=False):
     Generates `(setup, bundles)` for `trace`: `setup[r]` holds party r's shares of the weight
     masks (once per model), `bundles[i][r]` party r's correlated randomness for inference i.
     """
-    from prix.random import PRNGGenerator, generate_random_ring_element, sync_prng_mode
+    from prix.random import SEED_BITS, PRNGGenerator, fresh_seed, generate_random_ring_element, sync_prng_mode
 
     if isinstance(trace, str):
         trace = Trace.from_json(trace)
     if trace.config_hash != config_hash():
         raise ValueError("the trace was made with a different configuration than the dealer's")
-    _check_prng(insecure_fast_prng)
+    prng_eff, fss_eff = _check_prng(insecure_fast_prng)
     sync_prng_mode()
     ws = trace.world_size
-    seeds = dict(pair=[secrets.randbits(64) for _ in range(ws)], local=[secrets.randbits(64) for _ in range(ws)],
-                 **{"global": secrets.randbits(64)})
-    gmask = PRNGGenerator(seed=secrets.randbits(64))
+    # 128-bit seeds from OS entropy that never leave the dealer.
+    seeds = dict(pair=[fresh_seed() for _ in range(ws)], local=[fresh_seed() for _ in range(ws)],
+                 **{"global": fresh_seed()})
+    gmask = PRNGGenerator(seed=fresh_seed())
     masks = {wid: generate_random_ring_element(tuple(shape), generator=gmask) for wid, shape in trace.weights.items()}
-    meta = dict(world_size=ws, config_hash=trace.config_hash, insecure_fast_prng=bool(insecure_fast_prng))
+    meta = dict(world_size=ws, config_hash=trace.config_hash, insecure_fast_prng=bool(insecure_fast_prng),
+                prng=prng_eff, fss_prg=fss_eff, seed_bits=SEED_BITS)
+    setup_id = secrets.token_hex(16)
+    bundle_ids = [secrets.token_hex(16) for _ in range(n)]  # one per inference, shared by all parties
     setup, bundles = [], [[None] * ws for _ in range(n)]
     from prix.communicator.communicator import _block_until_ready
 
@@ -289,7 +318,7 @@ def generate(trace, n=1, insecure_fast_prng=False):
     gen_times = [0.0] * n  # per inference, summed over the parties (the first includes compilation)
     scatter_log = []
     for r in range(ws):
-        with _as_party(r, ws, seeds, scatter_log):
+        with _as_party(r, ws, seeds, scatter_log), _prov.allow_simulated_dealer():
             provider = _prov.TrustedFirstParty()
             s = _pp.Preprocessing()
             for wid, shape in trace.weights.items():
@@ -297,7 +326,7 @@ def generate(trace, n=1, insecure_fast_prng=False):
                 s.items.append((("weight_mask", wid, tuple(shape)), None, ("plain", b)))
                 s.nbytes += _pp._nbytes(b)
             s.n_requests = len(s.items)
-            s.meta = dict(meta, rank=r, kind="setup")
+            s.meta = dict(meta, rank=r, kind="setup", bundle_id=setup_id)
             setup.append(s)
             for i in range(n):
                 _prov.reset_preproc_stats()
@@ -306,8 +335,8 @@ def generate(trace, n=1, insecure_fast_prng=False):
                 _block_until_ready([p for _, _, (_, p) in pre.items])
                 gen_times[i] += time.perf_counter() - ti
                 ks = _prov.get_preproc_stats()  # what a seed-compressed dealer would send (one party)
-                pre.meta = dict(meta, rank=r, kind="inference", index=i, key_bytes_1p=ks["bytes"],
-                                key_bytes_1p_l128=ks["bytes_l128"])
+                pre.meta = dict(meta, rank=r, kind="inference", index=i, bundle_id=bundle_ids[i],
+                                key_bytes_1p=ks["bytes"], key_bytes_1p_l128=ks["bytes_l128"])
                 bundles[i][r] = pre
     elapsed = time.perf_counter() - t0
     for b in bundles:
@@ -337,6 +366,7 @@ def write_bundles(setup, bundles, out_dir):
 def bind_setup(setup):
     """Opens delta = W - b for every static weight in `setup` (collective; once per model)."""
     _pp._check_meta(setup)
+    _pp._check_bundle_id(setup)  # every party must bind the same setup
     reg = _prov._weight_registry()
     c = prix.comm.get()
     for sig, _, (_, b) in setup.items:
