@@ -54,6 +54,7 @@ def _run(mode, provider):
     with prix.cfg.temp_override({}):
         prix.cfg.load_config(mode)
         prix.cfg.mpc.provider = provider
+        prix.cfg.mpc.simulated_dealer = provider == "TFP"  # explicit opt-in
         return prix.run(_linear_party, world_size=2, timeout=600)
 
 
@@ -249,18 +250,23 @@ class TestOfflineDealer(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 nbytes = prix.run(_gen_files_party, tr.to_json(), d, 2, world_size=1)
                 self.assertGreater(nbytes, 0)
-                r = prix.run(_online_party, 2, "files", d, world_size=2, timeout=900)
+                # Bundles from files: no dealer process; the parties hold the TFP stand-in.
+                with prix.cfg.temp_override({"mpc.dealer": "files", "mpc.provider": "TFP"}):
+                    r = prix.run(_online_party, 2, "files", d, world_size=2, timeout=900)
             self._check(r, "default/files", 2)
             self.assertEqual(r["meta"]["kind"], "inference")
         finally:
             ctx.__exit__(None, None, None)
-        ctx = _session("default", {})
+        # The default preset is secure now (prng/fss_prg auto); the dealer must refuse an explicitly
+        # selected non-cryptographic PRG (traced with the debugging opt-in, generated without it).
+        ctx = _session("default", {"mpc.prng": "splitmix64", "mpc.fss_prg": "splitmix64", "mpc.allow_insecure_prng": True})
         try:
             tr = D.trace(_trace_step)
+            prix.cfg.mpc.allow_insecure_prng = False
             msg = prix.run(_refuse_party, tr.to_json(), world_size=1)
         finally:
             ctx.__exit__(None, None, None)
-        self.assertIn("cryptographic PRNGs", msg)
+        self.assertIn("non-cryptographic PRG", msg)
 
 
 if __name__ == "__main__":
