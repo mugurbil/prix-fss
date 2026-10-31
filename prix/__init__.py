@@ -212,10 +212,20 @@ def set_mode(mode, device=None, overrides=None):
       - 'shaft': SHAFT 1-round Fourier activations + constant-round ODE Softmax
       - 'crypten': Classic CrypTen polynomial / Newton-Raphson / limit approximations
       - 'fission': Fission hybrid plaintext evaluator
+
+    Inside a running session the correlated-randomness source chosen at `prix.init` (provider,
+    simulated-dealer opt-in, offline dealer) cannot change: those keys keep their session values.
     """
+    in_session = comm.is_initialized() and comm.get().get_rank() < comm.get().get_world_size()
+    session_keys = ("provider", "simulated_dealer", "dealer")
+    kept = {k: cfg.mpc.get(k, None) for k in session_keys} if in_session else None
     cfg.set_mode(mode)
     _apply_overrides(overrides)
-    if comm.is_initialized() and comm.get().get_rank() < comm.get().get_world_size():
+    if in_session:
+        for k, v in kept.items():
+            if cfg.mpc.get(k, None) != v:
+                logging.info(f"PriX: set_mode({mode!r}) keeps the session's mpc.{k}={v!r}")
+                setattr(cfg.mpc, k, v)
         LookupTables(device=device)
     return cfg
 
