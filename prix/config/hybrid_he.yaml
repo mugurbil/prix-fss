@@ -8,6 +8,7 @@ encoder:
   truncation: "egk"      # fixed-point rescaling (>> f) after every product: egk | crypten | fission
   lut_indexing: "sigma"   # LUT input -> bin index (>> j) before lookup: egk | crypten | fission | wave | wave_prob | sigma
   trunc_pr: "egk"   # secure 1-round truncation: egk ([EGK+20] TruncPr) | sigma_ars (SIGMA's faithful ARS, larger keys)
+  int_div: "auto"   # x / public int: auto (local for truncation crypten|fission, else secure) | secure (TruncPr) | local (share division)
   wavelet_method: "minimax" # first-order tables: minimax = PriX per-bin line through two Chebyshev nodes (a spline, not a wavelet) | pywt = PyWavelets bior2.2 coefficients (Curl, Wave). Required in every preset (no default)
   haar_sampling: "left"     # 0th-order (Haar/DPF) tables: left = f(x_k) (SIGMA) | mean = bin average (PyWT Haar coefficient, Curl) | mid = f(x_k + h/2); override per function with functions.<fn>.haar_sampling
   lut_shift: "exact"         # final >> j of first-order LUT outputs: exact = secure TruncPr / ARS (+1 round, +8 B/elem) | local = each party shifts its share (Wave; wrong w.p. ~|y|/2^64)

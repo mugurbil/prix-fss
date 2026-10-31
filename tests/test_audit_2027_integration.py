@@ -173,5 +173,78 @@ class TestLauncherSession(unittest.TestCase):
         self.assertEqual(prof["seed_bits"], 128)
 
 
+# ------------------------------------------------------------------------------------------
+# Division by public integers (encoder.int_div) and the built-in truncation probes
+# ------------------------------------------------------------------------------------------
+
+
+def _int_div_party(int_div):
+    import importlib
+
+    from prix import ringprobe
+
+    pa = importlib.import_module("prix.array")  # the attribute `prix.array` is the constructor
+
+    if int_div is not None:
+        prix.cfg.encoder.int_div = int_div
+    calls = []
+    orig = pa._egk_trunc_pr_impl
+
+    def counting(x, l, m):
+        calls.append(int(m))
+        return orig(x, l, m)
+
+    pa._egk_trunc_pr_impl = counting
+    rng = np.random.default_rng(5)
+    xa = rng.normal(scale=40, size=(4, 96))
+    x = prix.array(xa, src=0)
+    d = np.arange(1, 97, dtype=np.int64)
+    res = {
+        "mode": pa.int_div_mode(),
+        "mean": np.abs(np.asarray(x.mean(dim=-1).get_plain_text()) - xa.mean(-1)).max(),
+        "div8": np.abs(np.asarray(x.div(8).get_plain_text()) - xa / 8).max(),
+        "div96": np.abs(np.asarray(x.div(96).get_plain_text()) - xa / 96).max(),
+        "div_neg": np.abs(np.asarray(x.div(-5).get_plain_text()) - xa / -5).max(),
+        "div_arr": np.abs(np.asarray(x.div(d).get_plain_text()) - xa / d).max(),
+    }
+    res["truncs"] = len(calls)
+    pa._egk_trunc_pr_impl = orig
+    # Built-in truncation-outcome hooks (no monkeypatching by the study driver).
+    ringprobe.enable(True)
+    ringprobe.reset()
+    prix.cfg.encoder.int_div = "local"
+    x.div(16)
+    x.egk_trunc_pr(62, 4)
+    ringprobe.enable(False)
+    res["sites"] = sorted(ringprobe.trunc_outcomes())
+    return res
+
+
+class TestIntDiv(unittest.TestCase):
+    ULP = 2.0 ** -16
+
+    def _check(self, r, tag):
+        self.assertLess(r["mean"], 2 * self.ULP, tag)
+        self.assertLess(r["div8"], 2 * self.ULP, tag)
+        self.assertLess(r["div96"], 2 * self.ULP, tag)
+        self.assertLess(r["div_neg"], 2 * self.ULP, tag)
+        self.assertLess(r["div_arr"], 2 * self.ULP, tag)
+        self.assertIn("trunc_local", r["sites"], tag)
+        self.assertTrue({"trunc_egk", "trunc_sigma"} & set(r["sites"]), tag)
+
+    def test_modes(self):
+        for mode, knob, expect, secure in (("default", None, "secure", True), ("sigma", None, "secure", True),
+                                           ("crypten", None, "local", False), ("default", "local", "local", False),
+                                           ("crypten", "secure", "secure", True)):
+            r = _run(_int_div_party, knob, mode=mode, overrides=SIM)
+            tag = f"{mode}/{knob}"
+            self.assertEqual(r["mode"], expect, tag)
+            self._check(r, tag)
+            if secure:
+                self.assertGreaterEqual(r["truncs"], 5, f"{tag}: every public-integer division is a TruncPr")
+            elif mode != "default":
+                self.assertEqual(r["truncs"], 0, f"{tag}: local division must not open anything")
+
+
 if __name__ == "__main__":
     unittest.main()

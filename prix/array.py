@@ -774,12 +774,18 @@ class Array:
             if comm.get().get_world_size() > 2:
                 _truncate(self, y)
                 return self
+            if int_div_mode() == "secure":
+                self.share = _secure_int_div(self, y).share
+                return self
             ringprobe.record("trunc_local", self.share)
+            x_before = self.share
             if isinstance(y, (int, np.integer)):
                 self.share = _div_scalar_jit(self.share, int(y))
             else:
                 y_arr = jnp.asarray(y, dtype=DATATYPE)
-                self.share = jax.lax.div(self.share, y_arr)
+                shape = jnp.broadcast_shapes(self.share.shape, y_arr.shape)
+                self.share = jax.lax.div(jnp.broadcast_to(self.share, shape), jnp.broadcast_to(y_arr, shape))
+            ringprobe.record_trunc_outcome(ringprobe.trunc_tag("trunc_local"), x_before, self.share, y)
             return self
 
         if isinstance(y, float):
@@ -1859,11 +1865,69 @@ def _egk_post_reveal(c, r_share, b_share, l: int, m: int, is_rank0: bool):
     return jnp.where(is_rank0, base + pub_offset, base)
 
 
+def int_div_mode():
+    """
+    How `Array.div(int)` divides 2-party shares by a public integer (`encoder.int_div`):
+      "secure"  [EGK+20] TruncPr (SIGMA's ARS under `trunc_pr: sigma_ars`) for powers of two,
+                otherwise a multiplication by the public reciprocal followed by TruncPr; never
+                wraps for |x| < 2^61 at one extra round per division.
+      "local"   each party divides its own share (SecureML / CrypTen); no communication, but
+                wrong by ~2^64/d with probability ~|x|/2^64 per element.
+      "auto"    (default) "local" for presets whose fixed-point truncation is itself local or
+                deferred (`encoder.truncation: crypten | fission`: the crypten / shaft /
+                approximations presets, faithful to CrypTen and SHAFT), "secure" otherwise.
+    """
+    mode = str(getattr(cfg.encoder, "int_div", "auto") or "auto").strip().lower()
+    if mode == "auto":
+        return "local" if cfg.encoder.truncation in ("crypten", "fission") else "secure"
+    if mode not in ("secure", "local"):
+        raise ValueError(f"encoder.int_div must be 'auto', 'secure' or 'local', got {mode!r}")
+    return mode
+
+
+def _secure_int_div(x, y):
+    """[x / y] for a public nonzero integer (or integer array) y, with secure truncation."""
+    y_np = np.asarray(y, dtype=np.int64)
+    if np.any(y_np == 0):
+        raise ZeroDivisionError("Array.div by a public zero")
+    neg = y_np < 0
+    d = np.abs(y_np)
+    res = x.clone()
+    if d.ndim == 0 and int(d) & (int(d) - 1) == 0:  # 2^m: one TruncPr
+        m = int(d).bit_length() - 1
+        if m > 0:
+            res = res.egk_trunc_pr(62, m)
+    else:
+        # x / d = (x * r) >> k with the public r = round(2^k / d), k = f + 4 + ceil(log2 max d):
+        # r lies in [2^(f+4), 2^(f+5)], so the relative error of r is <= 2^-(f+5) (|x/d|/32 ULP)
+        # and TruncPr's input |x * r| stays below 2^61 for |x| < 2^(56 - f - x.precision),
+        # i.e. |x| < 2^24 at f = 16.
+        f = int(cfg.encoder.precision_bits)
+        k = f + 4 + int(np.ceil(np.log2(float(d.max()))))
+        r = np.round(np.ldexp(1.0, k) / d.astype(np.float64)).astype(np.int64)
+        res.share = res.share * jnp.asarray(r, dtype=DATATYPE)
+        res = res.egk_trunc_pr(62, k)
+    if np.any(neg):
+        res.share = jnp.where(jnp.asarray(neg), -res.share, res.share)
+    return res
+
+
 def _egk_trunc_pr(x, l, m):
     """
     Secure 1-round truncation by m bits: [EGK+20] probabilistic TruncPr by default, or SIGMA's
     faithful arithmetic right shift with input gap when `encoder.trunc_pr == "sigma_ars"`.
     """
+    y = _egk_trunc_pr_impl(x, l, m)
+    if ringprobe.ENABLED:
+        sig = getattr(cfg.encoder, "trunc_pr", "egk") == "sigma_ars" and comm.get().get_world_size() == 2
+        ringprobe.record_trunc_outcome(
+            ringprobe.trunc_tag("trunc_sigma" if sig else "trunc_egk"), x.share, y.share, int(m), bits=True,
+            l=(ringprobe.SIGMA_ARS_L if sig else int(l)),
+        )
+    return y
+
+
+def _egk_trunc_pr_impl(x, l, m):
     if getattr(cfg.encoder, "trunc_pr", "egk") == "sigma_ars" and comm.get().get_world_size() == 2:
         from prix import fss
 
