@@ -9,22 +9,28 @@ hidden states (a fixed English passage; a COCO image for ViT), evaluated under e
 compared with the layer output computed by Hugging Face `transformers`.
 
 Before any MPC run, the PriX block with the loaded weights must reproduce the `transformers`
-output in plaintext (relative error < 1e-5), which validates the loader.
+output in plaintext (relative error < 2e-5), which validates the loader.
+
+Measurement protocol (audit 2027, findings #10, #14, #15):
+  * LayerNorm/RMSNorm prescale (a PUBLIC parameter) is calibrated on SEPARATE data: the same layer
+    fed a different passage (hf_weights.CALIB_TEXT) or image (CALIB_IMAGE_URL), never on the
+    private input that is evaluated.
+  * One untimed warm-up run (JIT compilation), then --repeats timed runs; every repeat's output is
+    reconstructed and its error recorded (median / p10 / p90 reported). By default dealer `Gen`
+    runs inline (time includes randomness generation, simulated dealer); with --online-only each
+    repeat's randomness is recorded first and only its replay is timed.
+  * Rounds and the latency floor rounds x RTT for the LAN (1 ms) and WAN (40 ms) profiles.
 
 Usage (from the repository root; needs torch, transformers and a HF login for Gemma; MoE checkpoints
 are opt-in, e.g. --models moonlight_16b --layers 1 --seq 32):
     JAX_PLATFORMS=cpu python benchmarks/real_weights.py                         # all models, layer 6
     JAX_PLATFORMS=cpu python benchmarks/real_weights.py --models qwen3_06b --layers 2,6,20
-Writes benchmarks/results/real_weights_cpu.json (merged into an existing file).
+Writes benchmarks/results/real_weights_<cpu>.json (merged into an existing file).
 """
 import argparse
-import datetime
 import json
 import os
-import platform
-import subprocess
 import sys
-import time
 
 import numpy as np
 
@@ -33,14 +39,14 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 import prix  # noqa: E402
-from prix.config import cfg  # noqa: E402
-from benchmark_fss_modes import EXTRA_OVERRIDES, VARIANTS  # noqa: E402
+import benchmark_fss_modes as bfm  # noqa: E402
+import provenance  # noqa: E402
+from benchmark_fss_modes import EXTRA_OVERRIDES, apply_variant, variant_spec  # noqa: E402,F401
+from examples.llms.models import hf_weights  # noqa: E402
 from examples.llms.models.hf_weights import MOE_REPOS, REPOS, build_block, load_layer, load_moe_layer, set_weights  # noqa: E402
 
-# variant -> (mode, lut_indexing, truncation): the FSS-benchmark variants plus the CrypTen-style modes.
-ALL_VARIANTS = {k: v[:3] for k, v in VARIANTS.items()}
-ALL_VARIANTS.update({"poly": ("poly", None, None), "crypten": ("crypten", None, None)})
 DEFAULT_VARIANTS = ["default", "wave_det", "sigma", "sigma_ext", "curl", "shaft", "poly", "crypten"]
+RTT_S = bfm.RTT_S  # round-trip times of the emulated lan / wan profiles
 
 
 def _stats(got, ref):
@@ -50,17 +56,22 @@ def _stats(got, ref):
             "mae_rest": float(err[:, 1:].mean()), "max_err_rest": float(err[:, 1:].max())}
 
 
+def latency_floor(rounds):
+    """Pure propagation latency of `rounds` sequential rounds on each network profile (s)."""
+    return {k: float(rounds) * v for k, v in RTT_S.items()}
+
+
 def worker(args):
+    """args = (name, variant, weights, x, y, meta[, extra_overrides[, opts]]).
+
+    opts: {"x_cal": calibration input (separate data), "repeats": int, "online_only": bool,
+           "fss_prg": str, "prng": str}. Without x_cal the prescale is calibrated on `x` itself and
+    the result is flagged `calib_on_eval_input` (legacy behaviour; not for the paper).
+    """
     name, variant, weights, x, y, meta = args[:6]
     extra = args[6] if len(args) > 6 else {}
-    mode, lut, trunc = ALL_VARIANTS[variant]
-    prix.set_mode(mode)
-    if lut is not None:
-        cfg.encoder.lut_indexing = lut
-    if trunc is not None:
-        cfg.encoder.truncation = trunc
-    for k, v in {**EXTRA_OVERRIDES.get(variant, {}), **extra}.items():
-        setattr(cfg, k, v)
+    opts = args[7] if len(args) > 7 else {}
+    apply_variant(variant, extra=extra, fss_prg=opts.get("fss_prg"), prng=opts.get("prng"))
     if name in MOE_REPOS:  # DeepSeek-V3-family MoE layer (oblivious routing, experts in groups of 16)
         import dataclasses
 
@@ -70,60 +81,100 @@ def worker(args):
         blk = set_weights(moe.MoEBlock(dataclasses.replace(_moe_cfg(name), expert_chunk=16), layer=meta["layer"]), weights)
     else:
         blk = set_weights(build_block(name, meta), weights)
+    env = provenance.variant_env(extra={"variant": variant, "overrides": extra, "model": name, "layer": meta.get("layer"),
+                                        "online_only": bool(opts.get("online_only"))})
     plain_rel = float(np.abs(np.asarray(blk(x), np.float64) - y).max() / np.abs(y).max())
     if plain_rel > 2e-5:
-        return {"error": f"loader mismatch: plaintext relative error {plain_rel:.1e}", "time_s": 0.0, "rounds": 0, "online_bytes_1p": 0.0}
-    # Plaintext calibration of LayerNorm/RMSNorm prescaling (a no-op unless |x| > 2^13).
+        return {"error": f"loader mismatch: plaintext relative error {plain_rel:.1e}", "time_s": 0.0, "rounds": 0,
+                "online_bytes_1p": 0.0, "_env": env}
+    # Plaintext calibration of LayerNorm/RMSNorm prescaling (a no-op unless |x| > 2^13) on separate data.
     import prix.nn as nn
 
-    prescale = {k: v[1] for k, v in nn.calibrate_norm_prescale(blk, x).items() if v[1] > 0}
+    x_cal = opts.get("x_cal")
+    calib_on_eval = x_cal is None
+    prescale = {k: v[1] for k, v in nn.calibrate_norm_prescale(blk, x if calib_on_eval else x_cal).items() if v[1] > 0}
     blk.encrypt()
     c = prix.comm.get()
     c.set_verbosity(True)
-    c.reset_communication_stats()
-    t = time.perf_counter()
+    bfm.ONLINE_ONLY = bool(opts.get("online_only"))
+    xs = prix.array(x, src=0)
     try:
-        out = np.asarray(blk(prix.array(x, src=0)).reconstruct(), np.float64)
-        res = _stats(out, y)
+        out, st = bfm._timed(lambda: blk(xs), int(opts.get("repeats", 1)), c, ref=y)
+        res = _stats(out.reconstruct(), y)  # last repeat (token-split statistics)
+        res["mae_last"] = res["mae"]
+        # mae / max_err become the median / max over ALL repeats
+        res.update({k: st[k] for k in st if k.startswith(("mae", "max_err", "time_", "key_bytes", "preproc"))
+                    or k in ("n_samples",)})
+        res.update({"time_s": st["time_s"], "rounds": int(st["rounds"]), "online_bytes_1p": float(st["online_bytes_1p"])})
     except Exception as e:  # noqa: BLE001
-        res = {"error": f"{type(e).__name__}: {e}"[:300]}
-    res.update({"time_s": time.perf_counter() - t, "rounds": int(c.comm_rounds), "online_bytes_1p": float(c.comm_bytes),
-                "plaintext_rel_err": plain_rel, "norm_prescale_bits": prescale})
+        res = {"error": f"{type(e).__name__}: {e}"[:300], "time_s": 0.0, "rounds": int(c.comm_rounds),
+               "online_bytes_1p": float(c.comm_bytes)}
+    res.update({"plaintext_rel_err": plain_rel, "norm_prescale_bits": prescale, "calib_on_eval_input": calib_on_eval,
+                "latency_floor_s": latency_floor(res.get("rounds", 0)), "_env": env,
+                "timing": "online only (replay)" if opts.get("online_only") else "inline Gen + online (simulated dealer)"})
     return res
 
 
-def main():
+def _load(name, layer, seq, calib=True):
+    """(weights, x, y, meta, x_cal). x_cal: the same layer fed separate calibration data."""
+    if name in MOE_REPOS:
+        weights, x, y, meta = load_moe_layer(name, layer, seq)
+        x_cal = load_moe_layer(name, layer, seq, text=hf_weights.CALIB_TEXT)[1] if calib else None
+    else:
+        weights, x, y, meta = load_layer(name, layer, seq)
+        x_cal = (load_layer(name, layer, seq, text=hf_weights.CALIB_TEXT, image_url=hf_weights.CALIB_IMAGE_URL)[1]
+                 if calib else None)
+    return weights, x, y, meta, x_cal
+
+
+def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--models", default=",".join(REPOS))
     p.add_argument("--layers", default="6")
     p.add_argument("--variants", default=",".join(DEFAULT_VARIANTS))
     p.add_argument("--seq", type=int, default=128)
-    p.add_argument("--out", default=os.path.join(HERE, "results", "real_weights_cpu.json"))
-    a = p.parse_args()
-    res = json.load(open(a.out)) if os.path.exists(a.out) else {}
+    p.add_argument("--repeats", type=int, default=3, help="timed repeats after one untimed warm-up run")
+    p.add_argument("--online-only", action="store_true", help="time only the online phase (record + replay)")
+    p.add_argument("--calib", default="separate", choices=["separate", "eval"],
+                   help="norm-prescale calibration data: separate passage/image (default) or the evaluated input (legacy)")
+    p.add_argument("--fss-prg", default=None, choices=["splitmix64", "chacha", "aes128", "auto"])
+    p.add_argument("--prng", default=None, choices=["splitmix64", "siphash24", "aes128"])
+    p.add_argument("--max-load", type=float, default=2.0)
+    p.add_argument("--ignore-load", action="store_true")
+    p.add_argument("--out", default=None, help="default: benchmarks/results/real_weights_<cpu>.json")
+    a = p.parse_args(argv)
+    la = provenance.check_load(a.max_load, a.ignore_load, what="real-weights run")
+    out_path = a.out or os.path.join(HERE, "results", f"real_weights_{provenance.cpu_slug()}.json")
+    res = json.load(open(out_path)) if os.path.exists(out_path) else {}
+    opts = {"repeats": a.repeats, "online_only": a.online_only, "fss_prg": a.fss_prg, "prng": a.prng}
     for name in [m for m in a.models.split(",") if m]:
         for layer in [int(v) for v in a.layers.split(",") if v]:
             try:
-                loader = load_moe_layer if name in MOE_REPOS else load_layer
-                weights, x, y, meta = loader(name, layer, a.seq)
+                weights, x, y, meta, x_cal = _load(name, layer, a.seq, calib=(a.calib == "separate"))
             except Exception as e:  # noqa: BLE001  (e.g. gated checkpoint without access)
                 print(f"!!! {name} layer {layer}: cannot load ({type(e).__name__}: {str(e)[:120]})", flush=True)
                 continue
-            entry = {"meta": meta, "y_max_abs": float(np.abs(y).max()),
+            entry = {"meta": meta, "y_max_abs": float(np.abs(y).max()), "seq": a.seq,
                      "y_rms": float(np.sqrt((y ** 2).mean())), "x_max_abs": float(np.abs(x).max()), "variants": {}}
+            if name in MOE_REPOS:  # Moonlight: 27 layers = 1 dense + 26 MoE; this is ONE MoE layer
+                entry["layers_note"] = (f"one MoE layer of {meta.get('n_layers_total', '?')} "
+                                        f"({meta.get('n_dense_layers', '?')} dense + {meta.get('n_moe_layers', '?')} MoE)")
             print(f"=== {name} layer {layer}: |x|max {entry['x_max_abs']:.0f}, |y|max {entry['y_max_abs']:.0f}, rms {entry['y_rms']:.2f}", flush=True)
             for v in [v for v in a.variants.split(",") if v]:
-                r = prix.run(worker, (name, v, weights, x, y, meta), world_size=2, start_method="fork", timeout=3600)
+                r = prix.run(worker, (name, v, weights, x, y, meta, {}, {**opts, "x_cal": x_cal}), world_size=2,
+                             start_method="fork", timeout=3600)
+                r.setdefault("_env", {})["loadavg_start"] = la
                 entry["variants"][v] = r
-                msg = r.get("error") or f"MAE {r['mae']:.2e} (rest {r['mae_rest']:.2e}) max {r['max_err']:.2e} nMAE {r['nmae']:.1e}"
-                print(f"    {v:10s} {msg}  [{r['time_s']:.1f} s, {r['rounds']} rds]", flush=True)
+                msg = r.get("error") or (f"MAE {r['mae']:.2e} [p10 {r.get('mae_p10', float('nan')):.2e}, p90 {r.get('mae_p90', float('nan')):.2e}]"
+                                         f" (rest {r['mae_rest']:.2e}) max {r['max_err']:.2e} nMAE {r['nmae']:.1e}")
+                print(f"    {v:10s} {msg}  [{r['time_s']:.1f} s median of {r.get('n_samples', 0)}, {r['rounds']} rds, "
+                      f"WAN floor {r['latency_floor_s']['wan']:.1f} s]", flush=True)
             res.setdefault(name, {})[str(layer)] = entry
-            res["_env"] = {"git_commit": subprocess.run(["git", "-C", os.path.dirname(HERE), "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip(),
-                           "seq": a.seq, "host": platform.node(), "loadavg_1m": os.getloadavg()[0],
-                           "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
-                           "transformers": __import__("transformers").__version__, "jax": __import__("jax").__version__}
-            json.dump(res, open(a.out, "w"), indent=1)
-    print(f"Saved {a.out}")
+            res["_env"] = {**provenance.host_info(), "git": provenance.git_info(), "argv": sys.argv[1:] if argv is None else argv,
+                           "seq": a.seq, "repeats": a.repeats, "online_only": a.online_only, "calib": a.calib,
+                           "transformers": __import__("transformers").__version__}
+            json.dump(res, open(out_path, "w"), indent=1)
+    print(f"Saved {out_path}")
 
 
 if __name__ == "__main__":

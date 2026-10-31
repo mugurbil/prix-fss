@@ -18,29 +18,48 @@ Compares, on identical inputs:
   curl          mode="curl"                                Curl 4-rd bior(5,3) LUTs (pre-expanded one-hot + EGK trunc)
   shaft         mode="shaft"                               SHAFT Fourier activations + ODE softmax
 
-For every benchmark we report:
+For every benchmark we report (medians over --repeats timed runs after one untimed warm-up, with
+the per-repeat samples, IQR and p10/p90 stored next to them):
   rounds              online communication rounds
   online_bytes_1p     online bytes sent by ONE party
   key_bytes_1p        preprocessing (dealer key) bytes ONE party would have to receive
-                      (PriX's 62-bit PRG seeds; see prix.provider._acct_preproc)
+                      (PriX's 62-bit PRG seeds with splitmix64; see prix.provider._acct_preproc)
   key_bytes_1p_l128   the same key re-counted with lambda = 128 seed correction words
                       (16 B / DPF level, as in SIGMA / Orca) for a like-for-like comparison
   time_ms / time_s    wall-clock on the local device (with --online-only: the online phase only)
-  mae / max_err       accuracy vs. float64
+  mae / max_err       accuracy vs. float64: the error of EVERY repeat is recorded (mae_all) and
+                      mae is its median (mae_p10 / mae_p90 alongside); --sessions S pools S
+                      independent party sessions, each with fresh OS-entropy MPC seeds
 With --online-only also:
   time_offline_s          wall-clock of the record run (randomness generation + one online pass)
   preproc_held_bytes_1p   correlated randomness ONE party holds for the online phase
+Models: one block is measured and 12/24-layer totals are named *_extrapolated (x n_layers); a
+`<model>_full` key (e.g. bert_base_full) runs every layer and its totals are measured.
+`bert_base` uses L = 128 tokens, `bert_base_16` L = 16. key_transfer_s* estimates the time a real
+dealer needs to ship one party's keys over 10 Gbit/s / 1 Gbit/s / 100 Mbit/s links (NOT in time_s),
+latency_floor_s* = rounds x RTT on the emulated LAN (1 ms) / WAN (40 ms) profiles.
 
 IMPORTANT: the dealer is simulated; no key material is transferred (both parties expand the
-same seeds). The key sizes above are what a real dealer would send. Without --online-only,
-dealer `Gen` runs inline, so time_s includes randomness generation; with --online-only, each
-run's randomness is recorded first and time_s measures only its replay (prix.preprocessing).
+same seeds), so these runs measure cost, they are NOT secure executions (recorded per variant as
+`_env.simulated_dealer`). The key sizes above are what a real dealer would send. Without
+--online-only, dealer `Gen` runs inline, so time_s includes randomness generation; with
+--online-only, each run's randomness is recorded first and time_s measures only its replay.
+
+Provenance: every variant result carries `_env` (benchmarks/provenance.py): git describe + diff
+hash, the fully resolved config and its hash, the EFFECTIVE PRGs (FSS kernel tag and Beaver PRNG),
+CPU model, load average, core affinity / PRIX_PIN_CORES, timestamp. The run aborts when the 1-min
+load average exceeds --max-load (default 2) unless --ignore-load. Core pinning: PRIX_PIN_CORES=1
+(implemented by prix.launcher).
 
 Usage:
-  python benchmarks/benchmark_fss_modes.py                         # CPU
-  python benchmarks/benchmark_fss_modes.py --device cuda           # GPU (single GPU, 2 processes)
-  python benchmarks/benchmark_fss_modes.py --modes wave_det,sigma --models bert_base --repeats 3
+  python benchmarks/benchmark_fss_modes.py --fss-prg aes128 --prng aes128              # CPU, all variants
+  python benchmarks/benchmark_fss_modes.py --device cuda --fss-prg auto                  # GPU (AES -> ChaCha)
+  python benchmarks/benchmark_fss_modes.py --modes wave_det,sigma --models bert_base,bert_base_16 --repeats 10
+  python benchmarks/benchmark_fss_modes.py --modes default --models bert_base_full --skip-primitives --skip-sublayers
   python benchmarks/benchmark_fss_modes.py --ablation                     # truncation x indexing ablation of 2-round Wave
+  # two hosts (TCP, optional mutual TLS; certificates: examples/multi_party_tcp.py --generate-certs DIR):
+  hostA$ python benchmarks/benchmark_fss_modes.py --rank 0 --peers hostA:29500,hostB:29501 --tls-dir DIR ...
+  hostB$ python benchmarks/benchmark_fss_modes.py --rank 1 --peers hostA:29500,hostB:29501 --tls-dir DIR ...
 """
 
 import argparse
@@ -214,6 +233,12 @@ ONLINE_ONLY = False  # --online-only: time a replay of recorded randomness (prix
 # Links used for the "key transfer at link speed" estimate (finding #12): the simulated dealer
 # never ships keys, so the time a real dealer needs to deliver them is reported separately.
 KEY_LINKS_GBPS = {"lan_10gbps": 10.0, "lan_1gbps": 1.0, "wan_100mbps": 0.1}
+# Round-trip times of the emulated profiles in prix/communicator/tcp_communicator.py
+# ("lan" = 0.5 ms one-way / 1 Gbit/s, "wan" = 20 ms one-way / 100 Mbit/s).
+RTT_S = {"lan": 1e-3, "wan": 40e-3}
+# Notes stored with model results whose layer count needs qualification (finding #7).
+MODEL_NOTES = {"moonlight_moe": "n_layers = 26 MoE layers; Moonlight-16B-A3B has 27 layers (layer 0 is a dense FFN "
+                                "layer, not included in the extrapolated totals)"}
 
 
 def _summary(xs, prefix):
@@ -392,6 +417,8 @@ def run_variant(key, n_prim, repeats, models, skip_primitives, skip_sublayers, f
         x = prix.array(x_np, src=0)
         _, st = _timed(lambda: blk(x), repeats, c, ref=blk_ref)
         st.update({"seq_len": L, "d_model": d, "n_layers": n_layers, "input_seed": model_input_seed(mname)})
+        if mname.removesuffix("_full") in MODEL_NOTES:
+            st["note"] = MODEL_NOTES[mname.removesuffix("_full")]
         res["models"][mname] = add_totals(st, n_layers, measured)
 
     if c.get_rank() == 0:
@@ -433,6 +460,8 @@ def add_totals(st, n_layers, measured):
     # what a real dealer would need to ship one party's keys over common links (not in time_s)
     st["key_transfer_s" + sfx] = {k: key_total * 8 / (g * 1e9) for k, g in KEY_LINKS_GBPS.items()}
     st["block_key_transfer_s"] = {k: st["key_bytes_1p_l128"] / (measured or 1) * 8 / (g * 1e9) for k, g in KEY_LINKS_GBPS.items()}
+    # pure propagation latency of the sequential rounds on the emulated profiles (finding #14)
+    st["latency_floor_s" + sfx] = {k: st["total_rounds" + sfx] * rtt for k, rtt in RTT_S.items()}
     return st
 
 
@@ -451,7 +480,7 @@ def merge_sessions(results):
                 for r in results[1:]:
                     other = r[key][sec][name]
                     for k, v in other.items():
-                        if k.endswith("_samples") or k in ("mae_all", "max_err_all"):
+                        if isinstance(v, list) and (k.endswith("_samples") or k in ("mae_all", "max_err_all")):
                             st[k] = list(st.get(k, [])) + list(v)
                 summarize(st)
                 if sec == "primitives":

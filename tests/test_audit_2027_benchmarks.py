@@ -68,3 +68,102 @@ def test_check_load_aborts_above_threshold():
     with pytest.raises(SystemExit):
         p.check_load(max_load=-1.0)
     assert p.check_load(max_load=-1.0, ignore=True) is not None
+
+
+# ---- fss_modes / real_weights (lead) ----
+def test_fss_cli_prg_choices_and_defaults():
+    import benchmark_fss_modes as b
+
+    a = b.parse_args(["--fss-prg", "aes128", "--prng", "aes128", "--modes", "default"])
+    assert a.fss_prg == "aes128" and a.prng == "aes128" and a.variants == ["default"]
+    assert b.parse_args(["--fss-prg", "auto"]).fss_prg == "auto"
+    assert b.parse_args([]).repeats >= 10  # accuracy runs need >= 10 MAE samples (finding #2)
+    with pytest.raises(SystemExit):
+        b.parse_args(["--rank", "0"])  # --rank without --peers
+    a = b.parse_args(["--models", "bert_base,bert_base_16,bert_base_full"])
+    assert a.models == ["bert_base", "bert_base_16", "bert_base_full"]
+    assert b.MODELS["bert_base"][3] == 128 and b.MODELS["bert_base_16"][3] == 16  # finding #3
+
+
+def test_fss_auto_prg_resolves_to_aes_or_chacha():
+    import benchmark_fss_modes as b
+
+    assert b._resolve_fss_prg("auto") in ("aes128", "chacha")
+    assert b._resolve_fss_prg("splitmix64") == "splitmix64"
+
+
+def test_fss_model_input_independent_of_sections():
+    import benchmark_fss_modes as b
+
+    # finding #13: the block input depends only on the model, not on --skip-sublayers
+    assert b.model_input_seed("bert_base") == b.model_input_seed("bert_base_full")
+    assert b.model_input_seed("bert_base") != b.model_input_seed("bert_large")
+    assert b.model_input_seed("bert_base") == b.model_input_seed("bert_base")
+
+
+def _fake_samples(times, maes):
+    return {"time_samples": list(times), "rounds_samples": [10] * len(times), "online_bytes_1p_samples": [100] * len(times),
+            "key_bytes_1p_samples": [1000] * len(times), "key_bytes_1p_l128_samples": [2000] * len(times),
+            "mae_all": list(maes), "max_err_all": [m * 10 for m in maes]}
+
+
+def test_fss_summary_uses_all_repeats_and_reports_spread():
+    import benchmark_fss_modes as b
+
+    st = b.summarize(_fake_samples([1.0, 2.0, 3.0, 4.0, 100.0], [1e-4, 2e-4, 3e-4, 4e-4, 5e-4]))
+    assert st["n_samples"] == 5 and st["time_s"] == 3.0
+    assert st["time_s_p25"] == 2.0 and st["time_s_p75"] == 4.0 and st["time_s_iqr"] == 2.0
+    assert st["mae"] == 3e-4 and st["mae_p10"] < st["mae"] < st["mae_p90"]
+    assert st["max_err"] == pytest.approx(5e-3)
+
+
+def test_fss_totals_named_extrapolated_unless_measured():
+    import benchmark_fss_modes as b
+
+    st = b.summarize(_fake_samples([2.0, 2.0, 2.0], [1e-4] * 3))
+    ex = b.add_totals(st, 12, None)
+    assert "total_time_s" not in ex and ex["total_time_s_extrapolated"] == 24.0 and not ex["measured"]
+    assert ex["total_rounds_extrapolated"] == 120
+    assert ex["latency_floor_s_extrapolated"]["wan"] == pytest.approx(120 * 0.04)
+    assert ex["key_transfer_s_extrapolated"]["lan_1gbps"] == pytest.approx(12 * 2000 * 8 / 1e9)
+    me = b.add_totals(st, 12, 12)
+    assert me["measured"] and me["total_time_s"] == 2.0 and me["block_time_s"] == pytest.approx(2.0 / 12)
+    assert "total_time_s_extrapolated" not in me
+
+
+def test_fss_merge_sessions_pools_samples():
+    import benchmark_fss_modes as b
+
+    def sess(t, m):
+        st = b.add_totals(b.summarize(_fake_samples(t, m)), 12, None)
+        st["n_layers"] = 12
+        return {"default": {"_env": {"cfg_hash": "h"}, "primitives": {}, "sublayers": {}, "models": {"bert_base": st}}}
+
+    out = b.merge_sessions([sess([1.0, 1.0], [1e-4, 1e-4]), sess([3.0, 3.0], [9e-4, 9e-4])])
+    st = out["default"]["models"]["bert_base"]
+    assert st["n_samples"] == 4 and len(st["mae_all"]) == 4 and st["time_s"] == 2.0
+    assert out["default"]["_env"]["sessions"] == 2
+
+
+def test_fss_variant_registry_and_apply_variant():
+    import benchmark_fss_modes as b
+    from prix.config import cfg
+
+    keys = b.all_variant_keys()
+    assert {"default", "sigma", "sigma_ext", "poly", "crypten"} <= set(keys)
+    try:
+        b.apply_variant("sigma_ext", fss_prg="chacha", fss_prg_rounds=20, prng="siphash24")
+        assert cfg.functions.inv_sqrt.method == "haar_scaled"
+        assert cfg.mpc.fss_prg == "chacha" and cfg.mpc.fss_prg_rounds == 20 and cfg.mpc.prng == "siphash24"
+    finally:
+        cfg.set_mode("default")
+        from prix.random import sync_prng_mode
+
+        sync_prng_mode()
+
+
+def test_real_weights_latency_floor_and_cli():
+    import real_weights as rw
+
+    assert rw.latency_floor(100)["wan"] == pytest.approx(4.0)
+    assert rw.latency_floor(100)["lan"] == pytest.approx(0.1)
