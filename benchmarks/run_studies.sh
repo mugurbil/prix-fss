@@ -32,7 +32,7 @@
 #                    extra openings, never use its timings), Clopper-Pearson CIs vs predictions   (~10-15 h)
 #   real_weights     real-checkpoint layers (warm-up + repeats, separate calibration data) and
 #                    the one-change-at-a-time attribution                                        (~6 h)
-#   network          run_network.sh: local / lan (1 ms, 1 Gbit/s) / lan10g / wan               (~8 h)
+#   network          run_network.sh: local / lan (0.2 ms RTT, 10 Gbit/s) / lan1g (1 ms, 1 Gbit/s) / wan  (~8 h)
 #   multihost        study 3: two-host 12-layer BERT-base over TCP+TLS. FULL needs RANK and PEERS
 #                    (run the same command on both hosts); SMOKE runs both ranks on loopback     (~1 h per host pair)
 #   tables           make_tables.py over $OUT (strict provenance guard), tables into $OUT/tables      (~10 s)

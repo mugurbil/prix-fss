@@ -128,6 +128,11 @@ def _replay_party(fused):
     )
 
 
+# The simulated dealer (TFP), an explicit opt-in: the fused randomness kernels and plaintext-weight
+# linear triples are TFP features (the default provider is the TTP).
+SIM = {"mpc.provider": "TFP", "mpc.simulated_dealer": True}
+
+
 def _run(mode, overrides=None, fused=None, world_size=2):
     with prix.cfg.temp_override({}):
         prix.cfg.load_config(mode)
@@ -151,10 +156,14 @@ class TestPreprocessingReplay(unittest.TestCase):
             self._check(_run(mode), mode)
 
     def test_fused_kernels(self):
-        r = _run("crypten", fused="1")
+        r = _run("crypten", SIM, fused="1")
         self._check(r, "crypten/fused")
         self.assertGreater(r["fused_replay"], 0, "fused pre-steps were not recomputed in replay")
-        self._check(_run("default", fused="mixed"), "default/mixed fused+host")
+        self._check(_run("default", SIM, fused="mixed"), "default/mixed fused+host")
+
+    def test_simulated_dealer(self):
+        for mode in ("default", "crypten"):
+            self._check(_run(mode, SIM), f"{mode}/TFP")
 
     def test_ttp(self):
         self._check(_run("crypten", {"mpc.provider": "TTP"}), "crypten/TTP")
@@ -219,6 +228,8 @@ class TestPreprocessingStrict(unittest.TestCase):
     def test_strict(self):
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("crypten")
+            for k, v in SIM.items():  # the weight-fingerprint check uses TFP plaintext-weight triples
+                setattr(prix.cfg, k, v)
             errs = prix.run(_strict_party, world_size=2, timeout=300)
         self.assertIn("call #1", errs.get("shape", ""))
         self.assertIn("not consumed", errs.get("leftover", ""))
