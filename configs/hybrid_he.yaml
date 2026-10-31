@@ -121,9 +121,13 @@ mpc:
   protocol: "fss"
   fss_bits: 48   # effective bit-width for FSS comparisons (SIGMA Sec. 5.4.1): exact for |x| < 2^(fss_bits-2), i.e. |x| < 2^30 at f=16; -24% PRG calls vs. 64
   he_linear: True # Hybrid HE-MPC linear layer evaluation via BFV homomorphic matmul (BOLT, IEEE S&P 2024; Cheetah, USENIX Security 2022)
-  he_backend: "auto" # Backend for homomorphic evaluation: auto (SEAL C++ if available, else bfv) | seal (Microsoft SEAL C++) | bfv (pure NumPy negacyclic NTT)
-  he_packing: "coefficient" # Homomorphic packing mode: coefficient (Cheetah/BOLT SIMD vector packing) | scalar (1 ct per scalar)
-  he_poly_degree: 1024 # Cyclotomic polynomial degree N over R_q = Z_q[X] / (X^N + 1)
+  he_backend: "auto" # auto | bfv (secure RNS-BFV, prix.he.bfv); seal = insecure TenSEAL toy, rejected
+  he_packing: "coefficient" # ignored: the RNS-BFV backend always uses coefficient packing (Cheetah-style)
+  he_poly_degree: 8192 # N of R_q = Z_q[X] / (X^N + 1); values below 8192 are raised to 8192 (128-bit security)
+  he_plain_bits: "auto" # plaintext modulus t = 2^l: auto = min(52, fss_bits - 3) under FSS, else 52
+  he_flood_bits: 80 # statistical flooding of every returned coefficient (>= 40)
+  he_weight_int_bits: 6 # public weight bound |W| < 2^6; the server raises if a weight exceeds it
+  # Models must be encrypted with .encrypt(src=1): rank 1 (the server) owns the weights.
 nn:
   dpsmpc:
     protocol: "layer_estimation"
