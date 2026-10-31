@@ -38,7 +38,7 @@ print(demo())
 ```
 
 > [!WARNING]
-> **Research prototype, not for real secrets.** Default settings use semi-honest security, simulated `TFP` dealing, and `SplitMix64` for fast benchmarking; cryptographic FSS PRGs (`mpc.fss_prg="aes"` or `"chacha"`), compare-view transcript auditing (`mpc.malicious_audit=True`), standalone offline dealing (`prix.dealer`), and 2PC BFV RLWE homomorphic triple generation (`prix.he`) are available via configuration. See [Security](docs/security.md).
+> **Research prototype, not for real secrets.** PriX is secure against semi-honest (honest-but-curious) parties only, with a trusted, non-colluding dealer. Default settings use simulated `TFP` dealing and `SplitMix64` for fast benchmarking; cryptographic FSS PRGs (`mpc.fss_prg="aes"` or `"chacha"`) and standalone offline dealing (`prix.dealer`) are available via configuration. Multi-host runs need `transport="tcp"` with mutual TLS (one certificate per rank, `CN=prix-rank-<r>`, or pinned fingerprints) and a random `session` secret. `prix.security.malicious_audit()` is a transcript *consistency check* for debugging; it does not protect against a malicious party. `prix.security.RSS3Share` (3-party replicated sharing) and the hybrid HE linear layers (`prix.he`) are experimental. See [Security](docs/security.md).
 
 ## Installation
 

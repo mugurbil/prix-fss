@@ -203,6 +203,7 @@ def _worker_audit_and_flash_and_rag():
 
 
 def _worker_rss3():
+    prix.security.enable_experimental_rss3()
     x_np = np.array([1.5, -2.0, 3.25], dtype=np.float32)
     y_np = np.array([2.0, -0.5, 4.0], dtype=np.float32)
     x_rss = prix.security.RSS3Share.share_from_plain(x_np, src=0)
