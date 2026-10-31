@@ -48,7 +48,7 @@ import prix.communicator as comm
 from prix import ringprobe
 from prix.config import cfg
 from prix.encoder import resolve_device, to_jax
-from prix.random import _get_aes_lib, _sm64_raw
+from prix.random import _require_aes, _sm64_raw, check_aes_rc
 
 DATATYPE = jnp.int64
 
@@ -145,36 +145,102 @@ def _prg2_u64(seeds: jnp.ndarray):
 _SEED_MASK = ~jnp.uint64(3)
 _TAU = (0x61707865, 0x3120646E, 0x79622D36, 0x6B206574)  # "expand 16-byte k"
 
+# ------------------------------------------------------------------------------
+# FSS tree-PRG selection (`cfg.mpc.fss_prg`), resolved to one concrete tag:
+#   "aes128-ni"  fixed-key AES-128 in Matyas-Meyer-Oseas mode, MMO_K(x) = AES_K(x) ^ x (a
+#                correlation-robust hash; `csrc/aes_prng.c`), 128-bit seeds;
+#   "chacha<r>"  one ChaCha block with r in {8, 12, 20} rounds, 128-bit seeds;
+#   "splitmix64" 62-bit seeds and an invertible mixer: NOT a PRG (a party can recover the other
+#                party's DPF key from the correction words); debugging only, refused by
+#                prix.init / the TTP / the dealer unless `cfg.mpc.allow_insecure_prng`.
+#   "auto" (default): "aes128-ni" on the CPU backend with AES-NI, else "chacha<fss_prg_rounds>".
+# Explicitly requesting AES when the AES-NI library is unavailable raises (no silent fallback);
+# on a non-CPU backend an explicit AES request runs the C kernels through host callbacks.
+# ------------------------------------------------------------------------------
+_FSS_PRG_ALIASES = {
+    "auto": "auto",
+    "aes": "aes128-ni",
+    "aes128": "aes128-ni",
+    "aes_ni": "aes128-ni",
+    "aes-ni": "aes128-ni",
+    "aes128-ni": "aes128-ni",
+    "aes128_ni": "aes128-ni",
+    "chacha": "chacha",
+    "chacha8": "chacha8",
+    "chacha12": "chacha12",
+    "chacha20": "chacha20",
+    "splitmix64": "splitmix64",
+    "splitmix": "splitmix64",
+}
+_CHACHA_ROUNDS_OK = (8, 12, 20)
+
 
 def _fss_prg_name() -> str:
-    return str(getattr(cfg.mpc, "fss_prg", "splitmix64")).lower()
+    return str(getattr(cfg.mpc, "fss_prg", "auto")).strip().lower()
+
+
+def _cfg_chacha_rounds() -> int:
+    r = int(getattr(cfg.mpc, "fss_prg_rounds", 12))
+    if r not in _CHACHA_ROUNDS_OK:
+        raise ValueError(f"cfg.mpc.fss_prg_rounds must be one of {_CHACHA_ROUNDS_OK}, got {r}")
+    return r
+
+
+def resolve_fss_prg_tag(raw=None, agreed: bool = True) -> str:
+    """Resolves a `cfg.mpc.fss_prg` value (default: the current one) to a concrete tag."""
+    from prix import random as _rnd
+
+    name = str(raw).strip().lower() if raw is not None else _fss_prg_name()
+    if name not in _FSS_PRG_ALIASES:
+        raise ValueError(f"unknown cfg.mpc.fss_prg {raw!r}; expected one of {sorted(set(_FSS_PRG_ALIASES.values()))}")
+    name = _FSS_PRG_ALIASES[name]
+    if name == "auto":
+        if agreed and _rnd._AGREED.get("fss_prg"):
+            return _rnd._AGREED["fss_prg"]
+        if _rnd._backend_is_cpu() and _rnd.aes_available():
+            return "aes128-ni"
+        return f"chacha{_cfg_chacha_rounds()}"
+    if name == "chacha":
+        return f"chacha{_cfg_chacha_rounds()}"
+    if name == "aes128-ni" and not _rnd.aes_available():
+        raise RuntimeError(
+            "cfg.mpc.fss_prg requests AES-128 but the AES-NI library is unavailable "
+            f"({_rnd._AES_ERROR or 'unknown reason'}); use fss_prg: 'chacha12' or 'auto'"
+        )
+    if name == "splitmix64":
+        _rnd.warn_once(
+            ("fss_prg", name),
+            "cfg.mpc.fss_prg = 'splitmix64' is NOT a PRG (62-bit seeds, invertible mixer): a party "
+            "can recover the other party's DPF key and the masked inputs; debugging only.",
+        )
+    return name
+
+
+def fss_prg_tag() -> str:
+    """The concrete FSS tree-PRG tag in effect now."""
+    return resolve_fss_prg_tag()
+
+
+_fss_prg_tag = fss_prg_tag  # backwards-compatible name
 
 
 def _use_aes_fss() -> bool:
-    if _fss_prg_name() not in ("aes128", "aes_ni", "aes"):
-        return False
-    if jax.default_backend() != "cpu":
-        return False
-    return bool(_get_aes_lib())
-
-
-def _fss_prg_tag() -> str:
-    if _use_aes_fss():
-        return "aes128"
-    name = _fss_prg_name()
-    if name in ("chacha", "aes128", "aes_ni", "aes"):
-        return f"chacha_{_chacha_rounds()}"
-    return "splitmix64"
+    return fss_prg_tag() == "aes128-ni"
 
 
 def _fss_jit(fn=None, *, static_argnames=(), eager_aes: bool = True):
     """
-    Per-PRG-tag `jax.jit` wrapper so dynamically toggling `cfg.mpc.fss_prg` (e.g. between
-    2-lane `'chacha'` and 2-lane `'aes128'`) or `cfg.mpc.fss_prg_rounds` always re-traces.
-    When `eager_aes=True` and `_use_aes_fss()` is active outside of a traced context, runs `f`
-    directly so the C AES-NI kernel reads XLA CPU buffers zero-copy without `pure_callback` copies.
+    `jax.jit` wrapper with one compiled variant per resolved (FSS PRG, stream PRG) tag pair, so
+    changing `cfg.mpc.fss_prg` / `fss_prg_rounds` / `prng` always re-traces.
+    With `eager_aes=True`, AES active and concrete (non-traced) arguments, runs `f` directly so
+    the C AES-NI kernels read the buffers without `pure_callback` copies. Use it only for
+    evaluation kernels whose body is dominated by one C call: kernels that also do a lot of
+    XLA work (the dealer key generators) must keep `eager_aes=False`, otherwise every jnp op of
+    their body is dispatched one by one.
     """
     import types
+
+    from prix.random import prng_tag
 
     def deco(f):
         cache = {}
@@ -183,12 +249,11 @@ def _fss_jit(fn=None, *, static_argnames=(), eager_aes: bool = True):
         def wrapper(*args, **kwargs):
             if eager_aes and _use_aes_fss() and (not args or not isinstance(args[0], jax.core.Tracer)):
                 return f(*args, **kwargs)
-            tag = _fss_prg_tag()
+            tag = (fss_prg_tag(), prng_tag())
             jf = cache.get(tag)
             if jf is None:
-                f_copy = types.FunctionType(
-                    f.__code__, f.__globals__, f"{f.__name__}_{tag}", f.__defaults__, f.__closure__
-                )
+                name = f"{f.__name__}_{tag[0]}_{tag[1]}".replace("-", "_")
+                f_copy = types.FunctionType(f.__code__, f.__globals__, name, f.__defaults__, f.__closure__)
                 jf = jax.jit(f_copy, static_argnames=static_argnames)
                 cache[tag] = jf
             return jf(*args, **kwargs)
@@ -200,11 +265,14 @@ def _fss_jit(fn=None, *, static_argnames=(), eager_aes: bool = True):
 
 def fss_prg_lanes():
     """2 if FSS seeds are 128-bit (ChaCha or AES-128 PRG), else 1 (62-bit SplitMix64 seeds)."""
-    return 2 if _fss_prg_name() in ("chacha", "aes128", "aes_ni", "aes") else 1
+    return 1 if fss_prg_tag() == "splitmix64" else 2
 
 
 def _chacha_rounds():
-    return int(getattr(cfg.mpc, "fss_prg_rounds", 12))
+    tag = fss_prg_tag()
+    if tag.startswith("chacha"):
+        return int(tag[len("chacha"):])
+    return _cfg_chacha_rounds()
 
 
 def _rotl32(x, n):
@@ -315,7 +383,7 @@ def _aes128_prg2_jax(seed):
     n = int(np.prod(rest)) if len(rest) > 0 else 1
 
     def _cb(s_np):
-        lib = _get_aes_lib()
+        lib = _require_aes()
         s = _c_u64(s_np, (2, n))
         sL = np.empty((2, n), dtype=np.uint64)
         tL = np.empty((n,), dtype=np.uint64)
@@ -344,7 +412,7 @@ def _aes128_prg4_jax(seed):
     n = int(np.prod(rest)) if len(rest) > 0 else 1
 
     def _cb(s_np):
-        lib = _get_aes_lib()
+        lib = _require_aes()
         s = _c_u64(s_np, (2, n))
         sL = np.empty((2, n), dtype=np.uint64)
         tL = np.empty((n,), dtype=np.uint64)
@@ -386,20 +454,20 @@ def _aes128_dpf_gen_jax(alpha, k0_0, k1_0, nbits: int):
     n = int(np.prod(rest)) if len(rest) > 0 else 1
 
     def _cb(a_np, k0_np, k1_np):
-        lib = _get_aes_lib()
+        lib = _require_aes()
         a = _c_u64(a_np, (n,))
         k0 = _c_u64(k0_np, (2, n))
         k1 = _c_u64(k1_np, (2, n))
         cw = np.empty((nbits, 2, n), dtype=np.uint64)
         u64_p = ctypes.POINTER(ctypes.c_uint64)
-        lib.prix_aes128_dpf_gen(
+        check_aes_rc(lib.prix_aes128_dpf_gen(
             a.ctypes.data_as(u64_p),
             k0.ctypes.data_as(u64_p),
             k1.ctypes.data_as(u64_p),
             cw.ctypes.data_as(u64_p),
             ctypes.c_size_t(n),
             ctypes.c_int(nbits),
-        )
+        ), "prix_aes128_dpf_gen")
         return cw.reshape((nbits, 2) + rest)
 
     if not isinstance(alpha, jax.core.Tracer):
@@ -428,13 +496,13 @@ def _aes128_dpf_eval_lt_jax(x, s_init, cw_all, party_id: int, nbits: int):
         cw_in = cw_b if cw_b.shape == (nbits, 2, n_elems) else cw_b.reshape(nbits, 2, n_elems)
 
     def _cb(x_np, s_np, cw_np):
-        lib = _get_aes_lib()
+        lib = _require_aes()
         xc = _c_u64(x_np)
         sc = _c_u64(s_np)
         cwc = _c_u64(cw_np)
         out = np.empty((m_queries, n_elems), dtype=np.uint64)
         u64_p = ctypes.POINTER(ctypes.c_uint64)
-        lib.prix_aes128_dpf_eval_lt(
+        check_aes_rc(lib.prix_aes128_dpf_eval_lt(
             xc.ctypes.data_as(u64_p),
             sc.ctypes.data_as(u64_p),
             cwc.ctypes.data_as(u64_p),
@@ -443,7 +511,7 @@ def _aes128_dpf_eval_lt_jax(x, s_init, cw_all, party_id: int, nbits: int):
             ctypes.c_size_t(n_elems),
             ctypes.c_int(party_id),
             ctypes.c_int(nbits),
-        )
+        ), "prix_aes128_dpf_eval_lt")
         return out.reshape(orig_shape)
 
     if not isinstance(x, jax.core.Tracer):
@@ -457,7 +525,7 @@ def _aes128_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits: int):
     n = int(np.prod(rest)) if len(rest) > 0 else 1
 
     def _cb(a_np, k0_np, k1_np):
-        lib = _get_aes_lib()
+        lib = _require_aes()
         a = _c_u64(a_np, (n,))
         k0 = _c_u64(k0_np, (2, n))
         k1 = _c_u64(k1_np, (2, n))
@@ -466,7 +534,7 @@ def _aes128_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits: int):
         gcw = np.empty((n,), dtype=np.int64)
         u64_p = ctypes.POINTER(ctypes.c_uint64)
         i64_p = ctypes.POINTER(ctypes.c_int64)
-        lib.prix_aes128_dcf_gen_arith(
+        check_aes_rc(lib.prix_aes128_dcf_gen_arith(
             a.ctypes.data_as(u64_p),
             k0.ctypes.data_as(u64_p),
             k1.ctypes.data_as(u64_p),
@@ -475,7 +543,7 @@ def _aes128_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits: int):
             gcw.ctypes.data_as(i64_p),
             ctypes.c_size_t(n),
             ctypes.c_int(nbits),
-        )
+        ), "prix_aes128_dcf_gen_arith")
         return cw.reshape((nbits, 2) + rest), vcw.reshape((nbits,) + rest), gcw.reshape(rest)
 
     if not isinstance(alpha, jax.core.Tracer):
@@ -491,7 +559,7 @@ def _aes128_dcf_eval_arith_jax(x, s_init, cw_all, v_cw_all, g_cw, party_id: int,
     n = int(np.prod(rest)) if len(rest) > 0 else 1
 
     def _cb(x_np, s_np, cw_np, vcw_np, gcw_np):
-        lib = _get_aes_lib()
+        lib = _require_aes()
         xc = _c_u64(x_np, (n,))
         sc = _c_u64(s_np, (2, n))
         cwc = _c_u64(cw_np, (nbits, 2, n))
@@ -500,7 +568,7 @@ def _aes128_dcf_eval_arith_jax(x, s_init, cw_all, v_cw_all, g_cw, party_id: int,
         out = np.empty((n,), dtype=np.int64)
         u64_p = ctypes.POINTER(ctypes.c_uint64)
         i64_p = ctypes.POINTER(ctypes.c_int64)
-        lib.prix_aes128_dcf_eval_arith(
+        check_aes_rc(lib.prix_aes128_dcf_eval_arith(
             xc.ctypes.data_as(u64_p),
             sc.ctypes.data_as(u64_p),
             cwc.ctypes.data_as(u64_p),
@@ -510,7 +578,7 @@ def _aes128_dcf_eval_arith_jax(x, s_init, cw_all, v_cw_all, g_cw, party_id: int,
             ctypes.c_size_t(n),
             ctypes.c_int(party_id),
             ctypes.c_int(nbits),
-        )
+        ), "prix_aes128_dcf_eval_arith")
         return out.reshape(rest)
 
     if not isinstance(x, jax.core.Tracer):
@@ -526,14 +594,14 @@ def _aes128_grotto_parities_jax(x_J, z_lo, s_init, cw_all, party_id: int, J: int
     out_dtype = jnp.bool_ if use_bool else jnp.uint64
 
     def _cb(xj_np, zlo_np, s_np, cw_np):
-        lib = _get_aes_lib()
+        lib = _require_aes()
         xjc = _c_u64(xj_np, (n,))
         zloc = _c_u64(zlo_np, (n,))
         sc = _c_u64(s_np, (2, n))
         cwc = _c_u64(cw_np, (J + j_depth, 2, n))
         out = np.empty((two_J, n), dtype=(np.bool_ if use_bool else np.uint64))
         u64_p = ctypes.POINTER(ctypes.c_uint64)
-        lib.prix_aes128_grotto_parities(
+        check_aes_rc(lib.prix_aes128_grotto_parities(
             xjc.ctypes.data_as(u64_p),
             zloc.ctypes.data_as(u64_p),
             sc.ctypes.data_as(u64_p),
@@ -544,7 +612,7 @@ def _aes128_grotto_parities_jax(x_J, z_lo, s_init, cw_all, party_id: int, J: int
             ctypes.c_int(J),
             ctypes.c_int(j_depth),
             ctypes.c_int(1 if use_bool else 0),
-        )
+        ), "prix_aes128_grotto_parities")
         return out
 
     if not isinstance(x_J, jax.core.Tracer):
@@ -876,6 +944,7 @@ def _ltz_abs_lt_combine_jit(x_share, x_hat, rA_share, w_share, z_both, is_rank0:
 
 @_fss_jit(
     static_argnames=("shape", "nbits", "mode", "is_rank0", "lanes"),
+    eager_aes=False,  # one fused program; the AES C kernels run through pure_callback
 )
 def _tfp_dcf_key_jit(
     c_glob, c0, c1, s_glob, s0, s1, shape, nbits: int, mode: str, is_rank0: bool, lanes: int = 1
@@ -1494,6 +1563,7 @@ def grotto_segment_parities_jit(
 
 @_fss_jit(
     static_argnames=("shape", "J", "j_depth", "mode", "is_rank0", "lanes"),
+    eager_aes=False,  # one fused program; the AES C kernels run through pure_callback
 )
 def _tfp_wave_key_jit(
     c_glob,
@@ -1829,7 +1899,7 @@ def _wave_bior_r2_jit(hat_4: jnp.ndarray, bvr_sh: jnp.ndarray, j_depth: int, is_
     return y_raw >> jnp.int64(j_depth)
 
 
-@_fss_jit(static_argnames=("shape", "j_depth", "is_rank0", "lanes", "with_msb"))
+@_fss_jit(static_argnames=("shape", "j_depth", "is_rank0", "lanes", "with_msb"), eager_aes=False)
 def _tfp_sigma_tr_key_jit(c_glob, c0, c1, s_glob, s0, s1, shape, j_depth: int, is_rank0: bool, lanes: int = 1,
                           with_msb: bool = False):
     """
