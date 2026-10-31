@@ -20,6 +20,8 @@ so two parties that send large messages to each other at the same time cannot de
 import collections
 import functools
 import hashlib
+import hmac
+import ipaddress
 import logging
 import os
 import selectors
@@ -36,18 +38,28 @@ from . import wire
 from .communicator import AsyncCommHandle, _logging
 from .distributed_communicator import DistributedCommunicator
 
-_MAGIC = b"PRIX\x01"
+_MAGIC = b"PRIX\x02"
 _TAG_MAGIC = b"PRIX_TAG\x01"
 _LEN = struct.Struct("<Q")
-_HELLO = struct.Struct("<5sI32s")  # magic, rank, session digest
+_NET_HDR = struct.Struct("<Qd")  # frame length, sender departure time (network emulation only)
+_HELLO = struct.Struct("<5sI16s")  # magic, claimed rank, client nonce
+_NONCE = 16
+_MAC = 32
 _MAX_MESSAGE = int(os.environ.get("PRIX_MAX_MESSAGE_BYTES", str(4 << 30)))
+# Upper bound on received-but-not-yet-consumed bytes per peer (frames are buffered until the
+# protocol asks for them). Exceeding it aborts the run instead of exhausting memory.
+_MAX_PEER_BUFFER = int(os.environ.get("PRIX_MAX_PEER_BUFFER_BYTES", str(16 << 30)))
+_RECV_CHUNK = 1 << 20  # frame buffers grow as data arrives, never ahead of it
+_MIN_SESSION_LEN = 16
 
 
 # Named profiles for `prix.run(..., network=...)` / `prix.init(..., network=...)`:
-# (one-way latency in ms, per-direction bandwidth in Mbit/s). WAN matches benchmarks/run_network.sh.
+# (one-way latency in ms, per-direction bandwidth in Mbit/s). LAN and WAN match the paper's
+# evaluation settings (LAN 0.2 ms RTT / 10 Gbit/s, WAN 40 ms RTT / 100 Mbit/s) and
+# benchmarks/run_network.sh.
 NETWORK_PROFILES = {
     "local": (None, None),  # loopback, no emulation
-    "lan": (0.5, 1000.0),   # 1 ms RTT, 1 Gbit/s
+    "lan": (0.1, 10000.0),  # 0.2 ms RTT, 10 Gbit/s
     "wan": (20.0, 100.0),   # 40 ms RTT, 100 Mbit/s
 }
 
@@ -89,6 +101,39 @@ def _net_emulation():
     return (float(lat or 0.0) / 1e3, (float(bw) * 1e6 / 8.0) if bw else float("inf"))
 
 
+@functools.lru_cache(maxsize=1)
+def _local_addresses():
+    """Addresses of this host (best effort, no network access beyond local resolution)."""
+    names = {"localhost", socket.gethostname(), socket.getfqdn()}
+    addrs = set()
+    for name in names:
+        try:
+            for info in socket.getaddrinfo(name, None):
+                addrs.add(info[4][0])
+        except OSError:
+            pass
+    return names | addrs
+
+
+def is_local_host(host, _local=None):
+    """True if `host` is a loopback address or one of this machine's own names / addresses."""
+    try:
+        if ipaddress.ip_address(host.split("%")[0]).is_loopback:
+            return True
+    except ValueError:
+        pass
+    if host in ("localhost",):
+        return True
+    local = _local if _local is not None else frozenset(_local_addresses())
+    if host in local:
+        return True
+    try:
+        return any(info[4][0] in local or ipaddress.ip_address(info[4][0].split("%")[0]).is_loopback
+                   for info in socket.getaddrinfo(host, None))
+    except (OSError, ValueError):
+        return False
+
+
 def parse_peers(peers):
     """Parses ["host:port", ...] (or a comma-separated string) into [(host, port), ...]."""
     if isinstance(peers, str):
@@ -104,39 +149,99 @@ def parse_peers(peers):
     return out
 
 
-def _tls_contexts(tls):
-    """Server and client SSL contexts for mutual TLS with a shared CA."""
-    certfile, keyfile, cafile = tls["certfile"], tls.get("keyfile"), tls["cafile"]
+def _tls_contexts(tls, rank=None):
+    """
+    Server and client SSL contexts for mutual TLS with a shared CA. `certfile` / `keyfile`
+    may contain "{rank}", which is replaced by this process's rank.
+    """
+    fmt = (lambda v: v.format(rank=rank) if (v is not None and rank is not None) else v)
+    certfile, keyfile, cafile = fmt(tls["certfile"]), fmt(tls.get("keyfile")), tls["cafile"]
     server = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH, cafile=cafile)
     server.load_cert_chain(certfile, keyfile)
     server.verify_mode = ssl.CERT_REQUIRED
     client = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=cafile)
     client.load_cert_chain(certfile, keyfile)
-    # Peers are pinned by the shared CA; hostnames are often bare IPs, so hostname checking
-    # is opt-in.
+    # Peers are pinned by the shared CA and bound to their rank by _verify_peer_cert (the
+    # certificate name or a pinned fingerprint); DNS hostname checking is optional on top.
     client.check_hostname = bool(tls.get("check_hostname", False))
     for ctx in (server, client):
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     return server, client
 
 
-class _Peer:
-    """One connection: outgoing buffer queue and incremental frame parser."""
+DEFAULT_PEER_NAME = "prix-rank-{rank}"
 
-    def __init__(self, rank, sock):
+
+def _cert_names(cert):
+    names = set()
+    for rdn in cert.get("subject", ()):
+        for key, value in rdn:
+            if key == "commonName":
+                names.add(value)
+    for kind, value in cert.get("subjectAltName", ()):
+        if kind in ("DNS", "URI"):
+            names.add(value)
+    return names
+
+
+def _verify_peer_cert(sock, rank, tls):
+    """
+    Binds an authenticated TLS peer to the rank it claims: its certificate must carry the
+    name tls["peer_name"].format(rank=rank) (default "prix-rank-{rank}") as CN or SAN, and,
+    if tls["fingerprints"] = {rank: sha256_hex} is given, match the pinned SHA-256 fingerprint.
+    Raises ssl.SSLError on mismatch. tls["verify_rank"] = False disables the check (not
+    recommended: any CA-signed participant could then impersonate any rank, e.g. the dealer).
+    """
+    if tls.get("verify_rank", True) is False:
+        return
+    der = sock.getpeercert(binary_form=True)
+    if not der:
+        raise ssl.SSLError(f"PriX TLS: rank {rank} presented no certificate")
+    fps = tls.get("fingerprints")
+    if fps:
+        expected = fps.get(rank, fps.get(str(rank)))
+        got = hashlib.sha256(der).hexdigest()
+        if expected is None or got != str(expected).replace(":", "").lower():
+            raise ssl.SSLError(f"PriX TLS: certificate fingerprint of rank {rank} does not match the pinned one")
+    template = tls.get("peer_name", DEFAULT_PEER_NAME)
+    if template:
+        want = template.format(rank=rank)
+        names = _cert_names(sock.getpeercert() or {})
+        if want not in names:
+            raise ssl.SSLError(
+                f"PriX TLS: certificate of the peer claiming rank {rank} is issued to {sorted(names)}, "
+                f"expected {want!r}"
+            )
+    elif not fps:
+        raise ssl.SSLError("PriX TLS: peer_name=None requires pinned `fingerprints`")
+
+
+class _Peer:
+    """
+    One connection: outgoing buffer queue and incremental frame parser.
+
+    Frame format: an 8-byte little-endian length, then (only when network emulation is on,
+    which both sides agree on through the session key) the sender's departure time as a
+    float64 `time.monotonic()` value, then the wire-encoded body.
+    """
+
+    def __init__(self, rank, sock, net=None):
         self.rank = rank
         self.sock = sock
+        self.net = net
         self.out = collections.deque()
-        self.ready = collections.deque()
-        self.ready_t = collections.deque()  # monotonic time each frame was fully received
-        self.tagged = {}  # seq_id -> (decoded_payload, t_recv, frame_len)
-        self.untagged = collections.deque()  # (decoded_payload, t_recv, frame_len)
+        self.tagged = {}  # seq_id -> (decoded_payload, t_deliver, frame_len)
+        self.untagged = collections.deque()  # (decoded_payload, t_deliver, frame_len)
+        self.buffered = 0  # bytes of received frames not yet consumed (plus the partial one)
         self.link_free = 0.0  # emulated link: time the incoming direction becomes idle
         self.eof = False
-        self._hdr = bytearray(_LEN.size)
+        self._hdr_size = _NET_HDR.size if net is not None else _LEN.size
+        self._hdr = bytearray(self._hdr_size)
         self._hdr_got = 0
         self._body = None
+        self._body_len = 0
         self._body_got = 0
+        self._t_depart = 0.0
 
     def wants_write(self):
         return bool(self.out)
@@ -154,24 +259,30 @@ class _Peer:
             else:
                 self.out[0] = buf[n:]
 
-    def _enqueue_frame(self, body, t_recv):
-        data = wire.decode(body)
-        if isinstance(data, tuple) and len(data) in (3, 4) and data[0] == _TAG_MAGIC:
-            t_eff = min(t_recv, data[3]) if len(data) == 4 and isinstance(data[3], float) else t_recv
-            self.tagged[data[1]] = (data[2], t_eff, len(body))
-        else:
-            self.untagged.append((data, t_recv, len(body)))
+    def _deliver_time(self, frame_len):
+        """Emulated arrival time, computed in arrival (= link) order when the frame completes."""
+        if self.net is None:
+            return 0.0
+        latency, rate = self.net
+        start = max(self._t_depart, self.link_free)
+        self.link_free = start + (frame_len + self._hdr_size) / rate
+        return self.link_free + latency
 
-    def has_tag(self, tag, net=None):
+    def _enqueue_frame(self, body):
+        t_deliver = self._deliver_time(len(body))
+        data = wire.decode(body)
+        if isinstance(data, tuple) and len(data) == 3 and data[0] == _TAG_MAGIC:
+            self.tagged[data[1]] = (data[2], t_deliver, len(body))
+        else:
+            self.untagged.append((data, t_deliver, len(body)))
+
+    def consumed(self, frame_len):
+        self.buffered -= frame_len
+
+    def has_tag(self, tag):
         if tag not in self.tagged:
             return False
-        if net is None:
-            return True
-        _, t_recv, frame_len = self.tagged[tag]
-        latency, rate = net
-        start = max(t_recv, self.link_free)
-        target = start + (frame_len + _LEN.size) / rate + latency
-        return time.monotonic() >= target
+        return self.net is None or time.monotonic() >= self.tagged[tag][1]
 
     def read_some(self):
         """Reads whatever is available without blocking and parses complete frames."""
@@ -180,6 +291,9 @@ class _Peer:
                 if self._body is None:
                     n = self.sock.recv_into(memoryview(self._hdr)[self._hdr_got :])
                 else:
+                    if self._body_got == len(self._body):  # grow only as data actually arrives
+                        grow = min(self._body_len - len(self._body), max(len(self._body), _RECV_CHUNK))
+                        self._body += bytes(grow)
                     n = self.sock.recv_into(memoryview(self._body)[self._body_got :])
             except (BlockingIOError, ssl.SSLWantReadError, ssl.SSLWantWriteError):
                 return
@@ -191,19 +305,29 @@ class _Peer:
             if self._body is None:
                 self._hdr_got += n
                 if self._hdr_got == len(self._hdr):
-                    length = _LEN.unpack(self._hdr)[0]
+                    if self.net is not None:
+                        length, self._t_depart = _NET_HDR.unpack(self._hdr)
+                    else:
+                        length = _LEN.unpack(self._hdr)[0]
                     if length > _MAX_MESSAGE:
                         raise ConnectionError(f"PriX TCP: message from rank {self.rank} is too large")
+                    if self.buffered + length > _MAX_PEER_BUFFER:
+                        raise ConnectionError(
+                            f"PriX TCP: rank {self.rank} has more than {_MAX_PEER_BUFFER} unconsumed bytes "
+                            "outstanding (PRIX_MAX_PEER_BUFFER_BYTES)"
+                        )
+                    self.buffered += length
                     self._hdr_got = 0
-                    self._body = bytearray(length)
+                    self._body_len = length
+                    self._body = bytearray(min(length, _RECV_CHUNK))
                     self._body_got = 0
                     if length == 0:
-                        self._enqueue_frame(self._body, time.monotonic())
+                        self._enqueue_frame(self._body)
                         self._body = None
             else:
                 self._body_got += n
-                if self._body_got == len(self._body):
-                    self._enqueue_frame(self._body, time.monotonic())
+                if self._body_got == self._body_len:
+                    self._enqueue_frame(self._body)
                     self._body = None
 
     def pending_tls(self):
@@ -260,19 +384,38 @@ class TCPCommunicator(DistributedCommunicator):
         if timeout is not None:
             self._TIMEOUT_S = float(timeout)
         session = session if session is not None else os.environ.get("PRIX_SESSION", "")
-        # Binds connections to this run: peers from another run on the same ports are rejected.
-        self._session = hashlib.sha256(
-            (str(session) + "|" + ",".join(f"{h}:{p}" for h, p in self.addresses)).encode()
+        session = str(session)
+        multi_host = not all(is_local_host(h) for h, _ in self.addresses)
+        if multi_host and len(session) < _MIN_SESSION_LEN:
+            raise ValueError(
+                "PriX TCP: multi-host runs need a random session secret shared by all processes "
+                f"(at least {_MIN_SESSION_LEN} characters), e.g. session=secrets.token_hex(16) or "
+                "the PRIX_SESSION environment variable. It authenticates every connection "
+                "(HMAC challenge-response) so that processes outside the run cannot join it."
+            )
+        self._net = _net_emulation()
+        if self._net is not None and multi_host:
+            raise ValueError(
+                "PriX TCP: network emulation (PRIX_NET_* / network=...) needs every peer on this host "
+                "(it compares time.monotonic() values across processes); emulate cross-host "
+                "networks with `tc netem` instead"
+            )
+        # Shared key binding connections to this run (secret, peer list and emulation settings;
+        # processes with different emulation settings would disagree on the frame format).
+        net_desc = "none" if self._net is None else f"{self._net[0]!r}/{self._net[1]!r}"
+        self._session_key = hashlib.sha256(
+            b"PRIX-session-v2|" + session.encode() + b"|"
+            + ",".join(f"{h}:{p}" for h, p in self.addresses).encode() + b"|" + net_desc.encode()
         ).digest()
         self.tls = tls
-        if tls is None and any(h not in ("127.0.0.1", "localhost", "::1") for h, _ in self.addresses):
+        if tls is None and multi_host:
             logging.warning(
                 "PriX TCP transport without TLS between hosts: traffic (including PRNG seeds, "
                 "dealer messages and output shares) is neither encrypted nor authenticated. "
                 "Pass tls={'certfile', 'keyfile', 'cafile'} for anything beyond experiments."
             )
         self._selector = selectors.DefaultSelector()
-        self._net = _net_emulation()
+        self._uplink_free = 0.0  # emulated: time this process's outgoing link becomes idle
         self._peers = {}
         self._seq_id = 0
         self._connect_all(total)
@@ -284,7 +427,7 @@ class TCPCommunicator(DistributedCommunicator):
 
     # ------------------------------------------------------------------ setup
     def _connect_all(self, total):
-        server_ctx, client_ctx = _tls_contexts(self.tls) if self.tls else (None, None)
+        server_ctx, client_ctx = _tls_contexts(self.tls, self.rank) if self.tls else (None, None)
         host, port = self.addresses[self.rank]
         bind_host = os.environ.get("PRIX_BIND_HOST", host)
         listener = socket.create_server((bind_host, port), reuse_port=False, backlog=total)
@@ -328,8 +471,15 @@ class TCPCommunicator(DistributedCommunicator):
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             if client_ctx is not None:
                 sock = client_ctx.wrap_socket(sock, server_hostname=self.addresses[dst][0])
+                _verify_peer_cert(sock, dst, self.tls)
             sock.settimeout(self._CONNECT_TIMEOUT_S)
-            sock.sendall(_HELLO.pack(_MAGIC, self.rank, self._session))
+            c_nonce = os.urandom(_NONCE)
+            sock.sendall(_HELLO.pack(_MAGIC, self.rank, c_nonce))
+            reply = self._recv_exact(sock, _NONCE + _MAC)
+            s_nonce, s_mac = reply[:_NONCE], reply[_NONCE:]
+            if not hmac.compare_digest(s_mac, self._hello_mac(b"S", c_nonce, s_nonce, self.rank, dst)):
+                raise ConnectionError(f"PriX TCP: rank {dst} failed session authentication")
+            sock.sendall(self._hello_mac(b"C", c_nonce, s_nonce, self.rank, dst))
             ack = self._recv_exact(sock, 1)
             if ack != b"\x01":
                 raise ConnectionError(f"PriX TCP: rank {dst} rejected the connection")
@@ -338,15 +488,30 @@ class TCPCommunicator(DistributedCommunicator):
             sock.close()
             raise
 
+    def _hello_mac(self, role, c_nonce, s_nonce, src, dst):
+        """HMAC-SHA256 under the session key over both nonces and both ranks."""
+        msg = role + c_nonce + s_nonce + struct.pack("<II", src, dst)
+        return hmac.new(self._session_key, msg, hashlib.sha256).digest()
+
     def _accept_hello(self, conn, server_ctx, expected):
         try:
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             conn.settimeout(10.0)
             if server_ctx is not None:
                 conn = server_ctx.wrap_socket(conn, server_side=True)
-            magic, src, session = _HELLO.unpack(self._recv_exact(conn, _HELLO.size))
-            if magic != _MAGIC or session != self._session or src not in expected:
+            magic, src, c_nonce = _HELLO.unpack(self._recv_exact(conn, _HELLO.size))
+            if magic != _MAGIC or src not in expected:
                 logging.warning(f"PriX TCP: rank {self.rank} rejected a connection (claimed rank {src})")
+                conn.close()
+                return None
+            if server_ctx is not None:
+                _verify_peer_cert(conn, src, self.tls)  # the certificate must belong to rank `src`
+            s_nonce = os.urandom(_NONCE)
+            conn.sendall(s_nonce + self._hello_mac(b"S", c_nonce, s_nonce, src, self.rank))
+            c_mac = self._recv_exact(conn, _MAC)
+            if not hmac.compare_digest(c_mac, self._hello_mac(b"C", c_nonce, s_nonce, src, self.rank)):
+                logging.warning(f"PriX TCP: rank {self.rank} rejected a connection claiming rank {src} "
+                                "(wrong session secret)")
                 conn.sendall(b"\x00")
                 conn.close()
                 return None
@@ -375,7 +540,7 @@ class TCPCommunicator(DistributedCommunicator):
                 sock.setsockopt(socket.SOL_SOCKET, opt, 8 << 20)
             except OSError:
                 pass
-        peer = _Peer(rank, sock)
+        peer = _Peer(rank, sock, self._net)
         self._peers[rank] = peer
         self._selector.register(sock, selectors.EVENT_READ, peer)
 
@@ -405,18 +570,29 @@ class TCPCommunicator(DistributedCommunicator):
             peer.read_some()
 
     def _kv_put(self, src, dst, payload, tag=None):
-        if tag is not None:
-            if self._net is not None:
-                wrapped = (_TAG_MAGIC, tag, payload, time.monotonic())
-            else:
-                wrapped = (_TAG_MAGIC, tag, payload)
-        else:
-            wrapped = payload
+        wrapped = (_TAG_MAGIC, tag, payload) if tag is not None else payload
         parts = wire.encode(wrapped)
+        body_len = sum(len(p) for p in parts)
         peer = self._peer(dst)
-        peer.out.append(_LEN.pack(sum(len(p) for p in parts)))
+        if self._net is not None:
+            # Every frame carries its departure time; this process's uplink is shared by all
+            # destinations, so back-to-back frames (e.g. a dealer broadcast) queue behind each other.
+            latency, rate = self._net
+            t_depart = max(time.monotonic(), self._uplink_free)
+            self._uplink_free = t_depart + (body_len + _NET_HDR.size) / rate
+            peer.out.append(_NET_HDR.pack(body_len, t_depart))
+            hdr = _NET_HDR.size
+        else:
+            peer.out.append(_LEN.pack(body_len))
+            hdr = _LEN.size
         peer.out.extend(p if isinstance(p, memoryview) else memoryview(p) for p in parts)
+        self._account_send(dst, payload, wire_bytes=body_len + hdr)
         self._pump_once()
+        # Whatever is still queued must not alias buffers the caller may modify later.
+        if peer.out:
+            for i, buf in enumerate(peer.out):
+                if isinstance(buf, memoryview) and not buf.readonly:
+                    peer.out[i] = memoryview(bytes(buf))
 
     def _kv_get(self, src, dst, tag=None):
         peer = self._peer(src)
@@ -434,26 +610,24 @@ class TCPCommunicator(DistributedCommunicator):
 
         self._progress(ready, self._TIMEOUT_S)
         if tag is not None:
-            payload, t_recv, frame_len = peer.tagged.pop(tag)
+            payload, t_deliver, frame_len = peer.tagged.pop(tag)
         else:
-            payload, t_recv, frame_len = peer.untagged.popleft()
+            payload, t_deliver, frame_len = peer.untagged.popleft()
+        peer.consumed(frame_len)
 
         if self._net is not None:
-            # Loopback delivery is ~instant, so t_recv stands in for the send time. The frame
-            # occupies the emulated link for size / bandwidth after the link is free, then
-            # propagates for `latency`.
-            latency, rate = self._net
-            start = max(t_recv, peer.link_free)
-            peer.link_free = start + (frame_len + _LEN.size) / rate
-            target = peer.link_free + latency
+            # t_deliver was fixed when the frame arrived: departure time (sender clock; all
+            # peers are on this host), queued behind earlier frames on the link, plus
+            # serialization and propagation delay.
             while True:  # keep our own outgoing data moving while we wait
                 for p in self._peers.values():
                     p.flush_some()
                     p.read_some()
-                rem = target - time.monotonic()
+                rem = t_deliver - time.monotonic()
                 if rem <= 0:
                     break
                 time.sleep(min(rem, 2e-4))
+        self._account_wait(src)
         return payload
 
     def _peer(self, rank):
@@ -547,7 +721,7 @@ class TCPCommunicator(DistributedCommunicator):
         def _is_ready():
             self._pump_once()
             return all(
-                r == self.rank or self._peer(r).has_tag(seq_id, self._net)
+                r == self.rank or self._peer(r).has_tag(seq_id)
                 for r in range(self.world_size)
             )
 
@@ -585,7 +759,7 @@ class TCPCommunicator(DistributedCommunicator):
         def _is_ready():
             self._pump_once()
             return all(
-                r == self.rank or self._peer(r).has_tag(seq_id, self._net)
+                r == self.rank or self._peer(r).has_tag(seq_id)
                 for r in range(self.world_size)
             )
 
@@ -612,7 +786,7 @@ class TCPCommunicator(DistributedCommunicator):
 
             def _is_ready():
                 self._pump_once()
-                return self._peer(src).has_tag(seq_id, self._net)
+                return self._peer(src).has_tag(seq_id)
 
             if async_op:
                 return AsyncCommHandle(_do_wait, _is_ready)
@@ -640,7 +814,7 @@ class TCPCommunicator(DistributedCommunicator):
         def _is_ready():
             self._pump_once()
             return all(
-                r == self.rank or self._peer(r).has_tag(seq_id, self._net)
+                r == self.rank or self._peer(r).has_tag(seq_id)
                 for r in range(self.world_size)
             )
 

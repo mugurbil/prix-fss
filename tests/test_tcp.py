@@ -64,8 +64,8 @@ def _make_certs(tmp, n):
             "-subj", f"/CN=prix-rank-{i}")
         run("x509", "-req", "-in", f"p{i}.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
             "-CAcreateserial", "-out", f"p{i}.pem", "-days", "1", "-extfile", "leaf.ext")
-    # All processes share one cert/key in this test; real deployments give each its own.
-    return {"certfile": os.path.join(tmp, "p0.pem"), "keyfile": os.path.join(tmp, "p0.key"),
+    # One certificate per rank (CN=prix-rank-<r>); "{rank}" is filled in by each process.
+    return {"certfile": os.path.join(tmp, "p{rank}.pem"), "keyfile": os.path.join(tmp, "p{rank}.key"),
             "cafile": os.path.join(tmp, "ca.pem")}
 
 
@@ -118,7 +118,7 @@ class TestTCPTransport(unittest.TestCase):
     @unittest.skipIf(shutil.which("openssl") is None, "openssl CLI not available")
     def test_mutual_tls(self):
         with tempfile.TemporaryDirectory() as tmp:
-            tls = _make_certs(tmp, 1)
+            tls = _make_certs(tmp, 2)
             _check(self, prix.run(_workload, world_size=2, mode="crypten", transport="tcp",
                                   tls=tls, timeout=300))
 

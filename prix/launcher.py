@@ -237,6 +237,111 @@ def _apply_process_env(env):
         jax.config.update("jax_platforms", env["JAX_PLATFORMS"])
 
 
+# ==============================================================================
+# Optional core pinning: every local process (parties, TTP / dealer, evaluators) gets a
+# disjoint set of CPUs, so parties sharing one host do not compete for the same cores and
+# per-party CPU time is comparable to a deployment on separate machines.
+# ==============================================================================
+
+_TRUE = ("1", "true", "yes", "on")
+
+
+def _pin_requested(pin_cores):
+    if pin_cores is None:
+        pin_cores = os.environ.get("PRIX_PIN_CORES", "")
+    if isinstance(pin_cores, str):
+        return pin_cores.strip().lower() in _TRUE
+    if isinstance(pin_cores, (list, tuple)):
+        return True
+    return bool(pin_cores)
+
+
+def plan_cpu_sets(n_procs, pin_cores=None, cores_per_process=None, available=None):
+    """
+    Disjoint CPU sets for `n_procs` local processes, or None when pinning is off.
+
+    `pin_cores` is True / False, None (read PRIX_PIN_CORES), or an explicit list with one CPU
+    list per process. By default the CPUs this process may use are split evenly (rank order:
+    parties, then TTP, then evaluators); `cores_per_process` (or PRIX_PIN_CORES_PER_PROCESS)
+    caps each set. Raises ValueError when there are fewer CPUs than processes.
+    """
+    if not _pin_requested(pin_cores):
+        return None
+    if isinstance(pin_cores, (list, tuple)):
+        sets = [sorted(int(c) for c in cs) for cs in pin_cores]
+        if len(sets) < n_procs:
+            raise ValueError(f"pin_cores lists {len(sets)} CPU sets for {n_procs} processes")
+        flat = [c for cs in sets[:n_procs] for c in cs]
+        if len(flat) != len(set(flat)) or any(not cs for cs in sets[:n_procs]):
+            raise ValueError("pin_cores CPU sets must be non-empty and disjoint")
+        return sets[:n_procs]
+    if available is None:
+        if not hasattr(os, "sched_getaffinity"):
+            raise RuntimeError("core pinning needs os.sched_setaffinity (Linux)")
+        available = os.sched_getaffinity(0)
+    cpus = sorted(available)
+    if len(cpus) < n_procs:
+        raise ValueError(f"core pinning: {len(cpus)} CPUs available for {n_procs} processes")
+    per = len(cpus) // n_procs
+    cap = cores_per_process or int(os.environ.get("PRIX_PIN_CORES_PER_PROCESS", "0") or 0)
+    if cap:
+        per = min(per, int(cap))
+    return [cpus[i * per : (i + 1) * per] for i in range(n_procs)]
+
+
+def _pinning_env(cpus):
+    """Environment that sizes intra-op thread pools to a pinned CPU set."""
+    n = str(len(cpus))
+    flags = os.environ.get("XLA_FLAGS", "")
+    flags = " ".join(f for f in flags.split() if not f.startswith(("intra_op_parallelism_threads",
+                                                                   "--xla_cpu_multi_thread_eigen")))
+    return {
+        "PRIX_PINNED_CPUS": ",".join(str(c) for c in cpus),
+        "PRIX_INTRA_OP_THREADS": n,
+        # XLA's CPU client sizes its thread pool from the affinity mask; Eigen / OpenMP / BLAS
+        # pools are capped explicitly.
+        "XLA_FLAGS": (flags + f" --xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads={n}").strip(),
+        "OMP_NUM_THREADS": n,
+        "MKL_NUM_THREADS": n,
+        "OPENBLAS_NUM_THREADS": n,
+        "TF_NUM_INTRAOP_THREADS": n,
+        "TF_NUM_INTEROP_THREADS": "1",
+    }
+
+
+def _apply_pinning(cpus):
+    """Pins the calling process (before it initializes JAX) and caps its thread pools."""
+    if not cpus:
+        return
+    os.sched_setaffinity(0, set(cpus))
+    os.environ.update(_pinning_env(cpus))
+
+
+def runtime_env():
+    """
+    Effective process placement of the calling process, for benchmark metadata:
+    pinned CPU set (from PRIX_PIN_CORES / `pin_cores=`), intra-op thread settings and the
+    affinity mask actually in force.
+    """
+    try:
+        affinity = sorted(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        affinity = None
+    pinned = os.environ.get("PRIX_PINNED_CPUS")
+    return {
+        "pinned": bool(pinned),
+        "pinned_cpus": [int(c) for c in pinned.split(",")] if pinned else None,
+        "affinity": affinity,
+        "n_cpus": len(affinity) if affinity is not None else os.cpu_count(),
+        "intra_op_threads": int(os.environ["PRIX_INTRA_OP_THREADS"]) if os.environ.get("PRIX_INTRA_OP_THREADS") else None,
+        "XLA_FLAGS": os.environ.get("XLA_FLAGS", ""),
+        "OMP_NUM_THREADS": os.environ.get("OMP_NUM_THREADS"),
+        "transport": os.environ.get("PRIX_TRANSPORT", "tcp"),
+        "net_latency_ms": os.environ.get("PRIX_NET_LATENCY_MS") or None,
+        "net_bandwidth_mbps": os.environ.get("PRIX_NET_BANDWIDTH_MBPS") or None,
+    }
+
+
 class MultiProcessLauncher:
     """Launches MPC parties, optional TTP server, and optional Fission Evaluator servers."""
 
@@ -253,6 +358,7 @@ class MultiProcessLauncher:
         transport=None,
         tls=None,
         dealer=None,
+        pin_cores=None,
     ):
         # Support both (world_size, evaluator_size, run_process_fn, fn_args)
         # and (world_size, run_process_fn, fn_args, cfg_file) signatures
@@ -296,6 +402,9 @@ class MultiProcessLauncher:
 
         ttp_count = 1 if init_ttp else 0
         total_ranks = world_size + ttp_count + evaluator_size
+        # Disjoint CPU sets per process (rank order), or None when pinning is off.
+        self.cpu_sets = plan_cpu_sets(total_ranks, pin_cores)
+        cpu_of = (lambda r: self.cpu_sets[r]) if self.cpu_sets else (lambda r: None)
 
         mailbox = [ctx.Queue() for _ in range(total_ranks)]
         barrier = ctx.Barrier(world_size)
@@ -373,7 +482,7 @@ class MultiProcessLauncher:
                     self._result_send if rank == 0 else None,
                     shared,
                 ),
-                kwargs={"proc_env": proc_env},
+                kwargs={"proc_env": proc_env, "cpus": cpu_of(rank)},
             )
             self.processes.append(process)
 
@@ -395,7 +504,7 @@ class MultiProcessLauncher:
                     None,
                     shared,
                 ),
-                kwargs={"proc_env": helper_env},
+                kwargs={"proc_env": helper_env, "cpus": cpu_of(ttp_rank)},
             )
 
         for i in range(evaluator_size):
@@ -417,7 +526,7 @@ class MultiProcessLauncher:
                     None,
                     shared,
                 ),
-                kwargs={"proc_env": helper_env},
+                kwargs={"proc_env": helper_env, "cpus": cpu_of(evaluator_rank)},
             )
             self.eval_processes.append(process)
 
@@ -436,7 +545,9 @@ class MultiProcessLauncher:
         result_queue=None,
         shared=None,
         proc_env=None,
+        cpus=None,
     ):
+        _apply_pinning(cpus)
         _apply_process_env(proc_env)
         if isinstance(run_process_fn, bytes):
             run_process_fn = pickle.loads(run_process_fn)
@@ -573,14 +684,17 @@ def run(
     tls=None,
     network=None,
     dealer=None,
+    pin_cores=None,
     **kwargs,
 ):
     """
     Runs `fn(*args, **kwargs)` across `world_size` MPC parties and returns rank 0's result.
 
-    `network` emulates a network between the local processes (TCP transport): "lan" (0.5 ms
-    one-way, 1 Gbit/s), "wan" (20 ms one-way, 100 Mbit/s), or (latency_ms, bandwidth_mbps).
+    `network` emulates a network between the local processes (TCP transport): "lan" (0.1 ms
+    one-way, 10 Gbit/s), "wan" (20 ms one-way, 100 Mbit/s), or (latency_ms, bandwidth_mbps).
     Every message waits for its propagation delay and serialization time; no root or `tc` needed.
+    `pin_cores=True` (or PRIX_PIN_CORES=1) gives every local process a disjoint CPU set and
+    sizes its intra-op thread pools accordingly (see `plan_cpu_sets`, `runtime_env`).
     `dealer=prix.dealer.Job(trace, n)` adds an offline dealer process that generates and sends
     each party its preprocessing bundles (`prix.dealer.receive_setup()` / `receive()`).
 
@@ -610,6 +724,7 @@ def run(
         transport=transport,
         tls=tls,
         dealer=dealer,
+        pin_cores=pin_cores,
     )
     from prix.communicator.tcp_communicator import network_env
 

@@ -126,6 +126,9 @@ def profile(sync=True):
     old_verbose, old_sync = Communicator.is_verbose(), Communicator.sync_before_timing
     Communicator.set_verbosity(True)
     Communicator.sync_before_timing = bool(sync)
+    if not hasattr(c, "comm_wire_bytes"):
+        c.reset_communication_stats()
+    c.begin_round_window()
     rounds0, bytes0, comm0 = c.comm_rounds, c.comm_bytes, c.comm_time
     prof = _Profile()
     t0 = time.perf_counter()

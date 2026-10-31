@@ -340,31 +340,39 @@ class MicroBatchPipeline:
 
 
 def benchmark_overlap(
-    fn_sync: Callable[[], None],
-    fn_pipelined: Callable[[], None],
+    fn_sync: Callable[[], object],
+    fn_pipelined: Callable[[], object],
     warmup: int = 2,
     repeat: int = 5,
 ) -> dict:
     """
     Compares wall-clock time between synchronous and pipelined/overlapped execution.
-    Returns a dictionary of metrics: sync_time, pipelined_time, speedup, time_saved.
+    `fn_sync` / `fn_pipelined` should return their outputs (Arrays, JAX arrays or nested
+    lists/tuples/dicts of them): every timed call waits for the device work producing them
+    (`block_until_ready`) before the clock is read, so asynchronously dispatched work cannot
+    fall outside the timed window. Returns sync_time_s, pipelined_time_s, speedup, time_saved_s.
     """
+    from prix.communicator.communicator import _block_until_ready
+
+    def _run(fn):
+        _block_until_ready(fn())
+
     # Warmup
     for _ in range(warmup):
-        fn_sync()
-        fn_pipelined()
+        _run(fn_sync)
+        _run(fn_pipelined)
 
     comm.get().barrier()
     t0 = time.monotonic()
     for _ in range(repeat):
-        fn_sync()
+        _run(fn_sync)
     comm.get().barrier()
     sync_time = (time.monotonic() - t0) / repeat
 
     comm.get().barrier()
     t1 = time.monotonic()
     for _ in range(repeat):
-        fn_pipelined()
+        _run(fn_pipelined)
     comm.get().barrier()
     pipe_time = (time.monotonic() - t1) / repeat
 
