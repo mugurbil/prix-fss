@@ -1,3 +1,4 @@
+\PassOptionsToPackage{hyphens}{url}
 \documentclass[letterpaper,twocolumn,10pt]{article}
 \usepackage{usenix2019_v3}
 \usepackage{amsmath,amssymb,amsfonts}
@@ -5,12 +6,14 @@
 \usepackage{multirow}
 \usepackage{graphicx}
 \usepackage{xcolor}
+\usepackage{url}
 \usepackage{hyperref}
 \usepackage{listings}
 \usepackage{tikz}
 \usetikzlibrary{shapes.geometric, arrows.meta, positioning, fit, calc}
 
 \makeatletter
+\g@addto@macro{\UrlBreaks}{\UrlOrds\do\/\do-\do.\do_}
 \setlength{\@fptop}{0pt}
 \makeatother
 
@@ -145,10 +148,12 @@ As summarized in Figure~\ref{fig:teaser}, PriX accelerates Transformer blocks by
 
 \begin{lstlisting}[style=pythonstyle, caption={Minimal private transformer evaluation in PriX.}, label={lst:minimal}]
 import prix, numpy as np
-prix.init(mode="default")  # Select protocol preset
-model = prix.nn.from_pytorch(torch_model).encrypt(src=0)
-x = prix.array(np.random.randn(1, 16, 768).astype(np.float32), src=1)
-y = model(x).reconstruct()  # Joint private inference
+prix.init(mode="default")  # Select preset
+model = prix.nn.from_pytorch(torch_model)
+model = model.encrypt(src=0)
+x = prix.array(
+    np.random.randn(1, 16, 768), src=1)
+y = model(x).reconstruct()  # Joint inference
 \end{lstlisting}
 
 %======================================================================
@@ -176,8 +181,10 @@ PriX provides the first unified runtime compiling all these paradigms alongside 
 \subsection{Fixed-Point Arithmetic and Secret Sharing}
 Real-valued tensors $x \in \mathbb{R}^{d_1 \times \dots \times d_k}$ are mapped into the ring $\Zring$ using a fixed-point scaling factor $S = 2^f$ (with default precision $f = 16$ bits):
 \begin{equation}
-    \mathsf{Encode}(x) = \lfloor x \cdot 2^f \rceil \bmod 2^{64}, \qquad
-    \mathsf{Decode}(\hat{x}) = \frac{\mathsf{Signed}_{64}(\hat{x})}{2^f}.
+\begin{aligned}
+    \mathsf{Encode}(x) &= \lfloor x \cdot 2^f \rceil \bmod 2^{64}, \\
+    \mathsf{Decode}(\hat{x}) &= \frac{\mathsf{Signed}_{64}(\hat{x})}{2^f}.
+\end{aligned}
 \end{equation}
 PriX maintains two secret-sharing representations across $N$ parties (typically $N=2$):
 \begin{itemize}
@@ -221,14 +228,15 @@ Let $f \in C^2[x_k, x_{k+1}]$ and let $p_k(x)$ be its degree-1 Chebyshev minimax
 \end{equation}
 \end{lemma}
 
-\begin{theorem}[Absence of Compounding Representation Drift]
+\begin{theorem}[Representation Drift Immunity]
 \label{thm:compounding}
-Consider an $L$-layer transformer with residual connections $x_{\ell+1} = x_\ell + F(x_\ell)$. If the non-linear activation approximations satisfy $\mathbb{E}[\tilde{F}(x) - F(x)] = 0$ with bounded variance $\operatorname{Var}(\tilde{F} - F) \le \sigma_\epsilon^2$ (as guaranteed by Lemma~\ref{lem:zero_mean} under Remez minimax splines), the expected activation scale satisfies:
+Consider an $L$-layer transformer with residual connections $x_{\ell+1} = x_\ell + F(x_\ell)$.
+If activation approximations satisfy $\mathbb{E}[\tilde{F}(x) - F(x)] = 0$ and have bounded variance $\operatorname{Var}(\tilde{F} - F) \le \sigma_\epsilon^2$ (guaranteed by Lemma~\ref{lem:zero_mean} for Remez minimax splines), the expected activation scale satisfies:
 \begin{equation}
     \mathbb{E}[x_L] = \mathbb{E}[x_0] + \sum_{\ell=0}^{L-1} \mathbb{E}[F(x_\ell)],
 \end{equation}
 bounding error drift to $O(\sqrt{L} \sigma_\epsilon)$.
-Conversely, under filter-bank wavelets with non-zero mean bias $\mu \ne 0$, error accumulates exponentially: $|\mathbb{E}[\tilde{x}_L] - \mathbb{E}[x_L]| = \Omega((1 + \mu)^L - 1)$, triggering representation collapse to uniform guessing across deep architectures ($L \ge 12$).
+Conversely, under filter-bank wavelets with non-zero mean bias $\mu \ne 0$, error accumulates exponentially as $|\mathbb{E}[\tilde{x}_L] - \mathbb{E}[x_L]| = \Omega((1 + \mu)^L - 1)$, triggering representation collapse across deep architectures ($L \ge 12$).
 \end{theorem}
 
 \subsection{Multi-Window Range Extension and Sub-ULP Alignment}
@@ -236,7 +244,10 @@ Conversely, under filter-bank wavelets with non-zero mean bias $\mu \ne 0$, erro
 In deep transformers, intermediate LayerNorm and RMSNorm input variances span a broad dynamic range ($x \in [2^{-16}, 2^{12})$).
 To cover this domain without inflating table size, PriX partitions the domain into four non-overlapping scale windows indexed by exponent $e \in \{20, 12, 6, 0\}$:
 \begin{equation}
-    [2^{-16}, 2^{-8}) \cup [2^{-8}, 16.0) \cup [16.0, 1024.0) \cup [1024.0, 4096.0).
+\begin{aligned}
+    &[2^{-16}, 2^{-8}) \cup [2^{-8}, 16.0) \\
+    &\quad \cup [16.0, 1024.0) \cup [1024.0, 4096.0).
+\end{aligned}
 \end{equation}
 This formulation provides two critical numerical guarantees:
 \begin{enumerate}
@@ -331,8 +342,8 @@ PriX provides:
 \centering
 \resizebox{0.92\textwidth}{!}{%
 \begin{tikzpicture}[
-    node distance=0.28cm,
-    layer/.style={rectangle, rounded corners=3pt, draw=black!75, thick, minimum width=15.8cm, minimum height=1.35cm},
+    node distance=0.32cm,
+    layer/.style={rectangle, rounded corners=3pt, draw=black!75, thick, minimum width=15.8cm, minimum height=1.65cm},
     subbox1/.style={rectangle, rounded corners=2pt, draw=black!55, fill=white, text width=3.10cm, minimum height=0.68cm, inner sep=2pt, align=center, font=\footnotesize},
     subbox2/.style={rectangle, rounded corners=2pt, draw=black!55, fill=white, text width=2.60cm, minimum height=0.68cm, inner sep=2pt, align=center, font=\footnotesize},
     subbox3/.style={rectangle, rounded corners=2pt, draw=black!55, fill=white, text width=3.45cm, minimum height=0.72cm, inner sep=2pt, align=center, font=\footnotesize},
@@ -341,35 +352,35 @@ PriX provides:
 ]
     % Layer 1: API
     \node[layer, fill=blue!8] (l1) {};
-    \node[anchor=north west, font=\small\bfseries, text=blue!70!black] at ($(l1.north west)+(0.35,-0.14)$) {1. Researcher API \& Model Layer};
-    \node[subbox1, anchor=north] at ($(l1.center)+(-5.775, 0.30)$) {\texttt{prix.array} /\\ \texttt{.reconstruct()}};
-    \node[subbox1, anchor=north] at ($(l1.center)+(-1.925, 0.30)$) {\texttt{from\_pytorch} /\\ \texttt{from\_jax}};
-    \node[subbox1, anchor=north] at ($(l1.center)+(1.925, 0.30)$) {\texttt{prix.init(mode)}\\ Protocol Presets};
-    \node[subbox1, anchor=north] at ($(l1.center)+(5.775, 0.30)$) {\texttt{prix.dealer}\\ Masked Weights};
+    \node[anchor=north west, font=\small\bfseries, text=blue!70!black] at ($(l1.north west)+(0.35,-0.12)$) {1. Researcher API \& Model Layer};
+    \node[subbox1, anchor=south] at ($(l1.south)+(-5.775, 0.14)$) {\texttt{prix.array} /\\ \texttt{.reconstruct()}};
+    \node[subbox1, anchor=south] at ($(l1.south)+(-1.925, 0.14)$) {\texttt{from\_pytorch} /\\ \texttt{from\_jax}};
+    \node[subbox1, anchor=south] at ($(l1.south)+(1.925, 0.14)$) {\texttt{prix.init(mode)}\\ Protocol Presets};
+    \node[subbox1, anchor=south] at ($(l1.south)+(5.775, 0.14)$) {\texttt{prix.dealer}\\ Masked Weights};
 
     % Layer 2: Protocol Engine
     \node[layer, fill=teal!8, below=of l1] (l2) {};
-    \node[anchor=north west, font=\small\bfseries, text=teal!70!black] at ($(l2.north west)+(0.35,-0.14)$) {2. Unified MPC \& FSS Engine};
-    \node[subbox2, anchor=north] at ($(l2.center)+(-6.10, 0.30)$) {\textbf{Default / Wave}:\\ Spline / $\text{bior}(5,3)$ LUT};
-    \node[subbox2, anchor=north] at ($(l2.center)+(-3.05, 0.30)$) {\textbf{SIGMA}: DPF +\\ $\Pi^{\text{ARS}}$ Truncation};
-    \node[subbox2, anchor=north] at ($(l2.center)+(0.0, 0.30)$) {\textbf{Curl}: Wavelet\\ + $\mathsf{TruncPr}$};
-    \node[subbox2, anchor=north] at ($(l2.center)+(3.05, 0.30)$) {\textbf{SHAFT / Poly}:\\ Fourier / Poly};
-    \node[subbox2, anchor=north] at ($(l2.center)+(6.10, 0.30)$) {\textbf{CrypTen}: Limit\\ / NR / Taylor};
+    \node[anchor=north west, font=\small\bfseries, text=teal!70!black] at ($(l2.north west)+(0.35,-0.12)$) {2. Unified MPC \& FSS Engine};
+    \node[subbox2, anchor=south] at ($(l2.south)+(-6.10, 0.14)$) {\textbf{Default / Wave}:\\ Spline / $\text{bior}(5,3)$ LUT};
+    \node[subbox2, anchor=south] at ($(l2.south)+(-3.05, 0.14)$) {\textbf{SIGMA}: DPF +\\ $\Pi^{\text{ARS}}$ Truncation};
+    \node[subbox2, anchor=south] at ($(l2.south)+(0.0, 0.14)$) {\textbf{Curl}: Wavelet\\ + $\mathsf{TruncPr}$};
+    \node[subbox2, anchor=south] at ($(l2.south)+(3.05, 0.14)$) {\textbf{SHAFT / Poly}:\\ Fourier / Poly};
+    \node[subbox2, anchor=south] at ($(l2.south)+(6.10, 0.14)$) {\textbf{CrypTen}: Limit\\ / NR / Taylor};
 
     % Layer 3: Compiler Fusion
-    \node[layer, fill=orange!10, minimum height=1.50cm, below=of l2] (l3) {};
-    \node[anchor=north west, font=\small\bfseries, text=orange!75!black] at ($(l3.north west)+(0.35,-0.14)$) {3. Compiled Local Protocol Steps};
-    \node[subbox3, anchor=north] at ($(l3.center)+(-5.775, 0.45)$) {Exact Limb GEMM\\ FP64 / TPU Int8};
-    \node[subbox3, anchor=north] at ($(l3.center)+(-1.925, 0.45)$) {Fused Kogge--Stone\\ SPK Carry Rounds};
-    \node[subbox3, anchor=north] at ($(l3.center)+(1.925, 0.45)$) {Fused DPF/DCF Tree\\ + Grotto Prefix Parity};
-    \node[subbox3, anchor=north] at ($(l3.center)+(5.775, 0.45)$) {Fused Wavelet Gather\\ + Truncation Steps};
+    \node[layer, fill=orange!10, below=of l2] (l3) {};
+    \node[anchor=north west, font=\small\bfseries, text=orange!75!black] at ($(l3.north west)+(0.35,-0.12)$) {3. Compiled Local Protocol Steps};
+    \node[subbox3, anchor=south] at ($(l3.south)+(-5.775, 0.14)$) {Exact Limb GEMM\\ FP64 / TPU Int8};
+    \node[subbox3, anchor=south] at ($(l3.south)+(-1.925, 0.14)$) {Fused Kogge--Stone\\ SPK Carry Rounds};
+    \node[subbox3, anchor=south] at ($(l3.south)+(1.925, 0.14)$) {Fused DPF/DCF Tree\\ + Grotto Prefix Parity};
+    \node[subbox3, anchor=south] at ($(l3.south)+(5.775, 0.14)$) {Fused Wavelet Gather\\ + Truncation Steps};
 
     % Layer 4: Transports
     \node[layer, fill=purple!8, below=of l3] (l4) {};
-    \node[anchor=north west, font=\small\bfseries, text=purple!75!black] at ($(l4.north west)+(0.35,-0.14)$) {4. Runtime, Async Collectives \& Transports};
-    \node[subbox4, anchor=north] at ($(l4.center)+(-5.10, 0.30)$) {Peer-to-Peer TCP (+TLS)\\ Pickle-Free Framing};
-    \node[subbox4, anchor=north] at ($(l4.center)+(0.0, 0.30)$) {Async Collectives \&\\ Micro-Batch Pipelining};
-    \node[subbox4, anchor=north] at ($(l4.center)+(5.10, 0.30)$) {User-Space Network\\ Emulation (LAN/WAN)};
+    \node[anchor=north west, font=\small\bfseries, text=purple!75!black] at ($(l4.north west)+(0.35,-0.12)$) {4. Runtime, Async Collectives \& Transports};
+    \node[subbox4, anchor=south] at ($(l4.south)+(-5.10, 0.14)$) {Peer-to-Peer TCP (+TLS)\\ Pickle-Free Framing};
+    \node[subbox4, anchor=south] at ($(l4.south)+(0.0, 0.14)$) {Async Collectives \&\\ Micro-Batch Pipelining};
+    \node[subbox4, anchor=south] at ($(l4.south)+(5.10, 0.14)$) {User-Space Network\\ Emulation (LAN/WAN)};
 
     \draw[arrow] (l1.south) -- (l2.north);
     \draw[arrow] (l2.south) -- (l3.north);
@@ -433,7 +444,7 @@ Table~\ref{tab:all_hardware_llm} and Figure~\ref{fig:crypten_speedups} (in Appen
     \item \textbf{CPU Speedup:} PriX outperforms CrypTen in \cpuNumFaster{} of \cpuNumConfigs{} configurations on CPU, achieving geometric mean speedups of \textbf{\cpuLlmSpeedupGeomean$\times$} (\textbf{\cpuLlmOnlineSpeedupGeomean$\times$} online-only; range \cpuLlmSpeedupMin$\times$--\cpuLlmSpeedupMax$\times$).
     \item \textbf{Tesla T4 GPU Speedup:} PriX is faster in \gpuNumFaster{} of \gpuNumConfigs{} configurations, yielding a geometric mean speedup of \textbf{\gpuLlmSpeedupGeomean$\times$} (\textbf{\gpuLlmOnlineSpeedupGeomean$\times$} online-only; reaching \gpuLlmSpeedupMax$\times$ on \texttt{BertTiny} in \texttt{shaft}).
     \item \textbf{A100 GPU Speedup:} PriX achieves a geometric mean speedup of \textbf{\aLlmSpeedupGeomean$\times$} (\textbf{\aLlmOnlineSpeedupGeomean$\times$} online-only; reaching \aLlmSpeedupMax$\times$ on \texttt{BertTiny} in \texttt{shaft}).
-\end{itemize}\end{itemize}
+\end{itemize}
 
 \paragraph{Private Training Step Benchmarks.}
 Beyond inference, we benchmark private training steps comparing PriX's secret-shared autograd against CrypTen's backward pass on Logistic Regression and a 2-layer MLP.
@@ -449,12 +460,12 @@ As shown in Table~\ref{tab:training}, PriX executes private training steps \text
 \subsection{Function Secret Sharing and Wavelet Protocols}
 \label{sec:eval_fss}
 
-\begin{figure}[t]
+\begin{figure*}[t]
 \centering
-\includegraphics[width=0.72\textwidth]{figures/fig4_fss_landscape.pdf}
+\includegraphics[width=0.92\textwidth]{figures/fig4_fss_landscape.pdf}
 \caption{Protocol trade-off space on a \texttt{BERT-base} block ($d=768$, $L=16$). X-axis: communication rounds; Y-axis: online communication traffic (2-party MB); bubble area: offline preprocessing key size.}
 \label{fig:fss_landscape}
-\end{figure}
+\end{figure*}
 
 Table~\ref{tab:fss_summary} and Figure~\ref{fig:fss_landscape} compare the FSS and wavelet protocol landscape on a \texttt{BERT-base} block:
 \begin{itemize}
@@ -479,31 +490,28 @@ Table~\ref{tab:fss_summary} and Figure~\ref{fig:fss_landscape} compare the FSS a
 \subsection{Network Latency Scaling: Local, LAN, and WAN}
 \label{sec:eval_net}
 
-
-
 Figure~\ref{fig:network_scaling} and Table~\ref{tab:net} evaluate protocol performance across simulated network environments using PriX's socket emulator:
 \begin{itemize}
     \item On local loopback, protocols avoiding FSS tree expansion (such as Curl at 1.52\,s and SHAFT at 1.72\,s) exhibit lower local compute overhead. However, on distributed networks (LAN and WAN), round complexity rapidly dominates: Wave variants and PriX \texttt{default} scale substantially better (\NetPriXdefaultLocalS\,s local and \NetPriXdefaultWanS\,s WAN), achieving $4.0\times$ faster execution than SHAFT (41.30\,s) on WAN.
-    \item On high-latency WAN, regular \texttt{sigma} (86 rounds) incurs \NetSigmaWanS\,s per block; extending the interval table (\texttt{sigma\_ext}, 78 rounds) reduces this to \NetSigmaExtWanS\,s, while PriX \texttt{default} (72 rounds) delivers the lowest latency among 2PC protocols at \NetPriXdefaultWanS\,s.
+    \item On high-latency WAN, extending the interval table (\texttt{sigma\_ext}, 78 rounds) incurs \NetSIGMAextLNWanS\,s per block, while PriX \texttt{default} (72 rounds) delivers the lowest latency among 2PC protocols at \NetPriXdefaultWanS\,s.
 \end{itemize}
 
 \begin{table}[t]
 \centering
 \caption{Network latency scaling for one \texttt{BERT-base} block across protocol presets under Local, LAN, and WAN emulation. Note that SIGMA is evaluated with extended LayerNorm (\texttt{sigma\_ext}); published baseline SIGMA has higher block error (0.0017) and 86 rounds (Table~\ref{tab:fss_summary}).}
 \label{tab:net}
-\footnotesize
-\input{tables/net}
+\resizebox{\columnwidth}{!}{\input{tables/net}}
 \end{table}
 
 \subsection{Modern Architectures, Real Checkpoints, and Sparse MoE}
 \label{sec:eval_real_weights}
 
-\begin{figure}[t]
+\begin{figure*}[t]
 \centering
 \includegraphics[width=0.88\textwidth]{figures/fig6_real_weights.pdf}
 \caption{Accuracy heatmap across real Hugging Face model checkpoints (Layer 6 output Normalized MAE, green indicates high fidelity $nMAE < 0.05$, red indicates numerical divergence).}
 \label{fig:real_weights_heatmap}
-\end{figure}
+\end{figure*}
 
 To evaluate numerical robustness beyond synthetic distributions, we benchmark real weights from Hugging Face: \texttt{Qwen/Qwen3-0.6B}, \texttt{HuggingFaceTB/SmolLM2-135M}, \texttt{google/gemma-3-270m}, \texttt{google/gemma-2-2b}, and \texttt{google/vit-base-patch16-224} (Figure~\ref{fig:real_weights_heatmap}), as well as the sparse MoE model \texttt{moonshotai/Moonlight-16B-A3B} (Table~\ref{tab:moe} and Table~\ref{tab:real_weights_moe}).
 
@@ -514,19 +522,18 @@ Figure~\ref{fig:real_weights_heatmap} presents the results:
     \item \textbf{Sparse MoE:} On \texttt{Moonlight-16B-A3B} (Table~\ref{tab:real_weights_moe}), CrypTen (0.026 MAE, 0.738 nMAE) outperforms Curl (0.553 MAE, 15.99 nMAE) because Curl's fixed-interval polynomial wavelets explode on wide hidden-state ranges, whereas CrypTen's Newton-Raphson division covers a wider interval. SHAFT diverges immediately ($\text{nMAE} \approx 2 \times 10^9$) and regular SIGMA wraps around. Both are vastly inferior to PriX \texttt{default} (0.0012 MAE, 0.033 nMAE, 49.9\,s).
 \end{itemize}
 
-\begin{table}[t]
+\begin{table*}[t]
 \centering
 \caption{Inference latency for one Mixture-of-Experts layer across routing strategies.}
 \label{tab:moe}
 \resizebox{\textwidth}{!}{\input{tables/moe}}
-\end{table}
+\end{table*}
 
 \begin{table}[t]
 \centering
 \caption{Private layer evaluation on real checkpoints of \texttt{Moonlight-16B-A3B} MoE.}
 \label{tab:real_weights_moe}
-\footnotesize
-\input{tables/real_weights_moe}
+\resizebox{\columnwidth}{!}{\input{tables/real_weights_moe}}
 \end{table}
 
 \subsection{Downstream Task Accuracy on Deep Transformers}
@@ -575,8 +582,10 @@ PriX demonstrates that unifying modern MPC and FSS protocols under an optimizing
 By combining XLA kernel fusion, exact limb-decomposed ring GEMM, and comprehensive protocol coverage, PriX provides a foundation for private Transformer research.
 PriX will be released as an open-source library under the MIT license upon publication.
 
+{\sloppy
 \bibliographystyle{plain}
 \bibliography{references}
+}
 
 \clearpage
 \appendix
@@ -595,8 +604,10 @@ The carry generation is formulated via Set-Propagate-Kill (SPK) signals~\cite{da
 \end{equation}
 Over $\log_2 64 = 6$ tree rounds with stride $s = 2^r$ ($r \in \{0, \dots, 5\}$), the bit-vectors are updated via parallel-prefix Kogge--Stone recurrence:
 \begin{equation}
-    S^{(r+1)} = S^{(r)} \oplus \big(P^{(r)} \wedge (S^{(r)} \ll s)\big), \qquad
-    P^{(r+1)} = P^{(r)} \wedge (P^{(r)} \ll s).
+\begin{aligned}
+    S^{(r+1)} &= S^{(r)} \oplus \big(P^{(r)} \wedge (S^{(r)} \ll s)\big), \\
+    P^{(r+1)} &= P^{(r)} \wedge (P^{(r)} \ll s).
+\end{aligned}
 \end{equation}
 In each round, the two AND gates are evaluated simultaneously in 1 communication round via binary Beaver triples.
 In PriX, the local state transitions between rounds are fused into a single compiled XLA kernel (\texttt{\_spk\_step\_fused}), eliminating host dispatch overhead.
@@ -635,7 +646,10 @@ Similarly, $\operatorname{reciprocal}$ and $\operatorname{log}$ over $[0.1, 50]$
 \paragraph{Multi-Window Range Extension and Sub-ULP Alignment (\texttt{[20, 12, 6, 0]}).}
 To cover the wide dynamic range of intermediate LayerNorm and RMSNorm variances ($x \in [2^{-16}, 2^{12})$) at table resolution $J = 12$ ($4096$ knots), PriX partitions the domain into four non-overlapping scale windows indexed by exponent $e \in \{20, 12, 6, 0\}$:
 \begin{equation}
-    [2^{-16}, 2^{-8}) \cup [2^{-8}, 16.0) \cup [16.0, 1024.0) \cup [1024.0, 4096.0).
+\begin{aligned}
+    &[2^{-16}, 2^{-8}) \cup [2^{-8}, 16.0) \\
+    &\quad \cup [16.0, 1024.0) \cup [1024.0, 4096.0).
+\end{aligned}
 \end{equation}
 This scale selection satisfies two numerical properties critical to deep Transformer fidelity:
 \begin{enumerate}
@@ -643,12 +657,12 @@ This scale selection satisfies two numerical properties critical to deep Transfo
     \item \emph{Exact 1-ULP Fixed-Point Resolution Alignment:} At fixed-point precision $f = 16$ ($\text{1 ULP} = 2^{-16}$), a $J = 12$ table with scale exponent $e$ has bin step $\Delta x = 2^{J - e} / 2^J = 2^{-e}$. Choosing $e = 20$ aligns the finest window $[2^{-16}, 2^{-8})$ so that its upper bound $B_0 = 2^{12 - 20} = 2^{-8}$ is resolved into $4096$ bins of width $2^{-20}$ (covering every distinct fixed-point value in $[2^{-16}, 2^{-8})$ without wasting table capacity on sub-ULP fractional indices that cannot be represented in $\Zring$ at $f = 16$).
 \end{enumerate}
 
-\begin{table}[t]
+\begin{table*}[t]
 \centering
 \caption{Chebyshev minimax equioscillation vs.\ PyWT filter-bank LUTs: numerical fidelity and latency across table bit allocations ($J$). Minimax equioscillation allows compressing table sizes by $4\times$ ($J=12 \to 10$ for inverse square root; $J=8 \to 6$ for reciprocal and logarithm) while eliminating boundary singularity errors and unlocking a $4.73\times$ speedup in Round 1 normalization latency.}
 \label{tab:minimax_compression}
 \resizebox{\textwidth}{!}{\input{tables/minimax_compression}}
-\end{table}
+\end{table*}
 
 \subsection{Local, Probabilistic, and Deterministic Truncation Paradigms}
 \label{app:truncation}
@@ -683,7 +697,7 @@ Outgoing frames carry monotonically increasing sequence tags (\texttt{\_TAG\_MAG
 Building on non-blocking collectives, \texttt{prix.pipeline} provides \texttt{PipelinedLinearExecutor} and \texttt{MicroBatchPipeline}:
 \begin{itemize}
     \item \textbf{Two-Round Double-Buffered Linear Execution:} When evaluating linear projections $Y_k = X_k W^T + b$ across micro-batches $k \in \{1, \dots, M\}$, \texttt{PipelinedLinearExecutor} overlaps the network transfer of micro-batch $k$'s Round 1 Beaver difference $(\epsilon_k, \delta_k)$ and micro-batch $k-2$'s Round 2 probabilistic truncation opening ($\mathsf{TruncPr}$) with the local XLA limb-GEMM execution of micro-batch $k-1$.
-    \item \textbf{Hybrid Micro-Batch Scheduling:} When wrapping a full transformer block via \texttt{MicroBatchPipeline(num\_microbatches=M).run(model, x)}, PriX automatically pipelines all \texttt{nn.Linear} projections across $M$ micro-batches while keeping elementwise nonlinearities ($\operatorname{GeLU}$, $\operatorname{LayerNorm}$, $\operatorname{Softmax}$) batch-fused across the full tensor, avoiding any increase in nonlinearity round trips.
+    \item \textbf{Hybrid Micro-Batch Scheduling:} When wrapping a full transformer block via \texttt{MicroBatchPipeline(num\_microbatches=M)}\allowbreak\texttt{.run(model, x)}, PriX automatically pipelines all \texttt{nn.Linear} projections across $M$ micro-batches while keeping elementwise nonlinearities ($\operatorname{GeLU}$, $\operatorname{LayerNorm}$, $\operatorname{Softmax}$) batch-fused across the full tensor, avoiding any increase in nonlinearity round trips.
 \end{itemize}
 
 \subsection{Intra-Party Multi-Accelerator Scaling and Cloud Deployment}
@@ -753,6 +767,7 @@ Tables~\ref{tab:all_hardware_llm} and~\ref{tab:all_hardware_ops} provide complet
 \label{fig:network_scaling}
 \end{figure*}
 
+\clearpage
 %======================================================================
 \section{Function Secret Sharing and Truncation Ablations}
 \label{app:fss_ablation}
@@ -760,27 +775,28 @@ Tables~\ref{tab:all_hardware_llm} and~\ref{tab:all_hardware_ops} provide complet
 
 Tables~\ref{tab:wave_primitives}--\ref{tab:wave_trunc_ablation} present fine-grained FSS primitive costs, key sizes, and truncation ablations.
 
-\begin{table}[t]
+\begin{table*}[t]
 \centering
 \caption{Microbenchmarks of FSS primitives on CPU: communication rounds, traffic, key sizes, and execution latency.}
 \label{tab:wave_primitives}
 \resizebox{\textwidth}{!}{\input{tables/fss_primitives}}
-\end{table}
+\end{table*}
 
-\begin{table}[t]
+\begin{table*}[t]
 \centering
 \caption{Offline preprocessing key sizes per layer across model configurations ($\lambda = 128$).}
 \label{tab:keysize}
 \resizebox{\textwidth}{!}{\input{tables/fss_keysize}}
-\end{table}
+\end{table*}
 
-\begin{table}[t]
+\begin{table*}[t]
 \centering
 \caption{Ablation of deterministic vs.\ probabilistic truncation across FSS modes on \texttt{BERT-base}.}
 \label{tab:wave_trunc_ablation}
 \resizebox{\textwidth}{!}{\input{tables/fss_trunc_ablation}}
-\end{table}
+\end{table*}
 
+\clearpage
 %======================================================================
 \section{Accuracy, Modern Architectures, and Failure Attribution}
 \label{app:accuracy_attr}
@@ -788,35 +804,35 @@ Tables~\ref{tab:wave_primitives}--\ref{tab:wave_trunc_ablation} present fine-gra
 
 Tables~\ref{tab:accuracy}--\ref{tab:attr} detail synthetic accuracy sweeps, modern Transformer architectures, real checkpoint evaluations, and root-cause failure attribution.
 
-\begin{table}[t]
+\begin{table*}[t]
 \centering
 \caption{Numerical precision sweep across primitives: Mean Absolute Error (MAE) and maximum error vs.\ 64-bit float ground truth.}
 \label{tab:accuracy}
 \resizebox{\textwidth}{!}{\input{tables/accuracy}}
-\end{table}
+\end{table*}
 
-\begin{table}[t]
+\begin{table*}[t]
 \centering
 \caption{Benchmark latency and numerical error on modern open architectures (Gemma 3, Gemma 2, Qwen3, SmolLM2, and ViT-B/16).}
 \label{tab:modern}
 \resizebox{\textwidth}{!}{\input{tables/modern}}
-\end{table}
+\end{table*}
 
-\begin{table}[t]
+\begin{table*}[t]
 \centering
 \caption{Full evaluation on real Hugging Face model checkpoints (Layer 6 output MAE and normalized error).}
 \label{tab:real_weights}
 \resizebox{\textwidth}{!}{\input{tables/real_weights}}
-\end{table}
+\end{table*}
 
-\begin{table}[t]
+\begin{table*}[t]
 \centering
-\footnotesize
 \caption{Failure attribution analysis for real-checkpoint evaluation: identifying the architectural causes of out-of-domain failures.}
 \label{tab:attr}
-\input{tables/attribution}
-\end{table}
+\resizebox{\textwidth}{!}{\input{tables/attribution}}
+\end{table*}
 
+\clearpage
 %======================================================================
 \section{Cryptographic PRG Overhead, Ring Width, and Dealer Benchmarks}
 \label{app:prg_ring}
@@ -828,22 +844,24 @@ Tables~\ref{tab:prg}--\ref{tab:dealer} detail the computational cost of cryptogr
 \centering
 \caption{Performance overhead of cryptographic PRNGs (ChaCha8, ChaCha12, ChaCha20) vs.\ SplitMix64 on FSS tree expansion.}
 \label{tab:prg}
-\input{tables/prg}
+\resizebox{\columnwidth}{!}{\input{tables/prg}}
 \end{table}
 
 \begin{table}[t]
 \centering
 \caption{Ring width sweep: comparing arithmetic validity and error bounds over $\mathbb{Z}_{2^{32}}$ vs.\ $\mathbb{Z}_{2^{64}}$.}
 \label{tab:ring_sweep}
-\input{tables/ring_sweep}
+\resizebox{\columnwidth}{!}{\input{tables/ring_sweep}}
 \end{table}
 
-\begin{table}[t]
+\begin{table*}[t]
 \centering
 \caption{Offline dealer performance: bundle generation time, file sizes, and TCP distribution latency.}
 \label{tab:dealer}
 \resizebox{\textwidth}{!}{\input{tables/dealer}}
-\end{table}
+\end{table*}
+
+\clearpage
 
 %======================================================================
 \section{Ethics Considerations}
