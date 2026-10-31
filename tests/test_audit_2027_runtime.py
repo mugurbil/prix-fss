@@ -453,42 +453,22 @@ def _spec_party(gamma, same_draft):
     prompt = prix.cryptensor(rng.standard_normal((1, 2, dim)).astype(np.float32) * 0.5)
     ref, _ = nn.generate_cached(target, prompt, new_tokens=5, embed_fn=embed_fn)
 
-    # Log every value opened through the communicator during speculative decoding. Masked
-    # openings (Beaver / FSS / circuit) are uniformly random 64-bit words; anything that is
-    # small is a genuine plaintext opening.
-    c = prix.comm.get()
+    # Log every plaintext opening during speculative decoding. Every decoded opening goes
+    # through Array.reconstruct (get_plain_text is an alias); masked protocol openings
+    # (Beaver, FSS, truncation) use raw reveals of uniformly masked values instead.
     opened = []
-    orig_all_reduce, orig_reduce = c.all_reduce, c.reduce
+    orig_reconstruct = prix.Array.reconstruct
 
-    def _log(res):
-        vals = res if isinstance(res, list) else [res]
-        for v in vals:
-            a = np.asarray(v).astype(np.int64).reshape(-1)
-            if a.size and np.all(np.abs(a) < 2**40):
-                opened.append(a.copy())
-        return res
+    def reconstruct(self, dst=None, async_op=False):
+        out = orig_reconstruct(self, dst=dst, async_op=async_op)
+        opened.append(np.asarray(out).reshape(-1).copy())
+        return out
 
-    def all_reduce(array, op="sum", batched=False, async_op=False):
-        res = orig_all_reduce(array, op=op, batched=batched, async_op=async_op)
-        if async_op:
-            w = res._wait_fn
-            res._wait_fn = lambda: _log(w())
-            return res
-        return _log(res)
-
-    def reduce(array, dst, op="sum", batched=False, async_op=False):
-        res = orig_reduce(array, dst, op=op, batched=batched, async_op=async_op)
-        if async_op:
-            w = res._wait_fn
-            res._wait_fn = lambda: _log(w())
-            return res
-        return _log(res) if res is not None else res
-
-    c.all_reduce, c.reduce = all_reduce, reduce
+    prix.Array.reconstruct = reconstruct
     try:
         toks, stats = nn.speculative_decode(target, draft, prompt, new_tokens=5, embed_fn=embed_fn, gamma=gamma)
     finally:
-        c.all_reduce, c.reduce = orig_all_reduce, orig_reduce
+        prix.Array.reconstruct = orig_reconstruct
     return np.asarray(ref), np.asarray(toks), stats, opened
 
 
@@ -496,14 +476,14 @@ class TestSpeculativeDecoding(unittest.TestCase):
     def _check(self, gamma, same_draft):
         ref, toks, stats, opened = prix.run(_spec_party, gamma, same_draft, world_size=2, timeout=1200)
         np.testing.assert_array_equal(toks, ref)
-        f = prix.cfg.encoder.precision_bits
-        # Expected plaintext openings: the first token, then per verification step n_acc
-        # (precision 0) and the emitted tokens (accepted + bonus, precision f). Nothing else
-        # (in particular no draft token) may be opened.
+        # Expected plaintext openings: the first token, then per verification step n_acc and the
+        # emitted tokens (accepted + bonus). Nothing else (in particular no draft token).
         n_steps = stats["target_forward_passes"] - 1
         self.assertEqual(len(opened), 1 + 2 * n_steps, f"unexpected plaintext openings: {opened}")
-        emitted = np.concatenate([o for i, o in enumerate(opened) if i == 0 or i % 2 == 0])
-        np.testing.assert_array_equal(np.rint(emitted / 2.0**f).astype(np.int64), ref.reshape(-1))
+        n_accs = [int(np.rint(o[0])) for o in opened[1::2]]
+        self.assertEqual(sum(n_accs), stats["draft_accepted"])
+        emitted = np.concatenate([opened[0]] + opened[2::2])
+        np.testing.assert_array_equal(np.rint(emitted).astype(np.int64), ref.reshape(-1))
         return stats
 
     def test_rejected_drafts_are_never_opened(self):
@@ -518,15 +498,22 @@ class TestSpeculativeDecoding(unittest.TestCase):
 class _CacheProbe:
     """Wraps a CachedDecoderLM and records the cache length at every call."""
 
-    def __init__(self, model, log, name):
+    def __init__(self, model, log, name, corrupt_every=0):
         self.model, self.log, self.name = model, log, name
+        self.corrupt_every, self.calls = corrupt_every, 0
 
     def init_cache(self):
         return self.model.init_cache()
 
     def __call__(self, x, kv_cache=None, start_pos=None):
         self.log.append((self.name, kv_cache.seq_len(0), int(x.shape[1])))
-        return self.model(x, kv_cache=kv_cache, start_pos=start_pos)
+        out = self.model(x, kv_cache=kv_cache, start_pos=start_pos)
+        self.calls += 1
+        if self.corrupt_every and self.calls % self.corrupt_every == 0:
+            # Force a wrong proposal now and then, so drafts are partially accepted.
+            wrong = (int(np.argmax(np.asarray(out[0, -1]))) + 1) % out.shape[-1]
+            out = out.at[:, -1, wrong].add(1e3)
+        return out
 
 
 class TestDraftCacheRollback(unittest.TestCase):
@@ -536,7 +523,7 @@ class TestDraftCacheRollback(unittest.TestCase):
 
         vocab, dim = 12, 8
         target = nn.CachedDecoderLM(vocab_size=vocab, dim=dim, n_layers=1, n_heads=2, ffn_dim=16)
-        draft = nn.CachedDecoderLM(vocab_size=vocab, dim=dim, n_layers=1, n_heads=2, ffn_dim=16)
+        draft = target  # same weights (own cache): proposals agree unless corrupted
         table = np.random.default_rng(0).standard_normal((vocab, dim)).astype(np.float32)
 
         def embed_fn(ids):
@@ -544,11 +531,12 @@ class TestDraftCacheRollback(unittest.TestCase):
 
         log = []
         toks, stats = nn.speculative_decode(
-            _CacheProbe(target, log, "t"), _CacheProbe(draft, log, "d"),
-            jnp.asarray(table[[1, 2, 3]][None]), new_tokens=12, embed_fn=embed_fn, gamma=3)
-        ref, _ = nn.generate_cached(target, jnp.asarray(table[[1, 2, 3]][None]), new_tokens=12, embed_fn=embed_fn)
+            _CacheProbe(target, log, "t"), _CacheProbe(draft, log, "d", corrupt_every=5),
+            jnp.asarray(table[[1, 2, 3]][None]), new_tokens=16, embed_fn=embed_fn, gamma=3)
+        ref, _ = nn.generate_cached(target, jnp.asarray(table[[1, 2, 3]][None]), new_tokens=16, embed_fn=embed_fn)
         np.testing.assert_array_equal(toks, np.asarray(ref))
         self.assertGreater(stats["draft_proposed"], stats["draft_accepted"], "needs partial acceptance")
+        self.assertGreater(stats["draft_accepted"], 0, "needs partial (not only zero) acceptance")
         # Before every verification the draft's last proposal must sit at position
         # start + cur_gamma - 1, where start is the target's cache length at verification (the
         # old rollback lost one position after a partial acceptance).
