@@ -32,7 +32,17 @@ static plaintext weights (`generate_linear_triple`) carry a fingerprint of the w
 in replay.
 
 The record run is a full dry run of `step` (PriX learns the request sequence by running the
-program), so `Preprocessing.offline_ms` includes one online pass. Bundles stay in the memory of
+program), so `Preprocessing.offline_ms` includes one online pass. The record run consumes its OWN
+correlated randomness: every request is generated twice, the first output feeds the record run
+and the second, never-used output is stored. Otherwise the record run (on whatever inputs it
+sees) and the replay would open values masked by the same randomness, and the difference of the
+two transcripts would reveal the difference of the inputs.
+
+Single use: a bundle can be replayed once (in memory), every party must replay a bundle with the
+same `bundle_id` (checked with one message exchange before the replay, not counted in the
+communication statistics), and bundles deserialized with `loads` / `load` are recorded in a
+persistent consumed-bundle ledger (`ledger_dir()`; `$PRIX_BUNDLE_LEDGER` or
+~/.cache/prix/consumed_bundles), so a file cannot be replayed twice, even across processes. Bundles stay in the memory of
 the device that produced them and in this party's process. Input-sharing masks (`prix.array(...,
 src=...)`), randomness that is part of the online protocol itself (e.g. `prix.rand` for argmax
 tie-breaking), Fission evaluator round trips and the Fission permutation remain online.
@@ -41,6 +51,8 @@ tie-breaking), Fission evaluator round trips and the Fission permutation remain 
 import collections
 import contextlib
 import copy
+import os
+import secrets
 import threading
 import time
 
@@ -256,19 +268,27 @@ def _check_no_tuple_cache(provider):
 
 
 class _Recorder:
-    def __init__(self, pre):
+    def __init__(self, pre, store=True):
         self.pre = pre
+        self.store = store
 
     def call(self, provider, name, call, *args, **kwargs):
         _check_no_tuple_cache(provider)
         sig = _signature(name, args, kwargs)
-        out = call(*args, **kwargs)
+        out = call(*args, **kwargs)  # consumed by the live record run
+        if not self.store:  # trace only (prix.dealer.trace): signatures, no material
+            self.pre.items.append((sig, None, ("plain", None)))
+            self.pre.n_requests += 1
+            return out
+        # Store FRESH material that the record run never opens anything with. All parties make
+        # the same sequence of requests, so their generators stay in lockstep.
+        fresh = call(*args, **kwargs)
         if name in _prov.FUSED_RANDOMNESS_METHODS:
-            payload = ("fused", _fused_store(name, args, kwargs, out))
+            payload = ("fused", _fused_store(name, args, kwargs, fresh))
             # Warm up the replay pre-step kernel during record so the first replay is JIT-warm.
             _fused_replay(name, args, kwargs, payload[1])
         else:
-            payload = ("plain", _snapshot(out))
+            payload = ("plain", _snapshot(fresh))
         fp = None
         w = kwargs.get("_w_plain")
         if w is not None:
@@ -332,17 +352,39 @@ def record(step, *args, **kwargs):
     Runs `step(*args, **kwargs)` once and records every correlated-randomness request it makes.
 
     Returns a `Preprocessing` bundle for this party (its `.result` is the record run's return
-    value). Collective: call it on every party, like `step` itself.
+    value). The stored material is generated separately from (and never used by) the record
+    run. Collective: call it on every party, like `step` itself.
     """
+    return _record(step, args, kwargs, store=True)
+
+
+def _record(step, args, kwargs, store=True):
     pre = Preprocessing()
     t0 = time.perf_counter()
-    with _session(_Recorder(pre)):
+    with _session(_Recorder(pre, store=store)):
         pre.result = step(*args, **kwargs)
     from prix.communicator.communicator import _block_until_ready
 
-    _block_until_ready([p for _, _, (_, p) in pre.items])
+    _block_until_ready([p for _, _, (_, p) in pre.items if p is not None])
+    if store:
+        c = _prov.comm.get()
+        bid = secrets.token_hex(16) if c.get_rank() == 0 else None
+        if c.get_world_size() > 1:
+            bid = _quiet(lambda: c.broadcast_obj(bid, 0))
+        pre.meta = dict(bundle_id=bid, rank=c.get_rank(), world_size=c.get_world_size(), kind="recording")
     pre.offline_ms = 1e3 * (time.perf_counter() - t0)
     return pre
+
+
+def _quiet(fn):
+    """Runs a control-plane exchange without counting it in the communication statistics."""
+    c = _prov.comm.get()
+    old = c.is_verbose()
+    c.set_verbosity(False)
+    try:
+        return fn()
+    finally:
+        c.set_verbosity(old)
 
 
 @contextlib.contextmanager
@@ -353,6 +395,9 @@ def replay(pre):
     if pre.replayed:
         raise PreprocessingMismatch("this Preprocessing bundle was already replayed (single use)")
     _check_meta(pre)
+    _check_bundle_id(pre)
+    if getattr(pre, "_persisted", False):
+        _ledger_consume(pre)
     pre.replayed = True
     icpt = _Replayer(pre)
     with _session(icpt):
@@ -386,6 +431,58 @@ def _check_meta(pre):
                 "bundle was generated for a different configuration (mode / PRNG / precision); "
                 "use the same preset and overrides as the dealer"
             )
+
+
+def _check_bundle_id(pre):
+    """All parties must consume bundles with the same `bundle_id` (collective)."""
+    meta = pre.meta or {}
+    bid = meta.get("bundle_id")
+    c = _prov.comm.get()
+    ws = c.get_world_size()
+    if ws < 2:
+        return
+    rank = c.get_rank()
+
+    def exchange():
+        for dst in range(ws):
+            if dst != rank:
+                c.send_obj(bid, dst)
+        return [bid if src == rank else c.recv_obj(src) for src in range(ws)]
+
+    ids = _quiet(exchange)
+    if bid is None or any(i != bid for i in ids):
+        raise PreprocessingMismatch(
+            f"parties replay different (or unidentified) bundles {ids}: pairing bundles of different "
+            "inferences reuses correlated randomness and leaks the inputs"
+        )
+
+
+def ledger_dir():
+    """Directory of the persistent consumed-bundle ledger."""
+    return os.environ.get("PRIX_BUNDLE_LEDGER") or os.path.join(
+        os.path.expanduser("~"), ".cache", "prix", "consumed_bundles"
+    )
+
+
+def _ledger_consume(pre):
+    """Atomically marks this party's copy of a bundle as consumed; raises if it already was."""
+    meta = pre.meta or {}
+    bid = meta.get("bundle_id")
+    if not bid:
+        raise PreprocessingMismatch("bundle has no bundle_id; regenerate it with prix.dealer.generate")
+    if not all(ch in "0123456789abcdef" for ch in str(bid)):
+        raise PreprocessingMismatch(f"malformed bundle_id {bid!r}")
+    d = ledger_dir()
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    path = os.path.join(d, f"{bid}.r{int(meta.get('rank', _prov.comm.get().get_rank()))}")
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        raise PreprocessingMismatch(
+            f"bundle {bid} was already consumed (ledger entry {path}); correlated randomness must never be reused"
+        ) from None
+    with os.fdopen(fd, "w") as f:
+        f.write(f"{time.time():.3f}\n")
 
 
 def masked_to_linear(sig, payload):
@@ -503,6 +600,7 @@ def loads(data, device=None):
     pre.n_requests = manifest.pop("n_requests")
     pre.nbytes = sum(_nbytes(p[1]) for _, _, p in pre.items)
     pre.meta = manifest
+    pre._persisted = True  # replay records it in the consumed-bundle ledger
     return pre
 
 
