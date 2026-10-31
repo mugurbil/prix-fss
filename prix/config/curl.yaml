@@ -7,6 +7,10 @@ encoder:
   precision_bits: 16
   truncation: "egk"      # fixed-point rescaling (>> f) after every product: egk | crypten | fission
   lut_indexing: "egk"    # LUT input -> bin index (>> j) before lookup: egk | crypten | fission | wave | wave_prob | sigma
+  trunc_pr: "egk"
+  wavelet_method: "pywt"    # first-order tables: pywt = PyWavelets bior2.2 coefficients (Curl, Wave) | minimax = PriX Chebyshev-node splines. Required in every preset (no default)
+  haar_sampling: "mean"     # 0th-order (Haar/DPF) tables: left = f(x_k) (SIGMA) | mean = bin average (PyWT Haar coefficient, Curl) | mid = f(x_k + h/2); override per function with functions.<fn>.haar_sampling (Curl: pywt.wavedec(..., 'haar'))
+  lut_shift: "exact"         # final >> j of first-order LUT outputs: exact = secure TruncPr / ARS (+1 round, +8 B/elem) | local = each party shifts its share (Wave; wrong w.p. ~|y|/2^64) (unused: Curl's one-hot LUT truncates with TruncPr)
 functions:
   max:
     method: "log_reduction"

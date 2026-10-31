@@ -8,7 +8,9 @@ encoder:
   truncation: "egk"      # fixed-point rescaling (>> f) after every product: egk | crypten | fission
   lut_indexing: "sigma"   # LUT input -> bin index (>> j) before lookup: egk | crypten | fission | wave | wave_prob | sigma
   trunc_pr: "egk"   # secure 1-round truncation: egk ([EGK+20] TruncPr) | sigma_ars (SIGMA's faithful ARS, larger keys)
-  wavelet_method: "minimax" # minimax equioscillation (Remez/Chebyshev) over local subband PyWT
+  wavelet_method: "minimax" # first-order tables: minimax = PriX per-bin line through two Chebyshev nodes (a spline, not a wavelet) | pywt = PyWavelets bior2.2 coefficients (Curl, Wave). Required in every preset (no default)
+  haar_sampling: "left"     # 0th-order (Haar/DPF) tables: left = f(x_k) (SIGMA) | mean = bin average (PyWT Haar coefficient, Curl) | mid = f(x_k + h/2); override per function with functions.<fn>.haar_sampling
+  lut_shift: "exact"         # final >> j of first-order LUT outputs: exact = secure TruncPr / ARS (+1 round, +8 B/elem) | local = each party shifts its share (Wave; wrong w.p. ~|y|/2^64)
 functions:
   max:
     method: "tree"
@@ -45,8 +47,10 @@ functions:
     bior_size_bits: 6
     lut_max_bits: 6
   inv_sqrt:
-    method: "bior_scaled"   # one bior(5,3) table T(v), v in [0, 2^16), evaluated on x*2^e for e in range_scales and selected with 2 FSS comparisons
-    range_scales: [20, 12, 6, 0] # windows [2^-16, 2^-4), [2^-4, 16), [16, 1024), [1024, 2^16): exact 1-ULP below 2^-4 and no boundary at x=1.0
+    method: "bior_scaled"   # one first-order spline table per window T_e(v) = 2^(e/2) v^(-1/2), v in [0, 2^16), evaluated on x*2^e for e in range_scales and selected with one batched FSS comparison
+    saturate: True          # x >= 2^16 -> T(2^16) and x < 1 ULP -> 2^(f/2): 2 extra thresholds in the same comparison batch, same mux round (no extra round)
+    window_endpoint_tables: True # windows whose inputs all lie on knots (e = 20: v is a multiple of 16) use endpoint tables c0 = f(x_k): exact (to 1 ULP) there
+    range_scales: [20, 12, 6, 0] # windows [2^-16, 2^-4), [2^-4, 16), [16, 1024), [1024, 2^16): the e=20 window is exact to 1 ULP (endpoint table) and no boundary at x=1.0
     haar_size_bits: 16
     bior_size_bits: 12       # 2^12 knots over [0, 2^16): spacing 16, minimax interpolation maintains full transformer fidelity
     lut_max_bits: 16
@@ -82,14 +86,14 @@ functions:
   gelu:
     method: "bior"      # ReLU(x) - LUT(|x|) on |x| < 2^lut_max_bits: exact tails, needed for real checkpoints (ViT FFN inputs reach |x| ~ 46)
     haar_size_bits: 5
-    bior_size_bits: 5   # 32-knot bior(5,3) table of GELU(|x|) - ReLU(|x|) over [0, 4)
+    bior_size_bits: 5   # 32-knot first-order spline table of GELU(|x|) - ReLU(|x|) over [0, 4) (gate |x| < 4: |GELU(4) - ReLU(4)| = 1.3e-4)
     lut_max_bits: 2
     fs_period: 8
     fs_terms: 8
   silu:
     method: "bior"      # ReLU(x) - LUT(|x|) on |x| < 2^lut_max_bits: exact tails
     haar_size_bits: 5
-    bior_size_bits: 5   # 32-knot bior(5,3) table of SiLU(|x|) - ReLU(|x|) over [0, 16)
+    bior_size_bits: 5   # 32-knot first-order spline table of SiLU(|x|) - ReLU(|x|) over [0, 16)
     lut_max_bits: 4
     fs_period: 16
     fs_terms: 12

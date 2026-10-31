@@ -8,6 +8,9 @@ encoder:
   truncation: "egk"      # fixed-point rescaling (>> f) after every product: egk | crypten | fission
   lut_indexing: "sigma"    # LUT input -> bin index (>> j) before lookup: egk | crypten | fission | wave | wave_prob | sigma
   trunc_pr: "sigma_ars"   # SIGMA's faithful ARS with input gap (FSS DCF); egk = [EGK+20] TruncPr
+  wavelet_method: "minimax" # first-order tables: minimax = PriX per-bin line through two Chebyshev nodes (a spline, not a wavelet) | pywt = PyWavelets bior2.2 coefficients (Curl, Wave). Required in every preset (no default)
+  haar_sampling: "left"     # 0th-order (Haar/DPF) tables: left = f(x_k) (SIGMA) | mean = bin average (PyWT Haar coefficient, Curl) | mid = f(x_k + h/2); override per function with functions.<fn>.haar_sampling (SIGMA stores f at the truncated index)
+  lut_shift: "exact"         # final >> j of first-order LUT outputs: exact = secure TruncPr / ARS (+1 round, +8 B/elem) | local = each party shifts its share (Wave; wrong w.p. ~|y|/2^64)
 functions:
   max:
     method: "tree"
@@ -44,7 +47,9 @@ functions:
     bior_size_bits: 6
     lut_max_bits: 6
   inv_sqrt:
-    method: "tailored_haar"
+    method: "float_lut"     # SIGMA's rsqrt: 13-bit float (6-bit exponent, 7-bit mantissa) indexing a point-sampled 2^13-entry table; covers every positive input (the old [0, 16) "tailored_haar" table is not SIGMA's)
+    mantissa_bits: 7
+    saturate: True
     haar_size_bits: 10
     bior_size_bits: 10
     lut_max_bits: 4
