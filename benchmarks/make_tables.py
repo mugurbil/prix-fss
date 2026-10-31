@@ -1080,58 +1080,27 @@ def moe_tables():
     return md_routing, md_rw
 
 
-TRAIN_MODELS = [
-    ("logreg", "Logistic Regression (batch=64, $d=64 \\to 2$)", "Logistic Regression (batch=64, d=64→2)"),
-    ("mlp", "2-Layer MLP (batch=64, $64 \\to 32 \\to 4$)", "2-Layer MLP (batch=64, 64→32→4)"),
-    ("lenet", "LeNet-style CNN (batch=64, $1 \\times 8 \\times 8 \\to 4$)", "LeNet-style CNN (batch=64, 1×8×8→4)"),
-]
+def training_tables(d, name="training_mnist_cpu.json"):
+    """docs §3 + paper/tables/training.tex: PriX / plaintext / CrypTen test accuracy and step time
+    (benchmark_training.py; rows and labels derived from the model definitions, tables_training.py)."""
+    import tables_training
 
-
-def training_tables(d):
-    """docs §3 + paper/tables/training.tex: private training step time and accuracy vs. CrypTen."""
     if not d or "prix" not in d:
         return None
-    env = env_of(d)
-    if not guard("tab:training", [(k, (v or {}).get("_env") or env) for k, v in d["prix"].items() if isinstance(v, dict)]):
+    try:
+        rows = tables_training.render(d, allow_insecure_prg=GUARD["allow_insecure_prg"], allow_legacy=GUARD["allow_legacy"])
+        md = tables_training.render_md(d, allow_insecure_prg=GUARD["allow_insecure_prg"], allow_legacy=GUARD["allow_legacy"])
+    except _prov.ProvenanceError as e:
+        REFUSED.append(("tab:training", str(e)))
+        print(f"REFUSED [tab:training] {e}", file=sys.stderr)
         return None
-    PROVENANCE.append(("docs §3, tab:training", "benchmark_training.py", "results/training_cpu.json",
-                       env.get("git_commit"), env.get("timestamp")))
-    md = ["| Model | CrypTen step | PriX step (inline) | PriX step (online) | Speedup (inline / online) | Train acc (PriX / plain) |",
-          "|---|---:|---:|---:|---:|---:|"]
-    tex = []
-    for item in TRAIN_MODELS:
-        k = item[0]
-        lab_tex = item[1]
-        lab_md = item[2] if len(item) > 2 else lab_tex
-        if k not in d["prix"]:
-            continue
-        p = d["prix"][k]
-        ct = d.get("crypten", {}).get(k, {}).get("time_s")
-        ps, po = p["time_s"], p.get("online_time_s")
-        tag = f"Train{k.title()}"
-        macro(f"{tag}PrixS", f"{ps:.3f}")
-        if po:
-            macro(f"{tag}PrixOnlineS", f"{po:.3f}")
-        if ct:
-            macro(f"{tag}CryptenS", f"{ct:.3f}")
-            macro(f"{tag}SpX", f"{ct / ps:.2f}")
-            if po:
-                macro(f"{tag}SpOnlineX", f"{ct / po:.2f}")
-        ct_str = f"{ct:.3f} s" if ct else "n/a"
-        po_str = f"{po:.3f} s" if po else "n/a"
-        sp_str = f"**{ct / ps:.2f}x** / **{ct / po:.2f}x**" if (ct and po) else (f"**{ct / ps:.2f}x**" if ct else "n/a")
-        sp_tex = f"\\textbf{{{ct / ps:.2f}$\\times$}} / \\textbf{{{ct / po:.2f}$\\times$}}" if (ct and po) else "--"
-        acc_str = f"{p['train_acc']:.3f} / {p['plain_train_acc']:.3f}"
-        md.append(f"| {lab_md} | {ct_str} | {ps:.3f} s | {po_str} | {sp_str} | {acc_str} |")
-        tex.append(f"{lab_tex} & {f'{ct:.3f}' if ct else '--'} & {ps:.3f} & {f'{po:.3f}' if po else '--'} & {sp_tex} & {acc_str} \\\\")
-    if "tiny_bert_block" in d["prix"]:
-        tb = d["prix"]["tiny_bert_block"]
-        macro("TrainTinyBertPrixS", f"{tb['time_s']:.3f}")
-        md.append(f"| Tiny BERT Block (seq={tb['seq_len']}, d={tb['d_model']}) | n/a | {tb['time_s']:.3f} s | n/a | n/a | n/a |")
-        tex.append(f"Tiny BERT Block ($L={tb['seq_len']}, d={tb['d_model']}$) & -- & {tb['time_s']:.3f} & -- & -- & -- \\\\")
-    write(os.path.join(TABLES, "training.tex"),
-          tabular("lrrrrr", "Model & CrypTen s & PriX s & Online s & Speedup & Train acc \\\\\n\\midrule\n" + "\n".join(tex) + "\n"))
-    return "\n".join(md)
+    env = env_of(d)
+    PROVENANCE.append(("docs §3, tab:training", "benchmark_training.py", _LOADED_FROM.get(id(d)) or f"results/{name}",
+                       _prov.code_id(env) if env.get("git") else env.get("git_commit"), env.get("timestamp")))
+    for k, v in tables_training.macros(d).items():
+        macro(k, v)
+    write(os.path.join(TABLES, "training.tex"), tabular(tables_training.COLSPEC, rows))
+    return md
 
 
 def md_hero_caption(cpu, gpu, row="GPT2 (1-Block, seq=16)"):
@@ -1247,7 +1216,7 @@ def main(argv=None):
         replace_block(docs_bench, "moe_routing", moe_routing_md)
     if moe_rw_md:
         replace_block(docs_bench, "real_weights_moe", moe_rw_md)
-    train_md = training_tables(load("training_cpu.json"))
+    train_md = training_tables(load("training_mnist_cpu.json")) or training_tables(load("training_cpu.json"), "training_cpu.json")
     if train_md:
         replace_block(docs_bench, "training", train_md)
     write_macros()
