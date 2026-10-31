@@ -9,31 +9,31 @@
 
 Quick examples (run each line in a separate terminal):
 
-  1. Two terminals on one machine (2-party MPC, SHAFT mode):
+  1. Three terminals on one machine with the non-colluding TTP dealer (the default provider):
        python3 examples/multi_party_tcp.py --rank 0
        python3 examples/multi_party_tcp.py --rank 1
+       python3 examples/multi_party_tcp.py --rank 2   # TTP dealer
 
-  2. Three terminals on one machine with a non-colluding TTP dealer:
-       python3 examples/multi_party_tcp.py --rank 0 --provider TTP
-       python3 examples/multi_party_tcp.py --rank 1 --provider TTP
-       python3 examples/multi_party_tcp.py --rank 2 --provider TTP   # TTP dealer
+  2. Two terminals with the INSECURE simulated dealer (cost measurements only; explicit opt-in):
+       python3 examples/multi_party_tcp.py --rank 0 --provider TFP
+       python3 examples/multi_party_tcp.py --rank 1 --provider TFP
 
-  3. Three terminals on one machine in Fission hybrid-evaluator mode:
+  3. Four terminals in Fission hybrid-evaluator mode (parties, TTP, evaluator):
        python3 examples/multi_party_tcp.py --rank 0 --mode fission
        python3 examples/multi_party_tcp.py --rank 1 --mode fission
-       python3 examples/multi_party_tcp.py --rank 2 --mode fission   # Evaluator
+       python3 examples/multi_party_tcp.py --rank 2 --mode fission   # TTP dealer
+       python3 examples/multi_party_tcp.py --rank 3 --mode fission   # Evaluator
 
   4. Two separate machines over a LAN or WAN (with mutual TLS):
        # Generate a test CA and per-party certs once, then copy to each host:
        python3 examples/multi_party_tcp.py --generate-certs /tmp/prix_certs
 
-       # On Host A (10.0.0.1):
-       PRIX_BIND_HOST=0.0.0.0 python3 examples/multi_party_tcp.py \\
-           --rank 0 --peers 10.0.0.1:29500,10.0.0.2:29500 --tls-dir /tmp/prix_certs
+       # Multi-host runs need the same random session secret (>= 16 characters) everywhere:
+       export PRIX_SESSION=$(python3 -c "import secrets; print(secrets.token_hex(16))")  # copy to every host
 
-       # On Host B (10.0.0.2):
+       # On Host A (10.0.0.1), Host B (10.0.0.2) and the dealer host C (10.0.0.3), ranks 0, 1, 2:
        PRIX_BIND_HOST=0.0.0.0 python3 examples/multi_party_tcp.py \\
-           --rank 1 --peers 10.0.0.1:29500,10.0.0.2:29500 --tls-dir /tmp/prix_certs
+           --rank 0 --peers 10.0.0.1:29500,10.0.0.2:29500,10.0.0.3:29500 --tls-dir /tmp/prix_certs
 """
 
 import argparse
@@ -197,8 +197,11 @@ def main() -> None:
     parser.add_argument("--world-size", type=int, default=2, help="Number of MPC computing parties.")
     parser.add_argument("--mode", default="shaft", choices=["curl", "poly", "shaft", "crypten", "fission"],
                         help="MPC approximation mode.")
-    parser.add_argument("--provider", default="TFP", choices=["TFP", "TTP"],
-                        help="Correlated randomness provider (TFP or TTP).")
+    parser.add_argument("--provider", default="TTP", choices=["TTP", "TFP"],
+                        help="Correlated randomness provider: TTP (dealer process, default) or TFP (the INSECURE "
+                             "simulated dealer; choosing it is the explicit opt-in, for cost measurements only).")
+    parser.add_argument("--session", default=os.environ.get("PRIX_SESSION"),
+                        help="Session secret shared by all processes (>= 16 characters; required across hosts).")
     parser.add_argument("--workload", default="mlp", choices=["mlp", "transformer"],
                         help="Workload to evaluate.")
     parser.add_argument("--peers", default=os.environ.get("PRIX_PEERS", ""),
@@ -221,6 +224,7 @@ def main() -> None:
     # Load mode config first, then apply --provider override and enable comm stats
     cfg.load_config(args.mode)
     cfg.mpc.provider = args.provider
+    cfg.mpc.simulated_dealer = args.provider == "TFP"  # --provider TFP is the explicit opt-in
     cfg.communicator.verbose = True
     evaluator_size = 1 if args.mode == "fission" else 0
     total_ranks = args.world_size + (1 if args.provider == "TTP" else 0) + evaluator_size
@@ -256,6 +260,7 @@ def main() -> None:
             transport="tcp",
             peers=peers,
             tls=tls,
+            session=args.session,
         )
         print(f"[Rank {args.rank}] Helper server exited cleanly.")
         return
@@ -268,6 +273,7 @@ def main() -> None:
         transport="tcp",
         peers=peers,
         tls=tls,
+        session=args.session,
     )
     comm.get().set_verbosity(True)
     try:

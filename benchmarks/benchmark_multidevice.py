@@ -22,6 +22,7 @@ Supports two execution modes:
 
 import argparse
 import json
+import os
 from pathlib import Path
 import time
 
@@ -185,11 +186,14 @@ def main():
         if args.rank is None:
             raise ValueError("--rank must be specified when --peers is provided")
         peers = [p.strip() for p in args.peers.split(",") if p.strip()]
-        prix.init_tcp(
+        # Multi-host TCP: every process passes the same peers list and session secret (PRIX_SESSION,
+        # >= 16 characters, required when a peer is on another host).
+        prix.init(
             rank=args.rank,
             world_size=args.world_size,
+            transport="tcp",
             peers=peers,
-            num_streams=args.num_streams,
+            session=os.environ.get("PRIX_SESSION"),
         )
         try:
             avail = len(get_party_devices())
