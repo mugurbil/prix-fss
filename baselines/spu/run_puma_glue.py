@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+"""Private BERT-base GLUE inference with SecretFlow SPU running PUMA's configuration.
+
+PUMA (Dong et al., 2023) = SPU's ABY3 3PC protocol over Z_2^64 (``FM64``) + PUMA's activation
+replacements.  The official PUMA artifact is AntCPLab/puma_benchmarks ``bench_bert/bench_bert.py``;
+this driver reproduces it for PriX's task:
+
+* runtime config = puma_benchmarks/bench_bert/3pc.json: ``protocol=ABY3, field=FM64,
+  fxp_exp_mode=0 (Taylor), fxp_exp_iters=5``, SPU's default ``fxp_fraction_bits`` (18 for FM64);
+  compiler option ``enable_optimize_denominator_with_broadcast=True``;
+* PUMA's ``hack_gelu`` (piecewise polynomial, segments at -4, -1.95, 3) and ``hack_softmax``
+  (max-subtracted exp with ``x > -14`` clipping), copied verbatim from bench_bert.py.  NOTE: in the
+  upstream script both context managers default to ``enabled=False`` and are used without
+  ``enabled=True``, and Flax BERT binds ``ACT2FN['gelu']`` at module setup, so upstream as written
+  runs SPU's *generic* GELU/softmax.  ``--approx puma`` (default) applies PUMA's replacements as
+  the paper describes; ``--approx spu`` reproduces the script as written;
+* visibility as upstream: ``input_ids`` secret (from the input owner), Flax parameters secret
+  (from the model owner), ``attention_mask`` / ``token_type_ids`` public;
+* checkpoints ``textattack/bert-base-uncased-*`` loaded with ``from_pt=True``; PriX's subset,
+  tokenization (``padding=max_length``) and seq_len.
+
+Modes:
+  sim      (default) 3 SPU parties as threads in one process over SPU's in-memory link
+           (``libspu.link.create_mem``), program compiled once and reused for every example.
+           Numerically identical to a networked run; timing excludes network latency/bandwidth.
+  nodectl  real 3PC over localhost gRPC/brpc links via SPU's examples/python/utils/distributed.py
+           (start the nodes first: ``baselines/spu/nodectl.sh up``).
+
+Usage (SPU venv, see baselines/spu/setup.sh):
+  baselines/third_party/venvs/spu/bin/python baselines/spu/run_puma_glue.py --subset sst2_head_n4 --seq-len 64
+"""
+
+import argparse
+import json
+import os
+import sys
+import threading
+import time
+from contextlib import contextmanager
+from contextlib import nullcontext as _nullcontext
+
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+os.environ.setdefault("JAX_PLATFORMS", "cpu")
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BASELINES = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(BASELINES, "common"))
+
+import glue_task as gt  # noqa: E402
+import numpy as np  # noqa: E402
+
+SPU_SRC = os.path.join(BASELINES, "third_party", "spu")
+PUMA_CONFIG = os.path.join(HERE, "puma_3pc.json")
+
+
+# --------------------------------------------------------------------------------------------
+# PUMA approximations (verbatim from AntCPLab/puma_benchmarks bench_bert/bench_bert.py)
+# --------------------------------------------------------------------------------------------
+def hack_softmax(x, axis=-1, where=None, initial=None):
+    import jax.numpy as jnp
+
+    x_max = jnp.max(x, axis, where=where, initial=initial, keepdims=True)
+    x = x - x_max
+    # exp on large negative is clipped to zero
+    b = x > -14
+    nexp = jnp.exp(x) * b
+    divisor = jnp.sum(nexp, axis, where=where, keepdims=True)
+    return nexp / divisor
+
+
+def hack_gelu(x, axis=-1, where=None, initial=None):
+    import jax.numpy as jnp
+
+    b0 = x < -4.0
+    b1 = x < -1.95
+    b2 = x > 3.0
+    b3 = b1 ^ b2 ^ True  # x in [-1.95, 3.0]
+    b4 = b0 ^ b1  # x in [-4, -1.95]
+    a_coeffs = jnp.array([-0.5054031199708174, -0.42226581151983866, -0.11807612951181953, -0.011034134030615728])
+    b_coeffs = jnp.array([0.008526321541038084, 0.5, 0.3603292692789629, 0.0, -0.037688200365904236, 0.0,
+                          0.0018067462606141187])
+    x2 = jnp.square(x)
+    x3 = jnp.multiply(x, x2)
+    x4 = jnp.square(x2)
+    x6 = jnp.square(x3)
+    seg1 = a_coeffs[3] * x3 + a_coeffs[2] * x2 + a_coeffs[1] * x + a_coeffs[0]
+    seg2 = b_coeffs[6] * x6 + b_coeffs[4] * x4 + b_coeffs[2] * x2 + b_coeffs[1] * x + b_coeffs[0]
+    return b2 * x + b4 * seg1 + b3 * seg2
+
+
+@contextmanager
+def puma_approximations(enabled: bool):
+    """Swap jax.nn.softmax (looked up at call time by flax attention) and Flax BERT's ACT2FN['gelu']
+    (looked up at module setup, i.e. when the model is applied inside the traced function)."""
+    if not enabled:
+        yield
+        return
+    import jax.nn as jnn
+    import transformers.modeling_flax_utils as mfu
+    import transformers.models.bert.modeling_flax_bert as mfb
+
+    raw_softmax, raw_gelu = jnn.softmax, mfu.ACT2FN["gelu"]
+    jnn.softmax = hack_softmax
+    mfu.ACT2FN["gelu"] = hack_gelu
+    if getattr(mfb, "ACT2FN", None) is not mfu.ACT2FN:
+        mfb.ACT2FN["gelu"] = hack_gelu
+    try:
+        yield
+    finally:
+        jnn.softmax = raw_softmax
+        mfu.ACT2FN["gelu"] = raw_gelu
+        if getattr(mfb, "ACT2FN", None) is not mfu.ACT2FN:
+            mfb.ACT2FN["gelu"] = raw_gelu
+
+
+@contextmanager
+def fixed_point_safe_mask(bias: float):
+    """Flax BERT turns the padding mask into an additive bias of ``jnp.finfo(float32).min`` (-3.4e38),
+    which cannot be encoded in SPU's fixed point (FM64, 18 fractional bits: |x| < 2^45) and wraps
+    around the ring, corrupting every padded sequence.  Replace it by ``bias`` (default -1e4: far
+    below PUMA's softmax clip at -14, far inside the ring) in modeling_flax_bert only."""
+    import types
+
+    import jax.numpy as jnp
+    import transformers.models.bert.modeling_flax_bert as mfb
+
+    class _Finfo:
+        def __init__(self, dt):
+            self._fi = jnp.finfo(dt)
+            self.min = bias
+
+        def __getattr__(self, k):
+            return getattr(self._fi, k)
+
+    shim = types.ModuleType("jnp_fixed_point_mask_shim")
+    shim.__dict__.update({k: getattr(jnp, k) for k in dir(jnp) if not k.startswith("__")})
+    shim.finfo = _Finfo
+    raw = mfb.jnp
+    mfb.jnp = shim
+    try:
+        yield
+    finally:
+        mfb.jnp = raw
+
+
+# --------------------------------------------------------------------------------------------
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--subset", required=True)
+    ap.add_argument("--seq-len", type=int, default=64)
+    ap.add_argument("--mode", choices=("sim", "nodectl"), default="sim")
+    ap.add_argument("--config", default=PUMA_CONFIG, help="SPU 3pc.json (runtime_config + nodes for nodectl)")
+    ap.add_argument("--approx", choices=("puma", "spu"), default="puma")
+    ap.add_argument("--mask-bias", type=float, default=-1e4,
+                    help="additive attention-mask bias inside MPC (Flax default -3.4e38 overflows fixed point); "
+                         "0 = keep Flax's value")
+    ap.add_argument("--rt", action="append", default=[], metavar="KEY=JSON",
+                    help="override a runtime_config field, e.g. --rt fxp_exp_iters=8 (repeatable)")
+    ap.add_argument("--batch-size", type=int, default=1)
+    ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--system-name", default=None, help="variant key (default puma_<approx>_<mode>)")
+    ap.add_argument("--out", default=os.path.join(gt.RESULTS_DIR, "puma_glue_cpu.json"))
+    ap.add_argument("--no-token-check", action="store_true")
+    return ap.parse_args(argv)
+
+
+def runtime_config(conf):
+    import spu.libspu as libspu
+
+    rc = conf["devices"]["SPU"]["config"]["runtime_config"]
+    cfg = libspu.RuntimeConfig()
+    cfg.protocol = getattr(libspu.ProtocolKind, rc.get("protocol", "ABY3"))
+    cfg.field = getattr(libspu.FieldType, rc.get("field", "FM64"))
+    for k, v in rc.items():
+        if k in ("protocol", "field"):
+            continue
+        if k == "fxp_exp_mode":
+            v = libspu.RuntimeConfig.ExpMode(v) if hasattr(libspu.RuntimeConfig, "ExpMode") else v
+        try:
+            setattr(cfg, k, v)
+        except Exception as e:  # noqa: BLE001
+            print(f"[puma] cannot set runtime_config.{k}={v!r}: {e}")
+    return cfg
+
+
+def compiler_options():
+    import spu.libspu as libspu
+
+    co = libspu.CompilerOptions()
+    co.enable_pretty_print = False
+    co.enable_optimize_denominator_with_broadcast = True  # as in bench_bert.py
+    return co
+
+
+class SimRunner:
+    """Compile once, run many: 3 SPU parties as threads over the in-memory link."""
+
+    def __init__(self, rt_config, fn, example_args, visibilities, copts):
+        import jax
+        import spu.api as spu_api
+        import spu.libspu as libspu
+        import spu.utils.frontend as spu_fe
+
+        self.libspu, self.spu_api = libspu, spu_api
+        self.rt_config = rt_config
+        self.wsize = 3
+        self.io = spu_api.Io(self.wsize, rt_config)
+        flat, _ = jax.tree_util.tree_flatten(example_args)
+        self.vis = []
+        for leaf, v in zip(flat, jax.tree_util.tree_flatten(visibilities, is_leaf=lambda x: isinstance(x, str))[0]):
+            self.vis.append(libspu.Visibility.VIS_SECRET if v == "secret" else libspu.Visibility.VIS_PUBLIC)
+        in_names = [f"in{i}" for i in range(len(flat))]
+        t0 = time.perf_counter()
+        self.executable, self.out_tree = spu_fe.compile(
+            spu_fe.Kind.JAX, fn, example_args, {}, in_names, self.vis,
+            lambda outs: [f"out{i}" for i in range(len(outs))], copts=copts,
+        )
+        self.compile_s = time.perf_counter() - t0
+        self.n_flat = len(flat)
+
+    def share(self, args):
+        import jax
+
+        flat, _ = jax.tree_util.tree_flatten(args)
+        return [self.io.make_shares(np.asarray(x), v) for x, v in zip(flat, self.vis)]
+
+    def run(self, shares):
+        libspu, spu_api = self.libspu, self.spu_api
+        desc = libspu.link.Desc()
+        for r in range(self.wsize):
+            desc.add_party(f"id_{r}", f"thread_{r}")
+        results, errs, stats = [None] * self.wsize, [None] * self.wsize, [None] * self.wsize
+
+        def work(rank):
+            try:
+                lctx = libspu.link.create_mem(desc, rank)
+                rt = spu_api.Runtime(lctx, libspu.RuntimeConfig(self.rt_config))
+                for i, p in enumerate(shares):
+                    rt.set_var(self.executable.input_names[i], p[rank])
+                rt.run(self.executable)
+                results[rank] = [rt.get_var(n) for n in self.executable.output_names]
+                try:
+                    st = lctx.get_stats()
+                    stats[rank] = {"sent_bytes": int(st.sent_bytes), "sent_actions": int(st.sent_actions),
+                                   "recv_bytes": int(st.recv_bytes), "recv_actions": int(st.recv_actions)}
+                except Exception:  # noqa: BLE001
+                    stats[rank] = None
+            except BaseException as e:  # noqa: BLE001
+                errs[rank] = e
+
+        th = [threading.Thread(target=work, args=(r,)) for r in range(self.wsize)]
+        [t.start() for t in th]
+        [t.join() for t in th]
+        for e in errs:
+            if e is not None:
+                raise e
+        outs = [self.io.reconstruct(list(o)) for o in zip(*results)]
+        return outs, stats
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    import jax
+    import jax.numpy as jnp
+    from transformers import AutoTokenizer, BertConfig, FlaxBertForSequenceClassification
+
+    with open(args.config) as f:
+        conf = json.load(f)
+    for kv in args.rt:
+        k, v = kv.split("=", 1)
+        conf["devices"]["SPU"]["config"]["runtime_config"][k] = json.loads(v)
+
+    sub = gt.load_subset(args.subset)
+    model_name = sub["model"]
+    repo = gt.GLUE_MODELS[model_name][0]
+    mdir = gt.resolve_model_dir(repo)
+    tok = AutoTokenizer.from_pretrained(mdir)
+    a, b, labels = gt.subset_texts(sub)
+    ids, tt, am = gt.tokenize(tok, a, b, args.seq_len)
+    tok_ok = gt.check_token_digest(sub, args.seq_len, ids, tt, am, strict=not args.no_token_check)
+    idx = list(sub["indices"])
+    if args.limit > 0:
+        ids, tt, am, labels, idx = ids[: args.limit], tt[: args.limit], am[: args.limit], labels[: args.limit], idx[: args.limit]
+    ids, tt, am = ids.astype(np.int32), tt.astype(np.int32), am.astype(np.int32)
+
+    config = BertConfig.from_pretrained(mdir)
+    model = FlaxBertForSequenceClassification.from_pretrained(mdir, from_pt=True, dtype=jnp.float32)
+    params = model.params
+
+    def bert_logits(input_ids, params, attention_mask, token_type_ids):
+        m = FlaxBertForSequenceClassification(config=config, _do_init=False)
+        return m(input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
+                 params=params, train=False)[0]
+
+    # plaintext reference (fp32 Flax, exact GELU/softmax == the HF checkpoint)
+    # NOTE: jax caches traces per function object; the plaintext reference must use its *own*
+    # function object, otherwise SPU's compile (jax tracing) reuses the trace made here, outside the
+    # PUMA/mask patches, and silently runs exact GELU (erf) and the finfo.min mask bias.
+    plain_fn = jax.jit(lambda *a: bert_logits(*a))
+    plain = np.concatenate([np.asarray(plain_fn(ids[i:i + 16], params, am[i:i + 16], tt[i:i + 16]))
+                            for i in range(0, len(ids), 16)], 0)
+
+    bs = args.batch_size
+    n = len(ids)
+    logits, times, stats_first = [], [], None
+    t_setup0 = time.perf_counter()
+    with puma_approximations(args.approx == "puma"), \
+            (fixed_point_safe_mask(args.mask_bias) if args.mask_bias else _nullcontext()):
+        if args.mode == "sim":
+            rt_cfg = runtime_config(conf)
+            ex = (ids[:bs], params, am[:bs], tt[:bs])
+            vis = ("secret", jax.tree_util.tree_map(lambda _: "secret", params), "public", "public")
+            runner = SimRunner(rt_cfg, lambda *a: bert_logits(*a), ex, vis, compiler_options())
+            print(f"[puma] compiled in {runner.compile_s:.1f}s", flush=True)
+            p_shares = None
+            for s in range(0, n, bs):
+                e = min(s + bs, n)
+                pad = bs - (e - s)
+                xb = [np.concatenate([x[s:e], np.repeat(x[e - 1:e], pad, 0)], 0) if pad else x[s:e] for x in (ids, am, tt)]
+                t1 = time.perf_counter()
+                shares = runner.share((xb[0], params, xb[1], xb[2]))
+                out, st = runner.run(shares)
+                dt = time.perf_counter() - t1
+                times += [dt / (e - s)] * (e - s)
+                logits.append(np.asarray(out[0], dtype=np.float64)[: e - s])
+                if stats_first is None:
+                    stats_first = st
+                print(f"[puma] examples {s + 1}-{e}/{n} {dt:.1f}s logits={logits[-1].tolist()}", flush=True)
+            del p_shares
+            setup_s = runner.compile_s
+        else:
+            sys.path.insert(0, SPU_SRC)
+            import examples.python.utils.distributed as ppd  # noqa: E402
+
+            ppd.init(conf["nodes"], conf["devices"])
+            copts = compiler_options()
+            params_s = ppd.device("P2")(lambda x: x)(params)
+            spu_fn = lambda *a: bert_logits(*a)  # noqa: E731  fresh object, see plain_fn note
+            setup_s = time.perf_counter() - t_setup0
+            for s in range(0, n, bs):
+                e = min(s + bs, n)
+                t1 = time.perf_counter()
+                x_s = ppd.device("P1")(lambda x: x)(ids[s:e])
+                out = ppd.device("SPU")(spu_fn, copts=copts)(x_s, params_s, am[s:e], tt[s:e])
+                lg = np.asarray(ppd.get(out), dtype=np.float64)
+                dt = time.perf_counter() - t1
+                times += [dt / (e - s)] * (e - s)
+                logits.append(lg)
+                print(f"[puma] examples {s + 1}-{e}/{n} {dt:.1f}s logits={lg.tolist()}", flush=True)
+
+    rc = conf["devices"]["SPU"]["config"]["runtime_config"]
+    import spu
+
+    mpc = gt.apply_label_perm(np.concatenate(logits, 0), model_name)
+    plain_p = gt.apply_label_perm(plain, model_name)
+    bytes_first = None
+    if stats_first and stats_first[0]:
+        bytes_first = stats_first[0]["sent_bytes"] + stats_first[0]["recv_bytes"]
+    system = args.system_name or f"puma_{args.approx}_{args.mode}"
+    res = gt.compute_result(
+        mpc, plain_p, labels, indices=idx, total_time_s=float(sum(times)), per_example_time_s=times,
+        batch_size=bs, rounds_per_batch=None if not (stats_first and stats_first[0]) else stats_first[0]["sent_actions"],
+        online_bytes_1p_batch=bytes_first, plaintext_rel_err=0.0,
+        extra={
+            "system": "SPU/PUMA",
+            "spu_version": spu.__version__,
+            "mode": args.mode,
+            "approx": args.approx,
+            "mask_bias": args.mask_bias or "flax default (finfo.min)",
+            "threat_model": "3PC honest-majority semi-honest (ABY3 replicated secret sharing), no dealer",
+            "ring": "Z_2^64" if rc.get("field", "FM64") == "FM64" else rc.get("field"),
+            "frac_bits": int(rc.get("fxp_fraction_bits", 0)) or 18,
+            "runtime_config": rc,
+            "seq_len": int(args.seq_len),
+            "setup_time_s": float(setup_s),
+            "link_stats_first_batch": stats_first,
+            "token_digest_ok": bool(tok_ok),
+            "embedding": "private (secret input_ids, SPU secret-index gather)",
+            "jax": jax.__version__,
+            "notes": ("sim mode: in-memory links, no network cost; rounds_per_batch = rank-0 link send actions"
+                      if args.mode == "sim" else "nodectl mode: localhost links"),
+        },
+    )
+    tag = gt.write_result(args.out, model_name, sub, args.seq_len, system, res, meta={"spu_version": spu.__version__})
+    print(f"[puma] {tag}/{system}: acc={res['task_acc']:.4f} plain_acc={res['plaintext_acc']:.4f} "
+          f"agree={res['agreement']:.4f} logit_mae={res['logit_mae']:.4g} time/ex={res['time_per_sample_s']:.1f}s "
+          f"-> {args.out}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
