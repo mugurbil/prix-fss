@@ -267,6 +267,82 @@ def _nexp_lut(self, method):
         raise ValueError(f"Invalid method {method} given for nexp function")
 
 
+def _puma_exp(self):
+    """
+    PUMA's exp (Dong et al., 2023, Pi_exp): 0 for x < T_exp (`exp.clip_lb`, PUMA: -14), else
+    the limit approximation (1 + x / 2^t)^(2^t) with t = `exp.iterations` (8). Intended for the
+    non-positive softmax logits; the range check is one comparison, batched with nothing.
+    """
+    ecfg = cfg.functions.exp
+    lb = float(getattr(ecfg, "clip_lb", -14.0))
+    iters = int(ecfg.iterations)
+    below = self < lb
+    result = 1 + norm_prescale(self, iters)
+    for _ in range(iters):
+        result = result.square()
+    return result - below * result
+
+
+def _poly_rows(x, rows, consts):
+    """
+    Evaluates several polynomials p_i(x) = consts[i] + sum_j rows[i][j] x^(j+1) that share the
+    powers of x (computed once, as in `polynomial`), with one truncation for all of them.
+    Returns a stacked Array (len(rows), ...).
+    """
+    rows = np.asarray(rows, dtype=np.float64)
+    deg = rows.shape[1]
+    terms = prix.stack([x, x.square()])
+    while terms.size(0) < deg:
+        highest = terms.index_select(0, jnp.asarray([terms.size(0) - 1]))
+        terms = prix.cat([terms, terms * highest])
+    terms = terms[:deg]
+    trunc_method = cfg.encoder.truncation
+    if trunc_method not in ("crypten", "egk"):
+        outs = []
+        for i in range(rows.shape[0]):
+            outs.append(x.polynomial(list(rows[i])) + float(consts[i]))
+        return prix.stack(outs)
+    coeffs_enc = prix.encoder.encode(
+        rows.reshape(rows.shape + (1,) * (terms.dim() - 1)), precision=terms.precision, device=terms.device
+    )
+    res = x.shallow_copy()
+    res.share = jnp.sum(jnp.expand_dims(terms.share, 0) * coeffs_enc, axis=1)
+    res.precision = terms.precision
+    if res.precision > 0:
+        res = res.div_(2 ** res.precision) if trunc_method == "crypten" else res.egk_trunc_pr(62, res.precision)
+    c = jnp.asarray(np.asarray(consts, dtype=np.float64).reshape((-1,) + (1,) * x.dim()))
+    return res + c
+
+
+# PUMA GeLU (Dong et al., 2023, Sec. 4): 0 | F0 on [-4, -1.95) | F1 on [-1.95, 3] | x
+_PUMA_GELU_F0 = (-0.5054031199708174, [-0.42226581151983866, -0.11807612951181953, -0.011034134030615728, 0.0, 0.0, 0.0])
+_PUMA_GELU_F1 = (0.008526321541038084, [0.5, 0.3603292692789629, 0.0, -0.037688200365904236, 0.0, 0.0018067462606141187])
+
+
+def _puma_gelu(self):
+    """PUMA's 4-segment GeLU: one batched comparison (3 thresholds), shared powers x..x^6, one mux."""
+    bits = prix.stack([self + 4.0, self + 1.95, self - 3.0]) < 0  # [x<-4], [x<-1.95], [x<3]
+    polys = _poly_rows(self, [_PUMA_GELU_F0[1], _PUMA_GELU_F1[1]], [_PUMA_GELU_F0[0], _PUMA_GELU_F1[0]])
+    sel = prix.stack([bits[1] - bits[0], bits[2] - bits[1], 1 - bits[2]])
+    return (sel * prix.stack([polys[0], polys[1], self])).sum(0)
+
+
+def _puma_sigmoid(self):
+    """
+    sigma(x) = 1 / (1 + exp(-|x|)) for x >= 0 (1 - that for x < 0), with PUMA's exp and an NR
+    reciprocal on [1, 2]. PUMA does not publish a SiLU/sigmoid polynomial; this is the
+    exp + reciprocal sigmoid of SPU, which PUMA runs on.
+    """
+    ltz = self < 0
+    abs_x = self - 2 * (ltz * self)
+    e = _puma_exp(-abs_x)
+    d = 1 + e  # in [1, 2]
+    w = 1.4571 - 0.5 * d  # (2.9142 - 2 (d/2)) / 2: initial 1/d on [1, 2]
+    for _ in range(3):
+        w = w * (2 - d * w)
+    return w + ltz * (1 - 2 * w)
+
+
 def exp(self):
     """Approximates the exponential function."""
     method = cfg.functions.exp.method
@@ -298,6 +374,8 @@ def exp(self):
         for _ in range(iters):
             result = result.square()
         return result
+    elif method == "puma":
+        return _puma_exp(self)
     elif method == "poly":
         neg_coeffs = [0.90939454, 0.35179902, 0.06433797, 0.00451738]
         neg_c0 = 0.98636898
@@ -1243,6 +1321,30 @@ def erf(self):
         raise ValueError(f"Unrecognized method {method} for erf")
 
 
+def _clipped_lut_only(self, fn_name, method):
+    """
+    "Clip instead of gate" ablation for GeLU / SiLU: clamp x to [-2^m, 2^m - 1 ULP] (one batched
+    comparison and one mux round) and evaluate the LUT-only table of the function itself over
+    [-2^m, 2^m). Unlike `*-lut-only` the index never wraps, but for x > 2^m the output
+    saturates at f(2^m) instead of following f(x) ~ x (which tail-safe gating does).
+    """
+    fcfg = getattr(cfg.functions, fn_name)
+    f = int(cfg.encoder.precision_bits)
+    width = float(2 ** int(fcfg.lut_max_bits))
+    top = width - 2.0 ** (-f)
+    bits = prix.stack([self + width, self - top]) < 0  # [x < -2^m], [x < top]
+    sel = prix.stack([bits[0], 1 - bits[1]])
+    vals = prix.stack([-width - self, top - self])
+    xc = self + (sel * vals).sum(0)
+    luts = LookupTables(self.device)
+    x = xc + width
+    if method == "haar-clip":
+        truncation = int(fcfg.lut_max_bits) + f - int(fcfg.haar_size_bits)
+        return _eval_haar_lut(x, luts.get_lut(f"{fn_name}_haar_lut_only", self.device), truncation)
+    truncation = int(fcfg.lut_max_bits) + f - int(fcfg.bior_size_bits)
+    return _eval_bior_lut(x, luts.get_lut(f"{fn_name}_bior_lut_only", self.device), truncation)
+
+
 def gelu(self):
     """Approximates the GELU function of the input tensor."""
     method = cfg.functions.gelu.method
@@ -1288,6 +1390,10 @@ def gelu(self):
             return _eval_bior_lut(x, luts.get_lut("gelu_bior_lut_only", self.device), truncation)
     elif method == "erf":
         return self * (1 + (self / math.sqrt(2)).erf()) / 2
+    elif method == "puma":
+        return _puma_gelu(self)
+    elif method in ("haar-clip", "bior-clip"):
+        return _clipped_lut_only(self, "gelu", method)
     elif method == "poly":
         ltz, do_poly, neg_part = _ltz_and_abs_lt(self, 3, return_neg_part=True)
         abs_x = self - 2 * neg_part
@@ -1354,6 +1460,10 @@ def silu(self):
             return _eval_bior_lut(x, luts.get_lut("silu_bior_lut_only", self.device), truncation)
     elif method == "sigmoid":
         return self * self.sigmoid()
+    elif method == "puma":
+        return self * _puma_sigmoid(self)
+    elif method in ("haar-clip", "bior-clip"):
+        return _clipped_lut_only(self, "silu", method)
     elif method == "poly":
         ltz, do_poly, neg_part = _ltz_and_abs_lt(self, 6, return_neg_part=True)
         abs_x = self - 2 * neg_part
