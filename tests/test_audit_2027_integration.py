@@ -123,6 +123,54 @@ class TestWeightOwner(unittest.TestCase):
                     np.testing.assert_allclose(out, r["ref"], atol=self.TOL, err_msg=f"{mode}/dealer src={src}")
 
 
+def _he_model():
+    import prix.nn as nn
+
+    return nn.Linear(16, 4)
+
+
+def _he_x():
+    return np.random.default_rng(3).uniform(-1, 1, size=(2, 16)).astype(np.float32)
+
+
+def _he_trace_step():
+    m = _he_model()
+    m.encrypt(src=1)
+    m.eval()
+    return m(prix.array(np.zeros((2, 16), dtype=np.float32), src=0)).reconstruct()
+
+
+def _he_dealer_party(n):
+    import prix.dealer as D
+    import prix.preprocessing as pp
+
+    m = _he_model()
+    w, b = np.asarray(m.weight), np.asarray(m.bias)
+    m.encrypt(src=1)
+    m.eval()
+    D.bind_setup(D.receive_setup())
+    outs = []
+    for _ in range(n):
+        pre = D.receive()
+        D.prepare(pre)
+        x = prix.array(_he_x(), src=0)
+        with pp.replay(pre):
+            outs.append(np.asarray(m(x).reconstruct()))
+    return outs, _he_x() @ w.T + b
+
+
+class TestHEWithDealer(unittest.TestCase):
+    def test_he_linear_with_offline_dealer(self):
+        """hybrid_he: the HE layer's lift (one DCF comparison per output) runs from dealer bundles."""
+        import prix.dealer as D
+
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config("hybrid_he")
+            tr = D.trace(_he_trace_step)
+            outs, ref = prix.run(_he_dealer_party, 1, world_size=2, dealer=D.Job(tr, n=1), timeout=900)
+        np.testing.assert_allclose(outs[0], ref, atol=1e-3)
+
+
 # ------------------------------------------------------------------------------------------
 # Launcher: a parent session must never leak into `prix.run` children
 # ------------------------------------------------------------------------------------------
