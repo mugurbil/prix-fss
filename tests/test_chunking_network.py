@@ -36,11 +36,18 @@ def _lut_party(chunk):
 
 def _rounds_party(k):
     x = prix.array(np.ones(4, dtype=np.float32), src=0)
+    x.reconstruct()  # warm up (JIT) outside the timed window
     prix.comm.get().barrier()
     t0 = time.perf_counter()
     for _ in range(k):
         x.reconstruct()
-    return time.perf_counter() - t0
+    elapsed = time.perf_counter() - t0
+    # A barrier over a delayed link does not release both parties at the same instant: the
+    # party whose barrier message arrived first leaves up to one one-way latency earlier, and
+    # the other party's first opening then waits correspondingly less. One party's clock
+    # therefore sees between (k-1) and (k+1) latencies; the mean over both parties is k.
+    times = prix.comm.get().all_gather(np.array([elapsed], dtype=np.float64))
+    return float(np.mean([float(np.asarray(t).reshape(-1)[0]) for t in times]))
 
 
 class TestChunkedLut(unittest.TestCase):
