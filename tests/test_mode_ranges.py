@@ -40,7 +40,8 @@ FUNCS = {
 
 # Documented range restrictions ("Known limits" in the docs): mode -> {function: grid}
 RANGES = {
-    "sigma": {"inv_sqrt": (0.1, 15.9)},                        # SIGMA's table stops at 16
+    "sigma": {},                                               # SIGMA's 13-bit float rsqrt covers every positive input
+    "wave": {"inv_sqrt": (0.05, 15.9)},                        # Wave has no range extension: Curl's [0, 16) table
     "curl": {"inv_sqrt": (0.05, 15.9), "gelu": (-7.5, 7.5)},  # PriX's Curl tables: [0, 16) and [-8, 8) (top bin wraps)
     "crypten": {"erf": (-1.6, 1.6), "gelu": (-2.5, 2.5), "inv_sqrt": (0.15, 50.0)},  # Taylor erf; NR inv_sqrt
     "poly": {"inv_sqrt": (0.15, 50.0)},
