@@ -170,7 +170,7 @@ def test_real_weights_latency_floor_and_cli():
     import real_weights as rw
 
     assert rw.latency_floor(100)["wan"] == pytest.approx(4.0)
-    assert rw.latency_floor(100)["lan"] == pytest.approx(0.1)
+    assert rw.latency_floor(100)["lan"] == pytest.approx(0.02)  # LAN = 0.1 ms one-way (0.2 ms RTT)
 
 
 def _resolved(mode, overrides=None):
