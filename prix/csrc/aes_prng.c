@@ -204,26 +204,54 @@ static inline void aes128_mmo4_same_key(__m128i x0, __m128i x1, __m128i x2, __m1
     *y3 = _mm_xor_si128(_mm_aesenclast_si128(b3, k10), x3);
 }
 
-// 8 independent blocks, one key (x and y must not alias).
+// 8 independent blocks, one key (x and y must not alias). Written out so the 8 states stay
+// in registers (an array loop nest may be kept in memory by the compiler).
+#define PRIX_MMO8_ROUND(K, F)                                                                   \
+    b0 = F(b0, K); b1 = F(b1, K); b2 = F(b2, K); b3 = F(b3, K);                                 \
+    b4 = F(b4, K); b5 = F(b5, K); b6 = F(b6, K); b7 = F(b7, K)
 static inline void aes128_mmo8_same_key(const __m128i x[8], const __m128i rk[11], __m128i y[8]) {
-    __m128i b[8];
-    for (int u = 0; u < 8; ++u) b[u] = _mm_xor_si128(x[u], rk[0]);
-    for (int r = 1; r < 10; ++r) {
-        __m128i k = rk[r];
-        for (int u = 0; u < 8; ++u) b[u] = _mm_aesenc_si128(b[u], k);
-    }
-    __m128i k10 = rk[10];
-    for (int u = 0; u < 8; ++u) y[u] = _mm_xor_si128(_mm_aesenclast_si128(b[u], k10), x[u]);
+    __m128i b0 = _mm_xor_si128(x[0], rk[0]), b1 = _mm_xor_si128(x[1], rk[0]);
+    __m128i b2 = _mm_xor_si128(x[2], rk[0]), b3 = _mm_xor_si128(x[3], rk[0]);
+    __m128i b4 = _mm_xor_si128(x[4], rk[0]), b5 = _mm_xor_si128(x[5], rk[0]);
+    __m128i b6 = _mm_xor_si128(x[6], rk[0]), b7 = _mm_xor_si128(x[7], rk[0]);
+    PRIX_MMO8_ROUND(rk[1], _mm_aesenc_si128);
+    PRIX_MMO8_ROUND(rk[2], _mm_aesenc_si128);
+    PRIX_MMO8_ROUND(rk[3], _mm_aesenc_si128);
+    PRIX_MMO8_ROUND(rk[4], _mm_aesenc_si128);
+    PRIX_MMO8_ROUND(rk[5], _mm_aesenc_si128);
+    PRIX_MMO8_ROUND(rk[6], _mm_aesenc_si128);
+    PRIX_MMO8_ROUND(rk[7], _mm_aesenc_si128);
+    PRIX_MMO8_ROUND(rk[8], _mm_aesenc_si128);
+    PRIX_MMO8_ROUND(rk[9], _mm_aesenc_si128);
+    PRIX_MMO8_ROUND(rk[10], _mm_aesenclast_si128);
+    y[0] = _mm_xor_si128(b0, x[0]); y[1] = _mm_xor_si128(b1, x[1]);
+    y[2] = _mm_xor_si128(b2, x[2]); y[3] = _mm_xor_si128(b3, x[3]);
+    y[4] = _mm_xor_si128(b4, x[4]); y[5] = _mm_xor_si128(b5, x[5]);
+    y[6] = _mm_xor_si128(b6, x[6]); y[7] = _mm_xor_si128(b7, x[7]);
 }
 
 // 8 independent blocks, one key schedule per block.
 static inline void aes128_mmo8_keys(const __m128i x[8], const __m128i* const rk[8], __m128i y[8]) {
-    __m128i b[8];
-    for (int u = 0; u < 8; ++u) b[u] = _mm_xor_si128(x[u], rk[u][0]);
+    const __m128i *k0 = rk[0], *k1 = rk[1], *k2 = rk[2], *k3 = rk[3];
+    const __m128i *k4 = rk[4], *k5 = rk[5], *k6 = rk[6], *k7 = rk[7];
+    __m128i b0 = _mm_xor_si128(x[0], k0[0]), b1 = _mm_xor_si128(x[1], k1[0]);
+    __m128i b2 = _mm_xor_si128(x[2], k2[0]), b3 = _mm_xor_si128(x[3], k3[0]);
+    __m128i b4 = _mm_xor_si128(x[4], k4[0]), b5 = _mm_xor_si128(x[5], k5[0]);
+    __m128i b6 = _mm_xor_si128(x[6], k6[0]), b7 = _mm_xor_si128(x[7], k7[0]);
     for (int r = 1; r < 10; ++r) {
-        for (int u = 0; u < 8; ++u) b[u] = _mm_aesenc_si128(b[u], rk[u][r]);
+        b0 = _mm_aesenc_si128(b0, k0[r]); b1 = _mm_aesenc_si128(b1, k1[r]);
+        b2 = _mm_aesenc_si128(b2, k2[r]); b3 = _mm_aesenc_si128(b3, k3[r]);
+        b4 = _mm_aesenc_si128(b4, k4[r]); b5 = _mm_aesenc_si128(b5, k5[r]);
+        b6 = _mm_aesenc_si128(b6, k6[r]); b7 = _mm_aesenc_si128(b7, k7[r]);
     }
-    for (int u = 0; u < 8; ++u) y[u] = _mm_xor_si128(_mm_aesenclast_si128(b[u], rk[u][10]), x[u]);
+    y[0] = _mm_xor_si128(_mm_aesenclast_si128(b0, k0[10]), x[0]);
+    y[1] = _mm_xor_si128(_mm_aesenclast_si128(b1, k1[10]), x[1]);
+    y[2] = _mm_xor_si128(_mm_aesenclast_si128(b2, k2[10]), x[2]);
+    y[3] = _mm_xor_si128(_mm_aesenclast_si128(b3, k3[10]), x[3]);
+    y[4] = _mm_xor_si128(_mm_aesenclast_si128(b4, k4[10]), x[4]);
+    y[5] = _mm_xor_si128(_mm_aesenclast_si128(b5, k5[10]), x[5]);
+    y[6] = _mm_xor_si128(_mm_aesenclast_si128(b6, k6[10]), x[6]);
+    y[7] = _mm_xor_si128(_mm_aesenclast_si128(b7, k7[10]), x[7]);
 }
 
 static inline size_t clamp_idx(size_t j, size_t n) { return j < n ? j : n - 1; }
