@@ -22,6 +22,13 @@ Outputs:
     paper/tables/numbers.tex          \\newcommand macros for every number quoted in prose
     README.md, docs/benchmarks.md     blocks between <!-- generated:NAME:begin --> / <!-- generated:NAME:end -->
     docs/provenance.md                table -> script -> file -> commit map
+
+Provenance guard (audit 2027, findings #1/#4/#5): every table checks the per-variant `_env` records
+(benchmarks/provenance.py) of the results it renders: one code version (commit + diff hash) per
+table, one config hash per row/variant, and a cryptographic EFFECTIVE PRG. Tables that fail are NOT
+written and the run exits non-zero. Escape hatches (for drafts only): --allow-insecure-prg,
+--allow-legacy (result files without provenance / mixed commits). Results files named
+`<stem>_<cpu>.json` (the new default of the drivers) are found automatically.
 """
 
 import argparse
@@ -36,6 +43,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, ".."))
 RES = os.path.join(HERE, "results")
 TABLES = os.path.join(ROOT, "paper", "tables")
+sys.path.insert(0, HERE)
+import provenance as _prov  # noqa: E402
+
+GUARD = {"allow_insecure_prg": False, "allow_legacy": False}
+REFUSED = []  # (table, reason)
+_LOADED_FROM = {}  # id(results dict) -> path relative to benchmarks/
 
 MODES5 = ["crypten", "poly", "shaft", "curl", "fission"]
 MODE_TITLES = {"crypten": "CrypTen Approx.", "poly": "Piecewise Poly", "shaft": "SHAFT (Fourier+ODE)",
@@ -90,12 +103,77 @@ def md_default_claims():
 
 
 # ----------------------------------------------------------------------------- helpers
-def load(name):
+def resolve(name):
+    """`name` if it exists, else the newest `<stem>_<cpu>.json` (driver default names)."""
     p = os.path.join(RES, name)
-    if not os.path.exists(p):
+    if os.path.exists(p):
+        return p
+    stem = name[: -len(".json")]
+    cands = [c for c in glob.glob(os.path.join(RES, stem + "_*.json"))
+             if not os.path.basename(c)[len(stem) + 1:].startswith(("online", "t4", "gpu"))]
+    return max(cands, key=os.path.getmtime) if cands else None
+
+
+def _alias_extrapolated(d):
+    """Model totals from one measured block are stored as total_*_extrapolated; alias them."""
+    for k, v in (d or {}).items():
+        if k.startswith("_") or not isinstance(v, dict):
+            continue
+        for st in (v.get("models") or {}).values():
+            if isinstance(st, dict) and st.get("measured") is False:
+                for kk in [x for x in st if x.endswith("_extrapolated")]:
+                    st.setdefault(kk[: -len("_extrapolated")], st[kk])
+    return d
+
+
+def load(name):
+    p = resolve(name)
+    if not p:
         return None
     with open(p) as f:
-        return json.load(f)
+        d = json.load(f)
+    _LOADED_FROM[id(d)] = os.path.relpath(p, HERE)
+    return _alias_extrapolated(d)
+
+
+def variant_entries(d, prefix="", key_env="cfg_hash"):
+    """(row key, env) for every variant of a results file (falls back to the file-level env)."""
+    out = []
+    fenv = env_of(d)
+    for k, v in (d or {}).items():
+        if k.startswith("_") or not isinstance(v, dict):
+            continue
+        env = v.get("_env") or fenv
+        if key_env != "cfg_hash" and isinstance(env, dict):
+            env = {**env, "cfg_hash": env.get(key_env)}
+        out.append((f"{prefix}{k}", env))
+    if not out and fenv:
+        out.append((prefix or "file", fenv))
+    return out
+
+
+def guard(table, entries, allow_insecure_prg=None):
+    """True if the inputs of `table` pass the provenance checks; otherwise records why and False."""
+    try:
+        _prov.assert_consistent(entries, table,
+                                allow_insecure_prg=GUARD["allow_insecure_prg"] if allow_insecure_prg is None else allow_insecure_prg,
+                                allow_mixed=GUARD["allow_legacy"])
+        return True
+    except _prov.ProvenanceError as e:
+        REFUSED.append((table, str(e)))
+        print(f"REFUSED {e}", file=sys.stderr)
+        return False
+
+
+def prov_row(tables, script, d, fallback_file=None):
+    """PROVENANCE row with code id, CPU and effective PRG from a results file."""
+    env = env_of(d)
+    venvs = [e for _, e in variant_entries(d)]
+    e0 = venvs[0] if venvs else env
+    prg = sorted({_prov.env_prg_secure(e)[1] for e in venvs}) if venvs else ["?"]
+    PROVENANCE.append((tables, script, _LOADED_FROM.get(id(d)) or fallback_file, _prov.code_id(e0) if e0.get("git") else
+                       (env.get("git_commit") or env.get("prix_commit")), env.get("timestamp") or env.get("timestamp_utc"),
+                       e0.get("cpu") or env.get("cpu") or env.get("cpu_model"), ",".join(prg)))
 
 
 def env_of(d):
@@ -176,6 +254,8 @@ def crypten_tables(d, tag, device_label):
     if d is None or "crypten" not in d or "prix" not in d:
         return
     env = env_of(d)
+    if not guard(f"tab:{tag}_llm/ops", [("prix", env)]):
+        return
     PROVENANCE.append((f"tab:{tag}_llm, tab:{tag}_ops, fig:llm_*", "benchmark_prix_vs_crypten.py", f"results/{tag_file[tag]}", env.get("prix_commit") or env.get("git_commit"), env.get("timestamp") or env.get("timestamp_utc")))
     sp_llm, sp_ops = [], []
     # LLM table
@@ -249,6 +329,8 @@ def accuracy_table(a):
     if a is None:
         return
     env = env_of(a)
+    if not guard("tab:accuracy", variant_entries(a)):
+        return
     PROVENANCE.append(("tab:accuracy, docs ranges", "accuracy_sweep.py", "results/accuracy_sweep.json", env.get("git_commit"), env.get("timestamp")))
     modes = [m for m in ["default", "wave", "sigma", "curl", "shaft", "poly", "crypten", "fission"] if m in a]
 
@@ -284,8 +366,9 @@ def accuracy_table(a):
 def fss_tables(d, d_online=None):
     if d is None:
         return None
-    env = env_of(d)
-    PROVENANCE.append(("tab:wave_primitives, tab:keysize, docs §2.1 table", "benchmark_fss_modes.py", "results/fss_modes_cpu.json", env.get("git_commit"), env.get("timestamp")))
+    if not guard("tab:wave_primitives/keysize/fss_bert_base", variant_entries(d) + variant_entries(d_online, "online:")):
+        return None
+    prov_row("tab:wave_primitives, tab:keysize, docs §2.1 table", "benchmark_fss_modes.py", d)
     cols = [c for c in FSS_COLS if c[0] in d]
     keys = [c[0] for c in cols]
 
@@ -443,8 +526,9 @@ def fss_tables(d, d_online=None):
 def ablation_table(d):
     if d is None:
         return
-    env = env_of(d)
-    PROVENANCE.append(("tab:wave_trunc_ablation", "benchmark_fss_modes.py --ablation", "results/fss_trunc_ablation_cpu.json", env.get("git_commit"), env.get("timestamp")))
+    if not guard("tab:wave_trunc_ablation", variant_entries(d)):
+        return
+    prov_row("tab:wave_trunc_ablation", "benchmark_fss_modes.py --ablation", d)
     keys = [c[0] for c in ABL_COLS if c[0] in d]
     lines = []
     for sub, label in [("gelu_128x3072", r"$\operatorname{GeLU}$ $(1, 128, 3072)$"), ("softmax_12x128x128", r"$\operatorname{Softmax}$ $(1, 12, 128, 128)$"),
@@ -504,6 +588,8 @@ def dealer_tables(d):
     if not d:
         return None
     env = d.get("_env", {})
+    if not guard("docs:dealer", [("dealer", env)]):
+        return None
     rows = ["| Mode · block | Dealer gen. | Shipped / party | Seed-compressed (λ=128) | Setup / model | Receive | Prepare | Online | Rounds |",
             "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for key, v in d.items():
@@ -620,9 +706,13 @@ def write_macros():
 
 def write_provenance():
     lines = ["# Provenance of every reported number", "", "Generated by `python benchmarks/make_tables.py`. Each table in the paper / README / docs is produced from a results file written by the listed script at the listed commit; re-run the script, then the generator, to refresh.", "",
-             "| Table(s) | Script | Results file | PriX commit | Measured |", "|---|---|---|---|---|"]
-    for t, s, f, c, ts in PROVENANCE:
-        lines.append(f"| {t} | `benchmarks/{s}` | `benchmarks/{f}` | `{c or '?'}` | {ts or '?'} |")
+             "| Table(s) | Script | Results file | PriX commit (+diff) | Measured | CPU | Effective FSS PRG |", "|---|---|---|---|---|---|---|"]
+    for row in PROVENANCE:
+        t, s, f, c, ts = row[:5]
+        cpu, prg = (row[5], row[6]) if len(row) > 6 else (None, None)
+        lines.append(f"| {t} | `benchmarks/{s}` | `benchmarks/{f}` | `{c or '?'}` | {ts or '?'} | {cpu or '?'} | {prg or '?'} |")
+    if REFUSED:
+        lines += ["", "## Refused tables (not regenerated)", ""] + [f"- {t}: {r}" for t, r in REFUSED]
     lines += ["", "GPU results are produced on Google Colab with `examples/05_prix_vs_crypten_gpu.ipynb` and `examples/06_fss_modes_gpu.ipynb` and copied into `benchmarks/results/`."]
     write(os.path.join(ROOT, "docs", "provenance.md"), "\n".join(lines) + "\n")
 
@@ -636,6 +726,8 @@ def ring_sweep_tables(d):
     if not d:
         return None
     env = env_of(d)
+    if not guard("tab:ring_sweep", [("ring_sweep", env)]):
+        return None
     PROVENANCE.append(("docs §2.5, tab:ring_sweep", "ring_sweep.py", "results/ring_sweep.json", env.get("git_commit"), env.get("timestamp")))
     precs = sorted({int(f) for m, _ in RING_MODES if m in d for f in d[m]}, reverse=True)
 
@@ -685,9 +777,9 @@ def net_tables():
     runs = {p: load(f"fss_net_{p}_cpu.json") for p, _ in NET_PROFILES}
     if not all(runs.values()):
         return None
-    env = env_of(runs["wan"])
-    PROVENANCE.append(("docs §2.6, tab:net", "run_network.sh (benchmark_fss_modes.py)", "results/fss_net_{local,lan,wan}_cpu.json",
-                       env.get("git_commit"), env.get("timestamp")))
+    if not guard("tab:net", [e for p, _ in NET_PROFILES for e in variant_entries(runs[p])]):
+        return None
+    prov_row("docs §2.6, tab:net", "run_network.sh (benchmark_fss_modes.py)", runs["wan"])
     md = ["| Variant | Rounds | Online MB | Key GB | Local s | LAN s | WAN s | Block MAE |", "|---|---:|---:|---:|---:|---:|---:|---:|"]
     tex = []
     times = {}
@@ -726,8 +818,9 @@ def modern_tables():
     d = load("fss_modern_cpu.json")
     if not d:
         return None
-    env = env_of(d)
-    PROVENANCE.append(("docs §2.7, tab:modern", "benchmark_fss_modes.py (modern models)", "results/fss_modern_cpu.json", env.get("git_commit"), env.get("timestamp")))
+    if not guard("tab:modern", variant_entries(d)):
+        return None
+    prov_row("docs §2.7, tab:modern", "benchmark_fss_modes.py (modern models)", d)
     cols = [(k, lab) for k, lab in MODERN_COLS if k in d]
     md = ["| Model | " + " | ".join(lab for _, lab in cols) + " |", "|---|" + "---:|" * len(cols)]
     tex = []
@@ -765,8 +858,11 @@ def real_weight_tables():
     d = load("real_weights_cpu.json")
     if not d:
         return None
-    env = env_of(d)
-    PROVENANCE.append(("docs §2.8, tab:real_weights", "real_weights.py", "results/real_weights_cpu.json", env.get("git_commit"), env.get("timestamp")))
+    rw_entries = [(f"{m}:{v}", r.get("_env") or env_of(d)) for m, layers in d.items() if not m.startswith("_") and isinstance(layers, dict)
+                  for e in layers.values() if isinstance(e, dict) for v, r in e.get("variants", {}).items()]
+    if not guard("tab:real_weights", rw_entries):
+        return None
+    prov_row("docs §2.8, tab:real_weights", "real_weights.py", d)
     rows = [(m, lab) for m, lab in RW_MODELS if m in d and "6" in d[m]]
     cols = [(v, lab) for v, lab in RW_VARIANTS if any(v in d[m]["6"]["variants"] for m, _ in rows)]
     md = ["| Model (layer 6) | max \\|x\\| | " + " | ".join(lab for _, lab in cols) + " |", "|---|---:|" + "---:|" * len(cols)]
@@ -792,30 +888,72 @@ def real_weight_tables():
     return "\n".join(md)
 
 
-PRG_CONFIGS = [("splitmix64", "SplitMix64"), ("chacha8", "ChaCha8"), ("chacha12", "ChaCha12"), ("chacha20", "ChaCha20")]
+PRG_CONFIGS = [("aes128", "AES-128"), ("chacha8", "ChaCha8"), ("chacha12", "ChaCha12"), ("chacha20", "ChaCha20"),
+               ("splitmix64", "SplitMix64$^\\dagger$")]
 PRG_VARIANTS = [("default", "PriX default"), ("sigma", "SIGMA"), ("wave_det", "Wave")]
+# effective FSS PRG tag recorded by the driver -> PRG_CONFIGS key
+_PRG_TAGS = {"aes128": "aes128", "chacha_8": "chacha8", "chacha_12": "chacha12", "chacha_20": "chacha20", "splitmix64": "splitmix64"}
+
+
+def _prg_runs():
+    """{prg key: results} from benchmarks/results/fss_prg_<key>[_<cpu>].json (new) or fss_prg_cost_cpu_<key>.json (legacy)."""
+    runs = {}
+    for k, _ in PRG_CONFIGS:
+        runs[k] = load(f"fss_prg_{k}.json") or load(f"fss_prg_cost_cpu_{k}.json")
+    return {k: v for k, v in runs.items() if v}
+
+
+def _iqr_cell(p):
+    t = p["block_time_s"]
+    q = p.get("time_s_iqr")
+    return f"{t:.2f}" + (f" [{q:.2f}]" if q is not None else "")
 
 
 def prg_table():
-    """paper/tables/prg.tex + docs: seconds per BERT-base block per PRG (rounds/bytes unchanged)."""
-    runs = {k: load(f"fss_prg_cost_cpu_{k}.json") for k, _ in PRG_CONFIGS}
-    if not all(runs.values()):
+    """paper/tables/prg.tex + docs: seconds per BERT-base block per FSS PRG, median [IQR], normalised to AES.
+
+    The table compares PRGs on purpose, so insecure PRG columns are allowed here, but every column
+    must use the PRG it is labelled with (checked against the EFFECTIVE tag recorded by the driver:
+    e.g. AES silently falls back to ChaCha on GPU / without AES-NI) and the configs must agree up to
+    the PRG keys (cfg_hash_noprg) and come from one code version.
+    """
+    runs = _prg_runs()
+    if "aes128" not in runs or len(runs) < 2:
         return None
-    env = env_of(runs["chacha12"])
-    PROVENANCE.append(("tab:prg", "benchmark_fss_modes.py --fss-prg", "results/fss_prg_cost_cpu_*.json", env.get("git_commit"), env.get("timestamp")))
-    md = ["| Variant | " + " | ".join(lab for _, lab in PRG_CONFIGS) + " |", "|---|" + "---:|" * len(PRG_CONFIGS)]
+    entries = []
+    for k, d in runs.items():
+        for v, _ in PRG_VARIANTS:
+            env = (d.get(v) or {}).get("_env")
+            if env is None:
+                entries.append((v, env_of(d)))
+                continue
+            eff = _PRG_TAGS.get(str((env.get("prg") or {}).get("fss_prg_effective")))
+            if eff != k:
+                REFUSED.append(("tab:prg", f"column {k}: effective FSS PRG is {eff!r}"))
+                print(f"REFUSED [tab:prg] column {k}: effective FSS PRG is {eff!r}", file=sys.stderr)
+                return None
+            entries.append((v, {**env, "cfg_hash": env.get("cfg_hash_noprg")}))
+    if not guard("tab:prg", entries, allow_insecure_prg=True):
+        return None
+    prov_row("tab:prg", "benchmark_fss_modes.py --fss-prg (run_studies.sh prg)", runs["aes128"])
+    cfgs = [(k, lab) for k, lab in PRG_CONFIGS if k in runs]
+    md = ["| Variant | " + " | ".join(lab.replace("$^\\dagger$", "†") for _, lab in cfgs) + " |", "|---|" + "---:|" * len(cfgs)]
     tex = []
     for v, lab in PRG_VARIANTS:
-        base = runs["splitmix64"][v]["models"]["bert_base"]["block_time_s"]
+        if any(v not in runs[k] or "bert_base" not in runs[k][v].get("models", {}) for k, _ in cfgs):
+            continue
+        base = runs["aes128"][v]["models"]["bert_base"]["block_time_s"]
         cells = []
-        for k, _ in PRG_CONFIGS:
-            t = runs[k][v]["models"]["bert_base"]["block_time_s"]
-            cells.append(f"{t:.1f}" if k == "splitmix64" else f"{t:.1f} ({t / base:.1f}$\\times$)")
-            macro(_dw(f"Prg{v.title().replace('_', '')}{k.title()}X"), f"{t / base:.1f}")
+        for k, _ in cfgs:
+            p = runs[k][v]["models"]["bert_base"]
+            t = p["block_time_s"]
+            cells.append(_iqr_cell(p) if k == "aes128" else f"{_iqr_cell(p)} ({t / base:.2f}$\\times$)")
+            macro(_dw(f"Prg{v.title().replace('_', '')}{k.title()}X"), f"{t / base:.2f}")
+            macro(_dw(f"Prg{v.title().replace('_', '')}{k.title()}S"), f"{t:.2f}")
         md.append(f"| {lab} | " + " | ".join(c.replace("$\\times$", "×") for c in cells) + " |")
         tex.append(f"{lab} & " + " & ".join(cells) + r" \\")
     write(os.path.join(TABLES, "prg.tex"),
-          tabular("l" + "r" * len(PRG_CONFIGS), "Variant & " + " & ".join(lab for _, lab in PRG_CONFIGS) + " \\\\\n\\midrule\n" + "\n".join(tex) + "\n"))
+          tabular("l" + "r" * len(cfgs), "Variant & " + " & ".join(lab for _, lab in cfgs) + " \\\\\n\\midrule\n" + "\n".join(tex) + "\n"))
     return "\n".join(md)
 
 
@@ -843,9 +981,16 @@ def attribution_table():
                     rows.append((ATTR_MODEL.get(m, m), variant, label, b, a, None))
     if not rows:
         return None
+    attr_entries = []
+    for fn_ in ATTR_FILES:
+        d = load(fn_) or {}
+        attr_entries += [(f"{m}:{v}:{lab}", r.get("_env") or env_of(d)) for m, entry in d.items() if not m.startswith("_")
+                         and isinstance(entry, dict) for v, cases in entry.get("cases", {}).items() for lab, r in cases.items()]
+    if not guard("tab:attr", attr_entries):
+        return None
     env = (load(ATTR_FILES[0]) or {}).get("_env", {})
     PROVENANCE.append(("tab:attr", "real_weights_attribution.py", "results/real_weights_attribution*.json",
-                       env.get("git_commit"), env.get("timestamp")))
+                       _prov.code_id(env) if env.get("git") else env.get("git_commit"), env.get("timestamp")))
     fmt = lambda v: "--" if v is None else (f"{v:.2g}" if v < 1e4 else f"{v:.0e}")  # noqa: E731
     def _sanitize_attr(s):
         s = s.replace("2^-16", "$2^{-16}$")
@@ -871,12 +1016,15 @@ def moe_tables():
     """docs §2.9 + paper/tables/moe.tex & real_weights_moe.tex: MoE routing 2x2 and Moonlight-16B layer 1."""
     runs = {(r, t): load(f"moe_{r}_{t}_cpu.json") for r, t, _, _ in MOE_CONFIGS}
     md_routing, md_rw = None, None
+    moe_ok = False
     if all(runs.values()):
-        env = env_of(runs[("oblivious", "pairwise")])
-        PROVENANCE.append(("docs §2.9, tab:moe", "benchmark_fss_modes.py --models moonlight_moe",
-                           "results/moe_{oblivious,revealed}_{pairwise,argmax}_cpu.json", env.get("git_commit"), env.get("timestamp")))
-        md_rows = ["| Routing | Top-k method | Rounds / blk | 26L Rounds | Online 1P (26L) | Key 1P (λ=128, 26L) | Online time / blk | 26L Online time | Block MAE |",
-                   "|---|---|---:|---:|---:|---:|---:|---:|---:|"]
+        moe_ok = guard("tab:moe", [(f"{r}_{t}:{k}", e) for (r, t), d in runs.items() for k, e in variant_entries(d)])
+        prov_row("docs §2.9, tab:moe", "benchmark_fss_modes.py --models moonlight_moe", runs[("oblivious", "pairwise")])
+    if all(runs.values()) and moe_ok:
+        # 26 = the MoE layers of Moonlight-16B (27 layers incl. 1 dense); totals are extrapolated
+        # from one measured layer. WAN floor = rounds x 40 ms RTT (finding #14).
+        md_rows = ["| Routing | Top-k method | Rounds / blk | 26 MoE-layer rounds (extrap.) | Online 1P (26L) | Key 1P (λ=128, 26L) | Online time / blk | 26L online time (extrap.) | WAN latency floor / blk | Block MAE |",
+                   "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
         tex_rows = []
         for r, t, rlab, tlab in MOE_CONFIGS:
             m = runs[(r, t)]["default"]["models"]["moonlight_moe"]
@@ -888,16 +1036,19 @@ def moe_tables():
             macro(f"{tag}BlockTimeS", f"{m['block_time_s']:.2f}")
             macro(f"{tag}TotalTimeS", f"{m['total_time_s']:.1f}")
             macro(f"{tag}Mae", f"{m['mae']:.4f}")
+            wan = m["block_rounds"] * 0.040
+            macro(f"{tag}BlockWanFloorS", f"{wan:.1f}")
             md_rows.append(f"| {rlab} | {tlab} | {m['block_rounds']:,} | {m['total_rounds']:,} | {m['total_online_gb_1p']:.2f} GB | "
-                           f"{m['total_key_gb_1p_l128']:.1f} GB | {m['block_time_s']:.2f} s | {m['total_time_s']:.1f} s | {m['mae']:.4f} |")
+                           f"{m['total_key_gb_1p_l128']:.1f} GB | {m['block_time_s']:.2f} s | {m['total_time_s']:.1f} s | {wan:.1f} s | {m['mae']:.4f} |")
             tex_rows.append(f"{rlab} & {tlab} & {m['block_rounds']:,} & {m['total_rounds']:,} & {m['total_online_gb_1p']:.2f} & "
-                            f"{m['total_key_gb_1p_l128']:.1f} & {m['block_time_s']:.2f} & {m['total_time_s']:.1f} & {m['mae']:.4f} \\\\")
+                            f"{m['total_key_gb_1p_l128']:.1f} & {m['block_time_s']:.2f} & {m['total_time_s']:.1f} & {wan:.1f} & {m['mae']:.4f} \\\\")
         write(os.path.join(TABLES, "moe.tex"),
-              tabular("llrrrrrrr", "Routing & Top-$k$ & Blk Rds & 26L Rds & Online GB & Key GB & Blk s & 26L s & MAE \\\\\n\\midrule\n" + "\n".join(tex_rows) + "\n"))
+              tabular("llrrrrrrrr", "Routing & Top-$k$ & Blk Rds & 26L Rds$^\\ast$ & Online GB & Key GB & Blk s & 26L s$^\\ast$ & WAN floor s & MAE \\\\\n\\midrule\n" + "\n".join(tex_rows) + "\n"))
         md_routing = "\n".join(md_rows)
 
     rw = load("real_weights_moe_cpu.json")
-    if rw and "moonlight_16b" in rw and "1" in rw["moonlight_16b"]:
+    if rw and "moonlight_16b" in rw and "1" in rw["moonlight_16b"] and guard(
+            "tab:real_weights_moe", [(v, r.get("_env") or env_of(rw)) for v, r in rw["moonlight_16b"]["1"]["variants"].items()]):
         env = env_of(rw)
         PROVENANCE.append(("docs §2.9, tab:real_weights_moe", "real_weights.py --models moonlight_16b",
                            "results/real_weights_moe_cpu.json", env.get("git_commit"), env.get("timestamp")))
@@ -940,6 +1091,8 @@ def training_tables(d):
     if not d or "prix" not in d:
         return None
     env = env_of(d)
+    if not guard("tab:training", [(k, (v or {}).get("_env") or env) for k, v in d["prix"].items() if isinstance(v, dict)]):
+        return None
     PROVENANCE.append(("docs §3, tab:training", "benchmark_training.py", "results/training_cpu.json",
                        env.get("git_commit"), env.get("timestamp")))
     md = ["| Model | CrypTen step | PriX step (inline) | PriX step (online) | Speedup (inline / online) | Train acc (PriX / plain) |",
@@ -992,13 +1145,28 @@ def md_hero_caption(cpu, gpu, row="GPT2 (1-Block, seq=16)"):
             + " and ".join(p for p in parts if p) + '. <a href="docs/benchmarks.md">More benchmarks</a></sub></p>')
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cpu", default=None, help="CrypTen-comparison CPU results JSON (default: newest results/cpu_*.json)")
     ap.add_argument("--gpu", default=None, help="CrypTen-comparison GPU results JSON (default: newest results/gpu_*.json)")
     ap.add_argument("--check", action="store_true", help="fail if any generated file would change")
-    args = ap.parse_args()
-    global tag_file
+    ap.add_argument("--allow-insecure-prg", action="store_true",
+                    help="render tables from results whose effective PRG is not cryptographic (drafts only; legacy SplitMix64 runs)")
+    ap.add_argument("--allow-legacy", action="store_true",
+                    help="accept result files without per-variant provenance / with mixed commits or config hashes (drafts only)")
+    ap.add_argument("--results-dir", default=None, help="read results from this directory (default: benchmarks/results)")
+    ap.add_argument("--tables-dir", default=None, help="write LaTeX tables here instead of paper/tables (e.g. for smoke runs)")
+    ap.add_argument("--no-docs", action="store_true", help="do not touch README.md / docs/*.md")
+    args = ap.parse_args(argv)
+    global tag_file, RES, TABLES
+    GUARD.update(allow_insecure_prg=args.allow_insecure_prg, allow_legacy=args.allow_legacy)
+    if args.results_dir:
+        RES = os.path.abspath(args.results_dir)
+    if args.tables_dir:
+        TABLES = os.path.abspath(args.tables_dir)
+    if args.no_docs:
+        globals()["replace_block"] = lambda *a, **k: False
+        globals()["write_provenance"] = lambda: None
     cpu_path = args.cpu or (sorted(glob.glob(os.path.join(RES, "cpu_*.json")), key=os.path.getmtime) or [None])[-1]
     t4_default = os.path.join(RES, "gpu_tesla_t4.json")
     a100_default = os.path.join(RES, "gpu_nvidia_a100-sxm4-40gb.json")
@@ -1083,12 +1251,19 @@ def main():
         replace_block(docs_bench, "training", train_md)
     write_macros()
     write_provenance()
-    print(f"wrote {len(os.listdir(TABLES))} files to paper/tables, {len(MACROS)} macros, {len(PROVENANCE)} provenance rows")
+    print(f"wrote {len(os.listdir(TABLES))} files to {os.path.relpath(TABLES, ROOT)}, {len(MACROS)} macros, {len(PROVENANCE)} provenance rows")
+    if REFUSED:
+        print(f"ERROR: {len(REFUSED)} table(s) refused by the provenance guard (see above; "
+              f"--allow-insecure-prg / --allow-legacy for drafts):", file=sys.stderr)
+        for t, r in REFUSED:
+            print(f"  {t}: {r[:300]}", file=sys.stderr)
     if args.check:
         after = subprocess.check_output(["git", "-C", ROOT, "status", "--porcelain", "paper/tables", "README.md", "docs"], text=True)
         if before != after:
             print("ERROR: generated outputs differ from the checked-in versions:\n" + after)
             sys.exit(1)
+    if REFUSED:
+        sys.exit(2)
 
 
 if __name__ == "__main__":

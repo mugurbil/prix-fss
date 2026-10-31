@@ -206,3 +206,53 @@ def test_attribution_labels_derived_from_live_config():
             case = ra.annotate({"_env": {"cfg": _resolved(mode, {**base_ov, **ov})}}, base)
             assert case["multi_change"] == label.startswith("both"), (variant, label, case["changed_groups"])
             assert not case["noop"], (variant, label)
+
+
+# ---- make_tables provenance guard (lead) ----
+def _prg_result(tag, eff, commit="abc", noprg="n1", secure=True):
+    env = {"git": {"commit": commit, "diff_sha256": None}, "cfg_hash": f"h-{tag}", "cfg_hash_noprg": noprg,
+           "prg": {"fss_prg_effective": eff, "secure": secure}, "cpu": "TestCPU"}
+    st = {"block_time_s": 2.0 if tag == "aes128" else 3.0, "time_s_iqr": 0.1, "measured": False, "total_time_s_extrapolated": 24.0}
+    return {v: {"_env": env, "models": {"bert_base": dict(st)}} for v in ("default", "sigma", "wave_det")}
+
+
+def _run_make_tables(tmp_path, results, *extra):
+    import json
+    import subprocess
+
+    rd, td = tmp_path / "res", tmp_path / "tab"
+    rd.mkdir()
+    td.mkdir()
+    for name, d in results.items():
+        (rd / name).write_text(json.dumps(d))
+    p = subprocess.run([sys.executable, os.path.join(BENCH, "make_tables.py"), "--results-dir", str(rd), "--tables-dir", str(td),
+                        "--no-docs", *extra], capture_output=True, text=True, cwd=ROOT, env={**os.environ, "PYTHONPATH": ROOT})
+    return p, td
+
+
+def test_make_tables_prg_table_has_aes_column_and_checks_effective_tag(tmp_path):
+    ok = {"fss_prg_aes128_testcpu.json": _prg_result("aes128", "aes128"),
+          "fss_prg_chacha12_testcpu.json": _prg_result("chacha12", "chacha_12"),
+          "fss_prg_splitmix64_testcpu.json": _prg_result("splitmix64", "splitmix64", secure=False)}
+    p, td = _run_make_tables(tmp_path, ok)
+    assert p.returncode == 0, p.stderr
+    tex = (td / "prg.tex").read_text()
+    assert "AES-128" in tex and "ChaCha12" in tex and "1.50$\\times$" in tex and "[0.10]" in tex
+    # a column whose effective PRG differs from its label (e.g. AES silently fell back to ChaCha) is refused
+    bad = dict(ok)
+    bad["fss_prg_aes128_testcpu.json"] = _prg_result("aes128", "chacha_12")
+    (tmp_path / "b").mkdir()
+    p, _ = _run_make_tables(tmp_path / "b", bad)
+    assert p.returncode == 2 and "effective FSS PRG" in p.stderr
+    # mixed code versions are refused
+    mixed = dict(ok)
+    mixed["fss_prg_chacha12_testcpu.json"] = _prg_result("chacha12", "chacha_12", commit="def")
+    (tmp_path / "c").mkdir()
+    p, _ = _run_make_tables(tmp_path / "c", mixed)
+    assert p.returncode == 2 and "mixed code" in p.stderr
+
+
+def test_make_tables_refuses_insecure_or_legacy_fss_results(tmp_path):
+    legacy = {"default": {"models": {}, "primitives": {}, "sublayers": {}}, "_env": {"git_commit": "800d345", "fss_prg": "splitmix64"}}
+    p, td = _run_make_tables(tmp_path, {"fss_modes_cpu.json": legacy})
+    assert p.returncode == 2 and "insecure" in p.stderr and not (td / "fss_keysize.tex").exists()
