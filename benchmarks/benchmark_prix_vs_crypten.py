@@ -23,7 +23,13 @@ NDSS 2025). Both frameworks are benchmarked in five approximation modes:
   fission  - Fission hybrid plaintext evaluator         (configs/fission.yaml)
 
 Each mode's YAML is deep-merged on top of the framework's default.yaml (so every
-key exists) and the provider is forced to TFP for both frameworks.
+key exists) and the provider is forced to TFP for both frameworks (PriX: with the explicit
+`mpc.simulated_dealer: true` opt-in). These are cost measurements, NOT secure executions.
+
+SHAFT baseline (CrypTen side): the shim is FAITHFUL TO UPSTREAM andeskyl/SHAFT, including its
+leak: the Fourier mask t is drawn from [0, period) only and x - t is opened, so every opening
+reveals x to within one period; under upstream's TFP provider rank 0 also generated t and learns
+x exactly (audit 2027 finding #18). PriX's own `shaft` mode masks over the whole ring.
 
 Both frameworks simulate the dealer inline, so their latencies include correlated-randomness
 generation ('crypten', 'prix'). `--prix-online-only` additionally times PriX's online phase alone
@@ -56,6 +62,8 @@ MODES = [
     ("fission", "Fission evaluator", "fission.yaml", 1),
 ]
 MODE_KEYS = [m[0] for m in MODES]
+SHAFT_SHIM_LABEL = ("SHAFT shim faithful to upstream andeskyl/SHAFT: leaks x to within one period "
+                    "(TFP: rank 0 learns x); not a secure execution")
 
 FRAMEWORK_LABELS = {
     "crypten": "CrypTen (PyTorch)",
@@ -178,6 +186,8 @@ def _collect_metadata(args):
         "repeats": args.repeats,
         "llm_warmup": args.llm_warmup,
         "llm_repeats": args.llm_repeats,
+        "simulated_dealer": True,
+        "notes": {"shaft/crypten": SHAFT_SHIM_LABEL},
     }
     try:
         import jax
@@ -255,6 +265,8 @@ def _merged_config(root, cfg_name, tmp_dir, tag, fallback_root=None):
                 prix_merged = _deep_merge(prix_merged, yaml.safe_load(f))
         merged = _deep_merge(merged, _shared_keys(prix_merged, merged))
     merged.setdefault("mpc", {})["provider"] = "TFP"
+    if fallback_root is None:  # PriX side: the simulated dealer needs an explicit opt-in
+        merged["mpc"]["simulated_dealer"] = True
     merged.setdefault("functions", {}).setdefault("exp", {}).setdefault("all_neg", False)
     path = os.path.join(tmp_dir, f"_{tag}_{cfg_name}")
     with open(path, "w") as f:

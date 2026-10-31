@@ -234,11 +234,12 @@ ONLINE_ONLY = False  # --online-only: time a replay of recorded randomness (prix
 # never ships keys, so the time a real dealer needs to deliver them is reported separately.
 KEY_LINKS_GBPS = {"lan_10gbps": 10.0, "lan_1gbps": 1.0, "wan_100mbps": 0.1}
 # Round-trip times of the emulated profiles in prix/communicator/tcp_communicator.py
-# ("lan" = 0.5 ms one-way / 1 Gbit/s, "wan" = 20 ms one-way / 100 Mbit/s).
-RTT_S = {"lan": 1e-3, "wan": 40e-3}
+# ("lan" = 0.1 ms one-way / 10 Gbit/s, "wan" = 20 ms one-way / 100 Mbit/s).
+RTT_S = {"lan": 2e-4, "wan": 40e-3}
 # Notes stored with model results whose layer count needs qualification (finding #7).
-MODEL_NOTES = {"moonlight_moe": "n_layers = 26 MoE layers; Moonlight-16B-A3B has 27 layers (layer 0 is a dense FFN "
-                                "layer, not included in the extrapolated totals)"}
+MODEL_NOTES = {"moonlight_moe": "Moonlight-16B-A3B has 27 layers (1 dense + 26 MoE); the block is one MoE layer and the "
+                                "*_extrapolated totals cover the 26 MoE layers (the dense layer 0 is not included); "
+                                "moonlight_moe_full measures all 27 layers"}
 
 
 def _summary(xs, prefix):
@@ -346,7 +347,11 @@ def _build_model(mname):
     np.random.seed(123)  # weights
     if base in MODERN_BLOCKS:
         factory, d, L, n_layers, _ = MODERN_BLOCKS[base]
-        return factory(n_layers if full else 1), d, L, n_layers, (n_layers if full else None)
+        if full:
+            return factory(n_layers), d, L, n_layers, n_layers
+        # Extrapolate one block over the layers of its kind (Moonlight: the 26 MoE layers of 27).
+        n_extrap = _moe.LAYER_PLAN.get(base, {}).get("n_moe_layers", n_layers)
+        return factory(1), d, L, n_extrap, None
     d, h, ffn, L, n_layers = MODELS[base]
     if full:  # the same block stacked n_layers times: a measured (not extrapolated) encoder
         return nn.Sequential(*[TransformerBlock(d, h, ffn) for _ in range(n_layers)]), d, L, n_layers, n_layers
@@ -421,6 +426,8 @@ def run_variant(key, n_prim, repeats, models, skip_primitives, skip_sublayers, f
         st.update({"seq_len": L, "d_model": d, "n_layers": n_layers, "input_seed": model_input_seed(mname)})
         if mname.removesuffix("_full") in MODEL_NOTES:
             st["note"] = MODEL_NOTES[mname.removesuffix("_full")]
+        if mname.removesuffix("_full") in _moe.LAYER_PLAN:
+            st.update({f"model_{k}": v for k, v in _moe.LAYER_PLAN[mname.removesuffix("_full")].items()})
         res["models"][mname] = add_totals(st, n_layers, measured)
 
     if c.get_rank() == 0:
@@ -577,7 +584,7 @@ def parse_args(argv=None):
     p.add_argument("--fss-prg", default=None, choices=["splitmix64", "chacha", "aes128", "auto"],
                    help="PRG for DPF/DCF trees (default: the preset's). auto = aes128 if the AES-NI kernel loads on this CPU backend, else chacha. The EFFECTIVE PRG is recorded per variant.")
     p.add_argument("--fss-prg-rounds", type=int, default=None, help="ChaCha rounds (8, 12, 20) when the FSS PRG is chacha")
-    p.add_argument("--prng", default=None, choices=["splitmix64", "siphash24", "aes128"], help="PRG for Beaver triples / masks (cfg.mpc.prng; default: the preset's)")
+    p.add_argument("--prng", default=None, choices=["auto", "aes128", "chacha12", "siphash24", "splitmix64"], help="PRG for Beaver triples / masks (cfg.mpc.prng; default: the preset's)")
     p.add_argument("--moe-routing", default=None, choices=["oblivious", "revealed"], help="MoE blocks: secret routing (default) or the insecure revealed-routing baseline")
     p.add_argument("--topk-method", default=None, choices=["pairwise", "argmax"], help="MoE blocks: secure top-k method (default pairwise)")
     p.add_argument("--online-only", action="store_true", help="time only the online phase: record each run's correlated randomness first (prix.preprocessing), then time its replay")
@@ -607,6 +614,7 @@ def parse_args(argv=None):
 
 def main(argv=None):
     args = parse_args(argv)
+    provenance.use_simulated_dealer()  # cost benchmark: explicit opt-in to the simulated dealer
     args.loadavg_start = provenance.check_load(args.max_load, args.ignore_load, what="FSS benchmark")
     stem = "fss_trunc_ablation" if args.ablation else "fss_modes"
     out = args.out or default_out(args.device, stem)

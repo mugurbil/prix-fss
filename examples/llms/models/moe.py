@@ -184,10 +184,20 @@ BENCH_OVERRIDES = {}  # e.g. {"routing": "revealed", "topk_method": "argmax"} fr
 
 
 def _moonlight_stack(n=1):
+    """n == 1: one MoE layer (layer 1). n > 1: layers 0..n-1 of the real model (layer 0 is dense)."""
     c = dataclasses.replace(MOONLIGHT_16B, expert_chunk=16, **BENCH_OVERRIDES)
-    return nn.Sequential(*[MoEBlock(c, layer=1) for _ in range(n)])
+    if n == 1:
+        return nn.Sequential(MoEBlock(c, layer=1))
+    return nn.Sequential(*[MoEBlock(c, layer=i) for i in range(n)])
+
+
+# Layer composition of the registered models: Moonlight-16B-A3B has 27 layers, 1 dense (layer 0,
+# first_k_dense = 1) + 26 MoE. One measured block is an MoE layer, so extrapolated totals cover
+# the 26 MoE layers; `<model>_full` runs all 27 layers.
+LAYER_PLAN = {"moonlight_moe": {"n_layers": MOONLIGHT_16B.n_layers, "n_dense_layers": MOONLIGHT_16B.first_k_dense,
+                                "n_moe_layers": MOONLIGHT_16B.n_layers - MOONLIGHT_16B.first_k_dense}}
 
 
 def register(blocks):
-    blocks["moonlight_moe"] = (_moonlight_stack, 2048, 32, 26, "Moonlight 16B-A3B MoE layer")
+    blocks["moonlight_moe"] = (_moonlight_stack, 2048, 32, MOONLIGHT_16B.n_layers, "Moonlight 16B-A3B (27 layers: 1 dense + 26 MoE)")
     return blocks

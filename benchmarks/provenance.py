@@ -18,7 +18,10 @@ reflects the configuration that actually ran:
                  configured `cfg.mpc.prng` / `cfg.mpc.fss_prg` plus the tag the FSS kernels
                  actually use (`prix.fss._fss_prg_tag()`), marked `verified: False`
   simulated_dealer  True when correlated randomness is expanded locally by both parties from a
-                 shared seed (TFP; no key transfer): a cost measurement, NOT a secure execution
+                 shared seed (TFP; no key transfer): a cost measurement, NOT a secure execution.
+                 Drivers opt in explicitly with `use_simulated_dealer()` (parent process).
+  security_profile  `prix.security_profile()` (provider, PRG tags, seed bits, runtime_env)
+  runtime_env    `prix.launcher.runtime_env()` (core pinning, thread pools, transport, network)
   host           CPU model (/proc/cpuinfo), nproc, loadavg, core affinity, PRIX_PIN_CORES,
                  XLA_FLAGS, timestamp (UTC), JAX backend/version
 
@@ -38,8 +41,32 @@ import subprocess
 REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 # Effective PRG tags considered cryptographic for the paper's 128-bit computational target.
-SECURE_FSS_PRGS = ("aes128", "chacha_12", "chacha_20")
-SECURE_PRNGS = ("aes128", "siphash24")
+# prix's resolved tags (prix.security_profile(): aes128-ni, chacha12, ...) and the legacy names.
+SECURE_FSS_PRGS = ("aes128-ni", "chacha12", "chacha20", "aes128", "chacha_12", "chacha_20")
+SECURE_PRNGS = ("aes128-ni", "chacha12", "chacha20", "siphash24", "aes128")
+
+# Cost benchmarks run the SIMULATED dealer on purpose: its online rounds, bytes and computation
+# equal a real dealer's (tests/test_audit_2027_security-core.py checks this), preprocessing is
+# reported separately, and it needs no dealer process. It provides NO privacy, so it is an
+# explicit opt-in (prix refuses TFP with 2+ parties otherwise) and every result records it.
+SIMULATED_DEALER_OVERRIDES = {"mpc.provider": "TFP", "mpc.simulated_dealer": True}
+
+
+def use_simulated_dealer(enable=True):
+    """
+    Explicit opt-in to the simulated dealer for a cost benchmark; call in the PARENT process before
+    `prix.run` (the parties are initialised from the parent's config and environment;
+    `prix.set_mode` inside a party keeps the session's provider). Returns the overrides applied.
+    """
+    from prix.config import cfg
+
+    if not enable:
+        os.environ.pop("PRIX_SIMULATED_DEALER", None)
+        return {}
+    os.environ["PRIX_SIMULATED_DEALER"] = "1"
+    for k, v in SIMULATED_DEALER_OVERRIDES.items():
+        cfg[k] = v
+    return dict(SIMULATED_DEALER_OVERRIDES)
 
 
 def _git(*args):
@@ -170,10 +197,35 @@ def prg_info():
 
 def simulated_dealer():
     """True when both parties expand the correlated randomness themselves (no real dealer)."""
+    import prix
     from prix.config import cfg
 
+    try:
+        if prix.comm.is_initialized():
+            return bool(prix.security_profile()["simulated_dealer"])
+    except Exception:  # noqa: BLE001
+        pass
     mpc = cfg.mpc
-    return not (mpc.get("provider") == "TTP" or bool(mpc.get("dealer", False)))
+    return str(mpc.get("provider")).upper() in ("TFP", "TFP_INSECURE_SIMULATION") and not bool(mpc.get("dealer", False))
+
+
+def security_profile():
+    """`prix.security_profile()` of the running session (None outside a session)."""
+    import prix
+
+    try:
+        return _plain(prix.security_profile()) if prix.comm.is_initialized() else None
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"{type(e).__name__}: {e}"[:200]}
+
+
+def runtime_env():
+    try:
+        from prix.launcher import runtime_env as _re
+
+        return _plain(_re())
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"{type(e).__name__}: {e}"[:200]}
 
 
 def cpu_model():
@@ -240,6 +292,8 @@ def variant_env(extra=None, include_cfg=True):
         "cfg_hash_noprg": cfg_hash(c, exclude=("mpc.prng", "mpc.fss_prg", "mpc.fss_prg_rounds")),
         "prg": prg_info(),
         "simulated_dealer": simulated_dealer(),
+        "security_profile": security_profile(),
+        "runtime_env": runtime_env(),
         **host_info(),
     }
     if include_cfg:

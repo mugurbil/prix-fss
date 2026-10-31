@@ -238,8 +238,15 @@ def _calib_tag(calib_split, calib_n, calib_seed):
     return None if calib_split == "eval" else {"split": calib_split, "n": int(calib_n), "seed": int(calib_seed)}
 
 
+def load_subset_file(path):
+    """A baselines/subsets/*.json subset (same examples as the SHAFT / PUMA / SIGMA drivers)."""
+    from baselines.common import glue_task
+
+    return glue_task.load_subset(path)
+
+
 def prepare_bundle(model_name, max_samples, seq_len, sample="stratified", seed=0, shard_index=0, num_shards=1,
-                   calib_split="train", calib_n=64, calib_seed=0, cache_dir=CACHE_DIR):
+                   calib_split="train", calib_n=64, calib_seed=0, cache_dir=CACHE_DIR, subset=None):
     """
     Loads checkpoint + data for one shard (cached under `cache_dir`: PriX weights per model;
     tokenization, labels, rows and fp32 reference logits per (model, seq, sample tag, shard);
@@ -271,13 +278,30 @@ def prepare_bundle(model_name, max_samples, seq_len, sample="stratified", seed=0
     df, cols = load_glue_dataset(meta["task"])
     n_full = len(df)
     stag = sample_tag(n_full, max_samples if (max_samples and max_samples > 0) else None, sample, seed)
+    if subset is not None:
+        if subset["task"] != meta["task"]:
+            raise SystemExit(f"--subset-file {subset['name']} is a {subset['task']} subset; {model_name} is {meta['task']}")
+        if int(subset["split_size"]) != n_full:
+            raise SystemExit(f"--subset-file {subset['name']}: split has {n_full} rows, subset expects {subset['split_size']}")
+        stag = subset["name"]
     dpath = os.path.join(cache_dir, f"{model_name}_s{seq_len}_{stag}_shard{shard_index}of{num_shards}.npz")
     if os.path.exists(dpath):
         with np.load(dpath) as z:
             d = {k: z[k] for k in z.files}
     else:
-        df, cols = load_glue_dataset(meta["task"], max_samples=max_samples if (max_samples and max_samples > 0) else None,
-                                     sample=sample, seed=seed)
+        if subset is not None:
+            # Exactly the baselines' examples, in subset order; the token digest proves that PriX
+            # tokenizes them like the SHAFT / PUMA / SIGMA drivers.
+            from baselines.common import glue_task
+
+            df, cols = load_glue_dataset(meta["task"])
+            df = df.iloc[list(subset["indices"])].reset_index(drop=True)
+            if df["row"].tolist() != list(subset["indices"]) or df["label"].tolist() != list(subset["labels"]):
+                raise RuntimeError(f"subset {subset['name']}: rows/labels do not match the split")
+            glue_task.check_token_digest(subset, seq_len, *_tokenize(tok, df, cols, seq_len), strict=True)
+        else:
+            df, cols = load_glue_dataset(meta["task"], max_samples=max_samples if (max_samples and max_samples > 0) else None,
+                                         sample=sample, seed=seed)
         n_total = len(df)
         s, e = shard_bounds(n_total, shard_index, num_shards)
         df = df.iloc[s:e].reset_index(drop=True)
@@ -568,12 +592,17 @@ def main():
     ap.add_argument("--calib-seed", type=int, default=0)
     ap.add_argument("--fss-prg", default=None, help="FSS PRG override passed to apply_variant (e.g. aes128, chacha, auto)")
     ap.add_argument("--prng", default=None, help="Beaver/mask PRNG override passed to apply_variant (e.g. aes128)")
+    ap.add_argument("--subset-file", default=None,
+                    help="Evaluate exactly the examples of a baselines/subsets/<name>.json file (or its name), the "
+                         "set the SHAFT/PUMA/SIGMA drivers use; checks the split sha256 and the token digest. "
+                         "Overrides --max-samples/--sample/--seed; BERT models of the subset's task only")
     ap.add_argument("--cache-dir", default=CACHE_DIR)
     ap.add_argument("--out-dir", default=None,
                     help="Sharded layout: one JSON per (model, variant, shard) + .ckpt.jsonl sidecars")
     ap.add_argument("--out", default=os.path.join(HERE, "results", "glue_cpu.json"),
                     help="Legacy merged output JSON (used when --out-dir is not given)")
     args = ap.parse_args()
+    provenance.use_simulated_dealer()  # cost benchmark: explicit opt-in to the simulated dealer
 
     models = [m.strip() for m in args.models.split(",") if m.strip()]
     variants = [v.strip() for v in args.variants.split(",") if v.strip()]
@@ -582,6 +611,9 @@ def main():
         raise SystemExit(f"unknown variants {unknown}; choose from {all_variant_keys()}")
     shard = (args.shard_index, args.num_shards)
     shard_bounds(1, *shard)  # validates
+    subset = load_subset_file(args.subset_file) if args.subset_file else None
+    if subset is not None:
+        args.sample, args.max_samples, args.seed = subset["method"], int(subset["n"]), subset.get("seed") or 0
 
     if args.out_dir:
         os.makedirs(args.out_dir, exist_ok=True)
@@ -600,7 +632,11 @@ def main():
               f"seq_len={args.seq_len}, shard {args.shard_index}/{args.num_shards}) ===", flush=True)
         t0 = time.perf_counter()
         bundle = prepare_bundle(mname, args.max_samples, args.seq_len, args.sample, args.seed, args.shard_index,
-                                args.num_shards, args.calib_split, args.calib_n, args.calib_seed, args.cache_dir)
+                                args.num_shards, args.calib_split, args.calib_n, args.calib_seed, args.cache_dir,
+                                subset=subset)
+        if subset is not None:
+            bundle["meta"] = {**bundle["meta"], "subset_file": subset["name"], "subset_split_sha256": subset["split_sha256"],
+                              "subset_token_sha256": (subset.get("token_sha256") or {}).get(str(args.seq_len))}
         seq = args.seq_len if mname != "vit_b16" else 197
         stag = bundle["sample_tag"]
         print(f"  {bundle['meta'].get('repo')}: N_total={bundle['n_total']} shard N={len(bundle['raw_embeddings'])} "

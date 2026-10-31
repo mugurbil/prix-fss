@@ -381,6 +381,9 @@ def main():
     p.add_argument("--timeout", type=int, default=7200)
     p.add_argument("--out", default=None)
     a = p.parse_args()
+    from provenance import use_simulated_dealer
+
+    use_simulated_dealer()  # accuracy study on public checkpoints: explicit simulated-dealer opt-in
     out = a.out or os.path.join(HERE, "results", f"trunc_failure_{cpu_slug()}.json")
     res = json.load(open(out)) if os.path.exists(out) else {}
     res["_meta"] = {"script": "benchmarks/trunc_failure_study.py", "argv": sys.argv[1:],

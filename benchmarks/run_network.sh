@@ -7,8 +7,8 @@
 #
 # Profiles (one-way latency / bandwidth):
 #   local    loopback, no emulation
-#   lan      0.5 ms / 1 Gbit/s    (1 ms RTT; prix.communicator "lan" profile)
-#   lan10g   0.1 ms / 10 Gbit/s   (0.2 ms RTT; the LAN setting quoted in older paper drafts)
+#   lan      0.1 ms / 10 Gbit/s   (0.2 ms RTT; prix.communicator "lan" profile, the paper's LAN)
+#   lan1g    0.5 ms / 1 Gbit/s    (1 ms RTT; a slower LAN for comparison)
 #   wan      20 ms / 100 Mbit/s   (40 ms RTT)
 # The simulated dealer never ships keys: the result's key_transfer_s* fields give the time a real
 # dealer would need per link speed (finding #12); they are NOT part of time_s.
@@ -23,10 +23,10 @@ cd "$(dirname "$0")/.."
 PY=${PY:-.venv/bin/python}
 OUT=${OUT:-benchmarks/results}
 VARIANTS=${VARIANTS:-default,wave_det,wave_sigma_tr,sigma_ext,curl,shaft}
-PROFILES=${PROFILES:-local lan lan10g wan}
+PROFILES=${PROFILES:-local lan lan1g wan}
 REPEATS=${REPEATS:-10}
 MODELS=${MODELS:-bert_base,bert_base_16}
-PRG=${PRG:-"--fss-prg auto --prng aes128"}
+PRG=${PRG:-"--fss-prg auto --prng auto"}
 EXTRA=${EXTRA:-}
 if [[ "${SMOKE:-0}" == "1" ]]; then
   VARIANTS=${SMOKE_VARIANTS:-default}; PROFILES=${SMOKE_PROFILES:-local wan}; REPEATS=2; MODELS=bert_base_16
@@ -35,8 +35,8 @@ fi
 mkdir -p "$OUT"
 CPU=$(PYTHONPATH=. $PY -c "import sys; sys.path.insert(0, 'benchmarks'); import provenance; print(provenance.cpu_slug())")
 
-declare -A LAT=([local]="" [lan]="0.5" [lan10g]="0.1" [wan]="20")
-declare -A BW=([local]="" [lan]="1000" [lan10g]="10000" [wan]="100")
+declare -A LAT=([local]="" [lan]="0.1" [lan1g]="0.5" [wan]="20")
+declare -A BW=([local]="" [lan]="10000" [lan1g]="1000" [wan]="100")
 
 for p in $PROFILES; do
   f="$OUT/fss_net_${p}_cpu_${CPU}.json"

@@ -124,6 +124,9 @@ def main():
     p.add_argument("--seq", type=int, default=128)
     p.add_argument("--out", default=os.path.join(HERE, "results", "ring_sweep.json"))
     a = p.parse_args()
+    import provenance
+
+    provenance.use_simulated_dealer()  # explicit opt-in to the simulated dealer (accuracy sweep)
     modes = [m for m in a.modes.split(",") if m]
     precs = [int(x) for x in a.precisions.split(",") if x]
     res = json.load(open(a.out)) if os.path.exists(a.out) else {}

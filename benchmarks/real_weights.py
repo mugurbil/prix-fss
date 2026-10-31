@@ -138,11 +138,12 @@ def main(argv=None):
     p.add_argument("--calib", default="separate", choices=["separate", "eval"],
                    help="norm-prescale calibration data: separate passage/image (default) or the evaluated input (legacy)")
     p.add_argument("--fss-prg", default=None, choices=["splitmix64", "chacha", "aes128", "auto"])
-    p.add_argument("--prng", default=None, choices=["splitmix64", "siphash24", "aes128"])
+    p.add_argument("--prng", default=None, choices=["auto", "aes128", "chacha12", "siphash24", "splitmix64"])
     p.add_argument("--max-load", type=float, default=2.0)
     p.add_argument("--ignore-load", action="store_true")
     p.add_argument("--out", default=None, help="default: benchmarks/results/real_weights_cpu_<cpu>.json")
     a = p.parse_args(argv)
+    provenance.use_simulated_dealer()  # cost benchmark: explicit opt-in to the simulated dealer
     la = provenance.check_load(a.max_load, a.ignore_load, what="real-weights run")
     out_path = a.out or os.path.join(HERE, "results", f"real_weights_cpu_{provenance.cpu_slug()}.json")
     res = json.load(open(out_path)) if os.path.exists(out_path) else {}

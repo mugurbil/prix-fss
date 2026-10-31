@@ -837,7 +837,7 @@ def parse_args(argv=None):
     p.add_argument("--mode", default="crypten", help="PriX variant key (benchmark_fss_modes; default: crypten)")
     p.add_argument("--fss-prg", default="auto", choices=["splitmix64", "chacha", "aes128", "auto"])
     p.add_argument("--fss-prg-rounds", type=int, default=None)
-    p.add_argument("--prng", default="aes128", choices=["splitmix64", "siphash24", "aes128"])
+    p.add_argument("--prng", default="auto", choices=["auto", "aes128", "chacha12", "siphash24", "splitmix64"])
     p.add_argument("--transformer", dest="transformer", action="store_true", default=None,
                    help="also time a tiny Transformer block step (PriX; default on for synthetic)")
     p.add_argument("--no-transformer", dest="transformer", action="store_false")
@@ -874,7 +874,10 @@ def main(argv=None):
         from benchmark_fss_modes import variant_spec
 
         t0 = time.perf_counter()
-        results["prix"] = prix.run(functools.partial(_prix_party, args), world_size=2, mode=variant_spec(args.mode)[0])
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config(variant_spec(args.mode)[0])
+            provenance.use_simulated_dealer()  # explicit opt-in to the simulated dealer
+            results["prix"] = prix.run(functools.partial(_prix_party, args), world_size=2)
         wall["prix"] = time.perf_counter() - t0
     if "crypten" in args.systems:
         t0 = time.perf_counter()

@@ -175,6 +175,9 @@ def main():
     parser.add_argument("--iters", type=int, default=2)
     parser.add_argument("--output", type=str, default="benchmarks/results/multidevice.json")
     args = parser.parse_args()
+    import provenance
+
+    provenance.use_simulated_dealer()  # cost benchmark: explicit opt-in to the simulated dealer
 
     tp_list = [int(x.strip()) for x in args.tp_degrees.split(",") if x.strip()]
 

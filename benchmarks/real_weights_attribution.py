@@ -134,9 +134,10 @@ def main(argv=None):
     ap.add_argument("--repeats", type=int, default=1, help="timed repeats per case (accuracy only: 1 is enough)")
     ap.add_argument("--models", default=None, help="restrict to these models (comma-separated)")
     ap.add_argument("--fss-prg", default=None, choices=["splitmix64", "chacha", "aes128", "auto"])
-    ap.add_argument("--prng", default=None, choices=["splitmix64", "siphash24", "aes128"])
+    ap.add_argument("--prng", default=None, choices=["auto", "aes128", "chacha12", "siphash24", "splitmix64"])
     ap.add_argument("--out", default=None)
     a = ap.parse_args(argv)
+    provenance.use_simulated_dealer()  # cost benchmark: explicit opt-in to the simulated dealer
     cases = GEMMA_CASES if a.gemma else SIGMA_GEMMA2_CASES if a.sigma_gemma2 else CASES
     stem = "real_weights_attribution" + ("_gemma" if a.gemma else "_sigma_gemma2" if a.sigma_gemma2 else "")
     out_path = a.out or os.path.join(HERE, "results", f"{stem}_cpu_{provenance.cpu_slug()}.json")

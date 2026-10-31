@@ -99,6 +99,9 @@ if __name__ == "__main__":
     ap.add_argument("--m", type=int, default=768)
     ap.add_argument("--skip-2pc", action="store_true")
     args = ap.parse_args()
+    import provenance
+
+    provenance.use_simulated_dealer()  # cost benchmark: explicit opt-in (the lift's DCF keys)
     print(f"--- [1] micro-benchmark ({args.n}x{args.d}) @ ({args.d}x{args.m}) ---")
     micro(args.n, args.d, args.m)
     if not args.skip_2pc:

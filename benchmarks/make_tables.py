@@ -906,7 +906,9 @@ PRG_CONFIGS = [("aes128", "AES-128"), ("chacha8", "ChaCha8"), ("chacha12", "ChaC
                ("splitmix64", "SplitMix64$^\\dagger$")]
 PRG_VARIANTS = [("default", "PriX default"), ("sigma", "SIGMA"), ("wave_det", "Wave")]
 # effective FSS PRG tag recorded by the driver -> PRG_CONFIGS key
-_PRG_TAGS = {"aes128": "aes128", "chacha_8": "chacha8", "chacha_12": "chacha12", "chacha_20": "chacha20", "splitmix64": "splitmix64"}
+_PRG_TAGS = {"aes128": "aes128", "aes128-ni": "aes128", "chacha_8": "chacha8", "chacha_12": "chacha12",
+             "chacha_20": "chacha20", "chacha8": "chacha8", "chacha12": "chacha12", "chacha20": "chacha20",
+             "splitmix64": "splitmix64"}
 
 
 def _prg_runs():
