@@ -5,6 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
+import contextlib
 import functools
 import logging
 import os
@@ -22,6 +23,9 @@ from prix.encoder import DATATYPE, adapt_sharding, replicated_device, resolve_de
 from prix.random import (
     PRNGGenerator,
     _sm64_raw,
+    fresh_seed,
+    prng_jit,
+    seed_to_key,
     count_wraps,
     generate_kbit_random_tensor,
     generate_kbit_random_tensor_np,
@@ -49,6 +53,157 @@ _MATMUL_MAX_K_INT8 = 1 << 13
 
 # Ring matmul implementation: 'auto' (int8 on TPU, float64 limbs elsewhere), 'f64' or 'int8'.
 _MATMUL_IMPL = os.environ.get("PRIX_MATMUL_IMPL", "auto").lower()
+
+
+# ==============================================================================
+# Security of the correlated-randomness source.
+#
+#   - "TTP" (default): a separate, non-colluding dealer process (`TTPServer`) generates every
+#     correlation; each party expands only the stream it shares with the dealer.
+#   - `cfg.mpc.dealer = True`: an offline dealer (`prix.dealer`) ships preprocessing bundles;
+#     parties replay them (`prix.preprocessing.replay`). Parties then hold a `TrustedFirstParty`
+#     only as a stand-in that MUST NOT generate anything: requests outside a replay raise.
+#   - "TFP": the SIMULATED dealer. Both parties derive the dealer's randomness from seeds they
+#     share (the "global" seed gives both parties every FSS mask and DPF root key; party 0 draws
+#     the Beaver triples in the clear), so it provides NO security against the other party. Its
+#     online communication and computation are those of a real dealer, so it is kept for cost
+#     benchmarks, behind an explicit opt-in: `cfg.mpc.simulated_dealer = True`, provider name
+#     "TFP_INSECURE_SIMULATION", or the environment variable PRIX_SIMULATED_DEALER=1.
+#     `prix.init` raises for TFP with 2+ parties otherwise; `prix.security_profile()` records it.
+# ==============================================================================
+SIMULATED_PROVIDER_ALIAS = "TFP_INSECURE_SIMULATION"
+_SIM_STATE = {"armed": False}  # True on dealer-mode parties: TFP generation is forbidden
+_SIM_ALLOW = threading.local()  # depth > 0: TFP generation explicitly allowed (prix.dealer)
+
+
+def _env_flag(name):
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+_SESSION = {"single_party": False}  # prix.init(world_size=1): no other party, no dealer needed
+
+
+def set_single_party_session(flag):
+    _SESSION["single_party"] = bool(flag)
+
+
+def dealer_mode():
+    """True if an offline dealer provides the randomness (cfg.mpc.dealer: True or "files")."""
+    v = getattr(cfg.mpc, "dealer", False)
+    return bool(v) and str(v).strip().lower() not in ("false", "0", "none", "off")
+
+
+def network_dealer():
+    """True if the offline dealer is a process in the TTP slot (cfg.mpc.dealer is True)."""
+    v = getattr(cfg.mpc, "dealer", False)
+    return dealer_mode() and str(v).strip().lower() not in ("files", "file", "offline")
+
+
+def canonical_provider_name(name=None):
+    from_cfg = name is None
+    name = str(cfg.mpc.provider if name is None else name).strip().upper()
+    if name == SIMULATED_PROVIDER_ALIAS:
+        return "TFP"
+    if from_cfg and name == "TTP" and _SESSION["single_party"]:
+        return "TFP"  # a single party has nobody to hide its randomness from
+    return name
+
+
+def simulated_dealer_opt_in():
+    """True if the user explicitly opted into the insecure simulated dealer (TFP)."""
+    mpc = getattr(cfg, "mpc", None)
+    return (
+        bool(getattr(mpc, "simulated_dealer", False))
+        or str(getattr(mpc, "provider", "")).strip().upper() == SIMULATED_PROVIDER_ALIAS
+        or _env_flag("PRIX_SIMULATED_DEALER")
+    )
+
+
+def simulated_dealer_active(world_size=None):
+    """True if parties derive the dealer's randomness from shared seeds (insecure TFP)."""
+    if canonical_provider_name() != "TFP" or dealer_mode():
+        return False
+    if world_size is None:
+        world_size = comm.get().get_world_size() if comm.is_initialized() else 2
+    return int(world_size) >= 2
+
+
+def normalize_provider_config():
+    """
+    Maps the provider alias "TFP_INSECURE_SIMULATION" to provider "TFP" with
+    `simulated_dealer = True`, and dealer mode (`cfg.mpc.dealer`) to the TFP stand-in (the
+    offline dealer occupies the TTP slot; parties only consume its bundles).
+    """
+    if str(cfg.mpc.provider).strip().upper() == SIMULATED_PROVIDER_ALIAS:
+        cfg.mpc.provider = "TFP"
+        cfg.mpc.simulated_dealer = True
+    name = canonical_provider_name()
+    if name not in ("TFP", "TTP"):
+        raise ValueError(f"unknown cfg.mpc.provider {cfg.mpc.provider!r} (expected 'TTP', 'TFP' or {SIMULATED_PROVIDER_ALIAS!r})")
+    if dealer_mode() and name == "TTP":
+        cfg.mpc.provider = "TFP"
+    elif str(cfg.mpc.provider).strip().upper() != name and not _SESSION["single_party"]:
+        cfg.mpc.provider = name
+
+
+def check_provider_security(world_size):
+    """
+    Called by `prix.init` on every MPC party. Refuses the simulated dealer without an explicit
+    opt-in, logs a loud warning when it is used, and arms the dealer-mode TFP guard.
+    """
+    normalize_provider_config()
+    name = canonical_provider_name()
+    dealer = dealer_mode()
+    _SIM_STATE["armed"] = bool(dealer and name == "TFP" and int(world_size) >= 2 and not simulated_dealer_opt_in())
+    if name == "TFP" and not dealer and int(world_size) >= 2:
+        if not simulated_dealer_opt_in():
+            raise RuntimeError(
+                "cfg.mpc.provider = 'TFP' is the INSECURE simulated dealer: both parties derive the "
+                "dealer's randomness from shared seeds, so each party learns the other's inputs. Use "
+                "provider 'TTP' (a separate dealer process; the default) or cfg.mpc.dealer = True "
+                "(offline dealer bundles). For cost benchmarks only, opt in explicitly with "
+                "cfg.mpc.simulated_dealer = True, provider 'TFP_INSECURE_SIMULATION', or the "
+                "environment variable PRIX_SIMULATED_DEALER=1."
+            )
+        from prix.random import warn_once
+
+        warn_once(
+            ("simulated_dealer", comm.get().get_rank() if comm.is_initialized() else 0),
+            "the SIMULATED dealer (provider 'TFP') is active: every party can compute the other "
+            "parties' masks, triples and FSS keys, so this run provides NO privacy. Use it only "
+            "to measure costs (online communication and computation equal a real dealer's).",
+        )
+
+
+def disarm_simulated_dealer_guard():
+    _SIM_STATE["armed"] = False
+    _SESSION["single_party"] = False
+
+
+@contextlib.contextmanager
+def allow_simulated_dealer():
+    """Lets this thread run `TrustedFirstParty` generation (the offline dealer's own use)."""
+    _SIM_ALLOW.depth = getattr(_SIM_ALLOW, "depth", 0) + 1
+    try:
+        yield
+    finally:
+        _SIM_ALLOW.depth -= 1
+
+
+def _simulated_dealer_blocked(provider):
+    return (
+        _SIM_STATE["armed"]
+        and type(provider) is TrustedFirstParty
+        and not getattr(_SIM_ALLOW, "depth", 0)
+    )
+
+
+def _raise_simulated_dealer_blocked(name, *args, **kwargs):
+    raise RuntimeError(
+        f"dealer mode (cfg.mpc.dealer = True): {name} was requested outside "
+        "prix.preprocessing.replay(bundle), and generating it locally would use the insecure "
+        "simulated dealer. Run the step inside replay() with a bundle from prix.dealer."
+    )
 
 
 # ==============================================================================
@@ -708,9 +863,15 @@ class TupleProvider:
         self._save_requests()
 
     def __getattribute__(self, func_name):
-        if func_name in RANDOMNESS_METHODS and getattr(_ICPT, "stack", None):
-            bound = TupleProvider._resolve(self, func_name)
-            return functools.partial(_dispatch, self, func_name, bound)
+        if func_name in RANDOMNESS_METHODS:
+            guarded = _simulated_dealer_blocked(self)
+            if getattr(_ICPT, "stack", None):
+                bound = TupleProvider._resolve(self, func_name)
+                if guarded:  # e.g. a record() run in dealer mode would consume TFP randomness
+                    bound = functools.partial(_raise_simulated_dealer_blocked, func_name)
+                return functools.partial(_dispatch, self, func_name, bound)
+            if guarded:
+                _raise_simulated_dealer_blocked(func_name)
         return TupleProvider._resolve(self, func_name)
 
     @staticmethod
@@ -816,11 +977,11 @@ def _get_prng_offsets(n_przs, n_loc=0):
         g_loc = prix.generators.get("local")
         s_loc, c_loc = g_loc.next_offset(n_loc)
     else:
-        s_loc, c_loc = np.uint64(0), np.uint64(0)
+        s_loc, c_loc = np.zeros(2, dtype=np.uint64), np.uint64(0)
     return c_loc, c0, c1, s_loc, s0, s1
 
 
-@functools.partial(jax.jit, static_argnames=("s0_shape", "s1_shape", "c_shape", "is_rank0"))
+@prng_jit(static_argnames=("s0_shape", "s1_shape", "c_shape", "is_rank0"))
 def _tfp_mul_triple_jit(c_loc, c0, c1, s_loc, s0, s1, s0_shape, s1_shape, c_shape, is_rank0):
     n0 = int(np.prod(s0_shape)) if len(s0_shape) > 0 else 1
     n1 = int(np.prod(s1_shape)) if len(s1_shape) > 0 else 1
@@ -839,7 +1000,7 @@ def _tfp_mul_triple_jit(c_loc, c0, c1, s_loc, s0, s1, s0_shape, s1_shape, c_shap
     return diff_a, diff_b, diff_c
 
 
-@functools.partial(jax.jit, static_argnames=("s0_shape", "s1_shape", "c_shape", "is_rank0"))
+@prng_jit(static_argnames=("s0_shape", "s1_shape", "c_shape", "is_rank0"))
 def _tfp_matmul_triple_jit(c_loc, c0, c1, s_loc, s0, s1, s0_shape, s1_shape, c_shape, is_rank0):
     n0 = int(np.prod(s0_shape)) if len(s0_shape) > 0 else 1
     n1 = int(np.prod(s1_shape)) if len(s1_shape) > 0 else 1
@@ -858,7 +1019,7 @@ def _tfp_matmul_triple_jit(c_loc, c0, c1, s_loc, s0, s1, s0_shape, s1_shape, c_s
     return diff_a, diff_b, diff_c
 
 
-@functools.partial(jax.jit, static_argnames=("s0_shape", "c_shape", "is_rank0"))
+@prng_jit(static_argnames=("s0_shape", "c_shape", "is_rank0"))
 def _tfp_linear_matmul_jit(w_plain, c_loc, c0, c1, s_loc, s0, s1, s0_shape, c_shape, is_rank0):
     n0 = int(np.prod(s0_shape)) if len(s0_shape) > 0 else 1
     n2 = int(np.prod(c_shape)) if len(c_shape) > 0 else 1
@@ -873,7 +1034,7 @@ def _tfp_linear_matmul_jit(w_plain, c_loc, c0, c1, s_loc, s0, s1, s0_shape, c_sh
     return diff_a, diff_c
 
 
-@functools.partial(jax.jit, static_argnames=("s0_shape", "c_shape", "is_rank0"))
+@prng_jit(static_argnames=("s0_shape", "c_shape", "is_rank0"))
 def _tfp_linear_mul_jit(w_plain, c_loc, c0, c1, s_loc, s0, s1, s0_shape, c_shape, is_rank0):
     n0 = int(np.prod(s0_shape)) if len(s0_shape) > 0 else 1
     n2 = int(np.prod(c_shape)) if len(c_shape) > 0 else 1
@@ -888,7 +1049,7 @@ def _tfp_linear_mul_jit(w_plain, c_loc, c0, c1, s_loc, s0, s1, s0_shape, c_shape
     return diff_a, diff_c
 
 
-@functools.partial(jax.jit, static_argnames=("shape", "is_rank0"))
+@prng_jit(static_argnames=("shape", "is_rank0"))
 def _tfp_mul_triple_and_pre_jit(x_share, y_share, c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0):
     diff = _sm64_raw(s0, c0, (3, *shape)) - _sm64_raw(s1, c1, (3, *shape))
     if is_rank0:
@@ -902,7 +1063,7 @@ def _tfp_mul_triple_and_pre_jit(x_share, y_share, c_loc, c0, c1, s_loc, s0, s1, 
     return ed_share, a_sh, b_sh, c_sh
 
 
-@functools.partial(jax.jit, static_argnames=("shape", "is_rank0"))
+@prng_jit(static_argnames=("shape", "is_rank0"))
 def _tfp_square_jit(c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0):
     diff = _sm64_raw(s0, c0, (2, *shape)) - _sm64_raw(s1, c1, (2, *shape))
     if is_rank0:
@@ -911,7 +1072,7 @@ def _tfp_square_jit(c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0):
     return diff[0], diff[1]
 
 
-@functools.partial(jax.jit, static_argnames=("shape", "is_rank0"))
+@prng_jit(static_argnames=("shape", "is_rank0"))
 def _tfp_square_and_pre_jit(x_share, c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0):
     diff = _sm64_raw(s0, c0, (2, *shape)) - _sm64_raw(s1, c1, (2, *shape))
     if is_rank0:
@@ -923,7 +1084,7 @@ def _tfp_square_and_pre_jit(x_share, c_loc, c0, c1, s_loc, s0, s1, shape, is_ran
     return x_share - r_sh, r_sh, r2_sh
 
 
-@functools.partial(jax.jit, static_argnames=("s0_shape", "s1_shape", "c_shape", "is_rank0"))
+@prng_jit(static_argnames=("s0_shape", "s1_shape", "c_shape", "is_rank0"))
 def _tfp_binary_triple_jit(c_loc, c0, c1, s_loc, s0, s1, s0_shape, s1_shape, c_shape, is_rank0):
     n0 = int(np.prod(s0_shape)) if len(s0_shape) > 0 else 1
     n1 = int(np.prod(s1_shape)) if len(s1_shape) > 0 else 1
@@ -942,7 +1103,7 @@ def _tfp_binary_triple_jit(c_loc, c0, c1, s_loc, s0, s1, s0_shape, s1_shape, c_s
     return diff_a, diff_b, diff_c
 
 
-@functools.partial(jax.jit, static_argnames=("shape", "k_rounds", "is_rank0"))
+@prng_jit(static_argnames=("shape", "k_rounds", "is_rank0"))
 def _tfp_spk_triples_jit(c_loc, c0, c1, s_loc, s0, s1, shape, k_rounds, is_rank0):
     a_shape = (k_rounds,) + shape
     b_shape = (k_rounds, 2) + shape
@@ -962,7 +1123,7 @@ def _tfp_spk_triples_jit(c_loc, c0, c1, s_loc, s0, s1, shape, k_rounds, is_rank0
     return diff_a, diff_b, diff_c
 
 
-@functools.partial(jax.jit, static_argnames=("shape", "k_rounds", "is_rank0"))
+@prng_jit(static_argnames=("shape", "k_rounds", "is_rank0"))
 def _tfp_ltz_rng_and_pre_jit(x_share, c_loc, c0, c1, s_loc, s0, s1, shape, k_rounds, is_rank0):
     n = int(np.prod(shape)) if len(shape) > 0 else 1
     a_shape = (k_rounds,) + shape
@@ -1014,7 +1175,7 @@ def _tfp_ltz_rng_and_pre_jit(x_share, c_loc, c0, c1, s_loc, s0, s1, shape, k_rou
     return ed_share, a0_sh, b0_sh, c0_sh, a_all, b_all, c_all, rA_sh, rB_sh
 
 
-@functools.partial(jax.jit, static_argnames=("shape", "is_rank0"))
+@prng_jit(static_argnames=("shape", "is_rank0"))
 def _tfp_b2a_rng_jit(c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0):
     u0 = _sm64_raw(s0, c0, (2, *shape))
     u1 = _sm64_raw(s1, c1, (2, *shape))
@@ -1026,7 +1187,7 @@ def _tfp_b2a_rng_jit(c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0):
     return diff_a, diff_b
 
 
-@functools.partial(jax.jit, static_argnames=("shape", "is_rank0"))
+@prng_jit(static_argnames=("shape", "is_rank0"))
 def _tfp_wrap_rng_jit(c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0):
     diff = _sm64_raw(s0, c0, (2, *shape)) - _sm64_raw(s1, c1, (2, *shape))
     if is_rank0:
@@ -1041,7 +1202,7 @@ def _tfp_wrap_rng_jit(c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0):
     return diff[0], diff[1]
 
 
-@functools.partial(jax.jit, static_argnames=("t_shape", "lut_size", "is_rank0"))
+@prng_jit(static_argnames=("t_shape", "lut_size", "is_rank0"))
 def _tfp_one_hot_jit(c_loc, c0, c1, s_loc, s0, s1, t_shape, lut_size, is_rank0):
     n_elem = int(np.prod(t_shape)) if len(t_shape) > 0 else 1
     oh_shape = (n_elem, lut_size)
@@ -1063,7 +1224,7 @@ def _tfp_one_hot_jit(c_loc, c0, c1, s_loc, s0, s1, t_shape, lut_size, is_rank0):
     return diff_r, diff_oh
 
 
-@functools.partial(jax.jit, static_argnames=("shape", "l_minus_m", "m", "is_rank0"))
+@prng_jit(static_argnames=("shape", "l_minus_m", "m", "is_rank0"))
 def _tfp_egk_rng_jit(c_loc, c0, c1, s_loc, s0, s1, shape, l_minus_m, m, is_rank0):
     diff = _sm64_raw(s0, c0, (3, *shape)) - _sm64_raw(s1, c1, (3, *shape))
     if is_rank0:
@@ -1075,7 +1236,7 @@ def _tfp_egk_rng_jit(c_loc, c0, c1, s_loc, s0, s1, shape, l_minus_m, m, is_rank0
     return diff[0], diff[1], diff[2]
 
 
-@functools.partial(jax.jit, static_argnames=("shape", "l", "m", "is_rank0"))
+@prng_jit(static_argnames=("shape", "l", "m", "is_rank0"))
 def _tfp_egk_rng_and_pre_jit(x_share, c_loc, c0, c1, s_loc, s0, s1, shape, l, m, is_rank0):
     l_minus_m = l - m
     diff = _sm64_raw(s0, c0, (3, *shape)) - _sm64_raw(s1, c1, (3, *shape))
@@ -2048,8 +2209,14 @@ class TTPClient:
 
         def _setup_generators(self, device=None):
             ttp_rank = comm.get().get_ttp_rank()
-            seed = comm.get().recv(src=ttp_rank)
-            self.generator = PRNGGenerator(seed=int(seed.item()), device=device)
+            seed = np.asarray(comm.get().recv(src=ttp_rank))
+            self.generator = PRNGGenerator(seed=seed_to_key(seed), device=device)
+            # Cross-check the resolved PRGs (and configuration) with the dealer: it must expand
+            # exactly the streams this party expands.
+            comm.get().send_obj(prg_handshake_profile(), ttp_rank)
+            ack = comm.get().recv_obj(ttp_rank)
+            if ack != "ok":
+                raise RuntimeError(f"TTP dealer rejected this session: {ack}")
 
         def get_generator(self, device=None):
             return self.generator
@@ -2176,9 +2343,44 @@ class TTPServer:
         ws = comm.get().get_world_size()
         self.generators = []
         for i in range(ws):
-            seed_i = int.from_bytes(os.urandom(8), "big") - 2**63
-            comm.get().send(jnp.array(seed_i, dtype=DATATYPE), i)
-            self.generators.append(PRNGGenerator(seed=seed_i))
+            key = seed_to_key(fresh_seed())  # 128-bit seed shared only with party i
+            comm.get().send(jnp.asarray(key.view(np.int64)), i)
+            self.generators.append(PRNGGenerator(seed=key))
+        self._prg_handshake(ws)
+
+    def _prg_handshake(self, ws):
+        """Adopts the parties' resolved PRG tags (for 'auto') and refuses insecure PRGs."""
+        from prix import random as _rnd
+        from prix.fss import resolve_fss_prg_tag
+
+        profiles = [comm.get().recv_obj(i) for i in range(ws)]
+        err = None
+        ref = profiles[0]
+        if any(p.get("prng") != ref.get("prng") or p.get("fss_prg") != ref.get("fss_prg") for p in profiles):
+            err = f"parties resolved different PRGs: {profiles}"
+        else:
+            try:
+                for kind, resolve, raw in (
+                    ("prng", _rnd.resolve_prng_tag, getattr(cfg.mpc, "prng", "auto")),
+                    ("fss_prg", resolve_fss_prg_tag, getattr(cfg.mpc, "fss_prg", "auto")),
+                ):
+                    if str(raw).strip().lower() == "auto":
+                        _rnd.set_agreed_tag(kind, ref[kind])
+                    mine = resolve()
+                    if mine != ref[kind]:
+                        raise RuntimeError(f"cfg.mpc.{kind}: the dealer resolved {mine!r}, the parties {ref[kind]!r}")
+                check_prg_security()
+                _rnd.sync_prng_mode()
+                from prix.dealer import config_hash
+
+                if ref.get("config_hash") != config_hash():
+                    logging.warning("TTPServer: the parties' configuration hash differs from the dealer's")
+            except Exception as e:  # report to the parties instead of leaving them blocked
+                err = str(e)
+        for i in range(ws):
+            comm.get().send_obj("ok" if err is None else err, i)
+        if err is not None:
+            raise RuntimeError(f"TTPServer: {err}")
 
     def _get_additive_PRSS(self, size, remove_rank=False):
         gens = self.generators[1:] if remove_rank else self.generators
@@ -2485,7 +2687,7 @@ _PROVIDER_INSTANCES = {}
 
 
 def get_default_provider(device=None):
-    provider_name = str(cfg.mpc.provider).upper()
+    provider_name = canonical_provider_name()
     if provider_name not in _PROVIDER_INSTANCES:
         if provider_name == "TFP":
             _PROVIDER_INSTANCES[provider_name] = TrustedFirstParty(device=device)
@@ -2510,4 +2712,43 @@ def set_default_provider(provider):
 
 
 def ttp_required():
-    return str(cfg.mpc.provider).upper() == "TTP"
+    return canonical_provider_name() == "TTP"
+
+
+# ------------------------------------------------------------------------------------------
+# PRG security checks shared by prix.init, the TTP and the dealer
+# ------------------------------------------------------------------------------------------
+
+
+def resolved_prg_tags():
+    """(stream PRG tag, FSS PRG tag) currently in effect."""
+    from prix.fss import fss_prg_tag
+    from prix.random import prng_tag
+
+    return prng_tag(), fss_prg_tag()
+
+
+def check_prg_security(insecure_ok=False):
+    """Raises if a resolved PRG is not cryptographic, unless explicitly allowed."""
+    from prix.random import INSECURE_PRNG_TAGS, insecure_prng_allowed
+
+    prng, fss = resolved_prg_tags()
+    bad = [f"cfg.mpc.prng -> {prng!r}" for t in (prng,) if t in INSECURE_PRNG_TAGS]
+    bad += [f"cfg.mpc.fss_prg -> {fss!r}" for t in (fss,) if t == "splitmix64"]
+    if bad and not (insecure_ok or insecure_prng_allowed()):
+        raise ValueError(
+            f"non-cryptographic PRG selected ({', '.join(bad)}): a party could recover the seeds "
+            "from its own correlated randomness and compute the other parties' shares. Use "
+            "'auto' (AES-128 / ChaCha12), or set cfg.mpc.allow_insecure_prng = True for "
+            "debugging only."
+        )
+    return prng, fss
+
+
+def prg_handshake_profile():
+    """What parties exchange (and send the TTP) to check they expand identical streams."""
+    from prix.dealer import config_hash
+    from prix.random import SEED_BITS
+
+    prng, fss = resolved_prg_tags()
+    return {"prng": prng, "fss_prg": fss, "seed_bits": SEED_BITS, "config_hash": config_hash()}

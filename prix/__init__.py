@@ -46,6 +46,44 @@ from prix.io import load, load_from_party, load_shares, save, save_shares  # noq
 generators = {}
 
 
+def _xor_bytes(a, b):
+    return bytes(x ^ y for x, y in zip(a, b))
+
+
+def _agree_prgs(communicator, rank, world_size):
+    """
+    Exchanges the resolved PRG tags with every other party. 'auto' resolutions that differ
+    (e.g. one party lacks AES-NI or runs on an accelerator) fall back to ChaCha on all parties;
+    explicit settings that differ, or that resolve differently, raise.
+    """
+    from prix import random as _rnd
+    from prix.fss import _cfg_chacha_rounds, resolve_fss_prg_tag
+
+    mine = {
+        "prng": _rnd.resolve_prng_tag(agreed=False),
+        "fss_prg": resolve_fss_prg_tag(agreed=False),
+        "raw_prng": _rnd.normalize_prng_name(getattr(cfg.mpc, "prng", "auto")),
+        "raw_fss_prg": str(getattr(cfg.mpc, "fss_prg", "auto")).strip().lower(),
+    }
+    for dst in range(world_size):
+        if dst != rank:
+            communicator.send_obj(mine, dst)
+    profiles = [mine if src == rank else communicator.recv_obj(src) for src in range(world_size)]
+    fallback = {"prng": "chacha12", "fss_prg": f"chacha{_cfg_chacha_rounds()}"}
+    for kind in ("prng", "fss_prg"):
+        tags = {p[kind] for p in profiles}
+        if len(tags) == 1:
+            continue
+        if all(p["raw_" + kind] == "auto" for p in profiles):
+            _rnd.set_agreed_tag(kind, fallback[kind])
+            logging.info(f"PriX: parties resolved cfg.mpc.{kind}='auto' differently ({sorted(tags)}); using {fallback[kind]!r}")
+        else:
+            raise RuntimeError(
+                f"parties resolved cfg.mpc.{kind} to different PRGs {sorted(tags)}; set the same "
+                "explicit value on every party (e.g. 'chacha12')"
+            )
+
+
 def _setup_prng():
     """
     Generate shared random seeds across parties to generate pseudo-random
@@ -56,44 +94,87 @@ def _setup_prng():
     rank = communicator.get_rank()
     world_size = communicator.get_world_size()
 
-    # All seeds are drawn from OS entropy (never hard-coded): a party's "local"
+    # All seeds are 128 bits of OS entropy (never hard-coded): a party's "local"
     # seed is private to it, pairwise PRZS seeds are known only to the two
     # adjacent parties, and the "global" seed is known only to the MPC parties
     # (not to the TTP or Fission evaluators).
+    from prix.random import clear_agreed_tags, fresh_seed
+
+    clear_agreed_tags()
     if world_size >= 2:
         prev_rank = (rank - 1) % world_size
         next_rank = (rank + 1) % world_size
 
         # Each party picks the seed it shares with `next_rank` and sends it there;
         # it receives the seed it shares with `prev_rank`. Sends are non-blocking.
-        seed_next = secrets.randbits(64)
+        seed_next = fresh_seed()
         communicator.send_obj(seed_next, next_rank)
-        seed_prev = int(communicator.recv_obj(prev_rank))
+        seed_prev = bytes(communicator.recv_obj(prev_rank))
 
         # Global seed: XOR of every party's contribution (exchanged directly
         # between parties, not through a single dealer).
-        my_global = secrets.randbits(64)
+        my_global = fresh_seed()
         for dst in range(world_size):
             if dst != rank:
                 communicator.send_obj(my_global, dst)
         seed_global = my_global
         for src in range(world_size):
             if src != rank:
-                seed_global ^= int(communicator.recv_obj(src))
+                seed_global = _xor_bytes(seed_global, bytes(communicator.recv_obj(src)))
+        _agree_prgs(communicator, rank, world_size)
     else:
-        seed_prev = seed_next = secrets.randbits(64)
-        seed_global = secrets.randbits(64)
+        seed_prev = seed_next = fresh_seed()
+        seed_global = fresh_seed()
 
     generators["prev"] = PRNGGenerator(seed=seed_prev)
     generators["next"] = PRNGGenerator(seed=seed_next)
-    generators["local"] = PRNGGenerator(seed=secrets.randbits(64))
+    generators["local"] = PRNGGenerator(seed=fresh_seed())
     generators["global"] = PRNGGenerator(seed=seed_global)
     import prix.provider as _provider
 
     _provider.reset_weight_registry()  # static weight ids restart per session (prix.provider.register_weight)
+    if world_size >= 2:
+        _provider.check_prg_security()
     from prix.random import sync_prng_mode
 
     sync_prng_mode()
+
+
+def security_profile():
+    """
+    The security-relevant settings of this session as a plain dict, for benchmarks to store
+    with their results:
+      provider          "TTP" | "TFP" | "dealer" (offline bundles)
+      simulated_dealer  True if the insecure simulated dealer (TFP) provides the randomness
+      secure            False if any component is insecure (simulated dealer or a
+                        non-cryptographic PRG)
+      prng              the requested cfg.mpc.prng; prng_effective: the resolved tag
+      fss_prg           the requested cfg.mpc.fss_prg; fss_prg_effective: the resolved tag
+      seed_bits         key size of every PRG seed (128)
+      aes               AES-NI library info (OpenMP, threads) when available
+    """
+    from prix import random as _rnd
+    from prix.fss import fss_prg_tag
+    import prix.provider as _provider
+
+    ws = comm.get().get_world_size() if comm.is_initialized() else None
+    dealer = _provider.dealer_mode()
+    sim = _provider.simulated_dealer_active(ws)
+    prng_eff, fss_eff = _rnd.prng_tag(), fss_prg_tag()
+    insecure_prg = prng_eff in _rnd.INSECURE_PRNG_TAGS or fss_eff == "splitmix64"
+    return {
+        "provider": "dealer" if dealer else _provider.canonical_provider_name(),
+        "simulated_dealer": bool(sim),
+        "secure": not (sim or insecure_prg),
+        "prng": str(getattr(cfg.mpc, "prng", "auto")),
+        "prng_effective": prng_eff,
+        "fss_prg": str(getattr(cfg.mpc, "fss_prg", "auto")),
+        "fss_prg_effective": fss_eff,
+        "fss_prg_rounds": int(getattr(cfg.mpc, "fss_prg_rounds", 12)) if fss_eff.startswith("chacha") else None,
+        "seed_bits": _rnd.SEED_BITS,
+        "world_size": ws,
+        "aes": _rnd.aes_info(),
+    }
 
 
 def _apply_overrides(overrides):
@@ -172,7 +253,13 @@ def init(
         logging.info(f"Comm is already initialized for rank {rank}")
         return
 
-    init_ttp = cfg.mpc.provider == "TTP" or bool(getattr(cfg.mpc, "dealer", False))  # dealer: the TTP slot
+    import prix.provider as _provider
+
+    _provider.set_single_party_session(int(world_size) == 1 and not use_distributed)
+    _provider.normalize_provider_config()
+    # The TTP slot holds the TTP dealer or the network offline dealer (cfg.mpc.dealer is True);
+    # cfg.mpc.dealer == "files" means bundles are loaded from files (no dealer process).
+    init_ttp = _provider.canonical_provider_name() == "TTP" or _provider.network_dealer()
     comm._init(
         rank=rank,
         world_size=world_size,
@@ -190,9 +277,10 @@ def init(
 
     rank = comm.get().get_rank()
     if rank < comm.get().get_world_size():
+        _provider.check_provider_security(comm.get().get_world_size())
         _setup_prng()
         LookupTables(device=device)
-        if cfg.mpc.provider == "TTP":
+        if _provider.canonical_provider_name() == "TTP":
             TTPClient._init(device=device)
         if comm.get().get_evaluators_size() > 0:
             EvaluatorClient._init()
@@ -207,21 +295,31 @@ def init_thread(rank, world_size, evaluator_size=0, device="cpu"):
         evaluator_size=evaluator_size,
     )
     if rank < world_size:
+        import prix.provider as _provider
+
+        _provider.set_single_party_session(int(world_size) == 1)
+        _provider.normalize_provider_config()
+        _provider.check_provider_security(world_size)
         _setup_prng()
         LookupTables(device=device)
 
 
 def uninit():
+    import prix.provider as _provider
+    from prix.random import clear_agreed_tags
+
     if comm.is_initialized():
         if comm.get().get_rank() < comm.get().get_world_size():
             TTPClient.uninit()
             EvaluatorClient.uninit()
-            if getattr(cfg.mpc, "dealer", False) and cfg.mpc.provider != "TTP" and comm.get().get_rank() == 0:
+            if _provider.network_dealer() and cfg.mpc.provider != "TTP" and comm.get().get_rank() == 0:
                 try:  # releases the network dealer (prix.dealer.DealerServer)
                     comm.get().send_obj("terminate", comm.get().get_ttp_rank())
                 except Exception:
                     pass
         comm.uninit()
+    _provider.disarm_simulated_dealer_guard()
+    clear_agreed_tags()
 
 
 def is_initialized():
@@ -426,6 +524,7 @@ __all__ = [
     "ptype",
     "rand",
     "randn",
+    "security_profile",
     "run",
     "run_multiprocess",
     "save",
