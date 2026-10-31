@@ -1,0 +1,18 @@
+{
+ "name": "sst2_head_n4",
+ "task": "sst2",
+ "model": "bert_base_sst2",
+ "dataset": "SetFit/sst2",
+ "split_file": "dev.jsonl",
+ "split_sha256": "573c3ed18d96aa0a79a6e5980a544b80543317a319f18bd4f1660c16b2f6b939",
+ "split_size": 872,
+ "text_columns": ["text"],
+ "method": "head",
+ "n": 4,
+ "seed": null,
+ "label_hist": {"0": 4},
+ "indices": [0,1,2,3],
+ "labels": [0,0,0,0],
+ "tokenizer": "textattack/bert-base-uncased-SST-2",
+ "token_sha256": {"64": "f2ac68226015de416a90fdba039523162c3dd62774cb2dd366b2816fc85cf864", "128": "adda9b407965b7fb5b08e1f7302da71523112d928f2999afc9193e8b1006c1e1"}
+}
