@@ -716,6 +716,16 @@ class Array:
         ):
             result = result.egk_trunc_pr(62, result.precision - cfg.encoder.precision_bits)
             result.precision = cfg.encoder.precision_bits
+        if result.precision == 0 and cfg.encoder.precision_bits > 0 and _has_fraction(other):
+            # Same promotion as in `_arithmetic_function`: an integer-valued (precision-0) private
+            # operand times a public non-integer matrix. Encoding `other` at precision 0 would
+            # round it to integers; instead encode it at precision f. integer x fixed-point is
+            # exact at precision f, so no truncation is needed.
+            f = int(cfg.encoder.precision_bits)
+            other_enc = encode(other, precision=f, device=self.device)
+            result.share = jnp.matmul(other_enc, result.share)
+            result.precision = f
+            return result
         other_enc = encode(other, precision=result.precision, device=self.device)
         result.share = jnp.matmul(other_enc, result.share)
         if self.precision > 0:
