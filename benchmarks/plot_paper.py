@@ -192,8 +192,9 @@ def plot_fig3_crypten_speedup():
 
 
 def plot_fig4_fss_landscape():
-    """Fig 4: Protocol Pareto trade-off space on BERT-base block: Rounds vs Online GB vs Key size."""
+    """Fig 4: Protocol Pareto trade-off space: (a) Rounds vs Online MB vs Key size, (b) True Pareto Frontier: Accuracy vs Rounds."""
     fss_cpu = load_json("fss_modes_cpu.json")
+    glue = load_json("glue_cpu.json")
 
     presets = [
         ("wave_det", "Wave (det)", PALETTE["wave"]),
@@ -204,8 +205,9 @@ def plot_fig4_fss_landscape():
         ("shaft", "SHAFT", PALETTE["shaft"]),
     ]
 
-    fig, ax = plt.subplots(figsize=(7.2, 4.4), dpi=300)
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.5, 4.0), dpi=300)
 
+    # Panel (a): Efficiency Trade-off Space
     pts = {}
     for key, label, color in presets:
         if key not in fss_cpu or "models" not in fss_cpu[key] or "bert_base" not in fss_cpu[key]["models"]:
@@ -217,64 +219,119 @@ def plot_fig4_fss_landscape():
         pts[key] = (rounds, online_mb, key_mb, label, color)
 
     for key, (rounds, online_mb, key_mb, label, color) in pts.items():
-        s = 50 + (key_mb / 2100.0) * 200
-        ax.scatter(rounds, online_mb, s=s, color=color, alpha=0.85, edgecolors="#111111", linewidth=1.1, zorder=4)
+        s = 50 + (key_mb / 2100.0) * 180
+        ax1.scatter(rounds, online_mb, s=s, color=color, alpha=0.85, edgecolors="#111111", linewidth=1.1, zorder=4)
 
-    # Carefully tuned, non-overlapping callout anchors: (xytext, ha, va)
-    offsets = {
-        "wave_det":  ((46, 20), "center", "bottom"),
+    offsets_a = {
+        "wave_det":  ((46, 35), "center", "bottom"),
         "default":   ((48, 230), "center", "bottom"),
-        "sigma_ext": ((78, 300), "center", "bottom"),
-        "sigma":     ((100, 60), "left", "bottom"),
-        "shaft":     ((118, 876), "left", "center"),
+        "sigma_ext": ((78, 290), "center", "bottom"),
+        "sigma":     ((98, 60), "left", "bottom"),
+        "shaft":     ((115, 860), "left", "center"),
         "curl":      ((139, 360), "center", "top"),
     }
 
     for key, (rounds, online_mb, key_mb, label, color) in pts.items():
-        xytext, ha, va = offsets[key]
+        xytext, ha, va = offsets_a[key]
         txt = f"{label}\n{rounds} rds · {online_mb:.0f} MB\nkey: {key_mb:.0f} MB"
-        ax.annotate(
+        ax1.annotate(
             txt,
             xy=(rounds, online_mb),
             xytext=xytext,
             ha=ha, va=va,
-            fontsize=8,
+            fontsize=7.5,
             fontweight="bold",
             color="#222222",
-            bbox=dict(boxstyle="round,pad=0.25", fc="#ffffff", ec=color, lw=1.2, alpha=0.95),
-            arrowprops=dict(arrowstyle="->", color=color, lw=1.0, shrinkA=2, shrinkB=6),
+            bbox=dict(boxstyle="round,pad=0.25", fc="#ffffff", ec=color, lw=1.1, alpha=0.95),
+            arrowprops=dict(arrowstyle="->", color=color, lw=0.9, shrinkA=2, shrinkB=5),
             zorder=6
         )
 
-    # Standard clean legend for bubble sizes in the upper left
     legend_elements = [
-        plt.scatter([], [], s=50 + (500 / 2100.0) * 200, color="#888888", alpha=0.6, edgecolors="#222222", label="500 MB key"),
-        plt.scatter([], [], s=50 + (1000 / 2100.0) * 200, color="#888888", alpha=0.6, edgecolors="#222222", label="1,000 MB key"),
-        plt.scatter([], [], s=50 + (2000 / 2100.0) * 200, color="#888888", alpha=0.6, edgecolors="#222222", label="2,000 MB key"),
+        plt.scatter([], [], s=50 + (500 / 2100.0) * 180, color="#888888", alpha=0.6, edgecolors="#222222", label="500 MB key"),
+        plt.scatter([], [], s=50 + (1000 / 2100.0) * 180, color="#888888", alpha=0.6, edgecolors="#222222", label="1,000 MB key"),
+        plt.scatter([], [], s=50 + (2000 / 2100.0) * 180, color="#888888", alpha=0.6, edgecolors="#222222", label="2,000 MB key"),
     ]
-    leg = ax.legend(
+    leg = ax1.legend(
         handles=legend_elements,
         loc="upper left",
-        bbox_to_anchor=(0.03, 0.97),
-        title="Bubble Area: Offline Key",
-        title_fontsize=8.5,
-        fontsize=8,
+        title="Bubble: Offline Key",
+        title_fontsize=8,
+        fontsize=7.5,
         frameon=True,
         facecolor="#ffffff",
         edgecolor="#cccccc",
         framealpha=0.95,
-        borderpad=0.6,
-        labelspacing=0.8,
-        handletextpad=1.0,
+        borderpad=0.5,
     )
     leg.get_title().set_fontweight("bold")
 
-    ax.set_xlabel("Communication Rounds per Transformer Block (lower is better)", fontsize=9.5)
-    ax.set_ylabel("Online Communication Traffic per Block (2-Party, MB)", fontsize=9.5)
-    ax.set_title("Protocol Trade-Off Space on BERT-base Block (d=768, L=16)", fontweight="bold", fontsize=10.5)
-    ax.grid(True, linestyle=":", alpha=0.6)
-    ax.set_xlim(34, 168)
-    ax.set_ylim(0, 1050)
+    ax1.set_xlabel("Rounds per Transformer Block (lower is better)", fontsize=8.5)
+    ax1.set_ylabel("Online Traffic per Block (2-Party, MB)", fontsize=8.5)
+    ax1.set_title("(a) Protocol Round vs. Traffic Trade-off Space", fontweight="bold", fontsize=9.5)
+    ax1.grid(True, linestyle=":", alpha=0.6)
+    ax1.set_xlim(34, 168)
+    ax1.set_ylim(0, 1050)
+
+    # Panel (b): The True Pareto Frontier: Downstream Task Accuracy vs. Rounds
+    glue_acc = {
+        "default": (72, 94.5, "PriX default (Ours)", PALETTE["default"]),
+        "wave_det": (46, 43.0, "Wave (det)", PALETTE["wave"]),
+        "sigma_ext": (78, 44.5, "SIGMA-ext", PALETTE["sigma_ext"]),
+        "sigma": (86, 44.5, "SIGMA", PALETTE["sigma"]),
+        "shaft": (100, 46.9, "SHAFT", PALETTE["shaft"]),
+        "curl": (139, 44.5, "Curl", PALETTE["curl"]),
+    }
+
+    ax2.axhspan(90, 100, color="#d9f0a3", alpha=0.35, zorder=1)
+    ax2.axhspan(30, 55, color="#fee0d2", alpha=0.35, zorder=1)
+    ax2.axhline(94.5, color="#238b45", linestyle="--", linewidth=1.1, label="FP32 Plaintext (94.5%)", zorder=2)
+    ax2.axhline(50.0, color="#cb181d", linestyle=":", linewidth=1.1, label="Random Guessing Baseline", zorder=2)
+
+    ax2.text(145, 96.0, "High Fidelity (>90%)", color="#238b45", fontsize=7.5, fontweight="bold", ha="right")
+    ax2.text(145, 34.0, "Catastrophic Failure (<55%)", color="#cb181d", fontsize=7.5, fontweight="bold", ha="right")
+
+    for k, (rds, acc, lbl, col) in glue_acc.items():
+        is_default = (k == "default")
+        sz = 140 if is_default else 75
+        marker = "*" if is_default else "o"
+        ax2.scatter(rds, acc, s=sz, color=col, marker=marker, edgecolors="#111111", linewidth=1.2, zorder=5)
+
+    # Connect the true Pareto frontier (Plaintext baseline down to PriX default)
+    ax2.plot([40, 72], [94.5, 94.5], color=PALETTE["default"], linestyle="-", linewidth=1.8, zorder=4)
+
+    offsets_b = {
+        "default":   ((72, 87), "center", "top"),
+        "wave_det":  ((46, 52), "center", "bottom"),
+        "sigma_ext": ((78, 36), "center", "top"),
+        "sigma":     ((86, 52), "center", "bottom"),
+        "shaft":     ((100, 36), "center", "top"),
+        "curl":      ((139, 52), "center", "bottom"),
+    }
+
+    for k, (rds, acc, lbl, col) in glue_acc.items():
+        xytext, ha, va = offsets_b[k]
+        fw = "bold" if k == "default" else "normal"
+        ax2.annotate(
+            f"{lbl}\n{acc:.1f}% Acc",
+            xy=(rds, acc),
+            xytext=xytext,
+            ha=ha, va=va,
+            fontsize=7.5,
+            fontweight=fw,
+            color="#111111",
+            bbox=dict(boxstyle="round,pad=0.2", fc="#ffffff", ec=col, lw=1.1 if k == "default" else 0.8, alpha=0.95),
+            arrowprops=dict(arrowstyle="->", color=col, lw=0.9, shrinkA=2, shrinkB=4),
+            zorder=6
+        )
+
+    ax2.set_xlabel("Rounds per Transformer Block (lower is better)", fontsize=8.5)
+    ax2.set_ylabel("12-Layer BERT-base SST-2 Accuracy (%)", fontsize=8.5)
+    ax2.set_title("(b) The True Pareto Frontier: Accuracy vs. Rounds", fontweight="bold", fontsize=9.5)
+    ax2.grid(True, linestyle=":", alpha=0.6)
+    ax2.set_xlim(35, 155)
+    ax2.set_ylim(25, 102)
+    ax2.legend(loc="upper right", fontsize=7.5, framealpha=0.92)
 
     plt.tight_layout()
     fig.savefig(os.path.join(FIGS, "fig4_fss_landscape.pdf"))

@@ -250,7 +250,7 @@ def accuracy_table(a):
         return
     env = env_of(a)
     PROVENANCE.append(("tab:accuracy, docs ranges", "accuracy_sweep.py", "results/accuracy_sweep.json", env.get("git_commit"), env.get("timestamp")))
-    modes = [m for m in ["default", "wave", "sigma", "curl", "poly", "shaft", "crypten", "fission"] if m in a]
+    modes = [m for m in ["default", "wave", "sigma", "curl", "shaft", "poly", "crypten", "fission"] if m in a]
 
     def cell(st):
         med, worst = st["median_abs"], st["worst_run_max_abs"]
@@ -902,7 +902,7 @@ def moe_tables():
         PROVENANCE.append(("docs §2.9, tab:real_weights_moe", "real_weights.py --models moonlight_16b",
                            "results/real_weights_moe_cpu.json", env.get("git_commit"), env.get("timestamp")))
         e = rw["moonlight_16b"]["1"]
-        vcols = [("default", "PriX default"), ("sigma_ext", "SIGMA (ext. LN)"), ("crypten", "CrypTen"), ("curl", "Curl")]
+        vcols = [("default", "PriX default"), ("sigma_ext", "SIGMA (ext. LN)"), ("curl", "Curl"), ("crypten", "CrypTen")]
         md_rows = ["| Mode | Block MAE | Max error | NMAE | Rounds | Online 1P | CPU time |",
                    "|---|---:|---:|---:|---:|---:|---:|"]
         tex_rows = []

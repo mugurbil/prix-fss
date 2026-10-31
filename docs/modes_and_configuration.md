@@ -99,19 +99,19 @@ def hybrid_curl_shaft():
 Each mode's approximations are only accurate on a limited input range, and **inputs outside that range are not clamped or flagged: they silently return wrong values.** The table shows the measured error of each function as shipped (default config of each mode, 2 parties, 10 repeats, compared with exact float64 results). Each cell is *median absolute error / typical worst error within one run*; ⚠ marks runs where some output was off by more than 1.
 
 <!-- generated:accuracy_ranges:begin -->
-| Function (inputs) | `default` | `wave` | `sigma` | `curl` | `poly` | `shaft` | `crypten` | `fission` |
+| Function (inputs) | `default` | `wave` | `sigma` | `curl` | `shaft` | `poly` | `crypten` | `fission` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| exp, [-8, 0] | 1e-4 / 0.0139 | 1e-4 / 0.0139 | 1e-5 / 3e-5 | 3e-4 / 0.128 | 2e-3 / 0.0109 | 4e-4 / 2e-3 | 4e-4 / 2e-3 | 4e-6 / 8e-6 |
-| exp, [-4, 2] | 3e-3 / 7.39 | 3e-3 / 7.39 | 2e-5 / 7.39 | 9e-3 / 7.39 | 3e-3 / 0.0115 | 1e-3 / 0.09 | 1e-3 / 0.0649 | 5e-6 / 5e-5 |
-| log, [0.1, 50] | 2e-5 / 2.7 | 2e-5 / 2.7 | 3e-3 / 0.215 | 1e-5 / 2.7 | 0.0201 / 0.0341 | 0.02 / 0.0343 | 0.0201 / 0.0335 | 4e-6 / 6e-5 |
+| exp, [-8, 0] | 1e-4 / 0.0139 | 1e-4 / 0.0139 | 1e-5 / 3e-5 | 3e-4 / 0.128 | 4e-4 / 2e-3 | 2e-3 / 0.0109 | 4e-4 / 2e-3 | 4e-6 / 8e-6 |
+| exp, [-4, 2] | 3e-3 / 7.39 | 3e-3 / 7.39 | 2e-5 / 7.39 | 9e-3 / 7.39 | 1e-3 / 0.09 | 3e-3 / 0.0115 | 1e-3 / 0.0649 | 5e-6 / 5e-5 |
+| log, [0.1, 50] | 2e-5 / 2.7 | 2e-5 / 2.7 | 3e-3 / 0.215 | 1e-5 / 2.7 | 0.02 / 0.0343 | 0.0201 / 0.0341 | 0.0201 / 0.0335 | 4e-6 / 6e-5 |
 | 1/x, [0.1, 50] | 2e-5 / 1.6e4 | 2e-5 / 1.6e4 | 2e-5 / 1.09 | 7e-6 / 1.6e4 | 9e-5 / 7e-4 | 9e-5 / 7e-4 | 9e-5 / 7e-4 | 3e-6 / 6e-4 |
 | 1/sqrt{x}, [0.05, 50] | 2e-5 / 2e-4 | 2e-5 / 2e-4 | 0.124 / 2.89 | 0.125 / 193.21 | 2e-5 / 0.24 | 2e-5 / 0.24 | 2e-5 / 0.24 | 4e-6 / 1e-4 |
-| Sigmoid, [-8, 8] | 3e-5 / 5e-4 | 3e-5 / 5e-4 | 4e-4 / 0.0312 | 5e-5 / 4e-3 | 1e-3 / 9e-3 | 0.0187 / 0.5 | 2e-4 / 2e-3 | 4e-6 / 8e-6 |
-| Tanh, [-6, 6] | 2e-5 / 1e-3 | 2e-5 / 1e-3 | 3e-4 / 0.0623 | 2e-5 / 1e-2 | 1e-3 / 0.0176 | 0.0351 / 0.093 | 1e-4 / 7e-3 | 3e-6 / 9e-6 |
-| Erf, [-4, 4] | 3e-5 / 1e-3 | 3e-5 / 1e-3 | 3e-4 / 0.0703 | 5e-5 / 0.0112 | 2e-3 / 0.015 | 0.0273 / 0.0712 | 0.243 / 5.3e5 | 3e-6 / 8e-6 |
+| Sigmoid, [-8, 8] | 3e-5 / 5e-4 | 3e-5 / 5e-4 | 4e-4 / 0.0312 | 5e-5 / 4e-3 | 0.0187 / 0.5 | 1e-3 / 9e-3 | 2e-4 / 2e-3 | 4e-6 / 8e-6 |
+| Tanh, [-6, 6] | 2e-5 / 1e-3 | 2e-5 / 1e-3 | 3e-4 / 0.0623 | 2e-5 / 1e-2 | 0.0351 / 0.093 | 1e-3 / 0.0176 | 1e-4 / 7e-3 | 3e-6 / 9e-6 |
+| Erf, [-4, 4] | 3e-5 / 1e-3 | 3e-5 / 1e-3 | 3e-4 / 0.0703 | 5e-5 / 0.0112 | 0.0273 / 0.0712 | 2e-3 / 0.015 | 0.243 / 5.3e5 | 3e-6 / 8e-6 |
 | GeLU, [-6, 6] | 3e-5 / 4e-3 | 1e-4 / 0.0158 | 6e-5 / 4e-3 | 3e-4 / 0.183 | 4e-4 / 4e-3 | 4e-4 / 4e-3 | 0.919 / 1.6e6 | 3e-6 / 1e-5 |
-| SiLU, [-8, 8] | 2e-4 / 9e-3 | 9e-4 / 0.0377 | 3e-4 / 6e-3 | 3e-3 / 0.392 | 5e-3 / 0.0148 | 6e-4 / 5e-3 | 5e-4 / 2e-3 | 4e-6 / 8e-6 |
-| Softmax (L=32) | 4e-5 / 3e-3 | 4e-5 / 3e-3 | 3e-5 / 2e-3 | 1e-4 / 0.017 | 6e-4 / 6e-3 | 3e-4 / 0.0522 | 1e-4 / 4e-3 | 4e-6 / 8e-6 |
+| SiLU, [-8, 8] | 2e-4 / 9e-3 | 9e-4 / 0.0377 | 3e-4 / 6e-3 | 3e-3 / 0.392 | 6e-4 / 5e-3 | 5e-3 / 0.0148 | 5e-4 / 2e-3 | 4e-6 / 8e-6 |
+| Softmax (L=32) | 4e-5 / 3e-3 | 4e-5 / 3e-3 | 3e-5 / 2e-3 | 1e-4 / 0.017 | 3e-4 / 0.0522 | 6e-4 / 6e-3 | 1e-4 / 4e-3 | 4e-6 / 8e-6 |
 | LayerNorm (d=64) | 2e-5 / 2e-4 | 2e-5 / 2e-4 | 3e-4 / 3e-3 | 1e-5 / 9e-5 | 1e-5 / 2e-4 | 1e-5 / 2e-4 | 1e-5 / 2e-4 | 4e-6 / 1e-5 |
 
 Each cell is median absolute error / worst-case absolute error over the test grid (10 runs); worst-case values above 1 indicate an input-range violation, not approximation error.

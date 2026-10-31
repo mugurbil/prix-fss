@@ -320,8 +320,8 @@ Reading: only `wave` fits a 32-bit ring (at $f \le 12$, with block MAE 2–3× h
 |---|---:|---:|---:|---:|---:|---:|
 | PriX default | 0.0012 | 0.019 | 0.033 | 181 | 462 MB | 49.9 s |
 | SIGMA (ext. LN) | 0.0012 | 0.025 | 0.033 | 187 | 415 MB | 112.4 s |
-| CrypTen | **0.026** | 0.879 | 0.738 | 393 | 5867 MB | 74.8 s |
 | Curl | **0.553** | 12.019 | 15.992 | 252 | 5078 MB | 63.0 s |
+| CrypTen | **0.026** | 0.879 | 0.738 | 393 | 5867 MB | 74.8 s |
 <!-- generated:real_weights_moe:end -->
 
 ## 3. Private Training: PriX vs. CrypTen

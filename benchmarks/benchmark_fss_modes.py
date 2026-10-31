@@ -359,7 +359,7 @@ def _party_main(args):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--device", default="cpu", help="'cpu' or 'cuda'")
+    p.add_argument("--device", default="cpu", help="'cpu', 'cuda', or 'tpu'")
     p.add_argument("--modes", default=None, help=f"comma-separated subset of {list(VARIANTS) + list(ABLATION_VARIANTS)} (default: all main variants, or the four ablation variants with --ablation)")
     p.add_argument("--ablation", action="store_true", help="run the truncation x LUT-indexing ablation of 2-round Wave instead of the main variants")
     p.add_argument("--models", default="bert_base,bert_large,gpt2_64", help=f"comma-separated subset of {list(MODELS) + list(MODERN_BLOCKS)} (or ''); append _full to a modern model to run every layer")

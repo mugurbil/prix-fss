@@ -1,0 +1,24 @@
+\begin{table*}[t]
+\centering
+\caption{Latency of elementary MPC primitives and nonlinearities across CPU, Tesla T4 GPU, and A100 GPU (2 parties).}
+\label{tab:all_hardware_ops}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Operation (Shape)} & \textbf{CrypTen Approx.} & \textbf{Piecewise Poly} & \textbf{SHAFT (Fourier+ODE)} & \textbf{Curl Wavelet LUTs} & \textbf{Fission Evaluator} \\
+\midrule
+\multicolumn{6}{@{}l}{\textit{CPU: AMD EPYC 7B12}} \\
+\midrule
+\input{tables/cpu_ops}\\
+\midrule
+\multicolumn{6}{@{}l}{\textit{Tesla T4 GPU}} \\
+\midrule
+\input{tables/gpu_ops}\\
+\midrule
+\multicolumn{6}{@{}l}{\textit{A100 GPU}} \\
+\midrule
+\input{tables/a100_ops}\\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
