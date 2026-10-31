@@ -225,13 +225,19 @@ def _nexp_lut(self, method):
         size_bits = int(round(math.log2(size)))
         if cfg.encoder.lut_indexing == "crypten":
             x = self.div(step) if step > 1 else self.clone()
-        elif cfg.encoder.lut_indexing in ("sigma", "wave", "wave_prob"):
-            if step_bits > 0 and cfg.encoder.lut_indexing == "sigma":
-                # Accounts for the opening round of SIGMA's Truncate-Reduce (the reduction itself is
-                # computed with TruncPr below). Each party sends fresh local randomness, so the
-                # opened value is uniformly random and reveals nothing about the input.
-                _ = comm.get().all_reduce(generate_random_ring_element(self.share.shape, device=self.device))
-            x = self.egk_trunc_pr(62, step_bits) if step_bits > 0 else self.clone()
+        elif (
+            step_bits > 0
+            and cfg.encoder.lut_indexing == "sigma"
+            and comm.get().get_world_size() == 2
+        ):
+            # SIGMA's nExp reduces its input with one Truncate-Reduce (Pi^TR, 1 round, j-level
+            # DCF). TR is exact modulo 2^(64-j); only the low 2*log2(size) bits of x are used
+            # below (as the two LUT indices), so that is enough. Previously this path opened a
+            # dummy random value (an extra round charged to SIGMA) and then ran TruncPr / ARS,
+            # i.e. two rounds for one truncation (audit 2027 numerics #5).
+            from prix import fss
+
+            x = fss.sigma_tr_trunc(self, step_bits)
         else:
             x = self.egk_trunc_pr(62, step_bits) if step_bits > 0 else self.clone()
         d = self < 16
