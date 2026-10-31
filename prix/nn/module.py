@@ -516,13 +516,11 @@ class Linear(Module):
         w = jax.random.uniform(
             _next_init_key(), (out_features, in_features), dtype=jnp.float32, minval=-bound, maxval=bound
         )
-        self._plaintext_weight = w
         self.register_parameter("weight", w)
         if bias:
             b = jax.random.uniform(
                 _next_init_key(), (out_features,), dtype=jnp.float32, minval=-bound, maxval=bound
             )
-            self._plaintext_bias = b
             self.register_parameter("bias", b)
 
     def forward(self, x):
@@ -531,9 +529,10 @@ class Linear(Module):
         if cfg.mpc.get("he_linear", False):
             if isinstance(x, Array):
                 from prix.he.bfv import evaluate_he_linear_layer
-                w = getattr(self, "_plaintext_weight", self.weight)
-                b = getattr(self, "_plaintext_bias", self.bias if ("bias" in self._parameters and self.bias is not None) else None)
-                return evaluate_he_linear_layer(x, w, b)
+                # The model's actual (current) weights; only the server (rank 1, src of
+                # .encrypt(src=1)) reads their plaintext encoding inside the HE protocol.
+                b = self.bias if ("bias" in self._parameters and self.bias is not None) else None
+                return evaluate_he_linear_layer(x, self.weight, b)
         bias = self.bias if ("bias" in self._parameters and self.bias is not None) else None
         if isinstance(x, list) and x and isinstance(x[0], Array) and isinstance(self.weight, Array):
             from prix.pipeline import PipelinedLinearExecutor

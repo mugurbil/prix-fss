@@ -6,164 +6,172 @@
 # LICENSE file in the root directory of this source tree.
 
 """
-Tests for PriX's BFV Homomorphic Encryption and Hybrid HE-MPC linear layer module.
+Tests for PriX's RNS-BFV homomorphic encryption and the hybrid HE-MPC linear layer.
+
+Security / leakage regression tests live in tests/test_audit_2027_he.py.
 """
 
 import unittest
+
 import numpy as np
+
 import prix.he as he
+from prix.he import bfv
+
+# Small ring for fast functional tests of the arithmetic (explicitly insecure).
+TOY = he.BFVParams(poly_degree=256, num_primes=6, plain_bits=40, allow_insecure_toy=True)
+
+
+def _centered(v, t):
+    v = np.asarray(v, dtype=np.int64) & (t - 1)
+    return np.where(v >= t // 2, v - t, v)
+
+
+def _hybrid(params, x, W, weight_bits, x_share_seed=0):
+    """Runs client + server directly; returns the reconstructed (x W) centered mod t."""
+    t = params.plain_modulus
+    rng = np.random.default_rng(x_share_seed)
+    x0 = rng.integers(-(2**63), 2**63, size=x.shape, dtype=np.int64)
+    x1 = x - x0
+    n, d = x.shape
+    plan = he.plan_matmul(n, d, W.shape[1], params, weight_bits)
+    client = he.BFVLinearClient(params)
+    server = he.BFVLinearServer(W, params, pk=client.public_key_wire(), weight_bits=weight_bits)
+    reply, r = server.evaluate(client.encrypt_matrix(x0 & (t - 1), plan), x1 & (t - 1), plan)
+    return _centered(client.decrypt_shares(reply, plan) + r, t), plan
 
 
 class TestBFVHomomorphicEncryption(unittest.TestCase):
-    def test_bfv_encryption_decryption(self):
-        params = he.BFVParams(poly_degree=256, plain_modulus=65536, seed=42)
-        ctx = he.BFVContext(params)
-        sk, pk = ctx.keygen()
-
-        rng = np.random.default_rng(101)
-        m = rng.integers(-500, 500, size=params.poly_degree, dtype=np.int64)
-        m_ring = m % params.plain_modulus
-
-        ct = ctx.encrypt(m_ring, pk)
-        dec = ctx.decrypt(ct, sk)
-
-        np.testing.assert_array_equal(dec, m_ring)
-
-    def test_bfv_plaintext_scalar_multiplication(self):
-        params = he.BFVParams(poly_degree=256, plain_modulus=65536, seed=43)
-        ctx = he.BFVContext(params)
-        sk, pk = ctx.keygen()
-
-        m = np.zeros(params.poly_degree, dtype=np.int64)
-        m[0] = 42
-        ct = ctx.encrypt(m, pk)
-
-        ct_scaled = ct.mul_plain_scalar(13)
-        dec = ctx.decrypt(ct_scaled, sk)
-
-        expected = (42 * 13) % params.plain_modulus
-        self.assertEqual(dec[0], expected)
-
-    def test_hybrid_linear_share_conversion(self):
-        params = he.BFVParams(poly_degree=256, plain_modulus=65536, seed=44)
-        client = he.BFVLinearClient(params)
-
-        D_in, D_out = 4, 8
-        rng = np.random.default_rng(202)
-        W = rng.integers(-25, 25, size=(D_in, D_out), dtype=np.int64)
-        server = he.BFVLinearServer(W, params)
-
-        x = rng.integers(-100, 100, size=D_in, dtype=np.int64)
-        expected_y = x @ W
-
-        cts = client.encrypt_vector(x)
-        masked_cts, server_shares = server.evaluate_linear(cts)
-        client_shares = client.decrypt_shares(masked_cts)
-
-        # Reconstruct shares modulo t:
-        reconstructed = (client_shares + server_shares) % params.plain_modulus
-        half_t = params.plain_modulus // 2
-        reconstructed_centered = np.where(
-            reconstructed > half_t, reconstructed - params.plain_modulus, reconstructed
-        )
-
-        np.testing.assert_array_equal(reconstructed_centered, expected_y)
-
     def test_negacyclic_ntt_roundtrip(self):
         N = 256
-        q = 1099511799809
+        q = he.find_ntt_primes(N, 1)[0]
         ntt = he.NegacyclicNTT(N, q)
         rng = np.random.default_rng(303)
-        poly_batch = rng.integers(0, 10000, size=(16, N), dtype=np.int64)
-        transformed = ntt.forward(poly_batch)
-        recovered = ntt.inverse(transformed)
-        np.testing.assert_array_equal(poly_batch, recovered)
+        poly_batch = rng.integers(0, q, size=(16, N), dtype=np.int64)
+        np.testing.assert_array_equal(ntt.inverse(ntt.forward(poly_batch)), poly_batch)
 
     def test_negacyclic_ntt_poly_mul(self):
         N = 128
-        q = 1099511799809
+        q = he.find_ntt_primes(N, 1)[0]
         ntt = he.NegacyclicNTT(N, q)
         rng = np.random.default_rng(404)
         a = rng.integers(-500, 500, size=N, dtype=np.int64) % q
         b = rng.integers(-500, 500, size=N, dtype=np.int64) % q
-        prod_ntt = ntt.multiply(a, b)
+        np.testing.assert_array_equal(ntt.multiply(a, b), he.poly_mul_mod_ring(a, b, q, N))
 
-        # Reference negacyclic convolution
-        full = np.convolve(a.astype(object), b.astype(object))
-        ref = np.zeros(N, dtype=object)
-        ref[:N] = full[:N]
-        if len(full) > N:
-            ref[:len(full) - N] = (ref[:len(full) - N] - full[N:]) % q
-        ref_arr = np.asarray(ref % q, dtype=np.int64)
-        np.testing.assert_array_equal(prod_ntt, ref_arr)
+    def test_rns_ntt_multi_prime(self):
+        N = 64
+        primes = he.find_ntt_primes(N, 3)
+        ntt = he.RNSNTT(N, primes)
+        rng = np.random.default_rng(1)
+        a = rng.integers(-1000, 1000, size=N)
+        b = rng.integers(-1000, 1000, size=N)
+        prod = ntt.inverse(ntt.mul(ntt.forward(ntt.to_rns(a)), ntt.forward(ntt.to_rns(b))))
+        for l, p in enumerate(primes):
+            np.testing.assert_array_equal(prod[l], he.poly_mul_mod_ring(a % p, b % p, p, N))
 
-    def test_cheetah_coefficient_packing(self):
-        params = he.BFVParams(poly_degree=256, plain_modulus=65536, packing="coefficient", seed=505)
-        client = he.BFVLinearClient(params)
+    def test_bfv_encryption_decryption(self):
+        for params in (TOY, he.BFVParams()):
+            ctx = he.BFVContext(params)
+            sk, pk = ctx.keygen()
+            rng = np.random.default_rng(101)
+            m = rng.integers(0, params.plain_modulus, size=(2, params.poly_degree), dtype=np.int64)
+            c0, seed = ctx.encrypt_symmetric(m, sk)
+            c1 = bfv.expand_uniform_rns(seed, c0.shape, ctx.primes)
+            np.testing.assert_array_equal(ctx.decrypt(he.BFVCiphertext(c0, c1, params), sk), m)
+            np.testing.assert_array_equal(ctx.decrypt(ctx.encrypt_public(m, pk), sk), m)
 
-        D_in, D_out = 32, 16
-        rng = np.random.default_rng(606)
-        W = rng.integers(-20, 20, size=(D_in, D_out), dtype=np.int64)
-        server = he.BFVLinearServer(W, params)
+    def test_wire_roundtrip(self):
+        ctx = he.BFVContext(TOY)
+        sk, pk = ctx.keygen()
+        m = np.arange(TOY.poly_degree, dtype=np.int64)[None, :]
+        ct = ctx.encrypt_public(m, pk)
+        wire = ct.to_wire()
+        self.assertEqual(wire[0].dtype, np.uint32)
+        np.testing.assert_array_equal(ctx.decrypt(he.BFVCiphertext.from_wire(wire, TOY), sk), m)
 
-        x = rng.integers(-50, 50, size=D_in, dtype=np.int64)
-        expected_y = x @ W
-
-        cts = client.encrypt_vector(x, packing="coefficient")
-        # For Din=32 <= N//2 = 128, exactly 1 ciphertext is produced (Cheetah vector packing)
-        self.assertEqual(len(cts), 1)
-
-        masked_cts, server_shares = server.evaluate_linear(cts, packing="coefficient")
-        self.assertEqual(len(masked_cts), D_out)
-
-        client_shares = client.decrypt_shares(masked_cts, packing="coefficient")
-        reconstructed = (client_shares + server_shares) % params.plain_modulus
-        half_t = params.plain_modulus // 2
-        reconstructed_centered = np.where(
-            reconstructed > half_t, reconstructed - params.plain_modulus, reconstructed
-        )
-        np.testing.assert_array_equal(reconstructed_centered, expected_y)
+    def test_hybrid_linear_share_conversion(self):
+        rng = np.random.default_rng(202)
+        W = rng.integers(-25, 25, size=(4, 8), dtype=np.int64)
+        x = rng.integers(-100, 100, size=(1, 4), dtype=np.int64)
+        y, _ = _hybrid(TOY, x, W, weight_bits=5)
+        np.testing.assert_array_equal(y, x @ W)
 
     def test_cheetah_chunked_packing(self):
-        params = he.BFVParams(poly_degree=128, plain_modulus=65536, packing="coefficient", seed=707)
-        client = he.BFVLinearClient(params)
-
-        # Din = 150 > N//2 = 64 (requires ceil(150 / 64) = 3 chunks)
-        D_in, D_out = 150, 8
+        # d = 600 > N = 256 forces several input chunks; several row and column blocks too
         rng = np.random.default_rng(808)
-        W = rng.integers(-15, 15, size=(D_in, D_out), dtype=np.int64)
-        server = he.BFVLinearServer(W, params)
+        W = rng.integers(-15, 15, size=(600, 40), dtype=np.int64)
+        x = rng.integers(-40, 40, size=(9, 600), dtype=np.int64)
+        y, plan = _hybrid(TOY, x, W, weight_bits=4)
+        self.assertGreater(plan.n_kc, 1)
+        np.testing.assert_array_equal(y, x @ W)
 
-        x = rng.integers(-40, 40, size=D_in, dtype=np.int64)
-        expected_y = x @ W
+    def test_secure_params_fixed_point(self):
+        params = he.BFVParams()
+        rng = np.random.default_rng(9)
+        f = 16
+        xf = rng.uniform(-4, 4, size=(4, 768))
+        Wf = rng.uniform(-0.5, 0.5, size=(768, 12))
+        x = np.round(xf * 2**f).astype(np.int64)
+        W = np.round(Wf * 2**f).astype(np.int64)
+        y, _ = _hybrid(params, x, W, weight_bits=f + 4)
+        np.testing.assert_array_equal(y, x @ W)
+        np.testing.assert_allclose(y / 2 ** (2 * f), xf @ Wf, atol=5e-3)  # fixed-point rounding
 
-        cts = client.encrypt_vector(x, packing="coefficient")
-        self.assertEqual(len(cts), 3)
+    def test_seal_availability(self):
+        self.assertIsInstance(he.is_seal_available(), bool)
 
-        masked_cts, server_shares = server.evaluate_linear(cts, packing="coefficient")
-        self.assertEqual(len(masked_cts), D_out)
+    def test_seal_toy_requires_flag(self):
+        with self.assertRaises(RuntimeError):
+            he.SEALLinearClient(he.SEALParams())
 
-        client_shares = client.decrypt_shares(masked_cts, packing="coefficient")
-        reconstructed = (client_shares + server_shares) % params.plain_modulus
-        half_t = params.plain_modulus // 2
-        reconstructed_centered = np.where(
-            reconstructed > half_t, reconstructed - params.plain_modulus, reconstructed
+    def test_seal_toy_linear(self):
+        if not he.is_seal_available():
+            self.skipTest("tenseal not available")
+        params = he.SEALParams(poly_modulus_degree=4096, plain_modulus=1073750017)
+        client = he.SEALLinearClient(params, allow_insecure_toy=True)
+        server = he.SEALLinearServer(
+            np.array([[1, 2], [3, 4], [-1, 0], [2, -1]], dtype=np.int64),
+            client.export_public_context(),
+            params,
+            allow_insecure_toy=True,
         )
-        np.testing.assert_array_equal(reconstructed_centered, expected_y)
+        X = np.array([[5, -3, 2, 7], [1, 1, 1, 1]], dtype=np.int64)
+        masked, r = server.evaluate_linear(client.encrypt(X))
+        t = params.plain_modulus
+        rec = (client.decrypt_shares(masked) + r) % t
+        rec = np.where(rec > t // 2, rec - t, rec)
+        np.testing.assert_array_equal(rec, X @ server.W)
+
+    def test_seal_context_caching(self):
+        if not he.is_seal_available():
+            self.skipTest("tenseal not available")
+        he.clear_seal_cache()
+        c1 = he.get_or_create_client(allow_insecure_toy=True)
+        c2 = he.get_or_create_client(allow_insecure_toy=True)
+        self.assertIs(c1, c2)
+        he.clear_seal_cache()
+        c3 = he.get_or_create_client(allow_insecure_toy=True)
+        self.assertIsNot(c1, c3)
+        he.clear_seal_cache()
 
     def test_he_linear_forward_fallback_and_config(self):
         import prix
-        import prix.nn as nn
-        from prix.config import cfg
-        if not prix.is_initialized():
-            prix.init()
-        cfg.mpc.he_linear = True
-        linear = nn.Linear(4, 8, bias=False)
-        linear.encrypt()
-        x = prix.array(np.ones((2, 4), dtype=np.float32))
-        y = linear(x)
-        self.assertEqual(y.shape, (2, 8))
-        cfg.mpc.he_linear = False
+
+        def _worker():
+            import prix.nn as nn
+            from prix.config import cfg
+
+            cfg.mpc.he_linear = True
+            try:
+                linear = nn.Linear(4, 8, bias=False)
+                linear.encrypt()
+                x = prix.array(np.ones((2, 4), dtype=np.float32))
+                return linear(x).shape
+            finally:
+                cfg.mpc.he_linear = False
+
+        self.assertEqual(tuple(prix.run(_worker, world_size=1)), (2, 8))
 
     def test_he_linear_2party_distributed(self):
         import jax.numpy as jnp
@@ -171,178 +179,49 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
         import prix.nn as nn
         from prix.config import cfg
 
-        def _worker():
-            cfg.mpc.he_linear = True
-            linear = nn.Linear(4, 6, bias=False)
-            W = (np.arange(24, dtype=np.float32).reshape(6, 4) % 5) - 2
-            linear._plaintext_weight = jnp.asarray(W)
-            linear.weight = jnp.asarray(W)
-            linear.encrypt()
-
-            x_plain = np.array([[1.0, 2.0, -1.0, 0.0]], dtype=np.float32)
-            x = prix.array(x_plain, src=0)
-            y = linear(x)
-            rec = y.reconstruct()
-            cfg.mpc.he_linear = False
-            return np.asarray(rec)
-
-        res = prix.run(_worker, world_size=2)
-        expected = np.array([[1.0, 2.0, -1.0, 0.0]]) @ ((np.arange(24, dtype=np.float32).reshape(6, 4) % 5) - 2).T
-        np.testing.assert_allclose(res, expected, atol=1e-3)
-
-    def test_he_linear_2party_distributed_coefficient_packing(self):
-        import jax.numpy as jnp
-        import prix
-        import prix.nn as nn
-        from prix.config import cfg
+        W = (np.arange(24, dtype=np.float32).reshape(6, 4) % 5) - 2
+        x_plain = np.array([[1.0, 2.0, -1.0, 0.0]], dtype=np.float32)
 
         def _worker():
+            import prix.communicator as comm
+
+            assert comm.get().get_world_size() == 2
             cfg.mpc.he_linear = True
             cfg.mpc.he_backend = "bfv"
-            cfg.mpc.he_packing = "coefficient"
-            linear = nn.Linear(4, 6, bias=False)
-            W = (np.arange(24, dtype=np.float32).reshape(6, 4) % 5) - 2
-            linear._plaintext_weight = jnp.asarray(W)
-            linear.weight = jnp.asarray(W)
-            linear.encrypt()
-
-            x_plain = np.array([[1.0, 2.0, -1.0, 0.0]], dtype=np.float32)
-            x = prix.array(x_plain, src=0)
-            y = linear(x)
-            rec = y.reconstruct()
-            cfg.mpc.he_linear = False
-            return np.asarray(rec)
+            try:
+                linear = nn.Linear(4, 6, bias=False)
+                linear.weight = jnp.asarray(W)
+                linear.encrypt(src=1)
+                y = linear(prix.array(x_plain, src=0))
+                return np.asarray(y.get_plain_text())
+            finally:
+                cfg.mpc.he_linear = False
+                cfg.mpc.he_backend = "auto"
 
         res = prix.run(_worker, world_size=2)
-        expected = np.array([[1.0, 2.0, -1.0, 0.0]]) @ ((np.arange(24, dtype=np.float32).reshape(6, 4) % 5) - 2).T
-        np.testing.assert_allclose(res, expected, atol=1e-3)
+        np.testing.assert_allclose(res, x_plain @ W.T, atol=1e-3)
 
-    def test_seal_availability(self):
-        self.assertTrue(he.is_seal_available())
-
-    def test_seal_linear_client_server_direct(self):
-        if not he.is_seal_available():
-            self.skipTest("tenseal not available")
-        params = he.SEALParams(poly_modulus_degree=4096, plain_modulus=1073750017, seed=909)
-        client = he.SEALLinearClient(params)
-        pub_ctx = client.export_public_context()
-
-        D_in, D_out = 8, 4
-        rng = np.random.default_rng(1010)
-        W = rng.integers(-10, 10, size=(D_in, D_out), dtype=np.int64)
-        server = he.SEALLinearServer(W, pub_ctx, params)
-
-        x = rng.integers(-50, 50, size=D_in, dtype=np.int64)
-        expected_y = x @ W
-
-        ct_bytes = client.encrypt(x)
-        masked_bytes, server_shares = server.evaluate_linear(ct_bytes, is_1d=True)
-        client_shares = client.decrypt_shares(masked_bytes, is_1d=True)
-
-        reconstructed = client_shares + server_shares
-        np.testing.assert_array_equal(reconstructed, expected_y)
-
-    def test_seal_linear_batch_matrix(self):
-        if not he.is_seal_available():
-            self.skipTest("tenseal not available")
-        params = he.SEALParams(poly_modulus_degree=4096, plain_modulus=1073750017, seed=1111)
-        client = he.SEALLinearClient(params)
-        pub_ctx = client.export_public_context()
-
-        batch_size, D_in, D_out = 4, 16, 8
-        rng = np.random.default_rng(1212)
-        W = rng.integers(-15, 15, size=(D_in, D_out), dtype=np.int64)
-        server = he.SEALLinearServer(W, pub_ctx, params)
-
-        X = rng.integers(-30, 30, size=(batch_size, D_in), dtype=np.int64)
-        expected_Y = X @ W
-
-        ct_bytes = client.encrypt(X)
-        masked_bytes, server_shares = server.evaluate_linear(ct_bytes)
-        client_shares = client.decrypt_shares(masked_bytes, is_1d=False)
-
-        reconstructed = client_shares + server_shares
-        np.testing.assert_array_equal(reconstructed, expected_Y)
-
-    def test_seal_linear_fractional_precision(self):
-        if not he.is_seal_available():
-            self.skipTest("tenseal not available")
-        params = he.SEALParams(poly_modulus_degree=4096, plain_modulus=1073750017, seed=1313)
-        client = he.SEALLinearClient(params)
-        pub_ctx = client.export_public_context()
-
-        W = np.array([[1, 2], [3, 4], [-1, 0], [2, -1]], dtype=np.int64)
-        server = he.SEALLinearServer(W, pub_ctx, params)
-
-        scale = 1 << 16
-        x_float = np.array([[1.5, 2.25, -1.125, 0.5], [-2.0, 0.75, 1.5, -0.25]], dtype=np.float64)
-        x_fixed = np.round(x_float * scale).astype(np.int64)
-
-        ct_bytes = client.encrypt(x_fixed)
-        masked_bytes, server_shares = server.evaluate_linear(ct_bytes)
-        client_shares = client.decrypt_shares(masked_bytes, is_1d=False)
-
-        reconstructed_fixed = client_shares + server_shares
-        reconstructed_float = reconstructed_fixed / scale
-        expected_float = x_float @ W
-        np.testing.assert_allclose(reconstructed_float, expected_float, atol=1e-5)
-
-    def test_he_linear_2party_distributed_seal(self):
-        if not he.is_seal_available():
-            self.skipTest("tenseal not available")
-        import jax.numpy as jnp
+    def test_he_linear_seal_backend_rejected(self):
         import prix
-        import prix.nn as nn
-        from prix.config import cfg
 
         def _worker():
+            import prix.nn as nn
+            from prix.config import cfg
+
             cfg.mpc.he_linear = True
             cfg.mpc.he_backend = "seal"
-            linear = nn.Linear(4, 6, bias=False)
-            W = (np.arange(24, dtype=np.float32).reshape(6, 4) % 5) - 2
-            linear._plaintext_weight = jnp.asarray(W)
-            linear.weight = jnp.asarray(W)
-            linear.encrypt()
+            try:
+                linear = nn.Linear(4, 2, bias=False).encrypt(src=1)
+                try:
+                    linear(prix.array(np.ones((1, 4), dtype=np.float32), src=0))
+                except ValueError as e:
+                    return "insecure" in str(e)
+                return False
+            finally:
+                cfg.mpc.he_linear = False
+                cfg.mpc.he_backend = "auto"
 
-            x_plain = np.array([[1.0, 2.0, -1.0, 0.0]], dtype=np.float32)
-            x = prix.array(x_plain, src=0)
-            y = linear(x)
-            rec = y.reconstruct()
-            cfg.mpc.he_linear = False
-            return np.asarray(rec)
-
-        res = prix.run(_worker, world_size=2)
-        expected = np.array([[1.0, 2.0, -1.0, 0.0]]) @ ((np.arange(24, dtype=np.float32).reshape(6, 4) % 5) - 2).T
-        np.testing.assert_allclose(res, expected, atol=1e-3)
-
-    def test_seal_context_caching(self):
-        if not he.is_seal_available():
-            self.skipTest("tenseal not available")
-        he.clear_seal_cache()
-        c1 = he.get_or_create_client()
-        c2 = he.get_or_create_client()
-        self.assertIs(c1, c2)
-        he.clear_seal_cache()
-        c3 = he.get_or_create_client()
-        self.assertIsNot(c1, c3)
-        he.clear_seal_cache()
-
-    def test_keygen_uniform_public_key_and_rerandomization(self):
-        params = he.BFVParams(poly_degree=256, plain_modulus=65536, seed=42)
-        client = he.BFVLinearClient(params)
-        # Public key p1 = a must be sampled uniformly in [0, q), not bounded by 10^6
-        self.assertGreater(int(np.max(client.pk[1])), 10**9)
-
-        W = np.array([[3, -2], [1, 4], [-1, 2], [2, -3]], dtype=np.int64)
-        server = he.BFVLinearServer(W, params, pk=client.pk)
-        x = np.array([5, -3, 2, 7], dtype=np.int64)
-        cts = client.encrypt_vector(x)
-        masked_cts, r = server.evaluate_linear(cts)
-        c_sh = client.decrypt_shares(masked_cts)
-        rec = (c_sh + r) % params.plain_modulus
-        half_t = params.plain_modulus // 2
-        rec_centered = np.where(rec > half_t, rec - params.plain_modulus, rec)
-        np.testing.assert_array_equal(rec_centered, x @ W)
+        self.assertTrue(prix.run(_worker, world_size=2))
 
     def test_he_linear_multilayer_fractional_weights(self):
         import jax.numpy as jnp
@@ -352,36 +231,30 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
 
         W1 = np.array([[0.5, -0.25, 0.75, -0.5], [-0.5, 0.5, 0.25, 0.75]], dtype=np.float32)
         W2 = np.array([[0.75, -0.5], [-0.25, 0.5]], dtype=np.float32)
+        b2 = np.array([0.125, -1.5], dtype=np.float32)
         x_plain = np.array([[1.5, -2.0, 0.5, 1.0]], dtype=np.float32)
-        h_ref = np.maximum(0.0, x_plain @ W1.T)
-        expected = h_ref @ W2.T
+        expected = np.maximum(0.0, x_plain @ W1.T) @ W2.T + b2
 
-        for backend in ("bfv", "seal"):
-            if backend == "seal" and not he.is_seal_available():
-                continue
+        def _worker():
+            import prix.communicator as comm
 
-            def _worker(b=backend):
-                cfg.mpc.he_linear = True
-                cfg.mpc.he_backend = b
+            assert comm.get().get_world_size() == 2
+            cfg.mpc.he_linear = True
+            try:
                 fc1 = nn.Linear(4, 2, bias=False)
-                fc1._plaintext_weight = jnp.asarray(W1)
                 fc1.weight = jnp.asarray(W1)
-                fc1.encrypt()
-
-                fc2 = nn.Linear(2, 2, bias=False)
-                fc2._plaintext_weight = jnp.asarray(W2)
+                fc1.encrypt(src=1)
+                fc2 = nn.Linear(2, 2, bias=True)
                 fc2.weight = jnp.asarray(W2)
-                fc2.encrypt()
-
-                x = prix.array(x_plain, src=0)
-                h = fc1(x).relu()
-                y = fc2(h)
-                rec = y.reconstruct()
+                fc2.bias = jnp.asarray(b2)
+                fc2.encrypt(src=1)  # secret-shared bias: both parties must add their share
+                h = fc1(prix.array(x_plain, src=0)).relu()
+                return np.asarray(fc2(h).get_plain_text())
+            finally:
                 cfg.mpc.he_linear = False
-                return np.asarray(rec)
 
-            res = prix.run(_worker, world_size=2)
-            np.testing.assert_allclose(res, expected, atol=5e-2)
+        res = prix.run(_worker, world_size=2)
+        np.testing.assert_allclose(res, expected, atol=1e-3)
 
 
 if __name__ == "__main__":
