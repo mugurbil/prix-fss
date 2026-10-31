@@ -874,12 +874,15 @@ def real_weight_tables():
     if not guard("tab:real_weights", rw_entries):
         return None
     prov_row("docs §2.8, tab:real_weights", "real_weights.py", d)
-    rows = [(m, lab) for m, lab in RW_MODELS if m in d and "6" in d[m]]
-    cols = [(v, lab) for v, lab in RW_VARIANTS if any(v in d[m]["6"]["variants"] for m, _ in rows)]
+    # layer 6 of every model (the paper's setting); other layers only if layer 6 was not run
+    lay = {m: ("6" if "6" in d[m] else sorted(d[m], key=int)[0]) for m, _ in RW_MODELS
+           if isinstance(d.get(m), dict) and any(k.isdigit() for k in d[m])}
+    rows = [(m, lab if lay[m] == "6" else f"{lab} (layer {lay[m]})") for m, lab in RW_MODELS if m in lay]
+    cols = [(v, lab) for v, lab in RW_VARIANTS if any(v in d[m][lay[m]]["variants"] for m, _ in rows)]
     md = ["| Model (layer 6) | max \\|x\\| | " + " | ".join(lab for _, lab in cols) + " |", "|---|---:|" + "---:|" * len(cols)]
     tex = []
     for m, lab in rows:
-        e = d[m]["6"]
+        e = d[m][lay[m]]
         cm, ct = [], []
         for v, _ in cols:
             r = e["variants"].get(v)

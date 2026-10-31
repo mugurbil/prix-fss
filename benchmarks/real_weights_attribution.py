@@ -15,7 +15,7 @@ can no longer disagree with what ran, overrides that equal the preset value show
 a case touching more than one function is flagged `multi_change` (audit 2027, finding #19).
 
     JAX_PLATFORMS=cpu python benchmarks/real_weights_attribution.py [--gemma | --sigma-gemma2]
-Writes benchmarks/results/real_weights_attribution_<cpu>.json.
+Writes benchmarks/results/real_weights_attribution_cpu_<cpu>.json.
 """
 import argparse
 import json
@@ -139,7 +139,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     cases = GEMMA_CASES if a.gemma else SIGMA_GEMMA2_CASES if a.sigma_gemma2 else CASES
     stem = "real_weights_attribution" + ("_gemma" if a.gemma else "_sigma_gemma2" if a.sigma_gemma2 else "")
-    out_path = a.out or os.path.join(HERE, "results", f"{stem}_{provenance.cpu_slug()}.json")
+    out_path = a.out or os.path.join(HERE, "results", f"{stem}_cpu_{provenance.cpu_slug()}.json")
     only = set(a.models.split(",")) if a.models else None
     opts = {"repeats": a.repeats, "fss_prg": a.fss_prg, "prng": a.prng}
     res = {}

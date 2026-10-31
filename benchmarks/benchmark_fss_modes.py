@@ -354,7 +354,7 @@ def _build_model(mname):
 
 
 def run_variant(key, n_prim, repeats, models, skip_primitives, skip_sublayers, fss_prg=None, fss_prg_rounds=None,
-                prng=None):
+                prng=None, primitives=None):
     title = apply_variant(key, fss_prg=fss_prg, fss_prg_rounds=fss_prg_rounds, prng=prng)
     mode = variant_spec(key)[0]
     c = prix.comm.get()
@@ -380,6 +380,8 @@ def run_variant(key, n_prim, repeats, models, skip_primitives, skip_sublayers, f
             "inv_sqrt": (np.linspace(0.1, 15.0, n_prim), lambda x: 1.0 / np.sqrt(x)),
         }
         for name, (x_np, ref_fn) in prim_inputs.items():
+            if primitives and name not in primitives:
+                continue
             x_np = x_np.astype(np.float32)
             x = prix.array(x_np, src=0)
             out, st = _timed(lambda: getattr(x, name)(), repeats, c, ref=ref_fn(x_np.astype(np.float64)))
@@ -500,7 +502,8 @@ def _party_main(args):
     out = {}
     for key in args.variants:
         out[key] = run_variant(key, args.n_prim, args.repeats, args.models, args.skip_primitives, args.skip_sublayers,
-                               args.fss_prg, args.fss_prg_rounds, getattr(args, "prng", None))
+                               args.fss_prg, args.fss_prg_rounds, getattr(args, "prng", None),
+                               getattr(args, "primitives", None))
     out["_env"] = {
         **provenance.host_info(),
         "git": provenance.git_info(),
@@ -569,6 +572,7 @@ def parse_args(argv=None):
     p.add_argument("--repeats", type=int, default=10, help="timed repeats per benchmark (all used; each also yields one MAE sample)")
     p.add_argument("--sessions", type=int, default=1, help="independent party sessions (fresh OS-entropy MPC seeds each); samples are pooled")
     p.add_argument("--skip-primitives", action="store_true")
+    p.add_argument("--primitives", default=None, help="comma-separated subset of primitives (default: all 8)")
     p.add_argument("--skip-sublayers", action="store_true")
     p.add_argument("--fss-prg", default=None, choices=["splitmix64", "chacha", "aes128", "auto"],
                    help="PRG for DPF/DCF trees (default: the preset's). auto = aes128 if the AES-NI kernel loads on this CPU backend, else chacha. The EFFECTIVE PRG is recorded per variant.")
@@ -590,6 +594,7 @@ def parse_args(argv=None):
     else:
         args.variants = list(ABLATION_VARIANTS) if args.ablation else list(VARIANTS)
     args.models = [m for m in args.models.split(",") if m]
+    args.primitives = [v for v in args.primitives.split(",") if v] if args.primitives else None
     for v in args.variants:
         assert v in all_variant_keys(), f"unknown variant {v!r}"
     for m in args.models:

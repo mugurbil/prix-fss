@@ -85,7 +85,7 @@ stage_smoke() {
   $FSS --modes default,sigma --models bert_base_16 --n-prim 64 --repeats 3 --skip-sublayers $PRG_FLAGS $LOADF \
     --out "$OUT/fss_modes_cpu_${CPU}.json" || return 1
   "$PY" benchmarks/real_weights.py --models smollm2_135m --layers 2 --seq 16 --variants default --repeats 2 $PRG_FLAGS $LOADF \
-    --out "$OUT/real_weights_${CPU}.json" || return 1
+    --out "$OUT/real_weights_cpu_${CPU}.json" || return 1
   mkdir -p "$OUT/tables"
   "$PY" benchmarks/make_tables.py --results-dir "$OUT" --tables-dir "$OUT/tables" --no-docs || return 1
   test -s "$OUT/tables/fss_keysize.tex" && test -s "$OUT/tables/real_weights.tex"
@@ -112,7 +112,7 @@ stage_ablation() {
   if [[ "$SMOKE" == "1" ]]; then
     $FSS --modes default,default_lutonly --models bert_base_16 --skip-primitives --skip-sublayers --repeats 1 --sessions 2 \
       $PRG_FLAGS $LOADF --out "$OUT/fss_default_ablation_cpu_${CPU}.json" || return 1
-    $FSS --ablation --modes wave_det_egk --models "" --n-prim 64 --skip-sublayers --repeats 1 $PRG_FLAGS $LOADF \
+    $FSS --ablation --modes wave_det_egk --models "" --n-prim 64 --primitives gelu --skip-sublayers --repeats 1 $PRG_FLAGS $LOADF \
       --out "$OUT/fss_trunc_ablation_cpu_${CPU}.json" || return 1
     "$PY" benchmarks/benchmark_glue.py --models bert_tiny_sst2 --variants default,default_lutonly --max-samples 8 --batch-size 4 \
       --calib-n 8 --per-layer-all $PRG_FLAGS --out-dir "$OUT/glue_ablation" || return 1
@@ -169,10 +169,11 @@ stage_trunc_failure() {
 
 stage_prg() {
   local models="bert_base" reps=10 variants="default,sigma,wave_det" extra="--skip-sublayers"
-  # SMOKE: primitives only (every PRG kernel is exercised; no block, which dominates the run time)
-  if [[ "$SMOKE" == "1" ]]; then models=""; reps=2; variants="default"; extra="--skip-sublayers --n-prim 64"; fi
+  local prgs="aes128 chacha8 chacha12 chacha20 splitmix64"
+  # SMOKE: one primitive per PRG code path (AES-NI, ChaCha, SplitMix64); the block dominates the run time
+  if [[ "$SMOKE" == "1" ]]; then models=""; reps=2; variants="default"; extra="--skip-sublayers --n-prim 64 --primitives gelu"; prgs="aes128 chacha12 splitmix64"; fi
   local ok=0
-  for k in aes128 chacha8 chacha12 chacha20 splitmix64; do
+  for k in $prgs; do
     case "$k" in
       aes128) f="--fss-prg aes128";;
       splitmix64) f="--fss-prg splitmix64";;
@@ -188,17 +189,17 @@ stage_prg() {
 stage_real_weights() {
   if [[ "$SMOKE" == "1" ]]; then
     "$PY" benchmarks/real_weights.py --models smollm2_135m --layers 2 --seq 16 --variants default,crypten --repeats 2 \
-      $PRG_FLAGS $LOADF --out "$OUT/real_weights_${CPU}.json" || return 1
+      $PRG_FLAGS $LOADF --out "$OUT/real_weights_cpu_${CPU}.json" || return 1
     "$PY" benchmarks/real_weights_attribution.py --models smollm2_135m --seq 16 --layer 2 $PRG_FLAGS \
-      --out "$OUT/real_weights_attribution_${CPU}.json"
+      --out "$OUT/real_weights_attribution_cpu_${CPU}.json"
     return
   fi
-  "$PY" benchmarks/real_weights.py --layers 2,6,12 --repeats 3 $PRG_FLAGS $LOADF --out "$OUT/real_weights_${CPU}.json" || return 1
+  "$PY" benchmarks/real_weights.py --layers 2,6,12 --repeats 3 $PRG_FLAGS $LOADF --out "$OUT/real_weights_cpu_${CPU}.json" || return 1
   "$PY" benchmarks/real_weights.py --models moonlight_16b --layers 1 --seq 32 --variants default,sigma_ext,curl,crypten \
-    --repeats 3 --online-only $PRG_FLAGS $LOADF --out "$OUT/real_weights_moe_${CPU}.json" || return 1
-  "$PY" benchmarks/real_weights_attribution.py $PRG_FLAGS || return 1
-  "$PY" benchmarks/real_weights_attribution.py --gemma $PRG_FLAGS || return 1
-  "$PY" benchmarks/real_weights_attribution.py --sigma-gemma2 $PRG_FLAGS
+    --repeats 3 --online-only $PRG_FLAGS $LOADF --out "$OUT/real_weights_moe_cpu_${CPU}.json" || return 1
+  "$PY" benchmarks/real_weights_attribution.py $PRG_FLAGS --out "$OUT/real_weights_attribution_cpu_${CPU}.json" || return 1
+  "$PY" benchmarks/real_weights_attribution.py --gemma $PRG_FLAGS --out "$OUT/real_weights_attribution_gemma_cpu_${CPU}.json" || return 1
+  "$PY" benchmarks/real_weights_attribution.py --sigma-gemma2 $PRG_FLAGS --out "$OUT/real_weights_attribution_sigma_gemma2_cpu_${CPU}.json"
 }
 
 stage_network() {

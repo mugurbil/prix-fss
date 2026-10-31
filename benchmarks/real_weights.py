@@ -25,7 +25,7 @@ Usage (from the repository root; needs torch, transformers and a HF login for Ge
 are opt-in, e.g. --models moonlight_16b --layers 1 --seq 32):
     JAX_PLATFORMS=cpu python benchmarks/real_weights.py                         # all models, layer 6
     JAX_PLATFORMS=cpu python benchmarks/real_weights.py --models qwen3_06b --layers 2,6,20
-Writes benchmarks/results/real_weights_<cpu>.json (merged into an existing file).
+Writes benchmarks/results/real_weights_cpu_<cpu>.json (merged into an existing file).
 """
 import argparse
 import json
@@ -141,10 +141,10 @@ def main(argv=None):
     p.add_argument("--prng", default=None, choices=["splitmix64", "siphash24", "aes128"])
     p.add_argument("--max-load", type=float, default=2.0)
     p.add_argument("--ignore-load", action="store_true")
-    p.add_argument("--out", default=None, help="default: benchmarks/results/real_weights_<cpu>.json")
+    p.add_argument("--out", default=None, help="default: benchmarks/results/real_weights_cpu_<cpu>.json")
     a = p.parse_args(argv)
     la = provenance.check_load(a.max_load, a.ignore_load, what="real-weights run")
-    out_path = a.out or os.path.join(HERE, "results", f"real_weights_{provenance.cpu_slug()}.json")
+    out_path = a.out or os.path.join(HERE, "results", f"real_weights_cpu_{provenance.cpu_slug()}.json")
     res = json.load(open(out_path)) if os.path.exists(out_path) else {}
     opts = {"repeats": a.repeats, "online_only": a.online_only, "fss_prg": a.fss_prg, "prng": a.prng}
     for name in [m for m in a.models.split(",") if m]:
