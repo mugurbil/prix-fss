@@ -1177,8 +1177,13 @@ def erf(self):
 
     if method in ("haar", "bior"):
         luts = LookupTables(self.device)
-        sgn = self.sign()
-        abs_val = sgn * self
+        # Sign and range check in ONE batched comparison (was: sign() then a separate |x| < w
+        # comparison after the LUT; audit 2027 numerics #19).
+        ltz, check, neg_part = _ltz_and_abs_lt(
+            self, 2 ** cfg.functions.erf.lut_max_bits - 1, return_neg_part=True
+        )
+        sgn = 1 - 2 * ltz
+        abs_val = self - 2 * neg_part
         if method == "haar":
             erf_truncation = (
                 cfg.functions.erf.lut_max_bits
@@ -1193,7 +1198,6 @@ def erf(self):
                 - cfg.functions.erf.bior_size_bits
             )
             lut = _eval_bior_lut(abs_val, luts.get_lut("erf_bior", self.device), erf_truncation)
-        check = abs_val < (2 ** cfg.functions.erf.lut_max_bits - 1)
         return sgn * (1 - check + lut * check)
     elif method in ("haar-lut-only", "bior-lut-only"):
         luts = LookupTables(self.device)
