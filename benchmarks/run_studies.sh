@@ -110,9 +110,9 @@ stage_fss_main() {
 stage_ablation() {
   local V; V="$(ablation_variants)"
   if [[ "$SMOKE" == "1" ]]; then
-    $FSS --modes default,default_lutonly --models bert_base_16 --skip-primitives --skip-sublayers --repeats 2 --sessions 2 \
+    $FSS --modes default,default_lutonly --models bert_base_16 --skip-primitives --skip-sublayers --repeats 1 --sessions 2 \
       $PRG_FLAGS $LOADF --out "$OUT/fss_default_ablation_cpu_${CPU}.json" || return 1
-    $FSS --ablation --modes wave_det_egk --models bert_base_16 --skip-primitives --skip-sublayers --repeats 2 $PRG_FLAGS $LOADF \
+    $FSS --ablation --modes wave_det_egk --models "" --n-prim 64 --skip-sublayers --repeats 1 $PRG_FLAGS $LOADF \
       --out "$OUT/fss_trunc_ablation_cpu_${CPU}.json" || return 1
     "$PY" benchmarks/benchmark_glue.py --models bert_tiny_sst2 --variants default,default_lutonly --max-samples 8 --batch-size 4 \
       --calib-n 8 --per-layer-all $PRG_FLAGS --out-dir "$OUT/glue_ablation" || return 1
@@ -169,7 +169,8 @@ stage_trunc_failure() {
 
 stage_prg() {
   local models="bert_base" reps=10 variants="default,sigma,wave_det" extra="--skip-sublayers"
-  if [[ "$SMOKE" == "1" ]]; then models="bert_base_16"; reps=2; variants="default"; extra="--skip-sublayers --skip-primitives"; fi
+  # SMOKE: primitives only (every PRG kernel is exercised; no block, which dominates the run time)
+  if [[ "$SMOKE" == "1" ]]; then models=""; reps=2; variants="default"; extra="--skip-sublayers --n-prim 64"; fi
   local ok=0
   for k in aes128 chacha8 chacha12 chacha20 splitmix64; do
     case "$k" in

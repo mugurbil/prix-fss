@@ -870,3 +870,16 @@ def test_trunc_first_failure_attribution():
     finally:
         rp.reset_trunc()
     assert rp.trunc_first_failure() is None
+
+
+def test_make_tables_handles_partial_fss_results(tmp_path):
+    """Smoke-sized results (bert_base_16 only, no sublayers) render without KeyErrors and keep L in the label."""
+    import benchmark_fss_modes as b
+
+    env = {"git": {"commit": "abc", "diff_sha256": None}, "cfg_hash": "h", "prg": {"fss_prg_effective": "aes128", "secure": True}}
+    st = b.add_totals(b.summarize(_fake_samples([2.0, 2.0], [1e-4, 1e-4])), 12, None)
+    var = {"_env": env, "primitives": {}, "sublayers": {}, "models": {"bert_base_16": st}}
+    p, td = _run_make_tables(tmp_path, {"fss_modes_cpu_testcpu.json": {"default": var, "sigma": var},
+                                        "fss_trunc_ablation_cpu_testcpu.json": {"wave_det_egk": var}})
+    assert p.returncode == 0, p.stderr
+    assert "L{=}16" in (td / "fss_keysize.tex").read_text()

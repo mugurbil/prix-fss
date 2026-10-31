@@ -410,7 +410,8 @@ def fss_tables(d, d_online=None):
         lines += r3(label, [("Rounds / Online (MB)", bold_best(rds, [f"{r} / {b:.1f}" for r, b in zip(rds, ob)])),
                             (r"Key (GB, $\lambda{=}128$)", bold_best(kb, [f"{v:.3f}" for v in kb])),
                             ("Time / MAE", [f"${t:.2f}\\,\\text{{s}}$ / ${texsci(m)}$" for t, m in zip(tm, mae)])])
-    for mod, label in [("bert_base", r"\texttt{BERT-base} (12L)"), ("bert_large", r"\texttt{BERT-large} (24L)"),
+    for mod, label in [("bert_base", r"\texttt{BERT-base} (12L, $L{=}128$)"), ("bert_base_16", r"\texttt{BERT-base} (12L, $L{=}16$)"),
+                       ("bert_base_full", r"\texttt{BERT-base} (12L measured, $L{=}128$)"), ("bert_large", r"\texttt{BERT-large} (24L)"),
                        ("gpt2_64", r"\texttt{GPT-2} (12L, $L{=}64$)"), ("gpt2_128", r"\texttt{GPT-2} (12L, $L{=}128$)")]:
         P = [d[k]["models"].get(mod) for k in keys]
         if any(p is None for p in P):
@@ -432,7 +433,7 @@ def fss_tables(d, d_online=None):
                     macro(f"BertBase{K}OnlineTimeS", f"{d_online[k]['models']['bert_base']['total_time_s']:.1f}")
                 if p.get("mae") is not None:
                     macro(f"BertBase{K}MAE", f"{p['mae']:.4f}")
-            if d_online and "default" in d_online and "sigma_ext" in d_online:
+            if d_online and all("bert_base" in d_online.get(k, {}).get("models", {}) for k in ("default", "sigma_ext")):
                 ao = d_online["default"]["models"]["bert_base"]["total_time_s"]
                 bo = d_online["sigma_ext"]["models"]["bert_base"]["total_time_s"]
                 macro("DefaultVsSigmaExtOnlineTimeX", f"{bo / ao:.1f}")
@@ -441,7 +442,10 @@ def fss_tables(d, d_online=None):
               + " & & " + " & ".join(f"({c[2]})" for c in cols) + r" \\" + "\n" + r"\midrule" + "\n")
     write(os.path.join(TABLES, "fss_keysize.tex"), tabular("@{}ll" + "c" * len(cols) + "@{}", header + "\n".join(lines) + "\n"))
     # derived macros (default vs sigma, etc.)
-    if "default" in d and "sigma" in d:
+    def _bb(*ks):
+        return all("bert_base" in d.get(k, {}).get("models", {}) for k in ks)
+
+    if _bb("default", "sigma"):
         a, b = d["default"]["models"]["bert_base"], d["sigma"]["models"]["bert_base"]
         macro("DefaultVsSigmaRoundsPct", f"{100 * (1 - a['total_rounds'] / b['total_rounds']):.0f}")
         macro("DefaultVsSigmaOnlinePct", f"{100 * (1 - a['total_online_gb_1p'] / b['total_online_gb_1p']):.0f}")
@@ -449,7 +453,7 @@ def fss_tables(d, d_online=None):
         macro("DefaultVsSigmaTimeX", f"{b['total_time_s'] / a['total_time_s']:.1f}")
         if a.get("mae") and b.get("mae"):
             macro("DefaultVsSigmaMaeX", f"{b['mae'] / a['mae']:.1f}")
-    if "default" in d and "sigma_ext" in d:
+    if _bb("default", "sigma_ext"):
         # Against SIGMA with the same range-extended LayerNorm: equal accuracy and equal robustness
         # (SIGMA's published LayerNorm table fails on real checkpoints; benchmarks/real_weights.py).
         a, b = d["default"]["models"]["bert_base"], d["sigma_ext"]["models"]["bert_base"]
@@ -460,7 +464,7 @@ def fss_tables(d, d_online=None):
             macro(f"DefaultVsSigmaExt{k}Pct", f"{v:.0f}")
         macro("DefaultVsSigmaExtTimeX", f"{b['total_time_s'] / a['total_time_s']:.1f}")
         CLAIMS["default_vs_sigma_ext"] = (cl, b["total_time_s"] / a["total_time_s"], a["mae"], b["mae"],
-                                          d["sigma"]["models"]["bert_base"]["mae"] if "sigma" in d else None)
+                                          d["sigma"]["models"]["bert_base"]["mae"] if _bb("sigma") else None)
     if "sigma" in d:
         g = d["sigma"]["primitives"]["gelu"]["key_bytes_per_elem_l128"]
         macro("SigmaGeluKeyBytes", f"{g:,.0f}"); macro("SigmaGeluKeyMatchPct", f"{100 * abs(g / 1430 - 1):.0f}")
@@ -511,6 +515,8 @@ def fss_tables(d, d_online=None):
                "sigma": "`sigma`", "sigma_ext": "`sigma` + wide `inv_sqrt`", "curl": "`curl`", "shaft": "`shaft`"}
     P = {k: d[k]["models"].get("bert_base") for k in keys}
     P = {k: p for k, p in P.items() if p}
+    if not P:
+        return None
     best = {m: (min if m != "x" else max)(p[m] for p in P.values()) for m in ("total_rounds", "total_online_gb_1p", "total_key_gb_1p_l128", "total_time_s", "mae")}
     def c(k, m, fmt):
         v = P[k][m]; t = fmt.format(v)
@@ -533,7 +539,9 @@ def ablation_table(d):
     lines = []
     for sub, label in [("gelu_128x3072", r"$\operatorname{GeLU}$ $(1, 128, 3072)$"), ("softmax_12x128x128", r"$\operatorname{Softmax}$ $(1, 12, 128, 128)$"),
                        ("layernorm_128x768", r"$\operatorname{LayerNorm}$ $(1, 128, 768)$")]:
-        P = [d[k]["sublayers"][sub] for k in keys]
+        P = [d[k]["sublayers"].get(sub) for k in keys]
+        if any(p is None for p in P):
+            continue
         rds = [p["rounds"] for p in P]; mb = [2 * p["online_bytes_1p"] / 1e6 for p in P]
         tm = [p["time_s"] for p in P]; mae = [p["mae"] for p in P]; mx = [p["max_err"] for p in P]
         lines.append(f"\\multirow{{2}}{{*}}{{{label}}}")
@@ -551,6 +559,8 @@ def ablation_table(d):
         lines.append(" & Total Time & " + " & ".join(bold_best(tm, [f"${v:.2f}\\,\\text{{s}}$" for v in tm])) + r" \\")
         lines.append(" & Block MAE / Max & " + " & ".join(bold_best(mae, [f"${a:.4f}$ / ${b:.4f}$" for a, b in zip(mae, mx)])) + r" \\")
         lines.append(r"\midrule")
+    if not lines:
+        return
     lines = lines[:-1]
     cols = [c for c in ABL_COLS if c[0] in d]
     header = (r"\textbf{Benchmark} & \textbf{Metric} & " + " & ".join(f"\\textbf{{{c[1]}}}" for c in cols) + r" \\" + "\n"
@@ -924,6 +934,8 @@ def prg_table():
     entries = []
     for k, d in runs.items():
         for v, _ in PRG_VARIANTS:
+            if v not in d:
+                continue
             env = (d.get(v) or {}).get("_env")
             if env is None:
                 entries.append((v, env_of(d)))
