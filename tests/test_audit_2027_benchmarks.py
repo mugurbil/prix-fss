@@ -405,3 +405,236 @@ def test_training_table_header_order_and_values():
         tt.render(legacy)
     out = tt.render(legacy, allow_insecure_prg=True, allow_legacy=True)
     assert "PriX train acc" in out and "784$\\to$128$\\to$128$\\to$10" in out and "37.50 & 37.50 & --" in out
+
+
+# ---- glue ----
+# findings #8 (sampling, CIs, McNemar), #9 (stale resume key), #17 (ViT agreement), study 2 (shards,
+# per-batch checkpoints, merge) -- benchmark_glue.py, merge_glue_shards.py, tables_glue.py, hf_weights.py
+def _glue_df(n0=60, n1=30, n2=10):
+    import pandas as pd
+
+    labels = [0] * n0 + [1] * n1 + [2] * n2
+    return pd.DataFrame({"text": [f"t{i}" for i in range(len(labels))], "label": labels})
+
+
+def test_glue_sampling_stratified_random_head():
+    from examples.llms.models.hf_weights import _stratified_counts, sample_frame, sample_tag
+
+    df = _glue_df()
+    s = sample_frame(df, 20, "stratified", seed=3)
+    assert len(s) == 20 and s.label.value_counts().to_dict() == {0: 12, 1: 6, 2: 2}
+    assert list(s.row) == sorted(s.row) and (df.loc[s.row, "text"].values == s.text.values).all()
+    assert s.equals(sample_frame(df, 20, "stratified", seed=3))  # seed determinism
+    assert not s.equals(sample_frame(df, 20, "stratified", seed=4))
+    assert sum(_stratified_counts({0: 3, 1: 3, 2: 3}, 7).values()) == 7  # exact n with remainders
+    assert _stratified_counts({0: 428, 1: 444}, 128) == {0: 63, 1: 65}
+    h = sample_frame(df, 20, "head")
+    assert list(h.row) == list(range(20)) and list(h.text) == list(df.text[:20])  # head unchanged
+    r = sample_frame(df, 20, "random", seed=0)
+    assert set(r.row) == set(df.sample(n=20, random_state=0).index)
+    assert len(sample_frame(df, 0, "stratified")) == len(df) == len(sample_frame(df, 10_000, "random"))
+    assert sample_tag(100, None) == "full" and sample_tag(100, 20, "stratified", 3) == "n20strat3"
+    with pytest.raises(ValueError):
+        sample_frame(df, 5, "bogus")
+
+
+def test_glue_shard_slicing_covers_every_example_once():
+    from benchmark_glue import shard_bounds
+
+    for n in (0, 1, 7, 408, 872, 9815):
+        for k in (1, 2, 3, 4, 7):
+            seen = [i for s in range(k) for i in range(*shard_bounds(n, s, k))]
+            assert seen == list(range(n))
+    with pytest.raises(ValueError):
+        shard_bounds(10, 4, 4)
+
+
+def test_glue_wilson_and_mcnemar_known_values():
+    from merge_glue_shards import mcnemar_exact, wilson_ci
+
+    lo, hi = wilson_ci(7, 8)
+    assert abs(lo - 0.52911) < 1e-4 and abs(hi - 0.97758) < 1e-4
+    lo, hi = wilson_ci(0, 10)
+    assert lo == 0.0 and abs(hi - 0.27753) < 1e-4
+    lo, hi = wilson_ci(50, 100)
+    assert abs(lo - 0.40383) < 1e-4 and abs(hi - 0.59617) < 1e-4
+    assert mcnemar_exact(1, 6) == pytest.approx(0.125)
+    assert mcnemar_exact(0, 5) == pytest.approx(0.0625)
+    assert mcnemar_exact(10, 10) == 1.0 and mcnemar_exact(0, 0) == 1.0
+    try:
+        from scipy.stats import binomtest
+    except Exception:  # noqa: BLE001
+        return
+    for b, c in ((3, 11), (20, 9), (40, 41)):
+        assert mcnemar_exact(b, c) == pytest.approx(binomtest(b, b + c, 0.5).pvalue, rel=1e-9)
+
+
+class _FakeComm:
+    comm_rounds, comm_bytes = 0, 0.0
+
+    def reset_communication_stats(self):
+        pass
+
+
+class _FakeRef:
+    """Plaintext 'model': logits = mean over tokens of the first 2 features; 2 'layers' = x and 2x."""
+
+    def forward_from_embeddings(self, x, attention_mask=None, return_hidden_states=False):
+        import numpy as np
+
+        lg = np.asarray(x)[:, :, :2].mean(1)
+        return (lg, [np.asarray(x), 2 * np.asarray(x)]) if return_hidden_states else lg
+
+
+def _fake_job(tmp_path, n=10, bs=4):
+    import numpy as np
+
+    rng = np.random.RandomState(0)
+    x = rng.normal(size=(n, 3, 4)).astype(np.float32)
+    bundle = {"kind": "bert", "raw_embeddings": x, "attention_mask": np.ones((n, 3), np.int64),
+              "ref_logits": x[:, :, :2].mean(1).astype(np.float64), "labels": np.zeros(n, np.int64),
+              "meta": {"num_labels": 2}, "plain_rel_err": 0.0, "rows": list(range(n))}
+    return {"bundle": bundle, "batch_size": bs, "per_layer_all": True, "variant": "default",
+            "shard": {"index": 0, "num_shards": 1}, "calib": None}
+
+
+def test_glue_checkpoint_resume_skips_done_batches(tmp_path):
+    import numpy as np
+
+    import benchmark_glue as bg
+
+    job = _fake_job(tmp_path)
+    ckpt = str(tmp_path / "x.ckpt.jsonl")
+    calls = []
+
+    def mpc_forward(start, end, need_hs):  # stands in for the MPC forward pass (+ a small error)
+        calls.append(start)
+        x = job["bundle"]["raw_embeddings"][start:end].astype(np.float64)
+        return x[:, :, :2].mean(1) + 1e-3, [x + 1e-3, 2 * x - 1e-3]
+
+    bg._append_jsonl(ckpt, {"_header": {"key": "K1", "prescale": {}}})
+    recs = bg.run_batches(job, None, _FakeRef(), _FakeComm(), {}, ckpt, True, mpc_forward)
+    assert calls == [0, 4, 8] and [r["start"] for r in recs] == [0, 4, 8]
+    header, prior = bg.read_checkpoint(ckpt)
+    assert header["key"] == "K1" and sorted(prior) == [0, 4, 8]
+    # crash after the first two batches: drop the last record (and leave a torn line)
+    lines = open(ckpt).read().splitlines()
+    open(ckpt, "w").write("\n".join(lines[:3]) + "\n" + lines[3][:17])
+    header, prior = bg.read_checkpoint(ckpt)
+    assert sorted(prior) == [0, 4]
+    calls.clear()
+    recs2 = bg.run_batches(job, None, _FakeRef(), _FakeComm(), prior, ckpt, True, mpc_forward)
+    assert calls == [8] and [r.get("_resumed", False) for r in recs2] == [True, True, False]
+    res, logits = bg.summarize(job, recs2, {}, {"cfg_hash": "h"}, 0.0)
+    assert logits.shape == (10, 2) and res["resumed_batches"] == 2 and res["computed_samples"] == 2
+    assert res["layer_mae_all"][0] == pytest.approx(1e-3) and res["layer_bias_all"][1] == pytest.approx(-1e-3)
+    assert res["logit_mae"] == pytest.approx(1e-3, rel=1e-4) and res["agreement_k"] >= 0
+    # a newer header (stale key replaced) hides the older records
+    bg._append_jsonl(ckpt, {"_header": {"key": "K2"}})
+    assert bg.read_checkpoint(ckpt) == ({"key": "K2"}, {})
+
+
+def test_glue_resume_key_changes_with_cfg_hash_and_code():
+    import benchmark_glue as bg
+
+    job = {"model": "m", "variant": "default", "seq_len": 64, "sample_tag": "full", "shard": {"index": 0, "num_shards": 4},
+           "batch_size": 16, "calib": {"split": "train", "n": 64, "seed": 0}, "per_layer_all": True, "repeat": 0,
+           "rows_sha": "abc"}
+    env = {"git": {"commit": "c1", "diff_sha256": None}, "cfg_hash": "h1"}
+    k = bg.run_key(bg.key_fields(env, job))
+    assert k == bg.run_key(bg.key_fields(dict(env), dict(job)))
+    assert k != bg.run_key(bg.key_fields({**env, "cfg_hash": "h2"}, job))
+    assert k != bg.run_key(bg.key_fields({**env, "git": {"commit": "c1", "diff_sha256": "d"}}, job))
+    assert k != bg.run_key(bg.key_fields(env, {**job, "batch_size": 8}))
+    assert k != bg.run_key(bg.key_fields(env, {**job, "calib": None}))
+
+
+def test_glue_vit_reports_agreement_not_accuracy():
+    import numpy as np
+
+    from merge_glue_shards import classification_metrics
+
+    ref = np.array([[0.0, 1.0, 0.5], [2.0, 0.0, 1.0], [0.0, 0.1, 3.0]])
+    mpc = ref + np.array([[0, 0, 0.6], [0, 0, 0], [0, 0, 0]])
+    r = classification_metrics(None, ref, mpc, kind="vit")
+    assert r["task_acc"] is None and r["plaintext_acc"] is None and "mcnemar_p" not in r
+    assert r["agreement"] == pytest.approx(2 / 3) and r["top5_agreement"] == 1.0
+    b = classification_metrics(np.array([1, 0, 1]), ref, mpc, kind="bert")
+    assert b["plaintext_acc"] == pytest.approx(2 / 3) and b["task_acc"] == pytest.approx(1 / 3)
+    assert (b["mcnemar_b_plain_only"], b["mcnemar_c_mpc_only"]) == (1, 0)
+
+
+def _shard_doc(i, k, rows, code="c1", cfg="h1", variant="default"):
+    import numpy as np
+
+    env = {"git": {"commit": code, "diff_sha256": None}, "cfg_hash": cfg,
+           "prg": {"secure": True, "fss_prg_effective": "aes128"}}
+    ref = np.array([[1.0, 0.0] if r % 2 else [0.0, 1.0] for r in rows])
+    from merge_glue_shards import layer_acc_new
+
+    acc = layer_acc_new(2)
+    acc["sum_abs"], acc["sum_absref"], acc["count"] = [1.0, 2.0], [10.0, 10.0], [4.0, 4.0]
+    return {"model": "bert_base_mrpc", "variant": variant, "seq_len": 64, "sample_tag": "full", "kind": "bert",
+            "shard": {"index": i, "num_shards": k}, "n_total": 6, "batch_size": 16, "calib": None,
+            "per_layer_all": True, "num_labels": 2, "rows": rows, "labels": [0 if r % 2 else 1 for r in rows],
+            "ref_logits": ref.tolist(), "mpc_logits": (ref + 0.01).tolist(),
+            "result": {"_env": env, "layer_acc": acc, "total_time_s": 1.0, "computed_samples": len(rows)}}
+
+
+def test_glue_merge_shards_and_tables(tmp_path):
+    import json
+
+    import merge_glue_shards as mg
+    import tables_glue
+
+    paths = []
+    for i, rows in enumerate(([0, 1, 2], [3, 4, 5])):
+        p = tmp_path / f"s{i}.json"
+        p.write_text(json.dumps(_shard_doc(i, 2, rows)))
+        paths.append(str(p))
+    doc = mg.merge(paths)
+    r = doc["runs"]["bert_base_mrpc_full_s64"]["variants"]["default"]
+    assert r["n_samples"] == 6 and r["task_acc"] == 1.0 and r["plaintext_acc"] == 1.0
+    assert r["mcnemar_b_plain_only"] == 0 and r["agreement"] == 1.0
+    assert r["layer_nmae_all"] == [0.1, 0.2] and r["layer_mae_all"] == [0.25, 0.5]
+    body = tables_glue.render(doc)
+    assert "MRPC" in body and "PriX default" in body and "\\\\" in body
+    assert tables_glue.layer_drift(doc)["bert_base_mrpc_full_s64"]["default"]["layer_nmae_all"] == [0.1, 0.2]
+    # mixed code / cfg across shards, missing shards, insecure PRG
+    p = tmp_path / "s1.json"
+    p.write_text(json.dumps(_shard_doc(1, 2, [3, 4, 5], cfg="h2")))
+    with pytest.raises(mg.MergeError, match="config hashes"):
+        mg.merge(paths)
+    assert mg.merge(paths, allow_mixed=True)["runs"]
+    with pytest.raises(mg.MergeError, match="need 0..1"):
+        mg.merge(paths[:1])
+    d = _shard_doc(0, 1, list(range(6)))
+    d["result"]["_env"]["prg"] = {"secure": False, "fss_prg_effective": "splitmix64"}
+    p0 = tmp_path / "one.json"
+    p0.write_text(json.dumps(d))
+    import provenance
+
+    with pytest.raises(provenance.ProvenanceError, match="insecure"):
+        tables_glue.render(mg.merge([str(p0)]))
+    assert tables_glue.render(mg.merge([str(p0)]), allow_insecure_prg=True)
+
+
+def test_trunc_first_failure_attribution():
+    import numpy as np
+
+    from prix import ringprobe as rp
+
+    rp.reset_trunc()
+    try:
+        x = np.array([1 << 30, -(1 << 30)], dtype=np.int64)
+        rp.record_trunc_outcome_values("trunc_egk", x, x >> 16, 1 << 16, l=62)
+        assert rp.trunc_first_failure() is None
+        bad = np.array([1 << 40, 5], dtype=np.int64)
+        rp.record_trunc_outcome_values("trunc_local", bad, np.array([1 << 47, 0], dtype=np.int64), 1 << 16)
+        rp.record_trunc_outcome_values("trunc_egk", x, x >> 16, 1 << 16, l=62)
+        f = rp.trunc_first_failure()
+        assert f["call"] == 2 and f["tag"] == "trunc_local" and f["failures"] == 1 and f["total_calls"] == 3
+        assert f["max_abs_x_before"] == float(1 << 30)
+    finally:
+        rp.reset_trunc()
+    assert rp.trunc_first_failure() is None
