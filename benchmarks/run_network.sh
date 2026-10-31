@@ -1,35 +1,59 @@
 #!/usr/bin/env bash
 # Plan WP-F: price the round counts. Runs the main FSS-mode variants (one BERT-base block,
-# L = 128, 2 parties) under emulated network profiles using the TCP transport's built-in
-# emulation (PRIX_NET_LATENCY_MS one-way delay, PRIX_NET_BANDWIDTH_MBPS per direction).
+# L = 128 [bert_base] and L = 16 [bert_base_16], 2 parties, simulated dealer) under emulated
+# network profiles using the TCP transport's built-in receive-side emulation
+# (PRIX_NET_LATENCY_MS one-way delay, PRIX_NET_BANDWIDTH_MBPS per direction; per frame, no TCP
+# slow start or loss -- validate once against `tc netem` on two hosts, see run_studies.sh multihost).
 #
-#   bash benchmarks/run_network.sh            # all profiles
+# Profiles (one-way latency / bandwidth):
+#   local    loopback, no emulation
+#   lan      0.5 ms / 1 Gbit/s    (1 ms RTT; prix.communicator "lan" profile)
+#   lan10g   0.1 ms / 10 Gbit/s   (0.2 ms RTT; the LAN setting quoted in older paper drafts)
+#   wan      20 ms / 100 Mbit/s   (40 ms RTT)
+# The simulated dealer never ships keys: the result's key_transfer_s* fields give the time a real
+# dealer would need per link speed (finding #12); they are NOT part of time_s.
+#
+#   bash benchmarks/run_network.sh                    # all profiles
 #   PROFILES="wan" bash benchmarks/run_network.sh
+#   SMOKE=1 bash benchmarks/run_network.sh            # < 5 min sanity run
 #
-# Writes benchmarks/results/fss_net_<profile>_cpu.json (one file per profile).
+# Writes benchmarks/results/fss_net_<profile>_cpu_<cpu>.json (one file per profile).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PY=${PY:-.venv/bin/python}
-OUT=benchmarks/results
+OUT=${OUT:-benchmarks/results}
 VARIANTS=${VARIANTS:-default,wave_det,wave_sigma_tr,sigma_ext,curl,shaft}
-PROFILES=${PROFILES:-local lan wan}
-REPEATS=${REPEATS:-3}
+PROFILES=${PROFILES:-local lan lan10g wan}
+REPEATS=${REPEATS:-10}
+MODELS=${MODELS:-bert_base,bert_base_16}
+PRG=${PRG:-"--fss-prg auto --prng aes128"}
+EXTRA=${EXTRA:-}
+if [[ "${SMOKE:-0}" == "1" ]]; then
+  VARIANTS=${SMOKE_VARIANTS:-default}; PROFILES=${SMOKE_PROFILES:-local wan}; REPEATS=2; MODELS=bert_base_16
+  EXTRA="$EXTRA --ignore-load"
+fi
+mkdir -p "$OUT"
+CPU=$(PYTHONPATH=. $PY -c "import sys; sys.path.insert(0, 'benchmarks'); import provenance; print(provenance.cpu_slug())")
 
-declare -A LAT=([local]="" [lan]="0.5" [wan]="20")
-declare -A BW=([local]="" [lan]="1000" [wan]="100")
+declare -A LAT=([local]="" [lan]="0.5" [lan10g]="0.1" [wan]="20")
+declare -A BW=([local]="" [lan]="1000" [lan10g]="10000" [wan]="100")
 
 for p in $PROFILES; do
+  f="$OUT/fss_net_${p}_cpu_${CPU}.json"
   echo "=== profile $p: latency=${LAT[$p]:-0} ms, bandwidth=${BW[$p]:-inf} Mbps (load $(cut -d' ' -f1 /proc/loadavg))"
-  PRIX_NET_LATENCY_MS="${LAT[$p]}" PRIX_NET_BANDWIDTH_MBPS="${BW[$p]}" JAX_PLATFORMS=cpu \
-    $PY benchmarks/benchmark_fss_modes.py --modes "$VARIANTS" --models bert_base \
-      --skip-primitives --skip-sublayers --repeats "$REPEATS" \
-      --out "$OUT/fss_net_${p}_cpu.json"
-  $PY - "$OUT/fss_net_${p}_cpu.json" "$p" "${LAT[$p]:-0}" "${BW[$p]:-0}" <<'EOF'
+  PRIX_NET_LATENCY_MS="${LAT[$p]}" PRIX_NET_BANDWIDTH_MBPS="${BW[$p]}" JAX_PLATFORMS=cpu PYTHONPATH=. \
+    $PY benchmarks/benchmark_fss_modes.py --modes "$VARIANTS" --models "$MODELS" \
+      --skip-primitives --skip-sublayers --repeats "$REPEATS" $PRG $EXTRA --out "$f"
+  $PY - "$f" "$p" "${LAT[$p]:-0}" "${BW[$p]:-0}" <<'EOF'
 import json, sys
 path, prof, lat, bw = sys.argv[1:]
 d = json.load(open(path))
-d["_env"]["net_profile"] = {"name": prof, "latency_ms": float(lat or 0), "bandwidth_mbps": float(bw or 0) or None,
-                            "method": "PriX TCP transport receive-side emulation (prix/communicator/tcp_communicator.py)"}
+prof_d = {"name": prof, "latency_ms": float(lat or 0), "bandwidth_mbps": float(bw or 0) or None, "rtt_ms": 2 * float(lat or 0),
+          "method": "PriX TCP transport receive-side emulation (prix/communicator/tcp_communicator.py)"}
+d["_env"]["net_profile"] = prof_d
+for k, v in d.items():
+    if not k.startswith("_") and isinstance(v, dict) and "_env" in v:
+        v["_env"]["net_profile"] = prof_d
 json.dump(d, open(path, "w"), indent=2)
 EOF
 done
