@@ -58,21 +58,33 @@ def _jax_backend_initialized():
         return True
 
 
+def _openmp_fork_unsafe():
+    from prix.random import openmp_fork_unsafe
+
+    return openmp_fork_unsafe()
+
+
 def _resolve_start_method(start_method):
     """
     Picks the multiprocessing start method for MPC parties.
 
     'auto' (default) uses 'fork' (fast; works with functions defined in notebooks and
-    interactive sessions) unless this process has already initialized JAX. Forking a
-    process whose XLA runtime threads are live can deadlock the children, so in that
-    case 'auto' falls back to 'spawn'. Override with the `start_method` argument or the
+    interactive sessions) unless this process has already initialized JAX or runs other OS
+    threads that do not survive fork (an OpenMP pool: the AES library is loaded or torch is
+    imported, see `prix.random.openmp_fork_unsafe`). Forking a process whose
+    XLA / OpenMP runtime threads are live can deadlock the children, so in that case 'auto'
+    falls back to 'spawn'. Override with the `start_method` argument or the
     PRIX_START_METHOD environment variable.
     """
     method = start_method or os.environ.get("PRIX_START_METHOD", "auto")
     if method not in _START_METHODS:
         raise ValueError(f"start_method must be one of {_START_METHODS}, got {method!r}")
     if method == "auto":
-        if "fork" in multiprocessing.get_all_start_methods() and not _jax_backend_initialized():
+        if (
+            "fork" in multiprocessing.get_all_start_methods()
+            and not _jax_backend_initialized()
+            and not _openmp_fork_unsafe()
+        ):
             return "fork"
         global _SPAWN_NOTICE_SHOWN
         if not _SPAWN_NOTICE_SHOWN:

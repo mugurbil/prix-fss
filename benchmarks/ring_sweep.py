@@ -133,7 +133,7 @@ def main():
     for m in modes:
         for f in precs:
             print(f"--- {m} f={f}", flush=True)
-            r = prix.run(worker, (m, f, a.seq), world_size=2, start_method="fork", timeout=3600)
+            r = prix.run(worker, (m, f, a.seq), world_size=2, timeout=3600)
             res.setdefault(m, {})[str(f)] = r
             blk = r["bert_base_block"]
             viol = {t: s.get("viol_k32") for t, s in blk["probe"].items()}

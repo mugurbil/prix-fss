@@ -316,7 +316,7 @@ def run_trials(fn, args_of_trial, trials, timeout):
     t0 = time.perf_counter()
     for t in range(trials):
         try:
-            r = prix.run(fn, args_of_trial(t), world_size=2, start_method="fork", timeout=timeout)
+            r = prix.run(fn, args_of_trial(t), world_size=2, timeout=timeout)
         except Exception as e:  # noqa: BLE001
             per_trial.append({"trial": t, "error": f"{type(e).__name__}: {e}"[:300]})
             continue

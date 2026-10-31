@@ -163,7 +163,7 @@ def main(argv=None):
             print(f"=== {name} layer {layer}: |x|max {entry['x_max_abs']:.0f}, |y|max {entry['y_max_abs']:.0f}, rms {entry['y_rms']:.2f}", flush=True)
             for v in [v for v in a.variants.split(",") if v]:
                 r = prix.run(worker, (name, v, weights, x, y, meta, {}, {**opts, "x_cal": x_cal}), world_size=2,
-                             start_method="fork", timeout=3600)
+                             timeout=3600)
                 r.setdefault("_env", {})["loadavg_start"] = la
                 entry["variants"][v] = r
                 msg = r.get("error") or (f"MAE {r['mae']:.2e} [p10 {r.get('mae_p10', float('nan')):.2e}, p90 {r.get('mae_p90', float('nan')):.2e}]"

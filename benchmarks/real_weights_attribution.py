@@ -159,7 +159,7 @@ def main(argv=None):
         base_cfg = None
         for label, ov in {"baseline": {}, **tries}.items():
             r = prix.run(worker, (name, variant, weights, x, y, meta, ov, {**opts, "x_cal": x_cal}), world_size=2,
-                         start_method="fork", timeout=3600)
+                         timeout=3600)
             if label == "baseline":
                 base_cfg = (r.get("_env") or {}).get("cfg") or {}
             else:

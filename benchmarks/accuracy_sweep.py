@@ -117,7 +117,7 @@ if __name__ == "__main__":
         with prix.cfg.temp_override({}):
             prix.cfg.load_config(mode)
             provenance.use_simulated_dealer()  # explicit opt-in to the simulated dealer
-            raw = prix.run(worker, mode, world_size=2, start_method="fork", timeout=1800)
+            raw = prix.run(worker, mode, world_size=2, timeout=1800)
         res = {name: summarize(name, raw[name], REF[name](GRIDS[name])) for name in GRIDS}
         res["softmax"] = summarize("softmax", raw["softmax"], sm_ref)
         res["layernorm"] = summarize("layernorm", raw["layernorm"], ln_ref)

@@ -32,6 +32,7 @@ import functools
 import hashlib
 import logging
 import os
+import sys
 import secrets
 import subprocess
 import tempfile
@@ -287,10 +288,42 @@ def _bind_aes(lib):
 
 
 def _aes_threads():
+    if _FORK_STATE["unsafe_child"]:
+        return 1
     v = os.environ.get("PRIX_AES_THREADS")
     if v:
         return max(1, int(v))
     return max(1, min(8, os.cpu_count() or 1))
+
+
+# OpenMP (libgomp) is not fork-safe: a child forked from a process whose OpenMP thread pool exists
+# deadlocks in its first parallel region. The pool exists once the AES kernels (or torch, which
+# shares the runtime) ran a parallel region, so a parent that loaded the AES library or imported
+# torch is treated as unsafe; its forked children run the AES kernels single-threaded (serial code
+# path, no pool). `prix.run`'s default start method avoids fork in that case (launcher).
+_FORK_STATE = {"parent_unsafe": False, "unsafe_child": False}
+
+
+def openmp_fork_unsafe():
+    """True if a child forked from this process must not enter an OpenMP parallel region."""
+    return bool(_AES_LIB) or "torch" in sys.modules or _FORK_STATE["unsafe_child"]
+
+
+def _before_fork():
+    _FORK_STATE["parent_unsafe"] = openmp_fork_unsafe()
+
+
+def _after_fork_in_child():
+    if _FORK_STATE["parent_unsafe"]:
+        _FORK_STATE["unsafe_child"] = True
+        _AES_INFO["threads_note"] = "single-threaded: forked from a process with an OpenMP pool (not fork-safe)"
+        if _AES_LIB:
+            _AES_INFO["threads"] = 1
+            _AES_LIB.prix_aes_set_threads(1)
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(before=_before_fork, after_in_child=_after_fork_in_child)
 
 
 def _get_aes_lib():
