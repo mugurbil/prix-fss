@@ -407,6 +407,235 @@ def test_training_table_header_order_and_values():
     assert "PriX train acc" in out and "784$\\to$128$\\to$128$\\to$10" in out and "37.50 & 37.50 & --" in out
 
 
+# ---- trunc failure ----
+# prix/ringprobe.py (PRIX_RING_BITS, k=64 thresholds, empirical truncation detector) and
+# benchmarks/trunc_failure_study.py (audit study design 6).
+
+
+def _trunc_div_shares(s0, s1, d):
+    """Local 2-party share division (truncation toward zero, as jax.lax.div) with exact ints."""
+    import numpy as np
+
+    def tdiv(a):
+        q = abs(int(a)) // d
+        return q if a >= 0 else -q
+
+    def wrap(v):
+        return ((v + (1 << 63)) % (1 << 64)) - (1 << 63)
+
+    y = [wrap(tdiv(a) + tdiv(b)) for a, b in zip(np.asarray(s0).tolist(), np.asarray(s1).tolist())]
+    return np.asarray(y, dtype=np.int64)
+
+
+def _wrap_shares(x, r):
+    import numpy as np
+
+    with np.errstate(over="ignore"):
+        return np.asarray(x, np.int64) - np.asarray(r, np.int64), np.asarray(r, np.int64)
+
+
+@pytest.fixture
+def _trunc_study():
+    """Imports the driver without leaking its PRIX_RING_PROBE / PRIX_RING_BITS env changes."""
+    saved = {k: os.environ.get(k) for k in ("PRIX_RING_PROBE", "PRIX_RING_BITS")}
+    try:
+        import trunc_failure_study as tfs
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    return tfs
+
+
+def test_trunc_ring_bits_env_parsing(monkeypatch):
+    import importlib
+
+    from prix import ringprobe
+
+    assert ringprobe.parse_ring_bits("32") == (32,)
+    assert ringprobe.parse_ring_bits("64, 32,32,16") == (16, 32, 64)
+    assert ringprobe.parse_ring_bits("") == (32,)
+    with pytest.raises(ValueError):
+        ringprobe.parse_ring_bits("65")
+    try:
+        monkeypatch.setenv("PRIX_RING_BITS", "32,64")
+        importlib.reload(ringprobe)
+        assert ringprobe.RING_BITS == (32, 64)
+        monkeypatch.delenv("PRIX_RING_BITS")
+        importlib.reload(ringprobe)
+        assert ringprobe.RING_BITS == (32,)  # backward-compatible default
+    finally:
+        monkeypatch.undo()
+        importlib.reload(ringprobe)
+
+
+def test_trunc_thresholds_k64():
+    from prix import ringprobe as rp
+
+    assert rp._threshold("trunc_egk", 64) == 2.0 ** 61  # l = 62, |x| < 2^(l-1)
+    assert rp._threshold("trunc_egk", 64, l=rp.EGK_L) == 2.0 ** 61
+    assert rp._threshold("trunc_egk", 32) == 2.0 ** 29
+    assert rp._threshold("trunc_egk", 32, l=62) == 2.0 ** 29  # same headroom in the k-bit ring
+    assert rp._threshold("trunc_egk", 64, l=40) == 2.0 ** 39
+    assert rp._threshold("trunc_local", 64) == 2.0 ** 63
+    assert rp._threshold("cmp", 64) == 2.0 ** 62
+    assert rp._threshold("sigma_tr", 32) == 2.0 ** 31
+
+
+def test_trunc_local_detector_constructed_wrap():
+    import numpy as np
+
+    from prix import ringprobe as rp
+
+    d = 1 << 16
+    x = np.array([1 << 40, -(1 << 40), 12345 << 16, 3], dtype=np.int64)
+    # failing: r near -2^63 / +2^63 so that x - r leaves [-2^63, 2^63) and the share sum wraps
+    r_bad = np.array([-(1 << 63) + 5, (1 << 63) - 5, -(1 << 63) + 1, -(1 << 63) + 2], dtype=np.int64)
+    s0, s1 = _wrap_shares(x, r_bad)
+    inc = rp.trunc_outcome_core("trunc_local", x, _trunc_div_shares(s0, s1, d), d, ring_bits=(32, 64))
+    assert inc["failures"] == 4 and inc["n"] == 4 and inc["kind"] == "local"
+    assert inc["max_abs_err"] > 2.0 ** 40  # off by ~2^(64-16)
+    # passing: masks that do not wrap -> |error| < 2 ulp, not a failure
+    r_ok = np.array([12345, -987654321, 1 << 50, -(1 << 50)], dtype=np.int64)
+    s0, s1 = _wrap_shares(x, r_ok)
+    inc = rp.trunc_outcome_core("trunc_local", x, _trunc_div_shares(s0, s1, d), d, ring_bits=(32, 64))
+    assert inc["failures"] == 0 and inc["max_abs_err_ok"] < 2.0
+    # predictions: exact |x|/2^64, bound 2x, k-bit simulated rings
+    a = np.abs(x.astype(np.float64))
+    assert inc["pred_fail"] == pytest.approx((a / 2.0 ** 64).sum())
+    assert inc["pred_fail_bound"] == pytest.approx(2 * inc["pred_fail"])
+    assert inc["pred_fail_exact_k32"] == pytest.approx(np.minimum(1, a / 2.0 ** 32).sum())
+    assert inc["pred_fail_exact_k64"] == pytest.approx(inc["pred_fail"])
+    # divisor 1 is exact even on a wrap
+    s0, s1 = _wrap_shares(x, r_bad)
+    inc = rp.trunc_outcome_core("trunc_local", x, _trunc_div_shares(s0, s1, 1), 1)
+    assert inc["failures"] == 0 and inc["pred_fail"] == 0.0
+
+
+def test_trunc_local_detector_rate_matches_abs_x_over_2_64():
+    """Uniform shares: the wrap rate is |x|/2^64 (the |x|/2^63 SecureML/paper bound is 2x loose)."""
+    import jax.numpy as jnp
+    import numpy as np
+    from jax import lax
+
+    from prix import ringprobe as rp
+
+    rng = np.random.default_rng(7)
+    n, d = 200_000, 1 << 16
+    x = np.full(n, 1 << 60, dtype=np.int64)
+    r = rng.integers(np.iinfo(np.int64).min, np.iinfo(np.int64).max, size=n, dtype=np.int64, endpoint=True)
+    s0, s1 = _wrap_shares(x, r)
+    y = np.asarray(lax.div(jnp.asarray(s0), jnp.int64(d)) + lax.div(jnp.asarray(s1), jnp.int64(d)))
+    inc = rp.trunc_outcome_core("trunc_local", x, y, d)
+    sd = np.sqrt(inc["pred_var"])
+    assert abs(inc["failures"] - inc["pred_fail"]) < 5 * sd
+    assert abs(inc["failures"] - inc["pred_fail_bound"]) > 20 * sd
+    assert inc["max_abs_err_ok"] < 2.0
+
+
+def test_trunc_egk_detector_range_condition():
+    import numpy as np
+
+    from prix import ringprobe as rp
+
+    m = 16
+    x = np.array([5 << 30, -(7 << 40), (1 << 61) - 1, -(1 << 61), 3 << 60, -(3 << 60)], dtype=np.int64)
+    y = (x >> m) + np.array([0, 1, 1, 0, 0, 0], dtype=np.int64)  # correct up to the +1 ulp of TruncPr
+    y[4] += np.int64(1) << (63 - m)  # out-of-range elements: off by 2^(63-m)
+    y[5] -= np.int64(1) << (63 - m)
+    inc = rp.trunc_outcome_core("trunc_egk", x, y, 1 << m, l=62, ring_bits=(32, 64))
+    assert inc["kind"] == "egk" and inc["n"] == 6
+    assert inc["failures"] == 2 and inc["range_viol"] == 2 and inc["pred_fail_bound"] == 2.0
+    assert inc["fail_in_range"] == 0 and inc["fail_out_of_range"] == 2
+    # |x| = 1.5 * 2^61: fail w.p. (|x| - 2^61) / 2^62 = 1/4 each
+    assert inc["pred_fail"] == pytest.approx(0.5)
+    assert inc["viol_k64"] == 2 and inc["viol_k32"] == 6  # l_32 = 30: every |x| here is >= 2^29
+    assert rp.egk_fail_prob([2.0 ** 61, 2.0 ** 62, 3 * 2.0 ** 61, 2.0 ** 63], 62).tolist() == [0.0, 0.5, 1.0, 1.0]
+    inc = rp.trunc_outcome_core("trunc_sigma", x, x >> m, 1 << m)
+    assert inc["l"] == rp.SIGMA_ARS_L and inc["failures"] == 0 and inc["pred_fail"] == 0.0
+
+
+def test_trunc_detector_accumulates_and_is_noop_when_disabled(monkeypatch):
+    import numpy as np
+
+    import prix.communicator as pcomm
+    from prix import ringprobe as rp
+
+    class _FakeComm:
+        def __init__(self):
+            self.calls = 0
+
+        def all_reduce(self, a, op="sum"):
+            self.calls += 1
+            return np.asarray(a)
+
+        def get_rank(self):
+            return 0
+
+    fake = _FakeComm()
+    monkeypatch.setattr(pcomm, "get", lambda: fake)
+    old = rp.ENABLED
+    try:
+        rp.enable(False)
+        rp.reset()
+        rp.record_trunc_outcome("trunc_local", np.arange(4), np.arange(4), 2)
+        rp.record("trunc_local", np.arange(4))
+        assert fake.calls == 0 and rp.trunc_outcomes() == {} and rp.stats() == {}
+        rp.enable(True)
+        x = np.array([1 << 20, -(1 << 20), 7], dtype=np.int64)
+        rp.record_trunc_outcome("trunc_local", x, x // 4, 4)
+        rp.record_trunc_outcome("trunc_local", x, x >> 2, 2, bits=True)
+        rp.record_trunc_outcome("trunc_egk", x, (x >> 2) + 1000, 2, bits=True, l=62)
+        assert fake.calls == 3  # one opening of (x, y) per call
+        out = rp.trunc_outcomes()
+        assert out["trunc_local"]["n"] == 6 and out["trunc_local"]["calls"] == 2
+        assert out["trunc_local"]["failures"] == 0
+        assert out["trunc_egk"]["failures"] == 3 and out["trunc_egk"]["fail_in_range"] == 3
+        rp.record("trunc_local", x)  # magnitude probe stays backward compatible
+        s = rp.stats()["trunc_local"]
+        for k in rp.RING_BITS:
+            assert f"viol_k{k}" in s and f"expected_fail_k{k}" in s and f"expected_fail_exact_k{k}" in s
+        rp.reset_trunc()
+        assert rp.trunc_outcomes() == {} and rp.stats() != {}
+    finally:
+        rp.enable(old)
+        rp.reset()
+
+
+def test_trunc_clopper_pearson_known_values(_trunc_study):
+    cp = _trunc_study.clopper_pearson
+    lo, hi = cp(0, 10)
+    assert lo == 0.0 and hi == pytest.approx(1 - 0.025 ** 0.1, rel=1e-9)  # 0.30850
+    lo, hi = cp(5, 10)
+    assert lo == pytest.approx(0.18709, abs=1e-4) and hi == pytest.approx(0.81291, abs=1e-4)
+    lo, hi = cp(10, 10)
+    assert hi == 1.0 and lo == pytest.approx(0.025 ** 0.1, rel=1e-9)
+    lo, hi = cp(0, 1_000_000)
+    assert hi == pytest.approx(3.689e-6, rel=1e-3)  # ~ rule of three (3/n) at 95% two-sided
+
+
+def test_trunc_study_report_and_divisor_helpers(_trunc_study):
+    import numpy as np
+
+    tfs = _trunc_study
+    assert tfs.local_divisor(65536) == 65536 and tfs.local_divisor(4.0) == 4
+    assert tfs.local_divisor(2.5) is None and tfs.local_divisor(True) is None
+    assert np.array_equal(tfs.local_divisor(np.array([2.0, 4.0])), [2, 4])
+    assert tfs.local_divisor(np.array([0.5])) is None
+    sites = {"trunc_local": {"kind": "local", "n": 1000, "calls": 1, "failures": 10, "pred_fail": 9.5,
+                             "pred_var": 9.4, "pred_fail_bound": 19.0, "pred_fail_paper": 30.0,
+                             "max_abs_err": 1e10, "max_abs_err_ok": 1.0, "max_abs_x": 2.0 ** 60,
+                             "fail_bitlen_hist": {"61": 10}, "l_values": []}}
+    acc = tfs.merge_sites({}, sites)
+    tfs.merge_sites(acc, sites)
+    s = tfs.site_report(acc["trunc_local"])
+    assert s["n"] == 2000 and s["failures"] == 20 and s["fail_bitlen_hist"] == {"61": 20}
+    assert s["predicted_in_ci_exact"] is True and s["predicted_in_ci_paper"] is False
+    assert s["ci95"][0] < 0.01 < s["ci95"][1]
+
+
 # ---- glue ----
 # findings #8 (sampling, CIs, McNemar), #9 (stale resume key), #17 (ViT agreement), study 2 (shards,
 # per-batch checkpoints, merge) -- benchmark_glue.py, merge_glue_shards.py, tables_glue.py, hf_weights.py
@@ -617,6 +846,9 @@ def test_glue_merge_shards_and_tables(tmp_path):
     with pytest.raises(provenance.ProvenanceError, match="insecure"):
         tables_glue.render(mg.merge([str(p0)]))
     assert tables_glue.render(mg.merge([str(p0)]), allow_insecure_prg=True)
+
+
+# ---- trunc failure (cont.) ----
 
 
 def test_trunc_first_failure_attribution():
