@@ -1,0 +1,5 @@
+# Third-party clones, venvs, downloaded toolchains and caches (never commit).
+third_party/
+# Raw run outputs (logs, exported weights).  Final JSON results go to baselines/results/.
+runs/
+__pycache__/
