@@ -1,7 +1,7 @@
 \begin{table*}[t]
 \centering
 \small
-\caption{Downstream task classification accuracy and decision agreement (\%) across GLUE benchmarks on shallow (\texttt{BERT-tiny}, 2 layers) and deep (\texttt{BERT-base}, 12 layers) transformers under 2-party private inference. On shallow architectures (2 layers), prior spline and polynomial methods incur modest degradation. On deep architectures (12 layers), compounding errors from unconstrained out-of-domain normalization inputs cause all prior MPC schemes to suffer catastrophic collapse to random guessing, whereas PriX achieves 100.0\% prediction agreement with 32-bit floating point.}
+\caption{GLUE accuracy and agreement with the plaintext prediction (\%) under 2-party private inference, for 2-layer \texttt{BERT-tiny} and 12-layer \texttt{BERT-base}. On the shallow model most presets stay close to plaintext; on the deep model every prior approximation scheme falls to near-chance accuracy, while \texttt{default} matches every plaintext prediction. $^\dagger$\,TODO: define.}
 \label{tab:glue_drift}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{@{}lcccccccc@{}}
