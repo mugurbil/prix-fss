@@ -19,8 +19,18 @@ Key capabilities:
    and Grouped-Query Attention (GQA) with rectangular causal masks for incremental steps.
 4. `speculative_decode`: Drafts `gamma` tokens with a lightweight draft model and verifies
    all `gamma + 1` positions in a single parallel forward pass of the target model (same
-   MPC round count as 1 token), yielding exact greedy-decoding equivalence with up to
-   `(gamma + 1)x` fewer target-model communication rounds.
+   MPC round count as 1 token), yielding greedy-decoding equivalence with up to
+   `(gamma + 1)x` fewer target-model forward passes.
+
+Leakage of `speculative_decode` on secret-shared inputs (both computing parties learn):
+  * the generated tokens (the protocol output, also opened by `generate_cached`), and
+  * per verification step, the number n_acc of accepted draft tokens, where for a batch
+    n_acc = min over the batch (the number of target forward passes is a function of these).
+Draft tokens are never opened: the draft argmax stays a secret one-hot vector, its
+embedding is a one-hot x embedding-table product, the comparison with the target's argmax
+and the prefix-AND are evaluated in MPC (log-depth Hillis-Steele scan), and only n_acc and
+the accepted tokens plus the target's bonus token are opened. Rejected draft tokens, the
+per-position match pattern and per-sample acceptance lengths stay secret.
 """
 
 import math
@@ -287,7 +297,7 @@ class CachedDecoderLM(Module):
 
 
 def _greedy_token(logits_step):
-    """Returns greedy next token index `(B,)` from last-step logits `(B, V)` without revealing logits."""
+    """Returns greedy next token index `(B,)` from last-step logits `(B, V)`; opens only the index."""
     if _is_private(logits_step):
         idx_enc = logits_step.argmax(dim=-1, one_hot=False)
         return np.rint(np.asarray(idx_enc.get_plain_text())).reshape(logits_step.shape[0]).astype(np.int64)
@@ -298,7 +308,7 @@ def generate_cached(model: CachedDecoderLM, prompt_emb, new_tokens: int, embed_f
     """
     Autoregressive token-by-token generation using `KVCache`.
     `embed_fn(token_ids_2d)` maps `(B, T_step)` token IDs to `(B, T_step, D)` embeddings
-    (secret-shared if `prompt_emb` is a `prix.Array`).
+    (secret-shared if `prompt_emb` is a `prix.Array`). Every generated token is opened.
     """
     cache = model.init_cache()
     logits = model(prompt_emb, kv_cache=cache)
@@ -314,6 +324,35 @@ def generate_cached(model: CachedDecoderLM, prompt_emb, new_tokens: int, embed_f
     return np.stack(generated, axis=1), cache
 
 
+def oblivious_prefix_and(bits):
+    """
+    Inclusive prefix-AND along axis 1 of a secret `(B, K)` 0/1 `prix.Array` (precision 0),
+    computed with a Hillis-Steele scan: ceil(log2 K) multiplication rounds instead of K - 1.
+    """
+    k = int(bits.shape[1])
+    p = bits
+    shift = 1
+    while shift < k:
+        tail = p[:, shift:] * p[:, : k - shift]  # p[j] <- p[j] AND p[j - shift]
+        p = prix.cat([p[:, :shift], tail], dim=1)
+        shift *= 2
+    return p
+
+
+def _onehot_to_index(onehot):
+    """Secret index of a secret one-hot `(..., V)` vector (exact: integer public weights)."""
+    v = int(onehot.shape[-1])
+    return (onehot * jnp.arange(v, dtype=jnp.int64)).sum(dim=-1)
+
+
+def _embedding_table(embed_fn, vocab_size, embedding):
+    """`(V, D)` embedding table: `embedding` if given, else `embed_fn(arange(V))`."""
+    if embedding is None:
+        embedding = embed_fn(np.arange(vocab_size, dtype=np.int64)[None, :])
+    shape = tuple(embedding.shape)
+    return _reshape(embedding, shape[-2], shape[-1]) if len(shape) == 3 else embedding
+
+
 def speculative_decode(
     target_model: CachedDecoderLM,
     draft_model: CachedDecoderLM,
@@ -321,20 +360,29 @@ def speculative_decode(
     new_tokens: int,
     embed_fn,
     gamma: int = 4,
+    embedding=None,
 ):
     r"""
     Private Speculative Decoding:
       1. Prefills `target_cache` and `draft_cache` on `prompt_emb` (getting the first token $t_0$).
       2. In each outer iteration, `draft_model` autoregressively proposes $\gamma$ tokens
-         $\hat{t}_1, \dots, \hat{t}_\gamma$.
+         $\hat{t}_1, \dots, \hat{t}_\gamma$. On secret inputs these stay secret one-hot vectors
+         whose embeddings are computed as one-hot $\times$ embedding table.
       3. `target_model` verifies the chunk $[t_{\text{last}}, \hat{t}_1, \dots, \hat{t}_\gamma]$
-         in ONE parallel forward pass (taking the same MPC communication rounds as 1 token!).
-      4. Prefix-all-ones comparison accepts the longest matching prefix of length $n_{\text{acc}} \in [0, \gamma]$
-         plus 1 bonus token from the target model's $(n_{\text{acc}})$-th logit, then truncates
-         `target_cache` and `draft_cache` to the accepted length.
+         in ONE parallel forward pass (taking the same MPC communication rounds as 1 token).
+      4. The draft tokens are compared with the target's argmax in MPC; a log-depth prefix-AND
+         (and an AND over the batch) gives the number of accepted tokens $n_{\text{acc}}$, which is
+         opened together with the accepted tokens and the target's bonus token at position
+         $n_{\text{acc}}$. Both caches are then rolled back to the accepted length.
 
-    Returns `(generated_tokens, stats_dict)` where `generated_tokens` has shape `(B, new_tokens)`
-    and is guaranteed bit-for-bit identical to greedy decoding of `target_model` (for `B=1`).
+    `embed_fn(ids)` maps public `(B, T)` token ids to embeddings (used for the prompt's
+    successor and bonus tokens, which are public outputs). `embedding` is the `(V, D)` table
+    used for secret draft tokens; if omitted it is `embed_fn(arange(V))`, so `embed_fn` must
+    be a row lookup of a fixed table.
+
+    See the module docstring for the exact leakage. Returns `(generated_tokens, stats_dict)`
+    with `generated_tokens` of shape `(B, new_tokens)`, equal to greedy decoding of
+    `target_model` (up to fixed-point noise on secret inputs).
     """
     gamma = max(1, int(gamma))
     new_tokens = int(new_tokens)
@@ -351,77 +399,80 @@ def speculative_decode(
     target_forward_passes = 1
     total_accepted_draft = 0
     total_proposed_draft = 0
+    private = _is_private(t_logits)
+    table = None
 
     while len(generated) < new_tokens:
         rem = new_tokens - len(generated)
         cur_gamma = min(gamma, rem)
         base_len = target_cache.seq_len(0)
+        cur_emb = embed_fn(cur_tok[:, None])
 
         # Step 2: Draft `cur_gamma` tokens using draft_model
-        draft_toks = []
-        d_in = cur_tok
+        draft_onehots = []  # secret (B, V) one-hot vectors (private) / public ids (plain)
+        draft_embs = []  # embeddings of draft tokens 1..cur_gamma
+        d_emb = cur_emb
         for _ in range(cur_gamma):
-            d_emb = embed_fn(d_in[:, None])
             d_logits = draft_model(d_emb, kv_cache=draft_cache)
-            d_in = _greedy_token(d_logits[:, -1, :])
-            draft_toks.append(d_in)
+            last = d_logits[:, -1, :]
+            if private:
+                oh = last.argmax(dim=-1, one_hot=True)  # (B, V), never opened
+                if table is None:
+                    table = _embedding_table(embed_fn, int(last.shape[-1]), embedding)
+                d_emb = oh.unsqueeze(1) @ table  # (B, 1, D)
+                draft_onehots.append(oh)
+            else:
+                tok = _greedy_token(last)
+                d_emb = embed_fn(tok[:, None])
+                draft_onehots.append(tok)
+            draft_embs.append(d_emb)
         total_proposed_draft += cur_gamma
 
         # Step 3: Verify `[cur_tok, draft_1, ..., draft_k]` in a SINGLE target_model forward pass
-        verify_ids = np.stack([cur_tok] + draft_toks, axis=1)  # (B, cur_gamma + 1)
-        verify_emb = embed_fn(verify_ids)
+        verify_emb = _cat([cur_emb] + draft_embs, axis=1)  # (B, cur_gamma + 1, D)
         v_logits = target_model(verify_emb, kv_cache=target_cache)  # (B, cur_gamma + 1, V)
         target_forward_passes += 1
 
-        if _is_private(v_logits):
-            target_preds_enc = v_logits.argmax(dim=-1, one_hot=False)  # (B, cur_gamma + 1), secret-shared
-            draft_ids_enc = prix.cryptensor(
-                verify_ids[:, 1:].astype(np.float32), precision=target_preds_enc.precision
-            )
-            matches_enc = target_preds_enc[:, :cur_gamma] == draft_ids_enc  # (B, cur_gamma) in {0, 1}
-            # Prefix-AND in MPC so rejected token matches after the first mismatch are never revealed
-            prefix_cols = [matches_enc[:, :1]]
-            for j in range(1, cur_gamma):
-                prefix_cols.append(prefix_cols[-1] * matches_enc[:, j : j + 1])
-            prefix_valid_enc = _cat(prefix_cols, axis=1)
-            n_acc_arr = np.asarray(prefix_valid_enc.sum(dim=1).get_plain_text())
-            n_acc = int(np.min(np.rint(n_acc_arr)))
-            bonus_tok = (
-                np.rint(np.asarray(target_preds_enc[:, n_acc].get_plain_text()))
-                .reshape(verify_ids.shape[0])
+        # Tokens that are actually emitted this step: n_acc accepted + 1 bonus, capped by `rem`.
+        if private:
+            target_preds_enc = v_logits.argmax(dim=-1, one_hot=False)  # (B, cur_gamma + 1), secret
+            draft_ids_enc = prix.stack([_onehot_to_index(oh) for oh in draft_onehots], dim=1)
+            matches_enc = target_preds_enc[:, :cur_gamma] == draft_ids_enc  # (B, cur_gamma), secret bits
+            if matches_enc.shape[0] > 1:
+                matches_enc = matches_enc.prod(dim=0, keepdim=True)  # AND over the batch (log depth)
+            prefix_valid_enc = oblivious_prefix_and(matches_enc)
+            n_acc = int(np.rint(np.asarray(prefix_valid_enc.sum(dim=1).get_plain_text())).reshape(-1)[0])
+            n_emit = min(n_acc + 1, rem)
+            emitted = (
+                np.rint(np.asarray(target_preds_enc[:, :n_emit].get_plain_text()))
+                .reshape(verify_emb.shape[0], n_emit)
                 .astype(np.int64)
             )
         else:
-            v_plain = np.asarray(v_logits)
-            target_preds = np.argmax(v_plain, axis=-1).astype(np.int64)  # (B, cur_gamma + 1)
-            matches = (target_preds[:, :cur_gamma] == verify_ids[:, 1:]).astype(np.int64)
-            prefix_valid = np.cumprod(matches, axis=1)
-            n_acc = int(np.min(np.sum(prefix_valid, axis=1)))
-            bonus_tok = target_preds[:, n_acc]
+            target_preds = np.argmax(np.asarray(v_logits), axis=-1).astype(np.int64)  # (B, cur_gamma + 1)
+            draft_ids = np.stack(draft_onehots, axis=1)
+            matches = (target_preds[:, :cur_gamma] == draft_ids).astype(np.int64)
+            n_acc = int(np.min(np.sum(np.cumprod(matches, axis=1), axis=1)))
+            n_emit = min(n_acc + 1, rem)
+            emitted = target_preds[:, :n_emit]
 
         total_accepted_draft += n_acc
+        # Accepted draft tokens equal the target's predictions at those positions.
+        generated.extend(emitted[:, j] for j in range(n_emit))
+        if len(generated) >= new_tokens:
+            break
+        cur_tok = emitted[:, n_acc]  # bonus token (n_emit == n_acc + 1 here)
 
-        for j in range(n_acc):
-            if len(generated) < new_tokens:
-                generated.append(draft_toks[j])
-
-        # Bonus token from target_model at position `n_acc`
-        if len(generated) < new_tokens:
-            generated.append(bonus_tok)
-        cur_tok = bonus_tok
-
-        # Roll back caches to match accepted tokens (`base_len + n_acc + 1`)
+        # Roll back caches. Target holds [prefix, cur_tok, d_1..d_cur_gamma]; keep through d_n_acc.
+        # Draft holds [prefix, cur_tok, d_1..d_{cur_gamma-1}]; it needs the same accepted_cache_len.
         accepted_cache_len = base_len + n_acc + 1
         target_cache.truncate(accepted_cache_len)
-        draft_cache.truncate(accepted_cache_len - 1)
-        if len(generated) < new_tokens and n_acc == cur_gamma:
-            # Advance draft cache by the last accepted draft token so it matches `accepted_cache_len`
-            _ = draft_model(embed_fn(draft_toks[-1][:, None]), kv_cache=draft_cache)
-        elif len(generated) < new_tokens:
-            # Ensure draft cache has seen `verify_ids[:, n_acc]`
-            draft_cache.truncate(base_len + n_acc)
-            if n_acc == 0:
-                _ = draft_model(embed_fn(verify_ids[:, :1]), kv_cache=draft_cache)
+        if n_acc == cur_gamma:
+            # The draft never consumed its own last proposal d_cur_gamma: feed it now.
+            draft_cache.truncate(accepted_cache_len - 1)
+            _ = draft_model(draft_embs[-1], kv_cache=draft_cache)
+        else:
+            draft_cache.truncate(accepted_cache_len)
 
     tokens_out = np.stack(generated[:new_tokens], axis=1)
     stats = {
@@ -442,5 +493,6 @@ __all__ = [
     "CachedDecoderBlock",
     "CachedDecoderLM",
     "generate_cached",
+    "oblivious_prefix_and",
     "speculative_decode",
 ]
