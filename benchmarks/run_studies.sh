@@ -1,0 +1,271 @@
+#!/usr/bin/env bash
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+#
+# Top-level runner for the 2027 evaluation (audit 2027, study designs 1-6). Every stage writes
+# results with per-variant provenance (benchmarks/provenance.py) and has a SMOKE mode (< 5 min)
+# that exercises the same code path on tiny inputs.
+#
+#   bash benchmarks/run_studies.sh <stage> [<stage> ...]          # FULL runs (hours / days, see below)
+#   SMOKE=1 bash benchmarks/run_studies.sh all                     # every stage in SMOKE mode
+#   SMOKE=1 bash benchmarks/run_studies.sh prg network
+#
+# Stages (FULL wall-time estimates on a 24-core Xeon @ 2.20 GHz, idle machine, AES PRG):
+#   smoke            end-to-end sanity: FSS bench + real-weights + make_tables on the results    (~5 min)
+#   fss_main         main FSS tables: all variants x {bert_base(L=128), bert_base_16, bert_large,
+#                    gpt2_64, gpt2_128}, primitives + sublayers, 10 repeats, inline and online-only,
+#                    plus measured 12-layer bert_base_full                                       (~10 h)
+#   ablation         study 1: default-mode ablation variants (benchmarks/variants_ablation.py,
+#                    numerics WP) + sigma/sigma_ext/default_lutonly on bert_base and bert_base_full,
+#                    3 sessions x 10 repeats; Wave truncation ablation; GLUE per-layer drift      (~2 d)
+#   glue_full        study 2: full GLUE validation sets (MRPC 408, SST-2 872, MNLI-m 9815) for default,
+#                    sigma_ext, crypten, 4 shards x 6 pinned cores, resumable                   (~4-5 d)
+#   glue_subset1000  study 2: stratified seeded 1000-example subsets (MRPC/SST-2: full split) for
+#                    wave_det, sigma, curl, shaft, poly                                          (~1.7 d)
+#   prg              study 4: {splitmix64, aes128, chacha8, chacha12, chacha20} x {default, sigma,
+#                    wave_det}, bert_base + primitives, 10 repeats                               (~6 h)
+#   training_mnist   study 5: MNIST logreg / MLP / LeNet, 3 epochs, PriX vs plaintext vs CrypTen,
+#                    identical init and batch order, test-accuracy curves                         (~4.5 h)
+#   trunc_failure    study 6: empirical truncation-failure rates on real checkpoints (probe mode:
+#                    extra openings, never use its timings), Clopper-Pearson CIs vs predictions   (~10-15 h)
+#   real_weights     real-checkpoint layers (warm-up + repeats, separate calibration data) and
+#                    the one-change-at-a-time attribution                                        (~6 h)
+#   network          run_network.sh: local / lan (1 ms, 1 Gbit/s) / lan10g / wan               (~8 h)
+#   multihost        study 3: two-host 12-layer BERT-base over TCP+TLS. FULL needs RANK and PEERS
+#                    (run the same command on both hosts); SMOKE runs both ranks on loopback     (~1 h per host pair)
+#   tables           make_tables.py over $OUT (strict provenance guard), tables into $OUT/tables      (~10 s)
+#
+# Environment:
+#   PY            python interpreter (default: .venv/bin/python, else the main checkout's venv, else python3)
+#   OUT           results directory (FULL default: benchmarks/results; SMOKE default: /tmp/prix_smoke_<date>)
+#   PRG_FLAGS     PRG flags passed to every MPC driver (default: --fss-prg auto --prng aes128)
+#   PRIX_PIN_CORES  core pinning in prix.launcher (FULL default: 1)
+#   IGNORE_LOAD=1 pass --ignore-load to drivers (SMOKE default: 1, since smoke timings are not reported)
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+if [[ -z "${PY:-}" ]]; then
+  for c in "$ROOT/.venv/bin/python" "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/.venv/bin/python" python3; do
+    if command -v "$c" >/dev/null 2>&1; then PY="$c"; break; fi
+  done
+fi
+export PY
+export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+export JAX_PLATFORMS="${JAX_PLATFORMS:-cpu}"
+SMOKE="${SMOKE:-0}"
+if [[ "$SMOKE" == "1" ]]; then
+  OUT="${OUT:-${TMPDIR:-/tmp}/prix_smoke_$(date +%Y%m%d_%H%M%S)}"
+  IGNORE_LOAD="${IGNORE_LOAD:-1}"
+else
+  OUT="${OUT:-$ROOT/benchmarks/results}"
+  IGNORE_LOAD="${IGNORE_LOAD:-0}"
+  export PRIX_PIN_CORES="${PRIX_PIN_CORES:-1}"
+fi
+export OUT
+mkdir -p "$OUT"
+PRG_FLAGS="${PRG_FLAGS:---fss-prg auto --prng aes128}"
+LOADF=""; [[ "$IGNORE_LOAD" == "1" ]] && LOADF="--ignore-load"
+CPU="$("$PY" -c "import sys; sys.path.insert(0, 'benchmarks'); import provenance; print(provenance.cpu_slug())")"
+FSS="$PY benchmarks/benchmark_fss_modes.py"
+LOG="$OUT/run_studies.log"
+
+ablation_variants() {  # default-mode ablation variants defined by the numerics WP (if merged)
+  "$PY" - <<'EOF'
+import sys
+sys.path.insert(0, "benchmarks")
+import benchmark_fss_modes as b
+print(",".join(["default", "default_lutonly", "sigma", "sigma_ext", *b.NUMERICS_ABLATION]))
+EOF
+}
+
+# ------------------------------------------------------------------------------------- stages
+stage_smoke() {
+  $FSS --modes default,sigma --models bert_base_16 --n-prim 64 --repeats 3 --skip-sublayers $PRG_FLAGS $LOADF \
+    --out "$OUT/fss_modes_cpu_${CPU}.json" || return 1
+  "$PY" benchmarks/real_weights.py --models smollm2_135m --layers 2 --seq 16 --variants default --repeats 2 $PRG_FLAGS $LOADF \
+    --out "$OUT/real_weights_${CPU}.json" || return 1
+  mkdir -p "$OUT/tables"
+  "$PY" benchmarks/make_tables.py --results-dir "$OUT" --tables-dir "$OUT/tables" --no-docs || return 1
+  test -s "$OUT/tables/fss_keysize.tex" && test -s "$OUT/tables/real_weights.tex"
+}
+
+stage_fss_main() {
+  if [[ "$SMOKE" == "1" ]]; then
+    $FSS --modes default,sigma_ext --models bert_base_16 --n-prim 64 --repeats 2 --skip-sublayers $PRG_FLAGS $LOADF \
+      --out "$OUT/fss_modes_cpu_${CPU}.json" || return 1
+    $FSS --modes default --models bert_base_16 --skip-primitives --skip-sublayers --repeats 2 --online-only $PRG_FLAGS $LOADF \
+      --out "$OUT/fss_modes_cpu_online_${CPU}.json"
+    return
+  fi
+  $FSS --models bert_base,bert_base_16,bert_large,gpt2_64,gpt2_128 --repeats 10 $PRG_FLAGS $LOADF \
+    --out "$OUT/fss_modes_cpu_${CPU}.json" || return 1
+  $FSS --models bert_base,bert_base_16,bert_large,gpt2_64,gpt2_128 --skip-primitives --skip-sublayers --repeats 10 --online-only \
+    $PRG_FLAGS $LOADF --out "$OUT/fss_modes_cpu_online_${CPU}.json" || return 1
+  $FSS --modes default,wave_det,sigma_ext,curl,shaft --models bert_base_full --skip-primitives --skip-sublayers --repeats 5 \
+    $PRG_FLAGS $LOADF --out "$OUT/fss_bert_base_full_cpu_${CPU}.json"
+}
+
+stage_ablation() {
+  local V; V="$(ablation_variants)"
+  if [[ "$SMOKE" == "1" ]]; then
+    $FSS --modes default,default_lutonly --models bert_base_16 --skip-primitives --skip-sublayers --repeats 2 --sessions 2 \
+      $PRG_FLAGS $LOADF --out "$OUT/fss_default_ablation_cpu_${CPU}.json" || return 1
+    $FSS --ablation --modes wave_det_egk --models bert_base_16 --skip-primitives --skip-sublayers --repeats 2 $PRG_FLAGS $LOADF \
+      --out "$OUT/fss_trunc_ablation_cpu_${CPU}.json" || return 1
+    "$PY" benchmarks/benchmark_glue.py --models bert_tiny_sst2 --variants default,default_lutonly --max-samples 8 --batch-size 4 \
+      --calib-n 8 --per-layer-all $PRG_FLAGS --out-dir "$OUT/glue_ablation" || return 1
+    "$PY" benchmarks/merge_glue_shards.py --in-dir "$OUT/glue_ablation" --out "$OUT/glue_ablation_${CPU}.json"
+    return
+  fi
+  $FSS --modes "$V" --models bert_base,bert_base_full --skip-primitives --repeats 10 --sessions 3 $PRG_FLAGS $LOADF \
+    --out "$OUT/fss_default_ablation_cpu_${CPU}.json" || return 1
+  $FSS --ablation --models bert_base,bert_large,gpt2_64 --repeats 10 $PRG_FLAGS $LOADF \
+    --out "$OUT/fss_trunc_ablation_cpu_${CPU}.json" || return 1
+  # per-layer error / drift of every ablation variant on full MRPC (408), 3 MPC repetitions
+  "$PY" benchmarks/benchmark_glue.py --models bert_base_mrpc --variants "$V" --max-samples 0 --per-layer-all --repeats 3 \
+    $PRG_FLAGS --out-dir "$OUT/glue_ablation" || return 1
+  "$PY" benchmarks/merge_glue_shards.py --in-dir "$OUT/glue_ablation" --out "$OUT/glue_ablation_${CPU}.json"
+}
+
+glue_driver() {  # $1 = FULL | SUBSET1000
+  local fp pr
+  fp="$(echo "$PRG_FLAGS" | sed -n 's/.*--fss-prg \([^ ]*\).*/\1/p')"; pr="$(echo "$PRG_FLAGS" | sed -n 's/.*--prng \([^ ]*\).*/\1/p')"
+  if [[ "$SMOKE" == "1" ]]; then
+    SMOKE=1 PY="$PY" FSS_PRG="$fp" PRNG="$pr" OUT_DIR="$OUT/glue_$1_smoke" MERGED="$OUT/glue_${1,,}_${CPU}.json" \
+      bash benchmarks/run_glue_full.sh
+  else
+    MODE="$1" PY="$PY" FSS_PRG="$fp" PRNG="$pr" OUT_DIR="$OUT/glue_${1,,}" MERGED="$OUT/glue_${1,,}_${CPU}.json" \
+      bash benchmarks/run_glue_full.sh
+  fi
+}
+stage_glue_full() { glue_driver FULL; }
+stage_glue_subset1000() { glue_driver SUBSET1000; }
+
+stage_training_mnist() {
+  if [[ "$SMOKE" == "1" ]]; then
+    "$PY" benchmarks/benchmark_training.py --dataset mnist --models logreg,mlp --train-n 512 --test-n 512 --epochs 1 \
+      --eval-every 4 --iters 3 $PRG_FLAGS $LOADF --out "$OUT/training_mnist_cpu.json"
+    return
+  fi
+  "$PY" benchmarks/benchmark_training.py --dataset mnist --models logreg,mlp,lenet --epochs 3 --eval-every 313 --iters 10 \
+    $PRG_FLAGS $LOADF --out "$OUT/training_mnist_cpu.json" || return 1
+  "$PY" benchmarks/benchmark_training.py --dataset synthetic --epochs 1 $PRG_FLAGS $LOADF --out "$OUT/training_cpu.json"
+}
+
+stage_trunc_failure() {
+  local T="$PY benchmarks/trunc_failure_study.py"
+  if [[ "$SMOKE" == "1" ]]; then
+    $T --models smollm2_135m --layers 6 --presets crypten,default --trials 2 --seq 16 --stress --stress-n 5000 \
+      --stress-presets default,sigma --out "$OUT/trunc_failure_${CPU}.json"
+    return
+  fi
+  # EGK / SIGMA-ARS presets: rare events, many trials; local-truncation presets cascade, 2 trials suffice
+  $T --presets default,sigma,curl --layers 2,6,12 --trials 10 --seq 64 --stress --stress-n 20000 \
+    --out "$OUT/trunc_failure_egk_${CPU}.json" || return 1
+  $T --presets crypten,shaft,poly --layers 2,6,12 --trials 2 --seq 64 --out "$OUT/trunc_failure_local_${CPU}.json"
+}
+
+stage_prg() {
+  local models="bert_base" reps=10 variants="default,sigma,wave_det" extra="--skip-sublayers"
+  if [[ "$SMOKE" == "1" ]]; then models="bert_base_16"; reps=2; variants="default"; extra="--skip-sublayers --skip-primitives"; fi
+  local ok=0
+  for k in aes128 chacha8 chacha12 chacha20 splitmix64; do
+    case "$k" in
+      aes128) f="--fss-prg aes128";;
+      splitmix64) f="--fss-prg splitmix64";;
+      chacha*) f="--fss-prg chacha --fss-prg-rounds ${k#chacha}";;
+    esac
+    # Beaver/mask PRNG fixed to AES for every column: only the FSS tree PRG varies
+    $FSS --modes "$variants" --models "$models" --repeats "$reps" $extra $f --prng aes128 $LOADF \
+      --out "$OUT/fss_prg_${k}_cpu_${CPU}.json" || ok=1
+  done
+  return $ok
+}
+
+stage_real_weights() {
+  if [[ "$SMOKE" == "1" ]]; then
+    "$PY" benchmarks/real_weights.py --models smollm2_135m --layers 2 --seq 16 --variants default,crypten --repeats 2 \
+      $PRG_FLAGS $LOADF --out "$OUT/real_weights_${CPU}.json" || return 1
+    "$PY" benchmarks/real_weights_attribution.py --models smollm2_135m --seq 16 --layer 2 $PRG_FLAGS \
+      --out "$OUT/real_weights_attribution_${CPU}.json"
+    return
+  fi
+  "$PY" benchmarks/real_weights.py --layers 2,6,12 --repeats 3 $PRG_FLAGS $LOADF --out "$OUT/real_weights_${CPU}.json" || return 1
+  "$PY" benchmarks/real_weights.py --models moonlight_16b --layers 1 --seq 32 --variants default,sigma_ext,curl,crypten \
+    --repeats 3 --online-only $PRG_FLAGS $LOADF --out "$OUT/real_weights_moe_${CPU}.json" || return 1
+  "$PY" benchmarks/real_weights_attribution.py $PRG_FLAGS || return 1
+  "$PY" benchmarks/real_weights_attribution.py --gemma $PRG_FLAGS || return 1
+  "$PY" benchmarks/real_weights_attribution.py --sigma-gemma2 $PRG_FLAGS
+}
+
+stage_network() {
+  SMOKE="$SMOKE" OUT="$OUT" PRG="$PRG_FLAGS" EXTRA="$LOADF" bash benchmarks/run_network.sh
+}
+
+stage_multihost() {
+  local certs="$OUT/certs"
+  if [[ "$SMOKE" == "1" ]]; then
+    "$PY" examples/multi_party_tcp.py --generate-certs "$certs" >/dev/null || return 1
+    local base=$((29700 + RANDOM % 200))
+    local peers="127.0.0.1:${base},127.0.0.1:$((base + 1))"
+    local args="--modes default --models bert_base_16 --skip-primitives --skip-sublayers --repeats 2 $PRG_FLAGS --ignore-load --peers $peers --tls-dir $certs --out $OUT/fss_multihost_loopback_${CPU}.json"
+    $FSS --rank 1 $args > "$OUT/multihost_rank1.log" 2>&1 &
+    local pid=$!
+    $FSS --rank 0 $args || { kill $pid 2>/dev/null; return 1; }
+    wait $pid
+    return
+  fi
+  if [[ -z "${RANK:-}" || -z "${PEERS:-}" ]]; then
+    echo "multihost FULL: set RANK=0|1 and PEERS=hostA:port,hostB:port (and TLS_DIR=dir with ca.pem, party<r>.pem/.key;"
+    echo "generate once with: $PY examples/multi_party_tcp.py --generate-certs DIR, then copy to both hosts)."
+    return 1
+  fi
+  local peer_host; peer_host="$(echo "$PEERS" | cut -d, -f$((1 - RANK + 1)) | cut -d: -f1)"
+  { echo "# ping"; ping -c 100 -i 0.2 "$peer_host" 2>&1 | tail -3; echo "# iperf3"; (command -v iperf3 >/dev/null && iperf3 -c "$peer_host" -t 10 2>&1 | tail -4) || echo "iperf3 not installed"; } \
+    > "$OUT/multihost_link_rank${RANK}.txt"
+  $FSS --rank "$RANK" --peers "$PEERS" ${TLS_DIR:+--tls-dir "$TLS_DIR"} --modes default,sigma_ext,wave_det \
+    --models bert_base,bert_base_full --skip-primitives --skip-sublayers --repeats 5 $PRG_FLAGS $LOADF \
+    --out "$OUT/fss_multihost_cpu_${CPU}.json" || return 1
+  $FSS --rank "$RANK" --peers "$PEERS" ${TLS_DIR:+--tls-dir "$TLS_DIR"} --modes default,sigma_ext,wave_det \
+    --models bert_base,bert_base_full --skip-primitives --skip-sublayers --repeats 5 --online-only $PRG_FLAGS $LOADF \
+    --out "$OUT/fss_multihost_online_cpu_${CPU}.json"
+}
+
+stage_tables() {  # every table from the stage outputs in $OUT, with the provenance guard (strict)
+  mkdir -p "$OUT/tables"
+  "$PY" benchmarks/make_tables.py --results-dir "$OUT" --tables-dir "$OUT/tables" --no-docs
+}
+
+STAGES_ALL="smoke fss_main ablation glue_full glue_subset1000 prg training_mnist trunc_failure real_weights network multihost tables"
+
+run_stage() {
+  local s="$1" t0 t1 rc
+  if ! declare -F "stage_$s" >/dev/null; then echo "unknown stage: $s (known: $STAGES_ALL)"; return 2; fi
+  echo "=== [$(date -u +%FT%TZ)] stage $s (SMOKE=$SMOKE, OUT=$OUT, load $(cut -d' ' -f1 /proc/loadavg))" | tee -a "$LOG"
+  t0=$(date +%s)
+  "stage_$s" 2>&1 | tee -a "$OUT/stage_$s.log"
+  rc=${PIPESTATUS[0]}
+  t1=$(date +%s)
+  local res="PASS"; [[ $rc -ne 0 ]] && res="FAIL(rc=$rc)"
+  echo "=== stage $s: $res in $((t1 - t0)) s" | tee -a "$LOG"
+  SUMMARY+=("$s	$res	$((t1 - t0)) s")
+  return $rc
+}
+
+if [[ $# -eq 0 ]]; then
+  sed -n '2,40p' "$0"
+  exit 2
+fi
+STAGES="$*"
+[[ "$STAGES" == "all" ]] && STAGES="$STAGES_ALL"
+SUMMARY=()
+FAILED=0
+for s in $STAGES; do
+  run_stage "$s" || FAILED=1
+done
+echo
+echo "stage	result	wall time   (SMOKE=$SMOKE, results in $OUT)" | tee -a "$LOG"
+printf '%s\n' "${SUMMARY[@]}" | tee -a "$LOG"
+exit $FAILED
