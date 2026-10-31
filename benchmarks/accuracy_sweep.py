@@ -10,6 +10,7 @@ Each function is evaluated REPS times on a fixed grid to catch intermittent fail
 Usage (from the repository root):
     JAX_PLATFORMS=cpu python benchmarks/accuracy_sweep.py
 Results are written to benchmarks/results/accuracy_sweep.json (override with OUT=...).
+PRG overrides: FSS_PRG=aes128|chacha|splitmix64|auto, PRNG=aes128|siphash24|splitmix64 (recorded per mode).
 """
 import json
 import math
@@ -20,6 +21,7 @@ import tempfile
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 REPS = int(os.environ.get("REPS", "10"))
 rng = np.random.default_rng(0)
 
@@ -52,7 +54,17 @@ REF = {
 
 def worker(mode):
     import prix
+    from prix.config import cfg
 
+    if os.environ.get("FSS_PRG") or os.environ.get("PRNG"):
+        from benchmark_fss_modes import _resolve_fss_prg
+        from prix.random import sync_prng_mode
+
+        if os.environ.get("FSS_PRG"):
+            cfg.mpc.fss_prg = _resolve_fss_prg(os.environ["FSS_PRG"])
+        if os.environ.get("PRNG"):
+            cfg.mpc.prng = os.environ["PRNG"]
+        sync_prng_mode()
     out = {}
     calls = {
         "exp(neg)": lambda a: a.exp(), "exp(mixed)": lambda a: a.exp(), "log": lambda a: a.log(),
@@ -69,6 +81,9 @@ def worker(mode):
     out["softmax"] = [np.asarray(s.softmax(dim=-1).reconstruct(), dtype=np.float64).tolist() for _ in range(REPS)]
     ln = prix.array(LN_IN.astype(np.float32))
     out["layernorm"] = [np.asarray(ln.layernorm().reconstruct(), dtype=np.float64).tolist() for _ in range(REPS)]
+    import provenance  # per-mode provenance, recorded inside the party (audit 2027)
+
+    out["_env"] = provenance.variant_env(extra={"variant": mode, "reps": REPS})
     return out
 
 
@@ -101,6 +116,7 @@ if __name__ == "__main__":
         res = {name: summarize(name, raw[name], REF[name](GRIDS[name])) for name in GRIDS}
         res["softmax"] = summarize("softmax", raw["softmax"], sm_ref)
         res["layernorm"] = summarize("layernorm", raw["layernorm"], ln_ref)
+        res["_env"] = raw.get("_env")
         results[mode] = res
         print(f"done {mode}", flush=True)
     import datetime, platform, subprocess
@@ -120,6 +136,8 @@ if __name__ == "__main__":
         cells = []
         for m in modes:
             r = results[m][n]
+            if not isinstance(r, dict):
+                continue
             if "error" in r:
                 cells.append("error")
             else:

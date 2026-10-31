@@ -588,7 +588,8 @@ def dealer_tables(d):
     if not d:
         return None
     env = d.get("_env", {})
-    if not guard("docs:dealer", [("dealer", env)]):
+    if not guard("docs:dealer", [(k, (v.get("secure") or {}).get("_env") or env) for k, v in d.items()
+                                 if not k.startswith("_") and isinstance(v, dict)]):
         return None
     rows = ["| Mode · block | Dealer gen. | Shipped / party | Seed-compressed (λ=128) | Setup / model | Receive | Prepare | Online | Rounds |",
             "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
