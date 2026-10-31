@@ -1103,6 +1103,36 @@ def training_tables(d, name="training_mnist_cpu.json"):
     return md
 
 
+def glue_tables():
+    """paper/tables/glue_full.tex, glue_subset1000.tex, glue_layer_drift.tex (study 2 / study 1):
+    merged GLUE shards (merge_glue_shards.py) with Wilson CIs and McNemar p (tables_glue.py)."""
+    import tables_glue
+
+    done = False
+    for stem, out in (("glue_full", "glue_full.tex"), ("glue_subset1000", "glue_subset1000.tex"),
+                      ("glue_ablation", "glue_layer_drift.tex")):
+        d = load(f"{stem}.json")
+        if not d:
+            continue
+        header = ("Task & Preset & $n$ & Acc.\\ (\\%) [95\\% CI] & Agree (\\%) [95\\% CI] & McNemar $p$ & NMAE$_{L}$ \\\\\n\\midrule\n"
+                  if stem != "glue_ablation" else "Task & Preset & \\multicolumn{3}{c}{NMAE (signed mean error) after layer} \\\\\n\\midrule\n")
+        try:
+            if stem == "glue_ablation":
+                rows = tables_glue.render_layer_drift(d, allow_insecure_prg=GUARD["allow_insecure_prg"])
+                spec = "llrrr"
+            else:
+                rows = tables_glue.render(d, allow_insecure_prg=GUARD["allow_insecure_prg"])
+                spec = "llrrrrr"
+        except _prov.ProvenanceError as e:
+            REFUSED.append((f"tab:{stem}", str(e)))
+            print(f"REFUSED [tab:{stem}] {e}", file=sys.stderr)
+            continue
+        write(os.path.join(TABLES, out), tabular(spec, header + rows))
+        prov_row(f"tab:{stem}", "benchmark_glue.py + merge_glue_shards.py", d)
+        done = True
+    return done
+
+
 def md_hero_caption(cpu, gpu, row="GPT2 (1-Block, seq=16)"):
     """README caption under the hero figure: best PriX/CrypTen speedup on one GPT-2 block, CPU and GPU."""
     def best(d):
@@ -1219,6 +1249,7 @@ def main(argv=None):
     train_md = training_tables(load("training_mnist_cpu.json")) or training_tables(load("training_cpu.json"), "training_cpu.json")
     if train_md:
         replace_block(docs_bench, "training", train_md)
+    glue_tables()
     write_macros()
     write_provenance()
     print(f"wrote {len(os.listdir(TABLES))} files to {os.path.relpath(TABLES, ROOT)}, {len(MACROS)} macros, {len(PROVENANCE)} provenance rows")
