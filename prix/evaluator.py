@@ -7,7 +7,7 @@
 
 import logging
 import math
-import secrets
+import os
 
 import jax
 import jax.numpy as jnp
@@ -178,6 +178,12 @@ class EvaluatorClient:
         return EvaluatorClient.__instance
 
 
+def _csprng_ring_elements(shape):
+    """Uniform elements of Z_2^64 (int64) from the OS CSPRNG; never derived from cfg.mpc.prng."""
+    n = int(np.prod(shape)) if len(shape) > 0 else 1
+    return np.frombuffer(os.urandom(8 * n), dtype=np.int64).reshape(shape).copy()
+
+
 class EvaluatorServer:
     TERMINATE = -1
 
@@ -189,7 +195,9 @@ class EvaluatorServer:
         ttp_offset = 1 if communicator.ttp_initialized else 0
         eval_idx = evaluator_rank - world_size - ttp_offset
 
-        self.generator = PRNGGenerator(seed=secrets.randbits(64))
+        # Output masks come from the OS CSPRNG (os.urandom), independent of cfg.mpc.prng: a
+        # party that knows its share of an output and the matching plaintext (e.g. a masked
+        # softmax entry) must not be able to predict the masks of other outputs.
         self.eval_groups = communicator.eval_groups
         self.eval_comm_group = communicator.eval_comm_group
         self.device = "cpu"
@@ -264,9 +272,7 @@ class EvaluatorServer:
                         encoded = np.round(scaled).astype(np.int64)
                     out_shares = [encoded]
                     for _ in range(1, world_size):
-                        share = generate_random_ring_element_np(
-                            encoded.shape, generator=self.generator
-                        )
+                        share = _csprng_ring_elements(encoded.shape)
                         out_shares[0] = out_shares[0] - share
                         out_shares.append(share)
 
