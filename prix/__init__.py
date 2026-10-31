@@ -152,6 +152,8 @@ def security_profile():
       fss_prg           the requested cfg.mpc.fss_prg; fss_prg_effective: the resolved tag
       seed_bits         key size of every PRG seed (128)
       aes               AES-NI library info (OpenMP, threads) when available
+      runtime           prix.launcher.runtime_env(): core pinning, thread pools, transport,
+                        network emulation of this process
     """
     from prix import random as _rnd
     from prix.fss import fss_prg_tag
@@ -174,7 +176,18 @@ def security_profile():
         "seed_bits": _rnd.SEED_BITS,
         "world_size": ws,
         "aes": _rnd.aes_info(),
+        "runtime": _runtime_env(),
     }
+
+
+def _runtime_env():
+    """`prix.launcher.runtime_env()` (pinning, thread counts, transport, network emulation)."""
+    try:
+        from prix.launcher import runtime_env
+
+        return runtime_env()
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"{type(e).__name__}: {e}"}
 
 
 def _apply_overrides(overrides):
@@ -250,6 +263,12 @@ def init(
     _apply_overrides(overrides)
 
     if comm.is_initialized():
+        have = (comm.get().get_rank(), comm.get().get_world_size())
+        if have != (int(rank), int(world_size)):
+            raise RuntimeError(
+                f"PriX is already initialized as rank {have[0]} of {have[1]} in this process; "
+                f"call prix.uninit() before initializing rank {rank} of {world_size}"
+            )
         logging.info(f"Comm is already initialized for rank {rank}")
         return
 

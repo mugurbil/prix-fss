@@ -342,6 +342,28 @@ def runtime_env():
     }
 
 
+def _forget_inherited_session():
+    """Forgets (without any network traffic) a PriX session copied into this process by fork."""
+    from prix import communicator as _comm
+    from prix import provider as _prov
+
+    for cls in _comm._TRANSPORTS.values():
+        if cls.is_initialized():
+            if hasattr(cls, "_instance"):
+                cls._instance = None
+            if hasattr(cls, "tls"):
+                cls.tls = threading.local()
+    _prov.TTPClient._TTPClient__instance = None
+    try:
+        from prix.evaluator import EvaluatorClient
+
+        for attr in [a for a in vars(EvaluatorClient) if a.endswith("__instance")]:
+            setattr(EvaluatorClient, attr, None)
+    except Exception:  # noqa: BLE001
+        pass
+    _prov.reset_weight_registry()
+
+
 class MultiProcessLauncher:
     """Launches MPC parties, optional TTP server, and optional Fission Evaluator servers."""
 
@@ -391,7 +413,14 @@ class MultiProcessLauncher:
                 caller_config = copy.deepcopy(object.__getattribute__(cfg, "config"))
             cfg.mpc.dealer = True
             cfg_snapshot = _config_snapshot()
-        init_ttp = cfg.mpc.provider == "TTP" or dealer is not None
+        # A TTP process only when the parties will connect to one: provider TTP without an offline
+        # dealer (`mpc.dealer: true|"files"` turns the parties' provider into the TFP stand-in),
+        # with 2+ parties (a single party uses TFP), or the offline dealer process itself.
+        from prix import provider as _prov
+
+        init_ttp = (
+            str(cfg.mpc.provider).strip().upper() == "TTP" and not _prov.dealer_mode() and int(world_size) > 1
+        ) or dealer is not None
         if caller_config is not None:
             # Children receive cfg_snapshot explicitly, so the caller's config can be restored now.
             cfg.set_config(caller_config)
@@ -553,6 +582,10 @@ class MultiProcessLauncher:
             run_process_fn = pickle.loads(run_process_fn)
         if isinstance(fn_args, bytes):
             fn_args = pickle.loads(fn_args)
+        # A forked child inherits the parent's PriX session (e.g. after a plain `prix.init()`),
+        # and unpickling the user function may import a module that calls `prix.init()`; drop
+        # that session so this process joins the new `world_size` session instead of reusing it.
+        _forget_inherited_session()
         comm_kwargs = {}
         if shared is not None:
             shm_buffers, peer_pipes, cfg_snapshot, comm_kwargs = shared
