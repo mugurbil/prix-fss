@@ -6,62 +6,73 @@
 # LICENSE file in the root directory of this source tree.
 
 """
-Microsoft SEAL (C++ / AVX-512) Homomorphic Encryption Backend for PriX.
+INSECURE TOY: Microsoft SEAL (TenSEAL) BFV batching adapter.
 
-Implements Level 4 hardware-accelerated homomorphic linear evaluation via
-the TenSEAL C++ wrapper on Microsoft SEAL 4.x.
+This module is kept only for micro-benchmarks of TenSEAL's `BFVTensor.mm`. It is NOT a secure
+two-party protocol and is not used by `prix.nn.Linear` (`mpc.he_backend='seal'` raises):
 
-Features:
-  - Native C++ SIMD BFV tensor evaluation (BFVTensor.mm) using AVX-512 vectorization.
-  - NTT-friendly 31-bit prime plaintext modulus t = 1073750017 == 1 (mod 8192) for N=4096.
-  - 128-bit post-quantum security parameters conforming to HomomorphicEncryption.org standard.
-  - Fast 2-party additive secret share masking [y]_0 + [y]_1 = x W (mod t).
-  - Public context serialization (without secret key) ensuring semi-honest 2PC security.
-  - Session-level context caching amortizing Galois key generation and network transfer.
-  - Graceful fallback when TenSEAL is unavailable.
+  * the plaintext modulus is a prime (SIMD batching), so the parties' Z_{2^64} shares cannot be
+    converted to Z_t shares locally; no secure conversion protocol is implemented;
+  * TenSEAL's high-level API gives no access to the raw ciphertext, so the server cannot add
+    flooding noise or re-randomize, i.e. there is no circuit privacy (the client can learn
+    information about W from the decryption noise).
+
+The supported, secure backend is the RNS-BFV implementation in `prix.he.bfv` (power-of-two
+plaintext modulus, coefficient encoding, full masking, flooding, N = 8192).
+
+Every class here raises unless constructed with `allow_insecure_toy=True`. Masks are uniform over
+Z_t and come from the OS CSPRNG; there is no shared seed between the parties.
 """
 
+import secrets
 from dataclasses import dataclass
 from typing import Any, Optional, Tuple, Union
+
 import numpy as np
+
+_TOY_ERROR = (
+    "prix.he.seal is an INSECURE toy (prime plaintext modulus without secure share conversion, "
+    "no circuit privacy); pass allow_insecure_toy=True to use it for micro-benchmarks, or use "
+    "the secure prix.he.bfv backend."
+)
 
 
 def is_seal_available() -> bool:
     """Returns True if TenSEAL (Microsoft SEAL backend) is installed and available."""
     try:
-        import tenseal as ts
+        import tenseal  # noqa: F401
+
         return True
-    except (ImportError, Exception):
+    except Exception:
         return False
 
 
-@dataclass
+@dataclass(frozen=True)
 class SEALParams:
-    """Parameters for Microsoft SEAL BFV tensor evaluation.
+    """Parameters for the TenSEAL BFV batching toy.
 
     Attributes:
-        poly_modulus_degree: Cyclotomic polynomial degree N (must be power of two, default 4096).
+        poly_modulus_degree: Cyclotomic polynomial degree N (power of two, default 4096; TenSEAL
+            then uses SEAL's default 128-bit coefficient modulus for N).
         plain_modulus: NTT-friendly prime plaintext modulus t == 1 (mod 2N).
-                       Default 1073750017 (2^30 + 8193) provides 31-bit dynamic range for
-                       fixed-point activations and weights without modular wraparound.
-        seed: Optional random seed for reproducible additive masking.
     """
+
     poly_modulus_degree: int = 4096
     plain_modulus: int = 1073750017
-    seed: Optional[int] = None
+
+
+def _check_toy(allow_insecure_toy: bool) -> None:
+    if not allow_insecure_toy:
+        raise RuntimeError(_TOY_ERROR)
+    if not is_seal_available():
+        raise RuntimeError("tenseal is required for prix.he.seal but is not available.")
 
 
 class SEALLinearClient:
-    """Client for Microsoft SEAL BFV homomorphic linear evaluation (Rank 0).
+    """INSECURE TOY client: holds the secret key, encrypts and decrypts BFV tensors."""
 
-    Holds the secret key, generates Galois keys for slot rotations, encrypts
-    client activations into serialized BFVTensors, and decrypts masked server ciphertexts
-    into additive secret shares.
-    """
-
-    def __init__(self, params: Optional[SEALParams] = None):
-        if not is_seal_available():
-            raise RuntimeError("tenseal is required for SEALLinearClient but is not available.")
+    def __init__(self, params: Optional[SEALParams] = None, allow_insecure_toy: bool = False):
+        _check_toy(allow_insecure_toy)
         import tenseal as ts
 
         self.params = params or SEALParams()
@@ -73,59 +84,46 @@ class SEALLinearClient:
         self.ctx.generate_galois_keys()
 
     def export_public_context(self) -> bytes:
-        """Exports the public context (public key, relinearization keys, Galois keys) without secret key."""
+        """Exports the public context (public, relinearization and Galois keys), no secret key."""
         return self.ctx.serialize(save_secret_key=False)
 
     def encrypt(self, x: np.ndarray) -> bytes:
-        """Encrypts 1D or 2D activation array into serialized BFVTensor bytes."""
+        """Encrypts a 1D or 2D array (values mod t) into serialized BFVTensor bytes."""
         import tenseal as ts
 
-        x_arr = np.asarray(x, dtype=np.int64)
+        x_arr = np.asarray(x, dtype=np.int64) % self.params.plain_modulus
         if x_arr.ndim == 1:
             x_arr = x_arr[None, :]
         return ts.bfv_tensor(self.ctx, x_arr).serialize()
 
     def decrypt_shares(self, masked_ct_bytes: bytes, is_1d: bool = False) -> np.ndarray:
-        """Decrypts masked ciphertext and centers modulo plain_modulus into client share [y]_0."""
+        """Decrypts the masked result to the client share in [0, t)."""
         import tenseal as ts
 
         tensor = ts.bfv_tensor_from(self.ctx, masked_ct_bytes)
-        dec = np.array(tensor.decrypt().tolist(), dtype=np.int64)
-        t = self.params.plain_modulus
-        half_t = t // 2
-        dec_centered = np.where(dec > half_t, dec - t, dec)
-        return dec_centered[0] if is_1d else dec_centered
+        dec = np.array(tensor.decrypt().tolist(), dtype=np.int64) % self.params.plain_modulus
+        return dec[0] if is_1d else dec
 
 
 class SEALLinearServer:
-    """Server for Microsoft SEAL BFV homomorphic linear evaluation (Rank 1).
-
-    Operates in semi-honest 2PC using only the public context without access to
-    the secret key. Evaluates BFVTensor.mm(W) in native C++ and masks the result
-    with uniformly random additive shares r in [0, t // 4).
-    """
+    """INSECURE TOY server: evaluates BFVTensor.mm(W) and subtracts a uniform mask r in Z_t."""
 
     def __init__(
         self,
         weight_matrix: np.ndarray,
         public_context: Union[bytes, Any],
         params: Optional[SEALParams] = None,
+        allow_insecure_toy: bool = False,
     ):
-        if not is_seal_available():
-            raise RuntimeError("tenseal is required for SEALLinearServer but is not available.")
+        _check_toy(allow_insecure_toy)
         import tenseal as ts
 
         self.params = params or SEALParams()
-        if isinstance(public_context, bytes):
-            self.ctx = ts.context_from(public_context)
-        else:
-            self.ctx = public_context
-
+        self.ctx = ts.context_from(public_context) if isinstance(public_context, bytes) else public_context
         w_arr = np.asarray(weight_matrix, dtype=np.int64)
         if w_arr.ndim == 1:
             w_arr = w_arr[:, None]
         self.W = w_arr
-        self.rng = np.random.default_rng(self.params.seed)
 
     def evaluate_linear(
         self,
@@ -133,48 +131,44 @@ class SEALLinearServer:
         is_1d: bool = False,
         server_x_share: Optional[np.ndarray] = None,
     ) -> Tuple[bytes, np.ndarray]:
-        """Evaluates homomorphic matrix multiplication in C++ and applies additive share mask.
-
-        If `server_x_share` (z_1) is provided, homomorphically incorporates (z_1 @ W) into the
-        masked ciphertext so that Dec(res) + server_shares == (z_0 + z_1) @ W (mod t).
-        """
+        """Returns (Enc(x_0 W + x_1 W - r), r) with r uniform in Z_t (shares mod t)."""
         import tenseal as ts
 
-        client_tensor = ts.bfv_tensor_from(self.ctx, client_ct_bytes)
-        res = client_tensor.mm(self.W)
-        shape = res.shape
         t = self.params.plain_modulus
-        bound = max(1, t // 4)
-        server_shares = self.rng.integers(-bound, bound, size=shape, dtype=np.int64)
+        client_tensor = ts.bfv_tensor_from(self.ctx, client_ct_bytes)
+        res = client_tensor.mm(self.W % t)
+        shape = tuple(res.shape)
+        n = int(np.prod(shape))
+        r = np.array([secrets.randbelow(t) for _ in range(n)], dtype=np.int64).reshape(shape)
         if server_x_share is not None:
-            x1_arr = np.asarray(server_x_share, dtype=np.int64) % t
-            if x1_arr.ndim == 1:
-                x1_arr = x1_arr[None, :]
-            y1_mod_t = (x1_arr @ self.W) % t
-            mask_offset = ((server_shares - y1_mod_t) % t).tolist()
-            res.sub_(mask_offset)
+            x1 = np.asarray(server_x_share, dtype=object) % t
+            if x1.ndim == 1:
+                x1 = x1[None, :]
+            y1 = np.asarray((x1 @ (self.W.astype(object) % t)) % t, dtype=np.int64)
         else:
-            res.sub_(server_shares.tolist())
-        if is_1d and len(server_shares) == 1:
-            server_shares = server_shares[0]
-        return res.serialize(), server_shares
+            y1 = np.zeros(shape, dtype=np.int64)
+        offset = ((r - y1) % t).tolist()
+        res.sub_(offset)
+        if is_1d and shape[0] == 1:
+            r = r[0]
+        return res.serialize(), r
 
 
 _CACHED_CLIENT: Optional[SEALLinearClient] = None
-_CACHED_SERVER_CTX: Optional[Tuple[Any, SEALParams]] = None
 
 
-def get_or_create_client(params: Optional[SEALParams] = None) -> SEALLinearClient:
-    """Returns a cached SEALLinearClient instance matching params, or creates a new one."""
+def get_or_create_client(
+    params: Optional[SEALParams] = None, allow_insecure_toy: bool = False
+) -> SEALLinearClient:
+    """Returns a cached toy client matching params, or creates a new one."""
     global _CACHED_CLIENT
     params = params or SEALParams()
     if _CACHED_CLIENT is None or _CACHED_CLIENT.params != params:
-        _CACHED_CLIENT = SEALLinearClient(params)
+        _CACHED_CLIENT = SEALLinearClient(params, allow_insecure_toy=allow_insecure_toy)
     return _CACHED_CLIENT
 
 
 def clear_seal_cache() -> None:
-    """Clears cached client and server SEAL contexts."""
-    global _CACHED_CLIENT, _CACHED_SERVER_CTX
+    """Clears the cached toy client."""
+    global _CACHED_CLIENT
     _CACHED_CLIENT = None
-    _CACHED_SERVER_CTX = None
