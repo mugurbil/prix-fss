@@ -1,0 +1,290 @@
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Tests for the third-party baseline harness in baselines/ (audit 2027, work package 'baselines').
+
+Fast, CPU-only, no MPC: subset selection, result schema, SIGMA weight-export layout, SIGMA log
+parser, script syntax, and a pin of upstream SHAFT's trig-triple behaviour (audit finding #18).
+Tests that need the Hugging Face cache or the untracked third_party clones skip when absent.
+"""
+
+import json
+import os
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BASELINES = os.path.join(ROOT, "baselines")
+sys.path.insert(0, os.path.join(BASELINES, "common"))
+sys.path.insert(0, os.path.join(BASELINES, "sigma"))
+
+import glue_task as gt  # noqa: E402
+
+
+def _hf_cached(task):
+    try:
+        gt.split_path(task)
+        gt.resolve_model_dir(gt.GLUE_MODELS[gt.TASK_TO_MODEL[task]][0])
+        return True
+    except FileNotFoundError:
+        return False
+
+
+# ---------------------------------------------------------------------------------------------
+# subset selection
+# ---------------------------------------------------------------------------------------------
+LABELS = [0] * 70 + [1] * 20 + [2] * 10
+
+
+def test_head_subset():
+    assert gt.select_subset(LABELS, "head", 5) == [0, 1, 2, 3, 4]
+
+
+@pytest.mark.parametrize("n", [0, 100, 1000])
+@pytest.mark.parametrize("method", gt.SUBSET_METHODS)
+def test_full_split_when_n_large(method, n):
+    assert gt.select_subset(LABELS, method, n, seed=3) == list(range(len(LABELS)))
+
+
+def test_random_subset_deterministic_sorted_unique():
+    a = gt.select_subset(LABELS, "random", 17, seed=1)
+    assert a == gt.select_subset(LABELS, "random", 17, seed=1)
+    assert a != gt.select_subset(LABELS, "random", 17, seed=2)
+    assert a == sorted(set(a)) and len(a) == 17 and all(0 <= i < 100 for i in a)
+
+
+def test_stratified_quota_proportional():
+    idx = gt.select_subset(LABELS, "stratified", 20, seed=0)
+    hist = np.bincount([LABELS[i] for i in idx], minlength=3).tolist()
+    assert hist == [14, 4, 2] and idx == sorted(set(idx))
+    # largest-remainder rounding keeps the total exact
+    idx = gt.select_subset(LABELS, "stratified", 7, seed=0)
+    assert len(idx) == 7
+    assert idx == gt.select_subset(LABELS, "stratified", 7, seed=0)
+
+
+def test_unknown_method_rejected():
+    with pytest.raises(ValueError):
+        gt.select_subset(LABELS, "first", 3)
+
+
+@pytest.mark.skipif(not _hf_cached("sst2"), reason="SetFit/sst2 not in HF cache")
+def test_committed_subset_files_reproduce():
+    for name in sorted(os.listdir(gt.SUBSET_DIR)):
+        sub = gt.load_subset(os.path.join(gt.SUBSET_DIR, name))  # also checks split sha256
+        if not _hf_cached(sub["task"]):
+            continue
+        method = sub["method"]
+        n = 0 if sub["n"] >= sub["split_size"] else sub["n"]
+        again = gt.make_subset(sub["task"], method, n, sub["seed"] or 0)
+        assert again["indices"] == sub["indices"], name
+        assert again["labels"] == sub["labels"], name
+        assert again["name"] + ".json" == name
+
+
+@pytest.mark.skipif(not _hf_cached("sst2"), reason="SST-2 checkpoint/data not in HF cache")
+def test_token_digest_matches_prix_tokenization():
+    """The digest drivers check is the one PriX's benchmark_glue tokenization produces."""
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    from transformers import AutoTokenizer
+
+    sub = gt.load_subset("sst2_head_n4")
+    tok = AutoTokenizer.from_pretrained(gt.resolve_model_dir("textattack/bert-base-uncased-SST-2"))
+    a, b, _ = gt.subset_texts(sub)
+    for L in (64, 128):
+        enc = tok(a, padding="max_length", truncation=True, max_length=L, return_tensors="pt")  # == benchmark_glue
+        d = gt.token_digest(enc["input_ids"].numpy(), enc["token_type_ids"].numpy(), enc["attention_mask"].numpy())
+        assert d == sub["token_sha256"][str(L)]
+        assert gt.check_token_digest(sub, L, *gt.tokenize(tok, a, b, L))
+
+
+# ---------------------------------------------------------------------------------------------
+# result schema
+# ---------------------------------------------------------------------------------------------
+BENCHMARK_GLUE_KEYS = {
+    "n_samples", "batch_size", "plaintext_acc", "task_acc", "acc_delta", "agreement", "finite_frac", "logit_mae",
+    "logit_nmae", "logit_max_err", "layer_mae", "layer_nmae", "total_time_s", "time_per_sample_s",
+    "rounds_per_batch", "online_bytes_1p_batch", "online_mb_per_sample", "plaintext_rel_err", "norm_prescale_bits",
+    "plaintext_f1", "task_f1",
+}
+
+
+def test_compute_result_schema_and_values():
+    plain = np.array([[2.0, -1.0], [-1.0, 3.0], [0.5, 0.0], [0.0, 1.0]])
+    mpc = plain + np.array([[0.1, 0.0], [0.0, -0.1], [-1.0, 0.0], [0.0, 0.0]])  # flips example 2
+    labels = np.array([0, 1, 1, 1])
+    r = gt.compute_result(mpc, plain, labels, indices=[5, 6, 7, 8], total_time_s=8.0, per_example_time_s=[2] * 4)
+    assert BENCHMARK_GLUE_KEYS <= set(r)
+    assert r["plaintext_acc"] == 0.75 and r["task_acc"] == 1.0 and r["agreement"] == 0.75
+    assert r["time_per_sample_s"] == 2.0 and r["indices"] == [5, 6, 7, 8]
+    assert np.isclose(r["logit_mae"], 1.2 / 8)
+    lo, hi = r["agreement_ci95"]
+    assert lo < 0.75 < hi
+    json.dumps(r)  # serialisable
+
+
+def test_non_finite_logits():
+    plain = np.array([[1.0, 0.0], [0.0, 1.0]])
+    mpc = np.array([[np.nan, 0.0], [0.0, 1.0]])
+    r = gt.compute_result(mpc, plain, [0, 1], indices=[0, 1], total_time_s=1.0)
+    assert r["finite_frac"] == 0.5 and np.isnan(r["logit_mae"]) and r["mpc_preds"][0] == -1
+
+
+def test_mnli_label_perm_matches_prix():
+    """PriX permutes classifier rows by (1, 2, 0); permuting output logits is identical."""
+    sys.path.insert(0, ROOT)
+    from examples.llms.models.hf_weights import GLUE_MODELS as PRIX_MODELS
+
+    for k, v in gt.GLUE_MODELS.items():
+        assert PRIX_MODELS[k] == v
+    W, bias, h = np.random.randn(3, 8), np.random.randn(3), np.random.randn(2, 8)
+    perm = list(gt.GLUE_MODELS["bert_base_mnli"][3])
+    np.testing.assert_allclose(gt.apply_label_perm(h @ W.T + bias, "bert_base_mnli"), h @ W[perm].T + bias[perm])
+
+
+def test_write_result_layout(tmp_path):
+    sub = {"name": "sst2_head_n4", "method": "head", "n": 4, "seed": None, "split_size": 872, "split_sha256": "x"}
+    out = tmp_path / "r.json"
+    tag = gt.write_result(str(out), "bert_base_sst2", sub, 64, "shaft_ttp_mpc", {"task_acc": 1.0})
+    assert tag == "bert_base_sst2_n4_s64"  # == benchmark_glue tag for head subsets
+    gt.write_result(str(out), "bert_base_sst2", sub, 64, "puma_puma_sim", {"task_acc": 0.5})
+    doc = json.loads(out.read_text())
+    assert set(doc["runs"][tag]["variants"]) == {"shaft_ttp_mpc", "puma_puma_sim"}
+    sub2 = dict(sub, method="stratified", seed=0, n=100, name="x")
+    assert gt.run_tag("bert_base_mnli", sub2, 128) == "bert_base_mnli_stratified_n100_seed0_s128"
+
+
+# ---------------------------------------------------------------------------------------------
+# SIGMA weight export
+# ---------------------------------------------------------------------------------------------
+def test_sigma_export_layout_roundtrip_and_forward(tmp_path):
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    pytest.importorskip("scipy")
+    import export_sigma_weights as ex
+
+    d, nl, nh = 32, 2, 4
+    cfg = transformers.BertConfig(vocab_size=50, hidden_size=d, num_hidden_layers=nl, num_attention_heads=nh,
+                                  intermediate_size=4 * d, max_position_embeddings=16, num_labels=3)
+    torch.manual_seed(0)
+    model = transformers.BertForSequenceClassification(cfg).eval()
+    sd = {k: v.detach().numpy() for k, v in model.state_dict().items()}
+    path = tmp_path / "w.dat"
+    with open(path, "wb") as f:
+        for _, a in ex.sytorch_layout(sd, n_layers=nl):
+            f.write(np.ascontiguousarray(a, dtype="<f4").tobytes())
+    w = ex.read_layout(str(path), n_layers=nl, d=d, ff=4 * d)
+    ids = torch.randint(0, 50, (1, 8))
+    tt = torch.zeros_like(ids)
+    with torch.no_grad():
+        e = model.bert.embeddings
+        raw = (e.word_embeddings(ids) + e.position_embeddings(torch.arange(8)[None]) + e.token_type_embeddings(tt))[0]
+        ref = model(input_ids=ids, token_type_ids=tt, attention_mask=torch.ones_like(ids)).logits.numpy()[0]
+    h = ex.sigma_bert_forward(w, raw.numpy().astype(np.float64), n_layers=nl, n_heads=nh)
+    head = {"pooler_W": sd["bert.pooler.dense.weight"].T, "pooler_b": sd["bert.pooler.dense.bias"],
+            "cls_W": sd["classifier.weight"].T, "cls_b": sd["classifier.bias"]}
+    np.testing.assert_allclose(ex.head_logits(head, h[0]), ref, rtol=1e-4, atol=1e-5)
+    with pytest.raises(ValueError):
+        ex.read_layout(str(path), n_layers=nl + 1, d=d, ff=4 * d)
+
+
+def test_sigma_log_parser(tmp_path):
+    import parse_sigma_logs as p
+
+    for r in range(2):
+        for party in (0, 1):
+            dd = tmp_path / f"rep{r}" / f"P{party}"
+            dd.mkdir(parents=True)
+            (dd / "dealer.txt").write_text("Total time=5000000 us\nKey size=21474836480 B (20.000000 GB)\n")
+            (dd / "evaluator.txt").write_text(
+                f"Total time={(1500000 + 100000 * r + party)} us\nComm time=400000 us\nTransfer time=1 us\n"
+                "MHA time=2 us\nMatmul time=3 us\nTruncate time=4 us\nGelu time=5 us\nSoftmax time=6 us\n"
+                "Layernorm time=7 us\n\nTotal Comm=1073741824 B (1.000000 GB)\nGelu Comm=10 B (0.0 GB)\n"
+                "Softmax Comm=20 B (0.0 GB)\nLayernorm Comm=30 B (0.0 GB)\n")
+    out = tmp_path / "s.json"
+    p.main(["--run-dir", str(tmp_path), "--out", str(out)])
+    v = json.loads(out.read_text())["runs"]["bert-base_s128"]["variants"]["sigma_official"]
+    assert v["n_reps"] == 2
+    assert v["online_time_s_reps"] == [1.500001, 1.600001]
+    assert v["key_size_bytes_P0"] == 21474836480 and v["online_comm_bytes_P0"] == 1073741824
+    assert v["softmax_comm_bytes_median_P0"] == 20 and v["layernorm_time_s_median_P0"] == 7e-6
+
+
+# ---------------------------------------------------------------------------------------------
+# scripts
+# ---------------------------------------------------------------------------------------------
+def _files(ext):
+    for dp, dn, fn in os.walk(BASELINES):
+        dn[:] = [x for x in dn if x not in ("third_party", "runs", "__pycache__")]
+        for f in fn:
+            if f.endswith(ext):
+                yield os.path.join(dp, f)
+
+
+def test_shell_scripts_parse():
+    sh = list(_files(".sh"))
+    assert len(sh) >= 4
+    for f in sh:
+        subprocess.run(["bash", "-n", f], check=True)
+
+
+def test_python_scripts_compile():
+    py = list(_files(".py"))
+    assert len(py) >= 6
+    for f in py:
+        with open(f) as fh:
+            compile(fh.read(), f, "exec")
+
+
+def test_launch_sigma_dry_run():
+    r = subprocess.run(["bash", os.path.join(BASELINES, "sigma", "launch_sigma.sh"), "--party", "both",
+                        "--seq-len", "128", "--reps", "1", "--threads", "4", "--dry-run", "--out", "/nonexistent/x"],
+                       capture_output=True, text=True, check=True)
+    assert "./sigma bert-base 128 0 127.0.0.1 4" in r.stdout and "./sigma bert-base 128 1 127.0.0.1 4" in r.stdout
+    bad = subprocess.run(["bash", os.path.join(BASELINES, "sigma", "launch_sigma.sh"), "--seq-len", "100",
+                          "--dry-run"], capture_output=True, text=True)
+    assert bad.returncode != 0
+
+
+# ---------------------------------------------------------------------------------------------
+# audit finding #18: upstream SHAFT trig triple (pin)
+# ---------------------------------------------------------------------------------------------
+SHAFT = os.path.join(BASELINES, "third_party", "shaft", "crypten")
+
+
+@pytest.mark.skipif(not os.path.isdir(SHAFT), reason="SHAFT clone not present (run baselines/shaft/setup.sh)")
+def test_upstream_shaft_trig_triple_is_real_valued_in_one_period():
+    """Upstream SHAFT draws t ~ U[0, period) as a real number and opens (x - t) without a modular
+    reduction, exactly like the CrypTen shim in benchmark_prix_vs_crypten.py."""
+    tfp = open(os.path.join(SHAFT, "mpc", "provider", "tfp_provider.py")).read()
+    ttp = open(os.path.join(SHAFT, "mpc", "provider", "ttp_provider.py")).read()
+    approx = open(os.path.join(SHAFT, "common", "functions", "approximations.py")).read()
+    assert "t = torch.rand(size, device=device) * period" in tfp
+    assert "t = torch.rand(size, device=self.device) * period" in ttp
+    body = approx[approx.index("def _fourier_series"):approx.index("def erf")]
+    assert "delta = self - t" in body and "delta.get_plain_text()" in body
+    assert "%" not in body.split("delta = self - t")[1].split("get_plain_text")[0]
+
+
+def test_one_period_mask_leaks_input_range():
+    """Why #18 matters: with t ~ U[0, P) the opened delta = x - t lies in (x - P, x], so delta
+    bounds x to one period, and inputs more than P apart are perfectly distinguishable."""
+    rng = np.random.default_rng(0)
+    P = 16.0
+    t = rng.uniform(0, P, 100000)
+    for x in (-20.0, 3.0, 40.0):
+        delta = x - t
+        assert np.all((delta > x - P) & (delta <= x))
+    d1, d2 = 0.0 - t, (P + 1.0) - rng.uniform(0, P, 100000)
+    assert d1.max() < d2.min()  # disjoint supports
+    # a mask uniform over the ring (here mod P after scaling) would hide x mod P completely
+    k = 16
+    xs = np.array([0, 5, 2**k - 1], dtype=np.int64)
+    tr = rng.integers(0, 2**k, (3, 100000))
+    for row in (xs[:, None] - tr) % 2**k:
+        assert abs(row.mean() / 2**k - 0.5) < 0.01
