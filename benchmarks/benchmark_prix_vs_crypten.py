@@ -584,6 +584,12 @@ def _install_shaft_into_curl():
         TupleProvider.TRACEABLE_FUNCTIONS.append("generate_trig_triple")
 
     def generate_trig_triple(self, size, period, terms, device=None):
+        # Verbatim port of upstream andeskyl/SHAFT crypten/mpc/provider/tfp_provider.py (checked
+        # 2026-10-31). NOTE (audit 2027, finding #18): upstream draws t uniformly from [0, period)
+        # only and `_fourier_series` opens x - t, so x is revealed up to one period. A secure
+        # variant (t uniform over the ring, period * 2^f a power of two, open (x - t) mod period, as
+        # in PriX's own `shaft` mode) has the same online cost, so the baseline's timings stand,
+        # but this baseline is NOT a secure execution.
         t = torch.rand(size, device=device) * period
         k = [i * 2 * math.pi / period for i in range(1, terms + 1)]
         t_k = torch.stack([i * t for i in k])
