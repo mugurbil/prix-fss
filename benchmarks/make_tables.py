@@ -507,7 +507,7 @@ def fss_tables(d, d_online=None):
     )
     write(os.path.join(TABLES, "fss_bert_base.tex"), tabular("lrrrrrrr", fss_header + "\n".join(tex_rows) + "\n"))
     # docs/benchmarks.md block
-    desc = {"default": "Wave bior(5,3) FSS tables + SIGMA Truncate-Reduce + `[EGK+20]`", "wave_det": "2-round Wave (Grotto DPF + DCF)",
+    desc = {"default": "first-order spline FSS tables + SIGMA Truncate-Reduce + `[EGK+20]`", "wave_det": "2-round Wave (Grotto DPF + DCF)",
             "wave_sigma_tr": "Wave tables, SIGMA Truncate-Reduce indexing (3 rounds)", "wave_prob": "Wave tables, probabilistic indexing",
             "sigma": "SIGMA 0th-order Haar FSS LUTs", "sigma_ext": "SIGMA with the default preset's LayerNorm domain",
             "curl": "Curl wavelet LUTs (one-hot) + `[EGK+20]`", "shaft": "SHAFT Fourier activations + ODE Softmax"}

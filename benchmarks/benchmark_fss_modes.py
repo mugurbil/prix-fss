@@ -9,13 +9,13 @@
 FSS / wavelet-LUT mode benchmark for PriX on CPU or GPU (2 parties, simulated TFP dealer).
 
 Compares, on identical inputs:
-  default       mode="default"                             Wave bior(5,3) 32-knot tables + SIGMA TR indexing + EGK, 48-bit comparisons
-  wave_det      mode="wave"  lut_indexing="wave"       2-rd bior(5,3) LUT, (J+j)-level Grotto DPF + j-level DCF
-  wave_sigma_tr mode="wave"  lut_indexing="sigma"      3-rd bior(5,3) LUT, SIGMA 1-rd TR (j-level DCF) + J-level DPF
-  wave_prob     mode="wave"  lut_indexing="wave_prob"  2-rd bior(5,3) LUT, local prob. split + J-level DPF
+  default       mode="default"                             first-order Chebyshev-node spline tables + SIGMA TR indexing + EGK, 48-bit comparisons
+  wave_det      mode="wave"  lut_indexing="wave"       2-rd bior2.2 (pywt) LUT, (J+j)-level Grotto DPF + j-level DCF
+  wave_sigma_tr mode="wave"  lut_indexing="sigma"      3-rd bior2.2 (pywt) LUT, SIGMA 1-rd TR (j-level DCF) + J-level DPF
+  wave_prob     mode="wave"  lut_indexing="wave_prob"  2-rd bior2.2 (pywt) LUT, local prob. split + J-level DPF
   sigma         mode="sigma"                               SIGMA (PoPETs'24) 0th-order Haar LUT protocols
   sigma_ext     mode="sigma" + range-extended inv_sqrt     same, with the default preset's LayerNorm domain (range vs. protocol)
-  curl          mode="curl"                                Curl 4-rd bior(5,3) LUTs (pre-expanded one-hot + EGK trunc)
+  curl          mode="curl"                                Curl 4-rd bior2.2 (pywt) LUTs (pre-expanded one-hot + EGK trunc)
   shaft         mode="shaft"                               SHAFT Fourier activations + ODE softmax
 
 For every benchmark we report (medians over --repeats timed runs after one untimed warm-up, with
@@ -84,7 +84,7 @@ import provenance  # noqa: E402
 
 VARIANTS = {
     # key: (mode, lut_indexing, truncation, title)
-    "default": ("default", None, None, 'PriX default (Wave bior(5,3) J=5 + SIGMA TR + EGK, tail-safe GeLU/SiLU, fss_bits=48)'),
+    "default": ("default", None, None, 'PriX default (first-order spline LUTs J=5 + SIGMA TR + EGK, tail-safe GeLU/SiLU, fss_bits=48)'),
     "wave_det": ("wave", "wave", "egk", 'Wave (2-rd Grotto DPF+DCF, lut_indexing="wave")'),
     "wave_sigma_tr": ("wave", "sigma", "egk", 'Wave + SIGMA TR (3-rd, lut_indexing="sigma")'),
     "wave_prob": ("wave", "wave_prob", "egk", 'Wave-Prob (2-rd, lut_indexing="wave_prob")'),

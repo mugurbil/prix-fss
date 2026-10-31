@@ -114,7 +114,7 @@ mpc:
   fss_prg: "auto"          # PRG for DPF/DCF trees (128-bit seeds): auto (aes128-ni on CPU with AES-NI, else chacha<fss_prg_rounds>) | aes128-ni (fixed-key AES MMO) | chacha | chacha8 | chacha12 | chacha20 | splitmix64 (NOT a PRG; needs allow_insecure_prng)
   fss_prg_rounds: 12       # ChaCha rounds when fss_prg resolves to chacha (8 | 12 | 20)
   protocol: "fss"
-  fss_bits: 64
+  fss_bits: 64   # deliberate: full 64-bit FSS comparisons (exact for every share value). SIGMA itself uses n = 50 (preset sigma_paper); sigma_ext_fss48 uses 48
 nn:
   dpsmpc:
     protocol: "layer_estimation"

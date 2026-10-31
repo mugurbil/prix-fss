@@ -204,9 +204,9 @@ def _apply_overrides(overrides):
 def set_mode(mode, device=None, overrides=None):
     """
     Switch PriX's MPC approximation backend in one line:
-      - 'default': Wave bior(5,3) FSS Wavelet LUTs with SIGMA's 1-round Truncate-Reduce indexing + EGK product truncation (fastest secure preset)
+      - 'default': first-order Chebyshev-node spline FSS LUTs with SIGMA's 1-round Truncate-Reduce indexing + EGK product truncation (fastest secure preset)
       - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot) + EGK truncation
-      - 'wave': Wave (PoPETs 2025) 2-round FSS Wavelet Look-Up Tables (bior(5,3) + deterministic DPF/DCF truncation + Beaver 8-tuple)
+      - 'wave': Wave (PoPETs 2025) 2-round FSS Wavelet Look-Up Tables (PyWavelets bior2.2 + deterministic DPF/DCF truncation + Beaver 8-tuple)
       - 'sigma' / 'fss': SIGMA Function Secret Sharing (DPF/DCF comparisons, bit-packed B2A, static-weight correlations, 0th-order Haar FSS LUTs)
       - 'poly': PUMA / Nimbus piecewise low-degree polynomials (no LUTs)
       - 'shaft': SHAFT 1-round Fourier activations + constant-round ODE Softmax

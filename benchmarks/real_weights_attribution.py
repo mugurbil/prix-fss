@@ -31,8 +31,11 @@ import provenance  # noqa: E402
 from real_weights import EXTRA_OVERRIDES, _load, worker  # noqa: E402
 
 EXT_LN = EXTRA_OVERRIDES["sigma_ext"]  # the sigma_ext LayerNorm (inv_sqrt) settings; see benchmark_fss_modes
+# Curl builds Haar tables as bin means (encoder.haar_sampling: mean); the range-extended LayerNorm's
+# e=20 window is only exact with point samples, so the curl cases sample that one table "left".
+EXT_LN_CURL = {**EXT_LN, "functions.inv_sqrt.haar_sampling": "left"}
 WIDE_CMP = {"mpc.fss_bits": 64}                                   # 64-bit instead of 48-bit FSS comparisons
-WIDE_LN = {"functions.inv_sqrt.range_scales": [24, 16, 8, 0]}       # inv_sqrt windows shifted 4 bits lower
+WIDE_LN = {"functions.inv_sqrt.range_scales": [24, 16, 8, 0]}       # inv_sqrt windows [24,16,8,0] instead of [20,12,6,0]
 GEMMA_CASES = {
     ("gemma3_270m", "default"): {"64-bit comparisons": WIDE_CMP, "LayerNorm range scales [24,16,8,0]": WIDE_LN,
                                  "both (two changes)": {**WIDE_CMP, **WIDE_LN}},
@@ -57,8 +60,8 @@ CASES = {
                                      "gelu LUT-only over a wider table": {"functions.gelu.lut_max_bits": 5, "functions.gelu.bior_size_bits": 7}},
     ("smollm2_135m", "default_lutonly"): {"silu with tails": {"functions.silu.method": "bior"}},
     ("qwen3_06b", "sigma"): {"range-extended LayerNorm": EXT_LN},
-    ("qwen3_06b", "curl"): {"range-extended LayerNorm": EXT_LN},
-    ("vit_b16", "curl"): {"range-extended LayerNorm": EXT_LN},
+    ("qwen3_06b", "curl"): {"range-extended LayerNorm": EXT_LN_CURL},
+    ("vit_b16", "curl"): {"range-extended LayerNorm": EXT_LN_CURL},
     # shaft.yaml / approximations.yaml already use lut_indexing "crypten": the old extra
     # "encoder.lut_indexing": "crypten" override was a no-op and is dropped (one change only)
     ("qwen3_06b", "shaft"): {"range-extended LayerNorm": EXT_LN},
