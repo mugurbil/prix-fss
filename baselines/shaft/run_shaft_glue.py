@@ -17,9 +17,12 @@ ODE softmax, Fourier GELU/erf), with these deliberate changes so the task matche
 * device ``cpu`` (upstream hard-codes ``cuda``);
 * roles: model shared by rank 0 (server), inputs by rank 1 (client) (upstream shares both from
   rank 0; costs are identical);
-* provider: ``--provider TTP`` (default; a separate dealer process == PriX's trusted dealer) or
-  ``TFP`` (upstream default config; rank 0 generates all correlated randomness itself, which is
-  insecure against rank 0 and only a cost model).
+* provider: ``--provider TFP`` (default = upstream config; rank 0 generates all correlated
+  randomness itself, which is insecure against rank 0 and only a cost model) or ``TTP`` (a separate
+  dealer process == PriX's trusted dealer).  Upstream's TTP ``generate_one_hot_pair`` is broken
+  (each party reduces its PRSS share of r mod vocab locally and r is precision-0 while the token
+  ids are fixed-point), so the private embedding returns wrong rows and the logits are garbage;
+  TTP is kept only for cost measurements.
 
 Modes:
   mpc   2 parties (+ TTP dealer) as processes with real (localhost gloo) communication; reports
@@ -56,12 +59,19 @@ def parse_args(argv=None):
     ap.add_argument("--subset", required=True, help="subset name in baselines/subsets or path to a subset json")
     ap.add_argument("--seq-len", type=int, default=64)
     ap.add_argument("--mode", choices=("mpc", "acc"), default="mpc")
-    ap.add_argument("--provider", choices=("TTP", "TFP"), default="TTP")
+    ap.add_argument("--provider", choices=("TFP", "TTP"), default="TFP",
+                    help="TFP (default, upstream config): rank 0 generates correlations (cost model, not secure "
+                         "vs rank 0). TTP: separate dealer process; BROKEN upstream for the private embedding "
+                         "(generate_one_hot_pair reduces each party's share mod vocab separately and mixes "
+                         "precisions, so the lookup index is wrong) -> garbage logits")
     ap.add_argument("--padding", choices=("dynamic", "max_length"), default="dynamic",
                     help="dynamic (default, = upstream run_glue_private.py): each example is run at its own token "
                          "length, no padding; max_length: padded to --seq-len with the HF mask bias replaced by "
                          "--mask-bias (HF uses finfo(float32).min, which overflows CrypTen's fixed point)")
     ap.add_argument("--mask-bias", type=float, default=-1e4)
+    ap.add_argument("--cfg", action="append", default=[], metavar="KEY=JSON",
+                    help="override a SHAFT/CrypTen config value, e.g. --cfg functions.sqrt_nr_iters=10 (repeatable; "
+                         "results are then no longer 'official SHAFT')")
     ap.add_argument("--threads", type=int, default=0, help="torch threads per party (0 = torch default)")
     ap.add_argument("--limit", type=int, default=0, help="only the first K examples of the subset (debug)")
     ap.add_argument("--system-name", default=None, help="variant key in the output (default shaft_<provider>_<mode>)")
@@ -169,7 +179,18 @@ def party_main(args):
         times.append(time.perf_counter() - t1)
         logits.append(out.reshape(-1))
         if args.mode == "mpc" and i == 0:
-            stats_first = dict(ct.get_communication_stats())
+            # crypten.nn.Graph.forward resets the communicator per node and accumulates into
+            # graph-level counters; add the input-sharing / output-opening traffic logged after it.
+            tail = dict(ct.get_communication_stats())
+            g = private_model
+            stats_first = {
+                "rounds": int(g.total_comm_rounds + tail["rounds"]),
+                "bytes": float(g.total_comm_bytes + tail["bytes"]),
+                "breakdown_bytes": {k: float(getattr(g, f"{k}_comm_bytes", 0)) for k in
+                                    ("embedding", "matmul", "softmax", "gelu", "layernorm", "tanh", "other")},
+                "breakdown_rounds": {k: int(getattr(g, f"{k}_comm_rounds", 0)) for k in
+                                     ("embedding", "matmul", "softmax", "gelu", "layernorm", "tanh", "other")},
+            }
         if rank == 0:
             print(f"[shaft] example {i + 1}/{n} idx={data['indices'][i]} {times[-1]:.1f}s logits={out.reshape(-1)}", flush=True)
 
@@ -207,6 +228,7 @@ def party_main(args):
             "padding": args.padding,
             "mask_bias": args.mask_bias if args.padding == "max_length" else None,
             "token_lengths": lengths,
+            "cfg_overrides": args.cfg,
             "setup_time_s": float(t_setup),
             "threads_per_party": args.threads or torch.get_num_threads(),
             "comm_stats_first_example_rank0": stats_first,
@@ -227,6 +249,16 @@ def party_main(args):
     return res
 
 
+def _apply_cfg_overrides(cfg, items):
+    for kv in items or []:
+        k, v = kv.split("=", 1)
+        node = cfg
+        *path, last = k.split(".")
+        for p in path:
+            node = getattr(node, p)
+        setattr(node, last, json.loads(v))
+
+
 def _run_process(rank, world_size, env, args_json):
     """Child entry; mirrors upstream examples/text-classification/multiprocess_launcher.py, but sets
     cfg.mpc.provider *before* crypten.init() (spawned children re-read SHAFT's default config, TFP)."""
@@ -241,6 +273,7 @@ def _run_process(rank, world_size, env, args_json):
 
     cfg.mpc.provider = args.provider
     cfg.cost.estimate_cost = False
+    _apply_cfg_overrides(cfg, args.cfg)
     if args.threads > 0:
         import torch
 
@@ -267,6 +300,7 @@ def main(argv=None):
         os.environ.update({"WORLD_SIZE": "1", "RANK": "0", "DISTRIBUTED_BACKEND": "gloo",
                            "RENDEZVOUS": f"file:///tmp/crypten-rendezvous-{uuid.uuid1()}"})
         cfg.mpc.provider = args.provider
+        _apply_cfg_overrides(cfg, args.cfg)
         cfg.cost.estimate_cost = False  # SHAFT's rank-0 per-forward cost printing
         ct.init()
         party_main(args)

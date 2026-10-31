@@ -288,3 +288,40 @@ def test_one_period_mask_leaks_input_range():
     tr = rng.integers(0, 2**k, (3, 100000))
     for row in (xs[:, None] - tr) % 2**k:
         assert abs(row.mean() / 2**k - 0.5) < 0.01
+
+
+@pytest.mark.skipif(not os.path.isdir(SHAFT), reason="SHAFT clone not present (run baselines/shaft/setup.sh)")
+def test_upstream_shaft_ttp_one_hot_pair_is_inconsistent():
+    """Upstream SHAFT's TTP one-hot pair: each party reduces its PRSS share of r mod vocab locally,
+    the dealer reduces the *sum* mod vocab, so the parties' r and the dealer's one_hot(r) disagree and
+    the private embedding returns wrong rows (observed: garbage logits with --provider TTP)."""
+    ttp = open(os.path.join(SHAFT, "mpc", "provider", "ttp_provider.py")).read()
+    client = ttp[ttp.index("    def generate_one_hot_pair(self, size, length, device=None):"):]
+    assert "generate_random_ring_element(size, generator=generator, device=device) % length" in client[:600]
+    assert "r = self._get_additive_PRSS(size) % length" in ttp
+    rng = np.random.default_rng(0)
+    L = 30522
+    shares = rng.integers(-(2**62), 2**62, (2, 1000), dtype=np.int64)
+    parties = (shares % L).sum(0)
+    dealer = shares.sum(0) % L
+    assert np.mean(parties == dealer) < 0.6
+
+
+def test_crypten_inv_sqrt_nr_domain():
+    """SHAFT/CrypTen LayerNorm: inv_sqrt by 5 NR steps from y0 = 2.2 exp(-x/2 - 0.2) + 0.2 - x/1024.
+    textattack BERT-base LayerNorm inputs have variances in [2.4e-3, 1.5e3] (SST-2 head-4), but the
+    iteration diverges above ~250 and is 35% low at 2.4e-3, which is why the official SHAFT artifact
+    produces garbage logits on this checkpoint (PriX's CrypTen/SHAFT emulation uses a range-extended LN)."""
+    import math
+
+    def nr(x, iters=5):
+        y = 2.2 * math.exp(-(x / 2 + 0.2)) + 0.2 - x / 1024
+        for _ in range(iters):
+            y = y * (3 - x * y * y) / 2
+        return y
+
+    for x in (0.1, 1.0, 10.0, 100.0, 150.0):
+        assert abs(nr(x) * math.sqrt(x) - 1) < 1e-3
+    for x in (500.0, 1000.0, 1500.0):
+        assert not (abs(nr(x) * math.sqrt(x) - 1) < 0.5)
+    assert abs(nr(0.0024) * math.sqrt(0.0024) - 1) > 0.3

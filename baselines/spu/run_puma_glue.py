@@ -19,6 +19,11 @@ this driver reproduces it for PriX's task:
 * checkpoints ``textattack/bert-base-uncased-*`` loaded with ``from_pt=True``; PriX's subset,
   tokenization (``padding=max_length``) and seq_len.
 
+Pitfall fixed here: jax caches traces per Python function object.  Tracing ``bert_logits`` for the
+plaintext reference *before* entering the PUMA patches made SPU's compile reuse that trace, i.e.
+silently run exact GELU (erf) instead of PUMA's — on BERT-base that collapses the logits.  Plaintext
+and SPU therefore use distinct function objects.
+
 Modes:
   sim      (default) 3 SPU parties as threads in one process over SPU's in-memory link
            (``libspu.link.create_mem``), program compiled once and reused for every example.
@@ -117,10 +122,10 @@ def puma_approximations(enabled: bool):
 
 @contextmanager
 def fixed_point_safe_mask(bias: float):
-    """Flax BERT turns the padding mask into an additive bias of ``jnp.finfo(float32).min`` (-3.4e38),
-    which cannot be encoded in SPU's fixed point (FM64, 18 fractional bits: |x| < 2^45) and wraps
-    around the ring, corrupting every padded sequence.  Replace it by ``bias`` (default -1e4: far
-    below PUMA's softmax clip at -14, far inside the ring) in modeling_flax_bert only."""
+    """Optional: replace Flax BERT's additive padding-mask bias ``jnp.finfo(float32).min`` by ``bias``
+    in modeling_flax_bert only.  Not needed in practice (SPU's encoding of the public -3.4e38 constant
+    plus PUMA's clipped softmax gives correct results; verified on SST-2 head-4, seq 64); kept
+    for experiments with other softmax implementations."""
     import types
 
     import jax.numpy as jnp
@@ -153,9 +158,9 @@ def parse_args(argv=None):
     ap.add_argument("--mode", choices=("sim", "nodectl"), default="sim")
     ap.add_argument("--config", default=PUMA_CONFIG, help="SPU 3pc.json (runtime_config + nodes for nodectl)")
     ap.add_argument("--approx", choices=("puma", "spu"), default="puma")
-    ap.add_argument("--mask-bias", type=float, default=-1e4,
-                    help="additive attention-mask bias inside MPC (Flax default -3.4e38 overflows fixed point); "
-                         "0 = keep Flax's value")
+    ap.add_argument("--mask-bias", type=float, default=0.0,
+                    help="replace Flax's additive attention-mask bias (finfo(float32).min) by this value inside "
+                         "MPC; 0 (default) keeps Flax's value, as upstream")
     ap.add_argument("--rt", action="append", default=[], metavar="KEY=JSON",
                     help="override a runtime_config field, e.g. --rt fxp_exp_iters=8 (repeatable)")
     ap.add_argument("--batch-size", type=int, default=1)
@@ -225,6 +230,14 @@ class SimRunner:
 
         flat, _ = jax.tree_util.tree_flatten(args)
         return [self.io.make_shares(np.asarray(x), v) for x, v in zip(flat, self.vis)]
+
+    def reshare_leaves(self, shares, updates):
+        """Copy of ``shares`` with flat leaves {index: new array} re-shared (inputs change per example,
+        the secret-shared parameters are dealt once, as with PUMA's ppd.device('P2') placement)."""
+        out = list(shares)
+        for i, x in updates.items():
+            out[i] = self.io.make_shares(np.asarray(x), self.vis[i])
+        return out
 
     def run(self, shares):
         libspu, spu_api = self.libspu, self.spu_api
@@ -314,13 +327,16 @@ def main(argv=None):
             vis = ("secret", jax.tree_util.tree_map(lambda _: "secret", params), "public", "public")
             runner = SimRunner(rt_cfg, lambda *a: bert_logits(*a), ex, vis, compiler_options())
             print(f"[puma] compiled in {runner.compile_s:.1f}s", flush=True)
-            p_shares = None
+            t_sh = time.perf_counter()
+            base_shares = runner.share(ex)  # parameters shared once
+            share_params_s = time.perf_counter() - t_sh
+            nf = runner.n_flat
             for s in range(0, n, bs):
                 e = min(s + bs, n)
                 pad = bs - (e - s)
                 xb = [np.concatenate([x[s:e], np.repeat(x[e - 1:e], pad, 0)], 0) if pad else x[s:e] for x in (ids, am, tt)]
                 t1 = time.perf_counter()
-                shares = runner.share((xb[0], params, xb[1], xb[2]))
+                shares = runner.reshare_leaves(base_shares, {0: xb[0], nf - 2: xb[1], nf - 1: xb[2]})
                 out, st = runner.run(shares)
                 dt = time.perf_counter() - t1
                 times += [dt / (e - s)] * (e - s)
@@ -328,8 +344,7 @@ def main(argv=None):
                 if stats_first is None:
                     stats_first = st
                 print(f"[puma] examples {s + 1}-{e}/{n} {dt:.1f}s logits={logits[-1].tolist()}", flush=True)
-            del p_shares
-            setup_s = runner.compile_s
+            setup_s = runner.compile_s + share_params_s
         else:
             sys.path.insert(0, SPU_SRC)
             import examples.python.utils.distributed as ppd  # noqa: E402
@@ -379,7 +394,9 @@ def main(argv=None):
             "token_digest_ok": bool(tok_ok),
             "embedding": "private (secret input_ids, SPU secret-index gather)",
             "jax": jax.__version__,
-            "notes": ("sim mode: in-memory links, no network cost; rounds_per_batch = rank-0 link send actions"
+            "notes": ("sim mode: in-memory links, no network cost. SPU's Python link binding exposes no "
+                      "byte/round counters; for communication run with --rt enable_pphlo_profile=true "
+                      "--rt enable_hal_profile=true and read the per-party 'Link details' lines in the log."
                       if args.mode == "sim" else "nodectl mode: localhost links"),
         },
     )
