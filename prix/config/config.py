@@ -75,14 +75,17 @@ class PrixConfig:
         "hybrid_he": "hybrid_he.yaml",  # Hybrid HE-MPC linear evaluation via BFV homomorphic encryption
         "curl": "curl.yaml",
         "wave": "wave.yaml",
+        "wave_ext": "wave_ext.yaml",  # wave + PriX range-extended LayerNorm (attribution)
         "sigma": "sigma.yaml",
         "fss": "sigma.yaml",
+        "sigma_paper": "sigma_paper.yaml",  # SIGMA's published settings (f=12, 50-bit comparisons)
         "poly": "poly.yaml",
-        "puma": "poly.yaml",
+        "puma": "puma.yaml",  # PUMA approximations in 2PC + dealer
         "nimbus": "poly.yaml",
         "shaft": "shaft.yaml",
         "crypten": "approximations.yaml",
         "approximations": "approximations.yaml",
+        "crypten_paper": "crypten_paper.yaml",  # CrypTen defaults incl. CrypTen's softmax
         "fission": "fission.yaml",
     }
 
