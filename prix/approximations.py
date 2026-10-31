@@ -92,11 +92,38 @@ def _fresh_perm_np(n):
     return perm, _invert_permutation(perm)
 
 
+def _fresh_row_perms_np(rows, cols):
+    """
+    One fresh, independent column permutation per row, shape (rows, cols), and its inverse.
+
+    Row-wise Fission ops (layernorm / softmax / log_softmax) only need each row's multiset,
+    so each row gets its own column permutation. A single column permutation shared by every
+    row (as before) let the evaluator line up columns across rows and learn the activation
+    matrix up to one row and one column permutation, e.g. the token Gram matrix X X^T and
+    per-feature statistics (audit 2027 numerics #2).
+    """
+    import prix
+
+    gen = prix.generators.get("global")
+    if gen is None:
+        raise RuntimeError("prix.init() must be called before Fission evaluation")
+    keys = gen.next_uint64((int(rows), int(cols)))
+    perm = np.argsort(keys, axis=1, kind="stable").astype(np.int64)
+    inv = np.argsort(perm, axis=1, kind="stable").astype(np.int64)
+    return perm, inv
+
+
 def permute_reveal_evaluate_share(self, func, **extra):
     """Applies the permute and split reveal technique via Fission EvaluatorClient.
 
     `extra` holds plaintext function parameters (e.g. layernorm `eps`) that are
     forwarded to the evaluator in the request message.
+
+    What the evaluator sees: elementwise functions get the flattened tensor under one
+    uniformly random permutation; row-wise functions get the rows under a random row
+    permutation with an independent random column permutation per row. Values are
+    permuted, not masked: the evaluator learns the multiset of each row (row-wise ops) or of
+    the whole tensor (elementwise ops).
     """
     check_evaluator_supported(func)
     shape = self.size()
@@ -110,8 +137,9 @@ def permute_reveal_evaluate_share(self, func, **extra):
         if func in ("layernorm", "softmax", "log_softmax") and arr_np.ndim > 1:
             flat_np = arr_np.reshape(-1, arr_np.shape[-1])
             perm_np, inv_perm_np = _fresh_perm_np(flat_np.shape[0])
-            col_perm_np, inv_col_perm_np = _fresh_perm_np(flat_np.shape[1])
-            shuffled_np = flat_np[perm_np][:, col_perm_np]
+            col_perm_np, inv_col_perm_np = _fresh_row_perms_np(flat_np.shape[0], flat_np.shape[1])
+            # Row r of the request is input row perm_np[r], with its columns permuted by col_perm_np[r].
+            shuffled_np = np.take_along_axis(flat_np[perm_np], col_perm_np, axis=1)
         else:
             flat_np = arr_np.reshape(-1)
             perm_np, inv_perm_np = _fresh_perm_np(flat_np.shape[0])
@@ -128,7 +156,7 @@ def permute_reveal_evaluate_share(self, func, **extra):
         communicator._put_to_mailbox(eval_rank, shuffled_np)
         _, recv_np = communicator._get_from_mailbox(src=eval_rank)
         if inv_col_perm_np is not None:
-            out_np = recv_np[inv_perm_np][:, inv_col_perm_np].reshape(shape)
+            out_np = np.take_along_axis(np.asarray(recv_np), inv_col_perm_np, axis=1)[inv_perm_np].reshape(shape)
         else:
             out_np = recv_np[inv_perm_np].reshape(shape)
         out = self.shallow_copy()
@@ -138,9 +166,9 @@ def permute_reveal_evaluate_share(self, func, **extra):
 
     if func in ("layernorm", "softmax", "log_softmax") and self.dim() > 1:
         result = self.flatten(0, -2)
-        col_perm_np, inv_col_perm_np = _fresh_perm_np(result.size(-1))
+        col_perm_np, inv_col_perm_np = _fresh_row_perms_np(result.size(0), result.size(-1))
         result = result.shallow_copy()
-        result.share = result.share[:, col_perm_np]
+        result.share = jnp.take_along_axis(result.share, jnp.asarray(col_perm_np), axis=1)
     else:
         result = self.flatten()
         inv_col_perm_np = None
@@ -149,7 +177,7 @@ def permute_reveal_evaluate_share(self, func, **extra):
     result = result.unshuffle(inv_perm)
     if inv_col_perm_np is not None:
         result = result.shallow_copy()
-        result.share = result.share[:, inv_col_perm_np]
+        result.share = jnp.take_along_axis(result.share, jnp.asarray(inv_col_perm_np), axis=1)
     return result.reshape(shape)
 
 
@@ -197,13 +225,19 @@ def _nexp_lut(self, method):
         size_bits = int(round(math.log2(size)))
         if cfg.encoder.lut_indexing == "crypten":
             x = self.div(step) if step > 1 else self.clone()
-        elif cfg.encoder.lut_indexing in ("sigma", "wave", "wave_prob"):
-            if step_bits > 0 and cfg.encoder.lut_indexing == "sigma":
-                # Accounts for the opening round of SIGMA's Truncate-Reduce (the reduction itself is
-                # computed with TruncPr below). Each party sends fresh local randomness, so the
-                # opened value is uniformly random and reveals nothing about the input.
-                _ = comm.get().all_reduce(generate_random_ring_element(self.share.shape, device=self.device))
-            x = self.egk_trunc_pr(62, step_bits) if step_bits > 0 else self.clone()
+        elif (
+            step_bits > 0
+            and cfg.encoder.lut_indexing == "sigma"
+            and comm.get().get_world_size() == 2
+        ):
+            # SIGMA's nExp reduces its input with one Truncate-Reduce (Pi^TR, 1 round, j-level
+            # DCF). TR is exact modulo 2^(64-j); only the low 2*log2(size) bits of x are used
+            # below (as the two LUT indices), so that is enough. Previously this path opened a
+            # dummy random value (an extra round charged to SIGMA) and then ran TruncPr / ARS,
+            # i.e. two rounds for one truncation (audit 2027 numerics #5).
+            from prix import fss
+
+            x = fss.sigma_tr_trunc(self, step_bits)
         else:
             x = self.egk_trunc_pr(62, step_bits) if step_bits > 0 else self.clone()
         d = self < 16
@@ -231,6 +265,82 @@ def _nexp_lut(self, method):
         return check * lut
     else:
         raise ValueError(f"Invalid method {method} given for nexp function")
+
+
+def _puma_exp(self):
+    """
+    PUMA's exp (Dong et al., 2023, Pi_exp): 0 for x < T_exp (`exp.clip_lb`, PUMA: -14), else
+    the limit approximation (1 + x / 2^t)^(2^t) with t = `exp.iterations` (8). Intended for the
+    non-positive softmax logits; the range check is one comparison, batched with nothing.
+    """
+    ecfg = cfg.functions.exp
+    lb = float(getattr(ecfg, "clip_lb", -14.0))
+    iters = int(ecfg.iterations)
+    below = self < lb
+    result = 1 + norm_prescale(self, iters)
+    for _ in range(iters):
+        result = result.square()
+    return result - below * result
+
+
+def _poly_rows(x, rows, consts):
+    """
+    Evaluates several polynomials p_i(x) = consts[i] + sum_j rows[i][j] x^(j+1) that share the
+    powers of x (computed once, as in `polynomial`), with one truncation for all of them.
+    Returns a stacked Array (len(rows), ...).
+    """
+    rows = np.asarray(rows, dtype=np.float64)
+    deg = rows.shape[1]
+    terms = prix.stack([x, x.square()])
+    while terms.size(0) < deg:
+        highest = terms.index_select(0, jnp.asarray([terms.size(0) - 1]))
+        terms = prix.cat([terms, terms * highest])
+    terms = terms[:deg]
+    trunc_method = cfg.encoder.truncation
+    if trunc_method not in ("crypten", "egk"):
+        outs = []
+        for i in range(rows.shape[0]):
+            outs.append(x.polynomial(list(rows[i])) + float(consts[i]))
+        return prix.stack(outs)
+    coeffs_enc = prix.encoder.encode(
+        rows.reshape(rows.shape + (1,) * (terms.dim() - 1)), precision=terms.precision, device=terms.device
+    )
+    res = x.shallow_copy()
+    res.share = jnp.sum(jnp.expand_dims(terms.share, 0) * coeffs_enc, axis=1)
+    res.precision = terms.precision
+    if res.precision > 0:
+        res = res.div_(2 ** res.precision) if trunc_method == "crypten" else res.egk_trunc_pr(62, res.precision)
+    c = jnp.asarray(np.asarray(consts, dtype=np.float64).reshape((-1,) + (1,) * x.dim()))
+    return res + c
+
+
+# PUMA GeLU (Dong et al., 2023, Sec. 4): 0 | F0 on [-4, -1.95) | F1 on [-1.95, 3] | x
+_PUMA_GELU_F0 = (-0.5054031199708174, [-0.42226581151983866, -0.11807612951181953, -0.011034134030615728, 0.0, 0.0, 0.0])
+_PUMA_GELU_F1 = (0.008526321541038084, [0.5, 0.3603292692789629, 0.0, -0.037688200365904236, 0.0, 0.0018067462606141187])
+
+
+def _puma_gelu(self):
+    """PUMA's 4-segment GeLU: one batched comparison (3 thresholds), shared powers x..x^6, one mux."""
+    bits = prix.stack([self + 4.0, self + 1.95, self - 3.0]) < 0  # [x<-4], [x<-1.95], [x<3]
+    polys = _poly_rows(self, [_PUMA_GELU_F0[1], _PUMA_GELU_F1[1]], [_PUMA_GELU_F0[0], _PUMA_GELU_F1[0]])
+    sel = prix.stack([bits[1] - bits[0], bits[2] - bits[1], 1 - bits[2]])
+    return (sel * prix.stack([polys[0], polys[1], self])).sum(0)
+
+
+def _puma_sigmoid(self):
+    """
+    sigma(x) = 1 / (1 + exp(-|x|)) for x >= 0 (1 - that for x < 0), with PUMA's exp and an NR
+    reciprocal on [1, 2]. PUMA does not publish a SiLU/sigmoid polynomial; this is the
+    exp + reciprocal sigmoid of SPU, which PUMA runs on.
+    """
+    ltz = self < 0
+    abs_x = self - 2 * (ltz * self)
+    e = _puma_exp(-abs_x)
+    d = 1 + e  # in [1, 2]
+    w = 1.4571 - 0.5 * d  # (2.9142 - 2 (d/2)) / 2: initial 1/d on [1, 2]
+    for _ in range(3):
+        w = w * (2 - d * w)
+    return w + ltz * (1 - 2 * w)
 
 
 def exp(self):
@@ -264,6 +374,8 @@ def exp(self):
         for _ in range(iters):
             result = result.square()
         return result
+    elif method == "puma":
+        return _puma_exp(self)
     elif method == "poly":
         neg_coeffs = [0.90939454, 0.35179902, 0.06433797, 0.00451738]
         neg_c0 = 0.98636898
@@ -406,6 +518,8 @@ def reciprocal(self, input_in_01=False):
             else:
                 result = 2 * result - result * result * self
         return result
+    elif method == "spu":
+        return _spu_reciprocal(self)
     elif method == "log":
         log_iters = cfg.functions.reciprocal.log_iters
         with cfg.temp_override({"functions.log.iterations": log_iters}):
@@ -414,6 +528,215 @@ def reciprocal(self, input_in_01=False):
         return permute_reveal_evaluate_share(self, "reciprocal")
     else:
         raise ValueError(f"Invalid method {method} given for reciprocal function")
+
+
+def _shl(arr, k):
+    """Multiplies a share by the public power of two 2^k: free (local), no truncation."""
+    return arr.from_shares(arr.share * (1 << k), precision=arr.precision, device=arr.device) if k else arr
+
+
+def _fss_cmp_max_real_bits():
+    """Largest b such that FSS comparisons are exact for |x| < 2^b (real units), or None (Beaver)."""
+    if getattr(cfg.mpc, "protocol", "beaver") != "fss":
+        return None
+    nbits = int(getattr(cfg.mpc, "fss_bits", 64) or 64)
+    return nbits - 2 - int(cfg.encoder.precision_bits)
+
+
+def _range_ext_inv_sqrt(self, kind):
+    """
+    Range-extended 1/sqrt(x) from window tables T_e(v) = 2^(e/2) v^(-1/2) over v in
+    [0, 2^lut_max_bits), evaluated on x * 2^e for e in `range_scales` (one batched LUT call
+    under FSS) and selected with one batched comparison and one Beaver round:
+        y = y_{e_0} + sum_k [x < t_k] (y_{e_{k+1}} - y_{e_k}),  t_k = 2^(lut_max_bits - e_{k+1}).
+    `kind` is "bior" (first-order tables, `bior_scaled`) or "haar" (0th order, `haar_scaled`).
+
+    With `inv_sqrt.saturate` (default True) two more thresholds are added to the *same*
+    batched comparison and two more products to the *same* mux round (no extra round):
+      - x >= 2^(lut_max_bits - e_0): the top window's index would wrap modulo 2^J (to
+        x - 2^lut_max_bits) and return a huge value; the output saturates to T at the top edge.
+      - x < 1 ULP (x <= 0, e.g. a variance pushed negative by truncation error): the lowest
+        window's index would wrap; the output saturates to 1/sqrt(1 ULP) = 2^(f/2).
+    (audit 2027 numerics #11)
+    """
+    icfg = cfg.functions.inv_sqrt
+    f = int(cfg.encoder.precision_bits)
+    luts = LookupTables(self.device)
+    if getattr(icfg, "range_scales", None) is None:
+        raise ValueError("functions.inv_sqrt.range_scales must be set for the range-extended inv_sqrt")
+    scales = sorted(set(int(e) for e in icfg.range_scales))  # ascending e = descending x-windows
+    max_bits = int(icfg.lut_max_bits)
+    size_bits = int(icfg.bior_size_bits if kind == "bior" else icfg.haar_size_bits)
+    truncation = max_bits + f - size_bits
+    evaluate = _eval_bior_lut if kind == "bior" else _eval_haar_lut
+    prefix = "inv_sqrt_bior_s" if kind == "bior" else "inv_sqrt_haar_s"
+    saturate = bool(getattr(icfg, "saturate", True))
+
+    if len(scales) == 1 and not saturate:
+        e = scales[0]
+        return evaluate(_shl(self, e), luts.get_lut(f"{prefix}{e}", self.device), truncation)
+    if len(scales) > 1 and getattr(cfg.mpc, "protocol", "beaver") == "fss":
+        xs = prix.stack([_shl(self, e) for e in scales])
+        tables = jnp.stack([luts.get_lut(f"{prefix}{e}", self.device) for e in scales])
+        ys = evaluate(xs, tables, truncation)  # one batched LUT call, one table per window
+    else:  # one-hot LUTs (Curl-style) take one table per call
+        ys = prix.stack([evaluate(_shl(self, e), luts.get_lut(f"{prefix}{e}", self.device), truncation)
+                         for e in scales])
+
+    K = len(scales)
+    cmp = [self - float(2 ** (max_bits - scales[k + 1])) for k in range(K - 1)]
+    x_hi = float(2 ** (max_bits - scales[0]))
+    if saturate:
+        cmp += [self - x_hi, self - 2.0 ** (-f)]
+    lt = prix.stack(cmp) < 0  # precision-0 selector bits, one batched comparison
+    sel = [lt[k] for k in range(K - 1)]
+    vals = [ys[k + 1] - ys[k] for k in range(K - 1)]
+    if saturate:
+        sel += [1 - lt[K - 1], lt[K]]  # [x >= x_hi], [x < 1 ULP]
+        vals += [x_hi ** -0.5 - ys[0], 2.0 ** (f / 2.0) - ys[K - 1]]
+    return ys[0] + (prix.stack(sel) * prix.stack(vals)).sum(0)
+
+
+def _msb_onehot_normalize(x, kmin, kmax, out_bits, below=False):
+    """
+    MSB-based range normalisation (SPU / SIGMA float style), built from ONE batched comparison:
+    for x in [2^k, 2^(k+1)) (k in [kmin, kmax), real units; the top bucket also takes x >= 2^kmax)
+    returns
+      onehot: stacked precision-0 Array (B, ...) with onehot[b] = 1 for x's bucket,
+      ks:     the bucket exponents (None for the optional `below` bucket x < 2^kmin),
+      t:      floor(x / 2^(k+1) * 2^out_bits) at precision `out_bits`, i.e. the mantissa
+              u = x / 2^(k+1) in [0.5, 1) (0 for the `below` bucket).
+    The scale factor S = sum_b onehot_b * 2^(P - k_b - 1) is a local public combination of the
+    bits, and t = TruncPr(x * S, f + P - out_bits): 1 Beaver round + 1 TruncPr round.
+    Needs kmin >= -f and kmax <= 60 - f (so that x * S < 2^61).
+    """
+    from prix.array import Array, IgnoreEncodings
+
+    f = int(cfg.encoder.precision_bits)
+    if x.precision != f:
+        if x.precision > f:
+            x = x.egk_trunc_pr(62, x.precision - f)
+            x.precision = f
+        else:
+            x = x.clone()
+            x.encode_(f)
+    kmin, kmax = int(kmin), int(kmax)
+    if kmin < -f or kmax > 60 - f or kmax - kmin < 2:
+        raise ValueError(f"MSB normalisation range [{kmin}, {kmax}) unsupported at f={f}")
+    thr = list(range(kmin if below else kmin + 1, kmax))
+    ge = 1 - (prix.stack([x - float(2.0 ** k) for k in thr]) < 0)  # ge[i] = [x >= 2^thr[i]]
+    if len(thr) > 1:
+        onehot = prix.cat([1 - ge[0:1], ge[:-1] - ge[1:], ge[-1:]])
+    else:
+        onehot = prix.cat([1 - ge[0:1], ge[0:1]])
+    ks = ([None] if below else []) + list(range(kmin, kmax))
+    P = kmax
+    weights = np.asarray([0 if k is None else (1 << (P - k - 1)) for k in ks], dtype=np.int64)
+    w = jnp.asarray(weights.reshape((-1,) + (1,) * (onehot.dim() - 1)), dtype=DATATYPE)
+    S = Array.from_shares(jnp.sum(onehot.share * w, axis=0), precision=0, device=x.device)
+    xs = x.clone()
+    with IgnoreEncodings([xs, S]):
+        prod = xs * S
+    t = prod.egk_trunc_pr(62, f + P - int(out_bits))
+    t.precision = int(out_bits)
+    return onehot, ks, t
+
+
+def _onehot_combine(onehot, ks, fn):
+    """Local public combination sum_b onehot_b * fn(k_b) (fn returns Python ints), precision 0."""
+    from prix.array import Array
+
+    coeffs = np.asarray([int(fn(k)) for k in ks], dtype=np.int64)
+    w = jnp.asarray(coeffs.reshape((-1,) + (1,) * (onehot.dim() - 1)), dtype=DATATYPE)
+    return Array.from_shares(jnp.sum(onehot.share * w, axis=0), precision=0, device=onehot.device)
+
+
+def _mul_pow2_factor(r, factor, q):
+    """r (precision f) times a precision-q factor given as a precision-0 Array, back to precision f."""
+    from prix.array import IgnoreEncodings
+
+    f = int(cfg.encoder.precision_bits)
+    rr = r.clone()
+    with IgnoreEncodings([rr, factor]):
+        y = rr * factor
+    y = y.egk_trunc_pr(62, int(q))
+    y.precision = f
+    return y
+
+
+def _float_kmax(default):
+    f = int(cfg.encoder.precision_bits)
+    kmax = builtins.min(int(default), 60 - f)
+    lim = _fss_cmp_max_real_bits()
+    if lim is not None:
+        kmax = builtins.min(kmax, lim)
+    return kmax
+
+
+def _float_lut_inv_sqrt(self):
+    """
+    SIGMA's rsqrt (Gupta et al., PoPETs 2024, Sec. 5): the positive fixed-point input X = x * 2^f
+    is converted to a 13-bit float, a 6-bit exponent e = floor(log2 X) and a 7-bit mantissa
+    m = floor(X / 2^(e-7)) - 2^7, and the index e * 2^7 + m selects a point-sampled 2^13-entry
+    table of rsqrt((2^7 + m) 2^(e-7) / 2^f). Here the exponent/mantissa come from one batched
+    comparison against 2^k plus one Beaver product and one TruncPr (`_msb_onehot_normalize`);
+    SIGMA computes them with its own protocols, so only the accuracy (not the cost) of this
+    step is SIGMA's. Inputs below 1 ULP map to entry 0 (= 2^(f/2)); exponents are limited to
+    the exact range of the comparisons (x < 2^(fss_bits - 2 - f)).
+    """
+    icfg = cfg.functions.inv_sqrt
+    f = int(cfg.encoder.precision_bits)
+    mb = int(getattr(icfg, "mantissa_bits", 7))
+    kmax = _float_kmax(int(getattr(icfg, "float_max_bits", 64 - f)))
+    onehot, ks, t = _msb_onehot_normalize(self, -f, kmax, mb + 1, below=True)
+    base = _onehot_combine(onehot, ks, lambda k: 0 if k is None else (k + f - 1) * (1 << mb))
+    t.precision = 0
+    idx = base + t  # e * 2^mb + m, in [0, 2^(mb + 6))
+    luts = LookupTables(self.device)
+    return _eval_haar_lut(idx, luts.get_lut("inv_sqrt_float", self.device), 0)
+
+
+_SPU_RSQRT_INIT = [2.2229581551902253, -2.045630522738089, 0.8277218000442713]  # u^-1/2 on [0.5, 1), err 7e-3
+
+
+def _spu_inv_sqrt(self):
+    """
+    SPU-style rsqrt (structure of SecretFlow-SPU's fixed-point rsqrt, as used by PUMA):
+    MSB normalisation x = u * 2^(k+1), u in [0.5, 1); a degree-2 polynomial initial guess for
+    u^(-1/2) (Chebyshev fit, max error 7e-3; our coefficients); `spu_iters` Newton steps
+    r <- r (3 - u r^2) / 2; and the exponent correction 2^(-(k+1)/2) (with the sqrt(2) factor
+    for odd k+1) as one product with a high-precision public combination of the MSB bits.
+    Domain [2^-f, 2^spu_max_bits).
+    """
+    icfg = cfg.functions.inv_sqrt
+    f = int(cfg.encoder.precision_bits)
+    kmax = _float_kmax(int(getattr(icfg, "spu_max_bits", 30)))
+    onehot, ks, u = _msb_onehot_normalize(self, -f, kmax, f)
+    r = u.polynomial(_SPU_RSQRT_INIT[1:]) + _SPU_RSQRT_INIT[0]
+    uh = u * 0.5
+    for _ in range(int(getattr(icfg, "spu_iters", 2))):
+        r = r * (1.5 - uh * r.square())
+    q = int(60 - 1.5 * f)
+    factor = _onehot_combine(onehot, ks, lambda k: int(round(2.0 ** (q - (k + 1) / 2.0))))
+    return _mul_pow2_factor(r, factor, q)
+
+
+def _spu_reciprocal(self):
+    """
+    SPU-style reciprocal: MSB normalisation x = u * 2^(k+1), u in [0.5, 1), initial guess
+    2.9142 - 2u, `spu_iters` Newton steps w <- w (2 - u w), times 2^-(k+1). Positive inputs in
+    [2^-f, 2^spu_max_bits).
+    """
+    rcfg = cfg.functions.reciprocal
+    f = int(cfg.encoder.precision_bits)
+    kmax = _float_kmax(int(getattr(rcfg, "spu_max_bits", 30)))
+    onehot, ks, u = _msb_onehot_normalize(self, -f, kmax, f)
+    w = 2.9142 - 2 * u
+    for _ in range(int(getattr(rcfg, "spu_iters", 2))):
+        w = w * (2 - u * w)
+    q = 60 - 2 * f
+    factor = _onehot_combine(onehot, ks, lambda k: int(round(2.0 ** (q - (k + 1)))))
+    return _mul_pow2_factor(w, factor, q)
 
 
 def inv_sqrt(self):
@@ -430,31 +753,8 @@ def inv_sqrt(self):
             )
             return _eval_haar_lut(self, luts.get_lut("inv_sqrt_haar", self.device), truncation)
         elif method == "haar_scaled":
-            # 0th-order piecewise-constant (Haar / DPF step-function, no 1st-order wavelets/slopes)
-            # range-extended 1/sqrt(x) across windows `range_scales` (for SIGMA range-extended baseline).
-            scales = [int(e) for e in getattr(cfg.functions.inv_sqrt, "range_scales", [16, 8, 0])]
-            scales = sorted(set(scales), reverse=True)
-            max_bits = int(cfg.functions.inv_sqrt.lut_max_bits)
-            truncation = max_bits + cfg.encoder.precision_bits - cfg.functions.inv_sqrt.haar_size_bits
-
-            def _shl_haar(arr, k):
-                return arr.from_shares(arr.share * (1 << k), precision=arr.precision, device=arr.device) if k else arr
-
-            if len(scales) == 1:
-                e = scales[0]
-                return _eval_haar_lut(_shl_haar(self, e), luts.get_lut(f"inv_sqrt_haar_s{e}", self.device), truncation)
-            asc = sorted(scales)
-            if getattr(cfg.mpc, "protocol", "beaver") == "fss":
-                xs = prix.stack([_shl_haar(self, e) for e in asc])
-                tables = jnp.stack([luts.get_lut(f"inv_sqrt_haar_s{e}", self.device) for e in asc])  # (K, size)
-                ys = _eval_haar_lut(xs, tables, truncation)
-            else:
-                ys = prix.stack([_eval_haar_lut(_shl_haar(self, e), luts.get_lut(f"inv_sqrt_haar_s{e}", self.device),
-                                                truncation) for e in asc])
-            thresholds = [float(2 ** (max_bits - asc[k + 1])) for k in range(len(asc) - 1)]
-            lt = prix.stack([self - t for t in thresholds]) < 0
-            diffs = prix.stack([ys[k + 1] - ys[k] for k in range(len(asc) - 1)])
-            return ys[0] + (lt * diffs).sum(0)
+            # 0th-order piecewise-constant range-extended 1/sqrt(x) (SIGMA range-extended baseline).
+            return _range_ext_inv_sqrt(self, "haar")
         elif method == "bior":
             truncation = (
                 cfg.functions.inv_sqrt.lut_max_bits
@@ -463,58 +763,31 @@ def inv_sqrt(self):
             )
             return _eval_bior_lut(self, luts.get_lut("inv_sqrt_bior", self.device), truncation)
         elif method == "bior_scaled":
-            # Range-extended 1/sqrt(x) from ONE bior(5,3) table T(v) over [0, 2^lut_max_bits):
-            #   x^{-1/2} = 2^{e/2} * T(2^e x)   for any public e,
-            # so we evaluate the same table (one batched LUT call, identical (J, j) for all copies)
-            # on x * 2^e for e in `range_scales` (descending), each copy covering a 2^e-shifted
-            # window of x, and select obliviously with FSS comparisons against the public
-            # thresholds 2^(lut_max_bits - e_k) that separate consecutive windows:
-            #   y = y_{e_0} + sum_k [x < t_k] * (y_{e_{k+1}} - y_{e_k}),  t_k = 2^(lut_max_bits - e_{k+1}).
-            # Scaling a share by a public power of two is free; the selector bits have precision 0,
-            # so the mux is a single Beaver round with no truncation. Cost: 1 batched LUT on
-            # len(scales) copies + 1 batched comparison (2 rounds) + 1 mux round.
-            scales = [int(e) for e in getattr(cfg.functions.inv_sqrt, "range_scales", [16, 8, 0])]
-            scales = sorted(set(scales), reverse=True)
-            max_bits = int(cfg.functions.inv_sqrt.lut_max_bits)
-            truncation = max_bits + cfg.encoder.precision_bits - cfg.functions.inv_sqrt.bior_size_bits
-            def _shl(arr, k):  # multiply a share by the public power of two 2^k: free, no truncation
-                return arr.from_shares(arr.share * (1 << k), precision=arr.precision, device=arr.device) if k else arr
-
-            if len(scales) == 1:
-                e = scales[0]
-                return _eval_bior_lut(_shl(self, e), luts.get_lut(f"inv_sqrt_bior_s{e}", self.device), truncation)
-            # Ascending order of e means descending x-windows: e_0 = 0 covers the largest x.
-            asc = sorted(scales)  # e.g. [0, 8, 16]
-            if getattr(cfg.mpc, "protocol", "beaver") == "fss":
-                xs = prix.stack([_shl(self, e) for e in asc])
-                tables = jnp.stack([luts.get_lut(f"inv_sqrt_bior_s{e}", self.device) for e in asc])  # (K, 2, size)
-                ys = _eval_bior_lut(xs, tables, truncation)  # one batched LUT call, one table per window
-            else:  # one-hot LUTs (Curl-style) take one table per call
-                ys = prix.stack([_eval_bior_lut(_shl(self, e), luts.get_lut(f"inv_sqrt_bior_s{e}", self.device),
-                                                truncation) for e in asc])
-            thresholds = [float(2 ** (max_bits - asc[k + 1])) for k in range(len(asc) - 1)]
-            lt = prix.stack([self - t for t in thresholds]) < 0  # [x < t_k], precision 0
-            diffs = prix.stack([ys[k + 1] - ys[k] for k in range(len(asc) - 1)])
-            return ys[0] + (lt * diffs).sum(0)
+            # Range-extended 1/sqrt(x) from first-order window tables, x^{-1/2} = 2^{e/2} T(2^e x):
+            # 1 batched LUT on len(scales) copies + 1 batched comparison + 1 mux round.
+            return _range_ext_inv_sqrt(self, "bior")
         elif method == "tailored_haar":
-            truncation_0 = (
-                cfg.functions.inv_sqrt.tailored_0_lut_max_bits
-                + cfg.encoder.precision_bits
-                - cfg.functions.inv_sqrt.tailored_0_haar_size_bits
-            )
-            truncation_1 = (
-                cfg.functions.inv_sqrt.tailored_1_lut_max_bits
-                + cfg.encoder.precision_bits
-                - cfg.functions.inv_sqrt.tailored_1_haar_size_bits
-            )
-            y_0 = _eval_haar_lut(
-                self, luts.get_lut("inv_sqrt_tailored_haar_0", self.device), truncation_0
-            )
-            y_1 = _eval_haar_lut(
-                self, luts.get_lut("inv_sqrt_tailored_haar_1", self.device), truncation_1
-            )
-            b = self < 1
-            return b * y_0 + (1 - b) * y_1
+            icfg = cfg.functions.inv_sqrt
+            f = int(cfg.encoder.precision_bits)
+            truncation_0 = icfg.tailored_0_lut_max_bits + f - icfg.tailored_0_haar_size_bits
+            truncation_1 = icfg.tailored_1_lut_max_bits + f - icfg.tailored_1_haar_size_bits
+            y_0 = _eval_haar_lut(self, luts.get_lut("inv_sqrt_tailored_haar_0", self.device), truncation_0)
+            y_1 = _eval_haar_lut(self, luts.get_lut("inv_sqrt_tailored_haar_1", self.device), truncation_1)
+            x_mid = float(2 ** int(icfg.tailored_0_lut_max_bits))
+            if not bool(getattr(icfg, "saturate", True)):
+                b = self < x_mid
+                return b * y_0 + (1 - b) * y_1
+            # Same batched comparison / mux round, plus saturation for x >= 2^tailored_1_lut_max_bits
+            # (the table index would wrap) and x < 1 ULP (audit 2027 numerics #11).
+            x_hi = float(2 ** int(icfg.tailored_1_lut_max_bits))
+            bits = prix.stack([self - x_mid, self - x_hi, self - 2.0 ** (-f)]) < 0
+            sel = prix.stack([bits[0], 1 - bits[1], bits[2]])
+            vals = prix.stack([y_0 - y_1, x_hi ** -0.5 - y_1, 2.0 ** (f / 2.0) - y_0])
+            return y_1 + (sel * vals).sum(0)
+    elif method == "float_lut":
+        return _float_lut_inv_sqrt(self)
+    elif method == "spu":
+        return _spu_inv_sqrt(self)
     elif method == "NR":
         # Prefer inv_sqrt-specific NR settings; fall back to the shared sqrt ones.
         initial = getattr(cfg.functions.inv_sqrt, "nr_initial", cfg.functions.sqrt.nr_initial)
@@ -982,8 +1255,13 @@ def erf(self):
 
     if method in ("haar", "bior"):
         luts = LookupTables(self.device)
-        sgn = self.sign()
-        abs_val = sgn * self
+        # Sign and range check in ONE batched comparison (was: sign() then a separate |x| < w
+        # comparison after the LUT; audit 2027 numerics #19).
+        ltz, check, neg_part = _ltz_and_abs_lt(
+            self, 2 ** cfg.functions.erf.lut_max_bits - 1, return_neg_part=True
+        )
+        sgn = 1 - 2 * ltz
+        abs_val = self - 2 * neg_part
         if method == "haar":
             erf_truncation = (
                 cfg.functions.erf.lut_max_bits
@@ -998,7 +1276,6 @@ def erf(self):
                 - cfg.functions.erf.bior_size_bits
             )
             lut = _eval_bior_lut(abs_val, luts.get_lut("erf_bior", self.device), erf_truncation)
-        check = abs_val < (2 ** cfg.functions.erf.lut_max_bits - 1)
         return sgn * (1 - check + lut * check)
     elif method in ("haar-lut-only", "bior-lut-only"):
         luts = LookupTables(self.device)
@@ -1042,6 +1319,30 @@ def erf(self):
         return permute_reveal_evaluate_share(self, "erf")
     else:
         raise ValueError(f"Unrecognized method {method} for erf")
+
+
+def _clipped_lut_only(self, fn_name, method):
+    """
+    "Clip instead of gate" ablation for GeLU / SiLU: clamp x to [-2^m, 2^m - 1 ULP] (one batched
+    comparison and one mux round) and evaluate the LUT-only table of the function itself over
+    [-2^m, 2^m). Unlike `*-lut-only` the index never wraps, but for x > 2^m the output
+    saturates at f(2^m) instead of following f(x) ~ x (which tail-safe gating does).
+    """
+    fcfg = getattr(cfg.functions, fn_name)
+    f = int(cfg.encoder.precision_bits)
+    width = float(2 ** int(fcfg.lut_max_bits))
+    top = width - 2.0 ** (-f)
+    bits = prix.stack([self + width, self - top]) < 0  # [x < -2^m], [x < top]
+    sel = prix.stack([bits[0], 1 - bits[1]])
+    vals = prix.stack([-width - self, top - self])
+    xc = self + (sel * vals).sum(0)
+    luts = LookupTables(self.device)
+    x = xc + width
+    if method == "haar-clip":
+        truncation = int(fcfg.lut_max_bits) + f - int(fcfg.haar_size_bits)
+        return _eval_haar_lut(x, luts.get_lut(f"{fn_name}_haar_lut_only", self.device), truncation)
+    truncation = int(fcfg.lut_max_bits) + f - int(fcfg.bior_size_bits)
+    return _eval_bior_lut(x, luts.get_lut(f"{fn_name}_bior_lut_only", self.device), truncation)
 
 
 def gelu(self):
@@ -1089,6 +1390,10 @@ def gelu(self):
             return _eval_bior_lut(x, luts.get_lut("gelu_bior_lut_only", self.device), truncation)
     elif method == "erf":
         return self * (1 + (self / math.sqrt(2)).erf()) / 2
+    elif method == "puma":
+        return _puma_gelu(self)
+    elif method in ("haar-clip", "bior-clip"):
+        return _clipped_lut_only(self, "gelu", method)
     elif method == "poly":
         ltz, do_poly, neg_part = _ltz_and_abs_lt(self, 3, return_neg_part=True)
         abs_x = self - 2 * neg_part
@@ -1155,6 +1460,10 @@ def silu(self):
             return _eval_bior_lut(x, luts.get_lut("silu_bior_lut_only", self.device), truncation)
     elif method == "sigmoid":
         return self * self.sigmoid()
+    elif method == "puma":
+        return self * _puma_sigmoid(self)
+    elif method in ("haar-clip", "bior-clip"):
+        return _clipped_lut_only(self, "silu", method)
     elif method == "poly":
         ltz, do_poly, neg_part = _ltz_and_abs_lt(self, 6, return_neg_part=True)
         abs_x = self - 2 * neg_part
@@ -1235,7 +1544,17 @@ def softmax(self, dim=-1, mask=None, **kwargs):
         from prix.nn.module import causal_mask_value
 
         self = self + jnp.where(mask, 0.0, causal_mask_value()).astype(jnp.float32)
-    if method == "approximation":
+    if method in ("approximation", "crypten"):
+        # "crypten": CrypTen's softmax, exp(x - max) * reciprocal(sum) with the reciprocal
+        # evaluated directly on the sum (CrypTen sets reciprocal.all_pos for it); "approximation"
+        # evaluates the reciprocal on the known range [1, L] of the sum (`_on_sum_of_exps`).
+        if method == "crypten":
+            def _inv_den(s, upper):
+                with cfg.temp_override({"functions.reciprocal.all_pos": True}):
+                    return s.reciprocal()
+        else:
+            def _inv_den(s, upper):
+                return _on_sum_of_exps(s, "reciprocal", upper)
         if getattr(cfg.mpc, "protocol", "beaver") == "fss" or cfg.functions.max.method == "tree":
             maximum_value = self.max(dim, keepdim=True, return_argmax=False)
         else:
@@ -1270,9 +1589,7 @@ def softmax(self, dim=-1, mask=None, **kwargs):
             row_any = jnp.any(mask, axis=dim, keepdims=True)
             if not bool(jnp.all(row_any)):
                 row_sum = row_sum + jnp.where(row_any, 0.0, 1.0).astype(jnp.float32)
-            inv_denominator = _on_sum_of_exps(
-                row_sum, "reciprocal", int(self.size(dim))
-            )
+            inv_denominator = _inv_den(row_sum, int(self.size(dim)))
             inv_den_keep = inv_denominator.expand(*self.shape).flatten()[idx_keep]
             out_keep = num_keep * inv_den_keep
             out_share = (
@@ -1290,7 +1607,7 @@ def softmax(self, dim=-1, mask=None, **kwargs):
         # The denominator is a sum of L terms in (0, 1], so it lies in [1, L]: evaluate the
         # reciprocal on that range (widened LUT, or range reduction for NR). It is only evaluated
         # on the L-times-smaller reduced tensor, so the cost is negligible.
-        inv_denominator = _on_sum_of_exps(numerator.sum(dim, keepdim=True), "reciprocal", int(self.size(dim)))
+        inv_denominator = _inv_den(numerator.sum(dim, keepdim=True), int(self.size(dim)))
         return numerator * inv_denominator
     elif method == "ode":
         iter_num = int(getattr(cfg.functions.softmax, "ode_iter_num", 16))

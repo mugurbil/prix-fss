@@ -185,7 +185,10 @@ def decode(x, precision=None):
         scale = int(2**precision)
         dividend = x >> precision
         remainder = x & (scale - 1)
-        return dividend.astype(jnp.float32) + remainder.astype(jnp.float32) / float(scale)
+        # Decode in float64: float32 has a 24-bit mantissa, so for |x| >= 2^(24 - precision)
+        # (|x| >= 2^8 at f = 16) it would round away fixed-point bits and quantize reported
+        # errors. float64 represents every value with |x| < 2^(53 - precision) exactly.
+        return dividend.astype(jnp.float64) + remainder.astype(jnp.float64) / float(scale)
     return x
 
 

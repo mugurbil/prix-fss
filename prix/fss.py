@@ -1874,8 +1874,8 @@ def _wave_bior_prob_r1_jit(
     )
 
 
-@functools.partial(jax.jit, static_argnames=("j_depth", "is_rank0"))
-def _wave_bior_r2_jit(hat_4: jnp.ndarray, bvr_sh: jnp.ndarray, j_depth: int, is_rank0: bool):
+@functools.partial(jax.jit, static_argnames=("j_depth", "is_rank0", "shift"))
+def _wave_bior_r2_jit(hat_4: jnp.ndarray, bvr_sh: jnp.ndarray, j_depth: int, is_rank0: bool, shift: bool = True):
     uu, aa, bb, xx = hat_4[0], hat_4[1], hat_4[2], hat_4[3]
     U_sh, A_sh, B_sh, X_sh = bvr_sh[0], bvr_sh[1], bvr_sh[2], bvr_sh[3]
     AXmB_sh, UX_sh, UA_sh, UAXmB_sh = bvr_sh[4], bvr_sh[5], bvr_sh[6], bvr_sh[7]
@@ -1896,7 +1896,43 @@ def _wave_bior_r2_jit(hat_4: jnp.ndarray, bvr_sh: jnp.ndarray, j_depth: int, is_
             + xx * UA_sh
             - UAXmB_sh
         )
+    if not shift:
+        return y_raw
     return y_raw >> jnp.int64(j_depth)
+
+
+def _lut_shift_mode():
+    mode = str(getattr(cfg.encoder, "lut_shift", "exact"))
+    if mode not in ("exact", "local"):
+        raise ValueError(f"encoder.lut_shift must be 'exact' or 'local', got {mode!r}")
+    return mode
+
+
+def _bior_final_shift(hat_4, bvr_sh, j_depth: int, is_rank0: bool, shape, device):
+    """
+    Final `>> j` of the bior LUT output y_raw = u * (a * x_lsb + b), which is at scale 2^(f + j).
+
+    `encoder.lut_shift == "local"` (Wave's `bior.hpp`): each party shifts its own share. That
+    is a local (probabilistic) truncation: the result is off by 2^(64 - j) whenever the two
+    shares wrap, which happens with probability ~|y_raw| / 2^64 per element (~2^-20 for a
+    range-extended inv_sqrt window at x ~ 2^-16, ~2^-26 at x ~ 1, 2^-37 for GeLU), i.e. far
+    above a 2^-40 statistical failure bound (audit 2027 numerics #17).
+
+    `encoder.lut_shift == "exact"` (default): the shift is a secure truncation
+    (`Array.egk_trunc_pr`, which is [EGK+20] TruncPr, or SIGMA's faithful ARS under
+    `trunc_pr: sigma_ars`). It never wraps for |y_raw| < 2^61 (TruncPr: result within 1 ULP;
+    ARS: exact floor). Cost: +1 online round and +8 B/elem per bior LUT, plus the TruncPr
+    pair (or a j-level DCF for ARS) per element in preprocessing.
+    """
+    from prix.array import Array, Ptype
+
+    if _lut_shift_mode() == "local":
+        return _wave_bior_r2_jit(hat_4, bvr_sh, j_depth, is_rank0)
+    y_raw = _wave_bior_r2_jit(hat_4, bvr_sh, j_depth, is_rank0, shift=False)
+    y = Array.from_shares(
+        y_raw.reshape(shape), precision=cfg.encoder.precision_bits, device=device, ptype=Ptype.arithmetic
+    )
+    return y.egk_trunc_pr(62, int(j_depth)).share.reshape(-1)
 
 
 @_fss_jit(static_argnames=("shape", "j_depth", "is_rank0", "lanes", "with_msb"), eager_aes=False)
@@ -2220,7 +2256,7 @@ def wave_bior_lut(x, luts, truncation, probabilistic=None):
             [x_open, x_lsb_sh, s_dpf, cw_dpf, bvr_sh],
         )
         hat_4 = comm.get().all_reduce(hat_4_sh, op="sum")
-        y_sh = _wave_bior_r2_jit(hat_4, bvr_sh, j_depth, is_rank0)
+        y_sh = _bior_final_shift(hat_4, bvr_sh, j_depth, is_rank0, shape, x.device)
         return Array.from_shares(
             y_sh.reshape(shape),
             precision=cfg.encoder.precision_bits,
@@ -2247,7 +2283,7 @@ def wave_bior_lut(x, luts, truncation, probabilistic=None):
         [x_open, r_lo_sh, s_dpf, cw_dpf, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, bvr_sh],
     )
     hat_4 = comm.get().all_reduce(hat_4_sh, op="sum")
-    y_sh = _wave_bior_r2_jit(hat_4, bvr_sh, j_depth, is_rank0)
+    y_sh = _bior_final_shift(hat_4, bvr_sh, j_depth, is_rank0, shape, x.device)
     return Array.from_shares(
         y_sh.reshape(shape),
         precision=cfg.encoder.precision_bits,

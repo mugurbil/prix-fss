@@ -716,6 +716,16 @@ class Array:
         ):
             result = result.egk_trunc_pr(62, result.precision - cfg.encoder.precision_bits)
             result.precision = cfg.encoder.precision_bits
+        if result.precision == 0 and cfg.encoder.precision_bits > 0 and _has_fraction(other):
+            # Same promotion as in `_arithmetic_function`: an integer-valued (precision-0) private
+            # operand times a public non-integer matrix. Encoding `other` at precision 0 would
+            # round it to integers; instead encode it at precision f. integer x fixed-point is
+            # exact at precision f, so no truncation is needed.
+            f = int(cfg.encoder.precision_bits)
+            other_enc = encode(other, precision=f, device=self.device)
+            result.share = jnp.matmul(other_enc, result.share)
+            result.precision = f
+            return result
         other_enc = encode(other, precision=result.precision, device=self.device)
         result.share = jnp.matmul(other_enc, result.share)
         if self.precision > 0:
@@ -1929,12 +1939,29 @@ def _evaluate_lut(x, lut):
 
 
 def _evaluate_bior_lut(x, luts, scale, bias):
-    """Evaluates a Bior2.2 Wavelet Look-Up Table on secret-shared Array x."""
+    """Evaluates a Bior2.2 Wavelet Look-Up Table on secret-shared Array x.
+
+    `luts` is the (2, size) public table at scale 2^(f + bias) (`bias` = j, the number of bits
+    truncated off the input), `scale` holds the j low bits of the input. The result is
+    `(lut0 * 2^j + (lut1 - lut0) * lsb) / 2^(2j)`. Both terms are rescaled to 2^f *before*
+    the one-hot dot product (the table is public, so this costs nothing): the TruncPr input
+    is then `c0 * 2^j + d * lsb` at scale 2^(f + j), instead of 2^(f + 2j). With the old
+    2^(f + 2j) form, a range-extended inv_sqrt window (j = 20, T ~ 2^8) reached 2^(8+16+40),
+    beyond the TruncPr bound 2^61 (audit 2027 numerics #17).
+    """
     provider = get_default_provider()
     luts = to_jax(luts, device=replicated_device(x.device), dtype=DATATYPE)
     size = luts[0].shape[0]
     shape = x.size()
     x_flat = x.flatten()
+    bias = int(bias)
+    if bias > 0:
+        half = jnp.int64(1 << (bias - 1))
+        c0s = (luts[0] + half) >> jnp.int64(bias)
+        ds = (luts[1] - luts[0] + half) >> jnp.int64(bias)
+    else:
+        c0s, ds = luts[0], luts[1] - luts[0]
+    luts_scaled = jnp.stack([c0s, ds])
 
     r, one_hot_r = provider.generate_one_hot(x_flat.size(), size, device=x.device)
 
@@ -1943,19 +1970,19 @@ def _evaluate_bior_lut(x, luts, scale, bias):
         z_revealed = z.reveal()
 
     if z_revealed.ndim > 0 and z_revealed.size > 0:
-        s0, s1 = _bior_lut_gather_dot(one_hot_r.share, z_revealed, luts)
+        s0, s1 = _bior_lut_gather_dot(one_hot_r.share, z_revealed, luts_scaled)
         lut0 = Array.from_shares(s0, precision=one_hot_r.precision, device=x.device)
-        lut1 = Array.from_shares(s1, precision=one_hot_r.precision, device=x.device)
+        dlut = Array.from_shares(s1, precision=one_hot_r.precision, device=x.device)
     else:
         shift_amount = z_revealed % size
         one_hot_r = one_hot_r.roll(int(shift_amount.item()))
-        lut0 = (one_hot_r * luts[0]).sum()
-        lut1 = (one_hot_r * luts[1]).sum()
+        lut0 = (one_hot_r * luts_scaled[0]).sum()
+        dlut = (one_hot_r * luts_scaled[1]).sum()
 
-    with IgnoreEncodings([scale, lut0, lut1]):
+    with IgnoreEncodings([scale, lut0, dlut]):
         scaling = scale.flatten()
-        lut = (lut1 - lut0) * scaling + (2 ** bias) * lut0
-        result = lut.egk_trunc_pr(62, 2 * bias)
+        lut = dlut * scaling + (2 ** bias) * lut0
+        result = lut.egk_trunc_pr(62, bias)
         result = result.reshape(shape)
     return result
 

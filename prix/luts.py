@@ -67,7 +67,7 @@ class LookupTables:
         "exp_haar", "exp_bior", "nexp_low", "nexp_high", "nexp_haar", "nexp_bior",
         "log_haar", "log_bior", "reciprocal_haar", "reciprocal_bior",
         "sqrt_haar", "sqrt_bior", "inv_sqrt_haar", "inv_sqrt_bior",
-        "inv_sqrt_tailored_haar_0", "inv_sqrt_tailored_haar_1",
+        "inv_sqrt_tailored_haar_0", "inv_sqrt_tailored_haar_1", "inv_sqrt_float",
         "sin_haar", "sin_bior", "sin_haar_lut_only", "sin_bior_lut_only",
         "cos_haar", "cos_bior", "cos_haar_lut_only", "cos_bior_lut_only",
         "sigmoid_haar", "sigmoid_bior", "sigmoid_haar_lut_only", "sigmoid_bior_lut_only",
@@ -110,7 +110,7 @@ class LookupTables:
             arr_i64 = jax.device_put(arr_i64, replicated_device(device))
         return arr_i64
 
-    _LUT_CACHE_VERSION = "v2"
+    _LUT_CACHE_VERSION = "v3"
 
     @classmethod
     def _safe_cache_dir(cls):
@@ -169,10 +169,47 @@ class LookupTables:
         except Exception:
             pass
 
+    _HAAR_SAMPLINGS = ("left", "mean", "mid")
+
     @classmethod
-    def generate_haar(cls, max_bits, lut_bits, function, name, negative_values=False, device=None):
+    def _fn_cfg_key(cls, name):
+        """Maps a table name to its `functions.<key>` config section."""
+        for prefix, key in (
+            ("nexp", "exp"), ("exp", "exp"), ("log", "log"), ("reciprocal", "reciprocal"),
+            ("inv_sqrt", "inv_sqrt"), ("sqrt", "sqrt"), ("sin", "trigonometry"), ("cos", "trigonometry"),
+            ("sigmoid", "sigmoid_tanh"), ("tanh", "sigmoid_tanh"), ("erf", "erf"), ("gelu", "gelu"),
+            ("silu", "silu"),
+        ):
+            if name.startswith(prefix):
+                return key
+        return None
+
+    @classmethod
+    def haar_sampling(cls, name):
+        """
+        How 0th-order (Haar / DPF step) tables are sampled: `functions.<fn>.haar_sampling` if
+        set, else `encoder.haar_sampling`, else "mean" (the historical behaviour).
+          left: entry k = f(x_k), the left bin edge (SIGMA's tables: f at the truncated index)
+          mean: entry k = mean of f over (x_k, x_k + h] (the Haar approximation coefficient)
+          mid:  entry k = f(x_k + h/2)
+        """
+        key = cls._fn_cfg_key(name)
+        fcfg = getattr(cfg.functions, key, None) if key is not None else None
+        val = getattr(fcfg, "haar_sampling", None) if fcfg is not None else None
+        if val is None:
+            val = getattr(cfg.encoder, "haar_sampling", None) or "mean"
+        val = str(val).lower()
+        if val not in cls._HAAR_SAMPLINGS:
+            raise ValueError(f"haar_sampling must be one of {cls._HAAR_SAMPLINGS}, got {val!r} (table {name})")
+        return val
+
+    @classmethod
+    def generate_haar(cls, max_bits, lut_bits, function, name, negative_values=False, device=None, sampling=None):
+        if sampling is None:
+            sampling = cls.haar_sampling(name)
         mem_key = (
             "haar",
+            sampling,
             name,
             int(cfg.encoder.precision_bits),
             int(max_bits),
@@ -186,7 +223,7 @@ class LookupTables:
         expected_shape = (2 ** (int(lut_bits) + int(bool(negative_values))),)
         cpath = None
         try:
-            cpath = cls._cache_path("haar", name, max_bits, lut_bits, negative_values, function=function)
+            cpath = cls._cache_path(f"haar_{sampling}", name, max_bits, lut_bits, negative_values, function=function)
             cached = cls._load_cached_lut(cpath, expected_shape)
             if cached is not None:
                 arr_i64 = jnp.asarray(cached, dtype=DATATYPE)
@@ -199,19 +236,32 @@ class LookupTables:
             cpath = None
         scale = 2 ** cfg.encoder.precision_bits
         max_element = 2 ** max_bits
-        sample_bits = builtins.min(
-            int(cfg.encoder.precision_bits),
-            builtins.max(lut_bits - max_bits + 2, cls._MAX_BIOR_SAMPLE_BITS - max_bits),
-        )
-        sample_scale = 2 ** sample_bits
-        depth_eff = max_bits + sample_bits - lut_bits
-        if negative_values:
-            xs = np.linspace(-max_element + 1.0 / sample_scale, max_element, int(2 * max_element * sample_scale))
+        if sampling in ("left", "mid"):
+            # Point-sampled table: bin k covers [x_k, x_k + h) with h = 2^max_bits / 2^lut_bits
+            # (the LUT index is floor(x * 2^f / 2^j)). x_k = 0 is replaced by 1 ULP so that
+            # functions singular at 0 (1/x, 1/sqrt(x), log) stay finite.
+            n = 2 ** (int(lut_bits) + int(bool(negative_values)))
+            h = float(max_element) / float(2 ** int(lut_bits))
+            xk = np.arange(n, dtype=np.float64) * h + (-float(max_element) if negative_values else 0.0)
+            if sampling == "mid":
+                xk = xk + 0.5 * h
+            if not negative_values:
+                xk = np.maximum(xk, 1.0 / scale)
+            arr_np = cls._to_int64_np(np.asarray(function(xk), dtype=np.float64) * scale)
         else:
-            xs = np.linspace(1.0 / sample_scale, max_element, int(max_element * sample_scale))
-        full = function(xs)
-        coeffs, *_ = pywt.wavedec(full, "haar", level=depth_eff)
-        arr_np = cls._to_int64_np(coeffs * (2 ** (-depth_eff / 2.0)) * scale)
+            sample_bits = builtins.min(
+                int(cfg.encoder.precision_bits),
+                builtins.max(lut_bits - max_bits + 2, cls._MAX_BIOR_SAMPLE_BITS - max_bits),
+            )
+            sample_scale = 2 ** sample_bits
+            depth_eff = max_bits + sample_bits - lut_bits
+            if negative_values:
+                xs = np.linspace(-max_element + 1.0 / sample_scale, max_element, int(2 * max_element * sample_scale))
+            else:
+                xs = np.linspace(1.0 / sample_scale, max_element, int(max_element * sample_scale))
+            full = function(xs)
+            coeffs, *_ = pywt.wavedec(full, "haar", level=depth_eff)
+            arr_np = cls._to_int64_np(coeffs * (2 ** (-depth_eff / 2.0)) * scale)
         if cpath is not None:
             cls._save_cached_lut(cpath, arr_np)
         arr_i64 = jnp.asarray(arr_np, dtype=DATATYPE)
@@ -220,16 +270,38 @@ class LookupTables:
         cls._mem_cache[mem_key] = arr_i64
         dict.__setitem__(cls.LUTs, name, arr_i64)
 
+    _WAVELET_METHODS = {"minimax": "minimax", "spline": "minimax", "pywt": "pywt"}
+
     @classmethod
-    def generate_bior(cls, max_bits, lut_bits, function, name, negative_values=False, device=None):
-        wavelet_method = getattr(cfg.encoder, "wavelet_method", "pywt")
-        # Ensure wave modes strictly use the original PyWT filter-bank wavelet representation
-        # to remain faithful to Reis et al. (PoPETs 2025):
-        if (
-            getattr(cfg.encoder, "lut_indexing", None) in ("wave", "wave_prob")
-            or getattr(cfg.functions, "mode", None) in ("wave", "wave_det")
-        ):
-            wavelet_method = "pywt"
+    def wavelet_method(cls):
+        """
+        First-order table construction, `encoder.wavelet_method` (must be set explicitly; every
+        preset yaml sets it, see tests/test_audit_2027_numerics.py):
+          pywt:    bior2.2 approximation coefficients from PyWavelets' filter bank (Curl, Wave)
+          minimax / spline: PriX's per-bin line through two Chebyshev nodes (a first-order
+                   spline, not a wavelet; `default` and its variants)
+        It no longer depends on `lut_indexing` (previously wave/wave_prob indexing silently
+        switched the table type; audit 2027 numerics #3, #20).
+        """
+        val = getattr(cfg.encoder, "wavelet_method", None)
+        if val is None:
+            raise ValueError(
+                "encoder.wavelet_method is not set: choose 'pywt' (PyWavelets bior2.2, Curl / Wave) or "
+                "'minimax' (PriX Chebyshev-node splines) explicitly in the preset or overrides"
+            )
+        key = str(val).lower()
+        if key not in cls._WAVELET_METHODS:
+            raise ValueError(f"encoder.wavelet_method must be one of {sorted(cls._WAVELET_METHODS)}, got {val!r}")
+        return cls._WAVELET_METHODS[key]
+
+    @classmethod
+    def generate_bior(cls, max_bits, lut_bits, function, name, negative_values=False, device=None, endpoint=False):
+        """
+        (2, 2^lut_bits) first-order table at scale 2^(f + j), j = max_bits + f - lut_bits.
+        `endpoint=True` stores the line through (x_k, f(x_k)) and (x_k + h, f(x_k + h)) (exact
+        at the knots), used where every input lies on a knot (see `_inv_sqrt_window_endpoint`).
+        """
+        wavelet_method = "endpoint" if endpoint else cls.wavelet_method()
         mem_key = (
             "bior",
             wavelet_method,
@@ -260,7 +332,18 @@ class LookupTables:
         scale = 2 ** cfg.encoder.precision_bits
         max_element = 2 ** max_bits
         depth = max_bits + cfg.encoder.precision_bits - lut_bits
-        if wavelet_method == "minimax":
+        if wavelet_method == "endpoint":
+            num_intervals = 2 ** (int(lut_bits) + int(bool(negative_values)))
+            h = (2.0 * max_element) / float(num_intervals) if negative_values else max_element / float(num_intervals)
+            k = np.arange(num_intervals, dtype=np.float64)
+            xk = -max_element + k * h if negative_values else k * h
+            x0, x1 = xk, xk + h
+            if not negative_values:
+                min_x = 1.0 / (2.0 ** float(cfg.encoder.precision_bits))
+                x0 = np.where(x0 < min_x, x1, x0)  # bin 0: f(0) may be singular; use a flat bin
+            coeffs = np.stack([function(x0), function(x1)], axis=0)
+            arr_np = cls._to_int64_np(coeffs * scale * (2 ** depth))
+        elif wavelet_method == "minimax":
             num_intervals = 2 ** (int(lut_bits) + int(bool(negative_values)))
             h = (2.0 * max_element) / float(num_intervals) if negative_values else max_element / float(num_intervals)
             k = np.arange(num_intervals, dtype=np.float64)
@@ -320,6 +403,43 @@ class LookupTables:
             arr_i64 = jax.device_put(arr_i64, replicated_device(device))
         cls._mem_cache[mem_key] = arr_i64
         dict.__setitem__(cls.LUTs, name, arr_i64)
+
+    @classmethod
+    def _inv_sqrt_window_endpoint(cls, e):
+        """
+        True if every input of range window e lies on a knot of its table: v = x * 2^e has
+        resolution 2^(e - f), a multiple of the knot spacing h = 2^(lut_max_bits - bior_size_bits)
+        (the e = 20 window of `default`: 2^4 = h = 16). The interpolation offset is then always
+        0, so a first-order table returns its left coefficient c0; an endpoint table (c0 = f(x_k))
+        is exact there, while a Chebyshev-node line has error f''h^2/16 (4.7 %/k^2 at v = 16k for
+        1/sqrt; audit 2027 numerics #12). `inv_sqrt.window_endpoint_tables: False` disables it.
+        """
+        icfg = cfg.functions.inv_sqrt
+        if not bool(getattr(icfg, "window_endpoint_tables", True)):
+            return False
+        f = int(cfg.encoder.precision_bits)
+        h_bits = int(icfg.lut_max_bits) - int(icfg.bior_size_bits)
+        return int(e) - f >= h_bits
+
+    @classmethod
+    def _generate_float_lut(cls, function, mantissa_bits, name, device=None):
+        """
+        SIGMA-style float table (Gupta et al., PoPETs 2024): index e * 2^mb + m for the fixed-point
+        integer X in [2^e, 2^(e+1)) (e in [0, 64)) with mantissa m = floor(X / 2^(e - mb)) - 2^mb;
+        entry = function((2^mb + m) * 2^(e - mb) / 2^f) * 2^f, i.e. the function at the float value
+        (point-sampled at the left end of the float bin, as SIGMA's table).
+        """
+        mb = int(mantissa_bits)
+        f = int(cfg.encoder.precision_bits)
+        mem_key = ("float", name, f, mb, str(device))
+        if mem_key not in cls._mem_cache:
+            e = np.repeat(np.arange(64, dtype=np.float64), 2 ** mb)
+            m = np.tile(np.arange(2 ** mb, dtype=np.float64), 64)
+            val = (2.0 ** mb + m) * np.exp2(e - mb - f)
+            with np.errstate(all="ignore"):
+                arr = np.asarray(function(val), dtype=np.float64) * (2.0 ** f)
+            cls._mem_cache[mem_key] = cls._to_jax_lut(arr, device=device)
+        dict.__setitem__(cls.LUTs, name, cls._mem_cache[mem_key])
 
     @classmethod
     def _is_builtin(cls, name):
@@ -489,6 +609,14 @@ class LookupTables:
                 cfg.functions.inv_sqrt.lut_max_bits,
                 cfg.functions.inv_sqrt.bior_size_bits,
                 lambda x, _k=float(2 ** (e / 2)): _k * np.reciprocal(np.sqrt(x)),
+                name,
+                device=device,
+                endpoint=cls._inv_sqrt_window_endpoint(e),
+            )
+        elif name == "inv_sqrt_float":
+            cls._generate_float_lut(
+                lambda x: np.reciprocal(np.sqrt(x)),
+                int(getattr(cfg.functions.inv_sqrt, "mantissa_bits", 7)),
                 name,
                 device=device,
             )

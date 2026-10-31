@@ -1,0 +1,69 @@
+# Preset crypten_paper: CrypTen's default approximations (crypten/configs/default.yaml): limit exp (8 iters),
+# iterative log, NR reciprocal (10 iters, all_pos False), NR inv_sqrt (3 iters), reciprocal-based sigmoid,
+# Taylor erf (8 terms), log-reduction max, local truncation, f = 16, and CrypTen's softmax (no range
+# reduction of the denominator). GeLU uses x (1 + erf(x / sqrt 2)) / 2 with that erf.
+communicator:
+  verbose: False
+debug:
+  debug_mode: False
+  validation_mode: False
+encoder:
+  precision_bits: 16
+  truncation: "crypten"      # fixed-point rescaling (>> f) after every product: egk | crypten | fission
+  lut_indexing: "crypten"    # LUT input -> bin index (>> j) before lookup: egk | crypten | fission | wave | wave_prob | sigma
+  trunc_pr: "egk"
+  wavelet_method: "minimax" # first-order tables: minimax = PriX per-bin line through two Chebyshev nodes (a spline, not a wavelet) | pywt = PyWavelets bior2.2 coefficients (Curl, Wave). Required in every preset (no default)
+  haar_sampling: "left"     # 0th-order (Haar/DPF) tables: left = f(x_k) (SIGMA) | mean = bin average (PyWT Haar coefficient, Curl) | mid = f(x_k + h/2); override per function with functions.<fn>.haar_sampling (unused: no LUTs)
+  lut_shift: "exact"         # final >> j of first-order LUT outputs: exact = secure TruncPr / ARS (+1 round, +8 B/elem) | local = each party shifts its share (Wave; wrong w.p. ~|y|/2^64) (unused)
+functions:
+  max:
+    method: "log_reduction"
+  exp:
+    method: "limit"
+    iterations: 8
+    all_neg: False
+  log:
+    method: "iter"
+    iterations: 2
+    exp_iterations: 8
+    order: 8
+  reciprocal:
+    method: "NR"
+    nr_iters: 10
+    log_iters: 1
+    all_pos: False  # CrypTen default: sign first (softmax still sets all_pos itself, as in CrypTen)
+    initial: null
+  sqrt:
+    method: "NR"
+    nr_iters: 3
+    nr_initial: null
+  inv_sqrt:
+    method: "NR"
+  sigmoid_tanh:
+    method: "reciprocal"
+    terms: 32
+  trigonometry:
+    method: "NR"
+    iterations: 10
+  erf:
+    method: "Taylor"
+    iterations: 8
+  gelu:
+    method: "erf"
+  silu:
+    method: "sigmoid"
+  softmax:
+    method: "crypten"  # CrypTen's softmax: exp(x - max) * reciprocal(sum) with the NR reciprocal applied directly to the sum
+  log_softmax:
+    method: "approximation"
+  layernorm:
+    method: "approximation"
+mpc:   # PRG / provider settings are inherited from default.yaml
+  protocol: "beaver"
+nn:
+  dpsmpc:
+    protocol: "layer_estimation"
+    skip_loss_forward: True
+    cache_pred_size: True
+  gradients:
+    layernorm: "normal"
