@@ -77,8 +77,16 @@ _TRUNC = {}
 _SEQ = {"calls": 0, "max_abs_x_before": 0.0, "first": None}  # call order across tags (cascade attribution)
 
 
+TAG_SUFFIX = ""  # appended to the truncation-outcome tags of the built-in hooks (stress buckets)
+
+
 def enabled():
     return ENABLED
+
+
+def trunc_tag(name):
+    """`name` + TAG_SUFFIX: the tag the built-in truncation hooks record under."""
+    return name + TAG_SUFFIX
 
 
 def enable(on=True, ring_bits=None):

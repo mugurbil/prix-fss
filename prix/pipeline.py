@@ -236,6 +236,8 @@ class PipelinedLinearExecutor:
                 _, out, t_handle, r_sh, b_sh, m, is_rank0 = r2_item
                 c_rev = t_handle.wait()
                 y_share = _egk_post_reveal(c_rev, r_sh, b_sh, 62, m, is_rank0)
+                ringprobe.record_trunc_outcome(ringprobe.trunc_tag("trunc_egk"), out.share, y_share, m,
+                                               bits=True, l=62)
                 out = Array.from_shares(y_share, precision=out.precision, device=out.device)
             elif tag == "sync_trunc":
                 _, out, method, x_prec, w_prec = r2_item

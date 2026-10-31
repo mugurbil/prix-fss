@@ -10,11 +10,13 @@ Truncation wrap-around failure study (audit study design 6): how often do PriX's
 truncations actually fail on real checkpoints, and does theory predict it?
 
 Every truncation is instrumented with the empirical detector `prix.ringprobe.record_trunc_outcome`
-(installed here by monkeypatching, in each party process):
+(built into prix at every truncation site; active only when the ring probe is enabled):
 
-  trunc_local      Array.div_ by an integer on 2-party shares (local SecureML/CrypTen-style share
-                   division: every product in the crypten/shaft/poly presets and every `.div(int)`,
-                   e.g. means, in ALL presets). Theory: fails w.p. |x|/2^64 per element.
+  trunc_local      Array.div_ by an integer on 2-party shares with local SecureML/CrypTen-style share
+                   division (`encoder.int_div` = local, the default of the crypten/shaft presets:
+                   every product and every `.div(int)`, e.g. means). Presets with secure
+                   truncation divide by public integers with TruncPr (recorded as trunc_egk).
+                   Theory: fails w.p. |x|/2^64 per element.
   trunc_egk        prix.array._egk_trunc_pr, [EGK+20] TruncPr with l = 62. Theory: never fails for
                    |x| < 2^61, always fails outside.
   trunc_sigma      the same call under `trunc_pr: sigma_ars` (SIGMA's ARS with a 2^62 gap).
@@ -169,7 +171,7 @@ def merge_magnitude(acc, st):
 
 # ----------------------------------------------------------------------------- hooks (party side)
 
-_TAG_SUFFIX = [""]  # stress mode appends "@bucket" to the hook tags
+# Stress mode appends "@bucket" to the hook tags through `prix.ringprobe.TAG_SUFFIX`.
 
 
 def local_divisor(y):
@@ -192,51 +194,20 @@ def local_divisor(y):
 
 
 def install_hooks():
-    """Installs the truncation-outcome detector (idempotent; call inside each party process)."""
-    import jax.numpy as jnp
-
+    """
+    The truncation-outcome detector is built into prix (`ringprobe.record_trunc_outcome` calls
+    in `Array.div_`, `prix.array._egk_trunc_pr`, the pipelined TruncPr in
+    `prix.pipeline._finalize_trunc_and_bias` and the local bior LUT shift in
+    `prix.fss._bior_final_shift`); nothing is monkeypatched any more. Kept for callers.
+    """
     import importlib
 
-    from prix import communicator as comm
-
-    # `prix.array` the attribute is the constructor function; the module lives in sys.modules.
     pa = importlib.import_module("prix.array")
-    pf = importlib.import_module("prix.fss")
+    assert hasattr(pa, "_egk_trunc_pr_impl"), "this prix has no built-in truncation hooks"
 
-    if getattr(pa, "_trunc_study_hooks", False):
-        return
-    orig_div_ = pa.Array.div_
-    orig_egk = pa._egk_trunc_pr
-    orig_r2 = pf._wave_bior_r2_jit
 
-    def div_(self, y):
-        d = local_divisor(y) if comm.get().get_world_size() == 2 else None
-        x_before = self.share
-        out = orig_div_(self, y)
-        if d is not None:
-            ringprobe.record_trunc_outcome("trunc_local" + _TAG_SUFFIX[0], x_before, self.share, d)
-        return out
-
-    def _egk_trunc_pr(x, l, m):
-        y = orig_egk(x, l, m)
-        sig = getattr(cfg.encoder, "trunc_pr", "egk") == "sigma_ars" and comm.get().get_world_size() == 2
-        tag = ("trunc_sigma" if sig else "trunc_egk") + _TAG_SUFFIX[0]
-        ringprobe.record_trunc_outcome(tag, x.share, y.share, int(m), bits=True,
-                                       l=(ringprobe.SIGMA_ARS_L if sig else int(l)))
-        return y
-
-    def _wave_bior_r2_jit(hat_4, bvr_sh, j_depth, is_rank0):
-        if int(j_depth) == 0:
-            return orig_r2(hat_4, bvr_sh, j_depth, is_rank0)
-        y_raw = orig_r2(hat_4, bvr_sh, 0, is_rank0)  # identical up to the final `>> j_depth`
-        y = y_raw >> jnp.int64(j_depth)
-        ringprobe.record_trunc_outcome("trunc_lut_shift" + _TAG_SUFFIX[0], y_raw, y, int(j_depth), bits=True)
-        return y
-
-    pa.Array.div_ = div_
-    pa._egk_trunc_pr = _egk_trunc_pr
-    pf._wave_bior_r2_jit = _wave_bior_r2_jit
-    pa._trunc_study_hooks = True
+def _set_suffix(suffix):
+    ringprobe.TAG_SUFFIX = suffix
 
 
 def _party_setup(variant):
@@ -314,14 +285,17 @@ def stress_worker(args):
             s0 = x - r
         return Array.from_shares(s0 if rank == 0 else r, precision=F_BITS)
 
-    for e in STRESS_LOCAL_E:  # local share division (Array.div_): by 2^f and by a non-power of two
-        for d in (1 << F_BITS, 768):
-            _TAG_SUFFIX[0] = f"@e{e}_d{d}"
-            shares(_stress_values(rng, e, n_per)).div_(d)
+    # Local share division (Array.div_ with encoder.int_div=local, as in the crypten/shaft
+    # presets): by 2^f and by a non-power of two.
+    with cfg.temp_override({"encoder.int_div": "local"}):
+        for e in STRESS_LOCAL_E:
+            for d in (1 << F_BITS, 768):
+                _set_suffix(f"@e{e}_d{d}")
+                shares(_stress_values(rng, e, n_per)).div_(d)
     for e in STRESS_EGK_E:  # TruncPr / SIGMA ARS (whichever the preset selects)
-        _TAG_SUFFIX[0] = f"@e{e}"
+        _set_suffix(f"@e{e}")
         shares(_stress_values(rng, e, n_per)).egk_trunc_pr(62, F_BITS)
-    _TAG_SUFFIX[0] = ""
+    _set_suffix("")
     return _finish({}, variant, title, {"stress": True, "n_per_bucket": n_per})
 
 

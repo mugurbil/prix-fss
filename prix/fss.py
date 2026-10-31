@@ -1927,7 +1927,12 @@ def _bior_final_shift(hat_4, bvr_sh, j_depth: int, is_rank0: bool, shape, device
     from prix.array import Array, Ptype
 
     if _lut_shift_mode() == "local":
-        return _wave_bior_r2_jit(hat_4, bvr_sh, j_depth, is_rank0)
+        if not ringprobe.ENABLED or int(j_depth) == 0:
+            return _wave_bior_r2_jit(hat_4, bvr_sh, j_depth, is_rank0)
+        y_raw = _wave_bior_r2_jit(hat_4, bvr_sh, j_depth, is_rank0, shift=False)
+        y = y_raw >> jnp.int64(j_depth)  # identical to the in-kernel shift
+        ringprobe.record_trunc_outcome(ringprobe.trunc_tag("trunc_lut_shift"), y_raw, y, int(j_depth), bits=True)
+        return y
     y_raw = _wave_bior_r2_jit(hat_4, bvr_sh, j_depth, is_rank0, shift=False)
     y = Array.from_shares(
         y_raw.reshape(shape), precision=cfg.encoder.precision_bits, device=device, ptype=Ptype.arithmetic
