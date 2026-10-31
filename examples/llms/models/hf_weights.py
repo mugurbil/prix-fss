@@ -49,13 +49,27 @@ TEXT = (
 )
 IMAGE_URL = "http://images.cocodataset.org/val2017/000000039769.jpg"  # two cats; the standard HF docs example
 
+# Calibration inputs (audit 2027, finding #15). The norm prescale is a PUBLIC parameter, so it must be
+# derived from data disjoint from the private evaluation input: a different English passage (no sentence
+# shared with TEXT) and a different COCO val2017 image (a bear in the grass instead of two cats).
+CALIB_TEXT = (
+    "The committee met on a rainy Tuesday morning to review the annual budget of the public library. "
+    "Several members argued that the reading rooms needed new lighting and that the children's section "
+    "should stay open later in the evening. Others pointed out that the roof had leaked twice during the "
+    "winter and that repairs would have to come first. After a long discussion about priorities, costs and "
+    "volunteers, they agreed to ask the city council for a small increase and to hold a book sale in the "
+    "spring. A cold wind blew through the market square while the baker arranged fresh loaves in the window, "
+    "and a dog slept in the doorway of the closed bicycle shop across the street."
+)
+CALIB_IMAGE_URL = "http://images.cocodataset.org/val2017/000000000285.jpg"  # a brown bear; disjoint from IMAGE_URL
+
 
 def _np(t):
     return t.detach().to("cpu").float().numpy()
 
 
-def _decoder_inputs(tok, seq_len):
-    ids = tok(TEXT, return_tensors="pt")["input_ids"]
+def _decoder_inputs(tok, seq_len, text=None):
+    ids = tok(TEXT if text is None else text, return_tensors="pt")["input_ids"]
     while ids.shape[1] < seq_len:  # repeat the passage if it is shorter than seq_len
         import torch
 
@@ -63,8 +77,24 @@ def _decoder_inputs(tok, seq_len):
     return ids[:, :seq_len]
 
 
-def load_layer(name, layer, seq_len=128):
-    """Returns (weights: dict path -> np.ndarray, x, y_ref, meta) for one layer of `name`."""
+def _text_tag(text):
+    if text is None or text == TEXT:
+        return "TEXT"
+    if text == CALIB_TEXT:
+        return "CALIB_TEXT"
+    import hashlib
+
+    return "text:sha256:" + hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+def load_layer(name, layer, seq_len=128, text=None, image_url=None):
+    """
+    Returns (weights: dict path -> np.ndarray, x, y_ref, meta) for one layer of `name`.
+
+    `text` (decoders) / `image_url` (ViT) replace the default evaluation input TEXT / IMAGE_URL, e.g.
+    CALIB_TEXT / CALIB_IMAGE_URL to compute calibration activations disjoint from the evaluated ones.
+    `meta["input"]` records which input was used.
+    """
     import torch
 
     repo = REPOS[name]
@@ -80,8 +110,9 @@ def load_layer(name, layer, seq_len=128):
 
                 from PIL import Image
 
-                img = Image.open(io.BytesIO(urllib.request.urlopen(IMAGE_URL, timeout=30).read())).convert("RGB")
-                source = IMAGE_URL
+                url = IMAGE_URL if image_url is None else image_url
+                img = Image.open(io.BytesIO(urllib.request.urlopen(url, timeout=30).read())).convert("RGB")
+                source = url
             except Exception:  # noqa: BLE001  (offline: fall back to a smooth synthetic image)
                 from PIL import Image
 
@@ -114,7 +145,7 @@ def load_layer(name, layer, seq_len=128):
 
             model = AutoModelForCausalLM.from_pretrained(repo, torch_dtype=torch.float32, attn_implementation="eager").eval()
             tok = AutoTokenizer.from_pretrained(repo)
-            ids = _decoder_inputs(tok, seq_len)
+            ids = _decoder_inputs(tok, seq_len, text)
             hs = model(input_ids=ids, output_hidden_states=True).hidden_states
             hc = model.config.get_text_config() if hasattr(model.config, "get_text_config") else model.config
             lay = model.model.layers[layer]
@@ -148,7 +179,7 @@ def load_layer(name, layer, seq_len=128):
                     rope = float(getattr(hc, "rope_local_base_freq", 10000.0))
             else:
                 raise ValueError(f"{repo}: cannot find rope_theta in the config")
-            meta = {"repo": repo, "layer": layer, "input": "TEXT", "rope_theta": rope,
+            meta = {"repo": repo, "layer": layer, "input": _text_tag(text), "rope_theta": rope,
                     "norm_eps": float(getattr(hc, "rms_norm_eps", 1e-6)),
                     "layer_type": ltype,
                     "sliding_window": getattr(hc, "sliding_window", None)}
@@ -196,24 +227,85 @@ GLUE_DATASETS = {
     "mrpc": ("SetFit/mrpc", "validation.jsonl", ("text1", "text2")),
     "mnli": ("SetFit/mnli", "validation_matched.jsonl", ("text1", "text2")),
 }
+GLUE_TRAIN_FILE = "train.jsonl"  # same SetFit repos; used for norm-prescale calibration (finding #15)
+SAMPLE_MODES = ("head", "random", "stratified")
 
 
-def load_glue_dataset(task, max_samples=None):
+def _stratified_counts(label_counts, n):
+    """Exact-n proportional allocation (largest remainder; ties broken by label order)."""
+    total = sum(label_counts.values())
+    quotas = {k: n * c / total for k, c in label_counts.items()}
+    counts = {k: min(int(q), label_counts[k]) for k, q in quotas.items()}
+    rest = n - sum(counts.values())
+    order = sorted(label_counts, key=lambda k: (-(quotas[k] - int(quotas[k])), str(k)))
+    while rest > 0:
+        progressed = False
+        for k in order:
+            if rest > 0 and counts[k] < label_counts[k]:
+                counts[k] += 1
+                rest -= 1
+                progressed = True
+        if not progressed:
+            break
+    return counts
+
+
+def sample_frame(df, max_samples=None, sample="head", seed=0, label_col="label"):
     """
-    Loads the official GLUE validation split for `task` ('sst2', 'mrpc', 'mnli')
-    from Hugging Face Hub via `hf_hub_download` + `pandas`.
+    Deterministic subset of `df` (audit 2027, finding #8). Adds a `row` column with the original
+    row index (so shards and variants can be paired example by example).
+      head        first `max_samples` rows (the pre-2027 behaviour; NOT representative)
+      random      `df.sample(max_samples, random_state=seed)`
+      stratified  per-label proportional sample of exactly `max_samples` rows, each label drawn
+                  with `random_state=seed` (largest-remainder rounding)
+    random / stratified subsets are returned in original row order. `max_samples` None, 0 or >= len(df)
+    returns the whole split (for every mode).
+    """
+    if sample not in SAMPLE_MODES:
+        raise ValueError(f"sample must be one of {SAMPLE_MODES}, got {sample!r}")
+    df = df.reset_index(drop=True)
+    df.insert(0, "row", np.arange(len(df), dtype=np.int64))
+    if not max_samples or max_samples >= len(df):
+        return df
+    n = int(max_samples)
+    if sample == "head":
+        out = df.iloc[:n]
+    elif sample == "random":
+        out = df.sample(n=n, random_state=seed).sort_values("row")
+    else:
+        counts = _stratified_counts(df[label_col].value_counts().to_dict(), n)
+        parts = [g.sample(n=counts[k], random_state=seed) for k, g in df.groupby(label_col, sort=True) if counts.get(k)]
+        out = parts[0].iloc[:0] if not parts else __import__("pandas").concat(parts).sort_values("row")
+    return out.reset_index(drop=True)
+
+
+def sample_tag(n_total, max_samples=None, sample="head", seed=0):
+    """Short tag for file names / cache keys: 'full', 'n128head', 'n1000rand0', 'n1000strat0'."""
+    if not max_samples or max_samples >= n_total:
+        return "full"
+    return f"n{int(max_samples)}" + {"head": "head", "random": f"rand{seed}", "stratified": f"strat{seed}"}[sample]
+
+
+def load_glue_dataset(task, max_samples=None, sample="head", seed=0, split="validation"):
+    """
+    Loads a GLUE split for `task` ('sst2', 'mrpc', 'mnli') from the SetFit copies on the Hugging Face
+    Hub (`hf_hub_download` + `pandas`; downloaded on first use). `split` = "validation" (SST-2 dev,
+    MRPC validation, MNLI validation_matched) or "train". The subset is chosen by `sample_frame`
+    (`sample` = head | random | stratified, `seed`). The default "head" keeps the old behaviour for
+    existing callers; benchmarks/benchmark_glue.py defaults to "stratified". Returns (df, text_cols);
+    df has a `row` column with the index in the full split.
     """
     import pandas as pd
     from huggingface_hub import hf_hub_download
 
     if task not in GLUE_DATASETS:
         raise ValueError(f"Unknown GLUE task {task!r}. Choose from {list(GLUE_DATASETS)}")
+    if split not in ("validation", "train"):
+        raise ValueError(f"split must be 'validation' or 'train', got {split!r}")
     ds_repo, fname, text_cols = GLUE_DATASETS[task]
-    path = hf_hub_download(ds_repo, fname, repo_type="dataset")
+    path = hf_hub_download(ds_repo, fname if split == "validation" else GLUE_TRAIN_FILE, repo_type="dataset")
     df = pd.read_json(path, lines=True)
-    if max_samples is not None and max_samples < len(df):
-        df = df.iloc[:max_samples].reset_index(drop=True)
-    return df, text_cols
+    return sample_frame(df, max_samples, sample=sample, seed=seed), text_cols
 
 
 def load_bert_classifier(name_or_repo):
@@ -270,10 +362,14 @@ def load_bert_classifier(name_or_repo):
     return prix_model, tok, hf_model, meta
 
 
-def load_vit_classifier(repo="google/vit-base-patch16-224", n_images=16):
+def load_vit_classifier(repo="google/vit-base-patch16-224", n_images=16, image_url=None):
     """
     Loads the full 12-layer Hugging Face `ViTForImageClassification` into `modern.ViTClassifier`,
     returning `(prix_model, x_embeddings, ref_logits, ref_hidden_states, meta)`.
+
+    The `n_images` inputs are deterministic flips/crops of one COCO image (`image_url`, default
+    IMAGE_URL; pass CALIB_IMAGE_URL for disjoint calibration images). There are NO ground-truth
+    labels: any "accuracy" against argmax(ref_logits) is MPC-vs-plaintext agreement (finding #17).
     """
     import torch
     from PIL import Image
@@ -335,14 +431,21 @@ def load_vit_classifier(repo="google/vit-base-patch16-224", n_images=16):
         import io
         import urllib.request
 
-        base_img = Image.open(io.BytesIO(urllib.request.urlopen(IMAGE_URL, timeout=15).read())).convert("RGB")
-        source = IMAGE_URL
+        url = IMAGE_URL if image_url is None else image_url
+        base_img = Image.open(io.BytesIO(urllib.request.urlopen(url, timeout=15).read())).convert("RGB")
+        source = url
     except Exception:  # noqa: BLE001
         yy, xx = np.mgrid[0:224, 0:224]
-        base_img = Image.fromarray(
-            (127 + 120 * np.stack([np.sin(xx / 17), np.cos(yy / 23), np.sin((xx + yy) / 31)], -1)).astype(np.uint8)
-        )
-        source = "synthetic"
+        if image_url is None or image_url == IMAGE_URL:
+            base_img = Image.fromarray(
+                (127 + 120 * np.stack([np.sin(xx / 17), np.cos(yy / 23), np.sin((xx + yy) / 31)], -1)).astype(np.uint8)
+            )
+            source = "synthetic"
+        else:  # a different synthetic pattern so calibration images stay disjoint offline too
+            base_img = Image.fromarray(
+                (127 + 120 * np.stack([np.cos(xx / 13), np.sin(yy / 29), np.cos((xx - yy) / 19)], -1)).astype(np.uint8)
+            )
+            source = "synthetic_calib"
 
     imgs = []
     w_img, h_img = base_img.size
@@ -437,12 +540,15 @@ def _hf_layer(hc, layer, sd, prefix):
     return L
 
 
-def load_moe_layer(name, layer, seq_len=32):
+def load_moe_layer(name, layer, seq_len=32, text=None):
     """
     (weights: MoEBlock path -> np.ndarray, x, y_ref, meta) for layer `layer` of a DeepSeek-V3-family
     checkpoint (Moonlight, Kimi K2). Only the shards with the embeddings and layers 0..layer are
     downloaded; the input hidden state is computed by running the embeddings and the earlier layers
-    with transformers' DeepseekV3DecoderLayer on the same English passage as the other models.
+    with transformers' DeepseekV3DecoderLayer on the same English passage as the other models
+    (or on `text`, e.g. CALIB_TEXT). `meta` records the model depth: `n_layers_total` (checkpoint
+    num_hidden_layers, e.g. 27 for Moonlight), `n_dense_layers` (first_k_dense_replace) and
+    `n_moe_layers` (= total - dense for moe_layer_freq 1, e.g. 26 for Moonlight).
     """
     import json
 
@@ -468,7 +574,7 @@ def load_moe_layer(name, layer, seq_len=32):
                                              and not k.endswith("weight_scale_inv")]
     sd = _read_tensors(repo, keys, wm)
     tok = AutoTokenizer.from_pretrained(repo, trust_remote_code=True)
-    ids = _decoder_inputs(tok, seq_len)
+    ids = _decoder_inputs(tok, seq_len, text)
     with torch.no_grad():
         h = torch.nn.functional.embedding(ids, sd["model.embed_tokens.weight"])
         pos = torch.arange(ids.shape[1])[None]
@@ -485,6 +591,11 @@ def load_moe_layer(name, layer, seq_len=32):
     prefix = f"model.layers.{layer}."
     lsd = {k[len(prefix):]: v.numpy() for k, v in sd.items() if k.startswith(prefix)}
     weights = moe.hf_layer_weights(lsd, c)
-    meta = {"repo": repo, "layer": layer, "input": "TEXT", "seq_len": int(ids.shape[1]),
-            "dense": layer < c.first_k_dense}
+    n_total = int(raw.get("num_hidden_layers", getattr(hc, "num_hidden_layers", c.n_layers)))
+    n_dense = int(raw.get("first_k_dense_replace", getattr(hc, "first_k_dense_replace", c.first_k_dense)))
+    freq = int(raw.get("moe_layer_freq", 1) or 1)
+    n_moe = sum(1 for i in range(n_dense, n_total) if i % freq == 0)
+    meta = {"repo": repo, "layer": layer, "input": _text_tag(text), "seq_len": int(ids.shape[1]),
+            "dense": layer < c.first_k_dense, "n_layers_total": n_total, "n_dense_layers": n_dense,
+            "n_moe_layers": n_moe}
     return weights, _np(x), _np(h), meta

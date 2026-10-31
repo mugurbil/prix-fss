@@ -126,6 +126,9 @@ def _party(model, n):
                key_mb_1p=meta["key_bytes_1p"] / 1e6,
                key_mb_1p_l128=meta["key_bytes_1p_l128"] / 1e6, insecure_fast_prng=meta["insecure_fast_prng"],
                mae=float(np.abs(y - ref).mean()))
+    import provenance  # inside the party: the config / PRG that actually ran (audit 2027)
+
+    med["_env"] = provenance.variant_env(extra={"model": model, "n": n})
     return med
 
 
