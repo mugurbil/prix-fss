@@ -2004,7 +2004,8 @@ class TrustedThirdParty(TupleProvider):
             generator = TTPClient.get().get_generator(device=w_dev)
             b = generate_random_ring_element(tuple(base.share.shape), generator=generator, device=w_dev)
             if comm.get().get_rank() == 0:
-                TTPClient.get().ttp_request("weight_mask", w_dev, wid, tuple(base.share.shape))
+                # The reply is a scalar acknowledgement: never place it on the weight's (sharded) device.
+                TTPClient.get().ttp_request("weight_mask", None, wid, tuple(base.share.shape))
             ent["delta"] = comm.get().all_reduce(base.share - b, op="sum")
             ent["share"] = base.share
         return ent["delta"]
@@ -2259,7 +2260,14 @@ class TTPClient:
             req_dev = device[0] if isinstance(device, (tuple, list)) and len(device) > 0 else device
             dev = resolve_device(req_dev)
             if dev is not None:
-                result = jax.device_put(result, dev)
+                from prix.encoder import adapt_sharding
+
+                # Replies (keys, correction words, acks) need not have the request's rank: adapt a
+                # NamedSharding to each array's shape.
+                result = jax.tree_util.tree_map(
+                    lambda a: jax.device_put(a, adapt_sharding(dev, np.shape(a))) if hasattr(a, "shape") else a,
+                    result,
+                )
             return result
 
     @staticmethod
