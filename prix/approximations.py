@@ -1544,7 +1544,17 @@ def softmax(self, dim=-1, mask=None, **kwargs):
         from prix.nn.module import causal_mask_value
 
         self = self + jnp.where(mask, 0.0, causal_mask_value()).astype(jnp.float32)
-    if method == "approximation":
+    if method in ("approximation", "crypten"):
+        # "crypten": CrypTen's softmax, exp(x - max) * reciprocal(sum) with the reciprocal
+        # evaluated directly on the sum (CrypTen sets reciprocal.all_pos for it); "approximation"
+        # evaluates the reciprocal on the known range [1, L] of the sum (`_on_sum_of_exps`).
+        if method == "crypten":
+            def _inv_den(s, upper):
+                with cfg.temp_override({"functions.reciprocal.all_pos": True}):
+                    return s.reciprocal()
+        else:
+            def _inv_den(s, upper):
+                return _on_sum_of_exps(s, "reciprocal", upper)
         if getattr(cfg.mpc, "protocol", "beaver") == "fss" or cfg.functions.max.method == "tree":
             maximum_value = self.max(dim, keepdim=True, return_argmax=False)
         else:
@@ -1579,9 +1589,7 @@ def softmax(self, dim=-1, mask=None, **kwargs):
             row_any = jnp.any(mask, axis=dim, keepdims=True)
             if not bool(jnp.all(row_any)):
                 row_sum = row_sum + jnp.where(row_any, 0.0, 1.0).astype(jnp.float32)
-            inv_denominator = _on_sum_of_exps(
-                row_sum, "reciprocal", int(self.size(dim))
-            )
+            inv_denominator = _inv_den(row_sum, int(self.size(dim)))
             inv_den_keep = inv_denominator.expand(*self.shape).flatten()[idx_keep]
             out_keep = num_keep * inv_den_keep
             out_share = (
@@ -1599,7 +1607,7 @@ def softmax(self, dim=-1, mask=None, **kwargs):
         # The denominator is a sum of L terms in (0, 1], so it lies in [1, L]: evaluate the
         # reciprocal on that range (widened LUT, or range reduction for NR). It is only evaluated
         # on the L-times-smaller reduced tensor, so the cost is negligible.
-        inv_denominator = _on_sum_of_exps(numerator.sum(dim, keepdim=True), "reciprocal", int(self.size(dim)))
+        inv_denominator = _inv_den(numerator.sum(dim, keepdim=True), int(self.size(dim)))
         return numerator * inv_denominator
     elif method == "ode":
         iter_num = int(getattr(cfg.functions.softmax, "ode_iter_num", 16))
