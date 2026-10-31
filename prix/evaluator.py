@@ -49,8 +49,8 @@ SUPPORTED_FUNCTIONS = frozenset({
     "tanh", "erf", "gelu", "silu", "softmax", "log_softmax", "relu", "layernorm",
 })
 
-# Saturation bound for encoding evaluator outputs (exactly representable in float32).
-_INT64_SAT = np.float32(2.0 ** 62)
+# Saturation bound for encoding evaluator outputs (exactly representable in float64).
+_INT64_SAT = np.float64(2.0 ** 62)
 
 
 def check_supported(func_name):
@@ -206,7 +206,7 @@ class EvaluatorServer:
             f"[Evaluator {evaluator_rank}] Initialized with device: {self.device}"
         )
 
-        inv_sqrt2 = np.float32(1.0 / math.sqrt(2.0))
+        inv_sqrt2 = np.float64(1.0 / math.sqrt(2.0))
         fission_operations = {
             "exp": np.exp,
             "log": np.log,
@@ -251,13 +251,14 @@ class EvaluatorServer:
                         np.empty(array_size, dtype=np.int64) for _ in range(world_size)
                     ]
                 else:
-                    # Reconstruct plaintext in float32
+                    # Reconstruct and compute in float64: a float32 mantissa (24 bits) would drop
+                    # fixed-point bits of every |x| >= 2^8 at 16 fractional bits.
                     raw_sum = results[0] + results[1] if world_size == 2 else np.add.reduce(results)
-                    array = raw_sum.astype(np.float32) / np.float32(scale)
+                    array = raw_sum.astype(np.float64) / np.float64(scale)
 
                     with np.errstate(all="ignore"):
                         if function == "layernorm":
-                            eps = np.float32(message.get("eps", 1e-05))
+                            eps = np.float64(message.get("eps", 1e-05))
                             mean = np.mean(array, axis=-1, keepdims=True)
                             variance = np.var(array, axis=-1, keepdims=True)
                             result = (array - mean) / np.sqrt(variance + eps)
@@ -267,7 +268,7 @@ class EvaluatorServer:
                         # Secret share result back to the MPC parties. inf/NaN
                         # (e.g. log(0), 1/0) are saturated instead of being cast
                         # to undefined int64 values.
-                        scaled = result * np.float32(2 ** cfg.encoder.precision_bits)
+                        scaled = np.asarray(result, dtype=np.float64) * np.float64(2.0 ** cfg.encoder.precision_bits)
                         scaled = np.clip(np.nan_to_num(scaled, nan=0.0), -_INT64_SAT, _INT64_SAT)
                         encoded = np.round(scaled).astype(np.int64)
                     out_shares = [encoded]
