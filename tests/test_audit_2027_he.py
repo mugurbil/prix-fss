@@ -289,7 +289,8 @@ class TestHEAudit2027Distributed(unittest.TestCase):
                 orig = c.send_obj
 
                 def counting_send(obj, dst, group=None):
-                    sends.append(dst)
+                    if dst == 1:  # the server; requests to the TTP (the default dealer) are not HE traffic
+                        sends.append(dst)
                     return orig(obj, dst, group)
 
                 c.send_obj = counting_send

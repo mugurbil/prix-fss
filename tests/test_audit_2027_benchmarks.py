@@ -25,8 +25,9 @@ def test_provenance_records_effective_prg_and_cfg_hash():
     import provenance as p
     from prix.config import cfg
 
-    old = (cfg.mpc.prng, cfg.mpc.fss_prg)
+    old = (cfg.mpc.prng, cfg.mpc.fss_prg, cfg.mpc.provider, cfg.mpc.get("simulated_dealer", False))
     try:
+        cfg.mpc.provider, cfg.mpc.simulated_dealer = "TFP", True  # what use_simulated_dealer() sets
         cfg.mpc.prng, cfg.mpc.fss_prg = "splitmix64", "splitmix64"
         e1 = p.variant_env()
         assert e1["prg"]["fss_prg_effective"] == "splitmix64"
@@ -38,9 +39,12 @@ def test_provenance_records_effective_prg_and_cfg_hash():
         e2 = p.variant_env()
         assert e2["cfg_hash"] != e1["cfg_hash"]
         assert e2["cfg_hash_noprg"] == e1["cfg_hash_noprg"]
-        assert e2["prg"]["fss_prg_effective"].startswith("chacha_")
+        assert e2["prg"]["fss_prg_effective"].startswith("chacha")
+        assert "security_profile" in e2 and "runtime_env" in e2
+        cfg.mpc.provider, cfg.mpc.simulated_dealer = "TTP", False
+        assert p.variant_env()["simulated_dealer"] is False
     finally:
-        cfg.mpc.prng, cfg.mpc.fss_prg = old
+        cfg.mpc.prng, cfg.mpc.fss_prg, cfg.mpc.provider, cfg.mpc.simulated_dealer = old
 
 
 def test_assert_consistent_refuses_mixed_code_cfg_and_insecure_prg():

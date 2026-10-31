@@ -190,11 +190,12 @@ class TestTLSRankBinding(unittest.TestCase):
 
     def test_impersonating_rank_fails_end_to_end(self):
         with tempfile.TemporaryDirectory() as tmp:
-            # Rank 1 holds a valid CA-signed certificate, but it is rank 0's identity.
-            tls = _make_certs(tmp, ["prix-rank-0", "prix-rank-0"])
+            # Rank 1 holds a valid CA-signed certificate, but it is rank 0's identity. Rank 2 is the
+            # TTP (the default dealer), which needs its own certificate.
+            tls = _make_certs(tmp, ["prix-rank-0", "prix-rank-0", "prix-rank-2"])
             with self.assertRaises((RuntimeError, TimeoutError)):
                 prix.run(_plus_one_party, world_size=2, mode="crypten", transport="tcp", tls=tls, timeout=200)
-            good = _make_certs(tmp, ["prix-rank-0", "prix-rank-1"])
+            good = _make_certs(tmp, ["prix-rank-0", "prix-rank-1", "prix-rank-2"])
             self.assertAlmostEqual(
                 prix.run(_plus_one_party, world_size=2, mode="crypten", transport="tcp", tls=good, timeout=200),
                 6.0, places=3)

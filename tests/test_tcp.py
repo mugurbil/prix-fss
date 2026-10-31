@@ -118,7 +118,7 @@ class TestTCPTransport(unittest.TestCase):
     @unittest.skipIf(shutil.which("openssl") is None, "openssl CLI not available")
     def test_mutual_tls(self):
         with tempfile.TemporaryDirectory() as tmp:
-            tls = _make_certs(tmp, 2)
+            tls = _make_certs(tmp, 3)  # ranks 0, 1 and the TTP (rank 2, the default dealer)
             _check(self, prix.run(_workload, world_size=2, mode="crypten", transport="tcp",
                                   tls=tls, timeout=300))
 

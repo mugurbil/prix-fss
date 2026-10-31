@@ -83,6 +83,7 @@ class TestFeatureMatrix(unittest.TestCase):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
                 prix.cfg.mpc.provider = prov
+                prix.cfg.mpc.simulated_dealer = prov == "TFP"  # the simulated dealer is an explicit opt-in
                 r = prix.run(functools.partial(_workload, fused), world_size=ws, timeout=900)
             tag = f"{mode}/{prov}/{ws}pc/fused={fused}"
             for k, tol in (("replay", 0.02), ("grad", 0.02), ("moe", 0.05)):
