@@ -167,3 +167,42 @@ def test_real_weights_latency_floor_and_cli():
 
     assert rw.latency_floor(100)["wan"] == pytest.approx(4.0)
     assert rw.latency_floor(100)["lan"] == pytest.approx(0.1)
+
+
+def _resolved(mode, overrides=None):
+    import provenance
+    from prix.config.config import PrixConfig
+
+    c = PrixConfig()
+    c.set_mode(mode)
+    for k, v in (overrides or {}).items():
+        setattr(c, k, v)
+    return provenance.resolved_cfg(c)
+
+
+def test_attribution_labels_derived_from_live_config():
+    import real_weights_attribution as ra
+
+    # finding #19: each sigma/curl/shaft/crypten "range-extended LayerNorm" case changes ONE function
+    for mode in ("sigma", "curl", "shaft", "crypten"):
+        case = ra.annotate({"_env": {"cfg": _resolved(mode, ra.EXT_LN)}}, _resolved(mode))
+        assert case["changed_groups"] == ["functions.inv_sqrt"], (mode, case["changed_groups"])
+        assert not case["multi_change"] and "haar_scaled" in case["label_live"]
+    # the dropped extra override was a no-op for shaft/crypten (their presets already use it)
+    for mode in ("shaft", "crypten"):
+        case = ra.annotate({"_env": {"cfg": _resolved(mode, {"encoder.lut_indexing": "crypten"})}}, _resolved(mode))
+        assert case["noop"]
+    both = ra.annotate({"_env": {"cfg": _resolved("default", {**ra.WIDE_CMP, **ra.WIDE_LN})}}, _resolved("default"))
+    assert both["multi_change"]
+    # every declared case is a single change against its preset, except the explicit "both" combos
+    for (_, variant), tries in {**ra.CASES, **ra.GEMMA_CASES, **ra.SIGMA_GEMMA2_CASES}.items():
+        import benchmark_fss_modes as b
+
+        mode, lut, trunc, _ = b.variant_spec(variant)
+        base_ov = {**({"encoder.lut_indexing": lut} if lut else {}), **({"encoder.truncation": trunc} if trunc else {}),
+                   **b.EXTRA_OVERRIDES.get(variant, {})}
+        base = _resolved(mode, base_ov)
+        for label, ov in tries.items():
+            case = ra.annotate({"_env": {"cfg": _resolved(mode, {**base_ov, **ov})}}, base)
+            assert case["multi_change"] == label.startswith("both"), (variant, label, case["changed_groups"])
+            assert not case["noop"], (variant, label)
