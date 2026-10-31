@@ -167,10 +167,12 @@ def prg_info():
             if isinstance(prof, dict):
                 out["fss_prg_effective"] = prof.get("fss_prg_effective", prof.get("fss_prg"))
                 out["prng_effective"] = prof.get("prng_effective", prof.get("prng"))
-                if "secure" in prof:
-                    out["secure"] = bool(prof["secure"])
-            out.setdefault("secure", out.get("fss_prg_effective") in SECURE_FSS_PRGS
-                           and out.get("prng_effective") in SECURE_PRNGS)
+                if "secure" in prof:  # whole session: also False under the simulated dealer
+                    out["session_secure"] = bool(prof["secure"])
+            # `secure` here = the PRGs are cryptographic (what the table guard checks); the
+            # simulated dealer is recorded separately (`simulated_dealer`, `session_secure`).
+            out["secure"] = _tags_secure(out.get("fss_prg_effective"), out.get("prng_effective"),
+                                         (prof or {}).get("seed_bits", 128) if isinstance(prof, dict) else 128)
             return out
         except Exception as e:  # noqa: BLE001
             err = f"{type(e).__name__}: {e}"[:200]
@@ -321,11 +323,19 @@ def check_load(max_load=2.0, ignore=False, what="timing run"):
 # ---------------------------------------------------------------------------------------------
 # Checks used by make_tables.py
 # ---------------------------------------------------------------------------------------------
+def _tags_secure(fss_eff, prng_eff, seed_bits=128):
+    return fss_eff in SECURE_FSS_PRGS and prng_eff in SECURE_PRNGS and int(seed_bits or 0) >= 128
+
+
 def env_prg_secure(env):
     """(secure, effective_tag) from a variant/file env, including legacy result files."""
     env = env or {}
     prg = env.get("prg")
     if isinstance(prg, dict):
+        prof = prg.get("profile")
+        if isinstance(prof, dict) and prof.get("fss_prg_effective"):  # prix.security_profile(): PRG tags only
+            return (_tags_secure(prof.get("fss_prg_effective"), prof.get("prng_effective"), prof.get("seed_bits", 128)),
+                    str(prof.get("fss_prg_effective")))
         return bool(prg.get("secure")), str(prg.get("fss_prg_effective"))
     # legacy files: only the configured FSS PRG was recorded (and never the Beaver PRNG)
     tag = env.get("fss_prg_effective") or env.get("fss_prg") or (env.get("config") or {}).get("fss_prg") or "splitmix64"
