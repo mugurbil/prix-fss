@@ -44,13 +44,12 @@ Usage:
 """
 
 import argparse
-import datetime
 import json
 import os
-import platform
 import subprocess
 import sys
 import time
+import zlib
 
 import numpy as np
 from scipy.special import erf
@@ -60,6 +59,9 @@ import prix  # noqa: E402
 import prix.nn as nn  # noqa: E402
 from prix.config import cfg  # noqa: E402
 from prix.provider import get_preproc_stats, reset_preproc_stats  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import provenance  # noqa: E402
 
 VARIANTS = {
     # key: (mode, lut_indexing, truncation, title)
@@ -175,7 +177,8 @@ _moe.register(MODERN_BLOCKS)
 
 MODELS = {
     # name: (d_model, heads, ffn, seq_len, n_layers)
-    "bert_base": (768, 12, 3072, 128, 12),
+    "bert_base": (768, 12, 3072, 128, 12),     # L = 128 tokens
+    "bert_base_16": (768, 12, 3072, 16, 12),   # L = 16 tokens (the setting of the CrypTen comparison)
     "bert_large": (1024, 16, 4096, 128, 24),
     "gpt2_64": (768, 12, 3072, 64, 12),
     "gpt2_128": (768, 12, 3072, 128, 12),
@@ -208,9 +211,46 @@ def _block_until_ready(arr):
 
 ONLINE_ONLY = False  # --online-only: time a replay of recorded randomness (prix.preprocessing)
 
+# Links used for the "key transfer at link speed" estimate (finding #12): the simulated dealer
+# never ships keys, so the time a real dealer needs to deliver them is reported separately.
+KEY_LINKS_GBPS = {"lan_10gbps": 10.0, "lan_1gbps": 1.0, "wan_100mbps": 0.1}
 
-def _timed(fn, repeats, c):
-    """Median wall time (s) plus per-run rounds / online bytes / key bytes of `fn()`.
+
+def _summary(xs, prefix):
+    xs = np.asarray(xs, dtype=np.float64)
+    if xs.size == 0:
+        return {}
+    p10, p25, p50, p75, p90 = np.percentile(xs, [10, 25, 50, 75, 90])
+    return {f"{prefix}": float(p50), f"{prefix}_p25": float(p25), f"{prefix}_p75": float(p75),
+            f"{prefix}_iqr": float(p75 - p25), f"{prefix}_p10": float(p10), f"{prefix}_p90": float(p90),
+            f"{prefix}_min": float(xs.min()), f"{prefix}_max": float(xs.max())}
+
+
+def summarize(st):
+    """(Re)computes medians / IQR / percentiles from the stored per-repeat samples."""
+    st.update(_summary(st["time_samples"], "time_s"))
+    for k in ("rounds", "online_bytes_1p", "key_bytes_1p", "key_bytes_1p_l128"):
+        st[k] = float(np.median(st[f"{k}_samples"])) if st.get(f"{k}_samples") else st.get(k)
+    st["rounds"] = int(st["rounds"])
+    if st.get("mae_all"):
+        mae = _summary(st["mae_all"], "mae")
+        st.update({"mae": mae["mae"], "mae_p10": mae["mae_p10"], "mae_p90": mae["mae_p90"],
+                   "mae_p25": mae["mae_p25"], "mae_p75": mae["mae_p75"]})
+        st["max_err"] = float(np.max(st["max_err_all"]))
+    if st.get("time_offline_samples"):
+        st.update(_summary(st["time_offline_samples"], "time_offline_s"))
+        st["preproc_held_bytes_1p"] = float(np.median(st["preproc_held_samples"]))
+    st["n_samples"] = len(st["time_samples"])
+    return st
+
+
+def _timed(fn, repeats, c, ref=None):
+    """Runs `fn` once untimed (JIT warm-up), then `repeats` timed runs.
+
+    Every repeat consumes fresh correlated randomness (the PRG streams advance), and when `ref`
+    is given the output of EVERY repeat is reconstructed (outside the timed region) and its
+    error recorded, so MAE is reported as a distribution (median, p10, p90), not a single draw
+    (finding #2). All per-repeat samples are stored (finding #7).
 
     With --online-only, each repeat first records `fn`'s correlated randomness (offline; its
     wall time is reported as `time_offline_s`, and key bytes come from this run because replay
@@ -224,15 +264,18 @@ def _timed(fn, repeats, c):
         pre = pp.record(fn)
         with pp.replay(pre):
             _block_until_ready(fn())
-    times, toff, held, rounds, obytes, kbytes, kbytes_l128 = [], [], [], [], [], [], []
-    for _ in range(repeats):
+    st = {k: [] for k in ("time_samples", "rounds_samples", "online_bytes_1p_samples", "key_bytes_1p_samples",
+                          "key_bytes_1p_l128_samples", "mae_all", "max_err_all")}
+    if ONLINE_ONLY:
+        st["time_offline_samples"], st["preproc_held_samples"] = [], []
+    for _ in range(max(1, int(repeats))):
         pre = None
         if ONLINE_ONLY:
             c.barrier()
             reset_preproc_stats()
             pre = pp.record(fn)
-            toff.append(pre.offline_ms / 1e3)
-            held.append(pre.nbytes)
+            st["time_offline_samples"].append(pre.offline_ms / 1e3)
+            st["preproc_held_samples"].append(pre.nbytes)
             ks = get_preproc_stats()
         c.barrier()
         c.reset_communication_stats()
@@ -245,24 +288,18 @@ def _timed(fn, repeats, c):
             with pp.replay(pre):
                 out = fn()
         _block_until_ready(out)
-        times.append(time.perf_counter() - t0)
-        rounds.append(int(c.comm_rounds))
-        obytes.append(int(c.comm_bytes))
+        st["time_samples"].append(time.perf_counter() - t0)
+        st["rounds_samples"].append(int(c.comm_rounds))
+        st["online_bytes_1p_samples"].append(int(c.comm_bytes))
         if pre is None:
             ks = get_preproc_stats()
-        kbytes.append(ks["bytes"])
-        kbytes_l128.append(ks["bytes_l128"])
-    st = {
-        "time_s": float(np.median(times)),
-        "rounds": int(np.median(rounds)),
-        "online_bytes_1p": float(np.median(obytes)),
-        "key_bytes_1p": float(np.median(kbytes)),
-        "key_bytes_1p_l128": float(np.median(kbytes_l128)),
-    }
-    if ONLINE_ONLY:
-        st["time_offline_s"] = float(np.median(toff))
-        st["preproc_held_bytes_1p"] = float(np.median(held))
-    return out, st
+        st["key_bytes_1p_samples"].append(ks["bytes"])
+        st["key_bytes_1p_l128_samples"].append(ks["bytes_l128"])
+        if ref is not None:
+            e = _err(out.reconstruct(), ref)
+            st["mae_all"].append(e["mae"])
+            st["max_err_all"].append(e["max_err"])
+    return out, summarize(st)
 
 
 def _err(got, ref):
@@ -271,24 +308,40 @@ def _err(got, ref):
     return {"mae": float(np.mean(np.abs(got - ref))), "max_err": float(np.max(np.abs(got - ref)))}
 
 
-def run_variant(key, n_prim, repeats, models, skip_primitives, skip_sublayers, fss_prg=None, fss_prg_rounds=None):
-    mode, lut_trunc, prod_trunc, title = {**VARIANTS, **ABLATION_VARIANTS}[key]
-    prix.set_mode(mode)
-    if lut_trunc is not None:
-        cfg.encoder.lut_indexing = lut_trunc
-    if prod_trunc is not None:
-        cfg.encoder.truncation = prod_trunc
-    for k, v in EXTRA_OVERRIDES.get(key, {}).items():
-        setattr(cfg, k, v)
-    if fss_prg is not None:
-        cfg.mpc.fss_prg = fss_prg
-    if fss_prg_rounds is not None:
-        cfg.mpc.fss_prg_rounds = int(fss_prg_rounds)
+def model_input_seed(mname):
+    """Per-model input seed, independent of which other sections ran (finding #13)."""
+    base = mname[: -len("_full")] if mname.endswith("_full") else mname
+    return 1000 + zlib.crc32(base.encode()) % 1000
+
+
+def _build_model(mname):
+    """(module, d, L, n_layers_in_model, measured_layers or None). *_full: every layer is run."""
+    full = mname.endswith("_full")
+    base = mname[: -len("_full")] if full else mname
+    np.random.seed(123)  # weights
+    if base in MODERN_BLOCKS:
+        factory, d, L, n_layers, _ = MODERN_BLOCKS[base]
+        return factory(n_layers if full else 1), d, L, n_layers, (n_layers if full else None)
+    d, h, ffn, L, n_layers = MODELS[base]
+    if full:  # the same block stacked n_layers times: a measured (not extrapolated) encoder
+        return nn.Sequential(*[TransformerBlock(d, h, ffn) for _ in range(n_layers)]), d, L, n_layers, n_layers
+    return TransformerBlock(d, h, ffn), d, L, n_layers, None
+
+
+def run_variant(key, n_prim, repeats, models, skip_primitives, skip_sublayers, fss_prg=None, fss_prg_rounds=None,
+                prng=None):
+    title = apply_variant(key, fss_prg=fss_prg, fss_prg_rounds=fss_prg_rounds, prng=prng)
+    mode = variant_spec(key)[0]
     c = prix.comm.get()
     c.set_verbosity(True)
-    rng = np.random.RandomState(42)
-    res = {"title": title, "mode": mode, "config": {"truncation": cfg.encoder.truncation, "lut_indexing": cfg.encoder.lut_indexing,
-                                                       "fss_prg": str(getattr(cfg.mpc, "fss_prg", "splitmix64")), "fss_prg_rounds": int(getattr(cfg.mpc, "fss_prg_rounds", 12))}, "primitives": {}, "sublayers": {}, "models": {}}
+    res = {"title": title, "mode": mode,
+           "config": {"truncation": cfg.encoder.truncation, "lut_indexing": cfg.encoder.lut_indexing,
+                      "fss_prg": str(cfg.mpc.get("fss_prg", "splitmix64")), "prng": str(cfg.mpc.get("prng", "splitmix64")),
+                      "fss_prg_rounds": int(cfg.mpc.get("fss_prg_rounds", 12))},
+           "primitives": {}, "sublayers": {}, "models": {}}
+    # provenance of THIS variant (after preset + overrides), recorded before running so a crash
+    # still leaves a record of what was attempted
+    res["_env"] = provenance.variant_env(extra={"variant": key, "online_only": ONLINE_ONLY})
 
     if not skip_primitives:
         prim_inputs = {
@@ -304,96 +357,108 @@ def run_variant(key, n_prim, repeats, models, skip_primitives, skip_sublayers, f
         for name, (x_np, ref_fn) in prim_inputs.items():
             x_np = x_np.astype(np.float32)
             x = prix.array(x_np, src=0)
-            out, st = _timed(lambda: getattr(x, name)(), repeats, c)
-            st["time_ms"] = st.pop("time_s") * 1000.0
+            out, st = _timed(lambda: getattr(x, name)(), repeats, c, ref=ref_fn(x_np.astype(np.float64)))
+            st["time_ms"] = st["time_s"] * 1000.0
             st["online_bytes_per_elem"] = st["online_bytes_1p"] / n_prim
             st["key_bytes_per_elem"] = st["key_bytes_1p"] / n_prim
             st["key_bytes_per_elem_l128"] = st["key_bytes_1p_l128"] / n_prim
-            st.update(_err(out.reconstruct(), ref_fn(x_np.astype(np.float64))))
             res["primitives"][name] = st
 
-    if not skip_sublayers:
-        g_np = rng.uniform(-3.5, 3.5, size=(1, 128, 3072)).astype(np.float32)
+    if not skip_sublayers:  # every sublayer has its own input RNG (finding #13)
+        g_np = np.random.RandomState(42).uniform(-3.5, 3.5, size=(1, 128, 3072)).astype(np.float32)
         g = prix.array(g_np, src=0)
-        out, st = _timed(lambda: g.gelu(), repeats, c)
-        st.update(_err(out.reconstruct(), 0.5 * g_np.astype(np.float64) * (1.0 + erf(g_np.astype(np.float64) / np.sqrt(2.0)))))
-        res["sublayers"]["gelu_128x3072"] = st
+        g_ref = 0.5 * g_np.astype(np.float64) * (1.0 + erf(g_np.astype(np.float64) / np.sqrt(2.0)))
+        _, res["sublayers"]["gelu_128x3072"] = _timed(lambda: g.gelu(), repeats, c, ref=g_ref)
 
-        s_np = rng.uniform(-4.0, 4.0, size=(1, 12, 128, 128)).astype(np.float32)
+        s_np = np.random.RandomState(43).uniform(-4.0, 4.0, size=(1, 12, 128, 128)).astype(np.float32)
         s = prix.array(s_np, src=0)
-        out, st = _timed(lambda: s.softmax(axis=-1), repeats, c)
         e = np.exp(s_np.astype(np.float64) - s_np.max(axis=-1, keepdims=True))
-        st.update(_err(out.reconstruct(), e / e.sum(axis=-1, keepdims=True)))
-        res["sublayers"]["softmax_12x128x128"] = st
+        _, res["sublayers"]["softmax_12x128x128"] = _timed(lambda: s.softmax(axis=-1), repeats, c,
+                                                           ref=e / e.sum(axis=-1, keepdims=True))
 
-        l_np = rng.normal(0.0, 1.0, size=(1, 128, 768)).astype(np.float32)
+        l_np = np.random.RandomState(44).normal(0.0, 1.0, size=(1, 128, 768)).astype(np.float32)
         ln = nn.LayerNorm(768)
         ln.encrypt()
-        l = prix.array(l_np, src=0)
-        out, st = _timed(lambda: ln(l), repeats, c)
+        lx = prix.array(l_np, src=0)
         mu = l_np.astype(np.float64).mean(-1, keepdims=True)
         var = l_np.astype(np.float64).var(-1, keepdims=True)
-        st.update(_err(out.reconstruct(), (l_np - mu) / np.sqrt(var + 1e-5)))
-        res["sublayers"]["layernorm_128x768"] = st
+        _, res["sublayers"]["layernorm_128x768"] = _timed(lambda: ln(lx), repeats, c, ref=(l_np - mu) / np.sqrt(var + 1e-5))
 
     for mname in models:
-        full = mname.endswith("_full")
-        base = mname[: -len("_full")] if full else mname
-        np.random.seed(123)
-        if base in MODERN_BLOCKS:
-            factory, d, L, n_layers, _ = MODERN_BLOCKS[base]
-            blk = factory(n_layers if full else 1)  # *_full: every layer measured, not extrapolated
-        else:
-            d, h, ffn, L, n_layers = MODELS[mname]
-            blk = TransformerBlock(d, h, ffn)
-        x_np = rng.normal(0.0, 0.5, size=(1, L, d)).astype(np.float32)
+        blk, d, L, n_layers, measured = _build_model(mname)
+        x_np = np.random.RandomState(model_input_seed(mname)).normal(0.0, 0.5, size=(1, L, d)).astype(np.float32)
         blk_ref = np.asarray(blk(x_np), dtype=np.float64)  # plaintext reference before encrypting
         blk.encrypt()
         x = prix.array(x_np, src=0)
-        out, st = _timed(lambda: blk(x), max(1, repeats // 2), c)
-        st.update(_err(out.reconstruct(), blk_ref))
-        if full:  # the timed run already covers all layers
-            n_layers, st = 1, {**st, "measured_layers": MODERN_BLOCKS[base][3]}
-        st.update({
-            "n_layers": n_layers,
-            "block_rounds": st["rounds"],
-            "total_rounds": st["rounds"] * n_layers,
-            "total_online_gb_1p": st["online_bytes_1p"] * n_layers / 1e9,
-            "total_online_gb_2p": 2 * st["online_bytes_1p"] * n_layers / 1e9,
-            "total_key_gb_1p": st["key_bytes_1p"] * n_layers / 1e9,
-            "total_key_gb_1p_l128": st["key_bytes_1p_l128"] * n_layers / 1e9,
-            "block_time_s": st["time_s"],
-            "total_time_s": st["time_s"] * n_layers,
-        })
-        res["models"][mname] = st
+        _, st = _timed(lambda: blk(x), repeats, c, ref=blk_ref)
+        st.update({"seq_len": L, "d_model": d, "n_layers": n_layers, "input_seed": model_input_seed(mname)})
+        res["models"][mname] = add_totals(st, n_layers, measured)
 
     if c.get_rank() == 0:
-        print(f"=== {title} ===", flush=True)
+        print(f"=== {title} [{res['_env']['prg'].get('fss_prg_effective')}] ===", flush=True)
         for name, st in res["primitives"].items():
-            print(f"  {name:10s}: {st['rounds']:2d} rds | {st['online_bytes_per_elem']:6.1f} B | key {st['key_bytes_per_elem']:7.1f} B ({st['key_bytes_per_elem_l128']:7.1f} B @l128) | {st['time_ms']:8.2f} ms | MAE {st['mae']:.2e}", flush=True)
+            print(f"  {name:10s}: {st['rounds']:2d} rds | {st['online_bytes_per_elem']:6.1f} B | key {st['key_bytes_per_elem']:7.1f} B ({st['key_bytes_per_elem_l128']:7.1f} B @l128) | {st['time_ms']:8.2f} ms (IQR {st['time_s_iqr']*1e3:.2f}) | MAE {st['mae']:.2e}", flush=True)
         for name, st in res["sublayers"].items():
             print(f"  {name:18s}: {st['rounds']:3d} rds | {st['online_bytes_1p']/1e6:7.2f} MB | key {st['key_bytes_1p']/1e9:6.3f} GB ({st['key_bytes_1p_l128']/1e9:6.3f} GB @l128) | {st['time_s']:7.3f} s | MAE {st['mae']:.2e}", flush=True)
         for name, st in res["models"].items():
-            print(f"  {name:10s}: {st['total_rounds']:5d} rds | online {st['total_online_gb_1p']:6.3f} GB 1P | key {st['total_key_gb_1p']:7.3f} GB 1P ({st['total_key_gb_1p_l128']:7.3f} GB @l128) | {st['total_time_s']:7.2f} s ({st['block_time_s']:.2f} s/blk) | block MAE {st['mae']:.2e}", flush=True)
+            sfx = "" if st["measured"] else "_extrapolated"
+            print(f"  {name:14s}: {st['total_rounds' + sfx]:5d} rds | online {st['total_online_gb_1p' + sfx]:6.3f} GB 1P | key {st['total_key_gb_1p' + sfx]:7.3f} GB 1P | {st['total_time_s' + sfx]:7.2f} s{' (extrapolated)' if sfx else ' (measured)'} ({st['block_time_s']:.2f} s/blk, IQR {st['time_s_iqr']:.2f}) | MAE {st['mae']:.2e} [p10 {st['mae_p10']:.2e}, p90 {st['mae_p90']:.2e}]", flush=True)
     return res
 
 
-def _git_commit():
-    try:
-        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-        return subprocess.check_output(["git", "-C", root, "rev-parse", "--short", "HEAD"], text=True).strip()
-    except Exception:  # noqa: BLE001
-        return None
+def add_totals(st, n_layers, measured):
+    """Model totals. One measured block -> totals named *_extrapolated (x n_layers; embeddings,
+    pooler and inter-layer effects ignored). *_full models: the timed run already covers every
+    layer, totals are measured and per-block values are averages (finding #7)."""
+    st = dict(st)
+    st["measured"] = bool(measured)
+    if measured:
+        st.update({"measured_layers": int(measured), "block_rounds": st["rounds"] / measured,
+                   "block_time_s": st["time_s"] / measured, "total_rounds": st["rounds"],
+                   "total_online_gb_1p": st["online_bytes_1p"] / 1e9, "total_online_gb_2p": 2 * st["online_bytes_1p"] / 1e9,
+                   "total_key_gb_1p": st["key_bytes_1p"] / 1e9, "total_key_gb_1p_l128": st["key_bytes_1p_l128"] / 1e9,
+                   "total_time_s": st["time_s"]})
+        key_total = st["key_bytes_1p_l128"]
+        sfx = ""
+    else:
+        sfx = "_extrapolated"
+        st.update({"block_rounds": st["rounds"], "block_time_s": st["time_s"],
+                   "total_rounds" + sfx: st["rounds"] * n_layers,
+                   "total_online_gb_1p" + sfx: st["online_bytes_1p"] * n_layers / 1e9,
+                   "total_online_gb_2p" + sfx: 2 * st["online_bytes_1p"] * n_layers / 1e9,
+                   "total_key_gb_1p" + sfx: st["key_bytes_1p"] * n_layers / 1e9,
+                   "total_key_gb_1p_l128" + sfx: st["key_bytes_1p_l128"] * n_layers / 1e9,
+                   "total_time_s" + sfx: st["time_s"] * n_layers})
+        key_total = st["key_bytes_1p_l128"] * n_layers
+    # what a real dealer would need to ship one party's keys over common links (not in time_s)
+    st["key_transfer_s" + sfx] = {k: key_total * 8 / (g * 1e9) for k, g in KEY_LINKS_GBPS.items()}
+    st["block_key_transfer_s"] = {k: st["key_bytes_1p_l128"] / (measured or 1) * 8 / (g * 1e9) for k, g in KEY_LINKS_GBPS.items()}
+    return st
 
 
-def _cpu_model():
-    try:
-        for line in open("/proc/cpuinfo"):
-            if line.startswith("model name"):
-                return line.split(":", 1)[1].strip()
-    except Exception:  # noqa: BLE001
-        pass
-    return platform.processor() or None
+def merge_sessions(results):
+    """Merges the per-variant outputs of several independent sessions (fresh MPC seeds each)."""
+    if len(results) == 1:
+        return results[0]
+    out = json.loads(json.dumps(results[0]))
+    for key, var in out.items():
+        if key.startswith("_") or not isinstance(var, dict):
+            continue
+        var["_env"]["sessions"] = len(results)
+        var["_env"]["session_cfg_hashes"] = [r[key]["_env"]["cfg_hash"] for r in results]
+        for sec in ("primitives", "sublayers", "models"):
+            for name, st in var.get(sec, {}).items():
+                for r in results[1:]:
+                    other = r[key][sec][name]
+                    for k, v in other.items():
+                        if k.endswith("_samples") or k in ("mae_all", "max_err_all"):
+                            st[k] = list(st.get(k, [])) + list(v)
+                summarize(st)
+                if sec == "primitives":
+                    st["time_ms"] = st["time_s"] * 1000.0
+                if sec == "models":
+                    var[sec][name] = add_totals(st, st["n_layers"], st.get("measured_layers"))
+    return out
 
 
 def _party_main(args):
@@ -406,65 +471,124 @@ def _party_main(args):
     out = {}
     for key in args.variants:
         out[key] = run_variant(key, args.n_prim, args.repeats, args.models, args.skip_primitives, args.skip_sublayers,
-                               args.fss_prg, args.fss_prg_rounds)
+                               args.fss_prg, args.fss_prg_rounds, getattr(args, "prng", None))
     out["_env"] = {
-        "git_commit": _git_commit(),
-        "prix_version": getattr(prix, "__version__", None),
-        "host": platform.node(),
-        "loadavg_1m": (os.getloadavg()[0] if hasattr(os, "getloadavg") else None),
+        **provenance.host_info(),
+        "git": provenance.git_info(),
+        "git_commit": (provenance.git_info().get("commit") or "")[:7] or None,  # legacy key
+        "argv": sys.argv[1:],
         "repeats": args.repeats,
         "n_prim": args.n_prim,
         "variants": list(args.variants),
-        "fss_prg": args.fss_prg or "splitmix64",
+        "models": list(args.models),
+        "fss_prg_requested": args.fss_prg,
+        "prng_requested": getattr(args, "prng", None),
         "fss_prg_rounds": args.fss_prg_rounds,
         "online_only": ONLINE_ONLY,
         "moe_overrides": dict(_moe.BENCH_OVERRIDES),
-        "backend": jax.default_backend(),
         "devices": [str(d) for d in jax.devices()],
-        "jax": jax.__version__,
-        "python": platform.python_version(),
-        "platform": platform.platform(),
-        "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
+        "loadavg_start": getattr(args, "loadavg_start", None),
+        "ignore_load": bool(getattr(args, "ignore_load", False)),
+        "multihost": bool(getattr(args, "peers", None)),
+        "peers": getattr(args, "peers", None),
+        "simulated_dealer": provenance.simulated_dealer(),
     }
-    out["_env"]["cpu"] = _cpu_model()
+    out["_env"]["loadavg_1m"] = (out["_env"]["loadavg"] or [None])[0]  # legacy key
     try:
-        out["_env"]["gpu"] = subprocess.check_output(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], text=True).strip()
+        out["_env"]["gpu"] = subprocess.check_output(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+                                                     text=True, stderr=subprocess.DEVNULL).strip()
     except Exception:  # noqa: BLE001
         pass
     return out
 
 
-def main():
+def _tls_for(tls_dir, rank):
+    if not tls_dir:
+        return None
+    return {"certfile": os.path.join(tls_dir, f"party{rank}.pem"), "keyfile": os.path.join(tls_dir, f"party{rank}.key"),
+            "cafile": os.path.join(tls_dir, "ca.pem")}
+
+
+def _run_multihost(args):
+    """One party of a multi-host run (`--rank R --peers hostA:port,hostB:port [--tls-dir DIR]`)."""
+    peers = [p.strip() for p in args.peers.split(",") if p.strip()]
+    if len(peers) != 2:
+        raise SystemExit(f"--peers needs exactly 2 host:port entries (2 MPC parties, simulated dealer); got {peers}")
+    os.environ.setdefault("PRIX_BIND_HOST", "0.0.0.0" if not all(p.startswith("127.") for p in peers) else "127.0.0.1")
+    prix.init(rank=args.rank, world_size=2, transport="tcp", peers=peers, tls=_tls_for(args.tls_dir, args.rank),
+              device=args.device)
+    try:
+        return _party_main(args)
+    finally:
+        prix.uninit()
+
+
+def default_out(device, stem):
+    dev = device.replace(":", "")
+    tag = provenance.cpu_slug() if dev == "cpu" else dev
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "results", f"{stem}_{dev}_{tag}.json")
+
+
+def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--device", default="cpu", help="'cpu', 'cuda', or 'tpu'")
-    p.add_argument("--modes", default=None, help=f"comma-separated subset of {list(VARIANTS) + list(ABLATION_VARIANTS)} (default: all main variants, or the four ablation variants with --ablation)")
+    p.add_argument("--modes", default=None, help=f"comma-separated subset of {all_variant_keys()} (default: all main variants, or the four ablation variants with --ablation)")
     p.add_argument("--ablation", action="store_true", help="run the truncation x LUT-indexing ablation of 2-round Wave instead of the main variants")
-    p.add_argument("--models", default="bert_base,bert_large,gpt2_64", help=f"comma-separated subset of {list(MODELS) + list(MODERN_BLOCKS)} (or ''); append _full to a modern model to run every layer")
+    p.add_argument("--models", default="bert_base,bert_base_16,bert_large,gpt2_64",
+                   help=f"comma-separated subset of {list(MODELS) + list(MODERN_BLOCKS)} (or ''); append _full to run every layer (measured, not extrapolated), e.g. bert_base_full")
     p.add_argument("--n-prim", type=int, default=1000, help="elements per primitive benchmark")
-    p.add_argument("--repeats", type=int, default=3)
+    p.add_argument("--repeats", type=int, default=10, help="timed repeats per benchmark (all used; each also yields one MAE sample)")
+    p.add_argument("--sessions", type=int, default=1, help="independent party sessions (fresh OS-entropy MPC seeds each); samples are pooled")
     p.add_argument("--skip-primitives", action="store_true")
     p.add_argument("--skip-sublayers", action="store_true")
-    p.add_argument("--fss-prg", default=None, choices=["splitmix64", "chacha"], help="PRG for DPF/DCF trees (default: preset's, i.e. splitmix64)")
-    p.add_argument("--fss-prg-rounds", type=int, default=None, help="ChaCha rounds (8, 12, 20) when --fss-prg chacha")
+    p.add_argument("--fss-prg", default=None, choices=["splitmix64", "chacha", "aes128", "auto"],
+                   help="PRG for DPF/DCF trees (default: the preset's). auto = aes128 if the AES-NI kernel loads on this CPU backend, else chacha. The EFFECTIVE PRG is recorded per variant.")
+    p.add_argument("--fss-prg-rounds", type=int, default=None, help="ChaCha rounds (8, 12, 20) when the FSS PRG is chacha")
+    p.add_argument("--prng", default=None, choices=["splitmix64", "siphash24", "aes128"], help="PRG for Beaver triples / masks (cfg.mpc.prng; default: the preset's)")
     p.add_argument("--moe-routing", default=None, choices=["oblivious", "revealed"], help="MoE blocks: secret routing (default) or the insecure revealed-routing baseline")
     p.add_argument("--topk-method", default=None, choices=["pairwise", "argmax"], help="MoE blocks: secure top-k method (default pairwise)")
     p.add_argument("--online-only", action="store_true", help="time only the online phase: record each run's correlated randomness first (prix.preprocessing), then time its replay")
-    p.add_argument("--out", default=None, help="JSON output path (default: benchmarks/results/fss_modes_<device>.json)")
-    args = p.parse_args()
+    p.add_argument("--network", default=None, help="emulated network for the local TCP transport: lan | wan | <latency_ms>,<bandwidth_mbps>")
+    p.add_argument("--max-load", type=float, default=2.0, help="abort if the 1-minute load average exceeds this at start")
+    p.add_argument("--ignore-load", action="store_true", help="run even if the machine is loaded (recorded in the result)")
+    p.add_argument("--rank", type=int, default=None, help="multi-host: this process's party rank (0 or 1); requires --peers")
+    p.add_argument("--peers", default=None, help="multi-host: host:port of party 0 and party 1, comma-separated (TCP transport)")
+    p.add_argument("--tls-dir", default=None, help="multi-host: directory with ca.pem, party<rank>.pem, party<rank>.key (mutual TLS)")
+    p.add_argument("--out", default=None, help="JSON output path (default: benchmarks/results/fss_modes_<device>_<cpu>.json)")
+    args = p.parse_args(argv)
     if args.modes:
         args.variants = [v for v in args.modes.split(",") if v]
     else:
         args.variants = list(ABLATION_VARIANTS) if args.ablation else list(VARIANTS)
     args.models = [m for m in args.models.split(",") if m]
     for v in args.variants:
-        assert v in VARIANTS or v in ABLATION_VARIANTS, f"unknown variant {v!r}"
+        assert v in all_variant_keys(), f"unknown variant {v!r}"
     for m in args.models:
-        assert m in MODELS or m in MODERN_BLOCKS or m.removesuffix("_full") in MODERN_BLOCKS, f"unknown model {m!r}"
+        base = m.removesuffix("_full")
+        assert base in MODELS or base in MODERN_BLOCKS, f"unknown model {m!r}"
+    if (args.rank is None) != (args.peers is None):
+        p.error("--rank and --peers go together")
+    return args
 
-    results = prix.run(_party_main, args, world_size=2, device=args.device)
+
+def main(argv=None):
+    args = parse_args(argv)
+    args.loadavg_start = provenance.check_load(args.max_load, args.ignore_load, what="FSS benchmark")
     stem = "fss_trunc_ablation" if args.ablation else "fss_modes"
-    out = args.out or os.path.join(os.path.dirname(os.path.abspath(__file__)), "results", f"{stem}_{args.device.replace(':', '')}.json")
-    os.makedirs(os.path.dirname(out), exist_ok=True)
+    out = args.out or default_out(args.device, stem)
+    if args.peers:
+        if args.sessions != 1:
+            raise SystemExit("--sessions is not supported with --peers; rerun the command instead")
+        results = _run_multihost(args)
+        if args.rank != 0:
+            return
+    else:
+        net = None
+        if args.network:
+            net = args.network if args.network in ("lan", "wan") else tuple(float(v) for v in args.network.split(","))
+        results = merge_sessions([prix.run(_party_main, args, world_size=2, device=args.device, network=net)
+                                  for _ in range(max(1, args.sessions))])
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with open(out, "w") as f:
         json.dump(results, f, indent=2)
     print(f"Saved results to {out}")
