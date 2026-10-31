@@ -123,14 +123,19 @@ class TestTCPTransport(unittest.TestCase):
                                   tls=tls, timeout=300))
 
     def test_manual_multi_host_api(self):
-        """Two independent interpreters joined only by prix.init(peers=...), as on two hosts."""
+        """Independent interpreters joined only by prix.init(peers=...), as on separate hosts: two
+        parties plus the TTP dealer (the default provider), which runs `prix.serve`."""
         from prix.launcher import _free_ports
 
-        peers = ",".join(f"127.0.0.1:{p}" for p in _free_ports(2))
+        peers = ",".join(f"127.0.0.1:{p}" for p in _free_ports(3))
         script = (
             "import sys, numpy as np, prix\n"
             "r = int(sys.argv[1])\n"
+            "if r == 2:\n"
+            f"    prix.serve(2, 2, mode='crypten', transport='tcp', peers='{peers}')\n"
+            "    sys.exit(0)\n"
             f"prix.init(rank=r, world_size=2, mode='crypten', transport='tcp', peers='{peers}')\n"
+            "assert prix.security_profile()['provider'] == 'TTP'\n"
             "x = prix.array(np.arange(6.0).reshape(2, 3) if r == 0 else None, src=0, broadcast_size=True)\n"
             "w = prix.array(np.ones((3, 2)) if r == 1 else None, src=1, broadcast_size=True)\n"
             "print('RESULT', np.asarray((x @ w).reconstruct()).round(2).tolist(), flush=True)\n"
@@ -138,12 +143,12 @@ class TestTCPTransport(unittest.TestCase):
         )
         env = dict(os.environ, JAX_PLATFORMS="cpu")
         procs = [subprocess.Popen([sys.executable, "-c", script, str(r)], stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE, text=True, env=env) for r in range(2)]
+                                  stderr=subprocess.PIPE, text=True, env=env) for r in range(3)]
         outs = [p.communicate(timeout=300) for p in procs]
-        for p, (out, err) in zip(procs, outs):
+        for r, (p, (out, err)) in enumerate(zip(procs, outs)):
             self.assertEqual(p.returncode, 0, err[-2000:])
-            self.assertIn("RESULT [[3.0, 3.0], [12.0, 12.0]]", out)
-
+            if r < 2:
+                self.assertIn("RESULT [[3.0, 3.0], [12.0, 12.0]]", out)
 
 if __name__ == "__main__":
     unittest.main()
