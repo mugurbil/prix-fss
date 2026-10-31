@@ -3,7 +3,7 @@
 PriX supports **orthogonal 2-tier parallelism** for secure multi-party computation (MPC):
 
 1. **Inter-Party MPC Communication (Over the Network):**
-   Each MPC party runs as a separate OS process on its own Google Cloud VM instance, communicating secret shares over TCP sockets (`prix.init_tcp` / `TCPCommunicator`) with configurable multi-stream TCP sockets (`num_streams`).
+   Each MPC party runs as a separate OS process on its own Google Cloud VM instance, communicating secret shares over TCP sockets (`prix.init(..., transport="tcp", peers=[...], session=...)` / `TCPCommunicator`) with configurable multi-stream TCP sockets (`num_streams`, `PRIX_TCP_STREAMS`). Multi-host runs need a shared session secret of at least 16 characters (`session=` or `PRIX_SESSION`) and, on untrusted networks, mutual TLS with one certificate per rank ([Transports](transports.md)).
 2. **Intra-Party Multi-Accelerator Parallelism (Within Each Party's Instance):**
    Each party independently shards its own secret shares $[x]_p, [W]_p \in \mathbb{Z}_{2^{64}}$ across all local accelerators (`K` GPUs, `K` TPU cores, or `K` CPU devices) using JAX `Mesh`, `NamedSharding`, and XLA GSPMD (`prix.sharding` and `prix.nn.sharded`).
 
@@ -110,6 +110,13 @@ done
 ## 3. Running Multi-Party, Multi-Device Benchmarks
 
 Suppose Party 0 has internal VPC IP `10.128.0.2` and Party 1 has internal VPC IP `10.128.0.3`:
+
+> [!NOTE]
+> `benchmark_multidevice.py` is a cost benchmark: it opts in to the insecure simulated dealer
+> (`provenance.use_simulated_dealer()`), so no dealer machine is needed. Export the same random
+> `PRIX_SESSION` (at least 16 characters, e.g. `python3 -c "import secrets; print(secrets.token_hex(16))"`)
+> on both VMs before running the commands below. A secure deployment uses the default `TTP`
+> provider, i.e. a third, non-colluding machine for the dealer (`prix.serve(rank=2, ...)`).
 
 **On Party 0 (`10.128.0.2`):**
 ```bash

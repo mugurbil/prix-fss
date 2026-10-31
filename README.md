@@ -15,10 +15,11 @@ PriX lets a model owner and a data owner run modern Transformers such as Gemma 3
 <!-- generated:hero_caption:begin -->
 <p align="center"><sub>One GPT-2 block, 2 parties, same protocols on both sides: up to 10.6× faster on CPU and 2.5× on a T4 GPU. <a href="docs/benchmarks.md">More benchmarks</a></sub></p>
 <!-- generated:hero_caption:end -->
+<p align="center"><sub>Benchmark figures on this page and in the docs predate the 2027 security audit (simulated dealer, SplitMix64 PRG, old presets) and are being regenerated with <code>benchmarks/run_studies.sh</code>; see <a href="docs/benchmarks.md">Benchmarks</a>.</sub></p>
 
 ## Why PriX?
 
-- **Fast.** MPC protocols compile into fused XLA kernels, with architecture-aware 64-bit ring matmuls (INT8 TensorCore or FP64 4-limb GEMM), 4-way vectorized AES-NI FSS evaluation, and asynchronous micro-batch software pipelining (`prix.pipeline`). No per-operation Python overhead.
+- **Fast.** MPC protocols compile into fused XLA kernels, with architecture-aware 64-bit ring matmuls (INT8 TensorCore or FP64 4-limb GEMM), AES-NI FSS key generation and evaluation (4-way interleaved, OpenMP-parallel), and asynchronous micro-batch software pipelining (`prix.pipeline`). No per-operation Python overhead.
 - **Every method, one API.** [Wave](https://doi.org/10.56553/popets-2025-0083), [SIGMA](https://doi.org/10.56553/popets-2024-0107), [Curl](https://eprint.iacr.org/2024/1127), [PUMA](https://arxiv.org/abs/2307.12533)-style polynomials, [SHAFT](https://www.ndss-symposium.org/ndss-paper/shaft-secure-handy-accurate-and-fast-transformer-inference/), [CrypTen](https://arxiv.org/abs/2109.00984) and [Fission](https://eprint.iacr.org/2025/653) are one `mode=` argument away, so comparing papers fairly is a `for` loop, not a port.
 <!-- generated:default_claim:begin -->
 - **Strong default.** On BERT-base the default preset needs 8% fewer rounds, 4% less online traffic, 55% smaller keys and 2.1× less CPU time than SIGMA with the same range-extended LayerNorm, at comparable accuracy (block MAE 0.00021 vs. 0.0007), and it stays accurate on real checkpoints where SIGMA's published configuration does not ([details](docs/benchmarks.md#2-fss-and-wavelet-modes-default-wave-sigma-curl-shaft)).
@@ -38,7 +39,7 @@ print(demo())
 ```
 
 > [!WARNING]
-> **Research prototype, not for real secrets.** PriX is secure against semi-honest (honest-but-curious) parties only, with a trusted, non-colluding dealer. Default settings use simulated `TFP` dealing and `SplitMix64` for fast benchmarking; cryptographic FSS PRGs (`mpc.fss_prg="aes"` or `"chacha"`) and standalone offline dealing (`prix.dealer`) are available via configuration. Multi-host runs need `transport="tcp"` with mutual TLS (one certificate per rank, `CN=prix-rank-<r>`, or pinned fingerprints) and a random `session` secret. `prix.security.malicious_audit()` is a transcript *consistency check* for debugging; it does not protect against a malicious party. `prix.security.RSS3Share` (3-party replicated sharing) and the hybrid HE linear layers (`prix.he`) are experimental. See [Security](docs/security.md).
+> **Research prototype, not for real secrets.** PriX is secure against semi-honest (honest-but-curious) parties only, with a trusted, non-colluding dealer. By default `prix.run` starts a real dealer process (`mpc.provider: "TTP"`), and all PRGs are cryptographic (`mpc.prng` / `mpc.fss_prg: "auto"`: AES-128 with AES-NI on CPU, otherwise ChaCha12; 128-bit seeds). The simulated dealer (`TFP`, which gives every party the other's randomness) is **insecure** and only runs after an explicit opt-in (`mpc.simulated_dealer: true` or `PRIX_SIMULATED_DEALER=1`, for cost benchmarks); `prix.security_profile()` reports what a session uses. Offline dealing is available through `prix.dealer`. Multi-host runs need `transport="tcp"` with a shared random `session` secret (≥ 16 characters) and, on untrusted networks, mutual TLS (one certificate per rank, including the dealer, `CN=prix-rank-<r>`, or pinned fingerprints). `prix.security.malicious_audit()` is a transcript *consistency check* for debugging; it does not protect against a malicious party. `prix.security.RSS3Share` (3-party replicated sharing) is experimental and opt-in (`PRIX_EXPERIMENTAL_RSS3=1`). The hybrid HE linear layers (`mode="hybrid_he"`, `prix.he`) use a 128-bit RNS-BFV backend but are not yet evaluated. See [Security](docs/security.md).
 
 ## Installation
 
@@ -105,11 +106,11 @@ Every approximation, truncation and bit-width is tunable through `prix.cfg`; see
 | [Paper (PDF)](paper/prix.pdf) · [LaTeX](paper/prix.tex) | *PriX: Private Accelerated Transformers via Secure Multi-Party Computation in JAX* |
 | [Quickstart & CrypTen migration](docs/quickstart.md) | Side-by-side cheat sheet, arithmetic vs. binary sharing, `TFP` vs. `TTP`. |
 | [Modes & configuration](docs/modes_and_configuration.md) | Every preset, every `prix.cfg` knob, valid input ranges per function. |
-| [Benchmarks](docs/benchmarks.md) | CPU/GPU speedups, FSS protocol study with key sizes. Reproduce with `benchmarks/run_all.sh`; every number traces to a results file ([provenance](docs/provenance.md)). |
-| [Transports & multi-host](docs/transports.md) | Peer-to-peer TCP (optional mTLS), shared memory, `gloo`, WAN emulation. |
-| [Offline dealer](docs/dealer.md) | A real dealer: public traces, bundles shipped as files or over TCP, masked static weights, offline costs. |
+| [Benchmarks](docs/benchmarks.md) | CPU/GPU speedups, FSS protocol study with key sizes (pre-audit numbers, being regenerated). Reproduce with `benchmarks/run_studies.sh`; every number traces to a results file ([provenance](docs/provenance.md)). |
+| [Transports & multi-host](docs/transports.md) | Peer-to-peer TCP with session authentication and optional rank-bound mTLS, shared memory, LAN/WAN emulation, communication counters, core pinning. |
+| [Offline dealer](docs/dealer.md) | TTP vs. offline dealer vs. simulated dealer; public traces, single-use bundles shipped as files or over TCP, masked static weights, offline costs. |
 | [PriX on TPU](docs/tpu.md) | int8-digit ring kernels, per-party chip placement, `prix.profiling`, [TPU Colab](examples/07_tpu.ipynb). |
-| [Security](docs/security.md) | Threat model, dealer, PRG and input-range caveats. |
+| [Security](docs/security.md) | Threat model, dealer sources, PRGs, `prix.security_profile()`, transport, HE and input-range caveats. |
 | [API reference](docs/api_reference.md) | `prix.*`, `prix.Array`, `prix.nn`. |
 | Colab notebooks | [01 MPC basics](examples/01_quickstart_mpc_basics.ipynb) · [02 Nonlinearity ablations](examples/02_approximations_and_ablations.ipynb) · [03 Transformers & LLMs](examples/03_private_transformers_and_llms.ipynb) · [04 Private training](examples/04_private_training.ipynb) · [05 PriX vs. CrypTen on GPU](examples/05_prix_vs_crypten_gpu.ipynb) · [06 FSS modes on GPU](examples/06_fss_modes_gpu.ipynb) · [07 TPU](examples/07_tpu.ipynb) |
 

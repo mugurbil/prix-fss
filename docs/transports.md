@@ -24,9 +24,15 @@ PriX parties exchange messages through a **transport**. Pick one based on what y
   code.
 - **No deadlocks on large messages.** Sockets are non-blocking, and every wait keeps flushing
   queued outgoing data, so two parties can send each other large tensors at the same time.
-- **Optional mutual TLS.** Pass `tls={"certfile": ..., "keyfile": ..., "cafile": ...}` to
-  encrypt and authenticate every connection. Each side must present a certificate signed by
-  the shared CA.
+- **Session authentication.** Every connection runs a mutual HMAC-SHA256 challenge-response
+  keyed with `SHA256(session | peer list | network-emulation settings)`, so processes outside the
+  run (or with a different peer list) cannot join it. `prix.run` draws a random session for its
+  local processes; **multi-host runs require a shared session secret of at least 16 characters**
+  (`session=` or `PRIX_SESSION`), otherwise `prix.init` raises `ValueError`. The hello format
+  (magic `PRIX\x02`) is not compatible with older PriX builds.
+- **Optional mutual TLS, bound to ranks.** Pass `tls={"certfile": ..., "keyfile": ..., "cafile": ...}`
+  to encrypt and authenticate every connection. Each side must present a certificate signed by the
+  shared CA **and issued to the rank it claims** (see [the TLS reference](#certificates--mutual-tls-reference)).
 
 ---
 
@@ -36,38 +42,50 @@ We include a ready-to-run script, [`examples/multi_party_tcp.py`](../examples/mu
 
 ### 1. Single-Process Launcher (Default `prix.run`)
 
-When prototyping on one machine, `prix.run` spawns the processes and assigns free loopback TCP ports automatically:
+When prototyping on one machine, `prix.run` spawns the processes (the parties, the `TTP` dealer
+of the default provider as rank `world_size`, and any Fission evaluators), assigns free loopback
+TCP ports and a random session secret automatically:
 
 ```python
 import prix
 out = prix.run(my_fn, world_size=2, mode="shaft")  # transport="tcp" is the default
 ```
 
+To pass TLS settings to `prix.run`, use `{rank}` in the file names (e.g.
+`tls={"certfile": "certs/party{rank}.pem", "keyfile": "certs/party{rank}.key", "cafile": "certs/ca.pem"}`):
+every process, including the TTP, needs its own certificate.
+
 ### 2. Two Terminals on One Machine (2-Party MPC)
 
-You do **not** need two computers to test the multi-host TCP stack. Open two terminal tabs on the same machine; each process binds to its own port on `127.0.0.1` (`29500` and `29501` by default):
+You do **not** need two computers to test the multi-host TCP stack. Open terminal tabs on the same machine; each process binds to its own port on `127.0.0.1` (`29500`, `29501`, ... by default).
+
+> [!IMPORTANT]
+> `examples/multi_party_tcp.py` defaults to `--provider TFP`, the **insecure simulated dealer**,
+> which PriX refuses with two parties unless you opt in. For a quick two-terminal test, set
+> `PRIX_SIMULATED_DEALER=1` on both terminals (a cost/debug run with no privacy); for a secure run,
+> use `--provider TTP` with a third terminal for the dealer ([section 3](#3-three-terminals-on-one-machine-ttp-dealer-or-fission-evaluator)).
 
 **Terminal 1 (Party 0, holds the secret input `x`):**
 ```bash
-python3 examples/multi_party_tcp.py --rank 0 --mode shaft --workload mlp
+PRIX_SIMULATED_DEALER=1 python3 examples/multi_party_tcp.py --rank 0 --mode shaft --workload mlp
 ```
 
 **Terminal 2 (Party 1, holds the secret model weights `W`):**
 ```bash
-python3 examples/multi_party_tcp.py --rank 1 --mode shaft --workload mlp
+PRIX_SIMULATED_DEALER=1 python3 examples/multi_party_tcp.py --rank 1 --mode shaft --workload mlp
 ```
 
 To run a full private Pre-LN Transformer block (`MultiheadAttention` + `LayerNorm` + `GELU` FFN) instead of the MLP:
 ```bash
 # Terminal 1
-python3 examples/multi_party_tcp.py --rank 0 --mode shaft --workload transformer
+PRIX_SIMULATED_DEALER=1 python3 examples/multi_party_tcp.py --rank 0 --mode shaft --workload transformer
 # Terminal 2
-python3 examples/multi_party_tcp.py --rank 1 --mode shaft --workload transformer
+PRIX_SIMULATED_DEALER=1 python3 examples/multi_party_tcp.py --rank 1 --mode shaft --workload transformer
 ```
 
 ### 3. Three Terminals on One Machine (`TTP` Dealer or `fission` Evaluator)
 
-When you use a separate **Trusted Third Party (`TTP`) dealer** (`cfg.mpc.provider = "TTP"`) or a **Fission plaintext evaluator** (`mode="fission"`), the helper process has `rank >= world_size` and calls `prix.serve(...)`:
+When you use a separate **Trusted Third Party (`TTP`) dealer** (`cfg.mpc.provider = "TTP"`, the default of every preset) or a **Fission plaintext evaluator** (`mode="fission"`), the helper process has `rank >= world_size` and calls `prix.serve(...)`. Ranks are ordered parties, then the TTP, then evaluators:
 
 #### With a non-colluding `TTP` dealer (`--provider TTP`):
 ```bash
@@ -80,35 +98,40 @@ python3 examples/multi_party_tcp.py --rank 2 --mode curl --provider TTP
 ```
 
 #### With a Fission hybrid evaluator (`--mode fission`):
+With the script's default `--provider TFP` (simulated dealer, opt-in required), the evaluator is rank 2:
 ```bash
 # Terminal 1 (Party 0)
-python3 examples/multi_party_tcp.py --rank 0 --mode fission
+PRIX_SIMULATED_DEALER=1 python3 examples/multi_party_tcp.py --rank 0 --mode fission
 # Terminal 2 (Party 1)
-python3 examples/multi_party_tcp.py --rank 1 --mode fission
+PRIX_SIMULATED_DEALER=1 python3 examples/multi_party_tcp.py --rank 1 --mode fission
 # Terminal 3 (Fission evaluator, rank 2)
-python3 examples/multi_party_tcp.py --rank 2 --mode fission
+PRIX_SIMULATED_DEALER=1 python3 examples/multi_party_tcp.py --rank 2 --mode fission
 ```
+With `--provider TTP` on every terminal, run four processes instead: the TTP is rank 2 and the evaluator rank 3.
 
 ### 4. Two (or More) Separate Machines Over a LAN or WAN
 
-To run across separate computers or cloud VMs (e.g., `10.0.0.1` and `10.0.0.2`), pass `--peers` (or set `PRIX_PEERS`) with each process's reachable `host:port` in rank order (**MPC parties first, then the TTP dealer if `provider == "TTP"`, then evaluators**):
+To run across separate computers or cloud VMs (e.g., `10.0.0.1` and `10.0.0.2`), pass `--peers` (or set `PRIX_PEERS`) with each process's reachable `host:port` in rank order (**MPC parties first, then the TTP dealer if `provider == "TTP"`, then evaluators**), and give every process the same random session secret through `PRIX_SESSION` (at least 16 characters, e.g. `python3 -c "import secrets; print(secrets.token_hex(16))"`):
 
-1. **(Optional, recommended on untrusted networks) Generate a CA and per-rank certificates** on one machine and copy `ca.pem` plus each rank's `party<rank>.{pem,key}` to the corresponding machine:
+1. **(Optional, recommended on untrusted networks) Generate a CA and per-rank certificates** (CN `prix-rank-<r>` for ranks 0–3) on one machine and copy `ca.pem` plus each rank's `party<rank>.{pem,key}` to the corresponding machine:
    ```bash
    python3 examples/multi_party_tcp.py --generate-certs ./prix_certs
    ```
 2. **On Machine A (`10.0.0.1`, Rank 0):**
    ```bash
-   PRIX_BIND_HOST=0.0.0.0 python3 examples/multi_party_tcp.py \
+   PRIX_SESSION=$SESSION PRIX_SIMULATED_DEALER=1 PRIX_BIND_HOST=0.0.0.0 python3 examples/multi_party_tcp.py \
        --rank 0 --peers 10.0.0.1:29500,10.0.0.2:29500 \
        --mode shaft --workload transformer --tls-dir ./prix_certs
    ```
 3. **On Machine B (`10.0.0.2`, Rank 1):**
    ```bash
-   PRIX_BIND_HOST=0.0.0.0 python3 examples/multi_party_tcp.py \
+   PRIX_SESSION=$SESSION PRIX_SIMULATED_DEALER=1 PRIX_BIND_HOST=0.0.0.0 python3 examples/multi_party_tcp.py \
        --rank 1 --peers 10.0.0.1:29500,10.0.0.2:29500 \
        --mode shaft --workload transformer --tls-dir ./prix_certs
    ```
+
+For a secure deployment drop `PRIX_SIMULATED_DEALER=1`, pass `--provider TTP` and add a third
+machine (rank 2) for the dealer to `--peers`.
 
 > [!TIP]
 > **Cloud VM / NAT tip:** On cloud instances (AWS EC2, GCP GCE, Azure) where the public or VPC IP is not directly assigned to a local interface name, set `PRIX_BIND_HOST=0.0.0.0` so the listening socket binds to all local interfaces while peers connect to the address in `peers`. Make sure TCP port `29500` is open in your firewall / security group.
@@ -117,18 +140,23 @@ To run across separate computers or cloud VMs (e.g., `10.0.0.1` and `10.0.0.2`),
 
 ## Writing Your Own Multi-Host Script
 
-In your own code, computing parties call `prix.init(...)` and helper processes (`TTP` or Fission evaluators) call `prix.serve(...)`:
+In your own code, computing parties call `prix.init(...)` and helper processes (`TTP` or Fission evaluators) call `prix.serve(...)`. With the default provider (`TTP`), the dealer is rank `world_size` and must run on some host:
 
 ```python
-# Run on Host A (RANK=0) and Host B (RANK=1)
+# Run on Host A (RANK=0), Host B (RANK=1) and the dealer host (RANK=2)
 import os
 import prix
 
 RANK = int(os.environ["RANK"])
-PEERS = ["10.0.0.1:29500", "10.0.0.2:29500"]
-TLS = {"certfile": f"party{RANK}.pem", "keyfile": f"party{RANK}.key", "cafile": "ca.pem"}
+PEERS = ["10.0.0.1:29500", "10.0.0.2:29500", "10.0.0.3:29500"]   # parties, then the TTP
+SESSION = os.environ["PRIX_SESSION"]                               # >= 16 chars, same on every host
+TLS = {"certfile": "party{rank}.pem", "keyfile": "party{rank}.key", "cafile": "ca.pem"}
 
-prix.init(rank=RANK, world_size=2, mode="shaft", transport="tcp", peers=PEERS, tls=TLS)
+if RANK >= 2:
+    prix.serve(rank=RANK, world_size=2, mode="shaft", transport="tcp", peers=PEERS, tls=TLS, session=SESSION)
+    raise SystemExit
+
+prix.init(rank=RANK, world_size=2, mode="shaft", transport="tcp", peers=PEERS, tls=TLS, session=SESSION)
 
 # Each secret input comes from one party; the others pass None and learn only its shape.
 x = prix.array(features if RANK == 0 else None, src=0, broadcast_size=True)
@@ -138,17 +166,18 @@ y = (x @ w).gelu().reconstruct()
 prix.uninit()
 ```
 
-A TTP dealer or Fission evaluator on another host runs:
+A Fission evaluator on another host runs (here after the TTP, so rank 3):
 
 ```python
-prix.serve(rank=2, world_size=2, evaluator_size=1, mode="fission",
-           transport="tcp", peers=PEERS_WITH_EVALUATOR, tls=TLS)
+prix.serve(rank=3, world_size=2, evaluator_size=1, mode="fission",
+           transport="tcp", peers=PEERS_WITH_TTP_AND_EVALUATOR, tls=TLS, session=SESSION)
 ```
 
 Useful environment variables:
 - `PRIX_PEERS`: comma-separated `host:port` list in rank order (used when `peers=` is omitted).
-- `PRIX_SESSION`: any string shared by all processes of one run; connections from other runs are rejected.
+- `PRIX_SESSION`: the session secret shared by all processes of one run (used when `session=` is omitted). It keys the HMAC handshake, so connections from other runs are rejected; required (≥ 16 characters) whenever any peer is on another host.
 - `PRIX_BIND_HOST`: local listen address (e.g. `0.0.0.0`) if a machine's advertised address is behind NAT.
+- `PRIX_MAX_PEER_BUFFER_BYTES`: per-peer budget for received but unconsumed bytes (default 16 GiB).
 
 ---
 
@@ -159,15 +188,67 @@ for its one-way propagation delay and for its serialization time at the given li
 
 ```python
 prix.run(fn, world_size=2, network="wan")          # 20 ms one-way (40 ms RTT), 100 Mbit/s
-prix.run(fn, world_size=2, network="lan")          # 0.5 ms one-way, 1 Gbit/s
+prix.run(fn, world_size=2, network="lan")          # 0.1 ms one-way (0.2 ms RTT), 10 Gbit/s
 prix.run(fn, world_size=2, network=(10, 400))      # (latency_ms, bandwidth_mbps)
 prix.init(rank=r, world_size=2, transport="tcp", peers=PEERS, network="wan")  # multi-terminal: on every process
 ```
 
 The same settings are available as environment variables (`PRIX_NET_LATENCY_MS`,
-`PRIX_NET_BANDWIDTH_MBPS`), which is how `benchmarks/run_network.sh` runs the FSS modes under
-local, LAN and WAN profiles. The emulation applies to every TCP connection of the process,
-including the dealer's and Fission evaluators'.
+`PRIX_NET_BANDWIDTH_MBPS`). The emulation applies to every TCP connection of the process,
+including the dealer's and Fission evaluators'. How it works:
+
+- **Same host only.** Every frame carries its sender's departure time (`time.monotonic()`, a
+  16-byte frame header while emulation is on), so emulation raises `ValueError` unless every peer
+  is on this host; emulate cross-host networks with `tc netem` instead. All processes must use the
+  same settings (they enter the session key).
+- **Link occupancy** is computed at arrival, in link order: a frame is delivered at
+  `max(departure, link idle) + size / rate + latency`.
+- **Shared uplink.** A sender's outgoing bandwidth is shared across all its destinations, so the
+  dealer's and evaluators' broadcasts queue behind each other.
+- It models per-frame latency and bandwidth only: no TCP slow start or packet loss.
+
+`benchmarks/run_network.sh` runs the FSS modes under these profiles (one-way latency / bandwidth):
+
+| Profile | Latency | Bandwidth | RTT |
+|---|---:|---:|---:|
+| `local` | none | none | loopback |
+| `lan` | 0.1 ms | 10 Gbit/s | 0.2 ms |
+| `lan1g` | 0.5 ms | 1 Gbit/s | 1 ms |
+| `wan` | 20 ms | 100 Mbit/s | 40 ms |
+
+`lan1g` exists only in `run_network.sh` (pass `network=(0.5, 1000)` to `prix.run`); `local`,
+`lan` and `wan` are named profiles of `prix.run` / `prix.init`.
+
+### Communication counters
+
+With verbose mode on (`cfg.communicator.verbose = True` or `comm.get().set_verbosity(True)`;
+nothing is counted otherwise), every communicator keeps these statistics, reset by
+`reset_communication_stats()` and returned by `get_communication_stats()`. Counting happens in the
+transports, once per destination, and only on the sending rank:
+
+- **`comm_bytes`:** payload bytes this party sends to other computing parties, summed over
+  destinations (an `all_reduce` among 3 parties counts its payload twice). Arrays count `nbytes`
+  at their true dtype; other objects (`send_obj`) their wire-encoded size.
+- **`eval_comm_bytes`:** the same for traffic to or from helpers (the dealer/TTP and Fission
+  evaluators), or all traffic of a helper process.
+- **`comm_wire_bytes`:** everything sent, including framing and headers.
+- **`comm_bytes_by_dst`:** `{dst_rank: payload bytes}`.
+- **Rounds** (`comm_rounds`, `eval_comm_rounds`): synchronous wait points. A round is counted when
+  the party blocks on data from a peer after having sent something since its previous wait; the
+  first wait after a reset counts. Overlapped asynchronous openings that are dispatched together
+  and waited on together count once; a receive that follows another receive without an intervening
+  send is part of the same round; sends alone never count. Barriers count as one round.
+
+### Core pinning
+
+Parties that share one host compete for the same cores. `prix.run(..., pin_cores=True)` (or
+`PRIX_PIN_CORES=1`) splits the CPUs this process may use evenly into disjoint sets, one per local
+process in rank order (parties, TTP/dealer, evaluators), pins each process and sizes its XLA /
+OpenMP / BLAS thread pools to its set. `PRIX_PIN_CORES_PER_PROCESS` caps the set size, and
+`pin_cores` also accepts an explicit list of CPU lists. `prix.launcher.runtime_env()` reports the
+placement actually in force (`pinned`, `pinned_cpus`, `affinity`, `n_cpus`, `intra_op_threads`,
+`XLA_FLAGS`, `OMP_NUM_THREADS`, `transport`, `net_latency_ms`, `net_bandwidth_mbps`); it is also
+part of `prix.security_profile()`.
 
 ### Alternative: `tc netem`
 
@@ -195,8 +276,22 @@ sudo tc qdisc del dev lo root
 
 ### Do I need TLS?
 
-- **Benchmarks on one machine or a trusted isolated lab network:** no. CrypTen's `gloo` transport has no TLS either, so comparisons stay fair.
-- **Anything protecting real data or running over an untrusted network:** yes. Without TLS an eavesdropper can record the PRNG seeds exchanged at startup, the TTP dealer's messages, and output shares, which together reveal secrets; and nothing stops a machine in the middle from impersonating a party. PriX logs a warning when you use TCP between distinct hosts without TLS.
+- **Benchmarks on one machine or a trusted isolated lab network:** no. CrypTen's `gloo` transport has no TLS either, so comparisons stay fair. The HMAC session handshake still authenticates the processes of a run.
+- **Anything protecting real data or running over an untrusted network:** yes. The session handshake authenticates connections but does not encrypt them: without TLS an eavesdropper can record the PRNG seeds exchanged at startup, the TTP dealer's messages, and output shares, which together reveal secrets. PriX logs a warning when you use TCP between distinct hosts without TLS.
+
+### Certificates are bound to ranks
+
+A CA signature alone is not enough: any participant holding a CA-signed certificate could otherwise claim to be another rank (for example the dealer). PriX checks on both the accepting and the connecting side that the peer's certificate belongs to the rank it claims:
+
+| `tls` key | Effect |
+|---|---|
+| `peer_name` (default `"prix-rank-{rank}"`) | The certificate must carry `peer_name.format(rank=r)` as its CN or as a DNS/URI SAN. |
+| `fingerprints` | `{rank: sha256_hex}`: the certificate's SHA-256 (DER) fingerprint must match the pinned one. With `peer_name=None`, fingerprints alone identify the ranks. |
+| `verify_rank` | `False` disables the rank check (not recommended). |
+| `certfile`, `keyfile` | May contain `{rank}`, replaced by this process's rank, so one `tls` dict serves every process (as `prix.run` needs). |
+| `check_hostname` | `True` additionally enables DNS hostname checking (off by default because peers are often addressed by IP). |
+
+Every process needs its own certificate, **including the TTP dealer, the offline dealer and Fission evaluators** (they are ranks `world_size`, `world_size + 1`, ...). `examples/multi_party_tcp.py --generate-certs DIR` creates a CA and certificates with `CN=prix-rank-0` … `prix-rank-3`.
 
 ### Creating certificates manually with `openssl`
 
@@ -208,7 +303,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 365 \
   -subj "/CN=prix-ca" -addext "basicConstraints=critical,CA:TRUE" \
   -addext "keyUsage=critical,keyCertSign,cRLSign" -addext "subjectKeyIdentifier=hash"
 
-# One certificate per process
+# One certificate per process, issued to its rank (CN=prix-rank-<rank>)
 cat > leaf.ext <<'EOF'
 basicConstraints=critical,CA:FALSE
 keyUsage=critical,digitalSignature,keyEncipherment
@@ -216,12 +311,12 @@ extendedKeyUsage=serverAuth,clientAuth
 subjectKeyIdentifier=hash
 authorityKeyIdentifier=keyid,issuer
 EOF
-openssl req -newkey rsa:2048 -nodes -keyout party0.key -out party0.csr -subj "/CN=prix-party-0"
+openssl req -newkey rsa:2048 -nodes -keyout party0.key -out party0.csr -subj "/CN=prix-rank-0"
 openssl x509 -req -in party0.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out party0.pem \
   -days 365 -extfile leaf.ext
 ```
 
-Any process holding a certificate from this CA is trusted, so use a CA dedicated to one deployment. Hostname checking is off by default because peers are often addressed by IP; pass `"check_hostname": True` in `tls` (and put the hostnames/SANs in the certificates) to enable it.
+Use a CA dedicated to one deployment.
 
 ## Asynchronous Non-Blocking Collectives & Communication-Computation Overlap
 
@@ -273,4 +368,4 @@ outputs = pipelined_linear(x_microbatches, weight, bias)
 
 ## Security Notes
 
-The transport protects messages in flight. It does not change PriX's threat model (semi-honest parties, non-colluding dealer and evaluators) or its other limitations, such as the non-cryptographic PRNGs; see [Security](security.md).
+The transport protects messages in flight (TLS) and authenticates the processes of a run (session HMAC, rank-bound certificates). It does not change PriX's threat model (semi-honest parties, non-colluding dealer and evaluators); see [Security](security.md).

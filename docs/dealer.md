@@ -11,12 +11,25 @@ PriX has three ways to provide the randomness:
 
 | | What it is | Use it for |
 |---|---|---|
-| `mpc.provider: TFP` (default) | Simulated dealer: the parties expand the same seeds, so each knows every share | Benchmarks and development. **Not secure** |
-| `mpc.provider: TTP` | A dealer process answering requests **during** the online phase (CrypTen's design) | A non-colluding dealer when an offline phase is not possible |
-| **`prix.dealer`** | An offline dealer: bundles are generated and shipped before the online phase | Deployments, and measuring real offline costs |
+| `mpc.provider: TTP` (default) | A dealer process answering requests **during** the online phase (CrypTen's design). `prix.run` starts it automatically as rank `world_size` | A non-colluding dealer when an offline phase is not possible |
+| **`prix.dealer`** (`mpc.dealer: true` or `"files"`) | An offline dealer: bundles are generated and shipped before the online phase | Deployments, and measuring real offline costs |
+| `mpc.provider: TFP` + opt-in | Simulated dealer: the parties expand the same seeds, so each knows every share. Needs `mpc.simulated_dealer: true`, provider `"TFP_INSECURE_SIMULATION"` or `PRIX_SIMULATED_DEALER=1`, and logs a loud warning | Cost benchmarks only (same online rounds, bytes and computation as a real dealer). **Not secure** |
 
-`prix.preprocessing` (record and replay) splits a simulated run into offline and online parts for
-measurement; `prix.dealer` produces the same bundles from a real, separate dealer.
+With one party (`world_size=1`) the session silently uses `TFP`. `prix.security_profile()` reports
+which source is active ([Security](security.md#prixsecurity_profile)).
+
+`mpc.dealer` selects the offline dealer on the parties:
+
+- `mpc.dealer: true`: the dealer is a process in the TTP slot (`prix.dealer.Job`), which streams
+  the bundles over the transport. `prix.run(..., dealer=Job(...))` sets this for you.
+- `mpc.dealer: "files"`: bundles are loaded from files (`prix.preprocessing.load`); no dealer or
+  TTP process runs.
+
+In both cases the parties only replay bundles: any randomness request outside `replay()` raises.
+
+`prix.preprocessing` (record and replay) splits a run into offline and online parts for
+measurement (`record()` stores fresh randomness that its own dry run never used);
+`prix.dealer` produces the same bundles from a real, separate dealer.
 
 ## The four steps
 
@@ -24,9 +37,7 @@ measurement; `prix.dealer` produces the same bundles from a real, separate deale
 import numpy as np
 import prix, prix.dealer, prix.preprocessing
 
-prix.cfg.load_config("default")
-prix.cfg.mpc.prng = "siphash24"      # a real dealer needs cryptographic PRNGs (see Security)
-prix.cfg.mpc.fss_prg = "chacha"
+prix.cfg.load_config("default")      # prng / fss_prg "auto": AES-128 or ChaCha12 (see Security)
 
 def make_model():
     ...                              # same architecture on every party (weights only on party 0)
@@ -45,6 +56,7 @@ setup, bundles = prix.dealer.generate(tr, n=100)
 prix.dealer.write_bundles(setup, bundles, "bundles/")   # setup_party{r}.prixpre, party{r}_{i:05d}.prixpre
 
 # 3 + 4. Party r: bind the setup once, then one bundle per inference.
+#        Run with prix.cfg.mpc.dealer = "files" (no dealer or TTP process).
 def party():
     r = prix.comm.get().get_rank()
     model = make_model(); model.encrypt(src=0); model.eval()
@@ -53,7 +65,13 @@ def party():
     x = prix.array(client_input if r == 1 else None, src=1)
     with prix.preprocessing.replay(pre):  # online: no randomness is generated
         return model(x).reconstruct()
+
+prix.cfg.mpc.dealer = "files"
+out = prix.run(party, world_size=2)
 ```
+
+`prix.dealer.trace` runs the step under the simulated dealer (it only records the request
+sequence), so never trace on real inputs.
 
 Instead of files, the dealer can stream the bundles over PriX's TCP transport (mutual TLS if
 configured):
@@ -71,9 +89,11 @@ prix.run(party, world_size=2, dealer=prix.dealer.Job(tr, n=1))
 
 Across machines, the dealer is the process with rank `world_size` (the slot the `TTP` uses):
 run `prix.serve(rank=world_size, world_size=2, dealer=prix.dealer.Job(tr, n=100), transport="tcp",
-peers=PEERS, tls=TLS)` on the dealer machine, and set `prix.cfg.mpc.dealer = True` on the parties
-before `prix.init(...)` (peers list: parties, then the dealer, then any Fission evaluators). The
-dealer exits when party 0 shuts down; it is not contacted during the online phase.
+peers=PEERS, tls=TLS, session=SESSION)` on the dealer machine, and set `prix.cfg.mpc.dealer = True`
+on the parties before `prix.init(...)` (peers list: parties, then the dealer, then any Fission
+evaluators; multi-host runs need the shared `session` secret, and with TLS the dealer needs its own
+`prix-rank-{world_size}` certificate, see [Transports](transports.md)). The dealer exits when
+party 0 shuts down; it is not contacted during the online phase.
 
 ## Static weights
 
@@ -87,21 +107,42 @@ must never see the model. PriX therefore uses **masked weights**:
 3. **Before the online phase:** each party computes $[a W] = [a b] + [a]\,\delta$ locally (`prepare`).
 
 The online phase is unchanged. The `TTP` provider uses the same protocol; before PriX 0.3.0 it
-sent the plaintext weights to the dealer process. If the weights change (training), re-encrypt the
-model and run a new setup: reusing a mask for new weights would reveal the update.
+sent the plaintext weights to the dealer process. The one-time opening of $W - b$ is a setup cost
+of every real dealer (TTP or offline) that the simulated dealer does not have, e.g. 8 KB for a
+64×16 embedding. The weights may be owned by either party (`.encrypt(src=0)` or
+`.encrypt(src=1)`; the hybrid HE preset requires `src=1`). If the weights change (training),
+re-encrypt the model and run a new setup: reusing a mask for new weights would reveal the update.
 
 ## Checks
 
 Replay is strict. A bundle must be for this party's rank, the session's number of parties, and
-the same configuration as the dealer's (`prix.dealer.config_hash()`: mode, precision, PRNGs,
-...). Every request must match the trace's method and shapes in order, and a bundle can be used only
-once. Errors name the first mismatching request.
+the same configuration as the dealer's (`prix.dealer.config_hash()`: mode, precision, the
+*resolved* PRG tags such as `aes128-ni` or `chacha12`, ...). Every request must match the trace's
+method and shapes in order. Errors name the first mismatching request.
+
+Bundles are single use:
+
+- Every inference bundle carries a random `bundle_id` shared by all parties' bundles; `replay()`
+  checks with one message exchange (not counted in the communication statistics) that every party
+  replays the same id. Time the online phase inside the `with` block.
+- Bundles loaded with `prix.preprocessing.load` / `loads` are recorded in a persistent
+  consumed-bundle ledger (`$PRIX_BUNDLE_LEDGER`, default `~/.cache/prix/consumed_bundles`), so a
+  bundle file cannot be replayed twice, even across processes.
+- Bundle metadata records `bundle_id`, `prng`, `fss_prg` and `seed_bits`.
 
 ## Costs
 
 `benchmarks/benchmark_dealer.py` measures, per mode and block: dealer generation time, bytes
 shipped per party, the seed-compressed size a dealer could send instead, the one-time setup,
 transfer under emulated LAN/WAN, load and conversion time, and the online phase.
+
+> [!WARNING]
+> **Pre-audit numbers.** The table below was measured before the 2027 audit (commit `9623656`):
+> SipHash-2-4 (64-bit keys) and ChaCha12 PRGs, the old LAN profile (0.5 ms, 1 Gbit/s) and the
+> old presets. Under the current defaults (`auto` = AES-128 on CPU, 128-bit seeds, single-use
+> bundle ids) the numbers change; regenerate them with `benchmarks/benchmark_dealer.py` and
+> `python benchmarks/make_tables.py`. The SplitMix64 notes
+> refer to a PRG that is no longer accepted without `mpc.allow_insecure_prng: true`.
 
 <!-- generated:dealer:begin -->
 | Mode · block | Dealer gen. | Shipped / party | Seed-compressed (λ=128) | Setup / model | Receive | Prepare | Online | Rounds |
@@ -145,13 +186,15 @@ security.
 
 - The dealer is a **semi-honest third party that must not collude** with any party. It sees the
   trace (shapes) and generates every share; it never sees inputs, outputs or weights.
-- **Cryptographic PRNGs are required.** The dealer expands party material from seeds. With a
-  non-cryptographic PRNG (SplitMix64, the default for simulation speed), a party could recover the
-  seeds from its own material and compute the other parties' shares. `generate` refuses to run
-  unless `mpc.prng = "siphash24"` and `mpc.fss_prg = "chacha"`, except with
-  `insecure_fast_prng=True`, which is recorded in every bundle (measurements only). SipHash-2-4
-  uses 64-bit keys here, which is research-grade, not a 128-bit security level.
-- Bundles are single use and must be kept secret like keys. Files are not encrypted; protect them
-  in transit (the TCP transport with mutual TLS does) and at rest.
+- **Cryptographic PRGs are required.** The dealer expands party material from seeds. With a
+  non-cryptographic PRG (SplitMix64), a party could recover the seeds from its own material and
+  compute the other parties' shares. `generate` therefore refuses unless `mpc.prng` and
+  `mpc.fss_prg` resolve to a cryptographic PRG: the default `auto` (AES-128 with AES-NI on CPU,
+  otherwise ChaCha12), or an explicit `aes128-ni`, `chacha8/12/20` or (stream PRG) `siphash24`.
+  `insecure_fast_prng=True` overrides this for measurements only and is recorded in every bundle.
+  All dealer seeds are 128 bits of OS entropy.
+- Bundles are single use (bundle ids plus the persistent ledger above) and must be kept secret like
+  keys. Files are not encrypted; protect them in transit (the TCP transport with mutual TLS does)
+  and at rest.
 - Input sharing, Fission evaluator round trips, and protocol randomness such as `prix.rand` stay
   online, as in the simulated setting.

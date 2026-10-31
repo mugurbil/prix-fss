@@ -72,5 +72,10 @@ its time waiting.
 * Correlated randomness and Beaver pre-processing run as fused on-device kernels on TPU (as on GPU;
   `PRIX_FUSED_KERNELS=0` forces the host NumPy path). Both paths draw identical PRNG streams, so TPU and
   CPU parties interoperate (`tests/test_fused.py`). Their 64-bit PRNG arithmetic is emulated on 32-bit TPU lanes.
+* `mpc.prng` / `mpc.fss_prg: "auto"` resolve to ChaCha12 off the CPU backend (AES-128 needs the
+  host AES-NI library). The parties exchange their resolved tags at `prix.init`; when every party
+  asked for `"auto"` but they resolved differently (e.g. a CPU party with AES-NI and a TPU party),
+  all of them use ChaCha. An explicit AES setting on a TPU party runs the C kernels through host
+  callbacks.
 * Grouped convolutions are unrolled per group, so very large group counts (e.g. depthwise
   convolutions over hundreds of channels) compile slowly.
