@@ -101,6 +101,7 @@ def _net_emulation():
     return (float(lat or 0.0) / 1e3, (float(bw) * 1e6 / 8.0) if bw else float("inf"))
 
 
+@functools.lru_cache(maxsize=1)
 def _local_addresses():
     """Addresses of this host (best effort, no network access beyond local resolution)."""
     names = {"localhost", socket.gethostname(), socket.getfqdn()}
@@ -123,7 +124,7 @@ def is_local_host(host, _local=None):
         pass
     if host in ("localhost",):
         return True
-    local = _local if _local is not None else _local_addresses()
+    local = _local if _local is not None else frozenset(_local_addresses())
     if host in local:
         return True
     try:
@@ -384,8 +385,7 @@ class TCPCommunicator(DistributedCommunicator):
             self._TIMEOUT_S = float(timeout)
         session = session if session is not None else os.environ.get("PRIX_SESSION", "")
         session = str(session)
-        local = _local_addresses()
-        multi_host = not all(is_local_host(h, local) for h, _ in self.addresses)
+        multi_host = not all(is_local_host(h) for h, _ in self.addresses)
         if multi_host and len(session) < _MIN_SESSION_LEN:
             raise ValueError(
                 "PriX TCP: multi-host runs need a random session secret shared by all processes "
