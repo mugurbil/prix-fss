@@ -465,7 +465,7 @@ def fss_tables(d, d_online=None):
         macro("DefaultVsSigmaExtTimeX", f"{b['total_time_s'] / a['total_time_s']:.1f}")
         CLAIMS["default_vs_sigma_ext"] = (cl, b["total_time_s"] / a["total_time_s"], a["mae"], b["mae"],
                                           d["sigma"]["models"]["bert_base"]["mae"] if _bb("sigma") else None)
-    if "sigma" in d:
+    if "gelu" in d.get("sigma", {}).get("primitives", {}):
         g = d["sigma"]["primitives"]["gelu"]["key_bytes_per_elem_l128"]
         macro("SigmaGeluKeyBytes", f"{g:,.0f}"); macro("SigmaGeluKeyMatchPct", f"{100 * abs(g / 1430 - 1):.0f}")
     bert_presets = [
