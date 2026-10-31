@@ -103,9 +103,10 @@ functions:
     method: "approximation"
 mpc:
   active_security: False
-  provider: "TFP"
-  fss_prg: "splitmix64"   # PRG for DPF/DCF trees: splitmix64 (62-bit seeds, fast, NOT cryptographic) | chacha (128-bit seeds)
-  fss_prg_rounds: 12       # ChaCha rounds when fss_prg == "chacha" (8 | 12 | 20)
+  provider: "TTP"          # TTP: a separate, non-colluding dealer process (secure default) | TFP: the SIMULATED dealer (parties derive the dealer randomness from shared seeds: NO privacy; cost benchmarks only, needs simulated_dealer: True) | TFP_INSECURE_SIMULATION (= TFP + simulated_dealer)
+  simulated_dealer: False  # explicit opt-in to the insecure simulated dealer (provider TFP); also PRIX_SIMULATED_DEALER=1; recorded by prix.security_profile()
+  fss_prg: "auto"          # PRG for DPF/DCF trees (128-bit seeds): auto (aes128-ni on CPU with AES-NI, else chacha<fss_prg_rounds>) | aes128-ni (fixed-key AES MMO) | chacha | chacha8 | chacha12 | chacha20 | splitmix64 (NOT a PRG; needs allow_insecure_prng)
+  fss_prg_rounds: 12       # ChaCha rounds when fss_prg resolves to chacha (8 | 12 | 20)
   protocol: "fss"
   fss_bits: 64
 nn:
