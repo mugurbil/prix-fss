@@ -256,3 +256,152 @@ def test_make_tables_refuses_insecure_or_legacy_fss_results(tmp_path):
     legacy = {"default": {"models": {}, "primitives": {}, "sublayers": {}}, "_env": {"git_commit": "800d345", "fss_prg": "splitmix64"}}
     p, td = _run_make_tables(tmp_path, {"fss_modes_cpu.json": legacy})
     assert p.returncode == 2 and "insecure" in p.stderr and not (td / "fss_keysize.tex").exists()
+
+
+# ---- training ----
+# finding #11 / study 5: derived model labels, matched init + batch order, MNIST loader, table
+def test_training_model_label_matches_model_dims():
+    import jax
+    import jax.numpy as jnp
+
+    import benchmark_training as bt
+
+    assert bt.model_label("logreg", "mnist") == "784→10"
+    assert bt.model_label("mlp", "mnist") == "784→128→128→10"
+    assert bt.model_label("lenet", "mnist") == "LeNet 1×28×28→10"
+    for m in bt.MODELS:
+        lin = [mod for _, kind, mod in bt._layers(m) if kind == "Linear"]
+        lab = bt.model_label(m, "synthetic")
+        assert lab.endswith(f"→{lin[-1].out_features}")
+        if m != "lenet":
+            assert lab == "→".join(str(d) for d in [lin[0].in_features] + [x.out_features for x in lin])
+        params = bt.init_params(m, 0)
+        x = jax.ShapeDtypeStruct((2,) + bt.input_shape(m), jnp.float32)
+        out = jax.eval_shape(lambda xx, mm=m, pp=params: bt.plain_apply(mm, pp, xx), x)
+        assert out.shape == (2, lin[-1].out_features)
+
+
+def test_training_batch_order_identical_across_systems():
+    import argparse
+
+    import numpy as np
+
+    import benchmark_training as bt
+
+    a, b = bt.batch_order(200, 64, 2, seed=3), bt.batch_order(200, 64, 2, seed=3)
+    assert bt.order_sha(a) == bt.order_sha(b) and bt.order_sha(a) != bt.order_sha(bt.batch_order(200, 64, 2, seed=4))
+    assert [len(e) for e in a] == [3, 3] and all(len(x) == 64 for e in a for x in e)  # full batches only
+    assert not np.array_equal(a[0][0], a[1][0])  # a fresh permutation every epoch
+    assert len(set(np.concatenate(a[0]).tolist())) == 192
+    # the shared loop feeds every "system" the same batches and records the same order hash
+    ds = {"train": (np.arange(200, dtype=np.float32)[:, None], np.zeros((200, 10), np.float32), None)}
+    args = argparse.Namespace(batch_size=64, epochs=2, seed=3, eval_every=2)
+    seen, res = {}, {}
+    for system in ("prix", "plaintext", "crypten"):
+        seen[system] = []
+        res[system] = bt._train_loop(ds, args, step_fn=lambda x, y, s=system: seen[s].append(x[:, 0].tolist()),
+                                     eval_fn=lambda: 0.5, loss_reset=lambda: None, loss_read=lambda: 1.0,
+                                     log=lambda s: None)
+    assert seen["prix"] == seen["plaintext"] == seen["crypten"]
+    assert len({r["order_sha"] for r in res.values()}) == 1
+    assert [p["step"] for p in res["prix"]["curve"]] == [0, 2, 3, 4, 6]  # eval-every 2 + epoch ends
+    assert bt.eval_points(3, 2, 0) == [3, 6]
+
+
+def test_training_init_identical_prix_plaintext_torch():
+    import jax
+    import numpy as np
+    import torch
+
+    import benchmark_training as bt
+    import prix.nn.module as pm
+
+    for m in bt.MODELS:
+        p0 = bt.init_params(m, 0)
+        old = pm._PARAM_KEY
+        pm._PARAM_KEY = jax.random.PRNGKey(123)  # the global init-key state must not matter
+        try:
+            p1 = bt.init_params(m, 0)
+        finally:
+            pm._PARAM_KEY = old
+        assert bt.params_sha(p0) == bt.params_sha(p1)
+        assert bt.params_sha(bt.init_params(m, 1)) != bt.params_sha(p0)
+        prix_m = bt._load_into_prix(bt._prix_model(m), p0)
+        assert bt.params_sha({k: np.asarray(v) for k, v in prix_m.named_parameters()}) == bt.params_sha(p0)
+        tm = bt.torch_model(m, p0)
+        assert bt.params_sha({k: v.detach().numpy() for k, v in tm.state_dict().items()}) == bt.params_sha(p0)
+        x = np.random.default_rng(0).normal(size=(3,) + bt.input_shape(m)).astype(np.float32)
+        with torch.no_grad():
+            zt = tm(torch.from_numpy(x)).numpy()
+        np.testing.assert_allclose(np.asarray(bt.plain_apply(m, p0, x)), zt, rtol=1e-4, atol=1e-4)
+
+
+def test_training_mnist_loader_shape_and_normalization(tmp_path):
+    import gzip
+
+    import numpy as np
+
+    import benchmark_training as bt
+
+    imgs = np.random.default_rng(0).integers(0, 256, size=(5, 28, 28), dtype=np.uint8)
+    raw = b"\x00\x00\x08\x03" + b"".join(int(d).to_bytes(4, "big") for d in imgs.shape) + imgs.tobytes()
+    np.testing.assert_array_equal(bt.parse_idx(gzip.compress(raw)), imgs)
+    lab = np.array([0, 1, 2, 9, 4], np.uint8)
+    np.savez(tmp_path / "mnist.npz", source=np.array("test"), train_x=imgs, train_y=lab, test_x=imgs[:2], test_y=lab[:2])
+    x, y, labels = bt.load_mnist("train", cache_dir=str(tmp_path), download=False)
+    assert x.shape == (5, 784) and x.dtype == np.float32 and y.shape == (5, 10)
+    np.testing.assert_allclose(x, ((imgs.reshape(5, -1) / 255.0) - 0.1307) / 0.3081, rtol=1e-5, atol=1e-5)
+    assert (y.argmax(1) == lab).all() and (y.sum(1) == 1).all() and (labels == lab).all()
+    assert bt.load_mnist("test", cache_dir=str(tmp_path), download=False, flat=False)[0].shape == (2, 1, 28, 28)
+    with pytest.raises(FileNotFoundError):
+        bt.load_mnist("train", cache_dir=str(tmp_path / "none"), download=False)
+    if not os.path.exists(bt.mnist_cache_path()):
+        pytest.skip("MNIST not cached (tests do not download)")
+    xtr, ytr, _ = bt.load_mnist("train", download=False)
+    xte, _, lte = bt.load_mnist("test", download=False)
+    assert xtr.shape == (60000, 784) and ytr.shape == (60000, 10) and xte.shape == (10000, 784)
+    assert abs(float(xtr.mean())) < 0.01 and abs(float(xtr.std()) - 1.0) < 0.01
+    assert sorted(set(lte.tolist())) == list(range(10))
+
+
+def _train_env(commit="abc"):
+    return {"git": {"commit": commit, "diff_sha256": None}, "cfg_hash": "h1",
+            "prg": {"secure": True, "fss_prg_effective": "aes128"}}
+
+
+def test_training_table_header_order_and_values():
+    import provenance
+    import tables_training as tt
+
+    curve = [{"step": 0, "epoch": 0.0, "train_loss": None, "test_acc": 0.1},
+             {"step": 10, "epoch": 1.0, "train_loss": 0.5, "test_acc": 0.9}]
+    d = {"prix": {"mlp": {"label": "784→128→128→10", "test_acc": 0.9, "time_s": 0.25, "curve": curve,
+                          "_env": _train_env()}},
+         "plaintext": {"mlp": {"test_acc": 0.8, "curve": curve}},
+         "crypten": {"mlp": {"test_acc": 0.7, "time_s": 1.0, "curve": curve}}}
+    lines = tt.render(d).splitlines()
+    hdr = [h.strip() for h in lines[0].rstrip(" \\").split("&")]
+    assert hdr[:4] == ["Model", "PriX acc (\\%)", "Plaintext acc (\\%)", "CrypTen acc (\\%)"]
+    assert hdr[4:] == ["PriX s/step", "CrypTen s/step", "Speedup (CrypTen / PriX)"]
+    row = [c.strip() for c in lines[2].rstrip(" \\").split("&")]
+    assert row == ["MLP (784$\\to$128$\\to$128$\\to$10)", "90.00", "80.00", "70.00", "0.250", "1.000", "4.00$\\times$"]
+    assert len(hdr) == len(tt.COLSPEC)
+    assert "| PriX acc (%) | Plaintext acc (%) | CrypTen acc (%) |" in tt.render_md(d)
+    cv = tt.curves(d)
+    assert cv["mlp"]["label"] == "784→128→128→10" and cv["mlp"]["crypten"]["test_acc"] == [0.1, 0.9]
+    assert tt.macros(d)["TrainMlpSpX"] == "4.00" and tt.macros(d)["TrainMlpCryptenAcc"] == "70.00"
+    # PriX provenance is checked: mixed code versions / insecure PRG are refused
+    d2 = {**d, "prix": {**d["prix"], "logreg": {"test_acc": 0.9, "_env": _train_env("def")}}}
+    with pytest.raises(provenance.ProvenanceError, match="mixed code"):
+        tt.render(d2)
+    d3 = {**d, "prix": {"mlp": {**d["prix"]["mlp"], "_env": {**_train_env(), "prg": {"secure": False}}}}}
+    with pytest.raises(provenance.ProvenanceError, match="insecure"):
+        tt.render(d3)
+    assert "90.00" in tt.render(d3, allow_insecure_prg=True)
+    # legacy (pre-audit) files: refused unless allow_legacy; then marked as training accuracy
+    legacy = {"prix": {"mlp": {"time_s": 0.25, "train_acc": 0.375, "plain_train_acc": 0.375}},
+              "crypten": {"mlp": {"time_s": 1.7}}}
+    with pytest.raises(provenance.ProvenanceError, match="legacy"):
+        tt.render(legacy)
+    out = tt.render(legacy, allow_insecure_prg=True, allow_legacy=True)
+    assert "PriX train acc" in out and "784$\\to$128$\\to$128$\\to$10" in out and "37.50 & 37.50 & --" in out
