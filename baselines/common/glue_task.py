@@ -54,6 +54,7 @@ GLUE_DATASETS = {
 }
 TASK_TO_MODEL = {v[1]: k for k, v in GLUE_MODELS.items()}
 SUBSET_METHODS = ("head", "random", "stratified")
+DIVERGED_ABS = 10.0  # |mpc - plain| logit error that counts as a numerical blow-up
 
 
 # ----------------------------------------------------------------------------------------------
@@ -346,6 +347,9 @@ def compute_result(
         "agreement": float(k_agree / n) if n else float("nan"),
         "agreement_ci95": wilson_ci(k_agree, n),
         "finite_frac": float(np.mean(finite)) if n else float("nan"),
+        # examples whose logits are off by more than DIVERGED_ABS (or non-finite): numerical blow-up,
+        # even if the argmax happens to agree (task_acc/agreement alone hide this)
+        "diverged_frac": float(np.mean(~finite | (np.nan_to_num(err, nan=np.inf).max(-1) > DIVERGED_ABS))) if n else float("nan"),
         "logit_mae": float(np.mean(err)) if all_finite else float("nan"),
         "logit_nmae": float(np.mean(err) / max(np.mean(np.abs(ref)), 1e-12)) if all_finite else float("nan"),
         "logit_max_err": float(np.max(err)) if all_finite and n else float("nan"),

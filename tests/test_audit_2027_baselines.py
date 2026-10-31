@@ -133,6 +133,14 @@ def test_non_finite_logits():
     mpc = np.array([[np.nan, 0.0], [0.0, 1.0]])
     r = gt.compute_result(mpc, plain, [0, 1], indices=[0, 1], total_time_s=1.0)
     assert r["finite_frac"] == 0.5 and np.isnan(r["logit_mae"]) and r["mpc_preds"][0] == -1
+    assert r["diverged_frac"] == 0.5
+
+
+def test_diverged_frac_flags_blowups_with_agreeing_argmax():
+    plain = np.array([[3.6, -3.3], [3.1, -2.6]])
+    mpc = np.array([[7e8, 4e8], [3.0, -2.5]])  # SHAFT smoke: argmax agrees, logits blew up
+    r = gt.compute_result(mpc, plain, [0, 0], indices=[0, 1], total_time_s=1.0)
+    assert r["agreement"] == 1.0 and r["diverged_frac"] == 0.5
 
 
 def test_mnli_label_perm_matches_prix():

@@ -1,0 +1,764 @@
+{
+ "_meta": {
+  "note": "smoke runs on the shared 24-core PriX host (load average 30-35 from concurrent jobs); timings are inflated ~1.5-2x vs an idle host",
+  "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+  "python": "3.11.14",
+  "cpu_count": 24,
+  "shaft_commit": "e7536c94d256a7437f543c0a47fa2208247c91e2",
+  "spu_version": "0.9.5",
+  "excluded": "4-example SHAFT TTP run made before the comm-counter fix (garbage logits 4/4, 148 s/example)"
+ },
+ "runs": {
+  "bert_base_sst2_n4_s64": {
+   "model": "bert_base_sst2",
+   "meta": {
+    "name": "bert_base_sst2",
+    "repo": "textattack/bert-base-uncased-SST-2",
+    "task": "sst2",
+    "num_labels": 2,
+    "n_layers": 12,
+    "hidden_size": 768,
+    "n_heads": 12,
+    "eps": 1e-12,
+    "label_perm": null
+   },
+   "seq_len": 64,
+   "n_samples": 4,
+   "subset": {
+    "name": "sst2_head_n4",
+    "method": "head",
+    "n": 4,
+    "seed": null,
+    "split_sha256": "573c3ed18d96aa0a79a6e5980a544b80543317a319f18bd4f1660c16b2f6b939"
+   },
+   "variants": {
+    "shaft_tfp_mpc": {
+     "n_samples": 4,
+     "batch_size": 1,
+     "plaintext_acc": 1.0,
+     "task_acc": 1.0,
+     "task_acc_ci95": [
+      0.5101091635454027,
+      1.0
+     ],
+     "acc_delta": 0.0,
+     "agreement": 1.0,
+     "agreement_ci95": [
+      0.5101091635454027,
+      1.0
+     ],
+     "finite_frac": 1.0,
+     "logit_mae": 371625712.64758635,
+     "logit_nmae": 133179241.41379142,
+     "logit_max_err": 1147868029.1478584,
+     "layer_mae": null,
+     "layer_nmae": null,
+     "total_time_s": 520.9738578830147,
+     "time_per_sample_s": 130.24346447075368,
+     "rounds_per_batch": 1497,
+     "online_bytes_1p_batch": 2152707616.0,
+     "online_mb_per_sample": 2152.707616,
+     "plaintext_rel_err": 0.0,
+     "norm_prescale_bits": null,
+     "indices": [
+      0,
+      1,
+      2,
+      3
+     ],
+     "labels": [
+      0,
+      0,
+      0,
+      0
+     ],
+     "mpc_preds": [
+      0,
+      0,
+      0,
+      0
+     ],
+     "plain_preds": [
+      0,
+      0,
+      0,
+      0
+     ],
+     "mpc_logits": [
+      [
+       706451776.0,
+       394287808.0
+      ],
+      [
+       1.8371429443359375,
+       -1.7847747802734375
+      ],
+      [
+       0.4291229248046875,
+       -0.118896484375
+      ],
+      [
+       1147868032.0,
+       724398080.0
+      ]
+     ],
+     "plain_logits": [
+      [
+       3.6342151165008545,
+       -3.3274500370025635
+      ],
+      [
+       3.1386139392852783,
+       -2.642096996307373
+      ],
+      [
+       2.23167085647583,
+       -2.048807382583618
+      ],
+      [
+       2.8521416187286377,
+       -2.44834566116333
+      ]
+     ],
+     "per_example_time_s": [
+      65.0265334789874,
+      173.72740651201457,
+      111.53260456502903,
+      170.6873133269837
+     ],
+     "plaintext_f1": 0.0,
+     "task_f1": 0.0,
+     "system": "SHAFT",
+     "commit": "e7536c94d256a7437f543c0a47fa2208247c91e2",
+     "mode": "mpc",
+     "provider": "TFP",
+     "threat_model": "2PC, rank 0 generates correlated randomness (CrypTen TFP; cost model only, not secure vs rank 0)",
+     "ring": "Z_2^64",
+     "frac_bits": 16,
+     "seq_len": 64,
+     "padding": "dynamic",
+     "mask_bias": null,
+     "token_lengths": [
+      10,
+      34,
+      19,
+      23
+     ],
+     "cfg_overrides": [],
+     "setup_time_s": 31.94812458200613,
+     "threads_per_party": 6,
+     "comm_stats_first_example_rank0": {
+      "rounds": 1497,
+      "bytes": 2152707616.0,
+      "breakdown_bytes": {
+       "embedding": 379963072.0,
+       "matmul": 1386365952.0,
+       "softmax": 28108800.0,
+       "gelu": 347996160.0,
+       "layernorm": 9659200.0,
+       "tanh": 577536.0,
+       "other": 0.0
+      },
+      "breakdown_rounds": {
+       "embedding": 4,
+       "matmul": 98,
+       "softmax": 492,
+       "gelu": 228,
+       "layernorm": 650,
+       "tanh": 23,
+       "other": 0
+      }
+     },
+     "token_digest_ok": true,
+     "embedding": "private (secret-shared input_ids, SHAFT one-hot lookup)",
+     "torch": "2.0.1+cpu",
+     "notes": "rounds/bytes are rank 0's own log (CrypTen counts sends+recvs of one party).",
+     "diverged_frac": 0.5
+    },
+    "shaft_ttp_mpc_n1": {
+     "n_samples": 1,
+     "batch_size": 1,
+     "plaintext_acc": 1.0,
+     "task_acc": 0.0,
+     "task_acc_ci95": [
+      0.0,
+      0.7934506856227626
+     ],
+     "acc_delta": -1.0,
+     "agreement": 0.0,
+     "agreement_ci95": [
+      0.0,
+      0.7934506856227626
+     ],
+     "finite_frac": 1.0,
+     "logit_mae": 1475485183.8466177,
+     "logit_nmae": 423888610.662927,
+     "logit_max_err": 1683907203.32745,
+     "layer_mae": null,
+     "layer_nmae": null,
+     "total_time_s": 120.13771160400938,
+     "time_per_sample_s": 120.13771160400938,
+     "rounds_per_batch": 5985,
+     "online_bytes_1p_batch": 2313812456.0,
+     "online_mb_per_sample": 2313.812456,
+     "plaintext_rel_err": 0.0,
+     "norm_prescale_bits": null,
+     "indices": [
+      0
+     ],
+     "labels": [
+      0
+     ],
+     "mpc_preds": [
+      1
+     ],
+     "plain_preds": [
+      0
+     ],
+     "mpc_logits": [
+      [
+       1267063168.0,
+       1683907200.0
+      ]
+     ],
+     "plain_logits": [
+      [
+       3.6342146396636963,
+       -3.3274500370025635
+      ]
+     ],
+     "per_example_time_s": [
+      120.13771160400938
+     ],
+     "plaintext_f1": 0.0,
+     "task_f1": 0.0,
+     "system": "SHAFT",
+     "commit": "e7536c94d256a7437f543c0a47fa2208247c91e2",
+     "mode": "mpc",
+     "provider": "TTP",
+     "threat_model": "2PC semi-honest + trusted third-party dealer (CrypTen TTP)",
+     "ring": "Z_2^64",
+     "frac_bits": 16,
+     "seq_len": 64,
+     "padding": "dynamic",
+     "mask_bias": null,
+     "token_lengths": [
+      10
+     ],
+     "cfg_overrides": [],
+     "setup_time_s": 29.597625030961353,
+     "threads_per_party": 6,
+     "comm_stats_first_example_rank0": {
+      "rounds": 5985,
+      "bytes": 2313812456.0,
+      "breakdown_bytes": {
+       "embedding": 382529088.0,
+       "matmul": 1393890080.0,
+       "softmax": 35405952.0,
+       "gelu": 486676704.0,
+       "layernorm": 14510800.0,
+       "tanh": 762624.0,
+       "other": 0.0
+      },
+      "breakdown_rounds": {
+       "embedding": 16,
+       "matmul": 392,
+       "softmax": 1968,
+       "gelu": 912,
+       "layernorm": 2600,
+       "tanh": 92,
+       "other": 0
+      }
+     },
+     "token_digest_ok": true,
+     "embedding": "private (secret-shared input_ids, SHAFT one-hot lookup)",
+     "torch": "2.0.1+cpu",
+     "notes": "rounds/bytes are rank 0's own log (CrypTen counts sends+recvs of one party).",
+     "diverged_frac": 1.0
+    },
+    "shaft_tfp_mpc_n1": {
+     "n_samples": 1,
+     "batch_size": 1,
+     "plaintext_acc": 1.0,
+     "task_acc": 1.0,
+     "task_acc_ci95": [
+      0.20654931437723745,
+      1.0
+     ],
+     "acc_delta": 0.0,
+     "agreement": 1.0,
+     "agreement_ci95": [
+      0.20654931437723745,
+      1.0
+     ],
+     "finite_frac": 1.0,
+     "logit_mae": 2.990330934524536,
+     "logit_nmae": 0.859085024461856,
+     "logit_max_err": 3.0964643955230713,
+     "layer_mae": null,
+     "layer_nmae": null,
+     "total_time_s": 108.1680810880498,
+     "time_per_sample_s": 108.1680810880498,
+     "rounds_per_batch": 1497,
+     "online_bytes_1p_batch": 2152707616.0,
+     "online_mb_per_sample": 2152.707616,
+     "plaintext_rel_err": 0.0,
+     "norm_prescale_bits": null,
+     "indices": [
+      0
+     ],
+     "labels": [
+      0
+     ],
+     "mpc_preds": [
+      0
+     ],
+     "plain_preds": [
+      0
+     ],
+     "mpc_logits": [
+      [
+       0.537750244140625,
+       -0.4432525634765625
+      ]
+     ],
+     "plain_logits": [
+      [
+       3.6342146396636963,
+       -3.3274500370025635
+      ]
+     ],
+     "per_example_time_s": [
+      108.1680810880498
+     ],
+     "plaintext_f1": 0.0,
+     "task_f1": 0.0,
+     "system": "SHAFT",
+     "commit": "e7536c94d256a7437f543c0a47fa2208247c91e2",
+     "mode": "mpc",
+     "provider": "TFP",
+     "threat_model": "2PC, rank 0 generates correlated randomness (CrypTen TFP; cost model only, not secure vs rank 0)",
+     "ring": "Z_2^64",
+     "frac_bits": 16,
+     "seq_len": 64,
+     "padding": "dynamic",
+     "mask_bias": null,
+     "token_lengths": [
+      10
+     ],
+     "cfg_overrides": [],
+     "setup_time_s": 27.447086593019776,
+     "threads_per_party": 6,
+     "comm_stats_first_example_rank0": {
+      "rounds": 1497,
+      "bytes": 2152707616.0,
+      "breakdown_bytes": {
+       "embedding": 379963072.0,
+       "matmul": 1386365952.0,
+       "softmax": 28108800.0,
+       "gelu": 347996160.0,
+       "layernorm": 9659200.0,
+       "tanh": 577536.0,
+       "other": 0.0
+      },
+      "breakdown_rounds": {
+       "embedding": 4,
+       "matmul": 98,
+       "softmax": 492,
+       "gelu": 228,
+       "layernorm": 650,
+       "tanh": 23,
+       "other": 0
+      }
+     },
+     "token_digest_ok": true,
+     "embedding": "private (secret-shared input_ids, SHAFT one-hot lookup)",
+     "torch": "2.0.1+cpu",
+     "notes": "rounds/bytes are rank 0's own log (CrypTen counts sends+recvs of one party).",
+     "diverged_frac": 0.0
+    },
+    "puma_puma_sim": {
+     "n_samples": 4,
+     "batch_size": 1,
+     "plaintext_acc": 1.0,
+     "task_acc": 1.0,
+     "task_acc_ci95": [
+      0.5101091635454027,
+      1.0
+     ],
+     "acc_delta": 0.0,
+     "agreement": 1.0,
+     "agreement_ci95": [
+      0.5101091635454027,
+      1.0
+     ],
+     "finite_frac": 1.0,
+     "logit_mae": 0.041600584983825684,
+     "logit_nmae": 0.014908369880565276,
+     "logit_max_err": 0.09219956398010254,
+     "layer_mae": null,
+     "layer_nmae": null,
+     "total_time_s": 326.6292228079983,
+     "time_per_sample_s": 81.65730570199958,
+     "rounds_per_batch": null,
+     "online_bytes_1p_batch": null,
+     "online_mb_per_sample": null,
+     "plaintext_rel_err": 0.0,
+     "norm_prescale_bits": null,
+     "indices": [
+      0,
+      1,
+      2,
+      3
+     ],
+     "labels": [
+      0,
+      0,
+      0,
+      0
+     ],
+     "mpc_preds": [
+      0,
+      0,
+      0,
+      0
+     ],
+     "plain_preds": [
+      0,
+      0,
+      0,
+      0
+     ],
+     "mpc_logits": [
+      [
+       3.6394996643066406,
+       -3.3212356567382812
+      ],
+      [
+       3.0844078063964844,
+       -2.549896240234375
+      ],
+      [
+       2.237659454345703,
+       -2.0513687133789062
+      ],
+      [
+       2.9421768188476562,
+       -2.5246658325195312
+      ]
+     ],
+     "plain_logits": [
+      [
+       3.6342151165008545,
+       -3.3274500370025635
+      ],
+      [
+       3.13861346244812,
+       -2.6420958042144775
+      ],
+      [
+       2.231673002243042,
+       -2.0488088130950928
+      ],
+      [
+       2.852142095565796,
+       -2.4483463764190674
+      ]
+     ],
+     "per_example_time_s": [
+      81.73784581298241,
+      122.63363629800733,
+      72.82040397101082,
+      49.43733672599774
+     ],
+     "plaintext_f1": 0.0,
+     "task_f1": 0.0,
+     "system": "SPU/PUMA",
+     "spu_version": "0.9.5",
+     "mode": "sim",
+     "approx": "puma",
+     "mask_bias": "flax default (finfo.min)",
+     "threat_model": "3PC honest-majority semi-honest (ABY3 replicated secret sharing), no dealer",
+     "ring": "Z_2^64",
+     "frac_bits": 18,
+     "runtime_config": {
+      "protocol": "ABY3",
+      "field": "FM64",
+      "enable_pphlo_profile": false,
+      "enable_hal_profile": false,
+      "fxp_exp_mode": 0,
+      "fxp_exp_iters": 5
+     },
+     "seq_len": 64,
+     "setup_time_s": 69.77407094906084,
+     "link_stats_first_batch": [
+      null,
+      null,
+      null
+     ],
+     "token_digest_ok": true,
+     "embedding": "private (secret input_ids, SPU secret-index gather)",
+     "jax": "0.4.34",
+     "notes": "sim mode: in-memory links, no network cost. SPU's Python link binding exposes no byte/round counters; for communication run with --rt enable_pphlo_profile=true --rt enable_hal_profile=true and read the per-party 'Link details' lines in the log.",
+     "diverged_frac": 0.0
+    }
+   }
+  },
+  "bert_base_sst2_n4_s128": {
+   "model": "bert_base_sst2",
+   "meta": {
+    "name": "bert_base_sst2",
+    "repo": "textattack/bert-base-uncased-SST-2",
+    "task": "sst2",
+    "num_labels": 2,
+    "n_layers": 12,
+    "hidden_size": 768,
+    "n_heads": 12,
+    "eps": 1e-12,
+    "label_perm": null
+   },
+   "seq_len": 128,
+   "n_samples": 4,
+   "subset": {
+    "name": "sst2_head_n4",
+    "method": "head",
+    "n": 4,
+    "seed": null,
+    "split_sha256": "573c3ed18d96aa0a79a6e5980a544b80543317a319f18bd4f1660c16b2f6b939"
+   },
+   "variants": {
+    "shaft_ttp_mpc_n1": {
+     "n_samples": 1,
+     "batch_size": 1,
+     "plaintext_acc": 1.0,
+     "task_acc": 0.0,
+     "task_acc_ci95": [
+      0.0,
+      0.7934506856227626
+     ],
+     "acc_delta": -1.0,
+     "agreement": 0.0,
+     "agreement_ci95": [
+      0.0,
+      0.7934506856227626
+     ],
+     "finite_frac": 1.0,
+     "logit_mae": 5.767956972122192,
+     "logit_nmae": 1.6570625676513626,
+     "logit_max_err": 5.971952676773071,
+     "layer_mae": null,
+     "layer_nmae": null,
+     "total_time_s": 808.9139822999714,
+     "time_per_sample_s": 808.9139822999714,
+     "rounds_per_batch": 5985,
+     "online_bytes_1p_batch": 14401297272.0,
+     "online_mb_per_sample": 14401.297272,
+     "plaintext_rel_err": 0.0,
+     "norm_prescale_bits": null,
+     "indices": [
+      0
+     ],
+     "labels": [
+      0
+     ],
+     "mpc_preds": [
+      1
+     ],
+     "plain_preds": [
+      0
+     ],
+     "mpc_logits": [
+      [
+       -2.337738037109375,
+       2.23651123046875
+      ]
+     ],
+     "plain_logits": [
+      [
+       3.6342146396636963,
+       -3.3274500370025635
+      ]
+     ],
+     "per_example_time_s": [
+      808.9139822999714
+     ],
+     "plaintext_f1": 0.0,
+     "task_f1": 0.0,
+     "system": "SHAFT",
+     "commit": "e7536c94d256a7437f543c0a47fa2208247c91e2",
+     "mode": "mpc",
+     "provider": "TTP",
+     "threat_model": "2PC semi-honest + trusted third-party dealer (CrypTen TTP)",
+     "ring": "Z_2^64",
+     "frac_bits": 16,
+     "seq_len": 128,
+     "padding": "max_length",
+     "mask_bias": -10000.0,
+     "token_lengths": [
+      128
+     ],
+     "cfg_overrides": [],
+     "setup_time_s": 16.802348712983076,
+     "threads_per_party": 6,
+     "comm_stats_first_example_rank0": {
+      "rounds": 5985,
+      "bytes": 14401297272.0,
+      "breakdown_bytes": {
+       "embedding": 470426816.0,
+       "matmul": 1745964320.0,
+       "softmax": 5775711360.0,
+       "gelu": 6228613344.0,
+       "layernorm": 179781600.0,
+       "tanh": 762624.0,
+       "other": 0.0
+      },
+      "breakdown_rounds": {
+       "embedding": 16,
+       "matmul": 392,
+       "softmax": 1968,
+       "gelu": 912,
+       "layernorm": 2600,
+       "tanh": 92,
+       "other": 0
+      }
+     },
+     "token_digest_ok": true,
+     "embedding": "private (secret-shared input_ids, SHAFT one-hot lookup)",
+     "torch": "2.0.1+cpu",
+     "notes": "rounds/bytes are rank 0's own log (CrypTen counts sends+recvs of one party).",
+     "diverged_frac": 0.0
+    }
+   }
+  },
+  "bert_base_mnli_n128_s64": {
+   "model": "bert_base_mnli",
+   "meta": {
+    "name": "bert_base_mnli",
+    "repo": "textattack/bert-base-uncased-MNLI",
+    "task": "mnli",
+    "num_labels": 3,
+    "n_layers": 12,
+    "hidden_size": 768,
+    "n_heads": 12,
+    "eps": 1e-12,
+    "label_perm": [
+     1,
+     2,
+     0
+    ]
+   },
+   "seq_len": 64,
+   "n_samples": 128,
+   "subset": {
+    "name": "mnli_head_n128",
+    "method": "head",
+    "n": 128,
+    "seed": null,
+    "split_sha256": "44ab2b71d55901a89d89969231d47b151487132252795fc8017e2fa21d672bbf"
+   },
+   "variants": {
+    "puma_puma_sim": {
+     "n_samples": 2,
+     "batch_size": 1,
+     "plaintext_acc": 1.0,
+     "task_acc": 1.0,
+     "task_acc_ci95": [
+      0.34238022750665303,
+      1.0
+     ],
+     "acc_delta": 0.0,
+     "agreement": 1.0,
+     "agreement_ci95": [
+      0.34238022750665303,
+      1.0
+     ],
+     "finite_frac": 1.0,
+     "logit_mae": 0.03581962982813517,
+     "logit_nmae": 0.01220500577453661,
+     "logit_max_err": 0.08550548553466797,
+     "layer_mae": null,
+     "layer_nmae": null,
+     "total_time_s": 112.43027145403903,
+     "time_per_sample_s": 56.215135727019515,
+     "rounds_per_batch": null,
+     "online_bytes_1p_batch": null,
+     "online_mb_per_sample": null,
+     "plaintext_rel_err": 0.0,
+     "norm_prescale_bits": null,
+     "indices": [
+      0,
+      1
+     ],
+     "labels": [
+      1,
+      2
+     ],
+     "mpc_preds": [
+      1,
+      2
+     ],
+     "plain_preds": [
+      1,
+      2
+     ],
+     "mpc_logits": [
+      [
+       -2.1910972595214844,
+       3.507793426513672,
+       -1.8717079162597656
+      ],
+      [
+       -3.9384078979492188,
+       -1.07135009765625,
+       5.072536468505859
+      ]
+     ],
+     "plain_logits": [
+      [
+       -2.1349477767944336,
+       3.4831228256225586,
+       -1.9572134017944336
+      ],
+      [
+       -3.931018114089966,
+       -1.055787205696106,
+       5.046896934509277
+      ]
+     ],
+     "per_example_time_s": [
+      65.1685105690267,
+      47.261760885012336
+     ],
+     "system": "SPU/PUMA",
+     "spu_version": "0.9.5",
+     "mode": "sim",
+     "approx": "puma",
+     "mask_bias": "flax default (finfo.min)",
+     "threat_model": "3PC honest-majority semi-honest (ABY3 replicated secret sharing), no dealer",
+     "ring": "Z_2^64",
+     "frac_bits": 18,
+     "runtime_config": {
+      "protocol": "ABY3",
+      "field": "FM64",
+      "enable_pphlo_profile": false,
+      "enable_hal_profile": false,
+      "fxp_exp_mode": 0,
+      "fxp_exp_iters": 5
+     },
+     "seq_len": 64,
+     "setup_time_s": 42.05961881595431,
+     "link_stats_first_batch": [
+      null,
+      null,
+      null
+     ],
+     "token_digest_ok": true,
+     "embedding": "private (secret input_ids, SPU secret-index gather)",
+     "jax": "0.4.34",
+     "notes": "sim mode: in-memory links, no network cost. SPU's Python link binding exposes no byte/round counters; for communication run with --rt enable_pphlo_profile=true --rt enable_hal_profile=true and read the per-party 'Link details' lines in the log.",
+     "diverged_frac": 0.0
+    }
+   }
+  }
+ }
+}
