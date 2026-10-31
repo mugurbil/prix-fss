@@ -159,13 +159,50 @@ class Communicator:
         return getattr(self, "_name", f"rank_{self.get_rank()}")
 
     def reset_communication_stats(self):
-        """Resets communication statistics."""
+        """Resets communication statistics.
+
+        Definitions (see docs/transports.md):
+          * ``comm_bytes``: payload bytes this party *sent* to other computing parties, summed
+            over destinations (an all_reduce among 3 parties counts its payload twice). Arrays
+            count ``nbytes`` at their true dtype; other objects count their wire-encoded size.
+          * ``eval_comm_bytes``: the same for traffic to/from helpers (the dealer / TTP and
+            Fission evaluators), or all traffic of a helper process.
+          * ``comm_wire_bytes``: everything sent including framing / headers (TCP, jax KV).
+          * ``comm_bytes_by_dst``: ``{dst_rank: payload bytes}``.
+          * ``comm_rounds`` / ``eval_comm_rounds``: synchronous wait points, i.e. the number of
+            times this party blocked on data from a peer after having sent something since its
+            previous wait (the first wait after a reset also counts). Overlapped asynchronous
+            openings that are dispatched together and then waited on count once; a receive
+            that follows another receive without an intervening send is part of the same
+            round. Sends alone (e.g. the non-root side of ``reduce``) never count.
+        Statistics are only collected while verbose mode is on (``set_verbosity(True)``).
+        """
         self.comm_rounds = 0
         self.comm_bytes = 0
         self.comm_time = 0.0
         self.eval_comm_rounds = 0
         self.eval_comm_bytes = 0
         self.eval_comm_time = 0.0
+        self.comm_wire_bytes = 0
+        self.comm_bytes_by_dst = {}
+        self.begin_round_window()
+
+    def begin_round_window(self):
+        """Starts a measurement window: the next wait on a peer counts as a new round."""
+        self._sent_since_wait = {"mpc": True, "eval": True}
+
+    def get_communication_stats(self):
+        """Returns the communication statistics as a dict (see reset_communication_stats)."""
+        return {
+            "rounds": self.comm_rounds,
+            "bytes": self.comm_bytes,
+            "time_s": self.comm_time,
+            "eval_rounds": self.eval_comm_rounds,
+            "eval_bytes": self.eval_comm_bytes,
+            "eval_time_s": self.eval_comm_time,
+            "wire_bytes": self.comm_wire_bytes,
+            "bytes_by_dst": dict(self.comm_bytes_by_dst),
+        }
 
     def print_communication_stats(self):
         """Prints communication statistics."""
@@ -178,14 +215,61 @@ class Communicator:
         prix.log(f"Eval Rounds: {self.eval_comm_rounds}")
         prix.log(f"Eval Bytes : {self.eval_comm_bytes}")
         prix.log(f"Eval Comm time: {self.eval_comm_time}")
+        prix.log(f"Wire Bytes : {getattr(self, 'comm_wire_bytes', 0)}")
+
+    # ------------------------------------------------------------------ accounting
+    # Transports call _account_send for every message they put on a channel (once per
+    # destination) and _account_wait every time they block for a message from a peer.
+    def _traffic_kind(self, peer):
+        ws = self.get_world_size()
+        return "mpc" if (self.get_rank() < ws and peer < ws) else "eval"
+
+    def _account_send(self, dst, payload=None, nbytes=None, wire_bytes=None):
+        if not self.is_verbose() or dst == self.get_rank():
+            return
+        if not hasattr(self, "_sent_since_wait"):
+            self.reset_communication_stats()
+        if nbytes is None:
+            nbytes = payload_nbytes(payload)
+        nbytes = int(nbytes)
+        kind = self._traffic_kind(dst)
+        if kind == "mpc":
+            self.comm_bytes += nbytes
+        else:
+            self.eval_comm_bytes += nbytes
+        self.comm_wire_bytes += int(nbytes if wire_bytes is None else wire_bytes)
+        self.comm_bytes_by_dst[dst] = self.comm_bytes_by_dst.get(dst, 0) + nbytes
+        self._sent_since_wait[kind] = True
+
+    def _account_wait(self, src):
+        if not self.is_verbose() or src == self.get_rank():
+            return
+        if not hasattr(self, "_sent_since_wait"):
+            self.reset_communication_stats()
+        kind = self._traffic_kind(src)
+        if self._sent_since_wait[kind]:
+            self._sent_since_wait[kind] = False
+            if kind == "mpc":
+                self.comm_rounds += 1
+            else:
+                self.eval_comm_rounds += 1
+
+    def _account_sync_point(self):
+        """A synchronisation without payload (e.g. a shared-memory barrier) is one round."""
+        if not self.is_verbose():
+            return
+        if not hasattr(self, "_sent_since_wait"):
+            self.reset_communication_stats()
+        self.comm_rounds += 1
+        self._sent_since_wait["mpc"] = False
 
     def _log_communication(self, nelement):
-        """Updates log of communication statistics."""
+        """Legacy helper: one round and `nelement` 8-byte elements (kept for external callers)."""
         self.comm_rounds += 1
         self.comm_bytes += int(nelement) * self.BYTES_PER_ELEMENT
 
     def _log_eval_communication(self, nelement):
-        """Updates log of evaluator communication statistics."""
+        """Legacy helper for evaluator traffic (kept for external callers)."""
         self.eval_comm_rounds += 1
         self.eval_comm_bytes += int(nelement) * self.BYTES_PER_ELEMENT
 
@@ -194,6 +278,47 @@ class Communicator:
 
     def _log_eval_communication_time(self, comm_time):
         self.eval_comm_time += comm_time
+
+
+def payload_nbytes(obj, _depth=0):
+    """
+    Payload size of a message: arrays count ``nbytes`` at their true dtype, scalars and
+    strings their wire-encoded size (see prix.communicator.wire), containers the sum of
+    their items. Framing headers are not included.
+    """
+    if _depth > 64:
+        return 0
+    if obj is None or isinstance(obj, bool):
+        return 1
+    if isinstance(obj, int):
+        return 8 if -(2**63) <= obj < 2**63 else (obj.bit_length() + 8) // 8 + 4
+    if isinstance(obj, float):
+        return 8
+    if isinstance(obj, str):
+        return len(obj.encode("utf-8"))
+    if isinstance(obj, (bytes, bytearray)):
+        return len(obj)
+    if isinstance(obj, memoryview):
+        return obj.nbytes
+    if isinstance(obj, (np.ndarray, np.generic)):
+        return int(obj.nbytes)
+    if hasattr(obj, "share"):
+        return payload_nbytes(obj.share, _depth + 1)
+    if hasattr(obj, "dtype") and hasattr(obj, "shape"):
+        try:
+            return int(np.dtype(obj.dtype).itemsize * int(np.prod(obj.shape)))
+        except TypeError:
+            pass
+    if isinstance(obj, (list, tuple)):
+        return sum(payload_nbytes(o, _depth + 1) for o in obj)
+    if isinstance(obj, dict):
+        return sum(payload_nbytes(k, _depth + 1) + payload_nbytes(v, _depth + 1) for k, v in obj.items())
+    try:
+        import pickle
+
+        return len(pickle.dumps(obj))
+    except Exception:  # noqa: BLE001
+        return 0
 
 
 def _num_elements(x):
@@ -228,23 +353,8 @@ def _logging(func):
     @functools.wraps(func)
     def logging_wrapper(self, *args, **kwargs):
         if self.is_verbose():
-            if func.__name__ == "barrier":
-                self._log_communication(0)
-            elif func.__name__ == "scatter":
-                n_elem = _num_elements(args[0][0]) if args and args[0] else 0
-                self._log_communication(n_elem * max(0, len(args[0]) - 1))
-            elif func.__name__ == "broadcast_parallel":
-                for arg in args[0]:
-                    self._log_eval_communication(_num_elements(arg))
-            elif func.__name__ == "send_obj":
-                self._log_eval_communication(3)
-            elif kwargs.get("batched", False):
-                nbytes = sum(_num_elements(x) for x in args[0])
-                self._log_communication(nbytes)
-            else:
-                first_arg = args[0] if args else None
-                self._log_communication(_num_elements(first_arg))
-
+            # Bytes and rounds are counted by the transports (_account_send / _account_wait);
+            # this wrapper only measures time.
             if Communicator.sync_before_timing:
                 _block_until_ready((args, kwargs))
             tic = timeit.default_timer()

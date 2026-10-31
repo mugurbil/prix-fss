@@ -16,7 +16,14 @@ import numpy as np
 from jax._src.distributed import global_state
 
 from . import wire
-from .communicator import Communicator, _logging
+from .communicator import AsyncCommHandle, Communicator, _logging
+
+
+def _maybe_async(result, async_op):
+    """This transport is synchronous: honour async_op by wrapping the finished result."""
+    if async_op:
+        return AsyncCommHandle(lambda: result, lambda: True)
+    return result
 
 
 class DistributedCommunicator(Communicator):
@@ -122,11 +129,22 @@ class DistributedCommunicator(Communicator):
         key = f"prix_msg_{src}_{dst}_{seq}"
         data = b"".join( bytes(p) if isinstance(p, memoryview) else p for p in wire.encode(payload) )
         global_state.client.key_value_set(key, data)
+        self._account_send(dst, payload, wire_bytes=len(data))
 
     def _kv_get(self, src, dst):
         seq = self._next_seq(src, dst)
         key = f"prix_msg_{src}_{dst}_{seq}"
-        data = global_state.client.blocking_key_value_get(key, self._TIMEOUT_MS)
+        client = global_state.client
+        data = client.blocking_key_value_get(key, self._TIMEOUT_MS)
+        # Each key is read exactly once (by `dst`): delete it so the coordinator's store does
+        # not grow for the lifetime of the run.
+        delete = getattr(client, "key_value_delete", None)
+        if delete is not None:
+            try:
+                delete(key)
+            except Exception as e:  # noqa: BLE001
+                logging.debug(f"PriX: could not delete KV key {key}: {e}")
+        self._account_wait(src)
         return wire.decode(bytearray(data))
 
     def _put_to_mailbox(self, dst, payload):
@@ -218,9 +236,10 @@ class DistributedCommunicator(Communicator):
             for i in range(self.world_size):
                 if i != self.rank:
                     self._kv_put(self.rank, i, self._to_transport(scatter_list[i]))
-            return self._from_transport(self._to_transport(scatter_list[self.rank]))
+            res = self._from_transport(self._to_transport(scatter_list[self.rank]))
         else:
-            return self._from_transport(self._kv_get(src, self.rank))
+            res = self._from_transport(self._kv_get(src, self.rank))
+        return _maybe_async(res, async_op)
 
     def _reduce_arrays(self, arrays, op="sum"):
         stacked = jnp.stack(arrays, axis=0)
@@ -240,29 +259,28 @@ class DistributedCommunicator(Communicator):
 
         if self.rank != dst:
             self._kv_put(self.rank, dst, payload)
-            return None
-        else:
-            ordered = []
-            for r in range(self.world_size):
-                if r == self.rank:
-                    ordered.append(payload)
-                else:
-                    ordered.append(self._kv_get(r, self.rank))
-
-            if batched:
-                num_items = len(array)
-                return [
-                    self._reduce_arrays(
-                        [self._from_transport(ordered[r][k]) for r in range(self.world_size)],
-                        op=op,
-                    )
-                    for k in range(num_items)
-                ]
+            return _maybe_async(None, async_op)
+        ordered = []
+        for r in range(self.world_size):
+            if r == self.rank:
+                ordered.append(payload)
             else:
-                return self._reduce_arrays(
-                    [self._from_transport(ordered[r]) for r in range(self.world_size)],
+                ordered.append(self._kv_get(r, self.rank))
+        return _maybe_async(self._combine(ordered, array, batched, op), async_op)
+
+    def _combine(self, ordered, array, batched, op):
+        if batched:
+            return [
+                self._reduce_arrays(
+                    [self._from_transport(ordered[r][k]) for r in range(self.world_size)],
                     op=op,
                 )
+                for k in range(len(array))
+            ]
+        return self._reduce_arrays(
+            [self._from_transport(ordered[r]) for r in range(self.world_size)],
+            op=op,
+        )
 
     @_logging
     def all_reduce(self, array, op="sum", batched=False, async_op=False):
@@ -281,36 +299,21 @@ class DistributedCommunicator(Communicator):
                 ordered.append(payload)
             else:
                 ordered.append(self._kv_get(r, self.rank))
-
-        if batched:
-            num_items = len(array)
-            return [
-                self._reduce_arrays(
-                    [self._from_transport(ordered[r][k]) for r in range(self.world_size)],
-                    op=op,
-                )
-                for k in range(num_items)
-            ]
-        else:
-            return self._reduce_arrays(
-                [self._from_transport(ordered[r]) for r in range(self.world_size)],
-                op=op,
-            )
+        return _maybe_async(self._combine(ordered, array, batched, op), async_op)
 
     @_logging
     def gather(self, array, dst, async_op=False):
         payload = self._to_transport(array)
         if self.rank != dst:
             self._kv_put(self.rank, dst, payload)
-            return None
-        else:
-            result = []
-            for r in range(self.world_size):
-                if r == self.rank:
-                    result.append(self._from_transport(payload))
-                else:
-                    result.append(self._from_transport(self._kv_get(r, self.rank)))
-            return result
+            return _maybe_async(None, async_op)
+        result = []
+        for r in range(self.world_size):
+            if r == self.rank:
+                result.append(self._from_transport(payload))
+            else:
+                result.append(self._from_transport(self._kv_get(r, self.rank)))
+        return _maybe_async(result, async_op)
 
     @_logging
     def all_gather(self, array, async_op=False):
@@ -325,7 +328,7 @@ class DistributedCommunicator(Communicator):
                 result.append(self._from_transport(payload))
             else:
                 result.append(self._from_transport(self._kv_get(r, self.rank)))
-        return result
+        return _maybe_async(result, async_op)
 
     @_logging
     def broadcast(self, array, src, group=None, async_op=False):
@@ -335,9 +338,8 @@ class DistributedCommunicator(Communicator):
             for dst in targets:
                 if dst != self.rank:
                     self._kv_put(self.rank, dst, payload)
-            return self._from_transport(payload)
-        else:
-            return self._from_transport(self._kv_get(src, self.rank))
+            return _maybe_async(self._from_transport(payload), async_op)
+        return _maybe_async(self._from_transport(self._kv_get(src, self.rank)), async_op)
 
     @_logging
     def broadcast_parallel(self, inputs_list, src_list, groups_list):
