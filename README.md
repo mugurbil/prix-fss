@@ -114,7 +114,7 @@ Every approximation, truncation and bit-width is tunable through `prix.cfg`; see
 | [API reference](docs/api_reference.md) | `prix.*`, `prix.Array`, `prix.nn`. |
 | Colab notebooks | [01 MPC basics](examples/01_quickstart_mpc_basics.ipynb) · [02 Nonlinearity ablations](examples/02_approximations_and_ablations.ipynb) · [03 Transformers & LLMs](examples/03_private_transformers_and_llms.ipynb) · [04 Private training](examples/04_private_training.ipynb) · [05 PriX vs. CrypTen on GPU](examples/05_prix_vs_crypten_gpu.ipynb) · [06 FSS modes on GPU](examples/06_fss_modes_gpu.ipynb) · [07 TPU](examples/07_tpu.ipynb) |
 
-Tests: `JAX_PLATFORMS=cpu python -m pytest tests -q`.
+Tests: `make test-changed` (relevant to your diff), `make test-quick` or `make test-full`; see `CONTRIBUTING.md`.
 
 ## Citing PriX
 

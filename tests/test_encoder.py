@@ -54,13 +54,8 @@ class TestCommon(unittest.TestCase):
             self._check(decoded, array, "Encoding/decoding a %s failed." % dtype)
 
     def test_encode_decode(self) -> None:
-        """Tests array encoding and decoding in a child process to avoid initializing JAX before fork."""
-        import multiprocessing
-
-        proc = multiprocessing.Process(target=self._run_encode_decode)
-        proc.start()
-        proc.join()
-        self.assertEqual(proc.exitcode, 0)
+        """Runs in-process: forking here deadlocks once an earlier test has made JAX live in pytest."""
+        self._run_encode_decode()
 
 
 if __name__ == "__main__":

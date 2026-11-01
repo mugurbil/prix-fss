@@ -1,13 +1,18 @@
 PYTHON ?= python3
 
-.PHONY: test test-audit paper-figures accuracy-sweep paper tables tables-draft studies-smoke studies
+.PHONY: test test-changed test-quick test-full paper-figures accuracy-sweep paper tables tables-draft studies-smoke studies
 
-test:
-	JAX_PLATFORMS=cpu $(PYTHON) -m pytest tests/ -q
+# relevant tests for the diff from origin/main (working tree included), plus the security invariants
+test test-changed:
+	$(PYTHON) tests/run_tiers.py changed
 
-# regression tests of the 2027 benchmark-validity audit (fast)
-test-audit:
-	JAX_PLATFORMS=cpu PYTHONPATH=. $(PYTHON) -m pytest -p no:cacheprovider -q tests/test_audit_2027_benchmarks.py
+# every test file, without the slow matrices
+test-quick:
+	$(PYTHON) tests/run_tiers.py quick
+
+# everything, slow matrices included: what CI requires before publishing to PyPI
+test-full:
+	$(PYTHON) tests/run_tiers.py full
 
 paper-figures:
 	$(PYTHON) benchmarks/plot_paper.py

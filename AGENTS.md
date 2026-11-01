@@ -1,0 +1,98 @@
+# AGENTS.md
+
+PriX (`prix-jax` on PyPI) runs Transformers under secure multi-party computation (MPC) in JAX/XLA, with one CrypTen-style API over many published protocols (`mode=`). It is a research prototype with a companion paper, so **security claims and reported numbers matter as much as the code**.
+
+Read before changing the matching area: `docs/security.md` (threat model, dealers, PRGs), `docs/modes_and_configuration.md` (presets, config keys, valid input ranges), `docs/provenance.md` (benchmark rules).
+
+## Commands
+
+```bash
+source .venv/bin/activate                # Python 3.12; dev install: pip install -e ".[torch]" pytest
+
+JAX_PLATFORMS=cpu python -m pytest tests/test_<area>.py -q   # one file
+make test-changed                                            # default: invariants + tests relevant to the diff from origin/main
+make test-quick                                              # every file, slow tests off
+make test-full                                               # everything; CI requires it before publishing to PyPI
+
+SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path on tiny inputs; results go to /tmp
+```
+
+- Always set `JAX_PLATFORMS=cpu` unless testing an accelerator. Most tests spawn party processes and compile XLA kernels, so even two small files take about a minute. Set `JAX_COMPILATION_CACHE_DIR` to reuse kernels between runs.
+- `PRIX_SLOW_TESTS` defaults to **on**. Unsetting it runs the slow tests, despite `CONTRIBUTING.md` calling that the quick suite.
+- Pushes and PRs run the `changed` tier on Python 3.12. `publish.yml` runs the `full` tier on 3.10-3.13 (slow tests and `make_tables --check` on 3.12 only) and publishes only if it passes. Nothing else runs the rest of the suite, so run `make test-full` after a risky change.
+- `tests/run_tiers.py` holds the path-to-tests rules. A path no rule matches selects every file, and a new test file must be added to a rule (`tests/test_tiers.py` enforces it). It runs each file in its own process and kills a file after `--timeout`.
+- There is no configured linter or formatter. Match the surrounding style.
+
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `prix/__init__.py` | Public API, session lifecycle (`init`, `uninit`, `serve`, `set_mode`), PRG agreement, `security_profile()` |
+| `prix/launcher.py` | `prix.run` / `run_multiprocess`: spawns parties, dealer and evaluator; start method, core pinning, device planning |
+| `prix/array.py` | `prix.Array`: secret-shared tensor, arithmetic and binary shares, ring ops, truncation |
+| `prix/approximations.py`, `prix/luts.py` | Nonlinearities dispatched on `cfg.functions.<fn>.method`; table construction |
+| `prix/fss.py` | DPF/DCF protocols: SIGMA comparisons and truncation, Wave LUTs; its docstring is a module map |
+| `prix/provider.py` | Correlated randomness: `TupleProvider`, `TrustedFirstParty` (simulated), `TrustedThirdParty` + `TTPClient`/`TTPServer`, ring matmul kernels, interceptors, weight registry |
+| `prix/dealer.py`, `prix/preprocessing.py` | Offline dealer jobs and bundles; record/replay of the offline phase |
+| `prix/random.py`, `prix/csrc/aes_prng.c` | PRGs (AES-NI, ChaCha, SipHash); the C library is compiled on first use, so `gcc` is needed for AES |
+| `prix/communicator/` | Transports: `process` (shared memory), `tcp` (HMAC auth, mTLS), `distributed`; `wire.py` is the pickle-free format |
+| `prix/evaluator.py` | Fission's plaintext evaluator party |
+| `prix/nn/`, `prix/optim/`, `prix/autograd.py`, `prix/gradients.py` | Modules, PyTorch/JAX converters, generation, sharding, training |
+| `prix/he/` | RNS-BFV linear layers (`hybrid_he`) |
+| `prix/pipeline.py`, `prix/sharding.py`, `prix/profiling.py`, `prix/ringprobe.py` | Micro-batch pipelining, device sharding, profiling, ring-width probes |
+| `prix/security.py` | Transcript audit (debug only) and experimental RSS3 |
+| `configs/`, `prix/config/` | Preset YAML files and the config loader |
+| `benchmarks/` | Study drivers, `provenance.py`, `make_tables.py`, committed `results/` |
+| `baselines/` | External comparisons (SIGMA, SPU/PUMA, SHAFT); see its README |
+| `examples/` | Colab notebooks; `examples/llms/models/` is the model zoo and HF weight loading |
+| `paper/` | LaTeX paper; `paper/tables/` is generated |
+
+## How a computation runs
+
+1. `prix.run(fn, world_size=2, mode=...)` starts one process per party, plus a dealer at rank `world_size` (TTP or offline dealer) and any Fission evaluators, then sends each the config snapshot.
+2. `prix.init` sets up the communicator, exchanges resolved PRG tags and seeds, and refuses insecure settings.
+3. `Array` ops call the provider for correlated randomness, then communicate. Nonlinearities pick their protocol from `prix.cfg`.
+4. Protocols run as fused XLA kernels over whole tensors, not per-element Python. Keep new work in that shape: `@jit` kernels, no Python loops over elements.
+5. `prix.preprocessing` and `prix.dealer` intercept provider calls to separate the offline and online phases, so a new provider method must work under record/replay and under TTP.
+
+## Configuration
+
+- Each preset is deep-merged onto `default.yaml`; names map to files in `PrixConfig._PRESET_FILES`. `crypten` is `approximations.yaml`.
+- **Preset YAMLs exist twice.** `configs/` wins in a checkout, `prix/config/` ships in the wheel, and a test requires them to be byte-identical. Change both.
+- A new preset needs a `_PRESET_FILES` entry and both copies. Every preset must set `encoder.wavelet_method` explicitly.
+- A new config key belongs in `docs/modes_and_configuration.md`. In a session, `set_mode` deliberately keeps `provider`, `simulated_dealer` and `dealer`.
+
+## Security invariants
+
+Do not weaken these for convenience, including in tests or benchmarks:
+
+- `TFP` gives each party the other's randomness. It needs an explicit opt-in (`mpc.simulated_dealer`, `PRIX_SIMULATED_DEALER=1`) and is for cost measurement only. Tests opt in per case; benchmarks use `provenance.use_simulated_dealer()` in the parent process.
+- `TTP` is the default. Its dealer must never see inputs or weights: static weights use masked-weight correlations.
+- PRGs are cryptographic with 128-bit OS-entropy seeds. `splitmix64` needs `mpc.allow_insecure_prng`; an explicit AES request without AES-NI raises rather than falling back.
+- Offline bundles are single-use. The transport stays pickle-free, and rank-bound TLS covers the dealer too.
+- Describe guarantees as semi-honest with a non-colluding dealer. `malicious_audit`, `active_security` and RSS3 are not malicious security.
+- A protocol must keep its faithful online cost (rounds and bytes) under both dealers; TFP/TTP equality has a regression test.
+
+## Numbers and benchmarks
+
+- **Never hand-edit generated content:** `paper/tables/*`, `docs/provenance.md`, and `<!-- generated:NAME:begin/end -->` blocks in `README.md` and `docs/`. Commit a results file, then run `make tables`.
+- **`benchmarks/make_tables.py --check` rewrites tracked files**, as does any non-`--no-docs` run. To only look, run it in a throwaway clone, or use `--results-dir`, `--tables-dir` and `--no-docs`.
+- Strict mode refuses results lacking provenance or using an insecure PRG, and exits 2. `make tables-draft` is for drafts only.
+- Committed results are mostly **pre-audit** (simulated dealer, SplitMix64, old presets) and awaiting regeneration with `benchmarks/run_studies.sh`. Do not cite them as current. Consequently, `--check` currently fails at HEAD in both strict (exit 2) and draft (exit 1) modes.
+- New drivers record `provenance.variant_env()` inside each variant, in the party process, after overrides are applied. Timing runs abort on load above `--max-load`.
+- Don't start FULL study stages without being asked: they run for hours to days, and they write into `benchmarks/results/` by default.
+
+## Pitfalls
+
+- **Worker functions must be module-level.** `prix.run` falls back to `spawn` once JAX or an OpenMP pool (the AES library, torch) is live in the parent, and forking there deadlocks. Don't force `fork`; `PRIX_START_METHOD` overrides it for debugging.
+- **Ranges are not checked at run time.** LUT modes return silently wrong values outside their documented domains, so test on realistic ranges, including real-checkpoint activations (`prix.nn.calibrate_norm_prescale`).
+- **Fixed-point results are approximate.** Assert within tolerances derived from `encoder.precision_bits` and the table, and expect probabilistic truncation to be off by small amounts.
+- `jax_enable_x64` is switched on at `import prix`; the ring is 64-bit `DATATYPE`.
+- `tests/test_security.py`, `test_numerics.py`, `test_runtime.py`, `test_benchmarks.py` and `test_he.py` pin security and validity invariants, so a failure there usually means a real invariant broke.
+- `benchmarks/run_studies.sh` and `run_glue_night.sh` contain a machine-specific fallback interpreter path. Set `PY` if it matters.
+
+## Change checklist
+
+- Add a regression test. Exercise every affected mode with `prix.run(fn, world_size=2, mode=...)`, under TTP and, where relevant, opted-in TFP.
+- Update `docs/` for API or config changes. Version bumps touch both `pyproject.toml` and `prix/__init__.py`; the publish workflow requires both to match the tag.
+- External PRs are for substantial, pre-discussed contributions; small fixes go through issues (`CONTRIBUTING.md`).

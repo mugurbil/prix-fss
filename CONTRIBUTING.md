@@ -35,8 +35,9 @@ git clone https://github.com/mugurbil/prix.git && cd prix
 python -m venv .venv && source .venv/bin/activate   # Python >= 3.10
 pip install -e ".[torch]" pytest
 
-JAX_PLATFORMS=cpu python -m pytest tests -q                      # quick suite
-PRIX_SLOW_TESTS=1 JAX_PLATFORMS=cpu python -m pytest tests -q    # full suite, as in CI on Python 3.12
+make test-changed                                                # tests relevant to your diff, as in PR CI
+make test-quick                                                  # every test file, without the slow matrices
+make test-full                                                   # everything, as CI requires before a release
 python benchmarks/make_tables.py --check                         # generated numbers are up to date
 ```
 
