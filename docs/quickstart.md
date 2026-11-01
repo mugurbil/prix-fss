@@ -1,6 +1,6 @@
 # PriX Quickstart & CrypTen Migration Guide
 
-**PriX** is designed so that anyone familiar with [CrypTen](https://github.com/facebookresearch/CrypTen), PyTorch, or JAX can start running private multi-party computations in minutes.
+**PriX** is designed so that anyone familiar with CrypTen, PyTorch, or JAX can start running private multi-party computations in minutes.
 
 ---
 

@@ -276,7 +276,7 @@ class LookupTables:
     def wavelet_method(cls):
         """
         First-order table construction, `encoder.wavelet_method` (must be set explicitly; every
-        preset yaml sets it, see tests/test_audit_2027_numerics.py):
+        preset yaml sets it, see tests/test_numerics.py):
           pywt:    bior2.2 approximation coefficients from PyWavelets' filter bank (Curl, Wave)
           minimax / spline: PriX's per-bin line through two Chebyshev nodes (a first-order
                    spline, not a wavelet; `default` and its variants)

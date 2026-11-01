@@ -6,9 +6,9 @@
 # LICENSE file in the root directory of this source tree.
 
 """
-Regression tests for the 2027 security audit, work package "security-core": PRG selection,
+Regression tests for core security: PRG selection,
 128-bit seeds, the simulated dealer (TFP) opt-in, record/replay single use, Fission evaluator
-masks and the AES-NI library (audit_crypto #1-#11, audit_numerics #1, audit_runtime #18).
+masks and the AES-NI library.
 """
 
 import ctypes
@@ -83,7 +83,7 @@ def _trace_workload():
 
 
 def _record_party():
-    """The record run must not consume the stored randomness (audit_crypto #4)."""
+    """The record run must not consume the stored randomness."""
     import prix.preprocessing as pp
     from prix.provider import get_default_provider
 
@@ -98,7 +98,7 @@ def _record_party():
 
 
 def _replay_mismatch_party(files):
-    """Party 0 replays bundle 0, party 1 bundle 1: must be refused (audit_crypto #7)."""
+    """Party 0 replays bundle 0, party 1 bundle 1: must be refused."""
     import prix.preprocessing as pp
 
     r = prix.comm.get().get_rank()
@@ -158,7 +158,7 @@ def _fission_party():
 
 class TestPRGs(unittest.TestCase):
     def test_host_and_device_streams_agree_for_every_prg(self):
-        """audit_crypto #5: host (NumPy) and in-jit streams are bit-identical for every tag."""
+        """Host (NumPy) and in-jit streams are bit-identical for every tag."""
         key = np.array([0xFEDCBA9876543210, 0x0123456789ABCDEF], dtype=np.uint64)
         tags = ["chacha12", "siphash24", "splitmix64"] + (["aes128-ni"] if R.aes_available() else [])
         for tag in tags:
@@ -174,7 +174,7 @@ class TestPRGs(unittest.TestCase):
                 np.testing.assert_array_equal(g.next_uint64((40,)), full, tag)
 
     def test_full_128_bit_keys(self):
-        """audit_crypto #3: the high key word changes AES / ChaCha / SipHash streams."""
+        """The high key word changes AES / ChaCha / SipHash streams."""
         tags = ["chacha12", "siphash24"] + (["aes128-ni"] if R.aes_available() else [])
         for tag in tags:
             a = R.stream_np(tag, (5, 1), 0, (16,))
@@ -189,7 +189,7 @@ class TestPRGs(unittest.TestCase):
         self.assertEqual(R.SEED_BITS, 128)
 
     def test_auto_resolution_and_no_silent_aes_fallback(self):
-        """audit_crypto #5/#6: 'auto' is AES-NI on CPU (else ChaCha12); AES requests never fall back."""
+        """'auto' is AES-NI on CPU (else ChaCha12); AES requests never fall back."""
         from prix.fss import fss_prg_tag, resolve_fss_prg_tag
 
         with prix.cfg.temp_override({"mpc.prng": "auto", "mpc.fss_prg": "auto"}):
@@ -215,7 +215,7 @@ class TestPRGs(unittest.TestCase):
             R._AES_LIB, R._AES_ERROR = saved
 
     def test_splitmix_needs_explicit_flag(self):
-        """audit_crypto #2: SplitMix64 only behind allow_insecure_prng."""
+        """SplitMix64 only behind allow_insecure_prng."""
         from prix.provider import check_prg_security
 
         for ov in ({"mpc.prng": "splitmix64"}, {"mpc.fss_prg": "splitmix64"}):
@@ -228,7 +228,7 @@ class TestPRGs(unittest.TestCase):
             check_prg_security()
 
     def test_config_hash_uses_resolved_tags(self):
-        """audit_crypto #5: dealer and parties that would expand different PRGs get different hashes."""
+        """Dealer and parties that would expand different PRGs get different hashes."""
         from prix.dealer import config_hash
 
         with prix.cfg.temp_override({"mpc.prng": "chacha12", "mpc.fss_prg": "chacha12"}):
@@ -244,7 +244,7 @@ class TestPRGs(unittest.TestCase):
                 self.assertEqual(config_hash(), h_auto)
 
     def test_default_presets_are_cryptographic_and_secure(self):
-        """audit_crypto #1/#6: no preset defaults to SplitMix64 or the simulated dealer."""
+        """No preset defaults to SplitMix64 or the simulated dealer."""
         for mode in ("default", "sigma", "wave", "curl", "poly", "shaft", "fission", "hybrid_he", "approximations"):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
@@ -268,7 +268,7 @@ class TestAESLibrary(unittest.TestCase):
         self.assertGreaterEqual(info["threads"], 1)
 
     def test_invalid_arguments_are_rejected(self):
-        """audit_crypto #10: bounds checks instead of out-of-bounds writes."""
+        """Bounds checks instead of out-of-bounds writes."""
         lib = R._get_aes_lib()
         P = lambda a: a.ctypes.data_as(ctypes.POINTER(ctypes.c_uint64))  # noqa: E731
         n = 4
@@ -304,7 +304,7 @@ class TestAESLibrary(unittest.TestCase):
             np.testing.assert_array_equal(d0 + d1, (x < alpha).astype(np.int64))
 
     def test_tfp_keygen_runs_jitted_with_aes(self):
-        """audit_crypto #8: AES key generation inside the dealer kernels is traced, not eager."""
+        """AES key generation inside the dealer kernels is traced, not eager."""
         from prix import fss
         from prix.provider import TrustedFirstParty
 
@@ -330,7 +330,7 @@ class TestAESLibrary(unittest.TestCase):
 
 class TestProviderSecurity(unittest.TestCase):
     def test_tfp_requires_explicit_opt_in(self):
-        """audit_crypto #1: the simulated dealer is refused for 2+ parties without opt-in."""
+        """The simulated dealer is refused for 2+ parties without opt-in."""
         from prix import provider as P
 
         with prix.cfg.temp_override({"mpc.provider": "TFP", "mpc.simulated_dealer": False, "mpc.dealer": False}):
@@ -402,14 +402,14 @@ class TestProviderSecurity(unittest.TestCase):
 
 class TestPreprocessingSingleUse(unittest.TestCase):
     def test_record_stores_fresh_randomness(self):
-        """audit_crypto #4: the material stored by record() is not what the record run used."""
+        """The material stored by record() is not what the record run used."""
         for ov in (SIM, {}):
             live_a, stored_a, meta = _run(_record_party, overrides=ov)
             self.assertFalse(np.array_equal(live_a, stored_a), ov)
             self.assertTrue(meta["bundle_id"])
 
     def test_bundle_ids_and_ledger(self):
-        """audit_crypto #7: cross-party bundle ids and a persistent consumed-bundle ledger."""
+        """Cross-party bundle ids and a persistent consumed-bundle ledger."""
         import prix.dealer as D
 
         with tempfile.TemporaryDirectory() as d:
@@ -440,7 +440,7 @@ class TestPreprocessingSingleUse(unittest.TestCase):
 
 class TestFissionMasks(unittest.TestCase):
     def test_evaluator_masks_from_os_csprng(self):
-        """audit_numerics #1: Fission output masks do not depend on cfg.mpc.prng."""
+        """Fission output masks do not depend on cfg.mpc.prng."""
         from prix import evaluator as E
 
         orig = R.PRNGGenerator.next_uint64

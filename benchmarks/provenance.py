@@ -46,7 +46,7 @@ SECURE_FSS_PRGS = ("aes128-ni", "chacha12", "chacha20", "aes128", "chacha_12", "
 SECURE_PRNGS = ("aes128-ni", "chacha12", "chacha20", "siphash24", "aes128")
 
 # Cost benchmarks run the SIMULATED dealer on purpose: its online rounds, bytes and computation
-# equal a real dealer's (tests/test_audit_2027_security-core.py checks this), preprocessing is
+# equal a real dealer's (tests/test_security.py checks this), preprocessing is
 # reported separately, and it needs no dealer process. It provides NO privacy, so it is an
 # explicit opt-in (prix refuses TFP with 2+ parties otherwise) and every result records it.
 SIMULATED_DEALER_OVERRIDES = {"mpc.provider": "TFP", "mpc.simulated_dealer": True}

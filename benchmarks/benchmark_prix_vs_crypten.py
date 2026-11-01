@@ -888,7 +888,7 @@ if __name__ == "__main__":
     parser.add_argument("--modes", default=",".join(MODE_KEYS), help=f"Comma-separated subset of {MODE_KEYS}")
     parser.add_argument("--prix-root", default=os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
     parser.add_argument(
-        "--crypten-root", "--curl-root", dest="crypten_root", default="/content/curl",
+        "--crypten-root", "--curl-root", dest="crypten_root", default="curl",
         help="Path to a jimouris/curl checkout (CrypTen-based PyTorch baseline)",
     )
     parser.add_argument("--warmup", type=int, default=2)

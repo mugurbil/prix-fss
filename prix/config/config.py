@@ -85,7 +85,7 @@ class PrixConfig:
         "shaft": "shaft.yaml",
         "crypten": "approximations.yaml",
         "approximations": "approximations.yaml",
-        "crypten_paper": "crypten_paper.yaml",  # CrypTen defaults incl. CrypTen's softmax
+        "crypten_paper": "crypten.yaml",  # CrypTen defaults incl. CrypTen's softmax
         "fission": "fission.yaml",
     }
 

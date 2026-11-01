@@ -6,7 +6,7 @@
 # LICENSE file in the root directory of this source tree.
 
 """
-Regression tests for the 2027 numerics audit (audit_numerics.md findings #2-#20).
+Regression tests for preset configs, table construction and the numerics of each preset.
 
 Single-process tests check table construction and configs; the MPC tests run 2 parties
 (`prix.run`) and batch several checks per run to keep the suite short.

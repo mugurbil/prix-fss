@@ -6,7 +6,7 @@
 # LICENSE file in the root directory of this source tree.
 
 """
-Regression tests for the 2027 runtime audit (communicators, TLS / session binding, network
+Regression tests for the runtime (communicators, TLS / session binding, network
 emulation, communication counters, legacy jax transport, RSS3Share, speculative decoding,
 benchmark_overlap and core pinning).
 """
@@ -27,9 +27,9 @@ import prix
 from prix.communicator import tcp_communicator as tcpc
 
 
-# ------------------------------------------------------------------ shm slot race (#10)
+# ------------------------------------------------------------------ shm slot race
 def _shm_reorder_party(n_ops):
-    """Async openings waited in a different order on each rank (the race in audit item 10)."""
+    """Async openings waited in a different order on each rank (a slot race)."""
     c = prix.comm.get()
     rank = c.get_rank()
     rng = np.random.default_rng(1234 + rank)

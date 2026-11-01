@@ -3,10 +3,10 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Tests for the third-party baseline harness in baselines/ (audit 2027, work package 'baselines').
+"""Tests for the third-party baseline harness in baselines/.
 
 Fast, CPU-only, no MPC: subset selection, result schema, SIGMA weight-export layout, SIGMA log
-parser, script syntax, and a pin of upstream SHAFT's trig-triple behaviour (audit finding #18).
+parser, script syntax, and a pin of upstream SHAFT's trig-triple behaviour.
 Tests that need the Hugging Face cache or the untracked third_party clones skip when absent.
 """
 
@@ -260,7 +260,7 @@ def test_launch_sigma_dry_run():
 
 
 # ---------------------------------------------------------------------------------------------
-# audit finding #18: upstream SHAFT trig triple (pin)
+# Upstream SHAFT trig triple (pin)
 # ---------------------------------------------------------------------------------------------
 SHAFT = os.path.join(BASELINES, "third_party", "shaft", "crypten")
 

@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Regression tests for the 2027 benchmark-validity audit (benchmarks/ work package)."""
+"""Regression tests for benchmark validity: provenance, drivers, statistics and generated tables."""
 
 import os
 import sys
@@ -315,7 +315,7 @@ def test_training_batch_order_identical_across_systems():
 def test_training_init_identical_prix_plaintext_torch():
     import jax
     import numpy as np
-    import torch
+    torch = pytest.importorskip("torch")
 
     import benchmark_training as bt
     import prix.nn.module as pm
@@ -402,7 +402,7 @@ def test_training_table_header_order_and_values():
     with pytest.raises(provenance.ProvenanceError, match="insecure"):
         tt.render(d3)
     assert "90.00" in tt.render(d3, allow_insecure_prg=True)
-    # legacy (pre-audit) files: refused unless allow_legacy; then marked as training accuracy
+    # legacy files: refused unless allow_legacy; then marked as training accuracy
     legacy = {"prix": {"mlp": {"time_s": 0.25, "train_acc": 0.375, "plain_train_acc": 0.375}},
               "crypten": {"mlp": {"time_s": 1.7}}}
     with pytest.raises(provenance.ProvenanceError, match="legacy"):
@@ -413,7 +413,7 @@ def test_training_table_header_order_and_values():
 
 # ---- trunc failure ----
 # prix/ringprobe.py (PRIX_RING_BITS, k=64 thresholds, empirical truncation detector) and
-# benchmarks/trunc_failure_study.py (audit study design 6).
+# benchmarks/trunc_failure_study.py.
 
 
 def _trunc_div_shares(s0, s1, d):
@@ -644,7 +644,7 @@ def test_trunc_study_report_and_divisor_helpers(_trunc_study):
 # findings #8 (sampling, CIs, McNemar), #9 (stale resume key), #17 (ViT agreement), study 2 (shards,
 # per-batch checkpoints, merge) -- benchmark_glue.py, merge_glue_shards.py, tables_glue.py, hf_weights.py
 def _glue_df(n0=60, n1=30, n2=10):
-    import pandas as pd
+    pd = pytest.importorskip("pandas")
 
     labels = [0] * n0 + [1] * n1 + [2] * n2
     return pd.DataFrame({"text": [f"t{i}" for i in range(len(labels))], "label": labels})

@@ -104,7 +104,7 @@ checkpoint in the baseline's own framework (PyTorch for SHAFT, Flax for PUMA).
   (separate trusted dealer = PriX's 2PC + dealer) is **broken upstream for the private embedding**:
   `TTPClient.generate_one_hot_pair` reduces each party's PRSS share of `r` mod vocab locally while
   the dealer builds `one_hot((Σ r_i) mod vocab)`, so the looked-up rows are wrong (garbage logits in
-  our runs; pinned by `tests/test_audit_2027_baselines.py`). Use TTP for cost only (it needs 4×
+  our runs; pinned by `tests/test_baselines.py`). Use TTP for cost only (it needs 4×
   the rounds of TFP: 5985 vs 1497 for a 10-token example). Ring Z_2^64, 16 fractional bits (= PriX).
 * **Accuracy caveat (official artifact fails on this checkpoint):** SHAFT/CrypTen LayerNorm uses
   `inv_sqrt` = 5 Newton steps from `y0 = 2.2·exp(−x/2−0.2)+0.2−x/1024`, accurate only for
