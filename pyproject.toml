@@ -52,6 +52,8 @@ dependencies = [
 
 [project.optional-dependencies]
 torch = ["torch>=2.0"]  # prix.nn.from_pytorch
+# Pinned: the formatter's output can change between versions.
+lint = ["ruff==0.17.3"]
 
 [project.urls]
 Homepage = "https://github.com/mugurbil/prix"
@@ -65,3 +67,30 @@ include = ["prix*"]
 
 [tool.setuptools.package-data]
 "prix.config" = ["*.yaml"]
+
+# Google Python Style Guide (https://google.github.io/styleguide/pyguide.html):
+# Black-style formatting at 80 columns, Google docstrings, one import per line.
+[tool.ruff]
+line-length = 80
+extend-exclude = ["*.ipynb", "paper"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "D", "N", "B", "UP"]
+ignore = [
+    "D105",  # the guide does not require docstrings on magic methods
+    "D107",  # the guide documents constructor arguments on the class
+    "N803",  # the guide prefers names that match a paper's notation in math-heavy code
+    "N806",  # as N803
+]
+# Modules read each other's imports as attributes, so "unused" ones can be in use.
+unfixable = ["F401"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.isort]
+force-single-line = true
+force-sort-within-sections = true
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D"]

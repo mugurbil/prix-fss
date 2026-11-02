@@ -1,6 +1,16 @@
 PYTHON ?= python3
 
-.PHONY: test test-changed test-quick test-full paper-figures accuracy-sweep paper tables tables-draft studies-smoke studies
+.PHONY: lint format test test-changed test-quick test-full paper-figures accuracy-sweep paper tables tables-draft studies-smoke studies
+
+# style checks, writing nothing (pip install -e ".[lint]")
+lint:
+	ruff format --check .
+	ruff check .
+
+# rewrites files: applies the formatter and the safe lint fixes
+format:
+	ruff check --fix .
+	ruff format .
 
 # relevant tests for the diff from origin/main (working tree included), plus the security invariants
 test test-changed:

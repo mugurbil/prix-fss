@@ -21,7 +21,7 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 - `PRIX_SLOW_TESTS` defaults to **on** under plain `pytest`, so set `PRIX_SLOW_TESTS=0` to skip the slow tests. `tests/run_tiers.py` sets it to 0 except in the `full` tier.
 - Pushes and PRs run the `changed` tier on Python 3.12. `publish.yml` runs the `full` tier on 3.10-3.13 (slow tests and `make_tables --check` on 3.12 only) and publishes only if it passes. Nothing else runs the rest of the suite, so run `make test-full` after a risky change.
 - `tests/run_tiers.py` holds the path-to-tests rules. A path no rule matches selects every file, and a new test file must be added to a rule (`tests/test_tiers.py` enforces it). It runs each file in its own process and kills a file after `--timeout`.
-- There is no configured linter or formatter. Match the surrounding style.
+- Style follows the [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html) through Ruff, configured in `pyproject.toml`: 80 columns, Google docstrings, one import per line. Install it with `pip install -e ".[lint]"`. `make lint` writes nothing; `make format` rewrites files. The tree is formatted, but CI does not enforce it yet because lint errors remain; run `make format` before committing.
 
 ## Layout
 
