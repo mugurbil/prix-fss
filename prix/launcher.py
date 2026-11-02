@@ -19,6 +19,7 @@ import secrets
 import socket
 import threading
 import time
+import traceback
 import uuid
 
 import numpy as np
@@ -376,6 +377,26 @@ def _forget_inherited_session():
     _prov.reset_weight_registry()
 
 
+# Exception types `join()` re-raises in the caller as themselves; others become RuntimeError.
+_REPORTED_EXCEPTIONS = {
+    e.__name__: e
+    for e in (
+        ArithmeticError, AssertionError, AttributeError, FileExistsError, FileNotFoundError, ImportError, IndexError,
+        KeyError, LookupError, MemoryError, ModuleNotFoundError, NotImplementedError, OverflowError, PermissionError,
+        RuntimeError, TimeoutError, TypeError, ValueError, ZeroDivisionError,
+    )
+}
+# A process that lost a peer fails with one of these, which is an effect rather than the cause.
+_TRANSPORT_FAILURES = (ConnectionError, EOFError, OSError)
+
+
+class _RemoteTraceback(Exception):
+    """The `__cause__` of an exception re-raised by `join()`: the traceback in the process that failed."""
+
+    def __str__(self):
+        return "\n" + self.args[0]
+
+
 class MultiProcessLauncher:
     """Launches MPC parties, optional TTP server, and optional Fission Evaluator servers."""
 
@@ -495,6 +516,12 @@ class MultiProcessLauncher:
         self.processes = []
         self.ttp_process = None
         self.eval_processes = []
+        # One pipe per process, for its failure report (see `_failure`). These stay on this machine.
+        self._error_pipes = {}
+
+        def error_pipe(name):
+            self._error_pipes[name] = ctx.Pipe(duplex=False)
+            return self._error_pipes[name][1]
 
         # Per-party (device, env) and the env for TTP / evaluator processes; None = legacy.
         device_plan = _plan_devices(device, world_size)
@@ -533,7 +560,7 @@ class MultiProcessLauncher:
                     self._result_send if rank == 0 else None,
                     shared,
                 ),
-                kwargs={"proc_env": proc_env, "cpus": cpu_of(rank)},
+                kwargs={"proc_env": proc_env, "cpus": cpu_of(rank), "error_pipe": error_pipe(process_name)},
             )
             self.processes.append(process)
 
@@ -555,7 +582,7 @@ class MultiProcessLauncher:
                     None,
                     shared,
                 ),
-                kwargs={"proc_env": helper_env, "cpus": cpu_of(ttp_rank)},
+                kwargs={"proc_env": helper_env, "cpus": cpu_of(ttp_rank), "error_pipe": error_pipe("TTP")},
             )
 
         for i in range(evaluator_size):
@@ -577,12 +604,28 @@ class MultiProcessLauncher:
                     None,
                     shared,
                 ),
-                kwargs={"proc_env": helper_env, "cpus": cpu_of(evaluator_rank)},
+                kwargs={"proc_env": helper_env, "cpus": cpu_of(evaluator_rank), "error_pipe": error_pipe(process_name)},
             )
             self.eval_processes.append(process)
 
     @classmethod
-    def _run_process(
+    def _run_process(cls, *args, error_pipe=None, **kwargs):
+        """Runs one process; an exception is reported to the caller and then fails the process as usual."""
+        try:
+            cls._run_process_body(*args, **kwargs)
+        except Exception as e:
+            if error_pipe is not None:
+                try:
+                    error_pipe.send((
+                        time.monotonic(), type(e).__name__, str(e), isinstance(e, _TRANSPORT_FAILURES),
+                        traceback.format_exc(),
+                    ))
+                except Exception:  # noqa: BLE001  (the exit code and stderr still report the failure)
+                    pass
+            raise
+
+    @classmethod
+    def _run_process_body(
         cls,
         rank,
         world_size,
@@ -668,10 +711,35 @@ class MultiProcessLauncher:
             pass
         self._result_received = True
 
+    def _failure(self, fallback):
+        """The exception describing a failed run: the earliest reported error that isn't a lost
+        connection, since those follow from another process failing. A process always reports
+        before it exits, so the report of whatever caused this failure has already been sent.
+        `fallback` (the exit code message) is used if no process reported, e.g. it was killed."""
+        reports = []
+        for name, (recv, _) in self._error_pipes.items():
+            try:
+                if recv.poll(0):
+                    reports.append((name, *recv.recv()))
+            except (EOFError, OSError):
+                pass
+        if not reports:
+            return RuntimeError(fallback)
+        name, _, type_name, message, _, trace = min(reports, key=lambda r: (r[4], r[1]))
+        exc_type = _REPORTED_EXCEPTIONS.get(type_name)
+        if exc_type is None:
+            error = RuntimeError(f"{name} failed with {type_name}: {message}")
+        else:
+            error = exc_type(message)
+        error.__cause__ = _RemoteTraceback(f"{name} failed:\n{trace}")
+        return error
+
     def join(self, timeout=None):
-        """Waits for all MPC parties. If any party exits with a non-zero code,
-        every remaining process is terminated immediately (so a crashed peer can
-        never leave the others blocked forever) and a RuntimeError is raised."""
+        """Waits for all MPC parties. If any process fails, every remaining process is terminated
+        immediately (so a crashed peer can never leave the others blocked forever) and the
+        original exception is raised here, with its traceback as the cause. Exception types
+        outside `_REPORTED_EXCEPTIONS`, and processes that die without reporting, raise
+        RuntimeError."""
         deadline = None if timeout is None else time.monotonic() + timeout
         pending = list(self.processes)
         helpers = [p for p in [self.ttp_process] + self.eval_processes if p is not None]
@@ -690,15 +758,13 @@ class MultiProcessLauncher:
                 helper.join()
                 if helper.exitcode not in (0, None):
                     self.terminate()
-                    raise RuntimeError(f"{helper.name} exited with non-zero exit code {helper.exitcode}")
+                    raise self._failure(f"{helper.name} exited with non-zero exit code {helper.exitcode}")
             for process in [p for p in pending if p.sentinel in ready]:
                 process.join()
                 pending.remove(process)
                 if process.exitcode != 0:
                     self.terminate()
-                    raise RuntimeError(
-                        f"{process.name} exited with non-zero exit code {process.exitcode}"
-                    )
+                    raise self._failure(f"{process.name} exited with non-zero exit code {process.exitcode}")
         if self.ttp_process is not None:
             self.ttp_process.join(timeout=2.0)
         for process in self.eval_processes:

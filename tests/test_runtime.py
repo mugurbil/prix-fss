@@ -11,6 +11,7 @@ emulation, communication counters, legacy jax transport, RSS3Share, speculative 
 benchmark_overlap and core pinning).
 """
 
+import functools
 import os
 import shutil
 import socket
@@ -106,6 +107,51 @@ def _check_counters(tc, res, ws):
     tc.assertEqual(res["reduce"], (1, 0))  # rank 0 is the destination: waits, sends nothing
     tc.assertEqual(res["overlapped"], (1, 64 * (ws - 1)))  # two overlapped openings: one round
     tc.assertEqual(res["send_obj_uint8"], (0, 100))  # true dtype size, sender side only
+
+
+class _CustomError(Exception):
+    pass
+
+
+def _raise_on_rank(rank, error):
+    if prix.comm.get().get_rank() == rank:
+        raise error
+    # The other party blocks in this protocol until the failed party's connection drops.
+    return prix.array([1.0, 2.0], src=0).relu().reconstruct()
+
+
+def _exit_without_report():
+    os._exit(3)
+
+
+class TestPartyFailures(unittest.TestCase):
+    """prix.run raises what failed inside a party, not "exited with non-zero exit code"."""
+
+    def _run(self, *args, **kwargs):
+        return prix.run(functools.partial(*args), world_size=2, mode="crypten", timeout=120, **kwargs)
+
+    def test_builtin_keeps_its_type_message_and_traceback(self):
+        for rank in (0, 1):
+            with self.assertRaisesRegex(ValueError, "boom") as ctx:
+                self._run(_raise_on_rank, rank, ValueError("boom"))
+            self.assertIn(f"process {rank} failed", str(ctx.exception.__cause__))
+            self.assertIn("_raise_on_rank", str(ctx.exception.__cause__))
+
+    def test_other_types_become_runtime_error_naming_them(self):
+        with self.assertRaisesRegex(RuntimeError, "process 0 failed with _CustomError: boom"):
+            self._run(_raise_on_rank, 0, _CustomError("boom"))
+
+    def test_real_error_wins_over_lost_connections(self):
+        with self.assertRaisesRegex(KeyError, "boom"):
+            self._run(_raise_on_rank, 1, KeyError("boom"))
+
+    def test_spawned_parties_report_too(self):
+        with self.assertRaisesRegex(ValueError, "boom"):
+            self._run(_raise_on_rank, 0, ValueError("boom"), start_method="spawn")
+
+    def test_process_that_reports_nothing_falls_back_to_the_exit_code(self):
+        with self.assertRaisesRegex(RuntimeError, "exited with non-zero exit code"):
+            prix.run(_exit_without_report, world_size=2, mode="crypten", timeout=120)
 
 
 class TestCounters(unittest.TestCase):

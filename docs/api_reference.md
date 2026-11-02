@@ -12,6 +12,7 @@
   - `network="lan" | "wan" | (latency_ms, bandwidth_mbps)` emulates a network between the local processes (`"lan"`: 0.1 ms one-way, 10 Gbit/s; `"wan"`: 20 ms, 100 Mbit/s; see [Transports](transports.md#emulating-lan-and-wan-on-one-machine)).
   - `dealer=prix.dealer.Job(trace, n)` adds an offline dealer process ([Offline dealer](dealer.md)).
   - `pin_cores=True` (or `PRIX_PIN_CORES=1`) gives every local process a disjoint CPU set and sizes its thread pools; `prix.launcher.runtime_env()` reports the placement.
+  - If a process fails, `prix.run` terminates the others and raises the original exception, with the process's traceback as `__cause__`. Exception types other than common builtins, and processes that die without reporting (such as `os._exit` or being killed), raise `RuntimeError`.
   - The child processes never reuse a PriX session of the parent (an inherited or imported session is dropped), so `prix.run(..., world_size=2)` after `prix.init()` in the same process still runs two parties.
 - **Process start method (`start_method=`)**: accepted by `prix.run`, `@prix.mpc.run_multiprocess` and `MultiProcessLauncher`; can also be set with the `PRIX_START_METHOD` environment variable.
   - `"auto"` (the default) **forks** the MPC parties. Forking is fast and works with functions defined in notebooks.
