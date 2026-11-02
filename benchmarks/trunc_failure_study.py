@@ -33,7 +33,7 @@ towards 2^63 through the same hooked code paths, where failures MUST be observed
 
 Usage (from the repository root):
     JAX_PLATFORMS=cpu python benchmarks/trunc_failure_study.py --models smollm2_135m --layers 6 \\
-        --presets crypten,default --trials 2 --seq 16 --stress
+        --presets crypten_ext,default --trials 2 --seq 16 --stress
     JAX_PLATFORMS=cpu python benchmarks/trunc_failure_study.py --stress-only --trials 2
 Writes benchmarks/results/trunc_failure_<cpu_slug>.json (override with --out).
 """
@@ -76,9 +76,9 @@ from prix.config import cfg  # noqa: E402
 
 MODELS = ("qwen3_06b", "smollm2_135m", "vit_b16", "gemma3_270m", "gemma2_2b")
 N_LAYERS = {"qwen3_06b": 28, "smollm2_135m": 30, "vit_b16": 12, "gemma3_270m": 18, "gemma2_2b": 26}
-LOCAL_PRESETS = ("crypten", "shaft", "poly")  # truncation: crypten (local share division)
+LOCAL_PRESETS = ("crypten_ext", "shaft", "poly")  # truncation: crypten (local share division)
 EGK_PRESETS = ("default", "curl_ext", "sigma_ext")  # truncation: egk (curl_ext) / trunc_pr: sigma_ars (sigma_ext)
-DEFAULT_PRESETS = ("crypten", "shaft", "poly", "curl_ext", "default", "sigma_ext")
+DEFAULT_PRESETS = ("crypten_ext", "shaft", "poly", "curl_ext", "default", "sigma_ext")
 F_BITS = 16
 
 # ----------------------------------------------------------------------------- statistics helpers
@@ -376,7 +376,7 @@ def main():
                    help="simulated ring widths k for the predictions (sets PRIX_RING_BITS; 64 always added)")
     p.add_argument("--stress", action="store_true", help="also run the synthetic stress mode")
     p.add_argument("--stress-only", action="store_true")
-    p.add_argument("--stress-presets", default="default,sigma,crypten")
+    p.add_argument("--stress-presets", default="default,sigma_ext,crypten_ext")
     p.add_argument("--stress-n", type=int, default=20000, help="elements per stress bucket and trial")
     p.add_argument("--timeout", type=int, default=7200)
     p.add_argument("--out", default=None)

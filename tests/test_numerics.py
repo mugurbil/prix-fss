@@ -68,6 +68,14 @@ class TestPresetConfigs(unittest.TestCase):
             for key in ("wavelet_method", "haar_sampling", "lut_shift"):
                 self.assertIn(key, enc, f"{f}: encoder.{key} must be set explicitly")
 
+    def test_removed_preset_names_point_to_the_replacement(self):
+        from prix.config.config import PrixConfig
+
+        for old, new in (("sigma_paper", "sigma"), ("crypten_paper", "crypten"), ("approximations", "crypten_ext")):
+            self.assertIn(new, PrixConfig._PRESET_FILES)
+            with self.assertRaisesRegex(ValueError, repr(new)):
+                PrixConfig.resolve_config_path(old)
+
     def test_faithful_preset_values(self):
         _, cfg = _load("curl_ext")
         self.assertEqual(cfg.encoder.wavelet_method, "pywt")  # #3

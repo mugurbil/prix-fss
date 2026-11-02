@@ -19,7 +19,7 @@ NDSS 2025). Both frameworks are benchmarked in five approximation modes:
                                                        (prix/config/poly.yaml)
   shaft    - SHAFT constant-round Fourier-series activations & ODE softmax
                                                        (prix/config/shaft.yaml)
-  curl     - Curl wavelet look-up tables                (prix/config/curl.yaml)
+  curl     - Curl wavelet look-up tables                (prix/config/curl_ext.yaml)
   fission  - Fission hybrid plaintext evaluator         (prix/config/fission.yaml)
 
 Each mode's YAML is deep-merged on top of the framework's default.yaml (so every
@@ -58,7 +58,7 @@ MODES = [
     ("crypten", "CrypTen approximations", "approximations.yaml", 0),
     ("poly", "PUMA/Nimbus piecewise poly", "poly.yaml", 0),
     ("shaft", "SHAFT (Fourier + ODE)", "shaft.yaml", 0),
-    ("curl", "Curl wavelet LUTs", "curl.yaml", 0),
+    ("curl", "Curl wavelet LUTs", "curl_ext.yaml", 0),
     ("fission", "Fission evaluator", "fission.yaml", 1),
 ]
 MODE_KEYS = [m[0] for m in MODES]
@@ -254,7 +254,9 @@ def _merged_config(root, cfg_name, tmp_dir, tag, fallback_root=None):
 
     with open(os.path.join(_config_dir(root), "default.yaml")) as f:
         base = yaml.safe_load(f)
-    mode_cfg_path = os.path.join(_config_dir(root), cfg_name)
+    # The CrypTen-side repository has no curl_ext.yaml: its curl.yaml is the counterpart.
+    root_name = "curl.yaml" if fallback_root is not None and cfg_name == "curl_ext.yaml" else cfg_name
+    mode_cfg_path = os.path.join(_config_dir(root), root_name)
     if not os.path.exists(mode_cfg_path) and fallback_root is not None:
         mode_cfg_path = os.path.join(_config_dir(fallback_root), cfg_name)
     with open(mode_cfg_path) as f:

@@ -157,14 +157,14 @@ stage_training_mnist() {
 stage_trunc_failure() {
   local T="$PY benchmarks/trunc_failure_study.py"
   if [[ "$SMOKE" == "1" ]]; then
-    $T --models smollm2_135m --layers 6 --presets crypten,default --trials 2 --seq 16 --stress --stress-n 5000 \
-      --stress-presets default,sigma --out "$OUT/trunc_failure_${CPU}.json"
+    $T --models smollm2_135m --layers 6 --presets crypten_ext,default --trials 2 --seq 16 --stress --stress-n 5000 \
+      --stress-presets default,sigma_ext --out "$OUT/trunc_failure_${CPU}.json"
     return
   fi
   # EGK / SIGMA-ARS presets: rare events, many trials; local-truncation presets cascade, 2 trials suffice
-  $T --presets default,sigma,curl --layers 2,6,12 --trials 10 --seq 64 --stress --stress-n 20000 \
+  $T --presets default,sigma_ext,curl_ext --layers 2,6,12 --trials 10 --seq 64 --stress --stress-n 20000 \
     --out "$OUT/trunc_failure_egk_${CPU}.json" || return 1
-  $T --presets crypten,shaft,poly --layers 2,6,12 --trials 2 --seq 64 --out "$OUT/trunc_failure_local_${CPU}.json"
+  $T --presets crypten_ext,shaft,poly --layers 2,6,12 --trials 2 --seq 64 --out "$OUT/trunc_failure_local_${CPU}.json"
 }
 
 stage_prg() {

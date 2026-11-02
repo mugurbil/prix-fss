@@ -24,9 +24,9 @@ PriX preserves CrypTen's familiar entrypoints while running on JAX/XLA and suppo
 | Concept | CrypTen (PyTorch) | PriX (JAX/XLA) |
 |---|---|---|
 | **Import** | `import crypten` | `import prix` |
-| **Initialize** | `crypten.init()` | `prix.init(mode="curl")` *(or handled by `@prix.mpc.run_multiprocess`)* |
+| **Initialize** | `crypten.init()` | `prix.init(mode="curl_ext")` *(or handled by `@prix.mpc.run_multiprocess`)* |
 | **Multi-process decorator** | `@crypten.mpc.run_multiprocess(world_size=2)` | `@prix.mpc.run_multiprocess(world_size=2, mode="shaft")` |
-| **Functional runner** | `MultiProcessLauncher(2, fn).start()` | `result = prix.run(fn, world_size=2, mode="curl")` |
+| **Functional runner** | `MultiProcessLauncher(2, fn).start()` | `result = prix.run(fn, world_size=2, mode="curl_ext")` |
 | **Encrypt tensor** | `crypten.cryptensor(x, src=0)` | `prix.array(x, src=0)` *(alias: `prix.cryptensor(x, src=0)`)* |
 | **Decrypt tensor** | `x_enc.get_plain_text()` | `x_enc.reconstruct()` *(alias: `x_enc.get_plain_text()`)* |
 | **Reveal raw ring element** | `x_enc.reveal()` | `x_enc.reveal()` |
@@ -53,7 +53,7 @@ When running with `world_size=2`, every `prix.Array` (`prix.array`) is split acr
 ```python
 import prix
 
-@prix.mpc.run_multiprocess(world_size=2, mode="curl")
+@prix.mpc.run_multiprocess(world_size=2, mode="curl_ext")
 def demo():
     # Party 0 provides x; Party 1 provides y
     x = prix.array([1.0, -2.0, 3.0], src=0)

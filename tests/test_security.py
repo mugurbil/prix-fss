@@ -245,7 +245,9 @@ class TestPRGs(unittest.TestCase):
 
     def test_default_presets_are_cryptographic_and_secure(self):
         """No preset defaults to SplitMix64 or the simulated dealer."""
-        for mode in ("default", "sigma_ext", "wave", "curl_ext", "poly", "shaft", "fission", "hybrid_he", "crypten_ext"):
+        from prix.config.config import PrixConfig
+
+        for mode in sorted(PrixConfig._PRESET_FILES):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
                 self.assertEqual(str(prix.cfg.mpc.provider).upper(), "TTP", mode)

@@ -106,7 +106,7 @@ def summarize(name, runs, ref):
 if __name__ == "__main__":
     import prix
 
-    modes = os.environ.get("MODES", "default,wave,sigma,curl,poly,shaft,crypten,fission").split(",")
+    modes = os.environ.get("MODES", "default,wave,sigma_ext,curl_ext,poly,shaft,crypten_ext,fission").split(",")
     sm_ref = np.exp(SOFTMAX_IN - SOFTMAX_IN.max(-1, keepdims=True))
     sm_ref /= sm_ref.sum(-1, keepdims=True)
     ln_ref = (LN_IN - LN_IN.mean(-1, keepdims=True)) / np.sqrt(LN_IN.var(-1, keepdims=True) + 1e-5)

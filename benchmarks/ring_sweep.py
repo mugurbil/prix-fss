@@ -52,7 +52,7 @@ VARIANTS = {
     "curl": ("curl_ext", {}),
     "shaft": ("shaft", {}),
     "poly": ("poly", {}),
-    "crypten": ("crypten", {}),
+    "crypten": ("crypten_ext", {}),
 }
 
 

@@ -58,7 +58,7 @@ MODES = {  # key: (preset, overrides)
     "wave": ("wave", {"encoder.lut_indexing": "wave", "encoder.truncation": "egk"}),
     "curl": ("curl_ext", {}),
     "shaft": ("shaft", {}),
-    "crypten": ("crypten", {}),
+    "crypten": ("crypten_ext", {}),
 }
 MODELS = {"bert_base": (768, 12, 3072, 128), "gpt2_64": (768, 12, 3072, 64), "tiny": (64, 2, 256, 16)}
 NETS = ("local", "lan", "wan")  # prix.run(network=...) profiles: lan 0.5 ms / 1 Gbit/s, wan 20 ms / 100 Mbit/s

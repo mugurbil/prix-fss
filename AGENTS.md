@@ -57,7 +57,7 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 
 ## Configuration
 
-- Each preset is deep-merged onto `default.yaml`; names map to files in `PrixConfig._PRESET_FILES`. `crypten` is `approximations.yaml`.
+- Each preset is deep-merged onto `default.yaml`; names map to files in `PrixConfig._PRESET_FILES`. `sigma`, `curl` and `crypten` hold published settings; `sigma_ext`, `curl_ext` and `crypten_ext` (`approximations.yaml`) hold PriX's widened variants, which benchmark variant keys `sigma`, `curl` and `crypten` run.
 - A new preset needs a `_PRESET_FILES` entry and a file in `prix/config/`. Every preset must set `encoder.wavelet_method` explicitly.
 - A new config key belongs in `docs/modes_and_configuration.md`. In a session, `set_mode` deliberately keeps `provider`, `simulated_dealer` and `dealer`.
 

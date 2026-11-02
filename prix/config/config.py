@@ -81,6 +81,7 @@ class PrixConfig:
         "crypten_ext": "approximations.yaml",  # PriX's softmax
         "fission": "fission.yaml",
     }
+    _REMOVED_PRESETS = {"sigma_paper": "sigma", "crypten_paper": "crypten", "approximations": "crypten_ext"}
 
     def __init__(self, config_file=None):
         object.__setattr__(self, "config", ConfigNode())
@@ -100,6 +101,8 @@ class PrixConfig:
             key = os.path.basename(key)[:-5]
         if key in cls._PRESET_FILES:
             return os.path.join(cls._PKG_CONFIG_DIR, cls._PRESET_FILES[key])
+        if key in cls._REMOVED_PRESETS and not os.path.exists(config_file):
+            raise ValueError(f"preset {key!r} was removed; use {cls._REMOVED_PRESETS[key]!r}")
         return config_file
 
     def load_config(self, config_file=None):

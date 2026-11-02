@@ -22,7 +22,7 @@ slow = unittest.skipIf(os.environ.get("PRIX_SLOW_TESTS", "1") == "0", "slow test
 
 import numpy as np
 
-MODES = ("default", "wave", "sigma_ext", "curl_ext", "poly", "shaft", "crypten", "fission")
+MODES = ("default", "wave", "sigma", "sigma_ext", "curl", "curl_ext", "poly", "shaft", "crypten", "crypten_ext", "fission")
 
 # function -> (Array call, exact reference, default grid)
 FUNCS = {
@@ -40,10 +40,13 @@ FUNCS = {
 
 # Documented range restrictions ("Known limits" in the docs): mode -> {function: grid}
 RANGES = {
+    "sigma": {},                                               # f = 12, 50-bit comparisons; same float rsqrt
     "sigma_ext": {},                                               # SIGMA's 13-bit float rsqrt covers every positive input
     "wave": {"inv_sqrt": (0.05, 15.9)},                        # Wave has no range extension: Curl's [0, 16) table
+    "curl": {"inv_sqrt": (0.05, 1.9), "gelu": (-3.5, 3.5)},    # Curl's published tables: [0, 2) and |x| < 4
     "curl_ext": {"inv_sqrt": (0.05, 15.9), "gelu": (-7.5, 7.5)},  # PriX's Curl tables: [0, 16) and [-8, 8) (top bin wraps)
     "crypten": {"erf": (-1.6, 1.6), "gelu": (-2.5, 2.5), "inv_sqrt": (0.15, 50.0)},  # Taylor erf; NR inv_sqrt
+    "crypten_ext": {"erf": (-1.6, 1.6), "gelu": (-2.5, 2.5), "inv_sqrt": (0.15, 50.0)},
     "poly": {"inv_sqrt": (0.15, 50.0)},
     "shaft": {"sigmoid": (-6.0, 6.0), "tanh": (-4.0, 4.0), "inv_sqrt": (0.15, 50.0)},
 }
@@ -53,14 +56,21 @@ RANGES = {
 TOL = {"exp": 0.02, "log": 0.05, "reciprocal": 0.02, "inv_sqrt": 0.02, "sigmoid": 0.02, "tanh": 0.03, "erf": 0.03,
        "gelu": 0.03, "silu": 0.03, "relu": 1e-3}
 MODE_TOL = {
+    "curl": {"exp": 0.7, "gelu": 0.2, "silu": 0.5, "erf": 0.05, "inv_sqrt": 0.2, "reciprocal": 0.06},  # 2^7-entry reciprocal
     "curl_ext": {"exp": 0.7, "gelu": 0.2, "silu": 0.5, "erf": 0.05, "inv_sqrt": 0.2},
     "poly": {"log": 0.05, "tanh": 0.03},
     "shaft": {"sigmoid": 0.1, "tanh": 0.15, "erf": 0.1, "log": 0.05},
+    "sigma": {"sigmoid": 0.05, "tanh": 0.1, "erf": 0.08, "inv_sqrt": 0.05, "log": 0.15, "reciprocal": 0.04},
     "sigma_ext": {"sigmoid": 0.05, "tanh": 0.1,  # left-edge point-sampled tables (SIGMA-faithful)
               "erf": 0.08, "inv_sqrt": 0.05, "log": 0.15, "reciprocal": 0.04},
     "wave": {"silu": 0.05},
     "crypten": {"erf": 0.05, "gelu": 0.05, "log": 0.05},
+    "crypten_ext": {"erf": 0.05, "gelu": 0.05, "log": 0.05},
 }
+
+# Input std of the LayerNorm check. Curl's published inv_sqrt table stops at 2, so row variances must stay below it.
+LN_STD = {"curl": 0.5}
+SOFTMAX_TOL = {"curl": 0.15}  # Curl's 32-entry exp table on [-64, 64), as in test_numerics
 
 
 def _grid(mode, fn):
@@ -77,7 +87,7 @@ def _party(mode):
     rng = np.random.default_rng(0)
     s = rng.normal(0, 2.0, size=(4, 32)).astype(np.float32)
     out["softmax"] = (np.asarray(prix.array(s).softmax(dim=-1).reconstruct(), np.float64), s)
-    ln = rng.normal(0.5, 2.0, size=(4, 64)).astype(np.float32)
+    ln = rng.normal(0.5, LN_STD.get(mode, 2.0), size=(4, 64)).astype(np.float32)
     out["layernorm"] = (np.asarray(prix.array(ln).layernorm().reconstruct(), np.float64), ln)
     return out
 
@@ -98,7 +108,7 @@ class TestModeRanges(unittest.TestCase):
         got, s = res["softmax"]
         e = np.exp(s - s.max(-1, keepdims=True))
         err = np.abs(got - e / e.sum(-1, keepdims=True)).max()
-        if not err <= 0.06:
+        if not err <= SOFTMAX_TOL.get(mode, 0.06):
             bad.append(f"softmax: {err:.3g}")
         got, ln = res["layernorm"]
         m, v = ln.mean(-1, keepdims=True), ln.var(-1, keepdims=True)

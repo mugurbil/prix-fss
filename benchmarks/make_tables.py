@@ -64,8 +64,8 @@ OP_ROWS = [("Private MatMul (128x128)", r"Private MatMul ($128\times 128$)"), ("
            ("Softmax (4x32x32)", r"Softmax ($4\times 32\times 32$)"), ("LayerNorm (4x32x64)", r"LayerNorm ($4\times 32\times 64$)")]
 FSS_COLS = [("default", "PriX default", r'\texttt{mode="default"}'), ("wave_det", "Wave", r'\texttt{lut\_indexing="wave"}'),
             ("wave_sigma_tr", "Wave + SIGMA TR", r'\texttt{lut\_indexing="sigma"}'), ("wave_prob", "Wave-Prob", r'\texttt{lut\_indexing="wave\_prob"}'),
-            ("sigma", "SIGMA", r'\texttt{mode="sigma"}'), ("sigma_ext", "SIGMA + ext. LN", r'\texttt{mode="sigma"}, wide $1/\sqrt{x}$'),
-            ("curl", "Curl", r'\texttt{mode="curl"}'), ("shaft", "SHAFT", r'\texttt{mode="shaft"}')]
+            ("sigma", "SIGMA", r'\texttt{mode="sigma\_ext"}'), ("sigma_ext", "SIGMA + ext. LN", r'\texttt{mode="sigma\_ext"}, wide $1/\sqrt{x}$'),
+            ("curl", "Curl", r'\texttt{mode="curl\_ext"}'), ("shaft", "SHAFT", r'\texttt{mode="shaft"}')]
 ABL_COLS = [("wave_det_egk", r"\texttt{wave\_det\_egk}", r'\texttt{lut\_indexing="wave", truncation="egk"}'),
             ("wave_det_crypten", r"\texttt{wave\_det\_crypten}", r'\texttt{lut\_indexing="wave", truncation="crypten"}'),
             ("wave_prob_egk", r"\texttt{wave\_prob\_egk}", r'\texttt{lut\_indexing="wave\_prob", truncation="egk"}'),
@@ -94,7 +94,7 @@ def md_default_claims():
               f"range-extended LayerNorm, at comparable accuracy (block MAE {mae_d:.2g} vs. {mae_s:.2g}), and it stays accurate on real "
               f"checkpoints where SIGMA's published configuration does not "
               f"([details](docs/benchmarks.md#2-fss-and-wavelet-modes-default-wave-sigma-curl-shaft)).")
-    docs = (f"- **vs. SIGMA**: PriX's `sigma` mode reproduces SIGMA's communication and key sizes within {MACROS.get('SigmaGeluKeyMatchPct', '?')}% "
+    docs = (f"- **vs. SIGMA**: PriX's `sigma_ext` mode reproduces SIGMA's communication and key sizes within {MACROS.get('SigmaGeluKeyMatchPct', '?')}% "
             f"(Tables 2/5 of their paper). Against SIGMA with the default preset's range-extended LayerNorm (`sigma_ext`, equal robustness), the "
             f"`default` preset needs **{parts}** (block MAE {mae_d:.2g} vs. {mae_s:.2g}; SIGMA's published configuration gives "
             f"{mae_sig:.2g} on random weights and fails on real checkpoints, §2.8). SIGMA's C++/CUDA build remains faster per PRG call "
@@ -332,7 +332,7 @@ def accuracy_table(a):
     if not guard("tab:accuracy", variant_entries(a)):
         return
     PROVENANCE.append(("tab:accuracy, docs ranges", "accuracy_sweep.py", "results/accuracy_sweep.json", env.get("git_commit"), env.get("timestamp")))
-    modes = [m for m in ["default", "wave", "sigma", "curl", "shaft", "poly", "crypten", "fission"] if m in a]
+    modes = [m for m in ["default", "wave", "sigma", "sigma_ext", "curl", "curl_ext", "shaft", "poly", "crypten", "crypten_ext", "fission"] if m in a]
 
     def cell(st):
         med, worst = st["median_abs"], st["worst_run_max_abs"]
@@ -346,7 +346,7 @@ def accuracy_table(a):
             f_med = f"\\textbf{{{f_med}}}"
         return f"{f_med} / {f_worst}"
 
-    header = r"\textbf{Function (inputs)} & " + " & ".join(f"\\texttt{{{m}}}" for m in modes) + r" \\"
+    header = r"\textbf{Function (inputs)} & " + " & ".join("\\texttt{" + m.replace("_", r"\_") + "}" for m in modes) + r" \\"
     lines = [header, r"\midrule"]
     for key, label in ACC_ROWS:
         cells = [cell(a[m][key]) if key in a[m] else "--" for m in modes]
@@ -512,7 +512,7 @@ def fss_tables(d, d_online=None):
             "sigma": "SIGMA 0th-order Haar FSS LUTs", "sigma_ext": "SIGMA with the default preset's LayerNorm domain",
             "curl": "Curl wavelet LUTs (one-hot) + `[EGK+20]`", "shaft": "SHAFT Fourier activations + ODE Softmax"}
     cfgname = {"default": "`default`", "wave_det": "`wave`", "wave_sigma_tr": "`wave`, `lut_indexing=\"sigma\"`", "wave_prob": "`wave`, `lut_indexing=\"wave_prob\"`",
-               "sigma": "`sigma`", "sigma_ext": "`sigma` + wide `inv_sqrt`", "curl": "`curl`", "shaft": "`shaft`"}
+               "sigma": "`sigma_ext`", "sigma_ext": "`sigma_ext` + wide `inv_sqrt`", "curl": "`curl_ext`", "shaft": "`shaft`"}
     P = {k: d[k]["models"].get("bert_base") for k in keys}
     P = {k: p for k, p in P.items() if p}
     if not P:

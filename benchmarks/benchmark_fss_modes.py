@@ -134,7 +134,7 @@ for _k, _v in _NUMERICS_OVERRIDES.items():
 
 # Variants that are presets without extra knobs (used by the GLUE / real-weight drivers).
 PRESET_VARIANTS = {"poly": ("poly", None, None, 'Piecewise polynomials (mode="poly")'),
-                   "crypten": ("crypten", None, None, 'CrypTen approximations (mode="crypten")')}
+                   "crypten": ("crypten_ext", None, None, 'CrypTen approximations (mode="crypten_ext")')}
 
 
 def variant_spec(key):
