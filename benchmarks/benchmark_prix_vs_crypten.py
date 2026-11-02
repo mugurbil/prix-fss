@@ -612,6 +612,20 @@ def _run_workload(
             )
 
     if rank == 0:
+        if fw.startswith("prix"):
+            here = os.path.dirname(os.path.abspath(__file__))
+            if here not in sys.path:
+                sys.path.insert(0, here)
+            import provenance
+
+            out["_env"] = provenance.variant_env(
+                extra={
+                    "framework": fw,
+                    "mode": a["mode"],
+                    "device": a["device"],
+                    "online_only": bool(a.get("online_only")),
+                }
+            )
         _save_part(a["out_path"], out)
 
 

@@ -1491,3 +1491,117 @@ def test_make_tables_handles_partial_fss_results(tmp_path):
     )
     assert p.returncode == 0, p.stderr
     assert "L{=}16" in (td / "fss_keysize.tex").read_text()
+
+
+def test_accuracy_and_ring_sweep_cli_and_prg_args():
+    import accuracy_sweep as acc
+    import ring_sweep as rs
+
+    a = acc.parse_args(
+        [
+            "--modes",
+            "default,sigma_ext",
+            "--reps",
+            "2",
+            "--fss-prg",
+            "auto",
+            "--prng",
+            "aes128",
+            "--ignore-load",
+            "--out",
+            "/tmp/acc.json",
+        ]
+    )
+    assert (
+        a.modes == "default,sigma_ext"
+        and a.reps == 2
+        and a.fss_prg == "auto"
+        and a.prng == "aes128"
+        and a.ignore_load
+        and a.out == "/tmp/acc.json"
+    )
+    r = rs.parse_args(
+        [
+            "--modes",
+            "default,shaft",
+            "--precisions",
+            "16,12",
+            "--seq",
+            "16",
+            "--fss-prg",
+            "auto",
+            "--prng",
+            "aes128",
+            "--ignore-load",
+            "--out",
+            "/tmp/ring.json",
+        ]
+    )
+    assert (
+        r.modes == "default,shaft"
+        and r.precisions == "16,12"
+        and r.seq == 16
+        and r.fss_prg == "auto"
+        and r.prng == "aes128"
+        and r.ignore_load
+        and r.out == "/tmp/ring.json"
+    )
+
+
+def test_make_tables_resolve_prefers_provenance_and_populates_prov_row(
+    tmp_path,
+):
+    import json
+
+    import make_tables as mt
+
+    env = {
+        "git": {"commit": "abc1234", "diff_sha256": None},
+        "cfg_hash": "h-acc",
+        "prg": {"fss_prg_effective": "aes128-ni", "secure": True},
+        "cpu": "Test Xeon CPU",
+        "timestamp": "2026-11-02T12:00:00",
+    }
+    legacy = {
+        "_env": {"git_commit": "old0000", "timestamp": "2026-10-28T00:00:00"}
+    }
+    fresh = {
+        "_env": {
+            "git_commit": "abc1234",
+            "git": env["git"],
+            "cpu": "Test Xeon CPU",
+            "timestamp": "2026-11-02T12:00:00",
+        },
+        "default": {
+            "_env": env,
+            "gelu": {"median_abs": 1e-4, "worst_run_max_abs": 1e-3},
+        },
+    }
+    (tmp_path / "accuracy_sweep.json").write_text(json.dumps(legacy))
+    (tmp_path / "accuracy_sweep_xeon.json").write_text(json.dumps(fresh))
+
+    old_res, old_tables, old_prov, old_refused = (
+        mt.RES,
+        mt.TABLES,
+        list(mt.PROVENANCE),
+        list(mt.REFUSED),
+    )
+    try:
+        mt.RES = str(tmp_path)
+        mt.TABLES = str(tmp_path / "tables")
+        mt.PROVENANCE.clear()
+        mt.REFUSED.clear()
+        resolved = mt.resolve("accuracy_sweep.json")
+        assert resolved == str(tmp_path / "accuracy_sweep_xeon.json")
+        mt.accuracy_table(mt.load("accuracy_sweep.json"))
+        assert not mt.REFUSED and len(mt.PROVENANCE) == 1
+        row = mt.PROVENANCE[0]
+        assert len(row) == 7
+        assert row[3] == "abc1234+clean"
+        assert row[5] == "Test Xeon CPU"
+        assert row[6] == "aes128-ni"
+    finally:
+        mt.RES = old_res
+        mt.TABLES = old_tables
+        mt.PROVENANCE[:] = old_prov
+        mt.REFUSED[:] = old_refused

@@ -187,11 +187,22 @@ def md_default_claims():
 
 
 # -------------------------------------------------------------------- helpers
+def _cand_rank(path):
+    """Rank candidate result files by provenance presence, timestamp, mtime."""
+    try:
+        with open(path) as f:
+            text = f.read()
+        d = json.loads(text)
+    except Exception:  # noqa: BLE001
+        return (False, "", os.path.getmtime(path))
+    env = env_of(d) if isinstance(d, dict) else {}
+    ts = str(env.get("timestamp") or env.get("timestamp_utc") or "")
+    return ('"cfg_hash"' in text, ts, os.path.getmtime(path))
+
+
 def resolve(name):
-    """Return `name` if present, else newest `<stem>_<cpu>.json`."""
+    """Return newest/provenance-bearing `<stem>[_<cpu>].json` if present."""
     p = os.path.join(RES, name)
-    if os.path.exists(p):
-        return p
     stem = name[: -len(".json")]
     cands = [
         c
@@ -200,7 +211,11 @@ def resolve(name):
             ("online", "t4", "gpu")
         )
     ]
-    return max(cands, key=os.path.getmtime) if cands else None
+    if os.path.exists(p):
+        cands.append(p)
+    if not cands:
+        return None
+    return cands[0] if len(cands) == 1 else max(cands, key=_cand_rank)
 
 
 def _alias_extrapolated(d):
@@ -260,13 +275,19 @@ def guard(table, entries, allow_insecure_prg=None):
         return False
 
 
-def prov_row(tables, script, d, fallback_file=None):
+def prov_row(tables, script, d, fallback_file=None, entries=None):
     """Append PROVENANCE row with code ID, CPU, and effective PRG."""
     env = env_of(d)
-    venvs = [e for _, e in variant_entries(d)]
+    venvs = [
+        e
+        for _, e in (entries if entries is not None else variant_entries(d))
+        if isinstance(e, dict)
+    ]
     e0 = venvs[0] if venvs else env
     prg = (
-        sorted({_prov.env_prg_secure(e)[1] for e in venvs}) if venvs else ["?"]
+        sorted({_prov.env_prg_secure(e)[1] for e in venvs})
+        if venvs
+        else [_prov.env_prg_secure(env)[1]]
     )
     PROVENANCE.append(
         (
@@ -276,7 +297,10 @@ def prov_row(tables, script, d, fallback_file=None):
             _prov.code_id(e0)
             if e0.get("git")
             else (env.get("git_commit") or env.get("prix_commit")),
-            env.get("timestamp") or env.get("timestamp_utc"),
+            env.get("timestamp")
+            or env.get("timestamp_utc")
+            or e0.get("timestamp")
+            or e0.get("timestamp_utc"),
             e0.get("cpu") or env.get("cpu") or env.get("cpu_model"),
             ",".join(prg),
         )
@@ -432,16 +456,19 @@ def crypten_tables(d, tag, device_label):
     if d is None or "crypten" not in d or "prix" not in d:
         return
     env = env_of(d)
-    if not guard(f"tab:{tag}_llm/ops", [("prix", env)]):
+    entries = [
+        (f"prix:{m}", (d.get("prix", {}).get(m) or {}).get("_env") or env)
+        for m in MODES5
+        if m in d.get("prix", {})
+    ] or [("prix", env)]
+    if not guard(f"tab:{tag}_llm/ops", entries):
         return
-    PROVENANCE.append(
-        (
-            f"tab:{tag}_llm, tab:{tag}_ops, fig:llm_*",
-            "benchmark_prix_vs_crypten.py",
-            f"results/{tag_file[tag]}",
-            env.get("prix_commit") or env.get("git_commit"),
-            env.get("timestamp") or env.get("timestamp_utc"),
-        )
+    prov_row(
+        f"tab:{tag}_llm, tab:{tag}_ops, fig:llm_*",
+        "benchmark_prix_vs_crypten.py",
+        d,
+        fallback_file=f"results/{tag_file[tag]}",
+        entries=entries,
     )
     sp_llm, sp_ops = [], []
     # LLM table
@@ -563,17 +590,13 @@ def accuracy_table(a):
     """Write tab:accuracy LaTeX table and return docs markdown."""
     if a is None:
         return
-    env = env_of(a)
     if not guard("tab:accuracy", variant_entries(a)):
         return
-    PROVENANCE.append(
-        (
-            "tab:accuracy, docs ranges",
-            "accuracy_sweep.py",
-            "results/accuracy_sweep.json",
-            env.get("git_commit"),
-            env.get("timestamp"),
-        )
+    prov_row(
+        "tab:accuracy, docs ranges",
+        "accuracy_sweep.py",
+        a,
+        fallback_file="results/accuracy_sweep.json",
     )
     modes = [
         m
@@ -1198,14 +1221,12 @@ def dealer_tables(d):
     if not d:
         return None
     env = d.get("_env", {})
-    if not guard(
-        "docs:dealer",
-        [
-            (k, (v.get("secure") or {}).get("_env") or env)
-            for k, v in d.items()
-            if not k.startswith("_") and isinstance(v, dict)
-        ],
-    ):
+    entries = [
+        (k, (v.get("secure") or {}).get("_env") or env)
+        for k, v in d.items()
+        if not k.startswith("_") and isinstance(v, dict)
+    ]
+    if not guard("docs:dealer", entries):
         return None
     rows = [
         "| Mode · block | Dealer gen. | Shipped / party | "
@@ -1272,14 +1293,12 @@ def dealer_tables(d):
                     f"bundle takes {r['recv_s']:.1f} s, the online phase "
                     f"{r['online_s']:.1f} s."
                 )
-    PROVENANCE.append(
-        (
-            "docs/dealer.md costs",
-            "benchmark_dealer.py",
-            "results/dealer_cpu.json",
-            env.get("git_commit"),
-            env.get("timestamp"),
-        )
+    prov_row(
+        "docs/dealer.md costs",
+        "benchmark_dealer.py",
+        d,
+        fallback_file="results/dealer_cpu.json",
+        entries=entries,
     )
     return "\n".join(rows) + "\n\n" + "\n".join(notes)
 
@@ -1561,16 +1580,21 @@ def ring_sweep_tables(d):
     if not d:
         return None
     env = env_of(d)
-    if not guard("tab:ring_sweep", [("ring_sweep", env)]):
+    entries = [
+        (f"{m}:f{f}", (d.get(m, {}).get(str(f)) or {}).get("_env") or env)
+        for m, _ in RING_MODES
+        if m in d
+        for f in d[m]
+        if not str(f).startswith("_") and isinstance(d[m][f], dict)
+    ] or [("ring_sweep", env)]
+    if not guard("tab:ring_sweep", entries):
         return None
-    PROVENANCE.append(
-        (
-            "docs §2.5, tab:ring_sweep",
-            "ring_sweep.py",
-            "results/ring_sweep.json",
-            env.get("git_commit"),
-            env.get("timestamp"),
-        )
+    prov_row(
+        "docs §2.5, tab:ring_sweep",
+        "ring_sweep.py",
+        d,
+        fallback_file="results/ring_sweep.json",
+        entries=entries,
     )
     precs = sorted(
         {int(f) for m, _ in RING_MODES if m in d for f in d[m]}, reverse=True
@@ -1844,7 +1868,12 @@ def real_weight_tables():
     ]
     if not guard("tab:real_weights", rw_entries):
         return None
-    prov_row("docs §2.8, tab:real_weights", "real_weights.py", d)
+    prov_row(
+        "docs §2.8, tab:real_weights",
+        "real_weights.py",
+        d,
+        entries=rw_entries,
+    )
     # Layer 6 of every model (paper setting); fallback if layer 6 was not run.
     lay = {
         m: ("6" if "6" in d[m] else sorted(d[m], key=int)[0])
@@ -2080,14 +2109,12 @@ def attribution_table():
     if not guard("tab:attr", attr_entries):
         return None
     env = (load(ATTR_FILES[0]) or {}).get("_env", {})
-    PROVENANCE.append(
-        (
-            "tab:attr",
-            "real_weights_attribution.py",
-            "results/real_weights_attribution*.json",
-            _prov.code_id(env) if env.get("git") else env.get("git_commit"),
-            env.get("timestamp"),
-        )
+    prov_row(
+        "tab:attr",
+        "real_weights_attribution.py",
+        {"_env": env},
+        fallback_file="results/real_weights_attribution*.json",
+        entries=attr_entries,
     )
 
     def fmt(v):
@@ -2194,27 +2221,21 @@ def moe_tables():
         md_routing = "\n".join(md_rows)
 
     rw = load("real_weights_moe_cpu.json")
-    if (
-        rw
-        and "moonlight_16b" in rw
-        and "1" in rw["moonlight_16b"]
-        and guard(
-            "tab:real_weights_moe",
-            [
-                (v, r.get("_env") or env_of(rw))
-                for v, r in rw["moonlight_16b"]["1"]["variants"].items()
-            ],
-        )
-    ):
-        env = env_of(rw)
-        PROVENANCE.append(
-            (
-                "docs §2.9, tab:real_weights_moe",
-                "real_weights.py --models moonlight_16b",
-                "results/real_weights_moe_cpu.json",
-                env.get("git_commit"),
-                env.get("timestamp"),
-            )
+    rw_moe_entries = (
+        [
+            (v, r.get("_env") or env_of(rw))
+            for v, r in rw["moonlight_16b"]["1"]["variants"].items()
+        ]
+        if rw and "moonlight_16b" in rw and "1" in rw["moonlight_16b"]
+        else []
+    )
+    if rw_moe_entries and guard("tab:real_weights_moe", rw_moe_entries):
+        prov_row(
+            "docs §2.9, tab:real_weights_moe",
+            "real_weights.py --models moonlight_16b",
+            rw,
+            fallback_file="results/real_weights_moe_cpu.json",
+            entries=rw_moe_entries,
         )
         e = rw["moonlight_16b"]["1"]
         vcols = [
@@ -2294,14 +2315,17 @@ def training_tables(d, name="training_mnist_cpu.json"):
         print(f"REFUSED [tab:training] {e}", file=sys.stderr)
         return None
     env = env_of(d)
-    PROVENANCE.append(
-        (
-            "docs §3, tab:training",
-            "benchmark_training.py",
-            _LOADED_FROM.get(id(d)) or f"results/{name}",
-            _prov.code_id(env) if env.get("git") else env.get("git_commit"),
-            env.get("timestamp"),
-        )
+    train_entries = [
+        (f"prix/{k}", v.get("_env") or env)
+        for k, v in (d.get("prix") or {}).items()
+        if isinstance(v, dict) and not k.startswith("_")
+    ]
+    prov_row(
+        "docs §3, tab:training",
+        "benchmark_training.py",
+        d,
+        fallback_file=f"results/{name}",
+        entries=train_entries,
     )
     for k, v in tables_training.macros(d).items():
         macro(k, v)
@@ -2353,7 +2377,16 @@ def glue_tables():
             print(f"REFUSED [tab:{stem}] {e}", file=sys.stderr)
             continue
         write(os.path.join(TABLES, out), tabular(spec, header + rows))
-        prov_row(f"tab:{stem}", "benchmark_glue.py + merge_glue_shards.py", d)
+        glue_entries = [
+            (v.split("#")[0], r.get("_env") or env_of(d))
+            for _, v, r in tables_glue._envs(d)
+        ]
+        prov_row(
+            f"tab:{stem}",
+            "benchmark_glue.py + merge_glue_shards.py",
+            d,
+            entries=glue_entries,
+        )
         done = True
     return done
 
@@ -2462,9 +2495,7 @@ def main(argv=None):
     cpu_path = (
         args.cpu
         or (
-            sorted(
-                glob.glob(os.path.join(RES, "cpu_*.json")), key=os.path.getmtime
-            )
+            sorted(glob.glob(os.path.join(RES, "cpu_*.json")), key=_cand_rank)
             or [None]
         )[-1]
     )
@@ -2474,9 +2505,7 @@ def main(argv=None):
         t4_default
         if os.path.exists(t4_default)
         else (
-            sorted(
-                glob.glob(os.path.join(RES, "gpu_*.json")), key=os.path.getmtime
-            )
+            sorted(glob.glob(os.path.join(RES, "gpu_*.json")), key=_cand_rank)
             or [None]
         )[-1]
     )

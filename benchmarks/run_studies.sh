@@ -32,6 +32,8 @@
 #                    extra openings, never use its timings), Clopper-Pearson CIs vs predictions   (~10-15 h)
 #   real_weights     real-checkpoint layers (warm-up + repeats, separate calibration data) and
 #                    the one-change-at-a-time attribution                                        (~6 h)
+#   accuracy         per-function accuracy across all presets (accuracy_sweep.py, 10 reps)       (~30 min)
+#   ring_sweep       ring-width probe across presets and precisions f in {16,12,10,8}            (~1 h)
 #   network          run_network.sh: local / lan (0.2 ms RTT, 10 Gbit/s) / lan1g (1 ms, 1 Gbit/s) / wan  (~8 h)
 #   multihost        study 3: two-host 12-layer BERT-base over TCP+TLS. FULL needs RANK and PEERS
 #                    (run the same command on both hosts); SMOKE runs both ranks on loopback     (~1 h per host pair)
@@ -235,12 +237,30 @@ stage_multihost() {
     --out "$OUT/fss_multihost_online_cpu_${CPU}.json"
 }
 
+stage_accuracy() {
+  if [[ "$SMOKE" == "1" ]]; then
+    "$PY" benchmarks/accuracy_sweep.py --modes default,sigma_ext --reps 2 $PRG_FLAGS $LOADF \
+      --out "$OUT/accuracy_sweep_${CPU}.json"
+    return
+  fi
+  "$PY" benchmarks/accuracy_sweep.py --reps 10 $PRG_FLAGS $LOADF --out "$OUT/accuracy_sweep_${CPU}.json"
+}
+
+stage_ring_sweep() {
+  if [[ "$SMOKE" == "1" ]]; then
+    "$PY" benchmarks/ring_sweep.py --modes default,shaft --precisions 16 --seq 16 $PRG_FLAGS $LOADF \
+      --out "$OUT/ring_sweep_${CPU}.json"
+    return
+  fi
+  "$PY" benchmarks/ring_sweep.py $PRG_FLAGS $LOADF --out "$OUT/ring_sweep_${CPU}.json"
+}
+
 stage_tables() {  # every table from the stage outputs in $OUT, with the provenance guard (strict)
   mkdir -p "$OUT/tables"
   "$PY" benchmarks/make_tables.py --results-dir "$OUT" --tables-dir "$OUT/tables" --no-docs
 }
 
-STAGES_ALL="smoke fss_main ablation glue_full glue_subset1000 prg training_mnist trunc_failure real_weights network multihost tables"
+STAGES_ALL="smoke fss_main ablation glue_full glue_subset1000 prg training_mnist trunc_failure real_weights accuracy ring_sweep network multihost tables"
 
 run_stage() {
   local s="$1" t0 t1 rc
@@ -257,7 +277,7 @@ run_stage() {
 }
 
 if [[ $# -eq 0 ]]; then
-  sed -n '2,40p' "$0"
+  sed -n '2,42p' "$0"
   exit 2
 fi
 STAGES="$*"

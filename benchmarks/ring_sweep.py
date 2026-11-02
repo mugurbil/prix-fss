@@ -45,6 +45,7 @@ sys.path.insert(0, HERE)
 
 from benchmark_fss_modes import EXTRA_OVERRIDES  # noqa: E402
 from benchmark_fss_modes import TransformerBlock  # noqa: E402
+import provenance  # noqa: E402
 
 import prix  # noqa: E402
 from prix import ringprobe  # noqa: E402
@@ -85,9 +86,25 @@ def _measure(name, fn, ref):
 
 def worker(args):
     """Run ring-probe accuracy measurements for one variant and precision."""
-    variant, f, seq = args
+    if len(args) == 3:
+        variant, f, seq = args
+        fss_prg = fss_prg_rounds = prng = None
+    else:
+        variant, f, seq, fss_prg, fss_prg_rounds, prng = args
     mode, overrides = VARIANTS[variant]
     prix.set_mode(mode)
+    if any(x is not None for x in (fss_prg, fss_prg_rounds, prng)):
+        from benchmark_fss_modes import _resolve_fss_prg
+
+        from prix.random import sync_prng_mode
+
+        if fss_prg:
+            cfg.mpc.fss_prg = _resolve_fss_prg(fss_prg)
+        if fss_prg_rounds is not None:
+            cfg.mpc.fss_prg_rounds = int(fss_prg_rounds)
+        if prng:
+            cfg.mpc.prng = prng
+        sync_prng_mode()
     for k, v in overrides.items():
         setattr(cfg, k, v)
     cfg.encoder.precision_bits = int(f)
@@ -133,6 +150,13 @@ def worker(args):
         "bert_base_block", lambda: blk(prix.array(x_np, src=0)), ref
     )
     out[k] = v
+    out["_env"] = provenance.variant_env(
+        extra={
+            "variant": variant,
+            "precision_bits": int(f),
+            "seq": int(seq),
+        }
+    )
     return out
 
 
@@ -153,8 +177,8 @@ def _git_commit():
         return None
 
 
-def main():
-    """Run the ring-width sweep CLI across modes and precisions."""
+def parse_args(argv=None):
+    """Parse CLI arguments for the ring-width sweep driver."""
     p = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -163,20 +187,53 @@ def main():
     p.add_argument("--precisions", default="16,12,10,8")
     p.add_argument("--seq", type=int, default=128)
     p.add_argument(
+        "--fss-prg",
+        default=os.environ.get("FSS_PRG"),
+        help="override cfg.mpc.fss_prg (auto|aes128|chacha|splitmix64)",
+    )
+    p.add_argument(
+        "--fss-prg-rounds",
+        type=int,
+        default=None,
+        help="override cfg.mpc.fss_prg_rounds (8, 12, or 20)",
+    )
+    p.add_argument(
+        "--prng",
+        default=os.environ.get("PRNG"),
+        help=(
+            "override cfg.mpc.prng (auto|aes128|chacha12|siphash24|splitmix64)"
+        ),
+    )
+    p.add_argument(
+        "--ignore-load",
+        action="store_true",
+        help="accepted for run_studies.sh compatibility (accuracy-only sweep)",
+    )
+    p.add_argument(
         "--out", default=os.path.join(HERE, "results", "ring_sweep.json")
     )
-    a = p.parse_args()
-    import provenance
+    return p.parse_args(argv)
+
+
+def main(argv=None):
+    """Run the ring-width sweep CLI across modes and precisions."""
+    a = parse_args(argv)
 
     # Explicit opt-in to the simulated dealer (accuracy sweep).
     provenance.use_simulated_dealer()
     modes = [m for m in a.modes.split(",") if m]
     precs = [int(x) for x in a.precisions.split(",") if x]
     res = json.load(open(a.out)) if os.path.exists(a.out) else {}
+    git = provenance.git_info()
     for m in modes:
         for f in precs:
             print(f"--- {m} f={f}", flush=True)
-            r = prix.run(worker, (m, f, a.seq), world_size=2, timeout=3600)
+            r = prix.run(
+                worker,
+                (m, f, a.seq, a.fss_prg, a.fss_prg_rounds, a.prng),
+                world_size=2,
+                timeout=3600,
+            )
             res.setdefault(m, {})[str(f)] = r
             blk = r["bert_base_block"]
             viol = {t: s.get("viol_k32") for t, s in blk["probe"].items()}
@@ -187,6 +244,8 @@ def main():
             )
             res["_env"] = {
                 "git_commit": _git_commit(),
+                "git": git,
+                "cpu": provenance.cpu_model(),
                 "seq": a.seq,
                 "ring_bits_probed": list(ringprobe.RING_BITS),
                 "host": platform.node(),

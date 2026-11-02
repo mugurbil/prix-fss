@@ -15,6 +15,7 @@ OUT=...). PRG overrides: FSS_PRG=aes128|chacha|splitmix64|auto,
 PRNG=aes128|siphash24|splitmix64 (recorded per mode).
 """
 
+import argparse
 import json
 import math
 import os
@@ -24,6 +25,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_MODES = "default,wave,sigma_ext,curl_ext,poly,shaft,crypten_ext,fission"
 REPS = int(os.environ.get("REPS", "10"))
 rng = np.random.default_rng(0)
 
@@ -61,20 +63,79 @@ REF = {
 }
 
 
-def worker(mode):
+def parse_args(argv=None):
+    """Parse CLI arguments, falling back to legacy environment variables."""
+    p = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument(
+        "--modes",
+        default=os.environ.get("MODES", DEFAULT_MODES),
+        help="Comma-separated modes to evaluate",
+    )
+    p.add_argument(
+        "--reps",
+        type=int,
+        default=int(os.environ.get("REPS", "10")),
+        help="Evaluation repeats per function",
+    )
+    p.add_argument(
+        "--fss-prg",
+        default=os.environ.get("FSS_PRG"),
+        help="Override cfg.mpc.fss_prg (auto|aes128|chacha|splitmix64)",
+    )
+    p.add_argument(
+        "--fss-prg-rounds",
+        type=int,
+        default=None,
+        help="Override cfg.mpc.fss_prg_rounds (8, 12, or 20)",
+    )
+    p.add_argument(
+        "--prng",
+        default=os.environ.get("PRNG"),
+        help=(
+            "Override cfg.mpc.prng (auto|aes128|chacha12|siphash24|splitmix64)"
+        ),
+    )
+    p.add_argument(
+        "--ignore-load",
+        action="store_true",
+        help="Accepted for compatibility with run_studies.sh",
+    )
+    p.add_argument(
+        "--out",
+        default=os.environ.get("OUT", "benchmarks/results/accuracy_sweep.json"),
+        help="Output JSON path",
+    )
+    return p.parse_args(argv)
+
+
+def worker(spec):
     """Evaluate all benchmarked nonlinearities in the given PriX mode."""
     import prix
     from prix.config import cfg
 
-    if os.environ.get("FSS_PRG") or os.environ.get("PRNG"):
+    if isinstance(spec, tuple):
+        mode, reps, fss_prg, fss_prg_rounds, prng = spec
+    else:
+        mode = spec
+        reps = REPS
+        fss_prg = os.environ.get("FSS_PRG")
+        fss_prg_rounds = None
+        prng = os.environ.get("PRNG")
+
+    if fss_prg or fss_prg_rounds is not None or prng:
         from benchmark_fss_modes import _resolve_fss_prg
 
         from prix.random import sync_prng_mode
 
-        if os.environ.get("FSS_PRG"):
-            cfg.mpc.fss_prg = _resolve_fss_prg(os.environ["FSS_PRG"])
-        if os.environ.get("PRNG"):
-            cfg.mpc.prng = os.environ["PRNG"]
+        if fss_prg:
+            cfg.mpc.fss_prg = _resolve_fss_prg(fss_prg)
+        if fss_prg_rounds is not None:
+            cfg.mpc.fss_prg_rounds = int(fss_prg_rounds)
+        if prng:
+            cfg.mpc.prng = prng
         sync_prng_mode()
     out = {}
     calls = {
@@ -94,24 +155,24 @@ def worker(mode):
         try:
             out[name] = [
                 np.asarray(fn(x).reconstruct(), dtype=np.float64).tolist()
-                for _ in range(REPS)
+                for _ in range(reps)
             ]
         except Exception as e:  # noqa: BLE001
             out[name] = f"ERROR: {type(e).__name__}: {e}"
     s = prix.array(SOFTMAX_IN.astype(np.float32))
     out["softmax"] = [
         np.asarray(s.softmax(dim=-1).reconstruct(), dtype=np.float64).tolist()
-        for _ in range(REPS)
+        for _ in range(reps)
     ]
     ln = prix.array(LN_IN.astype(np.float32))
     out["layernorm"] = [
         np.asarray(ln.layernorm().reconstruct(), dtype=np.float64).tolist()
-        for _ in range(REPS)
+        for _ in range(reps)
     ]
     # Per-mode provenance, recorded inside the party (audit 2027).
     import provenance
 
-    out["_env"] = provenance.variant_env(extra={"variant": mode, "reps": REPS})
+    out["_env"] = provenance.variant_env(extra={"variant": mode, "reps": reps})
     return out
 
 
@@ -133,26 +194,34 @@ def summarize(name, runs, ref):
 
 
 if __name__ == "__main__":
+    import provenance
+
     import prix
 
-    modes = os.environ.get(
-        "MODES",
-        "default,wave,sigma_ext,curl_ext,poly,shaft,crypten_ext,fission",
-    ).split(",")
+    args = parse_args()
+    modes = [m.strip() for m in args.modes.split(",") if m.strip()]
     sm_ref = np.exp(SOFTMAX_IN - SOFTMAX_IN.max(-1, keepdims=True))
     sm_ref /= sm_ref.sum(-1, keepdims=True)
     ln_ref = (LN_IN - LN_IN.mean(-1, keepdims=True)) / np.sqrt(
         LN_IN.var(-1, keepdims=True) + 1e-5
     )
     results = {}
-    import provenance
 
     for mode in modes:
         with prix.cfg.temp_override({}):
             prix.cfg.load_config(mode)
+            if args.fss_prg == "splitmix64" or args.prng == "splitmix64":
+                prix.cfg.mpc.allow_insecure_prng = True
             # Explicit opt-in to the simulated dealer.
             provenance.use_simulated_dealer()
-            raw = prix.run(worker, mode, world_size=2, timeout=1800)
+            spec = (
+                mode,
+                args.reps,
+                args.fss_prg,
+                args.fss_prg_rounds,
+                args.prng,
+            )
+            raw = prix.run(worker, spec, world_size=2, timeout=1800)
         res = {
             name: summarize(name, raw[name], REF[name](GRIDS[name]))
             for name in GRIDS
@@ -174,14 +243,18 @@ if __name__ == "__main__":
         commit = None
     results["_env"] = {
         "git_commit": commit,
+        "git": provenance.git_info(),
+        "cpu": provenance.cpu_model(),
         "prix_version": getattr(prix, "__version__", None),
         "host": platform.node(),
         "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
-        "reps": REPS,
+        "reps": args.reps,
         "modes": modes,
     }
-    out = os.environ.get("OUT", "benchmarks/results/accuracy_sweep.json")
-    json.dump(results, open(out, "w"), indent=1)
+    out = args.out
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    with open(out, "w") as f:
+        json.dump(results, f, indent=1)
     results.pop("_env", None)
     names = list(GRIDS) + ["softmax", "layernorm"]
     print("\n| Function | " + " | ".join(modes) + " |")
