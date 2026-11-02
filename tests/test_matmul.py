@@ -6,12 +6,12 @@
 # LICENSE file in the root directory of this source tree.
 
 """
-Bit-exactness tests for the limb-split float64 ring matmul, including K-chunking.
+Bit-exactness tests for limb-split float64 ring matmul, including K-chunking.
 
-The checks run in a *spawned* child process: prix's multiprocess launcher forks, and
-forking a process whose XLA runtime has already executed work can deadlock the
-children. Keeping XLA out of the pytest process lets these tests run in the same
-session as the multiprocess tests in test_prix.py.
+The checks run in a *spawned* child process: prix's multiprocess launcher forks,
+and forking a process whose XLA runtime has already executed work can deadlock
+the children. Keeping XLA out of the pytest process lets these tests run in
+the same session as the multiprocess tests in test_prix.py.
 """
 
 import multiprocessing
@@ -30,7 +30,7 @@ def _ref_matmul(a, b):
 
 
 def _run_checks():
-    """Runs all matmul checks; returns a list of failure messages (empty on success)."""
+    """Runs all matmul checks; returns a list of failure messages."""
     from unittest import mock
 
     import jax
@@ -43,7 +43,10 @@ def _run_checks():
 
     rng = np.random.default_rng(0)
     lo, hi = np.iinfo(np.int64).min, np.iinfo(np.int64).max
-    rand = lambda shape: rng.integers(lo, hi, size=shape, dtype=np.int64)
+
+    def rand(shape):
+        return rng.integers(lo, hi, size=shape, dtype=np.int64)
+
     failures = []
 
     def check(sa, sb, label):
@@ -52,13 +55,13 @@ def _run_checks():
         if not np.array_equal(got, _ref_matmul(a, b)):
             failures.append(f"{label}: mismatch for shapes {sa} @ {sb}")
 
-    # K <= 512 uses 3x22-bit limbs, K > 512 uses 4x16-bit limbs; full-range ring values.
+    # K <= 512 uses 3x22-bit limbs, K > 512 uses 4x16-bit limbs; full ring.
     with mock.patch.object(provider, "_MATMUL_IMPL", "f64"):
         for k in (1, 128, 129, 512, 513, 1024):
             check((3, k), (k, 4), "exact")
 
-    # Shrink the limits so small matrices exercise the chunking path. disable_jit makes the
-    # patched module constants visible on every call (no stale traced constants).
+    # Shrink the limits so small matrices exercise the chunking path.
+    # disable_jit makes patched module constants visible on every call.
     with (
         mock.patch.object(provider, "_MATMUL_IMPL", "f64"),
         mock.patch.object(provider, "_MATMUL_MAX_K_22", 4),
@@ -76,7 +79,7 @@ def _run_checks():
         ]:
             check(sa, sb, "chunked")
 
-        # Confirm the chunked path is really taken: K=70 -> chunks of 16,16,16,16,6.
+        # Confirm the chunked path is really taken: K=70 -> 16,16,16,16,6.
         with mock.patch.object(
             provider, "_int64_matmul_exact", wraps=provider._int64_matmul_exact
         ) as spy:
@@ -103,7 +106,7 @@ def _run_checks():
         ]:
             check(sa, sb, "int8-shapes")
 
-        # Digit decomposition round-trips, including the all-(-128)-digits worst case.
+        # Digit decomposition round-trips, including all-(-128)-digits case.
         edge = np.array(
             [
                 0,
@@ -132,7 +135,7 @@ def _run_checks():
                     "int8-digits: decomposition does not round-trip"
                 )
 
-        # Worst-case int32 accumulation at the real chunk limit: every digit is -128.
+        # Worst-case int32 accumulation at chunk limit: every digit is -128.
         k = provider._MATMUL_MAX_K_INT8
         worst = np.full((2, k), 0x7F7F7F7F7F7F7F80, dtype=np.int64)
         if any(
@@ -169,7 +172,7 @@ def _run_checks():
             ks = [c.args[0].shape[-1] for c in spy.call_args_list]
             if ks != [16, 16, 16, 16, 6]:
                 failures.append(
-                    f"int8-chunk-split: expected chunks [16,16,16,16,6], got {ks}"
+                    f"int8-chunk-split: expected [16,16,16,16,6], got {ks}"
                 )
 
     failures += _conv_checks(provider, rand)
@@ -177,7 +180,7 @@ def _run_checks():
 
 
 def _ref_conv2d(x, w, stride, padding, dilation, groups):
-    """Direct-loop NCHW/OIHW conv with exact wrap-around mod 2^64 (Python ints)."""
+    """Direct-loop NCHW/OIHW conv with exact wrap-around mod 2^64."""
     import numpy as np
 
     x = np.pad(
@@ -215,7 +218,7 @@ def _ref_conv2d(x, w, stride, padding, dilation, groups):
 
 
 def _conv_checks(provider, rand):
-    """int8-digit ring convolutions vs. an exact Python-int reference (and the int64 conv)."""
+    """int8-digit ring convolutions vs. an exact Python-int reference."""
     from unittest import mock
 
     import jax
@@ -264,7 +267,7 @@ def _conv_checks(provider, rand):
             if not np.array_equal(np.asarray(got), ref[:, :, 0, ::2]):
                 failures.append(f"conv1d[{impl}]: mismatch")
 
-    # Channel chunking, and grouped convs split into one ungrouped conv per group.
+    # Channel chunking, and grouped convs split into one conv per group.
     with (
         mock.patch.object(provider, "_MATMUL_IMPL", "int8"),
         mock.patch.object(provider, "_MATMUL_MAX_K_INT8", 20),
@@ -317,7 +320,7 @@ def _conv_checks(provider, rand):
                 f"conv2d-grouped-split: unexpected per-group calls {calls}"
             )
 
-    # Worst-case int32 accumulation for the channel-concatenated conv at the real chunk limit.
+    # Worst-case int32 accumulation for channel-concatenated conv at limit.
     with mock.patch.object(provider, "_MATMUL_IMPL", "int8"), jax.disable_jit():
         k = provider._MATMUL_MAX_K_INT8
         x = np.full(

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Tiered test runner. Each test file runs in its own pytest process, several at a time.
+"""Tiered test runner. Each test file runs in its own pytest process.
 
-    changed   ALWAYS + the files relevant to the diff against --base, slow tests off (day to day, PRs)
+    changed   ALWAYS + files relevant to the diff against --base, slow off
     quick     every file, slow tests off
-    full      every file, slow tests on (the release gate: CI runs it before publishing to PyPI)
+    full      every file, slow tests on (release gate before PyPI publish)
 
-The selection is fail-safe: a path no rule knows, or a base git cannot diff against, selects every file.
-A file that exceeds --timeout is killed and reported as failed, with stacks, instead of hanging the run.
+The selection is fail-safe: a path no rule knows, or a base git cannot diff
+against, selects every file. A file that exceeds --timeout is killed and
+reported as failed, with stacks, instead of hanging the run.
 """
 
 import argparse
@@ -23,11 +24,12 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ALL = "*"
 
-# Pin the security and validity invariants and the runner itself: they run on every change.
+# Pin security and validity invariants and the runner itself on every change.
 ALWAYS = {"benchmarks", "numerics", "security", "tiers"}
 
-# What a change to the protocol stack can break anywhere. test_dealer, test_moe and the model tests are left
-# out on purpose (they are the slowest files): the narrower rules below pull them in.
+# What a change to the protocol stack can break anywhere. test_dealer, test_moe,
+# and the model tests are left out on purpose (the slowest files): the narrower
+# rules below pull them in.
 CORE = {
     "autograd",
     "encoder",
@@ -57,7 +59,7 @@ MODELS = {
 # Paths that cannot change behaviour under test.
 IGNORED = ["docs/*", "paper/*", "*.md", "LICENSE", "prix.png", ".gitignore"]
 
-# (glob, test files). Every matching rule contributes; a path matching none selects everything.
+# (glob, test files). Every matching rule contributes; unmatched selects all.
 RULES = [
     ("prix/__init__.py", CORE),
     ("prix/array.py", CORE),
@@ -120,7 +122,7 @@ def all_tests():
 
 
 def select(changed):
-    """The test names to run for a list of changed repo-relative paths: ALWAYS + what the rules select."""
+    """Test names to run for changed repo-relative paths: ALWAYS + rules."""
     known = all_tests()
     selected = set(ALWAYS)
     for path in changed:
@@ -148,8 +150,9 @@ def _git(*args):
 
 
 def changed_files(base):
-    """Paths changed since `base` (default: the fork point from origin/main), the working tree and untracked
-    files included. Returns None when git cannot tell, which the caller treats as 'everything changed'."""
+    """Paths changed since `base` (default: fork point from origin/main),
+    including the working tree and untracked files. Returns None when git
+    cannot tell, which the caller treats as 'everything changed'."""
     try:
         if not base:
             try:
@@ -160,14 +163,15 @@ def changed_files(base):
         untracked = _git("ls-files", "--others", "--exclude-standard")
     except (subprocess.CalledProcessError, OSError) as e:
         print(
-            f"run_tiers: cannot diff against {base!r} ({e}): selecting every test file"
+            f"run_tiers: cannot diff against {base!r} ({e}): "
+            "selecting every test file"
         )
         return None
     return sorted(set(diff.split("\n") + untracked.split("\n")) - {""})
 
 
 def run_file(name, timeout, env):
-    """Run one test file in its own session, so a timeout also kills the party processes it spawned."""
+    """Run one test file in its own session so a timeout kills its children."""
     path = os.path.join("tests", f"test_{name}.py")
     # Dump stacks shortly before the kill, so a hang reports where it hung.
     cmd = [
@@ -213,7 +217,7 @@ def main(argv=None):
     parser.add_argument("tier", choices=["changed", "quick", "full"])
     parser.add_argument(
         "--base",
-        help="git ref to diff against (changed tier); default: fork point from origin/main",
+        help="git ref to diff against (changed tier); default: origin/main",
     )
     parser.add_argument(
         "--list", action="store_true", help="print the selection and exit"
@@ -250,7 +254,8 @@ def main(argv=None):
     env.setdefault("PRIX_SLOW_TESTS", "1" if args.tier == "full" else "0")
 
     print(
-        f"run_tiers: {args.tier}: {len(names)} files, {args.jobs} at a time, slow tests {env['PRIX_SLOW_TESTS']}"
+        f"run_tiers: {args.tier}: {len(names)} files, {args.jobs} at a time, "
+        f"slow tests {env['PRIX_SLOW_TESTS']}"
     )
     start, failed = time.time(), []
     with ThreadPoolExecutor(args.jobs) as pool:
@@ -266,7 +271,8 @@ def main(argv=None):
                 print(output)
     minutes = (time.time() - start) / 60
     print(
-        f"run_tiers: {len(names) - len(failed)}/{len(names)} files passed in {minutes:.1f} min"
+        f"run_tiers: {len(names) - len(failed)}/{len(names)} files passed "
+        f"in {minutes:.1f} min"
     )
     if failed:
         print("failed: " + " ".join(f"tests/test_{n}.py" for n in failed))

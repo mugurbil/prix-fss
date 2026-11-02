@@ -42,10 +42,11 @@ class TestCommon(unittest.TestCase):
                 precision = 0
             array = get_test_array(floating=floating)
             decoded = decode(encode(array, precision), precision)
+            kind = "float" if floating else "long"
             self._check(
                 decoded,
                 array,
-                "Encoding/decoding a %s failed." % "float" if float else "long",
+                f"Encoding/decoding a {kind} failed.",
             )
 
         # Try a few other types.
@@ -53,12 +54,10 @@ class TestCommon(unittest.TestCase):
         for dtype in [jnp.uint8, jnp.int8, jnp.int16]:
             array = jnp.array([12, 42, 32, 96, 48], dtype=dtype)
             decoded = decode(encode(array, precision), precision).astype(dtype)
-            self._check(
-                decoded, array, "Encoding/decoding a %s failed." % dtype
-            )
+            self._check(decoded, array, f"Encoding/decoding a {dtype} failed.")
 
     def test_encode_decode(self) -> None:
-        """Runs in-process: forking here deadlocks once an earlier test has made JAX live in pytest."""
+        """Runs in-process: forking here deadlocks once JAX is live."""
         self._run_encode_decode()
 
 

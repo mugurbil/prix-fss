@@ -5,41 +5,49 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Private training benchmark: PriX vs plaintext vs CrypTen (2 parties, one host).
+r"""Private training benchmark: PriX vs plaintext vs CrypTen (2 parties).
 
-Models follow CrypTen's tutorials: logistic regression (784->10), a 2-hidden-layer MLP
-(784->128->128->10) and LeNet (conv-pool-conv-pool-fc) on 1x28x28 images. The model labels in
-the result JSON are derived from the model definitions (`model_label`).
+Models follow CrypTen's tutorials: logistic regression (784->10), a
+2-hidden-layer MLP (784->128->128->10), and LeNet (conv-pool-conv-pool-fc) on
+1x28x28 images. The model labels in the result JSON are derived from the model
+definitions (`model_label`).
 
 Two things are measured per model and system:
 
-  * time per SGD step (`time_s`, median of --iters steps on a fixed batch after warm-up). For
-    PriX also the online part only (`online_time_s`, with prix.preprocessing). Randomness is
-    generated inline by the simulated dealer, the setting CrypTen also runs in.
-  * convergence: SGD for --epochs epochs over the training set; test-set accuracy and the mean
-    training loss since the previous evaluation point are recorded every --eval-every steps
-    (and at the end of every epoch) in `curve`.
+  * time per SGD step (`time_s`, median of --iters steps on a fixed batch after
+    warm-up). For PriX also the online part only (`online_time_s`, with
+    prix.preprocessing). Randomness is generated inline by the simulated
+    dealer, the setting CrypTen also runs in.
+  * convergence: SGD for --epochs epochs over the training set; test-set
+    accuracy and mean training loss since the previous evaluation point are
+    recorded every --eval-every steps (and at the end of an epoch) in `curve`.
 
-Matched setups (audit 2027, finding #11 / study 5): PriX, plaintext JAX and CrypTen start from
-the SAME initial parameters (`init_params`, recorded as `init_sha`), visit the SAME batches in
-the SAME order (`batch_order`, one seeded permutation per epoch, recorded as `order_sha`), and
-use the same lr / batch size / epochs. PriX evaluates with `model.eval()` + `prix.no_grad()`,
-CrypTen with `crypten.no_grad()` + `get_plain_text()`; logits are reconstructed in chunks of
---eval-chunk. CrypTen loads its config through `benchmark_prix_vs_crypten._merged_config`
-(PriX's values for every shared setting), like the CrypTen comparison.
+Matched setups (audit 2027, finding #11 / study 5): PriX, plaintext JAX and
+CrypTen start from the SAME initial parameters (`init_params`, recorded as
+`init_sha`), visit the SAME batches in the SAME order (`batch_order`, one
+seeded permutation per epoch, recorded as `order_sha`), and use the same
+lr / batch size / epochs. PriX evaluates with `model.eval()` + `prix.no_grad()`,
+CrypTen with `crypten.no_grad()` + `get_plain_text()`; logits are reconstructed
+in chunks of --eval-chunk. CrypTen loads its config through
+`benchmark_prix_vs_crypten._merged_config` (PriX's values for every shared
+setting), like the CrypTen comparison.
 
 Datasets: `--dataset mnist` (ylecun/mnist from Hugging Face, cached in
-benchmarks/results/cache/mnist.npz; 60k train / 10k test, normalized x, one-hot y) or
-`--dataset synthetic` (a linearly separable 10-class task on MNIST-shaped Gaussian inputs).
+benchmarks/results/cache/mnist.npz; 60k train / 10k test, normalized x, one-hot
+y) or `--dataset synthetic` (a linearly separable 10-class task on MNIST-shaped
+Gaussian inputs).
 
-Every per-model result has `_env` (provenance: code version, host; PRG and resolved config for
-PriX via `provenance.variant_env`, the merged CrypTen config and checkout for CrypTen).
+Every per-model result has `_env` (provenance: code version, host; PRG and
+resolved config for PriX via `provenance.variant_env`, the merged CrypTen
+config and checkout for CrypTen).
 
 Usage:
-  python benchmarks/benchmark_training.py --dataset mnist --epochs 3 --eval-every 200
-  python benchmarks/benchmark_training.py --dataset mnist --models logreg,mlp --train-n 512 \\
-      --test-n 512 --epochs 1 --iters 3 --out /tmp/training_smoke.json         # smoke
-  python benchmarks/benchmark_training.py --systems prix,plaintext             # no CrypTen
+  python benchmarks/benchmark_training.py --dataset mnist --epochs 3 \
+      --eval-every 200
+  python benchmarks/benchmark_training.py --dataset mnist --models logreg,mlp \
+      --train-n 512 --test-n 512 --epochs 1 --iters 3 \
+      --out /tmp/training_smoke.json         # smoke
+  python benchmarks/benchmark_training.py --systems prix,plaintext  # no CrypTen
 """
 
 import argparse
@@ -74,9 +82,9 @@ MNIST_MEAN, MNIST_STD = 0.1307, 0.3081
 _FAMILY = {"logreg": "LogReg", "mlp": "MLP", "lenet": "LeNet"}
 
 
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 # Models (one definition; the torch model for CrypTen is translated from it)
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 
 
 def input_shape(name, dataset="mnist"):
@@ -114,8 +122,10 @@ def _prix_model(name):
 
 @functools.cache
 def _layers(name):
-    """[(index, kind, module)] of the Sequential model definition (built once, outside any JAX
-    trace, without advancing PriX's global parameter-init key).
+    """Return [(index, kind, module)] of the Sequential model definition.
+
+    Built once, outside any JAX trace, without advancing PriX's global
+    parameter-init key.
     """
     import prix.nn.module as pm
 
@@ -128,7 +138,7 @@ def _layers(name):
 
 
 def model_label(name, dataset="mnist"):
-    """Label derived from the model definition, e.g. '784→10', '784→128→128→10', 'LeNet 1×28×28→10'."""
+    """Return label from model definition, e.g. '784→10', '784→128→128→10'."""
     layers = _layers(name)
     linears = [m for _, kind, m in layers if kind == "Linear"]
     out = linears[-1].out_features
@@ -140,7 +150,7 @@ def model_label(name, dataset="mnist"):
 
 
 def init_params(name, seed=0):
-    """The initial parameters shared by all systems: {'<layer>.<param>': float32 ndarray}."""
+    """Return initial shared params: {'<layer>.<param>': float32 ndarray}."""
     import jax
 
     import prix.nn.module as pm
@@ -182,7 +192,7 @@ def _load_into_prix(model, params):
 
 
 def torch_model(name, params=None):
-    """torch.nn.Sequential translated from the PriX definition (same layer indices / names)."""
+    """Return torch.nn.Sequential translated from the PriX definition."""
     import torch
 
     layers = []
@@ -217,7 +227,7 @@ def torch_model(name, params=None):
 
 
 def plain_apply(name, params, x):
-    """Plaintext JAX forward pass of the model definition with explicit parameters."""
+    """Run plaintext JAX forward pass with explicit parameters."""
     import jax
     import jax.numpy as jnp
 
@@ -258,13 +268,13 @@ def plain_apply(name, params, x):
     return x
 
 
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 # Data
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 
-# Primary source: Hugging Face `ylecun/mnist` (parquet; needs pyarrow or fastparquet). Fallback
-# when no parquet engine is installed: the original IDX files from the same dataset mirrors
-# torchvision uses, verified by MD5.
+# Primary source: Hugging Face `ylecun/mnist` (parquet; needs pyarrow or
+# fastparquet). Fallback when no parquet engine is installed: the original IDX
+# files from the same dataset mirrors torchvision uses, verified by MD5.
 _HF_REPO = "ylecun/mnist"
 _HF_FILES = {
     "train": "mnist/train-00000-of-00001.parquet",
@@ -351,11 +361,12 @@ def _have_parquet_engine():
 
 
 def mnist_cache_path(cache_dir=None):
+    """Return path to cached mnist.npz file."""
     return os.path.join(cache_dir or CACHE_DIR, "mnist.npz")
 
 
 def download_mnist(cache_dir=None):
-    """Downloads MNIST once into <cache_dir>/mnist.npz (uint8 images, uint8 labels)."""
+    """Download MNIST once into <cache_dir>/mnist.npz (uint8 images/labels)."""
     path = mnist_cache_path(cache_dir)
     if os.path.exists(path):
         return path
@@ -365,13 +376,15 @@ def download_mnist(cache_dir=None):
             arrs, source = _mnist_from_hf_parquet()
         except Exception as e:  # noqa: BLE001
             print(
-                f"[mnist] HF parquet failed ({type(e).__name__}: {e}); falling back to IDX",
+                f"[mnist] HF parquet failed ({type(e).__name__}: {e}); "
+                "falling back to IDX",
                 flush=True,
             )
             arrs, source = _mnist_from_idx()
     else:
         print(
-            "[mnist] no parquet engine (pyarrow/fastparquet) installed; using the IDX files",
+            "[mnist] no parquet engine (pyarrow/fastparquet) installed; "
+            "using the IDX files",
             flush=True,
         )
         arrs, source = _mnist_from_idx()
@@ -385,7 +398,7 @@ def download_mnist(cache_dir=None):
 
 
 def load_mnist(split, cache_dir=None, download=True, flat=True):
-    """(x, y_onehot, labels): x float32 normalized ((p/255 - 0.1307)/0.3081), (N,784) or (N,1,28,28)."""
+    """Return (x, y_onehot, labels) with normalized float32 x."""
     path = mnist_cache_path(cache_dir)
     if not os.path.exists(path):
         if not download:
@@ -417,7 +430,7 @@ def _subset(n_total, n, seed):
 def load_dataset(
     dataset, name, train_n=None, test_n=None, seed=0, cache_dir=None
 ):
-    """{'train': (x, y, labels), 'test': (x, y, labels)} with model-specific input shape."""
+    """Return {'train': (x, y, labels), 'test': (x, y, labels)}."""
     if dataset == "mnist":
         tr, te = load_mnist("train", cache_dir), load_mnist("test", cache_dir)
     elif dataset == "synthetic":
@@ -439,7 +452,7 @@ def load_dataset(
 
 
 def batch_order(n, batch_size, epochs, seed):
-    """[[idx_batch, ...] per epoch]: one seeded permutation per epoch, full batches only."""
+    """Return [[idx_batch, ...] per epoch] seeded permutations."""
     rng = np.random.default_rng([int(seed), 0xBA7C4])
     order = []
     for _ in range(epochs):
@@ -454,6 +467,7 @@ def batch_order(n, batch_size, epochs, seed):
 
 
 def order_sha(order):
+    """Return short SHA-256 digest of batch order indices."""
     h = hashlib.sha256()
     for ep in order:
         for b in ep:
@@ -462,7 +476,7 @@ def order_sha(order):
 
 
 def eval_points(steps_per_epoch, epochs, eval_every):
-    """Global step numbers (1-based, after the step) at which the test set is evaluated."""
+    """Return 1-based global step numbers at which test set is evaluated."""
     total = steps_per_epoch * epochs
     pts = {steps_per_epoch * (e + 1) for e in range(epochs)}
     if eval_every and eval_every > 0:
@@ -475,7 +489,7 @@ def _chunks(n, size):
 
 
 def _train_loop(ds, args, *, step_fn, eval_fn, loss_reset, loss_read, log):
-    """Shared SGD loop: identical batches / order / eval points for every system."""
+    """Run shared SGD loop with identical batches/order/eval points."""
     x_tr, y_tr, _ = ds["train"]
     order = batch_order(len(x_tr), args.batch_size, args.epochs, args.seed)
     spe = len(order[0]) if order else 0
@@ -506,7 +520,8 @@ def _train_loop(ds, args, *, step_fn, eval_fn, loss_reset, loss_read, log):
                     }
                 )
                 log(
-                    f"step {gstep} (epoch {gstep / spe:.2f}): train_loss={mean_loss:.4f} test_acc={acc:.4f}"
+                    f"step {gstep} (epoch {gstep / spe:.2f}): "
+                    f"train_loss={mean_loss:.4f} test_acc={acc:.4f}"
                 )
                 loss_reset()
                 since = 0
@@ -535,9 +550,9 @@ def _setup(args, name):
     }
 
 
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 # PriX
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 
 
 def _prix_party(args):
@@ -570,7 +585,7 @@ def _prix_party(args):
             "init_sha": params_sha(params),
         }
 
-        def step(xe, ye):
+        def step(xe, ye, model=model, loss_fn=loss_fn):
             model.zero_grad()
             loss = loss_fn(model(xe), ye)
             loss.backward()
@@ -583,11 +598,11 @@ def _prix_party(args):
                 ds["train"][1][: args.batch_size],
             )
             xt, yt = prix.array(xb, src=1), prix.array(yb, src=1)
-            # timing runs on a throwaway copy of the model so training starts from init_params
+            # Timing runs on a throwaway copy so training starts at init_params.
             tmodel = _load_into_prix(_prix_model(name), params).encrypt(src=0)
             tmodel.train()
 
-            def tstep():
+            def tstep(tmodel=tmodel, loss_fn=loss_fn, xt=xt, yt=yt):
                 tmodel.zero_grad()
                 loss = loss_fn(tmodel(xt), yt)
                 loss.backward()
@@ -620,7 +635,7 @@ def _prix_party(args):
         if args.epochs:
             acc_box = {"acc": None}
 
-            def train_step(xb, yb):
+            def train_step(xb, yb, acc_box=acc_box):
                 loss = step(prix.array(xb, src=1), prix.array(yb, src=1))
                 jax.block_until_ready(loss.share)
                 with prix.no_grad():
@@ -630,15 +645,15 @@ def _prix_party(args):
                         else acc_box["acc"] + loss
                     )
 
-            def loss_reset():
+            def loss_reset(acc_box=acc_box):
                 acc_box["acc"] = None
 
-            def loss_read():
+            def loss_read(acc_box=acc_box):
                 return float(
                     np.asarray(acc_box["acc"].reconstruct()).reshape(-1)[0]
                 )
 
-            def eval_fn():
+            def eval_fn(ds=ds, model=model):
                 x_te, _, lab_te = ds["test"]
                 model.eval()
                 correct = 0
@@ -740,19 +755,20 @@ def _prix_transformer(args):
     return res
 
 
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 # Plaintext JAX (same init, same batches, same lr)
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 
 
 def _code_host_env(extra=None):
-    """Code + host provenance for runs outside a PriX party (no PriX cfg / PRG)."""
+    """Return code + host provenance outside a PriX party."""
     env = {"git": provenance.git_info(), **provenance.host_info()}
     env.update(extra or {})
     return env
 
 
 def run_plaintext(args):
+    """Run plaintext JAX training and timing benchmark."""
     import jax
     import jax.numpy as jnp
 
@@ -797,16 +813,16 @@ def run_plaintext(args):
 
         if args.epochs:
 
-            def train_step(xb, yb):
+            def train_step(xb, yb, state=state):
                 state["p"], loss = sgd(
                     state["p"], jnp.asarray(xb), jnp.asarray(yb)
                 )
                 state["loss"] += float(loss)
 
-            def loss_reset():
+            def loss_reset(state=state):
                 state["loss"] = 0.0
 
-            def eval_fn():
+            def eval_fn(ds=ds, fwd=fwd, state=state):
                 x_te, _, lab_te = ds["test"]
                 correct = 0
                 for a, b in _chunks(len(x_te), args.eval_chunk):
@@ -827,7 +843,7 @@ def run_plaintext(args):
                     step_fn=train_step,
                     eval_fn=eval_fn,
                     loss_reset=loss_reset,
-                    loss_read=lambda: state["loss"],
+                    loss_read=lambda state=state: state["loss"],
                     log=lambda s, n=name: print(
                         f"[plaintext] {n}: {s}", flush=True
                     ),
@@ -851,12 +867,13 @@ def run_plaintext(args):
     return out
 
 
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 # CrypTen (jimouris/curl checkout, package `curl`)
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 
 
 def default_crypten_root():
+    """Return default jimouris/curl checkout directory if found."""
     for cand in (
         os.environ.get("CRYPTEN_ROOT"),
         os.path.join(os.path.dirname(REPO), "curl"),
@@ -921,13 +938,13 @@ def _crypten_party(args):
         dummy = torch.from_numpy(ds["train"][0][: args.batch_size])
         loss_fn = crypten.nn.CrossEntropyLoss()
 
-        def make_model():
+        def make_model(name=name, params=params, dummy=dummy):
             m = crypten.nn.from_pytorch(torch_model(name, params), dummy)
             m.encrypt()
             m.train()
             return m
 
-        def step(m, xe, ye):
+        def step(m, xe, ye, loss_fn=loss_fn):
             m.zero_grad()
             loss = loss_fn(m(xe), ye)
             loss.backward()
@@ -955,7 +972,7 @@ def _crypten_party(args):
             model = make_model()
             box = {"acc": None}
 
-            def train_step(xb, yb):
+            def train_step(xb, yb, model=model, box=box):
                 loss = step(
                     model,
                     crypten.cryptensor(torch.from_numpy(xb), src=1),
@@ -965,13 +982,13 @@ def _crypten_party(args):
                     d = loss.detach() if hasattr(loss, "detach") else loss
                     box["acc"] = d if box["acc"] is None else box["acc"] + d
 
-            def loss_reset():
+            def loss_reset(box=box):
                 box["acc"] = None
 
-            def loss_read():
+            def loss_read(box=box):
                 return float(box["acc"].get_plain_text().reshape(-1)[0])
 
-            def eval_fn():
+            def eval_fn(ds=ds, model=model):
                 x_te, _, lab_te = ds["test"]
                 model.eval()
                 correct = 0
@@ -1025,11 +1042,13 @@ def _crypten_party(args):
 
 
 def run_crypten(args):
-    """Runs the CrypTen side; returns {model: result} or {'_unavailable': reason}."""
+    """Run CrypTen side; return {model: result} or {'_unavailable': msg}."""
     root = args.crypten_root
     if not root or not os.path.isdir(root):
         return {
-            "_unavailable": f"crypten unavailable: no checkout (--crypten-root={root!r})"
+            "_unavailable": (
+                f"crypten unavailable: no checkout (--crypten-root={root!r})"
+            )
         }
     try:
         import importlib
@@ -1045,8 +1064,8 @@ def run_crypten(args):
     except Exception as e:  # noqa: BLE001
         return {"_unavailable": f"crypten unavailable: {type(e).__name__}: {e}"}
     tmp = tempfile.mkdtemp(prefix="prix_train_crypten_")
-    # same parity rule as the CrypTen comparison: CrypTen's default.yaml <- approximations.yaml,
-    # then PriX's value for every setting both define
+    # Same parity rule as the CrypTen comparison: CrypTen default.yaml <-
+    # approximations.yaml, then PriX's value for every setting both define.
     args.crypten_cfg_path = _merged_config(
         root, "approximations.yaml", tmp, "crypten", fallback_root=REPO
     )
@@ -1072,14 +1091,16 @@ def run_crypten(args):
     )()
     if not res:
         return {
-            "_unavailable": "crypten failed: a party exited with an error (see log)"
+            "_unavailable": (
+                "crypten failed: a party exited with an error (see log)"
+            )
         }
     return res[0] if isinstance(res, list) else res
 
 
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 # Driver
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 
 
 def _default_out(dataset):
@@ -1092,6 +1113,7 @@ def _default_out(dataset):
 
 
 def parse_args(argv=None):
+    """Parse command-line arguments for the training benchmark."""
     p = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1167,7 +1189,10 @@ def parse_args(argv=None):
         dest="transformer",
         action="store_true",
         default=None,
-        help="also time a tiny Transformer block step (PriX; default on for synthetic)",
+        help=(
+            "also time a tiny Transformer block step (PriX; default on for "
+            "synthetic)"
+        ),
     )
     p.add_argument("--no-transformer", dest="transformer", action="store_false")
     p.add_argument(
@@ -1198,6 +1223,7 @@ def parse_args(argv=None):
 
 
 def main(argv=None):
+    """Run the private training benchmark CLI."""
     args = parse_args(argv)
     load = provenance.check_load(
         args.max_load, args.ignore_load, what="training benchmark"
@@ -1214,8 +1240,8 @@ def main(argv=None):
         }
     }
     wall = {}
-    # order: PriX (own processes), CrypTen (forked) and plaintext last, so JAX is not initialized
-    # in this process before the CrypTen parties fork
+    # Order: PriX (own processes), CrypTen (forked), and plaintext last so JAX
+    # is not initialized in this process before CrypTen parties fork.
     if "prix" in args.systems:
         from benchmark_fss_modes import variant_spec
 
@@ -1224,7 +1250,7 @@ def main(argv=None):
         t0 = time.perf_counter()
         with prix.cfg.temp_override({}):
             prix.cfg.load_config(variant_spec(args.mode)[0])
-            provenance.use_simulated_dealer()  # explicit opt-in to the simulated dealer
+            provenance.use_simulated_dealer()
             results["prix"] = prix.run(
                 functools.partial(_prix_party, args), world_size=2
             )
@@ -1258,9 +1284,8 @@ def main(argv=None):
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w") as f:
         json.dump(provenance._plain(results), f, indent=2)
-    print(
-        f"Saved results to {args.out} (wall {results['_meta']['wall_s']['total']:.1f} s)"
-    )
+    wall_total = results["_meta"]["wall_s"]["total"]
+    print(f"Saved results to {args.out} (wall {wall_total:.1f} s)")
 
 
 if __name__ == "__main__":

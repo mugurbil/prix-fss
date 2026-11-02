@@ -6,11 +6,12 @@
 # LICENSE file in the root directory of this source tree.
 
 """
-Fused on-device correlated-randomness kernels (default on GPU / TPU) vs. the host NumPy path
-(default on CPU). Both must consume the shared PRNG streams identically, because on a
-single-chip TPU host one party runs on the TPU (fused) and the other on the CPU (host path).
-Here the paths are forced per party with PRIX_FUSED_KERNELS; any stream mismatch turns the
-reconstructed outputs into garbage, far outside the tolerances below.
+Fused on-device correlated-randomness kernels (default on GPU / TPU) vs. the
+host NumPy path (default on CPU). Both must consume the shared PRNG streams
+identically, because on a single-chip TPU host one party runs on the TPU
+(fused) and the other on the CPU (host path). Here the paths are forced per
+party with PRIX_FUSED_KERNELS; any stream mismatch turns the reconstructed
+outputs into garbage, far outside the tolerances below.
 """
 
 import os
@@ -102,7 +103,7 @@ class TestFusedKernelsInterop(unittest.TestCase):
         self._check("sigma_ext")
 
     def test_crypten_mode(self):
-        # CrypTen's 8-term Taylor GeLU diverges for |x| > ~3 (as in CrypTen); stay inside its range.
+        # CrypTen's 8-term Taylor GeLU diverges for |x| > ~3; stay in range.
         self._check("crypten", scale=2.0)
 
 

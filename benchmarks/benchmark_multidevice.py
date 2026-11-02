@@ -5,14 +5,19 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Multi-Accelerator / Multi-Instance Benchmark for PriX (`prix.sharding` & `prix.nn.sharded`).
+"""Multi-Accelerator / Multi-Instance Benchmark for PriX.
+
+Covers `prix.sharding` and `prix.nn.sharded`.
 
 Supports two execution modes:
-1. Multi-Instance Distributed Mode (e.g., 2 GCP GPU/TPU VMs, each with K accelerators):
+1. Multi-Instance Distributed Mode (e.g., 2 GCP GPU/TPU VMs, each with K
+   accelerators):
    Party 0 (VM 0):
-     python benchmarks/benchmark_multidevice.py --rank 0 --peers 10.128.0.2:29500,10.128.0.3:29500 --tp-degrees 1,2,4
+     python benchmarks/benchmark_multidevice.py --rank 0 \
+       --peers 10.128.0.2:29500,10.128.0.3:29500 --tp-degrees 1,2,4
    Party 1 (VM 1):
-     python benchmarks/benchmark_multidevice.py --rank 1 --peers 10.128.0.2:29500,10.128.0.3:29500 --tp-degrees 1,2,4
+     python benchmarks/benchmark_multidevice.py --rank 1 \
+       --peers 10.128.0.2:29500,10.128.0.3:29500 --tp-degrees 1,2,4
 
 2. Single-Host Multi-Device Mode (or Simulated XLA CPU Devices):
    XLA_FLAGS="--xla_force_host_platform_device_count=4" JAX_PLATFORMS=cpu \
@@ -26,7 +31,6 @@ from pathlib import Path
 import time
 
 import jax
-import jax.numpy as jnp
 import numpy as np
 
 import prix
@@ -39,7 +43,7 @@ from prix.sharding import shard_array
 
 
 class ParallelTransformerBlock(nn.Module):
-    """Full Tensor/Head-Parallel Transformer layer (Pre-LN + ParallelMHA + Pre-LN + ParallelFFN)."""
+    """Tensor/head-parallel Transformer layer (Pre-LN + MHA + FFN)."""
 
     def __init__(self, embed_dim, num_heads, ffn_dim, mesh=None):
         super().__init__()
@@ -54,6 +58,7 @@ class ParallelTransformerBlock(nn.Module):
         self._mesh = mesh
 
     def shard_parameters(self, mesh=None):
+        """Shard layer parameters across the device mesh."""
         m = mesh or self._mesh
         self.ln1.set_parameter(
             "weight", shard_array(self.ln1.weight, replicated(m))
@@ -71,6 +76,7 @@ class ParallelTransformerBlock(nn.Module):
         return self
 
     def encrypt(self, mode=True, src=0):
+        """Encrypt or decrypt the block and re-shard parameters."""
         if mode and not self.encrypted:
             self.shard_parameters()
         out = super().encrypt(mode=mode, src=src)
@@ -79,6 +85,7 @@ class ParallelTransformerBlock(nn.Module):
         return out
 
     def forward(self, x):
+        """Run the sharded Transformer block forward pass."""
         x = x + self.attn(self.ln1(x))
         x = x + self.ffn(self.ln2(x))
         return x
@@ -178,6 +185,7 @@ def _run_suite_for_tp(tp_degree, args):
 
 
 def main():
+    """Run the multi-accelerator or multi-instance benchmark CLI."""
     parser = argparse.ArgumentParser(
         description="PriX Multi-Accelerator & Multi-Instance Benchmark"
     )
@@ -197,7 +205,10 @@ def main():
         "--peers",
         type=str,
         default=None,
-        help="Comma-separated host:port list for TCP multi-instance mode (e.g. 10.128.0.2:29500,10.128.0.3:29500)",
+        help=(
+            "Comma-separated host:port list for TCP multi-instance mode "
+            "(e.g. 10.128.0.2:29500,10.128.0.3:29500)"
+        ),
     )
     parser.add_argument(
         "--num-streams",
@@ -228,7 +239,8 @@ def main():
     args = parser.parse_args()
     import provenance
 
-    provenance.use_simulated_dealer()  # cost benchmark: explicit opt-in to the simulated dealer
+    # Cost benchmark: explicit opt-in to the simulated dealer.
+    provenance.use_simulated_dealer()
 
     tp_list = [int(x.strip()) for x in args.tp_degrees.split(",") if x.strip()]
 
@@ -238,8 +250,8 @@ def main():
                 "--rank must be specified when --peers is provided"
             )
         peers = [p.strip() for p in args.peers.split(",") if p.strip()]
-        # Multi-host TCP: every process passes the same peers list and session secret (PRIX_SESSION,
-        # >= 16 characters, required when a peer is on another host).
+        # Multi-host TCP: every process passes the same peers list and session
+        # secret (PRIX_SESSION, >= 16 chars, required across hosts).
         prix.init(
             rank=args.rank,
             world_size=args.world_size,
@@ -254,7 +266,8 @@ def main():
                 if tp > avail:
                     if args.rank == 0:
                         print(
-                            f"Skipping tp_degree={tp} (only {avail} local devices available)"
+                            f"Skipping tp_degree={tp} "
+                            f"(only {avail} local devices available)"
                         )
                     continue
                 res = _run_suite_for_tp(tp, args)
@@ -276,7 +289,8 @@ def main():
                 if tp > avail:
                     if comm.get().get_rank() == 0:
                         print(
-                            f"Skipping tp_degree={tp} (only {avail} devices per party available)"
+                            f"Skipping tp_degree={tp} "
+                            f"(only {avail} devices per party available)"
                         )
                     continue
                 runs.append(_run_suite_for_tp(tp, args))

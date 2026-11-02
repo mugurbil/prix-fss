@@ -5,9 +5,9 @@
 
 """Tests for the third-party baseline harness in baselines/.
 
-Fast, CPU-only, no MPC: subset selection, result schema, SIGMA weight-export layout, SIGMA log
-parser, script syntax, and a pin of upstream SHAFT's trig-triple behaviour.
-Tests that need the Hugging Face cache or the untracked third_party clones skip when absent.
+Fast, CPU-only, no MPC: subset selection, result schema, SIGMA weight-export
+layout, SIGMA log parsing, script syntax, and upstream SHAFT's trig-triple.
+Tests that need the Hugging Face cache or third_party clones skip when absent.
 """
 
 import json
@@ -35,9 +35,9 @@ def _hf_cached(task):
         return False
 
 
-# ---------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # subset selection
-# ---------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 LABELS = [0] * 70 + [1] * 20 + [2] * 10
 
 
@@ -97,7 +97,7 @@ def test_committed_subset_files_reproduce():
     not _hf_cached("sst2"), reason="SST-2 checkpoint/data not in HF cache"
 )
 def test_token_digest_matches_prix_tokenization():
-    """The digest drivers check is the one PriX's benchmark_glue tokenization produces."""
+    """The digest drivers check matches PriX's benchmark_glue tokenization."""
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
     from transformers import AutoTokenizer
 
@@ -123,9 +123,9 @@ def test_token_digest_matches_prix_tokenization():
         assert gt.check_token_digest(sub, L, *gt.tokenize(tok, a, b, L))
 
 
-# ---------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # result schema
-# ---------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 BENCHMARK_GLUE_KEYS = {
     "n_samples",
     "batch_size",
@@ -200,7 +200,7 @@ def test_diverged_frac_flags_blowups_with_agreeing_argmax():
 
 
 def test_mnli_label_perm_matches_prix():
-    """PriX permutes classifier rows by (1, 2, 0); permuting output logits is identical."""
+    """PriX permutes classifier rows by (1, 2, 0); output logits match."""
     sys.path.insert(0, ROOT)
     from examples.llms.models.hf_weights import GLUE_MODELS as PRIX_MODELS
 
@@ -249,9 +249,9 @@ def test_write_result_layout(tmp_path):
     )
 
 
-# ---------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # SIGMA weight export
-# ---------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 def test_sigma_export_layout_roundtrip_and_forward(tmp_path):
     torch = pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
@@ -317,9 +317,13 @@ def test_sigma_log_parser(tmp_path):
                 "Total time=5000000 us\nKey size=21474836480 B (20.000000 GB)\n"
             )
             (dd / "evaluator.txt").write_text(
-                f"Total time={(1500000 + 100000 * r + party)} us\nComm time=400000 us\nTransfer time=1 us\n"
-                "MHA time=2 us\nMatmul time=3 us\nTruncate time=4 us\nGelu time=5 us\nSoftmax time=6 us\n"
-                "Layernorm time=7 us\n\nTotal Comm=1073741824 B (1.000000 GB)\nGelu Comm=10 B (0.0 GB)\n"
+                f"Total time={(1500000 + 100000 * r + party)} us\n"
+                "Comm time=400000 us\nTransfer time=1 us\n"
+                "MHA time=2 us\nMatmul time=3 us\nTruncate time=4 us\n"
+                "Gelu time=5 us\nSoftmax time=6 us\n"
+                "Layernorm time=7 us\n\n"
+                "Total Comm=1073741824 B (1.000000 GB)\n"
+                "Gelu Comm=10 B (0.0 GB)\n"
                 "Softmax Comm=20 B (0.0 GB)\nLayernorm Comm=30 B (0.0 GB)\n"
             )
     out = tmp_path / "s.json"
@@ -339,9 +343,9 @@ def test_sigma_log_parser(tmp_path):
     )
 
 
-# ---------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # scripts
-# ---------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 def _files(ext):
     for dp, dn, fn in os.walk(BASELINES):
         dn[:] = [
@@ -406,9 +410,9 @@ def test_launch_sigma_dry_run():
     assert bad.returncode != 0
 
 
-# ---------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Upstream SHAFT trig triple (pin)
-# ---------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 SHAFT = os.path.join(BASELINES, "third_party", "shaft", "crypten")
 
 
@@ -417,8 +421,8 @@ SHAFT = os.path.join(BASELINES, "third_party", "shaft", "crypten")
     reason="SHAFT clone not present (run baselines/shaft/setup.sh)",
 )
 def test_upstream_shaft_trig_triple_is_real_valued_in_one_period():
-    """Upstream SHAFT draws t ~ U[0, period) as a real number and opens (x - t) without a modular
-    reduction, exactly like the CrypTen shim in benchmark_prix_vs_crypten.py."""
+    """Upstream SHAFT draws t ~ U[0, period) as a real number and opens
+    (x - t) without a modular reduction, like the CrypTen shim."""
     tfp = open(os.path.join(SHAFT, "mpc", "provider", "tfp_provider.py")).read()
     ttp = open(os.path.join(SHAFT, "mpc", "provider", "ttp_provider.py")).read()
     approx = open(
@@ -434,8 +438,8 @@ def test_upstream_shaft_trig_triple_is_real_valued_in_one_period():
 
 
 def test_one_period_mask_leaks_input_range():
-    """Why #18 matters: with t ~ U[0, P) the opened delta = x - t lies in (x - P, x], so delta
-    bounds x to one period, and inputs more than P apart are perfectly distinguishable."""
+    """Why #18 matters: with t ~ U[0, P) the opened delta = x - t lies in
+    (x - P, x], so delta bounds x to one period, and inputs > P apart differ."""
     rng = np.random.default_rng(0)
     P = 16.0
     t = rng.uniform(0, P, 100000)
@@ -444,7 +448,7 @@ def test_one_period_mask_leaks_input_range():
         assert np.all((delta > x - P) & (delta <= x))
     d1, d2 = 0.0 - t, (P + 1.0) - rng.uniform(0, P, 100000)
     assert d1.max() < d2.min()  # disjoint supports
-    # a mask uniform over the ring (here mod P after scaling) would hide x mod P completely
+    # A mask uniform over the ring (here mod P) hides x mod P completely.
     k = 16
     xs = np.array([0, 5, 2**k - 1], dtype=np.int64)
     tr = rng.integers(0, 2**k, (3, 100000))
@@ -457,9 +461,9 @@ def test_one_period_mask_leaks_input_range():
     reason="SHAFT clone not present (run baselines/shaft/setup.sh)",
 )
 def test_upstream_shaft_ttp_one_hot_pair_is_inconsistent():
-    """Upstream SHAFT's TTP one-hot pair: each party reduces its PRSS share of r mod vocab locally,
-    the dealer reduces the *sum* mod vocab, so the parties' r and the dealer's one_hot(r) disagree and
-    the private embedding returns wrong rows (observed: garbage logits with --provider TTP)."""
+    """Upstream SHAFT's TTP one-hot pair: each party reduces its PRSS share
+    of r mod vocab locally, while the dealer reduces the *sum* mod vocab, so
+    the parties' r and dealer's one_hot(r) disagree (wrong embedding rows)."""
     ttp = open(os.path.join(SHAFT, "mpc", "provider", "ttp_provider.py")).read()
     client = ttp[
         ttp.index(
@@ -467,8 +471,8 @@ def test_upstream_shaft_ttp_one_hot_pair_is_inconsistent():
         ) :
     ]
     assert (
-        "generate_random_ring_element(size, generator=generator, device=device) % length"
-        in client[:600]
+        "generate_random_ring_element("
+        "size, generator=generator, device=device) % length" in client[:600]
     )
     assert "r = self._get_additive_PRSS(size) % length" in ttp
     rng = np.random.default_rng(0)
@@ -480,10 +484,11 @@ def test_upstream_shaft_ttp_one_hot_pair_is_inconsistent():
 
 
 def test_crypten_inv_sqrt_nr_domain():
-    """SHAFT/CrypTen LayerNorm: inv_sqrt by 5 NR steps from y0 = 2.2 exp(-x/2 - 0.2) + 0.2 - x/1024.
-    textattack BERT-base LayerNorm inputs have variances in [2.4e-3, 1.5e3] (SST-2 head-4), but the
-    iteration diverges above ~250 and is 35% low at 2.4e-3, which is why the official SHAFT artifact
-    produces garbage logits on this checkpoint (PriX's CrypTen/SHAFT emulation uses a range-extended LN)."""
+    """SHAFT/CrypTen LayerNorm: inv_sqrt by 5 NR steps from
+    y0 = 2.2 exp(-x/2 - 0.2) + 0.2 - x/1024. textattack BERT-base LayerNorm
+    inputs have variances in [2.4e-3, 1.5e3] (SST-2 head-4), but the iteration
+    diverges above ~250 and is 35% low at 2.4e-3, which is why the official
+    SHAFT artifact produces garbage logits (PriX uses range-extended LN)."""
     import math
 
     def nr(x, iters=5):

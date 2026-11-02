@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Secure top-k, MLA attention and mixture of experts (DeepSeek-V3 / Kimi K2 / Moonlight)."""
+"""Secure top-k, MLA attention, and mixture of experts."""
 
 import functools
 import unittest
@@ -58,7 +58,8 @@ class TestTopK(unittest.TestCase):
                     np.testing.assert_array_equal(
                         np.round(m), ref, err_msg=f"{mode}/{method}/k={k}"
                     )
-                else:  # argmax breaks ties at random: check the count and that the chosen are maximal
+                else:
+                    # argmax breaks ties at random: check count and maxima.
                     mr = np.round(m)
                     np.testing.assert_array_equal(
                         mr.sum(-1),
@@ -82,9 +83,9 @@ def _block(cfg_kw, layer, seed=0):
     import jax.numpy as jnp
 
     from examples.llms.models import moe
-    import prix.nn.module as M
+    import prix.nn.module as mod
 
-    M._PARAM_KEY = None
+    mod._PARAM_KEY = None
     c = moe.tiny(**cfg_kw)
     blk = moe.MoEBlock(c, layer=layer)
     if (
@@ -184,7 +185,7 @@ def _grad_party():
     c = np.random.default_rng(5).uniform(-1, 1, size=x.shape).astype(np.float32)
 
     def f(params):
-        for (m, k), v in zip(slots, params):
+        for (m, k), v in zip(slots, params, strict=True):
             m._parameters[k] = v
         return jnp.sum(blk(jnp.asarray(x, jnp.float64)) * c)
 
@@ -192,11 +193,12 @@ def _grad_party():
         np.asarray(g)
         for g in jax.grad(f)([p.astype(jnp.float64) for p in plain])
     ]
-    for (m, k), v in zip(slots, plain):
+    for (m, k), v in zip(slots, plain, strict=True):
         m._parameters[k] = v
     blk.encrypt(src=0).train()
     (blk(prix.array(x, src=1)) * c).sum().backward()
-    # The expert-bias only moves the (non-differentiable) top-k choice, so it gets no gradient.
+    # The expert-bias only moves the (non-differentiable) top-k choice, so it
+    # gets no gradient.
     got = [
         None
         if m._parameters[k].grad is None
@@ -209,7 +211,7 @@ def _grad_party():
 class TestMoEGradients(unittest.TestCase):
     def test_gradients_match_jax(self):
         names, got, ref = _run(_grad_party)
-        for n, g, r in zip(names, got, ref):
+        for n, g, r in zip(names, got, ref, strict=True):
             if g is None:
                 self.assertEqual(float(np.abs(r).max()), 0.0, n)
                 continue

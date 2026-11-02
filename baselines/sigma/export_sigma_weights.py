@@ -1,34 +1,40 @@
 #!/usr/bin/env python3
-"""Export a Hugging Face BERT-base checkpoint (and a GLUE subset's input embeddings) to SIGMA's format.
+r"""Export a Hugging Face BERT-base checkpoint to SIGMA's binary format.
 
-SIGMA (GPU-MPC/experiments/sigma) builds its BERT in sytorch (``bert.h``) and, as released, runs it
-on all-zero weights and an all-zero input (``net->zero()``, ``input.zero()`` in ``sigma.cu``): the
-artifact measures latency/communication only.  sytorch can load real weights with
-``SytorchModule::load(file)`` (``ext/sytorch/include/sytorch/module.h``): a flat little-endian
-float32 file consumed in *execution order*:
+SIGMA (GPU-MPC/experiments/sigma) builds its BERT in sytorch (``bert.h``) and,
+as released, runs it on all-zero weights and an all-zero input
+(``net->zero()``, ``input.zero()`` in ``sigma.cu``): the artifact measures
+latency/communication only.  sytorch can load real weights with
+``SytorchModule::load(file)`` (``ext/sytorch/include/sytorch/module.h``): a flat
+little-endian float32 file consumed in *execution order*:
 
   [CORRECTNESS=1 only] embedding LayerNorm      A=gamma[768], B=beta[768]
   per layer l = 0..11:
-    _MHADummy  (qkvconcat)  wQKV[768, 2304] = [Wq^T | Wk^T | Wv^T] (row-major, x @ W), bQKV[2304],
+    _MHADummy  (qkvconcat)  wQKV[768, 2304] = [Wq^T | Wk^T | Wv^T]
+                            (row-major, x @ W), bQKV[2304],
                             wProj[768, 768] = Wo^T, bProj[768]
     LayerNorm  ln0          gamma, beta          (attention.output.LayerNorm)
     FC  up                  W1^T [768, 3072], b1 (intermediate.dense)
     FC  down                W2^T [3072, 768], b2 (output.dense)
     LayerNorm  ln1          gamma, beta          (output.LayerNorm)
 
-Weights are encoded by sytorch as ``T(w * 2^scale)``, biases as ``T(b * 2^(2*scale))`` with
-SIGMA's ``scale = 12`` and ``bw = 50`` for bert-base.
+Weights are encoded by sytorch as ``T(w * 2^scale)``, biases as
+``T(b * 2^(2*scale))`` with SIGMA's ``scale = 12`` and ``bw = 50`` for
+bert-base.
 
-GPUBERT ends at the last LayerNorm: there is no pooler/classifier in MPC and **no attention
-mask** (``attnMask = "none"``), so padded positions are attended to.  This script therefore also
-writes ``head.npz`` (pooler + classifier, applied in plaintext to the revealed CLS state) and the
-input embeddings ``word + position + token_type`` (what ``CORRECTNESS=1`` feeds to the embedding
-LayerNorm).  ``--verify`` re-implements the sytorch layout in numpy (float64, no fixed point),
-runs it on the exported files and compares with the Hugging Face model evaluated with an all-ones
-attention mask (the only semantics SIGMA's BERT supports); it checks the export, not SIGMA itself.
+GPUBERT ends at the last LayerNorm: there is no pooler/classifier in MPC and
+**no attention mask** (``attnMask = "none"``), so padded positions are attended
+to.  This script therefore also writes ``head.npz`` (pooler + classifier,
+applied in plaintext to the revealed CLS state) and the input embeddings
+``word + position + token_type`` (what ``CORRECTNESS=1`` feeds to the embedding
+LayerNorm).  ``--verify`` re-implements the sytorch layout in numpy (float64,
+no fixed point), runs it on the exported files and compares with the Hugging
+Face model evaluated with an all-ones attention mask (the only semantics SIGMA's
+BERT supports); it checks the export, not SIGMA itself.
 
 Usage (any venv with torch + transformers, e.g. PriX's):
-  python baselines/sigma/export_sigma_weights.py --subset sst2_head_n4 --seq-len 128 --verify
+  python baselines/sigma/export_sigma_weights.py \
+      --subset sst2_head_n4 --seq-len 128 --verify
 """
 
 import argparse
@@ -52,60 +58,79 @@ SIGMA_BW = 50
 
 
 def sytorch_layout(sd, n_layers=12, with_emb_ln=True):
-    """List of (name, float32 array) in sytorch load() order (see module docstring)."""
-    g = lambda k: np.asarray(sd[k], dtype=np.float32)  # noqa: E731
+    """Return (name, float32 array) pairs in sytorch load() order."""
+
+    def get_f32(k):
+        return np.asarray(sd[k], dtype=np.float32)
+
     out = []
     if with_emb_ln:
         out += [
-            ("emb_ln.A", g("bert.embeddings.LayerNorm.weight")),
-            ("emb_ln.B", g("bert.embeddings.LayerNorm.bias")),
+            ("emb_ln.A", get_f32("bert.embeddings.LayerNorm.weight")),
+            ("emb_ln.B", get_f32("bert.embeddings.LayerNorm.bias")),
         ]
-    for l in range(n_layers):
-        p = f"bert.encoder.layer.{l}."
+    for layer_idx in range(n_layers):
+        p = f"bert.encoder.layer.{layer_idx}."
         wq, wk, wv = (
-            g(p + f"attention.self.{n}.weight").T
+            get_f32(p + f"attention.self.{n}.weight").T
             for n in ("query", "key", "value")
         )
         bq, bk, bv = (
-            g(p + f"attention.self.{n}.bias") for n in ("query", "key", "value")
+            get_f32(p + f"attention.self.{n}.bias")
+            for n in ("query", "key", "value")
         )
         out += [
-            (f"l{l}.mha.wQKV", np.concatenate([wq, wk, wv], axis=1)),
-            (f"l{l}.mha.bQKV", np.concatenate([bq, bk, bv])),
-            (f"l{l}.mha.wProj", g(p + "attention.output.dense.weight").T),
-            (f"l{l}.mha.bProj", g(p + "attention.output.dense.bias")),
-            (f"l{l}.ln0.A", g(p + "attention.output.LayerNorm.weight")),
-            (f"l{l}.ln0.B", g(p + "attention.output.LayerNorm.bias")),
-            (f"l{l}.ffn.up.W", g(p + "intermediate.dense.weight").T),
-            (f"l{l}.ffn.up.b", g(p + "intermediate.dense.bias")),
-            (f"l{l}.ffn.down.W", g(p + "output.dense.weight").T),
-            (f"l{l}.ffn.down.b", g(p + "output.dense.bias")),
-            (f"l{l}.ln1.A", g(p + "output.LayerNorm.weight")),
-            (f"l{l}.ln1.B", g(p + "output.LayerNorm.bias")),
+            (f"l{layer_idx}.mha.wQKV", np.concatenate([wq, wk, wv], axis=1)),
+            (f"l{layer_idx}.mha.bQKV", np.concatenate([bq, bk, bv])),
+            (
+                f"l{layer_idx}.mha.wProj",
+                get_f32(p + "attention.output.dense.weight").T,
+            ),
+            (
+                f"l{layer_idx}.mha.bProj",
+                get_f32(p + "attention.output.dense.bias"),
+            ),
+            (
+                f"l{layer_idx}.ln0.A",
+                get_f32(p + "attention.output.LayerNorm.weight"),
+            ),
+            (
+                f"l{layer_idx}.ln0.B",
+                get_f32(p + "attention.output.LayerNorm.bias"),
+            ),
+            (
+                f"l{layer_idx}.ffn.up.W",
+                get_f32(p + "intermediate.dense.weight").T,
+            ),
+            (f"l{layer_idx}.ffn.up.b", get_f32(p + "intermediate.dense.bias")),
+            (f"l{layer_idx}.ffn.down.W", get_f32(p + "output.dense.weight").T),
+            (f"l{layer_idx}.ffn.down.b", get_f32(p + "output.dense.bias")),
+            (f"l{layer_idx}.ln1.A", get_f32(p + "output.LayerNorm.weight")),
+            (f"l{layer_idx}.ln1.B", get_f32(p + "output.LayerNorm.bias")),
         ]
     return out
 
 
 def read_layout(path, n_layers=12, d=768, ff=3072, with_emb_ln=True):
-    """Inverse of sytorch_layout from the flat file (used by --verify and the tests)."""
+    """Read back sytorch_layout tensors from a flat little-endian file."""
     flat = np.fromfile(path, dtype="<f4")
     shapes = []
     if with_emb_ln:
         shapes += [("emb_ln.A", (d,)), ("emb_ln.B", (d,))]
-    for l in range(n_layers):
+    for layer_idx in range(n_layers):
         shapes += [
-            (f"l{l}.mha.wQKV", (d, 3 * d)),
-            (f"l{l}.mha.bQKV", (3 * d,)),
-            (f"l{l}.mha.wProj", (d, d)),
-            (f"l{l}.mha.bProj", (d,)),
-            (f"l{l}.ln0.A", (d,)),
-            (f"l{l}.ln0.B", (d,)),
-            (f"l{l}.ffn.up.W", (d, ff)),
-            (f"l{l}.ffn.up.b", (ff,)),
-            (f"l{l}.ffn.down.W", (ff, d)),
-            (f"l{l}.ffn.down.b", (d,)),
-            (f"l{l}.ln1.A", (d,)),
-            (f"l{l}.ln1.B", (d,)),
+            (f"l{layer_idx}.mha.wQKV", (d, 3 * d)),
+            (f"l{layer_idx}.mha.bQKV", (3 * d,)),
+            (f"l{layer_idx}.mha.wProj", (d, d)),
+            (f"l{layer_idx}.mha.bProj", (d,)),
+            (f"l{layer_idx}.ln0.A", (d,)),
+            (f"l{layer_idx}.ln0.B", (d,)),
+            (f"l{layer_idx}.ffn.up.W", (d, ff)),
+            (f"l{layer_idx}.ffn.up.b", (ff,)),
+            (f"l{layer_idx}.ffn.down.W", (ff, d)),
+            (f"l{layer_idx}.ffn.down.b", (d,)),
+            (f"l{layer_idx}.ln1.A", (d,)),
+            (f"l{layer_idx}.ln1.B", (d,)),
         ]
     out, i = {}, 0
     for name, shp in shapes:
@@ -118,12 +143,14 @@ def read_layout(path, n_layers=12, d=768, ff=3072, with_emb_ln=True):
 
 
 def _ln(x, a, b, eps=1e-12):
+    """Apply LayerNorm over the last axis."""
     mu = x.mean(-1, keepdims=True)
     var = ((x - mu) ** 2).mean(-1, keepdims=True)
     return (x - mu) / np.sqrt(var + eps) * a + b
 
 
 def _gelu(x):
+    """Compute exact Gaussian Error Linear Unit."""
     from math import sqrt
 
     from scipy.special import erf  # noqa: WPS433
@@ -132,12 +159,12 @@ def _gelu(x):
 
 
 def sigma_bert_forward(w, x_emb, n_layers=12, n_heads=12):
-    """Float reference of GPUBERT(CORRECTNESS=1) on one sequence x_emb[L, d] (no attention mask)."""
+    """Run float reference of GPUBERT(CORRECTNESS=1) on x_emb[L, d]."""
     h = _ln(x_emb, w["emb_ln.A"], w["emb_ln.B"])
     L, d = h.shape
     dh = d // n_heads
-    for l in range(n_layers):
-        qkv = h @ w[f"l{l}.mha.wQKV"] + w[f"l{l}.mha.bQKV"]
+    for layer_idx in range(n_layers):
+        qkv = h @ w[f"l{layer_idx}.mha.wQKV"] + w[f"l{layer_idx}.mha.bQKV"]
         q, k, v = (
             qkv[:, i * d : (i + 1) * d]
             .reshape(L, n_heads, dh)
@@ -148,23 +175,25 @@ def sigma_bert_forward(w, x_emb, n_layers=12, n_heads=12):
         s = np.exp(s - s.max(-1, keepdims=True))
         s /= s.sum(-1, keepdims=True)
         att = (s @ v).transpose(1, 0, 2).reshape(L, d)
-        a = att @ w[f"l{l}.mha.wProj"] + w[f"l{l}.mha.bProj"]
-        h = _ln(a + h, w[f"l{l}.ln0.A"], w[f"l{l}.ln0.B"])
+        a = att @ w[f"l{layer_idx}.mha.wProj"] + w[f"l{layer_idx}.mha.bProj"]
+        h = _ln(a + h, w[f"l{layer_idx}.ln0.A"], w[f"l{layer_idx}.ln0.B"])
         f = (
-            _gelu(h @ w[f"l{l}.ffn.up.W"] + w[f"l{l}.ffn.up.b"])
-            @ w[f"l{l}.ffn.down.W"]
-            + w[f"l{l}.ffn.down.b"]
+            _gelu(h @ w[f"l{layer_idx}.ffn.up.W"] + w[f"l{layer_idx}.ffn.up.b"])
+            @ w[f"l{layer_idx}.ffn.down.W"]
+            + w[f"l{layer_idx}.ffn.down.b"]
         )
-        h = _ln(f + h, w[f"l{l}.ln1.A"], w[f"l{l}.ln1.B"])
+        h = _ln(f + h, w[f"l{layer_idx}.ln1.A"], w[f"l{layer_idx}.ln1.B"])
     return h
 
 
 def head_logits(head, h_cls):
+    """Apply pooler and classification head to the CLS hidden state."""
     pooled = np.tanh(h_cls @ head["pooler_W"] + head["pooler_b"])
     return pooled @ head["cls_W"] + head["cls_b"]
 
 
 def main(argv=None):
+    """Parse CLI arguments, export SIGMA weights, and optionally verify."""
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -245,9 +274,8 @@ def main(argv=None):
             .numpy()
             .astype("<f4")
         )
-    raw.tofile(
-        os.path.join(out_dir, "inputs.dat")
-    )  # [n, L, 768] float32, one sequence per SIGMA run
+    # [n, L, 768] float32, one sequence per SIGMA run
+    raw.tofile(os.path.join(out_dir, "inputs.dat"))
     np.save(os.path.join(out_dir, "attention_mask.npy"), am)
 
     meta = {
@@ -267,13 +295,18 @@ def main(argv=None):
         "token_digest_ok": bool(tok_ok),
         "label_perm": gt.GLUE_MODELS[model_name][3],
         "pad_fraction": float(1 - am.mean()),
-        "caveat": "SIGMA's BERT has no attention mask; padded positions are attended to.",
+        "caveat": (
+            "SIGMA's BERT has no attention mask; "
+            "padded positions are attended to."
+        ),
     }
     with open(os.path.join(out_dir, "meta.json"), "w") as f:
         json.dump(meta, f, indent=1)
+    size_mib = os.path.getsize(wpath) / 2**20
     print(
-        f"[sigma-export] {wpath}: {meta['n_floats']} floats ({os.path.getsize(wpath) / 2**20:.1f} MiB); "
-        f"inputs {raw.shape}; pad fraction {meta['pad_fraction']:.2f}"
+        f"[sigma-export] {wpath}: {meta['n_floats']} floats "
+        f"({size_mib:.1f} MiB); inputs {raw.shape}; "
+        f"pad fraction {meta['pad_fraction']:.2f}"
     )
 
     if args.verify:
@@ -304,7 +337,8 @@ def main(argv=None):
             )
             agree += int(np.argmax(lg) == np.argmax(ref))
         print(
-            f"[sigma-export] verify on {k} examples: max rel logit err {max(errs):.2e}, argmax agreement {agree}/{k}"
+            f"[sigma-export] verify on {k} examples: "
+            f"max rel logit err {max(errs):.2e}, argmax agreement {agree}/{k}"
         )
         meta["verify"] = {"k": k, "max_rel_err": max(errs), "agree": agree}
         with open(os.path.join(out_dir, "meta.json"), "w") as f:

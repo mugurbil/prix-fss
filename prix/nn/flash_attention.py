@@ -5,33 +5,34 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-r"""FlashAttention-Style Tiled Online Softmax (`tiled_online_softmax`, `FlashMultiheadAttention`)
-and Cross-Branch Wire Coalescing (`coalesced_linear`) for PriX.
+r"""FlashAttention-style tiled online softmax and cross-branch wire coalescing.
+
+Implements `tiled_online_softmax`, `FlashMultiheadAttention`, and
+`coalesced_linear` for PriX:
 
 1. `tiled_online_softmax` & `FlashMultiheadAttention`:
-   Evaluates attention in key/value blocks of size `block_size` using the online softmax
-   recurrence:
+   Evaluates attention in key/value blocks of size `block_size` using the online
+   softmax recurrence:
      m_new = max(m_old, m_block)
      alpha = exp(m_old - m_new)
      p_blk = exp(scores_block - m_new)
      l_new = l_old * alpha + sum(p_blk)
      acc_new = acc_old * alpha + p_blk @ v_block
-   This bounds peak FSS comparison / exponential key memory to $O(B \cdot H \cdot T \cdot B_c)$
-   instead of $O(B \cdot H \cdot T^2)$.
+   This bounds peak FSS comparison / exponential key memory to
+   $O(B \cdot H \cdot T \cdot B_c)$ instead of $O(B \cdot H \cdot T^2)$.
 2. `coalesced_linear(x, layers)`:
-   Evaluates multiple parallel `nn.Linear` projections that share the same input `x` (such as
-   `[q_proj, k_proj, v_proj]` or `[gate_proj, up_proj]`) via a single concatenated weight matrix,
-   opening `x - a` only once instead of $M$ times.
+   Evaluates multiple parallel `nn.Linear` projections that share the same input
+   `x` (such as `[q_proj, k_proj, v_proj]` or `[gate_proj, up_proj]`) via a
+   single concatenated weight matrix, opening `x - a` only once instead of $M$
+   times.
 """
-
-import math
 
 import jax
 import jax.numpy as jnp
 
 import prix
 from prix.nn.module import Linear
-from prix.nn.module import Module
+from prix.nn.module import Module as Module
 from prix.nn.module import MultiheadAttention
 from prix.nn.module import causal_mask_value
 
@@ -41,8 +42,10 @@ def _is_private(x):
 
 
 def tiled_online_softmax(scores, block_size: int = 64, mask=None):
-    """Computes `softmax(scores, dim=-1)` over `(..., T_q, T_k)` by tiling the last dimension
-    into blocks of size `block_size` using the online softmax recurrence.
+    """Computes `softmax(scores, dim=-1)` over `(..., T_q, T_k)` by tiling.
+
+    Tiles the last dimension into blocks of size `block_size` using the online
+    softmax recurrence.
     """
     t_k = int(scores.shape[-1])
     block_size = max(1, int(block_size))
@@ -128,9 +131,10 @@ def tiled_online_softmax(scores, block_size: int = 64, mask=None):
 
 
 def coalesced_linear(x, layers):
-    """Evaluates a sequence of `nn.Linear` layers `[L_1, ..., L_m]` that all take the same
-    input tensor `x` `(..., in_features)` by fusing their weights along `out_features`.
-    In MPC, this opens `x - a` once instead of `m` times.
+    """Evaluates parallel `nn.Linear` layers sharing the same input `x`.
+
+    Fuses weights of `[L_1, ..., L_m]` (each taking `(..., in_features)`) along
+    `out_features`. In MPC, this opens `x - a` once instead of `m` times.
     """
     layers = list(layers)
     if len(layers) == 1:
@@ -166,7 +170,7 @@ def coalesced_linear(x, layers):
 
     outs = []
     offset = 0
-    for layer, sz in zip(layers, sizes):
+    for layer, sz in zip(layers, sizes, strict=True):
         part = y_all[..., offset : offset + sz]
         if "bias" in layer._parameters and layer.bias is not None:
             part = part + layer.bias
@@ -176,8 +180,10 @@ def coalesced_linear(x, layers):
 
 
 class FlashMultiheadAttention(MultiheadAttention):
-    """Multi-head attention using `coalesced_linear` for Q/K/V projections (1 input opening instead
-    of 3) and block-tiled online attention over key/value chunks of size `block_size`.
+    """Multi-head attention with `coalesced_linear` and tiled online softmax.
+
+    Uses `coalesced_linear` for Q/K/V projections (1 input opening instead of 3)
+    and block-tiled online attention over key/value chunks of size `block_size`.
     """
 
     def __init__(
@@ -199,6 +205,7 @@ class FlashMultiheadAttention(MultiheadAttention):
         self.block_size = max(1, int(block_size))
 
     def forward(self, query, key=None, value=None, attn_mask=None):
+        """Computes multi-head attention over `(query, key, value)`."""
         same_qkv = key is None and value is None
         key = query if key is None else key
         value = key if value is None else value

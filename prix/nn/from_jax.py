@@ -5,37 +5,46 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""`prix.nn.from_jax`: run a JAX model (plain JAX, Flax, Equinox, Haiku, ...) privately.
+"""`prix.nn.from_jax`: run a JAX model privately.
 
-    apply = lambda params, x: flax_module.apply(params, x)          # any (params, *inputs) -> outputs
+    apply = lambda params, x: flax_module.apply(params, x)
     model = prix.nn.from_jax(apply, params, example_x).encrypt(src=0)
     y = model(prix.array(x, src=1))
 
-The function is traced once with `jax.make_jaxpr` on the example inputs, which gives the model as a
-list of JAX primitives (independent of the library that built it). Every leaf of `params` becomes
-a parameter of the returned `prix.nn.Module` (secret-shared by `.encrypt()`, trainable after
-`.train()`); arrays the function closes over are treated as weights too, unless
-`private_consts=False`. Each primitive is then evaluated with the matching PriX operation:
+The function is traced once with `jax.make_jaxpr` on the example inputs,
+which gives the model as a list of JAX primitives (independent of the library
+that built it). Every leaf of `params` becomes a parameter of the returned
+`prix.nn.Module` (secret-shared by `.encrypt()`, trainable after `.train()`);
+arrays the function closes over are treated as weights too, unless
+`private_consts=False`. Each primitive is then evaluated with the matching PriX
+operation:
 
-  - arithmetic: add, sub, mul, div, neg, integer_pow, square, max / min (ReLU patterns),
-    dot_general (any contraction and batch dimensions), conv_general_dilated (any layout);
-  - nonlinear: exp, log, logistic, tanh, erf, erfc, rsqrt, sqrt, comparisons, select_n;
-  - reductions: reduce_sum, reduce_max, reduce_min (secure max), cumsum, argmax-free softmax;
-  - structure: reshape, transpose, broadcast_in_dim, squeeze, expand_dims, concatenate, slice,
-    pad, rev, gather / dynamic_slice with public indices, convert_element_type, stop_gradient;
-  - calls: jit / pjit / closed_call / custom_jvp_call / custom_vjp_call are evaluated recursively;
-    jax.nn.relu / silu / sigmoid / gelu are recognised by name and use PriX's own approximations.
+  - arithmetic: add, sub, mul, div, neg, integer_pow, square, max / min (ReLU
+    patterns), dot_general (any contraction and batch dimensions),
+    conv_general_dilated (any layout);
+  - nonlinear: exp, log, logistic, tanh, erf, erfc, rsqrt, sqrt, comparisons,
+    select_n;
+  - reductions: reduce_sum, reduce_max, reduce_min (secure max), cumsum,
+    argmax-free softmax;
+  - structure: reshape, transpose, broadcast_in_dim, squeeze, expand_dims,
+    concatenate, slice, pad, rev, gather / dynamic_slice with public indices,
+    convert_element_type, stop_gradient;
+  - calls: jit / pjit / closed_call / custom_jvp_call / custom_vjp_call are
+    evaluated recursively; jax.nn.relu / silu / sigmoid / gelu are recognised by
+    name and use PriX's own approximations.
 
-Computations on public values only (shapes, index arithmetic, constants) run as ordinary JAX.
-Unsupported primitives raise NotImplementedError naming the primitive, so a model is either
-converted faithfully or not at all. Shapes are fixed by the example inputs.
+Computations on public values only (shapes, index arithmetic, constants) run
+as ordinary JAX. Unsupported primitives raise NotImplementedError naming the
+primitive, so a model is either converted faithfully or not at all. Shapes are
+fixed by the example inputs.
 
-Written-out softmax (`jax.nn.softmax`) and exact GeLU are recognised and evaluated as PriX's own
-softmax / GeLU. Masking constants (-inf, finfo.min, ...) are replaced by the mode's safe mask
-value. Limits: a bare `exp` of positive inputs follows each mode's `exp` (the LUT presets tabulate
-x <= 0 only), `jax.nn.gelu(approximate=True)` is evaluated as exact GeLU (they differ by <= 3e-4),
-and SHAFT's ODE softmax only honours masks passed through `prix.Array.softmax(mask=...)`, which
-traced `where`-masks are not.
+Written-out softmax (`jax.nn.softmax`) and exact GeLU are recognised and
+evaluated as PriX's own softmax / GeLU. Masking constants (-inf, finfo.min,
+...) are replaced by the mode's safe mask value. Limits: a bare `exp` of
+positive inputs follows each mode's `exp` (the LUT presets tabulate x <= 0
+only), `jax.nn.gelu(approximate=True)` is evaluated as exact GeLU (they differ
+by <= 3e-4), and SHAFT's ODE softmax only honours masks passed through
+`prix.Array.softmax(mask=...)`, which traced `where`-masks are not.
 """
 
 import jax
@@ -44,7 +53,7 @@ import numpy as np
 
 import prix
 
-from . import module as M
+from . import module as nn_module
 
 __all__ = ["from_jax"]
 
@@ -57,9 +66,11 @@ _MASK_THRESHOLD = -1e3
 
 
 def _public_value(c):
-    """Public constants as fixed-point-safe values: non-finite or huge negatives (masking idioms
-    such as -inf, finfo.min, big_neg) become the mode's safe mask value; other huge magnitudes
-    are rejected rather than silently wrapping the ring.
+    """Convert public constants to fixed-point-safe values.
+
+    Non-finite or huge negatives (masking idioms such as -inf, finfo.min,
+    big_neg) become the mode's safe mask value; other huge magnitudes are
+    rejected rather than silently wrapping the ring.
     """
     if isinstance(c, (int, float, np.number, np.ndarray)) or hasattr(
         c, "dtype"
@@ -83,7 +94,7 @@ def _public_value(c):
 
 
 def _swap_left(a, b):
-    """For commutative ops: (secret, other) order so that Array operators are used."""
+    """Put secret operand first for commutative ops so Array ops are used."""
     return (b, a) if (not _private(a) and _private(b)) else (a, b)
 
 
@@ -114,7 +125,7 @@ def _relu(x):
 
 
 def _max(a, b):
-    """max(a, b); max(x, c) with a public scalar c is c + relu(x - c) (ReLU for c = 0)."""
+    """Compute max(a, b); for public scalar c, uses c + relu(x - c)."""
     if not _private(a) and not _private(b):
         return jnp.maximum(a, b)
     x, c = (a, b) if _private(a) else (b, a)
@@ -250,9 +261,12 @@ def _reshape(x, new_sizes, dimensions=None, **_):
 
 def _slice(x, start_indices, limit_indices, strides=None, **_):
     idx = tuple(
-        slice(s, l, st)
-        for s, l, st in zip(
-            start_indices, limit_indices, strides or [1] * len(start_indices)
+        slice(s, lim, st)
+        for s, lim, st in zip(
+            start_indices,
+            limit_indices,
+            strides or [1] * len(start_indices),
+            strict=True,
         )
     )
     return x[idx]
@@ -274,7 +288,7 @@ def _concatenate(*xs, dimension, **_):
 
 
 def _share_bind(prim, x, *rest, **params):
-    """Index-only primitives (gather, dynamic_slice, rev, pad with 0) act on each share directly."""
+    """Apply index-only primitives (gather, dynamic_slice, rev, pad)."""
     out = x.shallow_copy()
     if "fill_value" in params:
         params = dict(params, fill_value=0)
@@ -371,7 +385,8 @@ _UNARY = {
     "sign": lambda x: x.sign(),
 }
 
-_NAMED = {  # jit / custom_jvp names of jax.nn functions evaluated with PriX's approximations
+# jit / custom_jvp names of jax.nn functions evaluated with PriX approximations
+_NAMED = {
     "relu": lambda x: x.relu(),
     "silu": lambda x: x.silu(),
     "swish": lambda x: x.silu(),
@@ -406,10 +421,13 @@ def _is_const(v, value, tol=1e-6):
 
 
 def _gelu_patterns(jaxpr):
-    """Finds exact GeLU written out by jax.nn.gelu(approximate=False):
-        0.5 h * erfc(-h * 1/sqrt(2))     or     0.5 h * (1 + erf(h * 1/sqrt(2)))
-    Returns {index of the final mul: (h var, indices of the eqns it subsumes)} so that the whole
-    expression is evaluated as one PriX GeLU (each mode's tuned approximation) instead of erf.
+    """Find exact GeLU written out by `jax.nn.gelu(approximate=False)`.
+
+    Matches:
+        0.5 h * erfc(-h * 1/sqrt(2))  or  0.5 h * (1 + erf(h * 1/sqrt(2)))
+
+    Returns `{index of final mul: (h var, indices of subsumed eqns)}` so the
+    whole expression is evaluated as one PriX GeLU instead of erf.
     """
     prod, uses = {}, {}
     for i, e in enumerate(jaxpr.eqns):
@@ -476,7 +494,7 @@ def _gelu_patterns(jaxpr):
                     ]
             if inner:
                 inner.append(prod[half])
-                # Skip the subsumed eqns only if nothing else uses their outputs.
+                # Skip subsumed eqns only if nothing else uses their outputs.
                 skip = [
                     j
                     for j in inner
@@ -488,10 +506,15 @@ def _gelu_patterns(jaxpr):
 
 
 def _softmax_patterns(jaxpr):
-    """Finds jax.nn.softmax written out as primitives,
-        e = exp(x - stop_gradient(broadcast(max(-inf?, reduce_max(x, axis)))));  e / broadcast(reduce_sum(e, axis))
-    so that it is evaluated as PriX's softmax (range-widened reciprocal, mode-specific method)
-    instead of a generic max / exp / reciprocal. Returns {div index: (x var, axis, skipped indices)}.
+    """Find `jax.nn.softmax` written out as primitives.
+
+    Matches:
+        e = exp(x - stop_gradient(broadcast(max(-inf?, reduce_max(x, axis)))))
+        e / broadcast(reduce_sum(e, axis))
+
+    Evaluates as PriX's softmax (range-widened reciprocal, mode-specific
+    method) instead of a generic max / exp / reciprocal. Returns
+    `{div index: (x var, axis, skipped indices)}`.
     """
     prod, consumers = {}, {}
     for i, e in enumerate(jaxpr.eqns):
@@ -503,7 +526,7 @@ def _softmax_patterns(jaxpr):
     outs = {v for v in jaxpr.outvars if not _lit(v)}
 
     def src(v, *names):
-        """Follows v back through the given unary primitives; returns (var, visited eqn indices)."""
+        """Follow v back through unary primitives; return (var, visited)."""
         seen = []
         while (
             not _lit(v)
@@ -588,9 +611,9 @@ def _eval_jaxpr(jaxpr, consts, args):
             return v.val
         return env[v]
 
-    for v, c in zip(jaxpr.constvars, consts):
+    for v, c in zip(jaxpr.constvars, consts, strict=True):
         env[v] = c
-    for v, a in zip(jaxpr.invars, args):
+    for v, a in zip(jaxpr.invars, args, strict=True):
         env[v] = a
     for i, eqn in enumerate(jaxpr.eqns):
         if i in fused and _private(env.get(fused[i][0])):
@@ -602,7 +625,7 @@ def _eval_jaxpr(jaxpr, consts, args):
         outs = _eval_eqn(eqn, ins)
         if not eqn.primitive.multiple_results:
             outs = [outs]
-        for v, o in zip(eqn.outvars, outs):
+        for v, o in zip(eqn.outvars, outs, strict=True):
             env[v] = o
     return [read(v) for v in jaxpr.outvars]
 
@@ -718,7 +741,7 @@ def _eval_eqn(eqn, ins):
     )
 
 
-class JaxGraphModule(M.Module):
+class JaxGraphModule(nn_module.Module):
     """A PriX module that evaluates a traced JAX function (see `from_jax`)."""
 
     def __init__(
@@ -766,10 +789,12 @@ class JaxGraphModule(M.Module):
 
 
 def from_jax(fn, params, *example_inputs, private_consts=True):
-    """Converts `fn(params, *inputs)` (any JAX function: Flax `module.apply`, an Equinox model call,
-    a Haiku `apply`, plain JAX) into a PriX module whose parameters are the leaves of `params`.
-    Call `.encrypt(src=...)` on the result, then apply it to prix.Arrays shaped like
-    `example_inputs`.
+    """Convert `fn(params, *inputs)` into a PriX module.
+
+    Accepts any JAX function (Flax `module.apply`, an Equinox model call, a
+    Haiku `apply`, plain JAX) whose parameters are the leaves of `params`.
+    Call `.encrypt(src=...)` on the result, then apply it to `prix.Array`s
+    shaped like `example_inputs`.
     """
     closed, out_shape = jax.make_jaxpr(fn, return_shape=True)(
         params, *example_inputs

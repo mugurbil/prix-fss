@@ -1,3 +1,5 @@
+"""Private Transformer and LLM model definitions for PriX examples."""
+
 from .bert import BertBase
 from .bert import BertBaseForSequenceClassification
 from .bert import BertLarge

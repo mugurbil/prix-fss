@@ -5,32 +5,44 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Offline phase with a real dealer (prix.dealer): what it costs to generate, ship and load the
-correlated randomness of one Transformer block, next to the online phase it enables.
+"""Offline phase with a real dealer (prix.dealer).
 
-For each protocol mode and block (2 parties, CPU), a dealer process generates `--n` bundles from
-the block's public trace and streams them over PriX's TCP transport; the parties then run the
-block online from the bundles. Reported per block (one inference):
+Measures what it costs to generate, ship, and load the correlated randomness of
+one Transformer block, next to the online phase it enables.
 
-  trace_s                 recording the public request trace (once per model and shape)
-  gen_s                   dealer time to generate all parties' material for one inference
-                          (each configuration runs one extra, unreported warm-up inference)
-  bundle_mb_1p            bytes actually shipped to ONE party (expanded material, pickle-free .npz)
-  key_mb_1p / _l128       the seed-compressed size a dealer could send instead (prix.provider
-                          accounting; lambda = 128 for FSS seeds), for comparison with SIGMA
-  setup_mb_1p             masked-weight setup shipped once per model (shares of b, |W| words)
+For each protocol mode and block (2 parties, CPU), a dealer process generates
+`--n` bundles from the block's public trace and streams them over PriX's TCP
+transport; the parties then run the block online from the bundles. Reported per
+block (one inference):
+
+  trace_s                 recording the public request trace (once per model and
+                          shape)
+  gen_s                   dealer time to generate all parties' material for one
+                          inference (each configuration runs one extra,
+                          unreported warm-up inference)
+  bundle_mb_1p            bytes actually shipped to ONE party (expanded
+                          material, pickle-free .npz)
+  key_mb_1p / _l128       the seed-compressed size a dealer could send instead
+                          (prix.provider accounting; lambda = 128 for FSS
+                          seeds), for comparison with SIGMA
+  setup_mb_1p             masked-weight setup shipped once per model (shares of
+                          b, |W| words)
   recv_s                  transfer + deserialization of one bundle at a party
-  prepare_s               local masked-weight conversion of one bundle (untimed online)
-  online_s, rounds, online_mb_1p   the online phase (replay), same protocol as --online-only
+  prepare_s               local masked-weight conversion of one bundle (untimed
+                          online)
+  online_s, rounds, online_mb_1p   the online phase (replay), same protocol as
+                                   --online-only
   mae                     block error vs. float64
 
-`--secure` (default) uses the cryptographic PRNGs a real dealer needs (cfg.mpc.prng="siphash24",
-cfg.mpc.fss_prg="chacha"); `--fast` measures SplitMix64 for comparison (not secure). Network
-settings (`--net local,lan,wan`) use `prix.run(network=...)` (the TCP transport's emulation), which
-applies to the dealer's transfer and the online phase alike.
+`--secure` (default) uses the cryptographic PRNGs a real dealer needs
+(cfg.mpc.prng="siphash24", cfg.mpc.fss_prg="chacha"); `--fast` measures
+SplitMix64 for comparison (not secure). Network settings (`--net
+local,lan,wan`) use `prix.run(network=...)` (the TCP transport's emulation),
+which applies to the dealer's transfer and the online phase alike.
 
 Usage:
-  python benchmarks/benchmark_dealer.py --modes default,sigma --models bert_base --n 3
+  python benchmarks/benchmark_dealer.py --modes default,sigma \
+    --models bert_base --n 3
 """
 
 import argparse
@@ -67,11 +79,12 @@ MODELS = {
     "gpt2_64": (768, 12, 3072, 64),
     "tiny": (64, 2, 256, 16),
 }
+# prix.run(network=...) profiles: lan 0.5 ms / 1 Gbit/s, wan 20 ms / 100 Mbit/s.
 NETS = (
     "local",
     "lan",
     "wan",
-)  # prix.run(network=...) profiles: lan 0.5 ms / 1 Gbit/s, wan 20 ms / 100 Mbit/s
+)
 SECURE = {"mpc.prng": "siphash24", "mpc.fss_prg": "chacha"}
 
 
@@ -93,7 +106,7 @@ def _trace_step(model):
 
 
 def _party(model, n):
-    import prix.dealer as D
+    import prix.dealer as dealer
     import prix.preprocessing as pp
 
     d, h, ffn, L = MODELS[model]
@@ -110,21 +123,20 @@ def _party(model, n):
     c = prix.comm.get()
     c.set_verbosity(True)  # rounds / bytes
     t0 = time.perf_counter()
-    setup = D.receive_setup()
+    setup = dealer.receive_setup()
     t_setup = time.perf_counter() - t0
     t0 = time.perf_counter()
-    D.bind_setup(setup)
+    dealer.bind_setup(setup)
     t_bind = time.perf_counter() - t0
     rows = []
-    for i in range(
-        n + 1
-    ):  # inference 0 warms up (JIT compilation) and is not reported
+    # Inference 0 warms up (JIT compilation) and is not reported.
+    for _ in range(n + 1):
         c.barrier()
         t0 = time.perf_counter()
-        pre = D.receive()
+        pre = dealer.receive()
         t_recv = time.perf_counter() - t0
         t0 = time.perf_counter()
-        D.prepare(pre)
+        dealer.prepare(pre)
         t_prep = time.perf_counter() - t0
         x = prix.array(x_np, src=1)
         c.barrier()
@@ -158,14 +170,16 @@ def _party(model, n):
         insecure_fast_prng=meta["insecure_fast_prng"],
         mae=float(np.abs(y - ref).mean()),
     )
-    import provenance  # inside the party: the config / PRG that actually ran (audit 2027)
+    # Inside the party: the config / PRG that actually ran (audit 2027).
+    import provenance
 
     med["_env"] = provenance.variant_env(extra={"model": model, "n": n})
     return med
 
 
 def run_one(mode, model, n, secure, net):
-    import prix.dealer as D
+    """Trace and run one dealer + online benchmark configuration."""
+    import prix.dealer as dealer
 
     preset, ov = MODES[mode]
     overrides = dict(ov, **(SECURE if secure else {}))
@@ -174,7 +188,7 @@ def run_one(mode, model, n, secure, net):
         for k, v in overrides.items():
             setattr(prix.cfg, k, v)
         t0 = time.perf_counter()
-        tr = D.trace(functools.partial(_trace_step, model))
+        tr = dealer.trace(functools.partial(_trace_step, model))
         trace_s = time.perf_counter() - t0
         res = prix.run(
             _party,
@@ -182,7 +196,7 @@ def run_one(mode, model, n, secure, net):
             n,
             world_size=2,
             network=None if net == "local" else net,
-            dealer=D.Job(tr, n=n + 1, insecure_fast_prng=not secure),
+            dealer=dealer.Job(tr, n=n + 1, insecure_fast_prng=not secure),
             timeout=7200,
         )
     res.update(trace_s=trace_s, trace_requests=len(tr), net=net, secure=secure)
@@ -190,6 +204,7 @@ def run_one(mode, model, n, secure, net):
 
 
 def main():
+    """Run the dealer offline + online benchmark CLI."""
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -237,8 +252,12 @@ def main():
                         )
             r = out[key]["secure"]
             print(
-                f"{key:20s} gen {r['gen_s']:7.2f} s | bundle {r['bundle_mb_1p']:8.1f} MB (key {r['key_mb_1p_l128']:7.1f} MB) "
-                f"| recv {r['recv_s']:6.2f} s | online {r['online_s']:6.2f} s, {r['rounds']} rds | MAE {r['mae']:.1e}",
+                f"{key:20s} gen {r['gen_s']:7.2f} s | "
+                f"bundle {r['bundle_mb_1p']:8.1f} MB "
+                f"(key {r['key_mb_1p_l128']:7.1f} MB) | "
+                f"recv {r['recv_s']:6.2f} s | "
+                f"online {r['online_s']:6.2f} s, {r['rounds']} rds | "
+                f"MAE {r['mae']:.1e}",
                 flush=True,
             )
     try:

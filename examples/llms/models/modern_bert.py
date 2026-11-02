@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+"""Private ModernBERT model implementation for PriX."""
 
 import jax.numpy as jnp
 
@@ -7,16 +8,21 @@ import prix.nn as nn
 
 
 class ModernBertEmbeddings(nn.Module):
+    """Token embedding and layer normalization for ModernBERT."""
+
     def __init__(self, vocab_size, hidden_size):
         super().__init__()
         self.tok_embeddings = nn.Embedding(vocab_size, hidden_size)
         self.norm = nn.LayerNorm(hidden_size, bias=False)
 
     def forward(self, input_ids, token_type_ids=None):
+        """Embed ``input_ids`` and apply LayerNorm."""
         return self.norm(self.tok_embeddings(input_ids))
 
 
 class ModernBertRotaryEmbedding(nn.Module):
+    """Rotary Position Embedding for ModernBERT attention."""
+
     def __init__(self, dim, base):
         super().__init__()
         self.inv_freq = 1.0 / (
@@ -24,6 +30,7 @@ class ModernBertRotaryEmbedding(nn.Module):
         )
 
     def forward(self, x):
+        """Compute cosine and sine rotary embeddings for ``x``'s length."""
         batch_size = x.shape[0]
         seq_len = x.size(1)
         position_ids_expanded = jnp.arange(0, seq_len, dtype=jnp.float32)[
@@ -57,6 +64,8 @@ def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
 
 
 class ModernBertAttention(nn.Module):
+    """Alternating global and sliding-window local self-attention."""
+
     def __init__(self, hidden_size, n_heads, layer_id):
         super().__init__()
         self.local_attention = 128
@@ -76,6 +85,7 @@ class ModernBertAttention(nn.Module):
         self.Wo = nn.Linear(hidden_size, hidden_size, bias=False)
 
     def forward(self, hidden_states):
+        """Compute global or local-window RoPE self-attention."""
         batch_size = hidden_states.shape[0]
         seq_len = hidden_states.shape[1]
 
@@ -115,6 +125,8 @@ class ModernBertAttention(nn.Module):
 
 
 class ModernBertMLP(nn.Module):
+    """GeGLU feed-forward network for ModernBERT."""
+
     def __init__(self, hidden_size, intermediate_size):
         super().__init__()
         self.Wi = nn.Linear(hidden_size, 2 * intermediate_size, bias=False)
@@ -122,11 +134,14 @@ class ModernBertMLP(nn.Module):
         self.Wo = nn.Linear(intermediate_size, hidden_size, bias=False)
 
     def forward(self, hidden_states):
+        """Apply gated GELU feed-forward transformation."""
         input_state, gate = self.Wi(hidden_states).chunk(2, dim=-1)
         return self.Wo(self.act(input_state) * gate)
 
 
 class ModernBertLayer(nn.Module):
+    """Single ModernBERT encoder layer."""
+
     def __init__(self, hidden_size, intermediate_size, n_heads, layer_id):
         super().__init__()
         if layer_id == 0:
@@ -138,12 +153,15 @@ class ModernBertLayer(nn.Module):
         self.mlp = ModernBertMLP(hidden_size, intermediate_size)
 
     def forward(self, hidden_states):
+        """Run pre-norm attention and GeGLU MLP residual sublayers."""
         hidden_states = hidden_states + self.attn(self.attn_norm(hidden_states))
         hidden_states = hidden_states + self.mlp(self.mlp_norm(hidden_states))
         return hidden_states
 
 
 class ModernBertModel(nn.Module):
+    """ModernBERT encoder backbone."""
+
     def __init__(
         self,
         vocab_size,
@@ -170,6 +188,7 @@ class ModernBertModel(nn.Module):
         self.final_norm = nn.LayerNorm(hidden_size, bias=False)
 
     def forward(self, input_ids, input_embeds=None):
+        """Run ModernBERT encoder layers and final normalization."""
         hidden_states = (
             self.embeddings(input_ids, input_embeds) if self.full else input_ids
         )
@@ -180,6 +199,8 @@ class ModernBertModel(nn.Module):
 
 
 class ModernBertPredictionHead(nn.Module):
+    """CLS pooling and projection head for ModernBERT classification."""
+
     def __init__(self, hidden_size):
         super().__init__()
         self.dense = nn.Linear(hidden_size, hidden_size, bias=False)
@@ -187,12 +208,15 @@ class ModernBertPredictionHead(nn.Module):
         self.norm = nn.LayerNorm(hidden_size, bias=False)
 
     def forward(self, hidden_states):
+        """Pool the CLS token and apply dense, GELU, and LayerNorm."""
         hidden_states = hidden_states[:, 0]
         out = self.norm(self.act(self.dense(hidden_states)))
         return out
 
 
 class ModernBertForSequenceClassification(nn.Module):
+    """ModernBERT encoder with a sequence classification head."""
+
     def __init__(
         self,
         vocab_size,
@@ -216,12 +240,15 @@ class ModernBertForSequenceClassification(nn.Module):
         self.classifier = nn.Linear(hidden_size, classes)
 
     def forward(self, input_ids, token_type_ids=None):
+        """Compute classification logits for ``input_ids``."""
         pooled_out = self.model(input_ids, token_type_ids)
         out = self.head(pooled_out)
         return self.classifier(out)
 
 
 class ModernBert(ModernBertModel):
+    """ModernBERT-base configuration (22 layers, 768 hidden size)."""
+
     def __init__(self, seq_len, full=True):
         super().__init__(
             vocab_size=50368,
@@ -235,6 +262,8 @@ class ModernBert(ModernBertModel):
 
 
 class ModernBertLarge(ModernBertModel):
+    """ModernBERT-large configuration (24 layers, 1024 hidden size)."""
+
     def __init__(self, seq_len, full=True):
         super().__init__(
             vocab_size=50368,
@@ -248,6 +277,8 @@ class ModernBertLarge(ModernBertModel):
 
 
 class ModernBertForTokenClassification(ModernBertForSequenceClassification):
+    """ModernBERT-base token classification configuration."""
+
     def __init__(self):
         super().__init__(
             vocab_size=50368,
@@ -262,6 +293,8 @@ class ModernBertForTokenClassification(ModernBertForSequenceClassification):
 class ModernBertLargeForTokenClassification(
     ModernBertForSequenceClassification
 ):
+    """ModernBERT-large token classification configuration."""
+
     def __init__(self):
         super().__init__(
             vocab_size=50368,

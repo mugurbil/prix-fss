@@ -5,11 +5,12 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
+"""Distributed communicator backed by jax.distributed."""
+
 import functools
 import logging
 import os
 
-import jax
 from jax._src.distributed import global_state
 import jax.distributed as jdist
 import jax.numpy as jnp
@@ -22,14 +23,14 @@ from .communicator import _logging
 
 
 def _maybe_async(result, async_op):
-    """This transport is synchronous: honour async_op by wrapping the finished result."""
+    """Wrap a finished result in AsyncCommHandle when async_op is True."""
     if async_op:
         return AsyncCommHandle(lambda: result, lambda: True)
     return result
 
 
 class DistributedCommunicator(Communicator):
-    """Distributed communicator backed by `jax.distributed` and its coordinator KV store."""
+    """Distributed communicator backed by jax.distributed's KV store."""
 
     BYTES_PER_ELEMENT = 8
     _instance = None
@@ -44,6 +45,7 @@ class DistributedCommunicator(Communicator):
         coordinator_address=None,
         init_ttp=False,
     ):
+        """Initialize the singleton communicator instance."""
         if cls._instance is not None:
             return
 
@@ -90,9 +92,10 @@ class DistributedCommunicator(Communicator):
         self._name = f"rank_{rank}"
         if type(self) is DistributedCommunicator:
             logging.warning(
-                "PriX DistributedCommunicator routes messages through the unencrypted "
-                "jax.distributed coordinator KV store. Use transport='tcp' with tls={...} "
-                "for multi-host deployments with untrusted networks or coordinators."
+                "PriX DistributedCommunicator routes messages through the "
+                "unencrypted jax.distributed coordinator KV store. Use "
+                "transport='tcp' with tls={...} for multi-host deployments "
+                "with untrusted networks or coordinators."
             )
 
         eval_base = self.world_size + self.ttp_offset
@@ -108,14 +111,17 @@ class DistributedCommunicator(Communicator):
 
     @classmethod
     def get(cls):
+        """Return the singleton communicator instance."""
         return cls._instance
 
     @classmethod
     def is_initialized(cls):
+        """Return whether the communicator is initialized."""
         return cls._instance is not None
 
     @classmethod
     def shutdown(cls):
+        """Shut down the jax.distributed client and reset the singleton."""
         if global_state.client is not None:
             try:
                 jdist.shutdown()
@@ -144,8 +150,8 @@ class DistributedCommunicator(Communicator):
         key = f"prix_msg_{src}_{dst}_{seq}"
         client = global_state.client
         data = client.blocking_key_value_get(key, self._TIMEOUT_MS)
-        # Each key is read exactly once (by `dst`): delete it so the coordinator's store does
-        # not grow for the lifetime of the run.
+        # Each key is read exactly once (by `dst`): delete it so the
+        # coordinator's store does not grow for the lifetime of the run.
         delete = getattr(client, "key_value_delete", None)
         if delete is not None:
             try:
@@ -181,17 +187,21 @@ class DistributedCommunicator(Communicator):
 
     @_logging
     def send_obj(self, obj, dst, group=None):
+        """Send an object to destination rank `dst`."""
         self._kv_put(self.rank, dst, obj)
 
     def recv_obj(self, src, group=None):
+        """Receive an object from source rank `src`."""
         if src is None:
             raise ValueError(
-                "DistributedCommunicator.recv_obj requires an explicit `src` rank."
+                "DistributedCommunicator.recv_obj requires an explicit "
+                "`src` rank."
             )
         return self._kv_get(src, self.rank)
 
     @_logging
     def broadcast_obj(self, obj, src, group=None):
+        """Broadcast an object from `src` to all parties in `group`."""
         targets = range(self.world_size) if group is None else group
         if self.rank == src:
             for dst in targets:
@@ -203,10 +213,12 @@ class DistributedCommunicator(Communicator):
 
     @_logging
     def send(self, array, dst):
+        """Send an array to destination rank `dst`."""
         self._kv_put(self.rank, dst, self._to_transport(array))
 
     @_logging
     def recv(self, array=None, src=None):
+        """Receive an array from source rank `src`."""
         if src is None:
             raise ValueError(
                 "DistributedCommunicator.recv requires an explicit `src` rank."
@@ -214,18 +226,22 @@ class DistributedCommunicator(Communicator):
         return self._from_transport(self._kv_get(src, self.rank))
 
     def isend(self, array, dst):
+        """Asynchronously send an array to destination rank `dst`."""
         self.send(array, dst)
 
         class Result:
             def is_completed(self):
+                """Return True since send completes immediately."""
                 return True
 
             def wait(self):
+                """Return None since send is synchronous."""
                 return None
 
         return Result()
 
     def irecv(self, array=None, src=None):
+        """Asynchronously receive an array from source rank `src`."""
         comm_self = self
 
         class Result:
@@ -234,9 +250,11 @@ class DistributedCommunicator(Communicator):
                 self.value = None
 
             def is_completed(self):
+                """Return whether the receive has completed."""
                 return self.completed
 
             def wait(self):
+                """Block until the receive completes and return the array."""
                 if not self.completed:
                     self.value = comm_self.recv(array, src=src)
                     self.completed = True
@@ -246,6 +264,7 @@ class DistributedCommunicator(Communicator):
 
     @_logging
     def scatter(self, scatter_list, src, size=None, async_op=False):
+        """Scatter a list of arrays from `src` to all parties."""
         if self.rank == src:
             for i in range(self.world_size):
                 if i != self.rank:
@@ -270,6 +289,7 @@ class DistributedCommunicator(Communicator):
 
     @_logging
     def reduce(self, array, dst, op="sum", batched=False, async_op=False):
+        """Reduce array data across all parties to `dst`."""
         if batched:
             payload = [self._to_transport(a) for a in array]
         else:
@@ -307,6 +327,7 @@ class DistributedCommunicator(Communicator):
 
     @_logging
     def all_reduce(self, array, op="sum", batched=False, async_op=False):
+        """Reduce array data across all parties and return to all."""
         if batched:
             payload = [self._to_transport(a) for a in array]
         else:
@@ -328,6 +349,7 @@ class DistributedCommunicator(Communicator):
 
     @_logging
     def gather(self, array, dst, async_op=False):
+        """Gather arrays from all parties to `dst`."""
         payload = self._to_transport(array)
         if self.rank != dst:
             self._kv_put(self.rank, dst, payload)
@@ -342,6 +364,7 @@ class DistributedCommunicator(Communicator):
 
     @_logging
     def all_gather(self, array, async_op=False):
+        """Gather arrays from all parties to every party."""
         payload = self._to_transport(array)
         for dst in range(self.world_size):
             if dst != self.rank:
@@ -357,6 +380,7 @@ class DistributedCommunicator(Communicator):
 
     @_logging
     def broadcast(self, array, src, group=None, async_op=False):
+        """Broadcast an array from `src` to all parties in `group`."""
         targets = range(self.world_size) if group is None else group
         if self.rank == src:
             payload = self._to_transport(array)
@@ -370,9 +394,10 @@ class DistributedCommunicator(Communicator):
 
     @_logging
     def broadcast_parallel(self, inputs_list, src_list, groups_list):
+        """Broadcast a list of arrays across (src, group) pairs."""
         assert len(inputs_list) == len(groups_list) == len(src_list)
         for idx, (item, src, group) in enumerate(
-            zip(inputs_list, src_list, groups_list)
+            zip(inputs_list, src_list, groups_list, strict=True)
         ):
             if self.rank == src:
                 payload = self._to_transport(item)
@@ -389,6 +414,7 @@ class DistributedCommunicator(Communicator):
 
     @_logging
     def barrier(self):
+        """Synchronize all parties at a barrier."""
         if self.world_size <= 1:
             return
         self._barrier_counter += 1
@@ -401,13 +427,17 @@ class DistributedCommunicator(Communicator):
                 self._kv_get(src, self.rank)
 
     def get_world_size(self):
+        """Return the number of computing parties."""
         return self.world_size
 
     def get_evaluators_size(self):
+        """Return the number of evaluator processes."""
         return self.evaluator_size
 
     def get_rank(self):
+        """Return the rank of the current process."""
         return self.rank
 
     def get_name(self):
+        """Return the party name of the current process."""
         return self._name

@@ -5,50 +5,68 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""End-to-end downstream task accuracy and multi-layer error propagation benchmark for PriX.
+r"""End-to-end downstream accuracy and multi-layer error benchmark for PriX.
 
-Evaluates full 2-layer and 12-layer fine-tuned Hugging Face models across all PriX presets:
-  - bert_tiny_sst2 : M-FAC/bert-tiny-finetuned-sst2 on SST-2 validation (2 layers, d=128)
-  - bert_base_sst2 : textattack/bert-base-uncased-SST-2 on SST-2 validation (12 layers, d=768)
-  - bert_base_mrpc : textattack/bert-base-uncased-MRPC on MRPC validation (12 layers, d=768)
-  - bert_base_mnli : textattack/bert-base-uncased-MNLI on MNLI-matched validation (12 layers, d=768)
-  - vit_b16        : google/vit-base-patch16-224 full 12-layer image classification (12 layers, d=768)
+Evaluates full 2-layer and 12-layer fine-tuned Hugging Face models across all
+PriX presets:
+  - bert_tiny_sst2 : M-FAC/bert-tiny-finetuned-sst2 on SST-2 validation
+                     (2 layers, d=128)
+  - bert_base_sst2 : textattack/bert-base-uncased-SST-2 on SST-2 validation
+                     (12 layers, d=768)
+  - bert_base_mrpc : textattack/bert-base-uncased-MRPC on MRPC validation
+                     (12 layers, d=768)
+  - bert_base_mnli : textattack/bert-base-uncased-MNLI on MNLI-matched
+                     validation (12 layers, d=768)
+  - vit_b16        : google/vit-base-patch16-224 full 12-layer image
+                     classification (12 layers, d=768)
 
 Tracks both:
-  1. Downstream task metrics: accuracy (+ Wilson 95% CI), F1, top-1 agreement with FP32 (+ CI),
-     exact McNemar test of MPC vs plaintext correctness, logit MAE/NMAE.
-  2. Layer-by-layer error trajectory: hidden-state MAE / NMAE after every layer l = 1..L on the
-     first batch (`layer_mae`, `layer_nmae`), and with --per-layer-all accumulated over EVERY batch
-     (`layer_mae_all`, `layer_bias_all` (signed mean error = drift), `layer_nmae_all`,
+  1. Downstream task metrics: accuracy (+ Wilson 95% CI), F1, top-1 agreement
+     with FP32 (+ CI), exact McNemar test of MPC vs plaintext correctness,
+     logit MAE/NMAE.
+  2. Layer-by-layer error trajectory: hidden-state MAE / NMAE after every
+     layer l = 1..L on the first batch (`layer_mae`, `layer_nmae`), and with
+     --per-layer-all accumulated over EVERY batch (`layer_mae_all`,
+     `layer_bias_all` (signed mean error = drift), `layer_nmae_all`,
      `layer_cls_mae`, ...; real tokens only, i.e. attention-mask weighted).
 
-ViT has no ground-truth labels here (crops of one COCO image): it reports `agreement` /
-`top5_agreement` only; `task_acc` / `plaintext_acc` are None (audit finding #17).
+ViT has no ground-truth labels here (crops of one COCO image): it reports
+`agreement` / `top5_agreement` only; `task_acc` / `plaintext_acc` are None
+(audit finding #17).
 
-Sampling (audit finding #8): `--max-samples N --sample {head,random,stratified} --seed S` picks the
-evaluated examples from the validation split (`--max-samples 0` = the full split). The CLI default is
-`stratified` (seeded, exact label proportions); `head` reproduces the pre-2027 first-N runs.
+Sampling (audit finding #8): `--max-samples N --sample
+{head,random,stratified} --seed S` picks the evaluated examples from the
+validation split (`--max-samples 0` = the full split). The CLI default is
+`stratified` (seeded, exact label proportions); `head` reproduces the pre-2027
+first-N runs.
 
-Sharding / resuming (study 2): `--shard-index i --num-shards K` evaluates the contiguous slice
-[i*N/K, (i+1)*N/K) of the sampled split. With `--out-dir DIR` each (model, variant, shard) is written
-to DIR/{model}_{variant}_s{seq}_{sampletag}_shard{i}of{K}.json (merge with merge_glue_shards.py).
-After every batch the MPC logits and per-layer sums are appended to a `.ckpt.jsonl` sidecar; a rerun
-skips the batches already present, but only when the run key (code version + resolved cfg hash +
-model/variant/sample/shard/batch/calibration settings) matches; stale sidecars are set aside.
-Without --out-dir, results are merged into --out (legacy layout) with the same per-batch resume.
+Sharding / resuming (study 2): `--shard-index i --num-shards K` evaluates the
+contiguous slice [i*N/K, (i+1)*N/K) of the sampled split. With `--out-dir DIR`
+each (model, variant, shard) is written to
+DIR/{model}_{variant}_s{seq}_{sampletag}_shard{i}of{K}.json (merge with
+merge_glue_shards.py). After every batch the MPC logits and per-layer sums are
+appended to a `.ckpt.jsonl` sidecar; a rerun skips the batches already present,
+but only when the run key (code version + resolved cfg hash +
+model/variant/sample/shard/batch/calibration settings) matches; stale sidecars
+are set aside. Without --out-dir, results are merged into --out (legacy layout)
+with the same per-batch resume.
 
-Calibration (audit finding #15): the LayerNorm prescale is a public parameter, so by default it is
-calibrated on `--calib-n` examples of the TRAIN split (`--calib-split train`; for ViT on crops of a
-different COCO image), never on the evaluated examples. `--calib-split eval` restores the old
-behaviour (first evaluated batch) for reproduction only.
+Calibration (audit finding #15): the LayerNorm prescale is a public parameter,
+so by default it is calibrated on `--calib-n` examples of the TRAIN split
+(`--calib-split train`; for ViT on crops of a different COCO image), never on
+the evaluated examples. `--calib-split eval` restores the old behaviour (first
+evaluated batch) for reproduction only.
 
-Provenance (finding #9): every variant result carries `_env` = provenance.variant_env(...) computed in
-the party after the preset was applied.
+Provenance (finding #9): every variant result carries `_env` =
+provenance.variant_env(...) computed in the party after the preset was applied.
 
 Usage:
-  JAX_PLATFORMS=cpu .venv/bin/python3 benchmarks/benchmark_glue.py --models bert_tiny_sst2 --max-samples 64
-  JAX_PLATFORMS=cpu .venv/bin/python3 benchmarks/benchmark_glue.py --models bert_base_mrpc --max-samples 0 \\
-      --variants default,sigma_ext --per-layer-all --shard-index 0 --num-shards 4 --out-dir benchmarks/results/glue_full
+  JAX_PLATFORMS=cpu .venv/bin/python3 benchmarks/benchmark_glue.py \
+      --models bert_tiny_sst2 --max-samples 64
+  JAX_PLATFORMS=cpu .venv/bin/python3 benchmarks/benchmark_glue.py \
+      --models bert_base_mrpc --max-samples 0 --variants default,sigma_ext \
+      --per-layer-all --shard-index 0 --num-shards 4 \
+      --out-dir benchmarks/results/glue_full
 """
 
 import argparse
@@ -111,28 +129,29 @@ def _extract_weights(model):
     }
 
 
-# ----------------------------------------------------------------------------------------- pure helpers
+# --------------------------------------------------------------- pure helpers
 def shard_bounds(n, index, num_shards):
-    """Contiguous [start, end) of shard `index` of `num_shards` over n items (covers each item once)."""
+    """Return [start, end) slice for shard `index` of `num_shards`."""
     if not 0 <= index < num_shards:
         raise ValueError(f"shard index {index} not in [0, {num_shards})")
     return index * n // num_shards, (index + 1) * n // num_shards
 
 
 def file_stem(model, variant, seq, stag, index, num_shards, repeat=0):
+    """Format output/checkpoint file stem for a shard and repeat."""
     rep = f"_rep{repeat}" if repeat else ""
     return f"{model}_{variant}_s{seq}_{stag}_shard{index}of{num_shards}{rep}"
 
 
 def run_key(fields):
-    """Resume / skip key: sha256 over the JSON of `fields` (must include code id and cfg_hash)."""
+    """Return sha256 resume key over JSON of `fields` (with code + cfg_hash)."""
     return hashlib.sha256(
         json.dumps(fields, sort_keys=True, default=str).encode()
     ).hexdigest()[:20]
 
 
 def key_fields(env, job):
-    """Everything that must match for a checkpointed batch to be reused (finding #9)."""
+    """Collect all fields that must match for checkpoint reuse (finding #9)."""
     return {
         "v": KEY_VERSION,
         "code": provenance.code_id(env),
@@ -156,7 +175,7 @@ def key_fields(env, job):
 
 
 def read_checkpoint(path):
-    """(header or None, {start: record}) from a sidecar; tolerates a truncated last line."""
+    """Read (header or None, {start: record}) from a sidecar JSONL file."""
     header, recs = None, {}
     if not path or not os.path.exists(path):
         return header, recs
@@ -192,7 +211,7 @@ def _rows_sha(rows):
     ).hexdigest()[:16]
 
 
-# ----------------------------------------------------------------------------------------- data + caching
+# ------------------------------------------------------------- data + caching
 def _atomic_savez(path, **arrs):
     tmp = f"{path}.tmp{os.getpid()}.npz"
     np.savez(tmp, **arrs)
@@ -219,7 +238,7 @@ def _bert_from_meta(meta):
 
 
 def _load_bert_cached(model_name, cache_dir):
-    """(weights, meta, tokenizer, hf_model or None): PriX weights cached once per model."""
+    """Load or cache (weights, meta, tokenizer, hf_model or None) for BERT."""
     from transformers import AutoTokenizer
 
     repo = GLUE_MODELS[model_name][0]
@@ -293,7 +312,7 @@ def _calib_tag(calib_split, calib_n, calib_seed):
 
 
 def load_subset_file(path):
-    """A baselines/subsets/*.json subset (same examples as the SHAFT / PUMA / SIGMA drivers)."""
+    """Load a baselines/subsets/*.json evaluation subset."""
     from baselines.common import glue_task
 
     return glue_task.load_subset(path)
@@ -313,10 +332,12 @@ def prepare_bundle(
     cache_dir=CACHE_DIR,
     subset=None,
 ):
-    """Loads checkpoint + data for one shard (cached under `cache_dir`: PriX weights per model;
-    tokenization, labels, rows and fp32 reference logits per (model, seq, sample tag, shard);
-    calibration tokens per (model, seq, calib split/n/seed)). Returns the bundle dict passed to the
-    party workers.
+    """Load checkpoint and data for one evaluation shard.
+
+    Cached under `cache_dir`: PriX weights per model; tokenization, labels,
+    rows and fp32 reference logits per (model, seq, sample tag, shard);
+    calibration tokens per (model, seq, calib split/n/seed). Returns the
+    bundle dict passed to the party workers.
     """
     os.makedirs(cache_dir, exist_ok=True)
     calib = _calib_tag(calib_split, calib_n, calib_seed)
@@ -370,11 +391,13 @@ def prepare_bundle(
     if subset is not None:
         if subset["task"] != meta["task"]:
             raise SystemExit(
-                f"--subset-file {subset['name']} is a {subset['task']} subset; {model_name} is {meta['task']}"
+                f"--subset-file {subset['name']} is a {subset['task']} subset; "
+                f"{model_name} is {meta['task']}"
             )
         if int(subset["split_size"]) != n_full:
             raise SystemExit(
-                f"--subset-file {subset['name']}: split has {n_full} rows, subset expects {subset['split_size']}"
+                f"--subset-file {subset['name']}: split has {n_full} rows, "
+                f"subset expects {subset['split_size']}"
             )
         stag = subset["name"]
     dpath = os.path.join(
@@ -386,8 +409,8 @@ def prepare_bundle(
             d = {k: z[k] for k in z.files}
     else:
         if subset is not None:
-            # Exactly the baselines' examples, in subset order; the token digest proves that PriX
-            # tokenizes them like the SHAFT / PUMA / SIGMA drivers.
+            # Exactly the baselines' examples, in subset order; the token
+            # digest proves PriX tokenizes them like SHAFT / PUMA / SIGMA.
             from baselines.common import glue_task
 
             df, cols = load_glue_dataset(meta["task"])
@@ -396,7 +419,7 @@ def prepare_bundle(
                 "label"
             ].tolist() != list(subset["labels"]):
                 raise RuntimeError(
-                    f"subset {subset['name']}: rows/labels do not match the split"
+                    f"subset {subset['name']}: rows/labels mismatch split"
                 )
             glue_task.check_token_digest(
                 subset, seq_len, *_tokenize(tok, df, cols, seq_len), strict=True
@@ -430,7 +453,8 @@ def prepare_bundle(
     if calib is not None:
         cpath = os.path.join(
             cache_dir,
-            f"{model_name}_s{seq_len}_calib_{calib_split}_n{calib_n}_seed{calib_seed}.npz",
+            f"{model_name}_s{seq_len}_calib_{calib_split}_"
+            f"n{calib_n}_seed{calib_seed}.npz",
         )
         if os.path.exists(cpath):
             with np.load(cpath) as z:
@@ -503,7 +527,7 @@ def prepare_bundle(
 
 
 def _prepare_model_bundle(model_name, max_samples, seq_len):
-    """Backward-compatible wrapper (head sample, no sharding, legacy eval-batch calibration)."""
+    """Backward-compatible wrapper (head sample, no sharding, eval calib)."""
     return prepare_bundle(
         model_name, max_samples, seq_len, sample="head", calib_split="eval"
     )
@@ -519,7 +543,7 @@ def _build_from_bundle(bundle):
     return mdl
 
 
-# ----------------------------------------------------------------------------------------- party worker
+# --------------------------------------------------------------- party worker
 def _forward(mdl, kind, x, am, hs):
     if kind == "vit":
         return mdl(x, return_hidden_states=hs)
@@ -531,7 +555,7 @@ def _forward(mdl, kind, x, am, hs):
 def _batch_compute(
     mdl, ref_mdl, bundle, start, end, c, per_layer_all, mpc_forward=None
 ):
-    """Runs one MPC batch; returns its checkpoint record (logits, comm stats, per-layer sums)."""
+    """Run one MPC batch and return its checkpoint record."""
     kind = bundle["kind"]
     raw_emb, am = bundle["raw_embeddings"], bundle["attention_mask"]
     amb = am[start:end] if am is not None else None
@@ -572,22 +596,23 @@ def _batch_compute(
         )
         if start == 0:  # legacy first-batch fields (all tokens, unmasked)
             rec["layer_mae_first"] = [
-                float(np.abs(g - r).mean()) for g, r in zip(hs_got, ref_hs)
+                float(np.abs(g - r).mean())
+                for g, r in zip(hs_got, ref_hs, strict=True)
             ]
             rec["layer_nmae_first"] = [
                 float(np.abs(g - r).mean() / max(np.abs(r).mean(), 1e-12))
-                for g, r in zip(hs_got, ref_hs)
+                for g, r in zip(hs_got, ref_hs, strict=True)
             ]
         if per_layer_all:
             acc = layer_acc_new(len(ref_hs))
-            for li, (g, r) in enumerate(zip(hs_got, ref_hs)):
+            for li, (g, r) in enumerate(zip(hs_got, ref_hs, strict=True)):
                 layer_acc_update(acc, li, g, r, amb)
             rec["layer_acc"] = acc
     return rec
 
 
 def run_batches(job, mdl, ref_mdl, c, done, ckpt_path, write, mpc_forward=None):
-    """Loops over the shard's batches, reusing `done` records; returns the list of records in order."""
+    """Loop over shard batches, reusing `done` records in order."""
     bundle, bs = job["bundle"], job["batch_size"]
     n = len(bundle["raw_embeddings"])
     recs = []
@@ -614,17 +639,19 @@ def run_batches(job, mdl, ref_mdl, c, done, ckpt_path, write, mpc_forward=None):
             and mpc_forward is None
             and prix.comm.get().get_rank() == 0
         ):
+            sh_idx = job["shard"]["index"]
+            sh_num = job["shard"]["num_shards"]
             print(
-                f"    [{job['variant']} shard {job['shard']['index']}/{job['shard']['num_shards']}] batch {start}:{end} "
-                f"{rec['time_s']:.1f}s",
+                f"    [{job['variant']} shard {sh_idx}/{sh_num}] "
+                f"batch {start}:{end} {rec['time_s']:.1f}s",
                 flush=True,
             )
     return recs
 
 
 def summarize(job, recs, prescale, env, wall_s):
+    """Aggregate batch checkpoint records into shard summary metrics."""
     bundle = job["bundle"]
-    n = len(bundle["raw_embeddings"])
     mpc_logits = (
         np.concatenate(
             [np.asarray(r["logits"], dtype=np.float64) for r in recs], 0
@@ -681,7 +708,10 @@ def summarize(job, recs, prescale, env, wall_s):
             "norm_prescale_bits": prescale,
             "calib": job["calib"],
             "per_layer_all": bool(job["per_layer_all"]),
-            "layer_stats": "real tokens (attention mask), plaintext PriX fp32 reference from the same weights",
+            "layer_stats": (
+                "real tokens (attention mask), plaintext PriX fp32 "
+                "reference from the same weights"
+            ),
             "title": job.get("title"),
         }
     )
@@ -697,7 +727,7 @@ def summarize(job, recs, prescale, env, wall_s):
 
 
 def worker(job):
-    """Party entry point. `job` is a dict (see main); the legacy (bundle, variant, bs) tuple also works."""
+    """Party entry point (`job` dict or legacy `(bundle, variant, bs)`)."""
     if isinstance(job, tuple):
         bundle, variant, bs = job
         job = make_job(bundle, variant, bs)
@@ -721,9 +751,13 @@ def worker(job):
         mask = np.array(
             [1.0 if (valid and s in prior) else 0.0 for s in starts] or [0.0]
         )
-        # rank 0's view of the sidecar decides for both parties (one opening = also a barrier)
+        # rank 0's view of sidecar decides for both parties (one opening)
         mask = np.asarray(prix.array(mask, src=0).reconstruct()) > 0.5
-        done = {s: prior[s] for s, m in zip(starts, mask) if m and s in prior}
+        done = {
+            s: prior[s]
+            for s, m in zip(starts, mask, strict=False)
+            if m and s in prior
+        }
         if len(done) != int(mask[: len(starts)].sum()):
             raise RuntimeError("checkpoint view differs between parties")
         if (
@@ -747,7 +781,8 @@ def worker(job):
                 bundle["calib_embeddings"],
                 bundle.get("calib_attention_mask"),
             )
-        else:  # legacy: calibrate on the first evaluated batch (finding #15; reproduction only)
+        else:
+            # Legacy: calibrate on first evaluated batch (#15; repro only).
             b0 = min(job["batch_size"], n)
             cx, cam = (
                 bundle["raw_embeddings"][:b0],
@@ -769,7 +804,8 @@ def worker(job):
             and header["prescale"] != prescale
         ):
             raise RuntimeError(
-                f"prescale {prescale} differs from the checkpoint's {header['prescale']}"
+                f"prescale {prescale} differs from checkpoint's "
+                f"{header['prescale']}"
             )
         ckpt = job.get("ckpt_path")
         write = rank == 0 and bool(ckpt)
@@ -823,6 +859,7 @@ def make_job(
     fss_prg=None,
     prng=None,
 ):
+    """Construct a worker job dictionary from a data bundle and options."""
     shard = {"index": int(shard[0]), "num_shards": int(shard[1])}
     seq = seq_len if bundle["kind"] != "vit" else 197
     job = {
@@ -872,40 +909,57 @@ def _print_res(v, res, cached=False):
         if acc is not None
         else ""
     )
+    tag_resumed = "[resumed] " if cached else ""
     print(
-        f"  {v:16s} {'[resumed] ' if cached else ''}{accs}agree={res['agreement'] * 100:5.1f}%  "
-        f"logit_nmae={res['logit_nmae']:.4f}  L1->L{len(lm)}_nmae={l1:.4f}->{le:.4f}  "
-        f"r={res['rounds_per_batch']}  {res['total_time_s']:.1f}s (+{res['resumed_batches']} resumed batches)",
+        f"  {v:16s} {tag_resumed}{accs}agree={res['agreement'] * 100:5.1f}%  "
+        f"logit_nmae={res['logit_nmae']:.4f}  "
+        f"L1->L{len(lm)}_nmae={l1:.4f}->{le:.4f}  "
+        f"r={res['rounds_per_batch']}  "
+        f"{res['total_time_s']:.1f}s "
+        f"(+{res['resumed_batches']} resumed batches)",
         flush=True,
     )
 
 
 def main():
+    """Run the GLUE and ViT end-to-end accuracy benchmark CLI."""
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument(
         "--models",
-        default="bert_tiny_sst2,bert_base_sst2,bert_base_mrpc,bert_base_mnli,vit_b16",
+        default=(
+            "bert_tiny_sst2,bert_base_sst2,bert_base_mrpc,"
+            "bert_base_mnli,vit_b16"
+        ),
         help="Comma-separated list of models to evaluate",
     )
     ap.add_argument(
         "--variants",
         default=",".join(DEFAULT_VARIANTS),
-        help=f"Comma-separated list of PriX presets/variants (any of {', '.join(all_variant_keys())})",
+        help=(
+            "Comma-separated list of PriX presets/variants "
+            f"(any of {', '.join(all_variant_keys())})"
+        ),
     )
     ap.add_argument(
         "--max-samples",
         type=int,
         default=128,
-        help="Number of validation examples to evaluate (0 for the full validation split)",
+        help=(
+            "Number of validation examples to evaluate "
+            "(0 for the full validation split)"
+        ),
     )
     ap.add_argument(
         "--sample",
         choices=["head", "random", "stratified"],
         default="stratified",
-        help="How --max-samples examples are chosen (head = first N, the pre-2027 behaviour)",
+        help=(
+            "How --max-samples examples are chosen "
+            "(head = first N, the pre-2027 behaviour)"
+        ),
     )
     ap.add_argument(
         "--seed",
@@ -930,31 +984,46 @@ def main():
         "--num-shards",
         type=int,
         default=1,
-        help="Evaluate the contiguous slice [i*N/K, (i+1)*N/K) of the sampled split",
+        help=(
+            "Evaluate the contiguous slice [i*N/K, (i+1)*N/K) "
+            "of the sampled split"
+        ),
     )
     ap.add_argument(
         "--repeats",
         type=int,
         default=1,
-        help="Independent MPC repetitions (fresh MPC randomness each; repeat r>0 gets suffix _rep{r})",
+        help=(
+            "Independent MPC repetitions (fresh MPC randomness each; "
+            "repeat r>0 gets suffix _rep{r})"
+        ),
     )
     ap.add_argument(
         "--per-layer-all",
         action="store_true",
-        help="Hidden-state error stats over EVERY batch (layer_mae_all, layer_bias_all, layer_nmae_all, layer_cls_mae)",
+        help=(
+            "Hidden-state error stats over EVERY batch (layer_mae_all, "
+            "layer_bias_all, layer_nmae_all, layer_cls_mae)"
+        ),
     )
     ap.add_argument(
         "--calib-split",
         choices=["train", "eval"],
         default="train",
-        help="Norm-prescale calibration data: train split (default) or the first evaluated batch (legacy)",
+        help=(
+            "Norm-prescale calibration data: train split (default) or "
+            "the first evaluated batch (legacy)"
+        ),
     )
     ap.add_argument("--calib-n", type=int, default=64)
     ap.add_argument("--calib-seed", type=int, default=0)
     ap.add_argument(
         "--fss-prg",
         default=None,
-        help="FSS PRG override passed to apply_variant (e.g. aes128, chacha, auto)",
+        help=(
+            "FSS PRG override passed to apply_variant "
+            "(e.g. aes128, chacha, auto)"
+        ),
     )
     ap.add_argument(
         "--prng",
@@ -964,15 +1033,21 @@ def main():
     ap.add_argument(
         "--subset-file",
         default=None,
-        help="Evaluate exactly the examples of a baselines/subsets/<name>.json file (or its name), the "
-        "set the SHAFT/PUMA/SIGMA drivers use; checks the split sha256 and the token digest. "
-        "Overrides --max-samples/--sample/--seed; BERT models of the subset's task only",
+        help=(
+            "Evaluate exactly the examples of a baselines/subsets/<name>.json "
+            "file (or its name), the set the SHAFT/PUMA/SIGMA drivers use; "
+            "checks the split sha256 and the token digest. Overrides "
+            "--max-samples/--sample/--seed; BERT models of subset's task only"
+        ),
     )
     ap.add_argument("--cache-dir", default=CACHE_DIR)
     ap.add_argument(
         "--out-dir",
         default=None,
-        help="Sharded layout: one JSON per (model, variant, shard) + .ckpt.jsonl sidecars",
+        help=(
+            "Sharded layout: one JSON per (model, variant, shard) + "
+            ".ckpt.jsonl sidecars"
+        ),
     )
     ap.add_argument(
         "--out",
@@ -980,7 +1055,8 @@ def main():
         help="Legacy merged output JSON (used when --out-dir is not given)",
     )
     args = ap.parse_args()
-    provenance.use_simulated_dealer()  # cost benchmark: explicit opt-in to the simulated dealer
+    # Cost benchmark: explicit opt-in to the simulated dealer.
+    provenance.use_simulated_dealer()
 
     models = [m.strip() for m in args.models.split(",") if m.strip()]
     variants = [v.strip() for v in args.variants.split(",") if v.strip()]
@@ -1012,15 +1088,17 @@ def main():
         )
         doc.setdefault("runs", {})
         doc["_meta_note"] = (
-            "file-level _meta (if any) is legacy; provenance is per variant in variants[v]._env"
+            "file-level _meta (if any) is legacy; provenance is per variant "
+            "in variants[v]._env"
         )
         ckpt_dir = os.path.abspath(args.out) + ".ckpt"
         os.makedirs(ckpt_dir, exist_ok=True)
 
     for mname in models:
         print(
-            f"\n=== Preparing {mname} (max_samples={args.max_samples}, sample={args.sample}, seed={args.seed}, "
-            f"seq_len={args.seq_len}, shard {args.shard_index}/{args.num_shards}) ===",
+            f"\n=== Preparing {mname} (max_samples={args.max_samples}, "
+            f"sample={args.sample}, seed={args.seed}, seq_len={args.seq_len}, "
+            f"shard {args.shard_index}/{args.num_shards}) ===",
             flush=True,
         )
         t0 = time.perf_counter()
@@ -1049,10 +1127,12 @@ def main():
             }
         seq = args.seq_len if mname != "vit_b16" else 197
         stag = bundle["sample_tag"]
+        n_shard = len(bundle["raw_embeddings"])
         print(
-            f"  {bundle['meta'].get('repo')}: N_total={bundle['n_total']} shard N={len(bundle['raw_embeddings'])} "
-            f"tag={stag} plaintext_rel_err={bundle['plain_rel_err']:.2e} calib={bundle['calib']} "
-            f"({time.perf_counter() - t0:.1f}s)",
+            f"  {bundle['meta'].get('repo')}: N_total={bundle['n_total']} "
+            f"shard N={n_shard} tag={stag} "
+            f"plaintext_rel_err={bundle['plain_rel_err']:.2e} "
+            f"calib={bundle['calib']} ({time.perf_counter() - t0:.1f}s)",
             flush=True,
         )
         for v in variants:

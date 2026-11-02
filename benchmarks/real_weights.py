@@ -3,28 +3,37 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Real-weight accuracy (plan WP-M / RQ2): one layer of each released checkpoint, fed its real input
-hidden states (a fixed English passage; a COCO image for ViT), evaluated under every PriX mode and
-compared with the layer output computed by Hugging Face `transformers`.
+"""Real-weight accuracy (plan WP-M / RQ2) on released checkpoints.
 
-Before any MPC run, the PriX block with the loaded weights must reproduce the `transformers`
-output in plaintext (relative error < 2e-5), which validates the loader.
+Evaluates one layer of each released checkpoint on its real input hidden
+states (a fixed English passage; a COCO image for ViT) under every PriX mode
+and compares with the layer output computed by Hugging Face `transformers`.
+
+Before any MPC run, the PriX block with the loaded weights must reproduce the
+`transformers` output in plaintext (relative error < 2e-5), which validates
+the loader.
 
 Measurement protocol (audit 2027, findings #10, #14, #15):
-  * LayerNorm/RMSNorm prescale (a PUBLIC parameter) is calibrated on SEPARATE data: the same layer
-    fed a different passage (hf_weights.CALIB_TEXT) or image (CALIB_IMAGE_URL), never on the
-    private input that is evaluated.
-  * One untimed warm-up run (JIT compilation), then --repeats timed runs; every repeat's output is
-    reconstructed and its error recorded (median / p10 / p90 reported). By default dealer `Gen`
-    runs inline (time includes randomness generation, simulated dealer); with --online-only each
-    repeat's randomness is recorded first and only its replay is timed.
-  * Rounds and the latency floor rounds x RTT for the LAN (1 ms) and WAN (40 ms) profiles.
+  * LayerNorm/RMSNorm prescale (a PUBLIC parameter) is calibrated on SEPARATE
+    data: the same layer fed a different passage (hf_weights.CALIB_TEXT) or
+    image (CALIB_IMAGE_URL), never on the private input that is evaluated.
+  * One untimed warm-up run (JIT compilation), then --repeats timed runs; every
+    repeat's output is reconstructed and its error recorded (median / p10 / p90
+    reported). By default dealer `Gen` runs inline (time includes randomness
+    generation, simulated dealer); with --online-only each repeat's randomness
+    is recorded first and only its replay is timed.
+  * Rounds and the latency floor rounds x RTT for the LAN (1 ms) and WAN
+    (40 ms) profiles.
 
-Usage (from the repository root; needs torch, transformers and a HF login for Gemma; MoE checkpoints
-are opt-in, e.g. --models moonlight_16b --layers 1 --seq 32):
-    JAX_PLATFORMS=cpu python benchmarks/real_weights.py                         # all models, layer 6
-    JAX_PLATFORMS=cpu python benchmarks/real_weights.py --models qwen3_06b --layers 2,6,20
-Writes benchmarks/results/real_weights_cpu_<cpu>.json (merged into an existing file).
+Usage (from the repository root; needs torch, transformers and a HF login for
+Gemma; MoE checkpoints are opt-in, e.g. --models moonlight_16b --layers 1
+--seq 32):
+    # All models, layer 6:
+    JAX_PLATFORMS=cpu python benchmarks/real_weights.py
+    # Specific model and layers:
+    JAX_PLATFORMS=cpu python benchmarks/real_weights.py \
+        --models qwen3_06b --layers 2,6,20
+Writes benchmarks/results/real_weights_cpu_<cpu>.json (merged into existing).
 """
 
 import argparse
@@ -72,23 +81,25 @@ def _stats(got, ref):
         "mae": float(err.mean()),
         "max_err": float(err.max()),
         "nmae": float(err.mean() / np.abs(ref).mean()),
-        # error on the ordinary tokens only (the first token carries the massive activations)
+        # Error on ordinary tokens (first token carries massive activations).
         "mae_rest": float(err[:, 1:].mean()),
         "max_err_rest": float(err[:, 1:].max()),
     }
 
 
 def latency_floor(rounds):
-    """Pure propagation latency of `rounds` sequential rounds on each network profile (s)."""
+    """Propagation latency of `rounds` sequential rounds per profile (s)."""
     return {k: float(rounds) * v for k, v in RTT_S.items()}
 
 
 def worker(args):
-    """Args = (name, variant, weights, x, y, meta[, extra_overrides[, opts]]).
+    """Run one real-weight evaluation in a party process.
 
-    opts: {"x_cal": calibration input (separate data), "repeats": int, "online_only": bool,
-           "fss_prg": str, "prng": str}. Without x_cal the prescale is calibrated on `x` itself and
-    the result is flagged `calib_on_eval_input` (legacy behaviour; not for the paper).
+    args = (name, variant, weights, x, y, meta[, extra_overrides[, opts]]).
+    opts: {"x_cal": calibration input (separate data), "repeats": int,
+    "online_only": bool, "fss_prg": str, "prng": str}. Without x_cal the
+    prescale is calibrated on `x` itself and the result is flagged
+    `calib_on_eval_input` (legacy behaviour; not for the paper).
     """
     name, variant, weights, x, y, meta = args[:6]
     extra = args[6] if len(args) > 6 else {}
@@ -96,9 +107,8 @@ def worker(args):
     apply_variant(
         variant, extra=extra, fss_prg=opts.get("fss_prg"), prng=opts.get("prng")
     )
-    if (
-        name in MOE_REPOS
-    ):  # DeepSeek-V3-family MoE layer (oblivious routing, experts in groups of 16)
+    # DeepSeek-V3-family MoE layer (oblivious routing, experts in groups of 16).
+    if name in MOE_REPOS:
         import dataclasses
 
         from examples.llms.models import moe
@@ -127,13 +137,16 @@ def worker(args):
     )
     if plain_rel > 2e-5:
         return {
-            "error": f"loader mismatch: plaintext relative error {plain_rel:.1e}",
+            "error": (
+                f"loader mismatch: plaintext relative error {plain_rel:.1e}"
+            ),
             "time_s": 0.0,
             "rounds": 0,
             "online_bytes_1p": 0.0,
             "_env": env,
         }
-    # Plaintext calibration of LayerNorm/RMSNorm prescaling (a no-op unless |x| > 2^13) on separate data.
+    # Plaintext calibration of LayerNorm/RMSNorm prescaling (no-op unless
+    # |x| > 2^13) on separate data.
     import prix.nn as nn
 
     x_cal = opts.get("x_cal")
@@ -199,7 +212,7 @@ def worker(args):
 
 
 def _load(name, layer, seq, calib=True):
-    """(weights, x, y, meta, x_cal). x_cal: the same layer fed separate calibration data."""
+    """Load (weights, x, y, meta, x_cal) with separate calibration data."""
     if name in MOE_REPOS:
         weights, x, y, meta = load_moe_layer(name, layer, seq)
         x_cal = (
@@ -224,6 +237,7 @@ def _load(name, layer, seq, calib=True):
 
 
 def main(argv=None):
+    """Run the real-weight checkpoint accuracy and timing CLI."""
     p = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -247,7 +261,10 @@ def main(argv=None):
         "--calib",
         default="separate",
         choices=["separate", "eval"],
-        help="norm-prescale calibration data: separate passage/image (default) or the evaluated input (legacy)",
+        help=(
+            "norm-prescale calibration data: separate passage/image "
+            "(default) or the evaluated input (legacy)"
+        ),
     )
     p.add_argument(
         "--fss-prg",
@@ -267,7 +284,8 @@ def main(argv=None):
         help="default: benchmarks/results/real_weights_cpu_<cpu>.json",
     )
     a = p.parse_args(argv)
-    provenance.use_simulated_dealer()  # cost benchmark: explicit opt-in to the simulated dealer
+    # Cost benchmark: explicit opt-in to the simulated dealer.
+    provenance.use_simulated_dealer()
     la = provenance.check_load(
         a.max_load, a.ignore_load, what="real-weights run"
     )
@@ -287,9 +305,11 @@ def main(argv=None):
                 weights, x, y, meta, x_cal = _load(
                     name, layer, a.seq, calib=(a.calib == "separate")
                 )
-            except Exception as e:  # noqa: BLE001  (e.g. gated checkpoint without access)
+            # e.g. gated checkpoint without access
+            except Exception as e:  # noqa: BLE001
                 print(
-                    f"!!! {name} layer {layer}: cannot load ({type(e).__name__}: {str(e)[:120]})",
+                    f"!!! {name} layer {layer}: cannot load "
+                    f"({type(e).__name__}: {str(e)[:120]})",
                     flush=True,
                 )
                 continue
@@ -301,15 +321,17 @@ def main(argv=None):
                 "x_max_abs": float(np.abs(x).max()),
                 "variants": {},
             }
-            if (
-                name in MOE_REPOS
-            ):  # Moonlight: 27 layers = 1 dense + 26 MoE; this is ONE MoE layer
+            # Moonlight: 27 layers = 1 dense + 26 MoE; this is ONE MoE layer.
+            if name in MOE_REPOS:
+                n_tot = meta.get("n_layers_total", "?")
+                n_dense = meta.get("n_dense_layers", "?")
+                n_moe = meta.get("n_moe_layers", "?")
                 entry["layers_note"] = (
-                    f"one MoE layer of {meta.get('n_layers_total', '?')} "
-                    f"({meta.get('n_dense_layers', '?')} dense + {meta.get('n_moe_layers', '?')} MoE)"
+                    f"one MoE layer of {n_tot} ({n_dense} dense + {n_moe} MoE)"
                 )
             print(
-                f"=== {name} layer {layer}: |x|max {entry['x_max_abs']:.0f}, |y|max {entry['y_max_abs']:.0f}, rms {entry['y_rms']:.2f}",
+                f"=== {name} layer {layer}: |x|max {entry['x_max_abs']:.0f}, "
+                f"|y|max {entry['y_max_abs']:.0f}, rms {entry['y_rms']:.2f}",
                 flush=True,
             )
             for v in [v for v in a.variants.split(",") if v]:
@@ -330,12 +352,16 @@ def main(argv=None):
                 )
                 r.setdefault("_env", {})["loadavg_start"] = la
                 entry["variants"][v] = r
+                p10 = r.get("mae_p10", float("nan"))
+                p90 = r.get("mae_p90", float("nan"))
                 msg = r.get("error") or (
-                    f"MAE {r['mae']:.2e} [p10 {r.get('mae_p10', float('nan')):.2e}, p90 {r.get('mae_p90', float('nan')):.2e}]"
-                    f" (rest {r['mae_rest']:.2e}) max {r['max_err']:.2e} nMAE {r['nmae']:.1e}"
+                    f"MAE {r['mae']:.2e} [p10 {p10:.2e}, p90 {p90:.2e}] "
+                    f"(rest {r['mae_rest']:.2e}) max {r['max_err']:.2e} "
+                    f"nMAE {r['nmae']:.1e}"
                 )
                 print(
-                    f"    {v:10s} {msg}  [{r['time_s']:.1f} s median of {r.get('n_samples', 0)}, {r['rounds']} rds, "
+                    f"    {v:10s} {msg}  [{r['time_s']:.1f} s median of "
+                    f"{r.get('n_samples', 0)}, {r['rounds']} rds, "
                     f"WAN floor {r['latency_floor_s']['wan']:.1f} s]",
                     flush=True,
                 )

@@ -7,11 +7,16 @@
 
 """
 Unit tests for post-v0.3.0 roadmap features:
-  - Workstream 3: Encrypted `KVCache`, `CachedDecoderLM`, and `speculative_decode` (`prix.nn.generation`)
-  - Workstream 4: Malicious transcript auditing (`prix.security.malicious_audit`) and 3PC `RSS3Share`
-  - Workstream 5: Private LoRA (`prix.nn.LoRALinear`, `inject_lora`) and INT8 GEMMs (`prix.nn.Int8Linear`)
-  - Workstream 6: FlashAttention tiled online softmax & branch coalescing (`prix.nn.flash_attention`)
-  - Workstream 7: Private RAG oblivious top-k retrieval (`prix.rag.ObliviousRetriever`)
+  - Workstream 3: Encrypted `KVCache`, `CachedDecoderLM`, and
+    `speculative_decode` (`prix.nn.generation`)
+  - Workstream 4: Malicious transcript auditing
+    (`prix.security.malicious_audit`) and 3PC `RSS3Share`
+  - Workstream 5: Private LoRA (`prix.nn.LoRALinear`, `inject_lora`) and
+    INT8 GEMMs (`prix.nn.Int8Linear`)
+  - Workstream 6: FlashAttention tiled online softmax & branch coalescing
+    (`prix.nn.flash_attention`)
+  - Workstream 7: Private RAG oblivious top-k retrieval
+    (`prix.rag.ObliviousRetriever`)
 """
 
 import unittest
@@ -36,7 +41,7 @@ def _worker_kv_cache_and_speculative():
         n_heads=n_heads,
         ffn_dim=16,
     )
-    # Create a draft model that shares weights with target so draft acceptance is 100%
+    # Create a draft model sharing weights with target for 100% acceptance.
     draft = nn.CachedDecoderLM(
         vocab_size=vocab_size,
         dim=dim,
@@ -45,7 +50,7 @@ def _worker_kv_cache_and_speculative():
         ffn_dim=16,
     )
     for (_, p_t), (name_d, _) in zip(
-        target.named_parameters(), draft.named_parameters()
+        target.named_parameters(), draft.named_parameters(), strict=True
     ):
         parts = name_d.split(".")
         mod = draft
@@ -64,7 +69,7 @@ def _worker_kv_cache_and_speculative():
     x_full_np = rng.standard_normal((1, 4, dim)).astype(np.float32) * 0.3
     x_full = prix.cryptensor(x_full_np)
 
-    # 1. Compare full-sequence forward vs incremental KVCache prefill (2 tokens) + 2 decode steps
+    # 1. Compare full-sequence forward vs KVCache prefill (2 tokens) + 2 steps.
     logits_full = np.asarray(target(x_full).get_plain_text())
     cache = target.init_cache()
     logits_pre = np.asarray(
@@ -115,7 +120,7 @@ def _worker_lora_and_int8():
     x_np = rng.standard_normal((4, 8)).astype(np.float32) * 0.5
     y_target_np = rng.standard_normal((4, 6)).astype(np.float32) * 0.2
 
-    # 1. Private LoRA: verify 0 rounds when lora_B == 0 and verify encrypted fine-tuning
+    # 1. Private LoRA: verify 0 rounds when lora_B == 0 and encrypted training.
     base_lin = nn.Linear(8, 6, bias=True)
     lora_lin = nn.LoRALinear.from_linear(base_lin, rank=2, alpha=4.0)
     base_lin.encrypt()
@@ -147,7 +152,7 @@ def _worker_lora_and_int8():
         loss1 = ((pred1 - y_target) * (pred1 - y_target)).mean()
         loss1_val = float(np.asarray(loss1.get_plain_text()))
 
-    # 2. Int8Linear (both public INT8 MXU/TensorCore path and encrypted INT8 weight path)
+    # 2. Int8Linear (public INT8 MXU/TensorCore path and encrypted INT8 path).
     lin_fp = nn.Linear(8, 6, bias=True)
     int8_pub = nn.Int8Linear.from_linear(
         lin_fp, encrypt_weights=False
@@ -265,7 +270,7 @@ def _worker_rss3():
 
 
 def test_audit_flash_rag_and_rss3():
-    # Verify hardware AES-NI PRNG (`libprix_aes.so`) determinism and offset alignment
+    # Verify hardware AES-NI PRNG (`libprix_aes.so`) determinism and alignment.
     from prix.random import aes128_ctr_np
 
     stream_full = aes128_ctr_np(123456789, 0, (16,))

@@ -7,7 +7,6 @@
 
 """Real dealers: masked static weights (the dealer never sees the model)."""
 
-import functools
 import unittest
 
 import numpy as np
@@ -16,7 +15,7 @@ import prix
 
 
 def _linear_party():
-    from prix import provider as P
+    from prix import provider as prov
     import prix.nn as nn
 
     rng = np.random.default_rng(1)
@@ -29,7 +28,7 @@ def _linear_party():
     sent = []  # every TTP request party 0 makes, with its array arguments
     ttp = None
     if prix.cfg.mpc.provider == "TTP" and prix.comm.get().get_rank() == 0:
-        ttp = P.TTPClient.get()
+        ttp = prov.TTPClient.get()
         orig = ttp.ttp_request
 
         def spy(func_name, device, *args, **kwargs):
@@ -94,9 +93,9 @@ class TestMaskedWeights(unittest.TestCase):
         np.testing.assert_allclose(a["outs"][0], b["outs"][0], atol=2e-2)
 
 
-# ------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Offline dealer (prix.dealer)
-# ------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 
 SECURE = {"mpc.prng": "siphash24", "mpc.fss_prg": "chacha"}
 
@@ -140,8 +139,9 @@ def _refs(xa, ws):
     }
 
 
-# Errors of the modes themselves, measured without a dealer on these inputs (curl: GELU LUT
-# 0.12-0.18 max abs, two-layer model 0.09, LUT exp up to ~0.05). A broken dealer gives garbage.
+# Errors of the modes themselves, measured without a dealer on these inputs
+# (curl: GELU LUT 0.12-0.18 max abs, two-layer model 0.09, LUT exp up to ~0.05).
+# A broken dealer gives garbage.
 _MODE_TOL = {
     "curl_ext": {
         k: 0.2 for k in ("model", "mul", "relu", "gelu", "softmax", "exp")
@@ -175,8 +175,8 @@ def _trace_step():
 
 
 def _online_party(n, source="network", files=None):
-    from prix import provider as P
-    import prix.dealer as D
+    from prix import provider as prov
+    import prix.dealer as dealer
     import prix.preprocessing as pp
 
     model = _model()
@@ -185,28 +185,29 @@ def _online_party(n, source="network", files=None):
     model.eval()
     rank = prix.comm.get().get_rank()
     if source == "network":
-        setup = D.receive_setup()
-        bundles = [D.receive() for _ in range(n)]
+        setup = dealer.receive_setup()
+        bundles = [dealer.receive() for _ in range(n)]
     else:
         setup = pp.load(f"{files}/setup_party{rank}.prixpre")
         bundles = [
             pp.load(f"{files}/party{rank}_{i:05d}.prixpre") for i in range(n)
         ]
-    D.bind_setup(setup)
+    dealer.bind_setup(setup)
     executed, outs = [], []
 
-    class _Innermost:  # sees only requests that the replayer passes on to the provider
+    class _Innermost:
+        # Sees only requests that the replayer passes on to the provider.
         def call(self, provider, name, call, *a, **k):
             executed.append(name)
             return call(*a, **k)
 
     xa = _xa()
     for pre in bundles:
-        D.prepare(pre)
+        dealer.prepare(pre)
         x = prix.array(xa, src=1)
         with pp.replay(pre):
             inner = _Innermost()
-            P.push_interceptor(inner)
+            prov.push_interceptor(inner)
             try:
                 outs.append(
                     {
@@ -215,7 +216,7 @@ def _online_party(n, source="network", files=None):
                     }
                 )
             finally:
-                P.pop_interceptor(inner)
+                prov.pop_interceptor(inner)
     return dict(
         outs=outs, ref=_refs(xa, ws), executed=executed, meta=bundles[0].meta
     )
@@ -226,18 +227,18 @@ def _model_like(model):
 
 
 def _gen_files_party(trace_json, out_dir, n):
-    import prix.dealer as D
+    import prix.dealer as dealer
 
-    setup, bundles = D.generate(trace_json, n=n)
-    D.write_bundles(setup, bundles, out_dir)
+    setup, bundles = dealer.generate(trace_json, n=n)
+    dealer.write_bundles(setup, bundles, out_dir)
     return sum(pre.nbytes for pre in bundles[0])
 
 
 def _refuse_party(trace_json):
-    import prix.dealer as D
+    import prix.dealer as dealer
 
     try:
-        D.generate(trace_json, n=1)
+        dealer.generate(trace_json, n=1)
     except ValueError as e:
         return str(e)
     return ""
@@ -267,16 +268,16 @@ class TestOfflineDealer(unittest.TestCase):
                 )
 
     def _network(self, mode, world_size=2, n=2, extra=None):
-        import prix.dealer as D
+        import prix.dealer as dealer
 
         ctx = _session(mode, dict(SECURE, **(extra or {})))
         try:
-            tr = D.trace(_trace_step, world_size=world_size)
+            tr = dealer.trace(_trace_step, world_size=world_size)
             r = prix.run(
                 _online_party,
                 n,
                 world_size=world_size,
-                dealer=D.Job(tr, n=n),
+                dealer=dealer.Job(tr, n=n),
                 timeout=900,
             )
         finally:
@@ -297,17 +298,18 @@ class TestOfflineDealer(unittest.TestCase):
     def test_files_and_secure_prng_required(self):
         import tempfile
 
-        import prix.dealer as D
+        import prix.dealer as dealer
 
         ctx = _session("default", SECURE)
         try:
-            tr = D.trace(_trace_step)
+            tr = dealer.trace(_trace_step)
             with tempfile.TemporaryDirectory() as d:
                 nbytes = prix.run(
                     _gen_files_party, tr.to_json(), d, 2, world_size=1
                 )
                 self.assertGreater(nbytes, 0)
-                # Bundles from files: no dealer process; the parties hold the TFP stand-in.
+                # Bundles from files: no dealer process; the parties hold
+                # the TFP stand-in.
                 with prix.cfg.temp_override(
                     {"mpc.dealer": "files", "mpc.provider": "TFP"}
                 ):
@@ -318,8 +320,9 @@ class TestOfflineDealer(unittest.TestCase):
             self.assertEqual(r["meta"]["kind"], "inference")
         finally:
             ctx.__exit__(None, None, None)
-        # The default preset is secure now (prng/fss_prg auto); the dealer must refuse an explicitly
-        # selected non-cryptographic PRG (traced with the debugging opt-in, generated without it).
+        # The default preset is secure now (prng/fss_prg auto); the dealer
+        # must refuse an explicitly selected non-cryptographic PRG (traced
+        # with the debugging opt-in, generated without it).
         ctx = _session(
             "default",
             {
@@ -329,7 +332,7 @@ class TestOfflineDealer(unittest.TestCase):
             },
         )
         try:
-            tr = D.trace(_trace_step)
+            tr = dealer.trace(_trace_step)
             prix.cfg.mpc.allow_insecure_prng = False
             msg = prix.run(_refuse_party, tr.to_json(), world_size=1)
         finally:

@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Regression tests for benchmark validity: provenance, drivers, statistics and generated tables."""
+"""Regression tests for benchmark validity: provenance, drivers, and tables."""
 
 import os
 import sys
@@ -20,9 +20,9 @@ if BENCH not in sys.path:
     sys.path.insert(0, BENCH)
 
 
-# ------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # provenance (findings #4, #5, #6, #9, #16)
-# ------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 def test_provenance_records_effective_prg_and_cfg_hash():
     import provenance as p
 
@@ -132,7 +132,7 @@ def test_fss_auto_prg_resolves_to_aes_or_chacha():
 def test_fss_model_input_independent_of_sections():
     import benchmark_fss_modes as b
 
-    # finding #13: the block input depends only on the model, not on --skip-sublayers
+    # finding #13: block input depends only on model, not --skip-sublayers
     assert b.model_input_seed("bert_base") == b.model_input_seed(
         "bert_base_full"
     )
@@ -269,7 +269,7 @@ def _resolved(mode, overrides=None):
 def test_attribution_labels_derived_from_live_config():
     import real_weights_attribution as ra
 
-    # finding #19: each sigma/curl/shaft/crypten "range-extended LayerNorm" case changes ONE function
+    # finding #19: each "range-extended LayerNorm" case changes ONE function
     for mode in ("sigma", "curl", "shaft", "crypten"):
         case = ra.annotate(
             {"_env": {"cfg": _resolved(mode, ra.EXT_LN)}}, _resolved(mode)
@@ -279,7 +279,7 @@ def test_attribution_labels_derived_from_live_config():
             case["changed_groups"],
         )
         assert not case["multi_change"] and "haar_scaled" in case["label_live"]
-    # the dropped extra override was a no-op for shaft/crypten (their presets already use it)
+    # the dropped extra override was a no-op for shaft/crypten
     for mode in ("shaft", "crypten"):
         case = ra.annotate(
             {
@@ -295,7 +295,7 @@ def test_attribution_labels_derived_from_live_config():
         _resolved("default"),
     )
     assert both["multi_change"]
-    # every declared case is a single change against its preset, except the explicit "both" combos
+    # every declared case is a single change against its preset, except combos
     for (_, variant), tries in {
         **ra.CASES,
         **ra.GEMMA_CASES,
@@ -390,7 +390,7 @@ def test_make_tables_prg_table_has_aes_column_and_checks_effective_tag(
         and "1.50$\\times$" in tex
         and "[0.10]" in tex
     )
-    # a column whose effective PRG differs from its label (e.g. AES silently fell back to ChaCha) is refused
+    # a column whose effective PRG differs from its label is refused
     bad = dict(ok)
     bad["fss_prg_aes128_testcpu.json"] = _prg_result("aes128", "chacha_12")
     (tmp_path / "b").mkdir()
@@ -436,7 +436,7 @@ def test_make_tables_check_reports_differences_without_writing(tmp_path):
 
     p = check()
     assert p.returncode == 0, p.stdout + p.stderr
-    # a stale table is reported and left as it is; a missing one is reported and not created
+    # a stale table is reported and left alone; a missing one is not created
     (td / "prg.tex").write_text("stale\n")
     (td / "numbers.tex").unlink()
     p = check()
@@ -451,7 +451,7 @@ def test_make_tables_check_reports_differences_without_writing(tmp_path):
 
 
 def test_make_tables_check_leaves_docs_alone(tmp_path):
-    # empty results regenerate docs/provenance.md differently from the committed one; --check must not write it
+    # empty results differ from committed docs/provenance.md; --check leaves it
     import subprocess
 
     rd = tmp_path / "res"
@@ -502,7 +502,7 @@ def test_make_tables_refuses_insecure_or_legacy_fss_results(tmp_path):
 
 
 # ---- training ----
-# finding #11 / study 5: derived model labels, matched init + batch order, MNIST loader, table
+# finding #11 / study 5: derived labels, matched init + batch order, MNIST
 def test_training_model_label_matches_model_dims():
     import benchmark_training as bt
     import jax
@@ -548,7 +548,7 @@ def test_training_batch_order_identical_across_systems():
         a[0][0], a[1][0]
     )  # a fresh permutation every epoch
     assert len(set(np.concatenate(a[0]).tolist())) == 192
-    # the shared loop feeds every "system" the same batches and records the same order hash
+    # the shared loop feeds every system the same batches and records the hash
     ds = {
         "train": (
             np.arange(200, dtype=np.float32)[:, None],
@@ -767,7 +767,7 @@ def test_training_table_header_order_and_values():
     with pytest.raises(provenance.ProvenanceError, match="insecure"):
         tt.render(d3)
     assert "90.00" in tt.render(d3, allow_insecure_prg=True)
-    # legacy files: refused unless allow_legacy; then marked as training accuracy
+    # legacy files: refused unless allow_legacy; then marked training accuracy
     legacy = {
         "prix": {
             "mlp": {
@@ -789,12 +789,12 @@ def test_training_table_header_order_and_values():
 
 
 # ---- trunc failure ----
-# prix/ringprobe.py (PRIX_RING_BITS, k=64 thresholds, empirical truncation detector) and
+# prix/ringprobe.py (PRIX_RING_BITS, k=64 thresholds, truncation detector) and
 # benchmarks/trunc_failure_study.py.
 
 
 def _trunc_div_shares(s0, s1, d):
-    """Local 2-party share division (truncation toward zero, as jax.lax.div) with exact ints."""
+    """Local 2-party share division (truncation toward zero) with exact ints."""
     import numpy as np
 
     def tdiv(a):
@@ -806,7 +806,9 @@ def _trunc_div_shares(s0, s1, d):
 
     y = [
         wrap(tdiv(a) + tdiv(b))
-        for a, b in zip(np.asarray(s0).tolist(), np.asarray(s1).tolist())
+        for a, b in zip(
+            np.asarray(s0).tolist(), np.asarray(s1).tolist(), strict=True
+        )
     ]
     return np.asarray(y, dtype=np.int64)
 
@@ -822,7 +824,7 @@ def _wrap_shares(x, r):
 
 @pytest.fixture
 def _trunc_study():
-    """Imports the driver without leaking its PRIX_RING_PROBE / PRIX_RING_BITS env changes."""
+    """Imports driver without leaking PRIX_RING_PROBE / PRIX_RING_BITS."""
     saved = {
         k: os.environ.get(k) for k in ("PRIX_RING_PROBE", "PRIX_RING_BITS")
     }
@@ -881,7 +883,7 @@ def test_trunc_local_detector_constructed_wrap():
 
     d = 1 << 16
     x = np.array([1 << 40, -(1 << 40), 12345 << 16, 3], dtype=np.int64)
-    # failing: r near -2^63 / +2^63 so that x - r leaves [-2^63, 2^63) and the share sum wraps
+    # failing: r near -2^63 / +2^63 so x - r leaves [-2^63, 2^63) and wraps
     r_bad = np.array(
         [-(1 << 63) + 5, (1 << 63) - 5, -(1 << 63) + 1, -(1 << 63) + 2],
         dtype=np.int64,
@@ -916,7 +918,7 @@ def test_trunc_local_detector_constructed_wrap():
 
 
 def test_trunc_local_detector_rate_matches_abs_x_over_2_64():
-    """Uniform shares: the wrap rate is |x|/2^64 (the |x|/2^63 SecureML/paper bound is 2x loose)."""
+    """Uniform shares: wrap rate is |x|/2^64 (|x|/2^63 bound is 2x loose)."""
     from jax import lax
     import jax.numpy as jnp
     import numpy as np
@@ -1103,8 +1105,8 @@ def test_trunc_study_report_and_divisor_helpers(_trunc_study):
 
 
 # ---- glue ----
-# findings #8 (sampling, CIs, McNemar), #9 (stale resume key), #17 (ViT agreement), study 2 (shards,
-# per-batch checkpoints, merge) -- benchmark_glue.py, merge_glue_shards.py, tables_glue.py, hf_weights.py
+# findings #8 (sampling, CIs, McNemar), #9 (stale resume key), #17 (ViT),
+# study 2 (shards, checkpoints, merge) -- benchmark_glue.py, tables_glue.py
 def _glue_df(n0=60, n1=30, n2=10):
     pd = pytest.importorskip("pandas")
 
@@ -1199,7 +1201,7 @@ class _FakeComm:
 
 
 class _FakeRef:
-    """Plaintext 'model': logits = mean over tokens of the first 2 features; 2 'layers' = x and 2x."""
+    """Plaintext 'model': logits = mean of first 2 features; layers = x, 2x."""
 
     def forward_from_embeddings(
         self, x, attention_mask=None, return_hidden_states=False
@@ -1261,7 +1263,7 @@ def test_glue_checkpoint_resume_skips_done_batches(tmp_path):
     assert calls == [0, 4, 8] and [r["start"] for r in recs] == [0, 4, 8]
     header, prior = bg.read_checkpoint(ckpt)
     assert header["key"] == "K1" and sorted(prior) == [0, 4, 8]
-    # crash after the first two batches: drop the last record (and leave a torn line)
+    # crash after the first two batches: drop the last record (torn line)
     lines = open(ckpt).read().splitlines()
     open(ckpt, "w").write("\n".join(lines[:3]) + "\n" + lines[3][:17])
     header, prior = bg.read_checkpoint(ckpt)
@@ -1463,7 +1465,7 @@ def test_trunc_first_failure_attribution():
 
 
 def test_make_tables_handles_partial_fss_results(tmp_path):
-    """Smoke-sized results (bert_base_16 only, no sublayers) render without KeyErrors and keep L in the label."""
+    """Smoke-sized results render without KeyErrors and keep L in the label."""
     import benchmark_fss_modes as b
 
     env = {

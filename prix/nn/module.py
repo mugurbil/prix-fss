@@ -5,8 +5,9 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
+"""Neural network modules, layers, and loss functions for PriX."""
+
 from collections import OrderedDict
-import logging
 import math
 
 import jax
@@ -29,6 +30,7 @@ def _next_init_key():
 
 class Module:
     """Base Module class for PriX neural network layers and models.
+
     Supports `.encrypt()` and `.decrypt()` for seamless transition between
     plaintext JAX arrays and secret-shared `prix.Array`s.
     """
@@ -49,12 +51,15 @@ class Module:
         return f"{type(self).__name__} {encrypted_str} module"
 
     def forward(self, *args, **kwargs):
+        """Computes the forward pass of the module."""
         raise NotImplementedError("forward not implemented")
 
     def __call__(self, *args, **kwargs):
+        """Invokes `forward(*args, **kwargs)`."""
         return self.forward(*args, **kwargs)
 
     def train(self, mode=True):
+        """Sets the module and its children to training (or eval) mode."""
         self.training = mode
         for name, param in self._parameters.items():
             self._requires_grad[name] = mode
@@ -65,13 +70,16 @@ class Module:
         return self
 
     def eval(self):
+        """Sets the module and its children to evaluation mode."""
         return self.train(False)
 
     def children(self):
+        """Yields immediate child modules."""
         for _, module in self.named_children():
             yield module
 
     def named_children(self):
+        """Yields `(name, module)` pairs for immediate child modules."""
         memo = set()
         for name, module in self._modules.items():
             if module is not None and module not in memo:
@@ -79,17 +87,21 @@ class Module:
                 yield name, module
 
     def register_module(self, name, module):
+        """Registers a child module under `name`."""
         self._modules[name] = module
 
     def add_module(self, name, module):
+        """Adds a new child module under `name`, raising if it exists."""
         assert name not in self._modules, f"Module {name} already exists."
         self.register_module(name, module)
 
     def modules(self):
+        """Yields all modules in the hierarchy, including `self`."""
         for _, module in self.named_modules():
             yield module
 
     def named_modules(self, memo=None, prefix=""):
+        """Yields `(prefix, module)` pairs for all modules in the hierarchy."""
         if memo is None:
             memo = set()
         if self not in memo:
@@ -99,10 +111,10 @@ class Module:
                 if module is None:
                     continue
                 submodule_prefix = prefix + ("." if prefix else "") + name
-                for m in module.named_modules(memo, submodule_prefix):
-                    yield m
+                yield from module.named_modules(memo, submodule_prefix)
 
     def register_parameter(self, name, param, requires_grad=True):
+        """Registers a parameter tensor under `name`."""
         if name in self._parameters or name in self.__dict__:
             raise ValueError(f"Parameter or field {name} already exists.")
         self._requires_grad[name] = requires_grad
@@ -111,11 +123,13 @@ class Module:
         self._parameters[name] = param
 
     def set_parameter(self, name, param):
+        """Replaces an existing parameter `name` with `param`."""
         if name not in self._parameters:
             raise ValueError(f"Parameter {name} does not exist.")
         self._parameters[name] = param
 
     def set_parameter_from_shares(self, name, share, **kwargs):
+        """Sets parameter `name` from secret shares in an encrypted model."""
         assert self.encrypted, (
             "can only set parameters from shares in encrypted models"
         )
@@ -124,6 +138,7 @@ class Module:
         self._parameters[name] = prix.Array.from_shares(share, **kwargs)
 
     def parameters(self, recurse=True):
+        """Yields module parameters (recursively by default)."""
         for _, param in self.named_parameters(recurse=recurse):
             yield param
 
@@ -134,8 +149,10 @@ class Module:
                 param.grad = None
 
     def update_parameters(self, learning_rate, grad_threshold=None):
-        """Plain SGD step `p -= learning_rate * p.grad` on every encrypted parameter with a gradient
-        (see `prix.optim` for momentum, weight decay and Adam).
+        """Applies a plain SGD step `p -= learning_rate * p.grad`.
+
+        Updates every encrypted parameter with a gradient (see `prix.optim` for
+        momentum, weight decay, and Adam).
         """
         assert self.encrypted, (
             "update_parameters expects an encrypted model (call .encrypt())"
@@ -149,6 +166,7 @@ class Module:
                     _assign_(param, param - g * float(learning_rate))
 
     def named_parameters(self, recurse=True, prefix=None):
+        """Yields `(name, param)` pairs (recursively by default)."""
         for name, param in self._parameters.items():
             param_name = name if prefix is None else prefix + "." + name
             yield param_name, param
@@ -162,6 +180,7 @@ class Module:
                 yield from module.named_parameters(recurse=recurse, prefix=pre)
 
     def register_buffer(self, name, buffer):
+        """Registers a non-trainable buffer tensor under `name`."""
         if name in self._buffers or name in self.__dict__:
             raise ValueError(f"Buffer or field {name} already exists.")
         if hasattr(buffer, "__dict__"):
@@ -169,15 +188,18 @@ class Module:
         self._buffers[name] = buffer
 
     def set_buffer(self, name, buffer):
+        """Replaces an existing buffer `name` with `buffer`."""
         if name not in self._buffers:
             raise ValueError(f"Buffer {name} does not exist.")
         self._buffers[name] = buffer
 
     def buffers(self, recurse=True):
+        """Yields module buffers (recursively by default)."""
         for _, buffer in self.named_buffers(recurse=recurse):
             yield buffer
 
     def named_buffers(self, recurse=True, prefix=None):
+        """Yields `(name, buffer)` pairs (recursively by default)."""
         for name, buffer in self._buffers.items():
             buffer_name = name if prefix is None else prefix + "." + name
             yield buffer_name, buffer
@@ -191,6 +213,7 @@ class Module:
                 yield from module.named_buffers(recurse=recurse, prefix=pre)
 
     def state_dict(self, destination=None, prefix="", keep_vars=False):
+        """Returns a dictionary containing the module's state."""
         if destination is None:
             destination = OrderedDict()
             destination._metadata = {"version": Module._version}
@@ -208,6 +231,7 @@ class Module:
         return destination
 
     def load_state_dict(self, state_dict, strict=True):
+        """Loads parameters and buffers from `state_dict`."""
         state_dict = state_dict.copy()
 
         def load(module, prefix=""):
@@ -233,7 +257,7 @@ class Module:
                         module.set_parameter(name, val)
                 elif strict:
                     raise ValueError(f"Key {key} not found in state_dict.")
-            for name, buf in local_buffers.items():
+            for name, _buf in local_buffers.items():
                 key = prefix + name
                 if key in state_dict:
                     module.set_buffer(name, state_dict[key])
@@ -245,6 +269,7 @@ class Module:
         return self
 
     def to(self, *args, **kwargs):
+        """Moves parameters, buffers, and child modules to the target device."""
         device = args[0] if args else kwargs.get("device", None)
         if device is not None and device not in ("arithmetic", "binary"):
             self._device = device
@@ -273,9 +298,11 @@ class Module:
         return self
 
     def cpu(self):
+        """Moves the module to CPU."""
         return self.to("cpu")
 
     def cuda(self, device=None):
+        """Moves the module to CUDA (or the specified device)."""
         return self.to("cuda" if device is None else device)
 
     def _apply(self, fn):
@@ -285,7 +312,7 @@ class Module:
         return self
 
     def encrypt(self, mode=True, src=0):
-        """Encrypts (or decrypts when mode=False) all parameters, buffers, and child modules."""
+        """Encrypts (or decrypts) parameters, buffers, and child modules."""
         if mode != self.encrypted:
             self.encrypted = mode
             dev = getattr(self, "_device", None)
@@ -343,6 +370,7 @@ class Module:
         return self
 
     def decrypt(self):
+        """Decrypts all parameters, buffers, and child modules."""
         return self.encrypt(mode=False)
 
     def __getattr__(self, name):
@@ -388,6 +416,8 @@ class Module:
 
 
 class Container(Module):
+    """Base container module."""
+
     pass
 
 
@@ -416,6 +446,7 @@ class Sequential(Container):
         return list(self._modules.values())[idx]
 
     def forward(self, x):
+        """Applies each module in sequence to `x`."""
         for module in self._modules.values():
             x = module(x)
         return x
@@ -453,7 +484,7 @@ class ModuleList(Module):
             del self._modules[self._get_abs_string_index(idx)]
         str_indices = [str(i) for i in range(len(self._modules))]
         self._modules = OrderedDict(
-            list(zip(str_indices, self._modules.values()))
+            list(zip(str_indices, self._modules.values(), strict=True))
         )
 
     def __len__(self):
@@ -466,10 +497,12 @@ class ModuleList(Module):
         return self.extend(modules)
 
     def append(self, module):
+        """Appends a module to the end of the list."""
         self.add_module(str(len(self)), module)
         return self
 
     def extend(self, modules):
+        """Appends modules from an iterable to the end of the list."""
         offset = len(self)
         for i, module in enumerate(modules):
             self.add_module(str(offset + i), module)
@@ -503,23 +536,29 @@ class ModuleDict(Module):
         return key in self._modules
 
     def clear(self):
+        """Removes all modules from the dictionary."""
         self._modules.clear()
 
     def pop(self, key):
+        """Removes and returns the module at `key`."""
         v = self[key]
         del self[key]
         return v
 
     def keys(self):
+        """Returns a view of the module keys."""
         return self._modules.keys()
 
     def items(self):
+        """Returns a view of `(key, module)` pairs."""
         return self._modules.items()
 
     def values(self):
+        """Returns a view of the child modules."""
         return self._modules.values()
 
     def update(self, modules):
+        """Updates the dictionary with modules from a mapping or iterable."""
         if isinstance(modules, (dict, OrderedDict, ModuleDict)):
             for k, v in modules.items():
                 self[k] = v
@@ -529,11 +568,11 @@ class ModuleDict(Module):
 
 
 def _assign_(param, value):
-    """Updates an encrypted parameter in place (keeps its identity, e.g. for optimizer state)."""
+    """Updates an encrypted parameter in place, preserving its identity."""
     param.share = value.share
     param.precision = value.precision
-    # The weights changed: static-weight preprocessing (`_is_parameter`, the plaintext copy held by
-    # the model owner) no longer applies.
+    # The weights changed: static-weight preprocessing (`_is_parameter`, the
+    # plaintext copy held by the model owner) no longer applies.
     param._is_parameter = False
     param._plain_encoded = None
     param._wview = None
@@ -553,14 +592,18 @@ class Parameter(Module):
         self.encrypted = isinstance(param, prix.Array)
 
     def forward(self, x=None):
+        """Returns the underlying parameter tensor."""
         return self.data
 
 
 class Identity(Module):
+    """Identity module returning its input unchanged."""
+
     def __init__(self, *args, **kwargs):
         super().__init__()
 
     def forward(self, x):
+        """Returns `x` unchanged."""
         return x
 
 
@@ -591,6 +634,7 @@ class Linear(Module):
             self.register_parameter("bias", b)
 
     def forward(self, x):
+        """Applies the linear transformation to `x`."""
         from prix.array import Array
         from prix.config import cfg
 
@@ -598,8 +642,9 @@ class Linear(Module):
             if isinstance(x, Array):
                 from prix.he.bfv import evaluate_he_linear_layer
 
-                # The model's actual (current) weights; only the server (rank 1, src of
-                # .encrypt(src=1)) reads their plaintext encoding inside the HE protocol.
+                # The model's actual (current) weights; only the server (rank 1,
+                # src of .encrypt(src=1)) reads their plaintext encoding inside
+                # the HE protocol.
                 b = (
                     self.bias
                     if ("bias" in self._parameters and self.bias is not None)
@@ -647,12 +692,15 @@ class Linear(Module):
 
 
 class MatMul(Module):
+    """Matrix multiplication module."""
+
     def __init__(self, weight=None):
         super().__init__()
         if weight is not None:
             self.register_parameter("weight", weight)
 
     def forward(self, x):
+        """Computes matrix multiplication of `x` and `weight` (or pair `x`)."""
         if "weight" in self._parameters:
             return x.matmul(self.weight)
         assert isinstance(x, (list, tuple)) and len(x) == 2
@@ -660,12 +708,14 @@ class MatMul(Module):
 
 
 class MultiheadAttention(Module):
-    """Multi-head scaled dot-product attention over (batch, seq, embed_dim) inputs.
+    """Multi-head scaled dot-product attention over `(batch, seq, embed_dim)`.
 
-    Mirrors the core of ``torch.nn.MultiheadAttention`` with ``batch_first=True``, with two
-    differences: ``forward`` returns only the attention output (attention weights are not
-    returned), and ``attn_mask`` must be a public additive mask broadcastable to
-    (batch, num_heads, query_len, key_len). Dropout is not supported (inference only).
+    Mirrors the core of ``torch.nn.MultiheadAttention`` with
+    ``batch_first=True``, with two differences: ``forward`` returns only the
+    attention output (attention weights are not returned), and ``attn_mask``
+    must be a public additive mask broadcastable to
+    (batch, num_heads, query_len, key_len). Dropout is not supported (inference
+    only).
     """
 
     def __init__(
@@ -674,11 +724,13 @@ class MultiheadAttention(Module):
         super().__init__()
         if embed_dim % num_heads != 0:
             raise ValueError(
-                f"embed_dim ({embed_dim}) must be divisible by num_heads ({num_heads})"
+                f"embed_dim ({embed_dim}) must be divisible by "
+                f"num_heads ({num_heads})"
             )
         if not batch_first:
             raise NotImplementedError(
-                "only batch_first=True (batch, seq, embed_dim) inputs are supported"
+                "only batch_first=True (batch, seq, embed_dim) inputs are "
+                "supported"
             )
         if dropout:
             raise NotImplementedError("attention dropout is not supported")
@@ -698,6 +750,7 @@ class MultiheadAttention(Module):
         return jnp.swapaxes(jnp.reshape(x, shape), 1, 2)
 
     def forward(self, query, key=None, value=None, attn_mask=None):
+        """Computes multi-head attention over `(query, key, value)`."""
         key = query if key is None else key
         value = key if value is None else value
         b, t, _ = query.shape
@@ -709,8 +762,9 @@ class MultiheadAttention(Module):
             scores = q.matmul(k.transpose(-2, -1)) * scale
             keep = None
             if attn_mask is not None:
-                # Additive float mask: very negative entries (-inf, finfo.min, -1e4, ...) mean
-                # "masked" and go to softmax's mask argument; the finite rest is added.
+                # Additive float mask: very negative entries (-inf, finfo.min,
+                # -1e4, ...) mean "masked" and go to softmax's mask argument;
+                # the finite rest is added.
                 am = jnp.asarray(attn_mask, dtype=jnp.float32)
                 keep = am > -1e3
                 scores = scores + jnp.where(keep, am, 0.0)
@@ -741,12 +795,14 @@ class Embedding(Module):
         self.register_parameter("weight", w)
 
     def forward(self, x):
+        """Looks up embeddings for indices `x`."""
         if isinstance(x, prix.Array):
             return x.evaluate_embed(self.weight)
         return self.weight[jnp.asarray(x, dtype=jnp.int64)]
 
 
-_NORM_OBSERVER = None  # set by calibrate_norm_prescale: module -> max |input| seen in plaintext
+# Set by calibrate_norm_prescale: module -> max |input| seen in plaintext
+_NORM_OBSERVER = None
 
 
 def _observe_norm_input(module, x):
@@ -774,15 +830,19 @@ def _observe_norm_input(module, x):
 def calibrate_norm_prescale(
     model, *inputs, precision_bits=None, safe_bits=13, var_bits=15
 ):
-    """Plaintext calibration of LayerNorm / RMSNorm prescaling: runs `model(*inputs)` on plaintext
-    inputs, records for every norm module the largest |input| and the largest per-row mean square
-    (variance for LayerNorm), and sets each module's `prescale_bits` to the smallest s with
-      - max|x| / 2^s < 2^safe_bits      (squares stay below the TruncPr bound: at f = 16 the bound
-                                         allows |x| < 2^14.5; 13 leaves a 2.8x margin), and
-      - max mean-square / 4^s < 2^var_bits (inside the default inv_sqrt table, whose top is 2^16).
-    One s per module: rows much smaller than the largest lose s bits of precision (a row with
-    std 1 keeps ~16 - s fractional bits), so calibrate on representative inputs.
-    Returns {module path: (max |x|, prescale_bits)}. Run it before `model.encrypt()`.
+    """Calibrates LayerNorm / RMSNorm prescaling on plaintext inputs.
+
+    Runs `model(*inputs)` on plaintext inputs, records for every norm module
+    the largest |input| and the largest per-row mean square (variance for
+    LayerNorm), and sets each module's `prescale_bits` to the smallest s with:
+      - max|x| / 2^s < 2^safe_bits (squares stay below the TruncPr bound: at
+        f = 16 the bound allows |x| < 2^14.5; 13 leaves a 2.8x margin), and
+      - max mean-square / 4^s < 2^var_bits (inside the default inv_sqrt table,
+        whose top is 2^16).
+    One s per module: rows much smaller than the largest lose s bits of
+    precision (a row with std 1 keeps ~16 - s fractional bits), so calibrate on
+    representative inputs. Returns `{module path: (max |x|, prescale_bits)}`.
+    Run it before `model.encrypt()`.
     """
     global _NORM_OBSERVER
     from prix.config import cfg
@@ -835,6 +895,7 @@ class LayerNorm(Module):
             )
 
     def forward(self, x):
+        """Applies layer normalization over the last dimension(s)."""
         b = self.bias if "bias" in self._parameters else None
         if isinstance(x, prix.Array):
             from prix.approximations import layernorm
@@ -870,9 +931,11 @@ class RMSNorm(Module):
         self.register_parameter(
             "weight", jnp.ones(shape_tuple, dtype=jnp.float32)
         )
-        self.prescale_bits = None  # None -> cfg.functions.layernorm.prescale_bits (see LayerNorm)
+        # None -> cfg.functions.layernorm.prescale_bits (see LayerNorm)
+        self.prescale_bits = None
 
     def forward(self, x):
+        """Applies root mean square normalization over the last dimension."""
         if isinstance(x, prix.Array):
             from prix.approximations import _prescale_bits
             from prix.approximations import norm_prescale
@@ -938,6 +1001,7 @@ class Conv1d(Module):
         self.groups = groups
 
     def forward(self, x):
+        """Applies 1D convolution to `x`."""
         out = x.conv1d(
             self.weight,
             stride=self.stride,
@@ -994,6 +1058,7 @@ class Conv2d(Module):
         self.groups = groups
 
     def forward(self, x):
+        """Applies 2D convolution to `x`."""
         out = x.conv2d(
             self.weight,
             stride=self.stride,
@@ -1007,18 +1072,24 @@ class Conv2d(Module):
 
 
 class ReLU(Module):
+    """Rectified Linear Unit activation."""
+
     def __init__(self, inplace=False):
         super().__init__()
 
     def forward(self, x):
+        """Applies ReLU activation to `x`."""
         return x.relu() if isinstance(x, prix.Array) else jax.nn.relu(x)
 
 
 class GELU(Module):
+    """Gaussian Error Linear Unit activation."""
+
     def __init__(self, inplace=False):
         super().__init__()
 
     def forward(self, x):
+        """Applies GELU activation to `x`."""
         return (
             x.gelu()
             if isinstance(x, prix.Array)
@@ -1027,10 +1098,13 @@ class GELU(Module):
 
 
 class SiLU(Module):
+    """Sigmoid Linear Unit (Swish) activation."""
+
     def __init__(self, inplace=False):
         super().__init__()
 
     def forward(self, x):
+        """Applies SiLU activation to `x`."""
         return x.silu() if isinstance(x, prix.Array) else jax.nn.silu(x)
 
 
@@ -1038,41 +1112,55 @@ SILU = SiLU
 
 
 class Tanh(Module):
+    """Hyperbolic tangent activation."""
+
     def __init__(self, inplace=False):
         super().__init__()
 
     def forward(self, x):
+        """Applies hyperbolic tangent activation to `x`."""
         return x.tanh() if isinstance(x, prix.Array) else jnp.tanh(x)
 
 
 class Hardtanh(Module):
+    """Hardtanh activation clamping values to `[min_val, max_val]`."""
+
     def __init__(self, min_val=-1.0, max_val=1.0, inplace=False):
         super().__init__()
         self.min_val = min_val
         self.max_val = max_val
 
     def forward(self, x):
+        """Clamps `x` to `[min_val, max_val]`."""
         if isinstance(x, prix.Array):
             return x.hardtanh(self.min_val, self.max_val)
         return jnp.clip(x, self.min_val, self.max_val)
 
 
 class ReLU6(Hardtanh):
+    """ReLU6 activation clamping values to `[0, 6]`."""
+
     def __init__(self, inplace=False):
         super().__init__(min_val=0.0, max_val=6.0, inplace=False)
 
 
 class Sigmoid(Module):
+    """Logistic sigmoid activation."""
+
     def forward(self, x):
+        """Applies sigmoid activation to `x`."""
         return x.sigmoid() if isinstance(x, prix.Array) else jax.nn.sigmoid(x)
 
 
 class Softmax(Module):
+    """Softmax activation along `dim`."""
+
     def __init__(self, dim=-1):
         super().__init__()
         self.dim = dim
 
     def forward(self, x):
+        """Applies softmax along `dim`."""
         return (
             x.softmax(self.dim)
             if isinstance(x, prix.Array)
@@ -1081,11 +1169,14 @@ class Softmax(Module):
 
 
 class LogSoftmax(Module):
+    """Log-softmax activation along `dim`."""
+
     def __init__(self, dim=-1):
         super().__init__()
         self.dim = dim
 
     def forward(self, x):
+        """Applies log-softmax along `dim`."""
         return (
             x.log_softmax(self.dim)
             if isinstance(x, prix.Array)
@@ -1094,12 +1185,15 @@ class LogSoftmax(Module):
 
 
 class Dropout(Module):
+    """Dropout regularization module."""
+
     def __init__(self, p=0.5, inplace=False):
         super().__init__()
         self.p = p
         self.inplace = inplace
 
     def forward(self, x):
+        """Applies dropout to `x` during training."""
         return x.dropout(self.p, training=self.training, inplace=self.inplace)
 
 
@@ -1108,6 +1202,8 @@ Dropout3d = Dropout
 
 
 class AvgPool2d(Module):
+    """2D average pooling module."""
+
     def __init__(self, kernel_size, stride=None, padding=0, ceil_mode=False):
         super().__init__()
         self.kernel_size = kernel_size
@@ -1116,6 +1212,7 @@ class AvgPool2d(Module):
         self.ceil_mode = ceil_mode
 
     def forward(self, x):
+        """Applies 2D average pooling to `x`."""
         return x.avg_pool2d(
             self.kernel_size,
             stride=self.stride,
@@ -1125,6 +1222,8 @@ class AvgPool2d(Module):
 
 
 class MaxPool2d(Module):
+    """2D max pooling module."""
+
     def __init__(self, kernel_size, stride=None, padding=0, ceil_mode=False):
         super().__init__()
         self.kernel_size = kernel_size
@@ -1133,6 +1232,7 @@ class MaxPool2d(Module):
         self.ceil_mode = ceil_mode
 
     def forward(self, x):
+        """Applies 2D max pooling to `x`."""
         return x.max_pool2d(
             self.kernel_size,
             stride=self.stride,
@@ -1142,29 +1242,38 @@ class MaxPool2d(Module):
 
 
 class AdaptiveAvgPool2d(Module):
+    """2D adaptive average pooling module."""
+
     def __init__(self, output_size):
         super().__init__()
         self.output_size = output_size
 
     def forward(self, x):
+        """Applies 2D adaptive average pooling to `x`."""
         return x.adaptive_avg_pool2d(self.output_size)
 
 
 class AdaptiveMaxPool2d(Module):
+    """2D adaptive max pooling module."""
+
     def __init__(self, output_size):
         super().__init__()
         self.output_size = output_size
 
     def forward(self, x):
+        """Applies 2D adaptive max pooling to `x`."""
         return x.adaptive_max_pool2d(self.output_size)
 
 
 class Flatten(Module):
+    """Flattens a contiguous range of dimensions."""
+
     def __init__(self, start_dim=1, end_dim=-1):
         super().__init__()
         self.start_dim, self.end_dim = start_dim, end_dim
 
     def forward(self, x):
+        """Flattens `x` from `start_dim` to `end_dim`."""
         if isinstance(x, prix.Array):
             return x.flatten(self.start_dim, self.end_dim)
         shape = x.shape
@@ -1173,7 +1282,7 @@ class Flatten(Module):
 
 
 class _BatchNorm(Module):
-    """Batch normalization with running statistics (secret-shared once encrypted)."""
+    """Batch normalization with running statistics."""
 
     _reduce_dims = None
 
@@ -1250,16 +1359,21 @@ class _BatchNorm(Module):
 
 
 class BatchNorm1d(_BatchNorm):
+    """1D batch normalization module."""
+
     pass
 
 
 class BatchNorm2d(_BatchNorm):
+    """2D batch normalization module."""
+
     pass
 
 
-# ------------------------------------------------------------------------------------------
-# Losses (mean reduction). Targets are secret or public; classification targets are one-hot.
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
+# Losses (mean reduction). Targets are secret or public; classification targets
+# are one-hot.
+# ----------------------------------------------------------------------------
 
 
 class _Loss(Module):
@@ -1268,9 +1382,10 @@ class _Loss(Module):
 
 
 class CrossEntropyLoss(_Loss):
-    """Mean cross-entropy of logits against one-hot (or soft) targets; backward is softmax - target."""
+    """Mean cross-entropy of logits against one-hot (or soft) targets."""
 
     def forward(self, x, target):
+        """Computes mean cross-entropy loss."""
         if isinstance(x, prix.Array):
             return x.cross_entropy(target)
         return -jnp.sum(jax.nn.log_softmax(x, axis=-1) * target) / (
@@ -1279,7 +1394,10 @@ class CrossEntropyLoss(_Loss):
 
 
 class MSELoss(_Loss):
+    """Mean squared error loss."""
+
     def forward(self, x, target):
+        """Computes mean squared error between `x` and `target`."""
         d = x - target
         return (
             d.square().mean() if isinstance(d, prix.Array) else jnp.mean(d * d)
@@ -1287,7 +1405,10 @@ class MSELoss(_Loss):
 
 
 class L1Loss(_Loss):
+    """Mean absolute error (L1) loss."""
+
     def forward(self, x, target):
+        """Computes mean L1 error between `x` and `target`."""
         d = x - target
         return (
             d.abs().mean()
@@ -1300,6 +1421,7 @@ class BCELoss(_Loss):
     """Mean binary cross-entropy of probabilities in (0, 1)."""
 
     def forward(self, x, target):
+        """Computes mean binary cross-entropy loss."""
         if isinstance(
             x, prix.Array
         ):  # probabilities: log on (0, 1), scaled into each mode's domain
@@ -1311,21 +1433,28 @@ class BCELoss(_Loss):
 
 
 class BCEWithLogitsLoss(_Loss):
+    """Mean binary cross-entropy with logits."""
+
     def forward(self, x, target):
+        """Computes mean binary cross-entropy loss from logits."""
         if isinstance(x, prix.Array):
             return x.binary_cross_entropy_with_logits(target)
         return jnp.mean(jax.nn.softplus(x) - target * x)
 
 
-# ------------------------------------------------------------------------------------------
-# Multi-head latent attention and mixture of experts (DeepSeek-V3 / Kimi K2 / Moonlight)
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
+# Multi-head latent attention and mixture of experts (DeepSeek-V3 / Kimi K2 /
+# Moonlight)
+# ----------------------------------------------------------------------------
 
 
 def causal_mask_value():
-    """Public additive value for masked attention logits: -1024 (exp(-1024) = 0, and small enough
-    for 48-bit FSS comparisons), except with CrypTen's `limit` exp, (1 + x/2^n)^(2^n), whose base
-    turns negative below x = -2^n: there it is -2^(n-1) (-128 at n = 8, still exp(-128) ~ 0).
+    """Returns the public additive value for masked attention logits.
+
+    Uses -1024 (exp(-1024) = 0, and small enough for 48-bit FSS comparisons),
+    except with CrypTen's `limit` exp, (1 + x/2^n)^(2^n), whose base turns
+    negative below x = -2^n: there it is -2^(n-1) (-128 at n = 8, still
+    exp(-128) ~ 0).
     """
     from prix.config import cfg
 
@@ -1361,17 +1490,20 @@ def rope_inv_freq(dim, theta):
 
 
 class MLAttention(Module):
-    """Multi-head latent attention (DeepSeek-V2/V3, Kimi K2, Moonlight), causal, following
-    `transformers.DeepseekV3Attention` (parameter names included, so checkpoints load directly):
+    """Causal multi-head latent attention (DeepSeek-V2/V3, Kimi K2, Moonlight).
 
-        q        = x W_q                      or  RMSNorm(x W_qa) W_qb     (q_lora_rank)
-        [c, k_r] = x W_kva;   [k_n, v] = RMSNorm(c) W_kvb                  (latent of kv_lora_rank)
-        q = [q_n, RoPE(q_r)],  k = [k_n, RoPE(k_r)]   (k_r: one rotary key per token, all heads)
+    Follows `transformers.DeepseekV3Attention` (parameter names included, so
+    checkpoints load directly):
+
+        q        = x W_q                  or  RMSNorm(x W_qa) W_qb (q_lora_rank)
+        [c, k_r] = x W_kva; [k_n, v] = RMSNorm(c) W_kvb          (kv_lora_rank)
+        q = [q_n, RoPE(q_r)],  k = [k_n, RoPE(k_r)] (one rotary key per token)
         out = softmax(q k^T * scale + causal) v W_o
 
-    RoPE uses DeepSeek's interleaved pair layout (`rope_interleave=True`) by default. `inv_freq`
-    overrides the rotary frequencies (e.g. YaRN, computed by the caller) and `softmax_scale` the
-    attention scale (YaRN folds mscale^2 into it). Works on plaintext JAX arrays and on prix.Array.
+    RoPE uses DeepSeek's interleaved pair layout (`rope_interleave=True`) by
+    default. `inv_freq` overrides the rotary frequencies (e.g. YaRN, computed
+    by the caller) and `softmax_scale` the attention scale (YaRN folds
+    mscale^2 into it). Works on plaintext JAX arrays and on `prix.Array`.
     """
 
     def __init__(
@@ -1427,7 +1559,10 @@ class MLAttention(Module):
         object.__setattr__(self, "_sin", jnp.asarray(np.sin(ang), jnp.float32))
 
     def _rope(self, x):
-        """RoPE on (b, h, t, d); interleaved pairs become the half-split layout (a public permutation)."""
+        """Applies RoPE on `(b, h, t, d)`.
+
+        Interleaved pairs become the half-split layout (a public permutation).
+        """
         t, d = x.shape[-2], x.shape[-1]
         if self.rope_interleave:
             perm = np.concatenate([np.arange(0, d, 2), np.arange(1, d, 2)])
@@ -1437,6 +1572,7 @@ class MLAttention(Module):
         return _cat([x1 * c - x2 * s, x2 * c + x1 * s], -1)
 
     def forward(self, x):
+        """Computes causal multi-head latent attention on `x`."""
         b, t, _ = x.shape
         h, dn, dr, dv = (
             self.n_heads,
@@ -1458,7 +1594,8 @@ class MLAttention(Module):
             _rs(self.kv_b_proj(self.kv_a_layernorm(c)), b, t, h, dn + dv), 1, 2
         )
         k_n, v = kv[..., :dn], kv[..., dn:]
-        # q k^T = q_n k_n^T + q_r k_r^T (the rotary key is shared by all heads: broadcast over h)
+        # q k^T = q_n k_n^T + q_r k_r^T (the rotary key is shared by all heads:
+        # broadcast over h)
         scores = q_n @ _tp(k_n, 2, 3) + q_r @ _tp(k_r, 2, 3)
         keep = jnp.tril(jnp.ones((t, t), dtype=bool))
         scores = scores * self.scale
@@ -1480,23 +1617,30 @@ def _plain_topk_mask(s, k):
 
 
 class MoE(Module):
-    """DeepSeek-V3-style mixture of experts (Kimi K2, Moonlight): sigmoid router with an expert-bias
-    correction for the choice, top-k routing, normalized and scaled gates, SwiGLU experts, plus
+    """DeepSeek-V3-style mixture of experts (Kimi K2, Moonlight).
+
+    Uses a sigmoid router with an expert-bias correction for the choice,
+    top-k routing, normalized and scaled gates, SwiGLU experts, plus
     always-on shared experts:
 
-        s = sigmoid(x W_r^T);  m = topk_mask(s + bias, k);  g = m s / sum(m s) * routed_scale
+        s = sigmoid(x W_r^T);  m = topk_mask(s + bias, k)
+        g = m s / sum(m s) * routed_scale
         y = sum_e g_e * Expert_e(x) + Shared(x)
 
-    `routing="oblivious"` (default) keeps the routing secret: m is a secret mask and every expert
-    is evaluated on every token, weighted by its secret gate, so nothing about the choice leaks;
-    this costs n_experts / top_k times the expert work of a sparse MoE. `routing="revealed"` opens
-    m and evaluates only the chosen experts: much cheaper, but it reveals which experts each token
-    uses, i.e. information about the input. It is an insecure baseline, for cost comparisons only.
+    `routing="oblivious"` (default) keeps the routing secret: m is a secret
+    mask and every expert is evaluated on every token, weighted by its secret
+    gate, so nothing about the choice leaks; this costs n_experts / top_k
+    times the expert work of a sparse MoE. `routing="revealed"` opens m and
+    evaluates only the chosen experts: much cheaper, but it reveals which
+    experts each token uses, i.e. information about the input. It is an
+    insecure baseline, for cost comparisons only.
 
-    Expert weights are stacked: w_gate, w_up (E, d, f) and w_down (E, f, d) in x @ W layout.
-    `expert_chunk` evaluates experts in groups of that size (less memory); `expert_loader(lo, hi)`,
-    if set, returns (w_gate, w_up, w_down) for experts lo:hi on demand (e.g. lazily read and
-    secret-shared from a checkpoint), so the full expert set never has to be resident.
+    Expert weights are stacked: w_gate, w_up (E, d, f) and w_down (E, f, d)
+    in x @ W layout. `expert_chunk` evaluates experts in groups of that size
+    (less memory); `expert_loader(lo, hi)`, if set, returns
+    (w_gate, w_up, w_down) for experts lo:hi on demand (e.g. lazily read and
+    secret-shared from a checkpoint), so the full expert set never has to be
+    resident.
     """
 
     def __init__(
@@ -1550,11 +1694,12 @@ class MoE(Module):
             self.shared_gate = Linear(dim, sf, bias=False)
             self.shared_up = Linear(dim, sf, bias=False)
             self.shared_down = Linear(sf, dim, bias=False)
-        self.last_mask = None  # plaintext of the routing mask when routing='revealed' (for inspection)
+        # Plaintext of the routing mask when routing='revealed' (for inspection)
+        self.last_mask = None
 
-    # -- routing -----------------------------------------------------------------------------
+    # -- routing ---------------------------------------------------------------
     def route(self, x2):
-        """(N, d) -> (mask (N, E), gates (N, E)); secret for prix.Array inputs."""
+        """Routes tokens `(N, d)` to `(mask (N, E), gates (N, E))`."""
         logits = self.gate(x2)
         if _is_private(x2):
             s = logits.sigmoid()
@@ -1574,7 +1719,7 @@ class MoE(Module):
                 g = g / (jnp.sum(g, axis=-1, keepdims=True) + 1e-20)
         return m, g * self.routed_scale
 
-    # -- experts -----------------------------------------------------------------------------
+    # -- experts ---------------------------------------------------------------
     def _weights(self, lo, hi):
         if self.expert_loader is not None:
             return self.expert_loader(lo, hi)
@@ -1604,7 +1749,7 @@ class MoE(Module):
         return y
 
     def _experts_revealed(self, x2, m, g):
-        """Insecure baseline: opens the routing mask and evaluates only the chosen experts."""
+        """Insecure baseline: opens routing mask and runs chosen experts."""
         _warn_revealed()
         m_plain = np.asarray(m.reconstruct() if _is_private(m) else m) > 0.5
         self.last_mask = m_plain
@@ -1622,6 +1767,7 @@ class MoE(Module):
         return y if y is not None else x2 * 0.0
 
     def forward(self, x):
+        """Applies mixture-of-experts layer to `x`."""
         shape = x.shape
         x2 = _rs(x, -1, shape[-1])
         m, g = self.route(x2)
@@ -1637,8 +1783,10 @@ class MoE(Module):
 
 
 def _reciprocal_upto(x, upper):
-    """1/x for x in (0, upper]: LUT reciprocals are accurate only for x >~ 1, so scale x by
-    2^(lut_max_bits - 1) / upper first (1/x = s / (s x)).
+    """Computes `1/x` for `x` in `(0, upper]`.
+
+    LUT reciprocals are accurate only for `x >~ 1`, so scale `x` by
+    `2^(lut_max_bits - 1) / upper` first (`1/x = s / (s x)`).
     """
     from prix.config import cfg
 
@@ -1659,14 +1807,15 @@ def _warn_revealed():
         import warnings
 
         warnings.warn(
-            "MoE(routing='revealed') opens each token's expert choice, which leaks information "
-            "about the input; use it only as an insecure cost baseline.",
+            "MoE(routing='revealed') opens each token's expert choice, which "
+            "leaks information about the input; use it only as an insecure "
+            "cost baseline.",
             stacklevel=3,
         )
 
 
 def _scatter_rows(rows, idx, n):
-    """Places rows (len(idx), d) at row positions idx of an (n, d) zero matrix (local, public idx)."""
+    """Places `rows` `(len(idx), d)` at `idx` of an `(n, d)` zero matrix."""
     if _is_private(rows):
         out = rows.shallow_copy()
         out.share = (

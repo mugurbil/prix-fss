@@ -5,24 +5,31 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Merges the per-shard result files of `benchmark_glue.py --out-dir DIR` (audit 2027, study 2).
+"""Merge per-shard result files of `benchmark_glue.py --out-dir DIR`.
 
-For every (model, sample tag, seq_len, variant[, repeat]) group it
-  - checks that the shards are 0..K-1 of ONE K, cover disjoint rows, and come from ONE code version
-    (provenance.code_id) and ONE resolved config (cfg_hash); refuses otherwise unless --allow-mixed,
-  - concatenates labels / fp32 reference logits / MPC logits and recomputes accuracy, F1,
-    MPC-vs-plaintext agreement, finite fraction, logit MAE / NMAE, Wilson 95% CIs (accuracy,
-    plaintext accuracy, agreement) and an exact McNemar test (two-sided binomial test on the
-    discordant pairs) of MPC correctness vs plaintext correctness,
-  - sums the per-layer error accumulators (`layer_acc`) and derives layer_mae_all, layer_bias_all,
-    layer_nmae_all, layer_cls_mae.
+(Audit 2027, study 2.)
+
+For every (model, sample tag, seq_len, variant[, repeat]) group it:
+  - checks that the shards are 0..K-1 of ONE K, cover disjoint rows, and come
+    from ONE code version (provenance.code_id) and ONE resolved config
+    (cfg_hash); refuses otherwise unless --allow-mixed,
+  - concatenates labels / fp32 reference logits / MPC logits and recomputes
+    accuracy, F1, MPC-vs-plaintext agreement, finite fraction, logit MAE /
+    NMAE, Wilson 95% CIs (accuracy, plaintext accuracy, agreement) and an
+    exact McNemar test (two-sided binomial test on the discordant pairs) of
+    MPC correctness vs plaintext correctness,
+  - sums the per-layer error accumulators (`layer_acc`) and derives
+    layer_mae_all, layer_bias_all, layer_nmae_all, layer_cls_mae.
 
 Usage:
   python benchmarks/merge_glue_shards.py benchmarks/results/glue_full/*.json
-  python benchmarks/merge_glue_shards.py --in-dir benchmarks/results/glue_full --out benchmarks/results/glue_full_<cpu>.json
+  python benchmarks/merge_glue_shards.py \
+      --in-dir benchmarks/results/glue_full \
+      --out benchmarks/results/glue_full_<cpu>.json
 
-The statistics helpers (wilson_ci, mcnemar_exact, f1_binary, classification_metrics, layer_*) are
-pure numpy and are also used by benchmark_glue.py for its per-shard summaries.
+The statistics helpers (wilson_ci, mcnemar_exact, f1_binary,
+classification_metrics, layer_*) are pure numpy and are also used by
+benchmark_glue.py for its per-shard summaries.
 """
 
 import argparse
@@ -53,9 +60,9 @@ LAYER_FIELDS = (
 )
 
 
-# ------------------------------------------------------------------------------------------- statistics
+# ----------------------------------------------------------------- statistics
 def wilson_ci(k, n, z=Z95):
-    """Wilson score interval for a binomial proportion k/n; (nan, nan) for n == 0."""
+    """Wilson score interval for k/n; returns (nan, nan) when n == 0."""
     if n <= 0:
         return (float("nan"), float("nan"))
     p = k / n
@@ -66,7 +73,7 @@ def wilson_ci(k, n, z=Z95):
 
 
 def mcnemar_exact(b, c):
-    """Exact two-sided McNemar p-value: 2 * P[Binom(b+c, 1/2) <= min(b, c)], capped at 1."""
+    """Exact two-sided McNemar p-value for discordant pairs (b, c)."""
     b, c = int(b), int(c)
     n = b + c
     if n == 0:
@@ -77,6 +84,7 @@ def mcnemar_exact(b, c):
 
 
 def f1_binary(preds, labels):
+    """Compute binary F1 score from predictions and ground-truth labels."""
     preds, labels = np.asarray(preds), np.asarray(labels)
     tp = int(np.sum((preds == 1) & (labels == 1)))
     fp = int(np.sum((preds == 1) & (labels == 0)))
@@ -93,9 +101,10 @@ def _ci(k, n):
 def classification_metrics(
     labels, ref_logits, mpc_logits, kind="bert", num_labels=None
 ):
-    """Accuracy / agreement / logit-error metrics of MPC logits vs fp32 reference logits.
-    `kind == "vit"`: `labels` are ignored (there is no ground truth; finding #17): only agreement
-    metrics are reported and task_acc / plaintext_acc are None.
+    """Compute accuracy, agreement, and logit-error metrics vs fp32 logits.
+
+    When `kind == "vit"`, `labels` are ignored (no ground truth; finding #17):
+    only agreement metrics are reported and task_acc / plaintext_acc are None.
     """
     ref_logits = np.asarray(ref_logits, dtype=np.float64)
     mpc_logits = np.asarray(mpc_logits, dtype=np.float64)
@@ -152,7 +161,10 @@ def classification_metrics(
                 else float("nan"),
                 "task_acc": None,
                 "plaintext_acc": None,
-                "labels_source": "none (agreement with argmax of the fp32 logits; no ImageNet labels loaded)",
+                "labels_source": (
+                    "none (agreement with argmax of the fp32 logits; "
+                    "no ImageNet labels loaded)"
+                ),
             }
         )
         return out
@@ -181,15 +193,16 @@ def classification_metrics(
     return out
 
 
-# ------------------------------------------------------------------------------------------- per-layer accumulators
+# ----------------------------------------------------- per-layer accumulators
 def layer_acc_new(n_layers):
+    """Initialize empty per-layer error accumulators for `n_layers`."""
     return {k: [0.0] * n_layers for k in LAYER_FIELDS} | {
         "max_abs": [0.0] * n_layers
     }
 
 
 def layer_acc_update(acc, layer, h_got, h_ref, mask=None):
-    """Adds one batch of hidden states (b, T, d) for `layer`; `mask` (b, T) selects real tokens."""
+    """Add one batch of hidden states (b, T, d) for `layer`."""
     h_got = np.asarray(h_got, dtype=np.float64)
     h_ref = np.asarray(h_ref, dtype=np.float64)
     d = h_got - h_ref
@@ -223,6 +236,7 @@ def layer_acc_update(acc, layer, h_got, h_ref, mask=None):
 
 
 def layer_acc_sum(accs):
+    """Sum per-layer error accumulators across shards."""
     accs = [a for a in accs if a]
     if not accs:
         return None
@@ -232,23 +246,30 @@ def layer_acc_sum(accs):
         if len(a["sum_abs"]) != n:
             raise ValueError("layer accumulators with different layer counts")
         for k in LAYER_FIELDS:
-            out[k] = [x + y for x, y in zip(out[k], a.get(k, [0.0] * n))]
+            out[k] = [
+                x + y for x, y in zip(out[k], a.get(k, [0.0] * n), strict=True)
+            ]
         out["max_abs"] = [
             max(x, y)
-            for x, y in zip(out["max_abs"], a.get("max_abs", [0.0] * n))
+            for x, y in zip(
+                out["max_abs"], a.get("max_abs", [0.0] * n), strict=True
+            )
         ]
     return out
 
 
 def layer_fields(acc):
-    """layer_mae_all / layer_bias_all / layer_nmae_all / layer_cls_mae (+ cls nmae / bias) from sums."""
+    """Compute per-layer MAE, bias, NMAE, and CLS metrics from sums."""
     if not acc:
         return {}
 
     def div(a, b):
-        return [float(x / y) if y else float("nan") for x, y in zip(a, b)]
+        return [
+            float(x / y) if y else float("nan")
+            for x, y in zip(a, b, strict=True)
+        ]
 
-    tot = [c + nf for c, nf in zip(acc["count"], acc["nonfinite"])]
+    tot = [c + nf for c, nf in zip(acc["count"], acc["nonfinite"], strict=True)]
     return {
         "layer_mae_all": div(acc["sum_abs"], acc["count"]),
         "layer_bias_all": div(acc["sum_signed"], acc["count"]),
@@ -261,12 +282,13 @@ def layer_fields(acc):
     }
 
 
-# ------------------------------------------------------------------------------------------- merging
+# -------------------------------------------------------------------- merging
 class MergeError(RuntimeError):
-    pass
+    """Raised when GLUE shard files cannot be merged consistently."""
 
 
 def group_key(doc):
+    """Return the grouping key tuple for a shard document."""
     return (
         doc["model"],
         doc["sample_tag"],
@@ -277,11 +299,12 @@ def group_key(doc):
 
 
 def run_tag(model, stag, seq):
+    """Format the run tag string for a model, sample tag, and seq length."""
     return f"{model}_{stag}_s{seq}"
 
 
 def merge_group(docs, allow_mixed=False):
-    """Merges the shard documents of one (model, sample, seq, variant, repeat) group."""
+    """Merge shard documents of one (model, sample, seq, variant, repeat)."""
     import provenance
 
     docs = sorted(docs, key=lambda d: d["shard"]["index"])
@@ -299,9 +322,9 @@ def merge_group(docs, allow_mixed=False):
         )
     errs = [d for d in docs if "error" in d.get("result", {})]
     if errs:
-        raise MergeError(
-            f"{name}: shard(s) {[d['shard']['index'] for d in errs]} failed: {errs[0]['result']['error']}"
-        )
+        failed_idx = [d["shard"]["index"] for d in errs]
+        first_err = errs[0]["result"]["error"]
+        raise MergeError(f"{name}: shard(s) {failed_idx} failed: {first_err}")
     rows = [r for d in docs for r in d["rows"]]
     if len(set(rows)) != len(rows):
         raise MergeError(f"{name}: shards overlap")
@@ -318,8 +341,9 @@ def merge_group(docs, allow_mixed=False):
         len(codes) > 1 or len(hashes) > 1 or None in hashes
     ) and not allow_mixed:
         raise MergeError(
-            f"{name}: shards from different code versions {sorted(codes)} or config hashes "
-            f"{sorted(map(str, hashes))} (rerun, or pass --allow-mixed)"
+            f"{name}: shards from different code versions {sorted(codes)} or "
+            f"config hashes {sorted(map(str, hashes))} "
+            "(rerun, or pass --allow-mixed)"
         )
     if docs[0].get("n_total") is not None and len(rows) != docs[0]["n_total"]:
         raise MergeError(
@@ -390,7 +414,7 @@ def merge_group(docs, allow_mixed=False):
                     "PRIX_PIN_CORES": e.get("PRIX_PIN_CORES"),
                     "XLA_FLAGS": e.get("XLA_FLAGS"),
                 }
-                for d, e in zip(docs, envs)
+                for d, e in zip(docs, envs, strict=True)
             ],
         }
     )
@@ -403,6 +427,7 @@ def merge_group(docs, allow_mixed=False):
 
 
 def merge(paths, allow_mixed=False):
+    """Load and merge GLUE shard JSON files into a single summary dict."""
     groups = {}
     for p in paths:
         with open(p) as f:
@@ -464,6 +489,7 @@ def merge(paths, allow_mixed=False):
 
 
 def main():
+    """Run the GLUE shard merger CLI."""
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -504,9 +530,11 @@ def main():
             acc = r.get("task_acc")
             ci = r.get("task_acc_ci95") or [float("nan")] * 2
             last = (r.get("layer_nmae_all") or [float("nan")])[-1]
+            acc_str = f"{acc:.4f}" if acc is not None else "  -   "
             print(
-                f"  {v:16s} acc={'%.4f' % acc if acc is not None else '  -   '} [{ci[0]:.3f},{ci[1]:.3f}]  "
-                f"agree={r['agreement']:.4f}  mcnemar_p={r.get('mcnemar_p', float('nan')):.3g}  "
+                f"  {v:16s} acc={acc_str} [{ci[0]:.3f},{ci[1]:.3f}]  "
+                f"agree={r['agreement']:.4f}  "
+                f"mcnemar_p={r.get('mcnemar_p', float('nan')):.3g}  "
                 f"L_final_nmae={last:.4g}  shards={r['num_shards']}"
             )
     print(f"wrote {out_path}")

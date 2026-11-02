@@ -5,9 +5,9 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
+"""In-process and multiprocess communicator using queues and shared memory."""
+
 import functools
-import logging
-from operator import itemgetter
 import struct
 import threading
 
@@ -27,13 +27,15 @@ _SHM_ACK = 1
 class _ShmChannel:
     """Two-party shared-memory channel used by the "shm" transport.
 
-    Each party owns NUM_SLOTS slots in its own buffer and writes outgoing data there; a small
-    notification (seq_id, slot, n) goes over a pipe. A reader thread on the receiving side
-    copies the data out of the peer's slot as soon as the notification arrives and sends an
-    ACK; a sender never overwrites a slot before the ACK for that slot's previous use has
-    arrived. Because the copy happens on the reader thread, a slot is released even if the
-    receiving party's main thread is busy (computing, or blocked in another collective), so
-    the ACK wait can never deadlock against the peer's program order.
+    Each party owns NUM_SLOTS slots in its own buffer and writes outgoing data
+    there; a small notification (seq_id, slot, n) goes over a pipe. A reader
+    thread on the receiving side copies the data out of the peer's slot as
+    soon as the notification arrives and sends an ACK; a sender never
+    overwrites a slot before the ACK for that slot's previous use has
+    arrived. Because the copy happens on the reader thread, a slot is
+    released even if the receiving party's main thread is busy (computing, or
+    blocked in another collective), so the ACK wait can never deadlock
+    against the peer's program order.
     """
 
     NUM_SLOTS = 4
@@ -79,7 +81,8 @@ class _ShmChannel:
     def _check(self, ok, what):
         if self.error is not None:
             raise ConnectionError(
-                f"PriX shm: peer channel closed while waiting for {what}: {self.error!r}"
+                f"PriX shm: peer channel closed while waiting for {what}: "
+                f"{self.error!r}"
             )
         if not ok:
             raise TimeoutError(
@@ -87,7 +90,7 @@ class _ShmChannel:
             )
 
     def send(self, seq_id, flat_parts, total_n):
-        """Writes the concatenation of `flat_parts` (1-D int64) into the next free slot."""
+        """Write `flat_parts` (1-D int64) into the next free slot."""
         with self.cv:
             slot = self.next_slot
             ok = self.cv.wait_for(
@@ -108,10 +111,12 @@ class _ShmChannel:
             )
 
     def has(self, seq_id):
+        """Return whether message `seq_id` has been received."""
         with self.cv:
             return seq_id in self.received
 
     def recv(self, seq_id):
+        """Block until message `seq_id` arrives and return its array."""
         with self.cv:
             ok = self.cv.wait_for(
                 lambda: seq_id in self.received or self.error is not None,
@@ -123,7 +128,7 @@ class _ShmChannel:
 
 
 class InProcessCommunicator(Communicator):
-    """In-process / multiprocess communicator using per-rank Queue mailboxes and a Barrier."""
+    """In-process / multiprocess communicator using queues and shared memory."""
 
     BYTES_PER_ELEMENT = 8
     SHM_SLOT_ELEMS = 2 * 1024 * 1024
@@ -144,6 +149,7 @@ class InProcessCommunicator(Communicator):
         barrier=None,
         init_ttp=False,
     ):
+        """Initialize the thread-local communicator instance."""
         if mailbox is not None:
             InProcessCommunicator.mailbox = mailbox
         if barrier is not None:
@@ -188,7 +194,8 @@ class InProcessCommunicator(Communicator):
         self._seq_id += 1
         return s
 
-    _shm_channel = None  # one reader thread per process and pipe (survives re-initialisation)
+    # One reader thread per process and pipe (survives re-initialisation).
+    _shm_channel = None
 
     @classmethod
     def _get_shm_channel(cls, rank):
@@ -207,7 +214,7 @@ class InProcessCommunicator(Communicator):
 
     @classmethod
     def _shm_eligible(cls, payload, batched):
-        """Shared memory vs mailbox depends only on data both parties agree on (dtype, size)."""
+        """Return True if payload can use shared memory (dtype and size)."""
         parts = payload if batched else [payload]
         if not all(
             isinstance(p, np.ndarray) and p.dtype == np.int64 for p in parts
@@ -217,20 +224,24 @@ class InProcessCommunicator(Communicator):
 
     @classmethod
     def get(cls):
+        """Return the thread-local communicator instance, or None."""
         if not hasattr(cls.tls, "instance"):
             return None
         return cls.tls.instance
 
     @classmethod
     def is_initialized(cls):
+        """Return whether the thread-local communicator is initialized."""
         return hasattr(cls.tls, "instance") and cls.tls.instance is not None
 
     @classmethod
     def shutdown(cls):
+        """Reset the thread-local communicator state."""
         cls.tls = threading.local()
 
     def _put_to_mailbox(self, dst, payload, tag=None):
-        # multiprocessing.Queue pickles on a feeder thread: snapshot mutable arrays now.
+        # multiprocessing.Queue pickles on a feeder thread: snapshot mutable
+        # arrays now.
         if isinstance(payload, np.ndarray) and payload.flags.writeable:
             payload = payload.copy()
         self._account_send(dst, payload)
@@ -343,9 +354,11 @@ class InProcessCommunicator(Communicator):
 
         class Result:
             def is_completed(self):
+                """Return True since send completes immediately."""
                 return True
 
             def wait(self):
+                """Return None since send is synchronous."""
                 return None
 
         return Result()
@@ -360,9 +373,11 @@ class InProcessCommunicator(Communicator):
                 self.value = None
 
             def is_completed(self):
+                """Return whether the receive has completed."""
                 return self.completed
 
             def wait(self):
+                """Block until the receive completes and return the array."""
                 if not self.completed:
                     self.value = comm_self.recv(array, src=src)
                     self.completed = True
@@ -456,14 +471,15 @@ class InProcessCommunicator(Communicator):
 
     @_logging
     def all_reduce(self, array, op="sum", batched=False, async_op=False):
-        """Reduces the array data across all parties; all get the final result."""
+        """Reduces array data across all parties; all get the final result."""
         if batched:
             payload = self._to_transport_batch(array)
         else:
             payload = self._to_transport(array)
 
-        # The shared-memory path is chosen only from symmetric data (op, dtype, size), so both
-        # parties always take the same path for the same collective.
+        # The shared-memory path is chosen only from symmetric data (op, dtype,
+        # size), so both parties always take the same path for the same
+        # collective.
         if (
             self._shm is not None
             and op in ("sum", "xor", "bxor")
@@ -634,13 +650,14 @@ class InProcessCommunicator(Communicator):
 
     @_logging
     def broadcast_parallel(self, inputs_list, src_list, groups_list):
-        """Broadcasts a list of arrays across corresponding (src, group) pairs."""
+        """Broadcasts a list of arrays across (src, group) pairs."""
         assert len(inputs_list) == len(groups_list) == len(src_list), (
-            f"inputs_list {len(inputs_list)}, src_list {len(src_list)} and groups_list {len(groups_list)} must have same length"
+            f"inputs_list ({len(inputs_list)}), src_list ({len(src_list)}), "
+            f"and groups_list ({len(groups_list)}) must have the same length"
         )
 
         for idx, (item, src, group) in enumerate(
-            zip(inputs_list, src_list, groups_list)
+            zip(inputs_list, src_list, groups_list, strict=True)
         ):
             if self.rank == src:
                 payload = self._to_transport(item)
@@ -660,6 +677,7 @@ class InProcessCommunicator(Communicator):
 
     @_logging
     def barrier(self):
+        """Synchronize all processes at the barrier."""
         if self.barrier_obj is not None and self.rank < self.world_size:
             self.barrier_obj.wait()
             self._account_sync_point()

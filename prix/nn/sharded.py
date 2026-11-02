@@ -5,25 +5,29 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Intra-party Tensor-Parallel (TP), Head-Parallel, and Expert-Parallel neural network
-modules for PriX on multi-GPU and multi-TPU hosts.
+"""Intra-party Tensor-Parallel, Head-Parallel, and Expert-Parallel modules.
 
-Each MPC party partitions weights and intermediate shares across its local accelerator
-mesh (`prix.sharding.init_device_mesh`), using Megatron-LM style column/row parallelism:
-  - `ColumnParallelLinear`: shards `weight` as `P('tp', None)` (`weight.T` is `P(None, 'tp')`),
-    producing `P(..., 'tp')` output shares with zero cross-device communication.
-  - `RowParallelLinear`: shards `weight` as `P(None, 'tp')` (`weight.T` is `P('tp', None)`),
-    multiplying `P(..., 'tp')` input shares and reducing across `'tp'` via XLA GSPMD `psum`.
-  - `ParallelMultiheadAttention`: shards Q, K, V projections and attention heads across `'tp'`,
-    evaluating `Q @ K^T`, `softmax`, and `P @ V` independently per head shard before a single
-    `RowParallelLinear` output projection.
-  - `ParallelFFN`: Megatron-LM MLP (`ColumnParallelLinear -> activation -> RowParallelLinear`),
-    evaluating non-linear activations (`gelu`, `silu`, `relu`) in parallel across `'tp'`.
-  - `ShardedMoE`: shards expert weight stacks `(E, D, F)` along the expert axis `P('tp', None, None)`.
+Each MPC party partitions weights and intermediate shares across its local
+accelerator mesh (`prix.sharding.init_device_mesh`), using Megatron-LM style
+column/row parallelism:
+  - `ColumnParallelLinear`: shards `weight` as `P('tp', None)` (`weight.T` is
+    `P(None, 'tp')`), producing `P(..., 'tp')` output shares with zero
+    cross-device communication.
+  - `RowParallelLinear`: shards `weight` as `P(None, 'tp')` (`weight.T` is
+    `P('tp', None)`), multiplying `P(..., 'tp')` input shares and reducing
+    across `'tp'` via XLA GSPMD `psum`.
+  - `ParallelMultiheadAttention`: shards Q, K, V projections and attention
+    heads across `'tp'`, evaluating `Q @ K^T`, `softmax`, and `P @ V`
+    independently per head shard before a single `RowParallelLinear` output
+    projection.
+  - `ParallelFFN`: Megatron-LM MLP (`ColumnParallelLinear -> activation ->
+    RowParallelLinear`), evaluating non-linear activations (`gelu`, `silu`,
+    `relu`) in parallel across `'tp'`.
+  - `ShardedMoE`: shards expert weight stacks `(E, D, F)` along the expert axis
+    `P('tp', None, None)`.
 """
 
 import jax
-import jax.numpy as jnp
 
 import prix
 from prix.nn.module import Linear
@@ -50,12 +54,15 @@ def _is_on_mesh(x):
 
 
 class ColumnParallelLinear(Linear):
-    """Linear layer sharded along `out_features` (`weight` has shape `(out_features, in_features)`
-    with sharding `P('tp', None)`, so `weight.T` has sharding `P(None, 'tp')`).
+    """Linear layer sharded along `out_features`.
 
-    When `gather_output=False` (default), the output remains sharded along its last dimension
-    `P(..., 'tp')` so a subsequent elementwise activation or `RowParallelLinear` requires zero
-    intra-party communication before the activation.
+    `weight` has shape `(out_features, in_features)` with sharding
+    `P('tp', None)`, so `weight.T` has sharding `P(None, 'tp')`.
+
+    When `gather_output=False` (default), the output remains sharded along its
+    last dimension `P(..., 'tp')` so a subsequent elementwise activation or
+    `RowParallelLinear` requires zero intra-party communication before the
+    activation.
     """
 
     def __init__(
@@ -73,9 +80,11 @@ class ColumnParallelLinear(Linear):
 
     @property
     def mesh(self):
+        """Return the active device mesh."""
         return _resolve_mesh(self._mesh)
 
     def shard_parameters(self, mesh=None):
+        """Shard parameters across `mesh`."""
         if mesh is not None:
             self._mesh = mesh
         m = self.mesh
@@ -89,6 +98,7 @@ class ColumnParallelLinear(Linear):
         return self
 
     def encrypt(self, mode=True, src=0):
+        """Encrypt parameters and re-apply sharding."""
         if mode and not self.encrypted:
             self.shard_parameters()
         out = super().encrypt(mode=mode, src=src)
@@ -97,6 +107,7 @@ class ColumnParallelLinear(Linear):
         return out
 
     def forward(self, x):
+        """Apply column-parallel linear projection."""
         m = self.mesh
         if not _is_on_mesh(x):
             x = shard_array(x, replicated(m))
@@ -107,12 +118,15 @@ class ColumnParallelLinear(Linear):
 
 
 class RowParallelLinear(Linear):
-    """Linear layer sharded along `in_features` (`weight` has shape `(out_features, in_features)`
-    with sharding `P(None, 'tp')`, so `weight.T` has sharding `P('tp', None)`).
+    """Linear layer sharded along `in_features`.
 
-    Expects input `x` sharded along its last dimension `P(..., 'tp')` (or shards `x` automatically).
-    XLA GSPMD performs the local matmul and sums partial results across `'tp'`, returning a
-    replicated `P()` output tensor after adding the replicated bias.
+    `weight` has shape `(out_features, in_features)` with sharding
+    `P(None, 'tp')`, so `weight.T` has sharding `P('tp', None)`.
+
+    Expects input `x` sharded along its last dimension `P(..., 'tp')` (or
+    shards `x` automatically). XLA GSPMD performs the local matmul and sums
+    partial results across `'tp'`, returning a replicated `P()` output tensor
+    after adding the replicated bias.
     """
 
     def __init__(
@@ -130,9 +144,11 @@ class RowParallelLinear(Linear):
 
     @property
     def mesh(self):
+        """Return the active device mesh."""
         return _resolve_mesh(self._mesh)
 
     def shard_parameters(self, mesh=None):
+        """Shard parameters across `mesh`."""
         if mesh is not None:
             self._mesh = mesh
         m = self.mesh
@@ -144,6 +160,7 @@ class RowParallelLinear(Linear):
         return self
 
     def encrypt(self, mode=True, src=0):
+        """Encrypt parameters and re-apply sharding."""
         if mode and not self.encrypted:
             self.shard_parameters()
         out = super().encrypt(mode=mode, src=src)
@@ -152,6 +169,7 @@ class RowParallelLinear(Linear):
         return out
 
     def forward(self, x):
+        """Apply row-parallel linear projection."""
         m = self.mesh
         target_in = col_sharded(m, ndim=x.ndim)
         if not _is_on_mesh(x) or getattr(x, "sharding", None) != target_in:
@@ -162,10 +180,12 @@ class RowParallelLinear(Linear):
 class ParallelMultiheadAttention(MultiheadAttention):
     """Head-parallel multi-head attention over `(batch, seq, embed_dim)` inputs.
 
-    `q_proj`, `k_proj`, `v_proj` are `ColumnParallelLinear` layers producing `P(None, None, 'tp')`
-    projections, which reshape/transpose into `P(None, 'tp', None, None)` (`head_sharded`) with
-    zero cross-device communication. Each accelerator evaluates `Q @ K^T`, `softmax`, and `P @ V`
-    independently on its `num_heads // tp_degree` heads, followed by `RowParallelLinear` for `out_proj`.
+    `q_proj`, `k_proj`, `v_proj` are `ColumnParallelLinear` layers producing
+    `P(None, None, 'tp')` projections, which reshape/transpose into
+    `P(None, 'tp', None, None)` (`head_sharded`) with zero cross-device
+    communication. Each accelerator evaluates `Q @ K^T`, `softmax`, and `P @ V`
+    independently on its `num_heads // tp_degree` heads, followed by
+    `RowParallelLinear` for `out_proj`.
     """
 
     def __init__(
@@ -200,9 +220,11 @@ class ParallelMultiheadAttention(MultiheadAttention):
 
     @property
     def mesh(self):
+        """Return the active device mesh."""
         return _resolve_mesh(self._mesh)
 
     def shard_parameters(self, mesh=None):
+        """Shard projection parameters across `mesh`."""
         if mesh is not None:
             self._mesh = mesh
         for proj in (self.q_proj, self.k_proj, self.v_proj, self.out_proj):
@@ -215,11 +237,15 @@ class ParallelMultiheadAttention(MultiheadAttention):
 
 
 class ParallelFFN(Module):
-    """Tensor-parallel feed-forward block (`ColumnParallelLinear -> activation -> RowParallelLinear`),
-    supporting standard 2-layer MLPs (`swiglu=False`) and gated SwiGLU/GeGLU MLPs (`swiglu=True`).
+    """Tensor-parallel feed-forward block.
 
-    The intermediate activation (`gelu`, `silu`, `relu`) runs on the column-sharded tensor
-    `P(..., 'tp')`, partitioning LUT/FSS evaluation evenly across all accelerators in the party's mesh.
+    Implements `ColumnParallelLinear -> activation -> RowParallelLinear`,
+    supporting standard 2-layer MLPs (`swiglu=False`) and gated SwiGLU/GeGLU
+    MLPs (`swiglu=True`).
+
+    The intermediate activation (`gelu`, `silu`, `relu`) runs on the
+    column-sharded tensor `P(..., 'tp')`, partitioning LUT/FSS evaluation evenly
+    across all accelerators in the party's mesh.
     """
 
     def __init__(
@@ -257,6 +283,7 @@ class ParallelFFN(Module):
 
     @property
     def mesh(self):
+        """Return the active device mesh."""
         return _resolve_mesh(self._mesh)
 
     def _act(self, h):
@@ -270,6 +297,7 @@ class ParallelFFN(Module):
         raise ValueError(f"Unsupported activation: {self.activation}")
 
     def forward(self, x):
+        """Apply tensor-parallel feed-forward block."""
         if self.swiglu:
             return self.down_proj(
                 self._act(self.gate_proj(x)) * self.up_proj(x)
@@ -278,8 +306,10 @@ class ParallelFFN(Module):
 
 
 class ShardedMoE(MoE):
-    """Expert-parallel Mixture-of-Experts (`MoE`) partitioning the `n_experts` expert weight stacks
-    `w_gate`, `w_up`, `w_down` along axis 0 (`PartitionSpec('tp', None, None)`).
+    """Expert-parallel Mixture-of-Experts (`MoE`) module.
+
+    Partitions the `n_experts` expert weight stacks `w_gate`, `w_up`, `w_down`
+    along axis 0 (`PartitionSpec('tp', None, None)`).
     """
 
     def __init__(self, *args, mesh=None, **kwargs):
@@ -289,9 +319,11 @@ class ShardedMoE(MoE):
 
     @property
     def mesh(self):
+        """Return the active device mesh."""
         return _resolve_mesh(self._mesh)
 
     def shard_parameters(self, mesh=None):
+        """Shard expert and router parameters across `mesh`."""
         if mesh is not None:
             self._mesh = mesh
         m = self.mesh
@@ -329,6 +361,7 @@ class ShardedMoE(MoE):
         return self
 
     def encrypt(self, mode=True, src=0):
+        """Encrypt parameters and re-apply sharding."""
         if mode and not self.encrypted:
             self.shard_parameters()
         out = super().encrypt(mode=mode, src=src)
@@ -337,6 +370,7 @@ class ShardedMoE(MoE):
         return out
 
     def forward(self, x):
+        """Apply expert-parallel MoE layer."""
         m = self.mesh
         if not _is_on_mesh(x):
             x = shard_array(x, replicated(m))
@@ -344,13 +378,18 @@ class ShardedMoE(MoE):
 
 
 def shard_model_tp(model: Module, mesh=None):
-    """Shards an existing `Module` hierarchy across `mesh` (defaults to the active party mesh):
-    - Any `ColumnParallelLinear`, `RowParallelLinear`, `ParallelMultiheadAttention`, or
-      `ShardedMoE` submodule has its `.shard_parameters(mesh)` invoked.
-    - Any standard `MultiheadAttention` has its `q_proj`, `k_proj`, `v_proj` sharded as
-      column-parallel (`P('tp', None)`) and its `out_proj` sharded as row-parallel (`P(None, 'tp')`).
-    - Any standard `MoE` has its expert stacks `w_gate`, `w_up`, `w_down` sharded along `'tp'`.
-    - Remaining parameters and buffers are replicated across `mesh` (`P()`).
+    """Shard an existing `Module` hierarchy across `mesh`.
+
+    Defaults to the active party mesh:
+      - Any `ColumnParallelLinear`, `RowParallelLinear`,
+        `ParallelMultiheadAttention`, or `ShardedMoE` submodule has its
+        `.shard_parameters(mesh)` invoked.
+      - Any standard `MultiheadAttention` has its `q_proj`, `k_proj`, `v_proj`
+        sharded as column-parallel (`P('tp', None)`) and its `out_proj` sharded
+        as row-parallel (`P(None, 'tp')`).
+      - Any standard `MoE` has its expert stacks `w_gate`, `w_up`, `w_down`
+        sharded along `'tp'`.
+      - Remaining parameters and buffers are replicated across `mesh` (`P()`).
     """
     m = _resolve_mesh(mesh)
 

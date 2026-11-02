@@ -1,38 +1,47 @@
 #!/usr/bin/env python3
-"""Private BERT-base GLUE inference with SecretFlow SPU running PUMA's configuration.
+r"""Private BERT-base GLUE inference with SecretFlow SPU running PUMA.
 
-PUMA (Dong et al., 2023) = SPU's ABY3 3PC protocol over Z_2^64 (``FM64``) + PUMA's activation
-replacements.  The official PUMA artifact is AntCPLab/puma_benchmarks ``bench_bert/bench_bert.py``;
-this driver reproduces it for PriX's task:
+PUMA (Dong et al., 2023) = SPU's ABY3 3PC protocol over Z_2^64 (``FM64``) +
+PUMA's activation replacements.  The official PUMA artifact is
+AntCPLab/puma_benchmarks ``bench_bert/bench_bert.py``; this driver reproduces
+it for PriX's task:
 
-* runtime config = puma_benchmarks/bench_bert/3pc.json: ``protocol=ABY3, field=FM64,
-  fxp_exp_mode=0 (Taylor), fxp_exp_iters=5``, SPU's default ``fxp_fraction_bits`` (18 for FM64);
-  compiler option ``enable_optimize_denominator_with_broadcast=True``;
-* PUMA's ``hack_gelu`` (piecewise polynomial, segments at -4, -1.95, 3) and ``hack_softmax``
-  (max-subtracted exp with ``x > -14`` clipping), copied verbatim from bench_bert.py.  NOTE: in the
-  upstream script both context managers default to ``enabled=False`` and are used without
-  ``enabled=True``, and Flax BERT binds ``ACT2FN['gelu']`` at module setup, so upstream as written
-  runs SPU's *generic* GELU/softmax.  ``--approx puma`` (default) applies PUMA's replacements as
-  the paper describes; ``--approx spu`` reproduces the script as written;
-* visibility as upstream: ``input_ids`` secret (from the input owner), Flax parameters secret
-  (from the model owner), ``attention_mask`` / ``token_type_ids`` public;
-* checkpoints ``textattack/bert-base-uncased-*`` loaded with ``from_pt=True``; PriX's subset,
-  tokenization (``padding=max_length``) and seq_len.
+* runtime config = puma_benchmarks/bench_bert/3pc.json: ``protocol=ABY3,
+  field=FM64, fxp_exp_mode=0 (Taylor), fxp_exp_iters=5``, SPU's default
+  ``fxp_fraction_bits`` (18 for FM64); compiler option
+  ``enable_optimize_denominator_with_broadcast=True``;
+* PUMA's ``hack_gelu`` (piecewise polynomial, segments at -4, -1.95, 3) and
+  ``hack_softmax`` (max-subtracted exp with ``x > -14`` clipping), copied
+  verbatim from bench_bert.py.  NOTE: in the upstream script both context
+  managers default to ``enabled=False`` and are used without
+  ``enabled=True``, and Flax BERT binds ``ACT2FN['gelu']`` at module setup, so
+  upstream as written runs SPU's *generic* GELU/softmax.  ``--approx puma``
+  (default) applies PUMA's replacements as the paper describes; ``--approx
+  spu`` reproduces the script as written;
+* visibility as upstream: ``input_ids`` secret (from the input owner), Flax
+  parameters secret (from the model owner), ``attention_mask`` /
+  ``token_type_ids`` public;
+* checkpoints ``textattack/bert-base-uncased-*`` loaded with ``from_pt=True``;
+  PriX's subset, tokenization (``padding=max_length``) and seq_len.
 
-Pitfall fixed here: jax caches traces per Python function object.  Tracing ``bert_logits`` for the
-plaintext reference *before* entering the PUMA patches made SPU's compile reuse that trace, i.e.
-silently run exact GELU (erf) instead of PUMA's — on BERT-base that collapses the logits.  Plaintext
-and SPU therefore use distinct function objects.
+Pitfall fixed here: jax caches traces per Python function object.  Tracing
+``bert_logits`` for the plaintext reference *before* entering the PUMA patches
+made SPU's compile reuse that trace, i.e. silently run exact GELU (erf) instead
+of PUMA's — on BERT-base that collapses the logits.  Plaintext and SPU
+therefore use distinct function objects.
 
 Modes:
-  sim      (default) 3 SPU parties as threads in one process over SPU's in-memory link
-           (``libspu.link.create_mem``), program compiled once and reused for every example.
-           Numerically identical to a networked run; timing excludes network latency/bandwidth.
-  nodectl  real 3PC over localhost gRPC/brpc links via SPU's examples/python/utils/distributed.py
-           (start the nodes first: ``baselines/spu/nodectl.sh up``).
+  sim      (default) 3 SPU parties as threads in one process over SPU's
+           in-memory link (``libspu.link.create_mem``), program compiled once
+           and reused for every example.  Numerically identical to a networked
+           run; timing excludes network latency/bandwidth.
+  nodectl  real 3PC over localhost gRPC/brpc links via SPU's
+           examples/python/utils/distributed.py (start the nodes first:
+           ``baselines/spu/nodectl.sh up``).
 
 Usage (SPU venv, see baselines/spu/setup.sh):
-  baselines/third_party/venvs/spu/bin/python baselines/spu/run_puma_glue.py --subset sst2_head_n4 --seq-len 64
+  baselines/third_party/venvs/spu/bin/python baselines/spu/run_puma_glue.py \
+      --subset sst2_head_n4 --seq-len 64
 """
 
 import argparse
@@ -60,10 +69,11 @@ SPU_SRC = os.path.join(BASELINES, "third_party", "spu")
 PUMA_CONFIG = os.path.join(HERE, "puma_3pc.json")
 
 
-# --------------------------------------------------------------------------------------------
-# PUMA approximations (verbatim from AntCPLab/puma_benchmarks bench_bert/bench_bert.py)
-# --------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
+# PUMA approximations (from AntCPLab/puma_benchmarks bench_bert/bench_bert.py)
+# ----------------------------------------------------------------------------
 def hack_softmax(x, axis=-1, where=None, initial=None):
+    """Compute PUMA's clipped-exponential softmax approximation."""
     import jax.numpy as jnp
 
     x_max = jnp.max(x, axis, where=where, initial=initial, keepdims=True)
@@ -76,6 +86,7 @@ def hack_softmax(x, axis=-1, where=None, initial=None):
 
 
 def hack_gelu(x, axis=-1, where=None, initial=None):
+    """Compute PUMA's piecewise-polynomial GELU approximation."""
     import jax.numpy as jnp
 
     b0 = x < -4.0
@@ -119,9 +130,7 @@ def hack_gelu(x, axis=-1, where=None, initial=None):
 
 @contextmanager
 def puma_approximations(enabled: bool):
-    """Swap jax.nn.softmax (looked up at call time by flax attention) and Flax BERT's ACT2FN['gelu']
-    (looked up at module setup, i.e. when the model is applied inside the traced function).
-    """
+    """Patch jax.nn.softmax and Flax BERT's ACT2FN['gelu'] when enabled."""
     if not enabled:
         yield
         return
@@ -145,10 +154,12 @@ def puma_approximations(enabled: bool):
 
 @contextmanager
 def fixed_point_safe_mask(bias: float):
-    """Optional: replace Flax BERT's additive padding-mask bias ``jnp.finfo(float32).min`` by ``bias``
-    in modeling_flax_bert only.  Not needed in practice (SPU's encoding of the public -3.4e38 constant
-    plus PUMA's clipped softmax gives correct results; verified on SST-2 head-4, seq 64); kept
-    for experiments with other softmax implementations.
+    """Replace Flax BERT's additive padding-mask bias by ``bias``.
+
+    Only patches ``modeling_flax_bert``. Not needed in practice (SPU's encoding
+    of the public -3.4e38 constant plus PUMA's clipped softmax gives correct
+    results; verified on SST-2 head-4, seq 64); kept for experiments with other
+    softmax implementations.
     """
     import types
 
@@ -176,8 +187,9 @@ def fixed_point_safe_mask(bias: float):
         mfb.jnp = raw
 
 
-# --------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 def parse_args(argv=None):
+    """Parse CLI arguments for the SPU/PUMA GLUE driver."""
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -195,15 +207,21 @@ def parse_args(argv=None):
         "--mask-bias",
         type=float,
         default=0.0,
-        help="replace Flax's additive attention-mask bias (finfo(float32).min) by this value inside "
-        "MPC; 0 (default) keeps Flax's value, as upstream",
+        help=(
+            "replace Flax's additive attention-mask bias "
+            "(finfo(float32).min) by this value inside MPC; "
+            "0 (default) keeps Flax's value, as upstream"
+        ),
     )
     ap.add_argument(
         "--rt",
         action="append",
         default=[],
         metavar="KEY=JSON",
-        help="override a runtime_config field, e.g. --rt fxp_exp_iters=8 (repeatable)",
+        help=(
+            "override a runtime_config field, e.g. --rt fxp_exp_iters=8 "
+            "(repeatable)"
+        ),
     )
     ap.add_argument("--batch-size", type=int, default=1)
     ap.add_argument("--limit", type=int, default=0)
@@ -220,6 +238,7 @@ def parse_args(argv=None):
 
 
 def runtime_config(conf):
+    """Build an SPU RuntimeConfig from a parsed JSON configuration dict."""
     import spu.libspu as libspu
 
     rc = conf["devices"]["SPU"]["config"]["runtime_config"]
@@ -243,6 +262,7 @@ def runtime_config(conf):
 
 
 def compiler_options():
+    """Return SPU CompilerOptions matching PUMA's bench_bert.py."""
     import spu.libspu as libspu
 
     co = libspu.CompilerOptions()
@@ -252,7 +272,7 @@ def compiler_options():
 
 
 class SimRunner:
-    """Compile once, run many: 3 SPU parties as threads over the in-memory link."""
+    """Compile once, run many: 3 SPU parties over the in-memory link."""
 
     def __init__(self, rt_config, fn, example_args, visibilities, copts):
         import jax
@@ -266,11 +286,12 @@ class SimRunner:
         self.io = spu_api.Io(self.wsize, rt_config)
         flat, _ = jax.tree_util.tree_flatten(example_args)
         self.vis = []
-        for leaf, v in zip(
+        for _leaf, v in zip(
             flat,
             jax.tree_util.tree_flatten(
                 visibilities, is_leaf=lambda x: isinstance(x, str)
             )[0],
+            strict=True,
         ):
             self.vis.append(
                 libspu.Visibility.VIS_SECRET
@@ -293,17 +314,20 @@ class SimRunner:
         self.n_flat = len(flat)
 
     def share(self, args):
+        """Secret-share all flattened leaves of ``args``."""
         import jax
 
         flat, _ = jax.tree_util.tree_flatten(args)
         return [
             self.io.make_shares(np.asarray(x), v)
-            for x, v in zip(flat, self.vis)
+            for x, v in zip(flat, self.vis, strict=True)
         ]
 
     def reshare_leaves(self, shares, updates):
-        """Copy of ``shares`` with flat leaves {index: new array} re-shared (inputs change per example,
-        the secret-shared parameters are dealt once, as with PUMA's ppd.device('P2') placement).
+        """Return a copy of ``shares`` with ``updates`` leaves re-shared.
+
+        Inputs change per example while secret-shared parameters are dealt
+        once, as with PUMA's ``ppd.device('P2')`` placement.
         """
         out = list(shares)
         for i, x in updates.items():
@@ -311,6 +335,7 @@ class SimRunner:
         return out
 
     def run(self, shares):
+        """Execute the compiled SPU program across 3 simulated party threads."""
         libspu, spu_api = self.libspu, self.spu_api
         desc = libspu.link.Desc()
         for r in range(self.wsize):
@@ -352,11 +377,14 @@ class SimRunner:
         for e in errs:
             if e is not None:
                 raise e
-        outs = [self.io.reconstruct(list(o)) for o in zip(*results)]
+        outs = [
+            self.io.reconstruct(list(o)) for o in zip(*results, strict=True)
+        ]
         return outs, stats
 
 
 def main(argv=None):
+    """Parse CLI arguments and run SPU/PUMA GLUE evaluation."""
     args = parse_args(argv)
     import jax
     import jax.numpy as jnp
@@ -407,10 +435,11 @@ def main(argv=None):
             train=False,
         )[0]
 
-    # plaintext reference (fp32 Flax, exact GELU/softmax == the HF checkpoint)
-    # NOTE: jax caches traces per function object; the plaintext reference must use its *own*
-    # function object, otherwise SPU's compile (jax tracing) reuses the trace made here, outside the
-    # PUMA/mask patches, and silently runs exact GELU (erf) and the finfo.min mask bias.
+    # Plaintext reference (fp32 Flax, exact GELU/softmax == the HF checkpoint).
+    # NOTE: jax caches traces per function object; the plaintext reference must
+    # use its *own* function object, otherwise SPU's compile (jax tracing)
+    # reuses the trace made here, outside the PUMA/mask patches, and silently
+    # runs exact GELU (erf) and the finfo.min mask bias.
     plain_fn = jax.jit(lambda *a: bert_logits(*a))
     plain = np.concatenate(
         [
@@ -473,7 +502,8 @@ def main(argv=None):
                 if stats_first is None:
                     stats_first = st
                 print(
-                    f"[puma] examples {s + 1}-{e}/{n} {dt:.1f}s logits={logits[-1].tolist()}",
+                    f"[puma] examples {s + 1}-{e}/{n} {dt:.1f}s "
+                    f"logits={logits[-1].tolist()}",
                     flush=True,
                 )
             setup_s = runner.compile_s + share_params_s
@@ -484,7 +514,11 @@ def main(argv=None):
             ppd.init(conf["nodes"], conf["devices"])
             copts = compiler_options()
             params_s = ppd.device("P2")(lambda x: x)(params)
-            spu_fn = lambda *a: bert_logits(*a)  # noqa: E731  fresh object, see plain_fn note
+
+            # Fresh function object; see plain_fn note above.
+            def spu_fn(*a):
+                return bert_logits(*a)
+
             setup_s = time.perf_counter() - t_setup0
             for s in range(0, n, bs):
                 e = min(s + bs, n)
@@ -498,7 +532,8 @@ def main(argv=None):
                 times += [dt / (e - s)] * (e - s)
                 logits.append(lg)
                 print(
-                    f"[puma] examples {s + 1}-{e}/{n} {dt:.1f}s logits={lg.tolist()}",
+                    f"[puma] examples {s + 1}-{e}/{n} {dt:.1f}s "
+                    f"logits={lg.tolist()}",
                     flush=True,
                 )
 
@@ -532,7 +567,10 @@ def main(argv=None):
             "mode": args.mode,
             "approx": args.approx,
             "mask_bias": args.mask_bias or "flax default (finfo.min)",
-            "threat_model": "3PC honest-majority semi-honest (ABY3 replicated secret sharing), no dealer",
+            "threat_model": (
+                "3PC honest-majority semi-honest "
+                "(ABY3 replicated secret sharing), no dealer"
+            ),
             "ring": "Z_2^64"
             if rc.get("field", "FM64") == "FM64"
             else rc.get("field"),
@@ -542,12 +580,16 @@ def main(argv=None):
             "setup_time_s": float(setup_s),
             "link_stats_first_batch": stats_first,
             "token_digest_ok": bool(tok_ok),
-            "embedding": "private (secret input_ids, SPU secret-index gather)",
+            "embedding": (
+                "private (secret input_ids, SPU secret-index gather)"
+            ),
             "jax": jax.__version__,
             "notes": (
-                "sim mode: in-memory links, no network cost. SPU's Python link binding exposes no "
-                "byte/round counters; for communication run with --rt enable_pphlo_profile=true "
-                "--rt enable_hal_profile=true and read the per-party 'Link details' lines in the log."
+                "sim mode: in-memory links, no network cost. SPU's Python link "
+                "binding exposes no byte/round counters; for communication "
+                "run with --rt enable_pphlo_profile=true "
+                "--rt enable_hal_profile=true and read the per-party "
+                "'Link details' lines in the log."
                 if args.mode == "sim"
                 else "nodectl mode: localhost links"
             ),
@@ -563,9 +605,10 @@ def main(argv=None):
         meta={"spu_version": spu.__version__},
     )
     print(
-        f"[puma] {tag}/{system}: acc={res['task_acc']:.4f} plain_acc={res['plaintext_acc']:.4f} "
-        f"agree={res['agreement']:.4f} logit_mae={res['logit_mae']:.4g} time/ex={res['time_per_sample_s']:.1f}s "
-        f"-> {args.out}",
+        f"[puma] {tag}/{system}: acc={res['task_acc']:.4f} "
+        f"plain_acc={res['plaintext_acc']:.4f} "
+        f"agree={res['agreement']:.4f} logit_mae={res['logit_mae']:.4g} "
+        f"time/ex={res['time_per_sample_s']:.1f}s -> {args.out}",
         flush=True,
     )
 

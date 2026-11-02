@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Optimizers for secret-shared parameters (`prix.optim.SGD`, `prix.optim.Adam`).
+"""Optimizers for secret-shared parameters (`prix.optim.SGD`, `Adam`).
 
     opt = prix.optim.SGD(model.parameters(), lr=0.1, momentum=0.9)
     for x, y in batches:
@@ -14,10 +14,11 @@
         loss.backward()
         opt.step()
 
-Parameters are updated in place, so optimizer state stays attached to them. Fixed-point note:
-squared gradients of ~1e-3 fall below the 16-bit resolution (~1.5e-5), so Adam's second moment
-can underflow; Adam therefore defaults to eps = 1e-2 and divides by sqrt(v_hat + eps^2) (one
-inv_sqrt). SGD with momentum is the robust choice.
+Parameters are updated in place, so optimizer state stays attached to them.
+Fixed-point note: squared gradients of ~1e-3 fall below the 16-bit resolution
+(~1.5e-5), so Adam's second moment can underflow; Adam therefore defaults to
+eps = 1e-2 and divides by sqrt(v_hat + eps^2) (one inv_sqrt). SGD with momentum
+is the robust choice.
 """
 
 import prix
@@ -32,16 +33,17 @@ def _assign_(param, value):
 
 
 def _inv_sqrt_small(x):
-    """1/sqrt(x) for the small arguments of Adam (v_hat + eps^2 >= eps^2, often near eps^2 because
-    squared gradients underflow). Below each mode's inv_sqrt domain the argument is scaled up by a
-    public 4^k and selected with a comparison: 1/sqrt(x) = 2^k / sqrt(4^k x).
+    """Compute 1/sqrt(x) for small Adam arguments (v_hat + eps^2 >= eps^2).
+
+    Below each mode's inv_sqrt domain the argument is scaled up by a public
+    4^k and selected with a comparison: 1/sqrt(x) = 2^k / sqrt(4^k x).
     """
     from prix.config import cfg
 
     method = cfg.functions.inv_sqrt.method
     if method == "fission":  # exact (plaintext evaluator)
         return x.inv_sqrt()
-    # (threshold, log2 s): NR is valid on about [0.15, 150]; the LUT tables on [~0.1, 16) or wider
+    # (threshold, log2 s): NR is valid on ~[0.15, 150]; LUT tables on [~0.1, 16)
     tiers = (
         [(0.15, 8), (6e-4, 12)]
         if method == "NR"
@@ -55,11 +57,14 @@ def _inv_sqrt_small(x):
 
 
 class Optimizer:
+    """Base class for optimizers over encrypted parameters."""
+
     def __init__(self, params, defaults):
         self.params = [p for p in params if isinstance(p, prix.Array)]
         if not self.params:
             raise ValueError(
-                "optimizer got no encrypted parameters (call model.encrypt() first)"
+                "optimizer got no encrypted parameters "
+                "(call model.encrypt() first)"
             )
         for p in self.params:
             p.requires_grad = True
@@ -67,6 +72,7 @@ class Optimizer:
         self.state = {}
 
     def zero_grad(self):
+        """Clear gradients on all tracked parameters."""
         for p in self.params:
             p.grad = None
 
@@ -75,16 +81,17 @@ class Optimizer:
 
     def _apply_grads(self, grads):
         if grads is not None:
-            for p, g in zip(self.params, grads):
+            for p, g in zip(self.params, grads, strict=True):
                 if g is not None:
                     p.grad = g
 
     def step(self, grads=None):
+        """Perform a single optimization step."""
         raise NotImplementedError
 
 
 class SGD(Optimizer):
-    """Stochastic gradient descent with optional momentum, Nesterov momentum and weight decay."""
+    """Stochastic gradient descent with optional momentum and weight decay."""
 
     def __init__(
         self,
@@ -111,6 +118,7 @@ class SGD(Optimizer):
         )
 
     def step(self, grads=None):
+        """Update parameters using SGD with optional momentum."""
         self._apply_grads(grads)
         d = self.defaults
         with prix.no_grad():
@@ -137,7 +145,7 @@ class SGD(Optimizer):
 
 
 class Adam(Optimizer):
-    """Adam (Kingma & Ba); `eps` defaults to 1e-2 for fixed-point stability (see module docs)."""
+    """Adam optimizer; `eps` defaults to 1e-2 for fixed-point stability."""
 
     def __init__(
         self, params, lr=1e-3, betas=(0.9, 0.999), eps=1e-2, weight_decay=0.0
@@ -148,6 +156,7 @@ class Adam(Optimizer):
         )
 
     def step(self, grads=None):
+        """Update parameters using Adam."""
         self._apply_grads(grads)
         d = self.defaults
         b1, b2 = d["betas"]

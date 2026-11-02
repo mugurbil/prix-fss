@@ -7,8 +7,8 @@
 
 """
 Regression tests for core security: PRG selection,
-128-bit seeds, the simulated dealer (TFP) opt-in, record/replay single use, Fission evaluator
-masks and the AES-NI library.
+128-bit seeds, the simulated dealer (TFP) opt-in, record/replay single use,
+Fission evaluator masks, and the AES-NI library.
 """
 
 import ctypes
@@ -20,11 +20,12 @@ import jax
 import numpy as np
 
 import prix
-from prix import random as R
+from prix import random as rand
 
 SIM = {"mpc.provider": "TFP", "mpc.simulated_dealer": True}
-# Dealer mode with bundle files: parties hold the TFP stand-in, which may only serve replayed
-# bundles. (The launcher decides whether to start a TTP process from cfg.mpc.provider.)
+# Dealer mode with bundle files: parties hold the TFP stand-in, which may only
+# serve replayed bundles. (The launcher decides whether to start a TTP process
+# from cfg.mpc.provider.)
 DEALER = {"mpc.dealer": "files", "mpc.provider": "TFP"}
 
 
@@ -37,7 +38,7 @@ def _run(
     timeout=600,
     **kwargs,
 ):
-    """prix.run with `mode` loaded and `overrides` applied in the parent (children get a snapshot)."""
+    """prix.run with `mode` loaded and `overrides` applied in the parent."""
     with prix.cfg.temp_override({}):
         prix.cfg.load_config(mode)
         for k, v in (overrides or {}).items():
@@ -47,9 +48,9 @@ def _run(
         )
 
 
-# ------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Party functions
-# ------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 
 
 def _profile_party():
@@ -59,7 +60,7 @@ def _profile_party():
 
 
 def _workload(x):
-    """A data-oblivious mix of FSS comparisons, LUT nonlinearities, products and softmax."""
+    """Data-oblivious mix of FSS comparisons, LUTs, products, and softmax."""
     y = (x * x).relu() + x.gelu()
     z = (
         (x @ x.transpose(0, 1)).softmax(dim=-1)
@@ -70,7 +71,7 @@ def _workload(x):
 
 
 def _online_cost_party(kind, bundle=None):
-    """Party-to-party rounds / bytes of `_workload`, for the simulated dealer, the TTP and dealer bundles."""
+    """Rounds / bytes of `_workload`, for TFP, TTP, and dealer bundles."""
     import prix.preprocessing as pp
 
     c = prix.comm.get()
@@ -128,7 +129,7 @@ def _replay_mismatch_party(files):
 
 
 def _replay_twice_party(files):
-    """A bundle file may be consumed once, even when loaded again (persistent ledger)."""
+    """A bundle file may be consumed once (persistent ledger)."""
     import prix.preprocessing as pp
 
     r = prix.comm.get().get_rank()
@@ -145,17 +146,17 @@ def _replay_twice_party(files):
 
 
 def _gen_party(trace_json, out_dir, n):
-    import prix.dealer as D
+    import prix.dealer as dealer
 
-    setup, bundles = D.generate(trace_json, n=n)
-    D.write_bundles(setup, bundles, out_dir)
+    setup, bundles = dealer.generate(trace_json, n=n)
+    dealer.write_bundles(setup, bundles, out_dir)
     return [b[0].meta["bundle_id"] for b in bundles], [
         b[1].meta["bundle_id"] for b in bundles
     ]
 
 
 def _dealer_mode_guard_party():
-    """Dealer-mode parties must not generate simulated-dealer randomness outside replay."""
+    """Dealer-mode parties must not generate TFP randomness outside replay."""
     x = prix.array(np.ones(4, dtype=np.float32), src=0)
     try:
         (x * x).reconstruct()
@@ -169,9 +170,9 @@ def _fission_party():
     return np.asarray(x.exp().reconstruct())
 
 
-# ------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Tests
-# ------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 
 
 class TestPRGs(unittest.TestCase):
@@ -181,18 +182,20 @@ class TestPRGs(unittest.TestCase):
             [0xFEDCBA9876543210, 0x0123456789ABCDEF], dtype=np.uint64
         )
         tags = ["chacha12", "siphash24", "splitmix64"] + (
-            ["aes128-ni"] if R.aes_available() else []
+            ["aes128-ni"] if rand.aes_available() else []
         )
         for tag in tags:
             dev = jax.jit(
-                lambda k, o, tag=tag: R._sm64_raw(k, o, (5, 7), use_siphash=tag)
+                lambda k, o, tag=tag: rand._sm64_raw(
+                    k, o, (5, 7), use_siphash=tag
+                )
             )
             for off in (0, 1, 7, 8, 13, 2**40 + 3):
-                host = R.stream_np(tag, key, off, (5, 7)).view(np.int64)
+                host = rand.stream_np(tag, key, off, (5, 7)).view(np.int64)
                 np.testing.assert_array_equal(
                     host,
                     np.asarray(
-                        R._sm64_raw(
+                        rand._sm64_raw(
                             key, np.uint64(off), (5, 7), use_siphash=tag
                         )
                     ),
@@ -201,11 +204,11 @@ class TestPRGs(unittest.TestCase):
                 np.testing.assert_array_equal(
                     host, np.asarray(dev(key, np.uint64(off))), tag
                 )
-            full = R.stream_np(tag, key, 0, (40,))
+            full = rand.stream_np(tag, key, 0, (40,))
             np.testing.assert_array_equal(
-                full[13:30], R.stream_np(tag, key, 13, (17,)), tag
+                full[13:30], rand.stream_np(tag, key, 13, (17,)), tag
             )
-            g = R.PRNGGenerator(seed=key)
+            g = rand.PRNGGenerator(seed=key)
             with prix.cfg.temp_override(
                 {"mpc.prng": tag, "mpc.allow_insecure_prng": True}
             ):
@@ -214,57 +217,57 @@ class TestPRGs(unittest.TestCase):
     def test_full_128_bit_keys(self):
         """The high key word changes AES / ChaCha / SipHash streams."""
         tags = ["chacha12", "siphash24"] + (
-            ["aes128-ni"] if R.aes_available() else []
+            ["aes128-ni"] if rand.aes_available() else []
         )
         for tag in tags:
-            a = R.stream_np(tag, (5, 1), 0, (16,))
-            b = R.stream_np(tag, (5, 2), 0, (16,))
+            a = rand.stream_np(tag, (5, 1), 0, (16,))
+            b = rand.stream_np(tag, (5, 2), 0, (16,))
             self.assertFalse(np.array_equal(a, b), tag)
-        k = R.seed_to_key(bytes(range(16)))
+        k = rand.seed_to_key(bytes(range(16)))
         self.assertEqual(k.dtype, np.uint64)
         self.assertEqual(
             int(k[1]), int.from_bytes(bytes(range(8, 16)), "little")
         )
-        self.assertEqual(R.seed_to_key(2**64 + 3).tolist(), [3, 1])
+        self.assertEqual(rand.seed_to_key(2**64 + 3).tolist(), [3, 1])
         k1, k2 = (
-            R.PRNGGenerator().key,
-            R.PRNGGenerator().key,
+            rand.PRNGGenerator().key,
+            rand.PRNGGenerator().key,
         )  # fresh OS entropy by default
         self.assertNotEqual(k1.tolist(), k2.tolist())
-        self.assertEqual(R.SEED_BITS, 128)
+        self.assertEqual(rand.SEED_BITS, 128)
 
     def test_auto_resolution_and_no_silent_aes_fallback(self):
-        """'auto' is AES-NI on CPU (else ChaCha12); AES requests never fall back."""
+        """'auto' is AES-NI on CPU (else ChaCha12); AES never falls back."""
         from prix.fss import fss_prg_tag
         from prix.fss import resolve_fss_prg_tag
 
         with prix.cfg.temp_override(
             {"mpc.prng": "auto", "mpc.fss_prg": "auto"}
         ):
-            if R.aes_available() and jax.default_backend() == "cpu":
-                self.assertEqual(R.prng_tag(), "aes128-ni")
+            if rand.aes_available() and jax.default_backend() == "cpu":
+                self.assertEqual(rand.prng_tag(), "aes128-ni")
                 self.assertEqual(fss_prg_tag(), "aes128-ni")
             else:
-                self.assertEqual(R.prng_tag(), "chacha12")
+                self.assertEqual(rand.prng_tag(), "chacha12")
         self.assertEqual(resolve_fss_prg_tag("chacha"), "chacha12")
         self.assertEqual(resolve_fss_prg_tag("chacha20"), "chacha20")
-        saved = R._AES_LIB, R._AES_ERROR
+        saved = rand._AES_LIB, rand._AES_ERROR
         try:
-            R._AES_LIB, R._AES_ERROR = False, "simulated: no AES-NI"
+            rand._AES_LIB, rand._AES_ERROR = False, "simulated: no AES-NI"
             with self.assertRaises(RuntimeError):
-                R.resolve_prng_tag("aes128")
+                rand.resolve_prng_tag("aes128")
             with self.assertRaises(RuntimeError):
                 resolve_fss_prg_tag("aes")
             with self.assertRaises(RuntimeError):
-                R.aes128_ctr_np((1, 2), 0, (4,))
+                rand.aes128_ctr_np((1, 2), 0, (4,))
             self.assertEqual(
-                R.resolve_prng_tag("auto", agreed=False), "chacha12"
+                rand.resolve_prng_tag("auto", agreed=False), "chacha12"
             )
             self.assertEqual(
                 resolve_fss_prg_tag("auto", agreed=False), "chacha12"
             )
         finally:
-            R._AES_LIB, R._AES_ERROR = saved
+            rand._AES_LIB, rand._AES_ERROR = saved
 
     def test_splitmix_needs_explicit_flag(self):
         """SplitMix64 only behind allow_insecure_prng."""
@@ -286,7 +289,7 @@ class TestPRGs(unittest.TestCase):
             check_prg_security()
 
     def test_config_hash_uses_resolved_tags(self):
-        """Dealer and parties that would expand different PRGs get different hashes."""
+        """Different resolved PRGs produce different config hashes."""
         from prix.dealer import config_hash
 
         with prix.cfg.temp_override(
@@ -305,7 +308,7 @@ class TestPRGs(unittest.TestCase):
             }
         ):
             self.assertEqual(config_hash(), h_chacha)
-        if R.aes_available() and jax.default_backend() == "cpu":
+        if rand.aes_available() and jax.default_backend() == "cpu":
             with prix.cfg.temp_override(
                 {"mpc.prng": "auto", "mpc.fss_prg": "auto"}
             ):
@@ -335,13 +338,13 @@ class TestPRGs(unittest.TestCase):
 
 class TestAESLibrary(unittest.TestCase):
     def setUp(self):
-        if not R.aes_available():
+        if not rand.aes_available():
             self.skipTest("AES-NI library unavailable on this machine")
 
     def test_cpuid_and_build_info(self):
-        lib = R._get_aes_lib()
+        lib = rand._get_aes_lib()
         self.assertEqual(lib.prix_aes_supported(), 1)
-        info = R.aes_info()
+        info = rand.aes_info()
         self.assertIn(
             "libprix_aes-", os.path.basename(info["path"])
         )  # source-hash-named build
@@ -349,7 +352,7 @@ class TestAESLibrary(unittest.TestCase):
 
     def test_invalid_arguments_are_rejected(self):
         """Bounds checks instead of out-of-bounds writes."""
-        lib = R._get_aes_lib()
+        lib = rand._get_aes_lib()
         P = lambda a: a.ctypes.data_as(ctypes.POINTER(ctypes.c_uint64))  # noqa: E731
         n = 4
         a = np.zeros(n, np.uint64)
@@ -375,10 +378,10 @@ class TestAESLibrary(unittest.TestCase):
             0,
         )
         with self.assertRaises(RuntimeError):
-            R.check_aes_rc(-1, "x")
+            rand.check_aes_rc(-1, "x")
 
     def test_interleaved_kernels_are_correct(self):
-        """4-way interleaved / OpenMP DPF and DCF kernels: keys evaluate to the right function."""
+        """4-way interleaved / OpenMP DPF and DCF kernels evaluate properly."""
         from prix import fss
 
         rng = np.random.default_rng(3)
@@ -454,7 +457,7 @@ def _three_party_uncaught_override():
 
 
 def _three_party_mid_session_overrides():
-    """Curl has no FSS. Selecting FSS mid-session must raise at the operation that would use it."""
+    """Curl has no FSS; selecting FSS mid-session raises on use."""
     x = prix.array(np.array([-1.0, 0.5, 1.5], dtype=np.float32), src=0)
     ops = {
         "mpc.protocol": ("fss", lambda: x * x),
@@ -488,7 +491,7 @@ def _three_party_mid_session_overrides():
 
 
 class TestFSSWorldSize(unittest.TestCase):
-    """FSS protocols are 2-party only; more parties must raise, not fall back silently."""
+    """FSS protocols are 2-party only; more parties must raise."""
 
     FSS_MODES = (
         "default",
@@ -583,7 +586,7 @@ class TestFSSWorldSize(unittest.TestCase):
 class TestProviderSecurity(unittest.TestCase):
     def test_tfp_requires_explicit_opt_in(self):
         """The simulated dealer is refused for 2+ parties without opt-in."""
-        from prix import provider as P
+        from prix import provider as prov
 
         with prix.cfg.temp_override(
             {
@@ -594,17 +597,17 @@ class TestProviderSecurity(unittest.TestCase):
         ):
             os.environ.pop("PRIX_SIMULATED_DEALER", None)
             with self.assertRaises(RuntimeError):
-                P.check_provider_security(2)
-            P.check_provider_security(
+                prov.check_provider_security(2)
+            prov.check_provider_security(
                 1
             )  # a single party has nobody to hide from
             prix.cfg.mpc.simulated_dealer = True
-            P.check_provider_security(2)
-            self.assertTrue(P.simulated_dealer_active(2))
+            prov.check_provider_security(2)
+            self.assertTrue(prov.simulated_dealer_active(2))
         with prix.cfg.temp_override(
             {"mpc.provider": "TFP_INSECURE_SIMULATION", "mpc.dealer": False}
         ):
-            P.check_provider_security(2)
+            prov.check_provider_security(2)
             self.assertEqual(prix.cfg.mpc.provider, "TFP")
             self.assertTrue(prix.cfg.mpc.simulated_dealer)
         with prix.cfg.temp_override(
@@ -612,13 +615,13 @@ class TestProviderSecurity(unittest.TestCase):
         ):
             os.environ["PRIX_SIMULATED_DEALER"] = "1"
             try:
-                P.check_provider_security(2)
+                prov.check_provider_security(2)
             finally:
                 os.environ.pop("PRIX_SIMULATED_DEALER", None)
-        P.disarm_simulated_dealer_guard()
+        prov.disarm_simulated_dealer_guard()
 
     def test_init_refuses_tfp_and_default_session_is_secure(self):
-        """prix.run with the defaults is secure (TTP, AES/ChaCha, 128-bit seeds) and queryable."""
+        """prix.run with the defaults is secure and queryable."""
         prof, keys = _run(_profile_party)
         self.assertEqual(prof["provider"], "TTP")
         self.assertFalse(prof["simulated_dealer"])
@@ -629,7 +632,7 @@ class TestProviderSecurity(unittest.TestCase):
         self.assertTrue(
             any(k[1] != 0 for k in keys.values())
         )  # high key words are in use
-        with self.assertRaises(Exception):
+        with self.assertRaises(RuntimeError):
             _run(_profile_party, overrides={"mpc.provider": "TFP"}, timeout=120)
         prof, _ = _run(_profile_party, overrides=SIM)
         self.assertTrue(prof["simulated_dealer"])
@@ -637,11 +640,11 @@ class TestProviderSecurity(unittest.TestCase):
 
     def test_online_cost_identical_for_simulated_and_real_dealers(self):
         """
-        Cost benchmarks with the simulated dealer stay valid: party-to-party rounds and bytes are
-        identical for TFP (simulated), the offline dealer (bundles) and the TTP, and so are the
-        outputs up to fixed-point noise.
+        Cost benchmarks with the simulated dealer stay valid: party-to-party
+        rounds and bytes are identical for TFP (simulated), the offline dealer
+        (bundles) and the TTP, and so are the outputs up to fixed-point noise.
         """
-        import prix.dealer as D
+        import prix.dealer as dealer
 
         for mode in ("default", "sigma_ext"):
             sim_stats, sim_out = _run(
@@ -651,11 +654,11 @@ class TestProviderSecurity(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 os.environ["PRIX_BUNDLE_LEDGER"] = os.path.join(d, "ledger")
                 try:
-                    tr = D.trace(_trace_workload, world_size=2, mode=mode)
+                    tr = dealer.trace(_trace_workload, world_size=2, mode=mode)
                     with prix.cfg.temp_override({}):
                         prix.cfg.load_config(mode)
-                        setup, bundles = D.generate(tr, n=1)
-                        D.write_bundles(setup, bundles, d)
+                        setup, bundles = dealer.generate(tr, n=1)
+                        dealer.write_bundles(setup, bundles, d)
                     dl_stats, dl_out = _run(
                         _online_cost_party,
                         "dealer",
@@ -670,7 +673,7 @@ class TestProviderSecurity(unittest.TestCase):
                 sim_stats, dl_stats, f"{mode}: simulated vs offline dealer"
             )
             self.assertEqual(sim_stats, ttp_stats, f"{mode}: simulated vs TTP")
-            for a, b, c in zip(sim_out, ttp_out, dl_out):
+            for a, b, c in zip(sim_out, ttp_out, dl_out, strict=True):
                 np.testing.assert_allclose(a, b, atol=5e-2, err_msg=mode)
                 np.testing.assert_allclose(a, c, atol=5e-2, err_msg=mode)
 
@@ -685,16 +688,16 @@ class TestPreprocessingSingleUse(unittest.TestCase):
 
     def test_bundle_ids_and_ledger(self):
         """Cross-party bundle ids and a persistent consumed-bundle ledger."""
-        import prix.dealer as D
+        import prix.dealer as dealer
 
         with tempfile.TemporaryDirectory() as d:
             os.environ["PRIX_BUNDLE_LEDGER"] = os.path.join(d, "ledger")
             try:
-                tr = D.trace(_trace_workload, world_size=2, mode="default")
+                tr = dealer.trace(_trace_workload, world_size=2, mode="default")
                 with prix.cfg.temp_override({}):
                     prix.cfg.load_config("default")
-                    setup, bundles = D.generate(tr, n=2)
-                    D.write_bundles(setup, bundles, d)
+                    setup, bundles = dealer.generate(tr, n=2)
+                    dealer.write_bundles(setup, bundles, d)
                 ids0 = [b[0].meta["bundle_id"] for b in bundles]
                 ids1 = [b[1].meta["bundle_id"] for b in bundles]
                 self.assertEqual(ids0, ids1)
@@ -708,7 +711,7 @@ class TestPreprocessingSingleUse(unittest.TestCase):
                 os.environ.pop("PRIX_BUNDLE_LEDGER", None)
 
     def test_dealer_mode_blocks_local_generation(self):
-        """Dealer-mode parties never fall back to the simulated dealer outside replay."""
+        """Dealer-mode parties never fall back to TFP outside replay."""
         err = _run(_dealer_mode_guard_party, overrides=DEALER)
         self.assertIn("replay", err)
 
@@ -716,24 +719,24 @@ class TestPreprocessingSingleUse(unittest.TestCase):
 class TestFissionMasks(unittest.TestCase):
     def test_evaluator_masks_from_os_csprng(self):
         """Fission output masks do not depend on cfg.mpc.prng."""
-        from prix import evaluator as E
+        from prix import evaluator as ev
 
-        orig = R.PRNGGenerator.next_uint64
+        orig = rand.PRNGGenerator.next_uint64
 
         def boom(self, shape):
             raise AssertionError(
                 "evaluator masks must not come from PRNGGenerator"
             )
 
-        R.PRNGGenerator.next_uint64 = boom
+        rand.PRNGGenerator.next_uint64 = boom
         try:
             with prix.cfg.temp_override(
                 {"mpc.prng": "splitmix64", "mpc.allow_insecure_prng": True}
             ):
-                m1 = E._csprng_ring_elements((1000,))
-                m2 = E._csprng_ring_elements((1000,))
+                m1 = ev._csprng_ring_elements((1000,))
+                m2 = ev._csprng_ring_elements((1000,))
         finally:
-            R.PRNGGenerator.next_uint64 = orig
+            rand.PRNGGenerator.next_uint64 = orig
         self.assertEqual(m1.dtype, np.int64)
         self.assertFalse(np.array_equal(m1, m2))
         bits = np.unpackbits(m1.view(np.uint8))

@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Integration tests across weight owners, dealers, HE, launcher sessions and integer division."""
+"""Integration tests across weight owners, dealers, HE, sessions, int_div."""
 
 import functools
 import unittest
@@ -36,9 +36,9 @@ def _run(
         )
 
 
-# ------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Static-weight matmul with weights owned by either party (encrypt(src=0|1))
-# ------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 
 
 def _model():
@@ -65,7 +65,7 @@ def _weights_party(src):
     model.eval()
     x = prix.array(_xa(), src=1 - src)
     out = np.asarray(model(x).reconstruct())
-    # The pipelined executor (a list of micro-batches) uses the same static-weight triples.
+    # The pipelined executor (micro-batches) uses the same static triples.
     lin = model[0]
     outs = lin([x[0:2], x[2:3]])
     pipe = np.concatenate([np.asarray(o.reconstruct()) for o in outs], axis=0)
@@ -90,18 +90,18 @@ def _trace_step(src):
 
 
 def _dealer_party(src, n):
-    import prix.dealer as D
+    import prix.dealer as dealer
     import prix.preprocessing as pp
 
     model = _model()
     ws = [np.asarray(p) for _, p in model.named_parameters()]
     model.encrypt(src=src)
     model.eval()
-    D.bind_setup(D.receive_setup())
+    dealer.bind_setup(dealer.receive_setup())
     outs = []
     for _ in range(n):
-        pre = D.receive()
-        D.prepare(pre)
+        pre = dealer.receive()
+        dealer.prepare(pre)
         x = prix.array(_xa(), src=1 - src)
         with pp.replay(pre):
             outs.append(np.asarray(model(x).reconstruct()))
@@ -109,7 +109,7 @@ def _dealer_party(src, n):
 
 
 class TestWeightOwner(unittest.TestCase):
-    """`.encrypt(src=1)` (the server owns the model) must give the same results as src=0."""
+    """`.encrypt(src=1)` (server owns model) matches `.encrypt(src=0)`."""
 
     TOL = 3e-2
 
@@ -136,7 +136,7 @@ class TestWeightOwner(unittest.TestCase):
             self._check_online(mode, {"mpc.provider": "TTP"}, f"{mode}/TTP")
 
     def test_offline_dealer(self):
-        import prix.dealer as D
+        import prix.dealer as dealer
 
         for mode in ("default", "sigma_ext"):
             for src in (0, 1):
@@ -144,13 +144,13 @@ class TestWeightOwner(unittest.TestCase):
                     prix.cfg.load_config(mode)
                     for k, v in SECURE_PRG.items():
                         prix.cfg[k] = v
-                    tr = D.trace(functools.partial(_trace_step, src))
+                    tr = dealer.trace(functools.partial(_trace_step, src))
                     r = prix.run(
                         _dealer_party,
                         src,
                         2,
                         world_size=2,
-                        dealer=D.Job(tr, n=2),
+                        dealer=dealer.Job(tr, n=2),
                         timeout=900,
                     )
                 for out in r["outs"]:
@@ -184,18 +184,18 @@ def _he_trace_step():
 
 
 def _he_dealer_party(n):
-    import prix.dealer as D
+    import prix.dealer as dealer
     import prix.preprocessing as pp
 
     m = _he_model()
     w, b = np.asarray(m.weight), np.asarray(m.bias)
     m.encrypt(src=1)
     m.eval()
-    D.bind_setup(D.receive_setup())
+    dealer.bind_setup(dealer.receive_setup())
     outs = []
     for _ in range(n):
-        pre = D.receive()
-        D.prepare(pre)
+        pre = dealer.receive()
+        dealer.prepare(pre)
         x = prix.array(_he_x(), src=0)
         with pp.replay(pre):
             outs.append(np.asarray(m(x).reconstruct()))
@@ -204,25 +204,25 @@ def _he_dealer_party(n):
 
 class TestHEWithDealer(unittest.TestCase):
     def test_he_linear_with_offline_dealer(self):
-        """hybrid_he: the HE layer's lift (one DCF comparison per output) runs from dealer bundles."""
-        import prix.dealer as D
+        """hybrid_he: the HE layer's lift runs from dealer bundles."""
+        import prix.dealer as dealer
 
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("hybrid_he")
-            tr = D.trace(_he_trace_step)
+            tr = dealer.trace(_he_trace_step)
             outs, ref = prix.run(
                 _he_dealer_party,
                 1,
                 world_size=2,
-                dealer=D.Job(tr, n=1),
+                dealer=dealer.Job(tr, n=1),
                 timeout=900,
             )
         np.testing.assert_allclose(outs[0], ref, atol=1e-3)
 
 
-# ------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Launcher: a parent session must never leak into `prix.run` children
-# ------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 
 
 def _world_size_party():
@@ -278,9 +278,9 @@ class TestLauncherSession(unittest.TestCase):
         self.assertEqual(prof["seed_bits"], 128)
 
 
-# ------------------------------------------------------------------------------------------
-# Division by public integers (encoder.int_div) and the built-in truncation probes
-# ------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
+# Division by public integers (encoder.int_div) and truncation probes
+# ------------------------------------------------------------------------------
 
 
 def _int_div_party(int_div):
@@ -297,9 +297,9 @@ def _int_div_party(int_div):
     calls = []
     orig = pa._egk_trunc_pr_impl
 
-    def counting(x, l, m):
+    def counting(x, bits, m):
         calls.append(int(m))
-        return orig(x, l, m)
+        return orig(x, bits, m)
 
     pa._egk_trunc_pr_impl = counting
     rng = np.random.default_rng(5)

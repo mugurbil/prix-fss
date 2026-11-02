@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The tiered runner's selection: it must stay fail-safe and its rules must not rot."""
+"""The tiered runner's selection: fail-safe and its rules must not rot."""
 
 import unittest
 
@@ -33,7 +33,7 @@ class TestSelection(unittest.TestCase):
         self.assertTrue({"he", "tcp"} <= selected)
 
     def test_provider_reaches_the_dealer_tests(self):
-        """A provider method must work under record/replay and under TTP (AGENTS.md)."""
+        """A provider method must work under record/replay and TTP."""
         self.assertTrue(
             {"dealer", "preprocessing", "security"}
             <= rt.select(["prix/provider.py"])
@@ -47,7 +47,7 @@ class TestSelection(unittest.TestCase):
         self.assertEqual(named - known, set())
 
     def test_every_test_file_is_reachable_from_some_source_rule(self):
-        """A new test file needs a rule, or it would only ever run when it is itself edited."""
+        """A new test file needs a rule, or it only runs when edited."""
         reachable = set(rt.ALWAYS)
         for _, tests in rt.RULES:
             reachable |= tests

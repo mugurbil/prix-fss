@@ -13,15 +13,16 @@
     loss.backward()
     w.grad            # secret-shared gradient
 
-When an operation receives an input with `requires_grad=True` (and grad mode is on, see
-`prix.no_grad`), its output records a node on a tape; `Array.backward()` walks the tape in
-reverse and accumulates gradients into the `.grad` of leaf Arrays. The backward rules in
-`prix.gradients` are written with ordinary PriX operations, so gradients are computed under
-whatever MPC mode is active (default, wave, sigma, curl, poly, shaft, crypten, fission).
+When an operation receives an input with `requires_grad=True` (and grad mode
+is on, see `prix.no_grad`), its output records a node on a tape;
+`Array.backward()` walks the tape in reverse and accumulates gradients into
+the `.grad` of leaf Arrays. The backward rules in `prix.gradients` are written
+with ordinary PriX operations, so gradients are computed under whatever MPC
+mode is active (default, wave, sigma, curl, poly, shaft, crypten, fission).
 
-Importing this module installs thin wrappers around the differentiable `Array` methods. When
-no input requires a gradient the wrapper only checks the arguments and calls the original
-method, so inference is unchanged.
+Importing this module installs thin wrappers around the differentiable `Array`
+methods. When no input requires a gradient the wrapper only checks the arguments
+and calls the original method, so inference is unchanged.
 """
 
 import contextlib
@@ -42,8 +43,8 @@ __all__ = [
 
 _MODE = threading.local()  # per party (parties may be threads)
 
-# Set once any Array is marked `requires_grad`; until then (e.g. pure inference) the wrappers skip
-# every per-call check.
+# Set once any Array is marked `requires_grad`; until then (e.g. pure inference)
+# the wrappers skip every per-call check.
 _ANY_REQUIRES_GRAD = False
 
 
@@ -60,10 +61,12 @@ def _set_requires_grad(self, value):
 
 
 def is_grad_enabled():
+    """Return True if gradient tape recording is currently enabled."""
     return getattr(_MODE, "enabled", True)
 
 
 def set_grad_enabled(mode):
+    """Enable or disable gradient tape recording for the current thread."""
     _MODE.enabled = bool(mode)
 
 
@@ -174,8 +177,9 @@ def _wrap(name, fn):
             return fn(*args, **kwargs)
         if inplace:
             raise RuntimeError(
-                f"in-place Array.{name} on an Array that requires grad would break autograd; "
-                "use the out-of-place version or prix.no_grad()"
+                f"in-place Array.{name} on an Array that requires grad would "
+                "break autograd; use the out-of-place version or "
+                "prix.no_grad()"
             )
         if guarded:
             raise NotImplementedError(
@@ -192,7 +196,7 @@ def _wrap(name, fn):
 
 
 def _backward(self, grad=None):
-    """Accumulates d(self)/d(leaf) * grad into `.grad` of every leaf that requires grad."""
+    """Accumulate d(self)/d(leaf) * grad into leaf `.grad` tensors."""
     import jax.numpy as jnp
 
     from prix.array import Array
@@ -263,7 +267,7 @@ _INSTALLED = {"done": False}
 
 
 def install():
-    """Installs the autograd wrappers on `prix.Array` (idempotent; done on `import prix`)."""
+    """Install autograd wrappers on `prix.Array` (idempotent on import)."""
     if _INSTALLED["done"]:
         return
     from prix import gradients
@@ -286,7 +290,7 @@ def install():
         is_static = isinstance(raw, staticmethod)
         fn = raw.__func__ if is_static else raw
         wrapped = _wrap(name, fn)
-        # Rebind every alias of the same function (e.g. __add__ = __radd__ = add).
+        # Rebind every alias of the same function (e.g. __add__ = __radd__).
         for alias, val in list(Array.__dict__.items()):
             val_fn = val.__func__ if isinstance(val, staticmethod) else val
             if val_fn is fn:
@@ -297,7 +301,7 @@ def install():
                     if isinstance(val, staticmethod)
                     else wrapped,
                 )
-    # `prix.cat` / `prix.stack` call Array.cat / Array.stack, which are now wrapped.
+    # `prix.cat` / `prix.stack` call Array.cat / Array.stack, now wrapped.
 
     Array.backward = _backward
     Array.detach = _detach
@@ -308,7 +312,7 @@ def install():
 
 
 def value_and_grad(fn, argnums=0):
-    """JAX-style functional wrapper returning `(loss, grads)` for `fn(*args, **kwargs)`."""
+    """Return a wrapper computing `(loss, grads)` for `fn(*args, **kwargs)`."""
     from prix.array import Array
 
     @functools.wraps(fn)
@@ -354,7 +358,7 @@ def value_and_grad(fn, argnums=0):
 
 
 def grad(fn, argnums=0):
-    """JAX-style functional wrapper returning `grads` for `fn(*args, **kwargs)`."""
+    """Return a wrapper computing `grads` for `fn(*args, **kwargs)`."""
     vg = value_and_grad(fn, argnums=argnums)
 
     @functools.wraps(fn)

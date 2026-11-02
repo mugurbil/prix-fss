@@ -5,6 +5,8 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
+"""Secret-shared tensor types and MPC protocol operations for PriX."""
+
 from enum import Enum
 import functools
 import math
@@ -38,6 +40,8 @@ SENTINEL = -1
 
 
 class Ptype(str, Enum):
+    """Sharing domain for a secret-shared `Array`."""
+
     arithmetic = "arithmetic"
     binary = "binary"
 
@@ -46,7 +50,7 @@ ptype = Ptype
 
 
 class _EncoderProxy:
-    """Compatibility proxy exposing CrypTen/Curl `.encoder` attributes on `Array`."""
+    """Compatibility proxy exposing `.encoder` attributes on `Array`."""
 
     def __init__(self, array_obj):
         self._array = array_obj
@@ -99,7 +103,7 @@ class _EncoderProxy:
 
 
 class IgnoreEncodings:
-    """Context manager to temporarily ignore fixed-point encodings (set precision=0)."""
+    """Context manager to temporarily ignore fixed-point encodings."""
 
     def __init__(self, list_of_tensors):
         self.list_of_tensors = [
@@ -117,13 +121,16 @@ class IgnoreEncodings:
 
 
 class Array:
-    """Secret-shared tensor object in PriX supporting both additive arithmetic
-    sharing (`ptype="arithmetic"`) and XOR binary sharing (`ptype="binary"`).
+    """Secret-shared tensor object in PriX.
+
+    Supports both additive arithmetic sharing (`ptype="arithmetic"`) and XOR
+    binary sharing (`ptype="binary"`).
     """
 
-    # Make NumPy defer to our reflected operators (np_array @ x, np_array + x, ...).
-    # Without this, NumPy treats an Array as a sequence (via __len__/__getitem__) and
-    # applies the operator element by element, which is wrong and can desync parties.
+    # Make NumPy defer to our reflected operators (np_array @ x, np_array + x,
+    # ...). Without this, NumPy treats an Array as a sequence (via
+    # __len__/__getitem__) and applies the operator element by element, which
+    # is wrong and can desync parties.
     __array_ufunc__ = None
 
     def __init__(
@@ -150,7 +157,7 @@ class Array:
         self._is_parameter = False
         self._plain_encoded = None
         self._wview = None  # static weight view (prix.provider.register_weight)
-        self._w_src = 0  # rank that holds the plaintext weight (`.encrypt(src=...)`); public
+        self._w_src = 0  # rank holding plaintext weight (`.encrypt(src=...)`)
         if requires_grad:
             self.requires_grad = True  # prix.autograd
 
@@ -179,7 +186,8 @@ class Array:
 
         world_size = comm.get().get_world_size()
         assert isinstance(src, int) and 0 <= src < world_size, (
-            f"Specified source party {src} does not exist (world_size={world_size})"
+            f"Specified source party {src} does not exist "
+            f"(world_size={world_size})"
         )
 
         rank = comm.get().get_rank()
@@ -188,8 +196,9 @@ class Array:
                 "Source must provide data array or size"
             )
 
-        # Inherit placement only from JAX arrays: NumPy >= 2 arrays also have `.device`
-        # (always "cpu"), which would pin numpy-sourced shares to the CPU on GPU / TPU.
+        # Inherit placement only from JAX arrays: NumPy >= 2 arrays also have
+        # `.device` (always "cpu"), which would pin numpy-sourced shares to
+        # the CPU on GPU / TPU.
         if device is None and isinstance(array, jax.Array):
             sh = getattr(array, "sharding", None)
             device = (
@@ -229,12 +238,14 @@ class Array:
 
     @staticmethod
     def new(*args, **kwargs):
+        """Constructs a new `Array` with the given arguments."""
         return Array(*args, **kwargs)
 
     @staticmethod
     def from_shares(
         share, precision=None, src=0, device=None, ptype=Ptype.arithmetic
     ):
+        """Wraps a raw local share tensor into an `Array`."""
         result = Array(
             src=SENTINEL, precision=precision, device=device, ptype=ptype
         )
@@ -242,7 +253,7 @@ class Array:
         return result
 
     @staticmethod
-    def PRZS(*size, device=None, ptype=Ptype.arithmetic):
+    def PRZS(*size, device=None, ptype=Ptype.arithmetic):  # noqa: N802
         """Generate a Pseudo-Random Sharing of Zero across all parties."""
         import prix
 
@@ -296,8 +307,8 @@ class Array:
         return result
 
     @staticmethod
-    def PRSS(*size, device=None):
-        """Generate a Pseudo-Random Secret Share from local random ring elements."""
+    def PRSS(*size, device=None):  # noqa: N802
+        """Generate a Pseudo-Random Secret Share from local random elements."""
         if len(size) == 1 and isinstance(size[0], (tuple, list)):
             size = tuple(size[0])
         share = generate_random_ring_element(size, device=device)
@@ -307,7 +318,7 @@ class Array:
 
     @staticmethod
     def rand(*sizes, bits=None, device=None, ptype=Ptype.arithmetic):
-        """Generate uniform random encrypted Array in [0, 1) (arithmetic) or k-bit (binary)."""
+        """Generate uniform random encrypted Array in [0, 1) or k-bit."""
         if len(sizes) == 1 and isinstance(sizes[0], (tuple, list)):
             sizes = tuple(sizes[0])
         precision_bits = cfg.encoder.precision_bits if bits is None else bits
@@ -328,10 +339,12 @@ class Array:
 
     @property
     def rank(self):
+        """Returns the current party rank."""
         return comm.get().get_rank()
 
     @property
     def device(self):
+        """Returns the JAX device or sharding of the underlying share."""
         s = getattr(self, "share", None)
         if isinstance(s, jax.Array):
             sh = getattr(s, "sharding", None)
@@ -348,6 +361,7 @@ class Array:
 
     @property
     def sharding(self):
+        """Returns the JAX sharding of the underlying share, if any."""
         s = getattr(self, "share", None)
         if isinstance(s, jax.Array):
             return getattr(s, "sharding", None)
@@ -355,10 +369,12 @@ class Array:
 
     @property
     def scale(self):
+        """Returns the fixed-point scale `2 ** self.precision`."""
         return int(2**self.precision)
 
     @property
     def encoder(self):
+        """Returns a compatibility proxy for fixed-point encoder settings."""
         return _EncoderProxy(self)
 
     @encoder.setter
@@ -370,18 +386,22 @@ class Array:
 
     @property
     def shape(self):
+        """Returns the shape of the underlying share."""
         return self.share.shape
 
     @property
     def ndim(self):
+        """Returns the number of dimensions of the underlying share."""
         return self.share.ndim
 
     @property
     def dtype(self):
+        """Returns the dtype of the underlying share."""
         return self.share.dtype
 
     @property
     def data(self):
+        """Returns the raw share tensor."""
         return self.share
 
     @data.setter
@@ -389,6 +409,7 @@ class Array:
         self.share = jnp.asarray(value, dtype=DATATYPE)
 
     def copy(self):
+        """Returns a shallow copy of this `Array`."""
         result = Array(
             src=SENTINEL,
             precision=self.precision,
@@ -399,12 +420,15 @@ class Array:
         return result
 
     def clone(self):
+        """Returns a copy of this `Array`."""
         return self.copy()
 
     def shallow_copy(self):
+        """Returns a shallow copy of this `Array`."""
         return self.copy()
 
     def copy_(self, other):
+        """Copies share and metadata from `other` into `self` in-place."""
         self.share = other.share
         self.precision = other.precision
         self.ptype = other.ptype
@@ -412,10 +436,17 @@ class Array:
         return self
 
     def __repr__(self):
+        """Returns a string representation of this `Array`."""
         if getattr(cfg.debug, "debug_mode", False) and comm.is_initialized():
             plain = self.get_plain_text()
-            return f"Array(share={self.share}, plain_text={plain}, ptype={self.ptype})"
-        return f"Array(share={self.share}, precision={self.precision}, ptype={self.ptype})"
+            return (
+                f"Array(share={self.share}, plain_text={plain}, "
+                f"ptype={self.ptype})"
+            )
+        return (
+            f"Array(share={self.share}, precision={self.precision}, "
+            f"ptype={self.ptype})"
+        )
 
     def __bool__(self):
         raise RuntimeError("Cannot evaluate encrypted Arrays to boolean values")
@@ -423,6 +454,7 @@ class Array:
     # Reveal and Reconstruction
     @staticmethod
     def reveal_batch(tensor_or_list, dst=None, async_op=False):
+        """Reveals a batch of `Array`s in a single collective operation."""
         if isinstance(tensor_or_list, Array):
             return tensor_or_list.reveal(dst=dst, async_op=async_op)
         assert isinstance(tensor_or_list, list), (
@@ -483,6 +515,7 @@ class Array:
 
     # Rescaling encodings
     def encode_(self, new_precision):
+        """Rescales the fixed-point precision of this `Array` in-place."""
         if isinstance(new_precision, (FixedPointEncoder, _EncoderProxy)):
             new_precision = new_precision.precision_bits
         new_precision = int(new_precision)
@@ -498,13 +531,16 @@ class Array:
         return self
 
     def encode_as_(self, other):
+        """Rescales `self` in-place to match `other.precision`."""
         return self.encode_(other.precision)
 
     def encode_as(self, other):
+        """Returns a copy of `self` rescaled to `other.precision`."""
         return self.clone().encode_(other.precision)
 
     # Type / Device conversion (A2B and B2A)
     def to(self, *args, **kwargs):
+        """Converts this `Array` to a target sharing `ptype` or `device`."""
         if "ptype" in kwargs:
             target_ptype = kwargs.pop("ptype")
             return self._to_ptype(target_ptype, **kwargs)
@@ -520,9 +556,11 @@ class Array:
             return self
 
     def cpu(self):
+        """Moves this `Array` to CPU."""
         return self.to("cpu")
 
     def cuda(self, *args, **kwargs):
+        """Moves this `Array` to CUDA."""
         return self.to("cuda")
 
     def _to_ptype(self, target_ptype, **kwargs):
@@ -530,12 +568,12 @@ class Array:
         if self.ptype == target_ptype:
             return self.clone()
         if self.ptype == Ptype.arithmetic and target_ptype == Ptype.binary:
-            return self._A2B()
+            return self._a2b()
         elif self.ptype == Ptype.binary and target_ptype == Ptype.arithmetic:
-            return self._B2A(**kwargs)
+            return self._b2a(**kwargs)
         raise TypeError(f"Cannot convert {self.ptype} to {target_ptype}")
 
-    def _A2B(self):
+    def _a2b(self):
         world_size = comm.get().get_world_size()
         if world_size == 2:
             from prix import circuit
@@ -572,7 +610,7 @@ class Array:
         binary_tensor.precision = self.precision
         return binary_tensor
 
-    def _B2A(self, precision=None, bits=None):
+    def _b2a(self, precision=None, bits=None):
         if bits is None:
             bits = 64
         if bits == 1:
@@ -610,7 +648,7 @@ class Array:
 
     # Arithmetic / Beaver operations
     def _arithmetic_function_(self, y, op, *args, **kwargs):
-        return self._arithmetic_function(y, op, inplace=True, *args, **kwargs)
+        return self._arithmetic_function(y, op, *args, inplace=True, **kwargs)
 
     def _arithmetic_function(self, y, op, inplace=False, *args, **kwargs):
         assert op in (
@@ -634,9 +672,10 @@ class Array:
             and cfg.encoder.precision_bits > 0
             and _has_fraction(y)
         ):
-            # An integer-valued (precision-0) array, e.g. a comparison bit, combined with a
-            # public non-integer: encoding `y` at precision 0 would round it (0.99998 -> 1).
-            # Promote instead: integer x fixed-point is exact at precision f, no truncation.
+            # An integer-valued (precision-0) array, e.g. a comparison bit,
+            # combined with a public non-integer: encoding `y` at precision 0
+            # would round it (0.99998 -> 1). Promote instead: integer x
+            # fixed-point is exact at precision f, no truncation.
             f = int(cfg.encoder.precision_bits)
             if additive_func:
                 result.share = result.share * jnp.int64(1 << f)
@@ -735,7 +774,12 @@ class Array:
                 )
                 trunc_div = (1 << result.precision) if do_local_trunc else 1
                 beaver_out = _beaver_protocol(
-                    op, result, y_arg, *args, _trunc_div=trunc_div, **kwargs
+                    op,
+                    result,
+                    y_arg,
+                    *args,
+                    _trunc_div=trunc_div,
+                    **kwargs,
                 )
                 result.share = beaver_out.share
                 if do_local_trunc:
@@ -766,8 +810,9 @@ class Array:
                     elif method == "egk":
                         return result.egk_trunc_pr(62, result.precision)
                     elif method == "fission":
-                        # Use the precision of the operand actually multiplied: under fission,
-                        # y may have been truncated above (y_arg), so y.precision can be stale.
+                        # Use the precision of the operand actually multiplied:
+                        # under fission, y may have been truncated above
+                        # (y_arg), so y.precision can be stale.
                         result.precision = result.precision + y_arg.precision
                         return result
                     else:
@@ -775,11 +820,13 @@ class Array:
                             f"Unsupported truncation method {method}"
                         )
                 elif y.precision > 0:
-                    # y may have been truncated above (fission), so use the operand actually multiplied
+                    # y may have been truncated above (fission), so use the
+                    # operand actually multiplied.
                     result.precision = y_arg.precision
         return result
 
     def add(self, y):
+        """Adds `y` (elementwise) to this `Array`."""
         if self.ptype == Ptype.binary:
             from prix import circuit
 
@@ -795,6 +842,7 @@ class Array:
         return self._arithmetic_function(y, "add")
 
     def add_(self, y):
+        """Adds `y` (elementwise) to this `Array` in-place."""
         if self.ptype == Ptype.binary:
             res = self.add(y)
             self.share = res.share
@@ -802,12 +850,15 @@ class Array:
         return self._arithmetic_function_(y, "add")
 
     def sub(self, y):
+        """Subtracts `y` (elementwise) from this `Array`."""
         return self._arithmetic_function(y, "sub")
 
     def sub_(self, y):
+        """Subtracts `y` (elementwise) from this `Array` in-place."""
         return self._arithmetic_function_(y, "sub")
 
     def mul(self, y):
+        """Multiplies `self` by `y` (elementwise)."""
         if isinstance(y, (int, np.integer)):
             result = self.clone()
             result.share = self.share * int(y)
@@ -815,6 +866,7 @@ class Array:
         return self._arithmetic_function(y, "mul")
 
     def mul_(self, y):
+        """Multiplies `self` by `y` (elementwise) in-place."""
         if isinstance(y, (int, np.integer)):
             self.share = self.share * int(y)
             return self
@@ -826,6 +878,7 @@ class Array:
         return self._arithmetic_function_(y, "mul")
 
     def matmul(self, y):
+        """Matrix-multiplies `self` with `y`."""
         return _matmul_promoting_1d(
             self, y, lambda a, b: a._arithmetic_function(b, "matmul")
         )
@@ -857,10 +910,11 @@ class Array:
             and cfg.encoder.precision_bits > 0
             and _has_fraction(other)
         ):
-            # Same promotion as in `_arithmetic_function`: an integer-valued (precision-0) private
-            # operand times a public non-integer matrix. Encoding `other` at precision 0 would
-            # round it to integers; instead encode it at precision f. integer x fixed-point is
-            # exact at precision f, so no truncation is needed.
+            # Same promotion as in `_arithmetic_function`: an integer-valued
+            # (precision-0) private operand times a public non-integer matrix.
+            # Encoding `other` at precision 0 would round it to integers;
+            # instead encode it at precision f. integer x fixed-point is exact
+            # at precision f, so no truncation is needed.
             f = int(cfg.encoder.precision_bits)
             other_enc = encode(other, precision=f, device=self.device)
             result.share = jnp.matmul(other_enc, result.share)
@@ -882,12 +936,15 @@ class Array:
         return result
 
     def conv1d(self, kernel, **kwargs):
+        """Applies 1D convolution of `self` with `kernel`."""
         return self._arithmetic_function(kernel, "conv1d", **kwargs)
 
     def conv2d(self, kernel, **kwargs):
+        """Applies 2D convolution of `self` with `kernel`."""
         return self._arithmetic_function(kernel, "conv2d", **kwargs)
 
     def div(self, y):
+        """Divides `self` by `y` (elementwise)."""
         result = self.clone()
         if isinstance(y, Array):
             result.share = jnp.broadcast_arrays(result.share, y.share)[0]
@@ -897,6 +954,7 @@ class Array:
         return result.div_(y)
 
     def div_(self, y):
+        """Divides `self` by `y` (elementwise) in-place."""
         if isinstance(y, Array):
             res = self.mul(y.reciprocal())
             self.share = res.share
@@ -942,40 +1000,48 @@ class Array:
         return self.mul_(jnp.reciprocal(y_arr))
 
     def divmod(self, y):
+        """Returns `(self // y, self % y)`."""
         divisor = self.div(y)
         remainder = self - divisor * y
         return divisor, remainder
 
     def mod(self, y):
+        """Returns `self % y`."""
         _, remainder = self.divmod(y)
         return remainder
 
-    def egk_trunc_pr(self, l, m):
+    def egk_trunc_pr(self, ring_bits, m):
+        """Applies [EGK+20] TruncPr protocol by `m` bits."""
         if m == 0:
             return self.clone()
         result = self.clone()
-        result.share = _egk_trunc_pr(result, l, m).share
+        result.share = _egk_trunc_pr(result, ring_bits, m).share
         return result
 
-    def egk_truncmod_pr(self, l, m):
-        divisor = self.egk_trunc_pr(l, m)
+    def egk_truncmod_pr(self, ring_bits, m):
+        """Applies [EGK+20] TruncModPr protocol by `m` bits."""
+        divisor = self.egk_trunc_pr(ring_bits, m)
         with IgnoreEncodings([self, divisor]):
             remainder = self - divisor * (2**m)
         return divisor, remainder
 
     def neg_(self):
+        """Negates `self` in-place."""
         self.share = _neg_jit(self.share)
         return self
 
     def neg(self):
+        """Returns `-self`."""
         return self.clone().neg_()
 
     def square_(self):
+        """Squares `self` elementwise in-place."""
         method = cfg.encoder.truncation
         f = int(cfg.encoder.precision_bits)
         if method == "fission" and self.precision > f:
-            # Fission defers truncation (precision 2f after a product); squaring a 2f-precision
-            # share would wrap the ring, so reduce to f first.
+            # Fission defers truncation (precision 2f after a product);
+            # squaring a 2f-precision share would wrap the ring, so reduce to
+            # f first.
             reduced = self.egk_trunc_pr(62, self.precision - f)
             self.share, self.precision = reduced.share, f
         do_local_trunc = (
@@ -995,19 +1061,23 @@ class Array:
         return self
 
     def square(self):
+        """Returns `self * self` elementwise."""
         return self.clone().square_()
 
     def evaluate_lut(self, lut):
+        """Evaluates a 1D lookup table `lut` at indices `self`."""
         result = self.clone()
         result.share = _evaluate_lut(result, lut).share
         return result
 
     def evaluate_bior_lut(self, luts, scale, bias):
+        """Evaluates a Biorthogonal (5,3) wavelet lookup table."""
         result = self.clone()
         result.share = _evaluate_bior_lut(result, luts, scale, bias).share
         return result
 
     def evaluate_embed(self, embed):
+        """Evaluates a secret-shared embedding table lookup."""
         result = self.clone()
         result.share = _evaluate_embed(
             result, embed.share, embed_obj=embed
@@ -1016,18 +1086,20 @@ class Array:
         return result
 
     def shuffle(self):
+        """Randomly shuffles `self` along axis 0 with inverse permutation."""
         result = self.clone()
         shuffled, inv_permutation = _shuffle(result)
         result.share = shuffled.share
         return result, inv_permutation
 
     def unshuffle(self, inv_permutation):
+        """Applies `inv_permutation` to invert `shuffle()`."""
         result = self.clone()
         result.share = _unshuffle(result, inv_permutation).share
         return result
 
     def _ltz(self):
-        """Returns 1 for elements that are < 0 and 0 otherwise (with precision=0)."""
+        """Returns 1 for elements < 0 and 0 otherwise (precision=0)."""
         ringprobe.record("cmp", self.share)
         if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
             from prix import fss
@@ -1088,8 +1160,8 @@ class Array:
         result.precision = 0
         return result
 
-    def _eqz_2PC(self):
-        """Returns 1 for elements == 0 in 2PC, 0 otherwise (with precision=0)."""
+    def _eqz_2pc(self):
+        """Returns 1 for elements == 0 in 2PC, 0 otherwise."""
         from prix import circuit
 
         xor_share = self.share if self.rank == 0 else -self.share
@@ -1156,17 +1228,21 @@ class Array:
         return result
 
     def lshift_(self, value):
+        """Left-shifts binary shares by `value` bits in-place."""
         self.share = self.share << int(value)
         return self
 
     def lshift(self, value):
+        """Returns binary shares left-shifted by `value` bits."""
         return self.clone().lshift_(value)
 
     def rshift_(self, value):
+        """Right-shifts binary shares by `value` bits in-place."""
         self.share = self.share >> int(value)
         return self
 
     def rshift(self, value):
+        """Returns binary shares right-shifted by `value` bits."""
         return self.clone().rshift_(value)
 
     __lshift__ = lshift
@@ -1176,17 +1252,21 @@ class Array:
 
     # Regular Tensor Manipulation Methods
     def size(self, dim=None):
+        """Returns the shape tuple, or size along `dim`."""
         if dim is None:
             return self.share.shape
         return self.share.shape[dim]
 
     def dim(self):
+        """Returns the number of dimensions."""
         return self.share.ndim
 
     def nelement(self):
+        """Returns the total number of elements."""
         return self.share.size
 
     def numel(self):
+        """Returns the total number of elements."""
         return self.share.size
 
     def __len__(self):
@@ -1224,6 +1304,7 @@ class Array:
         self.share = self.share.at[index].set(value.share)
 
     def reshape(self, *shape):
+        """Reshapes this `Array` to `shape`."""
         if len(shape) == 1 and isinstance(shape[0], (tuple, list)):
             shape = tuple(shape[0])
         result = self.shallow_copy()
@@ -1239,9 +1320,11 @@ class Array:
         return result
 
     def view(self, *shape):
+        """Alias for `reshape(*shape)`."""
         return self.reshape(*shape)
 
     def flatten(self, start_dim=0, end_dim=-1):
+        """Flattens dimensions from `start_dim` to `end_dim`."""
         ndim = self.dim()
         if ndim == 0:
             return self.reshape((1,))
@@ -1253,6 +1336,7 @@ class Array:
         return self.reshape(new_shape)
 
     def transpose(self, dim0=0, dim1=1):
+        """Swaps dimensions `dim0` and `dim1`."""
         if isinstance(dim0, (tuple, list)):
             return self.permute(*dim0)
         axes = list(range(self.dim()))
@@ -1270,12 +1354,14 @@ class Array:
         return result
 
     def t(self):
+        """Transposes a 2D (or lower) `Array`."""
         assert self.dim() <= 2, "t() expects a tensor with <= 2 dimensions"
         if self.dim() < 2:
             return self.clone()
         return self.transpose(0, 1)
 
     def permute(self, *dims):
+        """Permutes dimensions according to `dims`."""
         if len(dims) == 1 and isinstance(dims[0], (tuple, list)):
             dims = tuple(dims[0])
         result = self.shallow_copy()
@@ -1291,6 +1377,7 @@ class Array:
         return result
 
     def squeeze(self, dim=None):
+        """Removes singleton dimensions."""
         result = self.shallow_copy()
         if dim is None:
             result.share = jnp.squeeze(self.share)
@@ -1302,11 +1389,13 @@ class Array:
         return result
 
     def unsqueeze(self, dim):
+        """Inserts a singleton dimension at `dim`."""
         result = self.shallow_copy()
         result.share = jnp.expand_dims(self.share, axis=dim)
         return result
 
     def expand(self, *sizes):
+        """Broadcasts `self` to `sizes`."""
         if len(sizes) == 1 and isinstance(sizes[0], (tuple, list)):
             sizes = tuple(sizes[0])
         target_shape = list(sizes)
@@ -1319,6 +1408,7 @@ class Array:
         return result
 
     def repeat(self, *sizes):
+        """Tiles `self` along each dimension by `sizes`."""
         if len(sizes) == 1 and isinstance(sizes[0], (tuple, list)):
             sizes = tuple(sizes[0])
         result = self.shallow_copy()
@@ -1326,16 +1416,19 @@ class Array:
         return result
 
     def roll(self, shifts, dims=None):
+        """Rolls elements along `dims` by `shifts`."""
         result = self.shallow_copy()
         result.share = jnp.roll(self.share, shift=shifts, axis=dims)
         return result
 
     def flip(self, dims):
+        """Reverses elements along `dims`."""
         result = self.shallow_copy()
         result.share = jnp.flip(self.share, axis=dims)
         return result
 
     def narrow(self, dim, start, length):
+        """Slices `self` along `dim` from `start` with length `length`."""
         result = self.shallow_copy()
         result.share = jax.lax.slice_in_dim(
             self.share, start, start + length, axis=dim
@@ -1343,10 +1436,12 @@ class Array:
         return result
 
     def unbind(self, dim=0):
+        """Unbinds `self` into a tuple of slices along `dim`."""
         n = self.size(dim)
         return tuple(self.narrow(dim, i, 1).squeeze(dim) for i in range(n))
 
     def split(self, split_size, dim=0):
+        """Splits `self` into chunks along `dim`."""
         n = self.size(dim)
         if isinstance(split_size, int):
             if split_size <= 0:
@@ -1363,6 +1458,7 @@ class Array:
         return tuple(results)
 
     def chunk(self, chunks, dim=0):
+        """Splits `self` into `chunks` equal-sized parts along `dim`."""
         n = self.size(dim)
         if n == 0:
             return (self.clone(),)
@@ -1370,12 +1466,14 @@ class Array:
         return self.split(chunk_size, dim=dim)
 
     def index_select(self, dim, index):
+        """Selects entries along `dim` at `index`."""
         idx = jnp.asarray(index, dtype=jnp.int64).reshape(-1)
         result = self.shallow_copy()
         result.share = jnp.take(self.share, idx, axis=dim)
         return result
 
     def gather(self, dim, index):
+        """Gathers values along `dim` using `index`."""
         idx = (
             index.share
             if isinstance(index, Array)
@@ -1386,6 +1484,7 @@ class Array:
         return result
 
     def take(self, index, dimension=None):
+        """Takes elements from `self` at `index`."""
         idx = jnp.asarray(index, dtype=jnp.int64)
         result = self.shallow_copy()
         if dimension is None or self.dim() == 0:
@@ -1395,6 +1494,7 @@ class Array:
         return result
 
     def pad(self, pad, mode="constant", value=0):
+        """Pads `self` with `value` according to `pad`."""
         assert mode == "constant", (
             f"Padding with mode {mode} is currently unsupported"
         )
@@ -1435,6 +1535,7 @@ class Array:
 
     @staticmethod
     def cat(tensors, dim=0, axis=None):
+        """Concatenates `tensors` along `dim` (or `axis`)."""
         if axis is not None:
             dim = axis
         assert isinstance(tensors, (list, tuple)) and len(tensors) > 0
@@ -1447,6 +1548,7 @@ class Array:
 
     @staticmethod
     def stack(tensors, dim=0, axis=None):
+        """Stacks `tensors` along a new dimension `dim` (or `axis`)."""
         if axis is not None:
             dim = axis
         assert isinstance(tensors, (list, tuple)) and len(tensors) > 0
@@ -1455,6 +1557,7 @@ class Array:
         return result
 
     def sum(self, dim=None, keepdim=False, axis=None, keepdims=None):
+        """Sums elements of `self` over `dim` (or `axis`)."""
         if axis is not None:
             dim = axis
         if keepdims is not None:
@@ -1485,16 +1588,19 @@ class Array:
         return result
 
     def cumsum(self, dim=0):
+        """Computes cumulative sum of `self` along `dim`."""
         result = self.shallow_copy()
         result.share = jnp.cumsum(self.share, axis=dim)
         return result
 
     def trace(self):
+        """Returns the sum along the diagonal of a 2D `Array`."""
         result = self.shallow_copy()
         result.share = jnp.trace(self.share)
         return result
 
     def mean(self, dim=None, keepdim=False, axis=None, keepdims=None):
+        """Computes the mean of `self` over `dim` (or `axis`)."""
         if axis is not None:
             dim = axis
         if keepdims is not None:
@@ -1506,6 +1612,7 @@ class Array:
         return result.div(divisor)
 
     def var(self, dim=None, unbiased=False, keepdim=False):
+        """Computes the variance of `self` over `dim`."""
         if dim is None:
             m = self.mean()
             result = (self - m).square().sum()
@@ -1520,6 +1627,7 @@ class Array:
         return result.div(divisor)
 
     def prod(self, dim=None, keepdim=False):
+        """Computes the product of elements along `dim`."""
         if dim is None:
             return self.flatten().prod(dim=0)
         result = self.clone()
@@ -1535,16 +1643,19 @@ class Array:
         return result
 
     def dot(self, y, weights=None):
+        """Computes the dot product of `self` and `y`."""
         result = self * weights if weights is not None else self.clone()
         return result.mul(y).sum()
 
     def ger(self, y):
+        """Computes the outer product of two 1D `Array`s."""
         assert self.dim() == 1 and y.dim() == 1, (
             "Outer product must be on 1D tensors"
         )
         return self.view((-1, 1)).matmul(y.view((1, -1)))
 
     def avg_pool2d(self, kernel_size, stride=None, padding=0, ceil_mode=False):
+        """Applies 2D average pooling to `self`."""
         if ceil_mode:
             raise NotImplementedError(
                 "ceil_mode is not supported for avg_pool2d"
@@ -1705,7 +1816,7 @@ def _beaver_mul_combine(
 
 
 def _has_fraction(y):
-    """True if public operand `y` (scalar or array) has a non-integer element."""
+    """Returns True if public operand `y` has a non-integer element."""
     if isinstance(y, (bool, int, np.integer)):
         return False
     try:
@@ -1724,9 +1835,11 @@ def _ndim(x):
 
 
 def _matmul_promoting_1d(a, b, fn):
-    """Applies matmul `fn(a, b)` with numpy semantics for 1-D operands: a 1-D left operand is
-    treated as a row vector and a 1-D right operand as a column vector, and the added
-    dimensions are removed from the result. The underlying kernels require >= 2-D operands.
+    """Applies matmul `fn(a, b)` with numpy semantics for 1-D operands.
+
+    A 1-D left operand is treated as a row vector and a 1-D right operand as
+    a column vector, and the added dimensions are removed from the result. The
+    underlying kernels require >= 2-D operands.
     """
     a_dim, b_dim = _ndim(a), _ndim(b)
     if a_dim >= 2 and b_dim >= 2:
@@ -1816,9 +1929,9 @@ def _linear_matmul_combine(c_share, eps, y_share, trunc_div: int):
 
 
 def _prov_mod():
-    import prix.provider as P
+    import prix.provider as prov
 
-    return P
+    return prov
 
 
 def _align_shares(x_sh, y_sh):
@@ -1838,7 +1951,7 @@ def _align_shares(x_sh, y_sh):
 
 
 def _w_src_kw(w):
-    """`{"_w_src": r}` when the static weight `w` is held in plaintext by rank r != 0 (public)."""
+    """Returns `{"_w_src": r}` when static weight `w` is on rank `r != 0`."""
     src = int(getattr(w, "_w_src", 0) or 0)
     return {"_w_src": src} if src else {}
 
@@ -1847,7 +1960,8 @@ def _w_src_kw(w):
 def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
     """Performs Beaver protocol for additively secret-shared Arrays x and y."""
     if getattr(cfg.mpc, "protocol", "beaver") == "fss":
-        comm.check_fss_parties()  # the static-weight correlations below belong to the 2-party FSS modes
+        # Static-weight correlations belong to the 2-party FSS modes.
+        comm.check_fss_parties()
     provider = get_default_provider()
     is_rank0 = comm.get().get_rank() == 0
     if (
@@ -1874,8 +1988,9 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
     if getattr(cfg.mpc, "protocol", "beaver") == "fss" and not getattr(
         cfg.mpc, "active_security", False
     ):
-        # A real dealer (TTP) masks the weight instead of seeing it, which needs the weight view;
-        # views it cannot follow (advanced indexing) fall back to a Beaver triple below.
+        # A real dealer (TTP) masks the weight instead of seeing it, which needs
+        # the weight view; views it cannot follow (advanced indexing) fall back
+        # to a Beaver triple below.
         if getattr(y, "_is_parameter", False) and (
             not getattr(provider, "MASKED_WEIGHTS", False)
             or getattr(y, "_wview", None) is not None
@@ -1889,11 +2004,11 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
                 x.size(),
                 y.size(),
                 op,
+                *args,
                 device=(dev_a, dev_c),
                 _w_plain=w_plain,
                 _wview=getattr(y, "_wview", None),
                 _dev_b=dev_b,
-                *args,
                 **_w_src_kw(y),
                 **kwargs,
             )
@@ -1935,7 +2050,7 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
         return Array.from_shares(out_share, precision=0, device=dev_c)
 
     a, b, c = provider.generate_additive_triple(
-        x.size(), y.size(), op, device=(dev_a, dev_b, dev_c), *args, **kwargs
+        x.size(), y.size(), op, *args, device=(dev_a, dev_b, dev_c), **kwargs
     )
 
     if getattr(cfg.mpc, "active_security", False):
@@ -1943,8 +2058,8 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
             x.size(),
             y.size(),
             op,
-            device=(dev_a, dev_b, dev_c),
             *args,
+            device=(dev_a, dev_b, dev_c),
             **kwargs,
         )
         t = Array.PRSS(a.size(), device=dev_a)
@@ -2126,39 +2241,54 @@ def _truncate(x, y):
 
 @jax.jit
 def _egk_pre_reveal(
-    x_share, r_share, rp_share, b_share, l: int, m: int, is_rank0: bool
+    x_share,
+    r_share,
+    rp_share,
+    b_share,
+    ring_bits: int,
+    m: int,
+    is_rank0: bool,
 ):
     k = 64
-    a_p = jnp.where(is_rank0, x_share + (jnp.int64(1) << (l - 1)), x_share)
+    a_p = jnp.where(
+        is_rank0, x_share + (jnp.int64(1) << (ring_bits - 1)), x_share
+    )
     rpp = (jnp.int64(1) << m) * r_share + rp_share
-    return (jnp.int64(1) << (k - l - 1)) * (
-        a_p + (jnp.int64(1) << l) * b_share + rpp
+    return (jnp.int64(1) << (k - ring_bits - 1)) * (
+        a_p + (jnp.int64(1) << ring_bits) * b_share + rpp
     )
 
 
 @jax.jit
-def _egk_post_reveal(c, r_share, b_share, l: int, m: int, is_rank0: bool):
+def _egk_post_reveal(
+    c, r_share, b_share, ring_bits: int, m: int, is_rank0: bool
+):
     k = 64
-    two_to_l = jnp.int64(1) << l
-    c_p = c >> (k - l - 1)
-    c_pl = (c_p >> l) & jnp.int64(1)
+    two_to_l = jnp.int64(1) << ring_bits
+    c_p = c >> (k - ring_bits - 1)
+    c_pl = (c_p >> ring_bits) & jnp.int64(1)
     v_share = b_share * (jnp.int64(1) - jnp.int64(2) * c_pl)
     v_share = jnp.where(is_rank0, v_share + c_pl, v_share)
-    base = (jnp.int64(1) << (l - m)) * v_share - r_share
-    pub_offset = -(jnp.int64(1) << (l - m - 1)) + ((c_p % two_to_l) >> m)
+    base = (jnp.int64(1) << (ring_bits - m)) * v_share - r_share
+    pub_offset = -(jnp.int64(1) << (ring_bits - m - 1)) + (
+        (c_p % two_to_l) >> m
+    )
     return jnp.where(is_rank0, base + pub_offset, base)
 
 
 def int_div_mode():
-    """How `Array.div(int)` divides 2-party shares by a public integer (`encoder.int_div`):
-    "secure"  [EGK+20] TruncPr (SIGMA's ARS under `trunc_pr: sigma_ars`) for powers of two,
-              otherwise a multiplication by the public reciprocal followed by TruncPr; never
-              wraps for |x| < 2^61 at one extra round per division.
-    "local"   each party divides its own share (SecureML / CrypTen); no communication, but
-              wrong by ~2^64/d with probability ~|x|/2^64 per element.
-    "auto"    (default) "local" for presets whose fixed-point truncation is itself local or
-              deferred (`encoder.truncation: crypten | fission`: the crypten / crypten_ext /
-              shaft / fission presets, faithful to CrypTen and SHAFT), "secure" otherwise.
+    """Returns `Array.div(int)` division mode (`'secure'` or `'local'`).
+
+    Configured via `encoder.int_div`:
+    - `'secure'`: [EGK+20] TruncPr (SIGMA's ARS under `trunc_pr: sigma_ars`) for
+      powers of two, otherwise multiplication by the public reciprocal followed
+      by TruncPr; never wraps for |x| < 2^61 at one extra round per division.
+    - `'local'`: each party divides its own share (SecureML / CrypTen); no
+      communication, but wrong by ~2^64/d with probability ~|x|/2^64 per
+      element.
+    - `'auto'` (default): `'local'` for presets whose fixed-point truncation
+      is itself local or deferred (`encoder.truncation: crypten | fission`),
+      `'secure'` otherwise.
     """
     mode = (
         str(getattr(cfg.encoder, "int_div", "auto") or "auto").strip().lower()
@@ -2177,7 +2307,7 @@ def int_div_mode():
 
 
 def _secure_int_div(x, y):
-    """[x / y] for a public nonzero integer (or integer array) y, with secure truncation."""
+    """Computes `[x / y]` for a public nonzero integer with truncation."""
     y_np = np.asarray(y, dtype=np.int64)
     if np.any(y_np == 0):
         raise ZeroDivisionError("Array.div by a public zero")
@@ -2189,10 +2319,11 @@ def _secure_int_div(x, y):
         if m > 0:
             res = res.egk_trunc_pr(62, m)
     else:
-        # x / d = (x * r) >> k with the public r = round(2^k / d), k = f + 4 + ceil(log2 max d):
-        # r lies in [2^(f+4), 2^(f+5)], so the relative error of r is <= 2^-(f+5) (|x/d|/32 ULP)
-        # and TruncPr's input |x * r| stays below 2^61 for |x| < 2^(56 - f - x.precision),
-        # i.e. |x| < 2^24 at f = 16.
+        # x / d = (x * r) >> k with public r = round(2^k / d),
+        # k = f + 4 + ceil(log2 max d): r lies in [2^(f+4), 2^(f+5)], so the
+        # relative error of r is <= 2^-(f+5) (|x/d|/32 ULP) and TruncPr's input
+        # |x * r| stays below 2^61 for |x| < 2^(56 - f - x.precision), i.e.
+        # |x| < 2^24 at f = 16.
         f = int(cfg.encoder.precision_bits)
         k = f + 4 + int(np.ceil(np.log2(float(d.max()))))
         r = np.round(np.ldexp(1.0, k) / d.astype(np.float64)).astype(np.int64)
@@ -2203,11 +2334,14 @@ def _secure_int_div(x, y):
     return res
 
 
-def _egk_trunc_pr(x, l, m):
-    """Secure 1-round truncation by m bits: [EGK+20] probabilistic TruncPr by default, or SIGMA's
-    faithful arithmetic right shift with input gap when `encoder.trunc_pr == "sigma_ars"`.
+def _egk_trunc_pr(x, ring_bits, m):
+    """Applies secure 1-round truncation by `m` bits.
+
+    Uses [EGK+20] probabilistic TruncPr by default, or SIGMA's faithful
+    arithmetic right shift with input gap when
+    `encoder.trunc_pr == "sigma_ars"`.
     """
-    y = _egk_trunc_pr_impl(x, l, m)
+    y = _egk_trunc_pr_impl(x, ring_bits, m)
     if ringprobe.ENABLED:
         sig = (
             getattr(cfg.encoder, "trunc_pr", "egk") == "sigma_ars"
@@ -2219,12 +2353,12 @@ def _egk_trunc_pr(x, l, m):
             y.share,
             int(m),
             bits=True,
-            l=(ringprobe.SIGMA_ARS_L if sig else int(l)),
+            l=(ringprobe.SIGMA_ARS_L if sig else int(ring_bits)),
         )
     return y
 
 
-def _egk_trunc_pr_impl(x, l, m):
+def _egk_trunc_pr_impl(x, ring_bits, m):
     if comm.fss_active(getattr(cfg.encoder, "trunc_pr", "egk") == "sigma_ars"):
         from prix import fss
 
@@ -2238,20 +2372,28 @@ def _egk_trunc_pr_impl(x, l, m):
         and not provider.tracing
         and len(provider.tuple_cache) == 0
     ):
-        enc_c_share, r_sh, b_sh = provider.egk_rng_and_pre(x.share, l, m)
+        enc_c_share, r_sh, b_sh = provider.egk_rng_and_pre(
+            x.share, ring_bits, m
+        )
         c = comm.get().all_reduce(enc_c_share, op="sum")
-        y_share = _egk_post_reveal(c, r_sh, b_sh, int(l), int(m), is_rank0)
+        y_share = _egk_post_reveal(
+            c, r_sh, b_sh, int(ring_bits), int(m), is_rank0
+        )
         return Array.from_shares(
             y_share, precision=x.precision, device=x.device
         )
 
     tensor_size = x.size()
-    r, r_p, b = provider.egk_trunc_pr_rng(tensor_size, l, m, device=x.device)
+    r, r_p, b = provider.egk_trunc_pr_rng(
+        tensor_size, ring_bits, m, device=x.device
+    )
     enc_c_share = _egk_pre_reveal(
-        x.share, r.share, r_p.share, b.share, int(l), int(m), is_rank0
+        x.share, r.share, r_p.share, b.share, int(ring_bits), int(m), is_rank0
     )
     c = comm.get().all_reduce(enc_c_share, op="sum")
-    y_share = _egk_post_reveal(c, r.share, b.share, int(l), int(m), is_rank0)
+    y_share = _egk_post_reveal(
+        c, r.share, b.share, int(ring_bits), int(m), is_rank0
+    )
     return Array.from_shares(y_share, precision=x.precision, device=x.device)
 
 
@@ -2322,13 +2464,14 @@ def _evaluate_lut(x, lut):
 def _evaluate_bior_lut(x, luts, scale, bias):
     """Evaluates a Bior2.2 Wavelet Look-Up Table on secret-shared Array x.
 
-    `luts` is the (2, size) public table at scale 2^(f + bias) (`bias` = j, the number of bits
-    truncated off the input), `scale` holds the j low bits of the input. The result is
-    `(lut0 * 2^j + (lut1 - lut0) * lsb) / 2^(2j)`. Both terms are rescaled to 2^f *before*
-    the one-hot dot product (the table is public, so this costs nothing): the TruncPr input
-    is then `c0 * 2^j + d * lsb` at scale 2^(f + j), instead of 2^(f + 2j). With the old
-    2^(f + 2j) form, a range-extended inv_sqrt window (j = 20, T ~ 2^8) reached 2^(8+16+40),
-    beyond the TruncPr bound 2^61 (audit 2027 numerics #17).
+    `luts` is the (2, size) public table at scale 2^(f + bias) (`bias` = j,
+    the number of bits truncated off the input), `scale` holds the j low bits
+    of the input. The result is `(lut0 * 2^j + (lut1 - lut0) * lsb) / 2^(2j)`.
+    Both terms are rescaled to 2^f *before* the one-hot dot product (the table
+    is public, so this costs nothing): the TruncPr input is then
+    `c0 * 2^j + d * lsb` at scale 2^(f + j), instead of 2^(f + 2j). With the
+    old 2^(f + 2j) form, a range-extended inv_sqrt window (j = 20, T ~ 2^8)
+    reached 2^(8+16+40), beyond TruncPr's 2^61 bound (audit 2027 numerics #17).
     """
     provider = get_default_provider()
     luts = to_jax(luts, device=replicated_device(x.device), dtype=DATATYPE)
@@ -2444,7 +2587,7 @@ def _binary_and(x, y):
 
 
 def _b2a_single_bit(xB):
-    """Converts a single-bit binary-shared Array xB into an arithmetic-shared Array."""
+    """Converts a single-bit binary-shared `xB` into an arithmetic `Array`."""
     if comm.get().get_world_size() < 2:
         return Array(
             xB.share,
@@ -2469,7 +2612,7 @@ def _b2a_single_bit(xB):
     )
 
 
-# Attach approximation, logic, reduction, power, sampling, and pooling functions to Array
+# Attach approximation, logic, reduction, power, sampling, and pooling functions
 def _register_approximations():
     from prix import approximations
     from prix import circuit

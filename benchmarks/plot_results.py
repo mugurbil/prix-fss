@@ -7,11 +7,13 @@
 
 """Render benchmark charts for the README and paper from benchmark JSON results.
 
-    python benchmarks/plot_results.py                     # uses benchmarks/results/*.json
-    python benchmarks/plot_results.py --cpu my_cpu.json --gpu my_gpu.json --out docs/figures
+    python benchmarks/plot_results.py
+    python benchmarks/plot_results.py --cpu my_cpu.json --gpu my_gpu.json \
+        --out docs/figures
 
 The JSON files are the `--out` files written by benchmark_prix_vs_crypten.py.
-Each figure is written as PNG (README) and PDF to --out, plus a PDF copy in paper/figures/.
+Each figure is written as PNG (README) and PDF to --out, plus a PDF copy in
+paper/figures/.
 """
 
 import argparse
@@ -101,7 +103,7 @@ def _save(fig, out_dir, name):
             os.path.join(out_dir, f"{name}.{ext}"),
             dpi=200 if ext == "png" else None,
         )
-    # The paper directory is self-contained (for arXiv), so it gets its own PDF copy.
+    # The paper directory is self-contained (for arXiv), so it gets its own PDF.
     if os.path.isdir(PAPER_FIG_DIR):
         fig.savefig(os.path.join(PAPER_FIG_DIR, f"{name}.pdf"))
     plt.close(fig)
@@ -114,21 +116,24 @@ def plot_llm_latency(
     model_key="GPT2 (1-Block, seq=16)",
     model_label="GPT-2 block",
 ):
-    """Paired CrypTen/PriX latency bars per mode for one Transformer block, CPU and GPU."""
+    """Plot paired CrypTen/PriX latency bars per mode for a Transformer block.
+
+    Renders one subplot per platform (CPU and/or GPU).
+    """
     fig, axes = plt.subplots(
         1, len(results), figsize=(5.4 * len(results), 3.6), squeeze=False
     )
     x = np.arange(len(MODES))
     w = 0.38
     for ax, (plat, title) in zip(
-        axes[0], [p for p in PLATFORMS if p[0] in results]
+        axes[0], [p for p in PLATFORMS if p[0] in results], strict=True
     ):
         data = results[plat]
         c = [_get(data, "crypten", m, "llm", model_key) for m, _ in MODES]
         p = [_get(data, "prix", m, "llm", model_key) for m, _ in MODES]
         ax.bar(x - w / 2, c, w, color=CRYPTEN_COLOR, label="CrypTen (PyTorch)")
         ax.bar(x + w / 2, p, w, color=PRIX_COLOR, label="PriX (JAX)")
-        for xi, cv, pv in zip(x, c, p):
+        for xi, cv, pv in zip(x, c, p, strict=True):
             ax.annotate(
                 f"{cv / pv:.1f}×",
                 (xi, max(cv, pv)),
@@ -155,7 +160,8 @@ def plot_llm_latency(
         bbox_to_anchor=(0.5, 1.02),
     )
     fig.suptitle(
-        "End-to-end private inference latency (2 parties, seq=16) and PriX speedup",
+        "End-to-end private inference latency (2 parties, seq=16) "
+        "and PriX speedup",
         fontsize=12,
         fontweight="bold",
         y=1.09,
@@ -201,6 +207,7 @@ def _heatmap(
 def plot_speedup_heatmaps(
     results, out_dir, section, rows, name, suptitle, height
 ):
+    """Plot side-by-side platform speedup heatmaps for a benchmark section."""
     plats = [p for p in PLATFORMS if p[0] in results]
     vals = {plat: _speedups(results[plat], section, rows) for plat, _ in plats}
     allv = np.concatenate([v.ravel() for v in vals.values()])
@@ -212,7 +219,7 @@ def plot_speedup_heatmaps(
         squeeze=False,
         gridspec_kw={"wspace": 0.06},
     )
-    for i, (ax, (plat, title)) in enumerate(zip(axes[0], plats)):
+    for i, (ax, (plat, title)) in enumerate(zip(axes[0], plats, strict=True)):
         im = _heatmap(
             ax,
             vals[plat],
@@ -233,6 +240,7 @@ def plot_speedup_heatmaps(
 
 
 def main():
+    """Parse benchmark JSON files and render README and paper figures."""
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,

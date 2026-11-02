@@ -6,10 +6,10 @@
 # LICENSE file in the root directory of this source tree.
 
 """
-Regression tests for preset configs, table construction and the numerics of each preset.
+Regression tests for preset configs, table construction, and preset numerics.
 
-Single-process tests check table construction and configs; the MPC tests run 2 parties
-(`prix.run`) and batch several checks per run to keep the suite short.
+Single-process tests check table construction and configs; the MPC tests run
+2 parties (`prix.run`) and batch several checks per run to keep the suite short.
 """
 
 import functools
@@ -27,7 +27,7 @@ PRESET_FILES = sorted(f for f in os.listdir(CONFIG_DIR) if f.endswith(".yaml"))
 
 _erf = np.vectorize(math.erf)
 
-# What a preset may set, by selected method (prix/approximations.py, prix/luts.py).
+# What a preset may set, by selected method (prix/approximations.py, luts.py).
 ENCODER_KEYS = {
     "precision_bits",
     "truncation",
@@ -156,7 +156,7 @@ _METHOD_KEYS = {
 
 
 def _indirect_keys(fn, functions):
-    """Keys read through another function, or outside PriX, rather than by `functions[fn].method`."""
+    """Keys read through another function, or outside PriX."""
     if fn != "exp":
         return set()
     keys = set()
@@ -205,10 +205,10 @@ def _load(mode, overrides=None):
     return prix, cfg
 
 
-# --------------------------------------------------------------------------- configs
+# ---------------------------------------------------------------------- configs
 class TestPresetConfigs(unittest.TestCase):
     def test_every_preset_sets_table_knobs_explicitly(self):
-        """#3/#20: no silent inheritance of the table construction from default.yaml."""
+        """#3/#20: no silent inheritance of table construction from default."""
         for f in PRESET_FILES:
             with open(os.path.join(CONFIG_DIR, f)) as fh:
                 enc = (yaml.safe_load(fh) or {}).get("encoder", {})
@@ -218,7 +218,7 @@ class TestPresetConfigs(unittest.TestCase):
                 )
 
     def test_presets_only_set_what_their_mode_reads(self):
-        """A preset holds its mode's settings; other modes' parameters and shared settings stay in default.yaml."""
+        """A preset holds its mode's settings; shared ones stay in default."""
         for f in PRESET_FILES:
             if f == "default.yaml":
                 continue
@@ -349,7 +349,7 @@ class TestPresetConfigs(unittest.TestCase):
             self.assertTrue(desc)
 
 
-# --------------------------------------------------------------------------- tables
+# ----------------------------------------------------------------------- tables
 class TestTables(unittest.TestCase):
     def setUp(self):
         self.prix, self.cfg = _load("default")
@@ -368,7 +368,10 @@ class TestTables(unittest.TestCase):
 
     def test_haar_left_mean_mid(self):
         """#4: left = f(x_k) (SIGMA), mean = bin average, mid = f(x_k + h/2)."""
-        f = lambda x: np.reciprocal(np.sqrt(x))
+
+        def f(x):
+            return np.reciprocal(np.sqrt(x))
+
         out = {}
         for s in ("left", "mean", "mid"):
             self.LT.generate_haar(4, 8, f, f"t_{s}", sampling=s)
@@ -408,7 +411,7 @@ class TestTables(unittest.TestCase):
             self.assertEqual(self.LT.wavelet_method(), "minimax")
 
     def test_endpoint_window_table_exact_at_knots(self):
-        """#12: the e=20 window (all inputs on knots) is exact; the e=12 window is not endpoint."""
+        """#12: e=20 window (inputs on knots) is exact; e=12 is not endpoint."""
         self.assertTrue(self.LT._inv_sqrt_window_endpoint(20))
         self.assertFalse(self.LT._inv_sqrt_window_endpoint(12))
         t = np.asarray(self.LT.get_lut("inv_sqrt_bior_s20"), dtype=np.float64)
@@ -425,12 +428,12 @@ class TestTables(unittest.TestCase):
             / 65536.0
         )
         self.assertEqual(t.shape, (2**13,))
-        # X = 1 (e = 0, m = 0) -> x = 2^-16 -> 256; X = 2^16 * 3 (e = 17, m = 64) -> x = 3
+        # X = 1 (e=0, m=0) -> x = 2^-16 -> 256; X = 2^16 * 3 (e=17, m=64) -> 3
         self.assertAlmostEqual(t[0], 256.0, places=3)
         self.assertAlmostEqual(t[17 * 128 + 64], 3**-0.5, places=4)
 
 
-# --------------------------------------------------------------------------- MPC helpers
+# ------------------------------------------------------------------ MPC helpers
 def _run(fn, mode, timeout=900, **kw):
     import prix
 
@@ -657,14 +660,13 @@ def _party_fission():
     )
 
 
-# --------------------------------------------------------------------------- MPC tests
+# -------------------------------------------------------------------- MPC tests
 class TestMPCNumerics(unittest.TestCase):
     def test_default_preset_fixes(self):
         r = _run(_party_default, "default")
         bits = np.asarray([[1, 0], [0, 1]], np.float64)
         w = np.asarray([[0.25, 1.5], [-0.75, 0.125]])
         np.testing.assert_allclose(r["pubmat"], w @ bits, atol=1e-6)  # #15
-        v = np.asarray([2.0**-16, 0.0, 3.0, 7e4, 1e6, 2.0**-14])
         got = r["inv_sqrt"]
         self.assertAlmostEqual(
             got[0], 256.0, delta=0.01
@@ -714,7 +716,7 @@ class TestMPCNumerics(unittest.TestCase):
         self.assertAlmostEqual(t[1], 0.5, delta=0.01)
 
     def test_one_hot_bior_scaled_no_overflow(self):
-        """#17 (one-hot part): range-extended first-order windows under Curl's one-hot LUTs."""
+        """#17 (one-hot): range-extended first-order windows under Curl LUTs."""
         got = _run(_party_curl_scaled, "curl_ext")
         v = np.asarray([2.0**-14, 2.0**-9, 0.3, 7.0, 900.0, 3e4])
         rel = got / v**-0.5 - 1
@@ -756,8 +758,9 @@ class TestMPCNumerics(unittest.TestCase):
         for name, (mode, _, _) in ABLATION_VARIANTS.items():
             groups.setdefault(mode, []).append(name)
         tol = {"gelu": 0.06, "softmax": 0.06, "layernorm": 0.06}
-        # Faithful paper configurations with documented limits: CrypTen's 8-term Taylor erf diverges
-        # beyond |x| ~ 2.5 (checked on |x| <= 2), Curl's own 32-entry exp table on [-64, 64) is coarse.
+        # Faithful paper configurations with documented limits: CrypTen's 8-term
+        # Taylor erf diverges beyond |x| ~ 2.5 (checked on |x| <= 2), and
+        # Curl's own 32-entry exp table on [-64, 64) is coarse.
         known = {
             "crypten_published.gelu": (0.06, np.abs(_X_ACT) <= 2.0),
             "curl_published.softmax": (0.15, None),

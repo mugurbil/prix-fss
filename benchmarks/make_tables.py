@@ -5,29 +5,37 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Generate every number-bearing table of the paper, README and docs from `benchmarks/results/*.json`.
+r"""Generate every number-bearing table of the paper, README, and docs.
 
-    python benchmarks/make_tables.py            # write paper/tables/*.tex, README/docs blocks, docs/provenance.md
-    python benchmarks/make_tables.py --check    # write nothing; exit 1 if any generated output differs from the working tree
+Reads `benchmarks/results/*.json`:
+
+    python benchmarks/make_tables.py
+    python benchmarks/make_tables.py --check
+
+(`make_tables.py` writes `paper/tables/*.tex` and README/docs blocks;
+`--check` writes nothing and exits 1 if any generated output differs from
+the working tree.)
 
 Inputs (all optional; a missing file just skips its tables):
-    results/cpu_<host>.json           benchmark_prix_vs_crypten.py                                       -> CPU tables
-    results/gpu_<name>.json           same, --device cuda (Colab)                                        -> GPU tables
-    results/accuracy_sweep.json       accuracy_sweep.py                                                   -> accuracy table, docs ranges
-    results/fss_modes_cpu.json        benchmark_fss_modes.py                                              -> FSS primitives / key-size tables
-    results/fss_trunc_ablation_cpu.json  benchmark_fss_modes.py --ablation                                -> truncation ablation table
+    results/cpu_<host>.json             -> CPU tables
+    results/gpu_<name>.json             -> GPU tables
+    results/accuracy_sweep.json         -> accuracy table, docs ranges
+    results/fss_modes_cpu.json          -> FSS primitives / key-size tables
+    results/fss_trunc_ablation_cpu.json -> truncation ablation table
 Outputs:
-    paper/tables/*.tex                tabular bodies, \\input{} by paper/prix.tex
-    paper/tables/numbers.tex          \\newcommand macros for every number quoted in prose
-    README.md, docs/benchmarks.md     blocks between <!-- generated:NAME:begin --> / <!-- generated:NAME:end -->
+    paper/tables/*.tex                tabular bodies, \input{} by paper/prix.tex
+    paper/tables/numbers.tex          \newcommand macros for prose numbers
+    README.md, docs/benchmarks.md     <!-- generated:NAME:begin/end --> blocks
     docs/provenance.md                table -> script -> file -> commit map
 
-Provenance guard (audit 2027, findings #1/#4/#5): every table checks the per-variant `_env` records
-(benchmarks/provenance.py) of the results it renders: one code version (commit + diff hash) per
-table, one config hash per row/variant, and a cryptographic EFFECTIVE PRG. Tables that fail are NOT
-written and the run exits non-zero. Escape hatches (for drafts only): --allow-insecure-prg,
---allow-legacy (result files without provenance / mixed commits). Results files named
-`<stem>_<cpu>.json` (the new default of the drivers) are found automatically.
+Provenance guard (audit 2027, findings #1/#4/#5): every table checks the
+per-variant `_env` records (benchmarks/provenance.py) of the results it
+renders: one code version (commit + diff hash) per table, one config hash per
+row/variant, and a cryptographic EFFECTIVE PRG. Tables that fail are NOT
+written and the run exits non-zero. Escape hatches (for drafts only):
+--allow-insecure-prg, --allow-legacy (result files without provenance / mixed
+commits). Results files named `<stem>_<cpu>.json` (the new default of the
+drivers) are found automatically.
 """
 
 import argparse
@@ -144,30 +152,43 @@ def _pct(v, more="fewer", less="more"):
 
 
 def md_default_claims():
-    """README bullet + docs §2.1 sentence comparing the default preset with SIGMA (ext. LN)."""
+    """Return README + docs §2.1 summary comparing default with SIGMA."""
     if "default_vs_sigma_ext" not in CLAIMS:
         return None, None
     cl, tx, mae_d, mae_s, mae_sig = CLAIMS["default_vs_sigma_ext"]
-    parts = f"{_pct(cl['Rounds'])} rounds, {_pct(cl['Online'], 'less', 'more')} online traffic, {_pct(cl['Key'], 'smaller', 'larger')} keys and {tx:.1f}× less CPU time"
-    readme = (
-        f"- **Strong default.** On BERT-base the default preset needs {parts} than SIGMA with the same "
-        f"range-extended LayerNorm, at comparable accuracy (block MAE {mae_d:.2g} vs. {mae_s:.2g}), and it stays accurate on real "
-        f"checkpoints where SIGMA's published configuration does not "
-        f"([details](docs/benchmarks.md#2-fss-and-wavelet-modes-default-wave-sigma-curl-shaft))."
+    parts = (
+        f"{_pct(cl['Rounds'])} rounds, "
+        f"{_pct(cl['Online'], 'less', 'more')} online traffic, "
+        f"{_pct(cl['Key'], 'smaller', 'larger')} keys and "
+        f"{tx:.1f}× less CPU time"
     )
+    readme = (
+        f"- **Strong default.** On BERT-base the default preset needs {parts} "
+        f"than SIGMA with the same range-extended LayerNorm, at comparable "
+        f"accuracy (block MAE {mae_d:.2g} vs. {mae_s:.2g}), and it stays "
+        f"accurate on real checkpoints where SIGMA's published configuration "
+        f"does not "
+        f"([details](docs/benchmarks.md"
+        f"#2-fss-and-wavelet-modes-default-wave-sigma-curl-shaft))."
+    )
+    sigma_pct = MACROS.get("SigmaGeluKeyMatchPct", "?")
     docs = (
-        f"- **vs. SIGMA**: PriX's `sigma_ext` mode reproduces SIGMA's communication and key sizes within {MACROS.get('SigmaGeluKeyMatchPct', '?')}% "
-        f"(Tables 2/5 of their paper). Against SIGMA with the default preset's range-extended LayerNorm (`sigma_ext`, equal robustness), the "
-        f"`default` preset needs **{parts}** (block MAE {mae_d:.2g} vs. {mae_s:.2g}; SIGMA's published configuration gives "
-        f"{mae_sig:.2g} on random weights and fails on real checkpoints, §2.8). SIGMA's C++/CUDA build remains faster per PRG call "
-        f'(AES-NI; PriX is Python/XLA) and ships a cryptographic PRG (PriX: `fss_prg="chacha"`).'
+        f"- **vs. SIGMA**: PriX's `sigma_ext` mode reproduces SIGMA's "
+        f"communication and key sizes within {sigma_pct}% (Tables 2/5 of their "
+        f"paper). Against SIGMA with the default preset's range-extended "
+        f"LayerNorm (`sigma_ext`, equal robustness), the `default` preset "
+        f"needs **{parts}** (block MAE {mae_d:.2g} vs. {mae_s:.2g}; SIGMA's "
+        f"published configuration gives {mae_sig:.2g} on random weights and "
+        f"fails on real checkpoints, §2.8). SIGMA's C++/CUDA build remains "
+        f"faster per PRG call (AES-NI; PriX is Python/XLA) and ships a "
+        f'cryptographic PRG (PriX: `fss_prg="chacha"`).'
     )
     return readme, docs
 
 
-# ----------------------------------------------------------------------------- helpers
+# -------------------------------------------------------------------- helpers
 def resolve(name):
-    """`name` if it exists, else the newest `<stem>_<cpu>.json` (driver default names)."""
+    """Return `name` if present, else newest `<stem>_<cpu>.json`."""
     p = os.path.join(RES, name)
     if os.path.exists(p):
         return p
@@ -183,7 +204,7 @@ def resolve(name):
 
 
 def _alias_extrapolated(d):
-    """Model totals from one measured block are stored as total_*_extrapolated; alias them."""
+    """Alias total_*_extrapolated model totals to their un-suffixed keys."""
     for k, v in (d or {}).items():
         if k.startswith("_") or not isinstance(v, dict):
             continue
@@ -195,6 +216,7 @@ def _alias_extrapolated(d):
 
 
 def load(name):
+    """Load JSON result file `name` (or its newest `<stem>_<cpu>.json`)."""
     p = resolve(name)
     if not p:
         return None
@@ -205,7 +227,7 @@ def load(name):
 
 
 def variant_entries(d, prefix="", key_env="cfg_hash"):
-    """(row key, env) for every variant of a results file (falls back to the file-level env)."""
+    """Return (row key, env) for every variant of a results file."""
     out = []
     fenv = env_of(d)
     for k, v in (d or {}).items():
@@ -221,7 +243,7 @@ def variant_entries(d, prefix="", key_env="cfg_hash"):
 
 
 def guard(table, entries, allow_insecure_prg=None):
-    """True if the inputs of `table` pass the provenance checks; otherwise records why and False."""
+    """Check provenance of `table` inputs; return True if valid."""
     try:
         _prov.assert_consistent(
             entries,
@@ -239,7 +261,7 @@ def guard(table, entries, allow_insecure_prg=None):
 
 
 def prov_row(tables, script, d, fallback_file=None):
-    """PROVENANCE row with code id, CPU and effective PRG from a results file."""
+    """Append PROVENANCE row with code ID, CPU, and effective PRG."""
     env = env_of(d)
     venvs = [e for _, e in variant_entries(d)]
     e0 = venvs[0] if venvs else env
@@ -262,10 +284,12 @@ def prov_row(tables, script, d, fallback_file=None):
 
 
 def env_of(d):
+    """Return file-level provenance/metadata dictionary."""
     return (d or {}).get("_env") or (d or {}).get("metadata") or {}
 
 
 def geomean(xs):
+    """Return geometric mean of positive numbers in `xs`."""
     xs = [x for x in xs if x and x > 0]
     return (
         math.exp(sum(math.log(x) for x in xs) / len(xs)) if xs else float("nan")
@@ -285,6 +309,7 @@ def sci(x):
 
 
 def texsci(x):
+    """Format float `x` as LaTeX scientific notation."""
     m, e = f"{x:.2e}".split("e")
     return f"{m}\\text{{e}}{int(e)}"
 
@@ -304,23 +329,27 @@ _DIGIT_WORDS = [
 
 
 def _dw(s):
-    """Spells digits out ('Gemma 3' -> 'GemmaThree') so macro names stay distinct after stripping."""
+    """Spell out digits ('Gemma 3' -> 'GemmaThree') for LaTeX macro names."""
     return "".join(_DIGIT_WORDS[int(c)] if c.isdigit() else c for c in str(s))
 
 
 def macro(name, value):
+    """Register LaTeX macro `name` with `value`."""
     name = re.sub(r"[^A-Za-z]", "", name)
     MACROS[name] = value
 
 
 def bold_best(vals, fmts, lower=True):
+    r"""Wrap the best formatted value in `\textbf{...}`."""
     best = (min if lower else max)(v for v in vals if v is not None)
     return [
-        (f"\\textbf{{{fm}}}" if v == best else fm) for v, fm in zip(vals, fmts)
+        (f"\\textbf{{{fm}}}" if v == best else fm)
+        for v, fm in zip(vals, fmts, strict=True)
     ]
 
 
 def tabular(colspec, body):
+    """Wrap `body` in a LaTeX `tabular` environment."""
     return (
         "\\begin{tabular}{"
         + colspec
@@ -331,19 +360,22 @@ def tabular(colspec, body):
 
 
 def body(lines):
-    """Rows for \\input{} inside a tabular: the last row's `\\\\` is supplied by prix.tex (TeX's end-of-file
-    token would otherwise sit between `\\\\` and `\\bottomrule` and trigger 'Misplaced \\noalign').
+    r"""Join rows for `\input{}` inside a tabular.
+
+    The last row's `\\` is supplied by prix.tex (TeX's end-of-file token would
+    otherwise sit between `\\` and `\bottomrule` and trigger
+    'Misplaced \noalign').
     """
     text = "\n".join(lines)
     return (text[: -len(r" \\")] if text.endswith(r" \\") else text) + "\n"
 
 
-# --check: generated text by path, kept in memory so that no file is touched (None: write to disk)
+# --check: generated text by path, kept in memory (None: write to disk)
 CHECK_OUTPUTS = None
 
 
 def read_output(path):
-    """The current text of a generated file, including what this run has generated so far."""
+    """Return current text of a generated file, including in-memory edits."""
     if CHECK_OUTPUTS is not None and path in CHECK_OUTPUTS:
         return CHECK_OUTPUTS[path]
     if not os.path.exists(path):
@@ -353,6 +385,7 @@ def read_output(path):
 
 
 def write(path, text):
+    """Write `text` to `path` (or memory in --check mode); return if changed."""
     old = read_output(path)
     if old != text:
         if CHECK_OUTPUTS is not None:
@@ -365,7 +398,7 @@ def write(path, text):
 
 
 def changed_outputs():
-    """--check: the generated files whose final text differs from the file on disk."""
+    """Return sorted list of generated paths that differ from disk."""
     changed = []
     for path, text in CHECK_OUTPUTS.items():
         on_disk = None
@@ -378,6 +411,7 @@ def changed_outputs():
 
 
 def replace_block(path, name, body):
+    """Replace generated markdown block `name` in `path`."""
     s = read_output(path)
     b, e = f"<!-- generated:{name}:begin -->", f"<!-- generated:{name}:end -->"
     if b not in s or e not in s:
@@ -392,9 +426,9 @@ def replace_block(path, name, body):
     return write(path, new)
 
 
-# ----------------------------------------------------------------------------- CrypTen comparison
+# --------------------------------------------------------- CrypTen comparison
 def crypten_tables(d, tag, device_label):
-    """tab:<tag>_llm and tab:<tag>_ops bodies + speedup macros."""
+    """Write tab:<tag>_llm and tab:<tag>_ops bodies + speedup macros."""
     if d is None or "crypten" not in d or "prix" not in d:
         return
     env = env_of(d)
@@ -432,7 +466,7 @@ def crypten_tables(d, tag, device_label):
             cells.append(f"{ct:.2f} / \\textbf{{{px:.2f} ({sp:.2f}$\\times$)}}")
         lines.append(f"{label:<36}& " + " & ".join(cells) + r" \\")
     write(os.path.join(TABLES, f"{tag}_ops.tex"), body(lines))
-    # per-cell macros, e.g. \cpuPrixCurlInvSqrt, \cpuCryptenCurlInvSqrt, \cpuSpCurlInvSqrt (speedup)
+    # Per-cell macros: \cpuPrixCurlInvSqrt, \cpuCryptenCurlInvSqrt, \cpuSpCurl*
     short = {
         "Private MatMul (128x128)": "MatMul",
         "Private Mul (128x128)": "Mul",
@@ -524,8 +558,9 @@ def crypten_tables(d, tag, device_label):
     return sp_llm, sp_ops
 
 
-# ----------------------------------------------------------------------------- accuracy
+# ------------------------------------------------------------------- accuracy
 def accuracy_table(a):
+    """Write tab:accuracy LaTeX table and return docs markdown."""
     if a is None:
         return
     env = env_of(a)
@@ -590,27 +625,26 @@ def accuracy_table(a):
     ]
     for key, label in ACC_ROWS:
         lab = label.replace("$", "").replace("\\", "")
-        md.append(
-            f"| {lab} | "
-            + " | ".join(
-                (
-                    f"{sci(a[m][key]['median_abs'])} / {sci(a[m][key]['worst_run_max_abs'])}"
-                    if key in a[m]
-                    else "--"
-                )
-                for m in modes
-            )
-            + " |"
-        )
+        cells = [
+            f"{sci(a[m][key]['median_abs'])} / "
+            f"{sci(a[m][key]['worst_run_max_abs'])}"
+            if key in a[m]
+            else "--"
+            for m in modes
+        ]
+        md.append(f"| {lab} | " + " | ".join(cells) + " |")
     md.append("")
     md.append(
-        "Each cell is median absolute error / worst-case absolute error over the test grid (10 runs); worst-case values above 1 indicate an input-range violation, not approximation error."
+        "Each cell is median absolute error / worst-case absolute error over "
+        "the test grid (10 runs); worst-case values above 1 indicate an "
+        "input-range violation, not approximation error."
     )
     return "\n".join(md)
 
 
-# ----------------------------------------------------------------------------- FSS tables
+# ----------------------------------------------------------------- FSS tables
 def fss_tables(d, d_online=None):
+    """Write tab:wave_primitives and tab:keysize tables + BERT macros."""
     if d is None:
         return None
     if not guard(
@@ -656,7 +690,10 @@ def fss_tables(d, d_online=None):
         rows_ = [
             (
                 "Rounds / Online (B)",
-                bold_best(rds, [f"{r} / {b:.1f}" for r, b in zip(rds, ob)]),
+                bold_best(
+                    rds,
+                    [f"{r} / {b:.1f}" for r, b in zip(rds, ob, strict=True)],
+                ),
             ),
             (
                 r"Key (B, $\lambda{=}128$)",
@@ -666,7 +703,7 @@ def fss_tables(d, d_online=None):
                 "Time / MAE",
                 [
                     f"${t:.1f}\\,\\text{{ms}}$ / ${texsci(m)}$"
-                    for t, m in zip(tm, mae)
+                    for t, m in zip(tm, mae, strict=True)
                 ],
             ),
         ]
@@ -711,7 +748,13 @@ def fss_tables(d, d_online=None):
             [
                 (
                     "Rounds / Online (MB)",
-                    bold_best(rds, [f"{r} / {b:.1f}" for r, b in zip(rds, ob)]),
+                    bold_best(
+                        rds,
+                        [
+                            f"{r} / {b:.1f}"
+                            for r, b in zip(rds, ob, strict=True)
+                        ],
+                    ),
                 ),
                 (
                     r"Key (GB, $\lambda{=}128$)",
@@ -721,7 +764,7 @@ def fss_tables(d, d_online=None):
                     "Time / MAE",
                     [
                         f"${t:.2f}\\,\\text{{s}}$ / ${texsci(m)}$"
-                        for t, m in zip(tm, mae)
+                        for t, m in zip(tm, mae, strict=True)
                     ],
                 ),
             ],
@@ -745,7 +788,10 @@ def fss_tables(d, d_online=None):
         rows_ = [
             (
                 "Rounds / Online 1P (GB)",
-                bold_best(rds, [f"{r:,} / {b:.3f}" for r, b in zip(rds, ob)]),
+                bold_best(
+                    rds,
+                    [f"{r:,} / {b:.3f}" for r, b in zip(rds, ob, strict=True)],
+                ),
             ),
             (
                 r"Key 1P (GB, $\lambda{=}128$)",
@@ -759,7 +805,7 @@ def fss_tables(d, d_online=None):
             )
         lines += r3(label, rows_)
         if mod == "bert_base":
-            for k, p in zip(keys, P):
+            for k, p in zip(keys, P, strict=True):
                 K = k.replace("_", " ").title().replace(" ", "")
                 macro(f"BertBase{K}Rounds", f"{p['total_rounds']:,}")
                 macro(f"BertBase{K}OnlineGB", f"{p['total_online_gb_1p']:.2f}")
@@ -818,14 +864,10 @@ def fss_tables(d, d_online=None):
             "DefaultVsSigmaRoundsPct",
             f"{100 * (1 - a['total_rounds'] / b['total_rounds']):.0f}",
         )
-        macro(
-            "DefaultVsSigmaOnlinePct",
-            f"{100 * (1 - a['total_online_gb_1p'] / b['total_online_gb_1p']):.0f}",
-        )
-        macro(
-            "DefaultVsSigmaKeyPct",
-            f"{100 * (1 - a['total_key_gb_1p_l128'] / b['total_key_gb_1p_l128']):.0f}",
-        )
+        on_ratio = a["total_online_gb_1p"] / b["total_online_gb_1p"]
+        macro("DefaultVsSigmaOnlinePct", f"{100 * (1 - on_ratio):.0f}")
+        key_ratio = a["total_key_gb_1p_l128"] / b["total_key_gb_1p_l128"]
+        macro("DefaultVsSigmaKeyPct", f"{100 * (1 - key_ratio):.0f}")
         macro(
             "DefaultVsSigmaTimeX",
             f"{b['total_time_s'] / a['total_time_s']:.1f}",
@@ -833,8 +875,9 @@ def fss_tables(d, d_online=None):
         if a.get("mae") and b.get("mae"):
             macro("DefaultVsSigmaMaeX", f"{b['mae'] / a['mae']:.1f}")
     if _bb("default", "sigma_ext"):
-        # Against SIGMA with the same range-extended LayerNorm: equal accuracy and equal robustness
-        # (SIGMA's published LayerNorm table fails on real checkpoints; benchmarks/real_weights.py).
+        # Against SIGMA with the same range-extended LayerNorm: equal accuracy
+        # and robustness (SIGMA's published LayerNorm table fails on real
+        # checkpoints; benchmarks/real_weights.py).
         a, b = (
             d["default"]["models"]["bert_base"],
             d["sigma_ext"]["models"]["bert_base"],
@@ -900,10 +943,13 @@ def fss_tables(d, d_online=None):
             gpu_t_str = f"{gpu_t:.3f}"
             macro(f"GpuBertBase{K}BlockOnlineTimeS", f"{gpu_t:.3f}")
         tex_rows.append(
-            f"{lab} & {rds} & {on_mb:.1f} & {key_gb:.2f} & {cpu_t:.2f} & {t4_t_str} & {gpu_t_str} & {mae:.5f} \\\\"
+            f"{lab} & {rds} & {on_mb:.1f} & {key_gb:.2f} & {cpu_t:.2f} & "
+            f"{t4_t_str} & {gpu_t_str} & {mae:.5f} \\\\"
         )
     fss_header = (
-        "\\textbf{Preset} & \\textbf{Rounds} & \\textbf{Online MB} & \\textbf{Key GB} & \\textbf{CPU Time (s)} & \\textbf{T4 Online (s)} & \\textbf{A100 Online (s)} & \\textbf{Block MAE} \\\\\n"
+        "\\textbf{Preset} & \\textbf{Rounds} & \\textbf{Online MB} & "
+        "\\textbf{Key GB} & \\textbf{CPU Time (s)} & \\textbf{T4 Online (s)} "
+        "& \\textbf{A100 Online (s)} & \\textbf{Block MAE} \\\\\n"
         "\\midrule\n"
     )
     write(
@@ -912,9 +958,13 @@ def fss_tables(d, d_online=None):
     )
     # docs/benchmarks.md block
     desc = {
-        "default": "first-order spline FSS tables + SIGMA Truncate-Reduce + `[EGK+20]`",
+        "default": (
+            "first-order spline FSS tables + SIGMA Truncate-Reduce + `[EGK+20]`"
+        ),
         "wave_det": "2-round Wave (Grotto DPF + DCF)",
-        "wave_sigma_tr": "Wave tables, SIGMA Truncate-Reduce indexing (3 rounds)",
+        "wave_sigma_tr": (
+            "Wave tables, SIGMA Truncate-Reduce indexing (3 rounds)"
+        ),
         "wave_prob": "Wave tables, probabilistic indexing",
         "sigma": "SIGMA 0th-order Haar FSS LUTs",
         "sigma_ext": "SIGMA with the default preset's LayerNorm domain",
@@ -952,21 +1002,30 @@ def fss_tables(d, d_online=None):
         return f"**{t}**" if v == best[m] else t
 
     md = [
-        "| `mode` | Nonlinearities | Rounds | Online | Key (λ=128) | CPU time | Block MAE |",
+        "| `mode` | Nonlinearities | Rounds | Online | Key (λ=128) | "
+        "CPU time | Block MAE |",
         "|---|---|---:|---:|---:|---:|---:|",
     ]
     for k in keys:
         if k in P:
             md.append(
-                f"| {cfgname[k]} | {desc[k]} | {c(k, 'total_rounds', '{:,}')} | {c(k, 'total_online_gb_1p', '{:.2f} GB')} | {c(k, 'total_key_gb_1p_l128', '{:.1f} GB')} | {c(k, 'total_time_s', '{:.1f} s')} | {c(k, 'mae', '{:.4f}')} |"
+                f"| {cfgname[k]} | {desc[k]} | "
+                f"{c(k, 'total_rounds', '{:,}')} | "
+                f"{c(k, 'total_online_gb_1p', '{:.2f} GB')} | "
+                f"{c(k, 'total_key_gb_1p_l128', '{:.1f} GB')} | "
+                f"{c(k, 'total_time_s', '{:.1f} s')} | "
+                f"{c(k, 'mae', '{:.4f}')} |"
             )
     md.append(
-        "| `crypten` / `poly` / `fission` | CrypTen Newton/limit · PUMA polynomials · hybrid evaluator | see [benchmarks](docs/benchmarks.md) | | | | |"
+        "| `crypten` / `poly` / `fission` | CrypTen Newton/limit · PUMA "
+        "polynomials · hybrid evaluator | see [benchmarks](docs/benchmarks.md) "
+        "| | | | |"
     )
     return "\n".join(md)
 
 
 def ablation_table(d):
+    """Write tab:wave_trunc_ablation LaTeX table."""
     if d is None:
         return
     if not guard("tab:wave_trunc_ablation", variant_entries(d)):
@@ -995,7 +1054,7 @@ def ablation_table(d):
                     rds,
                     [
                         f"{r} rds / ${b:.2f}\\,\\text{{MB}}$"
-                        for r, b in zip(rds, mb)
+                        for r, b in zip(rds, mb, strict=True)
                     ],
                 )
             )
@@ -1005,7 +1064,7 @@ def ablation_table(d):
             " & Time / MAE / Max & "
             + " & ".join(
                 f"${t:.3f}\\,\\text{{s}}$ / ${texsci(a)}$ / ${texsci(b)}$"
-                for t, a, b in zip(tm, mae, mx)
+                for t, a, b in zip(tm, mae, mx, strict=True)
             )
             + r" \\"
         )
@@ -1031,7 +1090,7 @@ def ablation_table(d):
                     rds,
                     [
                         f"{r:,} rds / ${b:.3f}\\,\\text{{GB}}$"
-                        for r, b in zip(rds, gb)
+                        for r, b in zip(rds, gb, strict=True)
                     ],
                 )
             )
@@ -1048,7 +1107,11 @@ def ablation_table(d):
             " & Block MAE / Max & "
             + " & ".join(
                 bold_best(
-                    mae, [f"${a:.4f}$ / ${b:.4f}$" for a, b in zip(mae, mx)]
+                    mae,
+                    [
+                        f"${a:.4f}$ / ${b:.4f}$"
+                        for a, b in zip(mae, mx, strict=True)
+                    ],
                 )
             )
             + r" \\"
@@ -1078,7 +1141,7 @@ def ablation_table(d):
     )
 
 
-# ----------------------------------------------------------------------------- markdown (docs/benchmarks.md)
+# ------------------------------------------------ markdown (docs/benchmarks.md)
 MD_MODE_TITLES = {
     "crypten": "CrypTen approx.",
     "poly": "Piecewise poly",
@@ -1089,7 +1152,7 @@ MD_MODE_TITLES = {
 
 
 def md_crypten(d):
-    """(llm latency table, llm speedup table, primitives table) in Markdown for one CrypTen-comparison JSON."""
+    """Return (llm_latency_md, llm_speedup_md, primitives_md) tables."""
     if d is None or "crypten" not in d or "prix" not in d:
         return None
     hdr = (
@@ -1106,22 +1169,17 @@ def md_crypten(d):
         "|---|" + "---:|" * len(MODES5),
     ]
     for key, _ in LLM_ROWS:
-        lat.append(
-            f"| {key} | "
-            + " | ".join(
-                f"{d['crypten'][m]['llm'][key]:.2f} | {d['prix'][m]['llm'][key]:.2f}"
-                for m in MODES5
-            )
-            + " |"
-        )
-        spd.append(
-            f"| {key} | "
-            + " | ".join(
-                f"**{d['crypten'][m]['llm'][key] / d['prix'][m]['llm'][key]:.2f}x**"
-                for m in MODES5
-            )
-            + " |"
-        )
+        lat_cells = [
+            f"{d['crypten'][m]['llm'][key]:.2f} | "
+            f"{d['prix'][m]['llm'][key]:.2f}"
+            for m in MODES5
+        ]
+        lat.append(f"| {key} | " + " | ".join(lat_cells) + " |")
+        spd_cells = [
+            f"**{d['crypten'][m]['llm'][key] / d['prix'][m]['llm'][key]:.2f}x**"
+            for m in MODES5
+        ]
+        spd.append(f"| {key} | " + " | ".join(spd_cells) + " |")
     ops = [
         "| Benchmark | " + " | ".join(MD_MODE_TITLES[m] for m in MODES5) + " |",
         "|---|" + "---:|" * len(MODES5),
@@ -1136,7 +1194,7 @@ def md_crypten(d):
 
 
 def dealer_tables(d):
-    """docs/dealer.md: offline costs with a real dealer (benchmark_dealer.py)."""
+    """Build docs/dealer.md table and paper/tables/dealer.tex."""
     if not d:
         return None
     env = d.get("_env", {})
@@ -1150,7 +1208,9 @@ def dealer_tables(d):
     ):
         return None
     rows = [
-        "| Mode · block | Dealer gen. | Shipped / party | Seed-compressed (λ=128) | Setup / model | Receive | Prepare | Online | Rounds |",
+        "| Mode · block | Dealer gen. | Shipped / party | "
+        "Seed-compressed (λ=128) | Setup / model | Receive | Prepare | "
+        "Online | Rounds |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for key, v in d.items():
@@ -1158,8 +1218,10 @@ def dealer_tables(d):
             continue
         r = v["secure"]
         rows.append(
-            f"| {key.replace('/', ' · ')} | {r['gen_s']:.2f} s | {r['bundle_mb_1p']:.0f} MB | {r['key_mb_1p_l128']:.0f} MB | "
-            f"{r['setup_mb_1p']:.0f} MB | {r['recv_s']:.2f} s | {r['prepare_s']:.2f} s | {r['online_s']:.2f} s | {r['rounds']} |"
+            f"| {key.replace('/', ' · ')} | {r['gen_s']:.2f} s | "
+            f"{r['bundle_mb_1p']:.0f} MB | {r['key_mb_1p_l128']:.0f} MB | "
+            f"{r['setup_mb_1p']:.0f} MB | {r['recv_s']:.2f} s | "
+            f"{r['prepare_s']:.2f} s | {r['online_s']:.2f} s | {r['rounds']} |"
         )
     tex_rows = []
     for key, v in d.items():
@@ -1170,11 +1232,16 @@ def dealer_tables(d):
         mode_label = parts[0]
         block_label = parts[1].replace("_", "\\_") if len(parts) > 1 else ""
         tex_rows.append(
-            f"{mode_label} & {block_label} & {r['gen_s']:.2f} & {r['bundle_mb_1p']:.0f} & {r['setup_mb_1p']:.0f} & {r['recv_s']:.2f} & {r['online_s']:.2f} & {int(r['rounds'])} \\\\"
+            f"{mode_label} & {block_label} & {r['gen_s']:.2f} & "
+            f"{r['bundle_mb_1p']:.0f} & {r['setup_mb_1p']:.0f} & "
+            f"{r['recv_s']:.2f} & {r['online_s']:.2f} & "
+            f"{int(r['rounds'])} \\\\"
         )
     tex_body = (
-        "\\textbf{Preset} & \\textbf{Block} & \\textbf{Dealer Gen. (s)} & \\textbf{Shipped (MB)} & \\textbf{Setup (MB)} & \\textbf{Receive (s)} & \\textbf{Online (s)} & \\textbf{Rounds} \\\\\n\\midrule\n"
-        + "\n".join(tex_rows)
+        "\\textbf{Preset} & \\textbf{Block} & \\textbf{Dealer Gen. (s)} & "
+        "\\textbf{Shipped (MB)} & \\textbf{Setup (MB)} & "
+        "\\textbf{Receive (s)} & \\textbf{Online (s)} & "
+        "\\textbf{Rounds} \\\\\n\\midrule\n" + "\n".join(tex_rows)
     )
     write(os.path.join(TABLES, "dealer.tex"), tabular("llrrrrrr", tex_body))
     host_display = env.get("host", "linux-workstation")
@@ -1183,21 +1250,27 @@ def dealer_tables(d):
     ):
         host_display = "linux-workstation"
     notes = [
-        f"2 parties, one block per inference, CPU (`{host_display}`), cryptographic PRNGs (SipHash-2-4, ChaCha12), "
-        f"medians of {env.get('n')} inferences, commit `{env.get('git_commit')}`. Receive and online times are on loopback."
+        f"2 parties, one block per inference, CPU (`{host_display}`), "
+        f"cryptographic PRNGs (SipHash-2-4, ChaCha12), medians of "
+        f"{env.get('n')} inferences, commit `{env.get('git_commit')}`. "
+        f"Receive and online times are on loopback."
     ]
     for key, v in d.items():
         if key.startswith("_"):
             continue
         if "fast" in v:
             notes.append(
-                f"- {key}: with SplitMix64 (not secure) generation takes {v['fast']['gen_s']:.2f} s instead of {v['secure']['gen_s']:.2f} s."
+                f"- {key}: with SplitMix64 (not secure) generation takes "
+                f"{v['fast']['gen_s']:.2f} s instead of "
+                f"{v['secure']['gen_s']:.2f} s."
             )
         for net in ("lan", "wan"):
             if f"secure_{net}" in v:
                 r = v[f"secure_{net}"]
                 notes.append(
-                    f"- {key} over emulated {net.upper()}: receiving one bundle takes {r['recv_s']:.1f} s, the online phase {r['online_s']:.1f} s."
+                    f"- {key} over emulated {net.upper()}: receiving one "
+                    f"bundle takes {r['recv_s']:.1f} s, the online phase "
+                    f"{r['online_s']:.1f} s."
                 )
     PROVENANCE.append(
         (
@@ -1212,6 +1285,7 @@ def dealer_tables(d):
 
 
 def md_fss_sublayers(d):
+    """Build markdown sublayer and model breakdown table for docs."""
     cols = [c for c in FSS_COLS if c[0] in d]
     hdr = (
         "| Benchmark | Metric | "
@@ -1233,13 +1307,13 @@ def md_fss_sublayers(d):
             )
             + " |"
         )
+        key_cells = [
+            f"{p['key_bytes_1p_l128'] / 1e6:.0f} MB / {p['time_s']:.2f} s / "
+            f"{p['mae']:.1e}"
+            for p in P
+        ]
         out.append(
-            "| | key 1P (λ=128) / time / MAE | "
-            + " | ".join(
-                f"{p['key_bytes_1p_l128'] / 1e6:.0f} MB / {p['time_s']:.2f} s / {p['mae']:.1e}"
-                for p in P
-            )
-            + " |"
+            "| | key 1P (λ=128) / time / MAE | " + " | ".join(key_cells) + " |"
         )
     for mod, label in [
         ("bert_base", "`BERT-base` (12L, L=128)"),
@@ -1258,12 +1332,14 @@ def md_fss_sublayers(d):
             )
             + " |"
         )
+        mod_cells = [
+            f"{p['total_key_gb_1p_l128']:.2f} GB / {p['total_time_s']:.1f} s / "
+            f"{p['mae']:.4f}"
+            for p in P
+        ]
         out.append(
             "| | key 1P (λ=128) / time / block MAE | "
-            + " | ".join(
-                f"{p['total_key_gb_1p_l128']:.2f} GB / {p['total_time_s']:.1f} s / {p['mae']:.4f}"
-                for p in P
-            )
+            + " | ".join(mod_cells)
             + " |"
         )
     return "\n".join(out)
@@ -1272,7 +1348,7 @@ def md_fss_sublayers(d):
 def md_fss_gpu(
     gpu, cpu, gpu_online=None, cpu_online=None, t4=None, t4_online=None
 ):
-    """CPU vs GPU block time per FSS variant (same protocols; rounds/bytes/MAE are device-independent)."""
+    """Build markdown CPU vs GPU block time table per FSS variant."""
     src_gpu = (
         gpu
         if gpu is not None
@@ -1289,12 +1365,16 @@ def md_fss_gpu(
     gpu_name = env.get("gpu") or "GPU"
     t4_env = env_of(t4 or t4_online)
     t4_line = (
-        f" T4 session: `{t4_env.get('gpu')}` (commit `{t4_env.get('git_commit')}`)."
+        f" T4 session: `{t4_env.get('gpu')}` "
+        f"(commit `{t4_env.get('git_commit')}`)."
         if t4_env
         else ""
     )
     out = [
-        f"GPU session: `{gpu_name}` (Google Colab), JAX `{env.get('jax')}`, commit `{env.get('git_commit')}`, {env.get('repeats')} repeats, both parties on one GPU.{t4_line} CPU column: the session of §2.1/§2.2.",
+        f"GPU session: `{gpu_name}` (Google Colab), JAX `{env.get('jax')}`, "
+        f"commit `{env.get('git_commit')}`, {env.get('repeats')} repeats, "
+        f"both parties on one GPU.{t4_line} CPU column: the session of "
+        f"§2.1/§2.2.",
         "",
         "| Model | Metric | " + " | ".join(f"**{c[1]}**" for c in keys) + " |",
         "|---|---|" + "---:|" * len(keys),
@@ -1399,17 +1479,20 @@ def md_fss_gpu(
 
 
 def md_env(d, keys):
+    """Format selected environment metadata keys as a markdown string."""
     env = env_of(d)
     return " · ".join(
         f"{k}: `{env.get(k)}`" for k in keys if env.get(k) is not None
     )
 
 
-# ----------------------------------------------------------------------------- outputs
+# -------------------------------------------------------------------- outputs
 def write_macros():
+    """Write paper/tables/numbers.tex macro definitions."""
     lines = [
         "% Generated by benchmarks/make_tables.py -- do not edit by hand.",
-        "% Every number quoted in prose comes from benchmarks/results/*.json through these macros.",
+        "% Every number quoted in prose comes from benchmarks/results/*.json "
+        "through these macros.",
     ]
     for k in sorted(MACROS):
         lines.append(f"\\newcommand{{\\{k}}}{{{MACROS[k]}}}")
@@ -1420,19 +1503,25 @@ MANUAL_PROVENANCE_HEADING = "## Per-result provenance"
 
 
 def write_provenance():
+    """Write docs/provenance.md table while preserving manual sections."""
     lines = [
         "# Provenance of every reported number",
         "",
-        "Generated by `python benchmarks/make_tables.py`. Each table in the paper / README / docs is produced from a results file written by the listed script at the listed commit; re-run the script, then the generator, to refresh.",
+        "Generated by `python benchmarks/make_tables.py`. Each table in the "
+        "paper / README / docs is produced from a results file written by the "
+        "listed script at the listed commit; re-run the script, then the "
+        "generator, to refresh.",
         "",
-        "| Table(s) | Script | Results file | PriX commit (+diff) | Measured | CPU | Effective FSS PRG |",
+        "| Table(s) | Script | Results file | PriX commit (+diff) | Measured "
+        "| CPU | Effective FSS PRG |",
         "|---|---|---|---|---|---|---|",
     ]
     for row in PROVENANCE:
         t, s, f, c, ts = row[:5]
         cpu, prg = (row[5], row[6]) if len(row) > 6 else (None, None)
         lines.append(
-            f"| {t} | `benchmarks/{s}` | `benchmarks/{f}` | `{c or '?'}` | {ts or '?'} | {cpu or '?'} | {prg or '?'} |"
+            f"| {t} | `benchmarks/{s}` | `benchmarks/{f}` | `{c or '?'}` | "
+            f"{ts or '?'} | {cpu or '?'} | {prg or '?'} |"
         )
     if REFUSED:
         lines += ["", "## Refused tables (not regenerated)", ""] + [
@@ -1440,10 +1529,13 @@ def write_provenance():
         ]
     lines += [
         "",
-        "GPU results are produced on Google Colab with `examples/05_prix_vs_crypten_gpu.ipynb` and `examples/06_fss_modes_gpu.ipynb` and copied into `benchmarks/results/`.",
+        "GPU results are produced on Google Colab with "
+        "`examples/05_prix_vs_crypten_gpu.ipynb` and "
+        "`examples/06_fss_modes_gpu.ipynb` and copied into "
+        "`benchmarks/results/`.",
     ]
     path = os.path.join(ROOT, "docs", "provenance.md")
-    # Hand-written reference sections (from "## Per-result provenance" on) are kept verbatim.
+    # Hand-written reference sections ("## Per-result provenance") are kept.
     manual = ""
     old_text = read_output(path)
     if old_text is not None:
@@ -1465,7 +1557,7 @@ RING_MODES = [
 
 
 def ring_sweep_tables(d):
-    """Docs §2.5 + paper/tables/ring_sweep.tex: block MAE per (mode, f) with 32-bit violation marks."""
+    """Write ring_sweep.tex and return docs §2.5 markdown table."""
     if not d:
         return None
     env = env_of(d)
@@ -1563,7 +1655,7 @@ NET_PROFILES = [("local", "Local"), ("lan", "LAN"), ("wan", "WAN")]
 
 
 def net_tables():
-    """Docs §2.6 + paper/tables/net.tex: BERT-base block under local / LAN / WAN emulation."""
+    """Write net.tex and return docs §2.6 markdown table."""
     runs = {p: load(f"fss_net_{p}_cpu.json") for p, _ in NET_PROFILES}
     if not all(runs.values()):
         return None
@@ -1578,7 +1670,8 @@ def net_tables():
         runs["wan"],
     )
     md = [
-        "| Variant | Rounds | Online MB | Key GB | Local s | LAN s | WAN s | Block MAE |",
+        "| Variant | Rounds | Online MB | Key GB | Local s | LAN s | WAN s | "
+        "Block MAE |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     tex = []
@@ -1599,7 +1692,7 @@ def net_tables():
             .replace(")", "")
             .replace(".", "")
         )
-        for (p, _), t in zip(NET_PROFILES, ts):
+        for (p, _), t in zip(NET_PROFILES, ts, strict=True):
             macro(f"Net{tag}{p.title()}S", f"{t:.2f}")
         row = (
             [
@@ -1619,7 +1712,7 @@ def net_tables():
             row[:3]
             + [
                 (f"\\textbf{{{c}}}" if abs(t - b) < 1e-9 else c)
-                for c, t, b in zip(row[3:6], ts, best)
+                for c, t, b in zip(row[3:6], ts, best, strict=True)
             ]
             + [row[6]]
         )
@@ -1637,9 +1730,8 @@ def net_tables():
         os.path.join(TABLES, "net.tex"),
         tabular(
             "lrrrrrrr",
-            "Variant & Rounds & Online MB & Key GB & Local s & LAN s & WAN s & MAE \\\\\n\\midrule\n"
-            + "\n".join(lines)
-            + "\n",
+            "Variant & Rounds & Online MB & Key GB & Local s & LAN s & WAN s & "
+            "MAE \\\\\n\\midrule\n" + "\n".join(lines) + "\n",
         ),
     )
     return "\n".join(md)
@@ -1663,7 +1755,7 @@ MODERN_COLS = [
 
 
 def modern_tables():
-    """Docs §2.7 + paper/tables/modern.tex: time and MAE per (model, variant)."""
+    """Write modern.tex and return docs §2.7 markdown table."""
     d = load("fss_modern_cpu.json")
     if not d:
         return None
@@ -1738,7 +1830,7 @@ RW_VARIANTS = [
 
 
 def real_weight_tables():
-    """Docs §2.8 + paper/tables/real_weights.tex: MAE vs. transformers on one real layer per model."""
+    """Write real_weights.tex and return docs §2.8 markdown table."""
     d = load("real_weights_cpu.json")
     if not d:
         return None
@@ -1753,7 +1845,7 @@ def real_weight_tables():
     if not guard("tab:real_weights", rw_entries):
         return None
     prov_row("docs §2.8, tab:real_weights", "real_weights.py", d)
-    # layer 6 of every model (the paper's setting); other layers only if layer 6 was not run
+    # Layer 6 of every model (paper setting); fallback if layer 6 was not run.
     lay = {
         m: ("6" if "6" in d[m] else sorted(d[m], key=int)[0])
         for m, _ in RW_MODELS
@@ -1789,18 +1881,15 @@ def real_weight_tables():
             val = f"{r['mae']:.2g}" if r["mae"] < 1e4 else f"{r['mae']:.0e}"
             cm.append(f"**{val}**" if bad else val)
             ct.append(f"\\textbf{{{val}}}" if bad else val)
-            macro(
-                _dw(
-                    f"Rw{lab.replace(' ', '').replace('.', 'p').replace('/', '').replace('-', '')}{v.title().replace('_', '')}Mae"
-                ),
-                val,
+            ltag = (
+                lab.replace(" ", "")
+                .replace(".", "p")
+                .replace("/", "")
+                .replace("-", "")
             )
-            macro(
-                _dw(
-                    f"Rw{lab.replace(' ', '').replace('.', 'p').replace('/', '').replace('-', '')}{v.title().replace('_', '')}Nmae"
-                ),
-                f"{r['nmae']:.1g}",
-            )
+            vtag = v.title().replace("_", "")
+            macro(_dw(f"Rw{ltag}{vtag}Mae"), val)
+            macro(_dw(f"Rw{ltag}{vtag}Nmae"), f"{r['nmae']:.1g}")
         md.append(f"| {lab} | {e['x_max_abs']:.0f} | " + " | ".join(cm) + " |")
         tex.append(f"{lab} & {e['x_max_abs']:.0f} & " + " & ".join(ct) + r" \\")
     write(
@@ -1844,7 +1933,7 @@ _PRG_TAGS = {
 
 
 def _prg_runs():
-    """{prg key: results} from benchmarks/results/fss_prg_<key>[_<cpu>].json (new) or fss_prg_cost_cpu_<key>.json (legacy)."""
+    """Return {prg: results} from fss_prg_<key>[_<cpu>].json or legacy files."""
     runs = {}
     for k, _ in PRG_CONFIGS:
         runs[k] = load(f"fss_prg_{k}.json") or load(
@@ -1860,11 +1949,12 @@ def _iqr_cell(p):
 
 
 def prg_table():
-    """paper/tables/prg.tex + docs: seconds per BERT-base block per FSS PRG, median [IQR], normalised to AES.
+    """Write paper/tables/prg.tex and return docs PRG comparison table.
 
-    The table compares PRGs on purpose, so insecure PRG columns are allowed here, but every column
-    must use the PRG it is labelled with (checked against the EFFECTIVE tag recorded by the driver:
-    e.g. AES silently falls back to ChaCha on GPU / without AES-NI) and the configs must agree up to
+    The table compares PRGs on purpose, so insecure PRG columns are allowed
+    here, but every column must use the PRG it is labelled with (checked
+    against the EFFECTIVE tag recorded by the driver: e.g. AES silently falls
+    back to ChaCha on GPU / without AES-NI) and the configs must agree up to
     the PRG keys (cfg_hash_noprg) and come from one code version.
     """
     runs = _prg_runs()
@@ -1883,13 +1973,9 @@ def prg_table():
                 str((env.get("prg") or {}).get("fss_prg_effective"))
             )
             if eff != k:
-                REFUSED.append(
-                    ("tab:prg", f"column {k}: effective FSS PRG is {eff!r}")
-                )
-                print(
-                    f"REFUSED [tab:prg] column {k}: effective FSS PRG is {eff!r}",
-                    file=sys.stderr,
-                )
+                msg = f"column {k}: effective FSS PRG is {eff!r}"
+                REFUSED.append(("tab:prg", msg))
+                print(f"REFUSED [tab:prg] {msg}", file=sys.stderr)
                 return None
             entries.append((v, {**env, "cfg_hash": env.get("cfg_hash_noprg")}))
     if not guard("tab:prg", entries, allow_insecure_prg=True):
@@ -1959,7 +2045,7 @@ ATTR_MODEL = dict(RW_MODELS)
 
 
 def attribution_table():
-    """paper/tables/attribution.tex: baseline vs. one-change MAE for each real-checkpoint failure."""
+    """Write paper/tables/attribution.tex for real-checkpoint failures."""
     rows = []
     for fn_ in ATTR_FILES:
         d = load(fn_)
@@ -1973,9 +2059,8 @@ def attribution_table():
                         continue
                     b = base.get("mae")
                     a = r.get("mae")
-                    if r.get(
-                        "error"
-                    ):  # override not supported by that mode's code path; see the direct inv_sqrt test
+                    # Override unsupported by mode; see direct inv_sqrt test.
+                    if r.get("error"):
                         continue
                     rows.append(
                         (ATTR_MODEL.get(m, m), variant, label, b, a, None)
@@ -2004,9 +2089,9 @@ def attribution_table():
             env.get("timestamp"),
         )
     )
-    fmt = lambda v: (
-        "--" if v is None else (f"{v:.2g}" if v < 1e4 else f"{v:.0e}")
-    )  # noqa: E731
+
+    def fmt(v):
+        return "--" if v is None else (f"{v:.2g}" if v < 1e4 else f"{v:.0e}")
 
     def _sanitize_attr(s):
         s = s.replace("2^-16", "$2^{-16}$")
@@ -2018,7 +2103,8 @@ def attribution_table():
         return s.replace("_", "\\_")
 
     tex = [
-        f"{m} & {_escape_underscores(v)} & {_sanitize_attr(lab)} & {fmt(b)} & {('error' if err else fmt(a))} \\\\"
+        f"{m} & {_escape_underscores(v)} & {_sanitize_attr(lab)} & "
+        f"{fmt(b)} & {('error' if err else fmt(a))} \\\\"
         for m, v, lab, b, a, err in rows
     ]
     write(
@@ -2042,7 +2128,7 @@ MOE_CONFIGS = [
 
 
 def moe_tables():
-    """Docs §2.9 + paper/tables/moe.tex & real_weights_moe.tex: MoE routing 2x2 and Moonlight-16B layer 1."""
+    """Write moe.tex and real_weights_moe.tex and return markdown tables."""
     runs = {(r, t): load(f"moe_{r}_{t}_cpu.json") for r, t, _, _ in MOE_CONFIGS}
     md_routing, md_rw = None, None
     moe_ok = False
@@ -2061,10 +2147,13 @@ def moe_tables():
             runs[("oblivious", "pairwise")],
         )
     if all(runs.values()) and moe_ok:
-        # 26 = the MoE layers of Moonlight-16B (27 layers incl. 1 dense); totals are extrapolated
-        # from one measured layer. WAN floor = rounds x 40 ms RTT (finding #14).
+        # 26 = MoE layers of Moonlight-16B (27 layers incl. 1 dense); totals
+        # extrapolated from one measured layer. WAN floor = rounds x 40 ms RTT.
         md_rows = [
-            "| Routing | Top-k method | Rounds / blk | 26 MoE-layer rounds (extrap.) | Online 1P (26L) | Key 1P (λ=128, 26L) | Online time / blk | 26L online time (extrap.) | WAN latency floor / blk | Block MAE |",
+            "| Routing | Top-k method | Rounds / blk | 26 MoE-layer rounds "
+            "(extrap.) | Online 1P (26L) | Key 1P (λ=128, 26L) | Online time "
+            "/ blk | 26L online time (extrap.) | WAN latency floor / blk | "
+            "Block MAE |",
             "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
         tex_rows = []
@@ -2081,20 +2170,25 @@ def moe_tables():
             wan = m["block_rounds"] * 0.040
             macro(f"{tag}BlockWanFloorS", f"{wan:.1f}")
             md_rows.append(
-                f"| {rlab} | {tlab} | {m['block_rounds']:,} | {m['total_rounds']:,} | {m['total_online_gb_1p']:.2f} GB | "
-                f"{m['total_key_gb_1p_l128']:.1f} GB | {m['block_time_s']:.2f} s | {m['total_time_s']:.1f} s | {wan:.1f} s | {m['mae']:.4f} |"
+                f"| {rlab} | {tlab} | {m['block_rounds']:,} | "
+                f"{m['total_rounds']:,} | {m['total_online_gb_1p']:.2f} GB | "
+                f"{m['total_key_gb_1p_l128']:.1f} GB | {m['block_time_s']:.2f} "
+                f"s | {m['total_time_s']:.1f} s | {wan:.1f} s | "
+                f"{m['mae']:.4f} |"
             )
             tex_rows.append(
-                f"{rlab} & {tlab} & {m['block_rounds']:,} & {m['total_rounds']:,} & {m['total_online_gb_1p']:.2f} & "
-                f"{m['total_key_gb_1p_l128']:.1f} & {m['block_time_s']:.2f} & {m['total_time_s']:.1f} & {wan:.1f} & {m['mae']:.4f} \\\\"
+                f"{rlab} & {tlab} & {m['block_rounds']:,} & "
+                f"{m['total_rounds']:,} & {m['total_online_gb_1p']:.2f} & "
+                f"{m['total_key_gb_1p_l128']:.1f} & {m['block_time_s']:.2f} & "
+                f"{m['total_time_s']:.1f} & {wan:.1f} & {m['mae']:.4f} \\\\"
             )
         write(
             os.path.join(TABLES, "moe.tex"),
             tabular(
                 "llrrrrrrrr",
-                "Routing & Top-$k$ & Blk Rds & 26L Rds$^\\ast$ & Online GB & Key GB & Blk s & 26L s$^\\ast$ & WAN floor s & MAE \\\\\n\\midrule\n"
-                + "\n".join(tex_rows)
-                + "\n",
+                "Routing & Top-$k$ & Blk Rds & 26L Rds$^\\ast$ & Online GB & "
+                "Key GB & Blk s & 26L s$^\\ast$ & WAN floor s & MAE \\\\\n"
+                "\\midrule\n" + "\n".join(tex_rows) + "\n",
             ),
         )
         md_routing = "\n".join(md_rows)
@@ -2130,7 +2224,8 @@ def moe_tables():
             ("crypten", "CrypTen"),
         ]
         md_rows = [
-            "| Mode | Block MAE | Max error | NMAE | Rounds | Online 1P | CPU time |",
+            "| Mode | Block MAE | Max error | NMAE | Rounds | Online 1P | "
+            "CPU time |",
             "|---|---:|---:|---:|---:|---:|---:|",
         ]
         tex_rows = []
@@ -2150,21 +2245,22 @@ def moe_tables():
             bad = r["nmae"] > 0.05
             mstr = f"{r['mae']:.4f}" if r["mae"] < 0.01 else f"{r['mae']:.3f}"
             md_rows.append(
-                f"| {lab} | {'**' + mstr + '**' if bad else mstr} | {r['max_err']:.3f} | {r['nmae']:.3f} | "
-                f"{r['rounds']:,} | {r['online_bytes_1p'] / 1e6:.0f} MB | {r['time_s']:.1f} s |"
+                f"| {lab} | {'**' + mstr + '**' if bad else mstr} | "
+                f"{r['max_err']:.3f} | {r['nmae']:.3f} | {r['rounds']:,} | "
+                f"{r['online_bytes_1p'] / 1e6:.0f} MB | {r['time_s']:.1f} s |"
             )
             mtex = "\\textbf{" + mstr + "}" if bad else mstr
             tex_rows.append(
                 f"{lab} & {mtex} & {r['max_err']:.3f} & {r['nmae']:.3f} & "
-                f"{r['rounds']:,} & {r['online_bytes_1p'] / 1e6:.0f} & {r['time_s']:.1f} \\\\"
+                f"{r['rounds']:,} & {r['online_bytes_1p'] / 1e6:.0f} & "
+                f"{r['time_s']:.1f} \\\\"
             )
         write(
             os.path.join(TABLES, "real_weights_moe.tex"),
             tabular(
                 "lrrrrrr",
-                "Mode & MAE & Max Err & NMAE & Rounds & Online MB & Time s \\\\\n\\midrule\n"
-                + "\n".join(tex_rows)
-                + "\n",
+                "Mode & MAE & Max Err & NMAE & Rounds & Online MB & "
+                "Time s \\\\\n\\midrule\n" + "\n".join(tex_rows) + "\n",
             ),
         )
         md_rw = "\n".join(md_rows)
@@ -2172,8 +2268,11 @@ def moe_tables():
 
 
 def training_tables(d, name="training_mnist_cpu.json"):
-    """Docs §3 + paper/tables/training.tex: PriX / plaintext / CrypTen test accuracy and step time
-    (benchmark_training.py; rows and labels derived from the model definitions, tables_training.py).
+    """Write training.tex and return docs §3 markdown table.
+
+    Renders PriX / plaintext / CrypTen test accuracy and step time
+    (benchmark_training.py; rows and labels derived from the model
+    definitions, tables_training.py).
     """
     import tables_training
 
@@ -2214,8 +2313,10 @@ def training_tables(d, name="training_mnist_cpu.json"):
 
 
 def glue_tables():
-    """paper/tables/glue_full.tex, glue_subset1000.tex, glue_layer_drift.tex (study 2 / study 1):
-    merged GLUE shards (merge_glue_shards.py) with Wilson CIs and McNemar p (tables_glue.py).
+    """Write glue_full.tex, glue_subset1000.tex, and glue_layer_drift.tex.
+
+    Processes merged GLUE shards (merge_glue_shards.py) with Wilson CIs
+    and McNemar p (tables_glue.py).
     """
     import tables_glue
 
@@ -2229,9 +2330,12 @@ def glue_tables():
         if not d:
             continue
         header = (
-            "Task & Preset & $n$ & Acc.\\ (\\%) [95\\% CI] & Agree (\\%) [95\\% CI] & McNemar $p$ & NMAE$_{L}$ \\\\\n\\midrule\n"
+            "Task & Preset & $n$ & Acc.\\ (\\%) [95\\% CI] & "
+            "Agree (\\%) [95\\% CI] & McNemar $p$ & NMAE$_{L}$ \\\\\n"
+            "\\midrule\n"
             if stem != "glue_ablation"
-            else "Task & Preset & \\multicolumn{3}{c}{NMAE (signed mean error) after layer} \\\\\n\\midrule\n"
+            else "Task & Preset & \\multicolumn{3}{c}{NMAE (signed mean "
+            "error) after layer} \\\\\n\\midrule\n"
         )
         try:
             if stem == "glue_ablation":
@@ -2255,7 +2359,7 @@ def glue_tables():
 
 
 def md_hero_caption(cpu, gpu, row="GPT2 (1-Block, seq=16)"):
-    """README caption under the hero figure: best PriX/CrypTen speedup on one GPT-2 block, CPU and GPU."""
+    """Return README caption under the hero figure."""
 
     def best(d):
         if not d or "prix" not in d or "crypten" not in d:
@@ -2272,13 +2376,15 @@ def md_hero_caption(cpu, gpu, row="GPT2 (1-Block, seq=16)"):
         f"{g:.1f}× on a T4 GPU" if g else None,
     ]
     return (
-        '<p align="center"><sub>One GPT-2 block, 2 parties, same protocols on both sides: up to '
+        '<p align="center"><sub>One GPT-2 block, 2 parties, same protocols on '
+        "both sides: up to "
         + " and ".join(p for p in parts if p)
         + '. <a href="docs/benchmarks.md">More benchmarks</a></sub></p>'
     )
 
 
 def main(argv=None):
+    """Run the table, macro, and docs generator CLI."""
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -2286,12 +2392,18 @@ def main(argv=None):
     ap.add_argument(
         "--cpu",
         default=None,
-        help="CrypTen-comparison CPU results JSON (default: newest results/cpu_*.json)",
+        help=(
+            "CrypTen-comparison CPU results JSON "
+            "(default: newest results/cpu_*.json)"
+        ),
     )
     ap.add_argument(
         "--gpu",
         default=None,
-        help="CrypTen-comparison GPU results JSON (default: newest results/gpu_*.json)",
+        help=(
+            "CrypTen-comparison GPU results JSON "
+            "(default: newest results/gpu_*.json)"
+        ),
     )
     ap.add_argument(
         "--check",
@@ -2301,12 +2413,18 @@ def main(argv=None):
     ap.add_argument(
         "--allow-insecure-prg",
         action="store_true",
-        help="render tables from results whose effective PRG is not cryptographic (drafts only; legacy SplitMix64 runs)",
+        help=(
+            "render tables from results whose effective PRG is not "
+            "cryptographic (drafts only; legacy SplitMix64 runs)"
+        ),
     )
     ap.add_argument(
         "--allow-legacy",
         action="store_true",
-        help="accept result files without per-variant provenance / with mixed commits or config hashes (drafts only)",
+        help=(
+            "accept result files without per-variant provenance / with mixed "
+            "commits or config hashes (drafts only)"
+        ),
     )
     ap.add_argument(
         "--results-dir",
@@ -2316,7 +2434,10 @@ def main(argv=None):
     ap.add_argument(
         "--tables-dir",
         default=None,
-        help="write LaTeX tables here instead of paper/tables (e.g. for smoke runs)",
+        help=(
+            "write LaTeX tables here instead of paper/tables "
+            "(e.g. for smoke runs)"
+        ),
     )
     ap.add_argument(
         "--no-docs",
@@ -2502,16 +2623,20 @@ def main(argv=None):
     write_provenance()
     if args.check:
         print(
-            f"nothing written, {len(MACROS)} macros, {len(PROVENANCE)} provenance rows"
+            f"nothing written, {len(MACROS)} macros, "
+            f"{len(PROVENANCE)} provenance rows"
         )
     else:
+        n_tables = len(os.listdir(TABLES))
+        rel_tables = os.path.relpath(TABLES, ROOT)
         print(
-            f"wrote {len(os.listdir(TABLES))} files to {os.path.relpath(TABLES, ROOT)}, {len(MACROS)} macros, {len(PROVENANCE)} provenance rows"
+            f"wrote {n_tables} files to {rel_tables}, {len(MACROS)} macros, "
+            f"{len(PROVENANCE)} provenance rows"
         )
     if REFUSED:
         print(
-            f"ERROR: {len(REFUSED)} table(s) refused by the provenance guard (see above; "
-            f"--allow-insecure-prg / --allow-legacy for drafts):",
+            f"ERROR: {len(REFUSED)} table(s) refused by the provenance guard "
+            f"(see above; --allow-insecure-prg / --allow-legacy for drafts):",
             file=sys.stderr,
         )
         for t, r in REFUSED:

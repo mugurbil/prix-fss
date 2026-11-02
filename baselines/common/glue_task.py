@@ -1,25 +1,37 @@
-"""Shared GLUE task definition, subset selection and result schema for the baseline drivers.
+"""Shared GLUE task definition, subset selection, and result schema.
 
-Pure standard library + numpy so that it runs unchanged inside every baseline venv (SHAFT: Python
-3.10 / torch 2.0.1, SPU: Python 3.10/3.11 / JAX, PriX: Python 3.13).  Mirrors exactly what PriX's
-``benchmarks/benchmark_glue.py`` does:
+Pure standard library + numpy so that it runs unchanged inside every baseline
+venv (SHAFT: Python 3.10 / torch 2.0.1, SPU: Python 3.10/3.11 / JAX, PriX:
+Python 3.13).  Mirrors exactly what PriX's ``benchmarks/benchmark_glue.py``
+does:
 
-* checkpoints  ``textattack/bert-base-uncased-{SST-2,MRPC,MNLI}`` (12 layers, d=768),
+* checkpoints  ``textattack/bert-base-uncased-{SST-2,MRPC,MNLI}``
+               (12 layers, d=768),
 * data         ``SetFit/sst2/dev.jsonl``, ``SetFit/mrpc/validation.jsonl``,
                ``SetFit/mnli/validation_matched.jsonl``,
-* tokenizer    the checkpoint's own (``bert-base-uncased`` vocab, ``do_lower_case=True``),
-               ``padding="max_length", truncation=True, max_length=seq_len``,
-* MNLI label permutation ``(1, 2, 0)``: textattack's MNLI head emits logits in a different class
-  order than SetFit's labels; PriX permutes the classifier rows, the baselines permute the output
-  logits (identical result).
+* tokenizer    the checkpoint's own (``bert-base-uncased`` vocab,
+               ``do_lower_case=True``), ``padding="max_length",
+               truncation=True, max_length=seq_len``,
+* MNLI label permutation ``(1, 2, 0)``: textattack's MNLI head emits logits in
+  a different class order than SetFit's labels; PriX permutes the classifier
+  rows, while the baselines permute the output logits (identical result).
 
 Result documents use PriX's ``glue_cpu.json`` layout::
 
-    {"_meta": {...}, "runs": {<tag>: {"model", "meta", "seq_len", "n_samples", "variants": {<system>: res}}}}
+    {
+        "_meta": {...},
+        "runs": {
+            <tag>: {
+                "model", "meta", "seq_len", "n_samples",
+                "variants": {<system>: res},
+            }
+        },
+    }
 
-where ``res`` has every key ``benchmark_glue.worker`` emits (``task_acc``, ``plaintext_acc``,
-``agreement``, ``logit_mae`` ...) plus per-example arrays (``indices``, ``labels``, ``mpc_logits``,
-``plain_logits``, ``per_example_time_s``) and baseline provenance (``system``, ``commit``,
+where ``res`` has every key ``benchmark_glue.worker`` emits (``task_acc``,
+``plaintext_acc``, ``agreement``, ``logit_mae`` ...) plus per-example arrays
+(``indices``, ``labels``, ``mpc_logits``, ``plain_logits``,
+``per_example_time_s``) and baseline provenance (``system``, ``commit``,
 ``threat_model``, ``ring``, ``frac_bits``).
 """
 
@@ -33,9 +45,6 @@ import json
 import os
 import platform
 import random
-from typing import Dict
-from typing import List
-from typing import Optional
 
 import numpy as np
 
@@ -43,7 +52,8 @@ BASELINES_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SUBSET_DIR = os.path.join(BASELINES_DIR, "subsets")
 RESULTS_DIR = os.path.join(BASELINES_DIR, "results")
 
-# name -> (checkpoint repo, task, num_labels, label_perm)   (== examples/llms/models/hf_weights.py)
+# name -> (checkpoint repo, task, num_labels, label_perm)
+# Matches examples/llms/models/hf_weights.py.
 GLUE_MODELS = {
     "bert_base_sst2": ("textattack/bert-base-uncased-SST-2", "sst2", 2, None),
     "bert_base_mrpc": ("textattack/bert-base-uncased-MRPC", "mrpc", 2, None),
@@ -67,10 +77,11 @@ DIVERGED_ABS = (
 )
 
 
-# ----------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 # Hugging Face cache resolution (offline; no huggingface_hub dependency)
-# ----------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 def hf_hub_cache() -> str:
+    """Return the local Hugging Face hub cache directory."""
     if os.environ.get("HF_HUB_CACHE"):
         return os.environ["HF_HUB_CACHE"]
     home = os.environ.get(
@@ -85,7 +96,7 @@ def _repo_dir(repo: str, kind: str) -> str:
 
 
 def resolve_cached_file(repo: str, filename: str, kind: str = "model") -> str:
-    """Path of ``filename`` in the newest cached snapshot of ``repo`` that contains it."""
+    """Return path of ``filename`` in the newest cached snapshot of ``repo``."""
     rdir = _repo_dir(repo, kind)
     ref = os.path.join(rdir, "refs", "main")
     cands = []
@@ -108,16 +119,18 @@ def resolve_cached_file(repo: str, filename: str, kind: str = "model") -> str:
 
 
 def resolve_model_dir(repo: str) -> str:
-    """A local directory usable as ``from_pretrained(path)``: the snapshot that has config.json.
+    """Return a local snapshot directory usable as ``from_pretrained(path)``.
 
-    Some caches split weights over several snapshots (e.g. ``model.safetensors`` in a newer
-    revision); we return the snapshot holding ``config.json`` and the tokenizer, which in the
-    textattack repos also contains ``pytorch_model.bin``.
+    Some caches split weights over several snapshots (e.g.
+    ``model.safetensors`` in a newer revision); we return the snapshot holding
+    ``config.json`` and the tokenizer, which in the textattack repos also
+    contains ``pytorch_model.bin``.
     """
     return os.path.dirname(resolve_cached_file(repo, "config.json", "model"))
 
 
 def resolve_weights_file(repo: str) -> str:
+    """Return the cached weights file path for ``repo``."""
     for fn in ("pytorch_model.bin", "model.safetensors"):
         try:
             return resolve_cached_file(repo, fn, "model")
@@ -127,6 +140,7 @@ def resolve_weights_file(repo: str) -> str:
 
 
 def sha256_file(path: str) -> str:
+    """Compute the hex SHA-256 digest of ``path``."""
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
@@ -134,11 +148,11 @@ def sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
-# ----------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 # Data
-# ----------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 def load_split(task: str) -> list[dict]:
-    """All rows of the validation split, in file order (row index == example index)."""
+    """Load all rows of the validation split in file order."""
     repo, fname, _ = GLUE_DATASETS[task]
     path = resolve_cached_file(repo, fname, "dataset")
     rows = []
@@ -151,6 +165,7 @@ def load_split(task: str) -> list[dict]:
 
 
 def split_path(task: str) -> str:
+    """Return the cached dataset file path for ``task``."""
     repo, fname, _ = GLUE_DATASETS[task]
     return resolve_cached_file(repo, fname, "dataset")
 
@@ -158,12 +173,14 @@ def split_path(task: str) -> str:
 def select_subset(
     labels: Sequence[int], method: str, n: int, seed: int = 0
 ) -> list[int]:
-    """Indices into the split.
+    """Select example indices into the split.
 
     head       first ``n`` rows (what PriX's GLUE tables used so far).
-    random     ``n`` rows uniformly without replacement (``random.Random(seed)``), sorted.
-    stratified per-class quota proportional to the class frequency (largest-remainder rounding),
-               rows drawn uniformly within each class with ``random.Random(seed)``, sorted.
+    random     ``n`` rows uniformly without replacement
+               (``random.Random(seed)``), sorted.
+    stratified per-class quota proportional to class frequency
+               (largest-remainder rounding), drawn uniformly within each class
+               with ``random.Random(seed)``, sorted.
     ``n <= 0`` or ``n >= len(labels)`` selects the full split for every method.
     """
     N = len(labels)
@@ -194,6 +211,7 @@ def select_subset(
 
 
 def subset_name(task: str, method: str, n: int, seed: int) -> str:
+    """Build canonical subset identifier string."""
     n_tag = "full" if n <= 0 else str(n)
     return f"{task}_{method}_n{n_tag}" + (
         "" if method == "head" or n <= 0 else f"_s{seed}"
@@ -201,12 +219,12 @@ def subset_name(task: str, method: str, n: int, seed: int) -> str:
 
 
 def make_subset(task: str, method: str, n: int, seed: int = 0) -> dict:
+    """Create a subset dictionary with metadata and selected indices."""
     rows = load_split(task)
     labels = [int(r["label"]) for r in rows]
     idx = select_subset(labels, method, n, seed)
-    if len(idx) == len(
-        rows
-    ):  # n <= 0 or n >= split size: every method selects the full split
+    # n <= 0 or n >= split size: every method selects the full split
+    if len(idx) == len(rows):
         method, n = "head", 0
     repo, fname, cols = GLUE_DATASETS[task]
     hist: dict[str, int] = {}
@@ -248,6 +266,7 @@ def dump_subset(sub: dict, path: str) -> None:
 
 
 def load_subset(path_or_name: str) -> dict:
+    """Load a subset JSON file and verify its split SHA-256 digest."""
     path = path_or_name
     if not os.path.exists(path):
         path = os.path.join(
@@ -259,13 +278,14 @@ def load_subset(path_or_name: str) -> dict:
     actual = sha256_file(split_path(sub["task"]))
     if actual != sub["split_sha256"]:
         raise RuntimeError(
-            f"split file for {sub['task']} changed: {actual} != {sub['split_sha256']}"
+            f"split file for {sub['task']} changed: "
+            f"{actual} != {sub['split_sha256']}"
         )
     return sub
 
 
 def subset_texts(sub: dict, rows: list[dict] | None = None):
-    """(texts_a, texts_b or None, labels) for the subset, in subset order."""
+    """Return ``(texts_a, texts_b or None, labels)`` in subset order."""
     rows = rows if rows is not None else load_split(sub["task"])
     cols = sub["text_columns"]
     a = [rows[i][cols[0]] for i in sub["indices"]]
@@ -280,7 +300,7 @@ def subset_texts(sub: dict, rows: list[dict] | None = None):
 
 
 def tokenize(tokenizer, texts_a, texts_b, seq_len: int):
-    """Numpy int64 ``(input_ids, token_type_ids, attention_mask)``, exactly as benchmark_glue."""
+    """Tokenize into int64 ``(input_ids, token_type_ids, attention_mask)``."""
     kw = dict(
         padding="max_length",
         truncation=True,
@@ -301,6 +321,7 @@ def tokenize(tokenizer, texts_a, texts_b, seq_len: int):
 
 
 def token_digest(ids, tt, am) -> str:
+    """Compute SHA-256 digest of tokenized int64 arrays."""
     h = hashlib.sha256()
     for a in (ids, tt, am):
         h.update(np.ascontiguousarray(np.asarray(a, dtype=np.int64)).tobytes())
@@ -310,16 +331,20 @@ def token_digest(ids, tt, am) -> str:
 def check_token_digest(
     sub: dict, seq_len: int, ids, tt, am, strict: bool = True
 ) -> bool:
-    """Compare against the digest recorded by make_subsets.py (computed with PriX's tokenizer)."""
+    """Compare tokenized batch against the digest from make_subsets.py."""
     ref = (sub.get("token_sha256") or {}).get(str(seq_len))
     got = token_digest(ids, tt, am)
     if ref is None:
         print(
-            f"[baselines] WARNING: subset {sub['name']} has no token digest for seq_len={seq_len}"
+            f"[baselines] WARNING: subset {sub['name']} has no token digest "
+            f"for seq_len={seq_len}"
         )
         return False
     if ref != got:
-        msg = f"tokenization mismatch for {sub['name']} seq_len={seq_len}: {got} != {ref}"
+        msg = (
+            f"tokenization mismatch for {sub['name']} seq_len={seq_len}: "
+            f"{got} != {ref}"
+        )
         if strict:
             raise RuntimeError(msg)
         print("[baselines] WARNING: " + msg)
@@ -328,12 +353,14 @@ def check_token_digest(
 
 
 def apply_label_perm(logits, model_name: str):
+    """Permute output logits to match SetFit label ordering."""
     perm = GLUE_MODELS[model_name][3]
     logits = np.asarray(logits, dtype=np.float64)
     return logits if perm is None else logits[:, list(perm)]
 
 
 def model_meta(model_name: str) -> dict:
+    """Return architecture and task metadata for ``model_name``."""
     repo, task, num_labels, perm = GLUE_MODELS[model_name]
     return {
         "name": model_name,
@@ -348,10 +375,11 @@ def model_meta(model_name: str) -> dict:
     }
 
 
-# ----------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 # Metrics / schema (keys == benchmark_glue.worker)
-# ----------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 def f1_binary(preds, labels) -> float:
+    """Compute binary F1 score."""
     preds, labels = np.asarray(preds), np.asarray(labels)
     tp = int(np.sum((preds == 1) & (labels == 1)))
     fp = int(np.sum((preds == 1) & (labels == 0)))
@@ -361,6 +389,7 @@ def f1_binary(preds, labels) -> float:
 
 
 def wilson_ci(k: int, n: int, z: float = 1.959963984540054):
+    """Compute Wilson score confidence interval for ``k`` successes in ``n``."""
     if n == 0:
         return (float("nan"), float("nan"))
     p = k / n
@@ -384,6 +413,7 @@ def compute_result(
     plaintext_rel_err=None,
     extra: dict | None = None,
 ) -> dict:
+    """Compute accuracy, agreement, error, and timing metrics for a run."""
     mpc = np.asarray(mpc_logits, dtype=np.float64)
     ref = np.asarray(plain_logits, dtype=np.float64)
     labels = np.asarray(labels, dtype=np.int64)
@@ -413,8 +443,8 @@ def compute_result(
         "agreement": float(k_agree / n) if n else float("nan"),
         "agreement_ci95": wilson_ci(k_agree, n),
         "finite_frac": float(np.mean(finite)) if n else float("nan"),
-        # examples whose logits are off by more than DIVERGED_ABS (or non-finite): numerical blow-up,
-        # even if the argmax happens to agree (task_acc/agreement alone hide this)
+        # Examples whose logits are off by more than DIVERGED_ABS (or
+        # non-finite): numerical blow-up, even if argmax agrees.
         "diverged_frac": float(
             np.mean(
                 ~finite
@@ -468,7 +498,7 @@ def compute_result(
 
 
 def run_tag(model_name: str, sub: dict, seq_len: int) -> str:
-    """``bert_base_sst2_<subset>_s64``; head-N subsets give PriX's tag ``bert_base_sst2_n128_s64``."""
+    """Return canonical run tag (e.g. ``bert_base_sst2_n128_s64``)."""
     if sub["method"] == "head" or sub["n"] >= sub["split_size"]:
         n_tag = "full" if sub["n"] >= sub["split_size"] else str(sub["n"])
         return f"{model_name}_n{n_tag}_s{seq_len}"
@@ -486,7 +516,7 @@ def write_result(
     res: dict,
     meta=None,
 ):
-    """Merge ``res`` into ``out_path`` as ``runs[tag].variants[system]`` (glue_cpu.json layout)."""
+    """Merge ``res`` into ``out_path`` under ``runs[tag].variants[system]``."""
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     if os.path.exists(out_path):
         with open(out_path) as f:

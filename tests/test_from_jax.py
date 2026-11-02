@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""prix.nn.from_jax: plain-JAX (Flax-style) models evaluated privately match JAX."""
+"""prix.nn.from_jax: plain-JAX models evaluated privately match JAX."""
 
 import functools
 import unittest
@@ -70,6 +70,7 @@ def _models():
                 zip(
                     ["w1", "b1", "w2", "b2"],
                     _init(0, (4, 8), (8,), (8, 3), (3,)),
+                    strict=True,
                 )
             ),
             [(2, 4)],
@@ -77,7 +78,7 @@ def _models():
         ),
         "cnn": (
             cnn,
-            dict(zip(["k", "w"], _init(1, (3, 3, 2, 4), (4, 3)))),
+            dict(zip(["k", "w"], _init(1, (3, 3, 2, 4), (4, 3)), strict=True)),
             [(2, 5, 5, 2)],
             3e-2,
         ),
@@ -87,6 +88,7 @@ def _models():
                 zip(
                     ["g", "wq", "wk", "wv", "wo"],
                     _init(2, (d,), (d, d), (d, d), (d, d), (d, d)),
+                    strict=True,
                 )
             ),
             [(1, 5, d)],
@@ -163,7 +165,7 @@ class TestFromJax(unittest.TestCase):
 
     def test_training_gradients(self):
         got, ref = _run(_train_party)
-        for g, r in zip(got, ref):
+        for g, r in zip(got, ref, strict=True):
             np.testing.assert_allclose(g, r, atol=3e-2 * (1 + np.abs(r).max()))
 
     def test_unsupported(self):
@@ -251,7 +253,10 @@ def _eqx_hk_party():
         6, 4, 8, 2, activation=jax.nn.relu, key=jax.random.PRNGKey(0)
     )
     params, static = eqx.partition(mlp, eqx.is_array)
-    fn = lambda p, xx: jax.vmap(eqx.combine(p, static))(xx)
+
+    def fn(p, xx):
+        return jax.vmap(eqx.combine(p, static))(xx)
+
     ref = np.asarray(fn(params, jnp.asarray(x)))
     out["equinox"] = (
         np.asarray(

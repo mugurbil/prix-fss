@@ -57,11 +57,14 @@ actually on the critical path:
 ```python
 import prix.profiling
 
+
 def party():
     ...
     with prix.profiling.profile() as prof:
         y = model(x).reconstruct()
-    return [p.row() for p in prof.gather()]   # collective: one PartyProfile per party
+    return [
+        p.row() for p in prof.gather()
+    ]  # collective: one PartyProfile per party
 ```
 
 On a single-chip runtime the CPU party is the bottleneck, so expect the TPU party to spend most of

@@ -5,13 +5,17 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Mixture-of-experts decoder blocks with multi-head latent attention: the DeepSeek-V3 architecture
-used by Kimi K2 and Moonlight. One block = RMSNorm -> MLA -> residual -> RMSNorm -> MoE (or a dense
-SwiGLU MLP for the first `first_k_dense` layers) -> residual, written once for plaintext JAX arrays
-and secret-shared `prix.Array`s (see `prix.nn.MLAttention` and `prix.nn.MoE`).
+"""Mixture-of-experts decoder blocks with multi-head latent attention.
 
-Expert routing is oblivious by default: the top-k choice stays secret and every expert runs on
-every token (`prix.nn.MoE`). Dimensions come from the released Hugging Face configs.
+Implements the DeepSeek-V3 architecture used by Kimi K2 and Moonlight. One
+block = RMSNorm -> MLA -> residual -> RMSNorm -> MoE (or a dense SwiGLU MLP for
+the first `first_k_dense` layers) -> residual, written once for plaintext JAX
+arrays and secret-shared `prix.Array`s (see `prix.nn.MLAttention` and
+`prix.nn.MoE`).
+
+Expert routing is oblivious by default: the top-k choice stays secret and every
+expert runs on every token (`prix.nn.MoE`). Dimensions come from the released
+Hugging Face configs.
 """
 
 import dataclasses
@@ -27,6 +31,8 @@ import prix.nn as nn
 
 @dataclass
 class MoEConfig:
+    """Hyperparameters for a DeepSeek-V3 style MoE decoder."""
+
     name: str
     dim: int
     n_heads: int
@@ -129,7 +135,7 @@ def _yarn_find_dim(n_rot, dim, base, max_pos):
 
 
 def yarn_rope(c: MoEConfig):
-    """(inv_freq, softmax_scale) for c.yarn, as transformers' YaRN + DeepseekV3 mscale (attention_factor 1)."""
+    """Compute ``(inv_freq, softmax_scale)`` for ``c.yarn``."""
     d, base, y = c.qk_rope_dim, c.rope_theta, c.yarn
     qk = c.qk_nope_dim + c.qk_rope_dim
     if not y:
@@ -159,6 +165,8 @@ def yarn_rope(c: MoEConfig):
 
 
 class MoEBlock(nn.Module):
+    """DeepSeek-V3 decoder block with MLA and MoE (or dense FFN)."""
+
     def __init__(self, c: MoEConfig, layer=None):
         super().__init__()
         self.c = c
@@ -200,45 +208,55 @@ class MoEBlock(nn.Module):
             )
 
     def forward(self, x):
+        """Run pre-norm MLA and MoE/dense MLP residual sublayers."""
         x = x + self.attn(self.attn_norm(x))
         return x + self.mlp(self.mlp_norm(x))
 
 
 def hf_layer_weights(sd, c: MoEConfig, prefix=""):
-    """Maps one `DeepseekV3DecoderLayer`'s state (transformers names, either the stacked
-    `experts.gate_up_proj` of transformers >= 5 or per-expert checkpoint keys) to MoEBlock paths.
-    `sd` maps names (after `prefix`) to numpy arrays.
+    """Map one ``DeepseekV3DecoderLayer`` state dict to ``MoEBlock`` paths.
+
+    Supports both stacked ``experts.gate_up_proj`` (transformers >= 5) and
+    per-expert checkpoint keys. ``sd`` maps names (after ``prefix``) to numpy
+    arrays.
     """
-    g = lambda k: sd[prefix + k]
-    has = lambda k: (prefix + k) in sd
+
+    def get_tensor(k):
+        return sd[prefix + k]
+
+    def has_tensor(k):
+        return (prefix + k) in sd
+
     w = {
-        "attn_norm.weight": g("input_layernorm.weight"),
-        "mlp_norm.weight": g("post_attention_layernorm.weight"),
+        "attn_norm.weight": get_tensor("input_layernorm.weight"),
+        "mlp_norm.weight": get_tensor("post_attention_layernorm.weight"),
     }
     a = "self_attn."
     for k in (
         ["q_proj"] if c.q_lora_rank is None else ["q_a_proj", "q_b_proj"]
     ) + ["kv_a_proj_with_mqa", "kv_b_proj", "o_proj"]:
-        w[f"attn.{k}.weight"] = g(a + k + ".weight")
+        w[f"attn.{k}.weight"] = get_tensor(a + k + ".weight")
     if c.q_lora_rank is not None:
-        w["attn.q_a_layernorm.weight"] = g(a + "q_a_layernorm.weight")
-    w["attn.kv_a_layernorm.weight"] = g(a + "kv_a_layernorm.weight")
-    if has("mlp.gate_proj.weight"):  # dense layer
+        w["attn.q_a_layernorm.weight"] = get_tensor(a + "q_a_layernorm.weight")
+    w["attn.kv_a_layernorm.weight"] = get_tensor(a + "kv_a_layernorm.weight")
+    if has_tensor("mlp.gate_proj.weight"):  # dense layer
         w.update(
             {
-                "mlp.gate.weight": g("mlp.gate_proj.weight"),
-                "mlp.up.weight": g("mlp.up_proj.weight"),
-                "mlp.down.weight": g("mlp.down_proj.weight"),
+                "mlp.gate.weight": get_tensor("mlp.gate_proj.weight"),
+                "mlp.up.weight": get_tensor("mlp.up_proj.weight"),
+                "mlp.down.weight": get_tensor("mlp.down_proj.weight"),
             }
         )
         return w
-    w["mlp.gate.weight"] = g("mlp.gate.weight")
-    w["mlp.e_score_correction_bias"] = g("mlp.gate.e_score_correction_bias")
+    w["mlp.gate.weight"] = get_tensor("mlp.gate.weight")
+    w["mlp.e_score_correction_bias"] = get_tensor(
+        "mlp.gate.e_score_correction_bias"
+    )
     f = c.moe_ffn_dim
-    if has("mlp.experts.gate_up_proj"):
+    if has_tensor("mlp.experts.gate_up_proj"):
         gu, dn = (
-            g("mlp.experts.gate_up_proj"),
-            g("mlp.experts.down_proj"),
+            get_tensor("mlp.experts.gate_up_proj"),
+            get_tensor("mlp.experts.down_proj"),
         )  # (E, 2f, d), (E, d, f)
         w["mlp.w_gate"] = np.transpose(gu[:, :f, :], (0, 2, 1))
         w["mlp.w_up"] = np.transpose(gu[:, f:, :], (0, 2, 1))
@@ -246,22 +264,32 @@ def hf_layer_weights(sd, c: MoEConfig, prefix=""):
     else:
         E = c.n_experts
         w["mlp.w_gate"] = np.stack(
-            [g(f"mlp.experts.{e}.gate_proj.weight").T for e in range(E)]
+            [
+                get_tensor(f"mlp.experts.{e}.gate_proj.weight").T
+                for e in range(E)
+            ]
         )
         w["mlp.w_up"] = np.stack(
-            [g(f"mlp.experts.{e}.up_proj.weight").T for e in range(E)]
+            [get_tensor(f"mlp.experts.{e}.up_proj.weight").T for e in range(E)]
         )
         w["mlp.w_down"] = np.stack(
-            [g(f"mlp.experts.{e}.down_proj.weight").T for e in range(E)]
+            [
+                get_tensor(f"mlp.experts.{e}.down_proj.weight").T
+                for e in range(E)
+            ]
         )
-    w["mlp.shared_gate.weight"] = g("mlp.shared_experts.gate_proj.weight")
-    w["mlp.shared_up.weight"] = g("mlp.shared_experts.up_proj.weight")
-    w["mlp.shared_down.weight"] = g("mlp.shared_experts.down_proj.weight")
+    w["mlp.shared_gate.weight"] = get_tensor(
+        "mlp.shared_experts.gate_proj.weight"
+    )
+    w["mlp.shared_up.weight"] = get_tensor("mlp.shared_experts.up_proj.weight")
+    w["mlp.shared_down.weight"] = get_tensor(
+        "mlp.shared_experts.down_proj.weight"
+    )
     return w
 
 
 def hf_config(c: MoEConfig, n_layers=None):
-    """A transformers DeepseekV3Config with c's dimensions (for reference runs)."""
+    """Build a transformers ``DeepseekV3Config`` with ``c``'s dimensions."""
     from transformers import DeepseekV3Config
 
     kw = dict(
@@ -307,25 +335,29 @@ def hf_config(c: MoEConfig, n_layers=None):
 
 
 def tiny(**overrides):
+    """Return a copy of ``TINY_MOE`` with ``overrides`` applied."""
     return dataclasses.replace(TINY_MOE, **overrides)
 
 
-# Benchmark registry (random weights; real checkpoints go through hf_weights.load_moe_layer). Kimi K2 is not
-# registered: one MoE layer is 16.9 B weights, which does not fit as random float32 parameters here.
-BENCH_OVERRIDES = {}  # e.g. {"routing": "revealed", "topk_method": "argmax"} from benchmark flags
+# Benchmark registry (random weights; real checkpoints go through
+# hf_weights.load_moe_layer). Kimi K2 is not registered: one MoE layer is
+# 16.9 B weights, which does not fit as random float32 parameters here.
+# e.g. {"routing": "revealed", "topk_method": "argmax"} from benchmark flags.
+BENCH_OVERRIDES = {}
 
 
 def _moonlight_stack(n=1):
-    """N == 1: one MoE layer (layer 1). n > 1: layers 0..n-1 of the real model (layer 0 is dense)."""
+    """Build 1 MoE layer (layer 1) for n == 1, or layers 0..n-1 for n > 1."""
     c = dataclasses.replace(MOONLIGHT_16B, expert_chunk=16, **BENCH_OVERRIDES)
     if n == 1:
         return nn.Sequential(MoEBlock(c, layer=1))
     return nn.Sequential(*[MoEBlock(c, layer=i) for i in range(n)])
 
 
-# Layer composition of the registered models: Moonlight-16B-A3B has 27 layers, 1 dense (layer 0,
-# first_k_dense = 1) + 26 MoE. One measured block is an MoE layer, so extrapolated totals cover
-# the 26 MoE layers; `<model>_full` runs all 27 layers.
+# Layer composition of the registered models: Moonlight-16B-A3B has 27 layers,
+# 1 dense (layer 0, first_k_dense = 1) + 26 MoE. One measured block is an MoE
+# layer, so extrapolated totals cover the 26 MoE layers; `<model>_full` runs all
+# 27 layers.
 LAYER_PLAN = {
     "moonlight_moe": {
         "n_layers": MOONLIGHT_16B.n_layers,
@@ -336,6 +368,7 @@ LAYER_PLAN = {
 
 
 def register(blocks):
+    """Register MoE blocks in the benchmark block registry."""
     blocks["moonlight_moe"] = (
         _moonlight_stack,
         2048,

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+"""Private BERT model implementations for PriX."""
 
 import jax
 import jax.numpy as jnp
@@ -8,7 +9,7 @@ import prix.nn as nn
 
 
 def _keep_mask(attention_mask):
-    """Converts a 1D/2D binary padding mask or 4D mask into a boolean keep-mask (B, 1, 1, T)."""
+    """Convert a 1D/2D/4D attention mask into a boolean keep-mask."""
     if attention_mask is None:
         return None
     am = jnp.asarray(attention_mask)
@@ -24,6 +25,8 @@ def _keep_mask(attention_mask):
 
 
 class BertEmbeddings(nn.Module):
+    """Word, position, and token-type embeddings with LayerNorm."""
+
     def __init__(self, vocab_size, emb_size, max_seq_length, eps=1e-12):
         super().__init__()
         self.word_embeddings = nn.Embedding(vocab_size, emb_size)
@@ -32,6 +35,7 @@ class BertEmbeddings(nn.Module):
         self.LayerNorm = nn.LayerNorm(emb_size, eps=eps)
 
     def compute_raw_embeddings(self, input_ids, token_type_ids=None):
+        """Sum word, position, and token-type embeddings before LayerNorm."""
         seq_len = input_ids.shape[1]
         if token_type_ids is None:
             if isinstance(input_ids, prix.Array):
@@ -44,12 +48,15 @@ class BertEmbeddings(nn.Module):
         return word_emb + pos_emb + type_emb
 
     def forward(self, input_ids, token_type_ids=None):
+        """Compute normalized BERT token embeddings."""
         emb = self.compute_raw_embeddings(input_ids, token_type_ids)
         emb = self.LayerNorm(emb)
         return emb
 
 
 class BertSelfAttention(nn.Module):
+    """Multi-head bidirectional self-attention for BERT."""
+
     def __init__(self, emb_size, n_heads):
         super().__init__()
         self.n_heads = n_heads
@@ -65,6 +72,7 @@ class BertSelfAttention(nn.Module):
         return jnp.swapaxes(jnp.reshape(x, shape), 1, 2)
 
     def forward(self, emb, attention_mask=None):
+        """Compute multi-head self-attention over ``emb``."""
         B, T, C = emb.shape
         q = self._split_heads(self.query(emb), B, T)
         k = self._split_heads(self.key(emb), B, T)
@@ -88,12 +96,15 @@ class BertSelfAttention(nn.Module):
 
 
 class BertSelfOutput(nn.Module):
+    """Output projection, residual connection, and LayerNorm for attention."""
+
     def __init__(self, emb_size, eps=1e-12):
         super().__init__()
         self.dense = nn.Linear(emb_size, emb_size)
         self.LayerNorm = nn.LayerNorm(emb_size, eps=eps)
 
     def forward(self, emb_rich, emb):
+        """Project attention output and apply residual LayerNorm."""
         x = self.dense(emb_rich)
         x = x + emb
         out = self.LayerNorm(x)
@@ -101,36 +112,45 @@ class BertSelfOutput(nn.Module):
 
 
 class BertAttention(nn.Module):
+    """BERT self-attention sublayer with output projection and LayerNorm."""
+
     def __init__(self, emb_size, n_heads, eps=1e-12):
         super().__init__()
         self.self = BertSelfAttention(emb_size, n_heads)
         self.output = BertSelfOutput(emb_size, eps=eps)
 
     def forward(self, emb, attention_mask=None):
+        """Run self-attention and output residual normalization."""
         emb_rich = self.self(emb, attention_mask=attention_mask)
         out = self.output(emb_rich, emb)
         return out
 
 
 class BertIntermediate(nn.Module):
+    """Intermediate expansion linear + GELU layer in BERT FFN."""
+
     def __init__(self, emb_size):
         super().__init__()
         self.dense = nn.Linear(emb_size, 4 * emb_size)
         self.gelu = nn.GELU()
 
     def forward(self, att_out):
+        """Expand hidden states and apply GELU."""
         x = self.dense(att_out)
         out = self.gelu(x)
         return out
 
 
 class BertOutput(nn.Module):
+    """Output projection, residual connection, and LayerNorm for BERT FFN."""
+
     def __init__(self, emb_size, eps=1e-12):
         super().__init__()
         self.dense = nn.Linear(4 * emb_size, emb_size)
         self.LayerNorm = nn.LayerNorm(emb_size, eps=eps)
 
     def forward(self, intermediate_out, att_out):
+        """Project intermediate states and apply residual LayerNorm."""
         x = self.dense(intermediate_out)
         x = x + att_out
         out = self.LayerNorm(x)
@@ -138,6 +158,8 @@ class BertOutput(nn.Module):
 
 
 class BertLayer(nn.Module):
+    """Single BERT Transformer encoder layer."""
+
     def __init__(self, emb_size, n_heads, eps=1e-12):
         super().__init__()
         self.attention = BertAttention(emb_size, n_heads, eps=eps)
@@ -145,6 +167,7 @@ class BertLayer(nn.Module):
         self.output = BertOutput(emb_size, eps=eps)
 
     def forward(self, emb, attention_mask=None):
+        """Run attention and feed-forward sublayers."""
         att_out = self.attention(emb, attention_mask=attention_mask)
         intermediate_out = self.intermediate(att_out)
         out = self.output(intermediate_out, att_out)
@@ -152,6 +175,8 @@ class BertLayer(nn.Module):
 
 
 class BertEncoder(nn.Module):
+    """Stack of BERT Transformer encoder layers."""
+
     def __init__(self, emb_size, n_heads, n_layers, eps=1e-12):
         super().__init__()
         self.layer = nn.ModuleList(
@@ -159,6 +184,7 @@ class BertEncoder(nn.Module):
         )
 
     def forward(self, x, attention_mask=None, return_hidden_states=False):
+        """Run all encoder layers and optionally return intermediate states."""
         hidden_states = []
         for layer in self.layer:
             x = layer(x, attention_mask=attention_mask)
@@ -170,12 +196,15 @@ class BertEncoder(nn.Module):
 
 
 class BertPooler(nn.Module):
+    """CLS token pooling layer with linear projection and tanh."""
+
     def __init__(self, emb_size):
         super().__init__()
         self.dense = nn.Linear(emb_size, emb_size)
         self.tanh = nn.Tanh()
 
     def forward(self, encoder_out):
+        """Pool the first token representation."""
         pool_first_token = encoder_out[:, 0]
         out = self.dense(pool_first_token)
         out = self.tanh(out)
@@ -183,6 +212,8 @@ class BertPooler(nn.Module):
 
 
 class BertModel(nn.Module):
+    """BERT encoder model with optional embeddings and pooler."""
+
     def __init__(
         self,
         vocab_size,
@@ -206,7 +237,7 @@ class BertModel(nn.Module):
     def forward_from_embeddings(
         self, raw_embeddings, attention_mask=None, return_hidden_states=False
     ):
-        """Runs embeddings.LayerNorm + all encoder layers + pooler from pre-summed embeddings."""
+        """Run embedding LayerNorm, encoder, and pooler from raw embeddings."""
         emb = (
             self.embeddings.LayerNorm(raw_embeddings)
             if self.full
@@ -234,6 +265,7 @@ class BertModel(nn.Module):
         attention_mask=None,
         return_hidden_states=False,
     ):
+        """Run BERT embeddings, encoder, and optional pooler."""
         emb = (
             self.embeddings(input_ids, token_type_ids)
             if self.full
@@ -256,6 +288,8 @@ class BertModel(nn.Module):
 
 
 class BertForSequenceClassification(nn.Module):
+    """BERT model with a sequence classification linear head."""
+
     def __init__(
         self,
         vocab_size,
@@ -274,6 +308,7 @@ class BertForSequenceClassification(nn.Module):
         self.classifier = nn.Linear(emb_size, num_labels)
 
     def compute_raw_embeddings(self, input_ids, token_type_ids=None):
+        """Compute pre-LayerNorm summed token, position, and type embeddings."""
         return self.bert.embeddings.compute_raw_embeddings(
             input_ids, token_type_ids=token_type_ids
         )
@@ -281,6 +316,7 @@ class BertForSequenceClassification(nn.Module):
     def forward_from_embeddings(
         self, raw_embeddings, attention_mask=None, return_hidden_states=False
     ):
+        """Classify from pre-summed raw embeddings."""
         res = self.bert.forward_from_embeddings(
             raw_embeddings,
             attention_mask=attention_mask,
@@ -298,6 +334,8 @@ class BertForSequenceClassification(nn.Module):
         attention_mask=None,
         return_hidden_states=False,
     ):
+        """Compute classification logits from token IDs or raw embeddings."""
+        """Run BERT embeddings, encoder, and optional pooler."""
         if getattr(input_ids, "ndim", 2) == 3:
             return self.forward_from_embeddings(
                 input_ids,
@@ -317,6 +355,8 @@ class BertForSequenceClassification(nn.Module):
 
 
 class BertTiny(BertModel):
+    """BERT-tiny configuration (2 layers, 128 hidden size)."""
+
     def __init__(self, seq_len, full=True):
         super().__init__(
             emb_size=128,
@@ -329,6 +369,8 @@ class BertTiny(BertModel):
 
 
 class BertBase(BertModel):
+    """BERT-base configuration (12 layers, 768 hidden size)."""
+
     def __init__(self, seq_len, full=True):
         super().__init__(
             emb_size=768,
@@ -341,6 +383,8 @@ class BertBase(BertModel):
 
 
 class BertLarge(BertModel):
+    """BERT-large configuration (24 layers, 1024 hidden size)."""
+
     def __init__(self, seq_len, full=True):
         super().__init__(
             emb_size=1024,
@@ -353,6 +397,8 @@ class BertLarge(BertModel):
 
 
 class BertTinyForSequenceClassification(BertForSequenceClassification):
+    """BERT-tiny sequence classification model."""
+
     def __init__(self, vocab_size=30522, seq_len=512, num_labels=2, eps=1e-12):
         super().__init__(
             vocab_size=vocab_size,
@@ -366,6 +412,8 @@ class BertTinyForSequenceClassification(BertForSequenceClassification):
 
 
 class BertBaseForSequenceClassification(BertForSequenceClassification):
+    """BERT-base sequence classification model."""
+
     def __init__(self, vocab_size=30522, seq_len=512, num_labels=2, eps=1e-12):
         super().__init__(
             vocab_size=vocab_size,
@@ -379,6 +427,8 @@ class BertBaseForSequenceClassification(BertForSequenceClassification):
 
 
 class BertLargeForSequenceClassification(BertForSequenceClassification):
+    """BERT-large sequence classification model."""
+
     def __init__(self, vocab_size=28996, seq_len=512, num_labels=2, eps=1e-12):
         super().__init__(
             vocab_size=vocab_size,

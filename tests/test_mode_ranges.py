@@ -6,9 +6,10 @@
 # LICENSE file in the root directory of this source tree.
 
 """
-Every nonlinearity in every mode, on the input range the docs promise it is accurate on
-(docs/modes_and_configuration.md, section 5). Catches silent regressions and docs/code drift:
-if a function is wrong inside its documented range, either the code or the docs must change.
+Every nonlinearity in every mode, on the input range the docs promise it is
+accurate on (docs/modes_and_configuration.md, section 5). Catches silent
+regressions and docs/code drift: if a function is wrong inside its documented
+range, either the code or the docs must change.
 """
 
 import functools
@@ -16,13 +17,14 @@ import math
 import os
 import unittest
 
-# Heavy matrix tests run in the full CI job (PRIX_SLOW_TESTS=1) and locally by default.
+import numpy as np
+
+# Heavy matrix tests run in the full CI job (PRIX_SLOW_TESTS=1) and locally
+# by default.
 slow = unittest.skipIf(
     os.environ.get("PRIX_SLOW_TESTS", "1") == "0",
     "slow test (PRIX_SLOW_TESTS=0)",
 )
-
-import numpy as np
 
 MODES = (
     "default",
@@ -64,7 +66,7 @@ FUNCS = {
     "relu": (lambda a: a.relu(), lambda x: np.maximum(x, 0), (-8.0, 8.0)),
 }
 
-# Documented range restrictions ("Known limits" in the docs): mode -> {function: grid}
+# Documented range restrictions ("Known limits" in the docs): mode -> {fn: grid}
 RANGES = {
     "sigma": {},  # f = 12, 50-bit comparisons; same float rsqrt
     "sigma_ext": {},  # SIGMA's 13-bit float rsqrt covers every positive input
@@ -97,8 +99,9 @@ RANGES = {
     },
 }
 
-# Worst-case absolute error allowed per function inside its range; looser per mode where the docs
-# state a coarser approximation (curl exp near 0, poly fits within ~0.02, shaft Fourier ringing).
+# Worst-case absolute error allowed per function inside its range; looser per
+# mode where the docs state a coarser approximation (curl exp near 0, poly
+# fits within ~0.02, shaft Fourier ringing).
 TOL = {
     "exp": 0.02,
     "log": 0.05,
@@ -150,7 +153,8 @@ MODE_TOL = {
     "crypten_ext": {"erf": 0.05, "gelu": 0.05, "log": 0.05},
 }
 
-# Input std of the LayerNorm check. Curl's published inv_sqrt table stops at 2, so row variances must stay below it.
+# Input std of the LayerNorm check. Curl's published inv_sqrt table stops at 2,
+# so row variances must stay below it.
 LN_STD = {"curl": 0.5}
 SOFTMAX_TOL = {
     "curl": 0.15
@@ -202,7 +206,8 @@ class TestModeRanges(unittest.TestCase):
             tol = MODE_TOL.get(mode, {}).get(name, TOL[name])
             if not err <= tol:
                 bad.append(
-                    f"{name}: worst error {err:.3g} > {tol} on [{x[0]:.3g}, {x[-1]:.3g}]"
+                    f"{name}: worst error {err:.3g} > {tol} "
+                    f"on [{x[0]:.3g}, {x[-1]:.3g}]"
                 )
         got, s = res["softmax"]
         e = np.exp(s - s.max(-1, keepdims=True))

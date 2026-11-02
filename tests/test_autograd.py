@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""prix.autograd: every backward rule against jax.grad on the plaintext function."""
+"""prix.autograd: every backward rule against jax.grad on the plaintext."""
 
 import functools
 import unittest
@@ -279,8 +279,9 @@ def _party(names):
         c = rng.uniform(-1, 1, size=np.shape(y.share)).astype(np.float32)
         loss = (y * c).sum()
         loss.backward()
-        # The JAX reference is computed here, in the party process: initializing JAX in the
-        # test runner would make later fork-based tests deadlock.
+        # The JAX reference is computed here, in the party process:
+        # initializing JAX in the test runner would make later fork-based
+        # tests deadlock.
         out[name] = (
             [np.asarray(a.grad.reconstruct()) for a in arrs],
             _reference(name),
@@ -339,7 +340,7 @@ class TestAutograd(unittest.TestCase):
         for name in names:
             tol = CASES[name][3] * scale
             grads, refs = got[name]
-            for i, (g, r) in enumerate(zip(grads, refs)):
+            for i, (g, r) in enumerate(zip(grads, refs, strict=True)):
                 np.testing.assert_allclose(
                     g,
                     r,

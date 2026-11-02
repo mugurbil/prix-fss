@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""prix.preprocessing: record & replay of correlated randomness (offline / online split)."""
+"""prix.preprocessing: record & replay of correlated randomness."""
 
 import functools
 import os
@@ -66,7 +66,7 @@ _TOL = {
 
 
 def _replay_party(fused):
-    from prix import provider as P
+    from prix import provider as prov
     import prix.preprocessing as pp
 
     if fused == "mixed":  # party 0 fused on-device kernels, party 1 host path
@@ -77,7 +77,7 @@ def _replay_party(fused):
 
     # Spy on every source of correlated randomness.
     calls = {"offsets": 0, "ttp": 0, "fused_replay": 0}
-    orig_offsets, orig_fr = P._get_prng_offsets, pp._fused_replay
+    orig_offsets, orig_fr = prov._get_prng_offsets, pp._fused_replay
 
     def offsets(*a, **k):
         calls["offsets"] += 1
@@ -87,10 +87,11 @@ def _replay_party(fused):
         calls["fused_replay"] += 1
         return orig_fr(*a, **k)
 
-    P._get_prng_offsets, pp._fused_replay = offsets, fused_replay
-    # prev/next also mask public constants (input sharing) and the local generator serves the
-    # online protocol's own randomness (argmax tie-breaking), both online by design; dealer
-    # material comes from _get_prng_offsets, the global generator (FSS keys) and the TTP.
+    prov._get_prng_offsets, pp._fused_replay = offsets, fused_replay
+    # prev/next also mask public constants (input sharing) and the local
+    # generator serves the online protocol's own randomness (argmax
+    # tie-breaking), both online by design; dealer material comes from
+    # _get_prng_offsets, the global generator (FSS keys) and the TTP.
     gens = [prix.generators.get("global")]
     gen_calls = []
     for g in gens:
@@ -100,8 +101,8 @@ def _replay_party(fused):
                 lambda o: lambda *a, **k: (gen_calls.append(1), o(*a, **k))[1]
             )(orig)
     ttp = None
-    if type(P.get_default_provider()).__name__ == "TrustedThirdParty":
-        ttp = P.TTPClient.get()
+    if type(prov.get_default_provider()).__name__ == "TrustedThirdParty":
+        ttp = prov.TTPClient.get()
         orig_req = ttp.ttp_request
         ttp.ttp_request = lambda *a, **k: (
             calls.__setitem__("ttp", calls["ttp"] + 1),
@@ -114,23 +115,24 @@ def _replay_party(fused):
         del gen_calls[:]
         executed = []
 
-        class _Innermost:  # sees only requests that the replayer passes on to the provider
+        class _Innermost:
+            # Sees only requests that the replayer passes on to the provider.
             def call(self, provider, name, call, *a, **k):
                 executed.append(name)
                 return call(*a, **k)
 
         with pp.replay(pre):
             inner = _Innermost()
-            P.push_interceptor(inner)
+            prov.push_interceptor(inner)
             try:
                 out = _ops(x, w)
             finally:
-                P.pop_interceptor(inner)
+                prov.pop_interceptor(inner)
         online_gen = (
             calls["offsets"] + calls["ttp"] + len(gen_calls) + len(executed)
         )
     finally:
-        P._get_prng_offsets, pp._fused_replay = orig_offsets, orig_fr
+        prov._get_prng_offsets, pp._fused_replay = orig_offsets, orig_fr
         os.environ.pop("PRIX_FUSED_KERNELS", None)
         if ttp is not None:
             ttp.ttp_request = orig_req
@@ -146,8 +148,9 @@ def _replay_party(fused):
     )
 
 
-# The simulated dealer (TFP), an explicit opt-in: the fused randomness kernels and plaintext-weight
-# linear triples are TFP features (the default provider is the TTP).
+# The simulated dealer (TFP), an explicit opt-in: the fused randomness kernels
+# and plaintext-weight linear triples are TFP features (the default provider
+# is the TTP).
 SIM = {"mpc.provider": "TFP", "mpc.simulated_dealer": True}
 
 
@@ -247,9 +250,10 @@ def _strict_party():
 
     prov = get_default_provider()
     w0 = jnp.arange(32, dtype=jnp.int64).reshape(8, 4)
-    req = lambda w: prov.generate_linear_triple(
-        (2, 8), (8, 4), "matmul", _w_plain=w
-    )
+
+    def req(w):
+        return prov.generate_linear_triple((2, 8), (8, 4), "matmul", _w_plain=w)
+
     pre = pp.record(req, w0)
     with pp.replay(pre):
         req(w0)
@@ -288,7 +292,7 @@ class TestPreprocessingStrict(unittest.TestCase):
 
 
 def _square_generic_party():
-    # Fused kernels off: `_square` mutates the provider's returned Arrays (`r2.share = ...`).
+    # Fused kernels off: `_square` mutates the provider's returned Arrays.
     import prix.preprocessing as pp
 
     os.environ["PRIX_FUSED_KERNELS"] = "0"
@@ -338,7 +342,7 @@ class TestOfflineOnline(unittest.TestCase):
             prix.cfg.load_config("default")
             r = prix.run(_offline_online_party, world_size=2, timeout=600)
         self.assertEqual(r["shape"], (4, 8))
-        for off, on in zip(r["off"], r["on"]):
+        for off, on in zip(r["off"], r["on"], strict=True):
             self.assertEqual(off[1], on[1])  # same online protocol: same rounds
             self.assertAlmostEqual(off[2], on[2], places=6)  # and bytes
             self.assertLess(

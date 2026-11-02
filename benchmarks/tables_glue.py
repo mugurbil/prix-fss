@@ -5,20 +5,25 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""LaTeX table bodies for the merged GLUE results (merge_glue_shards.py output; audit 2027 study 2).
+"""LaTeX table bodies for the merged GLUE results.
 
-  render(results, allow_insecure_prg=False, variants=None, label_map=None) -> str
-      one row per (task, preset): n, accuracy [Wilson 95% CI], agreement [CI], exact McNemar p,
-      final-layer hidden-state NMAE (layer_nmae_all[-1], else the first-batch layer_nmae[-1]);
-      plus a plaintext fp32 row per task.
-  layer_drift(results, variants=None) -> {tag: {variant: {layer_nmae_all, layer_bias_all, layer_cls_mae, ...}}}
+Consumes `merge_glue_shards.py` output (audit 2027 study 2).
+
+  render(results, allow_insecure_prg=False, variants=None, label_map=None)
+      -> str
+      one row per (task, preset): n, accuracy [Wilson 95% CI], agreement [CI],
+      exact McNemar p, final-layer hidden-state NMAE (layer_nmae_all[-1], else
+      the first-batch layer_nmae[-1]); plus a plaintext fp32 row per task.
+  layer_drift(results, variants=None)
+      -> {tag: {variant: {layer_nmae_all, layer_bias_all, layer_cls_mae, ...}}}
       per-layer drift series for a figure (e.g. plot_paper.fig_layer_drift).
   render_layer_drift(results, layers=None, ...) -> str
       LaTeX table body: NMAE (and signed bias) per preset at selected layers.
 
-Both renderers call provenance.assert_consistent over the per-variant `_env`s: one code version per
-table, one cfg hash per preset, and a cryptographic PRG unless allow_insecure_prg=True.
-`results` is a path to the merged JSON or the loaded dict. make_tables.py imports this module.
+Both renderers call provenance.assert_consistent over the per-variant `_env`s:
+one code version per table, one cfg hash per preset, and a cryptographic PRG
+unless allow_insecure_prg=True. `results` is a path to the merged JSON or the
+loaded dict. make_tables.py imports this module.
 """
 
 import json
@@ -69,7 +74,7 @@ def _envs(doc, variants=None):
 
 
 def check_provenance(doc, table, allow_insecure_prg=False, variants=None):
-    """Row key = preset (a preset's resolved config does not depend on the task)."""
+    """Assert provenance consistency across presets in a GLUE result doc."""
     entries = [
         (v.split("#")[0], r.get("_env") or {})
         for _, v, r in _envs(doc, variants)
@@ -111,6 +116,7 @@ def _sci(x):
 
 
 def final_nmae(r):
+    """Return the final-layer normalized MAE from a variant result dict."""
     for k in ("layer_nmae_all", "layer_nmae"):
         if r.get(k):
             return r[k][-1]
@@ -124,7 +130,7 @@ def render(
     label_map=None,
     task_labels=None,
 ):
-    """LaTeX table body (rows end with \\\\; no tabular environment)."""
+    r"""Render LaTeX table body (rows end with \\; no tabular environment)."""
     doc = _load(results)
     check_provenance(
         doc, "glue", allow_insecure_prg=allow_insecure_prg, variants=variants
@@ -150,7 +156,9 @@ def render(
         pt = e.get("plaintext") or {}
         if e.get("kind") != "vit":
             lines.append(
-                f"{task}{sub} & FP32 plaintext & {n} & {_pct(pt.get('acc'))}{_ci(pt.get('acc_ci95'))} & 100.0 & -- & -- \\\\"
+                f"{task}{sub} & FP32 plaintext & {n} & "
+                f"{_pct(pt.get('acc'))}{_ci(pt.get('acc_ci95'))} & "
+                f"100.0 & -- & -- \\\\"
             )
         order = [
             v for v in (variants or list(e["variants"])) if v in e["variants"]
@@ -159,14 +167,19 @@ def render(
             r = e["variants"][v]
             if "error" in r:
                 lines.append(
-                    f"{task}{sub} & {vl.get(v, v)} & {n} & \\multicolumn{{4}}{{c}}{{error}} \\\\"
+                    f"{task}{sub} & {vl.get(v, v)} & {n} & "
+                    f"\\multicolumn{{4}}{{c}}{{error}} \\\\"
                 )
                 continue
             acc = r.get("task_acc")
+            acc_ci = _ci(r.get("task_acc_ci95")) if acc is not None else ""
+            agr_ci = _ci(r.get("agreement_ci95"))
             lines.append(
-                f"{task}{sub} & {vl.get(v.split('#')[0], v)} & {r.get('n_samples', n)} & "
-                f"{_pct(acc)}{_ci(r.get('task_acc_ci95')) if acc is not None else ''} & "
-                f"{_pct(r.get('agreement'))}{_ci(r.get('agreement_ci95'))} & {_p(r.get('mcnemar_p'))} & "
+                f"{task}{sub} & {vl.get(v.split('#')[0], v)} & "
+                f"{r.get('n_samples', n)} & "
+                f"{_pct(acc)}{acc_ci} & "
+                f"{_pct(r.get('agreement'))}{agr_ci} & "
+                f"{_p(r.get('mcnemar_p'))} & "
                 f"{_sci(final_nmae(r))} \\\\"
             )
         lines.append("\\midrule")
@@ -176,7 +189,7 @@ def render(
 
 
 def layer_drift(results, variants=None, allow_insecure_prg=True):
-    """{tag: {variant: {"layer_nmae_all", "layer_bias_all", "layer_mae_all", "layer_cls_mae", "layer_cls_nmae"}}}."""
+    """Extract per-layer drift series by tag and variant."""
     doc = _load(results)
     if not allow_insecure_prg:
         check_provenance(
@@ -208,7 +221,7 @@ def render_layer_drift(
     label_map=None,
     show_bias=True,
 ):
-    """LaTeX body: per (task, preset) the NMAE (and signed mean error) after the selected layers."""
+    """Render LaTeX body of per-layer NMAE and bias per (task, preset)."""
     doc = _load(results)
     check_provenance(
         doc,

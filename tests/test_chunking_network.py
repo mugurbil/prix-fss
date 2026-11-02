@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Chunked full-domain LUT evaluation (bounded memory) and the `network=` emulation profiles."""
+"""Chunked full-domain LUT evaluation (bounded memory) and network profiles."""
 
 import os
 import time
@@ -17,18 +17,18 @@ import prix
 
 
 def _lut_party(chunk):
-    import prix.fss as F
+    import prix.fss as fss
 
     if chunk:
         os.environ["PRIX_LUT_CHUNK"] = str(chunk)
     calls = []
-    orig = F._map_chunks
+    orig = fss._map_chunks
 
     def spy(fn, n, ch, per_elem, **st):
         calls.append((n, ch))
         return orig(fn, n, ch, per_elem, **st)
 
-    F._map_chunks = spy
+    fss._map_chunks = spy
     xs = (
         np.random.default_rng(0)
         .uniform(0.05, 50, size=(2000,))
@@ -48,10 +48,11 @@ def _rounds_party(k):
     for _ in range(k):
         x.reconstruct()
     elapsed = time.perf_counter() - t0
-    # A barrier over a delayed link does not release both parties at the same instant: the
-    # party whose barrier message arrived first leaves up to one one-way latency earlier, and
-    # the other party's first opening then waits correspondingly less. One party's clock
-    # therefore sees between (k-1) and (k+1) latencies; the mean over both parties is k.
+    # A barrier over a delayed link does not release both parties at the same
+    # instant: the party whose barrier message arrived first leaves up to one
+    # one-way latency earlier, and the other party's first opening then waits
+    # correspondingly less. One party's clock therefore sees between (k-1) and
+    # (k+1) latencies; the mean over both parties is k.
     times = prix.comm.get().all_gather(np.array([elapsed], dtype=np.float64))
     return float(np.mean([float(np.asarray(t).reshape(-1)[0]) for t in times]))
 

@@ -13,28 +13,32 @@ Fission evaluators), augmented with SHAFT (https://github.com/andeskyl/SHAFT,
 NDSS 2025). Both frameworks are benchmarked in five approximation modes:
 
   crypten  - CrypTen's original approximations (Newton-Raphson, limit exp,
-             Taylor erf, ...) with CrypTen truncation  (prix/config/approximations.yaml)
+             Taylor erf, ...) with CrypTen truncation
+             (prix/config/approximations.yaml)
   poly     - PUMA / Nimbus piecewise low-degree polynomials (no LUTs)
-                                                       (prix/config/poly.yaml)
+             (prix/config/poly.yaml)
   shaft    - SHAFT constant-round Fourier-series activations & ODE softmax
-                                                       (prix/config/shaft.yaml)
-  curl     - Curl wavelet look-up tables                (prix/config/curl_ext.yaml)
-  fission  - Fission hybrid plaintext evaluator         (prix/config/fission.yaml)
+             (prix/config/shaft.yaml)
+  curl     - Curl wavelet look-up tables           (prix/config/curl_ext.yaml)
+  fission  - Fission hybrid plaintext evaluator    (prix/config/fission.yaml)
 
 Each mode's YAML is deep-merged on top of the framework's default.yaml (so every
-key exists) and the provider is forced to TFP for both frameworks (PriX: with the explicit
-`mpc.simulated_dealer: true` opt-in). These are cost measurements, NOT secure executions.
+key exists) and the provider is forced to TFP for both frameworks (PriX: with
+the explicit `mpc.simulated_dealer: true` opt-in). These are cost measurements,
+NOT secure executions.
 
-SHAFT baseline (CrypTen side): the shim is FAITHFUL TO UPSTREAM andeskyl/SHAFT, including its
-leak: the Fourier mask t is drawn from [0, period) only and x - t is opened, so every opening
-reveals x to within one period; under upstream's TFP provider rank 0 also generated t and learns
-x exactly (audit 2027 finding #18). PriX's own `shaft` mode masks over the whole ring.
+SHAFT baseline (CrypTen side): the shim is FAITHFUL TO UPSTREAM andeskyl/SHAFT,
+including its leak: the Fourier mask t is drawn from [0, period) only and x - t
+is opened, so every opening reveals x to within one period; under upstream's TFP
+provider rank 0 also generated t and learns x exactly (audit 2027 finding #18).
+PriX's own `shaft` mode masks over the whole ring.
 
-Both frameworks simulate the dealer inline, so their latencies include correlated-randomness
-generation ('crypten', 'prix'). `--prix-online-only` additionally times PriX's online phase alone
-('prix_online'): each repeat first records the run's correlated randomness with
-`prix.preprocessing.record` (offline, untimed) and then times its replay. CrypTen has no
-offline/online split, so speedups over CrypTen use 'prix'; 'prix_online' shows how much of
+Both frameworks simulate the dealer inline, so their latencies include
+correlated-randomness generation ('crypten', 'prix'). `--prix-online-only`
+additionally times PriX's online phase alone ('prix_online'): each repeat first
+records the run's correlated randomness with `prix.preprocessing.record`
+(offline, untimed) and then times its replay. CrypTen has no offline/online
+split, so speedups over CrypTen use 'prix'; 'prix_online' shows how much of
 PriX's latency a real offline phase would remove.
 """
 
@@ -62,8 +66,8 @@ MODES = [
 ]
 MODE_KEYS = [m[0] for m in MODES]
 SHAFT_SHIM_LABEL = (
-    "SHAFT shim faithful to upstream andeskyl/SHAFT: leaks x to within one period "
-    "(TFP: rank 0 learns x); not a secure execution"
+    "SHAFT shim faithful to upstream andeskyl/SHAFT: leaks x to within one "
+    "period (TFP: rank 0 learns x); not a secure execution"
 )
 
 FRAMEWORK_LABELS = {
@@ -78,11 +82,13 @@ FRAMEWORK_LABELS = {
 
 
 class AttrDict(dict):
+    """Dictionary with attribute-style item access."""
+
     def __getattr__(self, key):
         try:
             return self[key]
-        except KeyError:
-            raise AttributeError(key)
+        except KeyError as err:
+            raise AttributeError(key) from err
 
     def __setattr__(self, key, value):
         self[key] = value
@@ -98,12 +104,15 @@ def _bench_fn(
     return_samples=False,
     prepare=None,
 ):
-    """Median wall time (ms) over `repeats` runs. If `comm_get` is given, also returns the median
-    per-run communication statistics recorded by the communicator: time spent inside
-    communication calls (ms, includes waiting for the peer), rounds, and bytes sent.
+    """Return median wall time (ms) over `repeats` runs.
 
-    `prepare`, if given, is called untimed before every run and returns a context manager that
-    the run executes in (PriX online-only: record the randomness, then replay it).
+    If `comm_get` is given, also returns the median per-run communication
+    statistics recorded by the communicator: time spent inside communication
+    calls (ms, includes waiting for the peer), rounds, and bytes sent.
+
+    `prepare`, if given, is called untimed before every run and returns a
+    context manager that the run executes in (PriX online-only: record the
+    randomness, then replay it).
     """
     import contextlib
 
@@ -229,14 +238,15 @@ def _save_part(path, data):
 def _load_part(path):
     if not os.path.exists(path):
         raise RuntimeError(
-            f"benchmark run produced no results ({path}); see the worker errors above"
+            f"benchmark run produced no results ({path}); "
+            "see the worker errors above"
         )
     with open(path) as f:
         return json.load(f)
 
 
 def _fresh_part(path):
-    """Removes a leftover part file so a crashed run can't be mistaken for a successful one."""
+    """Remove leftover part files so crashed runs aren't seen as valid."""
     if os.path.exists(path):
         os.remove(path)
     return path
@@ -266,7 +276,7 @@ def _shared_keys(src, ref):
 
 
 def _config_dir(root):
-    """PriX keeps its presets in prix/config; a jimouris/curl checkout keeps them in configs."""
+    """Return preset config directory (prix/config or configs)."""
     pkg = os.path.join(root, "prix", "config")
     return pkg if os.path.isdir(pkg) else os.path.join(root, "configs")
 
@@ -277,7 +287,7 @@ def _merged_config(root, cfg_name, tmp_dir, tag, fallback_root=None):
 
     with open(os.path.join(_config_dir(root), "default.yaml")) as f:
         base = yaml.safe_load(f)
-    # The CrypTen-side repository has no curl_ext.yaml: its curl.yaml is the counterpart.
+    # CrypTen-side repo has no curl_ext.yaml; curl.yaml is the counterpart.
     root_name = (
         "curl.yaml"
         if fallback_root is not None and cfg_name == "curl_ext.yaml"
@@ -290,8 +300,9 @@ def _merged_config(root, cfg_name, tmp_dir, tag, fallback_root=None):
         mode = yaml.safe_load(f)
     merged = _deep_merge(base, mode)
     if fallback_root is not None:
-        # CrypTen side: use PriX's value for every setting both merged configs define, so the
-        # two frameworks run with identical parameters (configuration only; no code changes).
+        # CrypTen side: use PriX's value for every setting both merged configs
+        # define, so both frameworks run with identical parameters (config
+        # only; no code changes).
         with open(
             os.path.join(_config_dir(fallback_root), "default.yaml")
         ) as f:
@@ -316,7 +327,7 @@ def _merged_config(root, cfg_name, tmp_dir, tag, fallback_root=None):
 
 
 def _patch_crypten_repo(crypten_root):
-    """Apply Python 3.12+/modern JAX/PyTorch compatibility fixes to a cloned jimouris/curl checkout."""
+    """Patch cloned jimouris/curl checkout for Python 3.12+ / JAX / PyTorch."""
     for rel in [
         "curl/mpc/primitives/beaver.py",
         "curl/mpc/primitives/plaintext.py",
@@ -338,7 +349,9 @@ def _patch_crypten_repo(crypten_root):
         )
         replacement = (
             "    try:\n"
-            "        from torch.onnx._internal.registration import registry  # noqa\n"
+            "        from torch.onnx._internal.registration import (\n"
+            "            registry,  # noqa\n"
+            "        )\n"
             "    except ImportError:\n"
             "        registry = None"
         )
@@ -364,10 +377,14 @@ def _patch_crypten_repo(crypten_root):
         txt = open(init_p).read()
         if 'logging.getLogger("jax._src.xla_bridge")' not in txt:
             txt = (
-                'import logging\nlogging.getLogger("jax._src.xla_bridge").setLevel(logging.CRITICAL)\n'
-                + txt
+                "import logging\n"
+                'logging.getLogger("jax._src.xla_bridge")'
+                ".setLevel(logging.CRITICAL)\n" + txt
             )
-        target = "            generators[key][device] = torch.Generator(device=torch.device(device))"
+        target = (
+            "            generators[key][device] = "
+            "torch.Generator(device=torch.device(device))"
+        )
         replacement = (
             "            gen = torch.Generator(device=torch.device(device))\n"
             "            generators[key][device] = gen\n"
@@ -393,7 +410,7 @@ def _patch_crypten_repo(crypten_root):
     comm_p = os.path.join(crypten_root, "curl/communicator/communicator.py")
     if os.path.exists(comm_p):
         txt = open(comm_p).read()
-        # Upstream bug: verbose-mode barrier logging passes an extra argument and crashes.
+        # Upstream bug: verbose barrier logging passes an extra arg & crashes.
         if "self._log_communication(0, 1)" in txt:
             open(comm_p, "w").write(
                 txt.replace(
@@ -526,7 +543,7 @@ def _llm_specs():
 def _run_workload(
     a, fw, mod, comm, to_private, sync, no_grad, prepare_for=None
 ):
-    """Runs micro + LLM benchmarks inside one MPC party (config already loaded)."""
+    """Run micro + LLM benchmarks inside one MPC party."""
     rank = comm.get().get_rank()
     barrier = comm.get().barrier
     tag = f"[{FRAMEWORK_LABELS[fw]} | {a['mode']} | {a['device']}]"
@@ -557,7 +574,11 @@ def _run_workload(
             extra = ""
             if stats is not None:
                 out["comm"][section][name] = stats
-                extra = f"  [comm {stats['comm_ms']:.2f} ms, {stats['rounds']:.0f} rounds, {stats['bytes'] / 1e6:.2f} MB]"
+                extra = (
+                    f"  [comm {stats['comm_ms']:.2f} ms, "
+                    f"{stats['rounds']:.0f} rounds, "
+                    f"{stats['bytes'] / 1e6:.2f} MB]"
+                )
             print(f"{tag} {name}: {ms:.2f} ms{extra}", flush=True)
             out[section][name] = ms
             out["samples"][section][name] = samples
@@ -582,7 +603,13 @@ def _run_workload(
                 .astype(np.float32)
             )
             x = to_private(x_np)
-            bench("llm", label, lambda: m(x), a["llm_warmup"], a["llm_repeats"])
+            bench(
+                "llm",
+                label,
+                lambda m=m, x=x: m(x),
+                a["llm_warmup"],
+                a["llm_repeats"],
+            )
 
     if rank == 0:
         _save_part(a["out_path"], out)
@@ -592,9 +619,11 @@ def _run_workload(
 # PriX
 # ============================================================================
 def _install_gloo_transport(rendezvous):
-    """Transport ablation: route PriX's 2-party all_reduce through torch.distributed/gloo over
-    loopback TCP (the transport CrypTen uses) instead of the shared-memory ring buffer.
-    Everything else in PriX (compiled kernels, batching, host staging) is unchanged.
+    """Route PriX 2-party all_reduce through torch.distributed/gloo.
+
+    Uses loopback TCP (the transport CrypTen uses) instead of the shared-memory
+    ring buffer. Everything else in PriX (compiled kernels, batching, host
+    staging) is unchanged.
     """
     import torch
     import torch.distributed as dist
@@ -703,6 +732,7 @@ def run_prix(
     transport="tcp",
     online_only=False,
 ):
+    """Run PriX benchmark modes in 2-party multiprocess mode."""
     sys.path.insert(0, prix_root)
     from prix.launcher import MultiProcessLauncher
 
@@ -711,11 +741,9 @@ def run_prix(
         if key not in modes:
             continue
         cfg_path = _merged_config(prix_root, cfg_name, tmp_dir, "prix")
+        suffix = "_online" if online_only else ""
         part = _fresh_part(
-            os.path.join(
-                tmp_dir,
-                f"_prix_{transport}{'_online' if online_only else ''}_{key}.json",
-            )
+            os.path.join(tmp_dir, f"_prix_{transport}{suffix}_{key}.json")
         )
         args = AttrDict(
             config_path=cfg_path,
@@ -735,7 +763,7 @@ def run_prix(
             _prix_worker,
             args,
             cfg_file=cfg_path,
-            # 'gloo' patches the shared-memory communicator's all_reduce (ablation only).
+            # 'gloo' patches the shared-memory all_reduce (ablation only).
             transport="tcp" if transport == "tcp" else "shm",
         )
         launcher.start()
@@ -749,7 +777,7 @@ def run_prix(
 # CrypTen (PyTorch, jimouris/curl + andeskyl/SHAFT)
 # ============================================================================
 def _install_shaft_into_curl():
-    """Register SHAFT (NDSS 2025) Fourier-series activations and ODE softmax on CrypTen/Curl."""
+    """Register SHAFT Fourier-series activations and ODE softmax on CrypTen."""
     import curl
     from curl.common.functions import approximations as approx_mod
     from curl.config import cfg
@@ -766,12 +794,14 @@ def _install_shaft_into_curl():
         TupleProvider.TRACEABLE_FUNCTIONS.append("generate_trig_triple")
 
     def generate_trig_triple(self, size, period, terms, device=None):
-        # Verbatim port of upstream andeskyl/SHAFT crypten/mpc/provider/tfp_provider.py (checked
-        # 2026-10-31). NOTE (audit 2027, finding #18): upstream draws t uniformly from [0, period)
-        # only and `_fourier_series` opens x - t, so x is revealed up to one period. A secure
-        # variant (t uniform over the ring, period * 2^f a power of two, open (x - t) mod period, as
-        # in PriX's own `shaft` mode) has the same online cost, so the baseline's timings stand,
-        # but this baseline is NOT a secure execution.
+        # Verbatim port of upstream andeskyl/SHAFT
+        # crypten/mpc/provider/tfp_provider.py (checked 2026-10-31).
+        # NOTE (audit 2027, finding #18): upstream draws t uniformly from
+        # [0, period) only and `_fourier_series` opens x - t, so x is revealed
+        # up to one period. A secure variant (t uniform over the ring,
+        # period * 2^f a power of two, open (x - t) mod period, as in PriX's
+        # own `shaft` mode) has the same online cost, so the baseline's timings
+        # stand, but this baseline is NOT a secure execution.
         t = torch.rand(size, device=device) * period
         k = [i * 2 * math.pi / period for i in range(1, terms + 1)]
         t_k = torch.stack([i * t for i in k])
@@ -814,10 +844,10 @@ def _install_shaft_into_curl():
     orig_inv_sqrt = approx_mod.inv_sqrt
     orig_log = approx_mod.log
 
-    # PriX always seeds Newton-Raphson / Householder iterations (reciprocal, inv_sqrt, log)
-    # with the limit-approximation exp, regardless of functions.exp.method. Mirror that here
-    # so non-default exp methods (e.g. "poly") don't add extra comparisons to the CrypTen
-    # baseline only.
+    # PriX always seeds Newton-Raphson / Householder iterations (reciprocal,
+    # inv_sqrt, log) with the limit-approximation exp, regardless of
+    # functions.exp.method. Mirror that here so non-default exp methods
+    # (e.g. "poly") don't add extra comparisons to the CrypTen baseline only.
     _limit_exp = {"functions.exp.method": "limit"}
 
     def matched_reciprocal(self, *args, **kwargs):
@@ -846,12 +876,16 @@ def _install_shaft_into_curl():
             is_neg, gt_neg5 = ltz_pair[0], ltz_pair[1]
             in_pos = 1 - is_neg
             in_neg = is_neg + gt_neg5 - 1
-            # Shared power basis [x, x^2, x^3, x^4] (2 multiplication rounds), as in PriX.
+            # Shared power basis [x, x^2, x^3, x^4] (2 mul rounds), as in PriX.
             x2 = self.square()
             x34 = curl.stack([self, x2]) * x2
             powers = [self, x2, x34[0], x34[1]]
-            poly_pos = pos_c0 + sum(p * c for p, c in zip(powers, pos_coeffs))
-            poly_neg = neg_c0 + sum(p * c for p, c in zip(powers, neg_coeffs))
+            poly_pos = pos_c0 + sum(
+                p * c for p, c in zip(powers, pos_coeffs, strict=True)
+            )
+            poly_neg = neg_c0 + sum(
+                p * c for p, c in zip(powers, neg_coeffs, strict=True)
+            )
             both = curl.stack([in_pos, in_neg]) * curl.stack(
                 [poly_pos, poly_neg]
             )
@@ -1043,6 +1077,7 @@ def _crypten_worker(a):
 def run_crypten(
     crypten_root, device, tmp_dir, modes, bench_args, prix_root=None
 ):
+    """Run CrypTen/Curl benchmark modes in 2-party multiprocess mode."""
     _patch_crypten_repo(crypten_root)
     sys.path.insert(0, crypten_root)
     orig_set_start = mp.set_start_method
@@ -1087,11 +1122,12 @@ def _fmt(v):
 
 
 def print_report(data):
+    """Print markdown comparison tables from benchmark results."""
     c_all, p_all = data.get("crypten", {}), data.get("prix", {})
 
     print("\n### Private LLM inference: all modes (ms)")
     hdr = ["Model"]
-    for key, title, _, _ in MODES:
+    for _key, title, _, _ in MODES:
         hdr += [f"CrypTen · {title}", f"PriX · {title}"]
     print("| " + " | ".join(hdr) + " |")
     print("|---|" + "---:|" * (len(hdr) - 1))
@@ -1122,7 +1158,8 @@ def print_report(data):
                 continue
             print(f"\n### {sec_title}: {title} (ms)")
             print(
-                "| Benchmark | CrypTen (PyTorch, ms) | PriX (JAX, ms) | Speedup (CrypTen / PriX) |"
+                "| Benchmark | CrypTen (PyTorch, ms) | PriX (JAX, ms) "
+                "| Speedup (CrypTen / PriX) |"
             )
             print("|---|---:|---:|---:|")
             for k in dict.fromkeys(list(p_sec) + list(c_sec)):
@@ -1160,7 +1197,7 @@ if __name__ == "__main__":
         "--curl-root",
         dest="crypten_root",
         default="curl",
-        help="Path to a jimouris/curl checkout (CrypTen-based PyTorch baseline)",
+        help="Path to a jimouris/curl checkout (CrypTen PyTorch baseline)",
     )
     parser.add_argument("--warmup", type=int, default=2)
     parser.add_argument("--repeats", type=int, default=5)
@@ -1175,27 +1212,26 @@ if __name__ == "__main__":
     parser.add_argument(
         "--comm-stats",
         action="store_true",
-        help="Also record per-run communication time, rounds and bytes (communicator verbose mode)",
+        help="Record per-run communication time, rounds, and bytes",
     )
     parser.add_argument(
         "--prix-transport",
         choices=["tcp", "shm", "gloo"],
         default="tcp",
-        help="PriX transport: 'tcp' (default; PriX's peer-to-peer TCP transport, results under "
-        "'prix'), 'shm' (shared memory; 'prix_shm'), or 'gloo' (ablation: PriX's 2-party "
+        help="PriX transport: 'tcp' (default peer-to-peer TCP under 'prix'), "
+        "'shm' (shared memory; 'prix_shm'), or 'gloo' (ablation: PriX 2-party "
         "all_reduce over torch.distributed/gloo like CrypTen; 'prix_gloo')",
     )
     parser.add_argument(
         "--prix-online-only",
         action="store_true",
-        help="Time PriX's online phase only (record the correlated randomness untimed, time its "
-        "replay); results under 'prix_online'. With --framework all/rotate: add this run "
-        "to the session",
+        help="Time PriX online phase only (record randomness untimed, time "
+        "replay) under 'prix_online'; included with --framework all/rotate",
     )
     parser.add_argument(
         "--overwrite",
         action="store_true",
-        help="Start with a fresh output JSON instead of merging into an existing --out file",
+        help="Start with fresh output JSON instead of merging into --out",
     )
     args = parser.parse_args()
     if str(args.device).startswith("cuda") and args.framework in (
@@ -1206,9 +1242,10 @@ if __name__ == "__main__":
 
         if jax.default_backend() != "gpu":
             sys.exit(
-                f"--device {args.device} requested but this Python's JAX only sees {jax.devices()}. "
-                "Install the CUDA build *after* the CrypTen/torch dependencies "
-                '(pip install -U "jax[cuda12]") or use --device cpu.'
+                f"--device {args.device} requested but this Python's JAX only "
+                f"sees {jax.devices()}. Install the CUDA build *after* the "
+                'CrypTen/torch dependencies (pip install -U "jax[cuda12]") or '
+                "use --device cpu."
             )
     if args.framework == "curl":
         args.framework = "crypten"
@@ -1220,9 +1257,9 @@ if __name__ == "__main__":
         )
 
     if args.framework == "rotate":
-        # Controlled session: for each mode, run PriX and CrypTen (and PriX online-only) back to
-        # back, rotating the order from mode to mode, so slow drift of a shared host's load does
-        # not favour one framework (the paper's stated methodology).
+        # Controlled session: for each mode, run PriX and CrypTen (and PriX
+        # online-only) back to back, rotating order across modes so slow host
+        # load drift does not favour one framework (paper methodology).
         if args.overwrite and os.path.exists(args.out):
             os.remove(args.out)
         cmd_base = [
@@ -1348,9 +1385,10 @@ if __name__ == "__main__":
                     and old_meta.get(k) != new_meta.get(k)
                 ):
                     raise RuntimeError(
-                        f"Refusing to merge benchmark results with mismatched {k} "
-                        f"({old_meta.get(k)!r} vs {new_meta.get(k)!r}) into {args.out}; "
-                        f"pass --overwrite or a different --out path."
+                        f"Refusing to merge benchmark results with mismatched "
+                        f"{k} ({old_meta.get(k)!r} vs {new_meta.get(k)!r}) "
+                        f"into {args.out}; pass --overwrite or a different "
+                        f"--out path."
                     )
         data["metadata"] = new_meta
         if args.framework == "prix":

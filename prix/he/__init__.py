@@ -7,7 +7,8 @@
 
 """Homomorphic Encryption (HE) backend modules for PriX.
 
-`prix.he.bfv` is the supported, 128-bit secure RNS-BFV backend of the hybrid HE-MPC linear layer.
+`prix.he.bfv` is the supported, 128-bit secure RNS-BFV backend of the hybrid
+HE-MPC linear layer.
 `prix.he.seal` is an insecure TenSEAL toy kept for micro-benchmarks only.
 """
 

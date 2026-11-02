@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""prix.profiling: per-party breakdown is collected, consistent, and leaves no patches behind."""
+"""prix.profiling: per-party breakdown is consistent and leaves no patches."""
 
 import unittest
 
@@ -56,7 +56,16 @@ class TestProfiling(unittest.TestCase):
         self.assertFalse(r["verbose"])
         self.assertFalse(r["sync"])
         self.assertEqual([p[0] for p in r["parties"]], [0, 1])
-        for rank, backend, total, comm, pre, local, rounds, mb in r["parties"]:
+        for (
+            _rank,
+            backend,
+            total,
+            comm,
+            pre,
+            _local,
+            rounds,
+            mb,
+        ) in r["parties"]:
             self.assertEqual(backend, "cpu")
             self.assertGreater(total, 0)
             self.assertGreater(pre, 0)  # matmul triple + comparison randomness

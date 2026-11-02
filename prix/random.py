@@ -7,21 +7,28 @@
 
 """Counter-based PRGs for PriX's correlated randomness.
 
-Every generator (`PRNGGenerator`) holds a 128-bit key `(k0, k1)` and a 64-bit counter; output
-word `i` of a stream is a pure function `PRG(key, i)`, so the host (NumPy) and in-`jax.jit`
-(device) implementations of each PRG produce bit-identical streams and parties may freely mix
-both paths (`prix.encoder.use_fused_kernels`).
+Every generator (`PRNGGenerator`) holds a 128-bit key `(k0, k1)` and a 64-bit
+counter; output word `i` of a stream is a pure function `PRG(key, i)`, so the
+host (NumPy) and in-`jax.jit` (device) implementations of each PRG produce
+bit-identical streams and parties may freely mix both paths
+(`prix.encoder.use_fused_kernels`).
 
-`cfg.mpc.prng` selects the stream PRG and is resolved to ONE concrete tag (`prng_tag()`):
+`cfg.mpc.prng` selects the stream PRG and is resolved to ONE concrete tag
+(`prng_tag()`):
 
-  - "aes128-ni":  AES-128 in counter mode (x86-64 AES-NI, `csrc/aes_prng.c`); in-jit draws call
-    the same C kernel through `jax.pure_callback`, so host and device streams agree.
-  - "chacha12":   ChaCha with 12 rounds, 128-bit key, 64-bit block counter (XLA / NumPy).
-  - "siphash24":  SipHash-2-4 as a counter-mode PRF keyed with the full 128-bit key.
-  - "splitmix64": NOT cryptographic (an invertible mixer, 64-bit key); `prix.init`, the TTP and
-    the dealer refuse it unless `cfg.mpc.allow_insecure_prng = True` (debugging only).
-  - "auto" (default): "aes128-ni" on the CPU backend when AES-NI is available, else
-    "chacha12". `prix.init` cross-checks the resolved tag between the parties.
+  - "aes128-ni":  AES-128 in counter mode (x86-64 AES-NI, `csrc/aes_prng.c`);
+    in-jit draws call the same C kernel through `jax.pure_callback`, so host and
+    device streams agree.
+  - "chacha12":   ChaCha with 12 rounds, 128-bit key, 64-bit block counter
+    (XLA / NumPy).
+  - "siphash24":  SipHash-2-4 as a counter-mode PRF keyed with the full 128-bit
+    key.
+  - "splitmix64": NOT cryptographic (an invertible mixer, 64-bit key);
+    `prix.init`, the TTP and the dealer refuse it unless
+    `cfg.mpc.allow_insecure_prng = True` (debugging only).
+  - "auto" (default): "aes128-ni" on the CPU backend when AES-NI is available,
+    else "chacha12". `prix.init` cross-checks the resolved tag between the
+    parties.
 
 Requesting AES when it is unavailable raises; there is no silent fallback.
 """
@@ -50,9 +57,9 @@ from prix.encoder import use_fused_kernels
 _M64 = 0xFFFFFFFFFFFFFFFF
 SEED_BITS = 128
 
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 # Security warnings (logged once per process and key)
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 
 _WARNED = set()
 _WARN_LOCK = threading.Lock()
@@ -67,9 +74,9 @@ def warn_once(key, msg):
     logging.warning("PriX SECURITY WARNING: " + msg)
 
 
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 # PRG selection: one concrete tag
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 
 _PRNG_ALIASES = {
     "auto": "auto",
@@ -90,20 +97,24 @@ _PRNG_ALIASES = {
 PRNG_TAGS = ("aes128-ni", "chacha12", "siphash24", "splitmix64")
 INSECURE_PRNG_TAGS = frozenset({"splitmix64"})
 
-# Resolution of "auto" agreed between the parties at prix.init (e.g. "chacha12" when one
-# party has no AES-NI); keys "prng" and "fss_prg". Cleared by prix.uninit.
+# Resolution of "auto" agreed between the parties at prix.init (e.g. "chacha12"
+# when one party has no AES-NI); keys "prng" and "fss_prg". Cleared by
+# prix.uninit.
 _AGREED = {}
 
 
 def set_agreed_tag(kind, tag):
+    """Records the agreed PRG `tag` for `kind` (`"prng"` or `"fss_prg"`)."""
     _AGREED[kind] = tag
 
 
 def clear_agreed_tags():
+    """Clears all agreed PRG tags."""
     _AGREED.clear()
 
 
 def insecure_prng_allowed():
+    """Returns whether `cfg.mpc.allow_insecure_prng` is enabled."""
     return bool(
         getattr(getattr(cfg, "mpc", None), "allow_insecure_prng", False)
     )
@@ -113,7 +124,7 @@ _BACKEND_IS_CPU = []
 
 
 def _backend_is_cpu():
-    """True if JAX's default backend is the CPU (cached: the backend is fixed per process)."""
+    """Returns True if JAX's default backend is CPU (cached per process)."""
     if not _BACKEND_IS_CPU:
         try:
             _BACKEND_IS_CPU.append(jax.default_backend() == "cpu")
@@ -123,16 +134,19 @@ def _backend_is_cpu():
 
 
 def normalize_prng_name(raw):
+    """Normalizes a `cfg.mpc.prng` value to its canonical PRG tag."""
     name = str(raw if raw is not None else "auto").strip().lower()
     if name not in _PRNG_ALIASES:
+        expected = sorted(set(_PRNG_ALIASES.values()))
         raise ValueError(
-            f"unknown cfg.mpc.prng {raw!r}; expected one of {sorted(set(_PRNG_ALIASES.values()))}"
+            f"unknown cfg.mpc.prng {raw!r}; expected one of {expected}"
         )
     return _PRNG_ALIASES[name]
 
 
 def resolve_prng_tag(raw=None, agreed=True):
-    """Resolves a `cfg.mpc.prng` value (default: the current one) to a concrete PRG tag.
+    """Resolves a `cfg.mpc.prng` value to a concrete PRG tag.
+
     Raises if AES is requested but the AES-NI library is unavailable.
     """
     if raw is None:
@@ -148,14 +162,15 @@ def resolve_prng_tag(raw=None, agreed=True):
         )
     if name == "aes128-ni" and not aes_available():
         raise RuntimeError(
-            "cfg.mpc.prng requests AES-128 but the AES-NI library is unavailable "
-            f"({_AES_ERROR or 'unknown reason'}); use prng: 'chacha12' or 'auto'"
+            "cfg.mpc.prng requests AES-128 but the AES-NI library is "
+            f"unavailable ({_AES_ERROR or 'unknown reason'}); "
+            "use prng: 'chacha12' or 'auto'"
         )
     if name in INSECURE_PRNG_TAGS:
         warn_once(
             ("prng", name),
-            f"cfg.mpc.prng = {name!r} is NOT a cryptographic PRG (its seed is recoverable from "
-            "its outputs); use it for debugging only.",
+            f"cfg.mpc.prng = {name!r} is NOT a cryptographic PRG (its seed "
+            "is recoverable from its outputs); use it for debugging only.",
         )
     return name
 
@@ -166,8 +181,10 @@ def prng_tag():
 
 
 def _use_siphash():
-    """Deprecated name kept for callers that pass it as the `use_siphash` static argument of
-    `_przs_jit` / `_generate_kbit_jit`: returns the current concrete PRG tag (a str).
+    """Returns the current concrete PRG tag (deprecated helper name).
+
+    Kept for callers that pass it as the `use_siphash` static argument of
+    `_przs_jit` / `_generate_kbit_jit`.
     """
     return prng_tag()
 
@@ -177,7 +194,7 @@ def _use_aes_ni():
 
 
 def _tag_from_flag(flag):
-    """`use_siphash` argument -> PRG tag (None: current cfg; a tag; legacy bools)."""
+    """Maps a `use_siphash` flag or tag to a concrete PRG tag."""
     if flag is None:
         return prng_tag()
     if isinstance(flag, (bool, np.bool_)):
@@ -185,9 +202,9 @@ def _tag_from_flag(flag):
     return resolve_prng_tag(flag)
 
 
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 # Seeds: 128-bit keys (k0, k1)
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 
 
 def fresh_seed():
@@ -196,9 +213,11 @@ def fresh_seed():
 
 
 def seed_to_key(seed):
-    """Normalizes a seed to a uint64 array `[k0, k1]` (a 128-bit key). Accepts 16 bytes, an int
-    (< 2^128; ints < 2^64 leave k1 = 0 and are meant for tests only), a pair (k0, k1), an
-    array of 2 64-bit words, or None (fresh OS entropy).
+    """Normalizes a seed to a uint64 array `[k0, k1]` (a 128-bit key).
+
+    Accepts 16 bytes, an int (`< 2^128`; ints `< 2^64` leave `k1 = 0` and are
+    meant for tests only), a pair `(k0, k1)`, an array of 2 64-bit words, or
+    `None` (fresh OS entropy).
     """
     if seed is None:
         seed = fresh_seed()
@@ -237,9 +256,9 @@ def _key_ints(key):
     return int(k[0]), int(k[1])
 
 
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 # AES-NI library (csrc/aes_prng.c)
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 
 _AES_LIB = None
 _AES_ERROR = None
@@ -257,7 +276,7 @@ def _aes_build_dirs(csrc_dir):
 
 
 def _compile_aes(c_path, so_path):
-    """Compiles into a temporary file and renames it atomically; returns (ok, log)."""
+    """Compiles into a temp file and renames atomically; returns (ok, log)."""
     logs = []
     d = os.path.dirname(so_path)
     for flags in (["-fopenmp"], []):
@@ -344,16 +363,18 @@ def _aes_threads():
     return max(1, min(8, os.cpu_count() or 1))
 
 
-# OpenMP (libgomp) is not fork-safe: a child forked from a process whose OpenMP thread pool exists
-# deadlocks in its first parallel region. The pool exists once the AES kernels (or torch, which
-# shares the runtime) ran a parallel region, so a parent that loaded the AES library or imported
-# torch is treated as unsafe; its forked children run the AES kernels single-threaded (serial code
-# path, no pool). `prix.run`'s default start method avoids fork in that case (launcher).
+# OpenMP (libgomp) is not fork-safe: a child forked from a process whose
+# OpenMP thread pool exists deadlocks in its first parallel region. The pool
+# exists once the AES kernels (or torch, which shares the runtime) ran a
+# parallel region, so a parent that loaded the AES library or imported torch is
+# treated as unsafe; its forked children run the AES kernels single-threaded
+# (serial code path, no pool). `prix.run`'s default start method avoids fork in
+# that case (launcher).
 _FORK_STATE = {"parent_unsafe": False, "unsafe_child": False}
 
 
 def openmp_fork_unsafe():
-    """True if a child forked from this process must not enter an OpenMP parallel region."""
+    """Returns True if a forked child must not enter OpenMP parallel regions."""
     return (
         bool(_AES_LIB) or "torch" in sys.modules or _FORK_STATE["unsafe_child"]
     )
@@ -367,7 +388,8 @@ def _after_fork_in_child():
     if _FORK_STATE["parent_unsafe"]:
         _FORK_STATE["unsafe_child"] = True
         _AES_INFO["threads_note"] = (
-            "single-threaded: forked from a process with an OpenMP pool (not fork-safe)"
+            "single-threaded: forked from a process with an OpenMP pool "
+            "(not fork-safe)"
         )
         if _AES_LIB:
             _AES_INFO["threads"] = 1
@@ -381,11 +403,14 @@ if hasattr(os, "register_at_fork"):
 
 
 def _get_aes_lib():
-    """Loads (building it on first use) the x86-64 AES-NI library. Its file name carries a hash
-    of the C source, so a stale build is never loaded. It is built into the package's csrc/
-    directory, or $PRIX_CACHE_DIR (tried first if set) / ~/.cache/prix when that is read-only.
-    Build failures and a CPU without AES-NI (CPUID) are logged and make this return False;
-    callers that need AES then raise (nothing falls back silently).
+    """Loads (building on first use) the x86-64 AES-NI shared library.
+
+    Its file name carries a hash of the C source, so a stale build is never
+    loaded. It is built into the package's `csrc/` directory, or
+    `$PRIX_CACHE_DIR` (tried first if set) / `~/.cache/prix` when that is
+    read-only. Build failures and a CPU without AES-NI (CPUID) are logged and
+    make this return `False`; callers that need AES then raise (nothing falls
+    back silently).
     """
     global _AES_LIB, _AES_ERROR
     if _AES_LIB is not None:
@@ -400,7 +425,8 @@ def _get_aes_lib():
         c_path = os.path.join(csrc_dir, "aes_prng.c")
         if os.path.exists(c_path):
             with open(c_path, "rb") as f:
-                so_name = f"libprix_aes-{hashlib.sha256(f.read()).hexdigest()[:16]}.so"
+                digest = hashlib.sha256(f.read()).hexdigest()[:16]
+                so_name = f"libprix_aes-{digest}.so"
             for d in _aes_build_dirs(csrc_dir):
                 so_path = os.path.join(d, so_name)
                 try:
@@ -440,11 +466,12 @@ def _get_aes_lib():
 
 
 def aes_available():
+    """Returns whether the x86-64 AES-NI library is available."""
     return bool(_get_aes_lib())
 
 
 def aes_info():
-    """Path, OpenMP support and thread count of the AES-NI library ({} if unavailable)."""
+    """Returns path, OpenMP support, and thread count of the AES-NI library."""
     return dict(_AES_INFO) if aes_available() else {}
 
 
@@ -456,15 +483,17 @@ def _require_aes():
 
 
 def check_aes_rc(rc, name):
+    """Raises `RuntimeError` if C kernel return code `rc` is non-zero."""
     if rc is not None and int(rc) != 0:
         raise RuntimeError(
-            f"{name} failed with code {int(rc)} (invalid arguments or out of memory)"
+            f"{name} failed with code {int(rc)} "
+            "(invalid arguments or out of memory)"
         )
 
 
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 # Stream PRGs: host (NumPy) and device (jnp, inside jax.jit) twins
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 
 
 def _norm_shape(shape):
@@ -480,7 +509,7 @@ def _numel(shape):
 
 
 def aes128_ctr_np(seed, offset_u64, shape):
-    """AES-128-CTR stream (x86-64 AES-NI) keyed with the full 128-bit key of `seed`."""
+    """AES-128-CTR stream (x86-64 AES-NI) keyed with 128-bit `seed`."""
     shape = _norm_shape(shape)
     n = _numel(shape)
     lib = _require_aes()
@@ -498,7 +527,7 @@ def aes128_ctr_np(seed, offset_u64, shape):
 
 
 def _sm64_np(seed, offset_u64, shape):
-    """Host SplitMix64 (NOT cryptographic; keyed by k0 only) matching _splitmix64_raw."""
+    """Host SplitMix64 (NOT cryptographic; k0-keyed) for `_splitmix64_raw`."""
     n = _numel(shape)
     k0, _ = _key_ints(seed)
     z = np.uint64(k0) + (
@@ -543,7 +572,7 @@ def _siphash24_core(k0, k1, m, xp):
 
 
 def _siphash24_np(seed, offset_u64, shape):
-    """Host SipHash-2-4 counter-mode PRF (128-bit key) matching _siphash24_raw bit-for-bit."""
+    """Host SipHash-2-4 counter-mode PRF (128-bit key) for `_siphash24_raw`."""
     n = _numel(shape)
     k0, k1 = _key_ints(seed)
     m = np.uint64(int(offset_u64) & _M64) + np.arange(n, dtype=np.uint64)
@@ -564,8 +593,10 @@ _CHACHA_STREAM_ROUNDS = 12
 
 
 def _chacha_stream_words(kw, blk, xp):
-    """The 16 output words (uint32 arrays shaped like `blk`) of ChaCha12 blocks `blk` (uint64
-    block counters in words 12-13) under the 128-bit key words `kw` (4 x uint32).
+    """Computes the 16 output words of ChaCha12 blocks `blk`.
+
+    `blk` holds uint64 block counters in words 12-13 under the 128-bit key
+    words `kw` (4 x uint32).
     """
     u32 = xp.uint32
     z = xp.zeros(blk.shape, dtype=u32)
@@ -615,7 +646,7 @@ def _chacha_stream_words(kw, blk, xp):
                 tuple(x),
             )
         )
-    return [xi + ii for xi, ii in zip(x, init)]
+    return [xi + ii for xi, ii in zip(x, init, strict=True)]
 
 
 def _chacha_words_to_u64(w, xp):
@@ -654,7 +685,7 @@ _STREAM_NP = {
 
 
 def stream_np(tag, seed, offset_u64, shape):
-    """Host stream of PRG `tag`: uint64 array of `shape`, words offset .. offset + n - 1."""
+    """Host stream of PRG `tag`: uint64 array of `shape` from `offset_u64`."""
     return _STREAM_NP[tag](seed, offset_u64, _norm_shape(shape))
 
 
@@ -678,7 +709,7 @@ def _offset_jax(offset_u64):
 
 
 def _splitmix64_raw(seed, offset_u64, shape):
-    """Device SplitMix64 (NOT cryptographic, keyed by k0 only) for inside @jax.jit kernels."""
+    """Device SplitMix64 (NOT cryptographic; keyed by k0) for `@jax.jit`."""
     n = _numel(shape)
     k0, _ = _key_jax(seed)
     z = k0 + (
@@ -691,7 +722,7 @@ def _splitmix64_raw(seed, offset_u64, shape):
 
 
 def _siphash24_raw(seed, offset_u64, shape):
-    """Device SipHash-2-4 counter-mode PRF (128-bit key) for inside @jax.jit kernels."""
+    """Device SipHash-2-4 counter-mode PRF (128-bit key) for `@jax.jit`."""
     n = _numel(shape)
     k0, k1 = _key_jax(seed)
     m = _offset_jax(offset_u64) + jnp.arange(n, dtype=jnp.uint64)
@@ -721,7 +752,7 @@ def _chacha12_raw(seed, offset_u64, shape):
 
 
 def _aes128_ctr_raw(seed, offset_u64, shape):
-    """Device AES-128-CTR: the C AES-NI kernel through `jax.pure_callback` (host streams agree)."""
+    """Device AES-128-CTR via `jax.pure_callback` (matches host streams)."""
     n = _numel(shape)
     k0, k1 = _key_jax(seed)
     key = jnp.stack([k0, k1])
@@ -751,7 +782,7 @@ _STREAM_JAX = {
 
 
 class PRNGGenerator:
-    """Counter-based PRG with a 128-bit key and identical host and device streams."""
+    """Counter-based PRG with a 128-bit key and matching host/device streams."""
 
     def __init__(self, seed=None, device=None):
         self.device = resolve_device(device)
@@ -759,12 +790,14 @@ class PRNGGenerator:
         self._counter = 0
 
     def manual_seed(self, seed):
+        """Resets the generator key from `seed` and resets the counter."""
         self._key = seed_to_key(seed)
         self._counter = 0
         return self
 
     @property
     def key(self):
+        """Returns a copy of the 128-bit key as a `uint64[2]` array."""
         return self._key.copy()
 
     @property
@@ -772,12 +805,13 @@ class PRNGGenerator:
         return int(self._key[0])
 
     def next_offset(self, count=1):
-        """Reserves `count` words: returns (128-bit key as uint64[2], start counter)."""
+        """Reserves `count` words and returns `(key, start_counter)`."""
         c = self._counter
         self._counter += int(count)
         return self._key.copy(), np.uint64(c)
 
     def next_uint64(self, shape):
+        """Draws `shape` uint64 words from the host stream and advances."""
         shape = _norm_shape(shape)
         n = _numel(shape)
         c = self._counter
@@ -785,14 +819,16 @@ class PRNGGenerator:
         return stream_np(prng_tag(), self._key, c, shape)
 
     def next_permutation(self, n):
+        """Draws a uniform random permutation of `0 .. n - 1`."""
         n = int(n)
         keys = self.next_uint64((n,))
         return np.argsort(keys, kind="stable").astype(np.int64)
 
 
-# Kernels that draw randomness inside `jax.jit` resolve the PRG tag when they are traced. The
-# kernels in this module take the tag as a static argument; `prng_jit` gives other kernels a
-# compiled variant per (stream tag, FSS tag) so changing cfg.mpc.prng / fss_prg always re-traces.
+# Kernels that draw randomness inside `jax.jit` resolve the PRG tag when they
+# are traced. The kernels in this module take the tag as a static argument;
+# `prng_jit` gives other kernels a compiled variant per (stream tag, FSS tag)
+# so changing cfg.mpc.prng / fss_prg always re-traces.
 _TRACED_PRNG = [None]
 
 
@@ -806,8 +842,10 @@ def _fss_tag_or_none():
 
 
 def sync_prng_mode():
-    """Clears JAX's compilation caches when the resolved PRG tags changed since the last call
-    (prix.init and prix.dealer call this), so that no compiled kernel keeps an old PRG.
+    """Clears JAX compilation caches if the resolved PRG tags changed.
+
+    `prix.init` and `prix.dealer` call this so that no compiled kernel keeps
+    an old PRG.
     """
     cur = (prng_tag(), _fss_tag_or_none())
     if _TRACED_PRNG[0] is not None and _TRACED_PRNG[0] != cur:
@@ -816,7 +854,7 @@ def sync_prng_mode():
 
 
 def prng_jit(fn=None, *, static_argnames=()):
-    """`jax.jit` with one compiled variant per resolved (stream PRG, FSS PRG) tag pair."""
+    """`jax.jit` with one compiled variant per `(stream_prg, fss_prg)` pair."""
 
     def deco(f):
         cache = {}
@@ -836,8 +874,10 @@ def prng_jit(fn=None, *, static_argnames=()):
 
 
 def _sm64_raw(seed, offset_u64, shape, use_siphash=None):
-    """Device stream of the current PRG (or of the tag / legacy flag `use_siphash`) for inside
-    `jax.jit` kernels: int64 array of `shape`, bit-identical to `PRNGGenerator.next_uint64`.
+    """Device PRG stream for inside `jax.jit` kernels.
+
+    Uses the current PRG (or the tag / legacy flag `use_siphash`) and returns
+    an int64 array of `shape`, bit-identical to `PRNGGenerator.next_uint64`.
     """
     return _STREAM_JAX[_tag_from_flag(use_siphash)](
         seed, offset_u64, tuple(shape)
@@ -903,6 +943,7 @@ def _get_default_generator(generator=None, device=None):
 def generate_random_ring_element_np(
     *size, ring_size=(2**64), generator=None, device=None
 ):
+    """Generates a random ring element array in NumPy."""
     shape = _normalize_shape(size)
     gen = _get_default_generator(generator, device)
     bits = gen.next_uint64(shape)
@@ -914,6 +955,7 @@ def generate_random_ring_element_np(
 def generate_kbit_random_tensor_np(
     *size, bitlength=None, generator=None, device=None
 ):
+    """Generates a random k-bit integer array in `[0, 2^bitlength)` in NumPy."""
     shape = _normalize_shape(size)
     if bitlength is None or bitlength >= 64:
         return generate_random_ring_element_np(
@@ -1010,7 +1052,7 @@ def _count_wraps_scan(stacked):
 
 
 def count_wraps(share_list):
-    """Computes the number of signed 64-bit overflows or underflows in a list of shares."""
+    """Computes signed 64-bit overflows/underflows across `share_list`."""
     if len(share_list) <= 1:
         return jnp.zeros_like(share_list[0], dtype=DATATYPE)
     return _count_wraps_scan(jnp.stack(share_list, axis=0))
@@ -1018,7 +1060,7 @@ def count_wraps(share_list):
 
 @functools.lru_cache(maxsize=10)
 def chebyshev_series(func, width, terms):
-    """Computes Chebyshev coefficients for approximating `func` on [-width, width]."""
+    """Computes Chebyshev coefficients for `func` on `[-width, width]`."""
     n_range = jnp.arange(start=0, stop=terms, dtype=jnp.float32)
     x = width * jnp.cos((n_range + 0.5) * np.pi / terms)
     y = func(x)
@@ -1029,7 +1071,7 @@ def chebyshev_series(func, width, terms):
 
 @functools.lru_cache(maxsize=16)
 def fourier_series(func, width, terms, step=1e-4):
-    """Computes Fourier series coefficients (alpha, beta_cos, beta_sin) on [-width, width]."""
+    """Computes Fourier coefficients `(alpha, beta_cos, beta_sin)`."""
     n_range = np.arange(1, int(terms) + 1, dtype=np.float64)
     x = np.arange(-float(width), float(width), float(step), dtype=np.float64)
     npx = np.pi * np.outer(n_range, x) / float(width)

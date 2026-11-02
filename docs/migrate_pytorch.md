@@ -13,11 +13,17 @@ import numpy as np
 import prix
 import torch
 
+
 def worker():
-    net = torch.nn.Sequential(torch.nn.Linear(4, 8), torch.nn.ReLU(), torch.nn.Linear(8, 2))
-    model = prix.nn.from_pytorch(net).encrypt(src=0)                  # party 0 owns the weights
-    x = prix.array(np.ones((1, 4), dtype=np.float32), src=1)          # party 1 owns the input
+    net = torch.nn.Sequential(
+        torch.nn.Linear(4, 8), torch.nn.ReLU(), torch.nn.Linear(8, 2)
+    )
+    model = prix.nn.from_pytorch(net).encrypt(src=0)  # party 0 owns the weights
+    x = prix.array(
+        np.ones((1, 4), dtype=np.float32), src=1
+    )  # party 1 owns the input
     return model(x).reconstruct()
+
 
 if __name__ == "__main__":
     print(prix.run(worker, world_size=2))
@@ -64,14 +70,18 @@ import numpy as np
 import prix
 import torch
 
+
 def worker():
     net = torch.nn.Linear(4, 2)
     if prix.communicator.get().get_rank() == 0:
-        checkpoint = torch.nn.Linear(4, 2).state_dict()  # stand-in for torch.load("checkpoint.pt")
+        checkpoint = torch.nn.Linear(
+            4, 2
+        ).state_dict()  # stand-in for torch.load("checkpoint.pt")
         net.load_state_dict(checkpoint)
     model = prix.nn.from_pytorch(net).encrypt(src=0)
     x = prix.array(np.ones((1, 4), dtype=np.float32), src=1)
     return model(x).reconstruct()
+
 
 if __name__ == "__main__":
     print(prix.run(worker, world_size=2))

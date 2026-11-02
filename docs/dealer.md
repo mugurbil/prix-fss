@@ -37,34 +37,52 @@ measurement (`record()` stores fresh randomness that its own dry run never used)
 import numpy as np
 import prix, prix.dealer, prix.preprocessing
 
-prix.cfg.load_config("default")      # prng / fss_prg "auto": AES-128 or ChaCha12 (see Security)
+prix.cfg.load_config(
+    "default"
+)  # prng / fss_prg "auto": AES-128 or ChaCha12 (see Security)
 
-def make_model():
-    ...                              # same architecture on every party (weights only on party 0)
+
+def make_model(): ...  # same architecture on every party (weights only on party 0)
+
 
 # 1. Trace: the request sequence of one inference. It depends only on the architecture, the
 #    shapes and the mode, never on values, so it is public and dummy inputs are fine.
 def step_on_dummy_inputs():
-    model = make_model(); model.encrypt(src=0); model.eval()
-    return model(prix.array(np.zeros((1, 128, 768), np.float32), src=1)).reconstruct()
+    model = make_model()
+    model.encrypt(src=0)
+    model.eval()
+    return model(
+        prix.array(np.zeros((1, 128, 768), np.float32), src=1)
+    ).reconstruct()
+
 
 tr = prix.dealer.trace(step_on_dummy_inputs, world_size=2)
 tr.save("bert.trace.json")
 
 # 2. Dealer: n inference bundles per party plus a one-time setup bundle per party.
 setup, bundles = prix.dealer.generate(tr, n=100)
-prix.dealer.write_bundles(setup, bundles, "bundles/")   # setup_party{r}.prixpre, party{r}_{i:05d}.prixpre
+prix.dealer.write_bundles(
+    setup, bundles, "bundles/"
+)  # setup_party{r}.prixpre, party{r}_{i:05d}.prixpre
+
 
 # 3 + 4. Party r: bind the setup once, then one bundle per inference.
 #        Run with prix.cfg.mpc.dealer = "files" (no dealer or TTP process).
 def party():
     r = prix.comm.get().get_rank()
-    model = make_model(); model.encrypt(src=0); model.eval()
-    prix.dealer.bind_setup(prix.preprocessing.load(f"bundles/setup_party{r}.prixpre"))
-    pre = prix.dealer.prepare(prix.preprocessing.load(f"bundles/party{r}_00000.prixpre"))
+    model = make_model()
+    model.encrypt(src=0)
+    model.eval()
+    prix.dealer.bind_setup(
+        prix.preprocessing.load(f"bundles/setup_party{r}.prixpre")
+    )
+    pre = prix.dealer.prepare(
+        prix.preprocessing.load(f"bundles/party{r}_00000.prixpre")
+    )
     x = prix.array(client_input if r == 1 else None, src=1)
     with prix.preprocessing.replay(pre):  # online: no randomness is generated
         return model(x).reconstruct()
+
 
 prix.cfg.mpc.dealer = "files"
 out = prix.run(party, world_size=2)
@@ -78,11 +96,14 @@ configured):
 
 ```python
 def party():
-    model = make_model(); model.encrypt(src=0); model.eval()
+    model = make_model()
+    model.encrypt(src=0)
+    model.eval()
     prix.dealer.bind_setup(prix.dealer.receive_setup())
     pre = prix.dealer.prepare(prix.dealer.receive())
     with prix.preprocessing.replay(pre):
         return model(prix.array(...)).reconstruct()
+
 
 prix.run(party, world_size=2, dealer=prix.dealer.Job(tr, n=1))
 ```

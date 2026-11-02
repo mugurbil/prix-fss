@@ -5,6 +5,8 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
+"""Abstract communicator interface, async handles, and stats accounting."""
+
 import functools
 import timeit
 
@@ -13,6 +15,7 @@ import numpy as np
 
 class AsyncCommHandle:
     """Handle for an asynchronous collective communication operation in PriX.
+
     Enables overlapping socket communication with local accelerator execution.
     """
 
@@ -23,7 +26,8 @@ class AsyncCommHandle:
         self._result = None
 
     def wait(self):
-        """Blocks until the collective communication completes, then returns the result.
+        """Block until the collective communication completes, then return it.
+
         Safe to call multiple times (cached).
         """
         if not self._completed:
@@ -42,20 +46,23 @@ class AsyncCommHandle:
 
 
 class Communicator:
-    """Abstract class defining the functions that a Communicator should implement."""
+    """Abstract base class defining the Communicator interface."""
 
     BYTES_PER_ELEMENT = 8
     __verbosity = False
-    # When True (set by prix.profiling), verbose logging first waits for the device work
-    # producing a call's arguments, so comm_time measures only waiting + transfer.
+    # When True (set by prix.profiling), verbose logging first waits for the
+    # device work producing a call's arguments, so comm_time measures only
+    # waiting + transfer.
     sync_before_timing = False
 
     @classmethod
     def is_verbose(cls):
+        """Return whether verbose communication logging is enabled."""
         return cls.__verbosity
 
     @classmethod
     def set_verbosity(cls, verbosity):
+        """Enable or disable verbose communication logging."""
         assert isinstance(verbosity, bool), "Verbosity must be a boolean value"
         cls.__verbosity = verbosity
 
@@ -76,6 +83,7 @@ class Communicator:
 
     @classmethod
     def shutdown(cls):
+        """Shut down the communicator and release resources."""
         raise NotImplementedError("shutdown is not implemented")
 
     def send(self, array, dst):
@@ -95,7 +103,7 @@ class Communicator:
         raise NotImplementedError("reduce is not implemented")
 
     def all_reduce(self, array, op="sum", batched=False, async_op=False):
-        """Reduces the array data across all parties; all get the final result."""
+        """Reduces array data across all parties; all get the final result."""
         raise NotImplementedError("all_reduce is not implemented")
 
     def gather(self, array, dst, async_op=False):
@@ -158,20 +166,26 @@ class Communicator:
         """Resets communication statistics.
 
         Definitions (see docs/transports.md):
-          * ``comm_bytes``: payload bytes this party *sent* to other computing parties, summed
-            over destinations (an all_reduce among 3 parties counts its payload twice). Arrays
-            count ``nbytes`` at their true dtype; other objects count their wire-encoded size.
-          * ``eval_comm_bytes``: the same for traffic to/from helpers (the dealer / TTP and
-            Fission evaluators), or all traffic of a helper process.
-          * ``comm_wire_bytes``: everything sent including framing / headers (TCP, jax KV).
+          * ``comm_bytes``: payload bytes this party *sent* to other computing
+            parties, summed over destinations (an all_reduce among 3 parties
+            counts its payload twice). Arrays count ``nbytes`` at their true
+            dtype; other objects count their wire-encoded size.
+          * ``eval_comm_bytes``: the same for traffic to/from helpers (the
+            dealer / TTP and Fission evaluators), or all traffic of a helper
+            process.
+          * ``comm_wire_bytes``: everything sent including framing / headers
+            (TCP, jax KV).
           * ``comm_bytes_by_dst``: ``{dst_rank: payload bytes}``.
-          * ``comm_rounds`` / ``eval_comm_rounds``: synchronous wait points, i.e. the number of
-            times this party blocked on data from a peer after having sent something since its
-            previous wait (the first wait after a reset also counts). Overlapped asynchronous
-            openings that are dispatched together and then waited on count once; a receive
-            that follows another receive without an intervening send is part of the same
-            round. Sends alone (e.g. the non-root side of ``reduce``) never count.
-        Statistics are only collected while verbose mode is on (``set_verbosity(True)``).
+          * ``comm_rounds`` / ``eval_comm_rounds``: synchronous wait points,
+            i.e. the number of times this party blocked on data from a peer
+            after having sent something since its previous wait (the first
+            wait after a reset also counts). Overlapped asynchronous openings
+            that are dispatched together and then waited on count once; a
+            receive that follows another receive without an intervening send
+            is part of the same round. Sends alone (e.g. the non-root side of
+            ``reduce``) never count.
+        Statistics are only collected while verbose mode is on
+        (``set_verbosity(True)``).
         """
         self.comm_rounds = 0
         self.comm_bytes = 0
@@ -184,11 +198,11 @@ class Communicator:
         self.begin_round_window()
 
     def begin_round_window(self):
-        """Starts a measurement window: the next wait on a peer counts as a new round."""
+        """Start a measurement window so the next wait counts as a new round."""
         self._sent_since_wait = {"mpc": True, "eval": True}
 
     def get_communication_stats(self):
-        """Returns the communication statistics as a dict (see reset_communication_stats)."""
+        """Return communication statistics (see reset_communication_stats)."""
         return {
             "rounds": self.comm_rounds,
             "bytes": self.comm_bytes,
@@ -213,9 +227,10 @@ class Communicator:
         prix.log(f"Eval Comm time: {self.eval_comm_time}")
         prix.log(f"Wire Bytes : {getattr(self, 'comm_wire_bytes', 0)}")
 
-    # ------------------------------------------------------------------ accounting
-    # Transports call _account_send for every message they put on a channel (once per
-    # destination) and _account_wait every time they block for a message from a peer.
+    # --------------------------------------------------------------- accounting
+    # Transports call _account_send for every message they put on a channel
+    # (once per destination) and _account_wait every time they block for a
+    # message from a peer.
     def _traffic_kind(self, peer):
         ws = self.get_world_size()
         return "mpc" if (self.get_rank() < ws and peer < ws) else "eval"
@@ -255,7 +270,7 @@ class Communicator:
                 self.eval_comm_rounds += 1
 
     def _account_sync_point(self):
-        """A synchronisation without payload (e.g. a shared-memory barrier) is one round."""
+        """Record a synchronization without payload (e.g. a barrier)."""
         if not self.is_verbose():
             return
         if not hasattr(self, "_sent_since_wait"):
@@ -264,7 +279,7 @@ class Communicator:
         self._sent_since_wait["mpc"] = False
 
     def _log_communication(self, nelement):
-        """Legacy helper: one round and `nelement` 8-byte elements (kept for external callers)."""
+        """Record one round and `nelement` 8-byte elements (legacy helper)."""
         self.comm_rounds += 1
         self.comm_bytes += int(nelement) * self.BYTES_PER_ELEMENT
 
@@ -281,9 +296,11 @@ class Communicator:
 
 
 def payload_nbytes(obj, _depth=0):
-    """Payload size of a message: arrays count ``nbytes`` at their true dtype, scalars and
-    strings their wire-encoded size (see prix.communicator.wire), containers the sum of
-    their items. Framing headers are not included.
+    """Return payload size of a message in bytes (excluding framing headers).
+
+    Arrays count ``nbytes`` at their true dtype, scalars and strings their
+    wire-encoded size (see prix.communicator.wire), and containers the sum of
+    their items.
     """
     if _depth > 64:
         return 0
@@ -336,7 +353,7 @@ def _num_elements(x):
 
 
 def _block_until_ready(tree):
-    """Waits for every JAX array (or PriX Array share) inside nested lists / tuples / dicts."""
+    """Wait for every JAX array (or PriX Array share) in nested containers."""
     if hasattr(tree, "share"):
         tree = tree.share
     if hasattr(tree, "block_until_ready"):
@@ -355,8 +372,8 @@ def _logging(func):
     @functools.wraps(func)
     def logging_wrapper(self, *args, **kwargs):
         if self.is_verbose():
-            # Bytes and rounds are counted by the transports (_account_send / _account_wait);
-            # this wrapper only measures time.
+            # Bytes and rounds are counted by the transports
+            # (_account_send / _account_wait); this wrapper only measures time.
             if Communicator.sync_before_timing:
                 _block_until_ready((args, kwargs))
             tic = timeit.default_timer()

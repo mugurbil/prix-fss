@@ -5,11 +5,11 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
+"""MPC approximations for nonlinear functions, comparisons, and reductions."""
+
 import builtins
 import functools
-import logging
 import math
-import os
 
 import jax
 import jax.numpy as jnp
@@ -24,15 +24,14 @@ import prix
 import prix.communicator as comm
 from prix.config import cfg
 from prix.encoder import DATATYPE
-from prix.encoder import resolve_device
 from prix.encoder import to_jax
 from prix.evaluator import EvaluatorClient
 from prix.evaluator import check_supported as check_evaluator_supported
-from prix.random import PRNGGenerator
+from prix.random import PRNGGenerator  # noqa: F401
 from prix.random import _invert_permutation
 from prix.random import chebyshev_series
 from prix.random import fourier_series
-from prix.random import generate_random_ring_element
+from prix.random import generate_random_ring_element  # noqa: F401
 
 __all__ = [
     "LookupTables",
@@ -90,8 +89,10 @@ from prix.luts import LookupTables  # noqa: E402  (tables live in prix/luts.py)
 
 
 def _fresh_perm_np(n):
-    """Fresh permutation shared by all MPC parties (jointly-seeded "global"
-    generator) but unknown to the Fission evaluator. Never cached/reused.
+    """Sample a fresh permutation shared by all MPC parties.
+
+    Uses the jointly-seeded "global" generator, unknown to the Fission
+    evaluator. Never cached or reused.
     """
     import prix
 
@@ -105,13 +106,14 @@ def _fresh_perm_np(n):
 
 
 def _fresh_row_perms_np(rows, cols):
-    """One fresh, independent column permutation per row, shape (rows, cols), and its inverse.
+    """Sample one fresh, independent column permutation per row and its inverse.
 
-    Row-wise Fission ops (layernorm / softmax / log_softmax) only need each row's multiset,
-    so each row gets its own column permutation. A single column permutation shared by every
-    row (as before) let the evaluator line up columns across rows and learn the activation
-    matrix up to one row and one column permutation, e.g. the token Gram matrix X X^T and
-    per-feature statistics (audit 2027 numerics #2).
+    Row-wise Fission ops (layernorm / softmax / log_softmax) only need each
+    row's multiset, so each row gets its own column permutation. A single
+    column permutation shared by every row (as before) let the evaluator line
+    up columns across rows and learn the activation matrix up to one row and
+    one column permutation, e.g. the token Gram matrix X X^T and per-feature
+    statistics (audit 2027 numerics #2).
     """
     import prix
 
@@ -127,16 +129,17 @@ def _fresh_row_perms_np(rows, cols):
 
 
 def permute_reveal_evaluate_share(self, func, **extra):
-    """Applies the permute and split reveal technique via Fission EvaluatorClient.
+    """Apply permute-and-split-reveal evaluation via Fission EvaluatorClient.
 
-    `extra` holds plaintext function parameters (e.g. layernorm `eps`) that are
-    forwarded to the evaluator in the request message.
+    `extra` holds plaintext function parameters (e.g. layernorm `eps`) that
+    are forwarded to the evaluator in the request message.
 
-    What the evaluator sees: elementwise functions get the flattened tensor under one
-    uniformly random permutation; row-wise functions get the rows under a random row
-    permutation with an independent random column permutation per row. Values are
-    permuted, not masked: the evaluator learns the multiset of each row (row-wise ops) or of
-    the whole tensor (elementwise ops).
+    What the evaluator sees: elementwise functions get the flattened tensor
+    under one uniformly random permutation; row-wise functions get the rows
+    under a random row permutation with an independent random column
+    permutation per row. Values are permuted, not masked: the evaluator learns
+    the multiset of each row (row-wise ops) or of the whole tensor
+    (elementwise ops).
     """
     check_evaluator_supported(func)
     shape = self.size()
@@ -153,7 +156,8 @@ def permute_reveal_evaluate_share(self, func, **extra):
             col_perm_np, inv_col_perm_np = _fresh_row_perms_np(
                 flat_np.shape[0], flat_np.shape[1]
             )
-            # Row r of the request is input row perm_np[r], with its columns permuted by col_perm_np[r].
+            # Row r of the request is input row perm_np[r], with its columns
+            # permuted by col_perm_np[r].
             shuffled_np = np.take_along_axis(
                 flat_np[perm_np], col_perm_np, axis=1
             )
@@ -214,7 +218,7 @@ def permute_reveal_evaluate_share(self, func, **extra):
 
 
 def _eval_haar_lut(x, lut_table, truncation):
-    """Evaluates a Haar Wavelet LUT using Wave's 2-round FSS protocol (`lut_indexing in ('wave', 'wave_prob')`), SIGMA's 3-round TR + DPF-LUT protocol (`lut_indexing == 'sigma'`), or Curl's protocol."""
+    """Evaluate a Haar Wavelet LUT via Wave, SIGMA, or Curl protocol."""
     if comm.fss_active(cfg.encoder.lut_indexing in ("wave", "wave_prob")):
         from prix import fss
 
@@ -232,7 +236,7 @@ def _eval_haar_lut(x, lut_table, truncation):
 
 
 def _eval_bior_lut(x, lut_table, truncation):
-    """Evaluates a Bior(5,3) Wavelet LUT using Wave's 2-round FSS protocol (`lut_indexing in ('wave', 'wave_prob')`), 3-round SIGMA TR + Wave Bior protocol (`lut_indexing == 'sigma'`), or Curl's protocol."""
+    """Evaluate a Bior(5,3) Wavelet LUT via Wave, SIGMA, or Curl protocol."""
     if comm.fss_active(
         cfg.encoder.lut_indexing in ("wave", "wave_prob", "sigma")
     ):
@@ -247,7 +251,7 @@ def _eval_bior_lut(x, lut_table, truncation):
 
 
 def _nexp_lut(self, method):
-    """Approximates the negative exponential function exp(-x) for x >= 0 using LUTs."""
+    """Approximate exp(-x) for x >= 0 using LUTs."""
     luts = LookupTables(self.device)
     precision = 2**cfg.encoder.precision_bits
     size = cfg.functions.exp.neg_lut_size
@@ -262,11 +266,11 @@ def _nexp_lut(self, method):
         elif step_bits > 0 and comm.fss_active(
             cfg.encoder.lut_indexing == "sigma"
         ):
-            # SIGMA's nExp reduces its input with one Truncate-Reduce (Pi^TR, 1 round, j-level
-            # DCF). TR is exact modulo 2^(64-j); only the low 2*log2(size) bits of x are used
-            # below (as the two LUT indices), so that is enough. Previously this path opened a
-            # dummy random value (an extra round charged to SIGMA) and then ran TruncPr / ARS,
-            # i.e. two rounds for one truncation (audit 2027 numerics #5).
+            # SIGMA's nExp reduces its input with one Truncate-Reduce
+            # (Pi^TR, 1 round, j-level DCF). TR is exact modulo 2^(64-j);
+            # only the low 2*log2(size) bits of x are used below (as the two
+            # LUT indices), so that is enough. Previously this path opened a
+            # dummy random value and then ran TruncPr / ARS (two rounds).
             from prix import fss
 
             x = fss.sigma_tr_trunc(self, step_bits)
@@ -310,9 +314,11 @@ def _nexp_lut(self, method):
 
 
 def _puma_exp(self):
-    """PUMA's exp (Dong et al., 2023, Pi_exp): 0 for x < T_exp (`exp.clip_lb`, PUMA: -14), else
-    the limit approximation (1 + x / 2^t)^(2^t) with t = `exp.iterations` (8). Intended for the
-    non-positive softmax logits; the range check is one comparison, batched with nothing.
+    """Evaluate PUMA's exp (Dong et al., 2023, Pi_exp).
+
+    Returns 0 for x < T_exp (`exp.clip_lb`, PUMA: -14), else the limit
+    approximation (1 + x / 2^t)^(2^t) with t = `exp.iterations` (8). Intended
+    for non-positive softmax logits; the range check is one comparison.
     """
     ecfg = cfg.functions.exp
     lb = float(getattr(ecfg, "clip_lb", -14.0))
@@ -325,9 +331,10 @@ def _puma_exp(self):
 
 
 def _poly_rows(x, rows, consts):
-    """Evaluates several polynomials p_i(x) = consts[i] + sum_j rows[i][j] x^(j+1) that share the
-    powers of x (computed once, as in `polynomial`), with one truncation for all of them.
-    Returns a stacked Array (len(rows), ...).
+    """Evaluate polynomials sharing powers of `x` with one truncation.
+
+    Computes p_i(x) = consts[i] + sum_j rows[i][j] x^(j+1) and returns a
+    stacked Array of shape (len(rows), ...).
     """
     rows = np.asarray(rows, dtype=np.float64)
     deg = rows.shape[1]
@@ -362,7 +369,7 @@ def _poly_rows(x, rows, consts):
     return res + c
 
 
-# PUMA GeLU (Dong et al., 2023, Sec. 4): 0 | F0 on [-4, -1.95) | F1 on [-1.95, 3] | x
+# PUMA GeLU (Dong et al., 2023, Sec. 4): 0 | F0 [-4,-1.95) | F1 [-1.95,3] | x
 _PUMA_GELU_F0 = (
     -0.5054031199708174,
     [
@@ -388,7 +395,7 @@ _PUMA_GELU_F1 = (
 
 
 def _puma_gelu(self):
-    """PUMA's 4-segment GeLU: one batched comparison (3 thresholds), shared powers x..x^6, one mux."""
+    """Evaluate PUMA's 4-segment GeLU with batched comparisons and one mux."""
     bits = (
         prix.stack([self + 4.0, self + 1.95, self - 3.0]) < 0
     )  # [x<-4], [x<-1.95], [x<3]
@@ -402,9 +409,11 @@ def _puma_gelu(self):
 
 
 def _puma_sigmoid(self):
-    """sigma(x) = 1 / (1 + exp(-|x|)) for x >= 0 (1 - that for x < 0), with PUMA's exp and an NR
-    reciprocal on [1, 2]. PUMA does not publish a SiLU/sigmoid polynomial; this is the
-    exp + reciprocal sigmoid of SPU, which PUMA runs on.
+    """Evaluate sigmoid(x) = 1 / (1 + exp(-|x|)) for x >= 0 via PUMA exp.
+
+    Uses 1 - sigma(-x) for x < 0, with PUMA's exp and an NR reciprocal on
+    [1, 2]. PUMA does not publish a SiLU/sigmoid polynomial; this is the exp +
+    reciprocal sigmoid of SPU, which PUMA runs on.
     """
     ltz = self < 0
     abs_x = self - 2 * (ltz * self)
@@ -468,8 +477,9 @@ def exp(self):
         in_neg = is_neg + gt_neg5 - 1
         trunc_method = cfg.encoder.truncation
         if trunc_method not in ("crypten", "egk"):
-            # The fused combination below truncates by hand; other truncation schemes (e.g.
-            # Fission's deferred truncation) go through the generic polynomial path.
+            # The fused combination below truncates by hand; other truncation
+            # schemes (e.g. Fission's deferred truncation) go through the
+            # generic polynomial path.
             poly_pos = self.polynomial(pos_coeffs) + pos_c0
             poly_neg = self.polynomial(neg_coeffs) + neg_c0
             return (
@@ -510,10 +520,10 @@ def exp(self):
 
 
 def log(self, input_in_01=False):
-    """Approximates the natural logarithm."""
+    """Approximate the natural logarithm."""
     if input_in_01:
-        # Scale (0, 1) into the function's domain: LUT methods cover [0, 2^lut_max_bits), the
-        # iterative method about (0.01, 250).
+        # Scale (0, 1) into the function's domain: LUT methods cover
+        # [0, 2^lut_max_bits), the iterative method about (0.01, 250).
         factor = 32 if cfg.functions.log.method in ("haar", "bior") else 100
         return log(self.mul(factor)) - math.log(factor)
 
@@ -633,7 +643,7 @@ def reciprocal(self, input_in_01=False):
 
 
 def _shl(arr, k):
-    """Multiplies a share by the public power of two 2^k: free (local), no truncation."""
+    """Multiply a share by the public power of two 2^k without truncation."""
     return (
         arr.from_shares(
             arr.share * (1 << k), precision=arr.precision, device=arr.device
@@ -644,7 +654,7 @@ def _shl(arr, k):
 
 
 def _fss_cmp_max_real_bits():
-    """Largest b such that FSS comparisons are exact for |x| < 2^b (real units), or None (Beaver)."""
+    """Return max `b` where FSS comparisons are exact for |x| < 2^b."""
     if getattr(cfg.mpc, "protocol", "beaver") != "fss":
         return None
     nbits = int(getattr(cfg.mpc, "fss_bits", 64) or 64)
@@ -652,18 +662,22 @@ def _fss_cmp_max_real_bits():
 
 
 def _range_ext_inv_sqrt(self, kind):
-    """Range-extended 1/sqrt(x) from window tables T_e(v) = 2^(e/2) v^(-1/2) over v in
-    [0, 2^lut_max_bits), evaluated on x * 2^e for e in `range_scales` (one batched LUT call
-    under FSS) and selected with one batched comparison and one Beaver round:
-        y = y_{e_0} + sum_k [x < t_k] (y_{e_{k+1}} - y_{e_k}),  t_k = 2^(lut_max_bits - e_{k+1}).
-    `kind` is "bior" (first-order tables, `bior_scaled`) or "haar" (0th order, `haar_scaled`).
+    """Compute range-extended 1/sqrt(x) from scaled window tables.
 
-    With `inv_sqrt.saturate` (default True) two more thresholds are added to the *same*
-    batched comparison and two more products to the *same* mux round (no extra round):
-      - x >= 2^(lut_max_bits - e_0): the top window's index would wrap modulo 2^J (to
-        x - 2^lut_max_bits) and return a huge value; the output saturates to T at the top edge.
-      - x < 1 ULP (x <= 0, e.g. a variance pushed negative by truncation error): the lowest
-        window's index would wrap; the output saturates to 1/sqrt(1 ULP) = 2^(f/2).
+    Evaluates T_e(v) = 2^(e/2) v^(-1/2) over v in [0, 2^lut_max_bits) on
+    x * 2^e for e in `range_scales` (one batched LUT call under FSS) and
+    selects with one batched comparison and one Beaver round:
+        y = y_{e_0} + sum_k [x < t_k] (y_{e_{k+1}} - y_{e_k}),
+        t_k = 2^(lut_max_bits - e_{k+1}).
+    `kind` is "bior" (first-order tables) or "haar" (0th-order tables).
+
+    With `inv_sqrt.saturate` (default True) two more thresholds are added to
+    the same batched comparison and two more products to the same mux round:
+      - x >= 2^(lut_max_bits - e_0): the top window's index would wrap modulo
+        2^J (to x - 2^lut_max_bits) and return a huge value; saturates to T at
+        the top edge.
+      - x < 1 ULP (x <= 0, e.g. variance pushed negative by truncation): the
+        lowest window's index would wrap; saturates to 1/sqrt(1 ULP) = 2^(f/2).
     (audit 2027 numerics #11)
     """
     icfg = cfg.functions.inv_sqrt
@@ -671,7 +685,8 @@ def _range_ext_inv_sqrt(self, kind):
     luts = LookupTables(self.device)
     if getattr(icfg, "range_scales", None) is None:
         raise ValueError(
-            "functions.inv_sqrt.range_scales must be set for the range-extended inv_sqrt"
+            "functions.inv_sqrt.range_scales must be set for range-extended "
+            "inv_sqrt"
         )
     scales = sorted(
         set(int(e) for e in icfg.range_scales)
@@ -727,17 +742,20 @@ def _range_ext_inv_sqrt(self, kind):
 
 
 def _msb_onehot_normalize(x, kmin, kmax, out_bits, below=False):
-    """MSB-based range normalisation (SPU / SIGMA float style), built from ONE batched comparison:
-    for x in [2^k, 2^(k+1)) (k in [kmin, kmax), real units; the top bucket also takes x >= 2^kmax)
+    """Normalize `x` by MSB bucket using one batched comparison.
+
+    Buckets are [2^k, 2^(k+1)) for k in [kmin, kmax) in real units (the top
+    bucket also takes x >= 2^kmax).
 
     Returns:
-      onehot: stacked precision-0 Array (B, ...) with onehot[b] = 1 for x's bucket,
-      ks:     the bucket exponents (None for the optional `below` bucket x < 2^kmin),
-      t:      floor(x / 2^(k+1) * 2^out_bits) at precision `out_bits`, i.e. the mantissa
-              u = x / 2^(k+1) in [0.5, 1) (0 for the `below` bucket).
-    The scale factor S = sum_b onehot_b * 2^(P - k_b - 1) is a local public combination of the
-    bits, and t = TruncPr(x * S, f + P - out_bits): 1 Beaver round + 1 TruncPr round.
-    Needs kmin >= -f and kmax <= 60 - f (so that x * S < 2^61).
+      onehot: stacked precision-0 Array (B, ...) with onehot[b] = 1 for x's
+              bucket.
+      ks:     bucket exponents (None for optional `below` bucket x < 2^kmin).
+      t:      floor(x / 2^(k+1) * 2^out_bits) at precision `out_bits`, i.e.
+              mantissa u = x / 2^(k+1) in [0.5, 1) (0 for `below` bucket).
+    The scale factor S = sum_b onehot_b * 2^(P - k_b - 1) is a local public
+    combination of bits, and t = TruncPr(x * S, f + P - out_bits): 1 Beaver
+    round + 1 TruncPr round. Needs kmin >= -f and kmax <= 60 - f.
     """
     from prix.array import Array
     from prix.array import IgnoreEncodings
@@ -783,7 +801,7 @@ def _msb_onehot_normalize(x, kmin, kmax, out_bits, below=False):
 
 
 def _onehot_combine(onehot, ks, fn):
-    """Local public combination sum_b onehot_b * fn(k_b) (fn returns Python ints), precision 0."""
+    """Compute local public combination sum_b onehot_b * fn(k_b)."""
     from prix.array import Array
 
     coeffs = np.asarray([int(fn(k)) for k in ks], dtype=np.int64)
@@ -796,7 +814,7 @@ def _onehot_combine(onehot, ks, fn):
 
 
 def _mul_pow2_factor(r, factor, q):
-    """R (precision f) times a precision-q factor given as a precision-0 Array, back to precision f."""
+    """Multiply `r` (precision f) by precision-`q` `factor` to precision f."""
     from prix.array import IgnoreEncodings
 
     f = int(cfg.encoder.precision_bits)
@@ -818,14 +836,17 @@ def _float_kmax(default):
 
 
 def _float_lut_inv_sqrt(self):
-    """SIGMA's rsqrt (Gupta et al., PoPETs 2024, Sec. 5): the positive fixed-point input X = x * 2^f
-    is converted to a 13-bit float, a 6-bit exponent e = floor(log2 X) and a 7-bit mantissa
-    m = floor(X / 2^(e-7)) - 2^7, and the index e * 2^7 + m selects a point-sampled 2^13-entry
-    table of rsqrt((2^7 + m) 2^(e-7) / 2^f). Here the exponent/mantissa come from one batched
-    comparison against 2^k plus one Beaver product and one TruncPr (`_msb_onehot_normalize`);
-    SIGMA computes them with its own protocols, so only the accuracy (not the cost) of this
-    step is SIGMA's. Inputs below 1 ULP map to entry 0 (= 2^(f/2)); exponents are limited to
-    the exact range of the comparisons (x < 2^(fss_bits - 2 - f)).
+    """Evaluate SIGMA-style float LUT rsqrt (Gupta et al., PoPETs 2024).
+
+    Converts positive fixed-point X = x * 2^f to a 13-bit float (6-bit
+    exponent e = floor(log2 X), 7-bit mantissa m = floor(X / 2^(e-7)) - 2^7)
+    and looks up e * 2^7 + m in a point-sampled 2^13-entry table of
+    rsqrt((2^7 + m) 2^(e-7) / 2^f). Exponent/mantissa come from one batched
+    comparison against 2^k plus one Beaver product and one TruncPr
+    (`_msb_onehot_normalize`); SIGMA computes them with its own protocols, so
+    only the accuracy (not the cost) of this step is SIGMA's. Inputs below 1
+    ULP map to entry 0 (= 2^(f/2)); exponents are limited to the exact range
+    of the comparisons (x < 2^(fss_bits - 2 - f)).
     """
     icfg = cfg.functions.inv_sqrt
     f = int(cfg.encoder.precision_bits)
@@ -849,12 +870,13 @@ _SPU_RSQRT_INIT = [
 
 
 def _spu_inv_sqrt(self):
-    """SPU-style rsqrt (structure of SecretFlow-SPU's fixed-point rsqrt, as used by PUMA):
-    MSB normalisation x = u * 2^(k+1), u in [0.5, 1); a degree-2 polynomial initial guess for
-    u^(-1/2) (Chebyshev fit, max error 7e-3; our coefficients); `spu_iters` Newton steps
-    r <- r (3 - u r^2) / 2; and the exponent correction 2^(-(k+1)/2) (with the sqrt(2) factor
-    for odd k+1) as one product with a high-precision public combination of the MSB bits.
-    Domain [2^-f, 2^spu_max_bits).
+    """Evaluate SPU-style fixed-point rsqrt (as used by PUMA).
+
+    Uses MSB normalisation x = u * 2^(k+1), u in [0.5, 1); degree-2 Chebyshev
+    initial guess for u^(-1/2) (max error 7e-3); `spu_iters` Newton steps
+    r <- r (3 - u r^2) / 2; and exponent correction 2^(-(k+1)/2) (with sqrt(2)
+    for odd k+1) as one product with a high-precision public combination of
+    MSB bits. Domain [2^-f, 2^spu_max_bits).
     """
     icfg = cfg.functions.inv_sqrt
     f = int(cfg.encoder.precision_bits)
@@ -872,9 +894,10 @@ def _spu_inv_sqrt(self):
 
 
 def _spu_reciprocal(self):
-    """SPU-style reciprocal: MSB normalisation x = u * 2^(k+1), u in [0.5, 1), initial guess
-    2.9142 - 2u, `spu_iters` Newton steps w <- w (2 - u w), times 2^-(k+1). Positive inputs in
-    [2^-f, 2^spu_max_bits).
+    """Evaluate SPU-style reciprocal on [2^-f, 2^spu_max_bits).
+
+    Uses MSB normalisation x = u * 2^(k+1), u in [0.5, 1), initial guess
+    2.9142 - 2u, `spu_iters` Newton steps w <- w (2 - u w), times 2^-(k+1).
     """
     rcfg = cfg.functions.reciprocal
     f = int(cfg.encoder.precision_bits)
@@ -912,7 +935,7 @@ def inv_sqrt(self):
                 self, luts.get_lut("inv_sqrt_haar", self.device), truncation
             )
         elif method == "haar_scaled":
-            # 0th-order piecewise-constant range-extended 1/sqrt(x) (SIGMA range-extended baseline).
+            # 0th-order piecewise-constant range-extended 1/sqrt(x).
             return _range_ext_inv_sqrt(self, "haar")
         elif method == "bior":
             truncation = (
@@ -924,8 +947,8 @@ def inv_sqrt(self):
                 self, luts.get_lut("inv_sqrt_bior", self.device), truncation
             )
         elif method == "bior_scaled":
-            # Range-extended 1/sqrt(x) from first-order window tables, x^{-1/2} = 2^{e/2} T(2^e x):
-            # 1 batched LUT on len(scales) copies + 1 batched comparison + 1 mux round.
+            # Range-extended 1/sqrt(x) from first-order window tables:
+            # 1 batched LUT on len(scales) copies + 1 comparison + 1 mux round.
             return _range_ext_inv_sqrt(self, "bior")
         elif method == "tailored_haar":
             icfg = cfg.functions.inv_sqrt
@@ -954,8 +977,8 @@ def inv_sqrt(self):
             if not bool(getattr(icfg, "saturate", True)):
                 b = self < x_mid
                 return b * y_0 + (1 - b) * y_1
-            # Same batched comparison / mux round, plus saturation for x >= 2^tailored_1_lut_max_bits
-            # (the table index would wrap) and x < 1 ULP (audit 2027 numerics #11).
+            # Same batched comparison / mux round, plus saturation for
+            # x >= 2^tailored_1_lut_max_bits and x < 1 ULP (audit #11).
             x_hi = float(2 ** int(icfg.tailored_1_lut_max_bits))
             bits = (
                 prix.stack([self - x_mid, self - x_hi, self - 2.0 ** (-f)]) < 0
@@ -970,7 +993,7 @@ def inv_sqrt(self):
     elif method == "spu":
         return _spu_inv_sqrt(self)
     elif method == "NR":
-        # Prefer inv_sqrt-specific NR settings; fall back to the shared sqrt ones.
+        # Prefer inv_sqrt-specific NR settings; fall back to sqrt ones.
         initial = getattr(
             cfg.functions.inv_sqrt, "nr_initial", cfg.functions.sqrt.nr_initial
         )
@@ -1356,7 +1379,7 @@ def _fourier_linear_comb_cos_jit(
 def _fourier_series(
     self, terms, period, alpha=None, beta_cos=None, beta_sin=None
 ):
-    """Evaluates a Fourier series at secret-shared tensor `self` in 1 round using trigonometric triples."""
+    """Evaluate a Fourier series at `self` in 1 round using trig triples."""
     if beta_sin is None and beta_cos is None:
         raise ValueError(
             "At least one of beta_sin or beta_cos must be provided"
@@ -1558,8 +1581,8 @@ def erf(self):
 
     if method in ("haar", "bior"):
         luts = LookupTables(self.device)
-        # Sign and range check in ONE batched comparison (was: sign() then a separate |x| < w
-        # comparison after the LUT; audit 2027 numerics #19).
+        # Sign and range check in ONE batched comparison (was: sign() then a
+        # separate |x| < w comparison after the LUT; audit 2027 numerics #19).
         ltz, check, neg_part = _ltz_and_abs_lt(
             self, 2**cfg.functions.erf.lut_max_bits - 1, return_neg_part=True
         )
@@ -1638,10 +1661,12 @@ def erf(self):
 
 
 def _clipped_lut_only(self, fn_name, method):
-    """ "Clip instead of gate" ablation for GeLU / SiLU: clamp x to [-2^m, 2^m - 1 ULP] (one batched
-    comparison and one mux round) and evaluate the LUT-only table of the function itself over
-    [-2^m, 2^m). Unlike `*-lut-only` the index never wraps, but for x > 2^m the output
-    saturates at f(2^m) instead of following f(x) ~ x (which tail-safe gating does).
+    """Evaluate a clipped LUT-only ablation for GeLU / SiLU.
+
+    Clamps x to [-2^m, 2^m - 1 ULP] (one batched comparison and one mux round)
+    and evaluates the LUT-only table of the function itself over [-2^m, 2^m).
+    Unlike `*-lut-only` the index never wraps, but for x > 2^m the output
+    saturates at f(2^m) instead of following f(x) ~ x (tail-safe gating).
     """
     fcfg = getattr(cfg.functions, fn_name)
     f = int(cfg.encoder.precision_bits)
@@ -1842,12 +1867,14 @@ _LUT_METHODS = ("haar", "bior")
 
 
 def _on_sum_of_exps(x, fn_name, upper):
-    """log(x) or 1/x for x in [1, upper] (a sum of `upper` terms in (0, 1], e.g. a softmax
-    denominator). LUT methods: the table domain [0, 2^lut_max_bits) is widened to cover `upper`
-    and enlarged by the same factor, so the accuracy near 1 is unchanged (SIGMA Sec. 5.2.3 sizes the
-    inverse table from the softmax length). Iterative methods (CrypTen's NR reciprocal and iterative
-    log) are valid on about (0.01, 250): for larger `upper`, both x and x / 2^k are evaluated and
-    one is selected with a secure comparison (x < 128).
+    """Evaluate log(x) or 1/x on [1, upper] (e.g. a softmax denominator).
+
+    LUT methods: the table domain [0, 2^lut_max_bits) is widened to cover
+    `upper` and enlarged by the same factor, so the accuracy near 1 is
+    unchanged (SIGMA Sec. 5.2.3 sizes the inverse table from the softmax
+    length). Iterative methods (CrypTen's NR reciprocal and iterative log) are
+    valid on about (0.01, 250): for larger `upper`, both x and x / 2^k are
+    evaluated and one is selected with a secure comparison (x < 128).
     """
     fcfg = getattr(cfg.functions, fn_name)
     method = fcfg.method
@@ -1886,10 +1913,11 @@ def _on_sum_of_exps(x, fn_name, upper):
 def softmax(self, dim=-1, mask=None, **kwargs):
     """Computes the softmax of a tensor's elements along a given dimension.
 
-    `mask` (optional, public, broadcastable to self): True where an entry takes part, False where
-    it is masked out (e.g. a causal mask). Masked entries get probability 0 in every method; pass
-    the mask here rather than adding a large negative constant to the logits, which some
-    approximations cannot represent (CrypTen's limit exp) or clip away (SHAFT's ODE softmax).
+    `mask` (optional, public, broadcastable to self): True where an entry takes
+    part, False where it is masked out (e.g. a causal mask). Masked entries get
+    probability 0 in every method; pass the mask here rather than adding a large
+    negative constant to the logits, which some approximations cannot represent
+    (CrypTen's limit exp) or clip away (SHAFT's ODE softmax).
     """
     if mask is not None:
         mask = jnp.broadcast_to(jnp.asarray(mask, dtype=bool), self.shape)
@@ -1908,9 +1936,10 @@ def softmax(self, dim=-1, mask=None, **kwargs):
             jnp.float32
         )
     if method in ("approximation", "crypten"):
-        # "crypten": CrypTen's softmax, exp(x - max) * reciprocal(sum) with the reciprocal
-        # evaluated directly on the sum (CrypTen sets reciprocal.all_pos for it); "approximation"
-        # evaluates the reciprocal on the known range [1, L] of the sum (`_on_sum_of_exps`).
+        # "crypten": CrypTen's softmax, exp(x - max) * reciprocal(sum) with the
+        # reciprocal evaluated directly on the sum (CrypTen sets
+        # reciprocal.all_pos for it); "approximation" evaluates the reciprocal
+        # on the known range [1, L] of the sum (`_on_sum_of_exps`).
         if method == "crypten":
 
             def _inv_den(s, upper):
@@ -1930,10 +1959,11 @@ def softmax(self, dim=-1, mask=None, **kwargs):
             maximum_value = self.max(dim, keepdim=True)[0]
         logits = self - maximum_value
         if mask is not None and not bool(jnp.all(mask)):
-            # SIGMA-style public-mask packing (cf. expandLowerTriangularMatrix in SIGMA's
-            # gpu_softmax.cu): gather only unmasked entries before evaluating exp() and the
-            # final normalization product, then scatter back into zeros so masked entries have
-            # exact share 0 without spending FSS keys or online traffic on them.
+            # SIGMA-style public-mask packing (cf. expandLowerTriangularMatrix
+            # in SIGMA's gpu_softmax.cu): gather only unmasked entries before
+            # evaluating exp() and the final normalization product, then
+            # scatter back into zeros so masked entries have exact share 0
+            # without spending FSS keys or online traffic on them.
             idx_keep = jnp.flatnonzero(mask)
             if idx_keep.size == 0:
                 return self.from_shares(
@@ -1977,9 +2007,10 @@ def softmax(self, dim=-1, mask=None, **kwargs):
             )
         with cfg.temp_override({"functions.exp.all_neg": True}):
             numerator = logits.exp()
-        # The denominator is a sum of L terms in (0, 1], so it lies in [1, L]: evaluate the
-        # reciprocal on that range (widened LUT, or range reduction for NR). It is only evaluated
-        # on the L-times-smaller reduced tensor, so the cost is negligible.
+        # The denominator is a sum of L terms in (0, 1], so it lies in [1, L]:
+        # evaluate the reciprocal on that range (widened LUT, or range
+        # reduction for NR). It is only evaluated on the L-times-smaller
+        # reduced tensor, so the cost is negligible.
         inv_denominator = _inv_den(
             numerator.sum(dim, keepdim=True), int(self.size(dim))
         )
@@ -1998,7 +2029,9 @@ def softmax(self, dim=-1, mask=None, **kwargs):
         x = logits.div(iter_num)
         if mask is None:
             g0 = jnp.full(self.shape, 1.0 / self.size(dim), dtype=jnp.float32)
-        else:  # masked entries start (and, since the update is multiplicative, stay) at 0
+        else:
+            # Masked entries start (and, since the update is multiplicative,
+            # stay) at 0.
             m = mask.astype(jnp.float32)
             g0 = m / jnp.maximum(jnp.sum(m, axis=dim, keepdims=True), 1.0)
         g = self.new(g0, device=self.device)
@@ -2036,7 +2069,7 @@ def log_softmax(self, dim=-1, **kwargs):
         logits = self - maximum_value
         with cfg.temp_override({"functions.exp.all_neg": True}):
             normalize_term = logits.exp().sum(dim, keepdim=True)
-        # log of a sum of C terms in (0, 1], i.e. on [1, C] (C = number of classes)
+        # log of a sum of C terms in (0, 1], i.e. on [1, C]
         return logits - _on_sum_of_exps(
             normalize_term, "log", int(self.size(dim))
         )
@@ -2051,9 +2084,11 @@ def log_softmax(self, dim=-1, **kwargs):
 
 
 def norm_prescale(x, bits):
-    """Returns x / 2^bits (as a fixed-point value at the same precision): a [EGK+20] TruncPr under
-    `truncation="egk"`, otherwise the mode's local truncation. Used by LayerNorm / RMSNorm so
-    that squaring large activations stays inside the ring (see `layernorm`).
+    """Return `x / 2^bits` at the same fixed-point precision.
+
+    Uses [EGK+20] TruncPr under `truncation="egk"`, otherwise the mode's local
+    truncation. Used by LayerNorm / RMSNorm so that squaring large activations
+    stays inside the ring (see `layernorm`).
     """
     if bits <= 0:
         return x
@@ -2076,12 +2111,13 @@ def _prescale_bits(prescale_bits):
 def layernorm(self, weight=None, bias=None, eps=1e-5, prescale_bits=None):
     """Computes layer normalization over the last dimension.
 
-    `prescale_bits` (default: `cfg.functions.layernorm.prescale_bits`, 0) normalises
-    `d = (x - mean) / 2^s` instead of `x - mean`: `d / sqrt(var(d) + eps / 4^s)` is the same
-    result, but the squares are 4^s times smaller. Needed when activations are so large that
-    `d^2 * 2^(2f)` would exceed the TruncPr bound 2^61 (|d| >~ 2^14 at f = 16; e.g. Gemma 3,
-    whose residual stream reaches |x| ~ 4e4). `prix.nn.calibrate_norm_prescale` picks s from
-    a plaintext pass.
+    `prescale_bits` (default: `cfg.functions.layernorm.prescale_bits`, 0)
+    normalises `d = (x - mean) / 2^s` instead of `x - mean`:
+    `d / sqrt(var(d) + eps / 4^s)` is the same result, but the squares are 4^s
+    times smaller. Needed when activations are so large that `d^2 * 2^(2f)`
+    would exceed the TruncPr bound 2^61 (|d| >~ 2^14 at f = 16; e.g. Gemma 3,
+    whose residual stream reaches |x| ~ 4e4). `prix.nn.calibrate_norm_prescale`
+    picks s from a plaintext pass.
     """
     ln_cfg = getattr(cfg.functions, "layernorm", None)
     method = ln_cfg.method if ln_cfg is not None else "approximation"
@@ -2128,7 +2164,7 @@ def lt(self, y):
 def eq(self, y):
     """Returns self == y."""
     if comm.get().get_world_size() == 2:
-        return (self - y)._eqz_2PC()
+        return (self - y)._eqz_2pc()
     return 1 - self.ne(y)
 
 
@@ -2183,8 +2219,10 @@ def where(self, condition, y):
 
 # Maximum / Argmax functions
 def _at_base_precision(x):
-    """Under fission's deferred truncation a product carries precision 2f; comparisons, max and
-    concatenation need every operand at precision f, so reduce it first.
+    """Reduce `x` to base precision under fission's deferred truncation.
+
+    Under fission's deferred truncation a product carries precision 2f;
+    comparisons, max and concatenation need every operand at precision f.
     """
     f = int(cfg.encoder.precision_bits)
     if cfg.encoder.truncation == "fission" and x.precision > f:
@@ -2195,7 +2233,7 @@ def _at_base_precision(x):
 
 
 def argmax(self, dim=None, keepdim=False, one_hot=True):
-    """Returns the indices of the maximum value of all elements in the input tensor."""
+    """Return indices of the maximum value along `dim`."""
     self = _at_base_precision(self)
     method = cfg.functions.max.method
 
@@ -2213,7 +2251,7 @@ def argmax(self, dim=None, keepdim=False, one_hot=True):
 
 
 def argmin(self, dim=None, keepdim=False, one_hot=True):
-    """Returns the indices of the minimum value of all elements in the input tensor."""
+    """Return indices of the minimum value along `dim`."""
     return (-self).argmax(dim=dim, keepdim=keepdim, one_hot=one_hot)
 
 
@@ -2620,7 +2658,7 @@ def norm(self, p="fro", dim=None, keepdim=False):
 
 # Dropout & Sampling
 def dropout(self, p=0.5, training=True, inplace=False):
-    """Randomly zeroes some elements of the input tensor with probability `p`."""
+    """Randomly zero elements of the input tensor with probability `p`."""
     if p == 0.0:
         return self if inplace else self.clone()
     elif p == 1.0:
@@ -2641,14 +2679,18 @@ def dropout(self, p=0.5, training=True, inplace=False):
 
 
 def topk_mask(self, k, dim=-1, method="pairwise"):
-    """Secret 0/1 mask with exactly `k` ones along `dim`, marking the k largest entries (ties go to
-    the lower index), e.g. for mixture-of-experts routing. Multiply by it (`x * mask`) to select.
+    """Return a secret 0/1 mask with `k` ones marking the `k` largest entries.
 
-    `method="pairwise"` (default): all E^2 comparisons in one batched comparison, then one more for
-    rank < k, so 2 comparison rounds for any E and k. Ties are broken exactly: entry e' beats e iff
-    2 (s_e' - s_e) + [e' < e] > 0 on the ring, i.e. s_e' > s_e, or equal with e' < e.
-    `method="argmax"`: k rounds of one-hot argmax with the winner masked out (k * E comparisons,
-    k * O(log E) rounds).
+    Ties go to the lower index (e.g. for mixture-of-experts routing). Multiply
+    by it (`x * mask`) to select.
+
+    `method="pairwise"` (default): all E^2 comparisons in one batched
+    comparison, then one more for rank < k, so 2 comparison rounds for any E
+    and k. Ties are broken exactly: entry e' beats e iff
+    2 (s_e' - s_e) + [e' < e] > 0 on the ring, i.e. s_e' > s_e, or equal with
+    e' < e.
+    `method="argmax"`: k rounds of one-hot argmax with the winner masked out
+    (k * E comparisons, k * O(log E) rounds).
     """
     n = self.size(dim)
     k = int(k)
@@ -2712,12 +2754,12 @@ def weighted_sample(self, dim=None):
 
 
 def bernoulli(self):
-    """Returns a tensor with elements in {0, 1} sampled with probability `self`."""
+    """Return a tensor in {0, 1} sampled with probability `self`."""
     return self > prix.rand(self.size(), device=self.device)
 
 
 def randn(*sizes, device=None):
-    """Returns an encrypted Array with normally distributed elements via Box-Muller."""
+    """Return an encrypted Array of normal variates via Box-Muller."""
     if len(sizes) == 1 and isinstance(sizes[0], (tuple, list)):
         sizes = tuple(sizes[0])
     u = prix.rand(*sizes, device=device).flatten()

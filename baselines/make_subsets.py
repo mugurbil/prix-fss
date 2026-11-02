@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """Write shared GLUE example subsets to baselines/subsets/<name>.json.
 
-Every system (PriX, SHAFT, SPU/PUMA, SIGMA) reads the same file, so all of them evaluate the same
-example indices of the same split file.  Each file also records sha256 digests of the tokenized
-batch (input_ids, token_type_ids, attention_mask) for the requested seq_lens, computed with the
-checkpoint's tokenizer in the current venv; drivers recompute and compare them so a different
-transformers/tokenizers version cannot silently change the inputs.
+Every system (PriX, SHAFT, SPU/PUMA, SIGMA) reads the same file, so all of them
+evaluate the same example indices of the same split file. Each file also
+records sha256 digests of the tokenized batch (input_ids, token_type_ids,
+attention_mask) for the requested seq_lens, computed with the checkpoint's
+tokenizer in the current venv; drivers recompute and compare them so a
+different transformers/tokenizers version cannot silently change the inputs.
 
 Usage (PriX venv, offline HF cache):
-  PYTHONPATH=$PWD python baselines/make_subsets.py --tasks sst2,mrpc,mnli --method head --n 128
-  PYTHONPATH=$PWD python baselines/make_subsets.py --tasks mnli --method stratified --n 1000 --seed 0
-  PYTHONPATH=$PWD python baselines/make_subsets.py --tasks sst2 --method head --n 4      # smoke
+  PYTHONPATH=$PWD python baselines/make_subsets.py \
+      --tasks sst2,mrpc,mnli --method head --n 128
+  PYTHONPATH=$PWD python baselines/make_subsets.py \
+      --tasks mnli --method stratified --n 1000 --seed 0
+  PYTHONPATH=$PWD python baselines/make_subsets.py \
+      --tasks sst2 --method head --n 4
 """
 
 import argparse
@@ -24,6 +28,7 @@ import glue_task as gt  # noqa: E402
 
 
 def main(argv=None):
+    """Parse CLI arguments and write subset JSON files."""
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,

@@ -5,35 +5,38 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Run PriX across multiple terminals or multiple machines over peer-to-peer TCP.
+r"""Run PriX across multiple terminals or machines over peer-to-peer TCP.
 
 Quick examples (run each line in a separate terminal):
 
-  1. Three terminals on one machine with the non-colluding TTP dealer (the default provider):
+  1. Three terminals on one machine with the non-colluding TTP dealer (default):
        python3 examples/multi_party_tcp.py --rank 0
        python3 examples/multi_party_tcp.py --rank 1
        python3 examples/multi_party_tcp.py --rank 2   # TTP dealer
 
-  2. Two terminals with the INSECURE simulated dealer (cost measurements only; explicit opt-in):
+  2. Two terminals with the INSECURE simulated dealer (cost measurements only):
        python3 examples/multi_party_tcp.py --rank 0 --provider TFP
        python3 examples/multi_party_tcp.py --rank 1 --provider TFP
 
   3. Four terminals in Fission hybrid-evaluator mode (parties, TTP, evaluator):
        python3 examples/multi_party_tcp.py --rank 0 --mode fission
        python3 examples/multi_party_tcp.py --rank 1 --mode fission
-       python3 examples/multi_party_tcp.py --rank 2 --mode fission   # TTP dealer
-       python3 examples/multi_party_tcp.py --rank 3 --mode fission   # Evaluator
+       python3 examples/multi_party_tcp.py --rank 2 --mode fission  # TTP dealer
+       python3 examples/multi_party_tcp.py --rank 3 --mode fission  # Evaluator
 
   4. Two separate machines over a LAN or WAN (with mutual TLS):
        # Generate a test CA and per-party certs once, then copy to each host:
        python3 examples/multi_party_tcp.py --generate-certs /tmp/prix_certs
 
-       # Multi-host runs need the same random session secret (>= 16 characters) everywhere:
-       export PRIX_SESSION=$(python3 -c "import secrets; print(secrets.token_hex(16))")  # copy to every host
+       # Multi-host runs need the same random session secret (>= 16 chars):
+       export PRIX_SESSION=$(
+           python3 -c "import secrets; print(secrets.token_hex(16))"
+       )
 
-       # On Host A (10.0.0.1), Host B (10.0.0.2) and the dealer host C (10.0.0.3), ranks 0, 1, 2:
-       PRIX_BIND_HOST=0.0.0.0 python3 examples/multi_party_tcp.py \\
-           --rank 0 --peers 10.0.0.1:29500,10.0.0.2:29500,10.0.0.3:29500 --tls-dir /tmp/prix_certs
+       # On Host A (10.0.0.1), Host B (10.0.0.2) and dealer host C (10.0.0.3):
+       PRIX_BIND_HOST=0.0.0.0 python3 examples/multi_party_tcp.py \
+           --rank 0 --peers 10.0.0.1:29500,10.0.0.2:29500,10.0.0.3:29500 \
+           --tls-dir /tmp/prix_certs
 """
 
 import argparse
@@ -51,7 +54,7 @@ import prix.nn as nn
 
 
 def generate_certs(out_dir: str, num_ranks: int = 4) -> None:
-    """Generate a self-signed CA and per-rank leaf certificates (RFC 5280 compliant)."""
+    """Generate a self-signed CA and RFC 5280 per-rank leaf certificates."""
     os.makedirs(out_dir, exist_ok=True)
     ca_key = os.path.join(out_dir, "ca.key")
     ca_pem = os.path.join(out_dir, "ca.pem")
@@ -143,7 +146,8 @@ def generate_certs(out_dir: str, num_ranks: int = 4) -> None:
         if os.path.exists(ext_path):
             os.remove(ext_path)
     print(
-        f"Generated CA ({ca_pem}) and party0..party{num_ranks - 1} certificates in {out_dir}"
+        f"Generated CA ({ca_pem}) and party0..party{num_ranks - 1} "
+        f"certificates in {out_dir}"
     )
 
 
@@ -162,19 +166,20 @@ class PrivateTransformerBlock(nn.Module):
         )
 
     def forward(self, x):
+        """Run pre-norm self-attention and feed-forward residual block."""
         h = self.ln1(x)
         x = x + self.attn(h, h, h)
         return x + self.ffn(self.ln2(x))
 
 
 def run_mlp_workload(rank: int) -> None:
-    """Party 0 supplies secret inputs x; Party 1 supplies secret weights (W1, W2)."""
+    """Run 2-layer MLP where Party 0 supplies x and Party 1 supplies W1, W2."""
     rng = np.random.default_rng(42)
     x_ref = rng.standard_normal((4, 16), dtype=np.float32) * 0.5
     w1_ref = rng.standard_normal((16, 32), dtype=np.float32) * 0.25
     w2_ref = rng.standard_normal((32, 8), dtype=np.float32) * 0.25
 
-    # Only Party 0 passes x; only Party 1 passes W1, W2. Other parties pass None.
+    # Only Party 0 passes x; only Party 1 passes W1, W2; others pass None.
     x = prix.array(x_ref if rank == 0 else None, src=0, broadcast_size=True)
     w1 = prix.array(w1_ref if rank == 1 else None, src=1, broadcast_size=True)
     w2 = prix.array(w2_ref if rank == 1 else None, src=1, broadcast_size=True)
@@ -209,7 +214,7 @@ def run_mlp_workload(rank: int) -> None:
 
 
 def run_transformer_workload(rank: int) -> None:
-    """Party 0 supplies token embeddings; Party 1 supplies Transformer weights."""
+    """Run Transformer block with Party 0 embeddings and Party 1 weights."""
     np.random.seed(0)
     block = PrivateTransformerBlock(d_model=64, n_heads=4, d_ff=256).encrypt(
         src=1
@@ -239,6 +244,7 @@ def run_transformer_workload(rank: int) -> None:
 
 
 def main() -> None:
+    """Parse CLI arguments and run the selected PriX TCP role."""
     parser = argparse.ArgumentParser(
         description="Multi-terminal / multi-host PriX TCP example."
     )
@@ -246,7 +252,10 @@ def main() -> None:
         "--rank",
         type=int,
         default=int(os.environ.get("RANK", -1)),
-        help="Rank of this process (0..world_size-1 for parties; >=world_size for TTP/evaluator).",
+        help=(
+            "Rank of this process (0..world_size-1 for parties; "
+            ">=world_size for TTP/evaluator)."
+        ),
     )
     parser.add_argument(
         "--world-size",
@@ -264,13 +273,19 @@ def main() -> None:
         "--provider",
         default="TTP",
         choices=["TTP", "TFP"],
-        help="Correlated randomness provider: TTP (dealer process, default) or TFP (the INSECURE "
-        "simulated dealer; choosing it is the explicit opt-in, for cost measurements only).",
+        help=(
+            "Correlated randomness provider: TTP (dealer process, default) "
+            "or TFP (the INSECURE simulated dealer; choosing it is the "
+            "explicit opt-in, for cost measurements only)."
+        ),
     )
     parser.add_argument(
         "--session",
         default=os.environ.get("PRIX_SESSION"),
-        help="Session secret shared by all processes (>= 16 characters; required across hosts).",
+        help=(
+            "Session secret shared by all processes "
+            "(>= 16 characters; required across hosts)."
+        ),
     )
     parser.add_argument(
         "--workload",
@@ -309,7 +324,7 @@ def main() -> None:
     if args.rank < 0:
         parser.error("Please specify --rank (or set RANK=...).")
 
-    # Load mode config first, then apply --provider override and enable comm stats
+    # Load mode config first, then apply --provider override and comm stats.
     cfg.load_config(args.mode)
     cfg.mpc.provider = args.provider
     cfg.mpc.simulated_dealer = (
@@ -327,9 +342,11 @@ def main() -> None:
         peers = [f"127.0.0.1:{args.base_port + r}" for r in range(total_ranks)]
 
     if len(peers) != total_ranks:
+        n_ttp = int(args.provider == "TTP")
         raise ValueError(
-            f"Mode '{args.mode}' with provider='{args.provider}' requires {total_ranks} processes "
-            f"(world_size={args.world_size}, TTP={int(args.provider == 'TTP')}, evaluators={evaluator_size}), "
+            f"Mode '{args.mode}' with provider='{args.provider}' requires "
+            f"{total_ranks} processes (world_size={args.world_size}, "
+            f"TTP={n_ttp}, evaluators={evaluator_size}), "
             f"but got {len(peers)} peers: {peers}"
         )
 
@@ -341,8 +358,10 @@ def main() -> None:
             "cafile": os.path.join(args.tls_dir, "ca.pem"),
         }
 
+    tls_state = "on" if tls else "off"
     print(
-        f"[Rank {args.rank}/{total_ranks - 1}] Connecting to peers={peers} (mode={args.mode}, provider={args.provider}, tls={'on' if tls else 'off'})..."
+        f"[Rank {args.rank}/{total_ranks - 1}] Connecting to peers={peers} "
+        f"(mode={args.mode}, provider={args.provider}, tls={tls_state})..."
     )
 
     # Helper processes (TTP dealer or Fission evaluator) call prix.serve(...)

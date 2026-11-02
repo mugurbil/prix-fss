@@ -5,17 +5,22 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-r"""Private Low-Rank Adaptation (`LoRALinear`, `inject_lora`, `lora_parameters`) for PriX.
+r"""Private Low-Rank Adaptation for PriX (`LoRALinear`, `inject_lora`).
 
 In Private LoRA serving and fine-tuning:
-  - The pretrained foundation model weight $W_0 \in \mathbb{R}^{d_{\text{out}} \times d_{\text{in}}}$
-    is public and frozen, so the base projection $\llbracket X \rrbracket W_0^T$ is a local
-    public-matrix multiplication costing 0 Beaver triples and 0 bytes of weight communication.
-  - The low-rank adapter matrices $\llbracket A \rrbracket \in \mathbb{Z}_{2^{64}}^{r \times d_{\text{in}}}$
-    and $\llbracket B \rrbracket \in \mathbb{Z}_{2^{64}}^{d_{\text{out}} \times r}$ ($r \ll d$) are
-    secret-shared parameters.
-  - During encrypted fine-tuning (`prix.enable_grad()`), gradients and optimizer states are
-    computed and updated exclusively for $(\llbracket A \rrbracket, \llbracket B \rrbracket)$.
+  - The pretrained foundation model weight
+    $W_0 \in \mathbb{R}^{d_{\text{out}} \times d_{\text{in}}}$ is public and
+    frozen, so the base projection $\llbracket X \rrbracket W_0^T$ is a local
+    public-matrix multiplication costing 0 Beaver triples and 0 bytes of weight
+    communication.
+  - The low-rank adapter matrices
+    $\llbracket A \rrbracket \in \mathbb{Z}_{2^{64}}^{r \times d_{\text{in}}}$
+    and
+    $\llbracket B \rrbracket \in \mathbb{Z}_{2^{64}}^{d_{\text{out}} \times r}$
+    ($r \ll d$) are secret-shared parameters.
+  - During encrypted fine-tuning (`prix.enable_grad()`), gradients and
+    optimizer states are computed and updated exclusively for
+    $(\llbracket A \rrbracket, \llbracket B \rrbracket)$.
 """
 
 import math
@@ -30,10 +35,13 @@ from prix.nn.module import _next_init_key
 
 
 class LoRALinear(Module):
-    """Linear layer with a public frozen base weight `base_weight` and secret-shared low-rank
-    adapter parameters `lora_A` `(rank, in_features)` and `lora_B` `(out_features, rank)`:
+    """Linear layer with a frozen public base weight and LoRA adapters.
 
-        y = x @ base_weight.T + base_bias + (alpha / rank) * ((x @ lora_A.T) @ lora_B.T)
+    Uses `base_weight` and secret-shared low-rank adapter parameters `lora_A`
+    `(rank, in_features)` and `lora_B` `(out_features, rank)`:
+
+        y = x @ base_weight.T + base_bias
+            + (alpha / rank) * ((x @ lora_A.T) @ lora_B.T)
     """
 
     def __init__(
@@ -87,7 +95,8 @@ class LoRALinear(Module):
         else:
             object.__setattr__(self, "base_bias", None)
 
-        # Standard LoRA initialization: A ~ Uniform(-1/sqrt(d_in), 1/sqrt(d_in)), B = 0
+        # Standard LoRA initialization:
+        # A ~ Uniform(-1/sqrt(d_in), 1/sqrt(d_in)), B = 0
         lora_a = jax.random.uniform(
             _next_init_key(),
             (self.rank, self.in_features),
@@ -103,7 +112,7 @@ class LoRALinear(Module):
     def from_linear(
         cls, linear_mod: Linear, rank: int = 8, alpha: float = 16.0
     ):
-        """Constructs a `LoRALinear` sharing the frozen weights of an existing `nn.Linear`."""
+        """Construct a `LoRALinear` sharing weights of an `nn.Linear`."""
         has_bias = (
             "bias" in linear_mod._parameters and linear_mod.bias is not None
         )
@@ -118,6 +127,7 @@ class LoRALinear(Module):
         )
 
     def forward(self, x):
+        """Apply base linear projection plus scaled low-rank adaptation."""
         w0_t = jnp.swapaxes(self.base_weight, -1, -2)
         base_out = (
             x.matmul(w0_t) if hasattr(x, "matmul") else jnp.matmul(x, w0_t)
@@ -145,8 +155,10 @@ class LoRALinear(Module):
 def inject_lora(
     model: Module, rank: int = 8, alpha: float = 16.0, target_names=None
 ):
-    """Replaces `nn.Linear` submodules inside `model` with `LoRALinear(rank=rank, alpha=alpha)`.
-    If `target_names` is provided (e.g., `("q_proj", "v_proj")`), only replaces matching child names.
+    """Replace `nn.Linear` submodules in `model` with `LoRALinear`.
+
+    If `target_names` is provided (e.g., `("q_proj", "v_proj")`), only replaces
+    matching child names.
     """
     target_set = set(target_names) if target_names is not None else None
 
@@ -168,8 +180,10 @@ def inject_lora(
 
 
 def lora_parameters(model: Module, requires_grad: bool = True):
-    """Returns the list of `(lora_A, lora_B)` parameters across all `LoRALinear` modules in `model`,
-    optionally enabling `requires_grad=True` on each adapter parameter for encrypted fine-tuning.
+    """Return `(lora_A, lora_B)` parameters across all `LoRALinear` modules.
+
+    Optionally enables `requires_grad=True` on each adapter parameter for
+    encrypted fine-tuning.
     """
     params = []
     for _, mod in model.named_modules():

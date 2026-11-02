@@ -5,6 +5,8 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
+"""Binary arithmetic and Set-Propagate-Kill (SPK) tree circuits."""
+
 import functools
 import math
 
@@ -12,7 +14,6 @@ import jax
 import jax.numpy as jnp
 
 from prix.encoder import DATATYPE
-from prix.encoder import resolve_device
 
 __BITS = 64
 __LOG_BITS = int(math.log2(__BITS))
@@ -47,9 +48,7 @@ _SPK_MULTIPLIERS = (2, 6, 30, 510, 131070, 8589934590)
 
 @functools.cache
 def _spk_circuit_constants():
-    """Generate the __MASKS, __OUT_MASKS, and __MULTIPLIERS constants
-    used by _spk_circuit.
-    """
+    """Generate the masks and multipliers used by `_spk_circuit`."""
     masks = jnp.array(_SPK_MASKS, dtype=DATATYPE)
     multipliers = jnp.array(_SPK_MULTIPLIERS, dtype=DATATYPE)
     out_masks = masks * multipliers
@@ -177,11 +176,11 @@ def _spk_combine_and_post(
 
 
 def _spk_circuit(S, P):
-    """Computes the Set-Propagate-Kill Tree circuit for a set (S, P)
-    (K is implied by S, P since (SPK) is one-hot).
+    """Compute the Set-Propagate-Kill Tree circuit for a set (S, P).
 
-    See section 6.3 of Damgard et al., "Unconditionally Secure Constant-Rounds
-    Multi-Party Computation for Equality, Comparison, Bits and Exponentiation".
+    K is implied by S, P since (SPK) is one-hot. See section 6.3 of Damgard et
+    al., "Unconditionally Secure Constant-Rounds Multi-Party Computation for
+    Equality, Comparison, Bits and Exponentiation".
     """
     from prix.array import SENTINEL
     from prix.array import Array
@@ -245,7 +244,8 @@ def _spk_circuit(S, P):
 
 
 def _p_circuit(P):
-    """Computes the Propagate Tree circuit for input P.
+    """Compute the Propagate Tree circuit for input P.
+
     Returns sign bit 1 only if the binary of the input is all ones (-1).
     """
     shift = __BITS // 2

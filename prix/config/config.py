@@ -5,6 +5,8 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
+"""Configuration loading and attribute-style access for PriX."""
+
 from contextlib import contextmanager
 import copy
 import os
@@ -64,13 +66,17 @@ class PrixConfig:
     _DEFAULT_CONFIG_PATH = os.path.join(_PKG_CONFIG_DIR, "default.yaml")
 
     _PRESET_FILES = {
-        "default": "default.yaml",  # Wave bior(5,3) FSS LUTs + SIGMA TR indexing + EGK product truncation
-        "hybrid_he": "hybrid_he.yaml",  # Hybrid HE-MPC linear evaluation via BFV homomorphic encryption
+        # Wave bior(5,3) FSS LUTs + SIGMA TR indexing + EGK product truncation
+        "default": "default.yaml",
+        # Hybrid HE-MPC linear evaluation via BFV homomorphic encryption
+        "hybrid_he": "hybrid_he.yaml",
         "curl": "curl.yaml",  # Curl's published settings
         "curl_ext": "curl_ext.yaml",  # widened tables, for real checkpoints
         "wave": "wave.yaml",
-        "wave_ext": "wave_ext.yaml",  # wave + PriX range-extended LayerNorm (attribution)
-        "sigma": "sigma.yaml",  # SIGMA's published settings (f=12, 50-bit comparisons)
+        # wave + PriX range-extended LayerNorm (attribution)
+        "wave_ext": "wave_ext.yaml",
+        # SIGMA's published settings (f=12, 50-bit comparisons)
+        "sigma": "sigma.yaml",
         "sigma_ext": "sigma_ext.yaml",  # f=16, 64-bit comparisons
         "fss": "sigma_ext.yaml",
         "poly": "poly.yaml",
@@ -93,11 +99,12 @@ class PrixConfig:
 
     @classmethod
     def get_default_config_path(cls):
+        """Return the path to the default YAML configuration file."""
         return cls._DEFAULT_CONFIG_PATH
 
     @classmethod
     def resolve_config_path(cls, config_file=None):
-        """Resolves a preset name ('curl', 'wave', 'sigma', 'poly', 'shaft', 'crypten', 'fission') or file path."""
+        """Resolve a preset name or YAML file path to a config path."""
         if config_file is None:
             return cls._DEFAULT_CONFIG_PATH
         key = str(config_file).strip().lower()
@@ -112,7 +119,7 @@ class PrixConfig:
         return config_file
 
     def load_config(self, config_file=None):
-        """Loads config from a preset name ('curl', 'wave', 'sigma', 'poly', 'shaft', 'crypten', 'fission') or yaml path."""
+        """Load configuration from a preset name or YAML file path."""
         resolved = self.resolve_config_path(config_file)
         with open(self._DEFAULT_CONFIG_PATH, encoding="utf-8") as stream:
             base_dict = yaml.safe_load(stream)
@@ -128,10 +135,11 @@ class PrixConfig:
         return self
 
     def set_mode(self, mode):
-        """Switches PriX's MPC approximation backend ('curl', 'wave', 'sigma', 'poly', 'shaft', 'crypten', 'fission')."""
+        """Switch PriX's MPC approximation backend preset."""
         return self.load_config(mode)
 
     def set_config(self, config):
+        """Replace the active configuration with `config`."""
         if isinstance(config, PrixConfig):
             object.__setattr__(self, "config", copy.deepcopy(config.config))
         elif isinstance(config, dict):

@@ -7,40 +7,42 @@
 
 """INSECURE TOY: Microsoft SEAL (TenSEAL) BFV batching adapter.
 
-This module is kept only for micro-benchmarks of TenSEAL's `BFVTensor.mm`. It is NOT a secure
-two-party protocol and is not used by `prix.nn.Linear` (`mpc.he_backend='seal'` raises):
+This module is kept only for micro-benchmarks of TenSEAL's `BFVTensor.mm`. It is
+NOT a secure two-party protocol and is not used by `prix.nn.Linear`
+(`mpc.he_backend='seal'` raises):
 
-  * the plaintext modulus is a prime (SIMD batching), so the parties' Z_{2^64} shares cannot be
-    converted to Z_t shares locally; no secure conversion protocol is implemented;
-  * TenSEAL's high-level API gives no access to the raw ciphertext, so the server cannot add
-    flooding noise or re-randomize, i.e. there is no circuit privacy (the client can learn
-    information about W from the decryption noise).
+  * the plaintext modulus is a prime (SIMD batching), so the parties' Z_{2^64}
+    shares cannot be converted to Z_t shares locally; no secure conversion
+    protocol is implemented;
+  * TenSEAL's high-level API gives no access to the raw ciphertext, so the
+    server cannot add flooding noise or re-randomize, i.e. there is no circuit
+    privacy (the client can learn information about W from the decryption
+    noise).
 
-The supported, secure backend is the RNS-BFV implementation in `prix.he.bfv` (power-of-two
-plaintext modulus, coefficient encoding, full masking, flooding, N = 8192).
+The supported, secure backend is the RNS-BFV implementation in `prix.he.bfv`
+(power-of-two plaintext modulus, coefficient encoding, full masking, flooding,
+N = 8192).
 
-Every class here raises unless constructed with `allow_insecure_toy=True`. Masks are uniform over
-Z_t and come from the OS CSPRNG; there is no shared seed between the parties.
+Every class here raises unless constructed with `allow_insecure_toy=True`. Masks
+are uniform over Z_t and come from the OS CSPRNG; there is no shared seed
+between the parties.
 """
 
 from dataclasses import dataclass
 import secrets
 from typing import Any
-from typing import Optional
-from typing import Tuple
-from typing import Union
 
 import numpy as np
 
 _TOY_ERROR = (
-    "prix.he.seal is an INSECURE toy (prime plaintext modulus without secure share conversion, "
-    "no circuit privacy); pass allow_insecure_toy=True to use it for micro-benchmarks, or use "
-    "the secure prix.he.bfv backend."
+    "prix.he.seal is an INSECURE toy (prime plaintext modulus without secure "
+    "share conversion, no circuit privacy); pass allow_insecure_toy=True to "
+    "use it for micro-benchmarks, or use the secure prix.he.bfv backend."
 )
 
 
 def is_seal_available() -> bool:
-    """Returns True if TenSEAL (Microsoft SEAL backend) is installed and available."""
+    """Returns True if TenSEAL (Microsoft SEAL backend) is available."""
     try:
         import tenseal  # noqa: F401
 
@@ -54,8 +56,9 @@ class SEALParams:
     """Parameters for the TenSEAL BFV batching toy.
 
     Attributes:
-        poly_modulus_degree: Cyclotomic polynomial degree N (power of two, default 4096; TenSEAL
-            then uses SEAL's default 128-bit coefficient modulus for N).
+        poly_modulus_degree: Cyclotomic polynomial degree N (power of two,
+            default 4096; TenSEAL then uses SEAL's default 128-bit coefficient
+            modulus for N).
         plain_modulus: NTT-friendly prime plaintext modulus t == 1 (mod 2N).
     """
 
@@ -73,7 +76,10 @@ def _check_toy(allow_insecure_toy: bool) -> None:
 
 
 class SEALLinearClient:
-    """INSECURE TOY client: holds the secret key, encrypts and decrypts BFV tensors."""
+    """INSECURE TOY client.
+
+    Holds the secret key and encrypts/decrypts BFV tensors.
+    """
 
     def __init__(
         self, params: SEALParams | None = None, allow_insecure_toy: bool = False
@@ -90,11 +96,14 @@ class SEALLinearClient:
         self.ctx.generate_galois_keys()
 
     def export_public_context(self) -> bytes:
-        """Exports the public context (public, relinearization and Galois keys), no secret key."""
+        """Exports the public context without the secret key.
+
+        Includes public, relinearization, and Galois keys.
+        """
         return self.ctx.serialize(save_secret_key=False)
 
     def encrypt(self, x: np.ndarray) -> bytes:
-        """Encrypts a 1D or 2D array (values mod t) into serialized BFVTensor bytes."""
+        """Encrypts a 1D or 2D array (values mod t) into BFVTensor bytes."""
         import tenseal as ts
 
         x_arr = np.asarray(x, dtype=np.int64) % self.params.plain_modulus
@@ -117,7 +126,10 @@ class SEALLinearClient:
 
 
 class SEALLinearServer:
-    """INSECURE TOY server: evaluates BFVTensor.mm(W) and subtracts a uniform mask r in Z_t."""
+    """INSECURE TOY server.
+
+    Evaluates BFVTensor.mm(W) and subtracts a uniform mask r in Z_t.
+    """
 
     def __init__(
         self,
@@ -146,7 +158,10 @@ class SEALLinearServer:
         is_1d: bool = False,
         server_x_share: np.ndarray | None = None,
     ) -> tuple[bytes, np.ndarray]:
-        """Returns (Enc(x_0 W + x_1 W - r), r) with r uniform in Z_t (shares mod t)."""
+        """Evaluates linear layer and returns (Enc(x_0 W + x_1 W - r), r).
+
+        r is uniform in Z_t (shares mod t).
+        """
         import tenseal as ts
 
         t = self.params.plain_modulus

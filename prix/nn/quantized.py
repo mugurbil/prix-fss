@@ -7,14 +7,14 @@
 
 r"""Quantized Mixed-Precision Linear Layers (`Int8Linear`) for PriX.
 
-Quantizes weights to symmetric per-channel INT8 ($W_q \in [-127, 127]$ with FP32 scale
-$s_c = \max_j |W_{c,j}| / 127$) and executes the inner matrix multiplication via 8-bit
-radix-256 limb decomposition with `jax.lax.dot_general(..., preferred_element_type=jnp.int32)`,
-unlocking GPU INT8 Tensor Cores and Cloud TPU INT8 MXUs while preserving exact $\mathbb{Z}_{2^{64}}$
-ring arithmetic before per-channel rescaling.
+Quantizes weights to symmetric per-channel INT8 ($W_q \in [-127, 127]$ with FP32
+scale $s_c = \max_j |W_{c,j}| / 127$) and executes the inner matrix
+multiplication via 8-bit radix-256 limb decomposition with
+`jax.lax.dot_general(..., preferred_element_type=jnp.int32)`, unlocking GPU
+INT8 Tensor Cores and Cloud TPU INT8 MXUs while preserving exact
+$\mathbb{Z}_{2^{64}}$ ring arithmetic before per-channel rescaling.
 """
 
-import functools
 import math
 
 import jax
@@ -31,8 +31,10 @@ from prix.nn.module import _next_init_key
 def _int8_x_int64_matmul_jit(
     x_i64: jnp.ndarray, w_i8_t: jnp.ndarray
 ) -> jnp.ndarray:
-    """Exact ring matrix multiplication `x_i64 @ w_i8_t (mod 2^64)` where `w_i8_t` is already
-    `int8` in `[-127, 127]` and `x_i64` is decomposed into 8 signed radix-256 `int8` digits.
+    """Computes exact ring matrix multiplication `x_i64 @ w_i8_t (mod 2^64)`.
+
+    `w_i8_t` is `int8` in `[-127, 127]` and `x_i64` is decomposed into 8 signed
+    radix-256 `int8` digits.
     """
     orig_shape = x_i64.shape
     k_dim = orig_shape[-1]
@@ -49,7 +51,8 @@ def _int8_x_int64_matmul_jit(
         digits.append(d.astype(jnp.int8))
         u = u >> jnp.uint64(8)
 
-    # Stack all 8 int8 digits of x along batch axis: (8, M, K) @ (K, N) -> (8, M, N) in int32
+    # Stack all 8 int8 digits of x along batch axis:
+    # (8, M, K) @ (K, N) -> (8, M, N) in int32
     x_digits = jnp.stack(digits, axis=0)
     prods_i32 = jax.lax.dot_general(
         x_digits,
@@ -67,8 +70,10 @@ def _int8_x_int64_matmul_jit(
 
 
 def quantize_per_channel_int8(weight: jnp.ndarray):
-    """Quantizes a 2D weight tensor `(out_features, in_features)` to symmetric per-channel `int8`
-    values in `[-127, 127]` and a 1D `float32` scale vector `(out_features,)`.
+    """Quantizes a 2D weight tensor to symmetric per-channel `int8`.
+
+    Returns `int8` values in `[-127, 127]` for `(out_features, in_features)`
+    and a 1D `float32` scale vector `(out_features,)`.
     """
     w = jnp.asarray(weight, dtype=jnp.float32)
     max_abs = jnp.max(jnp.abs(w), axis=-1)
@@ -80,9 +85,11 @@ def quantize_per_channel_int8(weight: jnp.ndarray):
 
 
 class Int8Linear(Module):
-    """Per-channel INT8 weight-quantized Linear layer supporting both public quantized weights
-    (`encrypt_weights=False`, 0 rounds, INT8 MXU/TensorCore `dot_general`) and secret-shared
-    quantized weights (`encrypt_weights=True`, precision-0 integer matmul + per-channel scale).
+    """Per-channel INT8 weight-quantized Linear layer.
+
+    Supports both public quantized weights (`encrypt_weights=False`, 0 rounds,
+    INT8 MXU/TensorCore `dot_general`) and secret-shared quantized weights
+    (`encrypt_weights=True`, precision-0 integer matmul + per-channel scale).
     """
 
     def __init__(
@@ -129,6 +136,7 @@ class Int8Linear(Module):
 
     @classmethod
     def from_linear(cls, linear_mod: Linear, encrypt_weights: bool = False):
+        """Creates an `Int8Linear` layer from an existing `Linear` module."""
         has_bias = (
             "bias" in linear_mod._parameters and linear_mod.bias is not None
         )
@@ -156,13 +164,15 @@ class Int8Linear(Module):
         )
 
     def encrypt(self, mode=True, src=0):
+        """Encrypts (or decrypts) parameters, buffers, and quantized weights."""
         out = super().encrypt(mode=mode, src=src)
         if (
             mode
             and self.encrypt_weights
             and isinstance(getattr(self, "weight_q", None), prix.Array)
         ):
-            # Re-encode `weight_q` at precision=0 (exact integer shares in [-127, 127])
+            # Re-encode `weight_q` at precision=0 (exact integer shares in
+            # [-127, 127])
             enc_q = prix.cryptensor(
                 self.w_int8.astype(jnp.int64), src=src, precision=0
             )
@@ -175,6 +185,7 @@ class Int8Linear(Module):
         return out
 
     def forward(self, x):
+        """Applies the quantized linear transformation to `x`."""
         if isinstance(x, prix.Array):
             if self.encrypt_weights:
                 w_t = self.weight_q.t()

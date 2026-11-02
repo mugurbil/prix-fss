@@ -6,11 +6,13 @@
 # LICENSE file in the root directory of this source tree.
 
 """
-Tests for PriX's RNS-BFV homomorphic encryption and the hybrid HE-MPC linear layer.
+Tests for PriX's RNS-BFV homomorphic encryption and the hybrid HE-MPC linear
+layer.
 
-The security tests cover: client view fully masked, circuit privacy (re-randomization + flooding),
-uniform masks, local share conversion, secure parameters, CSPRNG / no shared seed, real weights,
-one round trip, correctness at realistic magnitudes (d = 768).
+The security tests cover: client view fully masked, circuit privacy
+(re-randomization + flooding), uniform masks, local share conversion, secure
+parameters, CSPRNG / no shared seed, real weights, one round trip, and
+correctness at realistic magnitudes (d = 768).
 """
 
 import dataclasses
@@ -34,7 +36,7 @@ def _centered(v, t):
 
 
 def _hybrid(params, x, W, weight_bits, x_share_seed=0):
-    """Runs client + server directly; returns the reconstructed (x W) centered mod t."""
+    """Runs client + server directly; returns (x W) centered mod t."""
     t = params.plain_modulus
     rng = np.random.default_rng(x_share_seed)
     x0 = rng.integers(-(2**63), 2**63, size=x.shape, dtype=np.int64)
@@ -83,9 +85,9 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
         prod = ntt.inverse(
             ntt.mul(ntt.forward(ntt.to_rns(a)), ntt.forward(ntt.to_rns(b)))
         )
-        for l, p in enumerate(primes):
+        for idx, p in enumerate(primes):
             np.testing.assert_array_equal(
-                prod[l], he.poly_mul_mod_ring(a % p, b % p, p, N)
+                prod[idx], he.poly_mul_mod_ring(a % p, b % p, p, N)
             )
 
     def test_bfv_encryption_decryption(self):
@@ -127,7 +129,7 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
         np.testing.assert_array_equal(y, x @ W)
 
     def test_cheetah_chunked_packing(self):
-        # d = 600 > N = 256 forces several input chunks; several row and column blocks too
+        # d = 600 > N = 256 forces several input, row, and column blocks.
         rng = np.random.default_rng(808)
         W = rng.integers(-15, 15, size=(600, 40), dtype=np.int64)
         x = rng.integers(-40, 40, size=(9, 600), dtype=np.int64)
@@ -304,7 +306,7 @@ def _crt(residues, primes):
     """Exact CRT of residues (L,) -> integer in [0, q)."""
     q = math.prod(primes)
     x = 0
-    for r, p in zip(residues, primes):
+    for r, p in zip(residues, primes, strict=True):
         qi = q // p
         x += int(r) * qi * pow(qi, -1, p)
     return x % q
@@ -345,7 +347,7 @@ class TestHESecurity(unittest.TestCase):
         cls.query = cls.client.encrypt_matrix(cls.x0, cls.plan)
         cls.reply, cls.r = cls.server.evaluate(cls.query, cls.x1, cls.plan)
 
-    # --- correctness ------------------------------------------------------------------------
+    # --- correctness --------------------------------------------------------
     def test_correct_against_plaintext_d768(self):
         t = self.params.plain_modulus
         a = self.client.decrypt_shares(self.reply, self.plan)
@@ -354,7 +356,7 @@ class TestHESecurity(unittest.TestCase):
         )
 
     def test_correct_large_magnitudes_and_weight_bound(self):
-        # |W| up to the public bound (16 at f=16) and |x| ~ 8: |y| ~ 2^4 * 2^3 * 768 at scale 2^32
+        # |W| <= 16 (f=16) and |x| ~ 8: |y| ~ 2^4 * 2^3 * 768 * 2^32
         params = he.BFVParams(plain_bits=59)
         rng = np.random.default_rng(7)
         d, m, n = 768, 8, 2
@@ -381,16 +383,17 @@ class TestHESecurity(unittest.TestCase):
                 np.array([[1 << 20]]), self.params, weight_bits=20
             )
 
-    # --- client view (#1) ------------------------------------------------------------------
+    # --- client view (#1) ---------------------------------------------------
     def test_client_view_has_no_unmasked_coefficient(self):
-        """Every decrypted coefficient differs from the unmasked product polynomial."""
+        """Every decrypted coefficient differs from the unmasked product."""
         t = self.params.plain_modulus
         p = self.plan
         full = self.client.decrypt_full(
             self.reply
         )  # (n_rb, n_jb, N): the client's whole view
-        # unmasked plaintext of the old protocol: (x0_poly * w_poly) mod (X^N + 1), reduced mod t.
-        # |coefficients| < 2^45 * 2^20 * N * n_kc << q, so the RNS NTT product + CRT is exact.
+        # Unmasked plaintext of old protocol: (x0_poly * w_poly) mod (X^N + 1)
+        # reduced mod t. |coefficients| < 2^45 * 2^20 * N * n_kc << q, so RNS
+        # NTT product + CRT is exact.
         ctx = self.client.ctx
         primes = list(self.params.primes)
         q = self.params.coeff_modulus
@@ -421,7 +424,7 @@ class TestHESecurity(unittest.TestCase):
         self.assertEqual(
             int(np.sum(equal)), 0, "some returned coefficient is unmasked"
         )
-        # and the view looks uniform over Z_t: each of the top 4 bits is ~ Bernoulli(1/2)
+        # View looks uniform over Z_t: each top 4 bits is ~ Bernoulli(1/2).
         for b in range(1, 5):
             frac = np.mean((full >> (self.params.plain_bits - b)) & 1)
             self.assertLess(abs(frac - 0.5), 0.02)
@@ -434,7 +437,7 @@ class TestHESecurity(unittest.TestCase):
         self.assertLess(np.mean(self.r == r2), 1e-3)
 
     def test_c1_rerandomized(self):
-        """c1 of the reply is not c1_in * w (which would let the client solve for w)."""
+        """c1 of the reply is not c1_in * w (which would leak w)."""
         ctx = self.client.ctx
         p = self.plan
         c1_in = bfv.expand_uniform_rns(
@@ -476,8 +479,8 @@ class TestHESecurity(unittest.TestCase):
         honest = he.honest_noise_bound(self.plan, F + 4)
         self.assertGreaterEqual(fb - math.log2(honest), 80)
 
-    # --- masks (#3) and conversion (#4) ------------------------------------------------------
-    def test_server_masks_uniform_over_Zt(self):
+    # --- masks (#3) and conversion (#4) ---------------------------------------
+    def test_server_masks_uniform_over_zt(self):
         t = self.params.plain_modulus
         r = np.concatenate(
             [
@@ -486,19 +489,19 @@ class TestHESecurity(unittest.TestCase):
             ]
         )
         self.assertTrue(np.all((r >= 0) & (r < t)))
-        # a [-t/4, t/4) mask would never produce values in (t/4, 3t/4) after mod t
+        # A [-t/4, t/4) mask would not produce values in (t/4, 3t/4) mod t.
         self.assertGreater(np.mean((r > t // 4) & (r < 3 * t // 4)), 0.3)
         self.assertLess(abs(np.mean(r / t) - 0.5), 0.1)
 
     def test_query_carries_only_ciphertext(self):
-        """The server receives nothing derived from x besides the RLWE ciphertext (no u_0)."""
+        """Server receives only the RLWE ciphertext derived from x (no u_0)."""
         q2 = self.client.encrypt_matrix(self.x0, self.plan)
         self.assertEqual(set(q2.keys()), {"c0", "c1_seed", "shape"})
         self.assertLess(
             np.mean(q2["c0"] == self.query["c0"]), 1e-3
         )  # randomized encryption
 
-    # --- parameters (#5, #17) and randomness (#18) -------------------------------------------
+    # --- parameters (#5, #17) and randomness (#18) --------------------------
     def test_default_parameters_are_128bit(self):
         p = he.BFVParams()
         self.assertGreaterEqual(p.poly_degree, 8192)
@@ -553,7 +556,7 @@ class TestHESecurity(unittest.TestCase):
         )
         a, b = he.BFVLinearClient(self.params), he.BFVLinearClient(self.params)
         self.assertFalse(np.array_equal(a.sk, b.sk))
-        # even with the same explicit test seed, client and server streams are domain-separated
+        # Even with the same explicit test seed, streams are domain-separated.
         c = he.RandomSource(123, "client").bytes(32)
         s = he.RandomSource(123, "server").bytes(32)
         self.assertNotEqual(c, s)
@@ -565,7 +568,7 @@ class TestHESecurity(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             he.SEALLinearServer(np.eye(2, dtype=np.int64), b"")
 
-    # --- packing ---------------------------------------------------------------------------
+    # --- packing ------------------------------------------------------------
     def test_packing_targets_unique_and_not_wrapped(self):
         for n, d, m in [
             (1, 768, 3072),
@@ -620,9 +623,8 @@ class TestHESecurityDistributed(unittest.TestCase):
                 orig = c.send_obj
 
                 def counting_send(obj, dst, group=None):
-                    if (
-                        dst == 1
-                    ):  # the server; requests to the TTP (the default dealer) are not HE traffic
+                    if dst == 1:
+                        # Server; requests to the TTP are not HE traffic.
                         sends.append(dst)
                     return orig(obj, dst, group)
 

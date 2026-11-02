@@ -5,31 +5,37 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Autoregressive Encrypted KV Caching (`KVCache`, `MLAKVCache`, `CachedCausalAttention`,
-`CachedDecoderLM`) and Private Speculative Decoding (`speculative_decode`) for PriX.
+"""Encrypted KV caching and private speculative decoding for PriX.
 
 Key capabilities:
-1. `KVCache`: Stores secret-shared (`prix.Array`) or plaintext (`jax.Array`) keys and values
-   across layers, supporting incremental single-token decode (`T_step = 1`), multi-token
-   speculative verification (`T_step = gamma + 1`), and cache rollback (`truncate(length)`).
-2. `MLAKVCache`: Compressed latent cache for DeepSeek-V3 / Kimi K2.5 Multi-head Latent
-   Attention, storing only the low-rank latent `c_kv` and shared rotary key `k_rope`.
-3. `CachedCausalAttention` & `CachedDecoderLM`: RoPE-aware causal decoder supporting MHA
-   and Grouped-Query Attention (GQA) with rectangular causal masks for incremental steps.
-4. `speculative_decode`: Drafts `gamma` tokens with a lightweight draft model and verifies
-   all `gamma + 1` positions in a single parallel forward pass of the target model (same
-   MPC round count as 1 token), yielding greedy-decoding equivalence with up to
-   `(gamma + 1)x` fewer target-model forward passes.
+1. `KVCache`: Stores secret-shared (`prix.Array`) or plaintext (`jax.Array`)
+   keys and values across layers, supporting incremental single-token decode
+   (`T_step = 1`), multi-token speculative verification (`T_step = gamma + 1`),
+   and cache rollback (`truncate(length)`).
+2. `MLAKVCache`: Compressed latent cache for DeepSeek-V3 / Kimi K2.5 Multi-head
+   Latent Attention, storing only the low-rank latent `c_kv` and shared rotary
+   key `k_rope`.
+3. `CachedCausalAttention` & `CachedDecoderLM`: RoPE-aware causal decoder
+   supporting MHA and Grouped-Query Attention (GQA) with rectangular causal
+   masks for incremental steps.
+4. `speculative_decode`: Drafts `gamma` tokens with a lightweight draft model
+   and verifies all `gamma + 1` positions in a single parallel forward pass of
+   the target model (same MPC round count as 1 token), yielding greedy-decoding
+   equivalence with up to `(gamma + 1)x` fewer target-model forward passes.
 
-Leakage of `speculative_decode` on secret-shared inputs (both computing parties learn):
-  * the generated tokens (the protocol output, also opened by `generate_cached`), and
-  * per verification step, the number n_acc of accepted draft tokens, where for a batch
-    n_acc = min over the batch (the number of target forward passes is a function of these).
-Draft tokens are never opened: the draft argmax stays a secret one-hot vector, its
-embedding is a one-hot x embedding-table product, the comparison with the target's argmax
-and the prefix-AND are evaluated in MPC (log-depth Hillis-Steele scan), and only n_acc and
-the accepted tokens plus the target's bonus token are opened. Rejected draft tokens, the
-per-position match pattern and per-sample acceptance lengths stay secret.
+Leakage of `speculative_decode` on secret-shared inputs (both computing parties
+learn):
+  * the generated tokens (the protocol output, also opened by
+    `generate_cached`), and
+  * per verification step, the number n_acc of accepted draft tokens, where for
+    a batch n_acc = min over the batch (the number of target forward passes is
+    a function of these).
+Draft tokens are never opened: the draft argmax stays a secret one-hot vector,
+its embedding is a one-hot x embedding-table product, the comparison with the
+target's argmax and the prefix-AND are evaluated in MPC (log-depth Hillis-Steele
+scan), and only n_acc and the accepted tokens plus the target's bonus token are
+opened. Rejected draft tokens, the per-position match pattern and per-sample
+acceptance lengths stay secret.
 """
 
 import math
@@ -89,7 +95,7 @@ def _rope_tables(head_dim, max_len, theta=10000.0):
 
 
 def _apply_rope_offset(x, cos, sin, start_pos=0):
-    """Applies RoPE on `(B, T, H, D_h)` starting at sequence position `start_pos`."""
+    """Apply RoPE on `(B, T, H, D_h)` starting at `start_pos`."""
     b, t, h, d = x.shape
     c = cos[start_pos : start_pos + t, None, :]
     s = sin[start_pos : start_pos + t, None, :]
@@ -98,8 +104,9 @@ def _apply_rope_offset(x, cos, sin, start_pos=0):
 
 
 class KVCache:
-    """Per-layer secret-shared or plaintext Key-Value cache storing tensors of shape
-    `(B, T_cached, H_kv, D_h)`.
+    """Per-layer secret-shared or plaintext Key-Value cache.
+
+    Stores tensors of shape `(B, T_cached, H_kv, D_h)`.
     """
 
     def __init__(self, n_layers: int):
@@ -108,12 +115,14 @@ class KVCache:
         self.v_cache = [None] * self.n_layers
 
     def seq_len(self, layer_idx: int = 0) -> int:
+        """Return cached sequence length for `layer_idx`."""
         k = self.k_cache[layer_idx]
         return 0 if k is None else int(k.shape[1])
 
     def update(self, layer_idx: int, k_new, v_new):
-        """Appends `k_new, v_new` of shape `(B, T_step, H_kv, D_h)` along `axis=1` and returns
-        the full `(k_all, v_all)` up to the new sequence length.
+        """Append `k_new, v_new` of shape `(B, T_step, H_kv, D_h)` along axis 1.
+
+        Returns the full `(k_all, v_all)` up to the new sequence length.
         """
         if self.k_cache[layer_idx] is None:
             self.k_cache[layer_idx] = k_new
@@ -141,12 +150,15 @@ class KVCache:
         return self
 
     def clear(self):
+        """Clear all cached keys and values."""
         return self.truncate(0)
 
 
 class MLAKVCache:
-    """Compressed latent KV cache for Multi-head Latent Attention (`MLAttention`), storing only
-    the compressed latent `c_kv` `(B, T, kv_lora_rank)` and rotary key `k_rope` `(B, 1, T, d_rope)`.
+    """Compressed latent KV cache for Multi-head Latent Attention.
+
+    Stores only the compressed latent `c_kv` `(B, T, kv_lora_rank)` and rotary
+    key `k_rope` `(B, 1, T, d_rope)`.
     """
 
     def __init__(self, n_layers: int):
@@ -155,10 +167,12 @@ class MLAKVCache:
         self.kr_cache = [None] * self.n_layers
 
     def seq_len(self, layer_idx: int = 0) -> int:
+        """Return cached sequence length for `layer_idx`."""
         c = self.c_cache[layer_idx]
         return 0 if c is None else int(c.shape[1])
 
     def update(self, layer_idx: int, c_new, kr_new):
+        """Append `c_new` and `kr_new` to `layer_idx` and return full cache."""
         if self.c_cache[layer_idx] is None:
             self.c_cache[layer_idx] = c_new
             self.kr_cache[layer_idx] = kr_new
@@ -172,6 +186,7 @@ class MLAKVCache:
         return self.c_cache[layer_idx], self.kr_cache[layer_idx]
 
     def truncate(self, max_len: int):
+        """Roll back all layers in the cache to at most `max_len` tokens."""
         max_len = int(max_len)
         for i in range(self.n_layers):
             if self.c_cache[i] is not None:
@@ -185,7 +200,7 @@ class MLAKVCache:
 
 
 class CachedCausalAttention(Module):
-    """Causal self-attention with RoPE, Grouped-Query Attention (`n_kv_heads`), and `KVCache` support."""
+    """Causal self-attention with RoPE, GQA, and `KVCache` support."""
 
     def __init__(
         self,
@@ -213,6 +228,7 @@ class CachedCausalAttention(Module):
         object.__setattr__(self, "_sin", sin)
 
     def forward(self, x, kv_cache: KVCache = None, start_pos: int = None):
+        """Apply causal self-attention with RoPE and optional `KVCache`."""
         b, t_step, _ = x.shape
         if start_pos is None:
             start_pos = (
@@ -242,7 +258,8 @@ class CachedCausalAttention(Module):
         scores = (q @ _swap(k_exp, 2, 3)) * scale  # (B, H, T_step, T_total)
 
         if t_step == 1 and t_total == start_pos + 1:
-            # Single-token decode step attends to all cached prefix positions (no masked positions)
+            # Single-token decode step attends to all cached prefix positions
+            # (no masked positions).
             p = (
                 scores.softmax(dim=-1)
                 if _is_private(scores)
@@ -264,7 +281,7 @@ class CachedCausalAttention(Module):
 
 
 class CachedDecoderBlock(Module):
-    """Transformer decoder layer with RMSNorm, `CachedCausalAttention`, and SwiGLU MLP."""
+    """Transformer decoder layer with RMSNorm, attention, and SwiGLU MLP."""
 
     def __init__(
         self,
@@ -291,6 +308,7 @@ class CachedDecoderBlock(Module):
         return self.down_proj(g * u_raw)
 
     def forward(self, x, kv_cache: KVCache = None, start_pos: int = None):
+        """Apply pre-norm attention and SwiGLU MLP residual block."""
         x = x + self.attn(
             self.attn_norm(x), kv_cache=kv_cache, start_pos=start_pos
         )
@@ -299,8 +317,10 @@ class CachedDecoderBlock(Module):
 
 
 class CachedDecoderLM(Module):
-    """Multi-layer autoregressive Transformer decoder supporting encrypted KV-cached generation
-    and speculative decoding verification.
+    """Multi-layer autoregressive Transformer decoder.
+
+    Supports encrypted KV-cached generation and speculative decoding
+    verification.
     """
 
     def __init__(
@@ -334,9 +354,11 @@ class CachedDecoderLM(Module):
         self.lm_head = Linear(self.dim, self.vocab_size, bias=False)
 
     def init_cache(self) -> KVCache:
+        """Initialize an empty `KVCache` for this model."""
         return KVCache(self.n_layers)
 
     def forward(self, x_emb, kv_cache: KVCache = None, start_pos: int = None):
+        """Run transformer decoder layers and project to vocabulary logits."""
         if start_pos is None and kv_cache is not None:
             start_pos = kv_cache.seq_len(0)
         h = x_emb
@@ -346,7 +368,7 @@ class CachedDecoderLM(Module):
 
 
 def _greedy_token(logits_step):
-    """Returns greedy next token index `(B,)` from last-step logits `(B, V)`; opens only the index."""
+    """Return greedy next token index `(B,)` from logits `(B, V)`."""
     if _is_private(logits_step):
         idx_enc = logits_step.argmax(dim=-1, one_hot=False)
         return (
@@ -361,8 +383,10 @@ def generate_cached(
     model: CachedDecoderLM, prompt_emb, new_tokens: int, embed_fn
 ):
     """Autoregressive token-by-token generation using `KVCache`.
-    `embed_fn(token_ids_2d)` maps `(B, T_step)` token IDs to `(B, T_step, D)` embeddings
-    (secret-shared if `prompt_emb` is a `prix.Array`). Every generated token is opened.
+
+    `embed_fn(token_ids_2d)` maps `(B, T_step)` token IDs to `(B, T_step, D)`
+    embeddings (secret-shared if `prompt_emb` is a `prix.Array`). Every
+    generated token is opened.
     """
     cache = model.init_cache()
     logits = model(prompt_emb, kv_cache=cache)
@@ -379,8 +403,10 @@ def generate_cached(
 
 
 def oblivious_prefix_and(bits):
-    """Inclusive prefix-AND along axis 1 of a secret `(B, K)` 0/1 `prix.Array` (precision 0),
-    computed with a Hillis-Steele scan: ceil(log2 K) multiplication rounds instead of K - 1.
+    """Inclusive prefix-AND along axis 1 of a secret `(B, K)` 0/1 `prix.Array`.
+
+    Computed with precision 0 using a Hillis-Steele scan: `ceil(log2 K)`
+    multiplication rounds instead of `K - 1`.
     """
     k = int(bits.shape[1])
     p = bits
@@ -393,13 +419,13 @@ def oblivious_prefix_and(bits):
 
 
 def _onehot_to_index(onehot):
-    """Secret index of a secret one-hot `(..., V)` vector (exact: integer public weights)."""
+    """Return secret index of a secret one-hot `(..., V)` vector."""
     v = int(onehot.shape[-1])
     return (onehot * jnp.arange(v, dtype=jnp.int64)).sum(dim=-1)
 
 
 def _embedding_table(embed_fn, vocab_size, embedding):
-    """`(V, D)` embedding table: `embedding` if given, else `embed_fn(arange(V))`."""
+    """Return `(V, D)` embedding table from `embedding` or `embed_fn`."""
     if embedding is None:
         embedding = embed_fn(np.arange(vocab_size, dtype=np.int64)[None, :])
     shape = tuple(embedding.shape)
@@ -419,26 +445,34 @@ def speculative_decode(
     gamma: int = 4,
     embedding=None,
 ):
-    r"""Private Speculative Decoding:
-      1. Prefills `target_cache` and `draft_cache` on `prompt_emb` (getting the first token $t_0$).
-      2. In each outer iteration, `draft_model` autoregressively proposes $\gamma$ tokens
-         $\hat{t}_1, \dots, \hat{t}_\gamma$. On secret inputs these stay secret one-hot vectors
-         whose embeddings are computed as one-hot $\times$ embedding table.
-      3. `target_model` verifies the chunk $[t_{\text{last}}, \hat{t}_1, \dots, \hat{t}_\gamma]$
-         in ONE parallel forward pass (taking the same MPC communication rounds as 1 token).
-      4. The draft tokens are compared with the target's argmax in MPC; a log-depth prefix-AND
-         (and an AND over the batch) gives the number of accepted tokens $n_{\text{acc}}$, which is
-         opened together with the accepted tokens and the target's bonus token at position
-         $n_{\text{acc}}$. Both caches are then rolled back to the accepted length.
+    r"""Run private speculative decoding with a draft and target model.
 
-    `embed_fn(ids)` maps public `(B, T)` token ids to embeddings (used for the prompt's
-    successor and bonus tokens, which are public outputs). `embedding` is the `(V, D)` table
-    used for secret draft tokens; if omitted it is `embed_fn(arange(V))`, so `embed_fn` must
-    be a row lookup of a fixed table.
+      1. Prefills `target_cache` and `draft_cache` on `prompt_emb` (getting
+         the first token $t_0$).
+      2. In each outer iteration, `draft_model` autoregressively proposes
+         $\gamma$ tokens $\hat{t}_1, \dots, \hat{t}_\gamma$. On secret inputs
+         these stay secret one-hot vectors whose embeddings are computed as
+         one-hot $\times$ embedding table.
+      3. `target_model` verifies the chunk
+         $[t_{\text{last}}, \hat{t}_1, \dots, \hat{t}_\gamma]$ in ONE parallel
+         forward pass (taking the same MPC communication rounds as 1 token).
+      4. The draft tokens are compared with the target's argmax in MPC; a
+         log-depth prefix-AND (and an AND over the batch) gives the number of
+         accepted tokens $n_{\text{acc}}$, which is opened together with the
+         accepted tokens and the target's bonus token at position
+         $n_{\text{acc}}$. Both caches are then rolled back to the accepted
+         length.
 
-    See the module docstring for the exact leakage. Returns `(generated_tokens, stats_dict)`
-    with `generated_tokens` of shape `(B, new_tokens)`, equal to greedy decoding of
-    `target_model` (up to fixed-point noise on secret inputs).
+    `embed_fn(ids)` maps public `(B, T)` token ids to embeddings (used for the
+    prompt's successor and bonus tokens, which are public outputs).
+    `embedding` is the `(V, D)` table used for secret draft tokens; if omitted
+    it is `embed_fn(arange(V))`, so `embed_fn` must be a row lookup of a fixed
+    table.
+
+    See the module docstring for the exact leakage. Returns
+    `(generated_tokens, stats_dict)` with `generated_tokens` of shape
+    `(B, new_tokens)`, equal to greedy decoding of `target_model` (up to
+    fixed-point noise on secret inputs).
     """
     gamma = max(1, int(gamma))
     new_tokens = int(new_tokens)
@@ -465,7 +499,8 @@ def speculative_decode(
         cur_emb = embed_fn(cur_tok[:, None])
 
         # Step 2: Draft `cur_gamma` tokens using draft_model
-        draft_onehots = []  # secret (B, V) one-hot vectors (private) / public ids (plain)
+        # Secret (B, V) one-hot vectors (private) / public ids (plain)
+        draft_onehots = []
         draft_embs = []  # embeddings of draft tokens 1..cur_gamma
         d_emb = cur_emb
         for _ in range(cur_gamma):
@@ -486,7 +521,7 @@ def speculative_decode(
             draft_embs.append(d_emb)
         total_proposed_draft += cur_gamma
 
-        # Step 3: Verify `[cur_tok, draft_1, ..., draft_k]` in a SINGLE target_model forward pass
+        # Step 3: Verify `[cur_tok, draft_1, ..., draft_k]` in one target pass
         verify_emb = _cat(
             [cur_emb] + draft_embs, axis=1
         )  # (B, cur_gamma + 1, D)
@@ -495,7 +530,7 @@ def speculative_decode(
         )  # (B, cur_gamma + 1, V)
         target_forward_passes += 1
 
-        # Tokens that are actually emitted this step: n_acc accepted + 1 bonus, capped by `rem`.
+        # Tokens emitted this step: n_acc accepted + 1 bonus, capped by `rem`.
         if private:
             target_preds_enc = v_logits.argmax(
                 dim=-1, one_hot=False
@@ -537,18 +572,20 @@ def speculative_decode(
             emitted = target_preds[:, :n_emit]
 
         total_accepted_draft += n_acc
-        # Accepted draft tokens equal the target's predictions at those positions.
+        # Accepted draft tokens equal the target's predictions there.
         generated.extend(emitted[:, j] for j in range(n_emit))
         if len(generated) >= new_tokens:
             break
         cur_tok = emitted[:, n_acc]  # bonus token (n_emit == n_acc + 1 here)
 
-        # Roll back caches. Target holds [prefix, cur_tok, d_1..d_cur_gamma]; keep through d_n_acc.
-        # Draft holds [prefix, cur_tok, d_1..d_{cur_gamma-1}]; it needs the same accepted_cache_len.
+        # Roll back caches.
+        # Target holds [prefix, cur_tok, d_1..d_cur_gamma]; keep to d_n_acc.
+        # Draft holds [prefix, cur_tok, d_1..d_{cur_gamma-1}] and needs the
+        # same accepted_cache_len.
         accepted_cache_len = base_len + n_acc + 1
         target_cache.truncate(accepted_cache_len)
         if n_acc == cur_gamma:
-            # The draft never consumed its own last proposal d_cur_gamma: feed it now.
+            # Draft never consumed its own last proposal d_cur_gamma: feed now.
             draft_cache.truncate(accepted_cache_len - 1)
             _ = draft_model(draft_embs[-1], kv_cache=draft_cache)
         else:

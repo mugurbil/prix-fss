@@ -6,9 +6,10 @@
 # LICENSE file in the root directory of this source tree.
 
 """
-Unit tests for intra-party multi-accelerator sharding (`prix.sharding` and `prix.nn.sharded`).
-Can be run on a single host with simulated XLA CPU devices:
-  XLA_FLAGS="--xla_force_host_platform_device_count=4" JAX_PLATFORMS=cpu pytest tests/test_sharded.py
+Unit tests for intra-party multi-accelerator sharding (`prix.sharding` and
+`prix.nn.sharded`). Can be run on a single host with simulated XLA CPU devices:
+  XLA_FLAGS="--xla_force_host_platform_device_count=4" JAX_PLATFORMS=cpu \\
+    pytest tests/test_sharded.py
 """
 
 import unittest
@@ -21,7 +22,6 @@ import prix
 import prix.communicator as comm
 import prix.nn as nn
 from prix.sharding import col_sharded
-from prix.sharding import head_sharded
 from prix.sharding import init_device_mesh
 from prix.sharding import replicated
 from prix.sharding import row_sharded

@@ -5,6 +5,8 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
+"""Fission hybrid plaintext evaluator client and server."""
+
 import logging
 import math
 import os
@@ -18,13 +20,12 @@ try:
 except ImportError:
     _scipy_erf = None
 
-import prix
+import prix  # noqa: F401
 import prix.communicator as comm
 from prix.config import cfg
 from prix.encoder import DATATYPE
-from prix.random import PRNGGenerator
-from prix.random import generate_random_ring_element
-from prix.random import generate_random_ring_element_np
+from prix.random import PRNGGenerator  # noqa: F401
+from prix.random import generate_random_ring_element  # noqa: F401
 
 
 def _np_erf(x):
@@ -68,11 +69,12 @@ SUPPORTED_FUNCTIONS = frozenset(
     }
 )
 
-# Saturation bound for encoding evaluator outputs (exactly representable in float64).
+# Saturation bound for encoding evaluator outputs (exact in float64).
 _INT64_SAT = np.float64(2.0**62)
 
 
 def check_supported(func_name):
+    """Raise ValueError if `func_name` is not supported by Fission."""
     if func_name not in SUPPORTED_FUNCTIONS:
         raise ValueError(
             f"Fission evaluator does not support '{func_name}'. "
@@ -81,6 +83,8 @@ def check_supported(func_name):
 
 
 class EvaluatorClient:
+    """Singleton client interface for communicating with Fission evaluators."""
+
     __instance = None
 
     class _EvaluatorClient:
@@ -90,9 +94,8 @@ class EvaluatorClient:
             communicator = comm.get()
             self.eval_groups = communicator.eval_groups
             self.eval_comm_group = communicator.eval_comm_group
-            logging.info(
-                f"[Party {communicator.get_rank()}] Evaluator Client initialized"
-            )
+            rank = communicator.get_rank()
+            logging.info(f"[Party {rank}] Evaluator Client initialized")
 
         def evaluator_request(self, func_name, array, *args, **kwargs):
             check_supported(func_name)
@@ -181,7 +184,7 @@ class EvaluatorClient:
 
     @staticmethod
     def uninit():
-        """Uninitializes the Evaluator client and shuts down EvaluatorServers."""
+        """Uninitialize the Evaluator client and shut down EvaluatorServers."""
         if EvaluatorClient.__instance is not None:
             communicator = comm.get()
             if communicator.get_rank() == 0:
@@ -207,7 +210,7 @@ class EvaluatorClient:
 
 
 def _csprng_ring_elements(shape):
-    """Uniform elements of Z_2^64 (int64) from the OS CSPRNG; never derived from cfg.mpc.prng."""
+    """Sample uniform Z_2^64 (int64) elements from the OS CSPRNG."""
     n = int(np.prod(shape)) if len(shape) > 0 else 1
     return (
         np.frombuffer(os.urandom(8 * n), dtype=np.int64).reshape(shape).copy()
@@ -215,25 +218,29 @@ def _csprng_ring_elements(shape):
 
 
 class EvaluatorServer:
+    """Server that evaluates nonlinearities on reconstructed shares."""
+
     TERMINATE = -1
 
     def __init__(self):
-        """Initializes an Evaluator server that receives requests and evaluates nonlinearities."""
+        """Initialize an Evaluator server to evaluate nonlinearities."""
         communicator = comm.get()
         evaluator_rank = communicator.get_rank()
         world_size = communicator.get_world_size()
         ttp_offset = 1 if communicator.ttp_initialized else 0
         eval_idx = evaluator_rank - world_size - ttp_offset
 
-        # Output masks come from the OS CSPRNG (os.urandom), independent of cfg.mpc.prng: a
-        # party that knows its share of an output and the matching plaintext (e.g. a masked
-        # softmax entry) must not be able to predict the masks of other outputs.
+        # Output masks come from the OS CSPRNG (os.urandom), independent of
+        # cfg.mpc.prng: a party that knows its share of an output and the
+        # matching plaintext (e.g. a masked softmax entry) must not be able to
+        # predict the masks of other outputs.
         self.eval_groups = communicator.eval_groups
         self.eval_comm_group = communicator.eval_comm_group
         self.device = "cpu"
 
         logging.info(
-            f"[Evaluator {evaluator_rank}] Initialized with device: {self.device}"
+            f"[Evaluator {evaluator_rank}] Initialized with device: "
+            f"{self.device}"
         )
 
         inv_sqrt2 = np.float64(1.0 / math.sqrt(2.0))
@@ -270,7 +277,8 @@ class EvaluatorServer:
                 scale = message["scale"]
                 array_size = tuple(message["array_size"])
 
-                # Receive shares directly from mailbox as NumPy arrays (no GPU upload needed)
+                # Receive shares directly from mailbox as NumPy arrays
+                # (no GPU upload needed).
                 results = []
                 for mpc_node in range(world_size):
                     _, payload = communicator._get_from_mailbox(src=mpc_node)
@@ -282,8 +290,9 @@ class EvaluatorServer:
                         for _ in range(world_size)
                     ]
                 else:
-                    # Reconstruct and compute in float64: a float32 mantissa (24 bits) would drop
-                    # fixed-point bits of every |x| >= 2^8 at 16 fractional bits.
+                    # Reconstruct and compute in float64: a float32 mantissa
+                    # (24 bits) would drop fixed-point bits of every |x| >= 2^8
+                    # at 16 fractional bits.
                     raw_sum = (
                         results[0] + results[1]
                         if world_size == 2

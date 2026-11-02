@@ -7,15 +7,20 @@
 
 r"""Private Retrieval-Augmented Generation (`ObliviousRetriever`) for PriX.
 
-Enables end-to-end encrypted top-$k$ vector similarity search and context assembly:
-  1. Computes similarity scores $\llbracket s \rrbracket = \llbracket q \rrbracket D^T$ between
-     a secret-shared query embedding $\llbracket q \rrbracket \in \mathbb{Z}_{2^{64}}^{B \times d}$
-     and a document embedding table $D \in \mathbb{R}^{N_{\text{docs}} \times d}$ (0 communication
-     rounds when the corpus $D$ is public; 1 Beaver round when $D$ is also secret-shared).
-  2. Selects the top-$k$ documents obliviously via `scores.topk_mask(k, dim=-1)` without revealing
-     which documents matched the user's private query.
-  3. Aggregates or retrieves the corresponding document token embeddings $\llbracket E_{\text{ctx}} \rrbracket$
-     and prepends them directly to the user's prompt embeddings for encrypted LLM inference.
+Enables end-to-end encrypted top-$k$ vector similarity search and context
+assembly:
+  1. Computes similarity scores
+     $\llbracket s \rrbracket = \llbracket q \rrbracket D^T$ between a
+     secret-shared query embedding
+     $\llbracket q \rrbracket \in \mathbb{Z}_{2^{64}}^{B \times d}$ and a
+     document embedding table $D \in \mathbb{R}^{N_{\text{docs}} \times d}$
+     (0 communication rounds when $D$ is public; 1 Beaver round when $D$ is
+     also secret-shared).
+  2. Selects the top-$k$ documents obliviously via `scores.topk_mask(k, dim=-1)`
+     without revealing which documents matched the user's private query.
+  3. Aggregates or retrieves the corresponding document token embeddings
+     $\llbracket E_{\text{ctx}} \rrbracket$ and prepends them directly to the
+     user's prompt embeddings for encrypted LLM inference.
 """
 
 import jax.numpy as jnp
@@ -32,8 +37,10 @@ class ObliviousRetriever(Module):
     r"""Oblivious top-$k$ vector database retriever for Private RAG.
 
     Args:
-        doc_embeddings: `(N_docs, embed_dim)` document index vectors (public `jax.Array` or `prix.Array`).
-        doc_context: `(N_docs, doc_seq_len, hidden_dim)` or `(N_docs, hidden_dim)` document payload embeddings.
+        doc_embeddings: `(N_docs, embed_dim)` document index vectors (public
+            `jax.Array` or `prix.Array`).
+        doc_context: `(N_docs, doc_seq_len, hidden_dim)` or
+            `(N_docs, hidden_dim)` document payload embeddings.
         top_k: Number of documents to retrieve per query.
         topk_method: Method passed to `topk_mask` (`"pairwise"` by default).
     """
@@ -56,7 +63,7 @@ class ObliviousRetriever(Module):
         self.register_buffer("doc_context", doc_context)
 
     def retrieve_scores_and_mask(self, query_emb):
-        """Computes similarity scores `(B, N_docs)` and the binary top-$k$ indicator mask `(B, N_docs)`."""
+        """Computes similarity scores and the binary top-$k$ indicator mask."""
         d_emb = self.doc_embeddings
         d_t = d_emb.t() if hasattr(d_emb, "t") else jnp.swapaxes(d_emb, -1, -2)
         scores = (
@@ -73,9 +80,10 @@ class ObliviousRetriever(Module):
         return scores, mask
 
     def forward(self, query_emb, prompt_emb=None):
-        """Retrieves the weighted/masked top-$k$ document representations for `query_emb` `(B, d)`.
-        If `prompt_emb` `(B, T_p, hidden_dim)` is provided, prepends the retrieved context
-        to `prompt_emb` along the sequence axis `dim=1`.
+        """Retrieves weighted top-$k$ document representations for `query_emb`.
+
+        If `prompt_emb` `(B, T_p, hidden_dim)` is provided, prepends the
+        retrieved context to `prompt_emb` along the sequence axis `dim=1`.
         """
         scores, mask = self.retrieve_scores_and_mask(query_emb)
         weights = mask * (1.0 / float(self.top_k))

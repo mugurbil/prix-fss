@@ -72,7 +72,7 @@ def _make_certs(tmp, n):
         "-addext",
         "subjectKeyIdentifier=hash",
     )
-    # Python >= 3.13 verifies strictly (RFC 5280): leaf certs need these extensions.
+    # Python >= 3.13 verifies strictly (RFC 5280): leaf certs need extensions.
     with open(os.path.join(tmp, "leaf.ext"), "w") as f:
         f.write(
             "basicConstraints=critical,CA:FALSE\n"
@@ -112,7 +112,7 @@ def _make_certs(tmp, n):
             "-extfile",
             "leaf.ext",
         )
-    # One certificate per rank (CN=prix-rank-<r>); "{rank}" is filled in by each process.
+    # One certificate per rank (CN=prix-rank-<r>); "{rank}" is filled in.
     return {
         "certfile": os.path.join(tmp, "p{rank}.pem"),
         "keyfile": os.path.join(tmp, "p{rank}.key"),
@@ -225,8 +225,8 @@ class TestTCPTransport(unittest.TestCase):
             )
 
     def test_manual_multi_host_api(self):
-        """Independent interpreters joined only by prix.init(peers=...), as on separate hosts: two
-        parties plus the TTP dealer (the default provider), which runs `prix.serve`."""
+        """Independent interpreters joined only by prix.init(peers=...), as on
+        separate hosts: two parties plus the TTP dealer (`prix.serve`)."""
         from prix.launcher import _free_ports
 
         peers = ",".join(f"127.0.0.1:{p}" for p in _free_ports(3))
@@ -234,13 +234,18 @@ class TestTCPTransport(unittest.TestCase):
             "import sys, numpy as np, prix\n"
             "r = int(sys.argv[1])\n"
             "if r == 2:\n"
-            f"    prix.serve(2, 2, mode='crypten', transport='tcp', peers='{peers}')\n"
+            f"    prix.serve(2, 2, mode='crypten', transport='tcp', "
+            f"peers='{peers}')\n"
             "    sys.exit(0)\n"
-            f"prix.init(rank=r, world_size=2, mode='crypten', transport='tcp', peers='{peers}')\n"
+            f"prix.init(rank=r, world_size=2, mode='crypten', "
+            f"transport='tcp', peers='{peers}')\n"
             "assert prix.security_profile()['provider'] == 'TTP'\n"
-            "x = prix.array(np.arange(6.0).reshape(2, 3) if r == 0 else None, src=0, broadcast_size=True)\n"
-            "w = prix.array(np.ones((3, 2)) if r == 1 else None, src=1, broadcast_size=True)\n"
-            "print('RESULT', np.asarray((x @ w).reconstruct()).round(2).tolist(), flush=True)\n"
+            "x = prix.array(np.arange(6.0).reshape(2, 3) if r == 0 else None, "
+            "src=0, broadcast_size=True)\n"
+            "w = prix.array(np.ones((3, 2)) if r == 1 else None, "
+            "src=1, broadcast_size=True)\n"
+            "print('RESULT', np.asarray((x @ w).reconstruct())"
+            ".round(2).tolist(), flush=True)\n"
             "prix.uninit()\n"
         )
         env = dict(os.environ, JAX_PLATFORMS="cpu")
@@ -255,7 +260,7 @@ class TestTCPTransport(unittest.TestCase):
             for r in range(3)
         ]
         outs = [p.communicate(timeout=300) for p in procs]
-        for r, (p, (out, err)) in enumerate(zip(procs, outs)):
+        for r, (p, (out, err)) in enumerate(zip(procs, outs, strict=True)):
             self.assertEqual(p.returncode, 0, err[-2000:])
             if r < 2:
                 self.assertIn("RESULT [[3.0, 3.0], [12.0, 12.0]]", out)

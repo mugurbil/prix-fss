@@ -6,11 +6,12 @@
 # LICENSE file in the root directory of this source tree.
 
 """
-Device placement of local MPC parties (prix.launcher._plan_devices): one TPU chip per
-party on TPU VMs, CPU for parties without a chip and for TTP / evaluator processes.
+Device placement of local MPC parties (`prix.launcher._plan_devices`): one
+TPU chip per party on TPU VMs, CPU for parties without a chip and for TTP /
+evaluator processes.
 
-TPU hosts are simulated with PRIX_TPU_CHIPS; only the planning is checked here (no TPU is
-initialized). The end-to-end tests run real parties on CPU.
+TPU hosts are simulated with PRIX_TPU_CHIPS; only the planning is checked here
+(no TPU is initialized). The end-to-end tests run real parties on CPU.
 """
 
 import os
@@ -103,8 +104,9 @@ def _numpy_input_device():
 
 class TestLaunchWithDevices(unittest.TestCase):
     def test_numpy_inputs_use_default_device(self):
-        # NumPy >= 2 arrays expose `.device == "cpu"`; inheriting it would pin numpy-sourced
-        # shares to the CPU on TPU / GPU parties (and fail on a TPU-only JAX).
+        # NumPy >= 2 arrays expose `.device == "cpu"`; inheriting it would pin
+        # numpy-sourced shares to the CPU on TPU / GPU parties (and fail on a
+        # TPU-only JAX).
         self.assertEqual(
             prix.run(_numpy_input_device, world_size=2), [None, None]
         )

@@ -5,50 +5,49 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
+"""PriX: private machine learning in JAX/XLA using secure MPC."""
+
 __version__ = "0.4.0"
 
 import builtins
-import contextlib
 import copy
 import logging
 import os
-import secrets
 from types import SimpleNamespace
 
 logging.getLogger("jax._src.xla_bridge").setLevel(logging.CRITICAL)
 
-import jax
-import jax.numpy as jnp
+import jax  # noqa: E402
+import jax.numpy as jnp  # noqa: E402
 
 jax.config.update("jax_enable_x64", True)
 
-from prix import autograd as _autograd
-from prix.approximations import LookupTables
-from prix.approximations import bernoulli
-from prix.approximations import randn
-from prix.approximations import where as _where_method
-from prix.array import Array
-from prix.array import IgnoreEncodings
-from prix.array import Ptype
-from prix.array import ptype
-from prix.autograd import enable_grad
-from prix.autograd import grad
-from prix.autograd import is_grad_enabled
-from prix.autograd import no_grad
-from prix.autograd import set_grad_enabled
-from prix.autograd import value_and_grad
-import prix.communicator as comm
-from prix.config import cfg
-from prix.evaluator import EvaluatorClient
-from prix.evaluator import EvaluatorServer
-from prix.provider import TrustedFirstParty
-from prix.provider import TrustedThirdParty
-from prix.provider import TTPClient
-from prix.provider import TTPServer
-from prix.provider import get_default_provider
-from prix.provider import set_default_provider
-from prix.random import PRNGGenerator
-from prix.random import generate_kbit_random_tensor
+from prix import autograd as _autograd  # noqa: E402
+from prix.approximations import LookupTables  # noqa: E402
+from prix.approximations import bernoulli  # noqa: E402
+from prix.approximations import randn  # noqa: E402
+from prix.array import Array  # noqa: E402
+from prix.array import IgnoreEncodings  # noqa: E402
+from prix.array import Ptype  # noqa: E402
+from prix.array import ptype  # noqa: E402
+from prix.autograd import enable_grad  # noqa: E402
+from prix.autograd import grad  # noqa: E402
+from prix.autograd import is_grad_enabled  # noqa: E402
+from prix.autograd import no_grad  # noqa: E402
+from prix.autograd import set_grad_enabled  # noqa: E402
+from prix.autograd import value_and_grad  # noqa: E402
+import prix.communicator as comm  # noqa: E402
+from prix.config import cfg  # noqa: E402
+from prix.evaluator import EvaluatorClient  # noqa: E402
+from prix.evaluator import EvaluatorServer  # noqa: E402
+from prix.provider import TrustedFirstParty  # noqa: E402
+from prix.provider import TrustedThirdParty  # noqa: E402
+from prix.provider import TTPClient  # noqa: E402
+from prix.provider import TTPServer  # noqa: E402
+from prix.provider import get_default_provider  # noqa: E402
+from prix.provider import set_default_provider  # noqa: E402
+from prix.random import PRNGGenerator  # noqa: E402
+from prix.random import generate_kbit_random_tensor  # noqa: E402
 
 _autograd.install()
 from prix import optim  # noqa: E402
@@ -67,13 +66,15 @@ generators = {}
 
 
 def _xor_bytes(a, b):
-    return bytes(x ^ y for x, y in zip(a, b))
+    return bytes(x ^ y for x, y in zip(a, b, strict=True))
 
 
 def _agree_prgs(communicator, rank, world_size):
-    """Exchanges the resolved PRG tags with every other party. 'auto' resolutions that differ
-    (e.g. one party lacks AES-NI or runs on an accelerator) fall back to ChaCha on all parties;
-    explicit settings that differ, or that resolve differently, raise.
+    """Exchange resolved PRG tags with every other party.
+
+    'auto' resolutions that differ (e.g. one party lacks AES-NI or runs on an
+    accelerator) fall back to ChaCha on all parties; explicit settings that
+    differ, or that resolve differently, raise.
     """
     from prix import random as _rnd
     from prix.fss import _cfg_chacha_rounds
@@ -100,18 +101,22 @@ def _agree_prgs(communicator, rank, world_size):
         if all(p["raw_" + kind] == "auto" for p in profiles):
             _rnd.set_agreed_tag(kind, fallback[kind])
             logging.info(
-                f"PriX: parties resolved cfg.mpc.{kind}='auto' differently ({sorted(tags)}); using {fallback[kind]!r}"
+                f"PriX: parties resolved cfg.mpc.{kind}='auto' differently "
+                f"({sorted(tags)}); using {fallback[kind]!r}"
             )
         else:
             raise RuntimeError(
-                f"parties resolved cfg.mpc.{kind} to different PRGs {sorted(tags)}; set the same "
-                "explicit value on every party (e.g. 'chacha12')"
+                f"parties resolved cfg.mpc.{kind} to different PRGs "
+                f"{sorted(tags)}; set the same explicit value on every party "
+                "(e.g. 'chacha12')"
             )
 
 
 def _setup_prng():
-    """Generate shared random seeds across parties to generate pseudo-random
-    sharings of zero (PRZS) without communication.
+    """Generate shared random seeds across parties.
+
+    Used to generate pseudo-random sharings of zero (PRZS) without
+    communication.
     """
     global generators
     communicator = comm.get()
@@ -130,8 +135,9 @@ def _setup_prng():
         prev_rank = (rank - 1) % world_size
         next_rank = (rank + 1) % world_size
 
-        # Each party picks the seed it shares with `next_rank` and sends it there;
-        # it receives the seed it shares with `prev_rank`. Sends are non-blocking.
+        # Each party picks the seed it shares with `next_rank` and sends it
+        # there; it receives the seed it shares with `prev_rank`. Sends are
+        # non-blocking.
         seed_next = fresh_seed()
         communicator.send_obj(seed_next, next_rank)
         seed_prev = bytes(communicator.recv_obj(prev_rank))
@@ -159,7 +165,8 @@ def _setup_prng():
     generators["global"] = PRNGGenerator(seed=seed_global)
     import prix.provider as _provider
 
-    _provider.reset_weight_registry()  # static weight ids restart per session (prix.provider.register_weight)
+    # Static weight ids restart per session (prix.provider.register_weight).
+    _provider.reset_weight_registry()
     if world_size >= 2:
         _provider.check_prg_security()
     from prix.random import sync_prng_mode
@@ -168,18 +175,21 @@ def _setup_prng():
 
 
 def security_profile():
-    """The security-relevant settings of this session as a plain dict, for benchmarks to store
-    with their results:
+    """Return the security-relevant settings of this session as a plain dict.
+
+    For benchmarks to store with their results:
       provider          "TTP" | "TFP" | "dealer" (offline bundles)
-      simulated_dealer  True if the insecure simulated dealer (TFP) provides the randomness
-      secure            False if any component is insecure (simulated dealer or a
-                        non-cryptographic PRG)
-      prng              the requested cfg.mpc.prng; prng_effective: the resolved tag
-      fss_prg           the requested cfg.mpc.fss_prg; fss_prg_effective: the resolved tag
+      simulated_dealer  True if the insecure simulated dealer (TFP) provides
+                        the randomness
+      secure            False if any component is insecure (simulated dealer or
+                        a non-cryptographic PRG)
+      prng              the requested cfg.mpc.prng; prng_effective: resolved tag
+      fss_prg           the requested cfg.mpc.fss_prg; fss_prg_effective:
+                        resolved tag
       seed_bits         key size of every PRG seed (128)
       aes               AES-NI library info (OpenMP, threads) when available
-      runtime           prix.launcher.runtime_env(): core pinning, thread pools, transport,
-                        network emulation of this process
+      runtime           prix.launcher.runtime_env(): core pinning, thread
+                        pools, transport, network emulation of this process
     """
     from prix import random as _rnd
     from prix.fss import fss_prg_tag
@@ -211,7 +221,7 @@ def security_profile():
 
 
 def _runtime_env():
-    """`prix.launcher.runtime_env()` (pinning, thread counts, transport, network emulation)."""
+    """Return `prix.launcher.runtime_env()` process environment metadata."""
     try:
         from prix.launcher import runtime_env
 
@@ -232,7 +242,7 @@ def _apply_overrides(overrides):
 
 
 def _check_fss_world_size(world_size):
-    """FSS protocols are 2-party only: refuse a configuration that uses them with more parties."""
+    """Refuse FSS configurations when world_size exceeds 2 parties."""
     if int(world_size) <= 2:
         return
     uses = []
@@ -244,25 +254,38 @@ def _check_fss_world_size(world_size):
         uses.append('encoder.trunc_pr: "sigma_ars"')
     if uses:
         raise ValueError(
-            f"FSS protocols are 2-party only, but this configuration uses them ({', '.join(uses)}) "
-            f"with world_size={int(world_size)}. Use world_size=2, or choose a mode without FSS, "
-            'such as mode="crypten", "shaft", "poly" or "curl". The default mode uses FSS.'
+            "FSS protocols are 2-party only, but this configuration uses them "
+            f"({', '.join(uses)}) with world_size={int(world_size)}. Use "
+            "world_size=2, or choose a mode without FSS, such as "
+            'mode="crypten", "shaft", "poly" or "curl". The default mode uses '
+            "FSS."
         )
 
 
 def set_mode(mode, device=None, overrides=None):
-    """Switch PriX's MPC approximation backend in one line:
-      - 'default': first-order Chebyshev-node spline FSS LUTs with SIGMA's 1-round Truncate-Reduce indexing + EGK product truncation (fastest secure preset)
-      - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot) + EGK truncation, published table sizes; 'curl_ext' widens them for real checkpoints
-      - 'wave': Wave (PoPETs 2025) 2-round FSS Wavelet Look-Up Tables (PyWavelets bior2.2 + deterministic DPF/DCF truncation + Beaver 8-tuple)
-      - 'sigma': SIGMA Function Secret Sharing (DPF/DCF comparisons, bit-packed B2A, static-weight correlations, 0th-order Haar FSS LUTs), published f=12 and 50-bit comparisons; 'sigma_ext' / 'fss' use f=16 and 64 bits
+    """Switch PriX's MPC approximation backend in one line.
+
+    Supported modes:
+      - 'default': first-order Chebyshev-node spline FSS LUTs with SIGMA's
+        1-round Truncate-Reduce indexing + EGK product truncation (fastest
+        secure preset)
+      - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot) + EGK
+        truncation, published table sizes; 'curl_ext' widens them for real
+        checkpoints
+      - 'wave': Wave (PoPETs 2025) 2-round FSS Wavelet Look-Up Tables
+        (PyWavelets bior2.2 + deterministic DPF/DCF truncation + Beaver 8-tuple)
+      - 'sigma': SIGMA Function Secret Sharing (DPF/DCF comparisons, bit-packed
+        B2A, static-weight correlations, 0th-order Haar FSS LUTs), published
+        f=12 and 50-bit comparisons; 'sigma_ext' / 'fss' use f=16 and 64 bits
       - 'poly': PUMA / Nimbus piecewise low-degree polynomials (no LUTs)
       - 'shaft': SHAFT 1-round Fourier activations + constant-round ODE Softmax
-      - 'crypten': Classic CrypTen polynomial / Newton-Raphson / limit approximations and softmax; 'crypten_ext' uses PriX's softmax
+      - 'crypten': Classic CrypTen polynomial / Newton-Raphson / limit
+        approximations and softmax; 'crypten_ext' uses PriX's softmax
       - 'fission': Fission hybrid plaintext evaluator
 
-    Inside a running session the correlated-randomness source chosen at `prix.init` (provider,
-    simulated-dealer opt-in, offline dealer) cannot change: those keys keep their session values.
+    Inside a running session the correlated-randomness source chosen at
+    `prix.init` (provider, simulated-dealer opt-in, offline dealer) cannot
+    change: those keys keep their session values.
     """
     in_session = (
         comm.is_initialized()
@@ -283,14 +306,14 @@ def set_mode(mode, device=None, overrides=None):
         try:
             _check_fss_world_size(comm.get().get_world_size())
         except ValueError:
-            cfg.set_config(
-                previous
-            )  # the session keeps running under its current mode
+            # The session keeps running under its current mode.
+            cfg.set_config(previous)
             raise
         for k, v in kept.items():
             if cfg.mpc.get(k, None) != v:
                 logging.info(
-                    f"PriX: set_mode({mode!r}) keeps the session's mpc.{k}={v!r}"
+                    f"PriX: set_mode({mode!r}) keeps the session's "
+                    f"mpc.{k}={v!r}"
                 )
                 setattr(cfg.mpc, k, v)
         LookupTables(device=device)
@@ -315,15 +338,20 @@ def init(
     session=None,
     network=None,
 ):
-    """Initialize PriX: loads config, initializes communicator, PRNG generators,
-    Wavelet LookupTables, TTPClient (if configured), and EvaluatorClient (if configured).
+    """Initialize PriX runtime and communication backends.
 
-    Multi-host runs use `transport="tcp"` with `peers`, one "host:port" per process in rank
-    order (MPC parties, then the TTP if `cfg.mpc.provider == "TTP"`, then evaluators), and
-    optionally `tls={"certfile": ..., "keyfile": ..., "cafile": ...}` for mutually
-    authenticated, encrypted channels. Processes with rank >= world_size should call
-    `prix.serve(...)` instead. `network` ("lan", "wan" or (latency_ms, bandwidth_mbps))
-    emulates a network on this process's TCP connections (pass it on every process).
+    Loads config, initializes communicator, PRNG generators, Wavelet
+    LookupTables, TTPClient (if configured), and EvaluatorClient (if
+    configured).
+
+    Multi-host runs use `transport="tcp"` with `peers`, one "host:port" per
+    process in rank order (MPC parties, then the TTP if
+    `cfg.mpc.provider == "TTP"`, then evaluators), and optionally
+    `tls={"certfile": ..., "keyfile": ..., "cafile": ...}` for mutually
+    authenticated, encrypted channels. Processes with rank >= world_size should
+    call `prix.serve(...)` instead. `network` ("lan", "wan" or
+    (latency_ms, bandwidth_mbps)) emulates a network on this process's TCP
+    connections (pass it on every process).
     """
     jax.config.update("jax_enable_x64", True)
     if network is not None:
@@ -342,8 +370,9 @@ def init(
         have = (comm.get().get_rank(), comm.get().get_world_size())
         if have != (int(rank), int(world_size)):
             raise RuntimeError(
-                f"PriX is already initialized as rank {have[0]} of {have[1]} in this process; "
-                f"call prix.uninit() before initializing rank {rank} of {world_size}"
+                f"PriX is already initialized as rank {have[0]} of {have[1]} "
+                "in this process; call prix.uninit() before initializing rank "
+                f"{rank} of {world_size}"
             )
         logging.info(f"Comm is already initialized for rank {rank}")
         return
@@ -355,8 +384,9 @@ def init(
         int(world_size) == 1 and not use_distributed
     )
     _provider.normalize_provider_config()
-    # The TTP slot holds the TTP dealer or the network offline dealer (cfg.mpc.dealer is True);
-    # cfg.mpc.dealer == "files" means bundles are loaded from files (no dealer process).
+    # The TTP slot holds the TTP dealer or the network offline dealer
+    # (cfg.mpc.dealer is True); cfg.mpc.dealer == "files" means bundles are
+    # loaded from files (no dealer process).
     init_ttp = (
         _provider.canonical_provider_name() == "TTP"
         or _provider.network_dealer()
@@ -388,6 +418,7 @@ def init(
 
 
 def init_thread(rank, world_size, evaluator_size=0, device="cpu"):
+    """Initialize PriX for a thread within a single process."""
     jax.config.update("jax_enable_x64", True)
     comm._init(
         use_threads=True,
@@ -406,6 +437,7 @@ def init_thread(rank, world_size, evaluator_size=0, device="cpu"):
 
 
 def uninit():
+    """Tear down the PriX session and reset communicator and PRNG state."""
     import prix.provider as _provider
     from prix.random import clear_agreed_tags
 
@@ -428,6 +460,7 @@ def uninit():
 
 
 def is_initialized():
+    """Return True if the PriX communicator is initialized."""
     return comm.is_initialized()
 
 
@@ -440,11 +473,14 @@ def serve(
     dealer=None,
     **comm_kwargs,
 ):
-    """Runs a helper process for multi-host deployments: the TTP dealer (rank == world_size when
-    `cfg.mpc.provider == "TTP"`) or a Fission evaluator (any later rank). Takes the same
-    transport arguments as `prix.init` (e.g. `transport="tcp", peers=[...], tls={...}`) and
-    returns when the MPC parties shut down. With `dealer=prix.dealer.Job(...)`, rank == world_size
-    is the offline dealer instead (`cfg.mpc.dealer = True` on every process).
+    """Run a helper process for multi-host deployments.
+
+    Serves the TTP dealer (rank == world_size when `cfg.mpc.provider == "TTP"`)
+    or a Fission evaluator (any later rank). Takes the same transport arguments
+    as `prix.init` (e.g. `transport="tcp", peers=[...], tls={...}`) and returns
+    when the MPC parties shut down. With `dealer=prix.dealer.Job(...)`,
+    rank == world_size is the offline dealer instead (`cfg.mpc.dealer = True`
+    on every process).
     """
     if dealer is not None:
         if cfg_file or mode:
@@ -462,7 +498,8 @@ def serve(
     try:
         if rank < world_size:
             raise ValueError(
-                "prix.serve is for TTP/evaluator ranks; MPC parties call prix.init"
+                "prix.serve is for TTP/evaluator ranks; MPC parties call "
+                "prix.init"
             )
         if dealer is not None and rank == world_size:
             from prix.dealer import DealerServer
@@ -477,30 +514,37 @@ def serve(
 
 
 def array(*args, **kwargs):
+    """Construct an encrypted `Array`."""
     return Array(*args, **kwargs)
 
 
 def cryptensor(*args, **kwargs):
+    """Construct an encrypted `Array` (CrypTen-compatible alias)."""
     return Array(*args, **kwargs)
 
 
 def is_encrypted_array(obj):
+    """Return True if `obj` is a PriX `Array`."""
     return isinstance(obj, Array)
 
 
 def is_encrypted_tensor(obj):
+    """Return True if `obj` is a PriX `Array`."""
     return isinstance(obj, Array)
 
 
 def cat(tensors, dim=0, axis=None):
+    """Concatenate encrypted tensors along the given dimension."""
     return Array.cat(tensors, dim=dim, axis=axis)
 
 
 def stack(tensors, dim=0, axis=None):
+    """Stack encrypted tensors along a new dimension."""
     return Array.stack(tensors, dim=dim, axis=axis)
 
 
 def where(condition, input_tensor, other):
+    """Select elements from `input_tensor` or `other` based on `condition`."""
     if is_encrypted_tensor(input_tensor):
         return input_tensor.where(condition, other)
     elif is_encrypted_tensor(other):
@@ -511,10 +555,12 @@ def where(condition, input_tensor, other):
 
 
 def rand(*sizes, device=None, ptype=Ptype.arithmetic):
+    """Sample a uniformly random encrypted array in [0, 1)."""
     return Array.rand(*sizes, device=device, ptype=ptype)
 
 
 def zeros(*sizes, device=None, ptype=Ptype.arithmetic):
+    """Create an encrypted array filled with zeros."""
     if len(sizes) == 1 and isinstance(sizes[0], (tuple, list)):
         sizes = tuple(sizes[0])
     return Array(
@@ -523,6 +569,7 @@ def zeros(*sizes, device=None, ptype=Ptype.arithmetic):
 
 
 def ones(*sizes, device=None, ptype=Ptype.arithmetic):
+    """Create an encrypted array filled with ones."""
     if len(sizes) == 1 and isinstance(sizes[0], (tuple, list)):
         sizes = tuple(sizes[0])
     return Array(
@@ -531,6 +578,7 @@ def ones(*sizes, device=None, ptype=Ptype.arithmetic):
 
 
 def full(size, fill_value, device=None, ptype=Ptype.arithmetic):
+    """Create an encrypted array filled with `fill_value`."""
     if isinstance(size, int):
         size = (size,)
     return Array(
@@ -542,39 +590,46 @@ def full(size, fill_value, device=None, ptype=Ptype.arithmetic):
 
 
 def arange(*args, device=None, ptype=Ptype.arithmetic):
+    """Create a 1-D encrypted array of evenly spaced values."""
     return Array(
         jnp.arange(*args, dtype=jnp.float32), src=0, device=device, ptype=ptype
     )
 
 
 def eye(n, m=None, device=None, ptype=Ptype.arithmetic):
+    """Create a 2-D encrypted identity matrix."""
     return Array(
         jnp.eye(n, M=m, dtype=jnp.float32), src=0, device=device, ptype=ptype
     )
 
 
 def trace(tracing=True):
+    """Enable or disable provider operation tracing."""
     return get_default_provider().trace(tracing=tracing)
 
 
 def fill_cache():
+    """Populate the default provider's correlation cache."""
     return get_default_provider().fill_cache()
 
 
 def dump_cache(filename):
+    """Dump the default provider's correlation cache to `filename`."""
     return get_default_provider().dump_cache(filename)
 
 
 def save_cache():
+    """Save the default provider's correlation cache."""
     return get_default_provider().save_cache()
 
 
 def load_cache():
+    """Load the default provider's correlation cache."""
     return get_default_provider().load_cache()
 
 
 def print(*args, in_order=False, dst=0, **kwargs):
-    """Prints from rank `dst` (default 0) or across all parties in rank order."""
+    """Print from rank `dst` (default 0) or across all parties in rank order."""
     if not comm.is_initialized():
         builtins.print(*args, **kwargs)
         return
@@ -588,6 +643,7 @@ def print(*args, in_order=False, dst=0, **kwargs):
 
 
 def log(*args, in_order=False, dst=0, level=logging.INFO):
+    """Log from rank `dst` (default 0) or across all parties in rank order."""
     if not comm.is_initialized():
         logging.log(level, *args)
         return
@@ -637,6 +693,7 @@ __all__ = [
     "eye",
     "fill_cache",
     "full",
+    "generate_kbit_random_tensor",
     "generators",
     "grad",
     "init",
@@ -658,16 +715,19 @@ __all__ = [
     "pipeline",
     "print",
     "ptype",
+    "rag",
     "rand",
     "randn",
-    "security_profile",
     "run",
     "run_multiprocess",
     "save",
     "save_cache",
     "save_shares",
+    "security",
+    "security_profile",
     "set_grad_enabled",
     "set_mode",
+    "sharding",
     "stack",
     "trace",
     "uninit",

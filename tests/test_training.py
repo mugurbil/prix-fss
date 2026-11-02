@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Private training: losses go down, module gradients match plaintext JAX, replay works."""
+"""Private training: losses go down, gradients match JAX, replay works."""
 
 import functools
 import unittest
@@ -90,7 +90,7 @@ class TestTrainingConverges(unittest.TestCase):
         __import__("os").environ.get("PRIX_SLOW_TESTS", "1") == "0", "slow test"
     )
     def test_every_mode_trains(self):
-        """The same SGD run in every preset: gradients use each mode's own approximations."""
+        """The same SGD run in every preset using each mode's approximations."""
         bad = []
         for mode in (
             "wave",
@@ -128,9 +128,9 @@ def _models():
 
 
 def _model_and_input(name):
-    import prix.nn.module as M
+    import prix.nn.module as mod
 
-    M._PARAM_KEY = None
+    mod._PARAM_KEY = None
     build, shape = _models()[name]
     model = build()
     x = np.random.default_rng(1).uniform(-1, 1, size=shape).astype(np.float32)
@@ -150,7 +150,7 @@ def _grad_party(name):
     )
     (out * c).sum().backward()
     got = [np.asarray(p.grad.reconstruct()) for p in model.parameters()]
-    # JAX reference in the party process (keeps JAX uninitialized in the test runner).
+    # JAX reference in the party process (keeps JAX uninitialized in runner).
     return got, [np.asarray(r) for r in _jax_grads(name, plain, c)]
 
 
@@ -161,7 +161,7 @@ def _jax_grads(name, plain, c):
     ]
 
     def f(params):
-        for (m, k), v in zip(slots, params):
+        for (m, k), v in zip(slots, params, strict=True):
             m._parameters[k] = v
         return jnp.sum(model(jnp.asarray(x_np, dtype=jnp.float64)) * c)
 
@@ -172,7 +172,7 @@ class TestModuleGradients(unittest.TestCase):
     def _check(self, name, tol):
         got, ref = _run(functools.partial(_grad_party, name))
         self.assertEqual(len(got), len(ref))
-        for i, (g, r) in enumerate(zip(got, ref)):
+        for i, (g, r) in enumerate(zip(got, ref, strict=True)):
             r = np.asarray(r)
             np.testing.assert_allclose(
                 g,
@@ -210,7 +210,7 @@ class TestTrainingReplay(unittest.TestCase):
     def test_record_replay_training_step(self):
         rec, rep, left = _run(_replay_party)
         self.assertEqual(left, 0)
-        for a, b in zip(rec, rep):
+        for a, b in zip(rec, rep, strict=True):
             np.testing.assert_allclose(a, b, atol=2e-2 * (1 + np.abs(a).max()))
 
 

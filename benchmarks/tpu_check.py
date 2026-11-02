@@ -5,16 +5,19 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Bit-exactness and speed of PriX's mod-2^64 ring kernels on the default JAX backend.
+"""Bit-exactness and speed of PriX's mod-2^64 ring kernels on default backend.
 
-Meant for TPUs (Colab "TPU" runtime or a Cloud TPU VM), where ring matmuls / convolutions
-use int8 digit GEMMs on the MXU. For every shape it checks the accelerator result against
-an exact host reference and times:
+Meant for TPUs (Colab "TPU" runtime or a Cloud TPU VM), where ring matmuls /
+convolutions use int8 digit GEMMs on the MXU. For every shape it checks the
+accelerator result against an exact host reference and times:
   - ring (auto): what PriX uses on this backend (int8 digits on TPU),
-  - ring f64 limbs: the CPU/GPU float64-limb algorithm forced onto this backend (TPUs have no
-    float64 hardware: expect it to fail, be inexact, or be slow),
-  - ring on host CPU: the float64-limb algorithm on the host CPU, for reference,
-  - f32 plaintext: an ordinary float32 matmul, the cost of non-private inference.
+  - ring f64 limbs: the CPU/GPU float64-limb algorithm forced onto this
+    backend (TPUs have no float64 hardware: expect it to fail, be inexact, or
+    be slow),
+  - ring on host CPU: the float64-limb algorithm on the host CPU, for
+    reference,
+  - f32 plaintext: an ordinary float32 matmul, the cost of non-private
+    inference.
 
 Usage:  python benchmarks/tpu_check.py [--quick] [--out results.json]
 Exits non-zero if any PriX (auto) result is not bit-exact.
@@ -35,7 +38,7 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp  # noqa: E402
 import numpy as np  # noqa: E402
 
-import prix.provider as P  # noqa: E402
+import prix.provider as provider  # noqa: E402
 
 MATMUL_SHAPES = [  # (lhs shape, rhs shape, label)
     ((4, 1), (1, 4), "tiny K=1"),
@@ -100,7 +103,7 @@ def _rand(rng, shape):
 
 
 def _ref_matmul(a, b):
-    """Exact mod 2^64: NumPy integer matmul wraps on overflow (no BLAS for int64)."""
+    """Exact mod 2^64: NumPy integer matmul wraps on overflow (no BLAS)."""
     return np.matmul(a, b)
 
 
@@ -116,7 +119,7 @@ def _bench(fn, *args, reps):
 
 
 def _try(fn, *args, reps, ref):
-    """(status, ms): 'exact' / 'INEXACT' / 'error: ...' for a kernel that may not be supported."""
+    """Return ('exact' | 'INEXACT' | 'error: ...', ms) for a kernel."""
     try:
         out, ms = _bench(fn, *args, reps=reps)
         return (
@@ -127,6 +130,7 @@ def _try(fn, *args, reps, ref):
 
 
 def main():
+    """Run bit-exactness and latency checks for PriX ring kernels."""
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -142,11 +146,11 @@ def main():
     cpu = jax.devices("cpu")[0]
     backend = jax.default_backend()
     print(
-        f"JAX {jax.__version__} | default backend: {backend} | devices: {jax.devices()}"
+        f"JAX {jax.__version__} | default backend: {backend} | "
+        f"devices: {jax.devices()}"
     )
-    print(
-        f"PriX ring matmul on this backend: {'int8 digits' if P._use_int8_matmul() else 'float64 limbs'}"
-    )
+    kind = "int8 digits" if provider._use_int8_matmul() else "float64 limbs"
+    print(f"PriX ring matmul on this backend: {kind}")
     if backend != "tpu":
         print(
             "NOTE: not running on a TPU; results describe this backend instead."
@@ -171,13 +175,15 @@ def main():
         "NumPy int64 matmul does not wrap"
     )
 
-    ring_auto = jax.jit(P._int64_matmul)
-    ring_f64 = jax.jit(
-        P._int64_matmul_exact
-    )  # float64-limb kernel, regardless of backend
+    ring_auto = jax.jit(provider._int64_matmul)
+    # Float64-limb kernel, regardless of backend.
+    ring_f64 = jax.jit(provider._int64_matmul_exact)
     f32 = jax.jit(lambda x, y: x @ y)
 
-    hdr = f"{'matmul':34s} {'PriX (auto)':>18s} {'f64 limbs here':>24s} {'host CPU f64':>13s} {'f32 plain':>10s}"
+    hdr = (
+        f"{'matmul':34s} {'PriX (auto)':>18s} "
+        f"{'f64 limbs here':>24s} {'host CPU f64':>13s} {'f32 plain':>10s}"
+    )
     print("\n" + hdr + "\n" + "-" * len(hdr))
     for sa, sb, label in MATMUL_SHAPES:
         if args.quick and label not in QUICK:
@@ -188,7 +194,7 @@ def main():
         out, ms_auto = _bench(ring_auto, a_d, b_d, reps=args.reps)
         exact = np.array_equal(np.asarray(out), ref)
         ok &= exact
-        if sa[-1] <= P._MATMUL_MAX_K_16:
+        if sa[-1] <= provider._MATMUL_MAX_K_16:
             st_f64, ms_f64 = _try(ring_f64, a_d, b_d, reps=args.reps, ref=ref)
         else:
             st_f64, ms_f64 = "n/a (K chunked)", None
@@ -209,10 +215,14 @@ def main():
             jax.device_put(b.astype(np.float32), accel),
             reps=args.reps,
         )
-        fmt = lambda ms: "-" if ms is None else f"{ms:8.2f} ms"
+
+        def _fmt(ms):
+            return "-" if ms is None else f"{ms:8.2f} ms"
+
+        status_str = "exact" if exact else "MISMATCH"
         print(
-            f"{label:34s} {('exact' if exact else 'MISMATCH'):>8s} {fmt(ms_auto)} {st_f64[:12]:>12s} {fmt(ms_f64)} "
-            f"{fmt(ms_cpu)} {fmt(ms_f32)}"
+            f"{label:34s} {status_str:>8s} {_fmt(ms_auto)} "
+            f"{st_f64[:12]:>12s} {_fmt(ms_f64)} {_fmt(ms_cpu)} {_fmt(ms_f32)}"
         )
         results[f"matmul {label}"] = dict(
             lhs=sa,
@@ -234,9 +244,9 @@ def main():
         x, w = _rand(rng, xs), _rand(rng, ws)
         op = "conv2d" if len(xs) == 4 else "conv1d"
         conv = jax.jit(
-            lambda x, w, op=op, kw=kw: P._eval_ring_op(op, x, w, **kw)
+            lambda x, w, op=op, kw=kw: provider._eval_ring_op(op, x, w, **kw)
         )
-        # Reference: native int64 convolution on the host CPU (exact, wraps mod 2^64).
+        # Reference: native int64 convolution on host CPU (wraps mod 2^64).
         native = jax.jit(
             lambda x, w, op=op, kw=kw: _native_conv(op, x, w, **kw)
         )
@@ -252,9 +262,8 @@ def main():
         )
         exact = np.array_equal(np.asarray(out), ref)
         ok &= exact
-        print(
-            f"{label:34s} {('exact' if exact else 'MISMATCH'):>8s} {ms:8.2f} ms {ms_cpu:12.2f} ms"
-        )
+        status_str = "exact" if exact else "MISMATCH"
+        print(f"{label:34s} {status_str:>8s} {ms:8.2f} ms {ms_cpu:12.2f} ms")
         results[f"conv {label}"] = dict(
             x=xs, w=ws, exact=bool(exact), ms=ms, host_cpu_ms=ms_cpu
         )
@@ -273,10 +282,13 @@ def main():
 
 
 def _raw_conv_probe(rng, accel, cpu):
-    """Diagnostic: plain int8 x int8 -> int32 `conv_general_dilated` on this backend vs. the host
-    CPU, over groups x stride x padding. The values stay far below int32 overflow, so any
-    mismatch is a backend bug, not an arithmetic limit. PriX's ring conv only issues ungrouped
-    int8 convs (grouped convs are split per group); this table shows which variants are safe.
+    """Probe plain int8 x int8 -> int32 `conv_general_dilated` on this backend.
+
+    Tests over groups x stride x padding against the host CPU. The values stay
+    far below int32 overflow, so any mismatch is a backend bug, not an
+    arithmetic limit. PriX's ring conv only issues ungrouped int8 convs
+    (grouped convs are split per group); this table shows which variants are
+    safe.
     """
     print("\nraw int8 conv (int32 accumulation) on this backend vs. host CPU")
     print(f"{'groups':>6s} {'stride':>6s} {'padding':>7s} {'result':>10s}")
@@ -324,7 +336,7 @@ def _raw_conv_probe(rng, accel, cpu):
 
 
 def _native_conv(op, x, w, stride=1, padding=0, dilation=1, groups=1):
-    """Plain int64 `conv_general_dilated` with PriX's conv1d / conv2d argument conventions."""
+    """Plain int64 `conv_general_dilated` with PriX conv1d/conv2d args."""
     nd = 1 if op == "conv1d" else 2
     return jax.lax.conv_general_dilated(
         x,

@@ -5,6 +5,8 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
+"""Fixed-point encoding, decoding, and JAX device/sharding placement."""
+
 import functools
 import os
 
@@ -20,10 +22,11 @@ PRECISION = 16
 
 
 def use_fused_kernels():
-    """True if correlated randomness and Beaver pre-processing should run as fused on-device
-    jit kernels (default on GPU and TPU) instead of host NumPy + transfer (default on CPU).
-    Both paths draw identical PRNG streams, so parties may differ. Override with
-    PRIX_FUSED_KERNELS=1/0 (read on every call).
+    """Return True if fused on-device JIT kernels should be used.
+
+    Defaults to True on GPU and TPU instead of host NumPy + transfer (default
+    on CPU). Both paths draw identical PRNG streams, so parties may differ.
+    Override with PRIX_FUSED_KERNELS=1/0 (read on every call).
     """
     v = os.environ.get("PRIX_FUSED_KERNELS", "auto").lower()
     if v in ("1", "true", "on"):
@@ -43,7 +46,7 @@ def _default_device():
 
 @functools.lru_cache(maxsize=64)
 def resolve_device(device):
-    """Resolve a device specification (None, str, jax.Device, or jax.sharding.Sharding)."""
+    """Resolve a device spec (None, str, Device, or Sharding)."""
     if device is None:
         return None
     if isinstance(device, (jax.Device, jax.sharding.Sharding)):
@@ -62,7 +65,7 @@ def resolve_device(device):
 
 
 def replicated_device(device):
-    """Returns a replicated `NamedSharding(mesh, P())` when `device` is a `NamedSharding`, else `resolve_device(device)`."""
+    """Return replicated `NamedSharding` if `device` is one, else resolved."""
     dev = resolve_device(device)
     if isinstance(dev, jax.sharding.NamedSharding):
         return jax.sharding.NamedSharding(
@@ -72,7 +75,7 @@ def replicated_device(device):
 
 
 def adapt_sharding(device, shape):
-    """Adapts a `jax.sharding.Sharding` (or `jax.Device`) so it is compatible with `shape`."""
+    """Adapt a `jax.sharding.Sharding` or `jax.Device` to match `shape`."""
     dev = resolve_device(device)
     if dev is None or isinstance(dev, jax.Device):
         return dev
@@ -113,7 +116,7 @@ def adapt_sharding(device, shape):
         else:
             cand = spec
         valid_spec = []
-        for dim_len, axis_spec in zip(shape, cand):
+        for dim_len, axis_spec in zip(shape, cand, strict=True):
             if axis_spec is None:
                 valid_spec.append(None)
             else:
@@ -135,7 +138,7 @@ def adapt_sharding(device, shape):
 
 
 def to_jax(arr, device=None, dtype=DATATYPE):
-    """Convert an array to a JAX array on `device` (or `Sharding`) without redundant device_put calls."""
+    """Convert `arr` to a JAX array on `device` without redundant transfers."""
     if isinstance(arr, jnp.ndarray):
         if arr.dtype != dtype:
             arr = arr.astype(dtype)
@@ -159,7 +162,7 @@ def to_jax(arr, device=None, dtype=DATATYPE):
 
 
 def encode(x, precision=None, device=None):
-    """Helper function to encode plaintext data into fixed-point integer ring."""
+    """Encode plaintext data into the fixed-point integer ring."""
     if precision is None:
         precision = cfg.encoder.precision_bits
 
@@ -219,9 +222,10 @@ def decode(x, precision=None):
         scale = int(2**precision)
         dividend = x >> precision
         remainder = x & (scale - 1)
-        # Decode in float64: float32 has a 24-bit mantissa, so for |x| >= 2^(24 - precision)
-        # (|x| >= 2^8 at f = 16) it would round away fixed-point bits and quantize reported
-        # errors. float64 represents every value with |x| < 2^(53 - precision) exactly.
+        # Decode in float64: float32 has a 24-bit mantissa, so for
+        # |x| >= 2^(24 - precision) (|x| >= 2^8 at f = 16) it would round away
+        # fixed-point bits and quantize reported errors. float64 represents
+        # every value with |x| < 2^(53 - precision) exactly.
         return dividend.astype(jnp.float64) + remainder.astype(
             jnp.float64
         ) / float(scale)
@@ -229,7 +233,7 @@ def decode(x, precision=None):
 
 
 class FixedPointEncoder:
-    """Encoder that encodes float/int arrays into scaled 64-bit fixed-point integers."""
+    """Encoder mapping floats/ints into scaled 64-bit fixed-point integers."""
 
     def __init__(self, precision_bits=None):
         if precision_bits is None:
@@ -238,6 +242,7 @@ class FixedPointEncoder:
 
     @property
     def precision_bits(self):
+        """Return the number of fractional precision bits."""
         return self._precision_bits
 
     @precision_bits.setter
@@ -246,6 +251,7 @@ class FixedPointEncoder:
 
     @property
     def scale(self):
+        """Return the fixed-point scaling factor 2**precision_bits."""
         return int(2**self._precision_bits)
 
     @property
@@ -257,7 +263,9 @@ class FixedPointEncoder:
         self._precision_bits = int(np.log2(value))
 
     def encode(self, x, device=None):
+        """Encode `x` using this encoder's precision and target `device`."""
         return encode(x, precision=self._precision_bits, device=device)
 
     def decode(self, tensor):
+        """Decode `tensor` using this encoder's precision."""
         return decode(tensor, precision=self._precision_bits)

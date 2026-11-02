@@ -5,6 +5,8 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
+"""Neural network modules and layers for PriX."""
+
 from .flash_attention import FlashMultiheadAttention
 from .flash_attention import coalesced_linear
 from .flash_attention import tiled_online_softmax

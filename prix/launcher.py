@@ -5,6 +5,8 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
+"""Multi-process and multi-thread launchers for PriX MPC sessions."""
+
 import copy
 import ctypes
 import functools
@@ -32,7 +34,7 @@ from prix.provider import TTPServer
 
 
 def _to_host_return_value(val):
-    """Converts JAX / PriX arrays inside a return value to host NumPy arrays for IPC."""
+    """Convert JAX / PriX arrays inside a return value to host NumPy arrays."""
     if val is None:
         return None
     if hasattr(val, "__jax_array__") or type(val).__module__.startswith("jax"):
@@ -50,7 +52,7 @@ _SPAWN_NOTICE_SHOWN = False
 
 
 def _jax_backend_initialized():
-    """True if this process has already initialized a JAX/XLA backend (or we can't tell)."""
+    """Return True if this process has already initialized a JAX/XLA backend."""
     try:
         from jax._src import xla_bridge
 
@@ -68,11 +70,12 @@ def _openmp_fork_unsafe():
 def _resolve_start_method(start_method):
     """Picks the multiprocessing start method for MPC parties.
 
-    'auto' (default) uses 'fork' (fast; works with functions defined in notebooks and
-    interactive sessions) unless this process has already initialized JAX or runs other OS
-    threads that do not survive fork (an OpenMP pool: the AES library is loaded or torch is
-    imported, see `prix.random.openmp_fork_unsafe`). Forking a process whose
-    XLA / OpenMP runtime threads are live can deadlock the children, so in that case 'auto'
+    'auto' (default) uses 'fork' (fast; works with functions defined in
+    notebooks and interactive sessions) unless this process has already
+    initialized JAX or runs other OS threads that do not survive fork (an
+    OpenMP pool: the AES library is loaded or torch is imported, see
+    `prix.random.openmp_fork_unsafe`). Forking a process whose XLA / OpenMP
+    runtime threads are live can deadlock the children, so in that case 'auto'
     falls back to 'spawn'. Override with the `start_method` argument or the
     PRIX_START_METHOD environment variable.
     """
@@ -92,15 +95,16 @@ def _resolve_start_method(start_method):
         if not _SPAWN_NOTICE_SHOWN:
             _SPAWN_NOTICE_SHOWN = True
             logging.info(
-                "PriX: JAX is already initialized in this process; starting MPC parties with "
-                "'spawn' to avoid fork-after-XLA deadlocks (adds ~2s of startup per run)."
+                "PriX: JAX is already initialized in this process; starting "
+                "MPC parties with 'spawn' to avoid fork-after-XLA deadlocks "
+                "(adds ~2s of startup per run)."
             )
         return "spawn"
     return method
 
 
 def _free_ports(n):
-    """Reserves n distinct free loopback TCP ports (released just before the children bind them)."""
+    """Reserve `n` distinct free loopback TCP ports."""
     socks = []
     try:
         for _ in range(n):
@@ -114,7 +118,7 @@ def _free_ports(n):
 
 
 def _config_snapshot():
-    """Plain-dict copy of the active PriX config, so children see the parent's settings."""
+    """Return a plain-dict copy of the active PriX config for children."""
 
     def to_plain(node):
         if isinstance(node, dict):
@@ -125,7 +129,7 @@ def _config_snapshot():
 
 
 def _dumps(obj):
-    """Serializes functions/args for non-fork children; cloudpickle handles notebook-defined code."""
+    """Serialize functions/args for non-fork children via cloudpickle/pickle."""
     try:
         import cloudpickle
 
@@ -137,15 +141,16 @@ def _dumps(obj):
 # ==============================================================================
 # Device placement for local MPC parties.
 #
-# libtpu lets only one process own a TPU chip, so on a TPU VM every party process is pinned
-# to its own chip through the libtpu environment (the TPU analogue of CUDA_VISIBLE_DEVICES).
-# Processes without a chip (extra parties, the TTP and evaluators) run on CPU. Ring arithmetic
-# is exact mod 2^64 on every backend, so parties on different backends interoperate.
+# libtpu lets only one process own a TPU chip, so on a TPU VM every party
+# process is pinned to its own chip through the libtpu environment (the TPU
+# analogue of CUDA_VISIBLE_DEVICES). Processes without a chip (extra parties,
+# the TTP and evaluators) run on CPU. Ring arithmetic is exact mod 2^64 on
+# every backend, so parties on different backends interoperate.
 # ==============================================================================
 
 
 def _num_local_tpu_chips():
-    """Number of TPU chips on this host, detected WITHOUT initializing JAX (which would lock them)."""
+    """Return the number of local TPU chips without initializing JAX."""
     override = os.environ.get("PRIX_TPU_CHIPS")
     if override is not None:
         return int(override)
@@ -158,9 +163,10 @@ def _num_local_tpu_chips():
 
 
 def _tpu_chip_env(chip, port):
-    """Libtpu environment that gives a standalone process exclusive use of one local chip."""
+    """Return libtpu environment variables giving exclusive use of one chip."""
     return {
-        "JAX_PLATFORMS": "tpu,cpu",  # TPU is the default; the CPU backend stays available
+        # TPU is the default; the CPU backend stays available.
+        "JAX_PLATFORMS": "tpu,cpu",
         "TPU_VISIBLE_CHIPS": str(chip),
         "TPU_CHIPS_PER_PROCESS_BOUNDS": "1,1,1",
         "TPU_PROCESS_BOUNDS": "1,1,1",
@@ -178,21 +184,27 @@ _PLACEMENT_WARNED = (
 
 
 def _plan_devices(device, world_size):
-    """Resolves the launcher's `device` argument into per-party (device, env) pairs plus the env
-    for helper processes (TTP / evaluators). Returns None to keep the legacy behaviour (no
-    environment changes; every child uses the default JAX backend).
+    """Resolve `device` into per-party `(device, env)` pairs and helper env.
+
+    Returns None to keep the legacy behaviour (no environment changes; every
+    child uses the default JAX backend).
 
     `device` may be:
-      - None: "tpu" on a TPU host (detected from /dev, or PRIX_TPU_CHIPS), else legacy behaviour.
-      - "tpu": party r gets chip r; parties beyond the chip count fall back to CPU.
+      - None: "tpu" on a TPU host (detected from /dev, or PRIX_TPU_CHIPS),
+        else legacy behaviour.
+      - "tpu": party r gets chip r; parties beyond the chip count fall back to
+        CPU.
       - "cpu": every process runs on CPU (JAX_PLATFORMS=cpu).
-      - a list/tuple with one entry per party, each "tpu:<chip>", "tpu" (next free chip) or "cpu".
-      - any other string (e.g. "cuda:0"): passed through unchanged (legacy behaviour).
+      - a list/tuple with one entry per party, each "tpu:<chip>", "tpu" (next
+        free chip) or "cpu".
+      - any other string (e.g. "cuda:0"): passed through unchanged (legacy
+        behaviour).
     """
     if isinstance(device, (list, tuple)):
         if len(device) != world_size:
             raise ValueError(
-                f"device list has {len(device)} entries for world_size={world_size}"
+                f"device list has {len(device)} entries for "
+                f"world_size={world_size}"
             )
         specs = [str(d).lower() for d in device]
     elif device is None or str(device).lower() == "tpu":
@@ -200,7 +212,8 @@ def _plan_devices(device, world_size):
         if n_chips == 0:
             if device is not None:
                 raise RuntimeError(
-                    "device='tpu' but no local TPU chips were found (set PRIX_TPU_CHIPS to override)"
+                    "device='tpu' but no local TPU chips were found (set "
+                    "PRIX_TPU_CHIPS to override)"
                 )
             return None
         if (
@@ -217,8 +230,8 @@ def _plan_devices(device, world_size):
         ):
             _PLACEMENT_WARNED.add((n_chips, world_size))
             logging.warning(
-                f"PriX: {n_chips} TPU chip(s) for {world_size} parties; parties "
-                f"{list(range(n_chips, world_size))} run on CPU."
+                f"PriX: {n_chips} TPU chip(s) for {world_size} parties; "
+                f"parties {list(range(n_chips, world_size))} run on CPU."
             )
     elif str(device).lower() == "cpu":
         return [("cpu", dict(_CPU_ENV))] * world_size, dict(_CPU_ENV)
@@ -241,7 +254,8 @@ def _plan_devices(device, world_size):
             plan.append(("cpu", dict(_CPU_ENV)))
         else:
             raise ValueError(
-                f"per-party device must be 'tpu', 'tpu:<chip>' or 'cpu', got {s!r}"
+                f"per-party device must be 'tpu', 'tpu:<chip>' or 'cpu', "
+                f"got {s!r}"
             )
     chips = [
         e["TPU_VISIBLE_CHIPS"] for _, e in plan if "TPU_VISIBLE_CHIPS" in e
@@ -255,29 +269,31 @@ def _plan_devices(device, world_size):
 
         if any(d.platform == "tpu" for d in jax.devices()):
             raise RuntimeError(
-                "This process already holds the TPU (JAX ran on it before launching the parties), "
-                "so party processes cannot claim chips. Restart the runtime and launch PriX before "
-                "running any JAX code, or pass device='cpu'."
+                "This process already holds the TPU (JAX ran on it before "
+                "launching the parties), so party processes cannot claim "
+                "chips. Restart the runtime and launch PriX before running "
+                "any JAX code, or pass device='cpu'."
             )
     return plan, dict(_CPU_ENV)
 
 
 def _apply_process_env(env):
-    """Applies a child's device environment before its first JAX backend initialization."""
+    """Apply a child's device environment before JAX backend initialization."""
     if not env:
         return
     os.environ.update(env)
     if "JAX_PLATFORMS" in env:
-        # JAX reads JAX_PLATFORMS at import time, which a forked child inherited from the parent.
+        # JAX reads JAX_PLATFORMS at import time, which forked children inherit.
         import jax
 
         jax.config.update("jax_platforms", env["JAX_PLATFORMS"])
 
 
 # ==============================================================================
-# Optional core pinning: every local process (parties, TTP / dealer, evaluators) gets a
-# disjoint set of CPUs, so parties sharing one host do not compete for the same cores and
-# per-party CPU time is comparable to a deployment on separate machines.
+# Optional core pinning: every local process (parties, TTP / dealer,
+# evaluators) gets a disjoint set of CPUs, so parties sharing one host do not
+# compete for the same cores and per-party CPU time is comparable to a
+# deployment on separate machines.
 # ==============================================================================
 
 _TRUE = ("1", "true", "yes", "on")
@@ -296,12 +312,13 @@ def _pin_requested(pin_cores):
 def plan_cpu_sets(
     n_procs, pin_cores=None, cores_per_process=None, available=None
 ):
-    """Disjoint CPU sets for `n_procs` local processes, or None when pinning is off.
+    """Return disjoint CPU sets for `n_procs` local processes, or None.
 
-    `pin_cores` is True / False, None (read PRIX_PIN_CORES), or an explicit list with one CPU
-    list per process. By default the CPUs this process may use are split evenly (rank order:
-    parties, then TTP, then evaluators); `cores_per_process` (or PRIX_PIN_CORES_PER_PROCESS)
-    caps each set. Raises ValueError when there are fewer CPUs than processes.
+    `pin_cores` is True / False, None (read PRIX_PIN_CORES), or an explicit
+    list with one CPU list per process. By default the CPUs this process may
+    use are split evenly (rank order: parties, then TTP, then evaluators);
+    `cores_per_process` (or PRIX_PIN_CORES_PER_PROCESS) caps each set. Raises
+    ValueError when there are fewer CPUs than processes.
     """
     if not _pin_requested(pin_cores):
         return None
@@ -351,11 +368,11 @@ def _pinning_env(cpus):
     return {
         "PRIX_PINNED_CPUS": ",".join(str(c) for c in cpus),
         "PRIX_INTRA_OP_THREADS": n,
-        # XLA's CPU client sizes its thread pool from the affinity mask; Eigen / OpenMP / BLAS
-        # pools are capped explicitly.
+        # XLA's CPU client sizes its thread pool from the affinity mask;
+        # Eigen / OpenMP / BLAS pools are capped explicitly.
         "XLA_FLAGS": (
-            flags
-            + f" --xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads={n}"
+            flags + " --xla_cpu_multi_thread_eigen=true "
+            f"intra_op_parallelism_threads={n}"
         ).strip(),
         "OMP_NUM_THREADS": n,
         "MKL_NUM_THREADS": n,
@@ -366,7 +383,7 @@ def _pinning_env(cpus):
 
 
 def _apply_pinning(cpus):
-    """Pins the calling process (before it initializes JAX) and caps its thread pools."""
+    """Pin the calling process before JAX init and cap its thread pools."""
     if not cpus:
         return
     os.sched_setaffinity(0, set(cpus))
@@ -374,9 +391,10 @@ def _apply_pinning(cpus):
 
 
 def runtime_env():
-    """Effective process placement of the calling process, for benchmark metadata:
-    pinned CPU set (from PRIX_PIN_CORES / `pin_cores=`), intra-op thread settings and the
-    affinity mask actually in force.
+    """Return effective process placement metadata for benchmarks.
+
+    Includes pinned CPU set (from PRIX_PIN_CORES / `pin_cores=`), intra-op
+    thread settings, and the affinity mask actually in force.
     """
     try:
         affinity = sorted(os.sched_getaffinity(0))
@@ -400,7 +418,7 @@ def runtime_env():
 
 
 def _forget_inherited_session():
-    """Forgets (without any network traffic) a PriX session copied into this process by fork."""
+    """Drop a PriX session copied into this process by fork."""
     from prix import communicator as _comm
     from prix import provider as _prov
 
@@ -423,7 +441,7 @@ def _forget_inherited_session():
     _prov.reset_weight_registry()
 
 
-# Exception types `join()` re-raises in the caller as themselves; others become RuntimeError.
+# Exception types `join()` re-raises as themselves; others become RuntimeError.
 _REPORTED_EXCEPTIONS = {
     e.__name__: e
     for e in (
@@ -448,19 +466,19 @@ _REPORTED_EXCEPTIONS = {
         ZeroDivisionError,
     )
 }
-# A process that lost a peer fails with one of these, which is an effect rather than the cause.
+# A process losing a peer fails with one of these (an effect, not the cause).
 _TRANSPORT_FAILURES = (ConnectionError, EOFError, OSError)
 
 
-class _RemoteTraceback(Exception):
-    """The `__cause__` of an exception re-raised by `join()`: the traceback in the process that failed."""
+class _RemoteTracebackError(Exception):
+    """The `__cause__` of an exception re-raised by `join()`."""
 
     def __str__(self):
         return "\n" + self.args[0]
 
 
 class MultiProcessLauncher:
-    """Launches MPC parties, optional TTP server, and optional Fission Evaluator servers."""
+    """Launch MPC parties, optional TTP server, and optional evaluators."""
 
     def __init__(
         self,
@@ -493,8 +511,8 @@ class MultiProcessLauncher:
         if mode is not None and cfg_file is None:
             cfg_file = mode
 
-        # Loading a preset for this run must not change the caller's global config
-        # (otherwise e.g. run(..., mode="fission") would leave later runs in fission mode).
+        # Loading a preset for this run must not mutate the caller's config
+        # (e.g. run(..., mode="fission") leaving later runs in fission mode).
         caller_config = None
         if cfg_file is not None:
             caller_config = copy.deepcopy(
@@ -502,7 +520,7 @@ class MultiProcessLauncher:
             )
             cfg.load_config(cfg_file)
 
-        # Refuse in the caller's process, so the error names the cause (not a dead party process).
+        # Refuse in caller's process so the error names the cause.
         import prix
 
         try:
@@ -531,9 +549,9 @@ class MultiProcessLauncher:
                 )
             cfg.mpc.dealer = True
             cfg_snapshot = _config_snapshot()
-        # A TTP process only when the parties will connect to one: provider TTP without an offline
-        # dealer (`mpc.dealer: true|"files"` turns the parties' provider into the TFP stand-in),
-        # with 2+ parties (a single party uses TFP), or the offline dealer process itself.
+        # A TTP process is started only when parties will connect to one:
+        # provider TTP without an offline dealer (`mpc.dealer: true|"files"`
+        # uses TFP), with 2+ parties, or the offline dealer process itself.
         from prix import provider as _prov
 
         init_ttp = (
@@ -542,16 +560,16 @@ class MultiProcessLauncher:
             and int(world_size) > 1
         ) or dealer is not None
         if caller_config is not None:
-            # Children receive cfg_snapshot explicitly, so the caller's config can be restored now.
+            # Children receive cfg_snapshot explicitly; restore caller config.
             cfg.set_config(caller_config)
-        # Non-fork children can't inherit objects, so the user function and arguments are
-        # serialized (cloudpickle supports functions defined in notebooks / __main__).
+        # Non-fork children can't inherit objects, so serialize fn and args
+        # (cloudpickle supports functions defined in notebooks / __main__).
         pack = (lambda obj: obj) if self.start_method == "fork" else _dumps
         run_process_fn = pack(run_process_fn)
 
         ttp_count = 1 if init_ttp else 0
         total_ranks = world_size + ttp_count + evaluator_size
-        # Disjoint CPU sets per process (rank order), or None when pinning is off.
+        # Disjoint CPU sets per process (rank order), or None when off.
         self.cpu_sets = plan_cpu_sets(total_ranks, pin_cores)
         cpu_of = (
             (lambda r: self.cpu_sets[r]) if self.cpu_sets else (lambda r: None)
@@ -559,9 +577,9 @@ class MultiProcessLauncher:
 
         mailbox = [ctx.Queue() for _ in range(total_ranks)]
         barrier = ctx.Barrier(world_size)
-        # Rank 0 sends its return value over a one-way pipe. The parent reads it while it is
-        # still waiting on the processes (see join), so large results can't deadlock the way
-        # a multiprocessing.Queue does when the parent only reads it after joining.
+        # Rank 0 sends its return value over a one-way pipe. The parent reads
+        # it while still waiting on processes (see join), avoiding deadlocks
+        # when a multiprocessing.Queue fills up before joining.
         self._result_recv, self._result_send = ctx.Pipe(duplex=False)
         self._result_received = False
         self.return_value = None
@@ -573,8 +591,8 @@ class MultiProcessLauncher:
         self.transport = transport
         comm_kwargs = {}
         if transport == "tcp":
-            # Every process (parties, TTP, evaluators) gets its own loopback port; the parties
-            # then talk over direct TCP connections exactly as they would across hosts.
+            # Every process (parties, TTP, evaluators) gets its own loopback
+            # port; parties talk over direct TCP as in multi-host runs.
             comm_kwargs = {
                 "transport": "tcp",
                 "peers": [f"127.0.0.1:{p}" for p in _free_ports(total_ranks)],
@@ -589,24 +607,24 @@ class MultiProcessLauncher:
             peer_pipes = list(ctx.Pipe(duplex=True))
         else:
             shm_buffers = peer_pipes = None
-        # Passed explicitly to every child (inherited state only exists under fork).
+        # Passed explicitly to every child (inherited state only under fork).
         shared = (shm_buffers, peer_pipes, cfg_snapshot, comm_kwargs)
-        # Keep the IPC primitives alive in the parent: Process.start() drops its reference
-        # to `args`, and garbage-collecting a Queue/Barrier unlinks its named semaphores
-        # before 'spawn'/'forkserver' children have attached to them.
+        # Keep IPC primitives alive in parent: Process.start() drops its ref
+        # to `args`, and GC'ing a Queue/Barrier unlinks named semaphores
+        # before 'spawn'/'forkserver' children attach to them.
         self._ipc_refs = (mailbox, barrier, shared, self._result_send)
 
         self.processes = []
         self.ttp_process = None
         self.eval_processes = []
-        # One pipe per process, for its failure report (see `_failure`). These stay on this machine.
+        # One pipe per process for its failure report (see `_failure`).
         self._error_pipes = {}
 
         def error_pipe(name):
             self._error_pipes[name] = ctx.Pipe(duplex=False)
             return self._error_pipes[name][1]
 
-        # Per-party (device, env) and the env for TTP / evaluator processes; None = legacy.
+        # Per-party (device, env) and helper env; None = legacy.
         device_plan = _plan_devices(device, world_size)
         if device_plan is not None:
             party_plan, helper_env = device_plan
@@ -709,7 +727,7 @@ class MultiProcessLauncher:
 
     @classmethod
     def _run_process(cls, *args, error_pipe=None, **kwargs):
-        """Runs one process; an exception is reported to the caller and then fails the process as usual."""
+        """Run one process and report any exception over `error_pipe`."""
         try:
             cls._run_process_body(*args, **kwargs)
         except Exception as e:
@@ -724,7 +742,7 @@ class MultiProcessLauncher:
                             traceback.format_exc(),
                         )
                     )
-                except Exception:  # noqa: BLE001  (the exit code and stderr still report the failure)
+                except Exception:  # noqa: BLE001
                     pass
             raise
 
@@ -751,9 +769,10 @@ class MultiProcessLauncher:
             run_process_fn = pickle.loads(run_process_fn)
         if isinstance(fn_args, bytes):
             fn_args = pickle.loads(fn_args)
-        # A forked child inherits the parent's PriX session (e.g. after a plain `prix.init()`),
-        # and unpickling the user function may import a module that calls `prix.init()`; drop
-        # that session so this process joins the new `world_size` session instead of reusing it.
+        # A forked child inherits the parent's PriX session (e.g. after a plain
+        # `prix.init()`), and unpickling the user function may import a module
+        # that calls `prix.init()`; drop that session so this process joins
+        # the new `world_size` session instead of reusing it.
         _forget_inherited_session()
         comm_kwargs = {}
         if shared is not None:
@@ -761,8 +780,8 @@ class MultiProcessLauncher:
             InProcessCommunicator.shm_buffers = shm_buffers
             InProcessCommunicator.peer_pipes = peer_pipes
             if cfg_snapshot is not None:
-                # The parent already resolved cfg_file/mode; reuse its exact settings
-                # (including programmatic overrides) instead of re-reading the file.
+                # The parent already resolved cfg_file/mode; reuse its settings
+                # (including programmatic overrides) without re-reading.
                 cfg.set_config(cfg_snapshot)
                 cfg_file = None
         orig_logging_level = logging.getLogger().level
@@ -795,7 +814,8 @@ class MultiProcessLauncher:
                     result_queue.send(_to_host_return_value(ret))
                 except Exception as e:  # noqa: BLE001
                     logging.warning(
-                        f"PriX: could not send rank 0's return value to the caller: {e}"
+                        f"PriX: could not send rank 0's return value to "
+                        f"the caller: {e}"
                     )
                     result_queue.send(None)
                 finally:
@@ -805,13 +825,14 @@ class MultiProcessLauncher:
                 prix.uninit()
 
     def start(self):
+        """Start all launched TTP, party, and evaluator processes."""
         if self.ttp_process is not None:
             self.ttp_process.start()
         for process in self.processes:
             process.start()
         for process in self.eval_processes:
             process.start()
-        # Drop the parent's copy of the send end so a crashed rank 0 shows up as EOF.
+        # Drop parent's copy of send end so a crashed rank 0 shows up as EOF.
         self._result_send.close()
 
     def _receive_result(self):
@@ -822,10 +843,13 @@ class MultiProcessLauncher:
         self._result_received = True
 
     def _failure(self, fallback):
-        """The exception describing a failed run: the earliest reported error that isn't a lost
-        connection, since those follow from another process failing. A process always reports
-        before it exits, so the report of whatever caused this failure has already been sent.
-        `fallback` (the exit code message) is used if no process reported, e.g. it was killed.
+        """Return the exception describing a failed run.
+
+        Picks the earliest reported error that isn't a lost connection, since
+        those follow from another process failing. A process always reports
+        before it exits, so the report of whatever caused this failure has
+        already been sent. `fallback` (the exit code message) is used if no
+        process reported, e.g. it was killed.
         """
         reports = []
         for name, (recv, _) in self._error_pipes.items():
@@ -844,15 +868,17 @@ class MultiProcessLauncher:
             error = RuntimeError(f"{name} failed with {type_name}: {message}")
         else:
             error = exc_type(message)
-        error.__cause__ = _RemoteTraceback(f"{name} failed:\n{trace}")
+        error.__cause__ = _RemoteTracebackError(f"{name} failed:\n{trace}")
         return error
 
     def join(self, timeout=None):
-        """Waits for all MPC parties. If any process fails, every remaining process is terminated
-        immediately (so a crashed peer can never leave the others blocked forever) and the
-        original exception is raised here, with its traceback as the cause. Exception types
-        outside `_REPORTED_EXCEPTIONS`, and processes that die without reporting, raise
-        RuntimeError.
+        """Wait for all MPC parties and return rank 0's result.
+
+        If any process fails, every remaining process is terminated immediately
+        (so a crashed peer can never leave the others blocked forever) and the
+        original exception is raised here, with its traceback as the cause.
+        Exception types outside `_REPORTED_EXCEPTIONS`, and processes that die
+        without reporting, raise RuntimeError.
         """
         deadline = None if timeout is None else time.monotonic() + timeout
         pending = list(self.processes)
@@ -885,7 +911,8 @@ class MultiProcessLauncher:
                 if helper.exitcode not in (0, None):
                     self.terminate()
                     raise self._failure(
-                        f"{helper.name} exited with non-zero exit code {helper.exitcode}"
+                        f"{helper.name} exited with non-zero exit code "
+                        f"{helper.exitcode}"
                     )
             for process in [p for p in pending if p.sentinel in ready]:
                 process.join()
@@ -893,7 +920,8 @@ class MultiProcessLauncher:
                 if process.exitcode != 0:
                     self.terminate()
                     raise self._failure(
-                        f"{process.name} exited with non-zero exit code {process.exitcode}"
+                        f"{process.name} exited with non-zero exit code "
+                        f"{process.exitcode}"
                     )
         if self.ttp_process is not None:
             self.ttp_process.join(timeout=2.0)
@@ -905,6 +933,7 @@ class MultiProcessLauncher:
         return self.return_value
 
     def terminate(self):
+        """Terminate any still-running child processes."""
         for process in self.processes:
             if process.is_alive():
                 process.terminate()
@@ -938,28 +967,34 @@ def run(
     pin_cores=None,
     **kwargs,
 ):
-    """Runs `fn(*args, **kwargs)` across `world_size` MPC parties and returns rank 0's result.
+    """Run `fn(*args, **kwargs)` across `world_size` MPC parties.
 
-    `network` emulates a network between the local processes (TCP transport): "lan" (0.1 ms
-    one-way, 10 Gbit/s), "wan" (20 ms one-way, 100 Mbit/s), or (latency_ms, bandwidth_mbps).
-    Every message waits for its propagation delay and serialization time; no root or `tc` needed.
-    `pin_cores=True` (or PRIX_PIN_CORES=1) gives every local process a disjoint CPU set and
-    sizes its intra-op thread pools accordingly (see `plan_cpu_sets`, `runtime_env`).
-    `dealer=prix.dealer.Job(trace, n)` adds an offline dealer process that generates and sends
-    each party its preprocessing bundles (`prix.dealer.receive_setup()` / `receive()`).
+    Returns rank 0's result.
 
-    `start_method` ('auto' by default, or 'fork' / 'spawn' / 'forkserver') controls how
-    parties are started; see `_resolve_start_method`.
+    `network` emulates a network between the local processes (TCP transport):
+    "lan" (0.1 ms one-way, 10 Gbit/s), "wan" (20 ms one-way, 100 Mbit/s), or
+    (latency_ms, bandwidth_mbps). Every message waits for its propagation delay
+    and serialization time; no root or `tc` needed. `pin_cores=True` (or
+    PRIX_PIN_CORES=1) gives every local process a disjoint CPU set and sizes
+    its intra-op thread pools accordingly (see `plan_cpu_sets`, `runtime_env`).
+    `dealer=prix.dealer.Job(trace, n)` adds an offline dealer process that
+    generates and sends each party its preprocessing bundles
+    (`prix.dealer.receive_setup()` / `receive()`).
 
-    `transport` selects how the local processes talk: "tcp" (default; direct TCP connections
-    over loopback, the same code path as a multi-host deployment; `tls` optionally enables
-    mutual TLS) or "shm" (shared memory, a single-host simulation shortcut). The default can
-    also be set with the PRIX_TRANSPORT environment variable.
+    `start_method` ('auto' by default, or 'fork' / 'spawn' / 'forkserver')
+    controls how parties are started; see `_resolve_start_method`.
 
-    `device` places the parties: on a TPU VM (default when TPU chips are detected, or
-    `device="tpu"`) party r gets its own chip r and parties without a chip run on CPU;
-    `device="cpu"` forces CPU; a per-party list such as `["tpu:0", "cpu"]` is explicit. See
-    `_plan_devices`. TPU runs must start before any JAX code touches the TPU in this process.
+    `transport` selects how the local processes talk: "tcp" (default; direct
+    TCP connections over loopback, the same code path as a multi-host
+    deployment; `tls` optionally enables mutual TLS) or "shm" (shared memory,
+    a single-host simulation shortcut). The default can also be set with the
+    PRIX_TRANSPORT environment variable.
+
+    `device` places the parties: on a TPU VM (default when TPU chips are
+    detected, or `device="tpu"`) party r gets its own chip r and parties
+    without a chip run on CPU; `device="cpu"` forces CPU; a per-party list
+    such as `["tpu:0", "cpu"]` is explicit. See `_plan_devices`. TPU runs
+    must start before any JAX code touches the TPU in this process.
     """
     fn_args = (
         ("__prix_call_args__", (args, kwargs)) if (args or kwargs) else None
@@ -1008,12 +1043,13 @@ def run_multiprocess(
     transport=None,
     tls=None,
 ):
-    """CrypTen-compatible decorator to run a function across `world_size` MPC parties:
+    """CrypTen-compatible decorator to run a function across MPC parties.
 
-    @prix.mpc.run_multiprocess(world_size=2, mode="shaft")
-    def demo():
-        x = prix.cryptensor([1.0, 2.0, 3.0])
-        return (x * 2).get_plain_text()
+    Example:
+        @prix.mpc.run_multiprocess(world_size=2, mode="shaft")
+        def demo():
+            x = prix.cryptensor([1.0, 2.0, 3.0])
+            return (x * 2).get_plain_text()
     """
     # Support bare `@prix.mpc.run_multiprocess` without parentheses
     if callable(world_size):
@@ -1048,6 +1084,8 @@ def run_multiprocess(
 
 
 class MultiThreadLauncher:
+    """Thread-based launcher for single-process multi-party testing."""
+
     def __init__(
         self,
         world_size,

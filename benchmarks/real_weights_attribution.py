@@ -3,17 +3,22 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Attribution for real-weight failures (benchmarks/real_weights.py): reruns a failing (model, mode)
-with ONE configuration change at a time, so each failure is traced to a specific function and
-input range, and records the plaintext range of the inputs each nonlinearity sees.
+"""Attribution for real-weight failures (benchmarks/real_weights.py).
 
-"One change" = the settings of ONE function (or one mpc/encoder knob). The label printed and
-stored for every case is DERIVED FROM THE LIVE CONFIG: the resolved config of the case is diffed
-against the resolved config of the baseline run (`changes`, `label_live`), so a stale description
-can no longer disagree with what ran, overrides that equal the preset value show up as no-ops, and
-a case touching more than one function is flagged `multi_change` (audit 2027, finding #19).
+Reruns a failing (model, mode) with ONE configuration change at a time, so each
+failure is traced to a specific function and input range, and records the
+plaintext range of the inputs each nonlinearity sees.
 
-    JAX_PLATFORMS=cpu python benchmarks/real_weights_attribution.py [--gemma | --sigma-gemma2]
+"One change" = the settings of ONE function (or one mpc/encoder knob). The
+label printed and stored for every case is DERIVED FROM THE LIVE CONFIG: the
+resolved config of the case is diffed against the resolved config of the
+baseline run (`changes`, `label_live`), so a stale description can no longer
+disagree with what ran, overrides that equal the preset value show up as
+no-ops, and a case touching more than one function is flagged `multi_change`
+(audit 2027, finding #19).
+
+    JAX_PLATFORMS=cpu python benchmarks/real_weights_attribution.py \
+        [--gemma | --sigma-gemma2]
 Writes benchmarks/results/real_weights_attribution_cpu_<cpu>.json.
 """
 
@@ -33,16 +38,15 @@ from real_weights import worker  # noqa: E402
 
 import prix  # noqa: E402
 
-EXT_LN = EXTRA_OVERRIDES[
-    "sigma_ext"
-]  # the sigma_ext LayerNorm (inv_sqrt) settings; see benchmark_fss_modes
-# Curl builds Haar tables as bin means (encoder.haar_sampling: mean); the range-extended LayerNorm's
-# e=20 window is only exact with point samples, so the curl cases sample that one table "left".
+# The sigma_ext LayerNorm (inv_sqrt) settings; see benchmark_fss_modes.
+EXT_LN = EXTRA_OVERRIDES["sigma_ext"]
+# Curl builds Haar tables as bin means (encoder.haar_sampling: mean); the
+# range-extended LayerNorm's e=20 window is only exact with point samples, so
+# the curl cases sample that one table "left".
 EXT_LN_CURL = {**EXT_LN, "functions.inv_sqrt.haar_sampling": "left"}
 WIDE_CMP = {"mpc.fss_bits": 64}  # 64-bit instead of 48-bit FSS comparisons
-WIDE_LN = {
-    "functions.inv_sqrt.range_scales": [24, 16, 8, 0]
-}  # inv_sqrt windows [24,16,8,0] instead of [20,12,6,0]
+# inv_sqrt windows [24,16,8,0] instead of [20,12,6,0].
+WIDE_LN = {"functions.inv_sqrt.range_scales": [24, 16, 8, 0]}
 GEMMA_CASES = {
     ("gemma3_270m", "default"): {
         "64-bit comparisons": WIDE_CMP,
@@ -55,8 +59,8 @@ GEMMA_CASES = {
         "both (two changes)": {**WIDE_CMP, **WIDE_LN},
     },
 }
-# SIGMA (ext. LN) on Gemma 2: copy ONE function's configuration from the default preset at a time.
-_D = {  # default-preset settings for the functions in which sigma.yaml differs
+# SIGMA (ext. LN) on Gemma 2: copy ONE function's config from default at a time.
+_D = {  # default-preset settings for functions where sigma.yaml differs
     "exp": {
         "functions.exp.method": "bior",
         "functions.exp.haar_size_bits": 5,
@@ -84,10 +88,10 @@ SIGMA_GEMMA2_CASES = {
     ("gemma2_2b", "sigma_ext"): {f"default {k}": v for k, v in _D.items()}
 }
 CASES = {
-    # (model, variant): {intended label: overrides}; the stored label is derived from the live config.
-    # Since v0.3 the default preset already has tail-safe GeLU/SiLU ("bior"), so the activation
-    # cases start from the pre-0.3 LUT-only preset (`default_lutonly`); against `default` they
-    # were no-ops.
+    # (model, variant): {intended label: overrides}; stored label is live.
+    # Since v0.3 the default preset already has tail-safe GeLU/SiLU ("bior"),
+    # so the activation cases start from the pre-0.3 LUT-only preset
+    # (`default_lutonly`); against `default` they were no-ops.
     ("vit_b16", "default_lutonly"): {
         "gelu with tails": {"functions.gelu.method": "bior"},
         "gelu LUT-only over a wider table": {
@@ -101,8 +105,9 @@ CASES = {
     ("qwen3_06b", "sigma"): {"range-extended LayerNorm": EXT_LN},
     ("qwen3_06b", "curl"): {"range-extended LayerNorm": EXT_LN_CURL},
     ("vit_b16", "curl"): {"range-extended LayerNorm": EXT_LN_CURL},
-    # shaft.yaml / approximations.yaml already use lut_indexing "crypten": the old extra
-    # "encoder.lut_indexing": "crypten" override was a no-op and is dropped (one change only)
+    # shaft.yaml / approximations.yaml already use lut_indexing "crypten": the
+    # old extra "encoder.lut_indexing": "crypten" override was a no-op and is
+    # dropped (one change only).
     ("qwen3_06b", "shaft"): {"range-extended LayerNorm": EXT_LN},
     ("qwen3_06b", "crypten"): {"range-extended LayerNorm": EXT_LN},
 }
@@ -125,7 +130,7 @@ def _group(key):
 
 
 def live_changes(base_cfg, case_cfg):
-    """[(dotted key, baseline value, case value)] for every setting that differs."""
+    """Return [(dotted key, baseline value, case value)] for differing keys."""
     fb, fc = _flatten(base_cfg), _flatten(case_cfg)
     return [
         (k, fb.get(k), fc.get(k))
@@ -135,6 +140,7 @@ def live_changes(base_cfg, case_cfg):
 
 
 def live_label(changes):
+    """Format a human-readable summary of live configuration changes."""
     if not changes:
         return "no-op (identical to the baseline config)"
     return "; ".join(
@@ -143,7 +149,7 @@ def live_label(changes):
 
 
 def annotate(case, base_cfg):
-    """Adds the live-config label fields to a case result (needs `_env.cfg`)."""
+    """Add live-config label fields to a case result (needs `_env.cfg`)."""
     ch = live_changes(base_cfg, ((case.get("_env") or {}).get("cfg")) or {})
     groups = sorted({_group(k) for k, _, _ in ch})
     case.update(
@@ -191,6 +197,7 @@ def input_ranges(name, x, weights, meta):
 
 
 def main(argv=None):
+    """Run the real-weight failure attribution CLI."""
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -222,7 +229,8 @@ def main(argv=None):
     )
     ap.add_argument("--out", default=None)
     a = ap.parse_args(argv)
-    provenance.use_simulated_dealer()  # cost benchmark: explicit opt-in to the simulated dealer
+    # Cost benchmark: explicit opt-in to the simulated dealer.
+    provenance.use_simulated_dealer()
     cases = (
         GEMMA_CASES
         if a.gemma
@@ -288,8 +296,8 @@ def main(argv=None):
                 flush=True,
             )
         json.dump(res, open(out_path, "w"), indent=1)
-    # plaintext input ranges, computed last so the parent never runs JAX before forking
-    for name, (weights, x, y, meta, _) in loaded.items():
+    # Plaintext input ranges, computed last so parent never runs JAX pre-fork.
+    for name, (weights, x, _y, meta, _) in loaded.items():
         res[name]["input_ranges"] = input_ranges(name, x, weights, meta)
         print(name, res[name]["input_ranges"], flush=True)
     res["_env"] = {

@@ -5,22 +5,30 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Training table + convergence-curve data from benchmark_training.py results (audit 2027, #11).
+r"""Training table and convergence-curve data from benchmark_training.py.
 
-  render(results, allow_insecure_prg=False)  -> LaTeX rows for `tabular(COLSPEC, ...)`, header
-                                                first; column order is explicit in the header
-  render_tabular(results, ...)               -> complete \\begin{tabular}...\\end{tabular}
-  render_md(results, ...)                    -> the same table in Markdown (docs)
-  macros(results)                            -> {macro_name: value} for paper/tables/macros
-  curves(results)                            -> {model: {system: {step, epoch, train_loss, test_acc}}}
+(Audit 2027, #11.)
 
-Model labels come from the result (`label`, derived from the model definitions by
-benchmark_training.model_label). `provenance.assert_consistent` is applied to every PriX result
-(one code version, one config per row, cryptographic PRG unless allow_insecure_prg).
+  render(results, allow_insecure_prg=False)
+      LaTeX rows for `tabular(COLSPEC, ...)`, header first; column order is
+      explicit in the header.
+  render_tabular(results, ...)
+      Complete \begin{tabular}...\end{tabular}.
+  render_md(results, ...)
+      The same table in Markdown (docs).
+  macros(results)
+      {macro_name: value} for paper/tables/macros.
+  curves(results)
+      {model: {system: {step, epoch, train_loss, test_acc}}}.
 
-Legacy files (pre-audit schema: no per-result `_env`, accuracy on the 64 training examples)
-raise ProvenanceError unless `allow_legacy=True`; their accuracy columns are then marked as
-training-set accuracy.
+Model labels come from the result (`label`, derived from the model definitions
+by benchmark_training.model_label). `provenance.assert_consistent` is applied
+to every PriX result (one code version, one config per row, cryptographic PRG
+unless allow_insecure_prg).
+
+Legacy files (pre-audit schema: no per-result `_env`, accuracy on the 64
+training examples) raise ProvenanceError unless `allow_legacy=True`; their
+accuracy columns are then marked as training-set accuracy.
 """
 
 import json
@@ -90,6 +98,7 @@ def _models(d):
 
 
 def label(d, model):
+    """Return the human-readable architecture label for `model`."""
     for s in SYSTEMS:
         r = (d.get(s) or {}).get(model)
         if isinstance(r, dict) and r.get("label"):
@@ -103,6 +112,7 @@ def _tex(s):
 
 
 def display_name(d, model, tex=True):
+    """Return the formatted display name for `model` (LaTeX or Markdown)."""
     lab = label(d, model)
     fam = _FAMILY.get(model, model)
     s = f"{fam} ({lab})" if fam else lab
@@ -124,7 +134,7 @@ def _time(r):
 
 
 def check(d, allow_insecure_prg=False, allow_legacy=False):
-    """provenance.assert_consistent over the PriX results of one training file."""
+    """Assert provenance consistency over PriX results in a training file."""
     entries = [
         (f"prix/{k}", v.get("_env"))
         for k, v in (d.get("prix") or {}).items()
@@ -135,7 +145,8 @@ def check(d, allow_insecure_prg=False, allow_legacy=False):
     legacy = _is_legacy(d)
     if legacy and not allow_legacy:
         raise provenance.ProvenanceError(
-            "[tab:training] legacy result file (no per-result _env; accuracy on 64 training examples); "
+            "[tab:training] legacy result file "
+            "(no per-result _env; accuracy on 64 training examples); "
             "rerun benchmark_training.py"
         )
     return provenance.assert_consistent(
@@ -147,7 +158,7 @@ def check(d, allow_insecure_prg=False, allow_legacy=False):
 
 
 def rows(d, legacy=None):
-    """[(model, display_md, prix_acc, plain_acc, crypten_acc, prix_s, crypten_s)] (acc in [0,1])."""
+    """Extract (model, prix_acc, plain_acc, crypten_acc, prix_s, crypten_s)."""
     legacy = _is_legacy(d) if legacy is None else legacy
     p, pl = d.get("prix") or {}, d.get("plaintext") or {}
     c = d.get("crypten") or {}
@@ -185,7 +196,7 @@ def _f_sp(pt, ct, tex=True):
 
 
 def render(results, allow_insecure_prg=False, allow_legacy=False):
-    """LaTeX rows (header, \\midrule, one row per model) for `tabular(COLSPEC, ...)`."""
+    r"""Render LaTeX rows (header, \midrule, model rows) for `tabular`."""
     d = _load(results)
     check(d, allow_insecure_prg, allow_legacy)
     legacy = _is_legacy(d)
@@ -211,13 +222,14 @@ def render(results, allow_insecure_prg=False, allow_legacy=False):
     tb = (d.get("prix") or {}).get("tiny_bert_block")
     if isinstance(tb, dict) and tb.get("time_s"):
         lines.append(
-            f"Tiny BERT block ($L={tb.get('seq_len')}, d={tb.get('d_model')}$) & -- & -- & -- & "
-            f"{tb['time_s']:.3f} & -- & -- \\\\"
+            f"Tiny BERT block ($L={tb.get('seq_len')}, d={tb.get('d_model')}$) "
+            f"& -- & -- & -- & {tb['time_s']:.3f} & -- & -- \\\\"
         )
     return "\n".join(lines) + "\n"
 
 
 def render_tabular(results, allow_insecure_prg=False, allow_legacy=False):
+    """Render a complete LaTeX tabular environment for training results."""
     body = render(results, allow_insecure_prg, allow_legacy)
     return (
         "\\begin{tabular}{"
@@ -229,6 +241,7 @@ def render_tabular(results, allow_insecure_prg=False, allow_legacy=False):
 
 
 def render_md(results, allow_insecure_prg=False, allow_legacy=False):
+    """Render the training results table in Markdown."""
     d = _load(results)
     check(d, allow_insecure_prg, allow_legacy)
     legacy = _is_legacy(d)
@@ -256,7 +269,7 @@ def render_md(results, allow_insecure_prg=False, allow_legacy=False):
 
 
 def macros(results):
-    """{name: value}: Train<Model>{PrixS,PrixOnlineS,CryptenS,SpX,SpOnlineX,PrixAcc,PlainAcc,CryptenAcc}."""
+    """Build LaTeX macro dictionary for training timings and accuracies."""
     d = _load(results)
     legacy = _is_legacy(d)
     out = {}
@@ -285,7 +298,7 @@ def macros(results):
 
 
 def curves(results):
-    """{model: {'label': str, system: {'step': [...], 'epoch': [...], 'train_loss': [...], 'test_acc': [...]}}}."""
+    """Extract per-model, per-system training convergence series."""
     d = _load(results)
     out = {}
     for m in _models(d):
@@ -314,12 +327,12 @@ def plot_curves(results, path, metric="test_acc"):
     fig, axes = plt.subplots(
         1, max(1, len(cv)), figsize=(4 * max(1, len(cv)), 3), squeeze=False
     )
-    for ax, (m, e) in zip(axes[0], cv.items()):
+    for ax, (_m, e) in zip(axes[0], cv.items(), strict=True):
         for s in SYSTEMS:
             if s in e:
                 xs = [
                     x
-                    for x, y in zip(e[s]["epoch"], e[s][metric])
+                    for x, y in zip(e[s]["epoch"], e[s][metric], strict=True)
                     if y is not None
                 ]
                 ys = [y for y in e[s][metric] if y is not None]

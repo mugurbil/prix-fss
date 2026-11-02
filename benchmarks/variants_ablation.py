@@ -9,25 +9,30 @@
 
     ABLATION_VARIANTS = {name: (mode, overrides, description)}
 
-Every entry runs as `prix.init(mode, overrides=overrides)` (or `prix.set_mode(mode, overrides=...)`,
-or `prix.run(fn, mode=mode)` with `prix.set_mode(mode, overrides=overrides)` inside `fn`). The
-overrides use dotted config keys and are applied on top of the preset yaml, which is itself merged
-on top of default.yaml.
+Every entry runs as `prix.init(mode, overrides=overrides)` (or
+`prix.set_mode(mode, overrides=...)`, or `prix.run(fn, mode=mode)` with
+`prix.set_mode(mode, overrides=overrides)` inside `fn`). The overrides use
+dotted config keys and are applied on top of the preset yaml, which is itself
+merged on top of default.yaml.
 
 Groups:
-  * default ablations (paper Sec. "What matters"): 0th-order tables with matched sizes (left / mean
-    sampled), no range extension, no tail gating, clipping instead of gating;
-  * SIGMA attribution: SIGMA + range-extended LayerNorm, + first-order tables, + 48-bit comparisons
-    and EGK truncation, and the pre-2027 bounded [0, 16) LayerNorm table;
-  * paper-configuration presets: sigma_published, puma, crypten_published, wave_ext, curl_published.
+  * default ablations (paper Sec. "What matters"): 0th-order tables with
+    matched sizes (left / mean sampled), no range extension, no tail gating,
+    clipping instead of gating;
+  * SIGMA attribution: SIGMA + range-extended LayerNorm, + first-order tables,
+    + 48-bit comparisons and EGK truncation, and the pre-2027 bounded [0, 16)
+    LayerNorm table;
+  * paper-configuration presets: sigma_published, puma, crypten_published,
+    wave_ext, curl_published.
 
 `python benchmarks/variants_ablation.py` prints the table.
 """
 
-# Table sizes of `default` (prix/config/default.yaml): the 0th-order variants use the same number of
-# entries per table (haar_size_bits = bior_size_bits), so only the table order changes.
+# Table sizes of `default` (prix/config/default.yaml): the 0th-order variants
+# use the same number of entries per table (haar_size_bits = bior_size_bits),
+# so only the table order changes.
 _DEFAULT_HAAR = {
-    "functions.exp.method": "haar",  # haar_size_bits 6 = bior_size_bits 6, [-8, 0]
+    "functions.exp.method": "haar",  # 6 (matches bior_size_bits 6, [-8, 0])
     "functions.log.method": "haar",  # 8
     "functions.reciprocal.method": "haar",  # 10
     "functions.sqrt.method": "haar",  # 6
@@ -36,10 +41,11 @@ _DEFAULT_HAAR = {
     "functions.gelu.method": "haar",  # 5, tail-safe gating kept
     "functions.silu.method": "haar",  # 5, tail-safe gating kept
     "functions.inv_sqrt.method": "haar_scaled",
-    "functions.inv_sqrt.haar_size_bits": 12,  # = bior_size_bits 12 (default.yaml's haar_size_bits is 16)
+    # = bior_size_bits 12 (default.yaml's haar_size_bits is 16).
+    "functions.inv_sqrt.haar_size_bits": 12,
 }
 
-# SIGMA + the default preset's four-window LayerNorm, 0th-order (Haar) window tables.
+# SIGMA + the default preset's four-window LayerNorm, 0th-order (Haar) tables.
 _SIGMA_EXT = {
     "functions.inv_sqrt.method": "haar_scaled",
     "functions.inv_sqrt.lut_max_bits": 16,
@@ -48,7 +54,7 @@ _SIGMA_EXT = {
     "encoder.haar_sampling": "left",
 }
 
-# sigma_ext with first-order Chebyshev-node tables of the SAME sizes as SIGMA's haar tables.
+# sigma_ext with first-order Chebyshev-node tables of SIGMA's haar table sizes.
 _SIGMA_EXT_BIOR = dict(
     _SIGMA_EXT,
     **{
@@ -72,19 +78,22 @@ ABLATION_VARIANTS = {
     "default_haar": (
         "default",
         dict(_DEFAULT_HAAR, **{"encoder.haar_sampling": "left"}),
-        "default with 0th-order (piecewise-constant) tables of the same sizes, point-sampled f(x_k) "
-        "(SIGMA-style); range extension and tail gating kept",
+        "default with 0th-order (piecewise-constant) tables of the same "
+        "sizes, point-sampled f(x_k) (SIGMA-style); range extension and "
+        "tail gating kept",
     ),
     "default_haar_mean": (
         "default",
         dict(_DEFAULT_HAAR, **{"encoder.haar_sampling": "mean"}),
-        "default_haar with bin-average (PyWT Haar coefficient) tables instead of point samples",
+        "default_haar with bin-average (PyWT Haar coefficient) tables instead "
+        "of point samples",
     ),
     "default_norange": (
         "default",
         {"functions.inv_sqrt.range_scales": [12]},
-        "default without range extension: one inv_sqrt window over [0, 16) (SIGMA-like bounded domain), "
-        "same table builder and knot spacing; inputs >= 16 saturate",
+        "default without range extension: one inv_sqrt window over [0, 16) "
+        "(SIGMA-like bounded domain), same table builder and knot spacing; "
+        "inputs >= 16 saturate",
     ),
     "default_lutonly": (
         "default",
@@ -92,7 +101,8 @@ ABLATION_VARIANTS = {
             "functions.gelu.method": "bior-lut-only",
             "functions.silu.method": "bior-lut-only",
         },
-        "default without tail gating: one table of GeLU / SiLU over [-2^m, 2^m) that wraps outside",
+        "default without tail gating: one table of GeLU / SiLU over "
+        "[-2^m, 2^m) that wraps outside",
     ),
     "default_clip": (
         "default",
@@ -100,27 +110,28 @@ ABLATION_VARIANTS = {
             "functions.gelu.method": "bior-clip",
             "functions.silu.method": "bior-clip",
         },
-        "default with clipping instead of gating: x clamped to [-2^m, 2^m) then a GeLU / SiLU table "
-        "(saturates at f(2^m) for large x)",
+        "default with clipping instead of gating: x clamped to [-2^m, 2^m) "
+        "then a GeLU / SiLU table (saturates at f(2^m) for large x)",
     ),
     # ---------------- SIGMA attribution ----------------
     "sigma_ext": (
         "sigma_ext",
         dict(_SIGMA_EXT),
-        "SIGMA + the default preset's four-window range-extended LayerNorm ([20, 12, 6, 0], 2^12-entry "
-        "point-sampled 0th-order window tables)",
+        "SIGMA + the default preset's four-window range-extended LayerNorm "
+        "([20, 12, 6, 0], 2^12-entry point-sampled 0th-order window tables)",
     ),
     "sigma_ext_bior": (
         "sigma_ext",
         dict(_SIGMA_EXT_BIOR),
-        "sigma_ext with first-order Chebyshev-node tables of the same sizes (GeLU, SiLU, reciprocal, "
-        "sigmoid, inv_sqrt windows); exp stays SIGMA's split nExp",
+        "sigma_ext with first-order Chebyshev-node tables of the same sizes "
+        "(GeLU, SiLU, reciprocal, sigmoid, inv_sqrt windows); exp stays "
+        "SIGMA's split nExp",
     ),
     "sigma_ext_fss48": (
         "sigma_ext",
         dict(_SIGMA_EXT, **{"mpc.fss_bits": 48, "encoder.trunc_pr": "egk"}),
-        "sigma_ext with 48-bit comparisons and EGK TruncPr (the two remaining non-table differences "
-        "to default)",
+        "sigma_ext with 48-bit comparisons and EGK TruncPr (the two remaining "
+        "non-table differences to default)",
     ),
     "sigma_bounded_ln": (
         "sigma_ext",
@@ -132,42 +143,47 @@ ABLATION_VARIANTS = {
             "functions.inv_sqrt.tailored_1_lut_max_bits": 4,
             "functions.inv_sqrt.tailored_1_haar_size_bits": 10,
         },
-        "PriX's pre-2027 `sigma` LayerNorm: two 2^10 tables over [0, 1) and [0, 16), no saturation "
-        "(NOT SIGMA's rsqrt, which is a 13-bit float table; kept to reproduce old numbers)",
+        "PriX's pre-2027 `sigma` LayerNorm: two 2^10 tables over [0, 1) and "
+        "[0, 16), no saturation (NOT SIGMA's rsqrt, which is a 13-bit float "
+        "table; kept to reproduce old numbers)",
     ),
     # ---------------- paper-configuration presets ----------------
     "sigma_published": (
         "sigma",
         {},
-        "SIGMA's published settings: f = 12, 50-bit comparisons, point-sampled tables, SIGMA GeLU/SiLU/"
-        "nExp, 13-bit float rsqrt (ring stays Z_2^64)",
+        "SIGMA's published settings: f = 12, 50-bit comparisons, point-sampled "
+        "tables, SIGMA GeLU/SiLU/nExp, 13-bit float rsqrt (ring stays Z_2^64)",
     ),
     "puma": (
         "puma",
         {},
-        "PUMA approximations in 2PC + dealer: exp with -14 clip, 4-segment GeLU (deg 3 / deg 6), SPU-style "
-        "rsqrt / reciprocal with MSB normalisation, f = 18",
+        "PUMA approximations in 2PC + dealer: exp with -14 clip, 4-segment "
+        "GeLU (deg 3 / deg 6), SPU-style rsqrt / reciprocal with MSB "
+        "normalisation, f = 18",
     ),
     "crypten_published": (
         "crypten",
         {},
-        "CrypTen defaults: limit exp, NR reciprocal (all_pos False), NR rsqrt, Taylor erf, CrypTen softmax",
+        "CrypTen defaults: limit exp, NR reciprocal (all_pos False), NR "
+        "rsqrt, Taylor erf, CrypTen softmax",
     ),
     "wave_ext": (
         "wave_ext",
         {},
-        "Wave (PyWT bior tables, 2-round LUTs, local final shift) + the four-window range-extended LayerNorm",
+        "Wave (PyWT bior tables, 2-round LUTs, local final shift) + the "
+        "four-window range-extended LayerNorm",
     ),
     "curl_published": (
         "curl",
         {},
-        "Curl with its own published table sizes (LayerNorm table on [0, 2)) and CrypTen's softmax",
+        "Curl with its own published table sizes (LayerNorm table on [0, 2)) "
+        "and CrypTen's softmax",
     ),
 }
 
 
 def apply(name):
-    """Switches the current process to variant `name` (call inside a party function)."""
+    """Switch the current process to variant `name` inside a party."""
     import prix
 
     mode, overrides, _ = ABLATION_VARIANTS[name]

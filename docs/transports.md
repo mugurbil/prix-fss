@@ -48,7 +48,10 @@ TCP ports and a random session secret automatically:
 
 ```python
 import prix
-out = prix.run(my_fn, world_size=2, mode="shaft")  # transport="tcp" is the default
+
+out = prix.run(
+    my_fn, world_size=2, mode="shaft"
+)  # transport="tcp" is the default
 ```
 
 To pass TLS settings to `prix.run`, use `{rank}` in the file names (e.g.
@@ -148,15 +151,39 @@ import os
 import prix
 
 RANK = int(os.environ["RANK"])
-PEERS = ["10.0.0.1:29500", "10.0.0.2:29500", "10.0.0.3:29500"]   # parties, then the TTP
-SESSION = os.environ["PRIX_SESSION"]                               # >= 16 chars, same on every host
-TLS = {"certfile": "party{rank}.pem", "keyfile": "party{rank}.key", "cafile": "ca.pem"}
+PEERS = [
+    "10.0.0.1:29500",
+    "10.0.0.2:29500",
+    "10.0.0.3:29500",
+]  # parties, then the TTP
+SESSION = os.environ["PRIX_SESSION"]  # >= 16 chars, same on every host
+TLS = {
+    "certfile": "party{rank}.pem",
+    "keyfile": "party{rank}.key",
+    "cafile": "ca.pem",
+}
 
 if RANK >= 2:
-    prix.serve(rank=RANK, world_size=2, mode="shaft", transport="tcp", peers=PEERS, tls=TLS, session=SESSION)
+    prix.serve(
+        rank=RANK,
+        world_size=2,
+        mode="shaft",
+        transport="tcp",
+        peers=PEERS,
+        tls=TLS,
+        session=SESSION,
+    )
     raise SystemExit
 
-prix.init(rank=RANK, world_size=2, mode="shaft", transport="tcp", peers=PEERS, tls=TLS, session=SESSION)
+prix.init(
+    rank=RANK,
+    world_size=2,
+    mode="shaft",
+    transport="tcp",
+    peers=PEERS,
+    tls=TLS,
+    session=SESSION,
+)
 
 # Each secret input comes from one party; the others pass None and learn only its shape.
 x = prix.array(features if RANK == 0 else None, src=0, broadcast_size=True)
@@ -169,8 +196,16 @@ prix.uninit()
 A Fission evaluator on another host runs (here after the TTP, so rank 3):
 
 ```python
-prix.serve(rank=3, world_size=2, evaluator_size=1, mode="fission",
-           transport="tcp", peers=PEERS_WITH_TTP_AND_EVALUATOR, tls=TLS, session=SESSION)
+prix.serve(
+    rank=3,
+    world_size=2,
+    evaluator_size=1,
+    mode="fission",
+    transport="tcp",
+    peers=PEERS_WITH_TTP_AND_EVALUATOR,
+    tls=TLS,
+    session=SESSION,
+)
 ```
 
 Useful environment variables:
@@ -187,10 +222,16 @@ The TCP transport can emulate a network itself, with no root access or `tc`: eve
 for its one-way propagation delay and for its serialization time at the given link rate.
 
 ```python
-prix.run(fn, world_size=2, network="wan")          # 20 ms one-way (40 ms RTT), 100 Mbit/s
-prix.run(fn, world_size=2, network="lan")          # 0.1 ms one-way (0.2 ms RTT), 10 Gbit/s
-prix.run(fn, world_size=2, network=(10, 400))      # (latency_ms, bandwidth_mbps)
-prix.init(rank=r, world_size=2, transport="tcp", peers=PEERS, network="wan")  # multi-terminal: on every process
+prix.run(
+    fn, world_size=2, network="wan"
+)  # 20 ms one-way (40 ms RTT), 100 Mbit/s
+prix.run(
+    fn, world_size=2, network="lan"
+)  # 0.1 ms one-way (0.2 ms RTT), 10 Gbit/s
+prix.run(fn, world_size=2, network=(10, 400))  # (latency_ms, bandwidth_mbps)
+prix.init(
+    rank=r, world_size=2, transport="tcp", peers=PEERS, network="wan"
+)  # multi-terminal: on every process
 ```
 
 The same settings are available as environment variables (`PRIX_NET_LATENCY_MS`,

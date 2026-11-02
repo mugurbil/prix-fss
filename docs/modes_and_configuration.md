@@ -35,6 +35,7 @@ Pass `mode=` to `@prix.mpc.run_multiprocess` or `prix.run`:
 ```python
 import prix
 
+
 @prix.mpc.run_multiprocess(world_size=2, mode="wave")
 def run_wave():
     x = prix.array([-1.5, 0.0, 1.5])
@@ -43,11 +44,11 @@ def run_wave():
 
 Or switch dynamically inside a process using `prix.set_mode`:
 ```python
-prix.set_mode("curl")      # Curl Wavelet LUTs
-prix.set_mode("wave")     # Wave 2-round FSS + PyWavelets bior2.2/Haar LUTs
-prix.set_mode("sigma")    # SIGMA 2-round FSS comparisons + Haar LUTs
-prix.set_mode("poly")     # PUMA / Nimbus piecewise low-degree polynomials
-prix.set_mode("shaft")    # SHAFT Fourier + ODE
+prix.set_mode("curl")  # Curl Wavelet LUTs
+prix.set_mode("wave")  # Wave 2-round FSS + PyWavelets bior2.2/Haar LUTs
+prix.set_mode("sigma")  # SIGMA 2-round FSS comparisons + Haar LUTs
+prix.set_mode("poly")  # PUMA / Nimbus piecewise low-degree polynomials
+prix.set_mode("shaft")  # SHAFT Fourier + ODE
 prix.set_mode("crypten")  # CrypTen classic approximations
 prix.set_mode("fission")  # Fission evaluator
 ```
@@ -68,17 +69,20 @@ Because `prix.cfg` deep-merges every preset onto `default.yaml`, you can freely 
 ```python
 import prix
 
+
 @prix.mpc.run_multiprocess(world_size=2, mode="curl_ext")
 def hybrid_curl_shaft():
     # Base mode is "curl_ext" (bior2.2 wavelet LUTs + EGK truncation);
     # override GeLU and Softmax to use SHAFT's Fourier & ODE approximations:
-    with prix.cfg.temp_override({
-        "functions.gelu.method": "fourier",
-        "functions.gelu.fs_period": 8,
-        "functions.gelu.fs_terms": 8,
-        "functions.softmax.method": "ode",
-        "functions.softmax.ode_iter_num": 16,
-    }):
+    with prix.cfg.temp_override(
+        {
+            "functions.gelu.method": "fourier",
+            "functions.gelu.fs_period": 8,
+            "functions.gelu.fs_terms": 8,
+            "functions.softmax.method": "ode",
+            "functions.softmax.ode_iter_num": 16,
+        }
+    ):
         x = prix.randn(2, 16, 64)
         return x.gelu().softmax(dim=-1).reconstruct()
 ```

@@ -1,38 +1,45 @@
 #!/usr/bin/env python3
-"""Private BERT-base GLUE inference with the official SHAFT artifact (andeskyl/SHAFT, CrypTen fork).
+r"""Private BERT-base GLUE inference with the official SHAFT artifact.
 
-Follows SHAFT's ``examples/text-classification/run_glue_private.py`` (``ct.nn.from_pytorch`` of the
-Hugging Face ``BertForSequenceClassification``, secret-shared ``input_ids`` / ``attention_mask`` /
-``token_type_ids``, batch size 1, SHAFT's ``configs/default.yaml``: Z_2^64, 16 fractional bits,
-ODE softmax, Fourier GELU/erf), with these deliberate changes so the task matches PriX's:
+Follows SHAFT's ``examples/text-classification/run_glue_private.py``
+(``ct.nn.from_pytorch`` of the Hugging Face
+``BertForSequenceClassification``, secret-shared ``input_ids`` /
+``attention_mask`` / ``token_type_ids``, batch size 1, SHAFT's
+``configs/default.yaml``: Z_2^64, 16 fractional bits, ODE softmax, Fourier
+GELU/erf), with these deliberate changes so the task matches PriX's:
 
-* inputs: the shared subset file (``baselines/subsets/*.json``) and PriX's tokenization
-  (``truncation=True, max_length=--seq-len``; the token digest recorded by make_subsets.py is
-  checked).  ``--padding dynamic`` (default, as upstream) then strips the padding, so each example
-  runs at its own length (mathematically identical to PriX's padded+masked forward);
-  ``--padding max_length`` runs at the fixed length with a finite mask bias (needed because HF's
-  ``finfo(float32).min`` mask bias overflows CrypTen's fixed-point ring);
-* checkpoints: ``textattack/bert-base-uncased-{SST-2,MRPC,MNLI}`` from the local HF cache
-  (upstream uses ``andeskyl/bert-base-cased-*``);
+* inputs: the shared subset file (``baselines/subsets/*.json``) and PriX's
+  tokenization (``truncation=True, max_length=--seq-len``; the token digest
+  recorded by make_subsets.py is checked).  ``--padding dynamic`` (default, as
+  upstream) then strips the padding, so each example runs at its own length
+  (mathematically identical to PriX's padded+masked forward);
+  ``--padding max_length`` runs at the fixed length with a finite mask bias
+  (needed because HF's ``finfo(float32).min`` mask bias overflows CrypTen's
+  fixed-point ring);
+* checkpoints: ``textattack/bert-base-uncased-{SST-2,MRPC,MNLI}`` from the local
+  HF cache (upstream uses ``andeskyl/bert-base-cased-*``);
 * device ``cpu`` (upstream hard-codes ``cuda``);
-* roles: model shared by rank 0 (server), inputs by rank 1 (client) (upstream shares both from
-  rank 0; costs are identical);
-* provider: ``--provider TFP`` (default = upstream config; rank 0 generates all correlated
-  randomness itself, which is insecure against rank 0 and only a cost model) or ``TTP`` (a separate
-  dealer process == PriX's trusted dealer).  Upstream's TTP ``generate_one_hot_pair`` is broken
-  (each party reduces its PRSS share of r mod vocab locally and r is precision-0 while the token
-  ids are fixed-point), so the private embedding returns wrong rows and the logits are garbage;
-  TTP is kept only for cost measurements.
+* roles: model shared by rank 0 (server), inputs by rank 1 (client) (upstream
+  shares both from rank 0; costs are identical);
+* provider: ``--provider TFP`` (default = upstream config; rank 0 generates all
+  correlated randomness itself, which is insecure against rank 0 and only a
+  cost model) or ``TTP`` (a separate dealer process == PriX's trusted dealer).
+  Upstream's TTP ``generate_one_hot_pair`` is broken (each party reduces its
+  PRSS share of r mod vocab locally and r is precision-0 while the token ids
+  are fixed-point), so the private embedding returns wrong rows and the logits
+  are garbage; TTP is kept only for cost measurements.
 
 Modes:
-  mpc   2 parties (+ TTP dealer) as processes with real (localhost gloo) communication; reports
-        per-example wall time and rank-0 communication rounds/bytes.        [default]
-  acc   SHAFT's ``--acc`` mode: single process, same fixed-point arithmetic and approximations,
-        no communication; fast fidelity measurement.
+  mpc   2 parties (+ TTP dealer) as processes with real (localhost gloo)
+        communication; reports per-example wall time and rank-0 communication
+        rounds/bytes.                                                [default]
+  acc   SHAFT's ``--acc`` mode: single process, same fixed-point arithmetic and
+        approximations, no communication; fast fidelity measurement.
 
 Usage (SHAFT venv, see baselines/shaft/setup.sh):
-  baselines/third_party/venvs/shaft/bin/python baselines/shaft/run_shaft_glue.py \
-      --subset sst2_head_n4 --seq-len 64 --mode mpc --out baselines/results/shaft_smoke.json
+  baselines/third_party/venvs/shaft/bin/python \
+      baselines/shaft/run_shaft_glue.py --subset sst2_head_n4 --seq-len 64 \
+      --mode mpc --out baselines/results/shaft_smoke.json
 """
 
 import argparse
@@ -55,6 +62,7 @@ SHAFT_DIR = os.path.join(BASELINES, "third_party", "shaft")
 
 
 def parse_args(argv=None):
+    """Parse CLI arguments for the SHAFT GLUE driver."""
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -70,18 +78,25 @@ def parse_args(argv=None):
         "--provider",
         choices=("TFP", "TTP"),
         default="TFP",
-        help="TFP (default, upstream config): rank 0 generates correlations (cost model, not secure "
-        "vs rank 0). TTP: separate dealer process; BROKEN upstream for the private embedding "
-        "(generate_one_hot_pair reduces each party's share mod vocab separately and mixes "
-        "precisions, so the lookup index is wrong) -> garbage logits",
+        help=(
+            "TFP (default, upstream config): rank 0 generates correlations "
+            "(cost model, not secure vs rank 0). TTP: separate dealer process; "
+            "BROKEN upstream for the private embedding "
+            "(generate_one_hot_pair reduces each party's share mod vocab "
+            "separately and mixes precisions, so the lookup index is wrong) "
+            "-> garbage logits"
+        ),
     )
     ap.add_argument(
         "--padding",
         choices=("dynamic", "max_length"),
         default="dynamic",
-        help="dynamic (default, = upstream run_glue_private.py): each example is run at its own token "
-        "length, no padding; max_length: padded to --seq-len with the HF mask bias replaced by "
-        "--mask-bias (HF uses finfo(float32).min, which overflows CrypTen's fixed point)",
+        help=(
+            "dynamic (default, = upstream run_glue_private.py): each example "
+            "is run at its own token length, no padding; max_length: padded "
+            "to --seq-len with the HF mask bias replaced by --mask-bias (HF "
+            "uses finfo(float32).min, which overflows CrypTen's fixed point)"
+        ),
     )
     ap.add_argument("--mask-bias", type=float, default=-1e4)
     ap.add_argument(
@@ -89,8 +104,11 @@ def parse_args(argv=None):
         action="append",
         default=[],
         metavar="KEY=JSON",
-        help="override a SHAFT/CrypTen config value, e.g. --cfg functions.sqrt_nr_iters=10 (repeatable; "
-        "results are then no longer 'official SHAFT')",
+        help=(
+            "override a SHAFT/CrypTen config value, e.g. "
+            "--cfg functions.sqrt_nr_iters=10 (repeatable; results are then "
+            "no longer 'official SHAFT')"
+        ),
     )
     ap.add_argument(
         "--threads",
@@ -130,7 +148,7 @@ def _git_rev(path):
 
 
 def prepare(args):
-    """Tokenized inputs + plaintext reference logits (same in every process)."""
+    """Load tokenized inputs and plaintext reference logits."""
     import numpy as np
     import torch
     from transformers import AutoModelForSequenceClassification
@@ -198,7 +216,7 @@ def prepare(args):
 
 
 def party_main(args):
-    """Runs in every party (rank 0 = server/model owner, rank 1 = client/input owner)."""
+    """Run in every party (rank 0 = model owner, rank 1 = input owner)."""
     import crypten as ct
     import crypten.communicator as comm
     import numpy as np
@@ -216,9 +234,8 @@ def party_main(args):
     src_in = 1 if args.mode == "mpc" else 0
 
     t0 = time.perf_counter()
-    dummy = torch.zeros_like(
-        model.dummy_inputs["input_ids"]
-    )  # as upstream (shape-agnostic export)
+    # as upstream (shape-agnostic export)
+    dummy = torch.zeros_like(model.dummy_inputs["input_ids"])
     private_model = ct.nn.from_pytorch(model, (dummy, dummy, dummy)).encrypt(
         src=0
     )
@@ -240,8 +257,9 @@ def party_main(args):
         times.append(time.perf_counter() - t1)
         logits.append(out.reshape(-1))
         if args.mode == "mpc" and i == 0:
-            # crypten.nn.Graph.forward resets the communicator per node and accumulates into
-            # graph-level counters; add the input-sharing / output-opening traffic logged after it.
+            # crypten.nn.Graph.forward resets the communicator per node and
+            # accumulates into graph-level counters; add the input-sharing /
+            # output-opening traffic logged after it.
             tail = dict(ct.get_communication_stats())
             g = private_model
             stats_first = {
@@ -274,7 +292,8 @@ def party_main(args):
             }
         if rank == 0:
             print(
-                f"[shaft] example {i + 1}/{n} idx={data['indices'][i]} {times[-1]:.1f}s logits={out.reshape(-1)}",
+                f"[shaft] example {i + 1}/{n} idx={data['indices'][i]} "
+                f"{times[-1]:.1f}s logits={out.reshape(-1)}",
                 flush=True,
             )
 
@@ -304,10 +323,16 @@ def party_main(args):
             "threat_model": (
                 "2PC semi-honest + trusted third-party dealer (CrypTen TTP)"
                 if args.provider == "TTP"
-                else "2PC, rank 0 generates correlated randomness (CrypTen TFP; cost model only, not secure vs rank 0)"
+                else (
+                    "2PC, rank 0 generates correlated randomness "
+                    "(CrypTen TFP; cost model only, not secure vs rank 0)"
+                )
             )
             if args.mode == "mpc"
-            else "plaintext simulation of SHAFT's fixed-point protocol (single process, no communication)",
+            else (
+                "plaintext simulation of SHAFT's fixed-point protocol "
+                "(single process, no communication)"
+            ),
             "ring": "Z_2^64",
             "frac_bits": int(
                 __import__(
@@ -325,9 +350,14 @@ def party_main(args):
             "threads_per_party": args.threads or torch.get_num_threads(),
             "comm_stats_first_example_rank0": stats_first,
             "token_digest_ok": bool(data["token_digest_ok"]),
-            "embedding": "private (secret-shared input_ids, SHAFT one-hot lookup)",
+            "embedding": (
+                "private (secret-shared input_ids, SHAFT one-hot lookup)"
+            ),
             "torch": torch.__version__,
-            "notes": "rounds/bytes are rank 0's own log (CrypTen counts sends+recvs of one party).",
+            "notes": (
+                "rounds/bytes are rank 0's own log "
+                "(CrypTen counts sends+recvs of one party)."
+            ),
         },
     )
     tag = gt.write_result(
@@ -340,7 +370,8 @@ def party_main(args):
         meta={"shaft_commit": res["commit"]},
     )
     print(
-        f"[shaft] {tag}/{system}: acc={res['task_acc']:.4f} plain_acc={res['plaintext_acc']:.4f} "
+        f"[shaft] {tag}/{system}: acc={res['task_acc']:.4f} "
+        f"plain_acc={res['plaintext_acc']:.4f} "
         f"agree={res['agreement']:.4f} logit_mae={res['logit_mae']:.4g} "
         f"time/ex={res['time_per_sample_s']:.1f}s -> {args.out}",
         flush=True,
@@ -359,8 +390,11 @@ def _apply_cfg_overrides(cfg, items):
 
 
 def _run_process(rank, world_size, env, args_json):
-    """Child entry; mirrors upstream examples/text-classification/multiprocess_launcher.py, but sets
-    cfg.mpc.provider *before* crypten.init() (spawned children re-read SHAFT's default config, TFP).
+    """Run one spawned party or dealer process.
+
+    Mirrors upstream examples/text-classification/multiprocess_launcher.py, but
+    sets cfg.mpc.provider *before* crypten.init() (spawned children re-read
+    SHAFT's default config, TFP).
     """
     import logging
 
@@ -388,6 +422,7 @@ def _run_process(rank, world_size, env, args_json):
 
 
 def main(argv=None):
+    """Parse CLI arguments and launch SHAFT in acc or mpc mode."""
     args = parse_args(argv)
     if args.mode == "acc":
         import uuid
@@ -395,7 +430,7 @@ def main(argv=None):
         import crypten as ct
         from crypten.config import cfg
 
-        # single process (world size 1): no dealer process exists, so use TFP as upstream --acc does
+        # single process (world size 1): no dealer process exists, so use TFP
         args.provider = "TFP"
         os.environ.update(
             {
@@ -407,9 +442,8 @@ def main(argv=None):
         )
         cfg.mpc.provider = args.provider
         _apply_cfg_overrides(cfg, args.cfg)
-        cfg.cost.estimate_cost = (
-            False  # SHAFT's rank-0 per-forward cost printing
-        )
+        # SHAFT's rank-0 per-forward cost printing
+        cfg.cost.estimate_cost = False
         ct.init()
         party_main(args)
         return
@@ -442,9 +476,8 @@ def main(argv=None):
         if p.is_alive():
             p.terminate()
     if rc:
-        sys.exit(
-            f"[shaft] a party exited with non-zero code: {[p.exitcode for p in procs]}"
-        )
+        codes = [p.exitcode for p in procs]
+        sys.exit(f"[shaft] a party exited with non-zero code: {codes}")
 
 
 if __name__ == "__main__":

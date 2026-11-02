@@ -8,11 +8,16 @@
 """Render publication-quality vector PDF figures for the PriX ePrint paper.
 
 Figures produced:
-- paper/figures/fig1_teaser.pdf: Speedup teaser vs CrypTen across CPU, T4, A100 (total & online)
-- paper/figures/fig3_crypten_speedup.pdf: Per-block speedup across CPU, T4, A100 with geomean lines
-- paper/figures/fig4_fss_landscape.pdf: Rounds vs online traffic Pareto bubble plot on BERT-base block
-- paper/figures/fig5_network.pdf: Network scaling (Local, LAN, WAN) per protocol preset
-- paper/figures/fig6_real_weights.pdf: Real-checkpoint accuracy heatmap across models and presets
+- paper/figures/fig1_teaser.pdf: Speedup teaser vs CrypTen across CPU, T4,
+  A100 (total & online)
+- paper/figures/fig3_crypten_speedup.pdf: Per-block speedup across CPU, T4,
+  A100 with geomean lines
+- paper/figures/fig4_fss_landscape.pdf: Rounds vs online traffic Pareto
+  bubble plot on BERT-base block
+- paper/figures/fig5_network.pdf: Network scaling (Local, LAN, WAN) per
+  protocol preset
+- paper/figures/fig6_real_weights.pdf: Real-checkpoint accuracy heatmap across
+  models and presets
 """
 
 import json
@@ -25,7 +30,6 @@ matplotlib.use("Agg")
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.colors import LogNorm
 import matplotlib.pyplot as plt
-import matplotlib.ticker as ticker
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -71,6 +75,7 @@ PALETTE = {
 
 
 def load_json(filename):
+    """Load a benchmark result JSON file from `RESULTS`, or return None."""
     p = os.path.join(RESULTS, filename)
     if not os.path.exists(p):
         print(f"Warning: {p} not found", file=sys.stderr)
@@ -80,7 +85,7 @@ def load_json(filename):
 
 
 def plot_fig1_teaser():
-    """Fig 1: Horizontal speedup summary vs CrypTen across hardware platforms."""
+    """Fig 1: Horizontal speedup summary vs CrypTen across platforms."""
     cpu = load_json("cpu_amd_epyc_7b12.json")
     t4 = load_json("gpu_tesla_t4.json")
     a100 = load_json("gpu_nvidia_a100-sxm4-40gb.json")
@@ -190,7 +195,7 @@ def plot_fig1_teaser():
 
 
 def plot_fig3_crypten_speedup():
-    """Fig 3: Grouped bars of speedup per Transformer block x mode across CPU, T4, A100."""
+    """Fig 3: Grouped speedup bars per Transformer block x mode."""
     cpu = load_json("cpu_amd_epyc_7b12.json")
     t4 = load_json("gpu_tesla_t4.json")
     a100 = load_json("gpu_nvidia_a100-sxm4-40gb.json")
@@ -286,9 +291,8 @@ def plot_fig3_crypten_speedup():
 
 
 def plot_fig4_fss_landscape():
-    """Fig 4: Protocol Pareto trade-off space: (a) Rounds vs Online MB vs Key size, (b) True Pareto Frontier: Accuracy vs Rounds."""
+    """Fig 4: Protocol Pareto trade-off space (rounds, traffic, accuracy)."""
     fss_cpu = load_json("fss_modes_cpu.json")
-    glue = load_json("glue_cpu.json")
 
     presets = [
         ("wave_det", "Wave (det)", PALETTE["wave"]),
@@ -318,7 +322,7 @@ def plot_fig4_fss_landscape():
         )
         pts[key] = (rounds, online_mb, key_mb, label, color)
 
-    for key, (rounds, online_mb, key_mb, label, color) in pts.items():
+    for _key, (rounds, online_mb, key_mb, _label, color) in pts.items():
         s = 50 + (key_mb / 2100.0) * 180
         ax1.scatter(
             rounds,
@@ -340,7 +344,7 @@ def plot_fig4_fss_landscape():
         "curl": ((139, 360), "center", "top"),
     }
 
-    for key, (rounds, online_mb, key_mb, label, color) in pts.items():
+    for _key, (rounds, online_mb, key_mb, _label, color) in pts.items():
         xytext, ha, va = offsets_a[key]
         txt = (
             f"{label}\n{rounds} rds · {online_mb:.0f} MB\nkey: {key_mb:.0f} MB"
@@ -471,7 +475,7 @@ def plot_fig4_fss_landscape():
         ha="right",
     )
 
-    for k, (rds, acc, lbl, col) in glue_acc.items():
+    for k, (rds, acc, _lbl, col) in glue_acc.items():
         is_default = k == "default"
         sz = 140 if is_default else 75
         marker = "*" if is_default else "o"
@@ -486,7 +490,7 @@ def plot_fig4_fss_landscape():
             zorder=5,
         )
 
-    # Connect the true Pareto frontier (Plaintext baseline down to PriX default)
+    # Connect the true Pareto frontier (Plaintext baseline to PriX default).
     ax2.plot(
         [40, 72],
         [94.5, 94.5],
@@ -551,7 +555,7 @@ def plot_fig4_fss_landscape():
 
 
 def plot_fig5_network():
-    """Fig 5: Latency for Local / LAN / WAN network settings per protocol preset on BERT-base block."""
+    """Fig 5: Local / LAN / WAN latency per protocol preset on BERT-base."""
     local = load_json("fss_net_local_cpu.json")
     lan = load_json("fss_net_lan_cpu.json")
     wan = load_json("fss_net_wan_cpu.json")
@@ -580,7 +584,7 @@ def plot_fig5_network():
             t = env_data[key]["models"]["bert_base"]["block_time_s"]
             vals.append(t)
         offset = (env_idx - 1) * w
-        bars = ax.bar(
+        ax.bar(
             x + offset,
             vals,
             width=w,
@@ -610,7 +614,7 @@ def plot_fig5_network():
 
 
 def plot_fig6_real_weights():
-    """Fig 6: Accuracy heatmap across real Hugging Face checkpoints and protocol presets."""
+    """Fig 6: Accuracy heatmap across Hugging Face checkpoints and presets."""
     rw = load_json("real_weights_cpu.json")
 
     models = [
@@ -635,7 +639,7 @@ def plot_fig6_real_weights():
     matrix_nmae = np.zeros((len(models), len(presets)))
     matrix_text = []
 
-    for m_idx, (m_key, m_name) in enumerate(models):
+    for m_idx, (m_key, _m_name) in enumerate(models):
         row_text = []
         for p_idx, (p_key, _) in enumerate(presets):
             val = None
@@ -714,7 +718,8 @@ def plot_fig6_real_weights():
             )
 
     ax.set_title(
-        "Real Checkpoint Accuracy across Protocols (Layer MAE, green = accurate)",
+        "Real Checkpoint Accuracy across Protocols "
+        "(Layer MAE, green = accurate)",
         fontweight="bold",
     )
     cbar = fig.colorbar(im, ax=ax, fraction=0.03, pad=0.04)
@@ -727,6 +732,7 @@ def plot_fig6_real_weights():
 
 
 def main():
+    """Generate all ePrint paper figures."""
     plot_fig1_teaser()
     plot_fig3_crypten_speedup()
     plot_fig4_fss_landscape()

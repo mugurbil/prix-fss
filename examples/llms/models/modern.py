@@ -5,24 +5,32 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Single Transformer blocks of 2024-2025 open models, written once for both plaintext JAX arrays
-(the accuracy reference) and secret-shared `prix.Array`s.
+"""Single Transformer blocks of 2024-2025 open models.
 
-Each block follows the corresponding Hugging Face implementation; the dimensions are those of
-the released checkpoints (see `MODERN_BLOCKS`). What each one adds to the protocol study:
+Written once for both plaintext JAX arrays (the accuracy reference) and
+secret-shared `prix.Array`s.
 
-  - `Gemma3Block`  (Gemma 3 270M):   GeGLU MLP, QK-norm, pre- and post-sublayer RMSNorms.
-  - `Gemma2Block`  (Gemma 2 2B):     attention-logit softcapping `c * tanh(x / c)` (c = 50).
-  - `Qwen3Block`   (Qwen3 0.6B):     grouped-query attention with per-head QK-norm.
-  - `LlamaStyleBlock` (SmolLM2 135M): Llama architecture (GQA, RoPE, SwiGLU), small enough to
-    run all 30 layers end to end.
-  - `ViTBlock`     (ViT-B/16, also the SigLIP-B/16 vision tower): pre-LN encoder, 197 tokens.
+Each block follows the corresponding Hugging Face implementation; the
+dimensions are those of the released checkpoints (see `MODERN_BLOCKS`). What
+each one adds to the protocol study:
 
-The plaintext path matches the Hugging Face layers exactly (RoPE in the half-split
-`rotate_half` layout, GELU-tanh where the model uses it, Gemma's `(1 + w)` RMSNorm scale folded
-into the loaded weight; `hf_weights.py` loads checkpoints). Under MPC, GELU-tanh is evaluated with
-PriX's GELU approximation of the exact GELU; the two functions differ by <= 3e-4, which is part
-of the reported error against the real model.
+  - `Gemma3Block`     (Gemma 3 270M): GeGLU MLP, QK-norm, pre- and post-sublayer
+                      RMSNorms.
+  - `Gemma2Block`     (Gemma 2 2B):   attention-logit softcapping
+                      `c * tanh(x / c)` (c = 50).
+  - `Qwen3Block`      (Qwen3 0.6B):   grouped-query attention with per-head
+                      QK-norm.
+  - `LlamaStyleBlock` (SmolLM2 135M): Llama architecture (GQA, RoPE, SwiGLU),
+                      small enough to run all 30 layers end to end.
+  - `ViTBlock`        (ViT-B/16, also the SigLIP-B/16 vision tower): pre-LN
+                      encoder, 197 tokens.
+
+The plaintext path matches the Hugging Face layers exactly (RoPE in the
+half-split `rotate_half` layout, GELU-tanh where the model uses it, Gemma's
+`(1 + w)` RMSNorm scale folded into the loaded weight; `hf_weights.py` loads
+checkpoints). Under MPC, GELU-tanh is evaluated with PriX's GELU approximation
+of the exact GELU; the two functions differ by <= 3e-4, which is part of the
+reported error against the real model.
 """
 
 from dataclasses import dataclass
@@ -35,7 +43,9 @@ import prix
 import prix.nn as nn
 
 
-# ----------------------------------------------------------------------------- dual-mode ops
+# ---------------------------------------------------------------------------
+# Dual-mode ops
+# ---------------------------------------------------------------------------
 def _private(x):
     return isinstance(x, prix.Array)
 
@@ -66,12 +76,15 @@ def _softmax(x):
     return x.softmax(dim=-1) if _private(x) else jax.nn.softmax(x, axis=-1)
 
 
-_MASK_VALUE = -1024.0  # exp(-1024) = 0, and |x| stays far inside the 48-bit FSS comparison range (2^14 at f = 16)
+# exp(-1024) = 0, and |x| stays far inside the 48-bit FSS comparison range.
+_MASK_VALUE = -1024.0
 
 
 def _causal(scores):
-    """Public causal mask on (b, h, t, t) scores: masked logits get a public additive -1024
-    (-128 under CrypTen's `limit` exp, see `prix.nn.module.causal_mask_value`).
+    """Apply public causal mask on (b, h, t, t) scores.
+
+    Masked logits get a public additive -1024 (-128 under CrypTen's `limit` exp,
+    see `prix.nn.module.causal_mask_value`).
     """
     t = scores.shape[-1]
     mask = jnp.where(
@@ -83,7 +96,7 @@ def _causal(scores):
 
 
 def _causal_softmax(scores):
-    """Causal softmax on (b, h, t, t) scores, with the public mask passed to PriX's softmax."""
+    """Apply causal softmax on (b, h, t, t) scores with a public mask."""
     t = scores.shape[-1]
     keep = jnp.tril(jnp.ones((t, t), dtype=bool))
     if _private(scores):
@@ -116,7 +129,7 @@ def _rope_tables(head_dim, max_len, theta):
 
 
 def _rope(x, cos, sin):
-    """RoPE in the Hugging Face half-split layout on (b, t, h, d); public tables (t_max, d/2)."""
+    """Apply Hugging Face half-split RoPE on (b, t, h, d)."""
     b, t, h, d = x.shape
     c, s = cos[:t, None, :], sin[:t, None, :]
     x1, x2 = x[..., : d // 2], x[..., d // 2 :]
@@ -125,9 +138,13 @@ def _rope(x, cos, sin):
     return jnp.concatenate([x1 * c - x2 * s, x2 * c + x1 * s], axis=-1)
 
 
-# ----------------------------------------------------------------------------- decoder blocks
+# ---------------------------------------------------------------------------
+# Decoder blocks
+# ---------------------------------------------------------------------------
 @dataclass
 class DecoderConfig:
+    """Hyperparameters for modern decoder blocks (Gemma, Qwen, Llama)."""
+
     name: str
     dim: int
     n_heads: int
@@ -139,9 +156,7 @@ class DecoderConfig:
         "silu"  # gate activation: silu (SwiGLU), gelu or gelu_tanh (GeGLU)
     )
     qk_norm: bool = False  # Qwen3 / Gemma 3
-    sandwich_norm: bool = (
-        False  # Gemma 2/3: RMSNorm after attention and after the MLP too
-    )
+    sandwich_norm: bool = False  # Gemma 2/3: post-attention & post-MLP norms
     softcap: float = 0.0  # Gemma 2: attention logit softcapping
     query_scale: float = 0.0  # 0 -> head_dim ** -0.5
     rope_theta: float = 10000.0
@@ -150,6 +165,8 @@ class DecoderConfig:
 
 
 class DecoderAttention(nn.Module):
+    """Grouped-query causal attention with optional QK-norm and softcapping."""
+
     def __init__(self, c: DecoderConfig):
         super().__init__()
         self.c = c
@@ -164,6 +181,7 @@ class DecoderAttention(nn.Module):
         self.cos, self.sin = _rope_tables(c.head_dim, c.max_len, c.rope_theta)
 
     def forward(self, x):
+        """Compute grouped-query causal self-attention."""
         c = self.c
         b, t, _ = x.shape
         q = _reshape(self.wq(x), b, t, c.n_heads, c.head_dim)
@@ -184,6 +202,8 @@ class DecoderAttention(nn.Module):
 
 
 class GatedMLP(nn.Module):
+    """SwiGLU / GeGLU gated feed-forward network."""
+
     def __init__(self, c: DecoderConfig):
         super().__init__()
         self.act = c.act
@@ -192,11 +212,12 @@ class GatedMLP(nn.Module):
         self.down = nn.Linear(c.ffn_dim, c.dim, bias=False)
 
     def forward(self, x):
+        """Apply gated activation and down-projection."""
         return self.down(_act(self.gate(x), self.act) * self.up(x))
 
 
 class DecoderBlock(nn.Module):
-    """Pre-norm decoder block; with `sandwich_norm` also post-sublayer norms (Gemma 2/3)."""
+    """Pre-norm decoder block with optional sandwich norms (Gemma 2/3)."""
 
     def __init__(self, c: DecoderConfig):
         super().__init__()
@@ -210,6 +231,7 @@ class DecoderBlock(nn.Module):
             self.mlp_post_norm = nn.RMSNorm(c.dim, c.norm_eps)
 
     def forward(self, x):
+        """Run attention and gated MLP residual sublayers."""
         h = self.attn(self.attn_norm(x))
         if self.c.sandwich_norm:
             h = self.attn_post_norm(h)
@@ -221,11 +243,14 @@ class DecoderBlock(nn.Module):
 
 
 class DecoderStack(nn.Module):
+    """Stack of ``n_layers`` identical ``DecoderBlock`` modules."""
+
     def __init__(self, c: DecoderConfig, n_layers: int):
         super().__init__()
         self.layers = nn.ModuleList([DecoderBlock(c) for _ in range(n_layers)])
 
     def forward(self, x):
+        """Run all decoder blocks sequentially."""
         for layer in self.layers:
             x = layer(x)
         return x
@@ -283,9 +308,11 @@ SMOLLM2_135M = DecoderConfig(
 )
 
 
-# ----------------------------------------------------------------------------- encoder block
+# ---------------------------------------------------------------------------
+# Encoder block
+# ---------------------------------------------------------------------------
 class ViTBlock(nn.Module):
-    """Pre-LN encoder block (ViT-B/16; the SigLIP-B/16 vision tower has the same shapes)."""
+    """Pre-LN encoder block (ViT-B/16 and SigLIP-B/16 vision tower)."""
 
     def __init__(self, dim=768, n_heads=12, ffn_dim=3072, eps=1e-12):
         super().__init__()
@@ -296,13 +323,14 @@ class ViTBlock(nn.Module):
         self.fc2 = nn.Linear(ffn_dim, dim)
 
     def forward(self, x):
+        """Run pre-LN self-attention and GELU MLP residual sublayers."""
         h = self.ln1(x)
         x = x + self.attn(h, h, h)
         return x + self.fc2(_act(self.fc1(self.ln2(x)), "gelu"))
 
 
 class ViTClassifier(nn.Module):
-    """Full 12-layer ViT-B/16 image classifier (12 ViTBlocks + final LayerNorm + classifier head)."""
+    """Full 12-layer ViT-B/16 image classifier."""
 
     def __init__(
         self,
@@ -321,6 +349,7 @@ class ViTClassifier(nn.Module):
         self.classifier = nn.Linear(dim, num_labels)
 
     def forward(self, x, return_hidden_states=False):
+        """Run ViT encoder stack, final LayerNorm, and classification head."""
         hidden_states = []
         for layer in self.layers:
             x = layer(x)
@@ -334,7 +363,7 @@ class ViTClassifier(nn.Module):
         return logits
 
 
-# name -> (factory(n_layers), d_model, default sequence length, layers in the full model, label)
+# name -> (factory(n_layers), d_model, default seq_len, full_layers, label)
 MODERN_BLOCKS = {
     "gemma3_270m": (
         lambda n=1: DecoderStack(GEMMA3_270M, n),

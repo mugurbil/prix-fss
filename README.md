@@ -29,11 +29,15 @@ PriX lets a model owner and a data owner run modern Transformers such as Gemma 3
 ```python
 import prix
 
+
 @prix.mpc.run_multiprocess(world_size=2)
 def demo():
-    x = prix.array([[1.0, -0.5, 2.0]], src=0)                        # party 0's input
-    w = prix.array([[0.5, 1.0], [-1.0, 0.25], [0.8, -0.5]], src=1)  # party 1's weights
+    x = prix.array([[1.0, -0.5, 2.0]], src=0)  # party 0's input
+    w = prix.array(
+        [[0.5, 1.0], [-1.0, 0.25], [0.8, -0.5]], src=1
+    )  # party 1's weights
     return (x @ w).gelu().softmax(dim=-1).reconstruct()
+
 
 print(demo())
 ```
@@ -60,7 +64,17 @@ Python 3.10–3.13; JAX on CPU, CUDA (`pip install "jax[cuda12]"`) or TPU (bit-e
 def eval_gelu():
     return prix.array([-2.0, -0.5, 0.0, 0.5, 2.0]).gelu().reconstruct()
 
-for mode in ["default", "wave", "sigma", "curl", "poly", "shaft", "crypten", "fission"]:
+
+for mode in [
+    "default",
+    "wave",
+    "sigma",
+    "curl",
+    "poly",
+    "shaft",
+    "crypten",
+    "fission",
+]:
     print(f"[{mode:>8}]", prix.run(eval_gelu, world_size=2, mode=mode).round(4))
 ```
 
@@ -68,28 +82,43 @@ for mode in ["default", "wave", "sigma", "curl", "poly", "shaft", "crypten", "fi
 ```python
 import prix.nn as nn
 
+
 class Block(nn.Module):
     def __init__(self, d=768, h=12, ffn=3072):
         super().__init__()
-        self.attn, self.ln1, self.ln2 = nn.MultiheadAttention(d, h), nn.LayerNorm(d), nn.LayerNorm(d)
-        self.fc1, self.act, self.fc2 = nn.Linear(d, ffn), nn.GELU(), nn.Linear(ffn, d)
+        self.attn, self.ln1, self.ln2 = (
+            nn.MultiheadAttention(d, h),
+            nn.LayerNorm(d),
+            nn.LayerNorm(d),
+        )
+        self.fc1, self.act, self.fc2 = (
+            nn.Linear(d, ffn),
+            nn.GELU(),
+            nn.Linear(ffn, d),
+        )
+
     def forward(self, x):
         x = self.ln1(x + self.attn(x, x, x))
         return self.ln2(x + self.fc2(self.act(self.fc1(x))))
 
+
 @prix.mpc.run_multiprocess(world_size=2)
 def run():
-    model = Block().encrypt(src=0)         # model owner = party 0
-    x = prix.randn(1, 128, 768)             # secret-shared input
+    model = Block().encrypt(src=0)  # model owner = party 0
+    x = prix.randn(1, 128, 768)  # secret-shared input
     return model(x).reconstruct().shape
 ```
 
 **Private training**
 ```python
-model = nn.Sequential(nn.Linear(784, 128), nn.ReLU(), nn.Linear(128, 10)).encrypt(src=0)
+model = nn.Sequential(
+    nn.Linear(784, 128), nn.ReLU(), nn.Linear(128, 10)
+).encrypt(src=0)
 model.train()
 opt = prix.optim.SGD(model.parameters(), lr=0.1, momentum=0.9)
-loss = nn.CrossEntropyLoss()(model(x), y)     # x, y: secret-shared batch and one-hot labels
+loss = nn.CrossEntropyLoss()(
+    model(x), y
+)  # x, y: secret-shared batch and one-hot labels
 loss.backward()
 opt.step()
 ```

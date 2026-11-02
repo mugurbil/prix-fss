@@ -8,7 +8,6 @@
 import time
 import unittest
 
-import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -94,7 +93,8 @@ def _worker_async_all_reduce():
         np.asarray(g_res[1]), np.array([2.0], dtype=np.float32), atol=1e-5
     )
 
-    # 6. Async int64 all_reduce (tests SHM fast-pipe path) + >4 concurrent slots (PIPE-5)
+    # 6. Async int64 all_reduce (SHM fast-pipe path) + >4 concurrent slots
+    # (PIPE-5)
     i_val = jnp.array([1000 * (rank + 1), 2000 * (rank + 1)], dtype=jnp.int64)
     i_h0 = comm.all_reduce(i_val, op="sum", async_op=True)
     i_res = i_h0.wait()
@@ -142,14 +142,16 @@ def _worker_async_all_reduce():
         np.asarray(p_h.wait()), np.array([21.0], dtype=np.float32), atol=1e-5
     )
 
-    # 9. Malicious transcript audit with out-of-order async waits across ranks (PIPE-1)
+    # 9. Malicious transcript audit with out-of-order async waits across ranks
+    # (PIPE-1)
     with prix.security.malicious_audit() as auditor:
         a0 = jnp.array([11 * (rank + 1), 22 * (rank + 1)], dtype=jnp.int64)
         a1 = jnp.array([33 * (rank + 1), 44 * (rank + 1)], dtype=jnp.int64)
         ah0 = comm.all_reduce(a0, op="sum", async_op=True)
         ah1 = comm.all_reduce(a1, op="sum", async_op=True)
         if rank == 0:
-            # Rank 0 waits out of order (ah1 then ah0), Rank 1 waits in order (ah0 then ah1)
+            # Rank 0 waits out of order (ah1 then ah0), Rank 1 waits in order
+            # (ah0 then ah1).
             r1 = ah1.wait()
             r0 = ah0.wait()
         else:

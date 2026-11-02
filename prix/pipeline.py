@@ -7,45 +7,39 @@
 
 """Communication-computation overlap and software pipelining for PriX.
 
-Enables double-buffering and asynchronous overlapping of cross-party cryptographic
-network transfers with local accelerator (GPU/TPU/CPU) operations.
+Enables double-buffering and asynchronous overlapping of cross-party
+cryptographic network transfers with local accelerator (GPU/TPU/CPU)
+operations.
 """
 
 from collections.abc import Callable
-import contextlib
 import threading
 import time
-from typing import List
 from typing import Optional
-from typing import Tuple
-from typing import Union
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 
 import prix
 from prix import ringprobe
 from prix.array import DATATYPE
 from prix.array import Array
-from prix.array import Ptype
-from prix.array import _align_shares
 from prix.array import _beaver_matmul_combine
 from prix.array import _beaver_matmul_combine_ed
 from prix.array import _beaver_pre_diff
 from prix.array import _beaver_pre_same_shape
 from prix.array import _egk_post_reveal
 from prix.array import _egk_pre_reveal
-from prix.array import _eval_ring_op
+from prix.array import _eval_ring_op as _eval_ring_op
 from prix.array import _linear_matmul_combine
 from prix.array import _sub_jit
 from prix.array import _w_src_kw
-from prix.array import encode
+from prix.array import encode as encode
 from prix.array import infer_triple_devices
 from prix.array import to_jax
 from prix.array import use_fused_kernels
 import prix.communicator as comm
-from prix.communicator import AsyncCommHandle
+from prix.communicator import AsyncCommHandle as AsyncCommHandle
 from prix.config import cfg
 from prix.provider import get_default_provider
 
@@ -61,14 +55,15 @@ _PIPELINE_TLS = threading.local()
 
 
 def get_active_pipeline() -> Optional["MicroBatchPipeline"]:
-    """Returns the currently active MicroBatchPipeline on this thread, or None."""
+    """Return the currently active MicroBatchPipeline on this thread."""
     return getattr(_PIPELINE_TLS, "active", None)
 
 
 class PipelinedLinearExecutor:
-    """Executes linear transformations over micro-batches by overlapping
-    the cross-party Beaver difference network exchange of micro-batch i with
-    the local accelerator GEMM computation of micro-batch i-1.
+    """Execute linear transforms over micro-batches with comm-compute overlap.
+
+    Overlaps the cross-party Beaver difference network exchange of micro-batch i
+    with the local accelerator GEMM computation of micro-batch i-1.
     """
 
     def __init__(self, in_features: int, out_features: int, bias: bool = True):
@@ -82,9 +77,7 @@ class PipelinedLinearExecutor:
         weight: Array,
         bias: Array | None = None,
     ) -> list[Array]:
-        """Executes y_k = x_k @ weight.T + bias across micro-batches using a 2-stage
-        communication-computation pipeline.
-        """
+        """Execute y_k = x_k @ weight.T + bias via a 2-stage pipeline."""
         if not microbatches:
             return []
 
@@ -104,7 +97,7 @@ class PipelinedLinearExecutor:
         provider = get_default_provider()
         results = []
 
-        # Two-stage in-flight queues for Round 1 (Beaver opening) and Round 2 (EGK truncation):
+        # Two-stage queues for Round 1 (Beaver opening) and Round 2 (EGK):
         in_flight_r1 = []
         in_flight_r2 = []
 
@@ -347,13 +340,15 @@ def pipelined_linear(
     weight: Array,
     bias: Array | None = None,
 ) -> list[Array]:
-    """Evaluates x @ weight.T + bias across micro-batches with compute-communication overlap."""
+    """Evaluate x @ weight.T + bias across micro-batches with overlap."""
     return PipelinedLinearExecutor.execute(x_microbatches, weight, bias)
 
 
 class MicroBatchPipeline:
-    """High-level orchestrator that splits input batches into micro-batches and
-    evaluates modules or layer callables using a pipelined compute/communication schedule.
+    """Orchestrator splitting batches into micro-batches for pipelined runs.
+
+    Evaluates modules or layer callables using a pipelined compute/communication
+    schedule.
     """
 
     def __init__(self, num_microbatches: int = 2):
@@ -383,9 +378,10 @@ class MicroBatchPipeline:
     def run(
         self, module_fn: Callable[[Array], Array], x: Array, dim: int = 0
     ) -> Array:
-        """Executes `module_fn` over `x` with communication-computation overlap across
-        `num_microbatches` micro-batches in linear projections while keeping elementwise
-        nonlinearities batch-fused.
+        """Execute `module_fn` over `x` with communication-computation overlap.
+
+        Uses `num_microbatches` micro-batches in linear projections while
+        keeping elementwise nonlinearities batch-fused.
         """
         if self.num_microbatches == 1:
             return module_fn(x)
@@ -407,11 +403,13 @@ def benchmark_overlap(
     warmup: int = 2,
     repeat: int = 5,
 ) -> dict:
-    """Compares wall-clock time between synchronous and pipelined/overlapped execution.
-    `fn_sync` / `fn_pipelined` should return their outputs (Arrays, JAX arrays or nested
-    lists/tuples/dicts of them): every timed call waits for the device work producing them
-    (`block_until_ready`) before the clock is read, so asynchronously dispatched work cannot
-    fall outside the timed window. Returns sync_time_s, pipelined_time_s, speedup, time_saved_s.
+    """Compare wall-clock time between synchronous and pipelined execution.
+
+    `fn_sync` and `fn_pipelined` should return their outputs (Arrays, JAX
+    arrays, or nested lists/tuples/dicts of them): every timed call waits for
+    the device work producing them (`block_until_ready`) before the clock is
+    read, so asynchronously dispatched work cannot fall outside the timed
+    window. Returns sync_time_s, pipelined_time_s, speedup, and time_saved_s.
     """
     from prix.communicator.communicator import _block_until_ready
 

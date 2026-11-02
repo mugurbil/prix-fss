@@ -5,10 +5,13 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Loads one layer of a released Hugging Face checkpoint into the matching `modern.py` block and
-returns that layer's real input / output hidden states, computed by `transformers` on real data
-(a fixed English passage, or a COCO image for ViT). Requires `torch`, `transformers` and, for the
-gated Gemma checkpoints, a Hugging Face login with the license accepted.
+"""Load Hugging Face checkpoints into PriX models and compute reference states.
+
+Loads one layer of a released Hugging Face checkpoint into the matching
+`modern.py` block and returns that layer's real input / output hidden states,
+computed by `transformers` on real data (a fixed English passage, or a COCO
+image for ViT). Requires `torch`, `transformers` and, for the gated Gemma
+checkpoints, a Hugging Face login with the license accepted.
 
     from examples.llms.models.hf_weights import load_layer
     weights, x, y_ref, meta = load_layer("qwen3_06b", layer=6, seq_len=128)
@@ -37,30 +40,40 @@ BASE_CONFIGS = {
 GEMMA = ("gemma3_270m", "gemma2_2b")
 
 TEXT = (
-    "Secure multi-party computation lets several parties compute a function of their private inputs "
-    "without revealing those inputs to each other. In private inference, one party holds the weights of a "
-    "neural network and another holds the input, such as a medical record or a confidential document. "
-    "Transformers are hard to evaluate this way because of their nonlinear layers: softmax, layer "
-    "normalization and activation functions such as GELU and SiLU. Researchers have proposed polynomial "
-    "approximations, Fourier series, wavelet look-up tables and function secret sharing to make these "
-    "layers cheaper, each with a different balance of rounds, communication and accuracy. The river ran "
-    "past the old mill, and the children counted the boats until the sun went down behind the hills."
+    "Secure multi-party computation lets several parties compute a function "
+    "of their private inputs without revealing those inputs to each other. In "
+    "private inference, one party holds the weights of a neural network and "
+    "another holds the input, such as a medical record or a confidential "
+    "document. Transformers are hard to evaluate this way because of their "
+    "nonlinear layers: softmax, layer normalization and activation functions "
+    "such as GELU and SiLU. Researchers have proposed polynomial "
+    "approximations, Fourier series, wavelet look-up tables and function "
+    "secret sharing to make these layers cheaper, each with a different "
+    "balance of rounds, communication and accuracy. The river ran past the "
+    "old mill, and the children counted the boats until the sun went down "
+    "behind the hills."
 )
-IMAGE_URL = "http://images.cocodataset.org/val2017/000000039769.jpg"  # two cats; the standard HF docs example
+# Two cats; the standard HF docs example.
+IMAGE_URL = "http://images.cocodataset.org/val2017/000000039769.jpg"
 
-# Calibration inputs (audit 2027, finding #15). The norm prescale is a PUBLIC parameter, so it must be
-# derived from data disjoint from the private evaluation input: a different English passage (no sentence
-# shared with TEXT) and a different COCO val2017 image (a bear in the grass instead of two cats).
+# Calibration inputs (audit 2027, finding #15). The norm prescale is a PUBLIC
+# parameter, so it must be derived from data disjoint from the private
+# evaluation input: a different English passage (no sentence shared with TEXT)
+# and a different COCO val2017 image (a bear in the grass instead of two cats).
 CALIB_TEXT = (
-    "The committee met on a rainy Tuesday morning to review the annual budget of the public library. "
-    "Several members argued that the reading rooms needed new lighting and that the children's section "
-    "should stay open later in the evening. Others pointed out that the roof had leaked twice during the "
-    "winter and that repairs would have to come first. After a long discussion about priorities, costs and "
-    "volunteers, they agreed to ask the city council for a small increase and to hold a book sale in the "
-    "spring. A cold wind blew through the market square while the baker arranged fresh loaves in the window, "
-    "and a dog slept in the doorway of the closed bicycle shop across the street."
+    "The committee met on a rainy Tuesday morning to review the annual "
+    "budget of the public library. Several members argued that the reading "
+    "rooms needed new lighting and that the children's section should stay "
+    "open later in the evening. Others pointed out that the roof had leaked "
+    "twice during the winter and that repairs would have to come first. After "
+    "a long discussion about priorities, costs and volunteers, they agreed to "
+    "ask the city council for a small increase and to hold a book sale in "
+    "the spring. A cold wind blew through the market square while the baker "
+    "arranged fresh loaves in the window, and a dog slept in the doorway of "
+    "the closed bicycle shop across the street."
 )
-CALIB_IMAGE_URL = "http://images.cocodataset.org/val2017/000000000285.jpg"  # a brown bear; disjoint from IMAGE_URL
+# A brown bear; disjoint from IMAGE_URL.
+CALIB_IMAGE_URL = "http://images.cocodataset.org/val2017/000000000285.jpg"
 
 
 def _np(t):
@@ -89,11 +102,12 @@ def _text_tag(text):
 
 
 def load_layer(name, layer, seq_len=128, text=None, image_url=None):
-    """Returns (weights: dict path -> np.ndarray, x, y_ref, meta) for one layer of `name`.
+    """Return ``(weights, x, y_ref, meta)`` for one layer of ``name``.
 
-    `text` (decoders) / `image_url` (ViT) replace the default evaluation input TEXT / IMAGE_URL, e.g.
-    CALIB_TEXT / CALIB_IMAGE_URL to compute calibration activations disjoint from the evaluated ones.
-    `meta["input"]` records which input was used.
+    ``text`` (decoders) / ``image_url`` (ViT) replace the default evaluation
+    input ``TEXT`` / ``IMAGE_URL``, e.g. ``CALIB_TEXT`` / ``CALIB_IMAGE_URL``
+    to compute calibration activations disjoint from the evaluated ones.
+    ``meta["input"]`` records which input was used.
     """
     import torch
 
@@ -118,7 +132,8 @@ def load_layer(name, layer, seq_len=128, text=None, image_url=None):
                     io.BytesIO(urllib.request.urlopen(url, timeout=30).read())
                 ).convert("RGB")
                 source = url
-            except Exception:  # noqa: BLE001  (offline: fall back to a smooth synthetic image)
+            # Offline fallback: smooth synthetic image.
+            except Exception:  # noqa: BLE001
                 from PIL import Image
 
                 yy, xx = np.mgrid[0:224, 0:224]
@@ -264,7 +279,7 @@ def load_layer(name, layer, seq_len=128, text=None, image_url=None):
 
 
 def build_block(name, meta):
-    """The `modern.py` block for `name` with per-layer settings from `meta` (random weights)."""
+    """Build the ``modern.py`` block for ``name`` from ``meta`` settings."""
     if name == "vit_b16":
         return modern.ViTBlock(eps=meta["eps"])
     c = dataclasses.replace(
@@ -276,7 +291,7 @@ def build_block(name, meta):
 
 
 def set_weights(block, weights):
-    """Copies `weights` (dotted path -> array) into `block`, checking every shape."""
+    """Copy ``weights`` (dotted path -> array) into ``block``."""
     import jax.numpy as jnp
 
     for path, arr in weights.items():
@@ -287,13 +302,16 @@ def set_weights(block, weights):
         old = mod._parameters[pname]
         if tuple(old.shape) != tuple(arr.shape):
             raise ValueError(
-                f"{path}: checkpoint shape {arr.shape} != block shape {tuple(old.shape)}"
+                f"{path}: checkpoint shape {arr.shape} != "
+                f"block shape {tuple(old.shape)}"
             )
         mod.set_parameter(pname, jnp.asarray(arr, dtype=jnp.float32))
     return block
 
 
-# ----------------------------------------------------------------------------- Full-Model GLUE & ViT Classifiers
+# ---------------------------------------------------------------------------
+# Full-Model GLUE & ViT Classifiers
+# ---------------------------------------------------------------------------
 GLUE_MODELS = {
     "bert_tiny_sst2": ("M-FAC/bert-tiny-finetuned-sst2", "sst2", 2, None),
     "bert_base_sst2": ("textattack/bert-base-uncased-SST-2", "sst2", 2, None),
@@ -311,12 +329,13 @@ GLUE_DATASETS = {
     "mrpc": ("SetFit/mrpc", "validation.jsonl", ("text1", "text2")),
     "mnli": ("SetFit/mnli", "validation_matched.jsonl", ("text1", "text2")),
 }
-GLUE_TRAIN_FILE = "train.jsonl"  # same SetFit repos; used for norm-prescale calibration (finding #15)
+# Same SetFit repos; used for norm-prescale calibration (finding #15).
+GLUE_TRAIN_FILE = "train.jsonl"
 SAMPLE_MODES = ("head", "random", "stratified")
 
 
 def _stratified_counts(label_counts, n):
-    """Exact-n proportional allocation (largest remainder; ties broken by label order)."""
+    """Compute exact-n proportional allocation by largest remainder."""
     total = sum(label_counts.values())
     quotas = {k: n * c / total for k, c in label_counts.items()}
     counts = {k: min(int(q), label_counts[k]) for k, q in quotas.items()}
@@ -339,14 +358,19 @@ def _stratified_counts(label_counts, n):
 def sample_frame(
     df, max_samples=None, sample="head", seed=0, label_col="label"
 ):
-    """Deterministic subset of `df` (audit 2027, finding #8). Adds a `row` column with the original
-    row index (so shards and variants can be paired example by example).
-      head        first `max_samples` rows (the pre-2027 behaviour; NOT representative)
-      random      `df.sample(max_samples, random_state=seed)`
-      stratified  per-label proportional sample of exactly `max_samples` rows, each label drawn
-                  with `random_state=seed` (largest-remainder rounding)
-    random / stratified subsets are returned in original row order. `max_samples` None, 0 or >= len(df)
-    returns the whole split (for every mode).
+    """Select a deterministic subset of ``df`` (audit 2027, finding #8).
+
+    Adds a ``row`` column with the original row index (so shards and variants
+    can be paired example by example):
+      head        first ``max_samples`` rows (pre-2027 behaviour; NOT
+                  representative)
+      random      ``df.sample(max_samples, random_state=seed)``
+      stratified  per-label proportional sample of ``max_samples`` rows, each
+                  label drawn with ``random_state=seed`` (largest-remainder
+                  rounding)
+
+    Random and stratified subsets are returned in original row order.
+    ``max_samples`` None, 0, or >= ``len(df)`` returns the whole split.
     """
     if sample not in SAMPLE_MODES:
         raise ValueError(
@@ -377,7 +401,7 @@ def sample_frame(
 
 
 def sample_tag(n_total, max_samples=None, sample="head", seed=0):
-    """Short tag for file names / cache keys: 'full', 'n128head', 'n1000rand0', 'n1000strat0'."""
+    """Return short tag for file names / cache keys (e.g. 'n1000strat0')."""
     if not max_samples or max_samples >= n_total:
         return "full"
     return (
@@ -393,12 +417,13 @@ def sample_tag(n_total, max_samples=None, sample="head", seed=0):
 def load_glue_dataset(
     task, max_samples=None, sample="head", seed=0, split="validation"
 ):
-    """Loads a GLUE split for `task` ('sst2', 'mrpc', 'mnli') from the SetFit copies on the Hugging Face
-    Hub (`hf_hub_download` + `pandas`; downloaded on first use). `split` = "validation" (SST-2 dev,
-    MRPC validation, MNLI validation_matched) or "train". The subset is chosen by `sample_frame`
-    (`sample` = head | random | stratified, `seed`). The default "head" keeps the old behaviour for
-    existing callers; benchmarks/benchmark_glue.py defaults to "stratified". Returns (df, text_cols);
-    df has a `row` column with the index in the full split.
+    """Load a GLUE split for ``task`` ('sst2', 'mrpc', 'mnli') from SetFit.
+
+    Downloads via ``hf_hub_download`` + ``pandas`` on first use. ``split`` is
+    "validation" (SST-2 dev, MRPC validation, MNLI validation_matched) or
+    "train". The subset is chosen by ``sample_frame`` (``sample`` = head |
+    random | stratified, ``seed``). Returns ``(df, text_cols)`` where ``df``
+    has a ``row`` column with the index in the full split.
     """
     from huggingface_hub import hf_hub_download
     import pandas as pd
@@ -422,8 +447,9 @@ def load_glue_dataset(
 
 
 def load_bert_classifier(name_or_repo):
-    """Loads a fine-tuned Hugging Face `BertForSequenceClassification` checkpoint into
-    PriX's `BertForSequenceClassification`, returning `(prix_model, tokenizer, hf_model, meta)`.
+    """Load a fine-tuned HF ``BertForSequenceClassification`` into PriX.
+
+    Returns ``(prix_model, tokenizer, hf_model, meta)``.
     """
     import torch
     from transformers import AutoModelForSequenceClassification
@@ -483,12 +509,13 @@ def load_bert_classifier(name_or_repo):
 def load_vit_classifier(
     repo="google/vit-base-patch16-224", n_images=16, image_url=None
 ):
-    """Loads the full 12-layer Hugging Face `ViTForImageClassification` into `modern.ViTClassifier`,
-    returning `(prix_model, x_embeddings, ref_logits, ref_hidden_states, meta)`.
+    """Load 12-layer HF ``ViTForImageClassification`` into ``ViTClassifier``.
 
-    The `n_images` inputs are deterministic flips/crops of one COCO image (`image_url`, default
-    IMAGE_URL; pass CALIB_IMAGE_URL for disjoint calibration images). There are NO ground-truth
-    labels: any "accuracy" against argmax(ref_logits) is MPC-vs-plaintext agreement (finding #17).
+    Returns ``(prix_model, x_embeddings, ref_logits, ref_hidden_states, meta)``.
+    The ``n_images`` inputs are deterministic flips/crops of one COCO image
+    (``image_url``, default ``IMAGE_URL``; pass ``CALIB_IMAGE_URL`` for disjoint
+    calibration images). There are NO ground-truth labels: any "accuracy"
+    against ``argmax(ref_logits)`` is MPC-vs-plaintext agreement (finding #17).
     """
     from PIL import Image
     import torch
@@ -581,7 +608,8 @@ def load_vit_classifier(
                 ).astype(np.uint8)
             )
             source = "synthetic"
-        else:  # a different synthetic pattern so calibration images stay disjoint offline too
+        # Different synthetic pattern so calibration images stay disjoint.
+        else:
             base_img = Image.fromarray(
                 (
                     127
@@ -634,7 +662,9 @@ def load_vit_classifier(
     return prix_model, x_emb, ref_logits, ref_hs, meta
 
 
-# ----------------------------------------------------------------------------- MoE (DeepSeek-V3 family)
+# ---------------------------------------------------------------------------
+# MoE (DeepSeek-V3 family)
+# ---------------------------------------------------------------------------
 MOE_REPOS = {
     "moonlight_16b": "moonshotai/Moonlight-16B-A3B-Instruct",
     "kimi_k2": "moonshotai/Kimi-K2-Instruct",
@@ -648,7 +678,7 @@ def _moe_cfg(name):
 
 
 def _read_tensors(repo, keys, weight_map):
-    """Reads `keys` from the checkpoint shards (downloaded on demand), dequantizing FP8 blocks."""
+    """Read ``keys`` from checkpoint shards, dequantizing FP8 blocks."""
     from huggingface_hub import hf_hub_download
     from safetensors import safe_open
     import torch
@@ -675,7 +705,7 @@ def _read_tensors(repo, keys, weight_map):
 
 
 def _hf_layer(hc, layer, sd, prefix):
-    """A transformers DeepseekV3DecoderLayer loaded from per-expert checkpoint tensors."""
+    """Build a ``DeepseekV3DecoderLayer`` from per-expert checkpoint tensors."""
     import torch
     from transformers.models.deepseek_v3.modeling_deepseek_v3 import (
         DeepseekV3DecoderLayer,
@@ -700,7 +730,7 @@ def _hf_layer(hc, layer, sd, prefix):
             sd[f"{prefix}mlp.experts.{e}.down_proj.weight"] for e in range(E)
         ]
         own["mlp.experts.gate_up_proj"] = torch.stack(
-            [torch.cat([g, u], 0) for g, u in zip(gate, up)]
+            [torch.cat([g, u], 0) for g, u in zip(gate, up, strict=True)]
         )
         own["mlp.experts.down_proj"] = torch.stack(down)
     own = {
@@ -717,13 +747,17 @@ def _hf_layer(hc, layer, sd, prefix):
 
 
 def load_moe_layer(name, layer, seq_len=32, text=None):
-    """(weights: MoEBlock path -> np.ndarray, x, y_ref, meta) for layer `layer` of a DeepSeek-V3-family
-    checkpoint (Moonlight, Kimi K2). Only the shards with the embeddings and layers 0..layer are
-    downloaded; the input hidden state is computed by running the embeddings and the earlier layers
-    with transformers' DeepseekV3DecoderLayer on the same English passage as the other models
-    (or on `text`, e.g. CALIB_TEXT). `meta` records the model depth: `n_layers_total` (checkpoint
-    num_hidden_layers, e.g. 27 for Moonlight), `n_dense_layers` (first_k_dense_replace) and
-    `n_moe_layers` (= total - dense for moe_layer_freq 1, e.g. 26 for Moonlight).
+    """Load one DeepSeek-V3-family MoE layer and compute reference states.
+
+    Returns ``(weights, x, y_ref, meta)`` for ``layer`` of ``name`` (Moonlight,
+    Kimi K2). Only the shards with the embeddings and layers ``0..layer`` are
+    downloaded; the input hidden state is computed by running the embeddings
+    and earlier layers with transformers' ``DeepseekV3DecoderLayer`` on the
+    same English passage as the other models (or on ``text``, e.g.
+    ``CALIB_TEXT``). ``meta`` records the model depth: ``n_layers_total``
+    (checkpoint ``num_hidden_layers``, e.g. 27 for Moonlight),
+    ``n_dense_layers`` (``first_k_dense_replace``), and ``n_moe_layers``
+    (``total - dense`` for ``moe_layer_freq == 1``, e.g. 26 for Moonlight).
     """
     import json
 

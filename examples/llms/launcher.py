@@ -1,47 +1,61 @@
 #!/usr/bin/env python3
 
-"""python examples/llms/launcher.py --world_size 2 --tensor_size 1,10 --multiprocess --model BertTiny"""
+r"""Launch PriX LLM inference benchmarks.
+
+Example:
+  python examples/llms/launcher.py \
+      --world_size 2 --tensor_size 1,10 --multiprocess --model BertTiny
+"""
 
 import argparse
 import logging
 import os
 import sys
 
-# Allow `python examples/llms/launcher.py` from any working directory (the `examples` package lives at the repo root).
+# Allow `python examples/llms/launcher.py` from any working directory
+# (the `examples` package lives at the repo root).
 _REPO_ROOT = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "..")
 )
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-import prix
-from prix.config import cfg
-from prix.launcher import MultiProcessLauncher
+import prix  # noqa: E402
+from prix.config import cfg  # noqa: E402
+from prix.launcher import MultiProcessLauncher  # noqa: E402
 
 
 def get_args():
+    """Parse CLI arguments for the LLM benchmark launcher."""
+
     def tuple_type(s):
         try:
             elements = tuple(map(int, s.split(",")))
             return elements
-        except ValueError:
+        except ValueError as exc:
             raise argparse.ArgumentTypeError(
                 "Tuple format must be integers separated by commas"
-            )
+            ) from exc
 
     parser = argparse.ArgumentParser(description="PriX LLM Inference")
     parser.add_argument(
         "--world_size",
         type=int,
         default=2,
-        help="The number of parties to launch. Each party acts as its own process",
+        help=(
+            "The number of parties to launch. "
+            "Each party acts as its own process"
+        ),
     )
     parser.add_argument(
         "--evaluator_size",
         "-es",
         type=int,
         default=0,
-        help="The number of eval parties to launch. Each party acts as its own process",
+        help=(
+            "The number of eval parties to launch. "
+            "Each party acts as its own process"
+        ),
     )
     parser.add_argument(
         "--approximations",
@@ -54,7 +68,10 @@ def get_args():
         "--tensor_size",
         type=tuple_type,
         default=(10, 10),
-        help="The size of the tensors as a tuple of integers separated by commas (e.g., '100,100,50')",
+        help=(
+            "The size of the tensors as a tuple of integers separated by "
+            "commas (e.g., '100,100,50')"
+        ),
     )
     parser.add_argument(
         "--multiprocess",
@@ -101,7 +118,7 @@ def get_args():
         "--model",
         choices=models,
         required=True,
-        help=f"Choose a model to run from the following options: {models}",
+        help=f"Choose a model to run from: {models}",
     )
     parser.add_argument(
         "--device",
@@ -116,13 +133,17 @@ def get_args():
         required=False,
         default=False,
         action="store_true",
-        help="use different gpu for each party. Will override --device if selected",
+        help=(
+            "use different gpu for each party. "
+            "Will override --device if selected"
+        ),
     )
     args = parser.parse_args()
     return args
 
 
 def get_config(args):
+    """Select the PriX YAML config path based on CLI flags."""
     cfg_file = prix.cfg.get_default_config_path()
     if args.approximations:
         logging.info("Using Approximation Config")
@@ -154,6 +175,7 @@ def _run_experiment(args):
 
 
 def main():
+    """Parse CLI arguments and run LLM inference in single or multi-process."""
     args = get_args()
     cfg_file = get_config(args)
     prix.cfg.load_config(cfg_file)

@@ -10,14 +10,12 @@ import jax.numpy as jnp
 import numpy as np
 
 import prix
-import prix.circuit as circuit
 from prix.config import cfg
 from prix.encoder import DATATYPE
 from prix.encoder import FixedPointEncoder
 from prix.launcher import MultiProcessLauncher
 from prix.random import PRNGGenerator
 from prix.random import chebyshev_series
-from prix.random import count_wraps
 from prix.random import generate_kbit_random_tensor
 from prix.random import generate_permutation
 from prix.random import generate_random_ring_element
@@ -626,9 +624,10 @@ class TestPrix(unittest.TestCase):
         _run_mpc(_worker_shaft_and_poly, cfg_file=shaft_cfg)
 
     def test_11_launch_after_jax_initialized(self):
-        # Regression test: forking after the parent's XLA runtime has done real work can
-        # deadlock the children. 'auto' must detect this and fall back to 'spawn', and the
-        # spawn path must support closures and propagate the parent's config.
+        # Regression test: forking after the parent's XLA runtime has done real
+        # work can deadlock the children. 'auto' must detect this and fall back
+        # to 'spawn', and the spawn path must support closures and propagate
+        # the parent's config.
         from prix.launcher import _resolve_start_method
 
         x = jnp.ones((512, 512), dtype=jnp.float32)
@@ -668,7 +667,7 @@ class TestPrix(unittest.TestCase):
         )
         prix.set_mode("default")
 
-        # Compare against NumPy/erf reference without initializing JAX in the parent process
+        # Compare against NumPy/erf reference without initializing JAX here.
         def _np_gelu(x):
             x = np.asarray(x, dtype=np.float64)
             return 0.5 * x * (1.0 + np.vectorize(math.erf)(x / math.sqrt(2.0)))

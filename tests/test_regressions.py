@@ -17,7 +17,7 @@ import prix.nn as nn
 
 
 def _large_return():
-    # ~800 KB result: used to deadlock the launcher (result queue read only after join).
+    # ~800 KB result: used to deadlock the launcher (queue read after join).
     return prix.array(np.ones(200_000, np.float32)).reconstruct()
 
 
@@ -36,7 +36,7 @@ def _matmul_1d():
             (a @ prix.array(b)).reconstruct()
         )  # public @ private
         out[name] = (priv, pub_r, pub_l, a @ b)
-    # NumPy array on the left of +, -, * must defer to PriX's reflected operators.
+    # NumPy array on left of +, -, * must defer to PriX reflected operators.
     for name, fn in {
         "radd": lambda a, b: a + b,
         "rsub": lambda a, b: a - b,
@@ -76,7 +76,7 @@ def _ttp_trig_and_perm():
     t, u, v = provider.generate_trig_triple((32,), 8.0, 8)
     t_raw = np.asarray(prix.comm.get().all_reduce(t.share))
     assert np.all((t_raw >= 0) & (t_raw < (1 << 61)))
-    # Verify permutation comes from the joint MPC generator and matches across parties
+    # Verify permutation comes from joint MPC generator and matches parties.
     perm, inv_perm = provider.generate_permutation((16,))
     p_np = np.asarray(perm)
     ip_np = np.asarray(inv_perm)
@@ -176,7 +176,7 @@ def _split_nexp_and_dynamic_lut():
         {"functions.exp.method": "split", "functions.exp.all_neg": True}
     ):
         split_out = np.asarray(x.exp().reconstruct())
-    # Verify changing lut_max_bits dynamically via temp_override updates the LUT without manual cache clearing
+    # Verify changing lut_max_bits via temp_override updates LUT automatically.
     g_np = np.array([-5.0, 5.0], dtype=np.float32)
     g = prix.array(g_np, src=0)
     with prix.cfg.temp_override({"functions.gelu.lut_max_bits": 2}):
@@ -442,7 +442,7 @@ class TestRegressions(unittest.TestCase):
                 res["sigmoid"], sig_ref, atol=atol, err_msg=f"{mode}:sigmoid"
             )
             # sigma: SIGMA-faithful left-sampled 0th-order tables: the error is
-            # up to slope x bin width (~0.10 for tanh, ~0.11 for erf near 0), not a bin-mean error.
+            # up to slope * bin width (~0.10 tanh, ~0.11 erf), not bin-mean err.
             zeroth_atol = 0.12 if mode == "sigma_ext" else atol
             np.testing.assert_allclose(
                 res["tanh"], tanh_ref, atol=zeroth_atol, err_msg=f"{mode}:tanh"
@@ -457,7 +457,7 @@ class TestRegressions(unittest.TestCase):
                 res["layernorm"], ln_ref, atol=atol, err_msg=f"{mode}:layernorm"
             )
 
-            # Range invariants: softmax in [0, 1] and rows sum to ~1; sigmoid in [0, 1]; tanh/erf in [-1, 1]
+            # Range invariants: softmax in [0, 1] (sum ~1); sigmoid in [0, 1].
             self.assertTrue(
                 np.all((res["softmax"] >= -0.02) & (res["softmax"] <= 1.02)),
                 mode,
@@ -536,8 +536,8 @@ class TestRegressions(unittest.TestCase):
         np.testing.assert_allclose(neg_out, np.minimum(x_np, 0.0), atol=1e-4)
 
         emb_bytes, emb_got, emb_plain = res["emb"]
-        # Static-weight linear triple: only 4 indices (32B) + 4*64 one-hot (2048B) opened, not 64*16 table (8192B).
-        # A real dealer (TTP) additionally opens the masked table W - b once per model (setup, 8192B).
+        # Static-weight triple: 4 indices (32B) + 4*64 one-hot (2048B) opened.
+        # A real dealer (TTP) also opens masked W - b once at setup (8192B).
         self.assertEqual(
             emb_bytes,
             4 * 8 + 4 * 64 * 8 + (64 * 16 * 8 if prov == "TTP" else 0),
@@ -589,8 +589,8 @@ class TestRegressions(unittest.TestCase):
         from prix.random import _przs_jit
         from prix.random import _sm64_raw
 
-        # Verify CPU (next_uint64) and device (next_offset + _sm64_raw / _przs_jit) streams
-        # match bit-for-bit across both SplitMix64 and SipHash-2-4, including MSB-set seeds.
+        # Verify CPU (next_uint64) and device (next_offset) streams match
+        # bit-for-bit across SplitMix64 and SipHash-2-4, including MSB seeds.
         seed_a = 0xFEDCBA9876543210
         seed_b = 0x89ABCDEF01234567
         shape = (7, 13)
@@ -751,7 +751,7 @@ slow = unittest.skipIf(
 
 @slow
 class TestChaChaPRG(unittest.TestCase):
-    """128-bit-seed ChaCha PRG for DPF/DCF trees (`cfg.mpc.fss_prg = "chacha"`)."""
+    """128-bit-seed ChaCha PRG for DPF/DCF trees (`cfg.mpc.fss_prg`)."""
 
     def test_chacha_matches_splitmix_protocols(self):
         from scipy.special import erf
@@ -760,7 +760,7 @@ class TestChaChaPRG(unittest.TestCase):
             "default",
             "wave",
         ):  # SIGMA-TR + DPF LUT; Grotto DPF + arithmetic DCF
-            # Baseline: SplitMix64 (insecure, explicit) under the simulated dealer, whose key accounting
+            # Baseline: SplitMix64 (insecure, explicit) under simulated dealer.
             # gives the lambda = 128 key size.
             base = _run_preset(
                 _prg_checks,
@@ -773,8 +773,8 @@ class TestChaChaPRG(unittest.TestCase):
             )
             self.assertEqual(base["lanes"], 1)
             for prov in ("TFP", "TTP"):
-                # ChaCha kernels compile and run much slower than SplitMix64; the shared GitHub
-                # runners need more than the default 300 s (the whole test takes about 100 s on a workstation).
+                # ChaCha kernels compile/run slower than SplitMix64; shared
+                # GitHub runners need > 300 s (~100 s on a workstation).
                 res = _run_preset(
                     _prg_checks,
                     mode,
@@ -813,21 +813,21 @@ class TestChaChaPRG(unittest.TestCase):
                     tag,
                 )
                 if prov == "TFP":
-                    # With 128-bit seeds the produced key IS the lambda = 128 key.
+                    # With 128-bit seeds the produced key IS the lambda=128 key.
                     self.assertEqual(res["key"][0], res["key"][1], tag)
                     self.assertEqual(res["key"][1], base["key"][1], tag)
 
 
-# ----------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Default preset (SIGMA Truncate-Reduce indexing, range-robust softmax /
-# LayerNorm, per-window LUT tables, preprocessing accounting, effective comparison bit-width).
-# ----------------------------------------------------------------------------------------------
+# LayerNorm, per-window LUTs, preprocessing accounting, comparison bit-width).
+# ------------------------------------------------------------------------------
 
 
 def _run_preset(fn, mode, overrides, timeout=300, **run_kwargs):
     """Runs `fn` on 2 parties with preset `mode` plus `overrides`.
 
-    `prix.run(..., mode=...)` reloads the preset and would discard `cfg.temp_override`
+    `prix.run(..., mode=...)` reloads preset and discards `cfg.temp_override`
     settings, so the preset is loaded first and the overrides applied on top.
     """
     with prix.cfg.temp_override({}):
@@ -849,7 +849,7 @@ def _default_preset_checks():
     c.set_verbosity(True)
     out = {}
 
-    # (a) Tail-safe GeLU (ReLU - LUT(|x|), SIGMA-TR indexing): 6 rounds, 72.25 B/elem, deterministic.
+    # (a) Tail-safe GeLU (ReLU - LUT(|x|), SIGMA-TR): 6 rounds, 72.25 B/elem.
     x_np = np.linspace(-3.5, 3.5, 256, dtype=np.float32)
     x = prix.array(x_np, src=0)
     c.reset_communication_stats()
@@ -862,14 +862,14 @@ def _default_preset_checks():
         get_preproc_stats()["bytes_l128"],
     )
     out["x_np"] = x_np
-    # Tails outside the table domain [-8, 8): real ViT FFN inputs reach |x| ~ 46.
+    # Tails outside [-8, 8): real ViT FFN inputs reach |x| ~ 46.
     out["gelu_tails"] = np.asarray(
         prix.array(np.array([-50.0, -9.0, 9.0, 46.0], dtype=np.float32), src=0)
         .gelu()
         .reconstruct()
     )
 
-    # (b) Softmax with a 128-long row whose denominator is far above the old 64 limit.
+    # (b) Softmax with a 128-long row (denominator above old 64 limit).
     rng = np.random.RandomState(0)
     s_np = (rng.randn(4, 128) * 0.05).astype(np.float32)
     out["softmax_in"] = s_np
@@ -886,7 +886,7 @@ def _default_preset_checks():
     out["inv_sqrt"] = (int(c.comm_rounds), np.asarray(inv.reconstruct()))
     out["inv_sqrt_in"] = v_np
 
-    # (d) Per-window table stack == separate calls (up to last-ULP rounding of the random masks).
+    # (d) Per-window table stack == separate calls (up to last-ULP rounding).
     from prix import fss
     from prix.luts import LookupTables
 
@@ -942,8 +942,8 @@ class TestDefaultPreset(unittest.TestCase):
                 _default_preset_checks, "default", {"mpc.provider": prov}
             )
 
-            # (a) Tail-safe SIGMA-TR indexed spline GeLU: 7 rounds, 80.25 B/elem, 32-knot accuracy (the
-            #     exact final >> j of the LUT, encoder.lut_shift = exact, adds 1 round and 8 B/elem).
+            # (a) Tail-safe SIGMA-TR spline GeLU: 7 rounds, 80.25 B/elem,
+            #     32-knot accuracy (exact >> j of LUT adds 1 round, 8 B/elem).
             rounds, nbytes, gelu, key_bytes = res["gelu"]
             x64 = res["x_np"].astype(np.float64)
             gelu_ref = 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0)))
@@ -962,7 +962,7 @@ class TestDefaultPreset(unittest.TestCase):
                 )  # accounting active under the simulated dealer
                 ref_tfp = gelu
             else:
-                # TTP must run the same protocol as TFP (keys now come from the dealer process).
+                # TTP must run the same protocol as TFP (keys from dealer).
                 np.testing.assert_allclose(
                     gelu, ref_tfp, atol=2e-4, err_msg="TTP vs TFP"
                 )
@@ -980,7 +980,7 @@ class TestDefaultPreset(unittest.TestCase):
                 res["softmax"].sum(-1), 1.0, atol=5e-3, err_msg=prov
             )
 
-            # (c) inv_sqrt over [0.005, 60000] within 3e-3 relative error (+2 ULP), 7 rounds (exact LUT shift).
+            # (c) inv_sqrt over [0.005, 60000] within 3e-3 rel err, 7 rounds.
             inv_rounds, inv = res["inv_sqrt"]
             v = res["inv_sqrt_in"].astype(np.float64)
             self.assertEqual(inv_rounds, 7, prov)
@@ -1000,8 +1000,8 @@ class TestDefaultPreset(unittest.TestCase):
             )
 
     def test_sigma_key_size_matches_paper(self):
-        # SIGMA (PoPETs 2024) Table 2 reports a 1.43 KB GeLU key at lambda = 128.
-        # Key accounting runs under the simulated dealer (a real dealer sends the same keys).
+        # SIGMA (PoPETs 2024) Table 2 reports a 1.43 KB GeLU key at lambda=128.
+        # Key accounting runs under TFP (a real dealer sends the same keys).
         key_per_elem = _run_preset(
             _sigma_key_size_check,
             "sigma_ext",
@@ -1102,8 +1102,8 @@ def _modern_block_checks():
 
 class TestPrecisionAndModels(unittest.TestCase):
     def test_precision0_times_fraction_and_sigma_exp_range(self):
-        # A precision-0 (bit) array times a public fraction used to round the fraction
-        # (0.99998 -> 1), which made SIGMA's split exp return exp(0) = 1 for x < -16.
+        # A precision-0 (bit) array times a public fraction used to round it
+        # (0.99998 -> 1), making split exp return exp(0) = 1 for x < -16.
         for mode in ("sigma_ext", "default"):
             res = _run_preset(_fraction_and_exp_range_checks, mode, {})
             np.testing.assert_allclose(
@@ -1139,7 +1139,7 @@ def _prescale_checks():
         rng.normal(0, 1, (4, 64)) * np.array([[0.01], [1.0], [300.0], [3000.0]])
     ).astype(np.float32)
     x[3, 0] = (
-        40000.0  # a Gemma-3-sized massive activation: (x * 2^16)^2 exceeds the 2^61 TruncPr bound
+        40000.0  # massive activation: (x * 2^16)^2 exceeds 2^61 TruncPr bound
     )
     out = {"x": x}
     for name, mod in (
@@ -1168,7 +1168,7 @@ class TestNormPrescale(unittest.TestCase):
             rows = slice(
                 1, 4
             )  # row 0 (std 0.01) is below the inv_sqrt range by design
-            # One module-wide s trades precision on small rows for range on large ones: at s = 5 the
+            # One module-wide s trades precision on small rows for range:
             # std-1 row keeps ~11 fractional bits, i.e. a few percent error.
             np.testing.assert_allclose(
                 got[rows], ref[rows], atol=6e-2, err_msg=name
@@ -1188,7 +1188,7 @@ def _sigma_ars_values():
 
 
 class TestSigmaARS(unittest.TestCase):
-    """`sigma` preset: products use SIGMA's faithful ARS (exact floor), not probabilistic TruncPr."""
+    """`sigma` preset: products use SIGMA's faithful ARS, not TruncPr."""
 
     def test_sigma_products_are_exact_floor(self):
         for prov in ("TFP", "TTP"):
@@ -1202,7 +1202,7 @@ class TestSigmaARS(unittest.TestCase):
 
 
 def _chacha_party():
-    # Run JAX in a party process: initializing JAX in the test runner breaks fork-based tests.
+    # Run JAX in a party process: initializing JAX here breaks fork tests.
     import jax.numpy as jnp
 
     from prix.fss import _chacha_core
@@ -1256,7 +1256,7 @@ def _three_party_small_divisors():
 
 class TestThreePartyTruncation(unittest.TestCase):
     def test_divide_by_small_public_ints(self):
-        """3-party truncation by y <= 2 overflowed the 2^64 / y correction factor (OverflowError)."""
+        """3-party truncation by y <= 2 overflowed 2^64 / y (OverflowError)."""
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("crypten")
             r = prix.run(_three_party_small_divisors, world_size=3, timeout=300)
@@ -1280,7 +1280,7 @@ def _causal_softmax_crypten():
 
 class TestCausalMask(unittest.TestCase):
     def test_masked_softmax_in_crypten_mode(self):
-        """The causal mask value -1024 made CrypTen's limit exp blow up (outputs ~1e9)."""
+        """Causal mask -1024 made CrypTen's limit exp blow up (~1e9)."""
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("crypten")
             y, s = prix.run(_causal_softmax_crypten, world_size=2, timeout=300)
@@ -1289,9 +1289,9 @@ class TestCausalMask(unittest.TestCase):
         np.testing.assert_allclose(y, e / e.sum(-1, keepdims=True), atol=0.02)
 
 
-# ----------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # Semantic checks (constants / ranges that were wrong in some modes)
-# ----------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 
 
 def _ranges_party():
@@ -1411,7 +1411,10 @@ def _from_jax_mask_party():
     w = np.random.default_rng(3).uniform(-1, 1, size=(6, 6)).astype(np.float32)
     ref = np.asarray(attn(w, jnp.asarray(x)))
     y = prix.nn.from_jax(attn, w, x).encrypt(src=0)(prix.array(x, src=1))
-    flat = lambda p, v: jax.nn.softmax(v)
+
+    def flat(p, v):
+        return jax.nn.softmax(v)
+
     z = np.zeros((1, 128), np.float32)
     y2 = prix.nn.from_jax(flat, np.zeros(1, np.float32), z).encrypt(src=0)(
         prix.array(z, src=1)
@@ -1495,7 +1498,7 @@ class TestMiscFixes(unittest.TestCase):
         self.assertAlmostEqual(std, 1.0, delta=0.05)
 
     def test_gelu_gradient_tails_default(self):
-        # default's GeLU has exact tails, and its gradient must too (CrypTen's Taylor erf
+        # default's GeLU has exact tails, and its gradient must too (CrypTen's
         # diverges beyond |x| ~ 2, in the forward pass as well, as documented)
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("default")
@@ -1539,8 +1542,8 @@ def _ext_ln_party():
 
 class TestRangeExtendedLayerNormOneHot(unittest.TestCase):
     def test_bior_scaled_inv_sqrt_with_one_hot_luts(self):
-        """Range-extended inv_sqrt in non-FSS modes passed a (K, 2, size) table stack to the one-hot
-        LUT, which takes one table (TypeError in the real-weight attribution runs)."""
+        """Range-extended inv_sqrt in non-FSS modes passed a (K, 2, size) table
+        stack to the one-hot LUT, which takes one table (TypeError)."""
         for mode in ("crypten", "curl_ext"):
             self.assertLess(
                 prix.run(_ext_ln_party, world_size=2, mode=mode, timeout=300),

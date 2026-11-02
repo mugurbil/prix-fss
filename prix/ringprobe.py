@@ -7,44 +7,52 @@
 
 """Ring-width probe (study instrumentation, off by default).
 
-PriX computes over Z_{2^64}. To decide whether a smaller ring Z_{2^k} (e.g. k = 32) would be
-correct for a workload, it suffices to know the magnitude of every value at the points where a
-k-bit ring would first break:
+PriX computes over Z_{2^64}. To decide whether a smaller ring Z_{2^k}
+(e.g. k = 32) would be correct for a workload, it suffices to know the
+magnitude of every value at the points where a k-bit ring would first break:
 
-  - ``trunc_egk``   inputs to [EGK+20] TruncPr, which needs |x| < 2^(l-1) with l <= k - 2;
-  - ``trunc_local`` inputs to local (SecureML-style) share division, which fails with
-                    probability |x| / 2^k per element for uniformly random 2-party shares
-                    (``expected_fail_k*`` keeps the conservative SecureML/paper-style bound
-                    |x| / 2^(k-1); ``expected_fail_exact_k*`` is the exact rate);
-  - ``cmp``         inputs to secure comparisons (DCF/DPF or carry-lookahead), which need
-                    |x| < 2^(k-2) for the sign to be meaningful;
-  - ``sigma_tr``    inputs to SIGMA's faithful Truncate-Reduce, which need |x| < 2^(k-1).
+  - ``trunc_egk``   inputs to [EGK+20] TruncPr, which needs |x| < 2^(l-1)
+                    with l <= k - 2;
+  - ``trunc_local`` inputs to local (SecureML-style) share division, which
+                    fails with probability |x| / 2^k per element for uniformly
+                    random 2-party shares (``expected_fail_k*`` keeps the
+                    conservative SecureML/paper-style bound |x| / 2^(k-1);
+                    ``expected_fail_exact_k*`` is the exact rate);
+  - ``cmp``         inputs to secure comparisons (DCF/DPF or carry-lookahead),
+                    which need |x| < 2^(k-2) for the sign to be meaningful;
+  - ``sigma_tr``    inputs to SIGMA's faithful Truncate-Reduce, which need
+                    |x| < 2^(k-1).
 
-With ``PRIX_RING_PROBE=1`` (or :func:`enable`) every such value is reconstructed (an extra
-opening, so timings and round counts are NOT meaningful in this mode) and summarised per site.
-Nothing else changes: results are bit-identical to an unprobed run. The candidate ring widths
-come from ``PRIX_RING_BITS`` (comma list, default ``"32"``; 64 evaluates the actual ring).
+With ``PRIX_RING_PROBE=1`` (or :func:`enable`) every such value is
+reconstructed (an extra opening, so timings and round counts are NOT
+meaningful in this mode) and summarised per site. Nothing else changes: results
+are bit-identical to an unprobed run. The candidate ring widths come from
+``PRIX_RING_BITS`` (comma list, default ``"32"``; 64 evaluates the actual ring).
 
 Empirical truncation detector
 -----------------------------
-:func:`record_trunc_outcome` is called right AFTER a truncation with the input shares ``x`` and
-the output shares ``y``. It reconstructs both (two extra openings, probe mode only) and counts
-the elements whose result is wrong, i.e. ``|y - x/d| >= TRUNC_TOL`` (d = divisor, 2^m for a
-shift). Every correct truncation path in PriX has ``|y - x/d| < 2``: local share division is
-off by < 1 per share (2 shares, truncation toward zero or floor), EGK TruncPr is floor(x/2^m)
-+ {0, 1} and SIGMA's ARS is the exact floor. A wrap-around instead is off by ~2^64/d (>= 2^2
-for every d <= 2^62), so ``TRUNC_TOL = 2`` separates the two cases exactly; ±1-ulp errors are
-by design of probabilistic truncation and are not failures. It also accumulates the PREDICTED
-failure count so a driver can compare observation with theory:
+:func:`record_trunc_outcome` is called right AFTER a truncation with the input
+shares ``x`` and the output shares ``y``. It reconstructs both (two extra
+openings, probe mode only) and counts the elements whose result is wrong, i.e.
+``|y - x/d| >= TRUNC_TOL`` (d = divisor, 2^m for a shift). Every correct
+truncation path in PriX has ``|y - x/d| < 2``: local share division is off by
+< 1 per share (2 shares, truncation toward zero or floor), EGK TruncPr is
+floor(x/2^m) + {0, 1} and SIGMA's ARS is the exact floor. A wrap-around
+instead is off by ~2^64/d (>= 2^2 for every d <= 2^62), so ``TRUNC_TOL = 2``
+separates the two cases exactly; ±1-ulp errors are by design of probabilistic
+truncation and are not failures. It also accumulates the PREDICTED failure
+count so a driver can compare observation with theory:
 
-  - local tags (``trunc_local*``, ``trunc_lut*``): p_i = |x_i| / 2^64 for d > 1 (exact for
-    uniform shares; 0 for d = 1), the 2x bound |x_i| / 2^63 and the paper's model
-    2^(bitlen|x_i| + 1 - 64) (``prix.tex`` l.632/745). Per candidate width k: the same with
-    2^k (simulated-ring predictions, NOT observations).
-  - EGK-type tags (``trunc_egk*``, ``trunc_sigma*``): never fails for x in [-2^(l-1), 2^(l-1))
-    (l = 62 for PriX's TruncPr, 63 for SIGMA's ARS with a 2^62 gap); outside, fails w.p.
-    clip((|x| - 2^(l-1)) / 2^l, 0, 1) (:func:`egk_fail_prob`). ``range_viol`` counts the
-    elements outside the range (= ``pred_fail_bound``). Per k: l_k = l - (64 - k).
+  - local tags (``trunc_local*``, ``trunc_lut*``): p_i = |x_i| / 2^64 for
+    d > 1 (exact for uniform shares; 0 for d = 1), the 2x bound |x_i| / 2^63
+    and the paper's model 2^(bitlen|x_i| + 1 - 64) (``prix.tex`` l.632/745).
+    Per candidate width k: the same with 2^k (simulated-ring predictions, NOT
+    observations).
+  - EGK-type tags (``trunc_egk*``, ``trunc_sigma*``): never fails for x in
+    [-2^(l-1), 2^(l-1)) (l = 62 for PriX's TruncPr, 63 for SIGMA's ARS with a
+    2^62 gap); outside, fails w.p. clip((|x| - 2^(l-1)) / 2^l, 0, 1)
+    (:func:`egk_fail_prob`). ``range_viol`` counts the elements outside the
+    range (= ``pred_fail_bound``). Per k: l_k = l - (64 - k).
 """
 
 import math
@@ -54,7 +62,7 @@ import numpy as np
 
 
 def parse_ring_bits(spec):
-    """'32,64' -> (32, 64): sorted, de-duplicated candidate ring widths in [2, 64]."""
+    """Parses `'32,64'` into sorted, unique ring widths in `[2, 64]`."""
     if spec is None or str(spec).strip() == "":
         spec = "32"
     bits = sorted(
@@ -71,9 +79,12 @@ RING_BITS = parse_ring_bits(
     os.environ.get("PRIX_RING_BITS", "32")
 )  # candidate ring widths to evaluate
 ACTUAL_RING_BITS = 64
-TRUNC_TOL = 2.0  # |y - x/d| >= TRUNC_TOL counts as a truncation failure (see module docstring)
-EGK_L = 62  # the l of every TruncPr call in prix/ (array.py, approximations.py, pipeline.py)
-SIGMA_ARS_L = 63  # SIGMA ARS gap 2^62: x + 2^62 in [0, 2^63)  <=>  the EGK condition with l = 63
+# |y - x/d| >= TRUNC_TOL counts as a truncation failure (see module docstring).
+TRUNC_TOL = 2.0
+# The l of every TruncPr call in prix/ (array, approximations, pipeline).
+EGK_L = 62
+# SIGMA ARS gap 2^62: x + 2^62 in [0, 2^63) <=> EGK condition with l = 63.
+SIGMA_ARS_L = 63
 
 _STATS = {}
 _TRUNC = {}
@@ -84,20 +95,22 @@ _SEQ = {
 }  # call order across tags (cascade attribution)
 
 
-TAG_SUFFIX = ""  # appended to the truncation-outcome tags of the built-in hooks (stress buckets)
+# Appended to truncation-outcome tags of built-in hooks (stress buckets).
+TAG_SUFFIX = ""
 
 
 def enabled():
+    """Returns whether the ring-width probe is currently enabled."""
     return ENABLED
 
 
 def trunc_tag(name):
-    """`name` + TAG_SUFFIX: the tag the built-in truncation hooks record under."""
+    """Returns `name + TAG_SUFFIX` for built-in truncation hooks."""
     return name + TAG_SUFFIX
 
 
 def enable(on=True, ring_bits=None):
-    """Turns the probe on/off at runtime (array.py/pipeline.py read `ringprobe.ENABLED` per call)."""
+    """Enables or disables the ring-width probe at runtime."""
     global ENABLED, RING_BITS
     ENABLED = bool(on)
     if ring_bits is not None:
@@ -109,17 +122,19 @@ def enable(on=True, ring_bits=None):
 
 
 def reset():
+    """Resets all accumulated magnitude and truncation statistics."""
     _STATS.clear()
     reset_trunc()
 
 
 def reset_trunc():
+    """Resets accumulated empirical truncation-outcome statistics."""
     _TRUNC.clear()
     _SEQ.update(calls=0, max_abs_x_before=0.0, first=None)
 
 
 def stats():
-    """Per-site summary: element count, max |x| (log2), and per-k violation counts."""
+    """Returns per-site element counts, max log2(|x|), and violation counts."""
     out = {}
     for tag, s in _STATS.items():
         d = {
@@ -137,15 +152,25 @@ def stats():
     return out
 
 
-def _threshold(tag, k, l=None):
-    """|x| at or above which a k-bit ring is incorrect for this site.
+def _threshold(tag, k, l_bits=None, **kwargs):
+    """Computes `|x|` at or above which a k-bit ring is incorrect for `tag`.
 
-    For TruncPr the default is l = k - 2 (threshold 2^(k-3); 2^61 at k = 64, matching the l = 62
-    used throughout prix/). With an explicit `l` (the l of the 64-bit call), the k-bit ring keeps
-    the same headroom: l_k = l - (64 - k).
+    For TruncPr the default is `l_bits = k - 2` (threshold `2^(k-3)`; `2^61` at
+    `k = 64`, matching the `l = 62` used throughout `prix/`). With an explicit
+    `l_bits` (or `l`, the `l` of the 64-bit call), the k-bit ring keeps the
+    same headroom: `l_k = l_bits - (64 - k)`.
     """
+    if "l" in kwargs:
+        if l_bits is not None:
+            raise TypeError("Specify at most one of 'l_bits' or 'l'")
+        l_bits = kwargs.pop("l")
+    if kwargs:
+        bad = next(iter(kwargs))
+        raise TypeError(
+            f"_threshold() got an unexpected keyword argument {bad!r}"
+        )
     if tag == "trunc_egk":
-        lk = (k - 2) if l is None else int(l) - (ACTUAL_RING_BITS - k)
+        lk = (k - 2) if l_bits is None else int(l_bits) - (ACTUAL_RING_BITS - k)
         return 2.0 ** (lk - 1)
     if tag == "cmp":
         return 2.0 ** (k - 2)
@@ -153,7 +178,7 @@ def _threshold(tag, k, l=None):
 
 
 def _open(*shares):
-    """Reconstructs several int64 share arrays with ONE all_reduce. Returns (rank, [values])."""
+    """Reconstructs int64 share arrays with one `all_reduce`."""
     from prix import communicator as comm
 
     c = comm.get()
@@ -166,14 +191,14 @@ def _open(*shares):
         dtype=np.int64,
     )
     out, o = [], 0
-    for f, shp in zip(flat, shapes):
+    for f, shp in zip(flat, shapes, strict=True):
         out.append(v[o : o + f.size].reshape(shp))
         o += f.size
     return c.get_rank(), out
 
 
 def record(tag, share):
-    """Reconstructs `share` (int64 additive shares) and accumulates magnitude statistics."""
+    """Reconstructs `share` and accumulates magnitude statistics under `tag`."""
     if not ENABLED:
         return
     rank, (v,) = _open(share)
@@ -206,61 +231,77 @@ def record(tag, share):
         np.floor(np.log2(np.maximum(a, 1.0))).astype(np.int64),
         return_counts=True,
     )
-    for bi, ci in zip(b.tolist(), cnt.tolist()):
+    for bi, ci in zip(b.tolist(), cnt.tolist(), strict=True):
         s["hist"][bi] = s["hist"].get(bi, 0) + ci
 
 
-# ----------------------------------------------------------------------------- empirical truncation detector
+# --- Empirical truncation detector ---
 
 
 def site_kind(tag):
-    """'local' (wrap-around with probability |x|/2^k) or 'egk' (deterministic range condition)."""
+    """Returns `'egk'` for EGK/SIGMA tags or `'local'` otherwise."""
     if tag.startswith("trunc_egk") or tag.startswith("trunc_sigma"):
         return "egk"
     return "local"
 
 
 def _bitlen(a):
-    """Bit length of |x| (float64 array, exact for |x| < 2^53, monotone beyond)."""
+    """Computes the bit length of `|x|` (exact for `|x| < 2^53`)."""
     return np.where(a >= 1.0, np.floor(np.log2(np.maximum(a, 1.0))) + 1.0, 0.0)
 
 
-def egk_fail_prob(abs_x, l):
-    """Per-element failure probability of [EGK+20] TruncPr (as in prix.array._egk_pre/post_reveal)
-    outside its range: clip((|x| - 2^(l-1)) / 2^l, 0, 1).
+def egk_fail_prob(abs_x, l_bits):
+    """Per-element failure probability of [EGK+20] TruncPr outside its range.
 
-    The opened value is c' = (x + 2^(l-1) + 2^l b + r'') mod 2^(l+1) with r'' uniform in
-    [0, 2^l); the protocol recovers the carry of a' + r'' (a' = x + 2^(l-1)) from bit l. For
-    a' in [2^l, 2^(l+1)) that bit is wrong iff a' + r'' >= 2^(l+1), i.e. w.p. (x - 2^(l-1))/2^l;
-    symmetrically for x < -2^(l-1); for |x| >= 3 * 2^(l-1) it always fails. SIGMA's ARS with a
-    2^62 gap empirically follows the same law with l = 63 (validated by the stress mode of
-    benchmarks/trunc_failure_study.py).
+    Computes `clip((|x| - 2^(l-1)) / 2^l, 0, 1)` (as in
+    `prix.array._egk_pre/post_reveal`). The opened value is
+    `c' = (x + 2^(l-1) + 2^l b + r'') mod 2^(l+1)` with `r''` uniform in
+    `[0, 2^l)`; the protocol recovers the carry of `a' + r''`
+    (`a' = x + 2^(l-1)`) from bit `l`. For `a'` in `[2^l, 2^(l+1))` that bit is
+    wrong iff `a' + r'' >= 2^(l+1)`, i.e. w.p. `(x - 2^(l-1)) / 2^l`;
+    symmetrically for `x < -2^(l-1)`; for `|x| >= 3 * 2^(l-1)` it always fails.
+    SIGMA's ARS with a `2^62` gap empirically follows the same law with `l = 63`
+    (validated by the stress mode of `benchmarks/trunc_failure_study.py`).
     """
     return np.clip(
-        (np.asarray(abs_x, dtype=np.float64) - 2.0 ** (l - 1)) / 2.0**l,
+        (np.asarray(abs_x, dtype=np.float64) - 2.0 ** (l_bits - 1))
+        / 2.0**l_bits,
         0.0,
         1.0,
     )
 
 
-def _range_viol(x, l):
-    """X outside [-2^(l-1), 2^(l-1)) (exact int64 comparison)."""
-    if l - 1 >= 63:
+def _range_viol(x, l_bits):
+    """Returns whether `x` is outside `[-2^(l-1), 2^(l-1))`."""
+    if l_bits - 1 >= 63:
         return np.zeros(np.shape(x), dtype=bool)
-    if l - 1 < 0:
+    if l_bits - 1 < 0:
         return np.ones(np.shape(x), dtype=bool)
-    b = np.int64(1) << np.int64(l - 1)
+    b = np.int64(1) << np.int64(l_bits - 1)
     return (x < -b) | (x >= b)
 
 
-def trunc_outcome_core(
-    tag, x, y, divisor, l=None, tol=TRUNC_TOL, ring_bits=None
-):
-    """Pure-numpy core of :func:`record_trunc_outcome` on RECONSTRUCTED values.
+def _pop_l_kwarg(kwargs, l_bits):
+    if "l" in kwargs:
+        if l_bits is not None:
+            raise TypeError("Cannot specify both 'l_bits' and 'l'")
+        l_bits = kwargs.pop("l")
+    if kwargs:
+        bad = ", ".join(sorted(kwargs))
+        raise TypeError(f"Unexpected keyword argument(s): {bad}")
+    return l_bits
 
-    x: int64 truncation input; y: int64 output; divisor: positive int or int array broadcastable
-    to x (2^m for a shift by m). Returns the per-call increments (see `_merge_trunc`).
+
+def trunc_outcome_core(
+    tag, x, y, divisor, l_bits=None, tol=TRUNC_TOL, ring_bits=None, **kwargs
+):
+    """Pure-numpy core of :func:`record_trunc_outcome` on reconstructed values.
+
+    `x`: int64 truncation input; `y`: int64 output; `divisor`: positive int or
+    int array broadcastable to `x` (`2^m` for a shift by `m`). Returns the
+    per-call increments (see `_merge_trunc`).
     """
+    l_bits = _pop_l_kwarg(kwargs, l_bits)
     ring_bits = RING_BITS if ring_bits is None else tuple(ring_bits)
     x = np.asarray(x, dtype=np.int64)
     y = np.asarray(y, dtype=np.int64)
@@ -269,10 +310,11 @@ def trunc_outcome_core(
         raise ValueError("record_trunc_outcome: divisor must be positive")
     x, y, d = (a.ravel() for a in np.broadcast_arrays(x, y, d))
     kind = site_kind(tag)
-    if kind == "egk" and l is None:
-        l = SIGMA_ARS_L if tag.startswith("trunc_sigma") else EGK_L
-    # exact error without overflow: q = floor(x/d), rem in [0, d); err = (y - q) - rem/d with the
-    # difference y - q taken mod 2^64 (signed), which is exact in every non-wrapped case.
+    if kind == "egk" and l_bits is None:
+        l_bits = SIGMA_ARS_L if tag.startswith("trunc_sigma") else EGK_L
+    # Exact error without overflow: q = floor(x/d), rem in [0, d);
+    # err = (y - q) - rem/d with y - q taken mod 2^64 (signed), which is exact
+    # in every non-wrapped case.
     q = np.floor_divide(x, d)
     with np.errstate(over="ignore"):
         rem = x - q * d
@@ -291,7 +333,7 @@ def trunc_outcome_core(
         "max_abs_err": float(aerr.max()) if x.size else 0.0,
         "max_abs_err_ok": float(aerr[~fail].max()) if np.any(~fail) else 0.0,
         "max_abs_x": float(a.max()) if x.size else 0.0,
-        "l": l,
+        "l": l_bits,
         "tol": float(tol),
     }
     if kind == "local":
@@ -318,8 +360,8 @@ def trunc_outcome_core(
                 np.where(live, np.minimum(1.0, a / 2.0 ** (k - 1)), 0.0).sum()
             )
     else:
-        viol = _range_viol(x, l)
-        p = egk_fail_prob(a, l)
+        viol = _range_viol(x, l_bits)
+        p = egk_fail_prob(a, l_bits)
         inc["pred_fail"] = float(p.sum())
         inc["pred_var"] = float((p * (1.0 - p)).sum())
         inc["pred_fail_bound"] = float(
@@ -327,7 +369,7 @@ def trunc_outcome_core(
         )  # every range violation fails
         inc["range_viol"] = int(np.count_nonzero(viol))
         for k in ring_bits:
-            lk = l - (ACTUAL_RING_BITS - k)
+            lk = l_bits - (ACTUAL_RING_BITS - k)
             inc[f"viol_k{k}"] = int(np.count_nonzero(_range_viol(x, lk)))
             inc[f"pred_fail_exact_k{k}"] = float(egk_fail_prob(a, lk).sum())
         inc["fail_in_range"] = int(np.count_nonzero(fail & ~viol))  # must be 0
@@ -337,7 +379,8 @@ def trunc_outcome_core(
             _bitlen(a[fail]).astype(np.int64), return_counts=True
         )
         inc["fail_bitlen_hist"] = {
-            int(bi): int(ci) for bi, ci in zip(b.tolist(), cnt.tolist())
+            int(bi): int(ci)
+            for bi, ci in zip(b.tolist(), cnt.tolist(), strict=True)
         }
     return inc
 
@@ -354,7 +397,7 @@ _SUM_KEYS_SKIP = (
 
 
 def _merge_trunc(acc, inc):
-    """Accumulates per-call increments `inc` into `acc` (sums, maxima and histograms)."""
+    """Accumulates per-call increments `inc` into `acc`."""
     if not acc:
         acc.update({k: v for k, v in inc.items() if k != "fail_bitlen_hist"})
         acc["fail_bitlen_hist"] = dict(inc.get("fail_bitlen_hist", {}))
@@ -373,9 +416,12 @@ def _merge_trunc(acc, inc):
     return acc
 
 
-def record_trunc_outcome_values(tag, x, y, divisor, l=None, tol=TRUNC_TOL):
-    """Accumulates the outcome of one truncation from reconstructed values (no communication)."""
-    inc = trunc_outcome_core(tag, x, y, divisor, l=l, tol=tol)
+def record_trunc_outcome_values(
+    tag, x, y, divisor, l_bits=None, tol=TRUNC_TOL, **kwargs
+):
+    """Accumulates one truncation outcome from reconstructed values."""
+    l_bits = _pop_l_kwarg(kwargs, l_bits)
+    inc = trunc_outcome_core(tag, x, y, divisor, l_bits=l_bits, tol=tol)
     _SEQ["calls"] += 1
     if _SEQ["first"] is None:
         if inc["failures"]:
@@ -403,11 +449,12 @@ def record_trunc_outcome_values(tag, x, y, divisor, l=None, tol=TRUNC_TOL):
 
 
 def trunc_first_failure():
-    """The first truncation call (in execution order, across all tags) that had a failure, or None.
+    """Returns the first truncation call that had a failure, or `None`.
 
-    Once one truncation fails, its garbage output (|x| ~ 2^(64-m)) feeds later truncations, which
-    then fail with probability ~1/2 each; per-site counts after that point measure the cascade, not
-    independent wrap-arounds. Includes the total number of calls and the largest |x| seen before.
+    Once one truncation fails, its garbage output (`|x| ~ 2^(64-m)`) feeds
+    later truncations, which then fail with probability `~1/2` each; per-site
+    counts after that point measure the cascade, not independent wrap-arounds.
+    Includes the total number of calls and the largest `|x|` seen before.
     """
     return (
         None
@@ -417,15 +464,25 @@ def trunc_first_failure():
 
 
 def record_trunc_outcome(
-    tag, x_share, y_share, divisor_or_bits, l=None, bits=False, tol=TRUNC_TOL
+    tag,
+    x_share,
+    y_share,
+    divisor_or_bits,
+    l_bits=None,
+    bits=False,
+    tol=TRUNC_TOL,
+    **kwargs,
 ):
-    """Empirical truncation-failure detector; call right after a truncation y = trunc(x).
+    """Empirical truncation-failure detector; call after `y = trunc(x)`.
 
-    x_share/y_share: this party's int64 shares of the input/output; divisor_or_bits: the integer
-    divisor (int or int array) or, with bits=True, the shift m (divisor 2^m); l: the TruncPr
-    parameter for EGK-type tags. No-op unless the probe is enabled; when enabled it costs ONE extra
-    opening of (x, y) per call and must be called by every party.
+    `x_share`/`y_share`: this party's int64 shares of the input/output;
+    `divisor_or_bits`: the integer divisor (int or int array) or, with
+    `bits=True`, the shift `m` (divisor `2^m`); `l_bits` (or `l`): the TruncPr
+    parameter for EGK-type tags. No-op unless the probe is enabled; when
+    enabled it costs one extra opening of `(x, y)` per call and must be called
+    by every party.
     """
+    l_bits = _pop_l_kwarg(kwargs, l_bits)
     if not ENABLED:
         return
     d = (1 << int(divisor_or_bits)) if bits else divisor_or_bits
@@ -434,7 +491,7 @@ def record_trunc_outcome(
     rank, (x, y) = _open(x_share, y_share)
     if rank != 0 or x.size == 0:
         return
-    record_trunc_outcome_values(tag, x, y, d, l=l, tol=tol)
+    record_trunc_outcome_values(tag, x, y, d, l_bits=l_bits, tol=tol)
 
 
 def trunc_outcomes():

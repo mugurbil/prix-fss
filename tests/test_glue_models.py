@@ -15,13 +15,14 @@ import prix
 
 
 def test_bert_sequence_classification_mask_and_hidden_states():
-    """Verifies plaintext and encrypted BertForSequenceClassification with padding mask and hidden states."""
+    """Verifies plaintext and encrypted BertForSequenceClassification."""
     key = jax.random.PRNGKey(0)
     raw_emb = jax.random.normal(key, (2, 6, 16), dtype=jnp.float32) * 0.2
-    # Sample 0 has 6 valid tokens; Sample 1 has 3 valid tokens and 3 padded tokens
+    # Sample 0 has 6 valid tokens; Sample 1 has 3 valid tokens and 3 padded
     mask = jnp.array([[1, 1, 1, 1, 1, 1], [1, 1, 1, 0, 0, 0]], dtype=jnp.int32)
 
-    # Modify padded positions of Sample 1 and verify plaintext output is invariant to padded tokens
+    # Modify padded positions of Sample 1 and verify plaintext output is
+    # invariant to padded tokens
     raw_emb_perturbed = raw_emb.at[1, 3:, :].set(99.0)
 
     mdl = BertForSequenceClassification(
@@ -78,7 +79,7 @@ def test_bert_sequence_classification_mask_and_hidden_states():
 
 
 def test_vit_classifier_plaintext_and_encrypted():
-    """Verifies ViTClassifier forward pass and hidden state collection in plaintext and MPC."""
+    """Verifies ViTClassifier forward pass and hidden states in CPU and MPC."""
     key = jax.random.PRNGKey(7)
     x = jax.random.normal(key, (2, 5, 16), dtype=jnp.float32) * 0.2
     mdl = ViTClassifier(dim=16, n_heads=2, ffn_dim=32, n_layers=2, num_labels=4)

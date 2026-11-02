@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Intra-party multi-device sharding for PriX across CPU, GPU, and Cloud TPU meshes.
+"""Intra-party multi-device sharding across CPU, GPU, and Cloud TPU meshes.
 
 Each MPC party process manages a local JAX `Mesh` over its own accelerators
 (`jax.local_devices()`), while inter-party MPC collectives run between party
@@ -74,7 +74,8 @@ def get_party_devices(tp_degree=None, dp_degree=1, devices=None, backend=None):
     total_k = int(tp_degree) * int(dp_degree)
     if len(all_devs) < total_k:
         raise ValueError(
-            f"Requested {total_k} devices per party (tp_degree={tp_degree}, dp_degree={dp_degree}), "
+            f"Requested {total_k} devices per party "
+            f"(tp_degree={tp_degree}, dp_degree={dp_degree}), "
             f"but only {len(all_devs)} local devices are available: {all_devs}"
         )
 
@@ -89,7 +90,7 @@ def get_party_devices(tp_degree=None, dp_degree=1, devices=None, backend=None):
 
 
 def init_device_mesh(tp_degree=None, dp_degree=1, devices=None, backend=None):
-    """Initializes and activates the intra-party JAX `Mesh` for the current party.
+    """Initializes and activates the intra-party JAX `Mesh` for this party.
 
     - When `dp_degree == 1`, creates a 1D mesh with axis `('tp',)`.
     - When `dp_degree > 1`, creates a 2D mesh with axes `('dp', 'tp')`.
@@ -129,7 +130,7 @@ def set_device_mesh(mesh):
 def device_mesh(
     mesh=None, tp_degree=None, dp_degree=1, devices=None, backend=None
 ):
-    """Context manager activating an intra-party JAX `Mesh` inside a `with` block."""
+    """Context manager activating an intra-party `Mesh` in a `with` block."""
     global _CURRENT_MESH
     prev = _CURRENT_MESH
     if mesh is None:
@@ -155,7 +156,7 @@ def _resolve_mesh(mesh=None):
 
 
 def replicated(mesh=None):
-    """Replicated sharding `PartitionSpec()` across all devices in the party's mesh."""
+    """Replicated sharding `PartitionSpec()` across all devices in the mesh."""
     return NamedSharding(_resolve_mesh(mesh), PartitionSpec())
 
 
@@ -166,21 +167,21 @@ def col_sharded(mesh=None, ndim=2):
 
 
 def row_sharded(mesh=None, axis=0, ndim=2):
-    """Shards dimension `axis` across `'tp'` (e.g. `(out_features, in_features)` or `(in, out)`)."""
+    """Shards dimension `axis` across `'tp'` (e.g. `(out, in)`)."""
     spec = [None] * int(ndim)
     spec[axis] = "tp"
     return NamedSharding(_resolve_mesh(mesh), PartitionSpec(*spec))
 
 
 def head_sharded(mesh=None):
-    """Shards attention heads `(B, H, T, D_h)` along `'tp'`: `PartitionSpec(None, 'tp', None, None)`."""
+    """Shards attention heads `(B, H, T, D_h)` along `'tp'`."""
     return NamedSharding(
         _resolve_mesh(mesh), PartitionSpec(None, "tp", None, None)
     )
 
 
 def expert_sharded(mesh=None):
-    """Shards MoE experts `(E, D_1, D_2)` along `'tp'`: `PartitionSpec('tp', None, None)`."""
+    """Shards MoE experts `(E, D_1, D_2)` along `'tp'`."""
     return NamedSharding(_resolve_mesh(mesh), PartitionSpec("tp", None, None))
 
 
@@ -193,7 +194,7 @@ def batch_sharded(mesh=None, ndim=3):
 
 
 def shard_array(x, sharding):
-    """Places a `prix.Array`, `jax.Array`, or `np.ndarray` onto `sharding` (`NamedSharding` or `PartitionSpec`)."""
+    """Places a `prix.Array`, `jax.Array`, or `np.ndarray` onto `sharding`."""
     from prix.array import Array
 
     if isinstance(sharding, PartitionSpec):
@@ -246,8 +247,10 @@ def infer_matmul_sharding(mesh, spec_a, shape_a, spec_b, shape_b, shape_c):
 
 
 def infer_triple_devices(op, x, y):
-    """Infers `(dev_a, dev_b, dev_c)` placements for Beaver triples of `op(x, y)`.
-    When neither `x` nor `y` uses multi-device `NamedSharding`, returns the single device.
+    """Infers `(dev_a, dev_b, dev_c)` placements for Beaver triples.
+
+    When neither `x` nor `y` uses multi-device `NamedSharding`, returns the
+    single device.
     """
     dx = x.device
     dy = y.device

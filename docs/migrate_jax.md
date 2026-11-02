@@ -10,15 +10,22 @@ import jax.numpy as jnp
 import numpy as np
 import prix
 
+
 def apply(params, x):
     return jax.nn.gelu(x @ params["w"] + params["b"])
+
 
 def worker():
     params = {"w": jnp.ones((4, 2)), "b": jnp.zeros(2)}
     example = jnp.zeros((1, 4))
-    model = prix.nn.from_jax(apply, params, example).encrypt(src=0)   # party 0 owns the weights
-    x = prix.array(np.ones((1, 4), dtype=np.float32), src=1)          # party 1 owns the input
+    model = prix.nn.from_jax(apply, params, example).encrypt(
+        src=0
+    )  # party 0 owns the weights
+    x = prix.array(
+        np.ones((1, 4), dtype=np.float32), src=1
+    )  # party 1 owns the input
     return model(x).reconstruct()
+
 
 if __name__ == "__main__":
     print(prix.run(worker, world_size=2))
@@ -39,12 +46,16 @@ import jax.numpy as jnp
 import numpy as np
 import prix
 
+
 def worker():
     example = jnp.zeros((1, 4))
     net = fnn.Dense(2)
     params = net.init(jax.random.PRNGKey(0), example)
     model = prix.nn.from_jax(net.apply, params, example).encrypt(src=0)
-    return model(prix.array(np.ones((1, 4), dtype=np.float32), src=1)).reconstruct()
+    return model(
+        prix.array(np.ones((1, 4), dtype=np.float32), src=1)
+    ).reconstruct()
+
 
 if __name__ == "__main__":
     print(prix.run(worker, world_size=2))
@@ -59,6 +70,7 @@ import jax.numpy as jnp
 import numpy as np
 import prix
 
+
 def worker():
     example = jnp.zeros((4,))
     net = eqx.nn.Linear(4, 2, key=jax.random.PRNGKey(0))
@@ -66,6 +78,7 @@ def worker():
     apply = lambda p, x: eqx.combine(p, static)(x)
     model = prix.nn.from_jax(apply, params, example).encrypt(src=0)
     return model(prix.array(np.ones(4, dtype=np.float32), src=1)).reconstruct()
+
 
 if __name__ == "__main__":
     print(prix.run(worker, world_size=2))
@@ -80,12 +93,16 @@ import jax.numpy as jnp
 import numpy as np
 import prix
 
+
 def worker():
     example = jnp.zeros((1, 4))
     net = hk.without_apply_rng(hk.transform(lambda x: hk.Linear(2)(x)))
     params = net.init(jax.random.PRNGKey(0), example)
     model = prix.nn.from_jax(net.apply, params, example).encrypt(src=0)
-    return model(prix.array(np.ones((1, 4), dtype=np.float32), src=1)).reconstruct()
+    return model(
+        prix.array(np.ones((1, 4), dtype=np.float32), src=1)
+    ).reconstruct()
+
 
 if __name__ == "__main__":
     print(prix.run(worker, world_size=2))

@@ -7,9 +7,10 @@
 
 """Pickle-free wire format for PriX messages.
 
-Only plain data can be sent: None, bool, int, float, str, bytes, lists, tuples, dicts, and
-numeric NumPy/JAX arrays and scalars. Decoding never executes code, so a malicious peer can
-at worst send wrong values, not take over the receiving process.
+Only plain data can be sent: None, bool, int, float, str, bytes, lists,
+tuples, dicts, and numeric NumPy/JAX arrays and scalars. Decoding never
+executes code, so a malicious peer can at worst send wrong values, not take
+over the receiving process.
 """
 
 import math
@@ -29,7 +30,7 @@ def _as_numpy(obj):
     """Returns obj as a NumPy array if it is a NumPy or JAX array, else None."""
     if isinstance(obj, np.ndarray):
         return obj
-    # JAX arrays (and anything else exposing the array protocol with a dtype/shape).
+    # JAX arrays (and anything else exposing the array protocol).
     if (
         hasattr(obj, "__array__")
         and hasattr(obj, "dtype")
@@ -40,7 +41,7 @@ def _as_numpy(obj):
 
 
 def encode(obj):
-    """Encodes obj into a list of buffers (bytes or memoryviews) without copying array data."""
+    """Encode obj into a list of buffers without copying array data."""
     parts = []
     size = [0]  # running byte offset, used to 8-byte-align array data
 
@@ -120,7 +121,7 @@ def encode(obj):
 
 
 def decode(buf):
-    """Decodes a message produced by encode(). `buf` must be a bytearray (arrays alias it)."""
+    """Decode a message from encode(); buf must be a bytearray."""
     view = memoryview(buf)
     pos = [0]
 

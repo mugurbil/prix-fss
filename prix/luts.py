@@ -7,15 +7,15 @@
 
 """Wavelet look-up tables (Haar / bior(5,3)) for PriX's nonlinearities.
 
-`LookupTables` builds, caches (in memory and on disk) and serves the fixed-point tables that
-the LUT-based modes (`curl`, `wave`, `sigma`, `default`) evaluate with FSS or one-hot protocols.
-Tables are regenerated lazily from the current `prix.cfg` whenever the configured domain
-(`lut_max_bits`), resolution (`*_size_bits`) or `precision_bits` change.
+`LookupTables` builds, caches (in memory and on disk) and serves the
+fixed-point tables that the LUT-based modes (`curl`, `wave`, `sigma`, `default`)
+evaluate with FSS or one-hot protocols. Tables are regenerated lazily from the
+current `prix.cfg` whenever the configured domain (`lut_max_bits`), resolution
+(`*_size_bits`) or `precision_bits` change.
 """
 
 import builtins
 import hashlib
-import logging
 import math
 import os
 import stat
@@ -34,8 +34,6 @@ except ImportError:
 from prix.config import cfg
 from prix.encoder import DATATYPE
 from prix.encoder import replicated_device
-from prix.encoder import resolve_device
-from prix.encoder import to_jax
 
 __all__ = ["LookupTables"]
 
@@ -59,7 +57,7 @@ class _LazyLUTDict(dict):
 
 
 class LookupTables:
-    """Singleton manager for wavelet-transformed Lookup Tables (Haar and Bior2.2)."""
+    """Singleton manager for wavelet-transformed Lookup Tables."""
 
     LUTs = _LazyLUTDict()
     _mem_cache = {}
@@ -118,6 +116,7 @@ class LookupTables:
     )
 
     def __new__(cls, device=None, *args, **kwargs):
+        """Return or initialize the singleton `LookupTables` instance."""
         it_id = "__it__"
         it = cls.__dict__.get(it_id, None)
         if it is not None:
@@ -131,6 +130,7 @@ class LookupTables:
         return it
 
     def init(self, *args, **kwargs):
+        """Initialize instance state (no-op for singleton)."""
         pass
 
     @classmethod
@@ -245,10 +245,12 @@ class LookupTables:
 
     @classmethod
     def haar_sampling(cls, name):
-        """How 0th-order (Haar / DPF step) tables are sampled: `functions.<fn>.haar_sampling` if
-        set, else `encoder.haar_sampling`, else "mean" (the historical behaviour).
-          left: entry k = f(x_k), the left bin edge (SIGMA's tables: f at the truncated index)
-          mean: entry k = mean of f over (x_k, x_k + h] (the Haar approximation coefficient)
+        """Return the 0th-order (Haar / DPF step) sampling mode for `name`.
+
+        Uses `functions.<fn>.haar_sampling` if set, else
+        `encoder.haar_sampling`, else "mean" (the historical behaviour):
+          left: entry k = f(x_k), the left bin edge (SIGMA's tables)
+          mean: entry k = mean of f over (x_k, x_k + h]
           mid:  entry k = f(x_k + h/2)
         """
         key = cls._fn_cfg_key(name)
@@ -259,7 +261,8 @@ class LookupTables:
         val = str(val).lower()
         if val not in cls._HAAR_SAMPLINGS:
             raise ValueError(
-                f"haar_sampling must be one of {cls._HAAR_SAMPLINGS}, got {val!r} (table {name})"
+                f"haar_sampling must be one of {cls._HAAR_SAMPLINGS}, got "
+                f"{val!r} (table {name})"
             )
         return val
 
@@ -274,6 +277,7 @@ class LookupTables:
         device=None,
         sampling=None,
     ):
+        """Generate and cache a 0th-order Haar/step LUT for `function`."""
         if sampling is None:
             sampling = cls.haar_sampling(name)
         mem_key = (
@@ -313,9 +317,9 @@ class LookupTables:
         scale = 2**cfg.encoder.precision_bits
         max_element = 2**max_bits
         if sampling in ("left", "mid"):
-            # Point-sampled table: bin k covers [x_k, x_k + h) with h = 2^max_bits / 2^lut_bits
-            # (the LUT index is floor(x * 2^f / 2^j)). x_k = 0 is replaced by 1 ULP so that
-            # functions singular at 0 (1/x, 1/sqrt(x), log) stay finite.
+            # Point-sampled table: bin k covers [x_k, x_k + h) with
+            # h = 2^max_bits / 2^lut_bits (index is floor(x * 2^f / 2^j)).
+            # x_k = 0 is replaced by 1 ULP so singular functions stay finite.
             n = 2 ** (int(lut_bits) + int(bool(negative_values)))
             h = float(max_element) / float(2 ** int(lut_bits))
             xk = np.arange(n, dtype=np.float64) * h + (
@@ -371,24 +375,27 @@ class LookupTables:
 
     @classmethod
     def wavelet_method(cls):
-        """First-order table construction, `encoder.wavelet_method` (must be set explicitly; every
-        preset yaml sets it, see tests/test_numerics.py):
-          pywt:    bior2.2 approximation coefficients from PyWavelets' filter bank (Curl, Wave)
-          minimax / spline: PriX's per-bin line through two Chebyshev nodes (a first-order
-                   spline, not a wavelet; `default` and its variants)
-        It no longer depends on `lut_indexing` (previously wave/wave_prob indexing silently
-        switched the table type; audit 2027 numerics #3, #20).
+        """Return the configured first-order table construction method.
+
+        `encoder.wavelet_method` must be set explicitly (every preset yaml
+        sets it, see tests/test_numerics.py):
+          pywt: bior2.2 approximation coefficients from PyWavelets' filter bank
+          minimax / spline: PriX's per-bin line through two Chebyshev nodes
+        It no longer depends on `lut_indexing` (previously wave/wave_prob
+        indexing silently switched the table type; audit 2027 numerics #3, #20).
         """
         val = getattr(cfg.encoder, "wavelet_method", None)
         if val is None:
             raise ValueError(
-                "encoder.wavelet_method is not set: choose 'pywt' (PyWavelets bior2.2, Curl / Wave) or "
-                "'minimax' (PriX Chebyshev-node splines) explicitly in the preset or overrides"
+                "encoder.wavelet_method is not set: choose 'pywt' (PyWavelets "
+                "bior2.2, Curl / Wave) or 'minimax' (PriX Chebyshev-node "
+                "splines) explicitly in the preset or overrides"
             )
         key = str(val).lower()
         if key not in cls._WAVELET_METHODS:
             raise ValueError(
-                f"encoder.wavelet_method must be one of {sorted(cls._WAVELET_METHODS)}, got {val!r}"
+                "encoder.wavelet_method must be one of "
+                f"{sorted(cls._WAVELET_METHODS)}, got {val!r}"
             )
         return cls._WAVELET_METHODS[key]
 
@@ -403,9 +410,11 @@ class LookupTables:
         device=None,
         endpoint=False,
     ):
-        """(2, 2^lut_bits) first-order table at scale 2^(f + j), j = max_bits + f - lut_bits.
-        `endpoint=True` stores the line through (x_k, f(x_k)) and (x_k + h, f(x_k + h)) (exact
-        at the knots), used where every input lies on a knot (see `_inv_sqrt_window_endpoint`).
+        """Generate a (2, 2^lut_bits) first-order LUT at scale 2^(f + j).
+
+        Here j = max_bits + f - lut_bits. `endpoint=True` stores the line
+        through (x_k, f(x_k)) and (x_k + h, f(x_k + h)) (exact at the knots),
+        used where every input lies on a knot (`_inv_sqrt_window_endpoint`).
         """
         wavelet_method = "endpoint" if endpoint else cls.wavelet_method()
         mem_key = (
@@ -489,12 +498,14 @@ class LookupTables:
             coeffs = np.stack([c0, c1], axis=0)
             arr_np = cls._to_int64_np(coeffs * scale * (2**depth))
         else:
-            # The bior2.2 approximation coefficients at level `depth` are local weighted averages of
-            # the function around each knot; sampling the function at 2^sample_bits points per unit
-            # instead of 2^f changes them only by the (negligible) smoothing error but lets us build
-            # tables over wide domains (e.g. [0, 2^16) for the range-extended inv_sqrt) without
-            # materialising 2^(max_bits + f) samples. The wavelet normalisation is then rescaled from
-            # 2^(depth_eff/2) to the 2^(depth/2) that the on-line protocol expects.
+            # The bior2.2 approximation coefficients at level `depth` are local
+            # weighted averages of the function around each knot; sampling the
+            # function at 2^sample_bits points per unit instead of 2^f changes
+            # them only by the (negligible) smoothing error but lets us build
+            # tables over wide domains (e.g. [0, 2^16) for the range-extended
+            # inv_sqrt) without materialising 2^(max_bits + f) samples. The
+            # wavelet normalisation is then rescaled from 2^(depth_eff/2) to
+            # the 2^(depth/2) that the on-line protocol expects.
             sample_bits = builtins.min(
                 int(cfg.encoder.precision_bits),
                 builtins.max(
@@ -545,12 +556,15 @@ class LookupTables:
 
     @classmethod
     def _inv_sqrt_window_endpoint(cls, e):
-        """True if every input of range window e lies on a knot of its table: v = x * 2^e has
-        resolution 2^(e - f), a multiple of the knot spacing h = 2^(lut_max_bits - bior_size_bits)
-        (the e = 20 window of `default`: 2^4 = h = 16). The interpolation offset is then always
-        0, so a first-order table returns its left coefficient c0; an endpoint table (c0 = f(x_k))
-        is exact there, while a Chebyshev-node line has error f''h^2/16 (4.7 %/k^2 at v = 16k for
-        1/sqrt; audit 2027 numerics #12). `inv_sqrt.window_endpoint_tables: False` disables it.
+        """Return True if every input of range window `e` lies on a table knot.
+
+        v = x * 2^e has resolution 2^(e - f), a multiple of the knot spacing
+        h = 2^(lut_max_bits - bior_size_bits) (the e = 20 window of `default`:
+        2^4 = h = 16). The interpolation offset is then always 0, so a
+        first-order table returns its left coefficient c0; an endpoint table
+        (c0 = f(x_k)) is exact there, while a Chebyshev-node line has error
+        f''h^2/16 (4.7 %/k^2 at v = 16k for 1/sqrt; audit 2027 numerics #12).
+        `inv_sqrt.window_endpoint_tables: False` disables it.
         """
         icfg = cfg.functions.inv_sqrt
         if not bool(getattr(icfg, "window_endpoint_tables", True)):
@@ -561,10 +575,12 @@ class LookupTables:
 
     @classmethod
     def _generate_float_lut(cls, function, mantissa_bits, name, device=None):
-        """SIGMA-style float table (Gupta et al., PoPETs 2024): index e * 2^mb + m for the fixed-point
-        integer X in [2^e, 2^(e+1)) (e in [0, 64)) with mantissa m = floor(X / 2^(e - mb)) - 2^mb;
-        entry = function((2^mb + m) * 2^(e - mb) / 2^f) * 2^f, i.e. the function at the float value
-        (point-sampled at the left end of the float bin, as SIGMA's table).
+        """Build a SIGMA-style float LUT (Gupta et al., PoPETs 2024).
+
+        Index e * 2^mb + m for fixed-point integer X in [2^e, 2^(e+1)) (e in
+        [0, 64)) with mantissa m = floor(X / 2^(e - mb)) - 2^mb; entry =
+        function((2^mb + m) * 2^(e - mb) / 2^f) * 2^f (point-sampled at the
+        left end of the float bin, as SIGMA's table).
         """
         mb = int(mantissa_bits)
         f = int(cfg.encoder.precision_bits)
@@ -580,8 +596,11 @@ class LookupTables:
 
     @classmethod
     def _is_builtin(cls, name):
-        """Built-in tables are rebuilt on lookup (from an in-memory cache keyed by their current
-        config), so a `cfg.temp_override` of their range or size takes effect.
+        """Return True if `name` is a built-in LUT name.
+
+        Built-in tables are rebuilt on lookup (from an in-memory cache keyed by
+        their current config), so a `cfg.temp_override` of their range or size
+        takes effect.
         """
         return (
             name in cls._BUILTIN_LUT_NAMES
@@ -591,6 +610,7 @@ class LookupTables:
 
     @classmethod
     def get_lut(cls, name, device=None):
+        """Return the cached or newly built LUT tensor for `name`."""
         if cls._initialized_precision != cfg.encoder.precision_bits:
             cls.LUTs.clear()
             cls._initialized_precision = cfg.encoder.precision_bits
@@ -601,8 +621,13 @@ class LookupTables:
     @classmethod
     def _build_lut_by_name(cls, name, device=None):
         scale = 2**cfg.encoder.precision_bits
-        sigmoid_fn = lambda x: 1.0 / (1.0 + np.exp(-x))
-        relu_fn = lambda x: x * (x > 0)
+
+        def sigmoid_fn(x):
+            return 1.0 / (1.0 + np.exp(-x))
+
+        def relu_fn(x):
+            return x * (x > 0)
+
         erf_fn = (
             _scipy_erf
             if _scipy_erf is not None
@@ -612,8 +637,12 @@ class LookupTables:
                 ).__array__()
             )
         )
-        gelu_fn = lambda x: x * (1.0 + erf_fn(x / math.sqrt(2.0))) / 2.0
-        silu_fn = lambda x: x * sigmoid_fn(x)
+
+        def gelu_fn(x):
+            return x * (1.0 + erf_fn(x / math.sqrt(2.0))) / 2.0
+
+        def silu_fn(x):
+            return x * sigmoid_fn(x)
 
         if name == "exp_haar":
             cls.generate_haar(
@@ -749,8 +778,9 @@ class LookupTables:
                 device=device,
             )
         elif name.startswith("inv_sqrt_bior_s"):
-            # Window table for the range-extended inv_sqrt: T_e(v) = 2^(e/2) * v^(-1/2), so that
-            # x^(-1/2) = T_e(2^e x). Folding 2^(e/2) into the table keeps full output precision.
+            # Window table for the range-extended inv_sqrt:
+            # T_e(v) = 2^(e/2) * v^(-1/2), so that x^(-1/2) = T_e(2^e x).
+            # Folding 2^(e/2) into the table keeps full output precision.
             e = int(name[len("inv_sqrt_bior_s") :])
             cls.generate_bior(
                 cfg.functions.inv_sqrt.lut_max_bits,
@@ -770,8 +800,9 @@ class LookupTables:
                 device=device,
             )
         elif name.startswith("inv_sqrt_haar_s"):
-            # Window table for the 0th-order (Haar / piecewise-constant) range-extended inv_sqrt:
-            # T_e(v) = 2^(e/2) * v^(-1/2), so that x^(-1/2) = T_e(2^e x).
+            # Window table for the 0th-order (Haar / piecewise-constant)
+            # range-extended inv_sqrt: T_e(v) = 2^(e/2) * v^(-1/2), so that
+            # x^(-1/2) = T_e(2^e x).
             e = int(name[len("inv_sqrt_haar_s") :])
             cls.generate_haar(
                 cfg.functions.inv_sqrt.lut_max_bits,
@@ -1025,7 +1056,7 @@ class LookupTables:
 
     @classmethod
     def initialize_luts(cls, device=None, eager=False):
-        """Initialize LUTs for configured approximation functions (lazy by default)."""
+        """Initialize LUTs for configured functions (lazy by default)."""
         cls._default_device = device
         if cls._initialized_precision != cfg.encoder.precision_bits:
             cls.LUTs.clear()

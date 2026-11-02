@@ -5,25 +5,31 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-r"""Transcript consistency checking (`TranscriptAuditor`, `malicious_audit`) and an
-EXPERIMENTAL 3-party replicated secret sharing type (`RSS3Share`) for PriX.
+r"""Transcript consistency checking and experimental 3PC replicated sharing.
 
-1. `TranscriptAuditor` & `malicious_audit` -- a consistency / debugging check, NOT a
-   security mechanism. While active, every `all_reduce` opening is hashed into a running
-   Blake2b-256 state; `verify()` (run on exit from `with prix.security.malicious_audit():`)
-   exchanges the digests and raises `SecurityError` if the parties' views differ. This
-   catches bugs (desynchronised protocols, transport corruption, mismatched code versions).
-   It gives no protection against a malicious party: in 2PC a cheating party knows exactly
-   what the honest party opened and can always send a matching digest, digests are not
-   committed before they are revealed, and only `all_reduce` openings are covered (not
-   `reduce`, `gather`, `broadcast` or `send_obj` traffic). PriX is semi-honest secure only.
-2. `RSS3Share` (experimental, disabled by default): 3-party replicated secret sharing over
-   $\mathbb{Z}_{2^{64}}$ where $x = x_0 + x_1 + x_2 \pmod{2^{64}}$ and party $i$ holds
-   $(x_i, x_{(i-1) \bmod 3})$. Inputs are masked with full-width pairwise zero shares and
-   products are truncated with ABY3-style 2-out-of-2 conversion plus local (SecureML)
-   truncation, which fails with probability about $2^{\ell_z + 1 - 64}$ per element for
-   $|z| < 2^{\ell_z}$ (the 2f-scaled product). It is not used by any PriX preset and has
-   not been reviewed: enable it with `PRIX_EXPERIMENTAL_RSS3=1` or
+Provides `TranscriptAuditor` and `malicious_audit`, plus an EXPERIMENTAL
+3-party replicated secret sharing type (`RSS3Share`) for PriX.
+
+1. `TranscriptAuditor` & `malicious_audit` -- a consistency / debugging check,
+   NOT a security mechanism. While active, every `all_reduce` opening is hashed
+   into a running Blake2b-256 state; `verify()` (run on exit from
+   `with prix.security.malicious_audit():`) exchanges the digests and raises
+   `SecurityError` if the parties' views differ. This catches bugs
+   (desynchronised protocols, transport corruption, mismatched code versions).
+   It gives no protection against a malicious party: in 2PC a cheating party
+   knows exactly what the honest party opened and can always send a matching
+   digest, digests are not committed before they are revealed, and only
+   `all_reduce` openings are covered (not `reduce`, `gather`, `broadcast` or
+   `send_obj` traffic). PriX is semi-honest secure only.
+2. `RSS3Share` (experimental, disabled by default): 3-party replicated secret
+   sharing over $\mathbb{Z}_{2^{64}}$ where
+   $x = x_0 + x_1 + x_2 \pmod{2^{64}}$ and party $i$ holds
+   $(x_i, x_{(i-1) \bmod 3})$. Inputs are masked with full-width pairwise zero
+   shares and products are truncated with ABY3-style 2-out-of-2 conversion plus
+   local (SecureML) truncation, which fails with probability about
+   $2^{\ell_z + 1 - 64}$ per element for $|z| < 2^{\ell_z}$ (the 2f-scaled
+   product). It is not used by any PriX preset and has not been reviewed:
+   enable it with `PRIX_EXPERIMENTAL_RSS3=1` or
    `prix.security.enable_experimental_rss3()`.
 """
 
@@ -31,7 +37,6 @@ import contextlib
 import hashlib
 import os
 
-import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -43,14 +48,14 @@ from prix.encoder import encode
 
 
 class SecurityError(RuntimeError):
-    """Raised when malicious transcript verification or MAC verification fails."""
+    """Raised when malicious transcript or MAC verification fails."""
 
 
 class TranscriptAuditor:
-    """Running Blake2b-256 hash over opened MPC protocol messages, for consistency checks.
+    """Running Blake2b-256 hash over opened MPC protocol messages.
 
-    This detects honest-but-buggy divergence between the parties' views. It is not a
-    defence against malicious parties (see the module docstring).
+    This detects honest-but-buggy divergence between the parties' views. It is
+    not a defence against malicious parties (see the module docstring).
     """
 
     def __init__(self, domain: bytes = b"PriX-Transcript-v1"):
@@ -86,6 +91,7 @@ class TranscriptAuditor:
             self._next_commit_seq += 1
 
     def record(self, opened_array, tag: str = "open", seq: int = None):
+        """Record an opened array into the transcript hash at `seq`."""
         if seq is None:
             seq = self._next_dispatch_seq
             self._next_dispatch_seq += 1
@@ -99,17 +105,21 @@ class TranscriptAuditor:
         self._drain_pending()
 
     def digest(self) -> bytes:
+        """Flush pending handles and return the 32-byte Blake2b digest."""
         self._flush_handles()
         return self._hasher.digest()
 
     def hexdigest(self) -> str:
+        """Flush pending handles and return the hex transcript digest."""
         self._flush_handles()
         return self._hasher.hexdigest()
 
     def verify(self) -> bytes:
-        """Exchanges 32-byte transcript digests across all MPC parties in 1 round and checks
-        that every party computed the same digest (consistency check only: a malicious
-        party can always echo a matching digest).
+        """Exchange 32-byte transcript digests across all MPC parties.
+
+        Checks in 1 round that every party computed the same digest
+        (consistency check only: a malicious party can always echo a matching
+        digest).
         """
         my_digest = self.digest()
         c = comm.get()
@@ -126,8 +136,8 @@ class TranscriptAuditor:
                 peer_digest = c.recv_obj(src)
                 if peer_digest != my_digest:
                     raise SecurityError(
-                        f"Transcript digest mismatch between rank {rank} and rank {src}: "
-                        f"{my_digest.hex()} != {peer_digest.hex()}"
+                        f"Transcript digest mismatch between rank {rank} and "
+                        f"rank {src}: {my_digest.hex()} != {peer_digest.hex()}"
                     )
         return my_digest
 
@@ -136,18 +146,22 @@ _ACTIVE_AUDITOR = None
 
 
 def get_active_auditor() -> TranscriptAuditor:
+    """Return the currently active TranscriptAuditor, or None."""
     return _ACTIVE_AUDITOR
 
 
 def record_opened(opened_array, tag: str = "all_reduce"):
+    """Record an opened array in the active TranscriptAuditor if present."""
     if _ACTIVE_AUDITOR is not None:
         _ACTIVE_AUDITOR.record(opened_array, tag=tag)
 
 
 @contextlib.contextmanager
 def malicious_audit(verify_on_exit: bool = True):
-    """Context manager hashing all `all_reduce` openings and checking on exit that every party
-    saw the same openings. A debugging / consistency aid only, not malicious security.
+    """Context manager hashing all `all_reduce` openings across parties.
+
+    Checks on exit that every party saw the same openings. A debugging /
+    consistency aid only, not malicious security.
     """
     global _ACTIVE_AUDITOR
     prev = _ACTIVE_AUDITOR
@@ -189,7 +203,7 @@ _RSS3_ENABLED = False
 
 
 def enable_experimental_rss3(enabled: bool = True):
-    """Opt in to the experimental `RSS3Share` type (also: PRIX_EXPERIMENTAL_RSS3=1)."""
+    """Opt in to the experimental `RSS3Share` type."""
     global _RSS3_ENABLED
     _RSS3_ENABLED = bool(enabled)
 
@@ -201,7 +215,7 @@ def _rss3_enabled():
 
 
 def _as_ring(u):
-    """Reinterprets uint64 PRG output as int64 ring elements (full 64-bit width)."""
+    """Reinterpret uint64 PRG output as int64 ring elements (64-bit width)."""
     return jnp.asarray(
         np.ascontiguousarray(np.asarray(u, dtype=np.uint64)).view(np.int64),
         dtype=DATATYPE,
@@ -209,27 +223,31 @@ def _as_ring(u):
 
 
 def _przs(shape):
-    """Pairwise-random zero share: sum over the 3 parties is 0; each share is uniform in Z_2^64."""
+    """Pairwise-random zero share in Z_2^64 (sum over 3 parties is 0)."""
     return _as_ring(prix.generators["next"].next_uint64(shape)) - _as_ring(
         prix.generators["prev"].next_uint64(shape)
     )
 
 
 class RSS3Share:
-    r"""EXPERIMENTAL 3-party replicated secret share over $\mathbb{Z}_{2^{64}}$ (ABY3-style).
-    For world_size == 3, party $i \in \{0, 1, 2\}$ holds `(s0, s1) = (x_i, x_{(i-1) % 3})`
-    such that $x_0 + x_1 + x_2 \equiv x \pmod{2^{64}}$.
+    r"""EXPERIMENTAL 3-party replicated secret share over $\mathbb{Z}_{2^{64}}$.
 
-    Multiplication needs no dealer: a local 3-out-of-3 product, conversion to a 2-out-of-2
-    sharing between parties 0 and 1 (party 2 sends its term to party 1), local truncation,
-    and a resharing round (2 rounds in total). Disabled unless explicitly enabled.
+    For world_size == 3, party $i \in \{0, 1, 2\}$ holds
+    `(s0, s1) = (x_i, x_{(i-1) % 3})` such that
+    $x_0 + x_1 + x_2 \equiv x \pmod{2^{64}}$.
+
+    Multiplication needs no dealer: a local 3-out-of-3 product, conversion to
+    a 2-out-of-2 sharing between parties 0 and 1 (party 2 sends its term to
+    party 1), local truncation, and a resharing round (2 rounds in total).
+    Disabled unless explicitly enabled.
     """
 
     def __init__(self, s0, s1, precision: int = None):
         if not _rss3_enabled():
             raise RuntimeError(
-                "RSS3Share is experimental and not used by PriX's presets; enable it explicitly with "
-                "PRIX_EXPERIMENTAL_RSS3=1 or prix.security.enable_experimental_rss3()"
+                "RSS3Share is experimental and not used by PriX's presets; "
+                "enable it explicitly with PRIX_EXPERIMENTAL_RSS3=1 or "
+                "prix.security.enable_experimental_rss3()"
             )
         self.s0 = jnp.asarray(s0, dtype=DATATYPE)
         self.s1 = jnp.asarray(s1, dtype=DATATYPE)
@@ -239,11 +257,12 @@ class RSS3Share:
 
     @property
     def shape(self):
+        """Return the shape of the replicated share."""
         return self.s0.shape
 
     @staticmethod
     def _reshare(z_i, precision):
-        """3-out-of-3 shares z_i -> replicated shares (1 round, one ring element per party)."""
+        """Convert 3-out-of-3 shares z_i to replicated shares in 1 round."""
         c = comm.get()
         rank = c.get_rank()
         w_i = z_i + _przs(z_i.shape)  # re-randomise with a fresh zero share
@@ -253,6 +272,7 @@ class RSS3Share:
 
     @staticmethod
     def share_from_plain(x, src: int = 0, precision: int = None):
+        """Secret-share a plaintext value `x` from party `src`."""
         if not _rss3_enabled():
             RSS3Share(0, 0)  # raises the opt-in error
         c = comm.get()
@@ -270,21 +290,24 @@ class RSS3Share:
             else jnp.zeros(jnp.asarray(x).shape, dtype=DATATYPE)
         )
         enc = jnp.asarray(enc, dtype=DATATYPE)
-        # The input is hidden by a full-width pairwise zero share: the party that receives
-        # x_src = enc + r_{src,src+1} - r_{src-1,src} does not know r_{src-1,src}.
+        # The input is hidden by a full-width pairwise zero share: the party
+        # receiving x_src = enc + r_{src,src+1} - r_{src-1,src} does not know
+        # r_{src-1,src}.
         return RSS3Share._reshare(enc, prec)
 
     def reconstruct_ring(self):
+        """Reconstruct the underlying ring element across all 3 parties."""
         c = comm.get()
         rank = c.get_rank()
         next_rank = (rank + 1) % 3
         prev_rank = (rank - 1) % 3
-        # Party `rank` already holds x_rank (s0) and x_{rank-1} (s1); only needs x_{rank+1} from next_rank
+        # Party `rank` holds x_rank (s0) and x_{rank-1} (s1); needs x_{rank+1}.
         c.send_obj(np.asarray(self.s0), prev_rank)
         s2 = jnp.asarray(c.recv_obj(next_rank), dtype=DATATYPE)
         return self.s0 + self.s1 + s2
 
     def get_plain_text(self):
+        """Reconstruct and decode the secret-shared value as plaintext."""
         return decode(self.reconstruct_ring(), precision=self.precision)
 
     def __add__(self, other):
@@ -311,7 +334,7 @@ class RSS3Share:
         """Dealerless 3PC multiplication with truncation (2 rounds)."""
         c = comm.get()
         rank = c.get_rank()
-        # Local 3-out-of-3 product share at precision 2f (wraps mod 2^64, as intended).
+        # Local 3-out-of-3 product share at precision 2f (wraps mod 2^64).
         z = (
             self.s0 * other.s0
             + self.s0 * other.s1
@@ -321,8 +344,8 @@ class RSS3Share:
         f = self.precision
         if f <= 0:
             return RSS3Share._reshare(z, 0)
-        # 3-out-of-3 -> 2-out-of-2 between parties 0 and 1: party 2's term (uniformly masked by
-        # the zero share it shares with party 0) goes to party 1.
+        # 3-out-of-3 -> 2-out-of-2 between parties 0 and 1: party 2's term
+        # (uniformly masked by the zero share shared with party 0) goes to 1.
         if rank == 2:
             c.send_obj(np.asarray(z), 1)
             t = jnp.zeros_like(z)
@@ -330,8 +353,8 @@ class RSS3Share:
             t = z + jnp.asarray(c.recv_obj(2), dtype=DATATYPE)
         else:
             t = z
-        # SecureML local truncation of a 2-out-of-2 sharing: off by at most 1 ulp, wrong with
-        # probability ~ |z| / 2^63 per element.
+        # SecureML local truncation of a 2-out-of-2 sharing: off by at most
+        # 1 ulp, wrong with probability ~ |z| / 2^63 per element.
         if rank == 0:
             t = t >> f
         elif rank == 1:

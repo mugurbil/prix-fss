@@ -7,11 +7,15 @@ Most CrypTen code ports by replacing `crypten` with `prix`, because PriX keeps t
 ```python
 import prix
 
-@prix.mpc.run_multiprocess(world_size=2, mode="crypten")    # was: @crypten.mpc.run_multiprocess(world_size=2)
+
+@prix.mpc.run_multiprocess(
+    world_size=2, mode="crypten"
+)  # was: @crypten.mpc.run_multiprocess(world_size=2)
 def demo():
-    x = prix.cryptensor([1.0, 2.0], src=0)                  # was: crypten.cryptensor(...)
+    x = prix.cryptensor([1.0, 2.0], src=0)  # was: crypten.cryptensor(...)
     y = prix.cryptensor([3.0, 4.0], src=1)
     return (x * y).get_plain_text()
+
 
 if __name__ == "__main__":
     print(demo())

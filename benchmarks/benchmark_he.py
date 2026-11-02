@@ -1,12 +1,13 @@
 """Hybrid HE-MPC linear layer benchmark (secure RNS-BFV backend, prix.he.bfv).
 
-Part 1: direct client/server micro-benchmark of one (n x d) @ (d x m) product: client encrypt,
-server evaluate (plaintext products + full masking + re-randomization + flooding), client
-decrypt, and wire sizes.
-Part 2: end-to-end 2PC `nn.Linear` with `mpc.he_linear=True` (weights owned by rank 1) against
-the ordinary MPC matmul.
+Part 1: direct client/server micro-benchmark of one (n x d) @ (d x m) product:
+client encrypt, server evaluate (plaintext products + full masking +
+re-randomization + flooding), client decrypt, and wire sizes.
+Part 2: end-to-end 2PC `nn.Linear` with `mpc.he_linear=True` (weights owned by
+rank 1) against the ordinary MPC matmul.
 
-Usage: python benchmarks/benchmark_he.py [--n 16] [--d 768] [--m 768] [--skip-2pc]
+Usage:
+    python benchmarks/benchmark_he.py [--n 16] [--d 768] [--m 768] [--skip-2pc]
 """
 
 import argparse
@@ -20,6 +21,7 @@ import prix.nn as nn
 
 
 def micro(n, d, m, f=16):
+    """Benchmark single-matrix RNS-BFV client/server operations."""
     params = he.BFVParams()
     t = params.plain_modulus
     rng = np.random.default_rng()
@@ -53,8 +55,8 @@ def micro(n, d, m, f=16):
     up = query["c0"].nbytes + len(query["c1_seed"])
     down = reply["c0"].nbytes + reply["c1"].nbytes
     print(
-        f"params: N={params.poly_degree} log2q={params.log_q:.1f} t=2^{params.plain_bits} "
-        f"flood_bits={params.flood_bits}"
+        f"params: N={params.poly_degree} log2q={params.log_q:.1f} "
+        f"t=2^{params.plain_bits} flood_bits={params.flood_bits}"
     )
     print(
         f"plan:   n_r={plan.n_r} d_c={plan.d_c} m_c={plan.m_c} "
@@ -63,13 +65,14 @@ def micro(n, d, m, f=16):
         f"flood=2^{he.flood_log_bound(params, plan, wb)}"
     )
     print(
-        f"keygen {t_keygen * 1e3:.1f} ms | encrypt {t_enc * 1e3:.1f} ms | evaluate {t_eval * 1e3:.1f} ms "
-        f"| decrypt {t_dec * 1e3:.1f} ms"
+        f"keygen {t_keygen * 1e3:.1f} ms | encrypt {t_enc * 1e3:.1f} ms | "
+        f"evaluate {t_eval * 1e3:.1f} ms | decrypt {t_dec * 1e3:.1f} ms"
     )
     print(f"upload {up / 2**20:.2f} MiB | download {down / 2**20:.2f} MiB")
 
 
 def two_party(n, d, m):
+    """Benchmark end-to-end 2PC linear layer with HE vs MPC matmul."""
     import jax.numpy as jnp
 
     rng = np.random.default_rng()
@@ -97,7 +100,8 @@ def two_party(n, d, m):
     for name, flag in (("MPC matmul", False), ("HE linear", True)):
         dt, out = prix.run(bench, flag, world_size=2)
         print(
-            f"{name:<12} {dt * 1e3:9.1f} ms   max|err| = {np.abs(out - ref).max():.2e}"
+            f"{name:<12} {dt * 1e3:9.1f} ms   "
+            f"max|err| = {np.abs(out - ref).max():.2e}"
         )
 
 
@@ -110,7 +114,8 @@ if __name__ == "__main__":
     args = ap.parse_args()
     import provenance
 
-    provenance.use_simulated_dealer()  # cost benchmark: explicit opt-in (the lift's DCF keys)
+    # Cost benchmark: explicit opt-in (the lift's DCF keys).
+    provenance.use_simulated_dealer()
     print(
         f"--- [1] micro-benchmark ({args.n}x{args.d}) @ ({args.d}x{args.m}) ---"
     )

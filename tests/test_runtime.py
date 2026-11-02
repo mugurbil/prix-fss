@@ -7,7 +7,7 @@
 
 """
 Regression tests for the runtime (communicators, TLS / session binding, network
-emulation, communication counters, legacy jax transport, RSS3Share, speculative decoding,
+emulation, communication counters, legacy jax transport, RSS3Share, speculative
 benchmark_overlap and core pinning).
 """
 
@@ -28,7 +28,7 @@ import prix
 from prix.communicator import tcp_communicator as tcpc
 
 
-# ------------------------------------------------------------------ shm slot race
+# -------------------------------------------------------------- shm slot race
 def _shm_reorder_party(n_ops):
     """Async openings waited in a different order on each rank (a slot race)."""
     c = prix.comm.get()
@@ -53,7 +53,7 @@ def _shm_reorder_party(n_ops):
     out = {}
     for k in order:
         out[k] = np.asarray(handles[k].wait())
-    # The peer's inputs, regenerated: every opening must be mine + peer's for the SAME op.
+    # Peer's inputs, regenerated: every opening must be mine + peer's for op.
     peer_rng = np.random.default_rng(1234 + (1 - rank))
     peer = [
         peer_rng.integers(-(2**40), 2**40, size=(64 + 7 * k,), dtype=np.int64)
@@ -62,7 +62,7 @@ def _shm_reorder_party(n_ops):
     bad = [
         k for k in range(n_ops) if not np.array_equal(out[k], vals[k] + peer[k])
     ]
-    # A mix of shm-sized and oversized payloads must also take the same path on both sides.
+    # A mix of shm-sized and oversized payloads must take the same path.
     big = np.full(
         prix.communicator.InProcessCommunicator.SHM_SLOT_ELEMS + 3,
         rank + 1,
@@ -90,10 +90,10 @@ class TestShmSlots(unittest.TestCase):
         self.assertTrue(ok_mix)
 
 
-# ------------------------------------------------------------------ counters (#16)
+# -------------------------------------------------------------- counters (#16)
 def _counter_party():
     c = prix.comm.get()
-    rank, ws = c.get_rank(), c.get_world_size()
+    rank = c.get_rank()
     c.set_verbosity(True)
     res = {}
 
@@ -145,7 +145,7 @@ class _CustomError(Exception):
 def _raise_on_rank(rank, error):
     if prix.comm.get().get_rank() == rank:
         raise error
-    # The other party blocks in this protocol until the failed party's connection drops.
+    # The other party blocks in this protocol until the failed party drops.
     return prix.array([1.0, 2.0], src=0).relu().reconstruct()
 
 
@@ -154,7 +154,7 @@ def _exit_without_report():
 
 
 class TestPartyFailures(unittest.TestCase):
-    """prix.run raises what failed inside a party, not "exited with non-zero exit code"."""
+    """prix.run raises what failed in a party, not just a non-zero exit code."""
 
     def _run(self, *args, **kwargs):
         return prix.run(
@@ -232,7 +232,7 @@ class TestCounters(unittest.TestCase):
         )
 
 
-# ------------------------------------------------------------------ TLS rank binding (#11)
+# ------------------------------------------------------ TLS rank binding (#11)
 def _make_certs(tmp, names):
     def run(*args):
         subprocess.run(
@@ -307,7 +307,7 @@ def _make_certs(tmp, names):
 
 
 def _tls_pair(tls, server_rank, client_rank):
-    """A TLS connection over a socketpair; returns (server_sock, client_sock)."""
+    """TLS connection over a socketpair; returns (server_sock, client_sock)."""
     server_ctx, _ = tcpc._tls_contexts(tls, server_rank)
     _, client_ctx = tcpc._tls_contexts(tls, client_rank)
     a, b = socket.socketpair()
@@ -359,8 +359,9 @@ class TestTLSRankBinding(unittest.TestCase):
 
     def test_impersonating_rank_fails_end_to_end(self):
         with tempfile.TemporaryDirectory() as tmp:
-            # Rank 1 holds a valid CA-signed certificate, but it is rank 0's identity. Rank 2 is the
-            # TTP (the default dealer), which needs its own certificate.
+            # Rank 1 holds a valid CA-signed cert, but it is rank 0's
+            # identity. Rank 2 is the TTP (the default dealer), which needs
+            # its own certificate.
             tls = _make_certs(
                 tmp, ["prix-rank-0", "prix-rank-0", "prix-rank-2"]
             )
@@ -390,7 +391,7 @@ class TestTLSRankBinding(unittest.TestCase):
             )
 
 
-# ------------------------------------------------------------------ session secret (#11)
+# -------------------------------------------------------- session secret (#11)
 class TestSessionSecret(unittest.TestCase):
     def test_multi_host_requires_random_session(self):
         with self.assertRaisesRegex(ValueError, "session secret"):
@@ -432,7 +433,7 @@ class TestSessionSecret(unittest.TestCase):
         self.assertIn("session authentication", str(errors[1]))
 
 
-# ------------------------------------------------------------------ network emulation (#9, #12)
+# -------------------------------------------------- network emulation (#9, #12)
 def _untagged_party():
     c = prix.comm.get()
     if c.get_rank() == 0:
@@ -504,7 +505,7 @@ class TestNetworkEmulation(unittest.TestCase):
         dt = prix.run(
             _untagged_party_r0, world_size=2, network=(50, None), timeout=300
         )
-        # The frame was sent ~0.3 s before the receiver asked for it: no extra latency.
+        # The frame was sent ~0.3 s before receiver asked: no extra latency.
         self.assertLess(dt, 0.03)
 
     def test_queued_send_does_not_alias_caller_buffer(self):
@@ -515,7 +516,7 @@ class TestNetworkEmulation(unittest.TestCase):
         )
 
 
-# ------------------------------------------------------------------ frame allocation (#19)
+# ------------------------------------------------------ frame allocation (#19)
 class TestFrameAllocation(unittest.TestCase):
     def test_buffer_grows_with_data_and_peer_budget(self):
         a, b = socket.socketpair()
@@ -557,7 +558,7 @@ class TestFrameAllocation(unittest.TestCase):
             b.close()
 
 
-# ------------------------------------------------------------------ legacy jax transport (#15)
+# --------------------------------------------------- legacy jax transport (#15)
 class _FakeKV:
     def __init__(self):
         self.store = {}
@@ -638,7 +639,7 @@ class TestLegacyJaxTransport(unittest.TestCase):
         )
 
 
-# ------------------------------------------------------------------ RSS3Share (#13)
+# -------------------------------------------------------------- RSS3Share (#13)
 def _rss3_party():
     from prix import security
 
@@ -681,12 +682,12 @@ class TestRSS3(unittest.TestCase):
         self.assertGreater(high, 0.9)
 
 
-# ------------------------------------------------------------------ speculative decoding (#7, #8)
+# ------------------------------------------------ speculative decoding (#7, #8)
 def _copy_params(src_model, dst_model):
     import prix.nn as nn
 
     for (_, p_t), (name_d, _) in zip(
-        src_model.named_parameters(), dst_model.named_parameters()
+        src_model.named_parameters(), dst_model.named_parameters(), strict=True
     ):
         parts = name_d.split(".")
         mod = dst_model
@@ -700,8 +701,6 @@ def _copy_params(src_model, dst_model):
 
 
 def _spec_party(gamma, same_draft):
-    import jax.numpy as jnp
-
     import prix.nn as nn
 
     prix.set_mode("default")
@@ -727,9 +726,9 @@ def _spec_party(gamma, same_draft):
     )
     ref, _ = nn.generate_cached(target, prompt, new_tokens=5, embed_fn=embed_fn)
 
-    # Log every plaintext opening during speculative decoding. Every decoded opening goes
-    # through Array.reconstruct (get_plain_text is an alias); masked protocol openings
-    # (Beaver, FSS, truncation) use raw reveals of uniformly masked values instead.
+    # Log every plaintext opening during speculative decoding. Each decoded
+    # opening goes through Array.reconstruct (get_plain_text is an alias);
+    # masked openings (Beaver, FSS, truncation) use raw reveals instead.
     opened = []
     orig_reconstruct = prix.Array.reconstruct
 
@@ -754,8 +753,8 @@ class TestSpeculativeDecoding(unittest.TestCase):
             _spec_party, gamma, same_draft, world_size=2, timeout=1200
         )
         np.testing.assert_array_equal(toks, ref)
-        # Expected plaintext openings: the first token, then per verification step n_acc and the
-        # emitted tokens (accepted + bonus). Nothing else (in particular no draft token).
+        # Expected plaintext openings: first token, then per verification step
+        # n_acc and emitted tokens (accepted + bonus). Nothing else.
         n_steps = stats["target_forward_passes"] - 1
         self.assertEqual(
             len(opened),
@@ -798,7 +797,7 @@ class _CacheProbe:
         out = self.model(x, kv_cache=kv_cache, start_pos=start_pos)
         self.calls += 1
         if self.corrupt_every and self.calls % self.corrupt_every == 0:
-            # Force a wrong proposal now and then, so drafts are partially accepted.
+            # Force a wrong proposal now and then for partial acceptance.
             wrong = (int(np.argmax(np.asarray(out[0, -1]))) + 1) % out.shape[-1]
             out = out.at[:, -1, wrong].add(1e3)
         return out
@@ -852,9 +851,9 @@ class TestDraftCacheRollback(unittest.TestCase):
             0,
             "needs partial (not only zero) acceptance",
         )
-        # Before every verification the draft's last proposal must sit at position
-        # start + cur_gamma - 1, where start is the target's cache length at verification (the
-        # old rollback lost one position after a partial acceptance).
+        # Before every verification the draft's last proposal must sit at
+        # start + cur_gamma - 1, where start is target's cache length (the old
+        # rollback lost one position after a partial acceptance).
         verify_idx = [k for k, e in enumerate(log) if e[0] == "t" and k > 0]
         prev = 0
         for b in verify_idx:
@@ -869,7 +868,7 @@ class TestDraftCacheRollback(unittest.TestCase):
         self.assertGreater(len(verify_idx), 1)
 
 
-# ------------------------------------------------------------------ benchmark_overlap (#21)
+# ------------------------------------------------------ benchmark_overlap (#21)
 class TestBenchmarkOverlap(unittest.TestCase):
     def test_waits_for_returned_device_work(self):
         from prix import pipeline
@@ -904,7 +903,7 @@ class TestBenchmarkOverlap(unittest.TestCase):
         self.assertGreaterEqual(res["sync_time_s"], 0.02)
 
 
-# ------------------------------------------------------------------ core pinning
+# ----------------------------------------------------------------- core pinning
 def _pinned_party():
     from prix.launcher import runtime_env
 

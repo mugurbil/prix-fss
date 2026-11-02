@@ -25,6 +25,7 @@ pip install -U "jax[cuda12]" prix-jax
 ```python
 import prix
 
+
 @prix.mpc.run_multiprocess(world_size=2)
 def demo():
     # Party 0 provides x; party 1 provides y
@@ -33,6 +34,7 @@ def demo():
 
     z = (x * y + 1.0).relu()
     return z.reconstruct()
+
 
 if __name__ == "__main__":
     print(demo())  # approximately [1.5, 0.0, 0.0]
@@ -54,12 +56,26 @@ With `world_size=2`, every `prix.Array` is split across party 0 and party 1:
 ```python
 import prix
 
+
 def eval_gelu():
     return prix.array([-2.0, -0.5, 0.0, 0.5, 2.0]).gelu().reconstruct()
 
+
 if __name__ == "__main__":
-    for mode in ["default", "wave", "sigma", "curl", "poly", "shaft", "crypten", "fission"]:
-        print(f"[{mode:>8}]", prix.run(eval_gelu, world_size=2, mode=mode).round(4))
+    for mode in [
+        "default",
+        "wave",
+        "sigma",
+        "curl",
+        "poly",
+        "shaft",
+        "crypten",
+        "fission",
+    ]:
+        print(
+            f"[{mode:>8}]",
+            prix.run(eval_gelu, world_size=2, mode=mode).round(4),
+        )
 ```
 
 > [!IMPORTANT]
@@ -70,10 +86,12 @@ Passing `mode=` (or `cfg_file=`) to `prix.run` / `run_multiprocess` reloads that
 ```python
 import prix
 
+
 def multiply():
     x = prix.array([1.0, -2.0, 3.0], src=0)
     y = prix.array([0.5, 4.0, -1.0], src=1)
     return (x * y).reconstruct()
+
 
 if __name__ == "__main__":
     prix.set_mode("curl")
@@ -101,12 +119,14 @@ Define models with `prix.nn.Module` subclasses or `prix.nn.Sequential`, load wei
 import prix
 import prix.nn as nn
 
+
 @prix.mpc.run_multiprocess(world_size=2, mode="shaft")
 def private_attention():
     attn = nn.MultiheadAttention(embed_dim=32, num_heads=4).encrypt(src=0)
     x = prix.randn(1, 8, 32)  # (batch=1, seq=8, embed_dim=32)
     y = attn(x, x, x)
     return y.reconstruct().shape
+
 
 if __name__ == "__main__":
     print(private_attention())  # (1, 8, 32)
@@ -123,12 +143,19 @@ import numpy as np
 import prix
 import prix.nn as nn
 
+
 @prix.mpc.run_multiprocess(world_size=2, mode="crypten")
 def train():
-    model = nn.Sequential(nn.Linear(4, 8), nn.ReLU(), nn.Linear(8, 2)).encrypt(src=0)
+    model = nn.Sequential(nn.Linear(4, 8), nn.ReLU(), nn.Linear(8, 2)).encrypt(
+        src=0
+    )
     model.train()
-    x = prix.array(np.random.randn(32, 4).astype(np.float32), src=1)      # data owner
-    y = prix.array(np.eye(2, dtype=np.float32)[np.random.randint(0, 2, 32)], src=1)
+    x = prix.array(
+        np.random.randn(32, 4).astype(np.float32), src=1
+    )  # data owner
+    y = prix.array(
+        np.eye(2, dtype=np.float32)[np.random.randint(0, 2, 32)], src=1
+    )
     opt = prix.optim.SGD(model.parameters(), lr=0.5, momentum=0.5)
     for _ in range(10):
         opt.zero_grad()
@@ -136,6 +163,7 @@ def train():
         loss.backward()
         opt.step()
     return loss.reconstruct()
+
 
 if __name__ == "__main__":
     print(train())
@@ -153,14 +181,18 @@ import prix
 import prix.nn as nn
 import prix.preprocessing
 
+
 @prix.mpc.run_multiprocess(world_size=2)
 def timed():
     model = nn.Linear(4, 2).encrypt(src=0)
     x = prix.array(np.ones((1, 4), dtype=np.float32), src=1)
     step = lambda: model(x).reconstruct()
-    pre = prix.preprocessing.record(step)       # offline: stores this party's randomness
-    with prix.preprocessing.replay(pre):        # online: no randomness is generated
+    pre = prix.preprocessing.record(
+        step
+    )  # offline: stores this party's randomness
+    with prix.preprocessing.replay(pre):  # online: no randomness is generated
         return step()
+
 
 if __name__ == "__main__":
     print(timed())

@@ -5,16 +5,19 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Colab GPU setup for the benchmark notebooks: installs PriX and a JAX whose CUDA plugin matches the
-driver, and optionally the CrypTen baseline.
+"""Colab GPU setup for the benchmark notebooks.
+
+Installs PriX and a JAX whose CUDA plugin matches the driver, and optionally
+the CrypTen baseline:
 
     !git clone -q https://github.com/mugurbil/prix.git /content/prix
     !python /content/prix/examples/colab_setup.py [--crypten]
 
-Colab preinstalls JAX with one CUDA plugin; a plugin whose version differs from jaxlib's is
-silently ignored and leaves JAX on the CPU, so all JAX CUDA plugins are removed and the one for the
-driver's CUDA major version is installed. `--crypten` clones jimouris/curl, the CrypTen fork that
-the PriX vs. CrypTen benchmark uses as its PyTorch baseline (it contains CrypTen plus the Curl and
+Colab preinstalls JAX with one CUDA plugin; a plugin whose version differs from
+jaxlib's is silently ignored and leaves JAX on the CPU, so all JAX CUDA plugins
+are removed and the one for the driver's CUDA major version is installed.
+``--crypten`` clones jimouris/curl, the CrypTen fork that the PriX vs. CrypTen
+benchmark uses as its PyTorch baseline (it contains CrypTen plus the Curl and
 Fission reference functions), and installs its dependencies.
 """
 
@@ -27,6 +30,7 @@ import sys
 
 
 def sh(cmd):
+    """Echo and run a shell command with check=True."""
     print("$", cmd, flush=True)
     subprocess.run(cmd, shell=True, check=True)
 
@@ -42,9 +46,13 @@ def _gpu_ok():
 
 
 def _numpy_pin():
-    # jax>=0.12 requires numpy>=2.2 while Colab's preinstalled numba requires numpy<2.3;
-    # pinning numpy>=2.2,<2.3 satisfies both and avoids pip's conflict error.
-    check = "import numpy as np; v = tuple(int(x) for x in np.__version__.split('.')[:2]); assert v < (2, 3)"
+    # jax>=0.12 requires numpy>=2.2 while Colab's preinstalled numba requires
+    # numpy<2.3; pinning numpy>=2.2,<2.3 satisfies both.
+    check = (
+        "import numpy as np; "
+        "v = tuple(int(x) for x in np.__version__.split('.')[:2]); "
+        "assert v < (2, 3)"
+    )
     return (
         ""
         if subprocess.run(
@@ -56,6 +64,7 @@ def _numpy_pin():
 
 
 def main():
+    """Install PriX, matching JAX CUDA plugins, and optional CrypTen deps."""
     crypten = "--crypten" in sys.argv
     out = subprocess.run(["nvidia-smi"], capture_output=True, text=True).stdout
     m = re.search(r"CUDA Version: (\d+)", out)
@@ -63,10 +72,13 @@ def main():
     print(f"driver CUDA {m.group(1) if m else '?'} -> jax[{extra}]")
     if crypten:
         sh(
-            "if [ -d /content/curl ]; then git -C /content/curl pull -q; else git clone -q https://github.com/jimouris/curl.git /content/curl; fi"
+            "if [ -d /content/curl ]; then git -C /content/curl pull -q; "
+            "else git clone -q https://github.com/jimouris/curl.git "
+            "/content/curl; fi"
         )
         sh(
-            f"pip install -q{_numpy_pin()} onnx onnxruntime omegaconf pandas scikit-learn future"
+            f"pip install -q{_numpy_pin()} onnx onnxruntime omegaconf "
+            "pandas scikit-learn future"
         )
     sh(f"pip install -q{_numpy_pin()} -e /content/prix")
     if not _gpu_ok():
@@ -86,7 +98,10 @@ def main():
             ):
                 shutil.rmtree(d, ignore_errors=True)  # not pip-managed on Colab
         sh(f'pip install -q -U "jax[{extra}]" "numpy>=2.2,<2.3"')
-    check = 'import jax; print("JAX", jax.__version__, jax.devices()); assert jax.default_backend() == "gpu"'
+    check = (
+        'import jax; print("JAX", jax.__version__, jax.devices()); '
+        'assert jax.default_backend() == "gpu"'
+    )
     sh(f"{sys.executable} -c '{check}'")
 
 

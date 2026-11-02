@@ -9,71 +9,86 @@
 
 Protocol (Cheetah-style, Huang et al., USENIX Security 2022)
 -----------------------------------------------------------
-Client = rank 0 (holds the RLWE secret key), server = rank 1 (the only party that holds the
-plaintext weights). The input `x` is additively shared over Z_{2^64}: x = x_0 + x_1.
+Client = rank 0 (holds the RLWE secret key), server = rank 1 (the only party
+that holds the plaintext weights). The input `x` is additively shared over
+Z_{2^64}: x = x_0 + x_1.
 
-1. Share conversion Z_{2^64} -> Z_t. The plaintext modulus is a power of two, t = 2^l, so
-   t | 2^64 and each party reduces its own share locally: x_b mod t. This is exact and needs no
-   interaction (and, unlike the previous `u_0` exchange, reveals nothing).
-2. The client encrypts x_0 mod t under its secret key with coefficient encoding (Cheetah
-   packing) and sends ALL row blocks in one message (plus its public key on the first call
-   of a session).
-3. The server multiplies by its plaintext weight polynomials in the NTT domain, adds a
-   plaintext polynomial U whose N coefficients are ALL fresh uniform values in Z_t, re-randomizes
-   with a fresh public-key encryption of zero (so c1 is no longer c1_in * w), and adds flooding
-   noise to every coefficient. It keeps the share r = x_1 W - U_target (mod t).
-4. The client decrypts and keeps a = x_0 W + U_target (mod t). Every other decrypted coefficient
-   is a cross term plus an independent uniform value, i.e. uniform. a + r = x W (mod t).
-5. Lift Z_t -> Z_{2^64}: with B = t/2 and A = a + B mod t, S = A + r = (y + B) + t * w with
-   w in {0, 1} (needs |y| < t/2). One secure comparison D = S - t < 0 (prix `_ltz`, DCF in FSS
-   mode) gives w; y = D + t * [D < 0] - B, all local afterwards. The result is then truncated
+1. Share conversion Z_{2^64} -> Z_t. The plaintext modulus is a power of two,
+   t = 2^l, so t | 2^64 and each party reduces its own share locally:
+   x_b mod t. This is exact and needs no interaction (and, unlike the previous
+   `u_0` exchange, reveals nothing).
+2. The client encrypts x_0 mod t under its secret key with coefficient encoding
+   (Cheetah packing) and sends ALL row blocks in one message (plus its public
+   key on the first call of a session).
+3. The server multiplies by its plaintext weight polynomials in the NTT domain,
+   adds a plaintext polynomial U whose N coefficients are ALL fresh uniform
+   values in Z_t, re-randomizes with a fresh public-key encryption of zero
+   (so c1 is no longer c1_in * w), and adds flooding noise to every
+   coefficient. It keeps the share r = x_1 W - U_target (mod t).
+4. The client decrypts and keeps a = x_0 W + U_target (mod t). Every other
+   decrypted coefficient is a cross term plus an independent uniform value,
+   i.e. uniform. a + r = x W (mod t).
+5. Lift Z_t -> Z_{2^64}: with B = t/2 and A = a + B mod t,
+   S = A + r = (y + B) + t * w with w in {0, 1} (needs |y| < t/2). One secure
+   comparison D = S - t < 0 (prix `_ltz`, DCF in FSS mode) gives w;
+   y = D + t * [D < 0] - B, all local afterwards. The result is then truncated
    by the weight precision with the configured truncation protocol.
 
-Rounds: one HE round trip for all rows of the layer + one comparison + truncation.
+Rounds: one HE round trip for all rows of the layer + one comparison +
+truncation.
 
-Encoding: messages are encoded as round(q * m / t) (not floor(q / t) * m). With this encoding,
-plaintext-ciphertext multiplication does NOT produce the (q mod t) * floor(m * w / t) term, which
-for a uniform client share m would be ~ t * ||w||_1 and would dominate the noise.
+Encoding: messages are encoded as round(q * m / t) (not floor(q / t) * m).
+With this encoding, plaintext-ciphertext multiplication does NOT produce the
+(q mod t) * floor(m * w / t) term, which for a uniform client share m would be
+~ t * ||w||_1 and would dominate the noise.
 
 Security parameters (HomomorphicEncryption.org standard, 128-bit classical)
 ---------------------------------------------------------------------------
-N = 8192, q = product of `num_primes` (default 6) NTT primes just below 2^31 (log2 q ~ 186 <= 218,
-the HE-standard bound for N = 8192). Secret: uniform ternary. Errors: centered binomial with
-eta = 21 (sigma = 3.24, as Microsoft SEAL's default noise sampler, |e| <= 21). All keys, noise,
-masks and flooding come from the OS CSPRNG (`os.urandom`); a deterministic SHAKE-256 stream is
-used only when a party is explicitly constructed with `insecure_test_seed` (tests only), and the
-two parties never share a seed (each stream is domain-separated by role).
+N = 8192, q = product of `num_primes` (default 6) NTT primes just below 2^31
+(log2 q ~ 186 <= 218, the HE-standard bound for N = 8192). Secret: uniform
+ternary. Errors: centered binomial with eta = 21 (sigma = 3.24, as Microsoft
+SEAL's default noise sampler, |e| <= 21). All keys, noise, masks and flooding
+come from the OS CSPRNG (`os.urandom`); a deterministic SHAKE-256 stream is used
+only when a party is explicitly constructed with `insecure_test_seed` (tests
+only), and the two parties never share a seed (each stream is domain-separated
+by role).
 
-Noise budget (per output coefficient; all bounds are worst case over public quantities)
----------------------------------------------------------------------------------------
-Let B_e = 21 (CBD bound), N the ring degree, d_c x m_c the packing block, n_kc = ceil(d / d_c)
-the number of input chunks and 2^wb > max |W_int| a PUBLIC weight bound.
+Noise budget (per output coefficient; all bounds are worst case over public
+quantities)
+---------------------------------------------------------------------------
+Let B_e = 21 (CBD bound), N the ring degree, d_c x m_c the packing block,
+n_kc = ceil(d / d_c) the number of input chunks and 2^wb > max |W_int| a PUBLIC
+weight bound.
 
-  * fresh symmetric encryption of x_0:             e + eps,  |e| <= B_e, |eps| <= 1/2
+  * fresh symmetric encryption of x_0: e + eps, |e| <= B_e, |eps| <= 1/2
   * after the plaintext products, summed over chunks:
-        B_mul = (B_e + 1/2) * sum_k ||w_k||_1 <= (B_e + 1/2) * n_kc * d_c * m_c * (2^wb - 1)
-  * public-key re-randomization (u ternary, e1, e2 CBD):  -e_pk*u + e1 + e2*s
+        B_mul = (B_e + 1/2) * sum_k ||w_k||_1
+              <= (B_e + 1/2) * n_kc * d_c * m_c * (2^wb - 1)
+  * public-key re-randomization (u ternary, e1, e2 CBD): -e_pk*u + e1 + e2*s
         B_rr  = B_e * N + B_e * N + B_e
-  * rounding of the added mask round(q U / t):            1/2
-  B = B_mul + B_rr + 1/2 (the "max honest noise"; it depends on W, so it must be hidden).
+  * rounding of the added mask round(q U / t): 1/2
+  B = B_mul + B_rr + 1/2 (the "max honest noise"; it depends on W, so it must
+  be hidden).
 
-Flooding: every coefficient of c0 gets an independent uniform value in [-F, F) with
-F = 2^(ceil(log2 B) + flood_bits). Per coefficient the statistical distance between the flooded
-noise and a distribution independent of W is <= B / F <= 2^-flood_bits; with the default
-flood_bits = 80, the total over up to 2^40 revealed coefficients stays <= 2^-40.
+Flooding: every coefficient of c0 gets an independent uniform value in [-F, F)
+with F = 2^(ceil(log2 B) + flood_bits). Per coefficient the statistical distance
+between the flooded noise and a distribution independent of W is
+<= B / F <= 2^-flood_bits; with the default flood_bits = 80, the total over up
+to 2^40 revealed coefficients stays <= 2^-40.
 
 Decryption correctness needs |noise| < q / (2t); we require
         log2(B + F) <= log2(q) - l - 2      (one extra bit of slack).
-Example (defaults, d = 768, m = 3072, n = 128, wb = 20, l = 45): B < 2^41, F = 2^121,
-l + 1 + 122 + 1 = 169 <= log2 q ~ 186. `plan_matmul` only picks packings that satisfy the
-budget and `BFVParams` rejects parameter sets that violate the HE standard unless
-`allow_insecure_toy=True`.
+Example (defaults, d = 768, m = 3072, n = 128, wb = 20, l = 45): B < 2^41,
+F = 2^121, l + 1 + 122 + 1 = 169 <= log2 q ~ 186. `plan_matmul` only picks
+packings that satisfy the budget and `BFVParams` rejects parameter sets that
+violate the HE standard unless `allow_insecure_toy=True`.
 
 Simulation argument: the client's view of a reply is (c1', c0') with
-c1' = c1 * w + p1 * u + e2 and c0' + c1' s = (q/t) * mu + noise, mu uniform except the target
-coefficients which equal a uniform share; noise is within 2^-flood_bits of the flooding
-distribution (hybrid 1), after which u and e2 appear only in c1', which is then pseudo-random by
-decision-RLWE with secret u (hybrid 2). Hence the reply is simulatable from the client's output.
+c1' = c1 * w + p1 * u + e2 and c0' + c1' s = (q/t) * mu + noise, mu uniform
+except the target coefficients which equal a uniform share; noise is within
+2^-flood_bits of the flooding distribution (hybrid 1), after which u and e2
+appear only in c1', which is then pseudo-random by decision-RLWE with secret u
+(hybrid 2). Hence the reply is simulatable from the client's output.
 """
 
 from dataclasses import dataclass
@@ -81,17 +96,14 @@ import hashlib
 import math
 import os
 from typing import Any
-from typing import Dict
-from typing import Optional
-from typing import Tuple
 import warnings
 import weakref
 
 import numpy as np
 
-# ---------------------------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
 # Randomness
-# ---------------------------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
 
 CBD_ETA = (
     21  # centered binomial parameter: sigma = sqrt(eta / 2) = 3.24, |e| <= 21
@@ -100,10 +112,11 @@ _MASK21 = np.uint64((1 << CBD_ETA) - 1)
 
 
 class RandomSource:
-    """CSPRNG byte source. `os.urandom` unless an explicit insecure test seed is given.
+    """CSPRNG byte source.
 
-    With `insecure_test_seed`, bytes come from SHAKE-256(seed || label || counter); this is
-    deterministic and must only be used in tests.
+    Uses `os.urandom` unless an explicit insecure test seed is given. With
+    `insecure_test_seed`, bytes come from SHAKE-256(seed || label || counter);
+    this is deterministic and must only be used in tests.
     """
 
     def __init__(self, insecure_test_seed: Any | None = None, label: str = ""):
@@ -116,9 +129,11 @@ class RandomSource:
 
     @property
     def is_test(self) -> bool:
+        """Returns True if using a deterministic test seed."""
         return self._seed is not None
 
     def bytes(self, n: int) -> bytes:
+        """Returns `n` random bytes."""
         if self._seed is None:
             return os.urandom(n)
         self._ctr += 1
@@ -127,6 +142,7 @@ class RandomSource:
         ).digest(n)
 
     def u64(self, shape) -> np.ndarray:
+        """Samples uniform uint64 values of the given shape."""
         n = int(np.prod(shape)) if len(tuple(shape)) else 1
         return (
             np.frombuffer(self.bytes(8 * n), dtype=np.uint64)
@@ -158,7 +174,7 @@ class RandomSource:
 def _uniform_rns_from_bytes(
     buf: bytes, shape, primes: np.ndarray
 ) -> np.ndarray:
-    """Uniform residues mod each prime from 128 random bits per element (bias <= 2^-97).
+    """Uniform residues mod each prime from 128 random bits (bias <= 2^-97).
 
     `shape` ends with (L, N); limb l is reduced mod primes[l].
     """
@@ -174,16 +190,16 @@ def _uniform_rns_from_bytes(
 
 
 def expand_uniform_rns(seed: bytes, shape, primes: np.ndarray) -> np.ndarray:
-    """Deterministically expands a 32-byte public seed into uniform RNS polynomials (SHAKE-256)."""
+    """Expands a 32-byte seed into uniform RNS polynomials via SHAKE-256."""
     n = int(np.prod(shape))
     return _uniform_rns_from_bytes(
         hashlib.shake_256(b"prix-he-a|" + seed).digest(16 * n), shape, primes
     )
 
 
-# ---------------------------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
 # Number theory and NTT
-# ---------------------------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
 
 
 def _is_prime(n: int) -> bool:
@@ -226,7 +242,7 @@ _PRIME_CACHE: dict[tuple[int, int, int], tuple[int, ...]] = {}
 
 
 def find_ntt_primes(N: int, count: int, bits: int = 31) -> tuple[int, ...]:
-    """The `count` largest primes p < 2^bits with p = 1 (mod 2N), in decreasing order."""
+    """Returns `count` largest primes p < 2^bits with p = 1 (mod 2N)."""
     key = (N, count, bits)
     if key not in _PRIME_CACHE:
         if bits > 31:
@@ -265,10 +281,10 @@ def _bitrev(N: int) -> np.ndarray:
 
 
 class RNSNTT:
-    """Vectorized negacyclic NTT over several primes q_l < 2^31 (int64 arithmetic).
+    """Vectorized negacyclic NTT over primes q_l < 2^31 (int64 arithmetic).
 
-    Operates on arrays of shape (..., L, N). Forward output is in bit-reversed order, which is
-    irrelevant because all NTT-domain operations are pointwise.
+    Operates on arrays of shape (..., L, N). Forward output is in bit-reversed
+    order, which is irrelevant because all NTT-domain operations are pointwise.
     """
 
     def __init__(self, N: int, primes):
@@ -281,7 +297,7 @@ class RNSNTT:
         self.psi_br = np.zeros((L, N), dtype=np.int64)
         self.psi_inv_br = np.zeros((L, N), dtype=np.int64)
         self.n_inv = np.zeros((L, 1), dtype=np.int64)
-        for l, p in enumerate(self.primes.tolist()):
+        for limb, p in enumerate(self.primes.tolist()):
             if (p - 1) % (2 * N):
                 raise ValueError(f"prime {p} is not NTT-friendly for N={N}")
             psi = _primitive_2n_root(N, p)
@@ -292,12 +308,12 @@ class RNSNTT:
             pwi = np.array(
                 [pow(psi_inv, int(e), p) for e in range(N)], dtype=np.int64
             )
-            self.psi_br[l] = pw[br]
-            self.psi_inv_br[l] = pwi[br]
-            self.n_inv[l, 0] = pow(N, -1, p)
+            self.psi_br[limb] = pw[br]
+            self.psi_inv_br[limb] = pwi[br]
+            self.n_inv[limb, 0] = pow(N, -1, p)
         self._q3 = self.primes.reshape(L, 1, 1)
 
-    # -- JAX (XLA) path: jitted once per (L, N) for a fixed chunk of polynomials ------------
+    # -- JAX (XLA) path: jitted once per (L, N) for a fixed polynomial chunk --
     JAX_CHUNK = 16
     JAX_MIN_BATCH = 4
 
@@ -377,12 +393,14 @@ class RNSNTT:
         return int(np.prod(np.shape(a)[:-2])) if np.ndim(a) > 2 else 1
 
     def forward(self, a: np.ndarray) -> np.ndarray:
+        """Computes the forward negacyclic NTT."""
         fwd = self._jax_fns()[0]
         if fwd is not None and self._batch(a) >= self.JAX_MIN_BATCH:
             return self._run_jax(fwd, np.asarray(a))
         return self._forward_np(a)
 
     def inverse(self, a: np.ndarray) -> np.ndarray:
+        """Computes the inverse negacyclic NTT."""
         inv = self._jax_fns()[1]
         if inv is not None and self._batch(a) >= self.JAX_MIN_BATCH:
             return self._run_jax(inv, np.asarray(a))
@@ -441,6 +459,7 @@ _NTT_CACHE: dict[tuple[int, tuple[int, ...]], RNSNTT] = {}
 
 
 def get_rns_ntt(N: int, primes) -> RNSNTT:
+    """Returns a cached RNSNTT instance for (N, primes)."""
     key = (N, tuple(int(p) for p in primes))
     if key not in _NTT_CACHE:
         _NTT_CACHE[key] = RNSNTT(N, key[1])
@@ -448,7 +467,7 @@ def get_rns_ntt(N: int, primes) -> RNSNTT:
 
 
 class NegacyclicNTT:
-    """Negacyclic NTT modulo (X^N + 1) and a single NTT-friendly prime q < 2^31."""
+    """Negacyclic NTT modulo (X^N + 1) and a single prime q < 2^31."""
 
     def __init__(self, N: int, q: int):
         if q >= (1 << 31):
@@ -460,21 +479,24 @@ class NegacyclicNTT:
         self._ntt = get_rns_ntt(N, (q,))
 
     def forward(self, a: np.ndarray) -> np.ndarray:
+        """Computes the forward negacyclic NTT."""
         a = np.asarray(a, dtype=np.int64) % self.q
         return self._ntt.forward(a[..., None, :])[..., 0, :]
 
     def inverse(self, A: np.ndarray) -> np.ndarray:
+        """Computes the inverse negacyclic NTT."""
         A = np.asarray(A, dtype=np.int64)
         return self._ntt.inverse(A[..., None, :])[..., 0, :]
 
     def multiply(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+        """Multiplies two polynomials in Z_q[X] / (X^N + 1)."""
         return self.inverse((self.forward(a) * self.forward(b)) % self.q)
 
 
 def poly_mul_mod_ring(
     a: np.ndarray, b: np.ndarray, q: int, N: int
 ) -> np.ndarray:
-    """Reference schoolbook product in Z_q[X] / (X^N + 1) (Python big integers)."""
+    """Reference schoolbook product in Z_q[X] / (X^N + 1) using big ints."""
     full = np.convolve(np.asarray(a, dtype=object), np.asarray(b, dtype=object))
     res = np.zeros(N, dtype=object)
     res[: min(N, len(full))] = full[:N]
@@ -483,12 +505,12 @@ def poly_mul_mod_ring(
     return np.asarray(res % q, dtype=np.int64) if q < (1 << 62) else res % q
 
 
-# ---------------------------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
 # Parameters
-# ---------------------------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
 
-# HomomorphicEncryption.org security standard (2018), 128-bit classical security, ternary
-# secret, sigma = 3.2: maximum log2(q) per ring degree.
+# HomomorphicEncryption.org security standard (2018), 128-bit classical
+# security, ternary secret, sigma = 3.2: maximum log2(q) per ring degree.
 HE_STANDARD_MAX_LOGQ_128 = {
     1024: 27,
     2048: 54,
@@ -505,11 +527,14 @@ class BFVParams:
 
     Attributes:
         poly_degree: ring degree N (power of two). 8192 by default.
-        num_primes: number of ~31-bit NTT primes in q (log2 q ~ 31 * num_primes).
-        plain_bits: l, the plaintext modulus is t = 2^l (coefficient encoding). Must satisfy
-            |x W| < 2^(l-1) at scale 2^(f_x + f_w).
-        flood_bits: statistical circuit-privacy parameter of the flooding noise (per coefficient).
-        allow_insecure_toy: permit parameters below 128-bit security (unit tests only).
+        num_primes: number of ~31-bit NTT primes in q
+            (log2 q ~ 31 * num_primes).
+        plain_bits: l, the plaintext modulus is t = 2^l (coefficient encoding).
+            Must satisfy |x W| < 2^(l-1) at scale 2^(f_x + f_w).
+        flood_bits: statistical circuit-privacy parameter of the flooding
+            noise (per coefficient).
+        allow_insecure_toy: permit parameters below 128-bit security
+            (unit tests only).
     """
 
     poly_degree: int = 8192
@@ -527,9 +552,9 @@ class BFVParams:
         max_logq = HE_STANDARD_MAX_LOGQ_128.get(N, 0)
         if not self.allow_insecure_toy and self.log_q > max_logq:
             raise ValueError(
-                f"BFV parameters N={N}, log2(q)={self.log_q:.1f} exceed the HE-standard bound "
-                f"({max_logq}) for 128-bit security; use N >= 8192 or set allow_insecure_toy=True "
-                "(tests only)."
+                f"BFV parameters N={N}, log2(q)={self.log_q:.1f} exceed the "
+                f"HE-standard bound ({max_logq}) for 128-bit security; use "
+                "N >= 8192 or set allow_insecure_toy=True (tests only)."
             )
         if not self.allow_insecure_toy and self.flood_bits < 40:
             raise ValueError(
@@ -538,35 +563,40 @@ class BFVParams:
 
     @property
     def primes(self) -> tuple[int, ...]:
+        """Returns the RNS NTT primes."""
         return find_ntt_primes(self.poly_degree, self.num_primes)
 
     @property
     def coeff_modulus(self) -> int:
+        """Returns the product of the RNS primes."""
         return math.prod(self.primes)
 
     @property
     def log_q(self) -> float:
+        """Returns log2 of the coefficient modulus."""
         return math.log2(self.coeff_modulus)
 
     @property
     def plain_modulus(self) -> int:
+        """Returns the plaintext modulus t = 2^plain_bits."""
         return 1 << self.plain_bits
 
     @property
     def is_secure(self) -> bool:
+        """Returns True if parameters meet 128-bit HE-standard bounds."""
         return (
             self.log_q <= HE_STANDARD_MAX_LOGQ_128.get(self.poly_degree, 0)
             and self.flood_bits >= 40
         )
 
 
-# ---------------------------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
 # Core BFV context
-# ---------------------------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
 
 
 class BFVCiphertext:
-    """A batch of RNS-BFV ciphertexts: c0, c1 of shape (..., L, N) (coefficient form)."""
+    """A batch of RNS-BFV ciphertexts of shape (..., L, N)."""
 
     def __init__(self, c0: np.ndarray, c1: np.ndarray, params: BFVParams):
         self.c0 = np.asarray(c0, dtype=np.int64)
@@ -574,10 +604,12 @@ class BFVCiphertext:
         self.params = params
 
     def to_wire(self) -> tuple[np.ndarray, np.ndarray]:
+        """Serializes ciphertext components to uint32 arrays."""
         return self.c0.astype(np.uint32), self.c1.astype(np.uint32)
 
     @classmethod
     def from_wire(cls, data, params: BFVParams) -> "BFVCiphertext":
+        """Deserializes a ciphertext from wire arrays."""
         return cls(
             np.asarray(data[0], dtype=np.int64),
             np.asarray(data[1], dtype=np.int64),
@@ -605,12 +637,14 @@ class BFVContext:
         q = p.coeff_modulus
         self.q = q
         self._q_col = self.primes.reshape(-1, 1)
-        # encoding: round(q m / t) = -rho * t^{-1} (mod q_l), rho = centered((q mod t) m mod t)
+        # encoding: round(q m / t) = -rho * t^{-1} (mod q_l),
+        # where rho = centered((q mod t) m mod t)
         self._q_mod_t = np.uint64(q % self.t)
         self._t_inv = np.array(
             [pow(self.t, -1, int(pi)) for pi in p.primes], dtype=np.int64
         ).reshape(-1, 1)
-        # decoding: t * phase / q = sum_l y_l * t / q_l (mod t), y_l = phase_l * (q/q_l)^{-1}
+        # decoding: t * phase / q = sum_l y_l * t / q_l (mod t),
+        # where y_l = phase_l * (q/q_l)^{-1}
         self._qhat_inv = np.array(
             [pow(q // int(pi), -1, int(pi)) for pi in p.primes], dtype=np.int64
         ).reshape(-1, 1)
@@ -621,9 +655,9 @@ class BFVContext:
             [self.t % int(pi) for pi in p.primes], dtype=np.int64
         ).reshape(-1, 1)
 
-    # -- encoding -------------------------------------------------------------------------
+    # -- encoding -------------------------------------------------------------
     def scale_message(self, m: np.ndarray) -> np.ndarray:
-        """round(q * m / t) mod q in RNS form; m: (..., N) integers (any representative mod t)."""
+        """Encodes m: (..., N) as round(q * m / t) mod q in RNS form."""
         tmask = np.uint64(self.t - 1)
         mu = np.asarray(m).astype(np.int64).astype(np.uint64) & tmask
         rho = (mu * self._q_mod_t) & tmask
@@ -633,7 +667,7 @@ class BFVContext:
         return (neg * self._t_inv) % self._q_col
 
     def decode_phase(self, phase: np.ndarray) -> np.ndarray:
-        """round(t * phase / q) mod t for RNS phases (..., L, N) -> (..., N) int64 in [0, t)."""
+        """Decodes RNS phases (..., L, N) to round(t * phase / q) mod t."""
         y = (phase * self._qhat_inv) % self._q_col
         yb = y * self._dec_b  # < 2^62
         integer = (
@@ -647,15 +681,16 @@ class BFVContext:
         res = integer + np.floor(frac + 0.5).astype(np.uint64)
         return (res & np.uint64(self.t - 1)).astype(np.int64)
 
-    # -- sampling -------------------------------------------------------------------------
+    # -- sampling -------------------------------------------------------------
     def sample_uniform(self, lead_shape) -> np.ndarray:
+        """Samples uniform RNS polynomials of shape lead_shape + (L, N)."""
         shape = tuple(lead_shape) + (self.L, self.N)
         return _uniform_rns_from_bytes(
             self.rng.bytes(16 * int(np.prod(shape))), shape, self.primes
         )
 
     def sample_flood(self, lead_shape, log_bound: int) -> np.ndarray:
-        """Uniform integers in [-2^log_bound, 2^log_bound) in RNS form, shape lead + (L, N)."""
+        """Samples uniform integers in [-2^log_bound, 2^log_bound) in RNS."""
         total_bits = log_bound + 1
         words = (total_bits + 63) // 64
         shape = tuple(lead_shape) + (self.N,)
@@ -683,9 +718,9 @@ class BFVContext:
         self._s_ntt_cache = (s, s_ntt)
         return s_ntt
 
-    # -- keys and encryption --------------------------------------------------------------
+    # -- keys and encryption --------------------------------------------------
     def keygen(self) -> tuple[np.ndarray, tuple[np.ndarray, bytes]]:
-        """Returns (s, (p0, a_seed)) with p0 = -(a s + e), a = expand(a_seed)."""
+        """Returns (s, (p0, a_seed)) with p0 = -(a s + e)."""
         s = self.rng.ternary((self.N,))
         a_seed = self.rng.bytes(32)
         a = expand_uniform_rns(a_seed, (self.L, self.N), self.primes)
@@ -698,7 +733,7 @@ class BFVContext:
     def encrypt_symmetric(
         self, m: np.ndarray, s: np.ndarray
     ) -> tuple[np.ndarray, bytes]:
-        """Secret-key encryption of m (..., N); c1 is expanded from the returned 32-byte seed."""
+        """Secret-key encryption of m (..., N) with seeded c1."""
         m = np.asarray(m)
         lead = m.shape[:-1]
         seed = self.rng.bytes(32)
@@ -733,29 +768,33 @@ class BFVContext:
     def phase(
         self, c0: np.ndarray, c1: np.ndarray, s: np.ndarray
     ) -> np.ndarray:
+        """Computes the decryption phase c0 + c1 * s mod q."""
         s_ntt = self._s_ntt(s)
         return (
             c0 + self.ntt.inverse(self.ntt.mul(self.ntt.forward(c1), s_ntt))
         ) % self._q_col
 
     def decrypt(self, ct: BFVCiphertext, s: np.ndarray) -> np.ndarray:
-        """Decrypts to plaintext polynomials in [0, t), vectorized over the batch."""
+        """Decrypts to plaintext polynomials in [0, t) over the batch."""
         return self.decode_phase(self.phase(ct.c0, ct.c1, s))
 
 
-# ---------------------------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
 # Matmul packing plan and noise budget
-# ---------------------------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class MatmulPlan:
     """Cheetah packing of an (n x d) @ (d x m) product into ring degree N.
 
-    Input poly (row block rb, input chunk kc): sum_{r<n_r, i<d_c} x[r, i] X^(r*d_c*m_c + i).
-    Weight poly (kc, column block jb):         sum_{j<m_c, i<d_c} W[i, j] X^(j*d_c + d_c-1-i).
-    Their product holds (x W)[r, j] at coefficient r*d_c*m_c + j*d_c + d_c - 1 (requires
-    n_r * d_c * m_c <= N; wrapped terms land on indices < d_c - 1, never on a target).
+    Input poly (row block rb, input chunk kc):
+        sum_{r<n_r, i<d_c} x[r, i] X^(r*d_c*m_c + i)
+    Weight poly (kc, column block jb):
+        sum_{j<m_c, i<d_c} W[i, j] X^(j*d_c + d_c - 1 - i)
+    Their product holds (x W)[r, j] at coefficient r*d_c*m_c + j*d_c + d_c - 1
+    (requires n_r * d_c * m_c <= N; wrapped terms land on indices < d_c - 1,
+    never on a target).
     """
 
     n: int
@@ -768,17 +807,21 @@ class MatmulPlan:
 
     @property
     def n_rb(self) -> int:
+        """Number of row blocks."""
         return -(-self.n // self.n_r)
 
     @property
     def n_kc(self) -> int:
+        """Number of input chunks."""
         return -(-self.d // self.d_c)
 
     @property
     def n_jb(self) -> int:
+        """Number of column blocks."""
         return -(-self.m // self.m_c)
 
     def target_index(self) -> np.ndarray:
+        """Returns output coefficient indices of shape (n_r, m_c)."""
         r = np.arange(self.n_r)[:, None]
         j = np.arange(self.m_c)[None, :]
         return (
@@ -787,7 +830,7 @@ class MatmulPlan:
 
 
 def honest_noise_bound(plan: MatmulPlan, weight_bits: int) -> float:
-    """Worst-case honest decryption noise B of one output coefficient (see module docstring)."""
+    """Worst-case honest decryption noise B of one output coefficient."""
     B_e = float(CBD_ETA)
     w_l1 = plan.n_kc * plan.d_c * plan.m_c * float((1 << weight_bits) - 1)
     return (B_e + 0.5) * w_l1 + 2.0 * B_e * plan.N + B_e + 0.5
@@ -796,6 +839,7 @@ def honest_noise_bound(plan: MatmulPlan, weight_bits: int) -> float:
 def flood_log_bound(
     params: BFVParams, plan: MatmulPlan, weight_bits: int
 ) -> int:
+    """Returns log2 of the flooding noise bound F."""
     return (
         int(math.ceil(math.log2(honest_noise_bound(plan, weight_bits))))
         + params.flood_bits
@@ -805,6 +849,7 @@ def flood_log_bound(
 def plan_is_feasible(
     params: BFVParams, plan: MatmulPlan, weight_bits: int
 ) -> bool:
+    """Returns True if `plan` fits within the decryption noise budget."""
     fb = flood_log_bound(params, plan, weight_bits)
     # |noise| <= B + F <= 2F = 2^(fb + 1) must be <= q / 2^(l + 2)
     return fb + 1 <= math.floor(params.log_q) - params.plain_bits - 2
@@ -813,7 +858,7 @@ def plan_is_feasible(
 def plan_matmul(
     n: int, d: int, m: int, params: BFVParams, weight_bits: int
 ) -> MatmulPlan:
-    """Deterministic (public) choice of the packing that minimizes a simple cost model."""
+    """Deterministic choice of packing minimizing a simple cost model."""
     N = params.poly_degree
 
     def cands(limit, full):
@@ -833,16 +878,18 @@ def plan_matmul(
             n_out = plan.n_rb * plan.n_jb
             n_mul = plan.n_rb * plan.n_kc * plan.n_jb
             n_w = plan.n_kc * plan.n_jb
-            # unit = one L-limb NTT of one polynomial (measured with this NumPy implementation):
-            # input ct ~ 4 NTTs (client c1*s, server c0 and c1), output ct ~ 5 (2 INTT, u, client
-            # decrypt), weight poly 1, one ct x pt product ~ 0.3; + wire size (in + 2 out cts).
+            # Unit = one L-limb NTT of one polynomial (measured in NumPy):
+            # input ct ~ 4 NTTs (client c1*s, server c0 and c1), output ct ~ 5
+            # (2 INTT, u, client decrypt), weight poly 1, one ct x pt product
+            # ~ 0.3; + wire size (in + 2 out cts).
             cost = 5 * n_in + 7 * n_out + 1 * n_w + 0.3 * n_mul
             if best_cost is None or cost < best_cost:
                 best, best_cost = plan, cost
     if best is None:
         raise ValueError(
-            f"no packing of ({n}x{d})@({d}x{m}) fits the noise budget of {params}; "
-            "increase num_primes or decrease plain_bits / flood_bits / weight bound"
+            f"no packing of ({n}x{d})@({d}x{m}) fits the noise budget of "
+            f"{params}; increase num_primes or decrease plain_bits / "
+            "flood_bits / weight bound"
         )
     return best
 
@@ -883,9 +930,9 @@ def extract_targets(polys: np.ndarray, plan: MatmulPlan) -> np.ndarray:
     return vals[: p.n, : p.m]
 
 
-# ---------------------------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
 # Client and server
-# ---------------------------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
 
 
 class BFVLinearClient:
@@ -906,6 +953,7 @@ class BFVLinearClient:
         ).digest()[:16]
 
     def public_key_wire(self) -> dict[str, Any]:
+        """Serializes the public key and fingerprint for wire transfer."""
         return {
             "p0": self.pk[0].astype(np.uint32),
             "a_seed": self.pk[1],
@@ -925,9 +973,10 @@ class BFVLinearClient:
         }
 
     def decrypt_full(self, reply: dict[str, Any]) -> np.ndarray:
-        """Decrypts every coefficient of every returned ciphertext: (n_rb, n_jb, N) in [0, t).
+        """Decrypts every coefficient of every returned ciphertext.
 
-        This is exactly the client's view of the plaintexts (used by the leakage tests).
+        Returns shape (n_rb, n_jb, N) in [0, t), which is the client's view
+        of the plaintexts (used by the leakage tests).
         """
         c0 = np.asarray(reply["c0"], dtype=np.int64)
         c1 = np.asarray(reply["c1"], dtype=np.int64)
@@ -947,7 +996,7 @@ _WEIGHT_NTT_CACHE: dict[Any, np.ndarray] = {}
 
 
 class BFVLinearServer:
-    """Server (rank 1) of the HE linear layer: holds the plaintext weights W (d x m, signed)."""
+    """Server (rank 1) of the HE linear layer: holds weights W (d x m)."""
 
     def __init__(
         self,
@@ -969,8 +1018,8 @@ class BFVLinearServer:
         )
         if max_abs >= (1 << self.weight_bits):
             raise ValueError(
-                f"|W_int| = {max_abs} exceeds the public weight bound 2^{self.weight_bits}; "
-                "raise mpc.he_weight_int_bits"
+                f"|W_int| = {max_abs} exceeds the public weight bound "
+                f"2^{self.weight_bits}; raise mpc.he_weight_int_bits"
             )
         self.ctx = BFVContext(
             self.params, RandomSource(insecure_test_seed, "server")
@@ -980,7 +1029,7 @@ class BFVLinearServer:
             self.set_public_key(pk)
 
     def _weight_ntt(self, plan: MatmulPlan) -> np.ndarray:
-        """NTT of the packed weight polynomials, cached (bounded LRU keyed by W's bytes + plan)."""
+        """NTT of packed weight polynomials (bounded LRU cache)."""
         key = (
             hashlib.sha256(self.W.tobytes()).digest(),
             self.W.shape,
@@ -1001,6 +1050,7 @@ class BFVLinearServer:
         return hit.astype(np.int64)
 
     def set_public_key(self, pk: dict[str, Any]) -> None:
+        """Sets and transforms the client's public key into NTT form."""
         ntt = self.ctx.ntt
         p0 = np.asarray(pk["p0"], dtype=np.int64)
         a = expand_uniform_rns(
@@ -1009,6 +1059,7 @@ class BFVLinearServer:
         self._pk_ntt = (ntt.forward(p0), ntt.forward(a))
 
     def set_public_key_ntt(self, pk_ntt) -> None:
+        """Sets a pre-transformed NTT public key."""
         self._pk_ntt = pk_ntt
 
     def evaluate(
@@ -1018,9 +1069,10 @@ class BFVLinearServer:
         plan: MatmulPlan | None = None,
         max_chunk_bytes: int = 1 << 29,
     ) -> tuple[dict[str, Any], np.ndarray]:
-        """Evaluates Enc(x_0) @ W (+ x_1 @ W), masks and floods every coefficient.
+        """Evaluates Enc(x_0) @ W (+ x_1 @ W) with masking and flooding.
 
-        Returns (reply, r) where r (n, m) in [0, t) is the server's share: a + r = x W (mod t).
+        Returns (reply, r) where r (n, m) in [0, t) is the server's share:
+        a + r = x W (mod t).
         """
         if self._pk_ntt is None:
             raise RuntimeError(
@@ -1060,7 +1112,8 @@ class BFVLinearServer:
             for kc in range(plan.n_kc):
                 acc0 = (acc0 + (X0[s0:s1, kc, None] * Wn[None, kc]) % q) % q
                 acc1 = (acc1 + (X1[s0:s1, kc, None] * Wn[None, kc]) % q) % q
-            # re-randomize with a fresh public-key encryption of zero: + (p0 u, p1 u)
+            # re-randomize with a fresh public-key encryption of zero:
+            # + (p0 u, p1 u)
             u = ntt.forward(
                 ntt.to_rns(ctx.rng.ternary((s1 - s0, plan.n_jb, N)))
             )
@@ -1069,7 +1122,8 @@ class BFVLinearServer:
             out0[s0:s1] = ntt.inverse(acc0)
             out1[s0:s1] = ntt.inverse(acc1)
 
-        # mask: every coefficient of every output ciphertext gets a fresh uniform value in Z_t
+        # mask: every coefficient of every output ciphertext gets a fresh
+        # uniform value in Z_t
         U = ctx.rng.uniform_bits(
             (plan.n_rb, plan.n_jb, N), self.params.plain_bits
         ).astype(np.int64)
@@ -1093,9 +1147,9 @@ class BFVLinearServer:
         return reply, r
 
 
-# ---------------------------------------------------------------------------------------------
-# Session caches (client keys per session; server caches the client's public key)
-# ---------------------------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
+# Session caches (client keys per session; server caches client's public key)
+# -----------------------------------------------------------------------------
 
 _CLIENT_SESSIONS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 _SERVER_SESSIONS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
@@ -1130,15 +1184,15 @@ def _server_pk_cache(c) -> dict[bytes, Any]:
     return _session_dict(_SERVER_SESSIONS, "server", c)
 
 
-# ---------------------------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
 # PriX integration
-# ---------------------------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
 
 _WARNED_N = set()
 
 
 def resolve_params(params: BFVParams | None = None) -> BFVParams:
-    """BFV parameters from `params` or the `mpc.he_*` config keys (secure defaults)."""
+    """Resolves BFV parameters from `params` or `mpc.he_*` config keys."""
     if isinstance(params, BFVParams):
         return params
     from prix.config import cfg
@@ -1156,8 +1210,8 @@ def resolve_params(params: BFVParams | None = None) -> BFVParams:
     if N < 8192:
         if N not in _WARNED_N:
             warnings.warn(
-                f"mpc.he_poly_degree={N} cannot hold the flooding noise at 128-bit security; "
-                "using N=8192",
+                f"mpc.he_poly_degree={N} cannot hold the flooding noise at "
+                "128-bit security; using N=8192",
                 stacklevel=3,
             )
             _WARNED_N.add(N)
@@ -1165,7 +1219,8 @@ def resolve_params(params: BFVParams | None = None) -> BFVParams:
     protocol = str(get("protocol", "beaver"))
     plain_bits = get("he_plain_bits", None)
     if plain_bits is None or plain_bits == "auto":
-        plain_bits = 52  # |x W| < 2^51 at scale 2^(f + f_w), i.e. |y| < 2^19 at f = f_w = 16
+        # |x W| < 2^51 at scale 2^(f + f_w), i.e. |y| < 2^19 at f = f_w = 16
+        plain_bits = 52
         if protocol == "fss":
             plain_bits = min(plain_bits, int(get("fss_bits", 64)) - 3)
     return BFVParams(
@@ -1188,10 +1243,10 @@ def _matmul_fallback(x, weight, bias):
 
 
 def _lift_mod_t(share_mod_t: np.ndarray, rank: int, plain_bits: int, like):
-    """Z_t -> Z_{2^64} share lift with one secure comparison (see module docstring step 5).
+    """Z_t -> Z_{2^64} share lift with one secure comparison (step 5).
 
-    Rank 0 holds A = a + t/2 (mod t), rank 1 holds r, both in [0, t). Returns int64 shares of
-    y = A + r - t/2 (mod t, centered), valid when |y| < t/2.
+    Rank 0 holds A = a + t/2 (mod t), rank 1 holds r, both in [0, t). Returns
+    int64 shares of y = A + r - t/2 (mod t, centered), valid when |y| < t/2.
     """
     import jax.numpy as jnp
 
@@ -1221,17 +1276,21 @@ def evaluate_he_linear_layer(
     packing: str | None = None,
     backend: str | None = None,
 ):
-    """Y = x @ weight.T + bias with the linear part evaluated under RNS-BFV (see module docstring).
+    """Evaluates Y = x @ weight.T + bias under RNS-BFV.
 
     Args:
         x: secret-shared `prix.Array` (..., in_features).
-        weight: (out_features, in_features). Either a `prix.Array` encrypted with `src=1` (the
-            server owns the weights; only rank 1 reads its plaintext encoding) or a public array.
-        bias: optional public array or secret-shared Array; added by both parties.
-        params: optional `BFVParams`; defaults come from the `mpc.he_*` config keys.
-        packing: ignored (kept for API compatibility; Cheetah coefficient packing is always used).
-        backend: "auto" | "bfv" (both: this secure NumPy RNS-BFV backend). "seal" (the TenSEAL
-            batching toy) is not a secure protocol backend and raises.
+        weight: (out_features, in_features). Either a `prix.Array` encrypted
+            with `src=1` (the server owns the weights; only rank 1 reads its
+            plaintext encoding) or a public array.
+        bias: optional public array or secret-shared Array; added by both
+            parties.
+        params: optional `BFVParams`; defaults come from `mpc.he_*` config keys.
+        packing: ignored (kept for API compatibility; Cheetah coefficient
+            packing is always used).
+        backend: "auto" | "bfv" (both: this secure NumPy RNS-BFV backend).
+            "seal" (the TenSEAL batching toy) is not a secure protocol backend
+            and raises.
 
     Falls back to the ordinary MPC matmul when world_size != 2.
     """
@@ -1247,9 +1306,10 @@ def evaluate_he_linear_layer(
         raise ValueError(f"unknown he_backend {backend_mode!r}")
     if backend_mode == "seal":
         raise ValueError(
-            "he_backend='seal' (TenSEAL BFV batching with a prime plaintext modulus) has no secure "
-            "Z_2^64 <-> Z_p share conversion or circuit privacy and is only available as an "
-            "insecure toy via prix.he.seal; use he_backend='bfv' (or 'auto')."
+            "he_backend='seal' (TenSEAL BFV batching with a prime plaintext "
+            "modulus) has no secure Z_2^64 <-> Z_p share conversion or circuit "
+            "privacy and is only available as an insecure toy via "
+            "prix.he.seal; use he_backend='bfv' (or 'auto')."
         )
 
     try:
@@ -1274,13 +1334,13 @@ def evaluate_he_linear_layer(
         plain_w = getattr(weight, "_plain_encoded", None)
         if rank == 0 and plain_w is not None:
             raise RuntimeError(
-                "HE linear layers need the weights to be owned by the server (rank 1): "
-                "encrypt the model with .encrypt(src=1)"
+                "HE linear layers need the weights to be owned by the server "
+                "(rank 1): encrypt the model with .encrypt(src=1)"
             )
         if rank == 1 and plain_w is None:
             raise RuntimeError(
-                "HE linear layers need the server (rank 1) to hold the plaintext weights: "
-                "encrypt the model with .encrypt(src=1)"
+                "HE linear layers need the server (rank 1) to hold the "
+                "plaintext weights: encrypt the model with .encrypt(src=1)"
             )
     else:
         f_w = f_cfg

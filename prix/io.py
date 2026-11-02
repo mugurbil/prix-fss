@@ -7,14 +7,14 @@
 
 """Saving and loading without pickle.
 
-    prix.save(weights, "w.npz", src=0)            # party 0 saves plaintext (arrays, dicts, lists)
-    w = prix.load("w.npz", src=0)                 # party 0 loads; every party gets secret shares
-    prix.save_shares(model_state, "ckpt.npz")     # each party saves ITS shares (ckpt.party<r>.npz)
-    state = prix.load_shares("ckpt.npz")          # ... and loads them back
+    prix.save(weights, "w.npz", src=0)         # party 0 saves plaintext
+    w = prix.load("w.npz", src=0)              # party 0 loads; all get shares
+    prix.save_shares(model_state, "ckpt.npz")  # each party saves ITS shares
+    state = prix.load_shares("ckpt.npz")       # ... and loads them back
 
-Files are NumPy `.npz` archives plus a JSON description of the nesting (dicts with string keys,
-lists, tuples, arrays, numbers, strings, None); nothing is unpickled on load
-(`allow_pickle=False`).
+Files are NumPy `.npz` archives plus a JSON description of the nesting (dicts
+with string keys, lists, tuples, arrays, numbers, strings, None); nothing is
+unpickled on load (`allow_pickle=False`).
 """
 
 import json
@@ -83,14 +83,15 @@ def _plain_obj(obj):
     if isinstance(obj, prix.nn.Module):
         if obj.encrypted:
             raise TypeError(
-                "prix.save expects plaintext; decrypt the model or use prix.save_shares"
+                "prix.save expects plaintext; decrypt the model or use "
+                "prix.save_shares"
             )
         return {k: v for k, v in obj.state_dict().items()}
     return obj
 
 
 def save(obj, f, src=0):
-    """Party `src` saves the plaintext `obj` (arrays, nested dicts / lists, or an unencrypted module's state)."""
+    """Party `src` saves plaintext `obj` (arrays, dicts, lists, or state)."""
     import prix
     from prix import communicator as comm
 
@@ -100,7 +101,8 @@ def save(obj, f, src=0):
     def enc(leaf):
         if isinstance(leaf, prix.Array):
             raise TypeError(
-                "prix.save expects plaintext; use prix.save_shares for secret-shared Arrays"
+                "prix.save expects plaintext; use prix.save_shares for "
+                "secret-shared Arrays"
             )
         a = np.asarray(leaf)
         return {"data": a, "shape": list(a.shape), "dtype": str(a.dtype)}
@@ -111,9 +113,11 @@ def save(obj, f, src=0):
 
 
 def load_from_party(f=None, src=0, encrypted=True, preloaded=None, device=None):
-    """Collective. Party `src` reads `f` (or uses `preloaded`); with `encrypted=True` every party
-    returns the same nesting with secret-shared `prix.Array` leaves, otherwise `src` returns the
-    plaintext and the other parties return None.
+    """Collectively load `f` (or `preloaded`) from party `src`.
+
+    With `encrypted=True` every party returns the same nesting with
+    secret-shared `prix.Array` leaves; otherwise `src` returns the plaintext
+    and the other parties return None.
     """
     import prix
     from prix import communicator as comm
@@ -169,7 +173,7 @@ def _party_path(f, rank):
 
 
 def save_shares(obj, f):
-    """Each party saves its own shares of `obj` (Arrays nested in dicts / lists) to its own file."""
+    """Save this party's shares of `obj` (Arrays in dicts/lists) to a file."""
     import prix
     from prix import communicator as comm
 
@@ -199,7 +203,7 @@ def save_shares(obj, f):
 
 
 def load_shares(f, device=None):
-    """Loads this party's shares saved by `save_shares` (same world size and rank)."""
+    """Load this party's shares saved by `save_shares`."""
     import prix
     from prix import communicator as comm
     from prix.array import Ptype
@@ -208,7 +212,8 @@ def load_shares(f, device=None):
     meta, data = _read(_party_path(f, c.get_rank()))
     if meta["rank"] != c.get_rank() or meta["world_size"] != c.get_world_size():
         raise ValueError(
-            f"share file is for rank {meta['rank']} of {meta['world_size']} parties"
+            f"share file is for rank {meta['rank']} of {meta['world_size']} "
+            "parties"
         )
 
     def dec(d):

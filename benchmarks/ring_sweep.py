@@ -3,28 +3,31 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Ring-width study (plan WP-0): could PriX run over Z_{2^32} instead of Z_{2^64}?
+"""Ring-width study (plan WP-0): could PriX run over Z_{2^32} vs Z_{2^64}?
 
-For every mode and fixed-point precision f, runs the paper's sublayers and one BERT-base block
-(L = 128) with the ring probe enabled (prix/ringprobe.py). The probe reconstructs every value at
-the sites where a k-bit ring would first break (TruncPr inputs, local truncation inputs,
-comparison inputs, LUT/Truncate-Reduce inputs) and counts violations for k = 32. Accuracy is
-measured in the 64-bit ring at precision f, which is exactly what a 32-bit ring would compute
-whenever the violation count is zero.
+For every mode and fixed-point precision f, runs the paper's sublayers and one
+BERT-base block (L = 128) with the ring probe enabled (prix/ringprobe.py). The
+probe reconstructs every value at the sites where a k-bit ring would first
+break (TruncPr inputs, local truncation inputs, comparison inputs, LUT /
+Truncate-Reduce inputs) and counts violations for k = 32. Accuracy is measured
+in the 64-bit ring at precision f, which is exactly what a 32-bit ring would
+compute whenever the violation count is zero.
 
 Timings and rounds are NOT meaningful here (the probe adds openings).
 
 Usage (from the repository root):
-    JAX_PLATFORMS=cpu python benchmarks/ring_sweep.py                       # all modes, f in 16,12,10,8
-    JAX_PLATFORMS=cpu python benchmarks/ring_sweep.py --modes default,shaft --precisions 16,12
+    # All modes, f in 16,12,10,8:
+    JAX_PLATFORMS=cpu python benchmarks/ring_sweep.py
+    # Subset of modes and precisions:
+    JAX_PLATFORMS=cpu python benchmarks/ring_sweep.py \
+        --modes default,shaft --precisions 16,12
 Writes benchmarks/results/ring_sweep.json (override with --out).
 """
 
 import os
 
-os.environ["PRIX_RING_PROBE"] = (
-    "1"  # must be set before prix is imported (here and in the parties)
-)
+# Must be set before prix is imported (here and in the parties).
+os.environ["PRIX_RING_PROBE"] = "1"
 
 import argparse  # noqa: E402
 import datetime  # noqa: E402
@@ -48,7 +51,8 @@ from prix import ringprobe  # noqa: E402
 from prix.config import cfg  # noqa: E402
 import prix.nn as nn  # noqa: E402
 
-# variant -> (mode, config overrides). Fission is excluded: its evaluator works at 2f bits in the clear.
+# variant -> (mode, config overrides). Fission is excluded: its evaluator works
+# at 2f bits in the clear.
 VARIANTS = {
     "default": ("default", {}),
     "wave": ("wave", {}),
@@ -73,13 +77,14 @@ def _measure(name, fn, ref):
     try:
         out = fn()
         res = _err(out.reconstruct(), ref)
-    except Exception as e:  # noqa: BLE001  (a wrapped value can make a protocol raise)
+    except Exception as e:  # noqa: BLE001 (wrapped value can raise)
         res = {"error": f"{type(e).__name__}: {e}"[:300]}
     res["probe"] = ringprobe.stats()
     return name, res
 
 
 def worker(args):
+    """Run ring-probe accuracy measurements for one variant and precision."""
     variant, f, seq = args
     mode, overrides = VARIANTS[variant]
     prix.set_mode(mode)
@@ -149,6 +154,7 @@ def _git_commit():
 
 
 def main():
+    """Run the ring-width sweep CLI across modes and precisions."""
     p = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -162,7 +168,8 @@ def main():
     a = p.parse_args()
     import provenance
 
-    provenance.use_simulated_dealer()  # explicit opt-in to the simulated dealer (accuracy sweep)
+    # Explicit opt-in to the simulated dealer (accuracy sweep).
+    provenance.use_simulated_dealer()
     modes = [m for m in a.modes.split(",") if m]
     precs = [int(x) for x in a.precisions.split(",") if x]
     res = json.load(open(a.out)) if os.path.exists(a.out) else {}
@@ -174,7 +181,8 @@ def main():
             blk = r["bert_base_block"]
             viol = {t: s.get("viol_k32") for t, s in blk["probe"].items()}
             print(
-                f"    block MAE {blk.get('mae', blk.get('error'))}  k32 violations {viol}",
+                f"    block MAE {blk.get('mae', blk.get('error'))}  "
+                f"k32 violations {viol}",
                 flush=True,
             )
             res["_env"] = {

@@ -21,14 +21,14 @@ def get_args():
         "--world_size",
         type=int,
         default=2,
-        help="The number of parties to launch. Each party acts as its own process",
+        help="The number of parties to launch (one process per party)",
     )
     parser.add_argument(
         "--evaluator_size",
         "-es",
         type=int,
         default=0,
-        help="The number of eval parties to launch. Each party acts as its own process",
+        help="The number of eval parties to launch (one process per party)",
     )
     parser.add_argument(
         "--device",
@@ -43,7 +43,7 @@ def get_args():
         required=False,
         default=False,
         action="store_true",
-        help="use different gpu for each party. Will override --device if selected",
+        help="use different gpu for each party (overrides --device)",
     )
     args = parser.parse_args()
     return args

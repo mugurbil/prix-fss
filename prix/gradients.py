@@ -8,23 +8,24 @@
 """Backward rules for `prix.autograd`.
 
 Three kinds of entries:
-  RULES      name -> rule with `forward(ctx, fn, *args, **kwargs)` (runs the original method `fn`
-             under no_grad and may save values in `ctx.saved`) and `backward(ctx, g)`, which
-             returns (input Array, gradient) pairs.
-  OVERRIDES  name -> `override(fn, *args, **kwargs)`: when an input requires grad, the method
-             is computed as a composite of differentiable operations instead (e.g. conv2d as
-             im2col + matmul, max as argmax one-hot * x), so its gradient follows from theirs.
-             Returning NotImplemented falls back to RULES.
+  RULES      name -> rule with `forward(ctx, fn, *args, **kwargs)` (runs the
+             original method `fn` under no_grad and may save values in
+             `ctx.saved`) and `backward(ctx, g)`, which returns
+             `(input Array, gradient)` pairs.
+  OVERRIDES  name -> `override(fn, *args, **kwargs)`: when an input requires
+             grad, the method is computed as a composite of differentiable
+             operations instead (e.g. conv2d as im2col + matmul, max as argmax
+             one-hot * x), so its gradient follows from theirs. Returning
+             NotImplemented falls back to RULES.
   UNSUPPORTED / INPLACE   raise when an input requires grad.
 
-Gradients are built from PriX operations, so each mode computes them with its own
-approximations; e.g. GeLU'(x) = Phi(x) + x phi(x) uses the mode's erf and exp, and ReLU in
-Beaver modes reuses the forward comparison (relu = x * (x >= 0)).
+Gradients are built from PriX operations, so each mode computes them with its
+own approximations; e.g. GeLU'(x) = Phi(x) + x phi(x) uses the mode's erf and
+exp, and ReLU in Beaver modes reuses the forward comparison (relu = x*(x >= 0)).
 """
 
 import math
 
-import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -73,6 +74,8 @@ class _Rule:
 
 
 def rule(*names, forward=None):
+    """Register a backward rule (and optional forward hook) for `names`."""
+
     def deco(bwd):
         for n in names:
             RULES[n] = _Rule(bwd, forward)
@@ -82,6 +85,8 @@ def rule(*names, forward=None):
 
 
 def override(*names):
+    """Register a composite differentiable override for `names`."""
+
     def deco(fn):
         for n in names:
             OVERRIDES[n] = fn
@@ -103,7 +108,7 @@ def _shape(x):
 
 
 def _unbroadcast(g, shape):
-    """Sums g over the axes that broadcasting added or expanded to reach g.shape from shape."""
+    """Sum `g` over axes that broadcasting added or expanded from `shape`."""
     shape = tuple(shape)
     gs = _shape(g)
     if gs == shape:
@@ -136,9 +141,9 @@ def _zeros_share(shape):
     return jnp.zeros(tuple(shape), dtype=DATATYPE)
 
 
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 # Arithmetic
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 
 
 @rule("add")
@@ -232,7 +237,7 @@ def _swap_last(a):
 
 @override("matmul", "__matmul__")
 def _matmul_override(fn, x, y):
-    # 1-D operands: promote to 2-D so the 2-D rule applies, then drop the added axes.
+    # 1-D operands: promote to 2-D for the 2-D rule, then drop added axes.
     if x.dim() >= 2 and np.ndim(y.share if _is_array(y) else y) >= 2:
         return NotImplemented
     xd = x.dim()
@@ -305,9 +310,9 @@ def _dot_bwd(ctx, g):
     return out
 
 
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 # Reductions and shape operations (local, no communication)
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 
 
 def _norm_dims(dim, ndim):
@@ -417,7 +422,7 @@ def _repeat_bwd(ctx, g):
     xs = _shape(x)
     xs_p = (1,) * (len(sizes) - len(xs)) + xs
     inter = []
-    for r, s in zip(sizes, xs_p):
+    for r, s in zip(sizes, xs_p, strict=True):
         inter += [int(r), int(s)]
     gx = g.reshape(tuple(inter)).sum(dim=tuple(range(0, len(inter), 2)))
     return [(x, gx.reshape(xs))]
@@ -531,7 +536,7 @@ def _cat_bwd(ctx, g):
         else (ctx.args[1] if len(ctx.args) > 1 else ctx.kwargs.get("dim", 0))
     )
     out, start = [], 0
-    for t, n in zip(tensors, ctx.saved["sizes"]):
+    for t, n in zip(tensors, ctx.saved["sizes"], strict=True):
         if t.nelement() > 0:
             out.append((t, g.narrow(dim, start, n)))
             start += n
@@ -566,9 +571,9 @@ def _split_override(fn, x, split_size, dim=0):
     return tuple(out)
 
 
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 # Nonlinear functions (rules use the saved output where possible)
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 
 
 @rule("exp")
@@ -612,8 +617,10 @@ def _tanh_bwd(ctx, g):
 
 
 def _exp_neg(t):
-    """exp(-t) for t >= 0; under CrypTen's limit exp the argument is clamped at 256 (its base turns
-    negative below -2^iterations, and exp(-256) is 0 anyway).
+    """Compute exp(-t) for t >= 0, clamping at 256 under limit exp.
+
+    Under CrypTen's limit exp, the base turns negative below -2^iterations, and
+    exp(-256) is 0 anyway.
     """
     ecfg = getattr(cfg.functions, "exp", None)
     if ecfg is not None and getattr(ecfg, "method", None) == "limit":
@@ -698,9 +705,9 @@ def _max_override(
     return m, _one_hot_to_index(a, dim, keepdim, x.device)
 
 
-# ------------------------------------------------------------------------------------------
-# Convolution and pooling via im2col (unfold is a local gather; its transpose a scatter-add)
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
+# Convolution and pooling via im2col (unfold is gather; transpose is scatter)
+# ----------------------------------------------------------------------------
 
 
 def _pair(v):
@@ -722,7 +729,7 @@ def _unfold_index(H, W, k, s, p, d):
 
 
 def _unfold2d(x, kernel_size, stride=1, padding=0, dilation=1, pad_value=0.0):
-    """(N, C, H, W) -> (N, C, oh, ow, kh*kw) patches; differentiable (scatter-add backward)."""
+    """Extract (N, C, oh, ow, kh*kw) patches with scatter-add backward."""
     from prix.encoder import encode
 
     k, s, p, d = (
@@ -774,8 +781,8 @@ def _grad_on():
 
 def _conv_kwargs(args, kwargs):
     names = ("stride", "padding", "dilation", "groups")
-    vals = dict(zip(names, (1, 0, 1, 1)))
-    vals.update(dict(zip(names, args)))
+    vals = dict(zip(names, (1, 0, 1, 1), strict=True))
+    vals.update(dict(zip(names, args, strict=False)))
     vals.update({k: v for k, v in kwargs.items() if k in names})
     return vals
 
@@ -789,19 +796,21 @@ def _conv2d_override(fn, x, kernel, *args, **kwargs):
         )
     squeeze = x.dim() == 3
     xi = x.unsqueeze(0) if squeeze else x
-    O, Cin, kh, kw_ = _shape(kernel)
+    cout, cin, kh, kw_ = _shape(kernel)
     patches = _unfold2d(
         xi, (kh, kw_), kw["stride"], kw["padding"], kw["dilation"]
     )
     N, C, oh, ow, K = _shape(patches)
     cols = patches.permute(0, 2, 3, 1, 4).reshape(N * oh * ow, C * K)
     wmat = (
-        kernel.reshape(O, Cin * kh * kw_)
+        kernel.reshape(cout, cin * kh * kw_)
         if _is_array(kernel)
-        else jnp.reshape(jnp.asarray(kernel), (O, -1))
+        else jnp.reshape(jnp.asarray(kernel), (cout, -1))
     )
     out = (
-        cols.matmul(_swap_last(wmat)).reshape(N, oh, ow, O).permute(0, 3, 1, 2)
+        cols.matmul(_swap_last(wmat))
+        .reshape(N, oh, ow, cout)
+        .permute(0, 3, 1, 2)
     )
     return out.squeeze(0) if squeeze else out
 
@@ -815,8 +824,13 @@ def _conv1d_override(fn, x, kernel, *args, **kwargs):
         if _is_array(kernel)
         else jnp.expand_dims(jnp.asarray(kernel), -2)
     )
-    one = lambda v: (1, v) if isinstance(v, int) else (1, v[0])
-    zero = lambda v: (0, v) if isinstance(v, int) else (0, v[0])
+
+    def one(v):
+        return (1, v) if isinstance(v, int) else (1, v[0])
+
+    def zero(v):
+        return (0, v) if isinstance(v, int) else (0, v[0])
+
     out = x2.conv2d(
         k2,
         stride=one(kw["stride"]),
@@ -878,15 +892,16 @@ def _max_pool2d_override(
     return m
 
 
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 # New Array methods: fused losses
-# ------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 
 
 def _xent_forward(ctx, fn, x, target, dim=-1):
     ls = x.log_softmax(dim=dim)
-    # log-softmax is <= 0, but its approximation can come out slightly positive at the top class,
-    # where exp (tabulated for x <= 0 in the LUT modes) would return ~0: clamp at 0 first.
+    # log-softmax is <= 0, but its approximation can come out slightly positive
+    # at the top class, where exp (tabulated for x <= 0 in the LUT modes)
+    # would return ~0: clamp at 0 first.
     ctx.saved["sm"] = (ls - ls.relu()).exp()
     n = int(np.prod(_shape(x))) // _shape(x)[dim] if x.dim() > 1 else 1
     ctx.saved["n"] = n
@@ -894,7 +909,7 @@ def _xent_forward(ctx, fn, x, target, dim=-1):
 
 
 def cross_entropy(self, target, dim=-1):
-    """Mean cross-entropy of logits `self` against (secret or public) one-hot / soft `target`."""
+    """Mean cross-entropy of logits `self` against one-hot / soft `target`."""
     ctx = type("C", (), {"saved": {}})()
     return _xent_forward(ctx, None, self, target, dim)
 
@@ -912,7 +927,8 @@ def _bce_logits_forward(ctx, fn, x, target):
     s = x.sigmoid()
     ctx.saved["s"] = s
     n = x.nelement()
-    # log(1 + e^x) - t x, with softplus(x) = x + softplus(-x) evaluated as -log(sigmoid(-x))
+    # log(1 + e^x) - t * x, using
+    # softplus(x) = x + softplus(-x) = -log(sigmoid(-x))
     loss = (-((1 - s).log()) - target * x).sum()
     return loss.div(n) if n > 1 else loss
 

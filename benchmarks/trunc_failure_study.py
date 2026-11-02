@@ -5,35 +5,46 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Truncation wrap-around failure study (audit study design 6): how often do PriX's probabilistic
-truncations actually fail on real checkpoints, and does theory predict it?
+r"""Truncation wrap-around failure study (audit study design 6).
 
-Every truncation is instrumented with the empirical detector `prix.ringprobe.record_trunc_outcome`
-(built into prix at every truncation site; active only when the ring probe is enabled):
+Measures how often PriX's probabilistic truncations actually fail on real
+checkpoints, and whether theory predicts the failure rate.
 
-  trunc_local      Array.div_ by an integer on 2-party shares with local SecureML/CrypTen-style share
-                   division (`encoder.int_div` = local, the default of the crypten/shaft presets:
-                   every product and every `.div(int)`, e.g. means). Presets with secure
-                   truncation divide by public integers with TruncPr (recorded as trunc_egk).
-                   Theory: fails w.p. |x|/2^64 per element.
-  trunc_egk        prix.array._egk_trunc_pr, [EGK+20] TruncPr with l = 62. Theory: never fails for
-                   |x| < 2^61, always fails outside.
-  trunc_sigma      the same call under `trunc_pr: sigma_ars` (SIGMA's ARS with a 2^62 gap).
-  trunc_lut_shift  the final local share shift `y_raw >> j` of the Wave bior LUT
-                   (prix.fss._wave_bior_r2_jit; audit numerics finding 17). Theory: |y_raw|/2^64.
+Every truncation is instrumented with the empirical detector
+`prix.ringprobe.record_trunc_outcome` (built into prix at every truncation
+site; active only when the ring probe is enabled):
 
-The detector reconstructs input and output (extra openings: NEVER take timings from these runs)
-and counts elements with |y - x/d| >= 2 (every correct path is within < 2 ulp, a wrap-around is
-off by ~2^64/d). Per (model, layer, preset, site) we report elements, observed failures,
-Clopper-Pearson 95% CI, the predicted count (exact |x|/2^64 model, the 2x bound |x|/2^63, and the
-paper's 2^(bitlen+1-64) model) and whether each prediction's rate lies inside the CI, plus the
-k-bit simulated-ring PREDICTIONS for every k in --ring-bits. A synthetic stress mode drives |x|
-towards 2^63 through the same hooked code paths, where failures MUST be observed and match theory.
+  trunc_local      Array.div_ by an integer on 2-party shares with local
+                   SecureML/CrypTen-style share division (`encoder.int_div` =
+                   local, the default of the crypten/shaft presets: every
+                   product and every `.div(int)`, e.g. means). Presets with
+                   secure truncation divide by public integers with TruncPr
+                   (recorded as trunc_egk). Theory: fails w.p. |x|/2^64 per
+                   element.
+  trunc_egk        prix.array._egk_trunc_pr, [EGK+20] TruncPr with l = 62.
+                   Theory: never fails for |x| < 2^61, always fails outside.
+  trunc_sigma      the same call under `trunc_pr: sigma_ars` (SIGMA's ARS with
+                   a 2^62 gap).
+  trunc_lut_shift  the final local share shift `y_raw >> j` of the Wave bior
+                   LUT (prix.fss._wave_bior_r2_jit; audit numerics finding 17).
+                   Theory: |y_raw|/2^64.
+
+The detector reconstructs input and output (extra openings: NEVER take timings
+from these runs) and counts elements with |y - x/d| >= 2 (every correct path
+is within < 2 ulp, a wrap-around is off by ~2^64/d). Per (model, layer, preset,
+site) we report elements, observed failures, Clopper-Pearson 95% CI, the
+predicted count (exact |x|/2^64 model, the 2x bound |x|/2^63, and the paper's
+2^(bitlen+1-64) model) and whether each prediction's rate lies inside the CI,
+plus the k-bit simulated-ring PREDICTIONS for every k in --ring-bits. A
+synthetic stress mode drives |x| towards 2^63 through the same hooked code
+paths, where failures MUST be observed and match theory.
 
 Usage (from the repository root):
-    JAX_PLATFORMS=cpu python benchmarks/trunc_failure_study.py --models smollm2_135m --layers 6 \\
-        --presets crypten_ext,default --trials 2 --seq 16 --stress
-    JAX_PLATFORMS=cpu python benchmarks/trunc_failure_study.py --stress-only --trials 2
+    JAX_PLATFORMS=cpu python benchmarks/trunc_failure_study.py \
+        --models smollm2_135m --layers 6 --presets crypten_ext,default \
+        --trials 2 --seq 16 --stress
+    JAX_PLATFORMS=cpu python benchmarks/trunc_failure_study.py \
+        --stress-only --trials 2
 Writes benchmarks/results/trunc_failure_<cpu_slug>.json (override with --out).
 """
 
@@ -50,7 +61,7 @@ def _pre_ring_bits(argv, default="16,24,32,40,48,64"):
     return os.environ.get("PRIX_RING_BITS", default)
 
 
-# Must be set before prix is imported (here and, via fork/env, in the parties).
+# Must be set before prix is imported (here and, via fork/env, in parties).
 os.environ["PRIX_RING_PROBE"] = "1"
 os.environ["PRIX_RING_BITS"] = _pre_ring_bits(sys.argv)
 if "64" not in os.environ["PRIX_RING_BITS"].split(","):
@@ -102,11 +113,11 @@ DEFAULT_PRESETS = (
 )
 F_BITS = 16
 
-# ----------------------------------------------------------------------------- statistics helpers
+# --------------------------------------------------------- statistics helpers
 
 
 def clopper_pearson(k, n, alpha=0.05):
-    """Exact (Clopper-Pearson) two-sided 1-alpha CI for a binomial proportion k/n."""
+    """Exact Clopper-Pearson two-sided 1-alpha CI for k/n."""
     from scipy.stats import beta
 
     k, n = int(k), int(n)
@@ -118,7 +129,7 @@ def clopper_pearson(k, n, alpha=0.05):
 
 
 def site_report(s, alpha=0.05):
-    """Adds CI / prediction checks to one accumulated detector record `s` (in place, returns it)."""
+    """Add CI and prediction checks to accumulated detector record `s`."""
     n, k = int(s.get("n", 0)), int(s.get("failures", 0))
     lo, hi = clopper_pearson(k, n, alpha)
     s["observed_rate"] = k / n if n else None
@@ -184,7 +195,7 @@ _DROP_KEYS = (
 
 
 def merge_sites(acc, sites):
-    """Accumulates per-trial `ringprobe.trunc_outcomes()` dicts across trials."""
+    """Accumulate per-trial `ringprobe.trunc_outcomes()` dicts across trials."""
     for tag, s in sites.items():
         a = acc.setdefault(tag, {"fail_bitlen_hist": {}, "l_values": []})
         for kk, v in s.items():
@@ -203,7 +214,7 @@ def merge_sites(acc, sites):
 
 
 def merge_magnitude(acc, st):
-    """Accumulates per-trial `ringprobe.stats()` (magnitude probe) across trials."""
+    """Accumulate per-trial `ringprobe.stats()` magnitude probe data."""
     for tag, s in st.items():
         a = acc.setdefault(tag, {"log2_hist": {}})
         for kk, v in s.items():
@@ -218,13 +229,13 @@ def merge_magnitude(acc, st):
     return acc
 
 
-# ----------------------------------------------------------------------------- hooks (party side)
+# --------------------------------------------------------- hooks (party side)
 
-# Stress mode appends "@bucket" to the hook tags through `prix.ringprobe.TAG_SUFFIX`.
+# Stress mode appends "@bucket" to hook tags via `prix.ringprobe.TAG_SUFFIX`.
 
 
 def local_divisor(y):
-    """The integer divisor if `Array.div_(y)` takes the local share-division path, else None."""
+    """Return integer divisor if `Array.div_(y)` uses local share division."""
     from prix.array import Array
 
     if isinstance(y, Array) or isinstance(y, bool):
@@ -245,10 +256,11 @@ def local_divisor(y):
 
 
 def install_hooks():
-    """The truncation-outcome detector is built into prix (`ringprobe.record_trunc_outcome` calls
-    in `Array.div_`, `prix.array._egk_trunc_pr`, the pipelined TruncPr in
-    `prix.pipeline._finalize_trunc_and_bias` and the local bior LUT shift in
-    `prix.fss._bior_final_shift`); nothing is monkeypatched any more. Kept for callers.
+    """Verify that built-in truncation-outcome hooks are present in `prix`.
+
+    `ringprobe.record_trunc_outcome` is built into `Array.div_`,
+    `prix.array._egk_trunc_pr`, `prix.pipeline._finalize_trunc_and_bias`, and
+    `prix.fss._bior_final_shift`; nothing is monkeypatched. Kept for callers.
     """
     import importlib
 
@@ -296,6 +308,7 @@ def _finish(res, variant, title, extra=None):
 
 
 def model_worker(args):
+    """Run one checkpoint-layer truncation-failure trial in a party."""
     name, variant, weights, x, y, meta = args
     from examples.llms.models.hf_weights import build_block
     from examples.llms.models.hf_weights import set_weights
@@ -318,15 +331,17 @@ def model_worker(args):
         out = np.asarray(blk(prix.array(x, src=0)).reconstruct(), np.float64)
         res["mae"] = float(np.mean(np.abs(out - y)))
         res["max_err"] = float(np.max(np.abs(out - y)))
-    except Exception as e:  # noqa: BLE001  (a wrapped value can make a protocol raise)
+    # A wrapped value can make a protocol raise.
+    except Exception as e:  # noqa: BLE001
         res["error"] = f"{type(e).__name__}: {e}"[:300]
     return _finish(
         res, variant, title, {"model": name, "layer": meta.get("layer")}
     )
 
 
-# Stress buckets: |x| in [2^e, 2^(e+1)) (raw ring values, random signs). Local truncation is
-# predicted to fail w.p. |x|/2^64; EGK (l=62) to fail iff |x| >= 2^61; SIGMA ARS iff |x| >= 2^62.
+# Stress buckets: |x| in [2^e, 2^(e+1)) (raw ring values, random signs). Local
+# truncation fails w.p. |x|/2^64; EGK (l=62) fails iff |x| >= 2^61; SIGMA ARS
+# fails iff |x| >= 2^62.
 STRESS_LOCAL_E = (40, 52, 56, 59, 61, 62)
 STRESS_EGK_E = (58, 59, 60, 61, 62)
 
@@ -338,7 +353,7 @@ def _stress_values(rng, e, n):
 
 
 def stress_worker(args):
-    """Drives the HOOKED truncation code paths with magnitudes up to 2^63 (same seed on both parties)."""
+    """Drive hooked truncation paths with magnitudes up to 2^63."""
     variant, seed, n_per = args
     from prix import communicator as comm
     from prix.array import Array
@@ -359,8 +374,8 @@ def stress_worker(args):
             s0 = x - r
         return Array.from_shares(s0 if rank == 0 else r, precision=F_BITS)
 
-    # Local share division (Array.div_ with encoder.int_div=local, as in the crypten/shaft
-    # presets): by 2^f and by a non-power of two.
+    # Local share division (Array.div_ with encoder.int_div=local, as in the
+    # crypten/shaft presets): by 2^f and by a non-power of two.
     with cfg.temp_override({"encoder.int_div": "local"}):
         for e in STRESS_LOCAL_E:
             for d in (1 << F_BITS, 768):
@@ -373,10 +388,11 @@ def stress_worker(args):
     return _finish({}, variant, title, {"stress": True, "n_per_bucket": n_per})
 
 
-# ----------------------------------------------------------------------------- driver
+# --------------------------------------------------------------------- driver
 
 
 def hf_cached(name):
+    """Return True if Hugging Face model `name` is present in local cache."""
     from examples.llms.models.hf_weights import REPOS
 
     d = os.path.join(
@@ -390,7 +406,7 @@ def hf_cached(name):
 
 
 def run_trials(fn, args_of_trial, trials, timeout):
-    """Runs `trials` fresh prix.run sessions (fresh MPC seeds) and aggregates the detector output."""
+    """Run `trials` fresh prix.run sessions and aggregate detector output."""
     sites, mag, per_trial, env = {}, {}, [], None
     t0 = time.perf_counter()
     for t in range(trials):
@@ -446,7 +462,10 @@ def run_trials(fn, args_of_trial, trials, timeout):
                 )
                 for f in ff
             ),
-            "note": "site counts after the first failing call include the cascade of garbage values",
+            "note": (
+                "site counts after the first failing call include the cascade "
+                "of garbage values"
+            ),
         }
     )
     if env:
@@ -461,7 +480,8 @@ def _summary_line(label, sites, first=None):
             continue
         parts.append(
             f"{tag}: {s['failures']}/{s['n']} pred {s['pred_fail']:.3g} "
-            f"CI95 [{s['ci95'][0]:.2g},{s['ci95'][1]:.2g}] in={s.get('predicted_in_ci')}"
+            f"CI95 [{s['ci95'][0]:.2g},{s['ci95'][1]:.2g}] "
+            f"in={s.get('predicted_in_ci')}"
         )
     print(
         f"    {label}: "
@@ -486,6 +506,7 @@ def _save(res, path):
 
 
 def main():
+    """Run the truncation wrap-around failure study CLI."""
     from provenance import cpu_slug
 
     p = argparse.ArgumentParser(
@@ -510,7 +531,10 @@ def main():
     p.add_argument(
         "--ring-bits",
         default=os.environ["PRIX_RING_BITS"],
-        help="simulated ring widths k for the predictions (sets PRIX_RING_BITS; 64 always added)",
+        help=(
+            "simulated ring widths k for predictions "
+            "(sets PRIX_RING_BITS; 64 always added)"
+        ),
     )
     p.add_argument(
         "--stress",
@@ -530,7 +554,8 @@ def main():
     a = p.parse_args()
     from provenance import use_simulated_dealer
 
-    use_simulated_dealer()  # accuracy study on public checkpoints: explicit simulated-dealer opt-in
+    # Accuracy study on public checkpoints: explicit simulated-dealer opt-in.
+    use_simulated_dealer()
     out = a.out or os.path.join(
         HERE, "results", f"trunc_failure_{cpu_slug()}.json"
     )
@@ -543,10 +568,11 @@ def main():
         "egk_l": ringprobe.EGK_L,
         "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
         "note": (
-            "Probe mode (extra openings): timings are NOT meaningful. 'predicted_*' at k<64 are "
-            "simulated-ring PREDICTIONS from magnitudes, not observations. CIs are Clopper-Pearson "
-            "95% on the pooled per-element rate (elements of one run are not identically distributed; "
-            "the CI is for the average rate)."
+            "Probe mode (extra openings): timings are NOT meaningful. "
+            "'predicted_*' at k<64 are simulated-ring PREDICTIONS from "
+            "magnitudes, not observations. CIs are Clopper-Pearson 95% on "
+            "the pooled per-element rate (elements of one run are not "
+            "identically distributed; the CI is for the average rate)."
         ),
     }
     presets = [v for v in a.presets.split(",") if v]
@@ -563,7 +589,8 @@ def main():
             for layer in [int(v) for v in a.layers.split(",") if v]:
                 if layer >= N_LAYERS.get(name, 10**9):
                     print(
-                        f"!!! {name}: layer {layer} out of range (< {N_LAYERS[name]}), skipped",
+                        f"!!! {name}: layer {layer} out of range "
+                        f"(< {N_LAYERS[name]}), skipped",
                         flush=True,
                     )
                     res.setdefault("skipped", {})[f"{name}/{layer}"] = (
@@ -572,9 +599,11 @@ def main():
                     continue
                 try:
                     weights, x, y, meta = load_layer(name, layer, a.seq)
-                except Exception as e:  # noqa: BLE001  (e.g. gated checkpoint without access)
+                # e.g. gated checkpoint without access
+                except Exception as e:  # noqa: BLE001
                     print(
-                        f"!!! {name} layer {layer}: cannot load ({type(e).__name__}: {str(e)[:120]})",
+                        f"!!! {name} layer {layer}: cannot load "
+                        f"({type(e).__name__}: {str(e)[:120]})",
                         flush=True,
                     )
                     res.setdefault("skipped", {})[f"{name}/{layer}"] = (
@@ -585,9 +614,10 @@ def main():
                     print(
                         f"--- {name} layer {layer} {v} x{a.trials}", flush=True
                     )
+                    worker_args = (name, v, weights, x, y, meta)
                     r = run_trials(
                         model_worker,
-                        lambda t: (name, v, weights, x, y, meta),
+                        lambda _t, args=worker_args: args,
                         a.trials,
                         a.timeout,
                     )
@@ -616,16 +646,19 @@ def main():
             )
             r = run_trials(
                 stress_worker,
-                lambda t: (v, secrets.randbits(63), a.stress_n),
+                lambda _t, v=v: (v, secrets.randbits(63), a.stress_n),
                 a.trials,
                 a.timeout,
             )
             res.setdefault("stress", {})[v] = r
             for tag, s in r["sites"].items():
                 print(
-                    f"    {tag:24s} fail {s['failures']:7d}/{s['n']:<8d} pred exact {s['pred_fail']:10.1f} "
-                    f"bound {s['pred_fail_bound']:10.1f} in_ci exact={s.get('predicted_in_ci_exact')} "
-                    f"bound={s.get('predicted_in_ci_bound')} max_err_ok {s['max_abs_err_ok']:.2f}",
+                    f"    {tag:24s} fail {s['failures']:7d}/{s['n']:<8d} "
+                    f"pred exact {s['pred_fail']:10.1f} "
+                    f"bound {s['pred_fail_bound']:10.1f} "
+                    f"in_ci exact={s.get('predicted_in_ci_exact')} "
+                    f"bound={s.get('predicted_in_ci_bound')} "
+                    f"max_err_ok {s['max_abs_err_ok']:.2f}",
                     flush=True,
                 )
             _save(res, out)

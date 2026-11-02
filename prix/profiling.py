@@ -13,22 +13,25 @@ Inside a party function (e.g. one passed to `prix.run`):
 
     with prix.profiling.profile() as prof:
         y = model(x).reconstruct()
-    parties = prof.gather()          # collective: list of PartyProfile, one per party
+    parties = prof.gather()  # collective: list of PartyProfile, one per party
 
 Each PartyProfile splits the party's wall-clock time into
-  - comm_ms:    time inside communication calls, i.e. waiting for the other parties (whose
-                compute is on the critical path) plus transfer,
-  - preproc_ms: generating correlated randomness (Beaver triples, FSS keys, ...), minus any
-                communication it performed,
-  - local_ms:   everything else on this party: its share arithmetic, kernels, Python overhead.
+  - comm_ms:    time inside communication calls, i.e. waiting for the other
+                parties (whose compute is on the critical path) plus transfer,
+  - preproc_ms: generating correlated randomness (Beaver triples, FSS keys,
+                ...), minus any communication it performed,
+  - local_ms:   everything else on this party: its share arithmetic, kernels,
+                Python overhead.
 
-JAX dispatches device work asynchronously, so with `sync=True` (default) the profiler waits for
-device results at phase boundaries (outputs of each randomness call, inputs of each
-communication call) to attribute device time to the phase that issued it. This adds a little
-overhead; use the profile to find bottlenecks, and time unprofiled runs for headline numbers.
+JAX dispatches device work asynchronously, so with `sync=True` (default) the
+profiler waits for device results at phase boundaries (outputs of each
+randomness call, inputs of each communication call) to attribute device time to
+the phase that issued it. This adds a little overhead; use the profile to find
+bottlenecks, and time unprofiled runs for headline numbers.
 
-`offline_online(step)` records `step`'s correlated randomness (offline, see `prix.preprocessing`)
-and then replays it (online), returning one profile per party for each phase.
+`offline_online(step)` records `step`'s correlated randomness (offline, see
+`prix.preprocessing`) and then replays it (online), returning one profile per
+party for each phase.
 """
 
 import contextlib
@@ -43,6 +46,8 @@ _BACKENDS = ("cpu", "gpu", "tpu")
 
 @dataclasses.dataclass
 class PartyProfile:
+    """Timing and communication breakdown for a single MPC party."""
+
     rank: int
     backend: str
     total_ms: float
@@ -56,13 +61,18 @@ class PartyProfile:
 
     @property
     def local_ms(self):
+        """Local compute time in milliseconds."""
         return max(0.0, self.total_ms - self.comm_ms - self.preproc_ms)
 
     def row(self):
+        """Format this party's profile as a human-readable summary row."""
         return (
-            f"party {self.rank} ({self.backend}): total {self.total_ms:9.1f} ms | "
-            f"comm wait {self.comm_ms:9.1f} | randomness {self.preproc_ms:8.1f} | "
-            f"local compute {self.local_ms:9.1f} | {self.rounds:5d} rounds {self.mbytes:9.2f} MB sent"
+            f"party {self.rank} ({self.backend}): "
+            f"total {self.total_ms:9.1f} ms | "
+            f"comm wait {self.comm_ms:9.1f} | "
+            f"randomness {self.preproc_ms:8.1f} | "
+            f"local compute {self.local_ms:9.1f} | "
+            f"{self.rounds:5d} rounds {self.mbytes:9.2f} MB sent"
             + (
                 f" | {self.preproc_mbytes:9.2f} MB preprocessing held"
                 if self.preproc_mbytes
@@ -76,7 +86,7 @@ class _Profile:
         self.result = None
 
     def gather(self):
-        """Collective: every party's PartyProfile (call on all parties, after the `with` block)."""
+        """Collect every party's PartyProfile (call on all parties)."""
         import prix
         from prix import communicator as comm
 
@@ -114,7 +124,7 @@ class _Profile:
 
 
 class _Timer:
-    """Provider interceptor that times correlated-randomness requests (minus their communication)."""
+    """Provider interceptor timing correlated-randomness requests."""
 
     def __init__(self, c, sync):
         self.c, self.sync, self.preproc = c, sync, 0.0
@@ -138,14 +148,14 @@ class _Timer:
 
 @contextlib.contextmanager
 def profile(sync=True):
-    """Profiles the enclosed MPC code on this party; see the module docstring."""
+    """Profile the enclosed MPC code on this party; see module docstring."""
     from prix import communicator as comm
     from prix import provider as prov
     from prix.communicator.communicator import Communicator
 
     c = comm.get()
     timer = _Timer(c, bool(sync))
-    # Outermost interceptor: times record-time generation and replay-time serving alike.
+    # Outermost interceptor: times record-time generation and replay serving.
     prov.push_interceptor(timer, outermost=True)
     old_verbose, old_sync = (
         Communicator.is_verbose(),
@@ -178,12 +188,13 @@ def profile(sync=True):
 
 
 def offline_online(step, sync=True):
-    """Collective: records `step`'s correlated randomness (offline), then replays it (online).
+    """Record `step`'s correlated randomness (offline), then replay it.
 
-    Returns {"offline": [PartyProfile...], "online": [PartyProfile...], "nbytes": [bytes held
-    per party], "result": the online run's return value}. The offline profile is the record
-    run, i.e. generation plus one online pass (an upper bound on a dealer's work; its
-    `preproc_ms` is the generation part).
+    Returns {"offline": [PartyProfile...], "online": [PartyProfile...],
+    "nbytes": [bytes held per party], "result": the online run's return value}.
+    The offline profile is the record run, i.e. generation plus one online
+    pass (an upper bound on a dealer's work; its `preproc_ms` is the
+    generation part).
     """
     from prix import preprocessing
 

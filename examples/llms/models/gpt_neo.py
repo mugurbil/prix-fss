@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+"""Private GPT-Neo model implementation for PriX."""
 
 import jax.numpy as jnp
 
@@ -6,15 +7,20 @@ import prix.nn as nn
 
 
 class Attention(nn.Module):
+    """Wrapper around GPT-Neo self-attention."""
+
     def __init__(self, embed_dim, num_heads, layer_id):
         super().__init__()
         self.attention = GPTAttention(embed_dim, num_heads, layer_id)
 
     def forward(self, x, mask=True):
+        """Forward pass through GPT-Neo self-attention."""
         return self.attention(x, mask)
 
 
 class GPTAttention(nn.Module):
+    """Multi-head global or local-window self-attention for GPT-Neo."""
+
     def __init__(self, embed_dim, num_heads, layer_id):
         super().__init__()
         assert embed_dim % num_heads == 0, (
@@ -37,6 +43,7 @@ class GPTAttention(nn.Module):
         return x.permute((0, 2, 1, 3))
 
     def forward(self, x, mask=True):
+        """Compute global or windowed causal self-attention."""
         batch_size = x.shape[0]
         seq_len = x.shape[1]
 
@@ -68,6 +75,8 @@ class GPTAttention(nn.Module):
 
 
 class GPTMLP(nn.Module):
+    """Feed-forward network for a GPT-Neo block."""
+
     def __init__(self, embed_dim):
         super().__init__()
         self.c_fc = nn.Linear(embed_dim, embed_dim * 4)
@@ -75,6 +84,7 @@ class GPTMLP(nn.Module):
         self.c_proj = nn.Linear(embed_dim * 4, embed_dim)
 
     def forward(self, x):
+        """Apply two-layer GELU feed-forward network."""
         x = self.c_fc(x)
         x = self.act(x)
         x = self.c_proj(x)
@@ -82,6 +92,8 @@ class GPTMLP(nn.Module):
 
 
 class GPTBlock(nn.Module):
+    """Pre-norm Transformer decoder block for GPT-Neo."""
+
     def __init__(self, embed_dim, num_heads, layer_id):
         super().__init__()
         self.ln_1 = nn.LayerNorm(embed_dim)
@@ -90,12 +102,15 @@ class GPTBlock(nn.Module):
         self.mlp = GPTMLP(embed_dim)
 
     def forward(self, x):
+        """Run self-attention and MLP residual sublayers."""
         x = x + self.attn(self.ln_1(x))
         x = x + self.mlp(self.ln_2(x))
         return x
 
 
 class Transformer(nn.Module):
+    """Stack of GPT-Neo blocks with optional embeddings and final norm."""
+
     def __init__(
         self, embed_dim, num_heads, num_blocks, vocab_size, seq_len, full
     ):
@@ -114,6 +129,7 @@ class Transformer(nn.Module):
             self.ln_f = nn.LayerNorm(embed_dim)
 
     def forward(self, x, target=None):
+        """Compute hidden states for token IDs or input embeddings."""
         if self.full:
             tok_embedding = self.wte(x)
             pos_embedding = self.wpe.weight[: x.size()[1], :].reshape(
@@ -127,6 +143,8 @@ class Transformer(nn.Module):
 
 
 class GPT(nn.Module):
+    """GPT-Neo decoder model with optional language modeling head."""
+
     def __init__(
         self, embed_dim, num_heads, num_blocks, vocab_size, seq_len, full=True
     ):
@@ -140,6 +158,7 @@ class GPT(nn.Module):
             self.lm_head = nn.Linear(embed_dim, vocab_size, bias=False)
 
     def forward(self, x, target=None):
+        """Run Transformer backbone and optional LM head."""
         x = self.transformer(x, target)
         if self.full:
             x = self.lm_head(x)
@@ -147,6 +166,8 @@ class GPT(nn.Module):
 
 
 class GPTNeo(GPT):
+    """GPT-Neo 1.3B configuration (24 layers, 2048 hidden size)."""
+
     def __init__(self, seq_len=2048, full=True):
         super().__init__(
             embed_dim=2048,
@@ -159,6 +180,8 @@ class GPTNeo(GPT):
 
 
 class GPTNeoLMHead(GPT):
+    """GPT-Neo 1.3B with full language modeling head."""
+
     def __init__(self, seq_len=2048):
         super().__init__(
             embed_dim=2048,

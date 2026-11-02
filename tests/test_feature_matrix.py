@@ -6,9 +6,10 @@
 # LICENSE file in the root directory of this source tree.
 
 """
-New features across configurations: preprocessing replay, autograd and MoE routing under each
-provider (TFP / TTP), party count (2 / 3) and kernel path (fused on-device / host), in a Beaver
-mode and an FSS mode. One small workload per configuration, compared with plaintext.
+New features across configurations: preprocessing replay, autograd and MoE
+routing under each provider (TFP / TTP), party count (2 / 3) and kernel path
+(fused on-device / host), in a Beaver mode and an FSS mode. One small workload
+per configuration, compared with plaintext.
 """
 
 import functools
@@ -35,11 +36,11 @@ def _workload(fused):
     import jax.numpy as jnp
 
     import prix.nn as nn
-    import prix.nn.module as M
+    import prix.nn.module as mod
     import prix.preprocessing as pp
 
     os.environ["PRIX_FUSED_KERNELS"] = fused
-    M._PARAM_KEY = None
+    mod._PARAM_KEY = None
     rng = np.random.default_rng(0)
     x_np = rng.uniform(-1, 1, size=(4, 8)).astype(np.float32)
     out = {}
@@ -49,7 +50,10 @@ def _workload(fused):
     ref = np.asarray(mlp(jnp.asarray(x_np)))
     mlp.encrypt(src=0)
     x = prix.array(x_np, src=1)
-    step = lambda: mlp(x).softmax(dim=-1).reconstruct()
+
+    def step():
+        return mlp(x).softmax(dim=-1).reconstruct()
+
     pre = pp.record(step)
     with pp.replay(pre):
         y = step()

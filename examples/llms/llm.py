@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+"""Benchmark runner for encrypted PriX LLM models."""
 
 from collections import namedtuple
 import functools
@@ -81,8 +82,9 @@ class LLMs:
                 m_clear = m_clear.to(self.device)
             self.models = [m_clear.encrypt(src=0)]
         else:
+            choices = ", ".join(all_models.keys())
             raise ValueError(
-                f"Invalid model name: {model}. Choose from: {', '.join(all_models.keys())}"
+                f"Invalid model name: {model}. Choose from: {choices}"
             )
 
     def __repr__(self):
@@ -93,6 +95,7 @@ class LLMs:
     @staticmethod
     @time_me
     def time_llm(x, model, kv_cache=0):
+        """Run one encrypted forward pass (plus optional KV-cache steps)."""
         with prix.no_grad():
             output = model(x)
         for _ in range(kv_cache):
@@ -151,6 +154,7 @@ def run_llm(
     device=None,
     kv_cache=0,
 ):
+    """Initialize provider cache, run LLM benchmark, and log results."""
     rank = comm.get().get_rank()
     logging.info(f"[Party {rank}][Device] running in {device}")
     logging.info(f"[Party {rank}] Tensor size {tensor_size}")

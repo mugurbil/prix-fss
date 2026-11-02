@@ -5,60 +5,92 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""FSS / wavelet-LUT mode benchmark for PriX on CPU or GPU (2 parties, simulated TFP dealer).
+"""FSS / wavelet-LUT mode benchmark for PriX on CPU or GPU.
 
-Compares, on identical inputs:
-  default       mode="default"                             first-order Chebyshev-node spline tables + SIGMA TR indexing + EGK, 48-bit comparisons
-  wave_det      mode="wave"  lut_indexing="wave"       2-rd bior2.2 (pywt) LUT, (J+j)-level Grotto DPF + j-level DCF
-  wave_sigma_tr mode="wave"  lut_indexing="sigma"      3-rd bior2.2 (pywt) LUT, SIGMA 1-rd TR (j-level DCF) + J-level DPF
-  wave_prob     mode="wave"  lut_indexing="wave_prob"  2-rd bior2.2 (pywt) LUT, local prob. split + J-level DPF
-  sigma         mode="sigma_ext"                           SIGMA (PoPETs'24) 0th-order Haar LUT protocols
-  sigma_ext     mode="sigma_ext" + range-extended inv_sqrt     same, with the default preset's LayerNorm domain (range vs. protocol)
-  curl          mode="curl_ext"                           Curl 4-rd bior2.2 (pywt) LUTs (pre-expanded one-hot + EGK trunc)
-  shaft         mode="shaft"                               SHAFT Fourier activations + ODE softmax
+Runs with 2 parties and a simulated TFP dealer, comparing on identical inputs:
+  default       mode="default"
+                First-order Chebyshev-node spline tables + SIGMA TR indexing +
+                EGK, 48-bit comparisons
+  wave_det      mode="wave"  lut_indexing="wave"
+                2-rd bior2.2 (pywt) LUT, (J+j)-level Grotto DPF + j-level DCF
+  wave_sigma_tr mode="wave"  lut_indexing="sigma"
+                3-rd bior2.2 (pywt) LUT, SIGMA 1-rd TR + J-level DPF
+  wave_prob     mode="wave"  lut_indexing="wave_prob"
+                2-rd bior2.2 (pywt) LUT, local prob. split + J-level DPF
+  sigma         mode="sigma_ext"
+                SIGMA (PoPETs'24) 0th-order Haar LUT protocols
+  sigma_ext     mode="sigma_ext" + range-extended inv_sqrt
+                Same, with the default preset's LayerNorm domain (range vs.
+                protocol)
+  curl          mode="curl_ext"
+                Curl 4-rd bior2.2 (pywt) LUTs (pre-expanded one-hot + EGK trunc)
+  shaft         mode="shaft"
+                SHAFT Fourier activations + ODE softmax
 
-For every benchmark we report (medians over --repeats timed runs after one untimed warm-up, with
-the per-repeat samples, IQR and p10/p90 stored next to them):
+For every benchmark we report (medians over --repeats timed runs after one
+untimed warm-up, with the per-repeat samples, IQR and p10/p90 stored next to
+them):
   rounds              online communication rounds
   online_bytes_1p     online bytes sent by ONE party
-  key_bytes_1p        preprocessing (dealer key) bytes ONE party would have to receive
-                      (PriX's 62-bit PRG seeds with splitmix64; see prix.provider._acct_preproc)
-  key_bytes_1p_l128   the same key re-counted with lambda = 128 seed correction words
-                      (16 B / DPF level, as in SIGMA / Orca) for a like-for-like comparison
-  time_ms / time_s    wall-clock on the local device (with --online-only: the online phase only)
-  mae / max_err       accuracy vs. float64: the error of EVERY repeat is recorded (mae_all) and
-                      mae is its median (mae_p10 / mae_p90 alongside); --sessions S pools S
-                      independent party sessions, each with fresh OS-entropy MPC seeds
+  key_bytes_1p        preprocessing (dealer key) bytes ONE party would have to
+                      receive (PriX's 62-bit PRG seeds with splitmix64; see
+                      prix.provider._acct_preproc)
+  key_bytes_1p_l128   the same key re-counted with lambda = 128 seed correction
+                      words (16 B / DPF level, as in SIGMA / Orca) for a
+                      like-for-like comparison
+  time_ms / time_s    wall-clock on the local device (with --online-only: the
+                      online phase only)
+  mae / max_err       accuracy vs. float64: the error of EVERY repeat is
+                      recorded (mae_all) and mae is its median (mae_p10 /
+                      mae_p90 alongside); --sessions S pools S independent
+                      party sessions, each with fresh OS-entropy MPC seeds
 With --online-only also:
-  time_offline_s          wall-clock of the record run (randomness generation + one online pass)
-  preproc_held_bytes_1p   correlated randomness ONE party holds for the online phase
-Models: one block is measured and 12/24-layer totals are named *_extrapolated (x n_layers); a
-`<model>_full` key (e.g. bert_base_full) runs every layer and its totals are measured.
-`bert_base` uses L = 128 tokens, `bert_base_16` L = 16. key_transfer_s* estimates the time a real
-dealer needs to ship one party's keys over 10 Gbit/s / 1 Gbit/s / 100 Mbit/s links (NOT in time_s),
-latency_floor_s* = rounds x RTT on the emulated LAN (1 ms) / WAN (40 ms) profiles.
+  time_offline_s          wall-clock of the record run (randomness generation +
+                          one online pass)
+  preproc_held_bytes_1p   correlated randomness ONE party holds for the online
+                          phase
+Models: one block is measured and 12/24-layer totals are named *_extrapolated
+(x n_layers); a `<model>_full` key (e.g. bert_base_full) runs every layer and
+its totals are measured. `bert_base` uses L = 128 tokens, `bert_base_16` L = 16.
+key_transfer_s* estimates the time a real dealer needs to ship one party's
+keys over 10 Gbit/s / 1 Gbit/s / 100 Mbit/s links (NOT in time_s),
+latency_floor_s* = rounds x RTT on the emulated LAN (1 ms) / WAN (40 ms)
+profiles.
 
-IMPORTANT: the dealer is simulated; no key material is transferred (both parties expand the
-same seeds), so these runs measure cost, they are NOT secure executions (recorded per variant as
-`_env.simulated_dealer`). The key sizes above are what a real dealer would send. Without
---online-only, dealer `Gen` runs inline, so time_s includes randomness generation; with
---online-only, each run's randomness is recorded first and time_s measures only its replay.
+IMPORTANT: the dealer is simulated; no key material is transferred (both
+parties expand the same seeds), so these runs measure cost, they are NOT
+secure executions (recorded per variant as `_env.simulated_dealer`). The key
+sizes above are what a real dealer would send. Without --online-only, dealer
+`Gen` runs inline, so time_s includes randomness generation; with
+--online-only, each run's randomness is recorded first and time_s measures
+only its replay.
 
-Provenance: every variant result carries `_env` (benchmarks/provenance.py): git describe + diff
-hash, the fully resolved config and its hash, the EFFECTIVE PRGs (FSS kernel tag and Beaver PRNG),
-CPU model, load average, core affinity / PRIX_PIN_CORES, timestamp. The run aborts when the 1-min
-load average exceeds --max-load (default 2) unless --ignore-load. Core pinning: PRIX_PIN_CORES=1
+Provenance: every variant result carries `_env` (benchmarks/provenance.py): git
+describe + diff hash, the fully resolved config and its hash, the EFFECTIVE PRGs
+(FSS kernel tag and Beaver PRNG), CPU model, load average, core affinity /
+PRIX_PIN_CORES, timestamp. The run aborts when the 1-min load average exceeds
+--max-load (default 2) unless --ignore-load. Core pinning: PRIX_PIN_CORES=1
 (implemented by prix.launcher).
 
 Usage:
-  python benchmarks/benchmark_fss_modes.py --fss-prg aes128 --prng aes128              # CPU, all variants
-  python benchmarks/benchmark_fss_modes.py --device cuda --fss-prg auto                  # GPU (AES -> ChaCha)
-  python benchmarks/benchmark_fss_modes.py --modes wave_det,sigma --models bert_base,bert_base_16 --repeats 10
-  python benchmarks/benchmark_fss_modes.py --modes default --models bert_base_full --skip-primitives --skip-sublayers
-  python benchmarks/benchmark_fss_modes.py --ablation                     # truncation x indexing ablation of 2-round Wave
-  # two hosts (TCP, optional mutual TLS; certificates: examples/multi_party_tcp.py --generate-certs DIR):
-  hostA$ python benchmarks/benchmark_fss_modes.py --rank 0 --peers hostA:29500,hostB:29501 --tls-dir DIR ...
-  hostB$ python benchmarks/benchmark_fss_modes.py --rank 1 --peers hostA:29500,hostB:29501 --tls-dir DIR ...
+  # CPU, all variants:
+  python benchmarks/benchmark_fss_modes.py --fss-prg aes128 --prng aes128
+  # GPU (AES -> ChaCha):
+  python benchmarks/benchmark_fss_modes.py --device cuda --fss-prg auto
+  # Subset of modes and models:
+  python benchmarks/benchmark_fss_modes.py --modes wave_det,sigma \
+      --models bert_base,bert_base_16 --repeats 10
+  # Full measured model:
+  python benchmarks/benchmark_fss_modes.py --modes default \
+      --models bert_base_full --skip-primitives --skip-sublayers
+  # Truncation x indexing ablation of 2-round Wave:
+  python benchmarks/benchmark_fss_modes.py --ablation
+  # Two hosts (TCP, optional mutual TLS; certificates via
+  # examples/multi_party_tcp.py --generate-certs DIR):
+  hostA$ python benchmarks/benchmark_fss_modes.py --rank 0 \
+      --peers hostA:29500,hostB:29501 --tls-dir DIR ...
+  hostB$ python benchmarks/benchmark_fss_modes.py --rank 1 \
+      --peers hostA:29500,hostB:29501 --tls-dir DIR ...
 """
 
 import argparse
@@ -90,7 +122,8 @@ VARIANTS = {
         "default",
         None,
         None,
-        "PriX default (first-order spline LUTs J=5 + SIGMA TR + EGK, tail-safe GeLU/SiLU, fss_bits=48)",
+        "PriX default (first-order spline LUTs J=5 + SIGMA TR + EGK, "
+        "tail-safe GeLU/SiLU, fss_bits=48)",
     ),
     "wave_det": (
         "wave",
@@ -113,16 +146,19 @@ VARIANTS = {
     "sigma": ("sigma_ext", "sigma", "egk", 'SIGMA (mode="sigma_ext")'),
     "curl": ("curl_ext", None, None, 'Curl (mode="curl_ext")'),
     "shaft": ("shaft", None, None, 'SHAFT (mode="shaft")'),
-    # Range-extended LayerNorm variant of SIGMA (same 0th-order Haar protocols, only the 1/sqrt(x) domain differs),
-    # so the block-MAE gap between `sigma` and `default` can be attributed to range vs. protocol.
+    # Range-extended LayerNorm variant of SIGMA (same 0th-order Haar protocols,
+    # only the 1/sqrt(x) domain differs), so the block-MAE gap between `sigma`
+    # and `default` can be attributed to range vs. protocol.
     "sigma_ext": (
         "sigma_ext",
         None,
         None,
-        'SIGMA + range-extended inv_sqrt (mode="sigma_ext", haar_scaled LayerNorm)',
+        'SIGMA + range-extended inv_sqrt (mode="sigma_ext", '
+        "haar_scaled LayerNorm)",
     ),
-    # Ablation: the pre-0.3 default with LUT-only GeLU/SiLU (one table over [-2^m, 2^m), no tail handling).
-    # One round cheaper per activation but wrong outside the table range (real ViT checkpoints; benchmarks/real_weights.py).
+    # Ablation: the pre-0.3 default with LUT-only GeLU/SiLU (one table over
+    # [-2^m, 2^m), no tail handling). One round cheaper per activation but
+    # wrong outside the table range (real ViT checkpoints; real_weights.py).
     "default_lutonly": (
         "default",
         None,
@@ -130,7 +166,7 @@ VARIANTS = {
         "PriX default with LUT-only GeLU/SiLU (no tails; pre-0.3 preset)",
     ),
 }
-# `--ablation`: the four truncation x LUT-indexing combinations of 2-round Wave (paper Table "trunc ablation").
+# `--ablation`: the four truncation x LUT-indexing combinations of 2-round Wave.
 ABLATION_VARIANTS = {
     "wave_det_egk": (
         "wave",
@@ -170,10 +206,11 @@ EXTRA_OVERRIDES = {
     },
 }
 
-# Default-mode ablation variants (audit study 1) live in benchmarks/variants_ablation.py, owned by
-# the numerics work package. Accepted formats per key: (mode, lut_indexing, truncation, title) or
-# {"mode": ..., "lut_indexing": ..., "truncation": ..., "overrides": {...}, "title": ...}; the
-# module may also define EXTRA_OVERRIDES. Absent module -> no extra variants.
+# Default-mode ablation variants (audit study 1) live in
+# benchmarks/variants_ablation.py, owned by the numerics work package. Accepted
+# formats per key: (mode, lut_indexing, truncation, title) or {"mode": ...,
+# "lut_indexing": ..., "truncation": ..., "overrides": {...}, "title": ...};
+# the module may also define EXTRA_OVERRIDES. Absent module -> no variants.
 try:  # noqa: SIM105
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import variants_ablation as _va  # noqa: E402
@@ -196,7 +233,7 @@ for _k, _v in NUMERICS_ABLATION.items():
 for _k, _v in _NUMERICS_OVERRIDES.items():
     EXTRA_OVERRIDES.setdefault(_k, {}).update(_v)
 
-# Variants that are presets without extra knobs (used by the GLUE / real-weight drivers).
+# Variants that are presets without extra knobs (GLUE / real-weight drivers).
 PRESET_VARIANTS = {
     "poly": ("poly", None, None, 'Piecewise polynomials (mode="poly")'),
     "crypten": (
@@ -209,21 +246,23 @@ PRESET_VARIANTS = {
 
 
 def variant_spec(key):
-    """(mode, lut_indexing, truncation, title) for any known variant key."""
+    """Return (mode, lut_indexing, truncation, title) for any variant key."""
     return {**PRESET_VARIANTS, **VARIANTS, **ABLATION_VARIANTS}[key]
 
 
 def all_variant_keys():
+    """Return all known variant keys across main, ablation, and preset maps."""
     return list({**VARIANTS, **ABLATION_VARIANTS, **PRESET_VARIANTS})
 
 
 def apply_variant(
     key, extra=None, fss_prg=None, fss_prg_rounds=None, prng=None
 ):
-    """Loads the variant's preset and applies its knobs + `extra` overrides. Returns the title.
+    """Load the variant's preset and apply its knobs + `extra` overrides.
 
     Must be called inside a party process. PRG overrides are applied last and
-    `prix.random.sync_prng_mode()` is called so compiled kernels follow `cfg.mpc.prng`.
+    `prix.random.sync_prng_mode()` is called so compiled kernels follow
+    `cfg.mpc.prng`. Returns the variant title.
     """
     mode, lut_trunc, prod_trunc, title = variant_spec(key)
     prix.set_mode(mode)
@@ -246,7 +285,7 @@ def apply_variant(
 
 
 def _resolve_fss_prg(name):
-    """'auto' -> aes128 when the AES-NI kernel loads on this (CPU) backend, else chacha (12 rounds)."""
+    """Resolve 'auto' to aes128 if AES-NI loads on CPU, else chacha."""
     if name != "auto":
         return name
     import jax
@@ -276,7 +315,7 @@ MODELS = {
         3072,
         16,
         12,
-    ),  # L = 16 tokens (the setting of the CrypTen comparison)
+    ),  # L = 16 tokens (CrypTen comparison setting)
     "bert_large": (1024, 16, 4096, 128, 24),
     "gpt2_64": (768, 12, 3072, 64, 12),
     "gpt2_128": (768, 12, 3072, 128, 12),
@@ -284,6 +323,8 @@ MODELS = {
 
 
 class TransformerBlock(nn.Module):
+    """Standard Transformer encoder block (MHA + LN + FFN + LN)."""
+
     def __init__(self, embed_dim, num_heads, ffn_dim):
         super().__init__()
         self.attn = nn.MultiheadAttention(embed_dim, num_heads)
@@ -294,6 +335,7 @@ class TransformerBlock(nn.Module):
         self.ln2 = nn.LayerNorm(embed_dim)
 
     def forward(self, x):
+        """Run the Transformer block forward pass."""
         h = self.attn(x, x, x)
         x = self.ln1(x + h)
         f = self.fc2(self.act(self.fc1(x)))
@@ -307,19 +349,23 @@ def _block_until_ready(arr):
     jax.block_until_ready(arr.share)
 
 
-ONLINE_ONLY = False  # --online-only: time a replay of recorded randomness (prix.preprocessing)
+# --online-only: time a replay of recorded randomness (prix.preprocessing).
+ONLINE_ONLY = False
 
-# Links used for the "key transfer at link speed" estimate (finding #12): the simulated dealer
-# never ships keys, so the time a real dealer needs to deliver them is reported separately.
+# Links used for the "key transfer at link speed" estimate (finding #12):
+# simulated dealer never ships keys, so transfer time is reported separately.
 KEY_LINKS_GBPS = {"lan_10gbps": 10.0, "lan_1gbps": 1.0, "wan_100mbps": 0.1}
-# Round-trip times of the emulated profiles in prix/communicator/tcp_communicator.py
+# Round-trip times of emulated profiles in prix/communicator/tcp_communicator.py
 # ("lan" = 0.1 ms one-way / 10 Gbit/s, "wan" = 20 ms one-way / 100 Mbit/s).
 RTT_S = {"lan": 2e-4, "wan": 40e-3}
-# Notes stored with model results whose layer count needs qualification (finding #7).
+# Notes stored with model results whose layer count needs qualification (#7).
 MODEL_NOTES = {
-    "moonlight_moe": "Moonlight-16B-A3B has 27 layers (1 dense + 26 MoE); the block is one MoE layer and the "
-    "*_extrapolated totals cover the 26 MoE layers (the dense layer 0 is not included); "
-    "moonlight_moe_full measures all 27 layers"
+    "moonlight_moe": (
+        "Moonlight-16B-A3B has 27 layers (1 dense + 26 MoE); the block is one "
+        "MoE layer and the *_extrapolated totals cover the 26 MoE layers "
+        "(the dense layer 0 is not included); moonlight_moe_full measures all "
+        "27 layers"
+    )
 }
 
 
@@ -341,7 +387,7 @@ def _summary(xs, prefix):
 
 
 def summarize(st):
-    """(Re)computes medians / IQR / percentiles from the stored per-repeat samples."""
+    """Recompute medians, IQR, and percentiles from per-repeat samples."""
     st.update(_summary(st["time_samples"], "time_s"))
     for k in ("rounds", "online_bytes_1p", "key_bytes_1p", "key_bytes_1p_l128"):
         st[k] = (
@@ -372,16 +418,18 @@ def summarize(st):
 
 
 def _timed(fn, repeats, c, ref=None):
-    """Runs `fn` once untimed (JIT warm-up), then `repeats` timed runs.
+    """Run `fn` once untimed (JIT warm-up), then `repeats` timed runs.
 
-    Every repeat consumes fresh correlated randomness (the PRG streams advance), and when `ref`
-    is given the output of EVERY repeat is reconstructed (outside the timed region) and its
-    error recorded, so MAE is reported as a distribution (median, p10, p90), not a single draw
-    (finding #2). All per-repeat samples are stored (finding #7).
+    Every repeat consumes fresh correlated randomness (PRG streams advance),
+    and when `ref` is given the output of EVERY repeat is reconstructed
+    (outside the timed region) and its error recorded, so MAE is reported as a
+    distribution (median, p10, p90), not a single draw (finding #2). All
+    per-repeat samples are stored (finding #7).
 
-    With --online-only, each repeat first records `fn`'s correlated randomness (offline; its
-    wall time is reported as `time_offline_s`, and key bytes come from this run because replay
-    calls no generator) and then times `fn` under replay (`time_s` = online only).
+    With --online-only, each repeat first records `fn`'s correlated randomness
+    (offline; its wall time is reported as `time_offline_s`, and key bytes
+    come from this run because replay calls no generator) and then times `fn`
+    under replay (`time_s` = online only).
     """
     import prix.preprocessing as pp
 
@@ -449,13 +497,13 @@ def _err(got, ref):
 
 
 def model_input_seed(mname):
-    """Per-model input seed, independent of which other sections ran (finding #13)."""
+    """Per-model input seed, independent of which sections ran (finding #13)."""
     base = mname[: -len("_full")] if mname.endswith("_full") else mname
     return 1000 + zlib.crc32(base.encode()) % 1000
 
 
 def _build_model(mname):
-    """(module, d, L, n_layers_in_model, measured_layers or None). *_full: every layer is run."""
+    """Return (module, d, L, n_layers_in_model, measured_layers or None)."""
     full = mname.endswith("_full")
     base = mname[: -len("_full")] if full else mname
     np.random.seed(123)  # weights
@@ -463,11 +511,12 @@ def _build_model(mname):
         factory, d, L, n_layers, _ = MODERN_BLOCKS[base]
         if full:
             return factory(n_layers), d, L, n_layers, n_layers
-        # Extrapolate one block over the layers of its kind (Moonlight: the 26 MoE layers of 27).
+        # Extrapolate one block over layers of its kind (Moonlight: 26 MoE).
         n_extrap = _moe.LAYER_PLAN.get(base, {}).get("n_moe_layers", n_layers)
         return factory(1), d, L, n_extrap, None
     d, h, ffn, L, n_layers = MODELS[base]
-    if full:  # the same block stacked n_layers times: a measured (not extrapolated) encoder
+    # Stack block n_layers times for a measured (not extrapolated) encoder.
+    if full:
         return (
             nn.Sequential(
                 *[TransformerBlock(d, h, ffn) for _ in range(n_layers)]
@@ -492,6 +541,7 @@ def run_variant(
     prng=None,
     primitives=None,
 ):
+    """Benchmark primitives, sublayers, and models for one protocol variant."""
     title = apply_variant(
         key, fss_prg=fss_prg, fss_prg_rounds=fss_prg_rounds, prng=prng
     )
@@ -512,8 +562,8 @@ def run_variant(
         "sublayers": {},
         "models": {},
     }
-    # provenance of THIS variant (after preset + overrides), recorded before running so a crash
-    # still leaves a record of what was attempted
+    # Provenance of THIS variant (after preset + overrides), recorded before
+    # running so a crash still leaves a record of what was attempted.
     res["_env"] = provenance.variant_env(
         extra={"variant": key, "online_only": ONLINE_ONLY}
     )
@@ -547,7 +597,7 @@ def run_variant(
             x_np = x_np.astype(np.float32)
             x = prix.array(x_np, src=0)
             out, st = _timed(
-                lambda: getattr(x, name)(),
+                lambda x=x, name=name: getattr(x, name)(),
                 repeats,
                 c,
                 ref=ref_fn(x_np.astype(np.float64)),
@@ -609,12 +659,11 @@ def run_variant(
             .normal(0.0, 0.5, size=(1, L, d))
             .astype(np.float32)
         )
-        blk_ref = np.asarray(
-            blk(x_np), dtype=np.float64
-        )  # plaintext reference before encrypting
+        # Plaintext reference before encrypting.
+        blk_ref = np.asarray(blk(x_np), dtype=np.float64)
         blk.encrypt()
         x = prix.array(x_np, src=0)
-        _, st = _timed(lambda: blk(x), repeats, c, ref=blk_ref)
+        _, st = _timed(lambda blk=blk, x=x: blk(x), repeats, c, ref=blk_ref)
         st.update(
             {
                 "seq_len": L,
@@ -643,27 +692,47 @@ def run_variant(
         )
         for name, st in res["primitives"].items():
             print(
-                f"  {name:10s}: {st['rounds']:2d} rds | {st['online_bytes_per_elem']:6.1f} B | key {st['key_bytes_per_elem']:7.1f} B ({st['key_bytes_per_elem_l128']:7.1f} B @l128) | {st['time_ms']:8.2f} ms (IQR {st['time_s_iqr'] * 1e3:.2f}) | MAE {st['mae']:.2e}",
+                f"  {name:10s}: {st['rounds']:2d} rds | "
+                f"{st['online_bytes_per_elem']:6.1f} B | "
+                f"key {st['key_bytes_per_elem']:7.1f} B "
+                f"({st['key_bytes_per_elem_l128']:7.1f} B @l128) | "
+                f"{st['time_ms']:8.2f} ms (IQR {st['time_s_iqr'] * 1e3:.2f}) | "
+                f"MAE {st['mae']:.2e}",
                 flush=True,
             )
         for name, st in res["sublayers"].items():
             print(
-                f"  {name:18s}: {st['rounds']:3d} rds | {st['online_bytes_1p'] / 1e6:7.2f} MB | key {st['key_bytes_1p'] / 1e9:6.3f} GB ({st['key_bytes_1p_l128'] / 1e9:6.3f} GB @l128) | {st['time_s']:7.3f} s | MAE {st['mae']:.2e}",
+                f"  {name:18s}: {st['rounds']:3d} rds | "
+                f"{st['online_bytes_1p'] / 1e6:7.2f} MB | "
+                f"key {st['key_bytes_1p'] / 1e9:6.3f} GB "
+                f"({st['key_bytes_1p_l128'] / 1e9:6.3f} GB @l128) | "
+                f"{st['time_s']:7.3f} s | MAE {st['mae']:.2e}",
                 flush=True,
             )
         for name, st in res["models"].items():
             sfx = "" if st["measured"] else "_extrapolated"
+            tag_m = " (extrapolated)" if sfx else " (measured)"
             print(
-                f"  {name:14s}: {st['total_rounds' + sfx]:5d} rds | online {st['total_online_gb_1p' + sfx]:6.3f} GB 1P | key {st['total_key_gb_1p' + sfx]:7.3f} GB 1P | {st['total_time_s' + sfx]:7.2f} s{' (extrapolated)' if sfx else ' (measured)'} ({st['block_time_s']:.2f} s/blk, IQR {st['time_s_iqr']:.2f}) | MAE {st['mae']:.2e} [p10 {st['mae_p10']:.2e}, p90 {st['mae_p90']:.2e}]",
+                f"  {name:14s}: {st['total_rounds' + sfx]:5d} rds | "
+                f"online {st['total_online_gb_1p' + sfx]:6.3f} GB 1P | "
+                f"key {st['total_key_gb_1p' + sfx]:7.3f} GB 1P | "
+                f"{st['total_time_s' + sfx]:7.2f} s{tag_m} "
+                f"({st['block_time_s']:.2f} s/blk, "
+                f"IQR {st['time_s_iqr']:.2f}) | "
+                f"MAE {st['mae']:.2e} "
+                f"[p10 {st['mae_p10']:.2e}, p90 {st['mae_p90']:.2e}]",
                 flush=True,
             )
     return res
 
 
 def add_totals(st, n_layers, measured):
-    """Model totals. One measured block -> totals named *_extrapolated (x n_layers; embeddings,
-    pooler and inter-layer effects ignored). *_full models: the timed run already covers every
-    layer, totals are measured and per-block values are averages (finding #7).
+    """Compute whole-model totals from block or full-model measurements.
+
+    One measured block -> totals named *_extrapolated (x n_layers; embeddings,
+    pooler and inter-layer effects ignored). *_full models: the timed run
+    already covers every layer, totals are measured and per-block values are
+    averages (finding #7).
     """
     st = dict(st)
     st["measured"] = bool(measured)
@@ -705,7 +774,7 @@ def add_totals(st, n_layers, measured):
             }
         )
         key_total = st["key_bytes_1p_l128"] * n_layers
-    # what a real dealer would need to ship one party's keys over common links (not in time_s)
+    # What a real dealer would need to ship one party's keys (not in time_s).
     st["key_transfer_s" + sfx] = {
         k: key_total * 8 / (g * 1e9) for k, g in KEY_LINKS_GBPS.items()
     }
@@ -713,7 +782,7 @@ def add_totals(st, n_layers, measured):
         k: st["key_bytes_1p_l128"] / (measured or 1) * 8 / (g * 1e9)
         for k, g in KEY_LINKS_GBPS.items()
     }
-    # pure propagation latency of the sequential rounds on the emulated profiles (finding #14)
+    # Pure propagation latency of sequential rounds on emulated profiles (#14).
     st["latency_floor_s" + sfx] = {
         k: st["total_rounds" + sfx] * rtt for k, rtt in RTT_S.items()
     }
@@ -721,7 +790,7 @@ def add_totals(st, n_layers, measured):
 
 
 def merge_sessions(results):
-    """Merges the per-variant outputs of several independent sessions (fresh MPC seeds each)."""
+    """Merge per-variant outputs across independent MPC sessions."""
     if len(results) == 1:
         return results[0]
     out = json.loads(json.dumps(results[0]))
@@ -828,11 +897,12 @@ def _tls_for(tls_dir, rank):
 
 
 def _run_multihost(args):
-    """One party of a multi-host run (`--rank R --peers hostA:port,hostB:port [--tls-dir DIR]`)."""
+    """Run one party of a multi-host TCP benchmark session."""
     peers = [p.strip() for p in args.peers.split(",") if p.strip()]
     if len(peers) != 2:
         raise SystemExit(
-            f"--peers needs exactly 2 host:port entries (2 MPC parties, simulated dealer); got {peers}"
+            "--peers needs exactly 2 host:port entries "
+            f"(2 MPC parties, simulated dealer); got {peers}"
         )
     os.environ.setdefault(
         "PRIX_BIND_HOST",
@@ -855,6 +925,7 @@ def _run_multihost(args):
 
 
 def default_out(device, stem):
+    """Return default output JSON path for a device and benchmark stem."""
     dev = device.replace(":", "")
     tag = provenance.cpu_slug() if dev == "cpu" else dev
     return os.path.join(
@@ -865,6 +936,7 @@ def default_out(device, stem):
 
 
 def parse_args(argv=None):
+    """Parse CLI arguments for the FSS modes benchmark."""
     p = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -873,17 +945,28 @@ def parse_args(argv=None):
     p.add_argument(
         "--modes",
         default=None,
-        help=f"comma-separated subset of {all_variant_keys()} (default: all main variants, or the four ablation variants with --ablation)",
+        help=(
+            f"comma-separated subset of {all_variant_keys()} "
+            "(default: all main variants, or the four ablation variants with "
+            "--ablation)"
+        ),
     )
     p.add_argument(
         "--ablation",
         action="store_true",
-        help="run the truncation x LUT-indexing ablation of 2-round Wave instead of the main variants",
+        help=(
+            "run the truncation x LUT-indexing ablation of 2-round Wave "
+            "instead of the main variants"
+        ),
     )
     p.add_argument(
         "--models",
         default="bert_base,bert_base_16,bert_large,gpt2_64",
-        help=f"comma-separated subset of {list(MODELS) + list(MODERN_BLOCKS)} (or ''); append _full to run every layer (measured, not extrapolated), e.g. bert_base_full",
+        help=(
+            f"comma-separated subset of {list(MODELS) + list(MODERN_BLOCKS)} "
+            "(or ''); append _full to run every layer (measured, not "
+            "extrapolated), e.g. bert_base_full"
+        ),
     )
     p.add_argument(
         "--n-prim",
@@ -895,13 +978,19 @@ def parse_args(argv=None):
         "--repeats",
         type=int,
         default=10,
-        help="timed repeats per benchmark (all used; each also yields one MAE sample)",
+        help=(
+            "timed repeats per benchmark "
+            "(all used; each also yields one MAE sample)"
+        ),
     )
     p.add_argument(
         "--sessions",
         type=int,
         default=1,
-        help="independent party sessions (fresh OS-entropy MPC seeds each); samples are pooled",
+        help=(
+            "independent party sessions (fresh OS-entropy MPC seeds each); "
+            "samples are pooled"
+        ),
     )
     p.add_argument("--skip-primitives", action="store_true")
     p.add_argument(
@@ -914,7 +1003,11 @@ def parse_args(argv=None):
         "--fss-prg",
         default=None,
         choices=["splitmix64", "chacha", "aes128", "auto"],
-        help="PRG for DPF/DCF trees (default: the preset's). auto = aes128 if the AES-NI kernel loads on this CPU backend, else chacha. The EFFECTIVE PRG is recorded per variant.",
+        help=(
+            "PRG for DPF/DCF trees (default: the preset's). auto = aes128 if "
+            "the AES-NI kernel loads on this CPU backend, else chacha. The "
+            "EFFECTIVE PRG is recorded per variant."
+        ),
     )
     p.add_argument(
         "--fss-prg-rounds",
@@ -926,13 +1019,16 @@ def parse_args(argv=None):
         "--prng",
         default=None,
         choices=["auto", "aes128", "chacha12", "siphash24", "splitmix64"],
-        help="PRG for Beaver triples / masks (cfg.mpc.prng; default: the preset's)",
+        help="PRG for Beaver triples / masks (cfg.mpc.prng; default: preset's)",
     )
     p.add_argument(
         "--moe-routing",
         default=None,
         choices=["oblivious", "revealed"],
-        help="MoE blocks: secret routing (default) or the insecure revealed-routing baseline",
+        help=(
+            "MoE blocks: secret routing (default) or the insecure "
+            "revealed-routing baseline"
+        ),
     )
     p.add_argument(
         "--topk-method",
@@ -943,12 +1039,18 @@ def parse_args(argv=None):
     p.add_argument(
         "--online-only",
         action="store_true",
-        help="time only the online phase: record each run's correlated randomness first (prix.preprocessing), then time its replay",
+        help=(
+            "time only the online phase: record each run's correlated "
+            "randomness first (prix.preprocessing), then time its replay"
+        ),
     )
     p.add_argument(
         "--network",
         default=None,
-        help="emulated network for the local TCP transport: lan | wan | <latency_ms>,<bandwidth_mbps>",
+        help=(
+            "emulated network for the local TCP transport: "
+            "lan | wan | <latency_ms>,<bandwidth_mbps>"
+        ),
     )
     p.add_argument(
         "--max-load",
@@ -970,17 +1072,26 @@ def parse_args(argv=None):
     p.add_argument(
         "--peers",
         default=None,
-        help="multi-host: host:port of party 0 and party 1, comma-separated (TCP transport)",
+        help=(
+            "multi-host: host:port of party 0 and party 1, comma-separated "
+            "(TCP transport)"
+        ),
     )
     p.add_argument(
         "--tls-dir",
         default=None,
-        help="multi-host: directory with ca.pem, party<rank>.pem, party<rank>.key (mutual TLS)",
+        help=(
+            "multi-host: directory with ca.pem, party<rank>.pem, "
+            "party<rank>.key (mutual TLS)"
+        ),
     )
     p.add_argument(
         "--out",
         default=None,
-        help="JSON output path (default: benchmarks/results/fss_modes_<device>_<cpu>.json)",
+        help=(
+            "JSON output path "
+            "(default: benchmarks/results/fss_modes_<device>_<cpu>.json)"
+        ),
     )
     args = p.parse_args(argv)
     if args.modes:
@@ -1006,8 +1117,10 @@ def parse_args(argv=None):
 
 
 def main(argv=None):
+    """Run the FSS modes benchmark CLI."""
     args = parse_args(argv)
-    provenance.use_simulated_dealer()  # cost benchmark: explicit opt-in to the simulated dealer
+    # Cost benchmark: explicit opt-in to the simulated dealer.
+    provenance.use_simulated_dealer()
     args.loadavg_start = provenance.check_load(
         args.max_load, args.ignore_load, what="FSS benchmark"
     )
@@ -1016,7 +1129,8 @@ def main(argv=None):
     if args.peers:
         if args.sessions != 1:
             raise SystemExit(
-                "--sessions is not supported with --peers; rerun the command instead"
+                "--sessions is not supported with --peers; "
+                "rerun the command instead"
             )
         results = _run_multihost(args)
         if args.rank != 0:

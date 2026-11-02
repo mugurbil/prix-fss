@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+"""Private GPT-2 model implementation for PriX."""
 
 import math
 
@@ -10,6 +11,8 @@ from prix.nn.module import _next_init_key
 
 
 class GPTLinear(nn.Module):
+    """Linear layer with uniform Xavier-style initialization."""
+
     def __init__(self, in_features, out_features, bias=True):
         super().__init__()
         bound = 1.0 / math.sqrt(max(1, in_features))
@@ -32,6 +35,7 @@ class GPTLinear(nn.Module):
             self.register_parameter("bias", b)
 
     def forward(self, x):
+        """Apply linear projection and optional bias."""
         output = x.matmul(self.weight)
         if hasattr(self, "bias") and "bias" in self._parameters:
             output = output.add(self.bias)
@@ -39,6 +43,8 @@ class GPTLinear(nn.Module):
 
 
 class Attention(nn.Module):
+    """Multi-head causal self-attention layer."""
+
     def __init__(self, embed_dim, num_heads):
         super().__init__()
         assert embed_dim % num_heads == 0, (
@@ -53,6 +59,7 @@ class Attention(nn.Module):
         self.c_proj = GPTLinear(embed_dim, embed_dim)
 
     def forward(self, x, mask=True):
+        """Compute multi-head self-attention with optional causal mask."""
         batch_size = x.shape[0]
         seq_len = x.shape[1]
 
@@ -83,6 +90,8 @@ class Attention(nn.Module):
 
 
 class GPTMLP(nn.Module):
+    """Feed-forward network for a GPT block."""
+
     def __init__(self, embed_dim):
         super().__init__()
         self.c_fc = GPTLinear(embed_dim, embed_dim * 4)
@@ -90,6 +99,7 @@ class GPTMLP(nn.Module):
         self.c_proj = GPTLinear(embed_dim * 4, embed_dim)
 
     def forward(self, x):
+        """Apply two-layer GELU feed-forward network."""
         x = self.c_fc(x)
         x = self.gelu(x)
         x = self.c_proj(x)
@@ -97,6 +107,8 @@ class GPTMLP(nn.Module):
 
 
 class GPTBlock(nn.Module):
+    """Pre-norm Transformer decoder block for GPT."""
+
     def __init__(self, embed_dim, num_heads):
         super().__init__()
         self.ln_1 = nn.LayerNorm(embed_dim)
@@ -105,12 +117,15 @@ class GPTBlock(nn.Module):
         self.mlp = GPTMLP(embed_dim)
 
     def forward(self, x):
+        """Run self-attention and MLP residual sublayers."""
         x = x + self.attn(self.ln_1(x))
         x = x + self.mlp(self.ln_2(x))
         return x
 
 
 class Transformer(nn.Module):
+    """Stack of GPT decoder blocks with optional embeddings and final norm."""
+
     def __init__(
         self, embed_dim, num_heads, num_blocks, vocab_size, seq_len, full
     ):
@@ -126,6 +141,7 @@ class Transformer(nn.Module):
             self.ln_f = nn.LayerNorm(embed_dim)
 
     def forward(self, x, target=None):
+        """Compute hidden states for token IDs or input embeddings."""
         if self.full:
             tok_embedding = self.wte(x)
             pos_embedding = self.wpe.weight[: x.size()[1], :].reshape(
@@ -139,6 +155,8 @@ class Transformer(nn.Module):
 
 
 class GPT(nn.Module):
+    """GPT decoder model with optional language modeling head."""
+
     def __init__(
         self, embed_dim, num_heads, num_blocks, vocab_size, seq_len, full=True
     ):
@@ -152,6 +170,7 @@ class GPT(nn.Module):
             self.lm_head = nn.Linear(embed_dim, vocab_size, bias=False)
 
     def forward(self, x, target=None):
+        """Run Transformer backbone and optional LM head."""
         x = self.transformer(x, target)
         if self.full:
             x = self.lm_head(x)
@@ -159,6 +178,8 @@ class GPT(nn.Module):
 
 
 class GPT2(GPT):
+    """GPT-2 small (12 layers, 768 hidden size)."""
+
     def __init__(self, seq_len, full=True):
         super().__init__(
             embed_dim=768,
@@ -171,6 +192,8 @@ class GPT2(GPT):
 
 
 class GPT2LMHead(GPT):
+    """GPT-2 small with full language modeling head."""
+
     def __init__(self, seq_len=1024):
         super().__init__(
             embed_dim=768,

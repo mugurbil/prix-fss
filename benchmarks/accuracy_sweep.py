@@ -3,20 +3,22 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Empirical accuracy of every PriX nonlinearity in every mode (as shipped), vs exact float64.
-Each function is evaluated REPS times on a fixed grid to catch intermittent failures.
+"""Empirical accuracy of PriX nonlinearities in every mode vs exact float64.
+
+Each function is evaluated REPS times on a fixed grid to catch intermittent
+failures.
 
 Usage (from the repository root):
     JAX_PLATFORMS=cpu python benchmarks/accuracy_sweep.py
-Results are written to benchmarks/results/accuracy_sweep.json (override with OUT=...).
-PRG overrides: FSS_PRG=aes128|chacha|splitmix64|auto, PRNG=aes128|siphash24|splitmix64 (recorded per mode).
+Results are written to benchmarks/results/accuracy_sweep.json (override with
+OUT=...). PRG overrides: FSS_PRG=aes128|chacha|splitmix64|auto,
+PRNG=aes128|siphash24|splitmix64 (recorded per mode).
 """
 
 import json
 import math
 import os
 import sys
-import tempfile
 
 import numpy as np
 
@@ -60,6 +62,7 @@ REF = {
 
 
 def worker(mode):
+    """Evaluate all benchmarked nonlinearities in the given PriX mode."""
     import prix
     from prix.config import cfg
 
@@ -105,13 +108,15 @@ def worker(mode):
         np.asarray(ln.layernorm().reconstruct(), dtype=np.float64).tolist()
         for _ in range(REPS)
     ]
-    import provenance  # per-mode provenance, recorded inside the party (audit 2027)
+    # Per-mode provenance, recorded inside the party (audit 2027).
+    import provenance
 
     out["_env"] = provenance.variant_env(extra={"variant": mode, "reps": REPS})
     return out
 
 
 def summarize(name, runs, ref):
+    """Summarize per-run absolute error statistics against reference values."""
     if isinstance(runs, str):
         return {"error": runs}
     arr = np.array(runs)
@@ -145,7 +150,8 @@ if __name__ == "__main__":
     for mode in modes:
         with prix.cfg.temp_override({}):
             prix.cfg.load_config(mode)
-            provenance.use_simulated_dealer()  # explicit opt-in to the simulated dealer
+            # Explicit opt-in to the simulated dealer.
+            provenance.use_simulated_dealer()
             raw = prix.run(worker, mode, world_size=2, timeout=1800)
         res = {
             name: summarize(name, raw[name], REF[name](GRIDS[name]))
@@ -195,9 +201,11 @@ if __name__ == "__main__":
                     else ""
                 )
                 cells.append(
-                    f"{r['median_abs']:.3g} / {r['max_abs_typical_run']:.3g}{bad}"
+                    f"{r['median_abs']:.3g} / "
+                    f"{r['max_abs_typical_run']:.3g}{bad}"
                 )
         print(f"| {n} | " + " | ".join(cells) + " |")
     print(
-        "\ncells: median abs error / typical per-run max abs error; ⚠k/n = runs with max error > 1"
+        "\ncells: median abs error / typical per-run max abs error; "
+        "⚠k/n = runs with max error > 1"
     )

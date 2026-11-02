@@ -5,35 +5,45 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Function Secret Sharing (FSS) protocols for 2-party MPC in PriX. All PRG trees are evaluated as
-fused XLA kernels over whole tensors; keys come from the provider (`TFP` simulated dealer or
-`TTP`). Module map:
+"""Function Secret Sharing (FSS) protocols for 2-party MPC in PriX.
+
+All PRG trees are evaluated as fused XLA kernels over whole tensors; keys
+come from the provider (`TFP` simulated dealer or `TTP`). Module map:
 
 Comparisons (SIGMA, PoPETs 2024):
-  - `dpf_gen_jit` / `dpf_eval_lt_jit`: DPF key generation and 1-word-per-level prefix
-    comparison `1{z < alpha}` (divergence-bit identity, no per-level value correction words).
-  - `fss_msb_eval_jit`, `fss_msb_eval_3way_jit`: signed MSB / DReLU and the single-key 3-way
-    interval test `(x < 0, |x| < w)` from one opened `x_hat = x + r_in`.
+  - `dpf_gen_jit` / `dpf_eval_lt_jit`: DPF key generation and 1-word-per-level
+    prefix comparison `1{z < alpha}` (divergence-bit identity, no per-level
+    value correction words).
+  - `fss_msb_eval_jit`, `fss_msb_eval_3way_jit`: signed MSB / DReLU and the
+    single-key 3-way interval test `(x < 0, |x| < w)` from one opened
+    `x_hat = x + r_in`.
   - `reveal_packed_bits`: 64-to-1 bit-packed B2A reveal (0.125 B / element).
-  - `fss_ltz`, `fss_relu`, `fss_max_pairwise`, `fss_ltz_and_abs_lt`: 2-round comparison
-    protocols; ReLU fuses `b * x` into the B2A round via the preprocessed `w = rA * r_in`.
-  - `get_fss_nbits`: effective comparison bit-width (`cfg.mpc.fss_bits`, SIGMA Sec. 5.4.1).
+  - `fss_ltz`, `fss_relu`, `fss_max_pairwise`, `fss_ltz_and_abs_lt`: 2-round
+    comparison protocols; ReLU fuses `b * x` into the B2A round via the
+    preprocessed `w = rA * r_in`.
+  - `get_fss_nbits`: effective comparison bit-width (`cfg.mpc.fss_bits`, SIGMA
+    Sec. 5.4.1).
 
 Truncation:
   - `dcf_gen_arith_jit` / `dcf_eval_arith_jit`: single-path arithmetic DCF.
-  - `sigma_tr_trunc`: SIGMA's 1-round faithful Truncate-Reduce (Theorem 4), for LUT indexing.
-  - `sigma_ars_trunc`: SIGMA's arithmetic right shift with input gap, for products.
+  - `sigma_tr_trunc`: SIGMA's 1-round faithful Truncate-Reduce (Theorem 4),
+    for LUT indexing.
+  - `sigma_ars_trunc`: SIGMA's arithmetic right shift with input gap, for
+    products.
 
 Wavelet look-up tables (Wave, PoPETs 2025):
-  - `grotto_segment_parities_jit`: (J + j)-level Grotto DPF with exact bin truncation.
+  - `grotto_segment_parities_jit`: (J + j)-level Grotto DPF with exact bin
+    truncation.
   - `wave_haar_lut`: 2-round Haar (0th-order) LUT, 24 B / element.
-  - `wave_bior_lut`: 2-round bior(5,3) (1st-order) LUT, 40 B / element, with three indexing
-    variants selected by `cfg.encoder.lut_indexing`: "wave" (Grotto DPF + DCF), "wave_prob"
-    (local probabilistic split) and "sigma" (Truncate-Reduce + J-level DPF, 3 rounds).
-    Accepts per-window table stacks `(K, 2, size)` for range-extended evaluations.
+  - `wave_bior_lut`: 2-round bior(5,3) (1st-order) LUT, 40 B / element, with
+    three indexing variants selected by `cfg.encoder.lut_indexing`: "wave"
+    (Grotto DPF + DCF), "wave_prob" (local probabilistic split) and "sigma"
+    (Truncate-Reduce + J-level DPF, 3 rounds). Accepts per-window table
+    stacks `(K, 2, size)` for range-extended evaluations.
 
-Dealer (TFP) key generation: `_tfp_dcf_key_jit`, `_tfp_wave_key_jit`, `_tfp_sigma_tr_key_jit`;
-preprocessing bytes are accounted through `prix.provider._acct_fss_key`.
+Dealer (TFP) key generation: `_tfp_dcf_key_jit`, `_tfp_wave_key_jit`,
+`_tfp_sigma_tr_key_jit`; preprocessing bytes are accounted through
+`prix.provider._acct_fss_key`.
 """
 
 import ctypes
@@ -47,7 +57,6 @@ import numpy as np
 from prix import ringprobe
 import prix.communicator as comm
 from prix.config import cfg
-from prix.encoder import resolve_device
 from prix.encoder import to_jax
 from prix.random import _require_aes
 from prix.random import _sm64_raw
@@ -60,7 +69,7 @@ _BIT_SHIFTS_U64 = jnp.arange(64, dtype=jnp.uint64)
 
 @jax.jit
 def _pack_bits_1d_jit(padded_u64):
-    """Packs a 1D uint64 array of length M (multiple of 64) with {0,1} values into M//64 uint64s."""
+    """Packs a 1D uint64 array of {0,1} values into 64-bit words."""
     blocks = (padded_u64 & jnp.uint64(1)).reshape(-1, 64)
     shifted = blocks << _BIT_SHIFTS_U64[None, :]
     packed = jnp.bitwise_or.reduce(shifted, axis=1)
@@ -69,14 +78,14 @@ def _pack_bits_1d_jit(padded_u64):
 
 @functools.partial(jax.jit, static_argnames=("n_orig",))
 def _unpack_bits_1d_jit(packed_i64, n_orig: int):
-    """Unpacks a 1D int64 array of packed bits into n_orig int64 values in {0, 1}."""
+    """Unpacks a 1D int64 array of packed bits into n_orig values in {0, 1}."""
     packed_u64 = jax.lax.bitcast_convert_type(packed_i64, jnp.uint64)
     bits_2d = (packed_u64[:, None] >> _BIT_SHIFTS_U64[None, :]) & jnp.uint64(1)
     return bits_2d.reshape(-1)[:n_orig].astype(DATATYPE)
 
 
 def pack_bits(bit_share):
-    """Packs an arbitrary-shape {0, 1} int64 JAX array into a 64x smaller 1D int64 array."""
+    """Packs an arbitrary-shape {0, 1} array into a 64x smaller 1D array."""
     flat = jnp.asarray(bit_share, dtype=DATATYPE).reshape(-1)
     n = flat.shape[0]
     if n == 0:
@@ -97,7 +106,7 @@ def unpack_bits(packed_i64, shape):
 
 
 def reveal_packed_bits(bit_share):
-    """Reveals a binary-shared {0, 1} tensor using 64-to-1 bit-packed all_reduce(op='bxor')."""
+    """Reveals a binary-shared {0, 1} tensor via bit-packed all_reduce."""
     shape = bit_share.shape
     packed = pack_bits(bit_share)
     revealed_packed = comm.get().all_reduce(packed, op="bxor")
@@ -106,10 +115,11 @@ def reveal_packed_bits(bit_share):
 
 @jax.jit
 def _prg2_u64(seeds: jnp.ndarray):
-    """Vectorized 2-output PRG mapping each 62-bit seed in `seeds` (uint64) to
-    `(sL, tL, sR, tR)` using two rounds of SplitMix64 mixing.
-    Clears bits 0 and 1 of `sL, sR` so each level's correction word
-    `(s_cw, t_cw_L, t_cw_R)` packs into a single 64-bit word.
+    """Vectorized 2-output PRG mapping 62-bit seeds to `(sL, tL, sR, tR)`.
+
+    Uses two rounds of SplitMix64 mixing and clears bits 0 and 1 of `sL, sR`
+    so each level's correction word `(s_cw, t_cw_L, t_cw_R)` packs into a
+    single 64-bit word.
     """
     z1 = seeds + jnp.uint64(0x9E3779B97F4A7C15)
     z1 = (z1 ^ (z1 >> jnp.uint64(30))) * jnp.uint64(0xBF58476D1CE4E5B9)
@@ -132,32 +142,37 @@ def _prg2_u64(seeds: jnp.ndarray):
 # ------------------------------------------------------------------------------
 # 128-bit seeds with a ChaCha PRG (`cfg.mpc.fss_prg = "chacha"`).
 #
-# Seeds and correction words then carry a leading lane axis of size 2, `(lo, hi)`, so a seed
-# is 128 bits as in SIGMA/Grotto/Wave (lambda = 128). The two control bits of every level live
-# in bits 0 and 1 of the `lo` lane, exactly as in the 64-bit layout. Whether an array carries
-# lanes is a static property of its shape (`seed.ndim == ref.ndim + 1`), so the evaluation
-# kernels below serve both layouts without extra arguments, and the 64-bit SplitMix64 path is
-# bit-for-bit unchanged.
+# Seeds and correction words then carry a leading lane axis of size 2,
+# `(lo, hi)`, so a seed is 128 bits as in SIGMA/Grotto/Wave (lambda = 128).
+# The two control bits of every level live in bits 0 and 1 of the `lo` lane,
+# exactly as in the 64-bit layout. Whether an array carries lanes is a static
+# property of its shape (`seed.ndim == ref.ndim + 1`), so the evaluation kernels
+# below serve both layouts without extra arguments, and the 64-bit SplitMix64
+# path is bit-for-bit unchanged.
 #
-# The PRG is one ChaCha block (RFC 8439 round function, 128-bit-key "expand 16-byte k"
-# constants) keyed by the seed, with a fixed counter/nonce per use for domain separation; its
-# 512-bit output supplies `sL, sR` (2 x 128 bits), `tL, tR` and the DCF payloads `vL, vR`.
-# The round count is `cfg.mpc.fss_prg_rounds` (default 12), read when a kernel is first traced.
+# The PRG is one ChaCha block (RFC 8439 round function, 128-bit-key
+# "expand 16-byte k" constants) keyed by the seed, with a fixed counter/nonce
+# per use for domain separation; its 512-bit output supplies `sL, sR`
+# (2 x 128 bits), `tL, tR` and the DCF payloads `vL, vR`. The round count is
+# `cfg.mpc.fss_prg_rounds` (default 12), read when a kernel is first traced.
 # ------------------------------------------------------------------------------
 _SEED_MASK = ~jnp.uint64(3)
 _TAU = (0x61707865, 0x3120646E, 0x79622D36, 0x6B206574)  # "expand 16-byte k"
 
 # ------------------------------------------------------------------------------
 # FSS tree-PRG selection (`cfg.mpc.fss_prg`), resolved to one concrete tag:
-#   "aes128-ni"  fixed-key AES-128 in Matyas-Meyer-Oseas mode, MMO_K(x) = AES_K(x) ^ x (a
-#                correlation-robust hash; `csrc/aes_prng.c`), 128-bit seeds;
+#   "aes128-ni"  fixed-key AES-128 in Matyas-Meyer-Oseas mode,
+#                MMO_K(x) = AES_K(x) ^ x (a correlation-robust hash;
+#                `csrc/aes_prng.c`), 128-bit seeds;
 #   "chacha<r>"  one ChaCha block with r in {8, 12, 20} rounds, 128-bit seeds;
-#   "splitmix64" 62-bit seeds and an invertible mixer: NOT a PRG (a party can recover the other
-#                party's DPF key from the correction words); debugging only, refused by
-#                prix.init / the TTP / the dealer unless `cfg.mpc.allow_insecure_prng`.
-#   "auto" (default): "aes128-ni" on the CPU backend with AES-NI, else "chacha<fss_prg_rounds>".
-# Explicitly requesting AES when the AES-NI library is unavailable raises (no silent fallback);
-# on a non-CPU backend an explicit AES request runs the C kernels through host callbacks.
+#   "splitmix64" 62-bit seeds and an invertible mixer: NOT a PRG (a party can
+#                recover the other party's DPF key from the correction words);
+#                debugging only, refused by prix.init / the TTP / the dealer
+#                unless `cfg.mpc.allow_insecure_prng`.
+#   "auto" (default): "aes128-ni" on the CPU backend with AES-NI, else
+#   "chacha<fss_prg_rounds>". Explicitly requesting AES when the AES-NI library
+#   is unavailable raises (no silent fallback); on a non-CPU backend an
+#   explicit AES request runs the C kernels through host callbacks.
 # ------------------------------------------------------------------------------
 _FSS_PRG_ALIASES = {
     "auto": "auto",
@@ -185,19 +200,21 @@ def _cfg_chacha_rounds() -> int:
     r = int(getattr(cfg.mpc, "fss_prg_rounds", 12))
     if r not in _CHACHA_ROUNDS_OK:
         raise ValueError(
-            f"cfg.mpc.fss_prg_rounds must be one of {_CHACHA_ROUNDS_OK}, got {r}"
+            "cfg.mpc.fss_prg_rounds must be one of "
+            f"{_CHACHA_ROUNDS_OK}, got {r}"
         )
     return r
 
 
 def resolve_fss_prg_tag(raw=None, agreed: bool = True) -> str:
-    """Resolves a `cfg.mpc.fss_prg` value (default: the current one) to a concrete tag."""
+    """Resolves a `cfg.mpc.fss_prg` value to a concrete tag."""
     from prix import random as _rnd
 
     name = str(raw).strip().lower() if raw is not None else _fss_prg_name()
     if name not in _FSS_PRG_ALIASES:
+        expected = sorted(set(_FSS_PRG_ALIASES.values()))
         raise ValueError(
-            f"unknown cfg.mpc.fss_prg {raw!r}; expected one of {sorted(set(_FSS_PRG_ALIASES.values()))}"
+            f"unknown cfg.mpc.fss_prg {raw!r}; expected one of {expected}"
         )
     name = _FSS_PRG_ALIASES[name]
     if name == "auto":
@@ -209,15 +226,17 @@ def resolve_fss_prg_tag(raw=None, agreed: bool = True) -> str:
     if name == "chacha":
         return f"chacha{_cfg_chacha_rounds()}"
     if name == "aes128-ni" and not _rnd.aes_available():
+        err = _rnd._AES_ERROR or "unknown reason"
         raise RuntimeError(
-            "cfg.mpc.fss_prg requests AES-128 but the AES-NI library is unavailable "
-            f"({_rnd._AES_ERROR or 'unknown reason'}); use fss_prg: 'chacha12' or 'auto'"
+            "cfg.mpc.fss_prg requests AES-128 but the AES-NI library is "
+            f"unavailable ({err}); use fss_prg: 'chacha12' or 'auto'"
         )
     if name == "splitmix64":
         _rnd.warn_once(
             ("fss_prg", name),
-            "cfg.mpc.fss_prg = 'splitmix64' is NOT a PRG (62-bit seeds, invertible mixer): a party "
-            "can recover the other party's DPF key and the masked inputs; debugging only.",
+            "cfg.mpc.fss_prg = 'splitmix64' is NOT a PRG (62-bit seeds, "
+            "invertible mixer): a party can recover the other party's DPF key "
+            "and the masked inputs; debugging only.",
         )
     return name
 
@@ -235,12 +254,14 @@ def _use_aes_fss() -> bool:
 
 
 def _fss_jit(fn=None, *, static_argnames=(), eager_aes: bool = True):
-    """`jax.jit` wrapper with one compiled variant per resolved (FSS PRG, stream PRG) tag pair, so
-    changing `cfg.mpc.fss_prg` / `fss_prg_rounds` / `prng` always re-traces.
-    With `eager_aes=True`, AES active and concrete (non-traced) arguments, runs `f` directly so
-    the C AES-NI kernels read the buffers without `pure_callback` copies. Use it only for
-    evaluation kernels whose body is dominated by one C call: kernels that also do a lot of
-    XLA work (the dealer key generators) must keep `eager_aes=False`, otherwise every jnp op of
+    """`jax.jit` wrapper keyed by resolved `(fss_prg, prng)` tags.
+
+    Changing `cfg.mpc.fss_prg` / `fss_prg_rounds` / `prng` always re-traces.
+    With `eager_aes=True`, AES active and concrete (non-traced) arguments,
+    runs `f` directly so the C AES-NI kernels read the buffers without
+    `pure_callback` copies. Use it only for evaluation kernels whose body is
+    dominated by one C call: kernels that also do a lot of XLA work (the dealer
+    key generators) must keep `eager_aes=False`, otherwise every jnp op of
     their body is dispatched one by one.
     """
     import types
@@ -279,7 +300,7 @@ def _fss_jit(fn=None, *, static_argnames=(), eager_aes: bool = True):
 
 
 def fss_prg_lanes():
-    """2 if FSS seeds are 128-bit (ChaCha or AES-128 PRG), else 1 (62-bit SplitMix64 seeds)."""
+    """Returns 2 for 128-bit seeds (ChaCha/AES-128), else 1 (SplitMix64)."""
     return 1 if fss_prg_tag() == "splitmix64" else 2
 
 
@@ -295,7 +316,7 @@ def _rotl32(x, n):
 
 
 def _chacha_core(init, rounds: int):
-    """ChaCha block function (RFC 8439 Sec. 2.3) on 16 uint32 state words; returns 16 words."""
+    """ChaCha block function (RFC 8439 Sec. 2.3) on 16 uint32 state words."""
     x = list(init)
 
     def qr(a, b, c, d):
@@ -317,11 +338,12 @@ def _chacha_core(init, rounds: int):
         qr(1, 6, 11, 12)
         qr(2, 7, 8, 13)
         qr(3, 4, 9, 14)  # noqa: E702
-    return [xi + ii for xi, ii in zip(x, init)]
+    return [xi + ii for xi, ii in zip(x, init, strict=True)]
 
 
 def _chacha_block(seed, nonce: int, rounds: int):
-    """One ChaCha block keyed by 128-bit seeds `seed` of shape (2, ...) uint64 (`lo`, `hi`).
+    """Evaluates one ChaCha block keyed by 128-bit seeds `seed`.
+
     Returns the 16 output words (uint32 arrays of shape `seed.shape[1:]`).
     """
     lo, hi = seed[0] & _SEED_MASK, seed[1]
@@ -346,7 +368,7 @@ def _u64(w_lo, w_hi):
 
 
 def _lane_select(lo, hi):
-    """Builds a (2, ...) lane array from `lo`, `hi` with a select (fuses; `jnp.stack` does not)."""
+    """Builds a (2, ...) lane array from `lo`, `hi` with a select."""
     lane = jax.lax.broadcasted_iota(jnp.int32, (2,) + lo.shape, 0)
     return jnp.where(lane == 0, lo[None], hi[None])
 
@@ -356,12 +378,13 @@ def _is_lane0(a):
 
 
 def _chacha_prg4(seed, barrier: bool = False):
-    """(sL, tL, vL, sR, tR, vR) from one ChaCha block; sL/sR are (2, ...) 128-bit seeds."""
+    """Returns `(sL, tL, vL, sR, tR, vR)` from one ChaCha block."""
     w = _chacha_block(seed, 0x50524734, _chacha_rounds())  # nonce "PRG4"
     if barrier:
-        # Top-level (non-loop) use: materialise the 16 words once, otherwise XLA re-computes
-        # the cipher inside every consumer fusion (~90x slower). Inside `fori_loop` bodies the
-        # barrier is ~4x slower than letting XLA fuse, so it is off there.
+        # Top-level (non-loop) use: materialise the 16 words once, otherwise
+        # XLA re-computes the cipher inside every consumer fusion (~90x slower).
+        # Inside `fori_loop` bodies the barrier is ~4x slower than letting XLA
+        # fuse, so it is off there.
         w = jax.lax.optimization_barrier(w)
     sL = _lane_select(_u64(w[0], w[1]) & _SEED_MASK, _u64(w[2], w[3]))
     sR = _lane_select(_u64(w[4], w[5]) & _SEED_MASK, _u64(w[6], w[7]))
@@ -373,7 +396,7 @@ def _chacha_prg4(seed, barrier: bool = False):
 
 
 def _lanes(seed, ref) -> bool:
-    """Static: True if `seed` carries the leading (lo, hi) lane axis relative to `ref`."""
+    """Returns True if `seed` carries the leading lane axis vs `ref`."""
     return seed.ndim == ref.ndim + 1
 
 
@@ -396,7 +419,7 @@ def _cw_pack(s_cw, t_cw_L, t_cw_R, lanes: bool):
 
 
 def _cw_unpack(cw, lanes: bool):
-    """Returns `(s_cw, t_cw_L, t_cw_R)` from a packed per-level correction word."""
+    """Returns `(s_cw, t_cw_L, t_cw_R)` from a packed per-level CW."""
     lo = _lane0(cw, lanes)
     return (
         _smask(cw, lanes),
@@ -734,7 +757,7 @@ def _prg2(seed, lanes: bool, barrier: bool = False):
 
 
 def seed_from_raw(raw_lo, raw_hi=None):
-    """Root seed from raw int64/uint64 randomness: (n,) for SplitMix64, (2, n) with `raw_hi`."""
+    """Builds root seeds from raw int64/uint64 randomness."""
     lo = jax.lax.bitcast_convert_type(raw_lo, jnp.uint64) & _SEED_MASK
     if raw_hi is None:
         return lo
@@ -744,6 +767,7 @@ def seed_from_raw(raw_lo, raw_hi=None):
 
 
 def cw_from_i64(cw_i64):
+    """Bitcasts int64 correction words to uint64."""
     return jax.lax.bitcast_convert_type(cw_i64, jnp.uint64)
 
 
@@ -751,7 +775,8 @@ def cw_from_i64(cw_i64):
 def dpf_gen_jit(
     alpha: jnp.ndarray, k0_0: jnp.ndarray, k1_0: jnp.ndarray, nbits: int = 63
 ):
-    """Vectorized DPF key generation for prefix comparison `< alpha` on `nbits`-bit unsigned inputs.
+    """Vectorized DPF key generation for prefix comparison `< alpha`.
+
     Returns `cw_all` of shape `(nbits, N)` uint64 where each level packs
     `s_cw | t_cw_L | (t_cw_R << 1)` into a single 64-bit word.
     """
@@ -859,8 +884,10 @@ def dpf_eval_lt_jit(
     party_id: int,
     nbits: int = 63,
 ):
-    """Vectorized DPF prefix-comparison evaluation returning a binary (XOR) share
-    in `{0, 1}` of `1{x < alpha}` for `nbits`-bit unsigned integer `x`.
+    """Vectorized DPF prefix-comparison evaluation returning a `{0, 1}` share.
+
+    Computes an XOR share of `1{x < alpha}` for `nbits`-bit unsigned integer
+    `x`.
     """
     lanes = _lanes(s_init, x)
     one = jnp.uint64(1)
@@ -949,9 +976,11 @@ def fss_msb_eval_jit(
     party_id: int,
     nbits: int = 63,
 ):
-    """Evaluates the signed 2's complement MSB / DReLU (`x < 0`) from opened
-    `x_hat = x + r_in` using SIGMA's Lemma 1 identity:
-      MSB_n(x) = MSB_n(x_hat) ^ MSB_n(-r_in) ^ 1{ (~x_hat mod 2^(n-1)) < (-r_in mod 2^(n-1)) }
+    """Evaluates signed 2's complement MSB / DReLU (`x < 0`) from `x_hat`.
+
+    Uses SIGMA's Lemma 1 identity:
+      MSB_n(x) = MSB_n(x_hat) ^ MSB_n(-r_in)
+                 ^ 1{ (~x_hat mod 2^(n-1)) < (-r_in mod 2^(n-1)) }.
     """
     x_hat_u = jax.lax.bitcast_convert_type(x_hat_i64.reshape(-1), jnp.uint64)
     low_mask = (
@@ -978,12 +1007,14 @@ def fss_msb_eval_3way_jit(
     party_id: int,
     nbits: int = 63,
 ):
-    """Evaluates 3 shifted comparisons on the SAME DPF key and the SAME opened `x_hat = x + r_in`:
+    """Evaluates 3 shifted comparisons on one DPF key and one opened `x_hat`.
+
+    Tests:
       1. `x < 0`           at `x_hat`
       2. `x - w < 0`       at `x_hat - w`
       3. `x + w - 1 < 0`   at `x_hat + w - 1` (which is `x <= -w`)
-    Returns binary shares `(ltz_bin, check_bin)` of `(1{x < 0}, 1{|x| < w})` stacked
-    along axis 0 with shape `(2, *x_hat.shape)`.
+    Returns binary shares `(ltz_bin, check_bin)` of `(1{x < 0}, 1{|x| < w})`
+    stacked along axis 0 with shape `(2, *x_hat.shape)`.
     """
     orig_shape = x_hat_i64.shape
     xh0 = jax.lax.bitcast_convert_type(x_hat_i64.reshape(-1), jnp.uint64)
@@ -1030,8 +1061,10 @@ def _b2a_combine_jit(rA_share, z, is_rank0: bool):
 
 @jax.jit
 def _drelu_mul_combine_jit(x_share, x_hat, rA_share, w_share, z):
-    """Given opened `x_hat = x + r_in` (Round 1) and opened `z = b ^ rB` (Round 2),
-    computes additive shares of `relu(x) = x - b * x` in 0 extra rounds:
+    """Computes additive shares of `relu(x) = x - b * x` in 0 extra rounds.
+
+    Given opened `x_hat = x + r_in` (Round 1) and opened `z = b ^ rB`
+    (Round 2):
       (b * x)_i = z * x_i + (1 - 2*z) * (rA_i * x_hat - w_i)
     where `w = rA * r_in (mod 2^64)`.
     """
@@ -1045,8 +1078,9 @@ def _drelu_mul_combine_jit(x_share, x_hat, rA_share, w_share, z):
 def _ltz_abs_lt_combine_jit(
     x_share, x_hat, rA_share, w_share, z_both, is_rank0: bool
 ):
-    """Reconstructs arithmetic shares of `(ltz, check, neg_part = ltz * x)` from the
-    single 2-bit-per-element B2A reveal `z_both = [z_ltz, z_check]`.
+    """Reconstructs arithmetic shares of `(ltz, check, ltz * x)`.
+
+    Uses the single 2-bit-per-element B2A reveal `z_both = [z_ltz, z_check]`.
     """
     z0, z1 = z_both[0], z_both[1]
     rA0, rA1 = rA_share[0], rA_share[1]
@@ -1060,7 +1094,7 @@ def _ltz_abs_lt_combine_jit(
 
 @_fss_jit(
     static_argnames=("shape", "nbits", "mode", "is_rank0", "lanes"),
-    eager_aes=False,  # one fused program; the AES C kernels run through pure_callback
+    eager_aes=False,  # fused program; AES C kernels run via pure_callback
 )
 def _tfp_dcf_key_jit(
     c_glob,
@@ -1075,9 +1109,7 @@ def _tfp_dcf_key_jit(
     is_rank0: bool,
     lanes: int = 1,
 ):
-    """Vectorized, JIT-compiled TFP dealer generating correlated FSS/DCF keys
-    and B2A / DReLU-mul masks without inter-party communication.
-    """
+    """Generates correlated FSS/DCF keys and B2A/DReLU masks in TFP."""
     n = int(np.prod(shape)) if len(shape) > 0 else 1
     glob_raw = _sm64_raw(s_glob, c_glob, (4 + 2 * (lanes - 1), n))
     r_in = glob_raw[0]
@@ -1164,15 +1196,17 @@ def _tfp_dcf_key_jit(
 
 
 def get_fss_nbits():
-    """Returns the bit-width `nbits = fss_bits - 1` used for DCF prefix comparisons."""
+    """Returns bit-width `nbits = fss_bits - 1` for DCF prefix comparisons."""
     fss_bits = int(getattr(cfg.mpc, "fss_bits", 64))
     return max(16, min(63, fss_bits - 1))
 
 
 def fss_ltz(x):
-    """2-round FSS comparison `x < 0` (DReLU):
+    """Evaluates 2-round FSS comparison `x < 0` (DReLU).
+
     - Round 1: open `x_hat = x + r_in` (8 B/elem), evaluate DPF locally.
-    - Round 2: open bit-packed `z = b ^ rB` (0.125 B/elem), reconstruct `b` in Z_{2^64}.
+    - Round 2: open bit-packed `z = b ^ rB` (0.125 B/elem), reconstruct `b`
+      in Z_{2^64}.
     """
     from prix.array import Array
     from prix.array import Ptype
@@ -1196,10 +1230,13 @@ def fss_ltz(x):
 
 
 def fss_relu(x):
-    """2-round fused FSS ReLU (`x * (x >= 0)`):
-    - Round 1: open `x_hat = x + r_in` (8 B/elem), evaluate DPF locally for `b = 1{x < 0}`.
-    - Round 2: open bit-packed `z = b ^ rB` (0.125 B/elem), locally compute `x - b * x`
-      using preprocessed `w = rA * r_in` (0 extra rounds, 0 Beaver multiplications).
+    """Evaluates 2-round fused FSS ReLU (`x * (x >= 0)`).
+
+    - Round 1: open `x_hat = x + r_in` (8 B/elem), evaluate DPF locally for
+      `b = 1{x < 0}`.
+    - Round 2: open bit-packed `z = b ^ rB` (0.125 B/elem), locally compute
+      `x - b * x` using preprocessed `w = rA * r_in` (0 extra rounds, 0 Beaver
+      multiplications).
     """
     from prix.array import Array
     from prix.array import Ptype
@@ -1208,7 +1245,6 @@ def fss_relu(x):
     provider = get_default_provider()
     nbits = get_fss_nbits()
     party_id = comm.get().get_rank()
-    is_rank0 = party_id == 0
 
     r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh, w_sh = (
         provider.generate_dcf_key(
@@ -1228,19 +1264,23 @@ def fss_relu(x):
 
 
 def fss_max_pairwise(x, y):
-    """2-round pairwise maximum `max(x, y) = y + ReLU(x - y)` using fused FSS ReLU.
-    Costs 2 rounds and 8.125 B/elem (vs. 9 rounds and 232 B/elem in GMW+Beaver).
+    """Evaluates 2-round pairwise maximum `max(x, y) = y + ReLU(x - y)`.
+
+    Uses fused FSS ReLU; costs 2 rounds and 8.125 B/elem (vs. 9 rounds and
+    232 B/elem in GMW+Beaver).
     """
     return y + fss_relu(x - y)
 
 
 def fss_ltz_and_abs_lt(x, width, return_neg_part=False):
-    """2-round multi-comparison computing `(x < 0, |x| < width)` (and optionally
-    `neg_part = (x < 0) * x`) using a SINGLE DPF key and a SINGLE opened `x_hat = x + r_in`:
-      - Round 1: open `x_hat = x + r_in` (8 B/elem), evaluate DPF at `x_hat`, `x_hat - w`,
-        and `x_hat + w - 1`.
-      - Round 2: open 2 bit-packed B2A bits (0.25 B/elem), reconstruct `ltz`, `check`,
-        and `neg_part = ltz * x`.
+    """Evaluates 2-round multi-comparison `(x < 0, |x| < width)`.
+
+    Optionally also computes `neg_part = (x < 0) * x` using a single DPF key
+    and a single opened `x_hat = x + r_in`:
+      - Round 1: open `x_hat = x + r_in` (8 B/elem), evaluate DPF at `x_hat`,
+        `x_hat - w`, and `x_hat + w - 1`.
+      - Round 2: open 2 bit-packed B2A bits (0.25 B/elem), reconstruct `ltz`,
+        `check`, and `neg_part = ltz * x`.
     """
     ringprobe.record("cmp", x.share)
     from prix.array import Array
@@ -1292,8 +1332,10 @@ def fss_ltz_and_abs_lt(x, width, return_neg_part=False):
 
 @jax.jit
 def _prg4_u64(seeds: jnp.ndarray):
-    """Vectorized 4-output PRG mapping each 62-bit seed in `seeds` (uint64) to
-    `(sL, tL, vL, sR, tR, vR)` for Boyle et al. arithmetic DCF over Z_{2^64}.
+    """Vectorized 4-output PRG mapping 62-bit seeds to 6 outputs.
+
+    Produces `(sL, tL, vL, sR, tR, vR)` for Boyle et al. arithmetic DCF
+    over Z_{2^64}.
     """
     sL, tL, sR, tR = _prg2_u64(seeds)
     z3 = seeds + jnp.uint64(0x6A09E667F3BCC908)
@@ -1341,9 +1383,11 @@ def _convert_g(seeds: jnp.ndarray):
 def dcf_gen_arith_jit(
     alpha: jnp.ndarray, k0_0: jnp.ndarray, k1_0: jnp.ndarray, nbits: int
 ):
-    """Boyle et al. (2021) arithmetic-output DCF key generation for `< alpha` with payload
-    `beta = 1` in Z_{2^64} (`WaveHelloToPrivacy/experiments/include/dcf.hpp`).
-    Returns `(cw_all, v_cw_all, g_cw)`.
+    """Generates Boyle et al. (2021) arithmetic-output DCF keys for `< alpha`.
+
+    Uses payload `beta = 1` in Z_{2^64}
+    (`WaveHelloToPrivacy/experiments/include/dcf.hpp`). Returns
+    `(cw_all, v_cw_all, g_cw)`.
     """
     lanes = _lanes(k0_0, alpha)
     if lanes:
@@ -1499,8 +1543,10 @@ def dcf_eval_arith_jit(
     party_id: int,
     nbits: int,
 ):
-    """Evaluates the Boyle et al. arithmetic DCF on `x`, returning an additive share in Z_{2^64}
-    such that `share_0 + share_1 = 1{x < alpha} (mod 2^64)`.
+    """Evaluates Boyle et al. arithmetic DCF on `x`.
+
+    Returns an additive share in Z_{2^64} such that
+    `share_0 + share_1 = 1{x < alpha} (mod 2^64)`.
     """
     lanes = _lanes(s_init, x)
     if lanes:
@@ -1591,15 +1637,18 @@ def grotto_segment_parities_jit(
     J: int,
     j_depth: int,
 ):
-    """Evaluates the `(J + j_depth)`-level DPF tree using Grotto's segment-parity algorithm
-    with deterministic truncation (`WaveHelloToPrivacy`, Section 3.3 & 5.1):
-      1. Full-domain expansion of the top `J` levels to `2^J` nodes `(s_tree, t_tree)`.
-      2. Prefix-parity evaluation along `z_lo = 2^j - 1 - x_lo` on the bottom `j_depth`
-         levels producing `beta[m] = 1{m == r_J} * borrow_J` (in XOR sharing).
+    """Evaluates `(J + j_depth)`-level DPF tree via Grotto segment parities.
+
+    Uses deterministic truncation (`WaveHelloToPrivacy`, Section 3.3 & 5.1):
+      1. Full-domain expansion of the top `J` levels to `2^J` nodes
+         `(s_tree, t_tree)`.
+      2. Prefix-parity evaluation along `z_lo = 2^j - 1 - x_lo` on the bottom
+         `j_depth` levels producing `beta[m] = 1{m == r_J} * borrow_J` (in XOR
+         sharing).
       3. Borrow-adjusted one-hot parity shares:
            q[m] = t_tree[m] ^ beta[m] ^ beta[(m + 1) mod 2^J]
-         shifted cyclically by `x_J` so `p[i] = q[(i + x_J) mod 2^J]` is an exact binary
-         share of `1{i == msb_J(a)}`.
+         shifted cyclically by `x_J` so `p[i] = q[(i + x_J) mod 2^J]` is an
+         exact binary share of `1{i == msb_J(a)}`.
     Returns `p` of shape `(2^J, N)` uint64 with values in `{0, 1}`.
     """
     lanes = _lanes(s_init, x_J)
@@ -1746,7 +1795,7 @@ def grotto_segment_parities_jit(
 
 @_fss_jit(
     static_argnames=("shape", "J", "j_depth", "mode", "is_rank0", "lanes"),
-    eager_aes=False,  # one fused program; the AES C kernels run through pure_callback
+    eager_aes=False,  # fused program; AES C kernels run via pure_callback
 )
 def _tfp_wave_key_jit(
     c_glob,
@@ -1762,10 +1811,13 @@ def _tfp_wave_key_jit(
     is_rank0: bool,
     lanes: int = 1,
 ):
-    """Vectorized, JIT-compiled TFP dealer generating correlated Wave FSS keys:
-    - `mode == 'haar'`: (J + j_depth)-level DPF key + Beaver multiplication triple (U, IP, U*IP).
-    - `mode == 'bior'`: (J + j_depth)-level DPF key + j_depth-level arithmetic DCF key +
-      Generalized Beaver 8-tuple (U, A, B, X, A*X - B, U*X, U*A, U*(A*X - B)).
+    """Generates correlated Wave FSS keys in the simulated TFP dealer.
+
+    - `mode == 'haar'`: (J + j_depth)-level DPF key + Beaver multiplication
+      triple (U, IP, U*IP).
+    - `mode == 'bior'`: (J + j_depth)-level DPF key + j_depth-level arithmetic
+      DCF key + Generalized Beaver 8-tuple
+      (U, A, B, X, A*X - B, U*X, U*A, U*(A*X - B)).
     """
     n = int(np.prod(shape)) if len(shape) > 0 else 1
     two_J_mask = jnp.uint64((1 << J) - 1)
@@ -1956,9 +2008,11 @@ def _wave_haar_r2_jit(
 
 
 def _lut_chunk(size):
-    """Elements per full-domain LUT kernel call. Evaluating a 2^J-entry table expands an
-    (2^J, n) DPF domain plus a few same-sized temporaries, so large n is processed in chunks
-    (default budget 1 GiB per call; PRIX_LUT_MEM_MB or PRIX_LUT_CHUNK override it).
+    """Returns elements per full-domain LUT kernel call.
+
+    Evaluating a 2^J-entry table expands an (2^J, n) DPF domain plus a few
+    same-sized temporaries, so large n is processed in chunks (default budget
+    1 GiB per call; PRIX_LUT_MEM_MB or PRIX_LUT_CHUNK override it).
     """
     v = os.environ.get("PRIX_LUT_CHUNK")
     if v:
@@ -1968,7 +2022,7 @@ def _lut_chunk(size):
 
 
 def _map_chunks(fn, n, chunk, per_elem, **static):
-    """fn(*per_elem, **static) over chunks of the elements (the last axis of every array)."""
+    """Applies fn(*per_elem, **static) over chunks of the last axis."""
     if n <= chunk or any(int(a.shape[-1]) != n for a in per_elem):
         return fn(*per_elem, **static)
     outs = []
@@ -1987,7 +2041,7 @@ def _map_chunks(fn, n, chunk, per_elem, **static):
 
 
 def _bior_inner_products(p, table, party_id: int, J: int, j_depth: int):
-    """Computes `([u], [a_ip], [b_ip])` from segment parities `p` and `(2, 2^J)` or `(K, 2, 2^J)` `table`."""
+    """Computes `([u], [a_ip], [b_ip])` from segment parities and `table`."""
     if table.ndim == 3:
         K = int(table.shape[0])
         c0 = table[:, 0, :]
@@ -2112,7 +2166,7 @@ def _wave_bior_r2_jit(
     shift: bool = True,
 ):
     uu, aa, bb, xx = hat_4[0], hat_4[1], hat_4[2], hat_4[3]
-    U_sh, A_sh, B_sh, X_sh = bvr_sh[0], bvr_sh[1], bvr_sh[2], bvr_sh[3]
+    U_sh, A_sh, _, X_sh = bvr_sh[0], bvr_sh[1], bvr_sh[2], bvr_sh[3]
     AXmB_sh, UX_sh, UA_sh, UAXmB_sh = bvr_sh[4], bvr_sh[5], bvr_sh[6], bvr_sh[7]
     axb = aa * xx + bb
     if is_rank0:
@@ -2148,19 +2202,23 @@ def _lut_shift_mode():
 def _bior_final_shift(
     hat_4, bvr_sh, j_depth: int, is_rank0: bool, shape, device
 ):
-    """Final `>> j` of the bior LUT output y_raw = u * (a * x_lsb + b), which is at scale 2^(f + j).
+    """Performs final `>> j` of bior LUT output `y_raw = u * (a * x_lsb + b)`.
 
-    `encoder.lut_shift == "local"` (Wave's `bior.hpp`): each party shifts its own share. That
-    is a local (probabilistic) truncation: the result is off by 2^(64 - j) whenever the two
-    shares wrap, which happens with probability ~|y_raw| / 2^64 per element (~2^-20 for a
-    range-extended inv_sqrt window at x ~ 2^-16, ~2^-26 at x ~ 1, 2^-37 for GeLU), i.e. far
-    above a 2^-40 statistical failure bound (audit 2027 numerics #17).
+    The output is at scale 2^(f + j).
+
+    `encoder.lut_shift == "local"` (Wave's `bior.hpp`): each party shifts its
+    own share. That is a local (probabilistic) truncation: the result is off by
+    2^(64 - j) whenever the two shares wrap, which happens with probability
+    ~|y_raw| / 2^64 per element (~2^-20 for a range-extended inv_sqrt window at
+    x ~ 2^-16, ~2^-26 at x ~ 1, 2^-37 for GeLU), i.e. far above a 2^-40
+    statistical failure bound (audit 2027 numerics #17).
 
     `encoder.lut_shift == "exact"` (default): the shift is a secure truncation
-    (`Array.egk_trunc_pr`, which is [EGK+20] TruncPr, or SIGMA's faithful ARS under
-    `trunc_pr: sigma_ars`). It never wraps for |y_raw| < 2^61 (TruncPr: result within 1 ULP;
-    ARS: exact floor). Cost: +1 online round and +8 B/elem per bior LUT, plus the TruncPr
-    pair (or a j-level DCF for ARS) per element in preprocessing.
+    (`Array.egk_trunc_pr`, which is [EGK+20] TruncPr, or SIGMA's faithful ARS
+    under `trunc_pr: sigma_ars`). It never wraps for |y_raw| < 2^61 (TruncPr:
+    result within 1 ULP; ARS: exact floor). Cost: +1 online round and +8 B/elem
+    per bior LUT, plus the TruncPr pair (or a j-level DCF for ARS) per element
+    in preprocessing.
     """
     from prix.array import Array
     from prix.array import Ptype
@@ -2205,9 +2263,11 @@ def _tfp_sigma_tr_key_jit(
     lanes: int = 1,
     with_msb: bool = False,
 ):
-    """Vectorized, JIT-compiled TFP dealer for SIGMA's 1-round faithful Truncate-Reduce
-    (Pi^TR_{n,f}, Theorem 4 / Wave Figure 5): generates mask `r_tr`, its high/low shares,
-    and a single-path `j_depth`-level arithmetic DCF key for `1{x_hat_lo < r_lo}`.
+    """Generates SIGMA's 1-round faithful Truncate-Reduce keys in TFP.
+
+    Implements Pi^TR_{n,f} (Theorem 4 / Wave Figure 5): generates mask `r_tr`,
+    its high/low shares, and a single-path `j_depth`-level arithmetic DCF key
+    for `1{x_hat_lo < r_lo}`.
     """
     n = int(np.prod(shape)) if len(shape) > 0 else 1
     two_j_mask = jnp.uint64((1 << j_depth) - 1)
@@ -2269,11 +2329,13 @@ def _sigma_tr_eval_jit(
 
 
 def sigma_tr_trunc(x, truncation: int):
-    """SIGMA's 1-round faithful Truncate-Reduce (Pi^TR_{n,f}, Theorem 4):
-    truncates `x` by `truncation` bits using 1 online round (8 B/elem) and a single-path
-    `truncation`-level arithmetic DCF evaluation (`truncation` PRG calls). Keys come from the
-    active provider (`TFP` simulated dealer or `TTP`); the result is exact modulo 2^(64 - j),
-    which is all its consumers (LUT bin indices, `x - 2^j * x_high`) require.
+    """SIGMA's 1-round faithful Truncate-Reduce (Pi^TR_{n,f}, Theorem 4).
+
+    Truncates `x` by `truncation` bits using 1 online round (8 B/elem) and a
+    single-path `truncation`-level arithmetic DCF evaluation (`truncation` PRG
+    calls). Keys come from the active provider (`TFP` simulated dealer or
+    `TTP`); the result is exact modulo 2^(64 - j), which is all its consumers
+    (LUT bin indices, `x - 2^j * x_high`) require.
     """
     ringprobe.record("sigma_tr", x.share)
     from prix.array import Array
@@ -2312,7 +2374,9 @@ def sigma_tr_trunc(x, truncation: int):
     )
 
 
-_ARS_GAP_BITS = 62  # inputs must satisfy |x| < 2^62 (SIGMA's "ARS with gap"); TruncPr needs |x| < 2^61
+# Inputs must satisfy |x| < 2^62 (SIGMA's "ARS with gap");
+# TruncPr needs |x| < 2^61.
+_ARS_GAP_BITS = 62
 
 
 @_fss_jit(static_argnames=("party_id", "f"))
@@ -2327,10 +2391,14 @@ def _sigma_ars_eval_jit(
     party_id: int,
     f: int,
 ):
-    """Faithful arithmetic right shift by `f` of x, from the opened x_hat = (x + 2^62) + r:
-      floor((x + 2^62) / 2^f) = (x_hat >> f) - (r >> f) - 1{x_hat_lo < r_lo} + 2^(64-f) * w,
-    where the wrap bit w = MSB(r) * (1 - MSB(x_hat)) is linear in the shares of MSB(r) because
-    x + 2^62 lies in [0, 2^63) (the input gap). Subtracting 2^(62-f) gives floor(x / 2^f).
+    """Faithful arithmetic right shift by `f` of `x` from `x_hat`.
+
+    Computes from `x_hat = (x + 2^62) + r`:
+      floor((x + 2^62) / 2^f) = (x_hat >> f) - (r >> f)
+                                - 1{x_hat_lo < r_lo} + 2^(64-f) * w,
+    where the wrap bit w = MSB(r) * (1 - MSB(x_hat)) is linear in the shares of
+    MSB(r) because x + 2^62 lies in [0, 2^63) (the input gap). Subtracting
+    2^(62-f) gives floor(x / 2^f).
     """
     tr = _sigma_tr_eval_jit(
         x_hat, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, party_id, f
@@ -2344,10 +2412,13 @@ def _sigma_ars_eval_jit(
 
 
 def sigma_ars_trunc(x, truncation: int):
-    """SIGMA's faithful truncation for fixed-point products (ARS with an input gap): 1 online round
-    (8 B/elem), a `truncation`-level arithmetic DCF and shares of (r, r >> f, MSB(r)) per element.
-    Exact floor(x / 2^f) for |x| < 2^62, unlike [EGK+20] TruncPr, which is off by one LSB with
-    some probability. Selected with `encoder.trunc_pr: "sigma_ars"` (the `sigma` preset).
+    """SIGMA's faithful truncation for fixed-point products (ARS with gap).
+
+    Uses 1 online round (8 B/elem), a `truncation`-level arithmetic DCF, and
+    shares of (r, r >> f, MSB(r)) per element. Computes exact floor(x / 2^f) for
+    |x| < 2^62, unlike [EGK+20] TruncPr, which is off by one LSB with some
+    probability. Selected with `encoder.trunc_pr: "sigma_ars"` (the `sigma`
+    preset).
     """
     ringprobe.record(
         "trunc_egk", x.share
@@ -2393,11 +2464,12 @@ def sigma_ars_trunc(x, truncation: int):
 
 
 def wave_haar_lut(x, lut, truncation=0, probabilistic=None):
-    r"""2-round Wave Haar LUT evaluation (\Pi^{LUT-Haar}, Figure 10 / `Haar.hpp`):
-      - Round 1 (8 B/elem): open `x_open = r - a`, evaluate (J + j)-level Grotto DPF
-        segment parities with deterministic truncation by `truncation` bits (or J-level
-        DPF if `probabilistic=True` / `lut_indexing == 'wave_prob'`).
-      - Round 2 (16 B/elem): Beaver multiplication `[u] * [ip]`.
+    r"""Evaluates 2-round Wave Haar LUT (\Pi^{LUT-Haar}, Fig. 10 / `Haar.hpp`).
+
+    - Round 1 (8 B/elem): open `x_open = r - a`, evaluate (J + j)-level Grotto
+      DPF segment parities with deterministic truncation by `truncation` bits
+      (or J-level DPF if `probabilistic=True` / `lut_indexing == 'wave_prob'`).
+    - Round 2 (16 B/elem): Beaver multiplication `[u] * [ip]`.
     Total: 2 rounds, 24 B/elem.
     """
     ringprobe.record("lut_in", x.share)
@@ -2422,7 +2494,8 @@ def wave_haar_lut(x, lut, truncation=0, probabilistic=None):
         K = int(lut_jax.shape[0])
         if len(shape) == 0 or int(shape[0]) != K:
             raise ValueError(
-                f"wave_haar_lut: got {K} tables but input leading dimension {shape[:1]}"
+                f"wave_haar_lut: got {K} tables, "
+                f"but input leading dim {shape[:1]}"
             )
     else:
         lut_jax = lut_jax[None]
@@ -2491,11 +2564,13 @@ def wave_haar_lut(x, lut, truncation=0, probabilistic=None):
 
 
 def wave_bior_lut(x, luts, truncation, probabilistic=None):
-    r"""2-round Wave Biorthogonal (5,3) LUT evaluation (\Pi^{LUT-bior(5,3)}, Figure 6 / `bior.hpp`):
-      - Round 1 (8 B/elem): open `x_open = r - a`, evaluate (J + j)-level Grotto DPF
-        segment parities for `([u], [a_ip], [b_ip])` and j-level arithmetic DCF for
-        exact `[x_lsb]` (or J-level DPF with local probabilistic truncation if
-        `probabilistic=True` / `lut_indexing == 'wave_prob'`).
+    r"""Evaluates 2-round Wave Biorthogonal (5,3) LUT.
+
+    Implements \Pi^{LUT-bior(5,3)} (Figure 6 / `bior.hpp`):
+      - Round 1 (8 B/elem): open `x_open = r - a`, evaluate (J + j)-level Grotto
+        DPF segment parities for `([u], [a_ip], [b_ip])` and j-level arithmetic
+        DCF for exact `[x_lsb]` (or J-level DPF with local probabilistic
+        truncation if `probabilistic=True` / `lut_indexing == 'wave_prob'`).
       - Round 2 (32 B/elem): evaluate `[u * (a_ip * x_lsb + b_ip)]` via Wave's
         generalized Beaver 8-tuple (`beaver.cpp` / Appendix G).
     Total: 2 rounds, 40 B/elem (vs. 4 rounds, 40 B/elem in Curl).
@@ -2523,13 +2598,15 @@ def wave_bior_lut(x, luts, truncation, probabilistic=None):
     shape = x.size()
     x_flat = x.share.reshape(-1)
     if luts_jax.ndim == 3:
-        # Per-window tables: `luts` has shape (K, 2, size) and `x` has leading dimension K; every
-        # element of window k is looked up in table k. All windows share (J, j) and a single round
-        # of communication, while each window evaluates its shared (2, size) table directly.
+        # Per-window tables: `luts` has shape (K, 2, size) and `x` has leading
+        # dimension K; every element of window k is looked up in table k. All
+        # windows share (J, j) and a single round of communication, while each
+        # window evaluates its shared (2, size) table directly.
         K = int(luts_jax.shape[0])
         if len(shape) == 0 or int(shape[0]) != K:
             raise ValueError(
-                f"wave_bior_lut: got {K} tables but input leading dimension {shape[:1]}"
+                f"wave_bior_lut: got {K} tables, "
+                f"but input leading dim {shape[:1]}"
             )
     else:
         luts_jax = luts_jax[None]  # (1, 2, size): one shared table
