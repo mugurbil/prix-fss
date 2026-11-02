@@ -1057,7 +1057,9 @@ def attribution_table():
         s = s.replace("LUT(|x|) on |x| < 8", "LUT($|x|$) on $|x| < 8$")
         s = s.replace("[-32, 32)", "$[-32, 32)$")
         return s.replace("_", "\\_")
-    tex = [f"{m} & {v.replace('_', '\\_')} & {_sanitize_attr(lab)} & {fmt(b)} & {('error' if err else fmt(a))} \\\\"
+    def _escape_underscores(s):
+        return s.replace("_", "\\_")
+    tex = [f"{m} & {_escape_underscores(v)} & {_sanitize_attr(lab)} & {fmt(b)} & {('error' if err else fmt(a))} \\\\"
            for m, v, lab, b, a, err in rows]
     write(os.path.join(TABLES, "attribution.tex"),
           tabular("lllrr", "Model & Mode & Change & Before & After \\\\\n\\midrule\n" + "\n".join(tex) + "\n"))
@@ -1131,7 +1133,8 @@ def moe_tables():
             mstr = f"{r['mae']:.4f}" if r["mae"] < 0.01 else f"{r['mae']:.3f}"
             md_rows.append(f"| {lab} | {'**' + mstr + '**' if bad else mstr} | {r['max_err']:.3f} | {r['nmae']:.3f} | "
                            f"{r['rounds']:,} | {r['online_bytes_1p'] / 1e6:.0f} MB | {r['time_s']:.1f} s |")
-            tex_rows.append(f"{lab} & {'\\textbf{' + mstr + '}' if bad else mstr} & {r['max_err']:.3f} & {r['nmae']:.3f} & "
+            mtex = "\\textbf{" + mstr + "}" if bad else mstr
+            tex_rows.append(f"{lab} & {mtex} & {r['max_err']:.3f} & {r['nmae']:.3f} & "
                             f"{r['rounds']:,} & {r['online_bytes_1p'] / 1e6:.0f} & {r['time_s']:.1f} \\\\")
         write(os.path.join(TABLES, "real_weights_moe.tex"),
               tabular("lrrrrrr", "Mode & MAE & Max Err & NMAE & Rounds & Online MB & Time s \\\\\n\\midrule\n" + "\n".join(tex_rows) + "\n"))
