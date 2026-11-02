@@ -324,3 +324,245 @@ def ge(x, y):
     P = ~(x ^ y)
     S, P = _spk_circuit(S, P)
     return _get_sign_bit(S ^ P)
+
+
+@functools.partial(jax.jit, static_argnames=("is_rank0",))
+def _a2b_pre_and(x_share, a_share, b_share, is_rank0):
+    e_s = (x_share ^ a_share) if is_rank0 else a_share
+    f_s = b_share if is_rank0 else (x_share ^ b_share)
+    return jnp.stack([e_s, f_s], axis=0)
+
+
+@jax.jit
+def _a2b_finalize(p_share, carry_share):
+    return p_share ^ (carry_share << jnp.int64(1))
+
+
+@jax.jit
+def _binary_and_combine(c_share, eps, delta, a_share, b_share, is_rank0):
+    b_eff = jnp.where(is_rank0, b_share ^ delta, b_share)
+    return c_share ^ (b_eff & eps) ^ (a_share & delta)
+
+
+@jax.jit
+def _b2a_combine(rA_share, z, is_rank0):
+    res = rA_share * (jnp.int64(1) - jnp.int64(2) * z)
+    return jnp.where(is_rank0, res + z, res)
+
+
+def _binary_and(x, y):
+    """Perform Beaver AND protocol for binary secret-shared Arrays x and y."""
+    from prix.array import Array
+    import prix.communicator as comm
+    from prix.provider import get_default_provider
+
+    provider = get_default_provider()
+    a, b, c = provider.generate_binary_triple(
+        x.size(), y.size(), device=x.device
+    )
+    epsilon, delta = Array.reveal_batch([x ^ a, y ^ b])
+    c.share = _binary_and_combine(
+        c.share, epsilon, delta, a.share, b.share, comm.get().get_rank() == 0
+    )
+    return c
+
+
+def _b2a_single_bit(xB):
+    """Convert a single-bit binary-shared `xB` into an arithmetic `Array`."""
+    from prix.array import Array
+    from prix.array import Ptype
+    import prix.communicator as comm
+    from prix.config import cfg
+    from prix.provider import get_default_provider
+
+    if comm.get().get_world_size() < 2:
+        return Array(
+            xB.share,
+            precision=0,
+            src=0,
+            device=xB.device,
+            ptype=Ptype.arithmetic,
+        )
+
+    provider = get_default_provider()
+    rA, rB = provider.B2A_rng(xB.size(), device=xB.device)
+    if getattr(cfg.mpc, "protocol", "beaver") == "fss":
+        from prix import fss
+
+        comm.check_fss_parties()
+        z = fss.reveal_packed_bits(xB.share ^ rB.share)
+    else:
+        z = (xB ^ rB).reveal()
+    out_share = _b2a_combine(rA.share, z, comm.get().get_rank() == 0)
+    return Array.from_shares(
+        out_share, precision=0, device=xB.device, ptype=Ptype.arithmetic
+    )
+
+
+def a2b(self):
+    """Convert an arithmetic `Array` to binary sharing via SPK adder."""
+    from prix.array import Array
+    from prix.array import Ptype
+    import prix.communicator as comm
+    from prix.provider import get_default_provider
+
+    world_size = comm.get().get_world_size()
+    if world_size == 2:
+        provider = get_default_provider()
+        s_shape = self.size()
+        a, b, c = provider.generate_binary_triple(
+            s_shape, s_shape, device=self.device
+        )
+        is_rank0 = self.rank == 0
+        ed_share = _a2b_pre_and(self.share, a.share, b.share, is_rank0)
+        ed = comm.get().all_reduce(ed_share, op="bxor")
+        c.share = _binary_and_combine(
+            c.share, ed[0], ed[1], a.share, b.share, is_rank0
+        )
+        P = Array.from_shares(
+            self.share, precision=0, device=self.device, ptype=Ptype.binary
+        )
+        carry, _ = _spk_circuit(c, P)
+        binary_tensor = P.shallow_copy()
+        binary_tensor.share = _a2b_finalize(P.share, carry.share)
+    else:
+        shares = [
+            Array(
+                self.share,
+                src=i,
+                precision=0,
+                device=self.device,
+                ptype=Ptype.binary,
+            )
+            for i in range(world_size)
+        ]
+        binary_tensor = Array.stack(shares).sum(dim=0)
+    binary_tensor.precision = self.precision
+    return binary_tensor
+
+
+def b2a(self, precision=None, bits=None):
+    """Convert a binary-shared `Array` to arithmetic sharing."""
+    from prix.array import SENTINEL
+    from prix.array import Array
+    from prix.array import Ptype
+    from prix.config import cfg
+
+    if bits is None:
+        bits = 64
+    if bits == 1:
+        binary_bit = self & 1
+        arithmetic_tensor = _b2a_single_bit(binary_bit)
+    else:
+        shifts = jnp.arange(bits, dtype=DATATYPE).reshape(
+            (bits,) + (1,) * self.dim()
+        )
+        binary_bits = Array(
+            src=SENTINEL,
+            precision=0,
+            device=self.device,
+            ptype=Ptype.binary,
+        )
+        binary_bits.share = (self.share[None, ...] >> shifts) & jnp.int64(1)
+        arithmetic_bits = _b2a_single_bit(binary_bits)
+
+        u_shifts = jnp.arange(bits, dtype=jnp.uint64)
+        multiplier = jax.lax.bitcast_convert_type(
+            jnp.uint64(1) << u_shifts, DATATYPE
+        )
+        multiplier = multiplier.reshape((bits,) + (1,) * self.dim())
+        arithmetic_bits.share = arithmetic_bits.share * multiplier
+        arithmetic_tensor = arithmetic_bits.sum(dim=0)
+
+    target_prec = (
+        cfg.encoder.precision_bits if precision is None else int(precision)
+    )
+    arithmetic_tensor.precision = target_prec
+    if target_prec > self.precision:
+        scale = 2 ** (target_prec - self.precision)
+        arithmetic_tensor.share = arithmetic_tensor.share * scale
+    return arithmetic_tensor
+
+
+def ltz(self):
+    """Return 1 for elements < 0 and 0 otherwise (precision=0)."""
+    from prix import ringprobe
+    from prix.array import Array
+    from prix.array import Ptype
+    import prix.communicator as comm
+    from prix.config import cfg
+    from prix.provider import get_default_provider
+
+    ringprobe.record("cmp", self.share)
+    if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
+        from prix import fss
+
+        return fss.fss_ltz(self)
+    if comm.get().get_world_size() == 2:
+        provider = get_default_provider()
+        if (
+            hasattr(provider, "generate_ltz_rng_and_pre")
+            and not provider.tracing
+            and len(provider.tuple_cache) == 0
+        ):
+            is_rank0 = self.rank == 0
+            (
+                ed_share,
+                a0_sh,
+                b0_sh,
+                c0_sh,
+                a_all,
+                b_all,
+                c_all,
+                rA_sh,
+                rB_sh,
+            ) = provider.generate_ltz_rng_and_pre(self.share, k_rounds=6)
+            ed = comm.get().all_reduce(ed_share, op="bxor")
+            sp_share, ef_share = _a2b_post_and_spk_round0_pre(
+                self.share, c0_sh, ed, a0_sh, b0_sh, a_all, b_all, is_rank0
+            )
+            for i in range(5):
+                ef = comm.get().all_reduce(ef_share, op="bxor")
+                sp_share, ef_share = _spk_step_fused(
+                    sp_share, ef, a_all, b_all, c_all, i, is_rank0
+                )
+            ef_last = comm.get().all_reduce(ef_share, op="bxor")
+            z_share = _spk_round_last_and_ltz_b2a_pre(
+                sp_share,
+                self.share,
+                ef_last,
+                a_all,
+                b_all,
+                c_all,
+                rB_sh,
+                is_rank0,
+            )
+            z = comm.get().all_reduce(z_share, op="bxor")
+            out_share = _b2a_combine(rA_sh, z, is_rank0)
+            return Array.from_shares(
+                out_share,
+                precision=0,
+                device=self.device,
+                ptype=Ptype.arithmetic,
+            )
+    result = self._to_ptype(Ptype.binary)
+    result.share = (result.share >> jnp.int64(63)) & jnp.int64(1)
+    result = _b2a_single_bit(result)
+    result.precision = 0
+    return result
+
+
+def eqz_2pc(self):
+    """Return 1 for elements == 0 in 2PC, 0 otherwise."""
+    from prix.array import Array
+    from prix.array import Ptype
+
+    xor_share = self.share if self.rank == 0 else -self.share
+    bitwise_equal = ~Array.from_shares(
+        xor_share, precision=0, device=self.device, ptype=Ptype.binary
+    )
+    P = _p_circuit(bitwise_equal)
+    eq_bin = _get_sign_bit(P)
+    result = eq_bin._to_ptype(Ptype.arithmetic, precision=0, bits=1)
+    result.precision = 0
+    return result

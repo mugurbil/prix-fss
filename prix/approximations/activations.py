@@ -1,0 +1,786 @@
+#!/usr/bin/env python3
+
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Neural network activation and normalization approximations for PriX."""
+
+import math
+
+import jax.numpy as jnp
+import numpy as np
+
+import prix
+from prix import ringprobe
+from prix.approximations.dispatch import _cached_fourier_coeffs
+from prix.approximations.dispatch import _chebyshev_polynomials
+from prix.approximations.dispatch import _eval_bior_lut
+from prix.approximations.dispatch import _eval_haar_lut
+from prix.approximations.dispatch import _fourier_series
+from prix.approximations.dispatch import _on_sum_of_exps
+from prix.approximations.dispatch import _poly_rows
+from prix.approximations.dispatch import permute_reveal_evaluate_share
+from prix.approximations.elementary import _puma_exp
+from prix.approximations.elementary import norm_prescale
+import prix.communicator as comm
+from prix.config import cfg
+from prix.luts import LookupTables
+from prix.random import chebyshev_series
+
+# PUMA GeLU (Dong et al., 2023, Sec. 4): 0 | F0 [-4,-1.95) | F1 [-1.95,3] | x
+_PUMA_GELU_F0 = (
+    -0.5054031199708174,
+    [
+        -0.42226581151983866,
+        -0.11807612951181953,
+        -0.011034134030615728,
+        0.0,
+        0.0,
+        0.0,
+    ],
+)
+_PUMA_GELU_F1 = (
+    0.008526321541038084,
+    [
+        0.5,
+        0.3603292692789629,
+        0.0,
+        -0.037688200365904236,
+        0.0,
+        0.0018067462606141187,
+    ],
+)
+
+
+def _puma_gelu(self):
+    """Evaluate PUMA's 4-segment GeLU with batched comparisons and one mux."""
+    bits = prix.stack([self + 4.0, self + 1.95, self - 3.0]) < 0
+    polys = _poly_rows(
+        self,
+        [_PUMA_GELU_F0[1], _PUMA_GELU_F1[1]],
+        [_PUMA_GELU_F0[0], _PUMA_GELU_F1[0]],
+    )
+    sel = prix.stack([bits[1] - bits[0], bits[2] - bits[1], 1 - bits[2]])
+    return (sel * prix.stack([polys[0], polys[1], self])).sum(0)
+
+
+def _puma_sigmoid(self):
+    """Evaluate sigmoid(x) = 1 / (1 + exp(-|x|)) for x >= 0 via PUMA exp.
+
+    Uses 1 - sigma(-x) for x < 0, with PUMA's exp and an NR reciprocal on
+    [1, 2]. PUMA does not publish a SiLU/sigmoid polynomial; this is the exp +
+    reciprocal sigmoid of SPU, which PUMA runs on.
+    """
+    ltz = self < 0
+    abs_x = self - 2 * (ltz * self)
+    e = _puma_exp(-abs_x)
+    d = 1 + e  # in [1, 2]
+    w = 1.4571 - 0.5 * d  # (2.9142 - 2 (d/2)) / 2: initial 1/d on [1, 2]
+    for _ in range(3):
+        w = w * (2 - d * w)
+    return w + ltz * (1 - 2 * w)
+
+
+def _ltz_and_abs_lt(self, width, return_neg_part=False):
+    """Computes (self < 0, |self| < width) in a single batched _ltz() call."""
+    if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
+        from prix import fss
+
+        return fss.fss_ltz_and_abs_lt(
+            self, width, return_neg_part=return_neg_part
+        )
+    ltz_all = prix.stack([self, self - width, -self - width])._ltz()
+    ltz, check = ltz_all[0], ltz_all[1] + ltz_all[2] - 1
+    if return_neg_part:
+        return ltz, check, self * ltz
+    return ltz, check
+
+
+def sigmoid(self):
+    """Computes the sigmoid function."""
+    method = cfg.functions.sigmoid_tanh.method
+
+    if method in ("haar", "bior"):
+        luts = LookupTables(self.device)
+        ltz, check, neg_part = _ltz_and_abs_lt(
+            self,
+            2**cfg.functions.sigmoid_tanh.sigmoid_lut_max_bits - 1,
+            return_neg_part=True,
+        )
+        sgn = 1 - 2 * ltz
+        abs_val = self - 2 * neg_part
+        if method == "haar":
+            st_truncation = (
+                cfg.functions.sigmoid_tanh.sigmoid_lut_max_bits
+                + cfg.encoder.precision_bits
+                - cfg.functions.sigmoid_tanh.haar_size_bits
+            )
+            lut = _eval_haar_lut(
+                abs_val,
+                luts.get_lut("sigmoid_haar", self.device),
+                st_truncation,
+            )
+        elif method == "bior":
+            st_truncation = (
+                cfg.functions.sigmoid_tanh.sigmoid_lut_max_bits
+                + cfg.encoder.precision_bits
+                - cfg.functions.sigmoid_tanh.bior_size_bits
+            )
+            lut = _eval_bior_lut(
+                abs_val,
+                luts.get_lut("sigmoid_bior", self.device),
+                st_truncation,
+            )
+        eval_val = ltz + sgn * lut
+        limit = 1 - ltz
+        return limit + check * (eval_val - limit)
+    elif method in ("haar-lut-only", "bior-lut-only"):
+        w = float(2**cfg.functions.sigmoid_tanh.sigmoid_lut_max_bits)
+        ringprobe.record_range(f"sigmoid.{method}", self, -w, w)
+        luts = LookupTables(self.device)
+        x = self + (2**cfg.functions.sigmoid_tanh.sigmoid_lut_max_bits)
+        if method == "haar-lut-only":
+            truncation = (
+                cfg.functions.sigmoid_tanh.sigmoid_lut_max_bits
+                + cfg.encoder.precision_bits
+                - cfg.functions.sigmoid_tanh.haar_size_bits
+            )
+            return _eval_haar_lut(
+                x,
+                luts.get_lut("sigmoid_haar_lut_only", self.device),
+                truncation,
+            )
+        elif method == "bior-lut-only":
+            truncation = (
+                cfg.functions.sigmoid_tanh.sigmoid_lut_max_bits
+                + cfg.encoder.precision_bits
+                - cfg.functions.sigmoid_tanh.bior_size_bits
+            )
+            return _eval_bior_lut(
+                x,
+                luts.get_lut("sigmoid_bior_lut_only", self.device),
+                truncation,
+            )
+    elif method == "chebyshev":
+        tanh_approx = tanh(self.div(2))
+        return tanh_approx.div(2) + 0.5
+    elif method == "reciprocal":
+        ltz = self._ltz()
+        sgn = 1 - 2 * ltz
+
+        pos_input = self.mul(sgn)
+        with cfg.temp_override(
+            {
+                "functions.exp.method": "limit",
+                "functions.exp.iterations": 9,
+                "functions.reciprocal.method": "NR",
+                "functions.reciprocal.nr_iters": 3,
+                "functions.reciprocal.all_pos": True,
+                "functions.reciprocal.initial": 0.75,
+            }
+        ):
+            denominator = pos_input.neg().exp().add(1)
+            pos_output = denominator.reciprocal()
+
+        return pos_output.where(1 - ltz, 1 - pos_output)
+    elif method == "poly":
+        return tanh(self.div(2)).div(2) + 0.5
+    elif method == "fourier":
+        period = getattr(cfg.functions.sigmoid_tanh, "sigmoid_fs_period", 16)
+        width = period / 2.0
+        ringprobe.record_range("sigmoid.fourier", self, -width, width)
+        terms = getattr(cfg.functions.sigmoid_tanh, "sigmoid_fs_terms", 8)
+        alpha, _, beta_sin = _cached_fourier_coeffs(
+            "sigmoid", float(width), int(terms)
+        )
+        return _fourier_series(
+            self, terms, period, alpha=alpha, beta_sin=beta_sin
+        )
+    elif method == "fission":
+        return permute_reveal_evaluate_share(self, "sigmoid")
+    else:
+        raise ValueError(f"Unrecognized method {method} for sigmoid")
+
+
+def tanh(self):
+    """Computes the hyperbolic tangent function."""
+    method = cfg.functions.sigmoid_tanh.method
+
+    if method in ("haar", "bior"):
+        luts = LookupTables(self.device)
+        ltz, check, neg_part = _ltz_and_abs_lt(
+            self,
+            2**cfg.functions.sigmoid_tanh.tanh_lut_max_bits - 1,
+            return_neg_part=True,
+        )
+        sgn = 1 - 2 * ltz
+        abs_val = self - 2 * neg_part
+        if method == "haar":
+            st_truncation = (
+                cfg.functions.sigmoid_tanh.tanh_lut_max_bits
+                + cfg.encoder.precision_bits
+                - cfg.functions.sigmoid_tanh.haar_size_bits
+            )
+            lut = _eval_haar_lut(
+                abs_val, luts.get_lut("tanh_haar", self.device), st_truncation
+            )
+        elif method == "bior":
+            st_truncation = (
+                cfg.functions.sigmoid_tanh.tanh_lut_max_bits
+                + cfg.encoder.precision_bits
+                - cfg.functions.sigmoid_tanh.bior_size_bits
+            )
+            lut = _eval_bior_lut(
+                abs_val, luts.get_lut("tanh_bior", self.device), st_truncation
+            )
+        return sgn * (1 - check + lut * check)
+    elif method in ("haar-lut-only", "bior-lut-only"):
+        w = float(2**cfg.functions.sigmoid_tanh.tanh_lut_max_bits)
+        ringprobe.record_range(f"tanh.{method}", self, -w, w)
+        luts = LookupTables(self.device)
+        x = self + (2**cfg.functions.sigmoid_tanh.tanh_lut_max_bits)
+        if method == "haar-lut-only":
+            truncation = (
+                cfg.functions.sigmoid_tanh.tanh_lut_max_bits
+                + cfg.encoder.precision_bits
+                - cfg.functions.sigmoid_tanh.haar_size_bits
+            )
+            return _eval_haar_lut(
+                x, luts.get_lut("tanh_haar_lut_only", self.device), truncation
+            )
+        elif method == "bior-lut-only":
+            truncation = (
+                cfg.functions.sigmoid_tanh.tanh_lut_max_bits
+                + cfg.encoder.precision_bits
+                - cfg.functions.sigmoid_tanh.bior_size_bits
+            )
+            return _eval_bior_lut(
+                x, luts.get_lut("tanh_bior_lut_only", self.device), truncation
+            )
+    elif method == "reciprocal":
+        return self.mul(2).sigmoid().mul(2).sub(1)
+    elif method == "chebyshev":
+        terms = cfg.functions.sigmoid_tanh.terms
+        coeffs = chebyshev_series(np.tanh, 1, terms)[1::2]
+        tanh_polys = _chebyshev_polynomials(self, terms)
+        tanh_polys_flipped = (
+            tanh_polys.unsqueeze(dim=-1).transpose(0, -1).squeeze(dim=0)
+        )
+        out = tanh_polys_flipped.matmul(coeffs)
+        return out.hardtanh()
+    elif method == "poly":
+        ltz, do_poly, neg_part = _ltz_and_abs_lt(
+            self, 2.95, return_neg_part=True
+        )
+        sgn = 1 - 2 * ltz
+        abs_x = self - 2 * neg_part
+        poly_x = (
+            abs_x.polynomial([1.1950192, -0.49313435, 0.0737858, -0.00147019])
+            - 0.01758266
+        )
+        return sgn * (do_poly * (poly_x - 1) + 1)
+    elif method == "fourier":
+        period = getattr(cfg.functions.sigmoid_tanh, "tanh_fs_period", 16)
+        width = period / 2.0
+        ringprobe.record_range("tanh.fourier", self, -width, width)
+        terms = getattr(cfg.functions.sigmoid_tanh, "tanh_fs_terms", 8)
+        _, _, beta_sin = _cached_fourier_coeffs(
+            "tanh", float(width), int(terms)
+        )
+        return _fourier_series(self, terms, period, beta_sin=beta_sin)
+    elif method == "fission":
+        return permute_reveal_evaluate_share(self, "tanh")
+    else:
+        raise ValueError(f"Unrecognized method {method} for tanh")
+
+
+def erf(self):
+    """Approximates the error function of the input tensor."""
+    method = cfg.functions.erf.method
+
+    if method in ("haar", "bior"):
+        luts = LookupTables(self.device)
+        ltz, check, neg_part = _ltz_and_abs_lt(
+            self, 2**cfg.functions.erf.lut_max_bits - 1, return_neg_part=True
+        )
+        sgn = 1 - 2 * ltz
+        abs_val = self - 2 * neg_part
+        if method == "haar":
+            erf_truncation = (
+                cfg.functions.erf.lut_max_bits
+                + cfg.encoder.precision_bits
+                - cfg.functions.erf.haar_size_bits
+            )
+            lut = _eval_haar_lut(
+                abs_val, luts.get_lut("erf_haar", self.device), erf_truncation
+            )
+        elif method == "bior":
+            erf_truncation = (
+                cfg.functions.erf.lut_max_bits
+                + cfg.encoder.precision_bits
+                - cfg.functions.erf.bior_size_bits
+            )
+            lut = _eval_bior_lut(
+                abs_val, luts.get_lut("erf_bior", self.device), erf_truncation
+            )
+        return sgn * (1 - check + lut * check)
+    elif method in ("haar-lut-only", "bior-lut-only"):
+        w = float(2**cfg.functions.erf.lut_max_bits)
+        ringprobe.record_range(f"erf.{method}", self, -w, w)
+        luts = LookupTables(self.device)
+        x = self + (2**cfg.functions.erf.lut_max_bits)
+        if method == "haar-lut-only":
+            truncation = (
+                cfg.functions.erf.lut_max_bits
+                + cfg.encoder.precision_bits
+                - cfg.functions.erf.haar_size_bits
+            )
+            return _eval_haar_lut(
+                x, luts.get_lut("erf_haar_lut_only", self.device), truncation
+            )
+        elif method == "bior-lut-only":
+            truncation = (
+                cfg.functions.erf.lut_max_bits
+                + cfg.encoder.precision_bits
+                - cfg.functions.erf.bior_size_bits
+            )
+            return _eval_bior_lut(
+                x, luts.get_lut("erf_bior_lut_only", self.device), truncation
+            )
+    elif method in ("Taylor", "taylor"):
+        iters = cfg.functions.erf.iterations
+        output = self.clone()
+        for n in range(1, iters + 1):
+            multiplier = ((-1) ** n) / (math.factorial(n) * (2 * n + 1))
+            output = output.add(self.pos_pow(2 * n + 1).mul(multiplier))
+        return output.mul(2.0 / math.sqrt(math.pi))
+    elif method == "tanh":
+        return tanh(math.sqrt(4.0 / math.pi) * (self + 0.044715 * self.pow(3)))
+    elif method == "poly":
+        ltz, do_poly, neg_part = _ltz_and_abs_lt(
+            self, 2.5, return_neg_part=True
+        )
+        sgn = 1 - 2 * ltz
+        abs_x = self - 2 * neg_part
+        poly_x = (
+            abs_x.polynomial([1.30561301, -0.45803194, -0.01699669, 0.02278162])
+            - 0.01501806
+        )
+        return sgn * (do_poly * (poly_x - 1) + 1)
+    elif method == "fourier":
+        period = getattr(cfg.functions.erf, "fs_period", 16)
+        width = period / 2.0
+        ringprobe.record_range("erf.fourier", self, -width, width)
+        terms = getattr(cfg.functions.erf, "fs_terms", 5)
+        _, _, beta_sin = _cached_fourier_coeffs("erf", float(width), int(terms))
+        return _fourier_series(self, terms, period, beta_sin=beta_sin)
+    elif method == "fission":
+        return permute_reveal_evaluate_share(self, "erf")
+    else:
+        raise ValueError(f"Unrecognized method {method} for erf")
+
+
+def _clipped_lut_only(self, fn_name, method):
+    """Evaluate a clipped LUT-only ablation for GeLU / SiLU."""
+    fcfg = getattr(cfg.functions, fn_name)
+    f = int(cfg.encoder.precision_bits)
+    width = float(2 ** int(fcfg.lut_max_bits))
+    top = width - 2.0 ** (-f)
+    bits = prix.stack([self + width, self - top]) < 0
+    sel = prix.stack([bits[0], 1 - bits[1]])
+    vals = prix.stack([-width - self, top - self])
+    xc = self + (sel * vals).sum(0)
+    luts = LookupTables(self.device)
+    x = xc + width
+    if method == "haar-clip":
+        truncation = int(fcfg.lut_max_bits) + f - int(fcfg.haar_size_bits)
+        return _eval_haar_lut(
+            x, luts.get_lut(f"{fn_name}_haar_lut_only", self.device), truncation
+        )
+    truncation = int(fcfg.lut_max_bits) + f - int(fcfg.bior_size_bits)
+    return _eval_bior_lut(
+        x, luts.get_lut(f"{fn_name}_bior_lut_only", self.device), truncation
+    )
+
+
+def gelu(self):
+    """Approximates the GELU function of the input tensor."""
+    method = cfg.functions.gelu.method
+
+    if method in ("haar", "bior"):
+        luts = LookupTables(self.device)
+        ltz, check, neg_part = _ltz_and_abs_lt(
+            self, 2**cfg.functions.gelu.lut_max_bits, return_neg_part=True
+        )
+        abs_val = self - 2 * neg_part
+        relu_val = self - neg_part
+        if method == "haar":
+            truncation = (
+                cfg.functions.gelu.lut_max_bits
+                + cfg.encoder.precision_bits
+                - cfg.functions.gelu.haar_size_bits
+            )
+            lut = _eval_haar_lut(
+                abs_val, luts.get_lut("gelu_haar", self.device), truncation
+            )
+        elif method == "bior":
+            truncation = (
+                cfg.functions.gelu.lut_max_bits
+                + cfg.encoder.precision_bits
+                - cfg.functions.gelu.bior_size_bits
+            )
+            lut = _eval_bior_lut(
+                abs_val, luts.get_lut("gelu_bior", self.device), truncation
+            )
+        return relu_val - lut * check
+    elif method in ("haar-lut-only", "bior-lut-only"):
+        w = float(2**cfg.functions.gelu.lut_max_bits)
+        ringprobe.record_range(f"gelu.{method}", self, -w, w)
+        luts = LookupTables(self.device)
+        x = self + (2**cfg.functions.gelu.lut_max_bits)
+        if method == "haar-lut-only":
+            truncation = (
+                cfg.functions.gelu.lut_max_bits
+                + cfg.encoder.precision_bits
+                - cfg.functions.gelu.haar_size_bits
+            )
+            return _eval_haar_lut(
+                x, luts.get_lut("gelu_haar_lut_only", self.device), truncation
+            )
+        elif method == "bior-lut-only":
+            truncation = (
+                cfg.functions.gelu.lut_max_bits
+                + cfg.encoder.precision_bits
+                - cfg.functions.gelu.bior_size_bits
+            )
+            return _eval_bior_lut(
+                x, luts.get_lut("gelu_bior_lut_only", self.device), truncation
+            )
+    elif method == "erf":
+        return self * (1 + (self / math.sqrt(2)).erf()) / 2
+    elif method == "puma":
+        return _puma_gelu(self)
+    elif method in ("haar-clip", "bior-clip"):
+        return _clipped_lut_only(self, "gelu", method)
+    elif method == "poly":
+        ltz, do_poly, neg_part = _ltz_and_abs_lt(self, 3, return_neg_part=True)
+        abs_x = self - 2 * neg_part
+        relu_x = self - neg_part
+        poly_x = (
+            abs_x.polynomial([-0.55386347, 0.5658561, -0.19719836, 0.02328962])
+            + 0.00410626
+        )
+        return relu_x + do_poly * poly_x
+    elif method == "fourier":
+        period = getattr(cfg.functions.gelu, "fs_period", 8)
+        width = period / 2.0
+        terms = getattr(cfg.functions.gelu, "fs_terms", 8)
+        ltz, do_fs, neg_part = _ltz_and_abs_lt(
+            self, width, return_neg_part=True
+        )
+        abs_x = self - 2 * neg_part
+        relu_x = self - neg_part
+        _, _, beta_sin = _cached_fourier_coeffs(
+            "gelu", float(width), int(terms)
+        )
+        return relu_x + do_fs * _fourier_series(
+            abs_x, terms, period, beta_sin=beta_sin
+        )
+    elif method == "fission":
+        return permute_reveal_evaluate_share(self, "gelu")
+    else:
+        raise ValueError(f"Unrecognized method {method} for gelu")
+
+
+def silu(self):
+    """Approximates the SiLU (Swish) function of the input tensor."""
+    method = cfg.functions.silu.method
+
+    if method in ("haar", "bior"):
+        luts = LookupTables(self.device)
+        ltz, check, neg_part = _ltz_and_abs_lt(
+            self, 2**cfg.functions.silu.lut_max_bits - 1, return_neg_part=True
+        )
+        abs_val = self - 2 * neg_part
+        relu_val = self - neg_part
+        if method == "haar":
+            truncation = (
+                cfg.functions.silu.lut_max_bits
+                + cfg.encoder.precision_bits
+                - cfg.functions.silu.haar_size_bits
+            )
+            lut = _eval_haar_lut(
+                abs_val, luts.get_lut("silu_haar", self.device), truncation
+            )
+        elif method == "bior":
+            truncation = (
+                cfg.functions.silu.lut_max_bits
+                + cfg.encoder.precision_bits
+                - cfg.functions.silu.bior_size_bits
+            )
+            lut = _eval_bior_lut(
+                abs_val, luts.get_lut("silu_bior", self.device), truncation
+            )
+        return relu_val - lut * check
+    elif method in ("haar-lut-only", "bior-lut-only"):
+        w = float(2**cfg.functions.silu.lut_max_bits)
+        ringprobe.record_range(f"silu.{method}", self, -w, w)
+        luts = LookupTables(self.device)
+        x = self + (2**cfg.functions.silu.lut_max_bits)
+        if method == "haar-lut-only":
+            truncation = (
+                cfg.functions.silu.lut_max_bits
+                + cfg.encoder.precision_bits
+                - cfg.functions.silu.haar_size_bits
+            )
+            return _eval_haar_lut(
+                x, luts.get_lut("silu_haar_lut_only", self.device), truncation
+            )
+        elif method == "bior-lut-only":
+            truncation = (
+                cfg.functions.silu.lut_max_bits
+                + cfg.encoder.precision_bits
+                - cfg.functions.silu.bior_size_bits
+            )
+            return _eval_bior_lut(
+                x, luts.get_lut("silu_bior_lut_only", self.device), truncation
+            )
+    elif method == "sigmoid":
+        return self * self.sigmoid()
+    elif method == "puma":
+        return self * _puma_sigmoid(self)
+    elif method in ("haar-clip", "bior-clip"):
+        return _clipped_lut_only(self, "silu", method)
+    elif method == "poly":
+        ltz, do_poly, neg_part = _ltz_and_abs_lt(self, 6, return_neg_part=True)
+        abs_x = self - 2 * neg_part
+        relu_x = self - neg_part
+        poly_x = (
+            abs_x.polynomial([-0.47465521, 0.27018027, -0.05269808, 0.00348313])
+            - 0.00951912
+        )
+        return relu_x + do_poly * poly_x
+    elif method == "fourier":
+        period = getattr(cfg.functions.silu, "fs_period", 16)
+        width = period / 2.0
+        terms = getattr(cfg.functions.silu, "fs_terms", 12)
+        ltz, do_fs, neg_part = _ltz_and_abs_lt(
+            self, width, return_neg_part=True
+        )
+        abs_x = self - 2 * neg_part
+        relu_x = self - neg_part
+        _, _, beta_sin = _cached_fourier_coeffs(
+            "silu", float(width), int(terms)
+        )
+        return relu_x + do_fs * _fourier_series(
+            abs_x, terms, period, beta_sin=beta_sin
+        )
+    elif method == "fission":
+        return permute_reveal_evaluate_share(self, "silu")
+    else:
+        raise ValueError(f"Unrecognized method {method} for silu")
+
+
+def relu(self):
+    """Computes a Rectified Linear function on the input tensor."""
+    method = getattr(cfg.functions, "relu", None)
+    if method is not None and getattr(method, "method", None) == "fission":
+        return permute_reveal_evaluate_share(self, "relu")
+    if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
+        from prix import fss
+
+        return fss.fss_relu(self)
+    return self * self.ge(0)
+
+
+def hardtanh(self, min_value=-1, max_value=1):
+    """Applies the HardTanh function element-wise."""
+    intermediate = prix.stack([self - min_value, self - max_value]).relu()
+    intermediate = intermediate[0].sub(intermediate[1])
+    return intermediate.add(min_value)
+
+
+def softmax(self, dim=-1, mask=None, **kwargs):
+    """Computes the softmax of a tensor's elements along a given dimension."""
+    if mask is not None:
+        mask = jnp.broadcast_to(jnp.asarray(mask, dtype=bool), self.shape)
+    if self.dim() == 0:
+        assert dim == 0, "Improper dim argument"
+        return self.new(jnp.ones_like(self.share, dtype=jnp.float32))
+
+    if self.size(dim) == 1:
+        return self.new(jnp.ones_like(self.share, dtype=jnp.float32))
+
+    method = cfg.functions.softmax.method
+    if mask is not None and method != "ode":
+        from prix.nn.module import causal_mask_value
+
+        self = self + jnp.where(mask, 0.0, causal_mask_value()).astype(
+            jnp.float32
+        )
+    if method in ("approximation", "crypten"):
+        if method == "crypten":
+
+            def _inv_den(s, upper):
+                with cfg.temp_override({"functions.reciprocal.all_pos": True}):
+                    return s.reciprocal()
+        else:
+
+            def _inv_den(s, upper):
+                return _on_sum_of_exps(s, "reciprocal", upper)
+
+        if (
+            getattr(cfg.mpc, "protocol", "beaver") == "fss"
+            or cfg.functions.max.method == "tree"
+        ):
+            maximum_value = self.max(dim, keepdim=True, return_argmax=False)
+        else:
+            maximum_value = self.max(dim, keepdim=True)[0]
+        logits = self - maximum_value
+        if mask is not None and not bool(jnp.all(mask)):
+            idx_keep = jnp.flatnonzero(mask)
+            if idx_keep.size == 0:
+                return self.from_shares(
+                    jnp.zeros_like(self.share),
+                    precision=cfg.encoder.precision_bits,
+                    device=self.device,
+                )
+            logits_keep = logits.flatten()[idx_keep]
+            with cfg.temp_override({"functions.exp.all_neg": True}):
+                num_keep = logits_keep.exp()
+            num_share = (
+                jnp.zeros_like(self.share)
+                .reshape(-1)
+                .at[idx_keep]
+                .set(num_keep.share)
+                .reshape(self.shape)
+            )
+            numerator = self.from_shares(
+                num_share, precision=num_keep.precision, device=self.device
+            )
+            row_sum = numerator.sum(dim, keepdim=True)
+            row_any = jnp.any(mask, axis=dim, keepdims=True)
+            if not bool(jnp.all(row_any)):
+                row_sum = row_sum + jnp.where(row_any, 0.0, 1.0).astype(
+                    jnp.float32
+                )
+            inv_denominator = _inv_den(row_sum, int(self.size(dim)))
+            inv_den_keep = inv_denominator.expand(*self.shape).flatten()[
+                idx_keep
+            ]
+            out_keep = num_keep * inv_den_keep
+            out_share = (
+                jnp.zeros_like(self.share)
+                .reshape(-1)
+                .at[idx_keep]
+                .set(out_keep.share)
+                .reshape(self.shape)
+            )
+            return self.from_shares(
+                out_share, precision=out_keep.precision, device=self.device
+            )
+        with cfg.temp_override({"functions.exp.all_neg": True}):
+            numerator = logits.exp()
+        inv_denominator = _inv_den(
+            numerator.sum(dim, keepdim=True), int(self.size(dim))
+        )
+        return numerator * inv_denominator
+    elif method == "ode":
+        iter_num = int(getattr(cfg.functions.softmax, "ode_iter_num", 16))
+        clip = bool(getattr(cfg.functions.softmax, "ode_clip", True))
+        upper = float(getattr(cfg.functions.softmax, "ode_ub", 12))
+        lower = float(getattr(cfg.functions.softmax, "ode_lb", -4))
+
+        logits = self
+        if clip:
+            diff = prix.stack([logits - upper, lower - logits]).relu()
+            logits = logits + diff[1] - diff[0]
+
+        x = logits.div(iter_num)
+        if mask is None:
+            g0 = jnp.full(self.shape, 1.0 / self.size(dim), dtype=jnp.float32)
+        else:
+            m = mask.astype(jnp.float32)
+            g0 = m / jnp.maximum(jnp.sum(m, axis=dim, keepdims=True), 1.0)
+        g = self.new(g0, device=self.device)
+        for _ in range(iter_num):
+            g = g + (x - g.mul(x).sum(dim=dim, keepdim=True)) * g
+        return g
+    elif method == "fission":
+        if dim not in (-1, self.dim() - 1):
+            raise ValueError(
+                f"Dimension {dim} not supported for fission softmax"
+            )
+        return permute_reveal_evaluate_share(self, "softmax")
+    else:
+        raise ValueError(f"Unrecognized method {method} for softmax")
+
+
+def log_softmax(self, dim=-1, **kwargs):
+    """Applies a softmax followed by a logarithm."""
+    if self.dim() == 0:
+        assert dim == 0, "Improper dim argument"
+        return self.new(jnp.zeros((), dtype=jnp.float32))
+
+    if self.size(dim) == 1:
+        return self.new(jnp.zeros_like(self.share, dtype=jnp.float32))
+
+    method = cfg.functions.log_softmax.method
+    if method == "approximation":
+        if (
+            getattr(cfg.mpc, "protocol", "beaver") == "fss"
+            or cfg.functions.max.method == "tree"
+        ):
+            maximum_value = self.max(dim, keepdim=True, return_argmax=False)
+        else:
+            maximum_value = self.max(dim, keepdim=True)[0]
+        logits = self - maximum_value
+        with cfg.temp_override({"functions.exp.all_neg": True}):
+            normalize_term = logits.exp().sum(dim, keepdim=True)
+        return logits - _on_sum_of_exps(
+            normalize_term, "log", int(self.size(dim))
+        )
+    elif method == "fission":
+        if dim not in (-1, self.dim() - 1):
+            raise ValueError(
+                f"Dimension {dim} not supported for fission log_softmax"
+            )
+        return permute_reveal_evaluate_share(self, "log_softmax")
+    else:
+        raise ValueError(f"Unrecognized method {method} for log_softmax")
+
+
+def _prescale_bits(prescale_bits):
+    if prescale_bits is not None:
+        return int(prescale_bits)
+    ln_cfg = getattr(cfg.functions, "layernorm", None)
+    return (
+        int(getattr(ln_cfg, "prescale_bits", 0) or 0)
+        if ln_cfg is not None
+        else 0
+    )
+
+
+def layernorm(self, weight=None, bias=None, eps=1e-5, prescale_bits=None):
+    """Computes layer normalization over the last dimension."""
+    ln_cfg = getattr(cfg.functions, "layernorm", None)
+    method = ln_cfg.method if ln_cfg is not None else "approximation"
+    if method == "approximation":
+        s = _prescale_bits(prescale_bits)
+        mean = self.mean(-1, keepdim=True)
+        diff = norm_prescale(self - mean, s)
+        variance = diff.square().mean(-1, keepdim=True)
+        inv_std = (variance + eps / 4.0**s).inv_sqrt()
+        out = diff * inv_std
+    elif method == "fission":
+        out = permute_reveal_evaluate_share(self, "layernorm", eps=float(eps))
+    else:
+        raise ValueError(f"Unrecognized method {method} for layernorm")
+
+    if weight is not None:
+        out = out * weight
+    if bias is not None:
+        out = out + bias
+    return out

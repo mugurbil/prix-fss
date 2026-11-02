@@ -22,26 +22,26 @@ import jax.numpy as jnp
 
 import prix
 from prix import ringprobe
-from prix.array import DATATYPE
 from prix.array import Array
-from prix.array import _beaver_matmul_combine
-from prix.array import _beaver_matmul_combine_ed
-from prix.array import _beaver_pre_diff
-from prix.array import _beaver_pre_same_shape
-from prix.array import _egk_post_reveal
-from prix.array import _egk_pre_reveal
-from prix.array import _eval_ring_op as _eval_ring_op
-from prix.array import _linear_matmul_combine
-from prix.array import _sub_jit
-from prix.array import _w_src_kw
-from prix.array import encode as encode
-from prix.array import infer_triple_devices
-from prix.array import to_jax
-from prix.array import use_fused_kernels
 import prix.communicator as comm
 from prix.communicator import AsyncCommHandle as AsyncCommHandle
 from prix.config import cfg
+from prix.encoder import DATATYPE
+from prix.encoder import encode as encode
+from prix.encoder import to_jax
+from prix.encoder import use_fused_kernels
+from prix.protocols import _beaver_matmul_combine
+from prix.protocols import _beaver_matmul_combine_ed
+from prix.protocols import _beaver_pre_diff
+from prix.protocols import _beaver_pre_same_shape
+from prix.protocols import _egk_post_reveal
+from prix.protocols import _egk_pre_reveal
+from prix.protocols import _linear_matmul_combine
+from prix.protocols import _sub_jit
+from prix.protocols import _w_src_kw
+from prix.provider import _eval_ring_op as _eval_ring_op
 from prix.provider import get_default_provider
+from prix.sharding import infer_triple_devices
 
 __all__ = [
     "PipelinedLinearExecutor",

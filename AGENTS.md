@@ -29,8 +29,8 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 |---|---|
 | `prix/__init__.py` | Public API, session lifecycle (`init`, `uninit`, `serve`, `set_mode`), PRG agreement, `security_profile()` |
 | `prix/launcher.py` | `prix.run` / `run_multiprocess`: spawns parties, dealer and evaluator; start method, core pinning, device planning |
-| `prix/array.py` | `prix.Array`: secret-shared tensor, arithmetic and binary shares, ring ops, truncation |
-| `prix/approximations.py`, `prix/luts.py` | Nonlinearities dispatched on `cfg.functions.<fn>.method`; table construction |
+| `prix/array.py`, `prix/tensor_ops.py`, `prix/protocols.py`, `prix/circuit.py` | `prix.Array`: secret-shared tensor, tensor views/reductions, arithmetic ring protocols/truncation, and binary/A2B/B2A circuits |
+| `prix/approximations/`, `prix/luts.py` | Nonlinearities (`dispatch`, `elementary`, `activations`, `reductions`) dispatched on `cfg.functions.<fn>.method`; table construction |
 | `prix/fss.py` | DPF/DCF protocols: SIGMA comparisons and truncation, Wave LUTs; its docstring is a module map |
 | `prix/provider.py` | Correlated randomness: `TupleProvider`, `TrustedFirstParty` (simulated), `TrustedThirdParty` + `TTPClient`/`TTPServer`, ring matmul kernels, interceptors, weight registry |
 | `prix/dealer.py`, `prix/preprocessing.py` | Offline dealer jobs and bundles; record/replay of the offline phase |
