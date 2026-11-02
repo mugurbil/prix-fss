@@ -81,7 +81,7 @@ if __name__ == "__main__":
         print(prix.run(multiply, world_size=2))
 ```
 
-Every preset and setting is described in [Modes & configuration](modes_and_configuration.md).
+Modes that use FSS, including `default`, `wave` and `sigma`, support exactly 2 parties and raise `ValueError` with more. Every preset and setting is described in [Modes & configuration](modes_and_configuration.md).
 
 ## 5. Where correlated randomness comes from
 

@@ -116,7 +116,7 @@ class TestCounters(unittest.TestCase):
         _check_counters(self, prix.run(_counter_party, world_size=2, transport="shm", timeout=300), 2)
 
     def test_tcp_three_parties(self):
-        _check_counters(self, prix.run(_counter_party, world_size=3, transport="tcp", timeout=300), 3)
+        _check_counters(self, prix.run(_counter_party, world_size=3, mode="crypten", transport="tcp", timeout=300), 3)
 
 
 # ------------------------------------------------------------------ TLS rank binding (#11)

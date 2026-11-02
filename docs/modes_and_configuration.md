@@ -2,6 +2,8 @@
 
 PriX ships eight main presets (`default` plus seven protocol families), selectable via `mode="default" | "curl" | "wave" | "sigma" | "poly" | "shaft" | "crypten" | "fission"` in `prix.run`, `@prix.mpc.run_multiprocess`, `prix.init`, or `prix.set_mode`. Further presets reproduce published settings or isolate one change for attribution: `curl_ext`, `wave_ext`, `sigma_ext`, `puma`, `crypten_ext`, and `hybrid_he` (HE linear layers, see [Security](security.md#other-components)). Every preset uses the secure `mpc` defaults (provider `TTP`, PRGs `auto`; see [Security](security.md)).
 
+FSS protocols are 2-party only. `default`, `wave`, `wave_ext`, `sigma`, `sigma_ext` and `hybrid_he` use them, as does any configuration with `mpc.protocol: "fss"`, `encoder.lut_indexing: "wave" | "wave_prob" | "sigma"` or `encoder.trunc_pr: "sigma_ars"`, and these raise `ValueError` with more than 2 parties. For more parties, choose a mode without FSS.
+
 > **Preset renames.** `sigma`, `curl` and `crypten` now mean the published settings, so results differ from earlier versions; the previous behaviour is `sigma_ext`, `curl_ext` and `crypten_ext`. `sigma_paper`, `crypten_paper` and `approximations` were removed (use `sigma`, `crypten` and `crypten_ext`), and loading them raises `ValueError`.
 
 ---

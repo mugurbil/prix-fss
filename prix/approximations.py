@@ -183,11 +183,11 @@ def permute_reveal_evaluate_share(self, func, **extra):
 
 def _eval_haar_lut(x, lut_table, truncation):
     """Evaluates a Haar Wavelet LUT using Wave's 2-round FSS protocol (`lut_indexing in ('wave', 'wave_prob')`), SIGMA's 3-round TR + DPF-LUT protocol (`lut_indexing == 'sigma'`), or Curl's protocol."""
-    if comm.get().get_world_size() == 2 and cfg.encoder.lut_indexing in ("wave", "wave_prob"):
+    if comm.fss_active(cfg.encoder.lut_indexing in ("wave", "wave_prob")):
         from prix import fss
 
         return fss.wave_haar_lut(x, lut_table, truncation=truncation)
-    if comm.get().get_world_size() == 2 and cfg.encoder.lut_indexing == "sigma":
+    if comm.fss_active(cfg.encoder.lut_indexing == "sigma"):
         from prix import fss
 
         msb = fss.sigma_tr_trunc(x, truncation) if truncation > 0 else x
@@ -201,7 +201,7 @@ def _eval_haar_lut(x, lut_table, truncation):
 
 def _eval_bior_lut(x, lut_table, truncation):
     """Evaluates a Bior(5,3) Wavelet LUT using Wave's 2-round FSS protocol (`lut_indexing in ('wave', 'wave_prob')`), 3-round SIGMA TR + Wave Bior protocol (`lut_indexing == 'sigma'`), or Curl's protocol."""
-    if comm.get().get_world_size() == 2 and cfg.encoder.lut_indexing in ("wave", "wave_prob", "sigma"):
+    if comm.fss_active(cfg.encoder.lut_indexing in ("wave", "wave_prob", "sigma")):
         from prix import fss
 
         return fss.wave_bior_lut(x, lut_table, truncation=truncation)
@@ -225,11 +225,7 @@ def _nexp_lut(self, method):
         size_bits = int(round(math.log2(size)))
         if cfg.encoder.lut_indexing == "crypten":
             x = self.div(step) if step > 1 else self.clone()
-        elif (
-            step_bits > 0
-            and cfg.encoder.lut_indexing == "sigma"
-            and comm.get().get_world_size() == 2
-        ):
+        elif step_bits > 0 and comm.fss_active(cfg.encoder.lut_indexing == "sigma"):
             # SIGMA's nExp reduces its input with one Truncate-Reduce (Pi^TR, 1 round, j-level
             # DCF). TR is exact modulo 2^(64-j); only the low 2*log2(size) bits of x are used
             # below (as the two LUT indices), so that is enough. Previously this path opened a
@@ -919,7 +915,7 @@ def sin(self):
 
 def _ltz_and_abs_lt(self, width, return_neg_part=False):
     """Computes (self < 0, |self| < width) in a single batched _ltz() call."""
-    if comm.get().get_world_size() == 2 and getattr(cfg.mpc, "protocol", "beaver") == "fss":
+    if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
         from prix import fss
 
         return fss.fss_ltz_and_abs_lt(self, width, return_neg_part=return_neg_part)
@@ -1770,7 +1766,7 @@ def relu(self):
     method = getattr(cfg.functions, "relu", None)
     if method is not None and getattr(method, "method", None) == "fission":
         return permute_reveal_evaluate_share(self, "relu")
-    if comm.get().get_world_size() == 2 and getattr(cfg.mpc, "protocol", "beaver") == "fss":
+    if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
         from prix import fss
 
         return fss.fss_relu(self)
@@ -1899,10 +1895,7 @@ def _argmax_helper_pairwise(enc_tensor, dim=None):
 
 
 def _compute_pairwise_comparisons_for_steps(input_tensor, dim, steps):
-    use_fss = (
-        comm.get().get_world_size() == 2
-        and getattr(cfg.mpc, "protocol", "beaver") == "fss"
-    )
+    use_fss = comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
     if use_fss:
         from prix import fss
     enc_tensor_reduced = input_tensor.clone()

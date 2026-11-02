@@ -77,9 +77,12 @@ def tiled_online_softmax(scores, block_size: int = 64, mask=None):
             if _is_private(m_run):
                 from prix import fss
 
+                uses_fss = getattr(prix.cfg.mpc, "protocol", "beaver") == "fss"
+                if uses_fss:
+                    prix.communicator.check_fss_parties()
                 m_new = (
                     fss.fss_max_pairwise(m_run, m_blk)
-                    if getattr(prix.cfg.mpc, "protocol", "beaver") == "fss"
+                    if uses_fss
                     else prix.cat([m_run, m_blk], dim=-1).max(dim=-1, keepdim=True, return_argmax=False)
                 )
                 alpha = (m_run - m_new).exp()

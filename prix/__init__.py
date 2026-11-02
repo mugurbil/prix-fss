@@ -9,6 +9,7 @@ __version__ = "0.4.0"
 
 import builtins
 import contextlib
+import copy
 import logging
 import os
 import secrets
@@ -201,6 +202,25 @@ def _apply_overrides(overrides):
         setattr(cfg, k, v)
 
 
+def _check_fss_world_size(world_size):
+    """FSS protocols are 2-party only: refuse a configuration that uses them with more parties."""
+    if int(world_size) <= 2:
+        return
+    uses = []
+    if cfg.mpc.get("protocol", "beaver") == "fss":
+        uses.append('mpc.protocol: "fss"')
+    if cfg.encoder.get("lut_indexing", None) in ("wave", "wave_prob", "sigma"):
+        uses.append(f'encoder.lut_indexing: "{cfg.encoder.lut_indexing}"')
+    if cfg.encoder.get("trunc_pr", None) == "sigma_ars":
+        uses.append('encoder.trunc_pr: "sigma_ars"')
+    if uses:
+        raise ValueError(
+            f"FSS protocols are 2-party only, but this configuration uses them ({', '.join(uses)}) "
+            f"with world_size={int(world_size)}. Use world_size=2, or choose a mode without FSS, "
+            'such as mode="crypten", "shaft", "poly" or "curl". The default mode uses FSS.'
+        )
+
+
 def set_mode(mode, device=None, overrides=None):
     """
     Switch PriX's MPC approximation backend in one line:
@@ -219,9 +239,15 @@ def set_mode(mode, device=None, overrides=None):
     in_session = comm.is_initialized() and comm.get().get_rank() < comm.get().get_world_size()
     session_keys = ("provider", "simulated_dealer", "dealer")
     kept = {k: cfg.mpc.get(k, None) for k in session_keys} if in_session else None
+    previous = copy.deepcopy(object.__getattribute__(cfg, "config")) if in_session else None
     cfg.set_mode(mode)
     _apply_overrides(overrides)
     if in_session:
+        try:
+            _check_fss_world_size(comm.get().get_world_size())
+        except ValueError:
+            cfg.set_config(previous)  # the session keeps running under its current mode
+            raise
         for k, v in kept.items():
             if cfg.mpc.get(k, None) != v:
                 logging.info(f"PriX: set_mode({mode!r}) keeps the session's mpc.{k}={v!r}")
@@ -284,6 +310,7 @@ def init(
 
     import prix.provider as _provider
 
+    _check_fss_world_size(world_size)
     _provider.set_single_party_session(int(world_size) == 1 and not use_distributed)
     _provider.normalize_provider_config()
     # The TTP slot holds the TTP dealer or the network offline dealer (cfg.mpc.dealer is True);

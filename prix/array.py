@@ -879,11 +879,11 @@ class Array:
     def _ltz(self):
         """Returns 1 for elements that are < 0 and 0 otherwise (with precision=0)."""
         ringprobe.record("cmp", self.share)
-        if comm.get().get_world_size() == 2:
-            if getattr(cfg.mpc, "protocol", "beaver") == "fss":
-                from prix import fss
+        if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
+            from prix import fss
 
-                return fss.fss_ltz(self)
+            return fss.fss_ltz(self)
+        if comm.get().get_world_size() == 2:
             from prix import circuit
 
             provider = get_default_provider()
@@ -1928,7 +1928,7 @@ def _egk_trunc_pr(x, l, m):
 
 
 def _egk_trunc_pr_impl(x, l, m):
-    if getattr(cfg.encoder, "trunc_pr", "egk") == "sigma_ars" and comm.get().get_world_size() == 2:
+    if comm.fss_active(getattr(cfg.encoder, "trunc_pr", "egk") == "sigma_ars"):
         from prix import fss
 
         return fss.sigma_ars_trunc(x, m)
@@ -1985,12 +1985,7 @@ def _evaluate_lut(x, lut):
     """Evaluates a 1D Wavelet Look-Up Table (Haar) on secret-shared Array x."""
     lut = to_jax(lut, device=replicated_device(x.device), dtype=DATATYPE)
     size = int(lut.shape[0])
-    if (
-        comm.get().get_world_size() == 2
-        and cfg.encoder.lut_indexing in ("wave", "wave_prob")
-        and size > 0
-        and (size & (size - 1)) == 0
-    ):
+    if comm.fss_active(cfg.encoder.lut_indexing in ("wave", "wave_prob") and size > 0 and (size & (size - 1)) == 0):
         from prix import fss
 
         return fss.wave_haar_lut(x, lut, truncation=0)
@@ -2137,6 +2132,7 @@ def _b2a_single_bit(xB):
     if getattr(cfg.mpc, "protocol", "beaver") == "fss":
         from prix import fss
 
+        comm.check_fss_parties()
         z = fss.reveal_packed_bits(xB.share ^ rB.share)
     else:
         z = (xB ^ rB).reveal()

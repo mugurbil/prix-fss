@@ -413,6 +413,16 @@ class MultiProcessLauncher:
             caller_config = copy.deepcopy(object.__getattribute__(cfg, "config"))
             cfg.load_config(cfg_file)
 
+        # Refuse in the caller's process, so the error names the cause (not a dead party process).
+        import prix
+
+        try:
+            prix._check_fss_world_size(world_size)
+        except ValueError:
+            if caller_config is not None:
+                cfg.set_config(caller_config)
+            raise
+
         if evaluator_size == 0 and getattr(cfg.encoder, "truncation", None) == "fission":
             evaluator_size = 1
 

@@ -229,7 +229,7 @@ def test_audit_flash_rag_and_rss3():
     assert res["flash_diff"] < 1e-2, f"FlashMultiheadAttention diverged: {res}"
     assert res["rag_diff"] < 1e-2, f"ObliviousRetriever diverged: {res}"
 
-    rss3_err = prix.run(_worker_rss3, world_size=3)
+    rss3_err = prix.run(_worker_rss3, world_size=3, mode="crypten")
     assert rss3_err < 1e-3
 
 

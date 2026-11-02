@@ -11,6 +11,30 @@ from .distributed_communicator import DistributedCommunicator
 from .process_communicator import InProcessCommunicator
 from .tcp_communicator import TCPCommunicator
 
+
+def check_fss_parties():
+    """FSS protocols are 2-party only: raise at the point an FSS protocol would run with more."""
+    world_size = get().get_world_size()
+    if world_size > 2:
+        raise ValueError(
+            f"FSS protocols are 2-party only, but the configuration selects one with world_size={world_size}. "
+            'Use world_size=2, or settings without FSS (mpc.protocol: "beaver", encoder.lut_indexing not '
+            'wave | wave_prob | sigma, encoder.trunc_pr not sigma_ars).'
+        )
+
+
+def fss_active(setting_uses_fss):
+    """True if an FSS protocol should run: the setting selects it and there are exactly 2 parties.
+
+    One party has no FSS protocol to run. More than 2 parties raise instead of silently running a
+    different protocol from the one requested, whichever way the configuration was changed.
+    """
+    if not setting_uses_fss:
+        return False
+    check_fss_parties()
+    return get().get_world_size() == 2
+
+
 _TRANSPORTS = {
     "shm": InProcessCommunicator,
     "tcp": TCPCommunicator,

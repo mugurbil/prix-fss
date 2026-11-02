@@ -330,6 +330,101 @@ class TestAESLibrary(unittest.TestCase):
         self.assertTrue(seen and all(seen), seen)
 
 
+def _three_party_set_mode():
+    try:
+        prix.set_mode("sigma")
+    except ValueError as e:
+        return str(e), prix.cfg.mpc.protocol
+    return None, prix.cfg.mpc.protocol
+
+
+def _noop():
+    return 1
+
+
+def _three_party_mid_session_overrides():
+    """Curl has no FSS. Selecting FSS mid-session must raise at the operation that would use it."""
+    x = prix.array(np.array([-1.0, 0.5, 1.5], dtype=np.float32), src=0)
+    ops = {
+        "mpc.protocol": ("fss", lambda: x.relu()),
+        "encoder.lut_indexing": ("sigma", lambda: x.gelu()),
+        "encoder.trunc_pr": ("sigma_ars", lambda: x.egk_trunc_pr(62, 4)),
+    }
+    raised = {}
+    for key, (value, op) in ops.items():
+        section, name = key.split(".")
+        for how in ("temp_override", "assignment"):
+            try:
+                if how == "temp_override":
+                    with prix.cfg.temp_override({key: value}):
+                        op()
+                else:
+                    node = getattr(prix.cfg, section)
+                    before = getattr(node, name)
+                    setattr(node, name, value)
+                    try:
+                        op()
+                    finally:
+                        setattr(node, name, before)
+                raised[key, how] = None
+            except ValueError as e:
+                raised[key, how] = str(e)
+    return raised, np.asarray(x.relu().reconstruct()), np.asarray(x.gelu().reconstruct())
+
+
+class TestFSSWorldSize(unittest.TestCase):
+    """FSS protocols are 2-party only; more parties must raise, not fall back silently."""
+
+    FSS_MODES = ("default", "wave", "wave_ext", "sigma", "sigma_ext", "hybrid_he")
+    OTHER_MODES = ("crypten", "crypten_ext", "curl", "curl_ext", "poly", "puma", "shaft", "fission")
+
+    def test_check_covers_every_preset(self):
+        with prix.cfg.temp_override({}):
+            for mode in self.FSS_MODES:
+                prix.cfg.load_config(mode)
+                prix._check_fss_world_size(2)
+                with self.assertRaisesRegex(ValueError, "2-party only"):
+                    prix._check_fss_world_size(3)
+            for mode in self.OTHER_MODES:
+                prix.cfg.load_config(mode)
+                prix._check_fss_world_size(3)
+
+    def test_each_fss_setting_is_detected(self):
+        for key, value in (("encoder.lut_indexing", "wave"), ("encoder.lut_indexing", "wave_prob"),
+                           ("encoder.lut_indexing", "sigma"), ("encoder.trunc_pr", "sigma_ars")):
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("crypten")
+                with prix.cfg.temp_override({key: value}):
+                    with self.assertRaisesRegex(ValueError, "2-party only"):
+                        prix._check_fss_world_size(3)
+
+    def test_run_raises_for_fss_modes(self):
+        for kwargs in ({"mode": "sigma"}, {"mode": "wave"}, {}):
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("crypten" if kwargs else "default")
+                before = prix.cfg.mpc.protocol
+                with self.assertRaisesRegex(ValueError, "2-party only"):
+                    prix.run(_noop, world_size=3, timeout=120, **kwargs)
+                self.assertEqual(prix.cfg.mpc.protocol, before)  # the caller's config is restored
+
+    def test_run_allows_other_modes(self):
+        self.assertEqual(prix.run(_noop, world_size=3, mode="crypten", timeout=120), 1)
+
+    def test_mid_session_overrides_raise_at_the_operation(self):
+        raised, relu, gelu = prix.run(_three_party_mid_session_overrides, world_size=3, mode="curl", timeout=300)
+        self.assertEqual(len(raised), 6)
+        for case, message in raised.items():
+            self.assertIn("2-party only", message or "", case)
+        # The session still works once the override is gone.
+        np.testing.assert_allclose(relu, [0.0, 0.5, 1.5], atol=1e-2)
+        np.testing.assert_allclose(gelu, [-0.1587, 0.3457, 1.3998], atol=5e-2)
+
+    def test_set_mode_raises_inside_a_session(self):
+        message, protocol = prix.run(_three_party_set_mode, world_size=3, mode="crypten", timeout=120)
+        self.assertIn("2-party only", message)
+        self.assertEqual(protocol, "beaver")  # the session keeps its mode
+
+
 class TestProviderSecurity(unittest.TestCase):
     def test_tfp_requires_explicit_opt_in(self):
         """The simulated dealer is refused for 2+ parties without opt-in."""
