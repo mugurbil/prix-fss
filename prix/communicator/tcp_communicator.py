@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Peer-to-peer TCP communicator, optionally over mutually authenticated TLS.
+"""Peer-to-peer TCP communicator, optionally over mutually authenticated TLS.
 
 Every process (MPC parties, the TTP dealer if used, and Fission evaluators) has an address
 in `peers`, indexed by rank. Each pair of processes shares one direct TCP connection; there
@@ -35,20 +34,25 @@ import jax.numpy as jnp
 import numpy as np
 
 from . import wire
-from .communicator import AsyncCommHandle, _logging
+from .communicator import AsyncCommHandle
+from .communicator import _logging
 from .distributed_communicator import DistributedCommunicator
 
 _MAGIC = b"PRIX\x02"
 _TAG_MAGIC = b"PRIX_TAG\x01"
 _LEN = struct.Struct("<Q")
-_NET_HDR = struct.Struct("<Qd")  # frame length, sender departure time (network emulation only)
+_NET_HDR = struct.Struct(
+    "<Qd"
+)  # frame length, sender departure time (network emulation only)
 _HELLO = struct.Struct("<5sI16s")  # magic, claimed rank, client nonce
 _NONCE = 16
 _MAC = 32
 _MAX_MESSAGE = int(os.environ.get("PRIX_MAX_MESSAGE_BYTES", str(4 << 30)))
 # Upper bound on received-but-not-yet-consumed bytes per peer (frames are buffered until the
 # protocol asks for them). Exceeding it aborts the run instead of exhausting memory.
-_MAX_PEER_BUFFER = int(os.environ.get("PRIX_MAX_PEER_BUFFER_BYTES", str(16 << 30)))
+_MAX_PEER_BUFFER = int(
+    os.environ.get("PRIX_MAX_PEER_BUFFER_BYTES", str(16 << 30))
+)
 _RECV_CHUNK = 1 << 20  # frame buffers grow as data arrives, never ahead of it
 _MIN_SESSION_LEN = 16
 
@@ -60,21 +64,22 @@ _MIN_SESSION_LEN = 16
 NETWORK_PROFILES = {
     "local": (None, None),  # loopback, no emulation
     "lan": (0.1, 10000.0),  # 0.2 ms RTT, 10 Gbit/s
-    "wan": (20.0, 100.0),   # 40 ms RTT, 100 Mbit/s
+    "wan": (20.0, 100.0),  # 40 ms RTT, 100 Mbit/s
 }
 
 
 def network_env(network):
-    """
-    PRIX_NET_* environment for `network`: a profile name ("local", "lan", "wan"), a
+    """PRIX_NET_* environment for `network`: a profile name ("local", "lan", "wan"), a
     (latency_ms, bandwidth_mbps) pair (either may be None), or a dict with those keys.
     """
     if network is None:
         return {}
     if isinstance(network, str):
         if network not in NETWORK_PROFILES:
-            raise ValueError(f"unknown network profile {network!r}; choose from {sorted(NETWORK_PROFILES)} "
-                             "or pass (latency_ms, bandwidth_mbps)")
+            raise ValueError(
+                f"unknown network profile {network!r}; choose from {sorted(NETWORK_PROFILES)} "
+                "or pass (latency_ms, bandwidth_mbps)"
+            )
         lat, bw = NETWORK_PROFILES[network]
     elif isinstance(network, dict):
         lat, bw = network.get("latency_ms"), network.get("bandwidth_mbps")
@@ -89,8 +94,7 @@ def network_env(network):
 
 
 def _net_emulation():
-    """
-    Optional network emulation for single-host experiments (no root, no `tc`):
+    """Optional network emulation for single-host experiments (no root, no `tc`):
     PRIX_NET_LATENCY_MS (one-way propagation delay) and PRIX_NET_BANDWIDTH_MBPS (per-direction
     link rate). Returns (latency_s, bytes_per_s) or None when both are unset.
     """
@@ -98,7 +102,10 @@ def _net_emulation():
     bw = os.environ.get("PRIX_NET_BANDWIDTH_MBPS")
     if not lat and not bw:
         return None
-    return (float(lat or 0.0) / 1e3, (float(bw) * 1e6 / 8.0) if bw else float("inf"))
+    return (
+        float(lat or 0.0) / 1e3,
+        (float(bw) * 1e6 / 8.0) if bw else float("inf"),
+    )
 
 
 @functools.lru_cache(maxsize=1)
@@ -128,8 +135,11 @@ def is_local_host(host, _local=None):
     if host in local:
         return True
     try:
-        return any(info[4][0] in local or ipaddress.ip_address(info[4][0].split("%")[0]).is_loopback
-                   for info in socket.getaddrinfo(host, None))
+        return any(
+            info[4][0] in local
+            or ipaddress.ip_address(info[4][0].split("%")[0]).is_loopback
+            for info in socket.getaddrinfo(host, None)
+        )
     except (OSError, ValueError):
         return False
 
@@ -150,12 +160,17 @@ def parse_peers(peers):
 
 
 def _tls_contexts(tls, rank=None):
-    """
-    Server and client SSL contexts for mutual TLS with a shared CA. `certfile` / `keyfile`
+    """Server and client SSL contexts for mutual TLS with a shared CA. `certfile` / `keyfile`
     may contain "{rank}", which is replaced by this process's rank.
     """
-    fmt = (lambda v: v.format(rank=rank) if (v is not None and rank is not None) else v)
-    certfile, keyfile, cafile = fmt(tls["certfile"]), fmt(tls.get("keyfile")), tls["cafile"]
+    fmt = lambda v: (
+        v.format(rank=rank) if (v is not None and rank is not None) else v
+    )
+    certfile, keyfile, cafile = (
+        fmt(tls["certfile"]),
+        fmt(tls.get("keyfile")),
+        tls["cafile"],
+    )
     server = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH, cafile=cafile)
     server.load_cert_chain(certfile, keyfile)
     server.verify_mode = ssl.CERT_REQUIRED
@@ -185,8 +200,7 @@ def _cert_names(cert):
 
 
 def _verify_peer_cert(sock, rank, tls):
-    """
-    Binds an authenticated TLS peer to the rank it claims: its certificate must carry the
+    """Binds an authenticated TLS peer to the rank it claims: its certificate must carry the
     name tls["peer_name"].format(rank=rank) (default "prix-rank-{rank}") as CN or SAN, and,
     if tls["fingerprints"] = {rank: sha256_hex} is given, match the pinned SHA-256 fingerprint.
     Raises ssl.SSLError on mismatch. tls["verify_rank"] = False disables the check (not
@@ -202,7 +216,9 @@ def _verify_peer_cert(sock, rank, tls):
         expected = fps.get(rank, fps.get(str(rank)))
         got = hashlib.sha256(der).hexdigest()
         if expected is None or got != str(expected).replace(":", "").lower():
-            raise ssl.SSLError(f"PriX TLS: certificate fingerprint of rank {rank} does not match the pinned one")
+            raise ssl.SSLError(
+                f"PriX TLS: certificate fingerprint of rank {rank} does not match the pinned one"
+            )
     template = tls.get("peer_name", DEFAULT_PEER_NAME)
     if template:
         want = template.format(rank=rank)
@@ -213,12 +229,13 @@ def _verify_peer_cert(sock, rank, tls):
                 f"expected {want!r}"
             )
     elif not fps:
-        raise ssl.SSLError("PriX TLS: peer_name=None requires pinned `fingerprints`")
+        raise ssl.SSLError(
+            "PriX TLS: peer_name=None requires pinned `fingerprints`"
+        )
 
 
 class _Peer:
-    """
-    One connection: outgoing buffer queue and incremental frame parser.
+    """One connection: outgoing buffer queue and incremental frame parser.
 
     Frame format: an 8-byte little-endian length, then (only when network emulation is on,
     which both sides agree on through the session key) the sender's departure time as a
@@ -231,9 +248,13 @@ class _Peer:
         self.net = net
         self.out = collections.deque()
         self.tagged = {}  # seq_id -> (decoded_payload, t_deliver, frame_len)
-        self.untagged = collections.deque()  # (decoded_payload, t_deliver, frame_len)
+        self.untagged = (
+            collections.deque()
+        )  # (decoded_payload, t_deliver, frame_len)
         self.buffered = 0  # bytes of received frames not yet consumed (plus the partial one)
-        self.link_free = 0.0  # emulated link: time the incoming direction becomes idle
+        self.link_free = (
+            0.0  # emulated link: time the incoming direction becomes idle
+        )
         self.eof = False
         self._hdr_size = _NET_HDR.size if net is not None else _LEN.size
         self._hdr = bytearray(self._hdr_size)
@@ -252,7 +273,11 @@ class _Peer:
             buf = self.out[0]
             try:
                 n = self.sock.send(buf)
-            except (BlockingIOError, ssl.SSLWantWriteError, ssl.SSLWantReadError):
+            except (
+                BlockingIOError,
+                ssl.SSLWantWriteError,
+                ssl.SSLWantReadError,
+            ):
                 return
             if n == len(buf):
                 self.out.popleft()
@@ -289,15 +314,33 @@ class _Peer:
         while not self.eof:
             try:
                 if self._body is None:
-                    n = self.sock.recv_into(memoryview(self._hdr)[self._hdr_got :])
+                    n = self.sock.recv_into(
+                        memoryview(self._hdr)[self._hdr_got :]
+                    )
                 else:
-                    if self._body_got == len(self._body):  # grow only as data actually arrives
-                        grow = min(self._body_len - len(self._body), max(len(self._body), _RECV_CHUNK))
+                    if self._body_got == len(
+                        self._body
+                    ):  # grow only as data actually arrives
+                        grow = min(
+                            self._body_len - len(self._body),
+                            max(len(self._body), _RECV_CHUNK),
+                        )
                         self._body += bytes(grow)
-                    n = self.sock.recv_into(memoryview(self._body)[self._body_got :])
-            except (BlockingIOError, ssl.SSLWantReadError, ssl.SSLWantWriteError):
+                    n = self.sock.recv_into(
+                        memoryview(self._body)[self._body_got :]
+                    )
+            except (
+                BlockingIOError,
+                ssl.SSLWantReadError,
+                ssl.SSLWantWriteError,
+            ):
                 return
-            except (ConnectionResetError, BrokenPipeError, ssl.SSLEOFError, ssl.SSLZeroReturnError):
+            except (
+                ConnectionResetError,
+                BrokenPipeError,
+                ssl.SSLEOFError,
+                ssl.SSLZeroReturnError,
+            ):
                 n = 0
             if n == 0:
                 self.eof = True
@@ -310,7 +353,9 @@ class _Peer:
                     else:
                         length = _LEN.unpack(self._hdr)[0]
                     if length > _MAX_MESSAGE:
-                        raise ConnectionError(f"PriX TCP: message from rank {self.rank} is too large")
+                        raise ConnectionError(
+                            f"PriX TCP: message from rank {self.rank} is too large"
+                        )
                     if self.buffered + length > _MAX_PEER_BUFFER:
                         raise ConnectionError(
                             f"PriX TCP: rank {self.rank} has more than {_MAX_PEER_BUFFER} unconsumed bytes "
@@ -335,8 +380,7 @@ class _Peer:
 
 
 class TCPCommunicator(DistributedCommunicator):
-    """
-    Direct TCP (optionally TLS) communicator between all PriX processes.
+    """Direct TCP (optionally TLS) communicator between all PriX processes.
 
     Create it through `prix.init(rank, world_size, transport="tcp", peers=[...], tls=...)`.
     """
@@ -361,19 +405,40 @@ class TCPCommunicator(DistributedCommunicator):
         if cls._instance is not None:
             return
         cls._instance = cls(
-            rank, world_size, evaluator_size=evaluator_size, init_ttp=init_ttp,
-            peers=peers, tls=tls, session=session, timeout=timeout, num_streams=num_streams,
+            rank,
+            world_size,
+            evaluator_size=evaluator_size,
+            init_ttp=init_ttp,
+            peers=peers,
+            tls=tls,
+            session=session,
+            timeout=timeout,
+            num_streams=num_streams,
         )
 
-    def __init__(self, rank, world_size, evaluator_size=0, init_ttp=False, peers=None,
-                 tls=None, session=None, timeout=None, num_streams=None):
-        super().__init__(rank, world_size, evaluator_size=evaluator_size, init_ttp=init_ttp)
+    def __init__(
+        self,
+        rank,
+        world_size,
+        evaluator_size=0,
+        init_ttp=False,
+        peers=None,
+        tls=None,
+        session=None,
+        timeout=None,
+        num_streams=None,
+    ):
+        super().__init__(
+            rank, world_size, evaluator_size=evaluator_size, init_ttp=init_ttp
+        )
         if num_streams is None:
             num_streams = int(os.environ.get("PRIX_TCP_STREAMS", "1") or "1")
         self.num_streams = max(1, int(num_streams))
         peers = peers if peers is not None else os.environ.get("PRIX_PEERS")
         if not peers:
-            raise ValueError("transport='tcp' needs `peers`: one 'host:port' per process (or PRIX_PEERS)")
+            raise ValueError(
+                "transport='tcp' needs `peers`: one 'host:port' per process (or PRIX_PEERS)"
+            )
         self.addresses = parse_peers(peers)
         total = world_size + self.ttp_offset + evaluator_size
         if len(self.addresses) != total:
@@ -383,7 +448,11 @@ class TCPCommunicator(DistributedCommunicator):
             )
         if timeout is not None:
             self._TIMEOUT_S = float(timeout)
-        session = session if session is not None else os.environ.get("PRIX_SESSION", "")
+        session = (
+            session
+            if session is not None
+            else os.environ.get("PRIX_SESSION", "")
+        )
         session = str(session)
         multi_host = not all(is_local_host(h) for h, _ in self.addresses)
         if multi_host and len(session) < _MIN_SESSION_LEN:
@@ -402,10 +471,18 @@ class TCPCommunicator(DistributedCommunicator):
             )
         # Shared key binding connections to this run (secret, peer list and emulation settings;
         # processes with different emulation settings would disagree on the frame format).
-        net_desc = "none" if self._net is None else f"{self._net[0]!r}/{self._net[1]!r}"
+        net_desc = (
+            "none"
+            if self._net is None
+            else f"{self._net[0]!r}/{self._net[1]!r}"
+        )
         self._session_key = hashlib.sha256(
-            b"PRIX-session-v2|" + session.encode() + b"|"
-            + ",".join(f"{h}:{p}" for h, p in self.addresses).encode() + b"|" + net_desc.encode()
+            b"PRIX-session-v2|"
+            + session.encode()
+            + b"|"
+            + ",".join(f"{h}:{p}" for h, p in self.addresses).encode()
+            + b"|"
+            + net_desc.encode()
         ).digest()
         self.tls = tls
         if tls is None and multi_host:
@@ -415,7 +492,9 @@ class TCPCommunicator(DistributedCommunicator):
                 "Pass tls={'certfile', 'keyfile', 'cafile'} for anything beyond experiments."
             )
         self._selector = selectors.DefaultSelector()
-        self._uplink_free = 0.0  # emulated: time this process's outgoing link becomes idle
+        self._uplink_free = (
+            0.0  # emulated: time this process's outgoing link becomes idle
+        )
         self._peers = {}
         self._seq_id = 0
         self._connect_all(total)
@@ -427,10 +506,14 @@ class TCPCommunicator(DistributedCommunicator):
 
     # ------------------------------------------------------------------ setup
     def _connect_all(self, total):
-        server_ctx, client_ctx = _tls_contexts(self.tls, self.rank) if self.tls else (None, None)
+        server_ctx, client_ctx = (
+            _tls_contexts(self.tls, self.rank) if self.tls else (None, None)
+        )
         host, port = self.addresses[self.rank]
         bind_host = os.environ.get("PRIX_BIND_HOST", host)
-        listener = socket.create_server((bind_host, port), reuse_port=False, backlog=total)
+        listener = socket.create_server(
+            (bind_host, port), reuse_port=False, backlog=total
+        )
         listener.settimeout(1.0)
         deadline = time.monotonic() + self._CONNECT_TIMEOUT_S
         expected_accepts = set(range(self.rank + 1, total))
@@ -441,7 +524,9 @@ class TCPCommunicator(DistributedCommunicator):
             while to_connect or expected_accepts:
                 if time.monotonic() > deadline:
                     missing = sorted(set(to_connect) | expected_accepts)
-                    raise TimeoutError(f"PriX TCP: rank {self.rank} could not reach ranks {missing}")
+                    raise TimeoutError(
+                        f"PriX TCP: rank {self.rank} could not reach ranks {missing}"
+                    )
                 if to_connect:
                     dst = to_connect[0]
                     sock = self._try_connect(dst, client_ctx)
@@ -452,7 +537,7 @@ class TCPCommunicator(DistributedCommunicator):
                 if expected_accepts:
                     try:
                         conn, _ = listener.accept()
-                    except socket.timeout:
+                    except TimeoutError:
                         continue
                     src = self._accept_hello(conn, server_ctx, expected_accepts)
                     if src is not None:
@@ -470,19 +555,29 @@ class TCPCommunicator(DistributedCommunicator):
         try:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             if client_ctx is not None:
-                sock = client_ctx.wrap_socket(sock, server_hostname=self.addresses[dst][0])
+                sock = client_ctx.wrap_socket(
+                    sock, server_hostname=self.addresses[dst][0]
+                )
                 _verify_peer_cert(sock, dst, self.tls)
             sock.settimeout(self._CONNECT_TIMEOUT_S)
             c_nonce = os.urandom(_NONCE)
             sock.sendall(_HELLO.pack(_MAGIC, self.rank, c_nonce))
             reply = self._recv_exact(sock, _NONCE + _MAC)
             s_nonce, s_mac = reply[:_NONCE], reply[_NONCE:]
-            if not hmac.compare_digest(s_mac, self._hello_mac(b"S", c_nonce, s_nonce, self.rank, dst)):
-                raise ConnectionError(f"PriX TCP: rank {dst} failed session authentication")
-            sock.sendall(self._hello_mac(b"C", c_nonce, s_nonce, self.rank, dst))
+            if not hmac.compare_digest(
+                s_mac, self._hello_mac(b"S", c_nonce, s_nonce, self.rank, dst)
+            ):
+                raise ConnectionError(
+                    f"PriX TCP: rank {dst} failed session authentication"
+                )
+            sock.sendall(
+                self._hello_mac(b"C", c_nonce, s_nonce, self.rank, dst)
+            )
             ack = self._recv_exact(sock, 1)
             if ack != b"\x01":
-                raise ConnectionError(f"PriX TCP: rank {dst} rejected the connection")
+                raise ConnectionError(
+                    f"PriX TCP: rank {dst} rejected the connection"
+                )
             return sock
         except (OSError, ssl.SSLError):
             sock.close()
@@ -499,19 +594,32 @@ class TCPCommunicator(DistributedCommunicator):
             conn.settimeout(10.0)
             if server_ctx is not None:
                 conn = server_ctx.wrap_socket(conn, server_side=True)
-            magic, src, c_nonce = _HELLO.unpack(self._recv_exact(conn, _HELLO.size))
+            magic, src, c_nonce = _HELLO.unpack(
+                self._recv_exact(conn, _HELLO.size)
+            )
             if magic != _MAGIC or src not in expected:
-                logging.warning(f"PriX TCP: rank {self.rank} rejected a connection (claimed rank {src})")
+                logging.warning(
+                    f"PriX TCP: rank {self.rank} rejected a connection (claimed rank {src})"
+                )
                 conn.close()
                 return None
             if server_ctx is not None:
-                _verify_peer_cert(conn, src, self.tls)  # the certificate must belong to rank `src`
+                _verify_peer_cert(
+                    conn, src, self.tls
+                )  # the certificate must belong to rank `src`
             s_nonce = os.urandom(_NONCE)
-            conn.sendall(s_nonce + self._hello_mac(b"S", c_nonce, s_nonce, src, self.rank))
+            conn.sendall(
+                s_nonce
+                + self._hello_mac(b"S", c_nonce, s_nonce, src, self.rank)
+            )
             c_mac = self._recv_exact(conn, _MAC)
-            if not hmac.compare_digest(c_mac, self._hello_mac(b"C", c_nonce, s_nonce, src, self.rank)):
-                logging.warning(f"PriX TCP: rank {self.rank} rejected a connection claiming rank {src} "
-                                "(wrong session secret)")
+            if not hmac.compare_digest(
+                c_mac, self._hello_mac(b"C", c_nonce, s_nonce, src, self.rank)
+            ):
+                logging.warning(
+                    f"PriX TCP: rank {self.rank} rejected a connection claiming rank {src} "
+                    "(wrong session secret)"
+                )
                 conn.sendall(b"\x00")
                 conn.close()
                 return None
@@ -519,7 +627,9 @@ class TCPCommunicator(DistributedCommunicator):
             self._add_peer(src, conn)
             return src
         except (OSError, ssl.SSLError, struct.error) as e:
-            logging.warning(f"PriX TCP: rank {self.rank} dropped a bad incoming connection: {e}")
+            logging.warning(
+                f"PriX TCP: rank {self.rank} dropped a bad incoming connection: {e}"
+            )
             conn.close()
             return None
 
@@ -529,7 +639,9 @@ class TCPCommunicator(DistributedCommunicator):
         while len(buf) < n:
             chunk = sock.recv(n - len(buf))
             if not chunk:
-                raise ConnectionError("PriX TCP: connection closed during handshake")
+                raise ConnectionError(
+                    "PriX TCP: connection closed during handshake"
+                )
             buf += chunk
         return bytes(buf)
 
@@ -555,13 +667,17 @@ class TCPCommunicator(DistributedCommunicator):
             if until():
                 return
             for peer in self._peers.values():
-                events = selectors.EVENT_READ | (selectors.EVENT_WRITE if peer.wants_write() else 0)
+                events = selectors.EVENT_READ | (
+                    selectors.EVENT_WRITE if peer.wants_write() else 0
+                )
                 self._selector.modify(peer.sock, events, peer)
             if any(p.pending_tls() for p in self._peers.values()):
                 continue
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TimeoutError(f"PriX TCP: rank {self.rank} timed out waiting for peers")
+                raise TimeoutError(
+                    f"PriX TCP: rank {self.rank} timed out waiting for peers"
+                )
             self._selector.select(min(remaining, 1.0))
 
     def _pump_once(self):
@@ -585,7 +701,9 @@ class TCPCommunicator(DistributedCommunicator):
         else:
             peer.out.append(_LEN.pack(body_len))
             hdr = _LEN.size
-        peer.out.extend(p if isinstance(p, memoryview) else memoryview(p) for p in parts)
+        peer.out.extend(
+            p if isinstance(p, memoryview) else memoryview(p) for p in parts
+        )
         self._account_send(dst, payload, wire_bytes=body_len + hdr)
         self._pump_once()
         # Whatever is still queued must not alias buffers the caller may modify later.
@@ -605,7 +723,9 @@ class TCPCommunicator(DistributedCommunicator):
                 if peer.untagged:
                     return True
             if peer.eof:
-                raise ConnectionError(f"PriX TCP: rank {src} closed the connection")
+                raise ConnectionError(
+                    f"PriX TCP: rank {src} closed the connection"
+                )
             return False
 
         self._progress(ready, self._TIMEOUT_S)
@@ -634,7 +754,9 @@ class TCPCommunicator(DistributedCommunicator):
         try:
             return self._peers[rank]
         except KeyError:
-            raise ValueError(f"PriX TCP: rank {self.rank} has no connection to rank {rank}") from None
+            raise ValueError(
+                f"PriX TCP: rank {self.rank} has no connection to rank {rank}"
+            ) from None
 
     # Used by the Fission fast path (approximations.permute_reveal_evaluate_share).
     def _put_to_mailbox(self, dst, payload):
@@ -647,11 +769,14 @@ class TCPCommunicator(DistributedCommunicator):
 
     def flush(self):
         """Blocks until all queued outgoing data has been handed to the kernel."""
-        self._progress(lambda: not any(p.out for p in self._peers.values()), self._TIMEOUT_S)
+        self._progress(
+            lambda: not any(p.out for p in self._peers.values()),
+            self._TIMEOUT_S,
+        )
 
     # ------------------------------------------------------------ collectives
     @staticmethod
-    @functools.lru_cache(maxsize=None)
+    @functools.cache
     def _default_device():
         return jax.devices()[0]
 
@@ -701,17 +826,25 @@ class TCPCommunicator(DistributedCommunicator):
             if dst != self.rank:
                 self._kv_put(self.rank, dst, payload, tag=seq_id)
 
-        devices = [self._get_device(a) for a in array] if batched else self._get_device(array)
+        devices = (
+            [self._get_device(a) for a in array]
+            if batched
+            else self._get_device(array)
+        )
 
         def _do_wait():
             received = [
-                payload if r == self.rank else self._kv_get(r, self.rank, tag=seq_id)
+                payload
+                if r == self.rank
+                else self._kv_get(r, self.rank, tag=seq_id)
                 for r in range(self.world_size)
             ]
             if batched:
                 return [
                     self._device_put(
-                        self._np_reduce([received[r][k] for r in range(self.world_size)], op),
+                        self._np_reduce(
+                            [received[r][k] for r in range(self.world_size)], op
+                        ),
                         devices[k],
                     )
                     for k in range(len(payload))
@@ -739,17 +872,25 @@ class TCPCommunicator(DistributedCommunicator):
                 return AsyncCommHandle(lambda: None, lambda: True)
             return None
 
-        devices = [self._get_device(a) for a in array] if batched else self._get_device(array)
+        devices = (
+            [self._get_device(a) for a in array]
+            if batched
+            else self._get_device(array)
+        )
 
         def _do_wait():
             received = [
-                payload if r == self.rank else self._kv_get(r, self.rank, tag=seq_id)
+                payload
+                if r == self.rank
+                else self._kv_get(r, self.rank, tag=seq_id)
                 for r in range(self.world_size)
             ]
             if batched:
                 return [
                     self._device_put(
-                        self._np_reduce([received[r][k] for r in range(self.world_size)], op),
+                        self._np_reduce(
+                            [received[r][k] for r in range(self.world_size)], op
+                        ),
                         devices[k],
                     )
                     for k in range(len(payload))
@@ -780,6 +921,7 @@ class TCPCommunicator(DistributedCommunicator):
                 return AsyncCommHandle(lambda: array, lambda: True)
             return array
         else:
+
             def _do_wait():
                 recv_payload = self._kv_get(src, self.rank, tag=seq_id)
                 return self._device_put(recv_payload, device)
@@ -808,7 +950,11 @@ class TCPCommunicator(DistributedCommunicator):
                 if r == self.rank:
                     result.append(self._device_put(payload, device))
                 else:
-                    result.append(self._device_put(self._kv_get(r, self.rank, tag=seq_id), device))
+                    result.append(
+                        self._device_put(
+                            self._kv_get(r, self.rank, tag=seq_id), device
+                        )
+                    )
             return result
 
         def _is_ready():
@@ -825,8 +971,12 @@ class TCPCommunicator(DistributedCommunicator):
     @_logging
     def recv(self, array=None, src=None):
         if src is None:
-            raise ValueError("TCPCommunicator.recv requires an explicit `src` rank.")
-        return self._device_put(self._kv_get(src, self.rank), self._get_device(array))
+            raise ValueError(
+                "TCPCommunicator.recv requires an explicit `src` rank."
+            )
+        return self._device_put(
+            self._kv_get(src, self.rank), self._get_device(array)
+        )
 
     # ---------------------------------------------------------------- teardown
     @classmethod
@@ -841,7 +991,9 @@ class TCPCommunicator(DistributedCommunicator):
         try:
             self.flush()
         except (OSError, TimeoutError, ConnectionError) as e:
-            logging.warning(f"PriX TCP: rank {self.rank} could not flush on shutdown: {e}")
+            logging.warning(
+                f"PriX TCP: rank {self.rank} could not flush on shutdown: {e}"
+            )
         for peer in self._peers.values():
             try:
                 peer.sock.shutdown(socket.SHUT_WR)
@@ -850,7 +1002,9 @@ class TCPCommunicator(DistributedCommunicator):
         # Wait (briefly) for peers to finish too, so unread data never triggers a reset that
         # could discard a message the peer has not yet read.
         deadline = time.monotonic() + linger
-        while time.monotonic() < deadline and not all(p.eof for p in self._peers.values()):
+        while time.monotonic() < deadline and not all(
+            p.eof for p in self._peers.values()
+        ):
             for peer in self._peers.values():
                 try:
                     peer.read_some()

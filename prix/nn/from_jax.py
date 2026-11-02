@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-`prix.nn.from_jax`: run a JAX model (plain JAX, Flax, Equinox, Haiku, ...) privately.
+"""`prix.nn.from_jax`: run a JAX model (plain JAX, Flax, Equinox, Haiku, ...) privately.
 
     apply = lambda params, x: flax_module.apply(params, x)          # any (params, *inputs) -> outputs
     model = prix.nn.from_jax(apply, params, example_x).encrypt(src=0)
@@ -60,15 +59,26 @@ _MASK_THRESHOLD = -1e3
 def _public_value(c):
     """Public constants as fixed-point-safe values: non-finite or huge negatives (masking idioms
     such as -inf, finfo.min, big_neg) become the mode's safe mask value; other huge magnitudes
-    are rejected rather than silently wrapping the ring."""
-    if isinstance(c, (int, float, np.number, np.ndarray)) or hasattr(c, "dtype"):
+    are rejected rather than silently wrapping the ring.
+    """
+    if isinstance(c, (int, float, np.number, np.ndarray)) or hasattr(
+        c, "dtype"
+    ):
         arr = np.asarray(c)
-        if np.issubdtype(arr.dtype, np.floating) and (np.any(arr < _MASK_THRESHOLD) or not np.all(np.isfinite(arr))):
+        if np.issubdtype(arr.dtype, np.floating) and (
+            np.any(arr < _MASK_THRESHOLD) or not np.all(np.isfinite(arr))
+        ):
             from .module import causal_mask_value
 
-            if np.any(arr == np.inf) or np.any(arr > 2.0 ** 30):
-                raise NotImplementedError("public constant too large for fixed-point encoding")
-            return jnp.where(jnp.asarray(arr) < _MASK_THRESHOLD, causal_mask_value(), jnp.asarray(arr))
+            if np.any(arr == np.inf) or np.any(arr > 2.0**30):
+                raise NotImplementedError(
+                    "public constant too large for fixed-point encoding"
+                )
+            return jnp.where(
+                jnp.asarray(arr) < _MASK_THRESHOLD,
+                causal_mask_value(),
+                jnp.asarray(arr),
+            )
     return c
 
 
@@ -119,17 +129,36 @@ def _max(a, b):
 
 
 def _min(a, b):
-    return -_max(-a if _private(a) else -jnp.asarray(a), -b if _private(b) else -jnp.asarray(b))
+    return -_max(
+        -a if _private(a) else -jnp.asarray(a),
+        -b if _private(b) else -jnp.asarray(b),
+    )
 
 
 def _cmp(name):
     def f(a, b):
         if not _private(a) and not _private(b):
-            return getattr(jnp, {"gt": "greater", "lt": "less", "ge": "greater_equal", "le": "less_equal",
-                                 "eq": "equal", "ne": "not_equal"}[name])(a, b)
+            return getattr(
+                jnp,
+                {
+                    "gt": "greater",
+                    "lt": "less",
+                    "ge": "greater_equal",
+                    "le": "less_equal",
+                    "eq": "equal",
+                    "ne": "not_equal",
+                }[name],
+            )(a, b)
         if _private(a):
             return getattr(a, name)(b)
-        flip = {"gt": "lt", "lt": "gt", "ge": "le", "le": "ge", "eq": "eq", "ne": "ne"}[name]
+        flip = {
+            "gt": "lt",
+            "lt": "gt",
+            "ge": "le",
+            "le": "ge",
+            "eq": "eq",
+            "ne": "ne",
+        }[name]
         return getattr(b, flip)(a)
 
     return f
@@ -179,14 +208,20 @@ def _dot_general(lhs, rhs, dimension_numbers, **_):
         out = b.__rmatmul__(a)
     else:
         out = jnp.matmul(a, b)
-    shape = tuple(ls[d] for d in lb) + tuple(ls[d] for d in lf) + tuple(rsh[d] for d in rf)
+    shape = (
+        tuple(ls[d] for d in lb)
+        + tuple(ls[d] for d in lf)
+        + tuple(rsh[d] for d in rf)
+    )
     return rs(out, shape)
 
 
 def _reduce(kind):
     def f(x, axes, **_):
         if not _private(x):
-            return {"sum": jnp.sum, "max": jnp.max, "min": jnp.min}[kind](x, axis=tuple(axes))
+            return {"sum": jnp.sum, "max": jnp.max, "min": jnp.min}[kind](
+                x, axis=tuple(axes)
+            )
         if kind == "sum":
             return x.sum(dim=tuple(axes))
         out = x if kind == "max" else -x
@@ -214,14 +249,26 @@ def _reshape(x, new_sizes, dimensions=None, **_):
 
 
 def _slice(x, start_indices, limit_indices, strides=None, **_):
-    idx = tuple(slice(s, l, st) for s, l, st in zip(start_indices, limit_indices, strides or [1] * len(start_indices)))
+    idx = tuple(
+        slice(s, l, st)
+        for s, l, st in zip(
+            start_indices, limit_indices, strides or [1] * len(start_indices)
+        )
+    )
     return x[idx]
 
 
 def _concatenate(*xs, dimension, **_):
     if any(_private(x) for x in xs):
         ref = next(x for x in xs if _private(x))
-        xs = [x if _private(x) else prix.Array(jnp.asarray(x, jnp.float32), src=0, device=ref.device) for x in xs]
+        xs = [
+            x
+            if _private(x)
+            else prix.Array(
+                jnp.asarray(x, jnp.float32), src=0, device=ref.device
+            )
+            for x in xs
+        ]
         return prix.cat(list(xs), dim=dimension)
     return jnp.concatenate(xs, axis=dimension)
 
@@ -234,33 +281,60 @@ def _share_bind(prim, x, *rest, **params):
     if prim.name == "pad":
         pv = np.asarray(rest[0])
         if float(pv) != 0.0:
-            raise NotImplementedError("pad with a nonzero value on a secret array")
+            raise NotImplementedError(
+                "pad with a nonzero value on a secret array"
+            )
         rest = (jnp.zeros((), out.share.dtype),)
     out.share = prim.bind(x.share, *[jnp.asarray(r) for r in rest], **params)
     return out
 
 
-def _conv(lhs, rhs, window_strides, padding, lhs_dilation, rhs_dilation, dimension_numbers,
-          feature_group_count=1, batch_group_count=1, **_):
+def _conv(
+    lhs,
+    rhs,
+    window_strides,
+    padding,
+    lhs_dilation,
+    rhs_dilation,
+    dimension_numbers,
+    feature_group_count=1,
+    batch_group_count=1,
+    **_,
+):
     if any(d != 1 for d in lhs_dilation) or batch_group_count != 1:
-        raise NotImplementedError("conv_general_dilated with lhs_dilation / batch_group_count")
+        raise NotImplementedError(
+            "conv_general_dilated with lhs_dilation / batch_group_count"
+        )
     dn = dimension_numbers
     nsp = len(dn.lhs_spec) - 2
     if nsp not in (1, 2):
         raise NotImplementedError(f"{nsp}-D convolution")
-    x = lhs.permute(*dn.lhs_spec) if _private(lhs) else jnp.transpose(lhs, dn.lhs_spec)
-    w = rhs.permute(*dn.rhs_spec) if _private(rhs) else jnp.transpose(rhs, dn.rhs_spec)
+    x = (
+        lhs.permute(*dn.lhs_spec)
+        if _private(lhs)
+        else jnp.transpose(lhs, dn.lhs_spec)
+    )
+    w = (
+        rhs.permute(*dn.rhs_spec)
+        if _private(rhs)
+        else jnp.transpose(rhs, dn.rhs_spec)
+    )
     pads = [tuple(p) for p in padding]
     sym = all(lo == hi for lo, hi in pads)
     if not sym:
         flat = [v for lo_hi in reversed(pads) for v in lo_hi]
         x = x.pad(flat) if _private(x) else jnp.pad(x, [(0, 0), (0, 0)] + pads)
         pads = [(0, 0)] * nsp
-    kw = dict(stride=tuple(window_strides) if nsp == 2 else window_strides[0],
-              padding=tuple(p[0] for p in pads) if nsp == 2 else pads[0][0],
-              dilation=tuple(rhs_dilation) if nsp == 2 else rhs_dilation[0], groups=feature_group_count)
+    kw = dict(
+        stride=tuple(window_strides) if nsp == 2 else window_strides[0],
+        padding=tuple(p[0] for p in pads) if nsp == 2 else pads[0][0],
+        dilation=tuple(rhs_dilation) if nsp == 2 else rhs_dilation[0],
+        groups=feature_group_count,
+    )
     if not _private(x):
-        raise NotImplementedError("convolution of a public input with secret weights")
+        raise NotImplementedError(
+            "convolution of a public input with secret weights"
+        )
     out = x.conv2d(w, **kw) if nsp == 2 else x.conv1d(w, **kw)
     inv = list(np.argsort(dn.out_spec))
     return out.permute(*inv) if inv != list(range(len(inv))) else out
@@ -278,7 +352,7 @@ def _convert(x, new_dtype=None, **_):
 
 def _integer_pow(x, y, **_):
     if not _private(x):
-        return x ** y
+        return x**y
     return x.square() if y == 2 else x.pow(int(y))
 
 
@@ -332,8 +406,7 @@ def _is_const(v, value, tol=1e-6):
 
 
 def _gelu_patterns(jaxpr):
-    """
-    Finds exact GeLU written out by jax.nn.gelu(approximate=False):
+    """Finds exact GeLU written out by jax.nn.gelu(approximate=False):
         0.5 h * erfc(-h * 1/sqrt(2))     or     0.5 h * (1 + erf(h * 1/sqrt(2)))
     Returns {index of the final mul: (h var, indices of the eqns it subsumes)} so that the whole
     expression is evaluated as one PriX GeLU (each mode's tuned approximation) instead of erf.
@@ -390,21 +463,32 @@ def _gelu_patterns(jaxpr):
             ea = eq(other, "add")
             if not inner and ea is not None:  # 1 + erf(h / sqrt 2)
                 a, b = ea.invars
-                er = eq(b if _is_const(a, 1.0) else a, "erf") if (_is_const(a, 1.0) or _is_const(b, 1.0)) else None
+                er = (
+                    eq(b if _is_const(a, 1.0) else a, "erf")
+                    if (_is_const(a, 1.0) or _is_const(b, 1.0))
+                    else None
+                )
                 if er is not None and scaled(er.invars[0], r2) is h:
-                    inner = [prod[other], prod[er.outvars[0]], prod[er.invars[0]]]
+                    inner = [
+                        prod[other],
+                        prod[er.outvars[0]],
+                        prod[er.invars[0]],
+                    ]
             if inner:
                 inner.append(prod[half])
                 # Skip the subsumed eqns only if nothing else uses their outputs.
-                skip = [j for j in inner if all(uses.get(v, 0) <= 1 for v in jaxpr.eqns[j].outvars)]
+                skip = [
+                    j
+                    for j in inner
+                    if all(uses.get(v, 0) <= 1 for v in jaxpr.eqns[j].outvars)
+                ]
                 found[i] = (h, skip)
                 break
     return found
 
 
 def _softmax_patterns(jaxpr):
-    """
-    Finds jax.nn.softmax written out as primitives,
+    """Finds jax.nn.softmax written out as primitives,
         e = exp(x - stop_gradient(broadcast(max(-inf?, reduce_max(x, axis)))));  e / broadcast(reduce_sum(e, axis))
     so that it is evaluated as PriX's softmax (range-widened reciprocal, mode-specific method)
     instead of a generic max / exp / reciprocal. Returns {div index: (x var, axis, skipped indices)}.
@@ -421,10 +505,16 @@ def _softmax_patterns(jaxpr):
     def src(v, *names):
         """Follows v back through the given unary primitives; returns (var, visited eqn indices)."""
         seen = []
-        while not _lit(v) and v in prod and jaxpr.eqns[prod[v]].primitive.name in names:
+        while (
+            not _lit(v)
+            and v in prod
+            and jaxpr.eqns[prod[v]].primitive.name in names
+        ):
             seen.append(prod[v])
             e = jaxpr.eqns[prod[v]]
-            if e.primitive.name == "max":  # max(-inf, m): pick the non-literal side
+            if (
+                e.primitive.name == "max"
+            ):  # max(-inf, m): pick the non-literal side
                 v = next(u for u in e.invars if not _lit(u))
             else:
                 v = e.invars[0]
@@ -444,21 +534,36 @@ def _softmax_patterns(jaxpr):
         i_sub = prod[d]
         x, mshift = jaxpr.eqns[i_sub].invars
         m, chain = src(mshift, "stop_gradient", "broadcast_in_dim", "max")
-        if _lit(m) or m not in prod or jaxpr.eqns[prod[m]].primitive.name != "reduce_max":
+        if (
+            _lit(m)
+            or m not in prod
+            or jaxpr.eqns[prod[m]].primitive.name != "reduce_max"
+        ):
             continue
         i_max = prod[m]
         if jaxpr.eqns[i_max].invars[0] is not x:
             continue
         axes = tuple(jaxpr.eqns[i_max].params["axes"])
         ssum, chain2 = src(den, "broadcast_in_dim")
-        if _lit(ssum) or ssum not in prod or jaxpr.eqns[prod[ssum]].primitive.name != "reduce_sum":
+        if (
+            _lit(ssum)
+            or ssum not in prod
+            or jaxpr.eqns[prod[ssum]].primitive.name != "reduce_sum"
+        ):
             continue
         i_sum = prod[ssum]
-        if jaxpr.eqns[i_sum].invars[0] is not num or tuple(jaxpr.eqns[i_sum].params["axes"]) != axes or len(axes) != 1:
+        if (
+            jaxpr.eqns[i_sum].invars[0] is not num
+            or tuple(jaxpr.eqns[i_sum].params["axes"]) != axes
+            or len(axes) != 1
+        ):
             continue
         inner = {i_exp, i_sub, i_max, i_sum, *chain, *chain2}
-        ok = all(not (v in outs) and consumers.get(v, set()) <= inner | {i}
-                 for j in inner for v in jaxpr.eqns[j].outvars)
+        ok = all(
+            v not in outs and consumers.get(v, set()) <= inner | {i}
+            for j in inner
+            for v in jaxpr.eqns[j].outvars
+        )
         if ok:
             found[i] = (x, axes[0], sorted(inner))
     return found
@@ -466,8 +571,16 @@ def _softmax_patterns(jaxpr):
 
 def _eval_jaxpr(jaxpr, consts, args):
     env = {}
-    fused = {i: (h, lambda v: v.gelu(), s) for i, (h, s) in _gelu_patterns(jaxpr).items()}
-    fused.update({i: (x, (lambda v, a=ax: v.softmax(dim=a)), s) for i, (x, ax, s) in _softmax_patterns(jaxpr).items()})
+    fused = {
+        i: (h, lambda v: v.gelu(), s)
+        for i, (h, s) in _gelu_patterns(jaxpr).items()
+    }
+    fused.update(
+        {
+            i: (x, (lambda v, a=ax: v.softmax(dim=a)), s)
+            for i, (x, ax, s) in _softmax_patterns(jaxpr).items()
+        }
+    )
     skip = {j: h for h, _, s in fused.values() for j in s}
 
     def read(v):
@@ -497,20 +610,42 @@ def _eval_jaxpr(jaxpr, consts, args):
 def _eval_eqn(eqn, ins):
     prim, name, params = eqn.primitive, eqn.primitive.name, dict(eqn.params)
     if not any(_private(x) for x in ins):  # public computation: run it as JAX
-        return prim.bind(*[jnp.asarray(x) if isinstance(x, np.ndarray) else x for x in ins], **params)
-    if name in ("jit", "pjit", "closed_call", "core_call", "custom_jvp_call", "custom_vjp_call", "custom_vjp_call_jaxpr",
-                "remat", "checkpoint"):
+        return prim.bind(
+            *[jnp.asarray(x) if isinstance(x, np.ndarray) else x for x in ins],
+            **params,
+        )
+    if name in (
+        "jit",
+        "pjit",
+        "closed_call",
+        "core_call",
+        "custom_jvp_call",
+        "custom_vjp_call",
+        "custom_vjp_call_jaxpr",
+        "remat",
+        "checkpoint",
+    ):
         cname = _call_name(eqn)
         if cname in _NAMED and len(ins) == 1 and _private(ins[0]):
             out = _NAMED[cname](ins[0])
             return [out] if prim.multiple_results else out
         sub = _sub_jaxpr(eqn)
         if sub is None:
-            raise NotImplementedError(f"call primitive {name} without a sub-jaxpr")
+            raise NotImplementedError(
+                f"call primitive {name} without a sub-jaxpr"
+            )
         inner = getattr(sub, "jaxpr", sub)
         consts = getattr(sub, "consts", [])
-        n_consts = params.get("num_consts", 0) if name.startswith("custom_vjp") else 0
-        outs = _eval_jaxpr(inner, consts, ins[n_consts:] if n_consts and len(inner.invars) < len(ins) else ins)
+        n_consts = (
+            params.get("num_consts", 0) if name.startswith("custom_vjp") else 0
+        )
+        outs = _eval_jaxpr(
+            inner,
+            consts,
+            ins[n_consts:]
+            if n_consts and len(inner.invars) < len(ins)
+            else ins,
+        )
         return outs if prim.multiple_results else outs[0]
     if name == "add" or name == "add_any":
         return _add(*ins)
@@ -536,7 +671,12 @@ def _eval_eqn(eqn, ins):
         return _reduce(name.split("_")[1])(ins[0], **params)
     if name == "cumsum":
         if params.get("reverse"):
-            return ins[0].flip(params["axis"]).cumsum(params["axis"]).flip(params["axis"])
+            return (
+                ins[0]
+                .flip(params["axis"])
+                .cumsum(params["axis"])
+                .flip(params["axis"])
+            )
         return ins[0].cumsum(params["axis"])
     if name == "broadcast_in_dim":
         return _broadcast_in_dim(ins[0], **params)
@@ -546,7 +686,11 @@ def _eval_eqn(eqn, ins):
         return ins[0].permute(*params["permutation"])
     if name == "squeeze":
         x = ins[0]
-        shape = tuple(s for i, s in enumerate(x.shape) if i not in [d % x.dim() for d in params["dimensions"]])
+        shape = tuple(
+            s
+            for i, s in enumerate(x.shape)
+            if i not in [d % x.dim() for d in params["dimensions"]]
+        )
         return x.reshape(*shape)
     if name == "expand_dims":
         x = ins[0]
@@ -569,13 +713,24 @@ def _eval_eqn(eqn, ins):
         if not _private(ins[0]) or any(_private(x) for x in ins[1:]):
             raise NotImplementedError(f"{name} with secret indices")
         return _share_bind(prim, *ins, **params)
-    raise NotImplementedError(f"JAX primitive '{name}' is not supported by prix.nn.from_jax")
+    raise NotImplementedError(
+        f"JAX primitive '{name}' is not supported by prix.nn.from_jax"
+    )
 
 
 class JaxGraphModule(M.Module):
     """A PriX module that evaluates a traced JAX function (see `from_jax`)."""
 
-    def __init__(self, closed, param_leaves, n_params, consts, private_consts, in_tree, out_tree):
+    def __init__(
+        self,
+        closed,
+        param_leaves,
+        n_params,
+        consts,
+        private_consts,
+        in_tree,
+        out_tree,
+    ):
         super().__init__()
         object.__setattr__(self, "_jaxpr", closed.jaxpr)
         object.__setattr__(self, "_n_params", n_params)
@@ -586,7 +741,11 @@ class JaxGraphModule(M.Module):
         const_kinds = []
         for i, c in enumerate(consts):
             arr = np.asarray(c)
-            if private_consts and np.issubdtype(arr.dtype, np.floating) and arr.ndim > 0:
+            if (
+                private_consts
+                and np.issubdtype(arr.dtype, np.floating)
+                and arr.ndim > 0
+            ):
                 self.register_parameter(f"c{i}", jnp.asarray(arr, jnp.float32))
                 const_kinds.append(("param", f"c{i}"))
             else:
@@ -595,23 +754,37 @@ class JaxGraphModule(M.Module):
 
     def forward(self, *inputs):
         params = [self._parameters[f"p{i}"] for i in range(self._n_params)]
-        consts = [self._parameters[v] if k == "param" else v for k, v in self._const_kinds]
-        flat_in = jax.tree_util.tree_leaves(inputs, is_leaf=lambda x: _private(x))
+        consts = [
+            self._parameters[v] if k == "param" else v
+            for k, v in self._const_kinds
+        ]
+        flat_in = jax.tree_util.tree_leaves(
+            inputs, is_leaf=lambda x: _private(x)
+        )
         outs = _eval_jaxpr(self._jaxpr, consts, params + list(flat_in))
         return jax.tree_util.tree_unflatten(self._out_tree, outs)
 
 
 def from_jax(fn, params, *example_inputs, private_consts=True):
-    """
-    Converts `fn(params, *inputs)` (any JAX function: Flax `module.apply`, an Equinox model call,
+    """Converts `fn(params, *inputs)` (any JAX function: Flax `module.apply`, an Equinox model call,
     a Haiku `apply`, plain JAX) into a PriX module whose parameters are the leaves of `params`.
     Call `.encrypt(src=...)` on the result, then apply it to prix.Arrays shaped like
     `example_inputs`.
     """
-    closed, out_shape = jax.make_jaxpr(fn, return_shape=True)(params, *example_inputs)
+    closed, out_shape = jax.make_jaxpr(fn, return_shape=True)(
+        params, *example_inputs
+    )
     param_leaves, _ = jax.tree_util.tree_flatten(params)
     _, in_tree = jax.tree_util.tree_flatten(example_inputs)
     out_tree = jax.tree_util.tree_structure(out_shape)
     if len(closed.jaxpr.invars) != len(param_leaves) + in_tree.num_leaves:
         raise ValueError("unexpected number of traced inputs")
-    return JaxGraphModule(closed, param_leaves, len(param_leaves), closed.consts, private_consts, in_tree, out_tree)
+    return JaxGraphModule(
+        closed,
+        param_leaves,
+        len(param_leaves),
+        closed.consts,
+        private_consts,
+        in_tree,
+        out_tree,
+    )

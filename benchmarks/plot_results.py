@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Render benchmark charts for the README and paper from benchmark JSON results.
+"""Render benchmark charts for the README and paper from benchmark JSON results.
 
     python benchmarks/plot_results.py                     # uses benchmarks/results/*.json
     python benchmarks/plot_results.py --cpu my_cpu.json --gpu my_gpu.json --out docs/figures
@@ -22,10 +21,10 @@ import os
 import matplotlib
 
 matplotlib.use("Agg")
+from matplotlib.colors import LogNorm  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402
 import matplotlib.ticker  # noqa: E402
 import numpy as np  # noqa: E402
-from matplotlib.colors import LogNorm  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -83,7 +82,11 @@ def _get(data, fw, mode, section, key):
 def _speedups(data, section, rows):
     return np.array(
         [
-            [_get(data, "crypten", m, section, k) / _get(data, "prix", m, section, k) for m, _ in MODES]
+            [
+                _get(data, "crypten", m, section, k)
+                / _get(data, "prix", m, section, k)
+                for m, _ in MODES
+            ]
             for k, _ in rows
         ]
     )
@@ -94,7 +97,10 @@ PAPER_FIG_DIR = os.path.join(ROOT, "paper", "figures")
 
 def _save(fig, out_dir, name):
     for ext in ("png", "pdf"):
-        fig.savefig(os.path.join(out_dir, f"{name}.{ext}"), dpi=200 if ext == "png" else None)
+        fig.savefig(
+            os.path.join(out_dir, f"{name}.{ext}"),
+            dpi=200 if ext == "png" else None,
+        )
     # The paper directory is self-contained (for arXiv), so it gets its own PDF copy.
     if os.path.isdir(PAPER_FIG_DIR):
         fig.savefig(os.path.join(PAPER_FIG_DIR, f"{name}.pdf"))
@@ -102,12 +108,21 @@ def _save(fig, out_dir, name):
     print(f"wrote {os.path.join(out_dir, name)}.{{png,pdf}}")
 
 
-def plot_llm_latency(results, out_dir, model_key="GPT2 (1-Block, seq=16)", model_label="GPT-2 block"):
+def plot_llm_latency(
+    results,
+    out_dir,
+    model_key="GPT2 (1-Block, seq=16)",
+    model_label="GPT-2 block",
+):
     """Paired CrypTen/PriX latency bars per mode for one Transformer block, CPU and GPU."""
-    fig, axes = plt.subplots(1, len(results), figsize=(5.4 * len(results), 3.6), squeeze=False)
+    fig, axes = plt.subplots(
+        1, len(results), figsize=(5.4 * len(results), 3.6), squeeze=False
+    )
     x = np.arange(len(MODES))
     w = 0.38
-    for ax, (plat, title) in zip(axes[0], [p for p in PLATFORMS if p[0] in results]):
+    for ax, (plat, title) in zip(
+        axes[0], [p for p in PLATFORMS if p[0] in results]
+    ):
         data = results[plat]
         c = [_get(data, "crypten", m, "llm", model_key) for m, _ in MODES]
         p = [_get(data, "prix", m, "llm", model_key) for m, _ in MODES]
@@ -131,7 +146,14 @@ def plot_llm_latency(results, out_dir, model_key="GPT2 (1-Block, seq=16)", model
         ax.grid(axis="y", alpha=0.3)
         ax.set_axisbelow(True)
     handles, labels = axes[0][0].get_legend_handles_labels()
-    fig.legend(handles, labels, frameon=False, loc="upper center", ncol=2, bbox_to_anchor=(0.5, 1.02))
+    fig.legend(
+        handles,
+        labels,
+        frameon=False,
+        loc="upper center",
+        ncol=2,
+        bbox_to_anchor=(0.5, 1.02),
+    )
     fig.suptitle(
         "End-to-end private inference latency (2 parties, seq=16) and PriX speedup",
         fontsize=12,
@@ -141,10 +163,15 @@ def plot_llm_latency(results, out_dir, model_key="GPT2 (1-Block, seq=16)", model
     _save(fig, out_dir, "llm_latency")
 
 
-def _heatmap(ax, values, row_labels, title, norm, show_rows=True, cmap="YlGnBu"):
+def _heatmap(
+    ax, values, row_labels, title, norm, show_rows=True, cmap="YlGnBu"
+):
     im = ax.imshow(values, cmap=cmap, norm=norm, aspect="auto")
     ax.set_xticks(range(len(MODES)), SHORT_MODES)
-    ax.set_yticks(range(len(row_labels)), row_labels if show_rows else [""] * len(row_labels))
+    ax.set_yticks(
+        range(len(row_labels)),
+        row_labels if show_rows else [""] * len(row_labels),
+    )
     ax.tick_params(length=0)
     for s in ax.spines.values():
         s.set_visible(False)
@@ -157,24 +184,48 @@ def _heatmap(ax, values, row_labels, title, norm, show_rows=True, cmap="YlGnBu")
         for j in range(values.shape[1]):
             v = values[i, j]
             dark = (np.log(v) - lo) / (hi - lo) > 0.55
-            ax.text(j, i, f"{v:.1f}×", ha="center", va="center", fontsize=9,
-                    color="white" if dark else "#1f2937", fontweight="bold")
+            ax.text(
+                j,
+                i,
+                f"{v:.1f}×",
+                ha="center",
+                va="center",
+                fontsize=9,
+                color="white" if dark else "#1f2937",
+                fontweight="bold",
+            )
     ax.set_title(title)
     return im
 
 
-def plot_speedup_heatmaps(results, out_dir, section, rows, name, suptitle, height):
+def plot_speedup_heatmaps(
+    results, out_dir, section, rows, name, suptitle, height
+):
     plats = [p for p in PLATFORMS if p[0] in results]
     vals = {plat: _speedups(results[plat], section, rows) for plat, _ in plats}
     allv = np.concatenate([v.ravel() for v in vals.values()])
     norm = LogNorm(vmin=max(1.0, allv.min()), vmax=allv.max())
-    fig, axes = plt.subplots(1, len(plats), figsize=(4.4 * len(plats) + 1.2, height), squeeze=False,
-                             gridspec_kw={"wspace": 0.06})
+    fig, axes = plt.subplots(
+        1,
+        len(plats),
+        figsize=(4.4 * len(plats) + 1.2, height),
+        squeeze=False,
+        gridspec_kw={"wspace": 0.06},
+    )
     for i, (ax, (plat, title)) in enumerate(zip(axes[0], plats)):
-        im = _heatmap(ax, vals[plat], [label for _, label in rows], title, norm, show_rows=(i == 0))
+        im = _heatmap(
+            ax,
+            vals[plat],
+            [label for _, label in rows],
+            title,
+            norm,
+            show_rows=(i == 0),
+        )
     cbar = fig.colorbar(im, ax=axes[0].tolist(), shrink=0.85, pad=0.02)
     cbar.set_label("PriX speedup over CrypTen (×, log scale)")
-    ticks = [t for t in (1, 1.5, 2, 3, 5, 10, 20) if norm.vmin <= t <= norm.vmax]
+    ticks = [
+        t for t in (1, 1.5, 2, 3, 5, 10, 20) if norm.vmin <= t <= norm.vmax
+    ]
     cbar.ax.yaxis.set_minor_locator(matplotlib.ticker.NullLocator())
     cbar.set_ticks(ticks, labels=[f"{t:g}×" for t in ticks])
     fig.suptitle(suptitle, fontsize=12, fontweight="bold", y=1.02)
@@ -182,9 +233,16 @@ def plot_speedup_heatmaps(results, out_dir, section, rows, name, suptitle, heigh
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--cpu", default=os.path.join(HERE, "results", "cpu_amd_epyc_7b12.json"))
-    ap.add_argument("--gpu", default=os.path.join(HERE, "results", "gpu_tesla_t4.json"))
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ap.add_argument(
+        "--cpu", default=os.path.join(HERE, "results", "cpu_amd_epyc_7b12.json")
+    )
+    ap.add_argument(
+        "--gpu", default=os.path.join(HERE, "results", "gpu_tesla_t4.json")
+    )
     ap.add_argument("--out", default=os.path.join(ROOT, "docs", "figures"))
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
@@ -198,12 +256,22 @@ def main():
 
     plot_llm_latency(results, args.out)
     plot_speedup_heatmaps(
-        results, args.out, "llm", MODELS, "llm_speedup",
-        "PriX speedup on Transformer blocks, by approximation mode", height=3.2,
+        results,
+        args.out,
+        "llm",
+        MODELS,
+        "llm_speedup",
+        "PriX speedup on Transformer blocks, by approximation mode",
+        height=3.2,
     )
     plot_speedup_heatmaps(
-        results, args.out, "micro", OPS, "primitive_speedup",
-        "PriX speedup on MPC primitives and nonlinearities", height=4.8,
+        results,
+        args.out,
+        "micro",
+        OPS,
+        "primitive_speedup",
+        "PriX speedup on MPC primitives and nonlinearities",
+        height=4.8,
     )
 
 

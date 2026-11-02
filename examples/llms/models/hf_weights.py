@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Loads one layer of a released Hugging Face checkpoint into the matching `modern.py` block and
+"""Loads one layer of a released Hugging Face checkpoint into the matching `modern.py` block and
 returns that layer's real input / output hidden states, computed by `transformers` on real data
 (a fixed English passage, or a COCO image for ViT). Requires `torch`, `transformers` and, for the
 gated Gemma checkpoints, a Hugging Face login with the license accepted.
@@ -70,7 +69,9 @@ def _np(t):
 
 def _decoder_inputs(tok, seq_len, text=None):
     ids = tok(TEXT if text is None else text, return_tensors="pt")["input_ids"]
-    while ids.shape[1] < seq_len:  # repeat the passage if it is shorter than seq_len
+    while (
+        ids.shape[1] < seq_len
+    ):  # repeat the passage if it is shorter than seq_len
         import torch
 
         ids = torch.cat([ids, ids[:, 1:]], dim=1)
@@ -88,8 +89,7 @@ def _text_tag(text):
 
 
 def load_layer(name, layer, seq_len=128, text=None, image_url=None):
-    """
-    Returns (weights: dict path -> np.ndarray, x, y_ref, meta) for one layer of `name`.
+    """Returns (weights: dict path -> np.ndarray, x, y_ref, meta) for one layer of `name`.
 
     `text` (decoders) / `image_url` (ViT) replace the default evaluation input TEXT / IMAGE_URL, e.g.
     CALIB_TEXT / CALIB_IMAGE_URL to compute calibration activations disjoint from the evaluated ones.
@@ -100,9 +100,12 @@ def load_layer(name, layer, seq_len=128, text=None, image_url=None):
     repo = REPOS[name]
     with torch.no_grad():
         if name == "vit_b16":
-            from transformers import ViTImageProcessor, ViTModel
+            from transformers import ViTImageProcessor
+            from transformers import ViTModel
 
-            model = ViTModel.from_pretrained(repo, torch_dtype=torch.float32, attn_implementation="eager").eval()
+            model = ViTModel.from_pretrained(
+                repo, torch_dtype=torch.float32, attn_implementation="eager"
+            ).eval()
             proc = ViTImageProcessor.from_pretrained(repo)
             try:
                 import io
@@ -111,15 +114,33 @@ def load_layer(name, layer, seq_len=128, text=None, image_url=None):
                 from PIL import Image
 
                 url = IMAGE_URL if image_url is None else image_url
-                img = Image.open(io.BytesIO(urllib.request.urlopen(url, timeout=30).read())).convert("RGB")
+                img = Image.open(
+                    io.BytesIO(urllib.request.urlopen(url, timeout=30).read())
+                ).convert("RGB")
                 source = url
             except Exception:  # noqa: BLE001  (offline: fall back to a smooth synthetic image)
                 from PIL import Image
 
                 yy, xx = np.mgrid[0:224, 0:224]
-                img = Image.fromarray((127 + 120 * np.stack([np.sin(xx / 17), np.cos(yy / 23), np.sin((xx + yy) / 31)], -1)).astype(np.uint8))
+                img = Image.fromarray(
+                    (
+                        127
+                        + 120
+                        * np.stack(
+                            [
+                                np.sin(xx / 17),
+                                np.cos(yy / 23),
+                                np.sin((xx + yy) / 31),
+                            ],
+                            -1,
+                        )
+                    ).astype(np.uint8)
+                )
                 source = "synthetic"
-            hs = model(**proc(images=img, return_tensors="pt"), output_hidden_states=True).hidden_states
+            hs = model(
+                **proc(images=img, return_tensors="pt"),
+                output_hidden_states=True,
+            ).hidden_states
             if hasattr(model, "layers"):  # transformers >= 5
                 lay = model.layers[layer]
                 at, fc1, fc2 = lay.attention, lay.mlp.fc1, lay.mlp.fc2
@@ -127,62 +148,114 @@ def load_layer(name, layer, seq_len=128, text=None, image_url=None):
             else:  # transformers 4.x
                 lay = model.encoder.layer[layer]
                 at = lay.attention
-                q, k, v, o = at.attention.query, at.attention.key, at.attention.value, at.output.dense
+                q, k, v, o = (
+                    at.attention.query,
+                    at.attention.key,
+                    at.attention.value,
+                    at.output.dense,
+                )
                 fc1, fc2 = lay.intermediate.dense, lay.output.dense
             w = {
-                "ln1.weight": lay.layernorm_before.weight, "ln1.bias": lay.layernorm_before.bias,
-                "attn.q_proj.weight": q.weight, "attn.q_proj.bias": q.bias,
-                "attn.k_proj.weight": k.weight, "attn.k_proj.bias": k.bias,
-                "attn.v_proj.weight": v.weight, "attn.v_proj.bias": v.bias,
-                "attn.out_proj.weight": o.weight, "attn.out_proj.bias": o.bias,
-                "ln2.weight": lay.layernorm_after.weight, "ln2.bias": lay.layernorm_after.bias,
-                "fc1.weight": fc1.weight, "fc1.bias": fc1.bias,
-                "fc2.weight": fc2.weight, "fc2.bias": fc2.bias,
+                "ln1.weight": lay.layernorm_before.weight,
+                "ln1.bias": lay.layernorm_before.bias,
+                "attn.q_proj.weight": q.weight,
+                "attn.q_proj.bias": q.bias,
+                "attn.k_proj.weight": k.weight,
+                "attn.k_proj.bias": k.bias,
+                "attn.v_proj.weight": v.weight,
+                "attn.v_proj.bias": v.bias,
+                "attn.out_proj.weight": o.weight,
+                "attn.out_proj.bias": o.bias,
+                "ln2.weight": lay.layernorm_after.weight,
+                "ln2.bias": lay.layernorm_after.bias,
+                "fc1.weight": fc1.weight,
+                "fc1.bias": fc1.bias,
+                "fc2.weight": fc2.weight,
+                "fc2.bias": fc2.bias,
             }
-            meta = {"repo": repo, "layer": layer, "input": source, "eps": float(model.config.layer_norm_eps)}
+            meta = {
+                "repo": repo,
+                "layer": layer,
+                "input": source,
+                "eps": float(model.config.layer_norm_eps),
+            }
         else:
-            from transformers import AutoModelForCausalLM, AutoTokenizer
+            from transformers import AutoModelForCausalLM
+            from transformers import AutoTokenizer
 
-            model = AutoModelForCausalLM.from_pretrained(repo, torch_dtype=torch.float32, attn_implementation="eager").eval()
+            model = AutoModelForCausalLM.from_pretrained(
+                repo, torch_dtype=torch.float32, attn_implementation="eager"
+            ).eval()
             tok = AutoTokenizer.from_pretrained(repo)
             ids = _decoder_inputs(tok, seq_len, text)
             hs = model(input_ids=ids, output_hidden_states=True).hidden_states
-            hc = model.config.get_text_config() if hasattr(model.config, "get_text_config") else model.config
+            hc = (
+                model.config.get_text_config()
+                if hasattr(model.config, "get_text_config")
+                else model.config
+            )
             lay = model.model.layers[layer]
-            off = 1.0 if name in GEMMA else 0.0  # Gemma RMSNorm scales by (1 + w)
+            off = (
+                1.0 if name in GEMMA else 0.0
+            )  # Gemma RMSNorm scales by (1 + w)
             a, m = lay.self_attn, lay.mlp
             w = {
                 "attn_norm.weight": lay.input_layernorm.weight + off,
-                "attn.wq.weight": a.q_proj.weight, "attn.wk.weight": a.k_proj.weight,
-                "attn.wv.weight": a.v_proj.weight, "attn.wo.weight": a.o_proj.weight,
-                "mlp.gate.weight": m.gate_proj.weight, "mlp.up.weight": m.up_proj.weight, "mlp.down.weight": m.down_proj.weight,
+                "attn.wq.weight": a.q_proj.weight,
+                "attn.wk.weight": a.k_proj.weight,
+                "attn.wv.weight": a.v_proj.weight,
+                "attn.wo.weight": a.o_proj.weight,
+                "mlp.gate.weight": m.gate_proj.weight,
+                "mlp.up.weight": m.up_proj.weight,
+                "mlp.down.weight": m.down_proj.weight,
             }
             if hasattr(a, "q_norm"):
                 w["attn.q_norm.weight"] = a.q_norm.weight + off
                 w["attn.k_norm.weight"] = a.k_norm.weight + off
             if name in GEMMA:
-                w["attn_post_norm.weight"] = lay.post_attention_layernorm.weight + off
-                w["mlp_norm.weight"] = lay.pre_feedforward_layernorm.weight + off
-                w["mlp_post_norm.weight"] = lay.post_feedforward_layernorm.weight + off
+                w["attn_post_norm.weight"] = (
+                    lay.post_attention_layernorm.weight + off
+                )
+                w["mlp_norm.weight"] = (
+                    lay.pre_feedforward_layernorm.weight + off
+                )
+                w["mlp_post_norm.weight"] = (
+                    lay.post_feedforward_layernorm.weight + off
+                )
             else:
                 w["mlp_norm.weight"] = lay.post_attention_layernorm.weight
             layer_types = getattr(hc, "layer_types", None) or None
             ltype = layer_types[layer] if layer_types else "full_attention"
             rp = getattr(hc, "rope_parameters", None)  # transformers >= 5
-            if isinstance(rp, dict) and ltype in rp and isinstance(rp[ltype], dict):
-                rope = float(rp[ltype]["rope_theta"])  # per-layer-type (Gemma 3)
+            if (
+                isinstance(rp, dict)
+                and ltype in rp
+                and isinstance(rp[ltype], dict)
+            ):
+                rope = float(
+                    rp[ltype]["rope_theta"]
+                )  # per-layer-type (Gemma 3)
             elif isinstance(rp, dict) and "rope_theta" in rp:
                 rope = float(rp["rope_theta"])
-            elif getattr(hc, "rope_theta", None) is not None:  # transformers 4.x
+            elif (
+                getattr(hc, "rope_theta", None) is not None
+            ):  # transformers 4.x
                 rope = float(hc.rope_theta)
                 if name == "gemma3_270m" and ltype == "sliding_attention":
                     rope = float(getattr(hc, "rope_local_base_freq", 10000.0))
             else:
-                raise ValueError(f"{repo}: cannot find rope_theta in the config")
-            meta = {"repo": repo, "layer": layer, "input": _text_tag(text), "rope_theta": rope,
-                    "norm_eps": float(getattr(hc, "rms_norm_eps", 1e-6)),
-                    "layer_type": ltype,
-                    "sliding_window": getattr(hc, "sliding_window", None)}
+                raise ValueError(
+                    f"{repo}: cannot find rope_theta in the config"
+                )
+            meta = {
+                "repo": repo,
+                "layer": layer,
+                "input": _text_tag(text),
+                "rope_theta": rope,
+                "norm_eps": float(getattr(hc, "rms_norm_eps", 1e-6)),
+                "layer_type": ltype,
+                "sliding_window": getattr(hc, "sliding_window", None),
+            }
         weights = {k: _np(v) for k, v in w.items()}
         x, y = _np(hs[layer]), _np(hs[layer + 1])
     meta["n_layers_model"] = len(hs) - 1
@@ -194,7 +267,11 @@ def build_block(name, meta):
     """The `modern.py` block for `name` with per-layer settings from `meta` (random weights)."""
     if name == "vit_b16":
         return modern.ViTBlock(eps=meta["eps"])
-    c = dataclasses.replace(BASE_CONFIGS[name], rope_theta=meta["rope_theta"], norm_eps=meta["norm_eps"])
+    c = dataclasses.replace(
+        BASE_CONFIGS[name],
+        rope_theta=meta["rope_theta"],
+        norm_eps=meta["norm_eps"],
+    )
     return modern.DecoderBlock(c)
 
 
@@ -209,7 +286,9 @@ def set_weights(block, weights):
             mod = mod[int(m)] if m.isdigit() else getattr(mod, m)
         old = mod._parameters[pname]
         if tuple(old.shape) != tuple(arr.shape):
-            raise ValueError(f"{path}: checkpoint shape {arr.shape} != block shape {tuple(old.shape)}")
+            raise ValueError(
+                f"{path}: checkpoint shape {arr.shape} != block shape {tuple(old.shape)}"
+            )
         mod.set_parameter(pname, jnp.asarray(arr, dtype=jnp.float32))
     return block
 
@@ -219,7 +298,12 @@ GLUE_MODELS = {
     "bert_tiny_sst2": ("M-FAC/bert-tiny-finetuned-sst2", "sst2", 2, None),
     "bert_base_sst2": ("textattack/bert-base-uncased-SST-2", "sst2", 2, None),
     "bert_base_mrpc": ("textattack/bert-base-uncased-MRPC", "mrpc", 2, None),
-    "bert_base_mnli": ("textattack/bert-base-uncased-MNLI", "mnli", 3, (1, 2, 0)),
+    "bert_base_mnli": (
+        "textattack/bert-base-uncased-MNLI",
+        "mnli",
+        3,
+        (1, 2, 0),
+    ),
 }
 
 GLUE_DATASETS = {
@@ -237,7 +321,9 @@ def _stratified_counts(label_counts, n):
     quotas = {k: n * c / total for k, c in label_counts.items()}
     counts = {k: min(int(q), label_counts[k]) for k, q in quotas.items()}
     rest = n - sum(counts.values())
-    order = sorted(label_counts, key=lambda k: (-(quotas[k] - int(quotas[k])), str(k)))
+    order = sorted(
+        label_counts, key=lambda k: (-(quotas[k] - int(quotas[k])), str(k))
+    )
     while rest > 0:
         progressed = False
         for k in order:
@@ -250,9 +336,10 @@ def _stratified_counts(label_counts, n):
     return counts
 
 
-def sample_frame(df, max_samples=None, sample="head", seed=0, label_col="label"):
-    """
-    Deterministic subset of `df` (audit 2027, finding #8). Adds a `row` column with the original
+def sample_frame(
+    df, max_samples=None, sample="head", seed=0, label_col="label"
+):
+    """Deterministic subset of `df` (audit 2027, finding #8). Adds a `row` column with the original
     row index (so shards and variants can be paired example by example).
       head        first `max_samples` rows (the pre-2027 behaviour; NOT representative)
       random      `df.sample(max_samples, random_state=seed)`
@@ -262,7 +349,9 @@ def sample_frame(df, max_samples=None, sample="head", seed=0, label_col="label")
     returns the whole split (for every mode).
     """
     if sample not in SAMPLE_MODES:
-        raise ValueError(f"sample must be one of {SAMPLE_MODES}, got {sample!r}")
+        raise ValueError(
+            f"sample must be one of {SAMPLE_MODES}, got {sample!r}"
+        )
     df = df.reset_index(drop=True)
     df.insert(0, "row", np.arange(len(df), dtype=np.int64))
     if not max_samples or max_samples >= len(df):
@@ -274,8 +363,16 @@ def sample_frame(df, max_samples=None, sample="head", seed=0, label_col="label")
         out = df.sample(n=n, random_state=seed).sort_values("row")
     else:
         counts = _stratified_counts(df[label_col].value_counts().to_dict(), n)
-        parts = [g.sample(n=counts[k], random_state=seed) for k, g in df.groupby(label_col, sort=True) if counts.get(k)]
-        out = parts[0].iloc[:0] if not parts else __import__("pandas").concat(parts).sort_values("row")
+        parts = [
+            g.sample(n=counts[k], random_state=seed)
+            for k, g in df.groupby(label_col, sort=True)
+            if counts.get(k)
+        ]
+        out = (
+            parts[0].iloc[:0]
+            if not parts
+            else __import__("pandas").concat(parts).sort_values("row")
+        )
     return out.reset_index(drop=True)
 
 
@@ -283,38 +380,54 @@ def sample_tag(n_total, max_samples=None, sample="head", seed=0):
     """Short tag for file names / cache keys: 'full', 'n128head', 'n1000rand0', 'n1000strat0'."""
     if not max_samples or max_samples >= n_total:
         return "full"
-    return f"n{int(max_samples)}" + {"head": "head", "random": f"rand{seed}", "stratified": f"strat{seed}"}[sample]
+    return (
+        f"n{int(max_samples)}"
+        + {
+            "head": "head",
+            "random": f"rand{seed}",
+            "stratified": f"strat{seed}",
+        }[sample]
+    )
 
 
-def load_glue_dataset(task, max_samples=None, sample="head", seed=0, split="validation"):
-    """
-    Loads a GLUE split for `task` ('sst2', 'mrpc', 'mnli') from the SetFit copies on the Hugging Face
+def load_glue_dataset(
+    task, max_samples=None, sample="head", seed=0, split="validation"
+):
+    """Loads a GLUE split for `task` ('sst2', 'mrpc', 'mnli') from the SetFit copies on the Hugging Face
     Hub (`hf_hub_download` + `pandas`; downloaded on first use). `split` = "validation" (SST-2 dev,
     MRPC validation, MNLI validation_matched) or "train". The subset is chosen by `sample_frame`
     (`sample` = head | random | stratified, `seed`). The default "head" keeps the old behaviour for
     existing callers; benchmarks/benchmark_glue.py defaults to "stratified". Returns (df, text_cols);
     df has a `row` column with the index in the full split.
     """
-    import pandas as pd
     from huggingface_hub import hf_hub_download
+    import pandas as pd
 
     if task not in GLUE_DATASETS:
-        raise ValueError(f"Unknown GLUE task {task!r}. Choose from {list(GLUE_DATASETS)}")
+        raise ValueError(
+            f"Unknown GLUE task {task!r}. Choose from {list(GLUE_DATASETS)}"
+        )
     if split not in ("validation", "train"):
-        raise ValueError(f"split must be 'validation' or 'train', got {split!r}")
+        raise ValueError(
+            f"split must be 'validation' or 'train', got {split!r}"
+        )
     ds_repo, fname, text_cols = GLUE_DATASETS[task]
-    path = hf_hub_download(ds_repo, fname if split == "validation" else GLUE_TRAIN_FILE, repo_type="dataset")
+    path = hf_hub_download(
+        ds_repo,
+        fname if split == "validation" else GLUE_TRAIN_FILE,
+        repo_type="dataset",
+    )
     df = pd.read_json(path, lines=True)
     return sample_frame(df, max_samples, sample=sample, seed=seed), text_cols
 
 
 def load_bert_classifier(name_or_repo):
-    """
-    Loads a fine-tuned Hugging Face `BertForSequenceClassification` checkpoint into
+    """Loads a fine-tuned Hugging Face `BertForSequenceClassification` checkpoint into
     PriX's `BertForSequenceClassification`, returning `(prix_model, tokenizer, hf_model, meta)`.
     """
     import torch
-    from transformers import AutoModelForSequenceClassification, AutoTokenizer
+    from transformers import AutoModelForSequenceClassification
+    from transformers import AutoTokenizer
 
     from examples.llms.models.bert import BertForSequenceClassification
 
@@ -324,7 +437,9 @@ def load_bert_classifier(name_or_repo):
         repo, task, num_labels, label_perm = name_or_repo, None, None, None
 
     tok = AutoTokenizer.from_pretrained(repo)
-    hf_model = AutoModelForSequenceClassification.from_pretrained(repo, torch_dtype=torch.float32).eval()
+    hf_model = AutoModelForSequenceClassification.from_pretrained(
+        repo, torch_dtype=torch.float32
+    ).eval()
     cfg = hf_model.config
     n_labels = int(num_labels if num_labels is not None else cfg.num_labels)
     prix_model = BertForSequenceClassification(
@@ -343,7 +458,10 @@ def load_bert_classifier(name_or_repo):
         if k == "bert.embeddings.position_ids":
             continue
         arr = _np(v)
-        if label_perm is not None and k in ("classifier.weight", "classifier.bias"):
+        if label_perm is not None and k in (
+            "classifier.weight",
+            "classifier.bias",
+        ):
             arr = arr[list(label_perm)]
         weights[k] = arr
 
@@ -362,18 +480,20 @@ def load_bert_classifier(name_or_repo):
     return prix_model, tok, hf_model, meta
 
 
-def load_vit_classifier(repo="google/vit-base-patch16-224", n_images=16, image_url=None):
-    """
-    Loads the full 12-layer Hugging Face `ViTForImageClassification` into `modern.ViTClassifier`,
+def load_vit_classifier(
+    repo="google/vit-base-patch16-224", n_images=16, image_url=None
+):
+    """Loads the full 12-layer Hugging Face `ViTForImageClassification` into `modern.ViTClassifier`,
     returning `(prix_model, x_embeddings, ref_logits, ref_hidden_states, meta)`.
 
     The `n_images` inputs are deterministic flips/crops of one COCO image (`image_url`, default
     IMAGE_URL; pass CALIB_IMAGE_URL for disjoint calibration images). There are NO ground-truth
     labels: any "accuracy" against argmax(ref_logits) is MPC-vs-plaintext agreement (finding #17).
     """
-    import torch
     from PIL import Image
-    from transformers import ViTForImageClassification, ViTImageProcessor
+    import torch
+    from transformers import ViTForImageClassification
+    from transformers import ViTImageProcessor
 
     hf_model = ViTForImageClassification.from_pretrained(
         repo, torch_dtype=torch.float32, attn_implementation="eager"
@@ -400,27 +520,34 @@ def load_vit_classifier(repo="google/vit-base-patch16-224", n_images=16, image_u
         else:
             lay = vit.encoder.layer[i]
             at = lay.attention
-            q, k, v, o = at.attention.query, at.attention.key, at.attention.value, at.output.dense
+            q, k, v, o = (
+                at.attention.query,
+                at.attention.key,
+                at.attention.value,
+                at.output.dense,
+            )
             fc1, fc2 = lay.intermediate.dense, lay.output.dense
         p = f"layers.{i}."
-        w.update({
-            p + "ln1.weight": _np(lay.layernorm_before.weight),
-            p + "ln1.bias": _np(lay.layernorm_before.bias),
-            p + "attn.q_proj.weight": _np(q.weight),
-            p + "attn.q_proj.bias": _np(q.bias),
-            p + "attn.k_proj.weight": _np(k.weight),
-            p + "attn.k_proj.bias": _np(k.bias),
-            p + "attn.v_proj.weight": _np(v.weight),
-            p + "attn.v_proj.bias": _np(v.bias),
-            p + "attn.out_proj.weight": _np(o.weight),
-            p + "attn.out_proj.bias": _np(o.bias),
-            p + "ln2.weight": _np(lay.layernorm_after.weight),
-            p + "ln2.bias": _np(lay.layernorm_after.bias),
-            p + "fc1.weight": _np(fc1.weight),
-            p + "fc1.bias": _np(fc1.bias),
-            p + "fc2.weight": _np(fc2.weight),
-            p + "fc2.bias": _np(fc2.bias),
-        })
+        w.update(
+            {
+                p + "ln1.weight": _np(lay.layernorm_before.weight),
+                p + "ln1.bias": _np(lay.layernorm_before.bias),
+                p + "attn.q_proj.weight": _np(q.weight),
+                p + "attn.q_proj.bias": _np(q.bias),
+                p + "attn.k_proj.weight": _np(k.weight),
+                p + "attn.k_proj.bias": _np(k.bias),
+                p + "attn.v_proj.weight": _np(v.weight),
+                p + "attn.v_proj.bias": _np(v.bias),
+                p + "attn.out_proj.weight": _np(o.weight),
+                p + "attn.out_proj.bias": _np(o.bias),
+                p + "ln2.weight": _np(lay.layernorm_after.weight),
+                p + "ln2.bias": _np(lay.layernorm_after.bias),
+                p + "fc1.weight": _np(fc1.weight),
+                p + "fc1.bias": _np(fc1.bias),
+                p + "fc2.weight": _np(fc2.weight),
+                p + "fc2.bias": _np(fc2.bias),
+            }
+        )
     w["layernorm.weight"] = _np(vit.layernorm.weight)
     w["layernorm.bias"] = _np(vit.layernorm.bias)
     w["classifier.weight"] = _np(hf_model.classifier.weight)
@@ -432,18 +559,42 @@ def load_vit_classifier(repo="google/vit-base-patch16-224", n_images=16, image_u
         import urllib.request
 
         url = IMAGE_URL if image_url is None else image_url
-        base_img = Image.open(io.BytesIO(urllib.request.urlopen(url, timeout=15).read())).convert("RGB")
+        base_img = Image.open(
+            io.BytesIO(urllib.request.urlopen(url, timeout=15).read())
+        ).convert("RGB")
         source = url
     except Exception:  # noqa: BLE001
         yy, xx = np.mgrid[0:224, 0:224]
         if image_url is None or image_url == IMAGE_URL:
             base_img = Image.fromarray(
-                (127 + 120 * np.stack([np.sin(xx / 17), np.cos(yy / 23), np.sin((xx + yy) / 31)], -1)).astype(np.uint8)
+                (
+                    127
+                    + 120
+                    * np.stack(
+                        [
+                            np.sin(xx / 17),
+                            np.cos(yy / 23),
+                            np.sin((xx + yy) / 31),
+                        ],
+                        -1,
+                    )
+                ).astype(np.uint8)
             )
             source = "synthetic"
         else:  # a different synthetic pattern so calibration images stay disjoint offline too
             base_img = Image.fromarray(
-                (127 + 120 * np.stack([np.cos(xx / 13), np.sin(yy / 29), np.cos((xx - yy) / 19)], -1)).astype(np.uint8)
+                (
+                    127
+                    + 120
+                    * np.stack(
+                        [
+                            np.cos(xx / 13),
+                            np.sin(yy / 29),
+                            np.cos((xx - yy) / 19),
+                        ],
+                        -1,
+                    )
+                ).astype(np.uint8)
             )
             source = "synthetic_calib"
 
@@ -472,13 +623,22 @@ def load_vit_classifier(repo="google/vit-base-patch16-224", n_images=16, image_u
         ref_logits = _np(out.logits)
         ref_hs = [_np(hs[i + 1]) for i in range(n_layers)]
 
-    meta = {"repo": repo, "source": source, "n_images": n_images, "n_layers": n_layers, "eps": eps}
+    meta = {
+        "repo": repo,
+        "source": source,
+        "n_images": n_images,
+        "n_layers": n_layers,
+        "eps": eps,
+    }
     del hf_model
     return prix_model, x_emb, ref_logits, ref_hs, meta
 
 
 # ----------------------------------------------------------------------------- MoE (DeepSeek-V3 family)
-MOE_REPOS = {"moonlight_16b": "moonshotai/Moonlight-16B-A3B-Instruct", "kimi_k2": "moonshotai/Kimi-K2-Instruct"}
+MOE_REPOS = {
+    "moonlight_16b": "moonshotai/Moonlight-16B-A3B-Instruct",
+    "kimi_k2": "moonshotai/Kimi-K2-Instruct",
+}
 
 
 def _moe_cfg(name):
@@ -489,9 +649,9 @@ def _moe_cfg(name):
 
 def _read_tensors(repo, keys, weight_map):
     """Reads `keys` from the checkpoint shards (downloaded on demand), dequantizing FP8 blocks."""
-    import torch
     from huggingface_hub import hf_hub_download
     from safetensors import safe_open
+    import torch
 
     out, by_file = {}, {}
     for k in keys:
@@ -502,9 +662,13 @@ def _read_tensors(repo, keys, weight_map):
             for k in ks:
                 t = f.get_tensor(k)
                 sk = k[: -len("weight")] + "weight_scale_inv"
-                if t.dtype == torch.float8_e4m3fn and sk in names:  # 128x128 block scales (Kimi K2)
+                if (
+                    t.dtype == torch.float8_e4m3fn and sk in names
+                ):  # 128x128 block scales (Kimi K2)
                     s = f.get_tensor(sk).float()
-                    s = s.repeat_interleave(128, 0)[: t.shape[0]].repeat_interleave(128, 1)[:, : t.shape[1]]
+                    s = s.repeat_interleave(128, 0)[
+                        : t.shape[0]
+                    ].repeat_interleave(128, 1)[:, : t.shape[1]]
                     t = t.float() * s
                 out[k] = t.float()
     return out
@@ -513,7 +677,9 @@ def _read_tensors(repo, keys, weight_map):
 def _hf_layer(hc, layer, sd, prefix):
     """A transformers DeepseekV3DecoderLayer loaded from per-expert checkpoint tensors."""
     import torch
-    from transformers.models.deepseek_v3.modeling_deepseek_v3 import DeepseekV3DecoderLayer
+    from transformers.models.deepseek_v3.modeling_deepseek_v3 import (
+        DeepseekV3DecoderLayer,
+    )
 
     L = DeepseekV3DecoderLayer(hc, layer).eval()
     own = {}
@@ -521,28 +687,37 @@ def _hf_layer(hc, layer, sd, prefix):
     for k, v in sd.items():
         if not k.startswith(prefix):
             continue
-        name = k[len(prefix):]
+        name = k[len(prefix) :]
         if ".experts." in name:
             continue
         own[name] = v
     if layer >= hc.first_k_dense_replace:
-        gate = [sd[f"{prefix}mlp.experts.{e}.gate_proj.weight"] for e in range(E)]
+        gate = [
+            sd[f"{prefix}mlp.experts.{e}.gate_proj.weight"] for e in range(E)
+        ]
         up = [sd[f"{prefix}mlp.experts.{e}.up_proj.weight"] for e in range(E)]
-        down = [sd[f"{prefix}mlp.experts.{e}.down_proj.weight"] for e in range(E)]
-        own["mlp.experts.gate_up_proj"] = torch.stack([torch.cat([g, u], 0) for g, u in zip(gate, up)])
+        down = [
+            sd[f"{prefix}mlp.experts.{e}.down_proj.weight"] for e in range(E)
+        ]
+        own["mlp.experts.gate_up_proj"] = torch.stack(
+            [torch.cat([g, u], 0) for g, u in zip(gate, up)]
+        )
         own["mlp.experts.down_proj"] = torch.stack(down)
-    own = {k: v for k, v in own.items() if not k.endswith("rotary_emb.inv_freq")}
+    own = {
+        k: v for k, v in own.items() if not k.endswith("rotary_emb.inv_freq")
+    }
     missing, unexpected = L.load_state_dict(own, strict=False)
     missing = [m for m in missing if "rotary" not in m]
     if missing or unexpected:
-        raise ValueError(f"layer {layer}: missing {missing}, unexpected {unexpected}")
+        raise ValueError(
+            f"layer {layer}: missing {missing}, unexpected {unexpected}"
+        )
     L._experts_implementation = "eager"
     return L
 
 
 def load_moe_layer(name, layer, seq_len=32, text=None):
-    """
-    (weights: MoEBlock path -> np.ndarray, x, y_ref, meta) for layer `layer` of a DeepSeek-V3-family
+    """(weights: MoEBlock path -> np.ndarray, x, y_ref, meta) for layer `layer` of a DeepSeek-V3-family
     checkpoint (Moonlight, Kimi K2). Only the shards with the embeddings and layers 0..layer are
     downloaded; the input hidden state is computed by running the embeddings and the earlier layers
     with transformers' DeepseekV3DecoderLayer on the same English passage as the other models
@@ -552,26 +727,39 @@ def load_moe_layer(name, layer, seq_len=32, text=None):
     """
     import json
 
-    import torch
     from huggingface_hub import hf_hub_download
-    from transformers import AutoTokenizer, DeepseekV3Config
-    from transformers.models.deepseek_v3.modeling_deepseek_v3 import DeepseekV3RotaryEmbedding
+    import torch
+    from transformers import AutoTokenizer
+    from transformers import DeepseekV3Config
+    from transformers.models.deepseek_v3.modeling_deepseek_v3 import (
+        DeepseekV3RotaryEmbedding,
+    )
 
     from examples.llms.models import moe
 
     repo = MOE_REPOS[name]
     c = _moe_cfg(name)
     raw = json.load(open(hf_hub_download(repo, "config.json")))
-    raw = {k: v for k, v in raw.items() if k not in ("auto_map", "architectures", "quantization_config")}
+    raw = {
+        k: v
+        for k, v in raw.items()
+        if k not in ("auto_map", "architectures", "quantization_config")
+    }
     try:
         hc = DeepseekV3Config(**raw)
     except TypeError:
         hc = moe.hf_config(c)
     hc._attn_implementation = "eager"
     hc._experts_implementation = "eager"
-    wm = json.load(open(hf_hub_download(repo, "model.safetensors.index.json")))["weight_map"]
-    keys = ["model.embed_tokens.weight"] + [k for k in wm if any(k.startswith(f"model.layers.{i}.") for i in range(layer + 1))
-                                             and not k.endswith("weight_scale_inv")]
+    wm = json.load(open(hf_hub_download(repo, "model.safetensors.index.json")))[
+        "weight_map"
+    ]
+    keys = ["model.embed_tokens.weight"] + [
+        k
+        for k in wm
+        if any(k.startswith(f"model.layers.{i}.") for i in range(layer + 1))
+        and not k.endswith("weight_scale_inv")
+    ]
     sd = _read_tensors(repo, keys, wm)
     tok = AutoTokenizer.from_pretrained(repo, trust_remote_code=True)
     ids = _decoder_inputs(tok, seq_len, text)
@@ -584,18 +772,43 @@ def load_moe_layer(name, layer, seq_len=32, text=None):
         for i in range(layer + 1):
             L = _hf_layer(hc, i, sd, f"model.layers.{i}.")
             x = h
-            h = L(h, attention_mask=mask, position_embeddings=(cos, sin), position_ids=pos)
+            h = L(
+                h,
+                attention_mask=mask,
+                position_embeddings=(cos, sin),
+                position_ids=pos,
+            )
             h = h[0] if isinstance(h, tuple) else h
             if i < layer:
                 del L
     prefix = f"model.layers.{layer}."
-    lsd = {k[len(prefix):]: v.numpy() for k, v in sd.items() if k.startswith(prefix)}
+    lsd = {
+        k[len(prefix) :]: v.numpy()
+        for k, v in sd.items()
+        if k.startswith(prefix)
+    }
     weights = moe.hf_layer_weights(lsd, c)
-    n_total = int(raw.get("num_hidden_layers", getattr(hc, "num_hidden_layers", c.n_layers)))
-    n_dense = int(raw.get("first_k_dense_replace", getattr(hc, "first_k_dense_replace", c.first_k_dense)))
+    n_total = int(
+        raw.get(
+            "num_hidden_layers", getattr(hc, "num_hidden_layers", c.n_layers)
+        )
+    )
+    n_dense = int(
+        raw.get(
+            "first_k_dense_replace",
+            getattr(hc, "first_k_dense_replace", c.first_k_dense),
+        )
+    )
     freq = int(raw.get("moe_layer_freq", 1) or 1)
     n_moe = sum(1 for i in range(n_dense, n_total) if i % freq == 0)
-    meta = {"repo": repo, "layer": layer, "input": _text_tag(text), "seq_len": int(ids.shape[1]),
-            "dense": layer < c.first_k_dense, "n_layers_total": n_total, "n_dense_layers": n_dense,
-            "n_moe_layers": n_moe}
+    meta = {
+        "repo": repo,
+        "layer": layer,
+        "input": _text_tag(text),
+        "seq_len": int(ids.shape[1]),
+        "dense": layer < c.first_k_dense,
+        "n_layers_total": n_total,
+        "n_dense_layers": n_dense,
+        "n_moe_layers": n_moe,
+    }
     return weights, _np(x), _np(h), meta

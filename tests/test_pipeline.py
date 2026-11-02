@@ -13,9 +13,10 @@ import jax.numpy as jnp
 import numpy as np
 
 import prix
-import prix.nn as nn
 from prix.launcher import MultiProcessLauncher
-from prix.pipeline import MicroBatchPipeline, pipelined_linear
+import prix.nn as nn
+from prix.pipeline import MicroBatchPipeline
+from prix.pipeline import pipelined_linear
 
 
 def _worker_pipelined_linear():
@@ -47,7 +48,9 @@ def _worker_pipelined_linear():
         standard_out = mbs[i].matmul(w.t()).add(b)
         expected = standard_out.reconstruct()
         actual = outs[i].reconstruct()
-        np.testing.assert_allclose(np.asarray(actual), np.asarray(expected), atol=1e-3)
+        np.testing.assert_allclose(
+            np.asarray(actual), np.asarray(expected), atol=1e-3
+        )
 
 
 def _worker_microbatch_pipeline():
@@ -68,7 +71,9 @@ def _worker_microbatch_pipeline():
     pipeline = MicroBatchPipeline(num_microbatches=4)
     y_pipelined = pipeline.run(model, x, dim=0).reconstruct()
 
-    np.testing.assert_allclose(np.asarray(y_pipelined), np.asarray(y_standard), atol=1e-3)
+    np.testing.assert_allclose(
+        np.asarray(y_pipelined), np.asarray(y_standard), atol=1e-3
+    )
 
 
 def _worker_transformer_block_pipeline():
@@ -88,7 +93,9 @@ def _worker_transformer_block_pipeline():
             return self.ln2(x + self.fc2(self.act(self.fc1(x))))
 
     model = MiniTransformer(d=16, h=2, ffn=32).encrypt(src=0)
-    x_raw = np.random.randn(4, 8, 16).astype(np.float32)  # batch=4, seq_len=8, dim=16
+    x_raw = np.random.randn(4, 8, 16).astype(
+        np.float32
+    )  # batch=4, seq_len=8, dim=16
     x = prix.array(x_raw, src=1)
 
     # Full batch
@@ -98,24 +105,32 @@ def _worker_transformer_block_pipeline():
     pipeline = MicroBatchPipeline(num_microbatches=2)
     y_pipe = pipeline.run(model, x, dim=0).reconstruct()
 
-    np.testing.assert_allclose(np.asarray(y_pipe), np.asarray(y_full), atol=1e-3)
+    np.testing.assert_allclose(
+        np.asarray(y_pipe), np.asarray(y_full), atol=1e-3
+    )
 
 
 class TestPipeline(unittest.TestCase):
     def test_pipelined_linear(self):
-        launcher = MultiProcessLauncher(2, 0, _worker_pipelined_linear, None, transport="tcp")
+        launcher = MultiProcessLauncher(
+            2, 0, _worker_pipelined_linear, None, transport="tcp"
+        )
         launcher.start()
         launcher.join()
         launcher.terminate()
 
     def test_microbatch_mlp(self):
-        launcher = MultiProcessLauncher(2, 0, _worker_microbatch_pipeline, None, transport="tcp")
+        launcher = MultiProcessLauncher(
+            2, 0, _worker_microbatch_pipeline, None, transport="tcp"
+        )
         launcher.start()
         launcher.join()
         launcher.terminate()
 
     def test_microbatch_transformer(self):
-        launcher = MultiProcessLauncher(2, 0, _worker_transformer_block_pipeline, None, transport="tcp")
+        launcher = MultiProcessLauncher(
+            2, 0, _worker_transformer_block_pipeline, None, transport="tcp"
+        )
         launcher.start()
         launcher.join()
         launcher.terminate()

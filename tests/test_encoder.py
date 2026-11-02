@@ -9,7 +9,9 @@ import unittest
 
 import jax.numpy as jnp
 
-from prix.encoder import encode, decode, DATATYPE
+from prix.encoder import DATATYPE
+from prix.encoder import decode
+from prix.encoder import encode
 
 
 def get_test_array(max_value=10, floating=False):
@@ -51,7 +53,9 @@ class TestCommon(unittest.TestCase):
         for dtype in [jnp.uint8, jnp.int8, jnp.int16]:
             array = jnp.array([12, 42, 32, 96, 48], dtype=dtype)
             decoded = decode(encode(array, precision), precision).astype(dtype)
-            self._check(decoded, array, "Encoding/decoding a %s failed." % dtype)
+            self._check(
+                decoded, array, "Encoding/decoding a %s failed." % dtype
+            )
 
     def test_encode_decode(self) -> None:
         """Runs in-process: forking here deadlocks once an earlier test has made JAX live in pytest."""

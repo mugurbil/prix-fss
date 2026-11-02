@@ -24,12 +24,21 @@ import glue_task as gt  # noqa: E402
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     ap.add_argument("--tasks", default="sst2,mrpc,mnli")
     ap.add_argument("--method", choices=gt.SUBSET_METHODS, default="head")
-    ap.add_argument("--n", type=int, default=128, help="subset size (0 = full split)")
+    ap.add_argument(
+        "--n", type=int, default=128, help="subset size (0 = full split)"
+    )
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--seq-lens", default="64,128", help="seq_lens to record token digests for ('' = none)")
+    ap.add_argument(
+        "--seq-lens",
+        default="64,128",
+        help="seq_lens to record token digests for ('' = none)",
+    )
     ap.add_argument("--out-dir", default=gt.SUBSET_DIR)
     args = ap.parse_args(argv)
 
@@ -43,10 +52,15 @@ def main(argv=None):
 
             repo = gt.GLUE_MODELS[sub["model"]][0]
             if repo not in tok_cache:
-                tok_cache[repo] = AutoTokenizer.from_pretrained(gt.resolve_model_dir(repo))
+                tok_cache[repo] = AutoTokenizer.from_pretrained(
+                    gt.resolve_model_dir(repo)
+                )
             a, b, _ = gt.subset_texts(sub)
             sub["tokenizer"] = repo
-            sub["token_sha256"] = {str(L): gt.token_digest(*gt.tokenize(tok_cache[repo], a, b, L)) for L in seq_lens}
+            sub["token_sha256"] = {
+                str(L): gt.token_digest(*gt.tokenize(tok_cache[repo], a, b, L))
+                for L in seq_lens
+            }
         path = os.path.join(args.out_dir, sub["name"] + ".json")
         gt.dump_subset(sub, path)
         print(f"{path}: n={sub['n']} labels={sub['label_hist']}")

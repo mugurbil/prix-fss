@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-LaTeX table bodies for the merged GLUE results (merge_glue_shards.py output; audit 2027 study 2).
+"""LaTeX table bodies for the merged GLUE results (merge_glue_shards.py output; audit 2027 study 2).
 
   render(results, allow_insecure_prg=False, variants=None, label_map=None) -> str
       one row per (task, preset): n, accuracy [Wilson 95% CI], agreement [CI], exact McNemar p,
@@ -33,10 +32,23 @@ if HERE not in sys.path:
 
 import provenance  # noqa: E402
 
-TASK_LABELS = {"bert_tiny_sst2": "SST-2 (tiny)", "bert_base_sst2": "SST-2", "bert_base_mrpc": "MRPC",
-               "bert_base_mnli": "MNLI-m", "vit_b16": "ViT-B/16"}
-VARIANT_LABELS = {"default": "PriX default", "sigma": "SIGMA", "sigma_ext": "SIGMA (ext.\\ LN)", "wave_det": "Wave",
-                  "curl": "Curl", "shaft": "SHAFT", "poly": "Poly", "crypten": "CrypTen"}
+TASK_LABELS = {
+    "bert_tiny_sst2": "SST-2 (tiny)",
+    "bert_base_sst2": "SST-2",
+    "bert_base_mrpc": "MRPC",
+    "bert_base_mnli": "MNLI-m",
+    "vit_b16": "ViT-B/16",
+}
+VARIANT_LABELS = {
+    "default": "PriX default",
+    "sigma": "SIGMA",
+    "sigma_ext": "SIGMA (ext.\\ LN)",
+    "wave_det": "Wave",
+    "curl": "Curl",
+    "shaft": "SHAFT",
+    "poly": "Poly",
+    "crypten": "CrypTen",
+}
 
 
 def _load(results):
@@ -58,16 +70,27 @@ def _envs(doc, variants=None):
 
 def check_provenance(doc, table, allow_insecure_prg=False, variants=None):
     """Row key = preset (a preset's resolved config does not depend on the task)."""
-    entries = [(v.split("#")[0], r.get("_env") or {}) for _, v, r in _envs(doc, variants)]
-    return provenance.assert_consistent(entries, table, allow_insecure_prg=allow_insecure_prg)
+    entries = [
+        (v.split("#")[0], r.get("_env") or {})
+        for _, v, r in _envs(doc, variants)
+    ]
+    return provenance.assert_consistent(
+        entries, table, allow_insecure_prg=allow_insecure_prg
+    )
 
 
 def _pct(x):
-    return "--" if x is None or (isinstance(x, float) and math.isnan(x)) else f"{100 * x:.1f}"
+    return (
+        "--"
+        if x is None or (isinstance(x, float) and math.isnan(x))
+        else f"{100 * x:.1f}"
+    )
 
 
 def _ci(ci):
-    if not ci or any(c is None or (isinstance(c, float) and math.isnan(c)) for c in ci):
+    if not ci or any(
+        c is None or (isinstance(c, float) and math.isnan(c)) for c in ci
+    ):
         return ""
     return f" {{\\scriptsize[{100 * ci[0]:.1f}, {100 * ci[1]:.1f}]}}"
 
@@ -84,7 +107,7 @@ def _sci(x):
     if x == 0:
         return "0"
     e = int(math.floor(math.log10(abs(x))))
-    return f"${x / 10 ** e:.1f}\\times10^{{{e}}}$"
+    return f"${x / 10**e:.1f}\\times10^{{{e}}}$"
 
 
 def final_nmae(r):
@@ -94,34 +117,58 @@ def final_nmae(r):
     return None
 
 
-def render(results, allow_insecure_prg=False, variants=None, label_map=None, task_labels=None):
+def render(
+    results,
+    allow_insecure_prg=False,
+    variants=None,
+    label_map=None,
+    task_labels=None,
+):
     """LaTeX table body (rows end with \\\\; no tabular environment)."""
     doc = _load(results)
-    check_provenance(doc, "glue", allow_insecure_prg=allow_insecure_prg, variants=variants)
+    check_provenance(
+        doc, "glue", allow_insecure_prg=allow_insecure_prg, variants=variants
+    )
     vl = {**VARIANT_LABELS, **(label_map or {})}
     tl = {**TASK_LABELS, **(task_labels or {})}
     lines = []
-    for tag in sorted(doc.get("runs", {}), key=lambda t: (list(TASK_LABELS).index(doc["runs"][t]["model"])
-                                                          if doc["runs"][t]["model"] in TASK_LABELS else 99, t)):
+    for tag in sorted(
+        doc.get("runs", {}),
+        key=lambda t: (
+            list(TASK_LABELS).index(doc["runs"][t]["model"])
+            if doc["runs"][t]["model"] in TASK_LABELS
+            else 99,
+            t,
+        ),
+    ):
         e = doc["runs"][tag]
         task = tl.get(e["model"], e["model"])
         n = e.get("n_samples")
-        sub = "" if e.get("sample_tag") == "full" else f" ({e.get('sample_tag')})"
+        sub = (
+            "" if e.get("sample_tag") == "full" else f" ({e.get('sample_tag')})"
+        )
         pt = e.get("plaintext") or {}
         if e.get("kind") != "vit":
-            lines.append(f"{task}{sub} & FP32 plaintext & {n} & {_pct(pt.get('acc'))}{_ci(pt.get('acc_ci95'))} & 100.0 & -- & -- \\\\")
-        order = [v for v in (variants or list(e["variants"])) if v in e["variants"]]
+            lines.append(
+                f"{task}{sub} & FP32 plaintext & {n} & {_pct(pt.get('acc'))}{_ci(pt.get('acc_ci95'))} & 100.0 & -- & -- \\\\"
+            )
+        order = [
+            v for v in (variants or list(e["variants"])) if v in e["variants"]
+        ]
         for v in order:
             r = e["variants"][v]
             if "error" in r:
-                lines.append(f"{task}{sub} & {vl.get(v, v)} & {n} & \\multicolumn{{4}}{{c}}{{error}} \\\\")
+                lines.append(
+                    f"{task}{sub} & {vl.get(v, v)} & {n} & \\multicolumn{{4}}{{c}}{{error}} \\\\"
+                )
                 continue
             acc = r.get("task_acc")
             lines.append(
                 f"{task}{sub} & {vl.get(v.split('#')[0], v)} & {r.get('n_samples', n)} & "
                 f"{_pct(acc)}{_ci(r.get('task_acc_ci95')) if acc is not None else ''} & "
                 f"{_pct(r.get('agreement'))}{_ci(r.get('agreement_ci95'))} & {_p(r.get('mcnemar_p'))} & "
-                f"{_sci(final_nmae(r))} \\\\")
+                f"{_sci(final_nmae(r))} \\\\"
+            )
         lines.append("\\midrule")
     if lines and lines[-1] == "\\midrule":
         lines.pop()
@@ -132,20 +179,43 @@ def layer_drift(results, variants=None, allow_insecure_prg=True):
     """{tag: {variant: {"layer_nmae_all", "layer_bias_all", "layer_mae_all", "layer_cls_mae", "layer_cls_nmae"}}}."""
     doc = _load(results)
     if not allow_insecure_prg:
-        check_provenance(doc, "glue_layer_drift", allow_insecure_prg=False, variants=variants)
+        check_provenance(
+            doc, "glue_layer_drift", allow_insecure_prg=False, variants=variants
+        )
     out = {}
     for tag, v, r in _envs(doc, variants):
         if not r.get("layer_nmae_all"):
             continue
-        out.setdefault(tag, {})[v] = {k: r.get(k) for k in ("layer_nmae_all", "layer_bias_all", "layer_mae_all",
-                                                            "layer_cls_mae", "layer_cls_nmae", "layer_nonfinite_frac")}
+        out.setdefault(tag, {})[v] = {
+            k: r.get(k)
+            for k in (
+                "layer_nmae_all",
+                "layer_bias_all",
+                "layer_mae_all",
+                "layer_cls_mae",
+                "layer_cls_nmae",
+                "layer_nonfinite_frac",
+            )
+        }
     return out
 
 
-def render_layer_drift(results, layers=None, allow_insecure_prg=False, variants=None, label_map=None, show_bias=True):
+def render_layer_drift(
+    results,
+    layers=None,
+    allow_insecure_prg=False,
+    variants=None,
+    label_map=None,
+    show_bias=True,
+):
     """LaTeX body: per (task, preset) the NMAE (and signed mean error) after the selected layers."""
     doc = _load(results)
-    check_provenance(doc, "glue_layer_drift", allow_insecure_prg=allow_insecure_prg, variants=variants)
+    check_provenance(
+        doc,
+        "glue_layer_drift",
+        allow_insecure_prg=allow_insecure_prg,
+        variants=variants,
+    )
     vl = {**VARIANT_LABELS, **(label_map or {})}
     drift = layer_drift(doc, variants)
     lines = []
@@ -161,7 +231,11 @@ def render_layer_drift(results, layers=None, allow_insecure_prg=False, variants=
                 if show_bias and d.get("layer_bias_all"):
                     c += f" ({_sci(d['layer_bias_all'][li - 1])})"
                 cells.append(c)
-            lines.append(f"{task} & {vl.get(v.split('#')[0], v)} & " + " & ".join(cells) + " \\\\")
+            lines.append(
+                f"{task} & {vl.get(v.split('#')[0], v)} & "
+                + " & ".join(cells)
+                + " \\\\"
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -175,4 +249,8 @@ if __name__ == "__main__":
     a = ap.parse_args()
     print(render(a.results, allow_insecure_prg=a.allow_insecure_prg))
     if a.drift:
-        print(render_layer_drift(a.results, allow_insecure_prg=a.allow_insecure_prg))
+        print(
+            render_layer_drift(
+                a.results, allow_insecure_prg=a.allow_insecure_prg
+            )
+        )

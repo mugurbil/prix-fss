@@ -15,8 +15,8 @@ import prix
 
 
 def _profiled():
-    import prix.profiling
     from prix.communicator.communicator import Communicator
+    import prix.profiling
     from prix.provider import get_default_provider
 
     cls = type(get_default_provider())
@@ -29,8 +29,19 @@ def _profiled():
     parties = prof.gather()
     after = {n: cls.__dict__.get(n) for n in dir(cls)}
     return dict(
-        parties=[(p.rank, p.backend, p.total_ms, p.comm_ms, p.preproc_ms, p.local_ms, p.rounds, p.mbytes)
-                 for p in parties],
+        parties=[
+            (
+                p.rank,
+                p.backend,
+                p.total_ms,
+                p.comm_ms,
+                p.preproc_ms,
+                p.local_ms,
+                p.rounds,
+                p.mbytes,
+            )
+            for p in parties
+        ],
         restored=before == after,
         verbose=Communicator.is_verbose(),
         sync=Communicator.sync_before_timing,
@@ -50,7 +61,9 @@ class TestProfiling(unittest.TestCase):
             self.assertGreater(total, 0)
             self.assertGreater(pre, 0)  # matmul triple + comparison randomness
             self.assertGreaterEqual(comm, 0)
-            self.assertLessEqual(comm + pre, total * 1.01 + 1.0)  # fixed-point gather rounding
+            self.assertLessEqual(
+                comm + pre, total * 1.01 + 1.0
+            )  # fixed-point gather rounding
             self.assertGreater(rounds, 0)
             self.assertGreater(mb, 0)
         self.assertEqual(r["y"].shape, (8, 16))

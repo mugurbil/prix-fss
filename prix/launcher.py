@@ -66,8 +66,7 @@ def _openmp_fork_unsafe():
 
 
 def _resolve_start_method(start_method):
-    """
-    Picks the multiprocessing start method for MPC parties.
+    """Picks the multiprocessing start method for MPC parties.
 
     'auto' (default) uses 'fork' (fast; works with functions defined in notebooks and
     interactive sessions) unless this process has already initialized JAX or runs other OS
@@ -79,7 +78,9 @@ def _resolve_start_method(start_method):
     """
     method = start_method or os.environ.get("PRIX_START_METHOD", "auto")
     if method not in _START_METHODS:
-        raise ValueError(f"start_method must be one of {_START_METHODS}, got {method!r}")
+        raise ValueError(
+            f"start_method must be one of {_START_METHODS}, got {method!r}"
+        )
     if method == "auto":
         if (
             "fork" in multiprocessing.get_all_start_methods()
@@ -151,11 +152,13 @@ def _num_local_tpu_chips():
     accel = glob.glob("/dev/accel[0-9]*")  # TPU v2-v5e
     if accel:
         return len(accel)
-    return len([p for p in glob.glob("/dev/vfio/*") if os.path.basename(p).isdigit()])  # v5p, v6e
+    return len(
+        [p for p in glob.glob("/dev/vfio/*") if os.path.basename(p).isdigit()]
+    )  # v5p, v6e
 
 
 def _tpu_chip_env(chip, port):
-    """libtpu environment that gives a standalone process exclusive use of one local chip."""
+    """Libtpu environment that gives a standalone process exclusive use of one local chip."""
     return {
         "JAX_PLATFORMS": "tpu,cpu",  # TPU is the default; the CPU backend stays available
         "TPU_VISIBLE_CHIPS": str(chip),
@@ -169,12 +172,13 @@ def _tpu_chip_env(chip, port):
 
 
 _CPU_ENV = {"JAX_PLATFORMS": "cpu"}
-_PLACEMENT_WARNED = set()  # (chips, parties) combinations already reported in this process
+_PLACEMENT_WARNED = (
+    set()
+)  # (chips, parties) combinations already reported in this process
 
 
 def _plan_devices(device, world_size):
-    """
-    Resolves the launcher's `device` argument into per-party (device, env) pairs plus the env
+    """Resolves the launcher's `device` argument into per-party (device, env) pairs plus the env
     for helper processes (TTP / evaluators). Returns None to keep the legacy behaviour (no
     environment changes; every child uses the default JAX backend).
 
@@ -187,18 +191,30 @@ def _plan_devices(device, world_size):
     """
     if isinstance(device, (list, tuple)):
         if len(device) != world_size:
-            raise ValueError(f"device list has {len(device)} entries for world_size={world_size}")
+            raise ValueError(
+                f"device list has {len(device)} entries for world_size={world_size}"
+            )
         specs = [str(d).lower() for d in device]
     elif device is None or str(device).lower() == "tpu":
         n_chips = _num_local_tpu_chips()
         if n_chips == 0:
             if device is not None:
-                raise RuntimeError("device='tpu' but no local TPU chips were found (set PRIX_TPU_CHIPS to override)")
+                raise RuntimeError(
+                    "device='tpu' but no local TPU chips were found (set PRIX_TPU_CHIPS to override)"
+                )
             return None
-        if device is None and os.environ.get("JAX_PLATFORMS", "").lower() == "cpu":
+        if (
+            device is None
+            and os.environ.get("JAX_PLATFORMS", "").lower() == "cpu"
+        ):
             return None
-        specs = [f"tpu:{r}" if r < n_chips else "cpu" for r in range(world_size)]
-        if n_chips < world_size and (n_chips, world_size) not in _PLACEMENT_WARNED:
+        specs = [
+            f"tpu:{r}" if r < n_chips else "cpu" for r in range(world_size)
+        ]
+        if (
+            n_chips < world_size
+            and (n_chips, world_size) not in _PLACEMENT_WARNED
+        ):
             _PLACEMENT_WARNED.add((n_chips, world_size))
             logging.warning(
                 f"PriX: {n_chips} TPU chip(s) for {world_size} parties; parties "
@@ -218,14 +234,22 @@ def _plan_devices(device, world_size):
             used.add(chip)
             s = f"tpu:{chip}"
         if s.startswith("tpu:"):
-            plan.append(("tpu:0", _tpu_chip_env(int(s.split(":", 1)[1]), next(ports))))
+            plan.append(
+                ("tpu:0", _tpu_chip_env(int(s.split(":", 1)[1]), next(ports)))
+            )
         elif s == "cpu":
             plan.append(("cpu", dict(_CPU_ENV)))
         else:
-            raise ValueError(f"per-party device must be 'tpu', 'tpu:<chip>' or 'cpu', got {s!r}")
-    chips = [e["TPU_VISIBLE_CHIPS"] for _, e in plan if "TPU_VISIBLE_CHIPS" in e]
+            raise ValueError(
+                f"per-party device must be 'tpu', 'tpu:<chip>' or 'cpu', got {s!r}"
+            )
+    chips = [
+        e["TPU_VISIBLE_CHIPS"] for _, e in plan if "TPU_VISIBLE_CHIPS" in e
+    ]
     if len(chips) != len(set(chips)):
-        raise ValueError(f"two parties were assigned the same TPU chip: {specs}")
+        raise ValueError(
+            f"two parties were assigned the same TPU chip: {specs}"
+        )
     if chips and _jax_backend_initialized():
         import jax
 
@@ -269,9 +293,10 @@ def _pin_requested(pin_cores):
     return bool(pin_cores)
 
 
-def plan_cpu_sets(n_procs, pin_cores=None, cores_per_process=None, available=None):
-    """
-    Disjoint CPU sets for `n_procs` local processes, or None when pinning is off.
+def plan_cpu_sets(
+    n_procs, pin_cores=None, cores_per_process=None, available=None
+):
+    """Disjoint CPU sets for `n_procs` local processes, or None when pinning is off.
 
     `pin_cores` is True / False, None (read PRIX_PIN_CORES), or an explicit list with one CPU
     list per process. By default the CPUs this process may use are split evenly (rank order:
@@ -283,20 +308,30 @@ def plan_cpu_sets(n_procs, pin_cores=None, cores_per_process=None, available=Non
     if isinstance(pin_cores, (list, tuple)):
         sets = [sorted(int(c) for c in cs) for cs in pin_cores]
         if len(sets) < n_procs:
-            raise ValueError(f"pin_cores lists {len(sets)} CPU sets for {n_procs} processes")
+            raise ValueError(
+                f"pin_cores lists {len(sets)} CPU sets for {n_procs} processes"
+            )
         flat = [c for cs in sets[:n_procs] for c in cs]
         if len(flat) != len(set(flat)) or any(not cs for cs in sets[:n_procs]):
-            raise ValueError("pin_cores CPU sets must be non-empty and disjoint")
+            raise ValueError(
+                "pin_cores CPU sets must be non-empty and disjoint"
+            )
         return sets[:n_procs]
     if available is None:
         if not hasattr(os, "sched_getaffinity"):
-            raise RuntimeError("core pinning needs os.sched_setaffinity (Linux)")
+            raise RuntimeError(
+                "core pinning needs os.sched_setaffinity (Linux)"
+            )
         available = os.sched_getaffinity(0)
     cpus = sorted(available)
     if len(cpus) < n_procs:
-        raise ValueError(f"core pinning: {len(cpus)} CPUs available for {n_procs} processes")
+        raise ValueError(
+            f"core pinning: {len(cpus)} CPUs available for {n_procs} processes"
+        )
     per = len(cpus) // n_procs
-    cap = cores_per_process or int(os.environ.get("PRIX_PIN_CORES_PER_PROCESS", "0") or 0)
+    cap = cores_per_process or int(
+        os.environ.get("PRIX_PIN_CORES_PER_PROCESS", "0") or 0
+    )
     if cap:
         per = min(per, int(cap))
     return [cpus[i * per : (i + 1) * per] for i in range(n_procs)]
@@ -306,14 +341,22 @@ def _pinning_env(cpus):
     """Environment that sizes intra-op thread pools to a pinned CPU set."""
     n = str(len(cpus))
     flags = os.environ.get("XLA_FLAGS", "")
-    flags = " ".join(f for f in flags.split() if not f.startswith(("intra_op_parallelism_threads",
-                                                                   "--xla_cpu_multi_thread_eigen")))
+    flags = " ".join(
+        f
+        for f in flags.split()
+        if not f.startswith(
+            ("intra_op_parallelism_threads", "--xla_cpu_multi_thread_eigen")
+        )
+    )
     return {
         "PRIX_PINNED_CPUS": ",".join(str(c) for c in cpus),
         "PRIX_INTRA_OP_THREADS": n,
         # XLA's CPU client sizes its thread pool from the affinity mask; Eigen / OpenMP / BLAS
         # pools are capped explicitly.
-        "XLA_FLAGS": (flags + f" --xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads={n}").strip(),
+        "XLA_FLAGS": (
+            flags
+            + f" --xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads={n}"
+        ).strip(),
         "OMP_NUM_THREADS": n,
         "MKL_NUM_THREADS": n,
         "OPENBLAS_NUM_THREADS": n,
@@ -331,8 +374,7 @@ def _apply_pinning(cpus):
 
 
 def runtime_env():
-    """
-    Effective process placement of the calling process, for benchmark metadata:
+    """Effective process placement of the calling process, for benchmark metadata:
     pinned CPU set (from PRIX_PIN_CORES / `pin_cores=`), intra-op thread settings and the
     affinity mask actually in force.
     """
@@ -346,7 +388,9 @@ def runtime_env():
         "pinned_cpus": [int(c) for c in pinned.split(",")] if pinned else None,
         "affinity": affinity,
         "n_cpus": len(affinity) if affinity is not None else os.cpu_count(),
-        "intra_op_threads": int(os.environ["PRIX_INTRA_OP_THREADS"]) if os.environ.get("PRIX_INTRA_OP_THREADS") else None,
+        "intra_op_threads": int(os.environ["PRIX_INTRA_OP_THREADS"])
+        if os.environ.get("PRIX_INTRA_OP_THREADS")
+        else None,
         "XLA_FLAGS": os.environ.get("XLA_FLAGS", ""),
         "OMP_NUM_THREADS": os.environ.get("OMP_NUM_THREADS"),
         "transport": os.environ.get("PRIX_TRANSPORT", "tcp"),
@@ -370,7 +414,9 @@ def _forget_inherited_session():
     try:
         from prix.evaluator import EvaluatorClient
 
-        for attr in [a for a in vars(EvaluatorClient) if a.endswith("__instance")]:
+        for attr in [
+            a for a in vars(EvaluatorClient) if a.endswith("__instance")
+        ]:
             setattr(EvaluatorClient, attr, None)
     except Exception:  # noqa: BLE001
         pass
@@ -381,9 +427,25 @@ def _forget_inherited_session():
 _REPORTED_EXCEPTIONS = {
     e.__name__: e
     for e in (
-        ArithmeticError, AssertionError, AttributeError, FileExistsError, FileNotFoundError, ImportError, IndexError,
-        KeyError, LookupError, MemoryError, ModuleNotFoundError, NotImplementedError, OverflowError, PermissionError,
-        RuntimeError, TimeoutError, TypeError, ValueError, ZeroDivisionError,
+        ArithmeticError,
+        AssertionError,
+        AttributeError,
+        FileExistsError,
+        FileNotFoundError,
+        ImportError,
+        IndexError,
+        KeyError,
+        LookupError,
+        MemoryError,
+        ModuleNotFoundError,
+        NotImplementedError,
+        OverflowError,
+        PermissionError,
+        RuntimeError,
+        TimeoutError,
+        TypeError,
+        ValueError,
+        ZeroDivisionError,
     )
 }
 # A process that lost a peer fails with one of these, which is an effect rather than the cause.
@@ -422,7 +484,11 @@ class MultiProcessLauncher:
                 cfg_file = fn_args
             fn_args = run_process_fn
             run_process_fn = evaluator_size
-            evaluator_size = getattr(fn_args, "evaluator_size", 0) if fn_args is not None else 0
+            evaluator_size = (
+                getattr(fn_args, "evaluator_size", 0)
+                if fn_args is not None
+                else 0
+            )
 
         if mode is not None and cfg_file is None:
             cfg_file = mode
@@ -431,7 +497,9 @@ class MultiProcessLauncher:
         # (otherwise e.g. run(..., mode="fission") would leave later runs in fission mode).
         caller_config = None
         if cfg_file is not None:
-            caller_config = copy.deepcopy(object.__getattribute__(cfg, "config"))
+            caller_config = copy.deepcopy(
+                object.__getattribute__(cfg, "config")
+            )
             cfg.load_config(cfg_file)
 
         # Refuse in the caller's process, so the error names the cause (not a dead party process).
@@ -444,16 +512,23 @@ class MultiProcessLauncher:
                 cfg.set_config(caller_config)
             raise
 
-        if evaluator_size == 0 and getattr(cfg.encoder, "truncation", None) == "fission":
+        if (
+            evaluator_size == 0
+            and getattr(cfg.encoder, "truncation", None) == "fission"
+        ):
             evaluator_size = 1
 
         os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
         self.start_method = _resolve_start_method(start_method)
         ctx = multiprocessing.get_context(self.start_method)
         cfg_snapshot = _config_snapshot()
-        if dealer is not None:  # offline dealer (prix.dealer.Job) in the TTP slot
+        if (
+            dealer is not None
+        ):  # offline dealer (prix.dealer.Job) in the TTP slot
             if caller_config is None:
-                caller_config = copy.deepcopy(object.__getattribute__(cfg, "config"))
+                caller_config = copy.deepcopy(
+                    object.__getattribute__(cfg, "config")
+                )
             cfg.mpc.dealer = True
             cfg_snapshot = _config_snapshot()
         # A TTP process only when the parties will connect to one: provider TTP without an offline
@@ -462,7 +537,9 @@ class MultiProcessLauncher:
         from prix import provider as _prov
 
         init_ttp = (
-            str(cfg.mpc.provider).strip().upper() == "TTP" and not _prov.dealer_mode() and int(world_size) > 1
+            str(cfg.mpc.provider).strip().upper() == "TTP"
+            and not _prov.dealer_mode()
+            and int(world_size) > 1
         ) or dealer is not None
         if caller_config is not None:
             # Children receive cfg_snapshot explicitly, so the caller's config can be restored now.
@@ -476,7 +553,9 @@ class MultiProcessLauncher:
         total_ranks = world_size + ttp_count + evaluator_size
         # Disjoint CPU sets per process (rank order), or None when pinning is off.
         self.cpu_sets = plan_cpu_sets(total_ranks, pin_cores)
-        cpu_of = (lambda r: self.cpu_sets[r]) if self.cpu_sets else (lambda r: None)
+        cpu_of = (
+            (lambda r: self.cpu_sets[r]) if self.cpu_sets else (lambda r: None)
+        )
 
         mailbox = [ctx.Queue() for _ in range(total_ranks)]
         barrier = ctx.Barrier(world_size)
@@ -488,7 +567,9 @@ class MultiProcessLauncher:
         self.return_value = None
         transport = transport or os.environ.get("PRIX_TRANSPORT", "tcp")
         if transport not in ("shm", "tcp"):
-            raise ValueError(f"transport must be 'shm' or 'tcp', got {transport!r}")
+            raise ValueError(
+                f"transport must be 'shm' or 'tcp', got {transport!r}"
+            )
         self.transport = transport
         comm_kwargs = {}
         if transport == "tcp":
@@ -502,7 +583,9 @@ class MultiProcessLauncher:
             }
         if world_size == 2 and transport == "shm":
             shm_elems = InProcessCommunicator.SHM_SLOT_ELEMS
-            shm_buffers = [ctx.RawArray(ctypes.c_int64, 4 * shm_elems) for _ in range(2)]
+            shm_buffers = [
+                ctx.RawArray(ctypes.c_int64, 4 * shm_elems) for _ in range(2)
+            ]
             peer_pipes = list(ctx.Pipe(duplex=True))
         else:
             shm_buffers = peer_pipes = None
@@ -540,7 +623,11 @@ class MultiProcessLauncher:
             proc_device = (
                 planned_device
                 if planned_device is not None
-                else (getattr(new_args, "device", None) if new_args is not None else None)
+                else (
+                    getattr(new_args, "device", None)
+                    if new_args is not None
+                    else None
+                )
             )
             new_args = pack(new_args) if new_args is not None else None
             process_name = f"process {rank}"
@@ -560,7 +647,11 @@ class MultiProcessLauncher:
                     self._result_send if rank == 0 else None,
                     shared,
                 ),
-                kwargs={"proc_env": proc_env, "cpus": cpu_of(rank), "error_pipe": error_pipe(process_name)},
+                kwargs={
+                    "proc_env": proc_env,
+                    "cpus": cpu_of(rank),
+                    "error_pipe": error_pipe(process_name),
+                },
             )
             self.processes.append(process)
 
@@ -582,7 +673,11 @@ class MultiProcessLauncher:
                     None,
                     shared,
                 ),
-                kwargs={"proc_env": helper_env, "cpus": cpu_of(ttp_rank), "error_pipe": error_pipe("TTP")},
+                kwargs={
+                    "proc_env": helper_env,
+                    "cpus": cpu_of(ttp_rank),
+                    "error_pipe": error_pipe("TTP"),
+                },
             )
 
         for i in range(evaluator_size):
@@ -604,7 +699,11 @@ class MultiProcessLauncher:
                     None,
                     shared,
                 ),
-                kwargs={"proc_env": helper_env, "cpus": cpu_of(evaluator_rank), "error_pipe": error_pipe(process_name)},
+                kwargs={
+                    "proc_env": helper_env,
+                    "cpus": cpu_of(evaluator_rank),
+                    "error_pipe": error_pipe(process_name),
+                },
             )
             self.eval_processes.append(process)
 
@@ -616,10 +715,15 @@ class MultiProcessLauncher:
         except Exception as e:
             if error_pipe is not None:
                 try:
-                    error_pipe.send((
-                        time.monotonic(), type(e).__name__, str(e), isinstance(e, _TRANSPORT_FAILURES),
-                        traceback.format_exc(),
-                    ))
+                    error_pipe.send(
+                        (
+                            time.monotonic(),
+                            type(e).__name__,
+                            str(e),
+                            isinstance(e, _TRANSPORT_FAILURES),
+                            traceback.format_exc(),
+                        )
+                    )
                 except Exception:  # noqa: BLE001  (the exit code and stderr still report the failure)
                     pass
             raise
@@ -677,7 +781,11 @@ class MultiProcessLauncher:
         try:
             if fn_args is None:
                 ret = run_process_fn()
-            elif isinstance(fn_args, tuple) and len(fn_args) == 2 and fn_args[0] == "__prix_call_args__":
+            elif (
+                isinstance(fn_args, tuple)
+                and len(fn_args) == 2
+                and fn_args[0] == "__prix_call_args__"
+            ):
                 call_args, call_kwargs = fn_args[1]
                 ret = run_process_fn(*call_args, **call_kwargs)
             else:
@@ -686,7 +794,9 @@ class MultiProcessLauncher:
                 try:
                     result_queue.send(_to_host_return_value(ret))
                 except Exception as e:  # noqa: BLE001
-                    logging.warning(f"PriX: could not send rank 0's return value to the caller: {e}")
+                    logging.warning(
+                        f"PriX: could not send rank 0's return value to the caller: {e}"
+                    )
                     result_queue.send(None)
                 finally:
                     result_queue.close()
@@ -715,7 +825,8 @@ class MultiProcessLauncher:
         """The exception describing a failed run: the earliest reported error that isn't a lost
         connection, since those follow from another process failing. A process always reports
         before it exits, so the report of whatever caused this failure has already been sent.
-        `fallback` (the exit code message) is used if no process reported, e.g. it was killed."""
+        `fallback` (the exit code message) is used if no process reported, e.g. it was killed.
+        """
         reports = []
         for name, (recv, _) in self._error_pipes.items():
             try:
@@ -725,7 +836,9 @@ class MultiProcessLauncher:
                 pass
         if not reports:
             return RuntimeError(fallback)
-        name, _, type_name, message, _, trace = min(reports, key=lambda r: (r[4], r[1]))
+        name, _, type_name, message, _, trace = min(
+            reports, key=lambda r: (r[4], r[1])
+        )
         exc_type = _REPORTED_EXCEPTIONS.get(type_name)
         if exc_type is None:
             error = RuntimeError(f"{name} failed with {type_name}: {message}")
@@ -739,32 +852,49 @@ class MultiProcessLauncher:
         immediately (so a crashed peer can never leave the others blocked forever) and the
         original exception is raised here, with its traceback as the cause. Exception types
         outside `_REPORTED_EXCEPTIONS`, and processes that die without reporting, raise
-        RuntimeError."""
+        RuntimeError.
+        """
         deadline = None if timeout is None else time.monotonic() + timeout
         pending = list(self.processes)
-        helpers = [p for p in [self.ttp_process] + self.eval_processes if p is not None]
+        helpers = [
+            p for p in [self.ttp_process] + self.eval_processes if p is not None
+        ]
         while pending:
-            remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
-            waitables = [p.sentinel for p in pending] + [h.sentinel for h in helpers if h.is_alive()]
+            remaining = (
+                None
+                if deadline is None
+                else max(0.0, deadline - time.monotonic())
+            )
+            waitables = [p.sentinel for p in pending] + [
+                h.sentinel for h in helpers if h.is_alive()
+            ]
             if not self._result_received:
                 waitables.append(self._result_recv)
-            ready = multiprocessing.connection.wait(waitables, timeout=remaining)
+            ready = multiprocessing.connection.wait(
+                waitables, timeout=remaining
+            )
             if not ready:
                 self.terminate()
-                raise TimeoutError(f"MPC parties did not finish within {timeout}s")
+                raise TimeoutError(
+                    f"MPC parties did not finish within {timeout}s"
+                )
             if self._result_recv in ready:
                 self._receive_result()
             for helper in [h for h in helpers if h.sentinel in ready]:
                 helper.join()
                 if helper.exitcode not in (0, None):
                     self.terminate()
-                    raise self._failure(f"{helper.name} exited with non-zero exit code {helper.exitcode}")
+                    raise self._failure(
+                        f"{helper.name} exited with non-zero exit code {helper.exitcode}"
+                    )
             for process in [p for p in pending if p.sentinel in ready]:
                 process.join()
                 pending.remove(process)
                 if process.exitcode != 0:
                     self.terminate()
-                    raise self._failure(f"{process.name} exited with non-zero exit code {process.exitcode}")
+                    raise self._failure(
+                        f"{process.name} exited with non-zero exit code {process.exitcode}"
+                    )
         if self.ttp_process is not None:
             self.ttp_process.join(timeout=2.0)
         for process in self.eval_processes:
@@ -808,8 +938,7 @@ def run(
     pin_cores=None,
     **kwargs,
 ):
-    """
-    Runs `fn(*args, **kwargs)` across `world_size` MPC parties and returns rank 0's result.
+    """Runs `fn(*args, **kwargs)` across `world_size` MPC parties and returns rank 0's result.
 
     `network` emulates a network between the local processes (TCP transport): "lan" (0.1 ms
     one-way, 10 Gbit/s), "wan" (20 ms one-way, 100 Mbit/s), or (latency_ms, bandwidth_mbps).
@@ -832,7 +961,9 @@ def run(
     `device="cpu"` forces CPU; a per-party list such as `["tpu:0", "cpu"]` is explicit. See
     `_plan_devices`. TPU runs must start before any JAX code touches the TPU in this process.
     """
-    fn_args = ("__prix_call_args__", (args, kwargs)) if (args or kwargs) else None
+    fn_args = (
+        ("__prix_call_args__", (args, kwargs)) if (args or kwargs) else None
+    )
     launcher = MultiProcessLauncher(
         world_size=world_size,
         evaluator_size=evaluator_size,
@@ -851,7 +982,9 @@ def run(
 
     env = network_env(network)
     if env and (transport or os.environ.get("PRIX_TRANSPORT", "tcp")) != "tcp":
-        raise ValueError("network emulation needs the TCP transport (transport='tcp')")
+        raise ValueError(
+            "network emulation needs the TCP transport (transport='tcp')"
+        )
     saved = {k: os.environ.get(k) for k in env}
     os.environ.update(env)  # inherited by the party processes at start
     try:
@@ -875,13 +1008,12 @@ def run_multiprocess(
     transport=None,
     tls=None,
 ):
-    """
-    CrypTen-compatible decorator to run a function across `world_size` MPC parties:
+    """CrypTen-compatible decorator to run a function across `world_size` MPC parties:
 
-        @prix.mpc.run_multiprocess(world_size=2, mode="shaft")
-        def demo():
-            x = prix.cryptensor([1.0, 2.0, 3.0])
-            return (x * 2).get_plain_text()
+    @prix.mpc.run_multiprocess(world_size=2, mode="shaft")
+    def demo():
+        x = prix.cryptensor([1.0, 2.0, 3.0])
+        return (x * 2).get_plain_text()
     """
     # Support bare `@prix.mpc.run_multiprocess` without parentheses
     if callable(world_size):
@@ -936,7 +1068,8 @@ class MultiThreadLauncher:
             return
         self.threads = [
             threading.Thread(
-                target=self._run, args=(run_process_fn, rank, world_size, fn_args)
+                target=self._run,
+                args=(run_process_fn, rank, world_size, fn_args),
             )
             for rank in range(world_size)
         ]

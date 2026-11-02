@@ -23,7 +23,9 @@ def _ref_matmul(a, b):
     import numpy as np
 
     out = np.matmul(np.asarray(a).astype(object), np.asarray(b).astype(object))
-    wrap = np.vectorize(lambda v: ((int(v) + 2**63) % 2**64) - 2**63, otypes=[object])
+    wrap = np.vectorize(
+        lambda v: ((int(v) + 2**63) % 2**64) - 2**63, otypes=[object]
+    )
     return wrap(out).astype(np.int64)
 
 
@@ -57,17 +59,20 @@ def _run_checks():
 
     # Shrink the limits so small matrices exercise the chunking path. disable_jit makes the
     # patched module constants visible on every call (no stale traced constants).
-    with mock.patch.object(provider, "_MATMUL_IMPL", "f64"), \
-            mock.patch.object(provider, "_MATMUL_MAX_K_22", 4), \
-            mock.patch.object(provider, "_MATMUL_MAX_K_16", 16), jax.disable_jit():
+    with (
+        mock.patch.object(provider, "_MATMUL_IMPL", "f64"),
+        mock.patch.object(provider, "_MATMUL_MAX_K_22", 4),
+        mock.patch.object(provider, "_MATMUL_MAX_K_16", 16),
+        jax.disable_jit(),
+    ):
         for sa, sb in [
-            ((3, 64), (64, 5)),        # 4 full 16-bit chunks
-            ((3, 70), (70, 5)),        # remainder 6 -> 16-bit limbs
-            ((3, 66), (66, 5)),        # remainder 2 -> 22-bit limbs
-            ((2, 3, 40), (40, 5)),     # batched lhs
+            ((3, 64), (64, 5)),  # 4 full 16-bit chunks
+            ((3, 70), (70, 5)),  # remainder 6 -> 16-bit limbs
+            ((3, 66), (66, 5)),  # remainder 2 -> 22-bit limbs
+            ((2, 3, 40), (40, 5)),  # batched lhs
             ((2, 3, 40), (2, 40, 5)),  # batched lhs and rhs
-            ((40,), (40, 5)),          # 1-D lhs
-            ((3, 40), (40,)),          # 1-D rhs
+            ((40,), (40, 5)),  # 1-D lhs
+            ((3, 40), (40,)),  # 1-D rhs
         ]:
             check(sa, sb, "chunked")
 
@@ -78,39 +83,84 @@ def _run_checks():
             check((3, 70), (70, 5), "chunk-split")
             ks = [c.args[0].shape[-1] for c in spy.call_args_list]
             if ks != [16, 16, 16, 16, 6]:
-                failures.append(f"chunk-split: expected chunks [16,16,16,16,6], got {ks}")
+                failures.append(
+                    f"chunk-split: expected chunks [16,16,16,16,6], got {ks}"
+                )
 
     # int8-limb path (default on TPU), forced on here so it runs on CPU too.
     with mock.patch.object(provider, "_MATMUL_IMPL", "int8"), jax.disable_jit():
         if not provider._use_int8_matmul():
-            failures.append("int8: _use_int8_matmul() is False with _MATMUL_IMPL='int8'")
+            failures.append(
+                "int8: _use_int8_matmul() is False with _MATMUL_IMPL='int8'"
+            )
         for k in (1, 7, 128, 513):
             check((3, k), (k, 4), "int8")
-        for sa, sb in [((2, 3, 40), (40, 5)), ((2, 3, 40), (2, 40, 5)), ((40,), (40, 5)), ((3, 40), (40,))]:
+        for sa, sb in [
+            ((2, 3, 40), (40, 5)),
+            ((2, 3, 40), (2, 40, 5)),
+            ((40,), (40, 5)),
+            ((3, 40), (40,)),
+        ]:
             check(sa, sb, "int8-shapes")
 
         # Digit decomposition round-trips, including the all-(-128)-digits worst case.
-        edge = np.array([0, 1, -1, lo, hi, 0x7F7F7F7F7F7F7F7F, -0x7F7F7F7F7F7F7F80, 0x80, 0xFF], dtype=np.int64)
+        edge = np.array(
+            [
+                0,
+                1,
+                -1,
+                lo,
+                hi,
+                0x7F7F7F7F7F7F7F7F,
+                -0x7F7F7F7F7F7F7F80,
+                0x80,
+                0xFF,
+            ],
+            dtype=np.int64,
+        )
         for x in (edge, rand((1000,))):
             digits = provider._int8_digits(jnp.asarray(x))
-            back = sum(np.asarray(d).astype(object) * (256**i) for i, d in enumerate(digits))
-            wrap = np.vectorize(lambda v: ((int(v) + 2**63) % 2**64) - 2**63, otypes=[object])
+            back = sum(
+                np.asarray(d).astype(object) * (256**i)
+                for i, d in enumerate(digits)
+            )
+            wrap = np.vectorize(
+                lambda v: ((int(v) + 2**63) % 2**64) - 2**63, otypes=[object]
+            )
             if not np.array_equal(wrap(back).astype(np.int64), x):
-                failures.append("int8-digits: decomposition does not round-trip")
+                failures.append(
+                    "int8-digits: decomposition does not round-trip"
+                )
 
         # Worst-case int32 accumulation at the real chunk limit: every digit is -128.
         k = provider._MATMUL_MAX_K_INT8
         worst = np.full((2, k), 0x7F7F7F7F7F7F7F80, dtype=np.int64)
-        if any(int(np.asarray(d).min()) != -128 or int(np.asarray(d).max()) != -128
-               for d in provider._int8_digits(jnp.asarray(worst[:, :1]))):
-            failures.append("int8-worst: test constant does not have all digits -128")
-        got = np.asarray(provider._int64_matmul(jnp.asarray(worst), jnp.asarray(worst.T.copy())))
+        if any(
+            int(np.asarray(d).min()) != -128 or int(np.asarray(d).max()) != -128
+            for d in provider._int8_digits(jnp.asarray(worst[:, :1]))
+        ):
+            failures.append(
+                "int8-worst: test constant does not have all digits -128"
+            )
+        got = np.asarray(
+            provider._int64_matmul(
+                jnp.asarray(worst), jnp.asarray(worst.T.copy())
+            )
+        )
         if not np.array_equal(got, _ref_matmul(worst, worst.T)):
             failures.append(f"int8-worst: mismatch at K={k}")
 
-    with mock.patch.object(provider, "_MATMUL_IMPL", "int8"), \
-            mock.patch.object(provider, "_MATMUL_MAX_K_INT8", 16), jax.disable_jit():
-        for sa, sb in [((3, 70), (70, 5)), ((2, 3, 40), (2, 40, 5)), ((40,), (40, 5)), ((3, 40), (40,))]:
+    with (
+        mock.patch.object(provider, "_MATMUL_IMPL", "int8"),
+        mock.patch.object(provider, "_MATMUL_MAX_K_INT8", 16),
+        jax.disable_jit(),
+    ):
+        for sa, sb in [
+            ((3, 70), (70, 5)),
+            ((2, 3, 40), (2, 40, 5)),
+            ((40,), (40, 5)),
+            ((3, 40), (40,)),
+        ]:
             check(sa, sb, "int8-chunked")
         with mock.patch.object(
             provider, "_int64_matmul_int8", wraps=provider._int64_matmul_int8
@@ -118,7 +168,9 @@ def _run_checks():
             check((3, 70), (70, 5), "int8-chunk-split")
             ks = [c.args[0].shape[-1] for c in spy.call_args_list]
             if ks != [16, 16, 16, 16, 6]:
-                failures.append(f"int8-chunk-split: expected chunks [16,16,16,16,6], got {ks}")
+                failures.append(
+                    f"int8-chunk-split: expected chunks [16,16,16,16,6], got {ks}"
+                )
 
     failures += _conv_checks(provider, rand)
     return failures
@@ -128,7 +180,10 @@ def _ref_conv2d(x, w, stride, padding, dilation, groups):
     """Direct-loop NCHW/OIHW conv with exact wrap-around mod 2^64 (Python ints)."""
     import numpy as np
 
-    x = np.pad(np.asarray(x).astype(object), ((0, 0), (0, 0), (padding, padding), (padding, padding)))
+    x = np.pad(
+        np.asarray(x).astype(object),
+        ((0, 0), (0, 0), (padding, padding), (padding, padding)),
+    )
     w = np.asarray(w).astype(object)
     n, c, h, wd = x.shape
     o, ig, kh, kw = w.shape
@@ -140,13 +195,22 @@ def _ref_conv2d(x, w, stride, padding, dilation, groups):
         g = oc // og
         for y in range(oh):
             for z in range(ow):
-                patch = x[:, g * ig:(g + 1) * ig,
-                          y * stride:y * stride + dilation * (kh - 1) + 1:dilation,
-                          z * stride:z * stride + dilation * (kw - 1) + 1:dilation]
+                patch = x[
+                    :,
+                    g * ig : (g + 1) * ig,
+                    y * stride : y * stride
+                    + dilation * (kh - 1)
+                    + 1 : dilation,
+                    z * stride : z * stride
+                    + dilation * (kw - 1)
+                    + 1 : dilation,
+                ]
                 prod = (patch * w[oc]).reshape(n, -1)
                 for b in range(n):
                     out[b, oc, y, z] = sum(int(v) for v in prod[b])
-    wrap = np.vectorize(lambda v: ((int(v) + 2**63) % 2**64) - 2**63, otypes=[object])
+    wrap = np.vectorize(
+        lambda v: ((int(v) + 2**63) % 2**64) - 2**63, otypes=[object]
+    )
     return wrap(out).astype(np.int64)
 
 
@@ -165,49 +229,108 @@ def _conv_checks(provider, rand):
         ((1, 2, 8, 8), (2, 2, 3, 3), 1, 2, 2, 1),
     ]
     for impl in ("f64", "int8"):
-        with mock.patch.object(provider, "_MATMUL_IMPL", impl), jax.disable_jit():
+        with (
+            mock.patch.object(provider, "_MATMUL_IMPL", impl),
+            jax.disable_jit(),
+        ):
             for xs, ws, st, pd, dl, gr in cases:
                 x, w = rand(xs), rand(ws)
                 got = provider._eval_ring_op(
-                    "conv2d", jnp.asarray(x), jnp.asarray(w), stride=st, padding=pd, dilation=dl, groups=gr
+                    "conv2d",
+                    jnp.asarray(x),
+                    jnp.asarray(w),
+                    stride=st,
+                    padding=pd,
+                    dilation=dl,
+                    groups=gr,
                 )
-                if not np.array_equal(np.asarray(got), _ref_conv2d(x, w, st, pd, dl, gr)):
+                if not np.array_equal(
+                    np.asarray(got), _ref_conv2d(x, w, st, pd, dl, gr)
+                ):
                     failures.append(f"conv2d[{impl}]: mismatch for {xs} * {ws}")
             # conv1d == conv2d with a height-1 image.
             x, w = rand((2, 3, 9)), rand((4, 3, 3))
-            got = provider._eval_ring_op("conv1d", jnp.asarray(x), jnp.asarray(w), stride=2, padding=1)
-            ref = _ref_conv2d(np.pad(x, ((0, 0), (0, 0), (1, 1)))[:, :, None, :], w[:, :, None, :], 1, 0, 1, 1)
+            got = provider._eval_ring_op(
+                "conv1d", jnp.asarray(x), jnp.asarray(w), stride=2, padding=1
+            )
+            ref = _ref_conv2d(
+                np.pad(x, ((0, 0), (0, 0), (1, 1)))[:, :, None, :],
+                w[:, :, None, :],
+                1,
+                0,
+                1,
+                1,
+            )
             if not np.array_equal(np.asarray(got), ref[:, :, 0, ::2]):
                 failures.append(f"conv1d[{impl}]: mismatch")
 
     # Channel chunking, and grouped convs split into one ungrouped conv per group.
-    with mock.patch.object(provider, "_MATMUL_IMPL", "int8"), \
-            mock.patch.object(provider, "_MATMUL_MAX_K_INT8", 20), jax.disable_jit():
-        x, w = rand((1, 7, 5, 5)), rand((3, 7, 2, 2))  # K = 28 -> chunks of 5 channels
-        with mock.patch.object(provider, "_int64_conv_int8", wraps=provider._int64_conv_int8) as spy:
-            got = provider._eval_ring_op("conv2d", jnp.asarray(x), jnp.asarray(w))
+    with (
+        mock.patch.object(provider, "_MATMUL_IMPL", "int8"),
+        mock.patch.object(provider, "_MATMUL_MAX_K_INT8", 20),
+        jax.disable_jit(),
+    ):
+        x, w = (
+            rand((1, 7, 5, 5)),
+            rand((3, 7, 2, 2)),
+        )  # K = 28 -> chunks of 5 channels
+        with mock.patch.object(
+            provider, "_int64_conv_int8", wraps=provider._int64_conv_int8
+        ) as spy:
+            got = provider._eval_ring_op(
+                "conv2d", jnp.asarray(x), jnp.asarray(w)
+            )
             cs = [c.args[1].shape[1] for c in spy.call_args_list]
         if not np.array_equal(np.asarray(got), _ref_conv2d(x, w, 1, 0, 1, 1)):
             failures.append("conv2d-chunked: mismatch")
         if cs != [5, 2]:
-            failures.append(f"conv2d-chunked: expected channel chunks [5, 2], got {cs}")
-        x, w = rand((1, 12, 5, 5)), rand((4, 6, 2, 2))  # groups=2, K = 24 per group -> 2 chunks each
-        with mock.patch.object(provider, "_int64_conv_int8", wraps=provider._int64_conv_int8) as spy:
-            got = provider._eval_ring_op("conv2d", jnp.asarray(x), jnp.asarray(w), stride=2, padding=1, groups=2)
-            calls = [(c.args[0].shape[1], c.args[1].shape[0], c.args[2].get("feature_group_count")) for c in spy.call_args_list]
+            failures.append(
+                f"conv2d-chunked: expected channel chunks [5, 2], got {cs}"
+            )
+        x, w = (
+            rand((1, 12, 5, 5)),
+            rand((4, 6, 2, 2)),
+        )  # groups=2, K = 24 per group -> 2 chunks each
+        with mock.patch.object(
+            provider, "_int64_conv_int8", wraps=provider._int64_conv_int8
+        ) as spy:
+            got = provider._eval_ring_op(
+                "conv2d",
+                jnp.asarray(x),
+                jnp.asarray(w),
+                stride=2,
+                padding=1,
+                groups=2,
+            )
+            calls = [
+                (
+                    c.args[0].shape[1],
+                    c.args[1].shape[0],
+                    c.args[2].get("feature_group_count"),
+                )
+                for c in spy.call_args_list
+            ]
         if not np.array_equal(np.asarray(got), _ref_conv2d(x, w, 2, 1, 1, 2)):
             failures.append("conv2d-grouped-split: mismatch")
         if calls != [(5, 2, 1), (1, 2, 1)] * 2:
-            failures.append(f"conv2d-grouped-split: unexpected per-group calls {calls}")
+            failures.append(
+                f"conv2d-grouped-split: unexpected per-group calls {calls}"
+            )
 
     # Worst-case int32 accumulation for the channel-concatenated conv at the real chunk limit.
     with mock.patch.object(provider, "_MATMUL_IMPL", "int8"), jax.disable_jit():
         k = provider._MATMUL_MAX_K_INT8
-        x = np.full((1, k, 2, 1), 0x7F7F7F7F7F7F7F80, dtype=np.int64)  # every digit is -128
+        x = np.full(
+            (1, k, 2, 1), 0x7F7F7F7F7F7F7F80, dtype=np.int64
+        )  # every digit is -128
         w = np.full((1, k, 1, 1), 0x7F7F7F7F7F7F7F80, dtype=np.int64)
         got = provider._eval_ring_op("conv2d", jnp.asarray(x), jnp.asarray(w))
-        v = (0x7F7F7F7F7F7F7F80 * 0x7F7F7F7F7F7F7F80 * k + 2**63) % 2**64 - 2**63
-        if not np.array_equal(np.asarray(got), np.full((1, 1, 2, 1), v, dtype=np.int64)):
+        v = (
+            0x7F7F7F7F7F7F7F80 * 0x7F7F7F7F7F7F7F80 * k + 2**63
+        ) % 2**64 - 2**63
+        if not np.array_equal(
+            np.asarray(got), np.full((1, 1, 2, 1), v, dtype=np.int64)
+        ):
             failures.append(f"conv2d-worst: mismatch at K={k}")
     return failures
 

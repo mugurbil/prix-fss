@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Backward rules for `prix.autograd`.
+"""Backward rules for `prix.autograd`.
 
 Three kinds of entries:
   RULES      name -> rule with `forward(ctx, fn, *args, **kwargs)` (runs the original method `fn`
@@ -47,7 +46,19 @@ UNSUPPORTED = {
     "cossin",
     "__setitem__",
 }
-INPLACE = {"add_", "sub_", "mul_", "div_", "neg_", "square_", "copy_", "__iadd__", "__isub__", "__imul__", "__itruediv__"}
+INPLACE = {
+    "add_",
+    "sub_",
+    "mul_",
+    "div_",
+    "neg_",
+    "square_",
+    "copy_",
+    "__iadd__",
+    "__isub__",
+    "__imul__",
+    "__itruediv__",
+}
 
 
 class _Rule:
@@ -114,7 +125,9 @@ def _unbroadcast(g, shape):
 def _from_share(like, share):
     from prix.array import Array
 
-    return Array.from_shares(share, precision=like.precision, device=like.device)
+    return Array.from_shares(
+        share, precision=like.precision, device=like.device
+    )
 
 
 def _zeros_share(shape):
@@ -202,10 +215,13 @@ def _square_bwd(ctx, g):
 
 @rule("egk_trunc_pr")
 def _egk_bwd(ctx, g):  # x / 2^m
-    x, m = ctx.args[0], int(ctx.args[2] if len(ctx.args) > 2 else ctx.kwargs["m"])
+    x, m = (
+        ctx.args[0],
+        int(ctx.args[2] if len(ctx.args) > 2 else ctx.kwargs["m"]),
+    )
     if cfg.encoder.truncation == "egk":
         return [(x, g.egk_trunc_pr(62, m))]
-    return [(x, g.div(2 ** m))]
+    return [(x, g.div(2**m))]
 
 
 def _swap_last(a):
@@ -222,7 +238,15 @@ def _matmul_override(fn, x, y):
     xd = x.dim()
     yd = y.dim() if _is_array(y) else np.ndim(y)
     x2 = x.unsqueeze(0) if xd == 1 else x
-    y2 = (y.unsqueeze(-1) if _is_array(y) else jnp.expand_dims(jnp.asarray(y), -1)) if yd == 1 else y
+    y2 = (
+        (
+            y.unsqueeze(-1)
+            if _is_array(y)
+            else jnp.expand_dims(jnp.asarray(y), -1)
+        )
+        if yd == 1
+        else y
+    )
     out = x2.matmul(y2)
     if xd == 1:
         out = out.squeeze(-2)
@@ -270,7 +294,9 @@ def _dot_bwd(ctx, g):
     x, y = ctx.args[0], ctx.args[1]
     w = ctx.args[2] if len(ctx.args) > 2 else ctx.kwargs.get("weights")
     if w is not None:
-        raise NotImplementedError("autograd for dot(weights=...) is not supported")
+        raise NotImplementedError(
+            "autograd for dot(weights=...) is not supported"
+        )
     out = []
     if x.requires_grad:
         out.append((x, g * y))
@@ -294,7 +320,15 @@ def _norm_dims(dim, ndim):
 def _reduce_args(ctx):
     a, k = ctx.args, ctx.kwargs
     dim = a[1] if len(a) > 1 else k.get("dim", k.get("axis"))
-    keepdim = a[2] if len(a) > 2 else (k.get("keepdims") if k.get("keepdims") is not None else k.get("keepdim", False))
+    keepdim = (
+        a[2]
+        if len(a) > 2
+        else (
+            k.get("keepdims")
+            if k.get("keepdims") is not None
+            else k.get("keepdim", False)
+        )
+    )
     return dim, bool(keepdim)
 
 
@@ -319,7 +353,11 @@ def _sum_bwd(ctx, g):
 def _mean_bwd(ctx, g):
     x = ctx.args[0]
     dim, keepdim = _reduce_args(ctx)
-    n = int(np.prod([_shape(x)[d] for d in _norm_dims(dim, len(_shape(x)))])) if _shape(x) else 1
+    n = (
+        int(np.prod([_shape(x)[d] for d in _norm_dims(dim, len(_shape(x)))]))
+        if _shape(x)
+        else 1
+    )
     gx = _expand_back(g, _shape(x), dim, keepdim)
     return [(x, gx.div(n) if n > 1 else gx)]
 
@@ -390,7 +428,11 @@ def _roll_bwd(ctx, g):
     x = ctx.args[0]
     shifts = ctx.args[1] if len(ctx.args) > 1 else ctx.kwargs["shifts"]
     dims = ctx.args[2] if len(ctx.args) > 2 else ctx.kwargs.get("dims")
-    neg = tuple(-int(s) for s in shifts) if isinstance(shifts, (tuple, list)) else -int(shifts)
+    neg = (
+        tuple(-int(s) for s in shifts)
+        if isinstance(shifts, (tuple, list))
+        else -int(shifts)
+    )
     return [(x, g.roll(neg, dims))]
 
 
@@ -407,13 +449,19 @@ def _narrow_bwd(ctx, g):
     dim = ctx.kwargs.get("dim", dim)
     start = ctx.kwargs.get("start", start)
     idx = [slice(None)] * x.dim()
-    idx[dim] = slice(int(start), int(start) + int(ctx.kwargs.get("length", length)))
-    return [(x, _from_share(g, _zeros_share(_shape(x)).at[tuple(idx)].set(g.share)))]
+    idx[dim] = slice(
+        int(start), int(start) + int(ctx.kwargs.get("length", length))
+    )
+    return [
+        (x, _from_share(g, _zeros_share(_shape(x)).at[tuple(idx)].set(g.share)))
+    ]
 
 
 def _norm_index(index):
     if isinstance(index, tuple):
-        return tuple(jnp.asarray(i) if isinstance(i, list) else i for i in index)
+        return tuple(
+            jnp.asarray(i) if isinstance(i, list) else i for i in index
+        )
     if isinstance(index, list):
         return jnp.asarray(index)
     return index
@@ -431,13 +479,22 @@ def _index_select_bwd(ctx, g):
     idx = jnp.asarray(index, dtype=jnp.int64).reshape(-1)
     full = [slice(None)] * x.dim()
     full[dim % x.dim()] = idx
-    return [(x, _from_share(g, _zeros_share(_shape(x)).at[tuple(full)].add(g.share)))]
+    return [
+        (
+            x,
+            _from_share(
+                g, _zeros_share(_shape(x)).at[tuple(full)].add(g.share)
+            ),
+        )
+    ]
 
 
 @rule("gather")
 def _gather_bwd(ctx, g):
     x, dim, index = ctx.args[0], ctx.args[1], ctx.args[2]
-    idx = jnp.asarray(index.share if _is_array(index) else index, dtype=jnp.int64)
+    idx = jnp.asarray(
+        index.share if _is_array(index) else index, dtype=jnp.int64
+    )
     dim = dim % x.dim()
     grids = jnp.meshgrid(*[jnp.arange(n) for n in idx.shape], indexing="ij")
     full = tuple(idx if a == dim else grids[a] for a in range(x.dim()))
@@ -459,15 +516,20 @@ def _pad_bwd(ctx, g):
 
 
 def _cat_forward(ctx, fn, tensors, dim=0, axis=None):
-    ctx.saved["sizes"] = [t.size(dim if axis is None else axis) for t in tensors]
+    ctx.saved["sizes"] = [
+        t.size(dim if axis is None else axis) for t in tensors
+    ]
     return fn(tensors, dim=dim, axis=axis)
 
 
 @rule("cat", forward=_cat_forward)
 def _cat_bwd(ctx, g):
     tensors = ctx.args[0]
-    dim = ctx.kwargs.get("axis") if ctx.kwargs.get("axis") is not None else (
-        ctx.args[1] if len(ctx.args) > 1 else ctx.kwargs.get("dim", 0))
+    dim = (
+        ctx.kwargs.get("axis")
+        if ctx.kwargs.get("axis") is not None
+        else (ctx.args[1] if len(ctx.args) > 1 else ctx.kwargs.get("dim", 0))
+    )
     out, start = [], 0
     for t, n in zip(tensors, ctx.saved["sizes"]):
         if t.nelement() > 0:
@@ -479,8 +541,11 @@ def _cat_bwd(ctx, g):
 @rule("stack")
 def _stack_bwd(ctx, g):
     tensors = ctx.args[0]
-    dim = ctx.kwargs.get("axis") if ctx.kwargs.get("axis") is not None else (
-        ctx.args[1] if len(ctx.args) > 1 else ctx.kwargs.get("dim", 0))
+    dim = (
+        ctx.kwargs.get("axis")
+        if ctx.kwargs.get("axis") is not None
+        else (ctx.args[1] if len(ctx.args) > 1 else ctx.kwargs.get("dim", 0))
+    )
     d = dim % g.dim()
     return [(t, g.narrow(d, i, 1).squeeze(d)) for i, t in enumerate(tensors)]
 
@@ -548,7 +613,8 @@ def _tanh_bwd(ctx, g):
 
 def _exp_neg(t):
     """exp(-t) for t >= 0; under CrypTen's limit exp the argument is clamped at 256 (its base turns
-    negative below -2^iterations, and exp(-256) is 0 anyway)."""
+    negative below -2^iterations, and exp(-256) is 0 anyway).
+    """
     ecfg = getattr(cfg.functions, "exp", None)
     if ecfg is not None and getattr(ecfg, "method", None) == "limit":
         t = t - (t - 256.0).relu()
@@ -578,13 +644,17 @@ def _silu_bwd(ctx, g):  # s (1 + x (1 - s))
 
 def _beaver_relu():
     method = getattr(cfg.functions, "relu", None)
-    fission = method is not None and getattr(method, "method", None) == "fission"
+    fission = (
+        method is not None and getattr(method, "method", None) == "fission"
+    )
     return not fission and getattr(cfg.mpc, "protocol", "beaver") != "fss"
 
 
 @override("relu")
 def _relu_override(fn, x):
-    if _beaver_relu():  # same protocol as Array.relu: x * (x >= 0), mask reused by backward
+    if (
+        _beaver_relu()
+    ):  # same protocol as Array.relu: x * (x >= 0), mask reused by backward
         return x * x.ge(0)
     return NotImplemented
 
@@ -614,7 +684,9 @@ def _log_softmax_bwd(ctx, g):
 
 
 @override("max")
-def _max_override(fn, x, dim=None, keepdim=False, one_hot=True, return_argmax=True):
+def _max_override(
+    fn, x, dim=None, keepdim=False, one_hot=True, return_argmax=True
+):
     if dim is None:
         return (x * x.argmax(one_hot=True)).sum()
     a = x.argmax(dim=dim, keepdim=True, one_hot=True)
@@ -638,8 +710,12 @@ def _pair(v):
 def _unfold_index(H, W, k, s, p, d):
     oh = (H + 2 * p[0] - d[0] * (k[0] - 1) - 1) // s[0] + 1
     ow = (W + 2 * p[1] - d[1] * (k[1] - 1) - 1) // s[1] + 1
-    ii = (jnp.arange(oh) * s[0])[:, None, None, None] + (jnp.arange(k[0]) * d[0])[None, None, :, None]
-    jj = (jnp.arange(ow) * s[1])[None, :, None, None] + (jnp.arange(k[1]) * d[1])[None, None, None, :]
+    ii = (jnp.arange(oh) * s[0])[:, None, None, None] + (
+        jnp.arange(k[0]) * d[0]
+    )[None, None, :, None]
+    jj = (jnp.arange(ow) * s[1])[None, :, None, None] + (
+        jnp.arange(k[1]) * d[1]
+    )[None, None, None, :]
     R = jnp.broadcast_to(ii, (oh, ow, k[0], k[1])).reshape(oh, ow, k[0] * k[1])
     C = jnp.broadcast_to(jj, (oh, ow, k[0], k[1])).reshape(oh, ow, k[0] * k[1])
     return R, C, oh, ow
@@ -649,12 +725,19 @@ def _unfold2d(x, kernel_size, stride=1, padding=0, dilation=1, pad_value=0.0):
     """(N, C, H, W) -> (N, C, oh, ow, kh*kw) patches; differentiable (scatter-add backward)."""
     from prix.encoder import encode
 
-    k, s, p, d = _pair(kernel_size), _pair(stride), _pair(padding), _pair(dilation)
+    k, s, p, d = (
+        _pair(kernel_size),
+        _pair(stride),
+        _pair(padding),
+        _pair(dilation),
+    )
     share = x.share
     pv = 0
     if pad_value and x.rank == 0:
         pv = int(encode(pad_value, precision=x.precision).item())
-    xp = jnp.pad(share, [(0, 0), (0, 0), (p[0], p[0]), (p[1], p[1])], constant_values=pv)
+    xp = jnp.pad(
+        share, [(0, 0), (0, 0), (p[0], p[0]), (p[1], p[1])], constant_values=pv
+    )
     R, C, oh, ow = _unfold_index(share.shape[-2], share.shape[-1], k, s, p, d)
     out = x.shallow_copy()
     out.share = xp[:, :, R, C]
@@ -663,7 +746,14 @@ def _unfold2d(x, kernel_size, stride=1, padding=0, dilation=1, pad_value=0.0):
 
         ctx = autograd.Context((x,), {})
         ctx.inputs = (x,)
-        ctx.saved.update(shape=tuple(xp.shape), R=R, C=C, p=p, H=share.shape[-2], W=share.shape[-1])
+        ctx.saved.update(
+            shape=tuple(xp.shape),
+            R=R,
+            C=C,
+            p=p,
+            H=share.shape[-2],
+            W=share.shape[-1],
+        )
         autograd._mark(out, autograd.Node("unfold2d", _unfold_bwd, ctx))
     return out
 
@@ -694,15 +784,25 @@ def _conv_kwargs(args, kwargs):
 def _conv2d_override(fn, x, kernel, *args, **kwargs):
     kw = _conv_kwargs(args, kwargs)
     if kw["groups"] != 1:
-        raise NotImplementedError("autograd for grouped conv2d is not supported")
+        raise NotImplementedError(
+            "autograd for grouped conv2d is not supported"
+        )
     squeeze = x.dim() == 3
     xi = x.unsqueeze(0) if squeeze else x
     O, Cin, kh, kw_ = _shape(kernel)
-    patches = _unfold2d(xi, (kh, kw_), kw["stride"], kw["padding"], kw["dilation"])
+    patches = _unfold2d(
+        xi, (kh, kw_), kw["stride"], kw["padding"], kw["dilation"]
+    )
     N, C, oh, ow, K = _shape(patches)
     cols = patches.permute(0, 2, 3, 1, 4).reshape(N * oh * ow, C * K)
-    wmat = kernel.reshape(O, Cin * kh * kw_) if _is_array(kernel) else jnp.reshape(jnp.asarray(kernel), (O, -1))
-    out = cols.matmul(_swap_last(wmat)).reshape(N, oh, ow, O).permute(0, 3, 1, 2)
+    wmat = (
+        kernel.reshape(O, Cin * kh * kw_)
+        if _is_array(kernel)
+        else jnp.reshape(jnp.asarray(kernel), (O, -1))
+    )
+    out = (
+        cols.matmul(_swap_last(wmat)).reshape(N, oh, ow, O).permute(0, 3, 1, 2)
+    )
     return out.squeeze(0) if squeeze else out
 
 
@@ -710,35 +810,65 @@ def _conv2d_override(fn, x, kernel, *args, **kwargs):
 def _conv1d_override(fn, x, kernel, *args, **kwargs):
     kw = _conv_kwargs(args, kwargs)
     x2 = x.unsqueeze(-2)
-    k2 = kernel.unsqueeze(-2) if _is_array(kernel) else jnp.expand_dims(jnp.asarray(kernel), -2)
+    k2 = (
+        kernel.unsqueeze(-2)
+        if _is_array(kernel)
+        else jnp.expand_dims(jnp.asarray(kernel), -2)
+    )
     one = lambda v: (1, v) if isinstance(v, int) else (1, v[0])
     zero = lambda v: (0, v) if isinstance(v, int) else (0, v[0])
-    out = x2.conv2d(k2, stride=one(kw["stride"]), padding=zero(kw["padding"]), dilation=one(kw["dilation"]),
-                    groups=kw["groups"])
+    out = x2.conv2d(
+        k2,
+        stride=one(kw["stride"]),
+        padding=zero(kw["padding"]),
+        dilation=one(kw["dilation"]),
+        groups=kw["groups"],
+    )
     return out.squeeze(-2)
 
 
 @override("avg_pool2d")
-def _avg_pool2d_override(fn, x, kernel_size, stride=None, padding=0, ceil_mode=False):
+def _avg_pool2d_override(
+    fn, x, kernel_size, stride=None, padding=0, ceil_mode=False
+):
     if ceil_mode:
         return NotImplemented
     squeeze = x.dim() == 3
     xi = x.unsqueeze(0) if squeeze else x
     k = _pair(kernel_size)
-    out = _unfold2d(xi, k, k if stride is None else stride, padding).mean(dim=-1)
+    out = _unfold2d(xi, k, k if stride is None else stride, padding).mean(
+        dim=-1
+    )
     return out.squeeze(0) if squeeze else out
 
 
 @override("max_pool2d")
-def _max_pool2d_override(fn, x, kernel_size, padding=0, stride=None, dilation=1, ceil_mode=False,
-                         return_indices=False):
+def _max_pool2d_override(
+    fn,
+    x,
+    kernel_size,
+    padding=0,
+    stride=None,
+    dilation=1,
+    ceil_mode=False,
+    return_indices=False,
+):
     if ceil_mode:
         return NotImplemented
     squeeze = x.dim() == 3
     xi = x.unsqueeze(0) if squeeze else x
     k = _pair(kernel_size)
-    big = float(2 ** (24 + max(0, min(int(x.precision), 30)) - int(x.precision)))
-    patches = _unfold2d(xi, k, k if stride is None else stride, padding, dilation, pad_value=-big)
+    big = float(
+        2 ** (24 + max(0, min(int(x.precision), 30)) - int(x.precision))
+    )
+    patches = _unfold2d(
+        xi,
+        k,
+        k if stride is None else stride,
+        padding,
+        dilation,
+        pad_value=-big,
+    )
     m, a = patches.max(dim=-1, one_hot=True)
     if squeeze:
         m = m.squeeze(0)
@@ -802,4 +932,6 @@ def _bce_logits_bwd(ctx, g):  # (sigmoid(x) - t) / n
 
 
 NEW_METHODS["cross_entropy"] = cross_entropy
-NEW_METHODS["binary_cross_entropy_with_logits"] = binary_cross_entropy_with_logits
+NEW_METHODS["binary_cross_entropy_with_logits"] = (
+    binary_cross_entropy_with_logits
+)

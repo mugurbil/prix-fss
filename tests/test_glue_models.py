@@ -9,9 +9,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-import prix
 from examples.llms.models.bert import BertForSequenceClassification
 from examples.llms.models.modern import ViTClassifier
+import prix
 
 
 def test_bert_sequence_classification_mask_and_hidden_states():
@@ -25,20 +25,36 @@ def test_bert_sequence_classification_mask_and_hidden_states():
     raw_emb_perturbed = raw_emb.at[1, 3:, :].set(99.0)
 
     mdl = BertForSequenceClassification(
-        vocab_size=32, emb_size=16, seq_len=8, n_heads=2, n_layers=2, num_labels=3
+        vocab_size=32,
+        emb_size=16,
+        seq_len=8,
+        n_heads=2,
+        n_layers=2,
+        num_labels=3,
     )
-    logits_a, hs_a = mdl.forward_from_embeddings(raw_emb, attention_mask=mask, return_hidden_states=True)
-    logits_b, _ = mdl.forward_from_embeddings(raw_emb_perturbed, attention_mask=mask, return_hidden_states=True)
+    logits_a, hs_a = mdl.forward_from_embeddings(
+        raw_emb, attention_mask=mask, return_hidden_states=True
+    )
+    logits_b, _ = mdl.forward_from_embeddings(
+        raw_emb_perturbed, attention_mask=mask, return_hidden_states=True
+    )
     assert logits_a.shape == (2, 3)
     assert len(hs_a) == 2
     assert float(jnp.max(jnp.abs(logits_a[1] - logits_b[1]))) < 1e-5
 
-    weights = {k: np.asarray(v, dtype=np.float32) for k, v in mdl.named_parameters()}
+    weights = {
+        k: np.asarray(v, dtype=np.float32) for k, v in mdl.named_parameters()
+    }
 
     def _worker():
         prix.set_mode("default")
         m = BertForSequenceClassification(
-            vocab_size=32, emb_size=16, seq_len=8, n_heads=2, n_layers=2, num_labels=3
+            vocab_size=32,
+            emb_size=16,
+            seq_len=8,
+            n_heads=2,
+            n_layers=2,
+            num_labels=3,
         )
         for k, v in weights.items():
             *mods, pname = k.split(".")
@@ -48,8 +64,12 @@ def test_bert_sequence_classification_mask_and_hidden_states():
             sub.set_parameter(pname, jnp.asarray(v, dtype=jnp.float32))
         m.encrypt()
         x_enc = prix.array(raw_emb, src=0)
-        out_enc, hs_enc = m.forward_from_embeddings(x_enc, attention_mask=mask, return_hidden_states=True)
-        return np.asarray(out_enc.reconstruct()), [np.asarray(h.reconstruct()) for h in hs_enc]
+        out_enc, hs_enc = m.forward_from_embeddings(
+            x_enc, attention_mask=mask, return_hidden_states=True
+        )
+        return np.asarray(out_enc.reconstruct()), [
+            np.asarray(h.reconstruct()) for h in hs_enc
+        ]
 
     mpc_logits, mpc_hs = prix.run(_worker, world_size=2)
     assert mpc_logits.shape == (2, 3)
@@ -66,11 +86,15 @@ def test_vit_classifier_plaintext_and_encrypted():
     assert logits_plain.shape == (2, 4)
     assert len(hs_plain) == 2
 
-    weights = {k: np.asarray(v, dtype=np.float32) for k, v in mdl.named_parameters()}
+    weights = {
+        k: np.asarray(v, dtype=np.float32) for k, v in mdl.named_parameters()
+    }
 
     def _worker():
         prix.set_mode("default")
-        m = ViTClassifier(dim=16, n_heads=2, ffn_dim=32, n_layers=2, num_labels=4)
+        m = ViTClassifier(
+            dim=16, n_heads=2, ffn_dim=32, n_layers=2, num_labels=4
+        )
         for k, v in weights.items():
             *mods, pname = k.split(".")
             sub = m

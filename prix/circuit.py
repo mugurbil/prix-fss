@@ -11,7 +11,8 @@ import math
 import jax
 import jax.numpy as jnp
 
-from prix.encoder import DATATYPE, resolve_device
+from prix.encoder import DATATYPE
+from prix.encoder import resolve_device
 
 __BITS = 64
 __LOG_BITS = int(math.log2(__BITS))
@@ -44,10 +45,9 @@ _SPK_NOT_OUT_MASKS = (
 _SPK_MULTIPLIERS = (2, 6, 30, 510, 131070, 8589934590)
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _spk_circuit_constants():
-    """
-    Generate the __MASKS, __OUT_MASKS, and __MULTIPLIERS constants
+    """Generate the __MASKS, __OUT_MASKS, and __MULTIPLIERS constants
     used by _spk_circuit.
     """
     masks = jnp.array(_SPK_MASKS, dtype=DATATYPE)
@@ -57,7 +57,9 @@ def _spk_circuit_constants():
 
 
 @jax.jit
-def _spk_pre_and_mask(sp_share, a_share, b_share, in_mask, out_mask, multiplier):
+def _spk_pre_and_mask(
+    sp_share, a_share, b_share, in_mask, out_mask, multiplier
+):
     p0_share = sp_share[1] & out_mask
     s1p1_share = (sp_share & in_mask) * multiplier
     e_share = p0_share ^ a_share
@@ -98,7 +100,9 @@ def _a2b_post_and_spk_round0_pre(
 
 
 @functools.partial(jax.jit, static_argnames=("i", "is_rank0"))
-def _spk_step_fused(sp_share, ef_prev, a_all, b_all, c_all, i: int, is_rank0: bool):
+def _spk_step_fused(
+    sp_share, ef_prev, a_all, b_all, c_all, i: int, is_rank0: bool
+):
     eps = ef_prev[0]
     delta = ef_prev[1:]
     a_prev = a_all[i]
@@ -123,7 +127,9 @@ def _spk_step_fused(sp_share, ef_prev, a_all, b_all, c_all, i: int, is_rank0: bo
 
 
 @functools.partial(jax.jit, static_argnames=("is_rank0",))
-def _spk_round_last_post(sp_share, ef_last, a_all, b_all, c_all, is_rank0: bool):
+def _spk_round_last_post(
+    sp_share, ef_last, a_all, b_all, c_all, is_rank0: bool
+):
     i = __LOG_BITS - 1
     eps = ef_last[0]
     delta = ef_last[1:]
@@ -157,7 +163,9 @@ def _spk_round_last_and_ltz_b2a_pre(
 
 
 @functools.partial(jax.jit, static_argnames=("is_rank0",))
-def _spk_combine_and_post(sp_share, c_share, ef, a_share, b_share, out_mask, is_rank0):
+def _spk_combine_and_post(
+    sp_share, c_share, ef, a_share, b_share, out_mask, is_rank0
+):
     eps = ef[0]
     delta = ef[1:]
     b_eff = (b_share ^ delta) if is_rank0 else b_share
@@ -169,22 +177,27 @@ def _spk_combine_and_post(sp_share, c_share, ef, a_share, b_share, out_mask, is_
 
 
 def _spk_circuit(S, P):
-    """
-    Computes the Set-Propagate-Kill Tree circuit for a set (S, P)
+    """Computes the Set-Propagate-Kill Tree circuit for a set (S, P)
     (K is implied by S, P since (SPK) is one-hot).
 
     See section 6.3 of Damgard et al., "Unconditionally Secure Constant-Rounds
     Multi-Party Computation for Equality, Comparison, Bits and Exponentiation".
     """
+    from prix.array import SENTINEL
+    from prix.array import Array
+    from prix.array import Ptype
     import prix.communicator as comm
-    from prix.array import Array, Ptype, SENTINEL
     from prix.provider import get_default_provider
 
     provider = get_default_provider()
     s_shape = S.size()
     is_rank0 = comm.get().get_rank() == 0
 
-    if hasattr(provider, "generate_spk_triples") and not provider.tracing and len(provider.tuple_cache) == 0:
+    if (
+        hasattr(provider, "generate_spk_triples")
+        and not provider.tracing
+        and len(provider.tuple_cache) == 0
+    ):
         a_all, b_all, c_all = provider.generate_spk_triples(
             s_shape, k_rounds=__LOG_BITS, device=S.device
         )
@@ -203,9 +216,16 @@ def _spk_circuit(S, P):
         sp_share = jnp.stack([S.share, P.share], axis=0)
         sp_shape = (2,) + s_shape
         for i in range(__LOG_BITS):
-            a, b, c = provider.generate_binary_triple(s_shape, sp_shape, device=S.device)
+            a, b, c = provider.generate_binary_triple(
+                s_shape, sp_shape, device=S.device
+            )
             ef_share = _spk_pre_and_mask(
-                sp_share, a.share, b.share, masks[i], out_masks[i], multipliers[i]
+                sp_share,
+                a.share,
+                b.share,
+                masks[i],
+                out_masks[i],
+                multipliers[i],
             )
             ef = comm.get().all_reduce(ef_share, op="bxor")
             sp_share = _spk_combine_and_post(
@@ -213,16 +233,19 @@ def _spk_circuit(S, P):
             )
         s_out_share, p_out_share = sp_share[0], sp_share[1]
 
-    s_out = Array(src=SENTINEL, precision=0, device=S.device, ptype=Ptype.binary)
+    s_out = Array(
+        src=SENTINEL, precision=0, device=S.device, ptype=Ptype.binary
+    )
     s_out.share = s_out_share
-    p_out = Array(src=SENTINEL, precision=0, device=S.device, ptype=Ptype.binary)
+    p_out = Array(
+        src=SENTINEL, precision=0, device=S.device, ptype=Ptype.binary
+    )
     p_out.share = p_out_share
     return s_out, p_out
 
 
 def _p_circuit(P):
-    """
-    Computes the Propagate Tree circuit for input P.
+    """Computes the Propagate Tree circuit for input P.
     Returns sign bit 1 only if the binary of the input is all ones (-1).
     """
     shift = __BITS // 2

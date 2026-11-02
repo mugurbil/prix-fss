@@ -23,7 +23,9 @@ import prix.he as he
 from prix.he import bfv
 
 # Small ring for fast functional tests of the arithmetic (explicitly insecure).
-TOY = he.BFVParams(poly_degree=256, num_primes=6, plain_bits=40, allow_insecure_toy=True)
+TOY = he.BFVParams(
+    poly_degree=256, num_primes=6, plain_bits=40, allow_insecure_toy=True
+)
 
 
 def _centered(v, t):
@@ -40,8 +42,12 @@ def _hybrid(params, x, W, weight_bits, x_share_seed=0):
     n, d = x.shape
     plan = he.plan_matmul(n, d, W.shape[1], params, weight_bits)
     client = he.BFVLinearClient(params)
-    server = he.BFVLinearServer(W, params, pk=client.public_key_wire(), weight_bits=weight_bits)
-    reply, r = server.evaluate(client.encrypt_matrix(x0 & (t - 1), plan), x1 & (t - 1), plan)
+    server = he.BFVLinearServer(
+        W, params, pk=client.public_key_wire(), weight_bits=weight_bits
+    )
+    reply, r = server.evaluate(
+        client.encrypt_matrix(x0 & (t - 1), plan), x1 & (t - 1), plan
+    )
     return _centered(client.decrypt_shares(reply, plan) + r, t), plan
 
 
@@ -52,7 +58,9 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
         ntt = he.NegacyclicNTT(N, q)
         rng = np.random.default_rng(303)
         poly_batch = rng.integers(0, q, size=(16, N), dtype=np.int64)
-        np.testing.assert_array_equal(ntt.inverse(ntt.forward(poly_batch)), poly_batch)
+        np.testing.assert_array_equal(
+            ntt.inverse(ntt.forward(poly_batch)), poly_batch
+        )
 
     def test_negacyclic_ntt_poly_mul(self):
         N = 128
@@ -61,7 +69,9 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
         rng = np.random.default_rng(404)
         a = rng.integers(-500, 500, size=N, dtype=np.int64) % q
         b = rng.integers(-500, 500, size=N, dtype=np.int64) % q
-        np.testing.assert_array_equal(ntt.multiply(a, b), he.poly_mul_mod_ring(a, b, q, N))
+        np.testing.assert_array_equal(
+            ntt.multiply(a, b), he.poly_mul_mod_ring(a, b, q, N)
+        )
 
     def test_rns_ntt_multi_prime(self):
         N = 64
@@ -70,20 +80,33 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
         rng = np.random.default_rng(1)
         a = rng.integers(-1000, 1000, size=N)
         b = rng.integers(-1000, 1000, size=N)
-        prod = ntt.inverse(ntt.mul(ntt.forward(ntt.to_rns(a)), ntt.forward(ntt.to_rns(b))))
+        prod = ntt.inverse(
+            ntt.mul(ntt.forward(ntt.to_rns(a)), ntt.forward(ntt.to_rns(b)))
+        )
         for l, p in enumerate(primes):
-            np.testing.assert_array_equal(prod[l], he.poly_mul_mod_ring(a % p, b % p, p, N))
+            np.testing.assert_array_equal(
+                prod[l], he.poly_mul_mod_ring(a % p, b % p, p, N)
+            )
 
     def test_bfv_encryption_decryption(self):
         for params in (TOY, he.BFVParams()):
             ctx = he.BFVContext(params)
             sk, pk = ctx.keygen()
             rng = np.random.default_rng(101)
-            m = rng.integers(0, params.plain_modulus, size=(2, params.poly_degree), dtype=np.int64)
+            m = rng.integers(
+                0,
+                params.plain_modulus,
+                size=(2, params.poly_degree),
+                dtype=np.int64,
+            )
             c0, seed = ctx.encrypt_symmetric(m, sk)
             c1 = bfv.expand_uniform_rns(seed, c0.shape, ctx.primes)
-            np.testing.assert_array_equal(ctx.decrypt(he.BFVCiphertext(c0, c1, params), sk), m)
-            np.testing.assert_array_equal(ctx.decrypt(ctx.encrypt_public(m, pk), sk), m)
+            np.testing.assert_array_equal(
+                ctx.decrypt(he.BFVCiphertext(c0, c1, params), sk), m
+            )
+            np.testing.assert_array_equal(
+                ctx.decrypt(ctx.encrypt_public(m, pk), sk), m
+            )
 
     def test_wire_roundtrip(self):
         ctx = he.BFVContext(TOY)
@@ -92,7 +115,9 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
         ct = ctx.encrypt_public(m, pk)
         wire = ct.to_wire()
         self.assertEqual(wire[0].dtype, np.uint32)
-        np.testing.assert_array_equal(ctx.decrypt(he.BFVCiphertext.from_wire(wire, TOY), sk), m)
+        np.testing.assert_array_equal(
+            ctx.decrypt(he.BFVCiphertext.from_wire(wire, TOY), sk), m
+        )
 
     def test_hybrid_linear_share_conversion(self):
         rng = np.random.default_rng(202)
@@ -120,7 +145,9 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
         W = np.round(Wf * 2**f).astype(np.int64)
         y, _ = _hybrid(params, x, W, weight_bits=f + 4)
         np.testing.assert_array_equal(y, x @ W)
-        np.testing.assert_allclose(y / 2 ** (2 * f), xf @ Wf, atol=5e-3)  # fixed-point rounding
+        np.testing.assert_allclose(
+            y / 2 ** (2 * f), xf @ Wf, atol=5e-3
+        )  # fixed-point rounding
 
     def test_seal_availability(self):
         self.assertIsInstance(he.is_seal_available(), bool)
@@ -132,7 +159,9 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
     def test_seal_toy_linear(self):
         if not he.is_seal_available():
             self.skipTest("tenseal not available")
-        params = he.SEALParams(poly_modulus_degree=4096, plain_modulus=1073750017)
+        params = he.SEALParams(
+            poly_modulus_degree=4096, plain_modulus=1073750017
+        )
         client = he.SEALLinearClient(params, allow_insecure_toy=True)
         server = he.SEALLinearServer(
             np.array([[1, 2], [3, 4], [-1, 0], [2, -1]], dtype=np.int64),
@@ -163,8 +192,8 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
         import prix
 
         def _worker():
-            import prix.nn as nn
             from prix.config import cfg
+            import prix.nn as nn
 
             cfg.mpc.he_linear = True
             try:
@@ -179,9 +208,10 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
 
     def test_he_linear_2party_distributed(self):
         import jax.numpy as jnp
+
         import prix
-        import prix.nn as nn
         from prix.config import cfg
+        import prix.nn as nn
 
         W = (np.arange(24, dtype=np.float32).reshape(6, 4) % 5) - 2
         x_plain = np.array([[1.0, 2.0, -1.0, 0.0]], dtype=np.float32)
@@ -209,8 +239,8 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
         import prix
 
         def _worker():
-            import prix.nn as nn
             from prix.config import cfg
+            import prix.nn as nn
 
             cfg.mpc.he_linear = True
             cfg.mpc.he_backend = "seal"
@@ -229,11 +259,15 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
 
     def test_he_linear_multilayer_fractional_weights(self):
         import jax.numpy as jnp
-        import prix
-        import prix.nn as nn
-        from prix.config import cfg
 
-        W1 = np.array([[0.5, -0.25, 0.75, -0.5], [-0.5, 0.5, 0.25, 0.75]], dtype=np.float32)
+        import prix
+        from prix.config import cfg
+        import prix.nn as nn
+
+        W1 = np.array(
+            [[0.5, -0.25, 0.75, -0.5], [-0.5, 0.5, 0.25, 0.75]],
+            dtype=np.float32,
+        )
         W2 = np.array([[0.75, -0.5], [-0.25, 0.5]], dtype=np.float32)
         b2 = np.array([0.125, -1.5], dtype=np.float32)
         x_plain = np.array([[1.5, -2.0, 0.5, 1.0]], dtype=np.float32)
@@ -251,7 +285,9 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
                 fc2 = nn.Linear(2, 2, bias=True)
                 fc2.weight = jnp.asarray(W2)
                 fc2.bias = jnp.asarray(b2)
-                fc2.encrypt(src=1)  # secret-shared bias: both parties must add their share
+                fc2.encrypt(
+                    src=1
+                )  # secret-shared bias: both parties must add their share
                 h = fc1(prix.array(x_plain, src=0)).relu()
                 return np.asarray(fc2(h).get_plain_text())
             finally:
@@ -286,7 +322,9 @@ def _setup(n, d, m, seed=0, w_scale=0.05, x_scale=2.0, params=None):
     t = params.plain_modulus
     plan = he.plan_matmul(n, d, m, params, F + 4)
     client = he.BFVLinearClient(params)
-    server = he.BFVLinearServer(We, params, pk=client.public_key_wire(), weight_bits=F + 4)
+    server = he.BFVLinearServer(
+        We, params, pk=client.public_key_wire(), weight_bits=F + 4
+    )
     return params, plan, client, server, xe, We, x0 & (t - 1), x1 & (t - 1)
 
 
@@ -294,9 +332,16 @@ class TestHESecurity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.n, cls.d, cls.m = 3, 768, 24
-        (cls.params, cls.plan, cls.client, cls.server, cls.xe, cls.We, cls.x0, cls.x1) = _setup(
-            cls.n, cls.d, cls.m
-        )
+        (
+            cls.params,
+            cls.plan,
+            cls.client,
+            cls.server,
+            cls.xe,
+            cls.We,
+            cls.x0,
+            cls.x1,
+        ) = _setup(cls.n, cls.d, cls.m)
         cls.query = cls.client.encrypt_matrix(cls.x0, cls.plan)
         cls.reply, cls.r = cls.server.evaluate(cls.query, cls.x1, cls.plan)
 
@@ -304,7 +349,9 @@ class TestHESecurity(unittest.TestCase):
     def test_correct_against_plaintext_d768(self):
         t = self.params.plain_modulus
         a = self.client.decrypt_shares(self.reply, self.plan)
-        np.testing.assert_array_equal(_centered(a + self.r, t), self.xe @ self.We)
+        np.testing.assert_array_equal(
+            _centered(a + self.r, t), self.xe @ self.We
+        )
 
     def test_correct_large_magnitudes_and_weight_bound(self):
         # |W| up to the public bound (16 at f=16) and |x| ~ 8: |y| ~ 2^4 * 2^3 * 768 at scale 2^32
@@ -318,22 +365,30 @@ class TestHESecurity(unittest.TestCase):
         t = params.plain_modulus
         plan = he.plan_matmul(n, d, m, params, F + 4)
         cl = he.BFVLinearClient(params)
-        sv = he.BFVLinearServer(We, params, pk=cl.public_key_wire(), weight_bits=F + 4)
+        sv = he.BFVLinearServer(
+            We, params, pk=cl.public_key_wire(), weight_bits=F + 4
+        )
         x0 = rng.integers(-(2**63), 2**63, size=(n, d), dtype=np.int64)
-        reply, r = sv.evaluate(cl.encrypt_matrix(x0 & (t - 1), plan), (xe - x0) & (t - 1), plan)
+        reply, r = sv.evaluate(
+            cl.encrypt_matrix(x0 & (t - 1), plan), (xe - x0) & (t - 1), plan
+        )
         a = cl.decrypt_shares(reply, plan)
         np.testing.assert_array_equal(_centered(a + r, t), xe @ We)
 
     def test_weight_bound_enforced(self):
         with self.assertRaises(ValueError):
-            he.BFVLinearServer(np.array([[1 << 20]]), self.params, weight_bits=20)
+            he.BFVLinearServer(
+                np.array([[1 << 20]]), self.params, weight_bits=20
+            )
 
     # --- client view (#1) ------------------------------------------------------------------
     def test_client_view_has_no_unmasked_coefficient(self):
         """Every decrypted coefficient differs from the unmasked product polynomial."""
         t = self.params.plain_modulus
         p = self.plan
-        full = self.client.decrypt_full(self.reply)  # (n_rb, n_jb, N): the client's whole view
+        full = self.client.decrypt_full(
+            self.reply
+        )  # (n_rb, n_jb, N): the client's whole view
         # unmasked plaintext of the old protocol: (x0_poly * w_poly) mod (X^N + 1), reduced mod t.
         # |coefficients| < 2^45 * 2^20 * N * n_kc << q, so the RNS NTT product + CRT is exact.
         ctx = self.client.ctx
@@ -347,7 +402,9 @@ class TestHESecurity(unittest.TestCase):
             for jb in range(p.n_jb):
                 acc = np.zeros((ctx.L, N), dtype=np.int64)
                 for kc in range(p.n_kc):
-                    acc = (acc + ctx.ntt.mul(xin[rb, kc], wp[kc, jb])) % ctx._q_col
+                    acc = (
+                        acc + ctx.ntt.mul(xin[rb, kc], wp[kc, jb])
+                    ) % ctx._q_col
                 acc = ctx.ntt.inverse(acc)
                 for k in range(N):
                     v = _crt(acc[:, k], primes)
@@ -355,10 +412,15 @@ class TestHESecurity(unittest.TestCase):
         # sanity: the unmasked target coefficients really are x0 W (mod t)
         np.testing.assert_array_equal(
             np.asarray(bfv.extract_targets(unmasked, p), dtype=np.int64) % t,
-            (self.x0.astype(np.uint64) @ self.We.astype(np.uint64)).astype(np.int64) & (t - 1),
+            (self.x0.astype(np.uint64) @ self.We.astype(np.uint64)).astype(
+                np.int64
+            )
+            & (t - 1),
         )
         equal = np.asarray(full, dtype=object) == unmasked
-        self.assertEqual(int(np.sum(equal)), 0, "some returned coefficient is unmasked")
+        self.assertEqual(
+            int(np.sum(equal)), 0, "some returned coefficient is unmasked"
+        )
         # and the view looks uniform over Z_t: each of the top 4 bits is ~ Bernoulli(1/2)
         for b in range(1, 5):
             frac = np.mean((full >> (self.params.plain_bits - b)) & 1)
@@ -375,14 +437,20 @@ class TestHESecurity(unittest.TestCase):
         """c1 of the reply is not c1_in * w (which would let the client solve for w)."""
         ctx = self.client.ctx
         p = self.plan
-        c1_in = bfv.expand_uniform_rns(self.query["c1_seed"], self.query["c0"].shape, ctx.primes)
+        c1_in = bfv.expand_uniform_rns(
+            self.query["c1_seed"], self.query["c0"].shape, ctx.primes
+        )
         Wn = ctx.ntt.forward(ctx.ntt.to_rns(bfv.pack_weights(self.We, p)))
         X1 = ctx.ntt.forward(c1_in)
         prod = np.zeros((p.n_rb, p.n_jb, ctx.L, ctx.N), dtype=np.int64)
         for kc in range(p.n_kc):
-            prod = (prod + ctx.ntt.mul(X1[:, kc, None], Wn[None, kc])) % ctx._q_col
+            prod = (
+                prod + ctx.ntt.mul(X1[:, kc, None], Wn[None, kc])
+            ) % ctx._q_col
         prod = ctx.ntt.inverse(prod)
-        self.assertLess(np.mean(prod == np.asarray(self.reply["c1"], dtype=np.int64)), 1e-3)
+        self.assertLess(
+            np.mean(prod == np.asarray(self.reply["c1"], dtype=np.int64)), 1e-3
+        )
 
     def test_flooding_noise_size(self):
         """Decryption noise is flooded (~2^fb) but stays below q / (2t)."""
@@ -411,7 +479,12 @@ class TestHESecurity(unittest.TestCase):
     # --- masks (#3) and conversion (#4) ------------------------------------------------------
     def test_server_masks_uniform_over_Zt(self):
         t = self.params.plain_modulus
-        r = np.concatenate([self.server.evaluate(self.query, self.x1, self.plan)[1].ravel() for _ in range(4)])
+        r = np.concatenate(
+            [
+                self.server.evaluate(self.query, self.x1, self.plan)[1].ravel()
+                for _ in range(4)
+            ]
+        )
         self.assertTrue(np.all((r >= 0) & (r < t)))
         # a [-t/4, t/4) mask would never produce values in (t/4, 3t/4) after mod t
         self.assertGreater(np.mean((r > t // 4) & (r < 3 * t // 4)), 0.3)
@@ -421,14 +494,18 @@ class TestHESecurity(unittest.TestCase):
         """The server receives nothing derived from x besides the RLWE ciphertext (no u_0)."""
         q2 = self.client.encrypt_matrix(self.x0, self.plan)
         self.assertEqual(set(q2.keys()), {"c0", "c1_seed", "shape"})
-        self.assertLess(np.mean(q2["c0"] == self.query["c0"]), 1e-3)  # randomized encryption
+        self.assertLess(
+            np.mean(q2["c0"] == self.query["c0"]), 1e-3
+        )  # randomized encryption
 
     # --- parameters (#5, #17) and randomness (#18) -------------------------------------------
     def test_default_parameters_are_128bit(self):
         p = he.BFVParams()
         self.assertGreaterEqual(p.poly_degree, 8192)
         self.assertTrue(p.is_secure)
-        self.assertLessEqual(p.log_q, bfv.HE_STANDARD_MAX_LOGQ_128[p.poly_degree])
+        self.assertLessEqual(
+            p.log_q, bfv.HE_STANDARD_MAX_LOGQ_128[p.poly_degree]
+        )
         self.assertGreaterEqual(p.flood_bits, 40)
         with self.assertRaises(ValueError):
             he.BFVParams(poly_degree=4096)  # log q ~ 186 > 109
@@ -436,12 +513,16 @@ class TestHESecurity(unittest.TestCase):
             he.BFVParams(poly_degree=1024, num_primes=1)
         with self.assertRaises(ValueError):
             he.BFVParams(flood_bits=12)
-        he.BFVParams(poly_degree=256, allow_insecure_toy=True)  # explicit toy flag only
+        he.BFVParams(
+            poly_degree=256, allow_insecure_toy=True
+        )  # explicit toy flag only
 
     def test_config_poly_degree_is_upgraded(self):
         import warnings
 
-        from prix.config import cfg  # no prix.init(): a parent-process comm leaks into prix.run
+        from prix.config import (
+            cfg,  # no prix.init(): a parent-process comm leaks into prix.run
+        )
 
         old = cfg.mpc.get("he_poly_degree", None)
         cfg.mpc.he_poly_degree = 1024
@@ -458,14 +539,18 @@ class TestHESecurity(unittest.TestCase):
         rs = he.RandomSource()
         e = rs.cbd((200000,))
         self.assertLessEqual(int(np.max(np.abs(e))), bfv.CBD_ETA)
-        self.assertAlmostEqual(float(np.std(e)), math.sqrt(bfv.CBD_ETA / 2), delta=0.05)
+        self.assertAlmostEqual(
+            float(np.std(e)), math.sqrt(bfv.CBD_ETA / 2), delta=0.05
+        )
         s = rs.ternary((90000,))
         self.assertEqual(set(np.unique(s).tolist()), {-1, 0, 1})
 
     def test_no_shared_seed(self):
         field_names = {f.name for f in dataclasses.fields(he.BFVParams)}
         self.assertNotIn("seed", field_names)
-        self.assertNotIn("seed", {f.name for f in dataclasses.fields(he.SEALParams)})
+        self.assertNotIn(
+            "seed", {f.name for f in dataclasses.fields(he.SEALParams)}
+        )
         a, b = he.BFVLinearClient(self.params), he.BFVLinearClient(self.params)
         self.assertFalse(np.array_equal(a.sk, b.sk))
         # even with the same explicit test seed, client and server streams are domain-separated
@@ -482,12 +567,19 @@ class TestHESecurity(unittest.TestCase):
 
     # --- packing ---------------------------------------------------------------------------
     def test_packing_targets_unique_and_not_wrapped(self):
-        for (n, d, m) in [(1, 768, 3072), (128, 768, 768), (7, 100, 33), (4, 20000, 4)]:
+        for n, d, m in [
+            (1, 768, 3072),
+            (128, 768, 768),
+            (7, 100, 33),
+            (4, 20000, 4),
+        ]:
             plan = he.plan_matmul(n, d, m, self.params, F + 4)
             idx = plan.target_index()
             self.assertEqual(len(np.unique(idx)), idx.size)
             self.assertLessEqual(plan.n_r * plan.d_c * plan.m_c, plan.N)
-            self.assertTrue(np.all(idx >= plan.d_c - 1) and np.all(idx < plan.N))
+            self.assertTrue(
+                np.all(idx >= plan.d_c - 1) and np.all(idx < plan.N)
+            )
             self.assertTrue(bfv.plan_is_feasible(self.params, plan, F + 4))
 
 
@@ -496,8 +588,8 @@ class TestHESecurityDistributed(unittest.TestCase):
         import jax.numpy as jnp
 
         import prix
-        import prix.nn as nn
         from prix.config import cfg
+        import prix.nn as nn
 
         rng = np.random.default_rng(11)
         D, M = 768, 16
@@ -513,18 +605,24 @@ class TestHESecurityDistributed(unittest.TestCase):
             try:
                 lin = nn.Linear(D, M, bias=True)
                 assert not hasattr(lin, "_plaintext_weight")
-                lin.weight = jnp.asarray(W)  # e.g. loaded weights; init weights must NOT be used
+                lin.weight = jnp.asarray(
+                    W
+                )  # e.g. loaded weights; init weights must NOT be used
                 lin.bias = jnp.asarray(bvec)
                 lin.encrypt(src=1)
                 if comm.get().get_rank() == 0:
-                    assert lin.weight._plain_encoded is None  # the client has no plaintext W
+                    assert (
+                        lin.weight._plain_encoded is None
+                    )  # the client has no plaintext W
                 x = prix.array(X, src=0)
                 c = comm.get()
                 sends = []
                 orig = c.send_obj
 
                 def counting_send(obj, dst, group=None):
-                    if dst == 1:  # the server; requests to the TTP (the default dealer) are not HE traffic
+                    if (
+                        dst == 1
+                    ):  # the server; requests to the TTP (the default dealer) are not HE traffic
                         sends.append(dst)
                     return orig(obj, dst, group)
 
@@ -547,15 +645,17 @@ class TestHESecurityDistributed(unittest.TestCase):
         ref = X @ W.T + bvec
         np.testing.assert_allclose(y1, ref, atol=2e-3)
         np.testing.assert_allclose(y2, ref, atol=2e-3)
-        self.assertEqual(s1, 1)  # rank 0 sends exactly one HE message per layer (all rows)
+        self.assertEqual(
+            s1, 1
+        )  # rank 0 sends exactly one HE message per layer (all rows)
         self.assertEqual(s2, 1)
 
     def test_client_owned_weights_rejected(self):
         import jax.numpy as jnp
 
         import prix
-        import prix.nn as nn
         from prix.config import cfg
+        import prix.nn as nn
 
         def _worker():
             import prix.communicator as comm
@@ -565,7 +665,9 @@ class TestHESecurityDistributed(unittest.TestCase):
             try:
                 lin = nn.Linear(8, 4, bias=False)
                 lin.weight = jnp.ones((4, 8), dtype=jnp.float32)
-                lin.encrypt(src=0)  # the client would own W: not allowed in HE mode
+                lin.encrypt(
+                    src=0
+                )  # the client would own W: not allowed in HE mode
                 x = prix.array(np.ones((1, 8), dtype=np.float32), src=0)
                 try:
                     lin(x)
@@ -582,15 +684,18 @@ class TestHESecurityDistributed(unittest.TestCase):
 
         bits = 45
         t = 1 << bits
-        ys = np.array([0, 1, -1, t // 2 - 1, -(t // 2), 12345678901, -98765432101], dtype=np.int64)
+        ys = np.array(
+            [0, 1, -1, t // 2 - 1, -(t // 2), 12345678901, -98765432101],
+            dtype=np.int64,
+        )
         rng = np.random.default_rng(5)
         r = rng.integers(0, t, size=ys.shape, dtype=np.int64)
         r[0], r[1] = 0, t - 1
         a = (ys - r) & (t - 1)
 
         def _worker():
-            import prix.communicator as comm
             from prix.array import Array
+            import prix.communicator as comm
 
             assert comm.get().get_world_size() == 2
             rank = comm.get().get_rank()

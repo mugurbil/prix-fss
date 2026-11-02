@@ -13,56 +13,138 @@ if a function is wrong inside its documented range, either the code or the docs 
 
 import functools
 import math
+import os
 import unittest
 
-import os
-
 # Heavy matrix tests run in the full CI job (PRIX_SLOW_TESTS=1) and locally by default.
-slow = unittest.skipIf(os.environ.get("PRIX_SLOW_TESTS", "1") == "0", "slow test (PRIX_SLOW_TESTS=0)")
+slow = unittest.skipIf(
+    os.environ.get("PRIX_SLOW_TESTS", "1") == "0",
+    "slow test (PRIX_SLOW_TESTS=0)",
+)
 
 import numpy as np
 
-MODES = ("default", "wave", "sigma", "sigma_ext", "curl", "curl_ext", "poly", "shaft", "crypten", "crypten_ext", "fission")
+MODES = (
+    "default",
+    "wave",
+    "sigma",
+    "sigma_ext",
+    "curl",
+    "curl_ext",
+    "poly",
+    "shaft",
+    "crypten",
+    "crypten_ext",
+    "fission",
+)
 
 # function -> (Array call, exact reference, default grid)
 FUNCS = {
     "exp": (lambda a: a.exp(), np.exp, (-8.0, 0.0)),
     "log": (lambda a: a.log(), np.log, (1.0, 50.0)),
     "reciprocal": (lambda a: a.reciprocal(), lambda x: 1 / x, (1.0, 50.0)),
-    "inv_sqrt": (lambda a: a.inv_sqrt(), lambda x: 1 / np.sqrt(x), (0.05, 50.0)),
-    "sigmoid": (lambda a: a.sigmoid(), lambda x: 1 / (1 + np.exp(-x)), (-8.0, 8.0)),
+    "inv_sqrt": (
+        lambda a: a.inv_sqrt(),
+        lambda x: 1 / np.sqrt(x),
+        (0.05, 50.0),
+    ),
+    "sigmoid": (
+        lambda a: a.sigmoid(),
+        lambda x: 1 / (1 + np.exp(-x)),
+        (-8.0, 8.0),
+    ),
     "tanh": (lambda a: a.tanh(), np.tanh, (-6.0, 6.0)),
     "erf": (lambda a: a.erf(), np.vectorize(math.erf), (-4.0, 4.0)),
-    "gelu": (lambda a: a.gelu(), lambda x: 0.5 * x * (1 + np.vectorize(math.erf)(x / math.sqrt(2))), (-6.0, 6.0)),
+    "gelu": (
+        lambda a: a.gelu(),
+        lambda x: 0.5 * x * (1 + np.vectorize(math.erf)(x / math.sqrt(2))),
+        (-6.0, 6.0),
+    ),
     "silu": (lambda a: a.silu(), lambda x: x / (1 + np.exp(-x)), (-8.0, 8.0)),
     "relu": (lambda a: a.relu(), lambda x: np.maximum(x, 0), (-8.0, 8.0)),
 }
 
 # Documented range restrictions ("Known limits" in the docs): mode -> {function: grid}
 RANGES = {
-    "sigma": {},                                               # f = 12, 50-bit comparisons; same float rsqrt
-    "sigma_ext": {},                                               # SIGMA's 13-bit float rsqrt covers every positive input
-    "wave": {"inv_sqrt": (0.05, 15.9)},                        # Wave has no range extension: Curl's [0, 16) table
-    "curl": {"inv_sqrt": (0.05, 1.9), "gelu": (-3.5, 3.5)},    # Curl's published tables: [0, 2) and |x| < 4
-    "curl_ext": {"inv_sqrt": (0.05, 15.9), "gelu": (-7.5, 7.5)},  # PriX's Curl tables: [0, 16) and [-8, 8) (top bin wraps)
-    "crypten": {"erf": (-1.6, 1.6), "gelu": (-2.5, 2.5), "inv_sqrt": (0.15, 50.0)},  # Taylor erf; NR inv_sqrt
-    "crypten_ext": {"erf": (-1.6, 1.6), "gelu": (-2.5, 2.5), "inv_sqrt": (0.15, 50.0)},
+    "sigma": {},  # f = 12, 50-bit comparisons; same float rsqrt
+    "sigma_ext": {},  # SIGMA's 13-bit float rsqrt covers every positive input
+    "wave": {
+        "inv_sqrt": (0.05, 15.9)
+    },  # Wave has no range extension: Curl's [0, 16) table
+    "curl": {
+        "inv_sqrt": (0.05, 1.9),
+        "gelu": (-3.5, 3.5),
+    },  # Curl's published tables: [0, 2) and |x| < 4
+    "curl_ext": {
+        "inv_sqrt": (0.05, 15.9),
+        "gelu": (-7.5, 7.5),
+    },  # PriX's Curl tables: [0, 16) and [-8, 8) (top bin wraps)
+    "crypten": {
+        "erf": (-1.6, 1.6),
+        "gelu": (-2.5, 2.5),
+        "inv_sqrt": (0.15, 50.0),
+    },  # Taylor erf; NR inv_sqrt
+    "crypten_ext": {
+        "erf": (-1.6, 1.6),
+        "gelu": (-2.5, 2.5),
+        "inv_sqrt": (0.15, 50.0),
+    },
     "poly": {"inv_sqrt": (0.15, 50.0)},
-    "shaft": {"sigmoid": (-6.0, 6.0), "tanh": (-4.0, 4.0), "inv_sqrt": (0.15, 50.0)},
+    "shaft": {
+        "sigmoid": (-6.0, 6.0),
+        "tanh": (-4.0, 4.0),
+        "inv_sqrt": (0.15, 50.0),
+    },
 }
 
 # Worst-case absolute error allowed per function inside its range; looser per mode where the docs
 # state a coarser approximation (curl exp near 0, poly fits within ~0.02, shaft Fourier ringing).
-TOL = {"exp": 0.02, "log": 0.05, "reciprocal": 0.02, "inv_sqrt": 0.02, "sigmoid": 0.02, "tanh": 0.03, "erf": 0.03,
-       "gelu": 0.03, "silu": 0.03, "relu": 1e-3}
+TOL = {
+    "exp": 0.02,
+    "log": 0.05,
+    "reciprocal": 0.02,
+    "inv_sqrt": 0.02,
+    "sigmoid": 0.02,
+    "tanh": 0.03,
+    "erf": 0.03,
+    "gelu": 0.03,
+    "silu": 0.03,
+    "relu": 1e-3,
+}
 MODE_TOL = {
-    "curl": {"exp": 0.7, "gelu": 0.2, "silu": 0.5, "erf": 0.05, "inv_sqrt": 0.2, "reciprocal": 0.06},  # 2^7-entry reciprocal
-    "curl_ext": {"exp": 0.7, "gelu": 0.2, "silu": 0.5, "erf": 0.05, "inv_sqrt": 0.2},
+    "curl": {
+        "exp": 0.7,
+        "gelu": 0.2,
+        "silu": 0.5,
+        "erf": 0.05,
+        "inv_sqrt": 0.2,
+        "reciprocal": 0.06,
+    },  # 2^7-entry reciprocal
+    "curl_ext": {
+        "exp": 0.7,
+        "gelu": 0.2,
+        "silu": 0.5,
+        "erf": 0.05,
+        "inv_sqrt": 0.2,
+    },
     "poly": {"log": 0.05, "tanh": 0.03},
     "shaft": {"sigmoid": 0.1, "tanh": 0.15, "erf": 0.1, "log": 0.05},
-    "sigma": {"sigmoid": 0.05, "tanh": 0.1, "erf": 0.08, "inv_sqrt": 0.05, "log": 0.15, "reciprocal": 0.04},
-    "sigma_ext": {"sigmoid": 0.05, "tanh": 0.1,  # left-edge point-sampled tables (SIGMA-faithful)
-              "erf": 0.08, "inv_sqrt": 0.05, "log": 0.15, "reciprocal": 0.04},
+    "sigma": {
+        "sigmoid": 0.05,
+        "tanh": 0.1,
+        "erf": 0.08,
+        "inv_sqrt": 0.05,
+        "log": 0.15,
+        "reciprocal": 0.04,
+    },
+    "sigma_ext": {
+        "sigmoid": 0.05,
+        "tanh": 0.1,  # left-edge point-sampled tables (SIGMA-faithful)
+        "erf": 0.08,
+        "inv_sqrt": 0.05,
+        "log": 0.15,
+        "reciprocal": 0.04,
+    },
     "wave": {"silu": 0.05},
     "crypten": {"erf": 0.05, "gelu": 0.05, "log": 0.05},
     "crypten_ext": {"erf": 0.05, "gelu": 0.05, "log": 0.05},
@@ -70,7 +152,9 @@ MODE_TOL = {
 
 # Input std of the LayerNorm check. Curl's published inv_sqrt table stops at 2, so row variances must stay below it.
 LN_STD = {"curl": 0.5}
-SOFTMAX_TOL = {"curl": 0.15}  # Curl's 32-entry exp table on [-64, 64), as in test_numerics
+SOFTMAX_TOL = {
+    "curl": 0.15
+}  # Curl's 32-entry exp table on [-64, 64), as in test_numerics
 
 
 def _grid(mode, fn):
@@ -83,12 +167,20 @@ def _party(mode):
 
     out = {}
     for name, (call, _, _) in FUNCS.items():
-        out[name] = np.asarray(call(prix.array(_grid(mode, name))).reconstruct(), np.float64)
+        out[name] = np.asarray(
+            call(prix.array(_grid(mode, name))).reconstruct(), np.float64
+        )
     rng = np.random.default_rng(0)
     s = rng.normal(0, 2.0, size=(4, 32)).astype(np.float32)
-    out["softmax"] = (np.asarray(prix.array(s).softmax(dim=-1).reconstruct(), np.float64), s)
+    out["softmax"] = (
+        np.asarray(prix.array(s).softmax(dim=-1).reconstruct(), np.float64),
+        s,
+    )
     ln = rng.normal(0.5, LN_STD.get(mode, 2.0), size=(4, 64)).astype(np.float32)
-    out["layernorm"] = (np.asarray(prix.array(ln).layernorm().reconstruct(), np.float64), ln)
+    out["layernorm"] = (
+        np.asarray(prix.array(ln).layernorm().reconstruct(), np.float64),
+        ln,
+    )
     return out
 
 
@@ -97,14 +189,21 @@ class TestModeRanges(unittest.TestCase):
     def _mode(self, mode):
         import prix
 
-        res = prix.run(functools.partial(_party, mode), world_size=2, mode=mode, timeout=900)
+        res = prix.run(
+            functools.partial(_party, mode),
+            world_size=2,
+            mode=mode,
+            timeout=900,
+        )
         bad = []
         for name, (_, ref, _) in FUNCS.items():
             x = _grid(mode, name).astype(np.float64)
             err = np.abs(res[name] - ref(x)).max()
             tol = MODE_TOL.get(mode, {}).get(name, TOL[name])
             if not err <= tol:
-                bad.append(f"{name}: worst error {err:.3g} > {tol} on [{x[0]:.3g}, {x[-1]:.3g}]")
+                bad.append(
+                    f"{name}: worst error {err:.3g} > {tol} on [{x[0]:.3g}, {x[-1]:.3g}]"
+                )
         got, s = res["softmax"]
         e = np.exp(s - s.max(-1, keepdims=True))
         err = np.abs(got - e / e.sum(-1, keepdims=True)).max()

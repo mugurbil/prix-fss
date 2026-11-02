@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Private training benchmark: PriX vs plaintext vs CrypTen (2 parties, one host).
+"""Private training benchmark: PriX vs plaintext vs CrypTen (2 parties, one host).
 
 Models follow CrypTen's tutorials: logistic regression (784->10), a 2-hidden-layer MLP
 (784->128->128->10) and LeNet (conv-pool-conv-pool-fc) on 1x28x28 images. The model labels in
@@ -92,17 +91,32 @@ def _prix_model(name):
     if name == "logreg":
         return nn.Sequential(nn.Linear(784, 10))
     if name == "mlp":
-        return nn.Sequential(nn.Linear(784, 128), nn.ReLU(), nn.Linear(128, 128), nn.ReLU(), nn.Linear(128, 10))
+        return nn.Sequential(
+            nn.Linear(784, 128),
+            nn.ReLU(),
+            nn.Linear(128, 128),
+            nn.ReLU(),
+            nn.Linear(128, 10),
+        )
     if name == "lenet":
-        return nn.Sequential(nn.Conv2d(1, 6, 5), nn.ReLU(), nn.AvgPool2d(2), nn.Conv2d(6, 16, 5), nn.ReLU(),
-                             nn.AvgPool2d(2), nn.Flatten(), nn.Linear(16 * 4 * 4, 10))
+        return nn.Sequential(
+            nn.Conv2d(1, 6, 5),
+            nn.ReLU(),
+            nn.AvgPool2d(2),
+            nn.Conv2d(6, 16, 5),
+            nn.ReLU(),
+            nn.AvgPool2d(2),
+            nn.Flatten(),
+            nn.Linear(16 * 4 * 4, 10),
+        )
     raise ValueError(f"unknown model {name!r}; choose from {MODELS}")
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _layers(name):
     """[(index, kind, module)] of the Sequential model definition (built once, outside any JAX
-    trace, without advancing PriX's global parameter-init key)."""
+    trace, without advancing PriX's global parameter-init key).
+    """
     import prix.nn.module as pm
 
     old = pm._PARAM_KEY
@@ -137,7 +151,9 @@ def init_params(name, seed=0):
         model = _prix_model(name)
     finally:
         pm._PARAM_KEY = old
-    return {k: np.asarray(v, dtype=np.float32) for k, v in model.named_parameters()}
+    return {
+        k: np.asarray(v, dtype=np.float32) for k, v in model.named_parameters()
+    }
 
 
 def params_sha(params):
@@ -175,7 +191,11 @@ def torch_model(name, params=None):
             layers.append(torch.nn.Linear(m.in_features, m.out_features))
         elif kind == "Conv2d":
             o, i, kh, kw = m.weight.shape
-            layers.append(torch.nn.Conv2d(i, o, (kh, kw), stride=m.stride, padding=m.padding))
+            layers.append(
+                torch.nn.Conv2d(
+                    i, o, (kh, kw), stride=m.stride, padding=m.padding
+                )
+            )
         elif kind == "ReLU":
             layers.append(torch.nn.ReLU())
         elif kind == "AvgPool2d":
@@ -186,7 +206,13 @@ def torch_model(name, params=None):
             raise NotImplementedError(kind)
     tm = torch.nn.Sequential(*layers)
     if params is not None:
-        tm.load_state_dict({k: torch.from_numpy(np.array(v, dtype=np.float32)) for k, v in params.items()}, strict=True)
+        tm.load_state_dict(
+            {
+                k: torch.from_numpy(np.array(v, dtype=np.float32))
+                for k, v in params.items()
+            },
+            strict=True,
+        )
     return tm
 
 
@@ -199,17 +225,32 @@ def plain_apply(name, params, x):
         if kind == "Linear":
             x = x @ params[f"{idx}.weight"].T + params[f"{idx}.bias"]
         elif kind == "Conv2d":
-            s = (m.stride, m.stride) if isinstance(m.stride, int) else tuple(m.stride)
-            p = m.padding if not isinstance(m.padding, int) else [(m.padding, m.padding)] * 2
-            x = jax.lax.conv_general_dilated(x, params[f"{idx}.weight"], s, p,
-                                             dimension_numbers=("NCHW", "OIHW", "NCHW"))
+            s = (
+                (m.stride, m.stride)
+                if isinstance(m.stride, int)
+                else tuple(m.stride)
+            )
+            p = (
+                m.padding
+                if not isinstance(m.padding, int)
+                else [(m.padding, m.padding)] * 2
+            )
+            x = jax.lax.conv_general_dilated(
+                x,
+                params[f"{idx}.weight"],
+                s,
+                p,
+                dimension_numbers=("NCHW", "OIHW", "NCHW"),
+            )
             x = x + params[f"{idx}.bias"][None, :, None, None]
         elif kind == "ReLU":
             x = jnp.maximum(x, 0)
         elif kind == "AvgPool2d":
             k = m.kernel_size
             st = m.stride or k
-            x = jax.lax.reduce_window(x, 0.0, jax.lax.add, (1, 1, k, k), (1, 1, st, st), "VALID") / float(k * k)
+            x = jax.lax.reduce_window(
+                x, 0.0, jax.lax.add, (1, 1, k, k), (1, 1, st, st), "VALID"
+            ) / float(k * k)
         elif kind == "Flatten":
             x = x.reshape(x.shape[0], -1)
         else:
@@ -225,11 +266,23 @@ def plain_apply(name, params, x):
 # when no parquet engine is installed: the original IDX files from the same dataset mirrors
 # torchvision uses, verified by MD5.
 _HF_REPO = "ylecun/mnist"
-_HF_FILES = {"train": "mnist/train-00000-of-00001.parquet", "test": "mnist/test-00000-of-00001.parquet"}
-_IDX_MIRRORS = ("https://storage.googleapis.com/cvdf-datasets/mnist/", "https://ossci-datasets.s3.amazonaws.com/mnist/")
+_HF_FILES = {
+    "train": "mnist/train-00000-of-00001.parquet",
+    "test": "mnist/test-00000-of-00001.parquet",
+}
+_IDX_MIRRORS = (
+    "https://storage.googleapis.com/cvdf-datasets/mnist/",
+    "https://ossci-datasets.s3.amazonaws.com/mnist/",
+)
 _IDX_FILES = {
-    "train_x": ("train-images-idx3-ubyte.gz", "f68b3c2dcbeaaa9fbdd348bbdeb94873"),
-    "train_y": ("train-labels-idx1-ubyte.gz", "d53e105ee54ea40749a09fcbcd1e9432"),
+    "train_x": (
+        "train-images-idx3-ubyte.gz",
+        "f68b3c2dcbeaaa9fbdd348bbdeb94873",
+    ),
+    "train_y": (
+        "train-labels-idx1-ubyte.gz",
+        "d53e105ee54ea40749a09fcbcd1e9432",
+    ),
     "test_x": ("t10k-images-idx3-ubyte.gz", "9fb629c4189551a2d022fa330f9573f3"),
     "test_y": ("t10k-labels-idx1-ubyte.gz", "ec29112dd5afa0611ce80d1b7f02629c"),
 }
@@ -242,20 +295,25 @@ def parse_idx(raw):
     zero, dtype_code, ndim = raw[0] << 8 | raw[1], raw[2], raw[3]
     if zero != 0 or dtype_code != 0x08:
         raise ValueError("not an unsigned-byte IDX file")
-    dims = [int.from_bytes(raw[4 + 4 * i: 8 + 4 * i], "big") for i in range(ndim)]
+    dims = [
+        int.from_bytes(raw[4 + 4 * i : 8 + 4 * i], "big") for i in range(ndim)
+    ]
     data = np.frombuffer(raw, dtype=np.uint8, offset=4 + 4 * ndim)
     return data.reshape(dims)
 
 
 def _mnist_from_hf_parquet():
-    import pandas as pd
     from huggingface_hub import hf_hub_download
+    import pandas as pd
     from PIL import Image
 
     out = {}
     for split, fn in _HF_FILES.items():
         df = pd.read_parquet(hf_hub_download(_HF_REPO, fn, repo_type="dataset"))
-        imgs = [np.asarray(Image.open(io.BytesIO(rec["bytes"])), dtype=np.uint8) for rec in df["image"]]
+        imgs = [
+            np.asarray(Image.open(io.BytesIO(rec["bytes"])), dtype=np.uint8)
+            for rec in df["image"]
+        ]
         out[f"{split}_x"] = np.stack(imgs)
         out[f"{split}_y"] = df["label"].to_numpy().astype(np.uint8)
     return out, f"hf:{_HF_REPO}"
@@ -306,12 +364,20 @@ def download_mnist(cache_dir=None):
         try:
             arrs, source = _mnist_from_hf_parquet()
         except Exception as e:  # noqa: BLE001
-            print(f"[mnist] HF parquet failed ({type(e).__name__}: {e}); falling back to IDX", flush=True)
+            print(
+                f"[mnist] HF parquet failed ({type(e).__name__}: {e}); falling back to IDX",
+                flush=True,
+            )
             arrs, source = _mnist_from_idx()
     else:
-        print("[mnist] no parquet engine (pyarrow/fastparquet) installed; using the IDX files", flush=True)
+        print(
+            "[mnist] no parquet engine (pyarrow/fastparquet) installed; using the IDX files",
+            flush=True,
+        )
         arrs, source = _mnist_from_idx()
-    assert arrs["train_x"].shape == (60000, 28, 28) and arrs["test_x"].shape == (10000, 28, 28)
+    assert arrs["train_x"].shape == (60000, 28, 28) and arrs[
+        "test_x"
+    ].shape == (10000, 28, 28)
     tmp = path + f".tmp{os.getpid()}.npz"
     np.savez_compressed(tmp, source=np.array(source), **arrs)
     os.replace(tmp, path)
@@ -343,19 +409,29 @@ def _separable(n, seed):
 def _subset(n_total, n, seed):
     if not n or n >= n_total:
         return np.arange(n_total)
-    return np.sort(np.random.default_rng(seed).choice(n_total, size=n, replace=False))
+    return np.sort(
+        np.random.default_rng(seed).choice(n_total, size=n, replace=False)
+    )
 
 
-def load_dataset(dataset, name, train_n=None, test_n=None, seed=0, cache_dir=None):
+def load_dataset(
+    dataset, name, train_n=None, test_n=None, seed=0, cache_dir=None
+):
     """{'train': (x, y, labels), 'test': (x, y, labels)} with model-specific input shape."""
     if dataset == "mnist":
         tr, te = load_mnist("train", cache_dir), load_mnist("test", cache_dir)
     elif dataset == "synthetic":
-        tr, te = _separable(train_n or 4096, seed=1), _separable(test_n or 1024, seed=2)
+        tr, te = (
+            _separable(train_n or 4096, seed=1),
+            _separable(test_n or 1024, seed=2),
+        )
     else:
         raise ValueError(dataset)
     out = {}
-    for split, (x, y, lab), n, s in (("train", tr, train_n, seed + 101), ("test", te, test_n, seed + 202)):
+    for split, (x, y, lab), n, s in (
+        ("train", tr, train_n, seed + 101),
+        ("test", te, test_n, seed + 202),
+    ):
         idx = _subset(len(x), n, s)
         x = x[idx].reshape((len(idx),) + input_shape(name, dataset))
         out[split] = (np.ascontiguousarray(x), y[idx], lab[idx])
@@ -368,7 +444,12 @@ def batch_order(n, batch_size, epochs, seed):
     order = []
     for _ in range(epochs):
         perm = rng.permutation(n)
-        order.append([perm[i: i + batch_size] for i in range(0, n - batch_size + 1, batch_size)])
+        order.append(
+            [
+                perm[i : i + batch_size]
+                for i in range(0, n - batch_size + 1, batch_size)
+            ]
+        )
     return order
 
 
@@ -401,7 +482,9 @@ def _train_loop(ds, args, *, step_fn, eval_fn, loss_reset, loss_read, log):
     pts = set(eval_points(spe, args.epochs, args.eval_every))
     curve, step_times, gstep, since = [], [], 0, 0
     acc0 = eval_fn()
-    curve.append({"step": 0, "epoch": 0.0, "train_loss": None, "test_acc": acc0})
+    curve.append(
+        {"step": 0, "epoch": 0.0, "train_loss": None, "test_acc": acc0}
+    )
     log(f"step 0: test_acc={acc0:.4f}")
     loss_reset()
     t_train = time.perf_counter()
@@ -414,8 +497,17 @@ def _train_loop(ds, args, *, step_fn, eval_fn, loss_reset, loss_read, log):
             if gstep in pts:
                 mean_loss = loss_read() / since
                 acc = eval_fn()
-                curve.append({"step": gstep, "epoch": gstep / spe, "train_loss": float(mean_loss), "test_acc": acc})
-                log(f"step {gstep} (epoch {gstep / spe:.2f}): train_loss={mean_loss:.4f} test_acc={acc:.4f}")
+                curve.append(
+                    {
+                        "step": gstep,
+                        "epoch": gstep / spe,
+                        "train_loss": float(mean_loss),
+                        "test_acc": acc,
+                    }
+                )
+                log(
+                    f"step {gstep} (epoch {gstep / spe:.2f}): train_loss={mean_loss:.4f} test_acc={acc:.4f}"
+                )
                 loss_reset()
                 since = 0
     total = time.perf_counter() - t_train
@@ -425,14 +517,22 @@ def _train_loop(ds, args, *, step_fn, eval_fn, loss_reset, loss_read, log):
         "steps": gstep,
         "steps_per_epoch": spe,
         "order_sha": order_sha(order),
-        "train_step_time_s": float(np.median(step_times[1:] or step_times)) if step_times else None,
+        "train_step_time_s": float(np.median(step_times[1:] or step_times))
+        if step_times
+        else None,
         "train_wall_s": total,
     }
 
 
 def _setup(args, name):
-    return {"label": model_label(name, args.dataset), "dataset": args.dataset, "lr": args.lr,
-            "batch_size": args.batch_size, "epochs": args.epochs, "seed": args.seed}
+    return {
+        "label": model_label(name, args.dataset),
+        "dataset": args.dataset,
+        "lr": args.lr,
+        "batch_size": args.batch_size,
+        "epochs": args.epochs,
+        "seed": args.seed,
+    }
 
 
 # ------------------------------------------------------------------------------------------
@@ -441,22 +541,34 @@ def _setup(args, name):
 
 
 def _prix_party(args):
+    from benchmark_fss_modes import apply_variant
     import jax
 
     import prix
     import prix.nn as nn
     import prix.preprocessing as pp
-    from benchmark_fss_modes import apply_variant
 
-    title = apply_variant(args.mode, fss_prg=args.fss_prg, fss_prg_rounds=args.fss_prg_rounds, prng=args.prng)
+    title = apply_variant(
+        args.mode,
+        fss_prg=args.fss_prg,
+        fss_prg_rounds=args.fss_prg_rounds,
+        prng=args.prng,
+    )
     out = {}
     for name in args.models:
         params = init_params(name, args.seed)
         model = _load_into_prix(_prix_model(name), params).encrypt(src=0)
         model.train()
         loss_fn = nn.CrossEntropyLoss()
-        ds = load_dataset(args.dataset, name, args.train_n, args.test_n, args.seed)
-        res = {**_setup(args, name), "variant": args.mode, "variant_title": title, "init_sha": params_sha(params)}
+        ds = load_dataset(
+            args.dataset, name, args.train_n, args.test_n, args.seed
+        )
+        res = {
+            **_setup(args, name),
+            "variant": args.mode,
+            "variant_title": title,
+            "init_sha": params_sha(params),
+        }
 
         def step(xe, ye):
             model.zero_grad()
@@ -466,7 +578,10 @@ def _prix_party(args):
             return loss
 
         if args.iters:
-            xb, yb = ds["train"][0][: args.batch_size], ds["train"][1][: args.batch_size]
+            xb, yb = (
+                ds["train"][0][: args.batch_size],
+                ds["train"][1][: args.batch_size],
+            )
             xt, yt = prix.array(xb, src=1), prix.array(yb, src=1)
             # timing runs on a throwaway copy of the model so training starts from init_params
             tmodel = _load_into_prix(_prix_model(name), params).encrypt(src=0)
@@ -495,7 +610,11 @@ def _prix_party(args):
                 with pp.replay(pre):
                     jax.block_until_ready(tstep().share)
                 online.append(time.perf_counter() - t0)
-            res.update(time_s=float(np.median(times)), online_time_s=float(np.median(online)), iters=args.iters)
+            res.update(
+                time_s=float(np.median(times)),
+                online_time_s=float(np.median(online)),
+                iters=args.iters,
+            )
             del tmodel
 
         if args.epochs:
@@ -505,13 +624,19 @@ def _prix_party(args):
                 loss = step(prix.array(xb, src=1), prix.array(yb, src=1))
                 jax.block_until_ready(loss.share)
                 with prix.no_grad():
-                    acc_box["acc"] = loss.copy() if acc_box["acc"] is None else acc_box["acc"] + loss
+                    acc_box["acc"] = (
+                        loss.copy()
+                        if acc_box["acc"] is None
+                        else acc_box["acc"] + loss
+                    )
 
             def loss_reset():
                 acc_box["acc"] = None
 
             def loss_read():
-                return float(np.asarray(acc_box["acc"].reconstruct()).reshape(-1)[0])
+                return float(
+                    np.asarray(acc_box["acc"].reconstruct()).reshape(-1)[0]
+                )
 
             def eval_fn():
                 x_te, _, lab_te = ds["test"]
@@ -519,20 +644,40 @@ def _prix_party(args):
                 correct = 0
                 with prix.no_grad():
                     for a, b in _chunks(len(x_te), args.eval_chunk):
-                        logits = np.asarray(model(prix.array(x_te[a:b], src=1)).reconstruct())
+                        logits = np.asarray(
+                            model(prix.array(x_te[a:b], src=1)).reconstruct()
+                        )
                         correct += int((logits.argmax(-1) == lab_te[a:b]).sum())
                 model.train()
                 return correct / len(x_te)
 
-            res.update(_train_loop(ds, args, step_fn=train_step, eval_fn=eval_fn, loss_reset=loss_reset,
-                                   loss_read=loss_read, log=lambda s, n=name: prix.print(f"[prix] {n}: {s}")))
-        res["_env"] = provenance.variant_env(extra={"system": "prix", "variant": args.mode})
+            res.update(
+                _train_loop(
+                    ds,
+                    args,
+                    step_fn=train_step,
+                    eval_fn=eval_fn,
+                    loss_reset=loss_reset,
+                    loss_read=loss_read,
+                    log=lambda s, n=name: prix.print(f"[prix] {n}: {s}"),
+                )
+            )
+        res["_env"] = provenance.variant_env(
+            extra={"system": "prix", "variant": args.mode}
+        )
         out[name] = res
-        prix.print(f"[prix] {name}: " + json.dumps({k: v for k, v in res.items() if k not in ("_env", "curve")}))
+        prix.print(
+            f"[prix] {name}: "
+            + json.dumps(
+                {k: v for k, v in res.items() if k not in ("_env", "curve")}
+            )
+        )
 
     if args.transformer:
         out["tiny_bert_block"] = _prix_transformer(args)
-        out["tiny_bert_block"]["_env"] = provenance.variant_env(extra={"system": "prix", "variant": args.mode})
+        out["tiny_bert_block"]["_env"] = provenance.variant_env(
+            extra={"system": "prix", "variant": args.mode}
+        )
     return out
 
 
@@ -546,8 +691,16 @@ def _prix_transformer(args):
     class Block(nn.Module):
         def __init__(self, d=128, h=2, ffn=512):
             super().__init__()
-            self.attn, self.ln1, self.ln2 = nn.MultiheadAttention(d, h), nn.LayerNorm(d), nn.LayerNorm(d)
-            self.fc1, self.act, self.fc2 = nn.Linear(d, ffn), nn.GELU(), nn.Linear(ffn, d)
+            self.attn, self.ln1, self.ln2 = (
+                nn.MultiheadAttention(d, h),
+                nn.LayerNorm(d),
+                nn.LayerNorm(d),
+            )
+            self.fc1, self.act, self.fc2 = (
+                nn.Linear(d, ffn),
+                nn.GELU(),
+                nn.Linear(ffn, d),
+            )
 
         def forward(self, x):
             x = self.ln1(x + self.attn(x, x, x))
@@ -557,9 +710,16 @@ def _prix_transformer(args):
     block.train()
     head = nn.Linear(128, 2).encrypt(src=0)
     head.train()
-    x = prix.array(np.random.default_rng(0).normal(size=(1, 32, 128)).astype(np.float32), src=1)
+    x = prix.array(
+        np.random.default_rng(0).normal(size=(1, 32, 128)).astype(np.float32),
+        src=1,
+    )
     y = prix.array(np.eye(2, dtype=np.float32)[[1]], src=1)
-    opt = prix.optim.SGD(list(block.parameters()) + list(head.parameters()), lr=0.01, momentum=0.9)
+    opt = prix.optim.SGD(
+        list(block.parameters()) + list(head.parameters()),
+        lr=0.01,
+        momentum=0.9,
+    )
 
     def step():
         opt.zero_grad()
@@ -599,10 +759,17 @@ def run_plaintext(args):
     out = {}
     for name in args.models:
         params0 = init_params(name, args.seed)
-        _layers(name)  # build the layer spec eagerly, outside the jit traces below
-        ds = load_dataset(args.dataset, name, args.train_n, args.test_n, args.seed)
+        _layers(
+            name
+        )  # build the layer spec eagerly, outside the jit traces below
+        ds = load_dataset(
+            args.dataset, name, args.train_n, args.test_n, args.seed
+        )
         res = {**_setup(args, name), "init_sha": params_sha(params0)}
-        state = {"p": {k: jnp.asarray(v) for k, v in params0.items()}, "loss": 0.0}
+        state = {
+            "p": {k: jnp.asarray(v) for k, v in params0.items()},
+            "loss": 0.0,
+        }
 
         def loss_f(p, x, y, n=name):
             z = plain_apply(n, p, x)
@@ -616,7 +783,10 @@ def run_plaintext(args):
         fwd = jax.jit(functools.partial(plain_apply, name))
 
         if args.iters:
-            xb, yb = jnp.asarray(ds["train"][0][: args.batch_size]), jnp.asarray(ds["train"][1][: args.batch_size])
+            xb, yb = (
+                jnp.asarray(ds["train"][0][: args.batch_size]),
+                jnp.asarray(ds["train"][1][: args.batch_size]),
+            )
             jax.block_until_ready(sgd(state["p"], xb, yb))
             times = []
             for _ in range(args.iters):
@@ -626,8 +796,11 @@ def run_plaintext(args):
             res.update(time_s=float(np.median(times)), iters=args.iters)
 
         if args.epochs:
+
             def train_step(xb, yb):
-                state["p"], loss = sgd(state["p"], jnp.asarray(xb), jnp.asarray(yb))
+                state["p"], loss = sgd(
+                    state["p"], jnp.asarray(xb), jnp.asarray(yb)
+                )
                 state["loss"] += float(loss)
 
             def loss_reset():
@@ -637,15 +810,44 @@ def run_plaintext(args):
                 x_te, _, lab_te = ds["test"]
                 correct = 0
                 for a, b in _chunks(len(x_te), args.eval_chunk):
-                    correct += int((np.asarray(fwd(state["p"], jnp.asarray(x_te[a:b]))).argmax(-1) == lab_te[a:b]).sum())
+                    correct += int(
+                        (
+                            np.asarray(
+                                fwd(state["p"], jnp.asarray(x_te[a:b]))
+                            ).argmax(-1)
+                            == lab_te[a:b]
+                        ).sum()
+                    )
                 return correct / len(x_te)
 
-            res.update(_train_loop(ds, args, step_fn=train_step, eval_fn=eval_fn, loss_reset=loss_reset,
-                                   loss_read=lambda: state["loss"],
-                                   log=lambda s, n=name: print(f"[plaintext] {n}: {s}", flush=True)))
-        res["_env"] = _code_host_env({"system": "plaintext", "backend": jax.default_backend(), "jax": jax.__version__})
+            res.update(
+                _train_loop(
+                    ds,
+                    args,
+                    step_fn=train_step,
+                    eval_fn=eval_fn,
+                    loss_reset=loss_reset,
+                    loss_read=lambda: state["loss"],
+                    log=lambda s, n=name: print(
+                        f"[plaintext] {n}: {s}", flush=True
+                    ),
+                )
+            )
+        res["_env"] = _code_host_env(
+            {
+                "system": "plaintext",
+                "backend": jax.default_backend(),
+                "jax": jax.__version__,
+            }
+        )
         out[name] = res
-        print(f"[plaintext] {name}: " + json.dumps({k: v for k, v in res.items() if k not in ("_env", "curve")}), flush=True)
+        print(
+            f"[plaintext] {name}: "
+            + json.dumps(
+                {k: v for k, v in res.items() if k not in ("_env", "curve")}
+            ),
+            flush=True,
+        )
     return out
 
 
@@ -655,8 +857,11 @@ def run_plaintext(args):
 
 
 def default_crypten_root():
-    for cand in (os.environ.get("CRYPTEN_ROOT"), os.path.join(os.path.dirname(REPO), "curl"),
-                 os.path.join(os.path.dirname(os.path.dirname(REPO)), "curl")):
+    for cand in (
+        os.environ.get("CRYPTEN_ROOT"),
+        os.path.join(os.path.dirname(REPO), "curl"),
+        os.path.join(os.path.dirname(os.path.dirname(REPO)), "curl"),
+    ):
         if cand and os.path.isdir(os.path.join(cand, "curl")):
             return os.path.abspath(cand)
     return None
@@ -665,14 +870,24 @@ def default_crypten_root():
 def _crypten_git(root):
     def g(*a):
         try:
-            return subprocess.run(["git", "-C", root, *a], capture_output=True, text=True, timeout=30).stdout
+            return subprocess.run(
+                ["git", "-C", root, *a],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            ).stdout
         except Exception:  # noqa: BLE001
             return ""
 
     diff = g("diff", "HEAD")
-    return {"describe": g("describe", "--always", "--dirty", "--abbrev=12").strip() or None,
-            "commit": g("rev-parse", "HEAD").strip() or None,
-            "diff_sha256": hashlib.sha256(diff.encode()).hexdigest()[:16] if diff.strip() else None}
+    return {
+        "describe": g("describe", "--always", "--dirty", "--abbrev=12").strip()
+        or None,
+        "commit": g("rev-parse", "HEAD").strip() or None,
+        "diff_sha256": hashlib.sha256(diff.encode()).hexdigest()[:16]
+        if diff.strip()
+        else None,
+    }
 
 
 def _crypten_party(args):
@@ -681,7 +896,9 @@ def _crypten_party(args):
     import torch
 
     _orig_export = torch.onnx.export
-    torch.onnx.export = lambda *a, **kw: _orig_export(*a, **{**kw, "dynamo": False})
+    torch.onnx.export = lambda *a, **kw: _orig_export(
+        *a, **{**kw, "dynamo": False}
+    )
     crypten = importlib.import_module(args.crypten_pkg)
     from curl.config import cfg as ccfg
 
@@ -691,10 +908,16 @@ def _crypten_party(args):
     out = {}
     for name in args.models:
         params = init_params(name, args.seed)
-        ds = load_dataset(args.dataset, name, args.train_n, args.test_n, args.seed)
+        ds = load_dataset(
+            args.dataset, name, args.train_n, args.test_n, args.seed
+        )
         tm = torch_model(name, params)
-        res = {**_setup(args, name),
-               "init_sha": params_sha({k: v.detach().numpy() for k, v in tm.state_dict().items()})}
+        res = {
+            **_setup(args, name),
+            "init_sha": params_sha(
+                {k: v.detach().numpy() for k, v in tm.state_dict().items()}
+            ),
+        }
         dummy = torch.from_numpy(ds["train"][0][: args.batch_size])
         loss_fn = crypten.nn.CrossEntropyLoss()
 
@@ -714,7 +937,9 @@ def _crypten_party(args):
         if args.iters:
             tmod = make_model()
             xt = crypten.cryptensor(dummy, src=1)
-            yt = crypten.cryptensor(torch.from_numpy(ds["train"][1][: args.batch_size]), src=1)
+            yt = crypten.cryptensor(
+                torch.from_numpy(ds["train"][1][: args.batch_size]), src=1
+            )
             step(tmod, xt, yt)
             times = []
             for _ in range(args.iters):
@@ -731,8 +956,11 @@ def _crypten_party(args):
             box = {"acc": None}
 
             def train_step(xb, yb):
-                loss = step(model, crypten.cryptensor(torch.from_numpy(xb), src=1),
-                            crypten.cryptensor(torch.from_numpy(yb), src=1))
+                loss = step(
+                    model,
+                    crypten.cryptensor(torch.from_numpy(xb), src=1),
+                    crypten.cryptensor(torch.from_numpy(yb), src=1),
+                )
                 with crypten.no_grad():
                     d = loss.detach() if hasattr(loss, "detach") else loss
                     box["acc"] = d if box["acc"] is None else box["acc"] + d
@@ -749,23 +977,50 @@ def _crypten_party(args):
                 correct = 0
                 with crypten.no_grad():
                     for a, b in _chunks(len(x_te), args.eval_chunk):
-                        xe = crypten.cryptensor(torch.from_numpy(x_te[a:b]), src=1)
+                        xe = crypten.cryptensor(
+                            torch.from_numpy(x_te[a:b]), src=1
+                        )
                         logits = model(xe).get_plain_text().numpy()
                         correct += int((logits.argmax(-1) == lab_te[a:b]).sum())
                 model.train()
                 return correct / len(x_te)
 
-            res.update(_train_loop(ds, args, step_fn=train_step, eval_fn=eval_fn, loss_reset=loss_reset,
-                                   loss_read=loss_read,
-                                   log=lambda s, n=name: print(f"[crypten] {n}: {s}", flush=True) if rank == 0 else None))
-        res["_env"] = _code_host_env({"system": "crypten", "crypten_root": args.crypten_root,
-                                      "crypten_git": _crypten_git(args.crypten_root),
-                                      "crypten_cfg_file": os.path.basename(args.crypten_cfg_path),
-                                      "crypten_cfg": args.crypten_cfg, "cfg_hash": provenance.cfg_hash(args.crypten_cfg),
-                                      "torch": torch.__version__, "torch_threads": torch.get_num_threads()})
+            res.update(
+                _train_loop(
+                    ds,
+                    args,
+                    step_fn=train_step,
+                    eval_fn=eval_fn,
+                    loss_reset=loss_reset,
+                    loss_read=loss_read,
+                    log=lambda s, n=name: (
+                        print(f"[crypten] {n}: {s}", flush=True)
+                        if rank == 0
+                        else None
+                    ),
+                )
+            )
+        res["_env"] = _code_host_env(
+            {
+                "system": "crypten",
+                "crypten_root": args.crypten_root,
+                "crypten_git": _crypten_git(args.crypten_root),
+                "crypten_cfg_file": os.path.basename(args.crypten_cfg_path),
+                "crypten_cfg": args.crypten_cfg,
+                "cfg_hash": provenance.cfg_hash(args.crypten_cfg),
+                "torch": torch.__version__,
+                "torch_threads": torch.get_num_threads(),
+            }
+        )
         out[name] = res
         if rank == 0:
-            print(f"[crypten] {name}: " + json.dumps({k: v for k, v in res.items() if k not in ("_env", "curve")}), flush=True)
+            print(
+                f"[crypten] {name}: "
+                + json.dumps(
+                    {k: v for k, v in res.items() if k not in ("_env", "curve")}
+                ),
+                flush=True,
+            )
     return out
 
 
@@ -773,14 +1028,16 @@ def run_crypten(args):
     """Runs the CrypTen side; returns {model: result} or {'_unavailable': reason}."""
     root = args.crypten_root
     if not root or not os.path.isdir(root):
-        return {"_unavailable": f"crypten unavailable: no checkout (--crypten-root={root!r})"}
+        return {
+            "_unavailable": f"crypten unavailable: no checkout (--crypten-root={root!r})"
+        }
     try:
         import importlib
 
+        from benchmark_prix_vs_crypten import _merged_config
+        from benchmark_prix_vs_crypten import _patch_crypten_repo
         import torch
         import yaml
-
-        from benchmark_prix_vs_crypten import _merged_config, _patch_crypten_repo
 
         _patch_crypten_repo(root)
         sys.path.insert(0, root)
@@ -790,23 +1047,33 @@ def run_crypten(args):
     tmp = tempfile.mkdtemp(prefix="prix_train_crypten_")
     # same parity rule as the CrypTen comparison: CrypTen's default.yaml <- approximations.yaml,
     # then PriX's value for every setting both define
-    args.crypten_cfg_path = _merged_config(root, "approximations.yaml", tmp, "crypten", fallback_root=REPO)
+    args.crypten_cfg_path = _merged_config(
+        root, "approximations.yaml", tmp, "crypten", fallback_root=REPO
+    )
     with open(args.crypten_cfg_path) as f:
         args.crypten_cfg = yaml.safe_load(f)
     from curl.config import cfg as ccfg
 
-    ccfg.load_config(args.crypten_cfg_path)  # the parent decides whether a TTP process is started
+    ccfg.load_config(
+        args.crypten_cfg_path
+    )  # the parent decides whether a TTP process is started
     cfg_file = args.crypten_cfg_path
     _orig_init = crypten.init
-    crypten.init = lambda config_file=None, party_name=None, device=None: _orig_init(
-        config_file=cfg_file if config_file is None else config_file,
-        party_name=party_name,
-        device=torch.device("cpu") if device is None else device,
+    crypten.init = lambda config_file=None, party_name=None, device=None: (
+        _orig_init(
+            config_file=cfg_file if config_file is None else config_file,
+            party_name=party_name,
+            device=torch.device("cpu") if device is None else device,
+        )
     )
     crypten.uninit = lambda: None
-    res = crypten.mpc.run_multiprocess(world_size=2)(functools.partial(_crypten_party, args))()
+    res = crypten.mpc.run_multiprocess(world_size=2)(
+        functools.partial(_crypten_party, args)
+    )()
     if not res:
-        return {"_unavailable": "crypten failed: a party exited with an error (see log)"}
+        return {
+            "_unavailable": "crypten failed: a party exited with an error (see log)"
+        }
     return res[0] if isinstance(res, list) else res
 
 
@@ -816,32 +1083,98 @@ def run_crypten(args):
 
 
 def _default_out(dataset):
-    name = "training_cpu.json" if dataset == "synthetic" else f"training_{dataset}_cpu.json"
+    name = (
+        "training_cpu.json"
+        if dataset == "synthetic"
+        else f"training_{dataset}_cpu.json"
+    )
     return os.path.join(BENCH_DIR, "results", name)
 
 
 def parse_args(argv=None):
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     p.add_argument("--dataset", default="synthetic", choices=DATASETS)
     p.add_argument("--models", default=",".join(MODELS))
-    p.add_argument("--systems", default=",".join(SYSTEMS), help="comma list of prix,plaintext,crypten")
-    p.add_argument("--batch-size", "--batch", dest="batch_size", type=int, default=64)
+    p.add_argument(
+        "--systems",
+        default=",".join(SYSTEMS),
+        help="comma list of prix,plaintext,crypten",
+    )
+    p.add_argument(
+        "--batch-size", "--batch", dest="batch_size", type=int, default=64
+    )
     p.add_argument("--lr", type=float, default=0.05)
-    p.add_argument("--epochs", type=int, default=1, help="training epochs (0: timing only)")
-    p.add_argument("--eval-every", type=int, default=0, help="also evaluate every S steps (0: once per epoch)")
-    p.add_argument("--eval-chunk", type=int, default=1000, help="test examples per reconstructed logits chunk")
-    p.add_argument("--train-n", type=int, default=None, help="training subset size (default: all; synthetic 4096)")
-    p.add_argument("--test-n", type=int, default=None, help="test subset size (default: all; synthetic 1024)")
-    p.add_argument("--seed", type=int, default=0, help="init parameters, batch order and subsets")
-    p.add_argument("--iters", type=int, default=5, help="timed steps on a fixed batch (0: no timing)")
-    p.add_argument("--mode", default="crypten", help="PriX variant key (benchmark_fss_modes; default: crypten)")
-    p.add_argument("--fss-prg", default="auto", choices=["splitmix64", "chacha", "aes128", "auto"])
+    p.add_argument(
+        "--epochs", type=int, default=1, help="training epochs (0: timing only)"
+    )
+    p.add_argument(
+        "--eval-every",
+        type=int,
+        default=0,
+        help="also evaluate every S steps (0: once per epoch)",
+    )
+    p.add_argument(
+        "--eval-chunk",
+        type=int,
+        default=1000,
+        help="test examples per reconstructed logits chunk",
+    )
+    p.add_argument(
+        "--train-n",
+        type=int,
+        default=None,
+        help="training subset size (default: all; synthetic 4096)",
+    )
+    p.add_argument(
+        "--test-n",
+        type=int,
+        default=None,
+        help="test subset size (default: all; synthetic 1024)",
+    )
+    p.add_argument(
+        "--seed",
+        type=int,
+        default=0,
+        help="init parameters, batch order and subsets",
+    )
+    p.add_argument(
+        "--iters",
+        type=int,
+        default=5,
+        help="timed steps on a fixed batch (0: no timing)",
+    )
+    p.add_argument(
+        "--mode",
+        default="crypten",
+        help="PriX variant key (benchmark_fss_modes; default: crypten)",
+    )
+    p.add_argument(
+        "--fss-prg",
+        default="auto",
+        choices=["splitmix64", "chacha", "aes128", "auto"],
+    )
     p.add_argument("--fss-prg-rounds", type=int, default=None)
-    p.add_argument("--prng", default="auto", choices=["auto", "aes128", "chacha12", "siphash24", "splitmix64"])
-    p.add_argument("--transformer", dest="transformer", action="store_true", default=None,
-                   help="also time a tiny Transformer block step (PriX; default on for synthetic)")
+    p.add_argument(
+        "--prng",
+        default="auto",
+        choices=["auto", "aes128", "chacha12", "siphash24", "splitmix64"],
+    )
+    p.add_argument(
+        "--transformer",
+        dest="transformer",
+        action="store_true",
+        default=None,
+        help="also time a tiny Transformer block step (PriX; default on for synthetic)",
+    )
     p.add_argument("--no-transformer", dest="transformer", action="store_false")
-    p.add_argument("--crypten-root", default=default_crypten_root(), help="jimouris/curl checkout")
+    p.add_argument(
+        "--crypten-root",
+        default=default_crypten_root(),
+        help="jimouris/curl checkout",
+    )
     p.add_argument("--crypten-pkg", default="curl")
     p.add_argument("--max-load", type=float, default=4.0)
     p.add_argument("--ignore-load", action="store_true")
@@ -849,35 +1182,52 @@ def parse_args(argv=None):
     args = p.parse_args(argv)
     args.models = [m for m in args.models.split(",") if m]
     args.systems = [s for s in args.systems.split(",") if s]
-    bad = [s for s in args.systems if s not in SYSTEMS] + [m for m in args.models if m not in MODELS]
+    bad = [s for s in args.systems if s not in SYSTEMS] + [
+        m for m in args.models if m not in MODELS
+    ]
     if bad:
         p.error(f"unknown systems/models: {bad}")
     if args.transformer is None:
-        args.transformer = args.dataset == "synthetic" and "prix" in args.systems and bool(args.iters)
+        args.transformer = (
+            args.dataset == "synthetic"
+            and "prix" in args.systems
+            and bool(args.iters)
+        )
     args.out = args.out or _default_out(args.dataset)
     return args
 
 
 def main(argv=None):
     args = parse_args(argv)
-    load = provenance.check_load(args.max_load, args.ignore_load, what="training benchmark")
+    load = provenance.check_load(
+        args.max_load, args.ignore_load, what="training benchmark"
+    )
     if args.dataset == "mnist":
         download_mnist()  # once, in the parent, before any party starts
     t_all = time.perf_counter()
-    results = {"_meta": {"dataset": args.dataset, "systems": args.systems, "args": dict(vars(args)), "loadavg_start": load}}
+    results = {
+        "_meta": {
+            "dataset": args.dataset,
+            "systems": args.systems,
+            "args": dict(vars(args)),
+            "loadavg_start": load,
+        }
+    }
     wall = {}
     # order: PriX (own processes), CrypTen (forked) and plaintext last, so JAX is not initialized
     # in this process before the CrypTen parties fork
     if "prix" in args.systems:
-        import prix
-
         from benchmark_fss_modes import variant_spec
+
+        import prix
 
         t0 = time.perf_counter()
         with prix.cfg.temp_override({}):
             prix.cfg.load_config(variant_spec(args.mode)[0])
             provenance.use_simulated_dealer()  # explicit opt-in to the simulated dealer
-            results["prix"] = prix.run(functools.partial(_prix_party, args), world_size=2)
+            results["prix"] = prix.run(
+                functools.partial(_prix_party, args), world_size=2
+            )
         wall["prix"] = time.perf_counter() - t0
     if "crypten" in args.systems:
         t0 = time.perf_counter()
@@ -891,18 +1241,26 @@ def main(argv=None):
         wall["plaintext"] = time.perf_counter() - t0
     results["_meta"]["wall_s"] = {**wall, "total": time.perf_counter() - t_all}
     # labels last: building a model initializes JAX in this process
-    results["_meta"]["models"] = {m: model_label(m, args.dataset) for m in args.models}
-    results["_env"] = {  # file-level summary (per-system provenance is in each result's _env)
+    results["_meta"]["models"] = {
+        m: model_label(m, args.dataset) for m in args.models
+    }
+    results[
+        "_env"
+    ] = {  # file-level summary (per-system provenance is in each result's _env)
         "git_commit": (provenance.git_info().get("commit") or "")[:12],
         "host": platform.node(),
         "args": results["_meta"]["args"],
         "python": platform.python_version(),
-        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(
+            timespec="seconds"
+        ),
     }
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w") as f:
         json.dump(provenance._plain(results), f, indent=2)
-    print(f"Saved results to {args.out} (wall {results['_meta']['wall_s']['total']:.1f} s)")
+    print(
+        f"Saved results to {args.out} (wall {results['_meta']['wall_s']['total']:.1f} s)"
+    )
 
 
 if __name__ == "__main__":

@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Counter-based PRGs for PriX's correlated randomness.
+"""Counter-based PRGs for PriX's correlated randomness.
 
 Every generator (`PRNGGenerator`) holds a 128-bit key `(k0, k1)` and a 64-bit counter; output
 word `i` of a stream is a pure function `PRG(key, i)`, so the host (NumPy) and in-`jax.jit`
@@ -32,9 +31,9 @@ import functools
 import hashlib
 import logging
 import os
-import sys
 import secrets
 import subprocess
+import sys
 import tempfile
 import threading
 
@@ -43,7 +42,10 @@ import jax.numpy as jnp
 import numpy as np
 
 from prix.config import cfg
-from prix.encoder import DATATYPE, resolve_device, to_jax, use_fused_kernels
+from prix.encoder import DATATYPE
+from prix.encoder import resolve_device
+from prix.encoder import to_jax
+from prix.encoder import use_fused_kernels
 
 _M64 = 0xFFFFFFFFFFFFFFFF
 SEED_BITS = 128
@@ -102,7 +104,9 @@ def clear_agreed_tags():
 
 
 def insecure_prng_allowed():
-    return bool(getattr(getattr(cfg, "mpc", None), "allow_insecure_prng", False))
+    return bool(
+        getattr(getattr(cfg, "mpc", None), "allow_insecure_prng", False)
+    )
 
 
 _BACKEND_IS_CPU = []
@@ -121,13 +125,14 @@ def _backend_is_cpu():
 def normalize_prng_name(raw):
     name = str(raw if raw is not None else "auto").strip().lower()
     if name not in _PRNG_ALIASES:
-        raise ValueError(f"unknown cfg.mpc.prng {raw!r}; expected one of {sorted(set(_PRNG_ALIASES.values()))}")
+        raise ValueError(
+            f"unknown cfg.mpc.prng {raw!r}; expected one of {sorted(set(_PRNG_ALIASES.values()))}"
+        )
     return _PRNG_ALIASES[name]
 
 
 def resolve_prng_tag(raw=None, agreed=True):
-    """
-    Resolves a `cfg.mpc.prng` value (default: the current one) to a concrete PRG tag.
+    """Resolves a `cfg.mpc.prng` value (default: the current one) to a concrete PRG tag.
     Raises if AES is requested but the AES-NI library is unavailable.
     """
     if raw is None:
@@ -136,7 +141,11 @@ def resolve_prng_tag(raw=None, agreed=True):
     if name == "auto":
         if agreed and _AGREED.get("prng"):
             return _AGREED["prng"]
-        return "aes128-ni" if (_backend_is_cpu() and aes_available()) else "chacha12"
+        return (
+            "aes128-ni"
+            if (_backend_is_cpu() and aes_available())
+            else "chacha12"
+        )
     if name == "aes128-ni" and not aes_available():
         raise RuntimeError(
             "cfg.mpc.prng requests AES-128 but the AES-NI library is unavailable "
@@ -157,8 +166,7 @@ def prng_tag():
 
 
 def _use_siphash():
-    """
-    Deprecated name kept for callers that pass it as the `use_siphash` static argument of
+    """Deprecated name kept for callers that pass it as the `use_siphash` static argument of
     `_przs_jit` / `_generate_kbit_jit`: returns the current concrete PRG tag (a str).
     """
     return prng_tag()
@@ -188,8 +196,7 @@ def fresh_seed():
 
 
 def seed_to_key(seed):
-    """
-    Normalizes a seed to a uint64 array `[k0, k1]` (a 128-bit key). Accepts 16 bytes, an int
+    """Normalizes a seed to a uint64 array `[k0, k1]` (a 128-bit key). Accepts 16 bytes, an int
     (< 2^128; ints < 2^64 leave k1 = 0 and are meant for tests only), a pair (k0, k1), an
     array of 2 64-bit words, or None (fresh OS entropy).
     """
@@ -198,10 +205,14 @@ def seed_to_key(seed):
     if isinstance(seed, (bytes, bytearray, memoryview)):
         b = bytes(seed)
         if len(b) != 16:
-            raise ValueError(f"byte seeds must be 16 bytes (128 bits), got {len(b)}")
+            raise ValueError(
+                f"byte seeds must be 16 bytes (128 bits), got {len(b)}"
+            )
         return np.frombuffer(b, dtype="<u8").astype(np.uint64)
     if isinstance(seed, (tuple, list)) and len(seed) == 2:
-        return np.array([int(seed[0]) & _M64, int(seed[1]) & _M64], dtype=np.uint64)
+        return np.array(
+            [int(seed[0]) & _M64, int(seed[1]) & _M64], dtype=np.uint64
+        )
     if hasattr(seed, "shape") and hasattr(seed, "dtype"):
         arr = np.asarray(seed)
         if arr.size == 2:
@@ -209,9 +220,13 @@ def seed_to_key(seed):
                 return arr.reshape(2).copy()
             if arr.dtype == np.int64:
                 return arr.reshape(2).view(np.uint64).copy()
-            return np.array([int(v) & _M64 for v in arr.reshape(2)], dtype=np.uint64)
+            return np.array(
+                [int(v) & _M64 for v in arr.reshape(2)], dtype=np.uint64
+            )
         if arr.size != 1:
-            raise ValueError(f"seed arrays must hold 2 words, got shape {arr.shape}")
+            raise ValueError(
+                f"seed arrays must hold 2 words, got shape {arr.shape}"
+            )
         seed = int(arr.reshape(()).item())
     s = int(seed)
     return np.array([s & _M64, (s >> 64) & _M64], dtype=np.uint64)
@@ -248,9 +263,22 @@ def _compile_aes(c_path, so_path):
     for flags in (["-fopenmp"], []):
         fd, tmp = tempfile.mkstemp(prefix=".libprix_aes-", suffix=".so", dir=d)
         os.close(fd)
-        cmd = ["gcc", "-O3", "-maes", "-msse2", "-fPIC", "-shared", *flags, c_path, "-o", tmp]
+        cmd = [
+            "gcc",
+            "-O3",
+            "-maes",
+            "-msse2",
+            "-fPIC",
+            "-shared",
+            *flags,
+            c_path,
+            "-o",
+            tmp,
+        ]
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            res = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=300
+            )
             ok = res.returncode == 0
             err = res.stderr.strip()
         except Exception as e:  # gcc missing, timeout, ...
@@ -272,17 +300,37 @@ def _bind_aes(lib):
         "prix_aes_supported": ([], ci),
         "prix_aes_openmp": ([], ci),
         "prix_aes_set_threads": ([ci], None),
-        "prix_aes128_ctr_u64": ([ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, u64_p, sz], None),
+        "prix_aes128_ctr_u64": (
+            [ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, u64_p, sz],
+            None,
+        ),
         "prix_aes128_prg2": ([u64_p, u64_p, u64_p, u64_p, u64_p, sz], None),
-        "prix_aes128_prg4": ([u64_p, u64_p, u64_p, i64_p, u64_p, u64_p, i64_p, sz], None),
+        "prix_aes128_prg4": (
+            [u64_p, u64_p, u64_p, i64_p, u64_p, u64_p, i64_p, sz],
+            None,
+        ),
         "prix_aes128_dpf_gen": ([u64_p, u64_p, u64_p, u64_p, sz, ci], ci),
-        "prix_aes128_dpf_eval_lt": ([u64_p, u64_p, u64_p, u64_p, sz, sz, ci, ci], ci),
-        "prix_aes128_dcf_gen_arith": ([u64_p, u64_p, u64_p, u64_p, i64_p, i64_p, sz, ci], ci),
-        "prix_aes128_dcf_eval_arith": ([u64_p, u64_p, u64_p, i64_p, i64_p, i64_p, sz, ci, ci], ci),
-        "prix_aes128_grotto_parities": ([u64_p, u64_p, u64_p, u64_p, ctypes.c_void_p, sz, ci, ci, ci, ci], ci),
+        "prix_aes128_dpf_eval_lt": (
+            [u64_p, u64_p, u64_p, u64_p, sz, sz, ci, ci],
+            ci,
+        ),
+        "prix_aes128_dcf_gen_arith": (
+            [u64_p, u64_p, u64_p, u64_p, i64_p, i64_p, sz, ci],
+            ci,
+        ),
+        "prix_aes128_dcf_eval_arith": (
+            [u64_p, u64_p, u64_p, i64_p, i64_p, i64_p, sz, ci, ci],
+            ci,
+        ),
+        "prix_aes128_grotto_parities": (
+            [u64_p, u64_p, u64_p, u64_p, ctypes.c_void_p, sz, ci, ci, ci, ci],
+            ci,
+        ),
     }
     for name, (argtypes, restype) in sigs.items():
-        fn = getattr(lib, name)  # AttributeError on non-x86 builds (empty library)
+        fn = getattr(
+            lib, name
+        )  # AttributeError on non-x86 builds (empty library)
         fn.argtypes = argtypes
         fn.restype = restype
 
@@ -306,7 +354,9 @@ _FORK_STATE = {"parent_unsafe": False, "unsafe_child": False}
 
 def openmp_fork_unsafe():
     """True if a child forked from this process must not enter an OpenMP parallel region."""
-    return bool(_AES_LIB) or "torch" in sys.modules or _FORK_STATE["unsafe_child"]
+    return (
+        bool(_AES_LIB) or "torch" in sys.modules or _FORK_STATE["unsafe_child"]
+    )
 
 
 def _before_fork():
@@ -316,19 +366,22 @@ def _before_fork():
 def _after_fork_in_child():
     if _FORK_STATE["parent_unsafe"]:
         _FORK_STATE["unsafe_child"] = True
-        _AES_INFO["threads_note"] = "single-threaded: forked from a process with an OpenMP pool (not fork-safe)"
+        _AES_INFO["threads_note"] = (
+            "single-threaded: forked from a process with an OpenMP pool (not fork-safe)"
+        )
         if _AES_LIB:
             _AES_INFO["threads"] = 1
             _AES_LIB.prix_aes_set_threads(1)
 
 
 if hasattr(os, "register_at_fork"):
-    os.register_at_fork(before=_before_fork, after_in_child=_after_fork_in_child)
+    os.register_at_fork(
+        before=_before_fork, after_in_child=_after_fork_in_child
+    )
 
 
 def _get_aes_lib():
-    """
-    Loads (building it on first use) the x86-64 AES-NI library. Its file name carries a hash
+    """Loads (building it on first use) the x86-64 AES-NI library. Its file name carries a hash
     of the C source, so a stale build is never loaded. It is built into the package's csrc/
     directory, or $PRIX_CACHE_DIR (tried first if set) / ~/.cache/prix when that is read-only.
     Build failures and a CPU without AES-NI (CPUID) are logged and make this return False;
@@ -341,7 +394,9 @@ def _get_aes_lib():
         if _AES_LIB is not None:
             return _AES_LIB
         lib, errors = None, []
-        csrc_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "csrc")
+        csrc_dir = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "csrc"
+        )
         c_path = os.path.join(csrc_dir, "aes_prng.c")
         if os.path.exists(c_path):
             with open(c_path, "rb") as f:
@@ -372,7 +427,9 @@ def _get_aes_lib():
             errors.append("this CPU does not support AES-NI (CPUID)")
         if lib is None:
             _AES_ERROR = "; ".join(errors) or "unknown error"
-            logging.warning(f"PriX: the AES-NI PRG is unavailable: {_AES_ERROR}")
+            logging.warning(
+                f"PriX: the AES-NI PRG is unavailable: {_AES_ERROR}"
+            )
             _AES_LIB = False
             return _AES_LIB
         _AES_INFO["openmp"] = bool(lib.prix_aes_openmp())
@@ -400,7 +457,9 @@ def _require_aes():
 
 def check_aes_rc(rc, name):
     if rc is not None and int(rc) != 0:
-        raise RuntimeError(f"{name} failed with code {int(rc)} (invalid arguments or out of memory)")
+        raise RuntimeError(
+            f"{name} failed with code {int(rc)} (invalid arguments or out of memory)"
+        )
 
 
 # ------------------------------------------------------------------------------------------
@@ -442,9 +501,9 @@ def _sm64_np(seed, offset_u64, shape):
     """Host SplitMix64 (NOT cryptographic; keyed by k0 only) matching _splitmix64_raw."""
     n = _numel(shape)
     k0, _ = _key_ints(seed)
-    z = np.uint64(k0) + (np.uint64(int(offset_u64) & _M64) + np.arange(n, dtype=np.uint64)) * np.uint64(
-        0x9E3779B97F4A7C15
-    )
+    z = np.uint64(k0) + (
+        np.uint64(int(offset_u64) & _M64) + np.arange(n, dtype=np.uint64)
+    ) * np.uint64(0x9E3779B97F4A7C15)
     z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
     z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
     z = z ^ (z >> np.uint64(31))
@@ -491,14 +550,21 @@ def _siphash24_np(seed, offset_u64, shape):
     return _siphash24_core(np.uint64(k0), np.uint64(k1), m, np).reshape(shape)
 
 
-_CHACHA_TAU = (0x61707865, 0x3120646E, 0x79622D36, 0x6B206574)  # "expand 16-byte k"
-_CHACHA_STREAM_NONCE = (0x53585250, 0x4D525453)  # "PRXS" "STRM": separates streams from FSS uses
+_CHACHA_TAU = (
+    0x61707865,
+    0x3120646E,
+    0x79622D36,
+    0x6B206574,
+)  # "expand 16-byte k"
+_CHACHA_STREAM_NONCE = (
+    0x53585250,
+    0x4D525453,
+)  # "PRXS" "STRM": separates streams from FSS uses
 _CHACHA_STREAM_ROUNDS = 12
 
 
 def _chacha_stream_words(kw, blk, xp):
-    """
-    The 16 output words (uint32 arrays shaped like `blk`) of ChaCha12 blocks `blk` (uint64
+    """The 16 output words (uint32 arrays shaped like `blk`) of ChaCha12 blocks `blk` (uint64
     block counters in words 12-13) under the 128-bit key words `kw` (4 x uint32).
     """
     u32 = xp.uint32
@@ -527,15 +593,28 @@ def _chacha_stream_words(kw, blk, xp):
             x[c] = x[c] + x[d]
             x[b] = rot(x[b] ^ x[c], 7)
 
-        qr(0, 4, 8, 12); qr(1, 5, 9, 13); qr(2, 6, 10, 14); qr(3, 7, 11, 15)  # noqa: E702
-        qr(0, 5, 10, 15); qr(1, 6, 11, 12); qr(2, 7, 8, 13); qr(3, 4, 9, 14)  # noqa: E702
+        qr(0, 4, 8, 12)
+        qr(1, 5, 9, 13)
+        qr(2, 6, 10, 14)
+        qr(3, 7, 11, 15)  # noqa: E702
+        qr(0, 5, 10, 15)
+        qr(1, 6, 11, 12)
+        qr(2, 7, 8, 13)
+        qr(3, 4, 9, 14)  # noqa: E702
         return x
 
     if xp is np:
         for _ in range(_CHACHA_STREAM_ROUNDS // 2):
             x = double_round(x)
     else:  # a loop keeps the XLA graph (and its compile time) small
-        x = list(jax.lax.fori_loop(0, _CHACHA_STREAM_ROUNDS // 2, lambda i, s: tuple(double_round(s)), tuple(x)))
+        x = list(
+            jax.lax.fori_loop(
+                0,
+                _CHACHA_STREAM_ROUNDS // 2,
+                lambda i, s: tuple(double_round(s)),
+                tuple(x),
+            )
+        )
     return [xi + ii for xi, ii in zip(x, init)]
 
 
@@ -551,14 +630,19 @@ def _chacha12_np(seed, offset_u64, shape):
     if n == 0:
         return np.zeros(shape, dtype=np.uint64)
     k0, k1 = _key_ints(seed)
-    kw = [np.uint32(k0 & 0xFFFFFFFF), np.uint32(k0 >> 32), np.uint32(k1 & 0xFFFFFFFF), np.uint32(k1 >> 32)]
+    kw = [
+        np.uint32(k0 & 0xFFFFFFFF),
+        np.uint32(k0 >> 32),
+        np.uint32(k1 & 0xFFFFFFFF),
+        np.uint32(k1 >> 32),
+    ]
     off = int(offset_u64) & _M64
     start = off & 7
     nb = (start + n + 7) // 8
     blk = np.uint64(off >> 3) + np.arange(nb, dtype=np.uint64)
     with np.errstate(over="ignore"):
         words = _chacha_words_to_u64(_chacha_stream_words(kw, blk, np), np)
-    return words[start:start + n].reshape(shape)
+    return words[start : start + n].reshape(shape)
 
 
 _STREAM_NP = {
@@ -597,7 +681,9 @@ def _splitmix64_raw(seed, offset_u64, shape):
     """Device SplitMix64 (NOT cryptographic, keyed by k0 only) for inside @jax.jit kernels."""
     n = _numel(shape)
     k0, _ = _key_jax(seed)
-    z = k0 + (_offset_jax(offset_u64) + jnp.arange(n, dtype=jnp.uint64)) * jnp.uint64(0x9E3779B97F4A7C15)
+    z = k0 + (
+        _offset_jax(offset_u64) + jnp.arange(n, dtype=jnp.uint64)
+    ) * jnp.uint64(0x9E3779B97F4A7C15)
     z = (z ^ (z >> jnp.uint64(30))) * jnp.uint64(0xBF58476D1CE4E5B9)
     z = (z ^ (z >> jnp.uint64(27))) * jnp.uint64(0x94D049BB133111EB)
     z = z ^ (z >> jnp.uint64(31))
@@ -619,8 +705,12 @@ def _chacha12_raw(seed, offset_u64, shape):
     if n == 0:
         return jnp.zeros(shape, dtype=DATATYPE)
     k0, k1 = _key_jax(seed)
-    kw = [k0.astype(jnp.uint32), (k0 >> jnp.uint64(32)).astype(jnp.uint32),
-          k1.astype(jnp.uint32), (k1 >> jnp.uint64(32)).astype(jnp.uint32)]
+    kw = [
+        k0.astype(jnp.uint32),
+        (k0 >> jnp.uint64(32)).astype(jnp.uint32),
+        k1.astype(jnp.uint32),
+        (k1 >> jnp.uint64(32)).astype(jnp.uint32),
+    ]
     off = _offset_jax(offset_u64)
     start = (off & jnp.uint64(7)).astype(jnp.int32)
     nb = (n + 7) // 8 + 1  # static block count covering any start in [0, 8)
@@ -638,9 +728,17 @@ def _aes128_ctr_raw(seed, offset_u64, shape):
     off = _offset_jax(offset_u64)
 
     def _cb(k, o):
-        return aes128_ctr_np(np.asarray(k, dtype=np.uint64).reshape(2), int(np.asarray(o)), (n,))
+        return aes128_ctr_np(
+            np.asarray(k, dtype=np.uint64).reshape(2), int(np.asarray(o)), (n,)
+        )
 
-    out = jax.pure_callback(_cb, jax.ShapeDtypeStruct((n,), jnp.uint64), key, off, vmap_method="sequential")
+    out = jax.pure_callback(
+        _cb,
+        jax.ShapeDtypeStruct((n,), jnp.uint64),
+        key,
+        off,
+        vmap_method="sequential",
+    )
     return jax.lax.bitcast_convert_type(out.reshape(shape), DATATYPE)
 
 
@@ -708,8 +806,7 @@ def _fss_tag_or_none():
 
 
 def sync_prng_mode():
-    """
-    Clears JAX's compilation caches when the resolved PRG tags changed since the last call
+    """Clears JAX's compilation caches when the resolved PRG tags changed since the last call
     (prix.init and prix.dealer call this), so that no compiled kernel keeps an old PRG.
     """
     cur = (prng_tag(), _fss_tag_or_none())
@@ -739,14 +836,17 @@ def prng_jit(fn=None, *, static_argnames=()):
 
 
 def _sm64_raw(seed, offset_u64, shape, use_siphash=None):
-    """
-    Device stream of the current PRG (or of the tag / legacy flag `use_siphash`) for inside
+    """Device stream of the current PRG (or of the tag / legacy flag `use_siphash`) for inside
     `jax.jit` kernels: int64 array of `shape`, bit-identical to `PRNGGenerator.next_uint64`.
     """
-    return _STREAM_JAX[_tag_from_flag(use_siphash)](seed, offset_u64, tuple(shape))
+    return _STREAM_JAX[_tag_from_flag(use_siphash)](
+        seed, offset_u64, tuple(shape)
+    )
 
 
-@functools.partial(jax.jit, static_argnames=("shape", "bitlength", "use_siphash"))
+@functools.partial(
+    jax.jit, static_argnames=("shape", "bitlength", "use_siphash")
+)
 def _generate_kbit_jit(offset_u64, seed, shape, bitlength, use_siphash=None):
     val = _sm64_raw(seed, offset_u64, shape, use_siphash=use_siphash)
     if bitlength is not None and bitlength < 64:
@@ -755,7 +855,9 @@ def _generate_kbit_jit(offset_u64, seed, shape, bitlength, use_siphash=None):
     return val
 
 
-@functools.partial(jax.jit, static_argnames=("shape", "is_binary", "use_siphash"))
+@functools.partial(
+    jax.jit, static_argnames=("shape", "is_binary", "use_siphash")
+)
 def _przs_jit(c0, c1, s0, s1, shape, is_binary, use_siphash=None):
     u0 = _sm64_raw(s0, c0, shape, use_siphash=use_siphash)
     u1 = _sm64_raw(s1, c1, shape, use_siphash=use_siphash)
@@ -788,13 +890,19 @@ def _get_default_generator(generator=None, device=None):
     local_gen = prix.generators.get("local")
     if isinstance(local_gen, PRNGGenerator):
         return local_gen
-    dev_key = "cuda" if (device is not None and "cuda" in str(device).lower()) else "cpu"
+    dev_key = (
+        "cuda"
+        if (device is not None and "cuda" in str(device).lower())
+        else "cpu"
+    )
     if isinstance(local_gen, dict) and dev_key in local_gen:
         return local_gen[dev_key]
     return PRNGGenerator(seed=None, device=device)  # fresh 128-bit OS entropy
 
 
-def generate_random_ring_element_np(*size, ring_size=(2**64), generator=None, device=None):
+def generate_random_ring_element_np(
+    *size, ring_size=(2**64), generator=None, device=None
+):
     shape = _normalize_shape(size)
     gen = _get_default_generator(generator, device)
     bits = gen.next_uint64(shape)
@@ -803,10 +911,14 @@ def generate_random_ring_element_np(*size, ring_size=(2**64), generator=None, de
     return (bits % np.uint64(ring_size)).astype(np.int64) - (ring_size // 2)
 
 
-def generate_kbit_random_tensor_np(*size, bitlength=None, generator=None, device=None):
+def generate_kbit_random_tensor_np(
+    *size, bitlength=None, generator=None, device=None
+):
     shape = _normalize_shape(size)
     if bitlength is None or bitlength >= 64:
-        return generate_random_ring_element_np(shape, generator=generator, device=device)
+        return generate_random_ring_element_np(
+            shape, generator=generator, device=device
+        )
     if bitlength <= 0:
         return np.zeros(shape, dtype=np.int64)
     gen = _get_default_generator(generator, device)
@@ -815,7 +927,9 @@ def generate_kbit_random_tensor_np(*size, bitlength=None, generator=None, device
     return (bits & mask).view(np.int64)
 
 
-def generate_random_ring_element(*size, ring_size=(2**64), generator=None, device=None, **kwargs):
+def generate_random_ring_element(
+    *size, ring_size=(2**64), generator=None, device=None, **kwargs
+):
     """Generate a random element from the signed 64-bit ring Z_{2^64}."""
     shape = _normalize_shape(size)
     if ring_size == 2**64 and use_fused_kernels():
@@ -823,15 +937,21 @@ def generate_random_ring_element(*size, ring_size=(2**64), generator=None, devic
         n = int(np.prod(shape)) if len(shape) > 0 else 1
         key, offset_u64 = gen.next_offset(n)
         return to_jax(
-            _generate_kbit_jit(offset_u64, key, shape, None, use_siphash=prng_tag()),
+            _generate_kbit_jit(
+                offset_u64, key, shape, None, use_siphash=prng_tag()
+            ),
             device=device,
             dtype=DATATYPE,
         )
-    arr_np = generate_random_ring_element_np(*size, ring_size=ring_size, generator=generator, device=device)
+    arr_np = generate_random_ring_element_np(
+        *size, ring_size=ring_size, generator=generator, device=device
+    )
     return to_jax(arr_np, device=device, dtype=DATATYPE)
 
 
-def generate_kbit_random_tensor(*size, bitlength=None, generator=None, device=None, **kwargs):
+def generate_kbit_random_tensor(
+    *size, bitlength=None, generator=None, device=None, **kwargs
+):
     """Generate a random k-bit integer tensor in [0, 2^bitlength)."""
     shape = _normalize_shape(size)
     if (bitlength is None or bitlength > 0) and use_fused_kernels():
@@ -840,11 +960,15 @@ def generate_kbit_random_tensor(*size, bitlength=None, generator=None, device=No
         key, offset_u64 = gen.next_offset(n)
         bl = None if (bitlength is None or bitlength >= 64) else int(bitlength)
         return to_jax(
-            _generate_kbit_jit(offset_u64, key, shape, bl, use_siphash=prng_tag()),
+            _generate_kbit_jit(
+                offset_u64, key, shape, bl, use_siphash=prng_tag()
+            ),
             device=device,
             dtype=DATATYPE,
         )
-    arr_np = generate_kbit_random_tensor_np(*size, bitlength=bitlength, generator=generator, device=device)
+    arr_np = generate_kbit_random_tensor_np(
+        *size, bitlength=bitlength, generator=generator, device=device
+    )
     return to_jax(arr_np, device=device, dtype=DATATYPE)
 
 
@@ -855,7 +979,9 @@ def generate_permutation(size, generator=None, device=None, **kwargs):
     gen = _get_default_generator(generator, device)
     perm_np = gen.next_permutation(int(size))
     inv_perm_np = _invert_permutation(perm_np)
-    return to_jax(perm_np, device=device, dtype=DATATYPE), to_jax(inv_perm_np, device=device, dtype=DATATYPE)
+    return to_jax(perm_np, device=device, dtype=DATATYPE), to_jax(
+        inv_perm_np, device=device, dtype=DATATYPE
+    )
 
 
 def _invert_permutation(perm_np):
@@ -870,8 +996,12 @@ def _count_wraps_scan(stacked):
     def _body(carry, cur):
         prev, result = carry
         next_val = cur + prev
-        result = result - ((prev < 0) & (cur < 0) & (next_val > 0)).astype(DATATYPE)
-        result = result + ((prev > 0) & (cur > 0) & (next_val < 0)).astype(DATATYPE)
+        result = result - ((prev < 0) & (cur < 0) & (next_val > 0)).astype(
+            DATATYPE
+        )
+        result = result + ((prev > 0) & (cur > 0) & (next_val < 0)).astype(
+            DATATYPE
+        )
         return (next_val, result), None
 
     init = (stacked[0], jnp.zeros_like(stacked[0], dtype=DATATYPE))
@@ -908,6 +1038,12 @@ def fourier_series(func, width, terms, step=1e-4):
     sin_npx = np.sin(npx)
     trapz = getattr(np, "trapezoid", getattr(np, "trapz", None))
     alpha = float(trapz(y, x) / (2.0 * float(width)))
-    beta_cos = jnp.asarray(trapz(y[None, :] * cos_npx, x, axis=-1) / float(width), dtype=jnp.float32)
-    beta_sin = jnp.asarray(trapz(y[None, :] * sin_npx, x, axis=-1) / float(width), dtype=jnp.float32)
+    beta_cos = jnp.asarray(
+        trapz(y[None, :] * cos_npx, x, axis=-1) / float(width),
+        dtype=jnp.float32,
+    )
+    beta_sin = jnp.asarray(
+        trapz(y[None, :] * sin_npx, x, axis=-1) / float(width),
+        dtype=jnp.float32,
+    )
     return alpha, beta_cos, beta_sin

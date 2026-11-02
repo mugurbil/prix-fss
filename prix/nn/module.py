@@ -28,8 +28,7 @@ def _next_init_key():
 
 
 class Module:
-    """
-    Base Module class for PriX neural network layers and models.
+    """Base Module class for PriX neural network layers and models.
     Supports `.encrypt()` and `.decrypt()` for seamless transition between
     plaintext JAX arrays and secret-shared `prix.Array`s.
     """
@@ -117,7 +116,9 @@ class Module:
         self._parameters[name] = param
 
     def set_parameter_from_shares(self, name, share, **kwargs):
-        assert self.encrypted, "can only set parameters from shares in encrypted models"
+        assert self.encrypted, (
+            "can only set parameters from shares in encrypted models"
+        )
         if name not in self._parameters:
             raise ValueError(f"Parameter {name} does not exist.")
         self._parameters[name] = prix.Array.from_shares(share, **kwargs)
@@ -133,11 +134,12 @@ class Module:
                 param.grad = None
 
     def update_parameters(self, learning_rate, grad_threshold=None):
-        """
-        Plain SGD step `p -= learning_rate * p.grad` on every encrypted parameter with a gradient
+        """Plain SGD step `p -= learning_rate * p.grad` on every encrypted parameter with a gradient
         (see `prix.optim` for momentum, weight decay and Adam).
         """
-        assert self.encrypted, "update_parameters expects an encrypted model (call .encrypt())"
+        assert self.encrypted, (
+            "update_parameters expects an encrypted model (call .encrypt())"
+        )
         with prix.no_grad():
             for param in self.parameters():
                 if isinstance(param, prix.Array) and param.grad is not None:
@@ -152,7 +154,11 @@ class Module:
             yield param_name, param
         if recurse:
             for module_name, module in self.named_children():
-                pre = module_name if prefix is None else prefix + "." + module_name
+                pre = (
+                    module_name
+                    if prefix is None
+                    else prefix + "." + module_name
+                )
                 yield from module.named_parameters(recurse=recurse, prefix=pre)
 
     def register_buffer(self, name, buffer):
@@ -177,7 +183,11 @@ class Module:
             yield buffer_name, buffer
         if recurse:
             for module_name, module in self.named_children():
-                pre = module_name if prefix is None else prefix + "." + module_name
+                pre = (
+                    module_name
+                    if prefix is None
+                    else prefix + "." + module_name
+                )
                 yield from module.named_buffers(recurse=recurse, prefix=pre)
 
     def state_dict(self, destination=None, prefix="", keep_vars=False):
@@ -192,20 +202,32 @@ class Module:
                 destination[prefix + name] = buffer
         for name, module in self.named_children():
             if module is not None:
-                module.state_dict(destination, prefix + name + ".", keep_vars=keep_vars)
+                module.state_dict(
+                    destination, prefix + name + ".", keep_vars=keep_vars
+                )
         return destination
 
     def load_state_dict(self, state_dict, strict=True):
         state_dict = state_dict.copy()
 
         def load(module, prefix=""):
-            local_params = {k: v for k, v in module.named_parameters(recurse=False) if v is not None}
-            local_buffers = {k: v for k, v in module.named_buffers(recurse=False) if v is not None}
+            local_params = {
+                k: v
+                for k, v in module.named_parameters(recurse=False)
+                if v is not None
+            }
+            local_buffers = {
+                k: v
+                for k, v in module.named_buffers(recurse=False)
+                if v is not None
+            }
             for name, param in local_params.items():
                 key = prefix + name
                 if key in state_dict:
                     val = state_dict[key]
-                    if isinstance(param, prix.Array) and isinstance(val, prix.Array):
+                    if isinstance(param, prix.Array) and isinstance(
+                        val, prix.Array
+                    ):
                         param.copy_(val)
                     else:
                         module.set_parameter(name, val)
@@ -229,13 +251,23 @@ class Module:
         for name, param in list(self._parameters.items()):
             if hasattr(param, "to"):
                 self.set_parameter(name, param.to(*args, **kwargs))
-            elif device is not None and isinstance(param, (jnp.ndarray, np.ndarray)):
-                self.set_parameter(name, jax.device_put(jnp.asarray(param), resolve_device(device)))
+            elif device is not None and isinstance(
+                param, (jnp.ndarray, np.ndarray)
+            ):
+                self.set_parameter(
+                    name,
+                    jax.device_put(jnp.asarray(param), resolve_device(device)),
+                )
         for name, buffer in list(self._buffers.items()):
             if hasattr(buffer, "to"):
                 self.set_buffer(name, buffer.to(*args, **kwargs))
-            elif device is not None and isinstance(buffer, (jnp.ndarray, np.ndarray)):
-                self.set_buffer(name, jax.device_put(jnp.asarray(buffer), resolve_device(device)))
+            elif device is not None and isinstance(
+                buffer, (jnp.ndarray, np.ndarray)
+            ):
+                self.set_buffer(
+                    name,
+                    jax.device_put(jnp.asarray(buffer), resolve_device(device)),
+                )
         for module in self.children():
             module.to(*args, **kwargs)
         return self
@@ -263,15 +295,25 @@ class Module:
                         param_dev = dev
                         if param_dev is None and isinstance(param, jax.Array):
                             sh = getattr(param, "sharding", None)
-                            if isinstance(sh, jax.sharding.NamedSharding) or len(param.devices()) > 1:
+                            if (
+                                isinstance(sh, jax.sharding.NamedSharding)
+                                or len(param.devices()) > 1
+                            ):
                                 param_dev = sh
                         enc_param = prix.array(param, src=src, device=param_dev)
                         enc_param._is_parameter = True
-                        enc_param._w_src = int(src)  # public: who holds the plaintext weight
+                        enc_param._w_src = int(
+                            src
+                        )  # public: who holds the plaintext weight
                         prix.provider.register_weight(enc_param)
-                        if param is not None and prix.comm.get().get_rank() == src:
+                        if (
+                            param is not None
+                            and prix.comm.get().get_rank() == src
+                        ):
                             enc_param._plain_encoded = prix.encoder.encode(
-                                param, precision=enc_param.precision, device=param_dev
+                                param,
+                                precision=enc_param.precision,
+                                device=param_dev,
                             )
                         self.set_parameter(name, enc_param)
                 else:
@@ -284,9 +326,14 @@ class Module:
                         buf_dev = dev
                         if buf_dev is None and isinstance(buffer, jax.Array):
                             sh = getattr(buffer, "sharding", None)
-                            if isinstance(sh, jax.sharding.NamedSharding) or len(buffer.devices()) > 1:
+                            if (
+                                isinstance(sh, jax.sharding.NamedSharding)
+                                or len(buffer.devices()) > 1
+                            ):
                                 buf_dev = sh
-                        self.set_buffer(name, prix.array(buffer, src=src, device=buf_dev))
+                        self.set_buffer(
+                            name, prix.array(buffer, src=src, device=buf_dev)
+                        )
                 else:
                     if isinstance(buffer, prix.Array):
                         self.set_buffer(name, buffer.get_plain_text())
@@ -299,13 +346,18 @@ class Module:
         return self.encrypt(mode=False)
 
     def __getattr__(self, name):
-        if "_parameters" in self.__dict__ and name in self.__dict__["_parameters"]:
+        if (
+            "_parameters" in self.__dict__
+            and name in self.__dict__["_parameters"]
+        ):
             return self.__dict__["_parameters"][name]
         if "_modules" in self.__dict__ and name in self.__dict__["_modules"]:
             return self.__dict__["_modules"][name]
         if "_buffers" in self.__dict__ and name in self.__dict__["_buffers"]:
             return self.__dict__["_buffers"][name]
-        raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
+        raise AttributeError(
+            f"'{type(self).__name__}' object has no attribute '{name}'"
+        )
 
     def __setattr__(self, name, value):
         def remove_from(*dicts):
@@ -316,12 +368,16 @@ class Module:
         modules = self.__dict__.get("_modules")
         if isinstance(value, Module):
             if modules is None:
-                raise AttributeError("cannot assign module before Module.__init__() call")
+                raise AttributeError(
+                    "cannot assign module before Module.__init__() call"
+                )
             remove_from(self.__dict__, self._parameters, self._buffers)
             modules[name] = value
         elif modules is not None and name in modules:
             if value is not None:
-                raise TypeError(f"cannot assign '{type(value)}' as child module '{name}'")
+                raise TypeError(
+                    f"cannot assign '{type(value)}' as child module '{name}'"
+                )
             modules[name] = value
         else:
             for key in ("_parameters", "_modules", "_buffers"):
@@ -396,7 +452,9 @@ class ModuleList(Module):
         else:
             del self._modules[self._get_abs_string_index(idx)]
         str_indices = [str(i) for i in range(len(self._modules))]
-        self._modules = OrderedDict(list(zip(str_indices, self._modules.values())))
+        self._modules = OrderedDict(
+            list(zip(str_indices, self._modules.values()))
+        )
 
     def __len__(self):
         return len(self._modules)
@@ -515,42 +573,76 @@ class Linear(Module):
         self.out_features = out_features
         bound = 1.0 / math.sqrt(max(1, in_features))
         w = jax.random.uniform(
-            _next_init_key(), (out_features, in_features), dtype=jnp.float32, minval=-bound, maxval=bound
+            _next_init_key(),
+            (out_features, in_features),
+            dtype=jnp.float32,
+            minval=-bound,
+            maxval=bound,
         )
         self.register_parameter("weight", w)
         if bias:
             b = jax.random.uniform(
-                _next_init_key(), (out_features,), dtype=jnp.float32, minval=-bound, maxval=bound
+                _next_init_key(),
+                (out_features,),
+                dtype=jnp.float32,
+                minval=-bound,
+                maxval=bound,
             )
             self.register_parameter("bias", b)
 
     def forward(self, x):
-        from prix.config import cfg
         from prix.array import Array
+        from prix.config import cfg
+
         if cfg.mpc.get("he_linear", False):
             if isinstance(x, Array):
                 from prix.he.bfv import evaluate_he_linear_layer
+
                 # The model's actual (current) weights; only the server (rank 1, src of
                 # .encrypt(src=1)) reads their plaintext encoding inside the HE protocol.
-                b = self.bias if ("bias" in self._parameters and self.bias is not None) else None
+                b = (
+                    self.bias
+                    if ("bias" in self._parameters and self.bias is not None)
+                    else None
+                )
                 return evaluate_he_linear_layer(x, self.weight, b)
-        bias = self.bias if ("bias" in self._parameters and self.bias is not None) else None
-        if isinstance(x, list) and x and isinstance(x[0], Array) and isinstance(self.weight, Array):
+        bias = (
+            self.bias
+            if ("bias" in self._parameters and self.bias is not None)
+            else None
+        )
+        if (
+            isinstance(x, list)
+            and x
+            and isinstance(x[0], Array)
+            and isinstance(self.weight, Array)
+        ):
             from prix.pipeline import PipelinedLinearExecutor
+
             return PipelinedLinearExecutor.execute(x, self.weight, bias)
         if isinstance(x, Array) and isinstance(self.weight, Array):
-            from prix.pipeline import PipelinedLinearExecutor, get_active_pipeline
+            from prix.pipeline import PipelinedLinearExecutor
+            from prix.pipeline import get_active_pipeline
+
             pipe = get_active_pipeline()
             if pipe is not None and pipe.num_microbatches > 1 and x.ndim > 0:
                 d = pipe.active_dim % x.ndim
                 if x.shape[d] >= pipe.num_microbatches:
                     mbs = pipe.split_batch(x, dim=d)
-                    outs = PipelinedLinearExecutor.execute(mbs, self.weight, bias)
+                    outs = PipelinedLinearExecutor.execute(
+                        mbs, self.weight, bias
+                    )
                     return pipe.merge_batch(outs, dim=d)
-        w_t = self.weight.t() if hasattr(self.weight, "t") else jnp.swapaxes(self.weight, -1, -2)
+        w_t = (
+            self.weight.t()
+            if hasattr(self.weight, "t")
+            else jnp.swapaxes(self.weight, -1, -2)
+        )
         output = x.matmul(w_t) if hasattr(x, "matmul") else jnp.matmul(x, w_t)
         if bias is not None:
-            output = output.add(bias) if hasattr(output, "add") else (output + bias)
+            output = (
+                output.add(bias) if hasattr(output, "add") else (output + bias)
+            )
         return output
 
 
@@ -568,8 +660,7 @@ class MatMul(Module):
 
 
 class MultiheadAttention(Module):
-    """
-    Multi-head scaled dot-product attention over (batch, seq, embed_dim) inputs.
+    """Multi-head scaled dot-product attention over (batch, seq, embed_dim) inputs.
 
     Mirrors the core of ``torch.nn.MultiheadAttention`` with ``batch_first=True``, with two
     differences: ``forward`` returns only the attention output (attention weights are not
@@ -577,12 +668,18 @@ class MultiheadAttention(Module):
     (batch, num_heads, query_len, key_len). Dropout is not supported (inference only).
     """
 
-    def __init__(self, embed_dim, num_heads, dropout=0.0, bias=True, batch_first=True):
+    def __init__(
+        self, embed_dim, num_heads, dropout=0.0, bias=True, batch_first=True
+    ):
         super().__init__()
         if embed_dim % num_heads != 0:
-            raise ValueError(f"embed_dim ({embed_dim}) must be divisible by num_heads ({num_heads})")
+            raise ValueError(
+                f"embed_dim ({embed_dim}) must be divisible by num_heads ({num_heads})"
+            )
         if not batch_first:
-            raise NotImplementedError("only batch_first=True (batch, seq, embed_dim) inputs are supported")
+            raise NotImplementedError(
+                "only batch_first=True (batch, seq, embed_dim) inputs are supported"
+            )
         if dropout:
             raise NotImplementedError("attention dropout is not supported")
         self.embed_dim = embed_dim
@@ -607,7 +704,7 @@ class MultiheadAttention(Module):
         q = self._split_heads(self.q_proj(query))
         k = self._split_heads(self.k_proj(key))
         v = self._split_heads(self.v_proj(value))
-        scale = self.head_dim ** -0.5
+        scale = self.head_dim**-0.5
         if isinstance(q, prix.Array):
             scores = q.matmul(k.transpose(-2, -1)) * scale
             keep = None
@@ -635,7 +732,12 @@ class Embedding(Module):
         super().__init__()
         self.vocab_size = vocab_size
         self.embed_dim = embed_dim
-        w = jax.random.normal(_next_init_key(), (vocab_size, embed_dim), dtype=jnp.float32) * 0.02
+        w = (
+            jax.random.normal(
+                _next_init_key(), (vocab_size, embed_dim), dtype=jnp.float32
+            )
+            * 0.02
+        )
         self.register_parameter("weight", w)
 
     def forward(self, x):
@@ -650,14 +752,29 @@ _NORM_OBSERVER = None  # set by calibrate_norm_prescale: module -> max |input| s
 def _observe_norm_input(module, x):
     if _NORM_OBSERVER is not None:
         m = float(jnp.max(jnp.abs(x)))
-        ms = float(jnp.max(jnp.mean(jnp.square(x - (jnp.mean(x, -1, keepdims=True) if isinstance(module, LayerNorm) else 0.0)), -1)))
+        ms = float(
+            jnp.max(
+                jnp.mean(
+                    jnp.square(
+                        x
+                        - (
+                            jnp.mean(x, -1, keepdims=True)
+                            if isinstance(module, LayerNorm)
+                            else 0.0
+                        )
+                    ),
+                    -1,
+                )
+            )
+        )
         old = _NORM_OBSERVER.get(module, (0.0, 0.0))
         _NORM_OBSERVER[module] = (max(old[0], m), max(old[1], ms))
 
 
-def calibrate_norm_prescale(model, *inputs, precision_bits=None, safe_bits=13, var_bits=15):
-    """
-    Plaintext calibration of LayerNorm / RMSNorm prescaling: runs `model(*inputs)` on plaintext
+def calibrate_norm_prescale(
+    model, *inputs, precision_bits=None, safe_bits=13, var_bits=15
+):
+    """Plaintext calibration of LayerNorm / RMSNorm prescaling: runs `model(*inputs)` on plaintext
     inputs, records for every norm module the largest |input| and the largest per-row mean square
     (variance for LayerNorm), and sets each module's `prescale_bits` to the smallest s with
       - max|x| / 2^s < 2^safe_bits      (squares stay below the TruncPr bound: at f = 16 the bound
@@ -670,8 +787,14 @@ def calibrate_norm_prescale(model, *inputs, precision_bits=None, safe_bits=13, v
     global _NORM_OBSERVER
     from prix.config import cfg
 
-    f = int(precision_bits if precision_bits is not None else cfg.encoder.precision_bits)
-    limit_bits = safe_bits - (f - 16)  # the bound on |x| / 2^s scales as 2^(30.5 - f)
+    f = int(
+        precision_bits
+        if precision_bits is not None
+        else cfg.encoder.precision_bits
+    )
+    limit_bits = safe_bits - (
+        f - 16
+    )  # the bound on |x| / 2^s scales as 2^(30.5 - f)
     _NORM_OBSERVER = {}
     try:
         model(*inputs)
@@ -683,7 +806,9 @@ def calibrate_norm_prescale(model, *inputs, precision_bits=None, safe_bits=13, v
         if mod in seen:
             mx, ms = seen[mod]
             bits_abs = math.ceil(math.log2(mx)) - limit_bits if mx > 0 else 0
-            bits_var = math.ceil((math.log2(ms) - var_bits) / 2) if ms > 0 else 0
+            bits_var = (
+                math.ceil((math.log2(ms) - var_bits) / 2) if ms > 0 else 0
+            )
             bits = max(0, bits_abs, bits_var)
             mod.prescale_bits = bits
             report[path] = (mx, bits)
@@ -698,17 +823,29 @@ class LayerNorm(Module):
         shape_tuple = (shape,) if isinstance(shape, int) else tuple(shape)
         self.shape = shape_tuple
         self.eps = eps
-        self.prescale_bits = prescale_bits  # None -> cfg.functions.layernorm.prescale_bits
-        self.register_parameter("weight", jnp.ones(shape_tuple, dtype=jnp.float32))
+        self.prescale_bits = (
+            prescale_bits  # None -> cfg.functions.layernorm.prescale_bits
+        )
+        self.register_parameter(
+            "weight", jnp.ones(shape_tuple, dtype=jnp.float32)
+        )
         if bias:
-            self.register_parameter("bias", jnp.zeros(shape_tuple, dtype=jnp.float32))
+            self.register_parameter(
+                "bias", jnp.zeros(shape_tuple, dtype=jnp.float32)
+            )
 
     def forward(self, x):
         b = self.bias if "bias" in self._parameters else None
         if isinstance(x, prix.Array):
             from prix.approximations import layernorm
 
-            return layernorm(x, self.weight, b, eps=self.eps, prescale_bits=self.prescale_bits)
+            return layernorm(
+                x,
+                self.weight,
+                b,
+                eps=self.eps,
+                prescale_bits=self.prescale_bits,
+            )
         _observe_norm_input(self, x)
         mean = jnp.mean(x, axis=-1, keepdims=True)
         var = jnp.var(x, axis=-1, keepdims=True)
@@ -730,18 +867,31 @@ class RMSNorm(Module):
             dim = dim_or_eps
             self.eps = eps_or_size
         shape_tuple = (dim,) if isinstance(dim, int) else tuple(dim)
-        self.register_parameter("weight", jnp.ones(shape_tuple, dtype=jnp.float32))
+        self.register_parameter(
+            "weight", jnp.ones(shape_tuple, dtype=jnp.float32)
+        )
         self.prescale_bits = None  # None -> cfg.functions.layernorm.prescale_bits (see LayerNorm)
 
     def forward(self, x):
         if isinstance(x, prix.Array):
-            from prix.approximations import _prescale_bits, norm_prescale
+            from prix.approximations import _prescale_bits
+            from prix.approximations import norm_prescale
 
             s = _prescale_bits(self.prescale_bits)
-            xs = norm_prescale(x, s)  # x / 2^s: same result, 4^s times smaller squares
-            return (xs * (xs.pow(2).mean(-1, keepdim=True) + self.eps / 4.0 ** s).inv_sqrt()) * self.weight
+            xs = norm_prescale(
+                x, s
+            )  # x / 2^s: same result, 4^s times smaller squares
+            return (
+                xs
+                * (
+                    xs.pow(2).mean(-1, keepdim=True) + self.eps / 4.0**s
+                ).inv_sqrt()
+            ) * self.weight
         _observe_norm_input(self, x)
-        return (x * jax.lax.rsqrt(jnp.mean(x * x, axis=-1, keepdims=True) + self.eps)) * self.weight
+        return (
+            x
+            * jax.lax.rsqrt(jnp.mean(x * x, axis=-1, keepdims=True) + self.eps)
+        ) * self.weight
 
 
 class Conv1d(Module):
@@ -759,7 +909,11 @@ class Conv1d(Module):
         bias=True,
     ):
         super().__init__()
-        k = kernel_size[0] if isinstance(kernel_size, (tuple, list)) else int(kernel_size)
+        k = (
+            kernel_size[0]
+            if isinstance(kernel_size, (tuple, list))
+            else int(kernel_size)
+        )
         bound = 1.0 / math.sqrt(max(1, in_channels * k))
         w = jax.random.uniform(
             _next_init_key(),
@@ -771,7 +925,11 @@ class Conv1d(Module):
         self.register_parameter("weight", w)
         if bias:
             b = jax.random.uniform(
-                _next_init_key(), (out_channels,), dtype=jnp.float32, minval=-bound, maxval=bound
+                _next_init_key(),
+                (out_channels,),
+                dtype=jnp.float32,
+                minval=-bound,
+                maxval=bound,
             )
             self.register_parameter("bias", b)
         self.stride = stride
@@ -807,7 +965,11 @@ class Conv2d(Module):
         bias=True,
     ):
         super().__init__()
-        k = (kernel_size, kernel_size) if isinstance(kernel_size, int) else tuple(kernel_size)
+        k = (
+            (kernel_size, kernel_size)
+            if isinstance(kernel_size, int)
+            else tuple(kernel_size)
+        )
         bound = 1.0 / math.sqrt(max(1, in_channels * k[0] * k[1]))
         w = jax.random.uniform(
             _next_init_key(),
@@ -819,7 +981,11 @@ class Conv2d(Module):
         self.register_parameter("weight", w)
         if bias:
             b = jax.random.uniform(
-                _next_init_key(), (out_channels,), dtype=jnp.float32, minval=-bound, maxval=bound
+                _next_init_key(),
+                (out_channels,),
+                dtype=jnp.float32,
+                minval=-bound,
+                maxval=bound,
             )
             self.register_parameter("bias", b)
         self.stride = stride
@@ -853,7 +1019,11 @@ class GELU(Module):
         super().__init__()
 
     def forward(self, x):
-        return x.gelu() if isinstance(x, prix.Array) else jax.nn.gelu(x, approximate=False)
+        return (
+            x.gelu()
+            if isinstance(x, prix.Array)
+            else jax.nn.gelu(x, approximate=False)
+        )
 
 
 class SiLU(Module):
@@ -903,7 +1073,11 @@ class Softmax(Module):
         self.dim = dim
 
     def forward(self, x):
-        return x.softmax(self.dim) if isinstance(x, prix.Array) else jax.nn.softmax(x, axis=self.dim)
+        return (
+            x.softmax(self.dim)
+            if isinstance(x, prix.Array)
+            else jax.nn.softmax(x, axis=self.dim)
+        )
 
 
 class LogSoftmax(Module):
@@ -912,7 +1086,11 @@ class LogSoftmax(Module):
         self.dim = dim
 
     def forward(self, x):
-        return x.log_softmax(self.dim) if isinstance(x, prix.Array) else jax.nn.log_softmax(x, axis=self.dim)
+        return (
+            x.log_softmax(self.dim)
+            if isinstance(x, prix.Array)
+            else jax.nn.log_softmax(x, axis=self.dim)
+        )
 
 
 class Dropout(Module):
@@ -999,15 +1177,30 @@ class _BatchNorm(Module):
 
     _reduce_dims = None
 
-    def __init__(self, num_features, eps=1e-5, momentum=0.1, affine=True, track_running_stats=True):
+    def __init__(
+        self,
+        num_features,
+        eps=1e-5,
+        momentum=0.1,
+        affine=True,
+        track_running_stats=True,
+    ):
         super().__init__()
         self.num_features, self.eps, self.momentum = num_features, eps, momentum
         self.track_running_stats = track_running_stats
         if affine:
-            self.register_parameter("weight", jnp.ones((num_features,), dtype=jnp.float32))
-            self.register_parameter("bias", jnp.zeros((num_features,), dtype=jnp.float32))
-        self.register_buffer("running_mean", jnp.zeros((num_features,), dtype=jnp.float32))
-        self.register_buffer("running_var", jnp.ones((num_features,), dtype=jnp.float32))
+            self.register_parameter(
+                "weight", jnp.ones((num_features,), dtype=jnp.float32)
+            )
+            self.register_parameter(
+                "bias", jnp.zeros((num_features,), dtype=jnp.float32)
+            )
+        self.register_buffer(
+            "running_mean", jnp.zeros((num_features,), dtype=jnp.float32)
+        )
+        self.register_buffer(
+            "running_var", jnp.ones((num_features,), dtype=jnp.float32)
+        )
 
     def _dims(self, x):
         return (0,) + tuple(range(2, len(x.shape)))
@@ -1029,8 +1222,12 @@ class _BatchNorm(Module):
                     with prix.no_grad():
                         m = float(self.momentum)
                         rm, rv = self.running_mean, self.running_var
-                        new_m = mean.reshape(self.num_features) * m + rm * (1 - m)
-                        new_v = var.reshape(self.num_features) * m + rv * (1 - m)
+                        new_m = mean.reshape(self.num_features) * m + rm * (
+                            1 - m
+                        )
+                        new_v = var.reshape(self.num_features) * m + rv * (
+                            1 - m
+                        )
                         self.set_buffer("running_mean", new_m.detach())
                         self.set_buffer("running_var", new_v.detach())
             else:
@@ -1076,27 +1273,40 @@ class CrossEntropyLoss(_Loss):
     def forward(self, x, target):
         if isinstance(x, prix.Array):
             return x.cross_entropy(target)
-        return -jnp.sum(jax.nn.log_softmax(x, axis=-1) * target) / (x.size // x.shape[-1])
+        return -jnp.sum(jax.nn.log_softmax(x, axis=-1) * target) / (
+            x.size // x.shape[-1]
+        )
 
 
 class MSELoss(_Loss):
     def forward(self, x, target):
         d = x - target
-        return d.square().mean() if isinstance(d, prix.Array) else jnp.mean(d * d)
+        return (
+            d.square().mean() if isinstance(d, prix.Array) else jnp.mean(d * d)
+        )
 
 
 class L1Loss(_Loss):
     def forward(self, x, target):
         d = x - target
-        return d.abs().mean() if isinstance(d, prix.Array) else jnp.mean(jnp.abs(d))
+        return (
+            d.abs().mean()
+            if isinstance(d, prix.Array)
+            else jnp.mean(jnp.abs(d))
+        )
 
 
 class BCELoss(_Loss):
     """Mean binary cross-entropy of probabilities in (0, 1)."""
 
     def forward(self, x, target):
-        if isinstance(x, prix.Array):  # probabilities: log on (0, 1), scaled into each mode's domain
-            return -(target * x.log(input_in_01=True) + (1 - target) * (1 - x).log(input_in_01=True)).mean()
+        if isinstance(
+            x, prix.Array
+        ):  # probabilities: log on (0, 1), scaled into each mode's domain
+            return -(
+                target * x.log(input_in_01=True)
+                + (1 - target) * (1 - x).log(input_in_01=True)
+            ).mean()
         return -jnp.mean(target * jnp.log(x) + (1 - target) * jnp.log(1 - x))
 
 
@@ -1111,9 +1321,9 @@ class BCEWithLogitsLoss(_Loss):
 # Multi-head latent attention and mixture of experts (DeepSeek-V3 / Kimi K2 / Moonlight)
 # ------------------------------------------------------------------------------------------
 
+
 def causal_mask_value():
-    """
-    Public additive value for masked attention logits: -1024 (exp(-1024) = 0, and small enough
+    """Public additive value for masked attention logits: -1024 (exp(-1024) = 0, and small enough
     for 48-bit FSS comparisons), except with CrypTen's `limit` exp, (1 + x/2^n)^(2^n), whose base
     turns negative below x = -2^n: there it is -2^(n-1) (-128 at n = 8, still exp(-128) ~ 0).
     """
@@ -1138,7 +1348,11 @@ def _tp(x, a, b):
 
 
 def _cat(xs, dim):
-    return prix.cat(xs, dim=dim) if _is_private(xs[0]) else jnp.concatenate(xs, axis=dim)
+    return (
+        prix.cat(xs, dim=dim)
+        if _is_private(xs[0])
+        else jnp.concatenate(xs, axis=dim)
+    )
 
 
 def rope_inv_freq(dim, theta):
@@ -1147,8 +1361,7 @@ def rope_inv_freq(dim, theta):
 
 
 class MLAttention(Module):
-    """
-    Multi-head latent attention (DeepSeek-V2/V3, Kimi K2, Moonlight), causal, following
+    """Multi-head latent attention (DeepSeek-V2/V3, Kimi K2, Moonlight), causal, following
     `transformers.DeepseekV3Attention` (parameter names included, so checkpoints load directly):
 
         q        = x W_q                      or  RMSNorm(x W_qa) W_qb     (q_lora_rank)
@@ -1161,12 +1374,29 @@ class MLAttention(Module):
     attention scale (YaRN folds mscale^2 into it). Works on plaintext JAX arrays and on prix.Array.
     """
 
-    def __init__(self, dim, n_heads, kv_lora_rank, qk_nope_dim, qk_rope_dim, v_dim, q_lora_rank=None,
-                 rope_theta=10000.0, rope_interleave=True, inv_freq=None, softmax_scale=None, norm_eps=1e-6,
-                 max_len=4096):
+    def __init__(
+        self,
+        dim,
+        n_heads,
+        kv_lora_rank,
+        qk_nope_dim,
+        qk_rope_dim,
+        v_dim,
+        q_lora_rank=None,
+        rope_theta=10000.0,
+        rope_interleave=True,
+        inv_freq=None,
+        softmax_scale=None,
+        norm_eps=1e-6,
+        max_len=4096,
+    ):
         super().__init__()
         self.n_heads, self.kv_lora_rank = n_heads, kv_lora_rank
-        self.qk_nope_dim, self.qk_rope_dim, self.v_dim = qk_nope_dim, qk_rope_dim, v_dim
+        self.qk_nope_dim, self.qk_rope_dim, self.v_dim = (
+            qk_nope_dim,
+            qk_rope_dim,
+            v_dim,
+        )
         self.q_lora_rank, self.rope_interleave = q_lora_rank, rope_interleave
         qk = qk_nope_dim + qk_rope_dim
         if q_lora_rank is None:
@@ -1175,12 +1405,23 @@ class MLAttention(Module):
             self.q_a_proj = Linear(dim, q_lora_rank, bias=False)
             self.q_a_layernorm = RMSNorm(q_lora_rank, norm_eps)
             self.q_b_proj = Linear(q_lora_rank, n_heads * qk, bias=False)
-        self.kv_a_proj_with_mqa = Linear(dim, kv_lora_rank + qk_rope_dim, bias=False)
+        self.kv_a_proj_with_mqa = Linear(
+            dim, kv_lora_rank + qk_rope_dim, bias=False
+        )
         self.kv_a_layernorm = RMSNorm(kv_lora_rank, norm_eps)
-        self.kv_b_proj = Linear(kv_lora_rank, n_heads * (qk_nope_dim + v_dim), bias=False)
+        self.kv_b_proj = Linear(
+            kv_lora_rank, n_heads * (qk_nope_dim + v_dim), bias=False
+        )
         self.o_proj = Linear(n_heads * v_dim, dim, bias=False)
-        self.scale = float(softmax_scale) if softmax_scale is not None else qk ** -0.5
-        inv = np.asarray(inv_freq if inv_freq is not None else rope_inv_freq(qk_rope_dim, rope_theta), np.float64)
+        self.scale = (
+            float(softmax_scale) if softmax_scale is not None else qk**-0.5
+        )
+        inv = np.asarray(
+            inv_freq
+            if inv_freq is not None
+            else rope_inv_freq(qk_rope_dim, rope_theta),
+            np.float64,
+        )
         ang = np.outer(np.arange(max_len, dtype=np.float64), inv)
         object.__setattr__(self, "_cos", jnp.asarray(np.cos(ang), jnp.float32))
         object.__setattr__(self, "_sin", jnp.asarray(np.sin(ang), jnp.float32))
@@ -1192,19 +1433,30 @@ class MLAttention(Module):
             perm = np.concatenate([np.arange(0, d, 2), np.arange(1, d, 2)])
             x = x[..., perm]
         c, s = self._cos[:t], self._sin[:t]
-        x1, x2 = x[..., : d // 2], x[..., d // 2:]
+        x1, x2 = x[..., : d // 2], x[..., d // 2 :]
         return _cat([x1 * c - x2 * s, x2 * c + x1 * s], -1)
 
     def forward(self, x):
         b, t, _ = x.shape
-        h, dn, dr, dv = self.n_heads, self.qk_nope_dim, self.qk_rope_dim, self.v_dim
-        q = self.q_proj(x) if self.q_lora_rank is None else self.q_b_proj(self.q_a_layernorm(self.q_a_proj(x)))
-        q = _tp(_rs(q, b, t, h, dn + dr), 1, 2)                              # (b, h, t, dn + dr)
+        h, dn, dr, dv = (
+            self.n_heads,
+            self.qk_nope_dim,
+            self.qk_rope_dim,
+            self.v_dim,
+        )
+        q = (
+            self.q_proj(x)
+            if self.q_lora_rank is None
+            else self.q_b_proj(self.q_a_layernorm(self.q_a_proj(x)))
+        )
+        q = _tp(_rs(q, b, t, h, dn + dr), 1, 2)  # (b, h, t, dn + dr)
         q_n, q_r = q[..., :dn], self._rope(q[..., dn:])
-        ckv = self.kv_a_proj_with_mqa(x)                                     # (b, t, r + dr)
-        c, k_r = ckv[..., : self.kv_lora_rank], ckv[..., self.kv_lora_rank:]
-        k_r = self._rope(_rs(k_r, b, 1, t, dr))                              # (b, 1, t, dr)
-        kv = _tp(_rs(self.kv_b_proj(self.kv_a_layernorm(c)), b, t, h, dn + dv), 1, 2)
+        ckv = self.kv_a_proj_with_mqa(x)  # (b, t, r + dr)
+        c, k_r = ckv[..., : self.kv_lora_rank], ckv[..., self.kv_lora_rank :]
+        k_r = self._rope(_rs(k_r, b, 1, t, dr))  # (b, 1, t, dr)
+        kv = _tp(
+            _rs(self.kv_b_proj(self.kv_a_layernorm(c)), b, t, h, dn + dv), 1, 2
+        )
         k_n, v = kv[..., :dn], kv[..., dn:]
         # q k^T = q_n k_n^T + q_r k_r^T (the rotary key is shared by all heads: broadcast over h)
         scores = q_n @ _tp(k_n, 2, 3) + q_r @ _tp(k_r, 2, 3)
@@ -1221,13 +1473,14 @@ class MLAttention(Module):
 def _plain_topk_mask(s, k):
     n = s.shape[-1]
     idx = jnp.arange(n)
-    beats = (s[..., None, :] > s[..., :, None]) | ((s[..., None, :] == s[..., :, None]) & (idx[None, :] < idx[:, None]))
+    beats = (s[..., None, :] > s[..., :, None]) | (
+        (s[..., None, :] == s[..., :, None]) & (idx[None, :] < idx[:, None])
+    )
     return (jnp.sum(beats, axis=-1) < k).astype(s.dtype)
 
 
 class MoE(Module):
-    """
-    DeepSeek-V3-style mixture of experts (Kimi K2, Moonlight): sigmoid router with an expert-bias
+    """DeepSeek-V3-style mixture of experts (Kimi K2, Moonlight): sigmoid router with an expert-bias
     correction for the choice, top-k routing, normalized and scaled gates, SwiGLU experts, plus
     always-on shared experts:
 
@@ -1246,23 +1499,51 @@ class MoE(Module):
     secret-shared from a checkpoint), so the full expert set never has to be resident.
     """
 
-    def __init__(self, dim, n_experts, top_k, ffn_dim, n_shared=0, shared_ffn_dim=None, routed_scale=1.0,
-                 norm_topk=True, routing="oblivious", topk_method="pairwise", expert_chunk=None, expert_loader=None):
+    def __init__(
+        self,
+        dim,
+        n_experts,
+        top_k,
+        ffn_dim,
+        n_shared=0,
+        shared_ffn_dim=None,
+        routed_scale=1.0,
+        norm_topk=True,
+        routing="oblivious",
+        topk_method="pairwise",
+        expert_chunk=None,
+        expert_loader=None,
+    ):
         super().__init__()
         if routing not in ("oblivious", "revealed"):
             raise ValueError("routing must be 'oblivious' or 'revealed'")
-        self.dim, self.n_experts, self.top_k, self.ffn_dim = dim, n_experts, top_k, ffn_dim
+        self.dim, self.n_experts, self.top_k, self.ffn_dim = (
+            dim,
+            n_experts,
+            top_k,
+            ffn_dim,
+        )
         self.routed_scale, self.norm_topk = float(routed_scale), norm_topk
         self.routing, self.topk_method = routing, topk_method
         self.expert_chunk, self.expert_loader = expert_chunk, expert_loader
         self.gate = Linear(dim, n_experts, bias=False)
-        self.register_parameter("e_score_correction_bias", jnp.zeros((n_experts,), dtype=jnp.float32))
+        self.register_parameter(
+            "e_score_correction_bias",
+            jnp.zeros((n_experts,), dtype=jnp.float32),
+        )
         if expert_loader is None:
             scale = 1.0 / math.sqrt(dim)
-            for name, shape in (("w_gate", (n_experts, dim, ffn_dim)), ("w_up", (n_experts, dim, ffn_dim)),
-                                ("w_down", (n_experts, ffn_dim, dim))):
+            for name, shape in (
+                ("w_gate", (n_experts, dim, ffn_dim)),
+                ("w_up", (n_experts, dim, ffn_dim)),
+                ("w_down", (n_experts, ffn_dim, dim)),
+            ):
                 self.register_parameter(
-                    name, jax.random.uniform(_next_init_key(), shape, jnp.float32, -scale, scale))
+                    name,
+                    jax.random.uniform(
+                        _next_init_key(), shape, jnp.float32, -scale, scale
+                    ),
+                )
         self.n_shared = n_shared
         if n_shared:
             sf = shared_ffn_dim or n_shared * ffn_dim
@@ -1277,10 +1558,14 @@ class MoE(Module):
         logits = self.gate(x2)
         if _is_private(x2):
             s = logits.sigmoid()
-            m = (s + self.e_score_correction_bias).topk_mask(self.top_k, dim=-1, method=self.topk_method)
+            m = (s + self.e_score_correction_bias).topk_mask(
+                self.top_k, dim=-1, method=self.topk_method
+            )
             g = s * m
             if self.norm_topk:
-                g = g * _reciprocal_upto(g.sum(dim=-1, keepdim=True), float(self.top_k))
+                g = g * _reciprocal_upto(
+                    g.sum(dim=-1, keepdim=True), float(self.top_k)
+                )
         else:
             s = jax.nn.sigmoid(logits)
             m = _plain_topk_mask(s + self.e_score_correction_bias, self.top_k)
@@ -1303,14 +1588,18 @@ class MoE(Module):
         """sum_e g_e Expert_e(x) over all experts (oblivious)."""
         n = x2.shape[0]
         chunk = self.expert_chunk or self.n_experts
-        gT = _tp(g, 0, 1)                                                    # (E, N)
+        gT = _tp(g, 0, 1)  # (E, N)
         y = None
         for lo in range(0, self.n_experts, chunk):
             hi = min(lo + chunk, self.n_experts)
             wg, wu, wd = self._weights(lo, hi)
-            hcur = self._silu(x2 @ wg) * (x2 @ wu)                           # (e, N, f)
-            hcur = hcur * _rs(gT[lo:hi], hi - lo, n, 1)                      # gate before down-proj
-            part = (hcur @ wd).sum(dim=0) if _is_private(hcur) else jnp.sum(hcur @ wd, axis=0)
+            hcur = self._silu(x2 @ wg) * (x2 @ wu)  # (e, N, f)
+            hcur = hcur * _rs(gT[lo:hi], hi - lo, n, 1)  # gate before down-proj
+            part = (
+                (hcur @ wd).sum(dim=0)
+                if _is_private(hcur)
+                else jnp.sum(hcur @ wd, axis=0)
+            )
             y = part if y is None else y + part
         return y
 
@@ -1341,13 +1630,16 @@ class MoE(Module):
         else:
             y = self._experts_dense(x2, g)
         if self.n_shared:
-            y = y + self.shared_down(self._silu(self.shared_gate(x2)) * self.shared_up(x2))
+            y = y + self.shared_down(
+                self._silu(self.shared_gate(x2)) * self.shared_up(x2)
+            )
         return _rs(y, *shape)
 
 
 def _reciprocal_upto(x, upper):
     """1/x for x in (0, upper]: LUT reciprocals are accurate only for x >~ 1, so scale x by
-    2^(lut_max_bits - 1) / upper first (1/x = s / (s x))."""
+    2^(lut_max_bits - 1) / upper first (1/x = s / (s x)).
+    """
     from prix.config import cfg
 
     rc = cfg.functions.reciprocal
@@ -1366,14 +1658,25 @@ def _warn_revealed():
         _REVEALED_WARNED.append(True)
         import warnings
 
-        warnings.warn("MoE(routing='revealed') opens each token's expert choice, which leaks information "
-                      "about the input; use it only as an insecure cost baseline.", stacklevel=3)
+        warnings.warn(
+            "MoE(routing='revealed') opens each token's expert choice, which leaks information "
+            "about the input; use it only as an insecure cost baseline.",
+            stacklevel=3,
+        )
 
 
 def _scatter_rows(rows, idx, n):
     """Places rows (len(idx), d) at row positions idx of an (n, d) zero matrix (local, public idx)."""
     if _is_private(rows):
         out = rows.shallow_copy()
-        out.share = jnp.zeros((n,) + rows.share.shape[1:], rows.share.dtype).at[jnp.asarray(idx)].set(rows.share)
+        out.share = (
+            jnp.zeros((n,) + rows.share.shape[1:], rows.share.dtype)
+            .at[jnp.asarray(idx)]
+            .set(rows.share)
+        )
         return out
-    return jnp.zeros((n,) + rows.shape[1:], rows.dtype).at[jnp.asarray(idx)].set(rows)
+    return (
+        jnp.zeros((n,) + rows.shape[1:], rows.dtype)
+        .at[jnp.asarray(idx)]
+        .set(rows)
+    )

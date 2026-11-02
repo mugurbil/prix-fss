@@ -7,15 +7,17 @@
 
 import functools
 import logging
+from operator import itemgetter
 import struct
 import threading
-from operator import itemgetter
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .communicator import AsyncCommHandle, Communicator, _logging
+from .communicator import AsyncCommHandle
+from .communicator import Communicator
+from .communicator import _logging
 
 _SHM_MSG = struct.Struct("<BIII")  # kind, seq_id, slot, n_elements
 _SHM_DATA = 0
@@ -23,8 +25,7 @@ _SHM_ACK = 1
 
 
 class _ShmChannel:
-    """
-    Two-party shared-memory channel used by the "shm" transport.
+    """Two-party shared-memory channel used by the "shm" transport.
 
     Each party owns NUM_SLOTS slots in its own buffer and writes outgoing data there; a small
     notification (seq_id, slot, n) goes over a pipe. A reader thread on the receiving side
@@ -48,7 +49,9 @@ class _ShmChannel:
         self.next_slot = 0
         self.received = {}
         self.error = None
-        self.thread = threading.Thread(target=self._reader, name="prix-shm-reader", daemon=True)
+        self.thread = threading.Thread(
+            target=self._reader, name="prix-shm-reader", daemon=True
+        )
         self.thread.start()
 
     def _reader(self):
@@ -58,7 +61,9 @@ class _ShmChannel:
                 if kind == _SHM_DATA:
                     data = np.array(self.peer_shm[slot, :n], copy=True)
                     with self.send_lock:
-                        self.conn.send_bytes(_SHM_MSG.pack(_SHM_ACK, seq_id, slot, 0))
+                        self.conn.send_bytes(
+                            _SHM_MSG.pack(_SHM_ACK, seq_id, slot, 0)
+                        )
                     with self.cv:
                         self.received[seq_id] = data
                         self.cv.notify_all()
@@ -73,15 +78,22 @@ class _ShmChannel:
 
     def _check(self, ok, what):
         if self.error is not None:
-            raise ConnectionError(f"PriX shm: peer channel closed while waiting for {what}: {self.error!r}")
+            raise ConnectionError(
+                f"PriX shm: peer channel closed while waiting for {what}: {self.error!r}"
+            )
         if not ok:
-            raise TimeoutError(f"PriX shm: timed out after {self.timeout}s waiting for {what}")
+            raise TimeoutError(
+                f"PriX shm: timed out after {self.timeout}s waiting for {what}"
+            )
 
     def send(self, seq_id, flat_parts, total_n):
         """Writes the concatenation of `flat_parts` (1-D int64) into the next free slot."""
         with self.cv:
             slot = self.next_slot
-            ok = self.cv.wait_for(lambda: self.slot_free[slot] or self.error is not None, self.timeout)
+            ok = self.cv.wait_for(
+                lambda: self.slot_free[slot] or self.error is not None,
+                self.timeout,
+            )
             self._check(ok, f"the peer to release slot {slot}")
             self.slot_free[slot] = False
             self.next_slot = (slot + 1) % self.NUM_SLOTS
@@ -91,7 +103,9 @@ class _ShmChannel:
             self.my_shm[slot, offset : offset + sz] = part
             offset += sz
         with self.send_lock:
-            self.conn.send_bytes(_SHM_MSG.pack(_SHM_DATA, seq_id, slot, total_n))
+            self.conn.send_bytes(
+                _SHM_MSG.pack(_SHM_DATA, seq_id, slot, total_n)
+            )
 
     def has(self, seq_id):
         with self.cv:
@@ -99,16 +113,17 @@ class _ShmChannel:
 
     def recv(self, seq_id):
         with self.cv:
-            ok = self.cv.wait_for(lambda: seq_id in self.received or self.error is not None, self.timeout)
+            ok = self.cv.wait_for(
+                lambda: seq_id in self.received or self.error is not None,
+                self.timeout,
+            )
             if seq_id in self.received:
                 return self.received.pop(seq_id)
             self._check(ok, f"message {seq_id}")
 
 
 class InProcessCommunicator(Communicator):
-    """
-    In-process / multiprocess communicator using per-rank Queue mailboxes and a Barrier.
-    """
+    """In-process / multiprocess communicator using per-rank Queue mailboxes and a Barrier."""
 
     BYTES_PER_ELEMENT = 8
     SHM_SLOT_ELEMS = 2 * 1024 * 1024
@@ -181,8 +196,12 @@ class InProcessCommunicator(Communicator):
         ch = cls._shm_channel
         if ch is None or ch.conn is not conn or ch.error is not None:
             nslots = _ShmChannel.NUM_SLOTS
-            my_shm = np.frombuffer(cls.shm_buffers[rank], dtype=np.int64).reshape(nslots, cls.SHM_SLOT_ELEMS)
-            peer_shm = np.frombuffer(cls.shm_buffers[1 - rank], dtype=np.int64).reshape(nslots, cls.SHM_SLOT_ELEMS)
+            my_shm = np.frombuffer(
+                cls.shm_buffers[rank], dtype=np.int64
+            ).reshape(nslots, cls.SHM_SLOT_ELEMS)
+            peer_shm = np.frombuffer(
+                cls.shm_buffers[1 - rank], dtype=np.int64
+            ).reshape(nslots, cls.SHM_SLOT_ELEMS)
             ch = cls._shm_channel = _ShmChannel(conn, my_shm, peer_shm)
         return ch
 
@@ -190,7 +209,9 @@ class InProcessCommunicator(Communicator):
     def _shm_eligible(cls, payload, batched):
         """Shared memory vs mailbox depends only on data both parties agree on (dtype, size)."""
         parts = payload if batched else [payload]
-        if not all(isinstance(p, np.ndarray) and p.dtype == np.int64 for p in parts):
+        if not all(
+            isinstance(p, np.ndarray) and p.dtype == np.int64 for p in parts
+        ):
             return False
         return sum(int(p.size) for p in parts) <= cls.SHM_SLOT_ELEMS
 
@@ -217,7 +238,9 @@ class InProcessCommunicator(Communicator):
 
     def _get_from_mailbox(self, src=None, tag=None):
         for idx, (sender_rank, t, payload) in enumerate(self._pending):
-            if (src is None or sender_rank == src) and (tag is None or t == tag):
+            if (src is None or sender_rank == src) and (
+                tag is None or t == tag
+            ):
                 self._pending.pop(idx)
                 self._account_wait(sender_rank)
                 return sender_rank, payload
@@ -229,13 +252,15 @@ class InProcessCommunicator(Communicator):
             else:
                 sender_rank, payload = item
                 t = None
-            if (src is None or sender_rank == src) and (tag is None or t == tag):
+            if (src is None or sender_rank == src) and (
+                tag is None or t == tag
+            ):
                 self._account_wait(sender_rank)
                 return sender_rank, payload
             self._pending.append((sender_rank, t, payload))
 
     @staticmethod
-    @functools.lru_cache(maxsize=None)
+    @functools.cache
     def _default_device():
         return jax.devices()[0]
 
@@ -272,7 +297,9 @@ class InProcessCommunicator(Communicator):
             if device is not None:
                 from prix.encoder import adapt_sharding
 
-                return jax.device_put(payload, adapt_sharding(device, payload.shape))
+                return jax.device_put(
+                    payload, adapt_sharding(device, payload.shape)
+                )
             return jnp.asarray(payload)
         return payload
 
@@ -354,7 +381,9 @@ class InProcessCommunicator(Communicator):
             for i in range(self.world_size):
                 if i != self.rank:
                     self._put_to_mailbox(i, self._to_transport(scatter_list[i]))
-            return self._from_transport(self._to_transport(scatter_list[self.rank]))
+            return self._from_transport(
+                self._to_transport(scatter_list[self.rank])
+            )
         else:
             _, payload = self._get_from_mailbox(src=src)
             return self._from_transport(payload)
@@ -391,12 +420,15 @@ class InProcessCommunicator(Communicator):
                 return AsyncCommHandle(lambda: None, lambda: True)
             return None
         else:
+
             def _do_wait():
                 gathered = {self.rank: payload}
                 for other in range(self.world_size):
                     if other == self.rank:
                         continue
-                    _, other_payload = self._get_from_mailbox(src=other, tag=seq_id)
+                    _, other_payload = self._get_from_mailbox(
+                        src=other, tag=seq_id
+                    )
                     gathered[other] = other_payload
 
                 ordered = [gathered[r] for r in range(self.world_size)]
@@ -432,14 +464,22 @@ class InProcessCommunicator(Communicator):
 
         # The shared-memory path is chosen only from symmetric data (op, dtype, size), so both
         # parties always take the same path for the same collective.
-        if self._shm is not None and op in ("sum", "xor", "bxor") and self._shm_eligible(payload, batched):
+        if (
+            self._shm is not None
+            and op in ("sum", "xor", "bxor")
+            and self._shm_eligible(payload, batched)
+        ):
             peer = 1 - self.rank
             parts = payload if batched else [payload]
             total_n = sum(int(p.size) for p in parts)
             seq_id = self._next_seq_id()
             self._shm.send(seq_id, [p.reshape(-1) for p in parts], total_n)
             self._account_send(peer, nbytes=total_n * 8)
-            devices = [self._get_device(a) for a in array] if batched else self._get_device(array)
+            devices = (
+                [self._get_device(a) for a in array]
+                if batched
+                else self._get_device(array)
+            )
 
             def _do_wait():
                 other = self._shm.recv(seq_id)
@@ -451,7 +491,11 @@ class InProcessCommunicator(Communicator):
                     o = other[offset : offset + sz].reshape(p.shape)
                     offset += sz
                     res = p + o if op == "sum" else p ^ o
-                    out.append(self._from_transport(res, device=devices[k] if batched else devices))
+                    out.append(
+                        self._from_transport(
+                            res, device=devices[k] if batched else devices
+                        )
+                    )
                 return out if batched else out[0]
 
             if async_op:
@@ -514,7 +558,11 @@ class InProcessCommunicator(Communicator):
                 return None
             other = self._shm.recv(seq_id).reshape(payload.shape)
             self._account_wait(peer)
-            my_arr = array if isinstance(array, jax.Array) else self._from_transport(payload, device=dev)
+            my_arr = (
+                array
+                if isinstance(array, jax.Array)
+                else self._from_transport(payload, device=dev)
+            )
             other_arr = self._from_transport(other, device=dev)
             return [my_arr, other_arr] if dst == 0 else [other_arr, my_arr]
 
@@ -527,7 +575,9 @@ class InProcessCommunicator(Communicator):
                 if other == self.rank:
                     continue
                 _, other_payload = self._get_from_mailbox(src=other)
-                gathered[other] = self._from_transport(other_payload, device=dev)
+                gathered[other] = self._from_transport(
+                    other_payload, device=dev
+                )
             return [gathered[r] for r in range(self.world_size)]
 
     @_logging
@@ -546,7 +596,9 @@ class InProcessCommunicator(Communicator):
                 if other == self.rank:
                     continue
                 _, other_payload = self._get_from_mailbox(src=other, tag=seq_id)
-                gathered[other] = self._from_transport(other_payload, device=dev)
+                gathered[other] = self._from_transport(
+                    other_payload, device=dev
+                )
             return [gathered[r] for r in range(self.world_size)]
 
         if async_op:
@@ -565,9 +617,13 @@ class InProcessCommunicator(Communicator):
                 if i != self.rank:
                     self._put_to_mailbox(i, payload, tag=seq_id)
             if async_op:
-                return AsyncCommHandle(lambda: self._from_transport(payload, device=dev), lambda: True)
+                return AsyncCommHandle(
+                    lambda: self._from_transport(payload, device=dev),
+                    lambda: True,
+                )
             return self._from_transport(payload, device=dev)
         else:
+
             def _do_wait():
                 _, payload = self._get_from_mailbox(src=src, tag=seq_id)
                 return self._from_transport(payload, device=dev)
@@ -579,11 +635,13 @@ class InProcessCommunicator(Communicator):
     @_logging
     def broadcast_parallel(self, inputs_list, src_list, groups_list):
         """Broadcasts a list of arrays across corresponding (src, group) pairs."""
-        assert (
-            len(inputs_list) == len(groups_list) == len(src_list)
-        ), f"inputs_list {len(inputs_list)}, src_list {len(src_list)} and groups_list {len(groups_list)} must have same length"
+        assert len(inputs_list) == len(groups_list) == len(src_list), (
+            f"inputs_list {len(inputs_list)}, src_list {len(src_list)} and groups_list {len(groups_list)} must have same length"
+        )
 
-        for idx, (item, src, group) in enumerate(zip(inputs_list, src_list, groups_list)):
+        for idx, (item, src, group) in enumerate(
+            zip(inputs_list, src_list, groups_list)
+        ):
             if self.rank == src:
                 payload = self._to_transport(item)
                 for dst in group:
@@ -591,7 +649,9 @@ class InProcessCommunicator(Communicator):
                         self._put_to_mailbox(dst, payload)
             elif self.rank in group:
                 _, payload = self._get_from_mailbox(src=src)
-                recv_arr = self._from_transport(payload, device=self._get_device(item))
+                recv_arr = self._from_transport(
+                    payload, device=self._get_device(item)
+                )
                 if hasattr(item, "share"):
                     item.share = recv_arr
                 else:

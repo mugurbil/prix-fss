@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import math
+
 import jax
 import jax.numpy as jnp
 
@@ -40,7 +41,9 @@ class GPTLinear(nn.Module):
 class Attention(nn.Module):
     def __init__(self, embed_dim, num_heads):
         super().__init__()
-        assert embed_dim % num_heads == 0, "invalid heads and embedding dimension"
+        assert embed_dim % num_heads == 0, (
+            "invalid heads and embedding dimension"
+        )
 
         self.embed_dim = embed_dim
         self.num_heads = num_heads
@@ -54,15 +57,27 @@ class Attention(nn.Module):
         seq_len = x.shape[1]
 
         query, key, value = self.c_attn(x).split(self.embed_dim, dim=2)
-        query = query.reshape(batch_size, seq_len, self.num_heads, self.search_dim).transpose(1, 2)
-        key = key.reshape(batch_size, seq_len, self.num_heads, self.search_dim).permute(0, 2, 3, 1)
-        value = value.reshape(batch_size, seq_len, self.num_heads, self.search_dim).transpose(1, 2)
+        query = query.reshape(
+            batch_size, seq_len, self.num_heads, self.search_dim
+        ).transpose(1, 2)
+        key = key.reshape(
+            batch_size, seq_len, self.num_heads, self.search_dim
+        ).permute(0, 2, 3, 1)
+        value = value.reshape(
+            batch_size, seq_len, self.num_heads, self.search_dim
+        ).transpose(1, 2)
 
         attn = query.matmul(key) / (query.size(-1) ** 0.5)
-        keep = jnp.tril(jnp.ones((seq_len, seq_len), dtype=bool)) if mask else None
+        keep = (
+            jnp.tril(jnp.ones((seq_len, seq_len), dtype=bool)) if mask else None
+        )
         attn = attn.softmax(dim=-1, mask=keep)
 
-        y = attn.matmul(value).transpose(1, 2).reshape(batch_size, seq_len, self.embed_dim)
+        y = (
+            attn.matmul(value)
+            .transpose(1, 2)
+            .reshape(batch_size, seq_len, self.embed_dim)
+        )
         y = self.c_proj(y)
         return y
 
@@ -96,7 +111,9 @@ class GPTBlock(nn.Module):
 
 
 class Transformer(nn.Module):
-    def __init__(self, embed_dim, num_heads, num_blocks, vocab_size, seq_len, full):
+    def __init__(
+        self, embed_dim, num_heads, num_blocks, vocab_size, seq_len, full
+    ):
         super().__init__()
         self.full = full
         self.embed_dim = embed_dim
@@ -111,7 +128,9 @@ class Transformer(nn.Module):
     def forward(self, x, target=None):
         if self.full:
             tok_embedding = self.wte(x)
-            pos_embedding = self.wpe.weight[: x.size()[1], :].reshape(1, x.size()[1], -1)
+            pos_embedding = self.wpe.weight[: x.size()[1], :].reshape(
+                1, x.size()[1], -1
+            )
             x = tok_embedding + pos_embedding
         x = self.h(x)
         if self.full:
@@ -120,11 +139,15 @@ class Transformer(nn.Module):
 
 
 class GPT(nn.Module):
-    def __init__(self, embed_dim, num_heads, num_blocks, vocab_size, seq_len, full=True):
+    def __init__(
+        self, embed_dim, num_heads, num_blocks, vocab_size, seq_len, full=True
+    ):
         super().__init__()
         self.full = full
         self.embed_dim = embed_dim
-        self.transformer = Transformer(embed_dim, num_heads, num_blocks, vocab_size, seq_len, full)
+        self.transformer = Transformer(
+            embed_dim, num_heads, num_blocks, vocab_size, seq_len, full
+        )
         if full:
             self.lm_head = nn.Linear(embed_dim, vocab_size, bias=False)
 

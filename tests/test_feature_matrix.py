@@ -54,25 +54,37 @@ def _workload(fused):
     with pp.replay(pre):
         y = step()
     e = np.exp(ref - ref.max(-1, keepdims=True))
-    out["replay"] = float(np.abs(np.asarray(y) - e / e.sum(-1, keepdims=True)).max())
+    out["replay"] = float(
+        np.abs(np.asarray(y) - e / e.sum(-1, keepdims=True)).max()
+    )
 
     # 2. One autograd step: gradient of sum(relu(x W)) w.r.t. W.
     w_np = rng.uniform(-1, 1, size=(8, 3)).astype(np.float32)
     w = prix.array(w_np, src=0, requires_grad=True)
     (x @ w).relu().sum().backward()
-    g_ref = np.asarray(jax.grad(lambda ww: jnp.sum(jax.nn.relu(jnp.asarray(x_np) @ ww)))(jnp.asarray(w_np)))
+    g_ref = np.asarray(
+        jax.grad(lambda ww: jnp.sum(jax.nn.relu(jnp.asarray(x_np) @ ww)))(
+            jnp.asarray(w_np)
+        )
+    )
     out["grad"] = float(np.abs(np.asarray(w.grad.reconstruct()) - g_ref).max())
 
     # 3. A tiny MoE layer with oblivious top-2 routing.
     moe = nn.MoE(8, 4, 2, 6, n_shared=1, routed_scale=1.5)
-    moe.set_parameter("e_score_correction_bias", jnp.asarray([0.3, -0.1, 0.2, -0.3], jnp.float32))
+    moe.set_parameter(
+        "e_score_correction_bias",
+        jnp.asarray([0.3, -0.1, 0.2, -0.3], jnp.float32),
+    )
     ref = np.asarray(moe(jnp.asarray(x_np)))
     moe.encrypt(src=0)
     out["moe"] = float(np.abs(np.asarray(moe(x).reconstruct()) - ref).max())
     return out
 
 
-slow = unittest.skipIf(os.environ.get("PRIX_SLOW_TESTS", "1") == "0", "slow test (PRIX_SLOW_TESTS=0)")
+slow = unittest.skipIf(
+    os.environ.get("PRIX_SLOW_TESTS", "1") == "0",
+    "slow test (PRIX_SLOW_TESTS=0)",
+)
 
 
 @slow
@@ -83,8 +95,14 @@ class TestFeatureMatrix(unittest.TestCase):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
                 prix.cfg.mpc.provider = prov
-                prix.cfg.mpc.simulated_dealer = prov == "TFP"  # the simulated dealer is an explicit opt-in
-                r = prix.run(functools.partial(_workload, fused), world_size=ws, timeout=900)
+                prix.cfg.mpc.simulated_dealer = (
+                    prov == "TFP"
+                )  # the simulated dealer is an explicit opt-in
+                r = prix.run(
+                    functools.partial(_workload, fused),
+                    world_size=ws,
+                    timeout=900,
+                )
             tag = f"{mode}/{prov}/{ws}pc/fused={fused}"
             for k, tol in (("replay", 0.02), ("grad", 0.02), ("moe", 0.05)):
                 if not r[k] <= tol:

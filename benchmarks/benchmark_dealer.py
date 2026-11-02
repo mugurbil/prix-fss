@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Offline phase with a real dealer (prix.dealer): what it costs to generate, ship and load the
+"""Offline phase with a real dealer (prix.dealer): what it costs to generate, ship and load the
 correlated randomness of one Transformer block, next to the online phase it enables.
 
 For each protocol mode and block (2 parties, CPU), a dealer process generates `--n` bundles from
@@ -55,13 +54,24 @@ import prix  # noqa: E402
 MODES = {  # key: (preset, overrides)
     "default": ("default", {}),
     "sigma": ("sigma_ext", {}),
-    "wave": ("wave", {"encoder.lut_indexing": "wave", "encoder.truncation": "egk"}),
+    "wave": (
+        "wave",
+        {"encoder.lut_indexing": "wave", "encoder.truncation": "egk"},
+    ),
     "curl": ("curl_ext", {}),
     "shaft": ("shaft", {}),
     "crypten": ("crypten_ext", {}),
 }
-MODELS = {"bert_base": (768, 12, 3072, 128), "gpt2_64": (768, 12, 3072, 64), "tiny": (64, 2, 256, 16)}
-NETS = ("local", "lan", "wan")  # prix.run(network=...) profiles: lan 0.5 ms / 1 Gbit/s, wan 20 ms / 100 Mbit/s
+MODELS = {
+    "bert_base": (768, 12, 3072, 128),
+    "gpt2_64": (768, 12, 3072, 64),
+    "tiny": (64, 2, 256, 16),
+}
+NETS = (
+    "local",
+    "lan",
+    "wan",
+)  # prix.run(network=...) profiles: lan 0.5 ms / 1 Gbit/s, wan 20 ms / 100 Mbit/s
 SECURE = {"mpc.prng": "siphash24", "mpc.fss_prg": "chacha"}
 
 
@@ -77,7 +87,9 @@ def _trace_step(model):
     blk = _block(d, h, ffn)
     blk.encrypt(src=0)
     blk.eval()
-    return blk(prix.array(np.zeros((1, L, d), dtype=np.float32), src=1)).reconstruct()
+    return blk(
+        prix.array(np.zeros((1, L, d), dtype=np.float32), src=1)
+    ).reconstruct()
 
 
 def _party(model, n):
@@ -87,7 +99,11 @@ def _party(model, n):
     d, h, ffn, L = MODELS[model]
     np.random.seed(123)
     blk = _block(d, h, ffn)
-    x_np = np.random.default_rng(0).normal(0.0, 0.5, size=(1, L, d)).astype(np.float32)
+    x_np = (
+        np.random.default_rng(0)
+        .normal(0.0, 0.5, size=(1, L, d))
+        .astype(np.float32)
+    )
     ref = np.asarray(blk(x_np), dtype=np.float64)
     blk.encrypt(src=0)
     blk.eval()
@@ -100,7 +116,9 @@ def _party(model, n):
     D.bind_setup(setup)
     t_bind = time.perf_counter() - t0
     rows = []
-    for i in range(n + 1):  # inference 0 warms up (JIT compilation) and is not reported
+    for i in range(
+        n + 1
+    ):  # inference 0 warms up (JIT compilation) and is not reported
         c.barrier()
         t0 = time.perf_counter()
         pre = D.receive()
@@ -116,16 +134,30 @@ def _party(model, n):
             out = blk(x)
             out.share.block_until_ready()
         t_on = time.perf_counter() - t0
-        rows.append(dict(recv_s=t_recv, prepare_s=t_prep, online_s=t_on, rounds=int(c.comm_rounds),
-                         online_mb_1p=c.comm_bytes / 1e6, bundle_mb_1p=pre.nbytes / 1e6, gen_s=pre.meta["gen_s"]))
+        rows.append(
+            dict(
+                recv_s=t_recv,
+                prepare_s=t_prep,
+                online_s=t_on,
+                rounds=int(c.comm_rounds),
+                online_mb_1p=c.comm_bytes / 1e6,
+                bundle_mb_1p=pre.nbytes / 1e6,
+                gen_s=pre.meta["gen_s"],
+            )
+        )
         y = np.asarray(out.reconstruct(), dtype=np.float64)
     rows = rows[1:]
     med = {k: float(np.median([r[k] for r in rows])) for k in rows[0]}
     meta = pre.meta
-    med.update(setup_mb_1p=setup.nbytes / 1e6, setup_recv_s=t_setup, bind_s=t_bind,
-               key_mb_1p=meta["key_bytes_1p"] / 1e6,
-               key_mb_1p_l128=meta["key_bytes_1p_l128"] / 1e6, insecure_fast_prng=meta["insecure_fast_prng"],
-               mae=float(np.abs(y - ref).mean()))
+    med.update(
+        setup_mb_1p=setup.nbytes / 1e6,
+        setup_recv_s=t_setup,
+        bind_s=t_bind,
+        key_mb_1p=meta["key_bytes_1p"] / 1e6,
+        key_mb_1p_l128=meta["key_bytes_1p_l128"] / 1e6,
+        insecure_fast_prng=meta["insecure_fast_prng"],
+        mae=float(np.abs(y - ref).mean()),
+    )
     import provenance  # inside the party: the config / PRG that actually ran (audit 2027)
 
     med["_env"] = provenance.variant_env(extra={"model": model, "n": n})
@@ -144,24 +176,53 @@ def run_one(mode, model, n, secure, net):
         t0 = time.perf_counter()
         tr = D.trace(functools.partial(_trace_step, model))
         trace_s = time.perf_counter() - t0
-        res = prix.run(_party, model, n, world_size=2, network=None if net == "local" else net,
-                       dealer=D.Job(tr, n=n + 1, insecure_fast_prng=not secure), timeout=7200)
+        res = prix.run(
+            _party,
+            model,
+            n,
+            world_size=2,
+            network=None if net == "local" else net,
+            dealer=D.Job(tr, n=n + 1, insecure_fast_prng=not secure),
+            timeout=7200,
+        )
     res.update(trace_s=trace_s, trace_requests=len(tr), net=net, secure=secure)
     return res
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     ap.add_argument("--modes", default="default,sigma,wave,curl,shaft,crypten")
     ap.add_argument("--models", default="bert_base,gpt2_64")
-    ap.add_argument("--n", type=int, default=3, help="inferences (bundles) per configuration; medians reported")
-    ap.add_argument("--net", default="local", help="comma list of local,lan,wan (first mode/model only for lan/wan)")
-    ap.add_argument("--fast", action="store_true", help="also measure the non-cryptographic PRNG (not secure)")
-    ap.add_argument("--out", default=os.path.join(HERE, "results", "dealer_cpu.json"))
+    ap.add_argument(
+        "--n",
+        type=int,
+        default=3,
+        help="inferences (bundles) per configuration; medians reported",
+    )
+    ap.add_argument(
+        "--net",
+        default="local",
+        help="comma list of local,lan,wan (first mode/model only for lan/wan)",
+    )
+    ap.add_argument(
+        "--fast",
+        action="store_true",
+        help="also measure the non-cryptographic PRNG (not secure)",
+    )
+    ap.add_argument(
+        "--out", default=os.path.join(HERE, "results", "dealer_cpu.json")
+    )
     a = ap.parse_args()
     os.environ.setdefault("JAX_PLATFORMS", "cpu")
     out = {}
-    modes, models, nets = a.modes.split(","), a.models.split(","), a.net.split(",")
+    modes, models, nets = (
+        a.modes.split(","),
+        a.models.split(","),
+        a.net.split(","),
+    )
     for mode in modes:
         for model in models:
             key = f"{mode}/{model}"
@@ -171,17 +232,31 @@ def main():
             if mode == modes[0] and model == models[0]:
                 for net in nets:
                     if net != "local":
-                        out[key][f"secure_{net}"] = run_one(mode, model, a.n, True, net)
+                        out[key][f"secure_{net}"] = run_one(
+                            mode, model, a.n, True, net
+                        )
             r = out[key]["secure"]
-            print(f"{key:20s} gen {r['gen_s']:7.2f} s | bundle {r['bundle_mb_1p']:8.1f} MB (key {r['key_mb_1p_l128']:7.1f} MB) "
-                  f"| recv {r['recv_s']:6.2f} s | online {r['online_s']:6.2f} s, {r['rounds']} rds | MAE {r['mae']:.1e}", flush=True)
+            print(
+                f"{key:20s} gen {r['gen_s']:7.2f} s | bundle {r['bundle_mb_1p']:8.1f} MB (key {r['key_mb_1p_l128']:7.1f} MB) "
+                f"| recv {r['recv_s']:6.2f} s | online {r['online_s']:6.2f} s, {r['rounds']} rds | MAE {r['mae']:.1e}",
+                flush=True,
+            )
     try:
-        commit = subprocess.check_output(["git", "-C", HERE, "rev-parse", "--short", "HEAD"], text=True).strip()
+        commit = subprocess.check_output(
+            ["git", "-C", HERE, "rev-parse", "--short", "HEAD"], text=True
+        ).strip()
     except Exception:  # noqa: BLE001
         commit = None
-    out["_env"] = dict(git_commit=commit, prix_version=prix.__version__, host=platform.node(), n=a.n,
-                       loadavg_1m=os.getloadavg()[0], python=platform.python_version(),
-                       timestamp=datetime.datetime.now().isoformat(timespec="seconds"), nets=nets)
+    out["_env"] = dict(
+        git_commit=commit,
+        prix_version=prix.__version__,
+        host=platform.node(),
+        n=a.n,
+        loadavg_1m=os.getloadavg()[0],
+        python=platform.python_version(),
+        timestamp=datetime.datetime.now().isoformat(timespec="seconds"),
+        nets=nets,
+    )
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
     with open(a.out, "w") as f:
         json.dump(out, f, indent=2)

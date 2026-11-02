@@ -41,12 +41,13 @@ import os
 import subprocess
 import tempfile
 import time
+
 import numpy as np
 
 import prix
 import prix.communicator as comm
-import prix.nn as nn
 from prix.config import cfg
+import prix.nn as nn
 
 
 def generate_certs(out_dir: str, num_ranks: int = 4) -> None:
@@ -56,12 +57,26 @@ def generate_certs(out_dir: str, num_ranks: int = 4) -> None:
     ca_pem = os.path.join(out_dir, "ca.pem")
     subprocess.run(
         [
-            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-            "-keyout", ca_key, "-out", ca_pem, "-days", "365",
-            "-subj", "/CN=prix-ca",
-            "-addext", "basicConstraints=critical,CA:TRUE",
-            "-addext", "keyUsage=critical,keyCertSign,cRLSign",
-            "-addext", "subjectKeyIdentifier=hash",
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            ca_key,
+            "-out",
+            ca_pem,
+            "-days",
+            "365",
+            "-subj",
+            "/CN=prix-ca",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "keyUsage=critical,keyCertSign,cRLSign",
+            "-addext",
+            "subjectKeyIdentifier=hash",
         ],
         check=True,
         stdout=subprocess.DEVNULL,
@@ -84,9 +99,17 @@ def generate_certs(out_dir: str, num_ranks: int = 4) -> None:
             pem_path = os.path.join(out_dir, f"party{r}.pem")
             subprocess.run(
                 [
-                    "openssl", "req", "-newkey", "rsa:2048", "-nodes",
-                    "-keyout", key_path, "-out", csr_path,
-                    "-subj", f"/CN=prix-rank-{r}",
+                    "openssl",
+                    "req",
+                    "-newkey",
+                    "rsa:2048",
+                    "-nodes",
+                    "-keyout",
+                    key_path,
+                    "-out",
+                    csr_path,
+                    "-subj",
+                    f"/CN=prix-rank-{r}",
                 ],
                 check=True,
                 stdout=subprocess.DEVNULL,
@@ -94,9 +117,22 @@ def generate_certs(out_dir: str, num_ranks: int = 4) -> None:
             )
             subprocess.run(
                 [
-                    "openssl", "x509", "-req", "-in", csr_path,
-                    "-CA", ca_pem, "-CAkey", ca_key, "-CAcreateserial",
-                    "-out", pem_path, "-days", "365", "-extfile", ext_path,
+                    "openssl",
+                    "x509",
+                    "-req",
+                    "-in",
+                    csr_path,
+                    "-CA",
+                    ca_pem,
+                    "-CAkey",
+                    ca_key,
+                    "-CAcreateserial",
+                    "-out",
+                    pem_path,
+                    "-days",
+                    "365",
+                    "-extfile",
+                    ext_path,
                 ],
                 check=True,
                 stdout=subprocess.DEVNULL,
@@ -106,7 +142,9 @@ def generate_certs(out_dir: str, num_ranks: int = 4) -> None:
     finally:
         if os.path.exists(ext_path):
             os.remove(ext_path)
-    print(f"Generated CA ({ca_pem}) and party0..party{num_ranks - 1} certificates in {out_dir}")
+    print(
+        f"Generated CA ({ca_pem}) and party0..party{num_ranks - 1} certificates in {out_dir}"
+    )
 
 
 class PrivateTransformerBlock(nn.Module):
@@ -152,7 +190,11 @@ def run_mlp_workload(rank: int) -> None:
 
     # Compare against plaintext reference
     h_ref = x_ref @ w1_ref
-    gelu_ref = 0.5 * h_ref * (1.0 + np.tanh(np.sqrt(2.0 / np.pi) * (h_ref + 0.044715 * h_ref**3)))
+    gelu_ref = (
+        0.5
+        * h_ref
+        * (1.0 + np.tanh(np.sqrt(2.0 / np.pi) * (h_ref + 0.044715 * h_ref**3)))
+    )
     logits_ref = gelu_ref @ w2_ref
     exp_ref = np.exp(logits_ref - logits_ref.max(axis=-1, keepdims=True))
     probs_ref = exp_ref / exp_ref.sum(axis=-1, keepdims=True)
@@ -169,8 +211,14 @@ def run_mlp_workload(rank: int) -> None:
 def run_transformer_workload(rank: int) -> None:
     """Party 0 supplies token embeddings; Party 1 supplies Transformer weights."""
     np.random.seed(0)
-    block = PrivateTransformerBlock(d_model=64, n_heads=4, d_ff=256).encrypt(src=1)
-    tokens_plain = np.random.randn(1, 16, 64).astype(np.float32) * 0.5 if rank == 0 else None
+    block = PrivateTransformerBlock(d_model=64, n_heads=4, d_ff=256).encrypt(
+        src=1
+    )
+    tokens_plain = (
+        np.random.randn(1, 16, 64).astype(np.float32) * 0.5
+        if rank == 0
+        else None
+    )
     x = prix.array(tokens_plain, src=0, broadcast_size=True)
 
     # Warmup
@@ -191,27 +239,67 @@ def run_transformer_workload(rank: int) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Multi-terminal / multi-host PriX TCP example.")
-    parser.add_argument("--rank", type=int, default=int(os.environ.get("RANK", -1)),
-                        help="Rank of this process (0..world_size-1 for parties; >=world_size for TTP/evaluator).")
-    parser.add_argument("--world-size", type=int, default=2, help="Number of MPC computing parties.")
-    parser.add_argument("--mode", default="shaft", choices=["curl", "curl_ext", "poly", "shaft", "crypten", "fission"],
-                        help="MPC approximation mode.")
-    parser.add_argument("--provider", default="TTP", choices=["TTP", "TFP"],
-                        help="Correlated randomness provider: TTP (dealer process, default) or TFP (the INSECURE "
-                             "simulated dealer; choosing it is the explicit opt-in, for cost measurements only).")
-    parser.add_argument("--session", default=os.environ.get("PRIX_SESSION"),
-                        help="Session secret shared by all processes (>= 16 characters; required across hosts).")
-    parser.add_argument("--workload", default="mlp", choices=["mlp", "transformer"],
-                        help="Workload to evaluate.")
-    parser.add_argument("--peers", default=os.environ.get("PRIX_PEERS", ""),
-                        help="Comma-separated host:port list in rank order.")
-    parser.add_argument("--base-port", type=int, default=29500,
-                        help="Base port on 127.0.0.1 when --peers is omitted.")
-    parser.add_argument("--tls-dir", default="",
-                        help="Directory with ca.pem, party<rank>.pem, and party<rank>.key.")
-    parser.add_argument("--generate-certs", default="", metavar="DIR",
-                        help="Generate a test CA and party certificates in DIR and exit.")
+    parser = argparse.ArgumentParser(
+        description="Multi-terminal / multi-host PriX TCP example."
+    )
+    parser.add_argument(
+        "--rank",
+        type=int,
+        default=int(os.environ.get("RANK", -1)),
+        help="Rank of this process (0..world_size-1 for parties; >=world_size for TTP/evaluator).",
+    )
+    parser.add_argument(
+        "--world-size",
+        type=int,
+        default=2,
+        help="Number of MPC computing parties.",
+    )
+    parser.add_argument(
+        "--mode",
+        default="shaft",
+        choices=["curl", "curl_ext", "poly", "shaft", "crypten", "fission"],
+        help="MPC approximation mode.",
+    )
+    parser.add_argument(
+        "--provider",
+        default="TTP",
+        choices=["TTP", "TFP"],
+        help="Correlated randomness provider: TTP (dealer process, default) or TFP (the INSECURE "
+        "simulated dealer; choosing it is the explicit opt-in, for cost measurements only).",
+    )
+    parser.add_argument(
+        "--session",
+        default=os.environ.get("PRIX_SESSION"),
+        help="Session secret shared by all processes (>= 16 characters; required across hosts).",
+    )
+    parser.add_argument(
+        "--workload",
+        default="mlp",
+        choices=["mlp", "transformer"],
+        help="Workload to evaluate.",
+    )
+    parser.add_argument(
+        "--peers",
+        default=os.environ.get("PRIX_PEERS", ""),
+        help="Comma-separated host:port list in rank order.",
+    )
+    parser.add_argument(
+        "--base-port",
+        type=int,
+        default=29500,
+        help="Base port on 127.0.0.1 when --peers is omitted.",
+    )
+    parser.add_argument(
+        "--tls-dir",
+        default="",
+        help="Directory with ca.pem, party<rank>.pem, and party<rank>.key.",
+    )
+    parser.add_argument(
+        "--generate-certs",
+        default="",
+        metavar="DIR",
+        help="Generate a test CA and party certificates in DIR and exit.",
+    )
     args = parser.parse_args()
 
     if args.generate_certs:
@@ -224,10 +312,14 @@ def main() -> None:
     # Load mode config first, then apply --provider override and enable comm stats
     cfg.load_config(args.mode)
     cfg.mpc.provider = args.provider
-    cfg.mpc.simulated_dealer = args.provider == "TFP"  # --provider TFP is the explicit opt-in
+    cfg.mpc.simulated_dealer = (
+        args.provider == "TFP"
+    )  # --provider TFP is the explicit opt-in
     cfg.communicator.verbose = True
     evaluator_size = 1 if args.mode == "fission" else 0
-    total_ranks = args.world_size + (1 if args.provider == "TTP" else 0) + evaluator_size
+    total_ranks = (
+        args.world_size + (1 if args.provider == "TTP" else 0) + evaluator_size
+    )
 
     if args.peers:
         peers = [p.strip() for p in args.peers.split(",") if p.strip()]
@@ -249,7 +341,9 @@ def main() -> None:
             "cafile": os.path.join(args.tls_dir, "ca.pem"),
         }
 
-    print(f"[Rank {args.rank}/{total_ranks - 1}] Connecting to peers={peers} (mode={args.mode}, provider={args.provider}, tls={'on' if tls else 'off'})...")
+    print(
+        f"[Rank {args.rank}/{total_ranks - 1}] Connecting to peers={peers} (mode={args.mode}, provider={args.provider}, tls={'on' if tls else 'off'})..."
+    )
 
     # Helper processes (TTP dealer or Fission evaluator) call prix.serve(...)
     if args.rank >= args.world_size:

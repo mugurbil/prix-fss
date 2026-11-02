@@ -18,12 +18,22 @@ SIM = {"mpc.provider": "TFP", "mpc.simulated_dealer": True}
 SECURE_PRG = {"mpc.prng": "auto", "mpc.fss_prg": "auto"}
 
 
-def _run(fn, *args, mode="default", overrides=None, world_size=2, timeout=600, **kwargs):
+def _run(
+    fn,
+    *args,
+    mode="default",
+    overrides=None,
+    world_size=2,
+    timeout=600,
+    **kwargs,
+):
     with prix.cfg.temp_override({}):
         prix.cfg.load_config(mode)
         for k, v in (overrides or {}).items():
             prix.cfg[k] = v
-        return prix.run(fn, *args, world_size=world_size, timeout=timeout, **kwargs)
+        return prix.run(
+            fn, *args, world_size=world_size, timeout=timeout, **kwargs
+        )
 
 
 # ------------------------------------------------------------------------------------------
@@ -38,7 +48,9 @@ def _model():
 
 
 def _xa():
-    return np.random.default_rng(3).uniform(-1, 1, size=(3, 16)).astype(np.float32)
+    return (
+        np.random.default_rng(3).uniform(-1, 1, size=(3, 16)).astype(np.float32)
+    )
 
 
 def _plain(xa, ws):
@@ -58,15 +70,23 @@ def _weights_party(src):
     outs = lin([x[0:2], x[2:3]])
     pipe = np.concatenate([np.asarray(o.reconstruct()) for o in outs], axis=0)
     w1, b1 = ws[0], ws[1]
-    return dict(out=out, ref=_plain(_xa(), ws), pipe=pipe, pipe_ref=_xa() @ w1.T + b1,
-                ws=prix.comm.get().get_world_size(), profile=prix.security_profile())
+    return dict(
+        out=out,
+        ref=_plain(_xa(), ws),
+        pipe=pipe,
+        pipe_ref=_xa() @ w1.T + b1,
+        ws=prix.comm.get().get_world_size(),
+        profile=prix.security_profile(),
+    )
 
 
 def _trace_step(src):
     model = _model()
     model.encrypt(src=src)
     model.eval()
-    return model(prix.array(np.zeros((3, 16), dtype=np.float32), src=1 - src)).reconstruct()
+    return model(
+        prix.array(np.zeros((3, 16), dtype=np.float32), src=1 - src)
+    ).reconstruct()
 
 
 def _dealer_party(src, n):
@@ -97,8 +117,15 @@ class TestWeightOwner(unittest.TestCase):
         for src in (0, 1):
             r = _run(_weights_party, src, mode=mode, overrides=overrides)
             self.assertEqual(r["ws"], 2, tag)
-            np.testing.assert_allclose(r["out"], r["ref"], atol=self.TOL, err_msg=f"{tag} src={src}")
-            np.testing.assert_allclose(r["pipe"], r["pipe_ref"], atol=self.TOL, err_msg=f"{tag} src={src} pipeline")
+            np.testing.assert_allclose(
+                r["out"], r["ref"], atol=self.TOL, err_msg=f"{tag} src={src}"
+            )
+            np.testing.assert_allclose(
+                r["pipe"],
+                r["pipe_ref"],
+                atol=self.TOL,
+                err_msg=f"{tag} src={src} pipeline",
+            )
 
     def test_simulated_dealer(self):
         for mode in ("default", "sigma_ext", "crypten"):
@@ -118,9 +145,21 @@ class TestWeightOwner(unittest.TestCase):
                     for k, v in SECURE_PRG.items():
                         prix.cfg[k] = v
                     tr = D.trace(functools.partial(_trace_step, src))
-                    r = prix.run(_dealer_party, src, 2, world_size=2, dealer=D.Job(tr, n=2), timeout=900)
+                    r = prix.run(
+                        _dealer_party,
+                        src,
+                        2,
+                        world_size=2,
+                        dealer=D.Job(tr, n=2),
+                        timeout=900,
+                    )
                 for out in r["outs"]:
-                    np.testing.assert_allclose(out, r["ref"], atol=self.TOL, err_msg=f"{mode}/dealer src={src}")
+                    np.testing.assert_allclose(
+                        out,
+                        r["ref"],
+                        atol=self.TOL,
+                        err_msg=f"{mode}/dealer src={src}",
+                    )
 
 
 def _he_model():
@@ -130,14 +169,18 @@ def _he_model():
 
 
 def _he_x():
-    return np.random.default_rng(3).uniform(-1, 1, size=(2, 16)).astype(np.float32)
+    return (
+        np.random.default_rng(3).uniform(-1, 1, size=(2, 16)).astype(np.float32)
+    )
 
 
 def _he_trace_step():
     m = _he_model()
     m.encrypt(src=1)
     m.eval()
-    return m(prix.array(np.zeros((2, 16), dtype=np.float32), src=0)).reconstruct()
+    return m(
+        prix.array(np.zeros((2, 16), dtype=np.float32), src=0)
+    ).reconstruct()
 
 
 def _he_dealer_party(n):
@@ -167,7 +210,13 @@ class TestHEWithDealer(unittest.TestCase):
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("hybrid_he")
             tr = D.trace(_he_trace_step)
-            outs, ref = prix.run(_he_dealer_party, 1, world_size=2, dealer=D.Job(tr, n=1), timeout=900)
+            outs, ref = prix.run(
+                _he_dealer_party,
+                1,
+                world_size=2,
+                dealer=D.Job(tr, n=1),
+                timeout=900,
+            )
         np.testing.assert_allclose(outs[0], ref, atol=1e-3)
 
 
@@ -207,11 +256,19 @@ class TestLauncherSession(unittest.TestCase):
     def test_no_ttp_process_with_dealer_files(self):
         from prix.launcher import MultiProcessLauncher
 
-        with prix.cfg.temp_override({"mpc.provider": "TTP", "mpc.dealer": "files"}):
-            launcher = MultiProcessLauncher(world_size=2, run_process_fn=_world_size_party)
+        with prix.cfg.temp_override(
+            {"mpc.provider": "TTP", "mpc.dealer": "files"}
+        ):
+            launcher = MultiProcessLauncher(
+                world_size=2, run_process_fn=_world_size_party
+            )
             self.assertIsNone(launcher.ttp_process)
-        with prix.cfg.temp_override({"mpc.provider": "TTP", "mpc.dealer": False}):
-            launcher = MultiProcessLauncher(world_size=2, run_process_fn=_world_size_party)
+        with prix.cfg.temp_override(
+            {"mpc.provider": "TTP", "mpc.dealer": False}
+        ):
+            launcher = MultiProcessLauncher(
+                world_size=2, run_process_fn=_world_size_party
+            )
             self.assertIsNotNone(launcher.ttp_process)
 
     def test_security_profile_has_runtime_env(self):
@@ -231,7 +288,9 @@ def _int_div_party(int_div):
 
     from prix import ringprobe
 
-    pa = importlib.import_module("prix.array")  # the attribute `prix.array` is the constructor
+    pa = importlib.import_module(
+        "prix.array"
+    )  # the attribute `prix.array` is the constructor
 
     if int_div is not None:
         prix.cfg.encoder.int_div = int_div
@@ -249,10 +308,14 @@ def _int_div_party(int_div):
     d = np.arange(1, 97, dtype=np.int64)
     res = {
         "mode": pa.int_div_mode(),
-        "mean": np.abs(np.asarray(x.mean(dim=-1).get_plain_text()) - xa.mean(-1)).max(),
+        "mean": np.abs(
+            np.asarray(x.mean(dim=-1).get_plain_text()) - xa.mean(-1)
+        ).max(),
         "div8": np.abs(np.asarray(x.div(8).get_plain_text()) - xa / 8).max(),
         "div96": np.abs(np.asarray(x.div(96).get_plain_text()) - xa / 96).max(),
-        "div_neg": np.abs(np.asarray(x.div(-5).get_plain_text()) - xa / -5).max(),
+        "div_neg": np.abs(
+            np.asarray(x.div(-5).get_plain_text()) - xa / -5
+        ).max(),
         "div_arr": np.abs(np.asarray(x.div(d).get_plain_text()) - xa / d).max(),
     }
     res["truncs"] = len(calls)
@@ -269,7 +332,7 @@ def _int_div_party(int_div):
 
 
 class TestIntDiv(unittest.TestCase):
-    ULP = 2.0 ** -16
+    ULP = 2.0**-16
 
     def _check(self, r, tag):
         self.assertLess(r["mean"], 2 * self.ULP, tag)
@@ -281,17 +344,29 @@ class TestIntDiv(unittest.TestCase):
         self.assertTrue({"trunc_egk", "trunc_sigma"} & set(r["sites"]), tag)
 
     def test_modes(self):
-        for mode, knob, expect, secure in (("default", None, "secure", True), ("sigma_ext", None, "secure", True),
-                                           ("crypten", None, "local", False), ("default", "local", "local", False),
-                                           ("crypten", "secure", "secure", True)):
+        for mode, knob, expect, secure in (
+            ("default", None, "secure", True),
+            ("sigma_ext", None, "secure", True),
+            ("crypten", None, "local", False),
+            ("default", "local", "local", False),
+            ("crypten", "secure", "secure", True),
+        ):
             r = _run(_int_div_party, knob, mode=mode, overrides=SIM)
             tag = f"{mode}/{knob}"
             self.assertEqual(r["mode"], expect, tag)
             self._check(r, tag)
             if secure:
-                self.assertGreaterEqual(r["truncs"], 5, f"{tag}: every public-integer division is a TruncPr")
+                self.assertGreaterEqual(
+                    r["truncs"],
+                    5,
+                    f"{tag}: every public-integer division is a TruncPr",
+                )
             elif mode != "default":
-                self.assertEqual(r["truncs"], 0, f"{tag}: local division must not open anything")
+                self.assertEqual(
+                    r["truncs"],
+                    0,
+                    f"{tag}: local division must not open anything",
+                )
 
 
 if __name__ == "__main__":

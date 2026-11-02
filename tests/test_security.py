@@ -28,13 +28,23 @@ SIM = {"mpc.provider": "TFP", "mpc.simulated_dealer": True}
 DEALER = {"mpc.dealer": "files", "mpc.provider": "TFP"}
 
 
-def _run(fn, *args, mode="default", overrides=None, world_size=2, timeout=600, **kwargs):
+def _run(
+    fn,
+    *args,
+    mode="default",
+    overrides=None,
+    world_size=2,
+    timeout=600,
+    **kwargs,
+):
     """prix.run with `mode` loaded and `overrides` applied in the parent (children get a snapshot)."""
     with prix.cfg.temp_override({}):
         prix.cfg.load_config(mode)
         for k, v in (overrides or {}).items():
             prix.cfg[k] = v
-        return prix.run(fn, *args, world_size=world_size, timeout=timeout, **kwargs)
+        return prix.run(
+            fn, *args, world_size=world_size, timeout=timeout, **kwargs
+        )
 
 
 # ------------------------------------------------------------------------------------------
@@ -51,7 +61,11 @@ def _profile_party():
 def _workload(x):
     """A data-oblivious mix of FSS comparisons, LUT nonlinearities, products and softmax."""
     y = (x * x).relu() + x.gelu()
-    z = (x @ x.transpose(0, 1)).softmax(dim=-1) if hasattr(x, "transpose") else x.softmax(dim=-1)
+    z = (
+        (x @ x.transpose(0, 1)).softmax(dim=-1)
+        if hasattr(x, "transpose")
+        else x.softmax(dim=-1)
+    )
     return y.reconstruct(), z.reconstruct()
 
 
@@ -88,11 +102,13 @@ def _record_party():
     from prix.provider import get_default_provider
 
     def step():
-        a, b, c = get_default_provider().generate_additive_triple((8,), (8,), "mul")
+        a, b, c = get_default_provider().generate_additive_triple(
+            (8,), (8,), "mul"
+        )
         return np.asarray(a.share)
 
     pre = pp.record(step)
-    (_, _, (kind, payload)), = list(pre.items)
+    ((_, _, (kind, payload)),) = list(pre.items)
     stored_a = np.asarray(payload[0].share)
     return pre.result, stored_a, pre.meta
 
@@ -133,7 +149,9 @@ def _gen_party(trace_json, out_dir, n):
 
     setup, bundles = D.generate(trace_json, n=n)
     D.write_bundles(setup, bundles, out_dir)
-    return [b[0].meta["bundle_id"] for b in bundles], [b[1].meta["bundle_id"] for b in bundles]
+    return [b[0].meta["bundle_id"] for b in bundles], [
+        b[1].meta["bundle_id"] for b in bundles
+    ]
 
 
 def _dealer_mode_guard_party():
@@ -159,40 +177,70 @@ def _fission_party():
 class TestPRGs(unittest.TestCase):
     def test_host_and_device_streams_agree_for_every_prg(self):
         """Host (NumPy) and in-jit streams are bit-identical for every tag."""
-        key = np.array([0xFEDCBA9876543210, 0x0123456789ABCDEF], dtype=np.uint64)
-        tags = ["chacha12", "siphash24", "splitmix64"] + (["aes128-ni"] if R.aes_available() else [])
+        key = np.array(
+            [0xFEDCBA9876543210, 0x0123456789ABCDEF], dtype=np.uint64
+        )
+        tags = ["chacha12", "siphash24", "splitmix64"] + (
+            ["aes128-ni"] if R.aes_available() else []
+        )
         for tag in tags:
-            dev = jax.jit(lambda k, o, tag=tag: R._sm64_raw(k, o, (5, 7), use_siphash=tag))
+            dev = jax.jit(
+                lambda k, o, tag=tag: R._sm64_raw(k, o, (5, 7), use_siphash=tag)
+            )
             for off in (0, 1, 7, 8, 13, 2**40 + 3):
                 host = R.stream_np(tag, key, off, (5, 7)).view(np.int64)
-                np.testing.assert_array_equal(host, np.asarray(R._sm64_raw(key, np.uint64(off), (5, 7), use_siphash=tag)), tag)
-                np.testing.assert_array_equal(host, np.asarray(dev(key, np.uint64(off))), tag)
+                np.testing.assert_array_equal(
+                    host,
+                    np.asarray(
+                        R._sm64_raw(
+                            key, np.uint64(off), (5, 7), use_siphash=tag
+                        )
+                    ),
+                    tag,
+                )
+                np.testing.assert_array_equal(
+                    host, np.asarray(dev(key, np.uint64(off))), tag
+                )
             full = R.stream_np(tag, key, 0, (40,))
-            np.testing.assert_array_equal(full[13:30], R.stream_np(tag, key, 13, (17,)), tag)
+            np.testing.assert_array_equal(
+                full[13:30], R.stream_np(tag, key, 13, (17,)), tag
+            )
             g = R.PRNGGenerator(seed=key)
-            with prix.cfg.temp_override({"mpc.prng": tag, "mpc.allow_insecure_prng": True}):
+            with prix.cfg.temp_override(
+                {"mpc.prng": tag, "mpc.allow_insecure_prng": True}
+            ):
                 np.testing.assert_array_equal(g.next_uint64((40,)), full, tag)
 
     def test_full_128_bit_keys(self):
         """The high key word changes AES / ChaCha / SipHash streams."""
-        tags = ["chacha12", "siphash24"] + (["aes128-ni"] if R.aes_available() else [])
+        tags = ["chacha12", "siphash24"] + (
+            ["aes128-ni"] if R.aes_available() else []
+        )
         for tag in tags:
             a = R.stream_np(tag, (5, 1), 0, (16,))
             b = R.stream_np(tag, (5, 2), 0, (16,))
             self.assertFalse(np.array_equal(a, b), tag)
         k = R.seed_to_key(bytes(range(16)))
         self.assertEqual(k.dtype, np.uint64)
-        self.assertEqual(int(k[1]), int.from_bytes(bytes(range(8, 16)), "little"))
+        self.assertEqual(
+            int(k[1]), int.from_bytes(bytes(range(8, 16)), "little")
+        )
         self.assertEqual(R.seed_to_key(2**64 + 3).tolist(), [3, 1])
-        k1, k2 = R.PRNGGenerator().key, R.PRNGGenerator().key  # fresh OS entropy by default
+        k1, k2 = (
+            R.PRNGGenerator().key,
+            R.PRNGGenerator().key,
+        )  # fresh OS entropy by default
         self.assertNotEqual(k1.tolist(), k2.tolist())
         self.assertEqual(R.SEED_BITS, 128)
 
     def test_auto_resolution_and_no_silent_aes_fallback(self):
         """'auto' is AES-NI on CPU (else ChaCha12); AES requests never fall back."""
-        from prix.fss import fss_prg_tag, resolve_fss_prg_tag
+        from prix.fss import fss_prg_tag
+        from prix.fss import resolve_fss_prg_tag
 
-        with prix.cfg.temp_override({"mpc.prng": "auto", "mpc.fss_prg": "auto"}):
+        with prix.cfg.temp_override(
+            {"mpc.prng": "auto", "mpc.fss_prg": "auto"}
+        ):
             if R.aes_available() and jax.default_backend() == "cpu":
                 self.assertEqual(R.prng_tag(), "aes128-ni")
                 self.assertEqual(fss_prg_tag(), "aes128-ni")
@@ -209,8 +257,12 @@ class TestPRGs(unittest.TestCase):
                 resolve_fss_prg_tag("aes")
             with self.assertRaises(RuntimeError):
                 R.aes128_ctr_np((1, 2), 0, (4,))
-            self.assertEqual(R.resolve_prng_tag("auto", agreed=False), "chacha12")
-            self.assertEqual(resolve_fss_prg_tag("auto", agreed=False), "chacha12")
+            self.assertEqual(
+                R.resolve_prng_tag("auto", agreed=False), "chacha12"
+            )
+            self.assertEqual(
+                resolve_fss_prg_tag("auto", agreed=False), "chacha12"
+            )
         finally:
             R._AES_LIB, R._AES_ERROR = saved
 
@@ -219,28 +271,48 @@ class TestPRGs(unittest.TestCase):
         from prix.provider import check_prg_security
 
         for ov in ({"mpc.prng": "splitmix64"}, {"mpc.fss_prg": "splitmix64"}):
-            with prix.cfg.temp_override(dict(ov, **{"mpc.allow_insecure_prng": False})):
+            with prix.cfg.temp_override(
+                dict(ov, **{"mpc.allow_insecure_prng": False})
+            ):
                 with self.assertRaises(ValueError):
                     check_prg_security()
-            with prix.cfg.temp_override(dict(ov, **{"mpc.allow_insecure_prng": True})):
+            with prix.cfg.temp_override(
+                dict(ov, **{"mpc.allow_insecure_prng": True})
+            ):
                 check_prg_security()
-        with prix.cfg.temp_override({"mpc.prng": "auto", "mpc.fss_prg": "auto"}):
+        with prix.cfg.temp_override(
+            {"mpc.prng": "auto", "mpc.fss_prg": "auto"}
+        ):
             check_prg_security()
 
     def test_config_hash_uses_resolved_tags(self):
         """Dealer and parties that would expand different PRGs get different hashes."""
         from prix.dealer import config_hash
 
-        with prix.cfg.temp_override({"mpc.prng": "chacha12", "mpc.fss_prg": "chacha12"}):
+        with prix.cfg.temp_override(
+            {"mpc.prng": "chacha12", "mpc.fss_prg": "chacha12"}
+        ):
             h_chacha = config_hash()
-        with prix.cfg.temp_override({"mpc.prng": "siphash24", "mpc.fss_prg": "chacha12"}):
+        with prix.cfg.temp_override(
+            {"mpc.prng": "siphash24", "mpc.fss_prg": "chacha12"}
+        ):
             self.assertNotEqual(config_hash(), h_chacha)
-        with prix.cfg.temp_override({"mpc.prng": "chacha", "mpc.fss_prg": "chacha", "mpc.fss_prg_rounds": 12}):
+        with prix.cfg.temp_override(
+            {
+                "mpc.prng": "chacha",
+                "mpc.fss_prg": "chacha",
+                "mpc.fss_prg_rounds": 12,
+            }
+        ):
             self.assertEqual(config_hash(), h_chacha)
         if R.aes_available() and jax.default_backend() == "cpu":
-            with prix.cfg.temp_override({"mpc.prng": "auto", "mpc.fss_prg": "auto"}):
+            with prix.cfg.temp_override(
+                {"mpc.prng": "auto", "mpc.fss_prg": "auto"}
+            ):
                 h_auto = config_hash()
-            with prix.cfg.temp_override({"mpc.prng": "aes128", "mpc.fss_prg": "aes"}):
+            with prix.cfg.temp_override(
+                {"mpc.prng": "aes128", "mpc.fss_prg": "aes"}
+            ):
                 self.assertEqual(config_hash(), h_auto)
 
     def test_default_presets_are_cryptographic_and_secure(self):
@@ -250,8 +322,12 @@ class TestPRGs(unittest.TestCase):
         for mode in sorted(PrixConfig._PRESET_FILES):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
-                self.assertEqual(str(prix.cfg.mpc.provider).upper(), "TTP", mode)
-                self.assertFalse(bool(getattr(prix.cfg.mpc, "simulated_dealer", False)), mode)
+                self.assertEqual(
+                    str(prix.cfg.mpc.provider).upper(), "TTP", mode
+                )
+                self.assertFalse(
+                    bool(getattr(prix.cfg.mpc, "simulated_dealer", False)), mode
+                )
                 self.assertEqual(str(prix.cfg.mpc.prng), "auto", mode)
                 self.assertEqual(str(prix.cfg.mpc.fss_prg), "auto", mode)
                 self.assertFalse(bool(prix.cfg.mpc.allow_insecure_prng), mode)
@@ -266,7 +342,9 @@ class TestAESLibrary(unittest.TestCase):
         lib = R._get_aes_lib()
         self.assertEqual(lib.prix_aes_supported(), 1)
         info = R.aes_info()
-        self.assertIn("libprix_aes-", os.path.basename(info["path"]))  # source-hash-named build
+        self.assertIn(
+            "libprix_aes-", os.path.basename(info["path"])
+        )  # source-hash-named build
         self.assertGreaterEqual(info["threads"], 1)
 
     def test_invalid_arguments_are_rejected(self):
@@ -277,11 +355,25 @@ class TestAESLibrary(unittest.TestCase):
         a = np.zeros(n, np.uint64)
         k = np.zeros((2, n), np.uint64)
         cw = np.zeros((65, 2, n), np.uint64)
-        self.assertLess(lib.prix_aes128_dpf_gen(P(a), P(k), P(k), P(cw), n, 65), 0)
-        self.assertLess(lib.prix_aes128_dpf_gen(P(a), P(k), P(k), P(cw), n, 0), 0)
+        self.assertLess(
+            lib.prix_aes128_dpf_gen(P(a), P(k), P(k), P(cw), n, 65), 0
+        )
+        self.assertLess(
+            lib.prix_aes128_dpf_gen(P(a), P(k), P(k), P(cw), n, 0), 0
+        )
         out = np.zeros((1 << 5, n), np.uint64)
-        self.assertLess(lib.prix_aes128_grotto_parities(P(a), P(a), P(k), P(cw), out.ctypes.data, n, 0, 31, 40, 0), 0)
-        self.assertLess(lib.prix_aes128_grotto_parities(P(a), P(a), P(k), P(cw), out.ctypes.data, n, 0, 30, 40, 0), 0)
+        self.assertLess(
+            lib.prix_aes128_grotto_parities(
+                P(a), P(a), P(k), P(cw), out.ctypes.data, n, 0, 31, 40, 0
+            ),
+            0,
+        )
+        self.assertLess(
+            lib.prix_aes128_grotto_parities(
+                P(a), P(a), P(k), P(cw), out.ctypes.data, n, 0, 30, 40, 0
+            ),
+            0,
+        )
         with self.assertRaises(RuntimeError):
             R.check_aes_rc(-1, "x")
 
@@ -299,10 +391,19 @@ class TestAESLibrary(unittest.TestCase):
             cw = np.asarray(fss._aes128_dpf_gen_jax(alpha, k0, k1, nbits))
             e0 = np.asarray(fss._aes128_dpf_eval_lt_jax(x, k0, cw, 0, nbits))
             e1 = np.asarray(fss._aes128_dpf_eval_lt_jax(x, k1, cw, 1, nbits))
-            np.testing.assert_array_equal(e0 ^ e1, (x < alpha).astype(np.uint64))
-            cwd, vcw, gcw = [np.asarray(v) for v in fss._aes128_dcf_gen_arith_jax(alpha, k0, k1, nbits)]
-            d0 = np.asarray(fss._aes128_dcf_eval_arith_jax(x, k0, cwd, vcw, gcw, 0, nbits))
-            d1 = np.asarray(fss._aes128_dcf_eval_arith_jax(x, k1, cwd, vcw, gcw, 1, nbits))
+            np.testing.assert_array_equal(
+                e0 ^ e1, (x < alpha).astype(np.uint64)
+            )
+            cwd, vcw, gcw = [
+                np.asarray(v)
+                for v in fss._aes128_dcf_gen_arith_jax(alpha, k0, k1, nbits)
+            ]
+            d0 = np.asarray(
+                fss._aes128_dcf_eval_arith_jax(x, k0, cwd, vcw, gcw, 0, nbits)
+            )
+            d1 = np.asarray(
+                fss._aes128_dcf_eval_arith_jax(x, k1, cwd, vcw, gcw, 1, nbits)
+            )
             np.testing.assert_array_equal(d0 + d1, (x < alpha).astype(np.int64))
 
     def test_tfp_keygen_runs_jitted_with_aes(self):
@@ -319,10 +420,14 @@ class TestAESLibrary(unittest.TestCase):
 
         fss._aes128_dpf_gen_jax = spy
         try:
-            with prix.cfg.temp_override({"mpc.fss_prg": "aes128", "mpc.prng": "aes128"}):
+            with prix.cfg.temp_override(
+                {"mpc.fss_prg": "aes128", "mpc.prng": "aes128"}
+            ):
                 prix.init(world_size=1)
                 try:
-                    TrustedFirstParty().generate_dcf_key((37,), nbits=23, mode="relu")
+                    TrustedFirstParty().generate_dcf_key(
+                        (37,), nbits=23, mode="relu"
+                    )
                 finally:
                     prix.uninit()
         finally:
@@ -375,14 +480,34 @@ def _three_party_mid_session_overrides():
                 raised[key, how] = None
             except ValueError as e:
                 raised[key, how] = str(e)
-    return raised, np.asarray(x.relu().reconstruct()), np.asarray(x.gelu().reconstruct())
+    return (
+        raised,
+        np.asarray(x.relu().reconstruct()),
+        np.asarray(x.gelu().reconstruct()),
+    )
 
 
 class TestFSSWorldSize(unittest.TestCase):
     """FSS protocols are 2-party only; more parties must raise, not fall back silently."""
 
-    FSS_MODES = ("default", "wave", "wave_ext", "sigma", "sigma_ext", "hybrid_he")
-    OTHER_MODES = ("crypten", "crypten_ext", "curl", "curl_ext", "poly", "puma", "shaft", "fission")
+    FSS_MODES = (
+        "default",
+        "wave",
+        "wave_ext",
+        "sigma",
+        "sigma_ext",
+        "hybrid_he",
+    )
+    OTHER_MODES = (
+        "crypten",
+        "crypten_ext",
+        "curl",
+        "curl_ext",
+        "poly",
+        "puma",
+        "shaft",
+        "fission",
+    )
 
     def test_check_covers_every_preset(self):
         with prix.cfg.temp_override({}):
@@ -396,8 +521,12 @@ class TestFSSWorldSize(unittest.TestCase):
                 prix._check_fss_world_size(3)
 
     def test_each_fss_setting_is_detected(self):
-        for key, value in (("encoder.lut_indexing", "wave"), ("encoder.lut_indexing", "wave_prob"),
-                           ("encoder.lut_indexing", "sigma"), ("encoder.trunc_pr", "sigma_ars")):
+        for key, value in (
+            ("encoder.lut_indexing", "wave"),
+            ("encoder.lut_indexing", "wave_prob"),
+            ("encoder.lut_indexing", "sigma"),
+            ("encoder.trunc_pr", "sigma_ars"),
+        ):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config("crypten")
                 with prix.cfg.temp_override({key: value}):
@@ -411,13 +540,22 @@ class TestFSSWorldSize(unittest.TestCase):
                 before = prix.cfg.mpc.protocol
                 with self.assertRaisesRegex(ValueError, "2-party only"):
                     prix.run(_noop, world_size=3, timeout=120, **kwargs)
-                self.assertEqual(prix.cfg.mpc.protocol, before)  # the caller's config is restored
+                self.assertEqual(
+                    prix.cfg.mpc.protocol, before
+                )  # the caller's config is restored
 
     def test_run_allows_other_modes(self):
-        self.assertEqual(prix.run(_noop, world_size=3, mode="crypten", timeout=120), 1)
+        self.assertEqual(
+            prix.run(_noop, world_size=3, mode="crypten", timeout=120), 1
+        )
 
     def test_mid_session_overrides_raise_at_the_operation(self):
-        raised, relu, gelu = prix.run(_three_party_mid_session_overrides, world_size=3, mode="curl", timeout=300)
+        raised, relu, gelu = prix.run(
+            _three_party_mid_session_overrides,
+            world_size=3,
+            mode="curl",
+            timeout=300,
+        )
         self.assertEqual(len(raised), 6)
         for case, message in raised.items():
             self.assertIn("2-party only", message or "", case)
@@ -427,10 +565,17 @@ class TestFSSWorldSize(unittest.TestCase):
 
     def test_uncaught_override_reaches_the_caller_with_its_message(self):
         with self.assertRaisesRegex(ValueError, "2-party only"):
-            prix.run(_three_party_uncaught_override, world_size=3, mode="crypten", timeout=120)
+            prix.run(
+                _three_party_uncaught_override,
+                world_size=3,
+                mode="crypten",
+                timeout=120,
+            )
 
     def test_set_mode_raises_inside_a_session(self):
-        message, protocol = prix.run(_three_party_set_mode, world_size=3, mode="crypten", timeout=120)
+        message, protocol = prix.run(
+            _three_party_set_mode, world_size=3, mode="crypten", timeout=120
+        )
         self.assertIn("2-party only", message)
         self.assertEqual(protocol, "beaver")  # the session keeps its mode
 
@@ -440,19 +585,31 @@ class TestProviderSecurity(unittest.TestCase):
         """The simulated dealer is refused for 2+ parties without opt-in."""
         from prix import provider as P
 
-        with prix.cfg.temp_override({"mpc.provider": "TFP", "mpc.simulated_dealer": False, "mpc.dealer": False}):
+        with prix.cfg.temp_override(
+            {
+                "mpc.provider": "TFP",
+                "mpc.simulated_dealer": False,
+                "mpc.dealer": False,
+            }
+        ):
             os.environ.pop("PRIX_SIMULATED_DEALER", None)
             with self.assertRaises(RuntimeError):
                 P.check_provider_security(2)
-            P.check_provider_security(1)  # a single party has nobody to hide from
+            P.check_provider_security(
+                1
+            )  # a single party has nobody to hide from
             prix.cfg.mpc.simulated_dealer = True
             P.check_provider_security(2)
             self.assertTrue(P.simulated_dealer_active(2))
-        with prix.cfg.temp_override({"mpc.provider": "TFP_INSECURE_SIMULATION", "mpc.dealer": False}):
+        with prix.cfg.temp_override(
+            {"mpc.provider": "TFP_INSECURE_SIMULATION", "mpc.dealer": False}
+        ):
             P.check_provider_security(2)
             self.assertEqual(prix.cfg.mpc.provider, "TFP")
             self.assertTrue(prix.cfg.mpc.simulated_dealer)
-        with prix.cfg.temp_override({"mpc.provider": "TFP", "mpc.simulated_dealer": False}):
+        with prix.cfg.temp_override(
+            {"mpc.provider": "TFP", "mpc.simulated_dealer": False}
+        ):
             os.environ["PRIX_SIMULATED_DEALER"] = "1"
             try:
                 P.check_provider_security(2)
@@ -469,7 +626,9 @@ class TestProviderSecurity(unittest.TestCase):
         self.assertEqual(prof["seed_bits"], 128)
         self.assertIn(prof["prng_effective"], ("aes128-ni", "chacha12"))
         self.assertIn(prof["fss_prg_effective"], ("aes128-ni", "chacha12"))
-        self.assertTrue(any(k[1] != 0 for k in keys.values()))  # high key words are in use
+        self.assertTrue(
+            any(k[1] != 0 for k in keys.values())
+        )  # high key words are in use
         with self.assertRaises(Exception):
             _run(_profile_party, overrides={"mpc.provider": "TFP"}, timeout=120)
         prof, _ = _run(_profile_party, overrides=SIM)
@@ -485,7 +644,9 @@ class TestProviderSecurity(unittest.TestCase):
         import prix.dealer as D
 
         for mode in ("default", "sigma_ext"):
-            sim_stats, sim_out = _run(_online_cost_party, "sim", mode=mode, overrides=SIM)
+            sim_stats, sim_out = _run(
+                _online_cost_party, "sim", mode=mode, overrides=SIM
+            )
             ttp_stats, ttp_out = _run(_online_cost_party, "ttp", mode=mode)
             with tempfile.TemporaryDirectory() as d:
                 os.environ["PRIX_BUNDLE_LEDGER"] = os.path.join(d, "ledger")
@@ -495,12 +656,19 @@ class TestProviderSecurity(unittest.TestCase):
                         prix.cfg.load_config(mode)
                         setup, bundles = D.generate(tr, n=1)
                         D.write_bundles(setup, bundles, d)
-                    dl_stats, dl_out = _run(_online_cost_party, "dealer", f"{d}/party{{rank}}_00000.prixpre",
-                                            mode=mode, overrides=DEALER)
+                    dl_stats, dl_out = _run(
+                        _online_cost_party,
+                        "dealer",
+                        f"{d}/party{{rank}}_00000.prixpre",
+                        mode=mode,
+                        overrides=DEALER,
+                    )
                 finally:
                     os.environ.pop("PRIX_BUNDLE_LEDGER", None)
             self.assertGreater(sim_stats[0], 0)
-            self.assertEqual(sim_stats, dl_stats, f"{mode}: simulated vs offline dealer")
+            self.assertEqual(
+                sim_stats, dl_stats, f"{mode}: simulated vs offline dealer"
+            )
             self.assertEqual(sim_stats, ttp_stats, f"{mode}: simulated vs TTP")
             for a, b, c in zip(sim_out, ttp_out, dl_out):
                 np.testing.assert_allclose(a, b, atol=5e-2, err_msg=mode)
@@ -553,11 +721,15 @@ class TestFissionMasks(unittest.TestCase):
         orig = R.PRNGGenerator.next_uint64
 
         def boom(self, shape):
-            raise AssertionError("evaluator masks must not come from PRNGGenerator")
+            raise AssertionError(
+                "evaluator masks must not come from PRNGGenerator"
+            )
 
         R.PRNGGenerator.next_uint64 = boom
         try:
-            with prix.cfg.temp_override({"mpc.prng": "splitmix64", "mpc.allow_insecure_prng": True}):
+            with prix.cfg.temp_override(
+                {"mpc.prng": "splitmix64", "mpc.allow_insecure_prng": True}
+            ):
                 m1 = E._csprng_ring_elements((1000,))
                 m2 = E._csprng_ring_elements((1000,))
         finally:
@@ -569,7 +741,9 @@ class TestFissionMasks(unittest.TestCase):
 
     def test_fission_end_to_end(self):
         out = _run(_fission_party, mode="fission")
-        np.testing.assert_allclose(out, np.exp(np.linspace(-2, 2, 16)), rtol=2e-2, atol=2e-2)
+        np.testing.assert_allclose(
+            out, np.exp(np.linspace(-2, 2, 16)), rtol=2e-2, atol=2e-2
+        )
 
 
 if __name__ == "__main__":

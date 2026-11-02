@@ -12,6 +12,7 @@ import os
 import jax
 import jax.numpy as jnp
 import numpy as np
+
 try:
     from scipy.special import erf as _scipy_erf
 except ImportError:
@@ -21,7 +22,9 @@ import prix
 import prix.communicator as comm
 from prix.config import cfg
 from prix.encoder import DATATYPE
-from prix.random import PRNGGenerator, generate_random_ring_element, generate_random_ring_element_np
+from prix.random import PRNGGenerator
+from prix.random import generate_random_ring_element
+from prix.random import generate_random_ring_element_np
 
 
 def _np_erf(x):
@@ -44,13 +47,29 @@ def _np_log_softmax(x):
 # Functions an EvaluatorServer can compute. Clients validate against this set
 # *before* sending anything, so an unsupported request can never leave the
 # server dead and the MPC parties blocked waiting for a reply.
-SUPPORTED_FUNCTIONS = frozenset({
-    "exp", "log", "reciprocal", "inv_sqrt", "sqrt", "cos", "sin", "sigmoid",
-    "tanh", "erf", "gelu", "silu", "softmax", "log_softmax", "relu", "layernorm",
-})
+SUPPORTED_FUNCTIONS = frozenset(
+    {
+        "exp",
+        "log",
+        "reciprocal",
+        "inv_sqrt",
+        "sqrt",
+        "cos",
+        "sin",
+        "sigmoid",
+        "tanh",
+        "erf",
+        "gelu",
+        "silu",
+        "softmax",
+        "log_softmax",
+        "relu",
+        "layernorm",
+    }
+)
 
 # Saturation bound for encoding evaluator outputs (exactly representable in float64).
-_INT64_SAT = np.float64(2.0 ** 62)
+_INT64_SAT = np.float64(2.0**62)
 
 
 def check_supported(func_name):
@@ -81,11 +100,13 @@ class EvaluatorClient:
             world_size = communicator.get_world_size()
             evaluators_size = communicator.get_evaluators_size()
             mpc_party_rank = communicator.get_rank()
-            assert (
-                mpc_party_rank < world_size
-            ), "Only MPC parties communicate with the EvaluatorServers"
+            assert mpc_party_rank < world_size, (
+                "Only MPC parties communicate with the EvaluatorServers"
+            )
 
-            base_eval_rank = world_size + (1 if communicator.ttp_initialized else 0)
+            base_eval_rank = world_size + (
+                1 if communicator.ttp_initialized else 0
+            )
 
             if evaluators_size == 1:
                 evaluator_rank = base_eval_rank
@@ -96,7 +117,9 @@ class EvaluatorClient:
                         "array_size": array.size(),
                         **kwargs,
                     }
-                    communicator.send_obj(message, evaluator_rank, self.eval_comm_group)
+                    communicator.send_obj(
+                        message, evaluator_rank, self.eval_comm_group
+                    )
                 communicator.send(array.share, evaluator_rank)
                 recv_share = communicator.recv(array.share, src=evaluator_rank)
                 out = array.shallow_copy()
@@ -121,7 +144,9 @@ class EvaluatorClient:
                         "array_size": chunks[i].size(),
                         **kwargs,
                     }
-                    communicator.send_obj(message, evaluator_rank, self.eval_comm_group)
+                    communicator.send_obj(
+                        message, evaluator_rank, self.eval_comm_group
+                    )
 
             # Send each party's chunk share to the corresponding evaluator
             communicator.broadcast_parallel(
@@ -132,8 +157,7 @@ class EvaluatorClient:
 
             # Receive secret shares of the evaluated result from each evaluator
             results = [
-                jnp.empty_like(chunks[i].share)
-                for i in range(evaluators_size)
+                jnp.empty_like(chunks[i].share) for i in range(evaluators_size)
             ]
             communicator.broadcast_parallel(
                 results,
@@ -143,7 +167,9 @@ class EvaluatorClient:
 
             non_empty = [r for r in results if r.size > 0]
             out = array.clone()
-            out.share = jnp.concatenate(non_empty, axis=0) if non_empty else results[0]
+            out.share = (
+                jnp.concatenate(non_empty, axis=0) if non_empty else results[0]
+            )
             out.precision = cfg.encoder.precision_bits
             return out
 
@@ -161,7 +187,9 @@ class EvaluatorClient:
             if communicator.get_rank() == 0:
                 world_size = communicator.get_world_size()
                 evaluators_size = communicator.get_evaluators_size()
-                base_eval_rank = world_size + (1 if communicator.ttp_initialized else 0)
+                base_eval_rank = world_size + (
+                    1 if communicator.ttp_initialized else 0
+                )
                 for i in range(evaluators_size):
                     communicator.send_obj(
                         "terminate",
@@ -181,7 +209,9 @@ class EvaluatorClient:
 def _csprng_ring_elements(shape):
     """Uniform elements of Z_2^64 (int64) from the OS CSPRNG; never derived from cfg.mpc.prng."""
     n = int(np.prod(shape)) if len(shape) > 0 else 1
-    return np.frombuffer(os.urandom(8 * n), dtype=np.int64).reshape(shape).copy()
+    return (
+        np.frombuffer(os.urandom(8 * n), dtype=np.int64).reshape(shape).copy()
+    )
 
 
 class EvaluatorServer:
@@ -248,12 +278,17 @@ class EvaluatorServer:
 
                 if results[0].size == 0:
                     out_shares = [
-                        np.empty(array_size, dtype=np.int64) for _ in range(world_size)
+                        np.empty(array_size, dtype=np.int64)
+                        for _ in range(world_size)
                     ]
                 else:
                     # Reconstruct and compute in float64: a float32 mantissa (24 bits) would drop
                     # fixed-point bits of every |x| >= 2^8 at 16 fractional bits.
-                    raw_sum = results[0] + results[1] if world_size == 2 else np.add.reduce(results)
+                    raw_sum = (
+                        results[0] + results[1]
+                        if world_size == 2
+                        else np.add.reduce(results)
+                    )
                     array = raw_sum.astype(np.float64) / np.float64(scale)
 
                     with np.errstate(all="ignore"):
@@ -268,8 +303,14 @@ class EvaluatorServer:
                         # Secret share result back to the MPC parties. inf/NaN
                         # (e.g. log(0), 1/0) are saturated instead of being cast
                         # to undefined int64 values.
-                        scaled = np.asarray(result, dtype=np.float64) * np.float64(2.0 ** cfg.encoder.precision_bits)
-                        scaled = np.clip(np.nan_to_num(scaled, nan=0.0), -_INT64_SAT, _INT64_SAT)
+                        scaled = np.asarray(
+                            result, dtype=np.float64
+                        ) * np.float64(2.0**cfg.encoder.precision_bits)
+                        scaled = np.clip(
+                            np.nan_to_num(scaled, nan=0.0),
+                            -_INT64_SAT,
+                            _INT64_SAT,
+                        )
                         encoded = np.round(scaled).astype(np.int64)
                     out_shares = [encoded]
                     for _ in range(1, world_size):
@@ -281,5 +322,7 @@ class EvaluatorServer:
                     communicator._put_to_mailbox(mpc_node, out_shares[mpc_node])
 
         except Exception as err:
-            logging.error(f"Encountered error. Evaluator Server shutting down: {err}")
+            logging.error(
+                f"Encountered error. Evaluator Server shutting down: {err}"
+            )
             raise

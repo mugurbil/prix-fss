@@ -34,14 +34,19 @@ def _shm_reorder_party(n_ops):
     c = prix.comm.get()
     rank = c.get_rank()
     rng = np.random.default_rng(1234 + rank)
-    vals = [rng.integers(-(2**40), 2**40, size=(64 + 7 * k,), dtype=np.int64) for k in range(n_ops)]
+    vals = [
+        rng.integers(-(2**40), 2**40, size=(64 + 7 * k,), dtype=np.int64)
+        for k in range(n_ops)
+    ]
     handles = []
     for k in range(n_ops):
         handles.append(c.all_reduce(vals[k], async_op=True))
         if rank == 0 and k >= 2:
             handles[k - 2].wait()  # rank 0 waits eagerly ...
     if rank == 1:
-        time.sleep(0.2)  # ... rank 1 dispatches everything first, then waits in reverse order
+        time.sleep(
+            0.2
+        )  # ... rank 1 dispatches everything first, then waits in reverse order
         order = list(range(n_ops))[::-1]
     else:
         order = list(range(n_ops))
@@ -50,20 +55,38 @@ def _shm_reorder_party(n_ops):
         out[k] = np.asarray(handles[k].wait())
     # The peer's inputs, regenerated: every opening must be mine + peer's for the SAME op.
     peer_rng = np.random.default_rng(1234 + (1 - rank))
-    peer = [peer_rng.integers(-(2**40), 2**40, size=(64 + 7 * k,), dtype=np.int64) for k in range(n_ops)]
-    bad = [k for k in range(n_ops) if not np.array_equal(out[k], vals[k] + peer[k])]
+    peer = [
+        peer_rng.integers(-(2**40), 2**40, size=(64 + 7 * k,), dtype=np.int64)
+        for k in range(n_ops)
+    ]
+    bad = [
+        k for k in range(n_ops) if not np.array_equal(out[k], vals[k] + peer[k])
+    ]
     # A mix of shm-sized and oversized payloads must also take the same path on both sides.
-    big = np.full(prix.communicator.InProcessCommunicator.SHM_SLOT_ELEMS + 3, rank + 1, dtype=np.int64)
+    big = np.full(
+        prix.communicator.InProcessCommunicator.SHM_SLOT_ELEMS + 3,
+        rank + 1,
+        dtype=np.int64,
+    )
     h_big = c.all_reduce(big, async_op=True)
     h_small = c.all_reduce(np.array([rank], dtype=np.int64), async_op=True)
-    ok_mix = int(np.asarray(h_small.wait())[0]) == 1 and int(np.asarray(h_big.wait())[0]) == 3
+    ok_mix = (
+        int(np.asarray(h_small.wait())[0]) == 1
+        and int(np.asarray(h_big.wait())[0]) == 3
+    )
     return bad, ok_mix
 
 
 class TestShmSlots(unittest.TestCase):
     def test_reordered_async_openings_are_not_corrupted(self):
-        bad, ok_mix = prix.run(_shm_reorder_party, 12, world_size=2, transport="shm", timeout=300)
-        self.assertEqual(bad, [], "openings read data of a different operation (slot reuse race)")
+        bad, ok_mix = prix.run(
+            _shm_reorder_party, 12, world_size=2, transport="shm", timeout=300
+        )
+        self.assertEqual(
+            bad,
+            [],
+            "openings read data of a different operation (slot reuse race)",
+        )
         self.assertTrue(ok_mix)
 
 
@@ -104,9 +127,15 @@ def _check_counters(tc, res, ws):
     tc.assertEqual(rounds, 1)
     tc.assertEqual(nbytes, 80 * (ws - 1))  # once per destination
     tc.assertEqual(sorted(by_dst), [r for r in range(1, ws)])
-    tc.assertEqual(res["reduce"], (1, 0))  # rank 0 is the destination: waits, sends nothing
-    tc.assertEqual(res["overlapped"], (1, 64 * (ws - 1)))  # two overlapped openings: one round
-    tc.assertEqual(res["send_obj_uint8"], (0, 100))  # true dtype size, sender side only
+    tc.assertEqual(
+        res["reduce"], (1, 0)
+    )  # rank 0 is the destination: waits, sends nothing
+    tc.assertEqual(
+        res["overlapped"], (1, 64 * (ws - 1))
+    )  # two overlapped openings: one round
+    tc.assertEqual(
+        res["send_obj_uint8"], (0, 100)
+    )  # true dtype size, sender side only
 
 
 class _CustomError(Exception):
@@ -128,17 +157,27 @@ class TestPartyFailures(unittest.TestCase):
     """prix.run raises what failed inside a party, not "exited with non-zero exit code"."""
 
     def _run(self, *args, **kwargs):
-        return prix.run(functools.partial(*args), world_size=2, mode="crypten", timeout=120, **kwargs)
+        return prix.run(
+            functools.partial(*args),
+            world_size=2,
+            mode="crypten",
+            timeout=120,
+            **kwargs,
+        )
 
     def test_builtin_keeps_its_type_message_and_traceback(self):
         for rank in (0, 1):
             with self.assertRaisesRegex(ValueError, "boom") as ctx:
                 self._run(_raise_on_rank, rank, ValueError("boom"))
-            self.assertIn(f"process {rank} failed", str(ctx.exception.__cause__))
+            self.assertIn(
+                f"process {rank} failed", str(ctx.exception.__cause__)
+            )
             self.assertIn("_raise_on_rank", str(ctx.exception.__cause__))
 
     def test_other_types_become_runtime_error_naming_them(self):
-        with self.assertRaisesRegex(RuntimeError, "process 0 failed with _CustomError: boom"):
+        with self.assertRaisesRegex(
+            RuntimeError, "process 0 failed with _CustomError: boom"
+        ):
             self._run(_raise_on_rank, 0, _CustomError("boom"))
 
     def test_real_error_wins_over_lost_connections(self):
@@ -147,48 +186,124 @@ class TestPartyFailures(unittest.TestCase):
 
     def test_spawned_parties_report_too(self):
         with self.assertRaisesRegex(ValueError, "boom"):
-            self._run(_raise_on_rank, 0, ValueError("boom"), start_method="spawn")
+            self._run(
+                _raise_on_rank, 0, ValueError("boom"), start_method="spawn"
+            )
 
     def test_process_that_reports_nothing_falls_back_to_the_exit_code(self):
-        with self.assertRaisesRegex(RuntimeError, "exited with non-zero exit code"):
-            prix.run(_exit_without_report, world_size=2, mode="crypten", timeout=120)
+        with self.assertRaisesRegex(
+            RuntimeError, "exited with non-zero exit code"
+        ):
+            prix.run(
+                _exit_without_report, world_size=2, mode="crypten", timeout=120
+            )
 
 
 class TestCounters(unittest.TestCase):
     def test_tcp_two_parties(self):
-        _check_counters(self, prix.run(_counter_party, world_size=2, transport="tcp", timeout=300), 2)
+        _check_counters(
+            self,
+            prix.run(
+                _counter_party, world_size=2, transport="tcp", timeout=300
+            ),
+            2,
+        )
 
     def test_shm_two_parties(self):
-        _check_counters(self, prix.run(_counter_party, world_size=2, transport="shm", timeout=300), 2)
+        _check_counters(
+            self,
+            prix.run(
+                _counter_party, world_size=2, transport="shm", timeout=300
+            ),
+            2,
+        )
 
     def test_tcp_three_parties(self):
-        _check_counters(self, prix.run(_counter_party, world_size=3, mode="crypten", transport="tcp", timeout=300), 3)
+        _check_counters(
+            self,
+            prix.run(
+                _counter_party,
+                world_size=3,
+                mode="crypten",
+                transport="tcp",
+                timeout=300,
+            ),
+            3,
+        )
 
 
 # ------------------------------------------------------------------ TLS rank binding (#11)
 def _make_certs(tmp, names):
     def run(*args):
-        subprocess.run(["openssl", *args], check=True, capture_output=True, cwd=tmp)
+        subprocess.run(
+            ["openssl", *args], check=True, capture_output=True, cwd=tmp
+        )
 
-    run("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key", "-out", "ca.pem",
-        "-days", "1", "-subj", "/CN=prix-test-ca",
-        "-addext", "basicConstraints=critical,CA:TRUE",
-        "-addext", "keyUsage=critical,keyCertSign,cRLSign",
-        "-addext", "subjectKeyIdentifier=hash")
+    run(
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        "ca.key",
+        "-out",
+        "ca.pem",
+        "-days",
+        "1",
+        "-subj",
+        "/CN=prix-test-ca",
+        "-addext",
+        "basicConstraints=critical,CA:TRUE",
+        "-addext",
+        "keyUsage=critical,keyCertSign,cRLSign",
+        "-addext",
+        "subjectKeyIdentifier=hash",
+    )
     with open(os.path.join(tmp, "leaf.ext"), "w") as f:
-        f.write("basicConstraints=critical,CA:FALSE\n"
-                "keyUsage=critical,digitalSignature,keyEncipherment\n"
-                "extendedKeyUsage=serverAuth,clientAuth\n"
-                "subjectKeyIdentifier=hash\n"
-                "authorityKeyIdentifier=keyid,issuer\n"
-                "subjectAltName=IP:127.0.0.1,DNS:localhost\n")
+        f.write(
+            "basicConstraints=critical,CA:FALSE\n"
+            "keyUsage=critical,digitalSignature,keyEncipherment\n"
+            "extendedKeyUsage=serverAuth,clientAuth\n"
+            "subjectKeyIdentifier=hash\n"
+            "authorityKeyIdentifier=keyid,issuer\n"
+            "subjectAltName=IP:127.0.0.1,DNS:localhost\n"
+        )
     for i, cn in enumerate(names):
-        run("req", "-newkey", "rsa:2048", "-nodes", "-keyout", f"p{i}.key", "-out", f"p{i}.csr",
-            "-subj", f"/CN={cn}")
-        run("x509", "-req", "-in", f"p{i}.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
-            "-CAcreateserial", "-out", f"p{i}.pem", "-days", "1", "-extfile", "leaf.ext")
-    return {"certfile": os.path.join(tmp, "p{rank}.pem"), "keyfile": os.path.join(tmp, "p{rank}.key"),
-            "cafile": os.path.join(tmp, "ca.pem")}
+        run(
+            "req",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            f"p{i}.key",
+            "-out",
+            f"p{i}.csr",
+            "-subj",
+            f"/CN={cn}",
+        )
+        run(
+            "x509",
+            "-req",
+            "-in",
+            f"p{i}.csr",
+            "-CA",
+            "ca.pem",
+            "-CAkey",
+            "ca.key",
+            "-CAcreateserial",
+            "-out",
+            f"p{i}.pem",
+            "-days",
+            "1",
+            "-extfile",
+            "leaf.ext",
+        )
+    return {
+        "certfile": os.path.join(tmp, "p{rank}.pem"),
+        "keyfile": os.path.join(tmp, "p{rank}.key"),
+        "cafile": os.path.join(tmp, "ca.pem"),
+    }
 
 
 def _tls_pair(tls, server_rank, client_rank):
@@ -209,7 +324,9 @@ def _tls_pair(tls, server_rank, client_rank):
 
 
 def _plus_one_party():
-    return float(np.asarray((prix.array(np.ones(3, np.float32)) + 1).reconstruct()).sum())
+    return float(
+        np.asarray((prix.array(np.ones(3, np.float32)) + 1).reconstruct()).sum()
+    )
 
 
 @unittest.skipIf(shutil.which("openssl") is None, "openssl CLI not available")
@@ -221,16 +338,22 @@ class TestTLSRankBinding(unittest.TestCase):
             tcpc._verify_peer_cert(s, 1, tls)  # client really is rank 1
             tcpc._verify_peer_cert(c, 0, tls)  # server really is rank 0
             with self.assertRaises(ssl.SSLError):
-                tcpc._verify_peer_cert(s, 2, tls)  # rank 1's certificate cannot claim rank 2
+                tcpc._verify_peer_cert(
+                    s, 2, tls
+                )  # rank 1's certificate cannot claim rank 2
             with self.assertRaises(ssl.SSLError):
                 tcpc._verify_peer_cert(c, 1, tls)
             # Pinned fingerprints.
             import hashlib
 
             fp = hashlib.sha256(s.getpeercert(binary_form=True)).hexdigest()
-            tcpc._verify_peer_cert(s, 1, dict(tls, fingerprints={1: fp}, peer_name=None))
+            tcpc._verify_peer_cert(
+                s, 1, dict(tls, fingerprints={1: fp}, peer_name=None)
+            )
             with self.assertRaises(ssl.SSLError):
-                tcpc._verify_peer_cert(s, 1, dict(tls, fingerprints={1: "00" * 32}, peer_name=None))
+                tcpc._verify_peer_cert(
+                    s, 1, dict(tls, fingerprints={1: "00" * 32}, peer_name=None)
+                )
             s.close()
             c.close()
 
@@ -238,22 +361,46 @@ class TestTLSRankBinding(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             # Rank 1 holds a valid CA-signed certificate, but it is rank 0's identity. Rank 2 is the
             # TTP (the default dealer), which needs its own certificate.
-            tls = _make_certs(tmp, ["prix-rank-0", "prix-rank-0", "prix-rank-2"])
+            tls = _make_certs(
+                tmp, ["prix-rank-0", "prix-rank-0", "prix-rank-2"]
+            )
             with self.assertRaises((RuntimeError, TimeoutError)):
-                prix.run(_plus_one_party, world_size=2, mode="crypten", transport="tcp", tls=tls, timeout=200)
-            good = _make_certs(tmp, ["prix-rank-0", "prix-rank-1", "prix-rank-2"])
+                prix.run(
+                    _plus_one_party,
+                    world_size=2,
+                    mode="crypten",
+                    transport="tcp",
+                    tls=tls,
+                    timeout=200,
+                )
+            good = _make_certs(
+                tmp, ["prix-rank-0", "prix-rank-1", "prix-rank-2"]
+            )
             self.assertAlmostEqual(
-                prix.run(_plus_one_party, world_size=2, mode="crypten", transport="tcp", tls=good, timeout=200),
-                6.0, places=3)
+                prix.run(
+                    _plus_one_party,
+                    world_size=2,
+                    mode="crypten",
+                    transport="tcp",
+                    tls=good,
+                    timeout=200,
+                ),
+                6.0,
+                places=3,
+            )
 
 
 # ------------------------------------------------------------------ session secret (#11)
 class TestSessionSecret(unittest.TestCase):
     def test_multi_host_requires_random_session(self):
         with self.assertRaisesRegex(ValueError, "session secret"):
-            tcpc.TCPCommunicator(0, 2, peers=["127.0.0.1:1", "192.0.2.1:2"], session="")
+            tcpc.TCPCommunicator(
+                0, 2, peers=["127.0.0.1:1", "192.0.2.1:2"], session=""
+            )
         with self.assertRaisesRegex(ValueError, "session secret"):
-            tcpc.TCPCommunicator(0, 2, peers=["127.0.0.1:1", "192.0.2.1:2"], session="short")
+            tcpc.TCPCommunicator(
+                0, 2, peers=["127.0.0.1:1", "192.0.2.1:2"], session="short"
+            )
 
     def test_wrong_session_is_rejected(self):
         ports = prix.launcher._free_ports(2)
@@ -262,14 +409,19 @@ class TestSessionSecret(unittest.TestCase):
         old = tcpc.TCPCommunicator._CONNECT_TIMEOUT_S
         tcpc.TCPCommunicator._CONNECT_TIMEOUT_S = 5.0
         try:
+
             def party(rank, session):
                 try:
-                    tcpc.TCPCommunicator(rank, 2, peers=peers, session=session).close(linger=0.1)
+                    tcpc.TCPCommunicator(
+                        rank, 2, peers=peers, session=session
+                    ).close(linger=0.1)
                 except Exception as e:  # noqa: BLE001
                     errors[rank] = e
 
-            ts = [threading.Thread(target=party, args=(0, "a" * 32)),
-                  threading.Thread(target=party, args=(1, "b" * 32))]
+            ts = [
+                threading.Thread(target=party, args=(0, "a" * 32)),
+                threading.Thread(target=party, args=(1, "b" * 32)),
+            ]
             for t in ts:
                 t.start()
             for t in ts:
@@ -309,7 +461,9 @@ def _untagged_party_r0():
 
 def _aliasing_party():
     c = prix.comm.get()
-    n = 16 << 20  # 128 MiB: far more than the socket buffers, so the send stays queued
+    n = (
+        16 << 20
+    )  # 128 MiB: far more than the socket buffers, so the send stays queued
     if c.get_rank() == 0:
         arr = np.arange(n, dtype=np.int64)
         c.send_obj(arr, 1)
@@ -324,24 +478,41 @@ def _aliasing_party():
 
 class TestNetworkEmulation(unittest.TestCase):
     def test_profiles_match_paper(self):
-        self.assertEqual(tcpc.network_env("lan"), {"PRIX_NET_LATENCY_MS": "0.1", "PRIX_NET_BANDWIDTH_MBPS": "10000.0"})
-        self.assertEqual(tcpc.network_env("wan"), {"PRIX_NET_LATENCY_MS": "20.0", "PRIX_NET_BANDWIDTH_MBPS": "100.0"})
+        self.assertEqual(
+            tcpc.network_env("lan"),
+            {
+                "PRIX_NET_LATENCY_MS": "0.1",
+                "PRIX_NET_BANDWIDTH_MBPS": "10000.0",
+            },
+        )
+        self.assertEqual(
+            tcpc.network_env("wan"),
+            {"PRIX_NET_LATENCY_MS": "20.0", "PRIX_NET_BANDWIDTH_MBPS": "100.0"},
+        )
 
     def test_refuses_remote_peers(self):
         os.environ["PRIX_NET_LATENCY_MS"] = "1.0"
         try:
             with self.assertRaisesRegex(ValueError, "emulation"):
-                tcpc.TCPCommunicator(0, 2, peers=["127.0.0.1:1", "192.0.2.1:2"], session="x" * 32)
+                tcpc.TCPCommunicator(
+                    0, 2, peers=["127.0.0.1:1", "192.0.2.1:2"], session="x" * 32
+                )
         finally:
             os.environ.pop("PRIX_NET_LATENCY_MS", None)
 
     def test_untagged_frames_are_charged_from_send_time(self):
-        dt = prix.run(_untagged_party_r0, world_size=2, network=(50, None), timeout=300)
+        dt = prix.run(
+            _untagged_party_r0, world_size=2, network=(50, None), timeout=300
+        )
         # The frame was sent ~0.3 s before the receiver asked for it: no extra latency.
         self.assertLess(dt, 0.03)
 
     def test_queued_send_does_not_alias_caller_buffer(self):
-        self.assertTrue(prix.run(_aliasing_party, world_size=2, transport="tcp", timeout=300))
+        self.assertTrue(
+            prix.run(
+                _aliasing_party, world_size=2, transport="tcp", timeout=300
+            )
+        )
 
 
 # ------------------------------------------------------------------ frame allocation (#19)
@@ -350,7 +521,9 @@ class TestFrameAllocation(unittest.TestCase):
         a, b = socket.socketpair()
         a.setblocking(False)
         peer = tcpc._Peer(1, a)
-        b.sendall(tcpc._LEN.pack(1 << 30) + b"x" * 1000)  # claims 1 GiB, sends 1000 bytes
+        b.sendall(
+            tcpc._LEN.pack(1 << 30) + b"x" * 1000
+        )  # claims 1 GiB, sends 1000 bytes
         time.sleep(0.05)
         peer.read_some()
         self.assertIsNotNone(peer._body)
@@ -366,8 +539,15 @@ class TestFrameAllocation(unittest.TestCase):
         try:
             from prix.communicator import wire
 
-            body = b"".join(bytes(p) for p in wire.encode(np.zeros(1000, np.int64)))  # ~8 KB
-            b.sendall(tcpc._LEN.pack(len(body)) + body + tcpc._LEN.pack(len(body)) + body)
+            body = b"".join(
+                bytes(p) for p in wire.encode(np.zeros(1000, np.int64))
+            )  # ~8 KB
+            b.sendall(
+                tcpc._LEN.pack(len(body))
+                + body
+                + tcpc._LEN.pack(len(body))
+                + body
+            )
             time.sleep(0.05)
             with self.assertRaises(ConnectionError):
                 peer.read_some()
@@ -415,12 +595,30 @@ class TestLegacyJaxTransport(unittest.TestCase):
 
             def party(r):
                 c = comms[r]
-                h = c.all_reduce(np.array([r + 1], dtype=np.int64), async_op=True)
-                hb = c.all_reduce([np.array([1], np.int64), np.array([2], np.int64)], batched=True, async_op=True)
-                hr = c.reduce(np.array([5], dtype=np.int64), dst=0, async_op=True)
-                hc = c.broadcast(np.array([7], dtype=np.int64) if r == 0 else np.zeros(1, np.int64), src=0, async_op=True)
-                out[r] = (int(np.asarray(h.wait())[0]), [int(np.asarray(x)[0]) for x in hb.wait()],
-                          hr.wait(), int(np.asarray(hc.wait())[0]))
+                h = c.all_reduce(
+                    np.array([r + 1], dtype=np.int64), async_op=True
+                )
+                hb = c.all_reduce(
+                    [np.array([1], np.int64), np.array([2], np.int64)],
+                    batched=True,
+                    async_op=True,
+                )
+                hr = c.reduce(
+                    np.array([5], dtype=np.int64), dst=0, async_op=True
+                )
+                hc = c.broadcast(
+                    np.array([7], dtype=np.int64)
+                    if r == 0
+                    else np.zeros(1, np.int64),
+                    src=0,
+                    async_op=True,
+                )
+                out[r] = (
+                    int(np.asarray(h.wait())[0]),
+                    [int(np.asarray(x)[0]) for x in hb.wait()],
+                    hr.wait(),
+                    int(np.asarray(hc.wait())[0]),
+                )
 
             ts = [threading.Thread(target=party, args=(r,)) for r in range(2)]
             for t in ts:
@@ -435,7 +633,9 @@ class TestLegacyJaxTransport(unittest.TestCase):
         self.assertEqual(int(np.asarray(out[0][2])[0]), 10)
         self.assertIsNone(out[1][2])
         self.assertEqual(out[1][3], 7)
-        self.assertEqual(fake.store, {}, "KV keys were not deleted after being read")
+        self.assertEqual(
+            fake.store, {}, "KV keys were not deleted after being read"
+        )
 
 
 # ------------------------------------------------------------------ RSS3Share (#13)
@@ -452,16 +652,30 @@ def _rss3_party():
     y_np = np.array([1.25, -0.5, 0.75, -1.5], dtype=np.float32)
     x = security.RSS3Share.share_from_plain(x_np, src=0)
     y = security.RSS3Share.share_from_plain(y_np, src=1)
-    z = ((x * y) * y) * y + x  # depth 3: the old local truncation wrapped after depth 1
+    z = (
+        (x * y) * y
+    ) * y + x  # depth 3: the old local truncation wrapped after depth 1
     z_plain = np.asarray(z.get_plain_text())
     zero = security.RSS3Share.share_from_plain(np.zeros(256, np.float32), src=0)
-    high = float(np.mean(np.abs(np.asarray(zero.s0)) > 2**40))  # full-width masks
-    return disabled, float(np.max(np.abs(z_plain - (x_np * y_np**3 + x_np)))), high
+    high = float(
+        np.mean(np.abs(np.asarray(zero.s0)) > 2**40)
+    )  # full-width masks
+    return (
+        disabled,
+        float(np.max(np.abs(z_plain - (x_np * y_np**3 + x_np)))),
+        high,
+    )
 
 
 class TestRSS3(unittest.TestCase):
     def test_full_width_masks_and_deep_products(self):
-        disabled, err, high = prix.run(_rss3_party, world_size=3, mode="crypten", transport="tcp", timeout=300)
+        disabled, err, high = prix.run(
+            _rss3_party,
+            world_size=3,
+            mode="crypten",
+            transport="tcp",
+            timeout=300,
+        )
         self.assertTrue(disabled, "RSS3Share must be opt-in")
         self.assertLess(err, 1e-3)
         self.assertGreater(high, 0.9)
@@ -471,23 +685,34 @@ class TestRSS3(unittest.TestCase):
 def _copy_params(src_model, dst_model):
     import prix.nn as nn
 
-    for (_, p_t), (name_d, _) in zip(src_model.named_parameters(), dst_model.named_parameters()):
+    for (_, p_t), (name_d, _) in zip(
+        src_model.named_parameters(), dst_model.named_parameters()
+    ):
         parts = name_d.split(".")
         mod = dst_model
         for part in parts[:-1]:
-            mod = mod[int(part)] if isinstance(mod, nn.ModuleList) else getattr(mod, part)
+            mod = (
+                mod[int(part)]
+                if isinstance(mod, nn.ModuleList)
+                else getattr(mod, part)
+            )
         mod.set_parameter(parts[-1], p_t)
 
 
 def _spec_party(gamma, same_draft):
     import jax.numpy as jnp
+
     import prix.nn as nn
 
     prix.set_mode("default")
     rng = np.random.default_rng(5)
     vocab, dim = 16, 8
-    target = nn.CachedDecoderLM(vocab_size=vocab, dim=dim, n_layers=1, n_heads=2, ffn_dim=16)
-    draft = nn.CachedDecoderLM(vocab_size=vocab, dim=dim, n_layers=1, n_heads=2, ffn_dim=16)
+    target = nn.CachedDecoderLM(
+        vocab_size=vocab, dim=dim, n_layers=1, n_heads=2, ffn_dim=16
+    )
+    draft = nn.CachedDecoderLM(
+        vocab_size=vocab, dim=dim, n_layers=1, n_heads=2, ffn_dim=16
+    )
     if same_draft:
         _copy_params(target, draft)
     target.encrypt()
@@ -497,7 +722,9 @@ def _spec_party(gamma, same_draft):
     def embed_fn(ids):
         return prix.cryptensor(emb_table[np.asarray(ids, dtype=np.int64)])
 
-    prompt = prix.cryptensor(rng.standard_normal((1, 2, dim)).astype(np.float32) * 0.5)
+    prompt = prix.cryptensor(
+        rng.standard_normal((1, 2, dim)).astype(np.float32) * 0.5
+    )
     ref, _ = nn.generate_cached(target, prompt, new_tokens=5, embed_fn=embed_fn)
 
     # Log every plaintext opening during speculative decoding. Every decoded opening goes
@@ -513,7 +740,9 @@ def _spec_party(gamma, same_draft):
 
     prix.Array.reconstruct = reconstruct
     try:
-        toks, stats = nn.speculative_decode(target, draft, prompt, new_tokens=5, embed_fn=embed_fn, gamma=gamma)
+        toks, stats = nn.speculative_decode(
+            target, draft, prompt, new_tokens=5, embed_fn=embed_fn, gamma=gamma
+        )
     finally:
         prix.Array.reconstruct = orig_reconstruct
     return np.asarray(ref), np.asarray(toks), stats, opened
@@ -521,21 +750,33 @@ def _spec_party(gamma, same_draft):
 
 class TestSpeculativeDecoding(unittest.TestCase):
     def _check(self, gamma, same_draft):
-        ref, toks, stats, opened = prix.run(_spec_party, gamma, same_draft, world_size=2, timeout=1200)
+        ref, toks, stats, opened = prix.run(
+            _spec_party, gamma, same_draft, world_size=2, timeout=1200
+        )
         np.testing.assert_array_equal(toks, ref)
         # Expected plaintext openings: the first token, then per verification step n_acc and the
         # emitted tokens (accepted + bonus). Nothing else (in particular no draft token).
         n_steps = stats["target_forward_passes"] - 1
-        self.assertEqual(len(opened), 1 + 2 * n_steps, f"unexpected plaintext openings: {opened}")
+        self.assertEqual(
+            len(opened),
+            1 + 2 * n_steps,
+            f"unexpected plaintext openings: {opened}",
+        )
         n_accs = [int(np.rint(o[0])) for o in opened[1::2]]
         self.assertEqual(sum(n_accs), stats["draft_accepted"])
         emitted = np.concatenate([opened[0]] + opened[2::2])
-        np.testing.assert_array_equal(np.rint(emitted).astype(np.int64), ref.reshape(-1))
+        np.testing.assert_array_equal(
+            np.rint(emitted).astype(np.int64), ref.reshape(-1)
+        )
         return stats
 
     def test_rejected_drafts_are_never_opened(self):
         stats = self._check(gamma=3, same_draft=False)
-        self.assertLess(stats["acceptance_rate"], 1.0, "the test needs rejected draft tokens")
+        self.assertLess(
+            stats["acceptance_rate"],
+            1.0,
+            "the test needs rejected draft tokens",
+        )
 
     def test_identical_draft_accepts_everything(self):
         stats = self._check(gamma=2, same_draft=True)
@@ -566,24 +807,51 @@ class _CacheProbe:
 class TestDraftCacheRollback(unittest.TestCase):
     def test_draft_cache_matches_target_after_partial_acceptance(self):
         import jax.numpy as jnp
+
         import prix.nn as nn
 
         vocab, dim = 12, 8
-        target = nn.CachedDecoderLM(vocab_size=vocab, dim=dim, n_layers=1, n_heads=2, ffn_dim=16)
-        draft = target  # same weights (own cache): proposals agree unless corrupted
-        table = np.random.default_rng(0).standard_normal((vocab, dim)).astype(np.float32)
+        target = nn.CachedDecoderLM(
+            vocab_size=vocab, dim=dim, n_layers=1, n_heads=2, ffn_dim=16
+        )
+        draft = (
+            target  # same weights (own cache): proposals agree unless corrupted
+        )
+        table = (
+            np.random.default_rng(0)
+            .standard_normal((vocab, dim))
+            .astype(np.float32)
+        )
 
         def embed_fn(ids):
             return jnp.asarray(table[np.asarray(ids)])
 
         log = []
         toks, stats = nn.speculative_decode(
-            _CacheProbe(target, log, "t"), _CacheProbe(draft, log, "d", corrupt_every=5),
-            jnp.asarray(table[[1, 2, 3]][None]), new_tokens=16, embed_fn=embed_fn, gamma=3)
-        ref, _ = nn.generate_cached(target, jnp.asarray(table[[1, 2, 3]][None]), new_tokens=16, embed_fn=embed_fn)
+            _CacheProbe(target, log, "t"),
+            _CacheProbe(draft, log, "d", corrupt_every=5),
+            jnp.asarray(table[[1, 2, 3]][None]),
+            new_tokens=16,
+            embed_fn=embed_fn,
+            gamma=3,
+        )
+        ref, _ = nn.generate_cached(
+            target,
+            jnp.asarray(table[[1, 2, 3]][None]),
+            new_tokens=16,
+            embed_fn=embed_fn,
+        )
         np.testing.assert_array_equal(toks, np.asarray(ref))
-        self.assertGreater(stats["draft_proposed"], stats["draft_accepted"], "needs partial acceptance")
-        self.assertGreater(stats["draft_accepted"], 0, "needs partial (not only zero) acceptance")
+        self.assertGreater(
+            stats["draft_proposed"],
+            stats["draft_accepted"],
+            "needs partial acceptance",
+        )
+        self.assertGreater(
+            stats["draft_accepted"],
+            0,
+            "needs partial (not only zero) acceptance",
+        )
         # Before every verification the draft's last proposal must sit at position
         # start + cur_gamma - 1, where start is the target's cache length at verification (the
         # old rollback lost one position after a partial acceptance).
@@ -592,7 +860,11 @@ class TestDraftCacheRollback(unittest.TestCase):
         for b in verify_idx:
             drafts = [e for e in log[prev + 1 : b] if e[0] == "d"]
             cur_gamma = log[b][2] - 1
-            self.assertEqual(drafts[-1][1] - (cur_gamma - 1), log[b][1], f"draft/target cache mismatch: {log}")
+            self.assertEqual(
+                drafts[-1][1] - (cur_gamma - 1),
+                log[b][1],
+                f"draft/target cache mismatch: {log}",
+            )
             prev = b
         self.assertGreater(len(verify_idx), 1)
 
@@ -648,17 +920,27 @@ class TestCorePinning(unittest.TestCase):
         self.assertEqual([len(s) for s in sets], [3, 3, 3])
         flat = [c for s in sets for c in s]
         self.assertEqual(len(flat), len(set(flat)))
-        self.assertEqual(plan_cpu_sets(2, pin_cores=True, cores_per_process=1, available={4, 5, 6}), [[4], [5]])
+        self.assertEqual(
+            plan_cpu_sets(
+                2, pin_cores=True, cores_per_process=1, available={4, 5, 6}
+            ),
+            [[4], [5]],
+        )
         with self.assertRaises(ValueError):
             plan_cpu_sets(4, pin_cores=True, available={0, 1})
 
-    @unittest.skipUnless(hasattr(os, "sched_setaffinity") and len(os.sched_getaffinity(0)) >= 2, "needs >= 2 CPUs")
+    @unittest.skipUnless(
+        hasattr(os, "sched_setaffinity") and len(os.sched_getaffinity(0)) >= 2,
+        "needs >= 2 CPUs",
+    )
     def test_parties_are_pinned(self):
         env = prix.run(_pinned_party, world_size=2, pin_cores=True, timeout=300)
         self.assertTrue(env["pinned"])
         self.assertEqual(env["affinity"], env["pinned_cpus"])
         self.assertEqual(env["intra_op_threads"], len(env["pinned_cpus"]))
-        self.assertLessEqual(len(env["pinned_cpus"]), len(os.sched_getaffinity(0)) // 2)
+        self.assertLessEqual(
+            len(env["pinned_cpus"]), len(os.sched_getaffinity(0)) // 2
+        )
 
 
 if __name__ == "__main__":

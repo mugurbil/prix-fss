@@ -25,6 +25,7 @@ where ``res`` has every key ``benchmark_glue.worker`` emits (``task_acc``, ``pla
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import datetime
 import glob
 import hashlib
@@ -32,7 +33,9 @@ import json
 import os
 import platform
 import random
-from typing import Dict, List, Optional, Sequence
+from typing import Dict
+from typing import List
+from typing import Optional
 
 import numpy as np
 
@@ -44,7 +47,12 @@ RESULTS_DIR = os.path.join(BASELINES_DIR, "results")
 GLUE_MODELS = {
     "bert_base_sst2": ("textattack/bert-base-uncased-SST-2", "sst2", 2, None),
     "bert_base_mrpc": ("textattack/bert-base-uncased-MRPC", "mrpc", 2, None),
-    "bert_base_mnli": ("textattack/bert-base-uncased-MNLI", "mnli", 3, (1, 2, 0)),
+    "bert_base_mnli": (
+        "textattack/bert-base-uncased-MNLI",
+        "mnli",
+        3,
+        (1, 2, 0),
+    ),
 }
 # task -> (dataset repo, file, text columns)
 GLUE_DATASETS = {
@@ -54,7 +62,9 @@ GLUE_DATASETS = {
 }
 TASK_TO_MODEL = {v[1]: k for k, v in GLUE_MODELS.items()}
 SUBSET_METHODS = ("head", "random", "stratified")
-DIVERGED_ABS = 10.0  # |mpc - plain| logit error that counts as a numerical blow-up
+DIVERGED_ABS = (
+    10.0  # |mpc - plain| logit error that counts as a numerical blow-up
+)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -63,7 +73,10 @@ DIVERGED_ABS = 10.0  # |mpc - plain| logit error that counts as a numerical blow
 def hf_hub_cache() -> str:
     if os.environ.get("HF_HUB_CACHE"):
         return os.environ["HF_HUB_CACHE"]
-    home = os.environ.get("HF_HOME", os.path.join(os.path.expanduser("~"), ".cache", "huggingface"))
+    home = os.environ.get(
+        "HF_HOME",
+        os.path.join(os.path.expanduser("~"), ".cache", "huggingface"),
+    )
     return os.path.join(home, "hub")
 
 
@@ -78,12 +91,20 @@ def resolve_cached_file(repo: str, filename: str, kind: str = "model") -> str:
     cands = []
     if os.path.exists(ref):
         with open(ref) as f:
-            cands.append(os.path.join(rdir, "snapshots", f.read().strip(), filename))
-    cands += sorted(glob.glob(os.path.join(rdir, "snapshots", "*", filename)), key=os.path.getmtime, reverse=True)
+            cands.append(
+                os.path.join(rdir, "snapshots", f.read().strip(), filename)
+            )
+    cands += sorted(
+        glob.glob(os.path.join(rdir, "snapshots", "*", filename)),
+        key=os.path.getmtime,
+        reverse=True,
+    )
     for c in cands:
         if os.path.exists(c):
             return c
-    raise FileNotFoundError(f"{filename} of {kind} {repo} not found in HF cache {hf_hub_cache()}")
+    raise FileNotFoundError(
+        f"{filename} of {kind} {repo} not found in HF cache {hf_hub_cache()}"
+    )
 
 
 def resolve_model_dir(repo: str) -> str:
@@ -116,7 +137,7 @@ def sha256_file(path: str) -> str:
 # ----------------------------------------------------------------------------------------------
 # Data
 # ----------------------------------------------------------------------------------------------
-def load_split(task: str) -> List[dict]:
+def load_split(task: str) -> list[dict]:
     """All rows of the validation split, in file order (row index == example index)."""
     repo, fname, _ = GLUE_DATASETS[task]
     path = resolve_cached_file(repo, fname, "dataset")
@@ -134,7 +155,9 @@ def split_path(task: str) -> str:
     return resolve_cached_file(repo, fname, "dataset")
 
 
-def select_subset(labels: Sequence[int], method: str, n: int, seed: int = 0) -> List[int]:
+def select_subset(
+    labels: Sequence[int], method: str, n: int, seed: int = 0
+) -> list[int]:
     """Indices into the split.
 
     head       first ``n`` rows (what PriX's GLUE tables used so far).
@@ -145,7 +168,9 @@ def select_subset(labels: Sequence[int], method: str, n: int, seed: int = 0) -> 
     """
     N = len(labels)
     if method not in SUBSET_METHODS:
-        raise ValueError(f"unknown subset method {method!r}; choose from {SUBSET_METHODS}")
+        raise ValueError(
+            f"unknown subset method {method!r}; choose from {SUBSET_METHODS}"
+        )
     if n <= 0 or n >= N:
         return list(range(N))
     if method == "head":
@@ -153,7 +178,7 @@ def select_subset(labels: Sequence[int], method: str, n: int, seed: int = 0) -> 
     rng = random.Random(seed)
     if method == "random":
         return sorted(rng.sample(range(N), n))
-    by_cls: Dict[int, List[int]] = {}
+    by_cls: dict[int, list[int]] = {}
     for i, y in enumerate(labels):
         by_cls.setdefault(int(y), []).append(i)
     classes = sorted(by_cls)
@@ -162,7 +187,7 @@ def select_subset(labels: Sequence[int], method: str, n: int, seed: int = 0) -> 
     rest = n - sum(quota.values())
     for c in sorted(classes, key=lambda c: (-(exact[c] - quota[c]), c))[:rest]:
         quota[c] += 1
-    out: List[int] = []
+    out: list[int] = []
     for c in classes:
         out += rng.sample(by_cls[c], quota[c])
     return sorted(out)
@@ -170,17 +195,21 @@ def select_subset(labels: Sequence[int], method: str, n: int, seed: int = 0) -> 
 
 def subset_name(task: str, method: str, n: int, seed: int) -> str:
     n_tag = "full" if n <= 0 else str(n)
-    return f"{task}_{method}_n{n_tag}" + ("" if method == "head" or n <= 0 else f"_s{seed}")
+    return f"{task}_{method}_n{n_tag}" + (
+        "" if method == "head" or n <= 0 else f"_s{seed}"
+    )
 
 
 def make_subset(task: str, method: str, n: int, seed: int = 0) -> dict:
     rows = load_split(task)
     labels = [int(r["label"]) for r in rows]
     idx = select_subset(labels, method, n, seed)
-    if len(idx) == len(rows):  # n <= 0 or n >= split size: every method selects the full split
+    if len(idx) == len(
+        rows
+    ):  # n <= 0 or n >= split size: every method selects the full split
         method, n = "head", 0
     repo, fname, cols = GLUE_DATASETS[task]
-    hist: Dict[str, int] = {}
+    hist: dict[str, int] = {}
     for i in idx:
         hist[str(labels[i])] = hist.get(str(labels[i]), 0) + 1
     return {
@@ -206,8 +235,13 @@ def dump_subset(sub: dict, path: str) -> None:
     lines = ["{"]
     keys = list(sub)
     for j, k in enumerate(keys):
-        v = json.dumps(sub[k], separators=(",", ":") if isinstance(sub[k], list) else (", ", ": "))
-        lines.append(f" {json.dumps(k)}: {v}" + ("," if j < len(keys) - 1 else ""))
+        v = json.dumps(
+            sub[k],
+            separators=(",", ":") if isinstance(sub[k], list) else (", ", ": "),
+        )
+        lines.append(
+            f" {json.dumps(k)}: {v}" + ("," if j < len(keys) - 1 else "")
+        )
     lines.append("}")
     with open(path, "w") as f:
         f.write("\n".join(lines) + "\n")
@@ -216,32 +250,52 @@ def dump_subset(sub: dict, path: str) -> None:
 def load_subset(path_or_name: str) -> dict:
     path = path_or_name
     if not os.path.exists(path):
-        path = os.path.join(SUBSET_DIR, path_or_name + ("" if path_or_name.endswith(".json") else ".json"))
+        path = os.path.join(
+            SUBSET_DIR,
+            path_or_name + ("" if path_or_name.endswith(".json") else ".json"),
+        )
     with open(path) as f:
         sub = json.load(f)
     actual = sha256_file(split_path(sub["task"]))
     if actual != sub["split_sha256"]:
-        raise RuntimeError(f"split file for {sub['task']} changed: {actual} != {sub['split_sha256']}")
+        raise RuntimeError(
+            f"split file for {sub['task']} changed: {actual} != {sub['split_sha256']}"
+        )
     return sub
 
 
-def subset_texts(sub: dict, rows: Optional[List[dict]] = None):
+def subset_texts(sub: dict, rows: list[dict] | None = None):
     """(texts_a, texts_b or None, labels) for the subset, in subset order."""
     rows = rows if rows is not None else load_split(sub["task"])
     cols = sub["text_columns"]
     a = [rows[i][cols[0]] for i in sub["indices"]]
     b = [rows[i][cols[1]] for i in sub["indices"]] if len(cols) > 1 else None
-    labels = np.asarray([int(rows[i]["label"]) for i in sub["indices"]], dtype=np.int64)
-    assert labels.tolist() == list(sub["labels"]), "subset labels do not match split"
+    labels = np.asarray(
+        [int(rows[i]["label"]) for i in sub["indices"]], dtype=np.int64
+    )
+    assert labels.tolist() == list(sub["labels"]), (
+        "subset labels do not match split"
+    )
     return a, b, labels
 
 
 def tokenize(tokenizer, texts_a, texts_b, seq_len: int):
-    """numpy int64 ``(input_ids, token_type_ids, attention_mask)``, exactly as benchmark_glue."""
-    kw = dict(padding="max_length", truncation=True, max_length=seq_len, return_tensors="np")
-    enc = tokenizer(list(texts_a), **kw) if texts_b is None else tokenizer(list(texts_a), list(texts_b), **kw)
+    """Numpy int64 ``(input_ids, token_type_ids, attention_mask)``, exactly as benchmark_glue."""
+    kw = dict(
+        padding="max_length",
+        truncation=True,
+        max_length=seq_len,
+        return_tensors="np",
+    )
+    enc = (
+        tokenizer(list(texts_a), **kw)
+        if texts_b is None
+        else tokenizer(list(texts_a), list(texts_b), **kw)
+    )
     ids = np.asarray(enc["input_ids"], dtype=np.int64)
-    tt = np.asarray(enc.get("token_type_ids", np.zeros_like(ids)), dtype=np.int64)
+    tt = np.asarray(
+        enc.get("token_type_ids", np.zeros_like(ids)), dtype=np.int64
+    )
     am = np.asarray(enc["attention_mask"], dtype=np.int64)
     return ids, tt, am
 
@@ -253,12 +307,16 @@ def token_digest(ids, tt, am) -> str:
     return h.hexdigest()
 
 
-def check_token_digest(sub: dict, seq_len: int, ids, tt, am, strict: bool = True) -> bool:
+def check_token_digest(
+    sub: dict, seq_len: int, ids, tt, am, strict: bool = True
+) -> bool:
     """Compare against the digest recorded by make_subsets.py (computed with PriX's tokenizer)."""
     ref = (sub.get("token_sha256") or {}).get(str(seq_len))
     got = token_digest(ids, tt, am)
     if ref is None:
-        print(f"[baselines] WARNING: subset {sub['name']} has no token digest for seq_len={seq_len}")
+        print(
+            f"[baselines] WARNING: subset {sub['name']} has no token digest for seq_len={seq_len}"
+        )
         return False
     if ref != got:
         msg = f"tokenization mismatch for {sub['name']} seq_len={seq_len}: {got} != {ref}"
@@ -324,7 +382,7 @@ def compute_result(
     rounds_per_batch=None,
     online_bytes_1p_batch=None,
     plaintext_rel_err=None,
-    extra: Optional[dict] = None,
+    extra: dict | None = None,
 ) -> dict:
     mpc = np.asarray(mpc_logits, dtype=np.float64)
     ref = np.asarray(plain_logits, dtype=np.float64)
@@ -333,36 +391,63 @@ def compute_result(
     finite = np.all(np.isfinite(mpc), axis=-1)
     all_finite = bool(np.all(finite))
     plain_preds = np.argmax(ref, axis=-1)
-    mpc_preds = np.where(finite, np.argmax(np.nan_to_num(mpc, nan=-1e9), axis=-1), -1)
+    mpc_preds = np.where(
+        finite, np.argmax(np.nan_to_num(mpc, nan=-1e9), axis=-1), -1
+    )
     err = np.abs(mpc - ref)
     k_task = int(np.sum(mpc_preds == labels))
     k_agree = int(np.sum(mpc_preds == plain_preds))
     res = {
         "n_samples": int(n),
         "batch_size": int(batch_size),
-        "plaintext_acc": float(np.mean(plain_preds == labels)) if n else float("nan"),
+        "plaintext_acc": float(np.mean(plain_preds == labels))
+        if n
+        else float("nan"),
         "task_acc": float(k_task / n) if n else float("nan"),
         "task_acc_ci95": wilson_ci(k_task, n),
-        "acc_delta": float(np.mean(mpc_preds == labels) - np.mean(plain_preds == labels)) if n else float("nan"),
+        "acc_delta": float(
+            np.mean(mpc_preds == labels) - np.mean(plain_preds == labels)
+        )
+        if n
+        else float("nan"),
         "agreement": float(k_agree / n) if n else float("nan"),
         "agreement_ci95": wilson_ci(k_agree, n),
         "finite_frac": float(np.mean(finite)) if n else float("nan"),
         # examples whose logits are off by more than DIVERGED_ABS (or non-finite): numerical blow-up,
         # even if the argmax happens to agree (task_acc/agreement alone hide this)
-        "diverged_frac": float(np.mean(~finite | (np.nan_to_num(err, nan=np.inf).max(-1) > DIVERGED_ABS))) if n else float("nan"),
+        "diverged_frac": float(
+            np.mean(
+                ~finite
+                | (np.nan_to_num(err, nan=np.inf).max(-1) > DIVERGED_ABS)
+            )
+        )
+        if n
+        else float("nan"),
         "logit_mae": float(np.mean(err)) if all_finite else float("nan"),
-        "logit_nmae": float(np.mean(err) / max(np.mean(np.abs(ref)), 1e-12)) if all_finite else float("nan"),
-        "logit_max_err": float(np.max(err)) if all_finite and n else float("nan"),
+        "logit_nmae": float(np.mean(err) / max(np.mean(np.abs(ref)), 1e-12))
+        if all_finite
+        else float("nan"),
+        "logit_max_err": float(np.max(err))
+        if all_finite and n
+        else float("nan"),
         "layer_mae": None,
         "layer_nmae": None,
         "total_time_s": float(total_time_s),
         "time_per_sample_s": float(total_time_s / max(n, 1)),
-        "rounds_per_batch": None if rounds_per_batch is None else int(rounds_per_batch),
-        "online_bytes_1p_batch": None if online_bytes_1p_batch is None else float(online_bytes_1p_batch),
+        "rounds_per_batch": None
+        if rounds_per_batch is None
+        else int(rounds_per_batch),
+        "online_bytes_1p_batch": None
+        if online_bytes_1p_batch is None
+        else float(online_bytes_1p_batch),
         "online_mb_per_sample": (
-            None if online_bytes_1p_batch is None else float(online_bytes_1p_batch / max(batch_size, 1) / 1e6)
+            None
+            if online_bytes_1p_batch is None
+            else float(online_bytes_1p_batch / max(batch_size, 1) / 1e6)
         ),
-        "plaintext_rel_err": None if plaintext_rel_err is None else float(plaintext_rel_err),
+        "plaintext_rel_err": None
+        if plaintext_rel_err is None
+        else float(plaintext_rel_err),
         "norm_prescale_bits": None,
         "indices": [int(i) for i in indices],
         "labels": labels.tolist(),
@@ -370,7 +455,9 @@ def compute_result(
         "plain_preds": plain_preds.tolist(),
         "mpc_logits": mpc.tolist(),
         "plain_logits": ref.tolist(),
-        "per_example_time_s": None if per_example_time_s is None else [float(t) for t in per_example_time_s],
+        "per_example_time_s": None
+        if per_example_time_s is None
+        else [float(t) for t in per_example_time_s],
     }
     if ref.shape[-1] == 2:
         res["plaintext_f1"] = f1_binary(plain_preds, labels)
@@ -385,10 +472,20 @@ def run_tag(model_name: str, sub: dict, seq_len: int) -> str:
     if sub["method"] == "head" or sub["n"] >= sub["split_size"]:
         n_tag = "full" if sub["n"] >= sub["split_size"] else str(sub["n"])
         return f"{model_name}_n{n_tag}_s{seq_len}"
-    return f"{model_name}_{sub['method']}_n{sub['n']}_seed{sub['seed']}_s{seq_len}"
+    return (
+        f"{model_name}_{sub['method']}_n{sub['n']}_seed{sub['seed']}_s{seq_len}"
+    )
 
 
-def write_result(out_path: str, model_name: str, sub: dict, seq_len: int, system: str, res: dict, meta=None):
+def write_result(
+    out_path: str,
+    model_name: str,
+    sub: dict,
+    seq_len: int,
+    system: str,
+    res: dict,
+    meta=None,
+):
     """Merge ``res`` into ``out_path`` as ``runs[tag].variants[system]`` (glue_cpu.json layout)."""
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     if os.path.exists(out_path):
@@ -414,7 +511,10 @@ def write_result(out_path: str, model_name: str, sub: dict, seq_len: int, system
             "meta": model_meta(model_name),
             "seq_len": int(seq_len),
             "n_samples": int(sub["n"]),
-            "subset": {k: sub[k] for k in ("name", "method", "n", "seed", "split_sha256")},
+            "subset": {
+                k: sub[k]
+                for k in ("name", "method", "n", "seed", "split_sha256")
+            },
             "variants": {},
         },
     )

@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-r"""
-FlashAttention-Style Tiled Online Softmax (`tiled_online_softmax`, `FlashMultiheadAttention`)
+r"""FlashAttention-Style Tiled Online Softmax (`tiled_online_softmax`, `FlashMultiheadAttention`)
 and Cross-Branch Wire Coalescing (`coalesced_linear`) for PriX.
 
 1. `tiled_online_softmax` & `FlashMultiheadAttention`:
@@ -26,11 +25,15 @@ and Cross-Branch Wire Coalescing (`coalesced_linear`) for PriX.
 """
 
 import math
+
 import jax
 import jax.numpy as jnp
 
 import prix
-from prix.nn.module import Linear, Module, MultiheadAttention, causal_mask_value
+from prix.nn.module import Linear
+from prix.nn.module import Module
+from prix.nn.module import MultiheadAttention
+from prix.nn.module import causal_mask_value
 
 
 def _is_private(x):
@@ -38,8 +41,7 @@ def _is_private(x):
 
 
 def tiled_online_softmax(scores, block_size: int = 64, mask=None):
-    """
-    Computes `softmax(scores, dim=-1)` over `(..., T_q, T_k)` by tiling the last dimension
+    """Computes `softmax(scores, dim=-1)` over `(..., T_q, T_k)` by tiling the last dimension
     into blocks of size `block_size` using the online softmax recurrence.
     """
     t_k = int(scores.shape[-1])
@@ -60,7 +62,9 @@ def tiled_online_softmax(scores, block_size: int = 64, mask=None):
     # Pass 1: Tiled running maximum m and running denominator l
     m_run = None
     l_run = None
-    block_ranges = [(lo, min(lo + block_size, t_k)) for lo in range(0, t_k, block_size)]
+    block_ranges = [
+        (lo, min(lo + block_size, t_k)) for lo in range(0, t_k, block_size)
+    ]
 
     for lo, hi in block_ranges:
         s_blk = scores[..., lo:hi]
@@ -71,8 +75,16 @@ def tiled_online_softmax(scores, block_size: int = 64, mask=None):
         )
         if m_run is None:
             m_run = m_blk
-            e_blk = (s_blk - m_run).exp() if _is_private(s_blk) else jnp.exp(s_blk - m_run)
-            l_run = e_blk.sum(dim=-1, keepdim=True) if _is_private(e_blk) else jnp.sum(e_blk, axis=-1, keepdims=True)
+            e_blk = (
+                (s_blk - m_run).exp()
+                if _is_private(s_blk)
+                else jnp.exp(s_blk - m_run)
+            )
+            l_run = (
+                e_blk.sum(dim=-1, keepdim=True)
+                if _is_private(e_blk)
+                else jnp.sum(e_blk, axis=-1, keepdims=True)
+            )
         else:
             if _is_private(m_run):
                 from prix import fss
@@ -83,7 +95,9 @@ def tiled_online_softmax(scores, block_size: int = 64, mask=None):
                 m_new = (
                     fss.fss_max_pairwise(m_run, m_blk)
                     if uses_fss
-                    else prix.cat([m_run, m_blk], dim=-1).max(dim=-1, keepdim=True, return_argmax=False)
+                    else prix.cat([m_run, m_blk], dim=-1).max(
+                        dim=-1, keepdim=True, return_argmax=False
+                    )
                 )
                 alpha = (m_run - m_new).exp()
                 e_blk = (s_blk - m_new).exp()
@@ -99,22 +113,31 @@ def tiled_online_softmax(scores, block_size: int = 64, mask=None):
     probs = []
     for lo, hi in block_ranges:
         s_blk = scores[..., lo:hi]
-        e_blk = (s_blk - m_run).exp() if _is_private(s_blk) else jnp.exp(s_blk - m_run)
+        e_blk = (
+            (s_blk - m_run).exp()
+            if _is_private(s_blk)
+            else jnp.exp(s_blk - m_run)
+        )
         probs.append(e_blk * inv_l)
 
-    return prix.cat(probs, dim=-1) if _is_private(scores) else jnp.concatenate(probs, axis=-1)
+    return (
+        prix.cat(probs, dim=-1)
+        if _is_private(scores)
+        else jnp.concatenate(probs, axis=-1)
+    )
 
 
 def coalesced_linear(x, layers):
-    """
-    Evaluates a sequence of `nn.Linear` layers `[L_1, ..., L_m]` that all take the same
+    """Evaluates a sequence of `nn.Linear` layers `[L_1, ..., L_m]` that all take the same
     input tensor `x` `(..., in_features)` by fusing their weights along `out_features`.
     In MPC, this opens `x - a` once instead of `m` times.
     """
     layers = list(layers)
     if len(layers) == 1:
         return (layers[0](x),)
-    if any(not isinstance(layer, Linear) for layer in layers) or prix.cfg.mpc.get("he_linear", False):
+    if any(
+        not isinstance(layer, Linear) for layer in layers
+    ) or prix.cfg.mpc.get("he_linear", False):
         return tuple(layer(x) for layer in layers)
 
     sizes = [int(layer.out_features) for layer in layers]
@@ -122,11 +145,18 @@ def coalesced_linear(x, layers):
     if any(_is_private(w) for w in weights):
         w_cat = prix.cat(weights, dim=0)
         srcs = {getattr(w, "_w_src", 0) for w in weights}
-        if all(getattr(w, "_is_parameter", False) for w in weights) and len(srcs) == 1:
+        if (
+            all(getattr(w, "_is_parameter", False) for w in weights)
+            and len(srcs) == 1
+        ):
             w_cat._is_parameter = True
             w_cat._w_src = srcs.pop()
-            if all(getattr(w, "_plain_encoded", None) is not None for w in weights):
-                w_cat._plain_encoded = jnp.concatenate([w._plain_encoded for w in weights], axis=0)
+            if all(
+                getattr(w, "_plain_encoded", None) is not None for w in weights
+            ):
+                w_cat._plain_encoded = jnp.concatenate(
+                    [w._plain_encoded for w in weights], axis=0
+                )
         w_t = w_cat.t()
     else:
         w_cat = jnp.concatenate([jnp.asarray(w) for w in weights], axis=0)
@@ -146,13 +176,26 @@ def coalesced_linear(x, layers):
 
 
 class FlashMultiheadAttention(MultiheadAttention):
-    """
-    Multi-head attention using `coalesced_linear` for Q/K/V projections (1 input opening instead
+    """Multi-head attention using `coalesced_linear` for Q/K/V projections (1 input opening instead
     of 3) and block-tiled online attention over key/value chunks of size `block_size`.
     """
 
-    def __init__(self, embed_dim, num_heads, block_size: int = 64, dropout=0.0, bias=True, batch_first=True):
-        super().__init__(embed_dim=embed_dim, num_heads=num_heads, dropout=dropout, bias=bias, batch_first=batch_first)
+    def __init__(
+        self,
+        embed_dim,
+        num_heads,
+        block_size: int = 64,
+        dropout=0.0,
+        bias=True,
+        batch_first=True,
+    ):
+        super().__init__(
+            embed_dim=embed_dim,
+            num_heads=num_heads,
+            dropout=dropout,
+            bias=bias,
+            batch_first=batch_first,
+        )
         self.block_size = max(1, int(block_size))
 
     def forward(self, query, key=None, value=None, attn_mask=None):
@@ -162,16 +205,26 @@ class FlashMultiheadAttention(MultiheadAttention):
         b, t_q, _ = query.shape
 
         if same_qkv:
-            q_lin, k_lin, v_lin = coalesced_linear(query, (self.q_proj, self.k_proj, self.v_proj))
+            q_lin, k_lin, v_lin = coalesced_linear(
+                query, (self.q_proj, self.k_proj, self.v_proj)
+            )
         else:
-            q_lin, k_lin, v_lin = self.q_proj(query), self.k_proj(key), self.v_proj(value)
+            q_lin, k_lin, v_lin = (
+                self.q_proj(query),
+                self.k_proj(key),
+                self.v_proj(value),
+            )
 
         q = self._split_heads(q_lin)
         k = self._split_heads(k_lin)
         v = self._split_heads(v_lin)
-        scale = self.head_dim ** -0.5
+        scale = self.head_dim**-0.5
 
-        scores = (q.matmul(k.transpose(-2, -1)) if _is_private(q) else jnp.matmul(q, jnp.swapaxes(k, -2, -1))) * scale
+        scores = (
+            q.matmul(k.transpose(-2, -1))
+            if _is_private(q)
+            else jnp.matmul(q, jnp.swapaxes(k, -2, -1))
+        ) * scale
         keep = None
         if attn_mask is not None:
             am = jnp.asarray(attn_mask, dtype=jnp.float32)
@@ -187,4 +240,8 @@ class FlashMultiheadAttention(MultiheadAttention):
         return self.out_proj(ctx)
 
 
-__all__ = ["tiled_online_softmax", "coalesced_linear", "FlashMultiheadAttention"]
+__all__ = [
+    "tiled_online_softmax",
+    "coalesced_linear",
+    "FlashMultiheadAttention",
+]

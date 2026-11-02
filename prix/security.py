@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-r"""
-Transcript consistency checking (`TranscriptAuditor`, `malicious_audit`) and an
+r"""Transcript consistency checking (`TranscriptAuditor`, `malicious_audit`) and an
 EXPERIMENTAL 3-party replicated secret sharing type (`RSS3Share`) for PriX.
 
 1. `TranscriptAuditor` & `malicious_audit` -- a consistency / debugging check, NOT a
@@ -33,12 +32,14 @@ import hashlib
 import os
 
 import jax
-import numpy as np
 import jax.numpy as jnp
+import numpy as np
 
 import prix
 import prix.communicator as comm
-from prix.encoder import DATATYPE, decode, encode
+from prix.encoder import DATATYPE
+from prix.encoder import decode
+from prix.encoder import encode
 
 
 class SecurityError(RuntimeError):
@@ -46,8 +47,7 @@ class SecurityError(RuntimeError):
 
 
 class TranscriptAuditor:
-    """
-    Running Blake2b-256 hash over opened MPC protocol messages, for consistency checks.
+    """Running Blake2b-256 hash over opened MPC protocol messages, for consistency checks.
 
     This detects honest-but-buggy divergence between the parties' views. It is not a
     defence against malicious parties (see the module docstring).
@@ -72,7 +72,7 @@ class TranscriptAuditor:
             arr = np.ascontiguousarray(np_arr)
         else:
             arr = np.ascontiguousarray(np_arr.astype(np.int64, copy=False))
-        header = f"{tag}:{arr.shape}:".encode("utf-8")
+        header = f"{tag}:{arr.shape}:".encode()
         raw = arr.tobytes()
         self._hasher.update(header)
         self._hasher.update(raw)
@@ -107,8 +107,7 @@ class TranscriptAuditor:
         return self._hasher.hexdigest()
 
     def verify(self) -> bytes:
-        """
-        Exchanges 32-byte transcript digests across all MPC parties in 1 round and checks
+        """Exchanges 32-byte transcript digests across all MPC parties in 1 round and checks
         that every party computed the same digest (consistency check only: a malicious
         party can always echo a matching digest).
         """
@@ -147,8 +146,7 @@ def record_opened(opened_array, tag: str = "all_reduce"):
 
 @contextlib.contextmanager
 def malicious_audit(verify_on_exit: bool = True):
-    """
-    Context manager hashing all `all_reduce` openings and checking on exit that every party
+    """Context manager hashing all `all_reduce` openings and checking on exit that every party
     saw the same openings. A debugging / consistency aid only, not malicious security.
     """
     global _ACTIVE_AUDITOR
@@ -197,22 +195,28 @@ def enable_experimental_rss3(enabled: bool = True):
 
 
 def _rss3_enabled():
-    return _RSS3_ENABLED or os.environ.get("PRIX_EXPERIMENTAL_RSS3", "") not in ("", "0", "false", "False")
+    return _RSS3_ENABLED or os.environ.get(
+        "PRIX_EXPERIMENTAL_RSS3", ""
+    ) not in ("", "0", "false", "False")
 
 
 def _as_ring(u):
     """Reinterprets uint64 PRG output as int64 ring elements (full 64-bit width)."""
-    return jnp.asarray(np.ascontiguousarray(np.asarray(u, dtype=np.uint64)).view(np.int64), dtype=DATATYPE)
+    return jnp.asarray(
+        np.ascontiguousarray(np.asarray(u, dtype=np.uint64)).view(np.int64),
+        dtype=DATATYPE,
+    )
 
 
 def _przs(shape):
     """Pairwise-random zero share: sum over the 3 parties is 0; each share is uniform in Z_2^64."""
-    return _as_ring(prix.generators["next"].next_uint64(shape)) - _as_ring(prix.generators["prev"].next_uint64(shape))
+    return _as_ring(prix.generators["next"].next_uint64(shape)) - _as_ring(
+        prix.generators["prev"].next_uint64(shape)
+    )
 
 
 class RSS3Share:
-    r"""
-    EXPERIMENTAL 3-party replicated secret share over $\mathbb{Z}_{2^{64}}$ (ABY3-style).
+    r"""EXPERIMENTAL 3-party replicated secret share over $\mathbb{Z}_{2^{64}}$ (ABY3-style).
     For world_size == 3, party $i \in \{0, 1, 2\}$ holds `(s0, s1) = (x_i, x_{(i-1) % 3})`
     such that $x_0 + x_1 + x_2 \equiv x \pmod{2^{64}}$.
 
@@ -229,7 +233,9 @@ class RSS3Share:
             )
         self.s0 = jnp.asarray(s0, dtype=DATATYPE)
         self.s1 = jnp.asarray(s1, dtype=DATATYPE)
-        self.precision = int(prix.cfg.encoder.precision_bits if precision is None else precision)
+        self.precision = int(
+            prix.cfg.encoder.precision_bits if precision is None else precision
+        )
 
     @property
     def shape(self):
@@ -251,10 +257,18 @@ class RSS3Share:
             RSS3Share(0, 0)  # raises the opt-in error
         c = comm.get()
         if c.get_world_size() != 3:
-            raise ValueError(f"RSS3Share requires world_size=3, got {c.get_world_size()}")
+            raise ValueError(
+                f"RSS3Share requires world_size=3, got {c.get_world_size()}"
+            )
         rank = c.get_rank()
-        prec = int(prix.cfg.encoder.precision_bits if precision is None else precision)
-        enc = encode(x, precision=prec) if rank == src else jnp.zeros(jnp.asarray(x).shape, dtype=DATATYPE)
+        prec = int(
+            prix.cfg.encoder.precision_bits if precision is None else precision
+        )
+        enc = (
+            encode(x, precision=prec)
+            if rank == src
+            else jnp.zeros(jnp.asarray(x).shape, dtype=DATATYPE)
+        )
         enc = jnp.asarray(enc, dtype=DATATYPE)
         # The input is hidden by a full-width pairwise zero share: the party that receives
         # x_src = enc + r_{src,src+1} - r_{src-1,src} does not know r_{src-1,src}.
@@ -275,8 +289,12 @@ class RSS3Share:
 
     def __add__(self, other):
         if isinstance(other, RSS3Share):
-            return RSS3Share(self.s0 + other.s0, self.s1 + other.s1, precision=self.precision)
-        enc = jnp.asarray(encode(other, precision=self.precision), dtype=DATATYPE)
+            return RSS3Share(
+                self.s0 + other.s0, self.s1 + other.s1, precision=self.precision
+            )
+        enc = jnp.asarray(
+            encode(other, precision=self.precision), dtype=DATATYPE
+        )
         rank = comm.get().get_rank()
         s0 = self.s0 + enc if rank == 0 else self.s0
         s1 = self.s1 + enc if rank == 1 else self.s1
@@ -284,7 +302,9 @@ class RSS3Share:
 
     def __sub__(self, other):
         if isinstance(other, RSS3Share):
-            return RSS3Share(self.s0 - other.s0, self.s1 - other.s1, precision=self.precision)
+            return RSS3Share(
+                self.s0 - other.s0, self.s1 - other.s1, precision=self.precision
+            )
         return self + (-other)
 
     def mul(self, other: "RSS3Share"):
@@ -292,7 +312,12 @@ class RSS3Share:
         c = comm.get()
         rank = c.get_rank()
         # Local 3-out-of-3 product share at precision 2f (wraps mod 2^64, as intended).
-        z = self.s0 * other.s0 + self.s0 * other.s1 + self.s1 * other.s0 + _przs(self.shape)
+        z = (
+            self.s0 * other.s0
+            + self.s0 * other.s1
+            + self.s1 * other.s0
+            + _przs(self.shape)
+        )
         f = self.precision
         if f <= 0:
             return RSS3Share._reshare(z, 0)

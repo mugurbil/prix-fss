@@ -55,27 +55,63 @@ SHAFT_DIR = os.path.join(BASELINES, "third_party", "shaft")
 
 
 def parse_args(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--subset", required=True, help="subset name in baselines/subsets or path to a subset json")
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ap.add_argument(
+        "--subset",
+        required=True,
+        help="subset name in baselines/subsets or path to a subset json",
+    )
     ap.add_argument("--seq-len", type=int, default=64)
     ap.add_argument("--mode", choices=("mpc", "acc"), default="mpc")
-    ap.add_argument("--provider", choices=("TFP", "TTP"), default="TFP",
-                    help="TFP (default, upstream config): rank 0 generates correlations (cost model, not secure "
-                         "vs rank 0). TTP: separate dealer process; BROKEN upstream for the private embedding "
-                         "(generate_one_hot_pair reduces each party's share mod vocab separately and mixes "
-                         "precisions, so the lookup index is wrong) -> garbage logits")
-    ap.add_argument("--padding", choices=("dynamic", "max_length"), default="dynamic",
-                    help="dynamic (default, = upstream run_glue_private.py): each example is run at its own token "
-                         "length, no padding; max_length: padded to --seq-len with the HF mask bias replaced by "
-                         "--mask-bias (HF uses finfo(float32).min, which overflows CrypTen's fixed point)")
+    ap.add_argument(
+        "--provider",
+        choices=("TFP", "TTP"),
+        default="TFP",
+        help="TFP (default, upstream config): rank 0 generates correlations (cost model, not secure "
+        "vs rank 0). TTP: separate dealer process; BROKEN upstream for the private embedding "
+        "(generate_one_hot_pair reduces each party's share mod vocab separately and mixes "
+        "precisions, so the lookup index is wrong) -> garbage logits",
+    )
+    ap.add_argument(
+        "--padding",
+        choices=("dynamic", "max_length"),
+        default="dynamic",
+        help="dynamic (default, = upstream run_glue_private.py): each example is run at its own token "
+        "length, no padding; max_length: padded to --seq-len with the HF mask bias replaced by "
+        "--mask-bias (HF uses finfo(float32).min, which overflows CrypTen's fixed point)",
+    )
     ap.add_argument("--mask-bias", type=float, default=-1e4)
-    ap.add_argument("--cfg", action="append", default=[], metavar="KEY=JSON",
-                    help="override a SHAFT/CrypTen config value, e.g. --cfg functions.sqrt_nr_iters=10 (repeatable; "
-                         "results are then no longer 'official SHAFT')")
-    ap.add_argument("--threads", type=int, default=0, help="torch threads per party (0 = torch default)")
-    ap.add_argument("--limit", type=int, default=0, help="only the first K examples of the subset (debug)")
-    ap.add_argument("--system-name", default=None, help="variant key in the output (default shaft_<provider>_<mode>)")
-    ap.add_argument("--out", default=os.path.join(gt.RESULTS_DIR, "shaft_glue_cpu.json"))
+    ap.add_argument(
+        "--cfg",
+        action="append",
+        default=[],
+        metavar="KEY=JSON",
+        help="override a SHAFT/CrypTen config value, e.g. --cfg functions.sqrt_nr_iters=10 (repeatable; "
+        "results are then no longer 'official SHAFT')",
+    )
+    ap.add_argument(
+        "--threads",
+        type=int,
+        default=0,
+        help="torch threads per party (0 = torch default)",
+    )
+    ap.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="only the first K examples of the subset (debug)",
+    )
+    ap.add_argument(
+        "--system-name",
+        default=None,
+        help="variant key in the output (default shaft_<provider>_<mode>)",
+    )
+    ap.add_argument(
+        "--out", default=os.path.join(gt.RESULTS_DIR, "shaft_glue_cpu.json")
+    )
     ap.add_argument("--no-token-check", action="store_true")
     return ap.parse_args(argv)
 
@@ -84,7 +120,11 @@ def _git_rev(path):
     try:
         import subprocess
 
-        return subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        return subprocess.run(
+            ["git", "-C", path, "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
     except Exception:  # noqa: BLE001
         return None
 
@@ -93,7 +133,8 @@ def prepare(args):
     """Tokenized inputs + plaintext reference logits (same in every process)."""
     import numpy as np
     import torch
-    from transformers import AutoModelForSequenceClassification, AutoTokenizer
+    from transformers import AutoModelForSequenceClassification
+    from transformers import AutoTokenizer
 
     sub = gt.load_subset(args.subset)
     model_name = sub["model"]
@@ -102,17 +143,28 @@ def prepare(args):
     tok = AutoTokenizer.from_pretrained(mdir)
     a, b, labels = gt.subset_texts(sub)
     ids, tt, am = gt.tokenize(tok, a, b, args.seq_len)
-    tok_ok = gt.check_token_digest(sub, args.seq_len, ids, tt, am, strict=not args.no_token_check)
+    tok_ok = gt.check_token_digest(
+        sub, args.seq_len, ids, tt, am, strict=not args.no_token_check
+    )
     idx = list(sub["indices"])
     if args.limit > 0:
-        ids, tt, am, labels, idx = ids[: args.limit], tt[: args.limit], am[: args.limit], labels[: args.limit], idx[: args.limit]
+        ids, tt, am, labels, idx = (
+            ids[: args.limit],
+            tt[: args.limit],
+            am[: args.limit],
+            labels[: args.limit],
+            idx[: args.limit],
+        )
 
     model = AutoModelForSequenceClassification.from_pretrained(
-        mdir, torch_dtype=torch.float32, attn_implementation="eager").eval()
+        mdir, torch_dtype=torch.float32, attn_implementation="eager"
+    ).eval()
     if args.padding == "max_length":
         bias = float(args.mask_bias)
 
-        def _ext_mask(attention_mask, input_shape=None, device=None, dtype=None):
+        def _ext_mask(
+            attention_mask, input_shape=None, device=None, dtype=None
+        ):
             m = attention_mask[:, None, None, :].to(torch.float32)
             return (1.0 - m) * bias
 
@@ -126,7 +178,11 @@ def prepare(args):
                 token_type_ids=torch.from_numpy(tt[i : i + 16]),
             )
             plain.append(out.logits.numpy())
-    plain = np.concatenate(plain, 0) if plain else np.zeros((0, gt.GLUE_MODELS[model_name][2]))
+    plain = (
+        np.concatenate(plain, 0)
+        if plain
+        else np.zeros((0, gt.GLUE_MODELS[model_name][2]))
+    )
     return {
         "sub": sub,
         "model_name": model_name,
@@ -143,24 +199,29 @@ def prepare(args):
 
 def party_main(args):
     """Runs in every party (rank 0 = server/model owner, rank 1 = client/input owner)."""
-    import numpy as np
-    import torch
-
     import crypten as ct
     import crypten.communicator as comm
+    import numpy as np
+    import torch
 
     if args.threads > 0:
         torch.set_num_threads(args.threads)
     rank = comm.get().get_rank() if args.mode == "mpc" else 0
     data = prepare(args)
     model = data["model"]
-    ids, tt, am = (torch.from_numpy(x) for x in (data["ids"], data["tt"], data["am"]))
+    ids, tt, am = (
+        torch.from_numpy(x) for x in (data["ids"], data["tt"], data["am"])
+    )
     n, L = ids.shape
     src_in = 1 if args.mode == "mpc" else 0
 
     t0 = time.perf_counter()
-    dummy = torch.zeros_like(model.dummy_inputs["input_ids"])  # as upstream (shape-agnostic export)
-    private_model = ct.nn.from_pytorch(model, (dummy, dummy, dummy)).encrypt(src=0)
+    dummy = torch.zeros_like(
+        model.dummy_inputs["input_ids"]
+    )  # as upstream (shape-agnostic export)
+    private_model = ct.nn.from_pytorch(model, (dummy, dummy, dummy)).encrypt(
+        src=0
+    )
     t_setup = time.perf_counter() - t0
 
     logits, times, stats_first, lengths = [], [], None, []
@@ -186,13 +247,36 @@ def party_main(args):
             stats_first = {
                 "rounds": int(g.total_comm_rounds + tail["rounds"]),
                 "bytes": float(g.total_comm_bytes + tail["bytes"]),
-                "breakdown_bytes": {k: float(getattr(g, f"{k}_comm_bytes", 0)) for k in
-                                    ("embedding", "matmul", "softmax", "gelu", "layernorm", "tanh", "other")},
-                "breakdown_rounds": {k: int(getattr(g, f"{k}_comm_rounds", 0)) for k in
-                                     ("embedding", "matmul", "softmax", "gelu", "layernorm", "tanh", "other")},
+                "breakdown_bytes": {
+                    k: float(getattr(g, f"{k}_comm_bytes", 0))
+                    for k in (
+                        "embedding",
+                        "matmul",
+                        "softmax",
+                        "gelu",
+                        "layernorm",
+                        "tanh",
+                        "other",
+                    )
+                },
+                "breakdown_rounds": {
+                    k: int(getattr(g, f"{k}_comm_rounds", 0))
+                    for k in (
+                        "embedding",
+                        "matmul",
+                        "softmax",
+                        "gelu",
+                        "layernorm",
+                        "tanh",
+                        "other",
+                    )
+                },
             }
         if rank == 0:
-            print(f"[shaft] example {i + 1}/{n} idx={data['indices'][i]} {times[-1]:.1f}s logits={out.reshape(-1)}", flush=True)
+            print(
+                f"[shaft] example {i + 1}/{n} idx={data['indices'][i]} {times[-1]:.1f}s logits={out.reshape(-1)}",
+                flush=True,
+            )
 
     if rank != 0:
         return None
@@ -208,7 +292,9 @@ def party_main(args):
         per_example_time_s=times,
         batch_size=1,
         rounds_per_batch=None if stats_first is None else stats_first["rounds"],
-        online_bytes_1p_batch=None if stats_first is None else stats_first["bytes"],
+        online_bytes_1p_batch=None
+        if stats_first is None
+        else stats_first["bytes"],
         plaintext_rel_err=0.0,
         extra={
             "system": "SHAFT",
@@ -223,10 +309,16 @@ def party_main(args):
             if args.mode == "mpc"
             else "plaintext simulation of SHAFT's fixed-point protocol (single process, no communication)",
             "ring": "Z_2^64",
-            "frac_bits": int(__import__("crypten.config", fromlist=["cfg"]).cfg.encoder.precision_bits),
+            "frac_bits": int(
+                __import__(
+                    "crypten.config", fromlist=["cfg"]
+                ).cfg.encoder.precision_bits
+            ),
             "seq_len": int(L),
             "padding": args.padding,
-            "mask_bias": args.mask_bias if args.padding == "max_length" else None,
+            "mask_bias": args.mask_bias
+            if args.padding == "max_length"
+            else None,
             "token_lengths": lengths,
             "cfg_overrides": args.cfg,
             "setup_time_s": float(t_setup),
@@ -238,8 +330,15 @@ def party_main(args):
             "notes": "rounds/bytes are rank 0's own log (CrypTen counts sends+recvs of one party).",
         },
     )
-    tag = gt.write_result(args.out, data["model_name"], data["sub"], L, system, res,
-                          meta={"shaft_commit": res["commit"]})
+    tag = gt.write_result(
+        args.out,
+        data["model_name"],
+        data["sub"],
+        L,
+        system,
+        res,
+        meta={"shaft_commit": res["commit"]},
+    )
     print(
         f"[shaft] {tag}/{system}: acc={res['task_acc']:.4f} plain_acc={res['plaintext_acc']:.4f} "
         f"agree={res['agreement']:.4f} logit_mae={res['logit_mae']:.4g} "
@@ -261,7 +360,8 @@ def _apply_cfg_overrides(cfg, items):
 
 def _run_process(rank, world_size, env, args_json):
     """Child entry; mirrors upstream examples/text-classification/multiprocess_launcher.py, but sets
-    cfg.mpc.provider *before* crypten.init() (spawned children re-read SHAFT's default config, TFP)."""
+    cfg.mpc.provider *before* crypten.init() (spawned children re-read SHAFT's default config, TFP).
+    """
     import logging
 
     for k, v in env.items():
@@ -297,11 +397,19 @@ def main(argv=None):
 
         # single process (world size 1): no dealer process exists, so use TFP as upstream --acc does
         args.provider = "TFP"
-        os.environ.update({"WORLD_SIZE": "1", "RANK": "0", "DISTRIBUTED_BACKEND": "gloo",
-                           "RENDEZVOUS": f"file:///tmp/crypten-rendezvous-{uuid.uuid1()}"})
+        os.environ.update(
+            {
+                "WORLD_SIZE": "1",
+                "RANK": "0",
+                "DISTRIBUTED_BACKEND": "gloo",
+                "RENDEZVOUS": f"file:///tmp/crypten-rendezvous-{uuid.uuid1()}",
+            }
+        )
         cfg.mpc.provider = args.provider
         _apply_cfg_overrides(cfg, args.cfg)
-        cfg.cost.estimate_cost = False  # SHAFT's rank-0 per-forward cost printing
+        cfg.cost.estimate_cost = (
+            False  # SHAFT's rank-0 per-forward cost printing
+        )
         ct.init()
         party_main(args)
         return
@@ -315,8 +423,14 @@ def main(argv=None):
     ctx = multiprocessing.get_context("spawn")
     n_proc = 3 if args.provider == "TTP" else 2
     aj = json.dumps(vars(args))
-    procs = [ctx.Process(target=_run_process, name=f"party{r}" if r < 2 else "TTP", args=(r, 2, env, aj))
-             for r in range(n_proc)]
+    procs = [
+        ctx.Process(
+            target=_run_process,
+            name=f"party{r}" if r < 2 else "TTP",
+            args=(r, 2, env, aj),
+        )
+        for r in range(n_proc)
+    ]
     for p in procs:
         p.start()
     rc = 0
@@ -328,7 +442,9 @@ def main(argv=None):
         if p.is_alive():
             p.terminate()
     if rc:
-        sys.exit(f"[shaft] a party exited with non-zero code: {[p.exitcode for p in procs]}")
+        sys.exit(
+            f"[shaft] a party exited with non-zero code: {[p.exitcode for p in procs]}"
+        )
 
 
 if __name__ == "__main__":

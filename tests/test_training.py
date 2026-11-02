@@ -81,14 +81,25 @@ class TestTrainingConverges(unittest.TestCase):
         self.assertLess(losses[-1], 0.7 * losses[0], losses)
 
     def test_default_mode(self):
-        losses = _run(functools.partial(_train_party, "sgd", 15), mode="default")
+        losses = _run(
+            functools.partial(_train_party, "sgd", 15), mode="default"
+        )
         self.assertLess(losses[-1], 0.6 * losses[0], losses)
 
-    @unittest.skipIf(__import__("os").environ.get("PRIX_SLOW_TESTS", "1") == "0", "slow test")
+    @unittest.skipIf(
+        __import__("os").environ.get("PRIX_SLOW_TESTS", "1") == "0", "slow test"
+    )
     def test_every_mode_trains(self):
         """The same SGD run in every preset: gradients use each mode's own approximations."""
         bad = []
-        for mode in ("wave", "sigma_ext", "curl_ext", "poly", "shaft", "fission"):
+        for mode in (
+            "wave",
+            "sigma_ext",
+            "curl_ext",
+            "poly",
+            "shaft",
+            "fission",
+        ):
             losses = _run(functools.partial(_train_party, "sgd", 10), mode=mode)
             if not losses[-1] < 0.8 * losses[0]:
                 bad.append(f"{mode}: {losses[0]:.3f} -> {losses[-1]:.3f}")
@@ -100,7 +111,11 @@ class _Block(nn.Module):
         super().__init__()
         self.ln = nn.LayerNorm(d)
         self.attn = nn.MultiheadAttention(d, h)
-        self.fc1, self.act, self.fc2 = nn.Linear(d, ffn), nn.GELU(), nn.Linear(ffn, d)
+        self.fc1, self.act, self.fc2 = (
+            nn.Linear(d, ffn),
+            nn.GELU(),
+            nn.Linear(ffn, d),
+        )
 
     def forward(self, x):
         x = self.ln(x)
@@ -128,7 +143,11 @@ def _grad_party(name):
     model.encrypt(src=0).train()
     x = prix.array(x_np, src=1)
     out = model(x)
-    c = np.random.default_rng(3).uniform(-1, 1, size=out.share.shape).astype(np.float32)
+    c = (
+        np.random.default_rng(3)
+        .uniform(-1, 1, size=out.share.shape)
+        .astype(np.float32)
+    )
     (out * c).sum().backward()
     got = [np.asarray(p.grad.reconstruct()) for p in model.parameters()]
     # JAX reference in the party process (keeps JAX uninitialized in the test runner).
@@ -137,7 +156,9 @@ def _grad_party(name):
 
 def _jax_grads(name, plain, c):
     model, x_np, _ = _model_and_input(name)
-    slots = [(m, k) for _, m in model.named_modules() for k in list(m._parameters)]
+    slots = [
+        (m, k) for _, m in model.named_modules() for k in list(m._parameters)
+    ]
 
     def f(params):
         for (m, k), v in zip(slots, params):
@@ -153,7 +174,12 @@ class TestModuleGradients(unittest.TestCase):
         self.assertEqual(len(got), len(ref))
         for i, (g, r) in enumerate(zip(got, ref)):
             r = np.asarray(r)
-            np.testing.assert_allclose(g, r, atol=tol * (1 + np.abs(r).max()), err_msg=f"{name}/param{i}")
+            np.testing.assert_allclose(
+                g,
+                r,
+                atol=tol * (1 + np.abs(r).max()),
+                err_msg=f"{name}/param{i}",
+            )
 
     def test_mlp(self):
         self._check("mlp", 2e-2)

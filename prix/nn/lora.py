@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-r"""
-Private Low-Rank Adaptation (`LoRALinear`, `inject_lora`, `lora_parameters`) for PriX.
+r"""Private Low-Rank Adaptation (`LoRALinear`, `inject_lora`, `lora_parameters`) for PriX.
 
 In Private LoRA serving and fine-tuning:
   - The pretrained foundation model weight $W_0 \in \mathbb{R}^{d_{\text{out}} \times d_{\text{in}}}$
@@ -20,16 +19,18 @@ In Private LoRA serving and fine-tuning:
 """
 
 import math
+
 import jax
 import jax.numpy as jnp
 
 import prix
-from prix.nn.module import Linear, Module, _next_init_key
+from prix.nn.module import Linear
+from prix.nn.module import Module
+from prix.nn.module import _next_init_key
 
 
 class LoRALinear(Module):
-    """
-    Linear layer with a public frozen base weight `base_weight` and secret-shared low-rank
+    """Linear layer with a public frozen base weight `base_weight` and secret-shared low-rank
     adapter parameters `lora_A` `(rank, in_features)` and `lora_B` `(out_features, rank)`:
 
         y = x @ base_weight.T + base_bias + (alpha / rank) * ((x @ lora_A.T) @ lora_B.T)
@@ -99,9 +100,13 @@ class LoRALinear(Module):
         self.register_parameter("lora_B", lora_b)
 
     @classmethod
-    def from_linear(cls, linear_mod: Linear, rank: int = 8, alpha: float = 16.0):
+    def from_linear(
+        cls, linear_mod: Linear, rank: int = 8, alpha: float = 16.0
+    ):
         """Constructs a `LoRALinear` sharing the frozen weights of an existing `nn.Linear`."""
-        has_bias = "bias" in linear_mod._parameters and linear_mod.bias is not None
+        has_bias = (
+            "bias" in linear_mod._parameters and linear_mod.bias is not None
+        )
         return cls(
             in_features=linear_mod.in_features,
             out_features=linear_mod.out_features,
@@ -114,12 +119,22 @@ class LoRALinear(Module):
 
     def forward(self, x):
         w0_t = jnp.swapaxes(self.base_weight, -1, -2)
-        base_out = x.matmul(w0_t) if hasattr(x, "matmul") else jnp.matmul(x, w0_t)
+        base_out = (
+            x.matmul(w0_t) if hasattr(x, "matmul") else jnp.matmul(x, w0_t)
+        )
         if self.base_bias is not None:
             base_out = base_out + self.base_bias
 
-        a_t = self.lora_A.t() if hasattr(self.lora_A, "t") else jnp.swapaxes(self.lora_A, -1, -2)
-        b_t = self.lora_B.t() if hasattr(self.lora_B, "t") else jnp.swapaxes(self.lora_B, -1, -2)
+        a_t = (
+            self.lora_A.t()
+            if hasattr(self.lora_A, "t")
+            else jnp.swapaxes(self.lora_A, -1, -2)
+        )
+        b_t = (
+            self.lora_B.t()
+            if hasattr(self.lora_B, "t")
+            else jnp.swapaxes(self.lora_B, -1, -2)
+        )
         if hasattr(x, "matmul"):
             low_rank = x.matmul(a_t).matmul(b_t) * self.scaling
         else:
@@ -127,9 +142,10 @@ class LoRALinear(Module):
         return base_out + low_rank
 
 
-def inject_lora(model: Module, rank: int = 8, alpha: float = 16.0, target_names=None):
-    """
-    Replaces `nn.Linear` submodules inside `model` with `LoRALinear(rank=rank, alpha=alpha)`.
+def inject_lora(
+    model: Module, rank: int = 8, alpha: float = 16.0, target_names=None
+):
+    """Replaces `nn.Linear` submodules inside `model` with `LoRALinear(rank=rank, alpha=alpha)`.
     If `target_names` is provided (e.g., `("q_proj", "v_proj")`), only replaces matching child names.
     """
     target_set = set(target_names) if target_names is not None else None
@@ -138,7 +154,9 @@ def inject_lora(model: Module, rank: int = 8, alpha: float = 16.0, target_names=
         for name, child in list(parent._modules.items()):
             if isinstance(child, Linear) and not isinstance(child, LoRALinear):
                 if target_set is None or name in target_set:
-                    lora_mod = LoRALinear.from_linear(child, rank=rank, alpha=alpha)
+                    lora_mod = LoRALinear.from_linear(
+                        child, rank=rank, alpha=alpha
+                    )
                     if child.encrypted:
                         lora_mod.encrypt()
                     parent.register_module(name, lora_mod)
@@ -150,8 +168,7 @@ def inject_lora(model: Module, rank: int = 8, alpha: float = 16.0, target_names=
 
 
 def lora_parameters(model: Module, requires_grad: bool = True):
-    """
-    Returns the list of `(lora_A, lora_B)` parameters across all `LoRALinear` modules in `model`,
+    """Returns the list of `(lora_A, lora_B)` parameters across all `LoRALinear` modules in `model`,
     optionally enabling `requires_grad=True` on each adapter parameter for encrypted fine-tuning.
     """
     params = []

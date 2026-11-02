@@ -6,13 +6,12 @@ python tests/test_process.py
 
 import argparse
 import logging
-import unittest
 from types import SimpleNamespace
+import unittest
 
 import jax.numpy as jnp
 
 import prix
-
 from prix.launcher import MultiProcessLauncher
 
 
@@ -66,9 +65,9 @@ def _run_experiment(args):
     reconstructed = arr.reconstruct(dst=0)
     print(f"[Rank {rank}] Reconstructed: {reconstructed}")
     if rank == 0:
-        assert jnp.array_equal(
-            reconstructed, jnp.array(inner)
-        ), f"Reconstructed {reconstructed} != {inner}"
+        assert jnp.array_equal(reconstructed, jnp.array(inner)), (
+            f"Reconstructed {reconstructed} != {inner}"
+        )
     elif rank == 1:
         assert reconstructed == inner, f"None {reconstructed} != {inner}"
 

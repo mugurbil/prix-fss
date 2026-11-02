@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 
-"""
-python examples/llms/launcher.py --world_size 2 --tensor_size 1,10 --multiprocess --model BertTiny
-"""
+"""python examples/llms/launcher.py --world_size 2 --tensor_size 1,10 --multiprocess --model BertTiny"""
 
 import argparse
 import logging
@@ -10,7 +8,9 @@ import os
 import sys
 
 # Allow `python examples/llms/launcher.py` from any working directory (the `examples` package lives at the repo root).
-_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+_REPO_ROOT = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "..")
+)
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
@@ -159,11 +159,17 @@ def main():
     prix.cfg.load_config(cfg_file)
 
     if args.communication and cfg.mpc.provider == "TTP":
-        raise ValueError("Communication statistics are not available for TTP provider")
+        raise ValueError(
+            "Communication statistics are not available for TTP provider"
+        )
 
     if args.multiprocess:
         launcher = MultiProcessLauncher(
-            args.world_size, args.evaluator_size, _run_experiment, args, cfg_file
+            args.world_size,
+            args.evaluator_size,
+            _run_experiment,
+            args,
+            cfg_file,
         )
         launcher.start()
         launcher.join()

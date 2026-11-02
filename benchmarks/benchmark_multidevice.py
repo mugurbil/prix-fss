@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Multi-Accelerator / Multi-Instance Benchmark for PriX (`prix.sharding` & `prix.nn.sharded`).
+"""Multi-Accelerator / Multi-Instance Benchmark for PriX (`prix.sharding` & `prix.nn.sharded`).
 
 Supports two execution modes:
 1. Multi-Instance Distributed Mode (e.g., 2 GCP GPU/TPU VMs, each with K accelerators):
@@ -33,7 +32,10 @@ import numpy as np
 import prix
 import prix.communicator as comm
 import prix.nn as nn
-from prix.sharding import get_party_devices, init_device_mesh, replicated, shard_array
+from prix.sharding import get_party_devices
+from prix.sharding import init_device_mesh
+from prix.sharding import replicated
+from prix.sharding import shard_array
 
 
 class ParallelTransformerBlock(nn.Module):
@@ -42,17 +44,29 @@ class ParallelTransformerBlock(nn.Module):
     def __init__(self, embed_dim, num_heads, ffn_dim, mesh=None):
         super().__init__()
         self.ln1 = nn.LayerNorm(embed_dim)
-        self.attn = nn.ParallelMultiheadAttention(embed_dim, num_heads, bias=True, mesh=mesh)
+        self.attn = nn.ParallelMultiheadAttention(
+            embed_dim, num_heads, bias=True, mesh=mesh
+        )
         self.ln2 = nn.LayerNorm(embed_dim)
-        self.ffn = nn.ParallelFFN(embed_dim, ffn_dim, activation="gelu", bias=True, mesh=mesh)
+        self.ffn = nn.ParallelFFN(
+            embed_dim, ffn_dim, activation="gelu", bias=True, mesh=mesh
+        )
         self._mesh = mesh
 
     def shard_parameters(self, mesh=None):
         m = mesh or self._mesh
-        self.ln1.set_parameter("weight", shard_array(self.ln1.weight, replicated(m)))
-        self.ln1.set_parameter("bias", shard_array(self.ln1.bias, replicated(m)))
-        self.ln2.set_parameter("weight", shard_array(self.ln2.weight, replicated(m)))
-        self.ln2.set_parameter("bias", shard_array(self.ln2.bias, replicated(m)))
+        self.ln1.set_parameter(
+            "weight", shard_array(self.ln1.weight, replicated(m))
+        )
+        self.ln1.set_parameter(
+            "bias", shard_array(self.ln1.bias, replicated(m))
+        )
+        self.ln2.set_parameter(
+            "weight", shard_array(self.ln2.weight, replicated(m))
+        )
+        self.ln2.set_parameter(
+            "bias", shard_array(self.ln2.bias, replicated(m))
+        )
         self.attn.shard_parameters(m)
         return self
 
@@ -113,16 +127,24 @@ def _run_suite_for_tp(tp_degree, args):
     results = {}
 
     # 1. ParallelFFN
-    ffn = nn.ParallelFFN(D, F, activation="gelu", bias=True, mesh=mesh).encrypt()
-    results["parallel_ffn"] = _bench_module(ffn, x_sh, warmup=args.warmup, iters=args.iters)
+    ffn = nn.ParallelFFN(
+        D, F, activation="gelu", bias=True, mesh=mesh
+    ).encrypt()
+    results["parallel_ffn"] = _bench_module(
+        ffn, x_sh, warmup=args.warmup, iters=args.iters
+    )
 
     # 2. ParallelMultiheadAttention
     mha = nn.ParallelMultiheadAttention(D, H, bias=True, mesh=mesh).encrypt()
-    results["parallel_mha"] = _bench_module(mha, x_sh, warmup=args.warmup, iters=args.iters)
+    results["parallel_mha"] = _bench_module(
+        mha, x_sh, warmup=args.warmup, iters=args.iters
+    )
 
     # 3. Full ParallelTransformerBlock
     block = ParallelTransformerBlock(D, H, F, mesh=mesh).encrypt()
-    results["transformer_block"] = _bench_module(block, x_sh, warmup=args.warmup, iters=args.iters)
+    results["transformer_block"] = _bench_module(
+        block, x_sh, warmup=args.warmup, iters=args.iters
+    )
 
     # 4. ShardedMoE
     if args.num_experts >= tp_degree:
@@ -134,7 +156,9 @@ def _run_suite_for_tp(tp_degree, args):
             n_shared=1,
             mesh=mesh,
         ).encrypt()
-        results["sharded_moe"] = _bench_module(moe, x_sh, warmup=args.warmup, iters=args.iters)
+        results["sharded_moe"] = _bench_module(
+            moe, x_sh, warmup=args.warmup, iters=args.iters
+        )
 
     return {
         "tp_degree": int(tp_degree),
@@ -154,18 +178,42 @@ def _run_suite_for_tp(tp_degree, args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="PriX Multi-Accelerator & Multi-Instance Benchmark")
-    parser.add_argument("--rank", type=int, default=None, help="Party rank (0 or 1) for TCP multi-instance mode")
-    parser.add_argument("--world-size", type=int, default=2, help="Number of MPC parties (default: 2)")
+    parser = argparse.ArgumentParser(
+        description="PriX Multi-Accelerator & Multi-Instance Benchmark"
+    )
+    parser.add_argument(
+        "--rank",
+        type=int,
+        default=None,
+        help="Party rank (0 or 1) for TCP multi-instance mode",
+    )
+    parser.add_argument(
+        "--world-size",
+        type=int,
+        default=2,
+        help="Number of MPC parties (default: 2)",
+    )
     parser.add_argument(
         "--peers",
         type=str,
         default=None,
         help="Comma-separated host:port list for TCP multi-instance mode (e.g. 10.128.0.2:29500,10.128.0.3:29500)",
     )
-    parser.add_argument("--num-streams", type=int, default=4, help="Parallel TCP streams per peer")
-    parser.add_argument("--tp-degrees", type=str, default="1,2", help="Comma-separated TP degrees to benchmark")
-    parser.add_argument("--mode", type=str, default="default", help="PriX mode preset")
+    parser.add_argument(
+        "--num-streams",
+        type=int,
+        default=4,
+        help="Parallel TCP streams per peer",
+    )
+    parser.add_argument(
+        "--tp-degrees",
+        type=str,
+        default="1,2",
+        help="Comma-separated TP degrees to benchmark",
+    )
+    parser.add_argument(
+        "--mode", type=str, default="default", help="PriX mode preset"
+    )
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--seq-len", type=int, default=32)
     parser.add_argument("--embed-dim", type=int, default=128)
@@ -174,7 +222,9 @@ def main():
     parser.add_argument("--num-experts", type=int, default=4)
     parser.add_argument("--warmup", type=int, default=1)
     parser.add_argument("--iters", type=int, default=2)
-    parser.add_argument("--output", type=str, default="benchmarks/results/multidevice.json")
+    parser.add_argument(
+        "--output", type=str, default="benchmarks/results/multidevice.json"
+    )
     args = parser.parse_args()
     import provenance
 
@@ -184,7 +234,9 @@ def main():
 
     if args.peers is not None:
         if args.rank is None:
-            raise ValueError("--rank must be specified when --peers is provided")
+            raise ValueError(
+                "--rank must be specified when --peers is provided"
+            )
         peers = [p.strip() for p in args.peers.split(",") if p.strip()]
         # Multi-host TCP: every process passes the same peers list and session secret (PRIX_SESSION,
         # >= 16 characters, required when a peer is on another host).
@@ -201,7 +253,9 @@ def main():
             for tp in tp_list:
                 if tp > avail:
                     if args.rank == 0:
-                        print(f"Skipping tp_degree={tp} (only {avail} local devices available)")
+                        print(
+                            f"Skipping tp_degree={tp} (only {avail} local devices available)"
+                        )
                     continue
                 res = _run_suite_for_tp(tp, args)
                 all_runs.append(res)
@@ -214,13 +268,16 @@ def main():
         finally:
             prix.uninit()
     else:
+
         def _local_worker():
             avail = len(get_party_devices())
             runs = []
             for tp in tp_list:
                 if tp > avail:
                     if comm.get().get_rank() == 0:
-                        print(f"Skipping tp_degree={tp} (only {avail} devices per party available)")
+                        print(
+                            f"Skipping tp_degree={tp} (only {avail} devices per party available)"
+                        )
                     continue
                 runs.append(_run_suite_for_tp(tp, args))
             return runs

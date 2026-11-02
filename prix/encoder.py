@@ -9,8 +9,8 @@ import functools
 import os
 
 import jax
-import numpy as np
 from jax import numpy as jnp
+import numpy as np
 
 from prix.config import cfg
 
@@ -20,8 +20,7 @@ PRECISION = 16
 
 
 def use_fused_kernels():
-    """
-    True if correlated randomness and Beaver pre-processing should run as fused on-device
+    """True if correlated randomness and Beaver pre-processing should run as fused on-device
     jit kernels (default on GPU and TPU) instead of host NumPy + transfer (default on CPU).
     Both paths draw identical PRNG streams, so parties may differ. Override with
     PRIX_FUSED_KERNELS=1/0 (read on every call).
@@ -33,10 +32,11 @@ def use_fused_kernels():
         return False
     return jax.default_backend() in ("gpu", "tpu")
 
+
 DATATYPE = jnp.int64
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _default_device():
     return jax.devices()[0]
 
@@ -65,7 +65,9 @@ def replicated_device(device):
     """Returns a replicated `NamedSharding(mesh, P())` when `device` is a `NamedSharding`, else `resolve_device(device)`."""
     dev = resolve_device(device)
     if isinstance(dev, jax.sharding.NamedSharding):
-        return jax.sharding.NamedSharding(dev.mesh, jax.sharding.PartitionSpec())
+        return jax.sharding.NamedSharding(
+            dev.mesh, jax.sharding.PartitionSpec()
+        )
     return dev
 
 
@@ -79,17 +81,27 @@ def adapt_sharding(device, shape):
         spec = tuple(dev.spec)
         mesh = dev.mesh
         if ndim == 0:
-            return jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec())
+            return jax.sharding.NamedSharding(
+                mesh, jax.sharding.PartitionSpec()
+            )
         if ndim == 1:
             for axis_spec in spec:
                 if axis_spec is not None:
-                    axes = axis_spec if isinstance(axis_spec, tuple) else (axis_spec,)
+                    axes = (
+                        axis_spec
+                        if isinstance(axis_spec, tuple)
+                        else (axis_spec,)
+                    )
                     div = 1
                     for a in axes:
                         div *= int(mesh.shape[a])
                     if shape[0] % div == 0:
-                        return jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec(axis_spec))
-            return jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec())
+                        return jax.sharding.NamedSharding(
+                            mesh, jax.sharding.PartitionSpec(axis_spec)
+                        )
+            return jax.sharding.NamedSharding(
+                mesh, jax.sharding.PartitionSpec()
+            )
         if ndim > len(spec):
             cand = spec + (None,) * (ndim - len(spec))
         elif ndim < len(spec):
@@ -105,14 +117,20 @@ def adapt_sharding(device, shape):
             if axis_spec is None:
                 valid_spec.append(None)
             else:
-                axes = axis_spec if isinstance(axis_spec, tuple) else (axis_spec,)
+                axes = (
+                    axis_spec if isinstance(axis_spec, tuple) else (axis_spec,)
+                )
                 div = 1
                 for a in axes:
                     div *= int(mesh.shape[a])
                 valid_spec.append(axis_spec if (dim_len % div == 0) else None)
         if all(x is None for x in valid_spec):
-            return jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec())
-        return jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec(*valid_spec))
+            return jax.sharding.NamedSharding(
+                mesh, jax.sharding.PartitionSpec()
+            )
+        return jax.sharding.NamedSharding(
+            mesh, jax.sharding.PartitionSpec(*valid_spec)
+        )
     return dev
 
 
@@ -127,7 +145,9 @@ def to_jax(arr, device=None, dtype=DATATYPE):
                 if isinstance(dev, jax.sharding.Sharding):
                     if arr.sharding != dev:
                         arr = jax.device_put(arr, dev)
-                elif len(arr.devices()) != 1 or next(iter(arr.devices())) != dev:
+                elif (
+                    len(arr.devices()) != 1 or next(iter(arr.devices())) != dev
+                ):
                     arr = jax.device_put(arr, dev)
         return arr
     arr_np = np.asarray(arr, dtype=dtype)
@@ -151,19 +171,31 @@ def encode(x, precision=None, device=None):
     if isinstance(x, (int, float, np.number)):
         return to_jax(np.round(scale * x), device=device, dtype=DATATYPE)
     elif isinstance(x, (list, tuple)):
-        return to_jax(np.round(np.asarray(x, dtype=np.float64) * scale), device=device, dtype=DATATYPE)
+        return to_jax(
+            np.round(np.asarray(x, dtype=np.float64) * scale),
+            device=device,
+            dtype=DATATYPE,
+        )
     elif isinstance(x, np.ndarray):
         if np.issubdtype(x.dtype, np.floating):
-            return to_jax(np.round(x.astype(np.float64) * scale), device=device, dtype=DATATYPE)
+            return to_jax(
+                np.round(x.astype(np.float64) * scale),
+                device=device,
+                dtype=DATATYPE,
+            )
         else:
-            return to_jax(x.astype(np.int64) * scale, device=device, dtype=DATATYPE)
+            return to_jax(
+                x.astype(np.int64) * scale, device=device, dtype=DATATYPE
+            )
     elif hasattr(x, "dtype"):
         if x.dtype == DATATYPE and precision == 0:
             arr = x
         elif jnp.issubdtype(x.dtype, jnp.floating):
             arr = jnp.round(x.astype(jnp.float64) * scale).astype(DATATYPE)
         elif jnp.issubdtype(x.dtype, jnp.integer) or x.dtype == jnp.bool_:
-            arr = x.astype(DATATYPE) if scale == 1 else x.astype(DATATYPE) * scale
+            arr = (
+                x.astype(DATATYPE) if scale == 1 else x.astype(DATATYPE) * scale
+            )
         else:
             raise TypeError(f"Unsupported array dtype: {x.dtype}.")
         return to_jax(arr, device=device, dtype=DATATYPE)
@@ -178,7 +210,9 @@ def decode(x, precision=None):
     if precision is None:
         precision = cfg.encoder.precision_bits
 
-    assert jnp.issubdtype(x.dtype, jnp.integer), f"input must be an int array, got {x.dtype}"
+    assert jnp.issubdtype(x.dtype, jnp.integer), (
+        f"input must be an int array, got {x.dtype}"
+    )
     x = x.astype(DATATYPE)
 
     if precision > 0:
@@ -188,7 +222,9 @@ def decode(x, precision=None):
         # Decode in float64: float32 has a 24-bit mantissa, so for |x| >= 2^(24 - precision)
         # (|x| >= 2^8 at f = 16) it would round away fixed-point bits and quantize reported
         # errors. float64 represents every value with |x| < 2^(53 - precision) exactly.
-        return dividend.astype(jnp.float64) + remainder.astype(jnp.float64) / float(scale)
+        return dividend.astype(jnp.float64) + remainder.astype(
+            jnp.float64
+        ) / float(scale)
     return x
 
 

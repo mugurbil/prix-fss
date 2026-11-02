@@ -8,10 +8,18 @@ import run_tiers as rt
 
 class TestSelection(unittest.TestCase):
     def test_docs_select_only_the_invariants(self):
-        self.assertEqual(rt.select(["docs/security.md", "README.md", "paper/prix.tex"]), rt.ALWAYS)
+        self.assertEqual(
+            rt.select(["docs/security.md", "README.md", "paper/prix.tex"]),
+            rt.ALWAYS,
+        )
 
     def test_unknown_path_selects_everything(self):
-        for path in ("prix/brand_new.py", "pyproject.toml", "requirements.txt", "somewhere/else.txt"):
+        for path in (
+            "prix/brand_new.py",
+            "pyproject.toml",
+            "requirements.txt",
+            "somewhere/else.txt",
+        ):
             self.assertEqual(rt.select([path]), rt.all_tests(), path)
 
     def test_changed_test_file_selects_itself(self):
@@ -26,7 +34,10 @@ class TestSelection(unittest.TestCase):
 
     def test_provider_reaches_the_dealer_tests(self):
         """A provider method must work under record/replay and under TTP (AGENTS.md)."""
-        self.assertTrue({"dealer", "preprocessing", "security"} <= rt.select(["prix/provider.py"]))
+        self.assertTrue(
+            {"dealer", "preprocessing", "security"}
+            <= rt.select(["prix/provider.py"])
+        )
 
     def test_rules_name_real_test_files(self):
         known = rt.all_tests()
@@ -43,7 +54,9 @@ class TestSelection(unittest.TestCase):
         self.assertEqual(rt.all_tests() - reachable, set())
 
     def test_undiffable_base_means_everything_changed(self):
-        self.assertIsNone(rt.changed_files("0000000000000000000000000000000000000000"))
+        self.assertIsNone(
+            rt.changed_files("0000000000000000000000000000000000000000")
+        )
 
 
 if __name__ == "__main__":

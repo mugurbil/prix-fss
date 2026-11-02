@@ -3,8 +3,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Real-weight accuracy (plan WP-M / RQ2): one layer of each released checkpoint, fed its real input
+"""Real-weight accuracy (plan WP-M / RQ2): one layer of each released checkpoint, fed its real input
 hidden states (a fixed English passage; a COCO image for ViT), evaluated under every PriX mode and
 compared with the layer output computed by Hugging Face `transformers`.
 
@@ -27,6 +26,7 @@ are opt-in, e.g. --models moonlight_16b --layers 1 --seq 32):
     JAX_PLATFORMS=cpu python benchmarks/real_weights.py --models qwen3_06b --layers 2,6,20
 Writes benchmarks/results/real_weights_cpu_<cpu>.json (merged into an existing file).
 """
+
 import argparse
 import json
 import os
@@ -38,22 +38,44 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-import prix  # noqa: E402
 import benchmark_fss_modes as bfm  # noqa: E402
+from benchmark_fss_modes import EXTRA_OVERRIDES  # noqa: E402,F401
+from benchmark_fss_modes import apply_variant  # noqa: E402,F401
+from benchmark_fss_modes import variant_spec  # noqa: E402,F401
 import provenance  # noqa: E402
-from benchmark_fss_modes import EXTRA_OVERRIDES, apply_variant, variant_spec  # noqa: E402,F401
-from examples.llms.models import hf_weights  # noqa: E402
-from examples.llms.models.hf_weights import MOE_REPOS, REPOS, build_block, load_layer, load_moe_layer, set_weights  # noqa: E402
 
-DEFAULT_VARIANTS = ["default", "wave_det", "sigma", "sigma_ext", "curl", "shaft", "poly", "crypten"]
+from examples.llms.models import hf_weights  # noqa: E402
+from examples.llms.models.hf_weights import MOE_REPOS  # noqa: E402
+from examples.llms.models.hf_weights import REPOS  # noqa: E402
+from examples.llms.models.hf_weights import build_block  # noqa: E402
+from examples.llms.models.hf_weights import load_layer  # noqa: E402
+from examples.llms.models.hf_weights import load_moe_layer  # noqa: E402
+from examples.llms.models.hf_weights import set_weights  # noqa: E402
+import prix  # noqa: E402
+
+DEFAULT_VARIANTS = [
+    "default",
+    "wave_det",
+    "sigma",
+    "sigma_ext",
+    "curl",
+    "shaft",
+    "poly",
+    "crypten",
+]
 RTT_S = bfm.RTT_S  # round-trip times of the emulated lan / wan profiles
 
 
 def _stats(got, ref):
     err = np.abs(np.asarray(got, np.float64) - ref)
-    return {"mae": float(err.mean()), "max_err": float(err.max()), "nmae": float(err.mean() / np.abs(ref).mean()),
-            # error on the ordinary tokens only (the first token carries the massive activations)
-            "mae_rest": float(err[:, 1:].mean()), "max_err_rest": float(err[:, 1:].max())}
+    return {
+        "mae": float(err.mean()),
+        "max_err": float(err.max()),
+        "nmae": float(err.mean() / np.abs(ref).mean()),
+        # error on the ordinary tokens only (the first token carries the massive activations)
+        "mae_rest": float(err[:, 1:].mean()),
+        "max_err_rest": float(err[:, 1:].max()),
+    }
 
 
 def latency_floor(rounds):
@@ -62,7 +84,7 @@ def latency_floor(rounds):
 
 
 def worker(args):
-    """args = (name, variant, weights, x, y, meta[, extra_overrides[, opts]]).
+    """Args = (name, variant, weights, x, y, meta[, extra_overrides[, opts]]).
 
     opts: {"x_cal": calibration input (separate data), "repeats": int, "online_only": bool,
            "fss_prg": str, "prng": str}. Without x_cal the prescale is calibrated on `x` itself and
@@ -71,47 +93,108 @@ def worker(args):
     name, variant, weights, x, y, meta = args[:6]
     extra = args[6] if len(args) > 6 else {}
     opts = args[7] if len(args) > 7 else {}
-    apply_variant(variant, extra=extra, fss_prg=opts.get("fss_prg"), prng=opts.get("prng"))
-    if name in MOE_REPOS:  # DeepSeek-V3-family MoE layer (oblivious routing, experts in groups of 16)
+    apply_variant(
+        variant, extra=extra, fss_prg=opts.get("fss_prg"), prng=opts.get("prng")
+    )
+    if (
+        name in MOE_REPOS
+    ):  # DeepSeek-V3-family MoE layer (oblivious routing, experts in groups of 16)
         import dataclasses
 
         from examples.llms.models import moe
         from examples.llms.models.hf_weights import _moe_cfg
 
-        blk = set_weights(moe.MoEBlock(dataclasses.replace(_moe_cfg(name), expert_chunk=16), layer=meta["layer"]), weights)
+        blk = set_weights(
+            moe.MoEBlock(
+                dataclasses.replace(_moe_cfg(name), expert_chunk=16),
+                layer=meta["layer"],
+            ),
+            weights,
+        )
     else:
         blk = set_weights(build_block(name, meta), weights)
-    env = provenance.variant_env(extra={"variant": variant, "overrides": extra, "model": name, "layer": meta.get("layer"),
-                                        "online_only": bool(opts.get("online_only"))})
-    plain_rel = float(np.abs(np.asarray(blk(x), np.float64) - y).max() / np.abs(y).max())
+    env = provenance.variant_env(
+        extra={
+            "variant": variant,
+            "overrides": extra,
+            "model": name,
+            "layer": meta.get("layer"),
+            "online_only": bool(opts.get("online_only")),
+        }
+    )
+    plain_rel = float(
+        np.abs(np.asarray(blk(x), np.float64) - y).max() / np.abs(y).max()
+    )
     if plain_rel > 2e-5:
-        return {"error": f"loader mismatch: plaintext relative error {plain_rel:.1e}", "time_s": 0.0, "rounds": 0,
-                "online_bytes_1p": 0.0, "_env": env}
+        return {
+            "error": f"loader mismatch: plaintext relative error {plain_rel:.1e}",
+            "time_s": 0.0,
+            "rounds": 0,
+            "online_bytes_1p": 0.0,
+            "_env": env,
+        }
     # Plaintext calibration of LayerNorm/RMSNorm prescaling (a no-op unless |x| > 2^13) on separate data.
     import prix.nn as nn
 
     x_cal = opts.get("x_cal")
     calib_on_eval = x_cal is None
-    prescale = {k: v[1] for k, v in nn.calibrate_norm_prescale(blk, x if calib_on_eval else x_cal).items() if v[1] > 0}
+    prescale = {
+        k: v[1]
+        for k, v in nn.calibrate_norm_prescale(
+            blk, x if calib_on_eval else x_cal
+        ).items()
+        if v[1] > 0
+    }
     blk.encrypt()
     c = prix.comm.get()
     c.set_verbosity(True)
     bfm.ONLINE_ONLY = bool(opts.get("online_only"))
     xs = prix.array(x, src=0)
     try:
-        out, st = bfm._timed(lambda: blk(xs), int(opts.get("repeats", 1)), c, ref=y)
-        res = _stats(out.reconstruct(), y)  # last repeat (token-split statistics)
+        out, st = bfm._timed(
+            lambda: blk(xs), int(opts.get("repeats", 1)), c, ref=y
+        )
+        res = _stats(
+            out.reconstruct(), y
+        )  # last repeat (token-split statistics)
         res["mae_last"] = res["mae"]
         # mae / max_err become the median / max over ALL repeats
-        res.update({k: st[k] for k in st if k.startswith(("mae", "max_err", "time_", "key_bytes", "preproc"))
-                    or k in ("n_samples",)})
-        res.update({"time_s": st["time_s"], "rounds": int(st["rounds"]), "online_bytes_1p": float(st["online_bytes_1p"])})
+        res.update(
+            {
+                k: st[k]
+                for k in st
+                if k.startswith(
+                    ("mae", "max_err", "time_", "key_bytes", "preproc")
+                )
+                or k in ("n_samples",)
+            }
+        )
+        res.update(
+            {
+                "time_s": st["time_s"],
+                "rounds": int(st["rounds"]),
+                "online_bytes_1p": float(st["online_bytes_1p"]),
+            }
+        )
     except Exception as e:  # noqa: BLE001
-        res = {"error": f"{type(e).__name__}: {e}"[:300], "time_s": 0.0, "rounds": int(c.comm_rounds),
-               "online_bytes_1p": float(c.comm_bytes)}
-    res.update({"plaintext_rel_err": plain_rel, "norm_prescale_bits": prescale, "calib_on_eval_input": calib_on_eval,
-                "latency_floor_s": latency_floor(res.get("rounds", 0)), "_env": env,
-                "timing": "online only (replay)" if opts.get("online_only") else "inline Gen + online (simulated dealer)"})
+        res = {
+            "error": f"{type(e).__name__}: {e}"[:300],
+            "time_s": 0.0,
+            "rounds": int(c.comm_rounds),
+            "online_bytes_1p": float(c.comm_bytes),
+        }
+    res.update(
+        {
+            "plaintext_rel_err": plain_rel,
+            "norm_prescale_bits": prescale,
+            "calib_on_eval_input": calib_on_eval,
+            "latency_floor_s": latency_floor(res.get("rounds", 0)),
+            "_env": env,
+            "timing": "online only (replay)"
+            if opts.get("online_only")
+            else "inline Gen + online (simulated dealer)",
+        }
+    )
     return res
 
 
@@ -119,61 +202,154 @@ def _load(name, layer, seq, calib=True):
     """(weights, x, y, meta, x_cal). x_cal: the same layer fed separate calibration data."""
     if name in MOE_REPOS:
         weights, x, y, meta = load_moe_layer(name, layer, seq)
-        x_cal = load_moe_layer(name, layer, seq, text=hf_weights.CALIB_TEXT)[1] if calib else None
+        x_cal = (
+            load_moe_layer(name, layer, seq, text=hf_weights.CALIB_TEXT)[1]
+            if calib
+            else None
+        )
     else:
         weights, x, y, meta = load_layer(name, layer, seq)
-        x_cal = (load_layer(name, layer, seq, text=hf_weights.CALIB_TEXT, image_url=hf_weights.CALIB_IMAGE_URL)[1]
-                 if calib else None)
+        x_cal = (
+            load_layer(
+                name,
+                layer,
+                seq,
+                text=hf_weights.CALIB_TEXT,
+                image_url=hf_weights.CALIB_IMAGE_URL,
+            )[1]
+            if calib
+            else None
+        )
     return weights, x, y, meta, x_cal
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     p.add_argument("--models", default=",".join(REPOS))
     p.add_argument("--layers", default="6")
     p.add_argument("--variants", default=",".join(DEFAULT_VARIANTS))
     p.add_argument("--seq", type=int, default=128)
-    p.add_argument("--repeats", type=int, default=3, help="timed repeats after one untimed warm-up run")
-    p.add_argument("--online-only", action="store_true", help="time only the online phase (record + replay)")
-    p.add_argument("--calib", default="separate", choices=["separate", "eval"],
-                   help="norm-prescale calibration data: separate passage/image (default) or the evaluated input (legacy)")
-    p.add_argument("--fss-prg", default=None, choices=["splitmix64", "chacha", "aes128", "auto"])
-    p.add_argument("--prng", default=None, choices=["auto", "aes128", "chacha12", "siphash24", "splitmix64"])
+    p.add_argument(
+        "--repeats",
+        type=int,
+        default=3,
+        help="timed repeats after one untimed warm-up run",
+    )
+    p.add_argument(
+        "--online-only",
+        action="store_true",
+        help="time only the online phase (record + replay)",
+    )
+    p.add_argument(
+        "--calib",
+        default="separate",
+        choices=["separate", "eval"],
+        help="norm-prescale calibration data: separate passage/image (default) or the evaluated input (legacy)",
+    )
+    p.add_argument(
+        "--fss-prg",
+        default=None,
+        choices=["splitmix64", "chacha", "aes128", "auto"],
+    )
+    p.add_argument(
+        "--prng",
+        default=None,
+        choices=["auto", "aes128", "chacha12", "siphash24", "splitmix64"],
+    )
     p.add_argument("--max-load", type=float, default=2.0)
     p.add_argument("--ignore-load", action="store_true")
-    p.add_argument("--out", default=None, help="default: benchmarks/results/real_weights_cpu_<cpu>.json")
+    p.add_argument(
+        "--out",
+        default=None,
+        help="default: benchmarks/results/real_weights_cpu_<cpu>.json",
+    )
     a = p.parse_args(argv)
     provenance.use_simulated_dealer()  # cost benchmark: explicit opt-in to the simulated dealer
-    la = provenance.check_load(a.max_load, a.ignore_load, what="real-weights run")
-    out_path = a.out or os.path.join(HERE, "results", f"real_weights_cpu_{provenance.cpu_slug()}.json")
+    la = provenance.check_load(
+        a.max_load, a.ignore_load, what="real-weights run"
+    )
+    out_path = a.out or os.path.join(
+        HERE, "results", f"real_weights_cpu_{provenance.cpu_slug()}.json"
+    )
     res = json.load(open(out_path)) if os.path.exists(out_path) else {}
-    opts = {"repeats": a.repeats, "online_only": a.online_only, "fss_prg": a.fss_prg, "prng": a.prng}
+    opts = {
+        "repeats": a.repeats,
+        "online_only": a.online_only,
+        "fss_prg": a.fss_prg,
+        "prng": a.prng,
+    }
     for name in [m for m in a.models.split(",") if m]:
         for layer in [int(v) for v in a.layers.split(",") if v]:
             try:
-                weights, x, y, meta, x_cal = _load(name, layer, a.seq, calib=(a.calib == "separate"))
+                weights, x, y, meta, x_cal = _load(
+                    name, layer, a.seq, calib=(a.calib == "separate")
+                )
             except Exception as e:  # noqa: BLE001  (e.g. gated checkpoint without access)
-                print(f"!!! {name} layer {layer}: cannot load ({type(e).__name__}: {str(e)[:120]})", flush=True)
+                print(
+                    f"!!! {name} layer {layer}: cannot load ({type(e).__name__}: {str(e)[:120]})",
+                    flush=True,
+                )
                 continue
-            entry = {"meta": meta, "y_max_abs": float(np.abs(y).max()), "seq": a.seq,
-                     "y_rms": float(np.sqrt((y ** 2).mean())), "x_max_abs": float(np.abs(x).max()), "variants": {}}
-            if name in MOE_REPOS:  # Moonlight: 27 layers = 1 dense + 26 MoE; this is ONE MoE layer
-                entry["layers_note"] = (f"one MoE layer of {meta.get('n_layers_total', '?')} "
-                                        f"({meta.get('n_dense_layers', '?')} dense + {meta.get('n_moe_layers', '?')} MoE)")
-            print(f"=== {name} layer {layer}: |x|max {entry['x_max_abs']:.0f}, |y|max {entry['y_max_abs']:.0f}, rms {entry['y_rms']:.2f}", flush=True)
+            entry = {
+                "meta": meta,
+                "y_max_abs": float(np.abs(y).max()),
+                "seq": a.seq,
+                "y_rms": float(np.sqrt((y**2).mean())),
+                "x_max_abs": float(np.abs(x).max()),
+                "variants": {},
+            }
+            if (
+                name in MOE_REPOS
+            ):  # Moonlight: 27 layers = 1 dense + 26 MoE; this is ONE MoE layer
+                entry["layers_note"] = (
+                    f"one MoE layer of {meta.get('n_layers_total', '?')} "
+                    f"({meta.get('n_dense_layers', '?')} dense + {meta.get('n_moe_layers', '?')} MoE)"
+                )
+            print(
+                f"=== {name} layer {layer}: |x|max {entry['x_max_abs']:.0f}, |y|max {entry['y_max_abs']:.0f}, rms {entry['y_rms']:.2f}",
+                flush=True,
+            )
             for v in [v for v in a.variants.split(",") if v]:
-                r = prix.run(worker, (name, v, weights, x, y, meta, {}, {**opts, "x_cal": x_cal}), world_size=2,
-                             timeout=3600)
+                r = prix.run(
+                    worker,
+                    (
+                        name,
+                        v,
+                        weights,
+                        x,
+                        y,
+                        meta,
+                        {},
+                        {**opts, "x_cal": x_cal},
+                    ),
+                    world_size=2,
+                    timeout=3600,
+                )
                 r.setdefault("_env", {})["loadavg_start"] = la
                 entry["variants"][v] = r
-                msg = r.get("error") or (f"MAE {r['mae']:.2e} [p10 {r.get('mae_p10', float('nan')):.2e}, p90 {r.get('mae_p90', float('nan')):.2e}]"
-                                         f" (rest {r['mae_rest']:.2e}) max {r['max_err']:.2e} nMAE {r['nmae']:.1e}")
-                print(f"    {v:10s} {msg}  [{r['time_s']:.1f} s median of {r.get('n_samples', 0)}, {r['rounds']} rds, "
-                      f"WAN floor {r['latency_floor_s']['wan']:.1f} s]", flush=True)
+                msg = r.get("error") or (
+                    f"MAE {r['mae']:.2e} [p10 {r.get('mae_p10', float('nan')):.2e}, p90 {r.get('mae_p90', float('nan')):.2e}]"
+                    f" (rest {r['mae_rest']:.2e}) max {r['max_err']:.2e} nMAE {r['nmae']:.1e}"
+                )
+                print(
+                    f"    {v:10s} {msg}  [{r['time_s']:.1f} s median of {r.get('n_samples', 0)}, {r['rounds']} rds, "
+                    f"WAN floor {r['latency_floor_s']['wan']:.1f} s]",
+                    flush=True,
+                )
             res.setdefault(name, {})[str(layer)] = entry
-            res["_env"] = {**provenance.host_info(), "git": provenance.git_info(), "argv": sys.argv[1:] if argv is None else argv,
-                           "seq": a.seq, "repeats": a.repeats, "online_only": a.online_only, "calib": a.calib,
-                           "transformers": __import__("transformers").__version__}
+            res["_env"] = {
+                **provenance.host_info(),
+                "git": provenance.git_info(),
+                "argv": sys.argv[1:] if argv is None else argv,
+                "seq": a.seq,
+                "repeats": a.repeats,
+                "online_only": a.online_only,
+                "calib": a.calib,
+                "transformers": __import__("transformers").__version__,
+            }
             json.dump(res, open(out_path, "w"), indent=1)
     print(f"Saved {out_path}")
 

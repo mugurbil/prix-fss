@@ -30,9 +30,13 @@ class TestPlanDevices(unittest.TestCase):
                 launcher._plan_devices("tpu", 2)
 
     def test_one_chip_per_party(self):
-        with mock.patch.dict(os.environ, {"PRIX_TPU_CHIPS": "4", "JAX_PLATFORMS": ""}):
+        with mock.patch.dict(
+            os.environ, {"PRIX_TPU_CHIPS": "4", "JAX_PLATFORMS": ""}
+        ):
             plan, helper_env = launcher._plan_devices(None, 2)
-        self.assertEqual([d for d, _ in plan], ["tpu:0", "tpu:0"])  # visible index inside each process
+        self.assertEqual(
+            [d for d, _ in plan], ["tpu:0", "tpu:0"]
+        )  # visible index inside each process
         self.assertEqual([e["TPU_VISIBLE_CHIPS"] for _, e in plan], ["0", "1"])
         ports = [e["TPU_PROCESS_PORT"] for _, e in plan]
         self.assertEqual(len(set(ports)), 2)
@@ -40,7 +44,9 @@ class TestPlanDevices(unittest.TestCase):
             self.assertEqual(e["JAX_PLATFORMS"], "tpu,cpu")
             self.assertEqual(e["TPU_CHIPS_PER_PROCESS_BOUNDS"], "1,1,1")
             self.assertEqual(e["ALLOW_MULTIPLE_LIBTPU_LOAD"], "1")
-        self.assertEqual(helper_env, {"JAX_PLATFORMS": "cpu"})  # TTP / evaluators never take a chip
+        self.assertEqual(
+            helper_env, {"JAX_PLATFORMS": "cpu"}
+        )  # TTP / evaluators never take a chip
 
     def test_fewer_chips_than_parties(self):
         with mock.patch.dict(os.environ, {"PRIX_TPU_CHIPS": "1"}):
@@ -52,7 +58,9 @@ class TestPlanDevices(unittest.TestCase):
         plan, _ = launcher._plan_devices(["cpu", "tpu:3"], 2)
         self.assertEqual(plan[0], ("cpu", {"JAX_PLATFORMS": "cpu"}))
         self.assertEqual(plan[1][1]["TPU_VISIBLE_CHIPS"], "3")
-        plan, _ = launcher._plan_devices(["tpu:0", "tpu"], 2)  # bare "tpu" takes the next free chip
+        plan, _ = launcher._plan_devices(
+            ["tpu:0", "tpu"], 2
+        )  # bare "tpu" takes the next free chip
         self.assertEqual([e["TPU_VISIBLE_CHIPS"] for _, e in plan], ["0", "1"])
         with self.assertRaises(ValueError):
             launcher._plan_devices(["tpu:1", "tpu:1"], 2)
@@ -62,7 +70,9 @@ class TestPlanDevices(unittest.TestCase):
             launcher._plan_devices(["cpu", "gpu"], 2)
 
     def test_jax_platforms_cpu_disables_auto_tpu(self):
-        with mock.patch.dict(os.environ, {"PRIX_TPU_CHIPS": "4", "JAX_PLATFORMS": "cpu"}):
+        with mock.patch.dict(
+            os.environ, {"PRIX_TPU_CHIPS": "4", "JAX_PLATFORMS": "cpu"}
+        ):
             self.assertIsNone(launcher._plan_devices(None, 2))
 
     def test_force_cpu(self):
@@ -76,24 +86,34 @@ def _backend_and_sum():
 
     x = prix.array([1.0, 2.0, 3.0], src=0)
     y = prix.array([0.5, 0.5, 0.5], src=1)
-    return jax.default_backend(), os.environ.get("JAX_PLATFORMS"), float((x * y).reconstruct().sum())
+    return (
+        jax.default_backend(),
+        os.environ.get("JAX_PLATFORMS"),
+        float((x * y).reconstruct().sum()),
+    )
 
 
 def _numpy_input_device():
     import numpy as np
 
-    return [prix.array(np.ones(3, dtype=np.float32), src=r).device for r in range(2)]
+    return [
+        prix.array(np.ones(3, dtype=np.float32), src=r).device for r in range(2)
+    ]
 
 
 class TestLaunchWithDevices(unittest.TestCase):
     def test_numpy_inputs_use_default_device(self):
         # NumPy >= 2 arrays expose `.device == "cpu"`; inheriting it would pin numpy-sourced
         # shares to the CPU on TPU / GPU parties (and fail on a TPU-only JAX).
-        self.assertEqual(prix.run(_numpy_input_device, world_size=2), [None, None])
+        self.assertEqual(
+            prix.run(_numpy_input_device, world_size=2), [None, None]
+        )
 
     def test_device_cpu_and_list(self):
         for device in ("cpu", ["cpu", "cpu"]):
-            backend, platforms, total = prix.run(_backend_and_sum, world_size=2, device=device)
+            backend, platforms, total = prix.run(
+                _backend_and_sum, world_size=2, device=device
+            )
             self.assertEqual((backend, platforms), ("cpu", "cpu"))
             self.assertAlmostEqual(total, 3.0, places=3)
 
@@ -102,12 +122,16 @@ class TestLaunchWithDevices(unittest.TestCase):
         old = cfg.mpc.provider
         cfg.mpc.provider = "TTP"
         try:
-            backend, _, total = prix.run(_backend_and_sum, world_size=2, device="cpu")
+            backend, _, total = prix.run(
+                _backend_and_sum, world_size=2, device="cpu"
+            )
         finally:
             cfg.mpc.provider = old
         self.assertEqual(backend, "cpu")
         self.assertAlmostEqual(total, 3.0, places=3)
-        backend, _, total = prix.run(_backend_and_sum, world_size=2, device="cpu", mode="fission")
+        backend, _, total = prix.run(
+            _backend_and_sum, world_size=2, device="cpu", mode="fission"
+        )
         self.assertEqual(backend, "cpu")
         self.assertAlmostEqual(total, 3.0, places=3)
 

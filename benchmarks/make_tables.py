@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Generate every number-bearing table of the paper, README and docs from `benchmarks/results/*.json`.
+"""Generate every number-bearing table of the paper, README and docs from `benchmarks/results/*.json`.
 
     python benchmarks/make_tables.py            # write paper/tables/*.tex, README/docs blocks, docs/provenance.md
     python benchmarks/make_tables.py --check    # write nothing; exit 1 if any generated output differs from the working tree
@@ -51,29 +50,89 @@ REFUSED = []  # (table, reason)
 _LOADED_FROM = {}  # id(results dict) -> path relative to benchmarks/
 
 MODES5 = ["crypten", "poly", "shaft", "curl", "fission"]
-MODE_TITLES = {"crypten": "CrypTen Approx.", "poly": "Piecewise Poly", "shaft": "SHAFT (Fourier+ODE)",
-               "curl": "Curl Wavelet LUTs", "fission": "Fission Evaluator"}
-MODE_SHORT = {"crypten": "CrypTen approx.", "poly": "Piecewise poly", "shaft": "SHAFT", "curl": "Curl LUTs", "fission": "Fission"}
-LLM_ROWS = [("BertTiny (2-Block, seq=16)", "BertTiny (2-Blk)"), ("BertBase (1-Block, seq=16)", "BertBase (1-Blk)"),
-            ("GPT2 (1-Block, seq=16)", "GPT2 (1-Blk)"), ("Llama (1-Block, d=768, seq=16)", "Llama (1-Blk)"),
-            ("ModernBert (1-Block, seq=16)", "ModernBert (1-Blk)")]
-OP_ROWS = [("Private MatMul (128x128)", r"Private MatMul ($128\times 128$)"), ("Private Mul (128x128)", r"Private Mul ($128\times 128$)"),
-           ("Comparison / ReLU (32x64)", r"Comparison / ReLU ($32\times 64$)"), ("Exp (32x64)", r"Exp ($32\times 64$)"),
-           ("Reciprocal (32x64)", r"Reciprocal ($32\times 64$)"), ("InvSqrt (32x64)", r"InvSqrt ($32\times 64$)"),
-           ("GeLU (32x64)", r"GeLU ($32\times 64$)"), ("SiLU (32x64)", r"SiLU ($32\times 64$)"),
-           ("Softmax (4x32x32)", r"Softmax ($4\times 32\times 32$)"), ("LayerNorm (4x32x64)", r"LayerNorm ($4\times 32\times 64$)")]
-FSS_COLS = [("default", "PriX default", r'\texttt{mode="default"}'), ("wave_det", "Wave", r'\texttt{lut\_indexing="wave"}'),
-            ("wave_sigma_tr", "Wave + SIGMA TR", r'\texttt{lut\_indexing="sigma"}'), ("wave_prob", "Wave-Prob", r'\texttt{lut\_indexing="wave\_prob"}'),
-            ("sigma", "SIGMA", r'\texttt{mode="sigma\_ext"}'), ("sigma_ext", "SIGMA + ext. LN", r'\texttt{mode="sigma\_ext"}, wide $1/\sqrt{x}$'),
-            ("curl", "Curl", r'\texttt{mode="curl\_ext"}'), ("shaft", "SHAFT", r'\texttt{mode="shaft"}')]
-ABL_COLS = [("wave_det_egk", r"\texttt{wave\_det\_egk}", r'\texttt{lut\_indexing="wave", truncation="egk"}'),
-            ("wave_det_crypten", r"\texttt{wave\_det\_crypten}", r'\texttt{lut\_indexing="wave", truncation="crypten"}'),
-            ("wave_prob_egk", r"\texttt{wave\_prob\_egk}", r'\texttt{lut\_indexing="wave\_prob", truncation="egk"}'),
-            ("wave_prob_crypten", r"\texttt{wave\_prob\_crypten}", r'\texttt{lut\_indexing="wave\_prob", truncation="crypten"}')]
-ACC_ROWS = [("exp(neg)", r"$\exp$, $[-8, 0]$"), ("exp(mixed)", r"$\exp$, $[-4, 2]$"), ("log", r"$\log$, $[0.1, 50]$"),
-            ("reciprocal", r"$1/x$, $[0.1, 50]$"), ("inv_sqrt", r"$1/\sqrt{x}$, $[0.05, 50]$"), ("sigmoid", r"Sigmoid, $[-8, 8]$"),
-            ("tanh", r"Tanh, $[-6, 6]$"), ("erf", r"Erf, $[-4, 4]$"), ("gelu", r"GeLU, $[-6, 6]$"), ("silu", r"SiLU, $[-8, 8]$"),
-            ("softmax", r"Softmax ($L=32$)"), ("layernorm", r"LayerNorm ($d=64$)")]
+MODE_TITLES = {
+    "crypten": "CrypTen Approx.",
+    "poly": "Piecewise Poly",
+    "shaft": "SHAFT (Fourier+ODE)",
+    "curl": "Curl Wavelet LUTs",
+    "fission": "Fission Evaluator",
+}
+MODE_SHORT = {
+    "crypten": "CrypTen approx.",
+    "poly": "Piecewise poly",
+    "shaft": "SHAFT",
+    "curl": "Curl LUTs",
+    "fission": "Fission",
+}
+LLM_ROWS = [
+    ("BertTiny (2-Block, seq=16)", "BertTiny (2-Blk)"),
+    ("BertBase (1-Block, seq=16)", "BertBase (1-Blk)"),
+    ("GPT2 (1-Block, seq=16)", "GPT2 (1-Blk)"),
+    ("Llama (1-Block, d=768, seq=16)", "Llama (1-Blk)"),
+    ("ModernBert (1-Block, seq=16)", "ModernBert (1-Blk)"),
+]
+OP_ROWS = [
+    ("Private MatMul (128x128)", r"Private MatMul ($128\times 128$)"),
+    ("Private Mul (128x128)", r"Private Mul ($128\times 128$)"),
+    ("Comparison / ReLU (32x64)", r"Comparison / ReLU ($32\times 64$)"),
+    ("Exp (32x64)", r"Exp ($32\times 64$)"),
+    ("Reciprocal (32x64)", r"Reciprocal ($32\times 64$)"),
+    ("InvSqrt (32x64)", r"InvSqrt ($32\times 64$)"),
+    ("GeLU (32x64)", r"GeLU ($32\times 64$)"),
+    ("SiLU (32x64)", r"SiLU ($32\times 64$)"),
+    ("Softmax (4x32x32)", r"Softmax ($4\times 32\times 32$)"),
+    ("LayerNorm (4x32x64)", r"LayerNorm ($4\times 32\times 64$)"),
+]
+FSS_COLS = [
+    ("default", "PriX default", r'\texttt{mode="default"}'),
+    ("wave_det", "Wave", r'\texttt{lut\_indexing="wave"}'),
+    ("wave_sigma_tr", "Wave + SIGMA TR", r'\texttt{lut\_indexing="sigma"}'),
+    ("wave_prob", "Wave-Prob", r'\texttt{lut\_indexing="wave\_prob"}'),
+    ("sigma", "SIGMA", r'\texttt{mode="sigma\_ext"}'),
+    (
+        "sigma_ext",
+        "SIGMA + ext. LN",
+        r'\texttt{mode="sigma\_ext"}, wide $1/\sqrt{x}$',
+    ),
+    ("curl", "Curl", r'\texttt{mode="curl\_ext"}'),
+    ("shaft", "SHAFT", r'\texttt{mode="shaft"}'),
+]
+ABL_COLS = [
+    (
+        "wave_det_egk",
+        r"\texttt{wave\_det\_egk}",
+        r'\texttt{lut\_indexing="wave", truncation="egk"}',
+    ),
+    (
+        "wave_det_crypten",
+        r"\texttt{wave\_det\_crypten}",
+        r'\texttt{lut\_indexing="wave", truncation="crypten"}',
+    ),
+    (
+        "wave_prob_egk",
+        r"\texttt{wave\_prob\_egk}",
+        r'\texttt{lut\_indexing="wave\_prob", truncation="egk"}',
+    ),
+    (
+        "wave_prob_crypten",
+        r"\texttt{wave\_prob\_crypten}",
+        r'\texttt{lut\_indexing="wave\_prob", truncation="crypten"}',
+    ),
+]
+ACC_ROWS = [
+    ("exp(neg)", r"$\exp$, $[-8, 0]$"),
+    ("exp(mixed)", r"$\exp$, $[-4, 2]$"),
+    ("log", r"$\log$, $[0.1, 50]$"),
+    ("reciprocal", r"$1/x$, $[0.1, 50]$"),
+    ("inv_sqrt", r"$1/\sqrt{x}$, $[0.05, 50]$"),
+    ("sigmoid", r"Sigmoid, $[-8, 8]$"),
+    ("tanh", r"Tanh, $[-6, 6]$"),
+    ("erf", r"Erf, $[-4, 4]$"),
+    ("gelu", r"GeLU, $[-6, 6]$"),
+    ("silu", r"SiLU, $[-8, 8]$"),
+    ("softmax", r"Softmax ($L=32$)"),
+    ("layernorm", r"LayerNorm ($d=64$)"),
+]
 
 MACROS = {}
 PROVENANCE = []
@@ -90,15 +149,19 @@ def md_default_claims():
         return None, None
     cl, tx, mae_d, mae_s, mae_sig = CLAIMS["default_vs_sigma_ext"]
     parts = f"{_pct(cl['Rounds'])} rounds, {_pct(cl['Online'], 'less', 'more')} online traffic, {_pct(cl['Key'], 'smaller', 'larger')} keys and {tx:.1f}× less CPU time"
-    readme = (f"- **Strong default.** On BERT-base the default preset needs {parts} than SIGMA with the same "
-              f"range-extended LayerNorm, at comparable accuracy (block MAE {mae_d:.2g} vs. {mae_s:.2g}), and it stays accurate on real "
-              f"checkpoints where SIGMA's published configuration does not "
-              f"([details](docs/benchmarks.md#2-fss-and-wavelet-modes-default-wave-sigma-curl-shaft)).")
-    docs = (f"- **vs. SIGMA**: PriX's `sigma_ext` mode reproduces SIGMA's communication and key sizes within {MACROS.get('SigmaGeluKeyMatchPct', '?')}% "
-            f"(Tables 2/5 of their paper). Against SIGMA with the default preset's range-extended LayerNorm (`sigma_ext`, equal robustness), the "
-            f"`default` preset needs **{parts}** (block MAE {mae_d:.2g} vs. {mae_s:.2g}; SIGMA's published configuration gives "
-            f"{mae_sig:.2g} on random weights and fails on real checkpoints, §2.8). SIGMA's C++/CUDA build remains faster per PRG call "
-            f"(AES-NI; PriX is Python/XLA) and ships a cryptographic PRG (PriX: `fss_prg=\"chacha\"`).")
+    readme = (
+        f"- **Strong default.** On BERT-base the default preset needs {parts} than SIGMA with the same "
+        f"range-extended LayerNorm, at comparable accuracy (block MAE {mae_d:.2g} vs. {mae_s:.2g}), and it stays accurate on real "
+        f"checkpoints where SIGMA's published configuration does not "
+        f"([details](docs/benchmarks.md#2-fss-and-wavelet-modes-default-wave-sigma-curl-shaft))."
+    )
+    docs = (
+        f"- **vs. SIGMA**: PriX's `sigma_ext` mode reproduces SIGMA's communication and key sizes within {MACROS.get('SigmaGeluKeyMatchPct', '?')}% "
+        f"(Tables 2/5 of their paper). Against SIGMA with the default preset's range-extended LayerNorm (`sigma_ext`, equal robustness), the "
+        f"`default` preset needs **{parts}** (block MAE {mae_d:.2g} vs. {mae_s:.2g}; SIGMA's published configuration gives "
+        f"{mae_sig:.2g} on random weights and fails on real checkpoints, §2.8). SIGMA's C++/CUDA build remains faster per PRG call "
+        f'(AES-NI; PriX is Python/XLA) and ships a cryptographic PRG (PriX: `fss_prg="chacha"`).'
+    )
     return readme, docs
 
 
@@ -109,8 +172,13 @@ def resolve(name):
     if os.path.exists(p):
         return p
     stem = name[: -len(".json")]
-    cands = [c for c in glob.glob(os.path.join(RES, stem + "_*.json"))
-             if not os.path.basename(c)[len(stem) + 1:].startswith(("online", "t4", "gpu"))]
+    cands = [
+        c
+        for c in glob.glob(os.path.join(RES, stem + "_*.json"))
+        if not os.path.basename(c)[len(stem) + 1 :].startswith(
+            ("online", "t4", "gpu")
+        )
+    ]
     return max(cands, key=os.path.getmtime) if cands else None
 
 
@@ -155,9 +223,14 @@ def variant_entries(d, prefix="", key_env="cfg_hash"):
 def guard(table, entries, allow_insecure_prg=None):
     """True if the inputs of `table` pass the provenance checks; otherwise records why and False."""
     try:
-        _prov.assert_consistent(entries, table,
-                                allow_insecure_prg=GUARD["allow_insecure_prg"] if allow_insecure_prg is None else allow_insecure_prg,
-                                allow_mixed=GUARD["allow_legacy"])
+        _prov.assert_consistent(
+            entries,
+            table,
+            allow_insecure_prg=GUARD["allow_insecure_prg"]
+            if allow_insecure_prg is None
+            else allow_insecure_prg,
+            allow_mixed=GUARD["allow_legacy"],
+        )
         return True
     except _prov.ProvenanceError as e:
         REFUSED.append((table, str(e)))
@@ -170,10 +243,22 @@ def prov_row(tables, script, d, fallback_file=None):
     env = env_of(d)
     venvs = [e for _, e in variant_entries(d)]
     e0 = venvs[0] if venvs else env
-    prg = sorted({_prov.env_prg_secure(e)[1] for e in venvs}) if venvs else ["?"]
-    PROVENANCE.append((tables, script, _LOADED_FROM.get(id(d)) or fallback_file, _prov.code_id(e0) if e0.get("git") else
-                       (env.get("git_commit") or env.get("prix_commit")), env.get("timestamp") or env.get("timestamp_utc"),
-                       e0.get("cpu") or env.get("cpu") or env.get("cpu_model"), ",".join(prg)))
+    prg = (
+        sorted({_prov.env_prg_secure(e)[1] for e in venvs}) if venvs else ["?"]
+    )
+    PROVENANCE.append(
+        (
+            tables,
+            script,
+            _LOADED_FROM.get(id(d)) or fallback_file,
+            _prov.code_id(e0)
+            if e0.get("git")
+            else (env.get("git_commit") or env.get("prix_commit")),
+            env.get("timestamp") or env.get("timestamp_utc"),
+            e0.get("cpu") or env.get("cpu") or env.get("cpu_model"),
+            ",".join(prg),
+        )
+    )
 
 
 def env_of(d):
@@ -182,7 +267,9 @@ def env_of(d):
 
 def geomean(xs):
     xs = [x for x in xs if x and x > 0]
-    return math.exp(sum(math.log(x) for x in xs) / len(xs)) if xs else float("nan")
+    return (
+        math.exp(sum(math.log(x) for x in xs) / len(xs)) if xs else float("nan")
+    )
 
 
 def sci(x):
@@ -202,7 +289,18 @@ def texsci(x):
     return f"{m}\\text{{e}}{int(e)}"
 
 
-_DIGIT_WORDS = ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"]
+_DIGIT_WORDS = [
+    "Zero",
+    "One",
+    "Two",
+    "Three",
+    "Four",
+    "Five",
+    "Six",
+    "Seven",
+    "Eight",
+    "Nine",
+]
 
 
 def _dw(s):
@@ -217,16 +315,25 @@ def macro(name, value):
 
 def bold_best(vals, fmts, lower=True):
     best = (min if lower else max)(v for v in vals if v is not None)
-    return [(f"\\textbf{{{fm}}}" if v == best else fm) for v, fm in zip(vals, fmts)]
+    return [
+        (f"\\textbf{{{fm}}}" if v == best else fm) for v, fm in zip(vals, fmts)
+    ]
 
 
 def tabular(colspec, body):
-    return "\\begin{tabular}{" + colspec + "}\n\\toprule\n" + body + "\\bottomrule\n\\end{tabular}\n"
+    return (
+        "\\begin{tabular}{"
+        + colspec
+        + "}\n\\toprule\n"
+        + body
+        + "\\bottomrule\n\\end{tabular}\n"
+    )
 
 
 def body(lines):
     """Rows for \\input{} inside a tabular: the last row's `\\\\` is supplied by prix.tex (TeX's end-of-file
-    token would otherwise sit between `\\\\` and `\\bottomrule` and trigger 'Misplaced \\noalign')."""
+    token would otherwise sit between `\\\\` and `\\bottomrule` and trigger 'Misplaced \\noalign').
+    """
     text = "\n".join(lines)
     return (text[: -len(r" \\")] if text.endswith(r" \\") else text) + "\n"
 
@@ -275,7 +382,13 @@ def replace_block(path, name, body):
     b, e = f"<!-- generated:{name}:begin -->", f"<!-- generated:{name}:end -->"
     if b not in s or e not in s:
         return False
-    new = s[: s.index(b) + len(b)] + "\n" + body.strip("\n") + "\n" + s[s.index(e):]
+    new = (
+        s[: s.index(b) + len(b)]
+        + "\n"
+        + body.strip("\n")
+        + "\n"
+        + s[s.index(e) :]
+    )
     return write(path, new)
 
 
@@ -287,7 +400,15 @@ def crypten_tables(d, tag, device_label):
     env = env_of(d)
     if not guard(f"tab:{tag}_llm/ops", [("prix", env)]):
         return
-    PROVENANCE.append((f"tab:{tag}_llm, tab:{tag}_ops, fig:llm_*", "benchmark_prix_vs_crypten.py", f"results/{tag_file[tag]}", env.get("prix_commit") or env.get("git_commit"), env.get("timestamp") or env.get("timestamp_utc")))
+    PROVENANCE.append(
+        (
+            f"tab:{tag}_llm, tab:{tag}_ops, fig:llm_*",
+            "benchmark_prix_vs_crypten.py",
+            f"results/{tag_file[tag]}",
+            env.get("prix_commit") or env.get("git_commit"),
+            env.get("timestamp") or env.get("timestamp_utc"),
+        )
+    )
     sp_llm, sp_ops = [], []
     # LLM table
     lines = []
@@ -312,42 +433,90 @@ def crypten_tables(d, tag, device_label):
         lines.append(f"{label:<36}& " + " & ".join(cells) + r" \\")
     write(os.path.join(TABLES, f"{tag}_ops.tex"), body(lines))
     # per-cell macros, e.g. \cpuPrixCurlInvSqrt, \cpuCryptenCurlInvSqrt, \cpuSpCurlInvSqrt (speedup)
-    short = {"Private MatMul (128x128)": "MatMul", "Private Mul (128x128)": "Mul", "Comparison / ReLU (32x64)": "ReLU", "Exp (32x64)": "Exp",
-             "Reciprocal (32x64)": "Reciprocal", "InvSqrt (32x64)": "InvSqrt", "GeLU (32x64)": "GeLU", "SiLU (32x64)": "SiLU",
-             "Softmax (4x32x32)": "Softmax", "LayerNorm (4x32x64)": "LayerNorm", "BertTiny (2-Block, seq=16)": "BertTiny",
-             "BertBase (1-Block, seq=16)": "BertBase", "GPT2 (1-Block, seq=16)": "GPT", "Llama (1-Block, d=768, seq=16)": "Llama",
-             "ModernBert (1-Block, seq=16)": "ModernBert"}
+    short = {
+        "Private MatMul (128x128)": "MatMul",
+        "Private Mul (128x128)": "Mul",
+        "Comparison / ReLU (32x64)": "ReLU",
+        "Exp (32x64)": "Exp",
+        "Reciprocal (32x64)": "Reciprocal",
+        "InvSqrt (32x64)": "InvSqrt",
+        "GeLU (32x64)": "GeLU",
+        "SiLU (32x64)": "SiLU",
+        "Softmax (4x32x32)": "Softmax",
+        "LayerNorm (4x32x64)": "LayerNorm",
+        "BertTiny (2-Block, seq=16)": "BertTiny",
+        "BertBase (1-Block, seq=16)": "BertBase",
+        "GPT2 (1-Block, seq=16)": "GPT",
+        "Llama (1-Block, d=768, seq=16)": "Llama",
+        "ModernBert (1-Block, seq=16)": "ModernBert",
+    }
     for m in MODES5:
         for sec in ("micro", "llm"):
             for key, name in short.items():
                 if key in d["prix"][m][sec]:
                     ct, px = d["crypten"][m][sec][key], d["prix"][m][sec][key]
-                    macro(f"{tag}Crypten{m.title()}{name}", f"{ct:.1f}"); macro(f"{tag}Prix{m.title()}{name}", f"{px:.1f}")
+                    macro(f"{tag}Crypten{m.title()}{name}", f"{ct:.1f}")
+                    macro(f"{tag}Prix{m.title()}{name}", f"{px:.1f}")
                     macro(f"{tag}Sp{m.title()}{name}", f"{ct / px:.2f}")
-                    if "prix_online" in d and key in d["prix_online"].get(m, {}).get(sec, {}):
+                    if "prix_online" in d and key in d["prix_online"].get(
+                        m, {}
+                    ).get(sec, {}):
                         pxo = d["prix_online"][m][sec][key]
                         macro(f"{tag}PrixOnline{m.title()}{name}", f"{pxo:.1f}")
-                        macro(f"{tag}SpOnline{m.title()}{name}", f"{ct / pxo:.2f}")
+                        macro(
+                            f"{tag}SpOnline{m.title()}{name}", f"{ct / pxo:.2f}"
+                        )
     if "prix_online" in d:
-        spo_llm = [d["crypten"][m]["llm"][k] / d["prix_online"][m]["llm"][k] for k, _ in LLM_ROWS for m in MODES5 if k in d["prix_online"].get(m, {}).get("llm", {})]
-        spo_ops = [d["crypten"][m]["micro"][k] / d["prix_online"][m]["micro"][k] for k, _ in OP_ROWS for m in MODES5 if k in d["prix_online"].get(m, {}).get("micro", {})]
+        spo_llm = [
+            d["crypten"][m]["llm"][k] / d["prix_online"][m]["llm"][k]
+            for k, _ in LLM_ROWS
+            for m in MODES5
+            if k in d["prix_online"].get(m, {}).get("llm", {})
+        ]
+        spo_ops = [
+            d["crypten"][m]["micro"][k] / d["prix_online"][m]["micro"][k]
+            for k, _ in OP_ROWS
+            for m in MODES5
+            if k in d["prix_online"].get(m, {}).get("micro", {})
+        ]
         if spo_llm:
-            macro(f"{tag}LlmOnlineSpeedupMin", f"{min(spo_llm):.2f}"); macro(f"{tag}LlmOnlineSpeedupMax", f"{max(spo_llm):.2f}")
+            macro(f"{tag}LlmOnlineSpeedupMin", f"{min(spo_llm):.2f}")
+            macro(f"{tag}LlmOnlineSpeedupMax", f"{max(spo_llm):.2f}")
             macro(f"{tag}LlmOnlineSpeedupGeomean", f"{geomean(spo_llm):.2f}")
         if spo_ops:
-            macro(f"{tag}OpsOnlineSpeedupMin", f"{min(spo_ops):.1f}"); macro(f"{tag}OpsOnlineSpeedupMax", f"{max(spo_ops):.1f}")
+            macro(f"{tag}OpsOnlineSpeedupMin", f"{min(spo_ops):.1f}")
+            macro(f"{tag}OpsOnlineSpeedupMax", f"{max(spo_ops):.1f}")
             macro(f"{tag}OpsOnlineSpeedupGeomean", f"{geomean(spo_ops):.2f}")
-    relu_ct = [d["crypten"][m]["micro"]["Comparison / ReLU (32x64)"] for m in MODES5[:4]]
-    relu_px = [d["prix"][m]["micro"]["Comparison / ReLU (32x64)"] for m in MODES5]
-    relu_sp = [d["crypten"][m]["micro"]["Comparison / ReLU (32x64)"] / d["prix"][m]["micro"]["Comparison / ReLU (32x64)"] for m in MODES5]
-    mm_sp = [d["crypten"][m]["micro"]["Private MatMul (128x128)"] / d["prix"][m]["micro"]["Private MatMul (128x128)"] for m in MODES5]
-    macro(f"{tag}CryptenReLUMin", f"{min(relu_ct):.1f}"); macro(f"{tag}CryptenReLUMax", f"{max(relu_ct):.1f}")
-    macro(f"{tag}PrixReLUMin", f"{min(relu_px):.1f}"); macro(f"{tag}PrixReLUMax", f"{max(relu_px):.1f}")
-    macro(f"{tag}SpReLUMin", f"{min(relu_sp):.1f}"); macro(f"{tag}SpReLUMax", f"{max(relu_sp):.1f}")
-    macro(f"{tag}SpMatMulMin", f"{min(mm_sp):.1f}"); macro(f"{tag}SpMatMulMax", f"{max(mm_sp):.1f}")
-    macro(f"{tag}LlmSpeedupMin", f"{min(sp_llm):.2f}"); macro(f"{tag}LlmSpeedupMax", f"{max(sp_llm):.2f}")
+    relu_ct = [
+        d["crypten"][m]["micro"]["Comparison / ReLU (32x64)"]
+        for m in MODES5[:4]
+    ]
+    relu_px = [
+        d["prix"][m]["micro"]["Comparison / ReLU (32x64)"] for m in MODES5
+    ]
+    relu_sp = [
+        d["crypten"][m]["micro"]["Comparison / ReLU (32x64)"]
+        / d["prix"][m]["micro"]["Comparison / ReLU (32x64)"]
+        for m in MODES5
+    ]
+    mm_sp = [
+        d["crypten"][m]["micro"]["Private MatMul (128x128)"]
+        / d["prix"][m]["micro"]["Private MatMul (128x128)"]
+        for m in MODES5
+    ]
+    macro(f"{tag}CryptenReLUMin", f"{min(relu_ct):.1f}")
+    macro(f"{tag}CryptenReLUMax", f"{max(relu_ct):.1f}")
+    macro(f"{tag}PrixReLUMin", f"{min(relu_px):.1f}")
+    macro(f"{tag}PrixReLUMax", f"{max(relu_px):.1f}")
+    macro(f"{tag}SpReLUMin", f"{min(relu_sp):.1f}")
+    macro(f"{tag}SpReLUMax", f"{max(relu_sp):.1f}")
+    macro(f"{tag}SpMatMulMin", f"{min(mm_sp):.1f}")
+    macro(f"{tag}SpMatMulMax", f"{max(mm_sp):.1f}")
+    macro(f"{tag}LlmSpeedupMin", f"{min(sp_llm):.2f}")
+    macro(f"{tag}LlmSpeedupMax", f"{max(sp_llm):.2f}")
     macro(f"{tag}LlmSpeedupGeomean", f"{geomean(sp_llm):.2f}")
-    macro(f"{tag}OpsSpeedupMin", f"{min(sp_ops):.1f}"); macro(f"{tag}OpsSpeedupMax", f"{max(sp_ops):.1f}")
+    macro(f"{tag}OpsSpeedupMin", f"{min(sp_ops):.1f}")
+    macro(f"{tag}OpsSpeedupMax", f"{max(sp_ops):.1f}")
     macro(f"{tag}AllFaster", "yes" if min(sp_llm + sp_ops) > 1 else "no")
     macro(f"{tag}NumFaster", str(sum(1 for v in sp_llm + sp_ops if v > 1)))
     macro(f"{tag}NumConfigs", str(len(sp_llm) + len(sp_ops)))
@@ -362,8 +531,32 @@ def accuracy_table(a):
     env = env_of(a)
     if not guard("tab:accuracy", variant_entries(a)):
         return
-    PROVENANCE.append(("tab:accuracy, docs ranges", "accuracy_sweep.py", "results/accuracy_sweep.json", env.get("git_commit"), env.get("timestamp")))
-    modes = [m for m in ["default", "wave", "sigma", "sigma_ext", "curl", "curl_ext", "shaft", "poly", "crypten", "crypten_ext", "fission"] if m in a]
+    PROVENANCE.append(
+        (
+            "tab:accuracy, docs ranges",
+            "accuracy_sweep.py",
+            "results/accuracy_sweep.json",
+            env.get("git_commit"),
+            env.get("timestamp"),
+        )
+    )
+    modes = [
+        m
+        for m in [
+            "default",
+            "wave",
+            "sigma",
+            "sigma_ext",
+            "curl",
+            "curl_ext",
+            "shaft",
+            "poly",
+            "crypten",
+            "crypten_ext",
+            "fission",
+        ]
+        if m in a
+    ]
 
     def cell(st):
         med, worst = st["median_abs"], st["worst_run_max_abs"]
@@ -377,19 +570,42 @@ def accuracy_table(a):
             f_med = f"\\textbf{{{f_med}}}"
         return f"{f_med} / {f_worst}"
 
-    header = r"\textbf{Function (inputs)} & " + " & ".join("\\texttt{" + m.replace("_", r"\_") + "}" for m in modes) + r" \\"
+    header = (
+        r"\textbf{Function (inputs)} & "
+        + " & ".join("\\texttt{" + m.replace("_", r"\_") + "}" for m in modes)
+        + r" \\"
+    )
     lines = [header, r"\midrule"]
     for key, label in ACC_ROWS:
         cells = [cell(a[m][key]) if key in a[m] else "--" for m in modes]
         lines.append(f"{label:<26}& " + " & ".join(cells) + r" \\")
-    write(os.path.join(TABLES, "accuracy.tex"), tabular("@{}l" + "r" * len(modes) + "@{}", "\n".join(lines) + "\n"))
+    write(
+        os.path.join(TABLES, "accuracy.tex"),
+        tabular("@{}l" + "r" * len(modes) + "@{}", "\n".join(lines) + "\n"),
+    )
     # markdown for docs
-    md = ["| Function (inputs) | " + " | ".join(f"`{m}`" for m in modes) + " |", "|---|" + "---:|" * len(modes)]
+    md = [
+        "| Function (inputs) | " + " | ".join(f"`{m}`" for m in modes) + " |",
+        "|---|" + "---:|" * len(modes),
+    ]
     for key, label in ACC_ROWS:
         lab = label.replace("$", "").replace("\\", "")
-        md.append(f"| {lab} | " + " | ".join((f"{sci(a[m][key]['median_abs'])} / {sci(a[m][key]['worst_run_max_abs'])}" if key in a[m] else "--") for m in modes) + " |")
+        md.append(
+            f"| {lab} | "
+            + " | ".join(
+                (
+                    f"{sci(a[m][key]['median_abs'])} / {sci(a[m][key]['worst_run_max_abs'])}"
+                    if key in a[m]
+                    else "--"
+                )
+                for m in modes
+            )
+            + " |"
+        )
     md.append("")
-    md.append("Each cell is median absolute error / worst-case absolute error over the test grid (10 runs); worst-case values above 1 indicate an input-range violation, not approximation error.")
+    md.append(
+        "Each cell is median absolute error / worst-case absolute error over the test grid (10 runs); worst-case values above 1 indicate an input-range violation, not approximation error."
+    )
     return "\n".join(md)
 
 
@@ -397,9 +613,16 @@ def accuracy_table(a):
 def fss_tables(d, d_online=None):
     if d is None:
         return None
-    if not guard("tab:wave_primitives/keysize/fss_bert_base", variant_entries(d) + variant_entries(d_online, "online:")):
+    if not guard(
+        "tab:wave_primitives/keysize/fss_bert_base",
+        variant_entries(d) + variant_entries(d_online, "online:"),
+    ):
         return None
-    prov_row("tab:wave_primitives, tab:keysize, docs §2.1 table", "benchmark_fss_modes.py", d)
+    prov_row(
+        "tab:wave_primitives, tab:keysize, docs §2.1 table",
+        "benchmark_fss_modes.py",
+        d,
+    )
     cols = [c for c in FSS_COLS if c[0] in d]
     keys = [c[0] for c in cols]
 
@@ -412,93 +635,234 @@ def fss_tables(d, d_online=None):
 
     # primitives (8 functions): rounds / online B, key, time / MAE
     lines = []
-    for prim, label in [("gelu", r"$\operatorname{GeLU}$"), ("silu", r"$\operatorname{SiLU}$"), ("sigmoid", r"$\operatorname{Sigmoid}$"),
-                        ("tanh", r"$\operatorname{Tanh}$"), ("erf", r"$\operatorname{Erf}$"), ("exp", r"$\operatorname{nexp}$"),
-                        ("reciprocal", r"$1/x$"), ("inv_sqrt", r"$1/\sqrt{x}$")]:
+    for prim, label in [
+        ("gelu", r"$\operatorname{GeLU}$"),
+        ("silu", r"$\operatorname{SiLU}$"),
+        ("sigmoid", r"$\operatorname{Sigmoid}$"),
+        ("tanh", r"$\operatorname{Tanh}$"),
+        ("erf", r"$\operatorname{Erf}$"),
+        ("exp", r"$\operatorname{nexp}$"),
+        ("reciprocal", r"$1/x$"),
+        ("inv_sqrt", r"$1/\sqrt{x}$"),
+    ]:
         P = [d[k]["primitives"].get(prim) for k in keys]
         if any(p is None for p in P):
             continue
-        rds = [p["rounds"] for p in P]; ob = [p["online_bytes_per_elem"] for p in P]
-        kb = [p["key_bytes_per_elem_l128"] for p in P]; tm = [p["time_ms"] for p in P]; mae = [p["mae"] for p in P]
-        rows_ = [("Rounds / Online (B)", bold_best(rds, [f"{r} / {b:.1f}" for r, b in zip(rds, ob)])),
-                 (r"Key (B, $\lambda{=}128$)", bold_best(kb, [f"{v:,.0f}" for v in kb])),
-                 ("Time / MAE", [f"${t:.1f}\\,\\text{{ms}}$ / ${texsci(m)}$" for t, m in zip(tm, mae)])]
+        rds = [p["rounds"] for p in P]
+        ob = [p["online_bytes_per_elem"] for p in P]
+        kb = [p["key_bytes_per_elem_l128"] for p in P]
+        tm = [p["time_ms"] for p in P]
+        mae = [p["mae"] for p in P]
+        rows_ = [
+            (
+                "Rounds / Online (B)",
+                bold_best(rds, [f"{r} / {b:.1f}" for r, b in zip(rds, ob)]),
+            ),
+            (
+                r"Key (B, $\lambda{=}128$)",
+                bold_best(kb, [f"{v:,.0f}" for v in kb]),
+            ),
+            (
+                "Time / MAE",
+                [
+                    f"${t:.1f}\\,\\text{{ms}}$ / ${texsci(m)}$"
+                    for t, m in zip(tm, mae)
+                ],
+            ),
+        ]
         lines += r3(label, rows_)
     lines = lines[:-1]
-    header = (r"\textbf{Primitive} & \textbf{Metric} & " + " & ".join(f"\\textbf{{{c[1]}}}" for c in cols) + r" \\" + "\n"
-              + " & & " + " & ".join(f"({c[2]})" for c in cols) + r" \\" + "\n" + r"\midrule" + "\n")
-    write(os.path.join(TABLES, "fss_primitives.tex"), tabular("@{}ll" + "c" * len(cols) + "@{}", header + "\n".join(lines) + "\n"))
+    header = (
+        r"\textbf{Primitive} & \textbf{Metric} & "
+        + " & ".join(f"\\textbf{{{c[1]}}}" for c in cols)
+        + r" \\"
+        + "\n"
+        + " & & "
+        + " & ".join(f"({c[2]})" for c in cols)
+        + r" \\"
+        + "\n"
+        + r"\midrule"
+        + "\n"
+    )
+    write(
+        os.path.join(TABLES, "fss_primitives.tex"),
+        tabular(
+            "@{}ll" + "c" * len(cols) + "@{}", header + "\n".join(lines) + "\n"
+        ),
+    )
 
     # key-size / end-to-end table
     lines = []
-    for sub, label in [("gelu_128x3072", r"$\operatorname{GeLU}$ $(1,128,3072)$"), ("softmax_12x128x128", r"$\operatorname{Softmax}$ $(1,12,128,128)$"),
-                       ("layernorm_128x768", r"$\operatorname{LayerNorm}$ $(1,128,768)$")]:
+    for sub, label in [
+        ("gelu_128x3072", r"$\operatorname{GeLU}$ $(1,128,3072)$"),
+        ("softmax_12x128x128", r"$\operatorname{Softmax}$ $(1,12,128,128)$"),
+        ("layernorm_128x768", r"$\operatorname{LayerNorm}$ $(1,128,768)$"),
+    ]:
         P = [d[k]["sublayers"].get(sub) for k in keys]
         if any(p is None for p in P):
             continue
-        rds = [p["rounds"] for p in P]; ob = [p["online_bytes_1p"] / 1e6 for p in P]
-        kb = [p["key_bytes_1p_l128"] / 1e9 for p in P]; tm = [p["time_s"] for p in P]; mae = [p["mae"] for p in P]
-        lines += r3(label, [("Rounds / Online (MB)", bold_best(rds, [f"{r} / {b:.1f}" for r, b in zip(rds, ob)])),
-                            (r"Key (GB, $\lambda{=}128$)", bold_best(kb, [f"{v:.3f}" for v in kb])),
-                            ("Time / MAE", [f"${t:.2f}\\,\\text{{s}}$ / ${texsci(m)}$" for t, m in zip(tm, mae)])])
-    for mod, label in [("bert_base", r"\texttt{BERT-base} (12L, $L{=}128$)"), ("bert_base_16", r"\texttt{BERT-base} (12L, $L{=}16$)"),
-                       ("bert_base_full", r"\texttt{BERT-base} (12L measured, $L{=}128$)"), ("bert_large", r"\texttt{BERT-large} (24L)"),
-                       ("gpt2_64", r"\texttt{GPT-2} (12L, $L{=}64$)"), ("gpt2_128", r"\texttt{GPT-2} (12L, $L{=}128$)")]:
+        rds = [p["rounds"] for p in P]
+        ob = [p["online_bytes_1p"] / 1e6 for p in P]
+        kb = [p["key_bytes_1p_l128"] / 1e9 for p in P]
+        tm = [p["time_s"] for p in P]
+        mae = [p["mae"] for p in P]
+        lines += r3(
+            label,
+            [
+                (
+                    "Rounds / Online (MB)",
+                    bold_best(rds, [f"{r} / {b:.1f}" for r, b in zip(rds, ob)]),
+                ),
+                (
+                    r"Key (GB, $\lambda{=}128$)",
+                    bold_best(kb, [f"{v:.3f}" for v in kb]),
+                ),
+                (
+                    "Time / MAE",
+                    [
+                        f"${t:.2f}\\,\\text{{s}}$ / ${texsci(m)}$"
+                        for t, m in zip(tm, mae)
+                    ],
+                ),
+            ],
+        )
+    for mod, label in [
+        ("bert_base", r"\texttt{BERT-base} (12L, $L{=}128$)"),
+        ("bert_base_16", r"\texttt{BERT-base} (12L, $L{=}16$)"),
+        ("bert_base_full", r"\texttt{BERT-base} (12L measured, $L{=}128$)"),
+        ("bert_large", r"\texttt{BERT-large} (24L)"),
+        ("gpt2_64", r"\texttt{GPT-2} (12L, $L{=}64$)"),
+        ("gpt2_128", r"\texttt{GPT-2} (12L, $L{=}128$)"),
+    ]:
         P = [d[k]["models"].get(mod) for k in keys]
         if any(p is None for p in P):
             continue
-        rds = [p["total_rounds"] for p in P]; ob = [p["total_online_gb_1p"] for p in P]
-        kb = [p["total_key_gb_1p_l128"] for p in P]; tm = [p["total_time_s"] for p in P]; mae = [p.get("mae") for p in P]
-        rows_ = [("Rounds / Online 1P (GB)", bold_best(rds, [f"{r:,} / {b:.3f}" for r, b in zip(rds, ob)])),
-                 (r"Key 1P (GB, $\lambda{=}128$)", bold_best(kb, [f"{v:.2f}" for v in kb])),
-                 ("Time", bold_best(tm, [f"${v:.1f}\\,\\text{{s}}$" for v in tm]))]
+        rds = [p["total_rounds"] for p in P]
+        ob = [p["total_online_gb_1p"] for p in P]
+        kb = [p["total_key_gb_1p_l128"] for p in P]
+        tm = [p["total_time_s"] for p in P]
+        mae = [p.get("mae") for p in P]
+        rows_ = [
+            (
+                "Rounds / Online 1P (GB)",
+                bold_best(rds, [f"{r:,} / {b:.3f}" for r, b in zip(rds, ob)]),
+            ),
+            (
+                r"Key 1P (GB, $\lambda{=}128$)",
+                bold_best(kb, [f"{v:.2f}" for v in kb]),
+            ),
+            ("Time", bold_best(tm, [f"${v:.1f}\\,\\text{{s}}$" for v in tm])),
+        ]
         if all(m is not None for m in mae):
-            rows_.append(("Block MAE", bold_best(mae, [f"${v:.4f}$" for v in mae])))
+            rows_.append(
+                ("Block MAE", bold_best(mae, [f"${v:.4f}$" for v in mae]))
+            )
         lines += r3(label, rows_)
         if mod == "bert_base":
             for k, p in zip(keys, P):
                 K = k.replace("_", " ").title().replace(" ", "")
-                macro(f"BertBase{K}Rounds", f"{p['total_rounds']:,}"); macro(f"BertBase{K}OnlineGB", f"{p['total_online_gb_1p']:.2f}")
-                macro(f"BertBase{K}KeyGB", f"{p['total_key_gb_1p_l128']:.1f}"); macro(f"BertBase{K}TimeS", f"{p['total_time_s']:.1f}")
-                if d_online and k in d_online and "bert_base" in d_online[k].get("models", {}):
-                    macro(f"BertBase{K}OnlineTimeS", f"{d_online[k]['models']['bert_base']['total_time_s']:.1f}")
+                macro(f"BertBase{K}Rounds", f"{p['total_rounds']:,}")
+                macro(f"BertBase{K}OnlineGB", f"{p['total_online_gb_1p']:.2f}")
+                macro(f"BertBase{K}KeyGB", f"{p['total_key_gb_1p_l128']:.1f}")
+                macro(f"BertBase{K}TimeS", f"{p['total_time_s']:.1f}")
+                if (
+                    d_online
+                    and k in d_online
+                    and "bert_base" in d_online[k].get("models", {})
+                ):
+                    macro(
+                        f"BertBase{K}OnlineTimeS",
+                        f"{d_online[k]['models']['bert_base']['total_time_s']:.1f}",
+                    )
                 if p.get("mae") is not None:
                     macro(f"BertBase{K}MAE", f"{p['mae']:.4f}")
-            if d_online and all("bert_base" in d_online.get(k, {}).get("models", {}) for k in ("default", "sigma_ext")):
+            if d_online and all(
+                "bert_base" in d_online.get(k, {}).get("models", {})
+                for k in ("default", "sigma_ext")
+            ):
                 ao = d_online["default"]["models"]["bert_base"]["total_time_s"]
-                bo = d_online["sigma_ext"]["models"]["bert_base"]["total_time_s"]
+                bo = d_online["sigma_ext"]["models"]["bert_base"][
+                    "total_time_s"
+                ]
                 macro("DefaultVsSigmaExtOnlineTimeX", f"{bo / ao:.1f}")
     lines = lines[:-1]
-    header = (r"\textbf{Benchmark} & \textbf{Metric} & " + " & ".join(f"\\textbf{{{c[1]}}}" for c in cols) + r" \\" + "\n"
-              + " & & " + " & ".join(f"({c[2]})" for c in cols) + r" \\" + "\n" + r"\midrule" + "\n")
-    write(os.path.join(TABLES, "fss_keysize.tex"), tabular("@{}ll" + "c" * len(cols) + "@{}", header + "\n".join(lines) + "\n"))
+    header = (
+        r"\textbf{Benchmark} & \textbf{Metric} & "
+        + " & ".join(f"\\textbf{{{c[1]}}}" for c in cols)
+        + r" \\"
+        + "\n"
+        + " & & "
+        + " & ".join(f"({c[2]})" for c in cols)
+        + r" \\"
+        + "\n"
+        + r"\midrule"
+        + "\n"
+    )
+    write(
+        os.path.join(TABLES, "fss_keysize.tex"),
+        tabular(
+            "@{}ll" + "c" * len(cols) + "@{}", header + "\n".join(lines) + "\n"
+        ),
+    )
+
     # derived macros (default vs sigma, etc.)
     def _bb(*ks):
         return all("bert_base" in d.get(k, {}).get("models", {}) for k in ks)
 
     if _bb("default", "sigma"):
-        a, b = d["default"]["models"]["bert_base"], d["sigma"]["models"]["bert_base"]
-        macro("DefaultVsSigmaRoundsPct", f"{100 * (1 - a['total_rounds'] / b['total_rounds']):.0f}")
-        macro("DefaultVsSigmaOnlinePct", f"{100 * (1 - a['total_online_gb_1p'] / b['total_online_gb_1p']):.0f}")
-        macro("DefaultVsSigmaKeyPct", f"{100 * (1 - a['total_key_gb_1p_l128'] / b['total_key_gb_1p_l128']):.0f}")
-        macro("DefaultVsSigmaTimeX", f"{b['total_time_s'] / a['total_time_s']:.1f}")
+        a, b = (
+            d["default"]["models"]["bert_base"],
+            d["sigma"]["models"]["bert_base"],
+        )
+        macro(
+            "DefaultVsSigmaRoundsPct",
+            f"{100 * (1 - a['total_rounds'] / b['total_rounds']):.0f}",
+        )
+        macro(
+            "DefaultVsSigmaOnlinePct",
+            f"{100 * (1 - a['total_online_gb_1p'] / b['total_online_gb_1p']):.0f}",
+        )
+        macro(
+            "DefaultVsSigmaKeyPct",
+            f"{100 * (1 - a['total_key_gb_1p_l128'] / b['total_key_gb_1p_l128']):.0f}",
+        )
+        macro(
+            "DefaultVsSigmaTimeX",
+            f"{b['total_time_s'] / a['total_time_s']:.1f}",
+        )
         if a.get("mae") and b.get("mae"):
             macro("DefaultVsSigmaMaeX", f"{b['mae'] / a['mae']:.1f}")
     if _bb("default", "sigma_ext"):
         # Against SIGMA with the same range-extended LayerNorm: equal accuracy and equal robustness
         # (SIGMA's published LayerNorm table fails on real checkpoints; benchmarks/real_weights.py).
-        a, b = d["default"]["models"]["bert_base"], d["sigma_ext"]["models"]["bert_base"]
-        cl = {"Rounds": 100 * (1 - a["total_rounds"] / b["total_rounds"]),
-              "Online": 100 * (1 - a["total_online_gb_1p"] / b["total_online_gb_1p"]),
-              "Key": 100 * (1 - a["total_key_gb_1p_l128"] / b["total_key_gb_1p_l128"])}
+        a, b = (
+            d["default"]["models"]["bert_base"],
+            d["sigma_ext"]["models"]["bert_base"],
+        )
+        cl = {
+            "Rounds": 100 * (1 - a["total_rounds"] / b["total_rounds"]),
+            "Online": 100
+            * (1 - a["total_online_gb_1p"] / b["total_online_gb_1p"]),
+            "Key": 100
+            * (1 - a["total_key_gb_1p_l128"] / b["total_key_gb_1p_l128"]),
+        }
         for k, v in cl.items():
             macro(f"DefaultVsSigmaExt{k}Pct", f"{v:.0f}")
-        macro("DefaultVsSigmaExtTimeX", f"{b['total_time_s'] / a['total_time_s']:.1f}")
-        CLAIMS["default_vs_sigma_ext"] = (cl, b["total_time_s"] / a["total_time_s"], a["mae"], b["mae"],
-                                          d["sigma"]["models"]["bert_base"]["mae"] if _bb("sigma") else None)
+        macro(
+            "DefaultVsSigmaExtTimeX",
+            f"{b['total_time_s'] / a['total_time_s']:.1f}",
+        )
+        CLAIMS["default_vs_sigma_ext"] = (
+            cl,
+            b["total_time_s"] / a["total_time_s"],
+            a["mae"],
+            b["mae"],
+            d["sigma"]["models"]["bert_base"]["mae"] if _bb("sigma") else None,
+        )
     if "gelu" in d.get("sigma", {}).get("primitives", {}):
         g = d["sigma"]["primitives"]["gelu"]["key_bytes_per_elem_l128"]
-        macro("SigmaGeluKeyBytes", f"{g:,.0f}"); macro("SigmaGeluKeyMatchPct", f"{100 * abs(g / 1430 - 1):.0f}")
+        macro("SigmaGeluKeyBytes", f"{g:,.0f}")
+        macro("SigmaGeluKeyMatchPct", f"{100 * abs(g / 1430 - 1):.0f}")
     bert_presets = [
         ("default", "PriX default"),
         ("wave_det", "Wave (det)"),
@@ -527,36 +891,78 @@ def fss_tables(d, d_online=None):
             t4_t_str = f"{t4_t:.3f}"
             macro(f"TFourBertBase{K}BlockOnlineTimeS", f"{t4_t:.3f}")
         gpu_t_str = "--"
-        if gpu_on and k in gpu_on and "bert_base" in gpu_on[k].get("models", {}):
+        if (
+            gpu_on
+            and k in gpu_on
+            and "bert_base" in gpu_on[k].get("models", {})
+        ):
             gpu_t = gpu_on[k]["models"]["bert_base"]["block_time_s"]
             gpu_t_str = f"{gpu_t:.3f}"
             macro(f"GpuBertBase{K}BlockOnlineTimeS", f"{gpu_t:.3f}")
-        tex_rows.append(f"{lab} & {rds} & {on_mb:.1f} & {key_gb:.2f} & {cpu_t:.2f} & {t4_t_str} & {gpu_t_str} & {mae:.5f} \\\\")
+        tex_rows.append(
+            f"{lab} & {rds} & {on_mb:.1f} & {key_gb:.2f} & {cpu_t:.2f} & {t4_t_str} & {gpu_t_str} & {mae:.5f} \\\\"
+        )
     fss_header = (
         "\\textbf{Preset} & \\textbf{Rounds} & \\textbf{Online MB} & \\textbf{Key GB} & \\textbf{CPU Time (s)} & \\textbf{T4 Online (s)} & \\textbf{A100 Online (s)} & \\textbf{Block MAE} \\\\\n"
         "\\midrule\n"
     )
-    write(os.path.join(TABLES, "fss_bert_base.tex"), tabular("lrrrrrrr", fss_header + "\n".join(tex_rows) + "\n"))
+    write(
+        os.path.join(TABLES, "fss_bert_base.tex"),
+        tabular("lrrrrrrr", fss_header + "\n".join(tex_rows) + "\n"),
+    )
     # docs/benchmarks.md block
-    desc = {"default": "first-order spline FSS tables + SIGMA Truncate-Reduce + `[EGK+20]`", "wave_det": "2-round Wave (Grotto DPF + DCF)",
-            "wave_sigma_tr": "Wave tables, SIGMA Truncate-Reduce indexing (3 rounds)", "wave_prob": "Wave tables, probabilistic indexing",
-            "sigma": "SIGMA 0th-order Haar FSS LUTs", "sigma_ext": "SIGMA with the default preset's LayerNorm domain",
-            "curl": "Curl wavelet LUTs (one-hot) + `[EGK+20]`", "shaft": "SHAFT Fourier activations + ODE Softmax"}
-    cfgname = {"default": "`default`", "wave_det": "`wave`", "wave_sigma_tr": "`wave`, `lut_indexing=\"sigma\"`", "wave_prob": "`wave`, `lut_indexing=\"wave_prob\"`",
-               "sigma": "`sigma_ext`", "sigma_ext": "`sigma_ext` + wide `inv_sqrt`", "curl": "`curl_ext`", "shaft": "`shaft`"}
+    desc = {
+        "default": "first-order spline FSS tables + SIGMA Truncate-Reduce + `[EGK+20]`",
+        "wave_det": "2-round Wave (Grotto DPF + DCF)",
+        "wave_sigma_tr": "Wave tables, SIGMA Truncate-Reduce indexing (3 rounds)",
+        "wave_prob": "Wave tables, probabilistic indexing",
+        "sigma": "SIGMA 0th-order Haar FSS LUTs",
+        "sigma_ext": "SIGMA with the default preset's LayerNorm domain",
+        "curl": "Curl wavelet LUTs (one-hot) + `[EGK+20]`",
+        "shaft": "SHAFT Fourier activations + ODE Softmax",
+    }
+    cfgname = {
+        "default": "`default`",
+        "wave_det": "`wave`",
+        "wave_sigma_tr": '`wave`, `lut_indexing="sigma"`',
+        "wave_prob": '`wave`, `lut_indexing="wave_prob"`',
+        "sigma": "`sigma_ext`",
+        "sigma_ext": "`sigma_ext` + wide `inv_sqrt`",
+        "curl": "`curl_ext`",
+        "shaft": "`shaft`",
+    }
     P = {k: d[k]["models"].get("bert_base") for k in keys}
     P = {k: p for k, p in P.items() if p}
     if not P:
         return None
-    best = {m: (min if m != "x" else max)(p[m] for p in P.values()) for m in ("total_rounds", "total_online_gb_1p", "total_key_gb_1p_l128", "total_time_s", "mae")}
+    best = {
+        m: (min if m != "x" else max)(p[m] for p in P.values())
+        for m in (
+            "total_rounds",
+            "total_online_gb_1p",
+            "total_key_gb_1p_l128",
+            "total_time_s",
+            "mae",
+        )
+    }
+
     def c(k, m, fmt):
-        v = P[k][m]; t = fmt.format(v)
+        v = P[k][m]
+        t = fmt.format(v)
         return f"**{t}**" if v == best[m] else t
-    md = ["| `mode` | Nonlinearities | Rounds | Online | Key (λ=128) | CPU time | Block MAE |", "|---|---|---:|---:|---:|---:|---:|"]
+
+    md = [
+        "| `mode` | Nonlinearities | Rounds | Online | Key (λ=128) | CPU time | Block MAE |",
+        "|---|---|---:|---:|---:|---:|---:|",
+    ]
     for k in keys:
         if k in P:
-            md.append(f"| {cfgname[k]} | {desc[k]} | {c(k,'total_rounds','{:,}')} | {c(k,'total_online_gb_1p','{:.2f} GB')} | {c(k,'total_key_gb_1p_l128','{:.1f} GB')} | {c(k,'total_time_s','{:.1f} s')} | {c(k,'mae','{:.4f}')} |")
-    md.append("| `crypten` / `poly` / `fission` | CrypTen Newton/limit · PUMA polynomials · hybrid evaluator | see [benchmarks](docs/benchmarks.md) | | | | |")
+            md.append(
+                f"| {cfgname[k]} | {desc[k]} | {c(k, 'total_rounds', '{:,}')} | {c(k, 'total_online_gb_1p', '{:.2f} GB')} | {c(k, 'total_key_gb_1p_l128', '{:.1f} GB')} | {c(k, 'total_time_s', '{:.1f} s')} | {c(k, 'mae', '{:.4f}')} |"
+            )
+    md.append(
+        "| `crypten` / `poly` / `fission` | CrypTen Newton/limit · PUMA polynomials · hybrid evaluator | see [benchmarks](docs/benchmarks.md) | | | | |"
+    )
     return "\n".join(md)
 
 
@@ -568,53 +974,158 @@ def ablation_table(d):
     prov_row("tab:wave_trunc_ablation", "benchmark_fss_modes.py --ablation", d)
     keys = [c[0] for c in ABL_COLS if c[0] in d]
     lines = []
-    for sub, label in [("gelu_128x3072", r"$\operatorname{GeLU}$ $(1, 128, 3072)$"), ("softmax_12x128x128", r"$\operatorname{Softmax}$ $(1, 12, 128, 128)$"),
-                       ("layernorm_128x768", r"$\operatorname{LayerNorm}$ $(1, 128, 768)$")]:
+    for sub, label in [
+        ("gelu_128x3072", r"$\operatorname{GeLU}$ $(1, 128, 3072)$"),
+        ("softmax_12x128x128", r"$\operatorname{Softmax}$ $(1, 12, 128, 128)$"),
+        ("layernorm_128x768", r"$\operatorname{LayerNorm}$ $(1, 128, 768)$"),
+    ]:
         P = [d[k]["sublayers"].get(sub) for k in keys]
         if any(p is None for p in P):
             continue
-        rds = [p["rounds"] for p in P]; mb = [2 * p["online_bytes_1p"] / 1e6 for p in P]
-        tm = [p["time_s"] for p in P]; mae = [p["mae"] for p in P]; mx = [p["max_err"] for p in P]
+        rds = [p["rounds"] for p in P]
+        mb = [2 * p["online_bytes_1p"] / 1e6 for p in P]
+        tm = [p["time_s"] for p in P]
+        mae = [p["mae"] for p in P]
+        mx = [p["max_err"] for p in P]
         lines.append(f"\\multirow{{2}}{{*}}{{{label}}}")
-        lines.append(" & Rounds / 2P Comm & " + " & ".join(bold_best(rds, [f"{r} rds / ${b:.2f}\\,\\text{{MB}}$" for r, b in zip(rds, mb)])) + r" \\")
-        lines.append(" & Time / MAE / Max & " + " & ".join(f"${t:.3f}\\,\\text{{s}}$ / ${texsci(a)}$ / ${texsci(b)}$" for t, a, b in zip(tm, mae, mx)) + r" \\")
+        lines.append(
+            " & Rounds / 2P Comm & "
+            + " & ".join(
+                bold_best(
+                    rds,
+                    [
+                        f"{r} rds / ${b:.2f}\\,\\text{{MB}}$"
+                        for r, b in zip(rds, mb)
+                    ],
+                )
+            )
+            + r" \\"
+        )
+        lines.append(
+            " & Time / MAE / Max & "
+            + " & ".join(
+                f"${t:.3f}\\,\\text{{s}}$ / ${texsci(a)}$ / ${texsci(b)}$"
+                for t, a, b in zip(tm, mae, mx)
+            )
+            + r" \\"
+        )
         lines.append(r"\midrule")
-    for mod, label in [("bert_base", r"\texttt{BERT-base} (12L, $L=128$)"), ("bert_large", r"\texttt{BERT-large} (24L, $L=128$)"), ("gpt2_64", r"\texttt{GPT-2} (12L, $L=64$)")]:
+    for mod, label in [
+        ("bert_base", r"\texttt{BERT-base} (12L, $L=128$)"),
+        ("bert_large", r"\texttt{BERT-large} (24L, $L=128$)"),
+        ("gpt2_64", r"\texttt{GPT-2} (12L, $L=64$)"),
+    ]:
         P = [d[k]["models"].get(mod) for k in keys]
         if any(p is None for p in P):
             continue
-        rds = [p["total_rounds"] for p in P]; gb = [p["total_online_gb_2p"] for p in P]
-        tm = [p["total_time_s"] for p in P]; mae = [p["mae"] for p in P]; mx = [p["max_err"] for p in P]
+        rds = [p["total_rounds"] for p in P]
+        gb = [p["total_online_gb_2p"] for p in P]
+        tm = [p["total_time_s"] for p in P]
+        mae = [p["mae"] for p in P]
+        mx = [p["max_err"] for p in P]
         lines.append(f"\\multirow{{3}}{{*}}{{{label}}}")
-        lines.append(" & Rounds / 2P Comm & " + " & ".join(bold_best(rds, [f"{r:,} rds / ${b:.3f}\\,\\text{{GB}}$" for r, b in zip(rds, gb)])) + r" \\")
-        lines.append(" & Total Time & " + " & ".join(bold_best(tm, [f"${v:.2f}\\,\\text{{s}}$" for v in tm])) + r" \\")
-        lines.append(" & Block MAE / Max & " + " & ".join(bold_best(mae, [f"${a:.4f}$ / ${b:.4f}$" for a, b in zip(mae, mx)])) + r" \\")
+        lines.append(
+            " & Rounds / 2P Comm & "
+            + " & ".join(
+                bold_best(
+                    rds,
+                    [
+                        f"{r:,} rds / ${b:.3f}\\,\\text{{GB}}$"
+                        for r, b in zip(rds, gb)
+                    ],
+                )
+            )
+            + r" \\"
+        )
+        lines.append(
+            " & Total Time & "
+            + " & ".join(
+                bold_best(tm, [f"${v:.2f}\\,\\text{{s}}$" for v in tm])
+            )
+            + r" \\"
+        )
+        lines.append(
+            " & Block MAE / Max & "
+            + " & ".join(
+                bold_best(
+                    mae, [f"${a:.4f}$ / ${b:.4f}$" for a, b in zip(mae, mx)]
+                )
+            )
+            + r" \\"
+        )
         lines.append(r"\midrule")
     if not lines:
         return
     lines = lines[:-1]
     cols = [c for c in ABL_COLS if c[0] in d]
-    header = (r"\textbf{Benchmark} & \textbf{Metric} & " + " & ".join(f"\\textbf{{{c[1]}}}" for c in cols) + r" \\" + "\n"
-              + " & & " + " & ".join(f"({c[2]})" for c in cols) + r" \\" + "\n" + r"\midrule" + "\n")
-    write(os.path.join(TABLES, "fss_trunc_ablation.tex"), tabular("@{}ll" + "c" * len(cols) + "@{}", header + "\n".join(lines) + "\n"))
-
+    header = (
+        r"\textbf{Benchmark} & \textbf{Metric} & "
+        + " & ".join(f"\\textbf{{{c[1]}}}" for c in cols)
+        + r" \\"
+        + "\n"
+        + " & & "
+        + " & ".join(f"({c[2]})" for c in cols)
+        + r" \\"
+        + "\n"
+        + r"\midrule"
+        + "\n"
+    )
+    write(
+        os.path.join(TABLES, "fss_trunc_ablation.tex"),
+        tabular(
+            "@{}ll" + "c" * len(cols) + "@{}", header + "\n".join(lines) + "\n"
+        ),
+    )
 
 
 # ----------------------------------------------------------------------------- markdown (docs/benchmarks.md)
-MD_MODE_TITLES = {"crypten": "CrypTen approx.", "poly": "Piecewise poly", "shaft": "SHAFT (Fourier + ODE)", "curl": "Curl LUTs", "fission": "Fission"}
+MD_MODE_TITLES = {
+    "crypten": "CrypTen approx.",
+    "poly": "Piecewise poly",
+    "shaft": "SHAFT (Fourier + ODE)",
+    "curl": "Curl LUTs",
+    "fission": "Fission",
+}
 
 
 def md_crypten(d):
     """(llm latency table, llm speedup table, primitives table) in Markdown for one CrypTen-comparison JSON."""
     if d is None or "crypten" not in d or "prix" not in d:
         return None
-    hdr = "| Model | " + " | ".join(f"CrypTen · {MD_MODE_TITLES[m]} | PriX · {MD_MODE_TITLES[m]}" for m in MODES5) + " |"
+    hdr = (
+        "| Model | "
+        + " | ".join(
+            f"CrypTen · {MD_MODE_TITLES[m]} | PriX · {MD_MODE_TITLES[m]}"
+            for m in MODES5
+        )
+        + " |"
+    )
     lat = [hdr, "|---|" + "---:|" * (2 * len(MODES5))]
-    spd = ["| Model | " + " | ".join(MD_MODE_TITLES[m] for m in MODES5) + " |", "|---|" + "---:|" * len(MODES5)]
+    spd = [
+        "| Model | " + " | ".join(MD_MODE_TITLES[m] for m in MODES5) + " |",
+        "|---|" + "---:|" * len(MODES5),
+    ]
     for key, _ in LLM_ROWS:
-        lat.append(f"| {key} | " + " | ".join(f"{d['crypten'][m]['llm'][key]:.2f} | {d['prix'][m]['llm'][key]:.2f}" for m in MODES5) + " |")
-        spd.append(f"| {key} | " + " | ".join(f"**{d['crypten'][m]['llm'][key] / d['prix'][m]['llm'][key]:.2f}x**" for m in MODES5) + " |")
-    ops = ["| Benchmark | " + " | ".join(MD_MODE_TITLES[m] for m in MODES5) + " |", "|---|" + "---:|" * len(MODES5)]
+        lat.append(
+            f"| {key} | "
+            + " | ".join(
+                f"{d['crypten'][m]['llm'][key]:.2f} | {d['prix'][m]['llm'][key]:.2f}"
+                for m in MODES5
+            )
+            + " |"
+        )
+        spd.append(
+            f"| {key} | "
+            + " | ".join(
+                f"**{d['crypten'][m]['llm'][key] / d['prix'][m]['llm'][key]:.2f}x**"
+                for m in MODES5
+            )
+            + " |"
+        )
+    ops = [
+        "| Benchmark | " + " | ".join(MD_MODE_TITLES[m] for m in MODES5) + " |",
+        "|---|" + "---:|" * len(MODES5),
+    ]
     for key, _ in OP_ROWS:
         cells = []
         for m in MODES5:
@@ -629,17 +1140,27 @@ def dealer_tables(d):
     if not d:
         return None
     env = d.get("_env", {})
-    if not guard("docs:dealer", [(k, (v.get("secure") or {}).get("_env") or env) for k, v in d.items()
-                                 if not k.startswith("_") and isinstance(v, dict)]):
+    if not guard(
+        "docs:dealer",
+        [
+            (k, (v.get("secure") or {}).get("_env") or env)
+            for k, v in d.items()
+            if not k.startswith("_") and isinstance(v, dict)
+        ],
+    ):
         return None
-    rows = ["| Mode · block | Dealer gen. | Shipped / party | Seed-compressed (λ=128) | Setup / model | Receive | Prepare | Online | Rounds |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    rows = [
+        "| Mode · block | Dealer gen. | Shipped / party | Seed-compressed (λ=128) | Setup / model | Receive | Prepare | Online | Rounds |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
     for key, v in d.items():
         if key.startswith("_") or "secure" not in v:
             continue
         r = v["secure"]
-        rows.append(f"| {key.replace('/', ' · ')} | {r['gen_s']:.2f} s | {r['bundle_mb_1p']:.0f} MB | {r['key_mb_1p_l128']:.0f} MB | "
-                    f"{r['setup_mb_1p']:.0f} MB | {r['recv_s']:.2f} s | {r['prepare_s']:.2f} s | {r['online_s']:.2f} s | {r['rounds']} |")
+        rows.append(
+            f"| {key.replace('/', ' · ')} | {r['gen_s']:.2f} s | {r['bundle_mb_1p']:.0f} MB | {r['key_mb_1p_l128']:.0f} MB | "
+            f"{r['setup_mb_1p']:.0f} MB | {r['recv_s']:.2f} s | {r['prepare_s']:.2f} s | {r['online_s']:.2f} s | {r['rounds']} |"
+        )
     tex_rows = []
     for key, v in d.items():
         if key.startswith("_") or "secure" not in v:
@@ -648,99 +1169,248 @@ def dealer_tables(d):
         parts = key.split("/")
         mode_label = parts[0]
         block_label = parts[1].replace("_", "\\_") if len(parts) > 1 else ""
-        tex_rows.append(f"{mode_label} & {block_label} & {r['gen_s']:.2f} & {r['bundle_mb_1p']:.0f} & {r['setup_mb_1p']:.0f} & {r['recv_s']:.2f} & {r['online_s']:.2f} & {int(r['rounds'])} \\\\")
-    tex_body = ("\\textbf{Preset} & \\textbf{Block} & \\textbf{Dealer Gen. (s)} & \\textbf{Shipped (MB)} & \\textbf{Setup (MB)} & \\textbf{Receive (s)} & \\textbf{Online (s)} & \\textbf{Rounds} \\\\\n\\midrule\n" + "\n".join(tex_rows))
+        tex_rows.append(
+            f"{mode_label} & {block_label} & {r['gen_s']:.2f} & {r['bundle_mb_1p']:.0f} & {r['setup_mb_1p']:.0f} & {r['recv_s']:.2f} & {r['online_s']:.2f} & {int(r['rounds'])} \\\\"
+        )
+    tex_body = (
+        "\\textbf{Preset} & \\textbf{Block} & \\textbf{Dealer Gen. (s)} & \\textbf{Shipped (MB)} & \\textbf{Setup (MB)} & \\textbf{Receive (s)} & \\textbf{Online (s)} & \\textbf{Rounds} \\\\\n\\midrule\n"
+        + "\n".join(tex_rows)
+    )
     write(os.path.join(TABLES, "dealer.tex"), tabular("llrrrrrr", tex_body))
-    host_display = env.get('host', 'linux-workstation')
-    if any(sub in host_display.lower() for sub in ("google", "corp", "internal")):
+    host_display = env.get("host", "linux-workstation")
+    if any(
+        sub in host_display.lower() for sub in ("google", "corp", "internal")
+    ):
         host_display = "linux-workstation"
-    notes = [f"2 parties, one block per inference, CPU (`{host_display}`), cryptographic PRNGs (SipHash-2-4, ChaCha12), "
-             f"medians of {env.get('n')} inferences, commit `{env.get('git_commit')}`. Receive and online times are on loopback."]
+    notes = [
+        f"2 parties, one block per inference, CPU (`{host_display}`), cryptographic PRNGs (SipHash-2-4, ChaCha12), "
+        f"medians of {env.get('n')} inferences, commit `{env.get('git_commit')}`. Receive and online times are on loopback."
+    ]
     for key, v in d.items():
         if key.startswith("_"):
             continue
         if "fast" in v:
-            notes.append(f"- {key}: with SplitMix64 (not secure) generation takes {v['fast']['gen_s']:.2f} s instead of {v['secure']['gen_s']:.2f} s.")
+            notes.append(
+                f"- {key}: with SplitMix64 (not secure) generation takes {v['fast']['gen_s']:.2f} s instead of {v['secure']['gen_s']:.2f} s."
+            )
         for net in ("lan", "wan"):
             if f"secure_{net}" in v:
                 r = v[f"secure_{net}"]
-                notes.append(f"- {key} over emulated {net.upper()}: receiving one bundle takes {r['recv_s']:.1f} s, the online phase {r['online_s']:.1f} s.")
-    PROVENANCE.append(("docs/dealer.md costs", "benchmark_dealer.py", "results/dealer_cpu.json", env.get("git_commit"), env.get("timestamp")))
+                notes.append(
+                    f"- {key} over emulated {net.upper()}: receiving one bundle takes {r['recv_s']:.1f} s, the online phase {r['online_s']:.1f} s."
+                )
+    PROVENANCE.append(
+        (
+            "docs/dealer.md costs",
+            "benchmark_dealer.py",
+            "results/dealer_cpu.json",
+            env.get("git_commit"),
+            env.get("timestamp"),
+        )
+    )
     return "\n".join(rows) + "\n\n" + "\n".join(notes)
 
 
 def md_fss_sublayers(d):
     cols = [c for c in FSS_COLS if c[0] in d]
-    hdr = "| Benchmark | Metric | " + " | ".join(f"**{c[1]}**" for c in cols) + " |"
+    hdr = (
+        "| Benchmark | Metric | "
+        + " | ".join(f"**{c[1]}**" for c in cols)
+        + " |"
+    )
     out = [hdr, "|---|---|" + "---:|" * len(cols)]
-    for sub, label in [("gelu_128x3072", "GeLU `(1,128,3072)`"), ("softmax_12x128x128", "Softmax `(1,12,128,128)`"), ("layernorm_128x768", "LayerNorm `(1,128,768)`")]:
+    for sub, label in [
+        ("gelu_128x3072", "GeLU `(1,128,3072)`"),
+        ("softmax_12x128x128", "Softmax `(1,12,128,128)`"),
+        ("layernorm_128x768", "LayerNorm `(1,128,768)`"),
+    ]:
         P = [d[c[0]]["sublayers"][sub] for c in cols]
-        out.append(f"| **{label}** | rounds / online 1P | " + " | ".join(f"{p['rounds']} / {p['online_bytes_1p'] / 1e6:.1f} MB" for p in P) + " |")
-        out.append("| | key 1P (λ=128) / time / MAE | " + " | ".join(f"{p['key_bytes_1p_l128'] / 1e6:.0f} MB / {p['time_s']:.2f} s / {p['mae']:.1e}" for p in P) + " |")
-    for mod, label in [("bert_base", "`BERT-base` (12L, L=128)"), ("bert_large", "`BERT-large` (24L, L=128)"), ("gpt2_64", "`GPT-2` (12L, L=64)"), ("gpt2_128", "`GPT-2` (12L, L=128)")]:
+        out.append(
+            f"| **{label}** | rounds / online 1P | "
+            + " | ".join(
+                f"{p['rounds']} / {p['online_bytes_1p'] / 1e6:.1f} MB"
+                for p in P
+            )
+            + " |"
+        )
+        out.append(
+            "| | key 1P (λ=128) / time / MAE | "
+            + " | ".join(
+                f"{p['key_bytes_1p_l128'] / 1e6:.0f} MB / {p['time_s']:.2f} s / {p['mae']:.1e}"
+                for p in P
+            )
+            + " |"
+        )
+    for mod, label in [
+        ("bert_base", "`BERT-base` (12L, L=128)"),
+        ("bert_large", "`BERT-large` (24L, L=128)"),
+        ("gpt2_64", "`GPT-2` (12L, L=64)"),
+        ("gpt2_128", "`GPT-2` (12L, L=128)"),
+    ]:
         P = [d[c[0]]["models"].get(mod) for c in cols]
         if any(p is None for p in P):
             continue
-        out.append(f"| **{label}** | rounds / online 1P | " + " | ".join(f"{p['total_rounds']:,} / {p['total_online_gb_1p']:.3f} GB" for p in P) + " |")
-        out.append("| | key 1P (λ=128) / time / block MAE | " + " | ".join(f"{p['total_key_gb_1p_l128']:.2f} GB / {p['total_time_s']:.1f} s / {p['mae']:.4f}" for p in P) + " |")
+        out.append(
+            f"| **{label}** | rounds / online 1P | "
+            + " | ".join(
+                f"{p['total_rounds']:,} / {p['total_online_gb_1p']:.3f} GB"
+                for p in P
+            )
+            + " |"
+        )
+        out.append(
+            "| | key 1P (λ=128) / time / block MAE | "
+            + " | ".join(
+                f"{p['total_key_gb_1p_l128']:.2f} GB / {p['total_time_s']:.1f} s / {p['mae']:.4f}"
+                for p in P
+            )
+            + " |"
+        )
     return "\n".join(out)
 
 
-def md_fss_gpu(gpu, cpu, gpu_online=None, cpu_online=None, t4=None, t4_online=None):
+def md_fss_gpu(
+    gpu, cpu, gpu_online=None, cpu_online=None, t4=None, t4_online=None
+):
     """CPU vs GPU block time per FSS variant (same protocols; rounds/bytes/MAE are device-independent)."""
-    src_gpu = gpu if gpu is not None else (gpu_online if gpu_online is not None else (t4 if t4 is not None else t4_online))
+    src_gpu = (
+        gpu
+        if gpu is not None
+        else (
+            gpu_online
+            if gpu_online is not None
+            else (t4 if t4 is not None else t4_online)
+        )
+    )
     if src_gpu is None:
         return None
     keys = [c for c in FSS_COLS if c[0] in src_gpu and c[0] in (cpu or {})]
     env = env_of(src_gpu)
     gpu_name = env.get("gpu") or "GPU"
     t4_env = env_of(t4 or t4_online)
-    t4_line = f" T4 session: `{t4_env.get('gpu')}` (commit `{t4_env.get('git_commit')}`)." if t4_env else ""
-    out = [f"GPU session: `{gpu_name}` (Google Colab), JAX `{env.get('jax')}`, commit `{env.get('git_commit')}`, {env.get('repeats')} repeats, both parties on one GPU.{t4_line} CPU column: the session of §2.1/§2.2.", "",
-           "| Model | Metric | " + " | ".join(f"**{c[1]}**" for c in keys) + " |", "|---|---|" + "---:|" * len(keys)]
-    for mod, label in [("bert_base", "`BERT-base` (12L)"), ("bert_large", "`BERT-large` (24L)"), ("gpt2_64", "`GPT-2` (12L, L=64)")]:
+    t4_line = (
+        f" T4 session: `{t4_env.get('gpu')}` (commit `{t4_env.get('git_commit')}`)."
+        if t4_env
+        else ""
+    )
+    out = [
+        f"GPU session: `{gpu_name}` (Google Colab), JAX `{env.get('jax')}`, commit `{env.get('git_commit')}`, {env.get('repeats')} repeats, both parties on one GPU.{t4_line} CPU column: the session of §2.1/§2.2.",
+        "",
+        "| Model | Metric | " + " | ".join(f"**{c[1]}**" for c in keys) + " |",
+        "|---|---|" + "---:|" * len(keys),
+    ]
+    for mod, label in [
+        ("bert_base", "`BERT-base` (12L)"),
+        ("bert_large", "`BERT-large` (24L)"),
+        ("gpt2_64", "`GPT-2` (12L, L=64)"),
+    ]:
         C = [cpu[c[0]]["models"].get(mod) for c in keys] if cpu else []
         if not C or any(p is None for p in C):
             continue
-        out.append(f"| **{label}** | time, CPU (AMD EPYC 7B12, 24 vCPU) | " + " | ".join(f"{p['total_time_s']:.1f} s" for p in C) + " |")
-        if cpu_online and all(c[0] in cpu_online and mod in cpu_online[c[0]]["models"] for c in keys):
+        out.append(
+            f"| **{label}** | time, CPU (AMD EPYC 7B12, 24 vCPU) | "
+            + " | ".join(f"{p['total_time_s']:.1f} s" for p in C)
+            + " |"
+        )
+        if cpu_online and all(
+            c[0] in cpu_online and mod in cpu_online[c[0]]["models"]
+            for c in keys
+        ):
             CO = [cpu_online[c[0]]["models"][mod] for c in keys]
-            out.append("| | online time, CPU | " + " | ".join(f"{p['total_time_s']:.1f} s" for p in CO) + " |")
+            out.append(
+                "| | online time, CPU | "
+                + " | ".join(f"{p['total_time_s']:.1f} s" for p in CO)
+                + " |"
+            )
         if t4 and all(c[0] in t4 and mod in t4[c[0]]["models"] for c in keys):
             GT4 = [t4[c[0]]["models"][mod] for c in keys]
-            out.append("| | time, GPU (Tesla T4) | " + " | ".join(f"{p['total_time_s']:.1f} s" for p in GT4) + " |")
-        if t4_online and all(c[0] in t4_online and mod in t4_online[c[0]]["models"] for c in keys):
+            out.append(
+                "| | time, GPU (Tesla T4) | "
+                + " | ".join(f"{p['total_time_s']:.1f} s" for p in GT4)
+                + " |"
+            )
+        if t4_online and all(
+            c[0] in t4_online and mod in t4_online[c[0]]["models"] for c in keys
+        ):
             GT4O = [t4_online[c[0]]["models"][mod] for c in keys]
-            out.append("| | online time, GPU (Tesla T4) | " + " | ".join(f"{p['total_time_s']:.1f} s" for p in GT4O) + " |")
-        if gpu and all(c[0] in gpu and mod in gpu[c[0]]["models"] for c in keys):
+            out.append(
+                "| | online time, GPU (Tesla T4) | "
+                + " | ".join(f"{p['total_time_s']:.1f} s" for p in GT4O)
+                + " |"
+            )
+        if gpu and all(
+            c[0] in gpu and mod in gpu[c[0]]["models"] for c in keys
+        ):
             G = [gpu[c[0]]["models"][mod] for c in keys]
-            out.append(f"| | time, GPU ({gpu_name}) | " + " | ".join(f"{p['total_time_s']:.1f} s" for p in G) + " |")
-        if gpu_online and all(c[0] in gpu_online and mod in gpu_online[c[0]]["models"] for c in keys):
+            out.append(
+                f"| | time, GPU ({gpu_name}) | "
+                + " | ".join(f"{p['total_time_s']:.1f} s" for p in G)
+                + " |"
+            )
+        if gpu_online and all(
+            c[0] in gpu_online and mod in gpu_online[c[0]]["models"]
+            for c in keys
+        ):
             GO = [gpu_online[c[0]]["models"][mod] for c in keys]
-            out.append(f"| | online time, GPU ({gpu_name}) | " + " | ".join(f"{p['total_time_s']:.1f} s" for p in GO) + " |")
-        out.append("| | block MAE (GPU) | " + " | ".join(f"{src_gpu[c[0]]['models'][mod]['mae']:.4f}" for c in keys) + " |")
+            out.append(
+                f"| | online time, GPU ({gpu_name}) | "
+                + " | ".join(f"{p['total_time_s']:.1f} s" for p in GO)
+                + " |"
+            )
+        out.append(
+            "| | block MAE (GPU) | "
+            + " | ".join(
+                f"{src_gpu[c[0]]['models'][mod]['mae']:.4f}" for c in keys
+            )
+            + " |"
+        )
         if mod == "bert_base":
             for c in keys:
                 K = c[0].replace("_", " ").title().replace(" ", "")
                 if t4 and c[0] in t4 and mod in t4[c[0]]["models"]:
-                    macro(f"TFourBertBase{K}TimeS", f"{t4[c[0]]['models'][mod]['total_time_s']:.1f}")
-                if t4_online and c[0] in t4_online and mod in t4_online[c[0]]["models"]:
-                    macro(f"TFourBertBase{K}OnlineTimeS", f"{t4_online[c[0]]['models'][mod]['total_time_s']:.1f}")
+                    macro(
+                        f"TFourBertBase{K}TimeS",
+                        f"{t4[c[0]]['models'][mod]['total_time_s']:.1f}",
+                    )
+                if (
+                    t4_online
+                    and c[0] in t4_online
+                    and mod in t4_online[c[0]]["models"]
+                ):
+                    macro(
+                        f"TFourBertBase{K}OnlineTimeS",
+                        f"{t4_online[c[0]]['models'][mod]['total_time_s']:.1f}",
+                    )
                 if gpu and c[0] in gpu and mod in gpu[c[0]]["models"]:
-                    macro(f"GpuBertBase{K}TimeS", f"{gpu[c[0]]['models'][mod]['total_time_s']:.1f}")
-                if gpu_online and c[0] in gpu_online and mod in gpu_online[c[0]]["models"]:
-                    macro(f"GpuBertBase{K}OnlineTimeS", f"{gpu_online[c[0]]['models'][mod]['total_time_s']:.1f}")
+                    macro(
+                        f"GpuBertBase{K}TimeS",
+                        f"{gpu[c[0]]['models'][mod]['total_time_s']:.1f}",
+                    )
+                if (
+                    gpu_online
+                    and c[0] in gpu_online
+                    and mod in gpu_online[c[0]]["models"]
+                ):
+                    macro(
+                        f"GpuBertBase{K}OnlineTimeS",
+                        f"{gpu_online[c[0]]['models'][mod]['total_time_s']:.1f}",
+                    )
     return "\n".join(out)
 
 
 def md_env(d, keys):
     env = env_of(d)
-    return " · ".join(f"{k}: `{env.get(k)}`" for k in keys if env.get(k) is not None)
+    return " · ".join(
+        f"{k}: `{env.get(k)}`" for k in keys if env.get(k) is not None
+    )
 
 
 # ----------------------------------------------------------------------------- outputs
 def write_macros():
-    lines = ["% Generated by benchmarks/make_tables.py -- do not edit by hand.", "% Every number quoted in prose comes from benchmarks/results/*.json through these macros."]
+    lines = [
+        "% Generated by benchmarks/make_tables.py -- do not edit by hand.",
+        "% Every number quoted in prose comes from benchmarks/results/*.json through these macros.",
+    ]
     for k in sorted(MACROS):
         lines.append(f"\\newcommand{{\\{k}}}{{{MACROS[k]}}}")
     write(os.path.join(TABLES, "numbers.tex"), "\n".join(lines) + "\n")
@@ -750,15 +1420,28 @@ MANUAL_PROVENANCE_HEADING = "## Per-result provenance"
 
 
 def write_provenance():
-    lines = ["# Provenance of every reported number", "", "Generated by `python benchmarks/make_tables.py`. Each table in the paper / README / docs is produced from a results file written by the listed script at the listed commit; re-run the script, then the generator, to refresh.", "",
-             "| Table(s) | Script | Results file | PriX commit (+diff) | Measured | CPU | Effective FSS PRG |", "|---|---|---|---|---|---|---|"]
+    lines = [
+        "# Provenance of every reported number",
+        "",
+        "Generated by `python benchmarks/make_tables.py`. Each table in the paper / README / docs is produced from a results file written by the listed script at the listed commit; re-run the script, then the generator, to refresh.",
+        "",
+        "| Table(s) | Script | Results file | PriX commit (+diff) | Measured | CPU | Effective FSS PRG |",
+        "|---|---|---|---|---|---|---|",
+    ]
     for row in PROVENANCE:
         t, s, f, c, ts = row[:5]
         cpu, prg = (row[5], row[6]) if len(row) > 6 else (None, None)
-        lines.append(f"| {t} | `benchmarks/{s}` | `benchmarks/{f}` | `{c or '?'}` | {ts or '?'} | {cpu or '?'} | {prg or '?'} |")
+        lines.append(
+            f"| {t} | `benchmarks/{s}` | `benchmarks/{f}` | `{c or '?'}` | {ts or '?'} | {cpu or '?'} | {prg or '?'} |"
+        )
     if REFUSED:
-        lines += ["", "## Refused tables (not regenerated)", ""] + [f"- {t}: {r}" for t, r in REFUSED]
-    lines += ["", "GPU results are produced on Google Colab with `examples/05_prix_vs_crypten_gpu.ipynb` and `examples/06_fss_modes_gpu.ipynb` and copied into `benchmarks/results/`."]
+        lines += ["", "## Refused tables (not regenerated)", ""] + [
+            f"- {t}: {r}" for t, r in REFUSED
+        ]
+    lines += [
+        "",
+        "GPU results are produced on Google Colab with `examples/05_prix_vs_crypten_gpu.ipynb` and `examples/06_fss_modes_gpu.ipynb` and copied into `benchmarks/results/`.",
+    ]
     path = os.path.join(ROOT, "docs", "provenance.md")
     # Hand-written reference sections (from "## Per-result provenance" on) are kept verbatim.
     manual = ""
@@ -770,19 +1453,36 @@ def write_provenance():
     write(path, "\n".join(lines) + "\n" + manual + ("\n" if manual else ""))
 
 
-RING_MODES = [("default", "PriX default"), ("wave", "Wave"), ("sigma_ext", "SIGMA + ext. LN"), ("curl", "Curl"),
-              ("shaft", "SHAFT"), ("poly", "Piecewise poly"), ("crypten", "CrypTen approx.")]
+RING_MODES = [
+    ("default", "PriX default"),
+    ("wave", "Wave"),
+    ("sigma_ext", "SIGMA + ext. LN"),
+    ("curl", "Curl"),
+    ("shaft", "SHAFT"),
+    ("poly", "Piecewise poly"),
+    ("crypten", "CrypTen approx."),
+]
 
 
 def ring_sweep_tables(d):
-    """docs §2.5 + paper/tables/ring_sweep.tex: block MAE per (mode, f) with 32-bit violation marks."""
+    """Docs §2.5 + paper/tables/ring_sweep.tex: block MAE per (mode, f) with 32-bit violation marks."""
     if not d:
         return None
     env = env_of(d)
     if not guard("tab:ring_sweep", [("ring_sweep", env)]):
         return None
-    PROVENANCE.append(("docs §2.5, tab:ring_sweep", "ring_sweep.py", "results/ring_sweep.json", env.get("git_commit"), env.get("timestamp")))
-    precs = sorted({int(f) for m, _ in RING_MODES if m in d for f in d[m]}, reverse=True)
+    PROVENANCE.append(
+        (
+            "docs §2.5, tab:ring_sweep",
+            "ring_sweep.py",
+            "results/ring_sweep.json",
+            env.get("git_commit"),
+            env.get("timestamp"),
+        )
+    )
+    precs = sorted(
+        {int(f) for m, _ in RING_MODES if m in d for f in d[m]}, reverse=True
+    )
 
     def cell(m, f):
         r = d.get(m, {}).get(str(f), {}).get("bert_base_block")
@@ -793,9 +1493,24 @@ def ring_sweep_tables(d):
         efail = pr.get("trunc_local", {}).get("expected_fail_k32", 0.0)
         ok32 = viol == 0 and efail < 1.0
         mae = r.get("mae")
-        return mae, (max(s["max_abs_log2"] for s in pr.values() if s.get("max_abs_log2") is not None) if pr else None), ok32
+        return (
+            mae,
+            (
+                max(
+                    s["max_abs_log2"]
+                    for s in pr.values()
+                    if s.get("max_abs_log2") is not None
+                )
+                if pr
+                else None
+            ),
+            ok32,
+        )
 
-    md = ["| Mode | " + " | ".join(f"$f={f}$" for f in precs) + " |", "|---|" + "---:|" * len(precs)]
+    md = [
+        "| Mode | " + " | ".join(f"$f={f}$" for f in precs) + " |",
+        "|---|" + "---:|" * len(precs),
+    ]
     tex = []
     for m, label in RING_MODES:
         if m not in d:
@@ -804,124 +1519,262 @@ def ring_sweep_tables(d):
         for f in precs:
             mae, mx, ok = cell(m, f)
             if mae is None:
-                mc.append("n/a"); tc.append("--")  # noqa: E702
+                mc.append("n/a")
+                tc.append("--")  # noqa: E702
                 continue
             v = f"{mae:.2g}" if mae < 1e3 else "diverges"
             mc.append(f"{v} {'✓' if ok else '✗'}")
             tc.append(f"{v}" + ("" if ok else r"$^{\times}$"))
             macro(_dw(f"Ring{m.title().replace('_', '')}F{f}Mae"), v)
-            macro(_dw(f"Ring{m.title().replace('_', '')}F{f}Ok"), "yes" if ok else "no")
+            macro(
+                _dw(f"Ring{m.title().replace('_', '')}F{f}Ok"),
+                "yes" if ok else "no",
+            )
             if mx is not None:
-                macro(_dw(f"Ring{m.title().replace('_', '')}F{f}MaxLog"), f"{mx:.1f}")
+                macro(
+                    _dw(f"Ring{m.title().replace('_', '')}F{f}MaxLog"),
+                    f"{mx:.1f}",
+                )
         md.append(f"| {label} | " + " | ".join(mc) + " |")
         tex.append(f"{label} & " + " & ".join(tc) + r" \\")
-    write(os.path.join(TABLES, "ring_sweep.tex"),
-          tabular("l" + "r" * len(precs), "Mode & " + " & ".join(f"$f={f}$" for f in precs) + " \\\\\n\\midrule\n" + "\n".join(tex) + "\n"))
+    write(
+        os.path.join(TABLES, "ring_sweep.tex"),
+        tabular(
+            "l" + "r" * len(precs),
+            "Mode & "
+            + " & ".join(f"$f={f}$" for f in precs)
+            + " \\\\\n\\midrule\n"
+            + "\n".join(tex)
+            + "\n",
+        ),
+    )
     return "\n".join(md)
 
 
-NET_VARIANTS = [("default", "PriX default"), ("wave_sigma_tr", "Wave + SIGMA TR"), ("wave_det", "Wave"),
-                ("sigma_ext", "SIGMA (ext. LN)"), ("curl", "Curl"), ("shaft", "SHAFT")]
+NET_VARIANTS = [
+    ("default", "PriX default"),
+    ("wave_sigma_tr", "Wave + SIGMA TR"),
+    ("wave_det", "Wave"),
+    ("sigma_ext", "SIGMA (ext. LN)"),
+    ("curl", "Curl"),
+    ("shaft", "SHAFT"),
+]
 NET_PROFILES = [("local", "Local"), ("lan", "LAN"), ("wan", "WAN")]
 
 
 def net_tables():
-    """docs §2.6 + paper/tables/net.tex: BERT-base block under local / LAN / WAN emulation."""
+    """Docs §2.6 + paper/tables/net.tex: BERT-base block under local / LAN / WAN emulation."""
     runs = {p: load(f"fss_net_{p}_cpu.json") for p, _ in NET_PROFILES}
     if not all(runs.values()):
         return None
-    if not guard("tab:net", [e for p, _ in NET_PROFILES for e in variant_entries(runs[p])]):
+    if not guard(
+        "tab:net",
+        [e for p, _ in NET_PROFILES for e in variant_entries(runs[p])],
+    ):
         return None
-    prov_row("docs §2.6, tab:net", "run_network.sh (benchmark_fss_modes.py)", runs["wan"])
-    md = ["| Variant | Rounds | Online MB | Key GB | Local s | LAN s | WAN s | Block MAE |", "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    prov_row(
+        "docs §2.6, tab:net",
+        "run_network.sh (benchmark_fss_modes.py)",
+        runs["wan"],
+    )
+    md = [
+        "| Variant | Rounds | Online MB | Key GB | Local s | LAN s | WAN s | Block MAE |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
     tex = []
     times = {}
     for v, label in NET_VARIANTS:
         if any(v not in runs[p] for p, _ in NET_PROFILES):
             continue
         m = runs["local"][v]["models"]["bert_base"]
-        ts = [runs[p][v]["models"]["bert_base"]["block_time_s"] for p, _ in NET_PROFILES]
+        ts = [
+            runs[p][v]["models"]["bert_base"]["block_time_s"]
+            for p, _ in NET_PROFILES
+        ]
         times[v] = ts
-        tag = label.replace(" ", "").replace("+", "").replace("(", "").replace(")", "").replace(".", "")
+        tag = (
+            label.replace(" ", "")
+            .replace("+", "")
+            .replace("(", "")
+            .replace(")", "")
+            .replace(".", "")
+        )
         for (p, _), t in zip(NET_PROFILES, ts):
             macro(f"Net{tag}{p.title()}S", f"{t:.2f}")
-        row = [str(m["block_rounds"]), f"{m['online_bytes_1p'] / 1e6:.0f}", f"{m['key_bytes_1p_l128'] / 1e9:.2f}"] + [f"{t:.2f}" for t in ts] + [f"{m['mae']:.2g}"]
+        row = (
+            [
+                str(m["block_rounds"]),
+                f"{m['online_bytes_1p'] / 1e6:.0f}",
+                f"{m['key_bytes_1p_l128'] / 1e9:.2f}",
+            ]
+            + [f"{t:.2f}" for t in ts]
+            + [f"{m['mae']:.2g}"]
+        )
         md.append(f"| {label} | " + " | ".join(row) + " |")
         tex.append((label, row, ts))
     best = [min(t[i] for t in times.values()) for i in range(3)]
     lines = []
     for label, row, ts in tex:
-        cells = row[:3] + [(f"\\textbf{{{c}}}" if abs(t - b) < 1e-9 else c) for c, t, b in zip(row[3:6], ts, best)] + [row[6]]
+        cells = (
+            row[:3]
+            + [
+                (f"\\textbf{{{c}}}" if abs(t - b) < 1e-9 else c)
+                for c, t, b in zip(row[3:6], ts, best)
+            ]
+            + [row[6]]
+        )
         lines.append(f"{label} & " + " & ".join(cells) + r" \\")
     if "default" in times and "shaft" in times:
-        macro("NetWanShaftOverDefault", f"{times['shaft'][2] / times['default'][2]:.1f}")
-        macro("NetWanCurlOverDefault", f"{times['curl'][2] / times['default'][2]:.1f}")
-    write(os.path.join(TABLES, "net.tex"),
-          tabular("lrrrrrrr", "Variant & Rounds & Online MB & Key GB & Local s & LAN s & WAN s & MAE \\\\\n\\midrule\n" + "\n".join(lines) + "\n"))
+        macro(
+            "NetWanShaftOverDefault",
+            f"{times['shaft'][2] / times['default'][2]:.1f}",
+        )
+        macro(
+            "NetWanCurlOverDefault",
+            f"{times['curl'][2] / times['default'][2]:.1f}",
+        )
+    write(
+        os.path.join(TABLES, "net.tex"),
+        tabular(
+            "lrrrrrrr",
+            "Variant & Rounds & Online MB & Key GB & Local s & LAN s & WAN s & MAE \\\\\n\\midrule\n"
+            + "\n".join(lines)
+            + "\n",
+        ),
+    )
     return "\n".join(md)
 
 
-MODERN_ROWS = [("gemma3_270m", "Gemma 3 270M"), ("gemma2_2b", "Gemma 2 2B"), ("qwen3_06b", "Qwen3 0.6B"),
-               ("smollm2_135m", "SmolLM2 135M"), ("vit_b16", "ViT-B/16"), ("smollm2_135m_full", "SmolLM2 135M, 30 layers")]
-MODERN_COLS = [("default", "PriX default"), ("wave_det", "Wave"), ("sigma_ext", "SIGMA (ext. LN)"), ("curl", "Curl"), ("shaft", "SHAFT")]
+MODERN_ROWS = [
+    ("gemma3_270m", "Gemma 3 270M"),
+    ("gemma2_2b", "Gemma 2 2B"),
+    ("qwen3_06b", "Qwen3 0.6B"),
+    ("smollm2_135m", "SmolLM2 135M"),
+    ("vit_b16", "ViT-B/16"),
+    ("smollm2_135m_full", "SmolLM2 135M, 30 layers"),
+]
+MODERN_COLS = [
+    ("default", "PriX default"),
+    ("wave_det", "Wave"),
+    ("sigma_ext", "SIGMA (ext. LN)"),
+    ("curl", "Curl"),
+    ("shaft", "SHAFT"),
+]
 
 
 def modern_tables():
-    """docs §2.7 + paper/tables/modern.tex: time and MAE per (model, variant)."""
+    """Docs §2.7 + paper/tables/modern.tex: time and MAE per (model, variant)."""
     d = load("fss_modern_cpu.json")
     if not d:
         return None
     if not guard("tab:modern", variant_entries(d)):
         return None
-    prov_row("docs §2.7, tab:modern", "benchmark_fss_modes.py (modern models)", d)
+    prov_row(
+        "docs §2.7, tab:modern", "benchmark_fss_modes.py (modern models)", d
+    )
     cols = [(k, lab) for k, lab in MODERN_COLS if k in d]
-    md = ["| Model | " + " | ".join(lab for _, lab in cols) + " |", "|---|" + "---:|" * len(cols)]
+    md = [
+        "| Model | " + " | ".join(lab for _, lab in cols) + " |",
+        "|---|" + "---:|" * len(cols),
+    ]
     tex = []
     for m, label in MODERN_ROWS:
         cells_md, cells_tex = [], []
         for k, _ in cols:
             r = d[k]["models"].get(m)
             if r is None:
-                cells_md.append("n/a"); cells_tex.append("--")  # noqa: E702
+                cells_md.append("n/a")
+                cells_tex.append("--")  # noqa: E702
                 continue
             t, e = r["block_time_s"], r["mae"]
             cells_md.append(f"{t:.2f} / {e:.2g}")
             et = f"{e:.2g}" if e < 0.1 else f"\\textbf{{{e:.2g}}}"
             cells_tex.append(f"{t:.1f} / {et}")
-            tag = _dw(label.split(",")[0].replace(" ", "").replace(".", "p").replace("/", "").replace("-", ""))
+            tag = _dw(
+                label.split(",")[0]
+                .replace(" ", "")
+                .replace(".", "p")
+                .replace("/", "")
+                .replace("-", "")
+            )
             tag += "Full" if m.endswith("_full") else ""
             ktag = k.title().replace("_", "")
             macro(f"Modern{tag}{ktag}S", f"{t:.2f}")
             macro(f"Modern{tag}{ktag}Mae", f"{e:.2g}")
         md.append(f"| {label} | " + " | ".join(cells_md) + " |")
         tex.append(f"{label} & " + " & ".join(cells_tex) + r" \\")
-    write(os.path.join(TABLES, "modern.tex"),
-          tabular("l" + "r" * len(cols), "Model & " + " & ".join(lab for _, lab in cols) + " \\\\\n\\midrule\n" + "\n".join(tex) + "\n"))
+    write(
+        os.path.join(TABLES, "modern.tex"),
+        tabular(
+            "l" + "r" * len(cols),
+            "Model & "
+            + " & ".join(lab for _, lab in cols)
+            + " \\\\\n\\midrule\n"
+            + "\n".join(tex)
+            + "\n",
+        ),
+    )
     return "\n".join(md)
 
 
-RW_MODELS = [("qwen3_06b", "Qwen3 0.6B"), ("smollm2_135m", "SmolLM2 135M"), ("gemma3_270m", "Gemma 3 270M"),
-             ("gemma2_2b", "Gemma 2 2B"), ("vit_b16", "ViT-B/16")]
-RW_VARIANTS = [("default", "PriX default"), ("default_lutonly", "default, LUT-only act."), ("wave_det", "Wave"), ("sigma", "SIGMA"),
-               ("sigma_ext", "SIGMA (ext. LN)"), ("curl", "Curl"), ("shaft", "SHAFT"), ("poly", "Poly"), ("crypten", "CrypTen")]
+RW_MODELS = [
+    ("qwen3_06b", "Qwen3 0.6B"),
+    ("smollm2_135m", "SmolLM2 135M"),
+    ("gemma3_270m", "Gemma 3 270M"),
+    ("gemma2_2b", "Gemma 2 2B"),
+    ("vit_b16", "ViT-B/16"),
+]
+RW_VARIANTS = [
+    ("default", "PriX default"),
+    ("default_lutonly", "default, LUT-only act."),
+    ("wave_det", "Wave"),
+    ("sigma", "SIGMA"),
+    ("sigma_ext", "SIGMA (ext. LN)"),
+    ("curl", "Curl"),
+    ("shaft", "SHAFT"),
+    ("poly", "Poly"),
+    ("crypten", "CrypTen"),
+]
 
 
 def real_weight_tables():
-    """docs §2.8 + paper/tables/real_weights.tex: MAE vs. transformers on one real layer per model."""
+    """Docs §2.8 + paper/tables/real_weights.tex: MAE vs. transformers on one real layer per model."""
     d = load("real_weights_cpu.json")
     if not d:
         return None
-    rw_entries = [(f"{m}:{v}", r.get("_env") or env_of(d)) for m, layers in d.items() if not m.startswith("_") and isinstance(layers, dict)
-                  for e in layers.values() if isinstance(e, dict) for v, r in e.get("variants", {}).items()]
+    rw_entries = [
+        (f"{m}:{v}", r.get("_env") or env_of(d))
+        for m, layers in d.items()
+        if not m.startswith("_") and isinstance(layers, dict)
+        for e in layers.values()
+        if isinstance(e, dict)
+        for v, r in e.get("variants", {}).items()
+    ]
     if not guard("tab:real_weights", rw_entries):
         return None
     prov_row("docs §2.8, tab:real_weights", "real_weights.py", d)
     # layer 6 of every model (the paper's setting); other layers only if layer 6 was not run
-    lay = {m: ("6" if "6" in d[m] else sorted(d[m], key=int)[0]) for m, _ in RW_MODELS
-           if isinstance(d.get(m), dict) and any(k.isdigit() for k in d[m])}
-    rows = [(m, lab if lay[m] == "6" else f"{lab} (layer {lay[m]})") for m, lab in RW_MODELS if m in lay]
-    cols = [(v, lab) for v, lab in RW_VARIANTS if any(v in d[m][lay[m]]["variants"] for m, _ in rows)]
-    md = ["| Model (layer 6) | max \\|x\\| | " + " | ".join(lab for _, lab in cols) + " |", "|---|---:|" + "---:|" * len(cols)]
+    lay = {
+        m: ("6" if "6" in d[m] else sorted(d[m], key=int)[0])
+        for m, _ in RW_MODELS
+        if isinstance(d.get(m), dict) and any(k.isdigit() for k in d[m])
+    }
+    rows = [
+        (m, lab if lay[m] == "6" else f"{lab} (layer {lay[m]})")
+        for m, lab in RW_MODELS
+        if m in lay
+    ]
+    cols = [
+        (v, lab)
+        for v, lab in RW_VARIANTS
+        if any(v in d[m][lay[m]]["variants"] for m, _ in rows)
+    ]
+    md = [
+        "| Model (layer 6) | max \\|x\\| | "
+        + " | ".join(lab for _, lab in cols)
+        + " |",
+        "|---|---:|" + "---:|" * len(cols),
+    ]
     tex = []
     for m, lab in rows:
         e = d[m][lay[m]]
@@ -929,35 +1782,74 @@ def real_weight_tables():
         for v, _ in cols:
             r = e["variants"].get(v)
             if r is None or "mae" not in r:
-                cm.append("n/a" if r is None else "error"); ct.append("--")  # noqa: E702
+                cm.append("n/a" if r is None else "error")
+                ct.append("--")  # noqa: E702
                 continue
             bad = r["nmae"] > 0.05
             val = f"{r['mae']:.2g}" if r["mae"] < 1e4 else f"{r['mae']:.0e}"
             cm.append(f"**{val}**" if bad else val)
             ct.append(f"\\textbf{{{val}}}" if bad else val)
-            macro(_dw(f"Rw{lab.replace(' ', '').replace('.', 'p').replace('/', '').replace('-', '')}{v.title().replace('_', '')}Mae"), val)
-            macro(_dw(f"Rw{lab.replace(' ', '').replace('.', 'p').replace('/', '').replace('-', '')}{v.title().replace('_', '')}Nmae"), f"{r['nmae']:.1g}")
+            macro(
+                _dw(
+                    f"Rw{lab.replace(' ', '').replace('.', 'p').replace('/', '').replace('-', '')}{v.title().replace('_', '')}Mae"
+                ),
+                val,
+            )
+            macro(
+                _dw(
+                    f"Rw{lab.replace(' ', '').replace('.', 'p').replace('/', '').replace('-', '')}{v.title().replace('_', '')}Nmae"
+                ),
+                f"{r['nmae']:.1g}",
+            )
         md.append(f"| {lab} | {e['x_max_abs']:.0f} | " + " | ".join(cm) + " |")
         tex.append(f"{lab} & {e['x_max_abs']:.0f} & " + " & ".join(ct) + r" \\")
-    write(os.path.join(TABLES, "real_weights.tex"),
-          tabular("lr" + "r" * len(cols), "Model & $\\max|x|$ & " + " & ".join(lab for _, lab in cols) + " \\\\\n\\midrule\n" + "\n".join(tex) + "\n"))
+    write(
+        os.path.join(TABLES, "real_weights.tex"),
+        tabular(
+            "lr" + "r" * len(cols),
+            "Model & $\\max|x|$ & "
+            + " & ".join(lab for _, lab in cols)
+            + " \\\\\n\\midrule\n"
+            + "\n".join(tex)
+            + "\n",
+        ),
+    )
     return "\n".join(md)
 
 
-PRG_CONFIGS = [("aes128", "AES-128"), ("chacha8", "ChaCha8"), ("chacha12", "ChaCha12"), ("chacha20", "ChaCha20"),
-               ("splitmix64", "SplitMix64$^\\dagger$")]
-PRG_VARIANTS = [("default", "PriX default"), ("sigma", "SIGMA"), ("wave_det", "Wave")]
+PRG_CONFIGS = [
+    ("aes128", "AES-128"),
+    ("chacha8", "ChaCha8"),
+    ("chacha12", "ChaCha12"),
+    ("chacha20", "ChaCha20"),
+    ("splitmix64", "SplitMix64$^\\dagger$"),
+]
+PRG_VARIANTS = [
+    ("default", "PriX default"),
+    ("sigma", "SIGMA"),
+    ("wave_det", "Wave"),
+]
 # effective FSS PRG tag recorded by the driver -> PRG_CONFIGS key
-_PRG_TAGS = {"aes128": "aes128", "aes128-ni": "aes128", "chacha_8": "chacha8", "chacha_12": "chacha12",
-             "chacha_20": "chacha20", "chacha8": "chacha8", "chacha12": "chacha12", "chacha20": "chacha20",
-             "splitmix64": "splitmix64"}
+_PRG_TAGS = {
+    "aes128": "aes128",
+    "aes128-ni": "aes128",
+    "chacha_8": "chacha8",
+    "chacha_12": "chacha12",
+    "chacha_20": "chacha20",
+    "chacha8": "chacha8",
+    "chacha12": "chacha12",
+    "chacha20": "chacha20",
+    "splitmix64": "splitmix64",
+}
 
 
 def _prg_runs():
     """{prg key: results} from benchmarks/results/fss_prg_<key>[_<cpu>].json (new) or fss_prg_cost_cpu_<key>.json (legacy)."""
     runs = {}
     for k, _ in PRG_CONFIGS:
-        runs[k] = load(f"fss_prg_{k}.json") or load(f"fss_prg_cost_cpu_{k}.json")
+        runs[k] = load(f"fss_prg_{k}.json") or load(
+            f"fss_prg_cost_cpu_{k}.json"
+        )
     return {k: v for k, v in runs.items() if v}
 
 
@@ -987,37 +1879,82 @@ def prg_table():
             if env is None:
                 entries.append((v, env_of(d)))
                 continue
-            eff = _PRG_TAGS.get(str((env.get("prg") or {}).get("fss_prg_effective")))
+            eff = _PRG_TAGS.get(
+                str((env.get("prg") or {}).get("fss_prg_effective"))
+            )
             if eff != k:
-                REFUSED.append(("tab:prg", f"column {k}: effective FSS PRG is {eff!r}"))
-                print(f"REFUSED [tab:prg] column {k}: effective FSS PRG is {eff!r}", file=sys.stderr)
+                REFUSED.append(
+                    ("tab:prg", f"column {k}: effective FSS PRG is {eff!r}")
+                )
+                print(
+                    f"REFUSED [tab:prg] column {k}: effective FSS PRG is {eff!r}",
+                    file=sys.stderr,
+                )
                 return None
             entries.append((v, {**env, "cfg_hash": env.get("cfg_hash_noprg")}))
     if not guard("tab:prg", entries, allow_insecure_prg=True):
         return None
-    prov_row("tab:prg", "benchmark_fss_modes.py --fss-prg (run_studies.sh prg)", runs["aes128"])
+    prov_row(
+        "tab:prg",
+        "benchmark_fss_modes.py --fss-prg (run_studies.sh prg)",
+        runs["aes128"],
+    )
     cfgs = [(k, lab) for k, lab in PRG_CONFIGS if k in runs]
-    md = ["| Variant | " + " | ".join(lab.replace("$^\\dagger$", "†") for _, lab in cfgs) + " |", "|---|" + "---:|" * len(cfgs)]
+    md = [
+        "| Variant | "
+        + " | ".join(lab.replace("$^\\dagger$", "†") for _, lab in cfgs)
+        + " |",
+        "|---|" + "---:|" * len(cfgs),
+    ]
     tex = []
     for v, lab in PRG_VARIANTS:
-        if any(v not in runs[k] or "bert_base" not in runs[k][v].get("models", {}) for k, _ in cfgs):
+        if any(
+            v not in runs[k] or "bert_base" not in runs[k][v].get("models", {})
+            for k, _ in cfgs
+        ):
             continue
         base = runs["aes128"][v]["models"]["bert_base"]["block_time_s"]
         cells = []
         for k, _ in cfgs:
             p = runs[k][v]["models"]["bert_base"]
             t = p["block_time_s"]
-            cells.append(_iqr_cell(p) if k == "aes128" else f"{_iqr_cell(p)} ({t / base:.2f}$\\times$)")
-            macro(_dw(f"Prg{v.title().replace('_', '')}{k.title()}X"), f"{t / base:.2f}")
-            macro(_dw(f"Prg{v.title().replace('_', '')}{k.title()}S"), f"{t:.2f}")
-        md.append(f"| {lab} | " + " | ".join(c.replace("$\\times$", "×") for c in cells) + " |")
+            cells.append(
+                _iqr_cell(p)
+                if k == "aes128"
+                else f"{_iqr_cell(p)} ({t / base:.2f}$\\times$)"
+            )
+            macro(
+                _dw(f"Prg{v.title().replace('_', '')}{k.title()}X"),
+                f"{t / base:.2f}",
+            )
+            macro(
+                _dw(f"Prg{v.title().replace('_', '')}{k.title()}S"), f"{t:.2f}"
+            )
+        md.append(
+            f"| {lab} | "
+            + " | ".join(c.replace("$\\times$", "×") for c in cells)
+            + " |"
+        )
         tex.append(f"{lab} & " + " & ".join(cells) + r" \\")
-    write(os.path.join(TABLES, "prg.tex"),
-          tabular("l" + "r" * len(cfgs), "Variant & " + " & ".join(lab for _, lab in cfgs) + " \\\\\n\\midrule\n" + "\n".join(tex) + "\n"))
+    write(
+        os.path.join(TABLES, "prg.tex"),
+        tabular(
+            "l" + "r" * len(cfgs),
+            "Variant & "
+            + " & ".join(lab for _, lab in cfgs)
+            + " \\\\\n\\midrule\n"
+            + "\n".join(tex)
+            + "\n",
+        ),
+    )
     return "\n".join(md)
 
 
-ATTR_FILES = ["real_weights_attribution_cpu.json", "real_weights_attribution_gemma_cpu.json", "real_weights_attribution_sigma_gemma2_cpu.json"]
+ATTR_FILES = [
+    "real_weights_attribution_cpu.json",
+    "real_weights_attribution_gemma_cpu.json",
+    "real_weights_attribution_sigma_gemma2_cpu.json",
+]
 ATTR_MODEL = dict(RW_MODELS)
 
 
@@ -1036,33 +1973,63 @@ def attribution_table():
                         continue
                     b = base.get("mae")
                     a = r.get("mae")
-                    if r.get("error"):  # override not supported by that mode's code path; see the direct inv_sqrt test
+                    if r.get(
+                        "error"
+                    ):  # override not supported by that mode's code path; see the direct inv_sqrt test
                         continue
-                    rows.append((ATTR_MODEL.get(m, m), variant, label, b, a, None))
+                    rows.append(
+                        (ATTR_MODEL.get(m, m), variant, label, b, a, None)
+                    )
     if not rows:
         return None
     attr_entries = []
     for fn_ in ATTR_FILES:
         d = load(fn_) or {}
-        attr_entries += [(f"{m}:{v}:{lab}", r.get("_env") or env_of(d)) for m, entry in d.items() if not m.startswith("_")
-                         and isinstance(entry, dict) for v, cases in entry.get("cases", {}).items() for lab, r in cases.items()]
+        attr_entries += [
+            (f"{m}:{v}:{lab}", r.get("_env") or env_of(d))
+            for m, entry in d.items()
+            if not m.startswith("_") and isinstance(entry, dict)
+            for v, cases in entry.get("cases", {}).items()
+            for lab, r in cases.items()
+        ]
     if not guard("tab:attr", attr_entries):
         return None
     env = (load(ATTR_FILES[0]) or {}).get("_env", {})
-    PROVENANCE.append(("tab:attr", "real_weights_attribution.py", "results/real_weights_attribution*.json",
-                       _prov.code_id(env) if env.get("git") else env.get("git_commit"), env.get("timestamp")))
-    fmt = lambda v: "--" if v is None else (f"{v:.2g}" if v < 1e4 else f"{v:.0e}")  # noqa: E731
+    PROVENANCE.append(
+        (
+            "tab:attr",
+            "real_weights_attribution.py",
+            "results/real_weights_attribution*.json",
+            _prov.code_id(env) if env.get("git") else env.get("git_commit"),
+            env.get("timestamp"),
+        )
+    )
+    fmt = lambda v: (
+        "--" if v is None else (f"{v:.2g}" if v < 1e4 else f"{v:.0e}")
+    )  # noqa: E731
+
     def _sanitize_attr(s):
         s = s.replace("2^-16", "$2^{-16}$")
         s = s.replace("LUT(|x|) on |x| < 8", "LUT($|x|$) on $|x| < 8$")
         s = s.replace("[-32, 32)", "$[-32, 32)$")
         return s.replace("_", "\\_")
+
     def _escape_underscores(s):
         return s.replace("_", "\\_")
-    tex = [f"{m} & {_escape_underscores(v)} & {_sanitize_attr(lab)} & {fmt(b)} & {('error' if err else fmt(a))} \\\\"
-           for m, v, lab, b, a, err in rows]
-    write(os.path.join(TABLES, "attribution.tex"),
-          tabular("lllrr", "Model & Mode & Change & Before & After \\\\\n\\midrule\n" + "\n".join(tex) + "\n"))
+
+    tex = [
+        f"{m} & {_escape_underscores(v)} & {_sanitize_attr(lab)} & {fmt(b)} & {('error' if err else fmt(a))} \\\\"
+        for m, v, lab, b, a, err in rows
+    ]
+    write(
+        os.path.join(TABLES, "attribution.tex"),
+        tabular(
+            "lllrr",
+            "Model & Mode & Change & Before & After \\\\\n\\midrule\n"
+            + "\n".join(tex)
+            + "\n",
+        ),
+    )
     return True
 
 
@@ -1075,18 +2042,31 @@ MOE_CONFIGS = [
 
 
 def moe_tables():
-    """docs §2.9 + paper/tables/moe.tex & real_weights_moe.tex: MoE routing 2x2 and Moonlight-16B layer 1."""
+    """Docs §2.9 + paper/tables/moe.tex & real_weights_moe.tex: MoE routing 2x2 and Moonlight-16B layer 1."""
     runs = {(r, t): load(f"moe_{r}_{t}_cpu.json") for r, t, _, _ in MOE_CONFIGS}
     md_routing, md_rw = None, None
     moe_ok = False
     if all(runs.values()):
-        moe_ok = guard("tab:moe", [(f"{r}_{t}:{k}", e) for (r, t), d in runs.items() for k, e in variant_entries(d)])
-        prov_row("docs §2.9, tab:moe", "benchmark_fss_modes.py --models moonlight_moe", runs[("oblivious", "pairwise")])
+        moe_ok = guard(
+            "tab:moe",
+            [
+                (f"{r}_{t}:{k}", e)
+                for (r, t), d in runs.items()
+                for k, e in variant_entries(d)
+            ],
+        )
+        prov_row(
+            "docs §2.9, tab:moe",
+            "benchmark_fss_modes.py --models moonlight_moe",
+            runs[("oblivious", "pairwise")],
+        )
     if all(runs.values()) and moe_ok:
         # 26 = the MoE layers of Moonlight-16B (27 layers incl. 1 dense); totals are extrapolated
         # from one measured layer. WAN floor = rounds x 40 ms RTT (finding #14).
-        md_rows = ["| Routing | Top-k method | Rounds / blk | 26 MoE-layer rounds (extrap.) | Online 1P (26L) | Key 1P (λ=128, 26L) | Online time / blk | 26L online time (extrap.) | WAN latency floor / blk | Block MAE |",
-                   "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+        md_rows = [
+            "| Routing | Top-k method | Rounds / blk | 26 MoE-layer rounds (extrap.) | Online 1P (26L) | Key 1P (λ=128, 26L) | Online time / blk | 26L online time (extrap.) | WAN latency floor / blk | Block MAE |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ]
         tex_rows = []
         for r, t, rlab, tlab in MOE_CONFIGS:
             m = runs[(r, t)]["default"]["models"]["moonlight_moe"]
@@ -1100,90 +2080,169 @@ def moe_tables():
             macro(f"{tag}Mae", f"{m['mae']:.4f}")
             wan = m["block_rounds"] * 0.040
             macro(f"{tag}BlockWanFloorS", f"{wan:.1f}")
-            md_rows.append(f"| {rlab} | {tlab} | {m['block_rounds']:,} | {m['total_rounds']:,} | {m['total_online_gb_1p']:.2f} GB | "
-                           f"{m['total_key_gb_1p_l128']:.1f} GB | {m['block_time_s']:.2f} s | {m['total_time_s']:.1f} s | {wan:.1f} s | {m['mae']:.4f} |")
-            tex_rows.append(f"{rlab} & {tlab} & {m['block_rounds']:,} & {m['total_rounds']:,} & {m['total_online_gb_1p']:.2f} & "
-                            f"{m['total_key_gb_1p_l128']:.1f} & {m['block_time_s']:.2f} & {m['total_time_s']:.1f} & {wan:.1f} & {m['mae']:.4f} \\\\")
-        write(os.path.join(TABLES, "moe.tex"),
-              tabular("llrrrrrrrr", "Routing & Top-$k$ & Blk Rds & 26L Rds$^\\ast$ & Online GB & Key GB & Blk s & 26L s$^\\ast$ & WAN floor s & MAE \\\\\n\\midrule\n" + "\n".join(tex_rows) + "\n"))
+            md_rows.append(
+                f"| {rlab} | {tlab} | {m['block_rounds']:,} | {m['total_rounds']:,} | {m['total_online_gb_1p']:.2f} GB | "
+                f"{m['total_key_gb_1p_l128']:.1f} GB | {m['block_time_s']:.2f} s | {m['total_time_s']:.1f} s | {wan:.1f} s | {m['mae']:.4f} |"
+            )
+            tex_rows.append(
+                f"{rlab} & {tlab} & {m['block_rounds']:,} & {m['total_rounds']:,} & {m['total_online_gb_1p']:.2f} & "
+                f"{m['total_key_gb_1p_l128']:.1f} & {m['block_time_s']:.2f} & {m['total_time_s']:.1f} & {wan:.1f} & {m['mae']:.4f} \\\\"
+            )
+        write(
+            os.path.join(TABLES, "moe.tex"),
+            tabular(
+                "llrrrrrrrr",
+                "Routing & Top-$k$ & Blk Rds & 26L Rds$^\\ast$ & Online GB & Key GB & Blk s & 26L s$^\\ast$ & WAN floor s & MAE \\\\\n\\midrule\n"
+                + "\n".join(tex_rows)
+                + "\n",
+            ),
+        )
         md_routing = "\n".join(md_rows)
 
     rw = load("real_weights_moe_cpu.json")
-    if rw and "moonlight_16b" in rw and "1" in rw["moonlight_16b"] and guard(
-            "tab:real_weights_moe", [(v, r.get("_env") or env_of(rw)) for v, r in rw["moonlight_16b"]["1"]["variants"].items()]):
+    if (
+        rw
+        and "moonlight_16b" in rw
+        and "1" in rw["moonlight_16b"]
+        and guard(
+            "tab:real_weights_moe",
+            [
+                (v, r.get("_env") or env_of(rw))
+                for v, r in rw["moonlight_16b"]["1"]["variants"].items()
+            ],
+        )
+    ):
         env = env_of(rw)
-        PROVENANCE.append(("docs §2.9, tab:real_weights_moe", "real_weights.py --models moonlight_16b",
-                           "results/real_weights_moe_cpu.json", env.get("git_commit"), env.get("timestamp")))
+        PROVENANCE.append(
+            (
+                "docs §2.9, tab:real_weights_moe",
+                "real_weights.py --models moonlight_16b",
+                "results/real_weights_moe_cpu.json",
+                env.get("git_commit"),
+                env.get("timestamp"),
+            )
+        )
         e = rw["moonlight_16b"]["1"]
-        vcols = [("default", "PriX default"), ("sigma_ext", "SIGMA (ext. LN)"), ("curl", "Curl"), ("crypten", "CrypTen")]
-        md_rows = ["| Mode | Block MAE | Max error | NMAE | Rounds | Online 1P | CPU time |",
-                   "|---|---:|---:|---:|---:|---:|---:|"]
+        vcols = [
+            ("default", "PriX default"),
+            ("sigma_ext", "SIGMA (ext. LN)"),
+            ("curl", "Curl"),
+            ("crypten", "CrypTen"),
+        ]
+        md_rows = [
+            "| Mode | Block MAE | Max error | NMAE | Rounds | Online 1P | CPU time |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+        ]
         tex_rows = []
         for v, lab in vcols:
             r = e["variants"].get(v)
             if not r or "mae" not in r:
                 continue
             tag = f"RwMoonlight{v.title().replace('_', '')}"
-            macro(f"{tag}Mae", f"{r['mae']:.4f}" if r["mae"] < 0.01 else f"{r['mae']:.3f}")
+            macro(
+                f"{tag}Mae",
+                f"{r['mae']:.4f}" if r["mae"] < 0.01 else f"{r['mae']:.3f}",
+            )
             macro(f"{tag}Nmae", f"{r['nmae']:.2g}")
             macro(f"{tag}Rounds", f"{r['rounds']:,}")
             macro(f"{tag}OnlineMB", f"{r['online_bytes_1p'] / 1e6:.0f}")
             macro(f"{tag}TimeS", f"{r['time_s']:.1f}")
             bad = r["nmae"] > 0.05
             mstr = f"{r['mae']:.4f}" if r["mae"] < 0.01 else f"{r['mae']:.3f}"
-            md_rows.append(f"| {lab} | {'**' + mstr + '**' if bad else mstr} | {r['max_err']:.3f} | {r['nmae']:.3f} | "
-                           f"{r['rounds']:,} | {r['online_bytes_1p'] / 1e6:.0f} MB | {r['time_s']:.1f} s |")
+            md_rows.append(
+                f"| {lab} | {'**' + mstr + '**' if bad else mstr} | {r['max_err']:.3f} | {r['nmae']:.3f} | "
+                f"{r['rounds']:,} | {r['online_bytes_1p'] / 1e6:.0f} MB | {r['time_s']:.1f} s |"
+            )
             mtex = "\\textbf{" + mstr + "}" if bad else mstr
-            tex_rows.append(f"{lab} & {mtex} & {r['max_err']:.3f} & {r['nmae']:.3f} & "
-                            f"{r['rounds']:,} & {r['online_bytes_1p'] / 1e6:.0f} & {r['time_s']:.1f} \\\\")
-        write(os.path.join(TABLES, "real_weights_moe.tex"),
-              tabular("lrrrrrr", "Mode & MAE & Max Err & NMAE & Rounds & Online MB & Time s \\\\\n\\midrule\n" + "\n".join(tex_rows) + "\n"))
+            tex_rows.append(
+                f"{lab} & {mtex} & {r['max_err']:.3f} & {r['nmae']:.3f} & "
+                f"{r['rounds']:,} & {r['online_bytes_1p'] / 1e6:.0f} & {r['time_s']:.1f} \\\\"
+            )
+        write(
+            os.path.join(TABLES, "real_weights_moe.tex"),
+            tabular(
+                "lrrrrrr",
+                "Mode & MAE & Max Err & NMAE & Rounds & Online MB & Time s \\\\\n\\midrule\n"
+                + "\n".join(tex_rows)
+                + "\n",
+            ),
+        )
         md_rw = "\n".join(md_rows)
     return md_routing, md_rw
 
 
 def training_tables(d, name="training_mnist_cpu.json"):
-    """docs §3 + paper/tables/training.tex: PriX / plaintext / CrypTen test accuracy and step time
-    (benchmark_training.py; rows and labels derived from the model definitions, tables_training.py)."""
+    """Docs §3 + paper/tables/training.tex: PriX / plaintext / CrypTen test accuracy and step time
+    (benchmark_training.py; rows and labels derived from the model definitions, tables_training.py).
+    """
     import tables_training
 
     if not d or "prix" not in d:
         return None
     try:
-        rows = tables_training.render(d, allow_insecure_prg=GUARD["allow_insecure_prg"], allow_legacy=GUARD["allow_legacy"])
-        md = tables_training.render_md(d, allow_insecure_prg=GUARD["allow_insecure_prg"], allow_legacy=GUARD["allow_legacy"])
+        rows = tables_training.render(
+            d,
+            allow_insecure_prg=GUARD["allow_insecure_prg"],
+            allow_legacy=GUARD["allow_legacy"],
+        )
+        md = tables_training.render_md(
+            d,
+            allow_insecure_prg=GUARD["allow_insecure_prg"],
+            allow_legacy=GUARD["allow_legacy"],
+        )
     except _prov.ProvenanceError as e:
         REFUSED.append(("tab:training", str(e)))
         print(f"REFUSED [tab:training] {e}", file=sys.stderr)
         return None
     env = env_of(d)
-    PROVENANCE.append(("docs §3, tab:training", "benchmark_training.py", _LOADED_FROM.get(id(d)) or f"results/{name}",
-                       _prov.code_id(env) if env.get("git") else env.get("git_commit"), env.get("timestamp")))
+    PROVENANCE.append(
+        (
+            "docs §3, tab:training",
+            "benchmark_training.py",
+            _LOADED_FROM.get(id(d)) or f"results/{name}",
+            _prov.code_id(env) if env.get("git") else env.get("git_commit"),
+            env.get("timestamp"),
+        )
+    )
     for k, v in tables_training.macros(d).items():
         macro(k, v)
-    write(os.path.join(TABLES, "training.tex"), tabular(tables_training.COLSPEC, rows))
+    write(
+        os.path.join(TABLES, "training.tex"),
+        tabular(tables_training.COLSPEC, rows),
+    )
     return md
 
 
 def glue_tables():
     """paper/tables/glue_full.tex, glue_subset1000.tex, glue_layer_drift.tex (study 2 / study 1):
-    merged GLUE shards (merge_glue_shards.py) with Wilson CIs and McNemar p (tables_glue.py)."""
+    merged GLUE shards (merge_glue_shards.py) with Wilson CIs and McNemar p (tables_glue.py).
+    """
     import tables_glue
 
     done = False
-    for stem, out in (("glue_full", "glue_full.tex"), ("glue_subset1000", "glue_subset1000.tex"),
-                      ("glue_ablation", "glue_layer_drift.tex")):
+    for stem, out in (
+        ("glue_full", "glue_full.tex"),
+        ("glue_subset1000", "glue_subset1000.tex"),
+        ("glue_ablation", "glue_layer_drift.tex"),
+    ):
         d = load(f"{stem}.json")
         if not d:
             continue
-        header = ("Task & Preset & $n$ & Acc.\\ (\\%) [95\\% CI] & Agree (\\%) [95\\% CI] & McNemar $p$ & NMAE$_{L}$ \\\\\n\\midrule\n"
-                  if stem != "glue_ablation" else "Task & Preset & \\multicolumn{3}{c}{NMAE (signed mean error) after layer} \\\\\n\\midrule\n")
+        header = (
+            "Task & Preset & $n$ & Acc.\\ (\\%) [95\\% CI] & Agree (\\%) [95\\% CI] & McNemar $p$ & NMAE$_{L}$ \\\\\n\\midrule\n"
+            if stem != "glue_ablation"
+            else "Task & Preset & \\multicolumn{3}{c}{NMAE (signed mean error) after layer} \\\\\n\\midrule\n"
+        )
         try:
             if stem == "glue_ablation":
-                rows = tables_glue.render_layer_drift(d, allow_insecure_prg=GUARD["allow_insecure_prg"])
+                rows = tables_glue.render_layer_drift(
+                    d, allow_insecure_prg=GUARD["allow_insecure_prg"]
+                )
                 spec = "llrrr"
             else:
-                rows = tables_glue.render(d, allow_insecure_prg=GUARD["allow_insecure_prg"])
+                rows = tables_glue.render(
+                    d, allow_insecure_prg=GUARD["allow_insecure_prg"]
+                )
                 spec = "llrrrrr"
         except _prov.ProvenanceError as e:
             REFUSED.append((f"tab:{stem}", str(e)))
@@ -1197,33 +2256,81 @@ def glue_tables():
 
 def md_hero_caption(cpu, gpu, row="GPT2 (1-Block, seq=16)"):
     """README caption under the hero figure: best PriX/CrypTen speedup on one GPT-2 block, CPU and GPU."""
+
     def best(d):
         if not d or "prix" not in d or "crypten" not in d:
             return None
-        return max(d["crypten"][m]["llm"][row] / d["prix"][m]["llm"][row] for m in d["prix"] if m in d["crypten"])
+        return max(
+            d["crypten"][m]["llm"][row] / d["prix"][m]["llm"][row]
+            for m in d["prix"]
+            if m in d["crypten"]
+        )
+
     c, g = best(cpu), best(gpu)
-    parts = [f"{c:.1f}× faster on CPU" if c else None, f"{g:.1f}× on a T4 GPU" if g else None]
-    return ('<p align="center"><sub>One GPT-2 block, 2 parties, same protocols on both sides: up to '
-            + " and ".join(p for p in parts if p) + '. <a href="docs/benchmarks.md">More benchmarks</a></sub></p>')
+    parts = [
+        f"{c:.1f}× faster on CPU" if c else None,
+        f"{g:.1f}× on a T4 GPU" if g else None,
+    ]
+    return (
+        '<p align="center"><sub>One GPT-2 block, 2 parties, same protocols on both sides: up to '
+        + " and ".join(p for p in parts if p)
+        + '. <a href="docs/benchmarks.md">More benchmarks</a></sub></p>'
+    )
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--cpu", default=None, help="CrypTen-comparison CPU results JSON (default: newest results/cpu_*.json)")
-    ap.add_argument("--gpu", default=None, help="CrypTen-comparison GPU results JSON (default: newest results/gpu_*.json)")
-    ap.add_argument("--check", action="store_true", help="write nothing; fail if any generated file would change")
-    ap.add_argument("--allow-insecure-prg", action="store_true",
-                    help="render tables from results whose effective PRG is not cryptographic (drafts only; legacy SplitMix64 runs)")
-    ap.add_argument("--allow-legacy", action="store_true",
-                    help="accept result files without per-variant provenance / with mixed commits or config hashes (drafts only)")
-    ap.add_argument("--results-dir", default=None, help="read results from this directory (default: benchmarks/results)")
-    ap.add_argument("--tables-dir", default=None, help="write LaTeX tables here instead of paper/tables (e.g. for smoke runs)")
-    ap.add_argument("--no-docs", action="store_true", help="do not touch README.md / docs/*.md")
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ap.add_argument(
+        "--cpu",
+        default=None,
+        help="CrypTen-comparison CPU results JSON (default: newest results/cpu_*.json)",
+    )
+    ap.add_argument(
+        "--gpu",
+        default=None,
+        help="CrypTen-comparison GPU results JSON (default: newest results/gpu_*.json)",
+    )
+    ap.add_argument(
+        "--check",
+        action="store_true",
+        help="write nothing; fail if any generated file would change",
+    )
+    ap.add_argument(
+        "--allow-insecure-prg",
+        action="store_true",
+        help="render tables from results whose effective PRG is not cryptographic (drafts only; legacy SplitMix64 runs)",
+    )
+    ap.add_argument(
+        "--allow-legacy",
+        action="store_true",
+        help="accept result files without per-variant provenance / with mixed commits or config hashes (drafts only)",
+    )
+    ap.add_argument(
+        "--results-dir",
+        default=None,
+        help="read results from this directory (default: benchmarks/results)",
+    )
+    ap.add_argument(
+        "--tables-dir",
+        default=None,
+        help="write LaTeX tables here instead of paper/tables (e.g. for smoke runs)",
+    )
+    ap.add_argument(
+        "--no-docs",
+        action="store_true",
+        help="do not touch README.md / docs/*.md",
+    )
     args = ap.parse_args(argv)
     global tag_file, RES, TABLES, CHECK_OUTPUTS
     if args.check:
         CHECK_OUTPUTS = {}
-    GUARD.update(allow_insecure_prg=args.allow_insecure_prg, allow_legacy=args.allow_legacy)
+    GUARD.update(
+        allow_insecure_prg=args.allow_insecure_prg,
+        allow_legacy=args.allow_legacy,
+    )
     if args.results_dir:
         RES = os.path.abspath(args.results_dir)
     if args.tables_dir:
@@ -1231,39 +2338,92 @@ def main(argv=None):
     if args.no_docs:
         globals()["replace_block"] = lambda *a, **k: False
         globals()["write_provenance"] = lambda: None
-    cpu_path = args.cpu or (sorted(glob.glob(os.path.join(RES, "cpu_*.json")), key=os.path.getmtime) or [None])[-1]
+    cpu_path = (
+        args.cpu
+        or (
+            sorted(
+                glob.glob(os.path.join(RES, "cpu_*.json")), key=os.path.getmtime
+            )
+            or [None]
+        )[-1]
+    )
     t4_default = os.path.join(RES, "gpu_tesla_t4.json")
     a100_default = os.path.join(RES, "gpu_nvidia_a100-sxm4-40gb.json")
-    gpu_path = args.gpu or (t4_default if os.path.exists(t4_default) else (sorted(glob.glob(os.path.join(RES, "gpu_*.json")), key=os.path.getmtime) or [None])[-1])
+    gpu_path = args.gpu or (
+        t4_default
+        if os.path.exists(t4_default)
+        else (
+            sorted(
+                glob.glob(os.path.join(RES, "gpu_*.json")), key=os.path.getmtime
+            )
+            or [None]
+        )[-1]
+    )
     tag_file = {
         "cpu": os.path.basename(cpu_path) if cpu_path else "?",
         "gpu": os.path.basename(gpu_path) if gpu_path else "?",
-        "a100": os.path.basename(a100_default) if os.path.exists(a100_default) else "?",
+        "a100": os.path.basename(a100_default)
+        if os.path.exists(a100_default)
+        else "?",
     }
     cpu = json.load(open(cpu_path)) if cpu_path else None
     gpu = json.load(open(gpu_path)) if gpu_path else None
-    a100 = json.load(open(a100_default)) if os.path.exists(a100_default) else None
+    a100 = (
+        json.load(open(a100_default)) if os.path.exists(a100_default) else None
+    )
 
     crypten_tables(cpu, "cpu", "CPU")
     crypten_tables(gpu, "gpu", "GPU")
     if a100:
         crypten_tables(a100, "a100", "A100")
     acc_md = accuracy_table(load("accuracy_sweep.json"))
-    fss_md = fss_tables(load("fss_modes_cpu.json"), load("fss_modes_cpu_online.json"))
+    fss_md = fss_tables(
+        load("fss_modes_cpu.json"), load("fss_modes_cpu_online.json")
+    )
     ablation_table(load("fss_trunc_ablation_cpu.json"))
     docs_bench = os.path.join(ROOT, "docs", "benchmarks.md")
     if fss_md:
-        replace_block(docs_bench, "fss_bert_base", "\n".join(fss_md.splitlines()[:-1]))
-        replace_block(docs_bench, "fss_sublayers", md_fss_sublayers(load("fss_modes_cpu.json")))
+        replace_block(
+            docs_bench, "fss_bert_base", "\n".join(fss_md.splitlines()[:-1])
+        )
+        replace_block(
+            docs_bench,
+            "fss_sublayers",
+            md_fss_sublayers(load("fss_modes_cpu.json")),
+        )
     for d, tag in ((cpu, "cpu"), (gpu, "gpu"), (a100, "a100")):
         t = md_crypten(d)
         if t:
-            replace_block(docs_bench, f"{tag}_llm_latency", t[0]); replace_block(docs_bench, f"{tag}_llm_speedup", t[1]); replace_block(docs_bench, f"{tag}_ops", t[2])
-            replace_block(docs_bench, f"{tag}_env", md_env(d, ["cpu_model", "gpu_model", "python_version", "jax_version", "torch_version", "prix_commit", "timestamp_utc", "loadavg_1m_at_start"]))
-    replace_block(os.path.join(ROOT, "README.md"), "hero_caption", md_hero_caption(cpu, gpu))
+            replace_block(docs_bench, f"{tag}_llm_latency", t[0])
+            replace_block(docs_bench, f"{tag}_llm_speedup", t[1])
+            replace_block(docs_bench, f"{tag}_ops", t[2])
+            replace_block(
+                docs_bench,
+                f"{tag}_env",
+                md_env(
+                    d,
+                    [
+                        "cpu_model",
+                        "gpu_model",
+                        "python_version",
+                        "jax_version",
+                        "torch_version",
+                        "prix_commit",
+                        "timestamp_utc",
+                        "loadavg_1m_at_start",
+                    ],
+                ),
+            )
+    replace_block(
+        os.path.join(ROOT, "README.md"),
+        "hero_caption",
+        md_hero_caption(cpu, gpu),
+    )
     readme_claim, docs_claim = md_default_claims()
     if readme_claim:
-        replace_block(os.path.join(ROOT, "README.md"), "default_claim", readme_claim)
+        replace_block(
+            os.path.join(ROOT, "README.md"), "default_claim", readme_claim
+        )
         replace_block(docs_bench, "default_claim", docs_claim)
     prg_table()
     attribution_table()
@@ -1278,7 +2438,9 @@ def main(argv=None):
         replace_block(docs_bench, "fss_net", net_md)
     dealer_md = dealer_tables(load("dealer_cpu.json"))
     if dealer_md:
-        replace_block(os.path.join(ROOT, "docs", "dealer.md"), "dealer", dealer_md)
+        replace_block(
+            os.path.join(ROOT, "docs", "dealer.md"), "dealer", dealer_md
+        )
     ring_md = ring_sweep_tables(load("ring_sweep.json"))
     if ring_md:
         replace_block(docs_bench, "ring_sweep", ring_md)
@@ -1292,39 +2454,75 @@ def main(argv=None):
     )
     if fss_gpu_md:
         replace_block(docs_bench, "fss_gpu", fss_gpu_md)
-        src_f = "fss_modes_gpu.json" if os.path.exists(os.path.join(RES, "fss_modes_gpu.json")) else "fss_modes_gpu_online.json"
+        src_f = (
+            "fss_modes_gpu.json"
+            if os.path.exists(os.path.join(RES, "fss_modes_gpu.json"))
+            else "fss_modes_gpu_online.json"
+        )
         env = env_of(load(src_f))
-        PROVENANCE.append(("docs §2.4 (FSS modes on A100 GPU)", "benchmark_fss_modes.py --device cuda (Colab notebook 06)", f"results/{src_f}", env.get("git_commit"), env.get("timestamp")))
+        PROVENANCE.append(
+            (
+                "docs §2.4 (FSS modes on A100 GPU)",
+                "benchmark_fss_modes.py --device cuda (Colab notebook 06)",
+                f"results/{src_f}",
+                env.get("git_commit"),
+                env.get("timestamp"),
+            )
+        )
         if os.path.exists(os.path.join(RES, "fss_modes_gpu_t4_online.json")):
             env_t4 = env_of(load("fss_modes_gpu_t4_online.json"))
-            PROVENANCE.append(("tab:fss_summary (T4 Online), docs §2.4", "benchmark_fss_modes.py --device cuda (Colab notebook 06)", "results/fss_modes_gpu_t4_online.json", env_t4.get("git_commit"), env_t4.get("timestamp")))
+            PROVENANCE.append(
+                (
+                    "tab:fss_summary (T4 Online), docs §2.4",
+                    "benchmark_fss_modes.py --device cuda (Colab notebook 06)",
+                    "results/fss_modes_gpu_t4_online.json",
+                    env_t4.get("git_commit"),
+                    env_t4.get("timestamp"),
+                )
+            )
         write_provenance()
     if acc_md:
-        replace_block(os.path.join(ROOT, "docs", "modes_and_configuration.md"), "accuracy_ranges", acc_md)
+        replace_block(
+            os.path.join(ROOT, "docs", "modes_and_configuration.md"),
+            "accuracy_ranges",
+            acc_md,
+        )
     moe_routing_md, moe_rw_md = moe_tables()
     if moe_routing_md:
         replace_block(docs_bench, "moe_routing", moe_routing_md)
     if moe_rw_md:
         replace_block(docs_bench, "real_weights_moe", moe_rw_md)
-    train_md = training_tables(load("training_mnist_cpu.json")) or training_tables(load("training_cpu.json"), "training_cpu.json")
+    train_md = training_tables(
+        load("training_mnist_cpu.json")
+    ) or training_tables(load("training_cpu.json"), "training_cpu.json")
     if train_md:
         replace_block(docs_bench, "training", train_md)
     glue_tables()
     write_macros()
     write_provenance()
     if args.check:
-        print(f"nothing written, {len(MACROS)} macros, {len(PROVENANCE)} provenance rows")
+        print(
+            f"nothing written, {len(MACROS)} macros, {len(PROVENANCE)} provenance rows"
+        )
     else:
-        print(f"wrote {len(os.listdir(TABLES))} files to {os.path.relpath(TABLES, ROOT)}, {len(MACROS)} macros, {len(PROVENANCE)} provenance rows")
+        print(
+            f"wrote {len(os.listdir(TABLES))} files to {os.path.relpath(TABLES, ROOT)}, {len(MACROS)} macros, {len(PROVENANCE)} provenance rows"
+        )
     if REFUSED:
-        print(f"ERROR: {len(REFUSED)} table(s) refused by the provenance guard (see above; "
-              f"--allow-insecure-prg / --allow-legacy for drafts):", file=sys.stderr)
+        print(
+            f"ERROR: {len(REFUSED)} table(s) refused by the provenance guard (see above; "
+            f"--allow-insecure-prg / --allow-legacy for drafts):",
+            file=sys.stderr,
+        )
         for t, r in REFUSED:
             print(f"  {t}: {r[:300]}", file=sys.stderr)
     if args.check:
         changed = changed_outputs()
         if changed:
-            print("ERROR: generated outputs differ from the working tree:\n" + "\n".join(os.path.relpath(p, ROOT) for p in changed))
+            print(
+                "ERROR: generated outputs differ from the working tree:\n"
+                + "\n".join(os.path.relpath(p, ROOT) for p in changed)
+            )
             sys.exit(1)
     if REFUSED:
         sys.exit(2)

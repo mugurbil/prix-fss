@@ -6,7 +6,9 @@
 # LICENSE file in the root directory of this source tree.
 
 import logging
-from .communicator import Communicator, AsyncCommHandle
+
+from .communicator import AsyncCommHandle
+from .communicator import Communicator
 from .distributed_communicator import DistributedCommunicator
 from .process_communicator import InProcessCommunicator
 from .tcp_communicator import TCPCommunicator
@@ -19,7 +21,7 @@ def check_fss_parties():
         raise ValueError(
             f"FSS protocols are 2-party only, but the configuration selects one with world_size={world_size}. "
             'Use world_size=2, or settings without FSS (mpc.protocol: "beaver", encoder.lut_indexing not '
-            'wave | wave_prob | sigma, encoder.trunc_pr not sigma_ars).'
+            "wave | wave_prob | sigma, encoder.trunc_pr not sigma_ars)."
         )
 
 
@@ -50,7 +52,9 @@ def _get_cls():
 def get():
     cls = _get_cls()
     if not cls.is_initialized():
-        raise RuntimeError("PriX not initialized. Please call prix.init() first.")
+        raise RuntimeError(
+            "PriX not initialized. Please call prix.init() first."
+        )
     return cls.get()
 
 
@@ -70,8 +74,7 @@ def _init(
     session=None,
     **kwargs,
 ):
-    """
-    Selects and initializes the communicator. `transport` is "shm" (single-host processes,
+    """Selects and initializes the communicator. `transport` is "shm" (single-host processes,
     the default), "tcp" (direct peer-to-peer TCP, optionally TLS; needs `peers`), or "jax"
     (legacy: messages relayed through the jax.distributed coordinator).
     """
@@ -79,7 +82,9 @@ def _init(
     if transport is None:
         transport = "jax" if (distributed or use_distributed) else "shm"
     if transport not in _TRANSPORTS:
-        raise ValueError(f"Unknown transport {transport!r}; choose from {sorted(_TRANSPORTS)}")
+        raise ValueError(
+            f"Unknown transport {transport!r}; choose from {sorted(_TRANSPORTS)}"
+        )
     _transport = transport
     cls = _get_cls()
 

@@ -69,7 +69,7 @@ class BertSelfAttention(nn.Module):
         q = self._split_heads(self.query(emb), B, T)
         k = self._split_heads(self.key(emb), B, T)
         v = self._split_heads(self.value(emb), B, T)
-        scale = self.head_size ** -0.5
+        scale = self.head_size**-0.5
         keep = _keep_mask(attention_mask)
 
         if isinstance(q, prix.Array):
@@ -154,7 +154,9 @@ class BertLayer(nn.Module):
 class BertEncoder(nn.Module):
     def __init__(self, emb_size, n_heads, n_layers, eps=1e-12):
         super().__init__()
-        self.layer = nn.ModuleList([BertLayer(emb_size, n_heads, eps=eps) for _ in range(n_layers)])
+        self.layer = nn.ModuleList(
+            [BertLayer(emb_size, n_heads, eps=eps) for _ in range(n_layers)]
+        )
 
     def forward(self, x, attention_mask=None, return_hidden_states=False):
         hidden_states = []
@@ -181,19 +183,40 @@ class BertPooler(nn.Module):
 
 
 class BertModel(nn.Module):
-    def __init__(self, vocab_size, emb_size, seq_len, n_heads, n_layers, full=True, eps=1e-12):
+    def __init__(
+        self,
+        vocab_size,
+        emb_size,
+        seq_len,
+        n_heads,
+        n_layers,
+        full=True,
+        eps=1e-12,
+    ):
         super().__init__()
         self.full = full
         self.embed_dim = emb_size
         self.encoder = BertEncoder(emb_size, n_heads, n_layers, eps=eps)
         if full:
-            self.embeddings = BertEmbeddings(vocab_size, emb_size, seq_len, eps=eps)
+            self.embeddings = BertEmbeddings(
+                vocab_size, emb_size, seq_len, eps=eps
+            )
             self.pooler = BertPooler(emb_size)
 
-    def forward_from_embeddings(self, raw_embeddings, attention_mask=None, return_hidden_states=False):
+    def forward_from_embeddings(
+        self, raw_embeddings, attention_mask=None, return_hidden_states=False
+    ):
         """Runs embeddings.LayerNorm + all encoder layers + pooler from pre-summed embeddings."""
-        emb = self.embeddings.LayerNorm(raw_embeddings) if self.full else raw_embeddings
-        enc_res = self.encoder(emb, attention_mask=attention_mask, return_hidden_states=return_hidden_states)
+        emb = (
+            self.embeddings.LayerNorm(raw_embeddings)
+            if self.full
+            else raw_embeddings
+        )
+        enc_res = self.encoder(
+            emb,
+            attention_mask=attention_mask,
+            return_hidden_states=return_hidden_states,
+        )
         if return_hidden_states:
             out, hidden_states = enc_res
         else:
@@ -204,9 +227,23 @@ class BertModel(nn.Module):
             return out, hidden_states
         return out
 
-    def forward(self, input_ids, token_type_ids=None, attention_mask=None, return_hidden_states=False):
-        emb = self.embeddings(input_ids, token_type_ids) if self.full else input_ids
-        enc_res = self.encoder(emb, attention_mask=attention_mask, return_hidden_states=return_hidden_states)
+    def forward(
+        self,
+        input_ids,
+        token_type_ids=None,
+        attention_mask=None,
+        return_hidden_states=False,
+    ):
+        emb = (
+            self.embeddings(input_ids, token_type_ids)
+            if self.full
+            else input_ids
+        )
+        enc_res = self.encoder(
+            emb,
+            attention_mask=attention_mask,
+            return_hidden_states=return_hidden_states,
+        )
         if return_hidden_states:
             out, hidden_states = enc_res
         else:
@@ -219,28 +256,53 @@ class BertModel(nn.Module):
 
 
 class BertForSequenceClassification(nn.Module):
-    def __init__(self, vocab_size, emb_size, seq_len, n_heads, n_layers, num_labels=2, eps=1e-12):
+    def __init__(
+        self,
+        vocab_size,
+        emb_size,
+        seq_len,
+        n_heads,
+        n_layers,
+        num_labels=2,
+        eps=1e-12,
+    ):
         super().__init__()
         self.num_labels = num_labels
-        self.bert = BertModel(vocab_size, emb_size, seq_len, n_heads, n_layers, full=True, eps=eps)
+        self.bert = BertModel(
+            vocab_size, emb_size, seq_len, n_heads, n_layers, full=True, eps=eps
+        )
         self.classifier = nn.Linear(emb_size, num_labels)
 
     def compute_raw_embeddings(self, input_ids, token_type_ids=None):
-        return self.bert.embeddings.compute_raw_embeddings(input_ids, token_type_ids=token_type_ids)
+        return self.bert.embeddings.compute_raw_embeddings(
+            input_ids, token_type_ids=token_type_ids
+        )
 
-    def forward_from_embeddings(self, raw_embeddings, attention_mask=None, return_hidden_states=False):
+    def forward_from_embeddings(
+        self, raw_embeddings, attention_mask=None, return_hidden_states=False
+    ):
         res = self.bert.forward_from_embeddings(
-            raw_embeddings, attention_mask=attention_mask, return_hidden_states=return_hidden_states
+            raw_embeddings,
+            attention_mask=attention_mask,
+            return_hidden_states=return_hidden_states,
         )
         if return_hidden_states:
             pooled_out, hidden_states = res
             return self.classifier(pooled_out), hidden_states
         return self.classifier(res)
 
-    def forward(self, input_ids, token_type_ids=None, attention_mask=None, return_hidden_states=False):
+    def forward(
+        self,
+        input_ids,
+        token_type_ids=None,
+        attention_mask=None,
+        return_hidden_states=False,
+    ):
         if getattr(input_ids, "ndim", 2) == 3:
             return self.forward_from_embeddings(
-                input_ids, attention_mask=attention_mask, return_hidden_states=return_hidden_states
+                input_ids,
+                attention_mask=attention_mask,
+                return_hidden_states=return_hidden_states,
             )
         res = self.bert(
             input_ids,
@@ -293,19 +355,37 @@ class BertLarge(BertModel):
 class BertTinyForSequenceClassification(BertForSequenceClassification):
     def __init__(self, vocab_size=30522, seq_len=512, num_labels=2, eps=1e-12):
         super().__init__(
-            vocab_size=vocab_size, emb_size=128, seq_len=seq_len, n_heads=2, n_layers=2, num_labels=num_labels, eps=eps
+            vocab_size=vocab_size,
+            emb_size=128,
+            seq_len=seq_len,
+            n_heads=2,
+            n_layers=2,
+            num_labels=num_labels,
+            eps=eps,
         )
 
 
 class BertBaseForSequenceClassification(BertForSequenceClassification):
     def __init__(self, vocab_size=30522, seq_len=512, num_labels=2, eps=1e-12):
         super().__init__(
-            vocab_size=vocab_size, emb_size=768, seq_len=seq_len, n_heads=12, n_layers=12, num_labels=num_labels, eps=eps
+            vocab_size=vocab_size,
+            emb_size=768,
+            seq_len=seq_len,
+            n_heads=12,
+            n_layers=12,
+            num_labels=num_labels,
+            eps=eps,
         )
 
 
 class BertLargeForSequenceClassification(BertForSequenceClassification):
     def __init__(self, vocab_size=28996, seq_len=512, num_labels=2, eps=1e-12):
         super().__init__(
-            vocab_size=vocab_size, emb_size=1024, seq_len=seq_len, n_heads=16, n_layers=24, num_labels=num_labels, eps=eps
+            vocab_size=vocab_size,
+            emb_size=1024,
+            seq_len=seq_len,
+            n_heads=16,
+            n_layers=24,
+            num_labels=num_labels,
+            eps=eps,
         )

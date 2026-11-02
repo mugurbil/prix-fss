@@ -3,8 +3,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Empirical accuracy of every PriX nonlinearity in every mode (as shipped), vs exact float64.
+"""Empirical accuracy of every PriX nonlinearity in every mode (as shipped), vs exact float64.
 Each function is evaluated REPS times on a fixed grid to catch intermittent failures.
 
 Usage (from the repository root):
@@ -12,6 +11,7 @@ Usage (from the repository root):
 Results are written to benchmarks/results/accuracy_sweep.json (override with OUT=...).
 PRG overrides: FSS_PRG=aes128|chacha|splitmix64|auto, PRNG=aes128|siphash24|splitmix64 (recorded per mode).
 """
+
 import json
 import math
 import os
@@ -46,9 +46,16 @@ def _erf(x):
 
 
 REF = {
-    "exp(neg)": np.exp, "exp(mixed)": np.exp, "log": np.log, "reciprocal": lambda x: 1 / x,
-    "inv_sqrt": lambda x: 1 / np.sqrt(x), "sigmoid": lambda x: 1 / (1 + np.exp(-x)), "tanh": np.tanh,
-    "erf": _erf, "gelu": lambda x: 0.5 * x * (1 + _erf(x / math.sqrt(2))), "silu": lambda x: x / (1 + np.exp(-x)),
+    "exp(neg)": np.exp,
+    "exp(mixed)": np.exp,
+    "log": np.log,
+    "reciprocal": lambda x: 1 / x,
+    "inv_sqrt": lambda x: 1 / np.sqrt(x),
+    "sigmoid": lambda x: 1 / (1 + np.exp(-x)),
+    "tanh": np.tanh,
+    "erf": _erf,
+    "gelu": lambda x: 0.5 * x * (1 + _erf(x / math.sqrt(2))),
+    "silu": lambda x: x / (1 + np.exp(-x)),
 }
 
 
@@ -58,6 +65,7 @@ def worker(mode):
 
     if os.environ.get("FSS_PRG") or os.environ.get("PRNG"):
         from benchmark_fss_modes import _resolve_fss_prg
+
         from prix.random import sync_prng_mode
 
         if os.environ.get("FSS_PRG"):
@@ -67,20 +75,36 @@ def worker(mode):
         sync_prng_mode()
     out = {}
     calls = {
-        "exp(neg)": lambda a: a.exp(), "exp(mixed)": lambda a: a.exp(), "log": lambda a: a.log(),
-        "reciprocal": lambda a: a.reciprocal(), "inv_sqrt": lambda a: a.inv_sqrt(), "sigmoid": lambda a: a.sigmoid(),
-        "tanh": lambda a: a.tanh(), "erf": lambda a: a.erf(), "gelu": lambda a: a.gelu(), "silu": lambda a: a.silu(),
+        "exp(neg)": lambda a: a.exp(),
+        "exp(mixed)": lambda a: a.exp(),
+        "log": lambda a: a.log(),
+        "reciprocal": lambda a: a.reciprocal(),
+        "inv_sqrt": lambda a: a.inv_sqrt(),
+        "sigmoid": lambda a: a.sigmoid(),
+        "tanh": lambda a: a.tanh(),
+        "erf": lambda a: a.erf(),
+        "gelu": lambda a: a.gelu(),
+        "silu": lambda a: a.silu(),
     }
     for name, fn in calls.items():
         x = prix.array(GRIDS[name].astype(np.float32))
         try:
-            out[name] = [np.asarray(fn(x).reconstruct(), dtype=np.float64).tolist() for _ in range(REPS)]
+            out[name] = [
+                np.asarray(fn(x).reconstruct(), dtype=np.float64).tolist()
+                for _ in range(REPS)
+            ]
         except Exception as e:  # noqa: BLE001
             out[name] = f"ERROR: {type(e).__name__}: {e}"
     s = prix.array(SOFTMAX_IN.astype(np.float32))
-    out["softmax"] = [np.asarray(s.softmax(dim=-1).reconstruct(), dtype=np.float64).tolist() for _ in range(REPS)]
+    out["softmax"] = [
+        np.asarray(s.softmax(dim=-1).reconstruct(), dtype=np.float64).tolist()
+        for _ in range(REPS)
+    ]
     ln = prix.array(LN_IN.astype(np.float32))
-    out["layernorm"] = [np.asarray(ln.layernorm().reconstruct(), dtype=np.float64).tolist() for _ in range(REPS)]
+    out["layernorm"] = [
+        np.asarray(ln.layernorm().reconstruct(), dtype=np.float64).tolist()
+        for _ in range(REPS)
+    ]
     import provenance  # per-mode provenance, recorded inside the party (audit 2027)
 
     out["_env"] = provenance.variant_env(extra={"variant": mode, "reps": REPS})
@@ -106,10 +130,15 @@ def summarize(name, runs, ref):
 if __name__ == "__main__":
     import prix
 
-    modes = os.environ.get("MODES", "default,wave,sigma_ext,curl_ext,poly,shaft,crypten_ext,fission").split(",")
+    modes = os.environ.get(
+        "MODES",
+        "default,wave,sigma_ext,curl_ext,poly,shaft,crypten_ext,fission",
+    ).split(",")
     sm_ref = np.exp(SOFTMAX_IN - SOFTMAX_IN.max(-1, keepdims=True))
     sm_ref /= sm_ref.sum(-1, keepdims=True)
-    ln_ref = (LN_IN - LN_IN.mean(-1, keepdims=True)) / np.sqrt(LN_IN.var(-1, keepdims=True) + 1e-5)
+    ln_ref = (LN_IN - LN_IN.mean(-1, keepdims=True)) / np.sqrt(
+        LN_IN.var(-1, keepdims=True) + 1e-5
+    )
     results = {}
     import provenance
 
@@ -118,19 +147,33 @@ if __name__ == "__main__":
             prix.cfg.load_config(mode)
             provenance.use_simulated_dealer()  # explicit opt-in to the simulated dealer
             raw = prix.run(worker, mode, world_size=2, timeout=1800)
-        res = {name: summarize(name, raw[name], REF[name](GRIDS[name])) for name in GRIDS}
+        res = {
+            name: summarize(name, raw[name], REF[name](GRIDS[name]))
+            for name in GRIDS
+        }
         res["softmax"] = summarize("softmax", raw["softmax"], sm_ref)
         res["layernorm"] = summarize("layernorm", raw["layernorm"], ln_ref)
         res["_env"] = raw.get("_env")
         results[mode] = res
         print(f"done {mode}", flush=True)
-    import datetime, platform, subprocess
+    import datetime
+    import platform
+    import subprocess
+
     try:
-        commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"], text=True
+        ).strip()
     except Exception:  # noqa: BLE001
         commit = None
-    results["_env"] = {"git_commit": commit, "prix_version": getattr(prix, "__version__", None), "host": platform.node(),
-                       "timestamp": datetime.datetime.now().isoformat(timespec="seconds"), "reps": REPS, "modes": modes}
+    results["_env"] = {
+        "git_commit": commit,
+        "prix_version": getattr(prix, "__version__", None),
+        "host": platform.node(),
+        "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
+        "reps": REPS,
+        "modes": modes,
+    }
     out = os.environ.get("OUT", "benchmarks/results/accuracy_sweep.json")
     json.dump(results, open(out, "w"), indent=1)
     results.pop("_env", None)
@@ -146,7 +189,15 @@ if __name__ == "__main__":
             if "error" in r:
                 cells.append("error")
             else:
-                bad = f" ⚠{r['runs_with_err_gt_1']}/{r['reps']}" if r["runs_with_err_gt_1"] else ""
-                cells.append(f"{r['median_abs']:.3g} / {r['max_abs_typical_run']:.3g}{bad}")
+                bad = (
+                    f" ⚠{r['runs_with_err_gt_1']}/{r['reps']}"
+                    if r["runs_with_err_gt_1"]
+                    else ""
+                )
+                cells.append(
+                    f"{r['median_abs']:.3g} / {r['max_abs_typical_run']:.3g}{bad}"
+                )
         print(f"| {n} | " + " | ".join(cells) + " |")
-    print("\ncells: median abs error / typical per-run max abs error; ⚠k/n = runs with max error > 1")
+    print(
+        "\ncells: median abs error / typical per-run max abs error; ⚠k/n = runs with max error > 1"
+    )

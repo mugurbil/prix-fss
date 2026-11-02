@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Provenance for every benchmark result (audit 2027, finding #4/#5/#6/#9/#16).
+"""Provenance for every benchmark result (audit 2027, finding #4/#5/#6/#9/#16).
 
 Every driver stores `variant_env()` inside EACH variant result (not once per file), computed
 inside the party process after the preset and all overrides have been applied, so the record
@@ -38,23 +37,34 @@ import platform
 import re
 import subprocess
 
-REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+REPO = os.path.normpath(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+)
 
 # Effective PRG tags considered cryptographic for the paper's 128-bit computational target.
 # prix's resolved tags (prix.security_profile(): aes128-ni, chacha12, ...) and the legacy names.
-SECURE_FSS_PRGS = ("aes128-ni", "chacha12", "chacha20", "aes128", "chacha_12", "chacha_20")
+SECURE_FSS_PRGS = (
+    "aes128-ni",
+    "chacha12",
+    "chacha20",
+    "aes128",
+    "chacha_12",
+    "chacha_20",
+)
 SECURE_PRNGS = ("aes128-ni", "chacha12", "chacha20", "siphash24", "aes128")
 
 # Cost benchmarks run the SIMULATED dealer on purpose: its online rounds, bytes and computation
 # equal a real dealer's (tests/test_security.py checks this), preprocessing is
 # reported separately, and it needs no dealer process. It provides NO privacy, so it is an
 # explicit opt-in (prix refuses TFP with 2+ parties otherwise) and every result records it.
-SIMULATED_DEALER_OVERRIDES = {"mpc.provider": "TFP", "mpc.simulated_dealer": True}
+SIMULATED_DEALER_OVERRIDES = {
+    "mpc.provider": "TFP",
+    "mpc.simulated_dealer": True,
+}
 
 
 def use_simulated_dealer(enable=True):
-    """
-    Explicit opt-in to the simulated dealer for a cost benchmark; call in the PARENT process before
+    """Explicit opt-in to the simulated dealer for a cost benchmark; call in the PARENT process before
     `prix.run` (the parties are initialised from the parent's config and environment;
     `prix.set_mode` inside a party keeps the session's provider). Returns the overrides applied.
     """
@@ -71,7 +81,12 @@ def use_simulated_dealer(enable=True):
 
 def _git(*args):
     try:
-        return subprocess.run(["git", "-C", REPO, *args], capture_output=True, text=True, timeout=30).stdout
+        return subprocess.run(
+            ["git", "-C", REPO, *args],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ).stdout
     except Exception:  # noqa: BLE001
         return ""
 
@@ -79,16 +94,24 @@ def _git(*args):
 @functools.lru_cache(maxsize=1)
 def git_info():
     """`git describe --dirty`, HEAD sha and a hash of the uncommitted diff (tracked files)."""
-    describe = _git("describe", "--always", "--dirty", "--abbrev=12").strip() or None
+    describe = (
+        _git("describe", "--always", "--dirty", "--abbrev=12").strip() or None
+    )
     head = _git("rev-parse", "HEAD").strip() or None
     diff = _git("diff", "HEAD", "--", ".", ":(exclude)benchmarks/results")
-    untracked = [p for p in _git("ls-files", "--others", "--exclude-standard").splitlines()
-                 if p.endswith(".py") and not p.startswith("benchmarks/results")]
+    untracked = [
+        p
+        for p in _git("ls-files", "--others", "--exclude-standard").splitlines()
+        if p.endswith(".py") and not p.startswith("benchmarks/results")
+    ]
     return {
         "describe": describe,
         "commit": head,
-        "dirty": bool(describe and describe.endswith("-dirty")) or bool(diff.strip()),
-        "diff_sha256": hashlib.sha256(diff.encode()).hexdigest()[:16] if diff.strip() else None,
+        "dirty": bool(describe and describe.endswith("-dirty"))
+        or bool(diff.strip()),
+        "diff_sha256": hashlib.sha256(diff.encode()).hexdigest()[:16]
+        if diff.strip()
+        else None,
         "untracked_py": untracked[:50],
     }
 
@@ -97,7 +120,9 @@ def code_id(env):
     """One string identifying the code version of a result: commit + diff hash."""
     g = (env or {}).get("git") or {}
     if not g:  # legacy result files
-        return str((env or {}).get("git_commit") or (env or {}).get("git") or "unknown")
+        return str(
+            (env or {}).get("git_commit") or (env or {}).get("git") or "unknown"
+        )
     return f"{g.get('commit') or g.get('describe')}+{g.get('diff_sha256') or 'clean'}"
 
 
@@ -129,14 +154,18 @@ def resolved_cfg(cfg_obj=None):
 
 def cfg_hash(cfg_dict=None, exclude=()):
     """sha256 (16 hex) of the resolved config; `exclude` drops dotted keys (e.g. 'mpc.fss_prg')."""
-    d = json.loads(json.dumps(cfg_dict if cfg_dict is not None else resolved_cfg()))
+    d = json.loads(
+        json.dumps(cfg_dict if cfg_dict is not None else resolved_cfg())
+    )
     for key in exclude:
         node, parts = d, key.split(".")
         for p in parts[:-1]:
             node = node.get(p, {}) if isinstance(node, dict) else {}
         if isinstance(node, dict):
             node.pop(parts[-1], None)
-    return hashlib.sha256(json.dumps(d, sort_keys=True).encode()).hexdigest()[:16]
+    return hashlib.sha256(json.dumps(d, sort_keys=True).encode()).hexdigest()[
+        :16
+    ]
 
 
 def _effective_prng_tag(prng_name):
@@ -163,20 +192,35 @@ def prg_info():
     if callable(sp):
         try:
             prof = _plain(sp())
-            out = {"source": "prix.security_profile", "verified": True, "profile": prof}
+            out = {
+                "source": "prix.security_profile",
+                "verified": True,
+                "profile": prof,
+            }
             if isinstance(prof, dict):
-                out["fss_prg_effective"] = prof.get("fss_prg_effective", prof.get("fss_prg"))
-                out["prng_effective"] = prof.get("prng_effective", prof.get("prng"))
-                if "secure" in prof:  # whole session: also False under the simulated dealer
+                out["fss_prg_effective"] = prof.get(
+                    "fss_prg_effective", prof.get("fss_prg")
+                )
+                out["prng_effective"] = prof.get(
+                    "prng_effective", prof.get("prng")
+                )
+                if (
+                    "secure" in prof
+                ):  # whole session: also False under the simulated dealer
                     out["session_secure"] = bool(prof["secure"])
             # `secure` here = the PRGs are cryptographic (what the table guard checks); the
             # simulated dealer is recorded separately (`simulated_dealer`, `session_secure`).
-            out["secure"] = _tags_secure(out.get("fss_prg_effective"), out.get("prng_effective"),
-                                         (prof or {}).get("seed_bits", 128) if isinstance(prof, dict) else 128)
+            out["secure"] = _tags_secure(
+                out.get("fss_prg_effective"),
+                out.get("prng_effective"),
+                (prof or {}).get("seed_bits", 128)
+                if isinstance(prof, dict)
+                else 128,
+            )
             return out
         except Exception as e:  # noqa: BLE001
             err = f"{type(e).__name__}: {e}"[:200]
-    mpc = getattr(cfg, "mpc")
+    mpc = cfg.mpc
     fss_cfg = str(mpc.get("fss_prg", "splitmix64"))
     prng_cfg = str(mpc.get("prng", "splitmix64"))
     try:
@@ -187,9 +231,14 @@ def prg_info():
         fss_eff = "unknown"
     prng_eff = _effective_prng_tag(prng_cfg)
     out = {
-        "source": "cfg", "verified": False, "note": "unverified: prix.security_profile() not available",
-        "prng": prng_cfg, "fss_prg": fss_cfg, "fss_prg_rounds": int(mpc.get("fss_prg_rounds", 12)),
-        "fss_prg_effective": fss_eff, "prng_effective": prng_eff,
+        "source": "cfg",
+        "verified": False,
+        "note": "unverified: prix.security_profile() not available",
+        "prng": prng_cfg,
+        "fss_prg": fss_cfg,
+        "fss_prg_rounds": int(mpc.get("fss_prg_rounds", 12)),
+        "fss_prg_effective": fss_eff,
+        "prng_effective": prng_eff,
         "secure": fss_eff in SECURE_FSS_PRGS and prng_eff in SECURE_PRNGS,
     }
     if err:
@@ -208,7 +257,10 @@ def simulated_dealer():
     except Exception:  # noqa: BLE001
         pass
     mpc = cfg.mpc
-    return str(mpc.get("provider")).upper() in ("TFP", "TFP_INSECURE_SIMULATION") and not bool(mpc.get("dealer", False))
+    return str(mpc.get("provider")).upper() in (
+        "TFP",
+        "TFP_INSECURE_SIMULATION",
+    ) and not bool(mpc.get("dealer", False))
 
 
 def security_profile():
@@ -216,7 +268,11 @@ def security_profile():
     import prix
 
     try:
-        return _plain(prix.security_profile()) if prix.comm.is_initialized() else None
+        return (
+            _plain(prix.security_profile())
+            if prix.comm.is_initialized()
+            else None
+        )
     except Exception as e:  # noqa: BLE001
         return {"error": f"{type(e).__name__}: {e}"[:200]}
 
@@ -243,7 +299,9 @@ def cpu_model():
 
 def cpu_slug():
     """Filesystem-safe CPU name for result file names (finding #5)."""
-    s = re.sub(r"\(r\)|\(tm\)|cpu|@.*$|processor", "", (cpu_model() or "cpu").lower())
+    s = re.sub(
+        r"\(r\)|\(tm\)|cpu|@.*$|processor", "", (cpu_model() or "cpu").lower()
+    )
     return re.sub(r"[^a-z0-9]+", "_", s).strip("_") or "cpu"
 
 
@@ -265,10 +323,14 @@ def host_info():
         "n_affinity": len(aff) if aff else None,
         "PRIX_PIN_CORES": os.environ.get("PRIX_PIN_CORES"),
         "XLA_FLAGS": os.environ.get("XLA_FLAGS"),
-        "network": {k: os.environ[k] for k in os.environ if k.startswith("PRIX_NET")},
+        "network": {
+            k: os.environ[k] for k in os.environ if k.startswith("PRIX_NET")
+        },
         "python": platform.python_version(),
         "platform": platform.platform(),
-        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(
+            timespec="seconds"
+        ),
     }
     try:
         import jax
@@ -291,7 +353,9 @@ def variant_env(extra=None, include_cfg=True):
     env = {
         "git": git_info(),
         "cfg_hash": cfg_hash(c),
-        "cfg_hash_noprg": cfg_hash(c, exclude=("mpc.prng", "mpc.fss_prg", "mpc.fss_prg_rounds")),
+        "cfg_hash_noprg": cfg_hash(
+            c, exclude=("mpc.prng", "mpc.fss_prg", "mpc.fss_prg_rounds")
+        ),
         "prg": prg_info(),
         "simulated_dealer": simulated_dealer(),
         "security_profile": security_profile(),
@@ -312,8 +376,10 @@ def check_load(max_load=2.0, ignore=False, what="timing run"):
     except Exception:  # noqa: BLE001
         return None
     if la > max_load:
-        msg = (f"loadavg_1m = {la:.1f} > {max_load} at the start of the {what}; timings would be "
-               f"contaminated. Wait, or pass --ignore-load (recorded in the result).")
+        msg = (
+            f"loadavg_1m = {la:.1f} > {max_load} at the start of the {what}; timings would be "
+            f"contaminated. Wait, or pass --ignore-load (recorded in the result)."
+        )
         if not ignore:
             raise SystemExit(msg)
         print("WARNING: " + msg, flush=True)
@@ -324,7 +390,11 @@ def check_load(max_load=2.0, ignore=False, what="timing run"):
 # Checks used by make_tables.py
 # ---------------------------------------------------------------------------------------------
 def _tags_secure(fss_eff, prng_eff, seed_bits=128):
-    return fss_eff in SECURE_FSS_PRGS and prng_eff in SECURE_PRNGS and int(seed_bits or 0) >= 128
+    return (
+        fss_eff in SECURE_FSS_PRGS
+        and prng_eff in SECURE_PRNGS
+        and int(seed_bits or 0) >= 128
+    )
 
 
 def env_prg_secure(env):
@@ -333,12 +403,25 @@ def env_prg_secure(env):
     prg = env.get("prg")
     if isinstance(prg, dict):
         prof = prg.get("profile")
-        if isinstance(prof, dict) and prof.get("fss_prg_effective"):  # prix.security_profile(): PRG tags only
-            return (_tags_secure(prof.get("fss_prg_effective"), prof.get("prng_effective"), prof.get("seed_bits", 128)),
-                    str(prof.get("fss_prg_effective")))
+        if isinstance(prof, dict) and prof.get(
+            "fss_prg_effective"
+        ):  # prix.security_profile(): PRG tags only
+            return (
+                _tags_secure(
+                    prof.get("fss_prg_effective"),
+                    prof.get("prng_effective"),
+                    prof.get("seed_bits", 128),
+                ),
+                str(prof.get("fss_prg_effective")),
+            )
         return bool(prg.get("secure")), str(prg.get("fss_prg_effective"))
     # legacy files: only the configured FSS PRG was recorded (and never the Beaver PRNG)
-    tag = env.get("fss_prg_effective") or env.get("fss_prg") or (env.get("config") or {}).get("fss_prg") or "splitmix64"
+    tag = (
+        env.get("fss_prg_effective")
+        or env.get("fss_prg")
+        or (env.get("config") or {}).get("fss_prg")
+        or "splitmix64"
+    )
     return False, f"{tag}(legacy,unverified)"
 
 
@@ -346,9 +429,10 @@ class ProvenanceError(RuntimeError):
     pass
 
 
-def assert_consistent(entries, table, allow_insecure_prg=False, allow_mixed=False):
-    """
-    `entries`: iterable of (row_key, env). Asserts that the whole table comes from ONE code
+def assert_consistent(
+    entries, table, allow_insecure_prg=False, allow_mixed=False
+):
+    """`entries`: iterable of (row_key, env). Asserts that the whole table comes from ONE code
     version (commit + diff hash), that every row_key has ONE cfg hash, and (unless
     allow_insecure_prg) that every result used a cryptographic PRG.
     """
@@ -363,13 +447,30 @@ def assert_consistent(entries, table, allow_insecure_prg=False, allow_mixed=Fals
         per_key.setdefault(k, set()).add(h)
     for k, hs in per_key.items():
         if len(hs) > 1 and not allow_mixed:
-            problems.append(f"{k}: {len(hs)} different config hashes {sorted(map(str, hs))}")
+            problems.append(
+                f"{k}: {len(hs)} different config hashes {sorted(map(str, hs))}"
+            )
         if None in hs and not allow_mixed:
-            problems.append(f"{k}: result without a config hash (legacy file; rerun)")
+            problems.append(
+                f"{k}: result without a config hash (legacy file; rerun)"
+            )
     if not allow_insecure_prg:
-        bad = sorted({f"{k}={t}" for k, e in entries for s, t in [env_prg_secure(e)] if not s})
+        bad = sorted(
+            {
+                f"{k}={t}"
+                for k, e in entries
+                for s, t in [env_prg_secure(e)]
+                if not s
+            }
+        )
         if bad:
-            problems.append("insecure/unverified PRG (pass --allow-insecure-prg to render anyway): " + ", ".join(bad[:8]))
+            problems.append(
+                "insecure/unverified PRG (pass --allow-insecure-prg to render anyway): "
+                + ", ".join(bad[:8])
+            )
     if problems:
         raise ProvenanceError(f"[{table}] " + "; ".join(problems))
-    return {"code": sorted(codes), "cfg_hashes": {str(k): sorted(map(str, v)) for k, v in per_key.items()}}
+    return {
+        "code": sorted(codes),
+        "cfg_hashes": {str(k): sorted(map(str, v)) for k, v in per_key.items()},
+    }

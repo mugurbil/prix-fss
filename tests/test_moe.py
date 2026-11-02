@@ -18,7 +18,9 @@ import prix
 def _plain_topk(s, k):
     n = s.shape[-1]
     idx = np.arange(n)
-    beats = (s[..., None, :] > s[..., :, None]) | ((s[..., None, :] == s[..., :, None]) & (idx[None, :] < idx[:, None]))
+    beats = (s[..., None, :] > s[..., :, None]) | (
+        (s[..., None, :] == s[..., :, None]) & (idx[None, :] < idx[:, None])
+    )
     return (beats.sum(-1) < k).astype(np.float32)
 
 
@@ -26,12 +28,14 @@ def _topk_party():
     rng = np.random.default_rng(0)
     s = rng.uniform(-2, 2, size=(5, 8)).astype(np.float32)
     s[0, 3] = s[0, 5] = s[0, 6] = 1.5  # exact ties
-    s[1, :] = 0.25                     # all equal
+    s[1, :] = 0.25  # all equal
     x = prix.array(s, src=0)
     out = {}
     for method in ("pairwise", "argmax"):
         for k in (1, 2, 7):
-            out[(method, k)] = np.asarray(x.topk_mask(k, dim=-1, method=method).reconstruct())
+            out[(method, k)] = np.asarray(
+                x.topk_mask(k, dim=-1, method=method).reconstruct()
+            )
     out["dim0"] = np.asarray(x.topk_mask(2, dim=0).reconstruct())
     return s, out
 
@@ -46,32 +50,55 @@ class TestTopK(unittest.TestCase):
     def test_topk_mask(self):
         for mode in ("crypten", "default"):
             s, out = _run(_topk_party, mode)
-            for (method, k), m in [(key, v) for key, v in out.items() if key != "dim0"]:
+            for (method, k), m in [
+                (key, v) for key, v in out.items() if key != "dim0"
+            ]:
                 ref = _plain_topk(s, k)
                 if method == "pairwise":  # exact tie-breaking by index
-                    np.testing.assert_array_equal(np.round(m), ref, err_msg=f"{mode}/{method}/k={k}")
+                    np.testing.assert_array_equal(
+                        np.round(m), ref, err_msg=f"{mode}/{method}/k={k}"
+                    )
                 else:  # argmax breaks ties at random: check the count and that the chosen are maximal
                     mr = np.round(m)
-                    np.testing.assert_array_equal(mr.sum(-1), np.full(5, k), err_msg=f"{mode}/{method}/k={k}")
+                    np.testing.assert_array_equal(
+                        mr.sum(-1),
+                        np.full(5, k),
+                        err_msg=f"{mode}/{method}/k={k}",
+                    )
                     for r in range(5):
                         kth = np.sort(s[r])[::-1][k - 1]
-                        self.assertTrue(np.all(s[r][mr[r] > 0] >= kth - 1e-4), f"{mode}/{method}/k={k}/row{r}")
-            np.testing.assert_array_equal(np.round(out["dim0"]), _plain_topk(s.T, 2).T, err_msg=f"{mode}/dim0")
+                        self.assertTrue(
+                            np.all(s[r][mr[r] > 0] >= kth - 1e-4),
+                            f"{mode}/{method}/k={k}/row{r}",
+                        )
+            np.testing.assert_array_equal(
+                np.round(out["dim0"]),
+                _plain_topk(s.T, 2).T,
+                err_msg=f"{mode}/dim0",
+            )
 
 
 def _block(cfg_kw, layer, seed=0):
     import jax.numpy as jnp
 
-    import prix.nn.module as M
     from examples.llms.models import moe
+    import prix.nn.module as M
 
     M._PARAM_KEY = None
     c = moe.tiny(**cfg_kw)
     blk = moe.MoEBlock(c, layer=layer)
-    if not blk.dense:  # spread the router logits so that the top-k choice is well separated
-        blk.mlp.set_parameter("e_score_correction_bias",
-                              jnp.asarray(np.linspace(-0.2, 0.2, c.n_experts), jnp.float32))
-    x = np.random.default_rng(seed).normal(size=(1, 6, c.dim)).astype(np.float32)
+    if (
+        not blk.dense
+    ):  # spread the router logits so that the top-k choice is well separated
+        blk.mlp.set_parameter(
+            "e_score_correction_bias",
+            jnp.asarray(np.linspace(-0.2, 0.2, c.n_experts), jnp.float32),
+        )
+    x = (
+        np.random.default_rng(seed)
+        .normal(size=(1, 6, c.dim))
+        .astype(np.float32)
+    )
     return blk, x
 
 
@@ -85,8 +112,15 @@ def _private_vs_plain_party(cfg_kw, layer):
 
 class TestMoEBlock(unittest.TestCase):
     def _check(self, cfg_kw, layer, mode, tol):
-        y, ref = _run(functools.partial(_private_vs_plain_party, cfg_kw, layer), mode)
-        np.testing.assert_allclose(y, ref, atol=tol * (1 + np.abs(ref).max()), err_msg=f"{cfg_kw}/{layer}/{mode}")
+        y, ref = _run(
+            functools.partial(_private_vs_plain_party, cfg_kw, layer), mode
+        )
+        np.testing.assert_allclose(
+            y,
+            ref,
+            atol=tol * (1 + np.abs(ref).max()),
+            err_msg=f"{cfg_kw}/{layer}/{mode}",
+        )
 
     def test_moe_layer_crypten(self):
         self._check({}, 1, "crypten", 3e-2)
@@ -99,8 +133,15 @@ class TestMoEBlock(unittest.TestCase):
         self._check({"q_lora_rank": 6}, 1, "crypten", 3e-2)
 
     def test_yarn(self):
-        yarn = {"type": "yarn", "factor": 4.0, "beta_fast": 1.0, "beta_slow": 1.0, "mscale": 1.0,
-                "mscale_all_dim": 1.0, "original_max_position_embeddings": 16}
+        yarn = {
+            "type": "yarn",
+            "factor": 4.0,
+            "beta_fast": 1.0,
+            "beta_slow": 1.0,
+            "mscale": 1.0,
+            "mscale_all_dim": 1.0,
+            "original_max_position_embeddings": 16,
+        }
         self._check({"yarn": yarn}, 1, "crypten", 3e-2)
 
 
@@ -125,7 +166,9 @@ class TestRouting(unittest.TestCase):
         out = _run(_routing_party)
         ref = out["oblivious"]
         for k in ("revealed", "chunked", "argmax"):
-            np.testing.assert_allclose(out[k], ref, atol=2e-2 * (1 + np.abs(ref).max()), err_msg=k)
+            np.testing.assert_allclose(
+                out[k], ref, atol=2e-2 * (1 + np.abs(ref).max()), err_msg=k
+            )
         self.assertEqual(out["mask"].sum(), 6 * 2)  # 6 tokens x top-2
 
 
@@ -134,7 +177,9 @@ def _grad_party():
     import jax.numpy as jnp
 
     blk, x = _block({}, 1)
-    slots = [(m, k) for _, m in blk.named_modules() for k in list(m._parameters)]
+    slots = [
+        (m, k) for _, m in blk.named_modules() for k in list(m._parameters)
+    ]
     plain = [jnp.asarray(m._parameters[k]) for m, k in slots]
     c = np.random.default_rng(5).uniform(-1, 1, size=x.shape).astype(np.float32)
 
@@ -143,14 +188,21 @@ def _grad_party():
             m._parameters[k] = v
         return jnp.sum(blk(jnp.asarray(x, jnp.float64)) * c)
 
-    ref = [np.asarray(g) for g in jax.grad(f)([p.astype(jnp.float64) for p in plain])]
+    ref = [
+        np.asarray(g)
+        for g in jax.grad(f)([p.astype(jnp.float64) for p in plain])
+    ]
     for (m, k), v in zip(slots, plain):
         m._parameters[k] = v
     blk.encrypt(src=0).train()
     (blk(prix.array(x, src=1)) * c).sum().backward()
     # The expert-bias only moves the (non-differentiable) top-k choice, so it gets no gradient.
-    got = [None if m._parameters[k].grad is None else np.asarray(m._parameters[k].grad.reconstruct())
-           for m, k in slots]
+    got = [
+        None
+        if m._parameters[k].grad is None
+        else np.asarray(m._parameters[k].grad.reconstruct())
+        for m, k in slots
+    ]
     return [f"{type(m).__name__}.{k}" for m, k in slots], got, ref
 
 
@@ -161,14 +213,20 @@ class TestMoEGradients(unittest.TestCase):
             if g is None:
                 self.assertEqual(float(np.abs(r).max()), 0.0, n)
                 continue
-            np.testing.assert_allclose(g, r, atol=5e-2 * (1 + np.abs(r).max()), err_msg=n)
+            np.testing.assert_allclose(
+                g, r, atol=5e-2 * (1 + np.abs(r).max()), err_msg=n
+            )
 
 
 def _hf_party():
     import jax.numpy as jnp
     import torch
-    from transformers.models.deepseek_v3.modeling_deepseek_v3 import (DeepseekV3DecoderLayer,
-                                                                      DeepseekV3RotaryEmbedding)
+    from transformers.models.deepseek_v3.modeling_deepseek_v3 import (
+        DeepseekV3DecoderLayer,
+    )
+    from transformers.models.deepseek_v3.modeling_deepseek_v3 import (
+        DeepseekV3RotaryEmbedding,
+    )
 
     from examples.llms.models import moe
     from examples.llms.models.hf_weights import set_weights
@@ -188,15 +246,28 @@ def _hf_party():
                     if "e_score" in n:
                         b.uniform_(-0.1, 0.1)
             sd = {k: v.detach().numpy() for k, v in L.state_dict().items()}
-            blk = set_weights(moe.MoEBlock(c, layer=layer), moe.hf_layer_weights(sd, c))
-            x = np.random.default_rng(0).normal(size=(1, 7, c.dim)).astype(np.float32)
+            blk = set_weights(
+                moe.MoEBlock(c, layer=layer), moe.hf_layer_weights(sd, c)
+            )
+            x = (
+                np.random.default_rng(0)
+                .normal(size=(1, 7, c.dim))
+                .astype(np.float32)
+            )
             pos = torch.arange(7)[None]
             cos, sin = DeepseekV3RotaryEmbedding(hc)(torch.from_numpy(x), pos)
             mask = torch.full((7, 7), float("-inf")).triu(1)[None, None]
             with torch.no_grad():
-                ref = L(torch.from_numpy(x), attention_mask=mask, position_embeddings=(cos, sin), position_ids=pos)
+                ref = L(
+                    torch.from_numpy(x),
+                    attention_mask=mask,
+                    position_embeddings=(cos, sin),
+                    position_ids=pos,
+                )
                 ref = (ref[0] if isinstance(ref, tuple) else ref).numpy()
-            errs[(ql, layer)] = float(np.abs(np.asarray(blk(jnp.asarray(x))) - ref).max())
+            errs[(ql, layer)] = float(
+                np.abs(np.asarray(blk(jnp.asarray(x))) - ref).max()
+            )
     return errs
 
 

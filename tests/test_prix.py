@@ -12,16 +12,15 @@ import numpy as np
 import prix
 import prix.circuit as circuit
 from prix.config import cfg
-from prix.encoder import DATATYPE, FixedPointEncoder
+from prix.encoder import DATATYPE
+from prix.encoder import FixedPointEncoder
 from prix.launcher import MultiProcessLauncher
-from prix.random import (
-    PRNGGenerator,
-    chebyshev_series,
-    count_wraps,
-    generate_kbit_random_tensor,
-    generate_permutation,
-    generate_random_ring_element,
-)
+from prix.random import PRNGGenerator
+from prix.random import chebyshev_series
+from prix.random import count_wraps
+from prix.random import generate_kbit_random_tensor
+from prix.random import generate_permutation
+from prix.random import generate_random_ring_element
 
 
 def _run_mpc(fn, world_size=2, evaluator_size=0, cfg_file=None):
@@ -66,30 +65,56 @@ def _worker_arithmetic():
     y = prix.cryptensor(y_val, src=1)
 
     np.testing.assert_allclose(x.get_plain_text(), x_val, atol=1e-3)
-    np.testing.assert_allclose((x + y).get_plain_text(), x_val + y_val, atol=1e-3)
-    np.testing.assert_allclose((x - y).get_plain_text(), x_val - y_val, atol=1e-3)
+    np.testing.assert_allclose(
+        (x + y).get_plain_text(), x_val + y_val, atol=1e-3
+    )
+    np.testing.assert_allclose(
+        (x - y).get_plain_text(), x_val - y_val, atol=1e-3
+    )
     np.testing.assert_allclose((-x).get_plain_text(), -x_val, atol=1e-3)
-    np.testing.assert_allclose((x * y).get_plain_text(), x_val * y_val, atol=1e-2)
-    np.testing.assert_allclose((x @ y).get_plain_text(), x_val @ y_val, atol=1e-2)
+    np.testing.assert_allclose(
+        (x * y).get_plain_text(), x_val * y_val, atol=1e-2
+    )
+    np.testing.assert_allclose(
+        (x @ y).get_plain_text(), x_val @ y_val, atol=1e-2
+    )
     np.testing.assert_allclose(x.square().get_plain_text(), x_val**2, atol=1e-2)
-    np.testing.assert_allclose((x / 2.0).get_plain_text(), x_val / 2.0, atol=1e-3)
+    np.testing.assert_allclose(
+        (x / 2.0).get_plain_text(), x_val / 2.0, atol=1e-3
+    )
 
     # Reductions & shape manipulations
-    np.testing.assert_allclose(x.sum().get_plain_text(), jnp.sum(x_val), atol=1e-3)
-    np.testing.assert_allclose(x.mean(dim=1).get_plain_text(), jnp.mean(x_val, axis=1), atol=1e-3)
     np.testing.assert_allclose(
-        x.var(dim=1, unbiased=False).get_plain_text(), jnp.var(x_val, axis=1), atol=2e-2
+        x.sum().get_plain_text(), jnp.sum(x_val), atol=1e-3
     )
-    np.testing.assert_allclose(x.cumsum(dim=0).get_plain_text(), jnp.cumsum(x_val, axis=0), atol=1e-3)
-    np.testing.assert_allclose(x.trace().get_plain_text(), jnp.trace(x_val), atol=1e-3)
     np.testing.assert_allclose(
-        x.roll(1, dims=0).get_plain_text(), jnp.roll(x_val, 1, axis=0), atol=1e-3
+        x.mean(dim=1).get_plain_text(), jnp.mean(x_val, axis=1), atol=1e-3
     )
-    np.testing.assert_allclose(x.flip(0).get_plain_text(), jnp.flip(x_val, axis=0), atol=1e-3)
+    np.testing.assert_allclose(
+        x.var(dim=1, unbiased=False).get_plain_text(),
+        jnp.var(x_val, axis=1),
+        atol=2e-2,
+    )
+    np.testing.assert_allclose(
+        x.cumsum(dim=0).get_plain_text(), jnp.cumsum(x_val, axis=0), atol=1e-3
+    )
+    np.testing.assert_allclose(
+        x.trace().get_plain_text(), jnp.trace(x_val), atol=1e-3
+    )
+    np.testing.assert_allclose(
+        x.roll(1, dims=0).get_plain_text(),
+        jnp.roll(x_val, 1, axis=0),
+        atol=1e-3,
+    )
+    np.testing.assert_allclose(
+        x.flip(0).get_plain_text(), jnp.flip(x_val, axis=0), atol=1e-3
+    )
 
     cat_xy = prix.cat([x, y], dim=0)
     np.testing.assert_allclose(
-        cat_xy.get_plain_text(), jnp.concatenate([x_val, y_val], axis=0), atol=1e-3
+        cat_xy.get_plain_text(),
+        jnp.concatenate([x_val, y_val], axis=0),
+        atol=1e-3,
     )
     stack_xy = prix.stack([x, y], dim=0)
     np.testing.assert_allclose(
@@ -113,36 +138,74 @@ def _worker_binary_and_comparisons():
     np.testing.assert_allclose(a_back.get_plain_text(), a_val, atol=1e-3)
 
     # Comparisons
-    np.testing.assert_allclose((a < b).get_plain_text(), (a_val < b_val).astype(jnp.float32), atol=1e-3)
-    np.testing.assert_allclose((a <= b).get_plain_text(), (a_val <= b_val).astype(jnp.float32), atol=1e-3)
-    np.testing.assert_allclose((a > b).get_plain_text(), (a_val > b_val).astype(jnp.float32), atol=1e-3)
-    np.testing.assert_allclose((a >= b).get_plain_text(), (a_val >= b_val).astype(jnp.float32), atol=1e-3)
-    np.testing.assert_allclose((a == b).get_plain_text(), (a_val == b_val).astype(jnp.float32), atol=1e-3)
-    np.testing.assert_allclose((a != b).get_plain_text(), (a_val != b_val).astype(jnp.float32), atol=1e-3)
+    np.testing.assert_allclose(
+        (a < b).get_plain_text(), (a_val < b_val).astype(jnp.float32), atol=1e-3
+    )
+    np.testing.assert_allclose(
+        (a <= b).get_plain_text(),
+        (a_val <= b_val).astype(jnp.float32),
+        atol=1e-3,
+    )
+    np.testing.assert_allclose(
+        (a > b).get_plain_text(), (a_val > b_val).astype(jnp.float32), atol=1e-3
+    )
+    np.testing.assert_allclose(
+        (a >= b).get_plain_text(),
+        (a_val >= b_val).astype(jnp.float32),
+        atol=1e-3,
+    )
+    np.testing.assert_allclose(
+        (a == b).get_plain_text(),
+        (a_val == b_val).astype(jnp.float32),
+        atol=1e-3,
+    )
+    np.testing.assert_allclose(
+        (a != b).get_plain_text(),
+        (a_val != b_val).astype(jnp.float32),
+        atol=1e-3,
+    )
 
     # Sign, abs, relu, hardtanh, where
     nz_val = jnp.array([-2.5, -0.5, 1.5, 3.0], dtype=jnp.float32)
     nz = prix.cryptensor(nz_val)
-    np.testing.assert_allclose(nz.sign().get_plain_text(), jnp.sign(nz_val), atol=1e-3)
-    np.testing.assert_allclose(nz.abs().get_plain_text(), jnp.abs(nz_val), atol=1e-2)
-    np.testing.assert_allclose(nz.relu().get_plain_text(), jax.nn.relu(nz_val), atol=1e-2)
     np.testing.assert_allclose(
-        nz.hardtanh(-1.0, 2.0).get_plain_text(), jnp.clip(nz_val, -1.0, 2.0), atol=2e-2
+        nz.sign().get_plain_text(), jnp.sign(nz_val), atol=1e-3
+    )
+    np.testing.assert_allclose(
+        nz.abs().get_plain_text(), jnp.abs(nz_val), atol=1e-2
+    )
+    np.testing.assert_allclose(
+        nz.relu().get_plain_text(), jax.nn.relu(nz_val), atol=1e-2
+    )
+    np.testing.assert_allclose(
+        nz.hardtanh(-1.0, 2.0).get_plain_text(),
+        jnp.clip(nz_val, -1.0, 2.0),
+        atol=2e-2,
     )
 
     cond = a < b
     w = prix.where(cond, a, b)
-    np.testing.assert_allclose(w.get_plain_text(), jnp.where(a_val < b_val, a_val, b_val), atol=2e-2)
+    np.testing.assert_allclose(
+        w.get_plain_text(), jnp.where(a_val < b_val, a_val, b_val), atol=2e-2
+    )
 
     # Max, min, argmax, argmin
     mat_val = jnp.array([[1.0, 4.0, 2.0], [5.0, -1.0, 3.0]], dtype=jnp.float32)
     mat = prix.cryptensor(mat_val)
-    np.testing.assert_allclose(mat.max().get_plain_text(), jnp.max(mat_val), atol=2e-2)
-    np.testing.assert_allclose(mat.min().get_plain_text(), jnp.min(mat_val), atol=2e-2)
+    np.testing.assert_allclose(
+        mat.max().get_plain_text(), jnp.max(mat_val), atol=2e-2
+    )
+    np.testing.assert_allclose(
+        mat.min().get_plain_text(), jnp.min(mat_val), atol=2e-2
+    )
     max_row, _ = mat.max(dim=1)
-    np.testing.assert_allclose(max_row.get_plain_text(), jnp.max(mat_val, axis=1), atol=2e-2)
+    np.testing.assert_allclose(
+        max_row.get_plain_text(), jnp.max(mat_val, axis=1), atol=2e-2
+    )
     argmax_idx = mat.argmax(dim=1, one_hot=False)
-    np.testing.assert_allclose(argmax_idx.get_plain_text(), jnp.argmax(mat_val, axis=1), atol=1e-3)
+    np.testing.assert_allclose(
+        argmax_idx.get_plain_text(), jnp.argmax(mat_val, axis=1), atol=1e-3
+    )
 
 
 def _worker_approximations():
@@ -158,58 +221,107 @@ def _worker_approximations():
     x_val = jnp.array([-0.8, -0.4, 0.4, 0.8], dtype=jnp.float32)
     x = prix.cryptensor(x_val)
 
-    with cfg.temp_override({"functions.exp.all_neg": True, "functions.exp.bior_size_bits": 8}):
-        np.testing.assert_allclose(neg.exp().get_plain_text(), jnp.exp(neg_val), rtol=0.05, atol=0.05)
-    with cfg.temp_override({"functions.exp.all_neg": False, "functions.exp.bior_size_bits": 8}):
-        np.testing.assert_allclose(x.exp().get_plain_text(), jnp.exp(x_val), rtol=0.08, atol=0.08)
-    np.testing.assert_allclose(pos.log().get_plain_text(), jnp.log(pos_val), rtol=0.05, atol=0.05)
-    np.testing.assert_allclose(pos.reciprocal().get_plain_text(), 1.0 / pos_val, rtol=0.05, atol=0.05)
-    np.testing.assert_allclose(pos.sqrt().get_plain_text(), jnp.sqrt(pos_val), rtol=0.05, atol=0.05)
+    with cfg.temp_override(
+        {"functions.exp.all_neg": True, "functions.exp.bior_size_bits": 8}
+    ):
+        np.testing.assert_allclose(
+            neg.exp().get_plain_text(), jnp.exp(neg_val), rtol=0.05, atol=0.05
+        )
+    with cfg.temp_override(
+        {"functions.exp.all_neg": False, "functions.exp.bior_size_bits": 8}
+    ):
+        np.testing.assert_allclose(
+            x.exp().get_plain_text(), jnp.exp(x_val), rtol=0.08, atol=0.08
+        )
+    np.testing.assert_allclose(
+        pos.log().get_plain_text(), jnp.log(pos_val), rtol=0.05, atol=0.05
+    )
+    np.testing.assert_allclose(
+        pos.reciprocal().get_plain_text(), 1.0 / pos_val, rtol=0.05, atol=0.05
+    )
+    np.testing.assert_allclose(
+        pos.sqrt().get_plain_text(), jnp.sqrt(pos_val), rtol=0.05, atol=0.05
+    )
     np.testing.assert_allclose(
         inv_sqrt_in.inv_sqrt().get_plain_text(),
         1.0 / jnp.sqrt(inv_sqrt_val),
         rtol=0.05,
         atol=0.05,
     )
-    np.testing.assert_allclose(x.sigmoid().get_plain_text(), jax.nn.sigmoid(x_val), rtol=0.05, atol=0.05)
-    np.testing.assert_allclose(x.tanh().get_plain_text(), jnp.tanh(x_val), rtol=0.05, atol=0.05)
     np.testing.assert_allclose(
-        x.erf().get_plain_text(), jax.scipy.special.erf(x_val), rtol=0.05, atol=0.05
+        x.sigmoid().get_plain_text(),
+        jax.nn.sigmoid(x_val),
+        rtol=0.05,
+        atol=0.05,
     )
     np.testing.assert_allclose(
-        x.gelu().get_plain_text(), jax.nn.gelu(x_val, approximate=False), rtol=0.1, atol=0.1
+        x.tanh().get_plain_text(), jnp.tanh(x_val), rtol=0.05, atol=0.05
+    )
+    np.testing.assert_allclose(
+        x.erf().get_plain_text(),
+        jax.scipy.special.erf(x_val),
+        rtol=0.05,
+        atol=0.05,
+    )
+    np.testing.assert_allclose(
+        x.gelu().get_plain_text(),
+        jax.nn.gelu(x_val, approximate=False),
+        rtol=0.1,
+        atol=0.1,
     )
     with cfg.temp_override({"functions.silu.bior_size_bits": 7}):
-        np.testing.assert_allclose(x.silu().get_plain_text(), jax.nn.silu(x_val), rtol=0.08, atol=0.08)
-    np.testing.assert_allclose(x.sin().get_plain_text(), jnp.sin(x_val), rtol=0.05, atol=0.05)
-    np.testing.assert_allclose(x.cos().get_plain_text(), jnp.cos(x_val), rtol=0.05, atol=0.05)
+        np.testing.assert_allclose(
+            x.silu().get_plain_text(), jax.nn.silu(x_val), rtol=0.08, atol=0.08
+        )
+    np.testing.assert_allclose(
+        x.sin().get_plain_text(), jnp.sin(x_val), rtol=0.05, atol=0.05
+    )
+    np.testing.assert_allclose(
+        x.cos().get_plain_text(), jnp.cos(x_val), rtol=0.05, atol=0.05
+    )
 
     sm = x.softmax(dim=0).get_plain_text()
-    np.testing.assert_allclose(sm, jax.nn.softmax(x_val, axis=0), rtol=0.05, atol=0.03)
+    np.testing.assert_allclose(
+        sm, jax.nn.softmax(x_val, axis=0), rtol=0.05, atol=0.03
+    )
     lsm = x.log_softmax(dim=0).get_plain_text()
-    np.testing.assert_allclose(lsm, jax.nn.log_softmax(x_val, axis=0), rtol=0.08, atol=0.08)
+    np.testing.assert_allclose(
+        lsm, jax.nn.log_softmax(x_val, axis=0), rtol=0.08, atol=0.08
+    )
 
     # Power, norm, and 2D pooling
-    np.testing.assert_allclose(pos.pow(2).get_plain_text(), pos_val ** 2, atol=2e-2)
-    np.testing.assert_allclose(pos.pow(3).get_plain_text(), pos_val ** 3, atol=5e-2)
-    np.testing.assert_allclose(x.pow(5).get_plain_text(), x_val ** 5, atol=2e-2)
     np.testing.assert_allclose(
-        x.norm(p=2, dim=0).get_plain_text(), jnp.linalg.norm(x_val, ord=2, axis=0), atol=5e-2
+        pos.pow(2).get_plain_text(), pos_val**2, atol=2e-2
+    )
+    np.testing.assert_allclose(
+        pos.pow(3).get_plain_text(), pos_val**3, atol=5e-2
+    )
+    np.testing.assert_allclose(x.pow(5).get_plain_text(), x_val**5, atol=2e-2)
+    np.testing.assert_allclose(
+        x.norm(p=2, dim=0).get_plain_text(),
+        jnp.linalg.norm(x_val, ord=2, axis=0),
+        atol=5e-2,
     )
     img_val = jnp.arange(16, dtype=jnp.float32).reshape(1, 1, 4, 4) / 4.0 - 1.5
     img = prix.cryptensor(img_val)
     ap = img.avg_pool2d(2, stride=2).get_plain_text()
     aap = img.adaptive_avg_pool2d((2, 2)).get_plain_text()
-    np.testing.assert_allclose(ap, jnp.array([[[[-0.875, -0.375], [1.125, 1.625]]]]), atol=1e-2)
+    np.testing.assert_allclose(
+        ap, jnp.array([[[[-0.875, -0.375], [1.125, 1.625]]]]), atol=1e-2
+    )
     np.testing.assert_allclose(aap, ap, atol=1e-2)
     mp = img.max_pool2d(2, stride=2, padding=1).get_plain_text()
     np.testing.assert_allclose(
         mp,
-        jnp.array([[[[-1.5, -1.0, -0.75], [0.5, 1.0, 1.25], [1.5, 2.0, 2.25]]]]),
+        jnp.array(
+            [[[[-1.5, -1.0, -0.75], [0.5, 1.0, 1.25], [1.5, 2.0, 2.25]]]]
+        ),
         atol=2e-2,
     )
 
-    ln_in_val = jnp.array([[1.0, 2.0, 3.0, 4.0], [-1.0, 0.0, 1.0, 2.0]], dtype=jnp.float32)
+    ln_in_val = jnp.array(
+        [[1.0, 2.0, 3.0, 4.0], [-1.0, 0.0, 1.0, 2.0]], dtype=jnp.float32
+    )
     ln_in = prix.cryptensor(ln_in_val)
     ln_out = ln_in.layernorm().get_plain_text()
     mean = jnp.mean(ln_in_val, axis=-1, keepdims=True)
@@ -219,17 +331,29 @@ def _worker_approximations():
 
 
 def _worker_fission():
-    x_val = jnp.array([[-1.0, 0.5, 1.5, 2.0], [0.2, -0.5, 1.0, 0.8]], dtype=jnp.float32)
+    x_val = jnp.array(
+        [[-1.0, 0.5, 1.5, 2.0], [0.2, -0.5, 1.0, 0.8]], dtype=jnp.float32
+    )
     x = prix.cryptensor(x_val)
 
-    np.testing.assert_allclose(x.exp().get_plain_text(), jnp.exp(x_val), atol=2e-2)
     np.testing.assert_allclose(
-        x.gelu().get_plain_text(), jax.nn.gelu(x_val, approximate=False), atol=2e-2
+        x.exp().get_plain_text(), jnp.exp(x_val), atol=2e-2
     )
-    np.testing.assert_allclose(x.silu().get_plain_text(), jax.nn.silu(x_val), atol=2e-2)
-    np.testing.assert_allclose(x.tanh().get_plain_text(), jnp.tanh(x_val), atol=2e-2)
     np.testing.assert_allclose(
-        x.softmax(dim=-1).get_plain_text(), jax.nn.softmax(x_val, axis=-1), atol=2e-2
+        x.gelu().get_plain_text(),
+        jax.nn.gelu(x_val, approximate=False),
+        atol=2e-2,
+    )
+    np.testing.assert_allclose(
+        x.silu().get_plain_text(), jax.nn.silu(x_val), atol=2e-2
+    )
+    np.testing.assert_allclose(
+        x.tanh().get_plain_text(), jnp.tanh(x_val), atol=2e-2
+    )
+    np.testing.assert_allclose(
+        x.softmax(dim=-1).get_plain_text(),
+        jax.nn.softmax(x_val, axis=-1),
+        atol=2e-2,
     )
 
     ln_out = x.layernorm().get_plain_text()
@@ -247,18 +371,26 @@ def _worker_ttp():
     x = prix.cryptensor(x_val)
     y = prix.cryptensor(y_val)
 
-    np.testing.assert_allclose((x * y).get_plain_text(), x_val * y_val, atol=1e-2)
-    np.testing.assert_allclose((x @ y).get_plain_text(), x_val @ y_val, atol=1e-2)
+    np.testing.assert_allclose(
+        (x * y).get_plain_text(), x_val * y_val, atol=1e-2
+    )
+    np.testing.assert_allclose(
+        (x @ y).get_plain_text(), x_val @ y_val, atol=1e-2
+    )
     np.testing.assert_allclose(x.square().get_plain_text(), x_val**2, atol=1e-2)
     np.testing.assert_allclose(
         (x < y).get_plain_text(), (x_val < y_val).astype(jnp.float32), atol=1e-3
     )
     np.testing.assert_allclose(
-        x.gelu().get_plain_text(), jax.nn.gelu(x_val, approximate=False), atol=0.1
+        x.gelu().get_plain_text(),
+        jax.nn.gelu(x_val, approximate=False),
+        atol=0.1,
     )
     with cfg.temp_override({"functions.gelu.method": "fourier"}):
         np.testing.assert_allclose(
-            x.gelu().get_plain_text(), jax.nn.gelu(x_val, approximate=False), atol=5e-2
+            x.gelu().get_plain_text(),
+            jax.nn.gelu(x_val, approximate=False),
+            atol=5e-2,
         )
 
 
@@ -269,16 +401,22 @@ def _worker_shaft_and_poly():
     # SHAFT Fourier-series approximations
     with cfg.temp_override({"functions.gelu.method": "fourier"}):
         np.testing.assert_allclose(
-            x.gelu().get_plain_text(), jax.nn.gelu(x_val, approximate=False), atol=3e-2
+            x.gelu().get_plain_text(),
+            jax.nn.gelu(x_val, approximate=False),
+            atol=3e-2,
         )
     with cfg.temp_override({"functions.silu.method": "fourier"}):
-        np.testing.assert_allclose(x.silu().get_plain_text(), jax.nn.silu(x_val), atol=4e-2)
+        np.testing.assert_allclose(
+            x.silu().get_plain_text(), jax.nn.silu(x_val), atol=4e-2
+        )
     with cfg.temp_override({"functions.erf.method": "fourier"}):
         np.testing.assert_allclose(
             x.erf().get_plain_text(), jax.scipy.special.erf(x_val), atol=6e-2
         )
     with cfg.temp_override({"functions.sigmoid_tanh.method": "fourier"}):
-        np.testing.assert_allclose(x.tanh().get_plain_text(), jnp.tanh(x_val), atol=6e-2)
+        np.testing.assert_allclose(
+            x.tanh().get_plain_text(), jnp.tanh(x_val), atol=6e-2
+        )
         np.testing.assert_allclose(
             x.sigmoid().get_plain_text(), jax.nn.sigmoid(x_val), atol=6e-2
         )
@@ -286,12 +424,18 @@ def _worker_shaft_and_poly():
     # Piecewise polynomial approximations (PUMA / Nimbus)
     with cfg.temp_override({"functions.gelu.method": "poly"}):
         np.testing.assert_allclose(
-            x.gelu().get_plain_text(), jax.nn.gelu(x_val, approximate=False), atol=2e-2
+            x.gelu().get_plain_text(),
+            jax.nn.gelu(x_val, approximate=False),
+            atol=2e-2,
         )
     with cfg.temp_override({"functions.silu.method": "poly"}):
-        np.testing.assert_allclose(x.silu().get_plain_text(), jax.nn.silu(x_val), atol=3e-2)
+        np.testing.assert_allclose(
+            x.silu().get_plain_text(), jax.nn.silu(x_val), atol=3e-2
+        )
     with cfg.temp_override({"functions.sigmoid_tanh.method": "poly"}):
-        np.testing.assert_allclose(x.tanh().get_plain_text(), jnp.tanh(x_val), atol=2e-2)
+        np.testing.assert_allclose(
+            x.tanh().get_plain_text(), jnp.tanh(x_val), atol=2e-2
+        )
         np.testing.assert_allclose(
             x.sigmoid().get_plain_text(), jax.nn.sigmoid(x_val), atol=2e-2
         )
@@ -299,23 +443,35 @@ def _worker_shaft_and_poly():
         np.testing.assert_allclose(
             x.erf().get_plain_text(), jax.scipy.special.erf(x_val), atol=2e-2
         )
-    exp_val = jnp.array([-4.0, -2.0, -0.5, 0.0, 0.5, 1.5, 2.0], dtype=jnp.float32)
+    exp_val = jnp.array(
+        [-4.0, -2.0, -0.5, 0.0, 0.5, 1.5, 2.0], dtype=jnp.float32
+    )
     exp_in = prix.cryptensor(exp_val)
-    with cfg.temp_override({"functions.exp.method": "poly", "functions.exp.all_neg": False}):
-        np.testing.assert_allclose(exp_in.exp().get_plain_text(), jnp.exp(exp_val), atol=3e-2)
+    with cfg.temp_override(
+        {"functions.exp.method": "poly", "functions.exp.all_neg": False}
+    ):
+        np.testing.assert_allclose(
+            exp_in.exp().get_plain_text(), jnp.exp(exp_val), atol=3e-2
+        )
     neg_exp_val = jnp.array([-4.0, -2.0, -1.0, -0.2, 0.0], dtype=jnp.float32)
     neg_exp_in = prix.cryptensor(neg_exp_val)
-    with cfg.temp_override({"functions.exp.method": "poly", "functions.exp.all_neg": True}):
+    with cfg.temp_override(
+        {"functions.exp.method": "poly", "functions.exp.all_neg": True}
+    ):
         np.testing.assert_allclose(
             neg_exp_in.exp().get_plain_text(), jnp.exp(neg_exp_val), atol=3e-2
         )
 
     # SHAFT constant-round ODE softmax
-    sm_val = jnp.array([[-1.0, 0.0, 1.0, 2.0], [0.5, 1.5, -0.5, 0.0]], dtype=jnp.float32)
+    sm_val = jnp.array(
+        [[-1.0, 0.0, 1.0, 2.0], [0.5, 1.5, -0.5, 0.0]], dtype=jnp.float32
+    )
     sm_in = prix.cryptensor(sm_val)
     with cfg.temp_override({"functions.softmax.method": "ode"}):
         sm_out = sm_in.softmax(dim=-1).get_plain_text()
-    np.testing.assert_allclose(sm_out, jax.nn.softmax(sm_val, axis=-1), atol=5e-2)
+    np.testing.assert_allclose(
+        sm_out, jax.nn.softmax(sm_val, axis=-1), atol=5e-2
+    )
 
 
 def _worker_nn_and_llms():
@@ -344,7 +500,12 @@ def _worker_nn_and_llms():
 
     # Small GPT forward pass
     gpt = GPT(
-        embed_dim=8, num_heads=2, num_blocks=1, vocab_size=16, seq_len=4, full=False
+        embed_dim=8,
+        num_heads=2,
+        num_blocks=1,
+        vocab_size=16,
+        seq_len=4,
+        full=False,
     ).encrypt()
     y_gpt = gpt(x_emb).get_plain_text()
     assert y_gpt.shape == (1, 4, 8) and bool(jnp.all(jnp.isfinite(y_gpt)))
@@ -387,9 +548,15 @@ def _worker_ergonomics(scale):
     e = prix.eye(3)
     np.testing.assert_allclose(z.get_plain_text(), np.zeros((2, 3)), atol=1e-3)
     np.testing.assert_allclose(o.get_plain_text(), np.ones((2, 3)), atol=1e-3)
-    np.testing.assert_allclose(f.get_plain_text(), np.full((2, 3), scale), atol=1e-3)
-    np.testing.assert_allclose(a.get_plain_text(), np.arange(3, dtype=np.float32), atol=1e-3)
-    np.testing.assert_allclose(e.get_plain_text(), np.eye(3, dtype=np.float32), atol=1e-3)
+    np.testing.assert_allclose(
+        f.get_plain_text(), np.full((2, 3), scale), atol=1e-3
+    )
+    np.testing.assert_allclose(
+        a.get_plain_text(), np.arange(3, dtype=np.float32), atol=1e-3
+    )
+    np.testing.assert_allclose(
+        e.get_plain_text(), np.eye(3, dtype=np.float32), atol=1e-3
+    )
     return (o + f).gelu().get_plain_text()
 
 
@@ -419,24 +586,40 @@ class TestPrix(unittest.TestCase):
 
     def test_06_fission_evaluator(self):
         fission_cfg = cfg.resolve_config_path("fission")
-        _run_mpc(_worker_fission, world_size=2, evaluator_size=1, cfg_file=fission_cfg)
+        _run_mpc(
+            _worker_fission,
+            world_size=2,
+            evaluator_size=1,
+            cfg_file=fission_cfg,
+        )
 
     def test_07_ttp_provider(self):
-        with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".yaml", delete=False
+        ) as f:
             default_cfg = cfg.resolve_config_path("default")
-            with open(default_cfg, "r") as src:
-                content = src.read().replace("provider: \"TFP\"", "provider: \"TTP\"")
+            with open(default_cfg) as src:
+                content = src.read().replace(
+                    'provider: "TFP"', 'provider: "TTP"'
+                )
             f.write(content)
             ttp_cfg = f.name
         try:
-            _run_mpc(_worker_ttp, world_size=2, evaluator_size=0, cfg_file=ttp_cfg)
+            _run_mpc(
+                _worker_ttp, world_size=2, evaluator_size=0, cfg_file=ttp_cfg
+            )
         finally:
             if os.path.exists(ttp_cfg):
                 os.remove(ttp_cfg)
 
     def test_08_nn_and_llms(self):
         fission_cfg = cfg.resolve_config_path("fission")
-        _run_mpc(_worker_nn_and_llms, world_size=2, evaluator_size=1, cfg_file=fission_cfg)
+        _run_mpc(
+            _worker_nn_and_llms,
+            world_size=2,
+            evaluator_size=1,
+            cfg_file=fission_cfg,
+        )
 
     def test_09_shaft_and_poly(self):
         shaft_cfg = cfg.resolve_config_path("shaft")
@@ -465,8 +648,12 @@ class TestPrix(unittest.TestCase):
         np.testing.assert_allclose(out, [6.0, 0.0, 3.0], atol=1e-3)
 
         with cfg.temp_override({"functions.gelu.method": "poly"}):
-            method = prix.run(lambda: prix.cfg.functions.gelu.method, world_size=2,
-                              start_method="spawn", timeout=180)
+            method = prix.run(
+                lambda: prix.cfg.functions.gelu.method,
+                world_size=2,
+                start_method="spawn",
+                timeout=180,
+            )
         self.assertEqual(method, "poly")
 
     def test_10_researcher_ergonomics(self):
@@ -476,7 +663,9 @@ class TestPrix(unittest.TestCase):
 
         out_dec = _decorated_shaft_worker()
         # Verify prix.run with args and auto-evaluator in fission mode
-        out_fission = prix.run(_worker_ergonomics, 2.5, world_size=2, mode="fission")
+        out_fission = prix.run(
+            _worker_ergonomics, 2.5, world_size=2, mode="fission"
+        )
         prix.set_mode("default")
 
         # Compare against NumPy/erf reference without initializing JAX in the parent process
@@ -484,8 +673,12 @@ class TestPrix(unittest.TestCase):
             x = np.asarray(x, dtype=np.float64)
             return 0.5 * x * (1.0 + np.vectorize(math.erf)(x / math.sqrt(2.0)))
 
-        np.testing.assert_allclose(out_dec, _np_gelu([-1.0, 0.0, 1.0]), atol=5e-2)
-        np.testing.assert_allclose(out_fission, _np_gelu(np.full((2, 3), 3.5)), atol=5e-2)
+        np.testing.assert_allclose(
+            out_dec, _np_gelu([-1.0, 0.0, 1.0]), atol=5e-2
+        )
+        np.testing.assert_allclose(
+            out_fission, _np_gelu(np.full((2, 3), 3.5)), atol=5e-2
+        )
 
 
 if __name__ == "__main__":

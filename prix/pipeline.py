@@ -5,45 +5,46 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Communication-computation overlap and software pipelining for PriX.
+"""Communication-computation overlap and software pipelining for PriX.
 
 Enables double-buffering and asynchronous overlapping of cross-party cryptographic
 network transfers with local accelerator (GPU/TPU/CPU) operations.
 """
 
+from collections.abc import Callable
 import contextlib
 import threading
 import time
-from typing import Callable, List, Optional, Tuple, Union
+from typing import List
+from typing import Optional
+from typing import Tuple
+from typing import Union
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
 import prix
-import prix.communicator as comm
-from prix.array import (
-    Array,
-    DATATYPE,
-    Ptype,
-    _align_shares,
-    _eval_ring_op,
-    _beaver_pre_same_shape,
-    _beaver_pre_diff,
-    _beaver_matmul_combine,
-    _beaver_matmul_combine_ed,
-    _egk_pre_reveal,
-    _egk_post_reveal,
-    _linear_matmul_combine,
-    _sub_jit,
-    _w_src_kw,
-    encode,
-    infer_triple_devices,
-    to_jax,
-    use_fused_kernels,
-)
 from prix import ringprobe
+from prix.array import DATATYPE
+from prix.array import Array
+from prix.array import Ptype
+from prix.array import _align_shares
+from prix.array import _beaver_matmul_combine
+from prix.array import _beaver_matmul_combine_ed
+from prix.array import _beaver_pre_diff
+from prix.array import _beaver_pre_same_shape
+from prix.array import _egk_post_reveal
+from prix.array import _egk_pre_reveal
+from prix.array import _eval_ring_op
+from prix.array import _linear_matmul_combine
+from prix.array import _sub_jit
+from prix.array import _w_src_kw
+from prix.array import encode
+from prix.array import infer_triple_devices
+from prix.array import to_jax
+from prix.array import use_fused_kernels
+import prix.communicator as comm
 from prix.communicator import AsyncCommHandle
 from prix.config import cfg
 from prix.provider import get_default_provider
@@ -65,8 +66,7 @@ def get_active_pipeline() -> Optional["MicroBatchPipeline"]:
 
 
 class PipelinedLinearExecutor:
-    """
-    Executes linear transformations over micro-batches by overlapping
+    """Executes linear transformations over micro-batches by overlapping
     the cross-party Beaver difference network exchange of micro-batch i with
     the local accelerator GEMM computation of micro-batch i-1.
     """
@@ -78,24 +78,27 @@ class PipelinedLinearExecutor:
 
     @staticmethod
     def execute(
-        microbatches: List[Array],
+        microbatches: list[Array],
         weight: Array,
-        bias: Optional[Array] = None,
-    ) -> List[Array]:
-        """
-        Executes y_k = x_k @ weight.T + bias across micro-batches using a 2-stage
+        bias: Array | None = None,
+    ) -> list[Array]:
+        """Executes y_k = x_k @ weight.T + bias across micro-batches using a 2-stage
         communication-computation pipeline.
         """
         if not microbatches:
             return []
 
-        w_t = weight.t() if hasattr(weight, "t") else jnp.swapaxes(weight, -1, -2)
+        w_t = (
+            weight.t() if hasattr(weight, "t") else jnp.swapaxes(weight, -1, -2)
+        )
         if (
             isinstance(w_t, Array)
             and cfg.encoder.truncation == "fission"
             and w_t.precision > cfg.encoder.precision_bits
         ):
-            w_t = w_t.egk_trunc_pr(62, w_t.precision - cfg.encoder.precision_bits)
+            w_t = w_t.egk_trunc_pr(
+                62, w_t.precision - cfg.encoder.precision_bits
+            )
             w_t.precision = cfg.encoder.precision_bits
 
         provider = get_default_provider()
@@ -106,8 +109,13 @@ class PipelinedLinearExecutor:
         in_flight_r2 = []
 
         def _launch_opening(x_k):
-            if cfg.encoder.truncation == "fission" and x_k.precision > cfg.encoder.precision_bits:
-                x_k = x_k.egk_trunc_pr(62, x_k.precision - cfg.encoder.precision_bits)
+            if (
+                cfg.encoder.truncation == "fission"
+                and x_k.precision > cfg.encoder.precision_bits
+            ):
+                x_k = x_k.egk_trunc_pr(
+                    62, x_k.precision - cfg.encoder.precision_bits
+                )
                 x_k.precision = cfg.encoder.precision_bits
 
             dev_a, dev_b, dev_c = infer_triple_devices("matmul", x_k, w_t)
@@ -143,7 +151,9 @@ class PipelinedLinearExecutor:
                 )
             ):
                 w_plain = getattr(w_t, "_plain_encoded", None)
-                if w_plain is not None and isinstance(dev_b, jax.sharding.NamedSharding):
+                if w_plain is not None and isinstance(
+                    dev_b, jax.sharding.NamedSharding
+                ):
                     w_plain = to_jax(w_plain, device=dev_b, dtype=DATATYPE)
                 a, c = provider.generate_linear_triple(
                     x_k.size(),
@@ -165,12 +175,32 @@ class PipelinedLinearExecutor:
             )
             if x_k.size() == w_t.size() and dev_a == dev_b:
                 ed_share = _beaver_pre_same_shape(x_sh, y_sh, a.share, b.share)
-                handle = comm.get().all_reduce(ed_share, op="sum", async_op=True)
-                return ("general_same", handle, (a, b, c), (x_sh, y_sh), trunc_div, dev_c, x_k)
+                handle = comm.get().all_reduce(
+                    ed_share, op="sum", async_op=True
+                )
+                return (
+                    "general_same",
+                    handle,
+                    (a, b, c),
+                    (x_sh, y_sh),
+                    trunc_div,
+                    dev_c,
+                    x_k,
+                )
             else:
                 eps_s, delta_s = _beaver_pre_diff(x_sh, y_sh, a.share, b.share)
-                handle = comm.get().all_reduce([eps_s, delta_s], op="sum", batched=True, async_op=True)
-                return ("general_diff", handle, (a, b, c), (x_sh, y_sh), trunc_div, dev_c, x_k)
+                handle = comm.get().all_reduce(
+                    [eps_s, delta_s], op="sum", batched=True, async_op=True
+                )
+                return (
+                    "general_diff",
+                    handle,
+                    (a, b, c),
+                    (x_sh, y_sh),
+                    trunc_div,
+                    dev_c,
+                    x_k,
+                )
 
         def _run_gemm_and_launch_trunc(item):
             kind = item[0]
@@ -178,7 +208,9 @@ class PipelinedLinearExecutor:
             if kind == "linear":
                 _, handle, c, y_sh, trunc_div, dev_c, x_k = item
                 epsilon = handle.wait()
-                c.share = _linear_matmul_combine(c.share, epsilon, y_sh, trunc_div)
+                c.share = _linear_matmul_combine(
+                    c.share, epsilon, y_sh, trunc_div
+                )
                 if isinstance(dev_c, jax.sharding.NamedSharding):
                     c.share = to_jax(c.share, device=dev_c, dtype=DATATYPE)
                 out = c
@@ -196,12 +228,20 @@ class PipelinedLinearExecutor:
                 res = handle.wait()
                 epsilon, delta = res[0], res[1]
                 c.share = _beaver_matmul_combine(
-                    c.share, epsilon, delta, a.share, b.share, trunc_div, is_rank0
+                    c.share,
+                    epsilon,
+                    delta,
+                    a.share,
+                    b.share,
+                    trunc_div,
+                    is_rank0,
                 )
                 if isinstance(dev_c, jax.sharding.NamedSharding):
                     c.share = to_jax(c.share, device=dev_c, dtype=DATATYPE)
                 out = c
-            out.precision = x_k.precision if x_k.precision > 0 else w_t.precision
+            out.precision = (
+                x_k.precision if x_k.precision > 0 else w_t.precision
+            )
 
             # Handle fixed-point truncation (async for 1-round EGK TruncPr)
             if trunc_div <= 1 and x_k.precision > 0 and w_t.precision > 0:
@@ -218,14 +258,26 @@ class PipelinedLinearExecutor:
                         and not provider.tracing
                         and len(provider.tuple_cache) == 0
                     ):
-                        enc_c_share, r_sh, b_sh = provider.egk_rng_and_pre(out.share, 62, m)
+                        enc_c_share, r_sh, b_sh = provider.egk_rng_and_pre(
+                            out.share, 62, m
+                        )
                     else:
-                        r, r_p, b = provider.egk_trunc_pr_rng(out.size(), 62, m, device=out.device)
+                        r, r_p, b = provider.egk_trunc_pr_rng(
+                            out.size(), 62, m, device=out.device
+                        )
                         enc_c_share = _egk_pre_reveal(
-                            out.share, r.share, r_p.share, b.share, 62, m, is_rank0
+                            out.share,
+                            r.share,
+                            r_p.share,
+                            b.share,
+                            62,
+                            m,
+                            is_rank0,
                         )
                         r_sh, b_sh = r.share, b.share
-                    t_handle = comm.get().all_reduce(enc_c_share, op="sum", async_op=True)
+                    t_handle = comm.get().all_reduce(
+                        enc_c_share, op="sum", async_op=True
+                    )
                     return ("egk_async", out, t_handle, r_sh, b_sh, m, is_rank0)
                 return ("sync_trunc", out, method, x_k.precision, w_t.precision)
             return ("done", out)
@@ -236,13 +288,21 @@ class PipelinedLinearExecutor:
                 _, out, t_handle, r_sh, b_sh, m, is_rank0 = r2_item
                 c_rev = t_handle.wait()
                 y_share = _egk_post_reveal(c_rev, r_sh, b_sh, 62, m, is_rank0)
-                ringprobe.record_trunc_outcome(ringprobe.trunc_tag("trunc_egk"), out.share, y_share, m,
-                                               bits=True, l=62)
-                out = Array.from_shares(y_share, precision=out.precision, device=out.device)
+                ringprobe.record_trunc_outcome(
+                    ringprobe.trunc_tag("trunc_egk"),
+                    out.share,
+                    y_share,
+                    m,
+                    bits=True,
+                    l=62,
+                )
+                out = Array.from_shares(
+                    y_share, precision=out.precision, device=out.device
+                )
             elif tag == "sync_trunc":
                 _, out, method, x_prec, w_prec = r2_item
                 if method == "crypten":
-                    out = out.div_(2 ** w_prec)
+                    out = out.div_(2**w_prec)
                 elif method == "egk":
                     out = out.egk_trunc_pr(62, w_prec)
                 elif method == "fission":
@@ -283,19 +343,16 @@ class PipelinedLinearExecutor:
 
 
 def pipelined_linear(
-    x_microbatches: List[Array],
+    x_microbatches: list[Array],
     weight: Array,
-    bias: Optional[Array] = None,
-) -> List[Array]:
-    """
-    Evaluates x @ weight.T + bias across micro-batches with compute-communication overlap.
-    """
+    bias: Array | None = None,
+) -> list[Array]:
+    """Evaluates x @ weight.T + bias across micro-batches with compute-communication overlap."""
     return PipelinedLinearExecutor.execute(x_microbatches, weight, bias)
 
 
 class MicroBatchPipeline:
-    """
-    High-level orchestrator that splits input batches into micro-batches and
+    """High-level orchestrator that splits input batches into micro-batches and
     evaluates modules or layer callables using a pipelined compute/communication schedule.
     """
 
@@ -305,7 +362,7 @@ class MicroBatchPipeline:
         self.num_microbatches = num_microbatches
         self.active_dim = 0
 
-    def split_batch(self, x: Array, dim: int = 0) -> List[Array]:
+    def split_batch(self, x: Array, dim: int = 0) -> list[Array]:
         """Splits an Array along `dim` into `num_microbatches` slices."""
         n = x.shape[dim]
         chunk_size = (n + self.num_microbatches - 1) // self.num_microbatches
@@ -317,15 +374,16 @@ class MicroBatchPipeline:
             slices.append(x[tuple(idx)])
         return slices
 
-    def merge_batch(self, microbatches: List[Array], dim: int = 0) -> Array:
+    def merge_batch(self, microbatches: list[Array], dim: int = 0) -> Array:
         """Concatenates microbatches back into a single Array along `dim`."""
         if len(microbatches) == 1:
             return microbatches[0]
         return prix.cat(microbatches, dim=dim)
 
-    def run(self, module_fn: Callable[[Array], Array], x: Array, dim: int = 0) -> Array:
-        """
-        Executes `module_fn` over `x` with communication-computation overlap across
+    def run(
+        self, module_fn: Callable[[Array], Array], x: Array, dim: int = 0
+    ) -> Array:
+        """Executes `module_fn` over `x` with communication-computation overlap across
         `num_microbatches` micro-batches in linear projections while keeping elementwise
         nonlinearities batch-fused.
         """
@@ -349,8 +407,7 @@ def benchmark_overlap(
     warmup: int = 2,
     repeat: int = 5,
 ) -> dict:
-    """
-    Compares wall-clock time between synchronous and pipelined/overlapped execution.
+    """Compares wall-clock time between synchronous and pipelined/overlapped execution.
     `fn_sync` / `fn_pipelined` should return their outputs (Arrays, JAX arrays or nested
     lists/tuples/dicts of them): every timed call waits for the device work producing them
     (`block_until_ready`) before the clock is read, so asynchronously dispatched work cannot

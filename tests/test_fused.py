@@ -29,7 +29,11 @@ def _ops(combo, scale=3.0):
     xn = rng.uniform(-scale, scale, size=(4, 16)).astype(np.float32)
     yn = rng.uniform(-scale, scale, size=(4, 16)).astype(np.float32)
     wn = rng.uniform(-1, 1, size=(16, 8)).astype(np.float32)
-    x, y, w = prix.array(xn, src=0), prix.array(yn, src=1), prix.array(wn, src=1)
+    x, y, w = (
+        prix.array(xn, src=0),
+        prix.array(yn, src=1),
+        prix.array(wn, src=1),
+    )
     out = {
         "mul": x * y,
         "matmul": x @ w,
@@ -53,7 +57,8 @@ def _reference(scale=3.0):
     e = np.exp(xn - xn.max(-1, keepdims=True))
     return {
         "mul": xn * yn,
-        "matmul": xn.astype(np.float32).astype(np.float64) @ wn.astype(np.float32),
+        "matmul": xn.astype(np.float32).astype(np.float64)
+        @ wn.astype(np.float32),
         "square": xn**2,
         "relu": np.maximum(xn, 0),
         "gt": (xn > yn).astype(np.float64),
@@ -63,18 +68,32 @@ def _reference(scale=3.0):
     }
 
 
-_TOL = {"mul": 0.01, "matmul": 0.02, "square": 0.01, "relu": 0.01, "gt": 0.0,
-        "gelu": 0.05, "softmax": 0.02, "exp": 0.1}
+_TOL = {
+    "mul": 0.01,
+    "matmul": 0.02,
+    "square": 0.01,
+    "relu": 0.01,
+    "gt": 0.0,
+    "gelu": 0.05,
+    "softmax": 0.02,
+    "exp": 0.1,
+}
 
 
 class TestFusedKernelsInterop(unittest.TestCase):
     def _check(self, mode, scale=3.0):
         ref = _reference(scale)
         for combo in _COMBOS:
-            got = prix.run(_ops, combo, scale, world_size=2, mode=mode, device="cpu")
+            got = prix.run(
+                _ops, combo, scale, world_size=2, mode=mode, device="cpu"
+            )
             for k, v in got.items():
                 err = float(np.abs(v - ref[k]).max())
-                self.assertLessEqual(err, _TOL[k] + 1e-9, f"mode={mode} fused={combo} op={k}: max err {err}")
+                self.assertLessEqual(
+                    err,
+                    _TOL[k] + 1e-9,
+                    f"mode={mode} fused={combo} op={k}: max err {err}",
+                )
 
     def test_default_mode(self):
         self._check(None)

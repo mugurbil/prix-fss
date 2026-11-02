@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 from dataclasses import dataclass
+
 import jax.numpy as jnp
 
 import prix
@@ -27,11 +28,14 @@ class RMSNorm(nn.Module):
     def __init__(self, norm_eps, norm_weights_size):
         super().__init__()
         self.norm_eps = norm_eps
-        self.norm_weights = nn.Parameter(jnp.ones(norm_weights_size, dtype=jnp.float32))
+        self.norm_weights = nn.Parameter(
+            jnp.ones(norm_weights_size, dtype=jnp.float32)
+        )
 
     def forward(self, tensor):
         return (
-            tensor * (tensor.pow(2).mean(-1, keepdim=True) + self.norm_eps).inv_sqrt()
+            tensor
+            * (tensor.pow(2).mean(-1, keepdim=True) + self.norm_eps).inv_sqrt()
         ) * self.norm_weights(None)
 
 
@@ -47,7 +51,9 @@ class RotaryEmbedding(nn.Module):
         freqs = 1.0 / (
             self.rope_theta
             ** (
-                jnp.arange(0, self.head_dim, 2)[: (self.head_dim // 2)].astype(jnp.float32)
+                jnp.arange(0, self.head_dim, 2)[: (self.head_dim // 2)].astype(
+                    jnp.float32
+                )
                 / self.head_dim
             )
         )
@@ -88,12 +94,22 @@ class Attention(nn.Module):
         self.n_kv_heads = config.n_kv_heads
         self.n_rep = self.n_heads // self.n_kv_heads
 
-        self.wq = nn.Linear(config.dim, config.n_heads * self.inner_dim, bias=False)
-        self.wk = nn.Linear(config.dim, config.n_kv_heads * self.inner_dim, bias=False)
-        self.wv = nn.Linear(config.dim, config.n_kv_heads * self.inner_dim, bias=False)
-        self.wo = nn.Linear(config.n_heads * self.inner_dim, config.dim, bias=False)
+        self.wq = nn.Linear(
+            config.dim, config.n_heads * self.inner_dim, bias=False
+        )
+        self.wk = nn.Linear(
+            config.dim, config.n_kv_heads * self.inner_dim, bias=False
+        )
+        self.wv = nn.Linear(
+            config.dim, config.n_kv_heads * self.inner_dim, bias=False
+        )
+        self.wo = nn.Linear(
+            config.n_heads * self.inner_dim, config.dim, bias=False
+        )
 
-        self.rope = RotaryEmbedding(config.rope_theta, config.head_dim, config.max_seq_len)
+        self.rope = RotaryEmbedding(
+            config.rope_theta, config.head_dim, config.max_seq_len
+        )
 
         self.cache = cache
         if cache:
@@ -132,10 +148,12 @@ class Attention(nn.Module):
         keys = keys.transpose(1, 2)
         values = values.transpose(1, 2)
 
-        scores = xq.matmul(keys.transpose(2, 3)) * (self.inner_dim ** -0.5)
+        scores = xq.matmul(keys.transpose(2, 3)) * (self.inner_dim**-0.5)
         q_len, k_len = scores.shape[-2], scores.shape[-1]
         # causal mask (query i is position k_len - q_len + i; with a KV cache q_len may be 1)
-        keep = jnp.arange(k_len)[None, :] <= (jnp.arange(q_len)[:, None] + (k_len - q_len))
+        keep = jnp.arange(k_len)[None, :] <= (
+            jnp.arange(q_len)[:, None] + (k_len - q_len)
+        )
         scores = scores.softmax(dim=-1, mask=keep)
 
         output = scores.matmul(values)
@@ -150,7 +168,9 @@ class FeedForward(nn.Module):
         hidden_dim = 4 * config.dim
         hidden_dim = int(2 * hidden_dim / 3)
         hidden_dim = int(config.ffn_dim_multiplier * hidden_dim)
-        hidden_dim = config.multiple_of * ((hidden_dim + config.multiple_of - 1) // config.multiple_of)
+        hidden_dim = config.multiple_of * (
+            (hidden_dim + config.multiple_of - 1) // config.multiple_of
+        )
         self.w1 = nn.Linear(config.dim, hidden_dim, bias=False)
         self.w2 = nn.Linear(hidden_dim, config.dim, bias=False)
         self.w3 = nn.Linear(config.dim, hidden_dim, bias=False)
@@ -211,11 +231,18 @@ class Llama(nn.Module):
             True,
         )
         self.layers = nn.ModuleList(
-            [Transformer(self.config, cache) for _ in range(self.config.n_layers)]
+            [
+                Transformer(self.config, cache)
+                for _ in range(self.config.n_layers)
+            ]
         )
         if full:
-            self.embedding = nn.Embedding(self.config.vocab_size, self.config.dim)
-            self.output = nn.Linear(self.config.dim, self.config.vocab_size, bias=False)
+            self.embedding = nn.Embedding(
+                self.config.vocab_size, self.config.dim
+            )
+            self.output = nn.Linear(
+                self.config.dim, self.config.vocab_size, bias=False
+            )
 
     def forward(self, x):
         if self.full:

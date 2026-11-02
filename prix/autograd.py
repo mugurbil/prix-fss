@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Reverse-mode automatic differentiation on secret-shared `prix.Array`s.
+"""Reverse-mode automatic differentiation on secret-shared `prix.Array`s.
 
     x = prix.array(data, src=0)
     w = prix.array(weights, src=1, requires_grad=True)
@@ -31,7 +30,15 @@ import threading
 
 import numpy as np
 
-__all__ = ["no_grad", "enable_grad", "set_grad_enabled", "is_grad_enabled", "value_and_grad", "grad", "install"]
+__all__ = [
+    "no_grad",
+    "enable_grad",
+    "set_grad_enabled",
+    "is_grad_enabled",
+    "value_and_grad",
+    "grad",
+    "install",
+]
 
 _MODE = threading.local()  # per party (parties may be threads)
 
@@ -88,7 +95,13 @@ class Context:
     __slots__ = ("args", "kwargs", "out", "inputs", "saved")
 
     def __init__(self, args, kwargs):
-        self.args, self.kwargs, self.out, self.inputs, self.saved = args, kwargs, None, (), {}
+        self.args, self.kwargs, self.out, self.inputs, self.saved = (
+            args,
+            kwargs,
+            None,
+            (),
+            {},
+        )
 
 
 class Node:
@@ -165,7 +178,9 @@ def _wrap(name, fn):
                 "use the out-of-place version or prix.no_grad()"
             )
         if guarded:
-            raise NotImplementedError(f"Array.{name} does not support autograd yet")
+            raise NotImplementedError(
+                f"Array.{name} does not support autograd yet"
+            )
         if override is not None:
             res = override(fn, *args, **kwargs)
             if res is not NotImplemented:
@@ -185,7 +200,11 @@ def _backward(self, grad=None):
     if not self.requires_grad:
         raise RuntimeError("backward() on an Array that does not require grad")
     if grad is None:
-        grad = Array(jnp.ones(self.share.shape, dtype=jnp.float32), src=0, device=self.device)
+        grad = Array(
+            jnp.ones(self.share.shape, dtype=jnp.float32),
+            src=0,
+            device=self.device,
+        )
 
     # Topological order (root first) over the tape.
     order, seen, stack = [], set(), [(self, False)]
@@ -225,7 +244,11 @@ def _backward(self, grad=None):
 
 
 def _detach(self):
-    out = self.clone() if self._node is None and not self.requires_grad else self.shallow_copy()
+    out = (
+        self.clone()
+        if self._node is None and not self.requires_grad
+        else self.shallow_copy()
+    )
     out._node = None
     out.requires_grad = False
     return out
@@ -250,7 +273,12 @@ def install():
     Array.grad = None
     Array._node = None
 
-    names = set(gradients.RULES) | set(gradients.OVERRIDES) | gradients.UNSUPPORTED | gradients.INPLACE
+    names = (
+        set(gradients.RULES)
+        | set(gradients.OVERRIDES)
+        | gradients.UNSUPPORTED
+        | gradients.INPLACE
+    )
     for name in sorted(names):
         raw = Array.__dict__.get(name)
         if raw is None:
@@ -262,7 +290,13 @@ def install():
         for alias, val in list(Array.__dict__.items()):
             val_fn = val.__func__ if isinstance(val, staticmethod) else val
             if val_fn is fn:
-                setattr(Array, alias, staticmethod(wrapped) if isinstance(val, staticmethod) else wrapped)
+                setattr(
+                    Array,
+                    alias,
+                    staticmethod(wrapped)
+                    if isinstance(val, staticmethod)
+                    else wrapped,
+                )
     # `prix.cat` / `prix.stack` call Array.cat / Array.stack, which are now wrapped.
 
     Array.backward = _backward
@@ -306,10 +340,14 @@ def value_and_grad(fn, argnums=0):
         def _extract(idx):
             arg = args[idx]
             if isinstance(arg, (list, tuple)):
-                return type(arg)(a.grad if isinstance(a, Array) else None for a in arg)
+                return type(arg)(
+                    a.grad if isinstance(a, Array) else None for a in arg
+                )
             return arg.grad if isinstance(arg, Array) else None
 
-        grads = tuple(_extract(idx) for idx in idxs) if multi else _extract(idxs[0])
+        grads = (
+            tuple(_extract(idx) for idx in idxs) if multi else _extract(idxs[0])
+        )
         return val, grads
 
     return wrapped

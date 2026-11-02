@@ -26,13 +26,19 @@ except ImportError:  # CI installs only the core dependencies
 
 def _io_party(d):
     rank = prix.comm.get().get_rank()
-    w = {"a": np.arange(6, dtype=np.float32).reshape(2, 3), "b": [np.ones(2, dtype=np.float32) * 0.5, 3], "n": None}
+    w = {
+        "a": np.arange(6, dtype=np.float32).reshape(2, 3),
+        "b": [np.ones(2, dtype=np.float32) * 0.5, 3],
+        "n": None,
+    }
     prix.save(w if rank == 0 else None, os.path.join(d, "w.npz"), src=0)
     prix.comm.get().barrier()
     enc = prix.load(os.path.join(d, "w.npz"), src=0)
     plain = prix.load(os.path.join(d, "w.npz"), src=0, encrypted=False)
     x = prix.array(np.array([1.5, -2.25], dtype=np.float32), src=1)
-    prix.save_shares({"x": x, "k": [x * 2.0, "tag"]}, os.path.join(d, "ckpt.npz"))
+    prix.save_shares(
+        {"x": x, "k": [x * 2.0, "tag"]}, os.path.join(d, "ckpt.npz")
+    )
     back = prix.load_shares(os.path.join(d, "ckpt.npz"))
     prix.comm.get().barrier()
     files = sorted(os.listdir(d))
@@ -52,15 +58,23 @@ def _io_party(d):
 class TestIO(unittest.TestCase):
     def test_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:
-            r = prix.run(functools.partial(_io_party, d), world_size=2, timeout=300)
-        np.testing.assert_allclose(r["a"], np.arange(6).reshape(2, 3), atol=1e-4)
+            r = prix.run(
+                functools.partial(_io_party, d), world_size=2, timeout=300
+            )
+        np.testing.assert_allclose(
+            r["a"], np.arange(6).reshape(2, 3), atol=1e-4
+        )
         np.testing.assert_allclose(r["b0"], [0.5, 0.5], atol=1e-4)
         self.assertEqual((r["b1"], r["n"]), (3, None))
-        np.testing.assert_array_equal(r["plain_a"], np.arange(6, dtype=np.float32).reshape(2, 3))
+        np.testing.assert_array_equal(
+            r["plain_a"], np.arange(6, dtype=np.float32).reshape(2, 3)
+        )
         np.testing.assert_allclose(r["x"], [1.5, -2.25], atol=1e-4)
         np.testing.assert_allclose(r["k0"], [3.0, -4.5], atol=1e-3)
         self.assertEqual(r["tag"], "tag")
-        self.assertEqual(r["files"], ["ckpt.party0.npz", "ckpt.party1.npz", "w.npz"])
+        self.assertEqual(
+            r["files"], ["ckpt.party0.npz", "ckpt.party1.npz", "w.npz"]
+        )
 
 
 def _torch_models():
@@ -86,7 +100,9 @@ def _torch_models():
             super().__init__()
             self.ln = nn.LayerNorm(d)
             self.attn = nn.MultiheadAttention(d, 2, batch_first=True)
-            self.ff = nn.Sequential(nn.Linear(d, 16), nn.GELU(), nn.Linear(16, d))
+            self.ff = nn.Sequential(
+                nn.Linear(d, 16), nn.GELU(), nn.Linear(16, d)
+            )
 
         def forward(self, x):
             h = self.ln(x)
@@ -102,7 +118,13 @@ def _torch_models():
             y = x @ self.w
             return torch.softmax(y.view(-1, 3) * 2.0 + 1.0, dim=-1).sum(0)
 
-    mlp = nn.Sequential(nn.Linear(4, 8), nn.ReLU(), nn.Dropout(0.1), nn.Linear(8, 2), nn.Sigmoid())
+    mlp = nn.Sequential(
+        nn.Linear(4, 8),
+        nn.ReLU(),
+        nn.Dropout(0.1),
+        nn.Linear(8, 2),
+        nn.Sigmoid(),
+    )
     lenet = LeNet()
     lenet.bn.running_mean.uniform_(-0.2, 0.2)
     lenet.bn.running_var.uniform_(0.5, 1.5)
@@ -130,9 +152,20 @@ class TestFromPyTorch(unittest.TestCase):
     def test_models(self):
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("crypten")
-            for name, tol in (("mlp", 1e-2), ("lenet", 3e-2), ("encoder", 5e-2), ("custom", 2e-2)):
-                y, ref = prix.run(functools.partial(_convert_party, name), world_size=2, timeout=600)
-                np.testing.assert_allclose(y, ref, atol=tol * (1 + np.abs(ref).max()), err_msg=name)
+            for name, tol in (
+                ("mlp", 1e-2),
+                ("lenet", 3e-2),
+                ("encoder", 5e-2),
+                ("custom", 2e-2),
+            ):
+                y, ref = prix.run(
+                    functools.partial(_convert_party, name),
+                    world_size=2,
+                    timeout=600,
+                )
+                np.testing.assert_allclose(
+                    y, ref, atol=tol * (1 + np.abs(ref).max()), err_msg=name
+                )
 
     def test_unsupported(self):
         class Odd(torch.nn.Module):

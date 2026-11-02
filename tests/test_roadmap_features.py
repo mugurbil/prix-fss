@@ -15,6 +15,7 @@ Unit tests for post-v0.3.0 roadmap features:
 """
 
 import unittest
+
 import jax.numpy as jnp
 import numpy as np
 
@@ -28,14 +29,32 @@ def _worker_kv_cache_and_speculative():
     rng = np.random.default_rng(11)
     vocab_size, dim, n_layers, n_heads = 16, 8, 1, 2
 
-    target = nn.CachedDecoderLM(vocab_size=vocab_size, dim=dim, n_layers=n_layers, n_heads=n_heads, ffn_dim=16)
+    target = nn.CachedDecoderLM(
+        vocab_size=vocab_size,
+        dim=dim,
+        n_layers=n_layers,
+        n_heads=n_heads,
+        ffn_dim=16,
+    )
     # Create a draft model that shares weights with target so draft acceptance is 100%
-    draft = nn.CachedDecoderLM(vocab_size=vocab_size, dim=dim, n_layers=n_layers, n_heads=n_heads, ffn_dim=16)
-    for ( _, p_t), (name_d, _) in zip(target.named_parameters(), draft.named_parameters()):
+    draft = nn.CachedDecoderLM(
+        vocab_size=vocab_size,
+        dim=dim,
+        n_layers=n_layers,
+        n_heads=n_heads,
+        ffn_dim=16,
+    )
+    for (_, p_t), (name_d, _) in zip(
+        target.named_parameters(), draft.named_parameters()
+    ):
         parts = name_d.split(".")
         mod = draft
         for part in parts[:-1]:
-            mod = mod[int(part)] if isinstance(mod, nn.ModuleList) else getattr(mod, part)
+            mod = (
+                mod[int(part)]
+                if isinstance(mod, nn.ModuleList)
+                else getattr(mod, part)
+            )
         mod.set_parameter(parts[-1], p_t)
 
     target.encrypt()
@@ -48,9 +67,15 @@ def _worker_kv_cache_and_speculative():
     # 1. Compare full-sequence forward vs incremental KVCache prefill (2 tokens) + 2 decode steps
     logits_full = np.asarray(target(x_full).get_plain_text())
     cache = target.init_cache()
-    logits_pre = np.asarray(target(x_full[:, :2, :], kv_cache=cache).get_plain_text())
-    logits_s2 = np.asarray(target(x_full[:, 2:3, :], kv_cache=cache).get_plain_text())
-    logits_s3 = np.asarray(target(x_full[:, 3:4, :], kv_cache=cache).get_plain_text())
+    logits_pre = np.asarray(
+        target(x_full[:, :2, :], kv_cache=cache).get_plain_text()
+    )
+    logits_s2 = np.asarray(
+        target(x_full[:, 2:3, :], kv_cache=cache).get_plain_text()
+    )
+    logits_s3 = np.asarray(
+        target(x_full[:, 3:4, :], kv_cache=cache).get_plain_text()
+    )
     logits_inc = np.concatenate([logits_pre, logits_s2, logits_s3], axis=1)
     kv_max_err = float(np.max(np.abs(logits_full - logits_inc)))
 
@@ -59,7 +84,9 @@ def _worker_kv_cache_and_speculative():
         return prix.cryptensor(emb_table[np.asarray(tok_ids, dtype=np.int64)])
 
     prompt_emb = prix.cryptensor(x_full_np[:, :2, :])
-    toks_std, _ = nn.generate_cached(target, prompt_emb, new_tokens=4, embed_fn=embed_fn)
+    toks_std, _ = nn.generate_cached(
+        target, prompt_emb, new_tokens=4, embed_fn=embed_fn
+    )
     toks_spec, spec_stats = nn.speculative_decode(
         target, draft, prompt_emb, new_tokens=4, embed_fn=embed_fn, gamma=2
     )
@@ -73,8 +100,12 @@ def _worker_kv_cache_and_speculative():
 
 def test_kv_cache_and_speculative_decoding():
     res = prix.run(_worker_kv_cache_and_speculative, world_size=2)
-    assert res["kv_max_err"] < 5e-3, f"Incremental KVCache diverged from full forward: {res}"
-    assert res["toks_match"], f"Speculative decode tokens did not match greedy decode: {res}"
+    assert res["kv_max_err"] < 5e-3, (
+        f"Incremental KVCache diverged from full forward: {res}"
+    )
+    assert res["toks_match"], (
+        f"Speculative decode tokens did not match greedy decode: {res}"
+    )
     assert res["spec_stats"]["target_forward_passes"] < 4
 
 
@@ -93,7 +124,12 @@ def _worker_lora_and_int8():
     x_enc = prix.cryptensor(x_np)
     # Initially lora_B is zero, so LoRALinear must match base_lin
     diff_init = float(
-        np.max(np.abs(np.asarray(base_lin(x_enc).get_plain_text()) - np.asarray(lora_lin(x_enc).get_plain_text())))
+        np.max(
+            np.abs(
+                np.asarray(base_lin(x_enc).get_plain_text())
+                - np.asarray(lora_lin(x_enc).get_plain_text())
+            )
+        )
     )
 
     # Encrypted fine-tuning step on LoRA parameters only
@@ -113,8 +149,12 @@ def _worker_lora_and_int8():
 
     # 2. Int8Linear (both public INT8 MXU/TensorCore path and encrypted INT8 weight path)
     lin_fp = nn.Linear(8, 6, bias=True)
-    int8_pub = nn.Int8Linear.from_linear(lin_fp, encrypt_weights=False).encrypt()
-    int8_priv = nn.Int8Linear.from_linear(lin_fp, encrypt_weights=True).encrypt()
+    int8_pub = nn.Int8Linear.from_linear(
+        lin_fp, encrypt_weights=False
+    ).encrypt()
+    int8_priv = nn.Int8Linear.from_linear(
+        lin_fp, encrypt_weights=True
+    ).encrypt()
     lin_fp.encrypt()
 
     out_fp = np.asarray(lin_fp(x_enc).get_plain_text())
@@ -133,7 +173,9 @@ def _worker_lora_and_int8():
 def test_private_lora_and_int8_linear():
     res = prix.run(_worker_lora_and_int8, world_size=2)
     assert res["lora_diff_init"] < 1e-4
-    assert res["loss1"] < res["loss0"], f"Encrypted LoRA step did not reduce loss: {res}"
+    assert res["loss1"] < res["loss0"], (
+        f"Encrypted LoRA step did not reduce loss: {res}"
+    )
     assert res["i8_pub_vs_priv_err"] < 1e-3
     assert res["i8_vs_fp_err"] < 2e-2
 
@@ -163,10 +205,16 @@ def _worker_audit_and_flash_and_rag():
 
     # 2. FlashMultiheadAttention & coalesced_linear vs MultiheadAttention
     mha_ref = nn.MultiheadAttention(embed_dim=8, num_heads=2, bias=True)
-    mha_flash = nn.FlashMultiheadAttention(embed_dim=8, num_heads=2, block_size=4, bias=True)
+    mha_flash = nn.FlashMultiheadAttention(
+        embed_dim=8, num_heads=2, block_size=4, bias=True
+    )
     for name in ("q_proj", "k_proj", "v_proj", "out_proj"):
-        getattr(mha_flash, name).set_parameter("weight", getattr(mha_ref, name).weight)
-        getattr(mha_flash, name).set_parameter("bias", getattr(mha_ref, name).bias)
+        getattr(mha_flash, name).set_parameter(
+            "weight", getattr(mha_ref, name).weight
+        )
+        getattr(mha_flash, name).set_parameter(
+            "bias", getattr(mha_ref, name).bias
+        )
     mha_ref.encrypt()
     mha_flash.encrypt()
 
@@ -187,7 +235,9 @@ def _worker_audit_and_flash_and_rag():
     )
     docs_ctx = np.arange(4 * 2 * 4, dtype=np.float32).reshape(4, 2, 4)
     retriever_plain = prix.rag.ObliviousRetriever(docs_emb, docs_ctx, top_k=2)
-    retriever_enc = prix.rag.ObliviousRetriever(docs_emb, docs_ctx, top_k=2).encrypt()
+    retriever_enc = prix.rag.ObliviousRetriever(
+        docs_emb, docs_ctx, top_k=2
+    ).encrypt()
 
     q_np = np.array([[0.9, 0.7, 0.0, 0.0]], dtype=np.float32)
     ctx_ref = np.asarray(retriever_plain(jnp.asarray(q_np)))
@@ -221,7 +271,9 @@ def test_audit_flash_rag_and_rss3():
     stream_full = aes128_ctr_np(123456789, 0, (16,))
     stream_part1 = aes128_ctr_np(123456789, 0, (3,))
     stream_part2 = aes128_ctr_np(123456789, 3, (13,))
-    assert np.array_equal(stream_full, np.concatenate([stream_part1, stream_part2]))
+    assert np.array_equal(
+        stream_full, np.concatenate([stream_part1, stream_part2])
+    )
 
     res = prix.run(_worker_audit_and_flash_and_rag, world_size=2)
     assert res["honest_events"] > 0

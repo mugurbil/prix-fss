@@ -28,38 +28,128 @@ PRESET_FILES = sorted(f for f in os.listdir(CONFIG_DIR) if f.endswith(".yaml"))
 _erf = np.vectorize(math.erf)
 
 # What a preset may set, by selected method (prix/approximations.py, prix/luts.py).
-ENCODER_KEYS = {"precision_bits", "truncation", "lut_indexing", "trunc_pr", "int_div", "wavelet_method",
-                "haar_sampling", "lut_shift"}
-HE_KEYS = {"he_linear", "he_backend", "he_packing", "he_poly_degree", "he_plain_bits", "he_flood_bits",
-           "he_weight_int_bits"}
+ENCODER_KEYS = {
+    "precision_bits",
+    "truncation",
+    "lut_indexing",
+    "trunc_pr",
+    "int_div",
+    "wavelet_method",
+    "haar_sampling",
+    "lut_shift",
+}
+HE_KEYS = {
+    "he_linear",
+    "he_backend",
+    "he_packing",
+    "he_poly_degree",
+    "he_plain_bits",
+    "he_flood_bits",
+    "he_weight_int_bits",
+}
 _HAAR = ("haar_size_bits", "lut_max_bits")
 _BIOR = ("bior_size_bits", "lut_max_bits")
 _ST_HAAR = ("haar_size_bits", "sigmoid_lut_max_bits", "tanh_lut_max_bits")
 _ST_BIOR = ("bior_size_bits", "sigmoid_lut_max_bits", "tanh_lut_max_bits")
-_ST_FS = ("sigmoid_fs_period", "sigmoid_fs_terms", "tanh_fs_period", "tanh_fs_terms")
+_ST_FS = (
+    "sigmoid_fs_period",
+    "sigmoid_fs_terms",
+    "tanh_fs_period",
+    "tanh_fs_terms",
+)
 _FS = ("fs_period", "fs_terms")
-_RANGE_EXT = ("range_scales", "saturate", "window_endpoint_tables", "bior_size_bits", "lut_max_bits")
+_RANGE_EXT = (
+    "range_scales",
+    "saturate",
+    "window_endpoint_tables",
+    "bior_size_bits",
+    "lut_max_bits",
+)
 _METHOD_KEYS = {
     "max": {"tree": (), "log_reduction": ()},
-    "exp": {"split": ("all_neg", "neg_lut_size"), "bior": ("all_neg",) + _BIOR, "poly": ("all_neg",),
-            "limit": ("iterations",), "puma": ("iterations", "clip_lb"), "fission": ()},
-    "log": {"haar": _HAAR, "bior": _BIOR, "iter": ("iterations", "exp_iterations", "order"), "fission": ()},
-    "reciprocal": {"haar": ("all_pos",) + _HAAR, "bior": ("all_pos",) + _BIOR,
-                   "NR": ("all_pos", "initial", "nr_iters"), "spu": ("all_pos", "spu_iters", "spu_max_bits"),
-                   "fission": ()},
-    "sqrt": {"haar": _HAAR, "bior": _BIOR, "NR": ("nr_iters", "nr_initial"), "fission": ()},
-    "inv_sqrt": {"bior": _BIOR, "bior_scaled": _RANGE_EXT, "float_lut": ("mantissa_bits",),
-                 "NR": ("nr_iters", "nr_initial"), "spu": ("spu_iters", "spu_max_bits"), "fission": ()},
-    "sigmoid_tanh": {"haar": _ST_HAAR, "bior": _ST_BIOR, "poly": (), "reciprocal": (), "fourier": _ST_FS,
-                     "fission": ()},
-    "trigonometry": {"haar": ("haar_size_bits",), "bior": ("bior_size_bits",), "NR": ("iterations",), "fission": ()},
-    "erf": {"haar": _HAAR, "bior": _BIOR, "Taylor": ("iterations",), "poly": (), "fourier": _FS, "fission": ()},
-    "gelu": {"haar": _HAAR, "bior": _BIOR, "bior-lut-only": _BIOR, "poly": (), "erf": (), "fourier": _FS,
-             "puma": (), "fission": ()},
-    "silu": {"haar": _HAAR, "bior": _BIOR, "bior-lut-only": _BIOR, "poly": (), "sigmoid": (), "fourier": _FS,
-             "puma": (), "fission": ()},
-    "softmax": {"approximation": (), "crypten": (), "ode": ("ode_clip", "ode_iter_num", "ode_ub", "ode_lb"),
-                "fission": ()},
+    "exp": {
+        "split": ("all_neg", "neg_lut_size"),
+        "bior": ("all_neg",) + _BIOR,
+        "poly": ("all_neg",),
+        "limit": ("iterations",),
+        "puma": ("iterations", "clip_lb"),
+        "fission": (),
+    },
+    "log": {
+        "haar": _HAAR,
+        "bior": _BIOR,
+        "iter": ("iterations", "exp_iterations", "order"),
+        "fission": (),
+    },
+    "reciprocal": {
+        "haar": ("all_pos",) + _HAAR,
+        "bior": ("all_pos",) + _BIOR,
+        "NR": ("all_pos", "initial", "nr_iters"),
+        "spu": ("all_pos", "spu_iters", "spu_max_bits"),
+        "fission": (),
+    },
+    "sqrt": {
+        "haar": _HAAR,
+        "bior": _BIOR,
+        "NR": ("nr_iters", "nr_initial"),
+        "fission": (),
+    },
+    "inv_sqrt": {
+        "bior": _BIOR,
+        "bior_scaled": _RANGE_EXT,
+        "float_lut": ("mantissa_bits",),
+        "NR": ("nr_iters", "nr_initial"),
+        "spu": ("spu_iters", "spu_max_bits"),
+        "fission": (),
+    },
+    "sigmoid_tanh": {
+        "haar": _ST_HAAR,
+        "bior": _ST_BIOR,
+        "poly": (),
+        "reciprocal": (),
+        "fourier": _ST_FS,
+        "fission": (),
+    },
+    "trigonometry": {
+        "haar": ("haar_size_bits",),
+        "bior": ("bior_size_bits",),
+        "NR": ("iterations",),
+        "fission": (),
+    },
+    "erf": {
+        "haar": _HAAR,
+        "bior": _BIOR,
+        "Taylor": ("iterations",),
+        "poly": (),
+        "fourier": _FS,
+        "fission": (),
+    },
+    "gelu": {
+        "haar": _HAAR,
+        "bior": _BIOR,
+        "bior-lut-only": _BIOR,
+        "poly": (),
+        "erf": (),
+        "fourier": _FS,
+        "puma": (),
+        "fission": (),
+    },
+    "silu": {
+        "haar": _HAAR,
+        "bior": _BIOR,
+        "bior-lut-only": _BIOR,
+        "poly": (),
+        "sigmoid": (),
+        "fourier": _FS,
+        "puma": (),
+        "fission": (),
+    },
+    "softmax": {
+        "approximation": (),
+        "crypten": (),
+        "ode": ("ode_clip", "ode_iter_num", "ode_ub", "ode_lb"),
+        "fission": (),
+    },
     "log_softmax": {"approximation": (), "fission": ()},
     "layernorm": {"approximation": (), "fission": ()},
 }
@@ -70,10 +160,14 @@ def _indirect_keys(fn, functions):
     if fn != "exp":
         return set()
     keys = set()
-    if functions["exp"]["method"] == "limit":  # the CrypTen-side config in benchmark_prix_vs_crypten reads it
+    if (
+        functions["exp"]["method"] == "limit"
+    ):  # the CrypTen-side config in benchmark_prix_vs_crypten reads it
         keys.add("all_neg")
-    nr_guess = functions["reciprocal"]["method"] == "NR" or "NR" in (functions["inv_sqrt"]["method"],
-                                                                     functions["sqrt"]["method"])
+    nr_guess = functions["reciprocal"]["method"] == "NR" or "NR" in (
+        functions["inv_sqrt"]["method"],
+        functions["sqrt"]["method"],
+    )
     if nr_guess:  # NR initial guesses run exp as `limit`
         keys.add("iterations")
     return keys
@@ -93,7 +187,9 @@ def _softmax(s):
 
 
 def _layernorm(x, eps=1e-5):
-    return (x - x.mean(-1, keepdims=True)) / np.sqrt(x.var(-1, keepdims=True) + eps)
+    return (x - x.mean(-1, keepdims=True)) / np.sqrt(
+        x.var(-1, keepdims=True) + eps
+    )
 
 
 def _load(mode, overrides=None):
@@ -117,7 +213,9 @@ class TestPresetConfigs(unittest.TestCase):
             with open(os.path.join(CONFIG_DIR, f)) as fh:
                 enc = (yaml.safe_load(fh) or {}).get("encoder", {})
             for key in ("wavelet_method", "haar_sampling", "lut_shift"):
-                self.assertIn(key, enc, f"{f}: encoder.{key} must be set explicitly")
+                self.assertIn(
+                    key, enc, f"{f}: encoder.{key} must be set explicitly"
+                )
 
     def test_presets_only_set_what_their_mode_reads(self):
         """A preset holds its mode's settings; other modes' parameters and shared settings stay in default.yaml."""
@@ -129,26 +227,42 @@ class TestPresetConfigs(unittest.TestCase):
             extra_sections = set(preset) - {"encoder", "functions", "mpc", "nn"}
             self.assertFalse(extra_sections, f"{f}: {sorted(extra_sections)}")
             self.assertEqual(set(preset["encoder"]), ENCODER_KEYS, f)
-            self.assertLessEqual(set(preset["mpc"]) - HE_KEYS, {"protocol", "fss_bits"}, f)
+            self.assertLessEqual(
+                set(preset["mpc"]) - HE_KEYS, {"protocol", "fss_bits"}, f
+            )
             if preset["mpc"]["protocol"] != "fss":
                 self.assertNotIn("fss_bits", preset["mpc"], f)
             self.assertLessEqual(set(preset.get("nn", {})), {"gradients"}, f)
             functions = preset["functions"]
             for fn, fcfg in functions.items():
-                allowed = set(_METHOD_KEYS[fn].get(fcfg["method"], ())) | {"method"} | _indirect_keys(fn, functions)
-                self.assertLessEqual(set(fcfg), allowed, f"{f}: functions.{fn} ({fcfg['method']})")
+                allowed = (
+                    set(_METHOD_KEYS[fn].get(fcfg["method"], ()))
+                    | {"method"}
+                    | _indirect_keys(fn, functions)
+                )
+                self.assertLessEqual(
+                    set(fcfg),
+                    allowed,
+                    f"{f}: functions.{fn} ({fcfg['method']})",
+                )
 
     def test_method_key_table_covers_every_preset_method(self):
         for f in PRESET_FILES:
             with open(os.path.join(CONFIG_DIR, f)) as fh:
                 functions = yaml.safe_load(fh)["functions"]
             for fn, fcfg in functions.items():
-                self.assertIn(fcfg["method"], _METHOD_KEYS[fn], f"{f}: functions.{fn}")
+                self.assertIn(
+                    fcfg["method"], _METHOD_KEYS[fn], f"{f}: functions.{fn}"
+                )
 
     def test_removed_preset_names_point_to_the_replacement(self):
         from prix.config.config import PrixConfig
 
-        for old, new in (("sigma_paper", "sigma"), ("crypten_paper", "crypten"), ("approximations", "crypten_ext")):
+        for old, new in (
+            ("sigma_paper", "sigma"),
+            ("crypten_paper", "crypten"),
+            ("approximations", "crypten_ext"),
+        ):
             self.assertIn(new, PrixConfig._PRESET_FILES)
             with self.assertRaisesRegex(ValueError, repr(new)):
                 PrixConfig.resolve_config_path(old)
@@ -158,12 +272,18 @@ class TestPresetConfigs(unittest.TestCase):
         self.assertEqual(cfg.encoder.wavelet_method, "pywt")  # #3
         _, cfg = _load("sigma_ext")
         self.assertEqual(cfg.encoder.haar_sampling, "left")  # #4
-        self.assertEqual(cfg.functions.inv_sqrt.method, "float_lut")  # SIGMA's 13-bit float rsqrt
+        self.assertEqual(
+            cfg.functions.inv_sqrt.method, "float_lut"
+        )  # SIGMA's 13-bit float rsqrt
         _, cfg = _load("wave")
-        self.assertNotIn(cfg.functions.inv_sqrt.method, ("bior_scaled", "haar_scaled"))  # #13
+        self.assertNotIn(
+            cfg.functions.inv_sqrt.method, ("bior_scaled", "haar_scaled")
+        )  # #13
         self.assertEqual(cfg.encoder.lut_shift, "local")
         _, cfg = _load("wave_ext")
-        self.assertEqual(list(cfg.functions.inv_sqrt.range_scales), [20, 12, 6, 0])
+        self.assertEqual(
+            list(cfg.functions.inv_sqrt.range_scales), [20, 12, 6, 0]
+        )
         _, cfg = _load("poly")
         self.assertEqual(cfg.encoder.truncation, "egk")  # #7
         _, cfg = _load("crypten")
@@ -171,29 +291,57 @@ class TestPresetConfigs(unittest.TestCase):
         _, cfg = _load("crypten")
         self.assertEqual(cfg.functions.softmax.method, "crypten")
         _, cfg = _load("sigma")
-        self.assertEqual((cfg.encoder.precision_bits, cfg.mpc.fss_bits), (12, 50))
+        self.assertEqual(
+            (cfg.encoder.precision_bits, cfg.mpc.fss_bits), (12, 50)
+        )
         _, cfg = _load("sigma_ext")
-        self.assertEqual((cfg.encoder.precision_bits, cfg.mpc.fss_bits), (16, 64))
+        self.assertEqual(
+            (cfg.encoder.precision_bits, cfg.mpc.fss_bits), (16, 64)
+        )
         _, cfg = _load("curl")
-        self.assertEqual((cfg.functions.inv_sqrt.lut_max_bits, cfg.functions.softmax.method), (1, "crypten"))
+        self.assertEqual(
+            (cfg.functions.inv_sqrt.lut_max_bits, cfg.functions.softmax.method),
+            (1, "crypten"),
+        )
         _, cfg = _load("curl_ext")
-        self.assertEqual((cfg.functions.inv_sqrt.lut_max_bits, cfg.functions.softmax.method), (4, "approximation"))
+        self.assertEqual(
+            (cfg.functions.inv_sqrt.lut_max_bits, cfg.functions.softmax.method),
+            (4, "approximation"),
+        )
         _, cfg = _load("crypten_ext")
         self.assertEqual(cfg.functions.softmax.method, "approximation")
         _, cfg = _load("puma")
-        self.assertEqual((cfg.functions.gelu.method, cfg.functions.exp.method, cfg.functions.inv_sqrt.method),
-                         ("puma", "puma", "spu"))
+        self.assertEqual(
+            (
+                cfg.functions.gelu.method,
+                cfg.functions.exp.method,
+                cfg.functions.inv_sqrt.method,
+            ),
+            ("puma", "puma", "spu"),
+        )
         _, cfg = _load("default")
         self.assertEqual(cfg.encoder.lut_shift, "exact")
 
     def test_variants_reference_valid_modes(self):
         sys.path.insert(0, os.path.join(ROOT, "benchmarks"))
         from variants_ablation import ABLATION_VARIANTS
+
         from prix.config.config import PrixConfig
 
-        required = {"default_haar", "default_haar_mean", "default_norange", "default_lutonly", "default_clip",
-                    "sigma_ext", "sigma_ext_bior", "sigma_ext_fss48", "wave_ext", "sigma_published", "puma",
-                    "crypten_published"}
+        required = {
+            "default_haar",
+            "default_haar_mean",
+            "default_norange",
+            "default_lutonly",
+            "default_clip",
+            "sigma_ext",
+            "sigma_ext_bior",
+            "sigma_ext_fss48",
+            "wave_ext",
+            "sigma_published",
+            "puma",
+            "crypten_published",
+        }
         self.assertTrue(required <= set(ABLATION_VARIANTS))
         for name, (mode, ov, desc) in ABLATION_VARIANTS.items():
             self.assertIn(mode, PrixConfig._PRESET_FILES, name)
@@ -212,10 +360,11 @@ class TestTables(unittest.TestCase):
     def test_decode_float64(self):
         """#16: 40000.0000153 (2^16-scaled) survives decode."""
         import jax.numpy as jnp
+
         from prix.encoder import decode
 
         v = jnp.asarray([40000 * 65536 + 1], dtype=jnp.int64)
-        self.assertEqual(float(decode(v, 16)[0]), 40000 + 2.0 ** -16)
+        self.assertEqual(float(decode(v, 16)[0]), 40000 + 2.0**-16)
 
     def test_haar_left_mean_mid(self):
         """#4: left = f(x_k) (SIGMA), mean = bin average, mid = f(x_k + h/2)."""
@@ -223,17 +372,28 @@ class TestTables(unittest.TestCase):
         out = {}
         for s in ("left", "mean", "mid"):
             self.LT.generate_haar(4, 8, f, f"t_{s}", sampling=s)
-            out[s] = np.asarray(dict.__getitem__(self.LT.LUTs, f"t_{s}")) / 65536.0
+            out[s] = (
+                np.asarray(dict.__getitem__(self.LT.LUTs, f"t_{s}")) / 65536.0
+            )
         h = 16 / 256
         k = np.arange(256)
         np.testing.assert_allclose(out["left"][1:], f(k[1:] * h), rtol=1e-4)
-        self.assertAlmostEqual(out["left"][0], 256.0, places=2)  # x_0 = 0 -> 1 ULP
+        self.assertAlmostEqual(
+            out["left"][0], 256.0, places=2
+        )  # x_0 = 0 -> 1 ULP
         np.testing.assert_allclose(out["mid"], f(k * h + h / 2), rtol=1e-4)
-        self.assertTrue(np.all(out["mean"][1:] < out["left"][1:]))  # decreasing f: mean below left edge
+        self.assertTrue(
+            np.all(out["mean"][1:] < out["left"][1:])
+        )  # decreasing f: mean below left edge
         with self.assertRaises(ValueError):
             with self.cfg.temp_override({"encoder.haar_sampling": "bogus"}):
                 self.LT.haar_sampling("gelu_haar")
-        with self.cfg.temp_override({"functions.gelu.haar_sampling": "mid", "encoder.haar_sampling": "left"}):
+        with self.cfg.temp_override(
+            {
+                "functions.gelu.haar_sampling": "mid",
+                "encoder.haar_sampling": "left",
+            }
+        ):
             self.assertEqual(self.LT.haar_sampling("gelu_haar"), "mid")
             self.assertEqual(self.LT.haar_sampling("silu_haar"), "left")
 
@@ -255,14 +415,19 @@ class TestTables(unittest.TestCase):
         j = 16 + 16 - 12
         c0 = t[0] / 2.0 ** (16 + j)
         k = np.arange(1, 4096)
-        np.testing.assert_allclose(c0[1:], 2.0 ** 10 / np.sqrt(16.0 * k), rtol=1e-9)
+        np.testing.assert_allclose(
+            c0[1:], 2.0**10 / np.sqrt(16.0 * k), rtol=1e-9
+        )
 
     def test_float_table(self):
-        t = np.asarray(self.LT.get_lut("inv_sqrt_float"), dtype=np.float64) / 65536.0
-        self.assertEqual(t.shape, (2 ** 13,))
+        t = (
+            np.asarray(self.LT.get_lut("inv_sqrt_float"), dtype=np.float64)
+            / 65536.0
+        )
+        self.assertEqual(t.shape, (2**13,))
         # X = 1 (e = 0, m = 0) -> x = 2^-16 -> 256; X = 2^16 * 3 (e = 17, m = 64) -> x = 3
         self.assertAlmostEqual(t[0], 256.0, places=3)
-        self.assertAlmostEqual(t[17 * 128 + 64], 3 ** -0.5, places=4)
+        self.assertAlmostEqual(t[17 * 128 + 64], 3**-0.5, places=4)
 
 
 # --------------------------------------------------------------------------- MPC helpers
@@ -274,6 +439,7 @@ def _run(fn, mode, timeout=900, **kw):
 
 def _party_default():
     import jax.numpy as jnp
+
     import prix
     from prix import fss
     from prix.array import Array
@@ -285,14 +451,30 @@ def _party_default():
     w = np.asarray([[0.25, 1.5], [-0.75, 0.125]], np.float64)
     out["pubmat"] = np.asarray(bits.__rmatmul__(w).reconstruct(), np.float64)
     # #11 saturation of the range-extended inv_sqrt
-    v = np.asarray([2.0 ** -16, 0.0, 3.0, 7e4, 1e6, 2.0 ** -14], np.float32)
-    out["inv_sqrt"] = np.asarray(prix.array(v).inv_sqrt().reconstruct(), np.float64)
-    with cfg.temp_override({"functions.inv_sqrt.method": "haar_scaled", "functions.inv_sqrt.haar_size_bits": 12,
-                            "encoder.haar_sampling": "left"}):
-        out["haar_left"] = np.asarray(prix.array(v[:1]).inv_sqrt().reconstruct(), np.float64)
-    with cfg.temp_override({"functions.inv_sqrt.method": "haar_scaled", "functions.inv_sqrt.haar_size_bits": 12,
-                            "encoder.haar_sampling": "mean"}):
-        out["haar_mean"] = np.asarray(prix.array(v[:1]).inv_sqrt().reconstruct(), np.float64)
+    v = np.asarray([2.0**-16, 0.0, 3.0, 7e4, 1e6, 2.0**-14], np.float32)
+    out["inv_sqrt"] = np.asarray(
+        prix.array(v).inv_sqrt().reconstruct(), np.float64
+    )
+    with cfg.temp_override(
+        {
+            "functions.inv_sqrt.method": "haar_scaled",
+            "functions.inv_sqrt.haar_size_bits": 12,
+            "encoder.haar_sampling": "left",
+        }
+    ):
+        out["haar_left"] = np.asarray(
+            prix.array(v[:1]).inv_sqrt().reconstruct(), np.float64
+        )
+    with cfg.temp_override(
+        {
+            "functions.inv_sqrt.method": "haar_scaled",
+            "functions.inv_sqrt.haar_size_bits": 12,
+            "encoder.haar_sampling": "mean",
+        }
+    ):
+        out["haar_mean"] = np.asarray(
+            prix.array(v[:1]).inv_sqrt().reconstruct(), np.float64
+        )
     # #19 erf with batched sign/range check
     xe = np.linspace(-6, 6, 61).astype(np.float32)
     out["erf"] = np.asarray(prix.array(xe).erf().reconstruct(), np.float64)
@@ -307,7 +489,9 @@ def _party_default():
     hat = jnp.asarray([[1], [0], [Y], [0]], dtype=jnp.int64)
     bvr = jnp.zeros((8, 1), dtype=jnp.int64)
     wrap = lambda v: ((int(v) + (1 << 63)) % (1 << 64)) - (1 << 63)  # noqa: E731  (to signed int64)
-    bvr = bvr.at[7, 0].set(jnp.int64(wrap(Y - s0)) if rank == 0 else jnp.int64(wrap(-s1)))
+    bvr = bvr.at[7, 0].set(
+        jnp.int64(wrap(Y - s0)) if rank == 0 else jnp.int64(wrap(-s1))
+    )
     shifted = {}
     for mode in ("exact", "local"):
         with cfg.temp_override({"encoder.lut_shift": mode}):
@@ -317,23 +501,39 @@ def _party_default():
     out["shift"] = shifted
     # #2 per-row permutations
     perm, inv = prix.approximations._fresh_row_perms_np(8, 16)
-    out["perm_ok"] = bool(np.all(np.take_along_axis(np.take_along_axis(np.tile(np.arange(16), (8, 1)), perm, 1), inv, 1)
-                                 == np.arange(16)))
+    out["perm_ok"] = bool(
+        np.all(
+            np.take_along_axis(
+                np.take_along_axis(np.tile(np.arange(16), (8, 1)), perm, 1),
+                inv,
+                1,
+            )
+            == np.arange(16)
+        )
+    )
     out["perm_distinct"] = len({tuple(r) for r in perm}) > 1
     return out
 
 
 def _party_sigma():
     import prix
-    from prix import approximations, fss
+    from prix import approximations
+    from prix import fss
     from prix.config import cfg
 
     out = {}
-    v = np.asarray([2.0 ** -12, 0.01, 0.37, 1.0, 5.5, 17.0, 300.0, 7e4, 2.0 ** 30], np.float32)
-    out["float_lut"] = np.asarray(prix.array(v).inv_sqrt().reconstruct(), np.float64)
+    v = np.asarray(
+        [2.0**-12, 0.01, 0.37, 1.0, 5.5, 17.0, 300.0, 7e4, 2.0**30], np.float32
+    )
+    out["float_lut"] = np.asarray(
+        prix.array(v).inv_sqrt().reconstruct(), np.float64
+    )
     # #5: SIGMA nExp: no dummy random opening, one Pi^TR
     calls = {"tr": 0}
-    orig_tr, orig_rand = fss.sigma_tr_trunc, approximations.generate_random_ring_element
+    orig_tr, orig_rand = (
+        fss.sigma_tr_trunc,
+        approximations.generate_random_ring_element,
+    )
 
     def _tr(x, t):
         calls["tr"] += 1
@@ -342,30 +542,53 @@ def _party_sigma():
     def _no_rand(*a, **k):
         raise AssertionError("dummy round still present")
 
-    fss.sigma_tr_trunc, approximations.generate_random_ring_element = _tr, _no_rand
+    fss.sigma_tr_trunc, approximations.generate_random_ring_element = (
+        _tr,
+        _no_rand,
+    )
     try:
         xs = np.linspace(-15, 0, 31).astype(np.float32)
         with cfg.temp_override({"functions.exp.all_neg": True}):
-            out["nexp"] = np.asarray(prix.array(xs).exp().reconstruct(), np.float64)
+            out["nexp"] = np.asarray(
+                prix.array(xs).exp().reconstruct(), np.float64
+            )
     finally:
-        fss.sigma_tr_trunc, approximations.generate_random_ring_element = orig_tr, orig_rand
+        fss.sigma_tr_trunc, approximations.generate_random_ring_element = (
+            orig_tr,
+            orig_rand,
+        )
     out["tr_calls"] = calls["tr"]
     # #11 tailored_haar saturation (the old bounded table)
-    with cfg.temp_override({"functions.inv_sqrt.method": "tailored_haar", "functions.inv_sqrt.tailored_1_lut_max_bits": 4,
-                            "functions.inv_sqrt.tailored_1_haar_size_bits": 10,
-                            "functions.inv_sqrt.tailored_0_haar_size_bits": 10}):
-        out["tailored"] = np.asarray(prix.array(np.asarray([0.5, 4.0, 20.0, 1e4], np.float32)).inv_sqrt().reconstruct(),
-                                     np.float64)
+    with cfg.temp_override(
+        {
+            "functions.inv_sqrt.method": "tailored_haar",
+            "functions.inv_sqrt.tailored_1_lut_max_bits": 4,
+            "functions.inv_sqrt.tailored_1_haar_size_bits": 10,
+            "functions.inv_sqrt.tailored_0_haar_size_bits": 10,
+        }
+    ):
+        out["tailored"] = np.asarray(
+            prix.array(np.asarray([0.5, 4.0, 20.0, 1e4], np.float32))
+            .inv_sqrt()
+            .reconstruct(),
+            np.float64,
+        )
     return out
 
 
 def _party_curl_scaled():
     import prix
 
-    prix.set_mode("curl_ext", overrides={
-        "functions.inv_sqrt.method": "bior_scaled", "functions.inv_sqrt.lut_max_bits": 16,
-        "functions.inv_sqrt.bior_size_bits": 12, "functions.inv_sqrt.range_scales": [20, 12, 6, 0]})
-    v = np.asarray([2.0 ** -14, 2.0 ** -9, 0.3, 7.0, 900.0, 3e4], np.float32)
+    prix.set_mode(
+        "curl_ext",
+        overrides={
+            "functions.inv_sqrt.method": "bior_scaled",
+            "functions.inv_sqrt.lut_max_bits": 16,
+            "functions.inv_sqrt.bior_size_bits": 12,
+            "functions.inv_sqrt.range_scales": [20, 12, 6, 0],
+        },
+    )
+    v = np.asarray([2.0**-14, 2.0**-9, 0.3, 7.0, 900.0, 3e4], np.float32)
     return np.asarray(prix.array(v).inv_sqrt().reconstruct(), np.float64)
 
 
@@ -378,9 +601,15 @@ def _party_puma():
     out["silu"] = np.asarray(prix.array(x).silu().reconstruct(), np.float64)
     xn = np.linspace(-20, 0, 41).astype(np.float32)
     out["exp"] = np.asarray(prix.array(xn).exp().reconstruct(), np.float64)
-    v = np.asarray([2.0 ** -10, 0.01, 0.5, 1.0, 3.0, 77.0, 5000.0, 1e6], np.float32)
-    out["rsqrt"] = np.asarray(prix.array(v).inv_sqrt().reconstruct(), np.float64)
-    out["recip"] = np.asarray(prix.array(v).reciprocal().reconstruct(), np.float64)
+    v = np.asarray(
+        [2.0**-10, 0.01, 0.5, 1.0, 3.0, 77.0, 5000.0, 1e6], np.float32
+    )
+    out["rsqrt"] = np.asarray(
+        prix.array(v).inv_sqrt().reconstruct(), np.float64
+    )
+    out["recip"] = np.asarray(
+        prix.array(v).reciprocal().reconstruct(), np.float64
+    )
     return out
 
 
@@ -392,17 +621,24 @@ _LN = _rng.normal(0.3, 1.0, size=(3, 32)).astype(np.float32)
 
 def _party_variants(names):
     sys.path.insert(0, os.path.join(ROOT, "benchmarks"))
-    import prix
     from variants_ablation import ABLATION_VARIANTS
+
+    import prix
 
     out = {}
     for name in names:
         mode, ov, _ = ABLATION_VARIANTS[name]
         prix.set_mode(mode, overrides=dict(ov) or None)
         out[name] = {
-            "gelu": np.asarray(prix.array(_X_ACT).gelu().reconstruct(), np.float64),
-            "softmax": np.asarray(prix.array(_S).softmax(dim=-1).reconstruct(), np.float64),
-            "layernorm": np.asarray(prix.array(_LN).layernorm().reconstruct(), np.float64),
+            "gelu": np.asarray(
+                prix.array(_X_ACT).gelu().reconstruct(), np.float64
+            ),
+            "softmax": np.asarray(
+                prix.array(_S).softmax(dim=-1).reconstruct(), np.float64
+            ),
+            "layernorm": np.asarray(
+                prix.array(_LN).layernorm().reconstruct(), np.float64
+            ),
         }
     return out
 
@@ -413,8 +649,12 @@ def _party_fission():
     rng = np.random.default_rng(3)
     s = rng.normal(0, 2.0, size=(5, 12)).astype(np.float32)
     ln = rng.normal(0.5, 2.0, size=(5, 12)).astype(np.float32)
-    return (np.asarray(prix.array(s).softmax(dim=-1).reconstruct(), np.float64), s,
-            np.asarray(prix.array(ln).layernorm().reconstruct(), np.float64), ln)
+    return (
+        np.asarray(prix.array(s).softmax(dim=-1).reconstruct(), np.float64),
+        s,
+        np.asarray(prix.array(ln).layernorm().reconstruct(), np.float64),
+        ln,
+    )
 
 
 # --------------------------------------------------------------------------- MPC tests
@@ -424,42 +664,60 @@ class TestMPCNumerics(unittest.TestCase):
         bits = np.asarray([[1, 0], [0, 1]], np.float64)
         w = np.asarray([[0.25, 1.5], [-0.75, 0.125]])
         np.testing.assert_allclose(r["pubmat"], w @ bits, atol=1e-6)  # #15
-        v = np.asarray([2.0 ** -16, 0.0, 3.0, 7e4, 1e6, 2.0 ** -14])
+        v = np.asarray([2.0**-16, 0.0, 3.0, 7e4, 1e6, 2.0**-14])
         got = r["inv_sqrt"]
-        self.assertAlmostEqual(got[0], 256.0, delta=0.01)  # e=20 endpoint table: exact
-        self.assertAlmostEqual(got[1], 256.0, delta=0.01)  # x < 1 ULP saturates to 2^(f/2)
-        self.assertAlmostEqual(got[2], 3 ** -0.5, delta=1e-3)
-        self.assertAlmostEqual(got[3], 2.0 ** -8, delta=2e-4)  # x >= 2^16 saturates
-        self.assertAlmostEqual(got[4], 2.0 ** -8, delta=2e-4)
+        self.assertAlmostEqual(
+            got[0], 256.0, delta=0.01
+        )  # e=20 endpoint table: exact
+        self.assertAlmostEqual(
+            got[1], 256.0, delta=0.01
+        )  # x < 1 ULP saturates to 2^(f/2)
+        self.assertAlmostEqual(got[2], 3**-0.5, delta=1e-3)
+        self.assertAlmostEqual(
+            got[3], 2.0**-8, delta=2e-4
+        )  # x >= 2^16 saturates
+        self.assertAlmostEqual(got[4], 2.0**-8, delta=2e-4)
         self.assertAlmostEqual(got[5], 128.0, delta=0.01)
-        self.assertAlmostEqual(r["haar_left"][0], 256.0, delta=0.01)  # #4 point sample exact
+        self.assertAlmostEqual(
+            r["haar_left"][0], 256.0, delta=0.01
+        )  # #4 point sample exact
         self.assertLess(r["haar_mean"][0], 230.0)  # bin mean: biased low (~212)
         xe = np.linspace(-6, 6, 61)
         self.assertLess(np.abs(r["erf"] - _erf(xe)).max(), 0.01)
         Y = -1000 * (1 << 20)
         self.assertLessEqual(abs(r["shift"]["exact"] - (Y >> 20)), 1)  # #17
-        self.assertGreater(abs(r["shift"]["local"] - (Y >> 20)), 2 ** 40)  # Wave's local shift wraps
+        self.assertGreater(
+            abs(r["shift"]["local"] - (Y >> 20)), 2**40
+        )  # Wave's local shift wraps
         self.assertTrue(r["perm_ok"] and r["perm_distinct"])  # #2
 
     def test_sigma_preset_fixes(self):
         r = _run(_party_sigma, "sigma_ext")
-        v = np.asarray([2.0 ** -12, 0.01, 0.37, 1.0, 5.5, 17.0, 300.0, 7e4, 2.0 ** 30])
-        rel = r["float_lut"] / v ** -0.5 - 1
-        self.assertLess(np.abs(rel[:-1]).max(), 0.01, rel)  # 7-bit mantissa: <= 2^-8 relative
-        self.assertLess(abs(r["float_lut"][-1] - 2.0 ** -15), 2.0 ** -14)  # tiny output, no wrap
+        v = np.asarray(
+            [2.0**-12, 0.01, 0.37, 1.0, 5.5, 17.0, 300.0, 7e4, 2.0**30]
+        )
+        rel = r["float_lut"] / v**-0.5 - 1
+        self.assertLess(
+            np.abs(rel[:-1]).max(), 0.01, rel
+        )  # 7-bit mantissa: <= 2^-8 relative
+        self.assertLess(
+            abs(r["float_lut"][-1] - 2.0**-15), 2.0**-14
+        )  # tiny output, no wrap
         xs = np.linspace(-15, 0, 31)
         self.assertLess(np.abs(r["nexp"] - np.exp(xs)).max(), 2e-3)
         self.assertGreaterEqual(r["tr_calls"], 1)  # #5
         t = r["tailored"]
-        self.assertAlmostEqual(t[2], 0.25, delta=0.01)  # x >= 16 saturates (was a wrapped index)
+        self.assertAlmostEqual(
+            t[2], 0.25, delta=0.01
+        )  # x >= 16 saturates (was a wrapped index)
         self.assertAlmostEqual(t[3], 0.25, delta=0.01)
         self.assertAlmostEqual(t[1], 0.5, delta=0.01)
 
     def test_one_hot_bior_scaled_no_overflow(self):
         """#17 (one-hot part): range-extended first-order windows under Curl's one-hot LUTs."""
         got = _run(_party_curl_scaled, "curl_ext")
-        v = np.asarray([2.0 ** -14, 2.0 ** -9, 0.3, 7.0, 900.0, 3e4])
-        rel = got / v ** -0.5 - 1
+        v = np.asarray([2.0**-14, 2.0**-9, 0.3, 7.0, 900.0, 3e4])
+        rel = got / v**-0.5 - 1
         self.assertLess(np.abs(rel).max(), 0.02, rel)
 
     def test_puma_preset(self):
@@ -470,15 +728,23 @@ class TestMPCNumerics(unittest.TestCase):
         xn = np.linspace(-20, 0, 41)
         self.assertLess(np.abs(r["exp"] - np.exp(xn)).max(), 0.02)
         self.assertTrue(np.all(r["exp"][xn < -14] == 0))
-        v = np.asarray([2.0 ** -10, 0.01, 0.5, 1.0, 3.0, 77.0, 5000.0, 1e6])
-        self.assertLess(np.abs(r["rsqrt"] / v ** -0.5 - 1).max(), 0.01)
+        v = np.asarray([2.0**-10, 0.01, 0.5, 1.0, 3.0, 77.0, 5000.0, 1e6])
+        self.assertLess(np.abs(r["rsqrt"] / v**-0.5 - 1).max(), 0.01)
         rec_err = np.abs(r["recip"] - 1 / v)
-        self.assertTrue(np.all(rec_err <= np.maximum(0.01 / v, 2.0 ** -16)), rec_err)  # 1% or 4 ULP at f=18
+        self.assertTrue(
+            np.all(rec_err <= np.maximum(0.01 / v, 2.0**-16)), rec_err
+        )  # 1% or 4 ULP at f=18
 
     def test_fission_rowwise_per_row_permutation(self):
         import prix
 
-        sm, s, ln, x = prix.run(_party_fission, world_size=2, evaluator_size=1, mode="fission", timeout=900)
+        sm, s, ln, x = prix.run(
+            _party_fission,
+            world_size=2,
+            evaluator_size=1,
+            mode="fission",
+            timeout=900,
+        )
         self.assertLess(np.abs(sm - _softmax(s)).max(), 1e-3)
         self.assertLess(np.abs(ln - _layernorm(x)).max(), 1e-2)
 
@@ -492,13 +758,19 @@ class TestMPCNumerics(unittest.TestCase):
         tol = {"gelu": 0.06, "softmax": 0.06, "layernorm": 0.06}
         # Faithful paper configurations with documented limits: CrypTen's 8-term Taylor erf diverges
         # beyond |x| ~ 2.5 (checked on |x| <= 2), Curl's own 32-entry exp table on [-64, 64) is coarse.
-        known = {"crypten_published.gelu": (0.06, np.abs(_X_ACT) <= 2.0), "curl_published.softmax": (0.15, None)}
+        known = {
+            "crypten_published.gelu": (0.06, np.abs(_X_ACT) <= 2.0),
+            "curl_published.softmax": (0.15, None),
+        }
         bad = []
         for mode, names in groups.items():
             res = _run(functools.partial(_party_variants, names), mode)
             for name in names:
-                ref = {"gelu": _gelu(_X_ACT.astype(np.float64)), "softmax": _softmax(_S.astype(np.float64)),
-                       "layernorm": _layernorm(_LN.astype(np.float64))}
+                ref = {
+                    "gelu": _gelu(_X_ACT.astype(np.float64)),
+                    "softmax": _softmax(_S.astype(np.float64)),
+                    "layernorm": _layernorm(_LN.astype(np.float64)),
+                }
                 for fn, t in tol.items():
                     t, sel = known.get(f"{name}.{fn}", (t, None))
                     diff = np.abs(res[name][fn] - ref[fn])

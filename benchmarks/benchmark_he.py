@@ -1,5 +1,4 @@
-"""
-Hybrid HE-MPC linear layer benchmark (secure RNS-BFV backend, prix.he.bfv).
+"""Hybrid HE-MPC linear layer benchmark (secure RNS-BFV backend, prix.he.bfv).
 
 Part 1: direct client/server micro-benchmark of one (n x d) @ (d x m) product: client encrypt,
 server evaluate (plaintext products + full masking + re-randomization + flooding), client
@@ -34,7 +33,9 @@ def micro(n, d, m, f=16):
     t0 = time.perf_counter()
     client = he.BFVLinearClient(params)
     t_keygen = time.perf_counter() - t0
-    server = he.BFVLinearServer(W, params, pk=client.public_key_wire(), weight_bits=wb)
+    server = he.BFVLinearServer(
+        W, params, pk=client.public_key_wire(), weight_bits=wb
+    )
 
     t0 = time.perf_counter()
     query = client.encrypt_matrix(x0 & (t - 1), plan)
@@ -51,14 +52,20 @@ def micro(n, d, m, f=16):
     assert np.array_equal(y, x @ W), "HE matmul mismatch"
     up = query["c0"].nbytes + len(query["c1_seed"])
     down = reply["c0"].nbytes + reply["c1"].nbytes
-    print(f"params: N={params.poly_degree} log2q={params.log_q:.1f} t=2^{params.plain_bits} "
-          f"flood_bits={params.flood_bits}")
-    print(f"plan:   n_r={plan.n_r} d_c={plan.d_c} m_c={plan.m_c} "
-          f"in_cts={plan.n_rb * plan.n_kc} out_cts={plan.n_rb * plan.n_jb} "
-          f"log2(B)={np.log2(he.honest_noise_bound(plan, wb)):.1f} "
-          f"flood=2^{he.flood_log_bound(params, plan, wb)}")
-    print(f"keygen {t_keygen * 1e3:.1f} ms | encrypt {t_enc * 1e3:.1f} ms | evaluate {t_eval * 1e3:.1f} ms "
-          f"| decrypt {t_dec * 1e3:.1f} ms")
+    print(
+        f"params: N={params.poly_degree} log2q={params.log_q:.1f} t=2^{params.plain_bits} "
+        f"flood_bits={params.flood_bits}"
+    )
+    print(
+        f"plan:   n_r={plan.n_r} d_c={plan.d_c} m_c={plan.m_c} "
+        f"in_cts={plan.n_rb * plan.n_kc} out_cts={plan.n_rb * plan.n_jb} "
+        f"log2(B)={np.log2(he.honest_noise_bound(plan, wb)):.1f} "
+        f"flood=2^{he.flood_log_bound(params, plan, wb)}"
+    )
+    print(
+        f"keygen {t_keygen * 1e3:.1f} ms | encrypt {t_enc * 1e3:.1f} ms | evaluate {t_eval * 1e3:.1f} ms "
+        f"| decrypt {t_dec * 1e3:.1f} ms"
+    )
     print(f"upload {up / 2**20:.2f} MiB | download {down / 2**20:.2f} MiB")
 
 
@@ -89,7 +96,9 @@ def two_party(n, d, m):
     ref = X @ W.T
     for name, flag in (("MPC matmul", False), ("HE linear", True)):
         dt, out = prix.run(bench, flag, world_size=2)
-        print(f"{name:<12} {dt * 1e3:9.1f} ms   max|err| = {np.abs(out - ref).max():.2e}")
+        print(
+            f"{name:<12} {dt * 1e3:9.1f} ms   max|err| = {np.abs(out - ref).max():.2e}"
+        )
 
 
 if __name__ == "__main__":
@@ -102,7 +111,9 @@ if __name__ == "__main__":
     import provenance
 
     provenance.use_simulated_dealer()  # cost benchmark: explicit opt-in (the lift's DCF keys)
-    print(f"--- [1] micro-benchmark ({args.n}x{args.d}) @ ({args.d}x{args.m}) ---")
+    print(
+        f"--- [1] micro-benchmark ({args.n}x{args.d}) @ ({args.d}x{args.m}) ---"
+    )
     micro(args.n, args.d, args.m)
     if not args.skip_2pc:
         print("--- [2] end-to-end 2PC nn.Linear ---")

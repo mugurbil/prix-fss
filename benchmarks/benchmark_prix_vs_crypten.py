@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Head-to-head benchmark: CrypTen (PyTorch) vs PriX (JAX), on CPU or GPU.
+"""Head-to-head benchmark: CrypTen (PyTorch) vs PriX (JAX), on CPU or GPU.
 
 The PyTorch baseline is the CrypTen-based reference implementation from
 https://github.com/jimouris/curl (a CrypTen fork that adds Curl wavelet LUTs and
@@ -62,8 +61,10 @@ MODES = [
     ("fission", "Fission evaluator", "fission.yaml", 1),
 ]
 MODE_KEYS = [m[0] for m in MODES]
-SHAFT_SHIM_LABEL = ("SHAFT shim faithful to upstream andeskyl/SHAFT: leaks x to within one period "
-                    "(TFP: rank 0 learns x); not a secure execution")
+SHAFT_SHIM_LABEL = (
+    "SHAFT shim faithful to upstream andeskyl/SHAFT: leaks x to within one period "
+    "(TFP: rank 0 learns x); not a secure execution"
+)
 
 FRAMEWORK_LABELS = {
     "crypten": "CrypTen (PyTorch)",
@@ -87,10 +88,17 @@ class AttrDict(dict):
         self[key] = value
 
 
-def _bench_fn(fn, warmup, repeats, sync_fn=None, barrier=None, comm_get=None, return_samples=False,
-              prepare=None):
-    """
-    Median wall time (ms) over `repeats` runs. If `comm_get` is given, also returns the median
+def _bench_fn(
+    fn,
+    warmup,
+    repeats,
+    sync_fn=None,
+    barrier=None,
+    comm_get=None,
+    return_samples=False,
+    prepare=None,
+):
+    """Median wall time (ms) over `repeats` runs. If `comm_get` is given, also returns the median
     per-run communication statistics recorded by the communicator: time spent inside
     communication calls (ms, includes waiting for the peer), rounds, and bytes sent.
 
@@ -128,8 +136,11 @@ def _bench_fn(fn, warmup, repeats, sync_fn=None, barrier=None, comm_get=None, re
     if comm_get is None:
         return (median_ms, samples) if return_samples else median_ms
     arr = np.array(comm, dtype=np.float64)
-    stats = {"comm_ms": float(np.median(arr[:, 0])), "rounds": float(np.median(arr[:, 1])),
-             "bytes": float(np.median(arr[:, 2]))}
+    stats = {
+        "comm_ms": float(np.median(arr[:, 0])),
+        "rounds": float(np.median(arr[:, 1])),
+        "bytes": float(np.median(arr[:, 2])),
+    }
     return (median_ms, stats, samples) if return_samples else (median_ms, stats)
 
 
@@ -138,7 +149,9 @@ def _git_head(repo_dir):
         return None
     try:
         out = subprocess.check_output(
-            ["git", "-C", repo_dir, "rev-parse", "HEAD"], stderr=subprocess.DEVNULL, text=True
+            ["git", "-C", repo_dir, "rev-parse", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
         ).strip()
         return out or None
     except Exception:
@@ -148,7 +161,7 @@ def _git_head(repo_dir):
 def _cpu_model():
     try:
         if os.path.exists("/proc/cpuinfo"):
-            with open("/proc/cpuinfo", "r") as f:
+            with open("/proc/cpuinfo") as f:
                 for line in f:
                     if line.lower().startswith("model name"):
                         return line.split(":", 1)[1].strip()
@@ -173,7 +186,9 @@ def _gpu_model():
 
 def _collect_metadata(args):
     meta = {
-        "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        ),
         "platform": platform.platform(),
         "python_version": platform.python_version(),
         "cpu_model": _cpu_model(),
@@ -181,7 +196,9 @@ def _collect_metadata(args):
         "device": args.device,
         "prix_commit": _git_head(args.prix_root),
         "crypten_commit": _git_head(args.crypten_root),
-        "loadavg_1m_at_start": (os.getloadavg()[0] if hasattr(os, "getloadavg") else None),
+        "loadavg_1m_at_start": (
+            os.getloadavg()[0] if hasattr(os, "getloadavg") else None
+        ),
         "warmup": args.warmup,
         "repeats": args.repeats,
         "llm_warmup": args.llm_warmup,
@@ -211,8 +228,10 @@ def _save_part(path, data):
 
 def _load_part(path):
     if not os.path.exists(path):
-        raise RuntimeError(f"benchmark run produced no results ({path}); see the worker errors above")
-    with open(path, "r") as f:
+        raise RuntimeError(
+            f"benchmark run produced no results ({path}); see the worker errors above"
+        )
+    with open(path) as f:
         return json.load(f)
 
 
@@ -238,7 +257,11 @@ def _shared_keys(src, ref):
     out = {}
     for k, v in src.items():
         if k in ref:
-            out[k] = _shared_keys(v, ref[k]) if isinstance(v, dict) and isinstance(ref[k], dict) else v
+            out[k] = (
+                _shared_keys(v, ref[k])
+                if isinstance(v, dict) and isinstance(ref[k], dict)
+                else v
+            )
     return out
 
 
@@ -255,7 +278,11 @@ def _merged_config(root, cfg_name, tmp_dir, tag, fallback_root=None):
     with open(os.path.join(_config_dir(root), "default.yaml")) as f:
         base = yaml.safe_load(f)
     # The CrypTen-side repository has no curl_ext.yaml: its curl.yaml is the counterpart.
-    root_name = "curl.yaml" if fallback_root is not None and cfg_name == "curl_ext.yaml" else cfg_name
+    root_name = (
+        "curl.yaml"
+        if fallback_root is not None and cfg_name == "curl_ext.yaml"
+        else cfg_name
+    )
     mode_cfg_path = os.path.join(_config_dir(root), root_name)
     if not os.path.exists(mode_cfg_path) and fallback_root is not None:
         mode_cfg_path = os.path.join(_config_dir(fallback_root), cfg_name)
@@ -265,7 +292,9 @@ def _merged_config(root, cfg_name, tmp_dir, tag, fallback_root=None):
     if fallback_root is not None:
         # CrypTen side: use PriX's value for every setting both merged configs define, so the
         # two frameworks run with identical parameters (configuration only; no code changes).
-        with open(os.path.join(_config_dir(fallback_root), "default.yaml")) as f:
+        with open(
+            os.path.join(_config_dir(fallback_root), "default.yaml")
+        ) as f:
             prix_merged = yaml.safe_load(f)
         prix_mode_path = os.path.join(_config_dir(fallback_root), cfg_name)
         if os.path.exists(prix_mode_path):
@@ -273,9 +302,13 @@ def _merged_config(root, cfg_name, tmp_dir, tag, fallback_root=None):
                 prix_merged = _deep_merge(prix_merged, yaml.safe_load(f))
         merged = _deep_merge(merged, _shared_keys(prix_merged, merged))
     merged.setdefault("mpc", {})["provider"] = "TFP"
-    if fallback_root is None:  # PriX side: the simulated dealer needs an explicit opt-in
+    if (
+        fallback_root is None
+    ):  # PriX side: the simulated dealer needs an explicit opt-in
         merged["mpc"]["simulated_dealer"] = True
-    merged.setdefault("functions", {}).setdefault("exp", {}).setdefault("all_neg", False)
+    merged.setdefault("functions", {}).setdefault("exp", {}).setdefault(
+        "all_neg", False
+    )
     path = os.path.join(tmp_dir, f"_{tag}_{cfg_name}")
     with open(path, "w") as f:
         yaml.safe_dump(merged, f)
@@ -284,27 +317,35 @@ def _merged_config(root, cfg_name, tmp_dir, tag, fallback_root=None):
 
 def _patch_crypten_repo(crypten_root):
     """Apply Python 3.12+/modern JAX/PyTorch compatibility fixes to a cloned jimouris/curl checkout."""
-    for rel in ["curl/mpc/primitives/beaver.py", "curl/mpc/primitives/plaintext.py"]:
+    for rel in [
+        "curl/mpc/primitives/beaver.py",
+        "curl/mpc/primitives/plaintext.py",
+    ]:
         p = os.path.join(crypten_root, rel)
         if os.path.exists(p):
             txt = open(p).read()
-            txt_new = txt.replace("from jax.lib import xla_bridge\n", "").replace(
-                "xla_bridge.get_backend().platform\n", ""
-            )
+            txt_new = txt.replace(
+                "from jax.lib import xla_bridge\n", ""
+            ).replace("xla_bridge.get_backend().platform\n", "")
             if txt_new != txt:
                 open(p, "w").write(txt_new)
 
     onnx_p = os.path.join(crypten_root, "curl/nn/onnx_converter.py")
     if os.path.exists(onnx_p):
         txt = open(onnx_p).read()
-        target = "    from torch.onnx._internal.registration import registry  # noqa"
+        target = (
+            "    from torch.onnx._internal.registration import registry  # noqa"
+        )
         replacement = (
             "    try:\n"
             "        from torch.onnx._internal.registration import registry  # noqa\n"
             "    except ImportError:\n"
             "        registry = None"
         )
-        if target in txt and "except ImportError:\n        registry = None" not in txt:
+        if (
+            target in txt
+            and "except ImportError:\n        registry = None" not in txt
+        ):
             open(onnx_p, "w").write(txt.replace(target, replacement))
 
     llama_p = os.path.join(crypten_root, "examples/llms/models/llama.py")
@@ -322,15 +363,21 @@ def _patch_crypten_repo(crypten_root):
     if os.path.exists(init_p):
         txt = open(init_p).read()
         if 'logging.getLogger("jax._src.xla_bridge")' not in txt:
-            txt = 'import logging\nlogging.getLogger("jax._src.xla_bridge").setLevel(logging.CRITICAL)\n' + txt
-        target = '            generators[key][device] = torch.Generator(device=torch.device(device))'
+            txt = (
+                'import logging\nlogging.getLogger("jax._src.xla_bridge").setLevel(logging.CRITICAL)\n'
+                + txt
+            )
+        target = "            generators[key][device] = torch.Generator(device=torch.device(device))"
         replacement = (
-            '            gen = torch.Generator(device=torch.device(device))\n'
-            '            generators[key][device] = gen\n'
+            "            gen = torch.Generator(device=torch.device(device))\n"
+            "            generators[key][device] = gen\n"
             '            generators[key][torch.device("cuda")] = gen\n'
             '            generators[key][torch.device("cuda", 0)] = gen'
         )
-        if target in txt and 'generators[key][torch.device("cuda", 0)]' not in txt:
+        if (
+            target in txt
+            and 'generators[key][torch.device("cuda", 0)]' not in txt
+        ):
             txt = txt.replace(target, replacement)
         open(init_p, "w").write(txt)
 
@@ -339,14 +386,21 @@ def _patch_crypten_repo(crypten_root):
         if os.path.exists(cfg_p):
             txt = open(cfg_p).read()
             if 'provider: "TTP"' in txt:
-                open(cfg_p, "w").write(txt.replace('provider: "TTP"', 'provider: "TFP"'))
+                open(cfg_p, "w").write(
+                    txt.replace('provider: "TTP"', 'provider: "TFP"')
+                )
 
     comm_p = os.path.join(crypten_root, "curl/communicator/communicator.py")
     if os.path.exists(comm_p):
         txt = open(comm_p).read()
         # Upstream bug: verbose-mode barrier logging passes an extra argument and crashes.
         if "self._log_communication(0, 1)" in txt:
-            open(comm_p, "w").write(txt.replace("self._log_communication(0, 1)", "self._log_communication(0)"))
+            open(comm_p, "w").write(
+                txt.replace(
+                    "self._log_communication(0, 1)",
+                    "self._log_communication(0)",
+                )
+            )
 
     launcher_p = os.path.join(crypten_root, "examples/multiprocess_launcher.py")
     if os.path.exists(launcher_p):
@@ -363,9 +417,9 @@ def _patch_crypten_repo(crypten_root):
     mod_p = os.path.join(crypten_root, "curl/nn/module.py")
     if os.path.exists(mod_p):
         txt = open(mod_p).read()
-        txt_new = txt.replace(r"\text{in\_features}", r"\\text{in\\_features}").replace(
-            r"\text{out\_features}", r"\\text{out\\_features}"
-        )
+        txt_new = txt.replace(
+            r"\text{in\_features}", r"\\text{in\\_features}"
+        ).replace(r"\text{out\_features}", r"\\text{out\\_features}")
         if txt_new != txt:
             open(mod_p, "w").write(txt_new)
 
@@ -401,43 +455,77 @@ def _micro_ops(t):
 
 
 def _llm_specs():
-    from examples.llms.models.bert import BertTiny, BertModel
+    from examples.llms.models.bert import BertModel
+    from examples.llms.models.bert import BertTiny
     from examples.llms.models.gpt2 import GPT
     from examples.llms.models.llama import Llama
     from examples.llms.models.modern_bert import ModernBertModel
 
     return [
-        ("BertTiny (2-Block, seq=16)", lambda: BertTiny(seq_len=16, full=False), (1, 16, 128)),
+        (
+            "BertTiny (2-Block, seq=16)",
+            lambda: BertTiny(seq_len=16, full=False),
+            (1, 16, 128),
+        ),
         (
             "BertBase (1-Block, seq=16)",
-            lambda: BertModel(vocab_size=30522, emb_size=768, seq_len=16, n_heads=12, n_layers=1, full=False),
+            lambda: BertModel(
+                vocab_size=30522,
+                emb_size=768,
+                seq_len=16,
+                n_heads=12,
+                n_layers=1,
+                full=False,
+            ),
             (1, 16, 768),
         ),
         (
             "GPT2 (1-Block, seq=16)",
-            lambda: GPT(embed_dim=768, num_heads=12, num_blocks=1, vocab_size=50257, seq_len=16, full=False),
+            lambda: GPT(
+                embed_dim=768,
+                num_heads=12,
+                num_blocks=1,
+                vocab_size=50257,
+                seq_len=16,
+                full=False,
+            ),
             (1, 16, 768),
         ),
         (
             "Llama (1-Block, d=768, seq=16)",
             lambda: Llama(
-                embed_dim=768, head_dim=12, n_layers=1, n_kv_heads=4, vocab_size=32000,
-                multiple_of=256, ffn_dim_multiplier=1.0, seq_len=16, full=False, cache=False,
+                embed_dim=768,
+                head_dim=12,
+                n_layers=1,
+                n_kv_heads=4,
+                vocab_size=32000,
+                multiple_of=256,
+                ffn_dim_multiplier=1.0,
+                seq_len=16,
+                full=False,
+                cache=False,
             ),
             (1, 16, 768),
         ),
         (
             "ModernBert (1-Block, seq=16)",
             lambda: ModernBertModel(
-                vocab_size=50368, hidden_size=768, intermediate_size=1152, seq_len=16,
-                n_heads=12, n_layers=1, full=False,
+                vocab_size=50368,
+                hidden_size=768,
+                intermediate_size=1152,
+                seq_len=16,
+                n_heads=12,
+                n_layers=1,
+                full=False,
             ),
             (1, 16, 768),
         ),
     ]
 
 
-def _run_workload(a, fw, mod, comm, to_private, sync, no_grad, prepare_for=None):
+def _run_workload(
+    a, fw, mod, comm, to_private, sync, no_grad, prepare_for=None
+):
     """Runs micro + LLM benchmarks inside one MPC party (config already loaded)."""
     rank = comm.get().get_rank()
     barrier = comm.get().barrier
@@ -452,8 +540,19 @@ def _run_workload(a, fw, mod, comm, to_private, sync, no_grad, prepare_for=None)
 
     def bench(section, name, fn, warmup, repeats):
         prepare = prepare_for(fn) if prepare_for is not None else None
-        res = _bench_fn(fn, warmup, repeats, sync, barrier, comm_get, return_samples=True, prepare=prepare)
-        ms, stats, samples = res if comm_get is not None else (res[0], None, res[1])
+        res = _bench_fn(
+            fn,
+            warmup,
+            repeats,
+            sync,
+            barrier,
+            comm_get,
+            return_samples=True,
+            prepare=prepare,
+        )
+        ms, stats, samples = (
+            res if comm_get is not None else (res[0], None, res[1])
+        )
         if rank == 0:
             extra = ""
             if stats is not None:
@@ -464,7 +563,10 @@ def _run_workload(a, fw, mod, comm, to_private, sync, no_grad, prepare_for=None)
             out["samples"][section][name] = samples
 
     with no_grad():
-        mod_luts = getattr(mod, "LookupTables", None) or mod.common.functions.approximations.LookupTables
+        mod_luts = (
+            getattr(mod, "LookupTables", None)
+            or mod.common.functions.approximations.LookupTables
+        )
         mod_luts(device=a["device"])
 
         t = {k: to_private(v) for k, v in _micro_inputs().items()}
@@ -474,7 +576,11 @@ def _run_workload(a, fw, mod, comm, to_private, sync, no_grad, prepare_for=None)
         for label, builder, shape in _llm_specs():
             m = builder().to(a["device"]).encrypt(src=0)
             m.eval()
-            x_np = np.random.RandomState(123).uniform(-1.0, 1.0, size=shape).astype(np.float32)
+            x_np = (
+                np.random.RandomState(123)
+                .uniform(-1.0, 1.0, size=shape)
+                .astype(np.float32)
+            )
             x = to_private(x_np)
             bench("llm", label, lambda: m(x), a["llm_warmup"], a["llm_repeats"])
 
@@ -486,8 +592,7 @@ def _run_workload(a, fw, mod, comm, to_private, sync, no_grad, prepare_for=None)
 # PriX
 # ============================================================================
 def _install_gloo_transport(rendezvous):
-    """
-    Transport ablation: route PriX's 2-party all_reduce through torch.distributed/gloo over
+    """Transport ablation: route PriX's 2-party all_reduce through torch.distributed/gloo over
     loopback TCP (the transport CrypTen uses) instead of the shared-memory ring buffer.
     Everything else in PriX (compiled kernels, batching, host staging) is unchanged.
     """
@@ -499,29 +604,54 @@ def _install_gloo_transport(rendezvous):
     from prix.communicator.process_communicator import InProcessCommunicator
 
     dist.init_process_group(
-        "gloo", init_method=f"file://{rendezvous}", rank=pcomm.get().get_rank(), world_size=2
+        "gloo",
+        init_method=f"file://{rendezvous}",
+        rank=pcomm.get().get_rank(),
+        world_size=2,
     )
     raw_all_reduce = InProcessCommunicator.all_reduce.__wrapped__
-    ops = {"sum": dist.ReduceOp.SUM, "xor": dist.ReduceOp.BXOR, "bxor": dist.ReduceOp.BXOR}
+    ops = {
+        "sum": dist.ReduceOp.SUM,
+        "xor": dist.ReduceOp.BXOR,
+        "bxor": dist.ReduceOp.BXOR,
+    }
 
     @_logging
     def all_reduce(self, array, op="sum", batched=False, async_op=False):
         if op not in ops or async_op:
-            return raw_all_reduce(self, array, op=op, batched=batched, async_op=async_op)
-        payload = self._to_transport_batch(array) if batched else self._to_transport(array)
+            return raw_all_reduce(
+                self, array, op=op, batched=batched, async_op=async_op
+            )
+        payload = (
+            self._to_transport_batch(array)
+            if batched
+            else self._to_transport(array)
+        )
         items = payload if batched else [payload]
-        if not all(isinstance(p, np.ndarray) and p.dtype == np.int64 for p in items):
-            return raw_all_reduce(self, array, op=op, batched=batched, async_op=async_op)
-        flat = np.concatenate([p.reshape(-1) for p in items])  # always a fresh, writable copy
+        if not all(
+            isinstance(p, np.ndarray) and p.dtype == np.int64 for p in items
+        ):
+            return raw_all_reduce(
+                self, array, op=op, batched=batched, async_op=async_op
+            )
+        flat = np.concatenate(
+            [p.reshape(-1) for p in items]
+        )  # always a fresh, writable copy
         tensor = torch.from_numpy(flat)
         dist.all_reduce(tensor, op=ops[op])
         res = tensor.numpy()
         if not batched:
-            return self._from_transport(res.reshape(payload.shape), device=self._get_device(array))
+            return self._from_transport(
+                res.reshape(payload.shape), device=self._get_device(array)
+            )
         dev = self._get_device(array[0]) if len(array) > 0 else None
         out, offset = [], 0
         for p in payload:
-            out.append(self._from_transport(res[offset : offset + p.size].reshape(p.shape), device=dev))
+            out.append(
+                self._from_transport(
+                    res[offset : offset + p.size].reshape(p.shape), device=dev
+                )
+            )
             offset += p.size
         return out
 
@@ -547,17 +677,32 @@ def _prix_worker(a):
         import prix.preprocessing as pp
 
         def prepare_for(fn):
-            return lambda: pp.replay(pp.record(fn))  # record is untimed; the run replays it
+            return lambda: pp.replay(
+                pp.record(fn)
+            )  # record is untimed; the run replays it
 
     _run_workload(
-        a, {"gloo": "prix_gloo", "shm": "prix_shm"}.get(a.get("transport"), "prix") + ("_online" if a.get("online_only") else ""),
-        prix, comm,
+        a,
+        {"gloo": "prix_gloo", "shm": "prix_shm"}.get(a.get("transport"), "prix")
+        + ("_online" if a.get("online_only") else ""),
+        prix,
+        comm,
         to_private=lambda v: prix.cryptensor(v, device=device),
-        sync=sync, no_grad=prix.no_grad, prepare_for=prepare_for,
+        sync=sync,
+        no_grad=prix.no_grad,
+        prepare_for=prepare_for,
     )
 
 
-def run_prix(prix_root, device, tmp_dir, modes, bench_args, transport="tcp", online_only=False):
+def run_prix(
+    prix_root,
+    device,
+    tmp_dir,
+    modes,
+    bench_args,
+    transport="tcp",
+    online_only=False,
+):
     sys.path.insert(0, prix_root)
     from prix.launcher import MultiProcessLauncher
 
@@ -566,13 +711,30 @@ def run_prix(prix_root, device, tmp_dir, modes, bench_args, transport="tcp", onl
         if key not in modes:
             continue
         cfg_path = _merged_config(prix_root, cfg_name, tmp_dir, "prix")
-        part = _fresh_part(os.path.join(tmp_dir, f"_prix_{transport}{'_online' if online_only else ''}_{key}.json"))
-        args = AttrDict(config_path=cfg_path, out_path=part, device=device, mode=key, transport=transport,
-                        online_only=online_only,
-                        gloo_rendezvous=os.path.join(tmp_dir, f"_prix_gloo_{key}_{os.getpid()}_{time.time_ns()}"),
-                        **bench_args)
+        part = _fresh_part(
+            os.path.join(
+                tmp_dir,
+                f"_prix_{transport}{'_online' if online_only else ''}_{key}.json",
+            )
+        )
+        args = AttrDict(
+            config_path=cfg_path,
+            out_path=part,
+            device=device,
+            mode=key,
+            transport=transport,
+            online_only=online_only,
+            gloo_rendezvous=os.path.join(
+                tmp_dir, f"_prix_gloo_{key}_{os.getpid()}_{time.time_ns()}"
+            ),
+            **bench_args,
+        )
         launcher = MultiProcessLauncher(
-            2, n_eval, _prix_worker, args, cfg_file=cfg_path,
+            2,
+            n_eval,
+            _prix_worker,
+            args,
+            cfg_file=cfg_path,
             # 'gloo' patches the shared-memory communicator's all_reduce (ablation only).
             transport="tcp" if transport == "tcp" else "shm",
         )
@@ -588,14 +750,14 @@ def run_prix(prix_root, device, tmp_dir, modes, bench_args, transport="tcp", onl
 # ============================================================================
 def _install_shaft_into_curl():
     """Register SHAFT (NDSS 2025) Fourier-series activations and ODE softmax on CrypTen/Curl."""
-    import torch
     import curl
+    from curl.common.functions import approximations as approx_mod
     from curl.config import cfg
     from curl.cryptensor import CrypTensor
-    from curl.common.functions import approximations as approx_mod
     from curl.mpc.primitives import ArithmeticSharedTensor
     from curl.mpc.provider.provider import TupleProvider
     from curl.mpc.provider.tfp_provider import TrustedFirstParty
+    import torch
 
     if getattr(approx_mod, "_shaft_installed", False):
         return
@@ -621,12 +783,18 @@ def _install_shaft_into_curl():
 
     TrustedFirstParty.generate_trig_triple = generate_trig_triple
 
-    def _fourier_series(self, terms, period, alpha=None, beta_cos=None, beta_sin=None):
+    def _fourier_series(
+        self, terms, period, alpha=None, beta_cos=None, beta_sin=None
+    ):
         device = self.device
-        beta_sin = beta_sin.view([-1 if i == 0 else 1 for i in range(self.dim() + 1)]).to(device)
+        beta_sin = beta_sin.view(
+            [-1 if i == 0 else 1 for i in range(self.dim() + 1)]
+        ).to(device)
         k = [i * 2 * math.pi / period for i in range(1, terms + 1)]
         provider = curl.mpc.get_default_provider()
-        t, u, v = provider.generate_trig_triple(self.size(), period, terms, device=device)
+        t, u, v = provider.generate_trig_triple(
+            self.size(), period, terms, device=device
+        )
         delta = (self - t).get_plain_text()
         delta_k = torch.stack([i * delta for i in k])
         p, q = torch.sin(delta_k).to(device), torch.cos(delta_k).to(device)
@@ -684,7 +852,9 @@ def _install_shaft_into_curl():
             powers = [self, x2, x34[0], x34[1]]
             poly_pos = pos_c0 + sum(p * c for p, c in zip(powers, pos_coeffs))
             poly_neg = neg_c0 + sum(p * c for p, c in zip(powers, neg_coeffs))
-            both = curl.stack([in_pos, in_neg]) * curl.stack([poly_pos, poly_neg])
+            both = curl.stack([in_pos, in_neg]) * curl.stack(
+                [poly_pos, poly_neg]
+            )
             return both[0] + both[1]
         return orig_exp(self)
 
@@ -697,17 +867,33 @@ def _install_shaft_into_curl():
             abs_x = 2 * relu_x - self
             do_fs = abs_x < width
             beta_sin = torch.tensor(
-                [-0.0818, -0.0809, -0.0424, -0.0176, -0.0079, -0.0043, -0.0026, -0.0017],
+                [
+                    -0.0818,
+                    -0.0809,
+                    -0.0424,
+                    -0.0176,
+                    -0.0079,
+                    -0.0043,
+                    -0.0026,
+                    -0.0017,
+                ],
                 device=self.device,
             )
-            return relu_x + do_fs * _fourier_series(abs_x, terms, period, beta_sin=beta_sin)
+            return relu_x + do_fs * _fourier_series(
+                abs_x, terms, period, beta_sin=beta_sin
+            )
         elif cfg.functions.gelu.method == "poly":
             ltz_all = curl.stack([self, self - 3.0, -self - 3.0])._ltz()
             ltz, do_poly = ltz_all[0], ltz_all[1] + ltz_all[2] - 1
             neg_part = self * ltz
             abs_x = self - 2 * neg_part
             relu_x = self - neg_part
-            poly_x = abs_x.polynomial([-0.55386347, 0.5658561, -0.19719836, 0.02328962]) + 0.00410626
+            poly_x = (
+                abs_x.polynomial(
+                    [-0.55386347, 0.5658561, -0.19719836, 0.02328962]
+                )
+                + 0.00410626
+            )
             return relu_x + do_poly * poly_x
         return orig_gelu(self)
 
@@ -721,19 +907,36 @@ def _install_shaft_into_curl():
             do_fs = abs_x < width
             beta_sin = torch.tensor(
                 [
-                    -0.1299, -0.1220, -0.0743, -0.0394, -0.0216, -0.0118,
-                    -0.0074, -0.0044, -0.0033, -0.0021, -0.0018, -0.0011,
+                    -0.1299,
+                    -0.1220,
+                    -0.0743,
+                    -0.0394,
+                    -0.0216,
+                    -0.0118,
+                    -0.0074,
+                    -0.0044,
+                    -0.0033,
+                    -0.0021,
+                    -0.0018,
+                    -0.0011,
                 ],
                 device=self.device,
             )
-            return relu_x + do_fs * _fourier_series(abs_x, terms, period, beta_sin=beta_sin)
+            return relu_x + do_fs * _fourier_series(
+                abs_x, terms, period, beta_sin=beta_sin
+            )
         elif cfg.functions.silu.method == "poly":
             ltz_all = curl.stack([self, self - 6.0, -self - 6.0])._ltz()
             ltz, do_poly = ltz_all[0], ltz_all[1] + ltz_all[2] - 1
             neg_part = self * ltz
             abs_x = self - 2 * neg_part
             relu_x = self - neg_part
-            poly_x = abs_x.polynomial([-0.47465521, 0.27018027, -0.05269808, 0.00348313]) - 0.00951912
+            poly_x = (
+                abs_x.polynomial(
+                    [-0.47465521, 0.27018027, -0.05269808, 0.00348313]
+                )
+                - 0.00951912
+            )
             return relu_x + do_poly * poly_x
         return orig_silu(self)
 
@@ -743,7 +946,12 @@ def _install_shaft_into_curl():
             ltz, do_poly = ltz_all[0], ltz_all[1] + ltz_all[2] - 1
             sgn = 1 - 2 * ltz
             abs_x = sgn * self
-            poly_x = abs_x.polynomial([1.1950192, -0.49313435, 0.0737858, -0.00147019]) - 0.01758266
+            poly_x = (
+                abs_x.polynomial(
+                    [1.1950192, -0.49313435, 0.0737858, -0.00147019]
+                )
+                - 0.01758266
+            )
             return sgn * (do_poly * (poly_x - 1) + 1)
         return orig_tanh(self)
 
@@ -758,7 +966,12 @@ def _install_shaft_into_curl():
             ltz, do_poly = ltz_all[0], ltz_all[1] + ltz_all[2] - 1
             sgn = 1 - 2 * ltz
             abs_x = sgn * self
-            poly_x = abs_x.polynomial([1.30561301, -0.45803194, -0.01699669, 0.02278162]) - 0.01501806
+            poly_x = (
+                abs_x.polynomial(
+                    [1.30561301, -0.45803194, -0.01699669, 0.02278162]
+                )
+                - 0.01501806
+            )
             return sgn * (do_poly * (poly_x - 1) + 1)
         return orig_erf(self)
 
@@ -774,10 +987,17 @@ def _install_shaft_into_curl():
             lower = float(getattr(cfg.functions.softmax, "ode_lb", -4))
             logits = self.clone()
             if clip:
-                diff = curl.cat([logits - upper, lower - logits]).relu().split(logits.size(0))
+                diff = (
+                    curl.cat([logits - upper, lower - logits])
+                    .relu()
+                    .split(logits.size(0))
+                )
                 logits = logits + diff[1] - diff[0]
             x = logits / iter_num
-            g = logits.new(torch.ones_like(logits.data) / logits.size(dim), device=logits.device)
+            g = logits.new(
+                torch.ones_like(logits.data) / logits.size(dim),
+                device=logits.device,
+            )
             for _ in range(iter_num):
                 g = g + (x - g.mul(x).sum(dim=dim, keepdim=True)) * g
             return g
@@ -797,10 +1017,10 @@ def _install_shaft_into_curl():
 
 
 def _crypten_worker(a):
-    import torch
     import curl
     import curl.communicator as comm
     from curl.config import cfg
+    import torch
 
     _install_shaft_into_curl()
     cfg.load_config(a["config_path"])
@@ -808,18 +1028,27 @@ def _crypten_worker(a):
     cuda = str(device).startswith("cuda")
 
     _run_workload(
-        a, "crypten", curl, comm,
-        to_private=lambda v: curl.cryptensor(torch.from_numpy(v).to(device), device=device),
+        a,
+        "crypten",
+        curl,
+        comm,
+        to_private=lambda v: curl.cryptensor(
+            torch.from_numpy(v).to(device), device=device
+        ),
         sync=(lambda _: torch.cuda.synchronize()) if cuda else None,
         no_grad=curl.no_grad,
     )
 
 
-def run_crypten(crypten_root, device, tmp_dir, modes, bench_args, prix_root=None):
+def run_crypten(
+    crypten_root, device, tmp_dir, modes, bench_args, prix_root=None
+):
     _patch_crypten_repo(crypten_root)
     sys.path.insert(0, crypten_root)
     orig_set_start = mp.set_start_method
-    mp.set_start_method = lambda method, force=True: orig_set_start(method, force=True)
+    mp.set_start_method = lambda method, force=True: orig_set_start(
+        method, force=True
+    )
     from curl.config import cfg
     from examples.multiprocess_launcher import MultiProcessLauncher
 
@@ -827,13 +1056,22 @@ def run_crypten(crypten_root, device, tmp_dir, modes, bench_args, prix_root=None
     for key, _title, cfg_name, n_eval in MODES:
         if key not in modes:
             continue
-        cfg_path = _merged_config(crypten_root, cfg_name, tmp_dir, "crypten", fallback_root=prix_root)
+        cfg_path = _merged_config(
+            crypten_root, cfg_name, tmp_dir, "crypten", fallback_root=prix_root
+        )
         cfg.load_config(cfg_path)
         part = _fresh_part(os.path.join(tmp_dir, f"_crypten_{key}.json"))
         args = AttrDict(
-            config_path=cfg_path, out_path=part, device=device, mode=key, multi_gpu=False, **bench_args
+            config_path=cfg_path,
+            out_path=part,
+            device=device,
+            mode=key,
+            multi_gpu=False,
+            **bench_args,
         )
-        launcher = MultiProcessLauncher(2, n_eval, _crypten_worker, args, cfg_file=cfg_path)
+        launcher = MultiProcessLauncher(
+            2, n_eval, _crypten_worker, args, cfg_file=cfg_path
+        )
         launcher.start()
         launcher.join()
         launcher.terminate()
@@ -859,7 +1097,9 @@ def print_report(data):
     print("|---|" + "---:|" * (len(hdr) - 1))
     labels = []
     for key in MODE_KEYS:
-        for k in list(p_all.get(key, {}).get("llm", {})) + list(c_all.get(key, {}).get("llm", {})):
+        for k in list(p_all.get(key, {}).get("llm", {})) + list(
+            c_all.get(key, {}).get("llm", {})
+        ):
             if k not in labels:
                 labels.append(k)
     for k in labels:
@@ -872,60 +1112,96 @@ def print_report(data):
         print("| " + " | ".join(row) + " |")
 
     for key, title, _, _ in MODES:
-        for section, sec_title in [("llm", "Private LLM inference"), ("micro", "MPC primitives & nonlinearities")]:
+        for section, sec_title in [
+            ("llm", "Private LLM inference"),
+            ("micro", "MPC primitives & nonlinearities"),
+        ]:
             c_sec = c_all.get(key, {}).get(section, {})
             p_sec = p_all.get(key, {}).get(section, {})
             if not c_sec and not p_sec:
                 continue
             print(f"\n### {sec_title}: {title} (ms)")
-            print("| Benchmark | CrypTen (PyTorch, ms) | PriX (JAX, ms) | Speedup (CrypTen / PriX) |")
+            print(
+                "| Benchmark | CrypTen (PyTorch, ms) | PriX (JAX, ms) | Speedup (CrypTen / PriX) |"
+            )
             print("|---|---:|---:|---:|")
             for k in dict.fromkeys(list(p_sec) + list(c_sec)):
                 c_val, p_val = c_sec.get(k), p_sec.get(k)
-                speedup = f"**{c_val / p_val:.2f}x**" if c_val and p_val else "n/a"
+                speedup = (
+                    f"**{c_val / p_val:.2f}x**" if c_val and p_val else "n/a"
+                )
                 print(f"| {k} | {_fmt(c_val)} | {_fmt(p_val)} | {speedup} |")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Benchmark PriX (JAX) vs CrypTen (PyTorch)")
+    parser = argparse.ArgumentParser(
+        description="Benchmark PriX (JAX) vs CrypTen (PyTorch)"
+    )
     parser.add_argument(
-        "--framework", choices=["all", "rotate", "prix", "crypten", "curl", "report"], default="all",
+        "--framework",
+        choices=["all", "rotate", "prix", "crypten", "curl", "report"],
+        default="all",
         help="'curl' is accepted as an alias for 'crypten'",
     )
-    parser.add_argument("--device", default="cpu", help="Device to run on: 'cpu' or 'cuda'")
-    parser.add_argument("--modes", default=",".join(MODE_KEYS), help=f"Comma-separated subset of {MODE_KEYS}")
-    parser.add_argument("--prix-root", default=os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
     parser.add_argument(
-        "--crypten-root", "--curl-root", dest="crypten_root", default="curl",
+        "--device", default="cpu", help="Device to run on: 'cpu' or 'cuda'"
+    )
+    parser.add_argument(
+        "--modes",
+        default=",".join(MODE_KEYS),
+        help=f"Comma-separated subset of {MODE_KEYS}",
+    )
+    parser.add_argument(
+        "--prix-root",
+        default=os.path.abspath(os.path.join(os.path.dirname(__file__), "..")),
+    )
+    parser.add_argument(
+        "--crypten-root",
+        "--curl-root",
+        dest="crypten_root",
+        default="curl",
         help="Path to a jimouris/curl checkout (CrypTen-based PyTorch baseline)",
     )
     parser.add_argument("--warmup", type=int, default=2)
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--llm-warmup", type=int, default=1)
     parser.add_argument("--llm-repeats", type=int, default=3)
-    parser.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "prix_vs_crypten_bench.json"))
     parser.add_argument(
-        "--comm-stats", action="store_true",
+        "--out",
+        default=os.path.join(
+            tempfile.gettempdir(), "prix_vs_crypten_bench.json"
+        ),
+    )
+    parser.add_argument(
+        "--comm-stats",
+        action="store_true",
         help="Also record per-run communication time, rounds and bytes (communicator verbose mode)",
     )
     parser.add_argument(
-        "--prix-transport", choices=["tcp", "shm", "gloo"], default="tcp",
+        "--prix-transport",
+        choices=["tcp", "shm", "gloo"],
+        default="tcp",
         help="PriX transport: 'tcp' (default; PriX's peer-to-peer TCP transport, results under "
-             "'prix'), 'shm' (shared memory; 'prix_shm'), or 'gloo' (ablation: PriX's 2-party "
-             "all_reduce over torch.distributed/gloo like CrypTen; 'prix_gloo')",
+        "'prix'), 'shm' (shared memory; 'prix_shm'), or 'gloo' (ablation: PriX's 2-party "
+        "all_reduce over torch.distributed/gloo like CrypTen; 'prix_gloo')",
     )
     parser.add_argument(
-        "--prix-online-only", action="store_true",
+        "--prix-online-only",
+        action="store_true",
         help="Time PriX's online phase only (record the correlated randomness untimed, time its "
-             "replay); results under 'prix_online'. With --framework all/rotate: add this run "
-             "to the session",
+        "replay); results under 'prix_online'. With --framework all/rotate: add this run "
+        "to the session",
     )
     parser.add_argument(
-        "--overwrite", action="store_true",
+        "--overwrite",
+        action="store_true",
         help="Start with a fresh output JSON instead of merging into an existing --out file",
     )
     args = parser.parse_args()
-    if str(args.device).startswith("cuda") and args.framework in ("all", "prix"):
+    if str(args.device).startswith("cuda") and args.framework in (
+        "all",
+        "prix",
+    ):
         import jax
 
         if jax.default_backend() != "gpu":
@@ -939,7 +1215,9 @@ if __name__ == "__main__":
     modes = [m.strip() for m in args.modes.split(",") if m.strip()]
     unknown = set(modes) - set(MODE_KEYS)
     if unknown:
-        parser.error(f"unknown modes {sorted(unknown)}; choose from {MODE_KEYS}")
+        parser.error(
+            f"unknown modes {sorted(unknown)}; choose from {MODE_KEYS}"
+        )
 
     if args.framework == "rotate":
         # Controlled session: for each mode, run PriX and CrypTen (and PriX online-only) back to
@@ -948,61 +1226,114 @@ if __name__ == "__main__":
         if args.overwrite and os.path.exists(args.out):
             os.remove(args.out)
         cmd_base = [
-            sys.executable, os.path.abspath(__file__),
-            "--device", args.device,
-            "--prix-root", args.prix_root, "--crypten-root", args.crypten_root,
-            "--warmup", str(args.warmup), "--repeats", str(args.repeats),
-            "--llm-warmup", str(args.llm_warmup), "--llm-repeats", str(args.llm_repeats),
-            "--out", args.out,
+            sys.executable,
+            os.path.abspath(__file__),
+            "--device",
+            args.device,
+            "--prix-root",
+            args.prix_root,
+            "--crypten-root",
+            args.crypten_root,
+            "--warmup",
+            str(args.warmup),
+            "--repeats",
+            str(args.repeats),
+            "--llm-warmup",
+            str(args.llm_warmup),
+            "--llm-repeats",
+            str(args.llm_repeats),
+            "--out",
+            args.out,
         ] + (["--comm-stats"] if args.comm_stats else [])
         runs = [["--framework", "prix"], ["--framework", "crypten"]]
         if args.prix_online_only:
             runs.append(["--framework", "prix", "--prix-online-only"])
         order_log = []
         for i, m in enumerate(modes):
-            order = runs[i % len(runs):] + runs[:i % len(runs)]
+            order = runs[i % len(runs) :] + runs[: i % len(runs)]
             for r in order:
                 load = os.getloadavg()[0] if hasattr(os, "getloadavg") else None
-                order_log.append({"mode": m, "run": " ".join(r[1:]), "loadavg_1m": load})
-                print(f"[rotate] {m}: {' '.join(r[1:])} (load {load})", flush=True)
+                order_log.append(
+                    {"mode": m, "run": " ".join(r[1:]), "loadavg_1m": load}
+                )
+                print(
+                    f"[rotate] {m}: {' '.join(r[1:])} (load {load})", flush=True
+                )
                 subprocess.run(cmd_base + ["--modes", m] + r, check=True)
         with open(args.out) as f:
             data = json.load(f)
         data.setdefault("metadata", {})["session_order"] = order_log
-        data["metadata"]["session_note"] = "rotated per mode: " + " / ".join(" ".join(r[1:]) for r in runs) + ", order shifted by one per mode"
+        data["metadata"]["session_note"] = (
+            "rotated per mode: "
+            + " / ".join(" ".join(r[1:]) for r in runs)
+            + ", order shifted by one per mode"
+        )
         with open(args.out, "w") as f:
             json.dump(data, f, indent=2)
-        subprocess.run(cmd_base[:2] + ["--framework", "report", "--out", args.out], check=True)
+        subprocess.run(
+            cmd_base[:2] + ["--framework", "report", "--out", args.out],
+            check=True,
+        )
         sys.exit(0)
 
     if args.framework == "all":
         if args.overwrite and os.path.exists(args.out):
             os.remove(args.out)
         cmd_base = [
-            sys.executable, os.path.abspath(__file__),
-            "--device", args.device, "--modes", ",".join(modes),
-            "--prix-root", args.prix_root, "--crypten-root", args.crypten_root,
-            "--warmup", str(args.warmup), "--repeats", str(args.repeats),
-            "--llm-warmup", str(args.llm_warmup), "--llm-repeats", str(args.llm_repeats),
-            "--out", args.out,
+            sys.executable,
+            os.path.abspath(__file__),
+            "--device",
+            args.device,
+            "--modes",
+            ",".join(modes),
+            "--prix-root",
+            args.prix_root,
+            "--crypten-root",
+            args.crypten_root,
+            "--warmup",
+            str(args.warmup),
+            "--repeats",
+            str(args.repeats),
+            "--llm-warmup",
+            str(args.llm_warmup),
+            "--llm-repeats",
+            str(args.llm_repeats),
+            "--out",
+            args.out,
         ]
         if args.comm_stats:
             cmd_base.append("--comm-stats")
-        subprocess.run(cmd_base + ["--framework", "prix", "--prix-transport", args.prix_transport], check=True)
+        subprocess.run(
+            cmd_base
+            + ["--framework", "prix", "--prix-transport", args.prix_transport],
+            check=True,
+        )
         subprocess.run(cmd_base + ["--framework", "crypten"], check=True)
         if args.prix_online_only:
-            subprocess.run(cmd_base + ["--framework", "prix", "--prix-transport", args.prix_transport,
-                                       "--prix-online-only"], check=True)
+            subprocess.run(
+                cmd_base
+                + [
+                    "--framework",
+                    "prix",
+                    "--prix-transport",
+                    args.prix_transport,
+                    "--prix-online-only",
+                ],
+                check=True,
+            )
         subprocess.run(cmd_base + ["--framework", "report"], check=True)
         sys.exit(0)
 
     tmp_dir = os.path.dirname(os.path.abspath(args.out))
     data = {}
     if os.path.exists(args.out) and not args.overwrite:
-        with open(args.out, "r") as f:
+        with open(args.out) as f:
             data = json.load(f)
     bench_args = dict(
-        warmup=args.warmup, repeats=args.repeats, llm_warmup=args.llm_warmup, llm_repeats=args.llm_repeats,
+        warmup=args.warmup,
+        repeats=args.repeats,
+        llm_warmup=args.llm_warmup,
+        llm_repeats=args.llm_repeats,
         comm_stats=args.comm_stats,
     )
 
@@ -1011,7 +1342,11 @@ if __name__ == "__main__":
         old_meta = data.get("metadata")
         if isinstance(old_meta, dict):
             for k in ("device", "cpu_model", "gpu_model"):
-                if old_meta.get(k) and new_meta.get(k) and old_meta.get(k) != new_meta.get(k):
+                if (
+                    old_meta.get(k)
+                    and new_meta.get(k)
+                    and old_meta.get(k) != new_meta.get(k)
+                ):
                     raise RuntimeError(
                         f"Refusing to merge benchmark results with mismatched {k} "
                         f"({old_meta.get(k)!r} vs {new_meta.get(k)!r}) into {args.out}; "
@@ -1019,11 +1354,23 @@ if __name__ == "__main__":
                     )
         data["metadata"] = new_meta
         if args.framework == "prix":
-            res = run_prix(args.prix_root, args.device, tmp_dir, modes, bench_args, transport=args.prix_transport,
-                           online_only=args.prix_online_only)
+            res = run_prix(
+                args.prix_root,
+                args.device,
+                tmp_dir,
+                modes,
+                bench_args,
+                transport=args.prix_transport,
+                online_only=args.prix_online_only,
+            )
         else:
             res = run_crypten(
-                args.crypten_root, args.device, tmp_dir, modes, bench_args, prix_root=args.prix_root
+                args.crypten_root,
+                args.device,
+                tmp_dir,
+                modes,
+                bench_args,
+                prix_root=args.prix_root,
             )
         key = args.framework
         if args.framework == "prix" and args.prix_transport != "tcp":

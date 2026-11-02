@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Per-party time breakdown of an MPC computation.
+"""Per-party time breakdown of an MPC computation.
 
 Inside a party function (e.g. one passed to `prix.run`):
 
@@ -51,7 +50,9 @@ class PartyProfile:
     preproc_ms: float
     rounds: int
     mbytes: float
-    preproc_mbytes: float = 0.0  # correlated randomness held for the online phase (offline_online)
+    preproc_mbytes: float = (
+        0.0  # correlated randomness held for the online phase (offline_online)
+    )
 
     @property
     def local_ms(self):
@@ -62,7 +63,11 @@ class PartyProfile:
             f"party {self.rank} ({self.backend}): total {self.total_ms:9.1f} ms | "
             f"comm wait {self.comm_ms:9.1f} | randomness {self.preproc_ms:8.1f} | "
             f"local compute {self.local_ms:9.1f} | {self.rounds:5d} rounds {self.mbytes:9.2f} MB sent"
-            + (f" | {self.preproc_mbytes:9.2f} MB preprocessing held" if self.preproc_mbytes else "")
+            + (
+                f" | {self.preproc_mbytes:9.2f} MB preprocessing held"
+                if self.preproc_mbytes
+                else ""
+            )
         )
 
 
@@ -77,16 +82,33 @@ class _Profile:
 
         r = self.result
         mine = np.array(
-            [r.total_ms, r.comm_ms, r.preproc_ms, r.rounds, r.mbytes, _BACKENDS.index(r.backend),
-             r.preproc_mbytes],
+            [
+                r.total_ms,
+                r.comm_ms,
+                r.preproc_ms,
+                r.rounds,
+                r.mbytes,
+                _BACKENDS.index(r.backend),
+                r.preproc_mbytes,
+            ],
             dtype=np.float64,
         )
         out = []
         for src in range(comm.get().get_world_size()):
-            v = np.asarray(prix.array(mine, src=src).reconstruct(), dtype=np.float64)
+            v = np.asarray(
+                prix.array(mine, src=src).reconstruct(), dtype=np.float64
+            )
             out.append(
-                PartyProfile(src, _BACKENDS[int(round(v[5]))], float(v[0]), float(v[1]), float(v[2]),
-                             int(round(v[3])), float(v[4]), float(v[6]))
+                PartyProfile(
+                    src,
+                    _BACKENDS[int(round(v[5]))],
+                    float(v[0]),
+                    float(v[1]),
+                    float(v[2]),
+                    int(round(v[3])),
+                    float(v[4]),
+                    float(v[6]),
+                )
             )
         return out
 
@@ -109,7 +131,9 @@ class _Timer:
                 _block_until_ready(out)
             return out
         finally:
-            self.preproc += (time.perf_counter() - t0) - (self.c.comm_time - comm0)
+            self.preproc += (time.perf_counter() - t0) - (
+                self.c.comm_time - comm0
+            )
 
 
 @contextlib.contextmanager
@@ -123,7 +147,10 @@ def profile(sync=True):
     timer = _Timer(c, bool(sync))
     # Outermost interceptor: times record-time generation and replay-time serving alike.
     prov.push_interceptor(timer, outermost=True)
-    old_verbose, old_sync = Communicator.is_verbose(), Communicator.sync_before_timing
+    old_verbose, old_sync = (
+        Communicator.is_verbose(),
+        Communicator.sync_before_timing,
+    )
     Communicator.set_verbosity(True)
     Communicator.sync_before_timing = bool(sync)
     if not hasattr(c, "comm_wire_bytes"):
@@ -151,8 +178,7 @@ def profile(sync=True):
 
 
 def offline_online(step, sync=True):
-    """
-    Collective: records `step`'s correlated randomness (offline), then replays it (online).
+    """Collective: records `step`'s correlated randomness (offline), then replays it (online).
 
     Returns {"offline": [PartyProfile...], "online": [PartyProfile...], "nbytes": [bytes held
     per party], "result": the online run's return value}. The offline profile is the record

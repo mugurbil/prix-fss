@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Ring-width probe (study instrumentation, off by default).
+"""Ring-width probe (study instrumentation, off by default).
 
 PriX computes over Z_{2^64}. To decide whether a smaller ring Z_{2^k} (e.g. k = 32) would be
 correct for a workload, it suffices to know the magnitude of every value at the points where a
@@ -58,7 +57,9 @@ def parse_ring_bits(spec):
     """'32,64' -> (32, 64): sorted, de-duplicated candidate ring widths in [2, 64]."""
     if spec is None or str(spec).strip() == "":
         spec = "32"
-    bits = sorted({int(b) for b in str(spec).replace(" ", "").split(",") if b != ""})
+    bits = sorted(
+        {int(b) for b in str(spec).replace(" ", "").split(",") if b != ""}
+    )
     for b in bits:
         if not 2 <= b <= 64:
             raise ValueError(f"PRIX_RING_BITS: ring width {b} outside [2, 64]")
@@ -66,7 +67,9 @@ def parse_ring_bits(spec):
 
 
 ENABLED = os.environ.get("PRIX_RING_PROBE", "0") == "1"
-RING_BITS = parse_ring_bits(os.environ.get("PRIX_RING_BITS", "32"))  # candidate ring widths to evaluate
+RING_BITS = parse_ring_bits(
+    os.environ.get("PRIX_RING_BITS", "32")
+)  # candidate ring widths to evaluate
 ACTUAL_RING_BITS = 64
 TRUNC_TOL = 2.0  # |y - x/d| >= TRUNC_TOL counts as a truncation failure (see module docstring)
 EGK_L = 62  # the l of every TruncPr call in prix/ (array.py, approximations.py, pipeline.py)
@@ -74,7 +77,11 @@ SIGMA_ARS_L = 63  # SIGMA ARS gap 2^62: x + 2^62 in [0, 2^63)  <=>  the EGK cond
 
 _STATS = {}
 _TRUNC = {}
-_SEQ = {"calls": 0, "max_abs_x_before": 0.0, "first": None}  # call order across tags (cascade attribution)
+_SEQ = {
+    "calls": 0,
+    "max_abs_x_before": 0.0,
+    "first": None,
+}  # call order across tags (cascade attribution)
 
 
 TAG_SUFFIX = ""  # appended to the truncation-outcome tags of the built-in hooks (stress buckets)
@@ -94,7 +101,11 @@ def enable(on=True, ring_bits=None):
     global ENABLED, RING_BITS
     ENABLED = bool(on)
     if ring_bits is not None:
-        RING_BITS = parse_ring_bits(ring_bits if isinstance(ring_bits, str) else ",".join(map(str, ring_bits)))
+        RING_BITS = parse_ring_bits(
+            ring_bits
+            if isinstance(ring_bits, str)
+            else ",".join(map(str, ring_bits))
+        )
 
 
 def reset():
@@ -111,8 +122,11 @@ def stats():
     """Per-site summary: element count, max |x| (log2), and per-k violation counts."""
     out = {}
     for tag, s in _STATS.items():
-        d = {"n": int(s["n"]), "calls": int(s["calls"]),
-             "max_abs_log2": (math.log2(s["max"]) if s["max"] > 0 else None)}
+        d = {
+            "n": int(s["n"]),
+            "calls": int(s["calls"]),
+            "max_abs_log2": (math.log2(s["max"]) if s["max"] > 0 else None),
+        }
         for k in s["ring_bits"]:
             d[f"viol_k{k}"] = int(s[f"viol_k{k}"])
             if tag == "trunc_local":
@@ -145,10 +159,15 @@ def _open(*shares):
     c = comm.get()
     flat = [np.asarray(s, dtype=np.int64).ravel() for s in shares]
     shapes = [np.shape(s) for s in shares]
-    v = np.asarray(c.all_reduce(np.concatenate(flat) if len(flat) > 1 else flat[0], op="sum"), dtype=np.int64)
+    v = np.asarray(
+        c.all_reduce(
+            np.concatenate(flat) if len(flat) > 1 else flat[0], op="sum"
+        ),
+        dtype=np.int64,
+    )
     out, o = [], 0
     for f, shp in zip(flat, shapes):
-        out.append(v[o:o + f.size].reshape(shp))
+        out.append(v[o : o + f.size].reshape(shp))
         o += f.size
     return c.get_rank(), out
 
@@ -162,10 +181,19 @@ def record(tag, share):
     if rank != 0 or v.size == 0:
         return
     a = np.abs(v.astype(np.float64))
-    s = _STATS.setdefault(tag, {"n": 0, "calls": 0, "max": 0.0, "hist": {}, "ring_bits": RING_BITS,
-                                **{f"viol_k{k}": 0 for k in RING_BITS},
-                                **{f"efail_k{k}": 0.0 for k in RING_BITS},
-                                **{f"efail_exact_k{k}": 0.0 for k in RING_BITS}})
+    s = _STATS.setdefault(
+        tag,
+        {
+            "n": 0,
+            "calls": 0,
+            "max": 0.0,
+            "hist": {},
+            "ring_bits": RING_BITS,
+            **{f"viol_k{k}": 0 for k in RING_BITS},
+            **{f"efail_k{k}": 0.0 for k in RING_BITS},
+            **{f"efail_exact_k{k}": 0.0 for k in RING_BITS},
+        },
+    )
     s["n"] += a.size
     s["calls"] += 1
     s["max"] = max(s["max"], float(a.max()))
@@ -173,8 +201,11 @@ def record(tag, share):
         s[f"viol_k{k}"] += int(np.count_nonzero(a >= _threshold(tag, k)))
         if tag == "trunc_local":
             s[f"efail_k{k}"] += float(np.minimum(1.0, a / 2.0 ** (k - 1)).sum())
-            s[f"efail_exact_k{k}"] += float(np.minimum(1.0, a / 2.0 ** k).sum())
-    b, cnt = np.unique(np.floor(np.log2(np.maximum(a, 1.0))).astype(np.int64), return_counts=True)
+            s[f"efail_exact_k{k}"] += float(np.minimum(1.0, a / 2.0**k).sum())
+    b, cnt = np.unique(
+        np.floor(np.log2(np.maximum(a, 1.0))).astype(np.int64),
+        return_counts=True,
+    )
     for bi, ci in zip(b.tolist(), cnt.tolist()):
         s["hist"][bi] = s["hist"].get(bi, 0) + ci
 
@@ -195,8 +226,7 @@ def _bitlen(a):
 
 
 def egk_fail_prob(abs_x, l):
-    """
-    Per-element failure probability of [EGK+20] TruncPr (as in prix.array._egk_pre/post_reveal)
+    """Per-element failure probability of [EGK+20] TruncPr (as in prix.array._egk_pre/post_reveal)
     outside its range: clip((|x| - 2^(l-1)) / 2^l, 0, 1).
 
     The opened value is c' = (x + 2^(l-1) + 2^l b + r'') mod 2^(l+1) with r'' uniform in
@@ -206,11 +236,15 @@ def egk_fail_prob(abs_x, l):
     2^62 gap empirically follows the same law with l = 63 (validated by the stress mode of
     benchmarks/trunc_failure_study.py).
     """
-    return np.clip((np.asarray(abs_x, dtype=np.float64) - 2.0 ** (l - 1)) / 2.0 ** l, 0.0, 1.0)
+    return np.clip(
+        (np.asarray(abs_x, dtype=np.float64) - 2.0 ** (l - 1)) / 2.0**l,
+        0.0,
+        1.0,
+    )
 
 
 def _range_viol(x, l):
-    """x outside [-2^(l-1), 2^(l-1)) (exact int64 comparison)."""
+    """X outside [-2^(l-1), 2^(l-1)) (exact int64 comparison)."""
     if l - 1 >= 63:
         return np.zeros(np.shape(x), dtype=bool)
     if l - 1 < 0:
@@ -219,9 +253,10 @@ def _range_viol(x, l):
     return (x < -b) | (x >= b)
 
 
-def trunc_outcome_core(tag, x, y, divisor, l=None, tol=TRUNC_TOL, ring_bits=None):
-    """
-    Pure-numpy core of :func:`record_trunc_outcome` on RECONSTRUCTED values.
+def trunc_outcome_core(
+    tag, x, y, divisor, l=None, tol=TRUNC_TOL, ring_bits=None
+):
+    """Pure-numpy core of :func:`record_trunc_outcome` on RECONSTRUCTED values.
 
     x: int64 truncation input; y: int64 output; divisor: positive int or int array broadcastable
     to x (2^m for a shift by m). Returns the per-call increments (see `_merge_trunc`).
@@ -242,31 +277,54 @@ def trunc_outcome_core(tag, x, y, divisor, l=None, tol=TRUNC_TOL, ring_bits=None
     with np.errstate(over="ignore"):
         rem = x - q * d
         diff = y - q
-    err = diff.astype(np.float64) - rem.astype(np.float64) / d.astype(np.float64)
+    err = diff.astype(np.float64) - rem.astype(np.float64) / d.astype(
+        np.float64
+    )
     aerr = np.abs(err)
     fail = aerr >= tol
     a = np.abs(x.astype(np.float64))
-    inc = {"kind": kind, "n": int(x.size), "calls": 1, "failures": int(np.count_nonzero(fail)),
-           "max_abs_err": float(aerr.max()) if x.size else 0.0,
-           "max_abs_err_ok": float(aerr[~fail].max()) if np.any(~fail) else 0.0,
-           "max_abs_x": float(a.max()) if x.size else 0.0, "l": l, "tol": float(tol)}
+    inc = {
+        "kind": kind,
+        "n": int(x.size),
+        "calls": 1,
+        "failures": int(np.count_nonzero(fail)),
+        "max_abs_err": float(aerr.max()) if x.size else 0.0,
+        "max_abs_err_ok": float(aerr[~fail].max()) if np.any(~fail) else 0.0,
+        "max_abs_x": float(a.max()) if x.size else 0.0,
+        "l": l,
+        "tol": float(tol),
+    }
     if kind == "local":
         live = d > 1  # d = 1 is exact (wrap-around cancels mod 2^64)
-        p = np.where(live, np.minimum(1.0, a / 2.0 ** ACTUAL_RING_BITS), 0.0)
+        p = np.where(live, np.minimum(1.0, a / 2.0**ACTUAL_RING_BITS), 0.0)
         inc["pred_fail"] = float(p.sum())
         inc["pred_var"] = float((p * (1.0 - p)).sum())
-        inc["pred_fail_bound"] = float(np.where(live, np.minimum(1.0, a / 2.0 ** (ACTUAL_RING_BITS - 1)), 0.0).sum())
+        inc["pred_fail_bound"] = float(
+            np.where(
+                live, np.minimum(1.0, a / 2.0 ** (ACTUAL_RING_BITS - 1)), 0.0
+            ).sum()
+        )
         bl = _bitlen(a)
-        inc["pred_fail_paper"] = float(np.where(live, np.minimum(1.0, 2.0 ** (bl + 1 - ACTUAL_RING_BITS)), 0.0).sum())
+        inc["pred_fail_paper"] = float(
+            np.where(
+                live, np.minimum(1.0, 2.0 ** (bl + 1 - ACTUAL_RING_BITS)), 0.0
+            ).sum()
+        )
         for k in ring_bits:
-            inc[f"pred_fail_exact_k{k}"] = float(np.where(live, np.minimum(1.0, a / 2.0 ** k), 0.0).sum())
-            inc[f"pred_fail_bound_k{k}"] = float(np.where(live, np.minimum(1.0, a / 2.0 ** (k - 1)), 0.0).sum())
+            inc[f"pred_fail_exact_k{k}"] = float(
+                np.where(live, np.minimum(1.0, a / 2.0**k), 0.0).sum()
+            )
+            inc[f"pred_fail_bound_k{k}"] = float(
+                np.where(live, np.minimum(1.0, a / 2.0 ** (k - 1)), 0.0).sum()
+            )
     else:
         viol = _range_viol(x, l)
         p = egk_fail_prob(a, l)
         inc["pred_fail"] = float(p.sum())
         inc["pred_var"] = float((p * (1.0 - p)).sum())
-        inc["pred_fail_bound"] = float(np.count_nonzero(viol))  # every range violation fails
+        inc["pred_fail_bound"] = float(
+            np.count_nonzero(viol)
+        )  # every range violation fails
         inc["range_viol"] = int(np.count_nonzero(viol))
         for k in ring_bits:
             lk = l - (ACTUAL_RING_BITS - k)
@@ -275,12 +333,24 @@ def trunc_outcome_core(tag, x, y, divisor, l=None, tol=TRUNC_TOL, ring_bits=None
         inc["fail_in_range"] = int(np.count_nonzero(fail & ~viol))  # must be 0
         inc["fail_out_of_range"] = int(np.count_nonzero(fail & viol))
     if np.any(fail):
-        b, cnt = np.unique(_bitlen(a[fail]).astype(np.int64), return_counts=True)
-        inc["fail_bitlen_hist"] = {int(bi): int(ci) for bi, ci in zip(b.tolist(), cnt.tolist())}
+        b, cnt = np.unique(
+            _bitlen(a[fail]).astype(np.int64), return_counts=True
+        )
+        inc["fail_bitlen_hist"] = {
+            int(bi): int(ci) for bi, ci in zip(b.tolist(), cnt.tolist())
+        }
     return inc
 
 
-_SUM_KEYS_SKIP = ("kind", "l", "tol", "max_abs_err", "max_abs_err_ok", "max_abs_x", "fail_bitlen_hist")
+_SUM_KEYS_SKIP = (
+    "kind",
+    "l",
+    "tol",
+    "max_abs_err",
+    "max_abs_err_ok",
+    "max_abs_x",
+    "fail_bitlen_hist",
+)
 
 
 def _merge_trunc(acc, inc):
@@ -309,30 +379,47 @@ def record_trunc_outcome_values(tag, x, y, divisor, l=None, tol=TRUNC_TOL):
     _SEQ["calls"] += 1
     if _SEQ["first"] is None:
         if inc["failures"]:
-            _SEQ["first"] = {"call": _SEQ["calls"], "tag": tag, "failures": inc["failures"], "n": inc["n"],
-                             "pred_fail": inc["pred_fail"], "max_abs_x": inc["max_abs_x"],
-                             "max_abs_x_log2": math.log2(inc["max_abs_x"]) if inc["max_abs_x"] > 0 else None,
-                             "max_abs_x_before": _SEQ["max_abs_x_before"],
-                             "fail_bitlen_hist": {str(b): c for b, c in sorted(inc.get("fail_bitlen_hist", {}).items())}}
+            _SEQ["first"] = {
+                "call": _SEQ["calls"],
+                "tag": tag,
+                "failures": inc["failures"],
+                "n": inc["n"],
+                "pred_fail": inc["pred_fail"],
+                "max_abs_x": inc["max_abs_x"],
+                "max_abs_x_log2": math.log2(inc["max_abs_x"])
+                if inc["max_abs_x"] > 0
+                else None,
+                "max_abs_x_before": _SEQ["max_abs_x_before"],
+                "fail_bitlen_hist": {
+                    str(b): c
+                    for b, c in sorted(inc.get("fail_bitlen_hist", {}).items())
+                },
+            }
         else:
-            _SEQ["max_abs_x_before"] = max(_SEQ["max_abs_x_before"], inc["max_abs_x"])
+            _SEQ["max_abs_x_before"] = max(
+                _SEQ["max_abs_x_before"], inc["max_abs_x"]
+            )
     _merge_trunc(_TRUNC.setdefault(tag, {}), inc)
 
 
 def trunc_first_failure():
-    """
-    The first truncation call (in execution order, across all tags) that had a failure, or None.
+    """The first truncation call (in execution order, across all tags) that had a failure, or None.
 
     Once one truncation fails, its garbage output (|x| ~ 2^(64-m)) feeds later truncations, which
     then fail with probability ~1/2 each; per-site counts after that point measure the cascade, not
     independent wrap-arounds. Includes the total number of calls and the largest |x| seen before.
     """
-    return None if _SEQ["first"] is None else {**_SEQ["first"], "total_calls": _SEQ["calls"]}
+    return (
+        None
+        if _SEQ["first"] is None
+        else {**_SEQ["first"], "total_calls": _SEQ["calls"]}
+    )
 
 
-def record_trunc_outcome(tag, x_share, y_share, divisor_or_bits, l=None, bits=False, tol=TRUNC_TOL):
-    """
-    Empirical truncation-failure detector; call right after a truncation y = trunc(x).
+def record_trunc_outcome(
+    tag, x_share, y_share, divisor_or_bits, l=None, bits=False, tol=TRUNC_TOL
+):
+    """Empirical truncation-failure detector; call right after a truncation y = trunc(x).
 
     x_share/y_share: this party's int64 shares of the input/output; divisor_or_bits: the integer
     divisor (int or int array) or, with bits=True, the shift m (divisor 2^m); l: the TruncPr
@@ -355,7 +442,10 @@ def trunc_outcomes():
     out = {}
     for tag, s in _TRUNC.items():
         d = dict(s)
-        d["fail_bitlen_hist"] = {str(b): int(c) for b, c in sorted(s.get("fail_bitlen_hist", {}).items())}
+        d["fail_bitlen_hist"] = {
+            str(b): int(c)
+            for b, c in sorted(s.get("fail_bitlen_hist", {}).items())
+        }
         d["observed_rate"] = (d["failures"] / d["n"]) if d.get("n") else None
         d["predicted_rate"] = (d["pred_fail"] / d["n"]) if d.get("n") else None
         out[tag] = d

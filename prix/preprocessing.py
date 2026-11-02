@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Offline / online split of an MPC computation by record & replay of correlated randomness.
+"""Offline / online split of an MPC computation by record & replay of correlated randomness.
 
 Inside a party function (e.g. one passed to `prix.run`):
 
@@ -62,7 +61,13 @@ import numpy as np
 
 from prix import provider as _prov
 
-__all__ = ["Preprocessing", "PreprocessingMismatch", "record", "replay", "active"]
+__all__ = [
+    "Preprocessing",
+    "PreprocessingMismatch",
+    "record",
+    "replay",
+    "active",
+]
 
 
 class PreprocessingMismatch(RuntimeError):
@@ -79,7 +84,9 @@ class Preprocessing:
         self.offline_ms = 0.0
         self.n_requests = 0
         self.replayed = False
-        self.meta = None  # bundles from prix.dealer: rank, world size, config hash, ...
+        self.meta = (
+            None  # bundles from prix.dealer: rank, world size, config hash, ...
+        )
 
     def __len__(self):
         return len(self.items)
@@ -106,7 +113,13 @@ def _norm(v):
     from prix.array import Array
 
     if isinstance(v, Array):
-        return ("Array", tuple(v.share.shape), str(v.share.dtype), str(v.ptype.value), int(v.precision))
+        return (
+            "Array",
+            tuple(v.share.shape),
+            str(v.share.dtype),
+            str(v.ptype.value),
+            int(v.precision),
+        )
     if hasattr(v, "shape") and hasattr(v, "dtype"):
         return ("array", tuple(v.shape), str(v.dtype))
     if isinstance(v, (list, tuple)):
@@ -252,7 +265,9 @@ def _fused_replay(name, args, kwargs, payload):
 # ------------------------------------------------------------------------------------------
 
 
-_STATE = threading.local()  # per party (parties may be threads, see `prix.init_thread`)
+_STATE = (
+    threading.local()
+)  # per party (parties may be threads, see `prix.init_thread`)
 
 
 def active():
@@ -261,7 +276,9 @@ def active():
 
 
 def _check_no_tuple_cache(provider):
-    if object.__getattribute__(provider, "tracing") or len(object.__getattribute__(provider, "tuple_cache")):
+    if object.__getattribute__(provider, "tracing") or len(
+        object.__getattribute__(provider, "tuple_cache")
+    ):
         raise RuntimeError(
             "prix.preprocessing cannot be combined with the tuple cache (trace / fill_cache / load_cache)"
         )
@@ -276,7 +293,9 @@ class _Recorder:
         _check_no_tuple_cache(provider)
         sig = _signature(name, args, kwargs)
         out = call(*args, **kwargs)  # consumed by the live record run
-        if not self.store:  # trace only (prix.dealer.trace): signatures, no material
+        if (
+            not self.store
+        ):  # trace only (prix.dealer.trace): signatures, no material
             self.pre.items.append((sig, None, ("plain", None)))
             self.pre.n_requests += 1
             return out
@@ -319,7 +338,9 @@ class _Replayer:
                 f"{_describe(rec_sig)} at this position"
             )
         w = kwargs.get("_w_plain")
-        if rec_fp == "masked":  # dealer bundle: the masked-weight check happened at setup
+        if (
+            rec_fp == "masked"
+        ):  # dealer bundle: the masked-weight check happened at setup
             pass
         elif (w is None) != (rec_fp is None) or (
             w is not None and int(_weight_fingerprint(w)) != int(rec_fp)
@@ -329,7 +350,9 @@ class _Replayer:
             )
         if kind == "fused":
             return _fused_replay(name, args, kwargs, payload)
-        if kind == "masked":  # not converted at load time (prix.dealer.prepare): convert now
+        if (
+            kind == "masked"
+        ):  # not converted at load time (prix.dealer.prepare): convert now
             return masked_to_linear(sig, payload)
         return payload
 
@@ -337,7 +360,9 @@ class _Replayer:
 @contextlib.contextmanager
 def _session(icpt):
     if active() is not None:
-        raise RuntimeError("a prix.preprocessing record/replay session is already active")
+        raise RuntimeError(
+            "a prix.preprocessing record/replay session is already active"
+        )
     _STATE.active = icpt
     _prov.push_interceptor(icpt)
     try:
@@ -348,8 +373,7 @@ def _session(icpt):
 
 
 def record(step, *args, **kwargs):
-    """
-    Runs `step(*args, **kwargs)` once and records every correlated-randomness request it makes.
+    """Runs `step(*args, **kwargs)` once and records every correlated-randomness request it makes.
 
     Returns a `Preprocessing` bundle for this party (its `.result` is the record run's return
     value). The stored material is generated separately from (and never used by) the record
@@ -371,7 +395,12 @@ def _record(step, args, kwargs, store=True):
         bid = secrets.token_hex(16) if c.get_rank() == 0 else None
         if c.get_world_size() > 1:
             bid = _quiet(lambda: c.broadcast_obj(bid, 0))
-        pre.meta = dict(bundle_id=bid, rank=c.get_rank(), world_size=c.get_world_size(), kind="recording")
+        pre.meta = dict(
+            bundle_id=bid,
+            rank=c.get_rank(),
+            world_size=c.get_world_size(),
+            kind="recording",
+        )
     pre.offline_ms = 1e3 * (time.perf_counter() - t0)
     return pre
 
@@ -391,9 +420,13 @@ def _quiet(fn):
 def replay(pre):
     """Serves the enclosed program's randomness requests from `pre` (strict, single use)."""
     if not isinstance(pre, Preprocessing):
-        raise TypeError("replay() expects a Preprocessing bundle returned by record()")
+        raise TypeError(
+            "replay() expects a Preprocessing bundle returned by record()"
+        )
     if pre.replayed:
-        raise PreprocessingMismatch("this Preprocessing bundle was already replayed (single use)")
+        raise PreprocessingMismatch(
+            "this Preprocessing bundle was already replayed (single use)"
+        )
     _check_meta(pre)
     _check_bundle_id(pre)
     if getattr(pre, "_persisted", False):
@@ -418,7 +451,9 @@ def _check_meta(pre):
         return
     c = _prov.comm.get()
     if "rank" in meta and int(meta["rank"]) != c.get_rank():
-        raise PreprocessingMismatch(f"bundle is for party {meta['rank']}, but this is party {c.get_rank()}")
+        raise PreprocessingMismatch(
+            f"bundle is for party {meta['rank']}, but this is party {c.get_rank()}"
+        )
     if "world_size" in meta and int(meta["world_size"]) != c.get_world_size():
         raise PreprocessingMismatch(
             f"bundle is for {meta['world_size']} parties, but this session has {c.get_world_size()}"
@@ -469,12 +504,16 @@ def _ledger_consume(pre):
     meta = pre.meta or {}
     bid = meta.get("bundle_id")
     if not bid:
-        raise PreprocessingMismatch("bundle has no bundle_id; regenerate it with prix.dealer.generate")
+        raise PreprocessingMismatch(
+            "bundle has no bundle_id; regenerate it with prix.dealer.generate"
+        )
     if not all(ch in "0123456789abcdef" for ch in str(bid)):
         raise PreprocessingMismatch(f"malformed bundle_id {bid!r}")
     d = ledger_dir()
     os.makedirs(d, mode=0o700, exist_ok=True)
-    path = os.path.join(d, f"{bid}.r{int(meta.get('rank', _prov.comm.get().get_rank()))}")
+    path = os.path.join(
+        d, f"{bid}.r{int(meta.get('rank', _prov.comm.get().get_rank()))}"
+    )
     try:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError:
@@ -487,7 +526,9 @@ def _ledger_consume(pre):
 
 def masked_to_linear(sig, payload):
     """([a], [a.view(b)]) from the dealer -> ([a], [a.view(W)]) with the opened delta = W - b."""
-    from prix.provider import _eval_ring_op, _weight_registry, apply_wview
+    from prix.provider import _eval_ring_op
+    from prix.provider import _weight_registry
+    from prix.provider import apply_wview
 
     _, args, kw = sig
     kw = dict(kw)
@@ -499,11 +540,15 @@ def masked_to_linear(sig, payload):
             "encrypting the model"
         )
     if ent["base"].share is not ent["share"]:
-        raise PreprocessingMismatch(f"static weight {wid!r} changed after its mask was opened")
+        raise PreprocessingMismatch(
+            f"static weight {wid!r} changed after its mask was opened"
+        )
     a, c = payload
     op = args[2] if len(args) > 2 else kw.get("op", "matmul")
     c = copy.copy(c)
-    c.share = c.share + _eval_ring_op(op, a.share, apply_wview(ent["delta"], chain))
+    c.share = c.share + _eval_ring_op(
+        op, a.share, apply_wview(ent["delta"], chain)
+    )
     return a, c
 
 
@@ -525,8 +570,16 @@ def _enc(v, arrays):
 
     if isinstance(v, Array):
         arrays.append(np.asarray(v.share))
-        return {"A": len(arrays) - 1, "pt": str(v.ptype.value), "p": int(v.precision)}
-    if hasattr(v, "shape") and hasattr(v, "dtype") and not isinstance(v, (np.generic,)):
+        return {
+            "A": len(arrays) - 1,
+            "pt": str(v.ptype.value),
+            "p": int(v.precision),
+        }
+    if (
+        hasattr(v, "shape")
+        and hasattr(v, "dtype")
+        and not isinstance(v, (np.generic,))
+    ):
         arrays.append(np.asarray(v))
         return {"a": len(arrays) - 1}
     if isinstance(v, tuple):
@@ -543,21 +596,32 @@ def _enc(v, arrays):
         return str(v)
     if v is None or isinstance(v, (int, float, str)):
         return v
-    raise TypeError(f"cannot serialize {type(v).__name__} in a preprocessing bundle")
+    raise TypeError(
+        f"cannot serialize {type(v).__name__} in a preprocessing bundle"
+    )
 
 
 def _dec(v, arrays, device=None):
-    from prix.array import Array, Ptype, SENTINEL
+    from prix.array import SENTINEL
+    from prix.array import Array
+    from prix.array import Ptype
     from prix.encoder import to_jax
 
     if isinstance(v, dict):
         if "A" in v:
-            res = Array(src=SENTINEL, precision=v["p"], device=device, ptype=Ptype(v["pt"]))
+            res = Array(
+                src=SENTINEL,
+                precision=v["p"],
+                device=device,
+                ptype=Ptype(v["pt"]),
+            )
             res.share = to_jax(arrays[v["A"]], device=device)
             return res
         if "a" in v:
             a = arrays[v["a"]]
-            return to_jax(a, device=device, dtype=a.dtype)  # keep e.g. uint64 FSS seeds
+            return to_jax(
+                a, device=device, dtype=a.dtype
+            )  # keep e.g. uint64 FSS seeds
         if "t" in v:
             return tuple(_dec(e, arrays, device) for e in v["t"])
         if "l" in v:
@@ -573,13 +637,26 @@ def dumps(pre, meta=None):
     import json
 
     arrays = []
-    items = [[_enc(sig, arrays), fp if isinstance(fp, (str, type(None))) else int(fp), _enc(payload, arrays)]
-             for sig, fp, payload in pre.items]
+    items = [
+        [
+            _enc(sig, arrays),
+            fp if isinstance(fp, (str, type(None))) else int(fp),
+            _enc(payload, arrays),
+        ]
+        for sig, fp, payload in pre.items
+    ]
     manifest = dict(meta or getattr(pre, "meta", None) or {})
-    manifest.update(version=FORMAT_VERSION, n_requests=pre.n_requests, items=items)
+    manifest.update(
+        version=FORMAT_VERSION, n_requests=pre.n_requests, items=items
+    )
     buf = io.BytesIO()
-    np.savez(buf, __manifest__=np.frombuffer(json.dumps(manifest).encode(), dtype=np.uint8),
-             **{f"a{i}": a for i, a in enumerate(arrays)})
+    np.savez(
+        buf,
+        __manifest__=np.frombuffer(
+            json.dumps(manifest).encode(), dtype=np.uint8
+        ),
+        **{f"a{i}": a for i, a in enumerate(arrays)},
+    )
     return buf.getvalue()
 
 
@@ -591,7 +668,9 @@ def loads(data, device=None):
     with np.load(io.BytesIO(bytes(data)), allow_pickle=False) as z:
         manifest = json.loads(z["__manifest__"].tobytes().decode())
         if manifest.get("version") != FORMAT_VERSION:
-            raise ValueError(f"unsupported preprocessing bundle version {manifest.get('version')!r}")
+            raise ValueError(
+                f"unsupported preprocessing bundle version {manifest.get('version')!r}"
+            )
         n = sum(1 for k in z.files if k != "__manifest__")
         arrays = [z[f"a{i}"] for i in range(n)]
     pre = Preprocessing()

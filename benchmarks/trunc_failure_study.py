@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Truncation wrap-around failure study (audit study design 6): how often do PriX's probabilistic
+"""Truncation wrap-around failure study (audit study design 6): how often do PriX's probabilistic
 truncations actually fail on real checkpoints, and does theory predict it?
 
 Every truncation is instrumented with the empirical detector `prix.ringprobe.record_trunc_outcome`
@@ -37,6 +36,7 @@ Usage (from the repository root):
     JAX_PLATFORMS=cpu python benchmarks/trunc_failure_study.py --stress-only --trials 2
 Writes benchmarks/results/trunc_failure_<cpu_slug>.json (override with --out).
 """
+
 import os
 import sys
 
@@ -75,10 +75,31 @@ from prix import ringprobe  # noqa: E402
 from prix.config import cfg  # noqa: E402
 
 MODELS = ("qwen3_06b", "smollm2_135m", "vit_b16", "gemma3_270m", "gemma2_2b")
-N_LAYERS = {"qwen3_06b": 28, "smollm2_135m": 30, "vit_b16": 12, "gemma3_270m": 18, "gemma2_2b": 26}
-LOCAL_PRESETS = ("crypten_ext", "shaft", "poly")  # truncation: crypten (local share division)
-EGK_PRESETS = ("default", "curl_ext", "sigma_ext")  # truncation: egk (curl_ext) / trunc_pr: sigma_ars (sigma_ext)
-DEFAULT_PRESETS = ("crypten_ext", "shaft", "poly", "curl_ext", "default", "sigma_ext")
+N_LAYERS = {
+    "qwen3_06b": 28,
+    "smollm2_135m": 30,
+    "vit_b16": 12,
+    "gemma3_270m": 18,
+    "gemma2_2b": 26,
+}
+LOCAL_PRESETS = (
+    "crypten_ext",
+    "shaft",
+    "poly",
+)  # truncation: crypten (local share division)
+EGK_PRESETS = (
+    "default",
+    "curl_ext",
+    "sigma_ext",
+)  # truncation: egk (curl_ext) / trunc_pr: sigma_ars (sigma_ext)
+DEFAULT_PRESETS = (
+    "crypten_ext",
+    "shaft",
+    "poly",
+    "curl_ext",
+    "default",
+    "sigma_ext",
+)
 F_BITS = 16
 
 # ----------------------------------------------------------------------------- statistics helpers
@@ -102,9 +123,15 @@ def site_report(s, alpha=0.05):
     lo, hi = clopper_pearson(k, n, alpha)
     s["observed_rate"] = k / n if n else None
     s["ci95"] = [lo, hi]
-    s["ci95_upper_rate_k64"] = hi  # per-element upper bound on the true 64-bit failure rate
+    s["ci95_upper_rate_k64"] = (
+        hi  # per-element upper bound on the true 64-bit failure rate
+    )
     s["rule_of_three_rate"] = (3.0 / n) if (n and k == 0) else None
-    for key, name in (("pred_fail", "exact"), ("pred_fail_bound", "bound"), ("pred_fail_paper", "paper")):
+    for key, name in (
+        ("pred_fail", "exact"),
+        ("pred_fail_bound", "bound"),
+        ("pred_fail_paper", "paper"),
+    ):
         if key in s and n:
             r = s[key] / n
             s[f"predicted_rate_{name}"] = r
@@ -114,24 +141,46 @@ def site_report(s, alpha=0.05):
     s["predicted_in_ci"] = s.get("predicted_in_ci_exact")
     var = s.get("pred_var", 0.0)
     if var and var > 0:
-        s["z_exact"] = (k - s["pred_fail"]) / math.sqrt(var)  # Poisson-binomial normal approximation
+        s["z_exact"] = (k - s["pred_fail"]) / math.sqrt(
+            var
+        )  # Poisson-binomial normal approximation
     if s.get("kind") == "local":
         s["simulated_ring_predictions"] = {
-            f"k{kk}": {"pred_fail_exact": s[f"pred_fail_exact_k{kk}"], "pred_fail_bound": s[f"pred_fail_bound_k{kk}"],
-                       "pred_rate_exact": s[f"pred_fail_exact_k{kk}"] / n if n else None}
-            for kk in ringprobe.RING_BITS if f"pred_fail_exact_k{kk}" in s}
+            f"k{kk}": {
+                "pred_fail_exact": s[f"pred_fail_exact_k{kk}"],
+                "pred_fail_bound": s[f"pred_fail_bound_k{kk}"],
+                "pred_rate_exact": s[f"pred_fail_exact_k{kk}"] / n
+                if n
+                else None,
+            }
+            for kk in ringprobe.RING_BITS
+            if f"pred_fail_exact_k{kk}" in s
+        }
     else:
         s["simulated_ring_predictions"] = {
-            f"k{kk}": {"viol": s[f"viol_k{kk}"], "viol_rate": s[f"viol_k{kk}"] / n if n else None,
-                       "pred_fail_exact": s.get(f"pred_fail_exact_k{kk}")}
-            for kk in ringprobe.RING_BITS if f"viol_k{kk}" in s}
-    s["max_abs_x_log2"] = math.log2(s["max_abs_x"]) if s.get("max_abs_x", 0) > 0 else None
+            f"k{kk}": {
+                "viol": s[f"viol_k{kk}"],
+                "viol_rate": s[f"viol_k{kk}"] / n if n else None,
+                "pred_fail_exact": s.get(f"pred_fail_exact_k{kk}"),
+            }
+            for kk in ringprobe.RING_BITS
+            if f"viol_k{kk}" in s
+        }
+    s["max_abs_x_log2"] = (
+        math.log2(s["max_abs_x"]) if s.get("max_abs_x", 0) > 0 else None
+    )
     return s
 
 
 _MAX_KEYS = ("max_abs_err", "max_abs_err_ok", "max_abs_x")
 _KEEP_KEYS = ("kind", "tol")
-_DROP_KEYS = ("observed_rate", "predicted_rate", "l", "l_values", "fail_bitlen_hist")
+_DROP_KEYS = (
+    "observed_rate",
+    "predicted_rate",
+    "l",
+    "l_values",
+    "fail_bitlen_hist",
+)
 
 
 def merge_sites(acc, sites):
@@ -188,14 +237,15 @@ def local_divisor(y):
         arr = np.asarray(y)
         if np.issubdtype(arr.dtype, np.integer):
             return arr.astype(np.int64)
-        if np.issubdtype(arr.dtype, np.floating) and bool(np.all(np.mod(arr, 1.0) == 0)):
+        if np.issubdtype(arr.dtype, np.floating) and bool(
+            np.all(np.mod(arr, 1.0) == 0)
+        ):
             return arr.astype(np.int64)
     return None
 
 
 def install_hooks():
-    """
-    The truncation-outcome detector is built into prix (`ringprobe.record_trunc_outcome` calls
+    """The truncation-outcome detector is built into prix (`ringprobe.record_trunc_outcome` calls
     in `Array.div_`, `prix.array._egk_trunc_pr`, the pipelined TruncPr in
     `prix.pipeline._finalize_trunc_and_bias` and the local bior LUT shift in
     `prix.fss._bior_final_shift`); nothing is monkeypatched any more. Kept for callers.
@@ -203,7 +253,9 @@ def install_hooks():
     import importlib
 
     pa = importlib.import_module("prix.array")
-    assert hasattr(pa, "_egk_trunc_pr_impl"), "this prix has no built-in truncation hooks"
+    assert hasattr(pa, "_egk_trunc_pr_impl"), (
+        "this prix has no built-in truncation hooks"
+    )
 
 
 def _set_suffix(suffix):
@@ -218,7 +270,9 @@ def _party_setup(variant):
     title = apply_variant(variant)
     from prix.pipeline import get_active_pipeline
 
-    assert get_active_pipeline() is None, "MicroBatchPipeline's async TruncPr path is not hooked"
+    assert get_active_pipeline() is None, (
+        "MicroBatchPipeline's async TruncPr path is not hooked"
+    )
     ringprobe.reset()
     return title
 
@@ -230,21 +284,33 @@ def _finish(res, variant, title, extra=None):
     res["sites"] = ringprobe.trunc_outcomes()
     res["first_failure"] = ringprobe.trunc_first_failure()
     res["magnitude_probe"] = ringprobe.stats()
-    res["_env"] = variant_env(extra={"variant": variant, "ring_probe": True, "ring_bits": list(ringprobe.RING_BITS),
-                                     **(extra or {})})
+    res["_env"] = variant_env(
+        extra={
+            "variant": variant,
+            "ring_probe": True,
+            "ring_bits": list(ringprobe.RING_BITS),
+            **(extra or {}),
+        }
+    )
     return res
 
 
 def model_worker(args):
     name, variant, weights, x, y, meta = args
-    from examples.llms.models.hf_weights import build_block, set_weights
-
+    from examples.llms.models.hf_weights import build_block
+    from examples.llms.models.hf_weights import set_weights
     import prix.nn as nn
 
     title = _party_setup(variant)
     blk = set_weights(build_block(name, meta), weights)
-    plain_rel = float(np.abs(np.asarray(blk(x), np.float64) - y).max() / np.abs(y).max())
-    prescale = {k: v[1] for k, v in nn.calibrate_norm_prescale(blk, x).items() if v[1] > 0}
+    plain_rel = float(
+        np.abs(np.asarray(blk(x), np.float64) - y).max() / np.abs(y).max()
+    )
+    prescale = {
+        k: v[1]
+        for k, v in nn.calibrate_norm_prescale(blk, x).items()
+        if v[1] > 0
+    }
     blk.encrypt()
     ringprobe.reset()
     res = {"plaintext_rel_err": plain_rel, "norm_prescale_bits": prescale}
@@ -254,7 +320,9 @@ def model_worker(args):
         res["max_err"] = float(np.max(np.abs(out - y)))
     except Exception as e:  # noqa: BLE001  (a wrapped value can make a protocol raise)
         res["error"] = f"{type(e).__name__}: {e}"[:300]
-    return _finish(res, variant, title, {"model": name, "layer": meta.get("layer")})
+    return _finish(
+        res, variant, title, {"model": name, "layer": meta.get("layer")}
+    )
 
 
 # Stress buckets: |x| in [2^e, 2^(e+1)) (raw ring values, random signs). Local truncation is
@@ -280,7 +348,13 @@ def stress_worker(args):
     rng = np.random.default_rng(seed)
 
     def shares(x):
-        r = rng.integers(np.iinfo(np.int64).min, np.iinfo(np.int64).max, size=x.shape, dtype=np.int64, endpoint=True)
+        r = rng.integers(
+            np.iinfo(np.int64).min,
+            np.iinfo(np.int64).max,
+            size=x.shape,
+            dtype=np.int64,
+            endpoint=True,
+        )
         with np.errstate(over="ignore"):
             s0 = x - r
         return Array.from_shares(s0 if rank == 0 else r, precision=F_BITS)
@@ -305,8 +379,13 @@ def stress_worker(args):
 def hf_cached(name):
     from examples.llms.models.hf_weights import REPOS
 
-    d = os.path.join(os.path.expanduser(os.environ.get("HF_HUB_CACHE", "~/.cache/huggingface/hub")),
-                     "models--" + REPOS[name].replace("/", "--"), "snapshots")
+    d = os.path.join(
+        os.path.expanduser(
+            os.environ.get("HF_HUB_CACHE", "~/.cache/huggingface/hub")
+        ),
+        "models--" + REPOS[name].replace("/", "--"),
+        "snapshots",
+    )
     return os.path.isdir(d) and bool(os.listdir(d))
 
 
@@ -318,26 +397,58 @@ def run_trials(fn, args_of_trial, trials, timeout):
         try:
             r = prix.run(fn, args_of_trial(t), world_size=2, timeout=timeout)
         except Exception as e:  # noqa: BLE001
-            per_trial.append({"trial": t, "error": f"{type(e).__name__}: {e}"[:300]})
+            per_trial.append(
+                {"trial": t, "error": f"{type(e).__name__}: {e}"[:300]}
+            )
             continue
         merge_sites(sites, r.get("sites", {}))
         merge_magnitude(mag, r.get("magnitude_probe", {}))
         env = env or r.get("_env")
-        per_trial.append({"trial": t, **{k: r.get(k) for k in ("mae", "max_err", "error", "plaintext_rel_err") if k in r},
-                          "failures": {tag: s["failures"] for tag, s in r.get("sites", {}).items()},
-                          "first_failure": r.get("first_failure"),
-                          "cfg_hash": (r.get("_env") or {}).get("cfg_hash")})
-    out = {"trials": trials, "sites": {tag: site_report(s) for tag, s in sorted(sites.items())},
-           "magnitude_probe": mag, "per_trial": per_trial, "wall_s_probe_mode_not_a_timing": time.perf_counter() - t0,
-           "_env": env}
+        per_trial.append(
+            {
+                "trial": t,
+                **{
+                    k: r.get(k)
+                    for k in ("mae", "max_err", "error", "plaintext_rel_err")
+                    if k in r
+                },
+                "failures": {
+                    tag: s["failures"] for tag, s in r.get("sites", {}).items()
+                },
+                "first_failure": r.get("first_failure"),
+                "cfg_hash": (r.get("_env") or {}).get("cfg_hash"),
+            }
+        )
+    out = {
+        "trials": trials,
+        "sites": {tag: site_report(s) for tag, s in sorted(sites.items())},
+        "magnitude_probe": mag,
+        "per_trial": per_trial,
+        "wall_s_probe_mode_not_a_timing": time.perf_counter() - t0,
+        "_env": env,
+    }
     ff = [t["first_failure"] for t in per_trial if t.get("first_failure")]
     out["trials_with_failure"] = len(ff)
-    out["first_failure_summary"] = None if not ff else {
-        "tags": sorted({f["tag"] for f in ff}), "min_call": min(f["call"] for f in ff),
-        "max_abs_x_log2_at_first": max((f["max_abs_x_log2"] or 0.0) for f in ff),
-        "max_abs_x_log2_before_first": max((math.log2(f["max_abs_x_before"]) if f["max_abs_x_before"] > 0 else 0.0)
-                                           for f in ff),
-        "note": "site counts after the first failing call include the cascade of garbage values"}
+    out["first_failure_summary"] = (
+        None
+        if not ff
+        else {
+            "tags": sorted({f["tag"] for f in ff}),
+            "min_call": min(f["call"] for f in ff),
+            "max_abs_x_log2_at_first": max(
+                (f["max_abs_x_log2"] or 0.0) for f in ff
+            ),
+            "max_abs_x_log2_before_first": max(
+                (
+                    math.log2(f["max_abs_x_before"])
+                    if f["max_abs_x_before"] > 0
+                    else 0.0
+                )
+                for f in ff
+            ),
+            "note": "site counts after the first failing call include the cascade of garbage values",
+        }
+    )
     if env:
         out["title"] = env.get("variant")
     return out
@@ -348,9 +459,15 @@ def _summary_line(label, sites, first=None):
     for tag, s in sites.items():
         if "@" in tag:
             continue
-        parts.append(f"{tag}: {s['failures']}/{s['n']} pred {s['pred_fail']:.3g} "
-                     f"CI95 [{s['ci95'][0]:.2g},{s['ci95'][1]:.2g}] in={s.get('predicted_in_ci')}")
-    print(f"    {label}: " + ("; ".join(parts) if parts else "(no truncation sites)"), flush=True)
+        parts.append(
+            f"{tag}: {s['failures']}/{s['n']} pred {s['pred_fail']:.3g} "
+            f"CI95 [{s['ci95'][0]:.2g},{s['ci95'][1]:.2g}] in={s.get('predicted_in_ci')}"
+        )
+    print(
+        f"    {label}: "
+        + ("; ".join(parts) if parts else "(no truncation sites)"),
+        flush=True,
+    )
     if first:
         print(f"      first failure: {first}", flush=True)
 
@@ -359,40 +476,79 @@ def _save(res, path):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
-        json.dump(res, f, indent=1, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))
+        json.dump(
+            res,
+            f,
+            indent=1,
+            default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o),
+        )
     os.replace(tmp, path)
 
 
 def main():
     from provenance import cpu_slug
 
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     p.add_argument("--models", default=",".join(MODELS))
     p.add_argument("--layers", default="2,6,12")
     p.add_argument("--presets", default=",".join(DEFAULT_PRESETS))
-    p.add_argument("--trials", type=int, default=20, help="fresh-MPC-seed runs (a new prix.run each)")
-    p.add_argument("--seq", type=int, default=64, help="decoder sequence length (ViT always uses 197 tokens)")
-    p.add_argument("--ring-bits", default=os.environ["PRIX_RING_BITS"],
-                   help="simulated ring widths k for the predictions (sets PRIX_RING_BITS; 64 always added)")
-    p.add_argument("--stress", action="store_true", help="also run the synthetic stress mode")
+    p.add_argument(
+        "--trials",
+        type=int,
+        default=20,
+        help="fresh-MPC-seed runs (a new prix.run each)",
+    )
+    p.add_argument(
+        "--seq",
+        type=int,
+        default=64,
+        help="decoder sequence length (ViT always uses 197 tokens)",
+    )
+    p.add_argument(
+        "--ring-bits",
+        default=os.environ["PRIX_RING_BITS"],
+        help="simulated ring widths k for the predictions (sets PRIX_RING_BITS; 64 always added)",
+    )
+    p.add_argument(
+        "--stress",
+        action="store_true",
+        help="also run the synthetic stress mode",
+    )
     p.add_argument("--stress-only", action="store_true")
     p.add_argument("--stress-presets", default="default,sigma_ext,crypten_ext")
-    p.add_argument("--stress-n", type=int, default=20000, help="elements per stress bucket and trial")
+    p.add_argument(
+        "--stress-n",
+        type=int,
+        default=20000,
+        help="elements per stress bucket and trial",
+    )
     p.add_argument("--timeout", type=int, default=7200)
     p.add_argument("--out", default=None)
     a = p.parse_args()
     from provenance import use_simulated_dealer
 
     use_simulated_dealer()  # accuracy study on public checkpoints: explicit simulated-dealer opt-in
-    out = a.out or os.path.join(HERE, "results", f"trunc_failure_{cpu_slug()}.json")
+    out = a.out or os.path.join(
+        HERE, "results", f"trunc_failure_{cpu_slug()}.json"
+    )
     res = json.load(open(out)) if os.path.exists(out) else {}
-    res["_meta"] = {"script": "benchmarks/trunc_failure_study.py", "argv": sys.argv[1:],
-                    "ring_bits": list(ringprobe.RING_BITS), "tol_ulp": ringprobe.TRUNC_TOL, "egk_l": ringprobe.EGK_L,
-                    "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
-                    "note": ("Probe mode (extra openings): timings are NOT meaningful. 'predicted_*' at k<64 are "
-                             "simulated-ring PREDICTIONS from magnitudes, not observations. CIs are Clopper-Pearson "
-                             "95% on the pooled per-element rate (elements of one run are not identically distributed; "
-                             "the CI is for the average rate).")}
+    res["_meta"] = {
+        "script": "benchmarks/trunc_failure_study.py",
+        "argv": sys.argv[1:],
+        "ring_bits": list(ringprobe.RING_BITS),
+        "tol_ulp": ringprobe.TRUNC_TOL,
+        "egk_l": ringprobe.EGK_L,
+        "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
+        "note": (
+            "Probe mode (extra openings): timings are NOT meaningful. 'predicted_*' at k<64 are "
+            "simulated-ring PREDICTIONS from magnitudes, not observations. CIs are Clopper-Pearson "
+            "95% on the pooled per-element rate (elements of one run are not identically distributed; "
+            "the CI is for the average rate)."
+        ),
+    }
     presets = [v for v in a.presets.split(",") if v]
     if not a.stress_only:
         from examples.llms.models.hf_weights import load_layer
@@ -400,36 +556,78 @@ def main():
         for name in [m for m in a.models.split(",") if m]:
             if not hf_cached(name):
                 print(f"!!! {name}: not in the HF cache, skipped", flush=True)
-                res.setdefault("skipped", {})[name] = "not cached in ~/.cache/huggingface/hub"
+                res.setdefault("skipped", {})[name] = (
+                    "not cached in ~/.cache/huggingface/hub"
+                )
                 continue
             for layer in [int(v) for v in a.layers.split(",") if v]:
-                if layer >= N_LAYERS.get(name, 10 ** 9):
-                    print(f"!!! {name}: layer {layer} out of range (< {N_LAYERS[name]}), skipped", flush=True)
-                    res.setdefault("skipped", {})[f"{name}/{layer}"] = "layer out of range"
+                if layer >= N_LAYERS.get(name, 10**9):
+                    print(
+                        f"!!! {name}: layer {layer} out of range (< {N_LAYERS[name]}), skipped",
+                        flush=True,
+                    )
+                    res.setdefault("skipped", {})[f"{name}/{layer}"] = (
+                        "layer out of range"
+                    )
                     continue
                 try:
                     weights, x, y, meta = load_layer(name, layer, a.seq)
                 except Exception as e:  # noqa: BLE001  (e.g. gated checkpoint without access)
-                    print(f"!!! {name} layer {layer}: cannot load ({type(e).__name__}: {str(e)[:120]})", flush=True)
-                    res.setdefault("skipped", {})[f"{name}/{layer}"] = f"load failed: {type(e).__name__}"
+                    print(
+                        f"!!! {name} layer {layer}: cannot load ({type(e).__name__}: {str(e)[:120]})",
+                        flush=True,
+                    )
+                    res.setdefault("skipped", {})[f"{name}/{layer}"] = (
+                        f"load failed: {type(e).__name__}"
+                    )
                     continue
                 for v in presets:
-                    print(f"--- {name} layer {layer} {v} x{a.trials}", flush=True)
-                    r = run_trials(model_worker, lambda t: (name, v, weights, x, y, meta), a.trials, a.timeout)
-                    r.update({"meta": meta, "seq": int(x.shape[-2]) if x.ndim >= 2 else None,
-                              "x_max_abs": float(np.abs(x).max()), "y_max_abs": float(np.abs(y).max())})
-                    res.setdefault("models", {}).setdefault(name, {}).setdefault(str(layer), {})[v] = r
-                    _summary_line(f"{name}/{layer}/{v}", r["sites"], r["first_failure_summary"])
+                    print(
+                        f"--- {name} layer {layer} {v} x{a.trials}", flush=True
+                    )
+                    r = run_trials(
+                        model_worker,
+                        lambda t: (name, v, weights, x, y, meta),
+                        a.trials,
+                        a.timeout,
+                    )
+                    r.update(
+                        {
+                            "meta": meta,
+                            "seq": int(x.shape[-2]) if x.ndim >= 2 else None,
+                            "x_max_abs": float(np.abs(x).max()),
+                            "y_max_abs": float(np.abs(y).max()),
+                        }
+                    )
+                    res.setdefault("models", {}).setdefault(
+                        name, {}
+                    ).setdefault(str(layer), {})[v] = r
+                    _summary_line(
+                        f"{name}/{layer}/{v}",
+                        r["sites"],
+                        r["first_failure_summary"],
+                    )
                     _save(res, out)
     if a.stress or a.stress_only:
         for v in [s for s in a.stress_presets.split(",") if s]:
-            print(f"--- stress {v} x{a.trials} ({a.stress_n} elements/bucket)", flush=True)
-            r = run_trials(stress_worker, lambda t: (v, secrets.randbits(63), a.stress_n), a.trials, a.timeout)
+            print(
+                f"--- stress {v} x{a.trials} ({a.stress_n} elements/bucket)",
+                flush=True,
+            )
+            r = run_trials(
+                stress_worker,
+                lambda t: (v, secrets.randbits(63), a.stress_n),
+                a.trials,
+                a.timeout,
+            )
             res.setdefault("stress", {})[v] = r
             for tag, s in r["sites"].items():
-                print(f"    {tag:24s} fail {s['failures']:7d}/{s['n']:<8d} pred exact {s['pred_fail']:10.1f} "
-                      f"bound {s['pred_fail_bound']:10.1f} in_ci exact={s.get('predicted_in_ci_exact')} "
-                      f"bound={s.get('predicted_in_ci_bound')} max_err_ok {s['max_abs_err_ok']:.2f}", flush=True)
+                print(
+                    f"    {tag:24s} fail {s['failures']:7d}/{s['n']:<8d} pred exact {s['pred_fail']:10.1f} "
+                    f"bound {s['pred_fail_bound']:10.1f} in_ci exact={s.get('predicted_in_ci_exact')} "
+                    f"bound={s.get('predicted_in_ci_bound')} max_err_ok {s['max_abs_err_ok']:.2f}",
+                    flush=True,
+                )
             _save(res, out)
     _save(res, out)
     print(f"Saved {out}")

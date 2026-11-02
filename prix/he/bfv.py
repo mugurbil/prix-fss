@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-RNS-BFV homomorphic encryption and the hybrid HE-MPC linear layer of PriX.
+"""RNS-BFV homomorphic encryption and the hybrid HE-MPC linear layer of PriX.
 
 Protocol (Cheetah-style, Huang et al., USENIX Security 2022)
 -----------------------------------------------------------
@@ -77,13 +76,16 @@ distribution (hybrid 1), after which u and e2 appear only in c1', which is then 
 decision-RLWE with secret u (hybrid 2). Hence the reply is simulatable from the client's output.
 """
 
+from dataclasses import dataclass
 import hashlib
 import math
 import os
+from typing import Any
+from typing import Dict
+from typing import Optional
+from typing import Tuple
 import warnings
 import weakref
-from dataclasses import dataclass
-from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 
@@ -91,7 +93,9 @@ import numpy as np
 # Randomness
 # ---------------------------------------------------------------------------------------------
 
-CBD_ETA = 21  # centered binomial parameter: sigma = sqrt(eta / 2) = 3.24, |e| <= 21
+CBD_ETA = (
+    21  # centered binomial parameter: sigma = sqrt(eta / 2) = 3.24, |e| <= 21
+)
 _MASK21 = np.uint64((1 << CBD_ETA) - 1)
 
 
@@ -102,7 +106,7 @@ class RandomSource:
     deterministic and must only be used in tests.
     """
 
-    def __init__(self, insecure_test_seed: Optional[Any] = None, label: str = ""):
+    def __init__(self, insecure_test_seed: Any | None = None, label: str = ""):
         self._seed = None
         self._ctr = 0
         if insecure_test_seed is not None:
@@ -118,11 +122,17 @@ class RandomSource:
         if self._seed is None:
             return os.urandom(n)
         self._ctr += 1
-        return hashlib.shake_256(self._seed + self._ctr.to_bytes(8, "little")).digest(n)
+        return hashlib.shake_256(
+            self._seed + self._ctr.to_bytes(8, "little")
+        ).digest(n)
 
     def u64(self, shape) -> np.ndarray:
         n = int(np.prod(shape)) if len(tuple(shape)) else 1
-        return np.frombuffer(self.bytes(8 * n), dtype=np.uint64).reshape(shape).copy()
+        return (
+            np.frombuffer(self.bytes(8 * n), dtype=np.uint64)
+            .reshape(shape)
+            .copy()
+        )
 
     def uniform_bits(self, shape, bits: int) -> np.ndarray:
         """Uniform integers in [0, 2^bits) (bits <= 64) as uint64."""
@@ -139,11 +149,15 @@ class RandomSource:
         """Centered binomial CBD(eta=21) noise."""
         r = self.u64(shape)
         a = np.bitwise_count(r & _MASK21).astype(np.int64)
-        b = np.bitwise_count((r >> np.uint64(CBD_ETA)) & _MASK21).astype(np.int64)
+        b = np.bitwise_count((r >> np.uint64(CBD_ETA)) & _MASK21).astype(
+            np.int64
+        )
         return a - b
 
 
-def _uniform_rns_from_bytes(buf: bytes, shape, primes: np.ndarray) -> np.ndarray:
+def _uniform_rns_from_bytes(
+    buf: bytes, shape, primes: np.ndarray
+) -> np.ndarray:
     """Uniform residues mod each prime from 128 random bits per element (bias <= 2^-97).
 
     `shape` ends with (L, N); limb l is reduced mod primes[l].
@@ -152,7 +166,9 @@ def _uniform_rns_from_bytes(buf: bytes, shape, primes: np.ndarray) -> np.ndarray
     q = primes.astype(np.uint64).reshape(-1, 1)
     hi = (w[..., 0] % q).astype(np.int64)
     lo = (w[..., 1] % q).astype(np.int64)
-    c = np.array([pow(2, 64, int(p)) for p in primes], dtype=np.int64).reshape(-1, 1)
+    c = np.array([pow(2, 64, int(p)) for p in primes], dtype=np.int64).reshape(
+        -1, 1
+    )
     qi = primes.astype(np.int64).reshape(-1, 1)
     return (hi * c % qi + lo) % qi
 
@@ -160,7 +176,9 @@ def _uniform_rns_from_bytes(buf: bytes, shape, primes: np.ndarray) -> np.ndarray
 def expand_uniform_rns(seed: bytes, shape, primes: np.ndarray) -> np.ndarray:
     """Deterministically expands a 32-byte public seed into uniform RNS polynomials (SHAKE-256)."""
     n = int(np.prod(shape))
-    return _uniform_rns_from_bytes(hashlib.shake_256(b"prix-he-a|" + seed).digest(16 * n), shape, primes)
+    return _uniform_rns_from_bytes(
+        hashlib.shake_256(b"prix-he-a|" + seed).digest(16 * n), shape, primes
+    )
 
 
 # ---------------------------------------------------------------------------------------------
@@ -178,7 +196,20 @@ def _is_prime(n: int) -> bool:
     while d % 2 == 0:
         d //= 2
         s += 1
-    for a in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37):  # deterministic for n < 3.3e24
+    for a in (
+        2,
+        3,
+        5,
+        7,
+        11,
+        13,
+        17,
+        19,
+        23,
+        29,
+        31,
+        37,
+    ):  # deterministic for n < 3.3e24
         x = pow(a, d, n)
         if x in (1, n - 1):
             continue
@@ -191,21 +222,25 @@ def _is_prime(n: int) -> bool:
     return True
 
 
-_PRIME_CACHE: Dict[Tuple[int, int, int], Tuple[int, ...]] = {}
+_PRIME_CACHE: dict[tuple[int, int, int], tuple[int, ...]] = {}
 
 
-def find_ntt_primes(N: int, count: int, bits: int = 31) -> Tuple[int, ...]:
+def find_ntt_primes(N: int, count: int, bits: int = 31) -> tuple[int, ...]:
     """The `count` largest primes p < 2^bits with p = 1 (mod 2N), in decreasing order."""
     key = (N, count, bits)
     if key not in _PRIME_CACHE:
         if bits > 31:
-            raise ValueError("primes must be < 2^31 so that products fit in int64")
+            raise ValueError(
+                "primes must be < 2^31 so that products fit in int64"
+            )
         step = 2 * N
         p = ((1 << bits) - 1) // step * step + 1
         out = []
         while len(out) < count:
             if p <= step:
-                raise ValueError(f"not enough NTT primes below 2^{bits} for N={N}")
+                raise ValueError(
+                    f"not enough NTT primes below 2^{bits} for N={N}"
+                )
             if p < (1 << bits) and _is_prime(p):
                 out.append(p)
             p -= step
@@ -251,8 +286,12 @@ class RNSNTT:
                 raise ValueError(f"prime {p} is not NTT-friendly for N={N}")
             psi = _primitive_2n_root(N, p)
             psi_inv = pow(psi, -1, p)
-            pw = np.array([pow(psi, int(e), p) for e in range(N)], dtype=np.int64)
-            pwi = np.array([pow(psi_inv, int(e), p) for e in range(N)], dtype=np.int64)
+            pw = np.array(
+                [pow(psi, int(e), p) for e in range(N)], dtype=np.int64
+            )
+            pwi = np.array(
+                [pow(psi_inv, int(e), p) for e in range(N)], dtype=np.int64
+            )
             self.psi_br[l] = pw[br]
             self.psi_inv_br[l] = pwi[br]
             self.n_inv[l, 0] = pow(N, -1, p)
@@ -288,7 +327,9 @@ class RNSNTT:
                         A = a.reshape(B, L, m, 2, t)
                         U = A[..., 0, :]
                         V = (A[..., 1, :] * psi[:, m : 2 * m, None]) % q3
-                        a = jnp.stack([(U + V) % q3, (U - V) % q3], axis=-2).reshape(B, L, N)
+                        a = jnp.stack(
+                            [(U + V) % q3, (U - V) % q3], axis=-2
+                        ).reshape(B, L, N)
                         m <<= 1
                     return a
 
@@ -302,7 +343,9 @@ class RNSNTT:
                         U = A[..., 0, :]
                         V = A[..., 1, :]
                         D = ((U - V) % q3 * psi_inv[:, h : 2 * h, None]) % q3
-                        a = jnp.stack([(U + V) % q3, D], axis=-2).reshape(B, L, N)
+                        a = jnp.stack([(U + V) % q3, D], axis=-2).reshape(
+                            B, L, N
+                        )
                         t <<= 1
                         m = h
                     return (a * n_inv) % q2
@@ -324,7 +367,9 @@ class RNSNTT:
             blk = flat[s0 : s0 + C]
             nb = blk.shape[0]
             if nb < C:
-                blk = np.concatenate([blk, np.zeros((C - nb, L, N), dtype=np.int64)])
+                blk = np.concatenate(
+                    [blk, np.zeros((C - nb, L, N), dtype=np.int64)]
+                )
             out[s0 : s0 + nb] = np.asarray(fn(blk))[:nb]
         return out.reshape(lead + (L, N))
 
@@ -392,7 +437,7 @@ class RNSNTT:
         return a[..., None, :] % self.primes.reshape(-1, 1)
 
 
-_NTT_CACHE: Dict[Tuple[int, Tuple[int, ...]], RNSNTT] = {}
+_NTT_CACHE: dict[tuple[int, tuple[int, ...]], RNSNTT] = {}
 
 
 def get_rns_ntt(N: int, primes) -> RNSNTT:
@@ -407,7 +452,9 @@ class NegacyclicNTT:
 
     def __init__(self, N: int, q: int):
         if q >= (1 << 31):
-            raise ValueError("NegacyclicNTT supports primes q < 2^31 (int64 products)")
+            raise ValueError(
+                "NegacyclicNTT supports primes q < 2^31 (int64 products)"
+            )
         self.N = N
         self.q = q
         self._ntt = get_rns_ntt(N, (q,))
@@ -424,7 +471,9 @@ class NegacyclicNTT:
         return self.inverse((self.forward(a) * self.forward(b)) % self.q)
 
 
-def poly_mul_mod_ring(a: np.ndarray, b: np.ndarray, q: int, N: int) -> np.ndarray:
+def poly_mul_mod_ring(
+    a: np.ndarray, b: np.ndarray, q: int, N: int
+) -> np.ndarray:
     """Reference schoolbook product in Z_q[X] / (X^N + 1) (Python big integers)."""
     full = np.convolve(np.asarray(a, dtype=object), np.asarray(b, dtype=object))
     res = np.zeros(N, dtype=object)
@@ -440,7 +489,14 @@ def poly_mul_mod_ring(a: np.ndarray, b: np.ndarray, q: int, N: int) -> np.ndarra
 
 # HomomorphicEncryption.org security standard (2018), 128-bit classical security, ternary
 # secret, sigma = 3.2: maximum log2(q) per ring degree.
-HE_STANDARD_MAX_LOGQ_128 = {1024: 27, 2048: 54, 4096: 109, 8192: 218, 16384: 438, 32768: 881}
+HE_STANDARD_MAX_LOGQ_128 = {
+    1024: 27,
+    2048: 54,
+    4096: 109,
+    8192: 218,
+    16384: 438,
+    32768: 881,
+}
 
 
 @dataclass(frozen=True)
@@ -476,10 +532,12 @@ class BFVParams:
                 "(tests only)."
             )
         if not self.allow_insecure_toy and self.flood_bits < 40:
-            raise ValueError("flood_bits must be >= 40 for statistical circuit privacy")
+            raise ValueError(
+                "flood_bits must be >= 40 for statistical circuit privacy"
+            )
 
     @property
-    def primes(self) -> Tuple[int, ...]:
+    def primes(self) -> tuple[int, ...]:
         return find_ntt_primes(self.poly_degree, self.num_primes)
 
     @property
@@ -496,7 +554,10 @@ class BFVParams:
 
     @property
     def is_secure(self) -> bool:
-        return self.log_q <= HE_STANDARD_MAX_LOGQ_128.get(self.poly_degree, 0) and self.flood_bits >= 40
+        return (
+            self.log_q <= HE_STANDARD_MAX_LOGQ_128.get(self.poly_degree, 0)
+            and self.flood_bits >= 40
+        )
 
 
 # ---------------------------------------------------------------------------------------------
@@ -512,18 +573,24 @@ class BFVCiphertext:
         self.c1 = np.asarray(c1, dtype=np.int64)
         self.params = params
 
-    def to_wire(self) -> Tuple[np.ndarray, np.ndarray]:
+    def to_wire(self) -> tuple[np.ndarray, np.ndarray]:
         return self.c0.astype(np.uint32), self.c1.astype(np.uint32)
 
     @classmethod
     def from_wire(cls, data, params: BFVParams) -> "BFVCiphertext":
-        return cls(np.asarray(data[0], dtype=np.int64), np.asarray(data[1], dtype=np.int64), params)
+        return cls(
+            np.asarray(data[0], dtype=np.int64),
+            np.asarray(data[1], dtype=np.int64),
+            params,
+        )
 
 
 class BFVContext:
     """Encoding, key generation, encryption and decryption for RNS-BFV."""
 
-    def __init__(self, params: Optional[BFVParams] = None, rng: Optional[RandomSource] = None):
+    def __init__(
+        self, params: BFVParams | None = None, rng: RandomSource | None = None
+    ):
         self.params = params or BFVParams()
         self.rng = rng or RandomSource()
         p = self.params
@@ -532,19 +599,27 @@ class BFVContext:
         self.primes = np.array(p.primes, dtype=np.int64)
         self.L = len(self.primes)
         self.ntt = get_rns_ntt(self.N, p.primes)
-        self._s_ntt_cache = None  # (s, NTT(s)): the client's key is reused every call
+        self._s_ntt_cache = (
+            None  # (s, NTT(s)): the client's key is reused every call
+        )
         q = p.coeff_modulus
         self.q = q
         self._q_col = self.primes.reshape(-1, 1)
         # encoding: round(q m / t) = -rho * t^{-1} (mod q_l), rho = centered((q mod t) m mod t)
         self._q_mod_t = np.uint64(q % self.t)
-        self._t_inv = np.array([pow(self.t, -1, int(pi)) for pi in p.primes], dtype=np.int64).reshape(-1, 1)
+        self._t_inv = np.array(
+            [pow(self.t, -1, int(pi)) for pi in p.primes], dtype=np.int64
+        ).reshape(-1, 1)
         # decoding: t * phase / q = sum_l y_l * t / q_l (mod t), y_l = phase_l * (q/q_l)^{-1}
         self._qhat_inv = np.array(
             [pow(q // int(pi), -1, int(pi)) for pi in p.primes], dtype=np.int64
         ).reshape(-1, 1)
-        self._dec_a = np.array([self.t // int(pi) for pi in p.primes], dtype=np.uint64).reshape(-1, 1)
-        self._dec_b = np.array([self.t % int(pi) for pi in p.primes], dtype=np.int64).reshape(-1, 1)
+        self._dec_a = np.array(
+            [self.t // int(pi) for pi in p.primes], dtype=np.uint64
+        ).reshape(-1, 1)
+        self._dec_b = np.array(
+            [self.t % int(pi) for pi in p.primes], dtype=np.int64
+        ).reshape(-1, 1)
 
     # -- encoding -------------------------------------------------------------------------
     def scale_message(self, m: np.ndarray) -> np.ndarray:
@@ -561,17 +636,23 @@ class BFVContext:
         """round(t * phase / q) mod t for RNS phases (..., L, N) -> (..., N) int64 in [0, t)."""
         y = (phase * self._qhat_inv) % self._q_col
         yb = y * self._dec_b  # < 2^62
-        integer = (y.astype(np.uint64) * self._dec_a + (yb // self._q_col).astype(np.uint64)).sum(
-            axis=-2, dtype=np.uint64
-        )
-        frac = ((yb % self._q_col).astype(np.float64) / self._q_col.astype(np.float64)).sum(axis=-2)
+        integer = (
+            y.astype(np.uint64) * self._dec_a
+            + (yb // self._q_col).astype(np.uint64)
+        ).sum(axis=-2, dtype=np.uint64)
+        frac = (
+            (yb % self._q_col).astype(np.float64)
+            / self._q_col.astype(np.float64)
+        ).sum(axis=-2)
         res = integer + np.floor(frac + 0.5).astype(np.uint64)
         return (res & np.uint64(self.t - 1)).astype(np.int64)
 
     # -- sampling -------------------------------------------------------------------------
     def sample_uniform(self, lead_shape) -> np.ndarray:
         shape = tuple(lead_shape) + (self.L, self.N)
-        return _uniform_rns_from_bytes(self.rng.bytes(16 * int(np.prod(shape))), shape, self.primes)
+        return _uniform_rns_from_bytes(
+            self.rng.bytes(16 * int(np.prod(shape))), shape, self.primes
+        )
 
     def sample_flood(self, lead_shape, log_bound: int) -> np.ndarray:
         """Uniform integers in [-2^log_bound, 2^log_bound) in RNS form, shape lead + (L, N)."""
@@ -585,9 +666,13 @@ class BFVContext:
             bits = min(64, total_bits - 64 * k)
             w = self.rng.uniform_bits(shape, bits)
             wr = (w[..., None, :] % qu).astype(np.int64)
-            c = np.array([pow(2, 64 * k, int(p)) for p in self.primes], dtype=np.int64).reshape(-1, 1)
+            c = np.array(
+                [pow(2, 64 * k, int(p)) for p in self.primes], dtype=np.int64
+            ).reshape(-1, 1)
             acc = (acc + wr * c % q) % q
-        off = np.array([pow(2, log_bound, int(p)) for p in self.primes], dtype=np.int64).reshape(-1, 1)
+        off = np.array(
+            [pow(2, log_bound, int(p)) for p in self.primes], dtype=np.int64
+        ).reshape(-1, 1)
         return (acc - off) % q
 
     def _s_ntt(self, s: np.ndarray) -> np.ndarray:
@@ -599,7 +684,7 @@ class BFVContext:
         return s_ntt
 
     # -- keys and encryption --------------------------------------------------------------
-    def keygen(self) -> Tuple[np.ndarray, Tuple[np.ndarray, bytes]]:
+    def keygen(self) -> tuple[np.ndarray, tuple[np.ndarray, bytes]]:
         """Returns (s, (p0, a_seed)) with p0 = -(a s + e), a = expand(a_seed)."""
         s = self.rng.ternary((self.N,))
         a_seed = self.rng.bytes(32)
@@ -610,7 +695,9 @@ class BFVContext:
         p0 = (-(as_ + self.ntt.to_rns(e))) % self._q_col
         return s, (p0, a_seed)
 
-    def encrypt_symmetric(self, m: np.ndarray, s: np.ndarray) -> Tuple[np.ndarray, bytes]:
+    def encrypt_symmetric(
+        self, m: np.ndarray, s: np.ndarray
+    ) -> tuple[np.ndarray, bytes]:
         """Secret-key encryption of m (..., N); c1 is expanded from the returned 32-byte seed."""
         m = np.asarray(m)
         lead = m.shape[:-1]
@@ -628,16 +715,28 @@ class BFVContext:
         m = np.asarray(m)
         lead = m.shape[:-1]
         a = expand_uniform_rns(a_seed, (self.L, self.N), self.primes)
-        u = self.ntt.forward(self.ntt.to_rns(self.rng.ternary(lead + (self.N,))))
+        u = self.ntt.forward(
+            self.ntt.to_rns(self.rng.ternary(lead + (self.N,)))
+        )
         c0 = self.ntt.inverse(self.ntt.mul(u, self.ntt.forward(p0)))
         c1 = self.ntt.inverse(self.ntt.mul(u, self.ntt.forward(a)))
-        c0 = (c0 + self.ntt.to_rns(self.rng.cbd(lead + (self.N,))) + self.scale_message(m)) % self._q_col
-        c1 = (c1 + self.ntt.to_rns(self.rng.cbd(lead + (self.N,)))) % self._q_col
+        c0 = (
+            c0
+            + self.ntt.to_rns(self.rng.cbd(lead + (self.N,)))
+            + self.scale_message(m)
+        ) % self._q_col
+        c1 = (
+            c1 + self.ntt.to_rns(self.rng.cbd(lead + (self.N,)))
+        ) % self._q_col
         return BFVCiphertext(c0, c1, self.params)
 
-    def phase(self, c0: np.ndarray, c1: np.ndarray, s: np.ndarray) -> np.ndarray:
+    def phase(
+        self, c0: np.ndarray, c1: np.ndarray, s: np.ndarray
+    ) -> np.ndarray:
         s_ntt = self._s_ntt(s)
-        return (c0 + self.ntt.inverse(self.ntt.mul(self.ntt.forward(c1), s_ntt))) % self._q_col
+        return (
+            c0 + self.ntt.inverse(self.ntt.mul(self.ntt.forward(c1), s_ntt))
+        ) % self._q_col
 
     def decrypt(self, ct: BFVCiphertext, s: np.ndarray) -> np.ndarray:
         """Decrypts to plaintext polynomials in [0, t), vectorized over the batch."""
@@ -682,7 +781,9 @@ class MatmulPlan:
     def target_index(self) -> np.ndarray:
         r = np.arange(self.n_r)[:, None]
         j = np.arange(self.m_c)[None, :]
-        return r * self.d_c * self.m_c + j * self.d_c + self.d_c - 1  # (n_r, m_c)
+        return (
+            r * self.d_c * self.m_c + j * self.d_c + self.d_c - 1
+        )  # (n_r, m_c)
 
 
 def honest_noise_bound(plan: MatmulPlan, weight_bits: int) -> float:
@@ -692,17 +793,26 @@ def honest_noise_bound(plan: MatmulPlan, weight_bits: int) -> float:
     return (B_e + 0.5) * w_l1 + 2.0 * B_e * plan.N + B_e + 0.5
 
 
-def flood_log_bound(params: BFVParams, plan: MatmulPlan, weight_bits: int) -> int:
-    return int(math.ceil(math.log2(honest_noise_bound(plan, weight_bits)))) + params.flood_bits
+def flood_log_bound(
+    params: BFVParams, plan: MatmulPlan, weight_bits: int
+) -> int:
+    return (
+        int(math.ceil(math.log2(honest_noise_bound(plan, weight_bits))))
+        + params.flood_bits
+    )
 
 
-def plan_is_feasible(params: BFVParams, plan: MatmulPlan, weight_bits: int) -> bool:
+def plan_is_feasible(
+    params: BFVParams, plan: MatmulPlan, weight_bits: int
+) -> bool:
     fb = flood_log_bound(params, plan, weight_bits)
     # |noise| <= B + F <= 2F = 2^(fb + 1) must be <= q / 2^(l + 2)
     return fb + 1 <= math.floor(params.log_q) - params.plain_bits - 2
 
 
-def plan_matmul(n: int, d: int, m: int, params: BFVParams, weight_bits: int) -> MatmulPlan:
+def plan_matmul(
+    n: int, d: int, m: int, params: BFVParams, weight_bits: int
+) -> MatmulPlan:
     """Deterministic (public) choice of the packing that minimizes a simple cost model."""
     N = params.poly_degree
 
@@ -756,7 +866,9 @@ def pack_weights(W: np.ndarray, plan: MatmulPlan) -> np.ndarray:
     p = plan
     Wp = np.zeros((p.n_kc * p.d_c, p.n_jb * p.m_c), dtype=np.int64)
     Wp[: p.d, : p.m] = W
-    Wp = Wp.reshape(p.n_kc, p.d_c, p.n_jb, p.m_c).transpose(0, 2, 3, 1)[..., ::-1]
+    Wp = Wp.reshape(p.n_kc, p.d_c, p.n_jb, p.m_c).transpose(0, 2, 3, 1)[
+        ..., ::-1
+    ]
     Wp = Wp.reshape(p.n_kc, p.n_jb, p.m_c * p.d_c)
     res = np.zeros((p.n_kc, p.n_jb, p.N), dtype=np.int64)
     res[..., : Wp.shape[-1]] = Wp
@@ -779,24 +891,40 @@ def extract_targets(polys: np.ndarray, plan: MatmulPlan) -> np.ndarray:
 class BFVLinearClient:
     """Client (rank 0) of the HE linear layer: holds the secret key."""
 
-    def __init__(self, params: Optional[BFVParams] = None, insecure_test_seed: Optional[Any] = None):
+    def __init__(
+        self,
+        params: BFVParams | None = None,
+        insecure_test_seed: Any | None = None,
+    ):
         self.params = params or BFVParams()
-        self.ctx = BFVContext(self.params, RandomSource(insecure_test_seed, "client"))
+        self.ctx = BFVContext(
+            self.params, RandomSource(insecure_test_seed, "client")
+        )
         self.sk, self.pk = self.ctx.keygen()
         self.pk_fingerprint = hashlib.sha256(
             self.pk[0].astype(np.uint32).tobytes() + self.pk[1]
         ).digest()[:16]
 
-    def public_key_wire(self) -> Dict[str, Any]:
-        return {"p0": self.pk[0].astype(np.uint32), "a_seed": self.pk[1], "fp": self.pk_fingerprint}
+    def public_key_wire(self) -> dict[str, Any]:
+        return {
+            "p0": self.pk[0].astype(np.uint32),
+            "a_seed": self.pk[1],
+            "fp": self.pk_fingerprint,
+        }
 
-    def encrypt_matrix(self, x_mod_t: np.ndarray, plan: MatmulPlan) -> Dict[str, Any]:
+    def encrypt_matrix(
+        self, x_mod_t: np.ndarray, plan: MatmulPlan
+    ) -> dict[str, Any]:
         """Encrypts all rows of x (n, d) (values mod t) in one message."""
         polys = pack_inputs(np.asarray(x_mod_t, dtype=np.int64), plan)
         c0, seed = self.ctx.encrypt_symmetric(polys, self.sk)
-        return {"c0": c0.astype(np.uint32), "c1_seed": seed, "shape": (plan.n, plan.d, plan.m)}
+        return {
+            "c0": c0.astype(np.uint32),
+            "c1_seed": seed,
+            "shape": (plan.n, plan.d, plan.m),
+        }
 
-    def decrypt_full(self, reply: Dict[str, Any]) -> np.ndarray:
+    def decrypt_full(self, reply: dict[str, Any]) -> np.ndarray:
         """Decrypts every coefficient of every returned ciphertext: (n_rb, n_jb, N) in [0, t).
 
         This is exactly the client's view of the plaintexts (used by the leakage tests).
@@ -805,13 +933,17 @@ class BFVLinearClient:
         c1 = np.asarray(reply["c1"], dtype=np.int64)
         return self.ctx.decode_phase(self.ctx.phase(c0, c1, self.sk))
 
-    def decrypt_shares(self, reply: Dict[str, Any], plan: MatmulPlan) -> np.ndarray:
+    def decrypt_shares(
+        self, reply: dict[str, Any], plan: MatmulPlan
+    ) -> np.ndarray:
         """Client share a = x_0 W + U_target (mod t), shape (n, m)."""
         return extract_targets(self.decrypt_full(reply), plan)
 
 
-WEIGHT_NTT_CACHE_BYTES = 1 << 30  # server-side cache of weight NTTs (process-local)
-_WEIGHT_NTT_CACHE: Dict[Any, np.ndarray] = {}
+WEIGHT_NTT_CACHE_BYTES = (
+    1 << 30
+)  # server-side cache of weight NTTs (process-local)
+_WEIGHT_NTT_CACHE: dict[Any, np.ndarray] = {}
 
 
 class BFVLinearServer:
@@ -820,33 +952,47 @@ class BFVLinearServer:
     def __init__(
         self,
         weight_matrix: np.ndarray,
-        params: Optional[BFVParams] = None,
-        pk: Optional[Dict[str, Any]] = None,
-        weight_bits: Optional[int] = None,
-        insecure_test_seed: Optional[Any] = None,
+        params: BFVParams | None = None,
+        pk: dict[str, Any] | None = None,
+        weight_bits: int | None = None,
+        insecure_test_seed: Any | None = None,
     ):
         self.params = params or BFVParams()
         self.W = np.asarray(weight_matrix, dtype=np.int64)
         if self.W.ndim != 2:
             raise ValueError("weight_matrix must be 2-D (d x m)")
         max_abs = int(np.max(np.abs(self.W))) if self.W.size else 0
-        self.weight_bits = int(weight_bits) if weight_bits is not None else max(1, max_abs.bit_length())
+        self.weight_bits = (
+            int(weight_bits)
+            if weight_bits is not None
+            else max(1, max_abs.bit_length())
+        )
         if max_abs >= (1 << self.weight_bits):
             raise ValueError(
                 f"|W_int| = {max_abs} exceeds the public weight bound 2^{self.weight_bits}; "
                 "raise mpc.he_weight_int_bits"
             )
-        self.ctx = BFVContext(self.params, RandomSource(insecure_test_seed, "server"))
+        self.ctx = BFVContext(
+            self.params, RandomSource(insecure_test_seed, "server")
+        )
         self._pk_ntt = None
         if pk is not None:
             self.set_public_key(pk)
 
     def _weight_ntt(self, plan: MatmulPlan) -> np.ndarray:
         """NTT of the packed weight polynomials, cached (bounded LRU keyed by W's bytes + plan)."""
-        key = (hashlib.sha256(self.W.tobytes()).digest(), self.W.shape, self.params, plan.d_c, plan.m_c)
+        key = (
+            hashlib.sha256(self.W.tobytes()).digest(),
+            self.W.shape,
+            self.params,
+            plan.d_c,
+            plan.m_c,
+        )
         hit = _WEIGHT_NTT_CACHE.pop(key, None)
         if hit is None:
-            hit = self.ctx.ntt.forward(self.ctx.ntt.to_rns(pack_weights(self.W, plan))).astype(np.uint32)
+            hit = self.ctx.ntt.forward(
+                self.ctx.ntt.to_rns(pack_weights(self.W, plan))
+            ).astype(np.uint32)
         _WEIGHT_NTT_CACHE[key] = hit
         total = sum(v.nbytes for v in _WEIGHT_NTT_CACHE.values())
         while total > WEIGHT_NTT_CACHE_BYTES and len(_WEIGHT_NTT_CACHE) > 1:
@@ -854,10 +1000,12 @@ class BFVLinearServer:
             total -= _WEIGHT_NTT_CACHE.pop(old).nbytes
         return hit.astype(np.int64)
 
-    def set_public_key(self, pk: Dict[str, Any]) -> None:
+    def set_public_key(self, pk: dict[str, Any]) -> None:
         ntt = self.ctx.ntt
         p0 = np.asarray(pk["p0"], dtype=np.int64)
-        a = expand_uniform_rns(pk["a_seed"], (self.ctx.L, self.ctx.N), self.ctx.primes)
+        a = expand_uniform_rns(
+            pk["a_seed"], (self.ctx.L, self.ctx.N), self.ctx.primes
+        )
         self._pk_ntt = (ntt.forward(p0), ntt.forward(a))
 
     def set_public_key_ntt(self, pk_ntt) -> None:
@@ -865,21 +1013,25 @@ class BFVLinearServer:
 
     def evaluate(
         self,
-        query: Dict[str, Any],
-        x1_mod_t: Optional[np.ndarray] = None,
-        plan: Optional[MatmulPlan] = None,
+        query: dict[str, Any],
+        x1_mod_t: np.ndarray | None = None,
+        plan: MatmulPlan | None = None,
         max_chunk_bytes: int = 1 << 29,
-    ) -> Tuple[Dict[str, Any], np.ndarray]:
+    ) -> tuple[dict[str, Any], np.ndarray]:
         """Evaluates Enc(x_0) @ W (+ x_1 @ W), masks and floods every coefficient.
 
         Returns (reply, r) where r (n, m) in [0, t) is the server's share: a + r = x W (mod t).
         """
         if self._pk_ntt is None:
-            raise RuntimeError("server has no client public key (needed for re-randomization)")
+            raise RuntimeError(
+                "server has no client public key (needed for re-randomization)"
+            )
         ctx, ntt = self.ctx, self.ctx.ntt
         n, d, m = query["shape"]
         if (d, m) != self.W.shape:
-            raise ValueError(f"query shape {(n, d, m)} does not match W {self.W.shape}")
+            raise ValueError(
+                f"query shape {(n, d, m)} does not match W {self.W.shape}"
+            )
         plan = plan or plan_matmul(n, d, m, self.params, self.weight_bits)
         if not plan_is_feasible(self.params, plan, self.weight_bits):
             raise ValueError("packing plan violates the noise budget")
@@ -909,14 +1061,18 @@ class BFVLinearServer:
                 acc0 = (acc0 + (X0[s0:s1, kc, None] * Wn[None, kc]) % q) % q
                 acc1 = (acc1 + (X1[s0:s1, kc, None] * Wn[None, kc]) % q) % q
             # re-randomize with a fresh public-key encryption of zero: + (p0 u, p1 u)
-            u = ntt.forward(ntt.to_rns(ctx.rng.ternary((s1 - s0, plan.n_jb, N))))
+            u = ntt.forward(
+                ntt.to_rns(ctx.rng.ternary((s1 - s0, plan.n_jb, N)))
+            )
             acc0 = (acc0 + (u * p0n) % q) % q
             acc1 = (acc1 + (u * p1n) % q) % q
             out0[s0:s1] = ntt.inverse(acc0)
             out1[s0:s1] = ntt.inverse(acc1)
 
         # mask: every coefficient of every output ciphertext gets a fresh uniform value in Z_t
-        U = ctx.rng.uniform_bits((plan.n_rb, plan.n_jb, N), self.params.plain_bits).astype(np.int64)
+        U = ctx.rng.uniform_bits(
+            (plan.n_rb, plan.n_jb, N), self.params.plain_bits
+        ).astype(np.int64)
         fb = flood_log_bound(self.params, plan, self.weight_bits)
         e1 = ntt.to_rns(ctx.rng.cbd((plan.n_rb, plan.n_jb, N)))
         e2 = ntt.to_rns(ctx.rng.cbd((plan.n_rb, plan.n_jb, N)))
@@ -945,7 +1101,7 @@ _CLIENT_SESSIONS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 _SERVER_SESSIONS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 
 
-_FALLBACK_SESSIONS: Dict[Tuple[str, int], Dict] = {}
+_FALLBACK_SESSIONS: dict[tuple[str, int], dict] = {}
 
 
 def clear_he_cache() -> None:
@@ -956,7 +1112,7 @@ def clear_he_cache() -> None:
     _WEIGHT_NTT_CACHE.clear()
 
 
-def _session_dict(store, kind: str, c) -> Dict:
+def _session_dict(store, kind: str, c) -> dict:
     try:
         return store.setdefault(c, {})
     except TypeError:  # communicator not weak-referenceable
@@ -970,7 +1126,7 @@ def _client_session(c, params: BFVParams):
     return d[params]
 
 
-def _server_pk_cache(c) -> Dict[bytes, Any]:
+def _server_pk_cache(c) -> dict[bytes, Any]:
     return _session_dict(_SERVER_SESSIONS, "server", c)
 
 
@@ -981,7 +1137,7 @@ def _server_pk_cache(c) -> Dict[bytes, Any]:
 _WARNED_N = set()
 
 
-def resolve_params(params: Optional[BFVParams] = None) -> BFVParams:
+def resolve_params(params: BFVParams | None = None) -> BFVParams:
     """BFV parameters from `params` or the `mpc.he_*` config keys (secure defaults)."""
     if isinstance(params, BFVParams):
         return params
@@ -1038,6 +1194,7 @@ def _lift_mod_t(share_mod_t: np.ndarray, rank: int, plain_bits: int, like):
     y = A + r - t/2 (mod t, centered), valid when |y| < t/2.
     """
     import jax.numpy as jnp
+
     from prix.array import Array
 
     t = np.int64(1 << plain_bits)
@@ -1045,7 +1202,9 @@ def _lift_mod_t(share_mod_t: np.ndarray, rank: int, plain_bits: int, like):
     s = np.asarray(share_mod_t, dtype=np.int64)
     if rank == 0:
         s = ((s + half) & (t - 1)) - t  # D_0 = A - t
-    D = Array.from_shares(jnp.asarray(s), precision=0, device=getattr(like, "device", None))
+    D = Array.from_shares(
+        jnp.asarray(s), precision=0, device=getattr(like, "device", None)
+    )
     w = D._ltz()  # [D < 0]  <=>  no wrap
     w_sh = np.asarray(w.share, dtype=np.int64)
     y = s + t * w_sh
@@ -1058,11 +1217,11 @@ def evaluate_he_linear_layer(
     x,
     weight,
     bias=None,
-    params: Optional[Any] = None,
-    packing: Optional[str] = None,
-    backend: Optional[str] = None,
+    params: Any | None = None,
+    packing: str | None = None,
+    backend: str | None = None,
 ):
-    """y = x @ weight.T + bias with the linear part evaluated under RNS-BFV (see module docstring).
+    """Y = x @ weight.T + bias with the linear part evaluated under RNS-BFV (see module docstring).
 
     Args:
         x: secret-shared `prix.Array` (..., in_features).
@@ -1077,8 +1236,9 @@ def evaluate_he_linear_layer(
     Falls back to the ordinary MPC matmul when world_size != 2.
     """
     import jax.numpy as jnp
-    import prix.communicator as comm
+
     from prix.array import Array
+    import prix.communicator as comm
     from prix.config import cfg
     from prix.encoder import encode
 
@@ -1103,7 +1263,9 @@ def evaluate_he_linear_layer(
     rank = c.get_rank()
     w_shape = tuple(weight.shape)
     if len(w_shape) != 2 or w_shape[1] != x.shape[-1]:
-        raise ValueError(f"weight shape {w_shape} must be (out_features, {x.shape[-1]})")
+        raise ValueError(
+            f"weight shape {w_shape} must be (out_features, {x.shape[-1]})"
+        )
     out_features, in_features = w_shape
 
     f_cfg = int(cfg.encoder.precision_bits)
@@ -1124,7 +1286,9 @@ def evaluate_he_linear_layer(
         f_w = f_cfg
         plain_w = None
     int_bits = int(cfg.mpc.get("he_weight_int_bits", 6))
-    weight_bits = f_w + int_bits  # public bound: |W| < 2^int_bits (64 by default)
+    weight_bits = (
+        f_w + int_bits
+    )  # public bound: |W| < 2^int_bits (64 by default)
 
     he_params = resolve_params(params)
     t = he_params.plain_modulus
@@ -1133,7 +1297,9 @@ def evaluate_he_linear_layer(
     x_flat = np.asarray(x.share, dtype=np.int64).reshape(-1, in_features)
     n = x_flat.shape[0]
     plan = plan_matmul(n, in_features, out_features, he_params, weight_bits)
-    x_mod_t = x_flat & tmask  # exact local conversion Z_{2^64} -> Z_t (t | 2^64)
+    x_mod_t = (
+        x_flat & tmask
+    )  # exact local conversion Z_{2^64} -> Z_t (t | 2^64)
 
     if rank == 0:
         sess = _client_session(c, he_params)
@@ -1147,17 +1313,23 @@ def evaluate_he_linear_layer(
         share_t = client.decrypt_shares(reply, plan)
     else:
         if plain_w is not None:
-            W_enc = np.asarray(plain_w, dtype=np.int64)  # (out, in), scale 2^f_w
+            W_enc = np.asarray(
+                plain_w, dtype=np.int64
+            )  # (out, in), scale 2^f_w
         else:
             W_enc = np.asarray(encode(weight, precision=f_w), dtype=np.int64)
         W_int = W_enc.reshape(out_features, in_features).T
         query = c.recv_obj(src=0)
         cache = _server_pk_cache(c)
         if query.get("pk") is not None:
-            tmp = BFVLinearServer(np.zeros((1, 1), dtype=np.int64), he_params, pk=query["pk"])
+            tmp = BFVLinearServer(
+                np.zeros((1, 1), dtype=np.int64), he_params, pk=query["pk"]
+            )
             cache[query["fp"]] = (he_params, tmp._pk_ntt)
         if query["fp"] not in cache or cache[query["fp"]][0] != he_params:
-            raise RuntimeError("HE server has no public key for this client session")
+            raise RuntimeError(
+                "HE server has no public key for this client session"
+            )
         server = BFVLinearServer(W_int, he_params, weight_bits=weight_bits)
         server.set_public_key_ntt(cache[query["fp"]][1])
         reply, share_t = server.evaluate(query, x1_mod_t=x_mod_t, plan=plan)
@@ -1165,7 +1337,9 @@ def evaluate_he_linear_layer(
 
     y = _lift_mod_t(share_t, rank, he_params.plain_bits, x)
     res = x.clone()
-    res.share = jnp.asarray(y.reshape(orig_shape[:-1] + (out_features,)), dtype=x.share.dtype)
+    res.share = jnp.asarray(
+        y.reshape(orig_shape[:-1] + (out_features,)), dtype=x.share.dtype
+    )
     if f_w > 0:
         method = cfg.encoder.truncation
         if method == "egk":

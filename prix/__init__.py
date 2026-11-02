@@ -22,27 +22,46 @@ import jax.numpy as jnp
 
 jax.config.update("jax_enable_x64", True)
 
-import prix.communicator as comm
-from prix.approximations import LookupTables, bernoulli, randn, where as _where_method
-from prix.array import Array, IgnoreEncodings, Ptype, ptype
-from prix.config import cfg
-from prix.evaluator import EvaluatorClient, EvaluatorServer
-from prix.provider import (
-    TTPClient,
-    TTPServer,
-    TrustedFirstParty,
-    TrustedThirdParty,
-    get_default_provider,
-    set_default_provider,
-)
-from prix.random import PRNGGenerator, generate_kbit_random_tensor
 from prix import autograd as _autograd
-from prix.autograd import enable_grad, grad, is_grad_enabled, no_grad, set_grad_enabled, value_and_grad
+from prix.approximations import LookupTables
+from prix.approximations import bernoulli
+from prix.approximations import randn
+from prix.approximations import where as _where_method
+from prix.array import Array
+from prix.array import IgnoreEncodings
+from prix.array import Ptype
+from prix.array import ptype
+from prix.autograd import enable_grad
+from prix.autograd import grad
+from prix.autograd import is_grad_enabled
+from prix.autograd import no_grad
+from prix.autograd import set_grad_enabled
+from prix.autograd import value_and_grad
+import prix.communicator as comm
+from prix.config import cfg
+from prix.evaluator import EvaluatorClient
+from prix.evaluator import EvaluatorServer
+from prix.provider import TrustedFirstParty
+from prix.provider import TrustedThirdParty
+from prix.provider import TTPClient
+from prix.provider import TTPServer
+from prix.provider import get_default_provider
+from prix.provider import set_default_provider
+from prix.random import PRNGGenerator
+from prix.random import generate_kbit_random_tensor
 
 _autograd.install()
-from prix import optim, pipeline, rag, security, sharding  # noqa: E402
+from prix import optim  # noqa: E402
+from prix import pipeline  # noqa: E402
+from prix import rag  # noqa: E402
+from prix import security  # noqa: E402
+from prix import sharding  # noqa: E402
 from prix.communicator import AsyncCommHandle  # noqa: E402
-from prix.io import load, load_from_party, load_shares, save, save_shares  # noqa: E402
+from prix.io import load  # noqa: E402
+from prix.io import load_from_party  # noqa: E402
+from prix.io import load_shares  # noqa: E402
+from prix.io import save  # noqa: E402
+from prix.io import save_shares  # noqa: E402
 
 generators = {}
 
@@ -52,13 +71,13 @@ def _xor_bytes(a, b):
 
 
 def _agree_prgs(communicator, rank, world_size):
-    """
-    Exchanges the resolved PRG tags with every other party. 'auto' resolutions that differ
+    """Exchanges the resolved PRG tags with every other party. 'auto' resolutions that differ
     (e.g. one party lacks AES-NI or runs on an accelerator) fall back to ChaCha on all parties;
     explicit settings that differ, or that resolve differently, raise.
     """
     from prix import random as _rnd
-    from prix.fss import _cfg_chacha_rounds, resolve_fss_prg_tag
+    from prix.fss import _cfg_chacha_rounds
+    from prix.fss import resolve_fss_prg_tag
 
     mine = {
         "prng": _rnd.resolve_prng_tag(agreed=False),
@@ -69,7 +88,10 @@ def _agree_prgs(communicator, rank, world_size):
     for dst in range(world_size):
         if dst != rank:
             communicator.send_obj(mine, dst)
-    profiles = [mine if src == rank else communicator.recv_obj(src) for src in range(world_size)]
+    profiles = [
+        mine if src == rank else communicator.recv_obj(src)
+        for src in range(world_size)
+    ]
     fallback = {"prng": "chacha12", "fss_prg": f"chacha{_cfg_chacha_rounds()}"}
     for kind in ("prng", "fss_prg"):
         tags = {p[kind] for p in profiles}
@@ -77,7 +99,9 @@ def _agree_prgs(communicator, rank, world_size):
             continue
         if all(p["raw_" + kind] == "auto" for p in profiles):
             _rnd.set_agreed_tag(kind, fallback[kind])
-            logging.info(f"PriX: parties resolved cfg.mpc.{kind}='auto' differently ({sorted(tags)}); using {fallback[kind]!r}")
+            logging.info(
+                f"PriX: parties resolved cfg.mpc.{kind}='auto' differently ({sorted(tags)}); using {fallback[kind]!r}"
+            )
         else:
             raise RuntimeError(
                 f"parties resolved cfg.mpc.{kind} to different PRGs {sorted(tags)}; set the same "
@@ -86,8 +110,7 @@ def _agree_prgs(communicator, rank, world_size):
 
 
 def _setup_prng():
-    """
-    Generate shared random seeds across parties to generate pseudo-random
+    """Generate shared random seeds across parties to generate pseudo-random
     sharings of zero (PRZS) without communication.
     """
     global generators
@@ -99,7 +122,8 @@ def _setup_prng():
     # seed is private to it, pairwise PRZS seeds are known only to the two
     # adjacent parties, and the "global" seed is known only to the MPC parties
     # (not to the TTP or Fission evaluators).
-    from prix.random import clear_agreed_tags, fresh_seed
+    from prix.random import clear_agreed_tags
+    from prix.random import fresh_seed
 
     clear_agreed_tags()
     if world_size >= 2:
@@ -121,7 +145,9 @@ def _setup_prng():
         seed_global = my_global
         for src in range(world_size):
             if src != rank:
-                seed_global = _xor_bytes(seed_global, bytes(communicator.recv_obj(src)))
+                seed_global = _xor_bytes(
+                    seed_global, bytes(communicator.recv_obj(src))
+                )
         _agree_prgs(communicator, rank, world_size)
     else:
         seed_prev = seed_next = fresh_seed()
@@ -142,8 +168,7 @@ def _setup_prng():
 
 
 def security_profile():
-    """
-    The security-relevant settings of this session as a plain dict, for benchmarks to store
+    """The security-relevant settings of this session as a plain dict, for benchmarks to store
     with their results:
       provider          "TTP" | "TFP" | "dealer" (offline bundles)
       simulated_dealer  True if the insecure simulated dealer (TFP) provides the randomness
@@ -164,7 +189,9 @@ def security_profile():
     dealer = _provider.dealer_mode()
     sim = _provider.simulated_dealer_active(ws)
     prng_eff, fss_eff = _rnd.prng_tag(), fss_prg_tag()
-    insecure_prg = prng_eff in _rnd.INSECURE_PRNG_TAGS or fss_eff == "splitmix64"
+    insecure_prg = (
+        prng_eff in _rnd.INSECURE_PRNG_TAGS or fss_eff == "splitmix64"
+    )
     return {
         "provider": "dealer" if dealer else _provider.canonical_provider_name(),
         "simulated_dealer": bool(sim),
@@ -173,7 +200,9 @@ def security_profile():
         "prng_effective": prng_eff,
         "fss_prg": str(getattr(cfg.mpc, "fss_prg", "auto")),
         "fss_prg_effective": fss_eff,
-        "fss_prg_rounds": int(getattr(cfg.mpc, "fss_prg_rounds", 12)) if fss_eff.startswith("chacha") else None,
+        "fss_prg_rounds": int(getattr(cfg.mpc, "fss_prg_rounds", 12))
+        if fss_eff.startswith("chacha")
+        else None,
         "seed_bits": _rnd.SEED_BITS,
         "world_size": ws,
         "aes": _rnd.aes_info(),
@@ -222,8 +251,7 @@ def _check_fss_world_size(world_size):
 
 
 def set_mode(mode, device=None, overrides=None):
-    """
-    Switch PriX's MPC approximation backend in one line:
+    """Switch PriX's MPC approximation backend in one line:
       - 'default': first-order Chebyshev-node spline FSS LUTs with SIGMA's 1-round Truncate-Reduce indexing + EGK product truncation (fastest secure preset)
       - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot) + EGK truncation, published table sizes; 'curl_ext' widens them for real checkpoints
       - 'wave': Wave (PoPETs 2025) 2-round FSS Wavelet Look-Up Tables (PyWavelets bior2.2 + deterministic DPF/DCF truncation + Beaver 8-tuple)
@@ -236,21 +264,34 @@ def set_mode(mode, device=None, overrides=None):
     Inside a running session the correlated-randomness source chosen at `prix.init` (provider,
     simulated-dealer opt-in, offline dealer) cannot change: those keys keep their session values.
     """
-    in_session = comm.is_initialized() and comm.get().get_rank() < comm.get().get_world_size()
+    in_session = (
+        comm.is_initialized()
+        and comm.get().get_rank() < comm.get().get_world_size()
+    )
     session_keys = ("provider", "simulated_dealer", "dealer")
-    kept = {k: cfg.mpc.get(k, None) for k in session_keys} if in_session else None
-    previous = copy.deepcopy(object.__getattribute__(cfg, "config")) if in_session else None
+    kept = (
+        {k: cfg.mpc.get(k, None) for k in session_keys} if in_session else None
+    )
+    previous = (
+        copy.deepcopy(object.__getattribute__(cfg, "config"))
+        if in_session
+        else None
+    )
     cfg.set_mode(mode)
     _apply_overrides(overrides)
     if in_session:
         try:
             _check_fss_world_size(comm.get().get_world_size())
         except ValueError:
-            cfg.set_config(previous)  # the session keeps running under its current mode
+            cfg.set_config(
+                previous
+            )  # the session keeps running under its current mode
             raise
         for k, v in kept.items():
             if cfg.mpc.get(k, None) != v:
-                logging.info(f"PriX: set_mode({mode!r}) keeps the session's mpc.{k}={v!r}")
+                logging.info(
+                    f"PriX: set_mode({mode!r}) keeps the session's mpc.{k}={v!r}"
+                )
                 setattr(cfg.mpc, k, v)
         LookupTables(device=device)
     return cfg
@@ -274,8 +315,7 @@ def init(
     session=None,
     network=None,
 ):
-    """
-    Initialize PriX: loads config, initializes communicator, PRNG generators,
+    """Initialize PriX: loads config, initializes communicator, PRNG generators,
     Wavelet LookupTables, TTPClient (if configured), and EvaluatorClient (if configured).
 
     Multi-host runs use `transport="tcp"` with `peers`, one "host:port" per process in rank
@@ -311,11 +351,16 @@ def init(
     import prix.provider as _provider
 
     _check_fss_world_size(world_size)
-    _provider.set_single_party_session(int(world_size) == 1 and not use_distributed)
+    _provider.set_single_party_session(
+        int(world_size) == 1 and not use_distributed
+    )
     _provider.normalize_provider_config()
     # The TTP slot holds the TTP dealer or the network offline dealer (cfg.mpc.dealer is True);
     # cfg.mpc.dealer == "files" means bundles are loaded from files (no dealer process).
-    init_ttp = _provider.canonical_provider_name() == "TTP" or _provider.network_dealer()
+    init_ttp = (
+        _provider.canonical_provider_name() == "TTP"
+        or _provider.network_dealer()
+    )
     comm._init(
         rank=rank,
         world_size=world_size,
@@ -368,7 +413,11 @@ def uninit():
         if comm.get().get_rank() < comm.get().get_world_size():
             TTPClient.uninit()
             EvaluatorClient.uninit()
-            if _provider.network_dealer() and cfg.mpc.provider != "TTP" and comm.get().get_rank() == 0:
+            if (
+                _provider.network_dealer()
+                and cfg.mpc.provider != "TTP"
+                and comm.get().get_rank() == 0
+            ):
                 try:  # releases the network dealer (prix.dealer.DealerServer)
                     comm.get().send_obj("terminate", comm.get().get_ttp_rank())
                 except Exception:
@@ -382,9 +431,16 @@ def is_initialized():
     return comm.is_initialized()
 
 
-def serve(rank, world_size, evaluator_size=0, cfg_file=None, mode=None, dealer=None, **comm_kwargs):
-    """
-    Runs a helper process for multi-host deployments: the TTP dealer (rank == world_size when
+def serve(
+    rank,
+    world_size,
+    evaluator_size=0,
+    cfg_file=None,
+    mode=None,
+    dealer=None,
+    **comm_kwargs,
+):
+    """Runs a helper process for multi-host deployments: the TTP dealer (rank == world_size when
     `cfg.mpc.provider == "TTP"`) or a Fission evaluator (any later rank). Takes the same
     transport arguments as `prix.init` (e.g. `transport="tcp", peers=[...], tls={...}`) and
     returns when the MPC parties shut down. With `dealer=prix.dealer.Job(...)`, rank == world_size
@@ -395,10 +451,19 @@ def serve(rank, world_size, evaluator_size=0, cfg_file=None, mode=None, dealer=N
             cfg.load_config(cfg_file or mode)
         cfg.mpc.dealer = True
         cfg_file = mode = None
-    init(rank, world_size, evaluator_size, cfg_file=cfg_file, mode=mode, **comm_kwargs)
+    init(
+        rank,
+        world_size,
+        evaluator_size,
+        cfg_file=cfg_file,
+        mode=mode,
+        **comm_kwargs,
+    )
     try:
         if rank < world_size:
-            raise ValueError("prix.serve is for TTP/evaluator ranks; MPC parties call prix.init")
+            raise ValueError(
+                "prix.serve is for TTP/evaluator ranks; MPC parties call prix.init"
+            )
         if dealer is not None and rank == world_size:
             from prix.dealer import DealerServer
 
@@ -452,27 +517,40 @@ def rand(*sizes, device=None, ptype=Ptype.arithmetic):
 def zeros(*sizes, device=None, ptype=Ptype.arithmetic):
     if len(sizes) == 1 and isinstance(sizes[0], (tuple, list)):
         sizes = tuple(sizes[0])
-    return Array(jnp.zeros(sizes, dtype=jnp.float32), src=0, device=device, ptype=ptype)
+    return Array(
+        jnp.zeros(sizes, dtype=jnp.float32), src=0, device=device, ptype=ptype
+    )
 
 
 def ones(*sizes, device=None, ptype=Ptype.arithmetic):
     if len(sizes) == 1 and isinstance(sizes[0], (tuple, list)):
         sizes = tuple(sizes[0])
-    return Array(jnp.ones(sizes, dtype=jnp.float32), src=0, device=device, ptype=ptype)
+    return Array(
+        jnp.ones(sizes, dtype=jnp.float32), src=0, device=device, ptype=ptype
+    )
 
 
 def full(size, fill_value, device=None, ptype=Ptype.arithmetic):
     if isinstance(size, int):
         size = (size,)
-    return Array(jnp.full(tuple(size), fill_value, dtype=jnp.float32), src=0, device=device, ptype=ptype)
+    return Array(
+        jnp.full(tuple(size), fill_value, dtype=jnp.float32),
+        src=0,
+        device=device,
+        ptype=ptype,
+    )
 
 
 def arange(*args, device=None, ptype=Ptype.arithmetic):
-    return Array(jnp.arange(*args, dtype=jnp.float32), src=0, device=device, ptype=ptype)
+    return Array(
+        jnp.arange(*args, dtype=jnp.float32), src=0, device=device, ptype=ptype
+    )
 
 
 def eye(n, m=None, device=None, ptype=Ptype.arithmetic):
-    return Array(jnp.eye(n, M=m, dtype=jnp.float32), src=0, device=device, ptype=ptype)
+    return Array(
+        jnp.eye(n, M=m, dtype=jnp.float32), src=0, device=device, ptype=ptype
+    )
 
 
 def trace(tracing=True):
@@ -522,7 +600,9 @@ def log(*args, in_order=False, dst=0, level=logging.INFO):
         logging.log(level, *args)
 
 
-from prix.launcher import MultiProcessLauncher, run, run_multiprocess  # noqa: E402
+from prix.launcher import MultiProcessLauncher  # noqa: E402
+from prix.launcher import run  # noqa: E402
+from prix.launcher import run_multiprocess  # noqa: E402
 import prix.nn as nn  # noqa: E402
 
 mpc = SimpleNamespace(

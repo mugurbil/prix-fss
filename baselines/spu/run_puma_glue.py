@@ -36,13 +36,13 @@ Usage (SPU venv, see baselines/spu/setup.sh):
 """
 
 import argparse
+from contextlib import contextmanager
+from contextlib import nullcontext as _nullcontext
 import json
 import os
 import sys
 import threading
 import time
-from contextlib import contextmanager
-from contextlib import nullcontext as _nullcontext
 
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
@@ -83,22 +83,45 @@ def hack_gelu(x, axis=-1, where=None, initial=None):
     b2 = x > 3.0
     b3 = b1 ^ b2 ^ True  # x in [-1.95, 3.0]
     b4 = b0 ^ b1  # x in [-4, -1.95]
-    a_coeffs = jnp.array([-0.5054031199708174, -0.42226581151983866, -0.11807612951181953, -0.011034134030615728])
-    b_coeffs = jnp.array([0.008526321541038084, 0.5, 0.3603292692789629, 0.0, -0.037688200365904236, 0.0,
-                          0.0018067462606141187])
+    a_coeffs = jnp.array(
+        [
+            -0.5054031199708174,
+            -0.42226581151983866,
+            -0.11807612951181953,
+            -0.011034134030615728,
+        ]
+    )
+    b_coeffs = jnp.array(
+        [
+            0.008526321541038084,
+            0.5,
+            0.3603292692789629,
+            0.0,
+            -0.037688200365904236,
+            0.0,
+            0.0018067462606141187,
+        ]
+    )
     x2 = jnp.square(x)
     x3 = jnp.multiply(x, x2)
     x4 = jnp.square(x2)
     x6 = jnp.square(x3)
     seg1 = a_coeffs[3] * x3 + a_coeffs[2] * x2 + a_coeffs[1] * x + a_coeffs[0]
-    seg2 = b_coeffs[6] * x6 + b_coeffs[4] * x4 + b_coeffs[2] * x2 + b_coeffs[1] * x + b_coeffs[0]
+    seg2 = (
+        b_coeffs[6] * x6
+        + b_coeffs[4] * x4
+        + b_coeffs[2] * x2
+        + b_coeffs[1] * x
+        + b_coeffs[0]
+    )
     return b2 * x + b4 * seg1 + b3 * seg2
 
 
 @contextmanager
 def puma_approximations(enabled: bool):
     """Swap jax.nn.softmax (looked up at call time by flax attention) and Flax BERT's ACT2FN['gelu']
-    (looked up at module setup, i.e. when the model is applied inside the traced function)."""
+    (looked up at module setup, i.e. when the model is applied inside the traced function).
+    """
     if not enabled:
         yield
         return
@@ -125,7 +148,8 @@ def fixed_point_safe_mask(bias: float):
     """Optional: replace Flax BERT's additive padding-mask bias ``jnp.finfo(float32).min`` by ``bias``
     in modeling_flax_bert only.  Not needed in practice (SPU's encoding of the public -3.4e38 constant
     plus PUMA's clipped softmax gives correct results; verified on SST-2 head-4, seq 64); kept
-    for experiments with other softmax implementations."""
+    for experiments with other softmax implementations.
+    """
     import types
 
     import jax.numpy as jnp
@@ -140,7 +164,9 @@ def fixed_point_safe_mask(bias: float):
             return getattr(self._fi, k)
 
     shim = types.ModuleType("jnp_fixed_point_mask_shim")
-    shim.__dict__.update({k: getattr(jnp, k) for k in dir(jnp) if not k.startswith("__")})
+    shim.__dict__.update(
+        {k: getattr(jnp, k) for k in dir(jnp) if not k.startswith("__")}
+    )
     shim.finfo = _Finfo
     raw = mfb.jnp
     mfb.jnp = shim
@@ -152,21 +178,43 @@ def fixed_point_safe_mask(bias: float):
 
 # --------------------------------------------------------------------------------------------
 def parse_args(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     ap.add_argument("--subset", required=True)
     ap.add_argument("--seq-len", type=int, default=64)
     ap.add_argument("--mode", choices=("sim", "nodectl"), default="sim")
-    ap.add_argument("--config", default=PUMA_CONFIG, help="SPU 3pc.json (runtime_config + nodes for nodectl)")
+    ap.add_argument(
+        "--config",
+        default=PUMA_CONFIG,
+        help="SPU 3pc.json (runtime_config + nodes for nodectl)",
+    )
     ap.add_argument("--approx", choices=("puma", "spu"), default="puma")
-    ap.add_argument("--mask-bias", type=float, default=0.0,
-                    help="replace Flax's additive attention-mask bias (finfo(float32).min) by this value inside "
-                         "MPC; 0 (default) keeps Flax's value, as upstream")
-    ap.add_argument("--rt", action="append", default=[], metavar="KEY=JSON",
-                    help="override a runtime_config field, e.g. --rt fxp_exp_iters=8 (repeatable)")
+    ap.add_argument(
+        "--mask-bias",
+        type=float,
+        default=0.0,
+        help="replace Flax's additive attention-mask bias (finfo(float32).min) by this value inside "
+        "MPC; 0 (default) keeps Flax's value, as upstream",
+    )
+    ap.add_argument(
+        "--rt",
+        action="append",
+        default=[],
+        metavar="KEY=JSON",
+        help="override a runtime_config field, e.g. --rt fxp_exp_iters=8 (repeatable)",
+    )
     ap.add_argument("--batch-size", type=int, default=1)
     ap.add_argument("--limit", type=int, default=0)
-    ap.add_argument("--system-name", default=None, help="variant key (default puma_<approx>_<mode>)")
-    ap.add_argument("--out", default=os.path.join(gt.RESULTS_DIR, "puma_glue_cpu.json"))
+    ap.add_argument(
+        "--system-name",
+        default=None,
+        help="variant key (default puma_<approx>_<mode>)",
+    )
+    ap.add_argument(
+        "--out", default=os.path.join(gt.RESULTS_DIR, "puma_glue_cpu.json")
+    )
     ap.add_argument("--no-token-check", action="store_true")
     return ap.parse_args(argv)
 
@@ -182,7 +230,11 @@ def runtime_config(conf):
         if k in ("protocol", "field"):
             continue
         if k == "fxp_exp_mode":
-            v = libspu.RuntimeConfig.ExpMode(v) if hasattr(libspu.RuntimeConfig, "ExpMode") else v
+            v = (
+                libspu.RuntimeConfig.ExpMode(v)
+                if hasattr(libspu.RuntimeConfig, "ExpMode")
+                else v
+            )
         try:
             setattr(cfg, k, v)
         except Exception as e:  # noqa: BLE001
@@ -214,13 +266,28 @@ class SimRunner:
         self.io = spu_api.Io(self.wsize, rt_config)
         flat, _ = jax.tree_util.tree_flatten(example_args)
         self.vis = []
-        for leaf, v in zip(flat, jax.tree_util.tree_flatten(visibilities, is_leaf=lambda x: isinstance(x, str))[0]):
-            self.vis.append(libspu.Visibility.VIS_SECRET if v == "secret" else libspu.Visibility.VIS_PUBLIC)
+        for leaf, v in zip(
+            flat,
+            jax.tree_util.tree_flatten(
+                visibilities, is_leaf=lambda x: isinstance(x, str)
+            )[0],
+        ):
+            self.vis.append(
+                libspu.Visibility.VIS_SECRET
+                if v == "secret"
+                else libspu.Visibility.VIS_PUBLIC
+            )
         in_names = [f"in{i}" for i in range(len(flat))]
         t0 = time.perf_counter()
         self.executable, self.out_tree = spu_fe.compile(
-            spu_fe.Kind.JAX, fn, example_args, {}, in_names, self.vis,
-            lambda outs: [f"out{i}" for i in range(len(outs))], copts=copts,
+            spu_fe.Kind.JAX,
+            fn,
+            example_args,
+            {},
+            in_names,
+            self.vis,
+            lambda outs: [f"out{i}" for i in range(len(outs))],
+            copts=copts,
         )
         self.compile_s = time.perf_counter() - t0
         self.n_flat = len(flat)
@@ -229,11 +296,15 @@ class SimRunner:
         import jax
 
         flat, _ = jax.tree_util.tree_flatten(args)
-        return [self.io.make_shares(np.asarray(x), v) for x, v in zip(flat, self.vis)]
+        return [
+            self.io.make_shares(np.asarray(x), v)
+            for x, v in zip(flat, self.vis)
+        ]
 
     def reshare_leaves(self, shares, updates):
         """Copy of ``shares`` with flat leaves {index: new array} re-shared (inputs change per example,
-        the secret-shared parameters are dealt once, as with PUMA's ppd.device('P2') placement)."""
+        the secret-shared parameters are dealt once, as with PUMA's ppd.device('P2') placement).
+        """
         out = list(shares)
         for i, x in updates.items():
             out[i] = self.io.make_shares(np.asarray(x), self.vis[i])
@@ -244,7 +315,11 @@ class SimRunner:
         desc = libspu.link.Desc()
         for r in range(self.wsize):
             desc.add_party(f"id_{r}", f"thread_{r}")
-        results, errs, stats = [None] * self.wsize, [None] * self.wsize, [None] * self.wsize
+        results, errs, stats = (
+            [None] * self.wsize,
+            [None] * self.wsize,
+            [None] * self.wsize,
+        )
 
         def work(rank):
             try:
@@ -253,17 +328,25 @@ class SimRunner:
                 for i, p in enumerate(shares):
                     rt.set_var(self.executable.input_names[i], p[rank])
                 rt.run(self.executable)
-                results[rank] = [rt.get_var(n) for n in self.executable.output_names]
+                results[rank] = [
+                    rt.get_var(n) for n in self.executable.output_names
+                ]
                 try:
                     st = lctx.get_stats()
-                    stats[rank] = {"sent_bytes": int(st.sent_bytes), "sent_actions": int(st.sent_actions),
-                                   "recv_bytes": int(st.recv_bytes), "recv_actions": int(st.recv_actions)}
+                    stats[rank] = {
+                        "sent_bytes": int(st.sent_bytes),
+                        "sent_actions": int(st.sent_actions),
+                        "recv_bytes": int(st.recv_bytes),
+                        "recv_actions": int(st.recv_actions),
+                    }
                 except Exception:  # noqa: BLE001
                     stats[rank] = None
             except BaseException as e:  # noqa: BLE001
                 errs[rank] = e
 
-        th = [threading.Thread(target=work, args=(r,)) for r in range(self.wsize)]
+        th = [
+            threading.Thread(target=work, args=(r,)) for r in range(self.wsize)
+        ]
         [t.start() for t in th]
         [t.join() for t in th]
         for e in errs:
@@ -277,7 +360,9 @@ def main(argv=None):
     args = parse_args(argv)
     import jax
     import jax.numpy as jnp
-    from transformers import AutoTokenizer, BertConfig, FlaxBertForSequenceClassification
+    from transformers import AutoTokenizer
+    from transformers import BertConfig
+    from transformers import FlaxBertForSequenceClassification
 
     with open(args.config) as f:
         conf = json.load(f)
@@ -292,40 +377,77 @@ def main(argv=None):
     tok = AutoTokenizer.from_pretrained(mdir)
     a, b, labels = gt.subset_texts(sub)
     ids, tt, am = gt.tokenize(tok, a, b, args.seq_len)
-    tok_ok = gt.check_token_digest(sub, args.seq_len, ids, tt, am, strict=not args.no_token_check)
+    tok_ok = gt.check_token_digest(
+        sub, args.seq_len, ids, tt, am, strict=not args.no_token_check
+    )
     idx = list(sub["indices"])
     if args.limit > 0:
-        ids, tt, am, labels, idx = ids[: args.limit], tt[: args.limit], am[: args.limit], labels[: args.limit], idx[: args.limit]
+        ids, tt, am, labels, idx = (
+            ids[: args.limit],
+            tt[: args.limit],
+            am[: args.limit],
+            labels[: args.limit],
+            idx[: args.limit],
+        )
     ids, tt, am = ids.astype(np.int32), tt.astype(np.int32), am.astype(np.int32)
 
     config = BertConfig.from_pretrained(mdir)
-    model = FlaxBertForSequenceClassification.from_pretrained(mdir, from_pt=True, dtype=jnp.float32)
+    model = FlaxBertForSequenceClassification.from_pretrained(
+        mdir, from_pt=True, dtype=jnp.float32
+    )
     params = model.params
 
     def bert_logits(input_ids, params, attention_mask, token_type_ids):
         m = FlaxBertForSequenceClassification(config=config, _do_init=False)
-        return m(input_ids=input_ids, attention_mask=attention_mask, token_type_ids=token_type_ids,
-                 params=params, train=False)[0]
+        return m(
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            token_type_ids=token_type_ids,
+            params=params,
+            train=False,
+        )[0]
 
     # plaintext reference (fp32 Flax, exact GELU/softmax == the HF checkpoint)
     # NOTE: jax caches traces per function object; the plaintext reference must use its *own*
     # function object, otherwise SPU's compile (jax tracing) reuses the trace made here, outside the
     # PUMA/mask patches, and silently runs exact GELU (erf) and the finfo.min mask bias.
     plain_fn = jax.jit(lambda *a: bert_logits(*a))
-    plain = np.concatenate([np.asarray(plain_fn(ids[i:i + 16], params, am[i:i + 16], tt[i:i + 16]))
-                            for i in range(0, len(ids), 16)], 0)
+    plain = np.concatenate(
+        [
+            np.asarray(
+                plain_fn(
+                    ids[i : i + 16], params, am[i : i + 16], tt[i : i + 16]
+                )
+            )
+            for i in range(0, len(ids), 16)
+        ],
+        0,
+    )
 
     bs = args.batch_size
     n = len(ids)
     logits, times, stats_first = [], [], None
     t_setup0 = time.perf_counter()
-    with puma_approximations(args.approx == "puma"), \
-            (fixed_point_safe_mask(args.mask_bias) if args.mask_bias else _nullcontext()):
+    with (
+        puma_approximations(args.approx == "puma"),
+        (
+            fixed_point_safe_mask(args.mask_bias)
+            if args.mask_bias
+            else _nullcontext()
+        ),
+    ):
         if args.mode == "sim":
             rt_cfg = runtime_config(conf)
             ex = (ids[:bs], params, am[:bs], tt[:bs])
-            vis = ("secret", jax.tree_util.tree_map(lambda _: "secret", params), "public", "public")
-            runner = SimRunner(rt_cfg, lambda *a: bert_logits(*a), ex, vis, compiler_options())
+            vis = (
+                "secret",
+                jax.tree_util.tree_map(lambda _: "secret", params),
+                "public",
+                "public",
+            )
+            runner = SimRunner(
+                rt_cfg, lambda *a: bert_logits(*a), ex, vis, compiler_options()
+            )
             print(f"[puma] compiled in {runner.compile_s:.1f}s", flush=True)
             t_sh = time.perf_counter()
             base_shares = runner.share(ex)  # parameters shared once
@@ -334,16 +456,26 @@ def main(argv=None):
             for s in range(0, n, bs):
                 e = min(s + bs, n)
                 pad = bs - (e - s)
-                xb = [np.concatenate([x[s:e], np.repeat(x[e - 1:e], pad, 0)], 0) if pad else x[s:e] for x in (ids, am, tt)]
+                xb = [
+                    np.concatenate([x[s:e], np.repeat(x[e - 1 : e], pad, 0)], 0)
+                    if pad
+                    else x[s:e]
+                    for x in (ids, am, tt)
+                ]
                 t1 = time.perf_counter()
-                shares = runner.reshare_leaves(base_shares, {0: xb[0], nf - 2: xb[1], nf - 1: xb[2]})
+                shares = runner.reshare_leaves(
+                    base_shares, {0: xb[0], nf - 2: xb[1], nf - 1: xb[2]}
+                )
                 out, st = runner.run(shares)
                 dt = time.perf_counter() - t1
                 times += [dt / (e - s)] * (e - s)
                 logits.append(np.asarray(out[0], dtype=np.float64)[: e - s])
                 if stats_first is None:
                     stats_first = st
-                print(f"[puma] examples {s + 1}-{e}/{n} {dt:.1f}s logits={logits[-1].tolist()}", flush=True)
+                print(
+                    f"[puma] examples {s + 1}-{e}/{n} {dt:.1f}s logits={logits[-1].tolist()}",
+                    flush=True,
+                )
             setup_s = runner.compile_s + share_params_s
         else:
             sys.path.insert(0, SPU_SRC)
@@ -358,12 +490,17 @@ def main(argv=None):
                 e = min(s + bs, n)
                 t1 = time.perf_counter()
                 x_s = ppd.device("P1")(lambda x: x)(ids[s:e])
-                out = ppd.device("SPU")(spu_fn, copts=copts)(x_s, params_s, am[s:e], tt[s:e])
+                out = ppd.device("SPU")(spu_fn, copts=copts)(
+                    x_s, params_s, am[s:e], tt[s:e]
+                )
                 lg = np.asarray(ppd.get(out), dtype=np.float64)
                 dt = time.perf_counter() - t1
                 times += [dt / (e - s)] * (e - s)
                 logits.append(lg)
-                print(f"[puma] examples {s + 1}-{e}/{n} {dt:.1f}s logits={lg.tolist()}", flush=True)
+                print(
+                    f"[puma] examples {s + 1}-{e}/{n} {dt:.1f}s logits={lg.tolist()}",
+                    flush=True,
+                )
 
     rc = conf["devices"]["SPU"]["config"]["runtime_config"]
     import spu
@@ -372,12 +509,23 @@ def main(argv=None):
     plain_p = gt.apply_label_perm(plain, model_name)
     bytes_first = None
     if stats_first and stats_first[0]:
-        bytes_first = stats_first[0]["sent_bytes"] + stats_first[0]["recv_bytes"]
+        bytes_first = (
+            stats_first[0]["sent_bytes"] + stats_first[0]["recv_bytes"]
+        )
     system = args.system_name or f"puma_{args.approx}_{args.mode}"
     res = gt.compute_result(
-        mpc, plain_p, labels, indices=idx, total_time_s=float(sum(times)), per_example_time_s=times,
-        batch_size=bs, rounds_per_batch=None if not (stats_first and stats_first[0]) else stats_first[0]["sent_actions"],
-        online_bytes_1p_batch=bytes_first, plaintext_rel_err=0.0,
+        mpc,
+        plain_p,
+        labels,
+        indices=idx,
+        total_time_s=float(sum(times)),
+        per_example_time_s=times,
+        batch_size=bs,
+        rounds_per_batch=None
+        if not (stats_first and stats_first[0])
+        else stats_first[0]["sent_actions"],
+        online_bytes_1p_batch=bytes_first,
+        plaintext_rel_err=0.0,
         extra={
             "system": "SPU/PUMA",
             "spu_version": spu.__version__,
@@ -385,7 +533,9 @@ def main(argv=None):
             "approx": args.approx,
             "mask_bias": args.mask_bias or "flax default (finfo.min)",
             "threat_model": "3PC honest-majority semi-honest (ABY3 replicated secret sharing), no dealer",
-            "ring": "Z_2^64" if rc.get("field", "FM64") == "FM64" else rc.get("field"),
+            "ring": "Z_2^64"
+            if rc.get("field", "FM64") == "FM64"
+            else rc.get("field"),
             "frac_bits": int(rc.get("fxp_fraction_bits", 0)) or 18,
             "runtime_config": rc,
             "seq_len": int(args.seq_len),
@@ -394,16 +544,30 @@ def main(argv=None):
             "token_digest_ok": bool(tok_ok),
             "embedding": "private (secret input_ids, SPU secret-index gather)",
             "jax": jax.__version__,
-            "notes": ("sim mode: in-memory links, no network cost. SPU's Python link binding exposes no "
-                      "byte/round counters; for communication run with --rt enable_pphlo_profile=true "
-                      "--rt enable_hal_profile=true and read the per-party 'Link details' lines in the log."
-                      if args.mode == "sim" else "nodectl mode: localhost links"),
+            "notes": (
+                "sim mode: in-memory links, no network cost. SPU's Python link binding exposes no "
+                "byte/round counters; for communication run with --rt enable_pphlo_profile=true "
+                "--rt enable_hal_profile=true and read the per-party 'Link details' lines in the log."
+                if args.mode == "sim"
+                else "nodectl mode: localhost links"
+            ),
         },
     )
-    tag = gt.write_result(args.out, model_name, sub, args.seq_len, system, res, meta={"spu_version": spu.__version__})
-    print(f"[puma] {tag}/{system}: acc={res['task_acc']:.4f} plain_acc={res['plaintext_acc']:.4f} "
-          f"agree={res['agreement']:.4f} logit_mae={res['logit_mae']:.4g} time/ex={res['time_per_sample_s']:.1f}s "
-          f"-> {args.out}", flush=True)
+    tag = gt.write_result(
+        args.out,
+        model_name,
+        sub,
+        args.seq_len,
+        system,
+        res,
+        meta={"spu_version": spu.__version__},
+    )
+    print(
+        f"[puma] {tag}/{system}: acc={res['task_acc']:.4f} plain_acc={res['plaintext_acc']:.4f} "
+        f"agree={res['agreement']:.4f} logit_mae={res['logit_mae']:.4g} time/ex={res['time_per_sample_s']:.1f}s "
+        f"-> {args.out}",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

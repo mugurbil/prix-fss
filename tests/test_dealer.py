@@ -16,8 +16,8 @@ import prix
 
 
 def _linear_party():
-    import prix.nn as nn
     from prix import provider as P
+    import prix.nn as nn
 
     rng = np.random.default_rng(1)
     xa = rng.uniform(-1, 1, size=(3, 16)).astype(np.float32)
@@ -33,12 +33,19 @@ def _linear_party():
         orig = ttp.ttp_request
 
         def spy(func_name, device, *args, **kwargs):
-            sent.append((func_name, [np.asarray(a) for a in args if hasattr(a, "shape")]))
+            sent.append(
+                (
+                    func_name,
+                    [np.asarray(a) for a in args if hasattr(a, "shape")],
+                )
+            )
             return orig(func_name, device, *args, **kwargs)
 
         ttp.ttp_request = spy
     x = prix.array(xa, src=1)
-    outs = [np.asarray(model(x).reconstruct()) for _ in range(2)]  # second run reuses the masks
+    outs = [
+        np.asarray(model(x).reconstruct()) for _ in range(2)
+    ]  # second run reuses the masks
     if ttp is not None:
         ttp.ttp_request = orig
     return dict(xa=xa, ws=ws, outs=outs, sent=sent)
@@ -67,12 +74,20 @@ class TestMaskedWeights(unittest.TestCase):
                 np.testing.assert_allclose(out, ref, atol=2e-2, err_msg=mode)
             names = [n for n, _ in r["sent"]]
             self.assertNotIn("linear_triple", names, mode)
-            self.assertEqual(names.count("weight_mask"), 2, f"{mode}: one mask per weight matrix, opened once")
+            self.assertEqual(
+                names.count("weight_mask"),
+                2,
+                f"{mode}: one mask per weight matrix, opened once",
+            )
             self.assertGreaterEqual(names.count("masked_linear"), 4, mode)
             wshapes = {w.shape for w in r["ws"]}
             for name, arrays in r["sent"]:
                 for a in arrays:
-                    self.assertNotIn(a.shape, wshapes, f"{mode}: {name} sent an array shaped like a weight")
+                    self.assertNotIn(
+                        a.shape,
+                        wshapes,
+                        f"{mode}: {name} sent an array shaped like a weight",
+                    )
 
     def test_tfp_and_ttp_agree(self):
         a, b = _run("default", "TFP"), _run("default", "TTP")
@@ -93,7 +108,9 @@ def _model():
 
 
 def _xa():
-    return np.random.default_rng(2).uniform(-1, 1, size=(3, 16)).astype(np.float32)
+    return (
+        np.random.default_rng(2).uniform(-1, 1, size=(3, 16)).astype(np.float32)
+    )
 
 
 def _ops(x):
@@ -113,15 +130,32 @@ def _refs(xa, ws):
     h = xa @ w1.T + b1
     h = 0.5 * h * (1 + erf(h / np.sqrt(2)))
     e = np.exp(xa - xa.max(axis=-1, keepdims=True))
-    return {"model": h @ w2.T + b2, "mul": xa * xa, "relu": np.maximum(xa, 0),
-            "gelu": 0.5 * xa * (1 + erf(xa / np.sqrt(2))), "softmax": e / e.sum(-1, keepdims=True),
-            "exp": np.exp(0.5 * xa - 1.5)}
+    return {
+        "model": h @ w2.T + b2,
+        "mul": xa * xa,
+        "relu": np.maximum(xa, 0),
+        "gelu": 0.5 * xa * (1 + erf(xa / np.sqrt(2))),
+        "softmax": e / e.sum(-1, keepdims=True),
+        "exp": np.exp(0.5 * xa - 1.5),
+    }
 
 
 # Errors of the modes themselves, measured without a dealer on these inputs (curl: GELU LUT
 # 0.12-0.18 max abs, two-layer model 0.09, LUT exp up to ~0.05). A broken dealer gives garbage.
-_MODE_TOL = {"curl_ext": {k: 0.2 for k in ("model", "mul", "relu", "gelu", "softmax", "exp")}, "shaft": {"model": 0.1}}
-_DTOL = {"model": 3e-2, "mul": 2e-3, "relu": 1e-3, "gelu": 2e-2, "softmax": 2e-2, "exp": 3e-2}
+_MODE_TOL = {
+    "curl_ext": {
+        k: 0.2 for k in ("model", "mul", "relu", "gelu", "softmax", "exp")
+    },
+    "shaft": {"model": 0.1},
+}
+_DTOL = {
+    "model": 3e-2,
+    "mul": 2e-3,
+    "relu": 1e-3,
+    "gelu": 2e-2,
+    "softmax": 2e-2,
+    "exp": 3e-2,
+}
 
 
 def _step(model_and_x):
@@ -135,13 +169,15 @@ def _trace_step():
     model = _model()
     model.encrypt(src=0)
     model.eval()
-    return _step((model, prix.array(np.zeros((3, 16), dtype=np.float32), src=1)))
+    return _step(
+        (model, prix.array(np.zeros((3, 16), dtype=np.float32), src=1))
+    )
 
 
 def _online_party(n, source="network", files=None):
+    from prix import provider as P
     import prix.dealer as D
     import prix.preprocessing as pp
-    from prix import provider as P
 
     model = _model()
     ws = [np.asarray(p) for _, p in model.named_parameters()]
@@ -153,7 +189,9 @@ def _online_party(n, source="network", files=None):
         bundles = [D.receive() for _ in range(n)]
     else:
         setup = pp.load(f"{files}/setup_party{rank}.prixpre")
-        bundles = [pp.load(f"{files}/party{rank}_{i:05d}.prixpre") for i in range(n)]
+        bundles = [
+            pp.load(f"{files}/party{rank}_{i:05d}.prixpre") for i in range(n)
+        ]
     D.bind_setup(setup)
     executed, outs = [], []
 
@@ -170,10 +208,17 @@ def _online_party(n, source="network", files=None):
             inner = _Innermost()
             P.push_interceptor(inner)
             try:
-                outs.append({k: np.asarray(v) for k, v in _step((_model_like(model), x)).items()})
+                outs.append(
+                    {
+                        k: np.asarray(v)
+                        for k, v in _step((_model_like(model), x)).items()
+                    }
+                )
             finally:
                 P.pop_interceptor(inner)
-    return dict(outs=outs, ref=_refs(xa, ws), executed=executed, meta=bundles[0].meta)
+    return dict(
+        outs=outs, ref=_refs(xa, ws), executed=executed, meta=bundles[0].meta
+    )
 
 
 def _model_like(model):
@@ -209,13 +254,17 @@ def _session(mode, overrides):
 
 class TestOfflineDealer(unittest.TestCase):
     def _check(self, r, tag, n):
-        self.assertEqual(r["executed"], [], f"{tag}: randomness was generated online")
+        self.assertEqual(
+            r["executed"], [], f"{tag}: randomness was generated online"
+        )
         self.assertEqual(len(r["outs"]), n)
         mode = tag.split("/")[0]
         for out in r["outs"]:
             for k, ref in r["ref"].items():
                 tol = _MODE_TOL.get(mode, {}).get(k, _DTOL[k])
-                np.testing.assert_allclose(out[k], ref, atol=tol, rtol=tol, err_msg=f"{tag}/{k}")
+                np.testing.assert_allclose(
+                    out[k], ref, atol=tol, rtol=tol, err_msg=f"{tag}/{k}"
+                )
 
     def _network(self, mode, world_size=2, n=2, extra=None):
         import prix.dealer as D
@@ -223,7 +272,13 @@ class TestOfflineDealer(unittest.TestCase):
         ctx = _session(mode, dict(SECURE, **(extra or {})))
         try:
             tr = D.trace(_trace_step, world_size=world_size)
-            r = prix.run(_online_party, n, world_size=world_size, dealer=D.Job(tr, n=n), timeout=900)
+            r = prix.run(
+                _online_party,
+                n,
+                world_size=world_size,
+                dealer=D.Job(tr, n=n),
+                timeout=900,
+            )
         finally:
             ctx.__exit__(None, None, None)
         self._check(r, f"{mode}/{world_size}p", n)
@@ -248,18 +303,31 @@ class TestOfflineDealer(unittest.TestCase):
         try:
             tr = D.trace(_trace_step)
             with tempfile.TemporaryDirectory() as d:
-                nbytes = prix.run(_gen_files_party, tr.to_json(), d, 2, world_size=1)
+                nbytes = prix.run(
+                    _gen_files_party, tr.to_json(), d, 2, world_size=1
+                )
                 self.assertGreater(nbytes, 0)
                 # Bundles from files: no dealer process; the parties hold the TFP stand-in.
-                with prix.cfg.temp_override({"mpc.dealer": "files", "mpc.provider": "TFP"}):
-                    r = prix.run(_online_party, 2, "files", d, world_size=2, timeout=900)
+                with prix.cfg.temp_override(
+                    {"mpc.dealer": "files", "mpc.provider": "TFP"}
+                ):
+                    r = prix.run(
+                        _online_party, 2, "files", d, world_size=2, timeout=900
+                    )
             self._check(r, "default/files", 2)
             self.assertEqual(r["meta"]["kind"], "inference")
         finally:
             ctx.__exit__(None, None, None)
         # The default preset is secure now (prng/fss_prg auto); the dealer must refuse an explicitly
         # selected non-cryptographic PRG (traced with the debugging opt-in, generated without it).
-        ctx = _session("default", {"mpc.prng": "splitmix64", "mpc.fss_prg": "splitmix64", "mpc.allow_insecure_prng": True})
+        ctx = _session(
+            "default",
+            {
+                "mpc.prng": "splitmix64",
+                "mpc.fss_prg": "splitmix64",
+                "mpc.allow_insecure_prng": True,
+            },
+        )
         try:
             tr = D.trace(_trace_step)
             prix.cfg.mpc.allow_insecure_prng = False

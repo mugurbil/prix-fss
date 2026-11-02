@@ -29,8 +29,14 @@ def _lut_party(chunk):
         return orig(fn, n, ch, per_elem, **st)
 
     F._map_chunks = spy
-    xs = np.random.default_rng(0).uniform(0.05, 50, size=(2000,)).astype(np.float32)
-    y = np.asarray(prix.array(xs, src=0).inv_sqrt().reconstruct())  # per-window 4096-entry tables
+    xs = (
+        np.random.default_rng(0)
+        .uniform(0.05, 50, size=(2000,))
+        .astype(np.float32)
+    )
+    y = np.asarray(
+        prix.array(xs, src=0).inv_sqrt().reconstruct()
+    )  # per-window 4096-entry tables
     return float(np.abs(y - 1 / np.sqrt(xs)).max()), calls
 
 
@@ -53,8 +59,13 @@ def _rounds_party(k):
 class TestChunkedLut(unittest.TestCase):
     def test_chunked_matches_unchunked(self):
         err_full, _ = prix.run(_lut_party, None, world_size=2, mode="default")
-        err_chunk, calls = prix.run(_lut_party, 333, world_size=2, mode="default")
-        self.assertTrue(any(n > ch for n, ch in calls), "the LUT was not evaluated in chunks")
+        err_chunk, calls = prix.run(
+            _lut_party, 333, world_size=2, mode="default"
+        )
+        self.assertTrue(
+            any(n > ch for n, ch in calls),
+            "the LUT was not evaluated in chunks",
+        )
         self.assertLess(err_chunk, 1e-3)
         self.assertLess(abs(err_chunk - err_full), 5e-4)
 
@@ -63,13 +74,22 @@ class TestNetworkProfiles(unittest.TestCase):
     def test_latency_is_applied(self):
         from prix.communicator.tcp_communicator import network_env
 
-        self.assertEqual(network_env("wan"), {"PRIX_NET_LATENCY_MS": "20.0", "PRIX_NET_BANDWIDTH_MBPS": "100.0"})
+        self.assertEqual(
+            network_env("wan"),
+            {"PRIX_NET_LATENCY_MS": "20.0", "PRIX_NET_BANDWIDTH_MBPS": "100.0"},
+        )
         with self.assertRaises(ValueError):
             network_env("moon")
         fast = prix.run(_rounds_party, 5, world_size=2)
         slow = prix.run(_rounds_party, 5, world_size=2, network=(40, None))
-        self.assertGreater(slow, fast + 5 * 0.04 * 0.9, "5 openings at 40 ms one-way should take >= 0.2 s longer")
-        self.assertNotIn("PRIX_NET_LATENCY_MS", {k for k, v in os.environ.items() if v})
+        self.assertGreater(
+            slow,
+            fast + 5 * 0.04 * 0.9,
+            "5 openings at 40 ms one-way should take >= 0.2 s longer",
+        )
+        self.assertNotIn(
+            "PRIX_NET_LATENCY_MS", {k for k, v in os.environ.items() if v}
+        )
 
 
 if __name__ == "__main__":

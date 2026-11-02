@@ -33,7 +33,9 @@ def _ops(x, w):
         "gt": (x > 0.25).reconstruct(),
         "gelu": x.gelu().reconstruct(),
         "softmax": x.softmax(dim=-1).reconstruct(),
-        "exp": (x * 0.5 - 1.5).exp().reconstruct(),  # LUT presets tabulate exp on x <= 0 (softmax)
+        "exp": (x * 0.5 - 1.5)
+        .exp()
+        .reconstruct(),  # LUT presets tabulate exp on x <= 0 (softmax)
     }
 
 
@@ -51,12 +53,21 @@ def _refs(xa, xb):
     }
 
 
-_TOL = {"mul": 2e-3, "matmul": 1e-2, "square": 2e-3, "relu": 1e-3, "gt": 0, "gelu": 2e-2, "softmax": 2e-2, "exp": 3e-2}
+_TOL = {
+    "mul": 2e-3,
+    "matmul": 1e-2,
+    "square": 2e-3,
+    "relu": 1e-3,
+    "gt": 0,
+    "gelu": 2e-2,
+    "softmax": 2e-2,
+    "exp": 3e-2,
+}
 
 
 def _replay_party(fused):
-    import prix.preprocessing as pp
     from prix import provider as P
+    import prix.preprocessing as pp
 
     if fused == "mixed":  # party 0 fused on-device kernels, party 1 host path
         fused = "1" if prix.comm.get().get_rank() == 0 else "0"
@@ -85,12 +96,17 @@ def _replay_party(fused):
     for g in gens:
         if g is not None and hasattr(g, "next_offset"):
             orig = g.next_offset
-            g.next_offset = (lambda o: (lambda *a, **k: (gen_calls.append(1), o(*a, **k))[1]))(orig)
+            g.next_offset = (
+                lambda o: lambda *a, **k: (gen_calls.append(1), o(*a, **k))[1]
+            )(orig)
     ttp = None
     if type(P.get_default_provider()).__name__ == "TrustedThirdParty":
         ttp = P.TTPClient.get()
         orig_req = ttp.ttp_request
-        ttp.ttp_request = lambda *a, **k: (calls.__setitem__("ttp", calls["ttp"] + 1), orig_req(*a, **k))[1]
+        ttp.ttp_request = lambda *a, **k: (
+            calls.__setitem__("ttp", calls["ttp"] + 1),
+            orig_req(*a, **k),
+        )[1]
     try:
         pre = pp.record(_ops, x, w)
         n_rec, nbytes = pre.n_requests, pre.nbytes
@@ -110,7 +126,9 @@ def _replay_party(fused):
                 out = _ops(x, w)
             finally:
                 P.pop_interceptor(inner)
-        online_gen = calls["offsets"] + calls["ttp"] + len(gen_calls) + len(executed)
+        online_gen = (
+            calls["offsets"] + calls["ttp"] + len(gen_calls) + len(executed)
+        )
     finally:
         P._get_prng_offsets, pp._fused_replay = orig_offsets, orig_fr
         os.environ.pop("PRIX_FUSED_KERNELS", None)
@@ -138,7 +156,11 @@ def _run(mode, overrides=None, fused=None, world_size=2):
         prix.cfg.load_config(mode)
         for k, v in (overrides or {}).items():
             setattr(prix.cfg, k, v)
-        return prix.run(functools.partial(_replay_party, fused), world_size=world_size, timeout=600)
+        return prix.run(
+            functools.partial(_replay_party, fused),
+            world_size=world_size,
+            timeout=600,
+        )
 
 
 class TestPreprocessingReplay(unittest.TestCase):
@@ -146,10 +168,23 @@ class TestPreprocessingReplay(unittest.TestCase):
         self.assertGreater(r["n_rec"], 0, tag)
         self.assertGreater(r["nbytes"], 0, tag)
         self.assertEqual(r["left"], 0, tag)
-        self.assertEqual(r["online_gen"], 0, f"{tag}: randomness was generated online")
+        self.assertEqual(
+            r["online_gen"], 0, f"{tag}: randomness was generated online"
+        )
         for k, ref in r["ref"].items():
-            np.testing.assert_allclose(r["out"][k], ref, atol=_TOL[k], rtol=_TOL[k], err_msg=f"{tag}/{k}")
-            np.testing.assert_allclose(r["out"][k], r["rec"][k], atol=2 * _TOL[k] + 1e-4, err_msg=f"{tag}/{k} vs record")
+            np.testing.assert_allclose(
+                r["out"][k],
+                ref,
+                atol=_TOL[k],
+                rtol=_TOL[k],
+                err_msg=f"{tag}/{k}",
+            )
+            np.testing.assert_allclose(
+                r["out"][k],
+                r["rec"][k],
+                atol=2 * _TOL[k] + 1e-4,
+                err_msg=f"{tag}/{k} vs record",
+            )
 
     def test_modes(self):
         for mode in ("default", "sigma_ext", "crypten", "wave"):
@@ -158,8 +193,14 @@ class TestPreprocessingReplay(unittest.TestCase):
     def test_fused_kernels(self):
         r = _run("crypten", SIM, fused="1")
         self._check(r, "crypten/fused")
-        self.assertGreater(r["fused_replay"], 0, "fused pre-steps were not recomputed in replay")
-        self._check(_run("default", SIM, fused="mixed"), "default/mixed fused+host")
+        self.assertGreater(
+            r["fused_replay"],
+            0,
+            "fused pre-steps were not recomputed in replay",
+        )
+        self._check(
+            _run("default", SIM, fused="mixed"), "default/mixed fused+host"
+        )
 
     def test_simulated_dealer(self):
         for mode in ("default", "crypten"):
@@ -200,12 +241,15 @@ def _strict_party():
     except pp.PreprocessingMismatch as e:
         errs["twice"] = str(e)
     # Static-weight fingerprint (provider level, no communication involved).
-    from prix.provider import get_default_provider
     import jax.numpy as jnp
+
+    from prix.provider import get_default_provider
 
     prov = get_default_provider()
     w0 = jnp.arange(32, dtype=jnp.int64).reshape(8, 4)
-    req = lambda w: prov.generate_linear_triple((2, 8), (8, 4), "matmul", _w_plain=w)
+    req = lambda w: prov.generate_linear_triple(
+        (2, 8), (8, 4), "matmul", _w_plain=w
+    )
     pre = pp.record(req, w0)
     with pp.replay(pre):
         req(w0)
@@ -228,7 +272,12 @@ class TestPreprocessingStrict(unittest.TestCase):
     def test_strict(self):
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("crypten")
-            for k, v in SIM.items():  # the weight-fingerprint check uses TFP plaintext-weight triples
+            for (
+                k,
+                v,
+            ) in (
+                SIM.items()
+            ):  # the weight-fingerprint check uses TFP plaintext-weight triples
                 setattr(prix.cfg, k, v)
             errs = prix.run(_strict_party, world_size=2, timeout=300)
         self.assertIn("call #1", errs.get("shape", ""))
@@ -266,10 +315,18 @@ def _offline_online_party():
     import prix.profiling
 
     _, _, x, w = _inputs()
-    r = prix.profiling.offline_online(lambda: (x @ w).relu().gelu().reconstruct())
+    r = prix.profiling.offline_online(
+        lambda: (x @ w).relu().gelu().reconstruct()
+    )
     return dict(
-        off=[(p.preproc_ms, p.rounds, p.mbytes, p.preproc_mbytes) for p in r["offline"]],
-        on=[(p.preproc_ms, p.rounds, p.mbytes, p.preproc_mbytes) for p in r["online"]],
+        off=[
+            (p.preproc_ms, p.rounds, p.mbytes, p.preproc_mbytes)
+            for p in r["offline"]
+        ],
+        on=[
+            (p.preproc_ms, p.rounds, p.mbytes, p.preproc_mbytes)
+            for p in r["online"]
+        ],
         nbytes=r["nbytes"],
         shape=np.asarray(r["result"]).shape,
     )
@@ -284,7 +341,9 @@ class TestOfflineOnline(unittest.TestCase):
         for off, on in zip(r["off"], r["on"]):
             self.assertEqual(off[1], on[1])  # same online protocol: same rounds
             self.assertAlmostEqual(off[2], on[2], places=6)  # and bytes
-            self.assertLess(on[0], off[0])  # serving randomness is cheaper than generating it
+            self.assertLess(
+                on[0], off[0]
+            )  # serving randomness is cheaper than generating it
             self.assertGreater(on[3], 0)
         self.assertEqual(len(r["nbytes"]), 2)
         self.assertTrue(all(b > 0 for b in r["nbytes"]))

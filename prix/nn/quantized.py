@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-r"""
-Quantized Mixed-Precision Linear Layers (`Int8Linear`) for PriX.
+r"""Quantized Mixed-Precision Linear Layers (`Int8Linear`) for PriX.
 
 Quantizes weights to symmetric per-channel INT8 ($W_q \in [-127, 127]$ with FP32 scale
 $s_c = \max_j |W_{c,j}| / 127$) and executes the inner matrix multiplication via 8-bit
@@ -17,18 +16,22 @@ ring arithmetic before per-channel rescaling.
 
 import functools
 import math
+
 import jax
 import jax.numpy as jnp
 
 import prix
 from prix.encoder import DATATYPE
-from prix.nn.module import Linear, Module, _next_init_key
+from prix.nn.module import Linear
+from prix.nn.module import Module
+from prix.nn.module import _next_init_key
 
 
 @jax.jit
-def _int8_x_int64_matmul_jit(x_i64: jnp.ndarray, w_i8_t: jnp.ndarray) -> jnp.ndarray:
-    """
-    Exact ring matrix multiplication `x_i64 @ w_i8_t (mod 2^64)` where `w_i8_t` is already
+def _int8_x_int64_matmul_jit(
+    x_i64: jnp.ndarray, w_i8_t: jnp.ndarray
+) -> jnp.ndarray:
+    """Exact ring matrix multiplication `x_i64 @ w_i8_t (mod 2^64)` where `w_i8_t` is already
     `int8` in `[-127, 127]` and `x_i64` is decomposed into 8 signed radix-256 `int8` digits.
     """
     orig_shape = x_i64.shape
@@ -54,7 +57,9 @@ def _int8_x_int64_matmul_jit(x_i64: jnp.ndarray, w_i8_t: jnp.ndarray) -> jnp.nda
         dimension_numbers=(((2,), (0,)), ((), ())),
         preferred_element_type=jnp.int32,
     )
-    prods_u64 = jax.lax.bitcast_convert_type(prods_i32.astype(jnp.int64), jnp.uint64)
+    prods_u64 = jax.lax.bitcast_convert_type(
+        prods_i32.astype(jnp.int64), jnp.uint64
+    )
     shifts = jnp.arange(0, 64, 8, dtype=jnp.uint64)[:, None, None]
     acc_u64 = jnp.sum(prods_u64 << shifts, axis=0)
     out_i64 = jax.lax.bitcast_convert_type(acc_u64, DATATYPE)
@@ -62,20 +67,20 @@ def _int8_x_int64_matmul_jit(x_i64: jnp.ndarray, w_i8_t: jnp.ndarray) -> jnp.nda
 
 
 def quantize_per_channel_int8(weight: jnp.ndarray):
-    """
-    Quantizes a 2D weight tensor `(out_features, in_features)` to symmetric per-channel `int8`
+    """Quantizes a 2D weight tensor `(out_features, in_features)` to symmetric per-channel `int8`
     values in `[-127, 127]` and a 1D `float32` scale vector `(out_features,)`.
     """
     w = jnp.asarray(weight, dtype=jnp.float32)
     max_abs = jnp.max(jnp.abs(w), axis=-1)
     scale = jnp.where(max_abs > 0, max_abs / 127.0, jnp.float32(1.0 / 127.0))
-    w_q = jnp.clip(jnp.round(w / scale[:, None]), -127.0, 127.0).astype(jnp.int8)
+    w_q = jnp.clip(jnp.round(w / scale[:, None]), -127.0, 127.0).astype(
+        jnp.int8
+    )
     return w_q, scale
 
 
 class Int8Linear(Module):
-    """
-    Per-channel INT8 weight-quantized Linear layer supporting both public quantized weights
+    """Per-channel INT8 weight-quantized Linear layer supporting both public quantized weights
     (`encrypt_weights=False`, 0 rounds, INT8 MXU/TensorCore `dot_general`) and secret-shared
     quantized weights (`encrypt_weights=True`, precision-0 integer matmul + per-channel scale).
     """
@@ -118,14 +123,26 @@ class Int8Linear(Module):
                     minval=-bound,
                     maxval=bound,
                 )
-            self.register_parameter("bias", jnp.asarray(bias_val, dtype=jnp.float32))
+            self.register_parameter(
+                "bias", jnp.asarray(bias_val, dtype=jnp.float32)
+            )
 
     @classmethod
     def from_linear(cls, linear_mod: Linear, encrypt_weights: bool = False):
-        has_bias = "bias" in linear_mod._parameters and linear_mod.bias is not None
-        w = linear_mod.weight.get_plain_text() if isinstance(linear_mod.weight, prix.Array) else linear_mod.weight
+        has_bias = (
+            "bias" in linear_mod._parameters and linear_mod.bias is not None
+        )
+        w = (
+            linear_mod.weight.get_plain_text()
+            if isinstance(linear_mod.weight, prix.Array)
+            else linear_mod.weight
+        )
         b = (
-            (linear_mod.bias.get_plain_text() if isinstance(linear_mod.bias, prix.Array) else linear_mod.bias)
+            (
+                linear_mod.bias.get_plain_text()
+                if isinstance(linear_mod.bias, prix.Array)
+                else linear_mod.bias
+            )
             if has_bias
             else None
         )
@@ -140,9 +157,15 @@ class Int8Linear(Module):
 
     def encrypt(self, mode=True, src=0):
         out = super().encrypt(mode=mode, src=src)
-        if mode and self.encrypt_weights and isinstance(getattr(self, "weight_q", None), prix.Array):
+        if (
+            mode
+            and self.encrypt_weights
+            and isinstance(getattr(self, "weight_q", None), prix.Array)
+        ):
             # Re-encode `weight_q` at precision=0 (exact integer shares in [-127, 127])
-            enc_q = prix.cryptensor(self.w_int8.astype(jnp.int64), src=src, precision=0)
+            enc_q = prix.cryptensor(
+                self.w_int8.astype(jnp.int64), src=src, precision=0
+            )
             enc_q._is_parameter = True
             enc_q._w_src = int(src)
             prix.provider.register_weight(enc_q)
@@ -155,21 +178,31 @@ class Int8Linear(Module):
         if isinstance(x, prix.Array):
             if self.encrypt_weights:
                 w_t = self.weight_q.t()
-                prod_int = x.matmul(w_t)  # precision remains `x.precision` since `w_t.precision == 0`
+                prod_int = x.matmul(
+                    w_t
+                )  # precision remains `x.precision` since `w_t.precision == 0`
                 out = prod_int * self.w_scale
             else:
                 w_i8_t = jnp.swapaxes(self.w_int8, -1, -2)
                 raw_share = _int8_x_int64_matmul_jit(x.share, w_i8_t)
-                prod_int = prix.Array.from_shares(raw_share, precision=x.precision, device=x.device)
+                prod_int = prix.Array.from_shares(
+                    raw_share, precision=x.precision, device=x.device
+                )
                 out = prod_int * self.w_scale
             if "bias" in self._parameters and self.bias is not None:
                 out = out + self.bias
             return out
 
-        w_dequant_t = jnp.swapaxes(self.w_int8.astype(jnp.float32) * self.w_scale[:, None], -1, -2)
+        w_dequant_t = jnp.swapaxes(
+            self.w_int8.astype(jnp.float32) * self.w_scale[:, None], -1, -2
+        )
         out = jnp.matmul(x, w_dequant_t)
         if "bias" in self._parameters and self.bias is not None:
-            b = self.bias.get_plain_text() if isinstance(self.bias, prix.Array) else self.bias
+            b = (
+                self.bias.get_plain_text()
+                if isinstance(self.bias, prix.Array)
+                else self.bias
+            )
             out = out + b
         return out
 

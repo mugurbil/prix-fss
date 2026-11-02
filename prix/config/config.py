@@ -5,9 +5,9 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
+from contextlib import contextmanager
 import copy
 import os
-from contextlib import contextmanager
 
 import yaml
 
@@ -81,7 +81,11 @@ class PrixConfig:
         "crypten_ext": "approximations.yaml",  # PriX's softmax
         "fission": "fission.yaml",
     }
-    _REMOVED_PRESETS = {"sigma_paper": "sigma", "crypten_paper": "crypten", "approximations": "crypten_ext"}
+    _REMOVED_PRESETS = {
+        "sigma_paper": "sigma",
+        "crypten_paper": "crypten",
+        "approximations": "crypten_ext",
+    }
 
     def __init__(self, config_file=None):
         object.__setattr__(self, "config", ConfigNode())
@@ -102,16 +106,20 @@ class PrixConfig:
         if key in cls._PRESET_FILES:
             return os.path.join(cls._PKG_CONFIG_DIR, cls._PRESET_FILES[key])
         if key in cls._REMOVED_PRESETS and not os.path.exists(config_file):
-            raise ValueError(f"preset {key!r} was removed; use {cls._REMOVED_PRESETS[key]!r}")
+            raise ValueError(
+                f"preset {key!r} was removed; use {cls._REMOVED_PRESETS[key]!r}"
+            )
         return config_file
 
     def load_config(self, config_file=None):
         """Loads config from a preset name ('curl', 'wave', 'sigma', 'poly', 'shaft', 'crypten', 'fission') or yaml path."""
         resolved = self.resolve_config_path(config_file)
-        with open(self._DEFAULT_CONFIG_PATH, "r", encoding="utf-8") as stream:
+        with open(self._DEFAULT_CONFIG_PATH, encoding="utf-8") as stream:
             base_dict = yaml.safe_load(stream)
-        if os.path.abspath(resolved) != os.path.abspath(self._DEFAULT_CONFIG_PATH):
-            with open(resolved, "r", encoding="utf-8") as stream:
+        if os.path.abspath(resolved) != os.path.abspath(
+            self._DEFAULT_CONFIG_PATH
+        ):
+            with open(resolved, encoding="utf-8") as stream:
                 override_dict = yaml.safe_load(stream)
             config_dict = _deep_merge(base_dict, override_dict)
         else:
@@ -127,7 +135,9 @@ class PrixConfig:
         if isinstance(config, PrixConfig):
             object.__setattr__(self, "config", copy.deepcopy(config.config))
         elif isinstance(config, dict):
-            object.__setattr__(self, "config", ConfigNode(copy.deepcopy(config)))
+            object.__setattr__(
+                self, "config", ConfigNode(copy.deepcopy(config))
+            )
         else:
             object.__setattr__(self, "config", config)
 

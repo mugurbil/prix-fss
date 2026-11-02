@@ -10,6 +10,7 @@ A file that exceeds --timeout is killed and reported as failed, with stacks, ins
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import fnmatch
 import glob
 import os
@@ -18,7 +19,6 @@ import subprocess
 import sys
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ALL = "*"
@@ -29,12 +29,29 @@ ALWAYS = {"benchmarks", "numerics", "security", "tiers"}
 # What a change to the protocol stack can break anywhere. test_dealer, test_moe and the model tests are left
 # out on purpose (they are the slowest files): the narrower rules below pull them in.
 CORE = {
-    "autograd", "encoder", "fused", "integration", "mode_ranges", "numerics",
-    "preprocessing", "prix", "process", "regressions", "runtime", "security",
+    "autograd",
+    "encoder",
+    "fused",
+    "integration",
+    "mode_ranges",
+    "numerics",
+    "preprocessing",
+    "prix",
+    "process",
+    "regressions",
+    "runtime",
+    "security",
 }
 MODELS = {
-    "autograd", "feature_matrix", "from_jax", "glue_models", "interop", "moe",
-    "roadmap_features", "sharded", "training",
+    "autograd",
+    "feature_matrix",
+    "from_jax",
+    "glue_models",
+    "interop",
+    "moe",
+    "roadmap_features",
+    "sharded",
+    "training",
 }
 
 # Paths that cannot change behaviour under test.
@@ -56,8 +73,27 @@ RULES = [
     ("prix/launcher.py", CORE | {"async_comm", "devices"}),
     ("prix/provider.py", CORE | {"dealer", "matmul", "profiling"}),
     ("prix/dealer.py", {"dealer", "preprocessing", "integration", "security"}),
-    ("prix/preprocessing.py", {"dealer", "preprocessing", "integration", "feature_matrix", "training"}),
-    ("prix/communicator/*", {"async_comm", "chunking_network", "integration", "process", "runtime", "tcp"}),
+    (
+        "prix/preprocessing.py",
+        {
+            "dealer",
+            "preprocessing",
+            "integration",
+            "feature_matrix",
+            "training",
+        },
+    ),
+    (
+        "prix/communicator/*",
+        {
+            "async_comm",
+            "chunking_network",
+            "integration",
+            "process",
+            "runtime",
+            "tcp",
+        },
+    ),
     ("prix/evaluator.py", {"integration", "prix", "regressions", "runtime"}),
     ("prix/he/*", {"he"}),
     ("prix/nn/*", CORE | MODELS),
@@ -80,7 +116,7 @@ RULES = [
 
 def all_tests():
     paths = glob.glob(os.path.join(ROOT, "tests", "test_*.py"))
-    return {os.path.basename(p)[len("test_"):-len(".py")] for p in paths}
+    return {os.path.basename(p)[len("test_") : -len(".py")] for p in paths}
 
 
 def select(changed):
@@ -91,9 +127,13 @@ def select(changed):
         if any(fnmatch.fnmatch(path, g) for g in IGNORED):
             continue
         if fnmatch.fnmatch(path, "tests/test_*.py"):
-            selected.add(os.path.basename(path)[len("test_"):-len(".py")])  # a deleted one is dropped below
+            selected.add(
+                os.path.basename(path)[len("test_") : -len(".py")]
+            )  # a deleted one is dropped below
             continue
-        rules = [tests for pattern, tests in RULES if fnmatch.fnmatch(path, pattern)]
+        rules = [
+            tests for pattern, tests in RULES if fnmatch.fnmatch(path, pattern)
+        ]
         if not rules:
             print(f"run_tiers: no rule for {path}: selecting every test file")
             return known
@@ -102,7 +142,9 @@ def select(changed):
 
 
 def _git(*args):
-    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    return subprocess.run(
+        ["git", *args], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
 
 
 def changed_files(base):
@@ -117,7 +159,9 @@ def changed_files(base):
         diff = _git("diff", "--name-only", "--no-renames", base)
         untracked = _git("ls-files", "--others", "--exclude-standard")
     except (subprocess.CalledProcessError, OSError) as e:
-        print(f"run_tiers: cannot diff against {base!r} ({e}): selecting every test file")
+        print(
+            f"run_tiers: cannot diff against {base!r} ({e}): selecting every test file"
+        )
         return None
     return sorted(set(diff.split("\n") + untracked.split("\n")) - {""})
 
@@ -126,17 +170,34 @@ def run_file(name, timeout, env):
     """Run one test file in its own session, so a timeout also kills the party processes it spawned."""
     path = os.path.join("tests", f"test_{name}.py")
     # Dump stacks shortly before the kill, so a hang reports where it hung.
-    cmd = [sys.executable, "-m", "pytest", path, "-q", "-o", f"faulthandler_timeout={max(1, int(timeout * 0.9))}"]
+    cmd = [
+        sys.executable,
+        "-m",
+        "pytest",
+        path,
+        "-q",
+        "-o",
+        f"faulthandler_timeout={max(1, int(timeout * 0.9))}",
+    ]
     start = time.time()
     with tempfile.TemporaryFile("w+") as log:
-        proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        proc = subprocess.Popen(
+            cmd,
+            cwd=ROOT,
+            env=env,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
         try:
             code = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             code = "timeout"
         finally:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)  # also reaps leftovers after a normal exit
+                os.killpg(
+                    proc.pid, signal.SIGKILL
+                )  # also reaps leftovers after a normal exit
             except (ProcessLookupError, PermissionError):
                 pass
             proc.wait()
@@ -145,12 +206,30 @@ def run_file(name, timeout, env):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("tier", choices=["changed", "quick", "full"])
-    parser.add_argument("--base", help="git ref to diff against (changed tier); default: fork point from origin/main")
-    parser.add_argument("--list", action="store_true", help="print the selection and exit")
-    parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 1) // 4), help="test files run at once")
-    parser.add_argument("--timeout", type=int, default=1800, help="seconds allowed per test file")
+    parser.add_argument(
+        "--base",
+        help="git ref to diff against (changed tier); default: fork point from origin/main",
+    )
+    parser.add_argument(
+        "--list", action="store_true", help="print the selection and exit"
+    )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=max(1, (os.cpu_count() or 1) // 4),
+        help="test files run at once",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=1800,
+        help="seconds allowed per test file",
+    )
     args = parser.parse_args(argv)
 
     if args.tier == "changed":
@@ -165,21 +244,30 @@ def main(argv=None):
 
     env = dict(os.environ)
     env.setdefault("JAX_PLATFORMS", "cpu")
-    env.setdefault("JAX_COMPILATION_CACHE_DIR", os.path.expanduser("~/.cache/prix/jax"))
+    env.setdefault(
+        "JAX_COMPILATION_CACHE_DIR", os.path.expanduser("~/.cache/prix/jax")
+    )
     env.setdefault("PRIX_SLOW_TESTS", "1" if args.tier == "full" else "0")
 
-    print(f"run_tiers: {args.tier}: {len(names)} files, {args.jobs} at a time, slow tests {env['PRIX_SLOW_TESTS']}")
+    print(
+        f"run_tiers: {args.tier}: {len(names)} files, {args.jobs} at a time, slow tests {env['PRIX_SLOW_TESTS']}"
+    )
     start, failed = time.time(), []
     with ThreadPoolExecutor(args.jobs) as pool:
         futures = [pool.submit(run_file, n, args.timeout, env) for n in names]
         for future in futures:
             name, code, seconds, output = future.result()
-            print(f"{'ok  ' if code == 0 else 'FAIL'} test_{name} {seconds:.0f}s", flush=True)
+            print(
+                f"{'ok  ' if code == 0 else 'FAIL'} test_{name} {seconds:.0f}s",
+                flush=True,
+            )
             if code != 0:
                 failed.append(name)
                 print(output)
     minutes = (time.time() - start) / 60
-    print(f"run_tiers: {len(names) - len(failed)}/{len(names)} files passed in {minutes:.1f} min")
+    print(
+        f"run_tiers: {len(names) - len(failed)}/{len(names)} files passed in {minutes:.1f} min"
+    )
     if failed:
         print("failed: " + " ".join(f"tests/test_{n}.py" for n in failed))
     return 1 if failed else 0

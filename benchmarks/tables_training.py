@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Training table + convergence-curve data from benchmark_training.py results (audit 2027, #11).
+"""Training table + convergence-curve data from benchmark_training.py results (audit 2027, #11).
 
   render(results, allow_insecure_prg=False)  -> LaTeX rows for `tabular(COLSPEC, ...)`, header
                                                 first; column order is explicit in the header
@@ -36,14 +35,32 @@ import provenance  # noqa: E402
 
 MODEL_ORDER = ("logreg", "mlp", "lenet")
 _FAMILY = {"logreg": "LogReg", "mlp": "MLP", "lenet": ""}
-_LEGACY_LABELS = {"logreg": "784→10", "mlp": "784→128→128→10", "lenet": "LeNet 1×28×28→10"}
+_LEGACY_LABELS = {
+    "logreg": "784→10",
+    "mlp": "784→128→128→10",
+    "lenet": "LeNet 1×28×28→10",
+}
 SYSTEMS = ("prix", "plaintext", "crypten")
 
 COLSPEC = "lrrrrrr"
-HEADER = ("Model", "PriX acc (\\%)", "Plaintext acc (\\%)", "CrypTen acc (\\%)",
-          "PriX s/step", "CrypTen s/step", "Speedup (CrypTen / PriX)")
-HEADER_MD = ("Model", "PriX acc (%)", "Plaintext acc (%)", "CrypTen acc (%)",
-             "PriX s/step", "CrypTen s/step", "Speedup (CrypTen / PriX)")
+HEADER = (
+    "Model",
+    "PriX acc (\\%)",
+    "Plaintext acc (\\%)",
+    "CrypTen acc (\\%)",
+    "PriX s/step",
+    "CrypTen s/step",
+    "Speedup (CrypTen / PriX)",
+)
+HEADER_MD = (
+    "Model",
+    "PriX acc (%)",
+    "Plaintext acc (%)",
+    "CrypTen acc (%)",
+    "PriX s/step",
+    "CrypTen s/step",
+    "Speedup (CrypTen / PriX)",
+)
 
 
 def _load(results):
@@ -55,12 +72,20 @@ def _load(results):
 
 def _is_legacy(d):
     p = d.get("prix", {})
-    return any(isinstance(v, dict) and "train_acc" in v and "_env" not in v for v in p.values())
+    return any(
+        isinstance(v, dict) and "train_acc" in v and "_env" not in v
+        for v in p.values()
+    )
 
 
 def _models(d):
-    seen = [m for m in MODEL_ORDER if m in d.get("prix", {}) or m in d.get("plaintext", {})
-            or m in (d.get("crypten") or {})]
+    seen = [
+        m
+        for m in MODEL_ORDER
+        if m in d.get("prix", {})
+        or m in d.get("plaintext", {})
+        or m in (d.get("crypten") or {})
+    ]
     return seen
 
 
@@ -100,17 +125,25 @@ def _time(r):
 
 def check(d, allow_insecure_prg=False, allow_legacy=False):
     """provenance.assert_consistent over the PriX results of one training file."""
-    entries = [(f"prix/{k}", v.get("_env")) for k, v in (d.get("prix") or {}).items()
-               if isinstance(v, dict) and not k.startswith("_")]
+    entries = [
+        (f"prix/{k}", v.get("_env"))
+        for k, v in (d.get("prix") or {}).items()
+        if isinstance(v, dict) and not k.startswith("_")
+    ]
     if not entries:
         return None
     legacy = _is_legacy(d)
     if legacy and not allow_legacy:
         raise provenance.ProvenanceError(
             "[tab:training] legacy result file (no per-result _env; accuracy on 64 training examples); "
-            "rerun benchmark_training.py")
-    return provenance.assert_consistent(entries, "tab:training", allow_insecure_prg=allow_insecure_prg,
-                                        allow_mixed=legacy)
+            "rerun benchmark_training.py"
+        )
+    return provenance.assert_consistent(
+        entries,
+        "tab:training",
+        allow_insecure_prg=allow_insecure_prg,
+        allow_mixed=legacy,
+    )
 
 
 def rows(d, legacy=None):
@@ -121,8 +154,19 @@ def rows(d, legacy=None):
     out = []
     for m in _models(d):
         pr = p.get(m)
-        plain = _acc(pl.get(m), False) if not legacy else _acc(pr, True, plain=True)
-        out.append((m, _acc(pr, legacy), plain, _acc(c.get(m), False), _time(pr), _time(c.get(m))))
+        plain = (
+            _acc(pl.get(m), False) if not legacy else _acc(pr, True, plain=True)
+        )
+        out.append(
+            (
+                m,
+                _acc(pr, legacy),
+                plain,
+                _acc(c.get(m), False),
+                _time(pr),
+                _time(c.get(m)),
+            )
+        )
     return out
 
 
@@ -150,18 +194,38 @@ def render(results, allow_insecure_prg=False, allow_legacy=False):
         hdr[1:4] = [h.replace("acc", "train acc") for h in hdr[1:4]]
     lines = [" & ".join(hdr) + " \\\\", "\\midrule"]
     for m, pa, pla, ca, pt, ct in rows(d, legacy):
-        lines.append(" & ".join([display_name(d, m), _f_acc(pa), _f_acc(pla), _f_acc(ca), _f_s(pt), _f_s(ct),
-                                 _f_sp(pt, ct)]) + " \\\\")
+        lines.append(
+            " & ".join(
+                [
+                    display_name(d, m),
+                    _f_acc(pa),
+                    _f_acc(pla),
+                    _f_acc(ca),
+                    _f_s(pt),
+                    _f_s(ct),
+                    _f_sp(pt, ct),
+                ]
+            )
+            + " \\\\"
+        )
     tb = (d.get("prix") or {}).get("tiny_bert_block")
     if isinstance(tb, dict) and tb.get("time_s"):
-        lines.append(f"Tiny BERT block ($L={tb.get('seq_len')}, d={tb.get('d_model')}$) & -- & -- & -- & "
-                     f"{tb['time_s']:.3f} & -- & -- \\\\")
+        lines.append(
+            f"Tiny BERT block ($L={tb.get('seq_len')}, d={tb.get('d_model')}$) & -- & -- & -- & "
+            f"{tb['time_s']:.3f} & -- & -- \\\\"
+        )
     return "\n".join(lines) + "\n"
 
 
 def render_tabular(results, allow_insecure_prg=False, allow_legacy=False):
     body = render(results, allow_insecure_prg, allow_legacy)
-    return "\\begin{tabular}{" + COLSPEC + "}\n\\toprule\n" + body + "\\bottomrule\n\\end{tabular}\n"
+    return (
+        "\\begin{tabular}{"
+        + COLSPEC
+        + "}\n\\toprule\n"
+        + body
+        + "\\bottomrule\n\\end{tabular}\n"
+    )
 
 
 def render_md(results, allow_insecure_prg=False, allow_legacy=False):
@@ -173,8 +237,21 @@ def render_md(results, allow_insecure_prg=False, allow_legacy=False):
         hdr[1:4] = [h.replace("acc", "train acc") for h in hdr[1:4]]
     md = ["| " + " | ".join(hdr) + " |", "|---|" + "---:|" * (len(hdr) - 1)]
     for m, pa, pla, ca, pt, ct in rows(d, legacy):
-        md.append("| " + " | ".join([display_name(d, m, tex=False), _f_acc(pa), _f_acc(pla), _f_acc(ca),
-                                     _f_s(pt), _f_s(ct), _f_sp(pt, ct, tex=False)]) + " |")
+        md.append(
+            "| "
+            + " | ".join(
+                [
+                    display_name(d, m, tex=False),
+                    _f_acc(pa),
+                    _f_acc(pla),
+                    _f_acc(ca),
+                    _f_s(pt),
+                    _f_s(ct),
+                    _f_sp(pt, ct, tex=False),
+                ]
+            )
+            + " |"
+        )
     return "\n".join(md)
 
 
@@ -218,7 +295,10 @@ def curves(results):
             if not isinstance(r, dict) or not r.get("curve"):
                 continue
             cv = r["curve"]
-            entry[s] = {k: [pt.get(k) for pt in cv] for k in ("step", "epoch", "train_loss", "test_acc")}
+            entry[s] = {
+                k: [pt.get(k) for pt in cv]
+                for k in ("step", "epoch", "train_loss", "test_acc")
+            }
         out[m] = entry
     return out
 
@@ -231,14 +311,29 @@ def plot_curves(results, path, metric="test_acc"):
     import matplotlib.pyplot as plt
 
     cv = curves(results)
-    fig, axes = plt.subplots(1, max(1, len(cv)), figsize=(4 * max(1, len(cv)), 3), squeeze=False)
+    fig, axes = plt.subplots(
+        1, max(1, len(cv)), figsize=(4 * max(1, len(cv)), 3), squeeze=False
+    )
     for ax, (m, e) in zip(axes[0], cv.items()):
         for s in SYSTEMS:
             if s in e:
-                xs = [x for x, y in zip(e[s]["epoch"], e[s][metric]) if y is not None]
+                xs = [
+                    x
+                    for x, y in zip(e[s]["epoch"], e[s][metric])
+                    if y is not None
+                ]
                 ys = [y for y in e[s][metric] if y is not None]
-                ax.plot(xs, ys, marker="o", ms=3, label={"prix": "PriX", "plaintext": "Plaintext",
-                                                          "crypten": "CrypTen"}[s])
+                ax.plot(
+                    xs,
+                    ys,
+                    marker="o",
+                    ms=3,
+                    label={
+                        "prix": "PriX",
+                        "plaintext": "Plaintext",
+                        "crypten": "CrypTen",
+                    }[s],
+                )
         ax.set_title(e["label"])
         ax.set_xlabel("epoch")
         ax.set_ylabel(metric.replace("_", " "))

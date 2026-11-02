@@ -19,14 +19,19 @@ class ModernBertEmbeddings(nn.Module):
 class ModernBertRotaryEmbedding(nn.Module):
     def __init__(self, dim, base):
         super().__init__()
-        self.inv_freq = 1.0 / (base ** (jnp.arange(0, dim, 2, dtype=jnp.float32) / dim))
+        self.inv_freq = 1.0 / (
+            base ** (jnp.arange(0, dim, 2, dtype=jnp.float32) / dim)
+        )
 
     def forward(self, x):
         batch_size = x.shape[0]
         seq_len = x.size(1)
-        position_ids_expanded = jnp.arange(0, seq_len, dtype=jnp.float32)[None, None, :]
+        position_ids_expanded = jnp.arange(0, seq_len, dtype=jnp.float32)[
+            None, None, :
+        ]
         inv_freq_expanded = jnp.broadcast_to(
-            self.inv_freq[None, :, None], (batch_size, self.inv_freq.shape[0], 1)
+            self.inv_freq[None, :, None],
+            (batch_size, self.inv_freq.shape[0], 1),
         )
         freqs = jnp.swapaxes(inv_freq_expanded @ position_ids_expanded, 1, 2)
         emb = jnp.concatenate([freqs, freqs], axis=-1)
@@ -78,21 +83,33 @@ class ModernBertAttention(nn.Module):
         cos, sin = self.rotary_emb(qkv)
 
         query, key, value = qkv.split(self.hidden_size, dim=2)
-        query = query.reshape(batch_size, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
-        key = key.reshape(batch_size, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
-        value = value.reshape(batch_size, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
+        query = query.reshape(
+            batch_size, seq_len, self.n_heads, self.head_dim
+        ).transpose(1, 2)
+        key = key.reshape(
+            batch_size, seq_len, self.n_heads, self.head_dim
+        ).transpose(1, 2)
+        value = value.reshape(
+            batch_size, seq_len, self.n_heads, self.head_dim
+        ).transpose(1, 2)
         query, key = apply_rotary_pos_emb(query, key, cos, sin)
 
         attn = query.matmul(key.transpose(2, 3)) / (query.size(-1) ** 0.5)
 
         keep = None
-        if self.layer_id % self.global_attn_every_n_layers != 0:  # sliding-window layers
+        if (
+            self.layer_id % self.global_attn_every_n_layers != 0
+        ):  # sliding-window layers
             rows = jnp.arange(attn.shape[2])[:, None]
             keep = jnp.abs(rows - rows.T) <= self.local_attention // 2
 
         attn = attn.softmax(dim=-1, mask=keep)
 
-        emb_rich = attn.matmul(value).transpose(1, 2).reshape(batch_size, seq_len, self.hidden_size)
+        emb_rich = (
+            attn.matmul(value)
+            .transpose(1, 2)
+            .reshape(batch_size, seq_len, self.hidden_size)
+        )
         emb_rich = self.Wo(emb_rich)
         return emb_rich
 
@@ -144,14 +161,18 @@ class ModernBertModel(nn.Module):
             self.embeddings = ModernBertEmbeddings(vocab_size, hidden_size)
         self.layers = nn.ModuleList(
             [
-                ModernBertLayer(hidden_size, intermediate_size, n_heads, layer_id)
+                ModernBertLayer(
+                    hidden_size, intermediate_size, n_heads, layer_id
+                )
                 for layer_id in range(n_layers)
             ]
         )
         self.final_norm = nn.LayerNorm(hidden_size, bias=False)
 
     def forward(self, input_ids, input_embeds=None):
-        hidden_states = self.embeddings(input_ids, input_embeds) if self.full else input_ids
+        hidden_states = (
+            self.embeddings(input_ids, input_embeds) if self.full else input_ids
+        )
         for layer in self.layers:
             hidden_states = layer(hidden_states)
         hidden_states = self.final_norm(hidden_states)
@@ -184,7 +205,12 @@ class ModernBertForSequenceClassification(nn.Module):
     ):
         super().__init__()
         self.model = ModernBertModel(
-            vocab_size, hidden_size, intermediate_size, seq_len, n_heads, n_layers
+            vocab_size,
+            hidden_size,
+            intermediate_size,
+            seq_len,
+            n_heads,
+            n_layers,
         )
         self.head = ModernBertPredictionHead(hidden_size)
         self.classifier = nn.Linear(hidden_size, classes)
@@ -233,7 +259,9 @@ class ModernBertForTokenClassification(ModernBertForSequenceClassification):
         )
 
 
-class ModernBertLargeForTokenClassification(ModernBertForSequenceClassification):
+class ModernBertLargeForTokenClassification(
+    ModernBertForSequenceClassification
+):
     def __init__(self):
         super().__init__(
             vocab_size=50368,

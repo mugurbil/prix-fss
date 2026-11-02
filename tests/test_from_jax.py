@@ -17,7 +17,9 @@ import prix
 
 def _init(seed, *shapes, scale=0.5):
     rng = np.random.default_rng(seed)
-    return [rng.uniform(-scale, scale, size=s).astype(np.float32) for s in shapes]
+    return [
+        rng.uniform(-scale, scale, size=s).astype(np.float32) for s in shapes
+    ]
 
 
 def _models():
@@ -30,11 +32,21 @@ def _models():
         return jax.nn.sigmoid(h @ p["w2"] + p["b2"])
 
     def cnn(p, x):  # Flax layout: NHWC images, HWIO kernels
-        y = jax.lax.conv_general_dilated(x, p["k"], (1, 1), "SAME", dimension_numbers=("NHWC", "HWIO", "NHWC"))
-        y = jnp.where(y > 0, y, 0.1 * y)  # leaky ReLU through select_n with a secret predicate
+        y = jax.lax.conv_general_dilated(
+            x,
+            p["k"],
+            (1, 1),
+            "SAME",
+            dimension_numbers=("NHWC", "HWIO", "NHWC"),
+        )
+        y = jnp.where(
+            y > 0, y, 0.1 * y
+        )  # leaky ReLU through select_n with a secret predicate
         return jnp.mean(y, axis=(1, 2)) @ p["w"]
 
-    def attn(p, x):  # one pre-LN causal attention block with inline softmax and LayerNorm
+    def attn(
+        p, x
+    ):  # one pre-LN causal attention block with inline softmax and LayerNorm
         m = x.mean(-1, keepdims=True)
         v = ((x - m) ** 2).mean(-1, keepdims=True)
         h = (x - m) * jax.lax.rsqrt(v + 1e-5) * p["g"]
@@ -45,14 +57,41 @@ def _models():
         a = jax.nn.softmax(s, axis=-1)
         return x + jnp.einsum("bts,bsd->btd", a, vv) @ p["wo"]
 
-    def embed(p, ids_dummy, x):  # public-index gather (an embedding lookup) + secret input
+    def embed(
+        p, ids_dummy, x
+    ):  # public-index gather (an embedding lookup) + secret input
         return jnp.take(p["emb"], jnp.array([3, 0, 3]), axis=0) + x
 
     d = 6
     return {
-        "mlp": (mlp, dict(zip(["w1", "b1", "w2", "b2"], _init(0, (4, 8), (8,), (8, 3), (3,)))), [(2, 4)], 2e-2),
-        "cnn": (cnn, dict(zip(["k", "w"], _init(1, (3, 3, 2, 4), (4, 3)))), [(2, 5, 5, 2)], 3e-2),
-        "attn": (attn, dict(zip(["g", "wq", "wk", "wv", "wo"], _init(2, (d,), (d, d), (d, d), (d, d), (d, d)))), [(1, 5, d)], 4e-2),
+        "mlp": (
+            mlp,
+            dict(
+                zip(
+                    ["w1", "b1", "w2", "b2"],
+                    _init(0, (4, 8), (8,), (8, 3), (3,)),
+                )
+            ),
+            [(2, 4)],
+            2e-2,
+        ),
+        "cnn": (
+            cnn,
+            dict(zip(["k", "w"], _init(1, (3, 3, 2, 4), (4, 3)))),
+            [(2, 5, 5, 2)],
+            3e-2,
+        ),
+        "attn": (
+            attn,
+            dict(
+                zip(
+                    ["g", "wq", "wk", "wv", "wo"],
+                    _init(2, (d,), (d, d), (d, d), (d, d), (d, d)),
+                )
+            ),
+            [(1, 5, d)],
+            4e-2,
+        ),
         "embed": (embed, {"emb": _init(3, (5, 4))[0]}, [(3,), (3, 4)], 1e-3),
     }
 
@@ -61,7 +100,10 @@ def _party(name):
     import jax.numpy as jnp
 
     fn, params, shapes, _ = _models()[name]
-    xs = [np.random.default_rng(10 + i).uniform(-1, 1, size=s).astype(np.float32) for i, s in enumerate(shapes)]
+    xs = [
+        np.random.default_rng(10 + i).uniform(-1, 1, size=s).astype(np.float32)
+        for i, s in enumerate(shapes)
+    ]
     ref = np.asarray(fn(params, *[jnp.asarray(x) for x in xs]))
     model = prix.nn.from_jax(fn, params, *xs).encrypt(src=0)
     y = model(*[prix.array(x, src=1) for x in xs])
@@ -72,14 +114,24 @@ def _train_party():
     import jax
 
     fn, params, shapes, _ = _models()["mlp"]
-    x = np.random.default_rng(0).uniform(-1, 1, size=shapes[0]).astype(np.float32)
+    x = (
+        np.random.default_rng(0)
+        .uniform(-1, 1, size=shapes[0])
+        .astype(np.float32)
+    )
     model = prix.nn.from_jax(fn, params, x).encrypt(src=0)
     model.train()
     (model(prix.array(x, src=1)) * 1.0).sum().backward()
     got = [np.asarray(p.grad.reconstruct()) for p in model.parameters()]
     leaves = jax.tree_util.tree_leaves(params)
-    ref = jax.grad(lambda ps: fn(jax.tree_util.tree_unflatten(jax.tree_util.tree_structure(params), ps), x).sum())(
-        [np.asarray(lf, np.float64) for lf in leaves])
+    ref = jax.grad(
+        lambda ps: fn(
+            jax.tree_util.tree_unflatten(
+                jax.tree_util.tree_structure(params), ps
+            ),
+            x,
+        ).sum()
+    )([np.asarray(lf, np.float64) for lf in leaves])
     return got, [np.asarray(r) for r in ref]
 
 
@@ -94,13 +146,20 @@ class TestFromJax(unittest.TestCase):
         for name in ("mlp", "cnn", "attn", "embed"):
             y, ref = _run(functools.partial(_party, name))
             tol = _models_tol(name)
-            np.testing.assert_allclose(y, ref, atol=tol * (1 + np.abs(ref).max()), err_msg=name)
+            np.testing.assert_allclose(
+                y, ref, atol=tol * (1 + np.abs(ref).max()), err_msg=name
+            )
 
     def test_models_default(self):
         for name in ("mlp", "attn"):
             y, ref = _run(functools.partial(_party, name), mode="default")
             tol = 2 * _models_tol(name)
-            np.testing.assert_allclose(y, ref, atol=tol * (1 + np.abs(ref).max()), err_msg=f"default/{name}")
+            np.testing.assert_allclose(
+                y,
+                ref,
+                atol=tol * (1 + np.abs(ref).max()),
+                err_msg=f"default/{name}",
+            )
 
     def test_training_gradients(self):
         got, ref = _run(_train_party)
@@ -118,7 +177,9 @@ def _odd(p, x):
 
 
 def _unsupported_party():
-    m = prix.nn.from_jax(_odd, np.ones((3, 3), np.float32), np.ones((2, 3), np.float32)).encrypt(src=0)
+    m = prix.nn.from_jax(
+        _odd, np.ones((3, 3), np.float32), np.ones((2, 3), np.float32)
+    ).encrypt(src=0)
     try:
         m(prix.array(np.ones((2, 3), np.float32), src=1))
     except NotImplementedError as e:
@@ -135,20 +196,26 @@ except ImportError:
 
 
 def _flax_party():
+    import flax.linen as fnn
     import jax
     import jax.numpy as jnp
-    import flax.linen as fnn
 
     class Net(fnn.Module):
         @fnn.compact
         def __call__(self, x):
             h = fnn.LayerNorm()(x)
-            h = fnn.MultiHeadDotProductAttention(num_heads=2, deterministic=True)(h, h)
+            h = fnn.MultiHeadDotProductAttention(
+                num_heads=2, deterministic=True
+            )(h, h)
             x = x + h
             h = fnn.gelu(fnn.Dense(16)(fnn.LayerNorm()(x)), approximate=False)
             return x + fnn.Dense(8)(h)
 
-    x = np.random.default_rng(0).uniform(-1, 1, size=(1, 5, 8)).astype(np.float32)
+    x = (
+        np.random.default_rng(0)
+        .uniform(-1, 1, size=(1, 5, 8))
+        .astype(np.float32)
+    )
     net = Net()
     params = net.init(jax.random.PRNGKey(0), jnp.asarray(x))
     ref = np.asarray(net.apply(params, jnp.asarray(x)))
@@ -180,16 +247,34 @@ def _eqx_hk_party():
 
     x = np.random.default_rng(0).uniform(-1, 1, size=(3, 6)).astype(np.float32)
     out = {}
-    mlp = eqx.nn.MLP(6, 4, 8, 2, activation=jax.nn.relu, key=jax.random.PRNGKey(0))
+    mlp = eqx.nn.MLP(
+        6, 4, 8, 2, activation=jax.nn.relu, key=jax.random.PRNGKey(0)
+    )
     params, static = eqx.partition(mlp, eqx.is_array)
     fn = lambda p, xx: jax.vmap(eqx.combine(p, static))(xx)
     ref = np.asarray(fn(params, jnp.asarray(x)))
-    out["equinox"] = (np.asarray(prix.nn.from_jax(fn, params, x).encrypt(src=0)(prix.array(x, src=1)).reconstruct()), ref)
+    out["equinox"] = (
+        np.asarray(
+            prix.nn.from_jax(fn, params, x)
+            .encrypt(src=0)(prix.array(x, src=1))
+            .reconstruct()
+        ),
+        ref,
+    )
 
-    net = hk.without_apply_rng(hk.transform(lambda xx: hk.nets.MLP([8, 4], activation=jax.nn.gelu)(xx)))
+    net = hk.without_apply_rng(
+        hk.transform(lambda xx: hk.nets.MLP([8, 4], activation=jax.nn.gelu)(xx))
+    )
     hp = net.init(jax.random.PRNGKey(1), jnp.asarray(x))
     ref = np.asarray(net.apply(hp, jnp.asarray(x)))
-    out["haiku"] = (np.asarray(prix.nn.from_jax(net.apply, hp, x).encrypt(src=0)(prix.array(x, src=1)).reconstruct()), ref)
+    out["haiku"] = (
+        np.asarray(
+            prix.nn.from_jax(net.apply, hp, x)
+            .encrypt(src=0)(prix.array(x, src=1))
+            .reconstruct()
+        ),
+        ref,
+    )
     return out
 
 
@@ -197,7 +282,9 @@ def _eqx_hk_party():
 class TestFromEquinoxHaiku(unittest.TestCase):
     def test_equinox_and_haiku_mlps(self):
         for name, (y, ref) in _run(_eqx_hk_party, mode="default").items():
-            np.testing.assert_allclose(y, ref, atol=3e-2 * (1 + np.abs(ref).max()), err_msg=name)
+            np.testing.assert_allclose(
+                y, ref, atol=3e-2 * (1 + np.abs(ref).max()), err_msg=name
+            )
 
 
 def _models_tol(name):

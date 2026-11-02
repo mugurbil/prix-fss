@@ -12,6 +12,7 @@ Can be run on a single host with simulated XLA CPU devices:
 """
 
 import unittest
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -19,14 +20,12 @@ import numpy as np
 import prix
 import prix.communicator as comm
 import prix.nn as nn
-from prix.sharding import (
-    col_sharded,
-    head_sharded,
-    init_device_mesh,
-    replicated,
-    row_sharded,
-    shard_array,
-)
+from prix.sharding import col_sharded
+from prix.sharding import head_sharded
+from prix.sharding import init_device_mesh
+from prix.sharding import replicated
+from prix.sharding import row_sharded
+from prix.sharding import shard_array
 
 
 def _sharding_spec(arr):
@@ -49,11 +48,15 @@ def _worker_sharding_and_comm():
     x_np = np.arange(32, dtype=np.float32).reshape(4, 8) / 10.0
 
     x_col = shard_array(prix.cryptensor(x_np), col_sharded(mesh, ndim=2))
-    x_row = shard_array(prix.cryptensor(x_np), row_sharded(mesh, axis=0, ndim=2))
+    x_row = shard_array(
+        prix.cryptensor(x_np), row_sharded(mesh, axis=0, ndim=2)
+    )
 
     s_col = comm.get().all_reduce(x_col.share, op="sum")
     s_row = comm.get().all_reduce(x_row.share, op="sum")
-    b_col, b_row = comm.get().all_reduce([x_col.share, x_row.share], op="sum", batched=True)
+    b_col, b_row = comm.get().all_reduce(
+        [x_col.share, x_row.share], op="sum", batched=True
+    )
 
     rec = np.asarray(x_col.get_plain_text())
     return {
@@ -141,7 +144,9 @@ def _worker_parallel_mha_and_moe():
 
     # Reference MultiheadAttention vs ParallelMultiheadAttention
     mha_ref = nn.MultiheadAttention(embed_dim=8, num_heads=4, bias=True)
-    mha_par = nn.ParallelMultiheadAttention(embed_dim=8, num_heads=4, bias=True, mesh=mesh)
+    mha_par = nn.ParallelMultiheadAttention(
+        embed_dim=8, num_heads=4, bias=True, mesh=mesh
+    )
     for name in ("q_proj", "k_proj", "v_proj", "out_proj"):
         w = rng.standard_normal((8, 8)).astype(np.float32) * 0.2
         b = rng.standard_normal((8,)).astype(np.float32) * 0.05
@@ -163,9 +168,13 @@ def _worker_parallel_mha_and_moe():
 
     # ShardedMoE vs MoE
     moe_ref = nn.MoE(dim=8, n_experts=4, top_k=2, ffn_dim=8, n_shared=1)
-    moe_par = nn.ShardedMoE(dim=8, n_experts=4, top_k=2, ffn_dim=8, n_shared=1, mesh=mesh)
+    moe_par = nn.ShardedMoE(
+        dim=8, n_experts=4, top_k=2, ffn_dim=8, n_shared=1, mesh=mesh
+    )
     moe_par.gate.set_parameter("weight", moe_ref.gate.weight)
-    moe_par.set_parameter("e_score_correction_bias", moe_ref.e_score_correction_bias)
+    moe_par.set_parameter(
+        "e_score_correction_bias", moe_ref.e_score_correction_bias
+    )
     for w_name in ("w_gate", "w_up", "w_down"):
         moe_par.set_parameter(w_name, getattr(moe_ref, w_name))
     moe_par.shared_gate.set_parameter("weight", moe_ref.shared_gate.weight)
@@ -192,14 +201,22 @@ class TestSharded(unittest.TestCase):
         res = prix.run(_worker_sharding_and_comm, world_size=2)
         self.assertLess(res["max_err"], 1e-4)
         if res["tp"] >= 2:
-            self.assertEqual(_strip_trailing_none(res["col_spec"]), (None, "tp"))
+            self.assertEqual(
+                _strip_trailing_none(res["col_spec"]), (None, "tp")
+            )
             self.assertEqual(_strip_trailing_none(res["row_spec"]), ("tp",))
-            self.assertEqual(_strip_trailing_none(res["b_col_spec"]), (None, "tp"))
+            self.assertEqual(
+                _strip_trailing_none(res["b_col_spec"]), (None, "tp")
+            )
             self.assertEqual(_strip_trailing_none(res["b_row_spec"]), ("tp",))
 
     def test_parallel_linear_and_ffn(self):
         res = prix.run(_worker_linear_and_ffn, world_size=2)
-        self.assertLess(res["diff"], 1e-3, f"Sharded FFN diverged from unsharded reference: {res}")
+        self.assertLess(
+            res["diff"],
+            1e-3,
+            f"Sharded FFN diverged from unsharded reference: {res}",
+        )
         if res["tp"] >= 2:
             self.assertEqual(res["h_spec"], (None, None, "tp"))
             self.assertEqual(res["act_spec"], (None, None, "tp"))
@@ -207,10 +224,18 @@ class TestSharded(unittest.TestCase):
 
     def test_parallel_mha_and_moe(self):
         res = prix.run(_worker_parallel_mha_and_moe, world_size=2)
-        self.assertLess(res["mha_diff"], 1e-3, f"ParallelMHA diverged from MultiheadAttention: {res}")
-        self.assertLess(res["moe_diff"], 1e-3, f"ShardedMoE diverged from MoE: {res}")
+        self.assertLess(
+            res["mha_diff"],
+            1e-3,
+            f"ParallelMHA diverged from MultiheadAttention: {res}",
+        )
+        self.assertLess(
+            res["moe_diff"], 1e-3, f"ShardedMoE diverged from MoE: {res}"
+        )
         if res["tp"] >= 2:
-            self.assertEqual(_strip_trailing_none(res["q_heads_spec"]), (None, "tp"))
+            self.assertEqual(
+                _strip_trailing_none(res["q_heads_spec"]), (None, "tp")
+            )
             self.assertEqual(_strip_trailing_none(res["w_gate_spec"]), ("tp",))
 
 

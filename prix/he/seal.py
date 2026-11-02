@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-INSECURE TOY: Microsoft SEAL (TenSEAL) BFV batching adapter.
+"""INSECURE TOY: Microsoft SEAL (TenSEAL) BFV batching adapter.
 
 This module is kept only for micro-benchmarks of TenSEAL's `BFVTensor.mm`. It is NOT a secure
 two-party protocol and is not used by `prix.nn.Linear` (`mpc.he_backend='seal'` raises):
@@ -24,9 +23,12 @@ Every class here raises unless constructed with `allow_insecure_toy=True`. Masks
 Z_t and come from the OS CSPRNG; there is no shared seed between the parties.
 """
 
-import secrets
 from dataclasses import dataclass
-from typing import Any, Optional, Tuple, Union
+import secrets
+from typing import Any
+from typing import Optional
+from typing import Tuple
+from typing import Union
 
 import numpy as np
 
@@ -65,13 +67,17 @@ def _check_toy(allow_insecure_toy: bool) -> None:
     if not allow_insecure_toy:
         raise RuntimeError(_TOY_ERROR)
     if not is_seal_available():
-        raise RuntimeError("tenseal is required for prix.he.seal but is not available.")
+        raise RuntimeError(
+            "tenseal is required for prix.he.seal but is not available."
+        )
 
 
 class SEALLinearClient:
     """INSECURE TOY client: holds the secret key, encrypts and decrypts BFV tensors."""
 
-    def __init__(self, params: Optional[SEALParams] = None, allow_insecure_toy: bool = False):
+    def __init__(
+        self, params: SEALParams | None = None, allow_insecure_toy: bool = False
+    ):
         _check_toy(allow_insecure_toy)
         import tenseal as ts
 
@@ -96,12 +102,17 @@ class SEALLinearClient:
             x_arr = x_arr[None, :]
         return ts.bfv_tensor(self.ctx, x_arr).serialize()
 
-    def decrypt_shares(self, masked_ct_bytes: bytes, is_1d: bool = False) -> np.ndarray:
+    def decrypt_shares(
+        self, masked_ct_bytes: bytes, is_1d: bool = False
+    ) -> np.ndarray:
         """Decrypts the masked result to the client share in [0, t)."""
         import tenseal as ts
 
         tensor = ts.bfv_tensor_from(self.ctx, masked_ct_bytes)
-        dec = np.array(tensor.decrypt().tolist(), dtype=np.int64) % self.params.plain_modulus
+        dec = (
+            np.array(tensor.decrypt().tolist(), dtype=np.int64)
+            % self.params.plain_modulus
+        )
         return dec[0] if is_1d else dec
 
 
@@ -111,15 +122,19 @@ class SEALLinearServer:
     def __init__(
         self,
         weight_matrix: np.ndarray,
-        public_context: Union[bytes, Any],
-        params: Optional[SEALParams] = None,
+        public_context: bytes | Any,
+        params: SEALParams | None = None,
         allow_insecure_toy: bool = False,
     ):
         _check_toy(allow_insecure_toy)
         import tenseal as ts
 
         self.params = params or SEALParams()
-        self.ctx = ts.context_from(public_context) if isinstance(public_context, bytes) else public_context
+        self.ctx = (
+            ts.context_from(public_context)
+            if isinstance(public_context, bytes)
+            else public_context
+        )
         w_arr = np.asarray(weight_matrix, dtype=np.int64)
         if w_arr.ndim == 1:
             w_arr = w_arr[:, None]
@@ -129,8 +144,8 @@ class SEALLinearServer:
         self,
         client_ct_bytes: bytes,
         is_1d: bool = False,
-        server_x_share: Optional[np.ndarray] = None,
-    ) -> Tuple[bytes, np.ndarray]:
+        server_x_share: np.ndarray | None = None,
+    ) -> tuple[bytes, np.ndarray]:
         """Returns (Enc(x_0 W + x_1 W - r), r) with r uniform in Z_t (shares mod t)."""
         import tenseal as ts
 
@@ -139,12 +154,16 @@ class SEALLinearServer:
         res = client_tensor.mm(self.W % t)
         shape = tuple(res.shape)
         n = int(np.prod(shape))
-        r = np.array([secrets.randbelow(t) for _ in range(n)], dtype=np.int64).reshape(shape)
+        r = np.array(
+            [secrets.randbelow(t) for _ in range(n)], dtype=np.int64
+        ).reshape(shape)
         if server_x_share is not None:
             x1 = np.asarray(server_x_share, dtype=object) % t
             if x1.ndim == 1:
                 x1 = x1[None, :]
-            y1 = np.asarray((x1 @ (self.W.astype(object) % t)) % t, dtype=np.int64)
+            y1 = np.asarray(
+                (x1 @ (self.W.astype(object) % t)) % t, dtype=np.int64
+            )
         else:
             y1 = np.zeros(shape, dtype=np.int64)
         offset = ((r - y1) % t).tolist()
@@ -154,17 +173,19 @@ class SEALLinearServer:
         return res.serialize(), r
 
 
-_CACHED_CLIENT: Optional[SEALLinearClient] = None
+_CACHED_CLIENT: SEALLinearClient | None = None
 
 
 def get_or_create_client(
-    params: Optional[SEALParams] = None, allow_insecure_toy: bool = False
+    params: SEALParams | None = None, allow_insecure_toy: bool = False
 ) -> SEALLinearClient:
     """Returns a cached toy client matching params, or creates a new one."""
     global _CACHED_CLIENT
     params = params or SEALParams()
     if _CACHED_CLIENT is None or _CACHED_CLIENT.params != params:
-        _CACHED_CLIENT = SEALLinearClient(params, allow_insecure_toy=allow_insecure_toy)
+        _CACHED_CLIENT = SEALLinearClient(
+            params, allow_insecure_toy=allow_insecure_toy
+        )
     return _CACHED_CLIENT
 
 

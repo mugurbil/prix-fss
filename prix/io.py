@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Saving and loading without pickle.
+"""Saving and loading without pickle.
 
     prix.save(weights, "w.npz", src=0)            # party 0 saves plaintext (arrays, dicts, lists)
     w = prix.load("w.npz", src=0)                 # party 0 loads; every party gets secret shares
@@ -30,9 +29,15 @@ def _flatten(obj, leaves, encode_leaf):
     if isinstance(obj, dict):
         if not all(isinstance(k, str) for k in obj):
             raise TypeError("prix.save supports dicts with string keys only")
-        return {"t": "dict", "v": {k: _flatten(v, leaves, encode_leaf) for k, v in obj.items()}}
+        return {
+            "t": "dict",
+            "v": {k: _flatten(v, leaves, encode_leaf) for k, v in obj.items()},
+        }
     if isinstance(obj, (list, tuple)):
-        return {"t": type(obj).__name__, "v": [_flatten(v, leaves, encode_leaf) for v in obj]}
+        return {
+            "t": type(obj).__name__,
+            "v": [_flatten(v, leaves, encode_leaf) for v in obj],
+        }
     if obj is None or isinstance(obj, (bool, int, float, str)):
         return {"t": "py", "v": obj}
     leaf = encode_leaf(obj)
@@ -55,7 +60,9 @@ def _unflatten(desc, decode_leaf):
 
 def _write(f, desc, leaves):
     arrays = {f"leaf_{i}": np.asarray(a) for i, a in enumerate(leaves)}
-    arrays["__prix_meta__"] = np.frombuffer(json.dumps(desc).encode("utf-8"), dtype=np.uint8)
+    arrays["__prix_meta__"] = np.frombuffer(
+        json.dumps(desc).encode("utf-8"), dtype=np.uint8
+    )
     if isinstance(f, (str, os.PathLike)):
         with open(f, "wb") as fh:
             np.savez(fh, **arrays)
@@ -75,7 +82,9 @@ def _plain_obj(obj):
 
     if isinstance(obj, prix.nn.Module):
         if obj.encrypted:
-            raise TypeError("prix.save expects plaintext; decrypt the model or use prix.save_shares")
+            raise TypeError(
+                "prix.save expects plaintext; decrypt the model or use prix.save_shares"
+            )
         return {k: v for k, v in obj.state_dict().items()}
     return obj
 
@@ -90,7 +99,9 @@ def save(obj, f, src=0):
 
     def enc(leaf):
         if isinstance(leaf, prix.Array):
-            raise TypeError("prix.save expects plaintext; use prix.save_shares for secret-shared Arrays")
+            raise TypeError(
+                "prix.save expects plaintext; use prix.save_shares for secret-shared Arrays"
+            )
         a = np.asarray(leaf)
         return {"data": a, "shape": list(a.shape), "dtype": str(a.dtype)}
 
@@ -100,8 +111,7 @@ def save(obj, f, src=0):
 
 
 def load_from_party(f=None, src=0, encrypted=True, preloaded=None, device=None):
-    """
-    Collective. Party `src` reads `f` (or uses `preloaded`); with `encrypted=True` every party
+    """Collective. Party `src` reads `f` (or uses `preloaded`); with `encrypted=True` every party
     returns the same nesting with secret-shared `prix.Array` leaves, otherwise `src` returns the
     plaintext and the other parties return None.
     """
@@ -113,9 +123,15 @@ def load_from_party(f=None, src=0, encrypted=True, preloaded=None, device=None):
     if rank == src:
         if preloaded is not None:
             leaves = []
-            desc = _flatten(_plain_obj(preloaded), leaves, lambda a: {"data": np.asarray(a),
-                                                                       "shape": list(np.shape(a)),
-                                                                       "dtype": str(np.asarray(a).dtype)})
+            desc = _flatten(
+                _plain_obj(preloaded),
+                leaves,
+                lambda a: {
+                    "data": np.asarray(a),
+                    "shape": list(np.shape(a)),
+                    "dtype": str(np.asarray(a).dtype),
+                },
+            )
             data = {f"leaf_{i}": a for i, a in enumerate(leaves)}
         else:
             desc, data = _read(f)
@@ -129,8 +145,12 @@ def load_from_party(f=None, src=0, encrypted=True, preloaded=None, device=None):
 
     def dec(d):
         arr = data[f"leaf_{d['i']}"] if rank == src else None
-        return prix.array(arr.astype(np.float64) if arr is not None else None, src=src,
-                          size=tuple(d["shape"]), device=device)
+        return prix.array(
+            arr.astype(np.float64) if arr is not None else None,
+            src=src,
+            size=tuple(d["shape"]),
+            device=device,
+        )
 
     return _unflatten(desc, dec)
 
@@ -157,8 +177,12 @@ def save_shares(obj, f):
 
     def enc(leaf):
         if isinstance(leaf, prix.Array):
-            return {"data": np.asarray(leaf.share), "kind": "share", "precision": int(leaf.precision),
-                    "ptype": str(leaf.ptype.value)}
+            return {
+                "data": np.asarray(leaf.share),
+                "kind": "share",
+                "precision": int(leaf.precision),
+                "ptype": str(leaf.ptype.value),
+            }
         a = np.asarray(leaf)
         return {"data": a, "kind": "plain"}
 
@@ -166,7 +190,11 @@ def save_shares(obj, f):
     if isinstance(obj, prix.nn.Module):
         obj = dict(obj.state_dict())
     desc = _flatten(obj, leaves, enc)
-    desc = {"rank": rank, "world_size": comm.get().get_world_size(), "tree": desc}
+    desc = {
+        "rank": rank,
+        "world_size": comm.get().get_world_size(),
+        "tree": desc,
+    }
     _write(_party_path(f, rank), desc, leaves)
 
 
@@ -179,13 +207,19 @@ def load_shares(f, device=None):
     c = comm.get()
     meta, data = _read(_party_path(f, c.get_rank()))
     if meta["rank"] != c.get_rank() or meta["world_size"] != c.get_world_size():
-        raise ValueError(f"share file is for rank {meta['rank']} of {meta['world_size']} parties")
+        raise ValueError(
+            f"share file is for rank {meta['rank']} of {meta['world_size']} parties"
+        )
 
     def dec(d):
         a = data[f"leaf_{d['i']}"]
         if d["kind"] == "share":
-            return prix.Array.from_shares(a, precision=d["precision"], device=device, ptype=Ptype(d["ptype"]))
+            return prix.Array.from_shares(
+                a,
+                precision=d["precision"],
+                device=device,
+                ptype=Ptype(d["ptype"]),
+            )
         return a
 
     return _unflatten(meta["tree"], dec)
-

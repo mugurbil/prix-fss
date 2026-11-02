@@ -42,11 +42,15 @@ class LLMs:
     """LLM benchmarks runtime of PriX models."""
 
     def __init__(self, model, tensor_size, device="cpu", full=True, kv_cache=0):
-        from examples.llms.models.bert import BertBase, BertLarge, BertTiny
+        from examples.llms.models.bert import BertBase
+        from examples.llms.models.bert import BertLarge
+        from examples.llms.models.bert import BertTiny
         from examples.llms.models.gpt2 import GPT2
         from examples.llms.models.gpt_neo import GPTNeo
-        from examples.llms.models.llama import Llama1B, Llama8B
-        from examples.llms.models.modern_bert import ModernBert, ModernBertLarge
+        from examples.llms.models.llama import Llama1B
+        from examples.llms.models.llama import Llama8B
+        from examples.llms.models.modern_bert import ModernBert
+        from examples.llms.models.modern_bert import ModernBertLarge
 
         all_models = {
             "gpt2": GPT2,
@@ -103,9 +107,15 @@ class LLMs:
         key = jax.random.PRNGKey(42)
         for llm in self.models:
             if self.full:
-                x = jax.random.uniform(key, shape=self.tensor_size, dtype=jnp.float32)
+                x = jax.random.uniform(
+                    key, shape=self.tensor_size, dtype=jnp.float32
+                )
             else:
-                shape = (self.tensor_size[0], self.tensor_size[1], llm.embed_dim)
+                shape = (
+                    self.tensor_size[0],
+                    self.tensor_size[1],
+                    llm.embed_dim,
+                )
                 x = jax.random.uniform(key, shape=shape, dtype=jnp.float32)
             x_enc = prix.array(x, device=self.device)
 
@@ -158,12 +168,16 @@ def run_llm(
 
     provider = prix.mpc.get_default_provider()
     if fill_cache:
-        logging.info(f"[Party {rank}] Tracing requests for the cache " + "=" * 20)
+        logging.info(
+            f"[Party {rank}] Tracing requests for the cache " + "=" * 20
+        )
         provider.trace_once()
     else:
         provider.load_cache()
 
-    benches = LLMs(model, tensor_size, device=device, full=full, kv_cache=kv_cache)
+    benches = LLMs(
+        model, tensor_size, device=device, full=full, kv_cache=kv_cache
+    )
     benches.run()
 
     logging.info(f"[Party {rank}] {benches}")

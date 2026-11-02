@@ -24,17 +24,24 @@ def _large_return():
 def _matmul_1d():
     v = np.array([1.0, 2.0, 3.0], np.float32)
     w = np.array([0.5, -1.0, 2.0], np.float32)
-    m = (np.arange(6, dtype=np.float32).reshape(3, 2) / 4)
-    m2 = (np.arange(6, dtype=np.float32).reshape(2, 3) / 4)
+    m = np.arange(6, dtype=np.float32).reshape(3, 2) / 4
+    m2 = np.arange(6, dtype=np.float32).reshape(2, 3) / 4
     out = {}
     for name, (a, b) in {"vv": (v, w), "vm": (v, m), "mv": (m2, v)}.items():
         priv = np.asarray((prix.array(a) @ prix.array(b)).reconstruct())
-        pub_r = np.asarray((prix.array(a) @ b).reconstruct())   # private @ public
-        pub_l = np.asarray((a @ prix.array(b)).reconstruct())   # public @ private
+        pub_r = np.asarray(
+            (prix.array(a) @ b).reconstruct()
+        )  # private @ public
+        pub_l = np.asarray(
+            (a @ prix.array(b)).reconstruct()
+        )  # public @ private
         out[name] = (priv, pub_r, pub_l, a @ b)
     # NumPy array on the left of +, -, * must defer to PriX's reflected operators.
-    for name, fn in {"radd": lambda a, b: a + b, "rsub": lambda a, b: a - b,
-                     "rmul": lambda a, b: a * b}.items():
+    for name, fn in {
+        "radd": lambda a, b: a + b,
+        "rsub": lambda a, b: a - b,
+        "rmul": lambda a, b: a * b,
+    }.items():
         got = np.asarray(fn(v, prix.array(w)).reconstruct())
         out[name] = (got, got, got, fn(v, w))
     return out
@@ -78,7 +85,9 @@ def _ttp_trig_and_perm():
     rejected = False
     if prix.comm.get().get_rank() == 0:
         try:
-            prix.provider.TTPClient.get().ttp_request("_get_additive_PRSS", "cpu", (4,))
+            prix.provider.TTPClient.get().ttp_request(
+                "_get_additive_PRSS", "cpu", (4,)
+            )
         except ValueError:
             rejected = True
     else:
@@ -98,6 +107,7 @@ def _sigma_fss_checks():
     relu_out = np.asarray(y.reconstruct())
 
     from prix.approximations import _ltz_and_abs_lt
+
     c.reset_communication_stats()
     ltz, check, neg_part = _ltz_and_abs_lt(x, 4.0, return_neg_part=True)
     way3_rounds, way3_bytes = c.comm_rounds, c.comm_bytes
@@ -134,7 +144,12 @@ def _wave_fss_lut_checks():
     bior_rounds, bior_bytes = c.comm_rounds, c.comm_bytes
     bior_out = np.asarray(y_bior.reconstruct())
 
-    with prix.cfg.temp_override({"functions.gelu.method": "haar-lut-only", "functions.gelu.haar_size_bits": 8}):
+    with prix.cfg.temp_override(
+        {
+            "functions.gelu.method": "haar-lut-only",
+            "functions.gelu.haar_size_bits": 8,
+        }
+    ):
         c.reset_communication_stats()
         y_haar = x.gelu()
         haar_rounds, haar_bytes = c.comm_rounds, c.comm_bytes
@@ -157,7 +172,9 @@ def _wave_fss_lut_checks():
 def _split_nexp_and_dynamic_lut():
     x_np = np.linspace(-6.0, 0.0, 65, dtype=np.float32)
     x = prix.array(x_np, src=0)
-    with prix.cfg.temp_override({"functions.exp.method": "split", "functions.exp.all_neg": True}):
+    with prix.cfg.temp_override(
+        {"functions.exp.method": "split", "functions.exp.all_neg": True}
+    ):
         split_out = np.asarray(x.exp().reconstruct())
     # Verify changing lut_max_bits dynamically via temp_override updates the LUT without manual cache clearing
     g_np = np.array([-5.0, 5.0], dtype=np.float32)
@@ -167,9 +184,17 @@ def _split_nexp_and_dynamic_lut():
     with prix.cfg.temp_override({"functions.gelu.lut_max_bits": 3}):
         g_wide = np.asarray(g.gelu().reconstruct())
     with prix.cfg.temp_override({"functions.gelu.method": "haar"}):
-        g_haar = np.asarray(prix.array(np.array([-1.0, 0.5, 1.5], np.float32)).gelu().reconstruct())
+        g_haar = np.asarray(
+            prix.array(np.array([-1.0, 0.5, 1.5], np.float32))
+            .gelu()
+            .reconstruct()
+        )
     with prix.cfg.temp_override({"functions.silu.method": "bior-lut-only"}):
-        s_blo = np.asarray(prix.array(np.array([-1.0, 0.5, 1.5], np.float32)).silu().reconstruct())
+        s_blo = np.asarray(
+            prix.array(np.array([-1.0, 0.5, 1.5], np.float32))
+            .silu()
+            .reconstruct()
+        )
     return split_out, np.exp(x_np), g_wide, g_haar, s_blo
 
 
@@ -231,13 +256,20 @@ class TestRegressions(unittest.TestCase):
         np.testing.assert_allclose(out, 1.0, atol=1e-3)
 
     def test_matmul_with_1d_operands(self):
-        for name, (priv, pub_r, pub_l, ref) in prix.run(_matmul_1d, world_size=2, timeout=180).items():
+        for name, (priv, pub_r, pub_l, ref) in prix.run(
+            _matmul_1d, world_size=2, timeout=180
+        ).items():
             for got in (priv, pub_r, pub_l):
                 self.assertEqual(got.shape, ref.shape, name)
                 np.testing.assert_allclose(got, ref, atol=1e-2, err_msg=name)
 
     def test_fission_mul_with_deferred_truncation(self):
-        res = prix.run(_fission_deferred_precision, world_size=2, mode="fission", timeout=180)
+        res = prix.run(
+            _fission_deferred_precision,
+            world_size=2,
+            mode="fission",
+            timeout=180,
+        )
         for name, (got, ref) in res.items():
             np.testing.assert_allclose(got, ref, atol=1e-2, err_msg=name)
 
@@ -248,21 +280,36 @@ class TestRegressions(unittest.TestCase):
 
     def test_multihead_attention_matches_plaintext(self):
         for mode in ("wave", "sigma_ext", "shaft", "fission"):
-            got, plain = prix.run(_mha_vs_plaintext, world_size=2, mode=mode, timeout=180)
+            got, plain = prix.run(
+                _mha_vs_plaintext, world_size=2, mode=mode, timeout=180
+            )
             self.assertEqual(got.shape, plain.shape)
             np.testing.assert_allclose(got, plain, atol=2e-2, err_msg=mode)
 
     def test_nn_layers_accept_plaintext(self):
         x = np.linspace(-2, 2, 12, dtype=np.float32).reshape(3, 4)
-        for layer in (nn.ReLU(), nn.GELU(), nn.SiLU(), nn.Tanh(), nn.Sigmoid(), nn.Softmax(-1),
-                      nn.LogSoftmax(-1), nn.Hardtanh(), nn.LayerNorm(4)):
-            self.assertEqual(np.asarray(layer(x)).shape, x.shape, type(layer).__name__)
+        for layer in (
+            nn.ReLU(),
+            nn.GELU(),
+            nn.SiLU(),
+            nn.Tanh(),
+            nn.Sigmoid(),
+            nn.Softmax(-1),
+            nn.LogSoftmax(-1),
+            nn.Hardtanh(),
+            nn.LayerNorm(4),
+        ):
+            self.assertEqual(
+                np.asarray(layer(x)).shape, x.shape, type(layer).__name__
+            )
 
     def test_ttp_hardening_and_trig_triple(self):
         prev_provider = prix.cfg.mpc.provider
         try:
             prix.cfg.mpc.provider = "TTP"
-            rejected, perm = prix.run(_ttp_trig_and_perm, world_size=2, timeout=180)
+            rejected, perm = prix.run(
+                _ttp_trig_and_perm, world_size=2, timeout=180
+            )
             self.assertTrue(rejected)
             self.assertEqual(sorted(perm.tolist()), list(range(16)))
         finally:
@@ -271,24 +318,35 @@ class TestRegressions(unittest.TestCase):
     def test_lut_cache_hardening(self):
         import os
         import stat
+
         from prix.approximations import LookupTables
 
         cdir = LookupTables._safe_cache_dir()
         st = os.lstat(cdir)
         self.assertTrue(stat.S_ISDIR(st.st_mode))
         self.assertEqual(st.st_mode & 0o077, 0)
-        p1 = LookupTables._cache_path("bior", "test", 4, 6, False, function=lambda x: x + 1.0)
-        p2 = LookupTables._cache_path("bior", "test", 4, 6, False, function=lambda x: x + 2.0)
+        p1 = LookupTables._cache_path(
+            "bior", "test", 4, 6, False, function=lambda x: x + 1.0
+        )
+        p2 = LookupTables._cache_path(
+            "bior", "test", 4, 6, False, function=lambda x: x + 2.0
+        )
         self.assertNotEqual(p1, p2)
 
     def test_split_nexp_and_dynamic_lut_override(self):
         split_out, ref, g_wide, g_haar, s_blo = prix.run(
-            _split_nexp_and_dynamic_lut, world_size=2, mode="curl_ext", timeout=180
+            _split_nexp_and_dynamic_lut,
+            world_size=2,
+            mode="curl_ext",
+            timeout=180,
         )
         np.testing.assert_allclose(split_out, ref, atol=0.07)
-        np.testing.assert_allclose(g_wide, np.array([0.0, 5.0], dtype=np.float32), atol=0.15)
+        np.testing.assert_allclose(
+            g_wide, np.array([0.0, 5.0], dtype=np.float32), atol=0.15
+        )
         pts = np.array([-1.0, 0.5, 1.5], dtype=np.float64)
         from scipy.special import erf
+
         gelu_ref = 0.5 * pts * (1.0 + erf(pts / np.sqrt(2.0)))
         silu_ref = pts / (1.0 + np.exp(-pts))
         np.testing.assert_allclose(g_haar, gelu_ref, atol=0.05)
@@ -303,28 +361,49 @@ class TestRegressions(unittest.TestCase):
         div_np = np.array([2, 2, 4, 4], dtype=np.float32)
         np.testing.assert_allclose(add_o, x_np + y_np, atol=1e-3)
         np.testing.assert_allclose(mul_o, x_np * y_np, atol=1e-2)
-        np.testing.assert_allclose(lt_o, (x_np < y_np).astype(np.float32), atol=1e-3)
+        np.testing.assert_allclose(
+            lt_o, (x_np < y_np).astype(np.float32), atol=1e-3
+        )
         np.testing.assert_allclose(relu_o, np.maximum(x_np, 0.0), atol=1e-2)
         np.testing.assert_allclose(div_o, x_np / div_np, atol=1e-2)
 
     def test_fission_multi_evaluator_and_ttp(self):
         from scipy.special import erf
+
         for eval_size, prov in ((2, "TFP"), (1, "TTP")):
-            x_np, g, sm, ln = _run_preset(_fission_multi_eval, "fission", {"mpc.provider": prov}, timeout=180,
-                                          evaluator_size=eval_size)
+            x_np, g, sm, ln = _run_preset(
+                _fission_multi_eval,
+                "fission",
+                {"mpc.provider": prov},
+                timeout=180,
+                evaluator_size=eval_size,
+            )
             x64 = x_np.astype(np.float64)
             gelu_ref = 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0)))
             ex = np.exp(x64 - np.max(x64, axis=-1, keepdims=True))
             sm_ref = ex / np.sum(ex, axis=-1, keepdims=True)
-            ln_ref = (x64 - x64.mean(-1, keepdims=True)) / np.sqrt(x64.var(-1, keepdims=True) + 1e-5)
+            ln_ref = (x64 - x64.mean(-1, keepdims=True)) / np.sqrt(
+                x64.var(-1, keepdims=True) + 1e-5
+            )
             np.testing.assert_allclose(g, gelu_ref, atol=1e-4)
             np.testing.assert_allclose(sm, sm_ref, atol=1e-4)
             np.testing.assert_allclose(ln, ln_ref, atol=1e-4)
 
     def test_dense_accuracy_and_range_invariants_all_modes(self):
         from scipy.special import erf
-        for mode, atol in (("curl_ext", 0.08), ("wave", 0.08), ("sigma_ext", 0.08), ("poly", 0.03), ("shaft", 0.07), ("crypten", 0.08), ("fission", 1e-3)):
-            res = prix.run(_dense_mode_sweep, world_size=2, mode=mode, timeout=180)
+
+        for mode, atol in (
+            ("curl_ext", 0.08),
+            ("wave", 0.08),
+            ("sigma_ext", 0.08),
+            ("poly", 0.03),
+            ("shaft", 0.07),
+            ("crypten", 0.08),
+            ("fission", 1e-3),
+        ):
+            res = prix.run(
+                _dense_mode_sweep, world_size=2, mode=mode, timeout=180
+            )
             g = res["grid"].astype(np.float64)
             logits = res["logits"].astype(np.float64)
             ln_in = res["ln_in"].astype(np.float64)
@@ -335,35 +414,74 @@ class TestRegressions(unittest.TestCase):
             erf_ref = erf(g)
             ex = np.exp(logits - np.max(logits, axis=-1, keepdims=True))
             sm_ref = ex / np.sum(ex, axis=-1, keepdims=True)
-            ln_ref = (ln_in - ln_in.mean(-1, keepdims=True)) / np.sqrt(ln_in.var(-1, keepdims=True) + 1e-5)
+            ln_ref = (ln_in - ln_in.mean(-1, keepdims=True)) / np.sqrt(
+                ln_in.var(-1, keepdims=True) + 1e-5
+            )
 
             gelu_atol = 0.25 if mode in ("curl_ext", "sigma_ext") else atol
             silu_atol = 0.50 if mode in ("curl_ext", "sigma_ext") else atol
             gelu_med_tol = 0.05 if mode in ("curl_ext", "sigma_ext") else 0.03
             silu_med_tol = 0.05 if mode in ("curl_ext", "sigma_ext") else 0.03
-            self.assertLess(float(np.median(np.abs(res["gelu"] - gelu_ref))), gelu_med_tol, f"{mode}:gelu_med")
-            self.assertLess(float(np.median(np.abs(res["silu"] - silu_ref))), silu_med_tol, f"{mode}:silu_med")
-            np.testing.assert_allclose(res["gelu"], gelu_ref, atol=gelu_atol, err_msg=f"{mode}:gelu")
-            np.testing.assert_allclose(res["silu"], silu_ref, atol=silu_atol, err_msg=f"{mode}:silu")
-            np.testing.assert_allclose(res["sigmoid"], sig_ref, atol=atol, err_msg=f"{mode}:sigmoid")
+            self.assertLess(
+                float(np.median(np.abs(res["gelu"] - gelu_ref))),
+                gelu_med_tol,
+                f"{mode}:gelu_med",
+            )
+            self.assertLess(
+                float(np.median(np.abs(res["silu"] - silu_ref))),
+                silu_med_tol,
+                f"{mode}:silu_med",
+            )
+            np.testing.assert_allclose(
+                res["gelu"], gelu_ref, atol=gelu_atol, err_msg=f"{mode}:gelu"
+            )
+            np.testing.assert_allclose(
+                res["silu"], silu_ref, atol=silu_atol, err_msg=f"{mode}:silu"
+            )
+            np.testing.assert_allclose(
+                res["sigmoid"], sig_ref, atol=atol, err_msg=f"{mode}:sigmoid"
+            )
             # sigma: SIGMA-faithful left-sampled 0th-order tables: the error is
             # up to slope x bin width (~0.10 for tanh, ~0.11 for erf near 0), not a bin-mean error.
             zeroth_atol = 0.12 if mode == "sigma_ext" else atol
-            np.testing.assert_allclose(res["tanh"], tanh_ref, atol=zeroth_atol, err_msg=f"{mode}:tanh")
-            np.testing.assert_allclose(res["erf"], erf_ref, atol=zeroth_atol, err_msg=f"{mode}:erf")
-            np.testing.assert_allclose(res["softmax"], sm_ref, atol=atol, err_msg=f"{mode}:softmax")
-            np.testing.assert_allclose(res["layernorm"], ln_ref, atol=atol, err_msg=f"{mode}:layernorm")
+            np.testing.assert_allclose(
+                res["tanh"], tanh_ref, atol=zeroth_atol, err_msg=f"{mode}:tanh"
+            )
+            np.testing.assert_allclose(
+                res["erf"], erf_ref, atol=zeroth_atol, err_msg=f"{mode}:erf"
+            )
+            np.testing.assert_allclose(
+                res["softmax"], sm_ref, atol=atol, err_msg=f"{mode}:softmax"
+            )
+            np.testing.assert_allclose(
+                res["layernorm"], ln_ref, atol=atol, err_msg=f"{mode}:layernorm"
+            )
 
             # Range invariants: softmax in [0, 1] and rows sum to ~1; sigmoid in [0, 1]; tanh/erf in [-1, 1]
-            self.assertTrue(np.all((res["softmax"] >= -0.02) & (res["softmax"] <= 1.02)), mode)
-            np.testing.assert_allclose(res["softmax"].sum(axis=-1), 1.0, atol=0.06, err_msg=f"{mode}:sm_sum")
-            self.assertTrue(np.all((res["sigmoid"] >= -0.05) & (res["sigmoid"] <= 1.05)), mode)
-            self.assertTrue(np.all((res["tanh"] >= -1.05) & (res["tanh"] <= 1.05)), mode)
+            self.assertTrue(
+                np.all((res["softmax"] >= -0.02) & (res["softmax"] <= 1.02)),
+                mode,
+            )
+            np.testing.assert_allclose(
+                res["softmax"].sum(axis=-1),
+                1.0,
+                atol=0.06,
+                err_msg=f"{mode}:sm_sum",
+            )
+            self.assertTrue(
+                np.all((res["sigmoid"] >= -0.05) & (res["sigmoid"] <= 1.05)),
+                mode,
+            )
+            self.assertTrue(
+                np.all((res["tanh"] >= -1.05) & (res["tanh"] <= 1.05)), mode
+            )
 
     def test_packaging_and_config_sync(self):
         import os
 
-        repo_root = os.path.normpath(os.path.join(os.path.dirname(prix.__file__), ".."))
+        repo_root = os.path.normpath(
+            os.path.join(os.path.dirname(prix.__file__), "..")
+        )
         pyproject_path = os.path.join(repo_root, "pyproject.toml")
         req_path = os.path.join(repo_root, "requirements.txt")
         if os.path.exists(pyproject_path) and os.path.exists(req_path):
@@ -374,13 +492,17 @@ class TestRegressions(unittest.TestCase):
             if tomllib is not None:
                 with open(pyproject_path, "rb") as f:
                     pyproject = tomllib.load(f)
-                self.assertEqual(pyproject["project"]["version"], prix.__version__)
+                self.assertEqual(
+                    pyproject["project"]["version"], prix.__version__
+                )
                 py_deps = set(pyproject["project"]["dependencies"])
-                with open(req_path, "r", encoding="utf-8") as f:
+                with open(req_path, encoding="utf-8") as f:
                     req_deps = {
                         line.strip()
                         for line in f
-                        if line.strip() and not line.startswith("#") and not line.startswith("pytest")
+                        if line.strip()
+                        and not line.startswith("#")
+                        and not line.startswith("pytest")
                     }
                 self.assertEqual(py_deps, req_deps)
 
@@ -389,50 +511,83 @@ class TestRegressions(unittest.TestCase):
             self._sigma_fss_protocol(prov)
 
     def _sigma_fss_protocol(self, prov):
-        res = _run_preset(_sigma_fss_checks, "sigma_ext", {"mpc.provider": prov}, timeout=180)
+        res = _run_preset(
+            _sigma_fss_checks, "sigma_ext", {"mpc.provider": prov}, timeout=180
+        )
         x_np = res["x_np"]
         relu_rounds, relu_bytes, relu_out = res["relu"]
         self.assertEqual(relu_rounds, 2)
-        self.assertEqual(relu_bytes, 128 * 8 + 16)  # 8.125 B/elem with 64-to-1 bit packing
+        self.assertEqual(
+            relu_bytes, 128 * 8 + 16
+        )  # 8.125 B/elem with 64-to-1 bit packing
         np.testing.assert_allclose(relu_out, np.maximum(x_np, 0.0), atol=1e-4)
 
         way3_rounds, way3_bytes, ltz_out, chk_out, neg_out = res["way3"]
         self.assertEqual(way3_rounds, 2)
-        self.assertEqual(way3_bytes, 128 * 8 + 32)  # 8.25 B/elem with 2 packed bits/elem
-        np.testing.assert_allclose(ltz_out, (x_np < 0).astype(np.float32), atol=1e-4)
-        np.testing.assert_allclose(chk_out, (np.abs(x_np) < 4.0).astype(np.float32), atol=1e-4)
+        self.assertEqual(
+            way3_bytes, 128 * 8 + 32
+        )  # 8.25 B/elem with 2 packed bits/elem
+        np.testing.assert_allclose(
+            ltz_out, (x_np < 0).astype(np.float32), atol=1e-4
+        )
+        np.testing.assert_allclose(
+            chk_out, (np.abs(x_np) < 4.0).astype(np.float32), atol=1e-4
+        )
         np.testing.assert_allclose(neg_out, np.minimum(x_np, 0.0), atol=1e-4)
 
         emb_bytes, emb_got, emb_plain = res["emb"]
         # Static-weight linear triple: only 4 indices (32B) + 4*64 one-hot (2048B) opened, not 64*16 table (8192B).
         # A real dealer (TTP) additionally opens the masked table W - b once per model (setup, 8192B).
-        self.assertEqual(emb_bytes, 4 * 8 + 4 * 64 * 8 + (64 * 16 * 8 if prov == "TTP" else 0), prov)
+        self.assertEqual(
+            emb_bytes,
+            4 * 8 + 4 * 64 * 8 + (64 * 16 * 8 if prov == "TTP" else 0),
+            prov,
+        )
         np.testing.assert_allclose(emb_got, emb_plain, atol=1e-3)
 
     def test_wave_fss_lut_protocol(self):
         from scipy.special import erf
+
         for prov in ("TFP", "TTP"):
-            res = _run_preset(_wave_fss_lut_checks, "wave", {"mpc.provider": prov}, timeout=180)
+            res = _run_preset(
+                _wave_fss_lut_checks,
+                "wave",
+                {"mpc.provider": prov},
+                timeout=180,
+            )
             x64 = res["x_np"].astype(np.float64)
             gelu_ref = 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0)))
 
             bior_rounds, bior_bytes, bior_out = res["bior"]
             self.assertEqual(bior_rounds, 2, f"{prov}:bior_rounds")
-            self.assertEqual(bior_bytes, 128 * 40, f"{prov}:bior_bytes")  # 40 B/elem (8B R1 + 32B R2)
-            np.testing.assert_allclose(bior_out, gelu_ref, atol=0.015, err_msg=f"{prov}:bior_acc")
+            self.assertEqual(
+                bior_bytes, 128 * 40, f"{prov}:bior_bytes"
+            )  # 40 B/elem (8B R1 + 32B R2)
+            np.testing.assert_allclose(
+                bior_out, gelu_ref, atol=0.015, err_msg=f"{prov}:bior_acc"
+            )
 
             haar_rounds, haar_bytes, haar_out = res["haar"]
             self.assertEqual(haar_rounds, 2, f"{prov}:haar_rounds")
-            self.assertEqual(haar_bytes, 128 * 24, f"{prov}:haar_bytes")  # 24 B/elem (8B R1 + 16B R2)
-            np.testing.assert_allclose(haar_out, gelu_ref, atol=0.03, err_msg=f"{prov}:haar_acc")
+            self.assertEqual(
+                haar_bytes, 128 * 24, f"{prov}:haar_bytes"
+            )  # 24 B/elem (8B R1 + 16B R2)
+            np.testing.assert_allclose(
+                haar_out, gelu_ref, atol=0.03, err_msg=f"{prov}:haar_acc"
+            )
 
             bp_rounds, bp_bytes, bp_out = res["bior_prob"]
             self.assertEqual(bp_rounds, 2, f"{prov}:bior_prob_rounds")
             self.assertEqual(bp_bytes, 128 * 40, f"{prov}:bior_prob_bytes")
-            np.testing.assert_allclose(bp_out, gelu_ref, atol=0.25, err_msg=f"{prov}:bior_prob_acc")
+            np.testing.assert_allclose(
+                bp_out, gelu_ref, atol=0.25, err_msg=f"{prov}:bior_prob_acc"
+            )
 
     def test_prng_cpu_gpu_stream_sync_and_siphash(self):
-        from prix.random import PRNGGenerator, _generate_kbit_jit, _przs_jit, _sm64_raw
+        from prix.random import PRNGGenerator
+        from prix.random import _generate_kbit_jit
+        from prix.random import _przs_jit
+        from prix.random import _sm64_raw
 
         # Verify CPU (next_uint64) and device (next_offset + _sm64_raw / _przs_jit) streams
         # match bit-for-bit across both SplitMix64 and SipHash-2-4, including MSB-set seeds.
@@ -447,34 +602,67 @@ class TestRegressions(unittest.TestCase):
                 for _ in range(3):
                     cpu_val = g_cpu.next_uint64(shape).view(np.int64)
                     s, off = g_dev.next_offset(n)
-                    dev_val = np.asarray(_sm64_raw(s, off, shape, use_siphash=use_sip))
-                    np.testing.assert_array_equal(cpu_val, dev_val, err_msg=prng_mode)
-                    kbit_val = np.asarray(_generate_kbit_jit(off, s, shape, 19, use_siphash=use_sip))
-                    np.testing.assert_array_equal(cpu_val & ((1 << 19) - 1), kbit_val, err_msg=prng_mode)
+                    dev_val = np.asarray(
+                        _sm64_raw(s, off, shape, use_siphash=use_sip)
+                    )
+                    np.testing.assert_array_equal(
+                        cpu_val, dev_val, err_msg=prng_mode
+                    )
+                    kbit_val = np.asarray(
+                        _generate_kbit_jit(
+                            off, s, shape, 19, use_siphash=use_sip
+                        )
+                    )
+                    np.testing.assert_array_equal(
+                        cpu_val & ((1 << 19) - 1), kbit_val, err_msg=prng_mode
+                    )
 
-                g0_cpu, g1_cpu = PRNGGenerator(seed=seed_a), PRNGGenerator(seed=seed_b)
-                g0_dev, g1_dev = PRNGGenerator(seed=seed_a), PRNGGenerator(seed=seed_b)
-                u0_cpu, u1_cpu = g0_cpu.next_uint64(shape), g1_cpu.next_uint64(shape)
+                g0_cpu, g1_cpu = (
+                    PRNGGenerator(seed=seed_a),
+                    PRNGGenerator(seed=seed_b),
+                )
+                g0_dev, g1_dev = (
+                    PRNGGenerator(seed=seed_a),
+                    PRNGGenerator(seed=seed_b),
+                )
+                u0_cpu, u1_cpu = (
+                    g0_cpu.next_uint64(shape),
+                    g1_cpu.next_uint64(shape),
+                )
                 s0, c0 = g0_dev.next_offset(n)
                 s1, c1 = g1_dev.next_offset(n)
                 np.testing.assert_array_equal(
                     (u0_cpu - u1_cpu).view(np.int64),
-                    np.asarray(_przs_jit(c0, c1, s0, s1, shape, False, use_siphash=use_sip)),
+                    np.asarray(
+                        _przs_jit(
+                            c0, c1, s0, s1, shape, False, use_siphash=use_sip
+                        )
+                    ),
                 )
                 np.testing.assert_array_equal(
                     (u0_cpu ^ u1_cpu).view(np.int64),
-                    np.asarray(_przs_jit(c0, c1, s0, s1, shape, True, use_siphash=use_sip)),
+                    np.asarray(
+                        _przs_jit(
+                            c0, c1, s0, s1, shape, True, use_siphash=use_sip
+                        )
+                    ),
                 )
 
         # End-to-end 2PC under SipHash-2-4 cryptographic counter-mode PRF
         with prix.cfg.temp_override({"mpc.prng": "siphash24"}):
-            res = prix.run(_basic_2pc_siphash_check, world_size=2, mode="poly", timeout=120)
+            res = prix.run(
+                _basic_2pc_siphash_check, world_size=2, mode="poly", timeout=120
+            )
         np.testing.assert_allclose(res["prod"], res["prod_ref"], atol=1e-2)
         np.testing.assert_allclose(res["gelu"], res["gelu_ref"], atol=2e-2)
 
     def test_tuple_provider_pickle_free_cache(self):
-        res = prix.run(_tuple_cache_check, world_size=2, mode="crypten", timeout=120)
-        np.testing.assert_allclose(res["cached_prod"], res["prod_ref"], atol=1e-2)
+        res = prix.run(
+            _tuple_cache_check, world_size=2, mode="crypten", timeout=120
+        )
+        np.testing.assert_allclose(
+            res["cached_prod"], res["prod_ref"], atol=1e-2
+        )
         self.assertFalse(res["shares_reused"])
 
 
@@ -494,7 +682,9 @@ def _tuple_cache_check():
     provider.load_cache()
     t1 = provider.generate_additive_triple((4, 4), (4, 4), "mul")
     t2 = provider.generate_additive_triple((4, 4), (4, 4), "mul")
-    shares_reused = bool(np.array_equal(np.asarray(t1[0].share), np.asarray(t2[0].share)))
+    shares_reused = bool(
+        np.array_equal(np.asarray(t1[0].share), np.asarray(t2[0].share))
+    )
     provider.load_cache()
     cached_prod = np.asarray((a * b).reconstruct())
     provider.remove_cache()
@@ -523,11 +713,11 @@ def _basic_2pc_siphash_check():
     }
 
 
-
-
 def _prg_checks():
     from prix.fss import fss_prg_lanes
-    from prix.provider import get_default_provider, get_preproc_stats, reset_preproc_stats
+    from prix.provider import get_default_provider
+    from prix.provider import get_preproc_stats
+    from prix.provider import reset_preproc_stats
 
     c = prix.comm.get()
     c.set_verbosity(True)
@@ -538,7 +728,9 @@ def _prg_checks():
     y = x.gelu()
     st = get_preproc_stats()
     rounds, nbytes = int(c.comm_rounds), int(c.comm_bytes)
-    ltz = prix.array(np.array([-3.0, 2.0, -1e-3, 5e3], dtype=np.float32), src=0)._ltz()
+    ltz = prix.array(
+        np.array([-3.0, 2.0, -1e-3, 5e3], dtype=np.float32), src=0
+    )._ltz()
     return {
         "lanes": fss_prg_lanes(),
         "provider": type(get_default_provider()).__name__,
@@ -551,7 +743,10 @@ def _prg_checks():
     }
 
 
-slow = unittest.skipIf(os.environ.get("PRIX_SLOW_TESTS", "1") == "0", "slow test (PRIX_SLOW_TESTS=0)")
+slow = unittest.skipIf(
+    os.environ.get("PRIX_SLOW_TESTS", "1") == "0",
+    "slow test (PRIX_SLOW_TESTS=0)",
+)
 
 
 @slow
@@ -561,32 +756,66 @@ class TestChaChaPRG(unittest.TestCase):
     def test_chacha_matches_splitmix_protocols(self):
         from scipy.special import erf
 
-        for mode in ("default", "wave"):  # SIGMA-TR + DPF LUT; Grotto DPF + arithmetic DCF
+        for mode in (
+            "default",
+            "wave",
+        ):  # SIGMA-TR + DPF LUT; Grotto DPF + arithmetic DCF
             # Baseline: SplitMix64 (insecure, explicit) under the simulated dealer, whose key accounting
             # gives the lambda = 128 key size.
-            base = _run_preset(_prg_checks, mode, {"mpc.provider": "TFP", "mpc.fss_prg": "splitmix64",
-                                                   "mpc.allow_insecure_prng": True})
+            base = _run_preset(
+                _prg_checks,
+                mode,
+                {
+                    "mpc.provider": "TFP",
+                    "mpc.fss_prg": "splitmix64",
+                    "mpc.allow_insecure_prng": True,
+                },
+            )
             self.assertEqual(base["lanes"], 1)
             for prov in ("TFP", "TTP"):
                 # ChaCha kernels compile and run much slower than SplitMix64; the shared GitHub
                 # runners need more than the default 300 s (the whole test takes about 100 s on a workstation).
-                res = _run_preset(_prg_checks, mode, {"mpc.provider": prov, "mpc.fss_prg": "chacha"}, timeout=900)
+                res = _run_preset(
+                    _prg_checks,
+                    mode,
+                    {"mpc.provider": prov, "mpc.fss_prg": "chacha"},
+                    timeout=900,
+                )
                 tag = f"{mode}/{prov}"
                 self.assertEqual(res["lanes"], 2, tag)
-                self.assertEqual(res["provider"], {"TFP": "TrustedFirstParty", "TTP": "TrustedThirdParty"}[prov], tag)
+                self.assertEqual(
+                    res["provider"],
+                    {"TFP": "TrustedFirstParty", "TTP": "TrustedThirdParty"}[
+                        prov
+                    ],
+                    tag,
+                )
                 x64 = res["x"].astype(np.float64)
-                ref_tol = {"default": 5e-3, "wave": 2e-2}[mode]  # wave: 16-knot GeLU, max error 0.016 (paper)
-                np.testing.assert_allclose(res["gelu"], 0.5 * x64 * (1 + erf(x64 / np.sqrt(2))), atol=ref_tol, err_msg=tag)
-                np.testing.assert_allclose(res["gelu"], base["gelu"], atol=3e-4, err_msg=tag)
-                np.testing.assert_array_equal(res["ltz"], [1.0, 0.0, 1.0, 0.0], err_msg=tag)
+                ref_tol = {"default": 5e-3, "wave": 2e-2}[
+                    mode
+                ]  # wave: 16-knot GeLU, max error 0.016 (paper)
+                np.testing.assert_allclose(
+                    res["gelu"],
+                    0.5 * x64 * (1 + erf(x64 / np.sqrt(2))),
+                    atol=ref_tol,
+                    err_msg=tag,
+                )
+                np.testing.assert_allclose(
+                    res["gelu"], base["gelu"], atol=3e-4, err_msg=tag
+                )
+                np.testing.assert_array_equal(
+                    res["ltz"], [1.0, 0.0, 1.0, 0.0], err_msg=tag
+                )
                 # Same online protocol: identical rounds and bytes.
-                self.assertEqual((res["rounds"], res["bytes"]), (base["rounds"], base["bytes"]), tag)
+                self.assertEqual(
+                    (res["rounds"], res["bytes"]),
+                    (base["rounds"], base["bytes"]),
+                    tag,
+                )
                 if prov == "TFP":
                     # With 128-bit seeds the produced key IS the lambda = 128 key.
                     self.assertEqual(res["key"][0], res["key"][1], tag)
                     self.assertEqual(res["key"][1], base["key"][1], tag)
-
-
 
 
 # ----------------------------------------------------------------------------------------------
@@ -606,12 +835,15 @@ def _run_preset(fn, mode, overrides, timeout=300, **run_kwargs):
         for k, v in overrides.items():
             setattr(prix.cfg, k, v)
         if str(prix.cfg.mpc.provider).upper() == "TFP":
-            prix.cfg.mpc.simulated_dealer = True  # the simulated dealer is an explicit opt-in
+            prix.cfg.mpc.simulated_dealer = (
+                True  # the simulated dealer is an explicit opt-in
+            )
         return prix.run(fn, world_size=2, timeout=timeout, **run_kwargs)
 
 
 def _default_preset_checks():
-    from prix.provider import get_preproc_stats, reset_preproc_stats
+    from prix.provider import get_preproc_stats
+    from prix.provider import reset_preproc_stats
 
     c = prix.comm.get()
     c.set_verbosity(True)
@@ -623,19 +855,32 @@ def _default_preset_checks():
     c.reset_communication_stats()
     reset_preproc_stats()
     y = x.gelu()
-    out["gelu"] = (int(c.comm_rounds), int(c.comm_bytes), np.asarray(y.reconstruct()), get_preproc_stats()["bytes_l128"])
+    out["gelu"] = (
+        int(c.comm_rounds),
+        int(c.comm_bytes),
+        np.asarray(y.reconstruct()),
+        get_preproc_stats()["bytes_l128"],
+    )
     out["x_np"] = x_np
     # Tails outside the table domain [-8, 8): real ViT FFN inputs reach |x| ~ 46.
-    out["gelu_tails"] = np.asarray(prix.array(np.array([-50.0, -9.0, 9.0, 46.0], dtype=np.float32), src=0).gelu().reconstruct())
+    out["gelu_tails"] = np.asarray(
+        prix.array(np.array([-50.0, -9.0, 9.0, 46.0], dtype=np.float32), src=0)
+        .gelu()
+        .reconstruct()
+    )
 
     # (b) Softmax with a 128-long row whose denominator is far above the old 64 limit.
     rng = np.random.RandomState(0)
     s_np = (rng.randn(4, 128) * 0.05).astype(np.float32)
     out["softmax_in"] = s_np
-    out["softmax"] = np.asarray(prix.array(s_np, src=0).softmax(dim=-1).reconstruct())
+    out["softmax"] = np.asarray(
+        prix.array(s_np, src=0).softmax(dim=-1).reconstruct()
+    )
 
     # (c) Range-extended inv_sqrt across 7 decades of variance.
-    v_np = np.array([0.005, 0.05, 1.0, 100.0, 10000.0, 60000.0], dtype=np.float32)
+    v_np = np.array(
+        [0.005, 0.05, 1.0, 100.0, 10000.0, 60000.0], dtype=np.float32
+    )
     c.reset_communication_stats()
     inv = prix.array(v_np, src=0).inv_sqrt()
     out["inv_sqrt"] = (int(c.comm_rounds), np.asarray(inv.reconstruct()))
@@ -646,28 +891,39 @@ def _default_preset_checks():
     from prix.luts import LookupTables
 
     luts = LookupTables(None)
-    j = int(prix.cfg.functions.gelu.lut_max_bits + prix.cfg.encoder.precision_bits - prix.cfg.functions.gelu.bior_size_bits)
+    j = int(
+        prix.cfg.functions.gelu.lut_max_bits
+        + prix.cfg.encoder.precision_bits
+        - prix.cfg.functions.gelu.bior_size_bits
+    )
     table = luts.get_lut("gelu_bior_lut_only", None)
     a = prix.array(np.linspace(-2.0, 2.0, 64, dtype=np.float32), src=0)
     b = prix.array(np.linspace(-1.0, 3.0, 64, dtype=np.float32), src=0)
     import jax.numpy as jnp
 
-    stacked = fss.wave_bior_lut(prix.stack([a, b]), jnp.stack([table, table]), truncation=j)
+    stacked = fss.wave_bior_lut(
+        prix.stack([a, b]), jnp.stack([table, table]), truncation=j
+    )
     sep_a = fss.wave_bior_lut(a, table, truncation=j)
     sep_b = fss.wave_bior_lut(b, table, truncation=j)
     out["per_window"] = (
         np.asarray(stacked.reconstruct()),
-        np.stack([np.asarray(sep_a.reconstruct()), np.asarray(sep_b.reconstruct())]),
+        np.stack(
+            [np.asarray(sep_a.reconstruct()), np.asarray(sep_b.reconstruct())]
+        ),
     )
 
     # (e) fss_bits=48 comparisons: exact below 2^30, documented to fail above.
-    big_ok = prix.array(np.array([-(2.0**29), 2.0**29, -1.0, 1.0], dtype=np.float32), src=0)
+    big_ok = prix.array(
+        np.array([-(2.0**29), 2.0**29, -1.0, 1.0], dtype=np.float32), src=0
+    )
     out["ltz_ok"] = np.asarray((big_ok < 0).reconstruct())
     return out
 
 
 def _sigma_key_size_check():
-    from prix.provider import get_preproc_stats, reset_preproc_stats
+    from prix.provider import get_preproc_stats
+    from prix.provider import reset_preproc_stats
 
     x = prix.array(np.linspace(-3.5, 3.5, 1000, dtype=np.float32), src=0)
     _ = x.gelu()
@@ -682,7 +938,9 @@ class TestDefaultPreset(unittest.TestCase):
 
         ref_tfp = None
         for prov in ("TFP", "TTP"):
-            res = _run_preset(_default_preset_checks, "default", {"mpc.provider": prov})
+            res = _run_preset(
+                _default_preset_checks, "default", {"mpc.provider": prov}
+            )
 
             # (a) Tail-safe SIGMA-TR indexed spline GeLU: 7 rounds, 80.25 B/elem, 32-knot accuracy (the
             #     exact final >> j of the LUT, encoder.lut_shift = exact, adds 1 round and 8 B/elem).
@@ -691,38 +949,65 @@ class TestDefaultPreset(unittest.TestCase):
             gelu_ref = 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0)))
             self.assertEqual(rounds, 7, prov)
             self.assertEqual(nbytes, 20544, prov)  # 256 x 80.25 B
-            np.testing.assert_allclose(res["gelu_tails"], [0.0, 0.0, 9.0, 46.0], atol=2e-3, err_msg=prov)
+            np.testing.assert_allclose(
+                res["gelu_tails"],
+                [0.0, 0.0, 9.0, 46.0],
+                atol=2e-3,
+                err_msg=prov,
+            )
             np.testing.assert_allclose(gelu, gelu_ref, atol=5e-3, err_msg=prov)
             if prov == "TFP":
-                self.assertGreater(key_bytes, 0)  # accounting active under the simulated dealer
+                self.assertGreater(
+                    key_bytes, 0
+                )  # accounting active under the simulated dealer
                 ref_tfp = gelu
             else:
                 # TTP must run the same protocol as TFP (keys now come from the dealer process).
-                np.testing.assert_allclose(gelu, ref_tfp, atol=2e-4, err_msg="TTP vs TFP")
+                np.testing.assert_allclose(
+                    gelu, ref_tfp, atol=2e-4, err_msg="TTP vs TFP"
+                )
 
             # (b) Softmax rows sum to 1 even when the denominator is ~128.
             s = res["softmax_in"].astype(np.float64)
             e = np.exp(s - s.max(-1, keepdims=True))
-            np.testing.assert_allclose(res["softmax"], e / e.sum(-1, keepdims=True), atol=1e-3, err_msg=prov)
-            np.testing.assert_allclose(res["softmax"].sum(-1), 1.0, atol=5e-3, err_msg=prov)
+            np.testing.assert_allclose(
+                res["softmax"],
+                e / e.sum(-1, keepdims=True),
+                atol=1e-3,
+                err_msg=prov,
+            )
+            np.testing.assert_allclose(
+                res["softmax"].sum(-1), 1.0, atol=5e-3, err_msg=prov
+            )
 
             # (c) inv_sqrt over [0.005, 60000] within 3e-3 relative error (+2 ULP), 7 rounds (exact LUT shift).
             inv_rounds, inv = res["inv_sqrt"]
             v = res["inv_sqrt_in"].astype(np.float64)
             self.assertEqual(inv_rounds, 7, prov)
-            np.testing.assert_allclose(inv, v ** -0.5, rtol=3e-3, atol=2.0**-15, err_msg=prov)  # + 2 ULP output quantisation
+            np.testing.assert_allclose(
+                inv, v**-0.5, rtol=3e-3, atol=2.0**-15, err_msg=prov
+            )  # + 2 ULP output quantisation
 
             # (d) Per-window tables are bit-exact with separate evaluations.
             stacked, separate = res["per_window"]
-            np.testing.assert_allclose(stacked, separate, atol=4e-5, err_msg=prov)  # masks differ -> last-ULP rounding
+            np.testing.assert_allclose(
+                stacked, separate, atol=4e-5, err_msg=prov
+            )  # masks differ -> last-ULP rounding
 
             # (e) 48-bit comparisons are exact for |x| < 2^30.
-            np.testing.assert_array_equal(res["ltz_ok"], np.array([1.0, 0.0, 1.0, 0.0]), err_msg=prov)
+            np.testing.assert_array_equal(
+                res["ltz_ok"], np.array([1.0, 0.0, 1.0, 0.0]), err_msg=prov
+            )
 
     def test_sigma_key_size_matches_paper(self):
         # SIGMA (PoPETs 2024) Table 2 reports a 1.43 KB GeLU key at lambda = 128.
         # Key accounting runs under the simulated dealer (a real dealer sends the same keys).
-        key_per_elem = _run_preset(_sigma_key_size_check, "sigma_ext", {"mpc.provider": "TFP"}, timeout=180)
+        key_per_elem = _run_preset(
+            _sigma_key_size_check,
+            "sigma_ext",
+            {"mpc.provider": "TFP"},
+            timeout=180,
+        )
         self.assertAlmostEqual(key_per_elem / 1430.0, 1.0, delta=0.05)
 
 
@@ -748,11 +1033,16 @@ class TestNetworkEmulation(unittest.TestCase):
     def test_latency_and_bandwidth(self):
         import os
 
-        old = {k: os.environ.get(k) for k in ("PRIX_NET_LATENCY_MS", "PRIX_NET_BANDWIDTH_MBPS")}
+        old = {
+            k: os.environ.get(k)
+            for k in ("PRIX_NET_LATENCY_MS", "PRIX_NET_BANDWIDTH_MBPS")
+        }
         try:
             os.environ["PRIX_NET_LATENCY_MS"] = "20"
             os.environ["PRIX_NET_BANDWIDTH_MBPS"] = "100"
-            t_small, t_big = prix.run(_net_emulation_timing, world_size=2, timeout=120)
+            t_small, t_big = prix.run(
+                _net_emulation_timing, world_size=2, timeout=120
+            )
         finally:
             for k, v in old.items():
                 if v is None:
@@ -761,14 +1051,18 @@ class TestNetworkEmulation(unittest.TestCase):
                     os.environ[k] = v
         self.assertGreater(t_small, 0.020)
         self.assertLess(t_small, 0.035)
-        expected_big = 0.020 + 2e6 * 8 / 100e6  # latency + 2 MB at 100 Mbps = 0.18 s
+        expected_big = (
+            0.020 + 2e6 * 8 / 100e6
+        )  # latency + 2 MB at 100 Mbps = 0.18 s
         self.assertGreater(t_big, expected_big)
         self.assertLess(t_big, expected_big + 0.08)
 
 
 def _fraction_and_exp_range_checks():
     out = {}
-    b = prix.array(np.array([0.0, 1.0, 1.0], dtype=np.float32), src=0) < 0.5  # precision-0 bits {1, 0, 0}
+    b = (
+        prix.array(np.array([0.0, 1.0, 1.0], dtype=np.float32), src=0) < 0.5
+    )  # precision-0 bits {1, 0, 0}
     out["bit_times_frac"] = np.asarray((b * 0.25).reconstruct())
     out["bit_plus_frac"] = np.asarray((b + 0.75).reconstruct())
     x = np.array([-0.5, -3.0, -17.0, -40.0, -1000.0], dtype=np.float32)
@@ -778,10 +1072,12 @@ def _fraction_and_exp_range_checks():
 
 
 def _modern_block_checks():
-    import sys
     import os
+    import sys
 
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    sys.path.insert(
+        0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    )
     from examples.llms.models.modern import MODERN_BLOCKS
 
     out = {}
@@ -789,10 +1085,18 @@ def _modern_block_checks():
         factory, d, _, _, _ = MODERN_BLOCKS[name]
         np.random.seed(0)
         blk = factory(1)
-        x = np.random.default_rng(1).normal(0, 0.5, (1, 8, d)).astype(np.float32)
+        x = (
+            np.random.default_rng(1)
+            .normal(0, 0.5, (1, 8, d))
+            .astype(np.float32)
+        )
         ref = np.asarray(blk(x), dtype=np.float64)
         blk.encrypt()
-        out[name] = float(np.abs(np.asarray(blk(prix.array(x, src=0)).reconstruct()) - ref).mean())
+        out[name] = float(
+            np.abs(
+                np.asarray(blk(prix.array(x, src=0)).reconstruct()) - ref
+            ).mean()
+        )
     return out
 
 
@@ -802,29 +1106,54 @@ class TestPrecisionAndModels(unittest.TestCase):
         # (0.99998 -> 1), which made SIGMA's split exp return exp(0) = 1 for x < -16.
         for mode in ("sigma_ext", "default"):
             res = _run_preset(_fraction_and_exp_range_checks, mode, {})
-            np.testing.assert_allclose(res["bit_times_frac"], [0.25, 0.0, 0.0], atol=1e-4, err_msg=mode)
-            np.testing.assert_allclose(res["bit_plus_frac"], [1.75, 0.75, 0.75], atol=1e-4, err_msg=mode)
-            np.testing.assert_allclose(res["exp"], np.exp(res["x"].astype(np.float64)), atol=2e-2, err_msg=mode)
+            np.testing.assert_allclose(
+                res["bit_times_frac"], [0.25, 0.0, 0.0], atol=1e-4, err_msg=mode
+            )
+            np.testing.assert_allclose(
+                res["bit_plus_frac"],
+                [1.75, 0.75, 0.75],
+                atol=1e-4,
+                err_msg=mode,
+            )
+            np.testing.assert_allclose(
+                res["exp"],
+                np.exp(res["x"].astype(np.float64)),
+                atol=2e-2,
+                err_msg=mode,
+            )
 
     def test_modern_blocks_match_plaintext(self):
         res = _run_preset(_modern_block_checks, "default", {}, timeout=900)
         self.assertLess(res["qwen3_06b"], 5e-3)
         self.assertLess(res["vit_b16"], 5e-3)
-        self.assertLess(res["gemma3_270m"], 3e-2)  # sandwich norms amplify fixed-point error ~9x
+        self.assertLess(
+            res["gemma3_270m"], 3e-2
+        )  # sandwich norms amplify fixed-point error ~9x
 
 
 def _prescale_checks():
     import prix.nn as nn
 
     rng = np.random.default_rng(0)
-    x = (rng.normal(0, 1, (4, 64)) * np.array([[0.01], [1.0], [300.0], [3000.0]])).astype(np.float32)
-    x[3, 0] = 40000.0  # a Gemma-3-sized massive activation: (x * 2^16)^2 exceeds the 2^61 TruncPr bound
+    x = (
+        rng.normal(0, 1, (4, 64)) * np.array([[0.01], [1.0], [300.0], [3000.0]])
+    ).astype(np.float32)
+    x[3, 0] = (
+        40000.0  # a Gemma-3-sized massive activation: (x * 2^16)^2 exceeds the 2^61 TruncPr bound
+    )
     out = {"x": x}
-    for name, mod in (("layernorm", nn.LayerNorm(64)), ("rmsnorm", nn.RMSNorm(64, 1e-6))):
+    for name, mod in (
+        ("layernorm", nn.LayerNorm(64)),
+        ("rmsnorm", nn.RMSNorm(64, 1e-6)),
+    ):
         ref = np.asarray(mod(x), dtype=np.float64)
         report = nn.calibrate_norm_prescale(mod, x)
         mod.encrypt()
-        out[name] = (np.asarray(mod(prix.array(x, src=0)).reconstruct()), ref, list(report.values())[0][1])
+        out[name] = (
+            np.asarray(mod(prix.array(x, src=0)).reconstruct()),
+            ref,
+            list(report.values())[0][1],
+        )
     return out
 
 
@@ -833,18 +1162,26 @@ class TestNormPrescale(unittest.TestCase):
         res = _run_preset(_prescale_checks, "default", {})
         for name in ("layernorm", "rmsnorm"):
             got, ref, bits = res[name]
-            self.assertGreaterEqual(bits, 3, name)  # >= ceil(log2(40000)) - 13; the row variance may need more
-            rows = slice(1, 4)  # row 0 (std 0.01) is below the inv_sqrt range by design
+            self.assertGreaterEqual(
+                bits, 3, name
+            )  # >= ceil(log2(40000)) - 13; the row variance may need more
+            rows = slice(
+                1, 4
+            )  # row 0 (std 0.01) is below the inv_sqrt range by design
             # One module-wide s trades precision on small rows for range on large ones: at s = 5 the
             # std-1 row keeps ~11 fractional bits, i.e. a few percent error.
-            np.testing.assert_allclose(got[rows], ref[rows], atol=6e-2, err_msg=name)
-            self.assertLess(float(np.abs(got[3] - ref[3]).max()), 6e-2, name)  # the 40000 row is right
+            np.testing.assert_allclose(
+                got[rows], ref[rows], atol=6e-2, err_msg=name
+            )
+            self.assertLess(
+                float(np.abs(got[3] - ref[3]).max()), 6e-2, name
+            )  # the 40000 row is right
 
 
 def _sigma_ars_values():
     rng = np.random.default_rng(3)
-    a_i = rng.integers(-2**20, 2**20, 4096).astype(np.int64)
-    b_i = rng.integers(-2**20, 2**20, 4096).astype(np.int64)
+    a_i = rng.integers(-(2**20), 2**20, 4096).astype(np.int64)
+    b_i = rng.integers(-(2**20), 2**20, 4096).astype(np.int64)
     z = prix.array(a_i / 2.0**16, src=0) * prix.array(b_i / 2.0**16, src=1)
     enc = z.reconstruct()  # float values
     return a_i, b_i, np.asarray(enc, dtype=np.float64)
@@ -855,8 +1192,12 @@ class TestSigmaARS(unittest.TestCase):
 
     def test_sigma_products_are_exact_floor(self):
         for prov in ("TFP", "TTP"):
-            a_i, b_i, got = _run_preset(_sigma_ars_values, "sigma_ext", {"mpc.provider": prov})
-            exact = np.floor((a_i * b_i) / 2.0**16) / 2.0**16  # floor(a*b*2^16) at f = 16
+            a_i, b_i, got = _run_preset(
+                _sigma_ars_values, "sigma_ext", {"mpc.provider": prov}
+            )
+            exact = (
+                np.floor((a_i * b_i) / 2.0**16) / 2.0**16
+            )  # floor(a*b*2^16) at f = 16
             np.testing.assert_array_equal(got, exact, err_msg=prov)
 
 
@@ -866,9 +1207,20 @@ def _chacha_party():
 
     from prix.fss import _chacha_core
 
-    const = [0x61707865, 0x3320646E, 0x79622D32, 0x6B206574]  # "expand 32-byte k"
-    key = [int.from_bytes(bytes(range(4 * i, 4 * i + 4)), "little") for i in range(8)]
-    init = [jnp.uint32(w) for w in const + key + [1, 0x09000000, 0x4A000000, 0x00000000]]
+    const = [
+        0x61707865,
+        0x3320646E,
+        0x79622D32,
+        0x6B206574,
+    ]  # "expand 32-byte k"
+    key = [
+        int.from_bytes(bytes(range(4 * i, 4 * i + 4)), "little")
+        for i in range(8)
+    ]
+    init = [
+        jnp.uint32(w)
+        for w in const + key + [1, 0x09000000, 0x4A000000, 0x00000000]
+    ]
     return [int(w) for w in _chacha_core(init, 20)]
 
 
@@ -876,8 +1228,24 @@ class TestChaChaVector(unittest.TestCase):
     def test_rfc8439_block_function(self):
         """RFC 8439 Sec. 2.3.2: the ChaCha20 block function test vector."""
         out = prix.run(_chacha_party, world_size=1, timeout=300)
-        expected = [0xE4E7F110, 0x15593BD1, 0x1FDD0F50, 0xC47120A3, 0xC7F4D1C7, 0x0368C033, 0x9AAA2204, 0x4E6CD4C3,
-                    0x466482D2, 0x09AA9F07, 0x05D7C214, 0xA2028BD9, 0xD19C12B5, 0xB94E16DE, 0xE883D0CB, 0x4E3C50A2]
+        expected = [
+            0xE4E7F110,
+            0x15593BD1,
+            0x1FDD0F50,
+            0xC47120A3,
+            0xC7F4D1C7,
+            0x0368C033,
+            0x9AAA2204,
+            0x4E6CD4C3,
+            0x466482D2,
+            0x09AA9F07,
+            0x05D7C214,
+            0xA2028BD9,
+            0xD19C12B5,
+            0xB94E16DE,
+            0xE883D0CB,
+            0x4E3C50A2,
+        ]
         self.assertEqual(out, expected)
 
 
@@ -893,7 +1261,9 @@ class TestThreePartyTruncation(unittest.TestCase):
             prix.cfg.load_config("crypten")
             r = prix.run(_three_party_small_divisors, world_size=3, timeout=300)
         for d, y in r.items():
-            np.testing.assert_allclose(y, np.array([1.5, -3.25, 7.0]) / d, atol=1e-3, err_msg=f"/{d}")
+            np.testing.assert_allclose(
+                y, np.array([1.5, -3.25, 7.0]) / d, atol=1e-3, err_msg=f"/{d}"
+            )
 
 
 def _causal_softmax_crypten():
@@ -903,7 +1273,9 @@ def _causal_softmax_crypten():
 
     s = np.random.default_rng(0).normal(0, 2, size=(6, 6)).astype(np.float32)
     mask = jnp.where(jnp.tril(jnp.ones((6, 6), bool)), 0.0, causal_mask_value())
-    return np.asarray((prix.array(s, src=0) + mask).softmax(dim=-1).reconstruct()), s
+    return np.asarray(
+        (prix.array(s, src=0) + mask).softmax(dim=-1).reconstruct()
+    ), s
 
 
 class TestCausalMask(unittest.TestCase):
@@ -915,8 +1287,6 @@ class TestCausalMask(unittest.TestCase):
         s = np.where(np.tril(np.ones((6, 6), bool)), s, -np.inf)
         e = np.exp(s - s.max(-1, keepdims=True))
         np.testing.assert_allclose(y, e / e.sum(-1, keepdims=True), atol=0.02)
-
-
 
 
 # ----------------------------------------------------------------------------------------------
@@ -934,15 +1304,35 @@ def _ranges_party():
 
     out = {}
     z = prix.array(np.zeros((1, 512), np.float32), src=0)
-    out["softmax512"] = float(np.abs(np.asarray(z.softmax(dim=-1).reconstruct()) - 1 / 512).max())
+    out["softmax512"] = float(
+        np.abs(np.asarray(z.softmax(dim=-1).reconstruct()) - 1 / 512).max()
+    )
     t = jnp.eye(128, dtype=jnp.float32)[:2]
     ce = prix.array(np.zeros((2, 128), np.float32), src=0).cross_entropy(t)
     out["xent128"] = abs(float(ce.reconstruct()) - math.log(128))
-    out["inv_sqrt_small"] = abs(float(_inv_sqrt_small(prix.array(np.array([1e-4], np.float32), src=0)).reconstruct()[0]) - 100) / 100
-    out["recip_small"] = abs(float(_reciprocal_upto(prix.array(np.array([0.1], np.float32), src=0), 6.0).reconstruct()[0]) - 10) / 10
+    out["inv_sqrt_small"] = (
+        abs(
+            float(
+                _inv_sqrt_small(
+                    prix.array(np.array([1e-4], np.float32), src=0)
+                ).reconstruct()[0]
+            )
+            - 100
+        )
+        / 100
+    )
+    out["recip_small"] = (
+        abs(
+            float(
+                _reciprocal_upto(
+                    prix.array(np.array([0.1], np.float32), src=0), 6.0
+                ).reconstruct()[0]
+            )
+            - 10
+        )
+        / 10
+    )
     return out
-
-
 
 
 @slow
@@ -952,31 +1342,56 @@ class TestRangeFixes(unittest.TestCase):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
                 r = prix.run(_ranges_party, world_size=2, timeout=600)
-            self.assertLess(r["softmax512"], 2e-4, f"{mode}: softmax over 512 tokens")
-            self.assertLess(r["xent128"], 0.05, f"{mode}: cross-entropy over 128 classes")
-            self.assertLess(r["inv_sqrt_small"], 0.05, f"{mode}: Adam's inv_sqrt(1e-4)")
+            self.assertLess(
+                r["softmax512"], 2e-4, f"{mode}: softmax over 512 tokens"
+            )
+            self.assertLess(
+                r["xent128"], 0.05, f"{mode}: cross-entropy over 128 classes"
+            )
+            self.assertLess(
+                r["inv_sqrt_small"], 0.05, f"{mode}: Adam's inv_sqrt(1e-4)"
+            )
             # sigma: point-sampled (left-edge) 0th-order tables, SIGMA-faithful
             recip_tol = {"curl_ext": 0.20, "sigma_ext": 0.08}.get(mode, 0.05)
-            self.assertLess(r["recip_small"], recip_tol, f"{mode}: MoE gate reciprocal(0.1)")
+            self.assertLess(
+                r["recip_small"], recip_tol, f"{mode}: MoE gate reciprocal(0.1)"
+            )
 
 
 def _masked_softmax_party():
     s = np.random.default_rng(1).normal(0, 1, size=(5, 5)).astype(np.float32)
     keep = np.tril(np.ones((5, 5), bool))
-    return np.asarray(prix.array(s, src=0).softmax(dim=-1, mask=keep).reconstruct()), s, keep
+    return (
+        np.asarray(
+            prix.array(s, src=0).softmax(dim=-1, mask=keep).reconstruct()
+        ),
+        s,
+        keep,
+    )
 
 
 @slow
 class TestSoftmaxMask(unittest.TestCase):
     def test_mask_in_every_softmax_method(self):
-        for mode in ("shaft", "crypten", "default", "fission"):  # ode / limit exp / LUT / evaluator
+        for mode in (
+            "shaft",
+            "crypten",
+            "default",
+            "fission",
+        ):  # ode / limit exp / LUT / evaluator
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
-                y, s, keep = prix.run(_masked_softmax_party, world_size=2, timeout=300)
+                y, s, keep = prix.run(
+                    _masked_softmax_party, world_size=2, timeout=300
+                )
             e = np.where(keep, np.exp(s - s.max(-1, keepdims=True)), 0.0)
             ref = e / e.sum(-1, keepdims=True)
-            self.assertLess(np.abs(y[~keep]).max(), 1e-3, f"{mode}: masked entries not zero")
-            tol = 0.08 if mode == "shaft" else 0.02  # SHAFT's ODE softmax is coarser
+            self.assertLess(
+                np.abs(y[~keep]).max(), 1e-3, f"{mode}: masked entries not zero"
+            )
+            tol = (
+                0.08 if mode == "shaft" else 0.02
+            )  # SHAFT's ODE softmax is coarser
             np.testing.assert_allclose(y, ref, atol=tol, err_msg=mode)
 
 
@@ -987,7 +1402,9 @@ def _from_jax_mask_party():
     def attn(p, x):
         s = x @ p
         t = s.shape[-1]
-        s = jnp.where(jnp.tril(jnp.ones((t, t), bool)), s, jnp.finfo(jnp.float32).min)
+        s = jnp.where(
+            jnp.tril(jnp.ones((t, t), bool)), s, jnp.finfo(jnp.float32).min
+        )
         return jax.nn.softmax(s, axis=-1)
 
     x = np.random.default_rng(2).uniform(-1, 1, size=(6, 6)).astype(np.float32)
@@ -996,7 +1413,9 @@ def _from_jax_mask_party():
     y = prix.nn.from_jax(attn, w, x).encrypt(src=0)(prix.array(x, src=1))
     flat = lambda p, v: jax.nn.softmax(v)
     z = np.zeros((1, 128), np.float32)
-    y2 = prix.nn.from_jax(flat, np.zeros(1, np.float32), z).encrypt(src=0)(prix.array(z, src=1))
+    y2 = prix.nn.from_jax(flat, np.zeros(1, np.float32), z).encrypt(src=0)(
+        prix.array(z, src=1)
+    )
     return np.asarray(y.reconstruct()), ref, np.asarray(y2.reconstruct())
 
 
@@ -1005,25 +1424,45 @@ class TestImporterMasks(unittest.TestCase):
         for mode in ("default", "crypten"):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
-                y, ref, y2 = prix.run(_from_jax_mask_party, world_size=2, timeout=300)
-            np.testing.assert_allclose(y, ref, atol=0.02, err_msg=f"{mode}: finfo.min mask")
-            np.testing.assert_allclose(y2, 1 / 128, atol=2e-4, err_msg=f"{mode}: softmax pattern over 128")
+                y, ref, y2 = prix.run(
+                    _from_jax_mask_party, world_size=2, timeout=300
+                )
+            np.testing.assert_allclose(
+                y, ref, atol=0.02, err_msg=f"{mode}: finfo.min mask"
+            )
+            np.testing.assert_allclose(
+                y2,
+                1 / 128,
+                atol=2e-4,
+                err_msg=f"{mode}: softmax pattern over 128",
+            )
 
 
 def _fission_party():
     rng = np.random.default_rng(4)
-    x_np, w_np = rng.uniform(-1, 1, size=(3, 4)).astype(np.float32), rng.uniform(-1, 1, size=(4, 5)).astype(np.float32)
-    a = prix.array(x_np, src=0) @ prix.array(w_np, src=1)  # precision 2f under fission
+    x_np, w_np = (
+        rng.uniform(-1, 1, size=(3, 4)).astype(np.float32),
+        rng.uniform(-1, 1, size=(4, 5)).astype(np.float32),
+    )
+    a = prix.array(x_np, src=0) @ prix.array(
+        w_np, src=1
+    )  # precision 2f under fission
     ref = x_np @ w_np
-    return (np.asarray(a.square().reconstruct()), ref ** 2,
-            np.asarray(a.max(dim=-1)[0].reconstruct()), ref.max(-1))
+    return (
+        np.asarray(a.square().reconstruct()),
+        ref**2,
+        np.asarray(a.max(dim=-1)[0].reconstruct()),
+        ref.max(-1),
+    )
 
 
 class TestFissionPrecision(unittest.TestCase):
     def test_square_and_max_of_deferred_products(self):
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("fission")
-            sq, sq_ref, mx, mx_ref = prix.run(_fission_party, world_size=2, timeout=300)
+            sq, sq_ref, mx, mx_ref = prix.run(
+                _fission_party, world_size=2, timeout=300
+            )
         np.testing.assert_allclose(sq, sq_ref, atol=1e-2)
         np.testing.assert_allclose(mx, mx_ref, atol=1e-2)
 
@@ -1033,7 +1472,9 @@ def _randn_party():
 
 
 def _grad_tails_party():
-    x = prix.array(np.array([30.0, -30.0, 0.5], np.float32), src=0, requires_grad=True)
+    x = prix.array(
+        np.array([30.0, -30.0, 0.5], np.float32), src=0, requires_grad=True
+    )
     x.gelu().sum().backward()
     return np.asarray(x.grad.reconstruct())
 
@@ -1070,17 +1511,30 @@ class TestMiscFixes(unittest.TestCase):
         np.testing.assert_allclose(b, ref, rtol=7e-3)
 
 
-_EXT_LN = {"functions.inv_sqrt.method": "bior_scaled", "functions.inv_sqrt.lut_max_bits": 16,
-           "functions.inv_sqrt.bior_size_bits": 12, "functions.inv_sqrt.range_scales": [24, 16, 8, 0],
-           "encoder.lut_indexing": "crypten"}
+_EXT_LN = {
+    "functions.inv_sqrt.method": "bior_scaled",
+    "functions.inv_sqrt.lut_max_bits": 16,
+    "functions.inv_sqrt.bior_size_bits": 12,
+    "functions.inv_sqrt.range_scales": [24, 16, 8, 0],
+    "encoder.lut_indexing": "crypten",
+}
 
 
 def _ext_ln_party():
-    x = prix.array(np.random.default_rng(0).normal(0, 30, size=(4, 64)).astype(np.float32), src=0)
+    x = prix.array(
+        np.random.default_rng(0).normal(0, 30, size=(4, 64)).astype(np.float32),
+        src=0,
+    )
     with prix.cfg.temp_override(_EXT_LN):
         y = np.asarray(x.layernorm().reconstruct())
     xn = np.asarray(x.reconstruct())
-    return float(np.abs(y - (xn - xn.mean(-1, keepdims=True)) / np.sqrt(xn.var(-1, keepdims=True) + 1e-5)).max())
+    return float(
+        np.abs(
+            y
+            - (xn - xn.mean(-1, keepdims=True))
+            / np.sqrt(xn.var(-1, keepdims=True) + 1e-5)
+        ).max()
+    )
 
 
 class TestRangeExtendedLayerNormOneHot(unittest.TestCase):
@@ -1088,14 +1542,20 @@ class TestRangeExtendedLayerNormOneHot(unittest.TestCase):
         """Range-extended inv_sqrt in non-FSS modes passed a (K, 2, size) table stack to the one-hot
         LUT, which takes one table (TypeError in the real-weight attribution runs)."""
         for mode in ("crypten", "curl_ext"):
-            self.assertLess(prix.run(_ext_ln_party, world_size=2, mode=mode, timeout=300), 2e-3, mode)
+            self.assertLess(
+                prix.run(_ext_ln_party, world_size=2, mode=mode, timeout=300),
+                2e-3,
+                mode,
+            )
 
 
 def _aes128_fss_party():
     rng = np.random.default_rng(7)
     x_np = rng.uniform(-3.0, 3.0, size=(4, 16)).astype(np.float32)
     x = prix.array(x_np, src=0)
-    with prix.cfg.temp_override({"mpc.fss_prg": "aes128", "mpc.prng": "aes128"}):
+    with prix.cfg.temp_override(
+        {"mpc.fss_prg": "aes128", "mpc.prng": "aes128"}
+    ):
         g = np.asarray(x.gelu().reconstruct())
         sm = np.asarray(x.softmax(axis=-1).reconstruct())
         ln = np.asarray(x.layernorm().reconstruct())
@@ -1103,7 +1563,8 @@ def _aes128_fss_party():
 
 
 def _coalesced_cached_decoder_party():
-    from prix.nn.generation import CachedDecoderBlock, KVCache
+    from prix.nn.generation import CachedDecoderBlock
+    from prix.nn.generation import KVCache
     from prix.nn.lora import inject_lora
 
     blk = CachedDecoderBlock(dim=16, n_heads=2, ffn_dim=32)
@@ -1122,11 +1583,15 @@ class TestOptimizations(unittest.TestCase):
         for mode in ("default", "sigma_ext"):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
-                g, sm, ln, x_np = prix.run(_aes128_fss_party, world_size=2, timeout=300)
+                g, sm, ln, x_np = prix.run(
+                    _aes128_fss_party, world_size=2, timeout=300
+                )
             ref_g = 0.5 * x_np * (1.0 + erf(x_np / np.sqrt(2.0)))
             e = np.exp(x_np - x_np.max(axis=-1, keepdims=True))
             ref_sm = e / e.sum(axis=-1, keepdims=True)
-            ref_ln = (x_np - x_np.mean(-1, keepdims=True)) / np.sqrt(x_np.var(-1, keepdims=True) + 1e-5)
+            ref_ln = (x_np - x_np.mean(-1, keepdims=True)) / np.sqrt(
+                x_np.var(-1, keepdims=True) + 1e-5
+            )
             np.testing.assert_allclose(g, ref_g, atol=2e-2)
             np.testing.assert_allclose(sm, ref_sm, atol=2e-2)
             np.testing.assert_allclose(ln, ref_ln, atol=3e-2)
@@ -1134,15 +1599,24 @@ class TestOptimizations(unittest.TestCase):
     def test_coalesced_cached_decoder_and_lora_fallback(self):
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("default")
-            y_plain, y_lora = prix.run(_coalesced_cached_decoder_party, world_size=2, timeout=300)
+            y_plain, y_lora = prix.run(
+                _coalesced_cached_decoder_party, world_size=2, timeout=300
+            )
         np.testing.assert_allclose(y_plain, y_lora, atol=1e-3)
 
     def test_auto_int8_matmul_gpu_selection(self):
         import unittest.mock as mock
+
         import prix.provider as provider_mod
 
-        FakeT4 = type("FakeDev", (), {"platform": "gpu", "device_kind": "Tesla T4"})
-        FakeA100 = type("FakeDev", (), {"platform": "gpu", "device_kind": "NVIDIA A100-SXM4-40GB"})
+        FakeT4 = type(
+            "FakeDev", (), {"platform": "gpu", "device_kind": "Tesla T4"}
+        )
+        FakeA100 = type(
+            "FakeDev",
+            (),
+            {"platform": "gpu", "device_kind": "NVIDIA A100-SXM4-40GB"},
+        )
         with mock.patch("jax.default_backend", return_value="gpu"):
             with mock.patch("jax.devices", return_value=[FakeT4()]):
                 self.assertTrue(provider_mod._use_int8_matmul())

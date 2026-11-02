@@ -13,28 +13,26 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-import prix.communicator as comm
 from prix import ringprobe
+import prix.communicator as comm
 from prix.config import cfg
-from prix.encoder import (
-    DATATYPE,
-    FixedPointEncoder,
-    adapt_sharding,
-    decode,
-    encode,
-    replicated_device,
-    resolve_device,
-    to_jax,
-    use_fused_kernels,
-)
-from prix.provider import _eval_ring_op, _int64_matmul, get_default_provider
+from prix.encoder import DATATYPE
+from prix.encoder import FixedPointEncoder
+from prix.encoder import adapt_sharding
+from prix.encoder import decode
+from prix.encoder import encode
+from prix.encoder import replicated_device
+from prix.encoder import resolve_device
+from prix.encoder import to_jax
+from prix.encoder import use_fused_kernels
+from prix.provider import _eval_ring_op
+from prix.provider import _int64_matmul
+from prix.provider import get_default_provider
+from prix.random import _przs_jit
+from prix.random import count_wraps
+from prix.random import generate_kbit_random_tensor
+from prix.random import generate_random_ring_element
 from prix.sharding import infer_triple_devices
-from prix.random import (
-    _przs_jit,
-    count_wraps,
-    generate_kbit_random_tensor,
-    generate_random_ring_element,
-)
 
 SENTINEL = -1
 
@@ -59,7 +57,9 @@ class _EncoderProxy:
 
     @precision_bits.setter
     def precision_bits(self, val):
-        self._array.precision = int(val) if val is not None else cfg.encoder.precision_bits
+        self._array.precision = (
+            int(val) if val is not None else cfg.encoder.precision_bits
+        )
 
     @property
     def _precision_bits(self):
@@ -67,11 +67,13 @@ class _EncoderProxy:
 
     @_precision_bits.setter
     def _precision_bits(self, val):
-        self._array.precision = int(val) if val is not None else cfg.encoder.precision_bits
+        self._array.precision = (
+            int(val) if val is not None else cfg.encoder.precision_bits
+        )
 
     @property
     def scale(self):
-        return int(2 ** self._array.precision)
+        return int(2**self._array.precision)
 
     @scale.setter
     def scale(self, val):
@@ -86,7 +88,11 @@ class _EncoderProxy:
         self.scale = val
 
     def encode(self, x, device=None):
-        return encode(x, precision=self._array.precision, device=device or self._array.device)
+        return encode(
+            x,
+            precision=self._array.precision,
+            device=device or self._array.device,
+        )
 
     def decode(self, x):
         return decode(x, precision=self._array.precision)
@@ -96,7 +102,9 @@ class IgnoreEncodings:
     """Context manager to temporarily ignore fixed-point encodings (set precision=0)."""
 
     def __init__(self, list_of_tensors):
-        self.list_of_tensors = [t for t in list_of_tensors if isinstance(t, Array)]
+        self.list_of_tensors = [
+            t for t in list_of_tensors if isinstance(t, Array)
+        ]
         self.encodings_cache = [t.precision for t in self.list_of_tensors]
 
     def __enter__(self):
@@ -109,8 +117,7 @@ class IgnoreEncodings:
 
 
 class Array:
-    """
-    Secret-shared tensor object in PriX supporting both additive arithmetic
+    """Secret-shared tensor object in PriX supporting both additive arithmetic
     sharing (`ptype="arithmetic"`) and XOR binary sharing (`ptype="binary"`).
     """
 
@@ -132,7 +139,11 @@ class Array:
     ):
         self.ptype = Ptype(ptype)
         if precision is None:
-            self.precision = 0 if self.ptype == Ptype.binary else int(cfg.encoder.precision_bits)
+            self.precision = (
+                0
+                if self.ptype == Ptype.binary
+                else int(cfg.encoder.precision_bits)
+            )
         else:
             self.precision = int(precision)
         self.device = device
@@ -155,7 +166,9 @@ class Array:
 
         if isinstance(array, Array):
             self.share = array.share.copy()
-            self.precision = array.precision if precision is None else int(precision)
+            self.precision = (
+                array.precision if precision is None else int(precision)
+            )
             self.device = array.device if device is None else device
             self.ptype = array.ptype
             self._is_parameter = getattr(array, "_is_parameter", False)
@@ -165,13 +178,15 @@ class Array:
             return
 
         world_size = comm.get().get_world_size()
-        assert (
-            isinstance(src, int) and 0 <= src < world_size
-        ), f"Specified source party {src} does not exist (world_size={world_size})"
+        assert isinstance(src, int) and 0 <= src < world_size, (
+            f"Specified source party {src} does not exist (world_size={world_size})"
+        )
 
         rank = comm.get().get_rank()
         if rank == src:
-            assert array is not None or size is not None, "Source must provide data array or size"
+            assert array is not None or size is not None, (
+                "Source must provide data array or size"
+            )
 
         # Inherit placement only from JAX arrays: NumPy >= 2 arrays also have `.device`
         # (always "cpu"), which would pin numpy-sourced shares to the CPU on GPU / TPU.
@@ -179,7 +194,10 @@ class Array:
             sh = getattr(array, "sharding", None)
             device = (
                 sh
-                if (isinstance(sh, jax.sharding.NamedSharding) or len(array.devices()) > 1)
+                if (
+                    isinstance(sh, jax.sharding.NamedSharding)
+                    or len(array.devices()) > 1
+                )
                 else array.device
             )
             self.device = device
@@ -187,9 +205,9 @@ class Array:
         enc_precision = 0 if self.ptype == Ptype.binary else self.precision
 
         if not broadcast_size:
-            assert (
-                array is not None or size is not None
-            ), "Must specify array or size, or set broadcast_size=True"
+            assert array is not None or size is not None, (
+                "Must specify array or size, or set broadcast_size=True"
+            )
 
         if array is not None:
             encoded = encode(array, precision=enc_precision, device=device)
@@ -214,8 +232,12 @@ class Array:
         return Array(*args, **kwargs)
 
     @staticmethod
-    def from_shares(share, precision=None, src=0, device=None, ptype=Ptype.arithmetic):
-        result = Array(src=SENTINEL, precision=precision, device=device, ptype=ptype)
+    def from_shares(
+        share, precision=None, src=0, device=None, ptype=Ptype.arithmetic
+    ):
+        result = Array(
+            src=SENTINEL, precision=precision, device=device, ptype=ptype
+        )
         result.share = to_jax(share, device=device, dtype=DATATYPE)
         return result
 
@@ -226,7 +248,12 @@ class Array:
 
         if len(size) == 1 and isinstance(size[0], (tuple, list)):
             size = tuple(size[0])
-        result = Array(src=SENTINEL, precision=(0 if ptype == Ptype.binary else None), device=device, ptype=ptype)
+        result = Array(
+            src=SENTINEL,
+            precision=(0 if ptype == Ptype.binary else None),
+            device=device,
+            ptype=ptype,
+        )
         g0 = prix.generators.get("prev")
         g1 = prix.generators.get("next")
         if g0 is not None and g1 is not None:
@@ -237,16 +264,30 @@ class Array:
                 n = int(np.prod(shape)) if len(shape) > 0 else 1
                 s0, c0 = g0.next_offset(n)
                 s1, c1 = g1.next_offset(n)
-                diff = _przs_jit(c0, c1, s0, s1, shape, ptype == Ptype.binary, use_siphash=prng_tag())
+                diff = _przs_jit(
+                    c0,
+                    c1,
+                    s0,
+                    s1,
+                    shape,
+                    ptype == Ptype.binary,
+                    use_siphash=prng_tag(),
+                )
                 result.share = to_jax(diff, device=device, dtype=DATATYPE)
             else:
                 u0 = g0.next_uint64(size)
                 u1 = g1.next_uint64(size)
                 diff = (u0 ^ u1) if ptype == Ptype.binary else (u0 - u1)
-                result.share = to_jax(diff.view(np.int64), device=device, dtype=DATATYPE)
+                result.share = to_jax(
+                    diff.view(np.int64), device=device, dtype=DATATYPE
+                )
         elif ptype == Ptype.binary:
-            s0 = generate_kbit_random_tensor(size, bitlength=64, generator=g0, device=device)
-            s1 = generate_kbit_random_tensor(size, bitlength=64, generator=g1, device=device)
+            s0 = generate_kbit_random_tensor(
+                size, bitlength=64, generator=g0, device=device
+            )
+            s1 = generate_kbit_random_tensor(
+                size, bitlength=64, generator=g1, device=device
+            )
             result.share = s0 ^ s1
         else:
             s0 = generate_random_ring_element(size, generator=g0, device=device)
@@ -260,7 +301,9 @@ class Array:
         if len(size) == 1 and isinstance(size[0], (tuple, list)):
             size = tuple(size[0])
         share = generate_random_ring_element(size, device=device)
-        return Array.from_shares(share, precision=None, device=device, ptype=Ptype.arithmetic)
+        return Array.from_shares(
+            share, precision=None, device=device, ptype=Ptype.arithmetic
+        )
 
     @staticmethod
     def rand(*sizes, bits=None, device=None, ptype=Ptype.arithmetic):
@@ -268,11 +311,20 @@ class Array:
         if len(sizes) == 1 and isinstance(sizes[0], (tuple, list)):
             sizes = tuple(sizes[0])
         precision_bits = cfg.encoder.precision_bits if bits is None else bits
-        bin_arr = Array(src=SENTINEL, precision=precision_bits, device=device, ptype=Ptype.binary)
-        bin_arr.share = generate_kbit_random_tensor(sizes, bitlength=precision_bits, device=device)
+        bin_arr = Array(
+            src=SENTINEL,
+            precision=precision_bits,
+            device=device,
+            ptype=Ptype.binary,
+        )
+        bin_arr.share = generate_kbit_random_tensor(
+            sizes, bitlength=precision_bits, device=device
+        )
         if Ptype(ptype) == Ptype.binary:
             return bin_arr
-        return bin_arr.to(Ptype.arithmetic, precision=precision_bits, bits=precision_bits)
+        return bin_arr.to(
+            Ptype.arithmetic, precision=precision_bits, bits=precision_bits
+        )
 
     @property
     def rank(self):
@@ -283,7 +335,10 @@ class Array:
         s = getattr(self, "share", None)
         if isinstance(s, jax.Array):
             sh = getattr(s, "sharding", None)
-            if isinstance(sh, jax.sharding.NamedSharding) or len(s.devices()) > 1:
+            if (
+                isinstance(sh, jax.sharding.NamedSharding)
+                or len(s.devices()) > 1
+            ):
                 return sh
         return getattr(self, "_device", None)
 
@@ -300,7 +355,7 @@ class Array:
 
     @property
     def scale(self):
-        return int(2 ** self.precision)
+        return int(2**self.precision)
 
     @property
     def encoder(self):
@@ -334,7 +389,12 @@ class Array:
         self.share = jnp.asarray(value, dtype=DATATYPE)
 
     def copy(self):
-        result = Array(src=SENTINEL, precision=self.precision, device=self.device, ptype=self.ptype)
+        result = Array(
+            src=SENTINEL,
+            precision=self.precision,
+            device=self.device,
+            ptype=self.ptype,
+        )
         result.share = self.share
         return result
 
@@ -365,21 +425,31 @@ class Array:
     def reveal_batch(tensor_or_list, dst=None, async_op=False):
         if isinstance(tensor_or_list, Array):
             return tensor_or_list.reveal(dst=dst, async_op=async_op)
-        assert isinstance(tensor_or_list, list), f"Invalid input type: {type(tensor_or_list)}"
+        assert isinstance(tensor_or_list, list), (
+            f"Invalid input type: {type(tensor_or_list)}"
+        )
         if not tensor_or_list:
             return []
         op = "bxor" if tensor_or_list[0].ptype == Ptype.binary else "sum"
         shares = [t.share for t in tensor_or_list]
         if dst is None:
-            return comm.get().all_reduce(shares, op=op, batched=True, async_op=async_op)
-        return comm.get().reduce(shares, dst, op=op, batched=True, async_op=async_op)
+            return comm.get().all_reduce(
+                shares, op=op, batched=True, async_op=async_op
+            )
+        return comm.get().reduce(
+            shares, dst, op=op, batched=True, async_op=async_op
+        )
 
     def reveal(self, dst=None, async_op=False):
         """Reveals the raw ring element without fixed-point downscaling."""
         if self.share is None or self.share.size < 1:
-            empty = jnp.empty(self.share.shape if self.share is not None else (0,), dtype=DATATYPE)
+            empty = jnp.empty(
+                self.share.shape if self.share is not None else (0,),
+                dtype=DATATYPE,
+            )
             if async_op:
                 from prix.communicator import AsyncCommHandle
+
                 return AsyncCommHandle(lambda: empty, lambda: True)
             return empty
         op = "bxor" if self.ptype == Ptype.binary else "sum"
@@ -393,11 +463,13 @@ class Array:
             empty = jnp.empty(self.share.shape, dtype=jnp.float32)
             if async_op:
                 from prix.communicator import AsyncCommHandle
+
                 return AsyncCommHandle(lambda: empty, lambda: True)
             return empty
         revealed = self.reveal(dst=dst, async_op=async_op)
         if async_op:
             from prix.communicator import AsyncCommHandle
+
             precision = self.precision
             return AsyncCommHandle(
                 lambda: decode(revealed.wait(), precision),
@@ -436,7 +508,9 @@ class Array:
         if "ptype" in kwargs:
             target_ptype = kwargs.pop("ptype")
             return self._to_ptype(target_ptype, **kwargs)
-        elif args and (isinstance(args[0], Ptype) or args[0] in ("arithmetic", "binary")):
+        elif args and (
+            isinstance(args[0], Ptype) or args[0] in ("arithmetic", "binary")
+        ):
             return self._to_ptype(args[0], **kwargs)
         else:
             device = args[0] if args else kwargs.get("device", self.device)
@@ -468,18 +542,30 @@ class Array:
 
             provider = get_default_provider()
             s_shape = self.size()
-            a, b, c = provider.generate_binary_triple(s_shape, s_shape, device=self.device)
+            a, b, c = provider.generate_binary_triple(
+                s_shape, s_shape, device=self.device
+            )
             is_rank0 = self.rank == 0
             ed_share = _a2b_pre_and(self.share, a.share, b.share, is_rank0)
             ed = comm.get().all_reduce(ed_share, op="bxor")
-            c.share = _binary_and_combine(c.share, ed[0], ed[1], a.share, b.share, is_rank0)
-            P = Array.from_shares(self.share, precision=0, device=self.device, ptype=Ptype.binary)
+            c.share = _binary_and_combine(
+                c.share, ed[0], ed[1], a.share, b.share, is_rank0
+            )
+            P = Array.from_shares(
+                self.share, precision=0, device=self.device, ptype=Ptype.binary
+            )
             carry, _ = circuit._spk_circuit(c, P)
             binary_tensor = P.shallow_copy()
             binary_tensor.share = _a2b_finalize(P.share, carry.share)
         else:
             shares = [
-                Array(self.share, src=i, precision=0, device=self.device, ptype=Ptype.binary)
+                Array(
+                    self.share,
+                    src=i,
+                    precision=0,
+                    device=self.device,
+                    ptype=Ptype.binary,
+                )
                 for i in range(world_size)
             ]
             binary_tensor = Array.stack(shares).sum(dim=0)
@@ -493,18 +579,29 @@ class Array:
             binary_bit = self & 1
             arithmetic_tensor = _b2a_single_bit(binary_bit)
         else:
-            shifts = jnp.arange(bits, dtype=DATATYPE).reshape((bits,) + (1,) * self.dim())
-            binary_bits = Array(src=SENTINEL, precision=0, device=self.device, ptype=Ptype.binary)
+            shifts = jnp.arange(bits, dtype=DATATYPE).reshape(
+                (bits,) + (1,) * self.dim()
+            )
+            binary_bits = Array(
+                src=SENTINEL,
+                precision=0,
+                device=self.device,
+                ptype=Ptype.binary,
+            )
             binary_bits.share = (self.share[None, ...] >> shifts) & jnp.int64(1)
             arithmetic_bits = _b2a_single_bit(binary_bits)
 
             u_shifts = jnp.arange(bits, dtype=jnp.uint64)
-            multiplier = jax.lax.bitcast_convert_type(jnp.uint64(1) << u_shifts, DATATYPE)
+            multiplier = jax.lax.bitcast_convert_type(
+                jnp.uint64(1) << u_shifts, DATATYPE
+            )
             multiplier = multiplier.reshape((bits,) + (1,) * self.dim())
             arithmetic_bits.share = arithmetic_bits.share * multiplier
             arithmetic_tensor = arithmetic_bits.sum(dim=0)
 
-        target_prec = cfg.encoder.precision_bits if precision is None else int(precision)
+        target_prec = (
+            cfg.encoder.precision_bits if precision is None else int(precision)
+        )
         arithmetic_tensor.precision = target_prec
         if target_prec > self.precision:
             scale = 2 ** (target_prec - self.precision)
@@ -531,7 +628,12 @@ class Array:
 
         result = self if inplace else self.clone()
 
-        if public and result.precision == 0 and cfg.encoder.precision_bits > 0 and _has_fraction(y):
+        if (
+            public
+            and result.precision == 0
+            and cfg.encoder.precision_bits > 0
+            and _has_fraction(y)
+        ):
             # An integer-valued (precision-0) array, e.g. a comparison bit, combined with a
             # public non-integer: encoding `y` at precision 0 would round it (0.99998 -> 1).
             # Promote instead: integer x fixed-point is exact at precision f, no truncation.
@@ -541,7 +643,9 @@ class Array:
                 result.precision = f
             elif op in ("mul", "matmul", "conv1d", "conv2d"):
                 y_enc = encode(y, precision=f, device=self.device)
-                result.share = _eval_ring_op(op, result.share, y_enc, *args, **kwargs)
+                result.share = _eval_ring_op(
+                    op, result.share, y_enc, *args, **kwargs
+                )
                 result.precision = f
                 return result
 
@@ -562,8 +666,12 @@ class Array:
                     and not ringprobe.ENABLED
                 ):
                     y_int = int(round((1 << result.precision) * float(y)))
-                    trunc_div = (1 << result.precision) if self.precision > 0 else 1
-                    result.share = _mul_div_scalar_jit(result.share, y_int, trunc_div)
+                    trunc_div = (
+                        (1 << result.precision) if self.precision > 0 else 1
+                    )
+                    result.share = _mul_div_scalar_jit(
+                        result.share, y_int, trunc_div
+                    )
                     return result
 
             if (
@@ -571,18 +679,26 @@ class Array:
                 and cfg.encoder.truncation == "fission"
                 and result.precision > cfg.encoder.precision_bits
             ):
-                result = result.egk_trunc_pr(62, result.precision - cfg.encoder.precision_bits)
+                result = result.egk_trunc_pr(
+                    62, result.precision - cfg.encoder.precision_bits
+                )
                 result.precision = cfg.encoder.precision_bits
 
             y_enc = encode(y, precision=result.precision, device=self.device)
 
             if additive_func:
                 if result.rank == 0:
-                    result.share = result.share + y_enc if op == "add" else result.share - y_enc
+                    result.share = (
+                        result.share + y_enc
+                        if op == "add"
+                        else result.share - y_enc
+                    )
                 else:
                     result.share = jnp.broadcast_arrays(result.share, y_enc)[0]
             else:
-                result.share = _eval_ring_op(op, result.share, y_enc, *args, **kwargs)
+                result.share = _eval_ring_op(
+                    op, result.share, y_enc, *args, **kwargs
+                )
         else:
             if additive_func:
                 y_copy = y.clone()
@@ -630,21 +746,23 @@ class Array:
                 if self.precision > 0:
                     method = cfg.encoder.truncation
                     if method == "crypten":
-                        return result.div_(2 ** result.precision)
+                        return result.div_(2**result.precision)
                     elif method == "egk":
                         return result.egk_trunc_pr(62, result.precision)
                     elif method == "fission":
                         result.precision = 2 * result.precision
                         return result
                     else:
-                        raise ValueError(f"Unsupported truncation method {method}")
+                        raise ValueError(
+                            f"Unsupported truncation method {method}"
+                        )
                 else:
                     result.precision = self.precision
             else:
                 if result.precision > 0 and y.precision > 0:
                     method = cfg.encoder.truncation
                     if method == "crypten":
-                        return result.div_(2 ** result.precision)
+                        return result.div_(2**result.precision)
                     elif method == "egk":
                         return result.egk_trunc_pr(62, result.precision)
                     elif method == "fission":
@@ -653,7 +771,9 @@ class Array:
                         result.precision = result.precision + y_arg.precision
                         return result
                     else:
-                        raise ValueError(f"Unsupported truncation method {method}")
+                        raise ValueError(
+                            f"Unsupported truncation method {method}"
+                        )
                 elif y.precision > 0:
                     # y may have been truncated above (fission), so use the operand actually multiplied
                     result.precision = y_arg.precision
@@ -664,7 +784,13 @@ class Array:
             from prix import circuit
 
             if not isinstance(y, Array):
-                y = Array(y, src=0, precision=0, device=self.device, ptype=Ptype.binary)
+                y = Array(
+                    y,
+                    src=0,
+                    precision=0,
+                    device=self.device,
+                    ptype=Ptype.binary,
+                )
             return circuit.add(self, y)
         return self._arithmetic_function(y, "add")
 
@@ -692,13 +818,17 @@ class Array:
         if isinstance(y, (int, np.integer)):
             self.share = self.share * int(y)
             return self
-        if isinstance(y, (jnp.ndarray, np.ndarray)) and jnp.issubdtype(y.dtype, jnp.integer):
+        if isinstance(y, (jnp.ndarray, np.ndarray)) and jnp.issubdtype(
+            y.dtype, jnp.integer
+        ):
             self.share = self.share * jnp.asarray(y, dtype=DATATYPE)
             return self
         return self._arithmetic_function_(y, "mul")
 
     def matmul(self, y):
-        return _matmul_promoting_1d(self, y, lambda a, b: a._arithmetic_function(b, "matmul"))
+        return _matmul_promoting_1d(
+            self, y, lambda a, b: a._arithmetic_function(b, "matmul")
+        )
 
     def __matmul__(self, other):
         return self.matmul(other)
@@ -706,7 +836,9 @@ class Array:
     def __rmatmul__(self, other):
         if isinstance(other, Array):
             return other.matmul(self)
-        return _matmul_promoting_1d(other, self, lambda a, b: b._public_rmatmul(a))
+        return _matmul_promoting_1d(
+            other, self, lambda a, b: b._public_rmatmul(a)
+        )
 
     def _public_rmatmul(self, other):
         """Public `other` @ private `self` (both at least 2-D)."""
@@ -716,9 +848,15 @@ class Array:
             cfg.encoder.truncation == "fission"
             and result.precision > cfg.encoder.precision_bits
         ):
-            result = result.egk_trunc_pr(62, result.precision - cfg.encoder.precision_bits)
+            result = result.egk_trunc_pr(
+                62, result.precision - cfg.encoder.precision_bits
+            )
             result.precision = cfg.encoder.precision_bits
-        if result.precision == 0 and cfg.encoder.precision_bits > 0 and _has_fraction(other):
+        if (
+            result.precision == 0
+            and cfg.encoder.precision_bits > 0
+            and _has_fraction(other)
+        ):
             # Same promotion as in `_arithmetic_function`: an integer-valued (precision-0) private
             # operand times a public non-integer matrix. Encoding `other` at precision 0 would
             # round it to integers; instead encode it at precision f. integer x fixed-point is
@@ -728,12 +866,14 @@ class Array:
             result.share = jnp.matmul(other_enc, result.share)
             result.precision = f
             return result
-        other_enc = encode(other, precision=result.precision, device=self.device)
+        other_enc = encode(
+            other, precision=result.precision, device=self.device
+        )
         result.share = jnp.matmul(other_enc, result.share)
         if self.precision > 0:
             method = cfg.encoder.truncation
             if method == "crypten":
-                return result.div_(2 ** result.precision)
+                return result.div_(2**result.precision)
             elif method == "egk":
                 return result.egk_trunc_pr(62, result.precision)
             elif method == "fission":
@@ -764,12 +904,15 @@ class Array:
             return self
         if isinstance(y, float) and int(y) == y:
             y = int(y)
-        if isinstance(y, (jnp.ndarray, np.ndarray)) and jnp.issubdtype(y.dtype, jnp.floating):
+        if isinstance(y, (jnp.ndarray, np.ndarray)) and jnp.issubdtype(
+            y.dtype, jnp.floating
+        ):
             if bool(jnp.all(jnp.mod(y, 1.0) == 0)):
                 y = jnp.asarray(y, dtype=DATATYPE)
 
         if isinstance(y, (int, np.integer)) or (
-            isinstance(y, (jnp.ndarray, np.ndarray)) and jnp.issubdtype(y.dtype, jnp.integer)
+            isinstance(y, (jnp.ndarray, np.ndarray))
+            and jnp.issubdtype(y.dtype, jnp.integer)
         ):
             if comm.get().get_world_size() > 2:
                 _truncate(self, y)
@@ -784,8 +927,13 @@ class Array:
             else:
                 y_arr = jnp.asarray(y, dtype=DATATYPE)
                 shape = jnp.broadcast_shapes(self.share.shape, y_arr.shape)
-                self.share = jax.lax.div(jnp.broadcast_to(self.share, shape), jnp.broadcast_to(y_arr, shape))
-            ringprobe.record_trunc_outcome(ringprobe.trunc_tag("trunc_local"), x_before, self.share, y)
+                self.share = jax.lax.div(
+                    jnp.broadcast_to(self.share, shape),
+                    jnp.broadcast_to(y_arr, shape),
+                )
+            ringprobe.record_trunc_outcome(
+                ringprobe.trunc_tag("trunc_local"), x_before, self.share, y
+            )
             return self
 
         if isinstance(y, float):
@@ -812,7 +960,7 @@ class Array:
     def egk_truncmod_pr(self, l, m):
         divisor = self.egk_trunc_pr(l, m)
         with IgnoreEncodings([self, divisor]):
-            remainder = self - divisor * (2 ** m)
+            remainder = self - divisor * (2**m)
         return divisor, remainder
 
     def neg_(self):
@@ -842,7 +990,7 @@ class Array:
             if method == "egk":
                 sq = sq.egk_trunc_pr(62, self.precision)
             else:
-                sq = sq.div_(2 ** self.precision)
+                sq = sq.div_(2**self.precision)
         self.share = sq.share
         return self
 
@@ -861,7 +1009,9 @@ class Array:
 
     def evaluate_embed(self, embed):
         result = self.clone()
-        result.share = _evaluate_embed(result, embed.share, embed_obj=embed).share
+        result.share = _evaluate_embed(
+            result, embed.share, embed_obj=embed
+        ).share
         result.precision = embed.precision
         return result
 
@@ -915,12 +1065,22 @@ class Array:
                     )
                 ef_last = comm.get().all_reduce(ef_share, op="bxor")
                 z_share = circuit._spk_round_last_and_ltz_b2a_pre(
-                    sp_share, self.share, ef_last, a_all, b_all, c_all, rB_sh, is_rank0
+                    sp_share,
+                    self.share,
+                    ef_last,
+                    a_all,
+                    b_all,
+                    c_all,
+                    rB_sh,
+                    is_rank0,
                 )
                 z = comm.get().all_reduce(z_share, op="bxor")
                 out_share = _b2a_combine(rA_sh, z, is_rank0)
                 return Array.from_shares(
-                    out_share, precision=0, device=self.device, ptype=Ptype.arithmetic
+                    out_share,
+                    precision=0,
+                    device=self.device,
+                    ptype=Ptype.arithmetic,
                 )
         result = self._to_ptype(Ptype.binary)
         result.share = (result.share >> jnp.int64(63)) & jnp.int64(1)
@@ -1035,7 +1195,8 @@ class Array:
     def __getitem__(self, index):
         if isinstance(index, tuple):
             index = tuple(
-                jnp.asarray( idx ) if isinstance(idx, list) else idx for idx in index
+                jnp.asarray(idx) if isinstance(idx, list) else idx
+                for idx in index
             )
         elif isinstance(index, list):
             index = jnp.asarray(index)
@@ -1046,12 +1207,20 @@ class Array:
             result._w_src = getattr(self, "_w_src", 0)
             if getattr(self, "_plain_encoded", None) is not None:
                 result._plain_encoded = self._plain_encoded[index]
-            result._wview = _prov_mod().extend_wview(getattr(self, "_wview", None), "index", index)
+            result._wview = _prov_mod().extend_wview(
+                getattr(self, "_wview", None), "index", index
+            )
         return result
 
     def __setitem__(self, index, value):
         if not isinstance(value, Array):
-            value = Array(value, src=0, precision=self.precision, device=self.device, ptype=self.ptype)
+            value = Array(
+                value,
+                src=0,
+                precision=self.precision,
+                device=self.device,
+                ptype=self.ptype,
+            )
         self.share = self.share.at[index].set(value.share)
 
     def reshape(self, *shape):
@@ -1064,7 +1233,9 @@ class Array:
             result._w_src = getattr(self, "_w_src", 0)
             if getattr(self, "_plain_encoded", None) is not None:
                 result._plain_encoded = self._plain_encoded.reshape(shape)
-            result._wview = _prov_mod().extend_wview(getattr(self, "_wview", None), "reshape", result.share.shape)
+            result._wview = _prov_mod().extend_wview(
+                getattr(self, "_wview", None), "reshape", result.share.shape
+            )
         return result
 
     def view(self, *shape):
@@ -1078,11 +1249,7 @@ class Array:
             start_dim += ndim
         if end_dim < 0:
             end_dim += ndim
-        new_shape = (
-            self.shape[:start_dim]
-            + (-1,)
-            + self.shape[end_dim + 1 :]
-        )
+        new_shape = self.shape[:start_dim] + (-1,) + self.shape[end_dim + 1 :]
         return self.reshape(new_shape)
 
     def transpose(self, dim0=0, dim1=1):
@@ -1097,7 +1264,9 @@ class Array:
             result._w_src = getattr(self, "_w_src", 0)
             if getattr(self, "_plain_encoded", None) is not None:
                 result._plain_encoded = jnp.transpose(self._plain_encoded, axes)
-            result._wview = _prov_mod().extend_wview(getattr(self, "_wview", None), "perm", axes)
+            result._wview = _prov_mod().extend_wview(
+                getattr(self, "_wview", None), "perm", axes
+            )
         return result
 
     def t(self):
@@ -1116,7 +1285,9 @@ class Array:
             result._w_src = getattr(self, "_w_src", 0)
             if getattr(self, "_plain_encoded", None) is not None:
                 result._plain_encoded = jnp.transpose(self._plain_encoded, dims)
-            result._wview = _prov_mod().extend_wview(getattr(self, "_wview", None), "perm", dims)
+            result._wview = _prov_mod().extend_wview(
+                getattr(self, "_wview", None), "perm", dims
+            )
         return result
 
     def squeeze(self, dim=None):
@@ -1166,7 +1337,9 @@ class Array:
 
     def narrow(self, dim, start, length):
         result = self.shallow_copy()
-        result.share = jax.lax.slice_in_dim(self.share, start, start + length, axis=dim)
+        result.share = jax.lax.slice_in_dim(
+            self.share, start, start + length, axis=dim
+        )
         return result
 
     def unbind(self, dim=0):
@@ -1203,7 +1376,11 @@ class Array:
         return result
 
     def gather(self, dim, index):
-        idx = index.share if isinstance(index, Array) else jnp.asarray(index, dtype=jnp.int64)
+        idx = (
+            index.share
+            if isinstance(index, Array)
+            else jnp.asarray(index, dtype=jnp.int64)
+        )
         result = self.shallow_copy()
         result.share = jnp.take_along_axis(self.share, idx, axis=dim)
         return result
@@ -1218,7 +1395,9 @@ class Array:
         return result
 
     def pad(self, pad, mode="constant", value=0):
-        assert mode == "constant", f"Padding with mode {mode} is currently unsupported"
+        assert mode == "constant", (
+            f"Padding with mode {mode} is currently unsupported"
+        )
         result = self.shallow_copy()
         if isinstance(pad[0], (tuple, list)):
             pad_width = list(pad)
@@ -1229,12 +1408,26 @@ class Array:
                 pad_width[dim_idx] = (pad[i], pad[i + 1])
 
         if isinstance(value, (int, float)):
-            enc_val = int(encode(value, precision=self.precision).item()) if self.rank == 0 else 0
-            result.share = jnp.pad(result.share, pad_width, mode="constant", constant_values=enc_val)
-        elif isinstance(value, Array):
-            assert value.dim() == 0, "Private values used for padding must be 0-dimensional"
+            enc_val = (
+                int(encode(value, precision=self.precision).item())
+                if self.rank == 0
+                else 0
+            )
             result.share = jnp.pad(
-                result.share, pad_width, mode="constant", constant_values=int(value.share.item())
+                result.share,
+                pad_width,
+                mode="constant",
+                constant_values=enc_val,
+            )
+        elif isinstance(value, Array):
+            assert value.dim() == 0, (
+                "Private values used for padding must be 0-dimensional"
+            )
+            result.share = jnp.pad(
+                result.share,
+                pad_width,
+                mode="constant",
+                constant_values=int(value.share.item()),
             )
         else:
             raise TypeError(f"Cannot pad Array with {type(value)}")
@@ -1279,7 +1472,9 @@ class Array:
                 half = x.size(0) // 2
                 x = x[:half] + x[half:]
                 if extra is not None:
-                    x.share = jnp.concatenate([x.share, jnp.expand_dims(extra.share, 0)], axis=0)
+                    x.share = jnp.concatenate(
+                        [x.share, jnp.expand_dims(extra.share, 0)], axis=0
+                    )
             if dim is None:
                 return x.squeeze()
             x = x.transpose(0, dim)
@@ -1330,7 +1525,9 @@ class Array:
         result = self.clone()
         while result.size(dim) > 1:
             size = result.size(dim)
-            x, y, remainder = result.split([size // 2, size // 2, size % 2], dim=dim)
+            x, y, remainder = result.split(
+                [size // 2, size // 2, size % 2], dim=dim
+            )
             result = x.mul(y)
             result = Array.cat([result, remainder], dim=dim)
         if not keepdim:
@@ -1342,14 +1539,28 @@ class Array:
         return result.mul(y).sum()
 
     def ger(self, y):
-        assert self.dim() == 1 and y.dim() == 1, "Outer product must be on 1D tensors"
+        assert self.dim() == 1 and y.dim() == 1, (
+            "Outer product must be on 1D tensors"
+        )
         return self.view((-1, 1)).matmul(y.view((1, -1)))
 
     def avg_pool2d(self, kernel_size, stride=None, padding=0, ceil_mode=False):
         if ceil_mode:
-            raise NotImplementedError("ceil_mode is not supported for avg_pool2d")
-        k = (kernel_size, kernel_size) if isinstance(kernel_size, int) else tuple(kernel_size)
-        s = k if stride is None else ((stride, stride) if isinstance(stride, int) else tuple(stride))
+            raise NotImplementedError(
+                "ceil_mode is not supported for avg_pool2d"
+            )
+        k = (
+            (kernel_size, kernel_size)
+            if isinstance(kernel_size, int)
+            else tuple(kernel_size)
+        )
+        s = (
+            k
+            if stride is None
+            else (
+                (stride, stride) if isinstance(stride, int) else tuple(stride)
+            )
+        )
         p = (padding, padding) if isinstance(padding, int) else tuple(padding)
 
         x = self.share
@@ -1386,7 +1597,10 @@ class Array:
     __isub__ = sub_
 
     def __rsub__(self, other):
-        if isinstance(other, (int, float, np.number)) and self.ptype == Ptype.arithmetic:
+        if (
+            isinstance(other, (int, float, np.number))
+            and self.ptype == Ptype.arithmetic
+        ):
             result = self.clone()
             if result.rank == 0:
                 y_int = int(round((1 << result.precision) * float(other)))
@@ -1467,7 +1681,9 @@ def _beaver_pre_diff(x_share, y_share, a_share, b_share):
 
 
 @functools.partial(jax.jit, static_argnames=("trunc_div", "is_rank0"))
-def _beaver_mul_combine_ed(c_share, ed, a_share, b_share, trunc_div: int, is_rank0: bool):
+def _beaver_mul_combine_ed(
+    c_share, ed, a_share, b_share, trunc_div: int, is_rank0: bool
+):
     eps = ed[0]
     delta = ed[1]
     b_eff = (b_share + delta) if is_rank0 else b_share
@@ -1478,7 +1694,9 @@ def _beaver_mul_combine_ed(c_share, ed, a_share, b_share, trunc_div: int, is_ran
 
 
 @functools.partial(jax.jit, static_argnames=("trunc_div", "is_rank0"))
-def _beaver_mul_combine(c_share, eps, delta, a_share, b_share, trunc_div: int, is_rank0: bool):
+def _beaver_mul_combine(
+    c_share, eps, delta, a_share, b_share, trunc_div: int, is_rank0: bool
+):
     b_eff = (b_share + delta) if is_rank0 else b_share
     res = c_share + eps * b_eff + a_share * delta
     if trunc_div > 1:
@@ -1506,8 +1724,7 @@ def _ndim(x):
 
 
 def _matmul_promoting_1d(a, b, fn):
-    """
-    Applies matmul `fn(a, b)` with numpy semantics for 1-D operands: a 1-D left operand is
+    """Applies matmul `fn(a, b)` with numpy semantics for 1-D operands: a 1-D left operand is
     treated as a row vector and a 1-D right operand as a column vector, and the added
     dimensions are removed from the result. The underlying kernels require >= 2-D operands.
     """
@@ -1515,11 +1732,21 @@ def _matmul_promoting_1d(a, b, fn):
     if a_dim >= 2 and b_dim >= 2:
         return fn(a, b)
     if a_dim == 0 or b_dim == 0:
-        raise ValueError("matmul does not accept 0-d (scalar) operands; use * instead")
+        raise ValueError(
+            "matmul does not accept 0-d (scalar) operands; use * instead"
+        )
     if a_dim == 1:
-        a = a.unsqueeze(0) if isinstance(a, Array) else np.expand_dims(np.asarray(a), 0)
+        a = (
+            a.unsqueeze(0)
+            if isinstance(a, Array)
+            else np.expand_dims(np.asarray(a), 0)
+        )
     if b_dim == 1:
-        b = b.unsqueeze(-1) if isinstance(b, Array) else np.expand_dims(np.asarray(b), -1)
+        b = (
+            b.unsqueeze(-1)
+            if isinstance(b, Array)
+            else np.expand_dims(np.asarray(b), -1)
+        )
     out = fn(a, b)
     if b_dim == 1:
         out = out.squeeze(-1)
@@ -1529,7 +1756,9 @@ def _matmul_promoting_1d(a, b, fn):
 
 
 @functools.partial(jax.jit, static_argnames=("trunc_div", "is_rank0"))
-def _beaver_matmul_combine_ed(c_share, ed, a_share, b_share, trunc_div: int, is_rank0: bool):
+def _beaver_matmul_combine_ed(
+    c_share, ed, a_share, b_share, trunc_div: int, is_rank0: bool
+):
     eps = ed[0]
     delta = ed[1]
     b_eff = (b_share + delta) if is_rank0 else b_share
@@ -1543,7 +1772,9 @@ def _beaver_matmul_combine_ed(c_share, ed, a_share, b_share, trunc_div: int, is_
 
 
 @functools.partial(jax.jit, static_argnames=("trunc_div", "is_rank0"))
-def _beaver_matmul_combine(c_share, eps, delta, a_share, b_share, trunc_div: int, is_rank0: bool):
+def _beaver_matmul_combine(
+    c_share, eps, delta, a_share, b_share, trunc_div: int, is_rank0: bool
+):
     b_eff = (b_share + delta) if is_rank0 else b_share
     if eps.ndim > b_eff.ndim:
         pad = (1,) * (eps.ndim - b_eff.ndim)
@@ -1596,9 +1827,13 @@ def _align_shares(x_sh, y_sh):
     nx = isinstance(sx, jax.sharding.NamedSharding)
     ny = isinstance(sy, jax.sharding.NamedSharding)
     if nx and not ny:
-        y_sh = to_jax(y_sh, device=adapt_sharding(sx, y_sh.shape), dtype=y_sh.dtype)
+        y_sh = to_jax(
+            y_sh, device=adapt_sharding(sx, y_sh.shape), dtype=y_sh.dtype
+        )
     elif ny and not nx:
-        x_sh = to_jax(x_sh, device=adapt_sharding(sy, x_sh.shape), dtype=x_sh.dtype)
+        x_sh = to_jax(
+            x_sh, device=adapt_sharding(sy, x_sh.shape), dtype=x_sh.dtype
+        )
     return x_sh, y_sh
 
 
@@ -1625,20 +1860,30 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
         x, y = y, x
 
     dev_a, dev_b, dev_c = infer_triple_devices(op, x, y)
-    x_sh = to_jax(x.share, device=dev_a, dtype=DATATYPE) if isinstance(dev_a, jax.sharding.NamedSharding) else x.share
-    y_sh = to_jax(y.share, device=dev_b, dtype=DATATYPE) if isinstance(dev_b, jax.sharding.NamedSharding) else y.share
+    x_sh = (
+        to_jax(x.share, device=dev_a, dtype=DATATYPE)
+        if isinstance(dev_a, jax.sharding.NamedSharding)
+        else x.share
+    )
+    y_sh = (
+        to_jax(y.share, device=dev_b, dtype=DATATYPE)
+        if isinstance(dev_b, jax.sharding.NamedSharding)
+        else y.share
+    )
 
-    if (
-        getattr(cfg.mpc, "protocol", "beaver") == "fss"
-        and not getattr(cfg.mpc, "active_security", False)
+    if getattr(cfg.mpc, "protocol", "beaver") == "fss" and not getattr(
+        cfg.mpc, "active_security", False
     ):
         # A real dealer (TTP) masks the weight instead of seeing it, which needs the weight view;
         # views it cannot follow (advanced indexing) fall back to a Beaver triple below.
         if getattr(y, "_is_parameter", False) and (
-            not getattr(provider, "MASKED_WEIGHTS", False) or getattr(y, "_wview", None) is not None
+            not getattr(provider, "MASKED_WEIGHTS", False)
+            or getattr(y, "_wview", None) is not None
         ):
             w_plain = getattr(y, "_plain_encoded", None)
-            if w_plain is not None and isinstance(dev_b, jax.sharding.NamedSharding):
+            if w_plain is not None and isinstance(
+                dev_b, jax.sharding.NamedSharding
+            ):
                 w_plain = to_jax(w_plain, device=dev_b, dtype=DATATYPE)
             a, c = provider.generate_linear_triple(
                 x.size(),
@@ -1655,9 +1900,13 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
             eps_s = _sub_jit(x_sh, a.share)
             epsilon = comm.get().all_reduce(eps_s, op="sum")
             if op == "mul":
-                c.share = _linear_mul_combine(c.share, epsilon, y_sh, _trunc_div)
+                c.share = _linear_mul_combine(
+                    c.share, epsilon, y_sh, _trunc_div
+                )
             elif op == "matmul":
-                c.share = _linear_matmul_combine(c.share, epsilon, y_sh, _trunc_div)
+                c.share = _linear_matmul_combine(
+                    c.share, epsilon, y_sh, _trunc_div
+                )
             else:
                 z = _eval_ring_op(op, epsilon, y_sh, *args, **kwargs)
                 c.share = c.share + z
@@ -1676,9 +1925,13 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
         and len(provider.tuple_cache) == 0
         and not getattr(cfg.mpc, "active_security", False)
     ):
-        ed_share, a_sh, b_sh, c_sh = provider.generate_mul_triple_and_pre(x_sh, y_sh)
+        ed_share, a_sh, b_sh, c_sh = provider.generate_mul_triple_and_pre(
+            x_sh, y_sh
+        )
         ed = comm.get().all_reduce(ed_share, op="sum")
-        out_share = _beaver_mul_combine_ed(c_sh, ed, a_sh, b_sh, _trunc_div, is_rank0)
+        out_share = _beaver_mul_combine_ed(
+            c_sh, ed, a_sh, b_sh, _trunc_div, is_rank0
+        )
         return Array.from_shares(out_share, precision=0, device=dev_c)
 
     a, b, c = provider.generate_additive_triple(
@@ -1687,13 +1940,20 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
 
     if getattr(cfg.mpc, "active_security", False):
         f, g, h = provider.generate_additive_triple(
-            x.size(), y.size(), op, device=(dev_a, dev_b, dev_c), *args, **kwargs
+            x.size(),
+            y.size(),
+            op,
+            device=(dev_a, dev_b, dev_c),
+            *args,
+            **kwargs,
         )
         t = Array.PRSS(a.size(), device=dev_a)
         t_plain = t.get_plain_text()
         rho = (t_plain * a - f).get_plain_text()
         sigma = (b - g).get_plain_text()
-        triples_check = (t_plain * c - h - sigma * f - rho * g - rho * sigma).get_plain_text()
+        triples_check = (
+            t_plain * c - h - sigma * f - rho * g - rho * sigma
+        ).get_plain_text()
         if bool(jnp.any(triples_check != 0)):
             raise ValueError("Beaver Triples verification failed!")
 
@@ -1717,7 +1977,9 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
         epsilon, delta = ed[0], ed[1]
     else:
         eps_s, delta_s = _beaver_pre_diff(x_sh, y_sh, a.share, b.share)
-        epsilon, delta = comm.get().all_reduce([eps_s, delta_s], op="sum", batched=True)
+        epsilon, delta = comm.get().all_reduce(
+            [eps_s, delta_s], op="sum", batched=True
+        )
 
     if op == "mul":
         c.share = _beaver_mul_combine(
@@ -1728,9 +1990,9 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
             c.share, epsilon, delta, a.share, b.share, _trunc_div, is_rank0
         )
     else:
-        z = _eval_ring_op(op, epsilon, b.share, *args, **kwargs) + _eval_ring_op(
-            op, a.share, delta, *args, **kwargs
-        )
+        z = _eval_ring_op(
+            op, epsilon, b.share, *args, **kwargs
+        ) + _eval_ring_op(op, a.share, delta, *args, **kwargs)
         if is_rank0:
             z = z + _eval_ring_op(op, epsilon, delta, *args, **kwargs)
         c.share = c.share + z
@@ -1760,33 +2022,35 @@ def _square(x, trunc_div=1):
     ):
         eps_share, r_sh, r2_sh = provider.square_and_pre(x.share)
         epsilon = comm.get().all_reduce(eps_share, op="sum")
-        out_share = _square_combine_jit(r_sh, r2_sh, epsilon, trunc_div, is_rank0)
+        out_share = _square_combine_jit(
+            r_sh, r2_sh, epsilon, trunc_div, is_rank0
+        )
         return Array.from_shares(out_share, precision=0, device=x.device)
 
     r, r2 = provider.square(x.size(), device=x.device)
     eps_share = _sub_jit(x.share, r.share)
     epsilon = comm.get().all_reduce(eps_share, op="sum")
-    r2.share = _square_combine_jit(r.share, r2.share, epsilon, trunc_div, is_rank0)
+    r2.share = _square_combine_jit(
+        r.share, r2.share, epsilon, trunc_div, is_rank0
+    )
     return r2
 
 
 @jax.jit
 def _wraps_pre_jit(x_share, r_share, theta_r_share):
     z_share = x_share + r_share
-    beta_xr = (
-        ((x_share > 0) & (r_share > 0) & (z_share < 0)).astype(DATATYPE)
-        - ((x_share < 0) & (r_share < 0) & (z_share > 0)).astype(DATATYPE)
-    )
+    beta_xr = ((x_share > 0) & (r_share > 0) & (z_share < 0)).astype(
+        DATATYPE
+    ) - ((x_share < 0) & (r_share < 0) & (z_share > 0)).astype(DATATYPE)
     return z_share, beta_xr - theta_r_share
 
 
 @jax.jit
 def _wraps_post_2pc_jit(theta_x_share, z0, z1):
     z_sum = z0 + z1
-    theta_z = (
-        ((z0 > 0) & (z1 > 0) & (z_sum < 0)).astype(DATATYPE)
-        - ((z0 < 0) & (z1 < 0) & (z_sum > 0)).astype(DATATYPE)
-    )
+    theta_z = ((z0 > 0) & (z1 > 0) & (z_sum < 0)).astype(DATATYPE) - (
+        (z0 < 0) & (z1 < 0) & (z_sum > 0)
+    ).astype(DATATYPE)
     return theta_x_share + theta_z
 
 
@@ -1796,12 +2060,13 @@ def _truncate_post_jit(x_share, wrap_share, y_arr, corr_factor):
 
 
 @jax.jit
-def _truncate_post_rank0_2pc_jit(x_share, theta_x_share, z0, z1, y_arr, corr_factor):
+def _truncate_post_rank0_2pc_jit(
+    x_share, theta_x_share, z0, z1, y_arr, corr_factor
+):
     z_sum = z0 + z1
-    theta_z = (
-        ((z0 > 0) & (z1 > 0) & (z_sum < 0)).astype(DATATYPE)
-        - ((z0 < 0) & (z1 < 0) & (z_sum > 0)).astype(DATATYPE)
-    )
+    theta_z = ((z0 > 0) & (z1 > 0) & (z_sum < 0)).astype(DATATYPE) - (
+        (z0 < 0) & (z1 < 0) & (z_sum > 0)
+    ).astype(DATATYPE)
     return jax.lax.div(x_share, y_arr) - (theta_x_share + theta_z) * corr_factor
 
 
@@ -1813,7 +2078,9 @@ def _wraps(x):
 
     if x.rank == 0:
         if len(theta_z) == 2:
-            theta_x_share = _wraps_post_2pc_jit(theta_x_share, theta_z[0], theta_z[1])
+            theta_x_share = _wraps_post_2pc_jit(
+                theta_x_share, theta_z[0], theta_z[1]
+            )
         else:
             theta_x_share = theta_x_share + count_wraps(theta_z)
     return Array.from_shares(theta_x_share, precision=0, device=x.device)
@@ -1823,8 +2090,12 @@ def _truncate(x, y):
     if isinstance(y, (int, float, np.number)):
         y_int = int(y)
         y_arr = jnp.int64(y_int)
-        corr = 4 * ((1 << 62) // y_int)  # 2^64 / y, reduced to a signed 64-bit ring element
-        corr_factor = jnp.int64(((corr + (1 << 63)) % (1 << 64)) - (1 << 63))  # y <= 2 overflowed int64
+        corr = 4 * (
+            (1 << 62) // y_int
+        )  # 2^64 / y, reduced to a signed 64-bit ring element
+        corr_factor = jnp.int64(
+            ((corr + (1 << 63)) % (1 << 64)) - (1 << 63)
+        )  # y <= 2 overflowed int64
     else:
         y_arr = jnp.asarray(y, dtype=DATATYPE)
         corr_factor = jnp.int64(4) * (jnp.int64(1 << 62) // y_arr)
@@ -1835,10 +2106,17 @@ def _truncate(x, y):
         theta_z = comm.get().gather(z_share, 0)
         if x.rank == 0:
             x.share = _truncate_post_rank0_2pc_jit(
-                x.share, theta_x_share, theta_z[0], theta_z[1], y_arr, corr_factor
+                x.share,
+                theta_x_share,
+                theta_z[0],
+                theta_z[1],
+                y_arr,
+                corr_factor,
             )
         else:
-            x.share = _truncate_post_jit(x.share, theta_x_share, y_arr, corr_factor)
+            x.share = _truncate_post_jit(
+                x.share, theta_x_share, y_arr, corr_factor
+            )
         return x
 
     wrap_count = _wraps(x)
@@ -1847,11 +2125,15 @@ def _truncate(x, y):
 
 
 @jax.jit
-def _egk_pre_reveal(x_share, r_share, rp_share, b_share, l: int, m: int, is_rank0: bool):
+def _egk_pre_reveal(
+    x_share, r_share, rp_share, b_share, l: int, m: int, is_rank0: bool
+):
     k = 64
     a_p = jnp.where(is_rank0, x_share + (jnp.int64(1) << (l - 1)), x_share)
     rpp = (jnp.int64(1) << m) * r_share + rp_share
-    return (jnp.int64(1) << (k - l - 1)) * (a_p + (jnp.int64(1) << l) * b_share + rpp)
+    return (jnp.int64(1) << (k - l - 1)) * (
+        a_p + (jnp.int64(1) << l) * b_share + rpp
+    )
 
 
 @jax.jit
@@ -1868,22 +2150,29 @@ def _egk_post_reveal(c, r_share, b_share, l: int, m: int, is_rank0: bool):
 
 
 def int_div_mode():
+    """How `Array.div(int)` divides 2-party shares by a public integer (`encoder.int_div`):
+    "secure"  [EGK+20] TruncPr (SIGMA's ARS under `trunc_pr: sigma_ars`) for powers of two,
+              otherwise a multiplication by the public reciprocal followed by TruncPr; never
+              wraps for |x| < 2^61 at one extra round per division.
+    "local"   each party divides its own share (SecureML / CrypTen); no communication, but
+              wrong by ~2^64/d with probability ~|x|/2^64 per element.
+    "auto"    (default) "local" for presets whose fixed-point truncation is itself local or
+              deferred (`encoder.truncation: crypten | fission`: the crypten / crypten_ext /
+              shaft / fission presets, faithful to CrypTen and SHAFT), "secure" otherwise.
     """
-    How `Array.div(int)` divides 2-party shares by a public integer (`encoder.int_div`):
-      "secure"  [EGK+20] TruncPr (SIGMA's ARS under `trunc_pr: sigma_ars`) for powers of two,
-                otherwise a multiplication by the public reciprocal followed by TruncPr; never
-                wraps for |x| < 2^61 at one extra round per division.
-      "local"   each party divides its own share (SecureML / CrypTen); no communication, but
-                wrong by ~2^64/d with probability ~|x|/2^64 per element.
-      "auto"    (default) "local" for presets whose fixed-point truncation is itself local or
-                deferred (`encoder.truncation: crypten | fission`: the crypten / crypten_ext /
-                shaft / fission presets, faithful to CrypTen and SHAFT), "secure" otherwise.
-    """
-    mode = str(getattr(cfg.encoder, "int_div", "auto") or "auto").strip().lower()
+    mode = (
+        str(getattr(cfg.encoder, "int_div", "auto") or "auto").strip().lower()
+    )
     if mode == "auto":
-        return "local" if cfg.encoder.truncation in ("crypten", "fission") else "secure"
+        return (
+            "local"
+            if cfg.encoder.truncation in ("crypten", "fission")
+            else "secure"
+        )
     if mode not in ("secure", "local"):
-        raise ValueError(f"encoder.int_div must be 'auto', 'secure' or 'local', got {mode!r}")
+        raise ValueError(
+            f"encoder.int_div must be 'auto', 'secure' or 'local', got {mode!r}"
+        )
     return mode
 
 
@@ -1915,15 +2204,21 @@ def _secure_int_div(x, y):
 
 
 def _egk_trunc_pr(x, l, m):
-    """
-    Secure 1-round truncation by m bits: [EGK+20] probabilistic TruncPr by default, or SIGMA's
+    """Secure 1-round truncation by m bits: [EGK+20] probabilistic TruncPr by default, or SIGMA's
     faithful arithmetic right shift with input gap when `encoder.trunc_pr == "sigma_ars"`.
     """
     y = _egk_trunc_pr_impl(x, l, m)
     if ringprobe.ENABLED:
-        sig = getattr(cfg.encoder, "trunc_pr", "egk") == "sigma_ars" and comm.get().get_world_size() == 2
+        sig = (
+            getattr(cfg.encoder, "trunc_pr", "egk") == "sigma_ars"
+            and comm.get().get_world_size() == 2
+        )
         ringprobe.record_trunc_outcome(
-            ringprobe.trunc_tag("trunc_sigma" if sig else "trunc_egk"), x.share, y.share, int(m), bits=True,
+            ringprobe.trunc_tag("trunc_sigma" if sig else "trunc_egk"),
+            x.share,
+            y.share,
+            int(m),
+            bits=True,
             l=(ringprobe.SIGMA_ARS_L if sig else int(l)),
         )
     return y
@@ -1946,7 +2241,9 @@ def _egk_trunc_pr_impl(x, l, m):
         enc_c_share, r_sh, b_sh = provider.egk_rng_and_pre(x.share, l, m)
         c = comm.get().all_reduce(enc_c_share, op="sum")
         y_share = _egk_post_reveal(c, r_sh, b_sh, int(l), int(m), is_rank0)
-        return Array.from_shares(y_share, precision=x.precision, device=x.device)
+        return Array.from_shares(
+            y_share, precision=x.precision, device=x.device
+        )
 
     tensor_size = x.size()
     r, r_p, b = provider.egk_trunc_pr_rng(tensor_size, l, m, device=x.device)
@@ -1980,14 +2277,20 @@ def _bior_lut_gather_dot(one_hot_share, z_revealed, luts):
     arange = jnp.arange(size, dtype=DATATYPE)
     indices = (arange[None, :] - shift_amount[:, None]) % size
     gathered = jnp.take_along_axis(one_hot_share, indices, axis=1)
-    return jnp.sum(gathered * luts[0], axis=1), jnp.sum(gathered * luts[1], axis=1)
+    return jnp.sum(gathered * luts[0], axis=1), jnp.sum(
+        gathered * luts[1], axis=1
+    )
 
 
 def _evaluate_lut(x, lut):
     """Evaluates a 1D Wavelet Look-Up Table (Haar) on secret-shared Array x."""
     lut = to_jax(lut, device=replicated_device(x.device), dtype=DATATYPE)
     size = int(lut.shape[0])
-    if comm.fss_active(cfg.encoder.lut_indexing in ("wave", "wave_prob") and size > 0 and (size & (size - 1)) == 0):
+    if comm.fss_active(
+        cfg.encoder.lut_indexing in ("wave", "wave_prob")
+        and size > 0
+        and (size & (size - 1)) == 0
+    ):
         from prix import fss
 
         return fss.wave_haar_lut(x, lut, truncation=0)
@@ -1995,7 +2298,9 @@ def _evaluate_lut(x, lut):
     shape = x.size()
     x_flat = x.flatten()
 
-    r, one_hot_r = provider.generate_one_hot(x_flat.size(), size, device=x.device)
+    r, one_hot_r = provider.generate_one_hot(
+        x_flat.size(), size, device=x.device
+    )
 
     with IgnoreEncodings([x_flat, r]):
         z = x_flat - r
@@ -2003,7 +2308,9 @@ def _evaluate_lut(x, lut):
 
     if z_revealed.ndim > 0 and z_revealed.size > 0:
         res_share = _lut_gather_dot(one_hot_r.share, z_revealed, lut)
-        result = Array.from_shares(res_share, precision=one_hot_r.precision, device=x.device)
+        result = Array.from_shares(
+            res_share, precision=one_hot_r.precision, device=x.device
+        )
     else:
         shift_amount = z_revealed % size
         one_hot_r = one_hot_r.roll(int(shift_amount.item()))
@@ -2037,7 +2344,9 @@ def _evaluate_bior_lut(x, luts, scale, bias):
         c0s, ds = luts[0], luts[1] - luts[0]
     luts_scaled = jnp.stack([c0s, ds])
 
-    r, one_hot_r = provider.generate_one_hot(x_flat.size(), size, device=x.device)
+    r, one_hot_r = provider.generate_one_hot(
+        x_flat.size(), size, device=x.device
+    )
 
     with IgnoreEncodings([x_flat, r]):
         z = x_flat - r
@@ -2045,8 +2354,12 @@ def _evaluate_bior_lut(x, luts, scale, bias):
 
     if z_revealed.ndim > 0 and z_revealed.size > 0:
         s0, s1 = _bior_lut_gather_dot(one_hot_r.share, z_revealed, luts_scaled)
-        lut0 = Array.from_shares(s0, precision=one_hot_r.precision, device=x.device)
-        dlut = Array.from_shares(s1, precision=one_hot_r.precision, device=x.device)
+        lut0 = Array.from_shares(
+            s0, precision=one_hot_r.precision, device=x.device
+        )
+        dlut = Array.from_shares(
+            s1, precision=one_hot_r.precision, device=x.device
+        )
     else:
         shift_amount = z_revealed % size
         one_hot_r = one_hot_r.roll(int(shift_amount.item()))
@@ -2055,7 +2368,7 @@ def _evaluate_bior_lut(x, luts, scale, bias):
 
     with IgnoreEncodings([scale, lut0, dlut]):
         scaling = scale.flatten()
-        lut = dlut * scaling + (2 ** bias) * lut0
+        lut = dlut * scaling + (2**bias) * lut0
         result = lut.egk_trunc_pr(62, bias)
         result = result.reshape(shape)
     return result
@@ -2074,7 +2387,9 @@ def _evaluate_embed(x, embed_share, embed_obj=None):
         embed._plain_encoded = getattr(embed_obj, "_plain_encoded", None)
         embed._wview = getattr(embed_obj, "_wview", None)
         embed._w_src = getattr(embed_obj, "_w_src", 0)
-    r, one_hot_r = provider.generate_one_hot(x_flat.size(), size, device=x.device)
+    r, one_hot_r = provider.generate_one_hot(
+        x_flat.size(), size, device=x.device
+    )
 
     with IgnoreEncodings([x_flat, r]):
         z = x_flat - r
@@ -2093,7 +2408,9 @@ def _evaluate_embed(x, embed_share, embed_obj=None):
 
 def _shuffle(x):
     provider = get_default_provider()
-    permutation, inv_permutation = provider.generate_permutation(x.size(0), device=x.device)
+    permutation, inv_permutation = provider.generate_permutation(
+        x.size(0), device=x.device
+    )
     return x[permutation], inv_permutation
 
 
@@ -2116,7 +2433,9 @@ def _b2a_combine(rA_share, z, is_rank0):
 def _binary_and(x, y):
     """Performs Beaver AND protocol for binary secret-shared Arrays x and y."""
     provider = get_default_provider()
-    a, b, c = provider.generate_binary_triple(x.size(), y.size(), device=x.device)
+    a, b, c = provider.generate_binary_triple(
+        x.size(), y.size(), device=x.device
+    )
     epsilon, delta = Array.reveal_batch([x ^ a, y ^ b])
     c.share = _binary_and_combine(
         c.share, epsilon, delta, a.share, b.share, comm.get().get_rank() == 0
@@ -2127,7 +2446,13 @@ def _binary_and(x, y):
 def _b2a_single_bit(xB):
     """Converts a single-bit binary-shared Array xB into an arithmetic-shared Array."""
     if comm.get().get_world_size() < 2:
-        return Array(xB.share, precision=0, src=0, device=xB.device, ptype=Ptype.arithmetic)
+        return Array(
+            xB.share,
+            precision=0,
+            src=0,
+            device=xB.device,
+            ptype=Ptype.arithmetic,
+        )
 
     provider = get_default_provider()
     rA, rB = provider.B2A_rng(xB.size(), device=xB.device)
@@ -2139,12 +2464,15 @@ def _b2a_single_bit(xB):
     else:
         z = (xB ^ rB).reveal()
     out_share = _b2a_combine(rA.share, z, comm.get().get_rank() == 0)
-    return Array.from_shares(out_share, precision=0, device=xB.device, ptype=Ptype.arithmetic)
+    return Array.from_shares(
+        out_share, precision=0, device=xB.device, ptype=Ptype.arithmetic
+    )
 
 
 # Attach approximation, logic, reduction, power, sampling, and pooling functions to Array
 def _register_approximations():
-    from prix import approximations, circuit
+    from prix import approximations
+    from prix import circuit
 
     for func_name in approximations.__all__:
         if func_name in ("LookupTables", "randn"):
@@ -2154,42 +2482,78 @@ def _register_approximations():
     def _op_eq(self, y):
         if self.ptype == Ptype.binary:
             if not isinstance(y, Array):
-                y = Array(y, src=0, precision=0, device=self.device, ptype=Ptype.binary)
+                y = Array(
+                    y,
+                    src=0,
+                    precision=0,
+                    device=self.device,
+                    ptype=Ptype.binary,
+                )
             return circuit.eq(self, y)
         return approximations.eq(self, y)
 
     def _op_ne(self, y):
         if self.ptype == Ptype.binary:
             if not isinstance(y, Array):
-                y = Array(y, src=0, precision=0, device=self.device, ptype=Ptype.binary)
+                y = Array(
+                    y,
+                    src=0,
+                    precision=0,
+                    device=self.device,
+                    ptype=Ptype.binary,
+                )
             return circuit.ne(self, y)
         return approximations.ne(self, y)
 
     def _op_lt(self, y):
         if self.ptype == Ptype.binary:
             if not isinstance(y, Array):
-                y = Array(y, src=0, precision=0, device=self.device, ptype=Ptype.binary)
+                y = Array(
+                    y,
+                    src=0,
+                    precision=0,
+                    device=self.device,
+                    ptype=Ptype.binary,
+                )
             return circuit.lt(self, y)
         return approximations.lt(self, y)
 
     def _op_le(self, y):
         if self.ptype == Ptype.binary:
             if not isinstance(y, Array):
-                y = Array(y, src=0, precision=0, device=self.device, ptype=Ptype.binary)
+                y = Array(
+                    y,
+                    src=0,
+                    precision=0,
+                    device=self.device,
+                    ptype=Ptype.binary,
+                )
             return circuit.le(self, y)
         return approximations.le(self, y)
 
     def _op_gt(self, y):
         if self.ptype == Ptype.binary:
             if not isinstance(y, Array):
-                y = Array(y, src=0, precision=0, device=self.device, ptype=Ptype.binary)
+                y = Array(
+                    y,
+                    src=0,
+                    precision=0,
+                    device=self.device,
+                    ptype=Ptype.binary,
+                )
             return circuit.gt(self, y)
         return approximations.gt(self, y)
 
     def _op_ge(self, y):
         if self.ptype == Ptype.binary:
             if not isinstance(y, Array):
-                y = Array(y, src=0, precision=0, device=self.device, ptype=Ptype.binary)
+                y = Array(
+                    y,
+                    src=0,
+                    precision=0,
+                    device=self.device,
+                    ptype=Ptype.binary,
+                )
             return circuit.ge(self, y)
         return approximations.ge(self, y)
 

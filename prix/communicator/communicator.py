@@ -12,8 +12,7 @@ import numpy as np
 
 
 class AsyncCommHandle:
-    """
-    Handle for an asynchronous collective communication operation in PriX.
+    """Handle for an asynchronous collective communication operation in PriX.
     Enables overlapping socket communication with local accelerator execution.
     """
 
@@ -24,8 +23,7 @@ class AsyncCommHandle:
         self._result = None
 
     def wait(self):
-        """
-        Blocks until the collective communication completes, then returns the result.
+        """Blocks until the collective communication completes, then returns the result.
         Safe to call multiple times (cached).
         """
         if not self._completed:
@@ -44,9 +42,7 @@ class AsyncCommHandle:
 
 
 class Communicator:
-    """
-    Abstract class defining the functions that a Communicator should implement.
-    """
+    """Abstract class defining the functions that a Communicator should implement."""
 
     BYTES_PER_ELEMENT = 8
     __verbosity = False
@@ -237,8 +233,12 @@ class Communicator:
             self.comm_bytes += nbytes
         else:
             self.eval_comm_bytes += nbytes
-        self.comm_wire_bytes += int(nbytes if wire_bytes is None else wire_bytes)
-        self.comm_bytes_by_dst[dst] = self.comm_bytes_by_dst.get(dst, 0) + nbytes
+        self.comm_wire_bytes += int(
+            nbytes if wire_bytes is None else wire_bytes
+        )
+        self.comm_bytes_by_dst[dst] = (
+            self.comm_bytes_by_dst.get(dst, 0) + nbytes
+        )
         self._sent_since_wait[kind] = True
 
     def _account_wait(self, src):
@@ -281,8 +281,7 @@ class Communicator:
 
 
 def payload_nbytes(obj, _depth=0):
-    """
-    Payload size of a message: arrays count ``nbytes`` at their true dtype, scalars and
+    """Payload size of a message: arrays count ``nbytes`` at their true dtype, scalars and
     strings their wire-encoded size (see prix.communicator.wire), containers the sum of
     their items. Framing headers are not included.
     """
@@ -312,7 +311,10 @@ def payload_nbytes(obj, _depth=0):
     if isinstance(obj, (list, tuple)):
         return sum(payload_nbytes(o, _depth + 1) for o in obj)
     if isinstance(obj, dict):
-        return sum(payload_nbytes(k, _depth + 1) + payload_nbytes(v, _depth + 1) for k, v in obj.items())
+        return sum(
+            payload_nbytes(k, _depth + 1) + payload_nbytes(v, _depth + 1)
+            for k, v in obj.items()
+        )
     try:
         import pickle
 

@@ -5,8 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""
-Single Transformer blocks of 2024-2025 open models, written once for both plaintext JAX arrays
+"""Single Transformer blocks of 2024-2025 open models, written once for both plaintext JAX arrays
 (the accuracy reference) and secret-shared `prix.Array`s.
 
 Each block follows the corresponding Hugging Face implementation; the dimensions are those of
@@ -72,9 +71,14 @@ _MASK_VALUE = -1024.0  # exp(-1024) = 0, and |x| stays far inside the 48-bit FSS
 
 def _causal(scores):
     """Public causal mask on (b, h, t, t) scores: masked logits get a public additive -1024
-    (-128 under CrypTen's `limit` exp, see `prix.nn.module.causal_mask_value`)."""
+    (-128 under CrypTen's `limit` exp, see `prix.nn.module.causal_mask_value`).
+    """
     t = scores.shape[-1]
-    mask = jnp.where(jnp.tril(jnp.ones((t, t), dtype=bool)), 0.0, nn.module.causal_mask_value()).astype(jnp.float32)
+    mask = jnp.where(
+        jnp.tril(jnp.ones((t, t), dtype=bool)),
+        0.0,
+        nn.module.causal_mask_value(),
+    ).astype(jnp.float32)
     return scores + mask
 
 
@@ -93,21 +97,29 @@ def _repeat_kv(x, n_rep):
         return x
     b, t, kv, d = x.shape
     if _private(x):
-        return x[:, :, :, None, :].expand(b, t, kv, n_rep, d).reshape(b, t, kv * n_rep, d)
+        return (
+            x[:, :, :, None, :]
+            .expand(b, t, kv, n_rep, d)
+            .reshape(b, t, kv * n_rep, d)
+        )
     return jnp.repeat(x, n_rep, axis=2)
 
 
 def _rope_tables(head_dim, max_len, theta):
-    inv = 1.0 / (theta ** (np.arange(0, head_dim, 2, dtype=np.float64) / head_dim))
+    inv = 1.0 / (
+        theta ** (np.arange(0, head_dim, 2, dtype=np.float64) / head_dim)
+    )
     ang = np.outer(np.arange(max_len, dtype=np.float64), inv)
-    return jnp.asarray(np.cos(ang), jnp.float32), jnp.asarray(np.sin(ang), jnp.float32)
+    return jnp.asarray(np.cos(ang), jnp.float32), jnp.asarray(
+        np.sin(ang), jnp.float32
+    )
 
 
 def _rope(x, cos, sin):
     """RoPE in the Hugging Face half-split layout on (b, t, h, d); public tables (t_max, d/2)."""
     b, t, h, d = x.shape
     c, s = cos[:t, None, :], sin[:t, None, :]
-    x1, x2 = x[..., : d // 2], x[..., d // 2:]
+    x1, x2 = x[..., : d // 2], x[..., d // 2 :]
     if _private(x):
         return prix.cat([x1 * c - x2 * s, x2 * c + x1 * s], dim=-1)
     return jnp.concatenate([x1 * c - x2 * s, x2 * c + x1 * s], axis=-1)
@@ -123,11 +135,15 @@ class DecoderConfig:
     head_dim: int
     ffn_dim: int
     n_layers: int
-    act: str = "silu"            # gate activation: silu (SwiGLU), gelu or gelu_tanh (GeGLU)
-    qk_norm: bool = False        # Qwen3 / Gemma 3
-    sandwich_norm: bool = False  # Gemma 2/3: RMSNorm after attention and after the MLP too
-    softcap: float = 0.0         # Gemma 2: attention logit softcapping
-    query_scale: float = 0.0     # 0 -> head_dim ** -0.5
+    act: str = (
+        "silu"  # gate activation: silu (SwiGLU), gelu or gelu_tanh (GeGLU)
+    )
+    qk_norm: bool = False  # Qwen3 / Gemma 3
+    sandwich_norm: bool = (
+        False  # Gemma 2/3: RMSNorm after attention and after the MLP too
+    )
+    softcap: float = 0.0  # Gemma 2: attention logit softcapping
+    query_scale: float = 0.0  # 0 -> head_dim ** -0.5
     rope_theta: float = 10000.0
     norm_eps: float = 1e-6
     max_len: int = 4096
@@ -159,7 +175,7 @@ class DecoderAttention(nn.Module):
         k, v = _repeat_kv(k, self.n_rep), _repeat_kv(v, self.n_rep)
         q, k, v = _swap(q, 1, 2), _swap(k, 1, 2), _swap(v, 1, 2)  # (b, h, t, d)
         scores = q @ _swap(k, 2, 3)
-        scores = scores * (c.query_scale or c.head_dim ** -0.5)
+        scores = scores * (c.query_scale or c.head_dim**-0.5)
         if c.softcap:
             scores = _act(scores * (1.0 / c.softcap), "tanh") * c.softcap
         p = _causal_softmax(scores)
@@ -216,15 +232,55 @@ class DecoderStack(nn.Module):
 
 
 # Dimensions from the released Hugging Face configs.
-GEMMA3_270M = DecoderConfig("Gemma 3 270M", dim=640, n_heads=4, n_kv_heads=1, head_dim=256, ffn_dim=2048,
-                            n_layers=18, act="gelu_tanh", qk_norm=True, sandwich_norm=True,
-                            query_scale=256 ** -0.5, rope_theta=1e6)
-GEMMA2_2B = DecoderConfig("Gemma 2 2B", dim=2304, n_heads=8, n_kv_heads=4, head_dim=256, ffn_dim=9216,
-                          n_layers=26, act="gelu_tanh", sandwich_norm=True, softcap=50.0, query_scale=256 ** -0.5)
-QWEN3_06B = DecoderConfig("Qwen3 0.6B", dim=1024, n_heads=16, n_kv_heads=8, head_dim=128, ffn_dim=3072,
-                          n_layers=28, qk_norm=True, rope_theta=1e6)
-SMOLLM2_135M = DecoderConfig("SmolLM2 135M", dim=576, n_heads=9, n_kv_heads=3, head_dim=64, ffn_dim=1536,
-                             n_layers=30, rope_theta=1e5, norm_eps=1e-5)
+GEMMA3_270M = DecoderConfig(
+    "Gemma 3 270M",
+    dim=640,
+    n_heads=4,
+    n_kv_heads=1,
+    head_dim=256,
+    ffn_dim=2048,
+    n_layers=18,
+    act="gelu_tanh",
+    qk_norm=True,
+    sandwich_norm=True,
+    query_scale=256**-0.5,
+    rope_theta=1e6,
+)
+GEMMA2_2B = DecoderConfig(
+    "Gemma 2 2B",
+    dim=2304,
+    n_heads=8,
+    n_kv_heads=4,
+    head_dim=256,
+    ffn_dim=9216,
+    n_layers=26,
+    act="gelu_tanh",
+    sandwich_norm=True,
+    softcap=50.0,
+    query_scale=256**-0.5,
+)
+QWEN3_06B = DecoderConfig(
+    "Qwen3 0.6B",
+    dim=1024,
+    n_heads=16,
+    n_kv_heads=8,
+    head_dim=128,
+    ffn_dim=3072,
+    n_layers=28,
+    qk_norm=True,
+    rope_theta=1e6,
+)
+SMOLLM2_135M = DecoderConfig(
+    "SmolLM2 135M",
+    dim=576,
+    n_heads=9,
+    n_kv_heads=3,
+    head_dim=64,
+    ffn_dim=1536,
+    n_layers=30,
+    rope_theta=1e5,
+    norm_eps=1e-5,
+)
 
 
 # ----------------------------------------------------------------------------- encoder block
@@ -248,9 +304,19 @@ class ViTBlock(nn.Module):
 class ViTClassifier(nn.Module):
     """Full 12-layer ViT-B/16 image classifier (12 ViTBlocks + final LayerNorm + classifier head)."""
 
-    def __init__(self, dim=768, n_heads=12, ffn_dim=3072, n_layers=12, num_labels=1000, eps=1e-12):
+    def __init__(
+        self,
+        dim=768,
+        n_heads=12,
+        ffn_dim=3072,
+        n_layers=12,
+        num_labels=1000,
+        eps=1e-12,
+    ):
         super().__init__()
-        self.layers = nn.ModuleList([ViTBlock(dim, n_heads, ffn_dim, eps=eps) for _ in range(n_layers)])
+        self.layers = nn.ModuleList(
+            [ViTBlock(dim, n_heads, ffn_dim, eps=eps) for _ in range(n_layers)]
+        )
         self.layernorm = nn.LayerNorm(dim, eps=eps)
         self.classifier = nn.Linear(dim, num_labels)
 
@@ -270,9 +336,39 @@ class ViTClassifier(nn.Module):
 
 # name -> (factory(n_layers), d_model, default sequence length, layers in the full model, label)
 MODERN_BLOCKS = {
-    "gemma3_270m": (lambda n=1: DecoderStack(GEMMA3_270M, n), 640, 128, 18, "Gemma 3 270M"),
-    "gemma2_2b": (lambda n=1: DecoderStack(GEMMA2_2B, n), 2304, 128, 26, "Gemma 2 2B"),
-    "qwen3_06b": (lambda n=1: DecoderStack(QWEN3_06B, n), 1024, 128, 28, "Qwen3 0.6B"),
-    "smollm2_135m": (lambda n=1: DecoderStack(SMOLLM2_135M, n), 576, 128, 30, "SmolLM2 135M"),
-    "vit_b16": (lambda n=1: nn.Sequential(*[ViTBlock() for _ in range(n)]), 768, 197, 12, "ViT-B/16 (SigLIP-B/16 tower)"),
+    "gemma3_270m": (
+        lambda n=1: DecoderStack(GEMMA3_270M, n),
+        640,
+        128,
+        18,
+        "Gemma 3 270M",
+    ),
+    "gemma2_2b": (
+        lambda n=1: DecoderStack(GEMMA2_2B, n),
+        2304,
+        128,
+        26,
+        "Gemma 2 2B",
+    ),
+    "qwen3_06b": (
+        lambda n=1: DecoderStack(QWEN3_06B, n),
+        1024,
+        128,
+        28,
+        "Qwen3 0.6B",
+    ),
+    "smollm2_135m": (
+        lambda n=1: DecoderStack(SMOLLM2_135M, n),
+        576,
+        128,
+        30,
+        "SmolLM2 135M",
+    ),
+    "vit_b16": (
+        lambda n=1: nn.Sequential(*[ViTBlock() for _ in range(n)]),
+        768,
+        197,
+        12,
+        "ViT-B/16 (SigLIP-B/16 tower)",
+    ),
 }
