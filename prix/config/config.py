@@ -66,19 +66,19 @@ class PrixConfig:
     _PRESET_FILES = {
         "default": "default.yaml",  # Wave bior(5,3) FSS LUTs + SIGMA TR indexing + EGK product truncation
         "hybrid_he": "hybrid_he.yaml",  # Hybrid HE-MPC linear evaluation via BFV homomorphic encryption
-        "curl": "curl.yaml",
+        "curl": "curl.yaml",  # Curl's published settings
+        "curl_ext": "curl_ext.yaml",  # widened tables, for real checkpoints
         "wave": "wave.yaml",
         "wave_ext": "wave_ext.yaml",  # wave + PriX range-extended LayerNorm (attribution)
-        "sigma": "sigma.yaml",
-        "fss": "sigma.yaml",
-        "sigma_paper": "sigma_paper.yaml",  # SIGMA's published settings (f=12, 50-bit comparisons)
+        "sigma": "sigma.yaml",  # SIGMA's published settings (f=12, 50-bit comparisons)
+        "sigma_ext": "sigma_ext.yaml",  # f=16, 64-bit comparisons
+        "fss": "sigma_ext.yaml",
         "poly": "poly.yaml",
         "puma": "puma.yaml",  # PUMA approximations in 2PC + dealer
         "nimbus": "poly.yaml",
         "shaft": "shaft.yaml",
-        "crypten": "approximations.yaml",
-        "approximations": "approximations.yaml",
-        "crypten_paper": "crypten.yaml",  # CrypTen defaults incl. CrypTen's softmax
+        "crypten": "crypten.yaml",  # CrypTen defaults incl. CrypTen's softmax
+        "crypten_ext": "approximations.yaml",  # PriX's softmax
         "fission": "fission.yaml",
     }
 

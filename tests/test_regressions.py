@@ -247,7 +247,7 @@ class TestRegressions(unittest.TestCase):
         self.assertEqual(prix.cfg.encoder.truncation, before)
 
     def test_multihead_attention_matches_plaintext(self):
-        for mode in ("wave", "sigma", "shaft", "fission"):
+        for mode in ("wave", "sigma_ext", "shaft", "fission"):
             got, plain = prix.run(_mha_vs_plaintext, world_size=2, mode=mode, timeout=180)
             self.assertEqual(got.shape, plain.shape)
             np.testing.assert_allclose(got, plain, atol=2e-2, err_msg=mode)
@@ -283,7 +283,7 @@ class TestRegressions(unittest.TestCase):
 
     def test_split_nexp_and_dynamic_lut_override(self):
         split_out, ref, g_wide, g_haar, s_blo = prix.run(
-            _split_nexp_and_dynamic_lut, world_size=2, mode="curl", timeout=180
+            _split_nexp_and_dynamic_lut, world_size=2, mode="curl_ext", timeout=180
         )
         np.testing.assert_allclose(split_out, ref, atol=0.07)
         np.testing.assert_allclose(g_wide, np.array([0.0, 5.0], dtype=np.float32), atol=0.15)
@@ -323,7 +323,7 @@ class TestRegressions(unittest.TestCase):
 
     def test_dense_accuracy_and_range_invariants_all_modes(self):
         from scipy.special import erf
-        for mode, atol in (("curl", 0.08), ("wave", 0.08), ("sigma", 0.08), ("poly", 0.03), ("shaft", 0.07), ("crypten", 0.08), ("fission", 1e-3)):
+        for mode, atol in (("curl_ext", 0.08), ("wave", 0.08), ("sigma_ext", 0.08), ("poly", 0.03), ("shaft", 0.07), ("crypten", 0.08), ("fission", 1e-3)):
             res = prix.run(_dense_mode_sweep, world_size=2, mode=mode, timeout=180)
             g = res["grid"].astype(np.float64)
             logits = res["logits"].astype(np.float64)
@@ -337,10 +337,10 @@ class TestRegressions(unittest.TestCase):
             sm_ref = ex / np.sum(ex, axis=-1, keepdims=True)
             ln_ref = (ln_in - ln_in.mean(-1, keepdims=True)) / np.sqrt(ln_in.var(-1, keepdims=True) + 1e-5)
 
-            gelu_atol = 0.25 if mode in ("curl", "sigma") else atol
-            silu_atol = 0.50 if mode in ("curl", "sigma") else atol
-            gelu_med_tol = 0.05 if mode in ("curl", "sigma") else 0.03
-            silu_med_tol = 0.05 if mode in ("curl", "sigma") else 0.03
+            gelu_atol = 0.25 if mode in ("curl_ext", "sigma_ext") else atol
+            silu_atol = 0.50 if mode in ("curl_ext", "sigma_ext") else atol
+            gelu_med_tol = 0.05 if mode in ("curl_ext", "sigma_ext") else 0.03
+            silu_med_tol = 0.05 if mode in ("curl_ext", "sigma_ext") else 0.03
             self.assertLess(float(np.median(np.abs(res["gelu"] - gelu_ref))), gelu_med_tol, f"{mode}:gelu_med")
             self.assertLess(float(np.median(np.abs(res["silu"] - silu_ref))), silu_med_tol, f"{mode}:silu_med")
             np.testing.assert_allclose(res["gelu"], gelu_ref, atol=gelu_atol, err_msg=f"{mode}:gelu")
@@ -348,7 +348,7 @@ class TestRegressions(unittest.TestCase):
             np.testing.assert_allclose(res["sigmoid"], sig_ref, atol=atol, err_msg=f"{mode}:sigmoid")
             # sigma: SIGMA-faithful left-sampled 0th-order tables: the error is
             # up to slope x bin width (~0.10 for tanh, ~0.11 for erf near 0), not a bin-mean error.
-            zeroth_atol = 0.12 if mode == "sigma" else atol
+            zeroth_atol = 0.12 if mode == "sigma_ext" else atol
             np.testing.assert_allclose(res["tanh"], tanh_ref, atol=zeroth_atol, err_msg=f"{mode}:tanh")
             np.testing.assert_allclose(res["erf"], erf_ref, atol=zeroth_atol, err_msg=f"{mode}:erf")
             np.testing.assert_allclose(res["softmax"], sm_ref, atol=atol, err_msg=f"{mode}:softmax")
@@ -389,7 +389,7 @@ class TestRegressions(unittest.TestCase):
             self._sigma_fss_protocol(prov)
 
     def _sigma_fss_protocol(self, prov):
-        res = _run_preset(_sigma_fss_checks, "sigma", {"mpc.provider": prov}, timeout=180)
+        res = _run_preset(_sigma_fss_checks, "sigma_ext", {"mpc.provider": prov}, timeout=180)
         x_np = res["x_np"]
         relu_rounds, relu_bytes, relu_out = res["relu"]
         self.assertEqual(relu_rounds, 2)
@@ -722,7 +722,7 @@ class TestDefaultPreset(unittest.TestCase):
     def test_sigma_key_size_matches_paper(self):
         # SIGMA (PoPETs 2024) Table 2 reports a 1.43 KB GeLU key at lambda = 128.
         # Key accounting runs under the simulated dealer (a real dealer sends the same keys).
-        key_per_elem = _run_preset(_sigma_key_size_check, "sigma", {"mpc.provider": "TFP"}, timeout=180)
+        key_per_elem = _run_preset(_sigma_key_size_check, "sigma_ext", {"mpc.provider": "TFP"}, timeout=180)
         self.assertAlmostEqual(key_per_elem / 1430.0, 1.0, delta=0.05)
 
 
@@ -800,7 +800,7 @@ class TestPrecisionAndModels(unittest.TestCase):
     def test_precision0_times_fraction_and_sigma_exp_range(self):
         # A precision-0 (bit) array times a public fraction used to round the fraction
         # (0.99998 -> 1), which made SIGMA's split exp return exp(0) = 1 for x < -16.
-        for mode in ("sigma", "default"):
+        for mode in ("sigma_ext", "default"):
             res = _run_preset(_fraction_and_exp_range_checks, mode, {})
             np.testing.assert_allclose(res["bit_times_frac"], [0.25, 0.0, 0.0], atol=1e-4, err_msg=mode)
             np.testing.assert_allclose(res["bit_plus_frac"], [1.75, 0.75, 0.75], atol=1e-4, err_msg=mode)
@@ -855,7 +855,7 @@ class TestSigmaARS(unittest.TestCase):
 
     def test_sigma_products_are_exact_floor(self):
         for prov in ("TFP", "TTP"):
-            a_i, b_i, got = _run_preset(_sigma_ars_values, "sigma", {"mpc.provider": prov})
+            a_i, b_i, got = _run_preset(_sigma_ars_values, "sigma_ext", {"mpc.provider": prov})
             exact = np.floor((a_i * b_i) / 2.0**16) / 2.0**16  # floor(a*b*2^16) at f = 16
             np.testing.assert_array_equal(got, exact, err_msg=prov)
 
@@ -948,7 +948,7 @@ def _ranges_party():
 @slow
 class TestRangeFixes(unittest.TestCase):
     def test_long_softmax_large_xent_small_inv_sqrt(self):
-        for mode in ("default", "crypten", "sigma", "wave", "curl"):
+        for mode in ("default", "crypten", "sigma_ext", "wave", "curl_ext"):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
                 r = prix.run(_ranges_party, world_size=2, timeout=600)
@@ -956,7 +956,7 @@ class TestRangeFixes(unittest.TestCase):
             self.assertLess(r["xent128"], 0.05, f"{mode}: cross-entropy over 128 classes")
             self.assertLess(r["inv_sqrt_small"], 0.05, f"{mode}: Adam's inv_sqrt(1e-4)")
             # sigma: point-sampled (left-edge) 0th-order tables, SIGMA-faithful
-            recip_tol = {"curl": 0.20, "sigma": 0.08}.get(mode, 0.05)
+            recip_tol = {"curl_ext": 0.20, "sigma_ext": 0.08}.get(mode, 0.05)
             self.assertLess(r["recip_small"], recip_tol, f"{mode}: MoE gate reciprocal(0.1)")
 
 
@@ -1087,7 +1087,7 @@ class TestRangeExtendedLayerNormOneHot(unittest.TestCase):
     def test_bior_scaled_inv_sqrt_with_one_hot_luts(self):
         """Range-extended inv_sqrt in non-FSS modes passed a (K, 2, size) table stack to the one-hot
         LUT, which takes one table (TypeError in the real-weight attribution runs)."""
-        for mode in ("crypten", "curl"):
+        for mode in ("crypten", "curl_ext"):
             self.assertLess(prix.run(_ext_ln_party, world_size=2, mode=mode, timeout=300), 2e-3, mode)
 
 
@@ -1119,7 +1119,7 @@ class TestOptimizations(unittest.TestCase):
     def test_aes128_fss_prg_default_and_sigma(self):
         from scipy.special import erf
 
-        for mode in ("default", "sigma"):
+        for mode in ("default", "sigma_ext"):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
                 g, sm, ln, x_np = prix.run(_aes128_fss_party, world_size=2, timeout=300)

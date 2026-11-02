@@ -48,8 +48,8 @@ from benchmark_fss_modes import EXTRA_OVERRIDES, TransformerBlock  # noqa: E402
 VARIANTS = {
     "default": ("default", {}),
     "wave": ("wave", {}),
-    "sigma_ext": ("sigma", EXTRA_OVERRIDES["sigma_ext"]),
-    "curl": ("curl", {}),
+    "sigma_ext": ("sigma_ext", EXTRA_OVERRIDES["sigma_ext"]),
+    "curl": ("curl_ext", {}),
     "shaft": ("shaft", {}),
     "poly": ("poly", {}),
     "crypten": ("crypten", {}),

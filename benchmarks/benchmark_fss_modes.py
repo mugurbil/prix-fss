@@ -13,9 +13,9 @@ Compares, on identical inputs:
   wave_det      mode="wave"  lut_indexing="wave"       2-rd bior2.2 (pywt) LUT, (J+j)-level Grotto DPF + j-level DCF
   wave_sigma_tr mode="wave"  lut_indexing="sigma"      3-rd bior2.2 (pywt) LUT, SIGMA 1-rd TR (j-level DCF) + J-level DPF
   wave_prob     mode="wave"  lut_indexing="wave_prob"  2-rd bior2.2 (pywt) LUT, local prob. split + J-level DPF
-  sigma         mode="sigma"                               SIGMA (PoPETs'24) 0th-order Haar LUT protocols
-  sigma_ext     mode="sigma" + range-extended inv_sqrt     same, with the default preset's LayerNorm domain (range vs. protocol)
-  curl          mode="curl"                                Curl 4-rd bior2.2 (pywt) LUTs (pre-expanded one-hot + EGK trunc)
+  sigma         mode="sigma_ext"                           SIGMA (PoPETs'24) 0th-order Haar LUT protocols
+  sigma_ext     mode="sigma_ext" + range-extended inv_sqrt     same, with the default preset's LayerNorm domain (range vs. protocol)
+  curl          mode="curl_ext"                           Curl 4-rd bior2.2 (pywt) LUTs (pre-expanded one-hot + EGK trunc)
   shaft         mode="shaft"                               SHAFT Fourier activations + ODE softmax
 
 For every benchmark we report (medians over --repeats timed runs after one untimed warm-up, with
@@ -88,12 +88,12 @@ VARIANTS = {
     "wave_det": ("wave", "wave", "egk", 'Wave (2-rd Grotto DPF+DCF, lut_indexing="wave")'),
     "wave_sigma_tr": ("wave", "sigma", "egk", 'Wave + SIGMA TR (3-rd, lut_indexing="sigma")'),
     "wave_prob": ("wave", "wave_prob", "egk", 'Wave-Prob (2-rd, lut_indexing="wave_prob")'),
-    "sigma": ("sigma", "sigma", "egk", 'SIGMA (mode="sigma")'),
-    "curl": ("curl", None, None, 'Curl (mode="curl")'),
+    "sigma": ("sigma_ext", "sigma", "egk", 'SIGMA (mode="sigma_ext")'),
+    "curl": ("curl_ext", None, None, 'Curl (mode="curl_ext")'),
     "shaft": ("shaft", None, None, 'SHAFT (mode="shaft")'),
     # Range-extended LayerNorm variant of SIGMA (same 0th-order Haar protocols, only the 1/sqrt(x) domain differs),
     # so the block-MAE gap between `sigma` and `default` can be attributed to range vs. protocol.
-    "sigma_ext": ("sigma", None, None, 'SIGMA + range-extended inv_sqrt (mode="sigma", haar_scaled LayerNorm)'),
+    "sigma_ext": ("sigma_ext", None, None, 'SIGMA + range-extended inv_sqrt (mode="sigma_ext", haar_scaled LayerNorm)'),
     # Ablation: the pre-0.3 default with LUT-only GeLU/SiLU (one table over [-2^m, 2^m), no tail handling).
     # One round cheaper per activation but wrong outside the table range (real ViT checkpoints; benchmarks/real_weights.py).
     "default_lutonly": ("default", None, None, 'PriX default with LUT-only GeLU/SiLU (no tails; pre-0.3 preset)'),

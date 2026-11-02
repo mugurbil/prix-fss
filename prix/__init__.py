@@ -205,12 +205,12 @@ def set_mode(mode, device=None, overrides=None):
     """
     Switch PriX's MPC approximation backend in one line:
       - 'default': first-order Chebyshev-node spline FSS LUTs with SIGMA's 1-round Truncate-Reduce indexing + EGK product truncation (fastest secure preset)
-      - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot) + EGK truncation
+      - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot) + EGK truncation, published table sizes; 'curl_ext' widens them for real checkpoints
       - 'wave': Wave (PoPETs 2025) 2-round FSS Wavelet Look-Up Tables (PyWavelets bior2.2 + deterministic DPF/DCF truncation + Beaver 8-tuple)
-      - 'sigma' / 'fss': SIGMA Function Secret Sharing (DPF/DCF comparisons, bit-packed B2A, static-weight correlations, 0th-order Haar FSS LUTs)
+      - 'sigma': SIGMA Function Secret Sharing (DPF/DCF comparisons, bit-packed B2A, static-weight correlations, 0th-order Haar FSS LUTs), published f=12 and 50-bit comparisons; 'sigma_ext' / 'fss' use f=16 and 64 bits
       - 'poly': PUMA / Nimbus piecewise low-degree polynomials (no LUTs)
       - 'shaft': SHAFT 1-round Fourier activations + constant-round ODE Softmax
-      - 'crypten': Classic CrypTen polynomial / Newton-Raphson / limit approximations
+      - 'crypten': Classic CrypTen polynomial / Newton-Raphson / limit approximations and softmax; 'crypten_ext' uses PriX's softmax
       - 'fission': Fission hybrid plaintext evaluator
 
     Inside a running session the correlated-randomness source chosen at `prix.init` (provider,

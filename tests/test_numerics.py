@@ -69,9 +69,9 @@ class TestPresetConfigs(unittest.TestCase):
                 self.assertIn(key, enc, f"{f}: encoder.{key} must be set explicitly")
 
     def test_faithful_preset_values(self):
-        _, cfg = _load("curl")
+        _, cfg = _load("curl_ext")
         self.assertEqual(cfg.encoder.wavelet_method, "pywt")  # #3
-        _, cfg = _load("sigma")
+        _, cfg = _load("sigma_ext")
         self.assertEqual(cfg.encoder.haar_sampling, "left")  # #4
         self.assertEqual(cfg.functions.inv_sqrt.method, "float_lut")  # SIGMA's 13-bit float rsqrt
         _, cfg = _load("wave")
@@ -83,10 +83,18 @@ class TestPresetConfigs(unittest.TestCase):
         self.assertEqual(cfg.encoder.truncation, "egk")  # #7
         _, cfg = _load("crypten")
         self.assertFalse(cfg.functions.reciprocal.all_pos)  # #18
-        _, cfg = _load("crypten_paper")
+        _, cfg = _load("crypten")
         self.assertEqual(cfg.functions.softmax.method, "crypten")
-        _, cfg = _load("sigma_paper")
+        _, cfg = _load("sigma")
         self.assertEqual((cfg.encoder.precision_bits, cfg.mpc.fss_bits), (12, 50))
+        _, cfg = _load("sigma_ext")
+        self.assertEqual((cfg.encoder.precision_bits, cfg.mpc.fss_bits), (16, 64))
+        _, cfg = _load("curl")
+        self.assertEqual((cfg.functions.inv_sqrt.lut_max_bits, cfg.functions.softmax.method), (1, "crypten"))
+        _, cfg = _load("curl_ext")
+        self.assertEqual((cfg.functions.inv_sqrt.lut_max_bits, cfg.functions.softmax.method), (4, "approximation"))
+        _, cfg = _load("crypten_ext")
+        self.assertEqual(cfg.functions.softmax.method, "approximation")
         _, cfg = _load("puma")
         self.assertEqual((cfg.functions.gelu.method, cfg.functions.exp.method, cfg.functions.inv_sqrt.method),
                          ("puma", "puma", "spu"))
@@ -99,8 +107,8 @@ class TestPresetConfigs(unittest.TestCase):
         from prix.config.config import PrixConfig
 
         required = {"default_haar", "default_haar_mean", "default_norange", "default_lutonly", "default_clip",
-                    "sigma_ext", "sigma_ext_bior", "sigma_ext_fss48", "wave_ext", "sigma_paper", "puma",
-                    "crypten_paper"}
+                    "sigma_ext", "sigma_ext_bior", "sigma_ext_fss48", "wave_ext", "sigma_published", "puma",
+                    "crypten_published"}
         self.assertTrue(required <= set(ABLATION_VARIANTS))
         for name, (mode, ov, desc) in ABLATION_VARIANTS.items():
             self.assertIn(mode, PrixConfig._PRESET_FILES, name)
@@ -269,7 +277,7 @@ def _party_sigma():
 def _party_curl_scaled():
     import prix
 
-    prix.set_mode("curl", overrides={
+    prix.set_mode("curl_ext", overrides={
         "functions.inv_sqrt.method": "bior_scaled", "functions.inv_sqrt.lut_max_bits": 16,
         "functions.inv_sqrt.bior_size_bits": 12, "functions.inv_sqrt.range_scales": [20, 12, 6, 0]})
     v = np.asarray([2.0 ** -14, 2.0 ** -9, 0.3, 7.0, 900.0, 3e4], np.float32)
@@ -349,7 +357,7 @@ class TestMPCNumerics(unittest.TestCase):
         self.assertTrue(r["perm_ok"] and r["perm_distinct"])  # #2
 
     def test_sigma_preset_fixes(self):
-        r = _run(_party_sigma, "sigma")
+        r = _run(_party_sigma, "sigma_ext")
         v = np.asarray([2.0 ** -12, 0.01, 0.37, 1.0, 5.5, 17.0, 300.0, 7e4, 2.0 ** 30])
         rel = r["float_lut"] / v ** -0.5 - 1
         self.assertLess(np.abs(rel[:-1]).max(), 0.01, rel)  # 7-bit mantissa: <= 2^-8 relative
@@ -364,7 +372,7 @@ class TestMPCNumerics(unittest.TestCase):
 
     def test_one_hot_bior_scaled_no_overflow(self):
         """#17 (one-hot part): range-extended first-order windows under Curl's one-hot LUTs."""
-        got = _run(_party_curl_scaled, "curl")
+        got = _run(_party_curl_scaled, "curl_ext")
         v = np.asarray([2.0 ** -14, 2.0 ** -9, 0.3, 7.0, 900.0, 3e4])
         rel = got / v ** -0.5 - 1
         self.assertLess(np.abs(rel).max(), 0.02, rel)
@@ -399,7 +407,7 @@ class TestMPCNumerics(unittest.TestCase):
         tol = {"gelu": 0.06, "softmax": 0.06, "layernorm": 0.06}
         # Faithful paper configurations with documented limits: CrypTen's 8-term Taylor erf diverges
         # beyond |x| ~ 2.5 (checked on |x| <= 2), Curl's own 32-entry exp table on [-64, 64) is coarse.
-        known = {"crypten_paper.gelu": (0.06, np.abs(_X_ACT) <= 2.0), "curl_paper.softmax": (0.15, None)}
+        known = {"crypten_published.gelu": (0.06, np.abs(_X_ACT) <= 2.0), "curl_published.softmax": (0.15, None)}
         bad = []
         for mode, names in groups.items():
             res = _run(functools.partial(_party_variants, names), mode)

@@ -20,7 +20,7 @@ Groups:
     sampled), no range extension, no tail gating, clipping instead of gating;
   * SIGMA attribution: SIGMA + range-extended LayerNorm, + first-order tables, + 48-bit comparisons
     and EGK truncation, and the pre-2027 bounded [0, 16) LayerNorm table;
-  * paper-configuration presets: sigma_paper, puma, crypten_paper, wave_ext, curl_paper.
+  * paper-configuration presets: sigma_published, puma, crypten_published, wave_ext, curl_published.
 
 `python benchmarks/variants_ablation.py` prints the table.
 """
@@ -65,20 +65,6 @@ _SIGMA_EXT_BIOR = dict(_SIGMA_EXT, **{
     # exp stays SIGMA's "split" nExp (exact on its quantised grid)
 })
 
-# Curl's own configs/default.yaml table sizes (github.com/jimouris/curl), on top of the `curl` preset
-# (whose sizes were widened for real checkpoints), and CrypTen's softmax (reciprocal LUT on [0, 64)
-# applied directly to the sum, no widening). Curl's LayerNorm table covers only [0, 2).
-_CURL_PAPER = {
-    "functions.exp.lut_max_bits": 6,
-    "functions.exp.bior_size_bits": 5,
-    "functions.exp.haar_size_bits": 5,
-    "functions.reciprocal.bior_size_bits": 7,
-    "functions.inv_sqrt.lut_max_bits": 1,
-    "functions.inv_sqrt.bior_size_bits": 10,
-    "functions.gelu.lut_max_bits": 2,
-    "functions.softmax.method": "crypten",
-}
-
 ABLATION_VARIANTS = {
     # ---------------- default ablations ----------------
     "default_haar": (
@@ -106,30 +92,30 @@ ABLATION_VARIANTS = {
     ),
     # ---------------- SIGMA attribution ----------------
     "sigma_ext": (
-        "sigma", dict(_SIGMA_EXT),
+        "sigma_ext", dict(_SIGMA_EXT),
         "SIGMA + the default preset's four-window range-extended LayerNorm ([20, 12, 6, 0], 2^12-entry "
         "point-sampled 0th-order window tables)",
     ),
     "sigma_ext_bior": (
-        "sigma", dict(_SIGMA_EXT_BIOR),
+        "sigma_ext", dict(_SIGMA_EXT_BIOR),
         "sigma_ext with first-order Chebyshev-node tables of the same sizes (GeLU, SiLU, reciprocal, "
         "sigmoid, inv_sqrt windows); exp stays SIGMA's split nExp",
     ),
     "sigma_ext_fss48": (
-        "sigma", dict(_SIGMA_EXT, **{"mpc.fss_bits": 48, "encoder.trunc_pr": "egk"}),
+        "sigma_ext", dict(_SIGMA_EXT, **{"mpc.fss_bits": 48, "encoder.trunc_pr": "egk"}),
         "sigma_ext with 48-bit comparisons and EGK TruncPr (the two remaining non-table differences "
         "to default)",
     ),
     "sigma_bounded_ln": (
-        "sigma", {"functions.inv_sqrt.method": "tailored_haar", "functions.inv_sqrt.saturate": False,
+        "sigma_ext", {"functions.inv_sqrt.method": "tailored_haar", "functions.inv_sqrt.saturate": False,
                   "functions.inv_sqrt.tailored_0_lut_max_bits": 0, "functions.inv_sqrt.tailored_0_haar_size_bits": 10,
                   "functions.inv_sqrt.tailored_1_lut_max_bits": 4, "functions.inv_sqrt.tailored_1_haar_size_bits": 10},
         "PriX's pre-2027 `sigma` LayerNorm: two 2^10 tables over [0, 1) and [0, 16), no saturation "
         "(NOT SIGMA's rsqrt, which is a 13-bit float table; kept to reproduce old numbers)",
     ),
     # ---------------- paper-configuration presets ----------------
-    "sigma_paper": (
-        "sigma_paper", {},
+    "sigma_published": (
+        "sigma", {},
         "SIGMA's published settings: f = 12, 50-bit comparisons, point-sampled tables, SIGMA GeLU/SiLU/"
         "nExp, 13-bit float rsqrt (ring stays Z_2^64)",
     ),
@@ -138,16 +124,16 @@ ABLATION_VARIANTS = {
         "PUMA approximations in 2PC + dealer: exp with -14 clip, 4-segment GeLU (deg 3 / deg 6), SPU-style "
         "rsqrt / reciprocal with MSB normalisation, f = 18",
     ),
-    "crypten_paper": (
-        "crypten_paper", {},
+    "crypten_published": (
+        "crypten", {},
         "CrypTen defaults: limit exp, NR reciprocal (all_pos False), NR rsqrt, Taylor erf, CrypTen softmax",
     ),
     "wave_ext": (
         "wave_ext", {},
         "Wave (PyWT bior tables, 2-round LUTs, local final shift) + the four-window range-extended LayerNorm",
     ),
-    "curl_paper": (
-        "curl", dict(_CURL_PAPER),
+    "curl_published": (
+        "curl", {},
         "Curl with its own published table sizes (LayerNorm table on [0, 2)) and CrypTen's softmax",
     ),
 }

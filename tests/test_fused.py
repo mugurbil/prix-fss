@@ -80,7 +80,7 @@ class TestFusedKernelsInterop(unittest.TestCase):
         self._check(None)
 
     def test_sigma_mode(self):
-        self._check("sigma")
+        self._check("sigma_ext")
 
     def test_crypten_mode(self):
         # CrypTen's 8-term Taylor GeLU diverges for |x| > ~3 (as in CrypTen); stay inside its range.

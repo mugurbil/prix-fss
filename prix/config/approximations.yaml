@@ -1,3 +1,4 @@
+# Preset crypten_ext: CrypTen's approximations with PriX's softmax. Preset crypten has CrypTen's defaults.
 communicator:
   verbose: False
 debug:

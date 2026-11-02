@@ -1,10 +1,17 @@
+# Preset sigma: SIGMA (Gupta et al., PoPETs 2024) with its published settings as far as PriX can
+# express them: f = 12, 50-bit comparisons, point-sampled (left) DPF tables, SIGMA's GeLU (ReLU - delta on
+# |x| < 4, 2^8 entries) / SiLU (|x| < 8, 2^10 entries), split nExp (two 2^8 tables), 13-bit float rsqrt,
+# Pi^TR indexing and Pi^ARS truncation. NOT matched: (1) the ring is Z_2^64, not Z_2^50 (no ring-size knob),
+# so TR/ARS keys and opened values are 64-bit; (2) the float conversion for rsqrt uses PriX's comparison-based
+# MSB normalisation, not SIGMA's protocol (same table, different cost); (3) softmax's reciprocal uses PriX's
+# range-widened table (SIGMA also sizes it from the sequence length).
 communicator:
   verbose: False
 debug:
   debug_mode: False
   validation_mode: False
 encoder:
-  precision_bits: 16
+  precision_bits: 12      # SIGMA's GPT-2 / BERT setting (f = 12)
   truncation: "egk"      # fixed-point rescaling (>> f) after every product: egk | crypten | fission
   lut_indexing: "sigma"    # LUT input -> bin index (>> j) before lookup: egk | crypten | fission | wave | wave_prob | sigma
   trunc_pr: "sigma_ars"   # SIGMA's faithful ARS with input gap (FSS DCF); egk = [EGK+20] TruncPr
@@ -107,14 +114,9 @@ functions:
     method: "approximation"
   layernorm:
     method: "approximation"
-mpc:
-  active_security: False
-  provider: "TTP"          # TTP: a separate, non-colluding dealer process (secure default) | TFP: the SIMULATED dealer (parties derive the dealer randomness from shared seeds: NO privacy; cost benchmarks only, needs simulated_dealer: True) | TFP_INSECURE_SIMULATION (= TFP + simulated_dealer)
-  simulated_dealer: False  # explicit opt-in to the insecure simulated dealer (provider TFP); also PRIX_SIMULATED_DEALER=1; recorded by prix.security_profile()
-  fss_prg: "auto"          # PRG for DPF/DCF trees (128-bit seeds): auto (aes128-ni on CPU with AES-NI, else chacha<fss_prg_rounds>) | aes128-ni (fixed-key AES MMO) | chacha | chacha8 | chacha12 | chacha20 | splitmix64 (NOT a PRG; needs allow_insecure_prng)
-  fss_prg_rounds: 12       # ChaCha rounds when fss_prg resolves to chacha (8 | 12 | 20)
+mpc:   # PRG / provider settings are inherited from default.yaml
   protocol: "fss"
-  fss_bits: 64   # deliberate: full 64-bit FSS comparisons (exact for every share value). SIGMA itself uses n = 50 (preset sigma_paper); sigma_ext_fss48 uses 48
+  fss_bits: 50   # SIGMA's bitwidth n = 50 (GPT-2 / BERT), applied to FSS comparisons only: PriX's ring stays Z_2^64
 nn:
   dpsmpc:
     protocol: "layer_estimation"

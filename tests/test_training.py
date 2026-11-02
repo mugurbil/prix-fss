@@ -88,7 +88,7 @@ class TestTrainingConverges(unittest.TestCase):
     def test_every_mode_trains(self):
         """The same SGD run in every preset: gradients use each mode's own approximations."""
         bad = []
-        for mode in ("wave", "sigma", "curl", "poly", "shaft", "fission"):
+        for mode in ("wave", "sigma_ext", "curl_ext", "poly", "shaft", "fission"):
             losses = _run(functools.partial(_train_party, "sgd", 10), mode=mode)
             if not losses[-1] < 0.8 * losses[0]:
                 bad.append(f"{mode}: {losses[0]:.3f} -> {losses[-1]:.3f}")

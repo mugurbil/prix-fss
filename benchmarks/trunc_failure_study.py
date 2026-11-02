@@ -77,8 +77,8 @@ from prix.config import cfg  # noqa: E402
 MODELS = ("qwen3_06b", "smollm2_135m", "vit_b16", "gemma3_270m", "gemma2_2b")
 N_LAYERS = {"qwen3_06b": 28, "smollm2_135m": 30, "vit_b16": 12, "gemma3_270m": 18, "gemma2_2b": 26}
 LOCAL_PRESETS = ("crypten", "shaft", "poly")  # truncation: crypten (local share division)
-EGK_PRESETS = ("default", "curl", "sigma")  # truncation: egk (curl) / trunc_pr: sigma_ars (sigma)
-DEFAULT_PRESETS = ("crypten", "shaft", "poly", "curl", "default", "sigma")
+EGK_PRESETS = ("default", "curl_ext", "sigma_ext")  # truncation: egk (curl_ext) / trunc_pr: sigma_ars (sigma_ext)
+DEFAULT_PRESETS = ("crypten", "shaft", "poly", "curl_ext", "default", "sigma_ext")
 F_BITS = 16
 
 # ----------------------------------------------------------------------------- statistics helpers

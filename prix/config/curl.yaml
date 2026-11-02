@@ -1,3 +1,6 @@
+# Preset curl: Curl (jimouris/curl) with its published table sizes as far as PriX can express them: exp on 2^6,
+# reciprocal 2^7 entries, inv_sqrt only on [0, 2), GeLU only on |x| < 4, and CrypTen's softmax. These domains are
+# narrow and not checked at run time: real-checkpoint LayerNorm inputs fall outside them, so use curl_ext there.
 communicator:
   verbose: False
 debug:
@@ -20,7 +23,7 @@ functions:
     iterations: 8
     haar_size_bits: 5
     bior_size_bits: 5
-    lut_max_bits: 4
+    lut_max_bits: 6
     all_neg: True
     neg_lut_size: 256 # 2^8
   log:
@@ -38,7 +41,7 @@ functions:
     all_pos: True
     initial: null
     haar_size_bits: 8
-    bior_size_bits: 8
+    bior_size_bits: 7
     lut_max_bits: 6
   sqrt:
     method: "bior"
@@ -51,7 +54,7 @@ functions:
     method: "bior"
     haar_size_bits: 16
     bior_size_bits: 10
-    lut_max_bits: 4
+    lut_max_bits: 1
     tailored_0_lut_max_bits: 0
     tailored_0_haar_size_bits: 12
     tailored_1_lut_max_bits: 8
@@ -85,7 +88,7 @@ functions:
     method: "bior-lut-only"
     haar_size_bits: 4
     bior_size_bits: 4
-    lut_max_bits: 3
+    lut_max_bits: 2
     fs_period: 8
     fs_terms: 8
   silu:
@@ -96,7 +99,7 @@ functions:
     fs_period: 16
     fs_terms: 12
   softmax:
-    method: "approximation"
+    method: "crypten"
     ode_clip: True
     ode_iter_num: 16
     ode_ub: 12

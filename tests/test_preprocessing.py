@@ -152,7 +152,7 @@ class TestPreprocessingReplay(unittest.TestCase):
             np.testing.assert_allclose(r["out"][k], r["rec"][k], atol=2 * _TOL[k] + 1e-4, err_msg=f"{tag}/{k} vs record")
 
     def test_modes(self):
-        for mode in ("default", "sigma", "crypten", "wave"):
+        for mode in ("default", "sigma_ext", "crypten", "wave"):
             self._check(_run(mode), mode)
 
     def test_fused_kernels(self):

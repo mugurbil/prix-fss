@@ -54,9 +54,9 @@ import prix  # noqa: E402
 
 MODES = {  # key: (preset, overrides)
     "default": ("default", {}),
-    "sigma": ("sigma", {}),
+    "sigma": ("sigma_ext", {}),
     "wave": ("wave", {"encoder.lut_indexing": "wave", "encoder.truncation": "egk"}),
-    "curl": ("curl", {}),
+    "curl": ("curl_ext", {}),
     "shaft": ("shaft", {}),
     "crypten": ("crypten", {}),
 }

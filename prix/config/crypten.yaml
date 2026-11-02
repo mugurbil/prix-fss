@@ -1,4 +1,4 @@
-# Preset crypten_paper: CrypTen's default approximations (crypten/configs/default.yaml): limit exp (8 iters),
+# Preset crypten: CrypTen's default approximations (crypten/configs/default.yaml): limit exp (8 iters),
 # iterative log, NR reciprocal (10 iters, all_pos False), NR inv_sqrt (3 iters), reciprocal-based sigmoid,
 # Taylor erf (8 terms), log-reduction max, local truncation, f = 16, and CrypTen's softmax (no range
 # reduction of the denominator). GeLU uses x (1 + erf(x / sqrt 2)) / 2 with that erf.

@@ -101,7 +101,7 @@ class TestWeightOwner(unittest.TestCase):
             np.testing.assert_allclose(r["pipe"], r["pipe_ref"], atol=self.TOL, err_msg=f"{tag} src={src} pipeline")
 
     def test_simulated_dealer(self):
-        for mode in ("default", "sigma", "crypten"):
+        for mode in ("default", "sigma_ext", "crypten"):
             self._check_online(mode, SIM, f"{mode}/TFP")
 
     def test_ttp(self):
@@ -111,7 +111,7 @@ class TestWeightOwner(unittest.TestCase):
     def test_offline_dealer(self):
         import prix.dealer as D
 
-        for mode in ("default", "sigma"):
+        for mode in ("default", "sigma_ext"):
             for src in (0, 1):
                 with prix.cfg.temp_override({}):
                     prix.cfg.load_config(mode)
@@ -281,7 +281,7 @@ class TestIntDiv(unittest.TestCase):
         self.assertTrue({"trunc_egk", "trunc_sigma"} & set(r["sites"]), tag)
 
     def test_modes(self):
-        for mode, knob, expect, secure in (("default", None, "secure", True), ("sigma", None, "secure", True),
+        for mode, knob, expect, secure in (("default", None, "secure", True), ("sigma_ext", None, "secure", True),
                                            ("crypten", None, "local", False), ("default", "local", "local", False),
                                            ("crypten", "secure", "secure", True)):
             r = _run(_int_div_party, knob, mode=mode, overrides=SIM)
