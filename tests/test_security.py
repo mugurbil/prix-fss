@@ -342,11 +342,17 @@ def _noop():
     return 1
 
 
+def _three_party_uncaught_override():
+    x = prix.array(np.array([1.0, 2.0], dtype=np.float32), src=0)
+    with prix.cfg.temp_override({"mpc.protocol": "fss"}):
+        return x.relu().reconstruct()
+
+
 def _three_party_mid_session_overrides():
     """Curl has no FSS. Selecting FSS mid-session must raise at the operation that would use it."""
     x = prix.array(np.array([-1.0, 0.5, 1.5], dtype=np.float32), src=0)
     ops = {
-        "mpc.protocol": ("fss", lambda: x.relu()),
+        "mpc.protocol": ("fss", lambda: x * x),
         "encoder.lut_indexing": ("sigma", lambda: x.gelu()),
         "encoder.trunc_pr": ("sigma_ars", lambda: x.egk_trunc_pr(62, 4)),
     }
@@ -418,6 +424,10 @@ class TestFSSWorldSize(unittest.TestCase):
         # The session still works once the override is gone.
         np.testing.assert_allclose(relu, [0.0, 0.5, 1.5], atol=1e-2)
         np.testing.assert_allclose(gelu, [-0.1587, 0.3457, 1.3998], atol=5e-2)
+
+    def test_uncaught_override_reaches_the_caller_with_its_message(self):
+        with self.assertRaisesRegex(ValueError, "2-party only"):
+            prix.run(_three_party_uncaught_override, world_size=3, mode="crypten", timeout=120)
 
     def test_set_mode_raises_inside_a_session(self):
         message, protocol = prix.run(_three_party_set_mode, world_size=3, mode="crypten", timeout=120)

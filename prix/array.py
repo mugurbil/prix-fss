@@ -1611,6 +1611,8 @@ def _w_src_kw(w):
 # Protocol helper functions
 def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
     """Performs Beaver protocol for additively secret-shared Arrays x and y."""
+    if getattr(cfg.mpc, "protocol", "beaver") == "fss":
+        comm.check_fss_parties()  # the static-weight correlations below belong to the 2-party FSS modes
     provider = get_default_provider()
     is_rank0 = comm.get().get_rank() == 0
     if (
