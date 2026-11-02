@@ -126,20 +126,20 @@ Each mode's approximations are only accurate on a limited input range, and **inp
 The table shows the measured error of each function as shipped (default config of each mode, 2 parties, 10 repeats, compared with exact float64 results). Each cell is *median absolute error / typical worst error within one run*; ⚠ marks runs where some output was off by more than 1.
 
 <!-- generated:accuracy_ranges:begin -->
-| Function (inputs) | `default` | `wave` | `sigma` | `curl` | `shaft` | `poly` | `crypten` | `fission` |
+| Function (inputs) | `default` | `wave` | `sigma_ext` | `curl_ext` | `shaft` | `poly` | `crypten_ext` | `fission` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| exp, [-8, 0] | 1e-4 / 0.0139 | 1e-4 / 0.0139 | 1e-5 / 3e-5 | 3e-4 / 0.128 | 4e-4 / 2e-3 | 2e-3 / 0.0109 | 4e-4 / 2e-3 | 4e-6 / 8e-6 |
-| exp, [-4, 2] | 3e-3 / 7.39 | 3e-3 / 7.39 | 2e-5 / 7.39 | 9e-3 / 7.39 | 1e-3 / 0.09 | 3e-3 / 0.0115 | 1e-3 / 0.0649 | 5e-6 / 5e-5 |
-| log, [0.1, 50] | 2e-5 / 2.7 | 2e-5 / 2.7 | 3e-3 / 0.215 | 1e-5 / 2.7 | 0.02 / 0.0343 | 0.0201 / 0.0341 | 0.0201 / 0.0335 | 4e-6 / 6e-5 |
-| 1/x, [0.1, 50] | 2e-5 / 1.6e4 | 2e-5 / 1.6e4 | 2e-5 / 1.09 | 7e-6 / 1.6e4 | 9e-5 / 7e-4 | 9e-5 / 7e-4 | 9e-5 / 7e-4 | 3e-6 / 6e-4 |
-| 1/sqrt{x}, [0.05, 50] | 2e-5 / 2e-4 | 2e-5 / 2e-4 | 0.124 / 2.89 | 0.125 / 193.21 | 2e-5 / 0.24 | 2e-5 / 0.24 | 2e-5 / 0.24 | 4e-6 / 1e-4 |
-| Sigmoid, [-8, 8] | 3e-5 / 5e-4 | 3e-5 / 5e-4 | 4e-4 / 0.0312 | 5e-5 / 4e-3 | 0.0187 / 0.5 | 1e-3 / 9e-3 | 2e-4 / 2e-3 | 4e-6 / 8e-6 |
-| Tanh, [-6, 6] | 2e-5 / 1e-3 | 2e-5 / 1e-3 | 3e-4 / 0.0623 | 2e-5 / 1e-2 | 0.0351 / 0.093 | 1e-3 / 0.0176 | 1e-4 / 7e-3 | 3e-6 / 9e-6 |
-| Erf, [-4, 4] | 3e-5 / 1e-3 | 3e-5 / 1e-3 | 3e-4 / 0.0703 | 5e-5 / 0.0112 | 0.0273 / 0.0712 | 2e-3 / 0.015 | 0.243 / 5.3e5 | 3e-6 / 8e-6 |
-| GeLU, [-6, 6] | 3e-5 / 4e-3 | 1e-4 / 0.0158 | 6e-5 / 4e-3 | 3e-4 / 0.183 | 4e-4 / 4e-3 | 4e-4 / 4e-3 | 0.919 / 1.6e6 | 3e-6 / 1e-5 |
-| SiLU, [-8, 8] | 2e-4 / 9e-3 | 9e-4 / 0.0377 | 3e-4 / 6e-3 | 3e-3 / 0.392 | 6e-4 / 5e-3 | 5e-3 / 0.0148 | 5e-4 / 2e-3 | 4e-6 / 8e-6 |
-| Softmax (L=32) | 4e-5 / 3e-3 | 4e-5 / 3e-3 | 3e-5 / 2e-3 | 1e-4 / 0.017 | 3e-4 / 0.0522 | 6e-4 / 6e-3 | 1e-4 / 4e-3 | 4e-6 / 8e-6 |
-| LayerNorm (d=64) | 2e-5 / 2e-4 | 2e-5 / 2e-4 | 3e-4 / 3e-3 | 1e-5 / 9e-5 | 1e-5 / 2e-4 | 1e-5 / 2e-4 | 1e-5 / 2e-4 | 4e-6 / 1e-5 |
+| exp, [-8, 0] | 2e-5 / 9e-4 | 1e-4 / 0.0139 | 1e-5 / 3e-5 | 4e-4 / 0.128 | 4e-4 / 2e-3 | 2e-3 / 0.0109 | 4e-4 / 2e-3 | 4e-6 / 8e-6 |
+| exp, [-4, 2] | 2e-4 / 7.39 | 3e-3 / 7.39 | 2e-5 / 7.39 | 9e-3 / 7.39 | 1e-3 / 0.0702 | 3e-3 / 0.0115 | 1e-3 / 0.0699 | 5e-6 / 5e-5 |
+| log, [0.1, 50] | 8e-6 / 0.373 | 2e-5 / 2.7 | 5e-3 / 8.79 | 2e-5 / 2.7 | 0.0203 / 0.0336 | 0.02 / 0.0341 | 0.02 / 0.0342 | 4e-6 / 6e-5 |
+| 1/x, [0.1, 50] | 5e-6 / 0.54 | 2e-5 / 1.6e4 | 4e-5 / 6 | 8e-6 / 1.6e4 | 9e-5 / 7e-4 | 8e-5 / 7e-4 | 9e-5 / 7e-4 | 3e-6 / 6e-4 |
+| 1/sqrt{x}, [0.05, 50] | 5e-6 / 1e-4 | 0.124 / 2.94 | 3e-4 / 9e-3 | 0.126 / 193.21 | 2e-5 / 0.235 | 2e-5 / 0.239 | 2e-5 / 0.239 | 4e-6 / 1e-4 |
+| Sigmoid, [-8, 8] | 5e-6 / 2e-5 | 3e-5 / 5e-4 | 5e-4 / 0.0467 | 5e-5 / 4e-3 | 0.0187 / 0.5 | 1e-3 / 9e-3 | 2e-4 / 2e-3 | 4e-6 / 8e-6 |
+| Tanh, [-6, 6] | 5e-6 / 3e-5 | 2e-5 / 1e-3 | 1e-4 / 0.0997 | 2e-5 / 1e-2 | 0.0351 / 0.093 | 1e-3 / 0.0176 | 1e-4 / 5e-3 | 3e-6 / 9e-6 |
+| Erf, [-4, 4] | 5e-5 / 1e-3 | 3e-5 / 1e-3 | 7e-5 / 0.105 | 5e-5 / 0.0112 | 0.0273 / 0.0712 | 2e-3 / 0.015 | 0.243 / 5.3e5 | 3e-6 / 8e-6 |
+| GeLU, [-6, 6] | 2e-5 / 8e-4 | 1e-4 / 0.0158 | 3e-5 / 4e-3 | 3e-4 / 0.157 | 3e-4 / 4e-3 | 4e-4 / 4e-3 | 0.919 / 1.5e6 | 3e-6 / 1e-5 |
+| SiLU, [-8, 8] | 2e-4 / 8e-3 | 9e-4 / 0.0377 | 8e-6 / 6e-3 | 3e-3 / 0.471 | 6e-4 / 5e-3 | 5e-3 / 0.0148 | 6e-4 / 2e-3 | 4e-6 / 8e-6 |
+| Softmax (L=32) | 8e-6 / 3e-4 | 4e-5 / 3e-3 | 1e-5 / 0.0144 | 1e-4 / 0.0181 | 3e-4 / 0.0523 | 6e-4 / 6e-3 | 1e-4 / 4e-3 | 4e-6 / 8e-6 |
+| LayerNorm (d=64) | 8e-6 / 2e-4 | 2e-5 / 2e-4 | 9e-4 / 0.0116 | 9e-6 / 1e-4 | 1e-5 / 2e-4 | 1e-5 / 2e-4 | 9e-6 / 2e-4 | 4e-6 / 1e-5 |
 
 Each cell is median absolute error / worst-case absolute error over the test grid (10 runs); worst-case values above 1 indicate an input-range violation, not approximation error.
 <!-- generated:accuracy_ranges:end -->
