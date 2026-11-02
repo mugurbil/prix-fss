@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Research prototype: not suitable for protecting real secrets.** Security is semi-honest, with a non-colluding dealer. Defaults: a real dealer process (`mpc.provider: "TTP"`, started by `prix.run`), cryptographic PRGs (`mpc.prng` / `mpc.fss_prg` = `"auto"`: AES-128 with AES-NI on CPU, otherwise ChaCha12) and 128-bit seeds from OS entropy. The insecure *simulated* dealer (`TFP`) runs only after an explicit opt-in, and `prix.security_profile()` reports it.
 
-- **Threat model.** Semi-honest, dishonest-majority 2PC (and $N$-party additive sharing for the CrypTen-style modes) in the preprocessing model. The dealer (TTP or offline dealer) and Fission evaluators are semi-honest third parties that must not collude with any party. `cfg.mpc.active_security` is a Beaver-consistency check, not malicious security.
+- **Threat model.** Semi-honest, dishonest-majority 2PC (and $N$-party additive sharing for the modes that do not use FSS; FSS protocols are 2-party only) in the preprocessing model. The dealer (TTP or offline dealer) and Fission evaluators are semi-honest third parties that must not collude with any party. `cfg.mpc.active_security` is a Beaver-consistency check, not malicious security.
 
 ## Correlated randomness (the dealer)
 
