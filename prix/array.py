@@ -1874,8 +1874,8 @@ def int_div_mode():
       "local"   each party divides its own share (SecureML / CrypTen); no communication, but
                 wrong by ~2^64/d with probability ~|x|/2^64 per element.
       "auto"    (default) "local" for presets whose fixed-point truncation is itself local or
-                deferred (`encoder.truncation: crypten | fission`: the crypten / shaft /
-                approximations presets, faithful to CrypTen and SHAFT), "secure" otherwise.
+                deferred (`encoder.truncation: crypten | fission`: the crypten / crypten_ext /
+                shaft / fission presets, faithful to CrypTen and SHAFT), "secure" otherwise.
     """
     mode = str(getattr(cfg.encoder, "int_div", "auto") or "auto").strip().lower()
     if mode == "auto":

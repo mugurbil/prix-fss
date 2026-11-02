@@ -135,7 +135,7 @@ class Module:
     def update_parameters(self, learning_rate, grad_threshold=None):
         """
         Plain SGD step `p -= learning_rate * p.grad` on every encrypted parameter with a gradient
-        (CrypTen's API; see `prix.optim` for momentum, weight decay and Adam).
+        (see `prix.optim` for momentum, weight decay and Adam).
         """
         assert self.encrypted, "update_parameters expects an encrypted model (call .encrypt())"
         with prix.no_grad():
@@ -265,7 +265,7 @@ class Module:
                             sh = getattr(param, "sharding", None)
                             if isinstance(sh, jax.sharding.NamedSharding) or len(param.devices()) > 1:
                                 param_dev = sh
-                        enc_param = prix.cryptensor(param, src=src, device=param_dev)
+                        enc_param = prix.array(param, src=src, device=param_dev)
                         enc_param._is_parameter = True
                         enc_param._w_src = int(src)  # public: who holds the plaintext weight
                         prix.provider.register_weight(enc_param)
@@ -286,7 +286,7 @@ class Module:
                             sh = getattr(buffer, "sharding", None)
                             if isinstance(sh, jax.sharding.NamedSharding) or len(buffer.devices()) > 1:
                                 buf_dev = sh
-                        self.set_buffer(name, prix.cryptensor(buffer, src=src, device=buf_dev))
+                        self.set_buffer(name, prix.array(buffer, src=src, device=buf_dev))
                 else:
                     if isinstance(buffer, prix.Array):
                         self.set_buffer(name, buffer.get_plain_text())

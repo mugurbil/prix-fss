@@ -11,7 +11,7 @@ PriX has three ways to provide the randomness:
 
 | | What it is | Use it for |
 |---|---|---|
-| `mpc.provider: TTP` (default) | A dealer process answering requests **during** the online phase (CrypTen's design). `prix.run` starts it automatically as rank `world_size` | A non-colluding dealer when an offline phase is not possible |
+| `mpc.provider: TTP` (default) | A dealer process answering requests **during** the online phase. `prix.run` starts it automatically as rank `world_size` | A non-colluding dealer when an offline phase is not possible |
 | **`prix.dealer`** (`mpc.dealer: true` or `"files"`) | An offline dealer: bundles are generated and shipped before the online phase | Deployments, and measuring real offline costs |
 | `mpc.provider: TFP` + opt-in | Simulated dealer: the parties expand the same seeds, so each knows every share. Needs `mpc.simulated_dealer: true`, provider `"TFP_INSECURE_SIMULATION"` or `PRIX_SIMULATED_DEALER=1`, and logs a loud warning | Cost benchmarks only (same online rounds, bytes and computation as a real dealer). **Not secure** |
 

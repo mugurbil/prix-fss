@@ -40,7 +40,7 @@ ffn = nn.ParallelFFN(embed_dim=768, ffn_dim=3072, activation="gelu", mesh=mesh).
 moe = nn.ShardedMoE(dim=768, n_experts=8, top_k=2, ffn_dim=768, mesh=mesh).encrypt()
 
 # 3. Encrypt input on the mesh and run forward pass
-x = shard_array(prix.cryptensor(x_np), replicated(mesh))
+x = shard_array(prix.array(x_np), replicated(mesh))
 y = x + attn(x)
 y = y + ffn(y)
 ```

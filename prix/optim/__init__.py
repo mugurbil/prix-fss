@@ -18,7 +18,7 @@ Optimizers for secret-shared parameters (`prix.optim.SGD`, `prix.optim.Adam`).
 Parameters are updated in place, so optimizer state stays attached to them. Fixed-point note:
 squared gradients of ~1e-3 fall below the 16-bit resolution (~1.5e-5), so Adam's second moment
 can underflow; Adam therefore defaults to eps = 1e-2 and divides by sqrt(v_hat + eps^2) (one
-inv_sqrt). SGD with momentum is the robust choice, as in CrypTen (which ships only SGD).
+inv_sqrt). SGD with momentum is the robust choice.
 """
 
 import prix

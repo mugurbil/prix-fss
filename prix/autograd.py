@@ -6,7 +6,7 @@
 # LICENSE file in the root directory of this source tree.
 
 """
-Reverse-mode automatic differentiation on secret-shared `prix.Array`s (CrypTen-style).
+Reverse-mode automatic differentiation on secret-shared `prix.Array`s.
 
     x = prix.array(data, src=0)
     w = prix.array(weights, src=1, requires_grad=True)

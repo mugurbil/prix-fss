@@ -24,7 +24,7 @@ PriX lets a model owner and a data owner run modern Transformers such as Gemma 3
 <!-- generated:default_claim:begin -->
 - **Strong default.** On BERT-base the default preset needs 8% fewer rounds, 4% less online traffic, 55% smaller keys and 2.1× less CPU time than SIGMA with the same range-extended LayerNorm, at comparable accuracy (block MAE 0.00021 vs. 0.0007), and it stays accurate on real checkpoints where SIGMA's published configuration does not ([details](docs/benchmarks.md#2-fss-and-wavelet-modes-default-wave-sigma-curl-shaft)).
 <!-- generated:default_claim:end -->
-- **Familiar.** A CrypTen-style API (`prix.array`, `prix.nn`, `@prix.mpc.run_multiprocess`), so existing CrypTen code ports with minimal changes ([migration guide](docs/quickstart.md)).
+- **Familiar.** `prix.nn` follows `torch.nn`, and existing models convert directly. Migration guides cover [PyTorch](docs/migrate_pytorch.md), [JAX](docs/migrate_jax.md) and [CrypTen](docs/migrate_crypten.md).
 
 ```python
 import prix
@@ -84,7 +84,7 @@ def run():
     return model(x).reconstruct().shape
 ```
 
-**Private training, as in CrypTen**
+**Private training**
 ```python
 model = nn.Sequential(nn.Linear(784, 128), nn.ReLU(), nn.Linear(128, 10)).encrypt(src=0)
 model.train()
@@ -95,7 +95,7 @@ opt.step()
 ```
 **Private mixture of experts (Kimi K2 / Moonlight / DeepSeek-V3)**: `prix.nn.MLAttention` and `prix.nn.MoE` with secret top-k routing (no expert choice is revealed); `examples/llms/models/moe.py` loads real Moonlight layers.
 
-PyTorch models convert with `prix.nn.from_pytorch(net)` and JAX models (Flax, Equinox, Haiku) with `prix.nn.from_jax(apply_fn, params, x)`; `prix.preprocessing` separates the offline and online phases ([quickstart](docs/quickstart.md)).
+PyTorch models convert with `prix.nn.from_pytorch(net)` and JAX models (Flax, Equinox, Haiku) with `prix.nn.from_jax(apply_fn, params, x)`; see the [PyTorch](docs/migrate_pytorch.md) and [JAX](docs/migrate_jax.md) guides. `prix.preprocessing` separates the offline and online phases ([quickstart](docs/quickstart.md#8-offline--online-timing-prixpreprocessing)).
 
 Every approximation, truncation and bit-width is tunable through `prix.cfg`; see [Modes & configuration](docs/modes_and_configuration.md).
 
@@ -104,7 +104,8 @@ Every approximation, truncation and bit-width is tunable through `prix.cfg`; see
 | | |
 |---|---|
 | [Paper (PDF)](paper/prix.pdf) · [LaTeX](paper/prix.tex) | *PriX: Private Accelerated Transformers via Secure Multi-Party Computation in JAX* |
-| [Quickstart & CrypTen migration](docs/quickstart.md) | Side-by-side cheat sheet, arithmetic vs. binary sharing, `TFP` vs. `TTP`. |
+| [Quickstart](docs/quickstart.md) | First private computation, secret sharing, choosing a mode, dealers, `prix.nn`, training. |
+| Migrating from [PyTorch](docs/migrate_pytorch.md) · [JAX](docs/migrate_jax.md) · [CrypTen](docs/migrate_crypten.md) | Converting models, API equivalents, and what changes under MPC. |
 | [Modes & configuration](docs/modes_and_configuration.md) | Every preset, every `prix.cfg` knob, valid input ranges per function. |
 | [Benchmarks](docs/benchmarks.md) | CPU/GPU speedups, FSS protocol study with key sizes (pre-audit numbers, being regenerated). Reproduce with `benchmarks/run_studies.sh`; every number traces to a results file ([provenance](docs/provenance.md)). |
 | [Transports & multi-host](docs/transports.md) | Peer-to-peer TCP with session authentication and optional rank-bound mTLS, shared memory, LAN/WAN emulation, communication counters, core pinning. |

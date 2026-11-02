@@ -107,7 +107,7 @@ class LLMs:
             else:
                 shape = (self.tensor_size[0], self.tensor_size[1], llm.embed_dim)
                 x = jax.random.uniform(key, shape=shape, dtype=jnp.float32)
-            x_enc = prix.cryptensor(x, device=self.device)
+            x_enc = prix.array(x, device=self.device)
 
             llm.eval()
 

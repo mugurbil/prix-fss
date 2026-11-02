@@ -6,7 +6,7 @@
 # LICENSE file in the root directory of this source tree.
 
 """
-Saving and loading, mirroring CrypTen's `save` / `load_from_party`, without pickle.
+Saving and loading without pickle.
 
     prix.save(weights, "w.npz", src=0)            # party 0 saves plaintext (arrays, dicts, lists)
     w = prix.load("w.npz", src=0)                 # party 0 loads; every party gets secret shares

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-PriX (`prix-jax` on PyPI) runs Transformers under secure multi-party computation (MPC) in JAX/XLA, with one CrypTen-style API over many published protocols (`mode=`). It is a research prototype with a companion paper, so **security claims and reported numbers matter as much as the code**.
+PriX (`prix-jax` on PyPI) runs Transformers under secure multi-party computation (MPC) in JAX/XLA, with one API over many published protocols (`mode=`). It is a research prototype with a companion paper, so **security claims and reported numbers matter as much as the code**.
 
 Read before changing the matching area: `docs/security.md` (threat model, dealers, PRGs), `docs/modes_and_configuration.md` (presets, config keys, valid input ranges), `docs/provenance.md` (benchmark rules).
 

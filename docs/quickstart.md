@@ -1,8 +1,11 @@
-# PriX Quickstart & CrypTen Migration Guide
+# PriX Quickstart
 
-**PriX** is designed so that anyone familiar with CrypTen, PyTorch, or JAX can start running private multi-party computations in minutes.
+PriX runs machine-learning models under secure multi-party computation (MPC): a model owner and a data owner compute together without either seeing the other's weights or inputs. This guide takes you from installation to private training.
 
----
+Already have code? See the migration guides for [PyTorch](migrate_pytorch.md), [JAX](migrate_jax.md) and [CrypTen](migrate_crypten.md).
+
+> [!WARNING]
+> PriX is a research prototype, secure against semi-honest parties only, with a non-colluding dealer. Don't use it for real secrets. See [Security](security.md).
 
 ## 1. Installation
 
@@ -15,81 +18,84 @@ For CUDA 12 GPU acceleration on Linux / Google Colab:
 pip install -U "jax[cuda12]" prix-jax
 ```
 
----
+## 2. Your first private computation
 
-## 2. Side-by-Side: Migrating from CrypTen to PriX
-
-PriX preserves CrypTen's familiar entrypoints while running on JAX/XLA and supporting 8 built-in presets (`"default"`, `"wave"`, `"sigma"`, `"curl"`, `"poly"`, `"shaft"`, `"crypten"`, `"fission"`):
-
-| Concept | CrypTen (PyTorch) | PriX (JAX/XLA) |
-|---|---|---|
-| **Import** | `import crypten` | `import prix` |
-| **Initialize** | `crypten.init()` | `prix.init(mode="curl_ext")` *(or handled by `@prix.mpc.run_multiprocess`)* |
-| **Multi-process decorator** | `@crypten.mpc.run_multiprocess(world_size=2)` | `@prix.mpc.run_multiprocess(world_size=2, mode="shaft")` |
-| **Functional runner** | `MultiProcessLauncher(2, fn).start()` | `result = prix.run(fn, world_size=2, mode="curl_ext")` |
-| **Encrypt tensor** | `crypten.cryptensor(x, src=0)` | `prix.array(x, src=0)` *(alias: `prix.cryptensor(x, src=0)`)* |
-| **Decrypt tensor** | `x_enc.get_plain_text()` | `x_enc.reconstruct()` *(alias: `x_enc.get_plain_text()`)* |
-| **Reveal raw ring element** | `x_enc.reveal()` | `x_enc.reveal()` |
-| **Share type (Arithmetic vs. Binary)** | `crypten.mpc.arithmetic` / `crypten.mpc.binary` | `prix.mpc.arithmetic` / `prix.mpc.binary` |
-| **Switch approximation backend** | Manual fork / config file edit | `prix.set_mode("shaft")` or `prix.run(fn, mode="shaft")` |
-| **Temporary config override** | `with cfg.temp_override({...}):` | `with prix.cfg.temp_override({...}):` |
-| **Neural network modules** | `import crypten.nn as nn` | `import prix.nn as nn` |
-| **Encrypt neural network** | `model.encrypt(src=0)` | `model.encrypt(src=0)` |
-| **Import a JAX / Flax / Equinox / Haiku model** | not available | `prix.nn.from_jax(apply_fn, params, example_input)` |
-| **Import a PyTorch model** | `crypten.nn.from_pytorch(net, dummy_input)` (ONNX) | `prix.nn.from_pytorch(net)` (`torch.fx`, no ONNX) |
-| **Training** | `model.train()`, `loss.backward()`, `model.update_parameters(lr)` | same; plus `prix.optim.SGD` / `prix.optim.Adam` |
-| **Gradients** | `x.requires_grad`, `x.grad`, `crypten.no_grad()` | `x.requires_grad`, `x.grad`, `prix.no_grad()` |
-| **Save / load** | `crypten.save(obj, f, src)`, `crypten.load_from_party(f, src)` | `prix.save(obj, f, src)`, `prix.load(f, src)` (no pickle); `prix.save_shares` / `prix.load_shares` |
-
----
-
-## 3. Core Concepts for Researchers
-
-### A. Secret Sharing Across Parties (`src=0` vs. `src=1`)
-When running with `world_size=2`, every `prix.Array` (`prix.array`) is split across Party 0 and Party 1:
-- **Arithmetic shares (`ptype=prix.mpc.arithmetic`)**: Fixed-point values $\lfloor x \cdot 2^{b} \rfloor \pmod{2^{64}}$ split additively across parties ($b = 16$ bits of precision by default). Addition and public scaling are free (zero communication); private multiplication and matrix multiplication require 1 round of communication using Beaver triples.
-- **Binary shares (`ptype=prix.mpc.binary`)**: 64-bit integers split via bitwise XOR ($\oplus$) across parties. Bitwise XOR is free; bitwise AND requires 1 round of communication; private comparisons (`>`, `<`, `relu`) use a fused Kogge–Stone carry-lookahead circuit.
+`prix.mpc.run_multiprocess` starts one process per party and runs the function in each. Define worker functions at module level and call them under a `__main__` guard, because PriX may start parties with `spawn`.
 
 ```python
 import prix
 
-@prix.mpc.run_multiprocess(world_size=2, mode="curl_ext")
+@prix.mpc.run_multiprocess(world_size=2)
 def demo():
-    # Party 0 provides x; Party 1 provides y
+    # Party 0 provides x; party 1 provides y
     x = prix.array([1.0, -2.0, 3.0], src=0)
     y = prix.array([0.5, 4.0, -1.0], src=1)
 
-    # Arithmetic + comparison + activation
     z = (x * y + 1.0).relu()
     return z.reconstruct()
 
-print(demo())  # [1.5, 0.0, 0.0]
+if __name__ == "__main__":
+    print(demo())  # approximately [1.5, 0.0, 0.0]
 ```
 
-### B. Correlated Randomness Providers (`TTP` vs. `TFP`)
-Beaver multiplication triples, random bit shares, and wavelet LUT shares are generated by a provider (`prix.cfg.mpc.provider`):
-- **`"TTP"` (Trusted Third Party, default)**: `MultiProcessLauncher` / `prix.run` automatically spawns a dedicated dealer process (`TTPServer`, rank `world_size`) that distributes correlated randomness to the MPC parties. A single party (`world_size=1`) needs no dealer and uses `TFP` silently.
-- **`"TFP"` (Trusted First Party)**: a *simulated* dealer: the parties expand shared PRG seeds locally, so no extra process runs and no key material is sent. Its online communication and computation equal a real dealer's, so it is useful for cost benchmarks, but it is **insecure** (each party can compute the other's masks and keys, as in CrypTen). PriX refuses it with two or more parties unless you opt in with `mpc.simulated_dealer: True`, provider `"TFP_INSECURE_SIMULATION"`, or `PRIX_SIMULATED_DEALER=1`, and then logs a security warning.
-- An offline dealer ([`prix.dealer`](dealer.md), `mpc.dealer`) ships preprocessing bundles before the online phase.
+`prix.run(fn, world_size=2)` does the same for an undecorated function and returns its result. Results are approximate because values are fixed-point.
 
-`prix.security_profile()` inside a party tells you which source is active ([Security](security.md)).
+## 3. Secret sharing
+
+With `world_size=2`, every `prix.Array` is split across party 0 and party 1:
+
+- **Arithmetic shares (`ptype=prix.mpc.arithmetic`, default)**: fixed-point values $\lfloor x \cdot 2^{b} \rfloor \pmod{2^{64}}$ split additively ($b = 16$ bits of precision by default). Addition and public scaling need no communication; private multiplication and matrix multiplication take 1 round using Beaver triples.
+- **Binary shares (`ptype=prix.mpc.binary`)**: 64-bit integers split with XOR. XOR needs no communication and AND takes 1 round; outside the FSS modes, private comparisons (`>`, `<`, `relu`) use a carry-lookahead circuit.
+
+## 4. Choosing a protocol
+
+`mode=` selects the protocol family, and model code stays the same:
 
 ```python
+import prix
+
+def eval_gelu():
+    return prix.array([-2.0, -0.5, 0.0, 0.5, 2.0]).gelu().reconstruct()
+
+if __name__ == "__main__":
+    for mode in ["default", "wave", "sigma", "curl", "poly", "shaft", "crypten", "fission"]:
+        print(f"[{mode:>8}]", prix.run(eval_gelu, world_size=2, mode=mode).round(4))
+```
+
+> [!IMPORTANT]
+> Input ranges are not checked at run time, and table-based modes return silently wrong values outside their documented domains. Check [valid input ranges](modes_and_configuration.md) for your mode, and test on realistic data.
+
+Passing `mode=` (or `cfg_file=`) to `prix.run` / `run_multiprocess` reloads that preset in full for that run, which replaces earlier `prix.cfg` changes (your own `prix.cfg` is left unchanged afterwards). To combine a preset with your own overrides, call `prix.set_mode(...)` first, then apply the overrides, then call `prix.run` without `mode=`:
+
+```python
+import prix
+
 def multiply():
     x = prix.array([1.0, -2.0, 3.0], src=0)
     y = prix.array([0.5, 4.0, -1.0], src=1)
     return (x * y).reconstruct()
 
-prix.set_mode("curl")  # choose the preset first...
-with prix.cfg.temp_override({"mpc.provider": "TFP", "mpc.simulated_dealer": True}):  # ...then override individual settings
-    out = prix.run(multiply, world_size=2)  # no mode= here: mode= would reload the whole preset
+if __name__ == "__main__":
+    prix.set_mode("curl")
+    with prix.cfg.temp_override({"encoder.precision_bits": 20}):
+        print(prix.run(multiply, world_size=2))
 ```
 
-> [!NOTE]
-> Passing `mode=` (or `cfg_file=`) to `prix.run` / `run_multiprocess` reloads that preset in full for that run, which replaces earlier `prix.cfg` changes (your own `prix.cfg` is left unchanged afterwards). To combine a preset with your own overrides, call `prix.set_mode(...)` first, then apply the overrides, then call `prix.run` without `mode=`.
+Every preset and setting is described in [Modes & configuration](modes_and_configuration.md).
 
-### C. Private Neural Networks (`prix.nn`)
-Define models using `prix.nn.Module` subclasses or `prix.nn.Sequential`, load weights via `.load_state_dict(...)` if desired, and call `.encrypt(src=0)` to secret-share all parameters:
+## 5. Where correlated randomness comes from
+
+Beaver triples, random bit shares and wavelet LUT shares come from a provider (`prix.cfg.mpc.provider`):
+
+- **`"TTP"` (Trusted Third Party, default)**: `prix.run` automatically starts a dedicated dealer process (`TTPServer`, rank `world_size`) that distributes correlated randomness to the parties. A single party (`world_size=1`) needs no dealer and uses `TFP` silently.
+- **Offline dealer** ([`prix.dealer`](dealer.md), `mpc.dealer`): ships preprocessing bundles before the online phase.
+- **`"TFP"` (Trusted First Party)**: a *simulated* dealer. The parties expand shared PRG seeds locally, so no extra process runs and no key material is sent. Its online communication and computation equal a real dealer's, so it is useful for cost benchmarks, but it is **insecure** because each party can compute the other's masks and keys. PriX refuses it with two or more parties unless you opt in with `mpc.simulated_dealer: True`, provider `"TFP_INSECURE_SIMULATION"`, or `PRIX_SIMULATED_DEALER=1`, and then logs a security warning.
+
+`prix.security_profile()` inside a party tells you which source is active ([Security](security.md)).
+
+## 6. Private neural networks (`prix.nn`)
+
+Define models with `prix.nn.Module` subclasses or `prix.nn.Sequential`, load weights with `.load_state_dict(...)` if needed, and call `.encrypt(src=0)` to secret-share all parameters:
 
 ```python
 import prix
@@ -102,13 +108,15 @@ def private_attention():
     y = attn(x, x, x)
     return y.reconstruct().shape
 
-print(private_attention())  # (1, 8, 32)
+if __name__ == "__main__":
+    print(private_attention())  # (1, 8, 32)
 ```
 
-### D. Private Training (`backward`, `prix.optim`)
-Every `prix.Array` operation is differentiable. Call `model.train()` after `encrypt()` so the
-parameters require gradients, then train as in CrypTen or PyTorch. Gradients are computed with
-the active mode's own approximations, so training works in every preset:
+Existing models convert with [`prix.nn.from_pytorch`](migrate_pytorch.md) and [`prix.nn.from_jax`](migrate_jax.md).
+
+## 7. Private training (`backward`, `prix.optim`)
+
+Every `prix.Array` operation is differentiable. Call `model.train()` after `encrypt()` so the parameters require gradients. Gradients are computed with the active mode's own approximations, so training works in every preset:
 
 ```python
 import numpy as np
@@ -128,51 +136,41 @@ def train():
         loss.backward()
         opt.step()
     return loss.reconstruct()
+
+if __name__ == "__main__":
+    print(train())
 ```
 
-Prefer SGD (with momentum) over Adam: Adam's squared gradients can underflow 16-bit fixed point,
-which is why `prix.optim.Adam` defaults to `eps=1e-2`.
+Prefer SGD (with momentum) over Adam: Adam's squared gradients can underflow 16-bit fixed point, which is why `prix.optim.Adam` defaults to `eps=1e-2`.
 
-### E. Offline / Online Timing (`prix.preprocessing`)
-In a deployment, correlated randomness is generated before the inputs arrive. To measure only the
-online phase, record a step once and replay it:
+## 8. Offline / online timing (`prix.preprocessing`)
+
+In a deployment, correlated randomness is generated before the inputs arrive. To measure only the online phase, record a step once and replay it:
 
 ```python
+import numpy as np
+import prix
+import prix.nn as nn
 import prix.preprocessing
 
-step = lambda: model(x).reconstruct()
-pre = prix.preprocessing.record(step)       # offline: stores this party's randomness
-with prix.preprocessing.replay(pre):        # online: no randomness is generated
-    y = step()
+@prix.mpc.run_multiprocess(world_size=2)
+def timed():
+    model = nn.Linear(4, 2).encrypt(src=0)
+    x = prix.array(np.ones((1, 4), dtype=np.float32), src=1)
+    step = lambda: model(x).reconstruct()
+    pre = prix.preprocessing.record(step)       # offline: stores this party's randomness
+    with prix.preprocessing.replay(pre):        # online: no randomness is generated
+        return step()
+
+if __name__ == "__main__":
+    print(timed())
 ```
 
-`prix.profiling.offline_online(step)` returns both phases' per-party profiles, and
-`benchmarks/benchmark_fss_modes.py --online-only` reports online-only latencies. `record` runs
-`step` once and stores *fresh* randomness that this dry run never used; a recording can be
-replayed only once, and every party must replay the same one (`bundle_id`).
+`prix.profiling.offline_online(step)` returns both phases' per-party profiles, and `benchmarks/benchmark_fss_modes.py --online-only` reports online-only latencies. `record` runs `step` once and stores *fresh* randomness that this dry run never used; a recording can be replayed only once, and every party must replay the same one (`bundle_id`).
 
-### F. Importing PyTorch Models
-`prix.nn.from_pytorch` traces a `torch.nn.Module` with `torch.fx` and maps every layer and tensor
-operation to PriX, copying the weights (`pip install torch` first). Unsupported operations raise
-`NotImplementedError` naming the node:
+## Next steps
 
-```python
-import torch, prix
-net = torch.nn.Sequential(torch.nn.Linear(784, 128), torch.nn.ReLU(), torch.nn.Linear(128, 10))
-model = prix.nn.from_pytorch(net).encrypt(src=0)
-```
-
-### G. Importing JAX Models (Flax, Equinox, Haiku, plain JAX)
-`prix.nn.from_jax` traces any `fn(params, *inputs)` with `jax.make_jaxpr` and evaluates the JAX
-primitives with PriX operations; the leaves of `params` become the module's (encryptable,
-trainable) parameters. `jax.nn.gelu` / `relu` / `silu` / `sigmoid` are recognised and use each
-mode's own approximations:
-
-```python
-import flax.linen as fnn, jax, prix
-
-net = fnn.Dense(10)
-params = net.init(jax.random.PRNGKey(0), x_example)
-model = prix.nn.from_jax(net.apply, params, x_example).encrypt(src=0)
-y = model(prix.array(x, src=1))
-```
+- [Modes & configuration](modes_and_configuration.md): every preset and setting, with valid input ranges.
+- [Security](security.md): threat model, dealers and PRGs.
+- [Transports & multi-host](transports.md): running parties on separate machines.
+- [Colab notebooks](../examples/): MPC basics, Transformers and training.
