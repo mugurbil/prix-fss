@@ -751,12 +751,25 @@ class MultiheadAttention(Module):
 
     def forward(self, query, key=None, value=None, attn_mask=None):
         """Computes multi-head attention over `(query, key, value)`."""
+        from prix.nn.flash_attention import coalesced_linear
+
+        same_qkv = (key is None or key is query) and (
+            value is None or value is query or value is key
+        )
         key = query if key is None else key
         value = key if value is None else value
         b, t, _ = query.shape
-        q = self._split_heads(self.q_proj(query))
-        k = self._split_heads(self.k_proj(key))
-        v = self._split_heads(self.v_proj(value))
+        if same_qkv:
+            q_lin, k_lin, v_lin = coalesced_linear(
+                query, (self.q_proj, self.k_proj, self.v_proj)
+            )
+        else:
+            q_lin = self.q_proj(query)
+            k_lin = self.k_proj(key)
+            v_lin = self.v_proj(value)
+        q = self._split_heads(q_lin)
+        k = self._split_heads(k_lin)
+        v = self._split_heads(v_lin)
         scale = self.head_dim**-0.5
         if isinstance(q, prix.Array):
             scores = q.matmul(k.transpose(-2, -1)) * scale
@@ -1776,9 +1789,12 @@ class MoE(Module):
         else:
             y = self._experts_dense(x2, g)
         if self.n_shared:
-            y = y + self.shared_down(
-                self._silu(self.shared_gate(x2)) * self.shared_up(x2)
+            from prix.nn.flash_attention import coalesced_linear
+
+            sh_gate, sh_up = coalesced_linear(
+                x2, (self.shared_gate, self.shared_up)
             )
+            y = y + self.shared_down(self._silu(sh_gate) * sh_up)
         return _rs(y, *shape)
 
 

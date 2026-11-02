@@ -224,7 +224,24 @@ def _worker_audit_and_flash_and_rag():
     mha_flash.encrypt()
 
     x_enc = prix.cryptensor(x_np)
-    out_mha_ref = np.asarray(mha_ref(x_enc).get_plain_text())
+    sent_mha = []
+    if prix.cfg.mpc.provider == "TTP" and comm.get().get_rank() == 0:
+        from prix import provider as prov
+
+        ttp = prov.TTPClient.get()
+        orig_req = ttp.ttp_request
+
+        def _spy(func_name, device, *args, **kwargs):
+            sent_mha.append(func_name)
+            return orig_req(func_name, device, *args, **kwargs)
+
+        ttp.ttp_request = _spy
+        try:
+            out_mha_ref = np.asarray(mha_ref(x_enc).get_plain_text())
+        finally:
+            ttp.ttp_request = orig_req
+    else:
+        out_mha_ref = np.asarray(mha_ref(x_enc).get_plain_text())
     out_mha_flash = np.asarray(mha_flash(x_enc).get_plain_text())
     flash_diff = float(np.max(np.abs(out_mha_ref - out_mha_flash)))
 
@@ -254,6 +271,8 @@ def _worker_audit_and_flash_and_rag():
         "tamper_detected": tamper_detected,
         "flash_diff": flash_diff,
         "rag_diff": rag_diff,
+        "mha_masked_linear_calls": sent_mha.count("masked_linear"),
+        "mha_linear_triple_calls": sent_mha.count("linear_triple"),
     }
 
 
@@ -270,8 +289,9 @@ def _worker_rss3():
 
 
 def test_audit_flash_rag_and_rss3():
-    # Verify hardware AES-NI PRNG (`libprix_aes.so`) determinism and alignment.
+    # Verify hardware AES-NI/VAES/NEON PRNG (`libprix_aes.so`) determinism.
     from prix.random import aes128_ctr_np
+    from prix.random import aes_info
 
     stream_full = aes128_ctr_np(123456789, 0, (16,))
     stream_part1 = aes128_ctr_np(123456789, 0, (3,))
@@ -279,12 +299,19 @@ def test_audit_flash_rag_and_rss3():
     assert np.array_equal(
         stream_full, np.concatenate([stream_part1, stream_part2])
     )
+    info = aes_info()
+    if info is not None:
+        assert "vaes" in info and isinstance(info["vaes"], bool)
+        assert "arch" in info and isinstance(info["arch"], str)
 
     res = prix.run(_worker_audit_and_flash_and_rag, world_size=2)
     assert res["honest_events"] > 0
     assert res["tamper_detected"] is True
     assert res["flash_diff"] < 1e-2, f"FlashMultiheadAttention diverged: {res}"
     assert res["rag_diff"] < 1e-2, f"ObliviousRetriever diverged: {res}"
+    # MultiheadAttention Q/K/V coalesced into 1 masked_linear + 1 for out_proj
+    assert res["mha_masked_linear_calls"] == 2, res
+    assert res["mha_linear_triple_calls"] == 0, res
 
     rss3_err = prix.run(_worker_rss3, world_size=3, mode="crypten")
     assert rss3_err < 1e-3

@@ -135,17 +135,56 @@ def coalesced_linear(x, layers):
 
     Fuses weights of `[L_1, ..., L_m]` (each taking `(..., in_features)`) along
     `out_features`. In MPC, this opens `x - a` once instead of `m` times.
+
+    Preserves static masked-weight (`_wview`) metadata so that `TTP` and
+    `prix.dealer` reuse the registered per-layer weight masks without opening
+    the concatenated weights or falling back to general Beaver triples.
     """
     layers = list(layers)
+    if len(layers) == 0:
+        return ()
     if len(layers) == 1:
         return (layers[0](x),)
-    if any(
-        not isinstance(layer, Linear) for layer in layers
-    ) or prix.cfg.mpc.get("he_linear", False):
+    from prix.autograd import is_grad_enabled
+    from prix.pipeline import get_active_pipeline
+    from prix.provider import cat_wview
+    import prix.ringprobe as ringprobe
+
+    pipe = get_active_pipeline()
+    if (
+        isinstance(x, list)
+        or (pipe is not None and pipe.num_microbatches > 1)
+        or any(not isinstance(layer, Linear) for layer in layers)
+        or prix.cfg.mpc.get("he_linear", False)
+        or ringprobe.ENABLED
+        or prix.cfg.encoder.truncation == "fission"
+    ):
         return tuple(layer(x) for layer in layers)
 
     sizes = [int(layer.out_features) for layer in layers]
     weights = [layer.weight for layer in layers]
+    biases = [
+        layer.bias
+        if ("bias" in layer._parameters and layer.bias is not None)
+        else None
+        for layer in layers
+    ]
+    if is_grad_enabled() and (
+        getattr(x, "requires_grad", False)
+        or any(getattr(w, "requires_grad", False) for w in weights)
+        or any(
+            b is not None and getattr(b, "requires_grad", False) for b in biases
+        )
+    ):
+        return tuple(layer(x) for layer in layers)
+    if isinstance(
+        getattr(x, "device", None), jax.sharding.NamedSharding
+    ) or any(
+        isinstance(getattr(w, "device", None), jax.sharding.NamedSharding)
+        for w in weights
+    ):
+        return tuple(layer(x) for layer in layers)
+
     if any(_is_private(w) for w in weights):
         w_cat = prix.cat(weights, dim=0)
         srcs = {getattr(w, "_w_src", 0) for w in weights}
@@ -155,6 +194,9 @@ def coalesced_linear(x, layers):
         ):
             w_cat._is_parameter = True
             w_cat._w_src = srcs.pop()
+            wviews = [getattr(w, "_wview", None) for w in weights]
+            if all(wv is not None for wv in wviews):
+                w_cat._wview = cat_wview(wviews, axis=0)
             if all(
                 getattr(w, "_plain_encoded", None) is not None for w in weights
             ):
@@ -206,7 +248,9 @@ class FlashMultiheadAttention(MultiheadAttention):
 
     def forward(self, query, key=None, value=None, attn_mask=None):
         """Computes multi-head attention over `(query, key, value)`."""
-        same_qkv = key is None and value is None
+        same_qkv = (key is None or key is query) and (
+            value is None or value is query or value is key
+        )
         key = query if key is None else key
         value = key if value is None else value
         b, t_q, _ = query.shape

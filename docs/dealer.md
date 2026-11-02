@@ -60,6 +60,9 @@ tr = prix.dealer.trace(step_on_dummy_inputs, world_size=2)
 tr.save("bert.trace.json")
 
 # 2. Dealer: n inference bundles per party plus a one-time setup bundle per party.
+#    For large n, use prix.dealer.generate_to_dir(tr, "bundles/", n=100) to stream
+#    directly to disk in O(1) memory, and prix.dealer.iter_bundles("bundles/", prefetch=True)
+#    on the parties to stream and background-prefetch one bundle at a time.
 setup, bundles = prix.dealer.generate(tr, n=100)
 prix.dealer.write_bundles(
     setup, bundles, "bundles/"

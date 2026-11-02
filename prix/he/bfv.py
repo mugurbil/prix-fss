@@ -312,10 +312,14 @@ class RNSNTT:
             self.psi_inv_br[limb] = pwi[br]
             self.n_inv[limb, 0] = pow(N, -1, p)
         self._q3 = self.primes.reshape(L, 1, 1)
+        q2 = self.primes.reshape(L, 1)
+        self.psi_shoup = (self.psi_br << 32) // q2
+        self.psi_inv_shoup = (self.psi_inv_br << 32) // q2
+        self.n_inv_shoup = (self.n_inv << 32) // q2
 
     # -- JAX (XLA) path: jitted once per (L, N) for a fixed polynomial chunk --
     JAX_CHUNK = 16
-    JAX_MIN_BATCH = 4
+    JAX_MIN_BATCH = 2
 
     def _jax_fns(self):
         fns = getattr(self, "_jax_cache", None)
@@ -328,11 +332,19 @@ class RNSNTT:
 
             if jax.config.jax_enable_x64:
                 psi = jnp.asarray(self.psi_br)
+                psi_shoup = jnp.asarray(self.psi_shoup)
                 psi_inv = jnp.asarray(self.psi_inv_br)
+                psi_inv_shoup = jnp.asarray(self.psi_inv_shoup)
                 q3 = jnp.asarray(self._q3)
                 q2 = jnp.asarray(self.primes.reshape(-1, 1))
                 n_inv = jnp.asarray(self.n_inv)
+                n_inv_shoup = jnp.asarray(self.n_inv_shoup)
                 N = self.N
+
+                def _shoup_mul(x, w, ws, q):
+                    quot = (x * ws) >> 32
+                    rem = x * w - quot * q
+                    return jnp.where(rem >= q, rem - q, rem)
 
                 @jax.jit
                 def fwd(a):
@@ -342,9 +354,20 @@ class RNSNTT:
                         t >>= 1
                         A = a.reshape(B, L, m, 2, t)
                         U = A[..., 0, :]
-                        V = (A[..., 1, :] * psi[:, m : 2 * m, None]) % q3
+                        V = _shoup_mul(
+                            A[..., 1, :],
+                            psi[:, m : 2 * m, None],
+                            psi_shoup[:, m : 2 * m, None],
+                            q3,
+                        )
+                        s = U + V
+                        d = U - V
                         a = jnp.stack(
-                            [(U + V) % q3, (U - V) % q3], axis=-2
+                            [
+                                jnp.where(s >= q3, s - q3, s),
+                                jnp.where(d < 0, d + q3, d),
+                            ],
+                            axis=-2,
                         ).reshape(B, L, N)
                         m <<= 1
                     return a
@@ -358,13 +381,20 @@ class RNSNTT:
                         A = a.reshape(B, L, h, 2, t)
                         U = A[..., 0, :]
                         V = A[..., 1, :]
-                        D = ((U - V) % q3 * psi_inv[:, h : 2 * h, None]) % q3
-                        a = jnp.stack([(U + V) % q3, D], axis=-2).reshape(
-                            B, L, N
+                        s = U + V
+                        d = U - V
+                        u_out = jnp.where(s >= q3, s - q3, s)
+                        d_mod = jnp.where(d < 0, d + q3, d)
+                        D = _shoup_mul(
+                            d_mod,
+                            psi_inv[:, h : 2 * h, None],
+                            psi_inv_shoup[:, h : 2 * h, None],
+                            q3,
                         )
+                        a = jnp.stack([u_out, D], axis=-2).reshape(B, L, N)
                         t <<= 1
                         m = h
-                    return (a * n_inv) % q2
+                    return _shoup_mul(a, n_inv, n_inv_shoup, q2)
 
                 fns = (fwd, inv)
         except Exception:  # pragma: no cover - JAX unavailable / misconfigured
@@ -382,9 +412,10 @@ class RNSNTT:
         for s0 in range(0, B, C):
             blk = flat[s0 : s0 + C]
             nb = blk.shape[0]
-            if nb < C:
+            pad_to = 4 if nb <= 4 else C
+            if nb < pad_to:
                 blk = np.concatenate(
-                    [blk, np.zeros((C - nb, L, N), dtype=np.int64)]
+                    [blk, np.zeros((pad_to - nb, L, N), dtype=np.int64)]
                 )
             out[s0 : s0 + nb] = np.asarray(fn(blk))[:nb]
         return out.reshape(lead + (L, N))
@@ -1095,8 +1126,8 @@ class BFVLinearServer:
         if c0_in.shape != (plan.n_rb, plan.n_kc, L, N):
             raise ValueError(f"bad query ciphertext shape {c0_in.shape}")
         c1_in = expand_uniform_rns(query["c1_seed"], c0_in.shape, ctx.primes)
-        X0 = ntt.forward(c0_in)  # (n_rb, n_kc, L, N)
-        X1 = ntt.forward(c1_in)
+        X01 = ntt.forward(np.stack([c0_in, c1_in], axis=0))
+        X0, X1 = X01[0], X01[1]  # (n_rb, n_kc, L, N)
         Wn = self._weight_ntt(plan)  # (n_kc, n_jb, L, N)
 
         # products, chunked over row blocks to bound memory
@@ -1110,17 +1141,18 @@ class BFVLinearServer:
             acc0 = np.zeros((s1 - s0, plan.n_jb, L, N), dtype=np.int64)
             acc1 = np.zeros_like(acc0)
             for kc in range(plan.n_kc):
-                acc0 = (acc0 + (X0[s0:s1, kc, None] * Wn[None, kc]) % q) % q
-                acc1 = (acc1 + (X1[s0:s1, kc, None] * Wn[None, kc]) % q) % q
+                acc0 = (acc0 + X0[s0:s1, kc, None] * Wn[None, kc]) % q
+                acc1 = (acc1 + X1[s0:s1, kc, None] * Wn[None, kc]) % q
             # re-randomize with a fresh public-key encryption of zero:
             # + (p0 u, p1 u)
             u = ntt.forward(
                 ntt.to_rns(ctx.rng.ternary((s1 - s0, plan.n_jb, N)))
             )
-            acc0 = (acc0 + (u * p0n) % q) % q
-            acc1 = (acc1 + (u * p1n) % q) % q
-            out0[s0:s1] = ntt.inverse(acc0)
-            out1[s0:s1] = ntt.inverse(acc1)
+            acc0 = (acc0 + u * p0n) % q
+            acc1 = (acc1 + u * p1n) % q
+            out01 = ntt.inverse(np.stack([acc0, acc1], axis=0))
+            out0[s0:s1] = out01[0]
+            out1[s0:s1] = out01[1]
 
         # mask: every coefficient of every output ciphertext gets a fresh
         # uniform value in Z_t

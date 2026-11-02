@@ -133,9 +133,7 @@ class Attention(nn.Module):
         """Compute grouped-query causal self-attention."""
         batch_size, seq_len, _ = x.shape
 
-        xq = self.wq(x)
-        xk = self.wk(x)
-        xv = self.wv(x)
+        xq, xk, xv = nn.coalesced_linear(x, (self.wq, self.wk, self.wv))
 
         xq = xq.view(batch_size, seq_len, self.n_heads, self.inner_dim)
         xk = xk.view(batch_size, seq_len, self.n_kv_heads, self.inner_dim)
@@ -194,8 +192,8 @@ class FeedForward(nn.Module):
 
     def forward(self, x):
         """Apply SwiGLU MLP transformation."""
-        swish = self.w1(x).silu()
-        x_v = self.w3(x)
+        gate, x_v = nn.coalesced_linear(x, (self.w1, self.w3))
+        swish = gate.silu()
         x = swish * x_v
         x = self.w2(x)
         return x

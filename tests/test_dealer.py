@@ -234,6 +234,64 @@ def _gen_files_party(trace_json, out_dir, n):
     return sum(pre.nbytes for pre in bundles[0])
 
 
+def _gen_stream_party(trace_json, out_dir, n):
+    import prix.dealer as dealer
+
+    return dealer.generate_to_dir(trace_json, out_dir, n=n)
+
+
+def _coalesced_trace_step():
+    import prix.nn as nn
+
+    l1 = nn.Linear(8, 4)
+    l2 = nn.Linear(8, 6)
+    l1.encrypt(src=0)
+    l2.encrypt(src=0)
+    x = prix.array(np.zeros((2, 8), dtype=np.float32), src=1)
+    y1, y2 = nn.coalesced_linear(x, (l1, l2))
+    return (y1.reconstruct(), y2.reconstruct())
+
+
+def _coalesced_stream_party(out_dir, n):
+    from prix import provider as prov
+    import prix.dealer as dealer
+    import prix.nn as nn
+    import prix.nn.module as mod
+    import prix.preprocessing as pp
+
+    mod._PARAM_KEY = None
+    l1 = nn.Linear(8, 4)
+    l2 = nn.Linear(8, 6)
+    w1, b1 = np.asarray(l1.weight), np.asarray(l1.bias)
+    w2, b2 = np.asarray(l2.weight), np.asarray(l2.bias)
+    l1.encrypt(src=0)
+    l2.encrypt(src=0)
+    xa = np.random.default_rng(7).uniform(-1, 1, size=(2, 8)).astype(np.float32)
+    ref1 = xa @ w1.T + b1
+    ref2 = xa @ w2.T + b2
+    executed = []
+
+    class _Innermost:
+        def call(self, provider, name, call, *a, **k):
+            executed.append(name)
+            return call(*a, **k)
+
+    outs = []
+    for pre in dealer.iter_bundles(out_dir, n=n, prefetch=True):
+        x = prix.array(xa, src=1)
+        with pp.replay(pre):
+            inner = _Innermost()
+            prov.push_interceptor(inner)
+            try:
+                y1, y2 = nn.coalesced_linear(x, (l1, l2))
+                outs.append(
+                    (np.asarray(y1.reconstruct()), np.asarray(y2.reconstruct()))
+                )
+            finally:
+                prov.pop_interceptor(inner)
+    return dict(outs=outs, ref=(ref1, ref2), executed=executed)
+
+
 def _refuse_party(trace_json):
     import prix.dealer as dealer
 
@@ -338,6 +396,45 @@ class TestOfflineDealer(unittest.TestCase):
         finally:
             ctx.__exit__(None, None, None)
         self.assertIn("non-cryptographic PRG", msg)
+
+    def test_streaming_generate_to_dir_and_coalesced_iter_bundles(self):
+        import tempfile
+
+        import prix.dealer as dealer
+        import prix.nn.module as mod
+
+        ctx = _session("default", SECURE)
+        try:
+            mod._PARAM_KEY = None
+            tr = dealer.trace(_coalesced_trace_step)
+            # Only 1 generate_linear_triple request for the coalesced pair!
+            lin_items = [
+                it for it in tr.items if it[0] == "generate_linear_triple"
+            ]
+            self.assertEqual(len(lin_items), 1)
+            with tempfile.TemporaryDirectory() as d:
+                summary = prix.run(
+                    _gen_stream_party, tr.to_json(), d, 2, world_size=1
+                )
+                self.assertEqual(summary["n"], 2)
+                self.assertEqual(len(summary["bundle_ids"]), 2)
+                with prix.cfg.temp_override(
+                    {"mpc.dealer": "files", "mpc.provider": "TFP"}
+                ):
+                    r = prix.run(
+                        _coalesced_stream_party,
+                        d,
+                        2,
+                        world_size=2,
+                        timeout=900,
+                    )
+            self.assertEqual(r["executed"], [])
+            self.assertEqual(len(r["outs"]), 2)
+            for y1, y2 in r["outs"]:
+                np.testing.assert_allclose(y1, r["ref"][0], atol=1e-2)
+                np.testing.assert_allclose(y2, r["ref"][1], atol=1e-2)
+        finally:
+            ctx.__exit__(None, None, None)
 
 
 if __name__ == "__main__":

@@ -1544,6 +1544,23 @@ class Array:
             return tensors[0].clone()
         result = non_empty[0].clone()
         result.share = jnp.concatenate([t.share for t in non_empty], axis=dim)
+        srcs = {getattr(t, "_w_src", 0) for t in non_empty}
+        if (
+            all(getattr(t, "_is_parameter", False) for t in non_empty)
+            and len(srcs) == 1
+        ):
+            result._is_parameter = True
+            result._w_src = srcs.pop()
+            if all(
+                getattr(t, "_plain_encoded", None) is not None
+                for t in non_empty
+            ):
+                result._plain_encoded = jnp.concatenate(
+                    [t._plain_encoded for t in non_empty], axis=dim
+                )
+            result._wview = _prov_mod().cat_wview(
+                [getattr(t, "_wview", None) for t in non_empty], axis=dim
+            )
         return result
 
     @staticmethod

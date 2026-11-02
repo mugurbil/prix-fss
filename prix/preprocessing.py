@@ -547,27 +547,30 @@ def masked_to_linear(sig, payload):
     """Convert `([a], [a.view(b)])` from dealer to `([a], [a.view(W)])`."""
     from prix.provider import _eval_ring_op
     from prix.provider import _weight_registry
-    from prix.provider import apply_wview
+    from prix.provider import resolve_wview
 
     _, args, kw = sig
     kw = dict(kw)
     wid, chain = kw["_wview"]
-    ent = _weight_registry().get(wid)
-    if ent is None or ent["delta"] is None:
-        raise PreprocessingMismatch(
-            f"static weight {wid!r} has no opened mask: call "
-            "prix.dealer.bind_setup(setup) after encrypting the model"
-        )
-    if ent["base"].share is not ent["share"]:
-        raise PreprocessingMismatch(
-            f"static weight {wid!r} changed after its mask was opened"
-        )
+
+    def _get_delta(w_id):
+        ent = _weight_registry().get(w_id)
+        if ent is None or ent["delta"] is None:
+            raise PreprocessingMismatch(
+                f"static weight {w_id!r} has no opened mask: call "
+                "prix.dealer.bind_setup(setup) after encrypting the model"
+            )
+        if ent["base"].share is not ent["share"]:
+            raise PreprocessingMismatch(
+                f"static weight {w_id!r} changed after its mask was opened"
+            )
+        return ent["delta"]
+
+    delta_view = resolve_wview(wid, chain, _get_delta)
     a, c = payload
     op = args[2] if len(args) > 2 else kw.get("op", "matmul")
     c = copy.copy(c)
-    c.share = c.share + _eval_ring_op(
-        op, a.share, apply_wview(ent["delta"], chain)
-    )
+    c.share = c.share + _eval_ring_op(op, a.share, delta_view)
     return a, c
 
 

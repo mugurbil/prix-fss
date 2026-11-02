@@ -38,21 +38,48 @@ int prix_aes_openmp(void) {
 #endif
 }
 
-// Runtime CPUID check: calling the kernels on a CPU without AES-NI would raise SIGILL.
+// Runtime CPUID / HWCAP check: calling the kernels on a CPU without hardware AES would raise SIGILL.
+#if defined(__aarch64__) && defined(__linux__)
+#include <sys/auxv.h>
+#ifndef HWCAP_AES
+#define HWCAP_AES (1 << 3)
+#endif
+#endif
+
 int prix_aes_supported(void) {
 #if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
     __builtin_cpu_init();
     return (__builtin_cpu_supports("aes") && __builtin_cpu_supports("sse2")) ? 1 : 0;
+#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRYPTO)
+#if defined(__linux__)
+    return (getauxval(AT_HWCAP) & HWCAP_AES) ? 1 : 0;
+#else
+    return 1;
+#endif
 #else
     return 0;
 #endif
 }
 
+int prix_aes_vaes(void) {
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+    __builtin_cpu_init();
+    return (__builtin_cpu_supports("vaes") && __builtin_cpu_supports("avx512f") &&
+            __builtin_cpu_supports("avx512vl"))
+               ? 1
+               : 0;
+#else
+    return 0;
+#endif
+}
+
+#if (defined(__x86_64__) || defined(_M_X64)) || (defined(__aarch64__) && defined(__ARM_FEATURE_CRYPTO))
+#define PRIX_OMP_MIN_BATCHES 64  // below this many 4-element batches, run single-threaded
+
 #if defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>
 #include <wmmintrin.h>
-
-#define PRIX_OMP_MIN_BATCHES 64  // below this many 4-element batches, run single-threaded
+#include <immintrin.h>
 
 static inline __m128i aes128_key_assist(__m128i temp1, __m128i temp2) {
     __m128i temp3;
@@ -83,6 +110,46 @@ static inline void aes128_expand_key(__m128i user_key, __m128i rk[11]) {
 
 static inline uint64_t lo64(__m128i v) { return (uint64_t)_mm_cvtsi128_si64(v); }
 static inline uint64_t hi64(__m128i v) { return (uint64_t)_mm_cvtsi128_si64(_mm_srli_si128(v, 8)); }
+#else  // __aarch64__ && __ARM_FEATURE_CRYPTO
+#include <arm_neon.h>
+typedef uint8x16_t __m128i;
+
+static inline __m128i _mm_set_epi64x(long long hi, long long lo) {
+    uint64_t v[2] = {(uint64_t)lo, (uint64_t)hi};
+    return vreinterpretq_u8_u64(vld1q_u64(v));
+}
+static inline __m128i _mm_xor_si128(__m128i a, __m128i b) { return veorq_u8(a, b); }
+static inline void _mm_storeu_si128(__m128i* dst, __m128i v) { vst1q_u8((uint8_t*)dst, v); }
+static inline __m128i _mm_aesenc_si128(__m128i b, __m128i k) {
+    return veorq_u8(vaesmcq_u8(vaeseq_u8(b, vdupq_n_u8(0))), k);
+}
+static inline __m128i _mm_aesenclast_si128(__m128i b, __m128i k) {
+    return veorq_u8(vaeseq_u8(b, vdupq_n_u8(0)), k);
+}
+static inline uint64_t lo64(__m128i v) { return vgetq_lane_u64(vreinterpretq_u64_u8(v), 0); }
+static inline uint64_t hi64(__m128i v) { return vgetq_lane_u64(vreinterpretq_u64_u8(v), 1); }
+
+static inline __m128i aes128_key_step(__m128i k, uint8_t rcon) {
+    __m128i s = vaeseq_u8(k, vdupq_n_u8(0));
+    uint32_t rot = ((uint32_t)vgetq_lane_u8(s, 9)) | ((uint32_t)vgetq_lane_u8(s, 6) << 8) |
+                   ((uint32_t)vgetq_lane_u8(s, 3) << 16) | ((uint32_t)vgetq_lane_u8(s, 12) << 24) ^
+                   (uint32_t)rcon;
+    uint32x4_t w = vreinterpretq_u32_u8(k);
+    uint32_t w0 = vgetq_lane_u32(w, 0) ^ rot;
+    uint32_t w1 = vgetq_lane_u32(w, 1) ^ w0;
+    uint32_t w2 = vgetq_lane_u32(w, 2) ^ w1;
+    uint32_t w3 = vgetq_lane_u32(w, 3) ^ w2;
+    uint32_t out[4] = {w0, w1, w2, w3};
+    return vreinterpretq_u8_u32(vld1q_u32(out));
+}
+
+static inline void aes128_expand_key(__m128i user_key, __m128i rk[11]) {
+    static const uint8_t rcon[10] = {0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36};
+    rk[0] = user_key;
+    for (int i = 0; i < 10; ++i) rk[i + 1] = aes128_key_step(rk[i], rcon[i]);
+}
+#endif
+
 static inline uint64_t sel64(uint64_t bit, uint64_t if1, uint64_t if0) {
     uint64_t m = 0ULL - bit;  // branch-free select (bit in {0, 1})
     return (if1 & m) | (if0 & ~m);
@@ -139,11 +206,52 @@ static void aes128_ctr_range(const __m128i rk[11], uint64_t start_offset_u64, ui
     }
 }
 
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+__attribute__((target("vaes,avx512f,avx512vl")))
+static void aes128_ctr_range_vaes(const __m128i rk[11], uint64_t start_offset_u64, uint64_t* out, size_t n_u64) {
+    uint64_t blk_idx = start_offset_u64 >> 1;
+    size_t pos = 0;
+
+    if ((start_offset_u64 & 1ULL) && n_u64 > 0) {
+        __m128i b = _mm_xor_si128(_mm_set_epi64x(0LL, (long long)blk_idx), rk[0]);
+        for (int r = 1; r < 10; ++r) b = _mm_aesenc_si128(b, rk[r]);
+        b = _mm_aesenclast_si128(b, rk[10]);
+        out[0] = hi64(b);
+        pos = 1;
+        blk_idx += 1;
+    }
+    __m512i rk512[11];
+    for (int r = 0; r < 11; ++r) rk512[r] = _mm512_broadcast_i32x4(rk[r]);
+    while (pos + 16 <= n_u64) {  // 8 blocks (16 uint64 words) across two 512-bit VAES vectors
+        __m512i b0 = _mm512_xor_si512(
+            _mm512_set_epi64(0LL, (long long)(blk_idx + 3), 0LL, (long long)(blk_idx + 2), 0LL,
+                             (long long)(blk_idx + 1), 0LL, (long long)(blk_idx + 0)),
+            rk512[0]);
+        __m512i b1 = _mm512_xor_si512(
+            _mm512_set_epi64(0LL, (long long)(blk_idx + 7), 0LL, (long long)(blk_idx + 6), 0LL,
+                             (long long)(blk_idx + 5), 0LL, (long long)(blk_idx + 4)),
+            rk512[0]);
+        for (int r = 1; r < 10; ++r) {
+            b0 = _mm512_aesenc_epi128(b0, rk512[r]);
+            b1 = _mm512_aesenc_epi128(b1, rk512[r]);
+        }
+        _mm512_storeu_si512((void*)(out + pos + 0), _mm512_aesenclast_epi128(b0, rk512[10]));
+        _mm512_storeu_si512((void*)(out + pos + 8), _mm512_aesenclast_epi128(b1, rk512[10]));
+        pos += 16;
+        blk_idx += 8;
+    }
+    if (pos < n_u64) {
+        aes128_ctr_range(rk, blk_idx << 1, out + pos, n_u64 - pos);
+    }
+}
+#endif
+
 void prix_aes128_ctr_u64(uint64_t seed_lo, uint64_t seed_hi, uint64_t start_offset_u64, uint64_t* out,
                          size_t n_u64) {
     if (!out || n_u64 == 0) return;
     __m128i rk[11];
     aes128_expand_key(_mm_set_epi64x((long long)seed_hi, (long long)seed_lo), rk);
+    const int use_vaes = prix_aes_vaes();
     const size_t chunk = (size_t)1 << 16;  // words per parallel task (even: chunks stay block-aligned)
     const ptrdiff_t n_chunks = (ptrdiff_t)((n_u64 + chunk - 1) / chunk);
 #ifdef _OPENMP
@@ -152,6 +260,14 @@ void prix_aes128_ctr_u64(uint64_t seed_lo, uint64_t seed_hi, uint64_t start_offs
     for (ptrdiff_t c = 0; c < n_chunks; ++c) {
         size_t begin = (size_t)c * chunk;
         size_t len = (begin + chunk <= n_u64) ? chunk : (n_u64 - begin);
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+        if (use_vaes) {
+            aes128_ctr_range_vaes(rk, start_offset_u64 + (uint64_t)begin, out + begin, len);
+            continue;
+        }
+#else
+        (void)use_vaes;
+#endif
         aes128_ctr_range(rk, start_offset_u64 + (uint64_t)begin, out + begin, len);
     }
 }
@@ -206,10 +322,35 @@ static inline void aes128_mmo4_same_key(__m128i x0, __m128i x1, __m128i x2, __m1
 
 // 8 independent blocks, one key (x and y must not alias). Written out so the 8 states stay
 // in registers (an array loop nest may be kept in memory by the compiler).
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+__attribute__((target("vaes,avx512f,avx512vl")))
+static void aes128_mmo8_same_key_vaes(const __m128i x[8], const __m128i rk[11], __m128i y[8]) {
+    __m512i x0 = _mm512_loadu_si512((const void*)&x[0]);
+    __m512i x1 = _mm512_loadu_si512((const void*)&x[4]);
+    __m512i k0 = _mm512_broadcast_i32x4(rk[0]);
+    __m512i b0 = _mm512_xor_si512(x0, k0);
+    __m512i b1 = _mm512_xor_si512(x1, k0);
+    for (int r = 1; r < 10; ++r) {
+        __m512i kr = _mm512_broadcast_i32x4(rk[r]);
+        b0 = _mm512_aesenc_epi128(b0, kr);
+        b1 = _mm512_aesenc_epi128(b1, kr);
+    }
+    __m512i k10 = _mm512_broadcast_i32x4(rk[10]);
+    _mm512_storeu_si512((void*)&y[0], _mm512_xor_si512(_mm512_aesenclast_epi128(b0, k10), x0));
+    _mm512_storeu_si512((void*)&y[4], _mm512_xor_si512(_mm512_aesenclast_epi128(b1, k10), x1));
+}
+#endif
+
 #define PRIX_MMO8_ROUND(K, F)                                                                   \
     b0 = F(b0, K); b1 = F(b1, K); b2 = F(b2, K); b3 = F(b3, K);                                 \
     b4 = F(b4, K); b5 = F(b5, K); b6 = F(b6, K); b7 = F(b7, K)
 static inline void aes128_mmo8_same_key(const __m128i x[8], const __m128i rk[11], __m128i y[8]) {
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+    if (prix_aes_vaes()) {
+        aes128_mmo8_same_key_vaes(x, rk, y);
+        return;
+    }
+#endif
     __m128i b0 = _mm_xor_si128(x[0], rk[0]), b1 = _mm_xor_si128(x[1], rk[0]);
     __m128i b2 = _mm_xor_si128(x[2], rk[0]), b3 = _mm_xor_si128(x[3], rk[0]);
     __m128i b4 = _mm_xor_si128(x[4], rk[0]), b5 = _mm_xor_si128(x[5], rk[0]);

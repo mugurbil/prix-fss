@@ -72,8 +72,10 @@ __all__ = [
     "Job",
     "trace",
     "generate",
+    "generate_to_dir",
     "bind_setup",
     "prepare",
+    "iter_bundles",
     "receive_setup",
     "receive",
     "config_hash",
@@ -335,7 +337,7 @@ def _gen_items(provider, trace, rank, masks):
         kw = {k: _rebuild(v) for k, v in kw}
         if name == "generate_linear_triple":
             wid, chain = kw["_wview"]
-            w = _prov.apply_wview(masks[wid], chain)
+            w = _prov.resolve_wview(wid, chain, lambda w_id: masks[w_id])
             # The masks play the weight; `_w_src` (default 0) plays its holder.
             holder = int(dict(kw).get("_w_src", 0) or 0)
             out = provider.generate_linear_triple(
@@ -478,6 +480,184 @@ def write_bundles(setup, bundles, out_dir):
                 os.path.join(out_dir, f"party{r}_{i:05d}.prixpre"),
                 pre.meta,
             )
+
+
+def generate_to_dir(trace, out_dir, n=1, insecure_fast_prng=False):
+    """Stream-generate setup and `n` inference bundles directly to `out_dir`.
+
+    Unlike `generate()` + `write_bundles()`, this writes each bundle to disk as
+    soon as it is generated and discards it from memory, keeping peak RAM usage
+    at O(1) in `n`. Returns a summary dictionary.
+    """
+    import os
+
+    from prix.communicator.communicator import _block_until_ready
+    from prix.random import SEED_BITS
+    from prix.random import PRNGGenerator
+    from prix.random import fresh_seed
+    from prix.random import generate_random_ring_element
+    from prix.random import sync_prng_mode
+
+    if isinstance(trace, str):
+        trace = Trace.from_json(trace)
+    if trace.config_hash != config_hash():
+        raise ValueError(
+            "the trace was made with a different configuration than the "
+            "dealer's"
+        )
+    prng_eff, fss_eff = _check_prng(insecure_fast_prng)
+    sync_prng_mode()
+    os.makedirs(out_dir, exist_ok=True)
+    ws = trace.world_size
+    seeds = dict(
+        pair=[fresh_seed() for _ in range(ws)],
+        local=[fresh_seed() for _ in range(ws)],
+        **{"global": fresh_seed()},
+    )
+    gmask = PRNGGenerator(seed=fresh_seed())
+    masks = {
+        wid: generate_random_ring_element(tuple(shape), generator=gmask)
+        for wid, shape in trace.weights.items()
+    }
+    meta = dict(
+        world_size=ws,
+        config_hash=trace.config_hash,
+        insecure_fast_prng=bool(insecure_fast_prng),
+        prng=prng_eff,
+        fss_prg=fss_eff,
+        seed_bits=SEED_BITS,
+    )
+    setup_id = secrets.token_hex(16)
+    bundle_ids = [secrets.token_hex(16) for _ in range(n)]
+    t0 = time.perf_counter()
+    scatter_log = []
+    for r in range(ws):
+        with (
+            _as_party(r, ws, seeds, scatter_log),
+            _prov.allow_simulated_dealer(),
+        ):
+            provider = _prov.TrustedFirstParty()
+            s = _pp.Preprocessing()
+            for wid, shape in trace.weights.items():
+                (b,) = _prov._share_batch(
+                    [masks[wid] if r == 0 else None],
+                    (tuple(shape),),
+                    ("arithmetic",),
+                )
+                s.items.append(
+                    (("weight_mask", wid, tuple(shape)), None, ("plain", b))
+                )
+                s.nbytes += _pp._nbytes(b)
+            s.n_requests = len(s.items)
+            s.meta = dict(meta, rank=r, kind="setup", bundle_id=setup_id)
+            _pp.save(
+                s, os.path.join(out_dir, f"setup_party{r}.prixpre"), s.meta
+            )
+            del s
+            for i in range(n):
+                _prov.reset_preproc_stats()
+                ti = time.perf_counter()
+                pre = _gen_items(provider, trace, r, masks)
+                _block_until_ready([p for _, _, (_, p) in pre.items])
+                dt = time.perf_counter() - ti
+                ks = _prov.get_preproc_stats()
+                pre.offline_ms = 1e3 * dt
+                pre.meta = dict(
+                    meta,
+                    rank=r,
+                    kind="inference",
+                    index=i,
+                    bundle_id=bundle_ids[i],
+                    key_bytes_1p=ks["bytes"],
+                    key_bytes_1p_l128=ks["bytes_l128"],
+                    gen_s=dt,
+                )
+                _pp.save(
+                    pre,
+                    os.path.join(out_dir, f"party{r}_{i:05d}.prixpre"),
+                    pre.meta,
+                )
+                del pre
+    elapsed = time.perf_counter() - t0
+    return dict(
+        out_dir=out_dir,
+        world_size=ws,
+        n=int(n),
+        setup_id=setup_id,
+        bundle_ids=bundle_ids,
+        elapsed_s=elapsed,
+    )
+
+
+def iter_bundles(
+    out_dir,
+    rank=None,
+    n=None,
+    device=None,
+    prepare_bundles=True,
+    bind=True,
+    prefetch=False,
+):
+    """Lazily yield prepared inference bundles from `out_dir` in O(1) memory.
+
+    Args:
+        out_dir: Directory written by `write_bundles` or `generate_to_dir`.
+        rank: Party rank (defaults to `prix.comm.get().get_rank()`).
+        n: Number of inference bundles to yield (defaults to all `party{r}_*`
+            files in `out_dir`, sorted by index).
+        device: Optional target JAX device for loaded arrays.
+        prepare_bundles: If True (default), call `prepare(pre)` before yielding.
+        bind: If True (default), load `setup_party{r}.prixpre` and call
+            `bind_setup(setup)` before yielding the first inference bundle.
+        prefetch: If True, load and decompress the next bundle file in a
+            background thread while the caller replays the current bundle.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    import glob
+    import os
+
+    if rank is None:
+        rank = prix.comm.get().get_rank()
+    rank = int(rank)
+    if bind:
+        setup_path = os.path.join(out_dir, f"setup_party{rank}.prixpre")
+        setup = _pp.load(setup_path, device=device)
+        bind_setup(setup)
+        del setup
+
+    if n is not None:
+        paths = [
+            os.path.join(out_dir, f"party{rank}_{i:05d}.prixpre")
+            for i in range(int(n))
+        ]
+    else:
+        paths = sorted(
+            glob.glob(os.path.join(out_dir, f"party{rank}_*.prixpre"))
+        )
+
+    if not paths:
+        return
+
+    if not prefetch or len(paths) == 1:
+        for p in paths:
+            pre = _pp.load(p, device=device)
+            if prepare_bundles:
+                prepare(pre)
+            yield pre
+        return
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(_pp.load, paths[0], device=device)
+        for next_path in paths[1:]:
+            pre = fut.result()
+            fut = pool.submit(_pp.load, next_path, device=device)
+            if prepare_bundles:
+                prepare(pre)
+            yield pre
+        pre = fut.result()
+        if prepare_bundles:
+            prepare(pre)
+        yield pre
 
 
 # ----------------------------------------------------------------------------

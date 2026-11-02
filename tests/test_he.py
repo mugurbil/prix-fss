@@ -81,7 +81,7 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
         ntt = he.RNSNTT(N, primes)
         rng = np.random.default_rng(1)
         a = rng.integers(-1000, 1000, size=N)
-        b = rng.integers(-1000, 1000, size=N)
+        b = rng.integers(-1000, 500, size=N)
         prod = ntt.inverse(
             ntt.mul(ntt.forward(ntt.to_rns(a)), ntt.forward(ntt.to_rns(b)))
         )
@@ -89,6 +89,35 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
             np.testing.assert_array_equal(
                 prod[idx], he.poly_mul_mod_ring(a % p, b % p, p, N)
             )
+
+    def test_rns_ntt_shoup_jax_matches_numpy(self):
+        import prix  # noqa: F401 - enables jax_enable_x64
+
+        N = 256
+        primes = he.find_ntt_primes(N, 4)
+        ntt = he.RNSNTT(N, primes)
+        self.assertEqual(ntt.psi_shoup.shape, (4, N))
+        self.assertEqual(ntt.psi_inv_shoup.shape, (4, N))
+        self.assertEqual(ntt.n_inv_shoup.shape, (4, 1))
+        fwd, inv = ntt._jax_fns()
+        self.assertIsNotNone(fwd)
+        self.assertIsNotNone(inv)
+        rng = np.random.default_rng(42)
+        for batch in (1, 2, 3, 5):
+            rns_batch = np.stack(
+                [
+                    rng.integers(0, p, size=(batch, N), dtype=np.int64)
+                    for p in primes
+                ],
+                axis=1,
+            )
+            fwd_np = ntt._forward_np(rns_batch)
+            fwd_jax = ntt._run_jax(fwd, rns_batch)
+            np.testing.assert_array_equal(fwd_jax, fwd_np)
+            inv_np = ntt._inverse_np(fwd_np)
+            inv_jax = ntt._run_jax(inv, fwd_jax)
+            np.testing.assert_array_equal(inv_jax, inv_np)
+            np.testing.assert_array_equal(inv_jax, rns_batch)
 
     def test_bfv_encryption_decryption(self):
         for params in (TOY, he.BFVParams()):

@@ -891,6 +891,28 @@ def apply_wview(x, chain):
     return x
 
 
+def cat_wview(wviews, axis=0):
+    """Return a composite weight view representing `jnp.concatenate`."""
+    if not wviews or any(wv is None for wv in wviews):
+        return None
+    return ("__cat__", (("cat", (int(axis), tuple(wviews))),))
+
+
+def resolve_wview(wid, chain, get_base):
+    """Resolve `(wid, chain)` using `get_base(base_wid)` for base tensors."""
+    if wid == "__cat__":
+        if not chain or chain[0][0] != "cat":
+            raise ValueError(f"malformed composite weight view: {chain!r}")
+        axis, subviews = chain[0][1]
+        parts = [
+            resolve_wview(sub_wid, sub_chain, get_base)
+            for sub_wid, sub_chain in subviews
+        ]
+        x = jnp.concatenate(parts, axis=int(axis))
+        return apply_wview(x, chain[1:])
+    return apply_wview(get_base(wid), chain)
+
+
 def _weight_entry(wid):
     ent = _weight_registry().get(wid)
     if ent is None:
@@ -2663,7 +2685,9 @@ class TrustedThirdParty(TupleProvider):
         else:
             dev_a = dev_c = device
         wid, chain = _wview
-        delta_view = apply_wview(self._weight_delta(wid, dev_b), chain)
+        delta_view = resolve_wview(
+            wid, chain, lambda w: self._weight_delta(w, dev_b)
+        )
         generator_a = TTPClient.get().get_generator(device=dev_a)
         s0 = tuple(size0)
         a = generate_random_ring_element(
@@ -3270,7 +3294,7 @@ class TTPServer:
     def masked_linear(self, size0, op, wid, chain, *args, **kwargs):
         """Generate party 0's share of `op(a, view(b))` for weight `wid`."""
         a = self._get_additive_prss(tuple(size0))
-        b = apply_wview(self._weight_masks[str(wid)], chain)
+        b = resolve_wview(wid, chain, lambda w: self._weight_masks[str(w)])
         c = _eval_ring_op(op, a, b, *args, **kwargs)
         return c - self._get_additive_prss(c.shape, remove_rank=True)
 

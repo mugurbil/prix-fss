@@ -38,6 +38,7 @@ import functools
 import hashlib
 import logging
 import os
+import platform
 import secrets
 import subprocess
 import sys
@@ -275,18 +276,25 @@ def _aes_build_dirs(csrc_dir):
     return dirs
 
 
+def _aes_arch_flags():
+    mach = platform.machine().lower()
+    if mach in ("aarch64", "arm64"):
+        return ["-march=armv8-a+crypto"]
+    return ["-maes", "-msse2"]
+
+
 def _compile_aes(c_path, so_path):
     """Compiles into a temp file and renames atomically; returns (ok, log)."""
     logs = []
     d = os.path.dirname(so_path)
+    arch_flags = _aes_arch_flags()
     for flags in (["-fopenmp"], []):
         fd, tmp = tempfile.mkstemp(prefix=".libprix_aes-", suffix=".so", dir=d)
         os.close(fd)
         cmd = [
             "gcc",
             "-O3",
-            "-maes",
-            "-msse2",
+            *arch_flags,
             "-fPIC",
             "-shared",
             *flags,
@@ -317,6 +325,7 @@ def _bind_aes(lib):
     sz, ci = ctypes.c_size_t, ctypes.c_int
     sigs = {
         "prix_aes_supported": ([], ci),
+        "prix_aes_vaes": ([], ci),
         "prix_aes_openmp": ([], ci),
         "prix_aes_set_threads": ([ci], None),
         "prix_aes128_ctr_u64": (
@@ -458,6 +467,8 @@ def _get_aes_lib():
             )
             _AES_LIB = False
             return _AES_LIB
+        _AES_INFO["arch"] = platform.machine()
+        _AES_INFO["vaes"] = bool(lib.prix_aes_vaes())
         _AES_INFO["openmp"] = bool(lib.prix_aes_openmp())
         _AES_INFO["threads"] = _aes_threads() if _AES_INFO["openmp"] else 1
         lib.prix_aes_set_threads(int(_AES_INFO["threads"]))
@@ -466,12 +477,12 @@ def _get_aes_lib():
 
 
 def aes_available():
-    """Returns whether the x86-64 AES-NI library is available."""
+    """Returns whether the hardware AES library is available."""
     return bool(_get_aes_lib())
 
 
 def aes_info():
-    """Returns path, OpenMP support, and thread count of the AES-NI library."""
+    """Returns path, arch, VAES/OpenMP support, and thread count of AES lib."""
     return dict(_AES_INFO) if aes_available() else {}
 
 
