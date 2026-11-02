@@ -66,7 +66,7 @@ RULES = [
     ("prix/approximations/*", CORE),
     ("prix/circuit.py", CORE),
     ("prix/encoder.py", CORE),
-    ("prix/fss.py", CORE),
+    ("prix/fss/*", CORE),
     ("prix/io.py", CORE),
     ("prix/luts.py", CORE),
     ("prix/protocols.py", CORE),
@@ -75,7 +75,7 @@ RULES = [
     ("prix/csrc/*", CORE),
     ("prix/config/*", CORE),
     ("prix/launcher.py", CORE | {"async_comm", "devices"}),
-    ("prix/provider.py", CORE | {"dealer", "matmul", "profiling"}),
+    ("prix/provider/*", CORE | {"dealer", "matmul", "profiling"}),
     ("prix/dealer.py", {"dealer", "preprocessing", "integration", "security"}),
     (
         "prix/preprocessing.py",

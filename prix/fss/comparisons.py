@@ -1,0 +1,586 @@
+#!/usr/bin/env python3
+
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""DPF key generation and SIGMA 2-round comparison / ReLU protocols."""
+
+import functools
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from prix import ringprobe
+import prix.communicator as comm
+from prix.config import cfg
+from prix.fss.primitives import DATATYPE
+from prix.fss.primitives import _aes128_dpf_eval_lt_jax
+from prix.fss.primitives import _chacha_block
+from prix.fss.primitives import _chacha_rounds
+from prix.fss.primitives import _cw_pack
+from prix.fss.primitives import _fss_jit
+from prix.fss.primitives import _lanes
+from prix.fss.primitives import _prg2
+from prix.fss.primitives import _smask
+from prix.fss.primitives import _u64
+from prix.fss.primitives import _use_aes_fss
+from prix.fss.primitives import reveal_packed_bits
+from prix.fss.primitives import seed_from_raw
+from prix.random import _sm64_raw
+
+
+@_fss_jit(static_argnames=("nbits",))
+def dpf_gen_jit(
+    alpha: jnp.ndarray, k0_0: jnp.ndarray, k1_0: jnp.ndarray, nbits: int = 63
+):
+    """Vectorized DPF key generation for prefix comparison `< alpha`.
+
+    Returns `cw_all` of shape `(nbits, N)` uint64 where each level packs
+    `s_cw | t_cw_L | (t_cw_R << 1)` into a single 64-bit word.
+    """
+    lanes = _lanes(k0_0, alpha)
+    if lanes:
+        if _use_aes_fss():
+            import prix.fss as _fss
+
+            return _fss._aes128_dpf_gen_jax(alpha, k0_0, k1_0, nbits)
+        s0 = _smask(k0_0, True)
+        s1 = _smask(k1_0, True)
+        t0 = jnp.zeros_like(alpha)
+        t1 = jnp.ones_like(alpha)
+
+        def scan_lanes(carry, shift):
+            s0, t0, s1, t1 = carry
+            alpha_i = (alpha >> shift) & jnp.uint64(1)
+            s0L, t0L, s0R, t0R = _prg2(s0, True)
+            s1L, t1L, s1R, t1R = _prg2(s1, True)
+
+            go_right = alpha_i == jnp.uint64(1)
+            s_lose_0 = jnp.where(go_right, s0L, s0R)
+            s_lose_1 = jnp.where(go_right, s1L, s1R)
+            s_cw = s_lose_0 ^ s_lose_1
+
+            t_cw_L = t0L ^ t1L ^ alpha_i ^ jnp.uint64(1)
+            t_cw_R = t0R ^ t1R ^ alpha_i
+            cw_packed = _cw_pack(s_cw, t_cw_L, t_cw_R, True)
+
+            s0_keep = jnp.where(go_right, s0R, s0L)
+            s1_keep = jnp.where(go_right, s1R, s1L)
+            t0_keep = jnp.where(go_right, t0R, t0L)
+            t1_keep = jnp.where(go_right, t1R, t1L)
+            t_cw_keep = jnp.where(go_right, t_cw_R, t_cw_L)
+
+            s0_next = s0_keep ^ jnp.where(
+                t0 == jnp.uint64(1), s_cw, jnp.uint64(0)
+            )
+            s1_next = s1_keep ^ jnp.where(
+                t1 == jnp.uint64(1), s_cw, jnp.uint64(0)
+            )
+            t0_next = t0_keep ^ (t0 & t_cw_keep)
+            t1_next = t1_keep ^ (t1 & t_cw_keep)
+            return (s0_next, t0_next, s1_next, t1_next), cw_packed
+
+        shifts = jnp.arange(nbits - 1, -1, -1, dtype=jnp.uint64)
+        _, cw_all = jax.lax.scan(scan_lanes, (s0, t0, s1, t1), shifts)
+        return cw_all
+
+    one = jnp.uint64(1)
+    zero = jnp.uint64(0)
+    seed_mask = ~jnp.uint64(3)
+    clear_bit1 = ~jnp.uint64(2)
+    c_L = jnp.uint64(0x9E3779B97F4A7C15)
+    c_R = jnp.uint64(0x3C6EF372FE94F82A)
+    m1 = jnp.uint64(0xBF58476D1CE4E5B9)
+    m2 = jnp.uint64(0x94D049BB133111EB)
+
+    st0 = k0_0 & seed_mask
+    st1 = (k1_0 & seed_mask) | one
+
+    def mix2(s):
+        z1 = s + c_L
+        z1 = (z1 ^ (z1 >> jnp.uint64(30))) * m1
+        z1 = (z1 ^ (z1 >> jnp.uint64(27))) * m2
+        z1 = (z1 ^ (z1 >> jnp.uint64(31))) & clear_bit1
+        z2 = s + c_R
+        z2 = (z2 ^ (z2 >> jnp.uint64(30))) * m1
+        z2 = (z2 ^ (z2 >> jnp.uint64(27))) * m2
+        z2 = (z2 ^ (z2 >> jnp.uint64(31))) & clear_bit1
+        return z1, z2
+
+    def scan_body(carry, shift):
+        st0, st1 = carry
+        alpha_i = (alpha >> shift) & one
+        r_mask = zero - alpha_i
+        l_mask = ~r_mask
+
+        st0L, st0R = mix2(st0 & seed_mask)
+        st1L, st1R = mix2(st1 & seed_mask)
+
+        st_lose = ((st0L ^ st1L) & r_mask) | ((st0R ^ st1R) & l_mask)
+        s_cw = st_lose & seed_mask
+        t_cw_L = ((st0L ^ st1L) & one) ^ alpha_i ^ one
+        t_cw_R = ((st0R ^ st1R) & one) ^ alpha_i
+        cw_packed = s_cw | t_cw_L | (t_cw_R << one)
+
+        t_cw_keep = ((t_cw_L & l_mask) | (t_cw_R & r_mask)) & one
+        cw_keep = s_cw | t_cw_keep
+        st0_keep = (st0L & l_mask) | (st0R & r_mask)
+        st1_keep = (st1L & l_mask) | (st1R & r_mask)
+
+        st0_next = st0_keep ^ (cw_keep & (zero - (st0 & one)))
+        st1_next = st1_keep ^ (cw_keep & (zero - (st1 & one)))
+        return (st0_next, st1_next), cw_packed
+
+    shifts = jnp.arange(nbits - 1, -1, -1, dtype=jnp.uint64)
+    _, cw_all = jax.lax.scan(scan_body, (st0, st1), shifts)
+    return cw_all
+
+
+@_fss_jit(static_argnames=("party_id", "nbits"))
+def dpf_eval_lt_jit(
+    x: jnp.ndarray,
+    s_init: jnp.ndarray,
+    cw_all: jnp.ndarray,
+    party_id: int,
+    nbits: int = 63,
+):
+    """Vectorized DPF prefix-comparison evaluation returning a `{0, 1}` share.
+
+    Computes an XOR share of `1{x < alpha}` for `nbits`-bit unsigned integer
+    `x`.
+    """
+    lanes = _lanes(s_init, x)
+    one = jnp.uint64(1)
+    zero = jnp.uint64(0)
+    seed_mask = ~jnp.uint64(3)
+
+    if lanes:
+        if _use_aes_fss():
+            return _aes128_dpf_eval_lt_jax(x, s_init, cw_all, party_id, nbits)
+        s0_lo = jnp.broadcast_to(s_init[0] & seed_mask, x.shape) | jnp.uint64(
+            party_id & 1
+        )
+        s0_hi = jnp.broadcast_to(s_init[1], x.shape)
+        st = jnp.stack([s0_lo, s0_hi], axis=0)
+
+        def body(i, st):
+            lo = st[0]
+            t = lo & one
+            acc_bit1 = lo & jnp.uint64(2)
+            shift = jnp.uint64(nbits - 1 - i)
+            x_i = (x >> shift) & one
+            r_mask = zero - x_i
+            l_mask = ~r_mask
+            t_mask = zero - t
+
+            w = _chacha_block(st, 0x50524734, _chacha_rounds())
+            l_m32 = l_mask.astype(jnp.uint32)
+            r_m32 = r_mask.astype(jnp.uint32)
+            w_s_lo = (w[0] & l_m32) | (w[4] & r_m32)
+            w_s_hi = (w[1] & l_m32) | (w[5] & r_m32)
+            w_s2_lo = (w[2] & l_m32) | (w[6] & r_m32)
+            w_s2_hi = (w[3] & l_m32) | (w[7] & r_m32)
+            w_t = (w[8] & l_m32) | (w[9] & r_m32)
+
+            s_nr_lo = _u64(w_s_lo, w_s_hi) & seed_mask
+            s_nr_hi = _u64(w_s2_lo, w_s2_hi)
+            t_nr = (w_t & jnp.uint32(1)).astype(jnp.uint64)
+
+            cw_lo = cw_all[i, 0]
+            cw_hi = cw_all[i, 1]
+            s_cw_lo = cw_lo & seed_mask
+            t_cw = (cw_lo >> x_i) & one
+
+            s_next_lo = s_nr_lo ^ (s_cw_lo & t_mask)
+            s_next_hi = s_nr_hi ^ (cw_hi & t_mask)
+            t_next = t_nr ^ (t & t_cw)
+
+            new_acc_bit1 = acc_bit1 ^ (((one - x_i) & (t ^ t_next)) << one)
+            st_next_lo = s_next_lo | new_acc_bit1 | t_next
+            return jnp.stack([st_next_lo, s_next_hi], axis=0)
+
+        st_final = jax.lax.fori_loop(0, nbits, body, st)
+        return (st_final[0] >> one) & one
+
+    clear_bit1 = ~jnp.uint64(2)
+    c_L = jnp.uint64(0x9E3779B97F4A7C15)
+    m1 = jnp.uint64(0xBF58476D1CE4E5B9)
+    m2 = jnp.uint64(0x94D049BB133111EB)
+
+    st = jnp.broadcast_to(s_init & seed_mask, x.shape) | jnp.uint64(
+        party_id & 1
+    )
+    acc = jnp.zeros_like(x)
+    for i in range(nbits):
+        t = st & one
+        x_i = (x >> jnp.uint64(nbits - 1 - i)) & one
+        z = (st & seed_mask) + (c_L << x_i)
+        z = (z ^ (z >> jnp.uint64(30))) * m1
+        z = (z ^ (z >> jnp.uint64(27))) * m2
+        z = z ^ (z >> jnp.uint64(31))
+
+        cw = cw_all[i]
+        cw_aligned = (cw & seed_mask) | ((cw >> x_i) & one)
+        st_next = (z & clear_bit1) ^ (cw_aligned & (zero - t))
+        acc = acc ^ ((one - x_i) & (st ^ st_next))
+        st = st_next
+    return acc & one
+
+
+@_fss_jit(static_argnames=("party_id", "nbits"))
+def fss_msb_eval_jit(
+    x_hat_i64: jnp.ndarray,
+    s_init: jnp.ndarray,
+    cw_all: jnp.ndarray,
+    msb_r_sh: jnp.ndarray,
+    party_id: int,
+    nbits: int = 63,
+):
+    """Evaluates signed 2's complement MSB / DReLU (`x < 0`) from `x_hat`.
+
+    Uses SIGMA's Lemma 1 identity:
+      MSB_n(x) = MSB_n(x_hat) ^ MSB_n(-r_in)
+                 ^ 1{ (~x_hat mod 2^(n-1)) < (-r_in mod 2^(n-1)) }.
+    """
+    x_hat_u = jax.lax.bitcast_convert_type(x_hat_i64.reshape(-1), jnp.uint64)
+    low_mask = (
+        (jnp.uint64(1) << jnp.uint64(nbits)) - jnp.uint64(1)
+        if nbits < 64
+        else ~jnp.uint64(0)
+    )
+    z = (~x_hat_u) & low_mask
+    lt_sh = dpf_eval_lt_jit(z, s_init, cw_all, party_id, nbits)
+    msb_xhat = (x_hat_u >> jnp.uint64(nbits)) & jnp.uint64(1)
+    out_sh = lt_sh ^ msb_r_sh
+    if party_id == 1:
+        out_sh = out_sh ^ msb_xhat
+    return out_sh.astype(DATATYPE).reshape(x_hat_i64.shape)
+
+
+@_fss_jit(static_argnames=("party_id", "nbits"))
+def fss_msb_eval_3way_jit(
+    x_hat_i64: jnp.ndarray,
+    w_int: jnp.ndarray,
+    s_init: jnp.ndarray,
+    cw_all: jnp.ndarray,
+    msb_r_sh: jnp.ndarray,
+    party_id: int,
+    nbits: int = 63,
+):
+    """Evaluates 3 shifted comparisons on one DPF key and one opened `x_hat`.
+
+    Tests:
+      1. `x < 0`           at `x_hat`
+      2. `x - w < 0`       at `x_hat - w`
+      3. `x + w - 1 < 0`   at `x_hat + w - 1` (which is `x <= -w`)
+    Returns binary shares `(ltz_bin, check_bin)` of `(1{x < 0}, 1{|x| < w})`
+    stacked along axis 0 with shape `(2, *x_hat.shape)`.
+    """
+    orig_shape = x_hat_i64.shape
+    xh0 = jax.lax.bitcast_convert_type(x_hat_i64.reshape(-1), jnp.uint64)
+    w_u = jax.lax.bitcast_convert_type(jnp.int64(w_int), jnp.uint64)
+    xh1 = xh0 - w_u
+    xh2 = xh0 + w_u - jnp.uint64(1)
+
+    low_mask = (
+        (jnp.uint64(1) << jnp.uint64(nbits)) - jnp.uint64(1)
+        if nbits < 64
+        else ~jnp.uint64(0)
+    )
+    z_all = (~jnp.stack([xh0, xh1, xh2], axis=0)) & low_mask
+    lanes = _lanes(s_init, xh0)
+    s_b = s_init[:, None, :] if lanes else s_init[None, :]
+    cw_b = cw_all[:, :, None, :] if lanes else cw_all[:, None, :]
+    acc_all = dpf_eval_lt_jit(z_all, s_b, cw_b, party_id, nbits)
+    acc0, acc1, acc2 = acc_all[0], acc_all[1], acc_all[2]
+
+    b0 = acc0 ^ msb_r_sh
+    # Notice: in b1 ^ b2, msb_r_sh XORs with itself and cancels out!
+    b_check = acc1 ^ acc2
+    if party_id == 1:
+        msb0 = (xh0 >> jnp.uint64(nbits)) & jnp.uint64(1)
+        msb1 = (xh1 >> jnp.uint64(nbits)) & jnp.uint64(1)
+        msb2 = (xh2 >> jnp.uint64(nbits)) & jnp.uint64(1)
+        b0 = b0 ^ msb0
+        b_check = b_check ^ msb1 ^ msb2
+
+    return jnp.stack(
+        [
+            b0.astype(DATATYPE).reshape(orig_shape),
+            b_check.astype(DATATYPE).reshape(orig_shape),
+        ],
+        axis=0,
+    )
+
+
+@functools.partial(jax.jit, static_argnames=("is_rank0",))
+def _b2a_combine_jit(rA_share, z, is_rank0: bool):
+    res = rA_share * (jnp.int64(1) - jnp.int64(2) * z)
+    return (res + z) if is_rank0 else res
+
+
+@jax.jit
+def _drelu_mul_combine_jit(x_share, x_hat, rA_share, w_share, z):
+    """Computes additive shares of `relu(x) = x - b * x` in 0 extra rounds.
+
+    Given opened `x_hat = x + r_in` (Round 1) and opened `z = b ^ rB`
+    (Round 2):
+      (b * x)_i = z * x_i + (1 - 2*z) * (rA_i * x_hat - w_i)
+    where `w = rA * r_in (mod 2^64)`.
+    """
+    bx_share = z * x_share + (jnp.int64(1) - jnp.int64(2) * z) * (
+        rA_share * x_hat - w_share
+    )
+    return x_share - bx_share
+
+
+@functools.partial(jax.jit, static_argnames=("is_rank0",))
+def _ltz_abs_lt_combine_jit(
+    x_share, x_hat, rA_share, w_share, z_both, is_rank0: bool
+):
+    """Reconstructs arithmetic shares of `(ltz, check, ltz * x)`.
+
+    Uses the single 2-bit-per-element B2A reveal `z_both = [z_ltz, z_check]`.
+    """
+    z0, z1 = z_both[0], z_both[1]
+    rA0, rA1 = rA_share[0], rA_share[1]
+    sign0 = jnp.int64(1) - jnp.int64(2) * z0
+    sign1 = jnp.int64(1) - jnp.int64(2) * z1
+    ltz_sh = rA0 * sign0 + jnp.where(is_rank0, z0, jnp.int64(0))
+    check_sh = rA1 * sign1 + jnp.where(is_rank0, z1, jnp.int64(0))
+    neg_part_sh = z0 * x_share + sign0 * (rA0 * x_hat - w_share)
+    return ltz_sh, check_sh, neg_part_sh
+
+
+@_fss_jit(
+    static_argnames=("shape", "nbits", "mode", "is_rank0", "lanes"),
+    eager_aes=False,  # fused program; AES C kernels run via pure_callback
+)
+def _tfp_dcf_key_jit(
+    c_glob,
+    c0,
+    c1,
+    s_glob,
+    s0,
+    s1,
+    shape,
+    nbits: int,
+    mode: str,
+    is_rank0: bool,
+    lanes: int = 1,
+):
+    """Generates correlated FSS/DCF keys and B2A/DReLU masks in TFP."""
+    n = int(np.prod(shape)) if len(shape) > 0 else 1
+    glob_raw = _sm64_raw(s_glob, c_glob, (4 + 2 * (lanes - 1), n))
+    r_in = glob_raw[0]
+    k0_0 = seed_from_raw(glob_raw[1], glob_raw[4] if lanes == 2 else None)
+    k1_0 = seed_from_raw(glob_raw[2], glob_raw[5] if lanes == 2 else None)
+    r_bits = glob_raw[3]
+
+    neg_r_u = jax.lax.bitcast_convert_type(-r_in, jnp.uint64)
+    low_mask = (
+        (jnp.uint64(1) << jnp.uint64(nbits)) - jnp.uint64(1)
+        if nbits < 64
+        else ~jnp.uint64(0)
+    )
+    alpha = neg_r_u & low_mask
+    msb_r = (neg_r_u >> jnp.uint64(nbits)) & jnp.uint64(1)
+    cw_all = dpf_gen_jit(alpha, k0_0, k1_0, nbits)
+    s_init = k0_0 if is_rank0 else k1_0
+
+    if mode == "ltz":
+        p0 = _sm64_raw(s0, c0, (4, n))
+        p1 = _sm64_raw(s1, c1, (4, n))
+        diff_a = p0[:2] - p1[:2]
+        diff_b = (p0[2:] ^ p1[2:]) & jnp.int64(1)
+        r0 = r_bits & jnp.int64(1)
+        if is_rank0:
+            r_in_sh = (diff_a[0] + r_in).reshape(shape)
+            rA_sh = (diff_a[1] + r0).reshape(shape)
+            msb_r_sh = (
+                jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64) ^ msb_r
+            )
+            rB_sh = (diff_b[1] ^ r0).reshape(shape)
+        else:
+            r_in_sh = diff_a[0].reshape(shape)
+            rA_sh = diff_a[1].reshape(shape)
+            msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
+            rB_sh = diff_b[1].reshape(shape)
+        return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh
+    elif mode == "relu":
+        p0 = _sm64_raw(s0, c0, (5, n))
+        p1 = _sm64_raw(s1, c1, (5, n))
+        diff_a = p0[:3] - p1[:3]
+        diff_b = (p0[3:] ^ p1[3:]) & jnp.int64(1)
+        r0 = r_bits & jnp.int64(1)
+        w = r0 * r_in
+        if is_rank0:
+            r_in_sh = (diff_a[0] + r_in).reshape(shape)
+            rA_sh = (diff_a[1] + r0).reshape(shape)
+            w_sh = (diff_a[2] + w).reshape(shape)
+            msb_r_sh = (
+                jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64) ^ msb_r
+            )
+            rB_sh = (diff_b[1] ^ r0).reshape(shape)
+        else:
+            r_in_sh = diff_a[0].reshape(shape)
+            rA_sh = diff_a[1].reshape(shape)
+            w_sh = diff_a[2].reshape(shape)
+            msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
+            rB_sh = diff_b[1].reshape(shape)
+        return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh, w_sh
+    else:
+        p0 = _sm64_raw(s0, c0, (7, n))
+        p1 = _sm64_raw(s1, c1, (7, n))
+        diff_a = p0[:4] - p1[:4]
+        diff_b = (p0[4:] ^ p1[4:]) & jnp.int64(1)
+        r0 = r_bits & jnp.int64(1)
+        r1 = (r_bits >> jnp.int64(1)) & jnp.int64(1)
+        r_pair = jnp.stack([r0, r1], axis=0)
+        w0 = r0 * r_in
+        if is_rank0:
+            r_in_sh = (diff_a[0] + r_in).reshape(shape)
+            rA_sh = (diff_a[1:3] + r_pair).reshape((2,) + shape)
+            w_sh = (diff_a[3] + w0).reshape(shape)
+            msb_r_sh = (
+                jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64) ^ msb_r
+            )
+            rB_sh = (diff_b[1:3] ^ r_pair).reshape((2,) + shape)
+        else:
+            r_in_sh = diff_a[0].reshape(shape)
+            rA_sh = diff_a[1:3].reshape((2,) + shape)
+            w_sh = diff_a[3].reshape(shape)
+            msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
+            rB_sh = diff_b[1:3].reshape((2,) + shape)
+        return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh, w_sh
+
+
+def get_fss_nbits():
+    """Returns bit-width `nbits = fss_bits - 1` for DCF prefix comparisons."""
+    fss_bits = int(getattr(cfg.mpc, "fss_bits", 64))
+    return max(16, min(63, fss_bits - 1))
+
+
+def fss_ltz(x):
+    """Evaluates 2-round FSS comparison `x < 0` (DReLU).
+
+    - Round 1: open `x_hat = x + r_in` (8 B/elem), evaluate DPF locally.
+    - Round 2: open bit-packed `z = b ^ rB` (0.125 B/elem), reconstruct `b`
+      in Z_{2^64}.
+    """
+    from prix.array import Array
+    from prix.array import Ptype
+    from prix.provider import get_default_provider
+
+    provider = get_default_provider()
+    nbits = get_fss_nbits()
+    party_id = comm.get().get_rank()
+    is_rank0 = party_id == 0
+
+    r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh = provider.generate_dcf_key(
+        x.size(), nbits=nbits, mode="ltz", device=x.device
+    )
+    x_hat = comm.get().all_reduce(x.share + r_in_sh, op="sum")
+    b_sh = fss_msb_eval_jit(x_hat, s_init, cw_all, msb_r_sh, party_id, nbits)
+    z = reveal_packed_bits(b_sh ^ rB_sh)
+    out_share = _b2a_combine_jit(rA_sh, z, is_rank0)
+    return Array.from_shares(
+        out_share, precision=0, device=x.device, ptype=Ptype.arithmetic
+    )
+
+
+def fss_relu(x):
+    """Evaluates 2-round fused FSS ReLU (`x * (x >= 0)`).
+
+    - Round 1: open `x_hat = x + r_in` (8 B/elem), evaluate DPF locally for
+      `b = 1{x < 0}`.
+    - Round 2: open bit-packed `z = b ^ rB` (0.125 B/elem), locally compute
+      `x - b * x` using preprocessed `w = rA * r_in` (0 extra rounds, 0 Beaver
+      multiplications).
+    """
+    from prix.array import Array
+    from prix.array import Ptype
+    from prix.provider import get_default_provider
+
+    provider = get_default_provider()
+    nbits = get_fss_nbits()
+    party_id = comm.get().get_rank()
+
+    r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh, w_sh = (
+        provider.generate_dcf_key(
+            x.size(), nbits=nbits, mode="relu", device=x.device
+        )
+    )
+    x_hat = comm.get().all_reduce(x.share + r_in_sh, op="sum")
+    b_sh = fss_msb_eval_jit(x_hat, s_init, cw_all, msb_r_sh, party_id, nbits)
+    z = reveal_packed_bits(b_sh ^ rB_sh)
+    out_share = _drelu_mul_combine_jit(x.share, x_hat, rA_sh, w_sh, z)
+    return Array.from_shares(
+        out_share,
+        precision=x.precision,
+        device=x.device,
+        ptype=Ptype.arithmetic,
+    )
+
+
+def fss_max_pairwise(x, y):
+    """Evaluates 2-round pairwise maximum `max(x, y) = y + ReLU(x - y)`.
+
+    Uses fused FSS ReLU; costs 2 rounds and 8.125 B/elem (vs. 9 rounds and
+    232 B/elem in GMW+Beaver).
+    """
+    return y + fss_relu(x - y)
+
+
+def fss_ltz_and_abs_lt(x, width, return_neg_part=False):
+    """Evaluates 2-round multi-comparison `(x < 0, |x| < width)`.
+
+    Optionally also computes `neg_part = (x < 0) * x` using a single DPF key
+    and a single opened `x_hat = x + r_in`:
+      - Round 1: open `x_hat = x + r_in` (8 B/elem), evaluate DPF at `x_hat`,
+        `x_hat - w`, and `x_hat + w - 1`.
+      - Round 2: open 2 bit-packed B2A bits (0.25 B/elem), reconstruct `ltz`,
+        `check`, and `neg_part = ltz * x`.
+    """
+    ringprobe.record("cmp", x.share)
+    from prix.array import Array
+    from prix.array import Ptype
+    from prix.provider import get_default_provider
+
+    provider = get_default_provider()
+    nbits = get_fss_nbits()
+    party_id = comm.get().get_rank()
+    is_rank0 = party_id == 0
+
+    w_int = int(round(float(width) * (1 << x.precision)))
+    r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh, w_sh = (
+        provider.generate_dcf_key(
+            x.size(), nbits=nbits, mode="ltz_abs_lt", device=x.device
+        )
+    )
+    x_hat = comm.get().all_reduce(x.share + r_in_sh, op="sum")
+    b_both = fss_msb_eval_3way_jit(
+        x_hat, w_int, s_init, cw_all, msb_r_sh, party_id, nbits
+    )
+    z_both = reveal_packed_bits(b_both ^ rB_sh)
+    ltz_sh, check_sh, neg_part_sh = _ltz_abs_lt_combine_jit(
+        x.share, x_hat, rA_sh, w_sh, z_both, is_rank0
+    )
+    ltz_arr = Array.from_shares(
+        ltz_sh, precision=0, device=x.device, ptype=Ptype.arithmetic
+    )
+    check_arr = Array.from_shares(
+        check_sh, precision=0, device=x.device, ptype=Ptype.arithmetic
+    )
+    if return_neg_part:
+        neg_part_arr = Array.from_shares(
+            neg_part_sh,
+            precision=x.precision,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        return ltz_arr, check_arr, neg_part_arr
+    return ltz_arr, check_arr

@@ -31,8 +31,8 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 | `prix/launcher.py` | `prix.run` / `run_multiprocess`: spawns parties, dealer and evaluator; start method, core pinning, device planning |
 | `prix/array.py`, `prix/tensor_ops.py`, `prix/protocols.py`, `prix/circuit.py` | `prix.Array`: secret-shared tensor, tensor views/reductions, arithmetic ring protocols/truncation, and binary/A2B/B2A circuits |
 | `prix/approximations/`, `prix/luts.py` | Nonlinearities (`dispatch`, `elementary`, `activations`, `reductions`) dispatched on `cfg.functions.<fn>.method`; table construction |
-| `prix/fss.py` | DPF/DCF protocols: SIGMA comparisons and truncation, Wave LUTs; its docstring is a module map |
-| `prix/provider.py` | Correlated randomness: `TupleProvider`, `TrustedFirstParty` (simulated), `TrustedThirdParty` + `TTPClient`/`TTPServer`, ring matmul kernels, interceptors, weight registry |
+| `prix/fss/` | DPF/DCF protocols (`primitives`, `comparisons`, `truncation`, `wave`): SIGMA comparisons and truncation, Wave LUTs |
+| `prix/provider/` | Correlated randomness (`base`, `ring`, `tfp`, `ttp`): `TupleProvider`, `TrustedFirstParty` (simulated), `TrustedThirdParty` + `TTPClient`/`TTPServer`, ring matmul kernels, interceptors, weight registry |
 | `prix/dealer.py`, `prix/preprocessing.py` | Offline dealer jobs and bundles; record/replay of the offline phase |
 | `prix/random.py`, `prix/csrc/aes_prng.c` | PRGs (AES-NI, ChaCha, SipHash); the C library is compiled on first use, so `gcc` is needed for AES |
 | `prix/communicator/` | Transports: `process` (shared memory), `tcp` (HMAC auth, mTLS), `distributed`; `wire.py` is the pickle-free format |

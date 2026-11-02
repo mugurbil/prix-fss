@@ -1,0 +1,777 @@
+#!/usr/bin/env python3
+
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""FSS bit-packing, tree-PRGs (AES-128-NI, ChaCha, SplitMix64), and C API."""
+
+import ctypes
+import functools
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+import prix.communicator as comm
+from prix.config import cfg
+from prix.random import _require_aes
+from prix.random import check_aes_rc
+
+DATATYPE = jnp.int64
+
+_BIT_SHIFTS_U64 = jnp.arange(64, dtype=jnp.uint64)
+
+
+@jax.jit
+def _pack_bits_1d_jit(padded_u64):
+    """Packs a 1D uint64 array of {0,1} values into 64-bit words."""
+    blocks = (padded_u64 & jnp.uint64(1)).reshape(-1, 64)
+    shifted = blocks << _BIT_SHIFTS_U64[None, :]
+    packed = jnp.bitwise_or.reduce(shifted, axis=1)
+    return jax.lax.bitcast_convert_type(packed, DATATYPE)
+
+
+@functools.partial(jax.jit, static_argnames=("n_orig",))
+def _unpack_bits_1d_jit(packed_i64, n_orig: int):
+    """Unpacks a 1D int64 array of packed bits into n_orig values in {0, 1}."""
+    packed_u64 = jax.lax.bitcast_convert_type(packed_i64, jnp.uint64)
+    bits_2d = (packed_u64[:, None] >> _BIT_SHIFTS_U64[None, :]) & jnp.uint64(1)
+    return bits_2d.reshape(-1)[:n_orig].astype(DATATYPE)
+
+
+def pack_bits(bit_share):
+    """Packs an arbitrary-shape {0, 1} array into a 64x smaller 1D array."""
+    flat = jnp.asarray(bit_share, dtype=DATATYPE).reshape(-1)
+    n = flat.shape[0]
+    if n == 0:
+        return flat
+    rem = n % 64
+    if rem != 0:
+        flat = jnp.pad(flat, (0, 64 - rem))
+    return _pack_bits_1d_jit(jax.lax.bitcast_convert_type(flat, jnp.uint64))
+
+
+def unpack_bits(packed_i64, shape):
+    """Unpacks a 1D packed int64 array back to `shape` with values in {0, 1}."""
+    n = int(np.prod(shape)) if len(shape) > 0 else 1
+    if n == 0:
+        return jnp.zeros(shape, dtype=DATATYPE)
+    flat = _unpack_bits_1d_jit(packed_i64, n)
+    return flat.reshape(shape)
+
+
+def reveal_packed_bits(bit_share):
+    """Reveals a binary-shared {0, 1} tensor via bit-packed all_reduce."""
+    shape = bit_share.shape
+    packed = pack_bits(bit_share)
+    revealed_packed = comm.get().all_reduce(packed, op="bxor")
+    return unpack_bits(revealed_packed, shape)
+
+
+@jax.jit
+def _prg2_u64(seeds: jnp.ndarray):
+    """Vectorized 2-output PRG mapping 62-bit seeds to `(sL, tL, sR, tR)`.
+
+    Uses two rounds of SplitMix64 mixing and clears bits 0 and 1 of `sL, sR`
+    so each level's correction word `(s_cw, t_cw_L, t_cw_R)` packs into a
+    single 64-bit word.
+    """
+    z1 = seeds + jnp.uint64(0x9E3779B97F4A7C15)
+    z1 = (z1 ^ (z1 >> jnp.uint64(30))) * jnp.uint64(0xBF58476D1CE4E5B9)
+    z1 = (z1 ^ (z1 >> jnp.uint64(27))) * jnp.uint64(0x94D049BB133111EB)
+    z1 = z1 ^ (z1 >> jnp.uint64(31))
+
+    z2 = seeds + jnp.uint64(0x3C6EF372FE94F82A)
+    z2 = (z2 ^ (z2 >> jnp.uint64(30))) * jnp.uint64(0xBF58476D1CE4E5B9)
+    z2 = (z2 ^ (z2 >> jnp.uint64(27))) * jnp.uint64(0x94D049BB133111EB)
+    z2 = z2 ^ (z2 >> jnp.uint64(31))
+
+    tL = z1 & jnp.uint64(1)
+    tR = z2 & jnp.uint64(1)
+    mask = ~jnp.uint64(3)
+    sL = z1 & mask
+    sR = z2 & mask
+    return sL, tL, sR, tR
+
+
+@jax.jit
+def _prg4_u64(seeds: jnp.ndarray):
+    """Vectorized 4-output PRG mapping 62-bit seeds to 6 outputs.
+
+    Produces `(sL, tL, vL, sR, tR, vR)` for Boyle et al. arithmetic DCF
+    over Z_{2^64}.
+    """
+    sL, tL, sR, tR = _prg2_u64(seeds)
+    z3 = seeds + jnp.uint64(0x6A09E667F3BCC908)
+    z3 = (z3 ^ (z3 >> jnp.uint64(30))) * jnp.uint64(0xBF58476D1CE4E5B9)
+    z3 = (z3 ^ (z3 >> jnp.uint64(27))) * jnp.uint64(0x94D049BB133111EB)
+    vL = jax.lax.bitcast_convert_type(z3 ^ (z3 >> jnp.uint64(31)), DATATYPE)
+
+    z4 = seeds + jnp.uint64(0xBB67AE8584CAA73B)
+    z4 = (z4 ^ (z4 >> jnp.uint64(30))) * jnp.uint64(0xBF58476D1CE4E5B9)
+    z4 = (z4 ^ (z4 >> jnp.uint64(27))) * jnp.uint64(0x94D049BB133111EB)
+    vR = jax.lax.bitcast_convert_type(z4 ^ (z4 >> jnp.uint64(31)), DATATYPE)
+    return sL, tL, vL, sR, tR, vR
+
+
+# ------------------------------------------------------------------------------
+# 128-bit seeds with a ChaCha PRG (`cfg.mpc.fss_prg = "chacha"`).
+#
+# Seeds and correction words then carry a leading lane axis of size 2,
+# `(lo, hi)`, so a seed is 128 bits as in SIGMA/Grotto/Wave (lambda = 128).
+# The two control bits of every level live in bits 0 and 1 of the `lo` lane,
+# exactly as in the 64-bit layout. Whether an array carries lanes is a static
+# property of its shape (`seed.ndim == ref.ndim + 1`), so the evaluation kernels
+# below serve both layouts without extra arguments, and the 64-bit SplitMix64
+# path is bit-for-bit unchanged.
+#
+# The PRG is one ChaCha block (RFC 8439 round function, 128-bit-key
+# "expand 16-byte k" constants) keyed by the seed, with a fixed counter/nonce
+# per use for domain separation; its 512-bit output supplies `sL, sR`
+# (2 x 128 bits), `tL, tR` and the DCF payloads `vL, vR`. The round count is
+# `cfg.mpc.fss_prg_rounds` (default 12), read when a kernel is first traced.
+# ------------------------------------------------------------------------------
+_SEED_MASK = ~jnp.uint64(3)
+_TAU = (0x61707865, 0x3120646E, 0x79622D36, 0x6B206574)  # "expand 16-byte k"
+
+# ------------------------------------------------------------------------------
+# FSS tree-PRG selection (`cfg.mpc.fss_prg`), resolved to one concrete tag:
+#   "aes128-ni"  fixed-key AES-128 in Matyas-Meyer-Oseas mode,
+#                MMO_K(x) = AES_K(x) ^ x (a correlation-robust hash;
+#                `csrc/aes_prng.c`), 128-bit seeds;
+#   "chacha<r>"  one ChaCha block with r in {8, 12, 20} rounds, 128-bit seeds;
+#   "splitmix64" 62-bit seeds and an invertible mixer: NOT a PRG (a party can
+#                recover the other party's DPF key from the correction words);
+#                debugging only, refused by prix.init / the TTP / the dealer
+#                unless `cfg.mpc.allow_insecure_prng`.
+#   "auto" (default): "aes128-ni" on the CPU backend with AES-NI, else
+#   "chacha<fss_prg_rounds>". Explicitly requesting AES when the AES-NI library
+#   is unavailable raises (no silent fallback); on a non-CPU backend an
+#   explicit AES request runs the C kernels through host callbacks.
+# ------------------------------------------------------------------------------
+_FSS_PRG_ALIASES = {
+    "auto": "auto",
+    "aes": "aes128-ni",
+    "aes128": "aes128-ni",
+    "aes_ni": "aes128-ni",
+    "aes-ni": "aes128-ni",
+    "aes128-ni": "aes128-ni",
+    "aes128_ni": "aes128-ni",
+    "chacha": "chacha",
+    "chacha8": "chacha8",
+    "chacha12": "chacha12",
+    "chacha20": "chacha20",
+    "splitmix64": "splitmix64",
+    "splitmix": "splitmix64",
+}
+_CHACHA_ROUNDS_OK = (8, 12, 20)
+
+
+def _fss_prg_name() -> str:
+    return str(getattr(cfg.mpc, "fss_prg", "auto")).strip().lower()
+
+
+def _cfg_chacha_rounds() -> int:
+    r = int(getattr(cfg.mpc, "fss_prg_rounds", 12))
+    if r not in _CHACHA_ROUNDS_OK:
+        raise ValueError(
+            "cfg.mpc.fss_prg_rounds must be one of "
+            f"{_CHACHA_ROUNDS_OK}, got {r}"
+        )
+    return r
+
+
+def resolve_fss_prg_tag(raw=None, agreed: bool = True) -> str:
+    """Resolves a `cfg.mpc.fss_prg` value to a concrete tag."""
+    from prix import random as _rnd
+
+    name = str(raw).strip().lower() if raw is not None else _fss_prg_name()
+    if name not in _FSS_PRG_ALIASES:
+        expected = sorted(set(_FSS_PRG_ALIASES.values()))
+        raise ValueError(
+            f"unknown cfg.mpc.fss_prg {raw!r}; expected one of {expected}"
+        )
+    name = _FSS_PRG_ALIASES[name]
+    if name == "auto":
+        if agreed and _rnd._AGREED.get("fss_prg"):
+            return _rnd._AGREED["fss_prg"]
+        if _rnd._backend_is_cpu() and _rnd.aes_available():
+            return "aes128-ni"
+        return f"chacha{_cfg_chacha_rounds()}"
+    if name == "chacha":
+        return f"chacha{_cfg_chacha_rounds()}"
+    if name == "aes128-ni" and not _rnd.aes_available():
+        err = _rnd._AES_ERROR or "unknown reason"
+        raise RuntimeError(
+            "cfg.mpc.fss_prg requests AES-128 but the AES-NI library is "
+            f"unavailable ({err}); use fss_prg: 'chacha12' or 'auto'"
+        )
+    if name == "splitmix64":
+        _rnd.warn_once(
+            ("fss_prg", name),
+            "cfg.mpc.fss_prg = 'splitmix64' is NOT a PRG (62-bit seeds, "
+            "invertible mixer): a party can recover the other party's DPF key "
+            "and the masked inputs; debugging only.",
+        )
+    return name
+
+
+def fss_prg_tag() -> str:
+    """The concrete FSS tree-PRG tag in effect now."""
+    return resolve_fss_prg_tag()
+
+
+_fss_prg_tag = fss_prg_tag  # backwards-compatible name
+
+
+def _use_aes_fss() -> bool:
+    return fss_prg_tag() == "aes128-ni"
+
+
+def _fss_jit(fn=None, *, static_argnames=(), eager_aes: bool = True):
+    """`jax.jit` wrapper keyed by resolved `(fss_prg, prng)` tags.
+
+    Changing `cfg.mpc.fss_prg` / `fss_prg_rounds` / `prng` always re-traces.
+    With `eager_aes=True`, AES active and concrete (non-traced) arguments,
+    runs `f` directly so the C AES-NI kernels read the buffers without
+    `pure_callback` copies. Use it only for evaluation kernels whose body is
+    dominated by one C call: kernels that also do a lot of XLA work (the dealer
+    key generators) must keep `eager_aes=False`, otherwise every jnp op of
+    their body is dispatched one by one.
+    """
+    import types
+
+    from prix.random import prng_tag
+
+    def deco(f):
+        cache = {}
+
+        @functools.wraps(f)
+        def wrapper(*args, **kwargs):
+            if (
+                eager_aes
+                and _use_aes_fss()
+                and (not args or not isinstance(args[0], jax.core.Tracer))
+            ):
+                return f(*args, **kwargs)
+            tag = (fss_prg_tag(), prng_tag())
+            jf = cache.get(tag)
+            if jf is None:
+                name = f"{f.__name__}_{tag[0]}_{tag[1]}".replace("-", "_")
+                f_copy = types.FunctionType(
+                    f.__code__,
+                    f.__globals__,
+                    name,
+                    f.__defaults__,
+                    f.__closure__,
+                )
+                jf = jax.jit(f_copy, static_argnames=static_argnames)
+                cache[tag] = jf
+            return jf(*args, **kwargs)
+
+        return wrapper
+
+    return deco(fn) if fn is not None else deco
+
+
+def fss_prg_lanes():
+    """Returns 2 for 128-bit seeds (ChaCha/AES-128), else 1 (SplitMix64)."""
+    return 1 if fss_prg_tag() == "splitmix64" else 2
+
+
+def _chacha_rounds():
+    tag = fss_prg_tag()
+    if tag.startswith("chacha"):
+        return int(tag[len("chacha") :])
+    return _cfg_chacha_rounds()
+
+
+def _rotl32(x, n):
+    return (x << jnp.uint32(n)) | (x >> jnp.uint32(32 - n))
+
+
+def _chacha_core(init, rounds: int):
+    """ChaCha block function (RFC 8439 Sec. 2.3) on 16 uint32 state words."""
+    x = list(init)
+
+    def qr(a, b, c, d):
+        x[a] = x[a] + x[b]
+        x[d] = _rotl32(x[d] ^ x[a], 16)  # noqa: E702
+        x[c] = x[c] + x[d]
+        x[b] = _rotl32(x[b] ^ x[c], 12)  # noqa: E702
+        x[a] = x[a] + x[b]
+        x[d] = _rotl32(x[d] ^ x[a], 8)  # noqa: E702
+        x[c] = x[c] + x[d]
+        x[b] = _rotl32(x[b] ^ x[c], 7)  # noqa: E702
+
+    for _ in range(rounds // 2):
+        qr(0, 4, 8, 12)
+        qr(1, 5, 9, 13)
+        qr(2, 6, 10, 14)
+        qr(3, 7, 11, 15)  # noqa: E702
+        qr(0, 5, 10, 15)
+        qr(1, 6, 11, 12)
+        qr(2, 7, 8, 13)
+        qr(3, 4, 9, 14)  # noqa: E702
+    return [xi + ii for xi, ii in zip(x, init, strict=True)]
+
+
+def _chacha_block(seed, nonce: int, rounds: int):
+    """Evaluates one ChaCha block keyed by 128-bit seeds `seed`.
+
+    Returns the 16 output words (uint32 arrays of shape `seed.shape[1:]`).
+    """
+    lo, hi = seed[0] & _SEED_MASK, seed[1]
+    k = [
+        lo.astype(jnp.uint32),
+        (lo >> jnp.uint64(32)).astype(jnp.uint32),
+        hi.astype(jnp.uint32),
+        (hi >> jnp.uint64(32)).astype(jnp.uint32),
+    ]
+    z = jnp.zeros_like(k[0])
+    init = (
+        [z + jnp.uint32(c) for c in _TAU]
+        + k
+        + k
+        + [z, z + jnp.uint32(nonce), z, z]
+    )
+    return _chacha_core(init, rounds)
+
+
+def _u64(w_lo, w_hi):
+    return w_lo.astype(jnp.uint64) | (w_hi.astype(jnp.uint64) << jnp.uint64(32))
+
+
+def _lane_select(lo, hi):
+    """Builds a (2, ...) lane array from `lo`, `hi` with a select."""
+    lane = jax.lax.broadcasted_iota(jnp.int32, (2,) + lo.shape, 0)
+    return jnp.where(lane == 0, lo[None], hi[None])
+
+
+def _is_lane0(a):
+    return jax.lax.broadcasted_iota(jnp.int32, a.shape, 0) == 0
+
+
+def _chacha_prg4(seed, barrier: bool = False):
+    """Returns `(sL, tL, vL, sR, tR, vR)` from one ChaCha block."""
+    w = _chacha_block(seed, 0x50524734, _chacha_rounds())  # nonce "PRG4"
+    if barrier:
+        # Top-level (non-loop) use: materialise the 16 words once, otherwise
+        # XLA re-computes the cipher inside every consumer fusion (~90x slower).
+        # Inside `fori_loop` bodies the barrier is ~4x slower than letting XLA
+        # fuse, so it is off there.
+        w = jax.lax.optimization_barrier(w)
+    sL = _lane_select(_u64(w[0], w[1]) & _SEED_MASK, _u64(w[2], w[3]))
+    sR = _lane_select(_u64(w[4], w[5]) & _SEED_MASK, _u64(w[6], w[7]))
+    tL = (w[8] & jnp.uint32(1)).astype(jnp.uint64)
+    tR = (w[9] & jnp.uint32(1)).astype(jnp.uint64)
+    vL = jax.lax.bitcast_convert_type(_u64(w[10], w[11]), DATATYPE)
+    vR = jax.lax.bitcast_convert_type(_u64(w[12], w[13]), DATATYPE)
+    return sL, tL, vL, sR, tR, vR
+
+
+def _lanes(seed, ref) -> bool:
+    """Returns True if `seed` carries the leading lane axis vs `ref`."""
+    return seed.ndim == ref.ndim + 1
+
+
+def _lane0(a, lanes: bool):
+    return a[0] if lanes else a
+
+
+def _smask(seed, lanes: bool):
+    """Clears the two control-bit positions (bits 0, 1 of the `lo` lane)."""
+    return (
+        jnp.where(_is_lane0(seed), seed & _SEED_MASK, seed)
+        if lanes
+        else seed & _SEED_MASK
+    )
+
+
+def _cw_pack(s_cw, t_cw_L, t_cw_R, lanes: bool):
+    tb = t_cw_L | (t_cw_R << jnp.uint64(1))
+    return jnp.where(_is_lane0(s_cw), s_cw | tb, s_cw) if lanes else s_cw | tb
+
+
+def _cw_unpack(cw, lanes: bool):
+    """Returns `(s_cw, t_cw_L, t_cw_R)` from a packed per-level CW."""
+    lo = _lane0(cw, lanes)
+    return (
+        _smask(cw, lanes),
+        lo & jnp.uint64(1),
+        (lo >> jnp.uint64(1)) & jnp.uint64(1),
+    )
+
+
+def _c_u64(arr, shape=None):
+    a = np.asarray(arr)
+    if a.dtype != np.uint64 or not a.flags.c_contiguous:
+        a = np.ascontiguousarray(a, dtype=np.uint64)
+    return a.reshape(shape) if shape is not None and a.shape != shape else a
+
+
+def _c_i64(arr, shape=None):
+    a = np.asarray(arr)
+    if a.dtype != np.int64 or not a.flags.c_contiguous:
+        a = np.ascontiguousarray(a, dtype=np.int64)
+    return a.reshape(shape) if shape is not None and a.shape != shape else a
+
+
+def _aes128_prg2_jax(seed):
+    rest = seed.shape[1:]
+    n = int(np.prod(rest)) if len(rest) > 0 else 1
+
+    def _cb(s_np):
+        lib = _require_aes()
+        s = _c_u64(s_np, (2, n))
+        sL = np.empty((2, n), dtype=np.uint64)
+        tL = np.empty((n,), dtype=np.uint64)
+        sR = np.empty((2, n), dtype=np.uint64)
+        tR = np.empty((n,), dtype=np.uint64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        lib.prix_aes128_prg2(
+            s.ctypes.data_as(u64_p),
+            sL.ctypes.data_as(u64_p),
+            tL.ctypes.data_as(u64_p),
+            sR.ctypes.data_as(u64_p),
+            tR.ctypes.data_as(u64_p),
+            ctypes.c_size_t(n),
+        )
+        return (
+            sL.reshape((2,) + rest),
+            tL.reshape(rest),
+            sR.reshape((2,) + rest),
+            tR.reshape(rest),
+        )
+
+    if not isinstance(seed, jax.core.Tracer):
+        return tuple(jnp.asarray(r) for r in _cb(seed))
+    sh_s = jax.ShapeDtypeStruct((2,) + rest, jnp.uint64)
+    sh_t = jax.ShapeDtypeStruct(rest, jnp.uint64)
+    return jax.pure_callback(
+        _cb, (sh_s, sh_t, sh_s, sh_t), seed, vmap_method="sequential"
+    )
+
+
+def _aes128_prg4_jax(seed):
+    rest = seed.shape[1:]
+    n = int(np.prod(rest)) if len(rest) > 0 else 1
+
+    def _cb(s_np):
+        lib = _require_aes()
+        s = _c_u64(s_np, (2, n))
+        sL = np.empty((2, n), dtype=np.uint64)
+        tL = np.empty((n,), dtype=np.uint64)
+        vL = np.empty((n,), dtype=np.int64)
+        sR = np.empty((2, n), dtype=np.uint64)
+        tR = np.empty((n,), dtype=np.uint64)
+        vR = np.empty((n,), dtype=np.int64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        i64_p = ctypes.POINTER(ctypes.c_int64)
+        lib.prix_aes128_prg4(
+            s.ctypes.data_as(u64_p),
+            sL.ctypes.data_as(u64_p),
+            tL.ctypes.data_as(u64_p),
+            vL.ctypes.data_as(i64_p),
+            sR.ctypes.data_as(u64_p),
+            tR.ctypes.data_as(u64_p),
+            vR.ctypes.data_as(i64_p),
+            ctypes.c_size_t(n),
+        )
+        return (
+            sL.reshape((2,) + rest),
+            tL.reshape(rest),
+            vL.reshape(rest),
+            sR.reshape((2,) + rest),
+            tR.reshape(rest),
+            vR.reshape(rest),
+        )
+
+    if not isinstance(seed, jax.core.Tracer):
+        return tuple(jnp.asarray(r) for r in _cb(seed))
+    sh_s = jax.ShapeDtypeStruct((2,) + rest, jnp.uint64)
+    sh_t = jax.ShapeDtypeStruct(rest, jnp.uint64)
+    sh_v = jax.ShapeDtypeStruct(rest, DATATYPE)
+    return jax.pure_callback(
+        _cb,
+        (sh_s, sh_t, sh_v, sh_s, sh_t, sh_v),
+        seed,
+        vmap_method="sequential",
+    )
+
+
+def _aes128_dpf_gen_jax(alpha, k0_0, k1_0, nbits: int):
+    rest = alpha.shape
+    n = int(np.prod(rest)) if len(rest) > 0 else 1
+
+    def _cb(a_np, k0_np, k1_np):
+        lib = _require_aes()
+        a = _c_u64(a_np, (n,))
+        k0 = _c_u64(k0_np, (2, n))
+        k1 = _c_u64(k1_np, (2, n))
+        cw = np.empty((nbits, 2, n), dtype=np.uint64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        check_aes_rc(
+            lib.prix_aes128_dpf_gen(
+                a.ctypes.data_as(u64_p),
+                k0.ctypes.data_as(u64_p),
+                k1.ctypes.data_as(u64_p),
+                cw.ctypes.data_as(u64_p),
+                ctypes.c_size_t(n),
+                ctypes.c_int(nbits),
+            ),
+            "prix_aes128_dpf_gen",
+        )
+        return cw.reshape((nbits, 2) + rest)
+
+    if not isinstance(alpha, jax.core.Tracer):
+        return jnp.asarray(_cb(alpha, k0_0, k1_0))
+    sh_cw = jax.ShapeDtypeStruct((nbits, 2) + rest, jnp.uint64)
+    return jax.pure_callback(
+        _cb, sh_cw, alpha, k0_0, k1_0, vmap_method="sequential"
+    )
+
+
+def _aes128_dpf_eval_lt_jax(x, s_init, cw_all, party_id: int, nbits: int):
+    orig_shape = x.shape
+    if x.ndim == 2 and s_init.ndim == 3 and s_init.shape[1] == 1:
+        m_queries = int(x.shape[0])
+        n_elems = int(x.shape[1])
+        x_in = x
+        s_in = s_init[:, 0, :]
+        cw_in = cw_all[:, :, 0, :]
+    else:
+        m_queries = 1
+        n_elems = int(np.prod(orig_shape)) if len(orig_shape) > 0 else 1
+        x_in = x if x.shape == (1, n_elems) else x.reshape(1, n_elems)
+        target_s = (2,) + orig_shape
+        target_cw = (nbits, 2) + orig_shape
+        s_b = (
+            s_init
+            if s_init.shape == target_s
+            else jnp.broadcast_to(s_init, target_s)
+        )
+        cw_b = (
+            cw_all
+            if cw_all.shape == target_cw
+            else jnp.broadcast_to(cw_all, target_cw)
+        )
+        s_in = s_b if s_b.shape == (2, n_elems) else s_b.reshape(2, n_elems)
+        cw_in = (
+            cw_b
+            if cw_b.shape == (nbits, 2, n_elems)
+            else cw_b.reshape(nbits, 2, n_elems)
+        )
+
+    def _cb(x_np, s_np, cw_np):
+        lib = _require_aes()
+        xc = _c_u64(x_np)
+        sc = _c_u64(s_np)
+        cwc = _c_u64(cw_np)
+        out = np.empty((m_queries, n_elems), dtype=np.uint64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        check_aes_rc(
+            lib.prix_aes128_dpf_eval_lt(
+                xc.ctypes.data_as(u64_p),
+                sc.ctypes.data_as(u64_p),
+                cwc.ctypes.data_as(u64_p),
+                out.ctypes.data_as(u64_p),
+                ctypes.c_size_t(m_queries),
+                ctypes.c_size_t(n_elems),
+                ctypes.c_int(party_id),
+                ctypes.c_int(nbits),
+            ),
+            "prix_aes128_dpf_eval_lt",
+        )
+        return out.reshape(orig_shape)
+
+    if not isinstance(x, jax.core.Tracer):
+        return jnp.asarray(_cb(x_in, s_in, cw_in))
+    sh_out = jax.ShapeDtypeStruct(orig_shape, jnp.uint64)
+    return jax.pure_callback(
+        _cb, sh_out, x_in, s_in, cw_in, vmap_method="sequential"
+    )
+
+
+def _aes128_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits: int):
+    rest = alpha.shape
+    n = int(np.prod(rest)) if len(rest) > 0 else 1
+
+    def _cb(a_np, k0_np, k1_np):
+        lib = _require_aes()
+        a = _c_u64(a_np, (n,))
+        k0 = _c_u64(k0_np, (2, n))
+        k1 = _c_u64(k1_np, (2, n))
+        cw = np.empty((nbits, 2, n), dtype=np.uint64)
+        vcw = np.empty((nbits, n), dtype=np.int64)
+        gcw = np.empty((n,), dtype=np.int64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        i64_p = ctypes.POINTER(ctypes.c_int64)
+        check_aes_rc(
+            lib.prix_aes128_dcf_gen_arith(
+                a.ctypes.data_as(u64_p),
+                k0.ctypes.data_as(u64_p),
+                k1.ctypes.data_as(u64_p),
+                cw.ctypes.data_as(u64_p),
+                vcw.ctypes.data_as(i64_p),
+                gcw.ctypes.data_as(i64_p),
+                ctypes.c_size_t(n),
+                ctypes.c_int(nbits),
+            ),
+            "prix_aes128_dcf_gen_arith",
+        )
+        return (
+            cw.reshape((nbits, 2) + rest),
+            vcw.reshape((nbits,) + rest),
+            gcw.reshape(rest),
+        )
+
+    if not isinstance(alpha, jax.core.Tracer):
+        return tuple(jnp.asarray(r) for r in _cb(alpha, k0_0, k1_0))
+    sh_cw = jax.ShapeDtypeStruct((nbits, 2) + rest, jnp.uint64)
+    sh_vcw = jax.ShapeDtypeStruct((nbits,) + rest, DATATYPE)
+    sh_gcw = jax.ShapeDtypeStruct(rest, DATATYPE)
+    return jax.pure_callback(
+        _cb,
+        (sh_cw, sh_vcw, sh_gcw),
+        alpha,
+        k0_0,
+        k1_0,
+        vmap_method="sequential",
+    )
+
+
+def _aes128_dcf_eval_arith_jax(
+    x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int
+):
+    rest = x.shape
+    n = int(np.prod(rest)) if len(rest) > 0 else 1
+
+    def _cb(x_np, s_np, cw_np, vcw_np, gcw_np):
+        lib = _require_aes()
+        xc = _c_u64(x_np, (n,))
+        sc = _c_u64(s_np, (2, n))
+        cwc = _c_u64(cw_np, (nbits, 2, n))
+        vcwc = _c_i64(vcw_np, (nbits, n))
+        gcwc = _c_i64(gcw_np, (n,))
+        out = np.empty((n,), dtype=np.int64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        i64_p = ctypes.POINTER(ctypes.c_int64)
+        check_aes_rc(
+            lib.prix_aes128_dcf_eval_arith(
+                xc.ctypes.data_as(u64_p),
+                sc.ctypes.data_as(u64_p),
+                cwc.ctypes.data_as(u64_p),
+                vcwc.ctypes.data_as(i64_p),
+                gcwc.ctypes.data_as(i64_p),
+                out.ctypes.data_as(i64_p),
+                ctypes.c_size_t(n),
+                ctypes.c_int(party_id),
+                ctypes.c_int(nbits),
+            ),
+            "prix_aes128_dcf_eval_arith",
+        )
+        return out.reshape(rest)
+
+    if not isinstance(x, jax.core.Tracer):
+        return jnp.asarray(_cb(x, s_init, cw_all, v_cw_all, g_cw))
+    sh_out = jax.ShapeDtypeStruct(rest, DATATYPE)
+    return jax.pure_callback(
+        _cb, sh_out, x, s_init, cw_all, v_cw_all, g_cw, vmap_method="sequential"
+    )
+
+
+def _aes128_grotto_parities_jax(
+    x_J, z_lo, s_init, cw_all, party_id: int, J: int, j_depth: int
+):
+    n = int(x_J.size)
+    two_J = 1 << J
+    use_bool = J > 5
+    out_dtype = jnp.bool_ if use_bool else jnp.uint64
+
+    def _cb(xj_np, zlo_np, s_np, cw_np):
+        lib = _require_aes()
+        xjc = _c_u64(xj_np, (n,))
+        zloc = _c_u64(zlo_np, (n,))
+        sc = _c_u64(s_np, (2, n))
+        cwc = _c_u64(cw_np, (J + j_depth, 2, n))
+        out = np.empty((two_J, n), dtype=(np.bool_ if use_bool else np.uint64))
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        check_aes_rc(
+            lib.prix_aes128_grotto_parities(
+                xjc.ctypes.data_as(u64_p),
+                zloc.ctypes.data_as(u64_p),
+                sc.ctypes.data_as(u64_p),
+                cwc.ctypes.data_as(u64_p),
+                ctypes.c_void_p(out.ctypes.data),
+                ctypes.c_size_t(n),
+                ctypes.c_int(party_id),
+                ctypes.c_int(J),
+                ctypes.c_int(j_depth),
+                ctypes.c_int(1 if use_bool else 0),
+            ),
+            "prix_aes128_grotto_parities",
+        )
+        return out
+
+    if not isinstance(x_J, jax.core.Tracer):
+        return jnp.asarray(_cb(x_J, z_lo, s_init, cw_all))
+    sh_out = jax.ShapeDtypeStruct((two_J, n), out_dtype)
+    return jax.pure_callback(
+        _cb, sh_out, x_J, z_lo, s_init, cw_all, vmap_method="sequential"
+    )
+
+
+def _prg2(seed, lanes: bool, barrier: bool = False):
+    if lanes:
+        if _use_aes_fss():
+            return _aes128_prg2_jax(seed)
+        sL, tL, _, sR, tR, _ = _chacha_prg4(seed, barrier)
+        return sL, tL, sR, tR
+    return _prg2_u64(seed)
+
+
+def _prg4(seed, lanes: bool):
+    if lanes:
+        if _use_aes_fss():
+            return _aes128_prg4_jax(seed)
+        return _chacha_prg4(seed)
+    return _prg4_u64(seed)
+
+
+def _convert_g_lanes(seed, lanes: bool):
+    if lanes:
+        if _use_aes_fss():
+            _, _, vL, _, _, _ = _aes128_prg4_jax(_smask(seed, True))
+            return vL
+        w = _chacha_block(
+            _smask(seed, True), 0x47525043, _chacha_rounds()
+        )  # nonce "CPRG"
+        return jax.lax.bitcast_convert_type(_u64(w[0], w[1]), DATATYPE)
+    return _convert_g(seed)
+
+
+@jax.jit
+def _convert_g(seeds: jnp.ndarray):
+    """Maps a 62-bit seed to an arithmetic group element in Z_{2^64}."""
+    z = (seeds & ~jnp.uint64(3)) + jnp.uint64(0x510E527FADE682D1)
+    z = (z ^ (z >> jnp.uint64(30))) * jnp.uint64(0xBF58476D1CE4E5B9)
+    z = (z ^ (z >> jnp.uint64(27))) * jnp.uint64(0x94D049BB133111EB)
+    return jax.lax.bitcast_convert_type(z ^ (z >> jnp.uint64(31)), DATATYPE)
+
+
+def seed_from_raw(raw_lo, raw_hi=None):
+    """Builds root seeds from raw int64/uint64 randomness."""
+    lo = jax.lax.bitcast_convert_type(raw_lo, jnp.uint64) & _SEED_MASK
+    if raw_hi is None:
+        return lo
+    return jnp.stack(
+        [lo, jax.lax.bitcast_convert_type(raw_hi, jnp.uint64)], axis=0
+    )
+
+
+def cw_from_i64(cw_i64):
+    """Bitcasts int64 correction words to uint64."""
+    return jax.lax.bitcast_convert_type(cw_i64, jnp.uint64)

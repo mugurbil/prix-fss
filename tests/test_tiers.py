@@ -36,7 +36,7 @@ class TestSelection(unittest.TestCase):
         """A provider method must work under record/replay and TTP."""
         self.assertTrue(
             {"dealer", "preprocessing", "security"}
-            <= rt.select(["prix/provider.py"])
+            <= rt.select(["prix/provider/base.py"])
         )
 
     def test_rules_name_real_test_files(self):
