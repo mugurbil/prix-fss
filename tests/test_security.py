@@ -456,6 +456,37 @@ def _three_party_uncaught_override():
         return x.relu().reconstruct()
 
 
+def _fission_without_evaluator_session():
+    msg_set_mode = None
+    try:
+        prix.set_mode("fission")
+    except ValueError as e:
+        msg_set_mode = str(e)
+    trunc_after = prix.cfg.encoder.truncation
+
+    msg_override = None
+    x = prix.array(np.array([-1.0, 0.5, 1.5], dtype=np.float32), src=0)
+    with prix.cfg.temp_override({"functions.gelu.method": "fission"}):
+        try:
+            x.gelu()
+        except ValueError as e:
+            msg_override = str(e)
+    return (
+        msg_set_mode,
+        trunc_after,
+        msg_override,
+        np.asarray(x.relu().reconstruct()),
+    )
+
+
+def _fission_single_fn_override():
+    x = prix.array(np.array([-1.0, 0.0, 1.0], dtype=np.float32), src=0)
+    return (
+        prix.comm.get().get_evaluators_size(),
+        np.asarray(x.gelu().reconstruct()),
+    )
+
+
 def _three_party_mid_session_overrides():
     """Curl has no FSS; selecting FSS mid-session raises on use."""
     x = prix.array(np.array([-1.0, 0.5, 1.5], dtype=np.float32), src=0)
@@ -581,6 +612,37 @@ class TestFSSWorldSize(unittest.TestCase):
         )
         self.assertIn("2-party only", message)
         self.assertEqual(protocol, "beaver")  # the session keeps its mode
+
+    def test_fission_without_evaluator_raises_and_restores_mode(self):
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config("fission")
+            prix._check_fission_evaluators(1)
+            with self.assertRaisesRegex(ValueError, "evaluator_size >= 1"):
+                prix._check_fission_evaluators(0)
+        msg_mode, trunc_after, msg_ov, relu_out = prix.run(
+            _fission_without_evaluator_session,
+            world_size=2,
+            mode="crypten",
+            timeout=180,
+        )
+        self.assertIn("evaluator_size >= 1", msg_mode or "")
+        self.assertEqual(trunc_after, "crypten")
+        self.assertIn("evaluator_size >= 1", msg_ov or "")
+        np.testing.assert_allclose(relu_out, [0.0, 0.5, 1.5], atol=1e-2)
+
+    def test_fission_override_at_launch_spawns_evaluator(self):
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config("crypten")
+            prix.cfg.functions.gelu.method = "fission"
+            eval_size, gelu_out = prix.run(
+                _fission_single_fn_override,
+                world_size=2,
+                timeout=180,
+            )
+        self.assertEqual(eval_size, 1)
+        np.testing.assert_allclose(
+            gelu_out, [-0.158655, 0.0, 0.841345], atol=1e-2
+        )
 
 
 class TestProviderSecurity(unittest.TestCase):

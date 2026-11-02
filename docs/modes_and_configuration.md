@@ -56,7 +56,7 @@ prix.set_mode("fission")  # Fission evaluator
 Inside a running session, `prix.set_mode` keeps the session's correlated-randomness source (`mpc.provider`, `mpc.simulated_dealer`, `mpc.dealer`), which is fixed at `prix.init`; only the approximation settings change.
 
 > [!WARNING]
-> Fission mode needs an evaluator process, which is only started when the run itself is launched in Fission mode (`prix.run(fn, mode="fission")`, or `evaluator_size>=1`). Switching to `"fission"` with `prix.set_mode` inside a run that was started without an evaluator makes later nonlinearities fail.
+> Fission mode needs an evaluator process, which is started when the run itself is launched with Fission enabled (`prix.run(fn, mode="fission")`, `cfg.functions.<fn>.method = "fission"`, or `evaluator_size>=1`). Calling `prix.set_mode("fission")` inside a running session that has `evaluator_size == 0` raises `ValueError` and preserves the active configuration.
 
 ---
 
@@ -86,6 +86,8 @@ def hybrid_curl_shaft():
         x = prix.randn(2, 16, 64)
         return x.gelu().softmax(dim=-1).reconstruct()
 ```
+
+Pass `strict=True` to `prix.cfg.temp_override(..., strict=True)` (or call `prix.cfg.validate_overrides(overrides, strict=True)`) to verify that every overridden key exists and is read by the active `functions.<fn>.method`.
 
 ---
 
@@ -122,7 +124,7 @@ def hybrid_curl_shaft():
 
 ## 5. Accuracy and Valid Input Ranges
 
-Each mode's approximations are only accurate on a limited input range, and **inputs outside that range are not clamped or flagged: they silently return wrong values.**
+Each mode's approximations are only accurate on a limited input range, and **inputs outside that range are not clamped or flagged by default: they silently return wrong values.** For debugging and calibration (offline/measurement only, as probing reconstructs secret inputs), enable the input-domain probe with `PRIX_RANGE_PROBE=1` (`record`), `PRIX_RANGE_PROBE=warn`, or `PRIX_RANGE_PROBE=raise` (or `prix.ringprobe.enable_range(True, mode="record" | "warn" | "raise")` and `prix.ringprobe.range_stats()`).
 
 > [!WARNING]
 > **Pre-audit numbers.** The table below was measured before the 2027 audit (commit `9623656`) with the old presets: bin-mean Haar tables in `sigma`, SIGMA's bounded `inv_sqrt` table, PriX splines in `curl`, range extension in `wave`, local truncation in `poly`, `int_div` local everywhere, and SplitMix64 PRGs. Several columns (`default`, `wave`, `sigma`, `curl`, `poly`, `crypten`) change under the current presets; regenerate with `benchmarks/accuracy_sweep.py` (not part of `benchmarks/run_studies.sh`) and `python benchmarks/make_tables.py`. Its `sigma`, `curl` and `crypten` columns are earlier versions of today's `sigma_ext`, `curl_ext` and `crypten_ext`, not the published-settings presets of those names. The known limits below describe the current presets.

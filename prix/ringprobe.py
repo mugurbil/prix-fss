@@ -57,8 +57,25 @@ count so a driver can compare observation with theory:
 
 import math
 import os
+import warnings
 
 import numpy as np
+
+
+def _parse_range_env(spec):
+    """Parses `PRIX_RANGE_PROBE` into `(enabled, mode)`."""
+    if spec is None:
+        return False, "record"
+    val = str(spec).strip().lower()
+    if val in ("", "0", "false", "no", "off"):
+        return False, "record"
+    if val in ("1", "true", "yes", "on", "record"):
+        return True, "record"
+    if val in ("warn", "raise"):
+        return True, val
+    raise ValueError(
+        f"PRIX_RANGE_PROBE: expected 0/1/record/warn/raise, got {spec!r}"
+    )
 
 
 def parse_ring_bits(spec):
@@ -88,11 +105,16 @@ SIGMA_ARS_L = 63
 
 _STATS = {}
 _TRUNC = {}
+_RANGE = {}
 _SEQ = {
     "calls": 0,
     "max_abs_x_before": 0.0,
     "first": None,
 }  # call order across tags (cascade attribution)
+
+RANGE_ENABLED, RANGE_MODE = _parse_range_env(
+    os.environ.get("PRIX_RANGE_PROBE", "0")
+)
 
 
 # Appended to truncation-outcome tags of built-in hooks (stress buckets).
@@ -122,15 +144,46 @@ def enable(on=True, ring_bits=None):
 
 
 def reset():
-    """Resets all accumulated magnitude and truncation statistics."""
+    """Resets all accumulated magnitude, truncation, and range statistics."""
     _STATS.clear()
     reset_trunc()
+    reset_range()
 
 
 def reset_trunc():
     """Resets accumulated empirical truncation-outcome statistics."""
     _TRUNC.clear()
     _SEQ.update(calls=0, max_abs_x_before=0.0, first=None)
+
+
+def range_enabled():
+    """Returns whether the nonlinearity input-domain probe is enabled."""
+    return RANGE_ENABLED
+
+
+def enable_range(on=True, mode="record"):
+    """Enables or disables the nonlinearity input-domain probe at runtime.
+
+    Args:
+      on: Whether to enable domain probing.
+      mode: Action on domain violation: `'record'` (accumulate stats only),
+        `'warn'` (also emit `RuntimeWarning`), or `'raise'` (raise
+        `ValueError`).
+    """
+    global RANGE_ENABLED, RANGE_MODE
+    mode_norm = str(mode).strip().lower()
+    if mode_norm not in ("record", "warn", "raise"):
+        raise ValueError(
+            f"enable_range: mode must be 'record', 'warn', or 'raise', "
+            f"got {mode!r}"
+        )
+    RANGE_ENABLED = bool(on)
+    RANGE_MODE = mode_norm
+
+
+def reset_range():
+    """Resets accumulated nonlinearity input-domain statistics."""
+    _RANGE.clear()
 
 
 def stats():
@@ -505,5 +558,103 @@ def trunc_outcomes():
         }
         d["observed_rate"] = (d["failures"] / d["n"]) if d.get("n") else None
         d["predicted_rate"] = (d["pred_fail"] / d["n"]) if d.get("n") else None
+        out[tag] = d
+    return out
+
+
+# --- Nonlinearity input-domain probe ---
+
+
+def record_range_values(
+    tag, x, lo, hi, inclusive_hi=False, *, rank=0, warn_or_raise=True
+):
+    """Accumulates domain-violation stats for reconstructed float values `x`."""
+    arr = np.asarray(x, dtype=np.float64).ravel()
+    if arr.size == 0:
+        return
+    below = int(np.count_nonzero(arr < float(lo))) if lo is not None else 0
+    if hi is not None:
+        hi_f = float(hi)
+        above = int(
+            np.count_nonzero(arr > hi_f if inclusive_hi else arr >= hi_f)
+        )
+    else:
+        above = 0
+    viol = below + above
+    x_min = float(arr.min())
+    x_max = float(arr.max())
+    s = _RANGE.setdefault(
+        tag,
+        {
+            "n": 0,
+            "calls": 0,
+            "violations": 0,
+            "below_lo": 0,
+            "above_hi": 0,
+            "min_x": x_min,
+            "max_x": x_max,
+            "lo": float(lo) if lo is not None else None,
+            "hi": float(hi) if hi is not None else None,
+            "inclusive_hi": bool(inclusive_hi),
+        },
+    )
+    s["n"] += int(arr.size)
+    s["calls"] += 1
+    s["violations"] += viol
+    s["below_lo"] += below
+    s["above_hi"] += above
+    s["min_x"] = min(s["min_x"], x_min)
+    s["max_x"] = max(s["max_x"], x_max)
+    s["lo"] = float(lo) if lo is not None else None
+    s["hi"] = float(hi) if hi is not None else None
+    s["inclusive_hi"] = bool(inclusive_hi)
+
+    if viol > 0 and warn_or_raise:
+        lo_str = "-inf" if lo is None else f"{float(lo):g}"
+        hi_str = "inf" if hi is None else f"{float(hi):g}"
+        rbr = "]" if (inclusive_hi or hi is None) else ")"
+        msg = (
+            f"Domain violation at {tag!r}: {viol}/{arr.size} elements outside "
+            f"[{lo_str}, {hi_str}{rbr} (observed [{x_min:.6g}, {x_max:.6g}])"
+        )
+        if RANGE_MODE == "raise":
+            raise ValueError(msg)
+        if RANGE_MODE == "warn" and rank == 0:
+            warnings.warn(msg, RuntimeWarning, stacklevel=3)
+
+
+def record_range(tag, arr_or_share, lo, hi, scale=None, inclusive_hi=False):
+    """Reconstructs `arr_or_share` and checks real values against `[lo, hi)`.
+
+    No-op unless `RANGE_ENABLED` is True (`PRIX_RANGE_PROBE=1` or
+    :func:`enable_range`). When enabled, reconstructs the secret-shared input
+    via one extra `all_reduce` across all parties (so timings and round counts
+    are not meaningful while probing) and records per-site domain statistics.
+    """
+    if not RANGE_ENABLED:
+        return
+    if hasattr(arr_or_share, "share"):
+        share = arr_or_share.share
+        if scale is None:
+            scale = float(1 << int(arr_or_share.precision))
+    else:
+        share = arr_or_share
+        if scale is None:
+            from prix.config import cfg
+
+            scale = float(1 << int(cfg.encoder.precision_bits))
+    rank, (v,) = _open(share)
+    if v.size == 0:
+        return
+    x = v.astype(np.float64) / float(scale)
+    record_range_values(tag, x, lo, hi, inclusive_hi=inclusive_hi, rank=rank)
+
+
+def range_stats():
+    """Returns per-site accumulated nonlinearity domain statistics."""
+    out = {}
+    for tag, s in _RANGE.items():
+        d = dict(s)
+        d["violation_rate"] = (d["violations"] / d["n"]) if d.get("n") else 0.0
         out[tag] = d
     return out

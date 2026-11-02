@@ -660,6 +660,28 @@ def _party_fission():
     )
 
 
+def _party_range_probe():
+    import prix
+    from prix import ringprobe
+
+    ringprobe.reset_range()
+    ringprobe.enable_range(True, mode="record")
+    try:
+        x = prix.array(np.array([-12.0, -2.0, 1.0, 10.0], dtype=np.float32))
+        _ = x.gelu().reconstruct()
+        stats = ringprobe.range_stats()
+        ringprobe.enable_range(True, mode="raise")
+        raised = None
+        try:
+            _ = x.gelu().reconstruct()
+        except ValueError as exc:
+            raised = str(exc)
+        return stats, raised
+    finally:
+        ringprobe.enable_range(False)
+        ringprobe.reset_range()
+
+
 # -------------------------------------------------------------------- MPC tests
 class TestMPCNumerics(unittest.TestCase):
     def test_default_preset_fixes(self):
@@ -781,6 +803,95 @@ class TestMPCNumerics(unittest.TestCase):
                     if not err <= t:
                         bad.append(f"{name}.{fn}: {err:.3g}")
         self.assertFalse(bad, "; ".join(bad))
+
+    def test_validate_overrides_and_strict_temp_override(self):
+        import warnings
+
+        from prix.config import cfg
+
+        with cfg.temp_override({}):
+            cfg.set_mode("default")
+            # Valid override for active method ('bior')
+            self.assertEqual(
+                cfg.validate_overrides(
+                    {"functions.gelu.lut_max_bits": 3}, strict=True
+                ),
+                [],
+            )
+            # Switching method + providing that method's parameter is valid
+            with cfg.temp_override(
+                {
+                    "functions.gelu.method": "fourier",
+                    "functions.gelu.fs_terms": 10,
+                },
+                strict=True,
+            ):
+                self.assertEqual(cfg.functions.gelu.method, "fourier")
+                self.assertEqual(cfg.functions.gelu.fs_terms, 10)
+            # Parameter ignored by active method ('bior' ignores 'fs_terms')
+            with self.assertRaisesRegex(ValueError, "not read by"):
+                with cfg.temp_override(
+                    {"functions.gelu.fs_terms": 10}, strict=True
+                ):
+                    pass
+            with warnings.catch_warnings(record=True) as w:
+                warnings.simplefilter("always")
+                issues = cfg.validate_overrides(
+                    {"functions.gelu.fs_terms": 10}, strict=False
+                )
+                self.assertEqual(len(issues), 1)
+                self.assertEqual(len(w), 1)
+            # Unknown parameter / function / top-level section
+            for bad_override in (
+                {"functions.gelu.nonexistent_param": 1},
+                {"functions.no_such_fn.method": "bior"},
+                {"unknown_section.foo": 1},
+                {"functions.gelu.method": "no_such_method"},
+            ):
+                with self.assertRaises(ValueError):
+                    cfg.validate_overrides(bad_override, strict=True)
+
+    def test_range_probe_unit_and_mpc(self):
+        import warnings
+
+        from prix import ringprobe
+
+        ringprobe.reset_range()
+        ringprobe.enable_range(True, mode="record")
+        try:
+            ringprobe.record_range_values(
+                "log.bior", [2.0**-16, 1.0, 64.0, -0.5], 2.0**-16, 64.0
+            )
+            st = ringprobe.range_stats()["log.bior"]
+            self.assertEqual(st["n"], 4)
+            self.assertEqual(st["violations"], 2)
+            self.assertEqual(st["below_lo"], 1)
+            self.assertEqual(st["above_hi"], 1)
+            self.assertAlmostEqual(st["violation_rate"], 0.5)
+
+            ringprobe.enable_range(True, mode="warn")
+            with warnings.catch_warnings(record=True) as w:
+                warnings.simplefilter("always")
+                ringprobe.record_range_values(
+                    "log.bior", [100.0], 2.0**-16, 64.0
+                )
+                self.assertEqual(len(w), 1)
+
+            ringprobe.enable_range(True, mode="raise")
+            with self.assertRaisesRegex(ValueError, "Domain violation"):
+                ringprobe.record_range_values(
+                    "log.bior", [100.0], 2.0**-16, 64.0
+                )
+        finally:
+            ringprobe.enable_range(False)
+            ringprobe.reset_range()
+
+        stats, raised = _run(_party_range_probe, "wave")
+        self.assertIn("gelu.bior-lut-only", stats)
+        self.assertEqual(stats["gelu.bior-lut-only"]["violations"], 2)
+        self.assertEqual(stats["gelu.bior-lut-only"]["below_lo"], 1)
+        self.assertEqual(stats["gelu.bior-lut-only"]["above_hi"], 1)
+        self.assertIn("Domain violation", raised or "")
 
 
 if __name__ == "__main__":

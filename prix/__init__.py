@@ -241,6 +241,37 @@ def _apply_overrides(overrides):
         setattr(cfg, k, v)
 
 
+def _uses_fission():
+    """Return config keys currently configured to use the Fission evaluator."""
+    uses = []
+    if cfg.encoder.get("truncation", None) == "fission":
+        uses.append('encoder.truncation: "fission"')
+    funcs = getattr(cfg, "functions", None)
+    if funcs is not None and hasattr(funcs, "items"):
+        for fn_name, fn_cfg in funcs.items():
+            if (
+                hasattr(fn_cfg, "get")
+                and fn_cfg.get("method", None) == "fission"
+            ):
+                uses.append(f'functions.{fn_name}.method: "fission"')
+    return uses
+
+
+def _check_fission_evaluators(evaluator_size):
+    """Refuse Fission configurations when no evaluator process is present."""
+    if int(evaluator_size) >= 1:
+        return
+    uses = _uses_fission()
+    if uses:
+        raise ValueError(
+            "Fission mode requires at least one evaluator process "
+            f"(evaluator_size >= 1), but this session has "
+            f"evaluator_size={int(evaluator_size)} ({', '.join(uses)}). "
+            'Launch the session with mode="fission" or evaluator_size=1 '
+            "instead of switching into Fission mid-session."
+        )
+
+
 def _check_fss_world_size(world_size):
     """Refuse FSS configurations when world_size exceeds 2 parties."""
     if int(world_size) <= 2:
@@ -305,6 +336,7 @@ def set_mode(mode, device=None, overrides=None):
     if in_session:
         try:
             _check_fss_world_size(comm.get().get_world_size())
+            _check_fission_evaluators(comm.get().get_evaluators_size())
         except ValueError:
             # The session keeps running under its current mode.
             cfg.set_config(previous)
@@ -380,6 +412,8 @@ def init(
     import prix.provider as _provider
 
     _check_fss_world_size(world_size)
+    if int(world_size) >= 2 and int(rank) < int(world_size):
+        _check_fission_evaluators(evaluator_size)
     _provider.set_single_party_session(
         int(world_size) == 1 and not use_distributed
     )

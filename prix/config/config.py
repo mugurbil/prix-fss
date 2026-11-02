@@ -10,8 +10,157 @@
 from contextlib import contextmanager
 import copy
 import os
+import warnings
 
 import yaml
+
+_HAAR = ("haar_size_bits", "lut_max_bits")
+_BIOR = ("bior_size_bits", "lut_max_bits")
+_ST_HAAR = ("haar_size_bits", "sigmoid_lut_max_bits", "tanh_lut_max_bits")
+_ST_BIOR = ("bior_size_bits", "sigmoid_lut_max_bits", "tanh_lut_max_bits")
+_ST_FS = (
+    "sigmoid_fs_period",
+    "sigmoid_fs_terms",
+    "tanh_fs_period",
+    "tanh_fs_terms",
+)
+_FS = ("fs_period", "fs_terms")
+
+METHOD_KEYS = {
+    "max": {
+        "tree": (),
+        "log_reduction": (),
+        "double_log_reduction": (),
+        "accelerated_cascade": (),
+        "pairwise": (),
+    },
+    "exp": {
+        "split": ("all_neg", "neg_lut_size", "haar_size_bits", "lut_max_bits"),
+        "haar": ("all_neg",) + _HAAR,
+        "bior": ("all_neg",) + _BIOR,
+        "poly": ("all_neg",),
+        "limit": ("all_neg", "iterations"),
+        "puma": ("all_neg", "iterations", "clip_lb"),
+        "fission": ("all_neg",),
+    },
+    "log": {
+        "haar": _HAAR,
+        "bior": _BIOR,
+        "iter": ("iterations", "exp_iterations", "order"),
+        "fission": (),
+    },
+    "reciprocal": {
+        "haar": ("all_pos",) + _HAAR,
+        "bior": ("all_pos",) + _BIOR,
+        "NR": ("all_pos", "initial", "nr_iters"),
+        "spu": ("all_pos", "spu_iters", "spu_max_bits"),
+        "log": ("all_pos", "log_iters"),
+        "fission": ("all_pos",),
+    },
+    "sqrt": {
+        "haar": _HAAR,
+        "bior": _BIOR,
+        "NR": ("nr_iters", "nr_initial"),
+        "fission": (),
+    },
+    "inv_sqrt": {
+        "haar": _HAAR + ("haar_sampling",),
+        "bior": _BIOR,
+        "haar_scaled": (
+            "range_scales",
+            "saturate",
+            "window_endpoint_tables",
+            "haar_size_bits",
+            "lut_max_bits",
+            "haar_sampling",
+        ),
+        "bior_scaled": (
+            "range_scales",
+            "saturate",
+            "window_endpoint_tables",
+            "bior_size_bits",
+            "lut_max_bits",
+        ),
+        "tailored_haar": (
+            "tailored_0_haar_size_bits",
+            "tailored_0_lut_max_bits",
+            "tailored_1_haar_size_bits",
+            "tailored_1_lut_max_bits",
+            "saturate",
+            "haar_sampling",
+        ),
+        "float_lut": ("mantissa_bits", "float_max_bits"),
+        "NR": ("nr_iters", "nr_initial"),
+        "spu": ("spu_iters", "spu_max_bits"),
+        "fission": (),
+    },
+    "sigmoid_tanh": {
+        "haar": _ST_HAAR,
+        "bior": _ST_BIOR,
+        "haar-lut-only": _ST_HAAR,
+        "bior-lut-only": _ST_BIOR,
+        "chebyshev": ("terms",),
+        "poly": (),
+        "reciprocal": (),
+        "fourier": _ST_FS,
+        "fission": (),
+    },
+    "trigonometry": {
+        "haar": ("haar_size_bits",),
+        "bior": ("bior_size_bits",),
+        "haar-lut-only": _HAAR,
+        "bior-lut-only": _BIOR,
+        "NR": ("iterations",),
+        "fission": (),
+    },
+    "erf": {
+        "haar": _HAAR,
+        "bior": _BIOR,
+        "haar-lut-only": _HAAR,
+        "bior-lut-only": _BIOR,
+        "Taylor": ("iterations",),
+        "taylor": ("iterations",),
+        "tanh": (),
+        "poly": (),
+        "fourier": _FS,
+        "fission": (),
+    },
+    "gelu": {
+        "haar": _HAAR,
+        "bior": _BIOR,
+        "haar-lut-only": _HAAR,
+        "bior-lut-only": _BIOR,
+        "haar-clip": _HAAR,
+        "bior-clip": _BIOR,
+        "poly": (),
+        "erf": (),
+        "fourier": _FS,
+        "puma": (),
+        "fission": (),
+    },
+    "silu": {
+        "haar": _HAAR,
+        "bior": _BIOR,
+        "haar-lut-only": _HAAR,
+        "bior-lut-only": _BIOR,
+        "haar-clip": _HAAR,
+        "bior-clip": _BIOR,
+        "poly": (),
+        "sigmoid": (),
+        "fourier": _FS,
+        "puma": (),
+        "fission": (),
+    },
+    "softmax": {
+        "approximation": (),
+        "crypten": (),
+        "ode": ("ode_clip", "ode_iter_num", "ode_ub", "ode_lb"),
+        "fission": (),
+    },
+    "log_softmax": {"approximation": (), "fission": ()},
+    "layernorm": {"approximation": ("prescale_bits",), "fission": ()},
+    "relu": {"fission": ()},
+}
 
 
 class ConfigNode(dict):
@@ -161,6 +310,7 @@ class PrixConfig:
             "get_default_config_path",
             "resolve_config_path",
             "temp_override",
+            "validate_overrides",
             "__reduce__",
             "__reduce_ex__",
         ):
@@ -188,13 +338,75 @@ class PrixConfig:
     def __setitem__(self, name, value):
         self.__setattr__(name, value)
 
+    def validate_overrides(self, override_dict, *, strict=False):
+        """Checks `override_dict` for unknown keys or method-ignored parameters.
+
+        Args:
+          override_dict: Mapping of dotted config keys to values.
+          strict: If True, raises `ValueError` when any issue is found;
+            otherwise emits a `UserWarning`.
+
+        Returns:
+          List of human-readable diagnostic strings (empty when valid).
+        """
+        if not override_dict:
+            return []
+        cfg_node = object.__getattribute__(self, "config")
+        funcs_node = cfg_node.get("functions", {})
+        issues = []
+        for k, v in override_dict.items():
+            parts = str(k).split(".")
+            if parts[0] not in cfg_node:
+                issues.append(f"Unknown top-level config section in {k!r}")
+                continue
+            if len(parts) == 3 and parts[0] == "functions":
+                _, fn_name, param = parts
+                if fn_name not in METHOD_KEYS and fn_name not in funcs_node:
+                    issues.append(f"Unknown function {fn_name!r} in {k!r}")
+                    continue
+                m_table = METHOD_KEYS.get(fn_name, {})
+                if param == "method":
+                    if m_table and v not in m_table:
+                        issues.append(
+                            f"Unknown method {v!r} for functions.{fn_name} "
+                            f"(valid: {sorted(m_table)})"
+                        )
+                    continue
+                known_params = set().union(*m_table.values()) | set(
+                    funcs_node.get(fn_name, {})
+                )
+                if param not in known_params:
+                    issues.append(
+                        f"Unknown parameter {param!r} for functions.{fn_name} "
+                        f"in {k!r}"
+                    )
+                    continue
+                eff_method = override_dict.get(
+                    f"functions.{fn_name}.method",
+                    funcs_node.get(fn_name, {}).get("method"),
+                )
+                if eff_method in m_table and param not in m_table[eff_method]:
+                    issues.append(
+                        f"Override {k!r}={v!r} is not read by "
+                        f"functions.{fn_name}.method={eff_method!r} "
+                        f"(active parameters: {list(m_table[eff_method])})"
+                    )
+        if issues:
+            msg = "; ".join(issues)
+            if strict:
+                raise ValueError(msg)
+            warnings.warn(msg, UserWarning, stacklevel=2)
+        return issues
+
     @contextmanager
-    def temp_override(self, override_dict, value=None):
+    def temp_override(self, override_dict, value=None, *, strict=False):
         """Context manager to temporarily override config parameters."""
         old_config = copy.deepcopy(object.__getattribute__(self, "config"))
         try:
             if isinstance(override_dict, str):
                 override_dict = {override_dict: value}
+            if strict:
+                self.validate_overrides(override_dict, strict=True)
             for k, v in override_dict.items():
                 self.__setattr__(k, v)
             yield

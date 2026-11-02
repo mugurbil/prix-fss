@@ -21,6 +21,7 @@ except ImportError:
     _scipy_erf = None
 
 import prix
+from prix import ringprobe
 import prix.communicator as comm
 from prix.config import cfg
 from prix.encoder import DATATYPE
@@ -144,6 +145,13 @@ def permute_reveal_evaluate_share(self, func, **extra):
     check_evaluator_supported(func)
     shape = self.size()
     communicator = comm.get()
+    if communicator.get_evaluators_size() < 1:
+        raise ValueError(
+            f"Fission evaluation ({func!r}) requires at least one evaluator "
+            "process (evaluator_size >= 1), but this session was initialized "
+            "with evaluator_size=0. Launch with mode='fission' or pass "
+            "evaluator_size=1 to prix.run() / prix.init()."
+        )
     if (
         communicator.get_evaluators_size() == 1
         and hasattr(communicator, "_put_to_mailbox")
@@ -252,6 +260,7 @@ def _eval_bior_lut(x, lut_table, truncation):
 
 def _nexp_lut(self, method):
     """Approximate exp(-x) for x >= 0 using LUTs."""
+    ringprobe.record_range(f"exp.nexp_{method}", self, 0.0, None)
     luts = LookupTables(self.device)
     precision = 2**cfg.encoder.precision_bits
     size = cfg.functions.exp.neg_lut_size
@@ -434,6 +443,8 @@ def exp(self):
             return _nexp_lut(-self, method)
         if method == "split":
             method = "haar"
+        w = float(2**cfg.functions.exp.lut_max_bits)
+        ringprobe.record_range(f"exp.{method}", self, -w, w)
         luts = LookupTables(self.device)
         shifted = self + (2**cfg.functions.exp.lut_max_bits)
         if method == "haar":
@@ -533,6 +544,12 @@ def log(self, input_in_01=False):
     method = cfg.functions.log.method
 
     if method in ("haar", "bior"):
+        ringprobe.record_range(
+            f"log.{method}",
+            self,
+            2.0 ** (-int(cfg.encoder.precision_bits)),
+            float(2**cfg.functions.log.lut_max_bits),
+        )
         luts = LookupTables(self.device)
         if method == "haar":
             log_truncation = (
@@ -592,6 +609,12 @@ def reciprocal(self, input_in_01=False):
             return sgn * reciprocal(pos)
 
     if method in ("haar", "bior"):
+        ringprobe.record_range(
+            f"reciprocal.{method}",
+            self,
+            2.0 ** (-int(cfg.encoder.precision_bits)),
+            float(2**cfg.functions.reciprocal.lut_max_bits),
+        )
         luts = LookupTables(self.device)
         if method == "haar":
             reciprocal_truncation = (
@@ -699,6 +722,12 @@ def _range_ext_inv_sqrt(self, kind):
     evaluate = _eval_bior_lut if kind == "bior" else _eval_haar_lut
     prefix = "inv_sqrt_bior_s" if kind == "bior" else "inv_sqrt_haar_s"
     saturate = bool(getattr(icfg, "saturate", True))
+    ringprobe.record_range(
+        f"inv_sqrt.{kind}_scaled",
+        self,
+        2.0 ** (-f),
+        float(2 ** (max_bits - scales[0])),
+    )
 
     if len(scales) == 1 and not saturate:
         e = scales[0]
@@ -852,6 +881,9 @@ def _float_lut_inv_sqrt(self):
     f = int(cfg.encoder.precision_bits)
     mb = int(getattr(icfg, "mantissa_bits", 7))
     kmax = _float_kmax(int(getattr(icfg, "float_max_bits", 64 - f)))
+    ringprobe.record_range(
+        "inv_sqrt.float_lut", self, 2.0 ** (-f), float(2**kmax)
+    )
     onehot, ks, t = _msb_onehot_normalize(self, -f, kmax, mb + 1, below=True)
     base = _onehot_combine(
         onehot, ks, lambda k: 0 if k is None else (k + f - 1) * (1 << mb)
@@ -881,6 +913,7 @@ def _spu_inv_sqrt(self):
     icfg = cfg.functions.inv_sqrt
     f = int(cfg.encoder.precision_bits)
     kmax = _float_kmax(int(getattr(icfg, "spu_max_bits", 30)))
+    ringprobe.record_range("inv_sqrt.spu", self, 2.0 ** (-f), float(2**kmax))
     onehot, ks, u = _msb_onehot_normalize(self, -f, kmax, f)
     r = u.polynomial(_SPU_RSQRT_INIT[1:]) + _SPU_RSQRT_INIT[0]
     uh = u * 0.5
@@ -902,6 +935,7 @@ def _spu_reciprocal(self):
     rcfg = cfg.functions.reciprocal
     f = int(cfg.encoder.precision_bits)
     kmax = _float_kmax(int(getattr(rcfg, "spu_max_bits", 30)))
+    ringprobe.record_range("reciprocal.spu", self, 2.0 ** (-f), float(2**kmax))
     onehot, ks, u = _msb_onehot_normalize(self, -f, kmax, f)
     w = 2.9142 - 2 * u
     for _ in range(int(getattr(rcfg, "spu_iters", 2))):
@@ -926,6 +960,12 @@ def inv_sqrt(self):
     ):
         luts = LookupTables(self.device)
         if method == "haar":
+            ringprobe.record_range(
+                "inv_sqrt.haar",
+                self,
+                2.0 ** (-int(cfg.encoder.precision_bits)),
+                float(2**cfg.functions.inv_sqrt.lut_max_bits),
+            )
             truncation = (
                 cfg.functions.inv_sqrt.lut_max_bits
                 + cfg.encoder.precision_bits
@@ -938,6 +978,12 @@ def inv_sqrt(self):
             # 0th-order piecewise-constant range-extended 1/sqrt(x).
             return _range_ext_inv_sqrt(self, "haar")
         elif method == "bior":
+            ringprobe.record_range(
+                "inv_sqrt.bior",
+                self,
+                2.0 ** (-int(cfg.encoder.precision_bits)),
+                float(2**cfg.functions.inv_sqrt.lut_max_bits),
+            )
             truncation = (
                 cfg.functions.inv_sqrt.lut_max_bits
                 + cfg.encoder.precision_bits
@@ -953,6 +999,12 @@ def inv_sqrt(self):
         elif method == "tailored_haar":
             icfg = cfg.functions.inv_sqrt
             f = int(cfg.encoder.precision_bits)
+            ringprobe.record_range(
+                "inv_sqrt.tailored_haar",
+                self,
+                2.0 ** (-f),
+                float(2 ** int(icfg.tailored_1_lut_max_bits)),
+            )
             truncation_0 = (
                 icfg.tailored_0_lut_max_bits
                 + f
@@ -1021,6 +1073,12 @@ def sqrt(self):
     method = cfg.functions.sqrt.method
 
     if method in ("haar", "bior"):
+        ringprobe.record_range(
+            f"sqrt.{method}",
+            self,
+            0.0,
+            float(2**cfg.functions.sqrt.lut_max_bits),
+        )
         luts = LookupTables(self.device)
         if method == "haar":
             truncation = (
@@ -1102,6 +1160,8 @@ def cossin(self):
         sin_val = sgn * sin_val
         return cos_val, sin_val
     elif method in ("haar-lut-only", "bior-lut-only"):
+        w = float(2**cfg.functions.trigonometry.lut_max_bits)
+        ringprobe.record_range(f"cossin.{method}", self, -w, w)
         luts = LookupTables(self.device)
         x = self + (2**cfg.functions.trigonometry.lut_max_bits)
         if method == "haar-lut-only":
@@ -1205,6 +1265,8 @@ def sigmoid(self):
         limit = 1 - ltz
         return limit + check * (eval_val - limit)
     elif method in ("haar-lut-only", "bior-lut-only"):
+        w = float(2**cfg.functions.sigmoid_tanh.sigmoid_lut_max_bits)
+        ringprobe.record_range(f"sigmoid.{method}", self, -w, w)
         luts = LookupTables(self.device)
         x = self + (2**cfg.functions.sigmoid_tanh.sigmoid_lut_max_bits)
         if method == "haar-lut-only":
@@ -1256,6 +1318,7 @@ def sigmoid(self):
     elif method == "fourier":
         period = getattr(cfg.functions.sigmoid_tanh, "sigmoid_fs_period", 16)
         width = period / 2.0
+        ringprobe.record_range("sigmoid.fourier", self, -width, width)
         terms = getattr(cfg.functions.sigmoid_tanh, "sigmoid_fs_terms", 8)
         alpha, _, beta_sin = _cached_fourier_coeffs(
             "sigmoid", float(width), int(terms)
@@ -1519,6 +1582,8 @@ def tanh(self):
             )
         return sgn * (1 - check + lut * check)
     elif method in ("haar-lut-only", "bior-lut-only"):
+        w = float(2**cfg.functions.sigmoid_tanh.tanh_lut_max_bits)
+        ringprobe.record_range(f"tanh.{method}", self, -w, w)
         luts = LookupTables(self.device)
         x = self + (2**cfg.functions.sigmoid_tanh.tanh_lut_max_bits)
         if method == "haar-lut-only":
@@ -1564,6 +1629,7 @@ def tanh(self):
     elif method == "fourier":
         period = getattr(cfg.functions.sigmoid_tanh, "tanh_fs_period", 16)
         width = period / 2.0
+        ringprobe.record_range("tanh.fourier", self, -width, width)
         terms = getattr(cfg.functions.sigmoid_tanh, "tanh_fs_terms", 8)
         _, _, beta_sin = _cached_fourier_coeffs(
             "tanh", float(width), int(terms)
@@ -1608,6 +1674,8 @@ def erf(self):
             )
         return sgn * (1 - check + lut * check)
     elif method in ("haar-lut-only", "bior-lut-only"):
+        w = float(2**cfg.functions.erf.lut_max_bits)
+        ringprobe.record_range(f"erf.{method}", self, -w, w)
         luts = LookupTables(self.device)
         x = self + (2**cfg.functions.erf.lut_max_bits)
         if method == "haar-lut-only":
@@ -1651,6 +1719,7 @@ def erf(self):
     elif method == "fourier":
         period = getattr(cfg.functions.erf, "fs_period", 16)
         width = period / 2.0
+        ringprobe.record_range("erf.fourier", self, -width, width)
         terms = getattr(cfg.functions.erf, "fs_terms", 5)
         _, _, beta_sin = _cached_fourier_coeffs("erf", float(width), int(terms))
         return _fourier_series(self, terms, period, beta_sin=beta_sin)
@@ -1720,6 +1789,8 @@ def gelu(self):
             )
         return relu_val - lut * check
     elif method in ("haar-lut-only", "bior-lut-only"):
+        w = float(2**cfg.functions.gelu.lut_max_bits)
+        ringprobe.record_range(f"gelu.{method}", self, -w, w)
         luts = LookupTables(self.device)
         x = self + (2**cfg.functions.gelu.lut_max_bits)
         if method == "haar-lut-only":
@@ -1807,6 +1878,8 @@ def silu(self):
             )
         return relu_val - lut * check
     elif method in ("haar-lut-only", "bior-lut-only"):
+        w = float(2**cfg.functions.silu.lut_max_bits)
+        ringprobe.record_range(f"silu.{method}", self, -w, w)
         luts = LookupTables(self.device)
         x = self + (2**cfg.functions.silu.lut_max_bits)
         if method == "haar-lut-only":

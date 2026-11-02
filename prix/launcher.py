@@ -530,10 +530,7 @@ class MultiProcessLauncher:
                 cfg.set_config(caller_config)
             raise
 
-        if (
-            evaluator_size == 0
-            and getattr(cfg.encoder, "truncation", None) == "fission"
-        ):
+        if evaluator_size == 0 and bool(prix._uses_fission()):
             evaluator_size = 1
 
         os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
