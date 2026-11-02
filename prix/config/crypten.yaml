@@ -2,27 +2,23 @@
 # iterative log, NR reciprocal (10 iters, all_pos False), NR inv_sqrt (3 iters), reciprocal-based sigmoid,
 # Taylor erf (8 terms), log-reduction max, local truncation, f = 16, and CrypTen's softmax (no range
 # reduction of the denominator). GeLU uses x (1 + erf(x / sqrt 2)) / 2 with that erf.
-communicator:
-  verbose: False
-debug:
-  debug_mode: False
-  validation_mode: False
+# Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
-  truncation: "crypten"      # fixed-point rescaling (>> f) after every product: egk | crypten | fission
-  lut_indexing: "crypten"    # LUT input -> bin index (>> j) before lookup: egk | crypten | fission | wave | wave_prob | sigma
+  truncation: "crypten"
+  lut_indexing: "crypten"
   trunc_pr: "egk"
-  int_div: "auto"   # x / public int: auto (local for truncation crypten|fission, else secure) | secure (TruncPr) | local (share division)
-  wavelet_method: "minimax" # first-order tables: minimax = PriX per-bin line through two Chebyshev nodes (a spline, not a wavelet) | pywt = PyWavelets bior2.2 coefficients (Curl, Wave). Required in every preset (no default)
-  haar_sampling: "left"     # 0th-order (Haar/DPF) tables: left = f(x_k) (SIGMA) | mean = bin average (PyWT Haar coefficient, Curl) | mid = f(x_k + h/2); override per function with functions.<fn>.haar_sampling (unused: no LUTs)
-  lut_shift: "exact"         # final >> j of first-order LUT outputs: exact = secure TruncPr / ARS (+1 round, +8 B/elem) | local = each party shifts its share (Wave; wrong w.p. ~|y|/2^64) (unused)
+  int_div: "auto"
+  wavelet_method: "minimax"
+  haar_sampling: "left"   # unused: no LUTs
+  lut_shift: "exact"      # unused
 functions:
   max:
     method: "log_reduction"
   exp:
     method: "limit"
     iterations: 8
-    all_neg: False
+    all_neg: False        # not read by limit; the CrypTen-side config in benchmark_prix_vs_crypten takes it from here
   log:
     method: "iter"
     iterations: 2
@@ -31,18 +27,16 @@ functions:
   reciprocal:
     method: "NR"
     nr_iters: 10
-    log_iters: 1
     all_pos: False  # CrypTen default: sign first (softmax still sets all_pos itself, as in CrypTen)
     initial: null
   sqrt:
-    method: "NR"
+    method: "NR"    # nr_iters and nr_initial also serve inv_sqrt
     nr_iters: 3
     nr_initial: null
   inv_sqrt:
     method: "NR"
   sigmoid_tanh:
     method: "reciprocal"
-    terms: 32
   trigonometry:
     method: "NR"
     iterations: 10
@@ -59,12 +53,5 @@ functions:
     method: "approximation"
   layernorm:
     method: "approximation"
-mpc:   # PRG / provider settings are inherited from default.yaml
+mpc:
   protocol: "beaver"
-nn:
-  dpsmpc:
-    protocol: "layer_estimation"
-    skip_loss_forward: True
-    cache_pred_size: True
-  gradients:
-    layernorm: "normal"

@@ -9,7 +9,7 @@
 Generate every number-bearing table of the paper, README and docs from `benchmarks/results/*.json`.
 
     python benchmarks/make_tables.py            # write paper/tables/*.tex, README/docs blocks, docs/provenance.md
-    python benchmarks/make_tables.py --check    # exit 1 if any generated output differs from what is checked in
+    python benchmarks/make_tables.py --check    # write nothing; exit 1 if any generated output differs from the working tree
 
 Inputs (all optional; a missing file just skips its tables):
     results/cpu_<host>.json           benchmark_prix_vs_crypten.py                                       -> CPU tables
@@ -231,16 +231,47 @@ def body(lines):
     return (text[: -len(r" \\")] if text.endswith(r" \\") else text) + "\n"
 
 
+# --check: generated text by path, kept in memory so that no file is touched (None: write to disk)
+CHECK_OUTPUTS = None
+
+
+def read_output(path):
+    """The current text of a generated file, including what this run has generated so far."""
+    if CHECK_OUTPUTS is not None and path in CHECK_OUTPUTS:
+        return CHECK_OUTPUTS[path]
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        return f.read()
+
+
 def write(path, text):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    old = open(path).read() if os.path.exists(path) else None
+    old = read_output(path)
     if old != text:
-        open(path, "w").write(text)
+        if CHECK_OUTPUTS is not None:
+            CHECK_OUTPUTS[path] = text
+        else:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(text)
     return old != text
 
 
+def changed_outputs():
+    """--check: the generated files whose final text differs from the file on disk."""
+    changed = []
+    for path, text in CHECK_OUTPUTS.items():
+        on_disk = None
+        if os.path.exists(path):
+            with open(path) as f:
+                on_disk = f.read()
+        if on_disk != text:
+            changed.append(path)
+    return sorted(changed)
+
+
 def replace_block(path, name, body):
-    s = open(path).read()
+    s = read_output(path)
     b, e = f"<!-- generated:{name}:begin -->", f"<!-- generated:{name}:end -->"
     if b not in s or e not in s:
         return False
@@ -731,8 +762,8 @@ def write_provenance():
     path = os.path.join(ROOT, "docs", "provenance.md")
     # Hand-written reference sections (from "## Per-result provenance" on) are kept verbatim.
     manual = ""
-    if os.path.exists(path):
-        old_text = open(path).read()
+    old_text = read_output(path)
+    if old_text is not None:
         k = old_text.find(MANUAL_PROVENANCE_HEADING)
         if k >= 0:
             manual = "\n" + old_text[k:].rstrip("\n")
@@ -1177,7 +1208,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cpu", default=None, help="CrypTen-comparison CPU results JSON (default: newest results/cpu_*.json)")
     ap.add_argument("--gpu", default=None, help="CrypTen-comparison GPU results JSON (default: newest results/gpu_*.json)")
-    ap.add_argument("--check", action="store_true", help="fail if any generated file would change")
+    ap.add_argument("--check", action="store_true", help="write nothing; fail if any generated file would change")
     ap.add_argument("--allow-insecure-prg", action="store_true",
                     help="render tables from results whose effective PRG is not cryptographic (drafts only; legacy SplitMix64 runs)")
     ap.add_argument("--allow-legacy", action="store_true",
@@ -1186,7 +1217,9 @@ def main(argv=None):
     ap.add_argument("--tables-dir", default=None, help="write LaTeX tables here instead of paper/tables (e.g. for smoke runs)")
     ap.add_argument("--no-docs", action="store_true", help="do not touch README.md / docs/*.md")
     args = ap.parse_args(argv)
-    global tag_file, RES, TABLES
+    global tag_file, RES, TABLES, CHECK_OUTPUTS
+    if args.check:
+        CHECK_OUTPUTS = {}
     GUARD.update(allow_insecure_prg=args.allow_insecure_prg, allow_legacy=args.allow_legacy)
     if args.results_dir:
         RES = os.path.abspath(args.results_dir)
@@ -1207,10 +1240,6 @@ def main(argv=None):
     cpu = json.load(open(cpu_path)) if cpu_path else None
     gpu = json.load(open(gpu_path)) if gpu_path else None
     a100 = json.load(open(a100_default)) if os.path.exists(a100_default) else None
-
-    if args.check:
-        import subprocess
-        before = subprocess.check_output(["git", "-C", ROOT, "status", "--porcelain", "paper/tables", "README.md", "docs"], text=True)
 
     crypten_tables(cpu, "cpu", "CPU")
     crypten_tables(gpu, "gpu", "GPU")
@@ -1280,16 +1309,19 @@ def main(argv=None):
     glue_tables()
     write_macros()
     write_provenance()
-    print(f"wrote {len(os.listdir(TABLES))} files to {os.path.relpath(TABLES, ROOT)}, {len(MACROS)} macros, {len(PROVENANCE)} provenance rows")
+    if args.check:
+        print(f"nothing written, {len(MACROS)} macros, {len(PROVENANCE)} provenance rows")
+    else:
+        print(f"wrote {len(os.listdir(TABLES))} files to {os.path.relpath(TABLES, ROOT)}, {len(MACROS)} macros, {len(PROVENANCE)} provenance rows")
     if REFUSED:
         print(f"ERROR: {len(REFUSED)} table(s) refused by the provenance guard (see above; "
               f"--allow-insecure-prg / --allow-legacy for drafts):", file=sys.stderr)
         for t, r in REFUSED:
             print(f"  {t}: {r[:300]}", file=sys.stderr)
     if args.check:
-        after = subprocess.check_output(["git", "-C", ROOT, "status", "--porcelain", "paper/tables", "README.md", "docs"], text=True)
-        if before != after:
-            print("ERROR: generated outputs differ from the checked-in versions:\n" + after)
+        changed = changed_outputs()
+        if changed:
+            print("ERROR: generated outputs differ from the working tree:\n" + "\n".join(os.path.relpath(p, ROOT) for p in changed))
             sys.exit(1)
     if REFUSED:
         sys.exit(2)

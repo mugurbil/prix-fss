@@ -7,20 +7,16 @@
 #   1/x:      SPU-style MSB normalisation + 2.9142 - 2u + 2 Newton steps
 #   SiLU:     x * sigmoid(x), sigmoid = 1/(1 + exp(-|x|)) with PUMA's exp (PUMA publishes no SiLU fit)
 #   f = 18 (SPU's FM64 default fraction bits).
-communicator:
-  verbose: False
-debug:
-  debug_mode: False
-  validation_mode: False
+# Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 18
   truncation: "egk"
   lut_indexing: "crypten"
   trunc_pr: "egk"
-  int_div: "auto"   # x / public int: auto (local for truncation crypten|fission, else secure) | secure (TruncPr) | local (share division)
-  wavelet_method: "minimax" # first-order tables: minimax = PriX per-bin line through two Chebyshev nodes (a spline, not a wavelet) | pywt = PyWavelets bior2.2 coefficients (Curl, Wave). Required in every preset (no default)
-  haar_sampling: "left"     # unused: no LUTs
-  lut_shift: "exact"        # unused
+  int_div: "auto"
+  wavelet_method: "minimax"
+  haar_sampling: "left"   # unused: no LUTs
+  lut_shift: "exact"      # unused
 functions:
   max:
     method: "log_reduction"
@@ -28,7 +24,6 @@ functions:
     method: "puma"
     iterations: 8
     clip_lb: -14.0
-    all_neg: True
   log:
     method: "iter"
     iterations: 2
@@ -39,7 +34,6 @@ functions:
     spu_iters: 2
     spu_max_bits: 30
     all_pos: True
-    initial: null
   sqrt:
     method: "NR"
     nr_iters: 3
@@ -50,13 +44,11 @@ functions:
     spu_max_bits: 30
   sigmoid_tanh:
     method: "poly"
-    terms: 32
   trigonometry:
     method: "NR"
     iterations: 10
   erf:
     method: "poly"
-    iterations: 8
   gelu:
     method: "puma"
   silu:

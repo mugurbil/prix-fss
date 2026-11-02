@@ -1,23 +1,20 @@
-communicator:
-  verbose: False
-debug:
-  debug_mode: False
-  validation_mode: False
+# Preset poly: piecewise-polynomial approximations (PUMA / Nimbus style) with Beaver comparisons.
+# Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
-  truncation: "egk"      # probabilistic TruncPr after every product (paper Table 1); was "crypten" (local truncation)
-  lut_indexing: "crypten"    # LUT input -> bin index (>> j) before lookup: egk | crypten | fission | wave | wave_prob | sigma
+  truncation: "egk"       # probabilistic TruncPr after every product (paper Table 1); was "crypten" (local truncation)
+  lut_indexing: "crypten"
   trunc_pr: "egk"
-  int_div: "auto"   # x / public int: auto (local for truncation crypten|fission, else secure) | secure (TruncPr) | local (share division)
-  wavelet_method: "minimax" # first-order tables: minimax = PriX per-bin line through two Chebyshev nodes (a spline, not a wavelet) | pywt = PyWavelets bior2.2 coefficients (Curl, Wave). Required in every preset (no default)
-  haar_sampling: "left"     # 0th-order (Haar/DPF) tables: left = f(x_k) (SIGMA) | mean = bin average (PyWT Haar coefficient, Curl) | mid = f(x_k + h/2); override per function with functions.<fn>.haar_sampling (unused: no LUTs)
-  lut_shift: "exact"         # final >> j of first-order LUT outputs: exact = secure TruncPr / ARS (+1 round, +8 B/elem) | local = each party shifts its share (Wave; wrong w.p. ~|y|/2^64) (unused)
+  int_div: "auto"
+  wavelet_method: "minimax"
+  haar_sampling: "left"   # unused: no LUTs
+  lut_shift: "exact"      # unused
 functions:
   max:
     method: "log_reduction"
   exp:
     method: "poly"
-    iterations: 8
+    iterations: 8         # limit exp inside the NR initial guesses of reciprocal and inv_sqrt
     all_neg: False
   log:
     method: "iter"
@@ -27,7 +24,6 @@ functions:
   reciprocal:
     method: "NR"
     nr_iters: 10
-    log_iters: 1
     all_pos: True
     initial: null
   sqrt:
@@ -40,13 +36,11 @@ functions:
     nr_initial: null
   sigmoid_tanh:
     method: "poly"
-    terms: 32
   trigonometry:
     method: "NR"
     iterations: 10
   erf:
     method: "poly"
-    iterations: 8
   gelu:
     method: "poly"
   silu:
@@ -58,16 +52,4 @@ functions:
   layernorm:
     method: "approximation"
 mpc:
-  active_security: False
-  provider: "TTP"          # TTP: a separate, non-colluding dealer process (secure default) | TFP: the SIMULATED dealer (parties derive the dealer randomness from shared seeds: NO privacy; cost benchmarks only, needs simulated_dealer: True) | TFP_INSECURE_SIMULATION (= TFP + simulated_dealer)
-  simulated_dealer: False  # explicit opt-in to the insecure simulated dealer (provider TFP); also PRIX_SIMULATED_DEALER=1; recorded by prix.security_profile()
-  fss_prg: "auto"          # PRG for DPF/DCF trees (128-bit seeds): auto (aes128-ni on CPU with AES-NI, else chacha<fss_prg_rounds>) | aes128-ni (fixed-key AES MMO) | chacha | chacha8 | chacha12 | chacha20 | splitmix64 (NOT a PRG; needs allow_insecure_prng)
-  fss_prg_rounds: 12       # ChaCha rounds when fss_prg resolves to chacha (8 | 12 | 20)
   protocol: "beaver"
-nn:
-  dpsmpc:
-    protocol: "layer_estimation"
-    skip_loss_forward: True
-    cache_pred_size: True
-  gradients:
-    layernorm: "normal"

@@ -1,125 +1,71 @@
-communicator:
-  verbose: False
-debug:
-  debug_mode: False
-  validation_mode: False
+# Preset hybrid_he: the default preset's nonlinearities with linear layers evaluated under RNS-BFV.
+# Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
-  truncation: "egk"      # fixed-point rescaling (>> f) after every product: egk | crypten | fission
-  lut_indexing: "sigma"   # LUT input -> bin index (>> j) before lookup: egk | crypten | fission | wave | wave_prob | sigma
-  trunc_pr: "egk"   # secure 1-round truncation: egk ([EGK+20] TruncPr) | sigma_ars (SIGMA's faithful ARS, larger keys)
-  int_div: "auto"   # x / public int: auto (local for truncation crypten|fission, else secure) | secure (TruncPr) | local (share division)
-  wavelet_method: "minimax" # first-order tables: minimax = PriX per-bin line through two Chebyshev nodes (a spline, not a wavelet) | pywt = PyWavelets bior2.2 coefficients (Curl, Wave). Required in every preset (no default)
-  haar_sampling: "left"     # 0th-order (Haar/DPF) tables: left = f(x_k) (SIGMA) | mean = bin average (PyWT Haar coefficient, Curl) | mid = f(x_k + h/2); override per function with functions.<fn>.haar_sampling
-  lut_shift: "exact"         # final >> j of first-order LUT outputs: exact = secure TruncPr / ARS (+1 round, +8 B/elem) | local = each party shifts its share (Wave; wrong w.p. ~|y|/2^64)
+  truncation: "egk"
+  lut_indexing: "sigma"
+  trunc_pr: "egk"
+  int_div: "auto"
+  wavelet_method: "minimax"
+  haar_sampling: "left"
+  lut_shift: "exact"
 functions:
   max:
     method: "tree"
   exp:
     method: "bior"
-    iterations: 8
-    haar_size_bits: 6
+    all_neg: True
     bior_size_bits: 6
     lut_max_bits: 3
-    all_neg: True
-    neg_lut_size: 256 # 2^8
   log:
     method: "bior"
-    iterations: 2
-    exp_iterations: 8
-    order: 8
-    haar_size_bits: 8
     bior_size_bits: 8
     lut_max_bits: 6
   reciprocal:
     method: "bior"
-    nr_iters: 10
-    log_iters: 1
     all_pos: True
-    initial: null
-    haar_size_bits: 10
     bior_size_bits: 10
     lut_max_bits: 6
   sqrt:
     method: "bior"
-    nr_iters: 3
-    nr_initial: null
-    haar_size_bits: 6
     bior_size_bits: 6
     lut_max_bits: 6
   inv_sqrt:
-    method: "bior_scaled"   # one first-order spline table per window T_e(v) = 2^(e/2) v^(-1/2), v in [0, 2^16), evaluated on x*2^e for e in range_scales and selected with one batched FSS comparison
-    saturate: True          # x >= 2^16 -> T(2^16) and x < 1 ULP -> 2^(f/2): 2 extra thresholds in the same comparison batch, same mux round (no extra round)
-    window_endpoint_tables: True # windows whose inputs all lie on knots (e = 20: v is a multiple of 16) use endpoint tables c0 = f(x_k): exact (to 1 ULP) there
-    range_scales: [20, 12, 6, 0] # window e covers x*2^e in [2^8, 2^16): x in [2^-16, 2^16). Gemma 2's post-sublayer norms see variances < 2^-8; larger than 2^16 needs layernorm.prescale_bits
-    haar_size_bits: 16
-    bior_size_bits: 12       # 2^12 knots over [0, 2^16): spacing 16, minimax interpolation maintains full transformer fidelity
+    method: "bior_scaled"
+    saturate: True
+    window_endpoint_tables: True
+    range_scales: [20, 12, 6, 0]
+    bior_size_bits: 12
     lut_max_bits: 16
-    tailored_0_lut_max_bits: 0
-    tailored_0_haar_size_bits: 12
-    tailored_1_lut_max_bits: 8
-    tailored_1_haar_size_bits: 8
   sigmoid_tanh:
     method: "bior"
-    terms: 32
-    haar_size_bits: 9
     bior_size_bits: 9
     sigmoid_lut_max_bits: 4
     tanh_lut_max_bits: 3
-    sigmoid_fs_period: 16
-    sigmoid_fs_terms: 8
-    tanh_fs_period: 16
-    tanh_fs_terms: 8
   trigonometry:
     method: "bior"
-    iterations: 10
-    haar_size_bits: 8
     bior_size_bits: 8
-    lut_max_bits: 5
   erf:
     method: "bior"
-    iterations: 8
-    haar_size_bits: 8
     bior_size_bits: 8
     lut_max_bits: 5
-    fs_period: 16
-    fs_terms: 5
   gelu:
-    method: "bior"      # ReLU(x) - LUT(|x|) on |x| < 2^lut_max_bits: exact tails, needed for real checkpoints (ViT FFN inputs reach |x| ~ 46)
-    haar_size_bits: 5
-    bior_size_bits: 5   # 32-knot first-order spline table of GELU(|x|) - ReLU(|x|) over [0, 4) (gate |x| < 4: |GELU(4) - ReLU(4)| = 1.3e-4)
+    method: "bior"
+    bior_size_bits: 5
     lut_max_bits: 2
-    fs_period: 8
-    fs_terms: 8
   silu:
-    method: "bior"      # ReLU(x) - LUT(|x|) on |x| < 2^lut_max_bits: exact tails
-    haar_size_bits: 5
-    bior_size_bits: 5   # 32-knot first-order spline table of SiLU(|x|) - ReLU(|x|) over [0, 16)
+    method: "bior"
+    bior_size_bits: 5
     lut_max_bits: 4
-    fs_period: 16
-    fs_terms: 12
   softmax:
     method: "approximation"
-    ode_clip: True
-    ode_iter_num: 16
-    ode_ub: 12
-    ode_lb: -4
   log_softmax:
     method: "approximation"
   layernorm:
     method: "approximation"
-    prescale_bits: 0   # normalise (x - mean) / 2^s; set per module with prix.nn.calibrate_norm_prescale for very large activations (Gemma 3)
 mpc:
-  active_security: False
-  provider: "TTP"          # TTP: a separate, non-colluding dealer process (secure default) | TFP: the SIMULATED dealer (parties derive the dealer randomness from shared seeds: NO privacy; cost benchmarks only, needs simulated_dealer: True) | TFP_INSECURE_SIMULATION (= TFP + simulated_dealer)
-  simulated_dealer: False  # explicit opt-in to the insecure simulated dealer (provider TFP); also PRIX_SIMULATED_DEALER=1; recorded by prix.security_profile()
-  dealer: False   # True: an offline dealer process (prix.dealer, TTP slot) ships preprocessing bundles; "files": bundles loaded from files (prix.preprocessing.load); parties then only replay bundles
-  prng: "auto"             # stream PRG for triples / masks (128-bit keys): auto (aes128-ni on CPU with AES-NI, else chacha12) | aes128-ni | chacha12 | siphash24 | splitmix64 (NOT cryptographic; needs allow_insecure_prng)
-  fss_prg: "auto"          # PRG for DPF/DCF trees (128-bit seeds): auto (aes128-ni on CPU with AES-NI, else chacha<fss_prg_rounds>) | aes128-ni (fixed-key AES MMO) | chacha | chacha8 | chacha12 | chacha20 | splitmix64 (NOT a PRG; needs allow_insecure_prng)
-  fss_prg_rounds: 12       # ChaCha rounds when fss_prg resolves to chacha (8 | 12 | 20)
-  allow_insecure_prng: False  # True permits splitmix64 for prng / fss_prg (debugging only; prix.init, the TTP and the dealer refuse it otherwise)
   protocol: "fss"
-  fss_bits: 48   # effective bit-width for FSS comparisons (SIGMA Sec. 5.4.1): exact for |x| < 2^(fss_bits-2), i.e. |x| < 2^30 at f=16; -24% PRG calls vs. 64
+  fss_bits: 48
   he_linear: True # Hybrid HE-MPC linear layer evaluation via BFV homomorphic matmul (BOLT, IEEE S&P 2024; Cheetah, USENIX Security 2022)
   he_backend: "auto" # auto | bfv (secure RNS-BFV, prix.he.bfv); seal = insecure TenSEAL toy, rejected
   he_packing: "coefficient" # ignored: the RNS-BFV backend always uses coefficient packing (Cheetah-style)
@@ -128,10 +74,3 @@ mpc:
   he_flood_bits: 80 # statistical flooding of every returned coefficient (>= 40)
   he_weight_int_bits: 6 # public weight bound |W| < 2^6; the server raises if a weight exceeds it
   # Models must be encrypted with .encrypt(src=1): rank 1 (the server) owns the weights.
-nn:
-  dpsmpc:
-    protocol: "layer_estimation"
-    skip_loss_forward: True
-    cache_pred_size: True
-  gradients:
-    layernorm: "normal"

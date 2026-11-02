@@ -9,7 +9,7 @@ cd "$ROOT"
 
 DEFAULT_PY="$ROOT/.venv/bin/python3"
 if [[ ! -x "$DEFAULT_PY" ]]; then
-  DEFAULT_PY="/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/.venv/bin/python3"
+  DEFAULT_PY="python3"
 fi
 PY="${PY:-$DEFAULT_PY}"
 export PYTHONPATH="$ROOT:${PYTHONPATH:-}"

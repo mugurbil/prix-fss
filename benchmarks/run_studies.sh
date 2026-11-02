@@ -38,7 +38,7 @@
 #   tables           make_tables.py over $OUT (strict provenance guard), tables into $OUT/tables      (~10 s)
 #
 # Environment:
-#   PY            python interpreter (default: .venv/bin/python, else the main checkout's venv, else python3)
+#   PY            python interpreter (default: .venv/bin/python, else python3)
 #   OUT           results directory (FULL default: benchmarks/results; SMOKE default: /tmp/prix_smoke_<date>)
 #   PRG_FLAGS     PRG flags passed to every MPC driver (default: --fss-prg auto --prng aes128)
 #   PRIX_PIN_CORES  core pinning in prix.launcher (FULL default: 1)
@@ -47,7 +47,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 if [[ -z "${PY:-}" ]]; then
-  for c in "$ROOT/.venv/bin/python" "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/.venv/bin/python" python3; do
+  for c in "$ROOT/.venv/bin/python" python3; do
     if command -v "$c" >/dev/null 2>&1; then PY="$c"; break; fi
   done
 fi

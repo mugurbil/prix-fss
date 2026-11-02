@@ -44,10 +44,10 @@ GEMMA_CASES = {
 }
 # SIGMA (ext. LN) on Gemma 2: copy ONE function's configuration from the default preset at a time.
 _D = {  # default-preset settings for the functions in which sigma.yaml differs
-    "exp": {"functions.exp.method": "bior", "functions.exp.haar_size_bits": 5},
+    "exp": {"functions.exp.method": "bior", "functions.exp.haar_size_bits": 5, "functions.exp.bior_size_bits": 5, "functions.exp.lut_max_bits": 4},
     "gelu": {"functions.gelu.method": "bior", "functions.gelu.lut_max_bits": 3, "functions.gelu.bior_size_bits": 5, "functions.gelu.haar_size_bits": 5},
-    "reciprocal": {"functions.reciprocal.method": "bior", "functions.reciprocal.haar_size_bits": 8},
-    "sigmoid_tanh": {"functions.sigmoid_tanh.method": "bior"},
+    "reciprocal": {"functions.reciprocal.method": "bior", "functions.reciprocal.haar_size_bits": 8, "functions.reciprocal.bior_size_bits": 8},
+    "sigmoid_tanh": {"functions.sigmoid_tanh.method": "bior", "functions.sigmoid_tanh.bior_size_bits": 8},
     "fss_bits 48": {"mpc.fss_bits": 48},
 }
 SIGMA_GEMMA2_CASES = {("gemma2_2b", "sigma_ext"): {f"default {k}": v for k, v in _D.items()}}

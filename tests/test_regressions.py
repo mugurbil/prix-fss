@@ -948,7 +948,7 @@ def _ranges_party():
 @slow
 class TestRangeFixes(unittest.TestCase):
     def test_long_softmax_large_xent_small_inv_sqrt(self):
-        for mode in ("default", "crypten", "sigma_ext", "wave", "curl_ext"):
+        for mode in ("default", "crypten_ext", "sigma_ext", "wave", "curl_ext"):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
                 r = prix.run(_ranges_party, world_size=2, timeout=600)

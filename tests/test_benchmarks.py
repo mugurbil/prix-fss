@@ -256,6 +256,52 @@ def test_make_tables_prg_table_has_aes_column_and_checks_effective_tag(tmp_path)
     assert p.returncode == 2 and "mixed code" in p.stderr
 
 
+def test_make_tables_check_reports_differences_without_writing(tmp_path):
+    results = {"fss_prg_aes128_testcpu.json": _prg_result("aes128", "aes128"),
+               "fss_prg_chacha12_testcpu.json": _prg_result("chacha12", "chacha_12")}
+    p, td = _run_make_tables(tmp_path, results)
+    assert p.returncode == 0, p.stderr
+
+    def check():
+        return subprocess.run([sys.executable, os.path.join(BENCH, "make_tables.py"), "--results-dir", str(tmp_path / "res"),
+                               "--tables-dir", str(td), "--no-docs", "--check"],
+                              capture_output=True, text=True, cwd=ROOT, env={**os.environ, "PYTHONPATH": ROOT})
+
+    import subprocess
+
+    p = check()
+    assert p.returncode == 0, p.stdout + p.stderr
+    # a stale table is reported and left as it is; a missing one is reported and not created
+    (td / "prg.tex").write_text("stale\n")
+    (td / "numbers.tex").unlink()
+    p = check()
+    assert p.returncode == 1 and "prg.tex" in p.stdout and "numbers.tex" in p.stdout
+    assert (td / "prg.tex").read_text() == "stale\n" and not (td / "numbers.tex").exists()
+
+
+def test_make_tables_check_leaves_docs_alone(tmp_path):
+    # empty results regenerate docs/provenance.md differently from the committed one; --check must not write it
+    import subprocess
+
+    rd = tmp_path / "res"
+    rd.mkdir()
+    path = os.path.join(ROOT, "docs", "provenance.md")
+    with open(path) as f:
+        before = f.read()
+    p = subprocess.run([sys.executable, os.path.join(BENCH, "make_tables.py"), "--results-dir", str(rd), "--tables-dir", str(tmp_path / "tab"), "--check"],
+                       capture_output=True, text=True, cwd=ROOT, env={**os.environ, "PYTHONPATH": ROOT})
+    assert p.returncode == 1 and "docs/provenance.md" in p.stdout, p.stdout + p.stderr
+    with open(path) as f:
+        assert f.read() == before
+    assert not (tmp_path / "tab").exists()
+
+
+@pytest.mark.parametrize("script", ["run_studies.sh", "run_glue_night.sh"])
+def test_study_scripts_have_no_machine_specific_paths(script):
+    with open(os.path.join(BENCH, script)) as f:
+        assert "/usr/local/google/" not in f.read()
+
+
 def test_make_tables_refuses_insecure_or_legacy_fss_results(tmp_path):
     legacy = {"default": {"models": {}, "primitives": {}, "sublayers": {}}, "_env": {"git_commit": "800d345", "fss_prg": "splitmix64"}}
     p, td = _run_make_tables(tmp_path, {"fss_modes_cpu.json": legacy})

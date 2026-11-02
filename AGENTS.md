@@ -18,7 +18,7 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 ```
 
 - Always set `JAX_PLATFORMS=cpu` unless testing an accelerator. Most tests spawn party processes and compile XLA kernels, so even two small files take about a minute. Set `JAX_COMPILATION_CACHE_DIR` to reuse kernels between runs.
-- `PRIX_SLOW_TESTS` defaults to **on**. Unsetting it runs the slow tests, despite `CONTRIBUTING.md` calling that the quick suite.
+- `PRIX_SLOW_TESTS` defaults to **on** under plain `pytest`, so set `PRIX_SLOW_TESTS=0` to skip the slow tests. `tests/run_tiers.py` sets it to 0 except in the `full` tier.
 - Pushes and PRs run the `changed` tier on Python 3.12. `publish.yml` runs the `full` tier on 3.10-3.13 (slow tests and `make_tables --check` on 3.12 only) and publishes only if it passes. Nothing else runs the rest of the suite, so run `make test-full` after a risky change.
 - `tests/run_tiers.py` holds the path-to-tests rules. A path no rule matches selects every file, and a new test file must be added to a rule (`tests/test_tiers.py` enforces it). It runs each file in its own process and kills a file after `--timeout`.
 - There is no configured linter or formatter. Match the surrounding style.
@@ -59,6 +59,7 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 
 - Each preset is deep-merged onto `default.yaml`; names map to files in `PrixConfig._PRESET_FILES`. `sigma`, `curl` and `crypten` hold published settings; `sigma_ext`, `curl_ext` and `crypten_ext` (`approximations.yaml`) hold PriX's widened variants, which benchmark variant keys `sigma`, `curl` and `crypten` run.
 - A new preset needs a `_PRESET_FILES` entry and a file in `prix/config/`. Every preset must set `encoder.wavelet_method` explicitly.
+- A preset holds only its mode's `encoder` settings, methods, the parameters those methods read (even when equal to the default) and `mpc` protocol settings; `tests/test_numerics.py` enforces this with a method-to-keys table, which a new method must extend. Other values come from `default.yaml`, so an override that switches `method` on a preset must also set that method's sizes.
 - A new config key belongs in `docs/modes_and_configuration.md`. In a session, `set_mode` deliberately keeps `provider`, `simulated_dealer` and `dealer`.
 
 ## Security invariants
@@ -75,9 +76,9 @@ Do not weaken these for convenience, including in tests or benchmarks:
 ## Numbers and benchmarks
 
 - **Never hand-edit generated content:** `paper/tables/*`, `docs/provenance.md`, and `<!-- generated:NAME:begin/end -->` blocks in `README.md` and `docs/`. Commit a results file, then run `make tables`.
-- **`benchmarks/make_tables.py --check` rewrites tracked files**, as does any non-`--no-docs` run. To only look, run it in a throwaway clone, or use `--results-dir`, `--tables-dir` and `--no-docs`.
+- **Any `benchmarks/make_tables.py` run without `--check` or `--no-docs` rewrites tracked files.** `--check` writes nothing and compares against the working tree.
 - Strict mode refuses results lacking provenance or using an insecure PRG, and exits 2. `make tables-draft` is for drafts only.
-- Committed results are mostly **pre-audit** (simulated dealer, SplitMix64, old presets) and awaiting regeneration with `benchmarks/run_studies.sh`. Do not cite them as current. Consequently, `--check` currently fails at HEAD in both strict (exit 2) and draft (exit 1) modes.
+- Committed results are mostly **pre-audit** (simulated dealer, SplitMix64, old presets) and awaiting regeneration with `benchmarks/run_studies.sh`. Do not cite them as current. Consequently, `--check` currently exits 1 at HEAD in both strict and draft modes, and the strict check in `publish.yml` blocks releases until they are regenerated.
 - New drivers record `provenance.variant_env()` inside each variant, in the party process, after overrides are applied. Timing runs abort on load above `--max-load`.
 - Don't start FULL study stages without being asked: they run for hours to days, and they write into `benchmarks/results/` by default.
 
@@ -88,7 +89,6 @@ Do not weaken these for convenience, including in tests or benchmarks:
 - **Fixed-point results are approximate.** Assert within tolerances derived from `encoder.precision_bits` and the table, and expect probabilistic truncation to be off by small amounts.
 - `jax_enable_x64` is switched on at `import prix`; the ring is 64-bit `DATATYPE`.
 - `tests/test_security.py`, `test_numerics.py`, `test_runtime.py`, `test_benchmarks.py` and `test_he.py` pin security and validity invariants, so a failure there usually means a real invariant broke.
-- `benchmarks/run_studies.sh` and `run_glue_night.sh` contain a machine-specific fallback interpreter path. Set `PY` if it matters.
 
 ## Change checklist
 

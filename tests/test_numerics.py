@@ -27,6 +27,57 @@ PRESET_FILES = sorted(f for f in os.listdir(CONFIG_DIR) if f.endswith(".yaml"))
 
 _erf = np.vectorize(math.erf)
 
+# What a preset may set, by selected method (prix/approximations.py, prix/luts.py).
+ENCODER_KEYS = {"precision_bits", "truncation", "lut_indexing", "trunc_pr", "int_div", "wavelet_method",
+                "haar_sampling", "lut_shift"}
+HE_KEYS = {"he_linear", "he_backend", "he_packing", "he_poly_degree", "he_plain_bits", "he_flood_bits",
+           "he_weight_int_bits"}
+_HAAR = ("haar_size_bits", "lut_max_bits")
+_BIOR = ("bior_size_bits", "lut_max_bits")
+_ST_HAAR = ("haar_size_bits", "sigmoid_lut_max_bits", "tanh_lut_max_bits")
+_ST_BIOR = ("bior_size_bits", "sigmoid_lut_max_bits", "tanh_lut_max_bits")
+_ST_FS = ("sigmoid_fs_period", "sigmoid_fs_terms", "tanh_fs_period", "tanh_fs_terms")
+_FS = ("fs_period", "fs_terms")
+_RANGE_EXT = ("range_scales", "saturate", "window_endpoint_tables", "bior_size_bits", "lut_max_bits")
+_METHOD_KEYS = {
+    "max": {"tree": (), "log_reduction": ()},
+    "exp": {"split": ("all_neg", "neg_lut_size"), "bior": ("all_neg",) + _BIOR, "poly": ("all_neg",),
+            "limit": ("iterations",), "puma": ("iterations", "clip_lb"), "fission": ()},
+    "log": {"haar": _HAAR, "bior": _BIOR, "iter": ("iterations", "exp_iterations", "order"), "fission": ()},
+    "reciprocal": {"haar": ("all_pos",) + _HAAR, "bior": ("all_pos",) + _BIOR,
+                   "NR": ("all_pos", "initial", "nr_iters"), "spu": ("all_pos", "spu_iters", "spu_max_bits"),
+                   "fission": ()},
+    "sqrt": {"haar": _HAAR, "bior": _BIOR, "NR": ("nr_iters", "nr_initial"), "fission": ()},
+    "inv_sqrt": {"bior": _BIOR, "bior_scaled": _RANGE_EXT, "float_lut": ("mantissa_bits",),
+                 "NR": ("nr_iters", "nr_initial"), "spu": ("spu_iters", "spu_max_bits"), "fission": ()},
+    "sigmoid_tanh": {"haar": _ST_HAAR, "bior": _ST_BIOR, "poly": (), "reciprocal": (), "fourier": _ST_FS,
+                     "fission": ()},
+    "trigonometry": {"haar": ("haar_size_bits",), "bior": ("bior_size_bits",), "NR": ("iterations",), "fission": ()},
+    "erf": {"haar": _HAAR, "bior": _BIOR, "Taylor": ("iterations",), "poly": (), "fourier": _FS, "fission": ()},
+    "gelu": {"haar": _HAAR, "bior": _BIOR, "bior-lut-only": _BIOR, "poly": (), "erf": (), "fourier": _FS,
+             "puma": (), "fission": ()},
+    "silu": {"haar": _HAAR, "bior": _BIOR, "bior-lut-only": _BIOR, "poly": (), "sigmoid": (), "fourier": _FS,
+             "puma": (), "fission": ()},
+    "softmax": {"approximation": (), "crypten": (), "ode": ("ode_clip", "ode_iter_num", "ode_ub", "ode_lb"),
+                "fission": ()},
+    "log_softmax": {"approximation": (), "fission": ()},
+    "layernorm": {"approximation": (), "fission": ()},
+}
+
+
+def _indirect_keys(fn, functions):
+    """Keys read through another function, or outside PriX, rather than by `functions[fn].method`."""
+    if fn != "exp":
+        return set()
+    keys = set()
+    if functions["exp"]["method"] == "limit":  # the CrypTen-side config in benchmark_prix_vs_crypten reads it
+        keys.add("all_neg")
+    nr_guess = functions["reciprocal"]["method"] == "NR" or "NR" in (functions["inv_sqrt"]["method"],
+                                                                     functions["sqrt"]["method"])
+    if nr_guess:  # NR initial guesses run exp as `limit`
+        keys.add("iterations")
+    return keys
+
 
 def _gelu(x):
     return 0.5 * x * (1 + _erf(x / math.sqrt(2)))
@@ -67,6 +118,32 @@ class TestPresetConfigs(unittest.TestCase):
                 enc = (yaml.safe_load(fh) or {}).get("encoder", {})
             for key in ("wavelet_method", "haar_sampling", "lut_shift"):
                 self.assertIn(key, enc, f"{f}: encoder.{key} must be set explicitly")
+
+    def test_presets_only_set_what_their_mode_reads(self):
+        """A preset holds its mode's settings; other modes' parameters and shared settings stay in default.yaml."""
+        for f in PRESET_FILES:
+            if f == "default.yaml":
+                continue
+            with open(os.path.join(CONFIG_DIR, f)) as fh:
+                preset = yaml.safe_load(fh)
+            extra_sections = set(preset) - {"encoder", "functions", "mpc", "nn"}
+            self.assertFalse(extra_sections, f"{f}: {sorted(extra_sections)}")
+            self.assertEqual(set(preset["encoder"]), ENCODER_KEYS, f)
+            self.assertLessEqual(set(preset["mpc"]) - HE_KEYS, {"protocol", "fss_bits"}, f)
+            if preset["mpc"]["protocol"] != "fss":
+                self.assertNotIn("fss_bits", preset["mpc"], f)
+            self.assertLessEqual(set(preset.get("nn", {})), {"gradients"}, f)
+            functions = preset["functions"]
+            for fn, fcfg in functions.items():
+                allowed = set(_METHOD_KEYS[fn].get(fcfg["method"], ())) | {"method"} | _indirect_keys(fn, functions)
+                self.assertLessEqual(set(fcfg), allowed, f"{f}: functions.{fn} ({fcfg['method']})")
+
+    def test_method_key_table_covers_every_preset_method(self):
+        for f in PRESET_FILES:
+            with open(os.path.join(CONFIG_DIR, f)) as fh:
+                functions = yaml.safe_load(fh)["functions"]
+            for fn, fcfg in functions.items():
+                self.assertIn(fcfg["method"], _METHOD_KEYS[fn], f"{f}: functions.{fn}")
 
     def test_removed_preset_names_point_to_the_replacement(self):
         from prix.config.config import PrixConfig

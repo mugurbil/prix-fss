@@ -59,7 +59,9 @@ Inside a running session, `prix.set_mode` keeps the session's correlated-randomn
 
 ## 3. Mixing & Customizing Methods via `prix.cfg`
 
-Because `prix.cfg` deep-merges every preset onto `default.yaml`, you can freely mix methods from different papers (for example, combining **SHAFT's ODE Softmax** and **1-round Fourier GeLU** with **Curl's Wavelet LUT LayerNorm/InvSqrt** and **EGK truncation**):
+Each preset file sets only its mode's `encoder` settings, each function's `method`, the parameters those methods read (listed even when they equal the default), and its `mpc` protocol settings. `default.yaml` documents every key and supplies everything else, including the provider, dealer and PRG settings.
+
+Because `prix.cfg` deep-merges every preset onto `default.yaml`, you can freely mix methods from different papers (for example, combining **SHAFT's ODE Softmax** and **1-round Fourier GeLU** with **Curl's Wavelet LUT LayerNorm/InvSqrt** and **EGK truncation**). When you switch a function to a method its preset doesn't select, that method's parameters come from `default.yaml` unless you override them too, so set table sizes and ranges explicitly:
 
 ```python
 import prix
