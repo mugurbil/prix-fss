@@ -60,15 +60,8 @@ def _deep_merge(base, override):
 class PrixConfig:
     """Configuration object used to store configurable parameters for PriX."""
 
-    _REPO_CONFIG_DIR = os.path.normpath(
-        os.path.join(os.path.dirname(__file__), "../../configs")
-    )
     _PKG_CONFIG_DIR = os.path.normpath(os.path.dirname(__file__))
-    _REPO_CONFIG_PATH = os.path.join(_REPO_CONFIG_DIR, "default.yaml")
-    _PKG_CONFIG_PATH = os.path.join(_PKG_CONFIG_DIR, "default.yaml")
-    _DEFAULT_CONFIG_PATH = (
-        _REPO_CONFIG_PATH if os.path.exists(_REPO_CONFIG_PATH) else _PKG_CONFIG_PATH
-    )
+    _DEFAULT_CONFIG_PATH = os.path.join(_PKG_CONFIG_DIR, "default.yaml")
 
     _PRESET_FILES = {
         "default": "default.yaml",  # Wave bior(5,3) FSS LUTs + SIGMA TR indexing + EGK product truncation
@@ -106,11 +99,7 @@ class PrixConfig:
         if key.endswith(".yaml") and not os.path.exists(config_file):
             key = os.path.basename(key)[:-5]
         if key in cls._PRESET_FILES:
-            fname = cls._PRESET_FILES[key]
-            repo_candidate = os.path.join(cls._REPO_CONFIG_DIR, fname)
-            if os.path.exists(repo_candidate):
-                return repo_candidate
-            return os.path.join(cls._PKG_CONFIG_DIR, fname)
+            return os.path.join(cls._PKG_CONFIG_DIR, cls._PRESET_FILES[key])
         return config_file
 
     def load_config(self, config_file=None):

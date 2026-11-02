@@ -14,13 +14,13 @@ Fission evaluators), augmented with SHAFT (https://github.com/andeskyl/SHAFT,
 NDSS 2025). Both frameworks are benchmarked in five approximation modes:
 
   crypten  - CrypTen's original approximations (Newton-Raphson, limit exp,
-             Taylor erf, ...) with CrypTen truncation  (configs/approximations.yaml)
+             Taylor erf, ...) with CrypTen truncation  (prix/config/approximations.yaml)
   poly     - PUMA / Nimbus piecewise low-degree polynomials (no LUTs)
-                                                       (configs/poly.yaml)
+                                                       (prix/config/poly.yaml)
   shaft    - SHAFT constant-round Fourier-series activations & ODE softmax
-                                                       (configs/shaft.yaml)
-  curl     - Curl wavelet look-up tables                (configs/curl.yaml)
-  fission  - Fission hybrid plaintext evaluator         (configs/fission.yaml)
+                                                       (prix/config/shaft.yaml)
+  curl     - Curl wavelet look-up tables                (prix/config/curl.yaml)
+  fission  - Fission hybrid plaintext evaluator         (prix/config/fission.yaml)
 
 Each mode's YAML is deep-merged on top of the framework's default.yaml (so every
 key exists) and the provider is forced to TFP for both frameworks (PriX: with the explicit
@@ -242,24 +242,30 @@ def _shared_keys(src, ref):
     return out
 
 
+def _config_dir(root):
+    """PriX keeps its presets in prix/config; a jimouris/curl checkout keeps them in configs."""
+    pkg = os.path.join(root, "prix", "config")
+    return pkg if os.path.isdir(pkg) else os.path.join(root, "configs")
+
+
 def _merged_config(root, cfg_name, tmp_dir, tag, fallback_root=None):
     """default.yaml <- mode yaml, provider forced to TFP; written to tmp_dir."""
     import yaml
 
-    with open(os.path.join(root, "configs", "default.yaml")) as f:
+    with open(os.path.join(_config_dir(root), "default.yaml")) as f:
         base = yaml.safe_load(f)
-    mode_cfg_path = os.path.join(root, "configs", cfg_name)
+    mode_cfg_path = os.path.join(_config_dir(root), cfg_name)
     if not os.path.exists(mode_cfg_path) and fallback_root is not None:
-        mode_cfg_path = os.path.join(fallback_root, "configs", cfg_name)
+        mode_cfg_path = os.path.join(_config_dir(fallback_root), cfg_name)
     with open(mode_cfg_path) as f:
         mode = yaml.safe_load(f)
     merged = _deep_merge(base, mode)
     if fallback_root is not None:
         # CrypTen side: use PriX's value for every setting both merged configs define, so the
         # two frameworks run with identical parameters (configuration only; no code changes).
-        with open(os.path.join(fallback_root, "configs", "default.yaml")) as f:
+        with open(os.path.join(_config_dir(fallback_root), "default.yaml")) as f:
             prix_merged = yaml.safe_load(f)
-        prix_mode_path = os.path.join(fallback_root, "configs", cfg_name)
+        prix_mode_path = os.path.join(_config_dir(fallback_root), cfg_name)
         if os.path.exists(prix_mode_path):
             with open(prix_mode_path) as f:
                 prix_merged = _deep_merge(prix_merged, yaml.safe_load(f))

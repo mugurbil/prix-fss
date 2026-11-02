@@ -22,8 +22,8 @@ import numpy as np
 import yaml
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CONFIG_DIRS = (os.path.join(ROOT, "configs"), os.path.join(ROOT, "prix", "config"))
-PRESET_FILES = sorted(f for f in os.listdir(CONFIG_DIRS[0]) if f.endswith(".yaml"))
+CONFIG_DIR = os.path.join(ROOT, "prix", "config")
+PRESET_FILES = sorted(f for f in os.listdir(CONFIG_DIR) if f.endswith(".yaml"))
 
 _erf = np.vectorize(math.erf)
 
@@ -60,15 +60,10 @@ def _load(mode, overrides=None):
 
 # --------------------------------------------------------------------------- configs
 class TestPresetConfigs(unittest.TestCase):
-    def test_config_copies_identical(self):
-        for f in PRESET_FILES:
-            with open(os.path.join(CONFIG_DIRS[0], f), "rb") as a, open(os.path.join(CONFIG_DIRS[1], f), "rb") as b:
-                self.assertEqual(a.read(), b.read(), f"configs/{f} and prix/config/{f} differ")
-
     def test_every_preset_sets_table_knobs_explicitly(self):
         """#3/#20: no silent inheritance of the table construction from default.yaml."""
         for f in PRESET_FILES:
-            with open(os.path.join(CONFIG_DIRS[0], f)) as fh:
+            with open(os.path.join(CONFIG_DIR, f)) as fh:
                 enc = (yaml.safe_load(fh) or {}).get("encoder", {})
             for key in ("wavelet_method", "haar_sampling", "lut_shift"):
                 self.assertIn(key, enc, f"{f}: encoder.{key} must be set explicitly")

@@ -53,7 +53,6 @@ RULES = [
     ("prix/random.py", CORE),
     ("prix/csrc/*", CORE),
     ("prix/config/*", CORE),
-    ("configs/*", CORE),
     ("prix/launcher.py", CORE | {"async_comm", "devices"}),
     ("prix/provider.py", CORE | {"dealer", "matmul", "profiling"}),
     ("prix/dealer.py", {"dealer", "preprocessing", "integration", "security"}),

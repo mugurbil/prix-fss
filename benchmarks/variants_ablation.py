@@ -25,7 +25,7 @@ Groups:
 `python benchmarks/variants_ablation.py` prints the table.
 """
 
-# Table sizes of `default` (configs/default.yaml): the 0th-order variants use the same number of
+# Table sizes of `default` (prix/config/default.yaml): the 0th-order variants use the same number of
 # entries per table (haar_size_bits = bior_size_bits), so only the table order changes.
 _DEFAULT_HAAR = {
     "functions.exp.method": "haar",            # haar_size_bits 6 = bior_size_bits 6, [-8, 0]

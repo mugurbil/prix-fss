@@ -361,22 +361,9 @@ class TestRegressions(unittest.TestCase):
             self.assertTrue(np.all((res["tanh"] >= -1.05) & (res["tanh"] <= 1.05)), mode)
 
     def test_packaging_and_config_sync(self):
-        import glob
         import os
 
         repo_root = os.path.normpath(os.path.join(os.path.dirname(prix.__file__), ".."))
-        pkg_cfg_dir = os.path.join(os.path.dirname(prix.__file__), "config")
-        repo_cfg_dir = os.path.join(repo_root, "configs")
-        if os.path.isdir(repo_cfg_dir):
-            pkg_yamls = {os.path.basename(p) for p in glob.glob(os.path.join(pkg_cfg_dir, "*.yaml"))}
-            repo_yamls = {os.path.basename(p) for p in glob.glob(os.path.join(repo_cfg_dir, "*.yaml"))}
-            self.assertEqual(pkg_yamls, repo_yamls)
-            for fname in pkg_yamls:
-                with open(os.path.join(pkg_cfg_dir, fname), "r", encoding="utf-8") as f1, open(
-                    os.path.join(repo_cfg_dir, fname), "r", encoding="utf-8"
-                ) as f2:
-                    self.assertEqual(f1.read(), f2.read(), f"Config drift in {fname}")
-
         pyproject_path = os.path.join(repo_root, "pyproject.toml")
         req_path = os.path.join(repo_root, "requirements.txt")
         if os.path.exists(pyproject_path) and os.path.exists(req_path):
