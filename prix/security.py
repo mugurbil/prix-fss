@@ -25,18 +25,25 @@ Provides `TranscriptAuditor` and `malicious_audit`, plus an EXPERIMENTAL
    sharing over $\mathbb{Z}_{2^{64}}$ where
    $x = x_0 + x_1 + x_2 \pmod{2^{64}}$ and party $i$ holds
    $(x_i, x_{(i-1) \bmod 3})$. Inputs are masked with full-width pairwise zero
-   shares and products are truncated with ABY3-style 2-out-of-2 conversion plus
-   local (SecureML) truncation, which fails with probability about
-   $2^{\ell_z + 1 - 64}$ per element for $|z| < 2^{\ell_z}$ (the 2f-scaled
-   product). It is not used by any PriX preset and has not been reviewed:
-   enable it with `PRIX_EXPERIMENTAL_RSS3=1` or
-   `prix.security.enable_experimental_rss3()`.
+   shares and products (`mul` and `matmul`) are truncated in 2 rounds using
+   Party-2-assisted wrap-corrected truncation (exact up to 1 ulp for all
+   $|z| < 2^{62}$, eliminating the $|z|/2^{63}$ wrap failure probability of
+   plain 2-out-of-2 local truncation). Supports zero-communication conversion
+   to 3-party additive `prix.Array` (`to_additive()`) and 1-round conversion
+   back (`from_additive()`), plus nonlinearities (`relu`, `ltz`, `select`,
+   `softmax`). It is not used by any PriX preset: enable it with
+   `PRIX_EXPERIMENTAL_RSS3=1` or `prix.security.enable_experimental_rss3()`.
+3. `verify_beaver_sacrifice`: exact 64-bit ring Beaver triple sacrifice check
+   for `mul`, `matmul`, `conv1d`, and `conv2d` (invoked when
+   `cfg.mpc.active_security` is enabled; a Beaver-consistency check, not
+   malicious security).
 """
 
 import contextlib
 import hashlib
 import os
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -47,8 +54,8 @@ from prix.encoder import decode
 from prix.encoder import encode
 
 
-class SecurityError(RuntimeError):
-    """Raised when malicious transcript or MAC verification fails."""
+class SecurityError(RuntimeError, ValueError):
+    """Raised when transcript or Beaver sacrifice verification fails."""
 
 
 class TranscriptAuditor:
@@ -199,6 +206,46 @@ def malicious_audit(verify_on_exit: bool = True):
         _ACTIVE_AUDITOR = prev
 
 
+def verify_beaver_sacrifice(a, b, c, f, g, h, op: str = "mul", *args, **kwargs):
+    """Verify Beaver triple `(a, b, c)` by sacrificing `(f, g, h)` in Z_{2^64}.
+
+    Supports elementwise `mul`, `matmul`, `conv1d`, and `conv2d`. Uses an exact
+    64-bit ring challenge `t` (per-element for `mul`, scalar for bilinear
+    contractions `matmul`/`conv1d`/`conv2d`), opens `rho = t * a - f` and
+    `sigma = b - g` in one batched round, and verifies
+    `t * c - h - op(f, sigma) - op(rho, g) - op(rho, sigma) == 0 (mod 2^64)`.
+    Raises `SecurityError` if any entry is non-zero.
+    """
+    from prix.provider import _eval_ring_op
+    from prix.random import generate_random_ring_element
+
+    c_comm = comm.get()
+    t_shape = a.share.shape if op == "mul" else ()
+    t_share = generate_random_ring_element(t_shape, device=a.device)
+    t_ring = c_comm.all_reduce(t_share, op="sum")
+
+    rho_share = t_ring * a.share - f.share
+    sigma_share = b.share - g.share
+    rho, sigma = c_comm.all_reduce(
+        [rho_share, sigma_share], op="sum", batched=True
+    )
+
+    check_share = (
+        t_ring * c.share
+        - h.share
+        - _eval_ring_op(op, f.share, sigma, *args, **kwargs)
+        - _eval_ring_op(op, rho, g.share, *args, **kwargs)
+    )
+    if c_comm.get_rank() == 0:
+        check_share = check_share - _eval_ring_op(
+            op, rho, sigma, *args, **kwargs
+        )
+    check_open = c_comm.all_reduce(check_share, op="sum")
+    if bool(jnp.any(check_open != 0)):
+        raise SecurityError("Beaver Triples verification failed!")
+    return True
+
+
 _RSS3_ENABLED = False
 
 
@@ -216,8 +263,9 @@ def _rss3_enabled():
 
 def _as_ring(u):
     """Reinterpret uint64 PRG output as int64 ring elements (64-bit width)."""
+    arr = np.asarray(u, dtype=np.uint64)
     return jnp.asarray(
-        np.ascontiguousarray(np.asarray(u, dtype=np.uint64)).view(np.int64),
+        np.ascontiguousarray(arr).view(np.int64).reshape(arr.shape),
         dtype=DATATYPE,
     )
 
@@ -310,6 +358,34 @@ class RSS3Share:
         """Reconstruct and decode the secret-shared value as plaintext."""
         return decode(self.reconstruct_ring(), precision=self.precision)
 
+    reconstruct = get_plain_text
+
+    def to_additive(self):
+        """Convert to a 3-party additive `prix.Array` (zero communication)."""
+        from prix.array import Array
+        from prix.array import Ptype
+
+        return Array.from_shares(
+            self.s0, precision=self.precision, ptype=Ptype.arithmetic
+        )
+
+    @staticmethod
+    def from_additive(arr):
+        """Convert a 3-party additive `prix.Array` to `RSS3Share` (1 round)."""
+        if not _rss3_enabled():
+            RSS3Share(0, 0)
+        c = comm.get()
+        if c.get_world_size() != 3:
+            raise ValueError(
+                f"RSS3Share requires world_size=3, got {c.get_world_size()}"
+            )
+        return RSS3Share._reshare(
+            jnp.asarray(arr.share, dtype=DATATYPE), int(arr.precision)
+        )
+
+    def __neg__(self):
+        return RSS3Share(-self.s0, -self.s1, precision=self.precision)
+
     def __add__(self, other):
         if isinstance(other, RSS3Share):
             return RSS3Share(
@@ -323,6 +399,8 @@ class RSS3Share:
         s1 = self.s1 + enc if rank == 1 else self.s1
         return RSS3Share(s0, s1, precision=self.precision)
 
+    __radd__ = __add__
+
     def __sub__(self, other):
         if isinstance(other, RSS3Share):
             return RSS3Share(
@@ -330,38 +408,191 @@ class RSS3Share:
             )
         return self + (-other)
 
-    def mul(self, other: "RSS3Share"):
-        """Dealerless 3PC multiplication with truncation (2 rounds)."""
-        c = comm.get()
-        rank = c.get_rank()
-        # Local 3-out-of-3 product share at precision 2f (wraps mod 2^64).
-        z = (
-            self.s0 * other.s0
-            + self.s0 * other.s1
-            + self.s1 * other.s0
-            + _przs(self.shape)
-        )
-        f = self.precision
+    def __rsub__(self, other):
+        return (-self) + other
+
+    @staticmethod
+    def _truncate_and_reshare(z, f: int, exact_trunc: bool = True):
+        """Truncate 3-out-of-3 product shares `z` by `2^f` and reshare.
+
+        When `exact_trunc=True` (default), Party 2 generates correlated wrap
+        shares `p_+ = [r > 2^62]` and `p_- = [r < -2^62]` for `r = r_0 + r_1`
+        from the pairwise streams shared with Parties 0 and 1, cancelling
+        `wrap(z, r)` exactly for all `|z| < 2^62` in the same 2 rounds.
+        """
         if f <= 0:
             return RSS3Share._reshare(z, 0)
-        # 3-out-of-3 -> 2-out-of-2 between parties 0 and 1: party 2's term
-        # (uniformly masked by the zero share shared with party 0) goes to 1.
-        if rank == 2:
-            c.send_obj(np.asarray(z), 1)
-            t = jnp.zeros_like(z)
-        elif rank == 1:
-            t = z + jnp.asarray(c.recv_obj(2), dtype=DATATYPE)
-        else:
-            t = z
-        # SecureML local truncation of a 2-out-of-2 sharing: off by at most
-        # 1 ulp, wrong with probability ~ |z| / 2^63 per element.
+        c = comm.get()
+        rank = c.get_rank()
+        if not exact_trunc:
+            if rank == 2:
+                c.send_obj(np.asarray(z), 1)
+                t = jnp.zeros_like(z)
+            elif rank == 1:
+                t = z + jnp.asarray(c.recv_obj(2), dtype=DATATYPE)
+                t = -((-t) >> f)
+            else:
+                t = z >> f
+            return RSS3Share._reshare(t, f)
+
+        shape = z.shape
+        shift_corr = jax.lax.bitcast_convert_type(
+            jnp.uint64(1) << jnp.uint64(64 - f), DATATYPE
+        )
         if rank == 0:
-            t = t >> f
+            g20 = prix.generators["prev"]
+            r0 = _as_ring(g20.next_uint64(shape))
+            mu20 = _as_ring(g20.next_uint64(shape))
+            r_trunc0 = _as_ring(g20.next_uint64(shape))
+            p_pos0 = _as_ring(g20.next_uint64(shape))
+            p_neg0 = _as_ring(g20.next_uint64(shape))
+
+            c.send_obj(np.asarray(z + r0 + mu20), 1)
+            m1 = jnp.asarray(c.recv_obj(1), dtype=DATATYPE)
+            m2 = jnp.asarray(c.recv_obj(2), dtype=DATATYPE)
+            c_val = (z + r0) + m1 + m2
+            wrap0 = (c_val < 0).astype(DATATYPE) * p_pos0 - (c_val > 0).astype(
+                DATATYPE
+            ) * p_neg0
+            t = (c_val >> f) - r_trunc0 + wrap0 * shift_corr
         elif rank == 1:
-            t = -((-t) >> f)
+            g12 = prix.generators["next"]
+            r1 = _as_ring(g12.next_uint64(shape))
+            mu12 = _as_ring(g12.next_uint64(shape))
+
+            c.send_obj(np.asarray(z + r1 + mu12), 0)
+            m0 = jnp.asarray(c.recv_obj(0), dtype=DATATYPE)
+            m2_pack = jnp.asarray(c.recv_obj(2), dtype=DATATYPE)
+            m2, r_trunc1, p_pos1, p_neg1 = (
+                m2_pack[0],
+                m2_pack[1],
+                m2_pack[2],
+                m2_pack[3],
+            )
+            c_val = m0 + (z + r1) + m2
+            wrap1 = (c_val < 0).astype(DATATYPE) * p_pos1 - (c_val > 0).astype(
+                DATATYPE
+            ) * p_neg1
+            t = -r_trunc1 + wrap1 * shift_corr
+        else:
+            g20 = prix.generators["next"]
+            r0 = _as_ring(g20.next_uint64(shape))
+            mu20 = _as_ring(g20.next_uint64(shape))
+            r_trunc0 = _as_ring(g20.next_uint64(shape))
+            p_pos0 = _as_ring(g20.next_uint64(shape))
+            p_neg0 = _as_ring(g20.next_uint64(shape))
+
+            g12 = prix.generators["prev"]
+            r1 = _as_ring(g12.next_uint64(shape))
+            mu12 = _as_ring(g12.next_uint64(shape))
+
+            r = r0 + r1
+            r_trunc = r >> f
+            bound = jnp.int64(1 << 62)
+            p_pos = (r > bound).astype(DATATYPE)
+            p_neg = (r < -bound).astype(DATATYPE)
+
+            c.send_obj(np.asarray(z - mu12), 0)
+            pack1 = jnp.stack(
+                [
+                    z - mu20,
+                    r_trunc - r_trunc0,
+                    p_pos - p_pos0,
+                    p_neg - p_neg0,
+                ],
+                axis=0,
+            )
+            c.send_obj(np.asarray(pack1), 1)
+            t = jnp.zeros_like(z)
+
         return RSS3Share._reshare(t, f)
 
+    def mul(self, other, exact_trunc: bool = True):
+        """Dealerless 3PC multiplication with wrap-corrected truncation."""
+        f = self.precision
+        if isinstance(other, RSS3Share):
+            z = self.s0 * other.s0 + self.s0 * other.s1 + self.s1 * other.s0
+            z = z + _przs(z.shape)
+            return RSS3Share._truncate_and_reshare(
+                z, f, exact_trunc=exact_trunc
+            )
+        enc = jnp.asarray(encode(other, precision=f), dtype=DATATYPE)
+        z = self.s0 * enc
+        z = z + _przs(z.shape)
+        return RSS3Share._truncate_and_reshare(z, f, exact_trunc=exact_trunc)
+
     __mul__ = mul
+    __rmul__ = mul
+
+    def matmul(self, other, exact_trunc: bool = True):
+        """Dealerless 3PC matrix multiplication over Z_{2^64} (2 rounds)."""
+        from prix.provider import _int64_matmul
+
+        f = self.precision
+        if isinstance(other, RSS3Share):
+            z = (
+                _int64_matmul(self.s0, other.s0)
+                + _int64_matmul(self.s0, other.s1)
+                + _int64_matmul(self.s1, other.s0)
+            )
+            z = z + _przs(z.shape)
+            return RSS3Share._truncate_and_reshare(
+                z, f, exact_trunc=exact_trunc
+            )
+        enc = jnp.asarray(encode(other, precision=f), dtype=DATATYPE)
+        prod = _int64_matmul(self.s0, enc)
+        z = prod + _przs(prod.shape)
+        return RSS3Share._truncate_and_reshare(z, f, exact_trunc=exact_trunc)
+
+    __matmul__ = matmul
+
+    def reshape(self, *shape):
+        """Reshape the replicated share without communication."""
+        if len(shape) == 1 and isinstance(shape[0], (tuple, list)):
+            shape = tuple(shape[0])
+        return RSS3Share(
+            self.s0.reshape(shape),
+            self.s1.reshape(shape),
+            precision=self.precision,
+        )
+
+    def transpose(self, dim0: int = -2, dim1: int = -1):
+        """Swap dimensions `dim0` and `dim1` without communication."""
+        return RSS3Share(
+            jnp.swapaxes(self.s0, dim0, dim1),
+            jnp.swapaxes(self.s1, dim0, dim1),
+            precision=self.precision,
+        )
+
+    def t(self):
+        """Transpose a 2D replicated share without communication."""
+        return self.transpose(-2, -1)
+
+    def sum(self, axis=None, keepdims: bool = False):
+        """Sum elements along `axis` without communication."""
+        return RSS3Share(
+            jnp.sum(self.s0, axis=axis, keepdims=keepdims),
+            jnp.sum(self.s1, axis=axis, keepdims=keepdims),
+            precision=self.precision,
+        )
+
+    def mean(self, axis=None, keepdims: bool = False):
+        """Compute the mean along `axis`."""
+        s = self.sum(axis=axis, keepdims=keepdims)
+        n = int(np.prod(self.shape)) // max(1, int(np.prod(s.shape)))
+        return s * (1.0 / float(n)) if n > 1 else s
+
+    def ltz(self):
+        """Return 1 where `self < 0` else 0 via 3PC comparison."""
+        return RSS3Share.from_additive(self.to_additive().ltz())
+
+    def relu(self):
+        """Compute `max(self, 0)` in 3PC."""
+        return RSS3Share.from_additive(self.to_additive().relu())
+
+    def softmax(self, dim: int = -1):
+        """Compute softmax along `dim` in 3PC."""
+        return RSS3Share.from_additive(self.to_additive().softmax(dim=dim))
 
 
 __all__ = [
@@ -369,6 +600,7 @@ __all__ = [
     "TranscriptAuditor",
     "get_active_auditor",
     "malicious_audit",
+    "verify_beaver_sacrifice",
     "RSS3Share",
     "enable_experimental_rss3",
 ]

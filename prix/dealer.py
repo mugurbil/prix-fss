@@ -466,23 +466,31 @@ def generate(trace, n=1, insecure_fast_prng=False):
     return setup, bundles
 
 
-def write_bundles(setup, bundles, out_dir):
+def write_bundles(setup, bundles, out_dir, compress=False):
     """Write `setup_party{r}.prixpre` and `party{r}_{i:05d}.prixpre` files."""
     import os
 
     os.makedirs(out_dir, exist_ok=True)
     for r, s in enumerate(setup):
-        _pp.save(s, os.path.join(out_dir, f"setup_party{r}.prixpre"), s.meta)
+        _pp.save(
+            s,
+            os.path.join(out_dir, f"setup_party{r}.prixpre"),
+            s.meta,
+            compress=compress,
+        )
     for i, b in enumerate(bundles):
         for r, pre in enumerate(b):
             _pp.save(
                 pre,
                 os.path.join(out_dir, f"party{r}_{i:05d}.prixpre"),
                 pre.meta,
+                compress=compress,
             )
 
 
-def generate_to_dir(trace, out_dir, n=1, insecure_fast_prng=False):
+def generate_to_dir(
+    trace, out_dir, n=1, insecure_fast_prng=False, compress=False
+):
     """Stream-generate setup and `n` inference bundles directly to `out_dir`.
 
     Unlike `generate()` + `write_bundles()`, this writes each bundle to disk as
@@ -551,7 +559,10 @@ def generate_to_dir(trace, out_dir, n=1, insecure_fast_prng=False):
             s.n_requests = len(s.items)
             s.meta = dict(meta, rank=r, kind="setup", bundle_id=setup_id)
             _pp.save(
-                s, os.path.join(out_dir, f"setup_party{r}.prixpre"), s.meta
+                s,
+                os.path.join(out_dir, f"setup_party{r}.prixpre"),
+                s.meta,
+                compress=compress,
             )
             del s
             for i in range(n):
@@ -576,6 +587,7 @@ def generate_to_dir(trace, out_dir, n=1, insecure_fast_prng=False):
                     pre,
                     os.path.join(out_dir, f"party{r}_{i:05d}.prixpre"),
                     pre.meta,
+                    compress=compress,
                 )
                 del pre
     elapsed = time.perf_counter() - t0

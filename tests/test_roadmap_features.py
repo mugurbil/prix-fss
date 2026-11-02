@@ -266,6 +266,30 @@ def _worker_audit_and_flash_and_rag():
     ctx_mpc = np.asarray(retriever_enc(prix.cryptensor(q_np)).get_plain_text())
     rag_diff = float(np.max(np.abs(ctx_ref - ctx_mpc)))
 
+    # 4. Beaver sacrifice (`active_security`) on rectangular matmul & tamper
+    m_lhs_np = np.array(
+        [[1.0, -0.5, 2.0, 0.25], [-1.5, 0.75, 0.5, -1.0]], dtype=np.float32
+    )
+    m_rhs_np = np.arange(12, dtype=np.float32).reshape(4, 3) * 0.2 - 0.5
+    with prix.cfg.temp_override({"mpc.active_security": True}):
+        m_lhs = prix.cryptensor(m_lhs_np)
+        m_rhs = prix.cryptensor(m_rhs_np)
+        m_prod = np.asarray(m_lhs.matmul(m_rhs).get_plain_text())
+    sacrifice_matmul_err = float(np.max(np.abs(m_prod - (m_lhs_np @ m_rhs_np))))
+
+    prov = prix.provider.get_default_provider()
+    a, b, c_tr = prov.generate_additive_triple((2, 3), (3, 2), "matmul")
+    f_tr, g_tr, h_tr = prov.generate_additive_triple((2, 3), (3, 2), "matmul")
+    if comm.get().get_rank() == 0:
+        c_tr.share = c_tr.share + jnp.int64(1)
+    sacrifice_tamper_caught = False
+    try:
+        prix.security.verify_beaver_sacrifice(
+            a, b, c_tr, f_tr, g_tr, h_tr, "matmul"
+        )
+    except prix.security.SecurityError:
+        sacrifice_tamper_caught = True
+
     return {
         "honest_events": honest_events,
         "tamper_detected": tamper_detected,
@@ -273,6 +297,8 @@ def _worker_audit_and_flash_and_rag():
         "rag_diff": rag_diff,
         "mha_masked_linear_calls": sent_mha.count("masked_linear"),
         "mha_linear_triple_calls": sent_mha.count("linear_triple"),
+        "sacrifice_matmul_err": sacrifice_matmul_err,
+        "sacrifice_tamper_caught": sacrifice_tamper_caught,
     }
 
 
@@ -285,7 +311,32 @@ def _worker_rss3():
     z_rss = (x_rss * y_rss) + x_rss
     z_plain = np.asarray(z_rss.get_plain_text())
     ref = x_np * y_np + x_np
-    return float(np.max(np.abs(z_plain - ref)))
+    mul_err = float(np.max(np.abs(z_plain - ref)))
+
+    # Rectangular 3PC dealerless matmul + ReLU + mean
+    a_np = np.array(
+        [[1.25, -0.75, 0.5, -1.0], [-0.5, 1.5, -1.25, 0.25]],
+        dtype=np.float32,
+    )
+    b_np = np.array(
+        [
+            [0.5, -1.0, 0.25],
+            [-0.75, 0.5, 1.0],
+            [1.0, 0.25, -0.5],
+            [-0.25, 0.75, 0.5],
+        ],
+        dtype=np.float32,
+    )
+    a_rss = prix.security.RSS3Share.share_from_plain(a_np, src=0)
+    b_rss = prix.security.RSS3Share.share_from_plain(b_np, src=1)
+    mm_rss = (a_rss @ b_rss).relu()
+    mm_plain = np.asarray(mm_rss.get_plain_text())
+    mm_ref = np.maximum(a_np @ b_np, 0.0)
+    mm_err = float(np.max(np.abs(mm_plain - mm_ref)))
+    mean_err = float(
+        np.abs(np.asarray(mm_rss.mean().get_plain_text()) - np.mean(mm_ref))
+    )
+    return {"mul_err": mul_err, "mm_err": mm_err, "mean_err": mean_err}
 
 
 def test_audit_flash_rag_and_rss3():
@@ -312,20 +363,13 @@ def test_audit_flash_rag_and_rss3():
     # MultiheadAttention Q/K/V coalesced into 1 masked_linear + 1 for out_proj
     assert res["mha_masked_linear_calls"] == 2, res
     assert res["mha_linear_triple_calls"] == 0, res
+    assert res["sacrifice_matmul_err"] < 1e-3, res
+    assert res["sacrifice_tamper_caught"] is True, res
 
-    rss3_err = prix.run(_worker_rss3, world_size=3, mode="crypten")
-    assert rss3_err < 1e-3
-
-
-class TestRoadmapFeatures(unittest.TestCase):
-    def test_kv_and_speculative(self):
-        test_kv_cache_and_speculative_decoding()
-
-    def test_lora_and_int8(self):
-        test_private_lora_and_int8_linear()
-
-    def test_audit_flash_rag_rss3(self):
-        test_audit_flash_rag_and_rss3()
+    rss3 = prix.run(_worker_rss3, world_size=3, mode="crypten")
+    assert rss3["mul_err"] < 1e-3, rss3
+    assert rss3["mm_err"] < 1e-3, rss3
+    assert rss3["mean_err"] < 1e-3, rss3
 
 
 if __name__ == "__main__":

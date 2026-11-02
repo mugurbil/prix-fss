@@ -2071,6 +2071,8 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
     )
 
     if getattr(cfg.mpc, "active_security", False):
+        from prix.security import verify_beaver_sacrifice
+
         f, g, h = provider.generate_additive_triple(
             x.size(),
             y.size(),
@@ -2079,15 +2081,7 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
             device=(dev_a, dev_b, dev_c),
             **kwargs,
         )
-        t = Array.PRSS(a.size(), device=dev_a)
-        t_plain = t.get_plain_text()
-        rho = (t_plain * a - f).get_plain_text()
-        sigma = (b - g).get_plain_text()
-        triples_check = (
-            t_plain * c - h - sigma * f - rho * g - rho * sigma
-        ).get_plain_text()
-        if bool(jnp.any(triples_check != 0)):
-            raise ValueError("Beaver Triples verification failed!")
+        verify_beaver_sacrifice(a, b, c, f, g, h, op, *args, **kwargs)
 
     if x.size() == y.size() and dev_a == dev_b:
         ed_share = _beaver_pre_same_shape(x_sh, y_sh, a.share, b.share)

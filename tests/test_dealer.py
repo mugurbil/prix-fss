@@ -237,7 +237,7 @@ def _gen_files_party(trace_json, out_dir, n):
 def _gen_stream_party(trace_json, out_dir, n):
     import prix.dealer as dealer
 
-    return dealer.generate_to_dir(trace_json, out_dir, n=n)
+    return dealer.generate_to_dir(trace_json, out_dir, n=n, compress=True)
 
 
 def _coalesced_trace_step():

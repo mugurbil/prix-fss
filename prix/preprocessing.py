@@ -586,12 +586,28 @@ def trace_of(pre):
     return [sig for sig, _, _ in pre.items]
 
 
-def _enc(v, arrays):
+def _is_bit_array(arr):
+    """Return True if `arr` is an int64/uint64 0/1 array worth bit-packing."""
+    if arr.dtype not in (np.int64, np.uint64) or arr.size < 8:
+        return False
+    return bool(np.all((arr == 0) | (arr == 1)))
+
+
+def _enc(v, arrays, compress=False):
     """Build a JSON-friendly skeleton of a signature or payload."""
     from prix.array import Array
 
     if isinstance(v, Array):
-        arrays.append(np.asarray(v.share))
+        arr = np.asarray(v.share)
+        if compress and _is_bit_array(arr):
+            arrays.append(np.packbits(arr.astype(np.uint8).reshape(-1)))
+            return {
+                "A": len(arrays) - 1,
+                "pt": str(v.ptype.value),
+                "p": int(v.precision),
+                "bits": list(arr.shape),
+            }
+        arrays.append(arr)
         return {
             "A": len(arrays) - 1,
             "pt": str(v.ptype.value),
@@ -602,12 +618,20 @@ def _enc(v, arrays):
         and hasattr(v, "dtype")
         and not isinstance(v, (np.generic,))
     ):
-        arrays.append(np.asarray(v))
+        arr = np.asarray(v)
+        if compress and _is_bit_array(arr):
+            arrays.append(np.packbits(arr.astype(np.uint8).reshape(-1)))
+            return {
+                "a": len(arrays) - 1,
+                "bits": list(arr.shape),
+                "dt": str(arr.dtype),
+            }
+        arrays.append(arr)
         return {"a": len(arrays) - 1}
     if isinstance(v, tuple):
-        return {"t": [_enc(e, arrays) for e in v]}
+        return {"t": [_enc(e, arrays, compress=compress) for e in v]}
     if isinstance(v, list):
-        return {"l": [_enc(e, arrays) for e in v]}
+        return {"l": [_enc(e, arrays, compress=compress) for e in v]}
     if isinstance(v, (bool, np.bool_)):
         return {"b": bool(v)}
     if isinstance(v, (np.integer,)):
@@ -637,10 +661,24 @@ def _dec(v, arrays, device=None):
                 device=device,
                 ptype=Ptype(v["pt"]),
             )
-            res.share = to_jax(arrays[v["A"]], device=device)
+            raw = arrays[v["A"]]
+            if "bits" in v:
+                shape = tuple(v["bits"])
+                cnt = int(np.prod(shape)) if shape else 1
+                raw = (
+                    np.unpackbits(raw, count=cnt)
+                    .reshape(shape)
+                    .astype(np.int64)
+                )
+            res.share = to_jax(raw, device=device)
             return res
         if "a" in v:
             a = arrays[v["a"]]
+            if "bits" in v:
+                shape = tuple(v["bits"])
+                cnt = int(np.prod(shape)) if shape else 1
+                dt = np.dtype(v.get("dt", "int64"))
+                a = np.unpackbits(a, count=cnt).reshape(shape).astype(dt)
             return to_jax(
                 a, device=device, dtype=a.dtype
             )  # keep e.g. uint64 FSS seeds
@@ -653,17 +691,22 @@ def _dec(v, arrays, device=None):
     return v
 
 
-def dumps(pre, meta=None):
-    """Serialize a bundle to `.npz` bytes without pickle."""
+def dumps(pre, meta=None, compress=False):
+    """Serialize a bundle to `.npz` bytes without pickle.
+
+    When `compress=True`, 0/1 bit shares are bit-packed (64x reduction over
+    int64) and the `.npz` archive uses DEFLATE compression. `loads()` reads both
+    compressed and uncompressed bundles transparently.
+    """
     import io
     import json
 
     arrays = []
     items = [
         [
-            _enc(sig, arrays),
+            _enc(sig, arrays, compress=False),
             fp if isinstance(fp, (str, type(None))) else int(fp),
-            _enc(payload, arrays),
+            _enc(payload, arrays, compress=compress),
         ]
         for sig, fp, payload in pre.items
     ]
@@ -672,7 +715,8 @@ def dumps(pre, meta=None):
         version=FORMAT_VERSION, n_requests=pre.n_requests, items=items
     )
     buf = io.BytesIO()
-    np.savez(
+    save_fn = np.savez_compressed if compress else np.savez
+    save_fn(
         buf,
         __manifest__=np.frombuffer(
             json.dumps(manifest).encode(), dtype=np.uint8
@@ -706,9 +750,9 @@ def loads(data, device=None):
     return pre
 
 
-def save(pre, path, meta=None):
+def save(pre, path, meta=None, compress=False):
     with open(path, "wb") as f:
-        f.write(dumps(pre, meta))
+        f.write(dumps(pre, meta, compress=compress))
 
 
 def load(path, device=None):
