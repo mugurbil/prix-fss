@@ -282,11 +282,7 @@ def test_attribution_labels_derived_from_live_config():
     # the dropped extra override was a no-op for shaft/crypten
     for mode in ("shaft", "crypten"):
         case = ra.annotate(
-            {
-                "_env": {
-                    "cfg": _resolved(mode, {"encoder.lut_indexing": "crypten"})
-                }
-            },
+            {"_env": {"cfg": _resolved(mode, {"encoder.lut_indexing": "egk"})}},
             _resolved(mode),
         )
         assert case["noop"]
@@ -1500,7 +1496,7 @@ def test_accuracy_and_ring_sweep_cli_and_prg_args():
     a = acc.parse_args(
         [
             "--modes",
-            "default,sigma_ext",
+            "default,sigma",
             "--reps",
             "2",
             "--fss-prg",
@@ -1513,7 +1509,7 @@ def test_accuracy_and_ring_sweep_cli_and_prg_args():
         ]
     )
     assert (
-        a.modes == "default,sigma_ext"
+        a.modes == "default,sigma"
         and a.reps == 2
         and a.fss_prg == "auto"
         and a.prng == "aes128"

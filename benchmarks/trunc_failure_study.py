@@ -41,7 +41,7 @@ paths, where failures MUST be observed and match theory.
 
 Usage (from the repository root):
     JAX_PLATFORMS=cpu python benchmarks/trunc_failure_study.py \
-        --models smollm2_135m --layers 6 --presets crypten_ext,default \
+        --models smollm2_135m --layers 6 --presets crypten_paper,default \
         --trials 2 --seq 16 --stress
     JAX_PLATFORMS=cpu python benchmarks/trunc_failure_study.py \
         --stress-only --trials 2
@@ -94,22 +94,21 @@ N_LAYERS = {
     "gemma2_2b": 26,
 }
 LOCAL_PRESETS = (
-    "crypten_ext",
-    "shaft",
-    "poly",
+    "crypten_paper",
+    "shaft_paper",
 )  # truncation: crypten (local share division)
 EGK_PRESETS = (
     "default",
-    "curl_ext",
-    "sigma_ext",
-)  # truncation: egk (curl_ext) / trunc_pr: sigma_ars (sigma_ext)
+    "curl",
+    "sigma",
+)  # truncation: egk (curl) / trunc_pr: sigma_ars (sigma)
 DEFAULT_PRESETS = (
-    "crypten_ext",
-    "shaft",
+    "crypten_paper",
+    "shaft_paper",
     "poly",
-    "curl_ext",
+    "curl",
     "default",
-    "sigma_ext",
+    "sigma",
 )
 F_BITS = 16
 
@@ -375,8 +374,10 @@ def stress_worker(args):
         return Array.from_shares(s0 if rank == 0 else r, precision=F_BITS)
 
     # Local share division (Array.div_ with encoder.int_div=local, as in the
-    # crypten/shaft presets): by 2^f and by a non-power of two.
-    with cfg.temp_override({"encoder.int_div": "local"}):
+    # crypten_paper/shaft_paper presets): by 2^f and by a non-power of two.
+    with cfg.temp_override(
+        {"encoder.int_div": "local", "mpc.allow_insecure_truncation": True}
+    ):
         for e in STRESS_LOCAL_E:
             for d in (1 << F_BITS, 768):
                 _set_suffix(f"@e{e}_d{d}")
@@ -542,7 +543,7 @@ def main():
         help="also run the synthetic stress mode",
     )
     p.add_argument("--stress-only", action="store_true")
-    p.add_argument("--stress-presets", default="default,sigma_ext,crypten_ext")
+    p.add_argument("--stress-presets", default="default,sigma,crypten_paper")
     p.add_argument(
         "--stress-n",
         type=int,

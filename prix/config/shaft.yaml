@@ -1,9 +1,10 @@
-# Preset shaft: SHAFT's Fourier-series activations and ODE softmax on CrypTen-style primitives.
+# Preset shaft: SHAFT's Fourier-series activations and ODE softmax with EGK truncation.
+# Preset shaft_paper has SHAFT's published CrypTen-style local truncation settings.
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
-  truncation: "crypten"
-  lut_indexing: "crypten"
+  truncation: "egk"
+  lut_indexing: "egk"
   trunc_pr: "egk"
   int_div: "auto"
   wavelet_method: "minimax"

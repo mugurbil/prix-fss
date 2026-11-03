@@ -219,27 +219,30 @@ class PrixConfig:
         "default": "default.yaml",
         # Hybrid HE-MPC linear evaluation via BFV homomorphic encryption
         "hybrid_he": "hybrid_he.yaml",
-        "curl": "curl.yaml",  # Curl's published settings
-        "curl_ext": "curl_ext.yaml",  # widened tables, for real checkpoints
-        "wave": "wave.yaml",
-        # wave + PriX range-extended LayerNorm (attribution)
-        "wave_ext": "wave_ext.yaml",
+        "curl": "curl.yaml",  # widened tables, for real checkpoints
+        "curl_paper": "curl_paper.yaml",  # Curl's published settings
+        "wave": "wave.yaml",  # Wave + PriX range-extended LayerNorm
+        "wave_paper": "wave_paper.yaml",  # Wave's published settings
+        "sigma": "sigma.yaml",  # f=16, 64-bit comparisons
+        "fss": "sigma.yaml",
         # SIGMA's published settings (f=12, 50-bit comparisons)
-        "sigma": "sigma.yaml",
-        "sigma_ext": "sigma_ext.yaml",  # f=16, 64-bit comparisons
-        "fss": "sigma_ext.yaml",
+        "sigma_paper": "sigma_paper.yaml",
         "poly": "poly.yaml",
         "puma": "puma.yaml",  # PUMA approximations in 2PC + dealer
         "nimbus": "poly.yaml",
         "shaft": "shaft.yaml",
-        "crypten": "crypten.yaml",  # CrypTen defaults incl. CrypTen's softmax
-        "crypten_ext": "approximations.yaml",  # PriX's softmax
+        "shaft_paper": "shaft_paper.yaml",
+        "crypten": "approximations.yaml",  # CrypTen approximations + EGK
+        # CrypTen defaults incl. local truncation and CrypTen's softmax
+        "crypten_paper": "crypten_paper.yaml",
         "fission": "fission.yaml",
     }
     _REMOVED_PRESETS = {
-        "sigma_paper": "sigma",
-        "crypten_paper": "crypten",
-        "approximations": "crypten_ext",
+        "sigma_ext": "sigma",
+        "curl_ext": "curl",
+        "wave_ext": "wave",
+        "crypten_ext": "crypten",
+        "approximations": "crypten",
     }
 
     def __init__(self, config_file=None):

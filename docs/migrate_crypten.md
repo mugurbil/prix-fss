@@ -21,7 +21,7 @@ if __name__ == "__main__":
     print(demo())
 ```
 
-`mode="crypten"` selects CrypTen's published approximations. Remove it to use PriX's default preset, and see [Modes & configuration](modes_and_configuration.md) for the others.
+`mode="crypten"` selects CrypTen's approximations with PriX's secure EGK truncation and range-reduced softmax. Use `mode="crypten_paper"` to reproduce CrypTen's published settings (including insecure local truncation, which requires `mpc.allow_insecure_truncation: True`). Remove `mode=` to use PriX's default preset, and see [Modes & configuration](modes_and_configuration.md) for the others.
 
 ## Side by side
 
@@ -51,7 +51,7 @@ if __name__ == "__main__":
 - **PRGs are cryptographic.** Non-cryptographic PRGs need an explicit `mpc.allow_insecure_prng`.
 - **The default preset isn't CrypTen's.** Without `mode="crypten"`, the same code runs PriX's default preset, so accuracy and costs differ. Input ranges differ as well; see [valid input ranges](modes_and_configuration.md).
 - **More than 2 parties needs a non-FSS mode.** The default preset uses FSS, which is 2-party only, so `world_size=3` without a mode raises `ValueError`. Pass `mode="crypten"` or another mode without FSS.
-- **`crypten` and `crypten_ext` differ in softmax.** `crypten` uses CrypTen's softmax, with no range reduction of the denominator. `crypten_ext` uses PriX's range-reduced softmax.
+- **`crypten` and `crypten_paper` differ in truncation and softmax.** `crypten` uses secure EGK truncation and PriX's range-reduced softmax. `crypten_paper` uses CrypTen's published local truncation (requiring `mpc.allow_insecure_truncation: True`) and unreduced softmax.
 - **`from_pytorch` traces with `torch.fx`, not ONNX.** `dummy_input` is optional; when given, the module is run on it once to check it executes. See [Migrating from PyTorch](migrate_pytorch.md).
 - **Save and load don't use pickle.** Files are NumPy `.npz` archives plus a JSON description of the nesting, so they hold arrays, numbers, strings, `None` and nested dicts, lists and tuples, not arbitrary objects.
 - **Protocols run on JAX/XLA.** `prix.Array` wraps JAX arrays rather than `torch.Tensor`, so code that reaches into PyTorch tensors directly needs porting.

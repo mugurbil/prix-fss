@@ -557,16 +557,26 @@ def int_div_mode():
         str(getattr(cfg.encoder, "int_div", "auto") or "auto").strip().lower()
     )
     if mode == "auto":
-        return (
+        res = (
             "local"
             if cfg.encoder.truncation in ("crypten", "fission")
             else "secure"
         )
-    if mode not in ("secure", "local"):
+    elif mode not in ("secure", "local"):
         raise ValueError(
             f"encoder.int_div must be 'auto', 'secure' or 'local', got {mode!r}"
         )
-    return mode
+    else:
+        res = mode
+    if (
+        res == "local"
+        and comm.is_initialized()
+        and comm.get().get_world_size() >= 2
+    ):
+        import prix
+
+        prix.check_truncation_security(comm.get().get_world_size())
+    return res
 
 
 def _secure_int_div(x, y):

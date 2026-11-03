@@ -88,6 +88,7 @@ _HASH_EXCLUDE = {
     ("mpc", "dealer"),
     ("mpc", "simulated_dealer"),
     ("mpc", "allow_insecure_prng"),
+    ("mpc", "allow_insecure_truncation"),
     (
         "mpc",
         "fss_prg_rounds",
@@ -384,6 +385,7 @@ def generate(trace, n=1, insecure_fast_prng=False):
             "dealer's"
         )
     prng_eff, fss_eff = _check_prng(insecure_fast_prng)
+    prix.check_truncation_security(trace.world_size)
     sync_prng_mode()
     ws = trace.world_size
     # 128-bit seeds from OS entropy that never leave the dealer.
@@ -514,6 +516,7 @@ def generate_to_dir(
             "dealer's"
         )
     prng_eff, fss_eff = _check_prng(insecure_fast_prng)
+    prix.check_truncation_security(trace.world_size)
     sync_prng_mode()
     os.makedirs(out_dir, exist_ok=True)
     ws = trace.world_size

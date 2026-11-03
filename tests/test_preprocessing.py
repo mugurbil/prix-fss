@@ -190,7 +190,7 @@ class TestPreprocessingReplay(unittest.TestCase):
             )
 
     def test_modes(self):
-        for mode in ("default", "sigma_ext", "crypten", "wave"):
+        for mode in ("default", "sigma", "crypten", "wave"):
             self._check(_run(mode), mode)
 
     def test_fused_kernels(self):

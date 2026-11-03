@@ -334,6 +334,35 @@ class TestPRGs(unittest.TestCase):
                 self.assertEqual(str(prix.cfg.mpc.prng), "auto", mode)
                 self.assertEqual(str(prix.cfg.mpc.fss_prg), "auto", mode)
                 self.assertFalse(bool(prix.cfg.mpc.allow_insecure_prng), mode)
+                self.assertFalse(
+                    bool(prix.cfg.mpc.allow_insecure_truncation), mode
+                )
+                if mode not in ("crypten_paper", "shaft_paper"):
+                    self.assertEqual(prix._uses_insecure_truncation(), [], mode)
+                else:
+                    self.assertTrue(
+                        bool(prix._uses_insecure_truncation()), mode
+                    )
+
+    def test_crypten_truncation_needs_explicit_flag(self):
+        """Insecure CrypTen truncation only behind allow_insecure_truncation."""
+        for ov in (
+            {"encoder.truncation": "crypten"},
+            {"encoder.lut_indexing": "crypten"},
+            {"encoder.int_div": "local"},
+        ):
+            with prix.cfg.temp_override(
+                dict(ov, **{"mpc.allow_insecure_truncation": False})
+            ):
+                with self.assertRaises(ValueError):
+                    prix.check_truncation_security(world_size=2)
+                prix.check_truncation_security(world_size=1)
+            with prix.cfg.temp_override(
+                dict(ov, **{"mpc.allow_insecure_truncation": True})
+            ):
+                prix.check_truncation_security(world_size=2)
+        with self.assertRaises(ValueError):
+            prix.run(_fission_party, world_size=2, mode="crypten_paper")
 
 
 class TestAESLibrary(unittest.TestCase):
@@ -527,19 +556,20 @@ class TestFSSWorldSize(unittest.TestCase):
     FSS_MODES = (
         "default",
         "wave",
-        "wave_ext",
+        "wave_paper",
         "sigma",
-        "sigma_ext",
+        "sigma_paper",
         "hybrid_he",
     )
     OTHER_MODES = (
         "crypten",
-        "crypten_ext",
+        "crypten_paper",
         "curl",
-        "curl_ext",
+        "curl_paper",
         "poly",
         "puma",
         "shaft",
+        "shaft_paper",
         "fission",
     )
 
@@ -626,7 +656,7 @@ class TestFSSWorldSize(unittest.TestCase):
             timeout=180,
         )
         self.assertIn("evaluator_size >= 1", msg_mode or "")
-        self.assertEqual(trunc_after, "crypten")
+        self.assertEqual(trunc_after, "egk")
         self.assertIn("evaluator_size >= 1", msg_ov or "")
         np.testing.assert_allclose(relu_out, [0.0, 0.5, 1.5], atol=1e-2)
 
@@ -708,7 +738,7 @@ class TestProviderSecurity(unittest.TestCase):
         """
         import prix.dealer as dealer
 
-        for mode in ("default", "sigma_ext"):
+        for mode in ("default", "sigma"):
             sim_stats, sim_out = _run(
                 _online_cost_party, "sim", mode=mode, overrides=SIM
             )

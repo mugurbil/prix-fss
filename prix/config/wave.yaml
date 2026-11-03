@@ -1,4 +1,8 @@
-# Preset wave: Wave's 2-round LUTs over PyWT bior tables with a local final shift.
+# Preset wave: the Wave preset plus PriX's range-extended LayerNorm (inv_sqrt).
+# Preset wave_paper has Wave's published settings (inv_sqrt on [0, 16)).
+# Everything else (PyWT bior tables, 2-round Wave LUTs with local final
+# shift, egk truncation) is Wave. NOTE: with lut_shift local, the e=20 window's output |y| ~ 2^44 makes
+# the local shift fail with probability ~2^-20 per LayerNorm row (see prix/fss.py _bior_final_shift).
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
@@ -31,9 +35,12 @@ functions:
     bior_size_bits: 6
     lut_max_bits: 6
   inv_sqrt:
-    method: "bior"          # Wave has no range extension: one bior(5,3) table over [0, 16) with 2^10 knots (Curl's LayerNorm table, which Wave inherits); range-extended variant: preset wave_ext
-    bior_size_bits: 10
-    lut_max_bits: 4
+    method: "bior_scaled"   # Wave + PriX's four-window range extension (attribution only; not Wave): bior(5,3) window tables T_e(v), v in [0, 2^16)
+    range_scales: [20, 12, 6, 0] # same windows as default: x in [2^-16, 2^16), no boundary at x = 1
+    saturate: True
+    window_endpoint_tables: True
+    bior_size_bits: 12
+    lut_max_bits: 16
   sigmoid_tanh:
     method: "bior"
     bior_size_bits: 8

@@ -57,10 +57,10 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 
 ## Configuration
 
-- Each preset is deep-merged onto `default.yaml`; names map to files in `PrixConfig._PRESET_FILES`. `sigma`, `curl` and `crypten` hold published settings; `sigma_ext`, `curl_ext` and `crypten_ext` (`approximations.yaml`) hold PriX's widened variants, which benchmark variant keys `sigma`, `curl` and `crypten` run.
+- Each preset is deep-merged onto `default.yaml`; names map to files in `PrixConfig._PRESET_FILES`. `sigma`, `curl`, `wave`, `shaft` and `crypten` (`approximations.yaml`) hold PriX's improved settings (with secure EGK truncation); `sigma_paper`, `curl_paper`, `wave_paper`, `shaft_paper` and `crypten_paper` hold the published paper settings.
 - A new preset needs a `_PRESET_FILES` entry and a file in `prix/config/`. Every preset must set `encoder.wavelet_method` explicitly.
 - A preset holds only its mode's `encoder` settings, methods, the parameters those methods read (even when equal to the default) and `mpc` protocol settings; `tests/test_numerics.py` enforces this with a method-to-keys table, which a new method must extend. Other values come from `default.yaml`, so an override that switches `method` on a preset must also set that method's sizes.
-- A new config key belongs in `docs/modes_and_configuration.md`. In a session, `set_mode` deliberately keeps `provider`, `simulated_dealer` and `dealer`.
+- A new config key belongs in `docs/modes_and_configuration.md`. In a session, `set_mode` deliberately keeps `provider`, `simulated_dealer` and `dealer` (as well as `allow_insecure_prng` and `allow_insecure_truncation` if set).
 
 ## Security invariants
 
@@ -69,6 +69,7 @@ Do not weaken these for convenience, including in tests or benchmarks:
 - `TFP` gives each party the other's randomness. It needs an explicit opt-in (`mpc.simulated_dealer`, `PRIX_SIMULATED_DEALER=1`) and is for cost measurement only. Tests opt in per case; benchmarks use `provenance.use_simulated_dealer()` in the parent process.
 - `TTP` is the default. Its dealer must never see inputs or weights: static weights use masked-weight correlations.
 - PRGs are cryptographic with 128-bit OS-entropy seeds. `splitmix64` needs `mpc.allow_insecure_prng`; an explicit AES request without AES-NI raises rather than falling back.
+- CrypTen's insecure local truncation (`encoder.truncation: "crypten"`, `encoder.lut_indexing: "crypten"`, `encoder.int_div: "local"`) needs `mpc.allow_insecure_truncation`.
 - Offline bundles are single-use. The transport stays pickle-free, and rank-bound TLS covers the dealer too.
 - Describe guarantees as semi-honest with a non-colluding dealer. `malicious_audit`, `active_security` and RSS3 are not malicious security.
 - A protocol must keep its faithful online cost (rounds and bytes) under both dealers; TFP/TTP equality has a regression test.

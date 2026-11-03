@@ -36,6 +36,10 @@
 - The parties exchange their resolved tags at `prix.init`: if every party asked for `auto` but they resolved differently, all fall back to ChaCha; otherwise a mismatch raises. Each party also sends its PRG profile to the TTP, which rejects mismatches. The resolved tags enter `prix.dealer.config_hash()`, so dealer and parties with different PRGs never match.
 - The AES library is compiled on first use, named by a hash of its C source, into `$PRIX_CACHE_DIR`, `csrc/` or `~/.cache/prix`; a CPUID check runs before use.
 
+## Truncation security
+
+CrypTen-style local share truncation (`encoder.truncation: "crypten"`, `encoder.lut_indexing: "crypten"`, `encoder.int_div: "local"`) has each party truncate its share independently without communication. This fails with probability $|x|/2^{64}$ per element (causing catastrophic wrap-around of values) and leaks information through MSB correlations. Consequently, it is refused for two or more parties unless explicitly permitted with `mpc.allow_insecure_truncation: true` (only `crypten_paper` and `shaft_paper` presets use it). PriX's default configurations use secure interactive truncation (`[EGK+20]` TruncPr, `encoder.truncation: "egk"`).
+
 ## `prix.security_profile()`
 
 Returns the security-relevant settings of the running session as a plain dict (benchmarks store it with every result):
@@ -44,7 +48,8 @@ Returns the security-relevant settings of the running session as a plain dict (b
 |---|---|
 | `provider` | `"TTP"`, `"TFP"`, or `"dealer"` (offline bundles) |
 | `simulated_dealer` | `True` if the insecure simulated dealer provides the randomness |
-| `secure` | `False` if the simulated dealer or a non-cryptographic PRG is in use |
+| `insecure_truncation` | `True` if insecure CrypTen local truncation is permitted |
+| `secure` | `False` if the simulated dealer, an insecure PRG, or insecure truncation is in use |
 | `prng`, `prng_effective` | requested `cfg.mpc.prng` and its resolved tag |
 | `fss_prg`, `fss_prg_effective`, `fss_prg_rounds` | requested `cfg.mpc.fss_prg`, its resolved tag, and the ChaCha rounds (or `None`) |
 | `seed_bits` | PRG key size (128) |

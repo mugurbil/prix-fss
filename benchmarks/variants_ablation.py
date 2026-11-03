@@ -51,7 +51,6 @@ _SIGMA_EXT = {
     "functions.inv_sqrt.lut_max_bits": 16,
     "functions.inv_sqrt.haar_size_bits": 12,
     "functions.inv_sqrt.range_scales": [20, 12, 6, 0],
-    "encoder.haar_sampling": "left",
 }
 
 # sigma_ext with first-order Chebyshev-node tables of SIGMA's haar table sizes.
@@ -115,26 +114,26 @@ ABLATION_VARIANTS = {
     ),
     # ---------------- SIGMA attribution ----------------
     "sigma_ext": (
-        "sigma_ext",
+        "sigma",
         dict(_SIGMA_EXT),
         "SIGMA + the default preset's four-window range-extended LayerNorm "
         "([20, 12, 6, 0], 2^12-entry point-sampled 0th-order window tables)",
     ),
     "sigma_ext_bior": (
-        "sigma_ext",
+        "sigma",
         dict(_SIGMA_EXT_BIOR),
         "sigma_ext with first-order Chebyshev-node tables of the same sizes "
         "(GeLU, SiLU, reciprocal, sigmoid, inv_sqrt windows); exp stays "
         "SIGMA's split nExp",
     ),
     "sigma_ext_fss48": (
-        "sigma_ext",
+        "sigma",
         dict(_SIGMA_EXT, **{"mpc.fss_bits": 48, "encoder.trunc_pr": "egk"}),
         "sigma_ext with 48-bit comparisons and EGK TruncPr (the two remaining "
         "non-table differences to default)",
     ),
     "sigma_bounded_ln": (
-        "sigma_ext",
+        "sigma",
         {
             "functions.inv_sqrt.method": "tailored_haar",
             "functions.inv_sqrt.saturate": False,
@@ -148,8 +147,8 @@ ABLATION_VARIANTS = {
         "table; kept to reproduce old numbers)",
     ),
     # ---------------- paper-configuration presets ----------------
-    "sigma_published": (
-        "sigma",
+    "sigma_paper": (
+        "sigma_paper",
         {},
         "SIGMA's published settings: f = 12, 50-bit comparisons, point-sampled "
         "tables, SIGMA GeLU/SiLU/nExp, 13-bit float rsqrt (ring stays Z_2^64)",
@@ -161,23 +160,29 @@ ABLATION_VARIANTS = {
         "GeLU (deg 3 / deg 6), SPU-style rsqrt / reciprocal with MSB "
         "normalisation, f = 18",
     ),
-    "crypten_published": (
-        "crypten",
-        {},
+    "crypten_paper": (
+        "crypten_paper",
+        {"mpc.allow_insecure_truncation": True},
         "CrypTen defaults: limit exp, NR reciprocal (all_pos False), NR "
-        "rsqrt, Taylor erf, CrypTen softmax",
+        "rsqrt, Taylor erf, CrypTen softmax, local truncation",
     ),
-    "wave_ext": (
-        "wave_ext",
+    "wave_paper": (
+        "wave_paper",
         {},
-        "Wave (PyWT bior tables, 2-round LUTs, local final shift) + the "
-        "four-window range-extended LayerNorm",
+        "Wave's published settings (PyWT bior tables, 2-round LUTs, "
+        "local final shift, inv_sqrt on [0, 16))",
     ),
-    "curl_published": (
-        "curl",
+    "curl_paper": (
+        "curl_paper",
         {},
         "Curl with its own published table sizes (LayerNorm table on [0, 2)) "
         "and CrypTen's softmax",
+    ),
+    "shaft_paper": (
+        "shaft_paper",
+        {"mpc.allow_insecure_truncation": True},
+        "SHAFT's published CrypTen-style Fourier activations, ODE softmax "
+        "and local truncation",
     ),
 }
 

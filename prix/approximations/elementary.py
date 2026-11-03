@@ -55,6 +55,10 @@ def _nexp_lut(self, method):
         step_bits = int(round(math.log2(step))) if step > 1 else 0
         size_bits = int(round(math.log2(size)))
         if cfg.encoder.lut_indexing == "crypten":
+            if comm.is_initialized() and comm.get().get_world_size() >= 2:
+                import prix
+
+                prix.check_truncation_security(comm.get().get_world_size())
             x = self.div(step) if step > 1 else self.clone()
         elif step_bits > 0 and comm.fss_active(
             cfg.encoder.lut_indexing == "sigma"

@@ -1,6 +1,5 @@
-# Preset curl: Curl (jimouris/curl) with its published table sizes as far as PriX can express them: exp on 2^6,
-# reciprocal 2^7 entries, inv_sqrt only on [0, 2), GeLU only on |x| < 4, and CrypTen's softmax. These domains are
-# narrow and not checked at run time: real-checkpoint LayerNorm inputs fall outside them, so use curl_ext there.
+# Preset curl: Curl's protocols with PriX's widened tables (inv_sqrt on [0, 16), GeLU on [-8, 8)) and range-reduced
+# softmax, for real checkpoints. Preset curl_paper has Curl's published settings.
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
@@ -18,7 +17,7 @@ functions:
     method: "bior"
     all_neg: True
     bior_size_bits: 5
-    lut_max_bits: 6
+    lut_max_bits: 4
   log:
     method: "bior"
     bior_size_bits: 8
@@ -26,7 +25,7 @@ functions:
   reciprocal:
     method: "bior"
     all_pos: True
-    bior_size_bits: 7
+    bior_size_bits: 8
     lut_max_bits: 6
   sqrt:
     method: "bior"
@@ -35,7 +34,7 @@ functions:
   inv_sqrt:
     method: "bior"
     bior_size_bits: 10
-    lut_max_bits: 1
+    lut_max_bits: 4
   sigmoid_tanh:
     method: "bior"
     bior_size_bits: 8
@@ -51,13 +50,13 @@ functions:
   gelu:
     method: "bior-lut-only"
     bior_size_bits: 4
-    lut_max_bits: 2
+    lut_max_bits: 3
   silu:
     method: "bior-lut-only"
     bior_size_bits: 4
     lut_max_bits: 4
   softmax:
-    method: "crypten"
+    method: "approximation"
   log_softmax:
     method: "approximation"
   layernorm:

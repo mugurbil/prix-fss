@@ -94,8 +94,8 @@ class TestTrainingConverges(unittest.TestCase):
         bad = []
         for mode in (
             "wave",
-            "sigma_ext",
-            "curl_ext",
+            "sigma",
+            "curl",
             "poly",
             "shaft",
             "fission",

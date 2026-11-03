@@ -65,14 +65,14 @@ import prix  # noqa: E402
 
 MODES = {  # key: (preset, overrides)
     "default": ("default", {}),
-    "sigma": ("sigma_ext", {}),
+    "sigma": ("sigma", {}),
     "wave": (
         "wave",
         {"encoder.lut_indexing": "wave", "encoder.truncation": "egk"},
     ),
-    "curl": ("curl_ext", {}),
+    "curl": ("curl", {}),
     "shaft": ("shaft", {}),
-    "crypten": ("crypten_ext", {}),
+    "crypten": ("crypten", {}),
 }
 MODELS = {
     "bert_base": (768, 12, 3072, 128),

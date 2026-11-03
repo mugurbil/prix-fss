@@ -202,10 +202,14 @@ def security_profile():
     insecure_prg = (
         prng_eff in _rnd.INSECURE_PRNG_TAGS or fss_eff == "splitmix64"
     )
+    insecure_trunc = bool(_uses_insecure_truncation()) and (
+        ws is None or int(ws) >= 2
+    )
     return {
         "provider": "dealer" if dealer else _provider.canonical_provider_name(),
         "simulated_dealer": bool(sim),
-        "secure": not (sim or insecure_prg),
+        "insecure_truncation": bool(insecure_trunc),
+        "secure": not (sim or insecure_prg or insecure_trunc),
         "prng": str(getattr(cfg.mpc, "prng", "auto")),
         "prng_effective": prng_eff,
         "fss_prg": str(getattr(cfg.mpc, "fss_prg", "auto")),
@@ -293,6 +297,44 @@ def _check_fss_world_size(world_size):
         )
 
 
+def allow_insecure_truncation():
+    """True if insecure local-division truncation is explicitly allowed."""
+    return bool(getattr(cfg.mpc, "allow_insecure_truncation", False))
+
+
+def _uses_insecure_truncation():
+    """Config keys currently configured to use insecure local truncation."""
+    uses = []
+    if cfg.encoder.get("truncation", None) == "crypten":
+        uses.append('encoder.truncation: "crypten"')
+    if cfg.encoder.get("lut_indexing", None) == "crypten":
+        uses.append('encoder.lut_indexing: "crypten"')
+    if (
+        str(cfg.encoder.get("int_div", "auto") or "auto").strip().lower()
+        == "local"
+    ):
+        uses.append('encoder.int_div: "local"')
+    return uses
+
+
+def check_truncation_security(world_size=None, insecure_ok=False):
+    """Refuse CrypTen local-division truncation unless explicitly allowed."""
+    if world_size is not None and int(world_size) < 2:
+        return
+    uses = _uses_insecure_truncation()
+    if uses and not (insecure_ok or allow_insecure_truncation()):
+        raise ValueError(
+            "insecure local-division truncation selected "
+            f"({', '.join(uses)}): dividing each party's ring share locally "
+            "without wrap correction fails with probability |x| / 2^(64 - f) "
+            "and can corrupt activations or leak wrap bits. Use "
+            'encoder.truncation = "egk" / encoder.lut_indexing = "egk" '
+            '(as in mode="crypten", "shaft", "curl", "default"), or set '
+            "cfg.mpc.allow_insecure_truncation = True to reproduce paper "
+            "baselines."
+        )
+
+
 def set_mode(mode, device=None, overrides=None):
     """Switch PriX's MPC approximation backend in one line.
 
@@ -301,17 +343,21 @@ def set_mode(mode, device=None, overrides=None):
         1-round Truncate-Reduce indexing + EGK product truncation (fastest
         secure preset)
       - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot) + EGK
-        truncation, published table sizes; 'curl_ext' widens them for real
-        checkpoints
+        truncation, widened tables for real checkpoints; 'curl_paper': Curl's
+        published settings (narrow tables, CrypTen's softmax)
       - 'wave': Wave (PoPETs 2025) 2-round FSS Wavelet Look-Up Tables
         (PyWavelets bior2.2 + deterministic DPF/DCF truncation + Beaver 8-tuple)
+        with PriX's range-extended LayerNorm; 'wave_paper': Wave's published
+        settings (inv_sqrt on [0, 16))
       - 'sigma': SIGMA Function Secret Sharing (DPF/DCF comparisons, bit-packed
-        B2A, static-weight correlations, 0th-order Haar FSS LUTs), published
-        f=12 and 50-bit comparisons; 'sigma_ext' / 'fss' use f=16 and 64 bits
+        B2A, static-weight correlations, 0th-order Haar FSS LUTs), f=16 and
+        64-bit comparisons; 'sigma_paper': published f=12 and 50-bit comparisons
       - 'poly': PUMA / Nimbus piecewise low-degree polynomials (no LUTs)
       - 'shaft': SHAFT 1-round Fourier activations + constant-round ODE Softmax
-      - 'crypten': Classic CrypTen polynomial / Newton-Raphson / limit
-        approximations and softmax; 'crypten_ext' uses PriX's softmax
+        with EGK truncation; 'shaft_paper': CrypTen-style local truncation
+      - 'crypten': CrypTen polynomial / Newton-Raphson / limit approximations
+        with EGK truncation and PriX's softmax; 'crypten_paper': published
+        CrypTen defaults (local truncation and CrypTen's softmax)
       - 'fission': Fission hybrid plaintext evaluator
 
     Inside a running session the correlated-randomness source chosen at
@@ -326,17 +372,25 @@ def set_mode(mode, device=None, overrides=None):
     kept = (
         {k: cfg.mpc.get(k, None) for k in session_keys} if in_session else None
     )
+    prev_allow_trunc = bool(
+        getattr(cfg.mpc, "allow_insecure_truncation", False)
+    )
     previous = (
         copy.deepcopy(object.__getattribute__(cfg, "config"))
         if in_session
         else None
     )
     cfg.set_mode(mode)
+    if prev_allow_trunc and (
+        overrides is None or "mpc.allow_insecure_truncation" not in overrides
+    ):
+        cfg.mpc.allow_insecure_truncation = True
     _apply_overrides(overrides)
     if in_session:
         try:
             _check_fss_world_size(comm.get().get_world_size())
             _check_fission_evaluators(comm.get().get_evaluators_size())
+            check_truncation_security(comm.get().get_world_size())
         except ValueError:
             # The session keeps running under its current mode.
             cfg.set_config(previous)
@@ -394,8 +448,26 @@ def init(
     if mode is not None and cfg_file is None:
         cfg_file = mode
 
+    prev_allow_trunc = bool(
+        getattr(cfg.mpc, "allow_insecure_truncation", False)
+    )
+    prev_allow_prng = bool(getattr(cfg.mpc, "allow_insecure_prng", False))
+    prev_sim = bool(getattr(cfg.mpc, "simulated_dealer", False))
     if cfg_file is not None:
         cfg.load_config(cfg_file)
+        if prev_allow_trunc and (
+            overrides is None
+            or "mpc.allow_insecure_truncation" not in overrides
+        ):
+            cfg.mpc.allow_insecure_truncation = True
+        if prev_allow_prng and (
+            overrides is None or "mpc.allow_insecure_prng" not in overrides
+        ):
+            cfg.mpc.allow_insecure_prng = True
+        if prev_sim and (
+            overrides is None or "mpc.simulated_dealer" not in overrides
+        ):
+            cfg.mpc.simulated_dealer = True
     _apply_overrides(overrides)
 
     if comm.is_initialized():
@@ -414,6 +486,7 @@ def init(
     _check_fss_world_size(world_size)
     if int(world_size) >= 2 and int(rank) < int(world_size):
         _check_fission_evaluators(evaluator_size)
+        check_truncation_security(world_size)
     _provider.set_single_party_session(
         int(world_size) == 1 and not use_distributed
     )
@@ -466,6 +539,7 @@ def init_thread(rank, world_size, evaluator_size=0, device="cpu"):
         _provider.set_single_party_session(int(world_size) == 1)
         _provider.normalize_provider_config()
         _provider.check_provider_security(world_size)
+        check_truncation_security(world_size)
         _setup_prng()
         LookupTables(device=device)
 

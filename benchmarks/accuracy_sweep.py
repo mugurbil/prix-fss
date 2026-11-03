@@ -25,7 +25,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_MODES = "default,wave,sigma_ext,curl_ext,poly,shaft,crypten_ext,fission"
+DEFAULT_MODES = "default,wave,sigma,curl,poly,shaft,crypten,fission"
 REPS = int(os.environ.get("REPS", "10"))
 rng = np.random.default_rng(0)
 

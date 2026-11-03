@@ -175,6 +175,10 @@ def _eval_haar_lut(x, lut_table, truncation):
         msb = fss.sigma_tr_trunc(x, truncation) if truncation > 0 else x
         return fss.wave_haar_lut(msb, lut_table, truncation=0)
     if cfg.encoder.lut_indexing == "crypten":
+        if comm.is_initialized() and comm.get().get_world_size() >= 2:
+            import prix
+
+            prix.check_truncation_security(comm.get().get_world_size())
         msb = x.div(2**truncation)
     else:
         msb = x.egk_trunc_pr(62, truncation)
@@ -190,6 +194,10 @@ def _eval_bior_lut(x, lut_table, truncation):
 
         return fss.wave_bior_lut(x, lut_table, truncation=truncation)
     if cfg.encoder.lut_indexing == "crypten":
+        if comm.is_initialized() and comm.get().get_world_size() >= 2:
+            import prix
+
+            prix.check_truncation_security(comm.get().get_world_size())
         msb, lsb = x.divmod(2**truncation)
     else:
         msb, lsb = x.egk_truncmod_pr(62, truncation)

@@ -579,7 +579,7 @@ class TestPrix(unittest.TestCase):
         _run_mpc(_worker_approximations, cfg_file=default_cfg)
 
     def test_05_approximations(self):
-        approx_cfg = cfg.resolve_config_path("crypten_ext")
+        approx_cfg = cfg.resolve_config_path("crypten")
         _run_mpc(_worker_approximations, cfg_file=approx_cfg)
 
     def test_06_fission_evaluator(self):
@@ -656,7 +656,7 @@ class TestPrix(unittest.TestCase):
         self.assertEqual(method, "poly")
 
     def test_10_researcher_ergonomics(self):
-        for mode in ("crypten", "shaft", "curl_ext", "fission"):
+        for mode in ("crypten", "shaft", "curl", "fission"):
             prix.set_mode(mode)
         prix.set_mode("default")
 

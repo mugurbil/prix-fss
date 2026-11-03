@@ -652,6 +652,15 @@ class Array(TensorOpsMixin):
                     and comm.get().get_world_size() <= 2
                     and not ringprobe.ENABLED
                 ):
+                    if (
+                        comm.is_initialized()
+                        and comm.get().get_world_size() >= 2
+                    ):
+                        import prix
+
+                        prix.check_truncation_security(
+                            comm.get().get_world_size()
+                        )
                     y_int = int(round((1 << result.precision) * float(y)))
                     trunc_div = (
                         (1 << result.precision) if self.precision > 0 else 1
@@ -720,6 +729,14 @@ class Array(TensorOpsMixin):
                     and op in ("mul", "matmul")
                     and not ringprobe.ENABLED
                 )
+                if (
+                    do_local_trunc
+                    and comm.is_initialized()
+                    and comm.get().get_world_size() >= 2
+                ):
+                    import prix
+
+                    prix.check_truncation_security(comm.get().get_world_size())
                 trunc_div = (1 << result.precision) if do_local_trunc else 1
                 beaver_out = _beaver_protocol(
                     op,

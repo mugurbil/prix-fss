@@ -3,7 +3,7 @@
 encoder:
   precision_bits: 16
   truncation: "egk"       # probabilistic TruncPr after every product (paper Table 1); was "crypten" (local truncation)
-  lut_indexing: "crypten"
+  lut_indexing: "egk"
   trunc_pr: "egk"
   int_div: "auto"
   wavelet_method: "minimax"

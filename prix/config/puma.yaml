@@ -11,7 +11,7 @@
 encoder:
   precision_bits: 18
   truncation: "egk"
-  lut_indexing: "crypten"
+  lut_indexing: "egk"
   trunc_pr: "egk"
   int_div: "auto"
   wavelet_method: "minimax"

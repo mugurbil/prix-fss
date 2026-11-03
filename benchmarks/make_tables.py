@@ -96,13 +96,13 @@ FSS_COLS = [
     ("wave_det", "Wave", r'\texttt{lut\_indexing="wave"}'),
     ("wave_sigma_tr", "Wave + SIGMA TR", r'\texttt{lut\_indexing="sigma"}'),
     ("wave_prob", "Wave-Prob", r'\texttt{lut\_indexing="wave\_prob"}'),
-    ("sigma", "SIGMA", r'\texttt{mode="sigma\_ext"}'),
+    ("sigma", "SIGMA", r'\texttt{mode="sigma"}'),
     (
         "sigma_ext",
         "SIGMA + ext. LN",
-        r'\texttt{mode="sigma\_ext"}, wide $1/\sqrt{x}$',
+        r'\texttt{mode="sigma"}, wide $1/\sqrt{x}$',
     ),
-    ("curl", "Curl", r'\texttt{mode="curl\_ext"}'),
+    ("curl", "Curl", r'\texttt{mode="curl"}'),
     ("shaft", "SHAFT", r'\texttt{mode="shaft"}'),
 ]
 ABL_COLS = [
@@ -173,7 +173,7 @@ def md_default_claims():
     )
     sigma_pct = MACROS.get("SigmaGeluKeyMatchPct", "?")
     docs = (
-        f"- **vs. SIGMA**: PriX's `sigma_ext` mode reproduces SIGMA's "
+        f"- **vs. SIGMA**: PriX's `sigma` mode reproduces SIGMA's "
         f"communication and key sizes within {sigma_pct}% (Tables 2/5 of their "
         f"paper). Against SIGMA with the default preset's range-extended "
         f"LayerNorm (`sigma_ext`, equal robustness), the `default` preset "
@@ -999,9 +999,9 @@ def fss_tables(d, d_online=None):
         "wave_det": "`wave`",
         "wave_sigma_tr": '`wave`, `lut_indexing="sigma"`',
         "wave_prob": '`wave`, `lut_indexing="wave_prob"`',
-        "sigma": "`sigma_ext`",
-        "sigma_ext": "`sigma_ext` + wide `inv_sqrt`",
-        "curl": "`curl_ext`",
+        "sigma": "`sigma`",
+        "sigma_ext": "`sigma` + wide `inv_sqrt`",
+        "curl": "`curl`",
         "shaft": "`shaft`",
     }
     P = {k: d[k]["models"].get("bert_base") for k in keys}

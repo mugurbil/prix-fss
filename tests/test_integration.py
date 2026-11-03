@@ -128,7 +128,7 @@ class TestWeightOwner(unittest.TestCase):
             )
 
     def test_simulated_dealer(self):
-        for mode in ("default", "sigma_ext", "crypten"):
+        for mode in ("default", "sigma", "crypten"):
             self._check_online(mode, SIM, f"{mode}/TFP")
 
     def test_ttp(self):
@@ -138,7 +138,7 @@ class TestWeightOwner(unittest.TestCase):
     def test_offline_dealer(self):
         import prix.dealer as dealer
 
-        for mode in ("default", "sigma_ext"):
+        for mode in ("default", "sigma"):
             for src in (0, 1):
                 with prix.cfg.temp_override({}):
                     prix.cfg.load_config(mode)
@@ -294,6 +294,8 @@ def _int_div_party(int_div):
 
     if int_div is not None:
         prix.cfg.encoder.int_div = int_div
+        if int_div == "local":
+            prix.cfg.mpc.allow_insecure_truncation = True
     calls = []
     orig = pa._egk_trunc_pr_impl
 
@@ -324,6 +326,7 @@ def _int_div_party(int_div):
     ringprobe.enable(True)
     ringprobe.reset()
     prix.cfg.encoder.int_div = "local"
+    prix.cfg.mpc.allow_insecure_truncation = True
     x.div(16)
     x.egk_trunc_pr(62, 4)
     ringprobe.enable(False)
@@ -346,12 +349,16 @@ class TestIntDiv(unittest.TestCase):
     def test_modes(self):
         for mode, knob, expect, secure in (
             ("default", None, "secure", True),
-            ("sigma_ext", None, "secure", True),
-            ("crypten", None, "local", False),
+            ("sigma", None, "secure", True),
+            ("crypten", None, "secure", True),
+            ("crypten_paper", None, "local", False),
             ("default", "local", "local", False),
-            ("crypten", "secure", "secure", True),
+            ("crypten_paper", "secure", "secure", True),
         ):
-            r = _run(_int_div_party, knob, mode=mode, overrides=SIM)
+            ov = dict(SIM)
+            if mode == "crypten_paper" or knob == "local":
+                ov["mpc.allow_insecure_truncation"] = True
+            r = _run(_int_div_party, knob, mode=mode, overrides=ov)
             tag = f"{mode}/{knob}"
             self.assertEqual(r["mode"], expect, tag)
             self._check(r, tag)

@@ -1,9 +1,10 @@
-# Preset crypten_ext: CrypTen's approximations with PriX's softmax. Preset crypten has CrypTen's defaults.
+# Preset crypten: CrypTen's approximations with EGK truncation and PriX's softmax.
+# Preset crypten_paper has CrypTen's published defaults (local truncation and CrypTen's softmax).
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
-  truncation: "crypten"
-  lut_indexing: "crypten"
+  truncation: "egk"
+  lut_indexing: "egk"
   trunc_pr: "egk"
   int_div: "auto"
   wavelet_method: "minimax"

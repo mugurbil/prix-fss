@@ -66,7 +66,7 @@ def _run(mode, provider):
 
 class TestMaskedWeights(unittest.TestCase):
     def test_ttp_never_sees_weights(self):
-        for mode in ("default", "sigma_ext"):
+        for mode in ("default", "sigma"):
             r = _run(mode, "TTP")
             ref = _plain(r["xa"], r["ws"])
             for out in r["outs"]:
@@ -143,7 +143,7 @@ def _refs(xa, ws):
 # (curl: GELU LUT 0.12-0.18 max abs, two-layer model 0.09, LUT exp up to ~0.05).
 # A broken dealer gives garbage.
 _MODE_TOL = {
-    "curl_ext": {
+    "curl": {
         k: 0.2 for k in ("model", "mul", "relu", "gelu", "softmax", "exp")
     },
     "shaft": {"model": 0.1},
@@ -344,7 +344,7 @@ class TestOfflineDealer(unittest.TestCase):
         return r
 
     def test_network_modes(self):
-        for mode in ("default", "sigma_ext", "crypten", "curl_ext", "shaft"):
+        for mode in ("default", "sigma", "crypten", "curl", "shaft"):
             self._network(mode)
 
     def test_fission(self):

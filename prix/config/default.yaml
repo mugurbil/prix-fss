@@ -118,6 +118,7 @@ mpc:
   fss_prg: "auto"          # PRG for DPF/DCF trees (128-bit seeds): auto (aes128-ni on CPU with AES-NI, else chacha<fss_prg_rounds>) | aes128-ni (fixed-key AES MMO) | chacha | chacha8 | chacha12 | chacha20 | splitmix64 (NOT a PRG; needs allow_insecure_prng)
   fss_prg_rounds: 12       # ChaCha rounds when fss_prg resolves to chacha (8 | 12 | 20)
   allow_insecure_prng: False  # True permits splitmix64 for prng / fss_prg (debugging only; prix.init, the TTP and the dealer refuse it otherwise)
+  allow_insecure_truncation: False  # True permits CrypTen's insecure local-division truncation ("crypten" / int_div="local")
   protocol: "fss"
   fss_bits: 48   # effective bit-width for FSS comparisons (SIGMA Sec. 5.4.1): exact for |x| < 2^(fss_bits-2), i.e. |x| < 2^30 at f=16; -24% PRG calls vs. 64
 nn:

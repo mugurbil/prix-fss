@@ -17,12 +17,12 @@ Runs with 2 parties and a simulated TFP dealer, comparing on identical inputs:
                 3-rd bior2.2 (pywt) LUT, SIGMA 1-rd TR + J-level DPF
   wave_prob     mode="wave"  lut_indexing="wave_prob"
                 2-rd bior2.2 (pywt) LUT, local prob. split + J-level DPF
-  sigma         mode="sigma_ext"
+  sigma         mode="sigma"
                 SIGMA (PoPETs'24) 0th-order Haar LUT protocols
-  sigma_ext     mode="sigma_ext" + range-extended inv_sqrt
+  sigma_ext     mode="sigma" + range-extended inv_sqrt
                 Same, with the default preset's LayerNorm domain (range vs.
                 protocol)
-  curl          mode="curl_ext"
+  curl          mode="curl"
                 Curl 4-rd bior2.2 (pywt) LUTs (pre-expanded one-hot + EGK trunc)
   shaft         mode="shaft"
                 SHAFT Fourier activations + ODE softmax
@@ -143,18 +143,17 @@ VARIANTS = {
         "egk",
         'Wave-Prob (2-rd, lut_indexing="wave_prob")',
     ),
-    "sigma": ("sigma_ext", "sigma", "egk", 'SIGMA (mode="sigma_ext")'),
-    "curl": ("curl_ext", None, None, 'Curl (mode="curl_ext")'),
+    "sigma": ("sigma", "sigma", "egk", 'SIGMA (mode="sigma")'),
+    "curl": ("curl", None, None, 'Curl (mode="curl")'),
     "shaft": ("shaft", None, None, 'SHAFT (mode="shaft")'),
     # Range-extended LayerNorm variant of SIGMA (same 0th-order Haar protocols,
     # only the 1/sqrt(x) domain differs), so the block-MAE gap between `sigma`
     # and `default` can be attributed to range vs. protocol.
     "sigma_ext": (
-        "sigma_ext",
+        "sigma",
         None,
         None,
-        'SIGMA + range-extended inv_sqrt (mode="sigma_ext", '
-        "haar_scaled LayerNorm)",
+        'SIGMA + range-extended inv_sqrt (mode="sigma", haar_scaled LayerNorm)',
     ),
     # Ablation: the pre-0.3 default with LUT-only GeLU/SiLU (one table over
     # [-2^m, 2^m), no tail handling). One round cheaper per activation but
@@ -228,19 +227,23 @@ for _k, _v in NUMERICS_ABLATION.items():
             _v.get("truncation"),
             _v.get("title", _k),
         )
+    elif len(_v) == 3 and isinstance(_v[1], dict):
+        _NUMERICS_OVERRIDES.setdefault(_k, dict(_v[1]))
+        _v = (_v[0], None, None, _v[2])
     if _k not in VARIANTS:
         VARIANTS[_k] = tuple(_v) if len(_v) == 4 else (*_v[:3], _k)
 for _k, _v in _NUMERICS_OVERRIDES.items():
-    EXTRA_OVERRIDES.setdefault(_k, {}).update(_v)
+    if _k not in EXTRA_OVERRIDES:
+        EXTRA_OVERRIDES[_k] = dict(_v)
 
 # Variants that are presets without extra knobs (GLUE / real-weight drivers).
 PRESET_VARIANTS = {
     "poly": ("poly", None, None, 'Piecewise polynomials (mode="poly")'),
     "crypten": (
-        "crypten_ext",
+        "crypten",
         None,
         None,
-        'CrypTen approximations (mode="crypten_ext")',
+        'CrypTen approximations (mode="crypten")',
     ),
 }
 
@@ -265,13 +268,23 @@ def apply_variant(
     `cfg.mpc.prng`. Returns the variant title.
     """
     mode, lut_trunc, prod_trunc, title = variant_spec(key)
-    prix.set_mode(mode)
+    extra_ov = dict(EXTRA_OVERRIDES.get(key, {}))
+    if extra:
+        extra_ov.update(extra)
+    if (
+        prod_trunc == "crypten"
+        or lut_trunc == "crypten"
+        or extra_ov.get("encoder.truncation") == "crypten"
+        or extra_ov.get("encoder.lut_indexing") == "crypten"
+        or extra_ov.get("encoder.int_div") == "local"
+        or mode.endswith("_paper")
+    ):
+        extra_ov.setdefault("mpc.allow_insecure_truncation", True)
+    prix.set_mode(mode, overrides=extra_ov or None)
     if lut_trunc is not None:
         cfg.encoder.lut_indexing = lut_trunc
     if prod_trunc is not None:
         cfg.encoder.truncation = prod_trunc
-    for k, v in {**EXTRA_OVERRIDES.get(key, {}), **(extra or {})}.items():
-        setattr(cfg, k, v)
     if prng is not None:
         cfg.mpc.prng = prng
     if fss_prg is not None:

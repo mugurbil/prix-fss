@@ -160,7 +160,7 @@ class TestWire(unittest.TestCase):
 
 class TestTCPTransport(unittest.TestCase):
     def test_modes_over_tcp(self):
-        for mode in ("crypten", "curl_ext", "fission"):
+        for mode in ("crypten", "curl", "fission"):
             _check(
                 self,
                 prix.run(

@@ -259,57 +259,68 @@ class TestPresetConfigs(unittest.TestCase):
         from prix.config.config import PrixConfig
 
         for old, new in (
-            ("sigma_paper", "sigma"),
-            ("crypten_paper", "crypten"),
-            ("approximations", "crypten_ext"),
+            ("sigma_ext", "sigma"),
+            ("curl_ext", "curl"),
+            ("wave_ext", "wave"),
+            ("crypten_ext", "crypten"),
+            ("approximations", "crypten"),
         ):
             self.assertIn(new, PrixConfig._PRESET_FILES)
             with self.assertRaisesRegex(ValueError, repr(new)):
                 PrixConfig.resolve_config_path(old)
 
     def test_faithful_preset_values(self):
-        _, cfg = _load("curl_ext")
-        self.assertEqual(cfg.encoder.wavelet_method, "pywt")  # #3
-        _, cfg = _load("sigma_ext")
-        self.assertEqual(cfg.encoder.haar_sampling, "left")  # #4
-        self.assertEqual(
-            cfg.functions.inv_sqrt.method, "float_lut"
-        )  # SIGMA's 13-bit float rsqrt
-        _, cfg = _load("wave")
-        self.assertNotIn(
-            cfg.functions.inv_sqrt.method, ("bior_scaled", "haar_scaled")
-        )  # #13
-        self.assertEqual(cfg.encoder.lut_shift, "local")
-        _, cfg = _load("wave_ext")
-        self.assertEqual(
-            list(cfg.functions.inv_sqrt.range_scales), [20, 12, 6, 0]
-        )
-        _, cfg = _load("poly")
-        self.assertEqual(cfg.encoder.truncation, "egk")  # #7
-        _, cfg = _load("crypten")
-        self.assertFalse(cfg.functions.reciprocal.all_pos)  # #18
-        _, cfg = _load("crypten")
-        self.assertEqual(cfg.functions.softmax.method, "crypten")
-        _, cfg = _load("sigma")
-        self.assertEqual(
-            (cfg.encoder.precision_bits, cfg.mpc.fss_bits), (12, 50)
-        )
-        _, cfg = _load("sigma_ext")
-        self.assertEqual(
-            (cfg.encoder.precision_bits, cfg.mpc.fss_bits), (16, 64)
-        )
         _, cfg = _load("curl")
-        self.assertEqual(
-            (cfg.functions.inv_sqrt.lut_max_bits, cfg.functions.softmax.method),
-            (1, "crypten"),
-        )
-        _, cfg = _load("curl_ext")
+        self.assertEqual(cfg.encoder.wavelet_method, "pywt")  # #3
         self.assertEqual(
             (cfg.functions.inv_sqrt.lut_max_bits, cfg.functions.softmax.method),
             (4, "approximation"),
         )
-        _, cfg = _load("crypten_ext")
+        _, cfg = _load("curl_paper")
+        self.assertEqual(
+            (cfg.functions.inv_sqrt.lut_max_bits, cfg.functions.softmax.method),
+            (1, "crypten"),
+        )
+        _, cfg = _load("sigma")
+        self.assertEqual(cfg.encoder.haar_sampling, "left")  # #4
+        self.assertEqual(
+            cfg.functions.inv_sqrt.method, "float_lut"
+        )  # SIGMA's 13-bit float rsqrt
+        self.assertEqual(
+            (cfg.encoder.precision_bits, cfg.mpc.fss_bits), (16, 64)
+        )
+        _, cfg = _load("sigma_paper")
+        self.assertEqual(
+            (cfg.encoder.precision_bits, cfg.mpc.fss_bits), (12, 50)
+        )
+        _, cfg = _load("wave")
+        self.assertEqual(cfg.encoder.lut_shift, "local")
+        self.assertEqual(
+            list(cfg.functions.inv_sqrt.range_scales), [20, 12, 6, 0]
+        )
+        _, cfg = _load("wave_paper")
+        self.assertNotIn(
+            cfg.functions.inv_sqrt.method, ("bior_scaled", "haar_scaled")
+        )  # #13
+        self.assertEqual(cfg.encoder.lut_shift, "local")
+        _, cfg = _load("poly")
+        self.assertEqual(cfg.encoder.truncation, "egk")  # #7
+        self.assertEqual(cfg.encoder.lut_indexing, "egk")
+        _, cfg = _load("crypten")
+        self.assertFalse(cfg.functions.reciprocal.all_pos)  # #18
         self.assertEqual(cfg.functions.softmax.method, "approximation")
+        self.assertEqual(cfg.encoder.truncation, "egk")
+        self.assertEqual(cfg.encoder.lut_indexing, "egk")
+        _, cfg = _load("crypten_paper")
+        self.assertEqual(cfg.functions.softmax.method, "crypten")
+        self.assertEqual(cfg.encoder.truncation, "crypten")
+        self.assertEqual(cfg.encoder.lut_indexing, "crypten")
+        _, cfg = _load("shaft")
+        self.assertEqual(cfg.encoder.truncation, "egk")
+        self.assertEqual(cfg.encoder.lut_indexing, "egk")
+        _, cfg = _load("shaft_paper")
+        self.assertEqual(cfg.encoder.truncation, "crypten")
+        self.assertEqual(cfg.encoder.lut_indexing, "crypten")
         _, cfg = _load("puma")
         self.assertEqual(
             (
@@ -319,6 +330,8 @@ class TestPresetConfigs(unittest.TestCase):
             ),
             ("puma", "puma", "spu"),
         )
+        self.assertEqual(cfg.encoder.truncation, "egk")
+        self.assertEqual(cfg.encoder.lut_indexing, "egk")
         _, cfg = _load("default")
         self.assertEqual(cfg.encoder.lut_shift, "exact")
 
@@ -337,10 +350,12 @@ class TestPresetConfigs(unittest.TestCase):
             "sigma_ext",
             "sigma_ext_bior",
             "sigma_ext_fss48",
-            "wave_ext",
-            "sigma_published",
+            "wave_paper",
+            "sigma_paper",
             "puma",
-            "crypten_published",
+            "crypten_paper",
+            "curl_paper",
+            "shaft_paper",
         }
         self.assertTrue(required <= set(ABLATION_VARIANTS))
         for name, (mode, ov, desc) in ABLATION_VARIANTS.items():
@@ -437,6 +452,9 @@ class TestTables(unittest.TestCase):
 def _run(fn, mode, timeout=900, **kw):
     import prix
 
+    if mode in ("crypten_paper", "shaft_paper"):
+        with prix.cfg.temp_override({"mpc.allow_insecure_truncation": True}):
+            return prix.run(fn, world_size=2, mode=mode, timeout=timeout, **kw)
     return prix.run(fn, world_size=2, mode=mode, timeout=timeout, **kw)
 
 
@@ -583,7 +601,7 @@ def _party_curl_scaled():
     import prix
 
     prix.set_mode(
-        "curl_ext",
+        "curl",
         overrides={
             "functions.inv_sqrt.method": "bior_scaled",
             "functions.inv_sqrt.lut_max_bits": 16,
@@ -716,7 +734,7 @@ class TestMPCNumerics(unittest.TestCase):
         self.assertTrue(r["perm_ok"] and r["perm_distinct"])  # #2
 
     def test_sigma_preset_fixes(self):
-        r = _run(_party_sigma, "sigma_ext")
+        r = _run(_party_sigma, "sigma")
         v = np.asarray(
             [2.0**-12, 0.01, 0.37, 1.0, 5.5, 17.0, 300.0, 7e4, 2.0**30]
         )
@@ -739,7 +757,7 @@ class TestMPCNumerics(unittest.TestCase):
 
     def test_one_hot_bior_scaled_no_overflow(self):
         """#17 (one-hot): range-extended first-order windows under Curl LUTs."""
-        got = _run(_party_curl_scaled, "curl_ext")
+        got = _run(_party_curl_scaled, "curl")
         v = np.asarray([2.0**-14, 2.0**-9, 0.3, 7.0, 900.0, 3e4])
         rel = got / v**-0.5 - 1
         self.assertLess(np.abs(rel).max(), 0.02, rel)
@@ -784,8 +802,8 @@ class TestMPCNumerics(unittest.TestCase):
         # Taylor erf diverges beyond |x| ~ 2.5 (checked on |x| <= 2), and
         # Curl's own 32-entry exp table on [-64, 64) is coarse.
         known = {
-            "crypten_published.gelu": (0.06, np.abs(_X_ACT) <= 2.0),
-            "curl_published.softmax": (0.15, None),
+            "crypten_paper.gelu": (0.06, np.abs(_X_ACT) <= 2.0),
+            "curl_paper.softmax": (0.15, None),
         }
         bad = []
         for mode, names in groups.items():

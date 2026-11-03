@@ -130,6 +130,14 @@ class PipelinedLinearExecutor:
                 and comm.get().get_world_size() <= 2
                 and not ringprobe.ENABLED
             )
+            if (
+                do_local_trunc
+                and comm.is_initialized()
+                and comm.get().get_world_size() >= 2
+            ):
+                import prix
+
+                prix.check_truncation_security(comm.get().get_world_size())
             trunc_div = (1 << w_t.precision) if do_local_trunc else 1
 
             # Check for masked weights linear triple optimization

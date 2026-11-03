@@ -29,14 +29,16 @@ slow = unittest.skipIf(
 MODES = (
     "default",
     "wave",
+    "wave_paper",
     "sigma",
-    "sigma_ext",
+    "sigma_paper",
     "curl",
-    "curl_ext",
+    "curl_paper",
     "poly",
     "shaft",
+    "shaft_paper",
     "crypten",
-    "crypten_ext",
+    "crypten_paper",
     "fission",
 )
 
@@ -68,31 +70,37 @@ FUNCS = {
 
 # Documented range restrictions ("Known limits" in the docs): mode -> {fn: grid}
 RANGES = {
-    "sigma": {},  # f = 12, 50-bit comparisons; same float rsqrt
-    "sigma_ext": {},  # SIGMA's 13-bit float rsqrt covers every positive input
-    "wave": {
+    "sigma": {},  # SIGMA's 13-bit float rsqrt covers every positive input
+    "sigma_paper": {},  # f = 12, 50-bit comparisons; same float rsqrt
+    "wave": {},  # range-extended inv_sqrt
+    "wave_paper": {
         "inv_sqrt": (0.05, 15.9)
     },  # Wave has no range extension: Curl's [0, 16) table
     "curl": {
-        "inv_sqrt": (0.05, 1.9),
-        "gelu": (-3.5, 3.5),
-    },  # Curl's published tables: [0, 2) and |x| < 4
-    "curl_ext": {
         "inv_sqrt": (0.05, 15.9),
         "gelu": (-7.5, 7.5),
     },  # PriX's Curl tables: [0, 16) and [-8, 8) (top bin wraps)
+    "curl_paper": {
+        "inv_sqrt": (0.05, 1.9),
+        "gelu": (-3.5, 3.5),
+    },  # Curl's published tables: [0, 2) and |x| < 4
     "crypten": {
         "erf": (-1.6, 1.6),
         "gelu": (-2.5, 2.5),
         "inv_sqrt": (0.15, 50.0),
     },  # Taylor erf; NR inv_sqrt
-    "crypten_ext": {
+    "crypten_paper": {
         "erf": (-1.6, 1.6),
         "gelu": (-2.5, 2.5),
         "inv_sqrt": (0.15, 50.0),
     },
     "poly": {"inv_sqrt": (0.15, 50.0)},
     "shaft": {
+        "sigmoid": (-6.0, 6.0),
+        "tanh": (-4.0, 4.0),
+        "inv_sqrt": (0.15, 50.0),
+    },
+    "shaft_paper": {
         "sigmoid": (-6.0, 6.0),
         "tanh": (-4.0, 4.0),
         "inv_sqrt": (0.15, 50.0),
@@ -115,7 +123,7 @@ TOL = {
     "relu": 1e-3,
 }
 MODE_TOL = {
-    "curl": {
+    "curl_paper": {
         "exp": 0.7,
         "gelu": 0.2,
         "silu": 0.5,
@@ -123,7 +131,7 @@ MODE_TOL = {
         "inv_sqrt": 0.2,
         "reciprocal": 0.06,
     },  # 2^7-entry reciprocal
-    "curl_ext": {
+    "curl": {
         "exp": 0.7,
         "gelu": 0.2,
         "silu": 0.5,
@@ -132,6 +140,7 @@ MODE_TOL = {
     },
     "poly": {"log": 0.05, "tanh": 0.03},
     "shaft": {"sigmoid": 0.1, "tanh": 0.15, "erf": 0.1, "log": 0.05},
+    "shaft_paper": {"sigmoid": 0.1, "tanh": 0.15, "erf": 0.1, "log": 0.05},
     "sigma": {
         "sigmoid": 0.05,
         "tanh": 0.1,
@@ -140,24 +149,25 @@ MODE_TOL = {
         "log": 0.15,
         "reciprocal": 0.04,
     },
-    "sigma_ext": {
+    "sigma_paper": {
         "sigmoid": 0.05,
-        "tanh": 0.1,  # left-edge point-sampled tables (SIGMA-faithful)
+        "tanh": 0.1,
         "erf": 0.08,
         "inv_sqrt": 0.05,
         "log": 0.15,
         "reciprocal": 0.04,
     },
     "wave": {"silu": 0.05},
+    "wave_paper": {"silu": 0.05},
     "crypten": {"erf": 0.05, "gelu": 0.05, "log": 0.05},
-    "crypten_ext": {"erf": 0.05, "gelu": 0.05, "log": 0.05},
+    "crypten_paper": {"erf": 0.05, "gelu": 0.05, "log": 0.05},
 }
 
 # Input std of the LayerNorm check. Curl's published inv_sqrt table stops at 2,
 # so row variances must stay below it.
-LN_STD = {"curl": 0.5}
+LN_STD = {"curl_paper": 0.5}
 SOFTMAX_TOL = {
-    "curl": 0.15
+    "curl_paper": 0.15
 }  # Curl's 32-entry exp table on [-64, 64), as in test_numerics
 
 
@@ -193,12 +203,17 @@ class TestModeRanges(unittest.TestCase):
     def _mode(self, mode):
         import prix
 
-        res = prix.run(
-            functools.partial(_party, mode),
-            world_size=2,
-            mode=mode,
-            timeout=900,
-        )
+        with prix.cfg.temp_override(
+            {"mpc.allow_insecure_truncation": True}
+            if mode in ("crypten_paper", "shaft_paper")
+            else {}
+        ):
+            res = prix.run(
+                functools.partial(_party, mode),
+                world_size=2,
+                mode=mode,
+                timeout=900,
+            )
         bad = []
         for name, (_, ref, _) in FUNCS.items():
             x = _grid(mode, name).astype(np.float64)
