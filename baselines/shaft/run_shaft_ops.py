@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Official SHAFT (andeskyl/SHAFT) on the shared op workload, with its shipped configs/default.yaml.
+"""Official SHAFT (andeskyl/SHAFT) on the shared op workload.
 
-Installed from the pinned clone by setup.sh, so `import crypten` here is SHAFT's fork.  Only ``mpc.provider`` is chosen
-here.  Model-level SHAFT numbers come from run_shaft_glue.py, which runs SHAFT's own from_pytorch path.
+Uses SHAFT's shipped configs/default.yaml. Installed from the pinned clone by
+setup.sh, so `import crypten` here is SHAFT's fork.  Only ``mpc.provider`` is
+chosen here.  Model-level SHAFT numbers come from run_shaft_glue.py, which runs
+SHAFT's own from_pytorch path.
 
-    baselines/third_party/venvs/shaft/bin/python baselines/shaft/run_shaft_ops.py --provider TFP
+    baselines/third_party/venvs/shaft/bin/python \
+        baselines/shaft/run_shaft_ops.py --provider TFP
 """
 
 import argparse
@@ -23,16 +26,20 @@ import ops_task  # noqa: E402
 
 SHAFT_DIR = os.path.join(BASELINES, "third_party", "shaft")
 THREAT = {
-    "TFP": "2PC, rank 0 generates correlated randomness (TFP): cost model, not secure against rank 0",
+    "TFP": (
+        "2PC, rank 0 generates correlated randomness (TFP): cost model, not "
+        "secure against rank 0"
+    ),
     "TTP": "2PC semi-honest + trusted third-party dealer (TTP)",
 }
 LEAK = (
-    "SHAFT's Fourier evaluation opens x - t with t in [0, period), which reveals x to within one period "
-    "(baselines/README.md)"
+    "SHAFT's Fourier evaluation opens x - t with t in [0, period), which "
+    "reveals x to within one period (baselines/README.md)"
 )
 
 
 def party(a):
+    """Run the op workload in one SHAFT party and write rank 0's results."""
     import crypten as ct
     import crypten.communicator as comm
     import torch
@@ -84,6 +91,7 @@ def party(a):
 
 
 def child(rank, env, args_json):
+    """Start one process: a SHAFT party or, under TTP, the dealer."""
     for k, v in env.items():
         os.environ[k] = v
     os.environ["RANK"] = str(rank)
@@ -103,6 +111,7 @@ def child(rank, env, args_json):
 
 
 def main(argv=None):
+    """Spawn the SHAFT parties (and dealer) and wait for them."""
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,

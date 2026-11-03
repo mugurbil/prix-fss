@@ -1,6 +1,9 @@
-"""The 2-round one-hot comparison (`mpc.cmp: onehot`, prix/onehot_cmp.py): exact sign and zero
-tests on its domain under the TTP and the simulated dealer, its online cost, uniform openings,
-and every Beaver preset with it switched on."""
+"""Tests the 2-round one-hot comparison (`mpc.cmp: onehot`).
+
+Covers prix/onehot_cmp.py: exact sign and zero tests on its domain under the
+TTP and the simulated dealer, its online cost, uniform openings, and every
+Beaver preset with it switched on.
+"""
 
 import unittest
 
@@ -13,7 +16,10 @@ SIM = {"mpc.provider": "TFP", "mpc.simulated_dealer": True}
 
 
 def _run(fn, *args, mode="beaver", overrides=None, timeout=900):
-    """prix.run with `mode` loaded and `overrides` applied in the parent (children get a snapshot)."""
+    """Run prix.run with `mode` and `overrides` applied in the parent.
+
+    The children get a snapshot of the parent's config.
+    """
     with prix.cfg.temp_override({}):
         prix.cfg.load_config(mode)
         for k, v in (overrides or {}).items():
@@ -34,7 +40,7 @@ def _edge_values(nbits):
 
 
 def _party_exact(nbits):
-    """Raw-ring ltz / eqz on edge values, and the online (rounds, bytes) of each."""
+    """Return raw-ring ltz / eqz on edge values and each one's online cost."""
     from prix.array import Array
 
     c = prix.comm.get()
@@ -60,7 +66,7 @@ def _party_exact(nbits):
 
 
 def _party_openings(n_runs):
-    """Everything opened by repeated ltz of one fixed input: x + r and the masked bits e."""
+    """Return what repeated ltz of one input opens: x + r and the bits e."""
     from prix import fss
     from prix.array import Array
 
@@ -111,8 +117,12 @@ def _party_activations():
 
 class TestOneHotComparison(unittest.TestCase):
     def test_exact_indexing_matches_default(self):
-        """`lut_indexing: exact` (TruncPr + one comparison) gives one-hot first-order lookups the
-        accuracy of SIGMA's truncate-reduce indexing; plain TruncPr ("egk") does not."""
+        """Exact indexing gives one-hot lookups SIGMA's accuracy.
+
+        `lut_indexing: exact` (TruncPr + one comparison) gives one-hot
+        first-order lookups the accuracy of SIGMA's truncate-reduce indexing;
+        plain TruncPr ("egk") does not.
+        """
         got = {
             name: _run(_party_activations, mode=mode, overrides=ov)
             for name, (mode, ov) in {
@@ -162,7 +172,7 @@ class TestOneHotComparison(unittest.TestCase):
             )
 
     def test_openings_are_uniform(self):
-        """For a fixed input, x + r is uniform over the ring and the masked bits are fair coins."""
+        """For a fixed input, x + r is uniform and the masked bits are fair."""
         cs, es = _run(_party_openings, 40)
         bits = cs.view(np.uint64)
         for b in (0, 17, 31, 47, 63):

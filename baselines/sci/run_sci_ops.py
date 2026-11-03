@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""EzPC SCI (CrypTFlow2/SIRNN) operations, using upstream's own test programs unmodified.
+"""EzPC SCI (CrypTFlow2/SIRNN) operations, from upstream's own test programs.
 
-SCI is dealerless OT-based 2PC and has no Transformer front end, so this is op-level only: its programs use their own
-fixed sizes, bit widths and scales (recorded per op), which are not the shared op workload.  Compare ops per second and
-bytes per op, not whole-op times.
+The programs run unmodified. SCI is dealerless OT-based 2PC and has no
+Transformer front end, so this is op-level only: its programs use their own
+fixed sizes, bit widths and scales (recorded per op), which are not the shared
+op workload.  Compare ops per second and bytes per op, not whole-op times.
 
     python baselines/sci/run_sci_ops.py --threads 4
 """
@@ -39,7 +40,10 @@ _NUM = r"([0-9][0-9.e+-]*)"
 
 
 def parse_output(text):
-    """Time (ms), bytes sent and ULP errors from a program's output; whatever it does not print stays None."""
+    """Return time (ms), bytes sent and ULP errors from a program's output.
+
+    Whatever the program does not print stays None.
+    """
 
     def find(pattern):
         m = re.search(pattern, text)
@@ -55,7 +59,10 @@ def parse_output(text):
 
 
 def source_params(source):
-    """The constants a test program runs with, read from its source: they are not command-line settings."""
+    """Return the constants a test program runs with, read from its source.
+
+    They are not command-line settings.
+    """
     with open(os.path.join(EZPC, "SCI", "tests", source)) as f:
         text = f.read()
     return {
@@ -67,6 +74,7 @@ def source_params(source):
 
 
 def run_program(binary, threads, port, timeout):
+    """Run one program's server and client over loopback and parse them."""
     env = dict(os.environ, LD_LIBRARY_PATH=LIBS)
     cmd = [os.path.join(BIN, binary), f"p={port}"] + (
         [] if binary in NO_THREADS_FLAG else [f"nt={threads}"]
@@ -96,7 +104,8 @@ def run_program(binary, threads, port, timeout):
     if server.returncode or client.returncode:
         return {
             "ok": False,
-            "error": f"exit {server.returncode}/{client.returncode}: {(out_s + out_c)[-200:]}",
+            "error": f"exit {server.returncode}/{client.returncode}: "
+            f"{(out_s + out_c)[-200:]}",
         }
     # only one party checks and prints the ULP error
     parsed = parse_output(out_s + "\n" + out_c)
@@ -108,6 +117,7 @@ def run_program(binary, threads, port, timeout):
 
 
 def main(argv=None):
+    """Run every SCI program and write the results."""
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -148,7 +158,8 @@ def main(argv=None):
         frac_bits="per program (see params)",
         provider="none (no dealer)",
         clean_paths=("SCI/src", "SCI/tests"),
-        notes="upstream's test programs; loopback; dimensions and bit widths are the programs' own",
+        notes="upstream's test programs; loopback; dimensions and bit widths "
+        "are the programs' own",
     )
     meta.update(threads=args.threads, incomplete=False)
     artifact.write_variant(args.out, "sci_ot", meta, ops)

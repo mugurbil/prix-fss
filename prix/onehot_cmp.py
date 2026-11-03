@@ -1,34 +1,41 @@
-"""Dealer-assisted 2-round comparison and equality without FSS (`mpc.cmp: onehot`).
+"""Dealer-assisted 2-round comparison and equality without FSS.
 
-The sign (`ltz`) or zero test (`eqz`) of an arithmetic share x with |x| < 2^(n-1), n =
-`mpc.cmp_bits`, in two rounds, with the output in arithmetic shares (no B2A).
+Selected with `mpc.cmp: onehot`. Computes the sign (`ltz`) or zero test
+(`eqz`) of an arithmetic share x with |x| < 2^(n-1), n = `mpc.cmp_bits`, in two
+rounds, with the output in arithmetic shares (no B2A).
 
 Dealer material (input-independent, single use), per element:
   r       arithmetic shares of a uniform r in Z_2^64 (only r mod 2^n matters)
-  oh      XOR shares of onehot(r_i) for every `chunk_bits`-bit chunk r_i of r, bit-packed
+  oh      XOR shares of onehot(r_i) for every `chunk_bits`-bit chunk r_i of r,
+          bit-packed
   m       XOR shares of fresh uniform mask bits m_k, one per variable y_k below
-  G       arithmetic shares of the monomials M_T = prod_{k in T} m_k the output needs
-          (and, for ltz, of q * M_T with q = MSB_n(r))
+  G       arithmetic shares of the monomials M_T = prod_{k in T} m_k the
+          output needs (and, for ltz, of q * M_T with q = MSB_n(r))
 
-Round 1 opens x + r (uniform). With c = (x + r) mod 2^n, c_i its chunks, the parties get
-locally XOR shares of eq_i = [c_i = r_i] = onehot(r_i)[c_i] and lt_i = [c_i < r_i] =
-XOR_{v > c_i} onehot(r_i)[v].
-Round 2 opens e_k = y_k XOR m_k (uniform, bit-packed). Since y_k = e_k + (1 - 2 e_k) m_k is
-affine in m_k with public coefficients, every multilinear polynomial in the y_k is a public
-linear combination of the monomials M_T, so its arithmetic shares are local:
-  ltz: x < 0  <=>  MSB_n(x) = MSB_n(c) XOR q XOR B,  B = [c mod 2^(n-1) < r mod 2^(n-1)]
-       B = sum_i lt_i prod_{j > i} eq_j   (chunks of the low n-1 bits; the terms are mutually
-       exclusive, so the sum is exact), and with p = MSB_n(c):
+Round 1 opens x + r (uniform). With c = (x + r) mod 2^n, c_i its chunks, the
+parties get locally XOR shares of eq_i = [c_i = r_i] = onehot(r_i)[c_i] and
+lt_i = [c_i < r_i] = XOR_{v > c_i} onehot(r_i)[v].
+Round 2 opens e_k = y_k XOR m_k (uniform, bit-packed). Since
+y_k = e_k + (1 - 2 e_k) m_k is affine in m_k with public coefficients, every
+multilinear polynomial in the y_k is a public linear combination of the
+monomials M_T, so its arithmetic shares are local:
+  ltz: x < 0  <=>  MSB_n(x) = MSB_n(c) XOR q XOR B,
+       B = [c mod 2^(n-1) < r mod 2^(n-1)]
+       B = sum_i lt_i prod_{j > i} eq_j   (chunks of the low n-1 bits; the
+       terms are mutually exclusive, so the sum is exact), and with
+       p = MSB_n(c):
        z = p + (1 - 2p) (q + B - 2 q B).
   eqz: x == 0 <=> c = r mod 2^n <=> prod_i eq_i  (chunks of all n bits).
 
-Security (semi-honest, non-colluding dealer): x + r and every e_k are uniform and independent
-of x, and the dealer receives nothing, so a simulator samples every opening uniformly.
-Correctness: exact for |x| < 2^(n-1) (ltz) or for x != 0 mod 2^n unless x == 0 (eqz); outside
-that range the result is wrong but nothing leaks.
+Security (semi-honest, non-colluding dealer): x + r and every e_k are uniform
+and independent of x, and the dealer receives nothing, so a simulator samples
+every opening uniformly.
+Correctness: exact for |x| < 2^(n-1) (ltz) or for x != 0 mod 2^n unless x == 0
+(eqz); outside that range the result is wrong but nothing leaks.
 
-Costs per element: 2 rounds, 8 B + V/8 B online (V = 2C - 1 bits for ltz, C for eqz, C =
-number of chunks); dealer material 8 (1 + |G|) + C 2^chunk_bits / 8 + 8 B.
+Costs per element: 2 rounds, 8 B + V/8 B online (V = 2C - 1 bits for ltz, C
+for eqz, C = number of chunks); dealer material
+8 (1 + |G|) + C 2^chunk_bits / 8 + 8 B.
 """
 
 import functools
@@ -79,7 +86,8 @@ def layout(kind, nbits, chunk_bits):
         lt_var = tuple(range(n_c))
         eq_var = (-1,) + tuple(n_c + i - 1 for i in range(1, n_c))
         nvars = 2 * n_c - 1
-        # B = lt_{C-1} + eq_{C-1} (lt_{C-2} + eq_{C-2} (... + eq_1 lt_0)), each y = a + b m.
+        # B = lt_{C-1} + eq_{C-1} (lt_{C-2} + eq_{C-2} (... + eq_1 lt_0)),
+        # each y = a + b m.
         sup = {0, 1 << lt_var[0]}
         for i in range(1, n_c):
             sup = sup | {t | (1 << eq_var[i]) for t in sup}
@@ -129,8 +137,10 @@ def _chunk_vals(v_u64, lay):
 
 @functools.partial(jax.jit, static_argnames=("lay",))
 def dealer_material(r, m, lay):
-    """Cleartext (oh, G) for masks r (int64, (N,)) and mask bits m (int64, (N,)), packed as one
-    (N, material_width) int64 block: oh words then G.
+    """Return the cleartext (oh, G) block for masks r and mask bits m.
+
+    r and m are int64 of shape (N,). The result is one (N, material_width)
+    int64 block: oh words then G.
     """
     r_u = jax.lax.bitcast_convert_type(r, jnp.uint64)
     rv = _chunk_vals(r_u, lay)  # (N, C)
@@ -155,11 +165,16 @@ def split_material(packed, lay):
     """(oh (N, C, W), G (N, |G|)) views of a packed share block."""
     n = packed.shape[0]
     cw = len(lay.chunks) * lay.words
-    return packed[:, :cw].reshape(n, len(lay.chunks), lay.words), packed[:, cw:]
+    oh = packed[:, :cw].reshape(n, len(lay.chunks), lay.words)
+    return oh, packed[:, cw:]
 
 
 def combine_shares(value, rand, lay, is_rank0):
-    """Share of the packed block for party 0 (`value` minus/xor party 1's `rand`)."""
+    """Return party 0's share of the packed block (`value` less `rand`).
+
+    oh words are XOR-shared and G words additively shared with party 1's
+    `rand`.
+    """
     cw = len(lay.chunks) * lay.words
     oh = value[:, :cw] ^ rand[:, :cw]
     g = value[:, cw:] - rand[:, cw:]
@@ -168,7 +183,10 @@ def combine_shares(value, rand, lay, is_rank0):
 
 @functools.partial(jax.jit, static_argnames=("lay",))
 def masked_bits(c, oh_share, m_share, lay):
-    """Local round-1 step: this party's XOR shares of e_k = y_k ^ m_k, as (N, V) {0,1} int64."""
+    """Local round-1 step: this party's XOR shares of e_k = y_k ^ m_k.
+
+    Returned as (N, V) int64 bits.
+    """
     c_u = jax.lax.bitcast_convert_type(c, jnp.uint64)
     cv = _chunk_vals(c_u, lay)  # (N, C) public
     oh_u = jax.lax.bitcast_convert_type(oh_share, jnp.uint64)  # (N, C, W)
@@ -182,7 +200,8 @@ def masked_bits(c, oh_share, m_share, lay):
         if v >= 0:
             cols[v] = eq[:, i]
     if lay.kind == "ltz":
-        # bits strictly above c_i: whole words above c_i's word, and in it bits > cb
+        # bits strictly above c_i: whole words above c_i's word, and in it
+        # bits > cb
         hi_in_word = jnp.where(
             cb == jnp.uint64(63),
             jnp.uint64(0),
@@ -204,7 +223,7 @@ def masked_bits(c, oh_share, m_share, lay):
 
 
 def _coeffs(e, lay):
-    """Public coefficients alpha_T (N, |monos|) of the output polynomial in the masks."""
+    """Return the output's public coefficients alpha_T, (N, |monos|)."""
     a = e  # y_k = a_k + b_k m_k
     b = 1 - 2 * e
     one = jnp.ones(e.shape[0], dtype=DATATYPE)
@@ -237,7 +256,7 @@ def _coeffs(e, lay):
 
 @functools.partial(jax.jit, static_argnames=("lay", "is_rank0"))
 def output_share(c, e, g_share, lay, is_rank0):
-    """Local round-2 step: arithmetic share of [x < 0] (ltz) or [x == 0] (eqz)."""
+    """Local round-2 step: arithmetic share of [x < 0] or [x == 0]."""
     alpha = _coeffs(e, lay)  # (N, M)
     n_m = len(lay.monos)
     if lay.kind == "eqz":

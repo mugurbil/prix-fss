@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
-"""Official Curl and Fission (jimouris/curl) on the shared op workload and on Curl's own model classes.
+"""Official Curl and Fission (jimouris/curl) on the shared op workload.
 
-One run is one config that Curl ships, unmodified, on the pinned clone:
+Also runs Curl's own model classes. One run is one config that Curl ships,
+unmodified, on the pinned clone:
 
     default.yaml         Curl's wavelet LUTs
-    approximations.yaml  the CrypTen-style approximations as this fork ships them (this is Curl's code, not
+    approximations.yaml  the CrypTen-style approximations as this fork ships
+                         them (this is Curl's code, not
                          facebookresearch/CrypTen, and is labelled so)
     fission.yaml         Fission, with Curl's own evaluator process
 
-The only setting we may change is ``mpc.provider``; it is written into a temporary copy of the YAML, never the clone.
-Whatever fails or returns wrong values is recorded as found.  With communication logging on, upstream's counter
-wrapper crashes under TTP (``'int' object has no attribute 'nelement'``) and the peer then hangs, so TTP runs record
-time only (rounds and bytes = null) and TFP runs supply the counts.  A run saves after every item, and a watchdog
-ends it if a party hangs, so the file then holds what finished with ``incomplete: true``.  Llama is left out because upstream hard-codes
-``self.embed_dim, self.head_dim = 2048, 32`` and so ignores the requested size.
+The only setting we may change is ``mpc.provider``; it is written into a
+temporary copy of the YAML, never the clone. Whatever fails or returns wrong
+values is recorded as found.  With communication logging on, upstream's
+counter wrapper crashes under TTP (``'int' object has no attribute
+'nelement'``) and the peer then hangs, so TTP runs record time only (rounds
+and bytes = null) and TFP runs supply the counts.  A run saves after every
+item, and a watchdog ends it if a party hangs, so the file then holds what
+finished with ``incomplete: true``.  Llama is left out because upstream
+hard-codes ``self.embed_dim, self.head_dim = 2048, 32`` and so ignores the
+requested size.
 
-    baselines/third_party/venvs/curl/bin/python baselines/curl/run_curl.py --config default.yaml --provider TTP
+    baselines/third_party/venvs/curl/bin/python baselines/curl/run_curl.py \
+        --config default.yaml --provider TTP
 """
 
 import argparse
@@ -49,6 +56,7 @@ MODELS = {
 
 
 def build_model(kind):
+    """Return one of Curl's model classes, sized for the workload."""
     from examples.llms.models.bert import BertModel
     from examples.llms.models.bert import BertTiny
     from examples.llms.models.gpt2 import GPT
@@ -86,6 +94,7 @@ def build_model(kind):
 
 
 def worker(a):
+    """Run the ops and models in one Curl party process."""
     import curl
     import curl.communicator as comm
     import numpy as np
@@ -129,8 +138,8 @@ def worker(a):
             frac_bits=int(curl.config.cfg.encoder.precision_bits),
             provider=a.provider,
             overrides=a.overrides,
-            notes=f"config {a.config} as shipped; rounds and bytes are rank 0's. Curl's own code, not "
-            "facebookresearch/CrypTen.",
+            notes=f"config {a.config} as shipped; rounds and bytes are rank "
+            "0's. Curl's own code, not facebookresearch/CrypTen.",
         )
         meta.update(
             threads=a.threads or torch.get_num_threads(),
@@ -194,8 +203,12 @@ def worker(a):
 
 
 def threat_model(config, provider):
+    """Return the threat-model label of a run."""
     if provider == "TFP":
-        return "2PC, rank 0 generates correlated randomness (TFP): cost model, not secure against rank 0"
+        return (
+            "2PC, rank 0 generates correlated randomness (TFP): cost model, "
+            "not secure against rank 0"
+        )
     base = "2PC semi-honest + trusted third-party dealer (TTP)"
     return (
         base + " + non-colluding plaintext evaluator"
@@ -205,6 +218,7 @@ def threat_model(config, provider):
 
 
 def main(argv=None):
+    """Run one Curl config and write its results."""
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,

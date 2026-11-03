@@ -1,8 +1,11 @@
-"""Provenance and result files for official third-party baselines.  Stdlib only: every baseline venv imports it.
+"""Provenance and result files for official third-party baselines.
 
-A number labelled with another system's name must come from that system's own code at a pinned commit,
-unmodified.  ``artifact_meta`` records what is needed to check that, and ``official_problems`` is the rule
-that ``benchmarks/tables_baselines.py`` applies before a result can reach a table.
+Stdlib only: every baseline venv imports it.
+
+A number labelled with another system's name must come from that system's own
+code at a pinned commit, unmodified.  ``artifact_meta`` records what is needed
+to check that, and ``official_problems`` is the rule that
+``benchmarks/tables_baselines.py`` applies before a result can reach a table.
 """
 
 import hashlib
@@ -34,8 +37,10 @@ def _git(path, *args):
 
 
 def tree_is_clean(path, paths=()):
-    """True when the tracked files of a clone are unmodified and it has no stray source files; ``paths`` limits the
-    check when an upstream build legitimately writes elsewhere in its own tree (SCI's CMake does).
+    """Return whether a clone is unmodified with no stray source files.
+
+    ``paths`` limits the check when an upstream build legitimately writes
+    elsewhere in its own tree (SCI's CMake does).
     """
     return (
         _git(path, "status", "--porcelain", *(["--", *paths] if paths else []))
@@ -53,6 +58,7 @@ def lock_sha256():
 
 
 def host_cpu():
+    """Return the host CPU model name."""
     try:
         with open("/proc/cpuinfo") as f:
             for line in f:
@@ -75,8 +81,11 @@ def artifact_meta(
     notes=None,
     commit=None,
 ):
-    """Metadata for one run.  ``clone`` is the upstream checkout; for a wheel pass ``clone=None`` and ``commit`` (the
-    wheel's version), since an installed wheel has no working tree to dirty.
+    """Return the metadata for one run.
+
+    ``clone`` is the upstream checkout; for a wheel pass ``clone=None`` and
+    ``commit`` (the wheel's version), since an installed wheel has no working
+    tree to dirty.
     """
     return {
         "system": system,
@@ -97,7 +106,10 @@ def artifact_meta(
 
 
 def official_problems(meta, allowed_overrides=("mpc.provider",)):
-    """Why a result may not be shown as ``meta['system']`` itself; an empty list means it may."""
+    """Return why a result may not be shown as ``meta['system']`` itself.
+
+    An empty list means it may.
+    """
     problems = [
         f"missing {k}" for k in REQUIRED_META if meta.get(k) in (None, "")
     ]
@@ -113,12 +125,16 @@ def check_load(max_load):
     """Timing runs abort on a loaded host, as the PriX drivers do."""
     if max_load and os.getloadavg()[0] > max_load:
         raise SystemExit(
-            f"load average {os.getloadavg()[0]:.1f} is above --max-load {max_load}"
+            f"load average {os.getloadavg()[0]:.1f} is above "
+            f"--max-load {max_load}"
         )
 
 
 def write_variant(path, variant, meta, ops=None, models=None):
-    """Merge one variant into a cost result file, ``{"variants": {variant: {"meta", "ops", "models"}}}``."""
+    """Merge one variant into a cost result file.
+
+    The file holds ``{"variants": {variant: {"meta", "ops", "models"}}}``.
+    """
     data = {"variants": {}}
     if os.path.exists(path):
         with open(path) as f:

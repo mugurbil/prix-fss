@@ -1,7 +1,9 @@
-"""The operation workload every system runs: same inputs, same reference values.  Needs numpy only.
+"""The operation workload every system runs: same inputs, same references.
 
-``run_ops`` takes a framework adapter, so PriX and each CrypTen-family library execute the same list, and a failing
-op is recorded with its error rather than stopping the run: an upstream defect is a result, not something to fix.
+Needs numpy only. ``run_ops`` takes a framework adapter, so PriX and each
+CrypTen-family library execute the same list, and a failing op is recorded with
+its error rather than stopping the run: an upstream defect is a result, not
+something to fix.
 """
 
 import math
@@ -14,6 +16,7 @@ _erf = np.vectorize(math.erf)
 
 
 def inputs():
+    """Return the fixed plaintext inputs of every op."""
     rng = np.random.RandomState(42)
     return {
         "a": rng.uniform(-2.0, 2.0, size=(128, 128)).astype(np.float32),
@@ -70,9 +73,11 @@ OPS = {
 
 
 def measure(fn, warmup, repeats, to_plain=None, reference=None, comm=None):
-    """Median wall time of ``fn``, with the rounds and bytes of one run from ``comm`` (reset, read) when available.
+    """Return the median wall time of ``fn``.
 
-    Returns a dict that always has ``ok``; a failure holds ``error`` instead of timings.
+    Adds the rounds and bytes of one run from ``comm`` (reset, read) when
+    available. The dict always has ``ok``; a failure holds ``error`` instead
+    of timings.
     """
     try:
         out = None
@@ -102,14 +107,18 @@ def measure(fn, warmup, repeats, to_plain=None, reference=None, comm=None):
                 np.abs(got - np.asarray(reference, dtype=np.float64)).max()
             )
         return res
-    except Exception as e:  # noqa: BLE001  an upstream failure is the measurement
+    # An upstream failure is the measurement.
+    except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
 
 def run_ops(
     to_private, to_plain, warmup, repeats, comm=None, names=None, log=None
 ):
-    """Run every op with the framework's ``to_private(ndarray)`` and ``to_plain(result)``."""
+    """Run every op through the framework's adapters.
+
+    ``to_private(ndarray)`` shares an input and ``to_plain(result)`` opens one.
+    """
     plain = inputs()
     shared = {k: to_private(v) for k, v in plain.items()}
     results = {}
@@ -117,7 +126,7 @@ def run_ops(
         if names and name not in names:
             continue
         results[name] = measure(
-            lambda: private(shared),
+            lambda private=private: private(shared),
             warmup,
             repeats,
             to_plain,
