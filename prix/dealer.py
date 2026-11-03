@@ -87,8 +87,6 @@ _HASH_EXCLUDE = {
     ("mpc", "provider"),
     ("mpc", "dealer"),
     ("mpc", "simulated_dealer"),
-    ("mpc", "allow_insecure_prng"),
-    ("mpc", "allow_insecure_truncation"),
     (
         "mpc",
         "fss_prg_rounds",
@@ -174,7 +172,6 @@ class Job:
     def __init__(self, trace, n=1, insecure_fast_prng=False):
         self.trace_json = trace.to_json() if isinstance(trace, Trace) else trace
         self.n = int(n)
-        self.insecure_fast_prng = bool(insecure_fast_prng)
 
 
 # ----------------------------------------------------------------------------
@@ -325,9 +322,9 @@ def _rebuild(v):
     return v
 
 
-def _check_prng(insecure):
-    """Raise unless both resolved PRGs are cryptographic (or `insecure`)."""
-    return _prov.check_prg_security(insecure_ok=bool(insecure))
+def _check_prng(insecure=False):
+    """Raise unless both resolved PRGs are cryptographic."""
+    return _prov.check_prg_security()
 
 
 def _gen_items(provider, trace, rank, masks):
@@ -384,8 +381,7 @@ def generate(trace, n=1, insecure_fast_prng=False):
             "the trace was made with a different configuration than the "
             "dealer's"
         )
-    prng_eff, fss_eff = _check_prng(insecure_fast_prng)
-    prix.check_truncation_security(trace.world_size)
+    prng_eff, fss_eff = _check_prng()
     sync_prng_mode()
     ws = trace.world_size
     # 128-bit seeds from OS entropy that never leave the dealer.
@@ -402,7 +398,6 @@ def generate(trace, n=1, insecure_fast_prng=False):
     meta = dict(
         world_size=ws,
         config_hash=trace.config_hash,
-        insecure_fast_prng=bool(insecure_fast_prng),
         prng=prng_eff,
         fss_prg=fss_eff,
         seed_bits=SEED_BITS,
@@ -515,8 +510,7 @@ def generate_to_dir(
             "the trace was made with a different configuration than the "
             "dealer's"
         )
-    prng_eff, fss_eff = _check_prng(insecure_fast_prng)
-    prix.check_truncation_security(trace.world_size)
+    prng_eff, fss_eff = _check_prng()
     sync_prng_mode()
     os.makedirs(out_dir, exist_ok=True)
     ws = trace.world_size
@@ -533,7 +527,6 @@ def generate_to_dir(
     meta = dict(
         world_size=ws,
         config_hash=trace.config_hash,
-        insecure_fast_prng=bool(insecure_fast_prng),
         prng=prng_eff,
         fss_prg=fss_eff,
         seed_bits=SEED_BITS,
@@ -750,9 +743,7 @@ class DealerServer:
 
     def __init__(self, job):
         c = prix.comm.get()
-        setup, bundles = generate(
-            job.trace_json, n=job.n, insecure_fast_prng=job.insecure_fast_prng
-        )
+        setup, bundles = generate(job.trace_json, n=job.n)
         queue = [setup] + bundles  # per step: one bundle per party
         for step in queue:
             for r, pre in enumerate(step):

@@ -518,18 +518,8 @@ class MultiProcessLauncher:
             caller_config = copy.deepcopy(
                 object.__getattribute__(cfg, "config")
             )
-            prev_allow_trunc = bool(
-                getattr(cfg.mpc, "allow_insecure_truncation", False)
-            )
-            prev_allow_prng = bool(
-                getattr(cfg.mpc, "allow_insecure_prng", False)
-            )
             prev_sim = bool(getattr(cfg.mpc, "simulated_dealer", False))
             cfg.load_config(cfg_file)
-            if prev_allow_trunc:
-                cfg.mpc.allow_insecure_truncation = True
-            if prev_allow_prng:
-                cfg.mpc.allow_insecure_prng = True
             if prev_sim:
                 cfg.mpc.simulated_dealer = True
 
@@ -538,7 +528,6 @@ class MultiProcessLauncher:
 
         try:
             prix._check_fss_world_size(world_size)
-            prix.check_truncation_security(world_size)
         except ValueError:
             if caller_config is not None:
                 cfg.set_config(caller_config)

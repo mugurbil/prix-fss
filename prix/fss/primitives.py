@@ -70,68 +70,15 @@ def reveal_packed_bits(bit_share):
     return unpack_bits(revealed_packed, shape)
 
 
-@jax.jit
-def _prg2_u64(seeds: jnp.ndarray):
-    """Vectorized 2-output PRG mapping 62-bit seeds to `(sL, tL, sR, tR)`.
-
-    Uses two rounds of SplitMix64 mixing and clears bits 0 and 1 of `sL, sR`
-    so each level's correction word `(s_cw, t_cw_L, t_cw_R)` packs into a
-    single 64-bit word.
-    """
-    z1 = seeds + jnp.uint64(0x9E3779B97F4A7C15)
-    z1 = (z1 ^ (z1 >> jnp.uint64(30))) * jnp.uint64(0xBF58476D1CE4E5B9)
-    z1 = (z1 ^ (z1 >> jnp.uint64(27))) * jnp.uint64(0x94D049BB133111EB)
-    z1 = z1 ^ (z1 >> jnp.uint64(31))
-
-    z2 = seeds + jnp.uint64(0x3C6EF372FE94F82A)
-    z2 = (z2 ^ (z2 >> jnp.uint64(30))) * jnp.uint64(0xBF58476D1CE4E5B9)
-    z2 = (z2 ^ (z2 >> jnp.uint64(27))) * jnp.uint64(0x94D049BB133111EB)
-    z2 = z2 ^ (z2 >> jnp.uint64(31))
-
-    tL = z1 & jnp.uint64(1)
-    tR = z2 & jnp.uint64(1)
-    mask = ~jnp.uint64(3)
-    sL = z1 & mask
-    sR = z2 & mask
-    return sL, tL, sR, tR
-
-
-@jax.jit
-def _prg4_u64(seeds: jnp.ndarray):
-    """Vectorized 4-output PRG mapping 62-bit seeds to 6 outputs.
-
-    Produces `(sL, tL, vL, sR, tR, vR)` for Boyle et al. arithmetic DCF
-    over Z_{2^64}.
-    """
-    sL, tL, sR, tR = _prg2_u64(seeds)
-    z3 = seeds + jnp.uint64(0x6A09E667F3BCC908)
-    z3 = (z3 ^ (z3 >> jnp.uint64(30))) * jnp.uint64(0xBF58476D1CE4E5B9)
-    z3 = (z3 ^ (z3 >> jnp.uint64(27))) * jnp.uint64(0x94D049BB133111EB)
-    vL = jax.lax.bitcast_convert_type(z3 ^ (z3 >> jnp.uint64(31)), DATATYPE)
-
-    z4 = seeds + jnp.uint64(0xBB67AE8584CAA73B)
-    z4 = (z4 ^ (z4 >> jnp.uint64(30))) * jnp.uint64(0xBF58476D1CE4E5B9)
-    z4 = (z4 ^ (z4 >> jnp.uint64(27))) * jnp.uint64(0x94D049BB133111EB)
-    vR = jax.lax.bitcast_convert_type(z4 ^ (z4 >> jnp.uint64(31)), DATATYPE)
-    return sL, tL, vL, sR, tR, vR
-
-
 # ------------------------------------------------------------------------------
-# 128-bit seeds with a ChaCha PRG (`cfg.mpc.fss_prg = "chacha"`).
+# 128-bit seeds with a ChaCha or AES-NI PRG.
 #
-# Seeds and correction words then carry a leading lane axis of size 2,
-# `(lo, hi)`, so a seed is 128 bits as in SIGMA/Grotto/Wave (lambda = 128).
-# The two control bits of every level live in bits 0 and 1 of the `lo` lane,
-# exactly as in the 64-bit layout. Whether an array carries lanes is a static
-# property of its shape (`seed.ndim == ref.ndim + 1`), so the evaluation kernels
-# below serve both layouts without extra arguments, and the 64-bit SplitMix64
-# path is bit-for-bit unchanged.
+# Seeds and correction words carry a leading lane axis of size 2, `(lo, hi)`,
+# so a seed is 128 bits as in SIGMA/Grotto/Wave (lambda = 128). The two control
+# bits of every level live in bits 0 and 1 of the `lo` lane.
 #
 # The PRG is one ChaCha block (RFC 8439 round function, 128-bit-key
-# "expand 16-byte k" constants) keyed by the seed, with a fixed counter/nonce
-# per use for domain separation; its 512-bit output supplies `sL, sR`
-# (2 x 128 bits), `tL, tR` and the DCF payloads `vL, vR`. The round count is
-# `cfg.mpc.fss_prg_rounds` (default 12), read when a kernel is first traced.
+# "expand 16-byte k" constants) or hardware AES-NI.
 # ------------------------------------------------------------------------------
 _SEED_MASK = ~jnp.uint64(3)
 _TAU = (0x61707865, 0x3120646E, 0x79622D36, 0x6B206574)  # "expand 16-byte k"
@@ -142,10 +89,6 @@ _TAU = (0x61707865, 0x3120646E, 0x79622D36, 0x6B206574)  # "expand 16-byte k"
 #                MMO_K(x) = AES_K(x) ^ x (a correlation-robust hash;
 #                `csrc/aes_prng.c`), 128-bit seeds;
 #   "chacha<r>"  one ChaCha block with r in {8, 12, 20} rounds, 128-bit seeds;
-#   "splitmix64" 62-bit seeds and an invertible mixer: NOT a PRG (a party can
-#                recover the other party's DPF key from the correction words);
-#                debugging only, refused by prix.init / the TTP / the dealer
-#                unless `cfg.mpc.allow_insecure_prng`.
 #   "auto" (default): "aes128-ni" on the CPU backend with AES-NI, else
 #   "chacha<fss_prg_rounds>". Explicitly requesting AES when the AES-NI library
 #   is unavailable raises (no silent fallback); on a non-CPU backend an
@@ -163,8 +106,6 @@ _FSS_PRG_ALIASES = {
     "chacha8": "chacha8",
     "chacha12": "chacha12",
     "chacha20": "chacha20",
-    "splitmix64": "splitmix64",
-    "splitmix": "splitmix64",
 }
 _CHACHA_ROUNDS_OK = (8, 12, 20)
 
@@ -207,13 +148,6 @@ def resolve_fss_prg_tag(raw=None, agreed: bool = True) -> str:
         raise RuntimeError(
             "cfg.mpc.fss_prg requests AES-128 but the AES-NI library is "
             f"unavailable ({err}); use fss_prg: 'chacha12' or 'auto'"
-        )
-    if name == "splitmix64":
-        _rnd.warn_once(
-            ("fss_prg", name),
-            "cfg.mpc.fss_prg = 'splitmix64' is NOT a PRG (62-bit seeds, "
-            "invertible mixer): a party can recover the other party's DPF key "
-            "and the masked inputs; debugging only.",
         )
     return name
 
@@ -277,8 +211,8 @@ def _fss_jit(fn=None, *, static_argnames=(), eager_aes: bool = True):
 
 
 def fss_prg_lanes():
-    """Returns 2 for 128-bit seeds (ChaCha/AES-128), else 1 (SplitMix64)."""
-    return 1 if fss_prg_tag() == "splitmix64" else 2
+    """Returns 2 for 128-bit seeds (ChaCha/AES-128)."""
+    return 2
 
 
 def _chacha_rounds():
@@ -724,42 +658,27 @@ def _aes128_grotto_parities_jax(
     )
 
 
-def _prg2(seed, lanes: bool, barrier: bool = False):
-    if lanes:
-        if _use_aes_fss():
-            return _aes128_prg2_jax(seed)
-        sL, tL, _, sR, tR, _ = _chacha_prg4(seed, barrier)
-        return sL, tL, sR, tR
-    return _prg2_u64(seed)
+def _prg2(seed, lanes: bool = True, barrier: bool = False):
+    if _use_aes_fss():
+        return _aes128_prg2_jax(seed)
+    sL, tL, _, sR, tR, _ = _chacha_prg4(seed, barrier)
+    return sL, tL, sR, tR
 
 
-def _prg4(seed, lanes: bool):
-    if lanes:
-        if _use_aes_fss():
-            return _aes128_prg4_jax(seed)
-        return _chacha_prg4(seed)
-    return _prg4_u64(seed)
+def _prg4(seed, lanes: bool = True):
+    if _use_aes_fss():
+        return _aes128_prg4_jax(seed)
+    return _chacha_prg4(seed)
 
 
-def _convert_g_lanes(seed, lanes: bool):
-    if lanes:
-        if _use_aes_fss():
-            _, _, vL, _, _, _ = _aes128_prg4_jax(_smask(seed, True))
-            return vL
-        w = _chacha_block(
-            _smask(seed, True), 0x47525043, _chacha_rounds()
-        )  # nonce "CPRG"
-        return jax.lax.bitcast_convert_type(_u64(w[0], w[1]), DATATYPE)
-    return _convert_g(seed)
-
-
-@jax.jit
-def _convert_g(seeds: jnp.ndarray):
-    """Maps a 62-bit seed to an arithmetic group element in Z_{2^64}."""
-    z = (seeds & ~jnp.uint64(3)) + jnp.uint64(0x510E527FADE682D1)
-    z = (z ^ (z >> jnp.uint64(30))) * jnp.uint64(0xBF58476D1CE4E5B9)
-    z = (z ^ (z >> jnp.uint64(27))) * jnp.uint64(0x94D049BB133111EB)
-    return jax.lax.bitcast_convert_type(z ^ (z >> jnp.uint64(31)), DATATYPE)
+def _convert_g_lanes(seed, lanes: bool = True):
+    if _use_aes_fss():
+        _, _, vL, _, _, _ = _aes128_prg4_jax(_smask(seed, True))
+        return vL
+    w = _chacha_block(
+        _smask(seed, True), 0x47525043, _chacha_rounds()
+    )  # nonce "CPRG"
+    return jax.lax.bitcast_convert_type(_u64(w[0], w[1]), DATATYPE)
 
 
 def seed_from_raw(raw_lo, raw_hi=None):

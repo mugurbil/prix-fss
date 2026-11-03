@@ -294,11 +294,18 @@ def _coalesced_stream_party(out_dir, n):
 
 def _refuse_party(trace_json):
     import prix.dealer as dealer
+    import prix.random as rand
 
     try:
-        dealer.generate(trace_json, n=1)
+        prix.cfg.mpc.prng = "auto"
+        rand.set_agreed_tag("prng", "splitmix64")
+        tr = dealer.Trace.from_json(trace_json)
+        tr.config_hash = dealer.config_hash()
+        dealer.generate(tr, n=1)
     except ValueError as e:
         return str(e)
+    finally:
+        rand.clear_agreed_tags()
     return ""
 
 
@@ -379,19 +386,10 @@ class TestOfflineDealer(unittest.TestCase):
         finally:
             ctx.__exit__(None, None, None)
         # The default preset is secure now (prng/fss_prg auto); the dealer
-        # must refuse an explicitly selected non-cryptographic PRG (traced
-        # with the debugging opt-in, generated without it).
-        ctx = _session(
-            "default",
-            {
-                "mpc.prng": "splitmix64",
-                "mpc.fss_prg": "splitmix64",
-                "mpc.allow_insecure_prng": True,
-            },
-        )
+        # must refuse an explicitly selected non-cryptographic PRG.
+        ctx = _session("default", SECURE)
         try:
             tr = dealer.trace(_trace_step)
-            prix.cfg.mpc.allow_insecure_prng = False
             msg = prix.run(_refuse_party, tr.to_json(), world_size=1)
         finally:
             ctx.__exit__(None, None, None)

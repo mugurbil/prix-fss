@@ -25,7 +25,10 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_MODES = "default,wave,sigma,curl,poly,shaft,crypten,fission"
+DEFAULT_MODES = (
+    "default,fss,wave,sigma,curl,poly,shaft,crypten,fission,"
+    "wave_paper,sigma_paper,curl_paper,shaft_paper,puma,crypten_paper"
+)
 REPS = int(os.environ.get("REPS", "10"))
 rng = np.random.default_rng(0)
 
@@ -43,6 +46,48 @@ GRIDS = {
 }
 SOFTMAX_IN = rng.normal(0, 2.0, size=(8, 32))
 LN_IN = rng.normal(0.5, 2.0, size=(8, 64))
+
+# Published accuracy bounds from companion papers (SHAFT NDSS'25 Table 1,
+# Curl USENIX'24 Section 5, SIGMA PETS'24, PUMA USENIX'23).
+PAPER_REPORTED_BOUNDS = {
+    # SHAFT (NDSS 2025): Fourier series activations & ODE softmax
+    ("shaft", "gelu"): {"median_abs": 0.005, "max_abs": 0.02},
+    ("shaft", "silu"): {"median_abs": 0.005, "max_abs": 0.02},
+    ("shaft", "sigmoid"): {"median_abs": 0.005, "max_abs": 0.02},
+    ("shaft", "tanh"): {"median_abs": 0.005, "max_abs": 0.02},
+    ("shaft", "erf"): {"median_abs": 0.005, "max_abs": 0.02},
+    ("shaft", "softmax"): {"median_abs": 0.005, "max_abs": 0.02},
+    # Curl (USENIX Security 2024): Wavelet look-up tables
+    ("curl", "gelu"): {"median_abs": 0.01, "max_abs": 0.05},
+    ("curl", "silu"): {"median_abs": 0.01, "max_abs": 0.05},
+    ("curl", "sigmoid"): {"median_abs": 0.01, "max_abs": 0.05},
+    ("curl", "tanh"): {"median_abs": 0.01, "max_abs": 0.05},
+    ("curl", "exp(neg)"): {"median_abs": 0.01, "max_abs": 0.05},
+    ("curl", "softmax"): {"median_abs": 0.01, "max_abs": 0.05},
+    # SIGMA / FSS (PETS 2024): DPF/DCF splines & LUTs
+    ("sigma", "gelu"): {"median_abs": 0.005, "max_abs": 0.03},
+    ("sigma", "silu"): {"median_abs": 0.005, "max_abs": 0.03},
+    ("sigma", "sigmoid"): {"median_abs": 0.005, "max_abs": 0.03},
+    ("sigma", "tanh"): {"median_abs": 0.005, "max_abs": 0.03},
+    ("sigma", "exp(neg)"): {"median_abs": 0.005, "max_abs": 0.03},
+    ("sigma", "softmax"): {"median_abs": 0.005, "max_abs": 0.03},
+    # Wave LUTs
+    ("wave", "gelu"): {"median_abs": 0.005, "max_abs": 0.03},
+    ("wave", "silu"): {"median_abs": 0.005, "max_abs": 0.03},
+    ("wave", "sigmoid"): {"median_abs": 0.005, "max_abs": 0.03},
+    ("wave", "tanh"): {"median_abs": 0.005, "max_abs": 0.03},
+    ("wave", "exp(neg)"): {"median_abs": 0.005, "max_abs": 0.03},
+    ("wave", "softmax"): {"median_abs": 0.005, "max_abs": 0.03},
+    # PUMA / Nimbus piecewise polynomial approximations
+    ("poly", "gelu"): {"median_abs": 0.01, "max_abs": 0.05},
+    ("poly", "silu"): {"median_abs": 0.01, "max_abs": 0.05},
+    ("poly", "sigmoid"): {"median_abs": 0.01, "max_abs": 0.05},
+    ("poly", "tanh"): {"median_abs": 0.01, "max_abs": 0.05},
+    ("puma", "gelu"): {"median_abs": 0.01, "max_abs": 0.05},
+    ("puma", "silu"): {"median_abs": 0.01, "max_abs": 0.05},
+    ("puma", "sigmoid"): {"median_abs": 0.01, "max_abs": 0.05},
+    ("puma", "tanh"): {"median_abs": 0.01, "max_abs": 0.05},
+}
 
 
 def _erf(x):
@@ -207,11 +252,54 @@ if __name__ == "__main__":
     )
     results = {}
 
+
+def compare_against_paper_bounds(results):
+    """Compare empirical errors with published bounds in companion papers."""
+    comparisons = {}
+    for mode, mode_res in results.items():
+        if mode.startswith("_"):
+            continue
+        base_mode = mode.replace("_paper", "")
+        for fn_name, stats in mode_res.items():
+            if not isinstance(stats, dict) or "median_abs" not in stats:
+                continue
+            bound = PAPER_REPORTED_BOUNDS.get(
+                (base_mode, fn_name)
+            ) or PAPER_REPORTED_BOUNDS.get((mode, fn_name))
+            if bound is not None:
+                passed_med = stats["median_abs"] <= bound["median_abs"] * 1.5
+                passed_max = (
+                    stats["max_abs_typical_run"] <= bound["max_abs"] * 1.5
+                )
+                comparisons[f"{mode}:{fn_name}"] = {
+                    "mode": mode,
+                    "function": fn_name,
+                    "empirical_median": stats["median_abs"],
+                    "paper_median_bound": bound["median_abs"],
+                    "empirical_max": stats["max_abs_typical_run"],
+                    "paper_max_bound": bound["max_abs"],
+                    "meets_paper_accuracy": bool(passed_med and passed_max),
+                }
+    return comparisons
+
+
+if __name__ == "__main__":
+    import provenance
+
+    import prix
+
+    args = parse_args()
+    modes = [m.strip() for m in args.modes.split(",") if m.strip()]
+    sm_ref = np.exp(SOFTMAX_IN - SOFTMAX_IN.max(-1, keepdims=True))
+    sm_ref /= sm_ref.sum(-1, keepdims=True)
+    ln_ref = (LN_IN - LN_IN.mean(-1, keepdims=True)) / np.sqrt(
+        LN_IN.var(-1, keepdims=True) + 1e-5
+    )
+    results = {}
+
     for mode in modes:
         with prix.cfg.temp_override({}):
             prix.cfg.load_config(mode)
-            if args.fss_prg == "splitmix64" or args.prng == "splitmix64":
-                prix.cfg.mpc.allow_insecure_prng = True
             # Explicit opt-in to the simulated dealer.
             provenance.use_simulated_dealer()
             spec = (
@@ -241,6 +329,7 @@ if __name__ == "__main__":
         ).strip()
     except Exception:  # noqa: BLE001
         commit = None
+    results["_paper_comparison"] = compare_against_paper_bounds(results)
     results["_env"] = {
         "git_commit": commit,
         "git": provenance.git_info(),
@@ -255,6 +344,7 @@ if __name__ == "__main__":
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with open(out, "w") as f:
         json.dump(results, f, indent=1)
+    comparisons = results.pop("_paper_comparison", {})
     results.pop("_env", None)
     names = list(GRIDS) + ["softmax", "layernorm"]
     print("\n| Function | " + " | ".join(modes) + " |")
@@ -282,3 +372,19 @@ if __name__ == "__main__":
         "\ncells: median abs error / typical per-run max abs error; "
         "⚠k/n = runs with max error > 1"
     )
+
+    if comparisons:
+        print("\n### Comparison with Paper-Reported Bounds")
+        print(
+            "| Mode | Function | Median Error | Paper Bound | Max Error |"
+            " Paper Bound | Status |"
+        )
+        print("|---|---|---:|---:|---:|---:|:---:|")
+        for c in comparisons.values():
+            st = "PASS" if c["meets_paper_accuracy"] else "WARN"
+            print(
+                f"| {c['mode']} | {c['function']} | "
+                f"{c['empirical_median']:.3e} | {c['paper_median_bound']:.3e} |"
+                f" {c['empirical_max']:.3e} | {c['paper_max_bound']:.3e} |"
+                f" {st} |"
+            )

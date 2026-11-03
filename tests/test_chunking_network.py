@@ -59,10 +59,8 @@ def _rounds_party(k):
 
 class TestChunkedLut(unittest.TestCase):
     def test_chunked_matches_unchunked(self):
-        err_full, _ = prix.run(_lut_party, None, world_size=2, mode="default")
-        err_chunk, calls = prix.run(
-            _lut_party, 333, world_size=2, mode="default"
-        )
+        err_full, _ = prix.run(_lut_party, None, world_size=2, mode="fss")
+        err_chunk, calls = prix.run(_lut_party, 333, world_size=2, mode="fss")
         self.assertTrue(
             any(n > ch for n, ch in calls),
             "the LUT was not evaluated in chunks",

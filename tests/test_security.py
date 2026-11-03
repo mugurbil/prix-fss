@@ -181,7 +181,7 @@ class TestPRGs(unittest.TestCase):
         key = np.array(
             [0xFEDCBA9876543210, 0x0123456789ABCDEF], dtype=np.uint64
         )
-        tags = ["chacha12", "siphash24", "splitmix64"] + (
+        tags = ["chacha12", "siphash24"] + (
             ["aes128-ni"] if rand.aes_available() else []
         )
         for tag in tags:
@@ -209,9 +209,7 @@ class TestPRGs(unittest.TestCase):
                 full[13:30], rand.stream_np(tag, key, 13, (17,)), tag
             )
             g = rand.PRNGGenerator(seed=key)
-            with prix.cfg.temp_override(
-                {"mpc.prng": tag, "mpc.allow_insecure_prng": True}
-            ):
+            with prix.cfg.temp_override({"mpc.prng": tag}):
                 np.testing.assert_array_equal(g.next_uint64((40,)), full, tag)
 
     def test_full_128_bit_keys(self):
@@ -269,20 +267,16 @@ class TestPRGs(unittest.TestCase):
         finally:
             rand._AES_LIB, rand._AES_ERROR = saved
 
-    def test_splitmix_needs_explicit_flag(self):
-        """SplitMix64 only behind allow_insecure_prng."""
+    def test_splitmix_is_rejected(self):
+        """SplitMix64 was removed from PriX and is unconditionally rejected."""
         from prix.provider import check_prg_security
 
+        with self.assertRaises(ValueError):
+            rand.resolve_prng_tag("splitmix64")
         for ov in ({"mpc.prng": "splitmix64"}, {"mpc.fss_prg": "splitmix64"}):
-            with prix.cfg.temp_override(
-                dict(ov, **{"mpc.allow_insecure_prng": False})
-            ):
+            with prix.cfg.temp_override(ov):
                 with self.assertRaises(ValueError):
                     check_prg_security()
-            with prix.cfg.temp_override(
-                dict(ov, **{"mpc.allow_insecure_prng": True})
-            ):
-                check_prg_security()
         with prix.cfg.temp_override(
             {"mpc.prng": "auto", "mpc.fss_prg": "auto"}
         ):
@@ -333,36 +327,23 @@ class TestPRGs(unittest.TestCase):
                 )
                 self.assertEqual(str(prix.cfg.mpc.prng), "auto", mode)
                 self.assertEqual(str(prix.cfg.mpc.fss_prg), "auto", mode)
-                self.assertFalse(bool(prix.cfg.mpc.allow_insecure_prng), mode)
-                self.assertFalse(
-                    bool(prix.cfg.mpc.allow_insecure_truncation), mode
+                self.assertIn(
+                    prix.cfg.encoder.truncation, ("egk", "fission"), mode
                 )
-                if mode not in ("crypten_paper", "shaft_paper"):
-                    self.assertEqual(prix._uses_insecure_truncation(), [], mode)
-                else:
-                    self.assertTrue(
-                        bool(prix._uses_insecure_truncation()), mode
-                    )
+                self.assertNotEqual(
+                    prix.cfg.encoder.lut_indexing, "crypten", mode
+                )
+                self.assertEqual(prix.cfg.encoder.lut_shift, "exact", mode)
 
-    def test_crypten_truncation_needs_explicit_flag(self):
-        """Insecure CrypTen truncation only behind allow_insecure_truncation."""
+    def test_insecure_truncation_is_rejected(self):
+        """Insecure truncation / LUT methods are unconditionally rejected."""
         for ov in (
             {"encoder.truncation": "crypten"},
             {"encoder.lut_indexing": "crypten"},
-            {"encoder.int_div": "local"},
+            {"encoder.lut_shift": "local"},
         ):
-            with prix.cfg.temp_override(
-                dict(ov, **{"mpc.allow_insecure_truncation": False})
-            ):
-                with self.assertRaises(ValueError):
-                    prix.check_truncation_security(world_size=2)
-                prix.check_truncation_security(world_size=1)
-            with prix.cfg.temp_override(
-                dict(ov, **{"mpc.allow_insecure_truncation": True})
-            ):
-                prix.check_truncation_security(world_size=2)
-        with self.assertRaises(ValueError):
-            prix.run(_fission_party, world_size=2, mode="crypten_paper")
+            with self.assertRaises(ValueError):
+                prix.set_mode("default", overrides=ov)
 
 
 class TestAESLibrary(unittest.TestCase):
@@ -554,7 +535,7 @@ class TestFSSWorldSize(unittest.TestCase):
     """FSS protocols are 2-party only; more parties must raise."""
 
     FSS_MODES = (
-        "default",
+        "fss",
         "wave",
         "wave_paper",
         "sigma",
@@ -562,6 +543,7 @@ class TestFSSWorldSize(unittest.TestCase):
         "hybrid_he",
     )
     OTHER_MODES = (
+        "default",
         "crypten",
         "crypten_paper",
         "curl",
@@ -598,9 +580,9 @@ class TestFSSWorldSize(unittest.TestCase):
                         prix._check_fss_world_size(3)
 
     def test_run_raises_for_fss_modes(self):
-        for kwargs in ({"mode": "sigma"}, {"mode": "wave"}, {}):
+        for kwargs in ({"mode": "sigma"}, {"mode": "wave"}, {"mode": "fss"}):
             with prix.cfg.temp_override({}):
-                prix.cfg.load_config("crypten" if kwargs else "default")
+                prix.cfg.load_config("crypten")
                 before = prix.cfg.mpc.protocol
                 with self.assertRaisesRegex(ValueError, "2-party only"):
                     prix.run(_noop, world_size=3, timeout=120, **kwargs)
@@ -738,7 +720,7 @@ class TestProviderSecurity(unittest.TestCase):
         """
         import prix.dealer as dealer
 
-        for mode in ("default", "sigma", "grand"):
+        for mode in ("default", "sigma", "fss"):
             sim_stats, sim_out = _run(
                 _online_cost_party, "sim", mode=mode, overrides=SIM
             )
@@ -822,9 +804,7 @@ class TestFissionMasks(unittest.TestCase):
 
         rand.PRNGGenerator.next_uint64 = boom
         try:
-            with prix.cfg.temp_override(
-                {"mpc.prng": "splitmix64", "mpc.allow_insecure_prng": True}
-            ):
+            with prix.cfg.temp_override({"mpc.prng": "siphash24"}):
                 m1 = ev._csprng_ring_elements((1000,))
                 m2 = ev._csprng_ring_elements((1000,))
         finally:

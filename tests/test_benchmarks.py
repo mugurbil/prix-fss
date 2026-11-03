@@ -1601,3 +1601,110 @@ def test_make_tables_resolve_prefers_provenance_and_populates_prov_row(
         mt.TABLES = old_tables
         mt.PROVENANCE[:] = old_prov
         mt.REFUSED[:] = old_refused
+
+
+def test_accuracy_sweep_paper_bounds_and_modes():
+    """Verify accuracy_sweep includes *_paper modes and checks paper bounds."""
+    import accuracy_sweep as acc
+
+    modes = [m.strip() for m in acc.DEFAULT_MODES.split(",")]
+    for expected in (
+        "default",
+        "fss",
+        "wave",
+        "sigma",
+        "curl",
+        "poly",
+        "shaft",
+        "crypten",
+        "shaft_paper",
+        "curl_paper",
+        "sigma_paper",
+        "wave_paper",
+        "puma",
+        "crypten_paper",
+    ):
+        assert expected in modes, f"Missing {expected} in DEFAULT_MODES"
+
+    assert len(acc.PAPER_REPORTED_BOUNDS) > 10
+    sample_res = {
+        "shaft": {
+            "gelu": {
+                "median_abs": 0.001,
+                "max_abs_typical_run": 0.008,
+                "reps": 5,
+            }
+        },
+        "curl": {
+            "gelu": {
+                "median_abs": 0.005,
+                "max_abs_typical_run": 0.02,
+                "reps": 5,
+            }
+        },
+    }
+    comp = acc.compare_against_paper_bounds(sample_res)
+    assert "shaft:gelu" in comp
+    assert comp["shaft:gelu"]["meets_paper_accuracy"] is True
+    assert "curl:gelu" in comp
+    assert comp["curl:gelu"]["meets_paper_accuracy"] is True
+
+
+def test_tables_glue_paper_comparison():
+    """Verify tables_glue labels and comparisons against paper numbers."""
+    import tables_glue as tg
+
+    for v in (
+        "fss",
+        "wave",
+        "shaft",
+        "shaft_paper",
+        "curl",
+        "curl_paper",
+        "puma",
+    ):
+        assert v in tg.VARIANT_LABELS
+
+    sample_glue = {
+        "runs": {
+            "r1": {
+                "model": "bert_base_sst2",
+                "variants": {
+                    "shaft": {
+                        "task_acc": 92.2,
+                        "plaintext_acc": 92.5,
+                    }
+                },
+            }
+        }
+    }
+    comp = tg.compare_with_paper_glue(sample_glue)
+    assert "bert_base_sst2:shaft" in comp
+    assert comp["bert_base_sst2:shaft"]["meets_paper_target"] is True
+
+
+def test_prix_vs_crypten_micro_refs_and_modes():
+    """Verify benchmark_prix_vs_crypten defines modes and exact micro refs."""
+    import benchmark_prix_vs_crypten as bpc
+    import numpy as np
+
+    mode_keys = [m[0] for m in bpc.MODES]
+    for expected in (
+        "crypten",
+        "crypten_paper",
+        "poly",
+        "shaft",
+        "shaft_paper",
+        "curl",
+        "curl_paper",
+        "fission",
+    ):
+        assert expected in mode_keys, f"Missing mode {expected}"
+
+    inputs = bpc._micro_inputs()
+    refs = bpc._micro_refs(inputs)
+    assert len(refs) == 10
+    for name in refs:
+        val = refs[name]()
+        assert isinstance(val, np.ndarray)
+        assert np.all(np.isfinite(val))

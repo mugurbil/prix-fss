@@ -5,10 +5,9 @@ encoder:
   truncation: "egk"
   lut_indexing: "wave"
   trunc_pr: "egk"
-  int_div: "auto"
   wavelet_method: "pywt"
   haar_sampling: "mean"   # Wave builds its Haar tables like Curl
-  lut_shift: "local"      # Wave's 2-round bior LUT, faithful
+  lut_shift: "exact"
 functions:
   max:
     method: "tree"

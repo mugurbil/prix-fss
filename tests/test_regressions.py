@@ -602,7 +602,7 @@ class TestRegressions(unittest.TestCase):
         seed_b = 0x89ABCDEF01234567
         shape = (7, 13)
         n = int(np.prod(shape))
-        for prng_mode, use_sip in (("splitmix64", False), ("siphash24", True)):
+        for prng_mode, use_sip in (("siphash24", True),):
             with prix.cfg.temp_override({"mpc.prng": prng_mode}):
                 g_cpu = PRNGGenerator(seed=seed_a)
                 g_dev = PRNGGenerator(seed=seed_a)
@@ -764,21 +764,19 @@ class TestChaChaPRG(unittest.TestCase):
         from scipy.special import erf
 
         for mode in (
-            "default",
+            "fss",
             "wave",
         ):  # SIGMA-TR + DPF LUT; Grotto DPF + arithmetic DCF
-            # Baseline: SplitMix64 (insecure, explicit) under simulated dealer.
-            # gives the lambda = 128 key size.
+            # Baseline: ChaCha8 under simulated dealer.
             base = _run_preset(
                 _prg_checks,
                 mode,
                 {
                     "mpc.provider": "TFP",
-                    "mpc.fss_prg": "splitmix64",
-                    "mpc.allow_insecure_prng": True,
+                    "mpc.fss_prg": "chacha8",
                 },
             )
-            self.assertEqual(base["lanes"], 1)
+            self.assertEqual(base["lanes"], 2)
             for prov in ("TFP", "TTP"):
                 # ChaCha kernels compile/run slower than SplitMix64; shared
                 # GitHub runners need > 300 s (~100 s on a workstation).
@@ -798,7 +796,7 @@ class TestChaChaPRG(unittest.TestCase):
                     tag,
                 )
                 x64 = res["x"].astype(np.float64)
-                ref_tol = {"default": 5e-3, "wave": 2e-2}[
+                ref_tol = {"fss": 5e-3, "wave": 2e-2}[
                     mode
                 ]  # wave: 16-knot GeLU, max error 0.016 (paper)
                 np.testing.assert_allclose(
@@ -946,7 +944,7 @@ class TestDefaultPreset(unittest.TestCase):
         ref_tfp = None
         for prov in ("TFP", "TTP"):
             res = _run_preset(
-                _default_preset_checks, "default", {"mpc.provider": prov}
+                _default_preset_checks, "fss", {"mpc.provider": prov}
             )
 
             # (a) Tail-safe SIGMA-TR spline GeLU: 7 rounds, 80.25 B/elem,
@@ -1590,7 +1588,7 @@ class TestOptimizations(unittest.TestCase):
     def test_aes128_fss_prg_default_and_sigma(self):
         from scipy.special import erf
 
-        for mode in ("default", "sigma"):
+        for mode in ("fss", "sigma"):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
                 g, sm, ln, x_np = prix.run(

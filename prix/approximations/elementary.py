@@ -31,15 +31,12 @@ from prix.luts import LookupTables
 def norm_prescale(x, bits):
     """Return `x / 2^bits` at the same fixed-point precision.
 
-    Uses [EGK+20] TruncPr under `truncation="egk"`, otherwise the mode's local
-    truncation. Used by LayerNorm / RMSNorm so that squaring large activations
-    stays inside the ring (see `layernorm`).
+    Uses [EGK+20] TruncPr. Used by LayerNorm / RMSNorm so that squaring large
+    activations stays inside the ring (see `layernorm`).
     """
     if bits <= 0:
         return x
-    if cfg.encoder.truncation == "egk":
-        return x.egk_trunc_pr(62, int(bits))
-    return x.div(2 ** int(bits))
+    return x.egk_trunc_pr(62, int(bits))
 
 
 def _nexp_lut(self, method):
@@ -54,13 +51,7 @@ def _nexp_lut(self, method):
         step = builtins.max(1, int((precision * 16) // (size * size)))
         step_bits = int(round(math.log2(step))) if step > 1 else 0
         size_bits = int(round(math.log2(size)))
-        if cfg.encoder.lut_indexing == "crypten":
-            if comm.is_initialized() and comm.get().get_world_size() >= 2:
-                import prix
-
-                prix.check_truncation_security(comm.get().get_world_size())
-            x = self.div(step) if step > 1 else self.clone()
-        elif step_bits > 0 and comm.fss_active(
+        if step_bits > 0 and comm.fss_active(
             cfg.encoder.lut_indexing == "sigma"
         ):
             # SIGMA's nExp reduces its input with one Truncate-Reduce
@@ -794,11 +785,7 @@ def polynomial(self, coeffs, func="mul"):
         res.share = jnp.sum(terms.share * coeffs_enc, axis=0)
         res.precision = terms.precision
         if res.precision > 0:
-            trunc_method = cfg.encoder.truncation
-            if trunc_method == "crypten":
-                res = res.div_(2**res.precision)
-            elif trunc_method == "egk":
-                res = res.egk_trunc_pr(62, res.precision)
+            res = res.egk_trunc_pr(62, res.precision)
         return res
 
     for _ in range(terms.dim() - 1):

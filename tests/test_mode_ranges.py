@@ -28,6 +28,7 @@ slow = unittest.skipIf(
 
 MODES = (
     "default",
+    "fss",
     "wave",
     "wave_paper",
     "sigma",
@@ -203,17 +204,12 @@ class TestModeRanges(unittest.TestCase):
     def _mode(self, mode):
         import prix
 
-        with prix.cfg.temp_override(
-            {"mpc.allow_insecure_truncation": True}
-            if mode in ("crypten_paper", "shaft_paper")
-            else {}
-        ):
-            res = prix.run(
-                functools.partial(_party, mode),
-                world_size=2,
-                mode=mode,
-                timeout=900,
-            )
+        res = prix.run(
+            functools.partial(_party, mode),
+            world_size=2,
+            mode=mode,
+            timeout=900,
+        )
         bad = []
         for name, (_, ref, _) in FUNCS.items():
             x = _grid(mode, name).astype(np.float64)

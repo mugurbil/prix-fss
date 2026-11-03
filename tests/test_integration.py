@@ -283,7 +283,7 @@ class TestLauncherSession(unittest.TestCase):
 # ------------------------------------------------------------------------------
 
 
-def _int_div_party(int_div):
+def _int_div_party():
     import importlib
 
     from prix import ringprobe
@@ -292,10 +292,6 @@ def _int_div_party(int_div):
         "prix.array"
     )  # the attribute `prix.array` is the constructor
 
-    if int_div is not None:
-        prix.cfg.encoder.int_div = int_div
-        if int_div == "local":
-            prix.cfg.mpc.allow_insecure_truncation = True
     calls = []
     orig = pa._egk_trunc_pr_impl
 
@@ -309,7 +305,6 @@ def _int_div_party(int_div):
     x = prix.array(xa, src=0)
     d = np.arange(1, 97, dtype=np.int64)
     res = {
-        "mode": pa.int_div_mode(),
         "mean": np.abs(
             np.asarray(x.mean(dim=-1).get_plain_text()) - xa.mean(-1)
         ).max(),
@@ -325,8 +320,6 @@ def _int_div_party(int_div):
     # Built-in truncation-outcome hooks (no monkeypatching by the study driver).
     ringprobe.enable(True)
     ringprobe.reset()
-    prix.cfg.encoder.int_div = "local"
-    prix.cfg.mpc.allow_insecure_truncation = True
     x.div(16)
     x.egk_trunc_pr(62, 4)
     ringprobe.enable(False)
@@ -343,37 +336,18 @@ class TestIntDiv(unittest.TestCase):
         self.assertLess(r["div96"], 2 * self.ULP, tag)
         self.assertLess(r["div_neg"], 2 * self.ULP, tag)
         self.assertLess(r["div_arr"], 2 * self.ULP, tag)
-        self.assertIn("trunc_local", r["sites"], tag)
         self.assertTrue({"trunc_egk", "trunc_sigma"} & set(r["sites"]), tag)
 
     def test_modes(self):
-        for mode, knob, expect, secure in (
-            ("default", None, "secure", True),
-            ("sigma", None, "secure", True),
-            ("crypten", None, "secure", True),
-            ("crypten_paper", None, "local", False),
-            ("default", "local", "local", False),
-            ("crypten_paper", "secure", "secure", True),
-        ):
-            ov = dict(SIM)
-            if mode == "crypten_paper" or knob == "local":
-                ov["mpc.allow_insecure_truncation"] = True
-            r = _run(_int_div_party, knob, mode=mode, overrides=ov)
-            tag = f"{mode}/{knob}"
-            self.assertEqual(r["mode"], expect, tag)
+        for mode in ("default", "sigma", "crypten", "crypten_paper"):
+            r = _run(_int_div_party, mode=mode, overrides=dict(SIM))
+            tag = f"{mode}"
             self._check(r, tag)
-            if secure:
-                self.assertGreaterEqual(
-                    r["truncs"],
-                    5,
-                    f"{tag}: every public-integer division is a TruncPr",
-                )
-            elif mode != "default":
-                self.assertEqual(
-                    r["truncs"],
-                    0,
-                    f"{tag}: local division must not open anything",
-                )
+            self.assertGreaterEqual(
+                r["truncs"],
+                5,
+                f"{tag}: every public-integer division is a TruncPr",
+            )
 
 
 if __name__ == "__main__":

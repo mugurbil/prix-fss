@@ -240,7 +240,7 @@ def prg_info():
 
         fss_eff = _fss_prg_tag()
     except Exception:  # noqa: BLE001
-        fss_eff = "unknown"
+        fss_eff = fss_cfg.lower() if fss_cfg else "unknown"
     prng_eff = _effective_prng_tag(prng_cfg)
     out = {
         "source": "cfg",

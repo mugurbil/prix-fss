@@ -81,7 +81,6 @@ from prix.fss.primitives import _chacha_block
 from prix.fss.primitives import _chacha_core
 from prix.fss.primitives import _chacha_prg4
 from prix.fss.primitives import _chacha_rounds
-from prix.fss.primitives import _convert_g
 from prix.fss.primitives import _convert_g_lanes
 from prix.fss.primitives import _cw_pack
 from prix.fss.primitives import _cw_unpack
@@ -94,9 +93,7 @@ from prix.fss.primitives import _lane_select
 from prix.fss.primitives import _lanes
 from prix.fss.primitives import _pack_bits_1d_jit
 from prix.fss.primitives import _prg2
-from prix.fss.primitives import _prg2_u64
 from prix.fss.primitives import _prg4
-from prix.fss.primitives import _prg4_u64
 from prix.fss.primitives import _rotl32
 from prix.fss.primitives import _smask
 from prix.fss.primitives import _u64

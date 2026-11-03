@@ -9,8 +9,10 @@ Dealer material (input-independent, single use), per element:
   oh      XOR shares of onehot(r_i) for every `chunk_bits`-bit chunk r_i of r,
           bit-packed
   m       XOR shares of fresh uniform mask bits m_k, one per variable y_k below
-  G       arithmetic shares of the monomials M_T = prod_{k in T} m_k the
-          output needs (and, for ltz, of q * M_T with q = MSB_n(r))
+  G       arithmetic shares of the monomials:
+          - eqz: M_T = prod_{k in T} m_k
+          - ltz: G_0 = q and G_T = (1 - 2q) prod_{k in T} m_k for T != 0
+            (q = MSB_n(r)), folding q into G so G needs only |monos| words
 
 Round 1 opens x + r (uniform). With c = (x + r) mod 2^n, c_i its chunks, the
 parties get locally XOR shares of eq_i = [c_i = r_i] = onehot(r_i)[c_i] and
@@ -22,9 +24,10 @@ monomials M_T, so its arithmetic shares are local:
   ltz: x < 0  <=>  MSB_n(x) = MSB_n(c) XOR q XOR B,
        B = [c mod 2^(n-1) < r mod 2^(n-1)]
        B = sum_i lt_i prod_{j > i} eq_j   (chunks of the low n-1 bits; the
-       terms are mutually exclusive, so the sum is exact), and with
-       p = MSB_n(c):
-       z = p + (1 - 2p) (q + B - 2 q B).
+       terms are mutually exclusive, so the sum is exact). With
+       p = MSB_n(c) and
+       q XOR B = alpha_0 + (1 - 2 alpha_0) q + sum_{T!=0} alpha_T (1 - 2q) M_T:
+       z = p + (1 - 2p) (q XOR B).
   eqz: x == 0 <=> c = r mod 2^n <=> prod_i eq_i  (chunks of all n bits).
 
 Security (semi-honest, non-colluding dealer): x + r and every e_k are uniform
@@ -87,18 +90,20 @@ def layout(kind, nbits, chunk_bits):
         eq_var = (-1,) + tuple(n_c + i - 1 for i in range(1, n_c))
         nvars = 2 * n_c - 1
         # B = lt_{C-1} + eq_{C-1} (lt_{C-2} + eq_{C-2} (... + eq_1 lt_0)),
-        # each y = a + b m.
-        sup = {0, 1 << lt_var[0]}
+        # each y = a + b m. Built in Horner order (monos[0] == 0) so _coeffs
+        # evaluates blocks without dictionary lookups.
+        monos = [0, 1 << lt_var[0]]
         for i in range(1, n_c):
-            sup = sup | {t | (1 << eq_var[i]) for t in sup}
-            sup |= {0, 1 << lt_var[i]}
+            eq_bit = 1 << eq_var[i]
+            monos = monos + [t | eq_bit for t in monos] + [1 << lt_var[i]]
     else:
         lt_var = ()
         eq_var = tuple(range(n_c))
         nvars = n_c
-        sup = {0}
+        monos = [0]
         for i in range(n_c):
-            sup = sup | {t | (1 << eq_var[i]) for t in sup}
+            eq_bit = 1 << eq_var[i]
+            monos = monos + [t | eq_bit for t in monos]
     if nvars > 63:
         raise ValueError("too many comparison chunks; raise mpc.cmp_chunk_bits")
     return Layout(
@@ -110,14 +115,13 @@ def layout(kind, nbits, chunk_bits):
         nvars,
         lt_var,
         eq_var,
-        tuple(sorted(sup)),
+        tuple(monos),
     )
 
 
 def material_width(lay):
     """Columns per element of the packed (oh | G) block."""
-    n_g = len(lay.monos) * (2 if lay.kind == "ltz" else 1)
-    return len(lay.chunks) * lay.words + n_g
+    return len(lay.chunks) * lay.words + len(lay.monos)
 
 
 def preproc_bits(lay, n):
@@ -140,7 +144,8 @@ def dealer_material(r, m, lay):
     """Return the cleartext (oh, G) block for masks r and mask bits m.
 
     r and m are int64 of shape (N,). The result is one (N, material_width)
-    int64 block: oh words then G.
+    int64 block: oh words then G. For ltz, q is folded directly into G
+    (G_0 = q, G_T = (1 - 2q) M_T for T != 0).
     """
     r_u = jax.lax.bitcast_convert_type(r, jnp.uint64)
     rv = _chunk_vals(r_u, lay)  # (N, C)
@@ -156,8 +161,11 @@ def dealer_material(r, m, lay):
         DATATYPE
     )  # (N, M)
     if lay.kind == "ltz":
-        q = (r_u >> jnp.uint64(lay.nbits - 1)) & jnp.uint64(1)
-        g = jnp.concatenate([g, g * q.astype(DATATYPE)[:, None]], axis=1)
+        q = ((r_u >> jnp.uint64(lay.nbits - 1)) & jnp.uint64(1)).astype(
+            DATATYPE
+        )
+        g = g * (1 - 2 * q)[:, None]
+        g = g.at[:, 0].set(q)
     return jnp.concatenate([oh, g], axis=1)
 
 
@@ -226,46 +234,39 @@ def _coeffs(e, lay):
     """Return the output's public coefficients alpha_T, (N, |monos|)."""
     a = e  # y_k = a_k + b_k m_k
     b = 1 - 2 * e
-    one = jnp.ones(e.shape[0], dtype=DATATYPE)
-    zero = jnp.zeros(e.shape[0], dtype=DATATYPE)
-
-    def mul(poly, k):  # poly * y_k
-        out = {}
-        for t, v in poly.items():
-            out[t] = out.get(t, zero) + a[:, k] * v
-            tk = t | (1 << k)
-            out[tk] = out.get(tk, zero) + b[:, k] * v
-        return out
-
-    def add_var(poly, k):
-        poly = dict(poly)
-        poly[0] = poly.get(0, zero) + a[:, k]
-        poly[1 << k] = poly.get(1 << k, zero) + b[:, k]
-        return poly
-
     if lay.kind == "ltz":
-        poly = add_var({}, lay.lt_var[0])
+        k0 = lay.lt_var[0]
+        c = jnp.stack([a[:, k0], b[:, k0]], axis=1)
         for i in range(1, len(lay.chunks)):
-            poly = add_var(mul(poly, lay.eq_var[i]), lay.lt_var[i])
-    else:
-        poly = {0: one}
-        for v in lay.eq_var:
-            poly = mul(poly, v)
-    return jnp.stack([poly.get(t, zero) for t in lay.monos], axis=-1)
+            ke, kl = lay.eq_var[i], lay.lt_var[i]
+            c = jnp.concatenate(
+                [
+                    c * a[:, ke : ke + 1],
+                    c * b[:, ke : ke + 1],
+                    b[:, kl : kl + 1],
+                ],
+                axis=1,
+            )
+            c = c.at[:, 0].add(a[:, kl])
+        return c
+    c = jnp.ones((e.shape[0], 1), dtype=DATATYPE)
+    for ke in lay.eq_var:
+        c = jnp.concatenate(
+            [c * a[:, ke : ke + 1], c * b[:, ke : ke + 1]], axis=1
+        )
+    return c
 
 
 @functools.partial(jax.jit, static_argnames=("lay", "is_rank0"))
 def output_share(c, e, g_share, lay, is_rank0):
     """Local round-2 step: arithmetic share of [x < 0] or [x == 0]."""
-    alpha = _coeffs(e, lay)  # (N, M)
-    n_m = len(lay.monos)
+    alpha = _coeffs(e, lay)  # (N, M), lay.monos[0] == 0
     if lay.kind == "eqz":
-        return jnp.sum(alpha * g_share[:, :n_m], axis=1)
-    b_sh = jnp.sum(alpha * g_share[:, :n_m], axis=1)  # B
-    qb_sh = jnp.sum(alpha * g_share[:, n_m:], axis=1)  # q B
-    q_sh = g_share[:, n_m + lay.monos.index(0)]  # q * M_empty = q
-    zp = q_sh + b_sh - 2 * qb_sh  # q XOR B
+        return jnp.sum(alpha * g_share, axis=1)
+    a0 = alpha[:, 0]
+    alpha = alpha.at[:, 0].set(1 - 2 * a0)
+    zp = jnp.sum(alpha * g_share, axis=1)  # (q XOR B) - a0
     c_u = jax.lax.bitcast_convert_type(c, jnp.uint64)
     p = ((c_u >> jnp.uint64(lay.nbits - 1)) & jnp.uint64(1)).astype(DATATYPE)
     z = (1 - 2 * p) * zp
-    return z + p if is_rank0 else z
+    return z + p + (1 - 2 * p) * a0 if is_rank0 else z

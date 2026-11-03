@@ -6,7 +6,6 @@ encoder:
   truncation: "egk"
   lut_indexing: "egk"
   trunc_pr: "egk"
-  int_div: "auto"
   wavelet_method: "pywt"
   haar_sampling: "mean"   # Curl: pywt.wavedec(..., 'haar')
   lut_shift: "exact"      # unused: Curl's one-hot LUT truncates with TruncPr
@@ -63,3 +62,5 @@ functions:
     method: "approximation"
 mpc:
   protocol: "beaver"
+  cmp: "onehot"
+  masked_weights: True

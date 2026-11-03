@@ -971,14 +971,17 @@ class TTPServer:
         """Generate party 0's share of the one-hot comparison material."""
         from prix import onehot_cmp
 
-        if len(self.generators) != 2:
-            raise ValueError("the one-hot comparison is 2-party only")
         lay = onehot_cmp.layout(kind, nbits, chunk_bits)
         r = self._get_additive_prss(size)
         m = self._get_binary_prss(size)
         val = onehot_cmp.dealer_material(r, m, lay)
-        rand = self._get_additive_prss(val.shape, remove_rank=True)
-        return onehot_cmp.combine_shares(val, rand, lay, True)
+        cw = len(lay.chunks) * lay.words
+        oh, g = val[:, :cw], val[:, cw:]
+        for gen in self.generators[1:]:
+            blk = generate_random_ring_element(val.shape, generator=gen)
+            oh = oh ^ blk[:, :cw]
+            g = g - blk[:, cw:]
+        return jnp.concatenate([oh, g], axis=1)
 
     def egk_trunc_pr_rng(self, size, exp):
         """Generate party 0's share of an `exp`-bit EGK truncation mask."""

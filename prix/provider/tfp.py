@@ -1032,7 +1032,6 @@ class TrustedFirstParty(TupleProvider):
         """
         import prix
         from prix.fss import _tfp_sigma_tr_key_jit
-        from prix.fss import fss_prg_lanes
 
         shape = tuple(size)
         n = int(np.prod(shape)) if len(shape) > 0 else 1
@@ -1040,8 +1039,7 @@ class TrustedFirstParty(TupleProvider):
         g_glob = prix.generators.get("global")
         g0 = prix.generators.get("prev")
         g1 = prix.generators.get("next")
-        lanes = fss_prg_lanes()
-        s_glob, c_glob = g_glob.next_offset((3 + 2 * (lanes - 1)) * n)
+        s_glob, c_glob = g_glob.next_offset(5 * n)
         k = 3 if with_msb else 2
         s0, c0 = g0.next_offset(k * n)
         s1, c1 = g1.next_offset(k * n)
@@ -1058,7 +1056,7 @@ class TrustedFirstParty(TupleProvider):
             shape,
             int(j_depth),
             is_rank0,
-            lanes,
+            2,
             bool(with_msb),
         )
         return _place_tuple(outs, shape, device=device)
@@ -1076,7 +1074,6 @@ class TrustedFirstParty(TupleProvider):
         """
         import prix
         from prix.fss import _tfp_wave_key_jit
-        from prix.fss import fss_prg_lanes
 
         shape = tuple(size)
         n = int(np.prod(shape)) if len(shape) > 0 else 1
@@ -1085,9 +1082,7 @@ class TrustedFirstParty(TupleProvider):
         g0 = prix.generators.get("prev")
         g1 = prix.generators.get("next")
         mode_s = str(mode)
-        lanes = fss_prg_lanes()
-        k_glob = 5 if mode_s == "haar" else (7 if mode_s == "bior_prob" else 9)
-        k_glob += (2 if mode_s in ("haar", "bior_prob") else 4) * (lanes - 1)
+        k_glob = 7 if mode_s == "haar" else (9 if mode_s == "bior_prob" else 13)
         k_przs = 4 if mode_s == "haar" else (9 if mode_s == "bior_prob" else 10)
         s_glob, c_glob = g_glob.next_offset(k_glob * n)
         s0, c0 = g0.next_offset(k_przs * n)
@@ -1117,6 +1112,6 @@ class TrustedFirstParty(TupleProvider):
             int(j_depth),
             mode_s,
             is_rank0,
-            lanes,
+            2,
         )
         return _place_tuple(outs, shape, device=device)

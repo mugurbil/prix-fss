@@ -39,14 +39,26 @@ def lt(self, y):
 
 def eq(self, y):
     """Returns self == y."""
-    if comm.get().get_world_size() == 2:
+    from prix.protocols import _cmp_method
+
+    if comm.get().get_world_size() == 2 or (
+        comm.get().get_world_size() >= 2
+        and not comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
+        and _cmp_method() == "onehot"
+    ):
         return (self - y)._eqz_2pc()
     return 1 - self.ne(y)
 
 
 def ne(self, y):
     """Returns self != y."""
-    if comm.get().get_world_size() == 2:
+    from prix.protocols import _cmp_method
+
+    if comm.get().get_world_size() == 2 or (
+        comm.get().get_world_size() >= 2
+        and not comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
+        and _cmp_method() == "onehot"
+    ):
         return 1 - self.eq(y)
     difference = self - y
     difference = type(difference).stack([difference, -difference])

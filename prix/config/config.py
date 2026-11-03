@@ -215,10 +215,10 @@ class PrixConfig:
     _DEFAULT_CONFIG_PATH = os.path.join(_PKG_CONFIG_DIR, "default.yaml")
 
     _PRESET_FILES = {
-        # Wave bior(5,3) FSS LUTs + SIGMA TR indexing + EGK product truncation
+        # PriX default: one-hot spline LUTs + exact floor + one-hot comparisons
         "default": "default.yaml",
-        "prix": "default.yaml",
-        "fss": "default.yaml",
+        # PriX with Function Secret Sharing (DPF/DCF + SIGMA TR + Wave LUTs)
+        "fss": "fss.yaml",
         # Hybrid HE-MPC linear evaluation via BFV homomorphic encryption
         "hybrid_he": "hybrid_he.yaml",
         "curl": "curl.yaml",  # widened tables, for real checkpoints
@@ -237,8 +237,6 @@ class PrixConfig:
         # CrypTen defaults incl. local truncation and CrypTen's softmax
         "crypten_paper": "crypten_paper.yaml",
         "fission": "fission.yaml",
-        # PriX's best non-FSS configuration (one-hot comparisons)
-        "grand": "grand.yaml",
     }
     _REMOVED_PRESETS = {
         "sigma_ext": "sigma",

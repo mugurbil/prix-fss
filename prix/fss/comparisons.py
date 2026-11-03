@@ -41,101 +41,44 @@ def dpf_gen_jit(
     Returns `cw_all` of shape `(nbits, N)` uint64 where each level packs
     `s_cw | t_cw_L | (t_cw_R << 1)` into a single 64-bit word.
     """
-    lanes = _lanes(k0_0, alpha)
-    if lanes:
-        if _use_aes_fss():
-            import prix.fss as _fss
+    if _use_aes_fss():
+        import prix.fss as _fss
 
-            return _fss._aes128_dpf_gen_jax(alpha, k0_0, k1_0, nbits)
-        s0 = _smask(k0_0, True)
-        s1 = _smask(k1_0, True)
-        t0 = jnp.zeros_like(alpha)
-        t1 = jnp.ones_like(alpha)
+        return _fss._aes128_dpf_gen_jax(alpha, k0_0, k1_0, nbits)
+    s0 = _smask(k0_0, True)
+    s1 = _smask(k1_0, True)
+    t0 = jnp.zeros_like(alpha)
+    t1 = jnp.ones_like(alpha)
 
-        def scan_lanes(carry, shift):
-            s0, t0, s1, t1 = carry
-            alpha_i = (alpha >> shift) & jnp.uint64(1)
-            s0L, t0L, s0R, t0R = _prg2(s0, True)
-            s1L, t1L, s1R, t1R = _prg2(s1, True)
+    def scan_lanes(carry, shift):
+        s0, t0, s1, t1 = carry
+        alpha_i = (alpha >> shift) & jnp.uint64(1)
+        s0L, t0L, s0R, t0R = _prg2(s0, True)
+        s1L, t1L, s1R, t1R = _prg2(s1, True)
 
-            go_right = alpha_i == jnp.uint64(1)
-            s_lose_0 = jnp.where(go_right, s0L, s0R)
-            s_lose_1 = jnp.where(go_right, s1L, s1R)
-            s_cw = s_lose_0 ^ s_lose_1
+        go_right = alpha_i == jnp.uint64(1)
+        s_lose_0 = jnp.where(go_right, s0L, s0R)
+        s_lose_1 = jnp.where(go_right, s1L, s1R)
+        s_cw = s_lose_0 ^ s_lose_1
 
-            t_cw_L = t0L ^ t1L ^ alpha_i ^ jnp.uint64(1)
-            t_cw_R = t0R ^ t1R ^ alpha_i
-            cw_packed = _cw_pack(s_cw, t_cw_L, t_cw_R, True)
+        t_cw_L = t0L ^ t1L ^ alpha_i ^ jnp.uint64(1)
+        t_cw_R = t0R ^ t1R ^ alpha_i
+        cw_packed = _cw_pack(s_cw, t_cw_L, t_cw_R, True)
 
-            s0_keep = jnp.where(go_right, s0R, s0L)
-            s1_keep = jnp.where(go_right, s1R, s1L)
-            t0_keep = jnp.where(go_right, t0R, t0L)
-            t1_keep = jnp.where(go_right, t1R, t1L)
-            t_cw_keep = jnp.where(go_right, t_cw_R, t_cw_L)
+        s0_keep = jnp.where(go_right, s0R, s0L)
+        s1_keep = jnp.where(go_right, s1R, s1L)
+        t0_keep = jnp.where(go_right, t0R, t0L)
+        t1_keep = jnp.where(go_right, t1R, t1L)
+        t_cw_keep = jnp.where(go_right, t_cw_R, t_cw_L)
 
-            s0_next = s0_keep ^ jnp.where(
-                t0 == jnp.uint64(1), s_cw, jnp.uint64(0)
-            )
-            s1_next = s1_keep ^ jnp.where(
-                t1 == jnp.uint64(1), s_cw, jnp.uint64(0)
-            )
-            t0_next = t0_keep ^ (t0 & t_cw_keep)
-            t1_next = t1_keep ^ (t1 & t_cw_keep)
-            return (s0_next, t0_next, s1_next, t1_next), cw_packed
-
-        shifts = jnp.arange(nbits - 1, -1, -1, dtype=jnp.uint64)
-        _, cw_all = jax.lax.scan(scan_lanes, (s0, t0, s1, t1), shifts)
-        return cw_all
-
-    one = jnp.uint64(1)
-    zero = jnp.uint64(0)
-    seed_mask = ~jnp.uint64(3)
-    clear_bit1 = ~jnp.uint64(2)
-    c_L = jnp.uint64(0x9E3779B97F4A7C15)
-    c_R = jnp.uint64(0x3C6EF372FE94F82A)
-    m1 = jnp.uint64(0xBF58476D1CE4E5B9)
-    m2 = jnp.uint64(0x94D049BB133111EB)
-
-    st0 = k0_0 & seed_mask
-    st1 = (k1_0 & seed_mask) | one
-
-    def mix2(s):
-        z1 = s + c_L
-        z1 = (z1 ^ (z1 >> jnp.uint64(30))) * m1
-        z1 = (z1 ^ (z1 >> jnp.uint64(27))) * m2
-        z1 = (z1 ^ (z1 >> jnp.uint64(31))) & clear_bit1
-        z2 = s + c_R
-        z2 = (z2 ^ (z2 >> jnp.uint64(30))) * m1
-        z2 = (z2 ^ (z2 >> jnp.uint64(27))) * m2
-        z2 = (z2 ^ (z2 >> jnp.uint64(31))) & clear_bit1
-        return z1, z2
-
-    def scan_body(carry, shift):
-        st0, st1 = carry
-        alpha_i = (alpha >> shift) & one
-        r_mask = zero - alpha_i
-        l_mask = ~r_mask
-
-        st0L, st0R = mix2(st0 & seed_mask)
-        st1L, st1R = mix2(st1 & seed_mask)
-
-        st_lose = ((st0L ^ st1L) & r_mask) | ((st0R ^ st1R) & l_mask)
-        s_cw = st_lose & seed_mask
-        t_cw_L = ((st0L ^ st1L) & one) ^ alpha_i ^ one
-        t_cw_R = ((st0R ^ st1R) & one) ^ alpha_i
-        cw_packed = s_cw | t_cw_L | (t_cw_R << one)
-
-        t_cw_keep = ((t_cw_L & l_mask) | (t_cw_R & r_mask)) & one
-        cw_keep = s_cw | t_cw_keep
-        st0_keep = (st0L & l_mask) | (st0R & r_mask)
-        st1_keep = (st1L & l_mask) | (st1R & r_mask)
-
-        st0_next = st0_keep ^ (cw_keep & (zero - (st0 & one)))
-        st1_next = st1_keep ^ (cw_keep & (zero - (st1 & one)))
-        return (st0_next, st1_next), cw_packed
+        s0_next = s0_keep ^ jnp.where(t0 == jnp.uint64(1), s_cw, jnp.uint64(0))
+        s1_next = s1_keep ^ jnp.where(t1 == jnp.uint64(1), s_cw, jnp.uint64(0))
+        t0_next = t0_keep ^ (t0 & t_cw_keep)
+        t1_next = t1_keep ^ (t1 & t_cw_keep)
+        return (s0_next, t0_next, s1_next, t1_next), cw_packed
 
     shifts = jnp.arange(nbits - 1, -1, -1, dtype=jnp.uint64)
-    _, cw_all = jax.lax.scan(scan_body, (st0, st1), shifts)
+    _, cw_all = jax.lax.scan(scan_lanes, (s0, t0, s1, t1), shifts)
     return cw_all
 
 
@@ -152,82 +95,56 @@ def dpf_eval_lt_jit(
     Computes an XOR share of `1{x < alpha}` for `nbits`-bit unsigned integer
     `x`.
     """
-    lanes = _lanes(s_init, x)
     one = jnp.uint64(1)
     zero = jnp.uint64(0)
     seed_mask = ~jnp.uint64(3)
 
-    if lanes:
-        if _use_aes_fss():
-            return _aes128_dpf_eval_lt_jax(x, s_init, cw_all, party_id, nbits)
-        s0_lo = jnp.broadcast_to(s_init[0] & seed_mask, x.shape) | jnp.uint64(
-            party_id & 1
-        )
-        s0_hi = jnp.broadcast_to(s_init[1], x.shape)
-        st = jnp.stack([s0_lo, s0_hi], axis=0)
-
-        def body(i, st):
-            lo = st[0]
-            t = lo & one
-            acc_bit1 = lo & jnp.uint64(2)
-            shift = jnp.uint64(nbits - 1 - i)
-            x_i = (x >> shift) & one
-            r_mask = zero - x_i
-            l_mask = ~r_mask
-            t_mask = zero - t
-
-            w = _chacha_block(st, 0x50524734, _chacha_rounds())
-            l_m32 = l_mask.astype(jnp.uint32)
-            r_m32 = r_mask.astype(jnp.uint32)
-            w_s_lo = (w[0] & l_m32) | (w[4] & r_m32)
-            w_s_hi = (w[1] & l_m32) | (w[5] & r_m32)
-            w_s2_lo = (w[2] & l_m32) | (w[6] & r_m32)
-            w_s2_hi = (w[3] & l_m32) | (w[7] & r_m32)
-            w_t = (w[8] & l_m32) | (w[9] & r_m32)
-
-            s_nr_lo = _u64(w_s_lo, w_s_hi) & seed_mask
-            s_nr_hi = _u64(w_s2_lo, w_s2_hi)
-            t_nr = (w_t & jnp.uint32(1)).astype(jnp.uint64)
-
-            cw_lo = cw_all[i, 0]
-            cw_hi = cw_all[i, 1]
-            s_cw_lo = cw_lo & seed_mask
-            t_cw = (cw_lo >> x_i) & one
-
-            s_next_lo = s_nr_lo ^ (s_cw_lo & t_mask)
-            s_next_hi = s_nr_hi ^ (cw_hi & t_mask)
-            t_next = t_nr ^ (t & t_cw)
-
-            new_acc_bit1 = acc_bit1 ^ (((one - x_i) & (t ^ t_next)) << one)
-            st_next_lo = s_next_lo | new_acc_bit1 | t_next
-            return jnp.stack([st_next_lo, s_next_hi], axis=0)
-
-        st_final = jax.lax.fori_loop(0, nbits, body, st)
-        return (st_final[0] >> one) & one
-
-    clear_bit1 = ~jnp.uint64(2)
-    c_L = jnp.uint64(0x9E3779B97F4A7C15)
-    m1 = jnp.uint64(0xBF58476D1CE4E5B9)
-    m2 = jnp.uint64(0x94D049BB133111EB)
-
-    st = jnp.broadcast_to(s_init & seed_mask, x.shape) | jnp.uint64(
+    if _use_aes_fss():
+        return _aes128_dpf_eval_lt_jax(x, s_init, cw_all, party_id, nbits)
+    s0_lo = jnp.broadcast_to(s_init[0] & seed_mask, x.shape) | jnp.uint64(
         party_id & 1
     )
-    acc = jnp.zeros_like(x)
-    for i in range(nbits):
-        t = st & one
-        x_i = (x >> jnp.uint64(nbits - 1 - i)) & one
-        z = (st & seed_mask) + (c_L << x_i)
-        z = (z ^ (z >> jnp.uint64(30))) * m1
-        z = (z ^ (z >> jnp.uint64(27))) * m2
-        z = z ^ (z >> jnp.uint64(31))
+    s0_hi = jnp.broadcast_to(s_init[1], x.shape)
+    st = jnp.stack([s0_lo, s0_hi], axis=0)
 
-        cw = cw_all[i]
-        cw_aligned = (cw & seed_mask) | ((cw >> x_i) & one)
-        st_next = (z & clear_bit1) ^ (cw_aligned & (zero - t))
-        acc = acc ^ ((one - x_i) & (st ^ st_next))
-        st = st_next
-    return acc & one
+    def body(i, st):
+        lo = st[0]
+        t = lo & one
+        acc_bit1 = lo & jnp.uint64(2)
+        shift = jnp.uint64(nbits - 1 - i)
+        x_i = (x >> shift) & one
+        r_mask = zero - x_i
+        l_mask = ~r_mask
+        t_mask = zero - t
+
+        w = _chacha_block(st, 0x50524734, _chacha_rounds())
+        l_m32 = l_mask.astype(jnp.uint32)
+        r_m32 = r_mask.astype(jnp.uint32)
+        w_s_lo = (w[0] & l_m32) | (w[4] & r_m32)
+        w_s_hi = (w[1] & l_m32) | (w[5] & r_m32)
+        w_s2_lo = (w[2] & l_m32) | (w[6] & r_m32)
+        w_s2_hi = (w[3] & l_m32) | (w[7] & r_m32)
+        w_t = (w[8] & l_m32) | (w[9] & r_m32)
+
+        s_nr_lo = _u64(w_s_lo, w_s_hi) & seed_mask
+        s_nr_hi = _u64(w_s2_lo, w_s2_hi)
+        t_nr = (w_t & jnp.uint32(1)).astype(jnp.uint64)
+
+        cw_lo = cw_all[i, 0]
+        cw_hi = cw_all[i, 1]
+        s_cw_lo = cw_lo & seed_mask
+        t_cw = (cw_lo >> x_i) & one
+
+        s_next_lo = s_nr_lo ^ (s_cw_lo & t_mask)
+        s_next_hi = s_nr_hi ^ (cw_hi & t_mask)
+        t_next = t_nr ^ (t & t_cw)
+
+        new_acc_bit1 = acc_bit1 ^ (((one - x_i) & (t ^ t_next)) << one)
+        st_next_lo = s_next_lo | new_acc_bit1 | t_next
+        return jnp.stack([st_next_lo, s_next_hi], axis=0)
+
+    st_final = jax.lax.fori_loop(0, nbits, body, st)
+    return (st_final[0] >> one) & one
 
 
 @_fss_jit(static_argnames=("party_id", "nbits"))

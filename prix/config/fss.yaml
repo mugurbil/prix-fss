@@ -1,0 +1,70 @@
+# Preset fss: PriX's Function Secret Sharing configuration. First-order
+# Chebyshev-node spline LUTs (wavelet_method: minimax), SIGMA's 1-round
+# faithful Truncate-Reduce for LUT indexing (lut_indexing: sigma), [EGK+20]
+# TruncPr for products, tail-safe GeLU/SiLU, range-extended saturating
+# inv_sqrt, and 48-bit DPF/DCF comparisons (fss_bits: 48).
+encoder:
+  precision_bits: 16
+  truncation: "egk"
+  lut_indexing: "sigma"
+  trunc_pr: "egk"
+  wavelet_method: "minimax"
+  haar_sampling: "left"
+  lut_shift: "exact"
+functions:
+  max:
+    method: "tree"
+  exp:
+    method: "bior"
+    all_neg: True
+    bior_size_bits: 6
+    lut_max_bits: 3
+  log:
+    method: "bior"
+    bior_size_bits: 8
+    lut_max_bits: 6
+  reciprocal:
+    method: "bior"
+    all_pos: True
+    bior_size_bits: 10
+    lut_max_bits: 6
+  sqrt:
+    method: "bior"
+    bior_size_bits: 6
+    lut_max_bits: 6
+  inv_sqrt:
+    method: "bior_scaled"
+    range_scales: [20, 12, 6, 0]
+    saturate: True
+    window_endpoint_tables: True
+    bior_size_bits: 12
+    lut_max_bits: 16
+  sigmoid_tanh:
+    method: "bior"
+    bior_size_bits: 9
+    sigmoid_lut_max_bits: 4
+    tanh_lut_max_bits: 3
+  trigonometry:
+    method: "bior"
+    bior_size_bits: 8
+  erf:
+    method: "bior"
+    bior_size_bits: 8
+    lut_max_bits: 5
+  gelu:
+    method: "bior"
+    bior_size_bits: 5
+    lut_max_bits: 2
+  silu:
+    method: "bior"
+    bior_size_bits: 5
+    lut_max_bits: 4
+  softmax:
+    method: "approximation"
+  log_softmax:
+    method: "approximation"
+  layernorm:
+    method: "approximation"
+mpc:
+  protocol: "fss"
+  fss_bits: 48

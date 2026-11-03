@@ -779,8 +779,10 @@ def layernorm(self, weight=None, bias=None, eps=1e-5, prescale_bits=None):
     else:
         raise ValueError(f"Unrecognized method {method} for layernorm")
 
-    if weight is not None:
+    if weight is not None and not (
+        isinstance(weight, (int, float)) and weight == 1
+    ):
         out = out * weight
-    if bias is not None:
+    if bias is not None and not (isinstance(bias, (int, float)) and bias == 0):
         out = out + bias
     return out

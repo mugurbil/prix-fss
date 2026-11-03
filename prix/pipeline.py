@@ -124,23 +124,6 @@ class PipelinedLinearExecutor:
                 else w_t.share
             )
 
-            do_local_trunc = (
-                x_k.precision > 0
-                and w_t.precision > 0
-                and cfg.encoder.truncation == "crypten"
-                and comm.get().get_world_size() <= 2
-                and not ringprobe.ENABLED
-            )
-            if (
-                do_local_trunc
-                and comm.is_initialized()
-                and comm.get().get_world_size() >= 2
-            ):
-                import prix
-
-                prix.check_truncation_security(comm.get().get_world_size())
-            trunc_div = (1 << w_t.precision) if do_local_trunc else 1
-
             # Check for masked weights linear triple optimization
             is_param = getattr(w_t, "_is_parameter", False)
             if (
@@ -168,7 +151,7 @@ class PipelinedLinearExecutor:
                 )
                 eps_s = _sub_jit(x_sh, a.share)
                 handle = comm.get().all_reduce(eps_s, op="sum", async_op=True)
-                return ("linear", handle, c, y_sh, trunc_div, dev_c, x_k)
+                return ("linear", handle, c, y_sh, dev_c, x_k)
 
             # General Beaver triple path
             a, b, c = provider.generate_additive_triple(
@@ -184,7 +167,6 @@ class PipelinedLinearExecutor:
                     handle,
                     (a, b, c),
                     (x_sh, y_sh),
-                    trunc_div,
                     dev_c,
                     x_k,
                 )
@@ -198,7 +180,6 @@ class PipelinedLinearExecutor:
                     handle,
                     (a, b, c),
                     (x_sh, y_sh),
-                    trunc_div,
                     dev_c,
                     x_k,
                 )
@@ -207,25 +188,23 @@ class PipelinedLinearExecutor:
             kind = item[0]
             is_rank0 = comm.get().get_rank() == 0
             if kind == "linear":
-                _, handle, c, y_sh, trunc_div, dev_c, x_k = item
+                _, handle, c, y_sh, dev_c, x_k = item
                 epsilon = handle.wait()
-                c.share = _linear_matmul_combine(
-                    c.share, epsilon, y_sh, trunc_div
-                )
+                c.share = _linear_matmul_combine(c.share, epsilon, y_sh)
                 if isinstance(dev_c, jax.sharding.NamedSharding):
                     c.share = to_jax(c.share, device=dev_c, dtype=DATATYPE)
                 out = c
             elif kind == "general_same":
-                _, handle, (a, b, c), (x_sh, y_sh), trunc_div, dev_c, x_k = item
+                _, handle, (a, b, c), (x_sh, y_sh), dev_c, x_k = item
                 ed = handle.wait()
                 c.share = _beaver_matmul_combine_ed(
-                    c.share, ed, a.share, b.share, trunc_div, is_rank0
+                    c.share, ed, a.share, b.share, is_rank0
                 )
                 if isinstance(dev_c, jax.sharding.NamedSharding):
                     c.share = to_jax(c.share, device=dev_c, dtype=DATATYPE)
                 out = c
             else:
-                _, handle, (a, b, c), (x_sh, y_sh), trunc_div, dev_c, x_k = item
+                _, handle, (a, b, c), (x_sh, y_sh), dev_c, x_k = item
                 res = handle.wait()
                 epsilon, delta = res[0], res[1]
                 c.share = _beaver_matmul_combine(
@@ -234,7 +213,6 @@ class PipelinedLinearExecutor:
                     delta,
                     a.share,
                     b.share,
-                    trunc_div,
                     is_rank0,
                 )
                 if isinstance(dev_c, jax.sharding.NamedSharding):
@@ -245,7 +223,7 @@ class PipelinedLinearExecutor:
             )
 
             # Handle fixed-point truncation (async for 1-round EGK TruncPr)
-            if trunc_div <= 1 and x_k.precision > 0 and w_t.precision > 0:
+            if x_k.precision > 0 and w_t.precision > 0:
                 method = cfg.encoder.truncation
                 if (
                     method == "egk"
@@ -302,9 +280,7 @@ class PipelinedLinearExecutor:
                 )
             elif tag == "sync_trunc":
                 _, out, method, x_prec, w_prec = r2_item
-                if method == "crypten":
-                    out = out.div_(2**w_prec)
-                elif method == "egk":
+                if method == "egk":
                     out = out.egk_trunc_pr(62, w_prec)
                 elif method == "fission":
                     out.precision = x_prec + w_prec

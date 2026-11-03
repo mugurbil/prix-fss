@@ -9,8 +9,8 @@
 
 Runs with 2 parties and a simulated TFP dealer, comparing on identical inputs:
   default       mode="default"
-                First-order Chebyshev-node spline tables + SIGMA TR indexing +
-                EGK, 48-bit comparisons
+                PriX without FSS: one-hot spline LUTs + exact floor + 2-round
+                one-hot comparisons
   wave_det      mode="wave"  lut_indexing="wave"
                 2-rd bior2.2 (pywt) LUT, (J+j)-level Grotto DPF + j-level DCF
   wave_sigma_tr mode="wave"  lut_indexing="sigma"
@@ -26,9 +26,9 @@ Runs with 2 parties and a simulated TFP dealer, comparing on identical inputs:
                 Curl 4-rd bior2.2 (pywt) LUTs (pre-expanded one-hot + EGK trunc)
   shaft         mode="shaft"
                 SHAFT Fourier activations + ODE softmax
-  grand         mode="grand"
-                default's tables without FSS: one-hot LUTs + 2-round one-hot
-                comparisons
+  fss           mode="fss"
+                First-order Chebyshev-node spline tables + SIGMA TR indexing +
+                EGK, 48-bit FSS comparisons
 
 For every benchmark we report (medians over --repeats timed runs after one
 untimed warm-up, with the per-repeat samples, IQR and p10/p90 stored next to
@@ -125,8 +125,8 @@ VARIANTS = {
         "default",
         None,
         None,
-        "PriX default (first-order spline LUTs J=5 + SIGMA TR + EGK, "
-        "tail-safe GeLU/SiLU, fss_bits=48)",
+        "PriX default (one-hot spline LUTs + exact floor + "
+        "one-hot comparisons)",
     ),
     "wave_det": (
         "wave",
@@ -149,11 +149,12 @@ VARIANTS = {
     "sigma": ("sigma", "sigma", "egk", 'SIGMA (mode="sigma")'),
     "curl": ("curl", None, None, 'Curl (mode="curl")'),
     "shaft": ("shaft", None, None, 'SHAFT (mode="shaft")'),
-    "grand": (
-        "grand",
+    "fss": (
+        "fss",
         None,
         None,
-        'PriX without FSS (mode="grand": one-hot LUTs + one-hot comparisons)',
+        'PriX with FSS (mode="fss": first-order spline LUTs J=5 + SIGMA TR + '
+        "EGK, tail-safe GeLU/SiLU, fss_bits=48)",
     ),
     # Range-extended LayerNorm variant of SIGMA (same 0th-order Haar protocols,
     # only the 1/sqrt(x) domain differs), so the block-MAE gap between `sigma`
@@ -247,12 +248,45 @@ for _k, _v in _NUMERICS_OVERRIDES.items():
 
 # Variants that are presets without extra knobs (GLUE / real-weight drivers).
 PRESET_VARIANTS = {
+    "fss": ("fss", None, None, 'PriX FSS (mode="fss")'),
+    "wave": ("wave", None, None, 'PriX Wave (mode="wave")'),
     "poly": ("poly", None, None, 'Piecewise polynomials (mode="poly")'),
     "crypten": (
         "crypten",
         None,
         None,
         'CrypTen approximations (mode="crypten")',
+    ),
+    "wave_paper": (
+        "wave_paper",
+        None,
+        None,
+        'Wave published paper settings (mode="wave_paper")',
+    ),
+    "sigma_paper": (
+        "sigma_paper",
+        None,
+        None,
+        'SIGMA published paper settings (mode="sigma_paper")',
+    ),
+    "curl_paper": (
+        "curl_paper",
+        None,
+        None,
+        'Curl published paper settings (mode="curl_paper")',
+    ),
+    "shaft_paper": (
+        "shaft_paper",
+        None,
+        None,
+        'SHAFT published paper settings (mode="shaft_paper")',
+    ),
+    "puma": ("puma", None, None, 'PUMA published paper settings (mode="puma")'),
+    "crypten_paper": (
+        "crypten_paper",
+        None,
+        None,
+        'CrypTen published paper settings (mode="crypten_paper")',
     ),
 }
 
@@ -280,15 +314,6 @@ def apply_variant(
     extra_ov = dict(EXTRA_OVERRIDES.get(key, {}))
     if extra:
         extra_ov.update(extra)
-    if (
-        prod_trunc == "crypten"
-        or lut_trunc == "crypten"
-        or extra_ov.get("encoder.truncation") == "crypten"
-        or extra_ov.get("encoder.lut_indexing") == "crypten"
-        or extra_ov.get("encoder.int_div") == "local"
-        or mode.endswith("_paper")
-    ):
-        extra_ov.setdefault("mpc.allow_insecure_truncation", True)
     prix.set_mode(mode, overrides=extra_ov or None)
     if lut_trunc is not None:
         cfg.encoder.lut_indexing = lut_trunc

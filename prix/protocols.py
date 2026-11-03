@@ -53,14 +53,6 @@ def _rsub_scalar_jit(x_share, y_int):
     return y_int - x_share
 
 
-@functools.partial(jax.jit, static_argnames=("trunc_div",))
-def _mul_div_scalar_jit(x_share, y_int, trunc_div: int):
-    res = x_share * y_int
-    if trunc_div > 1:
-        res = jax.lax.div(res, jnp.int64(trunc_div))
-    return res
-
-
 @jax.jit
 def _div_scalar_jit(x_share, y_int):
     return jax.lax.div(x_share, y_int)
@@ -76,28 +68,18 @@ def _beaver_pre_diff(x_share, y_share, a_share, b_share):
     return x_share - a_share, y_share - b_share
 
 
-@functools.partial(jax.jit, static_argnames=("trunc_div", "is_rank0"))
-def _beaver_mul_combine_ed(
-    c_share, ed, a_share, b_share, trunc_div: int, is_rank0: bool
-):
+@functools.partial(jax.jit, static_argnames=("is_rank0",))
+def _beaver_mul_combine_ed(c_share, ed, a_share, b_share, is_rank0: bool):
     eps = ed[0]
     delta = ed[1]
     b_eff = (b_share + delta) if is_rank0 else b_share
-    res = c_share + eps * b_eff + a_share * delta
-    if trunc_div > 1:
-        res = jax.lax.div(res, jnp.int64(trunc_div))
-    return res
+    return c_share + eps * b_eff + a_share * delta
 
 
-@functools.partial(jax.jit, static_argnames=("trunc_div", "is_rank0"))
-def _beaver_mul_combine(
-    c_share, eps, delta, a_share, b_share, trunc_div: int, is_rank0: bool
-):
+@functools.partial(jax.jit, static_argnames=("is_rank0",))
+def _beaver_mul_combine(c_share, eps, delta, a_share, b_share, is_rank0: bool):
     b_eff = (b_share + delta) if is_rank0 else b_share
-    res = c_share + eps * b_eff + a_share * delta
-    if trunc_div > 1:
-        res = jax.lax.div(res, jnp.int64(trunc_div))
-    return res
+    return c_share + eps * b_eff + a_share * delta
 
 
 def _has_fraction(y):
@@ -152,25 +134,20 @@ def _matmul_promoting_1d(a, b, fn):
     return out
 
 
-@functools.partial(jax.jit, static_argnames=("trunc_div", "is_rank0"))
-def _beaver_matmul_combine_ed(
-    c_share, ed, a_share, b_share, trunc_div: int, is_rank0: bool
-):
+@functools.partial(jax.jit, static_argnames=("is_rank0",))
+def _beaver_matmul_combine_ed(c_share, ed, a_share, b_share, is_rank0: bool):
     eps = ed[0]
     delta = ed[1]
     b_eff = (b_share + delta) if is_rank0 else b_share
     lhs = jnp.stack([eps, a_share], axis=0)
     rhs = jnp.stack([b_eff, delta], axis=0)
     prods = _int64_matmul(lhs, rhs)
-    res = c_share + prods[0] + prods[1]
-    if trunc_div > 1:
-        res = jax.lax.div(res, jnp.int64(trunc_div))
-    return res
+    return c_share + prods[0] + prods[1]
 
 
-@functools.partial(jax.jit, static_argnames=("trunc_div", "is_rank0"))
+@functools.partial(jax.jit, static_argnames=("is_rank0",))
 def _beaver_matmul_combine(
-    c_share, eps, delta, a_share, b_share, trunc_div: int, is_rank0: bool
+    c_share, eps, delta, a_share, b_share, is_rank0: bool
 ):
     b_eff = (b_share + delta) if is_rank0 else b_share
     if eps.ndim > b_eff.ndim:
@@ -184,32 +161,23 @@ def _beaver_matmul_combine(
     lhs = jnp.stack([eps, a_share], axis=0)
     rhs = jnp.stack([b_eff, delta], axis=0)
     prods = _int64_matmul(lhs, rhs)
-    res = c_share + prods[0] + prods[1]
-    if trunc_div > 1:
-        res = jax.lax.div(res, jnp.int64(trunc_div))
-    return res
+    return c_share + prods[0] + prods[1]
 
 
-@functools.partial(jax.jit, static_argnames=("trunc_div",))
-def _linear_mul_combine(c_share, eps, y_share, trunc_div: int):
-    res = c_share + eps * y_share
-    if trunc_div > 1:
-        res = jax.lax.div(res, jnp.int64(trunc_div))
-    return res
+@jax.jit
+def _linear_mul_combine(c_share, eps, y_share):
+    return c_share + eps * y_share
 
 
-@functools.partial(jax.jit, static_argnames=("trunc_div",))
-def _linear_matmul_combine(c_share, eps, y_share, trunc_div: int):
+@jax.jit
+def _linear_matmul_combine(c_share, eps, y_share):
     if eps.ndim > y_share.ndim:
         pad = (1,) * (eps.ndim - y_share.ndim)
         y_share = y_share.reshape(pad + y_share.shape)
     elif y_share.ndim > eps.ndim:
         pad = (1,) * (y_share.ndim - eps.ndim)
         eps = eps.reshape(pad + eps.shape)
-    res = c_share + _int64_matmul(eps, y_share)
-    if trunc_div > 1:
-        res = jax.lax.div(res, jnp.int64(trunc_div))
-    return res
+    return c_share + _int64_matmul(eps, y_share)
 
 
 def _prov_mod():
@@ -240,7 +208,7 @@ def _w_src_kw(w):
     return {"_w_src": src} if src else {}
 
 
-def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
+def _beaver_protocol(op, x, y, *args, **kwargs):
     """Perform Beaver protocol for additively secret-shared Arrays x and y."""
     from prix.array import Array
 
@@ -294,18 +262,12 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
             eps_s = _sub_jit(x_sh, a.share)
             epsilon = comm.get().all_reduce(eps_s, op="sum")
             if op == "mul":
-                c.share = _linear_mul_combine(
-                    c.share, epsilon, y_sh, _trunc_div
-                )
+                c.share = _linear_mul_combine(c.share, epsilon, y_sh)
             elif op == "matmul":
-                c.share = _linear_matmul_combine(
-                    c.share, epsilon, y_sh, _trunc_div
-                )
+                c.share = _linear_matmul_combine(c.share, epsilon, y_sh)
             else:
                 z = _eval_ring_op(op, epsilon, y_sh, *args, **kwargs)
                 c.share = c.share + z
-                if _trunc_div > 1:
-                    c.share = jax.lax.div(c.share, jnp.int64(_trunc_div))
             if isinstance(dev_c, jax.sharding.NamedSharding):
                 c.share = to_jax(c.share, device=dev_c, dtype=DATATYPE)
             return c
@@ -323,9 +285,7 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
             x_sh, y_sh
         )
         ed = comm.get().all_reduce(ed_share, op="sum")
-        out_share = _beaver_mul_combine_ed(
-            c_sh, ed, a_sh, b_sh, _trunc_div, is_rank0
-        )
+        out_share = _beaver_mul_combine_ed(c_sh, ed, a_sh, b_sh, is_rank0)
         return Array.from_shares(out_share, precision=0, device=dev_c)
 
     a, b, c = provider.generate_additive_triple(
@@ -350,14 +310,14 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
         ed = comm.get().all_reduce(ed_share, op="sum")
         if op == "mul":
             c.share = _beaver_mul_combine_ed(
-                c.share, ed, a.share, b.share, _trunc_div, is_rank0
+                c.share, ed, a.share, b.share, is_rank0
             )
             if isinstance(dev_c, jax.sharding.NamedSharding):
                 c.share = to_jax(c.share, device=dev_c, dtype=DATATYPE)
             return c
         elif op == "matmul":
             c.share = _beaver_matmul_combine_ed(
-                c.share, ed, a.share, b.share, _trunc_div, is_rank0
+                c.share, ed, a.share, b.share, is_rank0
             )
             if isinstance(dev_c, jax.sharding.NamedSharding):
                 c.share = to_jax(c.share, device=dev_c, dtype=DATATYPE)
@@ -371,11 +331,11 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
 
     if op == "mul":
         c.share = _beaver_mul_combine(
-            c.share, epsilon, delta, a.share, b.share, _trunc_div, is_rank0
+            c.share, epsilon, delta, a.share, b.share, is_rank0
         )
     elif op == "matmul":
         c.share = _beaver_matmul_combine(
-            c.share, epsilon, delta, a.share, b.share, _trunc_div, is_rank0
+            c.share, epsilon, delta, a.share, b.share, is_rank0
         )
     else:
         z = _eval_ring_op(
@@ -389,17 +349,15 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
     return c
 
 
-@functools.partial(jax.jit, static_argnames=("trunc_div", "is_rank0"))
-def _square_combine_jit(r_share, r2_share, eps, trunc_div: int, is_rank0: bool):
+@functools.partial(jax.jit, static_argnames=("is_rank0",))
+def _square_combine_jit(r_share, r2_share, eps, is_rank0: bool):
     res = r2_share + jnp.int64(2) * r_share * eps
     if is_rank0:
         res = res + eps * eps
-    if trunc_div > 1:
-        res = jax.lax.div(res, jnp.int64(trunc_div))
     return res
 
 
-def _square(x, trunc_div=1):
+def _square(x):
     from prix.array import Array
 
     provider = get_default_provider()
@@ -412,17 +370,13 @@ def _square(x, trunc_div=1):
     ):
         eps_share, r_sh, r2_sh = provider.square_and_pre(x.share)
         epsilon = comm.get().all_reduce(eps_share, op="sum")
-        out_share = _square_combine_jit(
-            r_sh, r2_sh, epsilon, trunc_div, is_rank0
-        )
+        out_share = _square_combine_jit(r_sh, r2_sh, epsilon, is_rank0)
         return Array.from_shares(out_share, precision=0, device=x.device)
 
     r, r2 = provider.square(x.size(), device=x.device)
     eps_share = _sub_jit(x.share, r.share)
     epsilon = comm.get().all_reduce(eps_share, op="sum")
-    r2.share = _square_combine_jit(
-        r.share, r2.share, epsilon, trunc_div, is_rank0
-    )
+    r2.share = _square_combine_jit(r.share, r2.share, epsilon, is_rank0)
     return r2
 
 
@@ -572,20 +526,18 @@ def masked_weights_active():
         mode = mode == "true"
     if not mode:
         return False
-    if comm.get().get_world_size() != 2:
-        raise ValueError("mpc.masked_weights needs exactly 2 computing parties")
     return True
 
 
 def _cmp_method():
     """Returns `mpc.cmp`: "gmw" (A2B + carry circuit) or "onehot"."""
-    m = str(getattr(cfg.mpc, "cmp", "gmw") or "gmw").strip().lower()
+    m = str(getattr(cfg.mpc, "cmp", "onehot") or "onehot").strip().lower()
     if m not in ("gmw", "onehot"):
         raise ValueError(f"mpc.cmp must be 'gmw' or 'onehot', got {m!r}")
     return m
 
 
-def _onehot_cmp(x, kind):
+def _onehot_cmp(x, kind, nbits=None):
     """Computes [x < 0] ("ltz") or [x == 0] ("eqz") with `prix.onehot_cmp`.
 
     Two rounds; exact for |x| < 2^(mpc.cmp_bits - 1).
@@ -595,9 +547,10 @@ def _onehot_cmp(x, kind):
     from prix.array import Array
     from prix.array import Ptype
 
-    if comm.get().get_world_size() != 2:
-        raise ValueError("mpc.cmp: onehot needs exactly 2 computing parties")
-    nbits = int(getattr(cfg.mpc, "cmp_bits", 32))
+    if comm.get().get_world_size() < 2:
+        raise ValueError("mpc.cmp: onehot needs at least 2 computing parties")
+    cfg_bits = int(getattr(cfg.mpc, "cmp_bits", 48))
+    nbits = cfg_bits if nbits is None else max(2, min(int(nbits), cfg_bits))
     chunk_bits = int(getattr(cfg.mpc, "cmp_chunk_bits", 8))
     lay = onehot_cmp.layout(kind, nbits, chunk_bits)
     shape = tuple(x.size())
@@ -622,34 +575,6 @@ def _onehot_cmp(x, kind):
         device=x.device,
         ptype=Ptype.arithmetic,
     )
-
-
-def int_div_mode():
-    """Return `Array.div(int)` division mode (`'secure'` or `'local'`)."""
-    mode = (
-        str(getattr(cfg.encoder, "int_div", "auto") or "auto").strip().lower()
-    )
-    if mode == "auto":
-        res = (
-            "local"
-            if cfg.encoder.truncation in ("crypten", "fission")
-            else "secure"
-        )
-    elif mode not in ("secure", "local"):
-        raise ValueError(
-            f"encoder.int_div must be 'auto', 'secure' or 'local', got {mode!r}"
-        )
-    else:
-        res = mode
-    if (
-        res == "local"
-        and comm.is_initialized()
-        and comm.get().get_world_size() >= 2
-    ):
-        import prix
-
-        prix.check_truncation_security(comm.get().get_world_size())
-    return res
 
 
 def _secure_int_div(x, y):

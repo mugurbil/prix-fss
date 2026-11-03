@@ -5,10 +5,9 @@
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
-  truncation: "crypten"
-  lut_indexing: "crypten"
+  truncation: "egk"
+  lut_indexing: "egk"
   trunc_pr: "egk"
-  int_div: "auto"
   wavelet_method: "minimax"
   haar_sampling: "left"   # unused: no LUTs
   lut_shift: "exact"      # unused
@@ -55,3 +54,5 @@ functions:
     method: "approximation"
 mpc:
   protocol: "beaver"
+  cmp: "onehot"
+  masked_weights: True

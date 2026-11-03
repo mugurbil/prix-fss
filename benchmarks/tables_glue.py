@@ -46,6 +46,8 @@ TASK_LABELS = {
 }
 VARIANT_LABELS = {
     "default": "PriX default",
+    "fss": "PriX FSS",
+    "wave": "Wave",
     "sigma": "SIGMA",
     "sigma_ext": "SIGMA (ext.\\ LN)",
     "wave_det": "Wave",
@@ -53,7 +55,71 @@ VARIANT_LABELS = {
     "shaft": "SHAFT",
     "poly": "Poly",
     "crypten": "CrypTen",
+    "wave_paper": "Wave (paper)",
+    "sigma_paper": "SIGMA (paper)",
+    "curl_paper": "Curl (paper)",
+    "shaft_paper": "SHAFT (paper)",
+    "puma": "PUMA (paper)",
+    "crypten_paper": "CrypTen (paper)",
 }
+
+# GLUE accuracy numbers reported in original published papers for
+# BERT-base / RoBERTa-base:
+# SHAFT (NDSS'25 Table 3), Curl (USENIX Security'24 Table 3),
+# SIGMA (PETS'24), PUMA (USENIX Security'23).
+PAPER_REPORTED_GLUE = {
+    # (task, preset): (paper_task_acc, max_tolerated_plaintext_drop)
+    ("bert_base_sst2", "shaft"): (92.4, 1.0),
+    ("bert_base_sst2", "shaft_paper"): (92.4, 1.0),
+    ("bert_base_sst2", "curl"): (92.3, 1.0),
+    ("bert_base_sst2", "curl_paper"): (92.3, 1.0),
+    ("bert_base_sst2", "sigma"): (92.5, 1.0),
+    ("bert_base_sst2", "sigma_paper"): (92.5, 1.0),
+    ("bert_base_sst2", "poly"): (92.3, 1.0),
+    ("bert_base_sst2", "puma"): (92.3, 1.0),
+    ("bert_base_mrpc", "shaft"): (88.0, 2.0),
+    ("bert_base_mrpc", "shaft_paper"): (88.0, 2.0),
+    ("bert_base_mrpc", "curl"): (87.5, 2.0),
+    ("bert_base_mrpc", "curl_paper"): (87.5, 2.0),
+    ("bert_base_mrpc", "sigma"): (87.8, 2.0),
+    ("bert_base_mrpc", "poly"): (87.0, 2.0),
+    ("bert_base_mnli", "shaft"): (84.3, 1.5),
+    ("bert_base_mnli", "shaft_paper"): (84.3, 1.5),
+    ("bert_base_mnli", "curl"): (84.1, 1.5),
+    ("bert_base_mnli", "curl_paper"): (84.1, 1.5),
+}
+
+
+def compare_with_paper_glue(results):
+    """Compare measured GLUE accuracy and drop against paper numbers."""
+    doc = _load(results)
+    comparisons = {}
+    for _tag, run in doc.get("runs", {}).items():
+        model = run.get("model", "")
+        for v, data in run.get("variants", {}).items():
+            base_v = v.split("#")[0]
+            ref = PAPER_REPORTED_GLUE.get((model, base_v))
+            if ref is not None:
+                paper_acc, max_drop = ref
+                task_acc = data.get("task_acc")
+                pt_acc = data.get("plaintext_acc")
+                drop = (
+                    (pt_acc - task_acc)
+                    if (pt_acc is not None and task_acc is not None)
+                    else None
+                )
+                comparisons[f"{model}:{base_v}"] = {
+                    "model": model,
+                    "variant": base_v,
+                    "measured_acc": task_acc,
+                    "paper_acc": paper_acc,
+                    "measured_drop": drop,
+                    "max_tolerated_drop": max_drop,
+                    "meets_paper_target": bool(
+                        drop is not None and drop <= max_drop
+                    ),
+                }
+    return comparisons
 
 
 def _load(results):

@@ -15,7 +15,7 @@ from prix import onehot_cmp as oc
 SIM = {"mpc.provider": "TFP", "mpc.simulated_dealer": True}
 
 
-def _run(fn, *args, mode="grand", overrides=None, timeout=900):
+def _run(fn, *args, mode="default", overrides=None, timeout=900, world_size=2):
     """Run prix.run with `mode` and `overrides` applied in the parent.
 
     The children get a snapshot of the parent's config.
@@ -24,7 +24,7 @@ def _run(fn, *args, mode="grand", overrides=None, timeout=900):
         prix.cfg.load_config(mode)
         for k, v in (overrides or {}).items():
             prix.cfg[k] = v
-        return prix.run(fn, *args, world_size=2, timeout=timeout)
+        return prix.run(fn, *args, world_size=world_size, timeout=timeout)
 
 
 def _edge_values(nbits):
@@ -127,15 +127,15 @@ class TestOneHotComparison(unittest.TestCase):
             name: _run(_party_activations, mode=mode, overrides=ov)
             for name, (mode, ov) in {
                 "default": ("default", {}),
-                "grand": ("grand", {}),
-                "egk": ("grand", {"encoder.lut_indexing": "egk"}),
+                "fss": ("fss", {}),
+                "egk": ("default", {"encoder.lut_indexing": "egk"}),
             }.items()
         }
         for i in (0, 1):  # gelu, silu
             ref = np.abs(got["default"][i])
-            d_grand = np.abs(got["grand"][i] - got["default"][i]).max()
+            d_fss = np.abs(got["fss"][i] - got["default"][i]).max()
             d_egk = np.abs(got["egk"][i] - got["default"][i]).max()
-            self.assertLess(d_grand, 2e-4, i)
+            self.assertLess(d_fss, 2e-4, i)
             self.assertGreater(d_egk, 5e-3, i)
             self.assertTrue(np.isfinite(ref).all())
 
@@ -144,6 +144,7 @@ class TestOneHotComparison(unittest.TestCase):
         self.assertEqual(len(lay.chunks), 6)  # the low 47 bits
         self.assertEqual(lay.nvars, 11)  # lt_0..lt_5, eq_1..eq_5
         self.assertEqual(len(lay.monos), 2**5 + 2**6 - 1)
+        self.assertEqual(oc.material_width(lay), 6 * 4 + (2**5 + 2**6 - 1))
         self.assertEqual(oc.layout("eqz", 48, 8).nvars, 6)
         with self.assertRaises(ValueError):
             oc.layout("ltz", 65, 8)
@@ -197,6 +198,35 @@ class TestOneHotComparison(unittest.TestCase):
             np.testing.assert_allclose(
                 mx, x.reshape(7, 7).max(-1), atol=2e-3, err_msg=mode
             )
+
+    def test_world_size_and_truncmod_width(self):
+        # 1-party execution works with mode="default"
+        relu, gt, eq, mx = _run(_party_ops, mode="default", world_size=1)
+        x = np.linspace(-6, 6, 49)
+        np.testing.assert_allclose(relu, np.maximum(x, 0), atol=2e-3)
+        np.testing.assert_array_equal(gt, (x > 0.5).astype(float))
+        np.testing.assert_array_equal(eq, np.ones_like(x))
+        np.testing.assert_allclose(mx, x.reshape(7, 7).max(-1), atol=2e-3)
+
+        # >2 parties works with onehot comparison
+        for sim in ({}, SIM):
+            with self.subTest(provider="TFP" if sim else "TTP"):
+                r_ops = _run(
+                    _party_ops, mode="default", overrides=sim, world_size=3
+                )
+                np.testing.assert_allclose(
+                    r_ops[0], np.maximum(x, 0), atol=2e-3
+                )
+                np.testing.assert_array_equal(r_ops[1], (x > 0.5).astype(float))
+                np.testing.assert_array_equal(r_ops[2], np.ones_like(x))
+                np.testing.assert_allclose(
+                    r_ops[3], x.reshape(7, 7).max(-1), atol=2e-3
+                )
+
+        # dispatch float normalization range recognizes onehot comparison bits
+        self.assertEqual(
+            prix.approximations.dispatch._fss_cmp_max_real_bits(), 48 - 1 - 16
+        )
 
 
 if __name__ == "__main__":

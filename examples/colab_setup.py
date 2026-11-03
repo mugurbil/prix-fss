@@ -77,6 +77,12 @@ def main():
             "/content/curl; fi"
         )
         sh(
+            "if [ -d /content/prix/baselines/third_party/shaft ]; then "
+            "git -C /content/prix/baselines/third_party/shaft pull -q; "
+            "else git clone -q https://github.com/andeskyl/SHAFT.git "
+            "/content/prix/baselines/third_party/shaft; fi"
+        )
+        sh(
             f"pip install -q{_numpy_pin()} onnx onnxruntime omegaconf "
             "pandas scikit-learn future"
         )

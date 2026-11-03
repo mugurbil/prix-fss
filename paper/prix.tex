@@ -298,15 +298,15 @@ For $x$ with $|x| < 2^{n-1}$, the dealer samples $r \in \Zring$ and, for every $
 Since $c$ is public, each party obtains XOR shares of $\mathrm{eq}_i = [c_i = r_i] = \mathrm{onehot}(r_i)[c_i]$ and $\mathrm{lt}_i = [c_i < r_i] = \bigoplus_{v > c_i} \mathrm{onehot}(r_i)[v]$ locally.
 The borrow of $c - r$ out of the low $n-1$ bits is $B = \sum_i \mathrm{lt}_i \prod_{j > i} \mathrm{eq}_j$, whose terms are mutually exclusive, and $[x < 0] = p \oplus q \oplus B$ with public $p = \mathrm{MSB}_n(c)$ and dealer-known $q = \mathrm{MSB}_n(r)$.
 \emph{Round 2} opens every bit $y_k \in \{\mathrm{lt}_i, \mathrm{eq}_j\}$ masked by a fresh dealer bit, $e_k = y_k \oplus m_k$.
-Because $y_k = e_k + (1 - 2e_k)\, m_k$ is affine in $m_k$ with public coefficients, $B$ and $qB$ are public linear combinations of the monomials $\prod_{k \in T} m_k$ and $q \prod_{k \in T} m_k$, of which the dealer supplies arithmetic shares; the parties therefore obtain arithmetic shares of $[x < 0]$ without a B2A step.
+Because $y_k = e_k + (1 - 2e_k)\, m_k$ is affine in $m_k$ with public coefficients, $q \oplus B = q + (1 - 2q) B$ is a public linear combination of $q$ and $(1 - 2q) \prod_{k \in T} m_k$, of which the dealer supplies arithmetic shares (folding $q$ directly into the monomial block); the parties therefore obtain arithmetic shares of $[x < 0]$ without a B2A step.
 Equality is the same construction with $\prod_i \mathrm{eq}_i$ over all $n$ bits.
-The protocol takes 2 rounds and $8 + (2C - 1)/8$ bytes per element for $C$ chunks, and the dealer material grows as $C\,2^{k} + 2^{C}$: with $n = 48$ and $k = 8$, about 1.7\,KB per element, which is of the same order as a DCF key.
+The protocol takes 2 rounds and $8 + (2C - 1)/8$ bytes per element for $C$ chunks, and the dealer material grows as $C\,2^{k} + 2^{C}$: with $n = 48$ and $k = 8$, about 1.0\,KB per element, which is of the same order as a DCF key.
 For security, $c$ is uniform because $r$ is, every $e_k$ is uniform because $m_k$ is fresh, and the dealer receives nothing, so a simulator for either party samples all openings uniformly; no assumption beyond the PRG that expands the dealer's shares is needed.
 Like \texttt{fss\_bits}, the width $n$ only affects correctness: outside $|x| < 2^{n-1}$ the result is wrong, but nothing leaks.
 The same comparison also fixes the indexing of one-hot lookups.
 $\mathsf{TruncPr}$ rounds the bin index up with probability equal to the fractional part, so a first-order lookup often evaluates the neighbouring bin's line across the bin, and because a spline's slope changes from bin to bin, this error does not vanish with continuity (Curl's boundary error).
 Since $\mathsf{TruncPr}$'s remainder lies in $[-2^{j}, 2^{j})$, one comparison of it corrects the quotient to the exact floor, at 2 extra rounds per lookup, which gives the same tables the same accuracy as SIGMA's $\Pi^{\text{TR}}$ without FSS.
-The \texttt{grand} preset combines this comparison (\texttt{mpc.cmp: onehot}, $n = 48$) and exact indexing with the tables and methods of \texttt{default}, one-hot lookups whose inverse-square-root windows are batched into one call, and masked-weight correlations for static weights; every other arithmetic-sharing preset can enable it with one setting, while the faithful presets keep their published circuits.
+The \texttt{default} preset combines this comparison (\texttt{mpc.cmp: onehot}, $n = 48$) and exact indexing with Chebyshev-node spline tables, one-hot lookups whose inverse-square-root windows are batched into one call, and masked-weight correlations for static weights; every other arithmetic-sharing preset can enable it with one setting, while the faithful presets keep their published circuits.
 
 \begin{table*}[t]
 \centering
@@ -344,7 +344,7 @@ They follow the published algorithms, but not necessarily the published ring siz
     \item \textbf{\texttt{poly}:} degree-4 piecewise polynomials selected by Kogge--Stone comparisons, following PUMA and BOLT~\cite{dong2023puma,pang2024bolt}.
     \item \textbf{\texttt{crypten}:} CrypTen's polynomial series, limit approximation of $\exp$, and Newton--Raphson iterations~\cite{knott2021crypten}.
     \item \textbf{\texttt{fission}:} nonlinearities are evaluated by a third, non-colluding party on randomly permuted, masked values~\cite{ugurbil2025fission}.
-    \item \textbf{\texttt{grand}:} the tables and methods of \texttt{default} without FSS: one-hot lookups and the comparison of \S\ref{sec:onehot_cmp}.
+    \item \textbf{\texttt{fss}:} the tables and methods of PriX evaluated with function secret sharing: DPF/DCF protocols and SIGMA's $\Pi^{\text{TR}}$.
 \end{itemize}
 Independently of the preset, linear layers can be evaluated under BFV homomorphic encryption in the style of Cheetah and BOLT~\cite{huang2022cheetah,pang2024bolt} (\texttt{mpc.he\_linear}), which removes the dealer for linear layers (Appendix~\ref{app:he_backend}).
 

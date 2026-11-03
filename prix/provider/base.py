@@ -286,10 +286,8 @@ def _acct_preproc(bits, bits_l128=None):
 
 
 def _seed_shape(n):
-    """Return raw randomness shape for `n` FSS root seeds."""
-    from prix.fss import fss_prg_lanes
-
-    return (n,) if fss_prg_lanes() == 1 else (2, n)
+    """Return raw randomness shape for `n` FSS root seeds (128-bit, 2 lanes)."""
+    return (2, n)
 
 
 def _seed(raw):
@@ -304,8 +302,7 @@ def _seed(raw):
 def _acct_fss_key(n, dpf_levels=0, dcf_levels=0, ring_elems=0, bit_elems=0):
     """Account for one party's FSS key size for `n` elements.
 
-    - DPF: `dpf_levels` seed correction words (64 bits each in PriX, 128 at
-      lambda=128).
+    - DPF: `dpf_levels` seed correction words (128 bits at lambda=128).
     - Arithmetic DCF: `dcf_levels` seed CWs + `dcf_levels` 64-bit value CWs + 1
       final 64-bit CW.
     - `ring_elems` 64-bit shares and `bit_elems` 1-bit shares.
@@ -314,16 +311,7 @@ def _acct_fss_key(n, dpf_levels=0, dcf_levels=0, ring_elems=0, bit_elems=0):
     value_bits = (dcf_levels + (1 if dcf_levels > 0 else 0)) * 64
     share_bits = ring_elems * 64 + bit_elems
     bits_l128 = n * (seed_bits * 128 + value_bits + share_bits)
-    from prix.fss import fss_prg_lanes
-
-    # With 128-bit seeds (ChaCha PRG) the key PriX produces IS the lambda = 128
-    # key.
-    bits = (
-        bits_l128
-        if fss_prg_lanes() == 2
-        else n * (seed_bits * 64 + value_bits + share_bits)
-    )
-    _acct_preproc(bits, bits_l128)
+    _acct_preproc(bits_l128, bits_l128)
 
 
 # ------------------------------------------------------------------------------
@@ -959,21 +947,18 @@ def resolved_prg_tags():
 
 
 def check_prg_security(insecure_ok=False):
-    """Raise if a resolved PRG is not cryptographic, unless allowed."""
-    from prix.random import INSECURE_PRNG_TAGS
-    from prix.random import insecure_prng_allowed
-
+    """Raise if a non-cryptographic PRG is selected."""
     prng, fss = resolved_prg_tags()
-    bad = [
-        f"cfg.mpc.prng -> {prng!r}" for t in (prng,) if t in INSECURE_PRNG_TAGS
-    ]
-    bad += [f"cfg.mpc.fss_prg -> {fss!r}" for t in (fss,) if t == "splitmix64"]
-    if bad and not (insecure_ok or insecure_prng_allowed()):
+    bad = []
+    if prng in ("splitmix64", "splitmix"):
+        bad.append(f"cfg.mpc.prng -> {prng!r}")
+    if fss in ("splitmix64", "splitmix"):
+        bad.append(f"cfg.mpc.fss_prg -> {fss!r}")
+    if bad:
+        tags = ", ".join(bad)
         raise ValueError(
-            f"non-cryptographic PRG selected ({', '.join(bad)}): a party could "
-            "recover the seeds from its own correlated randomness and compute "
-            "the other parties' shares. Use 'auto' (AES-128 / ChaCha12), or "
-            "set cfg.mpc.allow_insecure_prng = True for debugging only."
+            f"non-cryptographic PRG selected ({tags}): SplitMix64 was "
+            "removed from PriX. Use 'auto' (AES-128 / ChaCha12)."
         )
     return prng, fss
 

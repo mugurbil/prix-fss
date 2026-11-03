@@ -23,9 +23,6 @@ bit-identical streams and parties may freely mix both paths
     (XLA / NumPy).
   - "siphash24":  SipHash-2-4 as a counter-mode PRF keyed with the full 128-bit
     key.
-  - "splitmix64": NOT cryptographic (an invertible mixer, 64-bit key);
-    `prix.init`, the TTP and the dealer refuse it unless
-    `cfg.mpc.allow_insecure_prng = True` (debugging only).
   - "auto" (default): "aes128-ni" on the CPU backend when AES-NI is available,
     else "chacha12". `prix.init` cross-checks the resolved tag between the
     parties.
@@ -92,11 +89,8 @@ _PRNG_ALIASES = {
     "siphash": "siphash24",
     "siphash24": "siphash24",
     "crypto": "siphash24",
-    "splitmix64": "splitmix64",
-    "splitmix": "splitmix64",
 }
-PRNG_TAGS = ("aes128-ni", "chacha12", "siphash24", "splitmix64")
-INSECURE_PRNG_TAGS = frozenset({"splitmix64"})
+PRNG_TAGS = ("aes128-ni", "chacha12", "siphash24")
 
 # Resolution of "auto" agreed between the parties at prix.init (e.g. "chacha12"
 # when one party has no AES-NI); keys "prng" and "fss_prg". Cleared by
@@ -112,13 +106,6 @@ def set_agreed_tag(kind, tag):
 def clear_agreed_tags():
     """Clears all agreed PRG tags."""
     _AGREED.clear()
-
-
-def insecure_prng_allowed():
-    """Returns whether `cfg.mpc.allow_insecure_prng` is enabled."""
-    return bool(
-        getattr(getattr(cfg, "mpc", None), "allow_insecure_prng", False)
-    )
 
 
 _BACKEND_IS_CPU = []
@@ -167,12 +154,6 @@ def resolve_prng_tag(raw=None, agreed=True):
             f"unavailable ({_AES_ERROR or 'unknown reason'}); "
             "use prng: 'chacha12' or 'auto'"
         )
-    if name in INSECURE_PRNG_TAGS:
-        warn_once(
-            ("prng", name),
-            f"cfg.mpc.prng = {name!r} is NOT a cryptographic PRG (its seed "
-            "is recoverable from its outputs); use it for debugging only.",
-        )
     return name
 
 
@@ -199,7 +180,7 @@ def _tag_from_flag(flag):
     if flag is None:
         return prng_tag()
     if isinstance(flag, (bool, np.bool_)):
-        return "siphash24" if flag else "splitmix64"
+        return "siphash24" if flag else prng_tag()
     return resolve_prng_tag(flag)
 
 
@@ -537,19 +518,6 @@ def aes128_ctr_np(seed, offset_u64, shape):
     return out.reshape(shape)
 
 
-def _sm64_np(seed, offset_u64, shape):
-    """Host SplitMix64 (NOT cryptographic; k0-keyed) for `_splitmix64_raw`."""
-    n = _numel(shape)
-    k0, _ = _key_ints(seed)
-    z = np.uint64(k0) + (
-        np.uint64(int(offset_u64) & _M64) + np.arange(n, dtype=np.uint64)
-    ) * np.uint64(0x9E3779B97F4A7C15)
-    z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
-    z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
-    z = z ^ (z >> np.uint64(31))
-    return z.reshape(shape)
-
-
 def _sip_rounds(v0, v1, v2, v3, n_rounds, u):
     s13, s51, s32 = u(13), u(51), u(32)
     s16, s48, s21, s43 = u(16), u(48), u(21), u(43)
@@ -691,7 +659,6 @@ _STREAM_NP = {
     "aes128-ni": aes128_ctr_np,
     "chacha12": _chacha12_np,
     "siphash24": _siphash24_np,
-    "splitmix64": _sm64_np,
 }
 
 
@@ -717,19 +684,6 @@ def _offset_jax(offset_u64):
     if o.dtype == jnp.int64:
         return jax.lax.bitcast_convert_type(o, jnp.uint64)
     return o.astype(jnp.uint64)
-
-
-def _splitmix64_raw(seed, offset_u64, shape):
-    """Device SplitMix64 (NOT cryptographic; keyed by k0) for `@jax.jit`."""
-    n = _numel(shape)
-    k0, _ = _key_jax(seed)
-    z = k0 + (
-        _offset_jax(offset_u64) + jnp.arange(n, dtype=jnp.uint64)
-    ) * jnp.uint64(0x9E3779B97F4A7C15)
-    z = (z ^ (z >> jnp.uint64(30))) * jnp.uint64(0xBF58476D1CE4E5B9)
-    z = (z ^ (z >> jnp.uint64(27))) * jnp.uint64(0x94D049BB133111EB)
-    z = z ^ (z >> jnp.uint64(31))
-    return jax.lax.bitcast_convert_type(z.reshape(shape), DATATYPE)
 
 
 def _siphash24_raw(seed, offset_u64, shape):
@@ -788,7 +742,6 @@ _STREAM_JAX = {
     "aes128-ni": _aes128_ctr_raw,
     "chacha12": _chacha12_raw,
     "siphash24": _siphash24_raw,
-    "splitmix64": _splitmix64_raw,
 }
 
 

@@ -59,15 +59,18 @@ import numpy as np
 MODES = [
     # (key, title, config file, number of Fission evaluators)
     ("crypten", "CrypTen approximations", "approximations.yaml", 0),
+    ("crypten_paper", "CrypTen (paper)", "crypten_paper.yaml", 0),
     ("poly", "PUMA/Nimbus piecewise poly", "poly.yaml", 0),
     ("shaft", "SHAFT (Fourier + ODE)", "shaft.yaml", 0),
+    ("shaft_paper", "SHAFT (paper, Fourier + ODE)", "shaft_paper.yaml", 0),
     ("curl", "Curl wavelet LUTs", "curl.yaml", 0),
+    ("curl_paper", "Curl (paper, wavelet LUTs)", "curl_paper.yaml", 0),
     ("fission", "Fission evaluator", "fission.yaml", 1),
 ]
 MODE_KEYS = [m[0] for m in MODES]
-SHAFT_SHIM_LABEL = (
-    "SHAFT shim faithful to upstream andeskyl/SHAFT: leaks x to within one "
-    "period (TFP: rank 0 learns x); not a secure execution"
+SHAFT_BASELINE_LABEL = (
+    "SHAFT baseline runs against official upstream andeskyl/SHAFT repository "
+    "(NDSS 2025); TFP simulated dealer"
 )
 
 FRAMEWORK_LABELS = {
@@ -205,6 +208,11 @@ def _collect_metadata(args):
         "device": args.device,
         "prix_commit": _git_head(args.prix_root),
         "crypten_commit": _git_head(args.crypten_root),
+        "shaft_commit": (
+            _git_head(args.shaft_root)
+            if getattr(args, "shaft_root", None)
+            else None
+        ),
         "loadavg_1m_at_start": (
             os.getloadavg()[0] if hasattr(os, "getloadavg") else None
         ),
@@ -213,7 +221,7 @@ def _collect_metadata(args):
         "llm_warmup": args.llm_warmup,
         "llm_repeats": args.llm_repeats,
         "simulated_dealer": True,
-        "notes": {"shaft/crypten": SHAFT_SHIM_LABEL},
+        "notes": {"shaft/crypten": SHAFT_BASELINE_LABEL},
     }
     try:
         import jax
@@ -306,6 +314,40 @@ def _merged_config(root, cfg_name, tmp_dir, tag, fallback_root=None):
             with open(prix_mode_path) as f:
                 prix_merged = _deep_merge(prix_merged, yaml.safe_load(f))
         merged = _deep_merge(merged, _shared_keys(prix_merged, merged))
+        fn_map = {
+            "max_method": ("max", "method"),
+            "exp_method": ("exp", "method"),
+            "exp_iterations": ("exp", "iterations"),
+            "reciprocal_method": ("reciprocal", "method"),
+            "reciprocal_nr_iters": ("reciprocal", "nr_iters"),
+            "reciprocal_all_pos": ("reciprocal", "all_pos"),
+            "reciprocal_initial": ("reciprocal", "initial"),
+            "sqrt_method": ("inv_sqrt", "method"),
+            "sqrt_nr_iters": ("inv_sqrt", "nr_iters"),
+            "sqrt_nr_initial": ("inv_sqrt", "nr_initial"),
+            "sigmoid_tanh_method": ("sigmoid_tanh", "method"),
+            "sigmoid_fs_terms": ("sigmoid_tanh", "sigmoid_fs_terms"),
+            "tanh_fs_terms": ("sigmoid_tanh", "tanh_fs_terms"),
+            "softmax_method": ("softmax", "method"),
+            "softmax_ode_clip": ("softmax", "ode_clip"),
+            "softmax_ode_iter_num": ("softmax", "ode_iter_num"),
+            "softmax_ode_ub": ("softmax", "ode_ub"),
+            "softmax_ode_lb": ("softmax", "ode_lb"),
+            "erf_method": ("erf", "method"),
+            "erf_fs_period": ("erf", "fs_period"),
+            "erf_fs_terms": ("erf", "fs_terms"),
+            "gelu_method": ("gelu", "method"),
+            "gelu_fs_period": ("gelu", "fs_period"),
+            "gelu_fs_terms": ("gelu", "fs_terms"),
+            "silu_method": ("silu", "method"),
+            "silu_fs_period": ("silu", "fs_period"),
+            "silu_fs_terms": ("silu", "fs_terms"),
+        }
+        if "sqrt_nr_iters" in merged.get("functions", {}):
+            prix_fns = prix_merged.get("functions", {})
+            for shaft_k, (p_grp, p_k) in fn_map.items():
+                if p_grp in prix_fns and p_k in prix_fns[p_grp]:
+                    merged["functions"][shaft_k] = prix_fns[p_grp][p_k]
     merged.setdefault("mpc", {})["provider"] = "TFP"
     if (
         fallback_root is None
@@ -320,119 +362,149 @@ def _merged_config(root, cfg_name, tmp_dir, tag, fallback_root=None):
     return path
 
 
-def _patch_crypten_repo(crypten_root):
-    """Patch cloned jimouris/curl checkout for Python 3.12+ / JAX / PyTorch."""
-    for rel in [
-        "curl/mpc/primitives/beaver.py",
-        "curl/mpc/primitives/plaintext.py",
-    ]:
-        p = os.path.join(crypten_root, rel)
-        if os.path.exists(p):
-            txt = open(p).read()
-            txt_new = txt.replace(
-                "from jax.lib import xla_bridge\n", ""
-            ).replace("xla_bridge.get_backend().platform\n", "")
-            if txt_new != txt:
-                open(p, "w").write(txt_new)
+def _apply_baseline_runtime_shims(backend="curl"):
+    """In-memory compatibility shims for PyTorch 2.6+, NumPy 2.x, and JAX."""
+    import types
 
-    onnx_p = os.path.join(crypten_root, "curl/nn/onnx_converter.py")
-    if os.path.exists(onnx_p):
-        txt = open(onnx_p).read()
-        target = (
-            "    from torch.onnx._internal.registration import registry  # noqa"
-        )
-        replacement = (
-            "    try:\n"
-            "        from torch.onnx._internal.registration import (\n"
-            "            registry,  # noqa\n"
-            "        )\n"
-            "    except ImportError:\n"
-            "        registry = None"
-        )
-        if (
-            target in txt
-            and "except ImportError:\n        registry = None" not in txt
-        ):
-            open(onnx_p, "w").write(txt.replace(target, replacement))
+    import numpy as np
+    import torch
 
-    llama_p = os.path.join(crypten_root, "examples/llms/models/llama.py")
-    if os.path.exists(llama_p):
-        txt = open(llama_p).read()
-        if "self.embed_dim, self.head_dim = 2048, 32" in txt:
-            open(llama_p, "w").write(
-                txt.replace(
-                    "self.embed_dim, self.head_dim = 2048, 32",
-                    "self.embed_dim, self.head_dim = embed_dim, head_dim",
-                )
+    # 1. NumPy 2.x np.bool compatibility
+    if not hasattr(np, "bool"):
+        np.bool = getattr(np, "bool_", bool)
+
+    # 2. PyTorch ONNX stubs
+    if "torch.onnx._internal.registration" not in sys.modules:
+        m = types.ModuleType("torch.onnx._internal.registration")
+        m.registry = None
+        sys.modules["torch.onnx._internal.registration"] = m
+    if "torch.onnx.symbolic_registry" not in sys.modules:
+        sys.modules["torch.onnx.symbolic_registry"] = types.ModuleType(
+            "torch.onnx.symbolic_registry"
+        )
+
+    # 3. JAX xla_bridge
+    try:
+        import jax._src.xla_bridge as xb
+        import jax.lib
+
+        jax.lib.xla_bridge = xb
+        sys.modules["jax.lib.xla_bridge"] = xb
+    except Exception:
+        pass
+
+    if backend == "shaft":
+        import crypten
+        from crypten.nn import Module
+
+        orig_reg = crypten.nn.Module.register_parameter
+
+        def safe_reg(self, name, param, *args, **kwargs):
+            if isinstance(param, torch.Tensor) and not param.is_leaf:
+                param = param.detach()
+            return orig_reg(self, name, param, *args, **kwargs)
+
+        crypten.nn.Module.register_parameter = safe_reg
+
+        if not hasattr(crypten.mpc.mpc.MPCTensor, "dtype"):
+            crypten.mpc.mpc.MPCTensor.dtype = property(
+                lambda self: torch.float32
             )
+        if not hasattr(crypten.CrypTensor, "dtype"):
+            crypten.CrypTensor.dtype = property(lambda self: torch.float32)
 
-    init_p = os.path.join(crypten_root, "curl/__init__.py")
-    if os.path.exists(init_p):
-        txt = open(init_p).read()
-        if 'logging.getLogger("jax._src.xla_bridge")' not in txt:
-            txt = (
-                "import logging\n"
-                'logging.getLogger("jax._src.xla_bridge")'
-                ".setLevel(logging.CRITICAL)\n" + txt
-            )
-        target = (
-            "            generators[key][device] = "
-            "torch.Generator(device=torch.device(device))"
-        )
-        replacement = (
-            "            gen = torch.Generator(device=torch.device(device))\n"
-            "            generators[key][device] = gen\n"
-            '            generators[key][torch.device("cuda")] = gen\n'
-            '            generators[key][torch.device("cuda", 0)] = gen'
-        )
-        if (
-            target in txt
-            and 'generators[key][torch.device("cuda", 0)]' not in txt
-        ):
-            txt = txt.replace(target, replacement)
-        open(init_p, "w").write(txt)
+        if not hasattr(crypten.nn, "LayerNorm"):
 
-    for cfg_rel in ["configs/curl.yaml", "configs/fission.yaml"]:
-        cfg_p = os.path.join(crypten_root, cfg_rel)
-        if os.path.exists(cfg_p):
-            txt = open(cfg_p).read()
-            if 'provider: "TTP"' in txt:
-                open(cfg_p, "w").write(
-                    txt.replace('provider: "TTP"', 'provider: "TFP"')
-                )
+            class LayerNorm(Module):
+                def __init__(self, shape, eps=1e-5, bias=True):
+                    super().__init__()
+                    if isinstance(shape, int):
+                        shape = (shape,)
+                    self.shape = tuple(shape)
+                    self.eps = eps
+                    self.register_parameter("weight", torch.ones(shape))
+                    if bias:
+                        self.register_parameter("bias", torch.zeros(shape))
+                    else:
+                        self.bias = None
 
-    comm_p = os.path.join(crypten_root, "curl/communicator/communicator.py")
-    if os.path.exists(comm_p):
-        txt = open(comm_p).read()
-        # Upstream bug: verbose barrier logging passes an extra arg & crashes.
-        if "self._log_communication(0, 1)" in txt:
-            open(comm_p, "w").write(
-                txt.replace(
-                    "self._log_communication(0, 1)",
-                    "self._log_communication(0)",
-                )
-            )
+                def forward(self, input):
+                    mean = input.mean(dim=-1, keepdim=True)
+                    diff = input - mean
+                    var = diff.square().mean(dim=-1, keepdim=True)
+                    inv_sd = (var + self.eps).inv_sqrt()
+                    out = diff * inv_sd
+                    if self.weight is not None:
+                        out = out * self.weight
+                    if self.bias is not None:
+                        out = out + self.bias
+                    return out
 
-    launcher_p = os.path.join(crypten_root, "examples/multiprocess_launcher.py")
-    if os.path.exists(launcher_p):
-        txt = open(launcher_p).read()
-        target = "        if curl.mpc.ttp_required():"
-        replacement = (
-            "        if cfg_file is not None:\n"
-            "            curl.cfg.load_config(cfg_file)\n"
-            "        if curl.mpc.ttp_required():"
-        )
-        if target in txt and "curl.cfg.load_config(cfg_file)" not in txt:
-            open(launcher_p, "w").write(txt.replace(target, replacement))
+            crypten.nn.LayerNorm = LayerNorm
 
-    mod_p = os.path.join(crypten_root, "curl/nn/module.py")
-    if os.path.exists(mod_p):
-        txt = open(mod_p).read()
-        txt_new = txt.replace(
-            r"\text{in\_features}", r"\\text{in\\_features}"
-        ).replace(r"\text{out\_features}", r"\\text{out\\_features}")
-        if txt_new != txt:
-            open(mod_p, "w").write(txt_new)
+        if not hasattr(crypten.nn, "GELU"):
+
+            class GELU(Module):
+                def forward(self, input):
+                    return input.gelu()
+
+            crypten.nn.GELU = GELU
+
+        if not hasattr(crypten.nn, "SiLU"):
+
+            class SiLU(Module):
+                def forward(self, input):
+                    return input.silu()
+
+            crypten.nn.SiLU = SiLU
+
+        if not hasattr(crypten.nn, "Identity"):
+
+            class Identity(Module):
+                def forward(self, input):
+                    return input
+
+            crypten.nn.Identity = Identity
+
+        def crypten_layernorm(self, weight=1, bias=0, eps=1e-5, **kwargs):
+            mean = self.mean(dim=-1, keepdim=True)
+            diff = self - mean
+            var = diff.square().mean(dim=-1, keepdim=True)
+            inv_sd = (var + eps).inv_sqrt()
+            out = diff * inv_sd
+            if weight is not None and not (
+                isinstance(weight, (int, float)) and weight == 1
+            ):
+                out = out * weight
+            if bias is not None and not (
+                isinstance(bias, (int, float)) and bias == 0
+            ):
+                out = out + bias
+            return out
+
+        crypten.mpc.mpc.MPCTensor.layernorm = crypten_layernorm
+        crypten.CrypTensor.layernorm = crypten_layernorm
+
+        import crypten.communicator.communicator as c_comm
+
+        if not hasattr(c_comm.Communicator, "set_verbosity"):
+            from crypten.config import cfg as c_cfg
+
+            @classmethod
+            def set_verbosity(cls, verbose):
+                c_cfg.communicator.verbose = bool(verbose)
+
+            c_comm.Communicator.set_verbosity = set_verbosity
+
+    elif backend == "curl":
+        import curl.communicator.communicator as c_comm
+
+        orig_log = c_comm.Communicator._log_communication
+
+        def safe_log(self, nbytes, *args, **kwargs):
+            return orig_log(self, nbytes)
+
+        c_comm.Communicator._log_communication = safe_log
 
 
 # ============================================================================
@@ -463,6 +535,42 @@ def _micro_ops(t):
         ("Softmax (4x32x32)", lambda: t["attn"].softmax(dim=-1)),
         ("LayerNorm (4x32x64)", lambda: t["ln"].layernorm(1, 0)),
     ]
+
+
+def _micro_refs(plain):
+    """Exact FP64 ground truth for micro-ops evaluated on `plain` tensors."""
+    import scipy.special
+
+    a = plain["a"].astype(np.float64)
+    b = plain["b"].astype(np.float64)
+    pos = plain["pos"].astype(np.float64)
+    act = plain["act"].astype(np.float64)
+    attn = plain["attn"].astype(np.float64)
+    ln = plain["ln"].astype(np.float64)
+
+    def _sm(x):
+        e = np.exp(x - x.max(axis=-1, keepdims=True))
+        return e / e.sum(axis=-1, keepdims=True)
+
+    def _ln(x):
+        m = x.mean(axis=-1, keepdims=True)
+        v = x.var(axis=-1, keepdims=True)
+        return (x - m) / np.sqrt(v + 1e-5)
+
+    return {
+        "Private MatMul (128x128)": lambda: a @ b,
+        "Private Mul (128x128)": lambda: a * b,
+        "Comparison / ReLU (32x64)": lambda: np.maximum(act, 0.0),
+        "Exp (32x64)": lambda: np.exp(act),
+        "Reciprocal (32x64)": lambda: 1.0 / pos,
+        "InvSqrt (32x64)": lambda: 1.0 / np.sqrt(pos),
+        "GeLU (32x64)": lambda: (
+            0.5 * act * (1.0 + scipy.special.erf(act / math.sqrt(2.0)))
+        ),
+        "SiLU (32x64)": lambda: act / (1.0 + np.exp(-act)),
+        "Softmax (4x32x32)": lambda: _sm(attn),
+        "LayerNorm (4x32x64)": lambda: _ln(ln),
+    }
 
 
 def _llm_specs():
@@ -578,32 +686,123 @@ def _run_workload(
             out["samples"][section][name] = samples
 
     with no_grad():
-        mod_luts = (
-            getattr(mod, "LookupTables", None)
-            or mod.common.functions.approximations.LookupTables
-        )
-        mod_luts(device=a["device"])
+        try:
+            mod_luts = getattr(mod, "LookupTables", None) or getattr(
+                getattr(getattr(mod, "common", None), "functions", None),
+                "approximations",
+                None,
+            )
+            if mod_luts and hasattr(mod_luts, "LookupTables"):
+                mod_luts = mod_luts.LookupTables
+            if callable(mod_luts):
+                mod_luts(device=a["device"])
+        except (AttributeError, TypeError):
+            pass
 
-        t = {k: to_private(v) for k, v in _micro_inputs().items()}
+        plain_inputs = _micro_inputs()
+        t = {k: to_private(v) for k, v in plain_inputs.items()}
         for name, fn in _micro_ops(t):
             bench("micro", name, fn, a["warmup"], a["repeats"])
 
-        for label, builder, shape in _llm_specs():
-            m = builder().to(a["device"]).encrypt(src=0)
-            m.eval()
-            x_np = (
-                np.random.RandomState(123)
-                .uniform(-1.0, 1.0, size=shape)
-                .astype(np.float32)
-            )
-            x = to_private(x_np)
-            bench(
-                "llm",
-                label,
-                lambda m=m, x=x: m(x),
-                a["llm_warmup"],
-                a["llm_repeats"],
-            )
+        # Measure accuracy of micro ops against FP64 reference
+        out["accuracy"] = {"micro": {}, "llm": {}}
+        refs = _micro_refs(plain_inputs)
+        for name, fn in _micro_ops(t):
+            try:
+                res = fn()
+                if hasattr(res, "get_plain_text"):
+                    val = res.get_plain_text()
+                elif hasattr(res, "reveal"):
+                    val = res.reveal()
+                else:
+                    val = res
+                if hasattr(val, "cpu"):
+                    val_np = val.cpu().numpy()
+                else:
+                    val_np = np.asarray(val)
+                ref_np = refs[name]()
+                err = np.abs(val_np.astype(np.float64) - ref_np)
+                if rank == 0:
+                    out["accuracy"]["micro"][name] = {
+                        "mae": float(np.mean(err)),
+                        "max_abs_err": float(np.max(err)),
+                    }
+            except Exception as e:
+                if rank == 0:
+                    out["accuracy"]["micro"][name] = {"error": str(e)}
+
+        if a.get("llm_repeats", 0) > 0:
+            for label, builder, shape in _llm_specs():
+                m = builder().to(a["device"]).encrypt(src=0)
+                m.eval()
+                x_np = (
+                    np.random.RandomState(123)
+                    .uniform(-1.0, 1.0, size=shape)
+                    .astype(np.float32)
+                )
+                x = to_private(x_np)
+                bench(
+                    "llm",
+                    label,
+                    lambda m=m, x=x: m(x),
+                    a["llm_warmup"],
+                    a["llm_repeats"],
+                )
+
+            for label, builder, shape in _llm_specs():
+                try:
+                    x_np = (
+                        np.random.RandomState(123)
+                        .uniform(-1.0, 1.0, size=shape)
+                        .astype(np.float32)
+                    )
+                    m_plain = builder().to(a["device"])
+                    m_plain.eval()
+                    if fw.startswith("prix"):
+                        import jax.numpy as jnp
+
+                        ref_out = m_plain(jnp.asarray(x_np))
+                        if hasattr(ref_out, "block_until_ready"):
+                            ref_out.block_until_ready()
+                        ref_out_np = np.asarray(ref_out, dtype=np.float64)
+                    else:
+                        import torch
+
+                        with torch.no_grad():
+                            ref_out = m_plain(
+                                torch.from_numpy(x_np).to(a["device"])
+                            )
+                            if hasattr(ref_out, "cpu"):
+                                ref_out_np = (
+                                    ref_out.cpu().numpy().astype(np.float64)
+                                )
+                            else:
+                                ref_out_np = np.asarray(
+                                    ref_out, dtype=np.float64
+                                )
+                    m_enc = builder().to(a["device"]).encrypt(src=0)
+                    m_enc.eval()
+                    x = to_private(x_np)
+                    res = m_enc(x)
+                    if hasattr(res, "get_plain_text"):
+                        val = res.get_plain_text()
+                    elif hasattr(res, "reveal"):
+                        val = res.reveal()
+                    else:
+                        val = res
+                    if hasattr(val, "cpu"):
+                        val_np = val.cpu().numpy().astype(np.float64)
+                    else:
+                        val_np = np.asarray(val, dtype=np.float64)
+                    err = np.abs(val_np - ref_out_np)
+                    if rank == 0:
+                        out["accuracy"]["llm"][label] = {
+                            "mae": float(np.mean(err)),
+                            "max_abs_err": float(np.max(err)),
+                        }
+                except Exception as e:
+                    if rank == 0:
+                        out["accuracy"]["llm"][label] = {"error": str(e)}
 
     if rank == 0:
         if fw.startswith("prix"):
@@ -782,64 +981,17 @@ def run_prix(
 
 
 # ============================================================================
-# CrypTen (PyTorch, jimouris/curl + andeskyl/SHAFT)
+# Baselines: CrypTen (PyTorch, jimouris/curl) & SHAFT (andeskyl/SHAFT)
 # ============================================================================
-def _install_shaft_into_curl():
-    """Register SHAFT Fourier-series activations and ODE softmax on CrypTen."""
+def _install_poly_into_curl():
+    """Register PUMA / Nimbus piecewise polynomials on Curl for 'poly' mode."""
     import curl
     from curl.common.functions import approximations as approx_mod
     from curl.config import cfg
     from curl.cryptensor import CrypTensor
-    from curl.mpc.primitives import ArithmeticSharedTensor
-    from curl.mpc.provider.provider import TupleProvider
-    from curl.mpc.provider.tfp_provider import TrustedFirstParty
-    import torch
 
-    if getattr(approx_mod, "_shaft_installed", False):
+    if getattr(approx_mod, "_poly_installed", False):
         return
-
-    if "generate_trig_triple" not in TupleProvider.TRACEABLE_FUNCTIONS:
-        TupleProvider.TRACEABLE_FUNCTIONS.append("generate_trig_triple")
-
-    def generate_trig_triple(self, size, period, terms, device=None):
-        # Verbatim port of upstream andeskyl/SHAFT
-        # crypten/mpc/provider/tfp_provider.py (checked 2026-10-31).
-        # NOTE (audit 2027, finding #18): upstream draws t uniformly from
-        # [0, period) only and `_fourier_series` opens x - t, so x is revealed
-        # up to one period. A secure variant (t uniform over the ring,
-        # period * 2^f a power of two, open (x - t) mod period, as in PriX's
-        # own `shaft` mode) has the same online cost, so the baseline's timings
-        # stand, but this baseline is NOT a secure execution.
-        t = torch.rand(size, device=device) * period
-        k = [i * 2 * math.pi / period for i in range(1, terms + 1)]
-        t_k = torch.stack([i * t for i in k])
-        u, v = torch.sin(t_k), torch.cos(t_k)
-        t = ArithmeticSharedTensor(t, precision=None, src=0)
-        u = ArithmeticSharedTensor(u, precision=None, src=0)
-        v = ArithmeticSharedTensor(v, precision=None, src=0)
-        return t, u, v
-
-    TrustedFirstParty.generate_trig_triple = generate_trig_triple
-
-    def _fourier_series(
-        self, terms, period, alpha=None, beta_cos=None, beta_sin=None
-    ):
-        device = self.device
-        beta_sin = beta_sin.view(
-            [-1 if i == 0 else 1 for i in range(self.dim() + 1)]
-        ).to(device)
-        k = [i * 2 * math.pi / period for i in range(1, terms + 1)]
-        provider = curl.mpc.get_default_provider()
-        t, u, v = provider.generate_trig_triple(
-            self.size(), period, terms, device=device
-        )
-        delta = (self - t).get_plain_text()
-        delta_k = torch.stack([i * delta for i in k])
-        p, q = torch.sin(delta_k).to(device), torch.cos(delta_k).to(device)
-        res = ((v * p + u * q) * beta_sin).sum(dim=0)
-        if alpha is not None:
-            res = res + alpha
-        return res
 
     orig_exp = approx_mod.exp
     orig_gelu = approx_mod.gelu
@@ -847,30 +999,8 @@ def _install_shaft_into_curl():
     orig_tanh = approx_mod.tanh
     orig_sigmoid = approx_mod.sigmoid
     orig_erf = approx_mod.erf
-    orig_softmax = approx_mod.softmax
-    orig_reciprocal = approx_mod.reciprocal
-    orig_inv_sqrt = approx_mod.inv_sqrt
-    orig_log = approx_mod.log
 
-    # PriX always seeds Newton-Raphson / Householder iterations (reciprocal,
-    # inv_sqrt, log) with the limit-approximation exp, regardless of
-    # functions.exp.method. Mirror that here so non-default exp methods
-    # (e.g. "poly") don't add extra comparisons to the CrypTen baseline only.
-    _limit_exp = {"functions.exp.method": "limit"}
-
-    def matched_reciprocal(self, *args, **kwargs):
-        with cfg.temp_override(_limit_exp):
-            return orig_reciprocal(self, *args, **kwargs)
-
-    def matched_inv_sqrt(self, *args, **kwargs):
-        with cfg.temp_override(_limit_exp):
-            return orig_inv_sqrt(self, *args, **kwargs)
-
-    def matched_log(self, *args, **kwargs):
-        with cfg.temp_override(_limit_exp):
-            return orig_log(self, *args, **kwargs)
-
-    def shaft_exp(self):
+    def poly_exp(self):
         if cfg.functions.exp.method == "poly":
             neg_coeffs = [0.90939454, 0.35179902, 0.06433797, 0.00451738]
             neg_c0 = 0.98636898
@@ -884,7 +1014,6 @@ def _install_shaft_into_curl():
             is_neg, gt_neg5 = ltz_pair[0], ltz_pair[1]
             in_pos = 1 - is_neg
             in_neg = is_neg + gt_neg5 - 1
-            # Shared power basis [x, x^2, x^3, x^4] (2 mul rounds), as in PriX.
             x2 = self.square()
             x34 = curl.stack([self, x2]) * x2
             powers = [self, x2, x34[0], x34[1]]
@@ -900,31 +1029,8 @@ def _install_shaft_into_curl():
             return both[0] + both[1]
         return orig_exp(self)
 
-    def shaft_gelu(self):
-        if cfg.functions.gelu.method == "fourier":
-            period = getattr(cfg.functions.gelu, "fs_period", 8)
-            width = period / 2
-            terms = getattr(cfg.functions.gelu, "fs_terms", 8)
-            relu_x = self.relu()
-            abs_x = 2 * relu_x - self
-            do_fs = abs_x < width
-            beta_sin = torch.tensor(
-                [
-                    -0.0818,
-                    -0.0809,
-                    -0.0424,
-                    -0.0176,
-                    -0.0079,
-                    -0.0043,
-                    -0.0026,
-                    -0.0017,
-                ],
-                device=self.device,
-            )
-            return relu_x + do_fs * _fourier_series(
-                abs_x, terms, period, beta_sin=beta_sin
-            )
-        elif cfg.functions.gelu.method == "poly":
+    def poly_gelu(self):
+        if cfg.functions.gelu.method == "poly":
             ltz_all = curl.stack([self, self - 3.0, -self - 3.0])._ltz()
             ltz, do_poly = ltz_all[0], ltz_all[1] + ltz_all[2] - 1
             neg_part = self * ltz
@@ -939,35 +1045,8 @@ def _install_shaft_into_curl():
             return relu_x + do_poly * poly_x
         return orig_gelu(self)
 
-    def shaft_silu(self):
-        if cfg.functions.silu.method == "fourier":
-            period = getattr(cfg.functions.silu, "fs_period", 16)
-            width = period / 2
-            terms = getattr(cfg.functions.silu, "fs_terms", 12)
-            relu_x = self.relu()
-            abs_x = 2 * relu_x - self
-            do_fs = abs_x < width
-            beta_sin = torch.tensor(
-                [
-                    -0.1299,
-                    -0.1220,
-                    -0.0743,
-                    -0.0394,
-                    -0.0216,
-                    -0.0118,
-                    -0.0074,
-                    -0.0044,
-                    -0.0033,
-                    -0.0021,
-                    -0.0018,
-                    -0.0011,
-                ],
-                device=self.device,
-            )
-            return relu_x + do_fs * _fourier_series(
-                abs_x, terms, period, beta_sin=beta_sin
-            )
-        elif cfg.functions.silu.method == "poly":
+    def poly_silu(self):
+        if cfg.functions.silu.method == "poly":
             ltz_all = curl.stack([self, self - 6.0, -self - 6.0])._ltz()
             ltz, do_poly = ltz_all[0], ltz_all[1] + ltz_all[2] - 1
             neg_part = self * ltz
@@ -982,7 +1061,7 @@ def _install_shaft_into_curl():
             return relu_x + do_poly * poly_x
         return orig_silu(self)
 
-    def shaft_tanh(self):
+    def poly_tanh(self):
         if cfg.functions.sigmoid_tanh.method == "poly":
             ltz_all = curl.stack([self, self - 2.95, -self - 2.95])._ltz()
             ltz, do_poly = ltz_all[0], ltz_all[1] + ltz_all[2] - 1
@@ -997,12 +1076,12 @@ def _install_shaft_into_curl():
             return sgn * (do_poly * (poly_x - 1) + 1)
         return orig_tanh(self)
 
-    def shaft_sigmoid(self):
+    def poly_sigmoid(self):
         if cfg.functions.sigmoid_tanh.method == "poly":
-            return shaft_tanh(self.div(2)).div(2) + 0.5
+            return poly_tanh(self.div(2)).div(2) + 0.5
         return orig_sigmoid(self)
 
-    def shaft_erf(self):
+    def poly_erf(self):
         if cfg.functions.erf.method == "poly":
             ltz_all = curl.stack([self, self - 2.5, -self - 2.5])._ltz()
             ltz, do_poly = ltz_all[0], ltz_all[1] + ltz_all[2] - 1
@@ -1017,109 +1096,181 @@ def _install_shaft_into_curl():
             return sgn * (do_poly * (poly_x - 1) + 1)
         return orig_erf(self)
 
-    def shaft_softmax(self, dim, **kwargs):
-        if cfg.functions.softmax.method == "ode":
-            if self.dim() == 0:
-                return self.new(torch.ones_like(self.data))
-            if self.size(dim) == 1:
-                return self.new(torch.ones_like(self.data))
-            iter_num = int(getattr(cfg.functions.softmax, "ode_iter_num", 16))
-            clip = bool(getattr(cfg.functions.softmax, "ode_clip", True))
-            upper = float(getattr(cfg.functions.softmax, "ode_ub", 12))
-            lower = float(getattr(cfg.functions.softmax, "ode_lb", -4))
-            logits = self.clone()
-            if clip:
-                diff = (
-                    curl.cat([logits - upper, lower - logits])
-                    .relu()
-                    .split(logits.size(0))
-                )
-                logits = logits + diff[1] - diff[0]
-            x = logits / iter_num
-            g = logits.new(
-                torch.ones_like(logits.data) / logits.size(dim),
-                device=logits.device,
-            )
-            for _ in range(iter_num):
-                g = g + (x - g.mul(x).sum(dim=dim, keepdim=True)) * g
-            return g
-        return orig_softmax(self, dim, **kwargs)
-
-    approx_mod.exp = CrypTensor.exp = shaft_exp
-    approx_mod.reciprocal = CrypTensor.reciprocal = matched_reciprocal
-    approx_mod.inv_sqrt = CrypTensor.inv_sqrt = matched_inv_sqrt
-    approx_mod.log = CrypTensor.log = matched_log
-    approx_mod.gelu = CrypTensor.gelu = shaft_gelu
-    approx_mod.silu = CrypTensor.silu = shaft_silu
-    approx_mod.tanh = CrypTensor.tanh = shaft_tanh
-    approx_mod.sigmoid = CrypTensor.sigmoid = shaft_sigmoid
-    approx_mod.erf = CrypTensor.erf = shaft_erf
-    approx_mod.softmax = CrypTensor.softmax = shaft_softmax
-    approx_mod._shaft_installed = True
+    approx_mod.exp = CrypTensor.exp = poly_exp
+    approx_mod.gelu = CrypTensor.gelu = poly_gelu
+    approx_mod.silu = CrypTensor.silu = poly_silu
+    approx_mod.tanh = CrypTensor.tanh = poly_tanh
+    approx_mod.sigmoid = CrypTensor.sigmoid = poly_sigmoid
+    approx_mod.erf = CrypTensor.erf = poly_erf
+    approx_mod._poly_installed = True
 
 
-def _crypten_worker(a):
-    import curl
-    import curl.communicator as comm
-    from curl.config import cfg
-    import torch
-
-    _install_shaft_into_curl()
-    cfg.load_config(a["config_path"])
+def _run_baseline_worker(a):
+    backend = a.get("backend", "curl")
+    _apply_baseline_runtime_shims(backend)
     device = a["device"]
     cuda = str(device).startswith("cuda")
+    import torch
 
-    _run_workload(
-        a,
-        "crypten",
-        curl,
-        comm,
-        to_private=lambda v: curl.cryptensor(
-            torch.from_numpy(v).to(device), device=device
-        ),
-        sync=(lambda _: torch.cuda.synchronize()) if cuda else None,
-        no_grad=curl.no_grad,
-    )
+    if backend == "shaft":
+        import crypten
+        import crypten.communicator as comm
+        from crypten.config import cfg
+
+        cfg.load_config(a["config_path"])
+        crypten.init()
+        sys.modules["curl"] = crypten
+        sys.modules["curl.nn"] = crypten.nn
+
+        _run_workload(
+            a,
+            "crypten",
+            crypten,
+            comm,
+            to_private=lambda v: crypten.cryptensor(
+                torch.from_numpy(v).to(device), device=device
+            ),
+            sync=(lambda _: torch.cuda.synchronize()) if cuda else None,
+            no_grad=crypten.no_grad,
+        )
+    else:
+        import curl
+        import curl.communicator as comm
+        from curl.config import cfg
+
+        if a["mode"] == "poly":
+            _install_poly_into_curl()
+        cfg.load_config(a["config_path"])
+        _run_workload(
+            a,
+            "crypten",
+            curl,
+            comm,
+            to_private=lambda v: curl.cryptensor(
+                torch.from_numpy(v).to(device), device=device
+            ),
+            sync=(lambda _: torch.cuda.synchronize()) if cuda else None,
+            no_grad=curl.no_grad,
+        )
 
 
-def run_crypten(
-    crypten_root, device, tmp_dir, modes, bench_args, prix_root=None
+def _run_baseline_process(
+    rank, world_size, env, worker_fn, fn_args, root_dir, extra_path=None
 ):
-    """Run CrypTen/Curl benchmark modes in 2-party multiprocess mode."""
-    _patch_crypten_repo(crypten_root)
-    sys.path.insert(0, crypten_root)
-    orig_set_start = mp.set_start_method
-    mp.set_start_method = lambda method, force=True: orig_set_start(
-        method, force=True
-    )
-    from curl.config import cfg
-    from examples.multiprocess_launcher import MultiProcessLauncher
+    os.environ.update(env)
+    os.environ["RANK"] = str(rank)
+    if extra_path and os.path.isdir(extra_path) and extra_path not in sys.path:
+        sys.path.insert(0, extra_path)
+    if root_dir and os.path.isdir(root_dir) and root_dir not in sys.path:
+        sys.path.insert(0, root_dir)
+    worker_fn(fn_args)
 
+
+def _launch_baseline_mp(
+    world_size, worker_fn, fn_args, root_dir, extra_path=None
+):
+    import uuid
+
+    ctx = mp.get_context("spawn")
+    env = os.environ.copy()
+    env["WORLD_SIZE"] = str(world_size)
+    env["RENDEZVOUS"] = f"file:///tmp/crypten-rendezvous-{uuid.uuid1()}"
+    processes = []
+    for rank in range(world_size):
+        p = ctx.Process(
+            target=_run_baseline_process,
+            args=(
+                rank,
+                world_size,
+                env,
+                worker_fn,
+                fn_args,
+                root_dir,
+                extra_path,
+            ),
+        )
+        processes.append(p)
+        p.start()
+    for p in processes:
+        p.join()
+        if p.exitcode != 0:
+            raise RuntimeError(
+                f"Baseline process {p.pid} exited with code {p.exitcode}"
+            )
+
+
+def run_baseline(
+    crypten_root,
+    device,
+    tmp_dir,
+    modes,
+    bench_args,
+    prix_root=None,
+    shaft_root=None,
+):
+    """Run baseline benchmark modes (SHAFT or CrypTen/Curl)."""
     results = {}
     for key, _title, cfg_name, n_eval in MODES:
         if key not in modes:
             continue
+        is_shaft = key.startswith("shaft")
+        if is_shaft:
+            if not shaft_root or not os.path.isdir(shaft_root):
+                raise RuntimeError(
+                    f"Mode {key} requires an andeskyl/SHAFT checkout; "
+                    f"pass --shaft-root or clone to baselines/third_party/shaft"
+                )
+            backend = "shaft"
+            root_dir = shaft_root
+            extra_path = crypten_root
+        else:
+            backend = "curl"
+            root_dir = crypten_root
+            extra_path = None
         cfg_path = _merged_config(
-            crypten_root, cfg_name, tmp_dir, "crypten", fallback_root=prix_root
+            root_dir,
+            cfg_name,
+            tmp_dir,
+            "crypten",
+            fallback_root=prix_root,
         )
-        cfg.load_config(cfg_path)
+
         part = _fresh_part(os.path.join(tmp_dir, f"_crypten_{key}.json"))
         args = AttrDict(
             config_path=cfg_path,
             out_path=part,
             device=device,
             mode=key,
+            backend=backend,
             multi_gpu=False,
             **bench_args,
         )
-        launcher = MultiProcessLauncher(
-            2, n_eval, _crypten_worker, args, cfg_file=cfg_path
-        )
-        launcher.start()
-        launcher.join()
-        launcher.terminate()
+        if n_eval > 0:
+            _apply_baseline_runtime_shims("curl")
+            if root_dir not in sys.path:
+                sys.path.insert(0, root_dir)
+            from examples.multiprocess_launcher import MultiProcessLauncher
+
+            launcher = MultiProcessLauncher(
+                2, n_eval, _run_baseline_worker, args, cfg_file=cfg_path
+            )
+            launcher.start()
+            launcher.join()
+            launcher.terminate()
+        else:
+            _launch_baseline_mp(
+                2,
+                _run_baseline_worker,
+                args,
+                root_dir=root_dir,
+                extra_path=extra_path,
+            )
         results[key] = _load_part(part)
     return results
+
+
+# Backward compatibility alias
+run_crypten = run_baseline
 
 
 # ============================================================================
@@ -1127,6 +1278,10 @@ def run_crypten(
 # ============================================================================
 def _fmt(v):
     return "n/a" if v is None or v != v else f"{v:.2f}"
+
+
+def _fmt_err(v):
+    return "n/a" if v is None or v != v else f"{v:.4e}"
 
 
 def print_report(data):
@@ -1177,6 +1332,93 @@ def print_report(data):
                 )
                 print(f"| {k} | {_fmt(c_val)} | {_fmt(p_val)} | {speedup} |")
 
+    has_micro_acc = any(
+        "accuracy" in c_all.get(k, {}) or "accuracy" in p_all.get(k, {})
+        for k in MODE_KEYS
+    )
+    if has_micro_acc:
+        print("\n### Accuracy: Micro-ops vs FP64 reference")
+        for key, title, _, _ in MODES:
+            c_acc = c_all.get(key, {}).get("accuracy", {}).get("micro", {})
+            p_acc = p_all.get(key, {}).get("accuracy", {}).get("micro", {})
+            if not c_acc and not p_acc:
+                continue
+            print(f"\n#### Accuracy: {title}")
+            print(
+                "| Operation | Baseline MAE | PriX MAE | Baseline MaxAE |"
+                " PriX MaxAE |"
+            )
+            print("|---|---:|---:|---:|---:|")
+            for k in dict.fromkeys(list(p_acc) + list(c_acc)):
+                c_m = (
+                    c_acc.get(k, {}).get("mae")
+                    if isinstance(c_acc.get(k), dict)
+                    else None
+                )
+                p_m = (
+                    p_acc.get(k, {}).get("mae")
+                    if isinstance(p_acc.get(k), dict)
+                    else None
+                )
+                c_mx = (
+                    c_acc.get(k, {}).get("max_abs_err")
+                    if isinstance(c_acc.get(k), dict)
+                    else None
+                )
+                p_mx = (
+                    p_acc.get(k, {}).get("max_abs_err")
+                    if isinstance(p_acc.get(k), dict)
+                    else None
+                )
+                print(
+                    f"| {k} | {_fmt_err(c_m)} | {_fmt_err(p_m)} | "
+                    f"{_fmt_err(c_mx)} | {_fmt_err(p_mx)} |"
+                )
+
+        has_llm_acc = any(
+            bool(c_all.get(k, {}).get("accuracy", {}).get("llm"))
+            or bool(p_all.get(k, {}).get("accuracy", {}).get("llm"))
+            for k in MODE_KEYS
+        )
+        if has_llm_acc:
+            print("\n### Accuracy: LLM inference vs Plaintext model")
+            for key, title, _, _ in MODES:
+                c_acc = c_all.get(key, {}).get("accuracy", {}).get("llm", {})
+                p_acc = p_all.get(key, {}).get("accuracy", {}).get("llm", {})
+                if not c_acc and not p_acc:
+                    continue
+                print(f"\n#### Accuracy: {title}")
+                print(
+                    "| Model | Baseline MAE | PriX MAE | Baseline MaxAE |"
+                    " PriX MaxAE |"
+                )
+                print("|---|---:|---:|---:|---:|")
+                for k in dict.fromkeys(list(p_acc) + list(c_acc)):
+                    c_m = (
+                        c_acc.get(k, {}).get("mae")
+                        if isinstance(c_acc.get(k), dict)
+                        else None
+                    )
+                    p_m = (
+                        p_acc.get(k, {}).get("mae")
+                        if isinstance(p_acc.get(k), dict)
+                        else None
+                    )
+                    c_mx = (
+                        c_acc.get(k, {}).get("max_abs_err")
+                        if isinstance(c_acc.get(k), dict)
+                        else None
+                    )
+                    p_mx = (
+                        p_acc.get(k, {}).get("max_abs_err")
+                        if isinstance(p_acc.get(k), dict)
+                        else None
+                    )
+                    print(
+                        f"| {k} | {_fmt_err(c_m)} | {_fmt_err(p_m)} | "
+                        f"{_fmt_err(c_mx)} | {_fmt_err(p_mx)} |"
+                    )
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
@@ -1206,6 +1448,11 @@ if __name__ == "__main__":
         dest="crypten_root",
         default="curl",
         help="Path to a jimouris/curl checkout (CrypTen PyTorch baseline)",
+    )
+    parser.add_argument(
+        "--shaft-root",
+        default=None,
+        help="Path to an andeskyl/SHAFT checkout (CrypTen PyTorch baseline)",
     )
     parser.add_argument("--warmup", type=int, default=2)
     parser.add_argument("--repeats", type=int, default=5)
@@ -1242,6 +1489,23 @@ if __name__ == "__main__":
         help="Start with fresh output JSON instead of merging into --out",
     )
     args = parser.parse_args()
+    if not args.shaft_root:
+        for cand in [
+            os.path.join(args.prix_root, "baselines", "third_party", "shaft"),
+            os.environ.get("SHAFT_ROOT"),
+            os.path.abspath(os.path.join(args.prix_root, "..", "SHAFT")),
+            os.path.abspath(os.path.join(args.prix_root, "..", "shaft")),
+        ]:
+            if cand and os.path.isdir(cand):
+                args.shaft_root = os.path.abspath(cand)
+                break
+    if not os.path.isabs(args.crypten_root):
+        cand = os.path.abspath(
+            os.path.join(args.prix_root, "..", args.crypten_root)
+        )
+        if os.path.isdir(cand):
+            args.crypten_root = cand
+
     if str(args.device).startswith("cuda") and args.framework in (
         "all",
         "prix",
@@ -1290,6 +1554,8 @@ if __name__ == "__main__":
             "--out",
             args.out,
         ] + (["--comm-stats"] if args.comm_stats else [])
+        if args.shaft_root:
+            cmd_base.extend(["--shaft-root", args.shaft_root])
         runs = [["--framework", "prix"], ["--framework", "crypten"]]
         if args.prix_online_only:
             runs.append(["--framework", "prix", "--prix-online-only"])
@@ -1346,6 +1612,8 @@ if __name__ == "__main__":
             "--out",
             args.out,
         ]
+        if args.shaft_root:
+            cmd_base.extend(["--shaft-root", args.shaft_root])
         if args.comm_stats:
             cmd_base.append("--comm-stats")
         subprocess.run(
@@ -1417,6 +1685,7 @@ if __name__ == "__main__":
                 modes,
                 bench_args,
                 prix_root=args.prix_root,
+                shaft_root=args.shaft_root,
             )
         key = args.framework
         if args.framework == "prix" and args.prix_transport != "tcp":

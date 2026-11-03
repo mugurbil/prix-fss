@@ -502,3 +502,41 @@ def test_crypten_inv_sqrt_nr_domain():
     for x in (500.0, 1000.0, 1500.0):
         assert not (abs(nr(x) * math.sqrt(x) - 1) < 0.5)
     assert abs(nr(0.0024) * math.sqrt(0.0024) - 1) > 0.3
+
+
+def test_ops_task_layernorm_and_accuracy():
+    """Verify ops_task has 10 operations (with LayerNorm) and accuracy."""
+    import ops_task
+
+    assert "LayerNorm (4x32x64)" in ops_task.OPS
+    assert len(ops_task.OPS) == 10
+
+    inp = ops_task.inputs()
+    assert "ln" in inp
+    assert inp["ln"].shape == (4, 32, 64)
+
+    plain_fn = ops_task.OPS["LayerNorm (4x32x64)"][1]
+    ref_val = plain_fn(inp)
+    res = ops_task.measure(
+        lambda: plain_fn(inp), 1, 1, to_plain=lambda x: x, reference=ref_val
+    )
+    assert res["ok"] is True
+    assert isinstance(res["median_ms"], float)
+    assert res["mae"] == pytest.approx(0.0, abs=1e-7)
+    assert res["max_abs_err"] == pytest.approx(0.0, abs=1e-7)
+
+
+def test_shaft_repo_clean_if_present():
+    """Verify andeskyl/SHAFT checkout (if present) has a clean git tree."""
+    shaft_dir = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "baselines",
+        "third_party",
+        "shaft",
+    )
+    if not os.path.isdir(shaft_dir):
+        pytest.skip("baselines/third_party/shaft not present")
+    out = subprocess.check_output(
+        ["git", "-C", shaft_dir, "status", "--porcelain"], text=True
+    ).strip()
+    assert out == "", f"SHAFT checkout is dirty:\n{out}"

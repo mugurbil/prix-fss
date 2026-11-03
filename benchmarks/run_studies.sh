@@ -239,7 +239,7 @@ stage_multihost() {
 
 stage_accuracy() {
   if [[ "$SMOKE" == "1" ]]; then
-    "$PY" benchmarks/accuracy_sweep.py --modes default,sigma --reps 2 $PRG_FLAGS $LOADF \
+    "$PY" benchmarks/accuracy_sweep.py --modes default,sigma,shaft_paper --reps 2 $PRG_FLAGS $LOADF \
       --out "$OUT/accuracy_sweep_${CPU}.json"
     return
   fi

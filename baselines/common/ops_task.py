@@ -24,6 +24,7 @@ def inputs():
         "pos": rng.uniform(0.5, 4.0, size=(32, 64)).astype(np.float32),
         "act": rng.uniform(-2.0, 2.0, size=(32, 64)).astype(np.float32),
         "attn": rng.uniform(-2.0, 2.0, size=(4, 32, 32)).astype(np.float32),
+        "ln": rng.uniform(-2.0, 2.0, size=(4, 32, 64)).astype(np.float32),
     }
 
 
@@ -38,6 +39,25 @@ def _gelu(x):
 
 def _silu(x):
     return x / (1 + np.exp(-x))
+
+
+def _layernorm(x, eps=1e-5):
+    x64 = np.asarray(x, dtype=np.float64)
+    m = x64.mean(axis=-1, keepdims=True)
+    v = ((x64 - m) ** 2).mean(axis=-1, keepdims=True)
+    return (x64 - m) / np.sqrt(v + eps)
+
+
+def _private_layernorm(x, eps=1e-5):
+    if hasattr(x, "layernorm"):
+        try:
+            return x.layernorm(1, 0)
+        except Exception:
+            pass
+    mean = x.mean(-1, keepdim=True)
+    diff = x - mean
+    var = diff.square().mean(-1, keepdim=True)
+    return diff * (var + eps).inv_sqrt()
 
 
 # name -> (private computation on the shared tensors, plaintext reference)
@@ -68,6 +88,10 @@ OPS = {
     "Softmax (4x32x32)": (
         lambda t: t["attn"].softmax(dim=-1),
         lambda v: _softmax(v["attn"]),
+    ),
+    "LayerNorm (4x32x64)": (
+        lambda t: _private_layernorm(t["ln"]),
+        lambda v: _layernorm(v["ln"]),
     ),
 }
 
@@ -103,9 +127,10 @@ def measure(fn, warmup, repeats, to_plain=None, reference=None, comm=None):
             res.update(stats)
         if to_plain is not None and reference is not None:
             got = np.asarray(to_plain(out), dtype=np.float64)
-            res["max_abs_err"] = float(
-                np.abs(got - np.asarray(reference, dtype=np.float64)).max()
-            )
+            ref64 = np.asarray(reference, dtype=np.float64)
+            diff = np.abs(got - ref64)
+            res["mae"] = float(diff.mean())
+            res["max_abs_err"] = float(diff.max())
         return res
     # An upstream failure is the measurement.
     except Exception as e:  # noqa: BLE001

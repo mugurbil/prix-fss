@@ -602,16 +602,21 @@ def accuracy_table(a):
         m
         for m in [
             "default",
+            "fss",
             "wave",
             "sigma",
             "sigma_ext",
             "curl",
-            "curl_ext",
             "shaft",
             "poly",
             "crypten",
-            "crypten_ext",
             "fission",
+            "wave_paper",
+            "sigma_paper",
+            "curl_paper",
+            "shaft_paper",
+            "puma",
+            "crypten_paper",
         ]
         if m in a
     ]
@@ -1843,7 +1848,9 @@ RW_MODELS = [
 RW_VARIANTS = [
     ("default", "PriX default"),
     ("default_lutonly", "default, LUT-only act."),
-    ("wave_det", "Wave"),
+    ("fss", "PriX FSS"),
+    ("wave", "Wave"),
+    ("wave_det", "Wave (det.)"),
     ("sigma", "SIGMA"),
     ("sigma_ext", "SIGMA (ext. LN)"),
     ("curl", "Curl"),

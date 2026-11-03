@@ -33,7 +33,6 @@ ENCODER_KEYS = {
     "truncation",
     "lut_indexing",
     "trunc_pr",
-    "int_div",
     "wavelet_method",
     "haar_sampling",
     "lut_shift",
@@ -299,7 +298,7 @@ class TestPresetConfigs(unittest.TestCase):
             (cfg.encoder.precision_bits, cfg.mpc.fss_bits), (12, 50)
         )
         _, cfg = _load("wave")
-        self.assertEqual(cfg.encoder.lut_shift, "local")
+        self.assertEqual(cfg.encoder.lut_shift, "exact")
         self.assertEqual(
             list(cfg.functions.inv_sqrt.range_scales), [20, 12, 6, 0]
         )
@@ -307,7 +306,7 @@ class TestPresetConfigs(unittest.TestCase):
         self.assertNotIn(
             cfg.functions.inv_sqrt.method, ("bior_scaled", "haar_scaled")
         )  # #13
-        self.assertEqual(cfg.encoder.lut_shift, "local")
+        self.assertEqual(cfg.encoder.lut_shift, "exact")
         _, cfg = _load("poly")
         self.assertEqual(cfg.encoder.truncation, "egk")  # #7
         self.assertEqual(cfg.encoder.lut_indexing, "egk")
@@ -318,14 +317,14 @@ class TestPresetConfigs(unittest.TestCase):
         self.assertEqual(cfg.encoder.lut_indexing, "egk")
         _, cfg = _load("crypten_paper")
         self.assertEqual(cfg.functions.softmax.method, "crypten")
-        self.assertEqual(cfg.encoder.truncation, "crypten")
-        self.assertEqual(cfg.encoder.lut_indexing, "crypten")
+        self.assertEqual(cfg.encoder.truncation, "egk")
+        self.assertEqual(cfg.encoder.lut_indexing, "egk")
         _, cfg = _load("shaft")
         self.assertEqual(cfg.encoder.truncation, "egk")
         self.assertEqual(cfg.encoder.lut_indexing, "egk")
         _, cfg = _load("shaft_paper")
-        self.assertEqual(cfg.encoder.truncation, "crypten")
-        self.assertEqual(cfg.encoder.lut_indexing, "crypten")
+        self.assertEqual(cfg.encoder.truncation, "egk")
+        self.assertEqual(cfg.encoder.lut_indexing, "egk")
         _, cfg = _load("puma")
         self.assertEqual(
             (
@@ -457,9 +456,6 @@ class TestTables(unittest.TestCase):
 def _run(fn, mode, timeout=900, **kw):
     import prix
 
-    if mode in ("crypten_paper", "shaft_paper"):
-        with prix.cfg.temp_override({"mpc.allow_insecure_truncation": True}):
-            return prix.run(fn, world_size=2, mode=mode, timeout=timeout, **kw)
     return prix.run(fn, world_size=2, mode=mode, timeout=timeout, **kw)
 
 
@@ -519,11 +515,16 @@ def _party_default():
         jnp.int64(wrap(Y - s0)) if rank == 0 else jnp.int64(wrap(-s1))
     )
     shifted = {}
-    for mode in ("exact", "local"):
-        with cfg.temp_override({"encoder.lut_shift": mode}):
-            y_sh = fss._bior_final_shift(hat, bvr, j, rank == 0, (1,), None)
-        y = Array.from_shares(y_sh.reshape(1), precision=0)
-        shifted[mode] = int(np.asarray(y.reconstruct())[0])
+    with cfg.temp_override({"encoder.lut_shift": "exact"}):
+        y_sh = fss._bior_final_shift(hat, bvr, j, rank == 0, (1,), None)
+    y = Array.from_shares(y_sh.reshape(1), precision=0)
+    shifted["exact"] = int(np.asarray(y.reconstruct())[0])
+    try:
+        with cfg.temp_override({"encoder.lut_shift": "local"}):
+            fss._bior_final_shift(hat, bvr, j, rank == 0, (1,), None)
+        shifted["local_rejected"] = False
+    except ValueError:
+        shifted["local_rejected"] = True
     out["shift"] = shifted
     # #2 per-row permutations
     perm, inv = prix.approximations._fresh_row_perms_np(8, 16)
@@ -757,9 +758,7 @@ class TestMPCNumerics(unittest.TestCase):
         self.assertLess(np.abs(r["erf"] - _erf(xe)).max(), 0.01)
         Y = -1000 * (1 << 20)
         self.assertLessEqual(abs(r["shift"]["exact"] - (Y >> 20)), 1)  # #17
-        self.assertGreater(
-            abs(r["shift"]["local"] - (Y >> 20)), 2**40
-        )  # Wave's local shift wraps
+        self.assertTrue(r["shift"]["local_rejected"])
         self.assertTrue(r["perm_ok"] and r["perm_distinct"])  # #2
 
     def test_sigma_preset_fixes(self):

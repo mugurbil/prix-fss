@@ -16,7 +16,6 @@ import numpy as np
 
 from prix import circuit
 from prix import protocols
-from prix import ringprobe
 import prix.communicator as comm
 from prix.config import cfg
 from prix.encoder import DATATYPE
@@ -44,17 +43,14 @@ from prix.protocols import _evaluate_lut
 from prix.protocols import _has_fraction
 from prix.protocols import _linear_matmul_combine  # noqa: F401
 from prix.protocols import _matmul_promoting_1d
-from prix.protocols import _mul_div_scalar_jit
 from prix.protocols import _neg_jit
 from prix.protocols import _rsub_scalar_jit
 from prix.protocols import _secure_int_div
 from prix.protocols import _shuffle
 from prix.protocols import _square
 from prix.protocols import _sub_jit
-from prix.protocols import _truncate
 from prix.protocols import _unshuffle
 from prix.protocols import _w_src_kw  # noqa: F401
-from prix.protocols import int_div_mode
 from prix.protocols import masked_weights_active  # noqa: F401
 from prix.provider import _eval_ring_op
 from prix.random import _przs_jit
@@ -647,29 +643,6 @@ class Array(TensorOpsMixin):
                                 result.share, y_int if op == "add" else -y_int
                             )
                     return result
-                if (
-                    op == "mul"
-                    and cfg.encoder.truncation == "crypten"
-                    and comm.get().get_world_size() <= 2
-                    and not ringprobe.ENABLED
-                ):
-                    if (
-                        comm.is_initialized()
-                        and comm.get().get_world_size() >= 2
-                    ):
-                        import prix
-
-                        prix.check_truncation_security(
-                            comm.get().get_world_size()
-                        )
-                    y_int = int(round((1 << result.precision) * float(y)))
-                    trunc_div = (
-                        (1 << result.precision) if self.precision > 0 else 1
-                    )
-                    result.share = _mul_div_scalar_jit(
-                        result.share, y_int, trunc_div
-                    )
-                    return result
 
             if (
                 not additive_func
@@ -722,42 +695,20 @@ class Array(TensorOpsMixin):
                             62, y_arg.precision - cfg.encoder.precision_bits
                         )
                         y_arg.precision = cfg.encoder.precision_bits
-                do_local_trunc = (
-                    result.precision > 0
-                    and y.precision > 0
-                    and cfg.encoder.truncation == "crypten"
-                    and comm.get().get_world_size() <= 2
-                    and op in ("mul", "matmul")
-                    and not ringprobe.ENABLED
-                )
-                if (
-                    do_local_trunc
-                    and comm.is_initialized()
-                    and comm.get().get_world_size() >= 2
-                ):
-                    import prix
-
-                    prix.check_truncation_security(comm.get().get_world_size())
-                trunc_div = (1 << result.precision) if do_local_trunc else 1
                 beaver_out = _beaver_protocol(
                     op,
                     result,
                     y_arg,
                     *args,
-                    _trunc_div=trunc_div,
                     **kwargs,
                 )
                 result.share = beaver_out.share
-                if do_local_trunc:
-                    return result
 
         if not additive_func:
             if public:
                 if self.precision > 0:
                     method = cfg.encoder.truncation
-                    if method == "crypten":
-                        return result.div_(2**result.precision)
-                    elif method == "egk":
+                    if method == "egk":
                         return result.egk_trunc_pr(62, result.precision)
                     elif method == "fission":
                         result.precision = 2 * result.precision
@@ -771,9 +722,7 @@ class Array(TensorOpsMixin):
             else:
                 if result.precision > 0 and y.precision > 0:
                     method = cfg.encoder.truncation
-                    if method == "crypten":
-                        return result.div_(2**result.precision)
-                    elif method == "egk":
+                    if method == "egk":
                         return result.egk_trunc_pr(62, result.precision)
                     elif method == "fission":
                         result.precision = result.precision + y_arg.precision
@@ -879,13 +828,13 @@ class Array(TensorOpsMixin):
         result.share = jnp.matmul(other_enc, result.share)
         if self.precision > 0:
             method = cfg.encoder.truncation
-            if method == "crypten":
-                return result.div_(2**result.precision)
-            elif method == "egk":
+            if method == "egk":
                 return result.egk_trunc_pr(62, result.precision)
             elif method == "fission":
                 result.precision = 2 * result.precision
                 return result
+            else:
+                raise ValueError(f"Unsupported truncation method {method}")
         return result
 
     def conv1d(self, kernel, **kwargs):
@@ -925,14 +874,9 @@ class Array(TensorOpsMixin):
             isinstance(y, (jnp.ndarray, np.ndarray))
             and jnp.issubdtype(y.dtype, jnp.integer)
         ):
-            if comm.get().get_world_size() > 2:
-                _truncate(self, y)
-                return self
-            if int_div_mode() == "secure":
+            if comm.get().get_world_size() >= 2:
                 self.share = _secure_int_div(self, y).share
                 return self
-            ringprobe.record("trunc_local", self.share)
-            x_before = self.share
             if isinstance(y, (int, np.integer)):
                 self.share = _div_scalar_jit(self.share, int(y))
             else:
@@ -942,9 +886,6 @@ class Array(TensorOpsMixin):
                     jnp.broadcast_to(self.share, shape),
                     jnp.broadcast_to(y_arr, shape),
                 )
-            ringprobe.record_trunc_outcome(
-                ringprobe.trunc_tag("trunc_local"), x_before, self.share, y
-            )
             return self
 
         if isinstance(y, float):
@@ -994,19 +935,14 @@ class Array(TensorOpsMixin):
         if method == "fission" and self.precision > f:
             reduced = self.egk_trunc_pr(62, self.precision - f)
             self.share, self.precision = reduced.share, f
-        do_local_trunc = (
-            self.precision > 0
-            and method != "egk"
-            and comm.get().get_world_size() <= 2
-            and not ringprobe.ENABLED
-        )
-        trunc_div = (1 << self.precision) if do_local_trunc else 1
-        sq = _square(self, trunc_div=trunc_div)
-        if self.precision > 0 and not do_local_trunc:
+        sq = _square(self)
+        if self.precision > 0:
             if method == "egk":
                 sq = sq.egk_trunc_pr(62, self.precision)
+            elif method == "fission":
+                self.precision = 2 * self.precision
             else:
-                sq = sq.div_(2**self.precision)
+                raise ValueError(f"Unsupported truncation method {method}")
         self.share = sq.share
         return self
 

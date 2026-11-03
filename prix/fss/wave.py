@@ -23,7 +23,6 @@ from prix.fss.primitives import DATATYPE
 from prix.fss.primitives import _aes128_grotto_parities_jax
 from prix.fss.primitives import _cw_unpack
 from prix.fss.primitives import _fss_jit
-from prix.fss.primitives import _lanes
 from prix.fss.primitives import _prg2
 from prix.fss.primitives import _smask
 from prix.fss.primitives import _use_aes_fss
@@ -57,146 +56,70 @@ def grotto_segment_parities_jit(
          exact binary share of `1{i == msb_J(a)}`.
     Returns `p` of shape `(2^J, N)` uint64 with values in `{0, 1}`.
     """
-    lanes = _lanes(s_init, x_J)
-    if lanes:
-        if _use_aes_fss():
-            return _aes128_grotto_parities_jax(
-                x_J, z_lo, s_init, cw_all, party_id, J, j_depth
-            )
-        s_tree = _smask(s_init, True)[..., None, :]
-        t_tree = jnp.full_like(x_J[None, :], jnp.uint64(party_id))
-
-        for lvl in range(J):
-            sL, tL, sR, tR = _prg2(s_tree, True, barrier=True)
-            s_cw, t_cw_L, t_cw_R = _cw_unpack(cw_all[lvl][..., None, :], True)
-
-            t_is_1 = t_tree == jnp.uint64(1)
-            sL_next = sL ^ jnp.where(t_is_1, s_cw, jnp.uint64(0))
-            sR_next = sR ^ jnp.where(t_is_1, s_cw, jnp.uint64(0))
-            tL_next = tL ^ (t_tree & t_cw_L)
-            tR_next = tR ^ (t_tree & t_cw_R)
-
-            s_tree = jnp.stack([sL_next, sR_next], axis=2).reshape(
-                2, 1 << (lvl + 1), -1
-            )
-            t_tree = jnp.stack([tL_next, tR_next], axis=1).reshape(
-                1 << (lvl + 1), -1
-            )
-
-        t_top = t_tree
-        if j_depth > 0:
-            beta = jnp.zeros_like(t_tree)
-
-            def low_body(k, carry):
-                s_cur, t_cur, beta_cur = carry
-                shift = jnp.uint64(j_depth - 1 - k)
-                z_k = ((z_lo >> shift) & jnp.uint64(1))[None, :]
-                sL, tL, sR, tR = _prg2(s_cur, True)
-                s_cw, t_cw_L, t_cw_R = _cw_unpack(
-                    cw_all[J + k][..., None, :], True
-                )
-
-                go_right = z_k == jnp.uint64(1)
-                s_nr = jnp.where(go_right, sR, sL)
-                t_nr = jnp.where(go_right, tR, tL)
-                t_cw = jnp.where(go_right, t_cw_R, t_cw_L)
-
-                s_next = s_nr ^ jnp.where(
-                    t_cur == jnp.uint64(1), s_cw, jnp.uint64(0)
-                )
-                t_next = t_nr ^ (t_cur & t_cw)
-                beta_next = beta_cur ^ (
-                    (jnp.uint64(1) - z_k) & (t_cur ^ t_next)
-                )
-                return s_next, t_next, beta_next
-
-            _, _, beta = jax.lax.fori_loop(
-                0, j_depth, low_body, (s_tree, t_tree, beta)
-            )
-            q = t_top ^ beta ^ jnp.roll(beta, shift=-1, axis=0)
-        else:
-            q = t_top
-
-        two_J = 1 << J
-        idx = (
-            jnp.arange(two_J, dtype=jnp.uint64)[:, None]
-            + (x_J[None, :] & jnp.uint64(two_J - 1))
-        ) & jnp.uint64(two_J - 1)
-        if J > 5:
-            return jnp.take_along_axis(
-                q.astype(jnp.bool_), idx.astype(jnp.int32), axis=0
-            )
-        return jnp.take_along_axis(q, idx.astype(jnp.int32), axis=0)
-
-    one = jnp.uint64(1)
-    zero = jnp.uint64(0)
-    seed_mask = ~jnp.uint64(3)
-    clear_bit1 = ~jnp.uint64(2)
-    c_L = jnp.uint64(0x9E3779B97F4A7C15)
-    c_R = jnp.uint64(0x3C6EF372FE94F82A)
-    m1 = jnp.uint64(0xBF58476D1CE4E5B9)
-    m2 = jnp.uint64(0x94D049BB133111EB)
-
-    st_tree = (s_init & seed_mask)[None, :] | jnp.uint64(party_id & 1)
+    if _use_aes_fss():
+        return _aes128_grotto_parities_jax(
+            x_J, z_lo, s_init, cw_all, party_id, J, j_depth
+        )
+    s_tree = _smask(s_init, True)[..., None, :]
+    t_tree = jnp.full_like(x_J[None, :], jnp.uint64(party_id))
 
     for lvl in range(J):
-        s_in = st_tree & seed_mask
-        t_in = st_tree & one
+        sL, tL, sR, tR = _prg2(s_tree, True, barrier=True)
+        s_cw, t_cw_L, t_cw_R = _cw_unpack(cw_all[lvl][..., None, :], True)
 
-        z1 = s_in + c_L
-        z1 = (z1 ^ (z1 >> jnp.uint64(30))) * m1
-        z1 = (z1 ^ (z1 >> jnp.uint64(27))) * m2
-        z1 = z1 ^ (z1 >> jnp.uint64(31))
+        t_is_1 = t_tree == jnp.uint64(1)
+        sL_next = sL ^ jnp.where(t_is_1, s_cw, jnp.uint64(0))
+        sR_next = sR ^ jnp.where(t_is_1, s_cw, jnp.uint64(0))
+        tL_next = tL ^ (t_tree & t_cw_L)
+        tR_next = tR ^ (t_tree & t_cw_R)
 
-        z2 = s_in + c_R
-        z2 = (z2 ^ (z2 >> jnp.uint64(30))) * m1
-        z2 = (z2 ^ (z2 >> jnp.uint64(27))) * m2
-        z2 = z2 ^ (z2 >> jnp.uint64(31))
+        s_tree = jnp.stack([sL_next, sR_next], axis=2).reshape(
+            2, 1 << (lvl + 1), -1
+        )
+        t_tree = jnp.stack([tL_next, tR_next], axis=1).reshape(
+            1 << (lvl + 1), -1
+        )
 
-        cw = cw_all[lvl][None, :]
-        if j_depth == 0 and lvl == J - 1:
-            tL_next = (z1 & one) ^ (t_in & (cw & one))
-            tR_next = (z2 & one) ^ (t_in & ((cw >> one) & one))
-            t_top = jnp.stack([tL_next, tR_next], axis=1).reshape(1 << J, -1)
-        else:
-            t_mask = zero - t_in
-            cw_L = cw & clear_bit1
-            cw_R = (cw & seed_mask) | ((cw >> one) & one)
-            stL_next = (z1 & clear_bit1) ^ (cw_L & t_mask)
-            stR_next = (z2 & clear_bit1) ^ (cw_R & t_mask)
-            st_tree = jnp.stack([stL_next, stR_next], axis=1).reshape(
-                1 << (lvl + 1), -1
-            )
-
+    t_top = t_tree
     if j_depth > 0:
-        t_top = st_tree & one
-        st_cur = st_tree
-        beta = jnp.zeros_like(st_tree)
-        for k in range(j_depth):
-            t_cur = st_cur & one
-            z_k = ((z_lo >> jnp.uint64(j_depth - 1 - k)) & one)[None, :]
-            z = (st_cur & seed_mask) + (c_L << z_k)
-            z = (z ^ (z >> jnp.uint64(30))) * m1
-            z = (z ^ (z >> jnp.uint64(27))) * m2
-            z = z ^ (z >> jnp.uint64(31))
+        beta = jnp.zeros_like(t_tree)
 
-            cw = cw_all[J + k][None, :]
-            cw_aligned = (cw & seed_mask) | ((cw >> z_k) & one)
-            st_next = (z & clear_bit1) ^ (cw_aligned & (zero - t_cur))
-            beta = beta ^ ((one - z_k) & (st_cur ^ st_next))
-            st_cur = st_next
-        q = (t_top ^ beta ^ jnp.roll(beta, shift=-1, axis=0)) & one
+        def low_body(k, carry):
+            s_cur, t_cur, beta_cur = carry
+            shift = jnp.uint64(j_depth - 1 - k)
+            z_k = ((z_lo >> shift) & jnp.uint64(1))[None, :]
+            sL, tL, sR, tR = _prg2(s_cur, True)
+            s_cw, t_cw_L, t_cw_R = _cw_unpack(cw_all[J + k][..., None, :], True)
+
+            go_right = z_k == jnp.uint64(1)
+            s_nr = jnp.where(go_right, sR, sL)
+            t_nr = jnp.where(go_right, tR, tL)
+            t_cw = jnp.where(go_right, t_cw_R, t_cw_L)
+
+            s_next = s_nr ^ jnp.where(
+                t_cur == jnp.uint64(1), s_cw, jnp.uint64(0)
+            )
+            t_next = t_nr ^ (t_cur & t_cw)
+            beta_next = beta_cur ^ ((jnp.uint64(1) - z_k) & (t_cur ^ t_next))
+            return s_next, t_next, beta_next
+
+        _, _, beta = jax.lax.fori_loop(
+            0, j_depth, low_body, (s_tree, t_tree, beta)
+        )
+        q = t_top ^ beta ^ jnp.roll(beta, shift=-1, axis=0)
     else:
         q = t_top
 
     two_J = 1 << J
     idx = (
-        jnp.arange(two_J, dtype=jnp.int32)[:, None]
-        + (x_J[None, :].astype(jnp.int32) & jnp.int32(two_J - 1))
-    ) & jnp.int32(two_J - 1)
+        jnp.arange(two_J, dtype=jnp.uint64)[:, None]
+        + (x_J[None, :] & jnp.uint64(two_J - 1))
+    ) & jnp.uint64(two_J - 1)
     if J > 5:
-        return jnp.take_along_axis(q.astype(jnp.bool_), idx, axis=0)
-    return jnp.take_along_axis(q, idx, axis=0)
+        return jnp.take_along_axis(
+            q.astype(jnp.bool_), idx.astype(jnp.int32), axis=0
+        )
+    return jnp.take_along_axis(q, idx.astype(jnp.int32), axis=0)
 
 
 @_fss_jit(
@@ -215,7 +138,7 @@ def _tfp_wave_key_jit(
     j_depth: int,
     mode: str,
     is_rank0: bool,
-    lanes: int = 1,
+    lanes: int = 2,
 ):
     """Generates correlated Wave FSS keys in the simulated TFP dealer.
 
@@ -232,11 +155,11 @@ def _tfp_wave_key_jit(
     )
 
     if mode == "haar":
-        glob_raw = _sm64_raw(s_glob, c_glob, (5 + 2 * (lanes - 1), n))
+        glob_raw = _sm64_raw(s_glob, c_glob, (7, n))
         r_i64 = glob_raw[0]
         r_u = jax.lax.bitcast_convert_type(r_i64, jnp.uint64)
-        k0_dpf = seed_from_raw(glob_raw[1], glob_raw[5] if lanes == 2 else None)
-        k1_dpf = seed_from_raw(glob_raw[2], glob_raw[6] if lanes == 2 else None)
+        k0_dpf = seed_from_raw(glob_raw[1], glob_raw[5])
+        k1_dpf = seed_from_raw(glob_raw[2], glob_raw[6])
         U = glob_raw[3]
         IP = glob_raw[4]
         C = U * IP
@@ -263,11 +186,11 @@ def _tfp_wave_key_jit(
             bvr_sh = diff[1:4]
         return r_sh, s_dpf, cw_dpf, bvr_sh
     elif mode == "bior_prob":
-        glob_raw = _sm64_raw(s_glob, c_glob, (7 + 2 * (lanes - 1), n))
+        glob_raw = _sm64_raw(s_glob, c_glob, (9, n))
         r_i64 = glob_raw[0]
         r_u = jax.lax.bitcast_convert_type(r_i64, jnp.uint64)
-        k0_dpf = seed_from_raw(glob_raw[1], glob_raw[7] if lanes == 2 else None)
-        k1_dpf = seed_from_raw(glob_raw[2], glob_raw[8] if lanes == 2 else None)
+        k0_dpf = seed_from_raw(glob_raw[1], glob_raw[7])
+        k1_dpf = seed_from_raw(glob_raw[2], glob_raw[8])
         U = glob_raw[3]
         A = glob_raw[4]
         B = glob_raw[5]
@@ -293,19 +216,13 @@ def _tfp_wave_key_jit(
             bvr_sh = diff[1:9]
         return r_sh, s_dpf, cw_dpf, bvr_sh
     else:
-        glob_raw = _sm64_raw(s_glob, c_glob, (9 + 4 * (lanes - 1), n))
+        glob_raw = _sm64_raw(s_glob, c_glob, (13, n))
         r_i64 = glob_raw[0]
         r_u = jax.lax.bitcast_convert_type(r_i64, jnp.uint64)
-        k0_dpf = seed_from_raw(glob_raw[1], glob_raw[9] if lanes == 2 else None)
-        k1_dpf = seed_from_raw(
-            glob_raw[2], glob_raw[10] if lanes == 2 else None
-        )
-        k0_dcf = seed_from_raw(
-            glob_raw[3], glob_raw[11] if lanes == 2 else None
-        )
-        k1_dcf = seed_from_raw(
-            glob_raw[4], glob_raw[12] if lanes == 2 else None
-        )
+        k0_dpf = seed_from_raw(glob_raw[1], glob_raw[9])
+        k1_dpf = seed_from_raw(glob_raw[2], glob_raw[10])
+        k0_dcf = seed_from_raw(glob_raw[3], glob_raw[11])
+        k1_dcf = seed_from_raw(glob_raw[4], glob_raw[12])
         U = glob_raw[5]
         A = glob_raw[6]
         B = glob_raw[7]
@@ -598,9 +515,10 @@ def _wave_bior_r2_jit(
 
 def _lut_shift_mode():
     mode = str(getattr(cfg.encoder, "lut_shift", "exact"))
-    if mode not in ("exact", "local"):
+    if mode != "exact":
         raise ValueError(
-            f"encoder.lut_shift must be 'exact' or 'local', got {mode!r}"
+            "encoder.lut_shift must be 'exact' (insecure local lut_shift was "
+            f"removed), got {mode!r}"
         )
     return mode
 
@@ -608,40 +526,11 @@ def _lut_shift_mode():
 def _bior_final_shift(
     hat_4, bvr_sh, j_depth: int, is_rank0: bool, shape, device
 ):
-    """Performs final `>> j` of bior LUT output `y_raw = u * (a * x_lsb + b)`.
-
-    The output is at scale 2^(f + j).
-
-    `encoder.lut_shift == "local"` (Wave's `bior.hpp`): each party shifts its
-    own share. That is a local (probabilistic) truncation: the result is off by
-    2^(64 - j) whenever the two shares wrap, which happens with probability
-    ~|y_raw| / 2^64 per element (~2^-20 for a range-extended inv_sqrt window at
-    x ~ 2^-16, ~2^-26 at x ~ 1, 2^-37 for GeLU), i.e. far above a 2^-40
-    statistical failure bound (audit 2027 numerics #17).
-
-    `encoder.lut_shift == "exact"` (default): the shift is a secure truncation
-    (`Array.egk_trunc_pr`, which is [EGK+20] TruncPr, or SIGMA's faithful ARS
-    under `trunc_pr: sigma_ars`). It never wraps for |y_raw| < 2^61 (TruncPr:
-    result within 1 ULP; ARS: exact floor). Cost: +1 online round and +8 B/elem
-    per bior LUT, plus the TruncPr pair (or a j-level DCF for ARS) per element
-    in preprocessing.
-    """
+    """Performs final `>> j` of bior LUT output via secure truncation."""
     from prix.array import Array
     from prix.array import Ptype
 
-    if _lut_shift_mode() == "local":
-        if not ringprobe.ENABLED or int(j_depth) == 0:
-            return _wave_bior_r2_jit(hat_4, bvr_sh, j_depth, is_rank0)
-        y_raw = _wave_bior_r2_jit(hat_4, bvr_sh, j_depth, is_rank0, shift=False)
-        y = y_raw >> jnp.int64(j_depth)  # identical to the in-kernel shift
-        ringprobe.record_trunc_outcome(
-            ringprobe.trunc_tag("trunc_lut_shift"),
-            y_raw,
-            y,
-            int(j_depth),
-            bits=True,
-        )
-        return y
+    _lut_shift_mode()
     y_raw = _wave_bior_r2_jit(hat_4, bvr_sh, j_depth, is_rank0, shift=False)
     y = Array.from_shares(
         y_raw.reshape(shape),
