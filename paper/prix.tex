@@ -288,10 +288,30 @@ Only $g$ is tabulated, on $|x| < 8$, and it is set to $0$ outside, so out-of-ran
 Comparisons use 48-bit FSS keys, and products are rescaled with probabilistic truncation.
 A $\operatorname{GeLU}$ costs 6 rounds and 72 bytes of online traffic per element.
 
+\subsection{Comparisons Without FSS}
+\label{sec:onehot_cmp}
+Everything in \S\ref{sec:default_mode} except the comparisons is independent of FSS: the tables are public, and Curl's one-hot correlations evaluate them over arithmetic shares.
+Without FSS, however, a comparison is usually an A2B conversion, a carry-lookahead circuit, and a B2A conversion: 8 rounds and about 168 bytes per element in our implementation, against 2 rounds and 8 bytes for a DCF.
+We close most of this gap with a dealer-assisted comparison that uses no FSS.
+For $x$ with $|x| < 2^{n-1}$, the dealer samples $r \in \Zring$ and, for every $k$-bit chunk $r_i$ of $r \bmod 2^{n-1}$, gives XOR shares of $\mathrm{onehot}(r_i)$.
+\emph{Round 1} opens $c = x + r$.
+Since $c$ is public, each party obtains XOR shares of $\mathrm{eq}_i = [c_i = r_i] = \mathrm{onehot}(r_i)[c_i]$ and $\mathrm{lt}_i = [c_i < r_i] = \bigoplus_{v > c_i} \mathrm{onehot}(r_i)[v]$ locally.
+The borrow of $c - r$ out of the low $n-1$ bits is $B = \sum_i \mathrm{lt}_i \prod_{j > i} \mathrm{eq}_j$, whose terms are mutually exclusive, and $[x < 0] = p \oplus q \oplus B$ with public $p = \mathrm{MSB}_n(c)$ and dealer-known $q = \mathrm{MSB}_n(r)$.
+\emph{Round 2} opens every bit $y_k \in \{\mathrm{lt}_i, \mathrm{eq}_j\}$ masked by a fresh dealer bit, $e_k = y_k \oplus m_k$.
+Because $y_k = e_k + (1 - 2e_k)\, m_k$ is affine in $m_k$ with public coefficients, $B$ and $qB$ are public linear combinations of the monomials $\prod_{k \in T} m_k$ and $q \prod_{k \in T} m_k$, of which the dealer supplies arithmetic shares; the parties therefore obtain arithmetic shares of $[x < 0]$ without a B2A step.
+Equality is the same construction with $\prod_i \mathrm{eq}_i$ over all $n$ bits.
+The protocol takes 2 rounds and $8 + (2C - 1)/8$ bytes per element for $C$ chunks, and the dealer material grows as $C\,2^{k} + 2^{C}$: with $n = 48$ and $k = 8$, about 1.7\,KB per element, which is of the same order as a DCF key.
+For security, $c$ is uniform because $r$ is, every $e_k$ is uniform because $m_k$ is fresh, and the dealer receives nothing, so a simulator for either party samples all openings uniformly; no assumption beyond the PRG that expands the dealer's shares is needed.
+Like \texttt{fss\_bits}, the width $n$ only affects correctness: outside $|x| < 2^{n-1}$ the result is wrong, but nothing leaks.
+The same comparison also fixes the indexing of one-hot lookups.
+$\mathsf{TruncPr}$ rounds the bin index up with probability equal to the fractional part, so a first-order lookup often evaluates the neighbouring bin's line across the bin, and because a spline's slope changes from bin to bin, this error does not vanish with continuity (Curl's boundary error).
+Since $\mathsf{TruncPr}$'s remainder lies in $[-2^{j}, 2^{j})$, one comparison of it corrects the quotient to the exact floor, at 2 extra rounds per lookup, which gives the same tables the same accuracy as SIGMA's $\Pi^{\text{TR}}$ without FSS.
+The \texttt{beaver} preset combines this comparison (\texttt{mpc.cmp: onehot}, $n = 48$) and exact indexing with the tables and methods of \texttt{default}, one-hot lookups whose inverse-square-root windows are batched into one call, and masked-weight correlations for static weights; every other arithmetic-sharing preset can enable it with one setting, while the faithful presets keep their published circuits.
+
 \begin{table*}[t]
 \centering
 \small
-\caption{The eight protocol presets unified in PriX. Rounds and traffic characterize a single evaluation of an elementwise nonlinearity (such as $\operatorname{GeLU}$). Truncation specifies both LUT bin-index reduction (shifting right by $\mathfrak{j}$ bits) and fixed-point multiplication rescaling (shifting right by $f$ bits).}
+\caption{The eight protocol presets unified in PriX. Rounds and traffic characterize a single evaluation of an elementwise nonlinearity (such as $\operatorname{GeLU}$). Truncation specifies both LUT bin-index reduction (shifting right by $\mathfrak{j}$ bits) and fixed-point multiplication rescaling (shifting right by $f$ bits). $^{\dagger}$Local share truncation is not simulatable and is kept only to reproduce the published protocol (\S\ref{sec:security}).}
 \label{tab:protocol_landscape}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{lllccc}
@@ -302,9 +322,9 @@ A $\operatorname{GeLU}$ costs 6 rounds and 72 bytes of online traffic per elemen
 \texttt{wave} & Wavelet LUT ($\text{bior}(5,3)$) + Grotto DPF/DCF~\cite{reis2025wave,storrier2023grotto} & Grotto DPF Tail (LUT) / $\mathsf{TruncPr}$ (mul) & 2 & Low (40 B/elem) & 2 \\
 \texttt{sigma} & Pointwise DPF LUT + Grotto DCF~\cite{gupta2024sigma,storrier2023grotto} & SIGMA $\Pi^{\text{TR}}$ (LUT) / $\Pi^{\text{ARS}}$ (mul) & 7 & Moderate & 2 \\
 \texttt{curl} & Wavelet LUT ($\text{bior}(5,3)$)~\cite{santos2024curl} & Probabilistic $\mathsf{TruncPr}$~\cite{escudero2020improved} & 6 & Moderate & 2 \\
-\texttt{shaft} & 1-Round Fourier Series + ODE Softmax~\cite{kei2025shaft} & Local Truncation ($\mathsf{div\_}$) & 1 & High (trig triples) & 2 \\
+\texttt{shaft} & 1-Round Fourier Series + ODE Softmax~\cite{kei2025shaft} & Local Truncation ($\mathsf{div\_}$)$^{\dagger}$ & 1 & High (trig triples) & 2 \\
 \texttt{poly} & PUMA/BOLT/Nimbus Piecewise Polynomials~\cite{dong2023puma,pang2024bolt} & Probabilistic $\mathsf{TruncPr}$ & 8--10 & Moderate & 2 \\
-\texttt{crypten} & Limit Exp + Newton--Raphson Reciprocal/InvSqrt~\cite{knott2021crypten} & Local Truncation ($\mathsf{div\_}$) & 12--18 & Low--Moderate & 2 \\
+\texttt{crypten} & Limit Exp + Newton--Raphson Reciprocal/InvSqrt~\cite{knott2021crypten} & Local Truncation ($\mathsf{div\_}$)$^{\dagger}$ & 12--18 & Low--Moderate & 2 \\
 \texttt{fission} & Hybrid Permute-and-Reveal Evaluator~\cite{ugurbil2025fission} & Plaintext Exact & 2 & Low & 3 (2+1 eval) \\
 \bottomrule
 \end{tabular}%
@@ -324,6 +344,7 @@ They follow the published algorithms, but not necessarily the published ring siz
     \item \textbf{\texttt{poly}:} degree-4 piecewise polynomials selected by Kogge--Stone comparisons, following PUMA and BOLT~\cite{dong2023puma,pang2024bolt}.
     \item \textbf{\texttt{crypten}:} CrypTen's polynomial series, limit approximation of $\exp$, and Newton--Raphson iterations~\cite{knott2021crypten}.
     \item \textbf{\texttt{fission}:} nonlinearities are evaluated by a third, non-colluding party on randomly permuted, masked values~\cite{ugurbil2025fission}.
+    \item \textbf{\texttt{beaver}:} the tables and methods of \texttt{default} without FSS: one-hot lookups and the comparison of \S\ref{sec:onehot_cmp}.
 \end{itemize}
 Independently of the preset, linear layers can be evaluated under BFV homomorphic encryption in the style of Cheetah and BOLT~\cite{huang2022cheetah,pang2024bolt} (\texttt{mpc.he\_linear}), which removes the dealer for linear layers (Appendix~\ref{app:he_backend}).
 
@@ -618,7 +639,8 @@ Equipping the prior schemes with PriX's range extension removes most of the fail
 \label{sec:security}
 
 \paragraph{Security argument.}
-In the threat model of \S\ref{sec:threat_model}, every preset except \texttt{fission} is a sequential composition of standard sub-protocols, each secure against a semi-honest party in the dealer-hybrid model: Beaver multiplication~\cite{beaver1991efficient}, DPF/DCF-based comparison and lookup gates~\cite{boyle2016function,boyle2021fss}, SIGMA's truncate-reduce and arithmetic-shift protocols~\cite{gupta2024sigma}, and probabilistic truncation.
+In the threat model of \S\ref{sec:threat_model}, every preset except \texttt{fission}, \texttt{crypten}, and \texttt{shaft} is a sequential composition of standard sub-protocols, each secure against a semi-honest party in the dealer-hybrid model: Beaver multiplication~\cite{beaver1991efficient}, DPF/DCF-based comparison and lookup gates~\cite{boyle2016function,boyle2021fss}, one-hot lookups~\cite{santos2024curl} and the one-hot comparison of \S\ref{sec:onehot_cmp}, SIGMA's truncate-reduce and arithmetic-shift protocols~\cite{gupta2024sigma}, and probabilistic truncation.
+\texttt{fission} relies on a third non-colluding party, and \texttt{crypten} and \texttt{shaft} reproduce local share truncation, which is not simulatable (see below).
 All intermediate values remain secret-shared, and every opened value is masked by fresh dealer randomness.
 Security of the composition therefore follows from the standard sequential composition theorem.
 The contributions of \S\ref{sec:protocols} change only \emph{public} data, namely table contents, window scales, and thresholds, and hence do not affect security.
@@ -627,10 +649,20 @@ Control flow and memory access depend only on public shapes.
 % simulator sketch for the default mode in an appendix; please add one.
 
 \paragraph{Truncation.}
-Probabilistic truncation, and the local share truncation used by the \texttt{crypten} and \texttt{shaft} presets~\cite{mohassel2017secureml}, reveal nothing.
-They have a small \emph{correctness} error, however: besides the usual $\pm 1$ in the last bit, the result is wrong with probability roughly $2^{\ell_x + 1 - 64}$ when $|x| < 2^{\ell_x}$ in the ring.
+Probabilistic truncation $\mathsf{TruncPr}$~\cite{escudero2020improved} opens only $x + r$ for a uniform dealer mask $r$, and its rounding error depends on $x$ and on $r$, which no party sees, so it is simulatable.
+Local share truncation~\cite{mohassel2017secureml}, which CrypTen uses for every product and which the \texttt{crypten} and \texttt{shaft} presets reproduce, is not: each party shifts its own share, so the $\pm 1$ rounding error and the rare wrap-around error depend jointly on $x$ and on that party's share.
+The error in the output is therefore correlated with the corrupted party's view, and when a result is later revealed (for example, the logits returned to the client), it leaks information about $x$~\cite{gupta2024sigma}.
+% TODO(authors): confirm the exact SIGMA statement (or the work it cites) before submission.
+We keep local truncation in these two presets only to reproduce the published protocols; every other preset, including \texttt{fission}, which performs no share truncation, avoids it, and \texttt{prix.security\_profile()} flags it.
+Both protocols also have a small \emph{correctness} error: besides the usual $\pm 1$ in the last bit, the result is wrong with probability roughly $2^{\ell_x + 1 - 64}$ when $|x| < 2^{\ell_x}$ in the ring.
 With $f = 16$, a product of magnitude $2^{k}$ carries $2f = 32$ fractional bits, so the failure probability is about $2^{k - 31}$ per element. This is small, but not negligible over the millions of truncations in a block, and it grows with the activation ranges of real checkpoints.
 SIGMA's $\Pi^{\text{ARS}}$ is exact.
+
+\paragraph{Security of reproduced protocols.}
+SHAFT's published implementation evaluates a Fourier series by opening $\delta = x - t$, where $t$ is drawn uniformly from the real interval $[0, P)$ and encoded in fixed point, without reducing $\delta$ modulo the period.
+Then $\delta \in (x - P, x]$, so every opening reveals the input to within one period ($P = 8$ for $\operatorname{GeLU}$, $P = 16$ for $\operatorname{erf}$).
+A $P$-periodic series only needs $t \bmod P \cdot 2^f$, so the fix costs nothing: when $P \cdot 2^f$ is a power of two, the dealer draws $t$ uniformly from $\Zring$ and derives the triples from $t \bmod P \cdot 2^f$; the opened $x - t$ is then uniform, and the parties reduce it modulo $P \cdot 2^f$ locally.
+PriX's \texttt{shaft} preset uses this masking, with the same rounds and traffic as the published protocol; the official SHAFT implementation does not.
 
 \paragraph{Opt-in leakage.}
 Revealed MoE routing opens the selected expert indices for each token, which can leak information about the input; deployments that need to hide it should use oblivious routing, at the cost reported in Table~\ref{tab:moe}.
@@ -741,8 +773,8 @@ Truncation protocols trade communication for exactness:
 \begin{enumerate}
     \item \textbf{Local share truncation (SecureML~\cite{mohassel2017secureml}; CrypTen \texttt{div\_}):}
     Each party locally shifts its own share, $\lfloor \shareA{x}_p / 2^f \rfloor$ (party 1 negating before and after).
-    This needs no communication and reveals nothing.
-    However, if the shares wrap around the ring, the result is off by about $2^{64-f}$, which happens with probability roughly $2^{\ell_x + 1 - 64}$ for $|x| < 2^{\ell_x}$; otherwise it is off by at most one unit in the last place.
+    This needs no communication and opens nothing, but it is not simulatable: the rounding and wrap-around errors depend on the party's own share as well as on $x$, so a later revealed output leaks information about $x$ (\S\ref{sec:security}).
+    Moreover, if the shares wrap around the ring, the result is off by about $2^{64-f}$, which happens with probability roughly $2^{\ell_x + 1 - 64}$ for $|x| < 2^{\ell_x}$; otherwise it is off by at most one unit in the last place.
     \item \textbf{Probabilistic truncation ($\mathsf{TruncPr}$~\cite{catrina2010secure,escudero2020improved}):}
     A one-round protocol in which the parties open $x + r$ for a dealer-provided pair $(r, \lfloor r / 2^f \rfloor)$ and correct locally.
     The opened value is uniformly distributed, and the result is $\lfloor x / 2^f \rfloor$ up to a $\pm 1$ error in the last place, with a wrap-around failure probability of the same order as for local truncation.

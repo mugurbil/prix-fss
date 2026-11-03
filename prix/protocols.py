@@ -248,9 +248,9 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
         comm.check_fss_parties()
     provider = get_default_provider()
     is_rank0 = comm.get().get_rank() == 0
+    masked_weights = masked_weights_active()
     if (
-        getattr(cfg.mpc, "protocol", "beaver") == "fss"
-        and not getattr(cfg.mpc, "active_security", False)
+        masked_weights
         and op == "mul"
         and getattr(x, "_is_parameter", False)
         and not getattr(y, "_is_parameter", False)
@@ -269,9 +269,7 @@ def _beaver_protocol(op, x, y, *args, _trunc_div=1, **kwargs):
         else y.share
     )
 
-    if getattr(cfg.mpc, "protocol", "beaver") == "fss" and not getattr(
-        cfg.mpc, "active_security", False
-    ):
+    if masked_weights:
         if getattr(y, "_is_parameter", False) and (
             not getattr(provider, "MASKED_WEIGHTS", False)
             or getattr(y, "_wview", None) is not None
@@ -551,6 +549,81 @@ def _egk_post_reveal(
     return jnp.where(is_rank0, base + pub_offset, base)
 
 
+def masked_weights_active():
+    """Returns whether static-weight products use masked-weight correlations.
+
+    Controlled by `mpc.masked_weights`: the weight's mask is opened once per
+    model and every product with it costs one opening of the other operand.
+    "auto" (default) uses them under FSS only, where they are part of the
+    published protocols; True also under `protocol: beaver`. 2 parties,
+    semi-honest only.
+    """
+    if getattr(cfg.mpc, "active_security", False):
+        return False
+    mode = getattr(cfg.mpc, "masked_weights", "auto")
+    if isinstance(mode, str):
+        mode = mode.strip().lower()
+        if mode == "auto":
+            return getattr(cfg.mpc, "protocol", "beaver") == "fss"
+        if mode not in ("true", "false"):
+            raise ValueError(
+                f"mpc.masked_weights must be auto, true or false, got {mode!r}"
+            )
+        mode = mode == "true"
+    if not mode:
+        return False
+    if comm.get().get_world_size() != 2:
+        raise ValueError("mpc.masked_weights needs exactly 2 computing parties")
+    return True
+
+
+def _cmp_method():
+    """Returns `mpc.cmp`: "gmw" (A2B + carry circuit) or "onehot"."""
+    m = str(getattr(cfg.mpc, "cmp", "gmw") or "gmw").strip().lower()
+    if m not in ("gmw", "onehot"):
+        raise ValueError(f"mpc.cmp must be 'gmw' or 'onehot', got {m!r}")
+    return m
+
+
+def _onehot_cmp(x, kind):
+    """Computes [x < 0] ("ltz") or [x == 0] ("eqz") with `prix.onehot_cmp`.
+
+    Two rounds; exact for |x| < 2^(mpc.cmp_bits - 1).
+    """
+    from prix import fss
+    from prix import onehot_cmp
+    from prix.array import Array
+    from prix.array import Ptype
+
+    if comm.get().get_world_size() != 2:
+        raise ValueError("mpc.cmp: onehot needs exactly 2 computing parties")
+    nbits = int(getattr(cfg.mpc, "cmp_bits", 32))
+    chunk_bits = int(getattr(cfg.mpc, "cmp_chunk_bits", 8))
+    lay = onehot_cmp.layout(kind, nbits, chunk_bits)
+    shape = tuple(x.size())
+    n = int(np.prod(shape)) if len(shape) > 0 else 1
+    if n == 0:
+        return Array.from_shares(
+            jnp.zeros(shape, dtype=DATATYPE), precision=0, device=x.device
+        )
+    provider = get_default_provider()
+    r, m, blk = provider.generate_onehot_cmp(
+        n, kind, nbits, chunk_bits, device=x.device
+    )
+    x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
+    c = comm.get().all_reduce(x_flat + r.share)  # round 1: x + r
+    c = to_jax(c, dtype=DATATYPE)
+    oh, g = onehot_cmp.split_material(blk.share, lay)
+    e = fss.reveal_packed_bits(onehot_cmp.masked_bits(c, oh, m.share, lay))
+    z = onehot_cmp.output_share(c, e, g, lay, comm.get().get_rank() == 0)
+    return Array.from_shares(
+        z.reshape(shape),
+        precision=0,
+        device=x.device,
+        ptype=Ptype.arithmetic,
+    )
+
+
 def int_div_mode():
     """Return `Array.div(int)` division mode (`'secure'` or `'local'`)."""
     mode = (
@@ -663,26 +736,55 @@ def _egk_trunc_pr_impl(x, ring_bits, m):
     return Array.from_shares(y_share, precision=x.precision, device=x.device)
 
 
+def _rows_dot(gathered, lut):
+    """Row-wise dot of `gathered` (n, size) with one or K stacked tables.
+
+    `lut` is (size,) or (K, size); with K tables the n rows are K equal
+    blocks and block k uses table k.
+    """
+    if lut.ndim == 1:
+        return jnp.sum(gathered * lut, axis=1)
+    k = lut.shape[0]
+    g = gathered.reshape((k, -1, gathered.shape[-1]))
+    return jnp.sum(g * lut[:, None, :], axis=2).reshape(-1)
+
+
 @jax.jit
 def _lut_gather_dot(one_hot_share, z_revealed, lut):
-    size = lut.shape[0]
+    size = lut.shape[-1]
     shift_amount = z_revealed % size
     arange = jnp.arange(size, dtype=DATATYPE)
     indices = (arange[None, :] - shift_amount[:, None]) % size
     gathered = jnp.take_along_axis(one_hot_share, indices, axis=1)
-    return jnp.sum(gathered * lut, axis=1)
+    return _rows_dot(gathered, lut)
 
 
 @jax.jit
 def _bior_lut_gather_dot(one_hot_share, z_revealed, luts):
-    size = luts.shape[1]
+    """`luts` is (2, size), or (K, 2, size) for K stacked windows."""
+    size = luts.shape[-1]
     shift_amount = z_revealed % size
     arange = jnp.arange(size, dtype=DATATYPE)
     indices = (arange[None, :] - shift_amount[:, None]) % size
     gathered = jnp.take_along_axis(one_hot_share, indices, axis=1)
-    return jnp.sum(gathered * luts[0], axis=1), jnp.sum(
-        gathered * luts[1], axis=1
+    return _rows_dot(gathered, luts[..., 0, :]), _rows_dot(
+        gathered, luts[..., 1, :]
     )
+
+
+def _check_stacked_tables(x, luts, table_ndim):
+    """Checks that K stacked tables come with x stacked K-fold along axis 0.
+
+    Stacked tables have one more leading axis than a single table, and each
+    block of x along axis 0 uses one window.
+    """
+    if luts.ndim == table_ndim + 1 and (
+        x.dim() == 0 or x.size()[0] != luts.shape[0]
+    ):
+        raise ValueError(
+            f"{luts.shape[0]} stacked tables need an input stacked along axis "
+            f"0 with {luts.shape[0]} entries, got shape {tuple(x.size())}"
+        )
 
 
 def _evaluate_lut(x, lut):
@@ -691,7 +793,8 @@ def _evaluate_lut(x, lut):
     from prix.array import IgnoreEncodings
 
     lut = to_jax(lut, device=replicated_device(x.device), dtype=DATATYPE)
-    size = int(lut.shape[0])
+    size = int(lut.shape[-1])
+    _check_stacked_tables(x, lut, 1)
     if comm.fss_active(
         cfg.encoder.lut_indexing in ("wave", "wave_prob")
         and size > 0
@@ -732,17 +835,19 @@ def _evaluate_bior_lut(x, luts, scale, bias):
 
     provider = get_default_provider()
     luts = to_jax(luts, device=replicated_device(x.device), dtype=DATATYPE)
-    size = luts[0].shape[0]
+    _check_stacked_tables(x, luts, 2)
+    size = luts.shape[-1]
     shape = x.size()
     x_flat = x.flatten()
     bias = int(bias)
+    l0, l1 = luts[..., 0, :], luts[..., 1, :]
     if bias > 0:
         half = jnp.int64(1 << (bias - 1))
-        c0s = (luts[0] + half) >> jnp.int64(bias)
-        ds = (luts[1] - luts[0] + half) >> jnp.int64(bias)
+        c0s = (l0 + half) >> jnp.int64(bias)
+        ds = (l1 - l0 + half) >> jnp.int64(bias)
     else:
-        c0s, ds = luts[0], luts[1] - luts[0]
-    luts_scaled = jnp.stack([c0s, ds])
+        c0s, ds = l0, l1 - l0
+    luts_scaled = jnp.stack([c0s, ds], axis=-2)
 
     r, one_hot_r = provider.generate_one_hot(
         x_flat.size(), size, device=x.device

@@ -55,6 +55,7 @@ from prix.protocols import _truncate
 from prix.protocols import _unshuffle
 from prix.protocols import _w_src_kw  # noqa: F401
 from prix.protocols import int_div_mode
+from prix.protocols import masked_weights_active  # noqa: F401
 from prix.provider import _eval_ring_op
 from prix.random import _przs_jit
 from prix.random import generate_kbit_random_tensor

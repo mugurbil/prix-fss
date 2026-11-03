@@ -227,11 +227,16 @@ class TestPresetConfigs(unittest.TestCase):
             extra_sections = set(preset) - {"encoder", "functions", "mpc", "nn"}
             self.assertFalse(extra_sections, f"{f}: {sorted(extra_sections)}")
             self.assertEqual(set(preset["encoder"]), ENCODER_KEYS, f)
+            cmp_keys = {"cmp", "cmp_bits", "cmp_chunk_bits", "masked_weights"}
             self.assertLessEqual(
-                set(preset["mpc"]) - HE_KEYS, {"protocol", "fss_bits"}, f
+                set(preset["mpc"]) - HE_KEYS,
+                {"protocol", "fss_bits"} | cmp_keys,
+                f,
             )
             if preset["mpc"]["protocol"] != "fss":
                 self.assertNotIn("fss_bits", preset["mpc"], f)
+            else:  # FSS presets compare with DCF keys
+                self.assertFalse(cmp_keys & set(preset["mpc"]), f)
             self.assertLessEqual(set(preset.get("nn", {})), {"gradients"}, f)
             functions = preset["functions"]
             for fn, fcfg in functions.items():
@@ -613,6 +618,30 @@ def _party_curl_scaled():
     return np.asarray(prix.array(v).inv_sqrt().reconstruct(), np.float64)
 
 
+def _party_scaled_rounds(mode, overrides):
+    """Online rounds of one range-extended inv_sqrt, and its values."""
+    import prix
+
+    prix.set_mode(mode, overrides=overrides)
+    c = prix.comm.get()
+    v = np.asarray([2.0**-14, 2.0**-9, 0.3, 7.0, 900.0, 3e4], np.float32)
+    x = prix.array(v)
+    c.set_verbosity(True)
+    c.reset_communication_stats()
+    y = x.inv_sqrt()
+    rounds = c.comm_rounds
+    c.set_verbosity(False)
+    return rounds, np.asarray(y.reconstruct(), np.float64)
+
+
+_SCALED = {
+    "functions.inv_sqrt.method": "bior_scaled",
+    "functions.inv_sqrt.lut_max_bits": 16,
+    "functions.inv_sqrt.bior_size_bits": 12,
+    "functions.inv_sqrt.range_scales": [20, 12, 6, 0],
+}
+
+
 def _party_puma():
     import prix
 
@@ -761,6 +790,33 @@ class TestMPCNumerics(unittest.TestCase):
         v = np.asarray([2.0**-14, 2.0**-9, 0.3, 7.0, 900.0, 3e4])
         rel = got / v**-0.5 - 1
         self.assertLess(np.abs(rel).max(), 0.02, rel)
+
+    def test_one_hot_windows_batched(self):
+        """Range-extended windows run as one batched one-hot LUT call.
+
+        One call takes 4 rounds instead of 4 x 4 for one call per window, and
+        stacked tables also work with FSS comparisons and one-hot LUTs
+        (`lut_indexing: egk`), which used to read the table size as 2.
+        """
+        v = np.asarray([2.0**-14, 2.0**-9, 0.3, 7.0, 900.0, 3e4])
+        import prix
+
+        def run(mode, ov):
+            return prix.run(
+                _party_scaled_rounds,
+                mode,
+                ov,
+                world_size=2,
+                mode=mode,
+                timeout=900,
+            )
+
+        rounds, got = run("curl", _SCALED)
+        self.assertLess(np.abs(got / v**-0.5 - 1).max(), 0.02)
+        # 4 rounds of LUT + the batched comparison (8 GMW rounds) + 1 mux round
+        self.assertLessEqual(rounds, 14, rounds)
+        _, got = run("default", {"encoder.lut_indexing": "egk"})
+        self.assertLess(np.abs(got / v**-0.5 - 1).max(), 0.02)
 
     def test_puma_preset(self):
         r = _run(_party_puma, "puma")

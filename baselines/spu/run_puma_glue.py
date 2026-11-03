@@ -204,6 +204,17 @@ def parse_args(argv=None):
     )
     ap.add_argument("--approx", choices=("puma", "spu"), default="puma")
     ap.add_argument(
+        "--protocol",
+        choices=("ABY3", "CHEETAH", "SEMI2K"),
+        default=None,
+        help=(
+            "SPU protocol; default = the config's (ABY3, PUMA). CHEETAH: 2PC "
+            "with no dealer. SEMI2K: 2PC with SPU's default beaver source. "
+            "Non-ABY3 protocols are SPU's, not PUMA's: with --approx puma the "
+            "row is 'PUMA's approximations on <protocol>'"
+        ),
+    )
+    ap.add_argument(
         "--mask-bias",
         type=float,
         default=0.0,
@@ -271,8 +282,31 @@ def compiler_options():
     return co
 
 
+THREAT_MODELS = {
+    "ABY3": (
+        "3PC honest-majority semi-honest (ABY3 replicated secret sharing), "
+        "no dealer"
+    ),
+    "CHEETAH": "2PC semi-honest (Cheetah: OT and HE), no dealer",
+    "SEMI2K": (
+        "2PC semi-honest, correlated randomness from SPU's default beaver "
+        "source (see beaver_type)"
+    ),
+}
+
+
 class SimRunner:
-    """Compile once, run many: 3 SPU parties over the in-memory link."""
+    """Compile once, run many: SPU parties over the in-memory link.
+
+    3 parties for ABY3, otherwise 2.
+    """
+
+    @staticmethod
+    def libspu_aby3():
+        """Return libspu's ABY3 protocol kind."""
+        import spu.libspu as libspu
+
+        return libspu.ProtocolKind.ABY3
 
     def __init__(self, rt_config, fn, example_args, visibilities, copts):
         import jax
@@ -282,7 +316,7 @@ class SimRunner:
 
         self.libspu, self.spu_api = libspu, spu_api
         self.rt_config = rt_config
-        self.wsize = 3
+        self.wsize = 3 if rt_config.protocol == self.libspu_aby3() else 2
         self.io = spu_api.Io(self.wsize, rt_config)
         flat, _ = jax.tree_util.tree_flatten(example_args)
         self.vis = []
@@ -397,6 +431,15 @@ def main(argv=None):
     for kv in args.rt:
         k, v = kv.split("=", 1)
         conf["devices"]["SPU"]["config"]["runtime_config"][k] = json.loads(v)
+
+    rt = conf["devices"]["SPU"]["config"]["runtime_config"]
+    if args.protocol:
+        rt["protocol"] = args.protocol
+    protocol = rt.get("protocol", "ABY3")
+    if protocol != "ABY3" and args.mode != "sim":
+        raise SystemExit(
+            "--protocol other than ABY3 is only wired up for --mode sim"
+        )
 
     sub = gt.load_subset(args.subset)
     model_name = sub["model"]
@@ -547,7 +590,11 @@ def main(argv=None):
         bytes_first = (
             stats_first[0]["sent_bytes"] + stats_first[0]["recv_bytes"]
         )
-    system = args.system_name or f"puma_{args.approx}_{args.mode}"
+    system = args.system_name or (
+        f"puma_{args.approx}_{args.mode}"
+        if protocol == "ABY3"
+        else f"spu_{protocol.lower()}_{args.approx}_{args.mode}"
+    )
     res = gt.compute_result(
         mpc,
         plain_p,
@@ -562,15 +609,21 @@ def main(argv=None):
         online_bytes_1p_batch=bytes_first,
         plaintext_rel_err=0.0,
         extra={
-            "system": "SPU/PUMA",
+            "system": "SPU/PUMA" if protocol == "ABY3" else f"SPU {protocol}",
+            "commit": spu.__version__,
+            "tree_clean": True,  # a wheel; nothing to dirty
+            "provider": "none (no dealer)"
+            if protocol != "SEMI2K"
+            else "SPU beaver default",
+            # --approx puma swaps jnn.softmax and ACT2FN at run time because
+            # upstream's script never enables its own hacks, so that row is
+            # "paper's approximations enabled", not the script as written
+            "overrides": {"approx.puma": True} if args.approx == "puma" else {},
             "spu_version": spu.__version__,
             "mode": args.mode,
             "approx": args.approx,
             "mask_bias": args.mask_bias or "flax default (finfo.min)",
-            "threat_model": (
-                "3PC honest-majority semi-honest "
-                "(ABY3 replicated secret sharing), no dealer"
-            ),
+            "threat_model": THREAT_MODELS[protocol],
             "ring": "Z_2^64"
             if rc.get("field", "FM64") == "FM64"
             else rc.get("field"),

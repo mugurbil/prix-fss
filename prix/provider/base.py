@@ -264,6 +264,21 @@ def get_preproc_stats():
     }
 
 
+def _check_trig_period(period_scaled):
+    """Checks that P*2^f divides 2^64.
+
+    Fourier masks are uniform over the ring and reduced mod the period, so a
+    full-ring t gives a consistent t mod P*2^f only for a power-of-two period.
+    """
+    p = int(period_scaled)
+    if p <= 0 or p & (p - 1):
+        raise ValueError(
+            f"Fourier period * 2^f = {p} must be a power of two (the "
+            "trig-triple mask is uniform over the ring and reduced mod the "
+            "period)"
+        )
+
+
 def _acct_preproc(bits, bits_l128=None):
     _PREPROC_STATS["bits"] += int(bits)
     _PREPROC_STATS["bits_l128"] += int(bits if bits_l128 is None else bits_l128)
@@ -337,6 +352,7 @@ RANDOMNESS_METHODS = (
             "wrap_rng",
             "B2A_rng",
             "generate_one_hot",
+            "generate_onehot_cmp",
             "egk_trunc_pr_rng",
             "generate_trig_triple",
             "generate_permutation",
@@ -561,6 +577,7 @@ class TupleProvider:
         "wrap_rng",
         "B2A_rng",
         "generate_one_hot",
+        "generate_onehot_cmp",
         "egk_trunc_pr_rng",
         "generate_trig_triple",
     ]

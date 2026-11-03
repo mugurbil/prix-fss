@@ -404,23 +404,13 @@ def _range_ext_inv_sqrt(self, kind):
         return evaluate(
             _shl(self, e), luts.get_lut(f"{prefix}{e}", self.device), truncation
         )
-    if len(scales) > 1 and getattr(cfg.mpc, "protocol", "beaver") == "fss":
-        xs = prix.stack([_shl(self, e) for e in scales])
-        tables = jnp.stack(
-            [luts.get_lut(f"{prefix}{e}", self.device) for e in scales]
-        )
-        ys = evaluate(xs, tables, truncation)
-    else:
-        ys = prix.stack(
-            [
-                evaluate(
-                    _shl(self, e),
-                    luts.get_lut(f"{prefix}{e}", self.device),
-                    truncation,
-                )
-                for e in scales
-            ]
-        )
+    # One batched LUT call with one table per window, under FSS and one-hot
+    # LUTs alike.
+    xs = prix.stack([_shl(self, e) for e in scales])
+    tables = jnp.stack(
+        [luts.get_lut(f"{prefix}{e}", self.device) for e in scales]
+    )
+    ys = evaluate(xs, tables, truncation)
 
     K = len(scales)
     cmp = [self - float(2 ** (max_bits - scales[k + 1])) for k in range(K - 1)]

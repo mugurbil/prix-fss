@@ -187,6 +187,15 @@ def security_profile():
       fss_prg           the requested cfg.mpc.fss_prg; fss_prg_effective:
                         resolved tag
       seed_bits         key size of every PRG seed (128)
+      local_truncation  True if products are rescaled by local share
+                        truncation (encoder.truncation: crypten, i.e. CrypTen
+                        / SHAFT): no message is opened, but its errors depend
+                        on each party's own share, so it is not simulatable
+                        and a revealed output can leak information about the
+                        input
+      local_int_div     True if Array.div(int) divides shares locally
+                        (encoder.int_div resolves to "local"), with the same
+                        caveat
       aes               AES-NI library info (OpenMP, threads) when available
       runtime           prix.launcher.runtime_env(): core pinning, thread
                         pools, transport, network emulation of this process
@@ -218,10 +227,22 @@ def security_profile():
         if fss_eff.startswith("chacha")
         else None,
         "seed_bits": _rnd.SEED_BITS,
+        "local_truncation": cfg.encoder.truncation == "crypten",
+        "local_int_div": _local_int_div(),
         "world_size": ws,
         "aes": _rnd.aes_info(),
         "runtime": _runtime_env(),
     }
+
+
+def _local_int_div():
+    """Return whether `Array.div(int)` divides shares locally, or None."""
+    from prix.protocols import int_div_mode
+
+    try:
+        return int_div_mode() == "local"
+    except ValueError:
+        return None
 
 
 def _runtime_env():

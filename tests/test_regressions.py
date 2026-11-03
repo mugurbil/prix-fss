@@ -72,10 +72,17 @@ def _mha_vs_plaintext():
 def _ttp_trig_and_perm():
     assert prix.get_default_provider().NAME == "TTP"
     provider = prix.get_default_provider()
-    # Verify trig triple produces 61-bit positive t and accurate Fourier GeLU
+    # The trig-triple mask t is uniform over the whole ring (perfect masking
+    # of x - t), and u, v are sin/cos of t mod P*2^f
     t, u, v = provider.generate_trig_triple((32,), 8.0, 8)
     t_raw = np.asarray(prix.comm.get().all_reduce(t.share))
-    assert np.all((t_raw >= 0) & (t_raw < (1 << 61)))
+    # P[all in [0, 2^61)] = 8^-32
+    assert np.any((t_raw < 0) | (t_raw >= (1 << 61)))
+    u_raw = np.asarray(prix.comm.get().all_reduce(u.share))
+    t_mod = (t_raw % (8 << 16)) / 65536.0
+    np.testing.assert_allclose(
+        u_raw[0] / 65536.0, np.sin(2 * np.pi * t_mod / 8.0), atol=1e-3
+    )
     # Verify permutation comes from joint MPC generator and matches parties.
     perm, inv_perm = provider.generate_permutation((16,))
     p_np = np.asarray(perm)

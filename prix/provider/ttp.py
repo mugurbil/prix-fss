@@ -20,6 +20,7 @@ from prix.encoder import adapt_sharding
 from prix.encoder import resolve_device
 from prix.encoder import to_jax
 from prix.provider.base import TupleProvider
+from prix.provider.base import _check_trig_period
 from prix.provider.base import _seed
 from prix.provider.base import _seed_shape
 from prix.provider.base import _weight_entry
@@ -221,6 +222,38 @@ class TrustedThirdParty(TupleProvider):
         r = Array.from_shares(r, precision=0, device=device)
         one_hot_r = Array.from_shares(one_hot_r, precision=0, device=device)
         return r, one_hot_r
+
+    def generate_onehot_cmp(self, n, kind, nbits, chunk_bits, device=None):
+        """Generate one-hot comparison material via the TTP."""
+        from prix import onehot_cmp
+        from prix.array import Array
+
+        if device is None:
+            device = self.device
+        n = int(n)
+        lay = onehot_cmp.layout(kind, nbits, chunk_bits)
+        generator = TTPClient.get().get_generator(device=device)
+        r = generate_random_ring_element(
+            (n,), generator=generator, device=device
+        )
+        m = generate_kbit_random_tensor(
+            (n,), generator=generator, device=device
+        )
+        if comm.get().get_rank() == 0:
+            blk = TTPClient.get().ttp_request(
+                "onehot_cmp", device, (n,), kind, int(nbits), int(chunk_bits)
+            )
+        else:
+            blk = generate_random_ring_element(
+                (n, onehot_cmp.material_width(lay)),
+                generator=generator,
+                device=device,
+            )
+        return (
+            Array.from_shares(r, precision=0, device=device),
+            Array.from_shares(m, precision=0, device=device, ptype="binary"),
+            Array.from_shares(blk, precision=0, device=device),
+        )
 
     def generate_permutation(self, tensor_size, device=None):
         """Generate a random permutation shared by all MPC parties."""
@@ -768,6 +801,7 @@ class TTPServer:
             "wraps",
             "b2a",
             "generate_one_hot",
+            "onehot_cmp",
             "egk_trunc_pr_rng",
             "trig_triple_t",
             "trig_triple_u",
@@ -933,6 +967,19 @@ class TTPServer:
             one_hot.shape, remove_rank=True
         )
 
+    def onehot_cmp(self, size, kind, nbits, chunk_bits):
+        """Generate party 0's share of the one-hot comparison material."""
+        from prix import onehot_cmp
+
+        if len(self.generators) != 2:
+            raise ValueError("the one-hot comparison is 2-party only")
+        lay = onehot_cmp.layout(kind, nbits, chunk_bits)
+        r = self._get_additive_prss(size)
+        m = self._get_binary_prss(size)
+        val = onehot_cmp.dealer_material(r, m, lay)
+        rand = self._get_additive_prss(val.shape, remove_rank=True)
+        return onehot_cmp.combine_shares(val, rand, lay, True)
+
     def egk_trunc_pr_rng(self, size, exp):
         """Generate party 0's share of an `exp`-bit EGK truncation mask."""
         raw = self._get_additive_prss(size)
@@ -950,8 +997,10 @@ class TTPServer:
         """Generate party 0's share of `t` and cache `u` and `v` shares."""
         scale = 1 << int(prec)
         period_scaled = int(round(float(period) * scale))
-        raw = self._get_additive_prss(size)
-        t = (raw.view(jnp.uint64) & jnp.uint64((1 << 61) - 1)).astype(DATATYPE)
+        _check_trig_period(period_scaled)
+        # Uniform over the whole ring: the opened x - t is uniform (see
+        # _tfp_trig_triple_jit).
+        t = self._get_additive_prss(size)
         t_mod = jnp.mod(t, jnp.int64(period_scaled)).astype(
             jnp.float32
         ) / jnp.float32(scale)

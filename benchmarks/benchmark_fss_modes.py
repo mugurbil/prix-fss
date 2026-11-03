@@ -26,6 +26,9 @@ Runs with 2 parties and a simulated TFP dealer, comparing on identical inputs:
                 Curl 4-rd bior2.2 (pywt) LUTs (pre-expanded one-hot + EGK trunc)
   shaft         mode="shaft"
                 SHAFT Fourier activations + ODE softmax
+  beaver        mode="beaver"
+                default's tables without FSS: one-hot LUTs + 2-round one-hot
+                comparisons
 
 For every benchmark we report (medians over --repeats timed runs after one
 untimed warm-up, with the per-repeat samples, IQR and p10/p90 stored next to
@@ -146,6 +149,12 @@ VARIANTS = {
     "sigma": ("sigma", "sigma", "egk", 'SIGMA (mode="sigma")'),
     "curl": ("curl", None, None, 'Curl (mode="curl")'),
     "shaft": ("shaft", None, None, 'SHAFT (mode="shaft")'),
+    "beaver": (
+        "beaver",
+        None,
+        None,
+        'PriX without FSS (mode="beaver": one-hot LUTs + one-hot comparisons)',
+    ),
     # Range-extended LayerNorm variant of SIGMA (same 0th-order Haar protocols,
     # only the 1/sqrt(x) domain differs), so the block-MAE gap between `sigma`
     # and `default` can be attributed to range vs. protocol.

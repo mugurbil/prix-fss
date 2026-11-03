@@ -738,7 +738,7 @@ class TestProviderSecurity(unittest.TestCase):
         """
         import prix.dealer as dealer
 
-        for mode in ("default", "sigma"):
+        for mode in ("default", "sigma", "beaver"):
             sim_stats, sim_out = _run(
                 _online_cost_party, "sim", mode=mode, overrides=SIM
             )

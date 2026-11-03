@@ -1,0 +1,252 @@
+"""Dealer-assisted 2-round comparison and equality without FSS (`mpc.cmp: onehot`).
+
+The sign (`ltz`) or zero test (`eqz`) of an arithmetic share x with |x| < 2^(n-1), n =
+`mpc.cmp_bits`, in two rounds, with the output in arithmetic shares (no B2A).
+
+Dealer material (input-independent, single use), per element:
+  r       arithmetic shares of a uniform r in Z_2^64 (only r mod 2^n matters)
+  oh      XOR shares of onehot(r_i) for every `chunk_bits`-bit chunk r_i of r, bit-packed
+  m       XOR shares of fresh uniform mask bits m_k, one per variable y_k below
+  G       arithmetic shares of the monomials M_T = prod_{k in T} m_k the output needs
+          (and, for ltz, of q * M_T with q = MSB_n(r))
+
+Round 1 opens x + r (uniform). With c = (x + r) mod 2^n, c_i its chunks, the parties get
+locally XOR shares of eq_i = [c_i = r_i] = onehot(r_i)[c_i] and lt_i = [c_i < r_i] =
+XOR_{v > c_i} onehot(r_i)[v].
+Round 2 opens e_k = y_k XOR m_k (uniform, bit-packed). Since y_k = e_k + (1 - 2 e_k) m_k is
+affine in m_k with public coefficients, every multilinear polynomial in the y_k is a public
+linear combination of the monomials M_T, so its arithmetic shares are local:
+  ltz: x < 0  <=>  MSB_n(x) = MSB_n(c) XOR q XOR B,  B = [c mod 2^(n-1) < r mod 2^(n-1)]
+       B = sum_i lt_i prod_{j > i} eq_j   (chunks of the low n-1 bits; the terms are mutually
+       exclusive, so the sum is exact), and with p = MSB_n(c):
+       z = p + (1 - 2p) (q + B - 2 q B).
+  eqz: x == 0 <=> c = r mod 2^n <=> prod_i eq_i  (chunks of all n bits).
+
+Security (semi-honest, non-colluding dealer): x + r and every e_k are uniform and independent
+of x, and the dealer receives nothing, so a simulator samples every opening uniformly.
+Correctness: exact for |x| < 2^(n-1) (ltz) or for x != 0 mod 2^n unless x == 0 (eqz); outside
+that range the result is wrong but nothing leaks.
+
+Costs per element: 2 rounds, 8 B + V/8 B online (V = 2C - 1 bits for ltz, C for eqz, C =
+number of chunks); dealer material 8 (1 + |G|) + C 2^chunk_bits / 8 + 8 B.
+"""
+
+import functools
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+DATATYPE = jnp.int64
+
+
+class Layout(NamedTuple):
+    """Static shape of one comparison: chunks, variables and monomials."""
+
+    kind: str  # "ltz" | "eqz"
+    nbits: int
+    chunk_bits: int
+    chunks: tuple  # ((lo, width), ...) from least significant
+    words: int  # 64-bit words per packed one-hot chunk
+    nvars: int
+    lt_var: tuple  # variable index of lt_i (ltz), per chunk
+    eq_var: tuple  # variable index of eq_i, per chunk (-1 when unused)
+    monos: tuple  # monomial bitmasks T over the variables, in G order
+
+
+@functools.cache
+def layout(kind, nbits, chunk_bits):
+    """The `Layout` of an `ltz` or `eqz` comparison of width `nbits`."""
+    nbits, chunk_bits = int(nbits), int(chunk_bits)
+    if kind not in ("ltz", "eqz"):
+        raise ValueError(
+            f"onehot comparison kind must be ltz or eqz, got {kind!r}"
+        )
+    if not 2 <= nbits <= 64:
+        raise ValueError(f"mpc.cmp_bits must be in [2, 64], got {nbits}")
+    if not 1 <= chunk_bits <= 16:
+        raise ValueError(
+            f"mpc.cmp_chunk_bits must be in [1, 16], got {chunk_bits}"
+        )
+    span = nbits - 1 if kind == "ltz" else nbits
+    chunks = tuple(
+        (lo, min(chunk_bits, span - lo)) for lo in range(0, span, chunk_bits)
+    )
+    n_c = len(chunks)
+    words = max(1, (1 << chunk_bits) // 64)
+    if kind == "ltz":
+        lt_var = tuple(range(n_c))
+        eq_var = (-1,) + tuple(n_c + i - 1 for i in range(1, n_c))
+        nvars = 2 * n_c - 1
+        # B = lt_{C-1} + eq_{C-1} (lt_{C-2} + eq_{C-2} (... + eq_1 lt_0)), each y = a + b m.
+        sup = {0, 1 << lt_var[0]}
+        for i in range(1, n_c):
+            sup = sup | {t | (1 << eq_var[i]) for t in sup}
+            sup |= {0, 1 << lt_var[i]}
+    else:
+        lt_var = ()
+        eq_var = tuple(range(n_c))
+        nvars = n_c
+        sup = {0}
+        for i in range(n_c):
+            sup = sup | {t | (1 << eq_var[i]) for t in sup}
+    if nvars > 63:
+        raise ValueError("too many comparison chunks; raise mpc.cmp_chunk_bits")
+    return Layout(
+        kind,
+        nbits,
+        chunk_bits,
+        chunks,
+        words,
+        nvars,
+        lt_var,
+        eq_var,
+        tuple(sorted(sup)),
+    )
+
+
+def material_width(lay):
+    """Columns per element of the packed (oh | G) block."""
+    n_g = len(lay.monos) * (2 if lay.kind == "ltz" else 1)
+    return len(lay.chunks) * lay.words + n_g
+
+
+def preproc_bits(lay, n):
+    """Dealer bits per party for n elements: r, m, oh and G words."""
+    return 64 * n * (2 + material_width(lay))
+
+
+def _chunk_vals(v_u64, lay):
+    return jnp.stack(
+        [
+            (v_u64 >> jnp.uint64(lo)) & jnp.uint64((1 << w) - 1)
+            for lo, w in lay.chunks
+        ],
+        axis=-1,
+    )  # (N, C) uint64
+
+
+@functools.partial(jax.jit, static_argnames=("lay",))
+def dealer_material(r, m, lay):
+    """Cleartext (oh, G) for masks r (int64, (N,)) and mask bits m (int64, (N,)), packed as one
+    (N, material_width) int64 block: oh words then G.
+    """
+    r_u = jax.lax.bitcast_convert_type(r, jnp.uint64)
+    rv = _chunk_vals(r_u, lay)  # (N, C)
+    word = (rv >> jnp.uint64(6)).astype(jnp.int32)
+    bit = jnp.uint64(1) << (rv & jnp.uint64(63))
+    widx = jnp.arange(lay.words, dtype=jnp.int32)
+    oh = jnp.where(
+        word[..., None] == widx, bit[..., None], jnp.uint64(0)
+    )  # (N, C, W)
+    oh = jax.lax.bitcast_convert_type(oh, DATATYPE).reshape(r.shape[0], -1)
+    monos = jnp.asarray(np.asarray(lay.monos, dtype=np.int64))
+    g = ((m[:, None] & monos[None, :]) == monos[None, :]).astype(
+        DATATYPE
+    )  # (N, M)
+    if lay.kind == "ltz":
+        q = (r_u >> jnp.uint64(lay.nbits - 1)) & jnp.uint64(1)
+        g = jnp.concatenate([g, g * q.astype(DATATYPE)[:, None]], axis=1)
+    return jnp.concatenate([oh, g], axis=1)
+
+
+def split_material(packed, lay):
+    """(oh (N, C, W), G (N, |G|)) views of a packed share block."""
+    n = packed.shape[0]
+    cw = len(lay.chunks) * lay.words
+    return packed[:, :cw].reshape(n, len(lay.chunks), lay.words), packed[:, cw:]
+
+
+def combine_shares(value, rand, lay, is_rank0):
+    """Share of the packed block for party 0 (`value` minus/xor party 1's `rand`)."""
+    cw = len(lay.chunks) * lay.words
+    oh = value[:, :cw] ^ rand[:, :cw]
+    g = value[:, cw:] - rand[:, cw:]
+    return jnp.concatenate([oh, g], axis=1)
+
+
+@functools.partial(jax.jit, static_argnames=("lay",))
+def masked_bits(c, oh_share, m_share, lay):
+    """Local round-1 step: this party's XOR shares of e_k = y_k ^ m_k, as (N, V) {0,1} int64."""
+    c_u = jax.lax.bitcast_convert_type(c, jnp.uint64)
+    cv = _chunk_vals(c_u, lay)  # (N, C) public
+    oh_u = jax.lax.bitcast_convert_type(oh_share, jnp.uint64)  # (N, C, W)
+    widx = jnp.arange(lay.words, dtype=jnp.uint64)
+    cw = (cv >> jnp.uint64(6))[..., None]  # word of c_i
+    cb = (cv & jnp.uint64(63))[..., None]  # bit of c_i
+    eq = ((oh_u >> cb) & jnp.uint64(1)) * (widx == cw)
+    eq = jnp.sum(eq, axis=-1)  # (N, C): bit c_i of the one-hot share
+    cols = [None] * lay.nvars
+    for i, v in enumerate(lay.eq_var):
+        if v >= 0:
+            cols[v] = eq[:, i]
+    if lay.kind == "ltz":
+        # bits strictly above c_i: whole words above c_i's word, and in it bits > cb
+        hi_in_word = jnp.where(
+            cb == jnp.uint64(63),
+            jnp.uint64(0),
+            ~((jnp.uint64(2) << cb) - jnp.uint64(1)),
+        )
+        mask = jnp.where(
+            widx > cw,
+            ~jnp.uint64(0),
+            jnp.where(widx == cw, hi_in_word, jnp.uint64(0)),
+        )
+        par = jax.lax.population_count(oh_u & mask) & jnp.uint64(1)
+        lt = jnp.bitwise_xor.reduce(par, axis=-1)  # (N, C)
+        for i, v in enumerate(lay.lt_var):
+            cols[v] = lt[:, i]
+    y = jnp.stack(cols, axis=-1).astype(DATATYPE)  # (N, V)
+    shifts = jnp.arange(lay.nvars, dtype=DATATYPE)
+    mb = (m_share[:, None] >> shifts[None, :]) & jnp.int64(1)
+    return y ^ mb
+
+
+def _coeffs(e, lay):
+    """Public coefficients alpha_T (N, |monos|) of the output polynomial in the masks."""
+    a = e  # y_k = a_k + b_k m_k
+    b = 1 - 2 * e
+    one = jnp.ones(e.shape[0], dtype=DATATYPE)
+    zero = jnp.zeros(e.shape[0], dtype=DATATYPE)
+
+    def mul(poly, k):  # poly * y_k
+        out = {}
+        for t, v in poly.items():
+            out[t] = out.get(t, zero) + a[:, k] * v
+            tk = t | (1 << k)
+            out[tk] = out.get(tk, zero) + b[:, k] * v
+        return out
+
+    def add_var(poly, k):
+        poly = dict(poly)
+        poly[0] = poly.get(0, zero) + a[:, k]
+        poly[1 << k] = poly.get(1 << k, zero) + b[:, k]
+        return poly
+
+    if lay.kind == "ltz":
+        poly = add_var({}, lay.lt_var[0])
+        for i in range(1, len(lay.chunks)):
+            poly = add_var(mul(poly, lay.eq_var[i]), lay.lt_var[i])
+    else:
+        poly = {0: one}
+        for v in lay.eq_var:
+            poly = mul(poly, v)
+    return jnp.stack([poly.get(t, zero) for t in lay.monos], axis=-1)
+
+
+@functools.partial(jax.jit, static_argnames=("lay", "is_rank0"))
+def output_share(c, e, g_share, lay, is_rank0):
+    """Local round-2 step: arithmetic share of [x < 0] (ltz) or [x == 0] (eqz)."""
+    alpha = _coeffs(e, lay)  # (N, M)
+    n_m = len(lay.monos)
+    if lay.kind == "eqz":
+        return jnp.sum(alpha * g_share[:, :n_m], axis=1)
+    b_sh = jnp.sum(alpha * g_share[:, :n_m], axis=1)  # B
+    qb_sh = jnp.sum(alpha * g_share[:, n_m:], axis=1)  # q B
+    q_sh = g_share[:, n_m + lay.monos.index(0)]  # q * M_empty = q
+    zp = q_sh + b_sh - 2 * qb_sh  # q XOR B
+    c_u = jax.lax.bitcast_convert_type(c, jnp.uint64)
+    p = ((c_u >> jnp.uint64(lay.nbits - 1)) & jnp.uint64(1)).astype(DATATYPE)
+    z = (1 - 2 * p) * zp
+    return z + p if is_rank0 else z

@@ -499,6 +499,12 @@ def ltz(self):
 
         return fss.fss_ltz(self)
     if comm.get().get_world_size() == 2:
+        from prix.protocols import _cmp_method
+        from prix.protocols import _onehot_cmp
+
+        if _cmp_method() == "onehot":
+            return _onehot_cmp(self, "ltz")
+    if comm.get().get_world_size() == 2:
         provider = get_default_provider()
         if (
             hasattr(provider, "generate_ltz_rng_and_pre")
@@ -556,6 +562,11 @@ def eqz_2pc(self):
     """Return 1 for elements == 0 in 2PC, 0 otherwise."""
     from prix.array import Array
     from prix.array import Ptype
+    from prix.protocols import _cmp_method
+    from prix.protocols import _onehot_cmp
+
+    if _cmp_method() == "onehot":
+        return _onehot_cmp(self, "eqz")
 
     xor_share = self.share if self.rank == 0 else -self.share
     bitwise_equal = ~Array.from_shares(

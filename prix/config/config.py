@@ -236,6 +236,8 @@ class PrixConfig:
         # CrypTen defaults incl. local truncation and CrypTen's softmax
         "crypten_paper": "crypten_paper.yaml",
         "fission": "fission.yaml",
+        # PriX's best non-FSS configuration (one-hot comparisons)
+        "beaver": "beaver.yaml",
     }
     _REMOVED_PRESETS = {
         "sigma_ext": "sigma",

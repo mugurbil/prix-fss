@@ -180,6 +180,8 @@ def _eval_haar_lut(x, lut_table, truncation):
 
             prix.check_truncation_security(comm.get().get_world_size())
         msb = x.div(2**truncation)
+    elif cfg.encoder.lut_indexing == "exact":
+        msb, _ = _exact_truncmod(x, truncation)
     else:
         msb = x.egk_trunc_pr(62, truncation)
     return msb.evaluate_lut(lut_table)
@@ -199,9 +201,32 @@ def _eval_bior_lut(x, lut_table, truncation):
 
             prix.check_truncation_security(comm.get().get_world_size())
         msb, lsb = x.divmod(2**truncation)
+    elif cfg.encoder.lut_indexing == "exact":
+        msb, lsb = _exact_truncmod(x, truncation)
     else:
         msb, lsb = x.egk_truncmod_pr(62, truncation)
     return msb.evaluate_bior_lut(lut_table, lsb, truncation)
+
+
+def _exact_truncmod(x, m):
+    """Returns (floor(x / 2^m), x mod 2^m) without FSS (`lut_indexing: exact`).
+
+    [EGK+20] TruncPr rounds up with probability (x mod 2^m) / 2^m, which sends
+    a one-hot lookup to the neighbouring bin, whose line is then extrapolated
+    across this bin (Curl's boundary error). TruncPr's remainder x - 2^m * q
+    lies in [-2^m, 2^m), so one comparison of it corrects q to the floor: 2
+    extra rounds with `mpc.cmp: onehot`, exact unless TruncPr itself wraps
+    (|x| >= 2^61).
+    """
+    q, rem = x.egk_truncmod_pr(62, m)
+    if m <= 0:
+        return q, rem
+    # On the raw share: precision does not matter for the sign.
+    neg = rem._ltz()
+    q, rem = q.clone(), rem.clone()
+    q.share = q.share - neg.share
+    rem.share = rem.share + neg.share * jnp.int64(1 << int(m))
+    return q, rem
 
 
 def _poly_rows(x, rows, consts):

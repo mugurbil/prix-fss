@@ -56,6 +56,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BASELINES = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(BASELINES, "common"))
 
+import artifact  # noqa: E402
 import glue_task as gt  # noqa: E402
 
 SHAFT_DIR = os.path.join(BASELINES, "third_party", "shaft")
@@ -318,6 +319,17 @@ def party_main(args):
         extra={
             "system": "SHAFT",
             "commit": _git_rev(SHAFT_DIR),
+            "tree_clean": artifact.tree_is_clean(SHAFT_DIR),
+            # model.bert.get_extended_attention_mask is replaced under
+            # --padding max_length, and --cfg changes settings
+            "overrides": {
+                **(
+                    {"padding.max_length": True}
+                    if args.padding == "max_length"
+                    else {}
+                ),
+                **{kv.split("=", 1)[0]: kv.split("=", 1)[1] for kv in args.cfg},
+            },
             "mode": args.mode,
             "provider": args.provider,
             "threat_model": (

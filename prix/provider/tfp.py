@@ -22,6 +22,7 @@ from prix.encoder import use_fused_kernels
 from prix.provider.base import TupleProvider
 from prix.provider.base import _acct_fss_key
 from prix.provider.base import _acct_preproc
+from prix.provider.base import _check_trig_period
 from prix.provider.base import _get_prng_offsets
 from prix.provider.base import _place_tuple
 from prix.provider.base import _przs_np
@@ -337,6 +338,32 @@ def _tfp_egk_rng_and_pre_jit(
     return enc_c_share, r_sh, b_sh
 
 
+@prng_jit(static_argnames=("n", "lay", "is_rank0"))
+def _tfp_onehot_cmp_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, is_rank0):
+    from prix import onehot_cmp
+
+    width = onehot_cmp.material_width(lay)
+    cw = len(lay.chunks) * lay.words
+    tot = n * (2 + width)
+    a0, a1 = _sm64_raw(s0, c0, (tot,)), _sm64_raw(s1, c1, (tot,))
+    d_r = (a0 - a1)[:n]
+    d_m = (a0 ^ a1)[n : 2 * n]
+    blk0 = a0[2 * n :].reshape(n, width)
+    blk1 = a1[2 * n :].reshape(n, width)
+    d_blk = jnp.concatenate(
+        [blk0[:, :cw] ^ blk1[:, :cw], blk0[:, cw:] - blk1[:, cw:]], axis=1
+    )
+    if is_rank0:
+        rm = _sm64_raw(s_loc, c_loc, (2 * n,))
+        r, m = rm[:n], rm[n:]
+        val = onehot_cmp.dealer_material(r, m, lay)
+        blk = jnp.concatenate(
+            [d_blk[:, :cw] ^ val[:, :cw], d_blk[:, cw:] + val[:, cw:]], axis=1
+        )
+        return d_r + r, d_m ^ m, blk
+    return d_r, d_m, d_blk
+
+
 @functools.partial(
     jax.jit,
     static_argnames=(
@@ -371,7 +398,10 @@ def _tfp_trig_triple_jit(
     diff_u = diff_all[n0 : n0 + n_uv].reshape(uv_shape)
     diff_v = diff_all[n0 + n_uv :].reshape(uv_shape)
     if is_rank0:
-        t = _sm64_raw(s_loc, c_loc, shape) & jnp.int64((1 << 61) - 1)
+        # t is uniform over the whole ring, so delta = x - t is uniform
+        # (perfect masking); the series only needs t mod P*2^f, which is
+        # consistent because P*2^f divides 2^64.
+        t = _sm64_raw(s_loc, c_loc, shape)
         t_mod = jnp.mod(t, jnp.int64(period_scaled)).astype(
             jnp.float32
         ) / jnp.float32(scale)
@@ -725,6 +755,29 @@ class TrustedFirstParty(TupleProvider):
             device=(device, replicated_device(device)),
         )
 
+    def generate_onehot_cmp(self, n, kind, nbits, chunk_bits, device=None):
+        """Generate one-hot comparison material for n elements.
+
+        Returns the dealer material of `prix.onehot_cmp`: (r arithmetic,
+        m binary, packed oh|G block).
+        """
+        from prix import onehot_cmp
+
+        n = int(n)
+        lay = onehot_cmp.layout(kind, nbits, chunk_bits)
+        is_rank0 = self.rank == 0
+        _acct_preproc(onehot_cmp.preproc_bits(lay, n))
+        tot = n * (2 + onehot_cmp.material_width(lay))
+        c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
+            tot, 2 * n if is_rank0 else 0
+        )
+        shares = _tfp_onehot_cmp_jit(
+            c_loc, c0, c1, s_loc, sd0, sd1, n, lay, is_rank0
+        )
+        return _wrap_shares(
+            shares, ("arithmetic", "binary", "arithmetic"), device=device
+        )
+
     def egk_trunc_pr_rng(self, size, l_bits, m, device=None):
         """Generate EGK probabilistic truncation masks `(r, r_prime, b)`."""
         shape = tuple(size)
@@ -798,6 +851,7 @@ class TrustedFirstParty(TupleProvider):
         scale = 1 << prec
         period_f = float(period)
         period_scaled = int(round(period_f * scale))
+        _check_trig_period(period_scaled)
         is_rank0 = self.rank == 0
         _acct_preproc(64 * (n0 + 2 * n_uv))
         c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(

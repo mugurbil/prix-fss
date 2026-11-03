@@ -39,6 +39,7 @@ from prix.protocols import _egk_pre_reveal
 from prix.protocols import _linear_matmul_combine
 from prix.protocols import _sub_jit
 from prix.protocols import _w_src_kw
+from prix.protocols import masked_weights_active
 from prix.provider import _eval_ring_op as _eval_ring_op
 from prix.provider import get_default_provider
 from prix.sharding import infer_triple_devices
@@ -143,8 +144,7 @@ class PipelinedLinearExecutor:
             # Check for masked weights linear triple optimization
             is_param = getattr(w_t, "_is_parameter", False)
             if (
-                getattr(cfg.mpc, "protocol", "beaver") == "fss"
-                and not getattr(cfg.mpc, "active_security", False)
+                masked_weights_active()
                 and is_param
                 and (
                     not getattr(provider, "MASKED_WEIGHTS", False)

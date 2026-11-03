@@ -120,6 +120,10 @@ mpc:
   allow_insecure_prng: False  # True permits splitmix64 for prng / fss_prg (debugging only; prix.init, the TTP and the dealer refuse it otherwise)
   allow_insecure_truncation: False  # True permits CrypTen's insecure local-division truncation ("crypten" / int_div="local")
   protocol: "fss"
+  cmp: "gmw"       # 2-party comparison without FSS (protocol beaver): gmw = A2B + carry-lookahead circuit + B2A (8 rounds, ~168 B/elem) | onehot = dealer one-hot chunks + masked monomials (prix.onehot_cmp: 2 rounds, ~9 B/elem, exact for |x| < 2^(cmp_bits-1)); onehot also serves equality, under either protocol
+  cmp_bits: 32     # onehot: ring width of the comparison; dealer material grows ~2^(cmp_bits/cmp_chunk_bits) (32: ~0.5 KB/elem, 48: ~1.7 KB, 64: ~6.4 KB)
+  cmp_chunk_bits: 8   # onehot: bits per one-hot chunk (2^chunk_bits-bit one-hot vectors)
+  masked_weights: "auto"   # static-weight products with masked-weight correlations (weight mask opened once per model): auto = under protocol fss | True = also under beaver (2 parties) | False
   fss_bits: 48   # effective bit-width for FSS comparisons (SIGMA Sec. 5.4.1): exact for |x| < 2^(fss_bits-2), i.e. |x| < 2^30 at f=16; -24% PRG calls vs. 64
 nn:
   dpsmpc:

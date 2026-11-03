@@ -53,9 +53,16 @@ Returns the security-relevant settings of the running session as a plain dict (b
 | `prng`, `prng_effective` | requested `cfg.mpc.prng` and its resolved tag |
 | `fss_prg`, `fss_prg_effective`, `fss_prg_rounds` | requested `cfg.mpc.fss_prg`, its resolved tag, and the ChaCha rounds (or `None`) |
 | `seed_bits` | PRG key size (128) |
+| `local_truncation` | `True` if products are rescaled by local share truncation (`encoder.truncation: crypten`; the `crypten_paper` and `shaft_paper` presets) |
+| `local_int_div` | `True` if `Array.div(int)` divides shares locally (`encoder.int_div` resolves to `"local"`) |
 | `world_size` | number of computing parties |
 | `aes` | AES-NI library info |
 | `runtime` | `prix.launcher.runtime_env()`: core pinning, thread pools, transport, network emulation |
+
+## Reproduced protocols that are weaker than PriX's defaults
+
+- **Local share truncation** (SecureML; CrypTen's `div_`). Each party shifts its own share. Nothing is opened, but the ±1 rounding error and the rare wrap-around error depend jointly on the input and on that party's share, so the protocol is not simulatable, and once a result is revealed (for example, logits returned to the client) the errors leak information about the input. The `crypten_paper` and `shaft_paper` presets keep it (`encoder.truncation: crypten`) only to reproduce the published protocols, and only with `mpc.allow_insecure_truncation: true`; `security_profile()` reports it as `local_truncation`. `encoder.int_div: local` (and `auto` under those presets) divides shares the same way (`local_int_div`). Every other preset rescales with [EGK+20] `TruncPr` or SIGMA's `Pi^ARS`, whose errors depend only on the input and on dealer randomness that no party sees.
+- **SHAFT's Fourier masks.** Upstream SHAFT opens `delta = x - t` with `t ~ U[0, P)` drawn as a real number and not reduced modulo the period, so every opening reveals the input to within one period (`P = 8` for GeLU, `16` for erf; audit #18, pinned in `tests/test_baselines.py`). PriX's `shaft` preset draws `t` uniformly from the whole ring and builds the trigonometric triples from `t mod P*2^f` (`P*2^f` must be a power of two), so the opened value is uniform, at the same cost.
 
 ## Other components
 
