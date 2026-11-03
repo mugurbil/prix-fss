@@ -306,7 +306,7 @@ Like \texttt{fss\_bits}, the width $n$ only affects correctness: outside $|x| < 
 The same comparison also fixes the indexing of one-hot lookups.
 $\mathsf{TruncPr}$ rounds the bin index up with probability equal to the fractional part, so a first-order lookup often evaluates the neighbouring bin's line across the bin, and because a spline's slope changes from bin to bin, this error does not vanish with continuity (Curl's boundary error).
 Since $\mathsf{TruncPr}$'s remainder lies in $[-2^{j}, 2^{j})$, one comparison of it corrects the quotient to the exact floor, at 2 extra rounds per lookup, which gives the same tables the same accuracy as SIGMA's $\Pi^{\text{TR}}$ without FSS.
-The \texttt{beaver} preset combines this comparison (\texttt{mpc.cmp: onehot}, $n = 48$) and exact indexing with the tables and methods of \texttt{default}, one-hot lookups whose inverse-square-root windows are batched into one call, and masked-weight correlations for static weights; every other arithmetic-sharing preset can enable it with one setting, while the faithful presets keep their published circuits.
+The \texttt{grand} preset combines this comparison (\texttt{mpc.cmp: onehot}, $n = 48$) and exact indexing with the tables and methods of \texttt{default}, one-hot lookups whose inverse-square-root windows are batched into one call, and masked-weight correlations for static weights; every other arithmetic-sharing preset can enable it with one setting, while the faithful presets keep their published circuits.
 
 \begin{table*}[t]
 \centering
@@ -344,7 +344,7 @@ They follow the published algorithms, but not necessarily the published ring siz
     \item \textbf{\texttt{poly}:} degree-4 piecewise polynomials selected by Kogge--Stone comparisons, following PUMA and BOLT~\cite{dong2023puma,pang2024bolt}.
     \item \textbf{\texttt{crypten}:} CrypTen's polynomial series, limit approximation of $\exp$, and Newton--Raphson iterations~\cite{knott2021crypten}.
     \item \textbf{\texttt{fission}:} nonlinearities are evaluated by a third, non-colluding party on randomly permuted, masked values~\cite{ugurbil2025fission}.
-    \item \textbf{\texttt{beaver}:} the tables and methods of \texttt{default} without FSS: one-hot lookups and the comparison of \S\ref{sec:onehot_cmp}.
+    \item \textbf{\texttt{grand}:} the tables and methods of \texttt{default} without FSS: one-hot lookups and the comparison of \S\ref{sec:onehot_cmp}.
 \end{itemize}
 Independently of the preset, linear layers can be evaluated under BFV homomorphic encryption in the style of Cheetah and BOLT~\cite{huang2022cheetah,pang2024bolt} (\texttt{mpc.he\_linear}), which removes the dealer for linear layers (Appendix~\ref{app:he_backend}).
 

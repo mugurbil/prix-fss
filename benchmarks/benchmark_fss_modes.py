@@ -26,7 +26,7 @@ Runs with 2 parties and a simulated TFP dealer, comparing on identical inputs:
                 Curl 4-rd bior2.2 (pywt) LUTs (pre-expanded one-hot + EGK trunc)
   shaft         mode="shaft"
                 SHAFT Fourier activations + ODE softmax
-  beaver        mode="beaver"
+  grand         mode="grand"
                 default's tables without FSS: one-hot LUTs + 2-round one-hot
                 comparisons
 
@@ -149,11 +149,11 @@ VARIANTS = {
     "sigma": ("sigma", "sigma", "egk", 'SIGMA (mode="sigma")'),
     "curl": ("curl", None, None, 'Curl (mode="curl")'),
     "shaft": ("shaft", None, None, 'SHAFT (mode="shaft")'),
-    "beaver": (
-        "beaver",
+    "grand": (
+        "grand",
         None,
         None,
-        'PriX without FSS (mode="beaver": one-hot LUTs + one-hot comparisons)',
+        'PriX without FSS (mode="grand": one-hot LUTs + one-hot comparisons)',
     ),
     # Range-extended LayerNorm variant of SIGMA (same 0th-order Haar protocols,
     # only the 1/sqrt(x) domain differs), so the block-MAE gap between `sigma`

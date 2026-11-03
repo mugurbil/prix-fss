@@ -15,7 +15,7 @@ from prix import onehot_cmp as oc
 SIM = {"mpc.provider": "TFP", "mpc.simulated_dealer": True}
 
 
-def _run(fn, *args, mode="beaver", overrides=None, timeout=900):
+def _run(fn, *args, mode="grand", overrides=None, timeout=900):
     """Run prix.run with `mode` and `overrides` applied in the parent.
 
     The children get a snapshot of the parent's config.
@@ -127,15 +127,15 @@ class TestOneHotComparison(unittest.TestCase):
             name: _run(_party_activations, mode=mode, overrides=ov)
             for name, (mode, ov) in {
                 "default": ("default", {}),
-                "beaver": ("beaver", {}),
-                "egk": ("beaver", {"encoder.lut_indexing": "egk"}),
+                "grand": ("grand", {}),
+                "egk": ("grand", {"encoder.lut_indexing": "egk"}),
             }.items()
         }
         for i in (0, 1):  # gelu, silu
             ref = np.abs(got["default"][i])
-            d_beaver = np.abs(got["beaver"][i] - got["default"][i]).max()
+            d_grand = np.abs(got["grand"][i] - got["default"][i]).max()
             d_egk = np.abs(got["egk"][i] - got["default"][i]).max()
-            self.assertLess(d_beaver, 2e-4, i)
+            self.assertLess(d_grand, 2e-4, i)
             self.assertGreater(d_egk, 5e-3, i)
             self.assertTrue(np.isfinite(ref).all())
 

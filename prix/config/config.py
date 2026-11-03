@@ -217,6 +217,8 @@ class PrixConfig:
     _PRESET_FILES = {
         # Wave bior(5,3) FSS LUTs + SIGMA TR indexing + EGK product truncation
         "default": "default.yaml",
+        "prix": "default.yaml",
+        "fss": "default.yaml",
         # Hybrid HE-MPC linear evaluation via BFV homomorphic encryption
         "hybrid_he": "hybrid_he.yaml",
         "curl": "curl.yaml",  # widened tables, for real checkpoints
@@ -224,7 +226,6 @@ class PrixConfig:
         "wave": "wave.yaml",  # Wave + PriX range-extended LayerNorm
         "wave_paper": "wave_paper.yaml",  # Wave's published settings
         "sigma": "sigma.yaml",  # f=16, 64-bit comparisons
-        "fss": "sigma.yaml",
         # SIGMA's published settings (f=12, 50-bit comparisons)
         "sigma_paper": "sigma_paper.yaml",
         "poly": "poly.yaml",
@@ -237,7 +238,7 @@ class PrixConfig:
         "crypten_paper": "crypten_paper.yaml",
         "fission": "fission.yaml",
         # PriX's best non-FSS configuration (one-hot comparisons)
-        "beaver": "beaver.yaml",
+        "grand": "grand.yaml",
     }
     _REMOVED_PRESETS = {
         "sigma_ext": "sigma",

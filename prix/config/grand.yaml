@@ -1,4 +1,4 @@
-# Preset beaver: PriX's best configuration without function secret sharing. Arithmetic/binary
+# Preset grand: PriX's best configuration without function secret sharing. Arithmetic/binary
 # secret sharing with Beaver triples and Curl-style one-hot LUTs, the default preset's tables and
 # methods (Chebyshev-node splines, tail-safe GeLU/SiLU, range-extended inv_sqrt with saturation,
 # tree max, range-reduced softmax), [EGK+20] TruncPr, and the 2-round one-hot comparison
