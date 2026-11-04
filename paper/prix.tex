@@ -123,7 +123,7 @@ A line of recent work has cut this cost substantially:
     \item \textbf{Arithmetic wavelet tables.} Ripple~\cite{gouert2024ripple} and Curl~\cite{santos2024curl} compress lookup tables with Haar and biorthogonal wavelets over arithmetic shares, combined with probabilistic truncation~\cite{escudero2020improved}.
     \item \textbf{Fourier series.} SHAFT~\cite{kei2025shaft} evaluates activations with one-round trigonometric triples and $\operatorname{Softmax}$ with a constant-round ODE solver.
     \item \textbf{Piecewise polynomials.} PUMA~\cite{dong2023puma}, BOLT~\cite{pang2024bolt}, and Nimbus~\cite{li2024nimbus} replace activations with low-degree polynomials selected by secure comparisons.
-    \item \textbf{Third-party evaluation.} Fission~\cite{ugurbil2025fission} delegates nonlinearities to an additional party that sees only randomly permuted, masked values.
+    \item \textbf{Third-party evaluation.} Fission~\cite{ugurbil2025fission} delegates nonlinearities to an additional party that sees randomly permuted, but unmasked, plaintext values.
 \end{itemize}
 
 Two problems make this progress hard to build on.
@@ -172,6 +172,10 @@ Hybrid HE--MPC systems such as Gazelle~\cite{juvekar2018gazelle}, Cheetah~\cite{
 FSS-based protocols build on DPF/DCF gates~\cite{boyle2015function,boyle2016function} and their fixed-point and spline extensions~\cite{boyle2021fss,gupta2022llama}; SIGMA~\cite{gupta2024sigma} applies them to GPT-scale models, and Grotto~\cite{storrier2023grotto} evaluates piecewise functions via prefix-parity DPFs.
 Wave~\cite{reis2025wave}, Ripple~\cite{gouert2024ripple}, and Curl~\cite{santos2024curl} compress lookup tables with wavelets; SHAFT~\cite{kei2025shaft} uses Fourier series; PUMA~\cite{dong2023puma} and BOLT use piecewise polynomials.
 MPCFormer~\cite{li2023mpcformer} instead replaces nonlinearities with MPC-friendly ones and recovers accuracy through distillation, which requires retraining.
+In PriX's semi-honest dealer setting, FuseFSS~\cite{fusefss2026} compiles each nonlinearity into one batch of comparisons and one interval lookup on the masked input and reports a $1.24$--$1.50\times$ end-to-end gain over SIGMA; PriX's \texttt{fusefss} preset implements its fused gate (\S\ref{sec:presets}).
+Most other recent work changes the threat model: Shark~\cite{shark2025} and LightShark~\cite{lightshark2026} make FSS-based 2PC inference actively secure (LightShark by authenticating Grotto-style DCFs), Mosformer~\cite{mosformer2025} targets malicious honest-majority 3PC, BLB~\cite{blb2025} removes the dealer with HE and OT, and THOR~\cite{thor2025}, Euston~\cite{euston2026} and ROSETTA~\cite{rosetta2026} are non-interactive or FHE-based.
+Others change the model or the system rather than the protocol, through KV-cache eviction (MPCache~\cite{mpcache2025}), activation sparsity (Comet~\cite{comet2025}) or token pruning (CipherPrune~\cite{cipherprune2025}); these are orthogonal to the choice of preset.
+Recent systematizations re-benchmark private transformer inference under common settings~\cite{sok2026private,sok2026transformer}.
 PriX does not propose a new primitive for elementwise functions: FSS spline gates already exist~\cite{boyle2021fss}.
 Its contributions are a common substrate on which these protocols can be compared at depth, and a combination of table construction and range extension that remains accurate on deep models and real checkpoints without retraining.
 
@@ -201,7 +205,7 @@ PriX maintains two secret-sharing representations across $N$ parties (typically 
 Function Secret Sharing (FSS)~\cite{boyle2015function,boyle2016function} enables 2-party evaluation of non-linear functions with compact offline keys.
 A Distributed Point Function (DPF) $f_{\alpha, \beta}(x)$ evaluates to $\beta$ if $x = \alpha$ and $0$ otherwise.
 A Distributed Comparison Function (DCF) $f_{\alpha, \beta}^{<}(x)$ evaluates to $\beta$ if $x < \alpha$ and $0$ otherwise.
-In Grotto~\cite{storrier2023grotto}, prefix-parity evaluation constructs binary decision trees of depth $D = J + \mathfrak{j}$ using Davies--Meyer PRG expansions:
+In Grotto~\cite{storrier2023grotto}, prefix-parity evaluation constructs binary decision trees of depth $D = J + \mathfrak{j}$ using length-doubling PRG expansions:
 \begin{equation}
     (s_L, t_L, s_R, t_R) \leftarrow \mathrm{PRG}(s) \oplus \big(t \cdot \mathrm{CW}^{(i)}\big),
 \end{equation}
@@ -337,13 +341,17 @@ Table~\ref{tab:protocol_landscape} summarizes the presets.
 All of them are our reimplementations on PriX's shared fixed-point layer ($\Zring$, $f = 16$).
 They follow the published algorithms, but not necessarily the published ring sizes, precisions, or input ranges; we return to this point in \S\ref{sec:eval_threats}.
 \begin{itemize}
-    \item \textbf{\texttt{wave}:} biorthogonal wavelet tables (PyWavelets \texttt{bior2.2}) evaluated with Grotto prefix-parity DPFs~\cite{reis2025wave,storrier2023grotto}.
-    \item \textbf{\texttt{sigma}:} piecewise-constant DPF tables with $\Pi^{\text{TR}}$ indexing, DCF comparisons, and faithful arithmetic-shift truncation $\Pi^{\text{ARS}}$ for products~\cite{gupta2024sigma}. The variant \texttt{sigma\_ext} additionally uses the four-window range extension of \S\ref{sec:range_ext}.
+    \item \textbf{\texttt{wave}:} biorthogonal wavelet tables (PyWavelets \texttt{bior2.2}) evaluated with Grotto prefix-parity DPFs~\cite{reis2025wave,storrier2023grotto}. Wave shifts the LUT output's shares locally, which is not secure; \texttt{wave} keeps Wave's 2 rounds without it by storing the tables with 8 extra output bits and folding the final $\gg 8$ into the next product's truncation (other consumers pay one $\mathsf{TruncPr}$). \texttt{wave\_paper} performs the shift with $\mathsf{TruncPr}$ (3 rounds): Wave's own table scaling, which needs no shift, is $4$--$10\times$ less accurate on every bior function in our measurements.
+    \item \textbf{\texttt{sigma}:} piecewise-constant DPF tables with $\Pi^{\text{TR}}$ indexing, DCF comparisons, and faithful arithmetic-shift truncation $\Pi^{\text{ARS}}$ for products~\cite{gupta2024sigma}. The benchmark variant \texttt{sigma\_ext} (not a separate preset) additionally uses the four-window range extension of \S\ref{sec:range_ext}.
+    \item \textbf{\texttt{fusefss}:} \texttt{sigma} with $\operatorname{GeLU}$, $\operatorname{SiLU}$ and the softmax exponential evaluated as fused spline gates in the style of FuseFSS~\cite{fusefss2026}: one opening of $x + r$, vector-payload DCFs on the masked input that select the active interval, local evaluation of that interval's polynomial, and one truncation. FuseFSS evaluates the polynomial on the secret $x$ with Beaver multiplications; we instead have the dealer re-expand each piece around the mask (the spline encoding of~\cite{boyle2021fss}), so evaluation in the public $x + r$ is local. The cost is larger keys, one vector DCF per interval. FuseFSS's artifact derives every key from a fixed seed inherited from SIGMA's GPU code, so it is effectively a simulated dealer; PriX's keys come from the TTP or the offline dealer.
+% TODO(authors): add the measured fusefss row (rounds, bytes, key size vs. sigma) from fss_main.
+% TODO(authors): FuseFSS's mask-aware spline path appears to store r-dependent payload deltas in
+% plaintext in each party's key (src/dmpf.cpp; src/secure_program.cpp:376-384); confirm before mentioning.
     \item \textbf{\texttt{curl}:} wavelet tables evaluated with one-hot correlation vectors over arithmetic shares, with probabilistic truncation~\cite{santos2024curl}.
     \item \textbf{\texttt{shaft}:} Fourier-series activations from trigonometric triples, and an iterative ODE solver for $\operatorname{Softmax}$~\cite{kei2025shaft}.
     \item \textbf{\texttt{poly}:} degree-4 piecewise polynomials selected by Kogge--Stone comparisons, following PUMA and BOLT~\cite{dong2023puma,pang2024bolt}.
     \item \textbf{\texttt{crypten}:} CrypTen's polynomial series, limit approximation of $\exp$, and Newton--Raphson iterations~\cite{knott2021crypten}.
-    \item \textbf{\texttt{fission}:} nonlinearities are evaluated by a third, non-colluding party on randomly permuted, masked values~\cite{ugurbil2025fission}.
+    \item \textbf{\texttt{fission}:} nonlinearities are evaluated by a third, non-colluding party on randomly permuted (not masked) plaintext values~\cite{ugurbil2025fission}.
     \item \textbf{\texttt{fss}:} the tables and methods of PriX evaluated with function secret sharing: DPF/DCF protocols and SIGMA's $\Pi^{\text{TR}}$.
 \end{itemize}
 Independently of the preset, linear layers can be evaluated under BFV homomorphic encryption in the style of Cheetah and BOLT~\cite{huang2022cheetah,pang2024bolt} (\texttt{mpc.he\_linear}), which removes the dealer for linear layers (Appendix~\ref{app:he_backend}).
@@ -470,7 +478,7 @@ In addition, the generation path coalesces projections that share an input, name
 Between communication rounds, PriX compiles all local work with \texttt{jax.jit}:
 \begin{itemize}
     \item \textbf{Carry-lookahead comparison.} For Kogge--Stone comparisons (Appendix~\ref{app:protocols}), Beaver recombination, the set/propagate update, and packing of the next round's operands are compiled into a single kernel per round.
-    \item \textbf{FSS tree traversal.} DPF/DCF evaluation expands a binary tree level by level; on GPUs, PRG expansion and correction-word application are fused across levels. On x86 CPUs, a C extension implements the fixed-key AES-128 PRG in Davies--Meyer mode, $\mathrm{PRG}(s) = (\mathrm{AES}_{k_0}(s) \oplus s, \mathrm{AES}_{k_1}(s) \oplus s)$, interleaving four independent AES-NI pipelines to hide instruction latency.
+    \item \textbf{FSS tree traversal.} DPF/DCF evaluation expands a binary tree level by level; on GPUs, PRG expansion and correction-word application are fused across levels. On x86 CPUs, a C extension implements the fixed-key AES-128 PRG in Matyas--Meyer--Oseas (MMO) mode, $\mathrm{PRG}(s) = (\mathrm{AES}_{k_0}(s) \oplus s, \mathrm{AES}_{k_1}(s) \oplus s)$, interleaving four independent AES-NI pipelines to hide instruction latency.
     \item \textbf{Table lookups and series evaluation.} Lookup-table gathers, wavelet reconstructions, and SHAFT's trigonometric combinations $\sum_k \beta_k [\shareA{s_k} \cos(k\omega\delta) + \shareA{c_k} \sin(k\omega\delta)]$ are each fused into a single kernel.
 \end{itemize}
 
@@ -495,7 +503,8 @@ Unless noted otherwise, both parties run on the same machine and communicate ove
 All presets use $\Zring$ with $f = 16$ fractional bits and the AES-based PRG.
 \emph{Total} time includes generating the correlated randomness locally; \emph{online} time replays pre-generated randomness and excludes it.
 % TODO(authors): state the number of repetitions, how variance is reported, CPU core count, and the
-% exact PRG used for every reported number (AES vs. SplitMix64); confirm the definition of "total" above.
+% exact PRG used for every reported number (regenerated runs: AES-NI FSS PRG and AES masks; pre-audit
+% results used SplitMix64 and must not be cited); confirm the definition of "total" above.
 Accuracy is measured against a plaintext FP32 or FP64 execution of the same model.
 
 \subsection{PriX vs.\ CrypTen}
@@ -668,14 +677,16 @@ PriX's \texttt{shaft} preset uses this masking, with the same rounds and traffic
 Revealed MoE routing opens the selected expert indices for each token, which can leak information about the input; deployments that need to hide it should use oblivious routing, at the cost reported in Table~\ref{tab:moe}.
 Speculative decoding opens the number of accepted draft tokens per step.
 \texttt{fission} assumes a third party that does not collude with either of the other two.
+Its evaluator sees each nonlinear layer's inputs in plaintext, randomly permuted but not masked.
+A recent attack extracts model weights from secure-inference schemes that reveal shuffled activations~\cite{li2026shuffling}; we have not yet determined whether it applies to a non-colluding evaluator, so \texttt{fission} should not be relied on to hide the weights from the evaluator.
+% TODO(authors): read li2026shuffling in full and state whether its alignment step works on the
+% evaluator's view (per-row multisets under fresh per-row permutations).
 
 \paragraph{PRG.}
-The default FSS PRG is fixed-key AES in Davies--Meyer mode, using AES-NI on CPUs.
-A non-cryptographic SplitMix64 generator is available as an opt-in debugging option only.
-Software ChaCha generators cost $7$--$25\times$ more than SplitMix64 in FSS tree expansion (Table~\ref{tab:prg}), which is why PriX relies on hardware AES.
-% TODO(authors): Table 13 has no AES column, so the claim that AES-NI matches SplitMix64 is not
-% supported by any reported number. Add an AES column, and state explicitly which PRG every
-% reported benchmark used.
+The default FSS PRG is fixed-key AES in Matyas--Meyer--Oseas (MMO) mode, using AES-NI on CPUs; ChaCha with 8, 12 or 20 rounds is available where AES-NI is not.
+All seeds are 128-bit and drawn from OS entropy, and PriX rejects non-cryptographic generators such as SplitMix64 in every configuration.
+Table~\ref{tab:prg} reports the cost of software ChaCha relative to AES-NI in FSS tree expansion.
+% TODO(authors): quote the ChaCha/AES ratios from tab:prg once study 4 is regenerated.
 
 \paragraph{Malicious security.}
 PriX provides semi-honest security only.
@@ -946,7 +957,7 @@ Tables~\ref{tab:prg}--\ref{tab:dealer} detail the computational cost of cryptogr
 
 \begin{table}[t]
 \centering
-\caption{Performance overhead of cryptographic PRNGs (ChaCha8, ChaCha12, ChaCha20) vs.\ SplitMix64 on FSS tree expansion.}
+\caption{FSS tree-expansion cost of software ChaCha PRGs (ChaCha8, ChaCha12, ChaCha20) relative to fixed-key AES-128 with AES-NI.}
 \label{tab:prg}
 \resizebox{\columnwidth}{!}{\input{tables/prg}}
 \end{table}
