@@ -311,21 +311,21 @@ The \texttt{default} preset combines this comparison (\texttt{mpc.cmp: onehot}, 
 \begin{table*}[t]
 \centering
 \small
-\caption{The eight protocol presets unified in PriX. Rounds and traffic characterize a single evaluation of an elementwise nonlinearity (such as $\operatorname{GeLU}$). Truncation specifies both LUT bin-index reduction (shifting right by $\mathfrak{j}$ bits) and fixed-point multiplication rescaling (shifting right by $f$ bits). $^{\dagger}$Local share truncation is not simulatable and is kept only to reproduce the published protocol (\S\ref{sec:security}).}
+\caption{The eight protocol presets unified in PriX. Rounds and traffic are measured for one batched $\operatorname{GeLU}$ over 4096 elements in $[-4, 4]$ ($f = 16$, 2 parties): the rounds are synchronous wait points and the traffic is the bytes each party sends per element (for \texttt{fission}, to the evaluator). Truncation specifies both LUT bin-index reduction (shifting right by $\mathfrak{j}$ bits) and fixed-point multiplication rescaling (shifting right by $f$ bits).}
 \label{tab:protocol_landscape}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{lllccc}
 \toprule
 \textbf{Preset} & \textbf{Activation / Nonlinearity Method} & \textbf{LUT Indexing / Product Truncation} & \textbf{Rounds} & \textbf{Traffic} & \textbf{Parties ($N$)} \\
 \midrule
-\texttt{default} & Chebyshev-node spline LUT + tail-safe gating & SIGMA $\Pi^{\text{TR}}$ (LUT) / $\mathsf{TruncPr}$ (mul) & 6 & Low (72 B/elem) & 2 \\
-\texttt{wave} & Wavelet LUT ($\text{bior}(5,3)$) + Grotto DPF/DCF~\cite{reis2025wave,storrier2023grotto} & Grotto DPF Tail (LUT) / $\mathsf{TruncPr}$ (mul) & 2 & Low (40 B/elem) & 2 \\
-\texttt{sigma} & Pointwise DPF LUT + Grotto DCF~\cite{gupta2024sigma,storrier2023grotto} & SIGMA $\Pi^{\text{TR}}$ (LUT) / $\Pi^{\text{ARS}}$ (mul) & 7 & Moderate & 2 \\
-\texttt{curl} & Wavelet LUT ($\text{bior}(5,3)$)~\cite{santos2024curl} & Probabilistic $\mathsf{TruncPr}$~\cite{escudero2020improved} & 6 & Moderate & 2 \\
-\texttt{shaft} & 1-Round Fourier Series + ODE Softmax~\cite{kei2025shaft} & Local Truncation ($\mathsf{div\_}$)$^{\dagger}$ & 1 & High (trig triples) & 2 \\
-\texttt{poly} & PUMA/BOLT/Nimbus Piecewise Polynomials~\cite{dong2023puma,pang2024bolt} & Probabilistic $\mathsf{TruncPr}$ & 8--10 & Moderate & 2 \\
-\texttt{crypten} & Limit Exp + Newton--Raphson Reciprocal/InvSqrt~\cite{knott2021crypten} & Local Truncation ($\mathsf{div\_}$)$^{\dagger}$ & 12--18 & Low--Moderate & 2 \\
-\texttt{fission} & Hybrid Permute-and-Reveal Evaluator~\cite{ugurbil2025fission} & Plaintext Exact & 2 & Low & 3 (2+1 eval) \\
+\texttt{default} & Chebyshev-node spline LUT + tail-safe gating & Exact floor via one-hot comparison (LUT) / $\mathsf{TruncPr}$ (mul) & 10 & 108 B/elem & $N \ge 2$ \\
+\texttt{wave} & Wavelet LUT ($\text{bior}(5,3)$) + Grotto DPF/DCF~\cite{reis2025wave,storrier2023grotto} & Grotto DPF Tail (LUT) + $\mathsf{TruncPr}$ final shift / $\mathsf{TruncPr}$ (mul) & 3 & 48 B/elem & 2 \\
+\texttt{sigma} & Pointwise DPF LUT + Grotto DCF~\cite{gupta2024sigma,storrier2023grotto} & SIGMA $\Pi^{\text{TR}}$ (LUT) / $\Pi^{\text{ARS}}$ (mul) & 6 & 56 B/elem & 2 \\
+\texttt{curl} & Wavelet LUT ($\text{bior}(5,3)$)~\cite{santos2024curl} & Probabilistic $\mathsf{TruncPr}$~\cite{escudero2020improved} & 4 & 40 B/elem & $N \ge 2$ \\
+\texttt{shaft} & 1-Round Fourier Series + ODE Softmax~\cite{kei2025shaft} & Probabilistic $\mathsf{TruncPr}$ & 6 & 76 B/elem & $N \ge 2$ \\
+\texttt{poly} & PUMA/BOLT/Nimbus Piecewise Polynomials~\cite{dong2023puma,pang2024bolt} & Probabilistic $\mathsf{TruncPr}$ & 9 & 124 B/elem & $N \ge 2$ \\
+\texttt{crypten} & Limit Exp + Newton--Raphson Reciprocal/InvSqrt~\cite{knott2021crypten} & Probabilistic $\mathsf{TruncPr}$ & 81 & 760 B/elem & $N \ge 2$ \\
+\texttt{fission} & Hybrid Permute-and-Reveal Evaluator~\cite{ugurbil2025fission} & Plaintext Exact & 1 & 8 B/elem & $N \ge 2$ (+1 eval) \\
 \bottomrule
 \end{tabular}%
 }
@@ -639,8 +639,8 @@ Equipping the prior schemes with PriX's range extension removes most of the fail
 \label{sec:security}
 
 \paragraph{Security argument.}
-In the threat model of \S\ref{sec:threat_model}, every preset except \texttt{fission}, \texttt{crypten}, and \texttt{shaft} is a sequential composition of standard sub-protocols, each secure against a semi-honest party in the dealer-hybrid model: Beaver multiplication~\cite{beaver1991efficient}, DPF/DCF-based comparison and lookup gates~\cite{boyle2016function,boyle2021fss}, one-hot lookups~\cite{santos2024curl} and the one-hot comparison of \S\ref{sec:onehot_cmp}, SIGMA's truncate-reduce and arithmetic-shift protocols~\cite{gupta2024sigma}, and probabilistic truncation.
-\texttt{fission} relies on a third non-colluding party, and \texttt{crypten} and \texttt{shaft} reproduce local share truncation, which is not simulatable (see below).
+In the threat model of \S\ref{sec:threat_model}, every preset except \texttt{fission} is a sequential composition of standard sub-protocols, each secure against a semi-honest party in the dealer-hybrid model: Beaver multiplication~\cite{beaver1991efficient}, DPF/DCF-based comparison and lookup gates~\cite{boyle2016function,boyle2021fss}, one-hot lookups~\cite{santos2024curl} and the one-hot comparison of \S\ref{sec:onehot_cmp}, SIGMA's truncate-reduce and arithmetic-shift protocols~\cite{gupta2024sigma}, and probabilistic truncation.
+\texttt{fission} relies on a third non-colluding party.
 All intermediate values remain secret-shared, and every opened value is masked by fresh dealer randomness.
 Security of the composition therefore follows from the standard sequential composition theorem.
 The contributions of \S\ref{sec:protocols} change only \emph{public} data, namely table contents, window scales, and thresholds, and hence do not affect security.
@@ -650,10 +650,10 @@ Control flow and memory access depend only on public shapes.
 
 \paragraph{Truncation.}
 Probabilistic truncation $\mathsf{TruncPr}$~\cite{escudero2020improved} opens only $x + r$ for a uniform dealer mask $r$, and its rounding error depends on $x$ and on $r$, which no party sees, so it is simulatable.
-Local share truncation~\cite{mohassel2017secureml}, which CrypTen uses for every product and which the \texttt{crypten} and \texttt{shaft} presets reproduce, is not: each party shifts its own share, so the $\pm 1$ rounding error and the rare wrap-around error depend jointly on $x$ and on that party's share.
+Local share truncation~\cite{mohassel2017secureml}, which CrypTen and SHAFT's published implementations use for every product, is not: each party shifts its own share, so the $\pm 1$ rounding error and the rare wrap-around error depend jointly on $x$ and on that party's share.
 The error in the output is therefore correlated with the corrupted party's view, and when a result is later revealed (for example, the logits returned to the client), it leaks information about $x$~\cite{gupta2024sigma}.
 % TODO(authors): confirm the exact SIGMA statement (or the work it cites) before submission.
-We keep local truncation in these two presets only to reproduce the published protocols; every other preset, including \texttt{fission}, which performs no share truncation, avoids it, and \texttt{prix.security\_profile()} flags it.
+PriX therefore rejects local truncation in every configuration: the \texttt{crypten} and \texttt{shaft} presets, including the \texttt{*\_paper} variants, replace it with $\mathsf{TruncPr}$, and \texttt{fission} performs no share truncation.
 Both protocols also have a small \emph{correctness} error: besides the usual $\pm 1$ in the last bit, the result is wrong with probability roughly $2^{\ell_x + 1 - 64}$ when $|x| < 2^{\ell_x}$ in the ring.
 With $f = 16$, a product of magnitude $2^{k}$ carries $2f = 32$ fractional bits, so the failure probability is about $2^{k - 31}$ per element. This is small, but not negligible over the millions of truncations in a block, and it grows with the activation ranges of real checkpoints.
 SIGMA's $\Pi^{\text{ARS}}$ is exact.

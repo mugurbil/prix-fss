@@ -128,7 +128,6 @@ def site_report(s, alpha=0.05):
     for key, name in (
         ("pred_fail", "exact"),
         ("pred_fail_bound", "bound"),
-        ("pred_fail_paper", "paper"),
     ):
         if key in s and n:
             r = s[key] / n

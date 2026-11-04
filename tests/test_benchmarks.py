@@ -789,35 +789,6 @@ def test_training_table_header_order_and_values():
 # benchmarks/trunc_failure_study.py.
 
 
-def _trunc_div_shares(s0, s1, d):
-    """Local 2-party share division (truncation toward zero) with exact ints."""
-    import numpy as np
-
-    def tdiv(a):
-        q = abs(int(a)) // d
-        return q if a >= 0 else -q
-
-    def wrap(v):
-        return ((v + (1 << 63)) % (1 << 64)) - (1 << 63)
-
-    y = [
-        wrap(tdiv(a) + tdiv(b))
-        for a, b in zip(
-            np.asarray(s0).tolist(), np.asarray(s1).tolist(), strict=True
-        )
-    ]
-    return np.asarray(y, dtype=np.int64)
-
-
-def _wrap_shares(x, r):
-    import numpy as np
-
-    with np.errstate(over="ignore"):
-        return np.asarray(x, np.int64) - np.asarray(r, np.int64), np.asarray(
-            r, np.int64
-        )
-
-
 @pytest.fixture
 def _trunc_study():
     """Imports driver without leaking PRIX_RING_PROBE / PRIX_RING_BITS."""
@@ -867,80 +838,21 @@ def test_trunc_thresholds_k64():
         rp._threshold("trunc_egk", 32, l=62) == 2.0**29
     )  # same headroom in the k-bit ring
     assert rp._threshold("trunc_egk", 64, l=40) == 2.0**39
-    assert rp._threshold("trunc_local", 64) == 2.0**63
     assert rp._threshold("cmp", 64) == 2.0**62
     assert rp._threshold("sigma_tr", 32) == 2.0**31
 
 
-def test_trunc_local_detector_constructed_wrap():
+def test_trunc_detector_rejects_non_secure_sites():
+    # PriX only has secure truncation; any other tag is scored against no model.
     import numpy as np
 
     from prix import ringprobe as rp
 
-    d = 1 << 16
-    x = np.array([1 << 40, -(1 << 40), 12345 << 16, 3], dtype=np.int64)
-    # failing: r near -2^63 / +2^63 so x - r leaves [-2^63, 2^63) and wraps
-    r_bad = np.array(
-        [-(1 << 63) + 5, (1 << 63) - 5, -(1 << 63) + 1, -(1 << 63) + 2],
-        dtype=np.int64,
-    )
-    s0, s1 = _wrap_shares(x, r_bad)
-    inc = rp.trunc_outcome_core(
-        "trunc_local", x, _trunc_div_shares(s0, s1, d), d, ring_bits=(32, 64)
-    )
-    assert inc["failures"] == 4 and inc["n"] == 4 and inc["kind"] == "local"
-    assert inc["max_abs_err"] > 2.0**40  # off by ~2^(64-16)
-    # passing: masks that do not wrap -> |error| < 2 ulp, not a failure
-    r_ok = np.array([12345, -987654321, 1 << 50, -(1 << 50)], dtype=np.int64)
-    s0, s1 = _wrap_shares(x, r_ok)
-    inc = rp.trunc_outcome_core(
-        "trunc_local", x, _trunc_div_shares(s0, s1, d), d, ring_bits=(32, 64)
-    )
-    assert inc["failures"] == 0 and inc["max_abs_err_ok"] < 2.0
-    # predictions: exact |x|/2^64, bound 2x, k-bit simulated rings
-    a = np.abs(x.astype(np.float64))
-    assert inc["pred_fail"] == pytest.approx((a / 2.0**64).sum())
-    assert inc["pred_fail_bound"] == pytest.approx(2 * inc["pred_fail"])
-    assert inc["pred_fail_exact_k32"] == pytest.approx(
-        np.minimum(1, a / 2.0**32).sum()
-    )
-    assert inc["pred_fail_exact_k64"] == pytest.approx(inc["pred_fail"])
-    # divisor 1 is exact even on a wrap
-    s0, s1 = _wrap_shares(x, r_bad)
-    inc = rp.trunc_outcome_core(
-        "trunc_local", x, _trunc_div_shares(s0, s1, 1), 1
-    )
-    assert inc["failures"] == 0 and inc["pred_fail"] == 0.0
-
-
-def test_trunc_local_detector_rate_matches_abs_x_over_2_64():
-    """Uniform shares: wrap rate is |x|/2^64 (|x|/2^63 bound is 2x loose)."""
-    from jax import lax
-    import jax.numpy as jnp
-    import numpy as np
-
-    from prix import ringprobe as rp
-
-    rng = np.random.default_rng(7)
-    n, d = 200_000, 1 << 16
-    x = np.full(n, 1 << 60, dtype=np.int64)
-    r = rng.integers(
-        np.iinfo(np.int64).min,
-        np.iinfo(np.int64).max,
-        size=n,
-        dtype=np.int64,
-        endpoint=True,
-    )
-    s0, s1 = _wrap_shares(x, r)
-    y = np.asarray(
-        lax.div(jnp.asarray(s0), jnp.int64(d))
-        + lax.div(jnp.asarray(s1), jnp.int64(d))
-    )
-    inc = rp.trunc_outcome_core("trunc_local", x, y, d)
-    sd = np.sqrt(inc["pred_var"])
-    assert abs(inc["failures"] - inc["pred_fail"]) < 5 * sd
-    assert abs(inc["failures"] - inc["pred_fail_bound"]) > 20 * sd
-    assert inc["max_abs_err_ok"] < 2.0
+    x = np.arange(4, dtype=np.int64)
+    for tag in ("trunc_local", "trunc_lut", "egk"):
+        with pytest.raises(ValueError, match="unknown truncation site"):
+            rp.trunc_outcome_core(tag, x, x, 2)
+    assert rp.site_kind("trunc_egk_mul") == rp.site_kind("trunc_sigma") == "egk"
 
 
 def test_trunc_egk_detector_range_condition():
@@ -1007,34 +919,30 @@ def test_trunc_detector_accumulates_and_is_noop_when_disabled(monkeypatch):
     try:
         rp.enable(False)
         rp.reset()
-        rp.record_trunc_outcome("trunc_local", np.arange(4), np.arange(4), 2)
-        rp.record("trunc_local", np.arange(4))
+        rp.record_trunc_outcome("trunc_sigma", np.arange(4), np.arange(4), 2)
+        rp.record("trunc_egk", np.arange(4))
         assert (
             fake.calls == 0 and rp.trunc_outcomes() == {} and rp.stats() == {}
         )
         rp.enable(True)
         x = np.array([1 << 20, -(1 << 20), 7], dtype=np.int64)
-        rp.record_trunc_outcome("trunc_local", x, x // 4, 4)
-        rp.record_trunc_outcome("trunc_local", x, x >> 2, 2, bits=True)
+        rp.record_trunc_outcome("trunc_sigma", x, x // 4, 4)
+        rp.record_trunc_outcome("trunc_sigma", x, x >> 2, 2, bits=True)
         rp.record_trunc_outcome(
             "trunc_egk", x, (x >> 2) + 1000, 2, bits=True, l=62
         )
         assert fake.calls == 3  # one opening of (x, y) per call
         out = rp.trunc_outcomes()
-        assert out["trunc_local"]["n"] == 6 and out["trunc_local"]["calls"] == 2
-        assert out["trunc_local"]["failures"] == 0
+        assert out["trunc_sigma"]["n"] == 6 and out["trunc_sigma"]["calls"] == 2
+        assert out["trunc_sigma"]["failures"] == 0
         assert (
             out["trunc_egk"]["failures"] == 3
             and out["trunc_egk"]["fail_in_range"] == 3
         )
-        rp.record("trunc_local", x)  # magnitude probe stays backward compatible
-        s = rp.stats()["trunc_local"]
+        rp.record("trunc_egk", x)  # magnitude probe
+        s = rp.stats()["trunc_egk"]
         for k in rp.RING_BITS:
-            assert (
-                f"viol_k{k}" in s
-                and f"expected_fail_k{k}" in s
-                and f"expected_fail_exact_k{k}" in s
-            )
+            assert f"viol_k{k}" in s
         rp.reset_trunc()
         assert rp.trunc_outcomes() == {} and rp.stats() != {}
     finally:
@@ -1071,7 +979,6 @@ def test_trunc_study_report_helpers(_trunc_study):
             "pred_fail": 9.5,
             "pred_var": 9.4,
             "pred_fail_bound": 19.0,
-            "pred_fail_paper": 30.0,
             "max_abs_err": 1e10,
             "max_abs_err_ok": 1.0,
             "max_abs_x": 2.0**60,
@@ -1089,7 +996,7 @@ def test_trunc_study_report_helpers(_trunc_study):
     )
     assert (
         s["predicted_in_ci_exact"] is True
-        and s["predicted_in_ci_paper"] is False
+        and s["predicted_in_ci_bound"] is False
     )
     assert s["ci95"][0] < 0.01 < s["ci95"][1]
 
@@ -1438,13 +1345,13 @@ def test_trunc_first_failure_attribution():
         assert rp.trunc_first_failure() is None
         bad = np.array([1 << 40, 5], dtype=np.int64)
         rp.record_trunc_outcome_values(
-            "trunc_local", bad, np.array([1 << 47, 0], dtype=np.int64), 1 << 16
+            "trunc_sigma", bad, np.array([1 << 47, 0], dtype=np.int64), 1 << 16
         )
         rp.record_trunc_outcome_values("trunc_egk", x, x >> 16, 1 << 16, l=62)
         f = rp.trunc_first_failure()
         assert (
             f["call"] == 2
-            and f["tag"] == "trunc_local"
+            and f["tag"] == "trunc_sigma"
             and f["failures"] == 1
             and f["total_calls"] == 3
         )

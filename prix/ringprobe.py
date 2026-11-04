@@ -13,11 +13,6 @@ magnitude of every value at the points where a k-bit ring would first break:
 
   - ``trunc_egk``   inputs to [EGK+20] TruncPr, which needs |x| < 2^(l-1)
                     with l <= k - 2;
-  - ``trunc_local`` inputs to local (SecureML-style) share division, which
-                    fails with probability |x| / 2^k per element for uniformly
-                    random 2-party shares (``expected_fail_k*`` keeps the
-                    conservative SecureML/paper-style bound |x| / 2^(k-1);
-                    ``expected_fail_exact_k*`` is the exact rate);
   - ``cmp``         inputs to secure comparisons (DCF/DPF or carry-lookahead),
                     which need |x| < 2^(k-2) for the sign to be meaningful;
   - ``sigma_tr``    inputs to SIGMA's faithful Truncate-Reduce, which need
@@ -35,24 +30,18 @@ Empirical truncation detector
 shares ``x`` and the output shares ``y``. It reconstructs both (two extra
 openings, probe mode only) and counts the elements whose result is wrong, i.e.
 ``|y - x/d| >= TRUNC_TOL`` (d = divisor, 2^m for a shift). Every correct
-truncation path in PriX has ``|y - x/d| < 2``: local share division is off by
-< 1 per share (2 shares, truncation toward zero or floor), EGK TruncPr is
+truncation path in PriX has ``|y - x/d| < 2``: EGK TruncPr is
 floor(x/2^m) + {0, 1} and SIGMA's ARS is the exact floor. A wrap-around
 instead is off by ~2^64/d (>= 2^2 for every d <= 2^62), so ``TRUNC_TOL = 2``
 separates the two cases exactly; ±1-ulp errors are by design of probabilistic
 truncation and are not failures. It also accumulates the PREDICTED failure
-count so a driver can compare observation with theory:
-
-  - local tags (``trunc_local*``, ``trunc_lut*``): p_i = |x_i| / 2^64 for
-    d > 1 (exact for uniform shares; 0 for d = 1), the 2x bound |x_i| / 2^63
-    and the paper's model 2^(bitlen|x_i| + 1 - 64) (``prix.tex`` l.632/745).
-    Per candidate width k: the same with 2^k (simulated-ring predictions, NOT
-    observations).
-  - EGK-type tags (``trunc_egk*``, ``trunc_sigma*``): never fails for x in
+count so a driver can compare observation with theory. Only secure
+truncation is recorded (PriX rejects local share truncation), so every tag is
+``trunc_egk*`` or ``trunc_sigma*``: it never fails for x in
     [-2^(l-1), 2^(l-1)) (l = 62 for PriX's TruncPr, 63 for SIGMA's ARS with a
     2^62 gap); outside, fails w.p. clip((|x| - 2^(l-1)) / 2^l, 0, 1)
-    (:func:`egk_fail_prob`). ``range_viol`` counts the elements outside the
-    range (= ``pred_fail_bound``). Per k: l_k = l - (64 - k).
+(:func:`egk_fail_prob`). ``range_viol`` counts the elements outside the
+range (= ``pred_fail_bound``). Per k: l_k = l - (64 - k).
 """
 
 import math
@@ -197,9 +186,6 @@ def stats():
         }
         for k in s["ring_bits"]:
             d[f"viol_k{k}"] = int(s[f"viol_k{k}"])
-            if tag == "trunc_local":
-                d[f"expected_fail_k{k}"] = float(s[f"efail_k{k}"])
-                d[f"expected_fail_exact_k{k}"] = float(s[f"efail_exact_k{k}"])
         d["log2_hist"] = {str(b): int(c) for b, c in sorted(s["hist"].items())}
         out[tag] = d
     return out
@@ -227,7 +213,7 @@ def _threshold(tag, k, l_bits=None, **kwargs):
         return 2.0 ** (lk - 1)
     if tag == "cmp":
         return 2.0 ** (k - 2)
-    return 2.0 ** (k - 1)  # trunc_local (deterministic wrap), sigma_tr
+    return 2.0 ** (k - 1)  # sigma_tr
 
 
 def _open(*shares):
@@ -268,8 +254,6 @@ def record(tag, share):
             "hist": {},
             "ring_bits": RING_BITS,
             **{f"viol_k{k}": 0 for k in RING_BITS},
-            **{f"efail_k{k}": 0.0 for k in RING_BITS},
-            **{f"efail_exact_k{k}": 0.0 for k in RING_BITS},
         },
     )
     s["n"] += a.size
@@ -277,9 +261,6 @@ def record(tag, share):
     s["max"] = max(s["max"], float(a.max()))
     for k in s["ring_bits"]:
         s[f"viol_k{k}"] += int(np.count_nonzero(a >= _threshold(tag, k)))
-        if tag == "trunc_local":
-            s[f"efail_k{k}"] += float(np.minimum(1.0, a / 2.0 ** (k - 1)).sum())
-            s[f"efail_exact_k{k}"] += float(np.minimum(1.0, a / 2.0**k).sum())
     b, cnt = np.unique(
         np.floor(np.log2(np.maximum(a, 1.0))).astype(np.int64),
         return_counts=True,
@@ -292,10 +273,16 @@ def record(tag, share):
 
 
 def site_kind(tag):
-    """Returns `'egk'` for EGK/SIGMA tags or `'local'` otherwise."""
+    """Returns `'egk'` for an EGK/SIGMA truncation tag; raises otherwise.
+
+    PriX has no other truncation (local share truncation is rejected), so any
+    other tag is a typo that would otherwise be scored against no model.
+    """
     if tag.startswith("trunc_egk") or tag.startswith("trunc_sigma"):
         return "egk"
-    return "local"
+    raise ValueError(
+        f"unknown truncation site {tag!r}: expected trunc_egk* or trunc_sigma*"
+    )
 
 
 def _bitlen(a):
@@ -363,7 +350,7 @@ def trunc_outcome_core(
         raise ValueError("record_trunc_outcome: divisor must be positive")
     x, y, d = (a.ravel() for a in np.broadcast_arrays(x, y, d))
     kind = site_kind(tag)
-    if kind == "egk" and l_bits is None:
+    if l_bits is None:
         l_bits = SIGMA_ARS_L if tag.startswith("trunc_sigma") else EGK_L
     # Exact error without overflow: q = floor(x/d), rem in [0, d);
     # err = (y - q) - rem/d with y - q taken mod 2^64 (signed), which is exact
@@ -389,44 +376,20 @@ def trunc_outcome_core(
         "l": l_bits,
         "tol": float(tol),
     }
-    if kind == "local":
-        live = d > 1  # d = 1 is exact (wrap-around cancels mod 2^64)
-        p = np.where(live, np.minimum(1.0, a / 2.0**ACTUAL_RING_BITS), 0.0)
-        inc["pred_fail"] = float(p.sum())
-        inc["pred_var"] = float((p * (1.0 - p)).sum())
-        inc["pred_fail_bound"] = float(
-            np.where(
-                live, np.minimum(1.0, a / 2.0 ** (ACTUAL_RING_BITS - 1)), 0.0
-            ).sum()
-        )
-        bl = _bitlen(a)
-        inc["pred_fail_paper"] = float(
-            np.where(
-                live, np.minimum(1.0, 2.0 ** (bl + 1 - ACTUAL_RING_BITS)), 0.0
-            ).sum()
-        )
-        for k in ring_bits:
-            inc[f"pred_fail_exact_k{k}"] = float(
-                np.where(live, np.minimum(1.0, a / 2.0**k), 0.0).sum()
-            )
-            inc[f"pred_fail_bound_k{k}"] = float(
-                np.where(live, np.minimum(1.0, a / 2.0 ** (k - 1)), 0.0).sum()
-            )
-    else:
-        viol = _range_viol(x, l_bits)
-        p = egk_fail_prob(a, l_bits)
-        inc["pred_fail"] = float(p.sum())
-        inc["pred_var"] = float((p * (1.0 - p)).sum())
-        inc["pred_fail_bound"] = float(
-            np.count_nonzero(viol)
-        )  # every range violation fails
-        inc["range_viol"] = int(np.count_nonzero(viol))
-        for k in ring_bits:
-            lk = l_bits - (ACTUAL_RING_BITS - k)
-            inc[f"viol_k{k}"] = int(np.count_nonzero(_range_viol(x, lk)))
-            inc[f"pred_fail_exact_k{k}"] = float(egk_fail_prob(a, lk).sum())
-        inc["fail_in_range"] = int(np.count_nonzero(fail & ~viol))  # must be 0
-        inc["fail_out_of_range"] = int(np.count_nonzero(fail & viol))
+    viol = _range_viol(x, l_bits)
+    p = egk_fail_prob(a, l_bits)
+    inc["pred_fail"] = float(p.sum())
+    inc["pred_var"] = float((p * (1.0 - p)).sum())
+    inc["pred_fail_bound"] = float(
+        np.count_nonzero(viol)
+    )  # every range violation fails
+    inc["range_viol"] = int(np.count_nonzero(viol))
+    for k in ring_bits:
+        lk = l_bits - (ACTUAL_RING_BITS - k)
+        inc[f"viol_k{k}"] = int(np.count_nonzero(_range_viol(x, lk)))
+        inc[f"pred_fail_exact_k{k}"] = float(egk_fail_prob(a, lk).sum())
+    inc["fail_in_range"] = int(np.count_nonzero(fail & ~viol))  # must be 0
+    inc["fail_out_of_range"] = int(np.count_nonzero(fail & viol))
     if np.any(fail):
         b, cnt = np.unique(
             _bitlen(a[fail]).astype(np.int64), return_counts=True
