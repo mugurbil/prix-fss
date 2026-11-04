@@ -49,9 +49,9 @@ functions:
   softmax:
     method: "crypten"  # CrypTen's softmax: exp(x - max) * reciprocal(sum) with the NR reciprocal applied directly to the sum
   log_softmax:
-    method: "approximation"
+    method: "composite"
   layernorm:
-    method: "approximation"
+    method: "composite"
 mpc:
   protocol: "beaver"
   cmp: "onehot"

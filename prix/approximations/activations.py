@@ -620,7 +620,7 @@ def softmax(self, dim=-1, mask=None, **kwargs):
         self = self + jnp.where(mask, 0.0, causal_mask_value()).astype(
             jnp.float32
         )
-    if method in ("approximation", "crypten"):
+    if method in ("composite", "crypten"):
         if method == "crypten":
 
             def _inv_den(s, upper):
@@ -728,7 +728,7 @@ def log_softmax(self, dim=-1, **kwargs):
         return self.new(jnp.zeros_like(self.share, dtype=jnp.float32))
 
     method = cfg.functions.log_softmax.method
-    if method == "approximation":
+    if method == "composite":
         if (
             getattr(cfg.mpc, "protocol", "beaver") == "fss"
             or cfg.functions.max.method == "tree"
@@ -766,8 +766,8 @@ def _prescale_bits(prescale_bits):
 def layernorm(self, weight=None, bias=None, eps=1e-5, prescale_bits=None):
     """Computes layer normalization over the last dimension."""
     ln_cfg = getattr(cfg.functions, "layernorm", None)
-    method = ln_cfg.method if ln_cfg is not None else "approximation"
-    if method == "approximation":
+    method = ln_cfg.method if ln_cfg is not None else "composite"
+    if method == "composite":
         s = _prescale_bits(prescale_bits)
         mean = self.mean(-1, keepdim=True)
         diff = norm_prescale(self - mean, s)

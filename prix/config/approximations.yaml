@@ -45,11 +45,11 @@ functions:
   silu:
     method: "sigmoid"
   softmax:
-    method: "approximation"
+    method: "composite"
   log_softmax:
-    method: "approximation"
+    method: "composite"
   layernorm:
-    method: "approximation"
+    method: "composite"
 mpc:
   protocol: "beaver"
   cmp: "onehot"

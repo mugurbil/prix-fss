@@ -98,15 +98,15 @@ functions:
     fs_period: 16
     fs_terms: 12
   softmax:
-    method: "approximation"
+    method: "composite"
     ode_clip: True
     ode_iter_num: 16
     ode_ub: 12
     ode_lb: -4
   log_softmax:
-    method: "approximation"
+    method: "composite"
   layernorm:
-    method: "approximation"
+    method: "composite"
     prescale_bits: 0   # normalise (x - mean) / 2^s; set per module with prix.nn.calibrate_norm_prescale for very large activations (Gemma 3)
 mpc:
   active_security: False

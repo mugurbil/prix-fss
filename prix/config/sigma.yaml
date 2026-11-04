@@ -53,11 +53,11 @@ functions:
     haar_size_bits: 10
     lut_max_bits: 3
   softmax:
-    method: "approximation"
+    method: "composite"
   log_softmax:
-    method: "approximation"
+    method: "composite"
   layernorm:
-    method: "approximation"
+    method: "composite"
 mpc:
   protocol: "fss"
   fss_bits: 64   # deliberate: full 64-bit FSS comparisons (exact for every share value). SIGMA itself uses n = 50 (preset sigma); sigma_ext_fss48 uses 48

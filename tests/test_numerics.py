@@ -144,13 +144,13 @@ _METHOD_KEYS = {
         "fission": (),
     },
     "softmax": {
-        "approximation": (),
+        "composite": (),
         "crypten": (),
         "ode": ("ode_clip", "ode_iter_num", "ode_ub", "ode_lb"),
         "fission": (),
     },
-    "log_softmax": {"approximation": (), "fission": ()},
-    "layernorm": {"approximation": (), "fission": ()},
+    "log_softmax": {"composite": (), "fission": ()},
+    "layernorm": {"composite": (), "fission": ()},
 }
 
 
@@ -278,7 +278,7 @@ class TestPresetConfigs(unittest.TestCase):
         self.assertEqual(cfg.encoder.wavelet_method, "pywt")  # #3
         self.assertEqual(
             (cfg.functions.inv_sqrt.lut_max_bits, cfg.functions.softmax.method),
-            (4, "approximation"),
+            (4, "composite"),
         )
         _, cfg = _load("curl_paper")
         self.assertEqual(
@@ -312,7 +312,7 @@ class TestPresetConfigs(unittest.TestCase):
         self.assertEqual(cfg.encoder.lut_indexing, "egk")
         _, cfg = _load("crypten")
         self.assertFalse(cfg.functions.reciprocal.all_pos)  # #18
-        self.assertEqual(cfg.functions.softmax.method, "approximation")
+        self.assertEqual(cfg.functions.softmax.method, "composite")
         self.assertEqual(cfg.encoder.truncation, "egk")
         self.assertEqual(cfg.encoder.lut_indexing, "egk")
         _, cfg = _load("crypten_paper")

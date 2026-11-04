@@ -58,9 +58,9 @@ functions:
   softmax:
     method: "crypten"
   log_softmax:
-    method: "approximation"
+    method: "composite"
   layernorm:
-    method: "approximation"
+    method: "composite"
 mpc:
   protocol: "beaver"
   cmp: "onehot"

@@ -61,9 +61,9 @@ functions:
     ode_ub: 12
     ode_lb: -4
   log_softmax:
-    method: "approximation"
+    method: "composite"
   layernorm:
-    method: "approximation"
+    method: "composite"
 mpc:
   protocol: "beaver"
   cmp: "onehot"

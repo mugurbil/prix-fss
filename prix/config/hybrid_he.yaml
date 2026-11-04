@@ -57,11 +57,11 @@ functions:
     bior_size_bits: 5
     lut_max_bits: 4
   softmax:
-    method: "approximation"
+    method: "composite"
   log_softmax:
-    method: "approximation"
+    method: "composite"
   layernorm:
-    method: "approximation"
+    method: "composite"
 mpc:
   protocol: "fss"
   fss_bits: 48

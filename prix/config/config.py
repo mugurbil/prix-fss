@@ -152,13 +152,13 @@ METHOD_KEYS = {
         "fission": (),
     },
     "softmax": {
-        "approximation": (),
+        "composite": (),
         "crypten": (),
         "ode": ("ode_clip", "ode_iter_num", "ode_ub", "ode_lb"),
         "fission": (),
     },
-    "log_softmax": {"approximation": (), "fission": ()},
-    "layernorm": {"approximation": ("prescale_bits",), "fission": ()},
+    "log_softmax": {"composite": (), "fission": ()},
+    "layernorm": {"composite": ("prescale_bits",), "fission": ()},
     "relu": {"fission": ()},
 }
 

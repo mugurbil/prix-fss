@@ -58,11 +58,11 @@ functions:
     haar_size_bits: 10
     lut_max_bits: 3
   softmax:
-    method: "approximation"
+    method: "composite"
   log_softmax:
-    method: "approximation"
+    method: "composite"
   layernorm:
-    method: "approximation"
+    method: "composite"
 mpc:
   protocol: "fss"
   fss_bits: 50   # SIGMA's bitwidth n = 50 (GPT-2 / BERT), applied to FSS comparisons only: PriX's ring stays Z_2^64
