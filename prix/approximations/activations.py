@@ -634,16 +634,10 @@ def softmax(self, dim=-1, mask=None, **kwargs):
         self = self + jnp.where(mask, 0.0, causal_mask_value()).astype(
             jnp.float32
         )
-    if method in ("composite", "crypten"):
-        if method == "crypten":
+    if method == "composite":
 
-            def _inv_den(s, upper):
-                with cfg.temp_override({"functions.reciprocal.all_pos": True}):
-                    return s.reciprocal()
-        else:
-
-            def _inv_den(s, upper):
-                return _on_sum_of_exps(s, "reciprocal", upper)
+        def _inv_den(s, upper):
+            return _on_sum_of_exps(s, "reciprocal", upper)
 
         if (
             getattr(cfg.mpc, "protocol", "beaver") == "fss"

@@ -182,7 +182,7 @@ def exp(self):
         in_pos = 1 - is_neg
         in_neg = is_neg + gt_neg5 - 1
         trunc_method = cfg.encoder.truncation
-        if trunc_method not in ("crypten", "egk"):
+        if trunc_method != "egk":
             poly_pos = self.polynomial(pos_coeffs) + pos_c0
             poly_neg = self.polynomial(neg_coeffs) + neg_c0
             return (
@@ -206,10 +206,7 @@ def exp(self):
         )
         both.precision = terms.precision
         if both.precision > 0:
-            if trunc_method == "crypten":
-                both = both.div_(2**both.precision)
-            else:
-                both = both.egk_trunc_pr(62, both.precision)
+            both = both.egk_trunc_pr(62, both.precision)
         c0_bcast = jnp.reshape(
             jnp.asarray([pos_c0, neg_c0], dtype=jnp.float32),
             (2,) + (1,) * self.dim(),

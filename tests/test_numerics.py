@@ -159,7 +159,6 @@ _METHOD_KEYS = {
     },
     "softmax": {
         "composite": (),
-        "crypten": (),
         "ode": ("ode_clip", "ode_iter_num", "ode_ub", "ode_lb"),
         "fission": (),
     },
