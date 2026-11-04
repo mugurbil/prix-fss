@@ -1248,13 +1248,10 @@ def resolve_params(params: BFVParams | None = None) -> BFVParams:
             )
             _WARNED_N.add(N)
         N = 8192
-    protocol = str(get("protocol", "beaver"))
     plain_bits = get("he_plain_bits", None)
     if plain_bits is None or plain_bits == "auto":
         # |x W| < 2^51 at scale 2^(f + f_w), i.e. |y| < 2^19 at f = f_w = 16
-        plain_bits = 52
-        if protocol == "fss":
-            plain_bits = min(plain_bits, int(get("fss_bits", 64)) - 3)
+        plain_bits = min(52, _lift_plain_bits_limit()[0])
     return BFVParams(
         poly_degree=N,
         num_primes=int(get("he_num_primes", 6)),
@@ -1272,6 +1269,24 @@ def _matmul_fallback(x, weight, bias):
     if bias is not None:
         out = out.add(bias) if hasattr(out, "add") else (out + bias)
     return out
+
+
+def _lift_plain_bits_limit():
+    """Returns the largest plaintext width `_lift_mod_t` lifts exactly.
+
+    The lift compares values in [-t, t) with the active comparison, so
+    t = 2^plain_bits must fit its exact range: FSS is exact for
+    |x| < 2^(fss_bits - 2), one-hot for |x| < 2^(cmp_bits - 1), and GMW on the
+    whole ring. Returns (limit, config key that sets it).
+    """
+    from prix.config import cfg
+
+    mpc = cfg.mpc
+    if str(mpc.get("protocol", "beaver")) == "fss":
+        return int(mpc.get("fss_bits", 64)) - 3, "mpc.fss_bits"
+    if str(mpc.get("cmp", "onehot")).strip().lower() == "onehot":
+        return int(mpc.get("cmp_bits", 48)) - 2, "mpc.cmp_bits"
+    return 62, "the ring width"
 
 
 def _lift_mod_t(share_mod_t: np.ndarray, rank: int, plain_bits: int, like):
@@ -1383,6 +1398,13 @@ def evaluate_he_linear_layer(
     )  # public bound: |W| < 2^int_bits (64 by default)
 
     he_params = resolve_params(params)
+    limit, limit_key = _lift_plain_bits_limit()
+    if he_params.plain_bits > limit:
+        raise ValueError(
+            f"BFV plain_bits={he_params.plain_bits} exceeds the {limit} bits "
+            f"the share lift's comparison is exact for (set by {limit_key}); "
+            "lower mpc.he_plain_bits or use he_plain_bits: auto"
+        )
     t = he_params.plain_modulus
     tmask = np.int64(t - 1)
     orig_shape = tuple(x.shape)

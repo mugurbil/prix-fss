@@ -1060,17 +1060,11 @@ def test_trunc_clopper_pearson_known_values(_trunc_study):
     )  # ~ rule of three (3/n) at 95% two-sided
 
 
-def test_trunc_study_report_and_divisor_helpers(_trunc_study):
-    import numpy as np
-
+def test_trunc_study_report_helpers(_trunc_study):
     tfs = _trunc_study
-    assert tfs.local_divisor(65536) == 65536 and tfs.local_divisor(4.0) == 4
-    assert tfs.local_divisor(2.5) is None and tfs.local_divisor(True) is None
-    assert np.array_equal(tfs.local_divisor(np.array([2.0, 4.0])), [2, 4])
-    assert tfs.local_divisor(np.array([0.5])) is None
     sites = {
-        "trunc_local": {
-            "kind": "local",
+        "trunc_egk": {
+            "kind": "egk",
             "n": 1000,
             "calls": 1,
             "failures": 10,
@@ -1087,7 +1081,7 @@ def test_trunc_study_report_and_divisor_helpers(_trunc_study):
     }
     acc = tfs.merge_sites({}, sites)
     tfs.merge_sites(acc, sites)
-    s = tfs.site_report(acc["trunc_local"])
+    s = tfs.site_report(acc["trunc_egk"])
     assert (
         s["n"] == 2000
         and s["failures"] == 20

@@ -69,7 +69,9 @@ mpc:
   he_backend: "auto" # auto | bfv (secure RNS-BFV, prix.he.bfv); seal = insecure TenSEAL toy, rejected
   he_packing: "coefficient" # ignored: the RNS-BFV backend always uses coefficient packing (Cheetah-style)
   he_poly_degree: 8192 # N of R_q = Z_q[X] / (X^N + 1); values below 8192 are raised to 8192 (128-bit security)
-  he_plain_bits: "auto" # plaintext modulus t = 2^l: auto = min(52, fss_bits - 3) under FSS, else 52
+  he_plain_bits: "auto" # plaintext modulus t = 2^l: auto = min(52, fss_bits - 3) under FSS, min(52, cmp_bits - 2) with onehot comparisons, else 52
   he_flood_bits: 80 # statistical flooding of every returned coefficient (>= 40)
+  he_num_primes: 6 # RNS primes of the ciphertext modulus q
+  he_allow_insecure_toy: False # True permits parameters below 128-bit security (tests only)
   he_weight_int_bits: 6 # public weight bound |W| < 2^6; the server raises if a weight exceeds it
   # Models must be encrypted with .encrypt(src=1): rank 1 (the server) owns the weights.

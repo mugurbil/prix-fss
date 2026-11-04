@@ -231,10 +231,14 @@ def _apply_overrides(overrides):
     if not overrides:
         return
     method_aliases = {"wave": "bior", "sigma": "haar"}
+    resolved = {}
     for k, v in overrides.items():
         if "." not in k and hasattr(cfg.functions, k):
             k = f"functions.{k}.method"
             v = method_aliases.get(v, v)
+        resolved[k] = v
+    cfg.check_known_keys(resolved)
+    for k, v in resolved.items():
         setattr(cfg, k, v)
 
 
@@ -302,7 +306,7 @@ def _check_fss_world_size(world_size):
             "These protocols are 2-party only, but this configuration uses "
             f"them ({', '.join(uses)}) with world_size={int(world_size)}. Use "
             "world_size=2, or choose a mode that supports >2 parties, such as "
-            'mode="crypten", "shaft", "poly" or "curl".'
+            'mode="default", "crypten", "shaft", "poly" or "curl".'
         )
 
 
@@ -310,9 +314,10 @@ def set_mode(mode, device=None, overrides=None):
     """Switch PriX's MPC approximation backend in one line.
 
     Supported modes:
-      - 'default': first-order Chebyshev-node spline FSS LUTs with SIGMA's
-        1-round Truncate-Reduce indexing + EGK product truncation (fastest
-        secure preset)
+      - 'default': first-order Chebyshev-node spline one-hot LUTs with exact
+        LUT indexing, one-hot comparisons and EGK product truncation (any
+        number of parties); 'fss': the same tables as 2-party FSS LUTs with
+        SIGMA's 1-round Truncate-Reduce indexing
       - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot) + EGK
         truncation, widened tables for real checkpoints; 'curl_paper': Curl's
         published settings (narrow tables, CrypTen's softmax)
@@ -325,10 +330,11 @@ def set_mode(mode, device=None, overrides=None):
         64-bit comparisons; 'sigma_paper': published f=12 and 50-bit comparisons
       - 'poly': PUMA / Nimbus piecewise low-degree polynomials (no LUTs)
       - 'shaft': SHAFT 1-round Fourier activations + constant-round ODE Softmax
-        with EGK truncation; 'shaft_paper': CrypTen-style local truncation
+        with EGK truncation; 'shaft_paper': SHAFT's published CrypTen-style
+        activations, also with EGK truncation
       - 'crypten': CrypTen polynomial / Newton-Raphson / limit approximations
         with EGK truncation and PriX's softmax; 'crypten_paper': published
-        CrypTen defaults (local truncation and CrypTen's softmax)
+        CrypTen defaults and CrypTen's softmax, also with EGK truncation
       - 'fission': Fission hybrid plaintext evaluator
 
     Inside a running session the correlated-randomness source chosen at

@@ -163,10 +163,9 @@ stage_trunc_failure() {
       --stress-presets default,sigma --out "$OUT/trunc_failure_${CPU}.json"
     return
   fi
-  # EGK / SIGMA-ARS presets: rare events, many trials; local-truncation presets cascade, 2 trials suffice
-  $T --presets default,sigma,curl --layers 2,6,12 --trials 10 --seq 64 --stress --stress-n 20000 \
-    --out "$OUT/trunc_failure_egk_${CPU}.json" || return 1
-  $T --presets crypten_paper,shaft_paper,poly --layers 2,6,12 --trials 2 --seq 64 --out "$OUT/trunc_failure_local_${CPU}.json"
+  # Every preset uses EGK / SIGMA-ARS truncation: rare events, many trials
+  $T --layers 2,6,12 --trials 10 --seq 64 --stress --stress-n 20000 \
+    --out "$OUT/trunc_failure_egk_${CPU}.json"
 }
 
 stage_prg() {

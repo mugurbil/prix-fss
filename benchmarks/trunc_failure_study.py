@@ -14,20 +14,17 @@ Every truncation is instrumented with the empirical detector
 `prix.ringprobe.record_trunc_outcome` (built into prix at every truncation
 site; active only when the ring probe is enabled):
 
-  trunc_local      Array.div_ by an integer on 2-party shares with local
-                   SecureML/CrypTen-style share division (`encoder.int_div` =
-                   local, the default of the crypten/shaft presets: every
-                   product and every `.div(int)`, e.g. means). Presets with
-                   secure truncation divide by public integers with TruncPr
-                   (recorded as trunc_egk). Theory: fails w.p. |x|/2^64 per
-                   element.
-  trunc_egk        prix.array._egk_trunc_pr, [EGK+20] TruncPr with l = 62.
-                   Theory: never fails for |x| < 2^61, always fails outside.
+  trunc_egk        [EGK+20] TruncPr with l = 62 (`prix.protocols._egk_trunc_pr`
+                   and the pipelined `prix.pipeline` path): every product,
+                   every `.div(int)` (a power of two directly, any other d
+                   after multiplying by round(2^k / d)) and the secure final
+                   shift of Wave bior LUTs. Theory: never fails for
+                   |x| < 2^61, always fails outside.
   trunc_sigma      the same call under `trunc_pr: sigma_ars` (SIGMA's ARS with
                    a 2^62 gap).
-  trunc_lut_shift  the final local share shift `y_raw >> j` of the Wave bior
-                   LUT (prix.fss._wave_bior_r2_jit; audit numerics finding 17).
-                   Theory: |y_raw|/2^64.
+
+PriX no longer has local (SecureML/CrypTen-style) share truncation, so every
+preset is measured on these two sites.
 
 The detector reconstructs input and output (extra openings: NEVER take timings
 from these runs) and counts elements with |y - x/d| >= 2 (every correct path
@@ -92,15 +89,7 @@ N_LAYERS = {
     "gemma3_270m": 18,
     "gemma2_2b": 26,
 }
-LOCAL_PRESETS = (
-    "crypten_paper",
-    "shaft_paper",
-)  # truncation: crypten (local share division)
-EGK_PRESETS = (
-    "default",
-    "curl",
-    "sigma",
-)  # truncation: egk (curl) / trunc_pr: sigma_ars (sigma)
+# All on secure truncation: trunc_pr egk, except sigma_ars in sigma.
 DEFAULT_PRESETS = (
     "crypten_paper",
     "shaft_paper",
@@ -153,28 +142,15 @@ def site_report(s, alpha=0.05):
         s["z_exact"] = (k - s["pred_fail"]) / math.sqrt(
             var
         )  # Poisson-binomial normal approximation
-    if s.get("kind") == "local":
-        s["simulated_ring_predictions"] = {
-            f"k{kk}": {
-                "pred_fail_exact": s[f"pred_fail_exact_k{kk}"],
-                "pred_fail_bound": s[f"pred_fail_bound_k{kk}"],
-                "pred_rate_exact": s[f"pred_fail_exact_k{kk}"] / n
-                if n
-                else None,
-            }
-            for kk in ringprobe.RING_BITS
-            if f"pred_fail_exact_k{kk}" in s
+    s["simulated_ring_predictions"] = {
+        f"k{kk}": {
+            "viol": s[f"viol_k{kk}"],
+            "viol_rate": s[f"viol_k{kk}"] / n if n else None,
+            "pred_fail_exact": s.get(f"pred_fail_exact_k{kk}"),
         }
-    else:
-        s["simulated_ring_predictions"] = {
-            f"k{kk}": {
-                "viol": s[f"viol_k{kk}"],
-                "viol_rate": s[f"viol_k{kk}"] / n if n else None,
-                "pred_fail_exact": s.get(f"pred_fail_exact_k{kk}"),
-            }
-            for kk in ringprobe.RING_BITS
-            if f"viol_k{kk}" in s
-        }
+        for kk in ringprobe.RING_BITS
+        if f"viol_k{kk}" in s
+    }
     s["max_abs_x_log2"] = (
         math.log2(s["max_abs_x"]) if s.get("max_abs_x", 0) > 0 else None
     )
@@ -232,33 +208,13 @@ def merge_magnitude(acc, st):
 # Stress mode appends "@bucket" to hook tags via `prix.ringprobe.TAG_SUFFIX`.
 
 
-def local_divisor(y):
-    """Return integer divisor if `Array.div_(y)` uses local share division."""
-    from prix.array import Array
-
-    if isinstance(y, Array) or isinstance(y, bool):
-        return None
-    if isinstance(y, float):
-        return int(y) if int(y) == y else None
-    if isinstance(y, (int, np.integer)):
-        return int(y)
-    if hasattr(y, "dtype"):
-        arr = np.asarray(y)
-        if np.issubdtype(arr.dtype, np.integer):
-            return arr.astype(np.int64)
-        if np.issubdtype(arr.dtype, np.floating) and bool(
-            np.all(np.mod(arr, 1.0) == 0)
-        ):
-            return arr.astype(np.int64)
-    return None
-
-
 def install_hooks():
     """Verify that built-in truncation-outcome hooks are present in `prix`.
 
-    `ringprobe.record_trunc_outcome` is built into `Array.div_`,
-    `prix.array._egk_trunc_pr`, `prix.pipeline._finalize_trunc_and_bias`, and
-    `prix.fss._bior_final_shift`; nothing is monkeypatched. Kept for callers.
+    `ringprobe.record_trunc_outcome` is built into
+    `prix.protocols._egk_trunc_pr` (which `Array.div_` and the Wave bior final
+    shift call) and `prix.pipeline._finalize_trunc_and_bias`; nothing is
+    monkeypatched. Kept for callers.
     """
     import importlib
 
@@ -337,11 +293,14 @@ def model_worker(args):
     )
 
 
-# Stress buckets: |x| in [2^e, 2^(e+1)) (raw ring values, random signs). Local
-# truncation fails w.p. |x|/2^64; EGK (l=62) fails iff |x| >= 2^61; SIGMA ARS
-# fails iff |x| >= 2^62.
-STRESS_LOCAL_E = (40, 52, 56, 59, 61, 62)
+# Stress buckets: |x| in [2^e, 2^(e+1)) (raw ring values, random signs). EGK
+# (l=62) fails iff |x| >= 2^61; SIGMA ARS fails iff |x| >= 2^62.
 STRESS_EGK_E = (58, 59, 60, 61, 62)
+# `.div(768)` multiplies by r = round(2^k / 768) (k = f + 4 + 10, r ~ 2^20.4 at
+# f = 16) before truncating by k, so EGK fails from |x| ~ 2^40.6 and SIGMA ARS
+# from 2^41.6.
+STRESS_DIV_D = 768
+STRESS_DIV_E = (38, 39, 40, 41, 42)
 
 
 def _stress_values(rng, e, n):
@@ -372,11 +331,9 @@ def stress_worker(args):
             s0 = x - r
         return Array.from_shares(s0 if rank == 0 else r, precision=F_BITS)
 
-    # Array.div_ by 2^f and by a non-power of two (secure TruncPr division).
-    for e in STRESS_LOCAL_E:
-        for d in (1 << F_BITS, 768):
-            _set_suffix(f"@e{e}_d{d}")
-            shares(_stress_values(rng, e, n_per)).div_(d)
+    for e in STRESS_DIV_E:  # Array.div_ by a non-power of two
+        _set_suffix(f"@e{e}_d{STRESS_DIV_D}")
+        shares(_stress_values(rng, e, n_per)).div_(STRESS_DIV_D)
     for e in STRESS_EGK_E:  # TruncPr / SIGMA ARS (whichever the preset selects)
         _set_suffix(f"@e{e}")
         shares(_stress_values(rng, e, n_per)).egk_trunc_pr(62, F_BITS)

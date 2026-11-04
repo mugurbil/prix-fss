@@ -9,6 +9,7 @@
 
 from contextlib import contextmanager
 import copy
+import functools
 import os
 import warnings
 
@@ -25,6 +26,10 @@ _ST_FS = (
     "tanh_fs_terms",
 )
 _FS = ("fs_period", "fs_terms")
+# Per-function keys every function accepts (`prix.luts` reads
+# `functions.<fn>.haar_sampling` for any Haar table, before
+# `encoder.haar_sampling`).
+_ANY_FN_KEYS = ("haar_sampling",)
 
 METHOD_KEYS = {
     "max": {
@@ -197,6 +202,17 @@ class ConfigNode(dict):
             self[name] = self._wrap(value)
 
 
+def _flat_keys(d, prefix=""):
+    """Returns every dotted key path in nested dict `d`, including sections."""
+    out = set()
+    for k, v in (d or {}).items():
+        key = f"{prefix}{k}"
+        out.add(key)
+        if isinstance(v, dict):
+            out |= _flat_keys(v, key + ".")
+    return out
+
+
 def _deep_merge(base, override):
     """Recursively merges `override` dict into a copy of `base` dict."""
     result = copy.deepcopy(base)
@@ -245,6 +261,49 @@ class PrixConfig:
         "crypten_ext": "crypten",
         "approximations": "crypten",
     }
+
+    @classmethod
+    @functools.cache
+    def known_keys(cls):
+        """Returns every dotted key that `default.yaml` or a preset defines."""
+        keys = set()
+        for name in set(cls._PRESET_FILES.values()):
+            path = os.path.join(cls._PKG_CONFIG_DIR, name)
+            with open(path, encoding="utf-8") as stream:
+                keys |= _flat_keys(yaml.safe_load(stream))
+        return frozenset(keys)
+
+    def unknown_keys(self, override_dict):
+        """Returns the keys of `override_dict` that no preset defines.
+
+        Keys present in the active config (e.g. from a custom YAML file) also
+        count as known. Overriding such a key has no effect, since nothing in
+        PriX reads it.
+        """
+        current = _flat_keys(object.__getattribute__(self, "config"))
+        known = self.known_keys() | current
+
+        def is_known(key):
+            if key in known:
+                return True
+            parts = key.split(".")
+            if len(parts) == 3 and parts[0] == "functions":
+                methods = METHOD_KEYS.get(parts[1], {})
+                return parts[2] in _ANY_FN_KEYS or parts[2] in set().union(
+                    *methods.values()
+                )
+            return False
+
+        return [str(k) for k in override_dict or {} if not is_known(str(k))]
+
+    def check_known_keys(self, override_dict):
+        """Raises `ValueError` for a key of `override_dict` no preset has."""
+        unknown = self.unknown_keys(override_dict)
+        if unknown:
+            raise ValueError(
+                f"Unknown config key(s) {unknown}: no preset defines them, so "
+                "overriding them has no effect"
+            )
 
     def __init__(self, config_file=None):
         object.__setattr__(self, "config", ConfigNode())
@@ -315,6 +374,9 @@ class PrixConfig:
             "resolve_config_path",
             "temp_override",
             "validate_overrides",
+            "known_keys",
+            "unknown_keys",
+            "check_known_keys",
             "__reduce__",
             "__reduce_ex__",
         ):
@@ -362,6 +424,9 @@ class PrixConfig:
             parts = str(k).split(".")
             if parts[0] not in cfg_node:
                 issues.append(f"Unknown top-level config section in {k!r}")
+                continue
+            if parts[0] != "functions" and self.unknown_keys({k: v}):
+                issues.append(f"Unknown config key {k!r}")
                 continue
             if len(parts) == 3 and parts[0] == "functions":
                 _, fn_name, param = parts
@@ -411,6 +476,8 @@ class PrixConfig:
                 override_dict = {override_dict: value}
             if strict:
                 self.validate_overrides(override_dict, strict=True)
+            else:
+                self.check_known_keys(override_dict)
             for k, v in override_dict.items():
                 self.__setattr__(k, v)
             yield

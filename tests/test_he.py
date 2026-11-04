@@ -237,6 +237,30 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
 
         self.assertEqual(tuple(prix.run(_worker, world_size=1)), (2, 8))
 
+    def test_plain_bits_fit_the_share_lift_comparison(self):
+        # `_lift_mod_t` compares values in [-t, t): t must fit the active
+        # comparison's exact range (one-hot at 48 bits broke the 52-bit
+        # default once `default` moved from FSS to one-hot comparisons).
+        from prix.config import cfg
+
+        for mode, overrides, limit in (
+            ("default", {}, 46),  # onehot, cmp_bits 48
+            ("default", {"mpc.cmp": "gmw"}, 62),
+            ("default", {"mpc.cmp_bits": 64}, 62),
+            ("hybrid_he", {}, 45),  # fss, fss_bits 48
+        ):
+            with cfg.temp_override({}):
+                cfg.set_mode(mode)
+                with cfg.temp_override(overrides):
+                    self.assertEqual(
+                        bfv._lift_plain_bits_limit()[0],
+                        limit,
+                        (mode, overrides),
+                    )
+                    self.assertEqual(
+                        bfv.resolve_params().plain_bits, min(52, limit)
+                    )
+
     def test_he_linear_2party_distributed(self):
         import jax.numpy as jnp
 

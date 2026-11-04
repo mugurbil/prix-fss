@@ -45,6 +45,8 @@ HE_KEYS = {
     "he_plain_bits",
     "he_flood_bits",
     "he_weight_int_bits",
+    "he_num_primes",
+    "he_allow_insecure_toy",
 }
 _HAAR = ("haar_size_bits", "lut_max_bits")
 _BIOR = ("bior_size_bits", "lut_max_bits")
@@ -923,6 +925,45 @@ class TestMPCNumerics(unittest.TestCase):
             ):
                 with self.assertRaises(ValueError):
                     cfg.validate_overrides(bad_override, strict=True)
+
+    def test_unknown_config_keys_raise(self):
+        import prix
+        from prix.config import cfg
+
+        # Removed keys (and typos) must not be accepted as silent no-ops.
+        for dead in (
+            "mpc.allow_insecure_truncation",
+            "mpc.allow_insecure_prng",
+            "encoder.int_div",
+            "functions.gelu.no_such_param",
+        ):
+            with cfg.temp_override({}):
+                cfg.set_mode("default")
+                self.assertEqual(cfg.unknown_keys({dead: 1}), [dead])
+                with self.assertRaisesRegex(ValueError, "Unknown config key"):
+                    with cfg.temp_override({dead: True}):
+                        pass
+                with self.assertRaisesRegex(ValueError, "Unknown"):
+                    cfg.validate_overrides({dead: True}, strict=True)
+                with self.assertRaisesRegex(ValueError, "Unknown config key"):
+                    prix.set_mode("default", overrides={dead: True})
+        # Keys defined only by a preset, per-function Haar sampling and the
+        # shorthand `{fn: method}` overrides stay valid in every mode.
+        with cfg.temp_override({}):
+            cfg.set_mode("default")
+            self.assertEqual(
+                cfg.unknown_keys(
+                    {
+                        "mpc.he_linear": True,
+                        "mpc.he_num_primes": 6,
+                        "functions.gelu.haar_sampling": "left",
+                        "functions.inv_sqrt.range_scales": [20, 12, 6, 0],
+                    }
+                ),
+                [],
+            )
+            prix.set_mode("default", overrides={"gelu": "haar"})
+            self.assertEqual(cfg.functions.gelu.method, "haar")
 
     def test_range_probe_unit_and_mpc(self):
         import warnings

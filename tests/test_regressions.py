@@ -1020,23 +1020,29 @@ def _net_emulation_timing():
     import time
 
     c = prix.comm.get()
+    rank = c.get_rank()
     small = np.zeros(8, dtype=np.int64)
     big = np.zeros(250_000, dtype=np.int64)  # 2 MB
     c.all_reduce(small)
 
-    # Minimum over repeats: scheduling stalls (parallel test files) only add
-    # to a sample. A sample can undershoot the delay by the barrier exit skew,
-    # since delivery is timed from the sender's departure.
-    def _min_time(x, reps):
+    # Half the minimum ping-pong round trip, timed on rank 0 alone: delivery is
+    # timed from the sender's departure, so a round trip is never shorter than
+    # two one-way delays however the parties are scheduled, and load (parallel
+    # test files) only adds to a sample.
+    def _one_way(x, reps):
         best = float("inf")
         for _ in range(reps):
             c.barrier()
-            t = time.perf_counter()
-            c.all_reduce(x)
-            best = min(best, time.perf_counter() - t)
+            if rank == 0:
+                t = time.perf_counter()
+                c.send(x, 1)
+                c.recv(src=1)
+                best = min(best, (time.perf_counter() - t) / 2)
+            else:
+                c.send(c.recv(src=0), 0)
         return best
 
-    return _min_time(small, 10), _min_time(big, 3)
+    return _one_way(small, 10), _one_way(big, 3)
 
 
 class TestNetworkEmulation(unittest.TestCase):
@@ -1059,13 +1065,12 @@ class TestNetworkEmulation(unittest.TestCase):
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
-        skew = 0.002  # barrier exit skew between the two parties
-        self.assertGreater(t_small, 0.020 - skew)
+        self.assertGreater(t_small, 0.020)
         self.assertLess(t_small, 0.035)
         expected_big = (
             0.020 + 2e6 * 8 / 100e6
         )  # latency + 2 MB at 100 Mbps = 0.18 s
-        self.assertGreater(t_big, expected_big - skew)
+        self.assertGreater(t_big, expected_big)
         self.assertLess(t_big, expected_big + 0.08)
 
 
