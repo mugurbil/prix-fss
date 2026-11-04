@@ -540,6 +540,7 @@ class TestFSSWorldSize(unittest.TestCase):
         "wave_paper",
         "sigma",
         "sigma_paper",
+        "fusefss",
         "hybrid_he",
     )
     OTHER_MODES = (

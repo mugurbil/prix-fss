@@ -227,6 +227,35 @@ def _wave_defer_checks():
     return out
 
 
+def _fusefss_checks():
+    """FuseFSS spline gates: one opening + one truncation per nonlinearity."""
+    from prix.provider import get_preproc_stats
+    from prix.provider import reset_preproc_stats
+
+    c = prix.comm.get()
+    c.set_verbosity(True)
+    rng = np.random.default_rng(0)
+    out = {}
+    for name, arr, fn in (
+        ("gelu", np.linspace(-6, 6, 256, dtype=np.float32), "gelu"),
+        ("silu", np.linspace(-12, 12, 256, dtype=np.float32), "silu"),
+        ("exp", np.linspace(-20, 0, 256, dtype=np.float32), "exp"),
+        ("softmax", rng.normal(0, 3, (4, 64)).astype(np.float32), "softmax"),
+    ):
+        a = prix.array(arr, src=0)
+        reset_preproc_stats()
+        c.reset_communication_stats()
+        y = a.softmax(dim=-1) if fn == "softmax" else getattr(a, fn)()
+        out[name] = (
+            arr,
+            np.asarray(y.reconstruct()),
+            c.comm_rounds,
+            c.comm_bytes,
+            get_preproc_stats()["bytes"] * 8,
+        )
+    return out
+
+
 def _split_nexp_and_dynamic_lut():
     x_np = np.linspace(-6.0, 0.0, 65, dtype=np.float32)
     x = prix.array(x_np, src=0)
@@ -713,6 +742,44 @@ class TestRegressions(unittest.TestCase):
         for name, v in results["TFP"].items():
             if isinstance(v, tuple):
                 self.assertEqual(v[:3], results["TTP"][name][:3], name)
+
+    def test_fusefss_spline_gates(self):
+        # FuseFSS (preset fusefss): GeLU, SiLU and nExp are one fused spline
+        # gate each: open x + r (8 B), local interval selection and
+        # polynomial, then SIGMA's ARS (2 rounds, 16 B).
+        from scipy.special import erf
+
+        refs = {
+            "gelu": (lambda v: 0.5 * v * (1 + erf(v / np.sqrt(2))), 1e-3),
+            "silu": (lambda v: v / (1 + np.exp(-v)), 4e-3),
+            "exp": (np.exp, 1e-3),
+        }
+        results = {}
+        for prov in ("TFP", "TTP"):
+            res = _run_preset(
+                _fusefss_checks, "fusefss", {"mpc.provider": prov}, timeout=600
+            )
+            results[prov] = res
+            for name, (fn, tol) in refs.items():
+                x, y, rounds, nbytes, _ = res[name]
+                np.testing.assert_allclose(
+                    y, fn(x.astype(np.float64)), atol=tol, err_msg=prov + name
+                )
+                self.assertEqual(rounds, 3, f"{prov}:{name}:rounds")
+                self.assertEqual(nbytes, x.size * 24, f"{prov}:{name}:bytes")
+            x, y, _, _, _ = res["softmax"]
+            e = np.exp(x - x.max(-1, keepdims=True))
+            np.testing.assert_allclose(
+                y, e / e.sum(-1, keepdims=True), atol=0.03, err_msg=prov
+            )
+        # A real dealer runs the same online protocol as the simulated one.
+        for name, v in results["TFP"].items():
+            self.assertEqual(v[2:4], results["TTP"][name][2:4], name)
+        # Key accounting (TFP): 18 vector DCFs of 27 levels per GeLU element.
+        from prix.fss import spline
+
+        bits = spline.spline_key_bits(256, 18, 3, 27)
+        self.assertGreaterEqual(results["TFP"]["gelu"][4], bits)
 
     def test_prng_cpu_gpu_stream_sync_and_siphash(self):
         from prix.random import PRNGGenerator

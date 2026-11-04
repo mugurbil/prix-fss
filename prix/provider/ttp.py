@@ -610,6 +610,55 @@ class TrustedThirdParty(TupleProvider):
                 bvr_sh,
             )
 
+    def generate_spline_key(self, size, *spec, device=None):
+        """Generate a FuseFSS spline-gate key (`prix.fss.spline`) via the TTP.
+
+        The dealer derives the input mask and both parties' root seeds from
+        the generators it shares with each party; party 0 receives its share
+        of the wrap payload, and both parties receive the correction words.
+        """
+        from prix.fss import spline as fss_spline
+
+        if device is None:
+            device = self.device
+        generator = TTPClient.get().get_generator(device=device)
+        starts, _, coeffs, _, _ = fss_spline.spec_from_args(*spec)
+        shape = tuple(size)
+        n = int(np.prod(shape)) if len(shape) > 0 else 1
+        m, p = int(starts.shape[0]), int(coeffs.shape[1])
+
+        r_sh = generate_random_ring_element(
+            (n,), generator=generator, device=device
+        )
+        s_raw = generate_random_ring_element(
+            _seed_shape(m * n), generator=generator, device=device
+        )
+        s_init = _seed(s_raw)
+        if comm.get().get_rank() == 0:
+            client = TTPClient.get()
+            cw_i64 = client.ttp_request("spline_cw", device, shape, *spec)
+            v_cw = client.ttp_request("spline_v", device)
+            g_cw = client.ttp_request("spline_g", device)
+            c_sh = client.ttp_request("spline_c", device)
+        else:
+            ttp_rank = comm.get().get_ttp_rank()
+            old_v = comm.get().is_verbose()
+            comm.get().set_verbosity(False)
+            try:
+                cw_i64 = comm.get().recv(src=ttp_rank)
+                v_np = comm.get().recv(src=ttp_rank)
+                g_np = comm.get().recv(src=ttp_rank)
+            finally:
+                comm.get().set_verbosity(old_v)
+            cw_i64 = to_jax(cw_i64, device=device, dtype=DATATYPE)
+            v_cw = to_jax(v_np, device=device, dtype=DATATYPE)
+            g_cw = to_jax(g_np, device=device, dtype=DATATYPE)
+            c_sh = generate_random_ring_element(
+                (n, p), generator=generator, device=device
+            )
+        cw_all = jax.lax.bitcast_convert_type(cw_i64, jnp.uint64)
+        return r_sh.reshape(shape), c_sh, s_init, cw_all, v_cw, g_cw
+
     def generate_sigma_tr_key(self, size, j_depth, device=None, with_msb=False):
         """Generate SIGMA faithful Truncate-Reduce key via the TTP."""
         if device is None:
@@ -791,6 +840,10 @@ class TTPServer:
             "wave_dcf_v",
             "wave_dcf_g",
             "wave_bvr",
+            "spline_cw",
+            "spline_v",
+            "spline_g",
+            "spline_c",
             "sigma_tr_cw",
             "sigma_tr_dcf_v",
             "sigma_tr_dcf_g",
@@ -1215,6 +1268,55 @@ class TTPServer:
                 (8, n), remove_rank=True
             )
         return cw_dpf_i64
+
+    def spline_cw(self, shape, *spec):
+        """Generate FuseFSS spline-gate keys; party 1 gets its CWs directly."""
+        from prix.fss import spline as fss_spline
+
+        starts, offsets, coeffs, nbits, _ = fss_spline.spec_from_args(*spec)
+        shape = tuple(shape)
+        n = int(np.prod(shape)) if len(shape) > 0 else 1
+        m, p = int(starts.shape[0]), int(coeffs.shape[1])
+        r_in = self._get_additive_prss((n,))
+        s0_raw = generate_random_ring_element(
+            _seed_shape(m * n), generator=self.generators[0]
+        )
+        s1_raw = generate_random_ring_element(
+            _seed_shape(m * n), generator=self.generators[1]
+        )
+        c, cw_all, v_cw, g_cw = fss_spline.spline_gen_jit(
+            r_in,
+            _seed(s0_raw),
+            _seed(s1_raw),
+            jnp.asarray(starts),
+            jnp.asarray(offsets),
+            jnp.asarray(coeffs),
+            nbits,
+        )
+        cw_i64 = jax.lax.bitcast_convert_type(cw_all, DATATYPE)
+        comm.get().send(cw_i64, 1)
+        comm.get().send(v_cw, 1)
+        comm.get().send(g_cw, 1)
+        self._pending_spline = (
+            v_cw,
+            g_cw,
+            c - self._get_additive_prss((n, p), remove_rank=True),
+        )
+        return cw_i64
+
+    def spline_v(self):
+        """Return party 0's pending spline value CWs."""
+        return self._pending_spline[0]
+
+    def spline_g(self):
+        """Return party 0's pending spline final CWs."""
+        return self._pending_spline[1]
+
+    def spline_c(self):
+        """Return and clear party 0's pending wrap-payload share."""
+        res = self._pending_spline[2]
+        self._pending_spline = None
+        return res
 
     def sigma_tr_cw(self, shape, j_depth, with_msb=False):
         """Generate SIGMA Truncate-Reduce DCF keys on the dealer side."""

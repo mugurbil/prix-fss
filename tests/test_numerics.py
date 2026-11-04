@@ -68,10 +68,18 @@ _RANGE_EXT = (
     "bior_size_bits",
     "lut_max_bits",
 )
+_SPLINE = (
+    "spline_degree",
+    "spline_intervals",
+    "spline_bound",
+    "spline_input_bits",
+    "spline_coeff_bits",
+)
 _METHOD_KEYS = {
     "max": {"tree": (), "log_reduction": ()},
     "exp": {
         "split": ("all_neg", "neg_lut_size"),
+        "fusefss": ("all_neg",) + _SPLINE,
         "bior": ("all_neg",) + _BIOR,
         "poly": ("all_neg",),
         "limit": ("iterations",),
@@ -131,6 +139,7 @@ _METHOD_KEYS = {
         "haar": _HAAR,
         "bior": _BIOR,
         "bior-lut-only": _BIOR,
+        "fusefss": _SPLINE,
         "poly": (),
         "erf": (),
         "fourier": _FS,
@@ -141,6 +150,7 @@ _METHOD_KEYS = {
         "haar": _HAAR,
         "bior": _BIOR,
         "bior-lut-only": _BIOR,
+        "fusefss": _SPLINE,
         "poly": (),
         "sigmoid": (),
         "fourier": _FS,

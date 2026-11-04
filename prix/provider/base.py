@@ -347,6 +347,7 @@ RANDOMNESS_METHODS = (
             "generate_dcf_key",
             "generate_sigma_tr_key",
             "generate_wave_key",
+            "generate_spline_key",
         ]
     )
     | FUSED_RANDOMNESS_METHODS
@@ -560,6 +561,7 @@ class TupleProvider:
         "generate_linear_triple",
         "generate_dcf_key",
         "generate_wave_key",
+        "generate_spline_key",
         "square",
         "generate_binary_triple",
         "wrap_rng",

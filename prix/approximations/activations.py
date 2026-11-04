@@ -409,6 +409,13 @@ def gelu(self):
     """Approximates the GELU function of the input tensor."""
     method = cfg.functions.gelu.method
 
+    if method == "fusefss":
+        from prix.fss import spline
+
+        fcfg = cfg.functions.gelu
+        w = float(2 ** int(fcfg.spline_input_bits))
+        ringprobe.record_range("gelu.fusefss", self, -w, w)
+        return spline.spline_gate(self, "gelu", spline.params_from_cfg(fcfg))
     if method in ("haar", "bior"):
         luts = LookupTables(self.device)
         ltz, check, neg_part = _ltz_and_abs_lt(
@@ -498,6 +505,13 @@ def silu(self):
     """Approximates the SiLU (Swish) function of the input tensor."""
     method = cfg.functions.silu.method
 
+    if method == "fusefss":
+        from prix.fss import spline
+
+        fcfg = cfg.functions.silu
+        w = float(2 ** int(fcfg.spline_input_bits))
+        ringprobe.record_range("silu.fusefss", self, -w, w)
+        return spline.spline_gate(self, "silu", spline.params_from_cfg(fcfg))
     if method in ("haar", "bior"):
         luts = LookupTables(self.device)
         ltz, check, neg_part = _ltz_and_abs_lt(

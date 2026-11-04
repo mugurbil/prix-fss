@@ -242,6 +242,7 @@ class PrixConfig:
         "wave": "wave.yaml",  # Wave + PriX range-extended LayerNorm
         "wave_paper": "wave_paper.yaml",  # Wave's published settings
         "sigma": "sigma.yaml",  # f=16, 64-bit comparisons
+        "fusefss": "fusefss.yaml",  # FuseFSS fused spline gates on sigma
         # SIGMA's published settings (f=12, 50-bit comparisons)
         "sigma_paper": "sigma_paper.yaml",
         "poly": "poly.yaml",

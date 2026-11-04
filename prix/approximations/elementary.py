@@ -121,6 +121,18 @@ def exp(self):
     """Approximates the exponential function."""
     method = cfg.functions.exp.method
 
+    if method == "fusefss":
+        from prix.fss import spline
+
+        fcfg = cfg.functions.exp
+        if not fcfg.all_neg:
+            raise ValueError(
+                "functions.exp.method 'fusefss' evaluates exp on x <= 0 "
+                "(softmax inputs); set functions.exp.all_neg: True"
+            )
+        w = float(2 ** int(fcfg.spline_input_bits))
+        ringprobe.record_range("exp.fusefss", self, -w, 0.0)
+        return spline.spline_gate(self, "exp", spline.params_from_cfg(fcfg))
     if method in ("split", "haar", "bior"):
         if cfg.functions.exp.all_neg:
             return _nexp_lut(-self, method)
