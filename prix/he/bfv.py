@@ -1274,19 +1274,31 @@ def _matmul_fallback(x, weight, bias):
 def _lift_plain_bits_limit():
     """Returns the largest plaintext width `_lift_mod_t` lifts exactly.
 
-    The lift compares values in [-t, t) with the active comparison, so
-    t = 2^plain_bits must fit its exact range: FSS is exact for
-    |x| < 2^(fss_bits - 2), one-hot for |x| < 2^(cmp_bits - 1), and GMW on the
-    whole ring. Returns (limit, config key that sets it).
+    The lift takes the sign of D in [-t, t), so t = 2^plain_bits must fit the
+    comparison's exact range. FSS is exact for |x| < 2^(fss_bits - 2). The
+    one-hot comparison is sized per call to plain_bits + 2 bits and GMW covers
+    the whole ring, so neither limits t below the ring. Returns (limit, config
+    key that sets it).
     """
     from prix.config import cfg
 
     mpc = cfg.mpc
     if str(mpc.get("protocol", "beaver")) == "fss":
         return int(mpc.get("fss_bits", 64)) - 3, "mpc.fss_bits"
-    if str(mpc.get("cmp", "onehot")).strip().lower() == "onehot":
-        return int(mpc.get("cmp_bits", 48)) - 2, "mpc.cmp_bits"
     return 62, "the ring width"
+
+
+def _lift_ltz(D, plain_bits):
+    """Returns shares of [D < 0] for D in [-2^plain_bits, 2^plain_bits)."""
+    import prix.communicator as comm
+    from prix.config import cfg
+    from prix.protocols import _cmp_method
+    from prix.protocols import _onehot_cmp
+
+    fss = comm.fss_active(str(cfg.mpc.get("protocol", "beaver")) == "fss")
+    if not fss and _cmp_method() == "onehot":
+        return _onehot_cmp(D, "ltz", nbits=plain_bits + 2, widen=True)
+    return D._ltz()
 
 
 def _lift_mod_t(share_mod_t: np.ndarray, rank: int, plain_bits: int, like):
@@ -1307,7 +1319,7 @@ def _lift_mod_t(share_mod_t: np.ndarray, rank: int, plain_bits: int, like):
     D = Array.from_shares(
         jnp.asarray(s), precision=0, device=getattr(like, "device", None)
     )
-    w = D._ltz()  # [D < 0]  <=>  no wrap
+    w = _lift_ltz(D, plain_bits)  # [D < 0]  <=>  no wrap
     w_sh = np.asarray(w.share, dtype=np.int64)
     y = s + t * w_sh
     if rank == 0:

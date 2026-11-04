@@ -238,15 +238,16 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
         self.assertEqual(tuple(prix.run(_worker, world_size=1)), (2, 8))
 
     def test_plain_bits_fit_the_share_lift_comparison(self):
-        # `_lift_mod_t` compares values in [-t, t): t must fit the active
-        # comparison's exact range (one-hot at 48 bits broke the 52-bit
-        # default once `default` moved from FSS to one-hot comparisons).
+        # `_lift_mod_t` compares values in [-t, t): t must fit the
+        # comparison's exact range. FSS caps it; the lift sizes its one-hot
+        # comparison to plain_bits + 2, independent of mpc.cmp_bits (the
+        # 48-bit default once broke the 52-bit plaintext).
         from prix.config import cfg
 
         for mode, overrides, limit in (
-            ("default", {}, 46),  # onehot, cmp_bits 48
+            ("default", {}, 62),  # onehot, sized by the lift
             ("default", {"mpc.cmp": "gmw"}, 62),
-            ("default", {"mpc.cmp_bits": 64}, 62),
+            ("default", {"mpc.cmp_bits": 32}, 62),
             ("hybrid_he", {}, 45),  # fss, fss_bits 48
         ):
             with cfg.temp_override({}):
@@ -289,6 +290,44 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
 
         res = prix.run(_worker, world_size=2)
         np.testing.assert_allclose(res, x_plain @ W.T, atol=1e-3)
+
+    def test_he_linear_default_mode_large_outputs(self):
+        # |y| ~ 2^16.6, above the 2^13 a 46-bit plaintext (capped at
+        # cmp_bits - 2 under one-hot comparisons) allowed at f = 16. Needs the
+        # 52-bit plaintext and the lift's widened one-hot comparison.
+        import jax.numpy as jnp
+
+        import prix
+        from prix.config import cfg
+        import prix.nn as nn
+
+        rng = np.random.default_rng(3)
+        W = rng.choice([-63.0, -40.0, 50.0, 63.0], size=(3, 16))
+        W[0] = 63.0
+        x_plain = np.full((2, 16), 100.0, dtype=np.float32)
+        x_plain[1] = -100.0
+        expected = x_plain @ W.T
+        self.assertGreater(np.abs(expected).max(), 2**16)
+
+        def _worker():
+            from prix.he import bfv as _bfv
+
+            cfg.mpc.he_linear = True
+            cfg.mpc.he_backend = "bfv"
+            try:
+                bits = _bfv.resolve_params().plain_bits
+                linear = nn.Linear(16, 3, bias=False)
+                linear.weight = jnp.asarray(W.astype(np.float32))
+                linear.encrypt(src=1)
+                y = linear(prix.array(x_plain, src=0))
+                return bits, np.asarray(y.get_plain_text())
+            finally:
+                cfg.mpc.he_linear = False
+                cfg.mpc.he_backend = "auto"
+
+        bits, res = prix.run(_worker, world_size=2, mode="default")
+        self.assertEqual(bits, 52)
+        np.testing.assert_allclose(res, expected, rtol=0, atol=0.05)
 
     def test_he_linear_seal_backend_rejected(self):
         import prix

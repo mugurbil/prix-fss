@@ -537,10 +537,13 @@ def _cmp_method():
     return m
 
 
-def _onehot_cmp(x, kind, nbits=None):
+def _onehot_cmp(x, kind, nbits=None, widen=False):
     """Computes [x < 0] ("ltz") or [x == 0] ("eqz") with `prix.onehot_cmp`.
 
-    Two rounds; exact for |x| < 2^(mpc.cmp_bits - 1).
+    Two rounds; exact for |x| < 2^(n - 1), n = `mpc.cmp_bits`. A smaller
+    `nbits` narrows n for inputs known to be small. With `widen=True`, n is
+    `nbits` even above `mpc.cmp_bits`, for a caller whose input range is
+    fixed by the protocol rather than by the data.
     """
     from prix import fss
     from prix import onehot_cmp
@@ -550,7 +553,12 @@ def _onehot_cmp(x, kind, nbits=None):
     if comm.get().get_world_size() < 2:
         raise ValueError("mpc.cmp: onehot needs at least 2 computing parties")
     cfg_bits = int(getattr(cfg.mpc, "cmp_bits", 48))
-    nbits = cfg_bits if nbits is None else max(2, min(int(nbits), cfg_bits))
+    if nbits is None:
+        nbits = cfg_bits
+    elif widen:
+        nbits = int(nbits)
+    else:
+        nbits = max(2, min(int(nbits), cfg_bits))
     chunk_bits = int(getattr(cfg.mpc, "cmp_chunk_bits", 8))
     lay = onehot_cmp.layout(kind, nbits, chunk_bits)
     shape = tuple(x.size())
