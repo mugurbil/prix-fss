@@ -17,6 +17,20 @@ from prix.encoder import encode
 from prix.protocols import _prov_mod
 
 
+def _common_precision(tensors):
+    """Returns `tensors` rescaled to their largest precision.
+
+    Upscaling a share by a public 2^k is local and exact, as in `add`; an
+    operand above base precision (e.g. a deferred-shift LUT output) would
+    otherwise be relabelled with the first tensor's precision.
+    """
+    precs = {t.precision for t in tensors}
+    if len(precs) <= 1:
+        return list(tensors)
+    p = max(precs)
+    return [t if t.precision == p else t.clone().encode_(p) for t in tensors]
+
+
 class TensorOpsMixin:
     """Mixin providing tensor shape, indexing, and reduction ops on Array."""
 
@@ -317,6 +331,7 @@ class TensorOpsMixin:
         non_empty = [t for t in tensors if t.nelement() > 0]
         if not non_empty:
             return tensors[0].clone()
+        non_empty = _common_precision(non_empty)
         result = non_empty[0].clone()
         result.share = jnp.concatenate([t.share for t in non_empty], axis=dim)
         srcs = {getattr(t, "_w_src", 0) for t in non_empty}
@@ -344,6 +359,7 @@ class TensorOpsMixin:
         if axis is not None:
             dim = axis
         assert isinstance(tensors, (list, tuple)) and len(tensors) > 0
+        tensors = _common_precision(tensors)
         result = tensors[0].clone()
         result.share = jnp.stack([t.share for t in tensors], axis=dim)
         return result

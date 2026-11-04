@@ -8,6 +8,7 @@
 """Secret-shared tensor types and MPC protocol dispatch for PriX."""
 
 from enum import Enum
+import functools
 import math
 
 import jax
@@ -654,7 +655,17 @@ class Array(TensorOpsMixin):
                 )
                 result.precision = cfg.encoder.precision_bits
 
-            y_enc = encode(y, precision=result.precision, device=self.device)
+            # A deferred-shift operand (precision f + s, e.g. a bior LUT with
+            # `encoder.bior_defer_shift`) multiplies a public value encoded at
+            # f, and the truncation below removes f + s bits.
+            enc_prec = result.precision
+            if (
+                not additive_func
+                and cfg.encoder.truncation == "egk"
+                and result.precision > cfg.encoder.precision_bits
+            ):
+                enc_prec = cfg.encoder.precision_bits
+            y_enc = encode(y, precision=enc_prec, device=self.device)
 
             if additive_func:
                 if result.rank == 0:
@@ -709,7 +720,11 @@ class Array(TensorOpsMixin):
                 if self.precision > 0:
                     method = cfg.encoder.truncation
                     if method == "egk":
-                        return result.egk_trunc_pr(62, result.precision)
+                        out = result.egk_trunc_pr(62, result.precision)
+                        out.precision = min(
+                            result.precision, cfg.encoder.precision_bits
+                        )
+                        return out
                     elif method == "fission":
                         result.precision = 2 * result.precision
                         return result
@@ -722,6 +737,18 @@ class Array(TensorOpsMixin):
             else:
                 if result.precision > 0 and y.precision > 0:
                     method = cfg.encoder.truncation
+                    f = int(cfg.encoder.precision_bits)
+                    if (
+                        method == "egk"
+                        and max(result.precision, y.precision) > f
+                    ):
+                        # Deferred-shift operand: product at p_x + p_y, one
+                        # truncation back to f.
+                        out = result.egk_trunc_pr(
+                            62, result.precision + y.precision - f
+                        )
+                        out.precision = f
+                        return out
                     if method == "egk":
                         return result.egk_trunc_pr(62, result.precision)
                     elif method == "fission":
@@ -822,14 +849,21 @@ class Array(TensorOpsMixin):
             result.share = jnp.matmul(other_enc, result.share)
             result.precision = f
             return result
+        f = int(cfg.encoder.precision_bits)
+        deferred = cfg.encoder.truncation == "egk" and result.precision > f
         other_enc = encode(
-            other, precision=result.precision, device=self.device
+            other,
+            precision=f if deferred else result.precision,
+            device=self.device,
         )
         result.share = jnp.matmul(other_enc, result.share)
         if self.precision > 0:
             method = cfg.encoder.truncation
             if method == "egk":
-                return result.egk_trunc_pr(62, result.precision)
+                out = result.egk_trunc_pr(62, result.precision)
+                if deferred:
+                    out.precision = f
+                return out
             elif method == "fission":
                 result.precision = 2 * result.precision
                 return result
@@ -1094,6 +1128,41 @@ class Array(TensorOpsMixin):
     __mod__ = mod
 
 
+def _to_base_precision(x):
+    """Returns `x` truncated to precision f if it is an `egk` operand above f.
+
+    A deferred-shift output (e.g. a Wave bior LUT with
+    `encoder.bior_defer_shift`) carries precision f + s. Products absorb the
+    extra s bits in their own truncation; every other consumer (nonlinearities,
+    comparisons) expects f, so it pays the `>> s` here. Fission defers
+    truncation on purpose and handles its own operands.
+    """
+    if (
+        isinstance(x, Array)
+        and x.ptype == Ptype.arithmetic
+        and cfg.encoder.truncation == "egk"
+        and x.precision > int(cfg.encoder.precision_bits)
+    ):
+        f = int(cfg.encoder.precision_bits)
+        y = x.egk_trunc_pr(62, x.precision - f)
+        y.precision = f
+        return y
+    return x
+
+
+def _base_precision_inputs(fn):
+    """Wraps `fn` so its `Array` arguments enter at precision <= f."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        args = tuple(_to_base_precision(a) for a in args)
+        kwargs = {k: _to_base_precision(v) for k, v in kwargs.items()}
+        return fn(*args, **kwargs)
+
+    wrapper._base_precision_wrapped = True
+    return wrapper
+
+
 def _register_approximations():
     from prix import approximations
 
@@ -1110,7 +1179,11 @@ def _register_approximations():
     for func_name in approximations.__all__:
         if func_name in ("LookupTables", "randn"):
             continue
-        setattr(Array, func_name, getattr(approximations, func_name))
+        fn = getattr(approximations, func_name)
+        if not getattr(fn, "_base_precision_wrapped", False):
+            fn = _base_precision_inputs(fn)
+            setattr(approximations, func_name, fn)
+        setattr(Array, func_name, fn)
 
     def _op_eq(self, y):
         if self.ptype == Ptype.binary:

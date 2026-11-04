@@ -176,6 +176,57 @@ def _wave_fss_lut_checks():
     }
 
 
+def _wave_defer_checks():
+    """Deferred bior shift: 2-round LUT, then every kind of consumer."""
+    import jax
+
+    c = prix.comm.get()
+    c.set_verbosity(True)
+    f = int(prix.cfg.encoder.precision_bits)
+    rng = np.random.default_rng(3)
+    x_np = np.linspace(-3.5, 3.5, 128, dtype=np.float32)
+    z_np = rng.uniform(-2, 2, 128).astype(np.float32)
+    w_np = rng.uniform(-0.5, 0.5, (128, 8)).astype(np.float32)
+    x = prix.array(x_np, src=0)
+    z = prix.array(z_np, src=0)
+    lin = nn.Linear(128, 8)
+    lin_w = np.asarray(jax.device_get(lin.weight))
+    lin_b = np.asarray(jax.device_get(lin.bias))
+    lin.encrypt(src=1)
+    lin(x.reshape(1, 128))  # TTP opens the masked weights once, at first use
+
+    def cost(fn):
+        c.reset_communication_stats()
+        out = fn()
+        return c.comm_rounds, c.comm_bytes, out
+
+    r, b, y = cost(x.gelu)
+    out = {"x": x_np, "z": z_np, "w": w_np, "lin_w": lin_w, "lin_b": lin_b}
+    out["lut"] = (r, b, y.precision - f, np.asarray(y.reconstruct()))
+    with prix.cfg.temp_override({"encoder.lut_indexing": "wave_prob"}):
+        r, b, yp = cost(x.gelu)
+    out["lut_prob"] = (r, b, yp.precision - f, np.asarray(yp.reconstruct()))
+    ref_mul = cost(lambda: z * z)[0]  # rounds of a product at precision f
+    for name, fn in (
+        ("mul_priv", lambda: y * z),
+        ("rmul_priv", lambda: z * y),
+        ("mul_pub", lambda: y * 0.5),
+        ("matmul_pub", lambda: y.reshape(1, 128) @ w_np),
+        ("rmatmul_pub", lambda: w_np.T @ y.reshape(128, 1)),
+        ("linear", lambda: lin(y.reshape(1, 128))),
+        ("square", lambda: y.square()),
+        ("add", lambda: y + z),
+        ("cat", lambda: prix.cat([z, y])),
+        ("gelu", lambda: y.gelu()),
+        ("relu", lambda: y.relu()),
+        ("ltz", lambda: y < 0),
+    ):
+        r, b, v = cost(fn)
+        out[name] = (r, b, v.precision, np.asarray(v.reconstruct()))
+    out["ref_mul"] = ref_mul
+    return out
+
+
 def _split_nexp_and_dynamic_lut():
     x_np = np.linspace(-6.0, 0.0, 65, dtype=np.float32)
     x = prix.array(x_np, src=0)
@@ -566,10 +617,10 @@ class TestRegressions(unittest.TestCase):
             gelu_ref = 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0)))
 
             bior_rounds, bior_bytes, bior_out = res["bior"]
-            # Wave's 2 rounds (8B R1 + 32B R2) plus the secure final shift
-            # (EGK TruncPr, 1 round, 8B), which replaced Wave's local shift.
-            self.assertEqual(bior_rounds, 3, f"{prov}:bior_rounds")
-            self.assertEqual(bior_bytes, 128 * 48, f"{prov}:bior_bytes")
+            # Wave's 2 rounds (8B R1 + 32B R2): the preset defers the final
+            # >> s into the next product's secure truncation.
+            self.assertEqual(bior_rounds, 2, f"{prov}:bior_rounds")
+            self.assertEqual(bior_bytes, 128 * 40, f"{prov}:bior_bytes")
             np.testing.assert_allclose(
                 bior_out, gelu_ref, atol=0.015, err_msg=f"{prov}:bior_acc"
             )
@@ -584,11 +635,84 @@ class TestRegressions(unittest.TestCase):
             )
 
             bp_rounds, bp_bytes, bp_out = res["bior_prob"]
-            self.assertEqual(bp_rounds, 3, f"{prov}:bior_prob_rounds")
-            self.assertEqual(bp_bytes, 128 * 48, f"{prov}:bior_prob_bytes")
+            self.assertEqual(bp_rounds, 2, f"{prov}:bior_prob_rounds")
+            self.assertEqual(bp_bytes, 128 * 40, f"{prov}:bior_prob_bytes")
             np.testing.assert_allclose(
                 bp_out, gelu_ref, atol=0.25, err_msg=f"{prov}:bior_prob_acc"
             )
+
+    def test_wave_bior_deferred_shift(self):
+        # encoder.bior_defer_shift: Wave's 2 rounds / 40 B per element; the
+        # >> s rides on the next product's truncation, and any other consumer
+        # pays it first, so every result is at the right scale.
+        from scipy.special import erf
+
+        def gelu(v):
+            v = v.astype(np.float64)
+            return 0.5 * v * (1.0 + erf(v / np.sqrt(2.0)))
+
+        f = int(prix.cfg.encoder.precision_bits)
+        results = {}
+        for prov in ("TFP", "TTP"):
+            res = _run_preset(
+                _wave_defer_checks,
+                "wave",
+                {
+                    "mpc.provider": prov,
+                    "encoder.bior_defer_shift": True,
+                    "encoder.bior_scale_bits": 8,
+                },
+                timeout=300,
+            )
+            results[prov] = res
+            x, z, w = res["x"], res["z"], res["w"].astype(np.float64)
+            g = gelu(x)
+            rounds, nbytes, extra, y = res["lut"]
+            self.assertEqual((rounds, nbytes, extra), (2, 128 * 40, 8), prov)
+            np.testing.assert_allclose(y, g, atol=0.015, err_msg=prov)
+            rounds, nbytes, extra, yp = res["lut_prob"]
+            self.assertEqual((rounds, nbytes, extra), (2, 128 * 40, 8), prov)
+            np.testing.assert_allclose(yp, g, atol=0.25, err_msg=prov)
+            lin = res["lin_w"].astype(np.float64) @ g + res["lin_b"]
+            refs = {
+                "mul_priv": (g * z, 0.05),
+                "rmul_priv": (g * z, 0.05),
+                "mul_pub": (0.5 * g, 0.01),
+                "matmul_pub": (g @ w, 0.2),
+                "rmatmul_pub": ((w.T @ g)[:, None], 0.2),
+                "linear": (lin[None, :], 0.2),
+                "square": (g * g, 0.1),
+                "add": (g + z, 0.015),
+                "cat": (np.concatenate([z, g]), 0.015),
+                "gelu": (gelu(g), 0.03),
+                "relu": (np.maximum(g, 0), 0.015),
+                "ltz": ((g < -0.015).astype(np.float64), None),
+            }
+            mul_rounds = res["ref_mul"]
+            for name, (ref, tol) in refs.items():
+                r, _, prec, got = res[name]
+                msg = f"{prov}:{name}"
+                if name == "ltz":
+                    # |gelu| < tol near its minimum and zero: sign is fuzzy.
+                    sure = np.abs(g) > 0.015
+                    np.testing.assert_array_equal(
+                        got[sure], (g < 0)[sure].astype(np.float64), msg
+                    )
+                    continue
+                np.testing.assert_allclose(
+                    got.reshape(ref.shape), ref, atol=tol, err_msg=msg
+                )
+                if name in ("mul_priv", "rmul_priv", "linear", "matmul_pub"):
+                    # The deferred >> s folds into the product's truncation.
+                    self.assertEqual(prec, f, msg)
+                if name in ("mul_priv", "rmul_priv"):
+                    self.assertEqual(r, mul_rounds, msg)
+                if name in ("add", "cat", "square"):
+                    self.assertEqual(prec, f + 8, msg)  # still deferred
+        # A real dealer runs the same online protocol as the simulated one.
+        for name, v in results["TFP"].items():
+            if isinstance(v, tuple):
+                self.assertEqual(v[:3], results["TTP"][name][:3], name)
 
     def test_prng_cpu_gpu_stream_sync_and_siphash(self):
         from prix.random import PRNGGenerator

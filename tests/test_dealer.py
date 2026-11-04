@@ -351,7 +351,7 @@ class TestOfflineDealer(unittest.TestCase):
         return r
 
     def test_network_modes(self):
-        for mode in ("default", "sigma", "crypten", "curl", "shaft"):
+        for mode in ("default", "sigma", "crypten", "curl", "shaft", "wave"):
             self._network(mode)
 
     def test_fission(self):

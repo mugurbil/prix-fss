@@ -37,6 +37,8 @@ ENCODER_KEYS = {
     "haar_sampling",
     "lut_shift",
 }
+# Read only by Wave bior LUTs (lut_indexing wave / wave_prob).
+WAVE_ENCODER_KEYS = {"bior_scale_bits", "bior_defer_shift"}
 HE_KEYS = {
     "he_linear",
     "he_backend",
@@ -227,7 +229,15 @@ class TestPresetConfigs(unittest.TestCase):
                 preset = yaml.safe_load(fh)
             extra_sections = set(preset) - {"encoder", "functions", "mpc", "nn"}
             self.assertFalse(extra_sections, f"{f}: {sorted(extra_sections)}")
-            self.assertEqual(set(preset["encoder"]), ENCODER_KEYS, f)
+            wave = preset["encoder"].get("lut_indexing") in (
+                "wave",
+                "wave_prob",
+            )
+            self.assertEqual(
+                set(preset["encoder"]),
+                ENCODER_KEYS | (WAVE_ENCODER_KEYS if wave else set()),
+                f,
+            )
             cmp_keys = {"cmp", "cmp_bits", "cmp_chunk_bits", "masked_weights"}
             self.assertLessEqual(
                 set(preset["mpc"]) - HE_KEYS,
@@ -302,6 +312,10 @@ class TestPresetConfigs(unittest.TestCase):
         _, cfg = _load("wave")
         self.assertEqual(cfg.encoder.lut_shift, "exact")
         self.assertEqual(
+            (cfg.encoder.bior_scale_bits, cfg.encoder.bior_defer_shift),
+            (8, True),
+        )
+        self.assertEqual(
             list(cfg.functions.inv_sqrt.range_scales), [20, 12, 6, 0]
         )
         _, cfg = _load("wave_paper")
@@ -309,6 +323,7 @@ class TestPresetConfigs(unittest.TestCase):
             cfg.functions.inv_sqrt.method, ("bior_scaled", "haar_scaled")
         )  # #13
         self.assertEqual(cfg.encoder.lut_shift, "exact")
+        self.assertIsNone(cfg.encoder.bior_scale_bits)
         _, cfg = _load("poly")
         self.assertEqual(cfg.encoder.truncation, "egk")  # #7
         self.assertEqual(cfg.encoder.lut_indexing, "egk")
@@ -518,8 +533,8 @@ def _party_default():
     )
     shifted = {}
     with cfg.temp_override({"encoder.lut_shift": "exact"}):
-        y_sh = fss._bior_final_shift(hat, bvr, j, rank == 0, (1,), None)
-    y = Array.from_shares(y_sh.reshape(1), precision=0)
+        y = fss._bior_final_shift(hat, bvr, j, rank == 0, (1,), None)
+    y = Array.from_shares(y.share.reshape(1), precision=0)
     shifted["exact"] = int(np.asarray(y.reconstruct())[0])
     try:
         with cfg.temp_override({"encoder.lut_shift": "local"}):

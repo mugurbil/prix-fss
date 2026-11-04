@@ -363,14 +363,30 @@ def _map_chunks(fn, n, chunk, per_elem, **static):
     return jnp.concatenate(outs, axis=-1)
 
 
-def _bior_inner_products(p, table, party_id: int, J: int, j_depth: int):
+def _bior_coeffs(t0, t1, j_depth: int, s: int):
+    """Returns `(c0, c1)` at output scale 2^(f + s) from a 2^(f + j) table.
+
+    `c0 = t0 / 2^(j - s)` and `c1 = (t1 - t0) / 2^(2j - s)`, so that
+    `c1 * x_lsb + c0` (with `x_lsb` in [0, 2^j)) is at scale 2^(f + s).
+    `s = j` is exact for c0 (PriX's default); `s = 0` is Wave's Figure 6
+    scaling `A_c0 = 2^(f - j/2) a_J`, `A_c1 = 2^(f - 3j/2) (a_J << 1 - a_J)`.
+    """
+    if s == j_depth:
+        c0 = t0
+    else:
+        c0 = jnp.round(t0.astype(jnp.float64) / float(1 << (j_depth - s)))
+        c0 = c0.astype(DATATYPE)
+    c1 = jnp.round(
+        (t1 - t0).astype(jnp.float64) / float(1 << (2 * j_depth - s))
+    ).astype(DATATYPE)
+    return c0, c1
+
+
+def _bior_inner_products(p, table, party_id: int, J: int, j_depth: int, s: int):
     """Computes `([u], [a_ip], [b_ip])` from segment parities and `table`."""
     if table.ndim == 3:
         K = int(table.shape[0])
-        c0 = table[:, 0, :]
-        c1 = jnp.round(
-            (table[:, 1, :] - table[:, 0, :]) / float(1 << j_depth)
-        ).astype(DATATYPE)
+        c0, c1 = _bior_coeffs(table[:, 0, :], table[:, 1, :], j_depth, s)
         W_f64 = jnp.stack([jnp.ones_like(c1), c1, c0], axis=1).astype(
             jnp.float64
         )
@@ -384,8 +400,7 @@ def _bior_inner_products(p, table, party_id: int, J: int, j_depth: int):
             .reshape(3, -1)
         )
         return u_a_b[0], u_a_b[1], u_a_b[2]
-    c0 = table[0]
-    c1 = jnp.round((table[1] - table[0]) / float(1 << j_depth)).astype(DATATYPE)
+    c0, c1 = _bior_coeffs(table[0], table[1], j_depth, s)
     if J <= 5:
         v = p.astype(DATATYPE) if party_id == 0 else -p.astype(DATATYPE)
         u_sh = jnp.sum(v, axis=0)
@@ -399,7 +414,7 @@ def _bior_inner_products(p, table, party_id: int, J: int, j_depth: int):
     return u_a_b[0], u_a_b[1], u_a_b[2]
 
 
-@_fss_jit(static_argnames=("party_id", "J", "j_depth"))
+@_fss_jit(static_argnames=("party_id", "J", "j_depth", "s"))
 def _wave_bior_r1_jit(
     x_open: jnp.ndarray,
     r_lo_sh: jnp.ndarray,
@@ -414,6 +429,7 @@ def _wave_bior_r1_jit(
     party_id: int,
     J: int,
     j_depth: int,
+    s: int,
 ):
     x_u = jax.lax.bitcast_convert_type(x_open, jnp.uint64)
     two_J_mask = jnp.uint64((1 << J) - 1)
@@ -426,7 +442,7 @@ def _wave_bior_r1_jit(
         x_J, z_lo, s_dpf, cw_dpf, party_id, J, j_depth
     )
     u_sh, a_ip_sh, b_ip_sh = _bior_inner_products(
-        p, table_2d, party_id, J, j_depth
+        p, table_2d, party_id, J, j_depth, s
     )
 
     borrow_sh = dcf_eval_arith_jit(
@@ -447,7 +463,7 @@ def _wave_bior_r1_jit(
     )
 
 
-@_fss_jit(static_argnames=("party_id", "J", "j_depth"))
+@_fss_jit(static_argnames=("party_id", "J", "j_depth", "s"))
 def _wave_bior_prob_r1_jit(
     x_open: jnp.ndarray,
     x_lsb_sh: jnp.ndarray,
@@ -458,6 +474,7 @@ def _wave_bior_prob_r1_jit(
     party_id: int,
     J: int,
     j_depth: int,
+    s: int,
 ):
     x_u = jax.lax.bitcast_convert_type(x_open, jnp.uint64)
     two_J_mask = jnp.uint64((1 << J) - 1)
@@ -466,7 +483,7 @@ def _wave_bior_prob_r1_jit(
 
     p = grotto_segment_parities_jit(x_J, z_lo, s_dpf, cw_dpf, party_id, J, 0)
     u_sh, a_ip_sh, b_ip_sh = _bior_inner_products(
-        p, table_2d, party_id, J, j_depth
+        p, table_2d, party_id, J, j_depth, s
     )
 
     return jnp.stack(
@@ -523,22 +540,43 @@ def _lut_shift_mode():
     return mode
 
 
-def _bior_final_shift(
-    hat_4, bvr_sh, j_depth: int, is_rank0: bool, shape, device
-):
-    """Performs final `>> j` of bior LUT output via secure truncation."""
+def _bior_scale_bits(j_depth: int) -> int:
+    """Returns the extra bior LUT output scale `s` (encoder.bior_scale_bits)."""
+    s = getattr(cfg.encoder, "bior_scale_bits", None)
+    s = int(j_depth) if s is None else int(s)
+    if not 0 <= s <= int(j_depth):
+        raise ValueError(
+            f"encoder.bior_scale_bits must be in [0, j={j_depth}], got {s}"
+        )
+    return s
+
+
+def _bior_final_shift(hat_4, bvr_sh, s: int, is_rank0: bool, shape, device):
+    """Returns the bior LUT output as an `Array`.
+
+    The raw output is at scale 2^(f + s). With `s == 0` it is returned as is
+    (Wave's two rounds); with `encoder.bior_defer_shift` it is returned at
+    precision f + s so that the next product's truncation removes the extra
+    s bits; otherwise `>> s` runs via secure truncation (+1 round).
+    """
     from prix.array import Array
     from prix.array import Ptype
 
     _lut_shift_mode()
-    y_raw = _wave_bior_r2_jit(hat_4, bvr_sh, j_depth, is_rank0, shift=False)
+    f = int(cfg.encoder.precision_bits)
+    y_raw = _wave_bior_r2_jit(hat_4, bvr_sh, s, is_rank0, shift=False)
+    defer = bool(getattr(cfg.encoder, "bior_defer_shift", False))
     y = Array.from_shares(
         y_raw.reshape(shape),
-        precision=cfg.encoder.precision_bits,
+        precision=f + s if defer else f,
         device=device,
         ptype=Ptype.arithmetic,
     )
-    return y.egk_trunc_pr(62, int(j_depth)).share.reshape(-1)
+    if s == 0 or defer:
+        return y
+    y = y.egk_trunc_pr(62, int(s))
+    y.precision = f
+    return y
 
 
 def wave_haar_lut(x, lut, truncation=0, probabilistic=None):
@@ -706,6 +744,7 @@ def wave_bior_lut(x, luts, truncation, probabilistic=None):
     is_rank0 = party_id == 0
     chunk = _lut_chunk(size)
     n_per = int(x_flat.size) // K
+    s_out = _bior_scale_bits(j_depth)
 
     def _eval_windows(fn_r1, per_elem):
         if K == 1:
@@ -745,20 +784,14 @@ def wave_bior_lut(x, luts, truncation, probabilistic=None):
         )
         x_open = comm.get().all_reduce(r_sh - x_high_sh, op="sum")
         hat_4_sh = _eval_windows(
-            lambda xo, xl, s, cw, b, tbl: _wave_bior_prob_r1_jit(
-                xo, xl, s, cw, tbl, b, party_id, J, j_depth
+            lambda xo, xl, sd, cw, b, tbl: _wave_bior_prob_r1_jit(
+                xo, xl, sd, cw, tbl, b, party_id, J, j_depth, s_out
             ),
             [x_open, x_lsb_sh, s_dpf, cw_dpf, bvr_sh],
         )
         hat_4 = comm.get().all_reduce(hat_4_sh, op="sum")
-        y_sh = _bior_final_shift(
-            hat_4, bvr_sh, j_depth, is_rank0, shape, x.device
-        )
-        return Array.from_shares(
-            y_sh.reshape(shape),
-            precision=cfg.encoder.precision_bits,
-            device=x.device,
-            ptype=Ptype.arithmetic,
+        return _bior_final_shift(
+            hat_4, bvr_sh, s_out, is_rank0, shape, x.device
         )
 
     (
@@ -776,8 +809,8 @@ def wave_bior_lut(x, luts, truncation, probabilistic=None):
     )
     x_open = comm.get().all_reduce(r_sh - x_flat, op="sum")
     hat_4_sh = _eval_windows(
-        lambda xo, rl, s, cw, sd, cwd, vd, gd, b, tbl: _wave_bior_r1_jit(
-            xo, rl, s, cw, sd, cwd, vd, gd, tbl, b, party_id, J, j_depth
+        lambda xo, rl, sp, cw, sd, cwd, vd, gd, b, tbl: _wave_bior_r1_jit(
+            xo, rl, sp, cw, sd, cwd, vd, gd, tbl, b, party_id, J, j_depth, s_out
         ),
         [
             x_open,
@@ -792,10 +825,4 @@ def wave_bior_lut(x, luts, truncation, probabilistic=None):
         ],
     )
     hat_4 = comm.get().all_reduce(hat_4_sh, op="sum")
-    y_sh = _bior_final_shift(hat_4, bvr_sh, j_depth, is_rank0, shape, x.device)
-    return Array.from_shares(
-        y_sh.reshape(shape),
-        precision=cfg.encoder.precision_bits,
-        device=x.device,
-        ptype=Ptype.arithmetic,
-    )
+    return _bior_final_shift(hat_4, bvr_sh, s_out, is_rank0, shape, x.device)
