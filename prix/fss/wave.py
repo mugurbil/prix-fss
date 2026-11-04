@@ -548,6 +548,9 @@ def _bior_scale_bits(j_depth: int) -> int:
         raise ValueError(
             f"encoder.bior_scale_bits must be in [0, j={j_depth}], got {s}"
         )
+    f = int(cfg.encoder.precision_bits)
+    if 0 < s < int(j_depth) and int(j_depth) > f:
+        s = min(int(j_depth), s + 2 * (int(j_depth) - f))
     return s
 
 

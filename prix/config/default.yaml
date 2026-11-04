@@ -105,7 +105,7 @@ functions:
   silu:
     method: "bior"      # ReLU(x) - LUT(|x|) on |x| < 2^lut_max_bits: exact tails
     haar_size_bits: 5
-    bior_size_bits: 5   # 32-knot first-order spline table of SiLU(|x|) - ReLU(|x|) over [0, 16)
+    bior_size_bits: 7   # 128-knot first-order spline table of SiLU(|x|) - ReLU(|x|) over [0, 16)
     lut_max_bits: 4
     fs_period: 16
     fs_terms: 12

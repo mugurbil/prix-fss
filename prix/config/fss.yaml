@@ -1,16 +1,19 @@
 # Preset fss: PriX's Function Secret Sharing configuration. First-order
-# Chebyshev-node spline LUTs (wavelet_method: minimax), SIGMA's 1-round
-# faithful Truncate-Reduce for LUT indexing (lut_indexing: sigma), [EGK+20]
-# TruncPr for products, tail-safe GeLU/SiLU, range-extended saturating
-# inv_sqrt, and 48-bit DPF/DCF comparisons (fss_bits: 48).
+# Chebyshev-node spline LUTs (wavelet_method: minimax), Wave's Grotto DPF +
+# arithmetic DCF LUT indexing (lut_indexing: wave) with deferred output
+# shift (bior_scale_bits: 12, bior_defer_shift: True), [EGK+20] TruncPr for
+# products, tail-safe GeLU/SiLU, range-extended saturating inv_sqrt, and
+# 48-bit DPF/DCF comparisons (fss_bits: 48).
 encoder:
   precision_bits: 16
   truncation: "egk"
-  lut_indexing: "sigma"
+  lut_indexing: "wave"
   trunc_pr: "egk"
   wavelet_method: "minimax"
   haar_sampling: "left"
   lut_shift: "exact"
+  bior_scale_bits: 12
+  bior_defer_shift: True
 functions:
   max:
     method: "tree"
@@ -57,7 +60,7 @@ functions:
     lut_max_bits: 2
   silu:
     method: "bior"
-    bior_size_bits: 5
+    bior_size_bits: 7
     lut_max_bits: 4
   softmax:
     method: "composite"

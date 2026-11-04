@@ -957,7 +957,7 @@ class TestChaChaPRG(unittest.TestCase):
         for mode in (
             "fss",
             "wave",
-        ):  # SIGMA-TR + DPF LUT; Grotto DPF + arithmetic DCF
+        ):  # Grotto DPF + arithmetic DCF (spline and pywt tables)
             # Baseline: ChaCha8 under simulated dealer.
             base = _run_preset(
                 _prg_checks,
@@ -1138,13 +1138,13 @@ class TestDefaultPreset(unittest.TestCase):
                 _default_preset_checks, "fss", {"mpc.provider": prov}
             )
 
-            # (a) Tail-safe SIGMA-TR spline GeLU: 7 rounds, 80.25 B/elem,
-            #     32-knot accuracy (exact >> j of LUT adds 1 round, 8 B/elem).
+            # (a) Tail-safe Wave-indexed spline GeLU: 5 rounds, 64.25 B/elem,
+            #     32-knot accuracy (deferred >> s folded into check * lut).
             rounds, nbytes, gelu, key_bytes = res["gelu"]
             x64 = res["x_np"].astype(np.float64)
             gelu_ref = 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0)))
-            self.assertEqual(rounds, 7, prov)
-            self.assertEqual(nbytes, 20544, prov)  # 256 x 80.25 B
+            self.assertEqual(rounds, 5, prov)
+            self.assertEqual(nbytes, 16448, prov)  # 256 x 64.25 B
             np.testing.assert_allclose(
                 res["gelu_tails"],
                 [0.0, 0.0, 9.0, 46.0],
@@ -1176,10 +1176,10 @@ class TestDefaultPreset(unittest.TestCase):
                 res["softmax"].sum(-1), 1.0, atol=5e-3, err_msg=prov
             )
 
-            # (c) inv_sqrt over [0.005, 60000] within 3e-3 rel err, 7 rounds.
+            # (c) inv_sqrt over [0.005, 60000] within 3e-3 rel err, 5 rounds.
             inv_rounds, inv = res["inv_sqrt"]
             v = res["inv_sqrt_in"].astype(np.float64)
-            self.assertEqual(inv_rounds, 7, prov)
+            self.assertEqual(inv_rounds, 5, prov)
             np.testing.assert_allclose(
                 inv, v**-0.5, rtol=3e-3, atol=2.0**-15, err_msg=prov
             )  # + 2 ULP output quantisation

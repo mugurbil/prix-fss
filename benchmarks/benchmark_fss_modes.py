@@ -160,7 +160,7 @@ VARIANTS = {
         "fss",
         None,
         None,
-        'PriX with FSS (mode="fss": first-order spline LUTs J=5 + SIGMA TR + '
+        'PriX with FSS (mode="fss": first-order spline LUTs + Wave indexing + '
         "EGK, tail-safe GeLU/SiLU, fss_bits=48)",
     ),
     # Range-extended LayerNorm variant of SIGMA (same 0th-order Haar protocols,
