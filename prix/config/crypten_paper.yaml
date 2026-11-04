@@ -1,6 +1,6 @@
 # Preset crypten_paper: CrypTen's published default approximations (crypten/configs/default.yaml): limit exp (8 iters),
 # iterative log, NR reciprocal (10 iters, all_pos False), NR inv_sqrt (3 iters), reciprocal-based sigmoid,
-# Taylor erf (8 terms), log-reduction max, local truncation, f = 16, and CrypTen's softmax (no range
+# Taylor erf (8 terms), log-reduction max, f = 16, secure EGK truncation (in place of local truncation), and CrypTen's softmax (no range
 # reduction of the denominator). GeLU uses x (1 + erf(x / sqrt 2)) / 2 with that erf.
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:

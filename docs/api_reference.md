@@ -27,8 +27,8 @@
 - **`prix.init(rank=0, world_size=1, evaluator_size=0, mailbox=None, barrier=None, device=None, cfg_file=None, mode=None, overrides=None, use_distributed=False, coordinator_address=None, transport=None, peers=None, tls=None, session=None, network=None)`**
   Initializes the communicator, PRNG streams, lookup tables, and the TTP/Evaluator clients for a single worker process. For multi-host runs pass `transport="tcp"`, `peers` (one `"host:port"` per process in rank order: parties, then the TTP or offline dealer if used, then evaluators) and a shared `session` secret of at least 16 characters (or `PRIX_SESSION`).
   - Raises for the simulated dealer (`mpc.provider: "TFP"`) with two or more parties unless `mpc.simulated_dealer`, provider `"TFP_INSECURE_SIMULATION"` or `PRIX_SIMULATED_DEALER=1` opts in; a single party (`world_size=1`) silently uses `TFP`.
-  - Raises if a PRG resolves to `splitmix64` without `mpc.allow_insecure_prng`, or if the parties' resolved PRG tags disagree (unless all asked for `"auto"`, in which case they fall back to ChaCha).
-  - Raises if CrypTen's insecure local share truncation is selected with two or more parties without `mpc.allow_insecure_truncation`.
+  - Raises for an unknown or non-cryptographic PRG (only `auto`, `aes128-ni`, `chacha12` and `siphash24` are accepted), or if the parties' resolved PRG tags disagree (unless all asked for `"auto"`, in which case they fall back to ChaCha).
+  - Raises for the removed insecure local truncations (`encoder.truncation: "crypten"`, `encoder.lut_indexing: "crypten"`, `encoder.lut_shift: "local"`).
   - If PriX is already initialized in this process with a different `rank`/`world_size`, it raises (call `prix.uninit()` first); with the same values it is a no-op.
 - **`prix.security_profile()`**
   The security-relevant settings of the current session as a dict: `provider`, `simulated_dealer`, `insecure_truncation`, `secure`, `prng`, `prng_effective`, `fss_prg`, `fss_prg_effective`, `fss_prg_rounds`, `seed_bits`, `world_size`, `aes`, `runtime` (= `prix.launcher.runtime_env()`). See [Security](security.md#prixsecurity_profile).

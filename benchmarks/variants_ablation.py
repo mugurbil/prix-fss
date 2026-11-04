@@ -162,9 +162,9 @@ ABLATION_VARIANTS = {
     ),
     "crypten_paper": (
         "crypten_paper",
-        {"mpc.allow_insecure_truncation": True},
+        {},
         "CrypTen defaults: limit exp, NR reciprocal (all_pos False), NR "
-        "rsqrt, Taylor erf, CrypTen softmax, local truncation",
+        "rsqrt, Taylor erf, CrypTen softmax, with secure EGK truncation",
     ),
     "wave_paper": (
         "wave_paper",
@@ -180,9 +180,9 @@ ABLATION_VARIANTS = {
     ),
     "shaft_paper": (
         "shaft_paper",
-        {"mpc.allow_insecure_truncation": True},
-        "SHAFT's published CrypTen-style Fourier activations, ODE softmax "
-        "and local truncation",
+        {},
+        "SHAFT's published CrypTen-style Fourier activations and ODE "
+        "softmax, with secure EGK truncation",
     ),
 }
 

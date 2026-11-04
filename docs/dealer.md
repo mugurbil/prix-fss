@@ -166,7 +166,7 @@ transfer under emulated LAN/WAN, load and conversion time, and the online phase.
 > old presets. Under the current defaults (`auto` = AES-128 on CPU, 128-bit seeds, single-use
 > bundle ids) the numbers change; regenerate them with `benchmarks/benchmark_dealer.py` and
 > `python benchmarks/make_tables.py`. The SplitMix64 notes
-> refer to a PRG that is no longer accepted without `mpc.allow_insecure_prng: true`.
+> refer to a non-cryptographic PRG that PriX no longer accepts.
 
 <!-- generated:dealer:begin -->
 | Mode · block | Dealer gen. | Shipped / party | Seed-compressed (λ=128) | Setup / model | Receive | Prepare | Online | Rounds |

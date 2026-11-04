@@ -83,7 +83,6 @@ sys.path.insert(0, HERE)
 
 import prix  # noqa: E402
 from prix import ringprobe  # noqa: E402
-from prix.config import cfg  # noqa: E402
 
 MODELS = ("qwen3_06b", "smollm2_135m", "vit_b16", "gemma3_270m", "gemma2_2b")
 N_LAYERS = {
@@ -373,15 +372,11 @@ def stress_worker(args):
             s0 = x - r
         return Array.from_shares(s0 if rank == 0 else r, precision=F_BITS)
 
-    # Local share division (Array.div_ with encoder.int_div=local, as in the
-    # crypten_paper/shaft_paper presets): by 2^f and by a non-power of two.
-    with cfg.temp_override(
-        {"encoder.int_div": "local", "mpc.allow_insecure_truncation": True}
-    ):
-        for e in STRESS_LOCAL_E:
-            for d in (1 << F_BITS, 768):
-                _set_suffix(f"@e{e}_d{d}")
-                shares(_stress_values(rng, e, n_per)).div_(d)
+    # Array.div_ by 2^f and by a non-power of two (secure TruncPr division).
+    for e in STRESS_LOCAL_E:
+        for d in (1 << F_BITS, 768):
+            _set_suffix(f"@e{e}_d{d}")
+            shares(_stress_values(rng, e, n_per)).div_(d)
     for e in STRESS_EGK_E:  # TruncPr / SIGMA ARS (whichever the preset selects)
         _set_suffix(f"@e{e}")
         shares(_stress_values(rng, e, n_per)).egk_trunc_pr(62, F_BITS)
