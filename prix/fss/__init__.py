@@ -35,10 +35,11 @@ Wavelet look-up tables (`prix.fss.wave`, Wave, PoPETs 2025):
   - `grotto_segment_parities_jit`: (J + j)-level Grotto DPF with exact bin
     truncation.
   - `wave_haar_lut`: 2-round Haar (0th-order) LUT, 24 B / element.
-  - `wave_bior_lut`: 2-round bior(5,3) (1st-order) LUT, 40 B / element, with
+  - `wave_bior_lut`: 3-round bior(5,3) (1st-order) LUT, 48 B / element (Wave's
+    2 rounds plus a secure final shift), with
     three indexing variants selected by `cfg.encoder.lut_indexing`: "wave"
     (Grotto DPF + DCF), "wave_prob" (local probabilistic split) and "sigma"
-    (Truncate-Reduce + J-level DPF, 3 rounds). Accepts per-window table
+    (Truncate-Reduce + J-level DPF, 4 rounds). Accepts per-window table
     stacks `(K, 2, size)` for range-extended evaluations.
 
 Dealer (TFP) key generation: `_tfp_dcf_key_jit`, `_tfp_wave_key_jit`,

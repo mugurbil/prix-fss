@@ -169,8 +169,8 @@ ABLATION_VARIANTS = {
     "wave_paper": (
         "wave_paper",
         {},
-        "Wave's published settings (PyWT bior tables, 2-round LUTs, "
-        "local final shift, inv_sqrt on [0, 16))",
+        "Wave's published settings (PyWT bior tables, inv_sqrt on [0, 16)) "
+        "with a secure final shift",
     ),
     "curl_paper": (
         "curl_paper",

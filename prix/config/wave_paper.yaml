@@ -1,4 +1,5 @@
-# Preset wave_paper: Wave's published settings (2-round LUTs over PyWT bior tables with a local final shift).
+# Preset wave_paper: Wave's published settings (Wave's 2-round LUTs over PyWT bior tables), except
+# that the bior LUT's final shift is secure (lut_shift: exact, one extra round).
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16

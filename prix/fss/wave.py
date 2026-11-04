@@ -643,7 +643,7 @@ def wave_haar_lut(x, lut, truncation=0, probabilistic=None):
 
 
 def wave_bior_lut(x, luts, truncation, probabilistic=None):
-    r"""Evaluates 2-round Wave Biorthogonal (5,3) LUT.
+    r"""Evaluates Wave Biorthogonal (5,3) LUT with a secure final shift.
 
     Implements \Pi^{LUT-bior(5,3)} (Figure 6 / `bior.hpp`):
       - Round 1 (8 B/elem): open `x_open = r - a`, evaluate (J + j)-level Grotto
@@ -652,7 +652,9 @@ def wave_bior_lut(x, luts, truncation, probabilistic=None):
         truncation if `probabilistic=True` / `lut_indexing == 'wave_prob'`).
       - Round 2 (32 B/elem): evaluate `[u * (a_ip * x_lsb + b_ip)]` via Wave's
         generalized Beaver 8-tuple (`beaver.cpp` / Appendix G).
-    Total: 2 rounds, 40 B/elem (vs. 4 rounds, 40 B/elem in Curl).
+      - Round 3 (8 B/elem): final `>> j` via [EGK+20] TruncPr. Wave shifts
+        locally here instead, which PriX rejects as insecure.
+    Total: 3 rounds, 48 B/elem (Wave as published: 2 rounds, 40 B/elem).
     """
     ringprobe.record("lut_in", x.share)
     from prix.array import Array

@@ -80,11 +80,12 @@ def test_unknown_method_rejected():
 )
 def test_committed_subset_files_reproduce():
     for name in sorted(os.listdir(gt.SUBSET_DIR)):
-        sub = gt.load_subset(
-            os.path.join(gt.SUBSET_DIR, name)
-        )  # also checks split sha256
-        if not _hf_cached(sub["task"]):
+        path = os.path.join(gt.SUBSET_DIR, name)
+        with open(path) as f:
+            task = json.load(f)["task"]
+        if not _hf_cached(task):  # load_subset needs the cached split
             continue
+        sub = gt.load_subset(path)  # also checks split sha256
         method = sub["method"]
         n = 0 if sub["n"] >= sub["split_size"] else sub["n"]
         again = gt.make_subset(sub["task"], method, n, sub["seed"] or 0)

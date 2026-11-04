@@ -566,10 +566,10 @@ class TestRegressions(unittest.TestCase):
             gelu_ref = 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0)))
 
             bior_rounds, bior_bytes, bior_out = res["bior"]
-            self.assertEqual(bior_rounds, 2, f"{prov}:bior_rounds")
-            self.assertEqual(
-                bior_bytes, 128 * 40, f"{prov}:bior_bytes"
-            )  # 40 B/elem (8B R1 + 32B R2)
+            # Wave's 2 rounds (8B R1 + 32B R2) plus the secure final shift
+            # (EGK TruncPr, 1 round, 8B), which replaced Wave's local shift.
+            self.assertEqual(bior_rounds, 3, f"{prov}:bior_rounds")
+            self.assertEqual(bior_bytes, 128 * 48, f"{prov}:bior_bytes")
             np.testing.assert_allclose(
                 bior_out, gelu_ref, atol=0.015, err_msg=f"{prov}:bior_acc"
             )
@@ -584,8 +584,8 @@ class TestRegressions(unittest.TestCase):
             )
 
             bp_rounds, bp_bytes, bp_out = res["bior_prob"]
-            self.assertEqual(bp_rounds, 2, f"{prov}:bior_prob_rounds")
-            self.assertEqual(bp_bytes, 128 * 40, f"{prov}:bior_prob_bytes")
+            self.assertEqual(bp_rounds, 3, f"{prov}:bior_prob_rounds")
+            self.assertEqual(bp_bytes, 128 * 48, f"{prov}:bior_prob_bytes")
             np.testing.assert_allclose(
                 bp_out, gelu_ref, atol=0.25, err_msg=f"{prov}:bior_prob_acc"
             )
@@ -1023,15 +1023,20 @@ def _net_emulation_timing():
     small = np.zeros(8, dtype=np.int64)
     big = np.zeros(250_000, dtype=np.int64)  # 2 MB
     c.all_reduce(small)
-    c.barrier()
-    t = time.perf_counter()
-    for _ in range(10):
-        c.all_reduce(small)
-    t_small = (time.perf_counter() - t) / 10
-    c.barrier()
-    t = time.perf_counter()
-    c.all_reduce(big)
-    return t_small, time.perf_counter() - t
+
+    # Minimum over repeats: scheduling stalls (parallel test files) only add
+    # to a sample. A sample can undershoot the delay by the barrier exit skew,
+    # since delivery is timed from the sender's departure.
+    def _min_time(x, reps):
+        best = float("inf")
+        for _ in range(reps):
+            c.barrier()
+            t = time.perf_counter()
+            c.all_reduce(x)
+            best = min(best, time.perf_counter() - t)
+        return best
+
+    return _min_time(small, 10), _min_time(big, 3)
 
 
 class TestNetworkEmulation(unittest.TestCase):
@@ -1054,12 +1059,13 @@ class TestNetworkEmulation(unittest.TestCase):
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
-        self.assertGreater(t_small, 0.020)
+        skew = 0.002  # barrier exit skew between the two parties
+        self.assertGreater(t_small, 0.020 - skew)
         self.assertLess(t_small, 0.035)
         expected_big = (
             0.020 + 2e6 * 8 / 100e6
         )  # latency + 2 MB at 100 Mbps = 0.18 s
-        self.assertGreater(t_big, expected_big)
+        self.assertGreater(t_big, expected_big - skew)
         self.assertLess(t_big, expected_big + 0.08)
 
 

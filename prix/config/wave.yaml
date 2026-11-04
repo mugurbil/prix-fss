@@ -1,8 +1,8 @@
 # Preset wave: the Wave preset plus PriX's range-extended LayerNorm (inv_sqrt).
 # Preset wave_paper has Wave's published settings (inv_sqrt on [0, 16)).
-# Everything else (PyWT bior tables, 2-round Wave LUTs with local final
-# shift, egk truncation) is Wave. NOTE: with lut_shift local, the e=20 window's output |y| ~ 2^44 makes
-# the local shift fail with probability ~2^-20 per LayerNorm row (see prix/fss.py _bior_final_shift).
+# Everything else (PyWT bior tables, Wave's 2-round LUTs, egk truncation) is
+# Wave, except that the bior LUT's final shift is secure (lut_shift: exact,
+# one extra round) instead of Wave's local shift.
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
