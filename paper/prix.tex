@@ -319,7 +319,7 @@ The \texttt{default} preset combines this comparison (\texttt{mpc.cmp: onehot}, 
 \textbf{Preset} & \textbf{Activation / Nonlinearity Method} & \textbf{LUT Indexing / Product Truncation} & \textbf{Rounds} & \textbf{Traffic} & \textbf{Parties ($N$)} \\
 \midrule
 \texttt{default} & Chebyshev-node spline LUT + tail-safe gating & Exact floor via one-hot comparison (LUT) / $\mathsf{TruncPr}$ (mul) & 10 & 108 B/elem & $N \ge 2$ \\
-\texttt{wave} & Wavelet LUT ($\text{bior}(5,3)$) + Grotto DPF/DCF~\cite{reis2025wave,storrier2023grotto} & Grotto DPF Tail (LUT) + $\mathsf{TruncPr}$ final shift / $\mathsf{TruncPr}$ (mul) & 3 & 48 B/elem & 2 \\
+\texttt{wave} & Wavelet LUT ($\text{bior}(5,3)$) + Grotto DPF/DCF~\cite{reis2025wave,storrier2023grotto} & Grotto DPF Tail (LUT), final shift deferred into the next $\mathsf{TruncPr}$ / $\mathsf{TruncPr}$ (mul) & 2 & 40 B/elem & 2 \\
 \texttt{sigma} & Pointwise DPF LUT + Grotto DCF~\cite{gupta2024sigma,storrier2023grotto} & SIGMA $\Pi^{\text{TR}}$ (LUT) / $\Pi^{\text{ARS}}$ (mul) & 6 & 56 B/elem & 2 \\
 \texttt{curl} & Wavelet LUT ($\text{bior}(5,3)$)~\cite{santos2024curl} & Probabilistic $\mathsf{TruncPr}$~\cite{escudero2020improved} & 4 & 40 B/elem & $N \ge 2$ \\
 \texttt{shaft} & 1-Round Fourier Series + ODE Softmax~\cite{kei2025shaft} & Probabilistic $\mathsf{TruncPr}$ & 6 & 76 B/elem & $N \ge 2$ \\
