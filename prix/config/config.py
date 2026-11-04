@@ -26,6 +26,13 @@ _ST_FS = (
     "tanh_fs_terms",
 )
 _FS = ("fs_period", "fs_terms")
+_SPLINE = (
+    "spline_degree",
+    "spline_intervals",
+    "spline_bound",
+    "spline_input_bits",
+    "spline_coeff_bits",
+)
 # Per-function keys every function accepts (`prix.luts` reads
 # `functions.<fn>.haar_sampling` for any Haar table, before
 # `encoder.haar_sampling`).
@@ -41,6 +48,7 @@ METHOD_KEYS = {
     },
     "exp": {
         "split": ("all_neg", "neg_lut_size", "haar_size_bits", "lut_max_bits"),
+        "fusefss": ("all_neg",) + _SPLINE,
         "haar": ("all_neg",) + _HAAR,
         "bior": ("all_neg",) + _BIOR,
         "poly": ("all_neg",),
@@ -137,6 +145,7 @@ METHOD_KEYS = {
         "bior-lut-only": _BIOR,
         "haar-clip": _HAAR,
         "bior-clip": _BIOR,
+        "fusefss": _SPLINE,
         "poly": (),
         "erf": (),
         "fourier": _FS,
@@ -150,6 +159,7 @@ METHOD_KEYS = {
         "bior-lut-only": _BIOR,
         "haar-clip": _HAAR,
         "bior-clip": _BIOR,
+        "fusefss": _SPLINE,
         "poly": (),
         "sigmoid": (),
         "fourier": _FS,
@@ -158,7 +168,6 @@ METHOD_KEYS = {
     },
     "softmax": {
         "composite": (),
-        "crypten": (),
         "ode": ("ode_clip", "ode_iter_num", "ode_ub", "ode_lb"),
         "fission": (),
     },
@@ -256,6 +265,10 @@ class PrixConfig:
         "wave_ext": "wave",
         "crypten_ext": "crypten",
         "approximations": "crypten",
+        "curl_paper": "curl",
+        "wave_paper": "wave",
+        "shaft_paper": "shaft",
+        "crypten_paper": "crypten",
     }
 
     @classmethod

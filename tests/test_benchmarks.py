@@ -806,9 +806,12 @@ def test_training_table_header_order_and_values():
 @pytest.fixture
 def _trunc_study():
     """Imports driver without leaking PRIX_RING_PROBE / PRIX_RING_BITS."""
+    from prix import ringprobe as rp
+
     saved = {
         k: os.environ.get(k) for k in ("PRIX_RING_PROBE", "PRIX_RING_BITS")
     }
+    old_enabled = rp.ENABLED
     try:
         import trunc_failure_study as tfs
     finally:
@@ -817,6 +820,7 @@ def _trunc_study():
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+        rp.enable(old_enabled)
     return tfs
 
 
@@ -1405,8 +1409,19 @@ def test_make_tables_handles_partial_fss_results(tmp_path):
 
 
 def test_accuracy_and_ring_sweep_cli_and_prg_args():
-    import accuracy_sweep as acc
-    import ring_sweep as rs
+    from prix import ringprobe as rp
+
+    saved_probe = os.environ.get("PRIX_RING_PROBE")
+    old_enabled = rp.ENABLED
+    try:
+        import accuracy_sweep as acc
+        import ring_sweep as rs
+    finally:
+        if saved_probe is None:
+            os.environ.pop("PRIX_RING_PROBE", None)
+        else:
+            os.environ["PRIX_RING_PROBE"] = saved_probe
+        rp.enable(old_enabled)
 
     a = acc.parse_args(
         [

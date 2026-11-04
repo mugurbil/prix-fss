@@ -272,6 +272,8 @@ class TestPresetConfigs(unittest.TestCase):
                 )
 
     def test_method_key_table_covers_every_preset_method(self):
+        from prix.config.config import METHOD_KEYS
+
         for f in PRESET_FILES:
             with open(os.path.join(CONFIG_DIR, f)) as fh:
                 functions = yaml.safe_load(fh)["functions"]
@@ -279,17 +281,33 @@ class TestPresetConfigs(unittest.TestCase):
                 self.assertIn(
                     fcfg["method"], _METHOD_KEYS[fn], f"{f}: functions.{fn}"
                 )
+        for fn, methods in _METHOD_KEYS.items():
+            self.assertIn(fn, METHOD_KEYS)
+            for m, params in methods.items():
+                self.assertIn(m, METHOD_KEYS[fn], f"{fn}.{m}")
+                self.assertLessEqual(
+                    set(params), set(METHOD_KEYS[fn][m]), f"{fn}.{m}"
+                )
+        self.assertEqual(
+            set(METHOD_KEYS["softmax"]), set(_METHOD_KEYS["softmax"])
+        )
 
     def test_removed_preset_names_point_to_the_replacement(self):
         from prix.config.config import PrixConfig
 
-        for old, new in (
+        pairs = (
             ("sigma_ext", "sigma"),
             ("curl_ext", "curl"),
             ("wave_ext", "wave"),
             ("crypten_ext", "crypten"),
             ("approximations", "crypten"),
-        ):
+            ("curl_paper", "curl"),
+            ("wave_paper", "wave"),
+            ("shaft_paper", "shaft"),
+            ("crypten_paper", "crypten"),
+        )
+        self.assertEqual(dict(pairs), PrixConfig._REMOVED_PRESETS)
+        for old, new in pairs:
             self.assertIn(new, PrixConfig._PRESET_FILES)
             with self.assertRaisesRegex(ValueError, repr(new)):
                 PrixConfig.resolve_config_path(old)
@@ -900,6 +918,15 @@ class TestMPCNumerics(unittest.TestCase):
             ):
                 self.assertEqual(cfg.functions.gelu.method, "fourier")
                 self.assertEqual(cfg.functions.gelu.fs_terms, 10)
+            with cfg.temp_override(
+                {
+                    "functions.gelu.method": "fusefss",
+                    "functions.gelu.spline_bound": 4.0,
+                },
+                strict=True,
+            ):
+                self.assertEqual(cfg.functions.gelu.method, "fusefss")
+                self.assertEqual(cfg.functions.gelu.spline_bound, 4.0)
             # Parameter ignored by active method ('bior' ignores 'fs_terms')
             with self.assertRaisesRegex(ValueError, "not read by"):
                 with cfg.temp_override(
