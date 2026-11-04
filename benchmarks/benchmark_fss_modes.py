@@ -18,6 +18,7 @@ Runs with 2 parties and a simulated TFP dealer, comparing on identical inputs:
   wave_prob     mode="wave"  lut_indexing="wave_prob"
                 2-rd bior2.2 (pywt) LUT, local prob. split + J-level DPF
   sigma         mode="sigma"
+  fusefss       mode="fusefss" (SIGMA + FuseFSS fused spline gates)
                 SIGMA (PoPETs'24) 0th-order Haar LUT protocols
   sigma_ext     mode="sigma" + range-extended inv_sqrt
                 Same, with the default preset's LayerNorm domain (range vs.
@@ -147,6 +148,12 @@ VARIANTS = {
         'Wave-Prob (2-rd, lut_indexing="wave_prob")',
     ),
     "sigma": ("sigma", "sigma", "egk", 'SIGMA (mode="sigma")'),
+    "fusefss": (
+        "fusefss",
+        None,
+        None,
+        'FuseFSS (mode="fusefss": SIGMA + fused spline gates)',
+    ),
     "curl": ("curl", None, None, 'Curl (mode="curl")'),
     "shaft": ("shaft", None, None, 'SHAFT (mode="shaft")'),
     "fss": (

@@ -24,7 +24,7 @@
 #                    sigma_ext, crypten, 4 shards x 6 pinned cores, resumable                   (~4-5 d)
 #   glue_subset1000  study 2: stratified seeded 1000-example subsets (MRPC/SST-2: full split) for
 #                    wave_det, sigma, curl, shaft, poly                                          (~1.7 d)
-#   prg              study 4: {splitmix64, aes128, chacha8, chacha12, chacha20} x {default, sigma,
+#   prg              study 4: {aes128, chacha8, chacha12, chacha20} x {default, sigma,
 #                    wave_det}, bert_base + primitives, 10 repeats                               (~6 h)
 #   training_mnist   study 5: MNIST logreg / MLP / LeNet, 3 epochs, PriX vs plaintext vs CrypTen,
 #                    identical init and batch order, test-accuracy curves                         (~4.5 h)
@@ -170,14 +170,14 @@ stage_trunc_failure() {
 
 stage_prg() {
   local models="bert_base" reps=10 variants="default,sigma,wave_det" extra="--skip-sublayers"
-  local prgs="aes128 chacha8 chacha12 chacha20 splitmix64"
-  # SMOKE: one primitive per PRG code path (AES-NI, ChaCha, SplitMix64); the block dominates the run time
-  if [[ "$SMOKE" == "1" ]]; then models=""; reps=2; variants="default"; extra="--skip-sublayers --n-prim 64 --primitives gelu"; prgs="aes128 chacha12 splitmix64"; fi
+  # SplitMix64 is not cryptographic and PriX rejects it, so it has no column.
+  local prgs="aes128 chacha8 chacha12 chacha20"
+  # SMOKE: one primitive per PRG code path (AES-NI, ChaCha); the block dominates the run time
+  if [[ "$SMOKE" == "1" ]]; then models=""; reps=2; variants="default"; extra="--skip-sublayers --n-prim 64 --primitives gelu"; prgs="aes128 chacha12"; fi
   local ok=0
   for k in $prgs; do
     case "$k" in
       aes128) f="--fss-prg aes128";;
-      splitmix64) f="--fss-prg splitmix64";;
       chacha*) f="--fss-prg chacha --fss-prg-rounds ${k#chacha}";;
     esac
     # Beaver/mask PRNG fixed to AES for every column: only the FSS tree PRG varies
