@@ -43,7 +43,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-from benchmark_fss_modes import EXTRA_OVERRIDES  # noqa: E402
 from benchmark_fss_modes import TransformerBlock  # noqa: E402
 import provenance  # noqa: E402
 
@@ -56,8 +55,9 @@ import prix.nn as nn  # noqa: E402
 # at 2f bits in the clear.
 VARIANTS = {
     "default": ("default", {}),
+    "fss": ("fss", {}),
     "wave": ("wave", {}),
-    "sigma_ext": ("sigma", EXTRA_OVERRIDES["sigma_ext"]),
+    "sigma": ("sigma", {}),
     "curl": ("curl", {}),
     "shaft": ("shaft", {}),
     "poly": ("poly", {}),

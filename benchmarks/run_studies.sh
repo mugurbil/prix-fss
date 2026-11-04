@@ -99,7 +99,7 @@ stage_smoke() {
 
 stage_fss_main() {
   if [[ "$SMOKE" == "1" ]]; then
-    $FSS --modes default,fss,sigma_ext,fusefss --models bert_base_16 --n-prim 64 --repeats 2 --skip-sublayers $PRG_FLAGS $LOADF \
+    $FSS --modes default,fss,sigma,fusefss --models bert_base_16 --n-prim 64 --repeats 2 --skip-sublayers $PRG_FLAGS $LOADF \
       --out "$OUT/fss_modes_cpu_${CPU}.json" || return 1
     $FSS --modes default --models bert_base_16 --skip-primitives --skip-sublayers --repeats 2 --online-only $PRG_FLAGS $LOADF \
       --out "$OUT/fss_modes_cpu_online_${CPU}.json"
@@ -109,7 +109,7 @@ stage_fss_main() {
     --out "$OUT/fss_modes_cpu_${CPU}.json" || return 1
   $FSS --models bert_base,bert_base_16,bert_large,gpt2_64,gpt2_128 --skip-primitives --skip-sublayers --repeats 10 --online-only \
     $PRG_FLAGS $LOADF --out "$OUT/fss_modes_cpu_online_${CPU}.json" || return 1
-  $FSS --modes default,fss,wave_det,sigma_ext,fusefss,curl,shaft --models bert_base_full --skip-primitives --skip-sublayers --repeats 5 \
+  $FSS --modes default,fss,wave_det,sigma,fusefss,curl,shaft --models bert_base_full --skip-primitives --skip-sublayers --repeats 5 \
     $PRG_FLAGS $LOADF --out "$OUT/fss_bert_base_full_cpu_${CPU}.json"
 }
 
@@ -200,7 +200,7 @@ stage_real_weights() {
     return
   fi
   "$PY" benchmarks/real_weights.py --layers 2,6,12 --repeats 3 $PRG_FLAGS $LOADF --out "$OUT/real_weights_cpu_${CPU}.json" || return 1
-  "$PY" benchmarks/real_weights.py --models moonlight_16b --layers 1 --seq 32 --variants default,sigma_ext,curl,crypten \
+  "$PY" benchmarks/real_weights.py --models moonlight_16b --layers 1 --seq 32 --variants default,fss,sigma,curl,crypten \
     --repeats 3 --online-only $PRG_FLAGS $LOADF --out "$OUT/real_weights_moe_cpu_${CPU}.json" || return 1
   "$PY" benchmarks/real_weights_attribution.py $PRG_FLAGS --out "$OUT/real_weights_attribution_cpu_${CPU}.json" || return 1
   "$PY" benchmarks/real_weights_attribution.py --gemma $PRG_FLAGS --out "$OUT/real_weights_attribution_gemma_cpu_${CPU}.json" || return 1
@@ -232,10 +232,10 @@ stage_multihost() {
   local peer_host; peer_host="$(echo "$PEERS" | cut -d, -f$((1 - RANK + 1)) | cut -d: -f1)"
   { echo "# ping"; ping -c 100 -i 0.2 "$peer_host" 2>&1 | tail -3; echo "# iperf3"; (command -v iperf3 >/dev/null && iperf3 -c "$peer_host" -t 10 2>&1 | tail -4) || echo "iperf3 not installed"; } \
     > "$OUT/multihost_link_rank${RANK}.txt"
-  $FSS --rank "$RANK" --peers "$PEERS" ${TLS_DIR:+--tls-dir "$TLS_DIR"} --modes default,sigma_ext,wave_det \
+  $FSS --rank "$RANK" --peers "$PEERS" ${TLS_DIR:+--tls-dir "$TLS_DIR"} --modes default,fss,sigma,wave_det \
     --models bert_base,bert_base_full --skip-primitives --skip-sublayers --repeats 5 $PRG_FLAGS $LOADF \
     --out "$OUT/fss_multihost_cpu_${CPU}.json" || return 1
-  $FSS --rank "$RANK" --peers "$PEERS" ${TLS_DIR:+--tls-dir "$TLS_DIR"} --modes default,sigma_ext,wave_det \
+  $FSS --rank "$RANK" --peers "$PEERS" ${TLS_DIR:+--tls-dir "$TLS_DIR"} --modes default,fss,sigma,wave_det \
     --models bert_base,bert_base_full --skip-primitives --skip-sublayers --repeats 5 --online-only $PRG_FLAGS $LOADF \
     --out "$OUT/fss_multihost_online_cpu_${CPU}.json"
 }

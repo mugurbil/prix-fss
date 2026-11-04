@@ -67,7 +67,6 @@ DEFAULT_VARIANTS = [
     "fss",
     "wave_det",
     "sigma",
-    "sigma_ext",
     "fusefss",
     "curl",
     "shaft",

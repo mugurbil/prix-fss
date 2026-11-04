@@ -120,6 +120,15 @@ from prix.provider import reset_preproc_stats  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import provenance  # noqa: E402
 
+MAIN_VARIANTS = (
+    "default",
+    "fss",
+    "wave_det",
+    "sigma",
+    "fusefss",
+    "curl",
+    "shaft",
+)
 VARIANTS = {
     # key: (mode, lut_indexing, truncation, title)
     "default": (
@@ -1122,7 +1131,7 @@ def parse_args(argv=None):
         args.variants = [v for v in args.modes.split(",") if v]
     else:
         args.variants = (
-            list(ABLATION_VARIANTS) if args.ablation else list(VARIANTS)
+            list(ABLATION_VARIANTS) if args.ablation else list(MAIN_VARIANTS)
         )
     args.models = [m for m in args.models.split(",") if m]
     args.primitives = (
