@@ -148,8 +148,8 @@ ABLATION_VARIANTS = {
     ),
     # ---------------- paper-configuration presets ----------------
     "sigma_paper": (
-        "sigma_paper",
-        {},
+        "sigma",
+        {"encoder.precision_bits": 12, "mpc.fss_bits": 50},
         "SIGMA's published settings: f = 12, 50-bit comparisons, point-sampled "
         "tables, SIGMA GeLU/SiLU/nExp, 13-bit float rsqrt (ring stays Z_2^64)",
     ),

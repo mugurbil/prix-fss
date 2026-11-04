@@ -26,6 +26,7 @@ from prix.approximations.elementary import _puma_exp
 from prix.approximations.elementary import norm_prescale
 import prix.communicator as comm
 from prix.config import cfg
+import prix.fss as fss
 from prix.luts import LookupTables
 from prix.random import chebyshev_series
 
@@ -102,6 +103,13 @@ def sigmoid(self):
     """Computes the sigmoid function."""
     method = cfg.functions.sigmoid_tanh.method
 
+    if method == "fusefss":
+        from prix.fss import spline
+
+        fcfg = cfg.functions.sigmoid_tanh
+        w = float(2 ** int(fcfg.spline_input_bits))
+        ringprobe.record_range("sigmoid.fusefss", self, -w, w)
+        return spline.spline_gate(self, "sigmoid", spline.params_from_cfg(fcfg))
     if method in ("haar", "bior"):
         luts = LookupTables(self.device)
         ltz, check, neg_part = _ltz_and_abs_lt(
@@ -208,6 +216,13 @@ def tanh(self):
     """Computes the hyperbolic tangent function."""
     method = cfg.functions.sigmoid_tanh.method
 
+    if method == "fusefss":
+        from prix.fss import spline
+
+        fcfg = cfg.functions.sigmoid_tanh
+        w = float(2 ** int(fcfg.spline_input_bits))
+        ringprobe.record_range("tanh.fusefss", self, -w, w)
+        return spline.spline_gate(self, "tanh", spline.params_from_cfg(fcfg))
     if method in ("haar", "bior"):
         luts = LookupTables(self.device)
         ltz, check, neg_part = _ltz_and_abs_lt(
@@ -300,6 +315,13 @@ def erf(self):
     """Approximates the error function of the input tensor."""
     method = cfg.functions.erf.method
 
+    if method == "fusefss":
+        from prix.fss import spline
+
+        fcfg = cfg.functions.erf
+        w = float(2 ** int(fcfg.spline_input_bits))
+        ringprobe.record_range("erf.fusefss", self, -w, w)
+        return spline.spline_gate(self, "erf", spline.params_from_cfg(fcfg))
     if method in ("haar", "bior"):
         luts = LookupTables(self.device)
         ltz, check, neg_part = _ltz_and_abs_lt(
@@ -418,26 +440,44 @@ def gelu(self):
         return spline.spline_gate(self, "gelu", spline.params_from_cfg(fcfg))
     if method in ("haar", "bior"):
         luts = LookupTables(self.device)
+        fcfg = cfg.functions.gelu
+        width = float(2**fcfg.lut_max_bits)
+        truncation = (
+            fcfg.lut_max_bits
+            + cfg.encoder.precision_bits
+            - (fcfg.bior_size_bits if method == "bior" else fcfg.haar_size_bits)
+        )
+        if comm.fss_active(
+            cfg.encoder.lut_indexing in ("wave", "wave_prob")
+            and getattr(cfg.mpc, "protocol", "beaver") == "fss"
+        ):
+            return fss.fss_gated_lut(
+                self,
+                width,
+                luts.get_lut(f"gelu_{method}_sym", self.device),
+                truncation,
+                kind=method,
+            )
+        elif cfg.encoder.lut_indexing == "exact":
+            ltz, check = _ltz_and_abs_lt(self, width, return_neg_part=False)
+            eval_fn = _eval_bior_lut if method == "bior" else _eval_haar_lut
+            lut = eval_fn(
+                self + width,
+                luts.get_lut(f"gelu_{method}_sym", self.device),
+                truncation,
+            )
+            both = prix.stack([self, lut]) * prix.stack([ltz, check])
+            return (self - both[0]) - both[1]
         ltz, check, neg_part = _ltz_and_abs_lt(
             self, 2**cfg.functions.gelu.lut_max_bits, return_neg_part=True
         )
         abs_val = self - 2 * neg_part
         relu_val = self - neg_part
         if method == "haar":
-            truncation = (
-                cfg.functions.gelu.lut_max_bits
-                + cfg.encoder.precision_bits
-                - cfg.functions.gelu.haar_size_bits
-            )
             lut = _eval_haar_lut(
                 abs_val, luts.get_lut("gelu_haar", self.device), truncation
             )
         elif method == "bior":
-            truncation = (
-                cfg.functions.gelu.lut_max_bits
-                + cfg.encoder.precision_bits
-                - cfg.functions.gelu.bior_size_bits
-            )
             lut = _eval_bior_lut(
                 abs_val, luts.get_lut("gelu_bior", self.device), truncation
             )
@@ -514,26 +554,44 @@ def silu(self):
         return spline.spline_gate(self, "silu", spline.params_from_cfg(fcfg))
     if method in ("haar", "bior"):
         luts = LookupTables(self.device)
+        fcfg = cfg.functions.silu
+        width = float(2**fcfg.lut_max_bits)
+        truncation = (
+            fcfg.lut_max_bits
+            + cfg.encoder.precision_bits
+            - (fcfg.bior_size_bits if method == "bior" else fcfg.haar_size_bits)
+        )
+        if comm.fss_active(
+            cfg.encoder.lut_indexing in ("wave", "wave_prob")
+            and getattr(cfg.mpc, "protocol", "beaver") == "fss"
+        ):
+            return fss.fss_gated_lut(
+                self,
+                width,
+                luts.get_lut(f"silu_{method}_sym", self.device),
+                truncation,
+                kind=method,
+            )
+        elif cfg.encoder.lut_indexing == "exact":
+            ltz, check = _ltz_and_abs_lt(self, width, return_neg_part=False)
+            eval_fn = _eval_bior_lut if method == "bior" else _eval_haar_lut
+            lut = eval_fn(
+                self + width,
+                luts.get_lut(f"silu_{method}_sym", self.device),
+                truncation,
+            )
+            both = prix.stack([self, lut]) * prix.stack([ltz, check])
+            return (self - both[0]) - both[1]
         ltz, check, neg_part = _ltz_and_abs_lt(
             self, 2**cfg.functions.silu.lut_max_bits - 1, return_neg_part=True
         )
         abs_val = self - 2 * neg_part
         relu_val = self - neg_part
         if method == "haar":
-            truncation = (
-                cfg.functions.silu.lut_max_bits
-                + cfg.encoder.precision_bits
-                - cfg.functions.silu.haar_size_bits
-            )
             lut = _eval_haar_lut(
                 abs_val, luts.get_lut("silu_haar", self.device), truncation
             )
         elif method == "bior":
-            truncation = (
-                cfg.functions.silu.lut_max_bits
-                + cfg.encoder.precision_bits
-                - cfg.functions.silu.bior_size_bits
-            )
             lut = _eval_bior_lut(
                 abs_val, luts.get_lut("silu_bior", self.device), truncation
             )
@@ -639,13 +697,7 @@ def softmax(self, dim=-1, mask=None, **kwargs):
         def _inv_den(s, upper):
             return _on_sum_of_exps(s, "reciprocal", upper)
 
-        if (
-            getattr(cfg.mpc, "protocol", "beaver") == "fss"
-            or cfg.functions.max.method == "tree"
-        ):
-            maximum_value = self.max(dim, keepdim=True, return_argmax=False)
-        else:
-            maximum_value = self.max(dim, keepdim=True)[0]
+        maximum_value = self.max(dim, keepdim=True, return_argmax=False)
         logits = self - maximum_value
         if mask is not None and not bool(jnp.all(mask)):
             idx_keep = jnp.flatnonzero(mask)
@@ -737,13 +789,7 @@ def log_softmax(self, dim=-1, **kwargs):
 
     method = cfg.functions.log_softmax.method
     if method == "composite":
-        if (
-            getattr(cfg.mpc, "protocol", "beaver") == "fss"
-            or cfg.functions.max.method == "tree"
-        ):
-            maximum_value = self.max(dim, keepdim=True, return_argmax=False)
-        else:
-            maximum_value = self.max(dim, keepdim=True)[0]
+        maximum_value = self.max(dim, keepdim=True, return_argmax=False)
         logits = self - maximum_value
         with cfg.temp_override({"functions.exp.all_neg": True}):
             normalize_term = logits.exp().sum(dim, keepdim=True)

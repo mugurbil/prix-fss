@@ -40,7 +40,7 @@ functions:
     range_scales: [20, 12, 6, 0]
     saturate: True
     window_endpoint_tables: True
-    bior_size_bits: 12
+    bior_size_bits: 10
     lut_max_bits: 16
   sigmoid_tanh:
     method: "bior"

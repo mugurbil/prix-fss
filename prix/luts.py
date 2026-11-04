@@ -106,10 +106,14 @@ class LookupTables:
             "erf_bior_lut_only",
             "gelu_haar",
             "gelu_bior",
+            "gelu_haar_sym",
+            "gelu_bior_sym",
             "gelu_haar_lut_only",
             "gelu_bior_lut_only",
             "silu_haar",
             "silu_bior",
+            "silu_haar_sym",
+            "silu_bior_sym",
             "silu_haar_lut_only",
             "silu_bior_lut_only",
         }
@@ -999,6 +1003,24 @@ class LookupTables:
                 "gelu_bior",
                 device=device,
             )
+        elif name == "gelu_haar_sym":
+            cls.generate_haar(
+                cfg.functions.gelu.lut_max_bits,
+                cfg.functions.gelu.haar_size_bits,
+                lambda x: relu_fn(x) - gelu_fn(x),
+                "gelu_haar_sym",
+                negative_values=True,
+                device=device,
+            )
+        elif name == "gelu_bior_sym":
+            cls.generate_bior(
+                cfg.functions.gelu.lut_max_bits,
+                cfg.functions.gelu.bior_size_bits,
+                lambda x: relu_fn(x) - gelu_fn(x),
+                "gelu_bior_sym",
+                negative_values=True,
+                device=device,
+            )
         elif name == "gelu_haar_lut_only":
             cls.generate_haar(
                 cfg.functions.gelu.lut_max_bits,
@@ -1031,6 +1053,24 @@ class LookupTables:
                 cfg.functions.silu.bior_size_bits,
                 lambda x: relu_fn(x) - silu_fn(x),
                 "silu_bior",
+                device=device,
+            )
+        elif name == "silu_haar_sym":
+            cls.generate_haar(
+                cfg.functions.silu.lut_max_bits,
+                cfg.functions.silu.haar_size_bits,
+                lambda x: relu_fn(x) - silu_fn(x),
+                "silu_haar_sym",
+                negative_values=True,
+                device=device,
+            )
+        elif name == "silu_bior_sym":
+            cls.generate_bior(
+                cfg.functions.silu.lut_max_bits,
+                cfg.functions.silu.bior_size_bits,
+                lambda x: relu_fn(x) - silu_fn(x),
+                "silu_bior_sym",
+                negative_values=True,
                 device=device,
             )
         elif name == "silu_haar_lut_only":
@@ -1089,5 +1129,7 @@ class LookupTables:
             cls._build_lut_by_name("erf_haar", device=device)
         if cfg.functions.gelu.method in lut_methods:
             cls._build_lut_by_name("gelu_haar", device=device)
+            cls._build_lut_by_name("gelu_bior_sym", device=device)
         if cfg.functions.silu.method in lut_methods:
             cls._build_lut_by_name("silu_haar", device=device)
+            cls._build_lut_by_name("silu_bior_sym", device=device)

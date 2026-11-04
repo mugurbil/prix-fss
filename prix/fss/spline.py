@@ -90,6 +90,16 @@ def _vconvert(seed):
     return wL, wR
 
 
+def _prg4_and_vconvert(seed):
+    """Combines PRG4 tree expansion and VDCF conversion for `seed` (2, ...).
+
+    Returns `(sL, tL, sR, tR, wL, wR)`.
+    """
+    sL, tL, _, sR, tR, _ = _prg4(seed, False)
+    wL, wR = _vconvert(seed)
+    return sL, tL, sR, tR, wL, wR
+
+
 @_fss_jit(static_argnames=("nbits",), eager_aes=False)
 def vdcf_gen_jit(alpha, beta, k0_0, k1_0, nbits: int):
     """Generates vector-payload DCF keys for `beta * 1{x < alpha}`.
@@ -118,10 +128,13 @@ def vdcf_gen_jit(alpha, beta, k0_0, k1_0, nbits: int):
         go_right = alpha_i == jnp.uint64(1)
         gr = go_right[:, None]
 
-        s0L, t0L, _, s0R, t0R, _ = _prg4(s0, True)
-        s1L, t1L, _, s1R, t1R, _ = _prg4(s1, True)
-        w0L, w0R = _vconvert(s0)
-        w1L, w1R = _vconvert(s1)
+        sL, tL, sR, tR, wL, wR = _prg4_and_vconvert(jnp.stack([s0, s1], axis=1))
+        s0L, s1L = sL[:, 0], sL[:, 1]
+        t0L, t1L = tL[0], tL[1]
+        s0R, s1R = sR[:, 0], sR[:, 1]
+        t0R, t1R = tR[0], tR[1]
+        w0L, w1L = wL[0], wL[1]
+        w0R, w1R = wR[0], wR[1]
         v0L, v0R = w0L[:, :p], w0R[:, :p]
         v1L, v1R = w1L[:, :p], w1R[:, :p]
 
@@ -183,8 +196,7 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
         x_i = (x >> shift) & jnp.uint64(1)
         go_right = x_i == jnp.uint64(1)
 
-        sL, tL, _, sR, tR, _ = _prg4(s, True)
-        wL, wR = _vconvert(s)
+        sL, tL, sR, tR, wL, wR = _prg4_and_vconvert(s)
         s_cw, t_cw_L, t_cw_R = _cw_unpack(cw_all[i], True)
         v_cw = v_cw_all[i]
 
@@ -321,6 +333,10 @@ def _silu(x):
     return x / (1.0 + np.exp(-x))
 
 
+def _sigmoid(x):
+    return 1.0 / (1.0 + np.exp(-x))
+
+
 def _fit(fn, a, b, degree):
     """Near-minimax fit of `fn` on `[a, b]` in powers of `z = x - a`.
 
@@ -340,10 +356,34 @@ def _edges(fn_name, params, f):
     """Interior breakpoints, rounded to the fixed-point grid."""
     m_in = int(params["intervals"])
     bound = float(params["bound"])
-    if fn_name in ("gelu", "silu"):
+    d = int(params["degree"])
+    if fn_name in ("gelu", "silu", "erf", "sigmoid", "tanh"):
         if m_in % 2:
             raise ValueError(f"functions.{fn_name}.intervals must be even")
-        edges = np.linspace(-bound, bound, m_in + 1)
+        if fn_name == "gelu":
+            fn = _gelu
+        elif fn_name == "silu":
+            fn = _silu
+        elif fn_name == "erf":
+            from scipy.special import erf
+
+            fn = erf
+        elif fn_name == "sigmoid":
+            fn = _sigmoid
+        else:
+            fn = np.tanh
+
+        grid = np.linspace(-bound, bound, 4097)
+        dx = grid[1] - grid[0]
+        deriv = fn(grid)
+        for _ in range(d + 1):
+            deriv = np.gradient(deriv, dx)
+        density = (np.abs(deriv) + 1e-4) ** (1.0 / (d + 1))
+        cdf = np.cumsum(density) - density[0]
+        cdf = cdf / cdf[-1]
+        u = np.linspace(0.0, 1.0, m_in + 1)
+        edges = np.interp(u, cdf, grid)
+        edges = 0.5 * (edges - edges[::-1])
     elif fn_name == "exp":
         # nExp: widths grow as exp(-x / 3), which equalizes the degree-2 error
         # term h^3 exp(x) across [-bound, 0].
@@ -367,6 +407,20 @@ def _pieces(fn_name, params, f):
         fn = _gelu if fn_name == "gelu" else _silu
         tail_lo = np.zeros(1)  # x < -bound: 0
         tail_hi = np.array([hi, 1.0])  # x >= bound: x
+    elif fn_name == "sigmoid":
+        fn = _sigmoid
+        tail_lo = np.zeros(1)  # x < -bound: 0
+        tail_hi = np.array([1.0])  # x >= bound: 1
+    elif fn_name == "tanh":
+        fn = np.tanh
+        tail_lo = np.array([-1.0])  # x < -bound: -1
+        tail_hi = np.array([1.0])  # x >= bound: 1
+    elif fn_name == "erf":
+        from scipy.special import erf
+
+        fn = erf
+        tail_lo = np.array([-1.0])  # x < -bound: -1
+        tail_hi = np.array([1.0])  # x >= bound: 1
     else:
         fn = np.exp
         tail_lo = np.zeros(1)  # x < -bound: 0

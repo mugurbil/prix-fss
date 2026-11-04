@@ -99,7 +99,7 @@ stage_smoke() {
 
 stage_fss_main() {
   if [[ "$SMOKE" == "1" ]]; then
-    $FSS --modes default,sigma_ext --models bert_base_16 --n-prim 64 --repeats 2 --skip-sublayers $PRG_FLAGS $LOADF \
+    $FSS --modes default,fss,sigma_ext,fusefss --models bert_base_16 --n-prim 64 --repeats 2 --skip-sublayers $PRG_FLAGS $LOADF \
       --out "$OUT/fss_modes_cpu_${CPU}.json" || return 1
     $FSS --modes default --models bert_base_16 --skip-primitives --skip-sublayers --repeats 2 --online-only $PRG_FLAGS $LOADF \
       --out "$OUT/fss_modes_cpu_online_${CPU}.json"
@@ -109,7 +109,7 @@ stage_fss_main() {
     --out "$OUT/fss_modes_cpu_${CPU}.json" || return 1
   $FSS --models bert_base,bert_base_16,bert_large,gpt2_64,gpt2_128 --skip-primitives --skip-sublayers --repeats 10 --online-only \
     $PRG_FLAGS $LOADF --out "$OUT/fss_modes_cpu_online_${CPU}.json" || return 1
-  $FSS --modes default,wave_det,sigma_ext,curl,shaft --models bert_base_full --skip-primitives --skip-sublayers --repeats 5 \
+  $FSS --modes default,fss,wave_det,sigma_ext,fusefss,curl,shaft --models bert_base_full --skip-primitives --skip-sublayers --repeats 5 \
     $PRG_FLAGS $LOADF --out "$OUT/fss_bert_base_full_cpu_${CPU}.json"
 }
 

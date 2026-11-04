@@ -472,7 +472,11 @@ class TrustedThirdParty(TupleProvider):
             (n,), bitlength=1, generator=generator, device=device
         )
         msb_r_sh = jax.lax.bitcast_convert_type(msb_raw, jnp.uint64)
-        b2a_shape = ((2,) + shape) if mode_s == "ltz_abs_lt" else shape
+        b2a_shape = (
+            ((int(mode_s.split("_")[1]),) + shape)
+            if mode_s.startswith("multi_")
+            else (((2,) + shape) if mode_s == "ltz_abs_lt" else shape)
+        )
         rB_sh = generate_kbit_random_tensor(
             b2a_shape, bitlength=1, generator=generator, device=device
         )
@@ -506,7 +510,7 @@ class TrustedThirdParty(TupleProvider):
                     shape, generator=generator, device=device
                 )
 
-        if mode_s == "ltz":
+        if mode_s == "ltz" or mode_s.startswith("multi_"):
             return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh
         return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh, w_sh
 
@@ -1141,7 +1145,11 @@ class TTPServer:
         cw_i64 = jax.lax.bitcast_convert_type(cw_all, DATATYPE)
         comm.get().send(cw_i64, 1)
 
-        b2a_shape = ((2,) + shape) if mode_s == "ltz_abs_lt" else shape
+        b2a_shape = (
+            ((int(mode_s.split("_")[1]),) + shape)
+            if mode_s.startswith("multi_")
+            else (((2,) + shape) if mode_s == "ltz_abs_lt" else shape)
+        )
         rB = self._get_binary_prss(b2a_shape, bitlength=1)
         self._pending_dcf_rA = rB - self._get_additive_prss(
             b2a_shape, remove_rank=True

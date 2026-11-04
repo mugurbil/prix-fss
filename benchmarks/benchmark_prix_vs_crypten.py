@@ -58,6 +58,8 @@ import numpy as np
 
 MODES = [
     # (key, title, config file, number of Fission evaluators)
+    ("default", "PriX default", "default.yaml", 0),
+    ("fss", "PriX FSS", "fss.yaml", 0),
     ("crypten", "CrypTen approximations", "approximations.yaml", 0),
     ("poly", "PUMA/Nimbus piecewise poly", "poly.yaml", 0),
     ("shaft", "SHAFT (Fourier + ODE)", "shaft.yaml", 0),
@@ -65,6 +67,7 @@ MODES = [
     ("fission", "Fission evaluator", "fission.yaml", 1),
 ]
 MODE_KEYS = [m[0] for m in MODES]
+CRYPTEN_MODES = ("crypten", "poly", "shaft", "curl", "fission")
 SHAFT_BASELINE_LABEL = (
     "SHAFT baseline runs against official upstream andeskyl/SHAFT repository "
     "(NDSS 2025); TFP simulated dealer"
@@ -1208,7 +1211,7 @@ def run_baseline(
     """Run baseline benchmark modes (SHAFT or CrypTen/Curl)."""
     results = {}
     for key, _title, cfg_name, n_eval in MODES:
-        if key not in modes:
+        if key not in modes or key not in CRYPTEN_MODES:
             continue
         is_shaft = key.startswith("shaft")
         if is_shaft:

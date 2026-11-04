@@ -119,6 +119,7 @@ _METHOD_KEYS = {
         "poly": (),
         "reciprocal": (),
         "fourier": _ST_FS,
+        "fusefss": _SPLINE,
         "fission": (),
     },
     "trigonometry": {
@@ -133,6 +134,7 @@ _METHOD_KEYS = {
         "Taylor": ("iterations",),
         "poly": (),
         "fourier": _FS,
+        "fusefss": _SPLINE,
         "fission": (),
     },
     "gelu": {
@@ -305,6 +307,7 @@ class TestPresetConfigs(unittest.TestCase):
             ("wave_paper", "wave"),
             ("shaft_paper", "shaft"),
             ("crypten_paper", "crypten"),
+            ("sigma_paper", "sigma"),
         )
         self.assertEqual(dict(pairs), PrixConfig._REMOVED_PRESETS)
         for old, new in pairs:
@@ -326,10 +329,6 @@ class TestPresetConfigs(unittest.TestCase):
         )  # SIGMA's 13-bit float rsqrt
         self.assertEqual(
             (cfg.encoder.precision_bits, cfg.mpc.fss_bits), (16, 64)
-        )
-        _, cfg = _load("sigma_paper")
-        self.assertEqual(
-            (cfg.encoder.precision_bits, cfg.mpc.fss_bits), (12, 50)
         )
         _, cfg = _load("wave")
         self.assertEqual(cfg.encoder.lut_shift, "exact")

@@ -25,6 +25,7 @@ from prix.approximations.dispatch import _shl
 from prix.approximations.dispatch import permute_reveal_evaluate_share
 import prix.communicator as comm
 from prix.config import cfg
+import prix.fss as fss
 from prix.luts import LookupTables
 
 
@@ -58,8 +59,6 @@ def _nexp_lut(self, method):
             # (Pi^TR, 1 round, j-level DCF). TR is exact modulo 2^(64-j);
             # only the low 2*log2(size) bits of x are used below (as the two
             # LUT indices), so that is enough.
-            from prix import fss
-
             x = fss.sigma_tr_trunc(self, step_bits)
         else:
             x = (
@@ -69,10 +68,21 @@ def _nexp_lut(self, method):
             )
         d = self < 16
         c = d * x + (1 - d) * (float(size * size - 1) / float(precision))
-        t0 = _eval_haar_lut(c, luts.get_lut("nexp_low", self.device), 0)
-        t1 = _eval_haar_lut(
-            c, luts.get_lut("nexp_high", self.device), size_bits
-        )
+        if comm.fss_active(cfg.encoder.lut_indexing == "sigma"):
+            c_high = fss.sigma_tr_trunc(c, size_bits)
+            low_lut = luts.get_lut("nexp_low", self.device)
+            high_lut = luts.get_lut("nexp_high", self.device)
+            t01 = fss.wave_haar_lut(
+                prix.stack([c, c_high]),
+                jnp.stack([low_lut, high_lut], axis=0),
+                0,
+            )
+            t0, t1 = t01[0], t01[1]
+        else:
+            t0 = _eval_haar_lut(c, luts.get_lut("nexp_low", self.device), 0)
+            t1 = _eval_haar_lut(
+                c, luts.get_lut("nexp_high", self.device), size_bits
+            )
         return t0 * t1
     elif method == "haar":
         check = self < (2**cfg.functions.exp.lut_max_bits)
@@ -410,14 +420,29 @@ def _range_ext_inv_sqrt(self, kind):
     tables = jnp.stack(
         [luts.get_lut(f"{prefix}{e}", self.device) for e in scales]
     )
-    ys = evaluate(xs, tables, truncation)
 
     K = len(scales)
-    cmp = [self - float(2 ** (max_bits - scales[k + 1])) for k in range(K - 1)]
+    cmp_thresholds = [
+        float(2 ** (max_bits - scales[k + 1])) for k in range(K - 1)
+    ]
     x_hi = float(2 ** (max_bits - scales[0]))
     if saturate:
-        cmp += [self - x_hi, self - 2.0 ** (-f)]
-    lt = prix.stack(cmp) < 0
+        cmp_thresholds += [x_hi, 2.0 ** (-f)]
+
+    if comm.fss_active(
+        cfg.encoder.lut_indexing in ("wave", "wave_prob")
+        and getattr(cfg.mpc, "protocol", "beaver") == "fss"
+    ):
+        ys, lt = fss.fss_multi_lut_and_lt(
+            self, xs, tables, truncation, cmp_thresholds, kind=kind
+        )
+    else:
+        ys = evaluate(xs, tables, truncation)
+        if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
+            lt = fss.fss_lt_multi_const(self, cmp_thresholds)
+        else:
+            cmp = [self - t for t in cmp_thresholds]
+            lt = prix.stack(cmp) < 0
     sel = [lt[k] for k in range(K - 1)]
     vals = [ys[k + 1] - ys[k] for k in range(K - 1)]
     if saturate:
@@ -435,7 +460,9 @@ def _float_lut_inv_sqrt(self):
     ringprobe.record_range(
         "inv_sqrt.float_lut", self, 2.0 ** (-f), float(2**kmax)
     )
-    onehot, ks, t = _msb_onehot_normalize(self, -f, kmax, mb + 1, below=True)
+    onehot, ks, t = _msb_onehot_normalize(
+        self, -f, kmax, mb + 1, below=True, round_nearest=True
+    )
     base = _onehot_combine(
         onehot, ks, lambda k: 0 if k is None else (k + f - 1) * (1 << mb)
     )

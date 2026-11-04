@@ -982,7 +982,7 @@ class TrustedFirstParty(TupleProvider):
     def generate_dcf_key(self, size, nbits=63, mode="ltz", device=None):
         """Generate correlated FSS/DCF comparison keys and masks.
 
-        Supports `mode` in ('ltz', 'relu', 'ltz_abs_lt').
+        Supports `mode` in ('ltz', 'relu', 'ltz_abs_lt', 'multi_<M>').
         """
         import prix
         from prix.fss import _tfp_dcf_key_jit
@@ -995,18 +995,33 @@ class TrustedFirstParty(TupleProvider):
         g0 = prix.generators.get("prev")
         g1 = prix.generators.get("next")
         lanes = fss_prg_lanes()
-        s_glob, c_glob = g_glob.next_offset((4 + 2 * (lanes - 1)) * n)
-        k_przs = 4 if mode == "ltz" else (5 if mode == "relu" else 7)
-        s0, c0 = g0.next_offset(k_przs * n)
-        s1, c1 = g1.next_offset(k_przs * n)
-        # Key: nbits-level DPF CWs + r_in share + msb(r) bit + B2A masks
-        # (rA, rB) [+ w = rA * r_in].
-        if mode == "ltz":
+        if mode.startswith("multi_"):
+            m_multi = int(mode.split("_")[1])
+            s_glob, c_glob = g_glob.next_offset(
+                (3 + m_multi + 2 * (lanes - 1)) * n
+            )
+            k_przs = 2 + 2 * m_multi
+            _acct_fss_key(
+                n,
+                dpf_levels=int(nbits),
+                ring_elems=1 + m_multi,
+                bit_elems=1 + m_multi,
+            )
+        elif mode == "ltz":
+            s_glob, c_glob = g_glob.next_offset((4 + 2 * (lanes - 1)) * n)
+            k_przs = 4
             _acct_fss_key(n, dpf_levels=int(nbits), ring_elems=2, bit_elems=2)
         elif mode == "relu":
+            s_glob, c_glob = g_glob.next_offset((4 + 2 * (lanes - 1)) * n)
+            k_przs = 5
             _acct_fss_key(n, dpf_levels=int(nbits), ring_elems=3, bit_elems=2)
         else:
+            s_glob, c_glob = g_glob.next_offset((4 + 2 * (lanes - 1)) * n)
+            k_przs = 7
             _acct_fss_key(n, dpf_levels=int(nbits), ring_elems=4, bit_elems=3)
+
+        s0, c0 = g0.next_offset(k_przs * n)
+        s1, c1 = g1.next_offset(k_przs * n)
         outs = _tfp_dcf_key_jit(
             c_glob,
             c0,

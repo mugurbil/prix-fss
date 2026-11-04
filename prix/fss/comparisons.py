@@ -233,6 +233,43 @@ def fss_msb_eval_3way_jit(
     )
 
 
+@_fss_jit(static_argnames=("party_id", "nbits"))
+def fss_msb_eval_multi_jit(
+    x_hat_i64: jnp.ndarray,
+    thr_i64: jnp.ndarray,
+    s_init: jnp.ndarray,
+    cw_all: jnp.ndarray,
+    msb_r_sh: jnp.ndarray,
+    party_id: int,
+    nbits: int = 63,
+):
+    """Evaluates M shifted comparisons against 1 DPF key and 1 opened `x_hat`.
+
+    For each threshold `thr_m`, evaluates `1{x < thr_m}` using SIGMA Lemma 1.
+    Returns binary shares of shape `(M, *x_hat.shape)`.
+    """
+    orig_shape = x_hat_i64.shape
+    m = int(thr_i64.shape[0])
+    xh0 = jax.lax.bitcast_convert_type(x_hat_i64.reshape(-1), jnp.uint64)
+    thr_u = jax.lax.bitcast_convert_type(thr_i64.reshape(m, 1), jnp.uint64)
+    xh_all = xh0[None, :] - thr_u  # shape (m, n)
+    low_mask = (
+        (jnp.uint64(1) << jnp.uint64(nbits)) - jnp.uint64(1)
+        if nbits < 64
+        else ~jnp.uint64(0)
+    )
+    z_all = (~xh_all) & low_mask
+    lanes = _lanes(s_init, xh0)
+    s_b = s_init[:, None, :] if lanes else s_init[None, :]
+    cw_b = cw_all[:, :, None, :] if lanes else cw_all[:, None, :]
+    acc_all = dpf_eval_lt_jit(z_all, s_b, cw_b, party_id, nbits)
+    b_all = acc_all ^ msb_r_sh[None, :]
+    if party_id == 1:
+        msb_all = (xh_all >> jnp.uint64(nbits)) & jnp.uint64(1)
+        b_all = b_all ^ msb_all
+    return b_all.astype(DATATYPE).reshape((m,) + orig_shape)
+
+
 @functools.partial(jax.jit, static_argnames=("is_rank0",))
 def _b2a_combine_jit(rA_share, z, is_rank0: bool):
     res = rA_share * (jnp.int64(1) - jnp.int64(2) * z)
@@ -291,11 +328,26 @@ def _tfp_dcf_key_jit(
 ):
     """Generates correlated FSS/DCF keys and B2A/DReLU masks in TFP."""
     n = int(np.prod(shape)) if len(shape) > 0 else 1
-    glob_raw = _sm64_raw(s_glob, c_glob, (4 + 2 * (lanes - 1), n))
+    is_multi = mode.startswith("multi_")
+    m_multi = int(mode.split("_")[1]) if is_multi else 0
+    k_glob = (
+        3 + m_multi + 2 * (lanes - 1) if is_multi else (4 + 2 * (lanes - 1))
+    )
+    glob_raw = _sm64_raw(s_glob, c_glob, (k_glob, n))
     r_in = glob_raw[0]
-    k0_0 = seed_from_raw(glob_raw[1], glob_raw[4] if lanes == 2 else None)
-    k1_0 = seed_from_raw(glob_raw[2], glob_raw[5] if lanes == 2 else None)
-    r_bits = glob_raw[3]
+    k0_0 = seed_from_raw(
+        glob_raw[1],
+        glob_raw[3 + m_multi]
+        if (is_multi and lanes == 2)
+        else (glob_raw[4] if lanes == 2 else None),
+    )
+    k1_0 = seed_from_raw(
+        glob_raw[2],
+        glob_raw[4 + m_multi]
+        if (is_multi and lanes == 2)
+        else (glob_raw[5] if lanes == 2 else None),
+    )
+    r_bits = glob_raw[3 : 3 + m_multi] if is_multi else glob_raw[3]
 
     neg_r_u = jax.lax.bitcast_convert_type(-r_in, jnp.uint64)
     low_mask = (
@@ -308,7 +360,28 @@ def _tfp_dcf_key_jit(
     cw_all = dpf_gen_jit(alpha, k0_0, k1_0, nbits)
     s_init = k0_0 if is_rank0 else k1_0
 
-    if mode == "ltz":
+    if is_multi:
+        k_przs = 2 + 2 * m_multi
+        p0 = _sm64_raw(s0, c0, (k_przs, n))
+        p1 = _sm64_raw(s1, c1, (k_przs, n))
+        diff_a = p0[: 1 + m_multi] - p1[: 1 + m_multi]
+        diff_b = (p0[1 + m_multi :] ^ p1[1 + m_multi :]) & jnp.int64(1)
+        r_bits_m = r_bits & jnp.int64(1)
+        out_b2a_shape = (m_multi,) + shape
+        if is_rank0:
+            r_in_sh = (diff_a[0] + r_in).reshape(shape)
+            rA_sh = (diff_a[1 : 1 + m_multi] + r_bits_m).reshape(out_b2a_shape)
+            msb_r_sh = (
+                jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64) ^ msb_r
+            )
+            rB_sh = (diff_b[1 : 1 + m_multi] ^ r_bits_m).reshape(out_b2a_shape)
+        else:
+            r_in_sh = diff_a[0].reshape(shape)
+            rA_sh = diff_a[1 : 1 + m_multi].reshape(out_b2a_shape)
+            msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
+            rB_sh = diff_b[1 : 1 + m_multi].reshape(out_b2a_shape)
+        return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh
+    elif mode == "ltz":
         p0 = _sm64_raw(s0, c0, (4, n))
         p1 = _sm64_raw(s1, c1, (4, n))
         diff_a = p0[:2] - p1[:2]
@@ -501,3 +574,48 @@ def fss_ltz_and_abs_lt(x, width, return_neg_part=False):
         )
         return ltz_arr, check_arr, neg_part_arr
     return ltz_arr, check_arr
+
+
+def fss_lt_multi_const(x, thresholds, thresholds_are_raw: bool = False):
+    """Evaluates `x < threshold` for multiple thresholds in 2 rounds.
+
+    Uses a SINGLE DPF key and a SINGLE opened `x_hat = x + r_in` (8 B/elem)
+    for all M thresholds simultaneously:
+      - Round 1: open `x_hat = x + r_in` (8 B/elem), evaluate DPF across all M
+        shifted queries `x_hat - thr_m`.
+      - Round 2: open M bit-packed B2A bits (M/8 B/elem), reconstruct binary
+        comparisons in Z_{2^64}.
+    Returns an `Array` of shape `(M, *x.shape)` with `precision=0`.
+    """
+    from prix.array import Array
+    from prix.array import Ptype
+    from prix.provider import get_default_provider
+
+    provider = get_default_provider()
+    nbits = get_fss_nbits()
+    party_id = comm.get().get_rank()
+    is_rank0 = party_id == 0
+
+    if thresholds_are_raw:
+        thr_i64 = jnp.asarray(thresholds, dtype=DATATYPE)
+    else:
+        thr_i64 = jnp.asarray(
+            [int(round(float(t) * (1 << x.precision))) for t in thresholds],
+            dtype=DATATYPE,
+        )
+    m = int(thr_i64.shape[0])
+    r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh = provider.generate_dcf_key(
+        x.size(), nbits=nbits, mode=f"multi_{m}", device=x.device
+    )
+    x_hat = comm.get().all_reduce(x.share + r_in_sh, op="sum")
+    b_all = fss_msb_eval_multi_jit(
+        x_hat, thr_i64, s_init, cw_all, msb_r_sh, party_id, nbits
+    )
+    z_all = reveal_packed_bits(b_all ^ rB_sh)
+    out_share = _b2a_combine_jit(rA_sh, z_all, is_rank0)
+    return Array.from_shares(
+        out_share,
+        precision=0,
+        device=x.device,
+        ptype=Ptype.arithmetic,
+    )

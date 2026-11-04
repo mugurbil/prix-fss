@@ -40,17 +40,22 @@ functions:
     method: "float_lut"     # SIGMA's rsqrt: 13-bit float (6-bit exponent, 7-bit mantissa) indexing a point-sampled 2^13-entry table; covers every positive input (the old [0, 16) "tailored_haar" table is not SIGMA's)
     mantissa_bits: 7
   sigmoid_tanh:
-    method: "haar"
-    haar_size_bits: 8
-    sigmoid_lut_max_bits: 6
-    tanh_lut_max_bits: 5
+    method: "fusefss"
+    spline_degree: 2
+    spline_intervals: 16
+    spline_bound: 6.0
+    spline_input_bits: 7
+    spline_coeff_bits: 16
   trigonometry:
     method: "haar"
     haar_size_bits: 8
   erf:
-    method: "haar"
-    haar_size_bits: 8
-    lut_max_bits: 5
+    method: "fusefss"
+    spline_degree: 2
+    spline_intervals: 16
+    spline_bound: 4.0
+    spline_input_bits: 7
+    spline_coeff_bits: 16
   gelu:
     method: "fusefss"
     spline_degree: 2

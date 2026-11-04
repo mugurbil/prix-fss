@@ -1541,13 +1541,13 @@ def test_accuracy_sweep_paper_bounds_and_modes():
     for expected in (
         "default",
         "fss",
+        "fusefss",
         "wave",
         "sigma",
         "curl",
         "poly",
         "shaft",
         "crypten",
-        "sigma_paper",
         "puma",
     ):
         assert expected in modes, f"Missing {expected} in DEFAULT_MODES"
@@ -1614,6 +1614,8 @@ def test_prix_vs_crypten_micro_refs_and_modes():
 
     mode_keys = [m[0] for m in bpc.MODES]
     for expected in (
+        "default",
+        "fss",
         "crypten",
         "poly",
         "shaft",

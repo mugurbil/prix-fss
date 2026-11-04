@@ -62,10 +62,17 @@ def unpack_bits(packed_i64, shape):
     return flat.reshape(shape)
 
 
-def reveal_packed_bits(bit_share):
+def reveal_packed_bits(bit_share, async_op: bool = False):
     """Reveals a binary-shared {0, 1} tensor via bit-packed all_reduce."""
     shape = bit_share.shape
     packed = pack_bits(bit_share)
+    if async_op:
+        from prix.communicator import AsyncCommHandle
+
+        h = comm.get().all_reduce(packed, op="bxor", async_op=True)
+        return AsyncCommHandle(
+            lambda: unpack_bits(h.wait(), shape), h.is_completed
+        )
     revealed_packed = comm.get().all_reduce(packed, op="bxor")
     return unpack_bits(revealed_packed, shape)
 

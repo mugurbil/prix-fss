@@ -325,7 +325,8 @@ def set_mode(mode, device=None, overrides=None):
         with PriX's range-extended LayerNorm
       - 'sigma': SIGMA Function Secret Sharing (DPF/DCF comparisons, bit-packed
         B2A, static-weight correlations, 0th-order Haar FSS LUTs), f=16 and
-        64-bit comparisons; 'sigma_paper': published f=12 and 50-bit comparisons
+        64-bit comparisons (published f=12 and 50-bit comparisons available via
+        ablation variant 'sigma_paper')
       - 'poly': PUMA / Nimbus piecewise low-degree polynomials (no LUTs)
       - 'shaft': SHAFT 1-round Fourier activations + constant-round ODE Softmax
         with EGK truncation

@@ -55,11 +55,13 @@ from prix.fss.comparisons import _ltz_abs_lt_combine_jit
 from prix.fss.comparisons import _tfp_dcf_key_jit
 from prix.fss.comparisons import dpf_eval_lt_jit
 from prix.fss.comparisons import dpf_gen_jit
+from prix.fss.comparisons import fss_lt_multi_const
 from prix.fss.comparisons import fss_ltz
 from prix.fss.comparisons import fss_ltz_and_abs_lt
 from prix.fss.comparisons import fss_max_pairwise
 from prix.fss.comparisons import fss_msb_eval_3way_jit
 from prix.fss.comparisons import fss_msb_eval_jit
+from prix.fss.comparisons import fss_msb_eval_multi_jit
 from prix.fss.comparisons import fss_relu
 from prix.fss.comparisons import get_fss_nbits
 from prix.fss.primitives import _BIT_SHIFTS_U64
@@ -127,6 +129,8 @@ from prix.fss.wave import _wave_bior_r1_jit
 from prix.fss.wave import _wave_bior_r2_jit
 from prix.fss.wave import _wave_haar_r1_jit
 from prix.fss.wave import _wave_haar_r2_jit
+from prix.fss.wave import fss_gated_lut
+from prix.fss.wave import fss_multi_lut_and_lt
 from prix.fss.wave import grotto_segment_parities_jit
 from prix.fss.wave import wave_bior_lut
 from prix.fss.wave import wave_haar_lut

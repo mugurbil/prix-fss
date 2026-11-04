@@ -27,6 +27,7 @@ from prix.encoder import DATATYPE
 from prix.encoder import to_jax
 from prix.evaluator import EvaluatorClient
 from prix.evaluator import check_supported as check_evaluator_supported
+import prix.fss as fss
 from prix.random import _invert_permutation
 from prix.random import fourier_series
 
@@ -286,7 +287,9 @@ def _fss_cmp_max_real_bits():
     return None
 
 
-def _msb_onehot_normalize(x, kmin, kmax, out_bits, below=False):
+def _msb_onehot_normalize(
+    x, kmin, kmax, out_bits, below=False, round_nearest=False
+):
     """Normalize `x` by MSB bucket using one batched comparison.
 
     Buckets are [2^k, 2^(k+1)) for k in [kmin, kmax) in real units (the top
@@ -319,9 +322,13 @@ def _msb_onehot_normalize(x, kmin, kmax, out_bits, below=False):
             f"MSB normalisation range [{kmin}, {kmax}) unsupported at f={f}"
         )
     thr = list(range(kmin if below else kmin + 1, kmax))
-    ge = 1 - (
-        prix.stack([x - float(2.0**k) for k in thr]) < 0
-    )  # ge[i] = [x >= 2^thr[i]]
+    if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
+        raw_thr = [1 << (k + f) for k in thr]
+        ge = 1 - fss.fss_lt_multi_const(x, raw_thr, thresholds_are_raw=True)
+    else:
+        ge = 1 - (
+            prix.stack([x - float(2.0**k) for k in thr]) < 0
+        )  # ge[i] = [x >= 2^thr[i]]
     if len(thr) > 1:
         onehot = prix.cat([1 - ge[0:1], ge[:-1] - ge[1:], ge[-1:]])
     else:
@@ -340,7 +347,17 @@ def _msb_onehot_normalize(x, kmin, kmax, out_bits, below=False):
     xs = x.clone()
     with IgnoreEncodings([xs, S]):
         prod = xs * S
-    t = prod.egk_trunc_pr(62, f + P - int(out_bits))
+    shift = f + P - int(out_bits)
+    if (
+        round_nearest
+        and shift > 0
+        and comm.fss_active(
+            getattr(cfg.encoder, "trunc_pr", "egk") == "sigma_ars"
+        )
+    ):
+        if comm.get().get_rank() == 0:
+            prod.share = prod.share + jnp.int64(1 << (shift - 1))
+    t = prod.egk_trunc_pr(62, shift)
     t.precision = int(out_bits)
     return onehot, ks, t
 

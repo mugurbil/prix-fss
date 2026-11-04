@@ -31,7 +31,6 @@ MODES = (
     "fss",
     "wave",
     "sigma",
-    "sigma_paper",
     "curl",
     "poly",
     "shaft",
@@ -68,7 +67,6 @@ FUNCS = {
 # Documented range restrictions ("Known limits" in the docs): mode -> {fn: grid}
 RANGES = {
     "sigma": {},  # SIGMA's 13-bit float rsqrt covers every positive input
-    "sigma_paper": {},  # f = 12, 50-bit comparisons; same float rsqrt
     "wave": {},  # range-extended inv_sqrt
     "curl": {
         "inv_sqrt": (0.05, 15.9),
@@ -113,14 +111,6 @@ MODE_TOL = {
     "poly": {"log": 0.05, "tanh": 0.03},
     "shaft": {"sigmoid": 0.1, "tanh": 0.15, "erf": 0.1, "log": 0.05},
     "sigma": {
-        "sigmoid": 0.05,
-        "tanh": 0.1,
-        "erf": 0.08,
-        "inv_sqrt": 0.05,
-        "log": 0.15,
-        "reciprocal": 0.04,
-    },
-    "sigma_paper": {
         "sigmoid": 0.05,
         "tanh": 0.1,
         "erf": 0.08,

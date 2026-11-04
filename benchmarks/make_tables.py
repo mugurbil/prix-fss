@@ -93,6 +93,7 @@ OP_ROWS = [
 ]
 FSS_COLS = [
     ("default", "PriX default", r'\texttt{mode="default"}'),
+    ("fss", "PriX FSS", r'\texttt{mode="fss"}'),
     ("wave_det", "Wave", r'\texttt{lut\_indexing="wave"}'),
     ("wave_sigma_tr", "Wave + SIGMA TR", r'\texttt{lut\_indexing="sigma"}'),
     ("wave_prob", "Wave-Prob", r'\texttt{lut\_indexing="wave\_prob"}'),
@@ -102,6 +103,7 @@ FSS_COLS = [
         "SIGMA + ext. LN",
         r'\texttt{mode="sigma"}, wide $1/\sqrt{x}$',
     ),
+    ("fusefss", "FuseFSS", r'\texttt{mode="fusefss"}'),
     ("curl", "Curl", r'\texttt{mode="curl"}'),
     ("shaft", "SHAFT", r'\texttt{mode="shaft"}'),
 ]

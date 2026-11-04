@@ -64,9 +64,11 @@ import prix  # noqa: E402
 
 DEFAULT_VARIANTS = [
     "default",
+    "fss",
     "wave_det",
     "sigma",
     "sigma_ext",
+    "fusefss",
     "curl",
     "shaft",
     "poly",

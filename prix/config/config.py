@@ -116,6 +116,7 @@ METHOD_KEYS = {
         "poly": (),
         "reciprocal": (),
         "fourier": _ST_FS,
+        "fusefss": _SPLINE,
         "fission": (),
     },
     "trigonometry": {
@@ -136,6 +137,7 @@ METHOD_KEYS = {
         "tanh": (),
         "poly": (),
         "fourier": _FS,
+        "fusefss": _SPLINE,
         "fission": (),
     },
     "gelu": {
@@ -250,8 +252,6 @@ class PrixConfig:
         "wave": "wave.yaml",  # Wave + PriX range-extended LayerNorm
         "sigma": "sigma.yaml",  # f=16, 64-bit comparisons
         "fusefss": "fusefss.yaml",  # FuseFSS fused spline gates on sigma
-        # SIGMA's published settings (f=12, 50-bit comparisons)
-        "sigma_paper": "sigma_paper.yaml",
         "poly": "poly.yaml",
         "puma": "puma.yaml",  # PUMA approximations in 2PC + dealer
         "nimbus": "poly.yaml",
@@ -269,6 +269,7 @@ class PrixConfig:
         "wave_paper": "wave",
         "shaft_paper": "shaft",
         "crypten_paper": "crypten",
+        "sigma_paper": "sigma",
     }
 
     @classmethod

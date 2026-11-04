@@ -538,7 +538,6 @@ class TestFSSWorldSize(unittest.TestCase):
         "fss",
         "wave",
         "sigma",
-        "sigma_paper",
         "fusefss",
         "hybrid_he",
     )

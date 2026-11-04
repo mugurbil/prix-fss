@@ -76,6 +76,11 @@ functions:
     sigmoid_fs_terms: 8
     tanh_fs_period: 16
     tanh_fs_terms: 8
+    spline_degree: 2
+    spline_intervals: 16
+    spline_bound: 6.0
+    spline_input_bits: 7
+    spline_coeff_bits: 16
   trigonometry:
     method: "bior"
     iterations: 10
@@ -90,6 +95,11 @@ functions:
     lut_max_bits: 5
     fs_period: 16
     fs_terms: 5
+    spline_degree: 2
+    spline_intervals: 16
+    spline_bound: 4.0
+    spline_input_bits: 7
+    spline_coeff_bits: 16
   gelu:
     method: "bior"      # ReLU(x) - LUT(|x|) on |x| < 2^lut_max_bits: exact tails, needed for real checkpoints (ViT FFN inputs reach |x| ~ 46)
     haar_size_bits: 5

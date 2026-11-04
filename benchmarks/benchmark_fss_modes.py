@@ -264,12 +264,6 @@ PRESET_VARIANTS = {
         None,
         'CrypTen approximations (mode="crypten")',
     ),
-    "sigma_paper": (
-        "sigma_paper",
-        None,
-        None,
-        'SIGMA published paper settings (mode="sigma_paper")',
-    ),
     "puma": ("puma", None, None, 'PUMA published paper settings (mode="puma")'),
 }
 

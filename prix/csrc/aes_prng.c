@@ -840,6 +840,20 @@ int prix_aes128_grotto_parities(const uint64_t* x_J, const uint64_t* z_lo, const
                     uint8_t one_minus_zk = (uint8_t)(1ULL - z_k);
 
                     size_t m = 0;
+                    for (; m + 8 <= two_J; m += 8) {
+                        __m128i ys[8];
+                        aes128_mmo8_same_key(&tree_s[m], rk, ys);
+                        for (int u = 0; u < 8; ++u) {
+                            uint8_t t_cur = tree_t[m + u];
+                            uint8_t t_nr = (uint8_t)(_mm_cvtsi128_si64(ys[u]) & 1LL);
+                            __m128i s_next = _mm_and_si128(ys[u], clear_low2);
+                            if (t_cur) s_next = _mm_xor_si128(s_next, cw_vec);
+                            uint8_t t_next = t_nr ^ (t_cur & t_cw);
+                            beta[m + u] ^= (uint8_t)(one_minus_zk & (t_cur ^ t_next));
+                            tree_s[m + u] = s_next;
+                            tree_t[m + u] = t_next;
+                        }
+                    }
                     for (; m + 4 <= two_J; m += 4) {
                         __m128i ys[4];
                         aes128_mmo4_same_key(tree_s[m], tree_s[m + 1], tree_s[m + 2], tree_s[m + 3], rk, &ys[0],
