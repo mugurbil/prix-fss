@@ -30,16 +30,12 @@ MODES = (
     "default",
     "fss",
     "wave",
-    "wave_paper",
     "sigma",
     "sigma_paper",
     "curl",
-    "curl_paper",
     "poly",
     "shaft",
-    "shaft_paper",
     "crypten",
-    "crypten_paper",
     "fission",
 )
 
@@ -74,34 +70,17 @@ RANGES = {
     "sigma": {},  # SIGMA's 13-bit float rsqrt covers every positive input
     "sigma_paper": {},  # f = 12, 50-bit comparisons; same float rsqrt
     "wave": {},  # range-extended inv_sqrt
-    "wave_paper": {
-        "inv_sqrt": (0.05, 15.9)
-    },  # Wave has no range extension: Curl's [0, 16) table
     "curl": {
         "inv_sqrt": (0.05, 15.9),
         "gelu": (-7.5, 7.5),
     },  # PriX's Curl tables: [0, 16) and [-8, 8) (top bin wraps)
-    "curl_paper": {
-        "inv_sqrt": (0.05, 1.9),
-        "gelu": (-3.5, 3.5),
-    },  # Curl's published tables: [0, 2) and |x| < 4
     "crypten": {
         "erf": (-1.6, 1.6),
         "gelu": (-2.5, 2.5),
         "inv_sqrt": (0.15, 50.0),
     },  # Taylor erf; NR inv_sqrt
-    "crypten_paper": {
-        "erf": (-1.6, 1.6),
-        "gelu": (-2.5, 2.5),
-        "inv_sqrt": (0.15, 50.0),
-    },
     "poly": {"inv_sqrt": (0.15, 50.0)},
     "shaft": {
-        "sigmoid": (-6.0, 6.0),
-        "tanh": (-4.0, 4.0),
-        "inv_sqrt": (0.15, 50.0),
-    },
-    "shaft_paper": {
         "sigmoid": (-6.0, 6.0),
         "tanh": (-4.0, 4.0),
         "inv_sqrt": (0.15, 50.0),
@@ -124,14 +103,6 @@ TOL = {
     "relu": 1e-3,
 }
 MODE_TOL = {
-    "curl_paper": {
-        "exp": 0.7,
-        "gelu": 0.2,
-        "silu": 0.5,
-        "erf": 0.05,
-        "inv_sqrt": 0.2,
-        "reciprocal": 0.06,
-    },  # 2^7-entry reciprocal
     "curl": {
         "exp": 0.7,
         "gelu": 0.2,
@@ -141,7 +112,6 @@ MODE_TOL = {
     },
     "poly": {"log": 0.05, "tanh": 0.03},
     "shaft": {"sigmoid": 0.1, "tanh": 0.15, "erf": 0.1, "log": 0.05},
-    "shaft_paper": {"sigmoid": 0.1, "tanh": 0.15, "erf": 0.1, "log": 0.05},
     "sigma": {
         "sigmoid": 0.05,
         "tanh": 0.1,
@@ -159,17 +129,12 @@ MODE_TOL = {
         "reciprocal": 0.04,
     },
     "wave": {"silu": 0.05},
-    "wave_paper": {"silu": 0.05},
     "crypten": {"erf": 0.05, "gelu": 0.05, "log": 0.05},
-    "crypten_paper": {"erf": 0.05, "gelu": 0.05, "log": 0.05},
 }
 
-# Input std of the LayerNorm check. Curl's published inv_sqrt table stops at 2,
-# so row variances must stay below it.
-LN_STD = {"curl_paper": 0.5}
-SOFTMAX_TOL = {
-    "curl_paper": 0.15
-}  # Curl's 32-entry exp table on [-64, 64), as in test_numerics
+# Per-mode input std of the LayerNorm check and softmax tolerance overrides.
+LN_STD = {}
+SOFTMAX_TOL = {}
 
 
 def _grid(mode, fn):

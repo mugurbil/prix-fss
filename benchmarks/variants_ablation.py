@@ -160,30 +160,6 @@ ABLATION_VARIANTS = {
         "GeLU (deg 3 / deg 6), SPU-style rsqrt / reciprocal with MSB "
         "normalisation, f = 18",
     ),
-    "crypten_paper": (
-        "crypten_paper",
-        {},
-        "CrypTen defaults: limit exp, NR reciprocal (all_pos False), NR "
-        "rsqrt, Taylor erf, CrypTen softmax, with secure EGK truncation",
-    ),
-    "wave_paper": (
-        "wave_paper",
-        {},
-        "Wave's published settings (PyWT bior tables, inv_sqrt on [0, 16)) "
-        "with a secure final shift",
-    ),
-    "curl_paper": (
-        "curl_paper",
-        {},
-        "Curl with its own published table sizes (LayerNorm table on [0, 2)) "
-        "and CrypTen's softmax",
-    ),
-    "shaft_paper": (
-        "shaft_paper",
-        {},
-        "SHAFT's published CrypTen-style Fourier activations and ODE "
-        "softmax, with secure EGK truncation",
-    ),
 }
 
 

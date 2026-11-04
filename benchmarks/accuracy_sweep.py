@@ -26,8 +26,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_MODES = (
-    "default,fss,wave,sigma,curl,poly,shaft,crypten,fission,"
-    "wave_paper,sigma_paper,curl_paper,shaft_paper,puma,crypten_paper"
+    "default,fss,wave,sigma,curl,poly,shaft,crypten,fission,sigma_paper,puma"
 )
 REPS = int(os.environ.get("REPS", "10"))
 rng = np.random.default_rng(0)

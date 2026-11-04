@@ -163,7 +163,7 @@ stage_training_mnist() {
 stage_trunc_failure() {
   local T="$PY benchmarks/trunc_failure_study.py"
   if [[ "$SMOKE" == "1" ]]; then
-    $T --models smollm2_135m --layers 6 --presets crypten_paper,default --trials 2 --seq 16 --stress --stress-n 5000 \
+    $T --models smollm2_135m --layers 6 --presets crypten,default --trials 2 --seq 16 --stress --stress-n 5000 \
       --stress-presets default,sigma --out "$OUT/trunc_failure_${CPU}.json"
     return
   fi
@@ -242,7 +242,7 @@ stage_multihost() {
 
 stage_accuracy() {
   if [[ "$SMOKE" == "1" ]]; then
-    "$PY" benchmarks/accuracy_sweep.py --modes default,sigma,shaft_paper --reps 2 $PRG_FLAGS $LOADF \
+    "$PY" benchmarks/accuracy_sweep.py --modes default,sigma,shaft --reps 2 $PRG_FLAGS $LOADF \
       --out "$OUT/accuracy_sweep_${CPU}.json"
     return
   fi

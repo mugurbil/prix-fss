@@ -1,5 +1,4 @@
 # Preset wave: the Wave preset plus PriX's range-extended LayerNorm (inv_sqrt).
-# Preset wave_paper has Wave's published settings (inv_sqrt on [0, 16)).
 # Everything else (PyWT bior tables, Wave's 2-round LUTs, egk truncation) is
 # Wave, except for the bior LUT's final shift: Wave shifts shares locally,
 # which is insecure; here the tables keep s = 8 extra output bits and the

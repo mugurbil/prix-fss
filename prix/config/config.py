@@ -238,9 +238,7 @@ class PrixConfig:
         # Hybrid HE-MPC linear evaluation via BFV homomorphic encryption
         "hybrid_he": "hybrid_he.yaml",
         "curl": "curl.yaml",  # widened tables, for real checkpoints
-        "curl_paper": "curl_paper.yaml",  # Curl's published settings
         "wave": "wave.yaml",  # Wave + PriX range-extended LayerNorm
-        "wave_paper": "wave_paper.yaml",  # Wave's published settings
         "sigma": "sigma.yaml",  # f=16, 64-bit comparisons
         "fusefss": "fusefss.yaml",  # FuseFSS fused spline gates on sigma
         # SIGMA's published settings (f=12, 50-bit comparisons)
@@ -249,10 +247,7 @@ class PrixConfig:
         "puma": "puma.yaml",  # PUMA approximations in 2PC + dealer
         "nimbus": "poly.yaml",
         "shaft": "shaft.yaml",
-        "shaft_paper": "shaft_paper.yaml",
         "crypten": "approximations.yaml",  # CrypTen approximations + EGK
-        # CrypTen defaults incl. local truncation and CrypTen's softmax
-        "crypten_paper": "crypten_paper.yaml",
         "fission": "fission.yaml",
     }
     _REMOVED_PRESETS = {

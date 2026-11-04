@@ -59,7 +59,7 @@ Returns the security-relevant settings of the running session as a plain dict (b
 
 ## Reproduced protocols that are weaker than PriX's defaults
 
-- **Local share truncation.** SecureML and CrypTen shifted each party's share independently without communication. Because error distributions depended jointly on inputs and shares, the protocol was non-simulatable and leaked input information. PriX has removed local truncation entirely; even paper presets (`crypten_paper`, `shaft_paper`, `wave_paper`) now use secure `[EGK+20]` `TruncPr` or exact shifts.
+- **Local share truncation.** SecureML and CrypTen shifted each party's share independently without communication. Because error distributions depended jointly on inputs and shares, the protocol was non-simulatable and leaked input information. PriX has removed local truncation entirely; every preset, including `sigma_paper`, uses secure `[EGK+20]` `TruncPr` or exact shifts.
 - **SHAFT's Fourier masks.** Upstream SHAFT opens `delta = x - t` with `t ~ U[0, P)` drawn as a real number and not reduced modulo the period, so every opening reveals the input to within one period (`P = 8` for GeLU, `16` for erf; audit #18, pinned in `tests/test_baselines.py`). PriX's `shaft` preset draws `t` uniformly from the whole ring and builds the trigonometric triples from `t mod P*2^f` (`P*2^f` must be a power of two), so the opened value is uniform, at the same cost.
 
 ## Other components

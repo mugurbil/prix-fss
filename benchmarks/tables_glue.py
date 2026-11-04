@@ -55,12 +55,8 @@ VARIANT_LABELS = {
     "shaft": "SHAFT",
     "poly": "Poly",
     "crypten": "CrypTen",
-    "wave_paper": "Wave (paper)",
     "sigma_paper": "SIGMA (paper)",
-    "curl_paper": "Curl (paper)",
-    "shaft_paper": "SHAFT (paper)",
     "puma": "PUMA (paper)",
-    "crypten_paper": "CrypTen (paper)",
 }
 
 # GLUE accuracy numbers reported in original published papers for
@@ -70,23 +66,17 @@ VARIANT_LABELS = {
 PAPER_REPORTED_GLUE = {
     # (task, preset): (paper_task_acc, max_tolerated_plaintext_drop)
     ("bert_base_sst2", "shaft"): (92.4, 1.0),
-    ("bert_base_sst2", "shaft_paper"): (92.4, 1.0),
     ("bert_base_sst2", "curl"): (92.3, 1.0),
-    ("bert_base_sst2", "curl_paper"): (92.3, 1.0),
     ("bert_base_sst2", "sigma"): (92.5, 1.0),
     ("bert_base_sst2", "sigma_paper"): (92.5, 1.0),
     ("bert_base_sst2", "poly"): (92.3, 1.0),
     ("bert_base_sst2", "puma"): (92.3, 1.0),
     ("bert_base_mrpc", "shaft"): (88.0, 2.0),
-    ("bert_base_mrpc", "shaft_paper"): (88.0, 2.0),
     ("bert_base_mrpc", "curl"): (87.5, 2.0),
-    ("bert_base_mrpc", "curl_paper"): (87.5, 2.0),
     ("bert_base_mrpc", "sigma"): (87.8, 2.0),
     ("bert_base_mrpc", "poly"): (87.0, 2.0),
     ("bert_base_mnli", "shaft"): (84.3, 1.5),
-    ("bert_base_mnli", "shaft_paper"): (84.3, 1.5),
     ("bert_base_mnli", "curl"): (84.1, 1.5),
-    ("bert_base_mnli", "curl_paper"): (84.1, 1.5),
 }
 
 

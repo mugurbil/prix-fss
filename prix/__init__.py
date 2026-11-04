@@ -319,22 +319,18 @@ def set_mode(mode, device=None, overrides=None):
         number of parties); 'fss': the same tables as 2-party FSS LUTs with
         SIGMA's 1-round Truncate-Reduce indexing
       - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot) + EGK
-        truncation, widened tables for real checkpoints; 'curl_paper': Curl's
-        published settings (narrow tables, CrypTen's softmax)
+        truncation, widened tables for real checkpoints
       - 'wave': Wave (PoPETs 2025) 2-round FSS Wavelet Look-Up Tables
         (PyWavelets bior2.2 + deterministic DPF/DCF truncation + Beaver 8-tuple)
-        with PriX's range-extended LayerNorm; 'wave_paper': Wave's published
-        settings (inv_sqrt on [0, 16))
+        with PriX's range-extended LayerNorm
       - 'sigma': SIGMA Function Secret Sharing (DPF/DCF comparisons, bit-packed
         B2A, static-weight correlations, 0th-order Haar FSS LUTs), f=16 and
         64-bit comparisons; 'sigma_paper': published f=12 and 50-bit comparisons
       - 'poly': PUMA / Nimbus piecewise low-degree polynomials (no LUTs)
       - 'shaft': SHAFT 1-round Fourier activations + constant-round ODE Softmax
-        with EGK truncation; 'shaft_paper': SHAFT's published CrypTen-style
-        activations, also with EGK truncation
+        with EGK truncation
       - 'crypten': CrypTen polynomial / Newton-Raphson / limit approximations
-        with EGK truncation and PriX's softmax; 'crypten_paper': published
-        CrypTen defaults and CrypTen's softmax, also with EGK truncation
+        with EGK truncation and PriX's softmax
       - 'fission': Fission hybrid plaintext evaluator
 
     Inside a running session the correlated-randomness source chosen at

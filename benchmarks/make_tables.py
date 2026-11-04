@@ -611,12 +611,8 @@ def accuracy_table(a):
             "poly",
             "crypten",
             "fission",
-            "wave_paper",
             "sigma_paper",
-            "curl_paper",
-            "shaft_paper",
             "puma",
-            "crypten_paper",
         ]
         if m in a
     ]

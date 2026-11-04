@@ -264,37 +264,13 @@ PRESET_VARIANTS = {
         None,
         'CrypTen approximations (mode="crypten")',
     ),
-    "wave_paper": (
-        "wave_paper",
-        None,
-        None,
-        'Wave published paper settings (mode="wave_paper")',
-    ),
     "sigma_paper": (
         "sigma_paper",
         None,
         None,
         'SIGMA published paper settings (mode="sigma_paper")',
     ),
-    "curl_paper": (
-        "curl_paper",
-        None,
-        None,
-        'Curl published paper settings (mode="curl_paper")',
-    ),
-    "shaft_paper": (
-        "shaft_paper",
-        None,
-        None,
-        'SHAFT published paper settings (mode="shaft_paper")',
-    ),
     "puma": ("puma", None, None, 'PUMA published paper settings (mode="puma")'),
-    "crypten_paper": (
-        "crypten_paper",
-        None,
-        None,
-        'CrypTen published paper settings (mode="crypten_paper")',
-    ),
 }
 
 

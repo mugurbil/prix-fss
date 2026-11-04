@@ -537,7 +537,6 @@ class TestFSSWorldSize(unittest.TestCase):
     FSS_MODES = (
         "fss",
         "wave",
-        "wave_paper",
         "sigma",
         "sigma_paper",
         "fusefss",
@@ -546,13 +545,10 @@ class TestFSSWorldSize(unittest.TestCase):
     OTHER_MODES = (
         "default",
         "crypten",
-        "crypten_paper",
         "curl",
-        "curl_paper",
         "poly",
         "puma",
         "shaft",
-        "shaft_paper",
         "fission",
     )
 

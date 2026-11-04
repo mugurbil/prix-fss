@@ -38,7 +38,7 @@ paths, where failures MUST be observed and match theory.
 
 Usage (from the repository root):
     JAX_PLATFORMS=cpu python benchmarks/trunc_failure_study.py \
-        --models smollm2_135m --layers 6 --presets crypten_paper,default \
+        --models smollm2_135m --layers 6 --presets crypten,default \
         --trials 2 --seq 16 --stress
     JAX_PLATFORMS=cpu python benchmarks/trunc_failure_study.py \
         --stress-only --trials 2
@@ -91,8 +91,6 @@ N_LAYERS = {
 }
 # All on secure truncation: trunc_pr egk, except sigma_ars in sigma.
 DEFAULT_PRESETS = (
-    "crypten_paper",
-    "shaft_paper",
     "poly",
     "curl",
     "default",
@@ -494,7 +492,7 @@ def main():
         help="also run the synthetic stress mode",
     )
     p.add_argument("--stress-only", action="store_true")
-    p.add_argument("--stress-presets", default="default,sigma,crypten_paper")
+    p.add_argument("--stress-presets", default="default,sigma,crypten")
     p.add_argument(
         "--stress-n",
         type=int,

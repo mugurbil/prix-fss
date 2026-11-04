@@ -1532,12 +1532,8 @@ def test_accuracy_sweep_paper_bounds_and_modes():
         "poly",
         "shaft",
         "crypten",
-        "shaft_paper",
-        "curl_paper",
         "sigma_paper",
-        "wave_paper",
         "puma",
-        "crypten_paper",
     ):
         assert expected in modes, f"Missing {expected} in DEFAULT_MODES"
 
@@ -1573,9 +1569,7 @@ def test_tables_glue_paper_comparison():
         "fss",
         "wave",
         "shaft",
-        "shaft_paper",
         "curl",
-        "curl_paper",
         "puma",
     ):
         assert v in tg.VARIANT_LABELS
@@ -1606,12 +1600,9 @@ def test_prix_vs_crypten_micro_refs_and_modes():
     mode_keys = [m[0] for m in bpc.MODES]
     for expected in (
         "crypten",
-        "crypten_paper",
         "poly",
         "shaft",
-        "shaft_paper",
         "curl",
-        "curl_paper",
         "fission",
     ):
         assert expected in mode_keys, f"Missing mode {expected}"

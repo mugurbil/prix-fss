@@ -302,11 +302,6 @@ class TestPresetConfigs(unittest.TestCase):
             (cfg.functions.inv_sqrt.lut_max_bits, cfg.functions.softmax.method),
             (4, "composite"),
         )
-        _, cfg = _load("curl_paper")
-        self.assertEqual(
-            (cfg.functions.inv_sqrt.lut_max_bits, cfg.functions.softmax.method),
-            (1, "crypten"),
-        )
         _, cfg = _load("sigma")
         self.assertEqual(cfg.encoder.haar_sampling, "left")  # #4
         self.assertEqual(
@@ -328,12 +323,6 @@ class TestPresetConfigs(unittest.TestCase):
         self.assertEqual(
             list(cfg.functions.inv_sqrt.range_scales), [20, 12, 6, 0]
         )
-        _, cfg = _load("wave_paper")
-        self.assertNotIn(
-            cfg.functions.inv_sqrt.method, ("bior_scaled", "haar_scaled")
-        )  # #13
-        self.assertEqual(cfg.encoder.lut_shift, "exact")
-        self.assertIsNone(cfg.encoder.bior_scale_bits)
         _, cfg = _load("poly")
         self.assertEqual(cfg.encoder.truncation, "egk")  # #7
         self.assertEqual(cfg.encoder.lut_indexing, "egk")
@@ -342,14 +331,7 @@ class TestPresetConfigs(unittest.TestCase):
         self.assertEqual(cfg.functions.softmax.method, "composite")
         self.assertEqual(cfg.encoder.truncation, "egk")
         self.assertEqual(cfg.encoder.lut_indexing, "egk")
-        _, cfg = _load("crypten_paper")
-        self.assertEqual(cfg.functions.softmax.method, "crypten")
-        self.assertEqual(cfg.encoder.truncation, "egk")
-        self.assertEqual(cfg.encoder.lut_indexing, "egk")
         _, cfg = _load("shaft")
-        self.assertEqual(cfg.encoder.truncation, "egk")
-        self.assertEqual(cfg.encoder.lut_indexing, "egk")
-        _, cfg = _load("shaft_paper")
         self.assertEqual(cfg.encoder.truncation, "egk")
         self.assertEqual(cfg.encoder.lut_indexing, "egk")
         _, cfg = _load("puma")
@@ -381,12 +363,8 @@ class TestPresetConfigs(unittest.TestCase):
             "sigma_ext",
             "sigma_ext_bior",
             "sigma_ext_fss48",
-            "wave_paper",
             "sigma_paper",
             "puma",
-            "crypten_paper",
-            "curl_paper",
-            "shaft_paper",
         }
         self.assertTrue(required <= set(ABLATION_VARIANTS))
         for name, (mode, ov, desc) in ABLATION_VARIANTS.items():
@@ -880,13 +858,8 @@ class TestMPCNumerics(unittest.TestCase):
         for name, (mode, _, _) in ABLATION_VARIANTS.items():
             groups.setdefault(mode, []).append(name)
         tol = {"gelu": 0.06, "softmax": 0.06, "layernorm": 0.06}
-        # Faithful paper configurations with documented limits: CrypTen's 8-term
-        # Taylor erf diverges beyond |x| ~ 2.5 (checked on |x| <= 2), and
-        # Curl's own 32-entry exp table on [-64, 64) is coarse.
-        known = {
-            "crypten_paper.gelu": (0.06, np.abs(_X_ACT) <= 2.0),
-            "curl_paper.softmax": (0.15, None),
-        }
+        # Variants with documented limits: "<variant>.<fn>": (tol, input mask).
+        known = {}
         bad = []
         for mode, names in groups.items():
             res = _run(functools.partial(_party_variants, names), mode)

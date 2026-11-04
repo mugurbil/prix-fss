@@ -59,12 +59,9 @@ import numpy as np
 MODES = [
     # (key, title, config file, number of Fission evaluators)
     ("crypten", "CrypTen approximations", "approximations.yaml", 0),
-    ("crypten_paper", "CrypTen (paper)", "crypten_paper.yaml", 0),
     ("poly", "PUMA/Nimbus piecewise poly", "poly.yaml", 0),
     ("shaft", "SHAFT (Fourier + ODE)", "shaft.yaml", 0),
-    ("shaft_paper", "SHAFT (paper, Fourier + ODE)", "shaft_paper.yaml", 0),
     ("curl", "Curl wavelet LUTs", "curl.yaml", 0),
-    ("curl_paper", "Curl (paper, wavelet LUTs)", "curl_paper.yaml", 0),
     ("fission", "Fission evaluator", "fission.yaml", 1),
 ]
 MODE_KEYS = [m[0] for m in MODES]

@@ -266,7 +266,7 @@ def main() -> None:
     parser.add_argument(
         "--mode",
         default="shaft",
-        choices=["curl", "curl_paper", "poly", "shaft", "crypten", "fission"],
+        choices=["curl", "poly", "shaft", "crypten", "fission"],
         help="MPC approximation mode.",
     )
     parser.add_argument(

@@ -339,7 +339,7 @@ class TestIntDiv(unittest.TestCase):
         self.assertTrue({"trunc_egk", "trunc_sigma"} & set(r["sites"]), tag)
 
     def test_modes(self):
-        for mode in ("default", "sigma", "crypten", "crypten_paper"):
+        for mode in ("default", "sigma", "crypten"):
             r = _run(_int_div_party, mode=mode, overrides=dict(SIM))
             tag = f"{mode}"
             self._check(r, tag)
