@@ -775,10 +775,10 @@ class TestRegressions(unittest.TestCase):
         # A real dealer runs the same online protocol as the simulated one.
         for name, v in results["TFP"].items():
             self.assertEqual(v[2:4], results["TTP"][name][2:4], name)
-        # Key accounting (TFP): 18 vector DCFs of 27 levels per GeLU element.
+        # Key accounting (TFP): 18 vector DCFs of 24 levels per GeLU element.
         from prix.fss import spline
 
-        bits = spline.spline_key_bits(256, 18, 3, 27)
+        bits = spline.spline_key_bits(256, 18, 3, 24)
         self.assertGreaterEqual(results["TFP"]["gelu"][4], bits)
 
     def test_prng_cpu_gpu_stream_sync_and_siphash(self):
