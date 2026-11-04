@@ -97,6 +97,20 @@ def test_check_load_aborts_above_threshold():
     assert p.check_load(max_load=-1.0, ignore=True) is not None
 
 
+def test_check_load_waits_for_lingering_load(monkeypatch):
+    import provenance as p
+
+    loads = iter([5.0, 4.0, 1.0])
+    monkeypatch.setattr(p.os, "getloadavg", lambda: (next(loads), 0.0, 0.0))
+    slept = []
+    monkeypatch.setattr(p.time, "sleep", slept.append)
+    assert p.check_load(max_load=2.0, wait_s=3600) == 1.0
+    assert slept == [15, 15]
+    monkeypatch.setattr(p.os, "getloadavg", lambda: (5.0, 0.0, 0.0))
+    with pytest.raises(SystemExit):
+        p.check_load(max_load=2.0, wait_s=0)
+
+
 # ---- fss_modes / real_weights (lead) ----
 def test_fss_cli_prg_choices_and_defaults():
     import benchmark_fss_modes as b

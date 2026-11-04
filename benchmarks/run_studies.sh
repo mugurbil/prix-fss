@@ -44,6 +44,8 @@
 #   OUT           results directory (FULL default: benchmarks/results; SMOKE default: /tmp/prix_smoke_<date>)
 #   PRG_FLAGS     PRG flags passed to every MPC driver (default: --fss-prg auto --prng aes128)
 #   PRIX_PIN_CORES  core pinning in prix.launcher (FULL default: 1)
+#   PRIX_LOAD_WAIT_S  seconds a timing run waits for loadavg_1m to fall below --max-load before
+#                 aborting (FULL default: 900)
 #   IGNORE_LOAD=1 pass --ignore-load to drivers (SMOKE default: 1, since smoke timings are not reported)
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -64,6 +66,8 @@ else
   OUT="${OUT:-$ROOT/benchmarks/results}"
   IGNORE_LOAD="${IGNORE_LOAD:-0}"
   export PRIX_PIN_CORES="${PRIX_PIN_CORES:-1}"
+  # A run that directly follows another waits for the lingering load to fall.
+  export PRIX_LOAD_WAIT_S="${PRIX_LOAD_WAIT_S:-900}"
 fi
 export OUT
 mkdir -p "$OUT"

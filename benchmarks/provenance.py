@@ -43,6 +43,7 @@ import os
 import platform
 import re
 import subprocess
+import time
 
 REPO = os.path.normpath(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -384,12 +385,24 @@ def variant_env(extra=None, include_cfg=True):
     return env
 
 
-def check_load(max_load=2.0, ignore=False, what="timing run"):
-    """Abort when 1-minute load average exceeds `max_load` (finding #6)."""
+def check_load(max_load=2.0, ignore=False, what="timing run", wait_s=None):
+    """Abort when 1-minute load average exceeds `max_load` (finding #6).
+
+    Waits up to `wait_s` seconds (default: env `PRIX_LOAD_WAIT_S`, else 0)
+    for the load to fall first, polling every 15 s, so a run that directly
+    follows another (whose load lingers in the 1-minute average) is not
+    aborted by it. Nothing is ever measured above `max_load`.
+    """
+    if wait_s is None:
+        wait_s = float(os.environ.get("PRIX_LOAD_WAIT_S", "0") or 0)
     try:
         la = os.getloadavg()[0]
     except Exception:  # noqa: BLE001
         return None
+    deadline = time.monotonic() + max(0.0, float(wait_s))
+    while la > max_load and not ignore and time.monotonic() < deadline:
+        time.sleep(15)
+        la = os.getloadavg()[0]
     if la > max_load:
         msg = (
             f"loadavg_1m = {la:.1f} > {max_load} at the start of the {what}; "
