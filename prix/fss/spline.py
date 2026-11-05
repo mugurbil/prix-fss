@@ -327,30 +327,30 @@ def spline_eval_jit(
     """Local spline evaluation from the opened `x_hat` (N,) int64.
 
     Evaluates the gate's one vector DCF at the `m` points
-    `z_i = x_hat - a_i (mod 2^k)` (`a_0 = 0`), forms shares of
-    `q_i = rho 1{u < a_i}` and of the active interval's coefficients
-    `v_{i*}` (`spline_tables`), then Horner in the public `x_hat`.
+    `z_i = x_hat - a_i (mod 2^k)` (`a_0 = 0`) one start at a time, forms
+    shares of `q_i = rho 1{u < a_i}` and of the active interval's
+    coefficients `v_{i*}` (`spline_tables`), then Horner in the public
+    `x_hat`.
 
     Returns (N,) int64 shares of `P_{i*}(x)` at the coefficient scale.
     """
-    n = x_hat.shape[0]
-    m = starts.shape[0]
     mask = jnp.uint64((1 << nbits) - 1) if nbits < 64 else ~jnp.uint64(0)
     xk = jax.lax.bitcast_convert_type(x_hat, jnp.uint64) & mask
-    z = (xk[None, :] - starts[:, None]) & mask  # (m, N); z_0 = xk
-    d = vdcf_eval_jit(
-        z.reshape(m * n),
-        jnp.tile(s_init, (1, m)),
-        jnp.tile(cw_all, (1, 1, m)),
-        jnp.tile(v_cw_all, (1, m, 1)),
-        jnp.tile(g_cw, (m, 1)),
-        party_id,
-        nbits,
-    ).reshape(m, n, -1)
-    below = (xk[None, :] < starts[:, None]).astype(DATATYPE)  # 1{x_hat < a_i}
-    q = d - d[0][None] + below[:, :, None] * rho_sh[None]  # (m, N, p)
-    e = jnp.einsum("ins,ijs->nj", q, W)
-    e = e + jnp.einsum("ns,js->nj", rho_sh, a_last)
+
+    def dcf(z):
+        return vdcf_eval_jit(z, s_init, cw_all, v_cw_all, g_cw, party_id, nbits)
+
+    d0 = dcf(xk)  # rho 1{x_hat < r}
+
+    # One key, evaluated start by start: memory stays O(N), not O(m N).
+    def step(e, a_w):
+        a_i, w_i = a_w
+        below = (xk < a_i).astype(DATATYPE)[:, None]  # 1{x_hat < a_i}
+        q = dcf((xk - a_i) & mask) - d0 + below * rho_sh  # rho 1{u < a_i}
+        return e + jnp.einsum("ns,js->nj", q, w_i), None
+
+    e0 = jnp.einsum("ns,js->nj", rho_sh, a_last)
+    e, _ = jax.lax.scan(step, e0, (starts[1:], W[1:]))  # W[0] = 0
     y = e[:, -1]
     for j in range(e.shape[-1] - 2, -1, -1):  # Horner in the public x_hat
         y = y * x_hat + e[:, j]
