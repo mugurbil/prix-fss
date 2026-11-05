@@ -19,10 +19,10 @@ functions:
     method: "fusefss"
     all_neg: True
     spline_degree: 2
-    spline_intervals: 16
-    spline_bound: 16.0
+    spline_intervals: 12
+    spline_bound: 12.0      # exp(-12) < 2^-17: below the fixed-point grid
     spline_input_bits: 12
-    spline_coeff_bits: 16
+    spline_coeff_bits: 22   # max error 1.2e-4 (16 bits: 2.3e-4)
   log:
     method: "haar"
     haar_size_bits: 8
