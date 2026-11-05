@@ -16,6 +16,7 @@ import math
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import jax
 import numpy as np
@@ -892,6 +893,29 @@ class TestSplineKeyMasking(unittest.TestCase):
                 expected.append(fss_spline._wrap64(v))
             np.testing.assert_array_equal(
                 np.asarray(y), np.array(expected, dtype=np.int64), err_msg=fn
+            )
+            # Grouped evaluation (5 starts per pass, last group padded) on a
+            # new shape, so the kernel is retraced with the small budget.
+            k = n - 1
+            with mock.patch.object(fss_spline, "_EVAL_LANES", 5 * k):
+                y5 = sum(
+                    fss_spline.spline_eval_jit(
+                        x_hat[:k],
+                        rho_sh[:k],
+                        kk[:, :k],
+                        cw[:, :, :k],
+                        v_cw[:, :k],
+                        g_cw[:k],
+                        *tables,
+                        party,
+                        nbits,
+                    )
+                    for party, kk, rho_sh in ((0, k0, rho - z), (1, k1, z))
+                )
+            np.testing.assert_array_equal(
+                np.asarray(y5),
+                np.array(expected[:k], dtype=np.int64),
+                err_msg=fn + " grouped",
             )
 
 

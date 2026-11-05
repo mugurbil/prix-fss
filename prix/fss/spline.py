@@ -63,6 +63,9 @@ from prix.fss.primitives import _u64
 from prix.fss.primitives import _use_aes_fss
 
 VDCF_MAX_PAYLOAD = 3
+# Lanes (elements x interval starts) per spline-evaluation pass; bounds the
+# evaluation's working memory at roughly 100 B per lane.
+_EVAL_LANES = 1 << 22
 _VDCF_NONCE = 0x46434456  # ChaCha nonce "VDCF" (the tree uses "PRG4")
 # AES-MMO domain tweaks XORed into the seed's high lane: inputs never collide
 # with tree seeds except with negligible probability.
@@ -183,14 +186,24 @@ def vdcf_gen_jit(alpha, beta, k0_0, k1_0, nbits: int):
 
 @_fss_jit(static_argnames=("party_id", "nbits"), eager_aes=False)
 def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
-    """Evaluates a vector-payload DCF on `x` (N,) uint64.
+    """Evaluates a vector-payload DCF on `x` (R * N,) uint64.
 
-    Returns (N, p) additive shares with `share_0 + share_1 = beta 1{x < alpha}`.
+    The `N` keys are evaluated at `R` points each (`x` is point-major); each
+    level's correction words are broadcast to the `R * N` lanes on the fly, so
+    the keys are never materialized `R` times.
+
+    Returns (R * N, p) additive shares with
+    `share_0 + share_1 = beta 1{x < alpha}`.
     """
     p = g_cw.shape[-1]
-    s = _smask(s_init, True)
+    reps = x.shape[0] // g_cw.shape[0]
+
+    def rep(a, axis):
+        return a if reps == 1 else jnp.concatenate([a] * reps, axis=axis)
+
+    s = _smask(rep(s_init, 1), True)
     t = jnp.full_like(x, jnp.uint64(party_id))
-    acc = jnp.zeros(g_cw.shape, dtype=DATATYPE)
+    acc = jnp.zeros((x.shape[0], p), dtype=DATATYPE)
     sign = jnp.int64(-1 if party_id == 1 else 1)
 
     def body(i, carry):
@@ -200,8 +213,8 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
         go_right = x_i == jnp.uint64(1)
 
         sL, tL, sR, tR, wL, wR = _prg4_and_vconvert(s)
-        s_cw, t_cw_L, t_cw_R = _cw_unpack(cw_all[i], True)
-        v_cw = v_cw_all[i]
+        s_cw, t_cw_L, t_cw_R = _cw_unpack(rep(cw_all[i], 1), True)
+        v_cw = rep(v_cw_all[i], 0)
 
         s_next_raw = jnp.where(go_right, sR, sL)
         t_next_raw = jnp.where(go_right, tR, tL)
@@ -216,7 +229,7 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
 
     _, t_end, acc = jax.lax.fori_loop(0, nbits, body, (s, t, acc))
     on = (t_end == jnp.uint64(1))[:, None]
-    return acc + sign * jnp.where(on, g_cw, jnp.int64(0))
+    return acc + sign * jnp.where(on, rep(g_cw, 0), jnp.int64(0))
 
 
 def _binom_table(p):
@@ -327,7 +340,7 @@ def spline_eval_jit(
     """Local spline evaluation from the opened `x_hat` (N,) int64.
 
     Evaluates the gate's one vector DCF at the `m` points
-    `z_i = x_hat - a_i (mod 2^k)` (`a_0 = 0`) one start at a time, forms
+    `z_i = x_hat - a_i (mod 2^k)` (`a_0 = 0`) a group at a time, forms
     shares of `q_i = rho 1{u < a_i}` and of the active interval's
     coefficients `v_{i*}` (`spline_tables`), then Horner in the public
     `x_hat`.
@@ -337,20 +350,35 @@ def spline_eval_jit(
     mask = jnp.uint64((1 << nbits) - 1) if nbits < 64 else ~jnp.uint64(0)
     xk = jax.lax.bitcast_convert_type(x_hat, jnp.uint64) & mask
 
-    def dcf(z):
-        return vdcf_eval_jit(z, s_init, cw_all, v_cw_all, g_cw, party_id, nbits)
+    n = xk.shape[0]
 
-    d0 = dcf(xk)  # rho 1{x_hat < r}
+    def dcf(z):  # z (R, N) -> (R, N, p)
+        out = vdcf_eval_jit(
+            z.reshape(-1), s_init, cw_all, v_cw_all, g_cw, party_id, nbits
+        )
+        return out.reshape(z.shape[0], n, -1)
 
-    # One key, evaluated start by start: memory stays O(N), not O(m N).
+    d0 = dcf(xk[None])[0]  # rho 1{x_hat < r}
+
+    # The m - 1 nonzero starts in groups of `g` per step: one DCF pass over
+    # g * N lanes (at most `_EVAL_LANES`), so memory stays O(g N).
+    m1 = starts.shape[0] - 1
+    g = max(1, min(m1, _EVAL_LANES // max(n, 1)))
+    steps = -(-m1 // g)
+    pad = steps * g - m1  # padded starts a = 0 with W = 0 contribute 0
+    a_grp = jnp.pad(starts[1:], (0, pad)).reshape(steps, g)
+    w_grp = jnp.pad(W[1:], ((0, pad), (0, 0), (0, 0)))
+    w_grp = w_grp.reshape(steps, g, *W.shape[1:])
+
     def step(e, a_w):
-        a_i, w_i = a_w
-        below = (xk < a_i).astype(DATATYPE)[:, None]  # 1{x_hat < a_i}
-        q = dcf((xk - a_i) & mask) - d0 + below * rho_sh  # rho 1{u < a_i}
-        return e + jnp.einsum("ns,js->nj", q, w_i), None
+        a, w = a_w  # (g,), (g, p, p)
+        below = (xk[None, :] < a[:, None]).astype(DATATYPE)  # 1{x_hat < a_i}
+        z = (xk[None, :] - a[:, None]) & mask
+        q = dcf(z) - d0[None] + below[:, :, None] * rho_sh[None]
+        return e + jnp.einsum("gns,gjs->nj", q, w), None
 
     e0 = jnp.einsum("ns,js->nj", rho_sh, a_last)
-    e, _ = jax.lax.scan(step, e0, (starts[1:], W[1:]))  # W[0] = 0
+    e, _ = jax.lax.scan(step, e0, (a_grp, w_grp))
     y = e[:, -1]
     for j in range(e.shape[-1] - 2, -1, -1):  # Horner in the public x_hat
         y = y * x_hat + e[:, j]
