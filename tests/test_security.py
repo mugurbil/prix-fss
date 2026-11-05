@@ -12,6 +12,7 @@ Fission evaluator masks, and the AES-NI library.
 """
 
 import ctypes
+import math
 import os
 import tempfile
 import unittest
@@ -746,6 +747,69 @@ class TestProviderSecurity(unittest.TestCase):
             for a, b, c in zip(sim_out, ttp_out, dl_out, strict=True):
                 np.testing.assert_allclose(a, b, atol=5e-2, err_msg=mode)
                 np.testing.assert_allclose(a, c, atol=5e-2, err_msg=mode)
+
+
+class TestSplineKeyMasking(unittest.TestCase):
+    """FuseFSS spline keys hide the mask-dependent payload differences.
+
+    The FuseFSS artifact stores `payload[i] - payload[i+1]`, a function of the
+    mask `r`, unshared in both keys, so one party recovers `r`
+    (`baselines/fusefss/`). PriX feeds the differences in as vector-DCF
+    payloads: every correction word a party receives is masked by PRG output
+    under the OTHER party's root seed, so it changes when only that seed does.
+    """
+
+    def test_correction_words_depend_on_other_partys_seed(self):
+        import jax.numpy as jnp
+
+        from prix.fss import spline as fss_spline
+
+        f = 16
+        params = {
+            "degree": 2,
+            "intervals": 16,
+            "bound": 4.0,
+            "input_bits": 7,
+            "coeff_bits": 16,
+        }
+        starts, offsets, coeffs, nbits, scale = fss_spline.fusefss_spec(
+            "gelu", params, f
+        )
+        m, n = int(starts.shape[0]), 64
+        rng = np.random.default_rng(0)
+
+        def seeds():
+            return jnp.asarray(
+                rng.integers(0, 2**63, size=(2, m * n), dtype=np.int64)
+            ).astype(jnp.uint64)
+
+        r = jnp.asarray(rng.integers(-(2**62), 2**62, size=n, dtype=np.int64))
+        k0, k1, k1_alt = seeds(), seeds(), seeds()
+        args = (jnp.asarray(starts), jnp.asarray(offsets), jnp.asarray(coeffs))
+        c, cw, v_cw, g_cw = fss_spline.spline_gen_jit(r, k0, k1, *args, nbits)
+        c2, cw2, v_cw2, g_cw2 = fss_spline.spline_gen_jit(
+            r, k0, k1_alt, *args, nbits
+        )
+
+        # Every 64-bit word of party 0's view other than its own seed changes
+        # with party 1's seed (an accidental match has probability 2^-64).
+        np.testing.assert_array_equal(np.asarray(c), np.asarray(c2))
+        for a, b in ((v_cw, v_cw2), (g_cw, g_cw2), (cw[:, 1], cw2[:, 1])):
+            self.assertFalse(np.any(np.asarray(a) == np.asarray(b)))
+
+        # The key is still correct: both parties' shares sum to GeLU(x).
+        x = rng.uniform(-6, 6, size=n)
+        x_hat = jnp.asarray(np.round(x * 2**f).astype(np.int64)) + r
+        z = jnp.asarray(rng.integers(-(2**62), 2**62, size=c.shape))
+        ys = [
+            fss_spline.spline_eval_jit(
+                x_hat, c_sh, k, cw, v_cw, g_cw, party, nbits, m
+            )
+            for party, k, c_sh in ((0, k0, c - z), (1, k1, z))
+        ]
+        y = np.asarray(ys[0] + ys[1]).astype(np.float64) / 2.0**scale
+        gelu = 0.5 * x * (1 + np.vectorize(math.erf)(x / math.sqrt(2)))
+        np.testing.assert_allclose(y, gelu, atol=5e-3)
 
 
 class TestPreprocessingSingleUse(unittest.TestCase):

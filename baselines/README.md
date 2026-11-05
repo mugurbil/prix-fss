@@ -34,6 +34,8 @@ baselines/
   sigma/parse_sigma_logs.py  SIGMA dealer.txt/evaluator.txt -> JSON
   sigma/export_sigma_weights.py  HF checkpoint + subset embeddings -> sytorch format (+ numpy check)
   results/smoke_cpu.json   smoke-run results (schema below)
+  fusefss/run_mask_leak.sh FuseFSS artifact mask leak: one party's key recovers r_in (CPU, g++; see fusefss/README.md)
+  results/fusefss_mask_leak.json  its result
 ```
 
 ## Shared subsets
