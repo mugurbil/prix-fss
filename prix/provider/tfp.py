@@ -1147,49 +1147,42 @@ class TrustedFirstParty(TupleProvider):
     def generate_spline_key(self, size, *spec, device=None):
         """Generate a FuseFSS spline-gate key (`prix.fss.spline`).
 
-        `spec` is `prix.fss.spline.spec_args(...)`. Returns `(r_sh, c_sh,
+        `spec` is `prix.fss.spline.spec_args(...)`. Returns `(r_sh, rho_sh,
         s_init, cw_all, v_cw_all, g_cw)`: the input-mask share, the share of
-        the wrap payload, this party's `m * n` vector-DCF root seeds and the
-        public correction words.
+        `rho = (1, -r, r^2, ...)`, this party's `n` vector-DCF root seeds and
+        the correction words.
         """
         import prix
         from prix.fss import seed_from_raw
         from prix.fss import spline as fss_spline
 
-        starts, offsets, coeffs, nbits, _ = fss_spline.spec_from_args(*spec)
+        _, _, coeffs, nbits, _ = fss_spline.spec_from_args(*spec)
         shape = tuple(size)
         n = int(np.prod(shape)) if len(shape) > 0 else 1
-        m, p = int(starts.shape[0]), int(coeffs.shape[1])
+        p = int(coeffs.shape[1])
         g_glob = prix.generators.get("global")
         g0 = prix.generators.get("prev")
         g1 = prix.generators.get("next")
-        s_glob, c_glob = g_glob.next_offset((1 + 4 * m) * n)
+        s_glob, c_glob = g_glob.next_offset(5 * n)
         s0, c0 = g0.next_offset((1 + p) * n)
         s1, c1 = g1.next_offset((1 + p) * n)
-        glob = _sm64_raw(s_glob, c_glob, (1 + 4 * m, n))
+        glob = _sm64_raw(s_glob, c_glob, (5, n))
         r = glob[0]
-        seeds = glob[1:].reshape(4, m * n)
-        k0 = seed_from_raw(seeds[0], seeds[1])
-        k1 = seed_from_raw(seeds[2], seeds[3])
-        c, cw_all, v_cw_all, g_cw = fss_spline.spline_gen_jit(
-            r,
-            k0,
-            k1,
-            jnp.asarray(starts),
-            jnp.asarray(offsets),
-            jnp.asarray(coeffs),
-            nbits,
+        k0 = seed_from_raw(glob[1], glob[2])
+        k1 = seed_from_raw(glob[3], glob[4])
+        rho, cw_all, v_cw_all, g_cw = fss_spline.spline_gen_jit(
+            r, k0, k1, nbits, p
         )
         diff = _sm64_raw(s0, c0, (1 + p, n)) - _sm64_raw(s1, c1, (1 + p, n))
         if self.rank == 0:
-            r_sh, c_sh = diff[0] + r, diff[1:].T + c
+            r_sh, rho_sh = diff[0] + r, diff[1:].T + rho
         else:
-            r_sh, c_sh = diff[0], diff[1:].T
-        bits = fss_spline.spline_key_bits(n, m, p, nbits)
+            r_sh, rho_sh = diff[0], diff[1:].T
+        bits = fss_spline.spline_key_bits(n, p, nbits)
         _acct_preproc(bits, bits)
         s_init = k0 if self.rank == 0 else k1
         return _place_tuple(
-            (r_sh.reshape(shape), c_sh, s_init, cw_all, v_cw_all, g_cw),
+            (r_sh.reshape(shape), rho_sh, s_init, cw_all, v_cw_all, g_cw),
             shape,
             device=device,
         )

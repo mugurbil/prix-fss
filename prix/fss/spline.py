@@ -18,14 +18,17 @@ truncation. This module implements that gate for PriX's 2-party FSS stack:
   one domain-separated PRG call that expands the parent seed to `2p` payload
   words (`_vconvert`), so the tree, the seed correction words and the PRG
   (`cfg.mpc.fss_prg`) are those of the scalar DCF.
-- `spline_gen_jit`: the dealer's key for one spline gate. The `m` interval
-  starts `alpha_i` are shifted by the mask, `s_i = alpha_i + r (mod 2^k)`, and
-  the lookup `LUT(x_hat) = c - sum_i Delta_i 1{x_hat_k < s_i}` (one vector DCF
-  per start, cyclic difference payloads `Delta_i = v_i - v_{i-1}`, `c` the
-  payload of the interval wrapping through 0) returns shares of `v_{i*}`.
+- `spline_gen_jit`: the dealer's key for one spline gate. The payload of
+  interval `i` is linear in `rho = (1, -r, r^2, ...)` with public
+  coefficients (`spline_tables`), so one vector DCF for `rho 1{z < r_k}` (the
+  mask's low `k` bits as threshold) serves every interval start `a_i`: with
+  `u = x_hat_k - r_k (mod 2^k)` and `z_i = x_hat_k - a_i (mod 2^k)`,
+  `1{u < a_i} = 1{z_i < r_k} - 1{x_hat_k < r_k} + 1{x_hat_k < a_i}` (the
+  interval-containment identity of Boyle et al. 2021). The key is that DCF
+  plus shares of `r` and `rho`, independent of the interval count `m`.
 - Unlike FuseFSS, which looks up the coefficients of `P_i(x)` and evaluates
-  them by Horner's rule with Beaver multiplications, the payload `v_i` holds
-  the coefficients of `P_i(x_hat - r)` as a polynomial in the public `x_hat`
+  them by Horner's rule with Beaver multiplications, the lookup returns the
+  coefficients of `P_i(x_hat - r)` as a polynomial in the public `x_hat`
   (the spline-gate encoding of Boyle et al. 2021, Sec. 4.2). The output
   `y = sum_j x_hat^j v_{i*, j}` is then local: the gate costs the opening of
   `x_hat` and one truncation, with no Beaver multiplications.
@@ -222,96 +225,132 @@ def _binom_table(p):
     ]
 
 
-def _reexpand(coeffs, shift):
-    """Coefficients of `P_i(x_hat - shift_i)` in `x_hat`.
+def _wrap64(v):
+    """Python int to the int64 ring representative of `v mod 2^64`."""
+    v %= 1 << 64
+    return v - (1 << 64) if v >= 1 << 63 else v
+
+
+def spline_tables(offsets, coeffs):
+    """Public lookup tables `(W, A_last)` of the single-key spline gate.
+
+    Interval `i` evaluates `P_i(X) = sum_k C_{i,k} (X - O_i)^k`. With
+    `X = x_hat - r`, its coefficients in `x_hat` are
+    `v_{i,j} = sum_s A_{i,j,s} (-r)^s` where
+    `A_{i,j,s} = sum_k C_{i,k} binom(k, j) binom(k - j, s) (-O_i)^(k-j-s)`
+    (mod 2^64). Summation by parts over the interval indicators gives
+    `v_{i*} = A_{m-1} rho + sum_{i >= 1} (A_{i-1} - A_i) q_i` with
+    `q_i = rho 1{u < a_i}`.
 
     Args:
-        coeffs: (m, p) int64 ring coefficients `C_{i,k}` of
-            `P_i(Z) = sum_k C_{i,k} Z^k`.
-        shift: (m, N) int64 per-interval shifts.
+        offsets: (m,) int64 expansion points `O_i`.
+        coeffs: (m, p) int64 coefficients `C_{i,k}`.
 
     Returns:
-        (m, N, p) int64: `e_{i,j} = sum_{k >= j} C_{i,k} binom(k, j)
-        (-shift_i)^(k-j)` (mod 2^64).
+        `W` (m, p, p) int64 with `W[0] = 0` and `W[i] = A_{i-1} - A_i`, and
+        `A_last` (p, p) int64, both indexed `[j, s]`.
     """
-    p = coeffs.shape[-1]
-    neg = -shift
-    pows = [jnp.ones_like(shift)]
+    offsets = np.asarray(offsets)
+    coeffs = np.asarray(coeffs)
+    m, p = coeffs.shape
+    A = [[[0] * p for _ in range(p)] for _ in range(m)]
+    for i in range(m):
+        neg_o = -int(offsets[i])
+        for j in range(p):
+            for s_ in range(p - j):
+                acc = 0
+                for k in range(j + s_, p):
+                    acc += (
+                        int(coeffs[i, k])
+                        * math.comb(k, j)
+                        * math.comb(k - j, s_)
+                        * neg_o ** (k - j - s_)
+                    )
+                A[i][j][s_] = acc
+    W = np.zeros((m, p, p), dtype=np.int64)
+    for i in range(1, m):
+        for j in range(p):
+            for s_ in range(p):
+                W[i, j, s_] = _wrap64(A[i - 1][j][s_] - A[i][j][s_])
+    a_last = np.array(
+        [[_wrap64(v) for v in row] for row in A[m - 1]], dtype=np.int64
+    )
+    return W, a_last
+
+
+def _rho(r, p):
+    """`(1, -r, r^2, ...)` (N, p) for masks `r` (N,) int64."""
+    neg = -r
+    pows = [jnp.ones_like(r)]
     for _ in range(1, p):
         pows.append(pows[-1] * neg)
-    binom = _binom_table(p)
-    cols = []
-    for j in range(p):
-        e_j = jnp.zeros(shift.shape, dtype=DATATYPE)
-        for k in range(j, p):
-            c = coeffs[:, k] * jnp.int64(binom[k][j])
-            e_j = e_j + c[:, None] * pows[k - j]
-        cols.append(e_j)
-    return jnp.stack(cols, axis=-1)
+    return jnp.stack(pows, axis=-1)
 
 
-@_fss_jit(static_argnames=("nbits",), eager_aes=False)
-def spline_gen_jit(r, k0_0, k1_0, starts, offsets, coeffs, nbits: int):
+@_fss_jit(static_argnames=("nbits", "p"), eager_aes=False)
+def spline_gen_jit(r, k0_0, k1_0, nbits: int, p: int):
     """Dealer key generation for one spline gate per element.
 
     Args:
         r: (N,) int64 input masks.
-        k0_0: (2, m * N) party 0 DCF root seeds.
-        k1_0: (2, m * N) party 1 DCF root seeds.
-        starts: (m,) uint64 interval starts in `[0, 2^nbits)`, ascending,
-            `starts[0] == 0`.
-        offsets: (m,) int64 expansion points `O_i` (fixed point).
-        coeffs: (m, p) int64 fixed-point coefficients of `P_i` in `X - O_i`.
+        k0_0: (2, N) party 0 DCF root seeds.
+        k1_0: (2, N) party 1 DCF root seeds.
         nbits: comparison bit-width `k`.
+        p: payload width (`degree + 1`).
 
     Returns:
-        `(c, cw_all, v_cw_all, g_cw)`: the wrap payload `c` (N, p) (to be
-        secret-shared) and the `m * N` vector-DCF keys.
+        `(rho, cw_all, v_cw_all, g_cw)`: the payload `rho = (1, -r, r^2, ...)`
+        (N, p) (to be secret-shared) and the `N` vector-DCF keys for
+        `rho 1{z < r mod 2^k}`.
     """
-    m = starts.shape[0]
-    n = r.shape[0]
     mask = jnp.uint64((1 << nbits) - 1) if nbits < 64 else ~jnp.uint64(0)
-    r_u = jax.lax.bitcast_convert_type(r, jnp.uint64)
-    shifted = (starts[:, None] + r_u[None, :]) & mask  # (m, N)
-    # X - O_i = x_hat - (r + O_i)
-    v = _reexpand(coeffs, r[None, :] + offsets[:, None])  # (m, N, p)
-    v_prev = jnp.roll(v, 1, axis=0)
-    delta = v - v_prev
-    i_w = jnp.argmin(shifted, axis=0)  # interval whose shifted start is lowest
-    c = jnp.take_along_axis(v_prev, i_w[None, :, None], axis=0)[0]
-    cw_all, v_cw_all, g_cw = vdcf_gen_jit(
-        shifted.reshape(m * n),
-        (-delta).reshape(m * n, -1),
-        k0_0,
-        k1_0,
-        nbits,
-    )
-    return c, cw_all, v_cw_all, g_cw
+    r_k = jax.lax.bitcast_convert_type(r, jnp.uint64) & mask
+    rho = _rho(r, p)
+    cw_all, v_cw_all, g_cw = vdcf_gen_jit(r_k, rho, k0_0, k1_0, nbits)
+    return rho, cw_all, v_cw_all, g_cw
 
 
-@_fss_jit(static_argnames=("party_id", "nbits", "m"), eager_aes=False)
+@_fss_jit(static_argnames=("party_id", "nbits"), eager_aes=False)
 def spline_eval_jit(
     x_hat,
-    c_sh,
+    rho_sh,
     s_init,
     cw_all,
     v_cw_all,
     g_cw,
+    starts,
+    W,
+    a_last,
     party_id: int,
     nbits: int,
-    m: int,
 ):
     """Local spline evaluation from the opened `x_hat` (N,) int64.
+
+    Evaluates the gate's one vector DCF at the `m` points
+    `z_i = x_hat - a_i (mod 2^k)` (`a_0 = 0`), forms shares of
+    `q_i = rho 1{u < a_i}` and of the active interval's coefficients
+    `v_{i*}` (`spline_tables`), then Horner in the public `x_hat`.
 
     Returns (N,) int64 shares of `P_{i*}(x)` at the coefficient scale.
     """
     n = x_hat.shape[0]
+    m = starts.shape[0]
     mask = jnp.uint64((1 << nbits) - 1) if nbits < 64 else ~jnp.uint64(0)
     xk = jax.lax.bitcast_convert_type(x_hat, jnp.uint64) & mask
-    acc = vdcf_eval_jit(
-        jnp.tile(xk, m), s_init, cw_all, v_cw_all, g_cw, party_id, nbits
-    )
-    e = acc.reshape(m, n, -1).sum(axis=0) + c_sh  # (N, p) shares of v_{i*}
+    z = (xk[None, :] - starts[:, None]) & mask  # (m, N); z_0 = xk
+    d = vdcf_eval_jit(
+        z.reshape(m * n),
+        jnp.tile(s_init, (1, m)),
+        jnp.tile(cw_all, (1, 1, m)),
+        jnp.tile(v_cw_all, (1, m, 1)),
+        jnp.tile(g_cw, (m, 1)),
+        party_id,
+        nbits,
+    ).reshape(m, n, -1)
+    below = (xk[None, :] < starts[:, None]).astype(DATATYPE)  # 1{x_hat < a_i}
+    q = d - d[0][None] + below[:, :, None] * rho_sh[None]  # (m, N, p)
+    e = jnp.einsum("ins,ijs->nj", q, W)
+    e = e + jnp.einsum("ns,js->nj", rho_sh, a_last)
     y = e[:, -1]
     for j in range(e.shape[-1] - 2, -1, -1):  # Horner in the public x_hat
         y = y * x_hat + e[:, j]
@@ -505,14 +544,21 @@ def spec_from_args(
     return fusefss_spec(fn_name, params, f)
 
 
-def spline_key_bits(n, m, p, nbits):
+def spline_key_bits(n, p, nbits):
     """One party's key size in bits for `n` gates (128-bit seeds).
 
-    `m` vector DCFs of `nbits` levels (a seed CW and `p` value CWs per level,
-    `p` final CWs) plus shares of the input mask and the wrap payload.
+    One vector DCF of `nbits` levels (a seed CW and `p` value CWs per level,
+    `p` final CWs) plus shares of the input mask and of `rho`; independent of
+    the interval count.
     """
     per_dcf = nbits * 128 + (nbits + 1) * p * 64
-    return n * (m * per_dcf + (1 + p) * 64)
+    return n * (per_dcf + (1 + p) * 64)
+
+
+@functools.lru_cache(maxsize=64)
+def _tables_cached(fn_name, *args):
+    _, offsets, coeffs, _, _ = spec_from_args(fn_name, *args)
+    return spline_tables(offsets, coeffs)
 
 
 def params_from_cfg(fcfg):
@@ -523,8 +569,8 @@ def params_from_cfg(fcfg):
 def spline_gate(x, fn_name, params):
     """Evaluates the FuseFSS spline gate for `fn_name` on `Array` `x`.
 
-    - Round 1: open `x_hat = x + r_in` (8 B/elem); evaluate `m` vector DCFs and
-      the polynomial in `x_hat` locally.
+    - Round 1: open `x_hat = x + r_in` (8 B/elem); evaluate the gate's vector
+      DCF at the `m` interval starts and the polynomial in `x_hat` locally.
     - Truncation by `scale - f` (`x.egk_trunc_pr`, SIGMA's ARS under `fss`).
     """
     from prix.array import Array
@@ -537,16 +583,26 @@ def spline_gate(x, fn_name, params):
     flat = x.share.reshape(-1)
     if int(flat.size) == 0:
         return x.clone()
-    m = int(starts.shape[0])
+    W, a_last = _tables_cached(fn_name, *spec_args(fn_name, params, f)[1:])
     party_id = comm.get().get_rank()
-    r_sh, c_sh, s_init, cw_all, v_cw_all, g_cw = (
+    r_sh, rho_sh, s_init, cw_all, v_cw_all, g_cw = (
         get_default_provider().generate_spline_key(
             tuple(shape), *spec_args(fn_name, params, f), device=x.device
         )
     )
     x_hat = comm.get().all_reduce(flat + r_sh.reshape(-1), op="sum")
     y = spline_eval_jit(
-        x_hat, c_sh, s_init, cw_all, v_cw_all, g_cw, party_id, nbits, m
+        x_hat,
+        rho_sh,
+        s_init,
+        cw_all,
+        v_cw_all,
+        g_cw,
+        jnp.asarray(starts),
+        jnp.asarray(W),
+        jnp.asarray(a_last),
+        party_id,
+        nbits,
     )
     out = Array.from_shares(
         y.reshape(shape), precision=f, device=x.device, ptype=Ptype.arithmetic

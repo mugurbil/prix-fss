@@ -1,8 +1,8 @@
 # Preset fusefss: FuseFSS (Ma, Li and Schmid, ICML 2026) on top of preset sigma.
 # FuseFSS compiles GeLU, SiLU and softmax's exp into one fused spline gate:
-# open x + r once, select the active interval with vector-payload DCFs on the
-# masked input, evaluate its polynomial locally in the public x + r, and
-# truncate once. Everything else is SIGMA's (preset sigma), as in FuseFSS.
+# open x + r once, select the active interval with one vector-payload DCF on
+# the masked input (evaluated at every interval start), evaluate its
+# polynomial locally in the public x + r, and truncate once. Everything else is SIGMA's (preset sigma), as in FuseFSS.
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16

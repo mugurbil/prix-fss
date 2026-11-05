@@ -750,12 +750,13 @@ class TestProviderSecurity(unittest.TestCase):
 
 
 class TestSplineKeyMasking(unittest.TestCase):
-    """FuseFSS spline keys hide the mask-dependent payload differences.
+    """FuseFSS spline keys hide the mask.
 
     The FuseFSS artifact stores `payload[i] - payload[i+1]`, a function of the
     mask `r`, unshared in both keys, so one party recovers `r`
-    (`baselines/fusefss/`). PriX feeds the differences in as vector-DCF
-    payloads: every correction word a party receives is masked by PRG output
+    (`baselines/fusefss/`). PriX's key is one vector DCF for
+    `rho 1{z < r mod 2^k}`, `rho = (1, -r, r^2)`, plus additive shares of `r`
+    and `rho`: every correction word a party receives is masked by PRG output
     under the OTHER party's root seed, so it changes when only that seed does.
     """
 
@@ -775,41 +776,123 @@ class TestSplineKeyMasking(unittest.TestCase):
         starts, offsets, coeffs, nbits, scale = fss_spline.fusefss_spec(
             "gelu", params, f
         )
-        m, n = int(starts.shape[0]), 64
+        W, a_last = fss_spline.spline_tables(offsets, coeffs)
+        n, p = 64, int(coeffs.shape[1])
         rng = np.random.default_rng(0)
 
         def seeds():
             return jnp.asarray(
-                rng.integers(0, 2**63, size=(2, m * n), dtype=np.int64)
+                rng.integers(0, 2**63, size=(2, n), dtype=np.int64)
             ).astype(jnp.uint64)
 
         r = jnp.asarray(rng.integers(-(2**62), 2**62, size=n, dtype=np.int64))
         k0, k1, k1_alt = seeds(), seeds(), seeds()
-        args = (jnp.asarray(starts), jnp.asarray(offsets), jnp.asarray(coeffs))
-        c, cw, v_cw, g_cw = fss_spline.spline_gen_jit(r, k0, k1, *args, nbits)
-        c2, cw2, v_cw2, g_cw2 = fss_spline.spline_gen_jit(
-            r, k0, k1_alt, *args, nbits
+        rho, cw, v_cw, g_cw = fss_spline.spline_gen_jit(r, k0, k1, nbits, p)
+        rho2, cw2, v_cw2, g_cw2 = fss_spline.spline_gen_jit(
+            r, k0, k1_alt, nbits, p
         )
+        # One DCF per element, whatever the interval count.
+        self.assertEqual(cw.shape, (nbits, 2, n))
+        self.assertEqual(v_cw.shape, (nbits, n, p))
 
         # Every 64-bit word of party 0's view other than its own seed changes
         # with party 1's seed (an accidental match has probability 2^-64).
-        np.testing.assert_array_equal(np.asarray(c), np.asarray(c2))
+        np.testing.assert_array_equal(np.asarray(rho), np.asarray(rho2))
         for a, b in ((v_cw, v_cw2), (g_cw, g_cw2), (cw[:, 1], cw2[:, 1])):
             self.assertFalse(np.any(np.asarray(a) == np.asarray(b)))
 
         # The key is still correct: both parties' shares sum to GeLU(x).
         x = rng.uniform(-6, 6, size=n)
         x_hat = jnp.asarray(np.round(x * 2**f).astype(np.int64)) + r
-        z = jnp.asarray(rng.integers(-(2**62), 2**62, size=c.shape))
+        z = jnp.asarray(rng.integers(-(2**62), 2**62, size=rho.shape))
+        tables = (jnp.asarray(starts), jnp.asarray(W), jnp.asarray(a_last))
         ys = [
             fss_spline.spline_eval_jit(
-                x_hat, c_sh, k, cw, v_cw, g_cw, party, nbits, m
+                x_hat, rho_sh, k, cw, v_cw, g_cw, *tables, party, nbits
             )
-            for party, k, c_sh in ((0, k0, c - z), (1, k1, z))
+            for party, k, rho_sh in ((0, k0, rho - z), (1, k1, z))
         ]
         y = np.asarray(ys[0] + ys[1]).astype(np.float64) / 2.0**scale
         gelu = 0.5 * x * (1 + np.vectorize(math.erf)(x / math.sqrt(2)))
         np.testing.assert_allclose(y, gelu, atol=5e-3)
+
+    def test_single_key_selects_exact_piece(self):
+        """The one-DCF key returns `P_{i*}(x)` exactly (mod 2^64).
+
+        Covers every interval start, both domain edges and the wrap piece,
+        for each spline function and a fresh 64-bit mask per element.
+        """
+        import jax.numpy as jnp
+
+        from prix.fss import spline as fss_spline
+
+        f = 16
+        rng = np.random.default_rng(1)
+        for fn, bound, in_bits in (
+            ("gelu", 4.0, 7),
+            ("silu", 8.0, 7),
+            ("tanh", 6.0, 7),
+            ("exp", 16.0, 12),
+        ):
+            params = {
+                "degree": 2,
+                "intervals": 16,
+                "bound": bound,
+                "input_bits": in_bits,
+                "coeff_bits": 16,
+            }
+            starts, offsets, coeffs, nbits, _ = fss_spline.fusefss_spec(
+                fn, params, f
+            )
+            W, a_last = fss_spline.spline_tables(offsets, coeffs)
+            half = 1 << (nbits - 1)
+            st = starts.astype(np.int64)
+            st = np.where(st >= half, st - (1 << nbits), st)
+            xi = np.concatenate(
+                [
+                    st,
+                    st - 1,
+                    [-half, half - 1, 0],
+                    rng.integers(-half, half, size=256),
+                ]
+            ).astype(np.int64)
+            xi = np.clip(xi, -half, half - 1)
+            n = xi.size
+            r = jnp.asarray(
+                rng.integers(-(2**63), 2**63 - 1, size=n, dtype=np.int64)
+            )
+            k0, k1 = (
+                jnp.asarray(
+                    rng.integers(0, 2**63, size=(2, n), dtype=np.int64)
+                ).astype(jnp.uint64)
+                for _ in range(2)
+            )
+            rho, cw, v_cw, g_cw = fss_spline.spline_gen_jit(
+                r, k0, k1, nbits, int(coeffs.shape[1])
+            )
+            z = jnp.asarray(
+                rng.integers(
+                    -(2**63), 2**63 - 1, size=rho.shape, dtype=np.int64
+                )
+            )
+            x_hat = jnp.asarray(xi) + r
+            tables = (jnp.asarray(starts), jnp.asarray(W), jnp.asarray(a_last))
+            y = sum(
+                fss_spline.spline_eval_jit(
+                    x_hat, rho_sh, k, cw, v_cw, g_cw, *tables, party, nbits
+                )
+                for party, k, rho_sh in ((0, k0, rho - z), (1, k1, z))
+            )
+            u = (xi % (1 << nbits)).astype(np.uint64)
+            i_star = np.searchsorted(starts, u, side="right") - 1
+            expected = []
+            for xv, i in zip(xi.tolist(), i_star.tolist(), strict=True):
+                d = xv - int(offsets[i])
+                v = sum(int(c) * d**k for k, c in enumerate(coeffs[i].tolist()))
+                expected.append(fss_spline._wrap64(v))
+            np.testing.assert_array_equal(
+                np.asarray(y), np.array(expected, dtype=np.int64), err_msg=fn
+            )
 
 
 class TestPreprocessingSingleUse(unittest.TestCase):
