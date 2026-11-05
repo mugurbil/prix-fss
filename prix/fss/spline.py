@@ -65,7 +65,7 @@ from prix.fss.primitives import _use_aes_fss
 VDCF_MAX_PAYLOAD = 3
 # Lanes (elements x interval starts) per spline-evaluation pass; bounds the
 # evaluation's working memory at roughly 100 B per lane.
-_EVAL_LANES = 1 << 22
+_EVAL_LANES = 1 << 23
 _VDCF_NONCE = 0x46434456  # ChaCha nonce "VDCF" (the tree uses "PRG4")
 # AES-MMO domain tweaks XORed into the seed's high lane: inputs never collide
 # with tree seeds except with negligible probability.
