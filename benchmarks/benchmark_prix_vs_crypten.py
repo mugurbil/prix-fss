@@ -1141,6 +1141,12 @@ def _run_baseline_worker(a):
         if a["mode"] == "poly":
             _install_poly_into_curl()
         cfg.load_config(a["config_path"])
+        if not comm.is_initialized():
+            curl.init(
+                config_file=None,
+                party_name=str(os.environ.get("RANK", "0")),
+                device=torch.device(device),
+            )
         _run_workload(
             a,
             "crypten",

@@ -65,6 +65,8 @@ import prix  # noqa: E402
 
 MODES = {  # key: (preset, overrides)
     "default": ("default", {}),
+    "fss": ("fss", {}),
+    "fusefss": ("fusefss", {}),
     "sigma": ("sigma", {}),
     "wave": (
         "wave",
@@ -167,7 +169,7 @@ def _party(model, n):
         bind_s=t_bind,
         key_mb_1p=meta["key_bytes_1p"] / 1e6,
         key_mb_1p_l128=meta["key_bytes_1p_l128"] / 1e6,
-        insecure_fast_prng=meta["insecure_fast_prng"],
+        insecure_fast_prng=meta.get("insecure_fast_prng", False),
         mae=float(np.abs(y - ref).mean()),
     )
     # Inside the party: the config / PRG that actually ran (audit 2027).

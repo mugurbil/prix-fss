@@ -62,6 +62,8 @@ plt.rcParams.update(
 # Color palette: consistent across all figures
 PALETTE = {
     "default": "#1f77b4",  # Primary Navy / Blue
+    "fss": "#4c78a8",
+    "fusefss": "#e7298a",
     "wave": "#0099cc",  # Cyan / Blue
     "sigma": "#d95f02",  # Vermillion
     "sigma_ext": "#ff7f00",  # Orange
@@ -84,13 +86,25 @@ def load_json(filename):
         return json.load(f)
 
 
+def _load_cpu_crypten():
+    """Load CPU CrypTen benchmark results (prefer Xeon, fallback EPYC)."""
+    for fname, label in (
+        ("cpu_intel_xeon.json", "CPU (Intel Xeon)"),
+        ("cpu_amd_epyc_7b12.json", "CPU (AMD EPYC)"),
+    ):
+        d = load_json(fname)
+        if d is not None and "crypten" in d and "prix" in d:
+            return d, label
+    return None, "CPU"
+
+
 def plot_fig1_teaser():
     """Fig 1: Horizontal speedup summary vs CrypTen across platforms."""
-    cpu = load_json("cpu_amd_epyc_7b12.json")
+    cpu, cpu_label = _load_cpu_crypten()
     t4 = load_json("gpu_tesla_t4.json")
     a100 = load_json("gpu_nvidia_a100-sxm4-40gb.json")
 
-    platforms = ["CPU (AMD EPYC)", "T4 GPU", "A100 GPU"]
+    platforms = [cpu_label, "T4 GPU", "A100 GPU"]
     total_speedups = []
     online_speedups = []
 
@@ -196,7 +210,7 @@ def plot_fig1_teaser():
 
 def plot_fig3_crypten_speedup():
     """Fig 3: Grouped speedup bars per Transformer block x mode."""
-    cpu = load_json("cpu_amd_epyc_7b12.json")
+    cpu, cpu_label = _load_cpu_crypten()
     t4 = load_json("gpu_tesla_t4.json")
     a100 = load_json("gpu_nvidia_a100-sxm4-40gb.json")
 
@@ -209,7 +223,7 @@ def plot_fig3_crypten_speedup():
     ]
 
     fig, axes = plt.subplots(1, 3, figsize=(11.5, 3.4), sharey=True, dpi=300)
-    datasets = [(cpu, "CPU (AMD EPYC)"), (t4, "T4 GPU"), (a100, "A100 GPU")]
+    datasets = [(cpu, cpu_label), (t4, "T4 GPU"), (a100, "A100 GPU")]
     modes = [
         ("crypten", "CrypTen"),
         ("poly", "Poly"),
@@ -297,6 +311,8 @@ def plot_fig4_fss_landscape():
     presets = [
         ("wave_det", "Wave (det)", PALETTE["wave"]),
         ("default", "PriX default", PALETTE["default"]),
+        ("fusefss", "FuseFSS", PALETTE["fusefss"]),
+        ("fss", "PriX FSS", PALETTE["fss"]),
         ("sigma_ext", "SIGMA-ext", PALETTE["sigma_ext"]),
         ("sigma", "SIGMA (paper)", PALETTE["sigma"]),
         ("curl", "Curl", PALETTE["curl"]),
@@ -338,16 +354,21 @@ def plot_fig4_fss_landscape():
     offsets_a = {
         "wave_det": ((46, 35), "center", "bottom"),
         "default": ((48, 230), "center", "bottom"),
+        "fusefss": ((48, 120), "left", "bottom"),
+        "fss": ((48, 180), "left", "bottom"),
         "sigma_ext": ((78, 290), "center", "bottom"),
         "sigma": ((98, 60), "left", "bottom"),
         "shaft": ((115, 860), "left", "center"),
         "curl": ((139, 360), "center", "top"),
     }
 
-    for _key, (rounds, online_mb, key_mb, _label, color) in pts.items():
-        xytext, ha, va = offsets_a[key]
+    for p_key, (rounds, online_mb, key_mb, p_label, color) in pts.items():
+        xytext, ha, va = offsets_a.get(
+            p_key, ((rounds + 2, online_mb + 10), "left", "center")
+        )
         txt = (
-            f"{label}\n{rounds} rds · {online_mb:.0f} MB\nkey: {key_mb:.0f} MB"
+            f"{p_label}\n{rounds} rds · {online_mb:.0f} MB\n"
+            f"key: {key_mb:.0f} MB"
         )
         ax1.annotate(
             txt,
@@ -560,19 +581,34 @@ def plot_fig5_network():
     lan = load_json("fss_net_lan_cpu.json")
     wan = load_json("fss_net_wan_cpu.json")
 
-    presets = [
-        ("default", "PriX default", PALETTE["default"]),
-        ("wave_det", "Wave", PALETTE["wave"]),
-        ("sigma_ext", "SIGMA-ext", PALETTE["sigma_ext"]),
-        ("curl", "Curl", PALETTE["curl"]),
-        ("shaft", "SHAFT", PALETTE["shaft"]),
-    ]
-
     envs = [
         ("Local (shared)", local),
         ("LAN (0.2 ms)", lan),
         ("WAN (40 ms)", wan),
     ]
+
+    candidate_presets = [
+        ("default", "PriX default", PALETTE["default"]),
+        ("fusefss", "FuseFSS", PALETTE["fusefss"]),
+        ("fss", "PriX FSS", PALETTE["fss"]),
+        ("wave_det", "Wave", PALETTE["wave"]),
+        ("sigma_ext", "SIGMA-ext", PALETTE["sigma_ext"]),
+        ("sigma", "SIGMA", PALETTE["sigma"]),
+        ("curl", "Curl", PALETTE["curl"]),
+        ("shaft", "SHAFT", PALETTE["shaft"]),
+    ]
+    presets = [
+        p
+        for p in candidate_presets
+        if all(
+            env_data is not None
+            and p[0] in env_data
+            and "models" in env_data[p[0]]
+            and "bert_base" in env_data[p[0]]["models"]
+            for _, env_data in envs
+        )
+    ]
+
     x = np.arange(len(presets))
     w = 0.26
 
@@ -627,8 +663,9 @@ def plot_fig6_real_weights():
 
     presets = [
         ("default", "PriX def."),
+        ("fusefss", "FuseFSS"),
+        ("fss", "PriX FSS"),
         ("wave_det", "Wave"),
-        ("sigma_ext", "SIGMA-ext"),
         ("sigma", "SIGMA"),
         ("curl", "Curl"),
         ("shaft", "SHAFT"),
