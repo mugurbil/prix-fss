@@ -918,6 +918,416 @@ class TestSplineKeyMasking(unittest.TestCase):
                 err_msg=fn + " grouped",
             )
 
+    def test_coarse_indexing_and_c_xla_parity(self):
+        """Coarse indexing, carry boundaries, and C vs XLA parity."""
+        import jax.numpy as jnp
+        from scipy.special import erf
+
+        from prix.fss import spline as fss_spline
+
+        # 1. Frontier vs single-query VDCF bit-for-bit parity (aes128-ni)
+        if rand._get_aes_lib():
+            with prix.cfg.temp_override({"mpc.fss_prg": "aes128-ni"}):
+                rng = np.random.default_rng(123)
+                n = 37
+                for p, nbits, mq in (
+                    (1, 2, 5),
+                    (2, 3, 9),
+                    (3, 14, 10),
+                    (3, 19, 68),
+                ):
+                    alpha = jnp.asarray(
+                        rng.integers(0, 1 << nbits, size=n, dtype=np.uint64)
+                    )
+                    beta = jnp.asarray(
+                        rng.integers(
+                            -(2**63), 2**63 - 1, size=(n, p), dtype=np.int64
+                        )
+                    )
+                    k0 = jnp.asarray(
+                        rng.integers(0, 2**63, size=(2, n), dtype=np.int64)
+                    ).astype(jnp.uint64)
+                    k1 = jnp.asarray(
+                        rng.integers(0, 2**63, size=(2, n), dtype=np.int64)
+                    ).astype(jnp.uint64)
+                    z_np = rng.integers(
+                        0, 1 << nbits, size=(mq, n), dtype=np.uint64
+                    )
+                    z_np[1] = z_np[0]
+                    z = jnp.asarray(z_np)
+
+                    cw_all, v_cw_all, g_cw = fss_spline.vdcf_gen_jit(
+                        alpha, beta, k0, k1, nbits
+                    )
+                    d0 = fss_spline.vdcf_eval_jit(
+                        z, k0, cw_all, v_cw_all, g_cw, 0, nbits
+                    )
+                    d1 = fss_spline.vdcf_eval_jit(
+                        z, k1, cw_all, v_cw_all, g_cw, 1, nbits
+                    )
+                    # Check against 1D single-query evaluations
+                    d0_1d = jnp.stack(
+                        [
+                            fss_spline.vdcf_eval_jit(
+                                z[q], k0, cw_all, v_cw_all, g_cw, 0, nbits
+                            )
+                            for q in range(mq)
+                        ],
+                        axis=0,
+                    )
+                    d1_1d = jnp.stack(
+                        [
+                            fss_spline.vdcf_eval_jit(
+                                z[q], k1, cw_all, v_cw_all, g_cw, 1, nbits
+                            )
+                            for q in range(mq)
+                        ],
+                        axis=0,
+                    )
+                    np.testing.assert_array_equal(
+                        np.asarray(d0), np.asarray(d0_1d)
+                    )
+                    np.testing.assert_array_equal(
+                        np.asarray(d1), np.asarray(d1_1d)
+                    )
+                    # Check sum reconstructs beta * 1{z < alpha} mod 2^64
+                    recon = np.asarray(d0 + d1)
+                    target = (z_np < np.asarray(alpha)[None, :])[
+                        ..., None
+                    ] * np.asarray(beta)[None, :, :]
+                    np.testing.assert_array_equal(recon, target)
+
+        # 2. Fused C spline_eval_jit vs vdcf_eval_jit + suffix-sum + Horner
+        if rand._get_aes_lib():
+            with prix.cfg.temp_override({"mpc.fss_prg": "aes128-ni"}):
+                rng = np.random.default_rng(456)
+                n = 45
+                f = 16
+                for fn, bound, in_bits, cb, interv in (
+                    ("gelu", 4.0, 7, 12, 8),
+                    ("exp", 12.0, 12, 18, 12),
+                ):
+                    params = {
+                        "degree": 2,
+                        "intervals": interv,
+                        "bound": bound,
+                        "input_bits": in_bits,
+                        "coeff_bits": cb,
+                        "frac_bits": 6,
+                    }
+                    starts, offsets, coeffs, nbits, scale = (
+                        fss_spline.fusefss_spec(fn, params, f)
+                    )
+                    W, a_last = fss_spline.spline_tables(offsets, coeffs)
+                    shift = fss_spline.index_shift_from_args(
+                        fn, 2, interv, bound, in_bits, cb, 6, f
+                    )
+                    r = rng.integers(
+                        -(2**63), 2**63 - 1, size=n, dtype=np.int64
+                    )
+                    k0 = rng.integers(
+                        0, 2**63, size=(2, n), dtype=np.int64
+                    ).astype(np.uint64)
+                    k1 = rng.integers(
+                        0, 2**63, size=(2, n), dtype=np.int64
+                    ).astype(np.uint64)
+                    rho, cw_all, v_cw_all, g_cw = fss_spline.spline_gen_jit(
+                        jnp.asarray(r),
+                        jnp.asarray(k0),
+                        jnp.asarray(k1),
+                        nbits,
+                        3,
+                        shift,
+                    )
+                    z = rng.integers(
+                        -(2**63), 2**63 - 1, size=rho.shape, dtype=np.int64
+                    )
+                    rho0 = jnp.asarray(rho) - jnp.asarray(z)
+                    rho1 = jnp.asarray(z)
+                    x_val = rng.uniform(
+                        -bound, 0.0 if fn == "exp" else bound, size=n
+                    )
+                    xi = np.round(x_val * (1 << f)).astype(np.int64)
+                    xh = jnp.asarray(xi) + jnp.asarray(r)
+
+                    mask = (
+                        jnp.uint64((1 << nbits) - 1)
+                        if nbits < 64
+                        else ~jnp.uint64(0)
+                    )
+                    xh_idx = (xh >> jnp.int64(shift)) if shift > 0 else xh
+                    xk = jax.lax.bitcast_convert_type(xh_idx, jnp.uint64) & mask
+                    suffix = jnp.cumsum(W[::-1], axis=0)[::-1]
+                    b_tab = a_last[None] + jnp.concatenate(
+                        [
+                            suffix,
+                            jnp.zeros((1, *a_last.shape), dtype=np.int64),
+                        ],
+                        axis=0,
+                    )
+                    cnt = jnp.sum(xk[:, None] >= starts[None, :], axis=-1)
+
+                    tables = (
+                        jnp.asarray(starts),
+                        jnp.asarray(W),
+                        jnp.asarray(a_last),
+                    )
+                    for party, s_init, rho_sh in (
+                        (0, k0, rho0),
+                        (1, k1, rho1),
+                    ):
+                        y_fused = fss_spline.spline_eval_jit(
+                            xh,
+                            rho_sh,
+                            s_init,
+                            cw_all,
+                            v_cw_all,
+                            g_cw,
+                            *tables,
+                            party,
+                            nbits,
+                            shift,
+                        )
+                        e0 = jnp.einsum("njs,ns->nj", b_tab[cnt], rho_sh)
+                        z_q = (xk[None, :] - starts[:, None]) & mask
+                        d = fss_spline.vdcf_eval_jit(
+                            z_q, s_init, cw_all, v_cw_all, g_cw, party, nbits
+                        )
+                        e = e0 + jnp.einsum("mns,mjs->nj", d, W)
+                        y_ref = e[:, -1]
+                        for j in range(e.shape[-1] - 2, -1, -1):
+                            y_ref = y_ref * xh + e[:, j]
+                        np.testing.assert_array_equal(
+                            np.asarray(y_fused),
+                            np.asarray(y_ref),
+                            err_msg=f"{fn}:party{party}",
+                        )
+
+        # 3. Coarse-indexing carry/boundary accuracy across all 6 functions
+        funcs = (
+            ("gelu", 8, 4.0, 7, 12),
+            ("silu", 8, 8.0, 7, 10),
+            ("sigmoid", 12, 6.0, 7, 10),
+            ("tanh", 12, 6.0, 7, 10),
+            ("erf", 12, 4.0, 7, 10),
+            ("exp", 12, 12.0, 12, 18),
+        )
+        f = 16
+        for fn, interv, bound, in_bits, cb in funcs:
+            params = {
+                "degree": 2,
+                "intervals": interv,
+                "bound": bound,
+                "input_bits": in_bits,
+                "coeff_bits": cb,
+                "frac_bits": 6,
+            }
+            starts, offsets, coeffs, nbits, scale = fss_spline.fusefss_spec(
+                fn, params, f
+            )
+            W, a_last = fss_spline.spline_tables(offsets, coeffs)
+            shift = fss_spline.index_shift_from_args(
+                fn, 2, interv, bound, in_bits, cb, 6, f
+            )
+            edges = fss_spline._edges(fn, params, 6)
+            ulp_f = 1.0 / (1 << f)
+            ulp_c = 1.0 / (1 << 6)
+            probe_x = [0.0, -ulp_f, ulp_f, -ulp_c, ulp_c]
+            for ed in edges:
+                probe_x.extend(
+                    [
+                        ed - ulp_c,
+                        ed - ulp_f,
+                        ed,
+                        ed + ulp_f,
+                        ed + ulp_c,
+                    ]
+                )
+            rng = np.random.default_rng(789)
+            probe_x.extend(rng.uniform(-bound, bound, size=128).tolist())
+            x_arr = np.array(probe_x, dtype=np.float64)
+            if fn == "exp":
+                x_arr = np.clip(x_arr, -bound, 0.0)
+            else:
+                x_arr = np.clip(x_arr, -bound, bound)
+            x_arr = np.unique(np.round(x_arr * (1 << f)) / (1 << f))
+
+            n_pts = len(x_arr)
+            xi = np.round(x_arr * (1 << f)).astype(np.int64)
+
+            for mask_lo in (0, 1023):
+                r_base = rng.integers(
+                    -(2**62), 2**62, size=n_pts, dtype=np.int64
+                )
+                r = (r_base & ~1023) | mask_lo
+                k0 = rng.integers(
+                    0, 2**63, size=(2, n_pts), dtype=np.int64
+                ).astype(np.uint64)
+                k1 = rng.integers(
+                    0, 2**63, size=(2, n_pts), dtype=np.int64
+                ).astype(np.uint64)
+                rho, cw_all, v_cw_all, g_cw = fss_spline.spline_gen_jit(
+                    jnp.asarray(r),
+                    jnp.asarray(k0),
+                    jnp.asarray(k1),
+                    nbits,
+                    3,
+                    shift,
+                )
+                z = rng.integers(
+                    -(2**63), 2**63 - 1, size=rho.shape, dtype=np.int64
+                )
+                rho0 = jnp.asarray(rho) - jnp.asarray(z)
+                rho1 = jnp.asarray(z)
+                xh = jnp.asarray(xi) + jnp.asarray(r)
+                tables = (
+                    jnp.asarray(starts),
+                    jnp.asarray(W),
+                    jnp.asarray(a_last),
+                )
+                y0 = fss_spline.spline_eval_jit(
+                    xh,
+                    rho0,
+                    k0,
+                    cw_all,
+                    v_cw_all,
+                    g_cw,
+                    *tables,
+                    0,
+                    nbits,
+                    shift,
+                )
+                y1 = fss_spline.spline_eval_jit(
+                    xh,
+                    rho1,
+                    k1,
+                    cw_all,
+                    v_cw_all,
+                    g_cw,
+                    *tables,
+                    1,
+                    nbits,
+                    shift,
+                )
+                y = np.asarray(y0) + np.asarray(y1)
+                y_float = y / float(2**scale)
+
+                if fn == "gelu":
+                    ref = 0.5 * x_arr * (1.0 + erf(x_arr / np.sqrt(2.0)))
+                elif fn == "silu":
+                    ref = x_arr / (1.0 + np.exp(-x_arr))
+                elif fn == "sigmoid":
+                    ref = 1.0 / (1.0 + np.exp(-x_arr))
+                elif fn == "tanh":
+                    ref = np.tanh(x_arr)
+                elif fn == "erf":
+                    ref = erf(x_arr)
+                else:
+                    ref = np.exp(x_arr)
+                if fn == "exp":
+                    tol = 3e-4
+                elif fn in ("silu", "sigmoid"):
+                    tol = 4e-3
+                else:
+                    tol = 2e-3
+                max_err = np.max(np.abs(y_float - ref))
+                self.assertLess(
+                    max_err,
+                    tol,
+                    f"{fn} boundary accuracy failed (mask_lo={mask_lo}): "
+                    f"{max_err}",
+                )
+
+        # 4. chacha12 single-block PRG + grouped scan parity
+        with prix.cfg.temp_override({"mpc.fss_prg": "chacha12"}):
+            rng = np.random.default_rng(999)
+            n = 29
+            f = 16
+            params = {
+                "degree": 2,
+                "intervals": 12,
+                "bound": 12.0,
+                "input_bits": 12,
+                "coeff_bits": 18,
+                "frac_bits": 6,
+            }
+            starts, offsets, coeffs, nbits, scale = fss_spline.fusefss_spec(
+                "exp", params, f
+            )
+            W, a_last = fss_spline.spline_tables(offsets, coeffs)
+            shift = fss_spline.index_shift_from_args(
+                "exp", 2, 12, 12.0, 12, 18, 6, f
+            )
+            r = rng.integers(-(2**63), 2**63 - 1, size=n, dtype=np.int64)
+            k0 = rng.integers(0, 2**63, size=(2, n), dtype=np.int64).astype(
+                np.uint64
+            )
+            k1 = rng.integers(0, 2**63, size=(2, n), dtype=np.int64).astype(
+                np.uint64
+            )
+            rho, cw_all, v_cw_all, g_cw = fss_spline.spline_gen_jit(
+                jnp.asarray(r),
+                jnp.asarray(k0),
+                jnp.asarray(k1),
+                nbits,
+                3,
+                shift,
+            )
+            z = rng.integers(
+                -(2**63), 2**63 - 1, size=rho.shape, dtype=np.int64
+            )
+            rho0 = jnp.asarray(rho) - jnp.asarray(z)
+            rho1 = jnp.asarray(z)
+            x_val = rng.uniform(-12.0, 0.0, size=n)
+            xi = np.round(x_val * (1 << f)).astype(np.int64)
+            xh = jnp.asarray(xi) + jnp.asarray(r)
+            tables = (jnp.asarray(starts), jnp.asarray(W), jnp.asarray(a_last))
+
+            # Ungrouped
+            y0_ungrouped = fss_spline.spline_eval_jit(
+                xh, rho0, k0, cw_all, v_cw_all, g_cw, *tables, 0, nbits, shift
+            )
+            y1_ungrouped = fss_spline.spline_eval_jit(
+                xh, rho1, k1, cw_all, v_cw_all, g_cw, *tables, 1, nbits, shift
+            )
+            k_sub = n - 1
+            with mock.patch.object(fss_spline, "_EVAL_LANES", 5 * k_sub):
+                y0_grouped = fss_spline.spline_eval_jit(
+                    xh[:k_sub],
+                    rho0[:k_sub],
+                    k0[:, :k_sub],
+                    cw_all[:, :, :k_sub],
+                    v_cw_all[:, :k_sub],
+                    g_cw[:k_sub],
+                    *tables,
+                    0,
+                    nbits,
+                    shift,
+                )
+                y1_grouped = fss_spline.spline_eval_jit(
+                    xh[:k_sub],
+                    rho1[:k_sub],
+                    k1[:, :k_sub],
+                    cw_all[:, :, :k_sub],
+                    v_cw_all[:, :k_sub],
+                    g_cw[:k_sub],
+                    *tables,
+                    1,
+                    nbits,
+                    shift,
+                )
+            np.testing.assert_array_equal(
+                np.asarray(y0_ungrouped[:k_sub]), np.asarray(y0_grouped)
+            )
+            np.testing.assert_array_equal(
+                np.asarray(y1_ungrouped[:k_sub]), np.asarray(y1_grouped)
+            )
+            y_recon = (
+                np.asarray(y0_ungrouped) + np.asarray(y1_ungrouped)
+            ) / float(2**scale)
+            max_err = np.max(np.abs(y_recon - np.exp(x_val)))
+            self.assertLess(max_err, 3e-4)
+
 
 class TestPreprocessingSingleUse(unittest.TestCase):
     def test_record_stores_fresh_randomness(self):

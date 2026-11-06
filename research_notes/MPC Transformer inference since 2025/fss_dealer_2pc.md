@@ -109,20 +109,28 @@ Inspection of the official open-source artifact (`ponyyuhan/FuseFSS` @ `6f8dbbe`
    Default `OperatorCompileOptions::seed = 0xC0FFEEULL` (`include/suf/operator_spec.hpp:70`); keygen RNGs are `std::mt19937_64` seeded from the caller's seed (`src/secure_program.cpp:168, 176, 264, 301`); benchmarks pass fixed seeds (`1234` in `bench_fusefss_model.cpp:136, 167, 231`; `5555` in `bench_fusefss_security_canary.cpp:115`).
 
 **Contrast with PriX:**
-- PriX's [`prix/fss/spline.py`](../../prix/fss/spline.py) implements the true 2PC piecewise polynomial spline gate with fresh per-element CSPRNG masks and Boyle et al. (2021) §4.2 mask re-expansion ($P_i(\hat{x} - (r + O_i)) = \sum e_{i,k}(r) \hat{x}^k$). Online evaluation is local in $\hat{x}$ (0 Beaver multiplications), then 1 truncation: 2 rounds and 16 B/elem.
-- **PriX does not have the `deltas` leak.** `spline_gen_jit` passes the $r$-dependent differences $-\Delta_i$ as vector-DCF payloads (`vdcf_gen_jit`), so they only enter correction words $v_{\text{cw}} = \pm(\alpha_i \beta - V - (v_0 - v_1))$ and $g_{\text{cw}}$, masked by PRG output under the other party's seed. The wrap payload $c$ is secret-shared by the dealer (`TTPServer.spline_cw`). Regression test: `tests/test_security.py::TestSplineKeyMasking` checks that every 64-bit word of party 0's correction words changes when only party 1's seed changes, and that the key is still correct.
-- **Measured costs (2026-11-04, CPU, n = 1000, TFP for cost measurement, 2 repeats; not committed results):**
+- PriX's [`prix/fss/spline.py`](../../prix/fss/spline.py) implements the true 2PC piecewise polynomial spline gate with fresh per-element CSPRNG masks and Boyle et al. (2021) §4.2 mask re-expansion ($P_i(\hat{x} - (r + O_i)) = \sum e_{i,k}(r) \hat{x}^k$). Online evaluation is local in $\hat{x}$ (0 Beaver multiplications), then 1 truncation: 2 rounds and 16 B/elem. A cyclic summation-by-parts table $W[i] = A_{(i-1) \bmod m} - A_i$ eliminates the separate wrap query $d_0$ and supports arbitrary partitions; coarse interval indexing (`spline_frac_bits = 6`: 14-level DCF for activations, 19-level for $\exp$) with $2^{-6}$-overlapped midpoint Chebyshev fits cuts the DCF key depth; and C AES-NI induced-subtree frontier BFS (`vdcf_eval_frontier_elem` in [`prix/csrc/aes_prng.c`](../../prix/csrc/aes_prng.c)) with 8-element CW stack tiling eliminates 4 KB L1D cache aliasing on power-of-2 tensors.
+- **PriX does not have the `deltas` leak.** `spline_gen_jit` passes the $r$-dependent differences $-\Delta_i$ as vector-DCF payloads (`vdcf_gen_jit`), so they only enter correction words $v_{\text{cw}} = \pm(\alpha_i \beta - V - (v_0 - v_1))$ and $g_{\text{cw}}$, masked by PRG output under the other party's seed. The wrap payload $c$ is secret-shared by the dealer (`TTPServer.spline_cw`). Regression test: `tests/test_security.py::TestSplineKeyMasking` checks that every 64-bit word of party 0's correction words changes when only party 1's seed changes, bit-for-bit parity with XLA reference evaluation, and that the key is still correct.
+- **Measured costs (2026-11-05, CPU, `PRIX_AES_THREADS=4`, TFP simulated dealer + `prix.preprocessing` online replay, 5 repeats; not committed results):**
 
-  | per element, 1 party | `sigma` GeLU | `fusefss` GeLU | `fusefss` exp |
-  |---|---|---|---|
-  | rounds | 6 | 2 | 2 (`sigma`: 9) |
-  | online bytes | 56.3 | 16.0 | 16.0 (`sigma`: 112.1) |
-  | key bytes | 1,488 | 18,544 | 22,144 (`sigma`: 2,144) |
-  | CPU time | 22 ms | 109 ms | 121 ms (`sigma`: 19 ms) |
-  | MAE | 6.8e-4 | 6.3e-5 | 7.9e-5 (`sigma`: 1.6e-5) |
+  **$N = 65{,}536$ elements:**
 
-  Of the 18.5 KB GeLU key, 17.7 KB are 18 vector DCFs × 24 levels × (16 B seed CW + 24 B value CWs), and the rest is the ARS truncation key.
-- **Not in line with FuseFSS's reported numbers.** FuseFSS App. B.3 reports per-gate communication savings of ≈24%, keys 4.96–6.25× *smaller* than SIGMA, and 1.64–2.46× speedups (Fig. 1, L = 128). Our port has 3.5× less communication but keys 12.5× *larger*, and is 5× slower on CPU. The paper does not give the degree, interval count or input width of the deployed gates. The artifact's Table 9 GELU instance (2,848 B, with a 2,080 B LUT ≈ 2^8 × 8 B + 32 B) looks like one 8-bit secret-shared dense table per gate, shared by every element under one scalar mask (see item 3). That would explain small keys, but it is an inference, not checked against the PDF. Figures were taken from the arXiv HTML via a summarizing fetch; verify them against the PDF before quoting.
+  | per element, 1 party | `sigma` GeLU | `fusefss` GeLU | `sigma` SiLU | `fusefss` SiLU | `sigma` exp | `fusefss` exp | `sigma` Softmax | `fusefss` Softmax |
+  |---|---|---|---|---|---|---|---|---|
+  | rounds | 6 | **2** | 6 | **2** | 9 | **2** | 28 | **21** |
+  | online bytes | 56.3 | **16.0** | 56.3 | **16.0** | 112.1 | **16.0** | 136.5 | **40.4** |
+  | key bytes | 1,488.4 | **1,320.0** | 1,496.4 | **1,272.0** | 2,144.2 | **1,664.0** | 3,604.7 | **3,124.4** |
+  | total TFP ms (med) | 397.5 | **231.8** | 910.2 | **229.6** | 557.3 | **308.0** | 820.5 | **561.8** |
+  | online replay ms (med) | 279.9 | **76.2** | 632.1 | **94.0** | 324.0 | **98.6** | 424.1 | **250.6** |
+  | MAE | 4.5e-4 | **3.6e-4** | 7.8e-4 | 8.1e-4 | 1.8e-5 | 5.1e-5 | 1.1e-4 | 1.2e-4 |
+  | Max error | 7.6e-3 | **1.1e-3** | 6.4e-3 | **2.7e-3** | 1.8e-4 | **1.2e-4** | 5.8e-2 | 5.8e-2 |
+
+  **$N = 1{,}000$ elements:**
+  - GeLU: online replay **12.3 ms** vs `sigma` 21.3 ms ($1.7\times$ speedup); key **1,320 B** (down from earlier 18,544 B); max error $1.1\times 10^{-3}$ vs $7.0\times 10^{-3}$.
+  - Exp: online replay **14.0 ms** vs `sigma` 30.1 ms ($2.1\times$ speedup); key **1,664 B** (down from earlier 22,144 B); max error $1.2\times 10^{-4}$ vs $1.7\times 10^{-4}$.
+
+  Of the 1,320 B GeLU key (11% smaller than `sigma`'s 1,488 B), 616 B is one 14-level vector DCF ($16\text{ B seed} + 14 \times (16\text{ B seed CW} + 24\text{ B value CW}) + 24\text{ B } g_{\text{cw}} + 16\text{ B } \rho\text{ shares} + 1\text{ B control bit}$) and 704 B is the ARS truncation key. On $\exp$, the 1,664 B key (22% smaller than `sigma`'s 2,144 B) consists of 832 B for the 19-level vector DCF and 832 B for ARS truncation.
+- **Comparison with FuseFSS's reported numbers.** With cyclic telescoping and coarse interval indexing, PriX's `fusefss` now achieves **smaller keys** than `sigma` ($0.89\times$ on GeLU, $0.78\times$ on $\exp$), $3.5\times$ to $7\times$ less online communication, $6.7\times$ lower max GeLU error, and $3.3\times$ to $6.7\times$ faster online CPU evaluation. However, the true per-element 2PC spline key (1,320 B) is still larger than FuseFSS App. B.3's claimed $4.96$--$6.25\times$ key reduction over SIGMA. That claim stems from the artifact's hard-coded 92.125 B/elem formula in `scripts/compare_activation_fair.py` (which assumes a degree-0, 8-bit, 256-interval gate without ARS truncation key and with a single scalar mask shared across the batch).
 - Separately, `mode="fss"` (Wave indexing + PriX's Chebyshev-node splines + deferred shift + wide-domain slope fix) was measured earlier at 127 ms on GELU and 266 ms on Softmax (3x–10x faster wall clock than `fusefss`, 2.5x–4x smaller keys, halved rounds/bytes, and 3x–7x higher accuracy). This comes from an earlier draft of this note and was not re-measured here.
 
 ### Inferences

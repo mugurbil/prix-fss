@@ -1170,8 +1170,9 @@ class TrustedFirstParty(TupleProvider):
         r = glob[0]
         k0 = seed_from_raw(glob[1], glob[2])
         k1 = seed_from_raw(glob[3], glob[4])
+        shift = fss_spline.index_shift_from_args(*spec)
         rho, cw_all, v_cw_all, g_cw = fss_spline.spline_gen_jit(
-            r, k0, k1, nbits, p
+            r, k0, k1, nbits, p, shift
         )
         diff = _sm64_raw(s0, c0, (1 + p, n)) - _sm64_raw(s1, c1, (1 + p, n))
         if self.rank == 0:

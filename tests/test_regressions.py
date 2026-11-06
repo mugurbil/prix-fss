@@ -239,6 +239,9 @@ def _fusefss_checks():
     for name, arr, fn in (
         ("gelu", np.linspace(-6, 6, 256, dtype=np.float32), "gelu"),
         ("silu", np.linspace(-12, 12, 256, dtype=np.float32), "silu"),
+        ("sigmoid", np.linspace(-8, 8, 256, dtype=np.float32), "sigmoid"),
+        ("tanh", np.linspace(-8, 8, 256, dtype=np.float32), "tanh"),
+        ("erf", np.linspace(-6, 6, 256, dtype=np.float32), "erf"),
         ("exp", np.linspace(-20, 0, 256, dtype=np.float32), "exp"),
         ("softmax", rng.normal(0, 3, (4, 64)).astype(np.float32), "softmax"),
     ):
@@ -753,6 +756,9 @@ class TestRegressions(unittest.TestCase):
             # 8 intervals: max error 1.1e-3 (SIGMA's GeLU table: 7.5e-3).
             "gelu": (lambda v: 0.5 * v * (1 + erf(v / np.sqrt(2))), 2e-3),
             "silu": (lambda v: v / (1 + np.exp(-v)), 4e-3),
+            "sigmoid": (lambda v: 1 / (1 + np.exp(-v)), 3e-3),
+            "tanh": (np.tanh, 2e-3),
+            "erf": (erf, 2e-3),
             "exp": (np.exp, 1e-3),
         }
         results = {}
@@ -776,13 +782,13 @@ class TestRegressions(unittest.TestCase):
         # A real dealer runs the same online protocol as the simulated one.
         for name, v in results["TFP"].items():
             self.assertEqual(v[2:4], results["TTP"][name][2:4], name)
-        # Key accounting (TFP): one vector DCF of 24 levels per GeLU element
-        # (shared by all 18 interval starts) plus the ARS key: under 2.5 KB.
+        # Key accounting (TFP): one vector DCF of 14 levels per GeLU element
+        # (shared by all 10 interval starts) plus the ARS key: under 1.5 KB.
         from prix.fss import spline
 
-        bits = spline.spline_key_bits(256, 3, 24)
+        bits = spline.spline_key_bits(256, 3, 14)
         self.assertGreaterEqual(results["TFP"]["gelu"][4], bits)
-        self.assertLess(results["TFP"]["gelu"][4], 256 * 2500 * 8)
+        self.assertLess(results["TFP"]["gelu"][4], 256 * 1500 * 8)
 
     def test_prng_cpu_gpu_stream_sync_and_siphash(self):
         from prix.random import PRNGGenerator

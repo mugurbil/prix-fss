@@ -139,7 +139,7 @@ def sigmoid(self):
         from prix.fss import spline
 
         fcfg = cfg.functions.sigmoid_tanh
-        w = float(2 ** int(fcfg.spline_input_bits))
+        w = spline.valid_upper_bound(fcfg, int(self.precision))
         ringprobe.record_range("sigmoid.fusefss", self, -w, w)
         return spline.spline_gate(self, "sigmoid", spline.params_from_cfg(fcfg))
     if method in ("haar", "bior"):
@@ -252,7 +252,7 @@ def tanh(self):
         from prix.fss import spline
 
         fcfg = cfg.functions.sigmoid_tanh
-        w = float(2 ** int(fcfg.spline_input_bits))
+        w = spline.valid_upper_bound(fcfg, int(self.precision))
         ringprobe.record_range("tanh.fusefss", self, -w, w)
         return spline.spline_gate(self, "tanh", spline.params_from_cfg(fcfg))
     if method in ("haar", "bior"):
@@ -351,7 +351,7 @@ def erf(self):
         from prix.fss import spline
 
         fcfg = cfg.functions.erf
-        w = float(2 ** int(fcfg.spline_input_bits))
+        w = spline.valid_upper_bound(fcfg, int(self.precision))
         ringprobe.record_range("erf.fusefss", self, -w, w)
         return spline.spline_gate(self, "erf", spline.params_from_cfg(fcfg))
     if method in ("haar", "bior"):
@@ -478,7 +478,7 @@ def gelu(self):
         from prix.fss import spline
 
         fcfg = cfg.functions.gelu
-        w = float(2 ** int(fcfg.spline_input_bits))
+        w = spline.valid_upper_bound(fcfg, int(self.precision))
         ringprobe.record_range("gelu.fusefss", self, -w, w)
         return spline.spline_gate(self, "gelu", spline.params_from_cfg(fcfg))
     if method in ("haar", "bior"):
@@ -608,7 +608,7 @@ def silu(self):
         from prix.fss import spline
 
         fcfg = cfg.functions.silu
-        w = float(2 ** int(fcfg.spline_input_bits))
+        w = spline.valid_upper_bound(fcfg, int(self.precision))
         ringprobe.record_range("silu.fusefss", self, -w, w)
         return spline.spline_gate(self, "silu", spline.params_from_cfg(fcfg))
     if method in ("haar", "bior"):

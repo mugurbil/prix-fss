@@ -32,6 +32,7 @@ _SPLINE = (
     "spline_bound",
     "spline_input_bits",
     "spline_coeff_bits",
+    "spline_frac_bits",
 )
 # Per-function keys every function accepts (`prix.luts` reads
 # `functions.<fn>.haar_sampling` for any Haar table, before

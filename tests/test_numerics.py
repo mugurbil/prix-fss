@@ -74,6 +74,7 @@ _SPLINE = (
     "spline_bound",
     "spline_input_bits",
     "spline_coeff_bits",
+    "spline_frac_bits",
 )
 _METHOD_KEYS = {
     "max": {"tree": (), "log_reduction": ()},

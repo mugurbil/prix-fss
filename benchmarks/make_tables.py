@@ -1017,7 +1017,7 @@ def fss_tables(d, d_online=None):
         "wave_prob": "Wave tables, probabilistic indexing",
         "sigma": "SIGMA 0th-order Haar FSS LUTs + float_lut inv_sqrt",
         "sigma_ext": "SIGMA with the default preset's LayerNorm domain",
-        "fusefss": "FuseFSS 2-round spline gates (Chen et al. 2024)",
+        "fusefss": "FuseFSS 2-round spline gates (Ma et al., ICML 2026)",
         "curl": "Curl wavelet LUTs (one-hot) + `[EGK+20]`",
         "shaft": "SHAFT Fourier activations + ODE Softmax",
     }

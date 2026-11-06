@@ -371,6 +371,21 @@ static inline void aes128_mmo8_same_key(const __m128i x[8], const __m128i rk[11]
     y[6] = _mm_xor_si128(b6, x[6]); y[7] = _mm_xor_si128(b7, x[7]);
 }
 
+// 4 independent blocks, one key schedule per block.
+static inline void aes128_mmo4_keys(const __m128i x[4], const __m128i* const rk[4], __m128i y[4]) {
+    const __m128i *k0 = rk[0], *k1 = rk[1], *k2 = rk[2], *k3 = rk[3];
+    __m128i b0 = _mm_xor_si128(x[0], k0[0]), b1 = _mm_xor_si128(x[1], k1[0]);
+    __m128i b2 = _mm_xor_si128(x[2], k2[0]), b3 = _mm_xor_si128(x[3], k3[0]);
+    for (int r = 1; r < 10; ++r) {
+        b0 = _mm_aesenc_si128(b0, k0[r]); b1 = _mm_aesenc_si128(b1, k1[r]);
+        b2 = _mm_aesenc_si128(b2, k2[r]); b3 = _mm_aesenc_si128(b3, k3[r]);
+    }
+    y[0] = _mm_xor_si128(_mm_aesenclast_si128(b0, k0[10]), x[0]);
+    y[1] = _mm_xor_si128(_mm_aesenclast_si128(b1, k1[10]), x[1]);
+    y[2] = _mm_xor_si128(_mm_aesenclast_si128(b2, k2[10]), x[2]);
+    y[3] = _mm_xor_si128(_mm_aesenclast_si128(b3, k3[10]), x[3]);
+}
+
 // 8 independent blocks, one key schedule per block.
 static inline void aes128_mmo8_keys(const __m128i x[8], const __m128i* const rk[8], __m128i y[8]) {
     const __m128i *k0 = rk[0], *k1 = rk[1], *k2 = rk[2], *k3 = rk[3];
@@ -1059,4 +1074,583 @@ int prix_aes128_grotto_parities(const uint64_t* x_J, const uint64_t* z_lo, const
     }
     return failed ? -3 : 0;
 }
+
+// ------------------------------------------------------------------------------------------
+// Vector-payload DCF (Boyle et al. 2021, beta in Z_{2^64}^p, 1 <= p <= 3) & Spline Evaluation
+// ------------------------------------------------------------------------------------------
+
+int prix_aes128_vdcf_gen(const uint64_t* alpha, const int64_t* beta, const uint64_t* k0_in, const uint64_t* k1_in,
+                         uint64_t* cw_out, int64_t* v_cw_out, int64_t* g_cw_out, size_t n, int nbits, int p) {
+    if (nbits < 1 || nbits > 64 || p < 1 || p > 3) return -1;
+    if (n == 0) return 0;
+    if (!alpha || !beta || !k0_in || !k1_in || !cw_out || !v_cw_out || !g_cw_out) return -2;
+    __m128i rkL[11], rkR[11], rkV[11];
+    get_fss_round_keys(rkL, rkR, rkV);
+    const ptrdiff_t nb = (ptrdiff_t)((n + 3) / 4);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(g_prix_threads) if (nb >= (PRIX_OMP_MIN_BATCHES / 2) && g_prix_threads > 1)
+#endif
+    for (ptrdiff_t b = 0; b < nb; ++b) {
+        size_t j0 = (size_t)b * 4;
+        uint64_t a[4], s_lo[8], s_hi[8], t[8], V[4][3];
+        uint64_t b_u[4][3];
+        for (int u = 0; u < 4; ++u) {
+            size_t j = clamp_idx(j0 + u, n);
+            a[u] = alpha[j];
+            s_lo[2 * u] = k0_in[j] & ~3ULL;
+            s_hi[2 * u] = k0_in[n + j];
+            s_lo[2 * u + 1] = k1_in[j] & ~3ULL;
+            s_hi[2 * u + 1] = k1_in[n + j];
+            t[2 * u] = 0ULL;
+            t[2 * u + 1] = 1ULL;
+            for (int c = 0; c < 3; ++c) {
+                V[u][c] = 0ULL;
+                b_u[u][c] = (c < p) ? (uint64_t)beta[j * (size_t)p + c] : 0ULL;
+            }
+        }
+        for (int lvl = 0; lvl < nbits; ++lvl) {
+            int shift = nbits - 1 - lvl;
+            __m128i x_tree[8], yL[8], yR[8], x_v1[8], yVL[8], x_v2[8], yVR[8], x_v3[8], yV3[8];
+            for (int v = 0; v < 8; ++v) {
+                x_tree[v] = _mm_set_epi64x((long long)s_hi[v], (long long)s_lo[v]);
+                x_v1[v]   = _mm_set_epi64x((long long)s_hi[v], (long long)(s_lo[v] | 1ULL));
+                x_v2[v]   = _mm_set_epi64x((long long)s_hi[v], (long long)(s_lo[v] | 2ULL));
+                if (p == 3) {
+                    x_v3[v] = _mm_set_epi64x((long long)s_hi[v], (long long)(s_lo[v] | 3ULL));
+                }
+            }
+            aes128_mmo8_same_key(x_tree, rkL, yL);
+            aes128_mmo8_same_key(x_tree, rkR, yR);
+            aes128_mmo8_same_key(x_v1, rkV, yVL);
+            aes128_mmo8_same_key(x_v2, rkV, yVR);
+            if (p == 3) {
+                aes128_mmo8_same_key(x_v3, rkV, yV3);
+            }
+            uint64_t* cw_lvl = cw_out + (size_t)lvl * 2 * n;
+            for (int u = 0; u < 4; ++u) {
+                const int p0 = 2 * u, p1 = 2 * u + 1;
+                uint64_t ai = (a[u] >> shift) & 1ULL;
+                uint64_t r0L_lo = lo64(yL[p0]), r0L_hi = hi64(yL[p0]), r0R_lo = lo64(yR[p0]), r0R_hi = hi64(yR[p0]);
+                uint64_t r1L_lo = lo64(yL[p1]), r1L_hi = hi64(yL[p1]), r1R_lo = lo64(yR[p1]), r1R_hi = hi64(yR[p1]);
+                uint64_t t0L = r0L_lo & 1ULL, t0R = r0R_lo & 1ULL, t1L = r1L_lo & 1ULL, t1R = r1R_lo & 1ULL;
+                uint64_t s_cw_lo = sel64(ai, r0L_lo ^ r1L_lo, r0R_lo ^ r1R_lo) & ~3ULL;
+                uint64_t s_cw_hi = sel64(ai, r0L_hi ^ r1L_hi, r0R_hi ^ r1R_hi);
+                uint64_t t_cw_L = t0L ^ t1L ^ ai ^ 1ULL;
+                uint64_t t_cw_R = t0R ^ t1R ^ ai;
+
+                for (int c = 0; c < p; ++c) {
+                    uint64_t w0L = (c == 0) ? lo64(yVL[p0]) : ((c == 1) ? hi64(yVL[p0]) : lo64(yV3[p0]));
+                    uint64_t w1L = (c == 0) ? lo64(yVL[p1]) : ((c == 1) ? hi64(yVL[p1]) : lo64(yV3[p1]));
+                    uint64_t w0R = (c == 0) ? lo64(yVR[p0]) : ((c == 1) ? hi64(yVR[p0]) : hi64(yV3[p0]));
+                    uint64_t w1R = (c == 0) ? lo64(yVR[p1]) : ((c == 1) ? hi64(yVR[p1]) : hi64(yV3[p1]));
+                    uint64_t dL = w0L - w1L;
+                    uint64_t dR = w0R - w1R;
+                    uint64_t d_lose = sel64(ai, dL, dR);
+                    uint64_t d_keep = sel64(ai, dR, dL);
+                    uint64_t target_lose = (0ULL - ai) & b_u[u][c];
+                    uint64_t raw_vcw = target_lose - V[u][c] - d_lose;
+                    uint64_t v_cw_c = sel64(t[p1], 0ULL - raw_vcw, raw_vcw);
+                    V[u][c] = V[u][c] + d_keep + sel64(t[p1], 0ULL - v_cw_c, v_cw_c);
+                    if (j0 + u < n) {
+                        v_cw_out[((size_t)lvl * n + j0 + u) * (size_t)p + c] = (int64_t)v_cw_c;
+                    }
+                }
+                if (j0 + u < n) {
+                    cw_lvl[j0 + u] = s_cw_lo | t_cw_L | (t_cw_R << 1);
+                    cw_lvl[n + j0 + u] = s_cw_hi;
+                }
+                uint64_t t_cw_keep = sel64(ai, t_cw_R, t_cw_L);
+                uint64_t m0 = 0ULL - t[p0], m1 = 0ULL - t[p1];
+                s_lo[p0] = (sel64(ai, r0R_lo, r0L_lo) & ~3ULL) ^ (s_cw_lo & m0);
+                s_hi[p0] = sel64(ai, r0R_hi, r0L_hi) ^ (s_cw_hi & m0);
+                s_lo[p1] = (sel64(ai, r1R_lo, r1L_lo) & ~3ULL) ^ (s_cw_lo & m1);
+                s_hi[p1] = sel64(ai, r1R_hi, r1L_hi) ^ (s_cw_hi & m1);
+                t[p0] = sel64(ai, t0R, t0L) ^ (t[p0] & t_cw_keep);
+                t[p1] = sel64(ai, t1R, t1L) ^ (t[p1] & t_cw_keep);
+            }
+        }
+        for (int u = 0; u < 4; ++u) {
+            if (j0 + u < n) {
+                for (int c = 0; c < p; ++c) {
+                    uint64_t neg_V = 0ULL - V[u][c];
+                    g_cw_out[(j0 + u) * (size_t)p + c] = (int64_t)sel64(t[2 * u + 1], 0ULL - neg_V, neg_V);
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static inline void vdcf_eval_frontier_elem(
+    const uint64_t* zv, size_t m_q, uint64_t s0_lo, uint64_t s0_hi, uint64_t t_init,
+    const uint64_t* cw_lo_j, const uint64_t* cw_hi_j, const int64_t* vcw_j, const int64_t* gcw_j,
+    int p, int party_id, int nbits,
+    const __m128i rkL[11], const __m128i rkR[11], const __m128i rkV[11],
+    uint64_t out_acc[64][3]) {
+    uint64_t uz[64];
+    uint8_t orig_q[64];
+    for (size_t u = 0; u < m_q; ++u) {
+        uz[u] = zv[u];
+        orig_q[u] = (uint8_t)u;
+    }
+    // Insertion sort queries by ascending uz
+    for (size_t i = 1; i < m_q; ++i) {
+        uint64_t key_z = uz[i];
+        uint8_t key_q = orig_q[i];
+        size_t k = i;
+        while (k > 0 && uz[k - 1] > key_z) {
+            uz[k] = uz[k - 1];
+            orig_q[k] = orig_q[k - 1];
+            --k;
+        }
+        uz[k] = key_z;
+        orig_q[k] = key_q;
+    }
+
+    uint8_t n_lo[64], n_hi[64];
+    uint64_t n_slo[64], n_shi[64], n_t[64], n_acc[64][3];
+    n_lo[0] = 0;
+    n_hi[0] = (uint8_t)m_q;
+    n_slo[0] = s0_lo & ~3ULL;
+    n_shi[0] = s0_hi;
+    n_t[0] = t_init;
+    n_acc[0][0] = 0ULL; n_acc[0][1] = 0ULL; n_acc[0][2] = 0ULL;
+    int n_nodes = 1;
+
+    for (int lvl = 0; lvl < nbits; ++lvl) {
+        int shift = nbits - 1 - lvl;
+        uint64_t cw_lo = cw_lo_j[lvl], cw_hi = cw_hi_j[lvl];
+        const int64_t* vcw = vcw_j + (size_t)lvl * (size_t)p;
+
+        uint8_t next_lo[64], next_hi[64], e_nd[64], e_bi[64];
+        int n_edges = 0;
+        for (int nd = 0; nd < n_nodes; ++nd) {
+            uint8_t lo = n_lo[nd], hi = n_hi[nd];
+            uint8_t mid = lo;
+            while (mid < hi && (((uz[mid] >> shift) & 1ULL) == 0ULL)) ++mid;
+            if (lo < mid) {
+                e_nd[n_edges] = (uint8_t)nd;
+                e_bi[n_edges] = 0;
+                next_lo[n_edges] = lo;
+                next_hi[n_edges] = mid;
+                ++n_edges;
+            }
+            if (mid < hi) {
+                e_nd[n_edges] = (uint8_t)nd;
+                e_bi[n_edges] = 1;
+                next_lo[n_edges] = mid;
+                next_hi[n_edges] = hi;
+                ++n_edges;
+            }
+        }
+
+        uint64_t next_slo[64], next_shi[64], next_t[64], next_acc[64][3];
+
+        for (int e0 = 0; e0 < n_edges; e0 += 4) {
+            int rem = (e0 + 4 <= n_edges) ? 4 : (n_edges - e0);
+            if (p == 3 && rem == 1) {
+                int nd = e_nd[e0];
+                uint64_t bi = e_bi[e0];
+                __m128i xin[4], yout[4];
+                const __m128i* ks[4];
+                xin[0] = _mm_set_epi64x((long long)n_shi[nd], (long long)n_slo[nd]);
+                ks[0] = bi ? rkR : rkL;
+                xin[1] = _mm_set_epi64x((long long)n_shi[nd], (long long)(n_slo[nd] | (1ULL + bi)));
+                ks[1] = rkV;
+                xin[2] = _mm_set_epi64x((long long)n_shi[nd], (long long)(n_slo[nd] | 3ULL));
+                ks[2] = rkV;
+                xin[3] = xin[0];
+                ks[3] = rkL;
+                aes128_mmo4_keys(xin, ks, yout);
+
+                __m128i y_s = yout[0], y_v = yout[1], y_v3 = yout[2];
+                uint64_t y_lo = lo64(y_s);
+                uint64_t m = 0ULL - n_t[nd];
+                uint64_t s_cw_lo = (cw_lo & ~3ULL) & m, s_cw_hi = cw_hi & m;
+                next_slo[e0] = (y_lo & ~3ULL) ^ s_cw_lo;
+                next_shi[e0] = hi64(y_s) ^ s_cw_hi;
+                next_t[e0] = (y_lo & 1ULL) ^ (n_t[nd] & ((cw_lo >> bi) & 1ULL));
+                for (int c = 0; c < 3; ++c) {
+                    uint64_t w = (c == 0) ? lo64(y_v) : ((c == 1) ? hi64(y_v) : (bi ? hi64(y_v3) : lo64(y_v3)));
+                    uint64_t step_val = w + (((uint64_t)vcw[c]) & m);
+                    next_acc[e0][c] = n_acc[nd][c] + ((party_id == 1) ? (0ULL - step_val) : step_val);
+                }
+            } else if (p == 3 && rem == 2) {
+                __m128i xin[8], yout[8];
+                const __m128i* ks[8];
+                for (int u = 0; u < 2; ++u) {
+                    int nd = e_nd[e0 + u];
+                    uint64_t bi = e_bi[e0 + u];
+                    xin[3 * u + 0] = _mm_set_epi64x((long long)n_shi[nd], (long long)n_slo[nd]);
+                    ks[3 * u + 0] = bi ? rkR : rkL;
+                    xin[3 * u + 1] = _mm_set_epi64x((long long)n_shi[nd], (long long)(n_slo[nd] | (1ULL + bi)));
+                    ks[3 * u + 1] = rkV;
+                    xin[3 * u + 2] = _mm_set_epi64x((long long)n_shi[nd], (long long)(n_slo[nd] | 3ULL));
+                    ks[3 * u + 2] = rkV;
+                }
+                xin[6] = xin[0]; ks[6] = rkL;
+                xin[7] = xin[0]; ks[7] = rkL;
+                aes128_mmo8_keys(xin, ks, yout);
+
+                for (int u = 0; u < 2; ++u) {
+                    int e = e0 + u;
+                    int nd = e_nd[e];
+                    uint64_t bi = e_bi[e];
+                    __m128i y_s = yout[3 * u + 0];
+                    __m128i y_v = yout[3 * u + 1];
+                    __m128i y_v3 = yout[3 * u + 2];
+                    uint64_t y_lo = lo64(y_s);
+                    uint64_t m = 0ULL - n_t[nd];
+                    uint64_t s_cw_lo = (cw_lo & ~3ULL) & m, s_cw_hi = cw_hi & m;
+                    next_slo[e] = (y_lo & ~3ULL) ^ s_cw_lo;
+                    next_shi[e] = hi64(y_s) ^ s_cw_hi;
+                    next_t[e] = (y_lo & 1ULL) ^ (n_t[nd] & ((cw_lo >> bi) & 1ULL));
+                    for (int c = 0; c < 3; ++c) {
+                        uint64_t w = (c == 0) ? lo64(y_v) : ((c == 1) ? hi64(y_v) : (bi ? hi64(y_v3) : lo64(y_v3)));
+                        uint64_t step_val = w + (((uint64_t)vcw[c]) & m);
+                        next_acc[e][c] = n_acc[nd][c] + ((party_id == 1) ? (0ULL - step_val) : step_val);
+                    }
+                }
+            } else if (p <= 2 && rem <= 2) {
+                __m128i xin[4], yout[4];
+                const __m128i* ks[4];
+                for (int u = 0; u < rem; ++u) {
+                    int nd = e_nd[e0 + u];
+                    uint64_t bi = e_bi[e0 + u];
+                    xin[2 * u + 0] = _mm_set_epi64x((long long)n_shi[nd], (long long)n_slo[nd]);
+                    ks[2 * u + 0] = bi ? rkR : rkL;
+                    xin[2 * u + 1] = _mm_set_epi64x((long long)n_shi[nd], (long long)(n_slo[nd] | (1ULL + bi)));
+                    ks[2 * u + 1] = rkV;
+                }
+                for (int u = rem; u < 2; ++u) {
+                    xin[2 * u + 0] = xin[0]; ks[2 * u + 0] = rkL;
+                    xin[2 * u + 1] = xin[0]; ks[2 * u + 1] = rkL;
+                }
+                aes128_mmo4_keys(xin, ks, yout);
+
+                for (int u = 0; u < rem; ++u) {
+                    int e = e0 + u;
+                    int nd = e_nd[e];
+                    uint64_t bi = e_bi[e];
+                    __m128i y_s = yout[2 * u + 0];
+                    __m128i y_v = yout[2 * u + 1];
+                    uint64_t y_lo = lo64(y_s);
+                    uint64_t m = 0ULL - n_t[nd];
+                    uint64_t s_cw_lo = (cw_lo & ~3ULL) & m, s_cw_hi = cw_hi & m;
+                    next_slo[e] = (y_lo & ~3ULL) ^ s_cw_lo;
+                    next_shi[e] = hi64(y_s) ^ s_cw_hi;
+                    next_t[e] = (y_lo & 1ULL) ^ (n_t[nd] & ((cw_lo >> bi) & 1ULL));
+                    for (int c = 0; c < p; ++c) {
+                        uint64_t w = (c == 0) ? lo64(y_v) : hi64(y_v);
+                        uint64_t step_val = w + (((uint64_t)vcw[c]) & m);
+                        next_acc[e][c] = n_acc[nd][c] + ((party_id == 1) ? (0ULL - step_val) : step_val);
+                    }
+                }
+            } else {
+                // General case: rem in [1, 4]
+                __m128i xin[8], yout[8];
+                const __m128i* ks[8];
+                for (int u = 0; u < rem; ++u) {
+                    int nd = e_nd[e0 + u];
+                    uint64_t bi = e_bi[e0 + u];
+                    xin[u] = _mm_set_epi64x((long long)n_shi[nd], (long long)n_slo[nd]);
+                    ks[u] = bi ? rkR : rkL;
+                    xin[4 + u] = _mm_set_epi64x((long long)n_shi[nd], (long long)(n_slo[nd] | (1ULL + bi)));
+                    ks[4 + u] = rkV;
+                }
+                for (int u = rem; u < 4; ++u) {
+                    xin[u] = xin[0]; ks[u] = rkL;
+                    xin[4 + u] = xin[0]; ks[4 + u] = rkL;
+                }
+                aes128_mmo8_keys(xin, ks, yout);
+
+                __m128i yv3[4];
+                if (p == 3) {
+                    __m128i xv3[4];
+                    for (int u = 0; u < rem; ++u) {
+                        int nd = e_nd[e0 + u];
+                        xv3[u] = _mm_set_epi64x((long long)n_shi[nd], (long long)(n_slo[nd] | 3ULL));
+                    }
+                    for (int u = rem; u < 4; ++u) {
+                        xv3[u] = xv3[0];
+                    }
+                    aes128_mmo4_same_key(xv3[0], xv3[1], xv3[2], xv3[3], rkV, &yv3[0], &yv3[1], &yv3[2], &yv3[3]);
+                }
+
+                for (int u = 0; u < rem; ++u) {
+                    int e = e0 + u;
+                    int nd = e_nd[e];
+                    uint64_t bi = e_bi[e];
+                    __m128i y_s = yout[u];
+                    __m128i y_v = yout[4 + u];
+                    uint64_t y_lo = lo64(y_s);
+                    uint64_t m = 0ULL - n_t[nd];
+                    uint64_t s_cw_lo = (cw_lo & ~3ULL) & m, s_cw_hi = cw_hi & m;
+                    next_slo[e] = (y_lo & ~3ULL) ^ s_cw_lo;
+                    next_shi[e] = hi64(y_s) ^ s_cw_hi;
+                    next_t[e] = (y_lo & 1ULL) ^ (n_t[nd] & ((cw_lo >> bi) & 1ULL));
+                    for (int c = 0; c < p; ++c) {
+                        uint64_t w = (c == 0) ? lo64(y_v) : ((c == 1) ? hi64(y_v) : (bi ? hi64(yv3[u]) : lo64(yv3[u])));
+                        uint64_t step_val = w + (((uint64_t)vcw[c]) & m);
+                        next_acc[e][c] = n_acc[nd][c] + ((party_id == 1) ? (0ULL - step_val) : step_val);
+                    }
+                }
+            }
+        }
+
+        for (int e = 0; e < n_edges; ++e) {
+            n_lo[e] = next_lo[e];
+            n_hi[e] = next_hi[e];
+            n_slo[e] = next_slo[e];
+            n_shi[e] = next_shi[e];
+            n_t[e] = next_t[e];
+            for (int c = 0; c < p; ++c) n_acc[e][c] = next_acc[e][c];
+        }
+        n_nodes = n_edges;
+    }
+
+    for (int nd = 0; nd < n_nodes; ++nd) {
+        uint64_t g_m = 0ULL - n_t[nd];
+        uint64_t leaf[3];
+        for (int c = 0; c < p; ++c) {
+            uint64_t g_term = ((uint64_t)gcw_j[c]) & g_m;
+            leaf[c] = n_acc[nd][c] + ((party_id == 1) ? (0ULL - g_term) : g_term);
+        }
+        for (uint8_t idx = n_lo[nd]; idx < n_hi[nd]; ++idx) {
+            size_t q = orig_q[idx];
+            for (int c = 0; c < p; ++c) {
+                out_acc[q][c] = leaf[c];
+            }
+        }
+    }
+}
+
+int prix_aes128_vdcf_eval(const uint64_t* x, const uint64_t* s_init, const uint64_t* cw_all,
+                          const int64_t* v_cw_all, const int64_t* g_cw, int64_t* out,
+                          size_t m_queries, size_t n_elems, int p, int party_id, int nbits) {
+    if (nbits < 1 || nbits > 64 || p < 1 || p > 3) return -1;
+    if (m_queries == 0 || n_elems == 0) return 0;
+    if (!x || !s_init || !cw_all || !v_cw_all || !g_cw || !out) return -2;
+    __m128i rkL[11], rkR[11], rkV[11];
+    get_fss_round_keys(rkL, rkR, rkV);
+    const uint64_t t_init = (uint64_t)(party_id & 1);
+    const uint64_t* s0_lo_in = s_init;
+    const uint64_t* s0_hi_in = s_init + n_elems;
+
+    if (m_queries == 1) {
+        const ptrdiff_t nb = (ptrdiff_t)((n_elems + 3) / 4);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(g_prix_threads) if (nb >= PRIX_OMP_MIN_BATCHES && g_prix_threads > 1)
+#endif
+        for (ptrdiff_t b = 0; b < nb; ++b) {
+            size_t j0 = (size_t)b * 4;
+            uint64_t xv[4], s_lo[4], s_hi[4], t[4], acc[4][3];
+            size_t idx[4];
+            for (int u = 0; u < 4; ++u) {
+                size_t j = clamp_idx(j0 + u, n_elems);
+                idx[u] = j;
+                xv[u] = x[j];
+                s_lo[u] = s0_lo_in[j] & ~3ULL;
+                s_hi[u] = s0_hi_in[j];
+                t[u] = t_init;
+                for (int c = 0; c < 3; ++c) acc[u][c] = 0ULL;
+            }
+            for (int lvl = 0; lvl < nbits; ++lvl) {
+                int shift = nbits - 1 - lvl;
+                const uint64_t* cw_lvl = cw_all + (size_t)lvl * 2 * n_elems;
+                const int64_t* vcw_lvl = v_cw_all + (size_t)lvl * n_elems * (size_t)p;
+                uint64_t bi[4];
+                __m128i xin[8], yout[8];
+                const __m128i* ks[8];
+                for (int u = 0; u < 4; ++u) {
+                    bi[u] = (xv[u] >> shift) & 1ULL;
+                    xin[2 * u] = _mm_set_epi64x((long long)s_hi[u], (long long)s_lo[u]);
+                    ks[2 * u] = bi[u] ? rkR : rkL;
+                    xin[2 * u + 1] = _mm_set_epi64x((long long)s_hi[u], (long long)(s_lo[u] | (1ULL + bi[u])));
+                    ks[2 * u + 1] = rkV;
+                }
+                aes128_mmo8_keys(xin, ks, yout);
+                __m128i yv3[4];
+                if (p == 3) {
+                    __m128i xv3[4];
+                    for (int u = 0; u < 4; ++u) {
+                        xv3[u] = _mm_set_epi64x((long long)s_hi[u], (long long)(s_lo[u] | 3ULL));
+                    }
+                    aes128_mmo4_same_key(xv3[0], xv3[1], xv3[2], xv3[3], rkV, &yv3[0], &yv3[1], &yv3[2], &yv3[3]);
+                }
+                for (int u = 0; u < 4; ++u) {
+                    __m128i y_s = yout[2 * u];
+                    __m128i y_v = yout[2 * u + 1];
+                    uint64_t y_lo = lo64(y_s);
+                    uint64_t cw_lo = cw_lvl[idx[u]], cw_hi = cw_lvl[n_elems + idx[u]];
+                    const int64_t* vcw = vcw_lvl + idx[u] * (size_t)p;
+                    uint64_t m = 0ULL - t[u];
+                    s_lo[u] = (y_lo & ~3ULL) ^ ((cw_lo & ~3ULL) & m);
+                    s_hi[u] = hi64(y_s) ^ (cw_hi & m);
+                    t[u] = (y_lo & 1ULL) ^ (t[u] & ((cw_lo >> bi[u]) & 1ULL));
+                    for (int c = 0; c < p; ++c) {
+                        uint64_t w = (c == 0) ? lo64(y_v) : ((c == 1) ? hi64(y_v) : (bi[u] ? hi64(yv3[u]) : lo64(yv3[u])));
+                        uint64_t step_val = w + (((uint64_t)vcw[c]) & m);
+                        acc[u][c] += (party_id == 1) ? (0ULL - step_val) : step_val;
+                    }
+                }
+            }
+            for (int u = 0; u < 4; ++u) {
+                if (j0 + u < n_elems) {
+                    const int64_t* gcw = g_cw + idx[u] * (size_t)p;
+                    uint64_t g_m = 0ULL - t[u];
+                    for (int c = 0; c < p; ++c) {
+                        uint64_t g_term = ((uint64_t)gcw[c]) & g_m;
+                        acc[u][c] += (party_id == 1) ? (0ULL - g_term) : g_term;
+                        out[(j0 + u) * (size_t)p + c] = (int64_t)acc[u][c];
+                    }
+                }
+            }
+        }
+        return 0;
+    }
+
+    // m_queries >= 2
+    const ptrdiff_t n_tiles = (ptrdiff_t)((n_elems + 7) / 8);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(g_prix_threads) if (n_tiles * (ptrdiff_t)m_queries >= 32 && g_prix_threads > 1)
+#endif
+    for (ptrdiff_t t_idx = 0; t_idx < n_tiles; ++t_idx) {
+        size_t j0 = (size_t)t_idx * 8;
+        size_t tile_len = (j0 + 8 <= n_elems) ? 8 : (n_elems - j0);
+        uint64_t cw_lo_tile[8][64], cw_hi_tile[8][64];
+        int64_t vcw_tile[8][64 * 3];
+        for (int lvl = 0; lvl < nbits; ++lvl) {
+            const uint64_t* cw_lvl = cw_all + (size_t)lvl * 2 * n_elems;
+            const int64_t* vcw_lvl = v_cw_all + (size_t)lvl * n_elems * (size_t)p;
+            for (size_t u = 0; u < tile_len; ++u) {
+                size_t j = j0 + u;
+                cw_lo_tile[u][lvl] = cw_lvl[j];
+                cw_hi_tile[u][lvl] = cw_lvl[n_elems + j];
+                for (int c = 0; c < p; ++c) {
+                    vcw_tile[u][lvl * p + c] = vcw_lvl[j * (size_t)p + c];
+                }
+            }
+        }
+        for (size_t u = 0; u < tile_len; ++u) {
+            size_t j = j0 + u;
+            const int64_t* gcw_j = g_cw + j * (size_t)p;
+            for (size_t q0 = 0; q0 < m_queries; q0 += 64) {
+                size_t rem = (q0 + 64 <= m_queries) ? 64 : (m_queries - q0);
+                uint64_t zv[64];
+                for (size_t k = 0; k < rem; ++k) {
+                    zv[k] = x[(q0 + k) * n_elems + j];
+                }
+                uint64_t out_acc[64][3];
+                vdcf_eval_frontier_elem(
+                    zv, rem, s0_lo_in[j], s0_hi_in[j], t_init,
+                    cw_lo_tile[u], cw_hi_tile[u], vcw_tile[u], gcw_j,
+                    p, party_id, nbits,
+                    rkL, rkR, rkV, out_acc);
+                for (size_t k = 0; k < rem; ++k) {
+                    size_t q = q0 + k;
+                    for (int c = 0; c < p; ++c) {
+                        out[(q * n_elems + j) * (size_t)p + c] = (int64_t)out_acc[k][c];
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+int prix_aes128_spline_eval(const int64_t* x_hat, const int64_t* rho_sh, const uint64_t* s_init,
+                            const uint64_t* cw_all, const int64_t* v_cw_all, const int64_t* g_cw,
+                            const uint64_t* starts, const int64_t* W, const int64_t* a_last,
+                            int64_t* out_y, size_t m_starts, size_t n_elems, int p,
+                            int party_id, int nbits, int index_shift) {
+    if (nbits < 1 || nbits > 64 || p < 1 || p > 3 || index_shift < 0 || index_shift > 63) return -1;
+    if (n_elems == 0) return 0;
+    if (!x_hat || !rho_sh || !s_init || !cw_all || !v_cw_all || !g_cw || !starts || !W || !a_last || !out_y || m_starts == 0)
+        return -2;
+    __m128i rkL[11], rkR[11], rkV[11];
+    get_fss_round_keys(rkL, rkR, rkV);
+    const uint64_t t_init = (uint64_t)(party_id & 1);
+    const uint64_t* s0_lo_in = s_init;
+    const uint64_t* s0_hi_in = s_init + n_elems;
+    const uint64_t mask = (nbits < 64) ? ((1ULL << nbits) - 1ULL) : ~0ULL;
+
+    const ptrdiff_t n_tiles = (ptrdiff_t)((n_elems + 7) / 8);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(g_prix_threads) if (n_tiles >= 8 && g_prix_threads > 1)
+#endif
+    for (ptrdiff_t t_idx = 0; t_idx < n_tiles; ++t_idx) {
+        size_t j0 = (size_t)t_idx * 8;
+        size_t tile_len = (j0 + 8 <= n_elems) ? 8 : (n_elems - j0);
+        uint64_t cw_lo_tile[8][64], cw_hi_tile[8][64];
+        int64_t vcw_tile[8][64 * 3];
+        for (int lvl = 0; lvl < nbits; ++lvl) {
+            const uint64_t* cw_lvl = cw_all + (size_t)lvl * 2 * n_elems;
+            const int64_t* vcw_lvl = v_cw_all + (size_t)lvl * n_elems * (size_t)p;
+            for (size_t u = 0; u < tile_len; ++u) {
+                size_t j = j0 + u;
+                cw_lo_tile[u][lvl] = cw_lvl[j];
+                cw_hi_tile[u][lvl] = cw_lvl[n_elems + j];
+                for (int c = 0; c < p; ++c) {
+                    vcw_tile[u][lvl * p + c] = vcw_lvl[j * (size_t)p + c];
+                }
+            }
+        }
+        for (size_t u = 0; u < tile_len; ++u) {
+            size_t j = j0 + u;
+            int64_t xh_s = x_hat[j];
+            uint64_t xh_u = (uint64_t)xh_s;
+            uint64_t xh_shifted = (index_shift == 0)
+                ? xh_u
+                : ((xh_u >> index_shift) | (xh_s < 0 ? (~0ULL << (64 - index_shift)) : 0ULL));
+            uint64_t xk = xh_shifted & mask;
+
+            uint64_t e[3] = {0, 0, 0};
+            const int64_t* rho_j = rho_sh + j * (size_t)p;
+            for (int d = 0; d < p; ++d) {
+                uint64_t sum_d = 0;
+                for (int s = 0; s < p; ++s) {
+                    sum_d += (uint64_t)a_last[d * p + s] * (uint64_t)rho_j[s];
+                }
+                e[d] = sum_d;
+            }
+            const int64_t* gcw_j = g_cw + j * (size_t)p;
+
+            for (size_t q0 = 0; q0 < m_starts; q0 += 64) {
+                size_t rem = (q0 + 64 <= m_starts) ? 64 : (m_starts - q0);
+                uint64_t zv[64];
+                for (size_t k = 0; k < rem; ++k) {
+                    zv[k] = (xk - starts[q0 + k]) & mask;
+                }
+                uint64_t out_acc[64][3];
+                vdcf_eval_frontier_elem(
+                    zv, rem, s0_lo_in[j], s0_hi_in[j], t_init,
+                    cw_lo_tile[u], cw_hi_tile[u], vcw_tile[u], gcw_j,
+                    p, party_id, nbits,
+                    rkL, rkR, rkV, out_acc);
+
+                for (size_t k = 0; k < rem; ++k) {
+                    size_t q = q0 + k;
+                    uint64_t below_mask = (xk < starts[q]) ? ~0ULL : 0ULL;
+                    const int64_t* W_q = W + (q * (size_t)p) * (size_t)p;
+                    for (int d = 0; d < p; ++d) {
+                        uint64_t sum_q = 0;
+                        for (int s = 0; s < p; ++s) {
+                            uint64_t qv_s = out_acc[k][s] + (((uint64_t)rho_j[s]) & below_mask);
+                            sum_q += (uint64_t)W_q[d * p + s] * qv_s;
+                        }
+                        e[d] += sum_q;
+                    }
+                }
+            }
+            uint64_t y = e[p - 1];
+            for (int d = p - 2; d >= 0; --d) {
+                y = y * xh_u + e[d];
+            }
+            out_y[j] = (int64_t)y;
+        }
+    }
+    return 0;
+}
+
 #endif
