@@ -1350,9 +1350,16 @@ class TTPServer:
         s1_raw = generate_random_ring_element(
             _seed_shape(n), generator=self.generators[1]
         )
-        shift = fss_spline.index_shift_from_args(*spec)
+        shift, poly_shift, poly_nbits = fss_spline.poly_params_from_args(*spec)
         rho, cw_all, v_cw, g_cw = fss_spline.spline_gen_jit(
-            r_in, _seed(s0_raw), _seed(s1_raw), nbits, p, shift
+            r_in,
+            _seed(s0_raw),
+            _seed(s1_raw),
+            nbits,
+            p,
+            shift,
+            poly_shift,
+            poly_nbits,
         )
         cw_i64 = jax.lax.bitcast_convert_type(cw_all, DATATYPE)
         comm.get().send(cw_i64, 1)

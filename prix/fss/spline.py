@@ -89,8 +89,8 @@ def vdcf_gen_jit(alpha, beta, k0_0, k1_0, nbits: int):
         nbits: input bit-width.
 
     Returns:
-        `(cw_all, v_cw_all, g_cw)` of shapes (nbits, 2, N), (nbits, N, p) and
-        (N, p).
+        `(cw_all, v_cw_all, g_cw)` of shapes (nbits - 1, 2, N),
+        (nbits - 1, N, p) and (N, 2, p).
     """
     if _use_aes_fss():
         return _aes128_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits)
@@ -147,12 +147,30 @@ def vdcf_gen_jit(alpha, beta, k0_0, k1_0, nbits: int):
         t1_next = t1_keep ^ (t1 & t_cw_keep)
         return (s0_next, t0_next, s1_next, t1_next, V_next), (cw_packed, v_cw)
 
-    shifts = jnp.arange(nbits - 1, -1, -1, dtype=jnp.uint64)
-    (_, _, _, t1_end, V_end), (cw_all, v_cw_all) = jax.lax.scan(
-        scan_lanes, (s0, t0, s1, t1, V), shifts
-    )
-    sign_end = jnp.where(t1_end == jnp.uint64(1), jnp.int64(-1), jnp.int64(1))
-    g_cw = sign_end[:, None] * (-V_end)
+    if nbits > 1:
+        shifts = jnp.arange(nbits - 1, 0, -1, dtype=jnp.uint64)
+        (s0_end, _, s1_end, t1_end, V_end), (cw_all, v_cw_all) = jax.lax.scan(
+            scan_lanes, (s0, t0, s1, t1, V), shifts
+        )
+    else:
+        s0_end, s1_end, t1_end, V_end = s0, s1, t1, V
+        cw_all = jnp.zeros((0, 2) + alpha.shape, dtype=jnp.uint64)
+        v_cw_all = jnp.zeros((0,) + alpha.shape + (p,), dtype=DATATYPE)
+
+    s_end = jnp.stack([s0_end, s1_end], axis=1)
+    _, _, v0L_raw = _chacha_vdcf_child(s_end[:, 0], 0)
+    _, _, v1L_raw = _chacha_vdcf_child(s_end[:, 1], 0)
+    _, _, v0R_raw = _chacha_vdcf_child(s_end[:, 0], 1)
+    _, _, v1R_raw = _chacha_vdcf_child(s_end[:, 1], 1)
+    dL = v0L_raw[:, :p] - v1L_raw[:, :p]
+    dR = v0R_raw[:, :p] - v1R_raw[:, :p]
+    a0 = (alpha & jnp.uint64(1)).astype(DATATYPE)[:, None]
+    sign_end = jnp.where(t1_end == jnp.uint64(1), jnp.int64(-1), jnp.int64(1))[
+        :, None
+    ]
+    g0 = sign_end * (a0 * beta - V_end - dL)
+    g1 = sign_end * (-V_end - dR)
+    g_cw = jnp.stack([g0, g1], axis=1)
     return cw_all, v_cw_all, g_cw
 
 
@@ -210,9 +228,20 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
         t_next = t_child ^ (t & t_cw)
         return s_next, t_next, acc
 
-    _, t_end, acc = jax.lax.fori_loop(0, nbits, body, (s, t, acc))
+    if nbits > 1:
+        s_end, t_end, acc = jax.lax.fori_loop(0, nbits - 1, body, (s, t, acc))
+    else:
+        s_end, t_end = s, t
+    x_0 = x_2d & jnp.uint64(1)
+    _, _, v_leaf3 = _chacha_vdcf_child(s_end, x_0)
+    v_leaf = v_leaf3[:, :, :p]
+    g_b = jnp.where(
+        (x_0 == jnp.uint64(1))[:, :, None],
+        g_cw[None, :, 1, :],
+        g_cw[None, :, 0, :],
+    )
     on = (t_end == jnp.uint64(1))[:, :, None]
-    out = acc + sign * jnp.where(on, g_cw[None, :, :], jnp.int64(0))
+    out = acc + sign * (v_leaf + jnp.where(on, g_b, jnp.int64(0)))
     return out if is_2d else out.reshape(x.shape[0], p)
 
 
@@ -270,6 +299,45 @@ def spline_tables(offsets, coeffs):
     return W, a_last
 
 
+def spline_wrap_tables(offsets, coeffs, poly_nbits: int = 64):
+    """Public lookup tables `(W, W_lo, W_hi, A_last)` with wrap correction.
+
+    When `poly_nbits < 64`, polynomials are evaluated in reduced-precision
+    shifted coordinates `zh_p, r_p in [0, M_p)` (`M_p = 2^poly_nbits`).
+    Whenever `zh_p < r_p`, the ring difference `zh_p - r_p` wraps across `M_p`,
+    so the binomial shift `X -> X + M_p` (`S_{j,k} = binom(k, j) M_p^(k - j)`)
+    is folded into `(W_lo, W_hi)` at zero extra DCF or online cost.
+    """
+    W, a_last = spline_tables(offsets, coeffs)
+    if poly_nbits >= 64:
+        return W, W, W, a_last
+    p = coeffs.shape[1]
+    mp = 1 << int(poly_nbits)
+    S = [
+        [math.comb(k, j) * (mp ** (k - j)) if k >= j else 0 for k in range(p)]
+        for j in range(p)
+    ]
+
+    def matmul64(M1, M2):
+        out = np.zeros((p, p), dtype=np.int64)
+        for j in range(p):
+            for s_ in range(p):
+                acc = sum(int(M1[j][k]) * int(M2[k][s_]) for k in range(p))
+                out[j, s_] = _wrap64(acc)
+        return out
+
+    SmI = [[S[j][k] - (1 if j == k else 0) for k in range(p)] for j in range(p)]
+    W_lo = W.copy()
+    delta0 = matmul64(SmI, a_last)
+    for j in range(p):
+        for s_ in range(p):
+            W_lo[0, j, s_] = _wrap64(int(W[0, j, s_]) + int(delta0[j, s_]))
+    W_hi = W_lo.copy()
+    for q in range(1, W.shape[0]):
+        W_hi[q] = matmul64(S, W[q])
+    return W, W_lo, W_hi, a_last
+
+
 def _rho(r, p):
     """`(1, -r, r^2, ...)` (N, p) for masks `r` (N,) int64."""
     neg = -r
@@ -279,8 +347,20 @@ def _rho(r, p):
     return jnp.stack(pows, axis=-1)
 
 
-@_fss_jit(static_argnames=("nbits", "p", "index_shift"), eager_aes=False)
-def spline_gen_jit(r, k0_0, k1_0, nbits: int, p: int, index_shift: int = 0):
+@_fss_jit(
+    static_argnames=("nbits", "p", "index_shift", "poly_shift", "poly_nbits"),
+    eager_aes=False,
+)
+def spline_gen_jit(
+    r,
+    k0_0,
+    k1_0,
+    nbits: int,
+    p: int,
+    index_shift: int = 0,
+    poly_shift: int = 0,
+    poly_nbits: int = 64,
+):
     """Dealer key generation for one spline gate per element.
 
     Args:
@@ -290,6 +370,8 @@ def spline_gen_jit(r, k0_0, k1_0, nbits: int, p: int, index_shift: int = 0):
         nbits: comparison bit-width `k`.
         p: payload width (`degree + 1`).
         index_shift: coarse index shift `f - eff_frac`.
+        poly_shift: shift for reduced-precision polynomial evaluation.
+        poly_nbits: bit-width for reduced-precision polynomial evaluation.
 
     Returns:
         `(rho, cw_all, v_cw_all, g_cw)`: the payload `rho = (1, -r, r^2, ...)`
@@ -297,14 +379,36 @@ def spline_gen_jit(r, k0_0, k1_0, nbits: int, p: int, index_shift: int = 0):
         `rho 1{z < (r >> shift) mod 2^k}`.
     """
     mask = jnp.uint64((1 << nbits) - 1) if nbits < 64 else ~jnp.uint64(0)
-    r_idx = (r >> jnp.int64(index_shift)) if index_shift > 0 else r
-    r_k = jax.lax.bitcast_convert_type(r_idx, jnp.uint64) & mask
-    rho = _rho(r, p)
+    if poly_shift > 0:
+        r_u = jax.lax.bitcast_convert_type(r, jnp.uint64)
+        r_k = (r_u >> jnp.uint64(index_shift)) & mask
+        p_mask = (
+            jnp.uint64((1 << poly_nbits) - 1)
+            if poly_nbits < 64
+            else ~jnp.uint64(0)
+        )
+        r_poly = jax.lax.bitcast_convert_type(
+            (r_u >> jnp.uint64(poly_shift)) & p_mask, DATATYPE
+        )
+    else:
+        r_idx = (r >> jnp.int64(index_shift)) if index_shift > 0 else r
+        r_k = jax.lax.bitcast_convert_type(r_idx, jnp.uint64) & mask
+        r_poly = r
+    rho = _rho(r_poly, p)
     cw_all, v_cw_all, g_cw = vdcf_gen_jit(r_k, rho, k0_0, k1_0, nbits)
     return rho, cw_all, v_cw_all, g_cw
 
 
-@_fss_jit(static_argnames=("party_id", "nbits", "index_shift"), eager_aes=True)
+@_fss_jit(
+    static_argnames=(
+        "party_id",
+        "nbits",
+        "index_shift",
+        "poly_shift",
+        "poly_nbits",
+    ),
+    eager_aes=True,
+)
 def spline_eval_jit(
     x_hat,
     rho_sh,
@@ -318,16 +422,22 @@ def spline_eval_jit(
     party_id: int,
     nbits: int,
     index_shift: int = 0,
+    W_lo=None,
+    W_hi=None,
+    poly_shift: int = 0,
+    poly_nbits: int = 64,
 ):
     """Local spline evaluation from the opened `x_hat` (N,) int64.
 
     Evaluates the gate's one vector DCF at the `m` public starts
     `z_i = (x_hat >> shift) - a_i (mod 2^k)`, forms shares of active polynomial
-    coefficients via cyclic telescoping `W`, and evaluates Horner in the full
-    `x_hat`.
+    coefficients via cyclic telescoping `W`, and evaluates Horner in `x_hat` or
+    reduced-precision `xh_poly`.
 
     Returns (N,) int64 shares of `P_{i*}(x)` at the coefficient scale.
     """
+    w_lo = W if W_lo is None else W_lo
+    w_hi = W if W_hi is None else W_hi
     if _use_aes_fss():
         return _aes128_spline_eval_jax(
             x_hat,
@@ -338,15 +448,33 @@ def spline_eval_jit(
             g_cw,
             starts,
             W,
+            w_lo,
+            w_hi,
             a_last,
             party_id,
             nbits,
             index_shift,
+            poly_shift,
+            poly_nbits,
         )
 
     mask = jnp.uint64((1 << nbits) - 1) if nbits < 64 else ~jnp.uint64(0)
-    xh_idx = (x_hat >> jnp.int64(index_shift)) if index_shift > 0 else x_hat
-    xk = jax.lax.bitcast_convert_type(xh_idx, jnp.uint64) & mask
+    if poly_shift > 0:
+        p_mask = (
+            jnp.uint64((1 << poly_nbits) - 1)
+            if poly_nbits < 64
+            else ~jnp.uint64(0)
+        )
+        bias_u64 = jnp.uint64(1) << jnp.uint64(poly_shift + poly_nbits - 1)
+        zh_u = jax.lax.bitcast_convert_type(x_hat, jnp.uint64) + bias_u64
+        xk = (zh_u >> jnp.uint64(index_shift)) & mask
+        xh_poly = jax.lax.bitcast_convert_type(
+            (zh_u >> jnp.uint64(poly_shift)) & p_mask, DATATYPE
+        )
+    else:
+        xh_idx = (x_hat >> jnp.int64(index_shift)) if index_shift > 0 else x_hat
+        xk = jax.lax.bitcast_convert_type(xh_idx, jnp.uint64) & mask
+        xh_poly = x_hat
     n = xk.shape[0]
     m = starts.shape[0]
 
@@ -360,7 +488,17 @@ def spline_eval_jit(
     if m * max(n, 1) <= _EVAL_LANES:
         z = (xk[None, :] - starts[:, None]) & mask
         d = vdcf_eval_jit(z, s_init, cw_all, v_cw_all, g_cw, party_id, nbits)
-        e = e0 + jnp.einsum("mns,mjs->nj", d, W)
+        if poly_shift > 0:
+            below = (xk[None, :] < starts[:, None])[:, :, None]
+            d_hi = jnp.where(below, d, jnp.int64(0))
+            d_lo = jnp.where(below, jnp.int64(0), d)
+            e = (
+                e0
+                + jnp.einsum("mns,mjs->nj", d_lo, w_lo)
+                + jnp.einsum("mns,mjs->nj", d_hi, w_hi)
+            )
+        else:
+            e = e0 + jnp.einsum("mns,mjs->nj", d, W)
     else:
         g = max(1, min(m, _EVAL_LANES // max(n, 1)))
         steps = -(-m // g)
@@ -369,20 +507,35 @@ def spline_eval_jit(
         w_grp = jnp.pad(W, ((0, pad), (0, 0), (0, 0))).reshape(
             steps, g, *W.shape[1:]
         )
+        w_lo_grp = jnp.pad(w_lo, ((0, pad), (0, 0), (0, 0))).reshape(
+            steps, g, *w_lo.shape[1:]
+        )
+        w_hi_grp = jnp.pad(w_hi, ((0, pad), (0, 0), (0, 0))).reshape(
+            steps, g, *w_hi.shape[1:]
+        )
 
         def step(e_acc, a_w):
-            a, w = a_w
+            a, w, wl, wh = a_w
             z = (xk[None, :] - a[:, None]) & mask
             d = vdcf_eval_jit(
                 z, s_init, cw_all, v_cw_all, g_cw, party_id, nbits
             )
-            return e_acc + jnp.einsum("gns,gjs->nj", d, w), None
+            if poly_shift > 0:
+                below = (xk[None, :] < a[:, None])[:, :, None]
+                d_hi = jnp.where(below, d, jnp.int64(0))
+                d_lo = jnp.where(below, jnp.int64(0), d)
+                term = jnp.einsum("gns,gjs->nj", d_lo, wl) + jnp.einsum(
+                    "gns,gjs->nj", d_hi, wh
+                )
+            else:
+                term = jnp.einsum("gns,gjs->nj", d, w)
+            return e_acc + term, None
 
-        e, _ = jax.lax.scan(step, e0, (a_grp, w_grp))
+        e, _ = jax.lax.scan(step, e0, (a_grp, w_grp, w_lo_grp, w_hi_grp))
 
     y = e[:, -1]
     for j in range(e.shape[-1] - 2, -1, -1):
-        y = y * x_hat + e[:, j]
+        y = y * xh_poly + e[:, j]
     return y
 
 
@@ -506,8 +659,29 @@ def _pieces(fn_name, params, f, eff_frac):
     return pieces
 
 
+def _effective_poly_and_scale(params, f, eff_frac, target_scale=0):
+    d = int(params["degree"])
+    raw_pb = params.get("poly_bits")
+    poly_bits = f if raw_pb is None else int(raw_pb)
+    if poly_bits < 0:
+        raise ValueError(f"poly_bits must be >= 0, got {poly_bits}")
+    eff_poly = max(eff_frac, min(f, poly_bits))
+    if int(target_scale) > 0:
+        max_poly = (int(target_scale) - 8) // d
+        if max_poly < eff_frac:
+            raise ValueError(
+                f"target_scale {target_scale} too small for degree {d} and "
+                f"frac_bits {eff_frac}"
+            )
+        eff_poly = min(eff_poly, max_poly)
+        scale = int(target_scale)
+    else:
+        scale = d * eff_poly + int(params["coeff_bits"])
+    return eff_poly, scale
+
+
 @functools.lru_cache(maxsize=64)
-def _spec_cached(fn_name, items, precision_bits):
+def _spec_cached(fn_name, items, precision_bits, target_scale=0):
     params = dict(items)
     f = int(precision_bits)
     d = int(params["degree"])
@@ -529,30 +703,65 @@ def _spec_cached(fn_name, items, precision_bits):
         raise ValueError(f"eff_frac + input_bits + 1 = {nbits} exceeds 64")
     if f + in_bits + 1 > 64:
         raise ValueError(f"f + input_bits + 1 = {f + in_bits + 1} exceeds 64")
-    scale = d * f + int(params["coeff_bits"])
+    eff_poly, scale = _effective_poly_and_scale(
+        params, f, eff_frac, target_scale
+    )
     if scale > 61:
         raise ValueError(f"coefficient scale {scale} exceeds 61 bits")
 
-    half_coarse = 1 << (nbits - 1)
-    half_full = 1 << (f + in_bits)
     starts, offsets, coeffs = [], [], []
-    for start, origin, coef in _pieces(fn_name, params, f, eff_frac):
-        o_int = int(round(origin * (1 << f)))
-        if not -half_full <= o_int < half_full:
-            raise ValueError(f"functions.{fn_name}.bound exceeds 2^input_bits")
-        s_int = (
-            -half_coarse
-            if np.isinf(start)
-            else int(round(start * (1 << eff_frac)))
-        )
-        if not -half_coarse <= s_int < half_coarse:
-            raise ValueError(f"functions.{fn_name} start exceeds 2^input_bits")
-        row = [0] * (d + 1)
-        for k, c in enumerate(coef[: d + 1]):
-            row[k] = int(round(float(c) * 2.0 ** (scale - k * f)))
-        starts.append(s_int % (1 << nbits))
-        offsets.append(o_int)
-        coeffs.append(row)
+    if eff_poly < f:
+        bias_poly = 1 << (eff_poly + in_bits)
+        bias_coarse = 1 << (eff_frac + in_bits)
+        half_poly = bias_poly
+        half_coarse = bias_coarse
+        for start, origin, coef in _pieces(fn_name, params, eff_poly, eff_frac):
+            o_raw = int(round(origin * (1 << eff_poly)))
+            if not -half_poly <= o_raw < half_poly:
+                raise ValueError(
+                    f"functions.{fn_name}.bound exceeds 2^input_bits"
+                )
+            o_int = o_raw + bias_poly
+            s_raw = (
+                -half_coarse
+                if np.isinf(start)
+                else int(round(start * (1 << eff_frac)))
+            )
+            if not -half_coarse <= s_raw < half_coarse:
+                raise ValueError(
+                    f"functions.{fn_name} start exceeds 2^input_bits"
+                )
+            s_int = s_raw + bias_coarse
+            row = [0] * (d + 1)
+            for k, c in enumerate(coef[: d + 1]):
+                row[k] = int(round(float(c) * 2.0 ** (scale - k * eff_poly)))
+            starts.append(s_int)
+            offsets.append(o_int)
+            coeffs.append(row)
+    else:
+        half_coarse = 1 << (nbits - 1)
+        half_full = 1 << (f + in_bits)
+        for start, origin, coef in _pieces(fn_name, params, f, eff_frac):
+            o_int = int(round(origin * (1 << f)))
+            if not -half_full <= o_int < half_full:
+                raise ValueError(
+                    f"functions.{fn_name}.bound exceeds 2^input_bits"
+                )
+            s_int = (
+                -half_coarse
+                if np.isinf(start)
+                else int(round(start * (1 << eff_frac)))
+            )
+            if not -half_coarse <= s_int < half_coarse:
+                raise ValueError(
+                    f"functions.{fn_name} start exceeds 2^input_bits"
+                )
+            row = [0] * (d + 1)
+            for k, c in enumerate(coef[: d + 1]):
+                row[k] = int(round(float(c) * 2.0 ** (scale - k * f)))
+            starts.append(s_int % (1 << nbits))
+            offsets.append(o_int)
+            coeffs.append(row)
 
     order = np.argsort(np.array(starts, dtype=np.uint64))
     starts = np.array(starts, dtype=np.uint64)[order]
@@ -570,19 +779,21 @@ SPEC_KEYS = (
     "input_bits",
     "coeff_bits",
     "frac_bits",
+    "poly_bits",
 )
 
 
-def fusefss_spec(fn_name, params, precision_bits):
+def fusefss_spec(fn_name, params, precision_bits, target_scale: int = 0):
     """Returns `(starts, offsets, coeffs, nbits, scale)` for a spline gate."""
     items = tuple((k, params.get(k)) for k in SPEC_KEYS)
-    return _spec_cached(fn_name, items, int(precision_bits))
+    return _spec_cached(fn_name, items, int(precision_bits), int(target_scale))
 
 
-def spec_args(fn_name, params, precision_bits):
+def spec_args(fn_name, params, precision_bits, target_scale: int = 0):
     """Plain scalar arguments that identify a spline gate (dealer requests)."""
     f = int(precision_bits)
     fb = f if params.get("frac_bits") is None else int(params["frac_bits"])
+    pb = f if params.get("poly_bits") is None else int(params["poly_bits"])
     return (
         str(fn_name),
         int(params["degree"]),
@@ -592,11 +803,22 @@ def spec_args(fn_name, params, precision_bits):
         int(params["coeff_bits"]),
         fb,
         f,
+        pb,
+        int(target_scale),
     )
 
 
 def spec_from_args(
-    fn_name, degree, intervals, bound, input_bits, coeff_bits, frac_bits, f=None
+    fn_name,
+    degree,
+    intervals,
+    bound,
+    input_bits,
+    coeff_bits,
+    frac_bits,
+    f=None,
+    poly_bits=None,
+    target_scale=0,
 ):
     """Inverse of `spec_args`: the gate's public partition and coefficients."""
     if f is None:
@@ -604,6 +826,7 @@ def spec_from_args(
         fb = f
     else:
         fb = frac_bits
+    pb = f if poly_bits is None else poly_bits
     params = {
         "degree": degree,
         "intervals": intervals,
@@ -611,20 +834,70 @@ def spec_from_args(
         "input_bits": input_bits,
         "coeff_bits": coeff_bits,
         "frac_bits": fb,
+        "poly_bits": pb,
     }
-    return fusefss_spec(fn_name, params, f)
+    return fusefss_spec(fn_name, params, f, int(target_scale))
+
+
+def poly_params_from_args(
+    fn_name,
+    degree,
+    intervals,
+    bound,
+    input_bits,
+    coeff_bits,
+    frac_bits,
+    f=None,
+    poly_bits=None,
+    target_scale=0,
+):
+    """Returns `(index_shift, poly_shift, poly_nbits)` for a spline gate."""
+    del fn_name, intervals, bound
+    if f is None:
+        return 0, 0, 64
+    f_int = int(f)
+    eff_frac = min(f_int, int(frac_bits))
+    index_shift = f_int - eff_frac
+    eff_poly, _ = _effective_poly_and_scale(
+        {
+            "degree": degree,
+            "coeff_bits": coeff_bits,
+            "poly_bits": poly_bits,
+        },
+        f_int,
+        eff_frac,
+        int(target_scale),
+    )
+    poly_shift = f_int - eff_poly
+    poly_nbits = (eff_poly + int(input_bits) + 1) if poly_shift > 0 else 64
+    return index_shift, poly_shift, poly_nbits
 
 
 def index_shift_from_args(
-    fn_name, degree, intervals, bound, input_bits, coeff_bits, frac_bits, f=None
+    fn_name,
+    degree,
+    intervals,
+    bound,
+    input_bits,
+    coeff_bits,
+    frac_bits,
+    f=None,
+    poly_bits=None,
+    target_scale=0,
 ):
     """Shift from fixed-point fractional bits to coarse comparison bits."""
-    del fn_name, degree, intervals, bound, input_bits, coeff_bits
-    if f is None:
-        return 0
-    f_int = int(f)
-    fb_int = int(frac_bits)
-    return f_int - min(f_int, fb_int)
+    return poly_params_from_args(
+        fn_name,
+        degree,
+        intervals,
+        bound,
+        input_bits,
+        coeff_bits,
+        frac_bits,
+        f,
+        poly_bits,
+        target_scale,
+    )[0]
 
 
 def valid_upper_bound(fcfg, precision_bits):
@@ -644,45 +917,65 @@ def valid_upper_bound(fcfg, precision_bits):
 def spline_key_bits(n, p, nbits):
     """One party's key size in bits for `n` gates (128-bit seeds).
 
-    One vector DCF of `nbits` levels (a seed CW and `p` value CWs per level,
-    `p` final CWs) plus shares of the input mask and of `rho`; independent of
-    the interval count.
+    One vector DCF of `nbits - 1` internal levels, 2 leaf value CWs,
+    plus shares of the input mask and of `rho`; independent of the
+    interval count.
     """
-    per_dcf = nbits * 128 + (nbits + 1) * p * 64
+    per_dcf = (nbits - 1) * 128 + (nbits + 1) * p * 64
     return n * (per_dcf + (1 + p) * 64)
 
 
 @functools.lru_cache(maxsize=64)
 def _tables_cached(*args):
     _, offsets, coeffs, _, _ = spec_from_args(*args)
-    return spline_tables(offsets, coeffs)
+    _, _, poly_nbits = poly_params_from_args(*args)
+    return spline_wrap_tables(offsets, coeffs, poly_nbits)
 
 
 def params_from_cfg(fcfg):
     """Spline parameters from a `cfg.functions.<fn>` node (`spline_*` keys)."""
-    return {k: getattr(fcfg, f"spline_{k}") for k in SPEC_KEYS}
+    return {k: getattr(fcfg, f"spline_{k}", None) for k in SPEC_KEYS}
 
 
 def spline_gate(x, fn_name, params):
     """Evaluates the FuseFSS spline gate for `fn_name` on `Array` `x`.
 
     - Round 1: open `x_hat = x + r_in` (8 B/elem); evaluate the gate's vector
-      DCF at the `m` interval starts and the polynomial in `x_hat` locally.
-    - Truncation by `scale - f` (`x.egk_trunc_pr`, SIGMA's ARS under `fss`).
+      DCF at the `m` interval starts and the polynomial locally.
+    - If `cfg.encoder.spline_defer_shift: True`, returns shares at scale
+      `2^scale` directly in 1 round (8 B/elem) for downstream folding into GEMM.
+    - Otherwise, truncates by `scale - f` (`x.egk_trunc_pr`, 2 rounds total).
     """
     from prix.array import Array
     from prix.array import Ptype
+    from prix.array import _to_base_precision
+    from prix.config import cfg
     from prix.provider import get_default_provider
 
+    x = _to_base_precision(x)
     f = int(x.precision)
-    starts, offsets, coeffs, nbits, scale = fusefss_spec(fn_name, params, f)
+    defer = (
+        bool(getattr(cfg.encoder, "spline_defer_shift", False))
+        and cfg.encoder.truncation == "egk"
+    )
+    target_scale = 0
+    if defer:
+        s_cfg = getattr(cfg.encoder, "spline_scale_bits", None)
+        if s_cfg is not None:
+            target_scale = f + int(s_cfg)
+    starts, offsets, coeffs, nbits, scale = fusefss_spec(
+        fn_name, params, f, target_scale
+    )
     shape = x.size()
     flat = x.share.reshape(-1)
     if int(flat.size) == 0:
-        return x.clone()
-    s_args = spec_args(fn_name, params, f)
-    W, a_last = _tables_cached(*s_args)
-    shift = index_shift_from_args(*s_args)
+        out = x.clone()
+        if defer:
+            out.precision = scale
+        return out
+    s_args = spec_args(fn_name, params, f, target_scale)
+    W, W_lo, W_hi, a_last = _tables_cached(*s_args)
+    shift, poly_shift, poly_nbits = poly_params_from_args(*s_args)
     party_id = comm.get().get_rank()
     r_sh, rho_sh, s_init, cw_all, v_cw_all, g_cw = (
         get_default_provider().generate_spline_key(
@@ -703,7 +996,18 @@ def spline_gate(x, fn_name, params):
         party_id,
         nbits,
         shift,
+        jnp.asarray(W_lo),
+        jnp.asarray(W_hi),
+        poly_shift,
+        poly_nbits,
     )
+    if defer:
+        return Array.from_shares(
+            y.reshape(shape),
+            precision=scale,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
     out = Array.from_shares(
         y.reshape(shape), precision=f, device=x.device, ptype=Ptype.arithmetic
     )

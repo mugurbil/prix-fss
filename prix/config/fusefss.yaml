@@ -22,8 +22,9 @@ functions:
     spline_intervals: 12
     spline_bound: 12.0      # exp(-12) < 2^-17: below the fixed-point grid
     spline_input_bits: 12
-    spline_coeff_bits: 18   # max error 9.4e-5 with frac_bits: 6
+    spline_coeff_bits: 16
     spline_frac_bits: 6
+    spline_poly_bits: 12
   log:
     method: "haar"
     haar_size_bits: 8
@@ -46,8 +47,9 @@ functions:
     spline_intervals: 12
     spline_bound: 6.0
     spline_input_bits: 7
-    spline_coeff_bits: 10
+    spline_coeff_bits: 12
     spline_frac_bits: 6
+    spline_poly_bits: 11
   trigonometry:
     method: "haar"
     haar_size_bits: 8
@@ -57,8 +59,9 @@ functions:
     spline_intervals: 12
     spline_bound: 4.0
     spline_input_bits: 7
-    spline_coeff_bits: 10
+    spline_coeff_bits: 12
     spline_frac_bits: 6
+    spline_poly_bits: 11
   gelu:
     method: "fusefss"
     spline_degree: 2
@@ -67,14 +70,16 @@ functions:
     spline_input_bits: 7   # |x| < 128 (real ViT FFN inputs reach ~46)
     spline_coeff_bits: 12
     spline_frac_bits: 6
+    spline_poly_bits: 11
   silu:
     method: "fusefss"
     spline_degree: 2
     spline_intervals: 8
     spline_bound: 8.0
     spline_input_bits: 7
-    spline_coeff_bits: 10
+    spline_coeff_bits: 12
     spline_frac_bits: 6
+    spline_poly_bits: 11
   softmax:
     method: "composite"
   log_softmax:

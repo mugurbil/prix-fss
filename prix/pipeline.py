@@ -218,18 +218,23 @@ class PipelinedLinearExecutor:
                 if isinstance(dev_c, jax.sharding.NamedSharding):
                     c.share = to_jax(c.share, device=dev_c, dtype=DATATYPE)
                 out = c
-            out.precision = (
-                x_k.precision if x_k.precision > 0 else w_t.precision
-            )
-
-            # Handle fixed-point truncation (async for 1-round EGK TruncPr)
+            f_cfg = int(cfg.encoder.precision_bits)
             if x_k.precision > 0 and w_t.precision > 0:
                 method = cfg.encoder.truncation
+                deferred = (
+                    method == "egk"
+                    and max(x_k.precision, w_t.precision) > f_cfg
+                )
+                out.precision = f_cfg if deferred else x_k.precision
                 if (
                     method == "egk"
                     and getattr(cfg.encoder, "trunc_pr", "egk") != "sigma_ars"
                 ):
-                    m = int(w_t.precision)
+                    m = (
+                        (x_k.precision + w_t.precision - f_cfg)
+                        if deferred
+                        else int(w_t.precision)
+                    )
                     ringprobe.record("trunc_egk", out.share)
                     if (
                         use_fused_kernels()
@@ -258,7 +263,18 @@ class PipelinedLinearExecutor:
                         enc_c_share, op="sum", async_op=True
                     )
                     return ("egk_async", out, t_handle, r_sh, b_sh, m, is_rank0)
-                return ("sync_trunc", out, method, x_k.precision, w_t.precision)
+                return (
+                    "sync_trunc",
+                    out,
+                    method,
+                    x_k.precision,
+                    w_t.precision,
+                    f_cfg,
+                    deferred,
+                )
+            out.precision = (
+                x_k.precision if x_k.precision > 0 else w_t.precision
+            )
             return ("done", out)
 
         def _finalize_trunc_and_bias(r2_item):
@@ -279,9 +295,12 @@ class PipelinedLinearExecutor:
                     y_share, precision=out.precision, device=out.device
                 )
             elif tag == "sync_trunc":
-                _, out, method, x_prec, w_prec = r2_item
+                _, out, method, x_prec, w_prec, f_cfg, deferred = r2_item
                 if method == "egk":
-                    out = out.egk_trunc_pr(62, w_prec)
+                    m = (x_prec + w_prec - f_cfg) if deferred else int(w_prec)
+                    out = out.egk_trunc_pr(62, m)
+                    if deferred:
+                        out.precision = f_cfg
                 elif method == "fission":
                     out.precision = x_prec + w_prec
                 else:

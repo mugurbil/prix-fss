@@ -662,6 +662,7 @@ def _aes128_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits: int):
     rest = alpha.shape
     n = int(np.prod(rest)) if len(rest) > 0 else 1
     p = int(beta.shape[-1])
+    cw_lvls = nbits - 1
 
     def _cb(a_np, b_np, k0_np, k1_np):
         lib = _require_aes()
@@ -669,9 +670,9 @@ def _aes128_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits: int):
         b = _c_i64(b_np, (n, p))
         k0 = _c_u64(k0_np, (2, n))
         k1 = _c_u64(k1_np, (2, n))
-        cw = np.empty((nbits, 2, n), dtype=np.uint64)
-        vcw = np.empty((nbits, n, p), dtype=np.int64)
-        gcw = np.empty((n, p), dtype=np.int64)
+        cw = np.empty((cw_lvls, 2, n), dtype=np.uint64)
+        vcw = np.empty((cw_lvls, n, p), dtype=np.int64)
+        gcw = np.empty((n, 2, p), dtype=np.int64)
         u64_p = ctypes.POINTER(ctypes.c_uint64)
         i64_p = ctypes.POINTER(ctypes.c_int64)
         check_aes_rc(
@@ -680,8 +681,8 @@ def _aes128_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits: int):
                 b.ctypes.data_as(i64_p),
                 k0.ctypes.data_as(u64_p),
                 k1.ctypes.data_as(u64_p),
-                cw.ctypes.data_as(u64_p),
-                vcw.ctypes.data_as(i64_p),
+                cw.ctypes.data_as(u64_p) if cw_lvls > 0 else None,
+                vcw.ctypes.data_as(i64_p) if cw_lvls > 0 else None,
                 gcw.ctypes.data_as(i64_p),
                 ctypes.c_size_t(n),
                 ctypes.c_int(nbits),
@@ -690,16 +691,16 @@ def _aes128_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits: int):
             "prix_aes128_vdcf_gen",
         )
         return (
-            cw.reshape((nbits, 2) + rest),
-            vcw.reshape((nbits,) + rest + (p,)),
-            gcw.reshape(rest + (p,)),
+            cw.reshape((cw_lvls, 2) + rest),
+            vcw.reshape((cw_lvls,) + rest + (p,)),
+            gcw.reshape(rest + (2, p)),
         )
 
     if not isinstance(alpha, jax.core.Tracer):
         return tuple(jnp.asarray(r) for r in _cb(alpha, beta, k0_0, k1_0))
-    sh_cw = jax.ShapeDtypeStruct((nbits, 2) + rest, jnp.uint64)
-    sh_vcw = jax.ShapeDtypeStruct((nbits,) + rest + (p,), DATATYPE)
-    sh_gcw = jax.ShapeDtypeStruct(rest + (p,), DATATYPE)
+    sh_cw = jax.ShapeDtypeStruct((cw_lvls, 2) + rest, jnp.uint64)
+    sh_vcw = jax.ShapeDtypeStruct((cw_lvls,) + rest + (p,), DATATYPE)
+    sh_gcw = jax.ShapeDtypeStruct(rest + (2, p), DATATYPE)
     return jax.pure_callback(
         _cb,
         (sh_cw, sh_vcw, sh_gcw),
@@ -715,6 +716,7 @@ def _aes128_vdcf_eval_jax(
     x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int
 ):
     p = int(g_cw.shape[-1])
+    cw_lvls = nbits - 1
     if x.ndim == 2:
         m_queries, n_elems = int(x.shape[0]), int(x.shape[1])
         is_2d = True
@@ -731,9 +733,9 @@ def _aes128_vdcf_eval_jax(
         lib = _require_aes()
         xc = _c_u64(x_np, (m_queries, n_elems))
         sc = _c_u64(s_np, (2, n_elems))
-        cwc = _c_u64(cw_np, (nbits, 2, n_elems))
-        vcwc = _c_i64(vcw_np, (nbits, n_elems, p))
-        gc = _c_i64(g_np, (n_elems, p))
+        cwc = _c_u64(cw_np, (cw_lvls, 2, n_elems))
+        vcwc = _c_i64(vcw_np, (cw_lvls, n_elems, p))
+        gc = _c_i64(g_np, (n_elems, 2, p))
         out = np.empty((m_queries, n_elems, p), dtype=np.int64)
         u64_p = ctypes.POINTER(ctypes.c_uint64)
         i64_p = ctypes.POINTER(ctypes.c_int64)
@@ -741,8 +743,8 @@ def _aes128_vdcf_eval_jax(
             lib.prix_aes128_vdcf_eval(
                 xc.ctypes.data_as(u64_p),
                 sc.ctypes.data_as(u64_p),
-                cwc.ctypes.data_as(u64_p),
-                vcwc.ctypes.data_as(i64_p),
+                cwc.ctypes.data_as(u64_p) if cw_lvls > 0 else None,
+                vcwc.ctypes.data_as(i64_p) if cw_lvls > 0 else None,
                 gc.ctypes.data_as(i64_p),
                 out.ctypes.data_as(i64_p),
                 ctypes.c_size_t(m_queries),
@@ -774,28 +776,47 @@ def _aes128_spline_eval_jax(
     g_cw,
     starts,
     W,
+    W_lo,
+    W_hi,
     a_last,
     party_id: int,
     nbits: int,
     index_shift: int,
+    poly_shift: int = 0,
+    poly_nbits: int = 64,
 ):
     n_elems = int(x_hat.shape[0])
     m_starts = int(starts.shape[0])
     p = int(rho_sh.shape[-1])
+    cw_lvls = nbits - 1
 
     if n_elems == 0:
         return jnp.zeros_like(x_hat)
 
-    def _cb(xh_np, rho_np, s_np, cw_np, vcw_np, g_np, st_np, w_np, al_np):
+    def _cb(
+        xh_np,
+        rho_np,
+        s_np,
+        cw_np,
+        vcw_np,
+        g_np,
+        st_np,
+        w_np,
+        wlo_np,
+        whi_np,
+        al_np,
+    ):
         lib = _require_aes()
         xh = _c_i64(xh_np, (n_elems,))
         rho = _c_i64(rho_np, (n_elems, p))
         s = _c_u64(s_np, (2, n_elems))
-        cw = _c_u64(cw_np, (nbits, 2, n_elems))
-        vcw = _c_i64(vcw_np, (nbits, n_elems, p))
-        gc = _c_i64(g_np, (n_elems, p))
+        cw = _c_u64(cw_np, (cw_lvls, 2, n_elems))
+        vcw = _c_i64(vcw_np, (cw_lvls, n_elems, p))
+        gc = _c_i64(g_np, (n_elems, 2, p))
         st = _c_u64(st_np, (m_starts,))
         w = _c_i64(w_np, (m_starts, p, p))
+        w_lo = _c_i64(wlo_np, (m_starts, p, p))
+        w_hi = _c_i64(whi_np, (m_starts, p, p))
         al = _c_i64(al_np, (p, p))
         out_y = np.empty((n_elems,), dtype=np.int64)
 
@@ -806,11 +827,13 @@ def _aes128_spline_eval_jax(
                 xh.ctypes.data_as(i64_p),
                 rho.ctypes.data_as(i64_p),
                 s.ctypes.data_as(u64_p),
-                cw.ctypes.data_as(u64_p),
-                vcw.ctypes.data_as(i64_p),
+                cw.ctypes.data_as(u64_p) if cw_lvls > 0 else None,
+                vcw.ctypes.data_as(i64_p) if cw_lvls > 0 else None,
                 gc.ctypes.data_as(i64_p),
                 st.ctypes.data_as(u64_p),
                 w.ctypes.data_as(i64_p),
+                w_lo.ctypes.data_as(i64_p),
+                w_hi.ctypes.data_as(i64_p),
                 al.ctypes.data_as(i64_p),
                 out_y.ctypes.data_as(i64_p),
                 ctypes.c_size_t(m_starts),
@@ -819,6 +842,8 @@ def _aes128_spline_eval_jax(
                 ctypes.c_int(party_id),
                 ctypes.c_int(nbits),
                 ctypes.c_int(index_shift),
+                ctypes.c_int(poly_shift),
+                ctypes.c_int(poly_nbits),
             ),
             "prix_aes128_spline_eval",
         )
@@ -827,7 +852,17 @@ def _aes128_spline_eval_jax(
     if not isinstance(x_hat, jax.core.Tracer):
         return jnp.asarray(
             _cb(
-                x_hat, rho_sh, s_init, cw_all, v_cw_all, g_cw, starts, W, a_last
+                x_hat,
+                rho_sh,
+                s_init,
+                cw_all,
+                v_cw_all,
+                g_cw,
+                starts,
+                W,
+                W_lo,
+                W_hi,
+                a_last,
             )
         )
     sh_out = jax.ShapeDtypeStruct((n_elems,), DATATYPE)
@@ -842,6 +877,8 @@ def _aes128_spline_eval_jax(
         g_cw,
         starts,
         W,
+        W_lo,
+        W_hi,
         a_last,
         vmap_method="sequential",
     )

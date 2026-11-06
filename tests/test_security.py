@@ -19,6 +19,7 @@ import unittest
 from unittest import mock
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 
 import prix
@@ -793,8 +794,9 @@ class TestSplineKeyMasking(unittest.TestCase):
             r, k0, k1_alt, nbits, p
         )
         # One DCF per element, whatever the interval count.
-        self.assertEqual(cw.shape, (nbits, 2, n))
-        self.assertEqual(v_cw.shape, (nbits, n, p))
+        self.assertEqual(cw.shape, (nbits - 1, 2, n))
+        self.assertEqual(v_cw.shape, (nbits - 1, n, p))
+        self.assertEqual(g_cw.shape, (n, 2, p))
 
         # Every 64-bit word of party 0's view other than its own seed changes
         # with party 1's seed (an accidental match has probability 2^-64).
@@ -1327,6 +1329,286 @@ class TestSplineKeyMasking(unittest.TestCase):
             ) / float(2**scale)
             max_err = np.max(np.abs(y_recon - np.exp(x_val)))
             self.assertLess(max_err, 3e-4)
+
+    def test_vdcf_nbits_one(self):
+        """Boundary test: 1-level vector DCF (0 internal tree levels)."""
+        from prix.fss import spline as fss_spline
+
+        n = 16
+        p = 2
+        rng = np.random.default_rng(1234)
+        alpha_np = (rng.integers(0, 2, size=n)).astype(np.uint64)
+        beta_np = rng.integers(-(2**30), 2**30, size=(n, p), dtype=np.int64)
+        k0 = rng.integers(0, 2**63, size=(2, n), dtype=np.int64).astype(
+            np.uint64
+        )
+        k1 = rng.integers(0, 2**63, size=(2, n), dtype=np.int64).astype(
+            np.uint64
+        )
+
+        alpha = jnp.asarray(alpha_np)
+        beta = jnp.asarray(beta_np)
+        k0_j = jnp.asarray(k0)
+        k1_j = jnp.asarray(k1)
+
+        x_1d = (rng.integers(0, 2, size=n)).astype(np.uint64)
+        x_2d = (rng.integers(0, 2, size=(4, n))).astype(np.uint64)
+
+        for prg in ("aes128-ni", "chacha12"):
+            with prix.cfg.temp_override({"mpc.fss_prg": prg}):
+                cw_all, v_cw_all, g_cw = fss_spline.vdcf_gen_jit(
+                    alpha, beta, k0_j, k1_j, 1
+                )
+                self.assertEqual(cw_all.shape, (0, 2, n))
+                self.assertEqual(v_cw_all.shape, (0, n, p))
+                self.assertEqual(g_cw.shape, (n, 2, p))
+
+                # 1D evaluation
+                y0_1d = fss_spline.vdcf_eval_jit(
+                    jnp.asarray(x_1d), k0_j, cw_all, v_cw_all, g_cw, 0, 1
+                )
+                y1_1d = fss_spline.vdcf_eval_jit(
+                    jnp.asarray(x_1d), k1_j, cw_all, v_cw_all, g_cw, 1, 1
+                )
+                y_1d = (np.asarray(y0_1d) + np.asarray(y1_1d)).astype(np.int64)
+                expected_1d = (
+                    (x_1d < alpha_np)[:, None].astype(np.int64) * beta_np
+                ).astype(np.int64)
+                np.testing.assert_array_equal(y_1d, expected_1d)
+
+                # 2D evaluation
+                y0_2d = fss_spline.vdcf_eval_jit(
+                    jnp.asarray(x_2d), k0_j, cw_all, v_cw_all, g_cw, 0, 1
+                )
+                y1_2d = fss_spline.vdcf_eval_jit(
+                    jnp.asarray(x_2d), k1_j, cw_all, v_cw_all, g_cw, 1, 1
+                )
+                y_2d = (np.asarray(y0_2d) + np.asarray(y1_2d)).astype(np.int64)
+                expected_2d = (
+                    (x_2d < alpha_np[None, :])[..., None].astype(np.int64)
+                    * beta_np[None, ...]
+                ).astype(np.int64)
+                np.testing.assert_array_equal(y_2d, expected_2d)
+
+    def test_reduced_poly_bits_wrap_and_aes_chacha_parity(self):
+        """Horner evaluation with poly_bits < f under wrap-correction tables."""
+        from scipy.special import erf
+
+        from prix.fss import spline as fss_spline
+
+        cases = [
+            (
+                "gelu",
+                {
+                    "degree": 2,
+                    "intervals": 8,
+                    "bound": 4.0,
+                    "input_bits": 7,
+                    "coeff_bits": 12,
+                    "frac_bits": 6,
+                    "poly_bits": 11,
+                },
+                0,
+                np.linspace(-127.0, 127.0, 64),
+                lambda v: 0.5 * v * (1.0 + erf(v / np.sqrt(2.0))),
+                2e-3,
+            ),
+            (
+                "exp",
+                {
+                    "degree": 2,
+                    "intervals": 12,
+                    "bound": 12.0,
+                    "input_bits": 12,
+                    "coeff_bits": 16,
+                    "frac_bits": 6,
+                    "poly_bits": 12,
+                },
+                0,
+                np.linspace(-2500.0, 0.0, 64),
+                np.exp,
+                3e-4,
+            ),
+            (
+                "gelu",
+                {
+                    "degree": 2,
+                    "intervals": 8,
+                    "bound": 4.0,
+                    "input_bits": 7,
+                    "coeff_bits": 12,
+                    "frac_bits": 6,
+                    "poly_bits": 11,
+                },
+                30,
+                np.linspace(-127.0, 127.0, 64),
+                lambda v: 0.5 * v * (1.0 + erf(v / np.sqrt(2.0))),
+                2e-3,
+            ),
+        ]
+
+        f = 16
+        for fn_name, params, target_scale, x_vals, ref_fn, tol in cases:
+            n = len(x_vals)
+            p = params["degree"] + 1
+            starts, offsets, coeffs, nbits, scale = fss_spline.fusefss_spec(
+                fn_name, params, f, target_scale
+            )
+            shift, poly_shift, poly_nbits = fss_spline.poly_params_from_args(
+                fn_name,
+                params["degree"],
+                params["intervals"],
+                params["bound"],
+                params["input_bits"],
+                params["coeff_bits"],
+                params["frac_bits"],
+                f,
+                params["poly_bits"],
+                target_scale,
+            )
+            W, W_lo, W_hi, a_last = fss_spline.spline_wrap_tables(
+                offsets, coeffs, poly_nbits
+            )
+
+            rng = np.random.default_rng(2026)
+            r = rng.integers(-(2**63), 2**63 - 1, size=n, dtype=np.int64)
+            # Inject masks whose poly_nbits window forces wraps zh_p < r_p
+            # and non-wraps zh_p >= r_p
+            r[:8] = (r[:8] & ~((1 << poly_nbits) - 1)) | (1 << (poly_nbits - 1))
+            r[8:16] = (r[8:16] & ~((1 << poly_nbits) - 1)) | (
+                (1 << poly_nbits) - 5
+            )
+            r[16:24] = (r[16:24] & ~((1 << poly_nbits) - 1)) | 3
+
+            k0 = rng.integers(0, 2**63, size=(2, n), dtype=np.int64).astype(
+                np.uint64
+            )
+            k1 = rng.integers(0, 2**63, size=(2, n), dtype=np.int64).astype(
+                np.uint64
+            )
+
+            xi = np.round(x_vals * (1 << f)).astype(np.int64)
+            xh = jnp.asarray(xi) + jnp.asarray(r)
+
+            # Evaluate under AES-NI
+            with prix.cfg.temp_override({"mpc.fss_prg": "aes128-ni"}):
+                rho, cw_all, v_cw_all, g_cw = fss_spline.spline_gen_jit(
+                    jnp.asarray(r),
+                    jnp.asarray(k0),
+                    jnp.asarray(k1),
+                    nbits,
+                    p,
+                    shift,
+                    poly_shift,
+                    poly_nbits,
+                )
+                z = rng.integers(
+                    -(2**63), 2**63 - 1, size=rho.shape, dtype=np.int64
+                )
+                rho0 = jnp.asarray(rho) - jnp.asarray(z)
+                rho1 = jnp.asarray(z)
+
+                y0_aes = fss_spline.spline_eval_jit(
+                    xh,
+                    rho0,
+                    jnp.asarray(k0),
+                    cw_all,
+                    v_cw_all,
+                    g_cw,
+                    jnp.asarray(starts),
+                    jnp.asarray(W),
+                    jnp.asarray(a_last),
+                    0,
+                    nbits,
+                    shift,
+                    jnp.asarray(W_lo),
+                    jnp.asarray(W_hi),
+                    poly_shift,
+                    poly_nbits,
+                )
+                y1_aes = fss_spline.spline_eval_jit(
+                    xh,
+                    rho1,
+                    jnp.asarray(k1),
+                    cw_all,
+                    v_cw_all,
+                    g_cw,
+                    jnp.asarray(starts),
+                    jnp.asarray(W),
+                    jnp.asarray(a_last),
+                    1,
+                    nbits,
+                    shift,
+                    jnp.asarray(W_lo),
+                    jnp.asarray(W_hi),
+                    poly_shift,
+                    poly_nbits,
+                )
+
+            # Evaluate under ChaCha12
+            with prix.cfg.temp_override({"mpc.fss_prg": "chacha12"}):
+                rho_c, cw_all_c, v_cw_all_c, g_cw_c = fss_spline.spline_gen_jit(
+                    jnp.asarray(r),
+                    jnp.asarray(k0),
+                    jnp.asarray(k1),
+                    nbits,
+                    p,
+                    shift,
+                    poly_shift,
+                    poly_nbits,
+                )
+                y0_cha = fss_spline.spline_eval_jit(
+                    xh,
+                    rho0,
+                    jnp.asarray(k0),
+                    cw_all_c,
+                    v_cw_all_c,
+                    g_cw_c,
+                    jnp.asarray(starts),
+                    jnp.asarray(W),
+                    jnp.asarray(a_last),
+                    0,
+                    nbits,
+                    shift,
+                    jnp.asarray(W_lo),
+                    jnp.asarray(W_hi),
+                    poly_shift,
+                    poly_nbits,
+                )
+                y1_cha = fss_spline.spline_eval_jit(
+                    xh,
+                    rho1,
+                    jnp.asarray(k1),
+                    cw_all_c,
+                    v_cw_all_c,
+                    g_cw_c,
+                    jnp.asarray(starts),
+                    jnp.asarray(W),
+                    jnp.asarray(a_last),
+                    1,
+                    nbits,
+                    shift,
+                    jnp.asarray(W_lo),
+                    jnp.asarray(W_hi),
+                    poly_shift,
+                    poly_nbits,
+                )
+
+            sum_aes = np.asarray(y0_aes) + np.asarray(y1_aes)
+            sum_cha = np.asarray(y0_cha) + np.asarray(y1_cha)
+            err_msg = (
+                f"{fn_name} (target_scale={target_scale}) "
+                "AES vs ChaCha mismatch"
+            )
+            np.testing.assert_array_equal(sum_aes, sum_cha, err_msg=err_msg)
+
+            y_recon = sum_aes / float(2**scale)
+            max_err = np.max(np.abs(y_recon - ref_fn(x_vals)))
+            err_tol_msg = (
+                f"{fn_name} (target_scale={target_scale}) "
+                f"error {max_err} exceeds {tol}"
+            )
+            self.assertLess(max_err, tol, err_tol_msg)
 
 
 class TestPreprocessingSingleUse(unittest.TestCase):

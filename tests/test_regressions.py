@@ -259,6 +259,55 @@ def _fusefss_checks():
     return out
 
 
+def _fusefss_defer_checks():
+    """Deferred spline shift: 1-round gate, then downstream consumers."""
+    from prix.provider import get_preproc_stats
+    from prix.provider import reset_preproc_stats
+
+    c = prix.comm.get()
+    c.set_verbosity(True)
+    rng = np.random.default_rng(7)
+    x_np = np.linspace(-6, 6, 256, dtype=np.float32)
+    w_np = rng.uniform(-0.5, 0.5, (16, 8)).astype(np.float32)
+    sm_np = np.random.default_rng(8).normal(0, 3, (4, 64)).astype(np.float32)
+
+    a = prix.array(x_np, src=0)
+    w = prix.array(w_np, src=1)
+    s_in = prix.array(sm_np, src=0)
+
+    # Standalone GeLU
+    reset_preproc_stats()
+    c.reset_communication_stats()
+    y = a.gelu()
+    g_rounds = c.comm_rounds
+    g_bytes = c.comm_bytes
+    g_preproc_bits = get_preproc_stats()["bytes"] * 8
+    g_prec = y.precision
+    g_rec = np.asarray(y.reconstruct())
+
+    # Folded GeLU @ W
+    c.reset_communication_stats()
+    ym = a.reshape(16, 16).gelu() @ w
+    m_rounds = c.comm_rounds
+    m_bytes = c.comm_bytes
+    m_prec = ym.precision
+    m_rec = np.asarray(ym.reconstruct())
+
+    # Folded Softmax
+    ys = s_in.softmax(dim=-1)
+    s_prec = ys.precision
+    s_rec = np.asarray(ys.reconstruct())
+
+    return {
+        "x": x_np,
+        "w": w_np,
+        "sm": sm_np,
+        "gelu": (g_rounds, g_bytes, g_preproc_bits, g_prec, g_rec),
+        "matmul": (m_rounds, m_bytes, m_prec, m_rec),
+        "softmax": (s_prec, s_rec),
+    }
+
+
 def _split_nexp_and_dynamic_lut():
     x_np = np.linspace(-6.0, 0.0, 65, dtype=np.float32)
     x = prix.array(x_np, src=0)
@@ -788,7 +837,67 @@ class TestRegressions(unittest.TestCase):
 
         bits = spline.spline_key_bits(256, 3, 14)
         self.assertGreaterEqual(results["TFP"]["gelu"][4], bits)
-        self.assertLess(results["TFP"]["gelu"][4], 256 * 1500 * 8)
+        self.assertLess(results["TFP"]["gelu"][4], 256 * 1100 * 8)
+
+    def test_fusefss_spline_deferred_shift(self):
+        from scipy.special import erf
+
+        from prix.fss import spline
+
+        results = {}
+        for prov in ("TFP", "TTP"):
+            res = _run_preset(
+                _fusefss_defer_checks,
+                "fusefss",
+                {"mpc.provider": prov, "encoder.spline_defer_shift": True},
+                timeout=600,
+            )
+            results[prov] = res
+            x_np = res["x"]
+            w_np = res["w"]
+            g_rounds, g_bytes, g_preproc_bits, g_prec, g_rec = res["gelu"]
+            self.assertEqual(g_rounds, 1, f"{prov}:gelu:rounds")
+            self.assertEqual(g_bytes, 256 * 8, f"{prov}:gelu:bytes")
+            self.assertEqual(g_prec, 30, f"{prov}:gelu:prec")
+            ref_gelu = (
+                0.5
+                * x_np.astype(np.float64)
+                * (1.0 + erf(x_np.astype(np.float64) / np.sqrt(2.0)))
+            )
+            np.testing.assert_allclose(
+                g_rec, ref_gelu, atol=2e-3, err_msg=f"{prov}:gelu:acc"
+            )
+
+            m_rounds, m_bytes, m_prec, m_rec = res["matmul"]
+            self.assertEqual(m_rounds, 3, f"{prov}:matmul:rounds")
+            self.assertEqual(m_prec, 16, f"{prov}:matmul:prec")
+            ref_matmul = ref_gelu.reshape(16, 16) @ w_np.astype(np.float64)
+            np.testing.assert_allclose(
+                m_rec, ref_matmul, atol=5e-3, err_msg=f"{prov}:matmul:acc"
+            )
+
+            s_prec, s_rec = res["softmax"]
+            self.assertEqual(s_prec, 16, f"{prov}:softmax:prec")
+            sm_f64 = res["sm"].astype(np.float64)
+            e = np.exp(sm_f64 - sm_f64.max(-1, keepdims=True))
+            np.testing.assert_allclose(
+                s_rec,
+                e / e.sum(-1, keepdims=True),
+                atol=0.03,
+                err_msg=f"{prov}:softmax:acc",
+            )
+
+        # TFP and TTP online rounds and bytes match
+        self.assertEqual(results["TFP"]["gelu"][:2], results["TTP"]["gelu"][:2])
+        self.assertEqual(
+            results["TFP"]["matmul"][:2], results["TTP"]["matmul"][:2]
+        )
+
+        # Standalone 1-round key size under TFP (no ARS key needed: 600 B/elem)
+        expected_key_bits = spline.spline_key_bits(256, 3, 14)
+        bits_tfp = results["TFP"]["gelu"][2]
+        msg = f"expected {expected_key_bits} bits, got {bits_tfp}"
+        self.assertEqual(bits_tfp, expected_key_bits, msg)
 
     def test_prng_cpu_gpu_stream_sync_and_siphash(self):
         from prix.random import PRNGGenerator

@@ -107,6 +107,42 @@ def _worker_transformer_block_pipeline():
     )
 
 
+def _worker_pipelined_deferred_shift():
+    # Test a 2-layer MLP with GELU nonlinearity under deferred shift
+    model = nn.Sequential(
+        nn.Linear(16, 32),
+        nn.GELU(),
+        nn.Linear(32, 8),
+    ).encrypt(src=0)
+
+    x_raw = np.random.default_rng(11).normal(0, 1.5, (8, 16)).astype(np.float32)
+    x = prix.array(x_raw, src=1)
+
+    with prix.cfg.temp_override({"encoder.spline_defer_shift": True}):
+        # 1. Test under sigma_ars (sync_trunc path in PipelinedLinearExecutor)
+        y_std = model(x)
+        pipeline = MicroBatchPipeline(num_microbatches=4)
+        y_pipe = pipeline.run(model, x, dim=0)
+        assert y_pipe.precision == 16
+        np.testing.assert_allclose(
+            np.asarray(y_pipe.reconstruct()),
+            np.asarray(y_std.reconstruct()),
+            atol=5e-3,
+        )
+
+        # 2. Test under egk (egk_async path in PipelinedLinearExecutor)
+        with prix.cfg.temp_override({"encoder.trunc_pr": "egk"}):
+            y_std2 = model(x)
+            pipeline2 = MicroBatchPipeline(num_microbatches=4)
+            y_pipe2 = pipeline2.run(model, x, dim=0)
+            assert y_pipe2.precision == 16
+            np.testing.assert_allclose(
+                np.asarray(y_pipe2.reconstruct()),
+                np.asarray(y_std2.reconstruct()),
+                atol=5e-3,
+            )
+
+
 class TestPipeline(unittest.TestCase):
     def test_pipelined_linear(self):
         launcher = MultiProcessLauncher(
@@ -131,6 +167,14 @@ class TestPipeline(unittest.TestCase):
         launcher.start()
         launcher.join()
         launcher.terminate()
+
+    def test_pipelined_linear_deferred_shift(self):
+        prix.run(
+            _worker_pipelined_deferred_shift,
+            world_size=2,
+            mode="fusefss",
+            timeout=600,
+        )
 
 
 if __name__ == "__main__":
