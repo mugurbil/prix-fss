@@ -32,19 +32,36 @@ from prix.fss.primitives import seed_from_raw
 from prix.random import _sm64_raw
 
 
-@_fss_jit(static_argnames=("nbits",))
+def dpf_cw_levels(nbits: int, early_term: bool = True) -> int:
+    """Returns the number of CW levels in a DPF key.
+
+    When `early_term` is True and `nbits >= 8`, the bottom 7 bits are evaluated
+    via a single 128-bit CDF leaf word, saving 6 levels (nbits - 6 levels
+    total).
+    """
+    return (int(nbits) - 6) if (early_term and int(nbits) >= 8) else int(nbits)
+
+
+@_fss_jit(static_argnames=("nbits", "early_term"))
 def dpf_gen_jit(
-    alpha: jnp.ndarray, k0_0: jnp.ndarray, k1_0: jnp.ndarray, nbits: int = 63
+    alpha: jnp.ndarray,
+    k0_0: jnp.ndarray,
+    k1_0: jnp.ndarray,
+    nbits: int = 63,
+    early_term: bool = False,
 ):
     """Vectorized DPF key generation for prefix comparison `< alpha`.
 
-    Returns `cw_all` of shape `(nbits, N)` uint64 where each level packs
-    `s_cw | t_cw_L | (t_cw_R << 1)` into a single 64-bit word.
+    Returns `cw_all` of shape `(levels, 2, N)` uint64 where each level packs
+    `s_cw | t_cw_L | (t_cw_R << 1)` into a single 64-bit word (and the leaf
+    level packs the 128-bit CDF correction word when early_term=True).
     """
     if _use_aes_fss():
         import prix.fss as _fss
 
-        return _fss._aes128_dpf_gen_jax(alpha, k0_0, k1_0, nbits)
+        return _fss._aes128_dpf_gen_jax(
+            alpha, k0_0, k1_0, nbits, early_term=early_term
+        )
     s0 = _smask(k0_0, True)
     s1 = _smask(k1_0, True)
     t0 = jnp.zeros_like(alpha)
@@ -77,18 +94,56 @@ def dpf_gen_jit(
         t1_next = t1_keep ^ (t1 & t_cw_keep)
         return (s0_next, t0_next, s1_next, t1_next), cw_packed
 
+    if early_term and nbits >= 8:
+        shifts = jnp.arange(nbits - 1, 6, -1, dtype=jnp.uint64)
+        (s0_d, _, s1_d, _), cw_tree = jax.lax.scan(
+            scan_lanes, (s0, t0, s1, t1), shifts
+        )
+        w0 = _chacha_block(_smask(s0_d, True), 0x4641454C, _chacha_rounds())
+        w1 = _chacha_block(_smask(s1_d, True), 0x4641454C, _chacha_rounds())
+        g0_lo, g0_hi = _u64(w0[0], w0[1]), _u64(w0[2], w0[3])
+        g1_lo, g1_hi = _u64(w1[0], w1[1]), _u64(w1[2], w1[3])
+
+        a_lo = alpha & jnp.uint64(127)
+        sh_lo = jnp.minimum(a_lo, jnp.uint64(63))
+        cdf_lo = jnp.where(
+            a_lo == jnp.uint64(0),
+            jnp.uint64(0),
+            jnp.where(
+                a_lo >= jnp.uint64(64),
+                ~jnp.uint64(0),
+                (jnp.uint64(1) << sh_lo) - jnp.uint64(1),
+            ),
+        )
+        sh_hi = jnp.minimum(
+            jnp.where(
+                a_lo > jnp.uint64(64), a_lo - jnp.uint64(64), jnp.uint64(0)
+            ),
+            jnp.uint64(63),
+        )
+        cdf_hi = jnp.where(
+            a_lo <= jnp.uint64(64),
+            jnp.uint64(0),
+            (jnp.uint64(1) << sh_hi) - jnp.uint64(1),
+        )
+        cw_leaf = jnp.stack(
+            [g0_lo ^ g1_lo ^ cdf_lo, g0_hi ^ g1_hi ^ cdf_hi], axis=0
+        )
+        return jnp.concatenate([cw_tree, cw_leaf[None, ...]], axis=0)
+
     shifts = jnp.arange(nbits - 1, -1, -1, dtype=jnp.uint64)
     _, cw_all = jax.lax.scan(scan_lanes, (s0, t0, s1, t1), shifts)
     return cw_all
 
 
-@_fss_jit(static_argnames=("party_id", "nbits"))
+@_fss_jit(static_argnames=("party_id", "nbits", "early_term"))
 def dpf_eval_lt_jit(
     x: jnp.ndarray,
     s_init: jnp.ndarray,
     cw_all: jnp.ndarray,
     party_id: int,
     nbits: int = 63,
+    early_term: bool = False,
 ):
     """Vectorized DPF prefix-comparison evaluation returning a `{0, 1}` share.
 
@@ -100,7 +155,9 @@ def dpf_eval_lt_jit(
     seed_mask = ~jnp.uint64(3)
 
     if _use_aes_fss():
-        return _aes128_dpf_eval_lt_jax(x, s_init, cw_all, party_id, nbits)
+        return _aes128_dpf_eval_lt_jax(
+            x, s_init, cw_all, party_id, nbits, early_term=early_term
+        )
     s0_lo = jnp.broadcast_to(s_init[0] & seed_mask, x.shape) | jnp.uint64(
         party_id & 1
     )
@@ -143,11 +200,34 @@ def dpf_eval_lt_jit(
         st_next_lo = s_next_lo | new_acc_bit1 | t_next
         return jnp.stack([st_next_lo, s_next_hi], axis=0)
 
+    if early_term and nbits >= 8:
+        d = nbits - 7
+        st_final = jax.lax.fori_loop(0, d, body, st)
+        lo = st_final[0]
+        t = lo & one
+        acc = (lo >> one) & one
+        s_d = jnp.stack([lo & seed_mask, st_final[1]], axis=0)
+
+        w = _chacha_block(s_d, 0x4641454C, _chacha_rounds())
+        g_lo = _u64(w[0], w[1])
+        g_hi = _u64(w[2], w[3])
+
+        m = zero - t
+        cw_lo = cw_all[d, 0]
+        cw_hi = cw_all[d, 1]
+        u_lo = g_lo ^ (cw_lo & m)
+        u_hi = g_hi ^ (cw_hi & m)
+
+        x_lo = x & jnp.uint64(127)
+        u_word = jnp.where(x_lo >= jnp.uint64(64), u_hi, u_lo)
+        leaf_bit = (u_word >> (x_lo & jnp.uint64(63))) & one
+        return (acc ^ leaf_bit) & one
+
     st_final = jax.lax.fori_loop(0, nbits, body, st)
     return (st_final[0] >> one) & one
 
 
-@_fss_jit(static_argnames=("party_id", "nbits"))
+@_fss_jit(static_argnames=("party_id", "nbits", "early_term"))
 def fss_msb_eval_jit(
     x_hat_i64: jnp.ndarray,
     s_init: jnp.ndarray,
@@ -155,6 +235,7 @@ def fss_msb_eval_jit(
     msb_r_sh: jnp.ndarray,
     party_id: int,
     nbits: int = 63,
+    early_term: bool = True,
 ):
     """Evaluates signed 2's complement MSB / DReLU (`x < 0`) from `x_hat`.
 
@@ -169,7 +250,9 @@ def fss_msb_eval_jit(
         else ~jnp.uint64(0)
     )
     z = (~x_hat_u) & low_mask
-    lt_sh = dpf_eval_lt_jit(z, s_init, cw_all, party_id, nbits)
+    lt_sh = dpf_eval_lt_jit(
+        z, s_init, cw_all, party_id, nbits, early_term=early_term
+    )
     msb_xhat = (x_hat_u >> jnp.uint64(nbits)) & jnp.uint64(1)
     out_sh = lt_sh ^ msb_r_sh
     if party_id == 1:
@@ -177,7 +260,7 @@ def fss_msb_eval_jit(
     return out_sh.astype(DATATYPE).reshape(x_hat_i64.shape)
 
 
-@_fss_jit(static_argnames=("party_id", "nbits"))
+@_fss_jit(static_argnames=("party_id", "nbits", "early_term"))
 def fss_msb_eval_3way_jit(
     x_hat_i64: jnp.ndarray,
     w_int: jnp.ndarray,
@@ -186,6 +269,7 @@ def fss_msb_eval_3way_jit(
     msb_r_sh: jnp.ndarray,
     party_id: int,
     nbits: int = 63,
+    early_term: bool = True,
 ):
     """Evaluates 3 shifted comparisons on one DPF key and one opened `x_hat`.
 
@@ -211,7 +295,9 @@ def fss_msb_eval_3way_jit(
     lanes = _lanes(s_init, xh0)
     s_b = s_init[:, None, :] if lanes else s_init[None, :]
     cw_b = cw_all[:, :, None, :] if lanes else cw_all[:, None, :]
-    acc_all = dpf_eval_lt_jit(z_all, s_b, cw_b, party_id, nbits)
+    acc_all = dpf_eval_lt_jit(
+        z_all, s_b, cw_b, party_id, nbits, early_term=early_term
+    )
     acc0, acc1, acc2 = acc_all[0], acc_all[1], acc_all[2]
 
     b0 = acc0 ^ msb_r_sh
@@ -233,7 +319,7 @@ def fss_msb_eval_3way_jit(
     )
 
 
-@_fss_jit(static_argnames=("party_id", "nbits"))
+@_fss_jit(static_argnames=("party_id", "nbits", "early_term"))
 def fss_msb_eval_multi_jit(
     x_hat_i64: jnp.ndarray,
     thr_i64: jnp.ndarray,
@@ -242,6 +328,7 @@ def fss_msb_eval_multi_jit(
     msb_r_sh: jnp.ndarray,
     party_id: int,
     nbits: int = 63,
+    early_term: bool = True,
 ):
     """Evaluates M shifted comparisons against 1 DPF key and 1 opened `x_hat`.
 
@@ -262,7 +349,9 @@ def fss_msb_eval_multi_jit(
     lanes = _lanes(s_init, xh0)
     s_b = s_init[:, None, :] if lanes else s_init[None, :]
     cw_b = cw_all[:, :, None, :] if lanes else cw_all[:, None, :]
-    acc_all = dpf_eval_lt_jit(z_all, s_b, cw_b, party_id, nbits)
+    acc_all = dpf_eval_lt_jit(
+        z_all, s_b, cw_b, party_id, nbits, early_term=early_term
+    )
     b_all = acc_all ^ msb_r_sh[None, :]
     if party_id == 1:
         msb_all = (xh_all >> jnp.uint64(nbits)) & jnp.uint64(1)
@@ -310,7 +399,14 @@ def _ltz_abs_lt_combine_jit(
 
 
 @_fss_jit(
-    static_argnames=("shape", "nbits", "mode", "is_rank0", "lanes"),
+    static_argnames=(
+        "shape",
+        "nbits",
+        "mode",
+        "is_rank0",
+        "lanes",
+        "early_term",
+    ),
     eager_aes=False,  # fused program; AES C kernels run via pure_callback
 )
 def _tfp_dcf_key_jit(
@@ -325,6 +421,7 @@ def _tfp_dcf_key_jit(
     mode: str,
     is_rank0: bool,
     lanes: int = 1,
+    early_term: bool = True,
 ):
     """Generates correlated FSS/DCF keys and B2A/DReLU masks in TFP."""
     n = int(np.prod(shape)) if len(shape) > 0 else 1
@@ -357,7 +454,7 @@ def _tfp_dcf_key_jit(
     )
     alpha = neg_r_u & low_mask
     msb_r = (neg_r_u >> jnp.uint64(nbits)) & jnp.uint64(1)
-    cw_all = dpf_gen_jit(alpha, k0_0, k1_0, nbits)
+    cw_all = dpf_gen_jit(alpha, k0_0, k1_0, nbits, early_term=early_term)
     s_init = k0_0 if is_rank0 else k1_0
 
     if is_multi:
@@ -482,7 +579,7 @@ def fss_ltz(x):
     )
 
 
-def fss_relu(x):
+def fss_relu(x, return_ltz: bool = False):
     """Evaluates 2-round fused FSS ReLU (`x * (x >= 0)`).
 
     - Round 1: open `x_hat = x + r_in` (8 B/elem), evaluate DPF locally for
@@ -508,12 +605,22 @@ def fss_relu(x):
     b_sh = fss_msb_eval_jit(x_hat, s_init, cw_all, msb_r_sh, party_id, nbits)
     z = reveal_packed_bits(b_sh ^ rB_sh)
     out_share = _drelu_mul_combine_jit(x.share, x_hat, rA_sh, w_sh, z)
-    return Array.from_shares(
+    relu_arr = Array.from_shares(
         out_share,
         precision=x.precision,
         device=x.device,
         ptype=Ptype.arithmetic,
     )
+    if return_ltz:
+        ltz_share = _b2a_combine_jit(rA_sh, z, party_id == 0)
+        ltz_arr = Array.from_shares(
+            ltz_share,
+            precision=0,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        return relu_arr, ltz_arr
+    return relu_arr
 
 
 def fss_max_pairwise(x, y):

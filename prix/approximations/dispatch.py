@@ -322,9 +322,16 @@ def _msb_onehot_normalize(
             f"MSB normalisation range [{kmin}, {kmax}) unsupported at f={f}"
         )
     thr = list(range(kmin if below else kmin + 1, kmax))
+    from prix.protocols import _onehot_active
+
     if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
         raw_thr = [1 << (k + f) for k in thr]
         ge = 1 - fss.fss_lt_multi_const(x, raw_thr, thresholds_are_raw=True)
+    elif _onehot_active():
+        from prix.protocols import _onehot_lt_multi
+
+        raw_thr = [1 << (k + f) for k in thr]
+        ge = 1 - _onehot_lt_multi(x, raw_thr, thresholds_are_raw=True)
     else:
         ge = 1 - (
             prix.stack([x - float(2.0**k) for k in thr]) < 0

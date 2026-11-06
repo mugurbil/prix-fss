@@ -593,6 +593,161 @@ int prix_aes128_dpf_eval_lt(const uint64_t* x, const uint64_t* s_init, const uin
     return 0;
 }
 
+// Early-terminated DPF key generation for 1{x < alpha} (d = nbits - 7 tree levels + 1 128-bit CDF leaf).
+int prix_aes128_dpf_gen_et(const uint64_t* alpha, const uint64_t* k0_in, const uint64_t* k1_in, uint64_t* cw_out,
+                           size_t n, int nbits) {
+    if (nbits < 1 || nbits > 64) return -1;
+    if (n == 0) return 0;
+    if (!alpha || !k0_in || !k1_in || !cw_out) return -2;
+    if (nbits < 8) return prix_aes128_dpf_gen(alpha, k0_in, k1_in, cw_out, n, nbits);
+    __m128i rkL[11], rkR[11], rkV[11];
+    get_fss_round_keys(rkL, rkR, rkV);
+    const int d = nbits - 7;
+    const ptrdiff_t nb = (ptrdiff_t)((n + 3) / 4);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(g_prix_threads) if (nb >= PRIX_OMP_MIN_BATCHES && g_prix_threads > 1)
+#endif
+    for (ptrdiff_t b = 0; b < nb; ++b) {
+        size_t j0 = (size_t)b * 4;
+        uint64_t a[4], s_lo[8], s_hi[8], t[8];  // seed 2u: party 0, seed 2u + 1: party 1 (element u)
+        for (int u = 0; u < 4; ++u) {
+            size_t j = clamp_idx(j0 + u, n);
+            a[u] = alpha[j];
+            s_lo[2 * u] = k0_in[j] & ~3ULL;
+            s_hi[2 * u] = k0_in[n + j];
+            s_lo[2 * u + 1] = k1_in[j] & ~3ULL;
+            s_hi[2 * u + 1] = k1_in[n + j];
+            t[2 * u] = 0ULL;
+            t[2 * u + 1] = 1ULL;
+        }
+        for (int lvl = 0; lvl < d; ++lvl) {
+            int shift = nbits - 1 - lvl;
+            __m128i x[8], yL[8], yR[8];
+            for (int v = 0; v < 8; ++v) x[v] = _mm_set_epi64x((long long)s_hi[v], (long long)s_lo[v]);
+            aes128_mmo8_same_key(x, rkL, yL);
+            aes128_mmo8_same_key(x, rkR, yR);
+            uint64_t* cw_lvl = cw_out + (size_t)lvl * 2 * n;
+            for (int u = 0; u < 4; ++u) {
+                const int p = 2 * u, q = 2 * u + 1;
+                uint64_t ai = (a[u] >> shift) & 1ULL;
+                uint64_t r0L_lo = lo64(yL[p]), r0L_hi = hi64(yL[p]), r0R_lo = lo64(yR[p]), r0R_hi = hi64(yR[p]);
+                uint64_t r1L_lo = lo64(yL[q]), r1L_hi = hi64(yL[q]), r1R_lo = lo64(yR[q]), r1R_hi = hi64(yR[q]);
+                uint64_t t0L = r0L_lo & 1ULL, t0R = r0R_lo & 1ULL, t1L = r1L_lo & 1ULL, t1R = r1R_lo & 1ULL;
+                uint64_t s_cw_lo = sel64(ai, r0L_lo ^ r1L_lo, r0R_lo ^ r1R_lo) & ~3ULL;
+                uint64_t s_cw_hi = sel64(ai, r0L_hi ^ r1L_hi, r0R_hi ^ r1R_hi);
+                uint64_t t_cw_L = t0L ^ t1L ^ ai ^ 1ULL;
+                uint64_t t_cw_R = t0R ^ t1R ^ ai;
+                if (j0 + u < n) {
+                    cw_lvl[j0 + u] = s_cw_lo | t_cw_L | (t_cw_R << 1);
+                    cw_lvl[n + j0 + u] = s_cw_hi;
+                }
+                uint64_t t_cw_keep = sel64(ai, t_cw_R, t_cw_L);
+                uint64_t m0 = 0ULL - t[p], m1 = 0ULL - t[q];
+                s_lo[p] = (sel64(ai, r0R_lo, r0L_lo) & ~3ULL) ^ (s_cw_lo & m0);
+                s_hi[p] = sel64(ai, r0R_hi, r0L_hi) ^ (s_cw_hi & m0);
+                s_lo[q] = (sel64(ai, r1R_lo, r1L_lo) & ~3ULL) ^ (s_cw_lo & m1);
+                s_hi[q] = sel64(ai, r1R_hi, r1L_hi) ^ (s_cw_hi & m1);
+                t[p] = sel64(ai, t0R, t0L) ^ (t[p] & t_cw_keep);
+                t[q] = sel64(ai, t1R, t1L) ^ (t[q] & t_cw_keep);
+            }
+        }
+        // Leaf level d: expand s^(d) with rkV into 128-bit leaf PRG and mask with 128-bit CDF step.
+        __m128i x_leaf[8], yV[8];
+        for (int v = 0; v < 8; ++v) x_leaf[v] = _mm_set_epi64x((long long)s_hi[v], (long long)s_lo[v]);
+        aes128_mmo8_same_key(x_leaf, rkV, yV);
+        uint64_t* cw_leaf = cw_out + (size_t)d * 2 * n;
+        for (int u = 0; u < 4; ++u) {
+            const int p = 2 * u, q = 2 * u + 1;
+            uint64_t a_lo = a[u] & 127ULL;
+            uint64_t cdf_lo = (a_lo == 0ULL) ? 0ULL : ((a_lo >= 64ULL) ? ~0ULL : ((1ULL << a_lo) - 1ULL));
+            uint64_t cdf_hi = (a_lo <= 64ULL) ? 0ULL : ((1ULL << (a_lo - 64ULL)) - 1ULL);
+            if (j0 + u < n) {
+                cw_leaf[j0 + u] = lo64(yV[p]) ^ lo64(yV[q]) ^ cdf_lo;
+                cw_leaf[n + j0 + u] = hi64(yV[p]) ^ hi64(yV[q]) ^ cdf_hi;
+            }
+        }
+    }
+    return 0;
+}
+
+// Early-terminated DPF evaluation for 1{x < alpha} with 128-bit CDF leaf.
+int prix_aes128_dpf_eval_lt_et(const uint64_t* x, const uint64_t* s_init, const uint64_t* cw_all, uint64_t* out,
+                               size_t m_queries, size_t n_elems, int party_id, int nbits) {
+    if (nbits < 1 || nbits > 64) return -1;
+    if (m_queries == 0 || n_elems == 0) return 0;
+    if (!x || !s_init || !cw_all || !out) return -2;
+    if (nbits < 8) return prix_aes128_dpf_eval_lt(x, s_init, cw_all, out, m_queries, n_elems, party_id, nbits);
+    __m128i rkL[11], rkR[11], rkV[11];
+    get_fss_round_keys(rkL, rkR, rkV);
+    const int d = nbits - 7;
+    const uint64_t t_init = (uint64_t)(party_id & 1);
+    const uint64_t* s0_lo_in = s_init;
+    const uint64_t* s0_hi_in = s_init + n_elems;
+    const size_t nb = (n_elems + 3) / 4;
+    const ptrdiff_t total = (ptrdiff_t)(m_queries * nb);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(g_prix_threads) if (total >= PRIX_OMP_MIN_BATCHES && g_prix_threads > 1)
+#endif
+    for (ptrdiff_t it = 0; it < total; ++it) {
+        size_t q = (size_t)it / nb;
+        size_t j0 = ((size_t)it % nb) * 4;
+        const uint64_t* x_q = x + q * n_elems;
+        uint64_t* out_q = out + q * n_elems;
+        uint64_t xv[4], s_lo[4], s_hi[4], t[4], acc[4];
+        size_t idx[4];
+        for (int u = 0; u < 4; ++u) {
+            size_t j = clamp_idx(j0 + u, n_elems);
+            idx[u] = j;
+            xv[u] = x_q[j];
+            s_lo[u] = s0_lo_in[j] & ~3ULL;
+            s_hi[u] = s0_hi_in[j];
+            t[u] = t_init;
+            acc[u] = 0ULL;
+        }
+        for (int lvl = 0; lvl < d; ++lvl) {
+            int shift = nbits - 1 - lvl;
+            const uint64_t* cw_lvl = cw_all + (size_t)lvl * 2 * n_elems;
+            uint64_t bi[4];
+            __m128i v[4], c[4];
+            for (int u = 0; u < 4; ++u) {
+                bi[u] = (xv[u] >> shift) & 1ULL;
+                v[u] = _mm_set_epi64x((long long)s_hi[u], (long long)s_lo[u]);
+            }
+            const __m128i* k[4] = {bi[0] ? rkR : rkL, bi[1] ? rkR : rkL, bi[2] ? rkR : rkL, bi[3] ? rkR : rkL};
+            for (int u = 0; u < 4; ++u) c[u] = _mm_xor_si128(v[u], k[u][0]);
+            for (int r = 1; r < 10; ++r) {
+                for (int u = 0; u < 4; ++u) c[u] = _mm_aesenc_si128(c[u], k[u][r]);
+            }
+            for (int u = 0; u < 4; ++u) {
+                c[u] = _mm_xor_si128(_mm_aesenclast_si128(c[u], k[u][10]), v[u]);
+                uint64_t cw_lo = cw_lvl[idx[u]], cw_hi = cw_lvl[n_elems + idx[u]];
+                uint64_t y_lo = lo64(c[u]);
+                uint64_t m = 0ULL - t[u];
+                s_lo[u] = (y_lo & ~3ULL) ^ ((cw_lo & ~3ULL) & m);
+                s_hi[u] = hi64(c[u]) ^ (cw_hi & m);
+                uint64_t tn = (y_lo & 1ULL) ^ (t[u] & ((cw_lo >> bi[u]) & 1ULL));
+                acc[u] ^= (1ULL - bi[u]) & (t[u] ^ tn);
+                t[u] = tn;
+            }
+        }
+        // Leaf level d: expand s^(d) with rkV into 128-bit PRG, unmask with cw_leaf, and select bit x_lo.
+        __m128i v_leaf[4], yV[4];
+        for (int u = 0; u < 4; ++u) v_leaf[u] = _mm_set_epi64x((long long)s_hi[u], (long long)s_lo[u]);
+        aes128_mmo4_same_key(v_leaf[0], v_leaf[1], v_leaf[2], v_leaf[3], rkV, &yV[0], &yV[1], &yV[2], &yV[3]);
+        const uint64_t* cw_leaf = cw_all + (size_t)d * 2 * n_elems;
+        for (int u = 0; u < 4; ++u) {
+            uint64_t x_lo = xv[u] & 127ULL;
+            uint64_t m = 0ULL - t[u];
+            uint64_t u_lo = lo64(yV[u]) ^ (cw_leaf[idx[u]] & m);
+            uint64_t u_hi = hi64(yV[u]) ^ (cw_leaf[n_elems + idx[u]] & m);
+            uint64_t u_word = (x_lo >= 64ULL) ? u_hi : u_lo;
+            uint64_t leaf_bit = (u_word >> (x_lo & 63ULL)) & 1ULL;
+            if (j0 + u < n_elems) out_q[j0 + u] = (acc[u] ^ leaf_bit) & 1ULL;
+        }
+    }
+    return 0;
+}
+
 // Arithmetic-output DCF key generation (Boyle et al. 2021, beta = 1), 4 elements per iteration.
 int prix_aes128_dcf_gen_arith(const uint64_t* alpha, const uint64_t* k0_in, const uint64_t* k1_in, uint64_t* cw_out,
                               int64_t* v_cw_out, int64_t* g_cw_out, size_t n, int nbits) {

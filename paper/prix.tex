@@ -296,17 +296,71 @@ With 48-bit FSS comparisons and probabilistic truncation for products, a $\opera
 \label{sec:onehot_cmp}
 Everything in \S\ref{sec:default_mode} except the comparisons is independent of FSS: the tables are public, and Curl's one-hot correlations evaluate them over arithmetic shares.
 Without FSS, however, a comparison is usually an A2B conversion, a carry-lookahead circuit, and a B2A conversion: 8 rounds and about 168 bytes per element in our implementation, against 2 rounds and 8 bytes for a DCF.
-We close most of this gap with a dealer-assisted comparison that uses no FSS.
-For $x$ with $|x| < 2^{n-1}$, the dealer samples $r \in \Zring$ and, for every $k$-bit chunk $r_i$ of $r \bmod 2^{n-1}$, gives XOR shares of $\mathrm{onehot}(r_i)$.
+PriX closes most of this gap with a dealer-assisted comparison that uses no FSS.
+For $x$ with $|x| < 2^{n-1}$, the dealer samples $r \in \Zring$ and, for each chunk $i \in \{0, \dots, C-1\}$ of width $w_i$ of $r \bmod 2^{n-1}$ ($\sum_i w_i = n-1$), gives XOR shares of the cumulative step bitmask $\mathrm{cdf}_i[v] = [v < r_i]$.
 \emph{Round 1} opens $c = x + r$.
-Since $c$ is public, each party obtains XOR shares of $\mathrm{eq}_i = [c_i = r_i] = \mathrm{onehot}(r_i)[c_i]$ and $\mathrm{lt}_i = [c_i < r_i] = \bigoplus_{v > c_i} \mathrm{onehot}(r_i)[v]$ locally.
-The borrow of $c - r$ out of the low $n-1$ bits is $B = \sum_i \mathrm{lt}_i \prod_{j > i} \mathrm{eq}_j$, whose terms are mutually exclusive, and $[x < 0] = p \oplus q \oplus B$ with public $p = \mathrm{MSB}_n(c)$ and dealer-known $q = \mathrm{MSB}_n(r)$.
+Since $c$ is public, each party obtains XOR shares of $\mathrm{lt}_i = [c_i < r_i] = \mathrm{cdf}_i[c_i]$ directly from a bit-slice lookup, and $\mathrm{eq}_i = [c_i = r_i] = \mathrm{cdf}_i[c_i - 1] \oplus \mathrm{cdf}_i[c_i]$ (substituting the opened bit $c_i = 0$ at the lower boundary), avoiding one-hot vector reconstruction.
+The borrow of $c - r$ out of the low $n-1$ bits is $B = \sum_i \mathrm{lt}_i \prod_{j > i} \mathrm{eq}_j$, whose terms are mutually exclusive~\cite{catrina2010secure,garay2007practical}, and $[x < 0] = p \oplus q \oplus B$ with public $p = \mathrm{MSB}_n(c)$ and dealer-known $q = \mathrm{MSB}_n(r)$.
 \emph{Round 2} opens every bit $y_k \in \{\mathrm{lt}_i, \mathrm{eq}_j\}$ masked by a fresh dealer bit, $e_k = y_k \oplus m_k$.
 Because $y_k = e_k + (1 - 2e_k)\, m_k$ is affine in $m_k$ with public coefficients, $q \oplus B = q + (1 - 2q) B$ is a public linear combination of $q$ and $(1 - 2q) \prod_{k \in T} m_k$, of which the dealer supplies arithmetic shares (folding $q$ directly into the monomial block); the parties therefore obtain arithmetic shares of $[x < 0]$ without a B2A step.
 Equality is the same construction with $\prod_i \mathrm{eq}_i$ over all $n$ bits.
-The protocol takes 2 rounds and $8 + (2C - 1)/8$ bytes per element for $C$ chunks, and the dealer material grows as $C\,2^{k} + 2^{C}$: with $n = 48$ and $k = 8$, about 1.0\,KB per element, which is of the same order as a DCF key.
+The Horner expansion of $B$ contains exactly $3 \cdot 2^{C-1} - 1$ monomials for $C$ chunks.
+The protocol takes 2 rounds and $8 + (2C - 1)/8$ bytes per element, with dealer material growing as $\sum_i 2^{w_i - 3} + 8\,(3 \cdot 2^{C-1} - 1) + 16$\,bytes.
+PriX uses dynamic programming to balance chunk lookup tables against carry monomials: at $n = 48$, this selects $C = 5$ chunks with widths $(9, 9, 9, 10, 10)$ ($47$ carry monomials), requiring $840.0$\,B per element ($448$\,B CDF tables, $376$\,B monomial shares, and $16$\,B masks) and $9.13$\,B online in 2 rounds (versus $968.0$\,B dealer and $9.38$\,B online for uniform $C = 6, k = 8$ one-hot chunks).
 For security, $c$ is uniform because $r$ is, every $e_k$ is uniform because $m_k$ is fresh, and the dealer receives nothing, so a simulator for either party samples all openings uniformly; no assumption beyond the PRG that expands the dealer's shares is needed.
 Like \texttt{fss\_bits}, the width $n$ only affects correctness: outside $|x| < 2^{n-1}$ the result is wrong, but nothing leaks.
+
+\begin{table}[t]
+\centering
+\small
+\caption{Comparison protocols on 48-bit inputs ($n = 48$, 2 parties). Rounds and online traffic are measured per element in PriX; dealer material is storage per party.}
+\label{tab:comparisons}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Protocol / Variant} & \textbf{Domain} & \textbf{Parties} & \textbf{Rounds} & \textbf{Online} & \textbf{Dealer} \\
+\midrule
+GMW Kogge-Stone + A2B/B2A & $\Zring$ & $N = 2$ & 8 & 168.0\,B & 168.0\,B \\
+Malten et al.~\cite{malten2023comparisons} $\mathcal{P}^{3\mathrm{R},\nu=4}$ & $\mathbb{F}_p$ ($2 \in \mathbb{F}_p^\times$) & $N \ge 2$ & 3 & 25 elem & 149 elem \\
+Malten et al.~\cite{malten2023comparisons} $\mathcal{P}^{\mathrm{logR},\nu=4}$ ($\mathbb{Z}_2$+daBit) & $\Zring$ & $N \ge 2$ & 6 & 12.63\,B & 44.5\,B \\
+Malten et al.~\cite{malten2023comparisons} $\mathcal{P}^{\mathrm{logR},\nu=8}$ ($\mathbb{Z}_2$+daBit) & $\Zring$ & $N \ge 2$ & 5 & 9.88\,B & 194.1\,B \\
+DCF ($\Pi^{\text{LT}}$, full depth, $\lambda=128$)~\cite{boyle2021fss,gupta2024sigma} & $\Zring$ & $N = 2$ & 2 & 8.13\,B & 768.3\,B \\
+DCF ($\Pi^{\text{LT}}$, early-term $\nu=7$, $\lambda=128$) & $\Zring$ & $N = 2$ & 2 & 8.13\,B & 672.3\,B \\
+\midrule
+PriX \texttt{onehot} $\mathbb{F}_2$+daBit ($C=8$) & $\Zring$ & $N \ge 2$ & 3 & 10.00\,B & 136.1\,B \\
+PriX \texttt{onehot} (uniform $C=6, k=8$) & $\Zring$ & $N \ge 2$ & 2 & 9.38\,B & 968.0\,B \\
+PriX \texttt{onehot} (\texttt{default}, CDF, $C=5$) & $\Zring$ & $N \ge 2$ & 2 & 9.13\,B & 840.0\,B \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\noindent\textbf{Optimizations and Extensions.}
+We explore four structural refinements to private comparisons in PriX:
+\begin{enumerate}
+    \item \emph{Fused $\operatorname{ReLU}$, $|\cdot|$, and pairwise $\max$ without Beaver multiplications.}
+    By precomputing dealer cross-terms $H_T = r \cdot G_T$, the parties evaluate $x \cdot [x < 0] = c \cdot [x < 0] - r \cdot [x < 0]$ directly from the opened bits $e$, since $r \cdot [x < 0]$ is a public linear combination of $r$ and $H_T$.
+    Consequently, $\operatorname{ReLU}(x) = x - x \cdot [x < 0]$, $|x| = x - 2x \cdot [x < 0]$, and $\max(a, b) = b + \operatorname{ReLU}(a - b)$ evaluate in \textbf{2 rounds} with zero Beaver multiplications, cutting composite ReLU online traffic from $25.38$\,B (3 rounds) to $9.13$\,B (2 rounds).
+    \item \emph{Shared-$r$ multi-threshold gating and single-mux $\operatorname{GeLU}$/$\operatorname{SiLU}$.}
+    In tail-safe gating, testing $x < 0$, $x + w < 0$, and $x - w < 0$ uses the same mask $r$ and CDF tables.
+    Independent Round-2 bitmasks $m^{(q)}$ prevent mask-reuse leakage, and dealer shares of the combined cross-terms yield both $[|x| < w]$ and the fused $x \cdot [x < 0]$ in \textbf{2 rounds} and \textbf{$11.38$\,B} online (versus 3 rounds and $44.13$\,B for stacked comparisons plus Beaver multiplication).
+    Writing $\operatorname{GeLU}(x) = (x - x \cdot [x < 0]) - g(|x|) \cdot [|x| < w]$ saves a second Beaver multiplication in \texttt{default}.
+    \item \emph{Early-terminated FSS prefix comparisons ($\nu = 7$ CDF leaf).}
+    Applying chunked cumulative-step leaves to two-party Grotto DCF comparisons~\cite{boyle2021fss,storrier2023grotto} stops binary tree expansion 6 levels early ($n - 6$ correction words instead of $n$), expanding the terminal 128-bit seed into a cumulative step leaf via fixed-key AES-NI.
+    This cuts key size by $96$\,B per key ($768.3$\,B $\to$ $672.3$\,B, $-12.5\%$ at $n = 48$; $1024.3$\,B $\to$ $928.3$\,B, $-9.4\%$ at $n = 64$) and saves 18 tree-level PRG expansions per element in 3-way shifted evaluations while keeping 2 rounds and $8.13$\,B online.
+    \item \emph{3-round $\mathbb{F}_2$ trade-off.}
+    Sharing carry monomials $G_T$ over $\mathbb{F}_2$ rather than $\Zring$ compresses them into 64-bit words ($C = 8$, $|G| = 383$ in six uint64 words).
+    Coupled with a 1-bit daBit B2A conversion~\cite{escudero2020improved}, this trades 1 extra round (3 rounds, $10.00$\,B online) to reduce dealer storage to $136.1$\,B per element---$5.6\times$ smaller than a 128-bit DCF key.
+\end{enumerate}
+
+\noindent\textbf{Comparison with Malten et al.~\cite{malten2023comparisons}.}
+Malten, Ugurbil, and de Vega~\cite{malten2023comparisons} likewise decompose comparisons into chunks, representing chunk predicates via bitwise monomial shares $\prod_{b \in S} r_{i,b}$ and M{\"o}bius inversion tables.
+These bitwise monomials and PriX's one-hot/CDF representations span the same $2^\nu$-dimensional function space $\{0, 1\}^\nu \to R$.
+The key divergence lies in carry aggregation: Malten et al.'s 3-round constant-round protocol $\mathcal{P}_{\mathsf{LessThan}}^{3\mathrm{R},\nu}$ relies on 1-round prefix products of $1 + \mathrm{neq}_j \in \{1, 2\}$, which fundamentally requires $2$ to be invertible and therefore cannot operate over the ring $\Zring$ where $2$ is a zero divisor.
+Their ring-compatible protocol $\mathcal{P}_{\mathsf{LessThan}}^{\mathrm{logR},\nu}$ evaluates carry propagation via a logarithmic Beaver tree over $\mathbb{Z}_2$: at $\nu = 4$, this achieves very small dealer storage ($44.5$\,B), but requires 6 synchronous online rounds and $12.63$\,B of online traffic.
+PriX's Horner polynomial evaluation collapses the carry propagation into local arithmetic dot products over $\Zring$, retaining 2 online rounds with zero B2A step.
+Table~\ref{tab:comparisons} summarizes these trade-offs.
+
 The same comparison also fixes the indexing of one-hot lookups.
 $\mathsf{TruncPr}$ rounds the bin index up with probability equal to the fractional part, so a first-order lookup often evaluates the neighbouring bin's line across the bin, and because a spline's slope changes from bin to bin, this error does not vanish with continuity (Curl's boundary error).
 Since $\mathsf{TruncPr}$'s remainder lies in $[-2^{j}, 2^{j})$, one comparison of it corrects the quotient to the exact floor, at 2 extra rounds per lookup, which gives the same tables the same accuracy as SIGMA's $\Pi^{\text{TR}}$ without FSS.
@@ -322,7 +376,7 @@ The \texttt{default} preset combines this comparison (\texttt{mpc.cmp: onehot}, 
 \toprule
 \textbf{Preset} & \textbf{Activation / Nonlinearity Method} & \textbf{LUT Indexing / Product Truncation} & \textbf{Rounds} & \textbf{Traffic} & \textbf{Parties ($N$)} \\
 \midrule
-\texttt{default} & Chebyshev-node spline LUT + tail-safe gating & Exact floor via one-hot comparison (LUT) / $\mathsf{TruncPr}$ (mul) & 10 & 108 B/elem & $N \ge 2$ \\
+\texttt{default} & Chebyshev-node spline LUT + tail-safe gating & Exact floor via one-hot comparison (LUT) / $\mathsf{TruncPr}$ (mul) & 9 & 75.75 B/elem & $N \ge 2$ \\
 \texttt{wave} & Wavelet LUT ($\text{bior}(5,3)$) + Grotto DPF/DCF~\cite{reis2025wave,storrier2023grotto} & Grotto DPF Tail (LUT), final shift deferred into the next $\mathsf{TruncPr}$ / $\mathsf{TruncPr}$ (mul) & 2 & 40 B/elem & 2 \\
 \texttt{sigma} & Pointwise DPF LUT + Grotto DCF~\cite{gupta2024sigma,storrier2023grotto} & SIGMA $\Pi^{\text{TR}}$ (LUT) / $\Pi^{\text{ARS}}$ (mul) & 6 & 56 B/elem & 2 \\
 \texttt{curl} & Wavelet LUT ($\text{bior}(5,3)$)~\cite{santos2024curl} & Probabilistic $\mathsf{TruncPr}$~\cite{escudero2020improved} & 4 & 40 B/elem & $N \ge 2$ \\

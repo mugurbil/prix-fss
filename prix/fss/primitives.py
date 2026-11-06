@@ -443,40 +443,59 @@ def _aes128_prg4_jax(seed):
     )
 
 
-def _aes128_dpf_gen_jax(alpha, k0_0, k1_0, nbits: int):
+def _aes128_dpf_gen_jax(
+    alpha, k0_0, k1_0, nbits: int, early_term: bool = False
+):
     rest = alpha.shape
     n = int(np.prod(rest)) if len(rest) > 0 else 1
+    cw_levels = (nbits - 6) if (early_term and nbits >= 8) else nbits
 
     def _cb(a_np, k0_np, k1_np):
         lib = _require_aes()
         a = _c_u64(a_np, (n,))
         k0 = _c_u64(k0_np, (2, n))
         k1 = _c_u64(k1_np, (2, n))
-        cw = np.empty((nbits, 2, n), dtype=np.uint64)
+        cw = np.empty((cw_levels, 2, n), dtype=np.uint64)
         u64_p = ctypes.POINTER(ctypes.c_uint64)
-        check_aes_rc(
-            lib.prix_aes128_dpf_gen(
-                a.ctypes.data_as(u64_p),
-                k0.ctypes.data_as(u64_p),
-                k1.ctypes.data_as(u64_p),
-                cw.ctypes.data_as(u64_p),
-                ctypes.c_size_t(n),
-                ctypes.c_int(nbits),
-            ),
-            "prix_aes128_dpf_gen",
-        )
-        return cw.reshape((nbits, 2) + rest)
+        if early_term and nbits >= 8:
+            check_aes_rc(
+                lib.prix_aes128_dpf_gen_et(
+                    a.ctypes.data_as(u64_p),
+                    k0.ctypes.data_as(u64_p),
+                    k1.ctypes.data_as(u64_p),
+                    cw.ctypes.data_as(u64_p),
+                    ctypes.c_size_t(n),
+                    ctypes.c_int(nbits),
+                ),
+                "prix_aes128_dpf_gen_et",
+            )
+        else:
+            check_aes_rc(
+                lib.prix_aes128_dpf_gen(
+                    a.ctypes.data_as(u64_p),
+                    k0.ctypes.data_as(u64_p),
+                    k1.ctypes.data_as(u64_p),
+                    cw.ctypes.data_as(u64_p),
+                    ctypes.c_size_t(n),
+                    ctypes.c_int(nbits),
+                ),
+                "prix_aes128_dpf_gen",
+            )
+        return cw.reshape((cw_levels, 2) + rest)
 
     if not isinstance(alpha, jax.core.Tracer):
         return jnp.asarray(_cb(alpha, k0_0, k1_0))
-    sh_cw = jax.ShapeDtypeStruct((nbits, 2) + rest, jnp.uint64)
+    sh_cw = jax.ShapeDtypeStruct((cw_levels, 2) + rest, jnp.uint64)
     return jax.pure_callback(
         _cb, sh_cw, alpha, k0_0, k1_0, vmap_method="sequential"
     )
 
 
-def _aes128_dpf_eval_lt_jax(x, s_init, cw_all, party_id: int, nbits: int):
+def _aes128_dpf_eval_lt_jax(
+    x, s_init, cw_all, party_id: int, nbits: int, early_term: bool = False
+):
     orig_shape = x.shape
+    cw_levels = (nbits - 6) if (early_term and nbits >= 8) else nbits
     if x.ndim == 2 and s_init.ndim == 3 and s_init.shape[1] == 1:
         m_queries = int(x.shape[0])
         n_elems = int(x.shape[1])
@@ -488,7 +507,7 @@ def _aes128_dpf_eval_lt_jax(x, s_init, cw_all, party_id: int, nbits: int):
         n_elems = int(np.prod(orig_shape)) if len(orig_shape) > 0 else 1
         x_in = x if x.shape == (1, n_elems) else x.reshape(1, n_elems)
         target_s = (2,) + orig_shape
-        target_cw = (nbits, 2) + orig_shape
+        target_cw = (cw_levels, 2) + orig_shape
         s_b = (
             s_init
             if s_init.shape == target_s
@@ -502,8 +521,8 @@ def _aes128_dpf_eval_lt_jax(x, s_init, cw_all, party_id: int, nbits: int):
         s_in = s_b if s_b.shape == (2, n_elems) else s_b.reshape(2, n_elems)
         cw_in = (
             cw_b
-            if cw_b.shape == (nbits, 2, n_elems)
-            else cw_b.reshape(nbits, 2, n_elems)
+            if cw_b.shape == (cw_levels, 2, n_elems)
+            else cw_b.reshape(cw_levels, 2, n_elems)
         )
 
     def _cb(x_np, s_np, cw_np):
@@ -513,19 +532,34 @@ def _aes128_dpf_eval_lt_jax(x, s_init, cw_all, party_id: int, nbits: int):
         cwc = _c_u64(cw_np)
         out = np.empty((m_queries, n_elems), dtype=np.uint64)
         u64_p = ctypes.POINTER(ctypes.c_uint64)
-        check_aes_rc(
-            lib.prix_aes128_dpf_eval_lt(
-                xc.ctypes.data_as(u64_p),
-                sc.ctypes.data_as(u64_p),
-                cwc.ctypes.data_as(u64_p),
-                out.ctypes.data_as(u64_p),
-                ctypes.c_size_t(m_queries),
-                ctypes.c_size_t(n_elems),
-                ctypes.c_int(party_id),
-                ctypes.c_int(nbits),
-            ),
-            "prix_aes128_dpf_eval_lt",
-        )
+        if early_term and nbits >= 8:
+            check_aes_rc(
+                lib.prix_aes128_dpf_eval_lt_et(
+                    xc.ctypes.data_as(u64_p),
+                    sc.ctypes.data_as(u64_p),
+                    cwc.ctypes.data_as(u64_p),
+                    out.ctypes.data_as(u64_p),
+                    ctypes.c_size_t(m_queries),
+                    ctypes.c_size_t(n_elems),
+                    ctypes.c_int(party_id),
+                    ctypes.c_int(nbits),
+                ),
+                "prix_aes128_dpf_eval_lt_et",
+            )
+        else:
+            check_aes_rc(
+                lib.prix_aes128_dpf_eval_lt(
+                    xc.ctypes.data_as(u64_p),
+                    sc.ctypes.data_as(u64_p),
+                    cwc.ctypes.data_as(u64_p),
+                    out.ctypes.data_as(u64_p),
+                    ctypes.c_size_t(m_queries),
+                    ctypes.c_size_t(n_elems),
+                    ctypes.c_int(party_id),
+                    ctypes.c_int(nbits),
+                ),
+                "prix_aes128_dpf_eval_lt",
+            )
         return out.reshape(orig_shape)
 
     if not isinstance(x, jax.core.Tracer):

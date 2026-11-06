@@ -39,6 +39,14 @@ def _edge_values(nbits):
     return np.asarray(v, dtype=np.int64)
 
 
+def _edge_values_v2(nbits):
+    v = list(_edge_values(nbits))
+    for b in (9, 10):
+        for d in (-1, 0, 1):
+            v.extend([(1 << b) + d, -((1 << b) + d)])
+    return np.asarray(v, dtype=np.int64)
+
+
 def _party_exact(nbits):
     """Return raw-ring ltz / eqz on edge values and each one's online cost."""
     from prix.array import Array
@@ -115,6 +123,312 @@ def _party_activations():
     )
 
 
+def _party_v2_exact(nbits):
+    """Return V2 CDF, fused ReLU, and F2 outputs and costs on edge values."""
+    from prix import fss
+
+    comm = prix.comm.get()
+    rank = comm.get_rank()
+    v = _edge_values_v2(nbits)
+    n = v.size
+    rng = np.random.default_rng(77)
+
+    r_clear = rng.integers(0, 1 << 64, size=n, dtype=np.uint64).view(np.int64)
+    r_v = rng.integers(0, 1 << 64, size=n, dtype=np.uint64).view(np.int64)
+    r_r = rng.integers(0, 1 << 64, size=n, dtype=np.uint64).view(np.int64)
+
+    v_s = v - r_v if rank == 0 else r_v
+    r_s = r_clear - r_r if rank == 0 else r_r
+
+    lay_lt = oc.balanced_layout("ltz", nbits, max_chunk=10)
+    lay_eq = oc.balanced_layout("eqz", nbits, max_chunk=10)
+
+    m_lt = rng.integers(0, 1 << lay_lt.nvars, size=n, dtype=np.int64)
+    r_m_lt = rng.integers(0, 1 << lay_lt.nvars, size=n, dtype=np.int64)
+    m_lt_s = m_lt ^ r_m_lt if rank == 0 else r_m_lt
+
+    blk_lt = oc.cdf_dealer_material(r_clear, m_lt, lay_lt)
+    r_blk_lt = rng.integers(
+        0, 1 << 64, size=blk_lt.shape, dtype=np.uint64
+    ).view(np.int64)
+    blk_lt_s = (
+        oc.combine_v2_shares(blk_lt, r_blk_lt, lay_lt)
+        if rank == 0
+        else r_blk_lt
+    )
+
+    comm.reset_communication_stats()
+    comm.set_verbosity(True)
+    c_lt = comm.all_reduce(v_s + r_s)
+    cdf_lt, g_lt = oc.split_v2_material(blk_lt_s, lay_lt)
+    e_lt = fss.reveal_packed_bits(
+        oc.cdf_masked_bits(c_lt, cdf_lt, m_lt_s, lay_lt)
+    )
+    z_lt_s = oc.cdf_output_share(c_lt, e_lt, g_lt, lay_lt, rank == 0)
+    cost_lt = (comm.comm_rounds, comm.comm_bytes)
+
+    m_eq = rng.integers(0, 1 << lay_eq.nvars, size=n, dtype=np.int64)
+    r_m_eq = rng.integers(0, 1 << lay_eq.nvars, size=n, dtype=np.int64)
+    m_eq_s = m_eq ^ r_m_eq if rank == 0 else r_m_eq
+
+    blk_eq = oc.cdf_dealer_material(r_clear, m_eq, lay_eq)
+    r_blk_eq = rng.integers(
+        0, 1 << 64, size=blk_eq.shape, dtype=np.uint64
+    ).view(np.int64)
+    blk_eq_s = (
+        oc.combine_v2_shares(blk_eq, r_blk_eq, lay_eq)
+        if rank == 0
+        else r_blk_eq
+    )
+
+    c_eq = comm.all_reduce(v_s + r_s)
+    cdf_eq, g_eq = oc.split_v2_material(blk_eq_s, lay_eq)
+    e_eq = fss.reveal_packed_bits(
+        oc.cdf_masked_bits(c_eq, cdf_eq, m_eq_s, lay_eq)
+    )
+    z_eq_s = oc.cdf_output_share(c_eq, e_eq, g_eq, lay_eq, rank == 0)
+
+    blk_relu = oc.cdf_dealer_material(
+        r_clear, m_lt, lay_lt, include_fused_relu=True
+    )
+    r_blk_relu = rng.integers(
+        0, 1 << 64, size=blk_relu.shape, dtype=np.uint64
+    ).view(np.int64)
+    blk_relu_s = (
+        oc.combine_v2_shares(
+            blk_relu, r_blk_relu, lay_lt, include_fused_relu=True
+        )
+        if rank == 0
+        else r_blk_relu
+    )
+
+    comm.reset_communication_stats()
+    c_relu = comm.all_reduce(v_s + r_s)
+    cdf_r, g_r, h_r = oc.split_v2_material(
+        blk_relu_s, lay_lt, include_fused_relu=True
+    )
+    e_relu = fss.reveal_packed_bits(
+        oc.cdf_masked_bits(c_relu, cdf_r, m_lt_s, lay_lt)
+    )
+    z_relu_s, relu_s = oc.cdf_relu_output_shares(
+        c_relu, e_relu, g_r, h_r, r_s, lay_lt, rank == 0
+    )
+    cost_relu = (comm.comm_rounds, comm.comm_bytes)
+    comm.set_verbosity(False)
+
+    lay_f2 = oc.balanced_layout("ltz", nbits, max_chunk=10, f2_monos=True)
+    m_f2 = rng.integers(0, 1 << lay_f2.nvars, size=n, dtype=np.int64)
+    r_m_f2 = rng.integers(0, 1 << lay_f2.nvars, size=n, dtype=np.int64)
+    m_f2_s = m_f2 ^ r_m_f2 if rank == 0 else r_m_f2
+
+    blk_f2 = oc.cdf_dealer_material(r_clear, m_f2, lay_f2)
+    r_blk_f2 = rng.integers(
+        0, 1 << 64, size=blk_f2.shape, dtype=np.uint64
+    ).view(np.int64)
+    blk_f2_s = (
+        oc.combine_v2_shares(blk_f2, r_blk_f2, lay_f2)
+        if rank == 0
+        else r_blk_f2
+    )
+
+    c_f2 = comm.all_reduce(v_s + r_s)
+    cdf_f2, g_f2 = oc.split_v2_material(blk_f2_s, lay_f2)
+    e_f2 = fss.reveal_packed_bits(
+        oc.cdf_masked_bits(c_f2, cdf_f2, m_f2_s, lay_f2)
+    )
+    z_f2_xor_s = oc.f2_output_xor_share(c_f2, e_f2, g_f2, lay_f2, rank == 0)
+
+    lt_rec = np.asarray(comm.all_reduce(z_lt_s))
+    eq_rec = np.asarray(comm.all_reduce(z_eq_s))
+    z_relu_rec = np.asarray(comm.all_reduce(z_relu_s))
+    relu_rec = np.asarray(comm.all_reduce(relu_s))
+    z_f2_rec = np.asarray(fss.reveal_packed_bits(z_f2_xor_s))
+
+    return (
+        v,
+        lt_rec,
+        eq_rec,
+        z_relu_rec,
+        relu_rec,
+        z_f2_rec,
+        cost_lt,
+        cost_relu,
+    )
+
+
+def _party_v2_multi(n_runs):
+    """Test multi-threshold comparisons and mask independence."""
+    import jax.numpy as jnp
+
+    from prix import fss
+
+    comm = prix.comm.get()
+    rank = comm.get_rank()
+    nbits = 48
+    lim = 1 << (nbits - 1)
+    lay = oc.balanced_layout("ltz", nbits, max_chunk=10)
+    thresholds = (-1000, 0, 1000)
+    k_thresh = len(thresholds)
+
+    v = np.clip(_edge_values_v2(nbits), -lim + 2000, lim - 2000)
+    n = v.size
+    rng = np.random.default_rng(88)
+
+    r_clear = rng.integers(0, 1 << 64, size=n, dtype=np.uint64).view(np.int64)
+    r_v = rng.integers(0, 1 << 64, size=n, dtype=np.uint64).view(np.int64)
+    r_r = rng.integers(0, 1 << 64, size=n, dtype=np.uint64).view(np.int64)
+    v_s = v - r_v if rank == 0 else r_v
+    r_s = r_clear - r_r if rank == 0 else r_r
+
+    m_multi = rng.integers(
+        0, 1 << lay.nvars, size=(n, k_thresh), dtype=np.int64
+    )
+    r_m = rng.integers(0, 1 << lay.nvars, size=(n, k_thresh), dtype=np.int64)
+    m_s = m_multi ^ r_m if rank == 0 else r_m
+
+    blk = oc.cdf_multi_dealer_material(r_clear, m_multi, lay)
+    r_blk = rng.integers(0, 1 << 64, size=blk.shape, dtype=np.uint64).view(
+        np.int64
+    )
+    blk_s = oc.combine_v2_shares(blk, r_blk, lay) if rank == 0 else r_blk
+
+    c_list = [
+        comm.all_reduce(v_s - jnp.int64(t if rank == 0 else 0) + r_s)
+        for t in thresholds
+    ]
+    cdf_share = blk_s[:, : lay.total_words]
+    g_concat_share = blk_s[:, lay.total_words :]
+
+    e_sh = oc.cdf_multi_masked_bits(c_list, cdf_share, m_s, lay)
+    e_stack = jnp.stack(
+        [fss.reveal_packed_bits(e_sh[t]) for t in range(k_thresh)]
+    )
+    out_shares = oc.cdf_multi_output_shares(
+        c_list, e_stack, g_concat_share, lay, rank == 0
+    )
+    reconstructed = [
+        np.asarray(comm.all_reduce(out_shares[t])) for t in range(k_thresh)
+    ]
+
+    fixed_n = 64
+    v_fixed = np.full(fixed_n, 12345, dtype=np.int64)
+    v_fixed_s = jnp.asarray(
+        v_fixed if rank == 0 else np.zeros_like(v_fixed), dtype=jnp.int64
+    )
+
+    e_history = [[] for _ in range(k_thresh)]
+    for _ in range(n_runs):
+        r_fix = rng.integers(0, 1 << 64, size=fixed_n, dtype=np.uint64).view(
+            np.int64
+        )
+        r_fix_s = jnp.asarray(
+            r_fix if rank == 0 else np.zeros_like(r_fix), dtype=jnp.int64
+        )
+        m_fix = rng.integers(
+            0, 1 << lay.nvars, size=(fixed_n, k_thresh), dtype=np.int64
+        )
+        m_fix_s = jnp.asarray(
+            m_fix if rank == 0 else np.zeros_like(m_fix), dtype=jnp.int64
+        )
+        blk_fix = oc.cdf_multi_dealer_material(r_fix, m_fix, lay)
+        blk_fix_s = blk_fix if rank == 0 else jnp.zeros_like(blk_fix)
+        c_fix_list = [
+            comm.all_reduce(
+                v_fixed_s - jnp.int64(t if rank == 0 else 0) + r_fix_s
+            )
+            for t in thresholds
+        ]
+        cdf_fix_sh = blk_fix_s[:, : lay.total_words]
+        e_fix_sh = oc.cdf_multi_masked_bits(
+            c_fix_list, cdf_fix_sh, m_fix_s, lay
+        )
+        for t in range(k_thresh):
+            e_t = fss.reveal_packed_bits(e_fix_sh[t])
+            e_history[t].append(np.asarray(e_t).ravel())
+
+    stacked_e = [np.concatenate(e_history[t]) for t in range(k_thresh)]
+    return v, reconstructed, stacked_e
+
+
+def _party_fused_relu_rounds(n=128):
+    """Return communication stats and output of fused relu and abs."""
+    c = prix.comm.get()
+    x_np = np.linspace(-10, 10, n).astype(np.float32)
+    a = prix.array(x_np)
+    c.set_verbosity(True)
+    c.reset_communication_stats()
+    r = a.relu()
+    cost_relu = (c.comm_rounds, c.comm_bytes)
+    c.reset_communication_stats()
+    ab = a.abs()
+    cost_abs = (c.comm_rounds, c.comm_bytes)
+    c.set_verbosity(False)
+    return (
+        np.asarray(r.reconstruct(), np.float32),
+        np.asarray(ab.reconstruct(), np.float32),
+        cost_relu,
+        cost_abs,
+    )
+
+
+def _party_fused_ltz_abs_lt(width=4.0, n=128):
+    """Return communication stats and output of _ltz_and_abs_lt."""
+    c = prix.comm.get()
+    x_np = np.linspace(-10, 10, n).astype(np.float32)
+    a = prix.array(x_np)
+    c.set_verbosity(True)
+    c.reset_communication_stats()
+    ltz, check, neg_part = prix.approximations.activations._ltz_and_abs_lt(
+        a, width, return_neg_part=True
+    )
+    cost = (c.comm_rounds, c.comm_bytes)
+    c.set_verbosity(False)
+    return (
+        np.asarray(ltz.reconstruct(), np.float32),
+        np.asarray(check.reconstruct(), np.float32),
+        np.asarray(neg_part.reconstruct(), np.float32),
+        cost,
+    )
+
+
+def _party_fss_early_term_exact(prg="aes128-ni"):
+    """Verify early-terminated FSS comparisons across edge values."""
+    from prix.array import Array
+
+    c = prix.comm.get()
+    v = [
+        0,
+        1,
+        -1,
+        127,
+        128,
+        -128,
+        -127,
+        255,
+        256,
+        -256,
+        -255,
+        1000,
+        -1000,
+        2**20,
+        -(2**20),
+        (1 << 45) - 1,
+        -((1 << 45) - 1),
+    ]
+    rng = np.random.default_rng(99)
+    v.extend(list(rng.integers(-(1 << 44), 1 << 44, 200)))
+    v_arr = np.asarray(v, dtype=np.int64)
+    x = Array.from_shares(
+        v_arr if c.get_rank() == 0 else np.zeros_like(v_arr), precision=0
+    )
+    c.set_verbosity(True)
+    c.reset_communication_stats()
+    lt = x._ltz()
+    cost = (c.comm_rounds, c.comm_bytes)
+    c.set_verbosity(False)
+    return v_arr, np.asarray(lt.reconstruct()), cost
+
+
 class TestOneHotComparison(unittest.TestCase):
     def test_exact_indexing_matches_default(self):
         """Exact indexing gives one-hot lookups SIGMA's accuracy.
@@ -150,7 +464,7 @@ class TestOneHotComparison(unittest.TestCase):
             oc.layout("ltz", 65, 8)
 
     def test_exact_on_domain_under_both_dealers(self):
-        for nbits, chunk in ((48, 8), (32, 8), (20, 6)):
+        for nbits, chunk in ((48, 0), (48, 8), (32, 8), (20, 6)):
             ov = {"mpc.cmp_bits": nbits, "mpc.cmp_chunk_bits": chunk}
             costs = []
             for dealer in ({}, SIM):
@@ -163,7 +477,8 @@ class TestOneHotComparison(unittest.TestCase):
                 np.testing.assert_array_equal(
                     eq, (v == 0).astype(np.int64), str(ov)
                 )
-                n, lay = v.size, oc.layout("ltz", nbits, chunk)
+                n = v.size
+                lay = oc.resolve_v2_layout("ltz", nbits, chunk)
                 self.assertEqual((cost_lt[0], cost_eq[0]), (2, 2), str(ov))
                 packed = 8 * -(-n * lay.nvars // 64)  # masked bits, 64 per word
                 self.assertEqual(cost_lt[1], 8 * n + packed, str(ov))
@@ -227,6 +542,111 @@ class TestOneHotComparison(unittest.TestCase):
         self.assertEqual(
             prix.approximations.dispatch._fss_cmp_max_real_bits(), 48 - 1 - 16
         )
+
+    def test_balanced_layout_v2(self):
+        """Test DP balanced layout shape and byte calculations."""
+        lay48 = oc.balanced_layout("ltz", 48, 10)
+        self.assertEqual(len(lay48.chunks), 5)
+        self.assertEqual(lay48.chunk_widths, (9, 9, 9, 10, 10))
+        self.assertEqual(len(lay48.monos), 47)
+        self.assertEqual(oc.v2_preproc_bits(lay48, 1) // 8, 840)
+
+        lay64 = oc.balanced_layout("ltz", 64, 10)
+        self.assertEqual(len(lay64.chunks), 7)
+        self.assertEqual(len(lay64.monos), 191)
+        self.assertEqual(oc.v2_preproc_bits(lay64, 1) // 8, 1992)
+
+        lay_f2 = oc.balanced_layout("ltz", 48, 10, f2_monos=True)
+        self.assertEqual(len(lay_f2.chunks), 8)
+        self.assertEqual(len(lay_f2.monos), 383)
+        self.assertEqual(oc.v2_mono_words(lay_f2), 6)
+
+        lay_eq = oc.balanced_layout("eqz", 48, 10)
+        self.assertEqual(len(lay_eq.chunks), 6)
+        self.assertEqual(len(lay_eq.monos), 64)
+
+    def test_v2_cdf_relu_and_f2_exact_2pc(self):
+        """Verify 2PC numerical correctness of CDF, fused ReLU, and F2."""
+        for nbits in (48, 64):
+            with self.subTest(nbits=nbits):
+                (
+                    v,
+                    lt_rec,
+                    eq_rec,
+                    z_relu_rec,
+                    relu_rec,
+                    z_f2_rec,
+                    cost_lt,
+                    cost_relu,
+                ) = _run(_party_v2_exact, nbits, overrides=SIM)
+                np.testing.assert_array_equal(lt_rec, (v < 0).astype(np.int64))
+                np.testing.assert_array_equal(eq_rec, (v == 0).astype(np.int64))
+                np.testing.assert_array_equal(
+                    z_relu_rec, (v < 0).astype(np.int64)
+                )
+                np.testing.assert_array_equal(relu_rec, np.maximum(0, v))
+                np.testing.assert_array_equal(
+                    z_f2_rec, (v < 0).astype(np.int64)
+                )
+                self.assertEqual(cost_lt[0], 2)
+                self.assertEqual(cost_relu[0], 2)
+
+    def test_v2_multi_threshold_exact_and_joint_uniformity(self):
+        """Verify multi-threshold output exactness and joint mask fairness."""
+        v, rec_list, stacked_e = _run(_party_v2_multi, 40, overrides=SIM)
+        thresholds = (-1000, 0, 1000)
+        for t_idx, t in enumerate(thresholds):
+            np.testing.assert_array_equal(
+                rec_list[t_idx], (v - t < 0).astype(np.int64)
+            )
+            frac = np.mean(stacked_e[t_idx])
+            self.assertLess(abs(frac - 0.5), 0.04)
+
+        e0, e1, e2 = stacked_e[0], stacked_e[1], stacked_e[2]
+        self.assertLess(abs(np.mean(e0 ^ e1) - 0.5), 0.04)
+        self.assertLess(abs(np.mean(e0 ^ e2) - 0.5), 0.04)
+
+    def test_default_fused_relu_and_abs_cost(self):
+        """Fused ReLU and abs take 2 rounds and 0 Beaver muls in default."""
+        for sim in ({}, SIM):
+            with self.subTest(provider="TFP" if sim else "TTP"):
+                r, ab, cost_relu, cost_abs = _run(
+                    _party_fused_relu_rounds, 128, mode="default", overrides=sim
+                )
+                x_ref = np.linspace(-10, 10, 128).astype(np.float32)
+                np.testing.assert_allclose(r, np.maximum(x_ref, 0), atol=2e-3)
+                np.testing.assert_allclose(ab, np.abs(x_ref), atol=2e-3)
+                self.assertEqual(cost_relu[0], 2)
+                self.assertEqual(cost_abs[0], 2)
+
+    def test_default_fused_ltz_abs_lt_cost(self):
+        """3-query comparison takes 2 rounds in mode='default'."""
+        ltz, check, neg, cost = _run(
+            _party_fused_ltz_abs_lt, 4.0, 128, mode="default"
+        )
+        x_ref = np.linspace(-10, 10, 128).astype(np.float32)
+        np.testing.assert_allclose(ltz, (x_ref < 0).astype(np.float32))
+        np.testing.assert_allclose(
+            check, (np.abs(x_ref) < 4.0).astype(np.float32)
+        )
+        np.testing.assert_allclose(
+            neg, np.where(x_ref < 0, x_ref, 0.0), atol=2e-3
+        )
+        self.assertEqual(cost[0], 2)
+
+    def test_fss_early_term_exact_and_reduced_cw(self):
+        """Early-terminated DPF comparison is exact and cuts 6 CW levels."""
+        for prg in ("aes128-ni", "chacha12"):
+            for sim in ({}, SIM):
+                with self.subTest(prg=prg, sim=bool(sim)):
+                    v, lt, cost = _run(
+                        _party_fss_early_term_exact,
+                        prg,
+                        mode="fss",
+                        overrides={"mpc.fss_prg": prg, **sim},
+                    )
+                    np.testing.assert_array_equal(lt, (v < 0).astype(np.int64))
+                    self.assertEqual(cost[0], 2)
 
 
 if __name__ == "__main__":

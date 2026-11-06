@@ -319,7 +319,12 @@ def _bind_aes(lib):
             None,
         ),
         "prix_aes128_dpf_gen": ([u64_p, u64_p, u64_p, u64_p, sz, ci], ci),
+        "prix_aes128_dpf_gen_et": ([u64_p, u64_p, u64_p, u64_p, sz, ci], ci),
         "prix_aes128_dpf_eval_lt": (
+            [u64_p, u64_p, u64_p, u64_p, sz, sz, ci, ci],
+            ci,
+        ),
+        "prix_aes128_dpf_eval_lt_et": (
             [u64_p, u64_p, u64_p, u64_p, sz, sz, ci, ci],
             ci,
         ),

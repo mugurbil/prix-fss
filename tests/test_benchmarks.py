@@ -1631,3 +1631,64 @@ def test_prix_vs_crypten_micro_refs_and_modes():
         val = refs[name]()
         assert isinstance(val, np.ndarray)
         assert np.all(np.isfinite(val))
+
+
+def test_comparisons_mobius_tables_and_analytical():
+    """Verify Mobius inversion tables against truth table and paper bounds."""
+    import benchmark_comparisons as bc
+    import numpy as np
+
+    for nu in (1, 2, 3, 4):
+        lt_tab, eq_tab = bc.mobius_partial_tables(nu)
+        n_sub = 1 << nu
+        for c_val in range(n_sub):
+            for r_val in range(n_sub):
+                monos = np.array(
+                    [int((r_val & s) == s) for s in range(n_sub)],
+                    dtype=np.int64,
+                )
+                lt_pred = np.sum(lt_tab[c_val] * monos)
+                eq_pred = np.sum(eq_tab[c_val] * monos)
+                assert lt_pred == int(c_val < r_val)
+                assert eq_pred == int(c_val == r_val)
+                assert (lt_pred % 2) == int(c_val < r_val)
+                assert (eq_pred % 2) == int(c_val == r_val)
+
+    summary = bc.muv_analytical_summary(48)
+    assert "P_logR_nu_4" in summary
+    assert summary["P_logR_nu_4"]["m_chunks"] == 12
+    assert summary["P_logR_nu_4"]["rounds_logR"] == 6
+    assert "P_3R_nu_4" in summary
+    assert summary["P_3R_nu_4"]["rounds"] == 3
+
+
+def test_comparisons_driver_smoke(tmp_path):
+    """Smoke test comparison benchmark driver with provenance check."""
+    import benchmark_comparisons as bc
+
+    out_path = tmp_path / "cmp.json"
+    res = bc.main(
+        [
+            "--num-elems",
+            "64",
+            "--repeats",
+            "1",
+            "--ignore-load",
+            "--variants",
+            (
+                "onehot_48_k8,onehot_opt_48,muv_z2_v4,relu_fused_v2,"
+                "fss_ltz_full_48,fss_ltz_48,gate3_shared_r_neg_48"
+            ),
+            "--out",
+            str(out_path),
+        ]
+    )
+    assert out_path.exists()
+    assert res["onehot_opt_48"]["online_rounds"] == 2
+    assert res["muv_z2_v4"]["online_rounds"] == 6
+    assert res["relu_fused_v2"]["online_rounds"] == 2
+    assert res["onehot_opt_48"]["preproc_bytes_per_elem"] == 840.0
+    assert res["fss_ltz_full_48"]["preproc_bytes_per_elem"] == 768.25
+    assert res["fss_ltz_48"]["preproc_bytes_per_elem"] == 672.25
+    assert res["gate3_shared_r_neg_48"]["online_rounds"] == 2
+    assert res["gate3_shared_r_neg_48"]["online_bytes_per_elem"] == 11.375

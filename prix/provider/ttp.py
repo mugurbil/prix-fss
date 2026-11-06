@@ -223,7 +223,9 @@ class TrustedThirdParty(TupleProvider):
         one_hot_r = Array.from_shares(one_hot_r, precision=0, device=device)
         return r, one_hot_r
 
-    def generate_onehot_cmp(self, n, kind, nbits, chunk_bits, device=None):
+    def generate_onehot_cmp(
+        self, n, kind, nbits, chunk_bits=0, mode="cmp", device=None
+    ):
         """Generate one-hot comparison material via the TTP."""
         from prix import onehot_cmp
         from prix.array import Array
@@ -231,21 +233,47 @@ class TrustedThirdParty(TupleProvider):
         if device is None:
             device = self.device
         n = int(n)
-        lay = onehot_cmp.layout(kind, nbits, chunk_bits)
+        lay = onehot_cmp.resolve_v2_layout(kind, int(nbits), int(chunk_bits))
+        k_masks = 1
+        if mode in ("ltz_abs_lt", "ltz_abs_lt_neg"):
+            k_masks = 3
+        elif str(mode).startswith("multi_"):
+            k_masks = int(str(mode)[6:])
+        m_shape = (n,) if k_masks == 1 else (n, k_masks)
+
+        if mode == "cmp":
+            width = onehot_cmp.v2_material_width(lay, include_fused_relu=False)
+        elif mode == "relu":
+            width = onehot_cmp.v2_material_width(lay, include_fused_relu=True)
+        elif mode == "ltz_abs_lt":
+            width = onehot_cmp.v2_ltz_abs_lt_width(lay, with_neg=False)
+        elif mode == "ltz_abs_lt_neg":
+            width = onehot_cmp.v2_ltz_abs_lt_width(lay, with_neg=True)
+        elif str(mode).startswith("multi_"):
+            width = lay.total_words + k_masks * len(lay.monos)
+        else:
+            raise ValueError(f"Unknown onehot_cmp mode: {mode}")
+
         generator = TTPClient.get().get_generator(device=device)
         r = generate_random_ring_element(
             (n,), generator=generator, device=device
         )
         m = generate_kbit_random_tensor(
-            (n,), generator=generator, device=device
+            m_shape, generator=generator, device=device
         )
         if comm.get().get_rank() == 0:
             blk = TTPClient.get().ttp_request(
-                "onehot_cmp", device, (n,), kind, int(nbits), int(chunk_bits)
+                "onehot_cmp",
+                device,
+                (n,),
+                kind,
+                int(nbits),
+                int(chunk_bits),
+                str(mode),
             )
         else:
             blk = generate_random_ring_element(
-                (n, onehot_cmp.material_width(lay)),
+                (n, width),
                 generator=generator,
                 device=device,
             )
@@ -1024,21 +1052,50 @@ class TTPServer:
             one_hot.shape, remove_rank=True
         )
 
-    def onehot_cmp(self, size, kind, nbits, chunk_bits):
+    def onehot_cmp(self, size, kind, nbits, chunk_bits=0, mode="cmp"):
         """Generate party 0's share of the one-hot comparison material."""
         from prix import onehot_cmp
 
-        lay = onehot_cmp.layout(kind, nbits, chunk_bits)
-        r = self._get_additive_prss(size)
-        m = self._get_binary_prss(size)
-        val = onehot_cmp.dealer_material(r, m, lay)
-        cw = len(lay.chunks) * lay.words
-        oh, g = val[:, :cw], val[:, cw:]
+        n = int(size[0])
+        lay = onehot_cmp.resolve_v2_layout(kind, int(nbits), int(chunk_bits))
+        k_masks = 1
+        if mode in ("ltz_abs_lt", "ltz_abs_lt_neg"):
+            k_masks = 3
+        elif str(mode).startswith("multi_"):
+            k_masks = int(str(mode)[6:])
+        m_shape = (n,) if k_masks == 1 else (n, k_masks)
+
+        r = self._get_additive_prss((n,))
+        m = self._get_binary_prss(m_shape)
+
+        if mode == "cmp":
+            val = onehot_cmp.cdf_dealer_material(
+                r, m, lay, include_fused_relu=False
+            )
+        elif mode == "relu":
+            val = onehot_cmp.cdf_dealer_material(
+                r, m, lay, include_fused_relu=True
+            )
+        elif mode == "ltz_abs_lt":
+            val = onehot_cmp.cdf_ltz_abs_lt_dealer_material(
+                r, m, lay, with_neg=False
+            )
+        elif mode == "ltz_abs_lt_neg":
+            val = onehot_cmp.cdf_ltz_abs_lt_dealer_material(
+                r, m, lay, with_neg=True
+            )
+        elif str(mode).startswith("multi_"):
+            val = onehot_cmp.cdf_multi_dealer_material(r, m, lay)
+        else:
+            raise ValueError(f"Unknown onehot_cmp mode: {mode}")
+
+        tw = lay.total_words
+        cdf, rest = val[:, :tw], val[:, tw:]
         for gen in self.generators[1:]:
             blk = generate_random_ring_element(val.shape, generator=gen)
-            oh = oh ^ blk[:, :cw]
-            g = g - blk[:, cw:]
-        return jnp.concatenate([oh, g], axis=1)
+            cdf = cdf ^ blk[:, :tw]
+            rest = rest - blk[:, tw:]
+        return jnp.concatenate([cdf, rest], axis=1)
 
     def egk_trunc_pr_rng(self, size, exp):
         """Generate party 0's share of an `exp`-bit EGK truncation mask."""
@@ -1141,7 +1198,7 @@ class TTPServer:
         )
         self._pending_dcf_msb = msb_r ^ msb_1
 
-        cw_all = dpf_gen_jit(alpha, k0_0, k1_0, nbits_i)
+        cw_all = dpf_gen_jit(alpha, k0_0, k1_0, nbits_i, True)
         cw_i64 = jax.lax.bitcast_convert_type(cw_all, DATATYPE)
         comm.get().send(cw_i64, 1)
 

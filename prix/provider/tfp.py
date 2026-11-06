@@ -338,27 +338,67 @@ def _tfp_egk_rng_and_pre_jit(
     return enc_c_share, r_sh, b_sh
 
 
-@prng_jit(static_argnames=("n", "lay", "is_rank0"))
-def _tfp_onehot_cmp_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, is_rank0):
+@prng_jit(static_argnames=("n", "lay", "mode", "is_rank0"))
+def _tfp_onehot_cmp_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
     from prix import onehot_cmp
 
-    width = onehot_cmp.material_width(lay)
-    cw = len(lay.chunks) * lay.words
-    tot = n * (2 + width)
+    k_masks = 1
+    if mode in ("ltz_abs_lt", "ltz_abs_lt_neg"):
+        k_masks = 3
+    elif str(mode).startswith("multi_"):
+        k_masks = int(str(mode)[6:])
+    m_shape = (n,) if k_masks == 1 else (n, k_masks)
+
+    if mode == "cmp":
+        width = onehot_cmp.v2_material_width(lay, include_fused_relu=False)
+    elif mode == "relu":
+        width = onehot_cmp.v2_material_width(lay, include_fused_relu=True)
+    elif mode == "ltz_abs_lt":
+        width = onehot_cmp.v2_ltz_abs_lt_width(lay, with_neg=False)
+    elif mode == "ltz_abs_lt_neg":
+        width = onehot_cmp.v2_ltz_abs_lt_width(lay, with_neg=True)
+    elif str(mode).startswith("multi_"):
+        width = lay.total_words + k_masks * len(lay.monos)
+    else:
+        raise ValueError(f"Unknown onehot_cmp mode: {mode}")
+
+    tw = lay.total_words
+    tot = n * (1 + k_masks + width)
     a0, a1 = _sm64_raw(s0, c0, (tot,)), _sm64_raw(s1, c1, (tot,))
     d_r = (a0 - a1)[:n]
-    d_m = (a0 ^ a1)[n : 2 * n]
-    blk0 = a0[2 * n :].reshape(n, width)
-    blk1 = a1[2 * n :].reshape(n, width)
+    d_m_flat = (a0 ^ a1)[n : n * (1 + k_masks)]
+    d_m = d_m_flat if k_masks == 1 else d_m_flat.reshape(m_shape)
+    blk0 = a0[n * (1 + k_masks) :].reshape(n, width)
+    blk1 = a1[n * (1 + k_masks) :].reshape(n, width)
     d_blk = jnp.concatenate(
-        [blk0[:, :cw] ^ blk1[:, :cw], blk0[:, cw:] - blk1[:, cw:]], axis=1
+        [blk0[:, :tw] ^ blk1[:, :tw], blk0[:, tw:] - blk1[:, tw:]], axis=1
     )
     if is_rank0:
-        rm = _sm64_raw(s_loc, c_loc, (2 * n,))
-        r, m = rm[:n], rm[n:]
-        val = onehot_cmp.dealer_material(r, m, lay)
+        rm = _sm64_raw(s_loc, c_loc, (n * (1 + k_masks),))
+        r = rm[:n]
+        m = rm[n:] if k_masks == 1 else rm[n:].reshape(m_shape)
+        if mode == "cmp":
+            val = onehot_cmp.cdf_dealer_material(
+                r, m, lay, include_fused_relu=False
+            )
+        elif mode == "relu":
+            val = onehot_cmp.cdf_dealer_material(
+                r, m, lay, include_fused_relu=True
+            )
+        elif mode == "ltz_abs_lt":
+            val = onehot_cmp.cdf_ltz_abs_lt_dealer_material(
+                r, m, lay, with_neg=False
+            )
+        elif mode == "ltz_abs_lt_neg":
+            val = onehot_cmp.cdf_ltz_abs_lt_dealer_material(
+                r, m, lay, with_neg=True
+            )
+        elif str(mode).startswith("multi_"):
+            val = onehot_cmp.cdf_multi_dealer_material(r, m, lay)
+        else:
+            raise ValueError(f"Unknown onehot_cmp mode: {mode}")
         blk = jnp.concatenate(
-            [d_blk[:, :cw] ^ val[:, :cw], d_blk[:, cw:] + val[:, cw:]], axis=1
+            [d_blk[:, :tw] ^ val[:, :tw], d_blk[:, tw:] + val[:, tw:]], axis=1
         )
         return d_r + r, d_m ^ m, blk
     return d_r, d_m, d_blk
@@ -755,24 +795,50 @@ class TrustedFirstParty(TupleProvider):
             device=(device, replicated_device(device)),
         )
 
-    def generate_onehot_cmp(self, n, kind, nbits, chunk_bits, device=None):
+    def generate_onehot_cmp(
+        self, n, kind, nbits, chunk_bits=0, mode="cmp", device=None
+    ):
         """Generate one-hot comparison material for n elements.
 
         Returns the dealer material of `prix.onehot_cmp`: (r arithmetic,
-        m binary, packed oh|G block).
+        m binary, packed cdf|rest block).
         """
         from prix import onehot_cmp
 
         n = int(n)
-        lay = onehot_cmp.layout(kind, nbits, chunk_bits)
+        lay = onehot_cmp.resolve_v2_layout(kind, int(nbits), int(chunk_bits))
+        k_masks = 1
+        if mode in ("ltz_abs_lt", "ltz_abs_lt_neg"):
+            k_masks = 3
+        elif str(mode).startswith("multi_"):
+            k_masks = int(str(mode)[6:])
+
+        if mode == "cmp":
+            width = onehot_cmp.v2_material_width(lay, include_fused_relu=False)
+            bits = onehot_cmp.v2_preproc_bits(lay, n, False)
+        elif mode == "relu":
+            width = onehot_cmp.v2_material_width(lay, include_fused_relu=True)
+            bits = onehot_cmp.v2_preproc_bits(lay, n, True)
+        elif mode == "ltz_abs_lt":
+            width = onehot_cmp.v2_ltz_abs_lt_width(lay, with_neg=False)
+            bits = onehot_cmp.v2_ltz_abs_lt_preproc_bits(lay, n, False)
+        elif mode == "ltz_abs_lt_neg":
+            width = onehot_cmp.v2_ltz_abs_lt_width(lay, with_neg=True)
+            bits = onehot_cmp.v2_ltz_abs_lt_preproc_bits(lay, n, True)
+        elif str(mode).startswith("multi_"):
+            width = lay.total_words + k_masks * len(lay.monos)
+            bits = onehot_cmp.v2_multi_preproc_bits(lay, n, k_masks)
+        else:
+            raise ValueError(f"Unknown onehot_cmp mode: {mode}")
+
         is_rank0 = self.rank == 0
-        _acct_preproc(onehot_cmp.preproc_bits(lay, n))
-        tot = n * (2 + onehot_cmp.material_width(lay))
+        _acct_preproc(bits)
+        tot = n * (1 + k_masks + width)
         c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
-            tot, 2 * n if is_rank0 else 0
+            tot, n * (1 + k_masks) if is_rank0 else 0
         )
         shares = _tfp_onehot_cmp_jit(
-            c_loc, c0, c1, s_loc, sd0, sd1, n, lay, is_rank0
+            c_loc, c0, c1, s_loc, sd0, sd1, n, lay, str(mode), is_rank0
         )
         return _wrap_shares(
             shares, ("arithmetic", "binary", "arithmetic"), device=device
@@ -986,6 +1052,7 @@ class TrustedFirstParty(TupleProvider):
         """
         import prix
         from prix.fss import _tfp_dcf_key_jit
+        from prix.fss import dpf_cw_levels
         from prix.fss import fss_prg_lanes
 
         shape = tuple(size)
@@ -995,6 +1062,7 @@ class TrustedFirstParty(TupleProvider):
         g0 = prix.generators.get("prev")
         g1 = prix.generators.get("next")
         lanes = fss_prg_lanes()
+        dpf_lvls = dpf_cw_levels(int(nbits), True)
         if mode.startswith("multi_"):
             m_multi = int(mode.split("_")[1])
             s_glob, c_glob = g_glob.next_offset(
@@ -1003,22 +1071,22 @@ class TrustedFirstParty(TupleProvider):
             k_przs = 2 + 2 * m_multi
             _acct_fss_key(
                 n,
-                dpf_levels=int(nbits),
+                dpf_levels=dpf_lvls,
                 ring_elems=1 + m_multi,
                 bit_elems=1 + m_multi,
             )
         elif mode == "ltz":
             s_glob, c_glob = g_glob.next_offset((4 + 2 * (lanes - 1)) * n)
             k_przs = 4
-            _acct_fss_key(n, dpf_levels=int(nbits), ring_elems=2, bit_elems=2)
+            _acct_fss_key(n, dpf_levels=dpf_lvls, ring_elems=2, bit_elems=2)
         elif mode == "relu":
             s_glob, c_glob = g_glob.next_offset((4 + 2 * (lanes - 1)) * n)
             k_przs = 5
-            _acct_fss_key(n, dpf_levels=int(nbits), ring_elems=3, bit_elems=2)
+            _acct_fss_key(n, dpf_levels=dpf_lvls, ring_elems=3, bit_elems=2)
         else:
             s_glob, c_glob = g_glob.next_offset((4 + 2 * (lanes - 1)) * n)
             k_przs = 7
-            _acct_fss_key(n, dpf_levels=int(nbits), ring_elems=4, bit_elems=3)
+            _acct_fss_key(n, dpf_levels=dpf_lvls, ring_elems=4, bit_elems=3)
 
         s0, c0 = g0.next_offset(k_przs * n)
         s1, c1 = g1.next_offset(k_przs * n)

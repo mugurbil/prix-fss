@@ -537,6 +537,35 @@ def _cmp_method():
     return m
 
 
+def _onehot_active() -> bool:
+    """Return True if one-hot comparisons are active on >=2 parties."""
+    return (
+        comm.get().get_world_size() >= 2
+        and not comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
+        and _cmp_method() == "onehot"
+    )
+
+
+def _onehot_setup(x, kind, nbits=None, widen=False):
+    """Resolve layout and shape for one-hot operations."""
+    from prix import onehot_cmp
+
+    if comm.get().get_world_size() < 2:
+        raise ValueError("mpc.cmp: onehot needs at least 2 computing parties")
+    cfg_bits = int(getattr(cfg.mpc, "cmp_bits", 48))
+    if nbits is None:
+        nbits = cfg_bits
+    elif widen:
+        nbits = int(nbits)
+    else:
+        nbits = max(2, min(int(nbits), cfg_bits))
+    chunk_bits = int(getattr(cfg.mpc, "cmp_chunk_bits", 0))
+    lay = onehot_cmp.resolve_v2_layout(kind, nbits, chunk_bits)
+    shape = tuple(x.size())
+    n = int(np.prod(shape)) if len(shape) > 0 else 1
+    return lay, chunk_bits, shape, n
+
+
 def _onehot_cmp(x, kind, nbits=None, widen=False):
     """Computes [x < 0] ("ltz") or [x == 0] ("eqz") with `prix.onehot_cmp`.
 
@@ -550,35 +579,234 @@ def _onehot_cmp(x, kind, nbits=None, widen=False):
     from prix.array import Array
     from prix.array import Ptype
 
-    if comm.get().get_world_size() < 2:
-        raise ValueError("mpc.cmp: onehot needs at least 2 computing parties")
-    cfg_bits = int(getattr(cfg.mpc, "cmp_bits", 48))
-    if nbits is None:
-        nbits = cfg_bits
-    elif widen:
-        nbits = int(nbits)
-    else:
-        nbits = max(2, min(int(nbits), cfg_bits))
-    chunk_bits = int(getattr(cfg.mpc, "cmp_chunk_bits", 8))
-    lay = onehot_cmp.layout(kind, nbits, chunk_bits)
-    shape = tuple(x.size())
-    n = int(np.prod(shape)) if len(shape) > 0 else 1
+    lay, chunk_bits, shape, n = _onehot_setup(x, kind, nbits=nbits, widen=widen)
     if n == 0:
         return Array.from_shares(
             jnp.zeros(shape, dtype=DATATYPE), precision=0, device=x.device
         )
     provider = get_default_provider()
     r, m, blk = provider.generate_onehot_cmp(
-        n, kind, nbits, chunk_bits, device=x.device
+        n, kind, lay.nbits, chunk_bits, mode="cmp", device=x.device
     )
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
     c = comm.get().all_reduce(x_flat + r.share)  # round 1: x + r
     c = to_jax(c, dtype=DATATYPE)
-    oh, g = onehot_cmp.split_material(blk.share, lay)
-    e = fss.reveal_packed_bits(onehot_cmp.masked_bits(c, oh, m.share, lay))
-    z = onehot_cmp.output_share(c, e, g, lay, comm.get().get_rank() == 0)
+    cdf, g = onehot_cmp.split_v2_material(blk.share, lay)
+    e = fss.reveal_packed_bits(onehot_cmp.cdf_masked_bits(c, cdf, m.share, lay))
+    z = onehot_cmp.cdf_output_share(c, e, g, lay, comm.get().get_rank() == 0)
     return Array.from_shares(
         z.reshape(shape),
+        precision=0,
+        device=x.device,
+        ptype=Ptype.arithmetic,
+    )
+
+
+def _onehot_relu(x, return_ltz: bool = False):
+    """Evaluates 2-round fused ReLU with 0 Beaver multiplications."""
+    ringprobe.record("cmp", x.share)
+    from prix import fss
+    from prix import onehot_cmp
+    from prix.array import Array
+    from prix.array import Ptype
+
+    lay, chunk_bits, shape, n = _onehot_setup(x, "ltz")
+    if n == 0:
+        relu_arr = Array.from_shares(
+            jnp.zeros(shape, dtype=DATATYPE),
+            precision=x.precision,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        if return_ltz:
+            ltz_arr = Array.from_shares(
+                jnp.zeros(shape, dtype=DATATYPE),
+                precision=0,
+                device=x.device,
+                ptype=Ptype.arithmetic,
+            )
+            return relu_arr, ltz_arr
+        return relu_arr
+
+    provider = get_default_provider()
+    r, m, blk = provider.generate_onehot_cmp(
+        n, "ltz", lay.nbits, chunk_bits, mode="relu", device=x.device
+    )
+    x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
+    c = comm.get().all_reduce(x_flat + r.share)  # round 1: x + r (8 B/elem)
+    c = to_jax(c, dtype=DATATYPE)
+    cdf, g, h = onehot_cmp.split_v2_material(
+        blk.share, lay, include_fused_relu=True
+    )
+    e = fss.reveal_packed_bits(onehot_cmp.cdf_masked_bits(c, cdf, m.share, lay))
+    z, relu_sh = onehot_cmp.cdf_relu_output_shares(
+        c,
+        e,
+        g,
+        h,
+        r.share,
+        lay,
+        comm.get().get_rank() == 0,
+        x_share=x_flat,
+    )
+    relu_arr = Array.from_shares(
+        relu_sh.reshape(shape),
+        precision=x.precision,
+        device=x.device,
+        ptype=Ptype.arithmetic,
+    )
+    if return_ltz:
+        ltz_arr = Array.from_shares(
+            z.reshape(shape),
+            precision=0,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        return relu_arr, ltz_arr
+    return relu_arr
+
+
+def _onehot_ltz_and_abs_lt(x, width, return_neg_part: bool = False):
+    """Evaluates 2-round multi-comparison (x < 0, |x| < width[, neg_part])."""
+    ringprobe.record("cmp", x.share)
+    from prix import fss
+    from prix import onehot_cmp
+    from prix.array import Array
+    from prix.array import Ptype
+
+    lay, chunk_bits, shape, n = _onehot_setup(x, "ltz")
+    w_int = int(round(float(width) * (1 << x.precision)))
+    if n == 0:
+        ltz_arr = Array.from_shares(
+            jnp.zeros(shape, dtype=DATATYPE),
+            precision=0,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        check_arr = Array.from_shares(
+            jnp.zeros(shape, dtype=DATATYPE),
+            precision=0,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        if return_neg_part:
+            neg_arr = Array.from_shares(
+                jnp.zeros(shape, dtype=DATATYPE),
+                precision=x.precision,
+                device=x.device,
+                ptype=Ptype.arithmetic,
+            )
+            return ltz_arr, check_arr, neg_arr
+        return ltz_arr, check_arr
+
+    provider = get_default_provider()
+    mode = "ltz_abs_lt_neg" if return_neg_part else "ltz_abs_lt"
+    r, m, blk = provider.generate_onehot_cmp(
+        n, "ltz", lay.nbits, chunk_bits, mode=mode, device=x.device
+    )
+    x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
+    c = comm.get().all_reduce(x_flat + r.share)  # round 1: x + r
+    c = to_jax(c, dtype=DATATYPE)
+    cdf, rest = blk.share[:, : lay.total_words], blk.share[:, lay.total_words :]
+    e_3 = fss.reveal_packed_bits(
+        onehot_cmp.cdf_ltz_abs_lt_masked_bits(c, w_int, cdf, m.share, lay)
+    )
+    out = onehot_cmp.cdf_ltz_abs_lt_output_shares(
+        c,
+        w_int,
+        e_3,
+        rest,
+        r.share,
+        lay,
+        comm.get().get_rank() == 0,
+        with_neg=return_neg_part,
+    )
+    if return_neg_part:
+        z0, check, neg_part = out
+        ltz_arr = Array.from_shares(
+            z0.reshape(shape),
+            precision=0,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        check_arr = Array.from_shares(
+            check.reshape(shape),
+            precision=0,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        neg_arr = Array.from_shares(
+            neg_part.reshape(shape),
+            precision=x.precision,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        return ltz_arr, check_arr, neg_arr
+    z0, check = out
+    ltz_arr = Array.from_shares(
+        z0.reshape(shape), precision=0, device=x.device, ptype=Ptype.arithmetic
+    )
+    check_arr = Array.from_shares(
+        check.reshape(shape),
+        precision=0,
+        device=x.device,
+        ptype=Ptype.arithmetic,
+    )
+    return ltz_arr, check_arr
+
+
+def _onehot_lt_multi(
+    x, thresholds, thresholds_are_raw: bool = False, nbits=None, widen=False
+):
+    """Evaluates `x < threshold` for multiple thresholds in 2 rounds."""
+    ringprobe.record("cmp", x.share)
+    from prix import fss
+    from prix import onehot_cmp
+    from prix.array import Array
+    from prix.array import Ptype
+
+    lay, chunk_bits, shape, n = _onehot_setup(
+        x, "ltz", nbits=nbits, widen=widen
+    )
+    if thresholds_are_raw:
+        thr_ints = [int(t) for t in thresholds]
+    else:
+        thr_ints = [
+            int(round(float(t) * (1 << x.precision))) for t in thresholds
+        ]
+    k_thresh = len(thr_ints)
+    out_shape = (k_thresh, *shape)
+    if n == 0 or k_thresh == 0:
+        return Array.from_shares(
+            jnp.zeros(out_shape, dtype=DATATYPE),
+            precision=0,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+
+    provider = get_default_provider()
+    r, m, blk = provider.generate_onehot_cmp(
+        n,
+        "ltz",
+        lay.nbits,
+        chunk_bits,
+        mode=f"multi_{k_thresh}",
+        device=x.device,
+    )
+    x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
+    c = comm.get().all_reduce(x_flat + r.share)  # round 1: single x + r opening
+    c = to_jax(c, dtype=DATATYPE)
+    c_list = [c - jnp.int64(t_i) for t_i in thr_ints]
+    cdf = blk.share[:, : lay.total_words]
+    g_concat = blk.share[:, lay.total_words :]
+    e_stack = fss.reveal_packed_bits(
+        onehot_cmp.cdf_multi_masked_bits(c_list, cdf, m.share, lay)
+    )
+    out_shares = onehot_cmp.cdf_multi_output_shares(
+        c_list, e_stack, g_concat, lay, comm.get().get_rank() == 0
+    )  # shape (k_thresh, n)
+    return Array.from_shares(
+        out_shares.reshape(out_shape),
         precision=0,
         device=x.device,
         ptype=Ptype.arithmetic,

@@ -53,6 +53,7 @@ from prix.fss.comparisons import _b2a_combine_jit
 from prix.fss.comparisons import _drelu_mul_combine_jit
 from prix.fss.comparisons import _ltz_abs_lt_combine_jit
 from prix.fss.comparisons import _tfp_dcf_key_jit
+from prix.fss.comparisons import dpf_cw_levels
 from prix.fss.comparisons import dpf_eval_lt_jit
 from prix.fss.comparisons import dpf_gen_jit
 from prix.fss.comparisons import fss_lt_multi_const
