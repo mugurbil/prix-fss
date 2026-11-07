@@ -20,7 +20,7 @@ PriX lets a model owner and a data owner run modern Transformers such as Gemma 3
 ## Why PriX?
 
 - **Fast.** MPC protocols compile into fused XLA kernels, with architecture-aware 64-bit ring matmuls (INT8 TensorCore or FP64 4-limb GEMM), AES-NI FSS key generation and evaluation (4-way interleaved, OpenMP-parallel), and asynchronous micro-batch software pipelining (`prix.pipeline`). No per-operation Python overhead.
-- **Every method, one API.** [Wave](https://doi.org/10.56553/popets-2025-0083), [SIGMA](https://doi.org/10.56553/popets-2024-0107), [Curl](https://eprint.iacr.org/2024/1127), [PUMA](https://arxiv.org/abs/2307.12533)-style polynomials, [SHAFT](https://www.ndss-symposium.org/ndss-paper/shaft-secure-handy-accurate-and-fast-transformer-inference/), [CrypTen](https://arxiv.org/abs/2109.00984) and [Fission](https://eprint.iacr.org/2025/653) are one `mode=` argument away, so comparing papers fairly is a `for` loop, not a port.
+- **Every method, one API.** [Wave](https://doi.org/10.56553/popets-2025-0083), [SIGMA](https://doi.org/10.56553/popets-2024-0107), [FuseFSS](https://arxiv.org/abs/2606.09551), [Curl](https://eprint.iacr.org/2024/1127), [PUMA](https://arxiv.org/abs/2307.12533)-style polynomials, [SHAFT](https://www.ndss-symposium.org/ndss-paper/shaft-secure-handy-accurate-and-fast-transformer-inference/), [CrypTen](https://arxiv.org/abs/2109.00984) and [Fission](https://eprint.iacr.org/2025/653) are one `mode=` argument away, so comparing papers fairly is a `for` loop, not a port.
 <!-- generated:default_claim:begin -->
 - **Strong default.** On BERT-base the default preset needs 8% fewer rounds, 4% less online traffic, 55% smaller keys and 2.1× less CPU time than SIGMA with the same range-extended LayerNorm, at comparable accuracy (block MAE 0.00021 vs. 0.0007), and it stays accurate on real checkpoints where SIGMA's published configuration does not ([details](docs/benchmarks.md#2-fss-and-wavelet-modes-default-wave-sigma-curl-shaft)).
 <!-- generated:default_claim:end -->
@@ -39,11 +39,12 @@ def demo():
     return (x @ w).gelu().softmax(dim=-1).reconstruct()
 
 
-print(demo())
+if __name__ == "__main__":  # prix.run spawns processes that re-import this file
+    print(demo())
 ```
 
 > [!WARNING]
-> **Research prototype, not for real secrets.** PriX is secure against semi-honest (honest-but-curious) parties only, with a trusted, non-colluding dealer. By default `prix.run` starts a real dealer process (`mpc.provider: "TTP"`), and all PRGs are cryptographic (`mpc.prng` / `mpc.fss_prg: "auto"`: AES-128 with AES-NI on CPU, otherwise ChaCha12; 128-bit seeds). The simulated dealer (`TFP`, which gives every party the other's randomness) is **insecure** and only runs after an explicit opt-in (`mpc.simulated_dealer: true` or `PRIX_SIMULATED_DEALER=1`, for cost benchmarks); `prix.security_profile()` reports what a session uses. Offline dealing is available through `prix.dealer`. Multi-host runs need `transport="tcp"` with a shared random `session` secret (≥ 16 characters) and, on untrusted networks, mutual TLS (one certificate per rank, including the dealer, `CN=prix-rank-<r>`, or pinned fingerprints). `prix.security.malicious_audit()` is a transcript *consistency check* for debugging; it does not protect against a malicious party. `prix.security.RSS3Share` (3-party replicated sharing) is experimental and opt-in (`PRIX_EXPERIMENTAL_RSS3=1`). The hybrid HE linear layers (`mode="hybrid_he"`, `prix.he`) use a 128-bit RNS-BFV backend but are not yet evaluated. See [Security](docs/security.md).
+> **Research prototype, not for real secrets.** PriX is secure against semi-honest (honest-but-curious) parties only, with a trusted, non-colluding dealer. By default `prix.run` starts a real dealer process (`mpc.provider: "TTP"`), and all PRGs are cryptographic (`mpc.prng` / `mpc.fss_prg: "auto"`: AES-128 with AES-NI on CPU, otherwise ChaCha12; 128-bit seeds). The simulated dealer (`TFP`, which gives every party the other's randomness) is **insecure** and only runs after an explicit opt-in (`mpc.simulated_dealer: true` or `PRIX_SIMULATED_DEALER=1`, for cost benchmarks); `prix.security_profile()` reports what a session uses. Offline dealing is available through `prix.dealer`. Multi-host runs need `transport="tcp"` with a shared random `session` secret (≥ 16 characters) and, on untrusted networks, mutual TLS (one certificate per rank, including the dealer, `CN=prix-rank-<r>`, or pinned fingerprints). `prix.security.malicious_audit()` is a transcript *consistency check* for debugging; it does not protect against a malicious party. `prix.security.RSS3Share` (3-party replicated sharing) is experimental and opt-in (`PRIX_EXPERIMENTAL_RSS3=1`). The hybrid HE linear layers (`mpc.he_linear: True`, `prix.he`) use a 128-bit RNS-BFV backend but are not yet evaluated. See [Security](docs/security.md).
 
 ## Installation
 
@@ -61,25 +62,33 @@ Python 3.10–3.13; JAX on CPU, CUDA (`pip install "jax[cuda12]"`) or TPU (bit-e
 
 **Switch methods without touching model code**
 ```python
+import prix
+
+
 def eval_gelu():
     return prix.array([-2.0, -0.5, 0.0, 0.5, 2.0]).gelu().reconstruct()
 
 
-for mode in [
-    "default",
-    "wave",
-    "sigma",
-    "curl",
-    "poly",
-    "shaft",
-    "crypten",
-    "fission",
-]:
-    print(f"[{mode:>8}]", prix.run(eval_gelu, world_size=2, mode=mode).round(4))
+if __name__ == "__main__":
+    for mode in [
+        "default",
+        "fss",
+        "curl",
+        "wave",
+        "sigma",
+        "fusefss",
+        "poly",
+        "shaft",
+        "crypten",
+        "fission",
+    ]:
+        out = prix.run(eval_gelu, world_size=2, mode=mode)
+        print(f"[{mode:>8}]", out.round(4))
 ```
 
 **Private Transformers with `prix.nn`**
 ```python
+import prix
 import prix.nn as nn
 
 
@@ -104,16 +113,20 @@ class Block(nn.Module):
 
 @prix.mpc.run_multiprocess(world_size=2)
 def run():
-    model = Block().encrypt(src=0)  # model owner = party 0
+    model = Block().make_private(src=0)  # model owner = party 0
     x = prix.randn(1, 128, 768)  # secret-shared input
     return model(x).reconstruct().shape
+
+
+if __name__ == "__main__":
+    print(run())
 ```
 
 **Private training**
 ```python
 model = nn.Sequential(
     nn.Linear(784, 128), nn.ReLU(), nn.Linear(128, 10)
-).encrypt(src=0)
+).make_private(src=0)
 model.train()
 opt = prix.optim.SGD(model.parameters(), lr=0.1, momentum=0.9)
 loss = nn.CrossEntropyLoss()(
@@ -158,7 +171,7 @@ Tests: `make test-changed` (relevant to your diff), `make test-quick` or `make t
 }
 ```
 
-PriX implements protocols from CrypTen (Knott et al., NeurIPS 2021), SIGMA (Gupta et al., PoPETs 2024), Wave (Reis et al., PoPETs 2025), Curl (Santos et al., CAMLIS 2024), PUMA (Dong et al., 2023), SHAFT (Kei & Chow, NDSS 2025), Fission (Ugurbil et al., IEEE CNS 2025) and TruncPr (Escudero et al., CRYPTO 2020); full citations are in the [paper](paper/prix.pdf).
+PriX implements protocols from CrypTen (Knott et al., NeurIPS 2021), SIGMA (Gupta et al., PoPETs 2024), FuseFSS (Ma et al., ICML 2026), Wave (Reis et al., PoPETs 2025), Curl (Santos et al., CAMLIS 2024), PUMA (Dong et al., 2023), SHAFT (Kei & Chow, NDSS 2025), Fission (Ugurbil et al., IEEE CNS 2025) and TruncPr (Escudero et al., CRYPTO 2020); full citations are in the [paper](paper/prix.pdf).
 
 Research prototype; not production-ready. Use at your own risk.
 

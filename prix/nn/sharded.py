@@ -97,11 +97,11 @@ class ColumnParallelLinear(Linear):
             )
         return self
 
-    def encrypt(self, mode=True, src=0):
-        """Encrypt parameters and re-apply sharding."""
-        if mode and not self.encrypted:
+    def make_private(self, mode=True, src=0):
+        """Secret-share parameters and re-apply sharding."""
+        if mode and not self.private:
             self.shard_parameters()
-        out = super().encrypt(mode=mode, src=src)
+        out = super().make_private(mode=mode, src=src)
         if mode:
             self.shard_parameters()
         return out
@@ -159,11 +159,11 @@ class RowParallelLinear(Linear):
             self.set_parameter("bias", shard_array(self.bias, replicated(m)))
         return self
 
-    def encrypt(self, mode=True, src=0):
-        """Encrypt parameters and re-apply sharding."""
-        if mode and not self.encrypted:
+    def make_private(self, mode=True, src=0):
+        """Secret-share parameters and re-apply sharding."""
+        if mode and not self.private:
             self.shard_parameters()
-        out = super().encrypt(mode=mode, src=src)
+        out = super().make_private(mode=mode, src=src)
         if mode:
             self.shard_parameters()
         return out
@@ -360,11 +360,11 @@ class ShardedMoE(MoE):
             )
         return self
 
-    def encrypt(self, mode=True, src=0):
-        """Encrypt parameters and re-apply sharding."""
-        if mode and not self.encrypted:
+    def make_private(self, mode=True, src=0):
+        """Secret-share parameters and re-apply sharding."""
+        if mode and not self.private:
             self.shard_parameters()
-        out = super().encrypt(mode=mode, src=src)
+        out = super().make_private(mode=mode, src=src)
         if mode:
             self.shard_parameters()
         return out

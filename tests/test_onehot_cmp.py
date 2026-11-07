@@ -499,7 +499,7 @@ class TestOneHotComparison(unittest.TestCase):
 
     def test_every_beaver_preset(self):
         x = np.linspace(-6, 6, 49)
-        for mode in ("curl", "shaft", "puma", "crypten", "poly"):
+        for mode in ("curl", "shaft", "crypten", "poly"):
             relu, gt, eq, mx = _run(
                 _party_ops,
                 mode=mode,

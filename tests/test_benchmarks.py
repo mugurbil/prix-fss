@@ -349,7 +349,7 @@ def _prg_result(tag, eff, commit="abc", noprg="n1", secure=True):
     }
     return {
         v: {"_env": env, "models": {"bert_base": dict(st)}}
-        for v in ("default", "sigma", "wave_det")
+        for v in ("default", "sigma", "wave")
     }
 
 
@@ -1401,7 +1401,6 @@ def test_make_tables_handles_partial_fss_results(tmp_path):
         tmp_path,
         {
             "fss_modes_cpu_testcpu.json": {"default": var, "sigma": var},
-            "fss_trunc_ablation_cpu_testcpu.json": {"wave_det_egk": var},
         },
     )
     assert p.returncode == 0, p.stderr

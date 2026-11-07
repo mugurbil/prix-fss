@@ -86,13 +86,13 @@ def two_party(n, d, m):
         try:
             lin = nn.Linear(d, m, bias=False)
             lin.weight = jnp.asarray(W)
-            lin.encrypt(src=1)
+            lin.make_private(src=1)
             x = prix.array(X, src=0)
             lin(x)  # warm-up (keys, jit)
             t0 = time.perf_counter()
             y = lin(x)
             dt = time.perf_counter() - t0
-            return dt, np.asarray(y.get_plain_text())
+            return dt, np.asarray(y.reconstruct())
         finally:
             cfg.mpc.he_linear = False
 

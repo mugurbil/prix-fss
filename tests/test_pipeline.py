@@ -56,7 +56,7 @@ def _worker_microbatch_pipeline():
         nn.Linear(16, 32),
         nn.GELU(),
         nn.Linear(32, 8),
-    ).encrypt(src=0)
+    ).make_private(src=0)
 
     x_raw = np.random.randn(8, 16).astype(np.float32)
     x = prix.array(x_raw, src=1)
@@ -89,7 +89,7 @@ def _worker_transformer_block_pipeline():
             x = self.ln1(x + self.attn(x, x, x))
             return self.ln2(x + self.fc2(self.act(self.fc1(x))))
 
-    model = MiniTransformer(d=16, h=2, ffn=32).encrypt(src=0)
+    model = MiniTransformer(d=16, h=2, ffn=32).make_private(src=0)
     x_raw = np.random.randn(4, 8, 16).astype(
         np.float32
     )  # batch=4, seq_len=8, dim=16
@@ -113,7 +113,7 @@ def _worker_pipelined_deferred_shift():
         nn.Linear(16, 32),
         nn.GELU(),
         nn.Linear(32, 8),
-    ).encrypt(src=0)
+    ).make_private(src=0)
 
     x_raw = np.random.default_rng(11).normal(0, 1.5, (8, 16)).astype(np.float32)
     x = prix.array(x_raw, src=1)

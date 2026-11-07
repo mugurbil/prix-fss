@@ -49,24 +49,11 @@ def make_model(): ...  # same architecture on every party (weights only on party
 #    shapes and the mode, never on values, so it is public and dummy inputs are fine.
 def step_on_dummy_inputs():
     model = make_model()
-    model.encrypt(src=0)
+    model.make_private(src=0)
     model.eval()
     return model(
         prix.array(np.zeros((1, 128, 768), np.float32), src=1)
     ).reconstruct()
-
-
-tr = prix.dealer.trace(step_on_dummy_inputs, world_size=2)
-tr.save("bert.trace.json")
-
-# 2. Dealer: n inference bundles per party plus a one-time setup bundle per party.
-#    For large n, use prix.dealer.generate_to_dir(tr, "bundles/", n=100) to stream
-#    directly to disk in O(1) memory, and prix.dealer.iter_bundles("bundles/", prefetch=True)
-#    on the parties to stream and background-prefetch one bundle at a time.
-setup, bundles = prix.dealer.generate(tr, n=100)
-prix.dealer.write_bundles(
-    setup, bundles, "bundles/"
-)  # setup_party{r}.prixpre, party{r}_{i:05d}.prixpre
 
 
 # 3 + 4. Party r: bind the setup once, then one bundle per inference.
@@ -74,7 +61,7 @@ prix.dealer.write_bundles(
 def party():
     r = prix.comm.get().get_rank()
     model = make_model()
-    model.encrypt(src=0)
+    model.make_private(src=0)
     model.eval()
     prix.dealer.bind_setup(
         prix.preprocessing.load(f"bundles/setup_party{r}.prixpre")
@@ -82,13 +69,29 @@ def party():
     pre = prix.dealer.prepare(
         prix.preprocessing.load(f"bundles/party{r}_00000.prixpre")
     )
-    x = prix.array(client_input if r == 1 else None, src=1)
+    x = prix.array(  # the shape is public; only party 1 holds the values
+        client_input if r == 1 else None, src=1, size=(1, 128, 768)
+    )
     with prix.preprocessing.replay(pre):  # online: no randomness is generated
         return model(x).reconstruct()
 
 
-prix.cfg.mpc.dealer = "files"
-out = prix.run(party, world_size=2)
+# prix.run spawns processes that re-import this file, so the calls go under a guard.
+if __name__ == "__main__":
+    tr = prix.dealer.trace(step_on_dummy_inputs, world_size=2)
+    tr.save("bert.trace.json")
+
+    # 2. Dealer: n inference bundles per party plus a one-time setup bundle per party.
+    #    For large n, use prix.dealer.generate_to_dir(tr, "bundles/", n=100) to stream
+    #    directly to disk in O(1) memory, and prix.dealer.iter_bundles("bundles/", prefetch=True)
+    #    on the parties to stream and background-prefetch one bundle at a time.
+    setup, bundles = prix.dealer.generate(tr, n=100)
+    prix.dealer.write_bundles(
+        setup, bundles, "bundles/"
+    )  # setup_party{r}.prixpre, party{r}_{i:05d}.prixpre
+
+    prix.cfg.mpc.dealer = "files"
+    out = prix.run(party, world_size=2)
 ```
 
 `prix.dealer.trace` runs the step under the simulated dealer (it only records the request
@@ -100,7 +103,7 @@ configured):
 ```python
 def party():
     model = make_model()
-    model.encrypt(src=0)
+    model.make_private(src=0)
     model.eval()
     prix.dealer.bind_setup(prix.dealer.receive_setup())
     pre = prix.dealer.prepare(prix.dealer.receive())
@@ -133,9 +136,9 @@ must never see the model. PriX therefore uses **masked weights**:
 The online phase is unchanged. The `TTP` provider uses the same protocol; before PriX 0.3.0 it
 sent the plaintext weights to the dealer process. The one-time opening of $W - b$ is a setup cost
 of every real dealer (TTP or offline) that the simulated dealer does not have, e.g. 8 KB for a
-64×16 embedding. The weights may be owned by either party (`.encrypt(src=0)` or
-`.encrypt(src=1)`; the hybrid HE preset requires `src=1`). If the weights change (training),
-re-encrypt the model and run a new setup: reusing a mask for new weights would reveal the update.
+64×16 embedding. The weights may be owned by either party (`.make_private(src=0)` or
+`.make_private(src=1)`; the hybrid HE preset requires `src=1`). If the weights change (training),
+re-share the model (`make_private`) and run a new setup: reusing a mask for new weights would reveal the update.
 
 ## Checks
 

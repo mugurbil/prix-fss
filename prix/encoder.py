@@ -166,7 +166,7 @@ def encode(x, precision=None, device=None):
     if precision is None:
         precision = cfg.encoder.precision_bits
 
-    # Already an encoded/encrypted PriX Array
+    # Already an encoded/secret-shared PriX Array
     if hasattr(x, "share"):
         return x
 

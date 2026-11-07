@@ -57,14 +57,14 @@ def _inv_sqrt_small(x):
 
 
 class Optimizer:
-    """Base class for optimizers over encrypted parameters."""
+    """Base class for optimizers over private parameters."""
 
     def __init__(self, params, defaults):
         self.params = [p for p in params if isinstance(p, prix.Array)]
         if not self.params:
             raise ValueError(
-                "optimizer got no encrypted parameters "
-                "(call model.encrypt() first)"
+                "optimizer got no private parameters "
+                "(call model.make_private() first)"
             )
         for p in self.params:
             p.requires_grad = True

@@ -22,7 +22,7 @@ def _linear_party():
     xa = rng.uniform(-1, 1, size=(3, 16)).astype(np.float32)
     model = nn.Sequential(nn.Linear(16, 8), nn.ReLU(), nn.Linear(8, 4))
     ws = [np.asarray(p) for _, p in model.named_parameters()]
-    model.encrypt(src=0)
+    model.make_private(src=0)
     model.eval()
 
     sent = []  # every TTP request party 0 makes, with its array arguments
@@ -167,7 +167,7 @@ def _step(model_and_x):
 
 def _trace_step():
     model = _model()
-    model.encrypt(src=0)
+    model.make_private(src=0)
     model.eval()
     return _step(
         (model, prix.array(np.zeros((3, 16), dtype=np.float32), src=1))
@@ -181,7 +181,7 @@ def _online_party(n, source="network", files=None):
 
     model = _model()
     ws = [np.asarray(p) for _, p in model.named_parameters()]
-    model.encrypt(src=0)
+    model.make_private(src=0)
     model.eval()
     rank = prix.comm.get().get_rank()
     if source == "network":
@@ -245,8 +245,8 @@ def _coalesced_trace_step():
 
     l1 = nn.Linear(8, 4)
     l2 = nn.Linear(8, 6)
-    l1.encrypt(src=0)
-    l2.encrypt(src=0)
+    l1.make_private(src=0)
+    l2.make_private(src=0)
     x = prix.array(np.zeros((2, 8), dtype=np.float32), src=1)
     y1, y2 = nn.coalesced_linear(x, (l1, l2))
     return (y1.reconstruct(), y2.reconstruct())
@@ -264,8 +264,8 @@ def _coalesced_stream_party(out_dir, n):
     l2 = nn.Linear(8, 6)
     w1, b1 = np.asarray(l1.weight), np.asarray(l1.bias)
     w2, b2 = np.asarray(l2.weight), np.asarray(l2.bias)
-    l1.encrypt(src=0)
-    l2.encrypt(src=0)
+    l1.make_private(src=0)
+    l2.make_private(src=0)
     xa = np.random.default_rng(7).uniform(-1, 1, size=(2, 8)).astype(np.float32)
     ref1 = xa @ w1.T + b1
     ref2 = xa @ w2.T + b2

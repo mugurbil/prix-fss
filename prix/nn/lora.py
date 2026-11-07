@@ -18,7 +18,7 @@ In Private LoRA serving and fine-tuning:
     and
     $\llbracket B \rrbracket \in \mathbb{Z}_{2^{64}}^{d_{\text{out}} \times r}$
     ($r \ll d$) are secret-shared parameters.
-  - During encrypted fine-tuning (`prix.enable_grad()`), gradients and
+  - During private fine-tuning (`prix.enable_grad()`), gradients and
     optimizer states are computed and updated exclusively for
     $(\llbracket A \rrbracket, \llbracket B \rrbracket)$.
 """
@@ -74,7 +74,7 @@ class LoRALinear(Module):
             )
         else:
             if isinstance(base_weight, prix.Array):
-                base_weight = base_weight.get_plain_text()
+                base_weight = base_weight.reconstruct()
             base_weight = jnp.asarray(base_weight, dtype=jnp.float32)
         object.__setattr__(self, "base_weight", base_weight)
 
@@ -89,7 +89,7 @@ class LoRALinear(Module):
                 )
             else:
                 if isinstance(base_bias, prix.Array):
-                    base_bias = base_bias.get_plain_text()
+                    base_bias = base_bias.reconstruct()
                 base_bias = jnp.asarray(base_bias, dtype=jnp.float32)
             object.__setattr__(self, "base_bias", base_bias)
         else:
@@ -169,8 +169,8 @@ def inject_lora(
                     lora_mod = LoRALinear.from_linear(
                         child, rank=rank, alpha=alpha
                     )
-                    if child.encrypted:
-                        lora_mod.encrypt()
+                    if child.private:
+                        lora_mod.make_private()
                     parent.register_module(name, lora_mod)
             else:
                 _replace(child)
@@ -183,7 +183,7 @@ def lora_parameters(model: Module, requires_grad: bool = True):
     """Return `(lora_A, lora_B)` parameters across all `LoRALinear` modules.
 
     Optionally enables `requires_grad=True` on each adapter parameter for
-    encrypted fine-tuning.
+    private fine-tuning.
     """
     params = []
     for _, mod in model.named_modules():

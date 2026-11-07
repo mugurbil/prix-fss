@@ -166,7 +166,7 @@ def permute_reveal_evaluate_share(self, func, **extra):
 
 def _eval_haar_lut(x, lut_table, truncation):
     """Evaluate a Haar Wavelet LUT via Wave, SIGMA, or Curl protocol."""
-    if comm.fss_active(cfg.encoder.lut_indexing in ("wave", "wave_prob")):
+    if comm.fss_active(cfg.encoder.lut_indexing == "wave"):
         from prix import fss
 
         return fss.wave_haar_lut(x, lut_table, truncation=truncation)
@@ -188,9 +188,7 @@ def _eval_haar_lut(x, lut_table, truncation):
 
 def _eval_bior_lut(x, lut_table, truncation):
     """Evaluate a Bior(5,3) Wavelet LUT via Wave, SIGMA, or Curl protocol."""
-    if comm.fss_active(
-        cfg.encoder.lut_indexing in ("wave", "wave_prob", "sigma")
-    ):
+    if comm.fss_active(cfg.encoder.lut_indexing in ("wave", "sigma")):
         from prix import fss
 
         return fss.wave_bior_lut(x, lut_table, truncation=truncation)

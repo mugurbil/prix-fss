@@ -72,6 +72,34 @@ SIMULATED_DEALER_OVERRIDES = {
 }
 
 
+# Variant keys renamed since results were committed: old -> new.
+LEGACY_VARIANT_KEYS = {"wave_det": "wave"}
+
+
+def rename_legacy_variants(d):
+    """`json.load` object_hook: rename old variant keys in a results file.
+
+    Renames keys of `d` (and entries of a `variants` list) found in
+    `LEGACY_VARIANT_KEYS`, keeping their order. A key whose new name is
+    already present is left alone.
+    """
+    if any(k in d for k in LEGACY_VARIANT_KEYS):
+        d = {
+            (
+                LEGACY_VARIANT_KEYS[k]
+                if k in LEGACY_VARIANT_KEYS and LEGACY_VARIANT_KEYS[k] not in d
+                else k
+            ): v
+            for k, v in d.items()
+        }
+    if isinstance(d.get("variants"), list):
+        d["variants"] = [
+            LEGACY_VARIANT_KEYS.get(v, v) if isinstance(v, str) else v
+            for v in d["variants"]
+        ]
+    return d
+
+
 def use_simulated_dealer(enable=True):
     """Explicit opt-in to the simulated dealer for a cost benchmark.
 

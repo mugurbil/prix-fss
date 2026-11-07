@@ -87,9 +87,9 @@ def quantize_per_channel_int8(weight: jnp.ndarray):
 class Int8Linear(Module):
     """Per-channel INT8 weight-quantized Linear layer.
 
-    Supports both public quantized weights (`encrypt_weights=False`, 0 rounds,
+    Supports both public quantized weights (`private_weights=False`, 0 rounds,
     INT8 MXU/TensorCore `dot_general`) and secret-shared quantized weights
-    (`encrypt_weights=True`, precision-0 integer matmul + per-channel scale).
+    (`private_weights=True`, precision-0 integer matmul + per-channel scale).
     """
 
     def __init__(
@@ -97,14 +97,14 @@ class Int8Linear(Module):
         in_features: int,
         out_features: int,
         bias: bool = True,
-        encrypt_weights: bool = False,
+        private_weights: bool = False,
         weight=None,
         bias_val=None,
     ):
         super().__init__()
         self.in_features = int(in_features)
         self.out_features = int(out_features)
-        self.encrypt_weights = bool(encrypt_weights)
+        self.private_weights = bool(private_weights)
 
         bound = 1.0 / math.sqrt(max(1, self.in_features))
         if weight is None:
@@ -119,7 +119,7 @@ class Int8Linear(Module):
         object.__setattr__(self, "w_int8", w_q)
         object.__setattr__(self, "w_scale", w_scale)
 
-        if self.encrypt_weights:
+        if self.private_weights:
             self.register_parameter("weight_q", w_q.astype(jnp.float32))
         if bias:
             if bias_val is None:
@@ -135,19 +135,19 @@ class Int8Linear(Module):
             )
 
     @classmethod
-    def from_linear(cls, linear_mod: Linear, encrypt_weights: bool = False):
+    def from_linear(cls, linear_mod: Linear, private_weights: bool = False):
         """Creates an `Int8Linear` layer from an existing `Linear` module."""
         has_bias = (
             "bias" in linear_mod._parameters and linear_mod.bias is not None
         )
         w = (
-            linear_mod.weight.get_plain_text()
+            linear_mod.weight.reconstruct()
             if isinstance(linear_mod.weight, prix.Array)
             else linear_mod.weight
         )
         b = (
             (
-                linear_mod.bias.get_plain_text()
+                linear_mod.bias.reconstruct()
                 if isinstance(linear_mod.bias, prix.Array)
                 else linear_mod.bias
             )
@@ -158,22 +158,22 @@ class Int8Linear(Module):
             in_features=linear_mod.in_features,
             out_features=linear_mod.out_features,
             bias=has_bias,
-            encrypt_weights=encrypt_weights,
+            private_weights=private_weights,
             weight=w,
             bias_val=b,
         )
 
-    def encrypt(self, mode=True, src=0):
-        """Encrypts (or decrypts) parameters, buffers, and quantized weights."""
-        out = super().encrypt(mode=mode, src=src)
+    def make_private(self, mode=True, src=0):
+        """Secret-shares (or opens) parameters, buffers, and int8 weights."""
+        out = super().make_private(mode=mode, src=src)
         if (
             mode
-            and self.encrypt_weights
+            and self.private_weights
             and isinstance(getattr(self, "weight_q", None), prix.Array)
         ):
             # Re-encode `weight_q` at precision=0 (exact integer shares in
             # [-127, 127])
-            enc_q = prix.cryptensor(
+            enc_q = prix.array(
                 self.w_int8.astype(jnp.int64), src=src, precision=0
             )
             enc_q._is_parameter = True
@@ -187,7 +187,7 @@ class Int8Linear(Module):
     def forward(self, x):
         """Applies the quantized linear transformation to `x`."""
         if isinstance(x, prix.Array):
-            if self.encrypt_weights:
+            if self.private_weights:
                 w_t = self.weight_q.t()
                 prod_int = x.matmul(
                     w_t
@@ -210,7 +210,7 @@ class Int8Linear(Module):
         out = jnp.matmul(x, w_dequant_t)
         if "bias" in self._parameters and self.bias is not None:
             b = (
-                self.bias.get_plain_text()
+                self.bias.reconstruct()
                 if isinstance(self.bias, prix.Array)
                 else self.bias
             )

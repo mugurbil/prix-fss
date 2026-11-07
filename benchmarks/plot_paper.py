@@ -34,6 +34,9 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import provenance  # noqa: E402
+
 RESULTS = os.path.join(HERE, "results")
 FIGS = os.path.join(ROOT, "paper", "figures")
 os.makedirs(FIGS, exist_ok=True)
@@ -83,7 +86,7 @@ def load_json(filename):
         print(f"Warning: {p} not found", file=sys.stderr)
         return None
     with open(p) as f:
-        return json.load(f)
+        return json.load(f, object_hook=provenance.rename_legacy_variants)
 
 
 def _load_cpu_crypten():
@@ -309,7 +312,7 @@ def plot_fig4_fss_landscape():
     fss_cpu = load_json("fss_modes_cpu.json")
 
     presets = [
-        ("wave_det", "Wave (det)", PALETTE["wave"]),
+        ("wave", "Wave", PALETTE["wave"]),
         ("default", "PriX default", PALETTE["default"]),
         ("fusefss", "FuseFSS", PALETTE["fusefss"]),
         ("fss", "PriX FSS", PALETTE["fss"]),
@@ -352,7 +355,7 @@ def plot_fig4_fss_landscape():
         )
 
     offsets_a = {
-        "wave_det": ((46, 35), "center", "bottom"),
+        "wave": ((46, 35), "center", "bottom"),
         "default": ((48, 230), "center", "bottom"),
         "fusefss": ((48, 120), "left", "bottom"),
         "fss": ((48, 180), "left", "bottom"),
@@ -451,7 +454,7 @@ def plot_fig4_fss_landscape():
     # Panel (b): The True Pareto Frontier: Downstream Task Accuracy vs. Rounds
     glue_acc = {
         "default": (72, 94.5, "PriX default (Ours)", PALETTE["default"]),
-        "wave_det": (46, 43.0, "Wave (det)", PALETTE["wave"]),
+        "wave": (46, 43.0, "Wave", PALETTE["wave"]),
         "sigma_ext": (78, 44.5, "SIGMA-ext", PALETTE["sigma_ext"]),
         "sigma": (86, 44.5, "SIGMA", PALETTE["sigma"]),
         "shaft": (100, 46.9, "SHAFT", PALETTE["shaft"]),
@@ -523,7 +526,7 @@ def plot_fig4_fss_landscape():
 
     offsets_b = {
         "default": ((72, 87), "center", "top"),
-        "wave_det": ((46, 52), "center", "bottom"),
+        "wave": ((46, 52), "center", "bottom"),
         "sigma_ext": ((78, 36), "center", "top"),
         "sigma": ((86, 52), "center", "bottom"),
         "shaft": ((100, 36), "center", "top"),
@@ -591,7 +594,7 @@ def plot_fig5_network():
         ("default", "PriX default", PALETTE["default"]),
         ("fusefss", "FuseFSS", PALETTE["fusefss"]),
         ("fss", "PriX FSS", PALETTE["fss"]),
-        ("wave_det", "Wave", PALETTE["wave"]),
+        ("wave", "Wave", PALETTE["wave"]),
         ("sigma_ext", "SIGMA-ext", PALETTE["sigma_ext"]),
         ("sigma", "SIGMA", PALETTE["sigma"]),
         ("curl", "Curl", PALETTE["curl"]),
@@ -665,7 +668,7 @@ def plot_fig6_real_weights():
         ("default", "PriX def."),
         ("fusefss", "FuseFSS"),
         ("fss", "PriX FSS"),
-        ("wave_det", "Wave"),
+        ("wave", "Wave"),
         ("sigma", "SIGMA"),
         ("curl", "Curl"),
         ("shaft", "SHAFT"),

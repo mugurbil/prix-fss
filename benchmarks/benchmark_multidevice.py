@@ -75,11 +75,11 @@ class ParallelTransformerBlock(nn.Module):
         self.attn.shard_parameters(m)
         return self
 
-    def encrypt(self, mode=True, src=0):
-        """Encrypt or decrypt the block and re-shard parameters."""
-        if mode and not self.encrypted:
+    def make_private(self, mode=True, src=0):
+        """Secret-share (or open) the block and re-shard parameters."""
+        if mode and not self.private:
             self.shard_parameters()
-        out = super().encrypt(mode=mode, src=src)
+        out = super().make_private(mode=mode, src=src)
         if mode:
             self.shard_parameters()
         return out
@@ -129,26 +129,28 @@ def _run_suite_for_tp(tp_degree, args):
 
     rng = np.random.default_rng(123)
     x_np = rng.standard_normal((B, T, D)).astype(np.float32) * 0.5
-    x_sh = shard_array(prix.cryptensor(x_np), replicated(mesh))
+    x_sh = shard_array(prix.array(x_np), replicated(mesh))
 
     results = {}
 
     # 1. ParallelFFN
     ffn = nn.ParallelFFN(
         D, F, activation="gelu", bias=True, mesh=mesh
-    ).encrypt()
+    ).make_private()
     results["parallel_ffn"] = _bench_module(
         ffn, x_sh, warmup=args.warmup, iters=args.iters
     )
 
     # 2. ParallelMultiheadAttention
-    mha = nn.ParallelMultiheadAttention(D, H, bias=True, mesh=mesh).encrypt()
+    mha = nn.ParallelMultiheadAttention(
+        D, H, bias=True, mesh=mesh
+    ).make_private()
     results["parallel_mha"] = _bench_module(
         mha, x_sh, warmup=args.warmup, iters=args.iters
     )
 
     # 3. Full ParallelTransformerBlock
-    block = ParallelTransformerBlock(D, H, F, mesh=mesh).encrypt()
+    block = ParallelTransformerBlock(D, H, F, mesh=mesh).make_private()
     results["transformer_block"] = _bench_module(
         block, x_sh, warmup=args.warmup, iters=args.iters
     )
@@ -162,7 +164,7 @@ def _run_suite_for_tp(tp_degree, args):
             ffn_dim=D,
             n_shared=1,
             mesh=mesh,
-        ).encrypt()
+        ).make_private()
         results["sharded_moe"] = _bench_module(
             moe, x_sh, warmup=args.warmup, iters=args.iters
         )

@@ -37,7 +37,7 @@ ENCODER_KEYS = {
     "haar_sampling",
     "lut_shift",
 }
-# Read only by Wave bior LUTs (lut_indexing wave / wave_prob).
+# Read only by Wave bior LUTs (lut_indexing wave).
 WAVE_ENCODER_KEYS = {"bior_scale_bits", "bior_defer_shift"}
 HE_KEYS = {
     "he_linear",
@@ -242,10 +242,7 @@ class TestPresetConfigs(unittest.TestCase):
                 preset = yaml.safe_load(fh)
             extra_sections = set(preset) - {"encoder", "functions", "mpc", "nn"}
             self.assertFalse(extra_sections, f"{f}: {sorted(extra_sections)}")
-            wave = preset["encoder"].get("lut_indexing") in (
-                "wave",
-                "wave_prob",
-            )
+            wave = preset["encoder"].get("lut_indexing") == "wave"
             self.assertEqual(
                 set(preset["encoder"]),
                 ENCODER_KEYS | (WAVE_ENCODER_KEYS if wave else set()),
@@ -310,6 +307,9 @@ class TestPresetConfigs(unittest.TestCase):
             ("shaft_paper", "shaft"),
             ("crypten_paper", "crypten"),
             ("sigma_paper", "sigma"),
+            ("nimbus", "poly"),
+            ("puma", "poly"),
+            ("hybrid_he", "fss"),
         )
         self.assertEqual(dict(pairs), PrixConfig._REMOVED_PRESETS)
         for old, new in pairs:
@@ -352,7 +352,7 @@ class TestPresetConfigs(unittest.TestCase):
         _, cfg = _load("shaft")
         self.assertEqual(cfg.encoder.truncation, "egk")
         self.assertEqual(cfg.encoder.lut_indexing, "egk")
-        _, cfg = _load("puma")
+        _, cfg = _load("poly", _puma_overrides())
         self.assertEqual(
             (
                 cfg.functions.gelu.method,
@@ -389,6 +389,57 @@ class TestPresetConfigs(unittest.TestCase):
             self.assertIn(mode, PrixConfig._PRESET_FILES, name)
             self.assertIsInstance(ov, dict)
             self.assertTrue(desc)
+
+
+class TestPresetLists(unittest.TestCase):
+    """Every place that lists all modes names exactly the registered presets."""
+
+    def _presets(self):
+        from prix.config.config import PrixConfig
+
+        return set(PrixConfig._PRESET_FILES)
+
+    def _read(self, rel):
+        with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+            return f.read()
+
+    def test_lists_match_the_registry(self):
+        import re
+
+        import prix
+
+        doc = self._read("docs/modes_and_configuration.md")
+        table = set(re.findall(r'^\| (?:\*\*)?`"(\w+)"`', doc, re.M))
+
+        def loop(rel):
+            m = re.search(r"for mode in \[(.*?)\]:", self._read(rel), re.S)
+            return set(re.findall(r'\\?"(\w+)\\?"', m.group(1)))
+
+        api = re.search(
+            r"Switches PriX's active configuration preset \((.*?)\)",
+            self._read("docs/api_reference.md"),
+        )
+        lists = {
+            "docs/modes_and_configuration.md mode table": table,
+            "prix.set_mode docstring": set(
+                re.findall(r"^      - '(\w+)':", prix.set_mode.__doc__, re.M)
+            ),
+            "README.md mode loop": loop("README.md"),
+            "docs/quickstart.md mode loop": loop("docs/quickstart.md"),
+            "examples/07_tpu.ipynb mode loop": loop("examples/07_tpu.ipynb"),
+            "docs/api_reference.md set_mode": set(
+                re.findall(r'`"(\w+)"`', api.group(1))
+            ),
+        }
+        for where, names in lists.items():
+            self.assertEqual(names, self._presets(), where)
+
+    def test_removed_preset_files_are_gone(self):
+        from prix.config.config import PrixConfig
+
+        files = set(os.listdir(os.path.join(ROOT, "prix", "config")))
+        used = set(PrixConfig._PRESET_FILES.values())
+        self.assertEqual({f for f in files if f.endswith(".yaml")}, used)
 
 
 # ----------------------------------------------------------------------- tables
@@ -666,9 +717,20 @@ _SCALED = {
 }
 
 
-def _party_puma():
+def _puma_overrides():
+    """The `puma` paper variant's overrides on top of preset poly."""
+    sys.path.insert(0, os.path.join(ROOT, "benchmarks"))
+    from variants_ablation import ABLATION_VARIANTS
+
+    mode, overrides, _ = ABLATION_VARIANTS["puma"]
+    assert mode == "poly", mode
+    return dict(overrides)
+
+
+def _party_puma(overrides):
     import prix
 
+    prix.set_mode("poly", overrides=overrides)
     out = {}
     x = np.linspace(-6, 6, 97).astype(np.float32)
     out["gelu"] = np.asarray(prix.array(x).gelu().reconstruct(), np.float64)
@@ -840,8 +902,8 @@ class TestMPCNumerics(unittest.TestCase):
         _, got = run("default", {"encoder.lut_indexing": "egk"})
         self.assertLess(np.abs(got / v**-0.5 - 1).max(), 0.02)
 
-    def test_puma_preset(self):
-        r = _run(_party_puma, "puma")
+    def test_puma_variant(self):
+        r = _run(_party_puma, "poly", overrides=_puma_overrides())
         x = np.linspace(-6, 6, 97)
         self.assertLess(np.abs(r["gelu"] - _gelu(x)).max(), 0.02)
         self.assertLess(np.abs(r["silu"] - _silu(x)).max(), 0.02)

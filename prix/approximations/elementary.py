@@ -430,7 +430,7 @@ def _range_ext_inv_sqrt(self, kind):
         cmp_thresholds += [x_hi, 2.0 ** (-f)]
 
     if comm.fss_active(
-        cfg.encoder.lut_indexing in ("wave", "wave_prob")
+        cfg.encoder.lut_indexing == "wave"
         and getattr(cfg.mpc, "protocol", "beaver") == "fss"
     ):
         ys, lt = fss.fss_multi_lut_and_lt(

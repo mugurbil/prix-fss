@@ -242,9 +242,9 @@ GPU session: `NVIDIA A100-SXM4-40GB` (Google Colab), JAX `0.11.1`, commit `5b408
 | | block MAE (GPU) | 0.0010 | 0.0028 | 0.0028 | 0.0194 | 0.0017 | 0.0006 | 0.0180 | 0.0015 |
 <!-- generated:fss_gpu:end -->
 
-### 2.4 Deterministic vs. probabilistic truncation (2-round Wave)
+### 2.4 Wave LUT indexing
 
-`benchmarks/benchmark_fss_modes.py --ablation` runs the four combinations of `lut_indexing ∈ {wave, wave_prob}` × `truncation ∈ {egk, crypten}`; the paper's Section 6.4 discusses them. In short: probabilistic LUT indexing (`wave_prob`) is ~3× faster locally and needs 40 % less key but raises block MAE from 0.0028 to 0.019 (Curl's level); local product truncation (`crypten`) saves 25 % of the rounds with no measurable accuracy change on these blocks, but is not a secure protocol in general (Section 6.4 of the paper explains the wrap-around failure modes).
+`wave` reduces a LUT input to its bin index with Wave's Grotto DPF + DCF (`lut_indexing="wave"`, 2 rounds). `lut_indexing="sigma"` uses SIGMA's 1-round Truncate-Reduce and a $J$-level DPF instead: the same accuracy for one more round per lookup, with smaller keys and less local compute (on a GPU, 0.49 s vs. 0.81 s per `BERT-base` block). Wave's probabilistic variant (`lut_indexing="wave_prob"`), where each party shifts its own share of the index, is local share truncation and is rejected, like `truncation="crypten"`; it cost the same rounds and bytes as `wave` at 7× the block error.
 
 ### 2.5 Ring width: could PriX use $\mathbb{Z}_{2^{32}}$?
 

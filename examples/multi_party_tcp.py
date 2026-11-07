@@ -50,6 +50,7 @@ import numpy as np
 import prix
 import prix.communicator as comm
 from prix.config import cfg
+from prix.config.config import PrixConfig
 import prix.nn as nn
 
 
@@ -216,9 +217,9 @@ def run_mlp_workload(rank: int) -> None:
 def run_transformer_workload(rank: int) -> None:
     """Run Transformer block with Party 0 embeddings and Party 1 weights."""
     np.random.seed(0)
-    block = PrivateTransformerBlock(d_model=64, n_heads=4, d_ff=256).encrypt(
-        src=1
-    )
+    block = PrivateTransformerBlock(
+        d_model=64, n_heads=4, d_ff=256
+    ).make_private(src=1)
     tokens_plain = (
         np.random.randn(1, 16, 64).astype(np.float32) * 0.5
         if rank == 0
@@ -266,8 +267,8 @@ def main() -> None:
     parser.add_argument(
         "--mode",
         default="shaft",
-        choices=["curl", "poly", "shaft", "crypten", "fission"],
-        help="MPC approximation mode.",
+        choices=sorted(PrixConfig._PRESET_FILES),
+        help="MPC approximation mode (FSS presets need --world-size 2).",
     )
     parser.add_argument(
         "--provider",

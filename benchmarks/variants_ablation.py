@@ -22,8 +22,8 @@ Groups:
   * SIGMA attribution: SIGMA + range-extended LayerNorm, + first-order tables,
     + 48-bit comparisons and EGK truncation, and the pre-2027 bounded [0, 16)
     LayerNorm table;
-  * paper-configuration presets: sigma_published, puma, crypten_published,
-    wave_ext, curl_published.
+  * paper configurations: sigma_paper (SIGMA's published settings) and puma
+    (PUMA's approximations on top of `poly`).
 
 `python benchmarks/variants_ablation.py` prints the table.
 """
@@ -153,9 +153,31 @@ ABLATION_VARIANTS = {
         "SIGMA's published settings: f = 12, 50-bit comparisons, point-sampled "
         "tables, SIGMA GeLU/SiLU/nExp, 13-bit float rsqrt (ring stays Z_2^64)",
     ),
+    # PUMA (Dong et al., 2023) runs on SecretFlow-SPU with 3-party replicated
+    # sharing; here its approximations run in PriX's 2PC + dealer setting
+    # (Beaver triples, one-hot comparisons, EGK TruncPr), so costs are not
+    # PUMA's.
     "puma": (
-        "puma",
-        {},
+        "poly",
+        {
+            "encoder.precision_bits": 18,
+            # PUMA Pi_exp: 0 below -14, else (1 + x/2^8)^(2^8)
+            "functions.exp.method": "puma",
+            "functions.exp.iterations": 8,
+            "functions.exp.clip_lb": -14.0,
+            "functions.exp.all_neg": True,
+            # PUMA's 4-segment GeLU (deg 3 / deg 6 coefficients); SiLU as
+            # x * sigmoid(x)
+            "functions.gelu.method": "puma",
+            "functions.silu.method": "puma",
+            # SPU-style MSB normalisation + polynomial guess + 2 Newton steps
+            "functions.inv_sqrt.method": "spu",
+            "functions.inv_sqrt.spu_iters": 2,
+            "functions.inv_sqrt.spu_max_bits": 30,
+            "functions.reciprocal.method": "spu",
+            "functions.reciprocal.spu_iters": 2,
+            "functions.reciprocal.spu_max_bits": 30,
+        },
         "PUMA approximations in 2PC + dealer: exp with -14 clip, 4-segment "
         "GeLU (deg 3 / deg 6), SPU-style rsqrt / reciprocal with MSB "
         "normalisation, f = 18",

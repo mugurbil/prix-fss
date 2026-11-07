@@ -106,7 +106,7 @@ def _block(cfg_kw, layer, seed=0):
 def _private_vs_plain_party(cfg_kw, layer):
     blk, x = _block(cfg_kw, layer)
     ref = np.asarray(blk(x))
-    blk.encrypt(src=0)
+    blk.make_private(src=0)
     y = np.asarray(blk(prix.array(x, src=1)).reconstruct())
     return y, ref
 
@@ -149,7 +149,7 @@ class TestMoEBlock(unittest.TestCase):
 def _routing_party():
     blk, x = _block({}, 1)
     out = {}
-    blk.encrypt(src=0)
+    blk.make_private(src=0)
     xe = prix.array(x, src=1)
     out["oblivious"] = np.asarray(blk(xe).reconstruct())
     blk.mlp.routing = "revealed"
@@ -195,7 +195,7 @@ def _grad_party():
     ]
     for (m, k), v in zip(slots, plain, strict=True):
         m._parameters[k] = v
-    blk.encrypt(src=0).train()
+    blk.make_private(src=0).train()
     (blk(prix.array(x, src=1)) * c).sum().backward()
     # The expert-bias only moves the (non-differentiable) top-k choice, so it
     # gets no gradient.

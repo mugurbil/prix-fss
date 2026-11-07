@@ -47,10 +47,8 @@ def _worker_sharding_and_comm():
     mesh = init_device_mesh(tp_degree=tp)
     x_np = np.arange(32, dtype=np.float32).reshape(4, 8) / 10.0
 
-    x_col = shard_array(prix.cryptensor(x_np), col_sharded(mesh, ndim=2))
-    x_row = shard_array(
-        prix.cryptensor(x_np), row_sharded(mesh, axis=0, ndim=2)
-    )
+    x_col = shard_array(prix.array(x_np), col_sharded(mesh, ndim=2))
+    x_row = shard_array(prix.array(x_np), row_sharded(mesh, axis=0, ndim=2))
 
     s_col = comm.get().all_reduce(x_col.share, op="sum")
     s_row = comm.get().all_reduce(x_row.share, op="sum")
@@ -58,7 +56,7 @@ def _worker_sharding_and_comm():
         [x_col.share, x_row.share], op="sum", batched=True
     )
 
-    rec = np.asarray(x_col.get_plain_text())
+    rec = np.asarray(x_col.reconstruct())
     return {
         "tp": tp,
         "col_spec": _sharding_spec(s_col),
@@ -99,12 +97,12 @@ def _worker_linear_and_ffn():
     fc1_ref.set_parameter("bias", jnp.asarray(b1_np))
     fc2_ref.set_parameter("weight", jnp.asarray(w2_np))
     fc2_ref.set_parameter("bias", jnp.asarray(b2_np))
-    fc1_ref.encrypt()
-    fc2_ref.encrypt()
+    fc1_ref.make_private()
+    fc2_ref.make_private()
 
-    x_ref = prix.cryptensor(x_np)
+    x_ref = prix.array(x_np)
     h_ref = fc1_ref(x_ref).gelu()
-    y_ref = fc2_ref(h_ref).get_plain_text()
+    y_ref = fc2_ref(h_ref).reconstruct()
 
     # Sharded ParallelFFN
     ffn = nn.ParallelFFN(8, 16, activation="gelu", bias=True, mesh=mesh)
@@ -112,13 +110,13 @@ def _worker_linear_and_ffn():
     ffn.fc1.set_parameter("bias", jnp.asarray(b1_np))
     ffn.fc2.set_parameter("weight", jnp.asarray(w2_np))
     ffn.fc2.set_parameter("bias", jnp.asarray(b2_np))
-    ffn.encrypt()
+    ffn.make_private()
 
-    x_sh = shard_array(prix.cryptensor(x_np), replicated(mesh))
+    x_sh = shard_array(prix.array(x_np), replicated(mesh))
     h_sh = ffn.fc1(x_sh)
     h_act = h_sh.gelu()
     y_sh = ffn.fc2(h_act)
-    y_sh_plain = y_sh.get_plain_text()
+    y_sh_plain = y_sh.reconstruct()
 
     diff = float(np.max(np.abs(np.asarray(y_ref) - np.asarray(y_sh_plain))))
     return {
@@ -155,15 +153,15 @@ def _worker_parallel_mha_and_moe():
         getattr(mha_par, name).set_parameter("weight", jnp.asarray(w))
         getattr(mha_par, name).set_parameter("bias", jnp.asarray(b))
 
-    mha_ref.encrypt()
-    mha_par.encrypt()
+    mha_ref.make_private()
+    mha_par.make_private()
 
-    x_ref = prix.cryptensor(x_np)
-    x_sh = shard_array(prix.cryptensor(x_np), replicated(mesh))
+    x_ref = prix.array(x_np)
+    x_sh = shard_array(prix.array(x_np), replicated(mesh))
 
     q_heads = mha_par._split_heads(mha_par.q_proj(x_sh))
-    out_ref = np.asarray(mha_ref(x_ref).get_plain_text())
-    out_par = np.asarray(mha_par(x_sh).get_plain_text())
+    out_ref = np.asarray(mha_ref(x_ref).reconstruct())
+    out_par = np.asarray(mha_par(x_sh).reconstruct())
     mha_diff = float(np.max(np.abs(out_ref - out_par)))
 
     # ShardedMoE vs MoE
@@ -181,10 +179,10 @@ def _worker_parallel_mha_and_moe():
     moe_par.shared_up.set_parameter("weight", moe_ref.shared_up.weight)
     moe_par.shared_down.set_parameter("weight", moe_ref.shared_down.weight)
 
-    moe_ref.encrypt()
-    moe_par.encrypt()
-    moe_out_ref = np.asarray(moe_ref(x_ref).get_plain_text())
-    moe_out_par = np.asarray(moe_par(x_sh).get_plain_text())
+    moe_ref.make_private()
+    moe_par.make_private()
+    moe_out_ref = np.asarray(moe_ref(x_ref).reconstruct())
+    moe_out_par = np.asarray(moe_par(x_sh).reconstruct())
     moe_diff = float(np.max(np.abs(moe_out_ref - moe_out_par)))
 
     return {

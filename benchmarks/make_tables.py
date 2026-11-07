@@ -21,7 +21,6 @@ Inputs (all optional; a missing file just skips its tables):
     results/gpu_<name>.json             -> GPU tables
     results/accuracy_sweep.json         -> accuracy table, docs ranges
     results/fss_modes_cpu.json          -> FSS primitives / key-size tables
-    results/fss_trunc_ablation_cpu.json -> truncation ablation table
 Outputs:
     paper/tables/*.tex                tabular bodies, \input{} by paper/prix.tex
     paper/tables/numbers.tex          \newcommand macros for prose numbers
@@ -94,43 +93,11 @@ OP_ROWS = [
 FSS_COLS = [
     ("default", "PriX default", r'\texttt{mode="default"}'),
     ("fss", "PriX FSS", r'\texttt{mode="fss"}'),
-    ("wave_det", "Wave", r'\texttt{mode="wave"}'),
+    ("wave", "Wave", r'\texttt{mode="wave"}'),
     ("sigma", "SIGMA", r'\texttt{mode="sigma"}'),
     ("fusefss", "FuseFSS", r'\texttt{mode="fusefss"}'),
     ("curl", "Curl", r'\texttt{mode="curl"}'),
     ("shaft", "SHAFT", r'\texttt{mode="shaft"}'),
-]
-ABL_COLS = [
-    (
-        "wave_sigma_tr",
-        r"\texttt{wave\_sigma\_tr}",
-        r'\texttt{lut\_indexing="sigma", truncation="egk"}',
-    ),
-    (
-        "wave_prob",
-        r"\texttt{wave\_prob}",
-        r'\texttt{lut\_indexing="wave\_prob", truncation="egk"}',
-    ),
-    (
-        "wave_det_egk",
-        r"\texttt{wave\_det\_egk}",
-        r'\texttt{lut\_indexing="wave", truncation="egk"}',
-    ),
-    (
-        "wave_det_crypten",
-        r"\texttt{wave\_det\_crypten}",
-        r'\texttt{lut\_indexing="wave", truncation="crypten"}',
-    ),
-    (
-        "wave_prob_egk",
-        r"\texttt{wave\_prob\_egk}",
-        r'\texttt{lut\_indexing="wave\_prob", truncation="egk"}',
-    ),
-    (
-        "wave_prob_crypten",
-        r"\texttt{wave\_prob\_crypten}",
-        r'\texttt{lut\_indexing="wave\_prob", truncation="crypten"}',
-    ),
 ]
 ACC_ROWS = [
     ("exp(neg)", r"$\exp$, $[-8, 0]$"),
@@ -158,9 +125,9 @@ def _pct(v, more="fewer", less="more"):
 
 def md_default_claims():
     """Return README + docs §2.1 summary comparing default with SIGMA."""
-    if "default_vs_sigma_ext" not in CLAIMS:
+    if "default_vs_sigma" not in CLAIMS:
         return None, None
-    cl, tx, mae_d, mae_s, mae_sig = CLAIMS["default_vs_sigma_ext"]
+    cl, tx, mae_d, mae_s = CLAIMS["default_vs_sigma"]
     parts = (
         f"{_pct(cl['Rounds'])} rounds, "
         f"{_pct(cl['Online'], 'less', 'more')} online traffic, "
@@ -169,10 +136,8 @@ def md_default_claims():
     )
     readme = (
         f"- **Strong default.** On BERT-base the default preset needs {parts} "
-        f"than SIGMA with the same range-extended LayerNorm, at comparable "
-        f"accuracy (block MAE {mae_d:.2g} vs. {mae_s:.2g}), and it stays "
-        f"accurate on real checkpoints where SIGMA's published configuration "
-        f"does not "
+        f"than SIGMA, with lower block error (MAE {mae_d:.2g} vs. "
+        f"{mae_s:.2g}) "
         f"([details](docs/benchmarks.md"
         f"#2-fss-and-wavelet-modes-default-wave-sigma-curl-shaft))."
     )
@@ -180,11 +145,10 @@ def md_default_claims():
     docs = (
         f"- **vs. SIGMA**: PriX's `sigma` mode reproduces SIGMA's "
         f"communication and key sizes within {sigma_pct}% (Tables 2/5 of their "
-        f"paper). Against SIGMA with the default preset's range-extended "
-        f"LayerNorm (`sigma_ext`, equal robustness), the `default` preset "
-        f"needs **{parts}** (block MAE {mae_d:.2g} vs. {mae_s:.2g}; SIGMA's "
-        f"published configuration gives {mae_sig:.2g} on random weights and "
-        f"fails on real checkpoints, §2.8). SIGMA's C++/CUDA build remains "
+        f"paper). Against `sigma`, whose `float_lut` inverse square root "
+        f"covers every positive input, the `default` preset needs "
+        f"**{parts}** (block MAE {mae_d:.2g} vs. {mae_s:.2g}: first-order "
+        f"vs. zeroth-order tables). SIGMA's C++/CUDA build remains "
         f"faster per PRG call (AES-NI; PriX is Python/XLA) and ships a "
         f'cryptographic PRG (PriX: `fss_prg="chacha"`).'
     )
@@ -241,7 +205,7 @@ def load(name):
     if not p:
         return None
     with open(p) as f:
-        d = json.load(f)
+        d = json.load(f, object_hook=_prov.rename_legacy_variants)
     _LOADED_FROM[id(d)] = os.path.relpath(p, HERE)
     return _alias_extrapolated(d)
 
@@ -913,18 +877,10 @@ def fss_tables(d, d_online=None):
         )
         if a.get("mae") and b.get("mae"):
             macro("DefaultVsSigmaMaeX", f"{b['mae'] / a['mae']:.1f}")
-    sig_ext_key = (
-        "sigma_ext"
-        if _bb("default", "sigma_ext")
-        else ("sigma" if _bb("default", "sigma") else None)
-    )
-    if sig_ext_key:
-        # Against SIGMA with the same range-extended LayerNorm: equal accuracy
-        # and robustness (SIGMA's published LayerNorm table fails on real
-        # checkpoints; benchmarks/real_weights.py).
+    if _bb("default", "sigma"):
         a, b = (
             d["default"]["models"]["bert_base"],
-            d[sig_ext_key]["models"]["bert_base"],
+            d["sigma"]["models"]["bert_base"],
         )
         cl = {
             "Rounds": 100 * (1 - a["total_rounds"] / b["total_rounds"]),
@@ -933,18 +889,11 @@ def fss_tables(d, d_online=None):
             "Key": 100
             * (1 - a["total_key_gb_1p_l128"] / b["total_key_gb_1p_l128"]),
         }
-        for k, v in cl.items():
-            macro(f"DefaultVsSigmaExt{k}Pct", f"{v:.0f}")
-        macro(
-            "DefaultVsSigmaExtTimeX",
-            f"{b['total_time_s'] / a['total_time_s']:.1f}",
-        )
-        CLAIMS["default_vs_sigma_ext"] = (
+        CLAIMS["default_vs_sigma"] = (
             cl,
             b["total_time_s"] / a["total_time_s"],
             a["mae"],
             b["mae"],
-            d["sigma"]["models"]["bert_base"]["mae"] if _bb("sigma") else None,
         )
     if "gelu" in d.get("sigma", {}).get("primitives", {}):
         g = d["sigma"]["primitives"]["gelu"]["key_bytes_per_elem_l128"]
@@ -953,7 +902,7 @@ def fss_tables(d, d_online=None):
     bert_presets = [
         ("default", "PriX default"),
         ("fss", "PriX FSS"),
-        ("wave_det", "Wave (det)"),
+        ("wave", "Wave"),
         ("sigma", "SIGMA"),
         ("fusefss", "FuseFSS"),
         ("curl", "Curl"),
@@ -1010,11 +959,10 @@ def fss_tables(d, d_online=None):
             "PriX FSS (3-round symmetric wave/spline LUTs + "
             "single-key comparisons)"
         ),
-        "wave_det": "2-round Wave (Grotto DPF + DCF)",
+        "wave": "2-round Wave (Grotto DPF + DCF)",
         "wave_sigma_tr": (
             "Wave tables, SIGMA Truncate-Reduce indexing (3 rounds)"
         ),
-        "wave_prob": "Wave tables, probabilistic indexing",
         "sigma": "SIGMA 0th-order Haar FSS LUTs + float_lut inv_sqrt",
         "sigma_ext": "SIGMA with the default preset's LayerNorm domain",
         "fusefss": "FuseFSS 2-round spline gates (Ma et al., ICML 2026)",
@@ -1024,9 +972,8 @@ def fss_tables(d, d_online=None):
     cfgname = {
         "default": "`default`",
         "fss": "`fss`",
-        "wave_det": "`wave`",
+        "wave": "`wave`",
         "wave_sigma_tr": '`wave`, `lut_indexing="sigma"`',
-        "wave_prob": '`wave`, `lut_indexing="wave_prob"`',
         "sigma": "`sigma`",
         "sigma_ext": "`sigma` + wide `inv_sqrt`",
         "fusefss": "`fusefss`",
@@ -1074,123 +1021,6 @@ def fss_tables(d, d_online=None):
         "| | | | |"
     )
     return "\n".join(md)
-
-
-def ablation_table(d):
-    """Write tab:wave_trunc_ablation LaTeX table."""
-    if d is None:
-        return
-    if not guard("tab:wave_trunc_ablation", variant_entries(d)):
-        return
-    prov_row("tab:wave_trunc_ablation", "benchmark_fss_modes.py --ablation", d)
-    keys = [c[0] for c in ABL_COLS if c[0] in d]
-    lines = []
-    for sub, label in [
-        ("gelu_128x3072", r"$\operatorname{GeLU}$ $(1, 128, 3072)$"),
-        ("softmax_12x128x128", r"$\operatorname{Softmax}$ $(1, 12, 128, 128)$"),
-        ("layernorm_128x768", r"$\operatorname{LayerNorm}$ $(1, 128, 768)$"),
-    ]:
-        P = [d[k]["sublayers"].get(sub) for k in keys]
-        if any(p is None for p in P):
-            continue
-        rds = [p["rounds"] for p in P]
-        mb = [2 * p["online_bytes_1p"] / 1e6 for p in P]
-        tm = [p["time_s"] for p in P]
-        mae = [p["mae"] for p in P]
-        mx = [p["max_err"] for p in P]
-        lines.append(f"\\multirow{{2}}{{*}}{{{label}}}")
-        lines.append(
-            " & Rounds / 2P Comm & "
-            + " & ".join(
-                bold_best(
-                    rds,
-                    [
-                        f"{r} rds / ${b:.2f}\\,\\text{{MB}}$"
-                        for r, b in zip(rds, mb, strict=True)
-                    ],
-                )
-            )
-            + r" \\"
-        )
-        lines.append(
-            " & Time / MAE / Max & "
-            + " & ".join(
-                f"${t:.3f}\\,\\text{{s}}$ / ${texsci(a)}$ / ${texsci(b)}$"
-                for t, a, b in zip(tm, mae, mx, strict=True)
-            )
-            + r" \\"
-        )
-        lines.append(r"\midrule")
-    for mod, label in [
-        ("bert_base", r"\texttt{BERT-base} (12L, $L=128$)"),
-        ("bert_large", r"\texttt{BERT-large} (24L, $L=128$)"),
-        ("gpt2_64", r"\texttt{GPT-2} (12L, $L=64$)"),
-    ]:
-        P = [d[k]["models"].get(mod) for k in keys]
-        if any(p is None for p in P):
-            continue
-        rds = [p["total_rounds"] for p in P]
-        gb = [p["total_online_gb_2p"] for p in P]
-        tm = [p["total_time_s"] for p in P]
-        mae = [p["mae"] for p in P]
-        mx = [p["max_err"] for p in P]
-        lines.append(f"\\multirow{{3}}{{*}}{{{label}}}")
-        lines.append(
-            " & Rounds / 2P Comm & "
-            + " & ".join(
-                bold_best(
-                    rds,
-                    [
-                        f"{r:,} rds / ${b:.3f}\\,\\text{{GB}}$"
-                        for r, b in zip(rds, gb, strict=True)
-                    ],
-                )
-            )
-            + r" \\"
-        )
-        lines.append(
-            " & Total Time & "
-            + " & ".join(
-                bold_best(tm, [f"${v:.2f}\\,\\text{{s}}$" for v in tm])
-            )
-            + r" \\"
-        )
-        lines.append(
-            " & Block MAE / Max & "
-            + " & ".join(
-                bold_best(
-                    mae,
-                    [
-                        f"${a:.4f}$ / ${b:.4f}$"
-                        for a, b in zip(mae, mx, strict=True)
-                    ],
-                )
-            )
-            + r" \\"
-        )
-        lines.append(r"\midrule")
-    if not lines:
-        return
-    lines = lines[:-1]
-    cols = [c for c in ABL_COLS if c[0] in d]
-    header = (
-        r"\textbf{Benchmark} & \textbf{Metric} & "
-        + " & ".join(f"\\textbf{{{c[1]}}}" for c in cols)
-        + r" \\"
-        + "\n"
-        + " & & "
-        + " & ".join(f"({c[2]})" for c in cols)
-        + r" \\"
-        + "\n"
-        + r"\midrule"
-        + "\n"
-    )
-    write(
-        os.path.join(TABLES, "fss_trunc_ablation.tex"),
-        tabular(
-            "@{}ll" + "c" * len(cols) + "@{}", header + "\n".join(lines) + "\n"
-        ),
-    )
 
 
 # ------------------------------------------------ markdown (docs/benchmarks.md)
@@ -1700,7 +1530,7 @@ def ring_sweep_tables(d):
 NET_VARIANTS = [
     ("default", "PriX default"),
     ("fss", "PriX FSS"),
-    ("wave_det", "Wave"),
+    ("wave", "Wave"),
     ("sigma", "SIGMA"),
     ("fusefss", "FuseFSS"),
     ("curl", "Curl"),
@@ -1803,7 +1633,7 @@ MODERN_ROWS = [
 MODERN_COLS = [
     ("default", "PriX default"),
     ("fss", "PriX FSS"),
-    ("wave_det", "Wave"),
+    ("wave", "Wave"),
     ("sigma", "SIGMA"),
     ("fusefss", "FuseFSS"),
     ("curl", "Curl"),
@@ -1879,7 +1709,7 @@ RW_VARIANTS = [
     ("fss", "PriX FSS"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
-    ("wave_det", "Wave (det.)"),
+    ("wave", "Wave"),
     ("sigma", "SIGMA"),
     ("curl", "Curl"),
     ("shaft", "SHAFT"),
@@ -1980,7 +1810,7 @@ PRG_CONFIGS = [
 PRG_VARIANTS = [
     ("default", "PriX default"),
     ("sigma", "SIGMA"),
-    ("wave_det", "Wave"),
+    ("wave", "Wave"),
 ]
 # effective FSS PRG tag recorded by the driver -> PRG_CONFIGS key
 _PRG_TAGS = {
@@ -2568,7 +2398,6 @@ def main(argv=None):
     fss_md = fss_tables(
         load("fss_modes_cpu.json"), load("fss_modes_cpu_online.json")
     )
-    ablation_table(load("fss_trunc_ablation_cpu.json"))
     docs_bench = os.path.join(ROOT, "docs", "benchmarks.md")
     if fss_md:
         replace_block(

@@ -34,7 +34,7 @@ def _io_party(d):
     prix.save(w if rank == 0 else None, os.path.join(d, "w.npz"), src=0)
     prix.comm.get().barrier()
     enc = prix.load(os.path.join(d, "w.npz"), src=0)
-    plain = prix.load(os.path.join(d, "w.npz"), src=0, encrypted=False)
+    plain = prix.load(os.path.join(d, "w.npz"), src=0, private=False)
     x = prix.array(np.array([1.5, -2.25], dtype=np.float32), src=1)
     prix.save_shares(
         {"x": x, "k": [x * 2.0, "tag"]}, os.path.join(d, "ckpt.npz")
@@ -139,7 +139,7 @@ def _torch_models():
 def _convert_party(name):
     model, shape = _torch_models()[name]
     x = np.random.default_rng(0).uniform(-1, 1, size=shape).astype(np.float32)
-    pm = prix.nn.from_pytorch(model, torch.from_numpy(x)).encrypt(src=0)
+    pm = prix.nn.from_pytorch(model, torch.from_numpy(x)).make_private(src=0)
     pm.eval()
     y = pm(prix.array(x, src=1))
     with torch.no_grad():

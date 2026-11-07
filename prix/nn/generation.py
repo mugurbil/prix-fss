@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Encrypted KV caching and private speculative decoding for PriX.
+"""Private KV caching and private speculative decoding for PriX.
 
 Key capabilities:
 1. `KVCache`: Stores secret-shared (`prix.Array`) or plaintext (`jax.Array`)
@@ -319,7 +319,7 @@ class CachedDecoderBlock(Module):
 class CachedDecoderLM(Module):
     """Multi-layer autoregressive Transformer decoder.
 
-    Supports encrypted KV-cached generation and speculative decoding
+    Supports private KV-cached generation and speculative decoding
     verification.
     """
 
@@ -372,7 +372,7 @@ def _greedy_token(logits_step):
     if _is_private(logits_step):
         idx_enc = logits_step.argmax(dim=-1, one_hot=False)
         return (
-            np.rint(np.asarray(idx_enc.get_plain_text()))
+            np.rint(np.asarray(idx_enc.reconstruct()))
             .reshape(logits_step.shape[0])
             .astype(np.int64)
         )
@@ -548,14 +548,12 @@ def speculative_decode(
             prefix_valid_enc = oblivious_prefix_and(matches_enc)
             n_acc = int(
                 np.rint(
-                    np.asarray(prefix_valid_enc.sum(dim=1).get_plain_text())
+                    np.asarray(prefix_valid_enc.sum(dim=1).reconstruct())
                 ).reshape(-1)[0]
             )
             n_emit = min(n_acc + 1, rem)
             emitted = (
-                np.rint(
-                    np.asarray(target_preds_enc[:, :n_emit].get_plain_text())
-                )
+                np.rint(np.asarray(target_preds_enc[:, :n_emit].reconstruct()))
                 .reshape(verify_emb.shape[0], n_emit)
                 .astype(np.int64)
             )

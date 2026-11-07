@@ -39,7 +39,7 @@ has ablation && run "R6 truncation x indexing ablation" \
   $PY benchmarks/benchmark_fss_modes.py --ablation --repeats 5 --models bert_base,bert_large,gpt2_64
 has net && run "WP-F emulated local / LAN / WAN" bash benchmarks/run_network.sh
 has modern && run "WP-M modern blocks (random weights)" \
-  $PY benchmarks/benchmark_fss_modes.py --modes default,wave_det,sigma_ext,curl,shaft \
+  $PY benchmarks/benchmark_fss_modes.py --modes default,wave,sigma_ext,curl,shaft \
     --models gemma3_270m,gemma2_2b,qwen3_06b,smollm2_135m,vit_b16,smollm2_135m_full \
     --skip-primitives --skip-sublayers --repeats 2 --out "$RES/fss_modern_cpu.json"
 has real && run "WP-M real checkpoints, every mode (incl. fixed crypten) + Moonlight MoE" bash -c "
@@ -52,9 +52,9 @@ has attribution && run "real-weight failure attribution" bash -c "
 has accuracy && run "R4 accuracy sweep" $PY benchmarks/accuracy_sweep.py
 has ring && run "WP-0 ring sweep" $PY benchmarks/ring_sweep.py --modes default,sigma_ext
 has prg && run "PRG cost: SplitMix64 vs ChaCha 8/12/20" bash -c "
-  $PY benchmarks/benchmark_fss_modes.py --modes default,sigma,wave_det --models bert_base --repeats 3 \
+  $PY benchmarks/benchmark_fss_modes.py --modes default,sigma,wave --models bert_base --repeats 3 \
       --fss-prg splitmix64 --out '$RES/fss_prg_cost_cpu_splitmix64.json' || exit 1
-  for r in 8 12 20; do $PY benchmarks/benchmark_fss_modes.py --modes default,sigma,wave_det --models bert_base \
+  for r in 8 12 20; do $PY benchmarks/benchmark_fss_modes.py --modes default,sigma,wave --models bert_base \
       --repeats 3 --fss-prg chacha --fss-prg-rounds \$r --out '$RES/fss_prg_cost_cpu_chacha'\$r'.json' || exit 1; done"
 has dealer && run "offline dealer: generation, shipping, setup, online (LAN/WAN for default)" \
   $PY benchmarks/benchmark_dealer.py --modes default,sigma,wave,curl,shaft,crypten --models bert_base,gpt2_64 \

@@ -101,7 +101,7 @@ We reimplement these protocols on a common substrate and find that their approxi
 We trace most of these failures to the inverse square root in LayerNorm and RMSNorm, whose inputs in real models span many orders of magnitude, and to the first-order bias of piecewise-constant lookup tables.
 
 We present \textbf{PriX}, an MPC framework for transformers built on JAX that compiles local protocol steps to XLA kernels on CPUs and GPUs.
-PriX implements eight protocol families behind a single API and fixed-point layer, enabling like-for-like comparison.
+PriX implements ten protocol presets, two of its own and eight published protocol families, behind a single API and fixed-point layer, enabling like-for-like comparison.
 Its default mode evaluates nonlinearities with FSS-based piecewise-linear splines fitted at Chebyshev nodes, a four-window range-extended inverse square root, and tail-safe gating.
 On 12-layer BERT-base it reproduces the plaintext prediction on every evaluated SST-2, MRPC, and MNLI example, and on a single BERT-base block it has $7.9\times$ lower error than SIGMA with \DefaultVsSigmaRoundsPct\% fewer rounds and \DefaultVsSigmaKeyPct\% smaller keys.
 Exact limb-decomposed ring GEMMs and fused FSS evaluation make PriX \cpuLlmSpeedupGeomean$\times$ faster than CrypTen on CPU (geometric mean over \cpuNumConfigs{} configurations; \cpuLlmOnlineSpeedupGeomean$\times$ online-only).
@@ -140,7 +140,7 @@ Our attribution experiments point to two causes: normalization inputs in real mo
 \end{figure}
 
 We address both problems with \textbf{PriX} (\emph{Private Transformers Accelerated with JAX}), an open-source MPC framework built on JAX and XLA~\cite{bradbury2018jax}.
-PriX implements eight protocol families behind one API and one fixed-point layer, and compiles the local computation between communication rounds into fused XLA kernels on CPUs and GPUs.
+PriX implements ten protocol presets (two of its own and eight published protocol families) behind one API and one fixed-point layer, and compiles the local computation between communication rounds into fused XLA kernels on CPUs and GPUs.
 Its default mode combines SIGMA-style FSS lookups with piecewise-linear splines fitted at Chebyshev nodes and a four-window range-extended inverse square root.
 As Figure~\ref{fig:teaser} shows, PriX is \cpuLlmSpeedupGeomean$\times$ faster than CrypTen on CPU and \gpuLlmSpeedupGeomean$\times$ faster on a T4 GPU when both run the same approximations.
 
@@ -290,7 +290,7 @@ PriX's approximation stack combines four pieces: Chebyshev-node spline tables fo
 Tail-safe gating evaluates $\operatorname{GeLU}(x) = \operatorname{ReLU}(x) - g(|x|)$, where $g(t) = t\,\Phi(-t)$ decays to zero.
 Only $g$ is tabulated, on $|x| < w$ ($w = 4$ for $\operatorname{GeLU}$, $w = 16$ for $\operatorname{SiLU}$), and multiplied by $[|x| < w]$ so that out-of-range inputs follow the exact asymptote instead of wrapping around the table.
 In the two-party FSS preset (\texttt{fss}), tables are indexed with Wave's Grotto prefix-parity DPF and an arithmetic DCF wrap check~\cite{reis2025wave,storrier2023grotto}, which extracts both the exact bin index and the in-bin offset in a single opening round (saving the extra round of SIGMA's $\Pi^{\text{TR}}$~\cite{gupta2024sigma}), and table outputs carry $s = 12$ extra fractional bits whose $\gg s$ shift is deferred into the next multiplication's $\mathsf{TruncPr}$ ($g(|x|) \cdot [|x| < w]$ in $\operatorname{GeLU}$/$\operatorname{SiLU}$, $(x - \mu) \cdot \text{inv\_std}$ in LayerNorm, and $\exp \cdot \text{inv\_sum}$ in Softmax).
-With 48-bit FSS comparisons and probabilistic truncation for products, a $\operatorname{GeLU}$ or $\operatorname{SiLU}$ in \texttt{fss} costs 5 rounds and 64.25 bytes of online traffic per element.
+With 48-bit FSS comparisons and probabilistic truncation for products, a $\operatorname{GeLU}$ or $\operatorname{SiLU}$ in \texttt{fss} costs 3 rounds and 64.25 bytes of online traffic per element.
 
 \subsection{Comparisons Without FSS}
 \label{sec:onehot_cmp}
@@ -369,7 +369,7 @@ The \texttt{default} preset combines this comparison (\texttt{mpc.cmp: onehot}, 
 \begin{table*}[t]
 \centering
 \small
-\caption{The eight protocol presets unified in PriX. Rounds and traffic are measured for one batched $\operatorname{GeLU}$ over 4096 elements in $[-4, 4]$ ($f = 16$, 2 parties): the rounds are synchronous wait points and the traffic is the bytes each party sends per element (for \texttt{fission}, to the evaluator). Truncation specifies both LUT bin-index reduction (shifting right by $\mathfrak{j}$ bits) and fixed-point multiplication rescaling (shifting right by $f$ bits).}
+\caption{The ten protocol presets unified in PriX. Rounds and traffic are measured for one batched $\operatorname{GeLU}$ over 4096 elements in $[-4, 4]$ ($f = 16$, 2 parties): the rounds are synchronous wait points and the traffic is the bytes each party sends per element (for \texttt{fission}, to the evaluator). Truncation specifies both LUT bin-index reduction (shifting right by $\mathfrak{j}$ bits) and fixed-point multiplication rescaling (shifting right by $f$ bits).}
 \label{tab:protocol_landscape}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{lllccc}
@@ -377,11 +377,13 @@ The \texttt{default} preset combines this comparison (\texttt{mpc.cmp: onehot}, 
 \textbf{Preset} & \textbf{Activation / Nonlinearity Method} & \textbf{LUT Indexing / Product Truncation} & \textbf{Rounds} & \textbf{Traffic} & \textbf{Parties ($N$)} \\
 \midrule
 \texttt{default} & Chebyshev-node spline LUT + tail-safe gating & Exact floor via one-hot comparison (LUT) / $\mathsf{TruncPr}$ (mul) & 9 & 75.75 B/elem & $N \ge 2$ \\
+\texttt{fss} & Chebyshev-node spline LUT + tail-safe gating & Grotto DPF + arithmetic DCF (LUT), final shift deferred into the next $\mathsf{TruncPr}$ / $\mathsf{TruncPr}$ (mul) & 3 & 64.25 B/elem & 2 \\
 \texttt{wave} & Wavelet LUT ($\text{bior}(5,3)$) + Grotto DPF/DCF~\cite{reis2025wave,storrier2023grotto} & Grotto DPF Tail (LUT), final shift deferred into the next $\mathsf{TruncPr}$ / $\mathsf{TruncPr}$ (mul) & 2 & 40 B/elem & 2 \\
-\texttt{sigma} & Pointwise DPF LUT + Grotto DCF~\cite{gupta2024sigma,storrier2023grotto} & SIGMA $\Pi^{\text{TR}}$ (LUT) / $\Pi^{\text{ARS}}$ (mul) & 6 & 56 B/elem & 2 \\
+\texttt{sigma} & Pointwise DPF LUT + Grotto DCF~\cite{gupta2024sigma,storrier2023grotto} & SIGMA $\Pi^{\text{TR}}$ (LUT) / $\Pi^{\text{ARS}}$ (mul) & 6 & 56.25 B/elem & 2 \\
+\texttt{fusefss} & Fused degree-2 spline gate (one vector-payload DCF)~\cite{fusefss2026} & DCF interval selection on $x + r$ / $\Pi^{\text{ARS}}$ (mul) & 2 & 16 B/elem & 2 \\
 \texttt{curl} & Wavelet LUT ($\text{bior}(5,3)$)~\cite{santos2024curl} & Probabilistic $\mathsf{TruncPr}$~\cite{escudero2020improved} & 4 & 40 B/elem & $N \ge 2$ \\
-\texttt{shaft} & 1-Round Fourier Series + ODE Softmax~\cite{kei2025shaft} & Probabilistic $\mathsf{TruncPr}$ & 6 & 76 B/elem & $N \ge 2$ \\
-\texttt{poly} & PUMA/BOLT/Nimbus Piecewise Polynomials~\cite{dong2023puma,pang2024bolt} & Probabilistic $\mathsf{TruncPr}$ & 9 & 124 B/elem & $N \ge 2$ \\
+\texttt{shaft} & 1-Round Fourier Series + ODE Softmax~\cite{kei2025shaft} & Probabilistic $\mathsf{TruncPr}$ & 5 & 43.38 B/elem & $N \ge 2$ \\
+\texttt{poly} & PUMA/BOLT/Nimbus Piecewise Polynomials~\cite{dong2023puma,pang2024bolt} & Probabilistic $\mathsf{TruncPr}$ & 8 & 91.38 B/elem & $N \ge 2$ \\
 \texttt{crypten} & Limit Exp + Newton--Raphson Reciprocal/InvSqrt~\cite{knott2021crypten} & Probabilistic $\mathsf{TruncPr}$ & 81 & 760 B/elem & $N \ge 2$ \\
 \texttt{fission} & Hybrid Permute-and-Reveal Evaluator~\cite{ugurbil2025fission} & Plaintext Exact & 1 & 8 B/elem & $N \ge 2$ (+1 eval) \\
 \bottomrule
@@ -400,10 +402,10 @@ They follow the published algorithms, but not necessarily the published ring siz
     \item \textbf{\texttt{fusefss}:} \texttt{sigma} with $\operatorname{GeLU}$, $\operatorname{SiLU}$, $\operatorname{erf}$, $\operatorname{sigmoid}$, $\tanh$ and the softmax exponential evaluated as fused spline gates in the style of FuseFSS~\cite{fusefss2026}: one opening of $x + r$, one leaf-folded vector-payload DCF on the masked input ($k - 1$ internal levels plus two leaf value correction words), evaluated at every interval start, that selects the active interval of a public degree-2 partition (8 intervals for $\operatorname{GeLU}$ and $\operatorname{SiLU}$, 12 for the others), local evaluation of that interval's polynomial, and one truncation. FuseFSS evaluates the polynomial on the secret $x$ with Beaver multiplications; we instead have the dealer re-expand each piece around the mask (the spline encoding of~\cite{boyle2021fss}), so evaluation in the public $x + r$ is local (2 rounds, 16 B/elem; interval endpoints are compared at $f_{\text{idx}} = 6$ fractional bits with $2^{-6}$-overlapped Chebyshev pieces evaluated at full $f = 16$-bit precision, giving a 14-bit vector DCF on activations with $|x| < 2^7 - 2^{-6}$ and a 19-bit vector DCF on $\exp$ with $-2^{12} + 2^{-6} < x \le 0$). Horner evaluation uses reduced polynomial precision $f_{\text{poly}} \le f$ (\texttt{spline\_poly\_bits}: 11 for activations, 12 for $\exp$) with modulo-$2^{f_{\text{poly}} + \text{input\_bits} + 1}$ wrap-around corrected exactly in public binomial-shift matrices $(W_{\text{lo}}, W_{\text{hi}})$ at zero extra DCF or online cost, cutting the ARS shift from 28 to 18 bits. With \texttt{encoder.spline\_defer\_shift}, the gate returns shares directly at $f + 14 = 30$ bits in 1 round and 8 B/elem online (600 B key on $\operatorname{GeLU}$ and 800 B on $\exp$), folding the shift into a following linear layer or softmax product. The re-expanded payloads are linear in $\rho = (1, -r, r^2)$ with public coefficients, so a single DCF for $\rho \cdot 1\{z < r \bmod 2^k\}$ with cyclic summation by parts serves every interval start $a_i$ via $1\{u < a_i\} = 1\{(\hat x - a_i) \bmod 2^k < r\} - 1\{\hat x < r\} + 1\{\hat x < a_i\}$ (the interval-containment identity of~\cite{boyle2021fss}, with $u = x \bmod 2^k$); $r$-dependent values enter only as that DCF's payload, where each correction word a party receives is masked by PRG output under the other party's seed, and as additive shares of $\rho$. The key is therefore one DCF per element, independent of the interval count. FuseFSS's artifact (\texttt{ponyyuhan/FuseFSS} at \texttt{6f8dbbe}) does not do this. In its mask-aware interval lookup on more than 16 input bits, including the default 64 bits of its \texttt{GpuSecureSufProgram}, it stores these differences unshared in both parties' keys (\texttt{src/interval\_lut.cpp}, \texttt{src/dmpf.cpp}), and one party's key alone determines $r$: our attack against the artifact's own key generation recovers $r$ in 4000 of 4000 trials (degree-2 $\operatorname{GeLU}$, 24 to 64 input bits). Inputs of at most 16 bits, which its SIGMA integration uses, are instead looked up in secret-shared dense tables and do not leak $r$ this way. Its GPU path also masks a whole batch with one scalar mask (\texttt{src/bench/bench\_fusefss\_model.cpp}), which reveals every pairwise difference $x_i - x_j$. \texttt{fusefss} draws a fresh mask per element.
     \item \textbf{\texttt{curl}:} wavelet tables evaluated with one-hot correlation vectors over arithmetic shares, with probabilistic truncation~\cite{santos2024curl}.
     \item \textbf{\texttt{shaft}:} Fourier-series activations from trigonometric triples, and an iterative ODE solver for $\operatorname{Softmax}$~\cite{kei2025shaft}.
-    \item \textbf{\texttt{poly}:} degree-4 piecewise polynomials selected by Kogge--Stone comparisons, following PUMA and BOLT~\cite{dong2023puma,pang2024bolt}.
+    \item \textbf{\texttt{poly}:} degree-4 piecewise polynomials selected by one-hot comparisons (\texttt{mpc.cmp: onehot}), following PUMA and BOLT~\cite{dong2023puma,pang2024bolt}.
     \item \textbf{\texttt{crypten}:} CrypTen's polynomial series, limit approximation of $\exp$, and Newton--Raphson iterations~\cite{knott2021crypten}.
     \item \textbf{\texttt{fission}:} nonlinearities are evaluated by a third, non-colluding party on randomly permuted (not masked) plaintext values~\cite{ugurbil2025fission}.
-    \item \textbf{\texttt{fss}:} the tables and methods of PriX evaluated with function secret sharing: first-order Chebyshev-node spline LUTs (including 128-knot $\operatorname{SiLU}$ on $[0, 16)$) with Wave's Grotto DPF + arithmetic DCF indexing and deferred output shift ($s = 12$, boosted to $s + 2(j - f)$ when $j > f$). Compared to $\Pi^{\text{TR}}$ indexing with an explicit LUT shift, this cuts 2 rounds and 16 B/elem from every spline lookup ($\operatorname{GeLU}$ and $\operatorname{SiLU}$: $7 \to 5$ rounds, $80.25 \to 64.25$ B/elem, with $16\times$ lower $\operatorname{SiLU}$ error; reciprocal: $4 \to 2$ rounds, $56 \to 40$ B/elem; range-extended inverse square root: $7 \to 5$ rounds, $344.62 \to 280.62$ B/elem; Softmax: $25 \to 22$ rounds, $105.22 \to 89.09$ B/elem; LayerNorm: $13 \to 11$ rounds, $37.78 \to 36.78$ B/elem, and $2\times$ lower error by folding the inverse-square-root LUT shift directly into the $(x - \mu) \cdot \text{inv\_std}$ product truncation).
+    \item \textbf{\texttt{fss}:} the tables and methods of PriX evaluated with function secret sharing: first-order Chebyshev-node spline LUTs (including 128-knot $\operatorname{SiLU}$ on $[0, 16)$, $16\times$ lower $\operatorname{SiLU}$ error than 32 knots) with Wave's Grotto DPF + arithmetic DCF indexing and deferred output shift ($s = 12$, boosted to $s + 2(j - f)$ when $j > f$). Compared to $\Pi^{\text{TR}}$ indexing with an explicit LUT shift, this cuts 16 B/elem from every spline lookup and 2 to 4 rounds from each operation ($\operatorname{GeLU}$ and $\operatorname{SiLU}$: $7 \to 3$ rounds, $80.25 \to 64.25$ B/elem; reciprocal: $4 \to 2$ rounds, $56 \to 40$ B/elem; range-extended inverse square root: $7 \to 3$ rounds, $312.62 \to 248.62$ B/elem; Softmax: $25 \to 22$ rounds, $105.12 \to 89.00$ B/elem; LayerNorm: $13 \to 9$ rounds, $37.26 \to 36.26$ B/elem, and $2\times$ lower error by folding the inverse-square-root LUT shift directly into the $(x - \mu) \cdot \text{inv\_std}$ product truncation).
 \end{itemize}
 Independently of the preset, linear layers can be evaluated under BFV homomorphic encryption in the style of Cheetah and BOLT~\cite{huang2022cheetah,pang2024bolt} (\texttt{mpc.he\_linear}), which removes the dealer for linear layers (Appendix~\ref{app:he_backend}).
 
@@ -420,7 +422,7 @@ Listing~\ref{lst:complete_api} shows the workflow: select a preset (optionally o
 \begin{lstlisting}[style=pythonstyle, caption={Model import, preset selection, and secret-shared autograd in PriX.}, label={lst:complete_api}]
 import numpy as np, prix, prix.nn as nn
 prix.init(mode="default", overrides={"gelu": "wave"}) # Preset + override
-model = nn.from_pytorch(torch_model).encrypt(src=0)  # Encrypt weights
+model = nn.from_pytorch(torch_model).make_private(src=0) # Share weights
 x = prix.array(np.random.randn(1, 16, 768), src=1)   # Secret-share input
 y = model(x).reconstruct()                            # Private inference
 
@@ -758,7 +760,7 @@ The TPU path, multi-accelerator sharding, and the hybrid HE backend are implemen
 \label{sec:conclusion}
 %======================================================================
 
-PriX implements eight families of private transformer protocols on one compiled substrate, which makes them both faster and directly comparable.
+PriX implements ten private transformer protocol presets, including eight published protocol families, on one compiled substrate, which makes them both faster and directly comparable.
 The comparison shows that approximations validated on single operators and shallow models can fail on deep models and real checkpoints, and that wide-range normalization and first-order tables avoid these failures without retraining.
 PriX, including all benchmark drivers and the scripts that generate every table and figure, will be released under the MIT license.
 
@@ -776,7 +778,7 @@ Like other MPC frameworks, PriX provides security only under its stated assumpti
 %======================================================================
 \section*{Open Science}
 \label{app:open_science}
-In accordance with the open science policy, the complete PriX source code, all eight protocol presets, custom C/AES-NI extensions, benchmark drivers (\texttt{benchmarks/}), automated table and figure generators (\texttt{benchmarks/make\_tables.py} and \texttt{benchmarks/plot\_paper.py}), and recorded experimental JSON artifacts are publicly available under the MIT license\ifanon\ (anonymized artifact repository provided with the submission)% TODO(authors): insert the anonymized URL (e.g., anonymous.4open.science); USENIX requires artifacts at submission time.
+In accordance with the open science policy, the complete PriX source code, all ten protocol presets, custom C/AES-NI extensions, benchmark drivers (\texttt{benchmarks/}), automated table and figure generators (\texttt{benchmarks/make\_tables.py} and \texttt{benchmarks/plot\_paper.py}), and recorded experimental JSON artifacts are publicly available under the MIT license\ifanon\ (anonymized artifact repository provided with the submission)% TODO(authors): insert the anonymized URL (e.g., anonymous.4open.science); USENIX requires artifacts at submission time.
 \else\ at \url{https://github.com/mugurbil/prix}\fi.
 
 {\sloppy
@@ -939,11 +941,11 @@ Tables~\ref{tab:all_hardware_llm} and~\ref{tab:all_hardware_ops} provide complet
 
 \clearpage
 %======================================================================
-\section{Function Secret Sharing and Truncation Ablations}
+\section{Function Secret Sharing Microbenchmarks}
 \label{app:fss_ablation}
 %======================================================================
 
-Tables~\ref{tab:wave_primitives}--\ref{tab:wave_trunc_ablation} present fine-grained FSS primitive costs, key sizes, and truncation ablations.
+Tables~\ref{tab:wave_primitives} and~\ref{tab:keysize} present fine-grained FSS primitive costs and key sizes.
 
 \begin{table*}[t]
 \centering
@@ -957,13 +959,6 @@ Tables~\ref{tab:wave_primitives}--\ref{tab:wave_trunc_ablation} present fine-gra
 \caption{Offline preprocessing key sizes per layer across model configurations ($\lambda = 128$).}
 \label{tab:keysize}
 \resizebox{\textwidth}{!}{\input{tables/fss_keysize}}
-\end{table*}
-
-\begin{table*}[t]
-\centering
-\caption{Ablation of deterministic vs.\ probabilistic truncation across FSS modes on \texttt{BERT-base}.}
-\label{tab:wave_trunc_ablation}
-\resizebox{\textwidth}{!}{\input{tables/fss_trunc_ablation}}
 \end{table*}
 
 \clearpage

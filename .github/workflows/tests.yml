@@ -70,4 +70,4 @@ jobs:
           python -m build --wheel
           python -m pip uninstall -y prix-jax
           python -m pip install dist/*.whl
-          cd /tmp && python -c "import prix; assert [prix.set_mode(m).mpc.provider for m in ('default', 'wave', 'sigma', 'curl', 'poly', 'shaft', 'crypten', 'fission')]"
+          cd /tmp && python -c "import prix; from prix.config.config import PrixConfig; assert len(PrixConfig._PRESET_FILES) >= 10; assert [prix.set_mode(m).mpc.provider for m in PrixConfig._PRESET_FILES]"

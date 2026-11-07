@@ -27,7 +27,7 @@ echo ""
 echo "[Stage 1/4] bert-tiny on full SST-2 validation set (872 examples, all 8 presets)..."
 "$PY" benchmarks/benchmark_glue.py \
   --models bert_tiny_sst2 \
-  --variants default,wave_det,sigma,sigma_ext,curl,shaft,poly,crypten \
+  --variants default,wave,sigma,sigma_ext,curl,shaft,poly,crypten \
   --max-samples 0 \
   --batch-size 32 \
   --seq-len 64 \
@@ -38,7 +38,7 @@ echo ""
 echo "[Stage 2/4] 12-layer bert-base-uncased on SST-2, MRPC, and MNLI (128 examples, all 8 presets + 12-layer drift)..."
 "$PY" benchmarks/benchmark_glue.py \
   --models bert_base_sst2,bert_base_mrpc,bert_base_mnli \
-  --variants default,wave_det,sigma,sigma_ext,curl,shaft,poly,crypten \
+  --variants default,wave,sigma,sigma_ext,curl,shaft,poly,crypten \
   --max-samples 128 \
   --batch-size 16 \
   --seq-len 64 \
@@ -49,7 +49,7 @@ echo ""
 echo "[Stage 3/4] Full 12-layer ViT-B/16 classification (64 images, 197 patches, all 8 presets)..."
 "$PY" benchmarks/benchmark_glue.py \
   --models vit_b16 \
-  --variants default,wave_det,sigma,sigma_ext,curl,shaft,poly,crypten \
+  --variants default,wave,sigma,sigma_ext,curl,shaft,poly,crypten \
   --max-samples 64 \
   --batch-size 8 \
   --out "$OUT"
@@ -59,7 +59,7 @@ echo ""
 echo "[Stage 4/4] Full SST-2 (872) and Full MRPC (408) on 12-layer bert-base-uncased..."
 "$PY" benchmarks/benchmark_glue.py \
   --models bert_base_sst2,bert_base_mrpc \
-  --variants default,wave_det,sigma_ext,poly,crypten \
+  --variants default,wave,sigma_ext,poly,crypten \
   --max-samples 0 \
   --batch-size 16 \
   --seq-len 64 \

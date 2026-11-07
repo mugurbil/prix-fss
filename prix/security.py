@@ -354,11 +354,9 @@ class RSS3Share:
         s2 = jnp.asarray(c.recv_obj(next_rank), dtype=DATATYPE)
         return self.s0 + self.s1 + s2
 
-    def get_plain_text(self):
+    def reconstruct(self):
         """Reconstruct and decode the secret-shared value as plaintext."""
         return decode(self.reconstruct_ring(), precision=self.precision)
-
-    reconstruct = get_plain_text
 
     def to_additive(self):
         """Convert to a 3-party additive `prix.Array` (zero communication)."""

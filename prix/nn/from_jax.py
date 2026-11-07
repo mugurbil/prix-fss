@@ -8,14 +8,14 @@
 """`prix.nn.from_jax`: run a JAX model privately.
 
     apply = lambda params, x: flax_module.apply(params, x)
-    model = prix.nn.from_jax(apply, params, example_x).encrypt(src=0)
+    model = prix.nn.from_jax(apply, params, example_x).make_private(src=0)
     y = model(prix.array(x, src=1))
 
 The function is traced once with `jax.make_jaxpr` on the example inputs,
 which gives the model as a list of JAX primitives (independent of the library
 that built it). Every leaf of `params` becomes a parameter of the returned
-`prix.nn.Module` (secret-shared by `.encrypt()`, trainable after `.train()`);
-arrays the function closes over are treated as weights too, unless
+`prix.nn.Module` (secret-shared by `.make_private()`, trainable after
+`.train()`); arrays the function closes over are treated as weights too, unless
 `private_consts=False`. Each primitive is then evaluated with the matching PriX
 operation:
 
@@ -793,7 +793,7 @@ def from_jax(fn, params, *example_inputs, private_consts=True):
 
     Accepts any JAX function (Flax `module.apply`, an Equinox model call, a
     Haiku `apply`, plain JAX) whose parameters are the leaves of `params`.
-    Call `.encrypt(src=...)` on the result, then apply it to `prix.Array`s
+    Call `.make_private(src=...)` on the result, then apply it to `prix.Array`s
     shaped like `example_inputs`.
     """
     closed, out_shape = jax.make_jaxpr(fn, return_shape=True)(

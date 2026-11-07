@@ -343,6 +343,7 @@ class TestPRGs(unittest.TestCase):
         for ov in (
             {"encoder.truncation": "crypten"},
             {"encoder.lut_indexing": "crypten"},
+            {"encoder.lut_indexing": "wave_prob"},
             {"encoder.lut_shift": "local"},
         ):
             with self.assertRaises(ValueError):
@@ -542,19 +543,23 @@ class TestFSSWorldSize(unittest.TestCase):
         "wave",
         "sigma",
         "fusefss",
-        "hybrid_he",
     )
     OTHER_MODES = (
         "default",
         "crypten",
         "curl",
         "poly",
-        "puma",
         "shaft",
         "fission",
     )
 
     def test_check_covers_every_preset(self):
+        from prix.config.config import PrixConfig
+
+        self.assertEqual(
+            sorted(self.FSS_MODES + self.OTHER_MODES),
+            sorted(PrixConfig._PRESET_FILES),
+        )
         with prix.cfg.temp_override({}):
             for mode in self.FSS_MODES:
                 prix.cfg.load_config(mode)
@@ -568,7 +573,6 @@ class TestFSSWorldSize(unittest.TestCase):
     def test_each_fss_setting_is_detected(self):
         for key, value in (
             ("encoder.lut_indexing", "wave"),
-            ("encoder.lut_indexing", "wave_prob"),
             ("encoder.lut_indexing", "sigma"),
             ("encoder.trunc_pr", "sigma_ars"),
         ):

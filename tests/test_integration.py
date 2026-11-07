@@ -37,7 +37,8 @@ def _run(
 
 
 # ------------------------------------------------------------------------------
-# Static-weight matmul with weights owned by either party (encrypt(src=0|1))
+# Static-weight matmul with weights owned by either party
+# (make_private(src=0|1))
 # ------------------------------------------------------------------------------
 
 
@@ -61,7 +62,7 @@ def _plain(xa, ws):
 def _weights_party(src):
     model = _model()
     ws = [np.asarray(p) for _, p in model.named_parameters()]
-    model.encrypt(src=src)
+    model.make_private(src=src)
     model.eval()
     x = prix.array(_xa(), src=1 - src)
     out = np.asarray(model(x).reconstruct())
@@ -82,7 +83,7 @@ def _weights_party(src):
 
 def _trace_step(src):
     model = _model()
-    model.encrypt(src=src)
+    model.make_private(src=src)
     model.eval()
     return model(
         prix.array(np.zeros((3, 16), dtype=np.float32), src=1 - src)
@@ -95,7 +96,7 @@ def _dealer_party(src, n):
 
     model = _model()
     ws = [np.asarray(p) for _, p in model.named_parameters()]
-    model.encrypt(src=src)
+    model.make_private(src=src)
     model.eval()
     dealer.bind_setup(dealer.receive_setup())
     outs = []
@@ -109,7 +110,7 @@ def _dealer_party(src, n):
 
 
 class TestWeightOwner(unittest.TestCase):
-    """`.encrypt(src=1)` (server owns model) matches `.encrypt(src=0)`."""
+    """`make_private(src=1)` (server owns model) matches `src=0`."""
 
     TOL = 3e-2
 
@@ -176,7 +177,7 @@ def _he_x():
 
 def _he_trace_step():
     m = _he_model()
-    m.encrypt(src=1)
+    m.make_private(src=1)
     m.eval()
     return m(
         prix.array(np.zeros((2, 16), dtype=np.float32), src=0)
@@ -189,7 +190,7 @@ def _he_dealer_party(n):
 
     m = _he_model()
     w, b = np.asarray(m.weight), np.asarray(m.bias)
-    m.encrypt(src=1)
+    m.make_private(src=1)
     m.eval()
     dealer.bind_setup(dealer.receive_setup())
     outs = []
@@ -204,11 +205,12 @@ def _he_dealer_party(n):
 
 class TestHEWithDealer(unittest.TestCase):
     def test_he_linear_with_offline_dealer(self):
-        """hybrid_he: the HE layer's lift runs from dealer bundles."""
+        """HE linear layers on fss: the lift runs from dealer bundles."""
         import prix.dealer as dealer
 
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config("hybrid_he")
+            prix.cfg.load_config("fss")
+            prix.cfg.mpc.he_linear = True
             tr = dealer.trace(_he_trace_step)
             outs, ref = prix.run(
                 _he_dealer_party,
@@ -306,14 +308,12 @@ def _int_div_party():
     d = np.arange(1, 97, dtype=np.int64)
     res = {
         "mean": np.abs(
-            np.asarray(x.mean(dim=-1).get_plain_text()) - xa.mean(-1)
+            np.asarray(x.mean(dim=-1).reconstruct()) - xa.mean(-1)
         ).max(),
-        "div8": np.abs(np.asarray(x.div(8).get_plain_text()) - xa / 8).max(),
-        "div96": np.abs(np.asarray(x.div(96).get_plain_text()) - xa / 96).max(),
-        "div_neg": np.abs(
-            np.asarray(x.div(-5).get_plain_text()) - xa / -5
-        ).max(),
-        "div_arr": np.abs(np.asarray(x.div(d).get_plain_text()) - xa / d).max(),
+        "div8": np.abs(np.asarray(x.div(8).reconstruct()) - xa / 8).max(),
+        "div96": np.abs(np.asarray(x.div(96).reconstruct()) - xa / 96).max(),
+        "div_neg": np.abs(np.asarray(x.div(-5).reconstruct()) - xa / -5).max(),
+        "div_arr": np.abs(np.asarray(x.div(d).reconstruct()) - xa / d).max(),
     }
     res["truncs"] = len(calls)
     pa._egk_trunc_pr_impl = orig

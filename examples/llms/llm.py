@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark runner for encrypted PriX LLM models."""
+"""Benchmark runner for private PriX LLM models."""
 
 from collections import namedtuple
 import functools
@@ -80,7 +80,7 @@ class LLMs:
                 m_clear = all_models[model](seq_len=tensor_size[1], full=full)
             if hasattr(m_clear, "to") and self.device is not None:
                 m_clear = m_clear.to(self.device)
-            self.models = [m_clear.encrypt(src=0)]
+            self.models = [m_clear.make_private(src=0)]
         else:
             choices = ", ".join(all_models.keys())
             raise ValueError(
@@ -95,7 +95,7 @@ class LLMs:
     @staticmethod
     @time_me
     def time_llm(x, model, kv_cache=0):
-        """Run one encrypted forward pass (plus optional KV-cache steps)."""
+        """Run one private forward pass (plus optional KV-cache steps)."""
         with prix.no_grad():
             output = model(x)
         for _ in range(kv_cache):
@@ -105,7 +105,7 @@ class LLMs:
         return output
 
     def get_runtimes(self):
-        """Returns PriX encrypted runtimes."""
+        """Returns PriX private runtimes."""
         runtimes_enc = []
         key = jax.random.PRNGKey(42)
         for llm in self.models:

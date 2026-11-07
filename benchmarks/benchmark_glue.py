@@ -105,7 +105,7 @@ import prix.nn as nn  # noqa: E402
 DEFAULT_VARIANTS = [
     "default",
     "fss",
-    "wave_det",
+    "wave",
     "sigma",
     "fusefss",
     "curl",
@@ -825,7 +825,7 @@ def worker(job):
                     }
                 },
             )
-        mdl.encrypt()
+        mdl.make_private()
         c.set_verbosity(True)
         recs = run_batches(job, mdl, ref_mdl, c, done, ckpt, write)
         res, mpc_logits = summarize(

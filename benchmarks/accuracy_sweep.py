@@ -296,9 +296,15 @@ if __name__ == "__main__":
     )
     results = {}
 
+    from variants_ablation import ABLATION_VARIANTS
+
     for mode in modes:
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config(mode)
+            # A mode is a preset or a paper variant on top of one ("puma").
+            base, overrides, _ = ABLATION_VARIANTS.get(mode, (mode, {}, ""))
+            prix.cfg.load_config(base)
+            for key, value in overrides.items():
+                setattr(prix.cfg, key, value)
             # Explicit opt-in to the simulated dealer.
             provenance.use_simulated_dealer()
             spec = (

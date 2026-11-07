@@ -14,7 +14,7 @@ NDSS 2025). Both frameworks are benchmarked in five approximation modes:
 
   crypten  - CrypTen's original approximations (Newton-Raphson, limit exp,
              Taylor erf, ...) with CrypTen truncation
-             (prix/config/approximations.yaml)
+             (prix/config/crypten.yaml)
   poly     - PUMA / Nimbus piecewise low-degree polynomials (no LUTs)
              (prix/config/poly.yaml)
   shaft    - SHAFT constant-round Fourier-series activations & ODE softmax
@@ -57,7 +57,8 @@ import time
 import numpy as np
 
 MODES = [
-    # (key, title, config file, number of Fission evaluators)
+    # (key, title, config file (CrypTen-fork name), number of Fission
+    # evaluators)
     ("default", "PriX default", "default.yaml", 0),
     ("fss", "PriX FSS", "fss.yaml", 0),
     ("crypten", "CrypTen approximations", "approximations.yaml", 0),
@@ -289,15 +290,28 @@ def _config_dir(root):
     return pkg if os.path.isdir(pkg) else os.path.join(root, "configs")
 
 
+# PriX renamed its copy of the CrypTen-fork config; the fork still ships the
+# old name, and both sides are looked up by the fork's file name.
+_PRIX_CFG_NAMES = {"approximations.yaml": "crypten.yaml"}
+
+
+def _cfg_path(root, cfg_name):
+    """Returns `cfg_name` in `root`'s config dir, or PriX's renamed copy."""
+    path = os.path.join(_config_dir(root), cfg_name)
+    if not os.path.exists(path) and cfg_name in _PRIX_CFG_NAMES:
+        path = os.path.join(_config_dir(root), _PRIX_CFG_NAMES[cfg_name])
+    return path
+
+
 def _merged_config(root, cfg_name, tmp_dir, tag, fallback_root=None):
     """default.yaml <- mode yaml, provider forced to TFP; written to tmp_dir."""
     import yaml
 
     with open(os.path.join(_config_dir(root), "default.yaml")) as f:
         base = yaml.safe_load(f)
-    mode_cfg_path = os.path.join(_config_dir(root), cfg_name)
+    mode_cfg_path = _cfg_path(root, cfg_name)
     if not os.path.exists(mode_cfg_path) and fallback_root is not None:
-        mode_cfg_path = os.path.join(_config_dir(fallback_root), cfg_name)
+        mode_cfg_path = _cfg_path(fallback_root, cfg_name)
     with open(mode_cfg_path) as f:
         mode = yaml.safe_load(f)
     merged = _deep_merge(base, mode)
@@ -309,7 +323,7 @@ def _merged_config(root, cfg_name, tmp_dir, tag, fallback_root=None):
             os.path.join(_config_dir(fallback_root), "default.yaml")
         ) as f:
             prix_merged = yaml.safe_load(f)
-        prix_mode_path = os.path.join(_config_dir(fallback_root), cfg_name)
+        prix_mode_path = _cfg_path(fallback_root, cfg_name)
         if os.path.exists(prix_mode_path):
             with open(prix_mode_path) as f:
                 prix_merged = _deep_merge(prix_merged, yaml.safe_load(f))
@@ -537,6 +551,13 @@ def _micro_ops(t):
     ]
 
 
+def _share_model(m, src=0):
+    """Secret-shares a PriX or CrypTen/Curl model."""
+    if hasattr(m, "make_private"):
+        return m.make_private(src=src)
+    return m.encrypt(src=src)
+
+
 def _micro_refs(plain):
     """Exact FP64 ground truth for micro-ops evaluated on `plain` tensors."""
     import scipy.special
@@ -710,7 +731,9 @@ def _run_workload(
         for name, fn in _micro_ops(t):
             try:
                 res = fn()
-                if hasattr(res, "get_plain_text"):
+                if type(res).__module__.startswith("prix."):
+                    val = res.reconstruct()
+                elif hasattr(res, "get_plain_text"):
                     val = res.get_plain_text()
                 elif hasattr(res, "reveal"):
                     val = res.reveal()
@@ -733,7 +756,7 @@ def _run_workload(
 
         if a.get("llm_repeats", 0) > 0:
             for label, builder, shape in _llm_specs():
-                m = builder().to(a["device"]).encrypt(src=0)
+                m = _share_model(builder().to(a["device"]))
                 m.eval()
                 x_np = (
                     np.random.RandomState(123)
@@ -780,11 +803,13 @@ def _run_workload(
                                 ref_out_np = np.asarray(
                                     ref_out, dtype=np.float64
                                 )
-                    m_enc = builder().to(a["device"]).encrypt(src=0)
+                    m_enc = _share_model(builder().to(a["device"]))
                     m_enc.eval()
                     x = to_private(x_np)
                     res = m_enc(x)
-                    if hasattr(res, "get_plain_text"):
+                    if type(res).__module__.startswith("prix."):
+                        val = res.reconstruct()
+                    elif hasattr(res, "get_plain_text"):
                         val = res.get_plain_text()
                     elif hasattr(res, "reveal"):
                         val = res.reveal()
@@ -923,7 +948,7 @@ def _prix_worker(a):
         + ("_online" if a.get("online_only") else ""),
         prix,
         comm,
-        to_private=lambda v: prix.cryptensor(v, device=device),
+        to_private=lambda v: prix.array(v, device=device),
         sync=sync,
         no_grad=prix.no_grad,
         prepare_for=prepare_for,

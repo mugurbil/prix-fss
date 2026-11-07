@@ -37,15 +37,15 @@ mesh = init_device_mesh(tp_degree=2)
 # 2. Construct Tensor-Parallel / Head-Parallel / Expert-Parallel modules
 attn = nn.ParallelMultiheadAttention(
     embed_dim=768, num_heads=12, mesh=mesh
-).encrypt()
+).make_private()
 ffn = nn.ParallelFFN(
     embed_dim=768, ffn_dim=3072, activation="gelu", mesh=mesh
-).encrypt()
+).make_private()
 moe = nn.ShardedMoE(
     dim=768, n_experts=8, top_k=2, ffn_dim=768, mesh=mesh
-).encrypt()
+).make_private()
 
-# 3. Encrypt input on the mesh and run forward pass
+# 3. Secret-share input on the mesh and run forward pass
 x = shard_array(prix.array(x_np), replicated(mesh))
 y = x + attn(x)
 y = y + ffn(y)

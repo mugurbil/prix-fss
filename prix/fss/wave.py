@@ -581,23 +581,18 @@ def _bior_final_shift(hat_4, bvr_sh, s: int, is_rank0: bool, shape, device):
     return y
 
 
-def wave_haar_lut(x, lut, truncation=0, probabilistic=None):
+def wave_haar_lut(x, lut, truncation=0):
     r"""Evaluates 2-round Wave Haar LUT (\Pi^{LUT-Haar}, Fig. 10 / `Haar.hpp`).
 
     - Round 1 (8 B/elem): open `x_open = r - a`, evaluate (J + j)-level Grotto
-      DPF segment parities with deterministic truncation by `truncation` bits
-      (or J-level DPF if `probabilistic=True` / `lut_indexing == 'wave_prob'`).
+      DPF segment parities with deterministic truncation by `truncation` bits.
     - Round 2 (16 B/elem): Beaver multiplication `[u] * [ip]`.
     Total: 2 rounds, 24 B/elem.
     """
     ringprobe.record("lut_in", x.share)
     from prix.array import Array
     from prix.array import Ptype
-    import prix.fss as _fss
     from prix.provider import get_default_provider
-
-    if probabilistic is None:
-        probabilistic = cfg.encoder.lut_indexing == "wave_prob"
 
     lut_jax = to_jax(lut, device=x.device, dtype=DATATYPE)
     size = int(lut_jax.shape[-1])
@@ -633,19 +628,13 @@ def wave_haar_lut(x, lut, truncation=0, probabilistic=None):
     chunk = _lut_chunk(size)
     n_per = int(x_flat.size) // K
 
-    if probabilistic and j_depth > 0:
-        x_flat = x_flat >> jnp.int64(j_depth)
-        if is_rank0:
-            x_flat = x_flat + jnp.int64(1)
-        j_depth = 0
-
     r_sh, s_dpf, cw_dpf, bvr_sh = provider.generate_wave_key(
         shape, J=J, j_depth=j_depth, mode="haar", device=x.device
     )
     x_open = comm.get().all_reduce(r_sh - x_flat, op="sum")
     per_elem = [x_open, s_dpf, cw_dpf, bvr_sh]
     if K == 1:
-        hat_both_sh = _fss._map_chunks(
+        hat_both_sh = _map_chunks(
             lambda xo, s, cw, b: _wave_haar_r1_jit(
                 xo, s, cw, lut_jax[0], b, party_id, J, j_depth
             ),
@@ -662,7 +651,7 @@ def wave_haar_lut(x, lut, truncation=0, probabilistic=None):
         for k in range(K):
             sl = [a[..., k * n_per : (k + 1) * n_per] for a in per_elem]
             outs.append(
-                _fss._map_chunks(
+                _map_chunks(
                     lambda xo, s, cw, b, tbl=lut_jax[k]: _wave_haar_r1_jit(
                         xo, s, cw, tbl, b, party_id, J, j_depth
                     ),
@@ -682,14 +671,14 @@ def wave_haar_lut(x, lut, truncation=0, probabilistic=None):
     )
 
 
-def wave_bior_lut(x, luts, truncation, probabilistic=None):
+def wave_bior_lut(x, luts, truncation):
     r"""Evaluates Wave Biorthogonal (5,3) LUT with a secure final shift.
 
     Implements \Pi^{LUT-bior(5,3)} (Figure 6 / `bior.hpp`):
       - Round 1 (8 B/elem): open `x_open = r - a`, evaluate (J + j)-level Grotto
         DPF segment parities for `([u], [a_ip], [b_ip])` and j-level arithmetic
-        DCF for exact `[x_lsb]` (or J-level DPF with local probabilistic
-        truncation if `probabilistic=True` / `lut_indexing == 'wave_prob'`).
+        DCF for exact `[x_lsb]` (with `lut_indexing == 'sigma'`: SIGMA's
+        Truncate-Reduce, then a J-level DPF).
       - Round 2 (32 B/elem): evaluate `[u * (a_ip * x_lsb + b_ip)]` via Wave's
         generalized Beaver 8-tuple (`beaver.cpp` / Appendix G).
       - Round 3 (8 B/elem): final `>> j` via [EGK+20] TruncPr. Wave shifts
@@ -701,9 +690,6 @@ def wave_bior_lut(x, luts, truncation, probabilistic=None):
     from prix.array import Ptype
     import prix.fss as _fss
     from prix.provider import get_default_provider
-
-    if probabilistic is None:
-        probabilistic = cfg.encoder.lut_indexing == "wave_prob"
 
     luts_jax = to_jax(luts, device=x.device, dtype=DATATYPE)
     size = int(luts_jax.shape[-1])
@@ -750,7 +736,7 @@ def wave_bior_lut(x, luts, truncation, probabilistic=None):
 
     def _eval_windows(fn_r1, per_elem):
         if K == 1:
-            return _fss._map_chunks(
+            return _map_chunks(
                 lambda *args: fn_r1(*args, luts_jax[0]),
                 n_per,
                 chunk,
@@ -762,7 +748,7 @@ def wave_bior_lut(x, luts, truncation, probabilistic=None):
         for k in range(K):
             sl = [a[..., k * n_per : (k + 1) * n_per] for a in per_elem]
             outs.append(
-                _fss._map_chunks(
+                _map_chunks(
                     lambda *args, tbl=luts_jax[k]: fn_r1(*args, tbl),
                     n_per,
                     chunk,
@@ -771,16 +757,9 @@ def wave_bior_lut(x, luts, truncation, probabilistic=None):
             )
         return jnp.concatenate(outs, axis=-1)
 
-    if probabilistic or cfg.encoder.lut_indexing == "sigma":
-        if cfg.encoder.lut_indexing == "sigma" and not probabilistic:
-            x_high_sh = _fss.sigma_tr_trunc(x, j_depth).share.reshape(-1)
-            x_lsb_sh = x_flat - (x_high_sh << jnp.int64(j_depth))
-        else:
-            x_high_sh = x_flat >> jnp.int64(j_depth)
-            x_lsb_sh = x_flat & jnp.int64((1 << j_depth) - 1)
-            if is_rank0:
-                x_high_sh = x_high_sh + jnp.int64(1)
-                x_lsb_sh = x_lsb_sh - jnp.int64(1 << j_depth)
+    if cfg.encoder.lut_indexing == "sigma":
+        x_high_sh = _fss.sigma_tr_trunc(x, j_depth).share.reshape(-1)
+        x_lsb_sh = x_flat - (x_high_sh << jnp.int64(j_depth))
         r_sh, s_dpf, cw_dpf, bvr_sh = provider.generate_wave_key(
             shape, J=J, j_depth=0, mode="bior_prob", device=x.device
         )
@@ -888,24 +867,14 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior"):
     chunk = _lut_chunk(size)
     n_per = int(x.share.size)
     s_out = _bior_scale_bits(j_depth) if kind == "bior" else 0
-    probabilistic = cfg.encoder.lut_indexing == "wave_prob"
 
     x_shift_flat = x_shift.share.reshape(-1)
     if kind == "bior":
-        if probabilistic or cfg.encoder.lut_indexing == "sigma":
-            if cfg.encoder.lut_indexing == "sigma" and not probabilistic:
-                import prix.fss as _fss
+        if cfg.encoder.lut_indexing == "sigma":
+            import prix.fss as _fss
 
-                x_high_sh = _fss.sigma_tr_trunc(x_shift, j_depth).share.reshape(
-                    -1
-                )
-                x_lsb_sh = x_shift_flat - (x_high_sh << jnp.int64(j_depth))
-            else:
-                x_high_sh = x_shift_flat >> jnp.int64(j_depth)
-                x_lsb_sh = x_shift_flat & jnp.int64((1 << j_depth) - 1)
-                if is_rank0:
-                    x_high_sh = x_high_sh + jnp.int64(1)
-                    x_lsb_sh = x_lsb_sh - jnp.int64(1 << j_depth)
+            x_high_sh = _fss.sigma_tr_trunc(x_shift, j_depth).share.reshape(-1)
+            x_lsb_sh = x_shift_flat - (x_high_sh << jnp.int64(j_depth))
             (
                 r_sh_lut,
                 s_dpf_lut,
@@ -931,13 +900,7 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior"):
             )
             wave_r1_input = r_sh_lut - x_shift_flat
     else:
-        if probabilistic and j_depth > 0:
-            x_h_flat = x_shift_flat >> jnp.int64(j_depth)
-            if is_rank0:
-                x_h_flat = x_h_flat + jnp.int64(1)
-            j_depth = 0
-        else:
-            x_h_flat = x_shift_flat
+        x_h_flat = x_shift_flat
         (
             r_sh_lut,
             s_dpf_lut,
@@ -959,7 +922,7 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior"):
         x_hat_cmp, w_int, s_init_cmp, cw_all_cmp, msb_r_cmp_sh, party_id, nbits
     )
     if kind == "bior":
-        if probabilistic or cfg.encoder.lut_indexing == "sigma":
+        if cfg.encoder.lut_indexing == "sigma":
             hat_lut_sh = _map_chunks(
                 lambda xo, xl, sd, cw, b: _wave_bior_prob_r1_jit(
                     xo, xl, sd, cw, lut_jax, b, party_id, J, j_depth, s_out
@@ -1090,21 +1053,13 @@ def fss_multi_lut_and_lt(
     n_per = int(xs_flat.size) // K
     chunk = _lut_chunk(size)
     s_out = _bior_scale_bits(j_depth) if kind == "bior" else 0
-    probabilistic = cfg.encoder.lut_indexing == "wave_prob"
 
     if kind == "bior":
-        if probabilistic or cfg.encoder.lut_indexing == "sigma":
-            if cfg.encoder.lut_indexing == "sigma" and not probabilistic:
-                import prix.fss as _fss
+        if cfg.encoder.lut_indexing == "sigma":
+            import prix.fss as _fss
 
-                x_high_sh = _fss.sigma_tr_trunc(xs, j_depth).share.reshape(-1)
-                x_lsb_sh = xs_flat - (x_high_sh << jnp.int64(j_depth))
-            else:
-                x_high_sh = xs_flat >> jnp.int64(j_depth)
-                x_lsb_sh = xs_flat & jnp.int64((1 << j_depth) - 1)
-                if is_rank0:
-                    x_high_sh = x_high_sh + jnp.int64(1)
-                    x_lsb_sh = x_lsb_sh - jnp.int64(1 << j_depth)
+            x_high_sh = _fss.sigma_tr_trunc(xs, j_depth).share.reshape(-1)
+            x_lsb_sh = xs_flat - (x_high_sh << jnp.int64(j_depth))
             (
                 r_sh_lut,
                 s_dpf_lut,
@@ -1130,13 +1085,7 @@ def fss_multi_lut_and_lt(
             )
             wave_r1_input = r_sh_lut - xs_flat
     else:
-        if probabilistic and j_depth > 0:
-            x_h_flat = xs_flat >> jnp.int64(j_depth)
-            if is_rank0:
-                x_h_flat = x_h_flat + jnp.int64(1)
-            j_depth = 0
-        else:
-            x_h_flat = xs_flat
+        x_h_flat = xs_flat
         (
             r_sh_lut,
             s_dpf_lut,
@@ -1188,7 +1137,7 @@ def fss_multi_lut_and_lt(
         return jnp.concatenate(outs, axis=-1)
 
     if kind == "bior":
-        if probabilistic or cfg.encoder.lut_indexing == "sigma":
+        if cfg.encoder.lut_indexing == "sigma":
             hat_lut_sh = _eval_windows(
                 lambda xo, xl, sd, cw, b, tbl: _wave_bior_prob_r1_jit(
                     xo, xl, sd, cw, tbl, b, party_id, J, j_depth, s_out

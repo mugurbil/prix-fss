@@ -75,9 +75,6 @@ class Ptype(str, Enum):
     binary = "binary"
 
 
-ptype = Ptype
-
-
 class _EncoderProxy:
     """Compatibility proxy exposing `.encoder` attributes on `Array`."""
 
@@ -340,7 +337,7 @@ class Array(TensorOpsMixin):
 
     @staticmethod
     def rand(*sizes, bits=None, device=None, ptype=Ptype.arithmetic):
-        """Generate uniform random encrypted Array in [0, 1) or k-bit."""
+        """Generate uniform random private Array in [0, 1) or k-bit."""
         if len(sizes) == 1 and isinstance(sizes[0], (tuple, list)):
             sizes = tuple(sizes[0])
         precision_bits = cfg.encoder.precision_bits if bits is None else bits
@@ -460,7 +457,7 @@ class Array(TensorOpsMixin):
     def __repr__(self):
         """Return a string representation of this `Array`."""
         if getattr(cfg.debug, "debug_mode", False) and comm.is_initialized():
-            plain = self.get_plain_text()
+            plain = self.reconstruct()
             return (
                 f"Array(share={self.share}, plain_text={plain}, "
                 f"ptype={self.ptype})"
@@ -471,7 +468,7 @@ class Array(TensorOpsMixin):
         )
 
     def __bool__(self):
-        raise RuntimeError("Cannot evaluate encrypted Arrays to boolean values")
+        raise RuntimeError("Cannot evaluate private Arrays to boolean values")
 
     @staticmethod
     def reveal_batch(tensor_or_list, dst=None, async_op=False):
@@ -511,7 +508,7 @@ class Array(TensorOpsMixin):
         return comm.get().reduce(self.share, dst, op=op, async_op=async_op)
 
     def reconstruct(self, dst=None, async_op=False):
-        """Decrypt and decode the shared Array."""
+        """Reconstruct and decode the shared Array."""
         if self.share is not None and self.share.size < 1:
             empty = jnp.empty(self.share.shape, dtype=jnp.float32)
             if async_op:
@@ -529,10 +526,6 @@ class Array(TensorOpsMixin):
                 revealed.is_completed,
             )
         return decode(revealed, self.precision)
-
-    def get_plain_text(self, dst=None, async_op=False):
-        """Alias for reconstruct(dst=dst) for CrypTen/Curl compatibility."""
-        return self.reconstruct(dst=dst, async_op=async_op)
 
     def encode_(self, new_precision):
         """Rescale the fixed-point precision of this `Array` in-place."""

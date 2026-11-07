@@ -40,6 +40,8 @@ functions:
     range_scales: [20, 12, 6, 0]
     saturate: True
     window_endpoint_tables: True
+    # 10 bits: up to 31% error for x < 2^-14 (1-4 ULPs); 12 bits: < 0.1% at the
+    # same online cost and ~2x compute (see docs/modes_and_configuration.md).
     bior_size_bits: 10
     lut_max_bits: 16
   sigmoid_tanh:

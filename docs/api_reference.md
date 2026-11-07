@@ -23,7 +23,7 @@
   - `"tcp"` (default): direct peer-to-peer TCP over loopback, the same code path as a multi-host deployment, authenticated with a random per-run session secret. `tls={"certfile", "keyfile", "cafile"}` enables mutual TLS with certificates bound to ranks (CN/SAN `prix-rank-{rank}` or pinned `fingerprints`); use `{rank}` in `certfile`/`keyfile`, since every process, including the TTP, needs its own certificate. See [Transports](transports.md).
   - `"shm"`: shared memory between local processes, a single-host simulation shortcut.
 - **`prix.set_mode(mode, device=None, overrides=None)`**
-  Switches PriX's active configuration preset (`"default"`, `"fss"`, `"wave"`, `"curl"`, `"sigma"`, `"poly"`, `"puma"`, `"shaft"`, `"crypten"`, `"fission"`, `"fusefss"`, `"hybrid_he"`), applies `overrides`, and refreshes the lookup tables if already initialized. Inside a running session it keeps the session's `mpc.provider`, `mpc.simulated_dealer` and `mpc.dealer` (the randomness source is fixed at `prix.init`).
+  Switches PriX's active configuration preset (`"default"`, `"fss"`, `"curl"`, `"wave"`, `"sigma"`, `"fusefss"`, `"poly"`, `"shaft"`, `"crypten"`, `"fission"`), applies `overrides`, and refreshes the lookup tables if already initialized. Inside a running session it keeps the session's `mpc.provider`, `mpc.simulated_dealer` and `mpc.dealer` (the randomness source is fixed at `prix.init`).
 - **`prix.init(rank=0, world_size=1, evaluator_size=0, mailbox=None, barrier=None, device=None, cfg_file=None, mode=None, overrides=None, use_distributed=False, coordinator_address=None, transport=None, peers=None, tls=None, session=None, network=None)`**
   Initializes the communicator, PRNG streams, lookup tables, and the TTP/Evaluator clients for a single worker process. For multi-host runs pass `transport="tcp"`, `peers` (one `"host:port"` per process in rank order: parties, then the TTP or offline dealer if used, then evaluators) and a shared `session` secret of at least 16 characters (or `PRIX_SESSION`).
   - Raises for the simulated dealer (`mpc.provider: "TFP"`) with two or more parties unless `mpc.simulated_dealer`, provider `"TFP_INSECURE_SIMULATION"` or `PRIX_SIMULATED_DEALER=1` opts in; a single party (`world_size=1`) silently uses `TFP`.
@@ -40,9 +40,9 @@
   Tears down active communicator and client connections.
 
 ### Tensor Creation & Manipulation
-- **`prix.array(array, src=0, precision=None, device=None, ptype=prix.mpc.arithmetic)`** *(alias: `prix.cryptensor`)*
+- **`prix.array(array, src=0, precision=None, device=None, ptype=prix.mpc.arithmetic)`**
   Secret-shares `array` from party `src` across all parties.
-- **`prix.is_encrypted_array(obj)`** *(alias: `prix.is_encrypted_tensor`)*
+- **`prix.is_private_array(obj)`**
   Returns `True` if `obj` is a secret-shared `prix.Array`.
 - **`prix.zeros(*sizes, device=None, ptype=prix.mpc.arithmetic)`**
   Secret-shared tensor of zeros.
@@ -69,8 +69,8 @@
 
 ## 2. Secret-Shared Tensor (`prix.Array`)
 
-### Decryption & Conversion
-- **`tensor.reconstruct(dst=None)`** *(alias: `tensor.get_plain_text(dst=None)`)*: Reconstructs and decodes the fixed-point secret-shared tensor (decoded in float64, so values with $|x| < 2^{53-f}$ are exact).
+### Reconstruction & Conversion
+- **`tensor.reconstruct(dst=None)`**: Reconstructs and decodes the fixed-point secret-shared tensor (decoded in float64, so values with $|x| < 2^{53-f}$ are exact).
 - **`tensor.reveal(dst=None)`**: Reveals the raw 64-bit integer ring element without fixed-point downscaling.
 - **`tensor.to(ptype, ...)`**: Converts between `prix.mpc.arithmetic` ($\mathbb{Z}_{2^{64}}$) and `prix.mpc.binary` ($\mathbb{Z}_2^{64}$) secret shares (`A2B` / `B2A`).
 
@@ -92,7 +92,7 @@
 
 ## 3. Neural Network Modules (`import prix.nn as nn`)
 
-All modules inherit from `prix.nn.Module` and support `.encrypt(src=0)`, `.decrypt()`, `.state_dict()`, `.load_state_dict(state_dict)`, `.parameters()`, and `__call__(*args, **kwargs)`. `src` names the party that owns the weights (0 or 1; under the real dealers static weights cost a one-time opening of $W - b$ per weight, see [Offline dealer](dealer.md#static-weights)); the `hybrid_he` preset requires `.encrypt(src=1)` (the HE server owns the weights).
+All modules inherit from `prix.nn.Module` and support `.make_private(src=0)`, `.make_public()`, `.state_dict()`, `.load_state_dict(state_dict)`, `.parameters()`, and `__call__(*args, **kwargs)`. `src` names the party that owns the weights (0 or 1; under the real dealers static weights cost a one-time opening of $W - b$ per weight, see [Offline dealer](dealer.md#static-weights)); HE linear layers (`mpc.he_linear: True`) require `.make_private(src=1)` (the HE server owns the weights).
 
 - **Containers**: `nn.Module`, `nn.Sequential`, `nn.ModuleList`, `nn.ModuleDict`
 - **Linear & Embeddings**: `nn.Linear(in_features, out_features, bias=True)`, `nn.Embedding(num_embeddings, embedding_dim)`
@@ -109,7 +109,7 @@ Layers also accept plaintext NumPy/JAX arrays (computed exactly), which gives a 
 ## 4. Communication-Computation Overlap & Pipelining (`import prix.pipeline`)
 
 - **`prix.communicator.AsyncCommHandle`**: Non-blocking handle returned by communicators when `async_op=True`. Exposes `.wait()` (blocks until transfer is complete and returns the payload) and `.is_completed()` (returns boolean completion status without blocking).
-- **`tensor.reveal(dst=None, async_op=False)` / `tensor.reconstruct(dst=None, async_op=False)`**: Asynchronous reveal and decryption primitives returning an `AsyncCommHandle`.
+- **`tensor.reveal(dst=None, async_op=False)` / `tensor.reconstruct(dst=None, async_op=False)`**: Asynchronous reveal and reconstruction primitives returning an `AsyncCommHandle`.
 - **`prix.pipeline.pipelined_linear(x_microbatches, weight, bias=None)`**: Double-buffered linear layer evaluation ($x W^T + b$). Launches the Beaver difference network exchange for micro-batch $k$ concurrently while the local accelerator computes the matrix multiplication and combine operations for micro-batch $k-1$.
 - **`prix.pipeline.MicroBatchPipeline(num_microbatches=2)`**: High-level pipeline scheduler that splits input batches along a dimension, evaluates the model across micro-batches, and merges the outputs.
 - **`prix.pipeline.benchmark_overlap(fn_sync, fn_pipelined, warmup=2, repeat=5)`**: Utility to measure and report wall-clock speedup and time saved from communication-computation overlap.

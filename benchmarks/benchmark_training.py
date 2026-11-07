@@ -178,7 +178,7 @@ def params_sha(params):
 
 
 def _load_into_prix(model, params):
-    """Sets the plaintext parameters of a (not yet encrypted) PriX model."""
+    """Sets the plaintext parameters of a (still public) PriX model."""
     mods = dict(model.named_modules())
     for full, val in params.items():
         mod_name, pname = full.rsplit(".", 1)
@@ -572,7 +572,7 @@ def _prix_party(args):
     out = {}
     for name in args.models:
         params = init_params(name, args.seed)
-        model = _load_into_prix(_prix_model(name), params).encrypt(src=0)
+        model = _load_into_prix(_prix_model(name), params).make_private(src=0)
         model.train()
         loss_fn = nn.CrossEntropyLoss()
         ds = load_dataset(
@@ -599,7 +599,9 @@ def _prix_party(args):
             )
             xt, yt = prix.array(xb, src=1), prix.array(yb, src=1)
             # Timing runs on a throwaway copy so training starts at init_params.
-            tmodel = _load_into_prix(_prix_model(name), params).encrypt(src=0)
+            tmodel = _load_into_prix(_prix_model(name), params).make_private(
+                src=0
+            )
             tmodel.train()
 
             def tstep(tmodel=tmodel, loss_fn=loss_fn, xt=xt, yt=yt):
@@ -721,9 +723,9 @@ def _prix_transformer(args):
             x = self.ln1(x + self.attn(x, x, x))
             return self.ln2(x + self.fc2(self.act(self.fc1(x))))
 
-    block = Block().encrypt(src=0)
+    block = Block().make_private(src=0)
     block.train()
-    head = nn.Linear(128, 2).encrypt(src=0)
+    head = nn.Linear(128, 2).make_private(src=0)
     head.train()
     x = prix.array(
         np.random.default_rng(0).normal(size=(1, 32, 128)).astype(np.float32),
@@ -907,10 +909,20 @@ def _crypten_git(root):
     }
 
 
+def _shim_backend(args):
+    """The runtime-shim set for the baseline package: SHAFT's or Curl's."""
+    return "shaft" if args.crypten_pkg == "crypten" else "curl"
+
+
 def _crypten_party(args):
     import importlib
 
+    from benchmark_prix_vs_crypten import _apply_baseline_runtime_shims
     import torch
+
+    # In-memory compatibility shims (NumPy 2, PyTorch 2.6+, jax.lib.xla_bridge)
+    # apply per process, so the party process needs them too.
+    _apply_baseline_runtime_shims(_shim_backend(args))
 
     _orig_export = torch.onnx.export
     torch.onnx.export = lambda *a, **kw: _orig_export(
@@ -1053,13 +1065,13 @@ def run_crypten(args):
     try:
         import importlib
 
+        from benchmark_prix_vs_crypten import _apply_baseline_runtime_shims
         from benchmark_prix_vs_crypten import _merged_config
-        from benchmark_prix_vs_crypten import _patch_crypten_repo
         import torch
         import yaml
 
-        _patch_crypten_repo(root)
         sys.path.insert(0, root)
+        _apply_baseline_runtime_shims(_shim_backend(args))
         crypten = importlib.import_module(args.crypten_pkg)
     except Exception as e:  # noqa: BLE001
         return {"_unavailable": f"crypten unavailable: {type(e).__name__}: {e}"}

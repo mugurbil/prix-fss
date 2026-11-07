@@ -957,7 +957,7 @@ def _evaluate_lut(x, lut):
     size = int(lut.shape[-1])
     _check_stacked_tables(x, lut, 1)
     if comm.fss_active(
-        cfg.encoder.lut_indexing in ("wave", "wave_prob")
+        cfg.encoder.lut_indexing == "wave"
         and size > 0
         and (size & (size - 1)) == 0
     ):

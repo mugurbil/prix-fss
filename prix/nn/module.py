@@ -31,8 +31,8 @@ def _next_init_key():
 class Module:
     """Base Module class for PriX neural network layers and models.
 
-    Supports `.encrypt()` and `.decrypt()` for seamless transition between
-    plaintext JAX arrays and secret-shared `prix.Array`s.
+    Supports `.make_private()` and `.make_public()` to move between plaintext
+    JAX arrays and secret-shared `prix.Array`s.
     """
 
     _version = 1
@@ -43,12 +43,12 @@ class Module:
         object.__setattr__(self, "_buffers", OrderedDict())
         object.__setattr__(self, "_modules", OrderedDict())
         object.__setattr__(self, "_requires_grad", {})
-        object.__setattr__(self, "encrypted", False)
+        object.__setattr__(self, "private", False)
         object.__setattr__(self, "training", True)
 
     def __repr__(self):
-        encrypted_str = "encrypted" if self.encrypted else "unencrypted"
-        return f"{type(self).__name__} {encrypted_str} module"
+        kind = "private" if self.private else "public"
+        return f"{type(self).__name__} {kind} module"
 
     def forward(self, *args, **kwargs):
         """Computes the forward pass of the module."""
@@ -129,9 +129,9 @@ class Module:
         self._parameters[name] = param
 
     def set_parameter_from_shares(self, name, share, **kwargs):
-        """Sets parameter `name` from secret shares in an encrypted model."""
-        assert self.encrypted, (
-            "can only set parameters from shares in encrypted models"
+        """Sets parameter `name` from secret shares in a private model."""
+        assert self.private, (
+            "can only set parameters from shares in private models"
         )
         if name not in self._parameters:
             raise ValueError(f"Parameter {name} does not exist.")
@@ -143,7 +143,7 @@ class Module:
             yield param
 
     def zero_grad(self):
-        """Clears `.grad` of every encrypted parameter."""
+        """Clears `.grad` of every private parameter."""
         for param in self.parameters():
             if isinstance(param, prix.Array):
                 param.grad = None
@@ -151,11 +151,11 @@ class Module:
     def update_parameters(self, learning_rate, grad_threshold=None):
         """Applies a plain SGD step `p -= learning_rate * p.grad`.
 
-        Updates every encrypted parameter with a gradient (see `prix.optim` for
+        Updates every private parameter with a gradient (see `prix.optim` for
         momentum, weight decay, and Adam).
         """
-        assert self.encrypted, (
-            "update_parameters expects an encrypted model (call .encrypt())"
+        assert self.private, (
+            "update_parameters expects a private model (call .make_private())"
         )
         with prix.no_grad():
             for param in self.parameters():
@@ -311,10 +311,10 @@ class Module:
         fn(self)
         return self
 
-    def encrypt(self, mode=True, src=0):
-        """Encrypts (or decrypts) parameters, buffers, and child modules."""
-        if mode != self.encrypted:
-            self.encrypted = mode
+    def make_private(self, mode=True, src=0):
+        """Secret-shares (or opens) parameters, buffers, and child modules."""
+        if mode != self.private:
+            self.private = mode
             dev = getattr(self, "_device", None)
             for name, param in list(self._parameters.items()):
                 if mode:
@@ -345,7 +345,7 @@ class Module:
                         self.set_parameter(name, enc_param)
                 else:
                     if isinstance(param, prix.Array):
-                        self.set_parameter(name, param.get_plain_text())
+                        self.set_parameter(name, param.reconstruct())
 
             for name, buffer in list(self._buffers.items()):
                 if mode:
@@ -363,15 +363,15 @@ class Module:
                         )
                 else:
                     if isinstance(buffer, prix.Array):
-                        self.set_buffer(name, buffer.get_plain_text())
+                        self.set_buffer(name, buffer.reconstruct())
 
             for module in self.children():
-                module.encrypt(mode=mode, src=src)
+                module.make_private(mode=mode, src=src)
         return self
 
-    def decrypt(self):
-        """Decrypts all parameters, buffers, and child modules."""
-        return self.encrypt(mode=False)
+    def make_public(self):
+        """Opens all parameters, buffers, and child modules to plaintext."""
+        return self.make_private(mode=False)
 
     def __getattr__(self, name):
         if (
@@ -568,7 +568,7 @@ class ModuleDict(Module):
 
 
 def _assign_(param, value):
-    """Updates an encrypted parameter in place, preserving its identity."""
+    """Updates a private parameter in place, preserving its identity."""
     param.share = value.share
     param.precision = value.precision
     # The weights changed: static-weight preprocessing (`_is_parameter`, the
@@ -589,7 +589,7 @@ class Parameter(Module):
             self.register_parameter("data", param)
         else:
             self.register_buffer("data", param)
-        self.encrypted = isinstance(param, prix.Array)
+        self.private = isinstance(param, prix.Array)
 
     def forward(self, x=None):
         """Returns the underlying parameter tensor."""
@@ -642,9 +642,9 @@ class Linear(Module):
             if isinstance(x, Array):
                 from prix.he.bfv import evaluate_he_linear_layer
 
-                # The model's actual (current) weights; only the server (rank 1,
-                # src of .encrypt(src=1)) reads their plaintext encoding inside
-                # the HE protocol.
+                # The model's actual (current) weights; only the server (rank
+                # 1, src of .make_private(src=1)) reads their plaintext
+                # encoding inside the HE protocol.
                 b = (
                     self.bias
                     if ("bias" in self._parameters and self.bias is not None)
@@ -855,7 +855,7 @@ def calibrate_norm_prescale(
     One s per module: rows much smaller than the largest lose s bits of
     precision (a row with std 1 keeps ~16 - s fractional bits), so calibrate on
     representative inputs. Returns `{module path: (max |x|, prescale_bits)}`.
-    Run it before `model.encrypt()`.
+    Run it before `model.make_private()`.
     """
     global _NORM_OBSERVER
     from prix.config import cfg

@@ -18,7 +18,7 @@ is on, see `prix.no_grad`), its output records a node on a tape;
 `Array.backward()` walks the tape in reverse and accumulates gradients into
 the `.grad` of leaf Arrays. The backward rules in `prix.gradients` are written
 with ordinary PriX operations, so gradients are computed under whatever MPC
-mode is active (default, wave, sigma, curl, poly, shaft, crypten, fission).
+mode is active.
 
 Importing this module installs thin wrappers around the differentiable `Array`
 methods. When no input requires a gradient the wrapper only checks the arguments
