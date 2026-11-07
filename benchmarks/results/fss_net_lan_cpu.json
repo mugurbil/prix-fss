@@ -1,33 +1,1249 @@
 {
   "default": {
-    "title": "PriX default (Wave bior(5,3) J=5 + SIGMA TR + EGK, tail-safe GeLU/SiLU, fss_bits=48)",
+    "title": "PriX default (one-hot spline LUTs + exact floor + one-hot comparisons)",
     "mode": "default",
     "config": {
       "truncation": "egk",
-      "lut_indexing": "sigma",
-      "fss_prg": "splitmix64",
+      "lut_indexing": "exact",
+      "fss_prg": "aes128",
+      "prng": "aes128",
       "fss_prg_rounds": 12
     },
     "primitives": {},
     "sublayers": {},
     "models": {
       "bert_base": {
-        "time_s": 3.193145436933264,
-        "rounds": 72,
-        "online_bytes_1p": 78933920.0,
-        "key_bytes_1p": 596948800.0,
-        "key_bytes_1p_l128": 984141632.0,
-        "mae": 0.0007736660396650234,
-        "max_err": 0.004604846239089966,
+        "time_samples": [
+          3.7144311140291393,
+          3.5378776389406994,
+          3.388407488935627,
+          3.421439809957519,
+          3.393740697996691
+        ],
+        "rounds_samples": [
+          87,
+          87,
+          87,
+          87,
+          87
+        ],
+        "online_bytes_1p_samples": [
+          79221664,
+          79221664,
+          79221664,
+          79221664,
+          79221664
+        ],
+        "key_bytes_1p_samples": [
+          1707873600.0,
+          1707873600.0,
+          1707873600.0,
+          1707873600.0,
+          1707873600.0
+        ],
+        "key_bytes_1p_l128_samples": [
+          1707873600.0,
+          1707873600.0,
+          1707873600.0,
+          1707873600.0,
+          1707873600.0
+        ],
+        "mae_all": [
+          0.00020800883549570992,
+          0.00020814456648719318,
+          0.00020802372711150227,
+          0.00020812460521130172,
+          0.00020799348853289823
+        ],
+        "max_err_all": [
+          0.001139998435974121,
+          0.001170516014099121,
+          0.001170516014099121,
+          0.001124739646911621,
+          0.001124739646911621
+        ],
+        "time_s": 3.421439809957519,
+        "time_s_p25": 3.393740697996691,
+        "time_s_p75": 3.5378776389406994,
+        "time_s_iqr": 0.14413694094400853,
+        "time_s_p10": 3.3905407725600525,
+        "time_s_p90": 3.6438097239937632,
+        "time_s_min": 3.388407488935627,
+        "time_s_max": 3.7144311140291393,
+        "rounds": 87,
+        "online_bytes_1p": 79221664.0,
+        "key_bytes_1p": 1707873600.0,
+        "key_bytes_1p_l128": 1707873600.0,
+        "mae": 0.00020802372711150227,
+        "mae_p10": 0.0002079996273180229,
+        "mae_p90": 0.00020813658197683658,
+        "mae_p25": 0.00020800883549570992,
+        "mae_p75": 0.00020812460521130172,
+        "max_err": 0.001170516014099121,
+        "n_samples": 5,
+        "seq_len": 128,
+        "d_model": 768,
         "n_layers": 12,
-        "block_rounds": 72,
-        "total_rounds": 864,
-        "total_online_gb_1p": 0.94720704,
-        "total_online_gb_2p": 1.89441408,
-        "total_key_gb_1p": 7.1633856,
-        "total_key_gb_1p_l128": 11.809699584,
-        "block_time_s": 3.193145436933264,
-        "total_time_s": 38.31774524319917
+        "input_seed": 1657,
+        "measured": false,
+        "block_rounds": 87,
+        "block_time_s": 3.421439809957519,
+        "total_rounds_extrapolated": 1044,
+        "total_online_gb_1p_extrapolated": 0.950659968,
+        "total_online_gb_2p_extrapolated": 1.901319936,
+        "total_key_gb_1p_extrapolated": 20.4944832,
+        "total_key_gb_1p_l128_extrapolated": 20.4944832,
+        "total_time_s_extrapolated": 41.05727771949023,
+        "key_transfer_s_extrapolated": {
+          "lan_10gbps": 16.39558656,
+          "lan_1gbps": 163.9558656,
+          "wan_100mbps": 1639.558656
+        },
+        "block_key_transfer_s": {
+          "lan_10gbps": 1.36629888,
+          "lan_1gbps": 13.6629888,
+          "wan_100mbps": 136.629888
+        },
+        "latency_floor_s_extrapolated": {
+          "lan": 0.2088,
+          "wan": 41.76
+        }
+      },
+      "bert_base_16": {
+        "time_samples": [
+          0.6831385659752414,
+          0.6595354209421203,
+          0.6591850480763242,
+          0.6471741340355948,
+          0.651327895000577
+        ],
+        "rounds_samples": [
+          81,
+          81,
+          81,
+          81,
+          81
+        ],
+        "online_bytes_1p_samples": [
+          7265792,
+          7265792,
+          7265792,
+          7265792,
+          7265792
+        ],
+        "key_bytes_1p_samples": [
+          149083944.0,
+          149083944.0,
+          149083944.0,
+          149083944.0,
+          149083944.0
+        ],
+        "key_bytes_1p_l128_samples": [
+          149083944.0,
+          149083944.0,
+          149083944.0,
+          149083944.0,
+          149083944.0
+        ],
+        "mae_all": [
+          0.00021609921388924627,
+          0.00021585580529167223,
+          0.00021607438680604218,
+          0.00021542790319273308,
+          0.00021574899521918192
+        ],
+        "max_err_all": [
+          0.0010813474655151367,
+          0.0010325312614440918,
+          0.0010783076286315918,
+          0.0010966062545776367,
+          0.0010966062545776367
+        ],
+        "time_s": 0.6591850480763242,
+        "time_s_p25": 0.651327895000577,
+        "time_s_p75": 0.6595354209421203,
+        "time_s_iqr": 0.008207525941543281,
+        "time_s_p10": 0.6488356384215876,
+        "time_s_p90": 0.6736973079619929,
+        "time_s_min": 0.6471741340355948,
+        "time_s_max": 0.6831385659752414,
+        "rounds": 81,
+        "online_bytes_1p": 7265792.0,
+        "key_bytes_1p": 149083944.0,
+        "key_bytes_1p_l128": 149083944.0,
+        "mae": 0.00021585580529167223,
+        "mae_p10": 0.0002155563400033126,
+        "mae_p90": 0.00021608928305596464,
+        "mae_p25": 0.00021574899521918192,
+        "mae_p75": 0.00021607438680604218,
+        "max_err": 0.0010966062545776367,
+        "n_samples": 5,
+        "seq_len": 16,
+        "d_model": 768,
+        "n_layers": 12,
+        "input_seed": 1015,
+        "measured": false,
+        "block_rounds": 81,
+        "block_time_s": 0.6591850480763242,
+        "total_rounds_extrapolated": 972,
+        "total_online_gb_1p_extrapolated": 0.087189504,
+        "total_online_gb_2p_extrapolated": 0.174379008,
+        "total_key_gb_1p_extrapolated": 1.789007328,
+        "total_key_gb_1p_l128_extrapolated": 1.789007328,
+        "total_time_s_extrapolated": 7.91022057691589,
+        "key_transfer_s_extrapolated": {
+          "lan_10gbps": 1.4312058624,
+          "lan_1gbps": 14.312058624,
+          "wan_100mbps": 143.12058624
+        },
+        "block_key_transfer_s": {
+          "lan_10gbps": 0.1192671552,
+          "lan_1gbps": 1.192671552,
+          "wan_100mbps": 11.92671552
+        },
+        "latency_floor_s_extrapolated": {
+          "lan": 0.19440000000000002,
+          "wan": 38.88
+        }
+      }
+    },
+    "_env": {
+      "git": {
+        "describe": "v0.3.0-210-ga48104bcd3f4-dirty",
+        "commit": "a48104bcd3f42a6b8cd2ce030e26d2b6072b57b8",
+        "dirty": true,
+        "diff_sha256": null,
+        "untracked_py": []
+      },
+      "cfg_hash": "b4ffb71ed4755723",
+      "cfg_hash_noprg": "14fc16b4e90c8a22",
+      "prg": {
+        "source": "prix.security_profile",
+        "verified": true,
+        "profile": {
+          "provider": "TFP",
+          "simulated_dealer": true,
+          "secure": false,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "aes128",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11
+            ],
+            "affinity": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11
+            ],
+            "n_cpus": 12,
+            "intra_op_threads": 12,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+            "OMP_NUM_THREADS": "12",
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
+          }
+        },
+        "fss_prg_effective": "aes128-ni",
+        "prng_effective": "aes128-ni",
+        "session_secure": false,
+        "secure": true
+      },
+      "simulated_dealer": true,
+      "security_profile": {
+        "provider": "TFP",
+        "simulated_dealer": true,
+        "secure": false,
+        "prng": "aes128",
+        "prng_effective": "aes128-ni",
+        "fss_prg": "aes128",
+        "fss_prg_effective": "aes128-ni",
+        "fss_prg_rounds": null,
+        "seed_bits": 128,
+        "world_size": 2,
+        "aes": {
+          "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+          "arch": "x86_64",
+          "vaes": false,
+          "openmp": true,
+          "threads": 8
+        },
+        "runtime": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11
+          ],
+          "affinity": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11
+          ],
+          "n_cpus": 12,
+          "intra_op_threads": 12,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+          "OMP_NUM_THREADS": "12",
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        }
+      },
+      "runtime_env": {
+        "pinned": true,
+        "pinned_cpus": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ],
+        "affinity": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ],
+        "n_cpus": 12,
+        "intra_op_threads": 12,
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+        "OMP_NUM_THREADS": "12",
+        "transport": "tcp",
+        "net_latency_ms": null,
+        "net_bandwidth_mbps": null
+      },
+      "host": "ugurbil.c.googlers.com",
+      "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+      "nproc": 24,
+      "loadavg": [
+        1.32080078125,
+        3.146484375,
+        5.1240234375
+      ],
+      "affinity": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "n_affinity": 12,
+      "PRIX_PIN_CORES": "1",
+      "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+      "network": {
+        "PRIX_NET_LATENCY_MS": "",
+        "PRIX_NET_BANDWIDTH_MBPS": ""
+      },
+      "python": "3.13.15",
+      "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+      "timestamp": "2026-11-06T11:50:58+00:00",
+      "jax": "0.12.0",
+      "backend": "cpu",
+      "prix_version": "0.4.0",
+      "cfg": {
+        "communicator": {
+          "verbose": false
+        },
+        "debug": {
+          "debug_mode": false,
+          "validation_mode": false
+        },
+        "encoder": {
+          "precision_bits": 16,
+          "truncation": "egk",
+          "lut_indexing": "exact",
+          "trunc_pr": "egk",
+          "wavelet_method": "minimax",
+          "haar_sampling": "left",
+          "lut_shift": "exact",
+          "bior_scale_bits": null,
+          "bior_defer_shift": false,
+          "spline_scale_bits": 14,
+          "spline_defer_shift": false
+        },
+        "functions": {
+          "max": {
+            "method": "tree"
+          },
+          "exp": {
+            "method": "bior",
+            "iterations": 8,
+            "haar_size_bits": 6,
+            "bior_size_bits": 6,
+            "lut_max_bits": 3,
+            "all_neg": true,
+            "neg_lut_size": 256,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 16.0,
+            "spline_input_bits": 12,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "log": {
+            "method": "bior",
+            "iterations": 2,
+            "exp_iterations": 8,
+            "order": 8,
+            "haar_size_bits": 8,
+            "bior_size_bits": 8,
+            "lut_max_bits": 6
+          },
+          "reciprocal": {
+            "method": "bior",
+            "nr_iters": 10,
+            "log_iters": 1,
+            "all_pos": true,
+            "initial": null,
+            "haar_size_bits": 10,
+            "bior_size_bits": 10,
+            "lut_max_bits": 6
+          },
+          "sqrt": {
+            "method": "bior",
+            "nr_iters": 3,
+            "nr_initial": null,
+            "haar_size_bits": 6,
+            "bior_size_bits": 6,
+            "lut_max_bits": 6
+          },
+          "inv_sqrt": {
+            "method": "bior_scaled",
+            "saturate": true,
+            "window_endpoint_tables": true,
+            "range_scales": [
+              20,
+              12,
+              6,
+              0
+            ],
+            "haar_size_bits": 16,
+            "bior_size_bits": 12,
+            "lut_max_bits": 16,
+            "tailored_0_lut_max_bits": 0,
+            "tailored_0_haar_size_bits": 12,
+            "tailored_1_lut_max_bits": 8,
+            "tailored_1_haar_size_bits": 8
+          },
+          "sigmoid_tanh": {
+            "method": "bior",
+            "terms": 32,
+            "haar_size_bits": 9,
+            "bior_size_bits": 9,
+            "sigmoid_lut_max_bits": 4,
+            "tanh_lut_max_bits": 3,
+            "sigmoid_fs_period": 16,
+            "sigmoid_fs_terms": 8,
+            "tanh_fs_period": 16,
+            "tanh_fs_terms": 8,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 6.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "trigonometry": {
+            "method": "bior",
+            "iterations": 10,
+            "haar_size_bits": 8,
+            "bior_size_bits": 8,
+            "lut_max_bits": 5
+          },
+          "erf": {
+            "method": "bior",
+            "iterations": 8,
+            "haar_size_bits": 8,
+            "bior_size_bits": 8,
+            "lut_max_bits": 5,
+            "fs_period": 16,
+            "fs_terms": 5,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 4.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "gelu": {
+            "method": "bior",
+            "haar_size_bits": 5,
+            "bior_size_bits": 5,
+            "lut_max_bits": 2,
+            "fs_period": 8,
+            "fs_terms": 8,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 4.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "silu": {
+            "method": "bior",
+            "haar_size_bits": 5,
+            "bior_size_bits": 7,
+            "lut_max_bits": 4,
+            "fs_period": 16,
+            "fs_terms": 12,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 8.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "softmax": {
+            "method": "composite",
+            "ode_clip": true,
+            "ode_iter_num": 16,
+            "ode_ub": 12,
+            "ode_lb": -4
+          },
+          "log_softmax": {
+            "method": "composite"
+          },
+          "layernorm": {
+            "method": "composite",
+            "prescale_bits": 0
+          }
+        },
+        "mpc": {
+          "active_security": false,
+          "provider": "TFP",
+          "simulated_dealer": true,
+          "dealer": false,
+          "prng": "aes128",
+          "fss_prg": "aes128",
+          "fss_prg_rounds": 12,
+          "protocol": "beaver",
+          "cmp": "onehot",
+          "cmp_bits": 48,
+          "cmp_chunk_bits": 0,
+          "masked_weights": true,
+          "fss_bits": 48
+        },
+        "nn": {
+          "dpsmpc": {
+            "protocol": "layer_estimation",
+            "skip_loss_forward": true,
+            "cache_pred_size": true
+          },
+          "gradients": {
+            "layernorm": "normal"
+          }
+        }
+      },
+      "variant": "default",
+      "online_only": false,
+      "net_profile": {
+        "name": "lan",
+        "latency_ms": 0.0,
+        "bandwidth_mbps": null,
+        "rtt_ms": 0.0,
+        "method": "PriX TCP transport receive-side emulation (prix/communicator/tcp_communicator.py)"
+      }
+    }
+  },
+  "fss": {
+    "title": "PriX with FSS (mode=\"fss\": first-order spline LUTs + Wave indexing + EGK, tail-safe GeLU/SiLU, fss_bits=48)",
+    "mode": "fss",
+    "config": {
+      "truncation": "egk",
+      "lut_indexing": "wave",
+      "fss_prg": "aes128",
+      "prng": "aes128",
+      "fss_prg_rounds": 12
+    },
+    "primitives": {},
+    "sublayers": {},
+    "models": {
+      "bert_base": {
+        "time_samples": [
+          3.4434501299401745,
+          3.3564036530442536,
+          3.4443372329697013,
+          3.4235647530294955,
+          3.3923697109567
+        ],
+        "rounds_samples": [
+          62,
+          62,
+          62,
+          62,
+          62
+        ],
+        "online_bytes_1p_samples": [
+          72642528,
+          72642528,
+          72642528,
+          72642528,
+          72642528
+        ],
+        "key_bytes_1p_samples": [
+          1015991872.0,
+          1015991872.0,
+          1015991872.0,
+          1015991872.0,
+          1015991872.0
+        ],
+        "key_bytes_1p_l128_samples": [
+          1015991872.0,
+          1015991872.0,
+          1015991872.0,
+          1015991872.0,
+          1015991872.0
+        ],
+        "mae_all": [
+          0.00020810075970945086,
+          0.000208013231740282,
+          0.00020807910234791707,
+          0.00020794037538614715,
+          0.00020789939399542176
+        ],
+        "max_err_all": [
+          0.0012551601976156235,
+          0.0011993050575256348,
+          0.0012298226356506348,
+          0.0012298226356506348,
+          0.0012093838304281235
+        ],
+        "time_s": 3.4235647530294955,
+        "time_s_p25": 3.3923697109567,
+        "time_s_p75": 3.4434501299401745,
+        "time_s_iqr": 0.051080418983474374,
+        "time_s_p10": 3.370790076209232,
+        "time_s_p90": 3.4439823917578907,
+        "time_s_min": 3.3564036530442536,
+        "time_s_max": 3.4443372329697013,
+        "rounds": 62,
+        "online_bytes_1p": 72642528.0,
+        "key_bytes_1p": 1015991872.0,
+        "key_bytes_1p_l128": 1015991872.0,
+        "mae": 0.000208013231740282,
+        "mae_p10": 0.00020791578655171192,
+        "mae_p90": 0.00020809209676483735,
+        "mae_p25": 0.00020794037538614715,
+        "mae_p75": 0.00020807910234791707,
+        "max_err": 0.0012551601976156235,
+        "n_samples": 5,
+        "seq_len": 128,
+        "d_model": 768,
+        "n_layers": 12,
+        "input_seed": 1657,
+        "measured": false,
+        "block_rounds": 62,
+        "block_time_s": 3.4235647530294955,
+        "total_rounds_extrapolated": 744,
+        "total_online_gb_1p_extrapolated": 0.871710336,
+        "total_online_gb_2p_extrapolated": 1.743420672,
+        "total_key_gb_1p_extrapolated": 12.191902464,
+        "total_key_gb_1p_l128_extrapolated": 12.191902464,
+        "total_time_s_extrapolated": 41.082777036353946,
+        "key_transfer_s_extrapolated": {
+          "lan_10gbps": 9.7535219712,
+          "lan_1gbps": 97.535219712,
+          "wan_100mbps": 975.35219712
+        },
+        "block_key_transfer_s": {
+          "lan_10gbps": 0.8127934976,
+          "lan_1gbps": 8.127934976,
+          "wan_100mbps": 81.27934976
+        },
+        "latency_floor_s_extrapolated": {
+          "lan": 0.14880000000000002,
+          "wan": 29.76
+        }
+      },
+      "bert_base_16": {
+        "time_samples": [
+          0.661372828995809,
+          0.6605186959495768,
+          0.6624378140550107,
+          0.9369957119924948,
+          0.665102690923959
+        ],
+        "rounds_samples": [
+          56,
+          56,
+          56,
+          56,
+          56
+        ],
+        "online_bytes_1p_samples": [
+          6666504,
+          6666504,
+          6666504,
+          6666504,
+          6666504
+        ],
+        "key_bytes_1p_samples": [
+          81057608.0,
+          81057608.0,
+          81057608.0,
+          81057608.0,
+          81057608.0
+        ],
+        "key_bytes_1p_l128_samples": [
+          81057608.0,
+          81057608.0,
+          81057608.0,
+          81057608.0,
+          81057608.0
+        ],
+        "mae_all": [
+          0.0002156122558165663,
+          0.00021573617268385212,
+          0.00021560434408425996,
+          0.00021546914354727184,
+          0.00021564904770047613
+        ],
+        "max_err_all": [
+          0.0010107159614562988,
+          0.0009821057319641113,
+          0.0010107159614562988,
+          0.0009954571723937988,
+          0.0009960830211639404
+        ],
+        "time_s": 0.6624378140550107,
+        "time_s_p25": 0.661372828995809,
+        "time_s_p75": 0.665102690923959,
+        "time_s_iqr": 0.003729861928150058,
+        "time_s_p10": 0.6608603491680697,
+        "time_s_p90": 0.8282385035650804,
+        "time_s_min": 0.6605186959495768,
+        "time_s_max": 0.9369957119924948,
+        "rounds": 56,
+        "online_bytes_1p": 6666504.0,
+        "key_bytes_1p": 81057608.0,
+        "key_bytes_1p_l128": 81057608.0,
+        "mae": 0.0002156122558165663,
+        "mae_p10": 0.00021552322376206708,
+        "mae_p90": 0.00021570132269050173,
+        "mae_p25": 0.00021560434408425996,
+        "mae_p75": 0.00021564904770047613,
+        "max_err": 0.0010107159614562988,
+        "n_samples": 5,
+        "seq_len": 16,
+        "d_model": 768,
+        "n_layers": 12,
+        "input_seed": 1015,
+        "measured": false,
+        "block_rounds": 56,
+        "block_time_s": 0.6624378140550107,
+        "total_rounds_extrapolated": 672,
+        "total_online_gb_1p_extrapolated": 0.079998048,
+        "total_online_gb_2p_extrapolated": 0.159996096,
+        "total_key_gb_1p_extrapolated": 0.972691296,
+        "total_key_gb_1p_l128_extrapolated": 0.972691296,
+        "total_time_s_extrapolated": 7.949253768660128,
+        "key_transfer_s_extrapolated": {
+          "lan_10gbps": 0.7781530368,
+          "lan_1gbps": 7.781530368,
+          "wan_100mbps": 77.81530368
+        },
+        "block_key_transfer_s": {
+          "lan_10gbps": 0.0648460864,
+          "lan_1gbps": 0.648460864,
+          "wan_100mbps": 6.48460864
+        },
+        "latency_floor_s_extrapolated": {
+          "lan": 0.13440000000000002,
+          "wan": 26.88
+        }
+      }
+    },
+    "_env": {
+      "git": {
+        "describe": "v0.3.0-210-ga48104bcd3f4-dirty",
+        "commit": "a48104bcd3f42a6b8cd2ce030e26d2b6072b57b8",
+        "dirty": true,
+        "diff_sha256": null,
+        "untracked_py": []
+      },
+      "cfg_hash": "c38ca7da7c88366f",
+      "cfg_hash_noprg": "099ead5dccb12276",
+      "prg": {
+        "source": "prix.security_profile",
+        "verified": true,
+        "profile": {
+          "provider": "TFP",
+          "simulated_dealer": true,
+          "secure": false,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "aes128",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11
+            ],
+            "affinity": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11
+            ],
+            "n_cpus": 12,
+            "intra_op_threads": 12,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+            "OMP_NUM_THREADS": "12",
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
+          }
+        },
+        "fss_prg_effective": "aes128-ni",
+        "prng_effective": "aes128-ni",
+        "session_secure": false,
+        "secure": true
+      },
+      "simulated_dealer": true,
+      "security_profile": {
+        "provider": "TFP",
+        "simulated_dealer": true,
+        "secure": false,
+        "prng": "aes128",
+        "prng_effective": "aes128-ni",
+        "fss_prg": "aes128",
+        "fss_prg_effective": "aes128-ni",
+        "fss_prg_rounds": null,
+        "seed_bits": 128,
+        "world_size": 2,
+        "aes": {
+          "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+          "arch": "x86_64",
+          "vaes": false,
+          "openmp": true,
+          "threads": 8
+        },
+        "runtime": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11
+          ],
+          "affinity": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11
+          ],
+          "n_cpus": 12,
+          "intra_op_threads": 12,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+          "OMP_NUM_THREADS": "12",
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        }
+      },
+      "runtime_env": {
+        "pinned": true,
+        "pinned_cpus": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ],
+        "affinity": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ],
+        "n_cpus": 12,
+        "intra_op_threads": 12,
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+        "OMP_NUM_THREADS": "12",
+        "transport": "tcp",
+        "net_latency_ms": null,
+        "net_bandwidth_mbps": null
+      },
+      "host": "ugurbil.c.googlers.com",
+      "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+      "nproc": 24,
+      "loadavg": [
+        3.126953125,
+        3.3193359375,
+        5.02978515625
+      ],
+      "affinity": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "n_affinity": 12,
+      "PRIX_PIN_CORES": "1",
+      "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+      "network": {
+        "PRIX_NET_LATENCY_MS": "",
+        "PRIX_NET_BANDWIDTH_MBPS": ""
+      },
+      "python": "3.13.15",
+      "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+      "timestamp": "2026-11-06T11:52:15+00:00",
+      "jax": "0.12.0",
+      "backend": "cpu",
+      "prix_version": "0.4.0",
+      "cfg": {
+        "communicator": {
+          "verbose": false
+        },
+        "debug": {
+          "debug_mode": false,
+          "validation_mode": false
+        },
+        "encoder": {
+          "precision_bits": 16,
+          "truncation": "egk",
+          "lut_indexing": "wave",
+          "trunc_pr": "egk",
+          "wavelet_method": "minimax",
+          "haar_sampling": "left",
+          "lut_shift": "exact",
+          "bior_scale_bits": 12,
+          "bior_defer_shift": true,
+          "spline_scale_bits": 14,
+          "spline_defer_shift": false
+        },
+        "functions": {
+          "max": {
+            "method": "tree"
+          },
+          "exp": {
+            "method": "bior",
+            "iterations": 8,
+            "haar_size_bits": 6,
+            "bior_size_bits": 6,
+            "lut_max_bits": 3,
+            "all_neg": true,
+            "neg_lut_size": 256,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 16.0,
+            "spline_input_bits": 12,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "log": {
+            "method": "bior",
+            "iterations": 2,
+            "exp_iterations": 8,
+            "order": 8,
+            "haar_size_bits": 8,
+            "bior_size_bits": 8,
+            "lut_max_bits": 6
+          },
+          "reciprocal": {
+            "method": "bior",
+            "nr_iters": 10,
+            "log_iters": 1,
+            "all_pos": true,
+            "initial": null,
+            "haar_size_bits": 10,
+            "bior_size_bits": 10,
+            "lut_max_bits": 6
+          },
+          "sqrt": {
+            "method": "bior",
+            "nr_iters": 3,
+            "nr_initial": null,
+            "haar_size_bits": 6,
+            "bior_size_bits": 6,
+            "lut_max_bits": 6
+          },
+          "inv_sqrt": {
+            "method": "bior_scaled",
+            "saturate": true,
+            "window_endpoint_tables": true,
+            "range_scales": [
+              20,
+              12,
+              6,
+              0
+            ],
+            "haar_size_bits": 16,
+            "bior_size_bits": 10,
+            "lut_max_bits": 16,
+            "tailored_0_lut_max_bits": 0,
+            "tailored_0_haar_size_bits": 12,
+            "tailored_1_lut_max_bits": 8,
+            "tailored_1_haar_size_bits": 8
+          },
+          "sigmoid_tanh": {
+            "method": "bior",
+            "terms": 32,
+            "haar_size_bits": 9,
+            "bior_size_bits": 9,
+            "sigmoid_lut_max_bits": 4,
+            "tanh_lut_max_bits": 3,
+            "sigmoid_fs_period": 16,
+            "sigmoid_fs_terms": 8,
+            "tanh_fs_period": 16,
+            "tanh_fs_terms": 8,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 6.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "trigonometry": {
+            "method": "bior",
+            "iterations": 10,
+            "haar_size_bits": 8,
+            "bior_size_bits": 8,
+            "lut_max_bits": 5
+          },
+          "erf": {
+            "method": "bior",
+            "iterations": 8,
+            "haar_size_bits": 8,
+            "bior_size_bits": 8,
+            "lut_max_bits": 5,
+            "fs_period": 16,
+            "fs_terms": 5,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 4.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "gelu": {
+            "method": "bior",
+            "haar_size_bits": 5,
+            "bior_size_bits": 5,
+            "lut_max_bits": 2,
+            "fs_period": 8,
+            "fs_terms": 8,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 4.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "silu": {
+            "method": "bior",
+            "haar_size_bits": 5,
+            "bior_size_bits": 7,
+            "lut_max_bits": 4,
+            "fs_period": 16,
+            "fs_terms": 12,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 8.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "softmax": {
+            "method": "composite",
+            "ode_clip": true,
+            "ode_iter_num": 16,
+            "ode_ub": 12,
+            "ode_lb": -4
+          },
+          "log_softmax": {
+            "method": "composite"
+          },
+          "layernorm": {
+            "method": "composite",
+            "prescale_bits": 0
+          }
+        },
+        "mpc": {
+          "active_security": false,
+          "provider": "TFP",
+          "simulated_dealer": true,
+          "dealer": false,
+          "prng": "aes128",
+          "fss_prg": "aes128",
+          "fss_prg_rounds": 12,
+          "protocol": "fss",
+          "cmp": "onehot",
+          "cmp_bits": 48,
+          "cmp_chunk_bits": 0,
+          "masked_weights": true,
+          "fss_bits": 48
+        },
+        "nn": {
+          "dpsmpc": {
+            "protocol": "layer_estimation",
+            "skip_loss_forward": true,
+            "cache_pred_size": true
+          },
+          "gradients": {
+            "layernorm": "normal"
+          }
+        }
+      },
+      "variant": "fss",
+      "online_only": false,
+      "net_profile": {
+        "name": "lan",
+        "latency_ms": 0.0,
+        "bandwidth_mbps": null,
+        "rtt_ms": 0.0,
+        "method": "PriX TCP transport receive-side emulation (prix/communicator/tcp_communicator.py)"
       }
     }
   },
@@ -37,93 +1253,1871 @@
     "config": {
       "truncation": "egk",
       "lut_indexing": "wave",
-      "fss_prg": "splitmix64",
+      "fss_prg": "aes128",
+      "prng": "aes128",
       "fss_prg_rounds": 12
     },
     "primitives": {},
     "sublayers": {},
     "models": {
       "bert_base": {
-        "time_s": 4.897645737975836,
-        "rounds": 64,
-        "online_bytes_1p": 64642944.0,
-        "key_bytes_1p": 549523200.0,
-        "key_bytes_1p_l128": 913125120.0,
-        "mae": 0.0028140172993238364,
-        "max_err": 0.015707969665527344,
+        "time_samples": [
+          2.7917907449882478,
+          2.779451119946316,
+          2.7809425339801237,
+          2.7579902909928933,
+          2.8403124900069088
+        ],
+        "rounds_samples": [
+          61,
+          61,
+          61,
+          61,
+          61
+        ],
+        "online_bytes_1p_samples": [
+          63107040,
+          63107040,
+          63107040,
+          63107040,
+          63107040
+        ],
+        "key_bytes_1p_samples": [
+          873983552.0,
+          873983552.0,
+          873983552.0,
+          873983552.0,
+          873983552.0
+        ],
+        "key_bytes_1p_l128_samples": [
+          873983552.0,
+          873983552.0,
+          873983552.0,
+          873983552.0,
+          873983552.0
+        ],
+        "mae_all": [
+          0.0027999781748849575,
+          0.0028000349296896654,
+          0.0028000533777795358,
+          0.0028001826218651917,
+          0.002799946291940673
+        ],
+        "max_err_all": [
+          0.015263259410858154,
+          0.015339553356170654,
+          0.015293776988983154,
+          0.015309035778045654,
+          0.015324294567108154
+        ],
+        "time_s": 2.7809425339801237,
+        "time_s_p25": 2.779451119946316,
+        "time_s_p75": 2.7917907449882478,
+        "time_s_iqr": 0.012339625041931868,
+        "time_s_p10": 2.7665746225742622,
+        "time_s_p90": 2.820903791999444,
+        "time_s_min": 2.7579902909928933,
+        "time_s_max": 2.8403124900069088,
+        "rounds": 61,
+        "online_bytes_1p": 63107040.0,
+        "key_bytes_1p": 873983552.0,
+        "key_bytes_1p_l128": 873983552.0,
+        "mae": 0.0028000349296896654,
+        "mae_p10": 0.0027999590451183868,
+        "mae_p90": 0.0028001309242309293,
+        "mae_p25": 0.0027999781748849575,
+        "mae_p75": 0.0028000533777795358,
+        "max_err": 0.015339553356170654,
+        "n_samples": 5,
+        "seq_len": 128,
+        "d_model": 768,
         "n_layers": 12,
-        "block_rounds": 64,
-        "total_rounds": 768,
-        "total_online_gb_1p": 0.775715328,
-        "total_online_gb_2p": 1.551430656,
-        "total_key_gb_1p": 6.5942784,
-        "total_key_gb_1p_l128": 10.95750144,
-        "block_time_s": 4.897645737975836,
-        "total_time_s": 58.77174885571003
+        "input_seed": 1657,
+        "measured": false,
+        "block_rounds": 61,
+        "block_time_s": 2.7809425339801237,
+        "total_rounds_extrapolated": 732,
+        "total_online_gb_1p_extrapolated": 0.75728448,
+        "total_online_gb_2p_extrapolated": 1.51456896,
+        "total_key_gb_1p_extrapolated": 10.487802624,
+        "total_key_gb_1p_l128_extrapolated": 10.487802624,
+        "total_time_s_extrapolated": 33.371310407761484,
+        "key_transfer_s_extrapolated": {
+          "lan_10gbps": 8.3902420992,
+          "lan_1gbps": 83.902420992,
+          "wan_100mbps": 839.02420992
+        },
+        "block_key_transfer_s": {
+          "lan_10gbps": 0.6991868416,
+          "lan_1gbps": 6.991868416,
+          "wan_100mbps": 69.91868416
+        },
+        "latency_floor_s_extrapolated": {
+          "lan": 0.1464,
+          "wan": 29.28
+        }
+      },
+      "bert_base_16": {
+        "time_samples": [
+          0.5896659679710865,
+          0.6124727840069681,
+          0.587342303013429,
+          0.5944239899981767,
+          0.6152757880045101
+        ],
+        "rounds_samples": [
+          55,
+          55,
+          55,
+          55,
+          55
+        ],
+        "online_bytes_1p_samples": [
+          5474568,
+          5474568,
+          5474568,
+          5474568,
+          5474568
+        ],
+        "key_bytes_1p_samples": [
+          50920264.0,
+          50920264.0,
+          50920264.0,
+          50920264.0,
+          50920264.0
+        ],
+        "key_bytes_1p_l128_samples": [
+          50920264.0,
+          50920264.0,
+          50920264.0,
+          50920264.0,
+          50920264.0
+        ],
+        "mae_all": [
+          0.002854534108353605,
+          0.002854227866594542,
+          0.00285442708022976,
+          0.0028543346909915743,
+          0.0028546062810024995
+        ],
+        "max_err_all": [
+          0.015578389167785645,
+          0.015547871589660645,
+          0.015517354011535645,
+          0.015563130378723145,
+          0.015578389167785645
+        ],
+        "time_s": 0.5944239899981767,
+        "time_s_p25": 0.5896659679710865,
+        "time_s_p75": 0.6124727840069681,
+        "time_s_iqr": 0.02280681603588164,
+        "time_s_p10": 0.588271768996492,
+        "time_s_p90": 0.6141545864054934,
+        "time_s_min": 0.587342303013429,
+        "time_s_max": 0.6152757880045101,
+        "rounds": 55,
+        "online_bytes_1p": 5474568.0,
+        "key_bytes_1p": 50920264.0,
+        "key_bytes_1p_l128": 50920264.0,
+        "mae": 0.00285442708022976,
+        "mae_p10": 0.002854270596353355,
+        "mae_p90": 0.0028545774119429416,
+        "mae_p25": 0.0028543346909915743,
+        "mae_p75": 0.002854534108353605,
+        "max_err": 0.015578389167785645,
+        "n_samples": 5,
+        "seq_len": 16,
+        "d_model": 768,
+        "n_layers": 12,
+        "input_seed": 1015,
+        "measured": false,
+        "block_rounds": 55,
+        "block_time_s": 0.5944239899981767,
+        "total_rounds_extrapolated": 660,
+        "total_online_gb_1p_extrapolated": 0.065694816,
+        "total_online_gb_2p_extrapolated": 0.131389632,
+        "total_key_gb_1p_extrapolated": 0.611043168,
+        "total_key_gb_1p_l128_extrapolated": 0.611043168,
+        "total_time_s_extrapolated": 7.13308787997812,
+        "key_transfer_s_extrapolated": {
+          "lan_10gbps": 0.4888345344,
+          "lan_1gbps": 4.888345344,
+          "wan_100mbps": 48.88345344
+        },
+        "block_key_transfer_s": {
+          "lan_10gbps": 0.0407362112,
+          "lan_1gbps": 0.407362112,
+          "wan_100mbps": 4.07362112
+        },
+        "latency_floor_s_extrapolated": {
+          "lan": 0.132,
+          "wan": 26.400000000000002
+        }
       }
-    }
-  },
-  "wave_sigma_tr": {
-    "title": "Wave + SIGMA TR (3-rd, lut_indexing=\"sigma\")",
-    "mode": "wave",
-    "config": {
-      "truncation": "egk",
-      "lut_indexing": "sigma",
-      "fss_prg": "splitmix64",
-      "fss_prg_rounds": 12
     },
-    "primitives": {},
-    "sublayers": {},
-    "models": {
-      "bert_base": {
-        "time_s": 2.3601552260806784,
-        "rounds": 69,
-        "online_bytes_1p": 69379968.0,
-        "key_bytes_1p": 483186432.0,
-        "key_bytes_1p_l128": 775714560.0,
-        "mae": 0.0028169921803743447,
-        "max_err": 0.015393257141113281,
-        "n_layers": 12,
-        "block_rounds": 69,
-        "total_rounds": 828,
-        "total_online_gb_1p": 0.832559616,
-        "total_online_gb_2p": 1.665119232,
-        "total_key_gb_1p": 5.798237184,
-        "total_key_gb_1p_l128": 9.30857472,
-        "block_time_s": 2.3601552260806784,
-        "total_time_s": 28.32186271296814
+    "_env": {
+      "git": {
+        "describe": "v0.3.0-210-ga48104bcd3f4-dirty",
+        "commit": "a48104bcd3f42a6b8cd2ce030e26d2b6072b57b8",
+        "dirty": true,
+        "diff_sha256": null,
+        "untracked_py": []
+      },
+      "cfg_hash": "e3ee985cfb303ab5",
+      "cfg_hash_noprg": "6e8e654c2705810e",
+      "prg": {
+        "source": "prix.security_profile",
+        "verified": true,
+        "profile": {
+          "provider": "TFP",
+          "simulated_dealer": true,
+          "secure": false,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "aes128",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11
+            ],
+            "affinity": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11
+            ],
+            "n_cpus": 12,
+            "intra_op_threads": 12,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+            "OMP_NUM_THREADS": "12",
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
+          }
+        },
+        "fss_prg_effective": "aes128-ni",
+        "prng_effective": "aes128-ni",
+        "session_secure": false,
+        "secure": true
+      },
+      "simulated_dealer": true,
+      "security_profile": {
+        "provider": "TFP",
+        "simulated_dealer": true,
+        "secure": false,
+        "prng": "aes128",
+        "prng_effective": "aes128-ni",
+        "fss_prg": "aes128",
+        "fss_prg_effective": "aes128-ni",
+        "fss_prg_rounds": null,
+        "seed_bits": 128,
+        "world_size": 2,
+        "aes": {
+          "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+          "arch": "x86_64",
+          "vaes": false,
+          "openmp": true,
+          "threads": 8
+        },
+        "runtime": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11
+          ],
+          "affinity": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11
+          ],
+          "n_cpus": 12,
+          "intra_op_threads": 12,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+          "OMP_NUM_THREADS": "12",
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        }
+      },
+      "runtime_env": {
+        "pinned": true,
+        "pinned_cpus": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ],
+        "affinity": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ],
+        "n_cpus": 12,
+        "intra_op_threads": 12,
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+        "OMP_NUM_THREADS": "12",
+        "transport": "tcp",
+        "net_latency_ms": null,
+        "net_bandwidth_mbps": null
+      },
+      "host": "ugurbil.c.googlers.com",
+      "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+      "nproc": 24,
+      "loadavg": [
+        4.91162109375,
+        3.78466796875,
+        5.10595703125
+      ],
+      "affinity": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "n_affinity": 12,
+      "PRIX_PIN_CORES": "1",
+      "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+      "network": {
+        "PRIX_NET_LATENCY_MS": "",
+        "PRIX_NET_BANDWIDTH_MBPS": ""
+      },
+      "python": "3.13.15",
+      "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+      "timestamp": "2026-11-06T11:52:59+00:00",
+      "jax": "0.12.0",
+      "backend": "cpu",
+      "prix_version": "0.4.0",
+      "cfg": {
+        "communicator": {
+          "verbose": false
+        },
+        "debug": {
+          "debug_mode": false,
+          "validation_mode": false
+        },
+        "encoder": {
+          "precision_bits": 16,
+          "truncation": "egk",
+          "lut_indexing": "wave",
+          "trunc_pr": "egk",
+          "wavelet_method": "pywt",
+          "haar_sampling": "mean",
+          "lut_shift": "exact",
+          "bior_scale_bits": 8,
+          "bior_defer_shift": true,
+          "spline_scale_bits": 14,
+          "spline_defer_shift": false
+        },
+        "functions": {
+          "max": {
+            "method": "tree"
+          },
+          "exp": {
+            "method": "bior",
+            "iterations": 8,
+            "haar_size_bits": 6,
+            "bior_size_bits": 5,
+            "lut_max_bits": 4,
+            "all_neg": true,
+            "neg_lut_size": 256,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 16.0,
+            "spline_input_bits": 12,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "log": {
+            "method": "bior",
+            "iterations": 2,
+            "exp_iterations": 8,
+            "order": 8,
+            "haar_size_bits": 8,
+            "bior_size_bits": 8,
+            "lut_max_bits": 6
+          },
+          "reciprocal": {
+            "method": "bior",
+            "nr_iters": 10,
+            "log_iters": 1,
+            "all_pos": true,
+            "initial": null,
+            "haar_size_bits": 10,
+            "bior_size_bits": 8,
+            "lut_max_bits": 6
+          },
+          "sqrt": {
+            "method": "bior",
+            "nr_iters": 3,
+            "nr_initial": null,
+            "haar_size_bits": 6,
+            "bior_size_bits": 6,
+            "lut_max_bits": 6
+          },
+          "inv_sqrt": {
+            "method": "bior_scaled",
+            "saturate": true,
+            "window_endpoint_tables": true,
+            "range_scales": [
+              20,
+              12,
+              6,
+              0
+            ],
+            "haar_size_bits": 16,
+            "bior_size_bits": 12,
+            "lut_max_bits": 16,
+            "tailored_0_lut_max_bits": 0,
+            "tailored_0_haar_size_bits": 12,
+            "tailored_1_lut_max_bits": 8,
+            "tailored_1_haar_size_bits": 8
+          },
+          "sigmoid_tanh": {
+            "method": "bior",
+            "terms": 32,
+            "haar_size_bits": 9,
+            "bior_size_bits": 8,
+            "sigmoid_lut_max_bits": 6,
+            "tanh_lut_max_bits": 5,
+            "sigmoid_fs_period": 16,
+            "sigmoid_fs_terms": 8,
+            "tanh_fs_period": 16,
+            "tanh_fs_terms": 8,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 6.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "trigonometry": {
+            "method": "bior",
+            "iterations": 10,
+            "haar_size_bits": 8,
+            "bior_size_bits": 8,
+            "lut_max_bits": 5
+          },
+          "erf": {
+            "method": "bior",
+            "iterations": 8,
+            "haar_size_bits": 8,
+            "bior_size_bits": 8,
+            "lut_max_bits": 5,
+            "fs_period": 16,
+            "fs_terms": 5,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 4.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "gelu": {
+            "method": "bior-lut-only",
+            "haar_size_bits": 5,
+            "bior_size_bits": 4,
+            "lut_max_bits": 3,
+            "fs_period": 8,
+            "fs_terms": 8,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 4.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "silu": {
+            "method": "bior-lut-only",
+            "haar_size_bits": 5,
+            "bior_size_bits": 4,
+            "lut_max_bits": 4,
+            "fs_period": 16,
+            "fs_terms": 12,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 8.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "softmax": {
+            "method": "composite",
+            "ode_clip": true,
+            "ode_iter_num": 16,
+            "ode_ub": 12,
+            "ode_lb": -4
+          },
+          "log_softmax": {
+            "method": "composite"
+          },
+          "layernorm": {
+            "method": "composite",
+            "prescale_bits": 0
+          }
+        },
+        "mpc": {
+          "active_security": false,
+          "provider": "TFP",
+          "simulated_dealer": true,
+          "dealer": false,
+          "prng": "aes128",
+          "fss_prg": "aes128",
+          "fss_prg_rounds": 12,
+          "protocol": "fss",
+          "cmp": "onehot",
+          "cmp_bits": 48,
+          "cmp_chunk_bits": 0,
+          "masked_weights": true,
+          "fss_bits": 64
+        },
+        "nn": {
+          "dpsmpc": {
+            "protocol": "layer_estimation",
+            "skip_loss_forward": true,
+            "cache_pred_size": true
+          },
+          "gradients": {
+            "layernorm": "normal"
+          }
+        }
+      },
+      "variant": "wave_det",
+      "online_only": false,
+      "net_profile": {
+        "name": "lan",
+        "latency_ms": 0.0,
+        "bandwidth_mbps": null,
+        "rtt_ms": 0.0,
+        "method": "PriX TCP transport receive-side emulation (prix/communicator/tcp_communicator.py)"
       }
     }
   },
-  "sigma_ext": {
-    "title": "SIGMA + range-extended inv_sqrt (mode=\"sigma\", bior_scaled LayerNorm)",
+  "sigma": {
+    "title": "SIGMA (mode=\"sigma\")",
     "mode": "sigma",
     "config": {
       "truncation": "egk",
       "lut_indexing": "sigma",
-      "fss_prg": "splitmix64",
+      "fss_prg": "aes128",
+      "prng": "aes128",
       "fss_prg_rounds": 12
     },
     "primitives": {},
     "sublayers": {},
     "models": {
       "bert_base": {
-        "time_s": 7.3258111759787425,
-        "rounds": 78,
-        "online_bytes_1p": 82055072.0,
-        "key_bytes_1p": 1345718080.0,
-        "key_bytes_1p_l128": 2144902976.0,
-        "mae": 0.0005593279586308999,
-        "max_err": 0.0030257701873779297,
+        "time_samples": [
+          4.676324127940461,
+          4.8083063419908285,
+          4.751482112915255,
+          4.5971206810791045,
+          4.77695341699291
+        ],
+        "rounds_samples": [
+          75,
+          75,
+          75,
+          75,
+          75
+        ],
+        "online_bytes_1p_samples": [
+          78862016,
+          78862016,
+          78862016,
+          78862016,
+          78862016
+        ],
+        "key_bytes_1p_samples": [
+          2065956384.0,
+          2065956384.0,
+          2065956384.0,
+          2065956384.0,
+          2065956384.0
+        ],
+        "key_bytes_1p_l128_samples": [
+          2065956384.0,
+          2065956384.0,
+          2065956384.0,
+          2065956384.0,
+          2065956384.0
+        ],
+        "mae_all": [
+          0.0013797224582459873,
+          0.0013797224582459873,
+          0.0013797224582459873,
+          0.0013797224582459873,
+          0.0013797224582459873
+        ],
+        "max_err_all": [
+          0.009069561958312988,
+          0.009069561958312988,
+          0.009069561958312988,
+          0.009069561958312988,
+          0.009069561958312988
+        ],
+        "time_s": 4.751482112915255,
+        "time_s_p25": 4.676324127940461,
+        "time_s_p75": 4.77695341699291,
+        "time_s_iqr": 0.10062928905244917,
+        "time_s_p10": 4.628802059823647,
+        "time_s_p90": 4.795765171991661,
+        "time_s_min": 4.5971206810791045,
+        "time_s_max": 4.8083063419908285,
+        "rounds": 75,
+        "online_bytes_1p": 78862016.0,
+        "key_bytes_1p": 2065956384.0,
+        "key_bytes_1p_l128": 2065956384.0,
+        "mae": 0.0013797224582459873,
+        "mae_p10": 0.0013797224582459873,
+        "mae_p90": 0.0013797224582459873,
+        "mae_p25": 0.0013797224582459873,
+        "mae_p75": 0.0013797224582459873,
+        "max_err": 0.009069561958312988,
+        "n_samples": 5,
+        "seq_len": 128,
+        "d_model": 768,
         "n_layers": 12,
-        "block_rounds": 78,
-        "total_rounds": 936,
-        "total_online_gb_1p": 0.984660864,
-        "total_online_gb_2p": 1.969321728,
-        "total_key_gb_1p": 16.14861696,
-        "total_key_gb_1p_l128": 25.738835712,
-        "block_time_s": 7.3258111759787425,
-        "total_time_s": 87.90973411174491
+        "input_seed": 1657,
+        "measured": false,
+        "block_rounds": 75,
+        "block_time_s": 4.751482112915255,
+        "total_rounds_extrapolated": 900,
+        "total_online_gb_1p_extrapolated": 0.946344192,
+        "total_online_gb_2p_extrapolated": 1.892688384,
+        "total_key_gb_1p_extrapolated": 24.791476608,
+        "total_key_gb_1p_l128_extrapolated": 24.791476608,
+        "total_time_s_extrapolated": 57.01778535498306,
+        "key_transfer_s_extrapolated": {
+          "lan_10gbps": 19.8331812864,
+          "lan_1gbps": 198.331812864,
+          "wan_100mbps": 1983.31812864
+        },
+        "block_key_transfer_s": {
+          "lan_10gbps": 1.6527651072,
+          "lan_1gbps": 16.527651072,
+          "wan_100mbps": 165.27651072
+        },
+        "latency_floor_s_extrapolated": {
+          "lan": 0.18000000000000002,
+          "wan": 36.0
+        }
+      },
+      "bert_base_16": {
+        "time_samples": [
+          0.7742260430241004,
+          0.792056800913997,
+          0.8305218969471753,
+          0.7700689230114222,
+          0.786938461009413
+        ],
+        "rounds_samples": [
+          69,
+          69,
+          69,
+          69,
+          69
+        ],
+        "online_bytes_1p_samples": [
+          6411736,
+          6411736,
+          6411736,
+          6411736,
+          6411736
+        ],
+        "key_bytes_1p_samples": [
+          166534596.0,
+          166534596.0,
+          166534596.0,
+          166534596.0,
+          166534596.0
+        ],
+        "key_bytes_1p_l128_samples": [
+          166534596.0,
+          166534596.0,
+          166534596.0,
+          166534596.0,
+          166534596.0
+        ],
+        "mae_all": [
+          0.001337545817844325,
+          0.001337545817844325,
+          0.001337545817844325,
+          0.001337545817844325,
+          0.001337545817844325
+        ],
+        "max_err_all": [
+          0.006654262542724609,
+          0.006654262542724609,
+          0.006654262542724609,
+          0.006654262542724609,
+          0.006654262542724609
+        ],
+        "time_s": 0.786938461009413,
+        "time_s_p25": 0.7742260430241004,
+        "time_s_p75": 0.792056800913997,
+        "time_s_iqr": 0.01783075788989663,
+        "time_s_p10": 0.7717317710164935,
+        "time_s_p90": 0.8151358585339039,
+        "time_s_min": 0.7700689230114222,
+        "time_s_max": 0.8305218969471753,
+        "rounds": 69,
+        "online_bytes_1p": 6411736.0,
+        "key_bytes_1p": 166534596.0,
+        "key_bytes_1p_l128": 166534596.0,
+        "mae": 0.001337545817844325,
+        "mae_p10": 0.001337545817844325,
+        "mae_p90": 0.001337545817844325,
+        "mae_p25": 0.001337545817844325,
+        "mae_p75": 0.001337545817844325,
+        "max_err": 0.006654262542724609,
+        "n_samples": 5,
+        "seq_len": 16,
+        "d_model": 768,
+        "n_layers": 12,
+        "input_seed": 1015,
+        "measured": false,
+        "block_rounds": 69,
+        "block_time_s": 0.786938461009413,
+        "total_rounds_extrapolated": 828,
+        "total_online_gb_1p_extrapolated": 0.076940832,
+        "total_online_gb_2p_extrapolated": 0.153881664,
+        "total_key_gb_1p_extrapolated": 1.998415152,
+        "total_key_gb_1p_l128_extrapolated": 1.998415152,
+        "total_time_s_extrapolated": 9.443261532112956,
+        "key_transfer_s_extrapolated": {
+          "lan_10gbps": 1.5987321216,
+          "lan_1gbps": 15.987321216,
+          "wan_100mbps": 159.87321216
+        },
+        "block_key_transfer_s": {
+          "lan_10gbps": 0.1332276768,
+          "lan_1gbps": 1.332276768,
+          "wan_100mbps": 13.32276768
+        },
+        "latency_floor_s_extrapolated": {
+          "lan": 0.1656,
+          "wan": 33.12
+        }
+      }
+    },
+    "_env": {
+      "git": {
+        "describe": "v0.3.0-210-ga48104bcd3f4-dirty",
+        "commit": "a48104bcd3f42a6b8cd2ce030e26d2b6072b57b8",
+        "dirty": true,
+        "diff_sha256": null,
+        "untracked_py": []
+      },
+      "cfg_hash": "d4237d5b85605df6",
+      "cfg_hash_noprg": "c77aa48f99d312e7",
+      "prg": {
+        "source": "prix.security_profile",
+        "verified": true,
+        "profile": {
+          "provider": "TFP",
+          "simulated_dealer": true,
+          "secure": false,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "aes128",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11
+            ],
+            "affinity": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11
+            ],
+            "n_cpus": 12,
+            "intra_op_threads": 12,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+            "OMP_NUM_THREADS": "12",
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
+          }
+        },
+        "fss_prg_effective": "aes128-ni",
+        "prng_effective": "aes128-ni",
+        "session_secure": false,
+        "secure": true
+      },
+      "simulated_dealer": true,
+      "security_profile": {
+        "provider": "TFP",
+        "simulated_dealer": true,
+        "secure": false,
+        "prng": "aes128",
+        "prng_effective": "aes128-ni",
+        "fss_prg": "aes128",
+        "fss_prg_effective": "aes128-ni",
+        "fss_prg_rounds": null,
+        "seed_bits": 128,
+        "world_size": 2,
+        "aes": {
+          "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+          "arch": "x86_64",
+          "vaes": false,
+          "openmp": true,
+          "threads": 8
+        },
+        "runtime": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11
+          ],
+          "affinity": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11
+          ],
+          "n_cpus": 12,
+          "intra_op_threads": 12,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+          "OMP_NUM_THREADS": "12",
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        }
+      },
+      "runtime_env": {
+        "pinned": true,
+        "pinned_cpus": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ],
+        "affinity": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ],
+        "n_cpus": 12,
+        "intra_op_threads": 12,
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+        "OMP_NUM_THREADS": "12",
+        "transport": "tcp",
+        "net_latency_ms": null,
+        "net_bandwidth_mbps": null
+      },
+      "host": "ugurbil.c.googlers.com",
+      "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+      "nproc": 24,
+      "loadavg": [
+        8.17724609375,
+        4.64404296875,
+        5.34765625
+      ],
+      "affinity": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "n_affinity": 12,
+      "PRIX_PIN_CORES": "1",
+      "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+      "network": {
+        "PRIX_NET_LATENCY_MS": "",
+        "PRIX_NET_BANDWIDTH_MBPS": ""
+      },
+      "python": "3.13.15",
+      "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+      "timestamp": "2026-11-06T11:53:27+00:00",
+      "jax": "0.12.0",
+      "backend": "cpu",
+      "prix_version": "0.4.0",
+      "cfg": {
+        "communicator": {
+          "verbose": false
+        },
+        "debug": {
+          "debug_mode": false,
+          "validation_mode": false
+        },
+        "encoder": {
+          "precision_bits": 16,
+          "truncation": "egk",
+          "lut_indexing": "sigma",
+          "trunc_pr": "sigma_ars",
+          "wavelet_method": "minimax",
+          "haar_sampling": "left",
+          "lut_shift": "exact",
+          "bior_scale_bits": null,
+          "bior_defer_shift": false,
+          "spline_scale_bits": 14,
+          "spline_defer_shift": false
+        },
+        "functions": {
+          "max": {
+            "method": "tree"
+          },
+          "exp": {
+            "method": "split",
+            "iterations": 8,
+            "haar_size_bits": 6,
+            "bior_size_bits": 6,
+            "lut_max_bits": 3,
+            "all_neg": true,
+            "neg_lut_size": 256,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 16.0,
+            "spline_input_bits": 12,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "log": {
+            "method": "haar",
+            "iterations": 2,
+            "exp_iterations": 8,
+            "order": 8,
+            "haar_size_bits": 8,
+            "bior_size_bits": 8,
+            "lut_max_bits": 6
+          },
+          "reciprocal": {
+            "method": "haar",
+            "nr_iters": 10,
+            "log_iters": 1,
+            "all_pos": true,
+            "initial": null,
+            "haar_size_bits": 10,
+            "bior_size_bits": 10,
+            "lut_max_bits": 6
+          },
+          "sqrt": {
+            "method": "haar",
+            "nr_iters": 3,
+            "nr_initial": null,
+            "haar_size_bits": 8,
+            "bior_size_bits": 6,
+            "lut_max_bits": 6
+          },
+          "inv_sqrt": {
+            "method": "float_lut",
+            "saturate": true,
+            "window_endpoint_tables": true,
+            "range_scales": [
+              20,
+              12,
+              6,
+              0
+            ],
+            "haar_size_bits": 16,
+            "bior_size_bits": 12,
+            "lut_max_bits": 16,
+            "tailored_0_lut_max_bits": 0,
+            "tailored_0_haar_size_bits": 12,
+            "tailored_1_lut_max_bits": 8,
+            "tailored_1_haar_size_bits": 8,
+            "mantissa_bits": 7
+          },
+          "sigmoid_tanh": {
+            "method": "haar",
+            "terms": 32,
+            "haar_size_bits": 8,
+            "bior_size_bits": 9,
+            "sigmoid_lut_max_bits": 6,
+            "tanh_lut_max_bits": 5,
+            "sigmoid_fs_period": 16,
+            "sigmoid_fs_terms": 8,
+            "tanh_fs_period": 16,
+            "tanh_fs_terms": 8,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 6.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "trigonometry": {
+            "method": "haar",
+            "iterations": 10,
+            "haar_size_bits": 8,
+            "bior_size_bits": 8,
+            "lut_max_bits": 5
+          },
+          "erf": {
+            "method": "haar",
+            "iterations": 8,
+            "haar_size_bits": 8,
+            "bior_size_bits": 8,
+            "lut_max_bits": 5,
+            "fs_period": 16,
+            "fs_terms": 5,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 4.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "gelu": {
+            "method": "haar",
+            "haar_size_bits": 8,
+            "bior_size_bits": 5,
+            "lut_max_bits": 2,
+            "fs_period": 8,
+            "fs_terms": 8,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 4.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "silu": {
+            "method": "haar",
+            "haar_size_bits": 10,
+            "bior_size_bits": 7,
+            "lut_max_bits": 3,
+            "fs_period": 16,
+            "fs_terms": 12,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 8.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "softmax": {
+            "method": "composite",
+            "ode_clip": true,
+            "ode_iter_num": 16,
+            "ode_ub": 12,
+            "ode_lb": -4
+          },
+          "log_softmax": {
+            "method": "composite"
+          },
+          "layernorm": {
+            "method": "composite",
+            "prescale_bits": 0
+          }
+        },
+        "mpc": {
+          "active_security": false,
+          "provider": "TFP",
+          "simulated_dealer": true,
+          "dealer": false,
+          "prng": "aes128",
+          "fss_prg": "aes128",
+          "fss_prg_rounds": 12,
+          "protocol": "fss",
+          "cmp": "onehot",
+          "cmp_bits": 48,
+          "cmp_chunk_bits": 0,
+          "masked_weights": true,
+          "fss_bits": 64
+        },
+        "nn": {
+          "dpsmpc": {
+            "protocol": "layer_estimation",
+            "skip_loss_forward": true,
+            "cache_pred_size": true
+          },
+          "gradients": {
+            "layernorm": "normal"
+          }
+        }
+      },
+      "variant": "sigma",
+      "online_only": false,
+      "net_profile": {
+        "name": "lan",
+        "latency_ms": 0.0,
+        "bandwidth_mbps": null,
+        "rtt_ms": 0.0,
+        "method": "PriX TCP transport receive-side emulation (prix/communicator/tcp_communicator.py)"
+      }
+    }
+  },
+  "fusefss": {
+    "title": "FuseFSS (mode=\"fusefss\": SIGMA + fused spline gates)",
+    "mode": "fusefss",
+    "config": {
+      "truncation": "egk",
+      "lut_indexing": "sigma",
+      "fss_prg": "aes128",
+      "prng": "aes128",
+      "fss_prg_rounds": 12
+    },
+    "primitives": {},
+    "sublayers": {},
+    "models": {
+      "bert_base": {
+        "time_samples": [
+          3.2988128610886633,
+          3.239451916073449,
+          3.272467964095995,
+          3.371503715054132,
+          3.209326870040968
+        ],
+        "rounds_samples": [
+          64,
+          64,
+          64,
+          64,
+          64
+        ],
+        "online_bytes_1p_samples": [
+          44136128,
+          44136128,
+          44136128,
+          44136128,
+          44136128
+        ],
+        "key_bytes_1p_samples": [
+          1810955808.0,
+          1810955808.0,
+          1810955808.0,
+          1810955808.0,
+          1810955808.0
+        ],
+        "key_bytes_1p_l128_samples": [
+          1810955808.0,
+          1810955808.0,
+          1810955808.0,
+          1810955808.0,
+          1810955808.0
+        ],
+        "mae_all": [
+          0.0008144999949427819,
+          0.0008152461945734601,
+          0.0008146592563705313,
+          0.0008149032820208846,
+          0.0008148362767898912
+        ],
+        "max_err_all": [
+          0.007499217987060547,
+          0.007499217987060547,
+          0.007453441619873047,
+          0.007377147674560547,
+          0.007422924041748047
+        ],
+        "time_s": 3.272467964095995,
+        "time_s_p25": 3.239451916073449,
+        "time_s_p75": 3.2988128610886633,
+        "time_s_iqr": 0.059360945015214384,
+        "time_s_p10": 3.2213768884539604,
+        "time_s_p90": 3.3424273734679444,
+        "time_s_min": 3.209326870040968,
+        "time_s_max": 3.371503715054132,
+        "rounds": 64,
+        "online_bytes_1p": 44136128.0,
+        "key_bytes_1p": 1810955808.0,
+        "key_bytes_1p_l128": 1810955808.0,
+        "mae": 0.0008148362767898912,
+        "mae_p10": 0.0008145636995138816,
+        "mae_p90": 0.0008151090295524299,
+        "mae_p25": 0.0008146592563705313,
+        "mae_p75": 0.0008149032820208846,
+        "max_err": 0.007499217987060547,
+        "n_samples": 5,
+        "seq_len": 128,
+        "d_model": 768,
+        "n_layers": 12,
+        "input_seed": 1657,
+        "measured": false,
+        "block_rounds": 64,
+        "block_time_s": 3.272467964095995,
+        "total_rounds_extrapolated": 768,
+        "total_online_gb_1p_extrapolated": 0.529633536,
+        "total_online_gb_2p_extrapolated": 1.059267072,
+        "total_key_gb_1p_extrapolated": 21.731469696,
+        "total_key_gb_1p_l128_extrapolated": 21.731469696,
+        "total_time_s_extrapolated": 39.26961556915194,
+        "key_transfer_s_extrapolated": {
+          "lan_10gbps": 17.3851757568,
+          "lan_1gbps": 173.851757568,
+          "wan_100mbps": 1738.51757568
+        },
+        "block_key_transfer_s": {
+          "lan_10gbps": 1.4487646464,
+          "lan_1gbps": 14.487646464,
+          "wan_100mbps": 144.87646464
+        },
+        "latency_floor_s_extrapolated": {
+          "lan": 0.15360000000000001,
+          "wan": 30.72
+        }
+      },
+      "bert_base_16": {
+        "time_samples": [
+          0.7264730620663613,
+          0.719921961077489,
+          0.7012291419086978,
+          0.7593762670876458,
+          0.7259266379987821
+        ],
+        "rounds_samples": [
+          58,
+          58,
+          58,
+          58,
+          58
+        ],
+        "online_bytes_1p_samples": [
+          4138072,
+          4138072,
+          4138072,
+          4138072,
+          4138072
+        ],
+        "key_bytes_1p_samples": [
+          148427460.0,
+          148427460.0,
+          148427460.0,
+          148427460.0,
+          148427460.0
+        ],
+        "key_bytes_1p_l128_samples": [
+          148427460.0,
+          148427460.0,
+          148427460.0,
+          148427460.0,
+          148427460.0
+        ],
+        "mae_all": [
+          0.0007598556640172246,
+          0.00075928662734522,
+          0.0007571076978248511,
+          0.0007583389445383245,
+          0.0007571576064413499
+        ],
+        "max_err_all": [
+          0.006783008575439453,
+          0.006447315216064453,
+          0.006767749786376953,
+          0.006874561309814453,
+          0.006676197052001953
+        ],
+        "time_s": 0.7259266379987821,
+        "time_s_p25": 0.719921961077489,
+        "time_s_p75": 0.7264730620663613,
+        "time_s_iqr": 0.006551100988872349,
+        "time_s_p10": 0.7087062695762143,
+        "time_s_p90": 0.746214985079132,
+        "time_s_min": 0.7012291419086978,
+        "time_s_max": 0.7593762670876458,
+        "rounds": 58,
+        "online_bytes_1p": 4138072.0,
+        "key_bytes_1p": 148427460.0,
+        "key_bytes_1p_l128": 148427460.0,
+        "mae": 0.0007583389445383245,
+        "mae_p10": 0.0007571276612714506,
+        "mae_p90": 0.0007596280493484227,
+        "mae_p25": 0.0007571576064413499,
+        "mae_p75": 0.00075928662734522,
+        "max_err": 0.006874561309814453,
+        "n_samples": 5,
+        "seq_len": 16,
+        "d_model": 768,
+        "n_layers": 12,
+        "input_seed": 1015,
+        "measured": false,
+        "block_rounds": 58,
+        "block_time_s": 0.7259266379987821,
+        "total_rounds_extrapolated": 696,
+        "total_online_gb_1p_extrapolated": 0.049656864,
+        "total_online_gb_2p_extrapolated": 0.099313728,
+        "total_key_gb_1p_extrapolated": 1.78112952,
+        "total_key_gb_1p_l128_extrapolated": 1.78112952,
+        "total_time_s_extrapolated": 8.711119655985385,
+        "key_transfer_s_extrapolated": {
+          "lan_10gbps": 1.424903616,
+          "lan_1gbps": 14.24903616,
+          "wan_100mbps": 142.4903616
+        },
+        "block_key_transfer_s": {
+          "lan_10gbps": 0.118741968,
+          "lan_1gbps": 1.18741968,
+          "wan_100mbps": 11.8741968
+        },
+        "latency_floor_s_extrapolated": {
+          "lan": 0.13920000000000002,
+          "wan": 27.84
+        }
+      }
+    },
+    "_env": {
+      "git": {
+        "describe": "v0.3.0-210-ga48104bcd3f4-dirty",
+        "commit": "a48104bcd3f42a6b8cd2ce030e26d2b6072b57b8",
+        "dirty": true,
+        "diff_sha256": null,
+        "untracked_py": []
+      },
+      "cfg_hash": "e50f80bda3709c06",
+      "cfg_hash_noprg": "97bb49e7be4e1502",
+      "prg": {
+        "source": "prix.security_profile",
+        "verified": true,
+        "profile": {
+          "provider": "TFP",
+          "simulated_dealer": true,
+          "secure": false,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "aes128",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11
+            ],
+            "affinity": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11
+            ],
+            "n_cpus": 12,
+            "intra_op_threads": 12,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+            "OMP_NUM_THREADS": "12",
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
+          }
+        },
+        "fss_prg_effective": "aes128-ni",
+        "prng_effective": "aes128-ni",
+        "session_secure": false,
+        "secure": true
+      },
+      "simulated_dealer": true,
+      "security_profile": {
+        "provider": "TFP",
+        "simulated_dealer": true,
+        "secure": false,
+        "prng": "aes128",
+        "prng_effective": "aes128-ni",
+        "fss_prg": "aes128",
+        "fss_prg_effective": "aes128-ni",
+        "fss_prg_rounds": null,
+        "seed_bits": 128,
+        "world_size": 2,
+        "aes": {
+          "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+          "arch": "x86_64",
+          "vaes": false,
+          "openmp": true,
+          "threads": 8
+        },
+        "runtime": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11
+          ],
+          "affinity": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11
+          ],
+          "n_cpus": 12,
+          "intra_op_threads": 12,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+          "OMP_NUM_THREADS": "12",
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        }
+      },
+      "runtime_env": {
+        "pinned": true,
+        "pinned_cpus": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ],
+        "affinity": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ],
+        "n_cpus": 12,
+        "intra_op_threads": 12,
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+        "OMP_NUM_THREADS": "12",
+        "transport": "tcp",
+        "net_latency_ms": null,
+        "net_bandwidth_mbps": null
+      },
+      "host": "ugurbil.c.googlers.com",
+      "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+      "nproc": 24,
+      "loadavg": [
+        7.513671875,
+        5.03369140625,
+        5.44921875
+      ],
+      "affinity": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "n_affinity": 12,
+      "PRIX_PIN_CORES": "1",
+      "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+      "network": {
+        "PRIX_NET_LATENCY_MS": "",
+        "PRIX_NET_BANDWIDTH_MBPS": ""
+      },
+      "python": "3.13.15",
+      "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+      "timestamp": "2026-11-06T11:54:15+00:00",
+      "jax": "0.12.0",
+      "backend": "cpu",
+      "prix_version": "0.4.0",
+      "cfg": {
+        "communicator": {
+          "verbose": false
+        },
+        "debug": {
+          "debug_mode": false,
+          "validation_mode": false
+        },
+        "encoder": {
+          "precision_bits": 16,
+          "truncation": "egk",
+          "lut_indexing": "sigma",
+          "trunc_pr": "sigma_ars",
+          "wavelet_method": "minimax",
+          "haar_sampling": "left",
+          "lut_shift": "exact",
+          "bior_scale_bits": null,
+          "bior_defer_shift": false,
+          "spline_scale_bits": 14,
+          "spline_defer_shift": false
+        },
+        "functions": {
+          "max": {
+            "method": "tree"
+          },
+          "exp": {
+            "method": "fusefss",
+            "iterations": 8,
+            "haar_size_bits": 6,
+            "bior_size_bits": 6,
+            "lut_max_bits": 3,
+            "all_neg": true,
+            "neg_lut_size": 256,
+            "spline_degree": 2,
+            "spline_intervals": 12,
+            "spline_bound": 12.0,
+            "spline_input_bits": 12,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": 12
+          },
+          "log": {
+            "method": "haar",
+            "iterations": 2,
+            "exp_iterations": 8,
+            "order": 8,
+            "haar_size_bits": 8,
+            "bior_size_bits": 8,
+            "lut_max_bits": 6
+          },
+          "reciprocal": {
+            "method": "haar",
+            "nr_iters": 10,
+            "log_iters": 1,
+            "all_pos": true,
+            "initial": null,
+            "haar_size_bits": 10,
+            "bior_size_bits": 10,
+            "lut_max_bits": 6
+          },
+          "sqrt": {
+            "method": "haar",
+            "nr_iters": 3,
+            "nr_initial": null,
+            "haar_size_bits": 8,
+            "bior_size_bits": 6,
+            "lut_max_bits": 6
+          },
+          "inv_sqrt": {
+            "method": "float_lut",
+            "saturate": true,
+            "window_endpoint_tables": true,
+            "range_scales": [
+              20,
+              12,
+              6,
+              0
+            ],
+            "haar_size_bits": 16,
+            "bior_size_bits": 12,
+            "lut_max_bits": 16,
+            "tailored_0_lut_max_bits": 0,
+            "tailored_0_haar_size_bits": 12,
+            "tailored_1_lut_max_bits": 8,
+            "tailored_1_haar_size_bits": 8,
+            "mantissa_bits": 7
+          },
+          "sigmoid_tanh": {
+            "method": "fusefss",
+            "terms": 32,
+            "haar_size_bits": 9,
+            "bior_size_bits": 9,
+            "sigmoid_lut_max_bits": 4,
+            "tanh_lut_max_bits": 3,
+            "sigmoid_fs_period": 16,
+            "sigmoid_fs_terms": 8,
+            "tanh_fs_period": 16,
+            "tanh_fs_terms": 8,
+            "spline_degree": 2,
+            "spline_intervals": 12,
+            "spline_bound": 6.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 12,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": 11
+          },
+          "trigonometry": {
+            "method": "haar",
+            "iterations": 10,
+            "haar_size_bits": 8,
+            "bior_size_bits": 8,
+            "lut_max_bits": 5
+          },
+          "erf": {
+            "method": "fusefss",
+            "iterations": 8,
+            "haar_size_bits": 8,
+            "bior_size_bits": 8,
+            "lut_max_bits": 5,
+            "fs_period": 16,
+            "fs_terms": 5,
+            "spline_degree": 2,
+            "spline_intervals": 12,
+            "spline_bound": 4.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 12,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": 11
+          },
+          "gelu": {
+            "method": "fusefss",
+            "haar_size_bits": 5,
+            "bior_size_bits": 5,
+            "lut_max_bits": 2,
+            "fs_period": 8,
+            "fs_terms": 8,
+            "spline_degree": 2,
+            "spline_intervals": 8,
+            "spline_bound": 4.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 12,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": 11
+          },
+          "silu": {
+            "method": "fusefss",
+            "haar_size_bits": 5,
+            "bior_size_bits": 7,
+            "lut_max_bits": 4,
+            "fs_period": 16,
+            "fs_terms": 12,
+            "spline_degree": 2,
+            "spline_intervals": 8,
+            "spline_bound": 8.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 12,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": 11
+          },
+          "softmax": {
+            "method": "composite",
+            "ode_clip": true,
+            "ode_iter_num": 16,
+            "ode_ub": 12,
+            "ode_lb": -4
+          },
+          "log_softmax": {
+            "method": "composite"
+          },
+          "layernorm": {
+            "method": "composite",
+            "prescale_bits": 0
+          }
+        },
+        "mpc": {
+          "active_security": false,
+          "provider": "TFP",
+          "simulated_dealer": true,
+          "dealer": false,
+          "prng": "aes128",
+          "fss_prg": "aes128",
+          "fss_prg_rounds": 12,
+          "protocol": "fss",
+          "cmp": "onehot",
+          "cmp_bits": 48,
+          "cmp_chunk_bits": 0,
+          "masked_weights": true,
+          "fss_bits": 64
+        },
+        "nn": {
+          "dpsmpc": {
+            "protocol": "layer_estimation",
+            "skip_loss_forward": true,
+            "cache_pred_size": true
+          },
+          "gradients": {
+            "layernorm": "normal"
+          }
+        }
+      },
+      "variant": "fusefss",
+      "online_only": false,
+      "net_profile": {
+        "name": "lan",
+        "latency_ms": 0.0,
+        "bandwidth_mbps": null,
+        "rtt_ms": 0.0,
+        "method": "PriX TCP transport receive-side emulation (prix/communicator/tcp_communicator.py)"
       }
     }
   },
@@ -133,29 +3127,621 @@
     "config": {
       "truncation": "egk",
       "lut_indexing": "egk",
-      "fss_prg": "splitmix64",
+      "fss_prg": "aes128",
+      "prng": "aes128",
       "fss_prg_rounds": 12
     },
     "primitives": {},
     "sublayers": {},
     "models": {
       "bert_base": {
-        "time_s": 3.7423721459927037,
-        "rounds": 139,
-        "online_bytes_1p": 259768320.0,
-        "key_bytes_1p": 535883328.0,
-        "key_bytes_1p_l128": 535883328.0,
-        "mae": 0.01912738097219598,
-        "max_err": 0.10432177782058716,
+        "time_samples": [
+          1.7986563870217651,
+          1.8313441310310736,
+          1.7656674850732088,
+          1.741092846961692,
+          1.7889511540997773
+        ],
+        "rounds_samples": [
+          72,
+          72,
+          72,
+          72,
+          72
+        ],
+        "online_bytes_1p_samples": [
+          65829376,
+          65829376,
+          65829376,
+          65829376,
+          65829376
+        ],
+        "key_bytes_1p_samples": [
+          721310208.0,
+          721310208.0,
+          721310208.0,
+          721310208.0,
+          721310208.0
+        ],
+        "key_bytes_1p_l128_samples": [
+          721310208.0,
+          721310208.0,
+          721310208.0,
+          721310208.0,
+          721310208.0
+        ],
+        "mae_all": [
+          0.019414572887674647,
+          0.019419277329929457,
+          0.019443434597554793,
+          0.019388944784900858,
+          0.019388441412365426
+        ],
+        "max_err_all": [
+          0.10756565630435944,
+          0.12452787160873413,
+          0.10517579317092896,
+          0.10825711488723755,
+          0.10649825632572174
+        ],
+        "time_s": 1.7889511540997773,
+        "time_s_p25": 1.7656674850732088,
+        "time_s_p75": 1.7986563870217651,
+        "time_s_iqr": 0.032988901948556304,
+        "time_s_p10": 1.7509227022062988,
+        "time_s_p90": 1.8182690334273501,
+        "time_s_min": 1.741092846961692,
+        "time_s_max": 1.8313441310310736,
+        "rounds": 72,
+        "online_bytes_1p": 65829376.0,
+        "key_bytes_1p": 721310208.0,
+        "key_bytes_1p_l128": 721310208.0,
+        "mae": 0.019414572887674647,
+        "mae_p10": 0.0193886427613796,
+        "mae_p90": 0.01943377169050466,
+        "mae_p25": 0.019388944784900858,
+        "mae_p75": 0.019419277329929457,
+        "max_err": 0.12452787160873413,
+        "n_samples": 5,
+        "seq_len": 128,
+        "d_model": 768,
         "n_layers": 12,
-        "block_rounds": 139,
-        "total_rounds": 1668,
-        "total_online_gb_1p": 3.11721984,
-        "total_online_gb_2p": 6.23443968,
-        "total_key_gb_1p": 6.430599936,
-        "total_key_gb_1p_l128": 6.430599936,
-        "block_time_s": 3.7423721459927037,
-        "total_time_s": 44.908465751912445
+        "input_seed": 1657,
+        "measured": false,
+        "block_rounds": 72,
+        "block_time_s": 1.7889511540997773,
+        "total_rounds_extrapolated": 864,
+        "total_online_gb_1p_extrapolated": 0.789952512,
+        "total_online_gb_2p_extrapolated": 1.579905024,
+        "total_key_gb_1p_extrapolated": 8.655722496,
+        "total_key_gb_1p_l128_extrapolated": 8.655722496,
+        "total_time_s_extrapolated": 21.467413849197328,
+        "key_transfer_s_extrapolated": {
+          "lan_10gbps": 6.9245779968,
+          "lan_1gbps": 69.245779968,
+          "wan_100mbps": 692.45779968
+        },
+        "block_key_transfer_s": {
+          "lan_10gbps": 0.5770481664,
+          "lan_1gbps": 5.770481664,
+          "wan_100mbps": 57.70481664
+        },
+        "latency_floor_s_extrapolated": {
+          "lan": 0.1728,
+          "wan": 34.56
+        }
+      },
+      "bert_base_16": {
+        "time_samples": [
+          0.40232111793011427,
+          0.35867765999864787,
+          0.37590199802070856,
+          0.38730875006876886,
+          0.3710457510314882
+        ],
+        "rounds_samples": [
+          67,
+          67,
+          67,
+          67,
+          67
+        ],
+        "online_bytes_1p_samples": [
+          5559584,
+          5559584,
+          5559584,
+          5559584,
+          5559584
+        ],
+        "key_bytes_1p_samples": [
+          29517504.0,
+          29517504.0,
+          29517504.0,
+          29517504.0,
+          29517504.0
+        ],
+        "key_bytes_1p_l128_samples": [
+          29517504.0,
+          29517504.0,
+          29517504.0,
+          29517504.0,
+          29517504.0
+        ],
+        "mae_all": [
+          0.019386961947155796,
+          0.019840142871859052,
+          0.01950961156325785,
+          0.01980328109196487,
+          0.019447705874476456
+        ],
+        "max_err_all": [
+          0.12589287757873535,
+          0.11047662794589996,
+          0.09205436706542969,
+          0.09574198722839355,
+          0.10391980409622192
+        ],
+        "time_s": 0.37590199802070856,
+        "time_s_p25": 0.3710457510314882,
+        "time_s_p75": 0.38730875006876886,
+        "time_s_iqr": 0.01626299903728068,
+        "time_s_p10": 0.36362489641178397,
+        "time_s_p90": 0.3963161707855761,
+        "time_s_min": 0.35867765999864787,
+        "time_s_max": 0.40232111793011427,
+        "rounds": 67,
+        "online_bytes_1p": 5559584.0,
+        "key_bytes_1p": 29517504.0,
+        "key_bytes_1p_l128": 29517504.0,
+        "mae": 0.01950961156325785,
+        "mae_p10": 0.01941125951808406,
+        "mae_p90": 0.019825398159901378,
+        "mae_p25": 0.019447705874476456,
+        "mae_p75": 0.01980328109196487,
+        "max_err": 0.12589287757873535,
+        "n_samples": 5,
+        "seq_len": 16,
+        "d_model": 768,
+        "n_layers": 12,
+        "input_seed": 1015,
+        "measured": false,
+        "block_rounds": 67,
+        "block_time_s": 0.37590199802070856,
+        "total_rounds_extrapolated": 804,
+        "total_online_gb_1p_extrapolated": 0.066715008,
+        "total_online_gb_2p_extrapolated": 0.133430016,
+        "total_key_gb_1p_extrapolated": 0.354210048,
+        "total_key_gb_1p_l128_extrapolated": 0.354210048,
+        "total_time_s_extrapolated": 4.510823976248503,
+        "key_transfer_s_extrapolated": {
+          "lan_10gbps": 0.2833680384,
+          "lan_1gbps": 2.833680384,
+          "wan_100mbps": 28.33680384
+        },
+        "block_key_transfer_s": {
+          "lan_10gbps": 0.0236140032,
+          "lan_1gbps": 0.236140032,
+          "wan_100mbps": 2.36140032
+        },
+        "latency_floor_s_extrapolated": {
+          "lan": 0.1608,
+          "wan": 32.160000000000004
+        }
+      }
+    },
+    "_env": {
+      "git": {
+        "describe": "v0.3.0-210-ga48104bcd3f4-dirty",
+        "commit": "a48104bcd3f42a6b8cd2ce030e26d2b6072b57b8",
+        "dirty": true,
+        "diff_sha256": null,
+        "untracked_py": []
+      },
+      "cfg_hash": "b7e9f06184093568",
+      "cfg_hash_noprg": "304ea8d35c234923",
+      "prg": {
+        "source": "prix.security_profile",
+        "verified": true,
+        "profile": {
+          "provider": "TFP",
+          "simulated_dealer": true,
+          "secure": false,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "aes128",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11
+            ],
+            "affinity": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11
+            ],
+            "n_cpus": 12,
+            "intra_op_threads": 12,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+            "OMP_NUM_THREADS": "12",
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
+          }
+        },
+        "fss_prg_effective": "aes128-ni",
+        "prng_effective": "aes128-ni",
+        "session_secure": false,
+        "secure": true
+      },
+      "simulated_dealer": true,
+      "security_profile": {
+        "provider": "TFP",
+        "simulated_dealer": true,
+        "secure": false,
+        "prng": "aes128",
+        "prng_effective": "aes128-ni",
+        "fss_prg": "aes128",
+        "fss_prg_effective": "aes128-ni",
+        "fss_prg_rounds": null,
+        "seed_bits": 128,
+        "world_size": 2,
+        "aes": {
+          "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+          "arch": "x86_64",
+          "vaes": false,
+          "openmp": true,
+          "threads": 8
+        },
+        "runtime": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11
+          ],
+          "affinity": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11
+          ],
+          "n_cpus": 12,
+          "intra_op_threads": 12,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+          "OMP_NUM_THREADS": "12",
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        }
+      },
+      "runtime_env": {
+        "pinned": true,
+        "pinned_cpus": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ],
+        "affinity": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ],
+        "n_cpus": 12,
+        "intra_op_threads": 12,
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+        "OMP_NUM_THREADS": "12",
+        "transport": "tcp",
+        "net_latency_ms": null,
+        "net_bandwidth_mbps": null
+      },
+      "host": "ugurbil.c.googlers.com",
+      "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+      "nproc": 24,
+      "loadavg": [
+        7.6533203125,
+        5.3154296875,
+        5.53076171875
+      ],
+      "affinity": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "n_affinity": 12,
+      "PRIX_PIN_CORES": "1",
+      "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+      "network": {
+        "PRIX_NET_LATENCY_MS": "",
+        "PRIX_NET_BANDWIDTH_MBPS": ""
+      },
+      "python": "3.13.15",
+      "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+      "timestamp": "2026-11-06T11:54:42+00:00",
+      "jax": "0.12.0",
+      "backend": "cpu",
+      "prix_version": "0.4.0",
+      "cfg": {
+        "communicator": {
+          "verbose": false
+        },
+        "debug": {
+          "debug_mode": false,
+          "validation_mode": false
+        },
+        "encoder": {
+          "precision_bits": 16,
+          "truncation": "egk",
+          "lut_indexing": "egk",
+          "trunc_pr": "egk",
+          "wavelet_method": "pywt",
+          "haar_sampling": "mean",
+          "lut_shift": "exact",
+          "bior_scale_bits": null,
+          "bior_defer_shift": false,
+          "spline_scale_bits": 14,
+          "spline_defer_shift": false
+        },
+        "functions": {
+          "max": {
+            "method": "log_reduction"
+          },
+          "exp": {
+            "method": "bior",
+            "iterations": 8,
+            "haar_size_bits": 6,
+            "bior_size_bits": 5,
+            "lut_max_bits": 4,
+            "all_neg": true,
+            "neg_lut_size": 256,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 16.0,
+            "spline_input_bits": 12,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "log": {
+            "method": "bior",
+            "iterations": 2,
+            "exp_iterations": 8,
+            "order": 8,
+            "haar_size_bits": 8,
+            "bior_size_bits": 8,
+            "lut_max_bits": 6
+          },
+          "reciprocal": {
+            "method": "bior",
+            "nr_iters": 10,
+            "log_iters": 1,
+            "all_pos": true,
+            "initial": null,
+            "haar_size_bits": 10,
+            "bior_size_bits": 8,
+            "lut_max_bits": 6
+          },
+          "sqrt": {
+            "method": "bior",
+            "nr_iters": 3,
+            "nr_initial": null,
+            "haar_size_bits": 6,
+            "bior_size_bits": 6,
+            "lut_max_bits": 6
+          },
+          "inv_sqrt": {
+            "method": "bior",
+            "saturate": true,
+            "window_endpoint_tables": true,
+            "range_scales": [
+              20,
+              12,
+              6,
+              0
+            ],
+            "haar_size_bits": 16,
+            "bior_size_bits": 10,
+            "lut_max_bits": 4,
+            "tailored_0_lut_max_bits": 0,
+            "tailored_0_haar_size_bits": 12,
+            "tailored_1_lut_max_bits": 8,
+            "tailored_1_haar_size_bits": 8
+          },
+          "sigmoid_tanh": {
+            "method": "bior",
+            "terms": 32,
+            "haar_size_bits": 9,
+            "bior_size_bits": 8,
+            "sigmoid_lut_max_bits": 6,
+            "tanh_lut_max_bits": 5,
+            "sigmoid_fs_period": 16,
+            "sigmoid_fs_terms": 8,
+            "tanh_fs_period": 16,
+            "tanh_fs_terms": 8,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 6.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "trigonometry": {
+            "method": "bior",
+            "iterations": 10,
+            "haar_size_bits": 8,
+            "bior_size_bits": 8,
+            "lut_max_bits": 5
+          },
+          "erf": {
+            "method": "bior",
+            "iterations": 8,
+            "haar_size_bits": 8,
+            "bior_size_bits": 8,
+            "lut_max_bits": 5,
+            "fs_period": 16,
+            "fs_terms": 5,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 4.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "gelu": {
+            "method": "bior-lut-only",
+            "haar_size_bits": 5,
+            "bior_size_bits": 4,
+            "lut_max_bits": 3,
+            "fs_period": 8,
+            "fs_terms": 8,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 4.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "silu": {
+            "method": "bior-lut-only",
+            "haar_size_bits": 5,
+            "bior_size_bits": 4,
+            "lut_max_bits": 4,
+            "fs_period": 16,
+            "fs_terms": 12,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 8.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "softmax": {
+            "method": "composite",
+            "ode_clip": true,
+            "ode_iter_num": 16,
+            "ode_ub": 12,
+            "ode_lb": -4
+          },
+          "log_softmax": {
+            "method": "composite"
+          },
+          "layernorm": {
+            "method": "composite",
+            "prescale_bits": 0
+          }
+        },
+        "mpc": {
+          "active_security": false,
+          "provider": "TFP",
+          "simulated_dealer": true,
+          "dealer": false,
+          "prng": "aes128",
+          "fss_prg": "aes128",
+          "fss_prg_rounds": 12,
+          "protocol": "beaver",
+          "cmp": "onehot",
+          "cmp_bits": 48,
+          "cmp_chunk_bits": 0,
+          "masked_weights": true,
+          "fss_bits": 48
+        },
+        "nn": {
+          "dpsmpc": {
+            "protocol": "layer_estimation",
+            "skip_loss_forward": true,
+            "cache_pred_size": true
+          },
+          "gradients": {
+            "layernorm": "normal"
+          }
+        }
+      },
+      "variant": "curl",
+      "online_only": false,
+      "net_profile": {
+        "name": "lan",
+        "latency_ms": 0.0,
+        "bandwidth_mbps": null,
+        "rtt_ms": 0.0,
+        "method": "PriX TCP transport receive-side emulation (prix/communicator/tcp_communicator.py)"
       }
     }
   },
@@ -163,66 +3749,722 @@
     "title": "SHAFT (mode=\"shaft\")",
     "mode": "shaft",
     "config": {
-      "truncation": "crypten",
-      "lut_indexing": "crypten",
-      "fss_prg": "splitmix64",
+      "truncation": "egk",
+      "lut_indexing": "egk",
+      "fss_prg": "aes128",
+      "prng": "aes128",
       "fss_prg_rounds": 12
     },
     "primitives": {},
     "sublayers": {},
     "models": {
       "bert_base": {
-        "time_s": 5.426513371989131,
-        "rounds": 100,
-        "online_bytes_1p": 459337728.0,
-        "key_bytes_1p": 759789568.0,
-        "key_bytes_1p_l128": 759789568.0,
-        "mae": 0.001481915098935144,
-        "max_err": 0.009476661682128906,
+        "time_samples": [
+          3.8483602850465104,
+          3.9476002500159666,
+          3.949894194956869,
+          3.8303380479337648,
+          3.8684886699775234
+        ],
+        "rounds_samples": [
+          211,
+          211,
+          211,
+          211,
+          211
+        ],
+        "online_bytes_1p_samples": [
+          203235328,
+          203235328,
+          203235328,
+          203235328,
+          203235328
+        ],
+        "key_bytes_1p_samples": [
+          1570370496.0,
+          1570370496.0,
+          1570370496.0,
+          1570370496.0,
+          1570370496.0
+        ],
+        "key_bytes_1p_l128_samples": [
+          1570370496.0,
+          1570370496.0,
+          1570370496.0,
+          1570370496.0,
+          1570370496.0
+        ],
+        "mae_all": [
+          0.0011032529457469427,
+          0.001103302087022288,
+          0.001103184922919868,
+          0.001103024362128539,
+          0.0011030712057857883
+        ],
+        "max_err_all": [
+          0.00589926540851593,
+          0.005936026573181152,
+          0.006014704704284668,
+          0.006045222282409668,
+          0.006106257438659668
+        ],
+        "time_s": 3.8684886699775234,
+        "time_s_p25": 3.8483602850465104,
+        "time_s_p75": 3.9476002500159666,
+        "time_s_iqr": 0.0992399649694562,
+        "time_s_p10": 3.837546942778863,
+        "time_s_p90": 3.948976616980508,
+        "time_s_min": 3.8303380479337648,
+        "time_s_max": 3.949894194956869,
+        "rounds": 211,
+        "online_bytes_1p": 203235328.0,
+        "key_bytes_1p": 1570370496.0,
+        "key_bytes_1p_l128": 1570370496.0,
+        "mae": 0.001103184922919868,
+        "mae_p10": 0.0011030430995914388,
+        "mae_p90": 0.00110328243051215,
+        "mae_p25": 0.0011030712057857883,
+        "mae_p75": 0.0011032529457469427,
+        "max_err": 0.006106257438659668,
+        "n_samples": 5,
+        "seq_len": 128,
+        "d_model": 768,
         "n_layers": 12,
-        "block_rounds": 100,
-        "total_rounds": 1200,
-        "total_online_gb_1p": 5.512052736,
-        "total_online_gb_2p": 11.024105472,
-        "total_key_gb_1p": 9.117474816,
-        "total_key_gb_1p_l128": 9.117474816,
-        "block_time_s": 5.426513371989131,
-        "total_time_s": 65.11816046386957
+        "input_seed": 1657,
+        "measured": false,
+        "block_rounds": 211,
+        "block_time_s": 3.8684886699775234,
+        "total_rounds_extrapolated": 2532,
+        "total_online_gb_1p_extrapolated": 2.438823936,
+        "total_online_gb_2p_extrapolated": 4.877647872,
+        "total_key_gb_1p_extrapolated": 18.844445952,
+        "total_key_gb_1p_l128_extrapolated": 18.844445952,
+        "total_time_s_extrapolated": 46.42186403973028,
+        "key_transfer_s_extrapolated": {
+          "lan_10gbps": 15.0755567616,
+          "lan_1gbps": 150.755567616,
+          "wan_100mbps": 1507.55567616
+        },
+        "block_key_transfer_s": {
+          "lan_10gbps": 1.2562963968,
+          "lan_1gbps": 12.562963968,
+          "wan_100mbps": 125.62963968
+        },
+        "latency_floor_s_extrapolated": {
+          "lan": 0.5064000000000001,
+          "wan": 101.28
+        }
+      },
+      "bert_base_16": {
+        "time_samples": [
+          0.8215513209579512,
+          0.7798816800350323,
+          0.8196900940965861,
+          0.812464173999615,
+          0.8144427189836279
+        ],
+        "rounds_samples": [
+          211,
+          211,
+          211,
+          211,
+          211
+        ],
+        "online_bytes_1p_samples": [
+          7808768,
+          7808768,
+          7808768,
+          7808768,
+          7808768
+        ],
+        "key_bytes_1p_samples": [
+          121212408.0,
+          121212408.0,
+          121212408.0,
+          121212408.0,
+          121212408.0
+        ],
+        "key_bytes_1p_l128_samples": [
+          121212408.0,
+          121212408.0,
+          121212408.0,
+          121212408.0,
+          121212408.0
+        ],
+        "mae_all": [
+          0.0010932421175144924,
+          0.0010936083513630734,
+          0.0010935436568069907,
+          0.00109285867973045,
+          0.0010932215687985785
+        ],
+        "max_err_all": [
+          0.006097555160522461,
+          0.006051778793334961,
+          0.006082296371459961,
+          0.006158590316772461,
+          0.006097555160522461
+        ],
+        "time_s": 0.8144427189836279,
+        "time_s_p25": 0.812464173999615,
+        "time_s_p75": 0.8196900940965861,
+        "time_s_iqr": 0.007225920096971095,
+        "time_s_p10": 0.7929146776208654,
+        "time_s_p90": 0.8208068302134052,
+        "time_s_min": 0.7798816800350323,
+        "time_s_max": 0.8215513209579512,
+        "rounds": 211,
+        "online_bytes_1p": 7808768.0,
+        "key_bytes_1p": 121212408.0,
+        "key_bytes_1p_l128": 121212408.0,
+        "mae": 0.0010932421175144924,
+        "mae_p10": 0.0010930038353577014,
+        "mae_p90": 0.0010935824735406404,
+        "mae_p25": 0.0010932215687985785,
+        "mae_p75": 0.0010935436568069907,
+        "max_err": 0.006158590316772461,
+        "n_samples": 5,
+        "seq_len": 16,
+        "d_model": 768,
+        "n_layers": 12,
+        "input_seed": 1015,
+        "measured": false,
+        "block_rounds": 211,
+        "block_time_s": 0.8144427189836279,
+        "total_rounds_extrapolated": 2532,
+        "total_online_gb_1p_extrapolated": 0.093705216,
+        "total_online_gb_2p_extrapolated": 0.187410432,
+        "total_key_gb_1p_extrapolated": 1.454548896,
+        "total_key_gb_1p_l128_extrapolated": 1.454548896,
+        "total_time_s_extrapolated": 9.773312627803534,
+        "key_transfer_s_extrapolated": {
+          "lan_10gbps": 1.1636391168,
+          "lan_1gbps": 11.636391168,
+          "wan_100mbps": 116.36391168
+        },
+        "block_key_transfer_s": {
+          "lan_10gbps": 0.0969699264,
+          "lan_1gbps": 0.969699264,
+          "wan_100mbps": 9.69699264
+        },
+        "latency_floor_s_extrapolated": {
+          "lan": 0.5064000000000001,
+          "wan": 101.28
+        }
+      }
+    },
+    "_env": {
+      "git": {
+        "describe": "v0.3.0-210-ga48104bcd3f4-dirty",
+        "commit": "a48104bcd3f42a6b8cd2ce030e26d2b6072b57b8",
+        "dirty": true,
+        "diff_sha256": null,
+        "untracked_py": []
+      },
+      "cfg_hash": "f0b8bac11c8e51a2",
+      "cfg_hash_noprg": "5cd931d6f56d219c",
+      "prg": {
+        "source": "prix.security_profile",
+        "verified": true,
+        "profile": {
+          "provider": "TFP",
+          "simulated_dealer": true,
+          "secure": false,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "aes128",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11
+            ],
+            "affinity": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11
+            ],
+            "n_cpus": 12,
+            "intra_op_threads": 12,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+            "OMP_NUM_THREADS": "12",
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
+          }
+        },
+        "fss_prg_effective": "aes128-ni",
+        "prng_effective": "aes128-ni",
+        "session_secure": false,
+        "secure": true
+      },
+      "simulated_dealer": true,
+      "security_profile": {
+        "provider": "TFP",
+        "simulated_dealer": true,
+        "secure": false,
+        "prng": "aes128",
+        "prng_effective": "aes128-ni",
+        "fss_prg": "aes128",
+        "fss_prg_effective": "aes128-ni",
+        "fss_prg_rounds": null,
+        "seed_bits": 128,
+        "world_size": 2,
+        "aes": {
+          "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+          "arch": "x86_64",
+          "vaes": false,
+          "openmp": true,
+          "threads": 8
+        },
+        "runtime": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11
+          ],
+          "affinity": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11
+          ],
+          "n_cpus": 12,
+          "intra_op_threads": 12,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+          "OMP_NUM_THREADS": "12",
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        }
+      },
+      "runtime_env": {
+        "pinned": true,
+        "pinned_cpus": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ],
+        "affinity": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ],
+        "n_cpus": 12,
+        "intra_op_threads": 12,
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+        "OMP_NUM_THREADS": "12",
+        "transport": "tcp",
+        "net_latency_ms": null,
+        "net_bandwidth_mbps": null
+      },
+      "host": "ugurbil.c.googlers.com",
+      "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+      "nproc": 24,
+      "loadavg": [
+        5.9833984375,
+        5.11181640625,
+        5.45703125
+      ],
+      "affinity": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "n_affinity": 12,
+      "PRIX_PIN_CORES": "1",
+      "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+      "network": {
+        "PRIX_NET_LATENCY_MS": "",
+        "PRIX_NET_BANDWIDTH_MBPS": ""
+      },
+      "python": "3.13.15",
+      "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+      "timestamp": "2026-11-06T11:55:06+00:00",
+      "jax": "0.12.0",
+      "backend": "cpu",
+      "prix_version": "0.4.0",
+      "cfg": {
+        "communicator": {
+          "verbose": false
+        },
+        "debug": {
+          "debug_mode": false,
+          "validation_mode": false
+        },
+        "encoder": {
+          "precision_bits": 16,
+          "truncation": "egk",
+          "lut_indexing": "egk",
+          "trunc_pr": "egk",
+          "wavelet_method": "minimax",
+          "haar_sampling": "left",
+          "lut_shift": "exact",
+          "bior_scale_bits": null,
+          "bior_defer_shift": false,
+          "spline_scale_bits": 14,
+          "spline_defer_shift": false
+        },
+        "functions": {
+          "max": {
+            "method": "log_reduction"
+          },
+          "exp": {
+            "method": "limit",
+            "iterations": 8,
+            "haar_size_bits": 6,
+            "bior_size_bits": 6,
+            "lut_max_bits": 3,
+            "all_neg": false,
+            "neg_lut_size": 256,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 16.0,
+            "spline_input_bits": 12,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "log": {
+            "method": "iter",
+            "iterations": 2,
+            "exp_iterations": 8,
+            "order": 8,
+            "haar_size_bits": 8,
+            "bior_size_bits": 8,
+            "lut_max_bits": 6
+          },
+          "reciprocal": {
+            "method": "NR",
+            "nr_iters": 10,
+            "log_iters": 1,
+            "all_pos": true,
+            "initial": null,
+            "haar_size_bits": 10,
+            "bior_size_bits": 10,
+            "lut_max_bits": 6
+          },
+          "sqrt": {
+            "method": "NR",
+            "nr_iters": 5,
+            "nr_initial": null,
+            "haar_size_bits": 6,
+            "bior_size_bits": 6,
+            "lut_max_bits": 6
+          },
+          "inv_sqrt": {
+            "method": "NR",
+            "saturate": true,
+            "window_endpoint_tables": true,
+            "range_scales": [
+              20,
+              12,
+              6,
+              0
+            ],
+            "haar_size_bits": 16,
+            "bior_size_bits": 12,
+            "lut_max_bits": 16,
+            "tailored_0_lut_max_bits": 0,
+            "tailored_0_haar_size_bits": 12,
+            "tailored_1_lut_max_bits": 8,
+            "tailored_1_haar_size_bits": 8,
+            "nr_iters": 5,
+            "nr_initial": null
+          },
+          "sigmoid_tanh": {
+            "method": "fourier",
+            "terms": 32,
+            "haar_size_bits": 9,
+            "bior_size_bits": 9,
+            "sigmoid_lut_max_bits": 4,
+            "tanh_lut_max_bits": 3,
+            "sigmoid_fs_period": 16,
+            "sigmoid_fs_terms": 8,
+            "tanh_fs_period": 16,
+            "tanh_fs_terms": 8,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 6.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "trigonometry": {
+            "method": "NR",
+            "iterations": 10,
+            "haar_size_bits": 8,
+            "bior_size_bits": 8,
+            "lut_max_bits": 5
+          },
+          "erf": {
+            "method": "fourier",
+            "iterations": 8,
+            "haar_size_bits": 8,
+            "bior_size_bits": 8,
+            "lut_max_bits": 5,
+            "fs_period": 16,
+            "fs_terms": 5,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 4.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "gelu": {
+            "method": "fourier",
+            "haar_size_bits": 5,
+            "bior_size_bits": 5,
+            "lut_max_bits": 2,
+            "fs_period": 8,
+            "fs_terms": 8,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 4.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "silu": {
+            "method": "fourier",
+            "haar_size_bits": 5,
+            "bior_size_bits": 7,
+            "lut_max_bits": 4,
+            "fs_period": 16,
+            "fs_terms": 12,
+            "spline_degree": 2,
+            "spline_intervals": 16,
+            "spline_bound": 8.0,
+            "spline_input_bits": 7,
+            "spline_coeff_bits": 16,
+            "spline_frac_bits": 6,
+            "spline_poly_bits": null
+          },
+          "softmax": {
+            "method": "ode",
+            "ode_clip": true,
+            "ode_iter_num": 16,
+            "ode_ub": 12,
+            "ode_lb": -4
+          },
+          "log_softmax": {
+            "method": "composite"
+          },
+          "layernorm": {
+            "method": "composite",
+            "prescale_bits": 0
+          }
+        },
+        "mpc": {
+          "active_security": false,
+          "provider": "TFP",
+          "simulated_dealer": true,
+          "dealer": false,
+          "prng": "aes128",
+          "fss_prg": "aes128",
+          "fss_prg_rounds": 12,
+          "protocol": "beaver",
+          "cmp": "onehot",
+          "cmp_bits": 48,
+          "cmp_chunk_bits": 0,
+          "masked_weights": true,
+          "fss_bits": 48
+        },
+        "nn": {
+          "dpsmpc": {
+            "protocol": "layer_estimation",
+            "skip_loss_forward": true,
+            "cache_pred_size": true
+          },
+          "gradients": {
+            "layernorm": "normal"
+          }
+        }
+      },
+      "variant": "shaft",
+      "online_only": false,
+      "net_profile": {
+        "name": "lan",
+        "latency_ms": 0.0,
+        "bandwidth_mbps": null,
+        "rtt_ms": 0.0,
+        "method": "PriX TCP transport receive-side emulation (prix/communicator/tcp_communicator.py)"
       }
     }
   },
   "_env": {
-    "git_commit": "9623656",
-    "prix_version": "0.2.1",
-    "host": "linux-workstation",
-    "loadavg_1m": 4.087890625,
-    "repeats": 3,
+    "host": "ugurbil.c.googlers.com",
+    "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+    "nproc": 24,
+    "loadavg": [
+      8.21630859375,
+      5.7900390625,
+      5.673828125
+    ],
+    "affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "n_affinity": 12,
+    "PRIX_PIN_CORES": "1",
+    "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=12",
+    "network": {
+      "PRIX_NET_LATENCY_MS": "",
+      "PRIX_NET_BANDWIDTH_MBPS": ""
+    },
+    "python": "3.13.15",
+    "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+    "timestamp": "2026-11-06T11:55:38+00:00",
+    "jax": "0.12.0",
+    "backend": "cpu",
+    "prix_version": "0.4.0",
+    "git": {
+      "describe": "v0.3.0-210-ga48104bcd3f4-dirty",
+      "commit": "a48104bcd3f42a6b8cd2ce030e26d2b6072b57b8",
+      "dirty": true,
+      "diff_sha256": null,
+      "untracked_py": []
+    },
+    "git_commit": "a48104b",
+    "argv": [
+      "--modes",
+      "default,fss,wave_det,sigma,fusefss,curl,shaft",
+      "--models",
+      "bert_base,bert_base_16",
+      "--skip-primitives",
+      "--skip-sublayers",
+      "--repeats",
+      "5",
+      "--fss-prg",
+      "auto",
+      "--prng",
+      "aes128",
+      "--out",
+      "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/benchmarks/results/.staging_fss_net_lan_cpu_intel_xeon.json"
+    ],
+    "repeats": 5,
     "n_prim": 1000,
     "variants": [
       "default",
+      "fss",
       "wave_det",
-      "wave_sigma_tr",
-      "sigma_ext",
+      "sigma",
+      "fusefss",
       "curl",
       "shaft"
     ],
-    "fss_prg": "splitmix64",
+    "models": [
+      "bert_base",
+      "bert_base_16"
+    ],
+    "fss_prg_requested": "auto",
+    "prng_requested": "aes128",
     "fss_prg_rounds": null,
     "online_only": false,
     "moe_overrides": {},
-    "backend": "cpu",
     "devices": [
       "cpu:0"
     ],
-    "jax": "0.12.0",
-    "python": "3.13.15",
-    "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-    "timestamp": "2026-10-27T01:54:41",
-    "cpu": "AMD EPYC 7B12",
+    "loadavg_start": 1.32080078125,
+    "ignore_load": false,
+    "multihost": false,
+    "peers": null,
+    "simulated_dealer": true,
+    "loadavg_1m": 8.21630859375,
     "net_profile": {
       "name": "lan",
-      "latency_ms": 0.5,
-      "bandwidth_mbps": 1000.0,
+      "latency_ms": 0.0,
+      "bandwidth_mbps": null,
+      "rtt_ms": 0.0,
       "method": "PriX TCP transport receive-side emulation (prix/communicator/tcp_communicator.py)"
     }
   }

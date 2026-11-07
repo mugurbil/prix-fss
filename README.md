@@ -13,7 +13,7 @@ PriX lets a model owner and a data owner run modern Transformers such as Gemma 3
 
 <p align="center"><img src="https://raw.githubusercontent.com/mugurbil/prix/main/docs/figures/llm_latency.png" alt="GPT-2 block latency, CrypTen vs PriX, CPU and GPU, five modes" width="95%"/></p>
 <!-- generated:hero_caption:begin -->
-<p align="center"><sub>One GPT-2 block, 2 parties, same protocols on both sides: up to 9.7× faster on CPU and 2.5× on a T4 GPU. <a href="docs/benchmarks.md">More benchmarks</a></sub></p>
+<p align="center"><sub>One GPT-2 block, 2 parties, same protocols on both sides: up to 2.5× on a T4 GPU. <a href="docs/benchmarks.md">More benchmarks</a></sub></p>
 <!-- generated:hero_caption:end -->
 <p align="center"><sub>Benchmark figures on this page and in the docs predate the 2027 security audit (simulated dealer, SplitMix64 PRG, old presets) and are being regenerated with <code>benchmarks/run_studies.sh</code>; see <a href="docs/benchmarks.md">Benchmarks</a>.</sub></p>
 
@@ -22,7 +22,7 @@ PriX lets a model owner and a data owner run modern Transformers such as Gemma 3
 - **Fast.** MPC protocols compile into fused XLA kernels, with architecture-aware 64-bit ring matmuls (INT8 TensorCore or FP64 4-limb GEMM), AES-NI FSS key generation and evaluation (4-way interleaved, OpenMP-parallel), and asynchronous micro-batch software pipelining (`prix.pipeline`). No per-operation Python overhead.
 - **Every method, one API.** [Wave](https://doi.org/10.56553/popets-2025-0083), [SIGMA](https://doi.org/10.56553/popets-2024-0107), [Curl](https://eprint.iacr.org/2024/1127), [PUMA](https://arxiv.org/abs/2307.12533)-style polynomials, [SHAFT](https://www.ndss-symposium.org/ndss-paper/shaft-secure-handy-accurate-and-fast-transformer-inference/), [CrypTen](https://arxiv.org/abs/2109.00984) and [Fission](https://eprint.iacr.org/2025/653) are one `mode=` argument away, so comparing papers fairly is a `for` loop, not a port.
 <!-- generated:default_claim:begin -->
-- **Strong default.** On BERT-base the default preset needs 8% fewer rounds, 4% less online traffic, 55% smaller keys and 2.1× less CPU time than SIGMA with the same range-extended LayerNorm, at comparable accuracy (block MAE 0.00021 vs. 0.0007), and it stays accurate on real checkpoints where SIGMA's published configuration does not ([details](docs/benchmarks.md#2-fss-and-wavelet-modes-default-wave-sigma-curl-shaft)).
+- **Strong default.** On BERT-base the default preset needs 16% more rounds, 0% more online traffic, 17% smaller keys and 1.2× less CPU time than SIGMA with the same range-extended LayerNorm, at comparable accuracy (block MAE 0.00021 vs. 0.0014), and it stays accurate on real checkpoints where SIGMA's published configuration does not ([details](docs/benchmarks.md#2-fss-and-wavelet-modes-default-wave-sigma-curl-shaft)).
 <!-- generated:default_claim:end -->
 - **Familiar.** `prix.nn` follows `torch.nn`, and existing models convert directly. Migration guides cover [PyTorch](docs/migrate_pytorch.md), [JAX](docs/migrate_jax.md) and [CrypTen](docs/migrate_crypten.md).
 

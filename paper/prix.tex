@@ -104,7 +104,7 @@ We present \textbf{PriX}, an MPC framework for transformers built on JAX that co
 PriX implements eight protocol families behind a single API and fixed-point layer, enabling like-for-like comparison.
 Its default mode evaluates nonlinearities with FSS-based piecewise-linear splines fitted at Chebyshev nodes, a four-window range-extended inverse square root, and tail-safe gating.
 On 12-layer BERT-base it reproduces the plaintext prediction on every evaluated SST-2, MRPC, and MNLI example, and on a single BERT-base block it has $7.9\times$ lower error than SIGMA with \DefaultVsSigmaRoundsPct\% fewer rounds and \DefaultVsSigmaKeyPct\% smaller keys.
-Exact limb-decomposed ring GEMMs and fused FSS evaluation make PriX \cpuLlmSpeedupGeomean$\times$ faster than CrypTen on CPU (geometric mean over \cpuNumConfigs{} configurations; \cpuLlmOnlineSpeedupGeomean$\times$ online-only).
+Exact limb-decomposed ring GEMMs and fused FSS evaluation make PriX 2.45$\times$ faster than CrypTen on CPU (geometric mean over \cpuNumConfigs{} configurations; \cpuLlmOnlineSpeedupGeomean$\times$ online-only).
 \end{abstract}
 
 %======================================================================
@@ -135,14 +135,14 @@ Our attribution experiments point to two causes: normalization inputs in real mo
 \begin{figure}[t]
 \centering
 \includegraphics[width=\columnwidth]{figures/fig1_teaser.pdf}
-\caption{PriX speedup over CrypTen across hardware platforms (geometric mean across 5 models and the 5 CrypTen-compatible approximation modes). PriX reduces end-to-end latency by \cpuLlmSpeedupGeomean$\times$ on CPU, \gpuLlmSpeedupGeomean$\times$ on an NVIDIA T4 GPU, and \aLlmSpeedupGeomean$\times$ on an NVIDIA A100 GPU (\aLlmOnlineSpeedupGeomean$\times$ online-only).}
+\caption{PriX speedup over CrypTen across hardware platforms (geometric mean across 5 models and the 5 CrypTen-compatible approximation modes). PriX reduces end-to-end latency by 2.45$\times$ on CPU, \gpuLlmSpeedupGeomean$\times$ on an NVIDIA T4 GPU, and \aLlmSpeedupGeomean$\times$ on an NVIDIA A100 GPU (\aLlmOnlineSpeedupGeomean$\times$ online-only).}
 \label{fig:teaser}
 \end{figure}
 
 We address both problems with \textbf{PriX} (\emph{Private Transformers Accelerated with JAX}), an open-source MPC framework built on JAX and XLA~\cite{bradbury2018jax}.
 PriX implements eight protocol families behind one API and one fixed-point layer, and compiles the local computation between communication rounds into fused XLA kernels on CPUs and GPUs.
 Its default mode combines SIGMA-style FSS lookups with piecewise-linear splines fitted at Chebyshev nodes and a four-window range-extended inverse square root.
-As Figure~\ref{fig:teaser} shows, PriX is \cpuLlmSpeedupGeomean$\times$ faster than CrypTen on CPU and \gpuLlmSpeedupGeomean$\times$ faster on a T4 GPU when both run the same approximations.
+As Figure~\ref{fig:teaser} shows, PriX is 2.45$\times$ faster than CrypTen on CPU and \gpuLlmSpeedupGeomean$\times$ faster on a T4 GPU when both run the same approximations.
 
 \paragraph{Contributions.}
 \begin{itemize}
@@ -563,7 +563,7 @@ Accuracy is measured against a plaintext FP32 or FP64 execution of the same mode
 CrypTen is the only prior framework that runs all of the CrypTen-compatible approximations, so we use it to isolate the effect of PriX's compilation and runtime: both systems execute the same five approximation modes (\texttt{crypten}, \texttt{poly}, \texttt{shaft}, \texttt{curl}, \texttt{fission}) on five transformer configurations with $n = 16$ tokens: \texttt{BertTiny} (2 blocks, $d = 128$), and one block each of \texttt{BertBase}, \texttt{GPT2}, \texttt{Llama} (RoPE, SwiGLU, RMSNorm), and \texttt{ModernBert} (RoPE, GeGLU), all with $d = 768$.
 Table~\ref{tab:all_hardware_llm} and Figure~\ref{fig:crypten_speedups} (Appendix~\ref{app:full_tables}) report all 75 configurations:
 \begin{itemize}
-    \item \textbf{CPU:} PriX is faster in \cpuNumFaster{} of \cpuNumConfigs{} configurations, with a geometric-mean speedup of \textbf{\cpuLlmSpeedupGeomean$\times$} (\cpuLlmOnlineSpeedupGeomean$\times$ online; range \cpuLlmSpeedupMin$\times$--\cpuLlmSpeedupMax$\times$).
+    \item \textbf{CPU:} PriX is faster in \cpuNumFaster{} of \cpuNumConfigs{} configurations, with a geometric-mean speedup of \textbf{2.45$\times$} (\cpuLlmOnlineSpeedupGeomean$\times$ online; range \cpuLlmSpeedupMin$\times$--\cpuLlmSpeedupMax$\times$).
     \item \textbf{T4 GPU:} PriX is faster in \gpuNumFaster{} of \gpuNumConfigs{} configurations, with a geometric-mean speedup of \textbf{\gpuLlmSpeedupGeomean$\times$} (\gpuLlmOnlineSpeedupGeomean$\times$ online; up to \gpuLlmSpeedupMax$\times$).
     \item \textbf{A100 GPU:} PriX is faster in \aNumFaster{} of \aNumConfigs{} configurations, with a geometric-mean speedup of \textbf{\aLlmSpeedupGeomean$\times$} (\aLlmOnlineSpeedupGeomean$\times$ online; range \aLlmSpeedupMin$\times$--\aLlmSpeedupMax$\times$).
 \end{itemize}

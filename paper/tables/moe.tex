@@ -1,10 +1,10 @@
-\begin{tabular}{llrrrrrrr}
+\begin{tabular}{llrrrrrrrr}
 \toprule
-Routing & Top-$k$ & Blk Rds & 26L Rds & Online GB & Key GB & Blk s & 26L s & MAE \\
+Routing & Top-$k$ & Blk Rds & 26L Rds$^\ast$ & Online GB & Key GB & Blk s & 26L s$^\ast$ & WAN floor s & MAE \\
 \midrule
-Oblivious & Pairwise tournament & 180 & 4,680 & 11.99 & 117.4 & 11.99 & 311.7 & 0.0020 \\
-Oblivious & Iterated argmax & 314 & 8,164 & 12.00 & 115.3 & 11.65 & 303.0 & 0.0020 \\
-Revealed indices & Pairwise tournament & 1,093 & 28,418 & 2.05 & 18.1 & 7.99 & 207.8 & 0.0020 \\
-Revealed indices & Iterated argmax & 1,227 & 31,902 & 2.06 & 16.0 & 9.89 & 257.2 & 0.0020 \\
+Oblivious & Pairwise tournament & 217 & 5,642 & 12.24 & 675.6 & 18.53 & 481.9 & 8.7 & 0.0002 \\
+Oblivious & Iterated argmax & 321 & 8,346 & 12.22 & 671.5 & 33.39 & 868.2 & 12.8 & 0.0002 \\
+Revealed indices & Pairwise tournament & 1,301 & 33,826 & 2.06 & 91.2 & 9.99 & 259.8 & 52.0 & 0.0001 \\
+Revealed indices & Iterated argmax & 1,405 & 36,530 & 2.04 & 87.2 & 9.60 & 249.7 & 56.2 & 0.0002 \\
 \bottomrule
 \end{tabular}

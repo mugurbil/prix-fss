@@ -1,33 +1,33 @@
 \begin{tabular}{@{}llcccc@{}}
 \toprule
-\textbf{Benchmark} & \textbf{Metric} & \textbf{\texttt{wave\_det\_egk}} & \textbf{\texttt{wave\_det\_crypten}} & \textbf{\texttt{wave\_prob\_egk}} & \textbf{\texttt{wave\_prob\_crypten}} \\
- & & (\texttt{lut\_indexing="wave", truncation="egk"}) & (\texttt{lut\_indexing="wave", truncation="crypten"}) & (\texttt{lut\_indexing="wave\_prob", truncation="egk"}) & (\texttt{lut\_indexing="wave\_prob", truncation="crypten"}) \\
+\textbf{Benchmark} & \textbf{Metric} & \textbf{\texttt{wave\_sigma\_tr}} & \textbf{\texttt{wave\_prob}} & \textbf{\texttt{wave\_det\_egk}} & \textbf{\texttt{wave\_prob\_egk}} \\
+ & & (\texttt{lut\_indexing="sigma", truncation="egk"}) & (\texttt{lut\_indexing="wave\_prob", truncation="egk"}) & (\texttt{lut\_indexing="wave", truncation="egk"}) & (\texttt{lut\_indexing="wave\_prob", truncation="egk"}) \\
 \midrule
 \multirow{2}{*}{$\operatorname{GeLU}$ $(1, 128, 3072)$}
- & Rounds / 2P Comm & \textbf{2 rds / $31.46\,\text{MB}$} & \textbf{2 rds / $31.46\,\text{MB}$} & \textbf{2 rds / $31.46\,\text{MB}$} & \textbf{2 rds / $31.46\,\text{MB}$} \\
- & Time / MAE / Max & $2.395\,\text{s}$ / $1.90\text{e}-3$ / $1.58\text{e}-2$ & $4.013\,\text{s}$ / $1.90\text{e}-3$ / $1.58\text{e}-2$ & $0.417\,\text{s}$ / $9.78\text{e}-3$ / $2.08\text{e}-1$ & $0.391\,\text{s}$ / $9.75\text{e}-3$ / $2.09\text{e}-1$ \\
+ & Rounds / 2P Comm & 3 rds / $37.75\,\text{MB}$ & \textbf{2 rds / $31.46\,\text{MB}$} & \textbf{2 rds / $31.46\,\text{MB}$} & \textbf{2 rds / $31.46\,\text{MB}$} \\
+ & Time / MAE / Max & $0.459\,\text{s}$ / $1.99\text{e}-3$ / $1.63\text{e}-2$ & $0.290\,\text{s}$ / $9.86\text{e}-3$ / $2.09\text{e}-1$ & $0.863\,\text{s}$ / $1.99\text{e}-3$ / $1.63\text{e}-2$ & $0.259\,\text{s}$ / $9.80\text{e}-3$ / $2.10\text{e}-1$ \\
 \midrule
 \multirow{2}{*}{$\operatorname{Softmax}$ $(1, 12, 128, 128)$}
- & Rounds / 2P Comm & 23 rds / $34.82\,\text{MB}$ & \textbf{22 rds / $31.68\,\text{MB}$} & 23 rds / $34.82\,\text{MB}$ & \textbf{22 rds / $31.68\,\text{MB}$} \\
- & Time / MAE / Max & $2.028\,\text{s}$ / $6.86\text{e}-5$ / $1.37\text{e}-3$ & $3.676\,\text{s}$ / $6.86\text{e}-5$ / $1.36\text{e}-3$ & $1.157\,\text{s}$ / $2.75\text{e}-4$ / $9.39\text{e}-3$ & $1.107\,\text{s}$ / $2.79\text{e}-4$ / $1.06\text{e}-2$ \\
+ & Rounds / 2P Comm & 26 rds / $38.02\,\text{MB}$ & \textbf{24 rds / $34.85\,\text{MB}$} & \textbf{24 rds / $34.85\,\text{MB}$} & \textbf{24 rds / $34.85\,\text{MB}$} \\
+ & Time / MAE / Max & $0.895\,\text{s}$ / $7.57\text{e}-5$ / $1.46\text{e}-3$ & $0.710\,\text{s}$ / $2.78\text{e}-4$ / $1.14\text{e}-2$ & $1.087\,\text{s}$ / $7.57\text{e}-5$ / $1.46\text{e}-3$ & $0.726\,\text{s}$ / $2.78\text{e}-4$ / $1.07\text{e}-2$ \\
 \midrule
 \multirow{2}{*}{$\operatorname{LayerNorm}$ $(1, 128, 768)$}
- & Rounds / 2P Comm & 11 rds / $9.48\,\text{MB}$ & \textbf{8 rds / $4.76\,\text{MB}$} & 11 rds / $9.48\,\text{MB}$ & \textbf{8 rds / $4.76\,\text{MB}$} \\
- & Time / MAE / Max & $0.195\,\text{s}$ / $4.28\text{e}-5$ / $1.00\text{e}-3$ & $0.149\,\text{s}$ / $4.30\text{e}-5$ / $9.39\text{e}-4$ & $0.133\,\text{s}$ / $2.21\text{e}-4$ / $7.47\text{e}-3$ & $0.047\,\text{s}$ / $2.03\text{e}-4$ / $8.40\text{e}-3$ \\
+ & Rounds / 2P Comm & 14 rds / $9.52\,\text{MB}$ & \textbf{11 rds / $9.51\,\text{MB}$} & \textbf{11 rds / $9.51\,\text{MB}$} & \textbf{11 rds / $9.51\,\text{MB}$} \\
+ & Time / MAE / Max & $0.086\,\text{s}$ / $2.82\text{e}-5$ / $4.88\text{e}-4$ & $0.076\,\text{s}$ / $2.06\text{e}-5$ / $4.88\text{e}-4$ & $0.156\,\text{s}$ / $2.82\text{e}-5$ / $4.73\text{e}-4$ & $0.079\,\text{s}$ / $2.06\text{e}-5$ / $4.73\text{e}-4$ \\
 \midrule
 \multirow{3}{*}{\texttt{BERT-base} (12L, $L=128$)}
- & Rounds / 2P Comm & 768 rds / $1.551\,\text{GB}$ & \textbf{576 rds / $1.136\,\text{GB}$} & 768 rds / $1.551\,\text{GB}$ & \textbf{576 rds / $1.136\,\text{GB}$} \\
- & Total Time & $89.62\,\text{s}$ & $62.71\,\text{s}$ & $35.61\,\text{s}$ & \textbf{$24.14\,\text{s}$} \\
- & Block MAE / Max & $0.0028$ / $0.0159$ & \textbf{$0.0028$ / $0.0155$} & $0.0192$ / $0.1044$ & $0.0190$ / $0.1099$ \\
+ & Rounds / 2P Comm & 840 rds / $1.628\,\text{GB}$ & \textbf{732 rds / $1.515\,\text{GB}$} & \textbf{732 rds / $1.515\,\text{GB}$} & \textbf{732 rds / $1.515\,\text{GB}$} \\
+ & Total Time & $23.17\,\text{s}$ & $19.49\,\text{s}$ & $32.49\,\text{s}$ & \textbf{$18.66\,\text{s}$} \\
+ & Block MAE / Max & $0.0028$ / $0.0150$ & $0.0192$ / $0.1186$ & \textbf{$0.0028$ / $0.0150$} & $0.0191$ / $0.1191$ \\
 \midrule
 \multirow{3}{*}{\texttt{BERT-large} (24L, $L=128$)}
- & Rounds / 2P Comm & 1,536 rds / $4.136\,\text{GB}$ & \textbf{1,152 rds / $3.029\,\text{GB}$} & 1,536 rds / $4.136\,\text{GB}$ & \textbf{1,152 rds / $3.029\,\text{GB}$} \\
- & Total Time & $263.77\,\text{s}$ & $232.28\,\text{s}$ & $150.94\,\text{s}$ & \textbf{$65.47\,\text{s}$} \\
- & Block MAE / Max & $0.0028$ / $0.0161$ & \textbf{$0.0028$ / $0.0161$} & $0.0193$ / $0.1097$ & $0.0193$ / $0.1130$ \\
+ & Rounds / 2P Comm & 1,680 rds / $4.341\,\text{GB}$ & \textbf{1,464 rds / $4.038\,\text{GB}$} & \textbf{1,464 rds / $4.038\,\text{GB}$} & \textbf{1,464 rds / $4.038\,\text{GB}$} \\
+ & Total Time & $64.03\,\text{s}$ & $53.99\,\text{s}$ & $88.34\,\text{s}$ & \textbf{$52.75\,\text{s}$} \\
+ & Block MAE / Max & \textbf{$0.0028$ / $0.0161$} & $0.0193$ / $0.1300$ & $0.0028$ / $0.0157$ & $0.0193$ / $0.1149$ \\
 \midrule
 \multirow{3}{*}{\texttt{GPT-2} (12L, $L=64$)}
- & Rounds / 2P Comm & 744 rds / $0.643\,\text{GB}$ & \textbf{552 rds / $0.464\,\text{GB}$} & 744 rds / $0.643\,\text{GB}$ & \textbf{552 rds / $0.464\,\text{GB}$} \\
- & Total Time & $67.98\,\text{s}$ & $41.16\,\text{s}$ & $12.61\,\text{s}$ & \textbf{$11.17\,\text{s}$} \\
- & Block MAE / Max & $0.0028$ / $0.0156$ & \textbf{$0.0028$ / $0.0141$} & $0.0191$ / $0.1116$ & $0.0194$ / $0.1002$ \\
+ & Rounds / 2P Comm & 816 rds / $0.672\,\text{GB}$ & \textbf{708 rds / $0.625\,\text{GB}$} & \textbf{708 rds / $0.625\,\text{GB}$} & \textbf{708 rds / $0.625\,\text{GB}$} \\
+ & Total Time & $11.25\,\text{s}$ & $9.37\,\text{s}$ & $15.07\,\text{s}$ & \textbf{$8.99\,\text{s}$} \\
+ & Block MAE / Max & $0.0028$ / $0.0156$ & $0.0192$ / $0.1389$ & \textbf{$0.0028$ / $0.0163$} & $0.0193$ / $0.1066$ \\
 \bottomrule
 \end{tabular}
