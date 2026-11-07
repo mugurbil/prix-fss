@@ -410,7 +410,7 @@ def _dispatch(provider, name, bound, *args, **kwargs):
 # weights
 # ------------------------------------------------------------------------------
 #
-# A static weight W (an encrypted model parameter) is used with linear triples
+# A static weight W (a private model parameter) is used with linear triples
 # ([a], [a.W]): online, only x - a is opened. A real dealer cannot compute a.W
 # without W, so it instead gives the parties random shares [b] of a mask per
 # weight; the parties open delta = W - b once (b is uniform, so delta reveals
@@ -438,7 +438,7 @@ def reset_weight_registry():
 
 
 def register_weight(arr):
-    """Assign encrypted parameter `arr` a deterministic weight id."""
+    """Assign private parameter `arr` a deterministic weight id."""
     reg = _weight_registry()
     wid = f"w{len(reg)}"
     reg[wid] = {"base": arr, "delta": None, "share": None}
@@ -543,12 +543,12 @@ def _weight_entry(wid):
     if ent is None:
         raise RuntimeError(
             f"unknown static weight {wid!r} "
-            "(encrypt the model with prix.nn before using it)"
+            "(call make_private on the prix.nn model before using it)"
         )
     if ent["share"] is not None and ent["base"].share is not ent["share"]:
         raise RuntimeError(
             f"static weight {wid!r} changed after its mask was opened; "
-            "re-encrypt the model"
+            "call make_private on the model again"
         )
     return ent
 

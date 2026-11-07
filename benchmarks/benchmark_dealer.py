@@ -100,7 +100,7 @@ def _trace_step(model):
     d, h, ffn, L = MODELS[model]
     np.random.seed(123)
     blk = _block(d, h, ffn)
-    blk.encrypt(src=0)
+    blk.make_private(src=0)
     blk.eval()
     return blk(
         prix.array(np.zeros((1, L, d), dtype=np.float32), src=1)
@@ -120,7 +120,7 @@ def _party(model, n):
         .astype(np.float32)
     )
     ref = np.asarray(blk(x_np), dtype=np.float64)
-    blk.encrypt(src=0)
+    blk.make_private(src=0)
     blk.eval()
     c = prix.comm.get()
     c.set_verbosity(True)  # rounds / bytes

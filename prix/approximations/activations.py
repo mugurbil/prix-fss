@@ -491,7 +491,7 @@ def gelu(self):
             - (fcfg.bior_size_bits if method == "bior" else fcfg.haar_size_bits)
         )
         if comm.fss_active(
-            cfg.encoder.lut_indexing in ("wave", "wave_prob")
+            cfg.encoder.lut_indexing == "wave"
             and getattr(cfg.mpc, "protocol", "beaver") == "fss"
         ):
             return fss.fss_gated_lut(
@@ -621,7 +621,7 @@ def silu(self):
             - (fcfg.bior_size_bits if method == "bior" else fcfg.haar_size_bits)
         )
         if comm.fss_active(
-            cfg.encoder.lut_indexing in ("wave", "wave_prob")
+            cfg.encoder.lut_indexing == "wave"
             and getattr(cfg.mpc, "protocol", "beaver") == "fss"
         ):
             return fss.fss_gated_lut(

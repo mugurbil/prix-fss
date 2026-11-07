@@ -506,7 +506,7 @@ def bernoulli(self):
 
 
 def randn(*sizes, device=None):
-    """Return an encrypted Array of normal variates via Box-Muller."""
+    """Return a private Array of normal variates via Box-Muller."""
     if len(sizes) == 1 and isinstance(sizes[0], (tuple, list)):
         sizes = tuple(sizes[0])
     u = prix.rand(*sizes, device=device).flatten()

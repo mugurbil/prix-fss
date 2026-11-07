@@ -8,10 +8,10 @@
 """Wavelet look-up tables (Haar / bior(5,3)) for PriX's nonlinearities.
 
 `LookupTables` builds, caches (in memory and on disk) and serves the
-fixed-point tables that the LUT-based modes (`curl`, `wave`, `sigma`, `default`)
-evaluate with FSS or one-hot protocols. Tables are regenerated lazily from the
-current `prix.cfg` whenever the configured domain (`lut_max_bits`), resolution
-(`*_size_bits`) or `precision_bits` change.
+fixed-point tables that the LUT-based modes (`default`, `fss`, `curl`,
+`wave`, `sigma`, `fusefss`) evaluate with FSS or one-hot protocols. Tables are
+regenerated lazily from the current `prix.cfg` whenever the configured domain
+(`lut_max_bits`), resolution (`*_size_bits`) or `precision_bits` change.
 """
 
 import builtins

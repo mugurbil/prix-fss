@@ -558,7 +558,7 @@ def masked_to_linear(sig, payload):
         if ent is None or ent["delta"] is None:
             raise PreprocessingMismatch(
                 f"static weight {w_id!r} has no opened mask: call "
-                "prix.dealer.bind_setup(setup) after encrypting the model"
+                "prix.dealer.bind_setup(setup) after make_private on the model"
             )
         if ent["base"].share is not ent["share"]:
             raise PreprocessingMismatch(

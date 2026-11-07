@@ -15,12 +15,10 @@ log() { echo "[$(date +%H:%M:%S) load=$(cut -d' ' -f1 /proc/loadavg)] $*"; }
 log "R1  PriX vs CrypTen, 5 modes, both frameworks, 5 repeats, comm stats -> $OUT"
 $PY benchmarks/benchmark_prix_vs_crypten.py --device cpu --crypten-root "$CRYPTEN_ROOT" \
     --repeats 5 --llm-repeats 5 --comm-stats --prix-online-only --out "$OUT" --overwrite
-log "R4  accuracy sweep, all 8 modes"
+log "R4  accuracy sweep, every preset plus the puma variant (accuracy_sweep.DEFAULT_MODES)"
 $PY benchmarks/accuracy_sweep.py
-log "R5  FSS modes (default, wave x3, sigma, sigma_ext, curl, shaft), 5 repeats"
+log "R5  FSS modes (benchmark_fss_modes.MAIN_VARIANTS: default, fss, wave, sigma, fusefss, curl, shaft), 5 repeats"
 $PY benchmarks/benchmark_fss_modes.py --repeats 5 --models bert_base,bert_large,gpt2_64,gpt2_128
-log "R6  truncation x indexing ablation of 2-round Wave"
-$PY benchmarks/benchmark_fss_modes.py --ablation --repeats 5 --models bert_base,bert_large,gpt2_64
 log "R8  figures"
 $PY benchmarks/plot_results.py --cpu "$OUT"
 log "done"

@@ -7,7 +7,7 @@
 
 """
 Unit tests for post-v0.3.0 roadmap features:
-  - Workstream 3: Encrypted `KVCache`, `CachedDecoderLM`, and
+  - Workstream 3: Private `KVCache`, `CachedDecoderLM`, and
     `speculative_decode` (`prix.nn.generation`)
   - Workstream 4: Malicious transcript auditing
     (`prix.security.malicious_audit`) and 3PC `RSS3Share`
@@ -62,33 +62,33 @@ def _worker_kv_cache_and_speculative():
             )
         mod.set_parameter(parts[-1], p_t)
 
-    target.encrypt()
-    draft.encrypt()
+    target.make_private()
+    draft.make_private()
 
     emb_table = rng.standard_normal((vocab_size, dim)).astype(np.float32) * 0.3
     x_full_np = rng.standard_normal((1, 4, dim)).astype(np.float32) * 0.3
-    x_full = prix.cryptensor(x_full_np)
+    x_full = prix.array(x_full_np)
 
     # 1. Compare full-sequence forward vs KVCache prefill (2 tokens) + 2 steps.
-    logits_full = np.asarray(target(x_full).get_plain_text())
+    logits_full = np.asarray(target(x_full).reconstruct())
     cache = target.init_cache()
     logits_pre = np.asarray(
-        target(x_full[:, :2, :], kv_cache=cache).get_plain_text()
+        target(x_full[:, :2, :], kv_cache=cache).reconstruct()
     )
     logits_s2 = np.asarray(
-        target(x_full[:, 2:3, :], kv_cache=cache).get_plain_text()
+        target(x_full[:, 2:3, :], kv_cache=cache).reconstruct()
     )
     logits_s3 = np.asarray(
-        target(x_full[:, 3:4, :], kv_cache=cache).get_plain_text()
+        target(x_full[:, 3:4, :], kv_cache=cache).reconstruct()
     )
     logits_inc = np.concatenate([logits_pre, logits_s2, logits_s3], axis=1)
     kv_max_err = float(np.max(np.abs(logits_full - logits_inc)))
 
     # 2. Compare greedy `generate_cached` vs `speculative_decode`
     def embed_fn(tok_ids):
-        return prix.cryptensor(emb_table[np.asarray(tok_ids, dtype=np.int64)])
+        return prix.array(emb_table[np.asarray(tok_ids, dtype=np.int64)])
 
-    prompt_emb = prix.cryptensor(x_full_np[:, :2, :])
+    prompt_emb = prix.array(x_full_np[:, :2, :])
     toks_std, _ = nn.generate_cached(
         target, prompt_emb, new_tokens=4, embed_fn=embed_fn
     )
@@ -120,51 +120,51 @@ def _worker_lora_and_int8():
     x_np = rng.standard_normal((4, 8)).astype(np.float32) * 0.5
     y_target_np = rng.standard_normal((4, 6)).astype(np.float32) * 0.2
 
-    # 1. Private LoRA: verify 0 rounds when lora_B == 0 and encrypted training.
+    # 1. Private LoRA: verify 0 rounds when lora_B == 0 and private training.
     base_lin = nn.Linear(8, 6, bias=True)
     lora_lin = nn.LoRALinear.from_linear(base_lin, rank=2, alpha=4.0)
-    base_lin.encrypt()
-    lora_lin.encrypt()
+    base_lin.make_private()
+    lora_lin.make_private()
 
-    x_enc = prix.cryptensor(x_np)
+    x_enc = prix.array(x_np)
     # Initially lora_B is zero, so LoRALinear must match base_lin
     diff_init = float(
         np.max(
             np.abs(
-                np.asarray(base_lin(x_enc).get_plain_text())
-                - np.asarray(lora_lin(x_enc).get_plain_text())
+                np.asarray(base_lin(x_enc).reconstruct())
+                - np.asarray(lora_lin(x_enc).reconstruct())
             )
         )
     )
 
-    # Encrypted fine-tuning step on LoRA parameters only
+    # Private fine-tuning step on LoRA parameters only
     params = nn.lora_parameters(lora_lin, requires_grad=True)
     opt = prix.optim.SGD(params, lr=0.5)
-    y_target = prix.cryptensor(y_target_np)
+    y_target = prix.array(y_target_np)
     with prix.enable_grad():
         pred0 = lora_lin(x_enc)
         loss0 = ((pred0 - y_target) * (pred0 - y_target)).mean()
-        loss0_val = float(np.asarray(loss0.get_plain_text()))
+        loss0_val = float(np.asarray(loss0.reconstruct()))
         loss0.backward()
         opt.step()
         opt.zero_grad()
         pred1 = lora_lin(x_enc)
         loss1 = ((pred1 - y_target) * (pred1 - y_target)).mean()
-        loss1_val = float(np.asarray(loss1.get_plain_text()))
+        loss1_val = float(np.asarray(loss1.reconstruct()))
 
-    # 2. Int8Linear (public INT8 MXU/TensorCore path and encrypted INT8 path).
+    # 2. Int8Linear (public INT8 MXU/TensorCore path and private INT8 path).
     lin_fp = nn.Linear(8, 6, bias=True)
     int8_pub = nn.Int8Linear.from_linear(
-        lin_fp, encrypt_weights=False
-    ).encrypt()
+        lin_fp, private_weights=False
+    ).make_private()
     int8_priv = nn.Int8Linear.from_linear(
-        lin_fp, encrypt_weights=True
-    ).encrypt()
-    lin_fp.encrypt()
+        lin_fp, private_weights=True
+    ).make_private()
+    lin_fp.make_private()
 
-    out_fp = np.asarray(lin_fp(x_enc).get_plain_text())
-    out_i8_pub = np.asarray(int8_pub(x_enc).get_plain_text())
-    out_i8_priv = np.asarray(int8_priv(x_enc).get_plain_text())
+    out_fp = np.asarray(lin_fp(x_enc).reconstruct())
+    out_i8_pub = np.asarray(int8_pub(x_enc).reconstruct())
+    out_i8_priv = np.asarray(int8_priv(x_enc).reconstruct())
 
     return {
         "lora_diff_init": diff_init,
@@ -179,7 +179,7 @@ def test_private_lora_and_int8_linear():
     res = prix.run(_worker_lora_and_int8, world_size=2)
     assert res["lora_diff_init"] < 1e-4
     assert res["loss1"] < res["loss0"], (
-        f"Encrypted LoRA step did not reduce loss: {res}"
+        f"Private LoRA step did not reduce loss: {res}"
     )
     assert res["i8_pub_vs_priv_err"] < 1e-3
     assert res["i8_vs_fp_err"] < 2e-2
@@ -192,9 +192,9 @@ def _worker_audit_and_flash_and_rag():
 
     # 1. Malicious transcript auditor
     with prix.security.malicious_audit() as auditor:
-        a = prix.cryptensor(x_np)
+        a = prix.array(x_np)
         b = (a * a).gelu()
-        _ = b.get_plain_text()
+        _ = b.reconstruct()
     honest_events = auditor.num_events
 
     # Verify tampering raises SecurityError
@@ -220,10 +220,10 @@ def _worker_audit_and_flash_and_rag():
         getattr(mha_flash, name).set_parameter(
             "bias", getattr(mha_ref, name).bias
         )
-    mha_ref.encrypt()
-    mha_flash.encrypt()
+    mha_ref.make_private()
+    mha_flash.make_private()
 
-    x_enc = prix.cryptensor(x_np)
+    x_enc = prix.array(x_np)
     sent_mha = []
     if prix.cfg.mpc.provider == "TTP" and comm.get().get_rank() == 0:
         from prix import provider as prov
@@ -237,12 +237,12 @@ def _worker_audit_and_flash_and_rag():
 
         ttp.ttp_request = _spy
         try:
-            out_mha_ref = np.asarray(mha_ref(x_enc).get_plain_text())
+            out_mha_ref = np.asarray(mha_ref(x_enc).reconstruct())
         finally:
             ttp.ttp_request = orig_req
     else:
-        out_mha_ref = np.asarray(mha_ref(x_enc).get_plain_text())
-    out_mha_flash = np.asarray(mha_flash(x_enc).get_plain_text())
+        out_mha_ref = np.asarray(mha_ref(x_enc).reconstruct())
+    out_mha_flash = np.asarray(mha_flash(x_enc).reconstruct())
     flash_diff = float(np.max(np.abs(out_mha_ref - out_mha_flash)))
 
     # 3. Private RAG ObliviousRetriever
@@ -259,11 +259,11 @@ def _worker_audit_and_flash_and_rag():
     retriever_plain = prix.rag.ObliviousRetriever(docs_emb, docs_ctx, top_k=2)
     retriever_enc = prix.rag.ObliviousRetriever(
         docs_emb, docs_ctx, top_k=2
-    ).encrypt()
+    ).make_private()
 
     q_np = np.array([[0.9, 0.7, 0.0, 0.0]], dtype=np.float32)
     ctx_ref = np.asarray(retriever_plain(jnp.asarray(q_np)))
-    ctx_mpc = np.asarray(retriever_enc(prix.cryptensor(q_np)).get_plain_text())
+    ctx_mpc = np.asarray(retriever_enc(prix.array(q_np)).reconstruct())
     rag_diff = float(np.max(np.abs(ctx_ref - ctx_mpc)))
 
     # 4. Beaver sacrifice (`active_security`) on rectangular matmul & tamper
@@ -272,9 +272,9 @@ def _worker_audit_and_flash_and_rag():
     )
     m_rhs_np = np.arange(12, dtype=np.float32).reshape(4, 3) * 0.2 - 0.5
     with prix.cfg.temp_override({"mpc.active_security": True}):
-        m_lhs = prix.cryptensor(m_lhs_np)
-        m_rhs = prix.cryptensor(m_rhs_np)
-        m_prod = np.asarray(m_lhs.matmul(m_rhs).get_plain_text())
+        m_lhs = prix.array(m_lhs_np)
+        m_rhs = prix.array(m_rhs_np)
+        m_prod = np.asarray(m_lhs.matmul(m_rhs).reconstruct())
     sacrifice_matmul_err = float(np.max(np.abs(m_prod - (m_lhs_np @ m_rhs_np))))
 
     prov = prix.provider.get_default_provider()
@@ -309,7 +309,7 @@ def _worker_rss3():
     x_rss = prix.security.RSS3Share.share_from_plain(x_np, src=0)
     y_rss = prix.security.RSS3Share.share_from_plain(y_np, src=1)
     z_rss = (x_rss * y_rss) + x_rss
-    z_plain = np.asarray(z_rss.get_plain_text())
+    z_plain = np.asarray(z_rss.reconstruct())
     ref = x_np * y_np + x_np
     mul_err = float(np.max(np.abs(z_plain - ref)))
 
@@ -330,11 +330,11 @@ def _worker_rss3():
     a_rss = prix.security.RSS3Share.share_from_plain(a_np, src=0)
     b_rss = prix.security.RSS3Share.share_from_plain(b_np, src=1)
     mm_rss = (a_rss @ b_rss).relu()
-    mm_plain = np.asarray(mm_rss.get_plain_text())
+    mm_plain = np.asarray(mm_rss.reconstruct())
     mm_ref = np.maximum(a_np @ b_np, 0.0)
     mm_err = float(np.max(np.abs(mm_plain - mm_ref)))
     mean_err = float(
-        np.abs(np.asarray(mm_rss.mean().get_plain_text()) - np.mean(mm_ref))
+        np.abs(np.asarray(mm_rss.mean().reconstruct()) - np.mean(mm_ref))
     )
     return {"mul_err": mul_err, "mm_err": mm_err, "mean_err": mean_err}
 

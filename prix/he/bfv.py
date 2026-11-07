@@ -1394,12 +1394,13 @@ def evaluate_he_linear_layer(
         if rank == 0 and plain_w is not None:
             raise RuntimeError(
                 "HE linear layers need the weights to be owned by the server "
-                "(rank 1): encrypt the model with .encrypt(src=1)"
+                "(rank 1): secret-share the model with .make_private(src=1)"
             )
         if rank == 1 and plain_w is None:
             raise RuntimeError(
                 "HE linear layers need the server (rank 1) to hold the "
-                "plaintext weights: encrypt the model with .encrypt(src=1)"
+                "plaintext weights: secret-share the model with "
+                ".make_private(src=1)"
             )
     else:
         f_w = f_cfg

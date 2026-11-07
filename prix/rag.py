@@ -7,7 +7,7 @@
 
 r"""Private Retrieval-Augmented Generation (`ObliviousRetriever`) for PriX.
 
-Enables end-to-end encrypted top-$k$ vector similarity search and context
+Enables end-to-end private top-$k$ vector similarity search and context
 assembly:
   1. Computes similarity scores
      $\llbracket s \rrbracket = \llbracket q \rrbracket D^T$ between a
@@ -20,7 +20,7 @@ assembly:
      without revealing which documents matched the user's private query.
   3. Aggregates or retrieves the corresponding document token embeddings
      $\llbracket E_{\text{ctx}} \rrbracket$ and prepends them directly to the
-     user's prompt embeddings for encrypted LLM inference.
+     user's prompt embeddings for private LLM inference.
 """
 
 import jax.numpy as jnp

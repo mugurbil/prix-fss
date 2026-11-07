@@ -64,9 +64,11 @@ def eval_gelu():
 if __name__ == "__main__":
     for mode in [
         "default",
+        "fss",
+        "curl",
         "wave",
         "sigma",
-        "curl",
+        "fusefss",
         "poly",
         "shaft",
         "crypten",
@@ -113,7 +115,7 @@ Beaver triples, random bit shares and wavelet LUT shares come from a provider (`
 
 ## 6. Private neural networks (`prix.nn`)
 
-Define models with `prix.nn.Module` subclasses or `prix.nn.Sequential`, load weights with `.load_state_dict(...)` if needed, and call `.encrypt(src=0)` to secret-share all parameters:
+Define models with `prix.nn.Module` subclasses or `prix.nn.Sequential`, load weights with `.load_state_dict(...)` if needed, and call `.make_private(src=0)` to secret-share all parameters:
 
 ```python
 import prix
@@ -122,7 +124,7 @@ import prix.nn as nn
 
 @prix.mpc.run_multiprocess(world_size=2, mode="shaft")
 def private_attention():
-    attn = nn.MultiheadAttention(embed_dim=32, num_heads=4).encrypt(src=0)
+    attn = nn.MultiheadAttention(embed_dim=32, num_heads=4).make_private(src=0)
     x = prix.randn(1, 8, 32)  # (batch=1, seq=8, embed_dim=32)
     y = attn(x, x, x)
     return y.reconstruct().shape
@@ -136,7 +138,7 @@ Existing models convert with [`prix.nn.from_pytorch`](migrate_pytorch.md) and [`
 
 ## 7. Private training (`backward`, `prix.optim`)
 
-Every `prix.Array` operation is differentiable. Call `model.train()` after `encrypt()` so the parameters require gradients. Gradients are computed with the active mode's own approximations, so training works in every preset:
+Every `prix.Array` operation is differentiable. Call `model.train()` after `make_private()` so the parameters require gradients. Gradients are computed with the active mode's own approximations, so training works in every preset:
 
 ```python
 import numpy as np
@@ -146,9 +148,9 @@ import prix.nn as nn
 
 @prix.mpc.run_multiprocess(world_size=2, mode="crypten")
 def train():
-    model = nn.Sequential(nn.Linear(4, 8), nn.ReLU(), nn.Linear(8, 2)).encrypt(
-        src=0
-    )
+    model = nn.Sequential(
+        nn.Linear(4, 8), nn.ReLU(), nn.Linear(8, 2)
+    ).make_private(src=0)
     model.train()
     x = prix.array(
         np.random.randn(32, 4).astype(np.float32), src=1
@@ -184,7 +186,7 @@ import prix.preprocessing
 
 @prix.mpc.run_multiprocess(world_size=2)
 def timed():
-    model = nn.Linear(4, 2).encrypt(src=0)
+    model = nn.Linear(4, 2).make_private(src=0)
     x = prix.array(np.ones((1, 4), dtype=np.float32), src=1)
     step = lambda: model(x).reconstruct()
     pre = prix.preprocessing.record(

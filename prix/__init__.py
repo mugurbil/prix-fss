@@ -29,7 +29,6 @@ from prix.approximations import randn  # noqa: E402
 from prix.array import Array  # noqa: E402
 from prix.array import IgnoreEncodings  # noqa: E402
 from prix.array import Ptype  # noqa: E402
-from prix.array import ptype  # noqa: E402
 from prix.autograd import enable_grad  # noqa: E402
 from prix.autograd import grad  # noqa: E402
 from prix.autograd import is_grad_enabled  # noqa: E402
@@ -57,7 +56,6 @@ from prix import security  # noqa: E402
 from prix import sharding  # noqa: E402
 from prix.communicator import AsyncCommHandle  # noqa: E402
 from prix.io import load  # noqa: E402
-from prix.io import load_from_party  # noqa: E402
 from prix.io import load_shares  # noqa: E402
 from prix.io import save  # noqa: E402
 from prix.io import save_shares  # noqa: E402
@@ -283,6 +281,12 @@ def _check_insecure_settings():
         raise ValueError(
             "Insecure CrypTen LUT indexing has been removed from PriX."
         )
+    if cfg.encoder.get("lut_indexing", None) == "wave_prob":
+        raise ValueError(
+            "lut_indexing 'wave_prob' (each party shifts its own share of "
+            "the LUT index) has been removed from PriX: it is local share "
+            "truncation. Use lut_indexing 'wave' or 'sigma'."
+        )
     if cfg.encoder.get("lut_shift", None) == "local":
         raise ValueError(
             "Insecure local LUT shift has been removed from PriX. "
@@ -297,7 +301,7 @@ def _check_fss_world_size(world_size):
     uses = []
     if cfg.mpc.get("protocol", "beaver") == "fss":
         uses.append('mpc.protocol: "fss"')
-    if cfg.encoder.get("lut_indexing", None) in ("wave", "wave_prob", "sigma"):
+    if cfg.encoder.get("lut_indexing", None) in ("wave", "sigma"):
         uses.append(f'encoder.lut_indexing: "{cfg.encoder.lut_indexing}"')
     if cfg.encoder.get("trunc_pr", None) == "sigma_ars":
         uses.append('encoder.trunc_pr: "sigma_ars"')
@@ -316,8 +320,10 @@ def set_mode(mode, device=None, overrides=None):
     Supported modes:
       - 'default': first-order Chebyshev-node spline one-hot LUTs with exact
         LUT indexing, one-hot comparisons and EGK product truncation (any
-        number of parties); 'fss': the same tables as 2-party FSS LUTs with
-        SIGMA's 1-round Truncate-Reduce indexing
+        number of parties)
+      - 'fss': first-order spline tables as 2-party FSS LUTs (Wave's Grotto
+        DPF + arithmetic DCF indexing with deferred output shift), 48-bit
+        DPF/DCF comparisons and EGK product truncation
       - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot) + EGK
         truncation, widened tables for real checkpoints
       - 'wave': Wave (PoPETs 2025) 2-round FSS Wavelet Look-Up Tables
@@ -327,12 +333,19 @@ def set_mode(mode, device=None, overrides=None):
         B2A, static-weight correlations, 0th-order Haar FSS LUTs), f=16 and
         64-bit comparisons (published f=12 and 50-bit comparisons available via
         ablation variant 'sigma_paper')
-      - 'poly': PUMA / Nimbus piecewise low-degree polynomials (no LUTs)
+      - 'fusefss': FuseFSS (ICML 2026) fused spline gates for GeLU, SiLU,
+        erf, sigmoid, tanh and exp on top of 'sigma'
+      - 'poly': PUMA / BOLT / Nimbus-style piecewise low-degree polynomials
+        (no LUTs); PUMA's own approximations are the 'puma' variant in
+        benchmarks/variants_ablation.py
       - 'shaft': SHAFT 1-round Fourier activations + constant-round ODE Softmax
         with EGK truncation
       - 'crypten': CrypTen polynomial / Newton-Raphson / limit approximations
         with EGK truncation and PriX's softmax
       - 'fission': Fission hybrid plaintext evaluator
+
+    HE linear layers are not a mode: set `mpc.he_linear: True` (through
+    `overrides`) on a 2-party preset.
 
     Inside a running session the correlated-randomness source chosen at
     `prix.init` (provider, simulated-dealer opt-in, offline dealer) cannot
@@ -572,53 +585,43 @@ def serve(
 
 
 def array(*args, **kwargs):
-    """Construct an encrypted `Array`."""
+    """Construct a private (secret-shared) `Array`."""
     return Array(*args, **kwargs)
 
 
-def cryptensor(*args, **kwargs):
-    """Construct an encrypted `Array` (CrypTen-compatible alias)."""
-    return Array(*args, **kwargs)
-
-
-def is_encrypted_array(obj):
-    """Return True if `obj` is a PriX `Array`."""
-    return isinstance(obj, Array)
-
-
-def is_encrypted_tensor(obj):
+def is_private_array(obj):
     """Return True if `obj` is a PriX `Array`."""
     return isinstance(obj, Array)
 
 
 def cat(tensors, dim=0, axis=None):
-    """Concatenate encrypted tensors along the given dimension."""
+    """Concatenate private arrays along the given dimension."""
     return Array.cat(tensors, dim=dim, axis=axis)
 
 
 def stack(tensors, dim=0, axis=None):
-    """Stack encrypted tensors along a new dimension."""
+    """Stack private arrays along a new dimension."""
     return Array.stack(tensors, dim=dim, axis=axis)
 
 
 def where(condition, input_tensor, other):
     """Select elements from `input_tensor` or `other` based on `condition`."""
-    if is_encrypted_tensor(input_tensor):
+    if is_private_array(input_tensor):
         return input_tensor.where(condition, other)
-    elif is_encrypted_tensor(other):
+    elif is_private_array(other):
         return other.where(1 - condition, input_tensor)
-    elif is_encrypted_tensor(condition):
+    elif is_private_array(condition):
         return condition * input_tensor + (1 - condition) * other
     return jnp.where(condition, input_tensor, other)
 
 
 def rand(*sizes, device=None, ptype=Ptype.arithmetic):
-    """Sample a uniformly random encrypted array in [0, 1)."""
+    """Sample a uniformly random private array in [0, 1)."""
     return Array.rand(*sizes, device=device, ptype=ptype)
 
 
 def zeros(*sizes, device=None, ptype=Ptype.arithmetic):
-    """Create an encrypted array filled with zeros."""
+    """Create a private array filled with zeros."""
     if len(sizes) == 1 and isinstance(sizes[0], (tuple, list)):
         sizes = tuple(sizes[0])
     return Array(
@@ -627,7 +630,7 @@ def zeros(*sizes, device=None, ptype=Ptype.arithmetic):
 
 
 def ones(*sizes, device=None, ptype=Ptype.arithmetic):
-    """Create an encrypted array filled with ones."""
+    """Create a private array filled with ones."""
     if len(sizes) == 1 and isinstance(sizes[0], (tuple, list)):
         sizes = tuple(sizes[0])
     return Array(
@@ -636,7 +639,7 @@ def ones(*sizes, device=None, ptype=Ptype.arithmetic):
 
 
 def full(size, fill_value, device=None, ptype=Ptype.arithmetic):
-    """Create an encrypted array filled with `fill_value`."""
+    """Create a private array filled with `fill_value`."""
     if isinstance(size, int):
         size = (size,)
     return Array(
@@ -648,14 +651,14 @@ def full(size, fill_value, device=None, ptype=Ptype.arithmetic):
 
 
 def arange(*args, device=None, ptype=Ptype.arithmetic):
-    """Create a 1-D encrypted array of evenly spaced values."""
+    """Create a 1-D private array of evenly spaced values."""
     return Array(
         jnp.arange(*args, dtype=jnp.float32), src=0, device=device, ptype=ptype
     )
 
 
 def eye(n, m=None, device=None, ptype=Ptype.arithmetic):
-    """Create a 2-D encrypted identity matrix."""
+    """Create a 2-D private identity matrix."""
     return Array(
         jnp.eye(n, M=m, dtype=jnp.float32), src=0, device=device, ptype=ptype
     )
@@ -726,7 +729,6 @@ mpc = SimpleNamespace(
     TrustedThirdParty=TrustedThirdParty,
     TTPClient=TTPClient,
     TTPServer=TTPServer,
-    ptype=ptype,
     binary=Ptype.binary,
     arithmetic=Ptype.arithmetic,
     run_multiprocess=run_multiprocess,
@@ -745,7 +747,6 @@ __all__ = [
     "cat",
     "cfg",
     "comm",
-    "cryptensor",
     "dump_cache",
     "enable_grad",
     "eye",
@@ -756,13 +757,11 @@ __all__ = [
     "grad",
     "init",
     "init_thread",
-    "is_encrypted_array",
-    "is_encrypted_tensor",
+    "is_private_array",
     "is_grad_enabled",
     "is_initialized",
     "load",
     "load_cache",
-    "load_from_party",
     "load_shares",
     "log",
     "mpc",
@@ -772,7 +771,6 @@ __all__ = [
     "optim",
     "pipeline",
     "print",
-    "ptype",
     "rag",
     "rand",
     "randn",

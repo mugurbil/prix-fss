@@ -34,7 +34,7 @@ def _mlp():
 
 def _train_party(opt_name, steps):
     x_np, t_np = _data()
-    model = _mlp().encrypt(src=0)
+    model = _mlp().make_private(src=0)
     model.train()
     x = prix.array(x_np, src=1)
     t = prix.array(t_np, src=1)
@@ -140,7 +140,7 @@ def _model_and_input(name):
 def _grad_party(name):
     model, x_np, _ = _model_and_input(name)
     plain = [np.asarray(p) for p in model.parameters()]
-    model.encrypt(src=0).train()
+    model.make_private(src=0).train()
     x = prix.array(x_np, src=1)
     out = model(x)
     c = (
@@ -192,7 +192,7 @@ def _replay_party():
     import prix.preprocessing as pp
 
     model, x_np, _ = _model_and_input("mlp")
-    model.encrypt(src=0).train()
+    model.make_private(src=0).train()
     x = prix.array(x_np, src=1)
 
     def grads():

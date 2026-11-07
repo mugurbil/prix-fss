@@ -429,7 +429,7 @@ PriX reconstructs and hardens this construction ($\Pi_{\text{FuseFSS}}$): coarse
 \texttt{sigma} & Pointwise DPF LUT + DCF~\cite{gupta2024sigma} & SIGMA $\Pi^{\text{TR}}$ indexing / $\Pi^{\text{ARS}}$ truncation & 6 & 56.3 B/elem & 2 \\
 \texttt{curl} & Wavelet LUT ($\text{bior}(5,3)$)~\cite{santos2024curl} & Probabilistic $\mathsf{TruncPr}$~\cite{escudero2020improved} & 4 & 40.0 B/elem & $N \ge 2$ \\
 \texttt{shaft} & 1-Round Fourier Series + ODE Softmax~\cite{kei2025shaft} & Probabilistic $\mathsf{TruncPr}$ & 5 & 43.4 B/elem & $N \ge 2$ \\
-\texttt{poly} & PUMA/BOLT Piecewise Polynomials~\cite{dong2023puma,pang2024bolt} & Probabilistic $\mathsf{TruncPr}$ & 9 & 124.0 B/elem & $N \ge 2$ \\
+\texttt{poly} & PUMA/BOLT/Nimbus Piecewise Polynomials~\cite{dong2023puma,pang2024bolt,li2024nimbus} & Probabilistic $\mathsf{TruncPr}$ & 8 & 91.4 B/elem & $N \ge 2$ \\
 \texttt{crypten} & Limit Exp + Newton--Raphson Reciprocal/InvSqrt~\cite{knott2021crypten} & Probabilistic $\mathsf{TruncPr}$ & 81 & 760.0 B/elem & $N \ge 2$ \\
 \texttt{fission} & Hybrid Permute-and-Reveal Evaluator~\cite{ugurbil2025fission} & Plaintext exact float64 & 1 & 8.0 B/elem & $N \ge 2$ (+1 eval) \\
 \bottomrule
@@ -547,12 +547,12 @@ Cryptographic cross-party rounds (opening Beaver differences $\epsilon, \delta$ 
 \label{sec:using_prix}
 %======================================================================
 
-PriX provides an intuitive interface for model encryption, private training, and inference (Listing~\ref{lst:complete_api}).
+PriX provides an intuitive interface for secret-sharing models, private training, and inference (Listing~\ref{lst:complete_api}).
 
 \begin{lstlisting}[style=pythonstyle, caption={Private inference, autograd training, and preset selection in PriX.}, label={lst:complete_api}]
 import numpy as np, prix, prix.nn as nn
 prix.init(mode="default", overrides={"gelu": "fusefss"})
-model = nn.from_pytorch(torch_model).encrypt(src=0)
+model = nn.from_pytorch(torch_model).make_private(src=0)
 x = prix.array(np.random.randn(1, 16, 768), src=1)
 y = model(x).reconstruct()
 
@@ -1104,13 +1104,6 @@ Tables~\ref{tab:all_hardware_llm} and~\ref{tab:all_hardware_ops} report complete
 \caption{Offline preprocessing key sizes per layer across model configurations ($\lambda = 128$).}
 \label{tab:keysize}
 \resizebox{\textwidth}{!}{\input{tables/fss_keysize}}
-\end{table*}
-
-\begin{table*}[t]
-\centering
-\caption{Ablation of deterministic vs.\ probabilistic truncation across FSS modes on \texttt{BERT-base}.}
-\label{tab:wave_trunc_ablation}
-\resizebox{\textwidth}{!}{\input{tables/fss_trunc_ablation}}
 \end{table*}
 
 \begin{table*}[t]

@@ -48,7 +48,7 @@ def _workload(fused):
     # 1. Replay of a small MLP forward pass.
     mlp = nn.Sequential(nn.Linear(8, 16), nn.GELU(), nn.Linear(16, 4))
     ref = np.asarray(mlp(jnp.asarray(x_np)))
-    mlp.encrypt(src=0)
+    mlp.make_private(src=0)
     x = prix.array(x_np, src=1)
 
     def step():
@@ -80,7 +80,7 @@ def _workload(fused):
         jnp.asarray([0.3, -0.1, 0.2, -0.3], jnp.float32),
     )
     ref = np.asarray(moe(jnp.asarray(x_np)))
-    moe.encrypt(src=0)
+    moe.make_private(src=0)
     out["moe"] = float(np.abs(np.asarray(moe(x).reconstruct()) - ref).max())
     return out
 

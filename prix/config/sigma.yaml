@@ -1,5 +1,5 @@
-# Preset sigma: SIGMA's protocols at PriX's common settings (f = 16, full 64-bit comparisons). Preset sigma_paper has
-# SIGMA's published settings.
+# Preset sigma: SIGMA's protocols at PriX's common settings (f = 16, full 64-bit comparisons). The sigma_paper
+# variant (benchmarks/variants_ablation.py) has SIGMA's published settings.
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16

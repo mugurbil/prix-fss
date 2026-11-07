@@ -656,7 +656,7 @@ def _rss3_party():
     z = (
         (x * y) * y
     ) * y + x  # depth 3: the old local truncation wrapped after depth 1
-    z_plain = np.asarray(z.get_plain_text())
+    z_plain = np.asarray(z.reconstruct())
     zero = security.RSS3Share.share_from_plain(np.zeros(256, np.float32), src=0)
     high = float(
         np.mean(np.abs(np.asarray(zero.s0)) > 2**40)
@@ -714,20 +714,20 @@ def _spec_party(gamma, same_draft):
     )
     if same_draft:
         _copy_params(target, draft)
-    target.encrypt()
-    draft.encrypt()
+    target.make_private()
+    draft.make_private()
     emb_table = rng.standard_normal((vocab, dim)).astype(np.float32) * 0.5
 
     def embed_fn(ids):
-        return prix.cryptensor(emb_table[np.asarray(ids, dtype=np.int64)])
+        return prix.array(emb_table[np.asarray(ids, dtype=np.int64)])
 
-    prompt = prix.cryptensor(
+    prompt = prix.array(
         rng.standard_normal((1, 2, dim)).astype(np.float32) * 0.5
     )
     ref, _ = nn.generate_cached(target, prompt, new_tokens=5, embed_fn=embed_fn)
 
     # Log every plaintext opening during speculative decoding. Each decoded
-    # opening goes through Array.reconstruct (get_plain_text is an alias);
+    # opening goes through Array.reconstruct;
     # masked openings (Beaver, FSS, truncation) use raw reveals instead.
     opened = []
     orig_reconstruct = prix.Array.reconstruct

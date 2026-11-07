@@ -66,7 +66,7 @@ def _mha_vs_plaintext():
     mha = nn.MultiheadAttention(32, 4)
     plain = np.asarray(mha(tokens, tokens, tokens))
     x = prix.array(tokens, src=1)
-    return np.asarray(mha.encrypt(src=0)(x, x, x).reconstruct()), plain
+    return np.asarray(mha.make_private(src=0)(x, x, x).reconstruct()), plain
 
 
 def _ttp_trig_and_perm():
@@ -126,7 +126,7 @@ def _sigma_fss_checks():
     idx_np = np.array([0, 7, 19, 63], dtype=np.int64)
     emb_plain = np.asarray(emb(idx_np))
     idx_enc = prix.array(idx_np, precision=0, src=1)
-    emb.encrypt(src=0)
+    emb.make_private(src=0)
     c.reset_communication_stats()
     emb_out = emb(idx_enc)
     emb_bytes = c.comm_bytes
@@ -162,17 +162,10 @@ def _wave_fss_lut_checks():
         haar_rounds, haar_bytes = c.comm_rounds, c.comm_bytes
         haar_out = np.asarray(y_haar.reconstruct())
 
-    with prix.cfg.temp_override({"encoder.lut_indexing": "wave_prob"}):
-        c.reset_communication_stats()
-        y_bior_prob = x.gelu()
-        bior_prob_rounds, bior_prob_bytes = c.comm_rounds, c.comm_bytes
-        bior_prob_out = np.asarray(y_bior_prob.reconstruct())
-
     return {
         "x_np": x_np,
         "bior": (bior_rounds, bior_bytes, bior_out),
         "haar": (haar_rounds, haar_bytes, haar_out),
-        "bior_prob": (bior_prob_rounds, bior_prob_bytes, bior_prob_out),
     }
 
 
@@ -192,7 +185,7 @@ def _wave_defer_checks():
     lin = nn.Linear(128, 8)
     lin_w = np.asarray(jax.device_get(lin.weight))
     lin_b = np.asarray(jax.device_get(lin.bias))
-    lin.encrypt(src=1)
+    lin.make_private(src=1)
     lin(x.reshape(1, 128))  # TTP opens the masked weights once, at first use
 
     def cost(fn):
@@ -203,9 +196,6 @@ def _wave_defer_checks():
     r, b, y = cost(x.gelu)
     out = {"x": x_np, "z": z_np, "w": w_np, "lin_w": lin_w, "lin_b": lin_b}
     out["lut"] = (r, b, y.precision - f, np.asarray(y.reconstruct()))
-    with prix.cfg.temp_override({"encoder.lut_indexing": "wave_prob"}):
-        r, b, yp = cost(x.gelu)
-    out["lut_prob"] = (r, b, yp.precision - f, np.asarray(yp.reconstruct()))
     ref_mul = cost(lambda: z * z)[0]  # rounds of a product at precision f
     for name, fn in (
         ("mul_priv", lambda: y * z),
@@ -715,13 +705,6 @@ class TestRegressions(unittest.TestCase):
                 haar_out, gelu_ref, atol=0.03, err_msg=f"{prov}:haar_acc"
             )
 
-            bp_rounds, bp_bytes, bp_out = res["bior_prob"]
-            self.assertEqual(bp_rounds, 2, f"{prov}:bior_prob_rounds")
-            self.assertEqual(bp_bytes, 128 * 40, f"{prov}:bior_prob_bytes")
-            np.testing.assert_allclose(
-                bp_out, gelu_ref, atol=0.25, err_msg=f"{prov}:bior_prob_acc"
-            )
-
     def test_wave_bior_deferred_shift(self):
         # encoder.bior_defer_shift: Wave's 2 rounds / 40 B per element; the
         # >> s rides on the next product's truncation, and any other consumer
@@ -751,9 +734,6 @@ class TestRegressions(unittest.TestCase):
             rounds, nbytes, extra, y = res["lut"]
             self.assertEqual((rounds, nbytes, extra), (2, 128 * 40, 8), prov)
             np.testing.assert_allclose(y, g, atol=0.015, err_msg=prov)
-            rounds, nbytes, extra, yp = res["lut_prob"]
-            self.assertEqual((rounds, nbytes, extra), (2, 128 * 40, 8), prov)
-            np.testing.assert_allclose(yp, g, atol=0.25, err_msg=prov)
             lin = res["lin_w"].astype(np.float64) @ g + res["lin_b"]
             refs = {
                 "mul_priv": (g * z, 0.05),
@@ -1416,7 +1396,7 @@ def _modern_block_checks():
             .astype(np.float32)
         )
         ref = np.asarray(blk(x), dtype=np.float64)
-        blk.encrypt()
+        blk.make_private()
         out[name] = float(
             np.abs(
                 np.asarray(blk(prix.array(x, src=0)).reconstruct()) - ref
@@ -1473,7 +1453,7 @@ def _prescale_checks():
     ):
         ref = np.asarray(mod(x), dtype=np.float64)
         report = nn.calibrate_norm_prescale(mod, x)
-        mod.encrypt()
+        mod.make_private()
         out[name] = (
             np.asarray(mod(prix.array(x, src=0)).reconstruct()),
             ref,
@@ -1735,13 +1715,13 @@ def _from_jax_mask_party():
     x = np.random.default_rng(2).uniform(-1, 1, size=(6, 6)).astype(np.float32)
     w = np.random.default_rng(3).uniform(-1, 1, size=(6, 6)).astype(np.float32)
     ref = np.asarray(attn(w, jnp.asarray(x)))
-    y = prix.nn.from_jax(attn, w, x).encrypt(src=0)(prix.array(x, src=1))
+    y = prix.nn.from_jax(attn, w, x).make_private(src=0)(prix.array(x, src=1))
 
     def flat(p, v):
         return jax.nn.softmax(v)
 
     z = np.zeros((1, 128), np.float32)
-    y2 = prix.nn.from_jax(flat, np.zeros(1, np.float32), z).encrypt(src=0)(
+    y2 = prix.nn.from_jax(flat, np.zeros(1, np.float32), z).make_private(src=0)(
         prix.array(z, src=1)
     )
     return np.asarray(y.reconstruct()), ref, np.asarray(y2.reconstruct())
@@ -1896,7 +1876,7 @@ def _coalesced_cached_decoder_party():
     from prix.nn.lora import inject_lora
 
     blk = CachedDecoderBlock(dim=16, n_heads=2, ffn_dim=32)
-    blk.encrypt()
+    blk.make_private()
     x = prix.array(np.ones((1, 4, 16), dtype=np.float32) * 0.1, src=0)
     y_plain = np.asarray(blk(x, kv_cache=KVCache(1)).reconstruct())
     inject_lora(blk, rank=4, alpha=8.0)

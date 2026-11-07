@@ -18,7 +18,7 @@ def apply(params, x):
 def worker():
     params = {"w": jnp.ones((4, 2)), "b": jnp.zeros(2)}
     example = jnp.zeros((1, 4))
-    model = prix.nn.from_jax(apply, params, example).encrypt(
+    model = prix.nn.from_jax(apply, params, example).make_private(
         src=0
     )  # party 0 owns the weights
     x = prix.array(
@@ -31,7 +31,7 @@ if __name__ == "__main__":
     print(prix.run(worker, world_size=2))
 ```
 
-The function is traced once with `jax.make_jaxpr` on the example inputs. Each leaf of `params` becomes a parameter of the returned `prix.nn.Module`, secret-shared by `.encrypt()` and trainable after `.train()`.
+The function is traced once with `jax.make_jaxpr` on the example inputs. Each leaf of `params` becomes a parameter of the returned `prix.nn.Module`, secret-shared by `.make_private()` and trainable after `.train()`.
 
 ## Flax, Equinox and Haiku
 
@@ -51,7 +51,7 @@ def worker():
     example = jnp.zeros((1, 4))
     net = fnn.Dense(2)
     params = net.init(jax.random.PRNGKey(0), example)
-    model = prix.nn.from_jax(net.apply, params, example).encrypt(src=0)
+    model = prix.nn.from_jax(net.apply, params, example).make_private(src=0)
     return model(
         prix.array(np.ones((1, 4), dtype=np.float32), src=1)
     ).reconstruct()
@@ -76,7 +76,7 @@ def worker():
     net = eqx.nn.Linear(4, 2, key=jax.random.PRNGKey(0))
     params, static = eqx.partition(net, eqx.is_array)
     apply = lambda p, x: eqx.combine(p, static)(x)
-    model = prix.nn.from_jax(apply, params, example).encrypt(src=0)
+    model = prix.nn.from_jax(apply, params, example).make_private(src=0)
     return model(prix.array(np.ones(4, dtype=np.float32), src=1)).reconstruct()
 
 
@@ -98,7 +98,7 @@ def worker():
     example = jnp.zeros((1, 4))
     net = hk.without_apply_rng(hk.transform(lambda x: hk.Linear(2)(x)))
     params = net.init(jax.random.PRNGKey(0), example)
-    model = prix.nn.from_jax(net.apply, params, example).encrypt(src=0)
+    model = prix.nn.from_jax(net.apply, params, example).make_private(src=0)
     return model(
         prix.array(np.ones((1, 4), dtype=np.float32), src=1)
     ).reconstruct()

@@ -22,7 +22,7 @@ import os
 
 import numpy as np
 
-__all__ = ["save", "load", "load_from_party", "save_shares", "load_shares"]
+__all__ = ["save", "load", "save_shares", "load_shares"]
 
 
 def _flatten(obj, leaves, encode_leaf):
@@ -81,9 +81,9 @@ def _plain_obj(obj):
     import prix
 
     if isinstance(obj, prix.nn.Module):
-        if obj.encrypted:
+        if obj.private:
             raise TypeError(
-                "prix.save expects plaintext; decrypt the model or use "
+                "prix.save expects plaintext; call make_public() or use "
                 "prix.save_shares"
             )
         return {k: v for k, v in obj.state_dict().items()}
@@ -112,10 +112,10 @@ def save(obj, f, src=0):
     _write(f, desc, leaves)
 
 
-def load_from_party(f=None, src=0, encrypted=True, preloaded=None, device=None):
+def load(f=None, src=0, private=True, preloaded=None, device=None):
     """Collectively load `f` (or `preloaded`) from party `src`.
 
-    With `encrypted=True` every party returns the same nesting with
+    With `private=True` every party returns the same nesting with
     secret-shared `prix.Array` leaves; otherwise `src` returns the plaintext
     and the other parties return None.
     """
@@ -141,7 +141,7 @@ def load_from_party(f=None, src=0, encrypted=True, preloaded=None, device=None):
             desc, data = _read(f)
     else:
         desc, data = None, None
-    if not encrypted:
+    if not private:
         if rank != src:
             return None
         return _unflatten(desc, lambda d: data[f"leaf_{d['i']}"])
@@ -157,11 +157,6 @@ def load_from_party(f=None, src=0, encrypted=True, preloaded=None, device=None):
         )
 
     return _unflatten(desc, dec)
-
-
-def load(f, src=0, encrypted=True, device=None):
-    """Collective: `load_from_party(f, src, encrypted)`."""
-    return load_from_party(f, src=src, encrypted=encrypted, device=device)
 
 
 def _party_path(f, rank):

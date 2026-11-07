@@ -65,7 +65,7 @@ import prix  # noqa: E402
 DEFAULT_VARIANTS = [
     "default",
     "fss",
-    "wave_det",
+    "wave",
     "sigma",
     "fusefss",
     "curl",
@@ -159,7 +159,7 @@ def worker(args):
         ).items()
         if v[1] > 0
     }
-    blk.encrypt()
+    blk.make_private()
     c = prix.comm.get()
     c.set_verbosity(True)
     bfm.ONLINE_ONLY = bool(opts.get("online_only"))

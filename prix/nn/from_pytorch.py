@@ -11,7 +11,7 @@
     net = torch.nn.Sequential(
         torch.nn.Linear(784, 128), torch.nn.ReLU(), torch.nn.Linear(128, 10)
     )
-    model = prix.nn.from_pytorch(net).encrypt(src=0)
+    model = prix.nn.from_pytorch(net).make_private(src=0)
 
 The module's `forward` is traced with `torch.fx`; every graph node is mapped to
 the matching PriX layer or Array operation and the weights are copied.
@@ -428,7 +428,7 @@ def from_pytorch(torch_module, dummy_input=None):
 
     `dummy_input` is optional (kept for CrypTen API compatibility); when given,
     the PyTorch module is run on it once to make sure it executes. Call
-    `.encrypt(src=...)` on the result.
+    `.make_private(src=...)` on the result.
     """
     try:
         import torch

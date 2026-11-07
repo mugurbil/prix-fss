@@ -107,7 +107,7 @@ def _party(name):
         for i, s in enumerate(shapes)
     ]
     ref = np.asarray(fn(params, *[jnp.asarray(x) for x in xs]))
-    model = prix.nn.from_jax(fn, params, *xs).encrypt(src=0)
+    model = prix.nn.from_jax(fn, params, *xs).make_private(src=0)
     y = model(*[prix.array(x, src=1) for x in xs])
     return np.asarray(y.reconstruct()), ref
 
@@ -121,7 +121,7 @@ def _train_party():
         .uniform(-1, 1, size=shapes[0])
         .astype(np.float32)
     )
-    model = prix.nn.from_jax(fn, params, x).encrypt(src=0)
+    model = prix.nn.from_jax(fn, params, x).make_private(src=0)
     model.train()
     (model(prix.array(x, src=1)) * 1.0).sum().backward()
     got = [np.asarray(p.grad.reconstruct()) for p in model.parameters()]
@@ -181,7 +181,7 @@ def _odd(p, x):
 def _unsupported_party():
     m = prix.nn.from_jax(
         _odd, np.ones((3, 3), np.float32), np.ones((2, 3), np.float32)
-    ).encrypt(src=0)
+    ).make_private(src=0)
     try:
         m(prix.array(np.ones((2, 3), np.float32), src=1))
     except NotImplementedError as e:
@@ -221,7 +221,7 @@ def _flax_party():
     net = Net()
     params = net.init(jax.random.PRNGKey(0), jnp.asarray(x))
     ref = np.asarray(net.apply(params, jnp.asarray(x)))
-    model = prix.nn.from_jax(net.apply, params, x).encrypt(src=0)
+    model = prix.nn.from_jax(net.apply, params, x).make_private(src=0)
     return np.asarray(model(prix.array(x, src=1)).reconstruct()), ref
 
 
@@ -261,7 +261,7 @@ def _eqx_hk_party():
     out["equinox"] = (
         np.asarray(
             prix.nn.from_jax(fn, params, x)
-            .encrypt(src=0)(prix.array(x, src=1))
+            .make_private(src=0)(prix.array(x, src=1))
             .reconstruct()
         ),
         ref,
@@ -275,7 +275,7 @@ def _eqx_hk_party():
     out["haiku"] = (
         np.asarray(
             prix.nn.from_jax(net.apply, hp, x)
-            .encrypt(src=0)(prix.array(x, src=1))
+            .make_private(src=0)(prix.array(x, src=1))
             .reconstruct()
         ),
         ref,

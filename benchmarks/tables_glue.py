@@ -50,7 +50,6 @@ VARIANT_LABELS = {
     "wave": "Wave",
     "sigma": "SIGMA",
     "sigma_ext": "SIGMA (ext.\\ LN)",
-    "wave_det": "Wave",
     "curl": "Curl",
     "shaft": "SHAFT",
     "poly": "Poly",
@@ -115,7 +114,7 @@ def compare_with_paper_glue(results):
 def _load(results):
     if isinstance(results, (str, os.PathLike)):
         with open(results) as f:
-            return json.load(f)
+            return json.load(f, object_hook=provenance.rename_legacy_variants)
     return results
 
 

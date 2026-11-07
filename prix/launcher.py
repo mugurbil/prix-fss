@@ -1048,8 +1048,8 @@ def run_multiprocess(
     Example:
         @prix.mpc.run_multiprocess(world_size=2, mode="shaft")
         def demo():
-            x = prix.cryptensor([1.0, 2.0, 3.0])
-            return (x * 2).get_plain_text()
+            x = prix.array([1.0, 2.0, 3.0])
+            return (x * 2).reconstruct()
     """
     # Support bare `@prix.mpc.run_multiprocess` without parentheses
     if callable(world_size):

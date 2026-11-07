@@ -229,7 +229,7 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
             cfg.mpc.he_linear = True
             try:
                 linear = nn.Linear(4, 8, bias=False)
-                linear.encrypt()
+                linear.make_private()
                 x = prix.array(np.ones((2, 4), dtype=np.float32))
                 return linear(x).shape
             finally:
@@ -248,7 +248,7 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
             ("default", {}, 62),  # onehot, sized by the lift
             ("default", {"mpc.cmp": "gmw"}, 62),
             ("default", {"mpc.cmp_bits": 32}, 62),
-            ("hybrid_he", {}, 45),  # fss, fss_bits 48
+            ("fss", {"mpc.he_linear": True}, 45),  # fss_bits 48
         ):
             with cfg.temp_override({}):
                 cfg.set_mode(mode)
@@ -281,9 +281,9 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
             try:
                 linear = nn.Linear(4, 6, bias=False)
                 linear.weight = jnp.asarray(W)
-                linear.encrypt(src=1)
+                linear.make_private(src=1)
                 y = linear(prix.array(x_plain, src=0))
-                return np.asarray(y.get_plain_text())
+                return np.asarray(y.reconstruct())
             finally:
                 cfg.mpc.he_linear = False
                 cfg.mpc.he_backend = "auto"
@@ -318,9 +318,9 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
                 bits = _bfv.resolve_params().plain_bits
                 linear = nn.Linear(16, 3, bias=False)
                 linear.weight = jnp.asarray(W.astype(np.float32))
-                linear.encrypt(src=1)
+                linear.make_private(src=1)
                 y = linear(prix.array(x_plain, src=0))
-                return bits, np.asarray(y.get_plain_text())
+                return bits, np.asarray(y.reconstruct())
             finally:
                 cfg.mpc.he_linear = False
                 cfg.mpc.he_backend = "auto"
@@ -339,7 +339,7 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
             cfg.mpc.he_linear = True
             cfg.mpc.he_backend = "seal"
             try:
-                linear = nn.Linear(4, 2, bias=False).encrypt(src=1)
+                linear = nn.Linear(4, 2, bias=False).make_private(src=1)
                 try:
                     linear(prix.array(np.ones((1, 4), dtype=np.float32), src=0))
                 except ValueError as e:
@@ -375,15 +375,15 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
             try:
                 fc1 = nn.Linear(4, 2, bias=False)
                 fc1.weight = jnp.asarray(W1)
-                fc1.encrypt(src=1)
+                fc1.make_private(src=1)
                 fc2 = nn.Linear(2, 2, bias=True)
                 fc2.weight = jnp.asarray(W2)
                 fc2.bias = jnp.asarray(b2)
-                fc2.encrypt(
+                fc2.make_private(
                     src=1
                 )  # secret-shared bias: both parties must add their share
                 h = fc1(prix.array(x_plain, src=0)).relu()
-                return np.asarray(fc2(h).get_plain_text())
+                return np.asarray(fc2(h).reconstruct())
             finally:
                 cfg.mpc.he_linear = False
 
@@ -704,7 +704,7 @@ class TestHESecurityDistributed(unittest.TestCase):
                     W
                 )  # e.g. loaded weights; init weights must NOT be used
                 lin.bias = jnp.asarray(bvec)
-                lin.encrypt(src=1)
+                lin.make_private(src=1)
                 if comm.get().get_rank() == 0:
                     assert (
                         lin.weight._plain_encoded is None
@@ -727,8 +727,8 @@ class TestHESecurityDistributed(unittest.TestCase):
                 n_sends_second = len(sends) - n_sends_first
                 c.send_obj = orig
                 return (
-                    np.asarray(y1.get_plain_text()),
-                    np.asarray(y2.get_plain_text()),
+                    np.asarray(y1.reconstruct()),
+                    np.asarray(y2.reconstruct()),
                     n_sends_first,
                     n_sends_second,
                 )
@@ -759,7 +759,7 @@ class TestHESecurityDistributed(unittest.TestCase):
             try:
                 lin = nn.Linear(8, 4, bias=False)
                 lin.weight = jnp.ones((4, 8), dtype=jnp.float32)
-                lin.encrypt(
+                lin.make_private(
                     src=0
                 )  # the client would own W: not allowed in HE mode
                 x = prix.array(np.ones((1, 8), dtype=np.float32), src=0)
@@ -797,7 +797,7 @@ class TestHESecurityDistributed(unittest.TestCase):
             sh = a if rank == 0 else r
             y = bfv._lift_mod_t(sh, rank, bits, x)
             yy = Array.from_shares(y, precision=0)
-            return np.asarray(yy.get_plain_text()).astype(np.int64)
+            return np.asarray(yy.reconstruct()).astype(np.int64)
 
         out = prix.run(_worker, world_size=2)
         np.testing.assert_array_equal(out, ys)

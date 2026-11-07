@@ -15,7 +15,7 @@ import prix
 
 
 def test_bert_sequence_classification_mask_and_hidden_states():
-    """Verifies plaintext and encrypted BertForSequenceClassification."""
+    """Verifies plaintext and private BertForSequenceClassification."""
     key = jax.random.PRNGKey(0)
     raw_emb = jax.random.normal(key, (2, 6, 16), dtype=jnp.float32) * 0.2
     # Sample 0 has 6 valid tokens; Sample 1 has 3 valid tokens and 3 padded
@@ -63,7 +63,7 @@ def test_bert_sequence_classification_mask_and_hidden_states():
             for part in mods:
                 sub = sub[int(part)] if part.isdigit() else getattr(sub, part)
             sub.set_parameter(pname, jnp.asarray(v, dtype=jnp.float32))
-        m.encrypt()
+        m.make_private()
         x_enc = prix.array(raw_emb, src=0)
         out_enc, hs_enc = m.forward_from_embeddings(
             x_enc, attention_mask=mask, return_hidden_states=True
@@ -78,7 +78,7 @@ def test_bert_sequence_classification_mask_and_hidden_states():
     assert np.max(np.abs(mpc_logits - np.asarray(logits_a))) < 0.05
 
 
-def test_vit_classifier_plaintext_and_encrypted():
+def test_vit_classifier_plaintext_and_private():
     """Verifies ViTClassifier forward pass and hidden states in CPU and MPC."""
     key = jax.random.PRNGKey(7)
     x = jax.random.normal(key, (2, 5, 16), dtype=jnp.float32) * 0.2
@@ -102,7 +102,7 @@ def test_vit_classifier_plaintext_and_encrypted():
             for part in mods:
                 sub = sub[int(part)] if part.isdigit() else getattr(sub, part)
             sub.set_parameter(pname, jnp.asarray(v, dtype=jnp.float32))
-        m.encrypt()
+        m.make_private()
         out_enc, hs_enc = m(prix.array(x, src=0), return_hidden_states=True)
         return np.asarray(out_enc.reconstruct()), len(hs_enc)
 

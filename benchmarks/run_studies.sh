@@ -19,13 +19,13 @@
 #                    plus measured 12-layer bert_base_full                                       (~10 h)
 #   ablation         study 1: default-mode ablation variants (benchmarks/variants_ablation.py,
 #                    numerics WP) + sigma/sigma_ext/default_lutonly on bert_base and bert_base_full,
-#                    3 sessions x 10 repeats; Wave truncation ablation; GLUE per-layer drift      (~2 d)
+#                    3 sessions x 10 repeats; GLUE per-layer drift                                (~2 d)
 #   glue_full        study 2: full GLUE validation sets (MRPC 408, SST-2 872, MNLI-m 9815) for default,
 #                    sigma_ext, crypten, 4 shards x 6 pinned cores, resumable                   (~4-5 d)
 #   glue_subset1000  study 2: stratified seeded 1000-example subsets (MRPC/SST-2: full split) for
-#                    wave_det, sigma, curl, shaft, poly                                          (~1.7 d)
+#                    wave, sigma, curl, shaft, poly                                          (~1.7 d)
 #   prg              study 4: {aes128, chacha8, chacha12, chacha20} x {default, sigma,
-#                    wave_det}, bert_base + primitives, 10 repeats                               (~6 h)
+#                    wave}, bert_base + primitives, 10 repeats                               (~6 h)
 #   training_mnist   study 5: MNIST logreg / MLP / LeNet, 3 epochs, PriX vs plaintext vs CrypTen,
 #                    identical init and batch order, test-accuracy curves                         (~4.5 h)
 #   trunc_failure    study 6: empirical truncation-failure rates on real checkpoints (probe mode:
@@ -109,7 +109,7 @@ stage_fss_main() {
     --out "$OUT/fss_modes_cpu_${CPU}.json" || return 1
   $FSS --models bert_base,bert_base_16,bert_large,gpt2_64,gpt2_128 --skip-primitives --skip-sublayers --repeats 10 --online-only \
     $PRG_FLAGS $LOADF --out "$OUT/fss_modes_cpu_online_${CPU}.json" || return 1
-  $FSS --modes default,fss,wave_det,sigma,fusefss,curl,shaft --models bert_base_full --skip-primitives --skip-sublayers --repeats 5 \
+  $FSS --modes default,fss,wave,sigma,fusefss,curl,shaft --models bert_base_full --skip-primitives --skip-sublayers --repeats 5 \
     $PRG_FLAGS $LOADF --out "$OUT/fss_bert_base_full_cpu_${CPU}.json"
 }
 
@@ -118,8 +118,6 @@ stage_ablation() {
   if [[ "$SMOKE" == "1" ]]; then
     $FSS --modes default,default_lutonly --models bert_base_16 --skip-primitives --skip-sublayers --repeats 1 --sessions 2 \
       $PRG_FLAGS $LOADF --out "$OUT/fss_default_ablation_cpu_${CPU}.json" || return 1
-    $FSS --ablation --modes wave_det_egk --models "" --n-prim 64 --primitives gelu --skip-sublayers --repeats 1 $PRG_FLAGS $LOADF \
-      --out "$OUT/fss_trunc_ablation_cpu_${CPU}.json" || return 1
     "$PY" benchmarks/benchmark_glue.py --models bert_tiny_sst2 --variants default,default_lutonly --max-samples 8 --batch-size 4 \
       --calib-n 8 --per-layer-all $PRG_FLAGS --out-dir "$OUT/glue_ablation" || return 1
     "$PY" benchmarks/merge_glue_shards.py --in-dir "$OUT/glue_ablation" --out "$OUT/glue_ablation_${CPU}.json"
@@ -127,8 +125,6 @@ stage_ablation() {
   fi
   $FSS --modes "$V" --models bert_base,bert_base_full --skip-primitives --repeats 10 --sessions 3 $PRG_FLAGS $LOADF \
     --out "$OUT/fss_default_ablation_cpu_${CPU}.json" || return 1
-  $FSS --ablation --models bert_base,bert_large,gpt2_64 --repeats 10 $PRG_FLAGS $LOADF \
-    --out "$OUT/fss_trunc_ablation_cpu_${CPU}.json" || return 1
   # per-layer error / drift of every ablation variant on full MRPC (408), 3 MPC repetitions
   "$PY" benchmarks/benchmark_glue.py --models bert_base_mrpc --variants "$V" --max-samples 0 --per-layer-all --repeats 3 \
     $PRG_FLAGS --out-dir "$OUT/glue_ablation" || return 1
@@ -173,7 +169,7 @@ stage_trunc_failure() {
 }
 
 stage_prg() {
-  local models="bert_base" reps=10 variants="default,sigma,wave_det" extra="--skip-sublayers"
+  local models="bert_base" reps=10 variants="default,sigma,wave" extra="--skip-sublayers"
   # SplitMix64 is not cryptographic and PriX rejects it, so it has no column.
   local prgs="aes128 chacha8 chacha12"
   # SMOKE: one primitive per PRG code path (AES-NI, ChaCha); the block dominates the run time
@@ -232,10 +228,10 @@ stage_multihost() {
   local peer_host; peer_host="$(echo "$PEERS" | cut -d, -f$((1 - RANK + 1)) | cut -d: -f1)"
   { echo "# ping"; ping -c 100 -i 0.2 "$peer_host" 2>&1 | tail -3; echo "# iperf3"; (command -v iperf3 >/dev/null && iperf3 -c "$peer_host" -t 10 2>&1 | tail -4) || echo "iperf3 not installed"; } \
     > "$OUT/multihost_link_rank${RANK}.txt"
-  $FSS --rank "$RANK" --peers "$PEERS" ${TLS_DIR:+--tls-dir "$TLS_DIR"} --modes default,fss,sigma,wave_det \
+  $FSS --rank "$RANK" --peers "$PEERS" ${TLS_DIR:+--tls-dir "$TLS_DIR"} --modes default,fss,sigma,wave \
     --models bert_base,bert_base_full --skip-primitives --skip-sublayers --repeats 5 $PRG_FLAGS $LOADF \
     --out "$OUT/fss_multihost_cpu_${CPU}.json" || return 1
-  $FSS --rank "$RANK" --peers "$PEERS" ${TLS_DIR:+--tls-dir "$TLS_DIR"} --modes default,fss,sigma,wave_det \
+  $FSS --rank "$RANK" --peers "$PEERS" ${TLS_DIR:+--tls-dir "$TLS_DIR"} --modes default,fss,sigma,wave \
     --models bert_base,bert_base_full --skip-primitives --skip-sublayers --repeats 5 --online-only $PRG_FLAGS $LOADF \
     --out "$OUT/fss_multihost_online_cpu_${CPU}.json"
 }

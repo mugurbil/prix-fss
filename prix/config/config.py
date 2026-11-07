@@ -246,19 +246,15 @@ class PrixConfig:
     _PRESET_FILES = {
         # PriX default: one-hot spline LUTs + exact floor + one-hot comparisons
         "default": "default.yaml",
-        # PriX with Function Secret Sharing (DPF/DCF + SIGMA TR + Wave LUTs)
+        # PriX's tables as 2-party FSS LUTs (Wave DPF/DCF indexing)
         "fss": "fss.yaml",
-        # Hybrid HE-MPC linear evaluation via BFV homomorphic encryption
-        "hybrid_he": "hybrid_he.yaml",
         "curl": "curl.yaml",  # widened tables, for real checkpoints
         "wave": "wave.yaml",  # Wave + PriX range-extended LayerNorm
         "sigma": "sigma.yaml",  # f=16, 64-bit comparisons
         "fusefss": "fusefss.yaml",  # FuseFSS fused spline gates on sigma
-        "poly": "poly.yaml",
-        "puma": "puma.yaml",  # PUMA approximations in 2PC + dealer
-        "nimbus": "poly.yaml",
+        "poly": "poly.yaml",  # PUMA/BOLT/Nimbus-style piecewise polynomials
         "shaft": "shaft.yaml",
-        "crypten": "approximations.yaml",  # CrypTen approximations + EGK
+        "crypten": "crypten.yaml",  # CrypTen approximations + EGK
         "fission": "fission.yaml",
     }
     _REMOVED_PRESETS = {
@@ -272,6 +268,14 @@ class PrixConfig:
         "shaft_paper": "shaft",
         "crypten_paper": "crypten",
         "sigma_paper": "sigma",
+        "nimbus": "poly",
+        "puma": "poly",
+        "hybrid_he": "fss",
+    }
+    # How to get a removed preset's behaviour on top of its replacement.
+    _REMOVED_PRESET_HINTS = {
+        "puma": " with the 'puma' variant (benchmarks/variants_ablation.py)",
+        "hybrid_he": " with mpc.he_linear: True",
     }
 
     @classmethod
@@ -338,7 +342,9 @@ class PrixConfig:
             return os.path.join(cls._PKG_CONFIG_DIR, cls._PRESET_FILES[key])
         if key in cls._REMOVED_PRESETS and not os.path.exists(config_file):
             raise ValueError(
-                f"preset {key!r} was removed; use {cls._REMOVED_PRESETS[key]!r}"
+                f"preset {key!r} was removed; use "
+                f"{cls._REMOVED_PRESETS[key]!r}"
+                f"{cls._REMOVED_PRESET_HINTS.get(key, '')}"
             )
         return config_file
 

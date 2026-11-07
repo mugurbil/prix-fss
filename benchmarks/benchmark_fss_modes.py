@@ -11,25 +11,24 @@ Runs with 2 parties and a simulated TFP dealer, comparing on identical inputs:
   default       mode="default"
                 PriX without FSS: one-hot spline LUTs + exact floor + 2-round
                 one-hot comparisons
-  wave_det      mode="wave"  lut_indexing="wave"
+  wave          mode="wave"
                 2-rd bior2.2 (pywt) LUT, (J+j)-level Grotto DPF + j-level DCF
   wave_sigma_tr mode="wave"  lut_indexing="sigma"
-                3-rd bior2.2 (pywt) LUT, SIGMA 1-rd TR + J-level DPF
-  wave_prob     mode="wave"  lut_indexing="wave_prob"
-                2-rd bior2.2 (pywt) LUT, local prob. split + J-level DPF
+                3-rd bior2.2 (pywt) LUT, SIGMA 1-rd TR + J-level DPF: Wave's
+                accuracy for one more round, with smaller keys and less local
+                compute
   sigma         mode="sigma"
-  fusefss       mode="fusefss" (SIGMA + FuseFSS fused spline gates)
                 SIGMA (PoPETs'24) 0th-order Haar LUT protocols
-  sigma_ext     mode="sigma" + range-extended inv_sqrt
-                Same, with the default preset's LayerNorm domain (range vs.
-                protocol)
+  fusefss       mode="fusefss" (SIGMA + FuseFSS fused spline gates)
   curl          mode="curl"
                 Curl 4-rd bior2.2 (pywt) LUTs (pre-expanded one-hot + EGK trunc)
   shaft         mode="shaft"
                 SHAFT Fourier activations + ODE softmax
   fss           mode="fss"
-                First-order Chebyshev-node spline tables + SIGMA TR indexing +
-                EGK, 48-bit FSS comparisons
+                First-order Chebyshev-node spline tables + Wave's Grotto
+                DPF/DCF indexing + EGK, 48-bit FSS comparisons
+Any key of benchmarks/variants_ablation.py (e.g. sigma_ext, default_lutonly)
+is accepted too.
 
 For every benchmark we report (medians over --repeats timed runs after one
 untimed warm-up, with the per-repeat samples, IQR and p10/p90 stored next to
@@ -82,13 +81,11 @@ Usage:
   # GPU (AES -> ChaCha):
   python benchmarks/benchmark_fss_modes.py --device cuda --fss-prg auto
   # Subset of modes and models:
-  python benchmarks/benchmark_fss_modes.py --modes wave_det,sigma \
+  python benchmarks/benchmark_fss_modes.py --modes wave,sigma \
       --models bert_base,bert_base_16 --repeats 10
   # Full measured model:
   python benchmarks/benchmark_fss_modes.py --modes default \
       --models bert_base_full --skip-primitives --skip-sublayers
-  # Truncation x indexing ablation of 2-round Wave:
-  python benchmarks/benchmark_fss_modes.py --ablation
   # Two hosts (TCP, optional mutual TLS; certificates via
   # examples/multi_party_tcp.py --generate-certs DIR):
   hostA$ python benchmarks/benchmark_fss_modes.py --rank 0 \
@@ -123,7 +120,7 @@ import provenance  # noqa: E402
 MAIN_VARIANTS = (
     "default",
     "fss",
-    "wave_det",
+    "wave",
     "sigma",
     "fusefss",
     "curl",
@@ -138,23 +135,12 @@ VARIANTS = {
         "PriX default (one-hot spline LUTs + exact floor + "
         "one-hot comparisons)",
     ),
-    "wave_det": (
-        "wave",
-        "wave",
-        "egk",
-        'Wave (2-rd Grotto DPF+DCF, lut_indexing="wave")',
-    ),
+    "wave": ("wave", None, None, 'Wave (mode="wave": 2-rd Grotto DPF+DCF)'),
     "wave_sigma_tr": (
         "wave",
         "sigma",
         "egk",
         'Wave + SIGMA TR (3-rd, lut_indexing="sigma")',
-    ),
-    "wave_prob": (
-        "wave",
-        "wave_prob",
-        "egk",
-        'Wave-Prob (2-rd, lut_indexing="wave_prob")',
     ),
     "sigma": ("sigma", "sigma", "egk", 'SIGMA (mode="sigma")'),
     "fusefss": (
@@ -172,64 +158,8 @@ VARIANTS = {
         'PriX with FSS (mode="fss": first-order spline LUTs + Wave indexing + '
         "EGK, tail-safe GeLU/SiLU, fss_bits=48)",
     ),
-    # Range-extended LayerNorm variant of SIGMA (same 0th-order Haar protocols,
-    # only the 1/sqrt(x) domain differs), so the block-MAE gap between `sigma`
-    # and `default` can be attributed to range vs. protocol.
-    "sigma_ext": (
-        "sigma",
-        None,
-        None,
-        'SIGMA + range-extended inv_sqrt (mode="sigma", haar_scaled LayerNorm)',
-    ),
-    # Ablation: the pre-0.3 default with LUT-only GeLU/SiLU (one table over
-    # [-2^m, 2^m), no tail handling). One round cheaper per activation but
-    # wrong outside the table range (real ViT checkpoints; real_weights.py).
-    "default_lutonly": (
-        "default",
-        None,
-        None,
-        "PriX default with LUT-only GeLU/SiLU (no tails; pre-0.3 preset)",
-    ),
 }
-# `--ablation`: the four truncation x LUT-indexing combinations of 2-round Wave.
-ABLATION_VARIANTS = {
-    "wave_det_egk": (
-        "wave",
-        "wave",
-        "egk",
-        'Wave det. (lut_indexing="wave", truncation="egk")',
-    ),
-    "wave_det_crypten": (
-        "wave",
-        "wave",
-        "crypten",
-        'Wave det. (lut_indexing="wave", truncation="crypten")',
-    ),
-    "wave_prob_egk": (
-        "wave",
-        "wave_prob",
-        "egk",
-        'Wave prob. (lut_indexing="wave_prob", truncation="egk")',
-    ),
-    "wave_prob_crypten": (
-        "wave",
-        "wave_prob",
-        "crypten",
-        'Wave prob. (lut_indexing="wave_prob", truncation="crypten")',
-    ),
-}
-EXTRA_OVERRIDES = {
-    "default_lutonly": {
-        "functions.gelu.method": "bior-lut-only",
-        "functions.silu.method": "bior-lut-only",
-    },
-    "sigma_ext": {
-        "functions.inv_sqrt.method": "haar_scaled",
-        "functions.inv_sqrt.lut_max_bits": 16,
-        "functions.inv_sqrt.haar_size_bits": 12,
-        "functions.inv_sqrt.range_scales": [20, 12, 6, 0],
-    },
-}
+EXTRA_OVERRIDES = {}
 
 # Default-mode ablation variants (audit study 1) live in
 # benchmarks/variants_ablation.py, owned by the numerics work package. Accepted
@@ -264,8 +194,6 @@ for _k, _v in _NUMERICS_OVERRIDES.items():
 
 # Variants that are presets without extra knobs (GLUE / real-weight drivers).
 PRESET_VARIANTS = {
-    "fss": ("fss", None, None, 'PriX FSS (mode="fss")'),
-    "wave": ("wave", None, None, 'PriX Wave (mode="wave")'),
     "poly": ("poly", None, None, 'Piecewise polynomials (mode="poly")'),
     "crypten": (
         "crypten",
@@ -273,18 +201,18 @@ PRESET_VARIANTS = {
         None,
         'CrypTen approximations (mode="crypten")',
     ),
-    "puma": ("puma", None, None, 'PUMA published paper settings (mode="puma")'),
 }
 
 
 def variant_spec(key):
     """Return (mode, lut_indexing, truncation, title) for any variant key."""
-    return {**PRESET_VARIANTS, **VARIANTS, **ABLATION_VARIANTS}[key]
+    key = provenance.LEGACY_VARIANT_KEYS.get(key, key)
+    return {**PRESET_VARIANTS, **VARIANTS}[key]
 
 
 def all_variant_keys():
     """Return all known variant keys across main, ablation, and preset maps."""
-    return list({**VARIANTS, **ABLATION_VARIANTS, **PRESET_VARIANTS})
+    return list({**VARIANTS, **PRESET_VARIANTS})
 
 
 def apply_variant(
@@ -296,6 +224,7 @@ def apply_variant(
     `prix.random.sync_prng_mode()` is called so compiled kernels follow
     `cfg.mpc.prng`. Returns the variant title.
     """
+    key = provenance.LEGACY_VARIANT_KEYS.get(key, key)
     mode, lut_trunc, prod_trunc, title = variant_spec(key)
     extra_ov = dict(EXTRA_OVERRIDES.get(key, {}))
     if extra:
@@ -677,7 +606,7 @@ def run_variant(
             .astype(np.float32)
         )
         ln = nn.LayerNorm(768)
-        ln.encrypt()
+        ln.make_private()
         lx = prix.array(l_np, src=0)
         mu = l_np.astype(np.float64).mean(-1, keepdims=True)
         var = l_np.astype(np.float64).var(-1, keepdims=True)
@@ -692,9 +621,9 @@ def run_variant(
             .normal(0.0, 0.5, size=(1, L, d))
             .astype(np.float32)
         )
-        # Plaintext reference before encrypting.
+        # Plaintext reference before secret-sharing.
         blk_ref = np.asarray(blk(x_np), dtype=np.float64)
-        blk.encrypt()
+        blk.make_private()
         x = prix.array(x_np, src=0)
         _, st = _timed(lambda blk=blk, x=x: blk(x), repeats, c, ref=blk_ref)
         st.update(
@@ -980,16 +909,7 @@ def parse_args(argv=None):
         default=None,
         help=(
             f"comma-separated subset of {all_variant_keys()} "
-            "(default: all main variants, or the four ablation variants with "
-            "--ablation)"
-        ),
-    )
-    p.add_argument(
-        "--ablation",
-        action="store_true",
-        help=(
-            "run the truncation x LUT-indexing ablation of 2-round Wave "
-            "instead of the main variants"
+            "(default: all main variants)"
         ),
     )
     p.add_argument(
@@ -1130,9 +1050,7 @@ def parse_args(argv=None):
     if args.modes:
         args.variants = [v for v in args.modes.split(",") if v]
     else:
-        args.variants = (
-            list(ABLATION_VARIANTS) if args.ablation else list(MAIN_VARIANTS)
-        )
+        args.variants = list(MAIN_VARIANTS)
     args.models = [m for m in args.models.split(",") if m]
     args.primitives = (
         [v for v in args.primitives.split(",") if v]
@@ -1157,8 +1075,7 @@ def main(argv=None):
     args.loadavg_start = provenance.check_load(
         args.max_load, args.ignore_load, what="FSS benchmark"
     )
-    stem = "fss_trunc_ablation" if args.ablation else "fss_modes"
-    out = args.out or default_out(args.device, stem)
+    out = args.out or default_out(args.device, "fss_modes")
     if args.peers:
         if args.sessions != 1:
             raise SystemExit(

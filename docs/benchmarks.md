@@ -183,7 +183,7 @@ Two parties, CPU, $f=16$, `BERT-base` shapes ($L=128$). Online bytes and preproc
 <!-- generated:fss_bert_base:end -->
 
 <!-- generated:default_claim:begin -->
-- **vs. SIGMA**: PriX's `sigma` mode reproduces SIGMA's communication and key sizes within 3% (Tables 2/5 of their paper). Against SIGMA with the default preset's range-extended LayerNorm (`sigma_ext`, equal robustness), the `default` preset needs **16% more rounds, 0% more online traffic, 17% smaller keys and 1.2× less CPU time** (block MAE 0.00021 vs. 0.0014; SIGMA's published configuration gives 0.0014 on random weights and fails on real checkpoints, §2.8). SIGMA's C++/CUDA build remains faster per PRG call (AES-NI; PriX is Python/XLA) and ships a cryptographic PRG (PriX: `fss_prg="chacha"`).
+- **vs. SIGMA**: PriX's `sigma` mode reproduces SIGMA's communication and key sizes within 3% (Tables 2/5 of their paper). Against `sigma`, whose `float_lut` inverse square root covers every positive input, the `default` preset needs **16% more rounds, 0% more online traffic, 17% smaller keys and 1.2× less CPU time** (block MAE 0.00021 vs. 0.0014: first-order vs. zeroth-order tables). SIGMA's C++/CUDA build remains faster per PRG call (AES-NI; PriX is Python/XLA) and ships a cryptographic PRG (PriX: `fss_prg="chacha"`).
 <!-- generated:default_claim:end -->
 
 ### 2.2 Sublayers and models
@@ -241,9 +241,9 @@ GPU session: `NVIDIA A100-SXM4-40GB` (Google Colab), JAX `0.11.1`, commit `5b408
 | | block MAE (GPU) | 0.0010 | 0.0028 | 0.0017 | 0.0180 | 0.0015 |
 <!-- generated:fss_gpu:end -->
 
-### 2.4 Deterministic vs. probabilistic truncation (2-round Wave)
+### 2.4 Wave LUT indexing
 
-`benchmarks/benchmark_fss_modes.py --ablation` runs the four combinations of `lut_indexing ∈ {wave, wave_prob}` × `truncation ∈ {egk, crypten}`; the paper's Section 6.4 discusses them. In short: probabilistic LUT indexing (`wave_prob`) is ~3× faster locally and needs 40 % less key but raises block MAE from 0.0028 to 0.019 (Curl's level); local product truncation (`crypten`) saves 25 % of the rounds with no measurable accuracy change on these blocks, but is not a secure protocol in general (Section 6.4 of the paper explains the wrap-around failure modes).
+`wave` reduces a LUT input to its bin index with Wave's Grotto DPF + DCF (`lut_indexing="wave"`, 2 rounds). `lut_indexing="sigma"` uses SIGMA's 1-round Truncate-Reduce and a $J$-level DPF instead: the same accuracy for one more round per lookup, with smaller keys and less local compute (on a GPU, 0.49 s vs. 0.81 s per `BERT-base` block). Wave's probabilistic variant (`lut_indexing="wave_prob"`), where each party shifts its own share of the index, is local share truncation and is rejected, like `truncation="crypten"`; it cost the same rounds and bytes as `wave` at 7× the block error.
 
 ### 2.5 Ring width: could PriX use $\mathbb{Z}_{2^{32}}$?
 
@@ -306,7 +306,7 @@ Reading: only `wave` fits a 32-bit ring (at $f \le 12$, with block MAE 2–3× h
 > Even with the causal attention mask set to $-128$ (within CrypTen's `limit` exp domain), `shaft`, `poly`, and `crypten` diverge (`2e+09`) on all five dense checkpoints below (including non-causal `ViT-B/16`): massive activations ($\max|x| \in [747, 42175]$) push LayerNorm/RMSNorm variances outside Newton-Raphson `inv_sqrt`'s initial-guess range and trigger local-truncation wrap-around. On `Moonlight-16B-A3B` layer 1 (§2.9), where $\max|x| = 0.25$, `crypten` stays in range and achieves MAE 0.026.
 
 <!-- generated:real_weights:begin -->
-| Model (layer 6) | max \|x\| | PriX default | PriX FSS | FuseFSS | Wave (det.) | SIGMA | Curl | SHAFT | Poly | CrypTen |
+| Model (layer 6) | max \|x\| | PriX default | PriX FSS | FuseFSS | Wave | SIGMA | Curl | SHAFT | Poly | CrypTen |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Qwen3 0.6B | 6616 | 0.00056 | 0.00069 | 0.006 | 0.0087 | 0.0041 | **4.4** | **5e+08** | **5e+08** | **8e+08** |
 | SmolLM2 135M | 747 | 0.0017 | 0.0017 | 0.0081 | 0.049 | 0.0086 | **1e+04** | **8e+08** | **8e+08** | **8e+08** |

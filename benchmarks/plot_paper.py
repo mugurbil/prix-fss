@@ -34,6 +34,9 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import provenance  # noqa: E402
+
 RESULTS = os.path.join(HERE, "results")
 FIGS = os.path.join(ROOT, "paper", "figures")
 os.makedirs(FIGS, exist_ok=True)
@@ -83,17 +86,20 @@ def load_json(filename):
         print(f"Warning: {p} not found", file=sys.stderr)
         return None
     with open(p) as f:
-        return json.load(f)
+        return json.load(f, object_hook=provenance.rename_legacy_variants)
 
 
 def _load_cpu_crypten():
     """Load CPU CrypTen benchmark results (prefer Xeon, fallback EPYC)."""
+    modes = ("crypten", "poly", "shaft", "curl", "fission")
     for fname, label in (
         ("cpu_intel_xeon.json", "CPU (Intel Xeon @ 2.20 GHz)"),
         ("cpu_amd_epyc_7b12.json", "CPU (AMD EPYC)"),
     ):
         d = load_json(fname)
-        if d is not None and "crypten" in d and "prix" in d:
+        if d is not None and all(
+            m in d.get("crypten", {}) and m in d.get("prix", {}) for m in modes
+        ):
             return d, label
     return None, "CPU"
 
@@ -112,14 +118,14 @@ def plot_fig1_teaser():
         ("fss", "PriX FSS", PALETTE["fss"]),
         ("default", "PriX default", PALETTE["default"]),
         ("fusefss", "FuseFSS", PALETTE["fusefss"]),
-        ("wave_det", "Wave (det)", PALETTE["wave"]),
+        ("wave", "Wave", PALETTE["wave"]),
         ("sigma", "SIGMA", PALETTE["sigma"]),
         ("curl", "Curl", PALETTE["curl"]),
         ("shaft", "SHAFT", PALETTE["shaft"]),
     ]
     offsets_a = {
         "curl": ((100, 2.0e-2), "left", "center"),
-        "wave_det": ((100, 6.5e-3), "left", "center"),
+        "wave": ((100, 6.5e-3), "left", "center"),
         "sigma": ((112, 2.1e-3), "left", "center"),
         "fusefss": ((105, 6.8e-4), "left", "center"),
         "default": ((120, 2.2e-4), "left", "center"),
@@ -383,7 +389,7 @@ def plot_fig4_fss_landscape():
     fss_cpu = load_json("fss_modes_cpu.json")
 
     presets = [
-        ("wave_det", "Wave (det)", PALETTE["wave"]),
+        ("wave", "Wave", PALETTE["wave"]),
         ("default", "PriX default", PALETTE["default"]),
         ("fusefss", "FuseFSS", PALETTE["fusefss"]),
         ("fss", "PriX FSS", PALETTE["fss"]),
@@ -427,7 +433,7 @@ def plot_fig4_fss_landscape():
 
     offsets_a = {
         "fss": ((42, 245), "left", "bottom"),
-        "wave_det": ((38, 18), "left", "bottom"),
+        "wave": ((38, 18), "left", "bottom"),
         "sigma": ((105, 265), "left", "bottom"),
         "default": ((112, 175), "left", "bottom"),
         "curl": ((105, 92), "left", "bottom"),
@@ -525,7 +531,7 @@ def plot_fig4_fss_landscape():
     glue_acc = {
         "default": (87, 94.5, "PriX default (Ours)", PALETTE["default"]),
         "fss": (62, 94.5, "PriX FSS", PALETTE["fss"]),
-        "wave_det": (61, 43.0, "Wave (det)", PALETTE["wave"]),
+        "wave": (61, 43.0, "Wave", PALETTE["wave"]),
         "sigma": (75, 44.5, "SIGMA", PALETTE["sigma"]),
         "shaft": (211, 46.9, "SHAFT", PALETTE["shaft"]),
         "curl": (72, 44.5, "Curl", PALETTE["curl"]),
@@ -597,7 +603,7 @@ def plot_fig4_fss_landscape():
     offsets_b = {
         "fss": ((56, 82), "center", "top"),
         "default": ((112, 82), "left", "top"),
-        "wave_det": ((52, 57), "center", "bottom"),
+        "wave": ((52, 57), "center", "bottom"),
         "sigma": ((95, 57), "left", "bottom"),
         "curl": ((72, 36), "center", "top"),
         "shaft": ((211, 60), "center", "bottom"),
@@ -664,7 +670,7 @@ def plot_fig5_network():
         ("default", "PriX default", PALETTE["default"]),
         ("fusefss", "FuseFSS", PALETTE["fusefss"]),
         ("fss", "PriX FSS", PALETTE["fss"]),
-        ("wave_det", "Wave", PALETTE["wave"]),
+        ("wave", "Wave", PALETTE["wave"]),
         ("sigma_ext", "SIGMA-ext", PALETTE["sigma_ext"]),
         ("sigma", "SIGMA", PALETTE["sigma"]),
         ("curl", "Curl", PALETTE["curl"]),
@@ -738,7 +744,7 @@ def plot_fig6_real_weights():
         ("default", "PriX def."),
         ("fusefss", "FuseFSS"),
         ("fss", "PriX FSS"),
-        ("wave_det", "Wave"),
+        ("wave", "Wave"),
         ("sigma", "SIGMA"),
         ("curl", "Curl"),
         ("shaft", "SHAFT"),

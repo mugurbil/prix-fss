@@ -17,7 +17,7 @@ consumed online with no dealer interaction.
     # 2. Dealer: one setup bundle per party and n inference bundles.
     setup, bundles = prix.dealer.generate(tr, n=10)
 
-    # 3. Party r (after encrypting the model):
+    # 3. Party r (after make_private on the model):
     prix.dealer.bind_setup(setup[r])           # opens W - b once per weight
     pre = prix.dealer.prepare(bundles[i][r])   # local, untimed
     with prix.preprocessing.replay(pre):       # online: no randomness gen
@@ -204,8 +204,8 @@ def _trace_party(step):
 def trace(step, world_size=2, mode=None, **run_kwargs):
     """Run `step()` once in a local session and return its `Trace`.
 
-    `step` builds and encrypts the model and runs one inference on dummy
-    inputs, e.g. `lambda: model_fn().encrypt()(x_dummy).reconstruct()`.
+    `step` builds and secret-shares the model and runs one inference on dummy
+    inputs, e.g. `lambda: model_fn().make_private()(x_dummy).reconstruct()`.
     The tracing session uses the simulated dealer (the provider whose request
     sequence the dealer replays), which offers no privacy: never trace on real
     inputs.
@@ -685,7 +685,7 @@ def bind_setup(setup):
         if ent is None:
             raise _pp.PreprocessingMismatch(
                 f"setup has static weight {wid!r} but this session has no "
-                "such weight (encrypt the same model, in the same order, "
+                "such weight (make_private the same model, in the same order, "
                 "before bind_setup)"
             )
         if tuple(ent["base"].share.shape) != tuple(shape):

@@ -241,7 +241,11 @@ def test_fss_variant_registry_and_apply_variant():
     from prix.config import cfg
 
     keys = b.all_variant_keys()
-    assert {"default", "sigma", "sigma_ext", "poly", "crypten"} <= set(keys)
+    assert {"default", "sigma", "sigma_ext", "poly", "crypten", "wave"} <= set(
+        keys
+    )
+    assert "wave_det" not in keys
+    assert b.variant_spec("wave_det") == b.variant_spec("wave")
     try:
         b.apply_variant(
             "sigma_ext", fss_prg="chacha", fss_prg_rounds=20, prng="siphash24"
@@ -349,7 +353,7 @@ def _prg_result(tag, eff, commit="abc", noprg="n1", secure=True):
     }
     return {
         v: {"_env": env, "models": {"bert_base": dict(st)}}
-        for v in ("default", "sigma", "wave_det")
+        for v in ("default", "sigma", "wave")
     }
 
 
@@ -1401,7 +1405,6 @@ def test_make_tables_handles_partial_fss_results(tmp_path):
         tmp_path,
         {
             "fss_modes_cpu_testcpu.json": {"default": var, "sigma": var},
-            "fss_trunc_ablation_cpu_testcpu.json": {"wave_det_egk": var},
         },
     )
     assert p.returncode == 0, p.stderr

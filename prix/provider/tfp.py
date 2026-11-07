@@ -964,9 +964,9 @@ class TrustedFirstParty(TupleProvider):
         W).
 
         The simulated dealer's role is played by the party that holds W in
-        plaintext, rank `_w_src` (the public `src` of `.encrypt(src=...)`); it
-        draws `a` locally and adds a.W to its share of `c`. Every party must
-        pass the same `_w_src`.
+        plaintext, rank `_w_src` (the public `src` of
+        `.make_private(src=...)`); it draws `a` locally and adds a.W to its
+        share of `c`. Every party must pass the same `_w_src`.
         """
         s0, s1 = tuple(size0), tuple(size1)
         # "is_rank0" below means "plays the dealer for this weight"

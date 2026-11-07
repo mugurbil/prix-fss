@@ -275,7 +275,7 @@ def model_worker(args):
         for k, v in nn.calibrate_norm_prescale(blk, x).items()
         if v[1] > 0
     }
-    blk.encrypt()
+    blk.make_private()
     ringprobe.reset()
     res = {"plaintext_rel_err": plain_rel, "norm_prescale_bits": prescale}
     try:

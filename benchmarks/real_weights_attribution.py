@@ -105,7 +105,7 @@ CASES = {
     ("qwen3_06b", "sigma"): {"range-extended LayerNorm": EXT_LN},
     ("qwen3_06b", "curl"): {"range-extended LayerNorm": EXT_LN_CURL},
     ("vit_b16", "curl"): {"range-extended LayerNorm": EXT_LN_CURL},
-    # shaft.yaml / approximations.yaml already use lut_indexing "crypten": the
+    # shaft.yaml / crypten.yaml already use lut_indexing "crypten": the
     # old extra "encoder.lut_indexing": "crypten" override was a no-op and is
     # dropped (one change only).
     ("qwen3_06b", "shaft"): {"range-extended LayerNorm": EXT_LN},
