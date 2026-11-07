@@ -298,20 +298,6 @@
   year      = {2018}
 }
 
-@misc{sealcrypto,
-  title        = {{Microsoft SEAL} (release 4.1)},
-  howpublished = {\url{https://github.com/Microsoft/SEAL}},
-  month        = nov,
-  year         = {2023},
-  note         = {Microsoft Research, Redmond, WA.}
-}
-
-@article{benaissa2021tenseal,
-  title   = {{TenSEAL}: A Library for Encrypted Tensor Operations Using Homomorphic Encryption},
-  author  = {Benaissa, Ayoub and Retraint, Bilal and Kholodna, Alisa and Benaissa, Alexia},
-  journal = {arXiv preprint arXiv:2104.03152},
-  year    = {2021}
-}
 
 @inproceedings{chandran2019ezpc,
   title     = {{EzPC}: Programmable, Efficient, and Machine Learning-Friendly Secure Two-Party Computation},
@@ -389,14 +375,13 @@
   year      = {2010}
 }
 
-% ---- 2025-2026 related work (from the Nov 2026 literature review). Entries marked
-% TODO(authors) were taken from abstract pages only: complete titles and author lists.
+% ---- 2025-2026 related work
 @inproceedings{li2026shuffling,
-  author    = {Zhengyi Li and others and Jingwen Leng},
-  title     = {On the (In-)Security of the Shuffling Defense in Transformer Secure Inference},
+  author    = {Zhengyi Li and Yakai Wang and Jingwen Leng and Kang Yang and Yu Yu and Jiaping Gui and Yu Feng and Ning Liu and Minyi Guo},
+  title     = {On the (In-)Security of the Shuffling Defense in the Transformer Secure Inference},
   booktitle = {Annual Meeting of the Association for Computational Linguistics (ACL)},
   year      = {2026},
-  note      = {arXiv:2605.04901. TODO(authors): complete the author list},
+  note      = {arXiv:2605.04901}
 }
 
 @inproceedings{fusefss2026,
@@ -404,103 +389,113 @@
   title     = {Efficient Secure {LLM} Inference with Function Secret Sharing},
   booktitle = {International Conference on Machine Learning (ICML)},
   year      = {2026},
-  note      = {arXiv:2606.09551},
+  note      = {arXiv:2606.09551}
 }
 
 @inproceedings{shark2025,
-  author    = {{TODO(authors)}},
-  title     = {{Shark}: Actively Secure Inference using Function Secret Sharing},
-  booktitle = {IEEE Symposium on Security and Privacy (S\&P)},
+  author    = {Kanav Gupta and Nishanth Chandran and Divya Gupta and Jonathan Katz and Rahul Sharma},
+  title     = {{SHARK}: Actively Secure Inference Using Function Secret Sharing},
+  booktitle = {IEEE Symposium on Security and Privacy (SP)},
   year      = {2025},
-  note      = {Cryptology ePrint Archive 2025/716. TODO(authors): authors},
+  note      = {Cryptology ePrint Archive, Paper 2025/716}
 }
 
 @misc{lightshark2026,
-  author       = {{TODO(authors)}},
-  title        = {{LightShark}},
+  author       = {Chenkai Zeng and Qi Feng and Debiao He and Min Luo},
+  title        = {{LightShark}: Actively Secure Machine-Learning Inference Based on Lightweight Authenticated Distributed Comparison Function},
   howpublished = {Cryptology ePrint Archive, Paper 2026/1487},
-  year         = {2026},
-  note         = {TODO(authors): title and authors},
+  year         = {2026}
 }
 
 @inproceedings{mosformer2025,
-  author    = {{TODO(authors)}},
-  title     = {{Mosformer}},
+  author    = {Ke Cheng and Yuheng Xia and Anxiao Song and Jiaxuan Fu and Wenjie Qu and Yulong Shen and Jiaheng Zhang},
+  title     = {{Mosformer}: Maliciously Secure Three-Party Inference Framework for Large Transformers},
   booktitle = {ACM Conference on Computer and Communications Security (CCS)},
   year      = {2025},
-  note      = {Cryptology ePrint Archive 2025/1510. TODO(authors): title and authors},
+  note      = {Cryptology ePrint Archive, Paper 2025/1510}
 }
 
 @inproceedings{blb2025,
-  author    = {{TODO(authors)}},
-  title     = {{BLB}},
+  author    = {Tianshi Xu and Wen-jie Lu and Jiangrui Yu and Yi Chen and Chenqi Lin and Runsheng Wang and Meng Li},
+  title     = {Breaking the Layer Barrier: Remodeling Private Transformer Inference with Hybrid {CKKS} and {MPC}},
   booktitle = {USENIX Security Symposium},
   year      = {2025},
-  note      = {arXiv:2508.19525. TODO(authors): title and authors},
+  note      = {arXiv:2508.19525}
 }
 
 @inproceedings{thor2025,
   author    = {Jungho Moon and Dongwoo Yoo and Xiaoqian Jiang and Miran Kim},
-  title     = {{THOR}},
+  title     = {{THOR}: Secure Transformer Inference with Homomorphic Encryption},
   booktitle = {ACM Conference on Computer and Communications Security (CCS)},
   year      = {2025},
-  note      = {Cryptology ePrint Archive 2024/1881. TODO(authors): full title},
+  note      = {Cryptology ePrint Archive, Paper 2024/1881}
 }
 
 @misc{euston2026,
-  author       = {{TODO(authors)}},
-  title        = {{Euston}},
+  author       = {Xinwen Gao and Shaojing Fu and Lin Liu and Zhuotao Liu and Yuchuan Luo and Yongjun Wang},
+  title        = {{Euston}: Efficient and User-Friendly Secure Transformer Inference with Non-Interactivity},
   howpublished = {Cryptology ePrint Archive, Paper 2026/046},
-  year         = {2026},
-  note         = {TODO(authors): title and authors},
+  year         = {2026}
 }
 
 @misc{rosetta2026,
-  author       = {{TODO(authors)}},
-  title        = {{ROSETTA}},
+  author       = {Jiangrui Yu and Baosheng Zhang and Liang Kong and Lin Ding and Yi Chen and Ye Yu and Mingzhe Zhang and Meng Li},
+  title        = {{ROSETTA}: Efficient and Accurate Privacy-Preserving {LLM} Decoding via Hybrid {CKKS}/{TFHE} Evaluation},
   howpublished = {arXiv:2609.16915},
-  year         = {2026},
-  note         = {TODO(authors): title and authors},
+  year         = {2026}
 }
 
-@misc{mpcache2025,
-  author       = {{TODO(authors)}},
-  title        = {{MPCache}},
-  howpublished = {arXiv:2501.06807},
-  year         = {2025},
-  note         = {TODO(authors): title, authors and venue},
+@inproceedings{mpcache2025,
+  author    = {Wenxuan Zeng and Ye Dong and Jinjin Zhou and Junming Ma and Jin Tan and Runsheng Wang and Meng Li},
+  title     = {{MPCache}: {MPC}-Friendly {KV} Cache Eviction for Efficient Private {LLM} Inference},
+  booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
+  year      = {2025},
+  note      = {arXiv:2501.06807}
 }
 
-@misc{comet2025,
-  author       = {{TODO(authors)}},
-  title        = {{Comet}},
-  howpublished = {arXiv:2505.07239},
-  year         = {2025},
-  note         = {TODO(authors): title, authors and venue},
+@inproceedings{comet2025,
+  author    = {Guang Yan and Yuhui Zhang and Zimu Guo and Lutan Zhao},
+  title     = {{Comet}: Accelerating Private Inference for Large Language Model by Predicting Activation Sparsity},
+  booktitle = {IEEE Symposium on Security and Privacy (SP)},
+  year      = {2025},
+  note      = {arXiv:2505.07239}
 }
 
 @inproceedings{cipherprune2025,
-  author    = {{TODO(authors)}},
-  title     = {{CipherPrune}},
+  author    = {Yancheng Zhang and Jiaqi Xue and Mengxin Zheng and Mimi Xie and Mingzhe Zhang and Lei Jiang and Qian Lou},
+  title     = {{CipherPrune}: Efficient and Scalable Private Transformer Inference},
   booktitle = {International Conference on Learning Representations (ICLR)},
   year      = {2025},
-  note      = {arXiv:2502.16782. TODO(authors): title and authors},
+  note      = {arXiv:2502.16782}
 }
 
 @misc{sok2026private,
-  author       = {{TODO(authors)}},
+  author       = {Yuntian Chen and Tianpei Lu and Zhanyong Tang and Bingsheng Zhang and Zhiying Shi and Yuxiang Luan and Zhuzhu Wang},
   title        = {{SoK}: Private Transformer-Based Model Inference},
   howpublished = {Cryptology ePrint Archive, Paper 2026/491},
-  year         = {2026},
-  note         = {TODO(authors): authors; major revision at USENIX Security 2026},
+  year         = {2026}
 }
 
 @misc{sok2026transformer,
-  author       = {{TODO(authors)}},
-  title        = {{TODO(authors)}},
+  author       = {Souvik Das and Ariful Azad and Nitesh Saxena},
+  title        = {A Graph-Based Analysis of Comparability, Scale, and Attribution in Private Transformer Inference},
   howpublished = {arXiv:2610.19607},
-  year         = {2026},
-  note         = {TODO(authors): title and authors},
+  year         = {2026}
+}
+
+@inproceedings{li2023efficient,
+  author    = {Yun Li and Yufei Duan and Zhicong Huang and Cheng Hong and Chao Zhang and Yifan Song},
+  title     = {Efficient {3PC} for Binary Circuits with Application to Maliciously-Secure {DNN} Inference},
+  booktitle = {32nd USENIX Security Symposium (USENIX Security 23)},
+  pages     = {3377--3394},
+  year      = {2023}
+}
+
+@article{albrecht2021homomorphic,
+  author  = {Martin Albrecht and Melissa Chase and Hao Chen and Jintai Ding and Shafi Goldwasser and Sergey Gorbunov and Shai Halevi and Jeffrey Hoffstein and Kim Laine and Kristin Lauter and Satya Lokam and Daniele Micciancio and Dustin Moody and Travis Morrison and Amit Sahai and Vincent Vaikuntanathan},
+  title   = {Homomorphic Encryption Security Standard},
+  journal = {HomomorphicEncryption.org Technical Report},
+  year    = {2021}
 }
 
 @misc{malten2023comparisons,

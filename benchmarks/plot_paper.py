@@ -89,7 +89,7 @@ def load_json(filename):
 def _load_cpu_crypten():
     """Load CPU CrypTen benchmark results (prefer Xeon, fallback EPYC)."""
     for fname, label in (
-        ("cpu_intel_xeon.json", "CPU (Intel Xeon)"),
+        ("cpu_intel_xeon.json", "CPU (Intel Xeon @ 2.20 GHz)"),
         ("cpu_amd_epyc_7b12.json", "CPU (AMD EPYC)"),
     ):
         d = load_json(fname)
@@ -99,15 +99,93 @@ def _load_cpu_crypten():
 
 
 def plot_fig1_teaser():
-    """Fig 1: Horizontal speedup summary vs CrypTen across platforms."""
+    """Fig 1: 2-panel teaser: accuracy-rounds frontier & compiler speedup."""
+    fss_cpu = load_json("fss_modes_cpu.json")
     cpu, cpu_label = _load_cpu_crypten()
     t4 = load_json("gpu_tesla_t4.json")
     a100 = load_json("gpu_nvidia_a100-sxm4-40gb.json")
 
-    platforms = [cpu_label, "T4 GPU", "A100 GPU"]
-    total_speedups = []
-    online_speedups = []
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.0, 3.0), dpi=300)
 
+    # Panel (a): Protocol trade-off space on BERT-base block
+    presets_a = [
+        ("fss", "PriX FSS", PALETTE["fss"]),
+        ("default", "PriX default", PALETTE["default"]),
+        ("fusefss", "FuseFSS", PALETTE["fusefss"]),
+        ("wave_det", "Wave (det)", PALETTE["wave"]),
+        ("sigma", "SIGMA", PALETTE["sigma"]),
+        ("curl", "Curl", PALETTE["curl"]),
+        ("shaft", "SHAFT", PALETTE["shaft"]),
+    ]
+    offsets_a = {
+        "curl": ((100, 2.0e-2), "left", "center"),
+        "wave_det": ((100, 6.5e-3), "left", "center"),
+        "sigma": ((112, 2.1e-3), "left", "center"),
+        "fusefss": ((105, 6.8e-4), "left", "center"),
+        "default": ((120, 2.2e-4), "left", "center"),
+        "fss": ((50, 8.0e-5), "left", "center"),
+        "shaft": ((222, 4.5e-3), "right", "bottom"),
+    }
+    for k, lbl, col in presets_a:
+        if k not in fss_cpu or "bert_base" not in fss_cpu[k].get("models", {}):
+            continue
+        bb = fss_cpu[k]["models"]["bert_base"]
+        rds = bb["block_rounds"]
+        mae = bb["mae"]
+        key_gb = bb.get("key_bytes_1p_l128", 0) / 1e9
+        sz = 50 + (key_gb / 2.5) * 160
+        is_ours = k in ("default", "fss")
+        ax1.scatter(
+            rds,
+            mae,
+            s=sz,
+            color=col,
+            edgecolors="#111111",
+            linewidth=1.2 if is_ours else 0.8,
+            zorder=5,
+            marker="*" if is_ours else "o",
+        )
+        xytext, ha, va = offsets_a.get(
+            k, ((rds, mae * 1.5), "center", "bottom")
+        )
+        ax1.annotate(
+            f"{lbl}\n{rds} rds · {mae:.4f}",
+            xy=(rds, mae),
+            xytext=xytext,
+            ha=ha,
+            va=va,
+            fontsize=7.5,
+            fontweight="bold" if is_ours else "normal",
+            bbox=dict(
+                boxstyle="round,pad=0.2",
+                fc="#ffffff",
+                ec=col,
+                lw=0.9,
+                alpha=0.9,
+            ),
+            arrowprops=dict(
+                arrowstyle="->", color=col, lw=0.85, shrinkA=2, shrinkB=4
+            ),
+            zorder=6,
+        )
+
+    ax1.set_yscale("log")
+    ax1.set_xlim(42, 232)
+    ax1.set_ylim(4e-5, 5e-2)
+    ax1.set_xlabel(
+        "Rounds per Transformer Block (lower is better)", fontsize=8.5
+    )
+    ax1.set_ylabel("Block Mean Absolute Error (MAE)", fontsize=8.5)
+    ax1.set_title(
+        "(a) Block Error vs. Rounds Across Protocols",
+        fontweight="bold",
+        fontsize=9.5,
+    )
+    ax1.grid(True, linestyle=":", alpha=0.6)
+
+    # Panel (b): Speedup over CrypTen across platforms
+    platforms = [cpu_label, "T4 GPU", "A100 GPU"]
+    total_speedups, online_speedups = [], []
     for d in [cpu, t4, a100]:
         ts, os_list = [], []
         for m in ["crypten", "poly", "shaft", "curl", "fission"]:
@@ -136,11 +214,9 @@ def plot_fig1_teaser():
             else total_speedups[-1]
         )
 
-    fig, ax = plt.subplots(figsize=(5.6, 2.3), dpi=300)
     y = np.arange(len(platforms))
     h = 0.35
-
-    bars1 = ax.barh(
+    bars1 = ax2.barh(
         y + h / 2,
         total_speedups,
         height=h,
@@ -148,7 +224,7 @@ def plot_fig1_teaser():
         color="#1f77b4",
         edgecolor="#0b3c61",
     )
-    bars2 = ax.barh(
+    bars2 = ax2.barh(
         y - h / 2,
         online_speedups,
         height=h,
@@ -156,52 +232,50 @@ def plot_fig1_teaser():
         color="#aec7e8",
         edgecolor="#1f77b4",
     )
-
-    ax.axvline(
+    ax2.axvline(
         1.0,
         color="#d62728",
         linestyle="--",
         linewidth=1.2,
-        label="CrypTen baseline (1.0x)",
+        label="CrypTen (1.0x)",
     )
-    ax.set_yticks(y)
-    ax.set_yticklabels(platforms, fontweight="bold")
-    ax.invert_yaxis()
-    ax.set_xlabel("Speedup over CrypTen (Geometric Mean, higher is better)")
-    ax.set_xlim(0, max(online_speedups) * 1.25)
-    ax.grid(axis="x", linestyle=":", alpha=0.7)
+    ax2.set_yticks(y)
+    ax2.set_yticklabels(platforms, fontweight="bold", fontsize=8.0)
+    ax2.invert_yaxis()
+    ax2.set_xlabel("Speedup over CrypTen (Geometric Mean)", fontsize=8.5)
+    ax2.set_xlim(0, max(online_speedups) * 1.25)
+    ax2.set_title(
+        "(b) Speedup Over CrypTen (Matched Math)",
+        fontweight="bold",
+        fontsize=9.5,
+    )
+    ax2.grid(axis="x", linestyle=":", alpha=0.7)
 
-    # Value callouts on bars
     for b in bars1:
         w = b.get_width()
-        ax.text(
+        ax2.text(
             w + 0.1,
             b.get_y() + b.get_height() / 2,
-            f"{w:.1f}x",
+            f"{w:.2f}x",
             va="center",
             ha="left",
-            fontsize=8.5,
+            fontsize=8.0,
             fontweight="bold",
             color="#0b3c61",
         )
     for b in bars2:
         w = b.get_width()
-        ax.text(
+        ax2.text(
             w + 0.1,
             b.get_y() + b.get_height() / 2,
-            f"{w:.1f}x",
+            f"{w:.2f}x",
             va="center",
             ha="left",
-            fontsize=8.5,
+            fontsize=8.0,
             color="#1f77b4",
         )
+    ax2.legend(loc="lower right", fontsize=7.5, framealpha=0.92)
 
-    ax.legend(
-        loc="lower right",
-        frameon=True,
-        facecolor="#ffffff",
-        edgecolor="#e0e0e0",
-    )
     plt.tight_layout()
     fig.savefig(os.path.join(FIGS, "fig1_teaser.pdf"))
     plt.close(fig)
@@ -281,7 +355,7 @@ def plot_fig3_crypten_speedup():
         )
         ax.set_xticks(x)
         ax.set_xticklabels([m[1] for m in models], fontsize=8)
-        ax.set_ylim(0, 6.8)
+        ax.set_ylim(0, 10.5)
         ax.grid(axis="y", linestyle=":", alpha=0.7)
         if ax_idx == 0:
             ax.set_ylabel("Speedup over CrypTen (x)")
@@ -314,7 +388,7 @@ def plot_fig4_fss_landscape():
         ("fusefss", "FuseFSS", PALETTE["fusefss"]),
         ("fss", "PriX FSS", PALETTE["fss"]),
         ("sigma_ext", "SIGMA-ext", PALETTE["sigma_ext"]),
-        ("sigma", "SIGMA (paper)", PALETTE["sigma"]),
+        ("sigma", "SIGMA", PALETTE["sigma"]),
         ("curl", "Curl", PALETTE["curl"]),
         ("shaft", "SHAFT", PALETTE["shaft"]),
     ]
@@ -352,14 +426,13 @@ def plot_fig4_fss_landscape():
         )
 
     offsets_a = {
-        "wave_det": ((46, 35), "center", "bottom"),
-        "default": ((48, 230), "center", "bottom"),
-        "fusefss": ((48, 120), "left", "bottom"),
-        "fss": ((48, 180), "left", "bottom"),
-        "sigma_ext": ((78, 290), "center", "bottom"),
-        "sigma": ((98, 60), "left", "bottom"),
-        "shaft": ((115, 860), "left", "center"),
-        "curl": ((139, 360), "center", "top"),
+        "fss": ((42, 245), "left", "bottom"),
+        "wave_det": ((38, 18), "left", "bottom"),
+        "sigma": ((105, 265), "left", "bottom"),
+        "default": ((112, 175), "left", "bottom"),
+        "curl": ((105, 92), "left", "bottom"),
+        "fusefss": ((98, 12), "left", "bottom"),
+        "shaft": ((195, 275), "center", "bottom"),
     }
 
     for p_key, (rounds, online_mb, key_mb, p_label, color) in pts.items():
@@ -393,7 +466,7 @@ def plot_fig4_fss_landscape():
         )
 
     legend_elements = [
-        plt.scatter(
+        ax1.scatter(
             [],
             [],
             s=50 + (500 / 2100.0) * 180,
@@ -402,7 +475,7 @@ def plot_fig4_fss_landscape():
             edgecolors="#222222",
             label="500 MB key",
         ),
-        plt.scatter(
+        ax1.scatter(
             [],
             [],
             s=50 + (1000 / 2100.0) * 180,
@@ -411,7 +484,7 @@ def plot_fig4_fss_landscape():
             edgecolors="#222222",
             label="1,000 MB key",
         ),
-        plt.scatter(
+        ax1.scatter(
             [],
             [],
             s=50 + (2000 / 2100.0) * 180,
@@ -445,17 +518,17 @@ def plot_fig4_fss_landscape():
         fontsize=9.5,
     )
     ax1.grid(True, linestyle=":", alpha=0.6)
-    ax1.set_xlim(34, 168)
-    ax1.set_ylim(0, 1050)
+    ax1.set_xlim(35, 235)
+    ax1.set_ylim(0, 480)
 
     # Panel (b): The True Pareto Frontier: Downstream Task Accuracy vs. Rounds
     glue_acc = {
-        "default": (72, 94.5, "PriX default (Ours)", PALETTE["default"]),
-        "wave_det": (46, 43.0, "Wave (det)", PALETTE["wave"]),
-        "sigma_ext": (78, 44.5, "SIGMA-ext", PALETTE["sigma_ext"]),
-        "sigma": (86, 44.5, "SIGMA", PALETTE["sigma"]),
-        "shaft": (100, 46.9, "SHAFT", PALETTE["shaft"]),
-        "curl": (139, 44.5, "Curl", PALETTE["curl"]),
+        "default": (87, 94.5, "PriX default (Ours)", PALETTE["default"]),
+        "fss": (62, 94.5, "PriX FSS", PALETTE["fss"]),
+        "wave_det": (61, 43.0, "Wave (det)", PALETTE["wave"]),
+        "sigma": (75, 44.5, "SIGMA", PALETTE["sigma"]),
+        "shaft": (211, 46.9, "SHAFT", PALETTE["shaft"]),
+        "curl": (72, 44.5, "Curl", PALETTE["curl"]),
     }
 
     ax2.axhspan(90, 100, color="#d9f0a3", alpha=0.35, zorder=1)
@@ -478,26 +551,26 @@ def plot_fig4_fss_landscape():
     )
 
     ax2.text(
-        145,
-        96.0,
+        135,
+        96.5,
         "High Fidelity (>90%)",
         color="#238b45",
         fontsize=7.5,
         fontweight="bold",
-        ha="right",
+        ha="center",
     )
     ax2.text(
         145,
-        34.0,
-        "Catastrophic Failure (<55%)",
+        32.0,
+        "Near-Chance Accuracy (<55%)",
         color="#cb181d",
         fontsize=7.5,
         fontweight="bold",
-        ha="right",
+        ha="center",
     )
 
     for k, (rds, acc, _lbl, col) in glue_acc.items():
-        is_default = k == "default"
+        is_default = k in ("default", "fss")
         sz = 140 if is_default else 75
         marker = "*" if is_default else "o"
         ax2.scatter(
@@ -513,7 +586,7 @@ def plot_fig4_fss_landscape():
 
     # Connect the true Pareto frontier (Plaintext baseline to PriX default).
     ax2.plot(
-        [40, 72],
+        [40, 87],
         [94.5, 94.5],
         color=PALETTE["default"],
         linestyle="-",
@@ -522,17 +595,17 @@ def plot_fig4_fss_landscape():
     )
 
     offsets_b = {
-        "default": ((72, 87), "center", "top"),
-        "wave_det": ((46, 52), "center", "bottom"),
-        "sigma_ext": ((78, 36), "center", "top"),
-        "sigma": ((86, 52), "center", "bottom"),
-        "shaft": ((100, 36), "center", "top"),
-        "curl": ((139, 52), "center", "bottom"),
+        "fss": ((56, 82), "center", "top"),
+        "default": ((112, 82), "left", "top"),
+        "wave_det": ((52, 57), "center", "bottom"),
+        "sigma": ((95, 57), "left", "bottom"),
+        "curl": ((72, 36), "center", "top"),
+        "shaft": ((211, 60), "center", "bottom"),
     }
 
     for k, (rds, acc, lbl, col) in glue_acc.items():
         xytext, ha, va = offsets_b[k]
-        fw = "bold" if k == "default" else "normal"
+        fw = "bold" if k in ("default", "fss") else "normal"
         ax2.annotate(
             f"{lbl}\n{acc:.1f}% Acc",
             xy=(rds, acc),
@@ -546,7 +619,7 @@ def plot_fig4_fss_landscape():
                 boxstyle="round,pad=0.2",
                 fc="#ffffff",
                 ec=col,
-                lw=1.1 if k == "default" else 0.8,
+                lw=1.1 if k in ("default", "fss") else 0.8,
                 alpha=0.95,
             ),
             arrowprops=dict(
@@ -565,8 +638,8 @@ def plot_fig4_fss_landscape():
         fontsize=9.5,
     )
     ax2.grid(True, linestyle=":", alpha=0.6)
-    ax2.set_xlim(35, 155)
-    ax2.set_ylim(25, 102)
+    ax2.set_xlim(35, 235)
+    ax2.set_ylim(25, 104)
     ax2.legend(loc="upper right", fontsize=7.5, framealpha=0.92)
 
     plt.tight_layout()

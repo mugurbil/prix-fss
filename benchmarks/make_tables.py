@@ -458,7 +458,9 @@ def replace_block(path, name, body):
 # --------------------------------------------------------- CrypTen comparison
 def crypten_tables(d, tag, device_label):
     """Write tab:<tag>_llm and tab:<tag>_ops bodies + speedup macros."""
-    if d is None or "crypten" not in d or "prix" not in d:
+    if not d or not all(
+        m in d.get("crypten", {}) and m in d.get("prix", {}) for m in MODES5
+    ):
         return
     env = env_of(d)
     entries = [
@@ -913,6 +915,46 @@ def fss_tables(d, d_online=None):
         )
         if a.get("mae") and b.get("mae"):
             macro("DefaultVsSigmaMaeX", f"{b['mae'] / a['mae']:.1f}")
+    if _bb("fss", "sigma"):
+        fss_m, sig_m = (
+            d["fss"]["models"]["bert_base"],
+            d["sigma"]["models"]["bert_base"],
+        )
+        macro(
+            "FssVsSigmaRoundsPct",
+            f"{100 * (1 - fss_m['total_rounds'] / sig_m['total_rounds']):.0f}",
+        )
+        fss_on_ratio = fss_m["total_online_gb_1p"] / sig_m["total_online_gb_1p"]
+        macro("FssVsSigmaOnlinePct", f"{100 * (1 - fss_on_ratio):.0f}")
+        fss_key_ratio = (
+            fss_m["total_key_gb_1p_l128"] / sig_m["total_key_gb_1p_l128"]
+        )
+        macro("FssVsSigmaKeyPct", f"{100 * (1 - fss_key_ratio):.0f}")
+        macro(
+            "FssVsSigmaTimeX",
+            f"{sig_m['total_time_s'] / fss_m['total_time_s']:.1f}",
+        )
+        if fss_m.get("mae") and sig_m.get("mae"):
+            macro("FssVsSigmaMaeX", f"{sig_m['mae'] / fss_m['mae']:.1f}")
+    if _bb("fusefss", "sigma"):
+        fuse_m, sig_m = (
+            d["fusefss"]["models"]["bert_base"],
+            d["sigma"]["models"]["bert_base"],
+        )
+        fuse_on_ratio = (
+            fuse_m["total_online_gb_1p"] / sig_m["total_online_gb_1p"]
+        )
+        macro("FusefssVsSigmaOnlinePct", f"{100 * (1 - fuse_on_ratio):.0f}")
+        macro(
+            "FusefssVsSigmaTimeX",
+            f"{sig_m['total_time_s'] / fuse_m['total_time_s']:.1f}",
+        )
+    for m in ("default", "fss", "fusefss", "wave", "sigma", "curl", "shaft"):
+        if _bb(m):
+            macro(
+                f"{m.capitalize()}BertRounds",
+                f"{d[m]['models']['bert_base']['total_rounds']:,}",
+            )
     sig_ext_key = (
         "sigma_ext"
         if _bb("default", "sigma_ext")
@@ -1190,6 +1232,62 @@ def ablation_table(d):
         tabular(
             "@{}ll" + "c" * len(cols) + "@{}", header + "\n".join(lines) + "\n"
         ),
+    )
+
+
+def fss_default_ablation_table(d):
+    """Write tab:fss_default_ablation LaTeX table from component ablation."""
+    if not d:
+        return
+    keys = [
+        ("default", r"PriX default"),
+        ("default_lutonly", r"-- tail gating (\texttt{default\_lutonly})"),
+        ("default_haar", r"-- 1st-order splines (\texttt{default\_haar})"),
+        (
+            "default_haar_mean",
+            r"-- 1st-order splines (\texttt{default\_haar\_mean})",
+        ),
+        ("default_norange", r"-- range extension (\texttt{default\_norange})"),
+        ("sigma", r'SIGMA (\texttt{mode="sigma"})'),
+        (
+            "sigma_ext_bior",
+            r"SIGMA + 1st-order splines (\texttt{sigma\_ext\_bior})",
+        ),
+        ("sigma_paper", r"SIGMA paper settings ($f{=}12$, 50b)"),
+        ("puma", r"PUMA ($f{=}18$, poly + SPU)"),
+    ]
+    lines = []
+    for k, label in keys:
+        if k not in d or not isinstance(d[k], dict):
+            continue
+        m1 = d[k].get("models", {}).get("bert_base", {})
+        m12 = d[k].get("models", {}).get("bert_base_full", {})
+        rds = str(m1.get("rounds", m1.get("total_rounds", "--")))
+        on_mb = (
+            f"{m1['online_bytes_1p'] / 1e6:.1f}"
+            if "online_bytes_1p" in m1
+            else "--"
+        )
+        key_gb = (
+            f"{m1['key_bytes_1p_l128'] / 1e9:.2f}"
+            if "key_bytes_1p_l128" in m1
+            else "--"
+        )
+        mae1 = f"${texsci(m1['mae'])}$" if "mae" in m1 else "--"
+        mae12 = f"${texsci(m12['mae'])}$" if "mae" in m12 else "--"
+        lines.append(
+            f"{label} & {rds} & {on_mb} & {key_gb} & {mae1} & {mae12} \\\\"
+        )
+    if not lines:
+        return
+    header = (
+        r"\textbf{Configuration} & \textbf{Blk Rds} & \textbf{Online MB} & "
+        r"\textbf{Key GB} & \textbf{1L MAE} & \textbf{12L MAE} \\"
+        "\n\\midrule\n"
+    )
+    write(
+        os.path.join(TABLES, "fss_default_ablation.tex"),
+        tabular("lrrrrr", header + "\n".join(lines) + "\n"),
     )
 
 
@@ -2569,6 +2667,10 @@ def main(argv=None):
         load("fss_modes_cpu.json"), load("fss_modes_cpu_online.json")
     )
     ablation_table(load("fss_trunc_ablation_cpu.json"))
+    fss_default_ablation_table(
+        load("fss_default_ablation_cpu_intel_xeon.json")
+        or load("fss_default_ablation_cpu.json")
+    )
     docs_bench = os.path.join(ROOT, "docs", "benchmarks.md")
     if fss_md:
         replace_block(

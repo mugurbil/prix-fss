@@ -175,7 +175,7 @@ stage_trunc_failure() {
 stage_prg() {
   local models="bert_base" reps=10 variants="default,sigma,wave_det" extra="--skip-sublayers"
   # SplitMix64 is not cryptographic and PriX rejects it, so it has no column.
-  local prgs="aes128 chacha8 chacha12 chacha20"
+  local prgs="aes128 chacha8 chacha12"
   # SMOKE: one primitive per PRG code path (AES-NI, ChaCha); the block dominates the run time
   if [[ "$SMOKE" == "1" ]]; then models=""; reps=2; variants="default"; extra="--skip-sublayers --n-prim 64 --primitives gelu"; prgs="aes128 chacha12"; fi
   local ok=0
