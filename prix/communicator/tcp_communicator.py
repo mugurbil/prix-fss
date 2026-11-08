@@ -37,7 +37,7 @@ import numpy as np
 from . import wire
 from .communicator import AsyncCommHandle
 from .communicator import _logging
-from .distributed_communicator import DistributedCommunicator
+from .peer_communicator import PeerCommunicator
 
 _MAGIC = b"PRIX\x02"
 _TAG_MAGIC = b"PRIX_TAG\x01"
@@ -405,7 +405,7 @@ class _Peer:
         return isinstance(self.sock, ssl.SSLSocket) and self.sock.pending() > 0
 
 
-class TCPCommunicator(DistributedCommunicator):
+class TCPCommunicator(PeerCommunicator):
     """Direct TCP (optionally TLS) communicator between all PriX processes.
 
     Create via `prix.init(rank, world_size, transport="tcp", peers=[...])`.
@@ -722,7 +722,7 @@ class TCPCommunicator(DistributedCommunicator):
             peer.flush_some()
             peer.read_some()
 
-    def _kv_put(self, src, dst, payload, tag=None):
+    def _send_msg(self, src, dst, payload, tag=None):
         wrapped = (_TAG_MAGIC, tag, payload) if tag is not None else payload
         parts = wire.encode(wrapped)
         body_len = sum(len(p) for p in parts)
@@ -751,7 +751,7 @@ class TCPCommunicator(DistributedCommunicator):
                 if isinstance(buf, memoryview) and not buf.readonly:
                     peer.out[i] = memoryview(bytes(buf))
 
-    def _kv_get(self, src, dst, tag=None):
+    def _recv_msg(self, src, dst, tag=None):
         peer = self._peer(src)
 
         def ready():
@@ -799,12 +799,12 @@ class TCPCommunicator(DistributedCommunicator):
 
     # Used by the Fission fast path (permute_reveal_evaluate_share).
     def _put_to_mailbox(self, dst, payload):
-        self._kv_put(self.rank, dst, payload)
+        self._send_msg(self.rank, dst, payload)
 
     def _get_from_mailbox(self, src=None):
         if src is None:
             raise ValueError("TCPCommunicator requires an explicit source rank")
-        return src, self._kv_get(src, self.rank)
+        return src, self._recv_msg(src, self.rank)
 
     def flush(self):
         """Block until all queued outgoing data has been handed to kernel."""
@@ -864,7 +864,7 @@ class TCPCommunicator(DistributedCommunicator):
         seq_id = self._next_seq_id()
         for dst in range(self.world_size):
             if dst != self.rank:
-                self._kv_put(self.rank, dst, payload, tag=seq_id)
+                self._send_msg(self.rank, dst, payload, tag=seq_id)
 
         devices = (
             [self._get_device(a) for a in array]
@@ -876,7 +876,7 @@ class TCPCommunicator(DistributedCommunicator):
             received = [
                 payload
                 if r == self.rank
-                else self._kv_get(r, self.rank, tag=seq_id)
+                else self._recv_msg(r, self.rank, tag=seq_id)
                 for r in range(self.world_size)
             ]
             if batched:
@@ -908,7 +908,7 @@ class TCPCommunicator(DistributedCommunicator):
         payload = self._host_payload(array, batched)
         seq_id = self._next_seq_id()
         if self.rank != dst:
-            self._kv_put(self.rank, dst, payload, tag=seq_id)
+            self._send_msg(self.rank, dst, payload, tag=seq_id)
             if async_op:
                 return AsyncCommHandle(lambda: None, lambda: True)
             return None
@@ -923,7 +923,7 @@ class TCPCommunicator(DistributedCommunicator):
             received = [
                 payload
                 if r == self.rank
-                else self._kv_get(r, self.rank, tag=seq_id)
+                else self._recv_msg(r, self.rank, tag=seq_id)
                 for r in range(self.world_size)
             ]
             if batched:
@@ -958,14 +958,14 @@ class TCPCommunicator(DistributedCommunicator):
             payload = self._host_payload(array, batched=False)
             for dst in range(self.world_size):
                 if dst != self.rank:
-                    self._kv_put(self.rank, dst, payload, tag=seq_id)
+                    self._send_msg(self.rank, dst, payload, tag=seq_id)
             if async_op:
                 return AsyncCommHandle(lambda: array, lambda: True)
             return array
         else:
 
             def _do_wait():
-                recv_payload = self._kv_get(src, self.rank, tag=seq_id)
+                recv_payload = self._recv_msg(src, self.rank, tag=seq_id)
                 return self._device_put(recv_payload, device)
 
             def _is_ready():
@@ -983,7 +983,7 @@ class TCPCommunicator(DistributedCommunicator):
         seq_id = self._next_seq_id()
         for dst in range(self.world_size):
             if dst != self.rank:
-                self._kv_put(self.rank, dst, payload, tag=seq_id)
+                self._send_msg(self.rank, dst, payload, tag=seq_id)
 
         device = self._get_device(array)
 
@@ -995,7 +995,7 @@ class TCPCommunicator(DistributedCommunicator):
                 else:
                     result.append(
                         self._device_put(
-                            self._kv_get(r, self.rank, tag=seq_id), device
+                            self._recv_msg(r, self.rank, tag=seq_id), device
                         )
                     )
             return result
@@ -1019,7 +1019,7 @@ class TCPCommunicator(DistributedCommunicator):
                 "TCPCommunicator.recv requires an explicit `src` rank."
             )
         return self._device_put(
-            self._kv_get(src, self.rank), self._get_device(array)
+            self._recv_msg(src, self.rank), self._get_device(array)
         )
 
     # ---------------------------------------------------------------- teardown

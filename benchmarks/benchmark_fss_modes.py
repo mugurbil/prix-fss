@@ -318,7 +318,7 @@ KEY_LINKS_GBPS = {"lan_10gbps": 10.0, "lan_1gbps": 1.0, "wan_100mbps": 0.1}
 # Round-trip times of emulated profiles in prix/communicator/tcp_communicator.py
 # ("lan" = 0.1 ms one-way / 10 Gbit/s, "wan" = 20 ms one-way / 100 Mbit/s).
 RTT_S = {"lan": 2e-4, "wan": 40e-3}
-# Notes stored with model results whose layer count needs qualification (#7).
+# Notes stored with model results whose layer count needs qualification.
 MODEL_NOTES = {
     "moonlight_moe": (
         "Moonlight-16B-A3B has 27 layers (1 dense + 26 MoE); the block is one "
@@ -742,7 +742,7 @@ def add_totals(st, n_layers, measured):
         k: st["key_bytes_1p_l128"] / (measured or 1) * 8 / (g * 1e9)
         for k, g in KEY_LINKS_GBPS.items()
     }
-    # Pure propagation latency of sequential rounds on emulated profiles (#14).
+    # Pure propagation latency of sequential rounds on emulated profiles.
     st["latency_floor_s" + sfx] = {
         k: st["total_rounds" + sfx] * rtt for k, rtt in RTT_S.items()
     }

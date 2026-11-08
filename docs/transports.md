@@ -6,7 +6,6 @@ PriX parties exchange messages through a **transport**. Pick one based on what y
 |---|---|---|
 | `"tcp"` (default for `prix.run`) | Everything: single-host runs and benchmarks, multi-terminal testing, and real multi-host LAN/WAN deployments | `prix.run(fn, world_size=2)` or `prix.init(..., transport="tcp", peers=[...])` |
 | `"shm"` | Single-host simulation through shared memory | `prix.run(..., transport="shm")` |
-| `"jax"` | Relaying messages through the `jax.distributed` coordinator | `prix.init(..., use_distributed=True)` |
 
 > [!NOTE]
 > `"shm"` passes openings through shared memory between processes on one machine. That is a

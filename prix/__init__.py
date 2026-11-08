@@ -392,8 +392,6 @@ def init(
     cfg_file=None,
     mode=None,
     overrides=None,
-    use_distributed=False,
-    coordinator_address=None,
     transport=None,
     peers=None,
     tls=None,
@@ -450,9 +448,7 @@ def init(
     _check_fss_world_size(world_size)
     if int(world_size) >= 2 and int(rank) < int(world_size):
         _check_fission_evaluators(evaluator_size)
-    _provider.set_single_party_session(
-        int(world_size) == 1 and not use_distributed
-    )
+    _provider.set_single_party_session(int(world_size) == 1)
     _provider.normalize_provider_config()
     # The TTP slot holds the TTP dealer or the network offline dealer
     # (cfg.mpc.dealer is True); cfg.mpc.dealer == "files" means bundles are
@@ -468,8 +464,6 @@ def init(
         mailbox=mailbox,
         barrier=barrier,
         init_ttp=init_ttp,
-        use_distributed=use_distributed,
-        coordinator_address=coordinator_address,
         transport=transport,
         peers=peers,
         tls=tls,

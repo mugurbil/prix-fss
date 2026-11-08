@@ -11,7 +11,7 @@ import logging
 
 from .communicator import AsyncCommHandle
 from .communicator import Communicator
-from .distributed_communicator import DistributedCommunicator
+from .peer_communicator import PeerCommunicator
 from .process_communicator import InProcessCommunicator
 from .tcp_communicator import TCPCommunicator
 
@@ -44,7 +44,6 @@ def fss_active(setting_uses_fss):
 _TRANSPORTS = {
     "shm": InProcessCommunicator,
     "tcp": TCPCommunicator,
-    "jax": DistributedCommunicator,
 }
 _transport = "shm"
 
@@ -70,9 +69,6 @@ def _init(
     mailbox=None,
     barrier=None,
     init_ttp=False,
-    distributed=False,
-    use_distributed=False,
-    coordinator_address=None,
     transport=None,
     peers=None,
     tls=None,
@@ -82,12 +78,11 @@ def _init(
     """Select and initialize the communicator.
 
     `transport` is "shm" (single-host processes, the default), "tcp" (direct
-    peer-to-peer TCP, optionally TLS; needs `peers`), or "jax"
-    (messages relayed through the jax.distributed coordinator).
+    peer-to-peer TCP, optionally TLS; needs `peers`).
     """
     global _transport
     if transport is None:
-        transport = "jax" if (distributed or use_distributed) else "shm"
+        transport = "shm"
     if transport not in _TRANSPORTS:
         raise ValueError(
             f"Unknown transport {transport!r}; "
@@ -109,14 +104,6 @@ def _init(
             peers=peers,
             tls=tls,
             session=session,
-        )
-    elif transport == "jax":
-        cls.initialize(
-            rank=rank,
-            world_size=world_size,
-            evaluator_size=evaluator_size,
-            coordinator_address=coordinator_address,
-            init_ttp=init_ttp,
         )
     else:
         cls.initialize(
@@ -145,7 +132,7 @@ __all__ = [
     "Communicator",
     "AsyncCommHandle",
     "InProcessCommunicator",
-    "DistributedCommunicator",
+    "PeerCommunicator",
     "TCPCommunicator",
     "get",
     "_init",

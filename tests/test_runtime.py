@@ -7,8 +7,8 @@
 
 """
 Regression tests for the runtime (communicators, TLS / session binding, network
-emulation, communication counters, jax transport, RSS3Share, speculative
-benchmark_overlap and core pinning).
+emulation, communication counters, PeerCommunicator collectives, RSS3Share,
+speculative benchmark_overlap and core pinning).
 """
 
 import functools
@@ -90,7 +90,7 @@ class TestShmSlots(unittest.TestCase):
         self.assertTrue(ok_mix)
 
 
-# -------------------------------------------------------------- counters (#16)
+# -------------------------------------------------------------------- counters
 def _counter_party():
     c = prix.comm.get()
     rank = c.get_rank()
@@ -232,7 +232,7 @@ class TestCounters(unittest.TestCase):
         )
 
 
-# ------------------------------------------------------ TLS rank binding (#11)
+# ------------------------------------------------------------ TLS rank binding
 def _make_certs(tmp, names):
     def run(*args):
         subprocess.run(
@@ -391,7 +391,7 @@ class TestTLSRankBinding(unittest.TestCase):
             )
 
 
-# -------------------------------------------------------- session secret (#11)
+# -------------------------------------------------------------- session secret
 class TestSessionSecret(unittest.TestCase):
     def test_multi_host_requires_random_session(self):
         with self.assertRaisesRegex(ValueError, "session secret"):
@@ -433,7 +433,7 @@ class TestSessionSecret(unittest.TestCase):
         self.assertIn("session authentication", str(errors[1]))
 
 
-# -------------------------------------------------- network emulation (#9, #12)
+# ------------------------------------------------------------ network emulation
 def _untagged_party():
     c = prix.comm.get()
     if c.get_rank() == 0:
@@ -516,7 +516,7 @@ class TestNetworkEmulation(unittest.TestCase):
         )
 
 
-# ------------------------------------------------------ frame allocation (#19)
+# ------------------------------------------------------------ frame allocation
 class TestFrameAllocation(unittest.TestCase):
     def test_buffer_grows_with_data_and_peer_budget(self):
         a, b = socket.socketpair()
@@ -558,88 +558,71 @@ class TestFrameAllocation(unittest.TestCase):
             b.close()
 
 
-# ------------------------------------------------------------ jax transport
-class _FakeKV:
-    def __init__(self):
-        self.store = {}
-        self.cv = threading.Condition()
+# --------------------------------------------------- PeerCommunicator base
+def _queue_peers(n):
+    """In-memory PeerCommunicators: one FIFO per (src, dst) pair."""
+    import queue
 
-    def key_value_set(self, k, v):
-        with self.cv:
-            self.store[k] = v
-            self.cv.notify_all()
+    from prix.communicator.peer_communicator import PeerCommunicator
 
-    def blocking_key_value_get(self, k, timeout_ms):
-        with self.cv:
-            assert self.cv.wait_for(lambda: k in self.store, timeout_ms / 1000)
-            return self.store[k]
+    chans = {(a, b): queue.Queue() for a in range(n) for b in range(n)}
 
-    def key_value_delete(self, k):
-        with self.cv:
-            self.store.pop(k, None)
+    class _QueuePeer(PeerCommunicator):
+        def _send_msg(self, src, dst, payload):
+            chans[(src, dst)].put(payload)
+            self._account_send(dst, payload)
+
+        def _recv_msg(self, src, dst):
+            out = chans[(src, dst)].get(timeout=60)
+            self._account_wait(src)
+            return out
+
+    return [_QueuePeer(r, n) for r in range(n)], chans
 
 
-class TestJaxTransport(unittest.TestCase):
-    def test_async_op_and_key_deletion(self):
-        from prix.communicator import distributed_communicator as dc
+class TestPeerCommunicator(unittest.TestCase):
+    def test_async_collectives(self):
+        comms, chans = _queue_peers(2)
+        out = {}
 
-        fake = _FakeKV()
+        def party(r):
+            c = comms[r]
+            h = c.all_reduce(np.array([r + 1], dtype=np.int64), async_op=True)
+            hb = c.all_reduce(
+                [np.array([1], np.int64), np.array([2], np.int64)],
+                batched=True,
+                async_op=True,
+            )
+            hr = c.reduce(np.array([5], dtype=np.int64), dst=0, async_op=True)
+            hc = c.broadcast(
+                np.array([7], dtype=np.int64)
+                if r == 0
+                else np.zeros(1, np.int64),
+                src=0,
+                async_op=True,
+            )
+            out[r] = (
+                int(np.asarray(h.wait())[0]),
+                [int(np.asarray(x)[0]) for x in hb.wait()],
+                hr.wait(),
+                int(np.asarray(hc.wait())[0]),
+            )
 
-        class _GS:
-            client = fake
-
-        old = dc.global_state
-        dc.global_state = _GS()
-        try:
-            comms = [dc.DistributedCommunicator(r, 2) for r in range(2)]
-            out = {}
-
-            def party(r):
-                c = comms[r]
-                h = c.all_reduce(
-                    np.array([r + 1], dtype=np.int64), async_op=True
-                )
-                hb = c.all_reduce(
-                    [np.array([1], np.int64), np.array([2], np.int64)],
-                    batched=True,
-                    async_op=True,
-                )
-                hr = c.reduce(
-                    np.array([5], dtype=np.int64), dst=0, async_op=True
-                )
-                hc = c.broadcast(
-                    np.array([7], dtype=np.int64)
-                    if r == 0
-                    else np.zeros(1, np.int64),
-                    src=0,
-                    async_op=True,
-                )
-                out[r] = (
-                    int(np.asarray(h.wait())[0]),
-                    [int(np.asarray(x)[0]) for x in hb.wait()],
-                    hr.wait(),
-                    int(np.asarray(hc.wait())[0]),
-                )
-
-            ts = [threading.Thread(target=party, args=(r,)) for r in range(2)]
-            for t in ts:
-                t.start()
-            for t in ts:
-                t.join(60)
-        finally:
-            dc.global_state = old
+        ts = [threading.Thread(target=party, args=(r,)) for r in range(2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(60)
         self.assertEqual(out[0][0], 3)
         self.assertEqual(out[1][0], 3)
         self.assertEqual(out[0][1], [2, 4])
         self.assertEqual(int(np.asarray(out[0][2])[0]), 10)
         self.assertIsNone(out[1][2])
         self.assertEqual(out[1][3], 7)
-        self.assertEqual(
-            fake.store, {}, "KV keys were not deleted after being read"
-        )
+        self.assertTrue(all(q.empty() for q in chans.values()))
 
 
-# -------------------------------------------------------------- RSS3Share (#13)
+# -------------------------------------------------------------------- RSS3Share
 def _rss3_party():
     from prix import security
 
@@ -682,7 +665,7 @@ class TestRSS3(unittest.TestCase):
         self.assertGreater(high, 0.9)
 
 
-# ------------------------------------------------ speculative decoding (#7, #8)
+# --------------------------------------------------------- speculative decoding
 def _copy_params(src_model, dst_model):
     import prix.nn as nn
 
@@ -868,7 +851,7 @@ class TestDraftCacheRollback(unittest.TestCase):
         self.assertGreater(len(verify_idx), 1)
 
 
-# ------------------------------------------------------ benchmark_overlap (#21)
+# ------------------------------------------------------------ benchmark_overlap
 class TestBenchmarkOverlap(unittest.TestCase):
     def test_waits_for_returned_device_work(self):
         from prix import pipeline

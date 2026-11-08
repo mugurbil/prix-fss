@@ -223,7 +223,7 @@ def _load(mode, overrides=None):
 # ---------------------------------------------------------------------- configs
 class TestPresetConfigs(unittest.TestCase):
     def test_every_preset_sets_table_knobs_explicitly(self):
-        """#3/#20: no silent inheritance of table construction from default."""
+        """no silent inheritance of table construction from default."""
         for f in PRESET_FILES:
             with open(os.path.join(CONFIG_DIR, f)) as fh:
                 enc = (yaml.safe_load(fh) or {}).get("encoder", {})
@@ -301,13 +301,13 @@ class TestPresetConfigs(unittest.TestCase):
 
     def test_faithful_preset_values(self):
         _, cfg = _load("curl")
-        self.assertEqual(cfg.encoder.wavelet_method, "pywt")  # #3
+        self.assertEqual(cfg.encoder.wavelet_method, "pywt")
         self.assertEqual(
             (cfg.functions.inv_sqrt.lut_max_bits, cfg.functions.softmax.method),
             (4, "composite"),
         )
         _, cfg = _load("sigma")
-        self.assertEqual(cfg.encoder.haar_sampling, "left")  # #4
+        self.assertEqual(cfg.encoder.haar_sampling, "left")
         self.assertEqual(
             cfg.functions.inv_sqrt.method, "float_lut"
         )  # SIGMA's 13-bit float rsqrt
@@ -324,10 +324,10 @@ class TestPresetConfigs(unittest.TestCase):
             list(cfg.functions.inv_sqrt.range_scales), [20, 12, 6, 0]
         )
         _, cfg = _load("poly")
-        self.assertEqual(cfg.encoder.truncation, "egk")  # #7
+        self.assertEqual(cfg.encoder.truncation, "egk")
         self.assertEqual(cfg.encoder.lut_indexing, "egk")
         _, cfg = _load("crypten")
-        self.assertFalse(cfg.functions.reciprocal.all_pos)  # #18
+        self.assertFalse(cfg.functions.reciprocal.all_pos)
         self.assertEqual(cfg.functions.softmax.method, "composite")
         self.assertEqual(cfg.encoder.truncation, "egk")
         self.assertEqual(cfg.encoder.lut_indexing, "egk")
@@ -459,7 +459,7 @@ class TestTables(unittest.TestCase):
         self.LT = LookupTables
 
     def test_decode_float64(self):
-        """#16: 40000.0000153 (2^16-scaled) survives decode."""
+        """40000.0000153 (2^16-scaled) survives decode."""
         import jax.numpy as jnp
 
         from prix.encoder import decode
@@ -468,7 +468,7 @@ class TestTables(unittest.TestCase):
         self.assertEqual(float(decode(v, 16)[0]), 40000 + 2.0**-16)
 
     def test_haar_left_mean_mid(self):
-        """#4: left = f(x_k) (SIGMA), mean = bin average, mid = f(x_k + h/2)."""
+        """left = f(x_k) (SIGMA), mean = bin average, mid = f(x_k + h/2)."""
 
         def f(x):
             return np.reciprocal(np.sqrt(x))
@@ -502,7 +502,6 @@ class TestTables(unittest.TestCase):
             self.assertEqual(self.LT.haar_sampling("silu_haar"), "left")
 
     def test_wavelet_method_required_and_independent_of_indexing(self):
-        """#3/#20."""
         with self.cfg.temp_override({"encoder.wavelet_method": None}):
             with self.assertRaises(ValueError):
                 self.LT.wavelet_method()
@@ -512,7 +511,7 @@ class TestTables(unittest.TestCase):
             self.assertEqual(self.LT.wavelet_method(), "minimax")
 
     def test_endpoint_window_table_exact_at_knots(self):
-        """#12: e=20 window (inputs on knots) is exact; e=12 is not endpoint."""
+        """e=20 window (inputs on knots) is exact; e=12 is not endpoint."""
         self.assertTrue(self.LT._inv_sqrt_window_endpoint(20))
         self.assertFalse(self.LT._inv_sqrt_window_endpoint(12))
         t = np.asarray(self.LT.get_lut("inv_sqrt_bior_s20"), dtype=np.float64)
@@ -550,11 +549,11 @@ def _party_default():
     from prix.config import cfg
 
     out = {}
-    # #15 public @ precision-0 private
+    # public @ precision-0 private
     bits = prix.array(np.asarray([[-1.0, 2.0], [3.0, -4.0]], np.float32)) < 0
     w = np.asarray([[0.25, 1.5], [-0.75, 0.125]], np.float64)
     out["pubmat"] = np.asarray(bits.__rmatmul__(w).reconstruct(), np.float64)
-    # #11 saturation of the range-extended inv_sqrt
+    # saturation of the range-extended inv_sqrt
     v = np.asarray([2.0**-16, 0.0, 3.0, 7e4, 1e6, 2.0**-14], np.float32)
     out["inv_sqrt"] = np.asarray(
         prix.array(v).inv_sqrt().reconstruct(), np.float64
@@ -579,10 +578,10 @@ def _party_default():
         out["haar_mean"] = np.asarray(
             prix.array(v[:1]).inv_sqrt().reconstruct(), np.float64
         )
-    # #19 erf with batched sign/range check
+    # erf with batched sign/range check
     xe = np.linspace(-6, 6, 61).astype(np.float32)
     out["erf"] = np.asarray(prix.array(xe).erf().reconstruct(), np.float64)
-    # #17 exact final shift vs Wave's local shift on shares that wrap
+    # exact final shift vs Wave's local shift on shares that wrap
     j = 20
     Y = -1000 * (1 << j)
     s0 = (1 << 63) - 1
@@ -608,7 +607,7 @@ def _party_default():
     except ValueError:
         shifted["local_rejected"] = True
     out["shift"] = shifted
-    # #2 per-row permutations
+    # per-row permutations
     perm, inv = prix.approximations._fresh_row_perms_np(8, 16)
     out["perm_ok"] = bool(
         np.all(
@@ -637,7 +636,7 @@ def _party_sigma():
     out["float_lut"] = np.asarray(
         prix.array(v).inv_sqrt().reconstruct(), np.float64
     )
-    # #5: SIGMA nExp: no dummy random opening, one Pi^TR
+    # SIGMA nExp: no dummy random opening, one Pi^TR
     calls = {"tr": 0}
     orig_tr, orig_rand = (
         fss.sigma_tr_trunc,
@@ -829,7 +828,7 @@ class TestMPCNumerics(unittest.TestCase):
         r = _run(_party_default, "default")
         bits = np.asarray([[1, 0], [0, 1]], np.float64)
         w = np.asarray([[0.25, 1.5], [-0.75, 0.125]])
-        np.testing.assert_allclose(r["pubmat"], w @ bits, atol=1e-6)  # #15
+        np.testing.assert_allclose(r["pubmat"], w @ bits, atol=1e-6)
         got = r["inv_sqrt"]
         self.assertAlmostEqual(
             got[0], 256.0, delta=0.01
@@ -845,14 +844,14 @@ class TestMPCNumerics(unittest.TestCase):
         self.assertAlmostEqual(got[5], 128.0, delta=0.01)
         self.assertAlmostEqual(
             r["haar_left"][0], 256.0, delta=0.01
-        )  # #4 point sample exact
+        )  # point sample exact
         self.assertLess(r["haar_mean"][0], 230.0)  # bin mean: biased low (~212)
         xe = np.linspace(-6, 6, 61)
         self.assertLess(np.abs(r["erf"] - _erf(xe)).max(), 0.01)
         Y = -1000 * (1 << 20)
-        self.assertLessEqual(abs(r["shift"]["exact"] - (Y >> 20)), 1)  # #17
+        self.assertLessEqual(abs(r["shift"]["exact"] - (Y >> 20)), 1)
         self.assertTrue(r["shift"]["local_rejected"])
-        self.assertTrue(r["perm_ok"] and r["perm_distinct"])  # #2
+        self.assertTrue(r["perm_ok"] and r["perm_distinct"])
 
     def test_sigma_preset_fixes(self):
         r = _run(_party_sigma, "sigma")
@@ -868,7 +867,7 @@ class TestMPCNumerics(unittest.TestCase):
         )  # tiny output, no wrap
         xs = np.linspace(-15, 0, 31)
         self.assertLess(np.abs(r["nexp"] - np.exp(xs)).max(), 2e-3)
-        self.assertGreaterEqual(r["tr_calls"], 1)  # #5
+        self.assertGreaterEqual(r["tr_calls"], 1)
         t = r["tailored"]
         self.assertAlmostEqual(
             t[2], 0.25, delta=0.01
@@ -877,7 +876,7 @@ class TestMPCNumerics(unittest.TestCase):
         self.assertAlmostEqual(t[1], 0.5, delta=0.01)
 
     def test_one_hot_bior_scaled_no_overflow(self):
-        """#17 (one-hot): range-extended first-order windows under Curl LUTs."""
+        """One-hot: range-extended first-order windows under Curl LUTs."""
         got = _run(_party_curl_scaled, "curl")
         v = np.asarray([2.0**-14, 2.0**-9, 0.3, 7.0, 900.0, 3e4])
         rel = got / v**-0.5 - 1

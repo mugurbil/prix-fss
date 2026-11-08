@@ -475,7 +475,7 @@ class TestHESecurity(unittest.TestCase):
                 np.array([[1 << 20]]), self.params, weight_bits=20
             )
 
-    # --- client view (#1) ---------------------------------------------------
+    # --- client view --------------------------------------------------------
     def test_client_view_has_no_unmasked_coefficient(self):
         """Every decrypted coefficient differs from the unmasked product."""
         t = self.params.plain_modulus
@@ -571,7 +571,7 @@ class TestHESecurity(unittest.TestCase):
         honest = he.honest_noise_bound(self.plan, F + 4)
         self.assertGreaterEqual(fb - math.log2(honest), 80)
 
-    # --- masks (#3) and conversion (#4) ---------------------------------------
+    # --- masks and conversion -------------------------------------------------
     def test_server_masks_uniform_over_zt(self):
         t = self.params.plain_modulus
         r = np.concatenate(
@@ -593,7 +593,7 @@ class TestHESecurity(unittest.TestCase):
             np.mean(q2["c0"] == self.query["c0"]), 1e-3
         )  # randomized encryption
 
-    # --- parameters (#5, #17) and randomness (#18) --------------------------
+    # --- parameters and randomness ------------------------------------------
     def test_default_parameters_are_128bit(self):
         p = he.BFVParams()
         self.assertGreaterEqual(p.poly_degree, 8192)

@@ -439,7 +439,7 @@ def test_upstream_shaft_trig_triple_is_real_valued_in_one_period():
 
 
 def test_one_period_mask_leaks_input_range():
-    """Why #18 matters: with t ~ U[0, P) the opened delta = x - t lies in
+    """Why this matters: with t ~ U[0, P) the opened delta = x - t lies in
     (x - P, x], so delta bounds x to one period, and inputs > P apart differ."""
     rng = np.random.default_rng(0)
     P = 16.0

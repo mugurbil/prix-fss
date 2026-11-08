@@ -5,18 +5,13 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Distributed communicator backed by jax.distributed."""
+"""Base communicator: collectives over point-to-point messages."""
 
 import functools
-import logging
-import os
 
-from jax._src.distributed import global_state
-import jax.distributed as jdist
 import jax.numpy as jnp
 import numpy as np
 
-from . import wire
 from .communicator import AsyncCommHandle
 from .communicator import Communicator
 from .communicator import _logging
@@ -29,56 +24,16 @@ def _maybe_async(result, async_op):
     return result
 
 
-class DistributedCommunicator(Communicator):
-    """Distributed communicator backed by jax.distributed's KV store."""
+class PeerCommunicator(Communicator):
+    """Communicator whose collectives are built from point-to-point messages.
+
+    Subclasses implement `_send_msg(src, dst, payload)` and
+    `_recv_msg(src, dst)` (in-order delivery per (src, dst) pair) plus
+    `initialize`; `TCPCommunicator` is the implementation.
+    """
 
     BYTES_PER_ELEMENT = 8
     _instance = None
-    _TIMEOUT_MS = 600_000
-
-    @classmethod
-    def initialize(
-        cls,
-        rank=None,
-        world_size=None,
-        evaluator_size=0,
-        coordinator_address=None,
-        init_ttp=False,
-    ):
-        """Initialize the singleton communicator instance."""
-        if cls._instance is not None:
-            return
-
-        if rank is None:
-            rank = int(
-                os.environ.get("JAX_PROCESS_INDEX", os.environ.get("RANK", 0))
-            )
-        if world_size is None:
-            world_size = int(
-                os.environ.get(
-                    "JAX_PROCESS_COUNT", os.environ.get("WORLD_SIZE", 1)
-                )
-            )
-        if coordinator_address is None:
-            coordinator_address = os.environ.get(
-                "JAX_COORDINATOR_ADDRESS",
-                os.environ.get("COORDINATOR_ADDRESS", "127.0.0.1:12345"),
-            )
-
-        total_processes = world_size + (1 if init_ttp else 0) + evaluator_size
-        if global_state.client is None and total_processes > 1:
-            jdist.initialize(
-                coordinator_address=coordinator_address,
-                num_processes=total_processes,
-                process_id=rank,
-            )
-
-        cls._instance = cls(
-            rank=rank,
-            world_size=world_size,
-            evaluator_size=evaluator_size,
-            init_ttp=init_ttp,
-        )
 
     def __init__(self, rank, world_size, evaluator_size=0, init_ttp=False):
         self.rank = rank
@@ -86,17 +41,9 @@ class DistributedCommunicator(Communicator):
         self.evaluator_size = evaluator_size
         self.ttp_initialized = init_ttp
         self.ttp_offset = 1 if init_ttp else 0
-        self._seq_counters = {}
         self._barrier_counter = 0
         self.reset_communication_stats()
         self._name = f"rank_{rank}"
-        if type(self) is DistributedCommunicator:
-            logging.warning(
-                "PriX DistributedCommunicator routes messages through the "
-                "unencrypted jax.distributed coordinator KV store. Use "
-                "transport='tcp' with tls={...} for multi-host deployments "
-                "with untrusted networks or coordinators."
-            )
 
         eval_base = self.world_size + self.ttp_offset
         self.eval_groups = [
@@ -121,55 +68,24 @@ class DistributedCommunicator(Communicator):
 
     @classmethod
     def shutdown(cls):
-        """Shut down the jax.distributed client and reset the singleton."""
-        if global_state.client is not None:
-            try:
-                jdist.shutdown()
-            except Exception:
-                pass
+        """Reset the singleton."""
         cls._instance = None
 
-    def _next_seq(self, src, dst):
-        key = (src, dst)
-        seq = self._seq_counters.get(key, 0)
-        self._seq_counters[key] = seq + 1
-        return seq
+    def _send_msg(self, src, dst, payload):
+        raise NotImplementedError
 
-    def _kv_put(self, src, dst, payload):
-        seq = self._next_seq(src, dst)
-        key = f"prix_msg_{src}_{dst}_{seq}"
-        data = b"".join(
-            bytes(p) if isinstance(p, memoryview) else p
-            for p in wire.encode(payload)
-        )
-        global_state.client.key_value_set(key, data)
-        self._account_send(dst, payload, wire_bytes=len(data))
-
-    def _kv_get(self, src, dst):
-        seq = self._next_seq(src, dst)
-        key = f"prix_msg_{src}_{dst}_{seq}"
-        client = global_state.client
-        data = client.blocking_key_value_get(key, self._TIMEOUT_MS)
-        # Each key is read exactly once (by `dst`): delete it so the
-        # coordinator's store does not grow for the lifetime of the run.
-        delete = getattr(client, "key_value_delete", None)
-        if delete is not None:
-            try:
-                delete(key)
-            except Exception as e:  # noqa: BLE001
-                logging.debug(f"PriX: could not delete KV key {key}: {e}")
-        self._account_wait(src)
-        return wire.decode(bytearray(data))
+    def _recv_msg(self, src, dst):
+        raise NotImplementedError
 
     def _put_to_mailbox(self, dst, payload):
-        self._kv_put(self.rank, dst, payload)
+        self._send_msg(self.rank, dst, payload)
 
     def _get_from_mailbox(self, src):
         if src is None:
             raise ValueError(
-                "DistributedCommunicatorrequires an explicit `src` rank."
+                "PeerCommunicator requires an explicit `src` rank."
             )
-        return src, self._kv_get(src, self.rank)
+        return src, self._recv_msg(src, self.rank)
 
     @staticmethod
     def _to_transport(array):
@@ -188,16 +104,15 @@ class DistributedCommunicator(Communicator):
     @_logging
     def send_obj(self, obj, dst, group=None):
         """Send an object to destination rank `dst`."""
-        self._kv_put(self.rank, dst, obj)
+        self._send_msg(self.rank, dst, obj)
 
     def recv_obj(self, src, group=None):
         """Receive an object from source rank `src`."""
         if src is None:
             raise ValueError(
-                "DistributedCommunicator.recv_obj requires an explicit "
-                "`src` rank."
+                "PeerCommunicator.recv_obj requires an explicit `src` rank."
             )
-        return self._kv_get(src, self.rank)
+        return self._recv_msg(src, self.rank)
 
     @_logging
     def broadcast_obj(self, obj, src, group=None):
@@ -206,24 +121,24 @@ class DistributedCommunicator(Communicator):
         if self.rank == src:
             for dst in targets:
                 if dst != self.rank:
-                    self._kv_put(self.rank, dst, obj)
+                    self._send_msg(self.rank, dst, obj)
             return obj
         else:
-            return self._kv_get(src, self.rank)
+            return self._recv_msg(src, self.rank)
 
     @_logging
     def send(self, array, dst):
         """Send an array to destination rank `dst`."""
-        self._kv_put(self.rank, dst, self._to_transport(array))
+        self._send_msg(self.rank, dst, self._to_transport(array))
 
     @_logging
     def recv(self, array=None, src=None):
         """Receive an array from source rank `src`."""
         if src is None:
             raise ValueError(
-                "DistributedCommunicator.recv requires an explicit `src` rank."
+                "PeerCommunicator.recv requires an explicit `src` rank."
             )
-        return self._from_transport(self._kv_get(src, self.rank))
+        return self._from_transport(self._recv_msg(src, self.rank))
 
     def isend(self, array, dst):
         """Asynchronously send an array to destination rank `dst`."""
@@ -268,14 +183,14 @@ class DistributedCommunicator(Communicator):
         if self.rank == src:
             for i in range(self.world_size):
                 if i != self.rank:
-                    self._kv_put(
+                    self._send_msg(
                         self.rank, i, self._to_transport(scatter_list[i])
                     )
             res = self._from_transport(
                 self._to_transport(scatter_list[self.rank])
             )
         else:
-            res = self._from_transport(self._kv_get(src, self.rank))
+            res = self._from_transport(self._recv_msg(src, self.rank))
         return _maybe_async(res, async_op)
 
     def _reduce_arrays(self, arrays, op="sum"):
@@ -296,14 +211,14 @@ class DistributedCommunicator(Communicator):
             payload = self._to_transport(array)
 
         if self.rank != dst:
-            self._kv_put(self.rank, dst, payload)
+            self._send_msg(self.rank, dst, payload)
             return _maybe_async(None, async_op)
         ordered = []
         for r in range(self.world_size):
             if r == self.rank:
                 ordered.append(payload)
             else:
-                ordered.append(self._kv_get(r, self.rank))
+                ordered.append(self._recv_msg(r, self.rank))
         return _maybe_async(
             self._combine(ordered, array, batched, op), async_op
         )
@@ -335,14 +250,14 @@ class DistributedCommunicator(Communicator):
 
         for dst in range(self.world_size):
             if dst != self.rank:
-                self._kv_put(self.rank, dst, payload)
+                self._send_msg(self.rank, dst, payload)
 
         ordered = []
         for r in range(self.world_size):
             if r == self.rank:
                 ordered.append(payload)
             else:
-                ordered.append(self._kv_get(r, self.rank))
+                ordered.append(self._recv_msg(r, self.rank))
         return _maybe_async(
             self._combine(ordered, array, batched, op), async_op
         )
@@ -352,14 +267,16 @@ class DistributedCommunicator(Communicator):
         """Gather arrays from all parties to `dst`."""
         payload = self._to_transport(array)
         if self.rank != dst:
-            self._kv_put(self.rank, dst, payload)
+            self._send_msg(self.rank, dst, payload)
             return _maybe_async(None, async_op)
         result = []
         for r in range(self.world_size):
             if r == self.rank:
                 result.append(self._from_transport(payload))
             else:
-                result.append(self._from_transport(self._kv_get(r, self.rank)))
+                result.append(
+                    self._from_transport(self._recv_msg(r, self.rank))
+                )
         return _maybe_async(result, async_op)
 
     @_logging
@@ -368,14 +285,16 @@ class DistributedCommunicator(Communicator):
         payload = self._to_transport(array)
         for dst in range(self.world_size):
             if dst != self.rank:
-                self._kv_put(self.rank, dst, payload)
+                self._send_msg(self.rank, dst, payload)
 
         result = []
         for r in range(self.world_size):
             if r == self.rank:
                 result.append(self._from_transport(payload))
             else:
-                result.append(self._from_transport(self._kv_get(r, self.rank)))
+                result.append(
+                    self._from_transport(self._recv_msg(r, self.rank))
+                )
         return _maybe_async(result, async_op)
 
     @_logging
@@ -386,10 +305,10 @@ class DistributedCommunicator(Communicator):
             payload = self._to_transport(array)
             for dst in targets:
                 if dst != self.rank:
-                    self._kv_put(self.rank, dst, payload)
+                    self._send_msg(self.rank, dst, payload)
             return _maybe_async(self._from_transport(payload), async_op)
         return _maybe_async(
-            self._from_transport(self._kv_get(src, self.rank)), async_op
+            self._from_transport(self._recv_msg(src, self.rank)), async_op
         )
 
     @_logging
@@ -403,9 +322,9 @@ class DistributedCommunicator(Communicator):
                 payload = self._to_transport(item)
                 for dst in group:
                     if dst != self.rank:
-                        self._kv_put(self.rank, dst, payload)
+                        self._send_msg(self.rank, dst, payload)
             elif self.rank in group:
-                recv_arr = self._from_transport(self._kv_get(src, self.rank))
+                recv_arr = self._from_transport(self._recv_msg(src, self.rank))
                 if hasattr(item, "share"):
                     item.share = recv_arr
                 else:
@@ -421,10 +340,10 @@ class DistributedCommunicator(Communicator):
         tag = self._barrier_counter
         for dst in range(self.world_size):
             if dst != self.rank:
-                self._kv_put(self.rank, dst, ("barrier", tag))
+                self._send_msg(self.rank, dst, ("barrier", tag))
         for src in range(self.world_size):
             if src != self.rank:
-                self._kv_get(src, self.rank)
+                self._recv_msg(src, self.rank)
 
     def get_world_size(self):
         """Return the number of computing parties."""
