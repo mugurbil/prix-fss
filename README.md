@@ -80,7 +80,6 @@ if __name__ == "__main__":
         "poly",
         "shaft",
         "crypten",
-        "fission",
     ]:
         out = prix.run(eval_gelu, world_size=2, mode=mode)
         print(f"[{mode:>8}]", out.round(4))

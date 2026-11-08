@@ -18,7 +18,9 @@ Quick examples (run each line in a separate terminal):
        python3 examples/multi_party_tcp.py --rank 0 --provider TFP
        python3 examples/multi_party_tcp.py --rank 1 --provider TFP
 
-  3. Four terminals in Fission hybrid-evaluator mode (parties, TTP, evaluator):
+  3. Four terminals in Fission hybrid-evaluator mode (parties, TTP, evaluator;
+     each needs PRIX_ALLOW_FISSION_REVEAL=1: the evaluator sees permuted
+     plaintext activations):
        python3 examples/multi_party_tcp.py --rank 0 --mode fission
        python3 examples/multi_party_tcp.py --rank 1 --mode fission
        python3 examples/multi_party_tcp.py --rank 2 --mode fission  # TTP dealer

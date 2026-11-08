@@ -25,6 +25,10 @@ import numpy as np
 import prix
 from prix import random as rand
 
+# Fission reveals permuted plaintext to its evaluator; tests opt in per case.
+fission_opt_in = mock.patch.dict(os.environ, {"PRIX_ALLOW_FISSION_REVEAL": "1"})
+
+
 # Presets checked for the dealer's view (fission's evaluator sees masked data
 # by design; it has its own tests).
 DEALER_VIEW_MODES = (
@@ -695,6 +699,7 @@ class TestFSSWorldSize(unittest.TestCase):
         self.assertIn("2-party only", message)
         self.assertEqual(protocol, "beaver")  # the session keeps its mode
 
+    @fission_opt_in
     def test_fission_without_evaluator_raises_and_restores_mode(self):
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("fission")
@@ -712,6 +717,7 @@ class TestFSSWorldSize(unittest.TestCase):
         self.assertIn("evaluator_size >= 1", msg_ov or "")
         np.testing.assert_allclose(relu_out, [0.0, 0.5, 1.5], atol=1e-2)
 
+    @fission_opt_in
     def test_fission_override_at_launch_spawns_evaluator(self):
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("crypten")
@@ -917,6 +923,7 @@ class TestProviderSecurity(unittest.TestCase):
         prof, keys = _run(_profile_party)
         self.assertEqual(prof["provider"], "TTP")
         self.assertFalse(prof["simulated_dealer"])
+        self.assertFalse(prof["fission_reveal"])
         self.assertTrue(prof["secure"])
         self.assertEqual(prof["seed_bits"], 128)
         self.assertIn(prof["prng_effective"], ("aes128-ni", "chacha12"))
@@ -1933,6 +1940,33 @@ class TestFissionMasks(unittest.TestCase):
         bits = np.unpackbits(m1.view(np.uint8))
         self.assertAlmostEqual(bits.mean(), 0.5, delta=0.02)
 
+    def test_fission_requires_explicit_opt_in(self):
+        """Fission is refused without an opt-in and recorded as insecure."""
+        opt_in = {"mpc.allow_fission_reveal": True}
+        with mock.patch.dict(os.environ):
+            os.environ.pop(prix.FISSION_OPT_IN_ENV, None)
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("fission")
+                with self.assertRaisesRegex(ValueError, "allow_fission"):
+                    prix._check_fission_opt_in()
+                prix.cfg.mpc.allow_fission_reveal = True
+                prix._check_fission_opt_in()
+            with self.assertRaisesRegex(ValueError, "allow_fission"):
+                _run(_fission_party, mode="fission", timeout=120)
+            with self.assertRaisesRegex(ValueError, "allow_fission"):
+                _run(
+                    _fission_party,
+                    mode="crypten",
+                    overrides={"functions.exp.method": "fission"},
+                    timeout=120,
+                )
+            prof, _ = _run(
+                _profile_party, mode="fission", overrides=opt_in, timeout=300
+            )
+        self.assertTrue(prof["fission_reveal"])
+        self.assertFalse(prof["secure"])
+
+    @fission_opt_in
     def test_fission_end_to_end(self):
         out = _run(_fission_party, mode="fission")
         np.testing.assert_allclose(

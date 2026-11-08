@@ -10,11 +10,15 @@
 import os
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 
 import prix
 import prix.nn as nn
+
+# Fission reveals permuted plaintext to its evaluator; tests opt in per case.
+fission_opt_in = mock.patch.dict(os.environ, {"PRIX_ALLOW_FISSION_REVEAL": "1"})
 
 
 def _large_return():
@@ -439,6 +443,7 @@ class TestRegressions(unittest.TestCase):
                 self.assertEqual(got.shape, ref.shape, name)
                 np.testing.assert_allclose(got, ref, atol=1e-2, err_msg=name)
 
+    @fission_opt_in
     def test_fission_mul_with_deferred_truncation(self):
         res = prix.run(
             _fission_deferred_precision,
@@ -449,11 +454,13 @@ class TestRegressions(unittest.TestCase):
         for name, (got, ref) in res.items():
             np.testing.assert_allclose(got, ref, atol=1e-2, err_msg=name)
 
+    @fission_opt_in
     def test_run_mode_does_not_change_caller_config(self):
         before = prix.cfg.encoder.truncation
         prix.run(_large_return, world_size=2, mode="fission", timeout=180)
         self.assertEqual(prix.cfg.encoder.truncation, before)
 
+    @fission_opt_in
     def test_multihead_attention_matches_plaintext(self):
         for mode in ("wave", "sigma", "shaft", "fission"):
             got, plain = prix.run(
@@ -543,6 +550,7 @@ class TestRegressions(unittest.TestCase):
         np.testing.assert_allclose(relu_o, np.maximum(x_np, 0.0), atol=1e-2)
         np.testing.assert_allclose(div_o, x_np / div_np, atol=1e-2)
 
+    @fission_opt_in
     def test_fission_multi_evaluator_and_ttp(self):
         from scipy.special import erf
 
@@ -565,6 +573,7 @@ class TestRegressions(unittest.TestCase):
             np.testing.assert_allclose(sm, sm_ref, atol=1e-4)
             np.testing.assert_allclose(ln, ln_ref, atol=1e-4)
 
+    @fission_opt_in
     def test_dense_accuracy_and_range_invariants_all_modes(self):
         from scipy.special import erf
 
@@ -1875,6 +1884,7 @@ def _masked_softmax_party():
 
 @slow
 class TestSoftmaxMask(unittest.TestCase):
+    @fission_opt_in
     def test_mask_in_every_softmax_method(self):
         for mode in (
             "shaft",
@@ -1963,6 +1973,7 @@ def _fission_party():
 
 
 class TestFissionPrecision(unittest.TestCase):
+    @fission_opt_in
     def test_square_and_max_of_deferred_products(self):
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("fission")

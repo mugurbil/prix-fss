@@ -8,9 +8,9 @@
 """Head-to-head benchmark: CrypTen (PyTorch) vs PriX (JAX), on CPU or GPU.
 
 The PyTorch baseline is the CrypTen-based reference implementation from
-https://github.com/jimouris/curl (a CrypTen fork that adds Curl wavelet LUTs and
-Fission evaluators), augmented with SHAFT (https://github.com/andeskyl/SHAFT,
-NDSS 2025). Both frameworks are benchmarked in five approximation modes:
+https://github.com/jimouris/curl (a CrypTen fork that adds Curl wavelet LUTs),
+augmented with SHAFT (https://github.com/andeskyl/SHAFT,
+NDSS 2025). Both frameworks are benchmarked in four approximation modes:
 
   crypten  - CrypTen's original approximations (Newton-Raphson, limit exp,
              Taylor erf, ...) with CrypTen truncation
@@ -20,7 +20,6 @@ NDSS 2025). Both frameworks are benchmarked in five approximation modes:
   shaft    - SHAFT constant-round Fourier-series activations & ODE softmax
              (prix/config/shaft.yaml)
   curl     - Curl wavelet look-up tables           (prix/config/curl.yaml)
-  fission  - Fission hybrid plaintext evaluator    (prix/config/fission.yaml)
 
 Each mode's YAML is deep-merged on top of the framework's default.yaml (so every
 key exists) and the provider is forced to TFP for both frameworks (PriX: with
@@ -57,18 +56,16 @@ import time
 import numpy as np
 
 MODES = [
-    # (key, title, config file (CrypTen-fork name), number of Fission
-    # evaluators)
-    ("default", "PriX default", "default.yaml", 0),
-    ("fss", "PriX FSS", "fss.yaml", 0),
-    ("crypten", "CrypTen approximations", "approximations.yaml", 0),
-    ("poly", "PUMA/Nimbus piecewise poly", "poly.yaml", 0),
-    ("shaft", "SHAFT (Fourier + ODE)", "shaft.yaml", 0),
-    ("curl", "Curl wavelet LUTs", "curl.yaml", 0),
-    ("fission", "Fission evaluator", "fission.yaml", 1),
+    # (key, title, config file (CrypTen-fork name))
+    ("default", "PriX default", "default.yaml"),
+    ("fss", "PriX FSS", "fss.yaml"),
+    ("crypten", "CrypTen approximations", "approximations.yaml"),
+    ("poly", "PUMA/Nimbus piecewise poly", "poly.yaml"),
+    ("shaft", "SHAFT (Fourier + ODE)", "shaft.yaml"),
+    ("curl", "Curl wavelet LUTs", "curl.yaml"),
 ]
 MODE_KEYS = [m[0] for m in MODES]
-CRYPTEN_MODES = ("crypten", "poly", "shaft", "curl", "fission")
+CRYPTEN_MODES = ("crypten", "poly", "shaft", "curl")
 SHAFT_BASELINE_LABEL = (
     "SHAFT baseline runs against official upstream andeskyl/SHAFT repository "
     "(NDSS 2025); TFP simulated dealer"
@@ -975,7 +972,7 @@ def run_prix(
     from prix.launcher import MultiProcessLauncher
 
     results = {}
-    for key, _title, cfg_name, n_eval in MODES:
+    for key, _title, cfg_name in MODES:
         if key not in modes:
             continue
         cfg_path = _merged_config(prix_root, cfg_name, tmp_dir, "prix")
@@ -997,7 +994,7 @@ def run_prix(
         )
         launcher = MultiProcessLauncher(
             2,
-            n_eval,
+            0,
             _prix_worker,
             args,
             cfg_file=cfg_path,
@@ -1257,7 +1254,7 @@ def run_baseline(
 ):
     """Run baseline benchmark modes (SHAFT or CrypTen/Curl)."""
     results = {}
-    for key, _title, cfg_name, n_eval in MODES:
+    for key, _title, cfg_name in MODES:
         if key not in modes or key not in CRYPTEN_MODES:
             continue
         is_shaft = key.startswith("shaft")
@@ -1292,38 +1289,13 @@ def run_baseline(
             multi_gpu=False,
             **bench_args,
         )
-        if n_eval > 0:
-            if root_dir not in sys.path:
-                sys.path.insert(0, root_dir)
-            _apply_baseline_runtime_shims("curl")
-            from examples.multiprocess_launcher import MultiProcessLauncher
-
-            # The launcher calls set_start_method("spawn") without force,
-            # which raises once torch/CUDA has fixed the parent's context.
-            if mp.get_start_method(allow_none=True) is not None:
-                mp.set_start_method("spawn", force=True)
-                set_sm = mp.set_start_method
-                mp.set_start_method = lambda m, force=False: None
-            else:
-                set_sm = None
-            try:
-                launcher = MultiProcessLauncher(
-                    2, n_eval, _run_baseline_worker, args, cfg_file=cfg_path
-                )
-            finally:
-                if set_sm is not None:
-                    mp.set_start_method = set_sm
-            launcher.start()
-            launcher.join()
-            launcher.terminate()
-        else:
-            _launch_baseline_mp(
-                2,
-                _run_baseline_worker,
-                args,
-                root_dir=root_dir,
-                extra_path=extra_path,
-            )
+        _launch_baseline_mp(
+            2,
+            _run_baseline_worker,
+            args,
+            root_dir=root_dir,
+            extra_path=extra_path,
+        )
         results[key] = _load_part(part)
     return results
 
@@ -1349,7 +1321,7 @@ def print_report(data):
 
     print("\n### Private LLM inference: all modes (ms)")
     hdr = ["Model"]
-    for _key, title, _, _ in MODES:
+    for _key, title, _ in MODES:
         hdr += [f"CrypTen · {title}", f"PriX · {title}"]
     print("| " + " | ".join(hdr) + " |")
     print("|---|" + "---:|" * (len(hdr) - 1))
@@ -1369,7 +1341,7 @@ def print_report(data):
             ]
         print("| " + " | ".join(row) + " |")
 
-    for key, title, _, _ in MODES:
+    for key, title, _ in MODES:
         for section, sec_title in [
             ("llm", "Private LLM inference"),
             ("micro", "MPC primitives & nonlinearities"),
@@ -1397,7 +1369,7 @@ def print_report(data):
     )
     if has_micro_acc:
         print("\n### Accuracy: Micro-ops vs FP64 reference")
-        for key, title, _, _ in MODES:
+        for key, title, _ in MODES:
             c_acc = c_all.get(key, {}).get("accuracy", {}).get("micro", {})
             p_acc = p_all.get(key, {}).get("accuracy", {}).get("micro", {})
             if not c_acc and not p_acc:
@@ -1441,7 +1413,7 @@ def print_report(data):
         )
         if has_llm_acc:
             print("\n### Accuracy: LLM inference vs Plaintext model")
-            for key, title, _, _ in MODES:
+            for key, title, _ in MODES:
                 c_acc = c_all.get(key, {}).get("accuracy", {}).get("llm", {})
                 p_acc = p_all.get(key, {}).get("accuracy", {}).get("llm", {})
                 if not c_acc and not p_acc:

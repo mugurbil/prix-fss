@@ -519,15 +519,19 @@ class MultiProcessLauncher:
                 object.__getattribute__(cfg, "config")
             )
             prev_sim = bool(getattr(cfg.mpc, "simulated_dealer", False))
+            prev_fission = bool(cfg.mpc.get("allow_fission_reveal", False))
             cfg.load_config(cfg_file)
             if prev_sim:
                 cfg.mpc.simulated_dealer = True
+            if prev_fission:
+                cfg.mpc.allow_fission_reveal = True
 
         # Refuse in caller's process so the error names the cause.
         import prix
 
         try:
             prix._check_fss_world_size(world_size)
+            prix._check_fission_opt_in()
         except ValueError:
             if caller_config is not None:
                 cfg.set_config(caller_config)

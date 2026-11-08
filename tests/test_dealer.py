@@ -7,11 +7,16 @@
 
 """Real dealers: masked static weights (the dealer never sees the model)."""
 
+import os
 import unittest
+from unittest import mock
 
 import numpy as np
 
 import prix
+
+# Fission reveals permuted plaintext to its evaluator; tests opt in per case.
+fission_opt_in = mock.patch.dict(os.environ, {"PRIX_ALLOW_FISSION_REVEAL": "1"})
 
 
 def _linear_party():
@@ -363,6 +368,7 @@ class TestOfflineDealer(unittest.TestCase):
         ):
             self._network(mode)
 
+    @fission_opt_in
     def test_fission(self):
         self._network("fission", n=1)
 

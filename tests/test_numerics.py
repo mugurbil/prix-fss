@@ -17,9 +17,14 @@ import math
 import os
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 import yaml
+
+# Fission reveals permuted plaintext to its evaluator; tests opt in per case.
+fission_opt_in = mock.patch.dict(os.environ, {"PRIX_ALLOW_FISSION_REVEAL": "1"})
+
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_DIR = os.path.join(ROOT, "prix", "config")
@@ -457,8 +462,11 @@ class TestPresetLists(unittest.TestCase):
                 re.findall(r'`"(\w+)"`', api.group(1))
             ),
         }
+        # Mode loops run each preset, so they skip Fission (explicit opt-in).
+        runnable = self._presets() - {"fission"}
         for where, names in lists.items():
-            self.assertEqual(names, self._presets(), where)
+            want = runnable if where.endswith("mode loop") else self._presets()
+            self.assertEqual(names, want, where)
 
     def test_removed_preset_files_are_gone(self):
         from prix.config.config import PrixConfig
@@ -942,6 +950,7 @@ class TestMPCNumerics(unittest.TestCase):
             np.all(rec_err <= np.maximum(0.01 / v, 2.0**-16)), rec_err
         )  # 1% or 4 ULP at f=18
 
+    @fission_opt_in
     def test_fission_rowwise_per_row_permutation(self):
         import prix
 

@@ -4,6 +4,7 @@ import math
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import jax
 import jax.numpy as jnp
@@ -19,6 +20,9 @@ from prix.random import chebyshev_series
 from prix.random import generate_kbit_random_tensor
 from prix.random import generate_permutation
 from prix.random import generate_random_ring_element
+
+# Fission reveals permuted plaintext to its evaluator; tests opt in per case.
+fission_opt_in = mock.patch.dict(os.environ, {"PRIX_ALLOW_FISSION_REVEAL": "1"})
 
 
 def _run_mpc(fn, world_size=2, evaluator_size=0, cfg_file=None):
@@ -560,6 +564,7 @@ class TestPrix(unittest.TestCase):
         approx_cfg = cfg.resolve_config_path("crypten")
         _run_mpc(_worker_approximations, cfg_file=approx_cfg)
 
+    @fission_opt_in
     def test_06_fission_evaluator(self):
         fission_cfg = cfg.resolve_config_path("fission")
         _run_mpc(
@@ -588,6 +593,7 @@ class TestPrix(unittest.TestCase):
             if os.path.exists(ttp_cfg):
                 os.remove(ttp_cfg)
 
+    @fission_opt_in
     def test_08_nn_and_llms(self):
         fission_cfg = cfg.resolve_config_path("fission")
         _run_mpc(
@@ -633,6 +639,7 @@ class TestPrix(unittest.TestCase):
             )
         self.assertEqual(method, "poly")
 
+    @fission_opt_in
     def test_10_researcher_ergonomics(self):
         for mode in ("crypten", "shaft", "curl", "fission"):
             prix.set_mode(mode)

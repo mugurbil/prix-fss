@@ -21,6 +21,9 @@ from unittest import mock
 import prix
 from prix import launcher
 
+# Fission reveals permuted plaintext to its evaluator; tests opt in per case.
+fission_opt_in = mock.patch.dict(os.environ, {"PRIX_ALLOW_FISSION_REVEAL": "1"})
+
 
 class TestPlanDevices(unittest.TestCase):
     def test_no_tpu_makes_no_env_changes(self):
@@ -131,9 +134,13 @@ class TestLaunchWithDevices(unittest.TestCase):
             cfg.mpc.provider = old
         self.assertEqual(backend, "cpu")
         self.assertAlmostEqual(total, 3.0, places=3)
-        backend, _, total = prix.run(
-            _backend_and_sum, world_size=2, device="cpu", mode="fission"
-        )
+        with fission_opt_in:
+            backend, _, total = prix.run(
+                _backend_and_sum,
+                world_size=2,
+                device="cpu",
+                mode="fission",
+            )
         self.assertEqual(backend, "cpu")
         self.assertAlmostEqual(total, 3.0, places=3)
 

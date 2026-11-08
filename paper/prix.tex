@@ -115,7 +115,7 @@ We reimplement these protocols on a common substrate and find that their approxi
 We trace these failures to the inverse square root in LayerNorm and RMSNorm, whose inputs in real models span 12 orders of magnitude, and to the first-order truncation bias of piecewise-constant lookup tables.
 
 We present \textbf{PriX}, an MPC framework for transformers built on JAX that compiles local protocol steps into fused XLA kernels across CPU, GPU, and TPU clusters.
-PriX unifies 10 protocol presets spanning 8 protocol families behind a single API and fixed-point layer, supporting both private inference and secret-shared reverse-mode autograd.
+PriX unifies 9 protocol presets spanning 7 protocol families behind a single API and fixed-point layer, supporting both private inference and secret-shared reverse-mode autograd.
 Its default mode evaluates nonlinearities via FSS or 2-round dealer-assisted one-hot comparisons, first-order splines fitted at Chebyshev nodes, a four-window range-extended inverse square root, and tail-safe gating.
 On 12-layer BERT-base, PriX reproduces the plaintext prediction on every evaluated SST-2, MRPC, and MNLI example, achieving $6.4\times$ lower block error than SIGMA with \FssVsSigmaRoundsPct\% fewer rounds and \FssVsSigmaKeyPct\% smaller keys.
 On real checkpoints (Qwen3, SmolLM2, Gemma~3, Gemma~2, ViT), PriX maintains high fidelity where prior methods diverge.
@@ -142,7 +142,7 @@ A recent line of specialized protocols has cut this overhead:
     \item \textbf{Fourier series.} SHAFT~\cite{kei2025shaft} computes activations via one-round trigonometric triples and evaluates $\operatorname{Softmax}$ via a numerical ODE solver.
     \item \textbf{Piecewise polynomials.} PUMA~\cite{dong2023puma}, BOLT~\cite{pang2024bolt}, and Nimbus~\cite{li2024nimbus} evaluate low-degree polynomials selected by secure comparison circuits.
     \item \textbf{Fused gates.} FuseFSS~\cite{fusefss2026} schedules interval comparisons and polynomial evaluation into single-gate FSS lookups.
-    \item \textbf{Third-party evaluation.} Fission~\cite{ugurbil2025fission} delegates nonlinearities to a third non-colluding party operating on randomly permuted plaintext activations.
+    \item \textbf{Third-party evaluation.} Fission~\cite{ugurbil2025fission} delegates nonlinearities to a third non-colluding party operating on randomly permuted plaintext activations. The permutation hides positions, not values, so this approach falls outside the threat model of the presets we evaluate (\S\ref{sec:security}).
 \end{itemize}
 
 Despite these innovations, two fundamental problems hinder the field.
@@ -160,7 +160,7 @@ Our root-cause analysis isolates two primary failure modes: normalization inputs
 
 To resolve these challenges, we introduce \textbf{PriX} (\emph{Private Transformers Accelerated with JAX}), a high-performance MPC framework built on JAX and XLA~\cite{bradbury2018jax}.
 PriX compiles the local computation between communication rounds into fused XLA kernels on CPUs, GPUs, and TPUs, eliminating Python interpreter overhead.
-PriX unifies 10 protocol presets spanning 8 protocol families behind one API and one fixed-point layer.
+PriX unifies 9 protocol presets spanning 7 protocol families behind one API and one fixed-point layer.
 PriX provides three accurate modes for private transformers:
 \begin{enumerate}
     \item \texttt{default} ($N \ge 2$, Beaver/one-hot): Combines 2-round dynamic-programming-balanced one-hot comparisons, exact floor spline indexing, 4-window range-extended $\operatorname{inv\_sqrt}$, and tail-safe Chebyshev splines (87 rounds, 79.2 MB online, 1.71 GB offline material, 0.00021 block MAE on BERT-base $L=128$).
@@ -243,7 +243,7 @@ The primary setting consists of two computing parties $P_0$ (evaluator/server) a
 The dealer does not collude with either party.
 In $N$-party presets (\texttt{default}, \texttt{poly}, \texttt{crypten}), up to $N-1$ computing parties may be corrupted.
 PriX guarantees that no party learns any information about the other party's private inputs or model weights beyond the output and public model metadata (layer shapes and sequence lengths).
-Opt-in relaxations are explicitly isolated: revealed MoE routing opens expert indices, speculative decoding opens accepted token counts, and \texttt{fission} reveals permuted plaintext activations to a third party (\S\ref{sec:security}).
+Opt-in relaxations are explicitly isolated: revealed MoE routing opens expert indices, speculative decoding opens accepted token counts, and the Fission evaluator mode, which requires an explicit opt-in (\texttt{mpc.allow\_fission\_reveal}), reveals permuted plaintext activations to a third party. Fission is not a preset and is excluded from our evaluation (\S\ref{sec:security}).
 
 %======================================================================
 \section{Cryptographic Nonlinearity Protocols}
@@ -416,7 +416,7 @@ As in FuseFSS, the truncation of the producing linear layer is folded into the g
 \begin{table*}[t]
 \centering
 \small
-\caption{The 10 protocol presets unified in PriX. Rounds and traffic are measured for one batched $\operatorname{GeLU}$ over 4,096 elements in $[-4, 4]$ ($f = 16$, 2 parties): rounds are synchronous network wait points; traffic is bytes sent per element by each party (for \texttt{fission}, to the evaluator). Truncation specifies both LUT indexing (right-shift by $\mathfrak{j}$) and product rescaling (right-shift by $f$).}
+\caption{The 9 protocol presets unified in PriX. Rounds and traffic are measured for one batched $\operatorname{GeLU}$ over 4,096 elements in $[-4, 4]$ ($f = 16$, 2 parties): rounds are synchronous network wait points; traffic is bytes sent per element by each party. Truncation specifies both LUT indexing (right-shift by $\mathfrak{j}$) and product rescaling (right-shift by $f$).}
 \label{tab:protocol_landscape}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{lllccc}
@@ -432,7 +432,6 @@ As in FuseFSS, the truncation of the producing linear layer is folded into the g
 \texttt{shaft} & 1-Round Fourier Series + ODE Softmax~\cite{kei2025shaft} & Probabilistic $\mathsf{TruncPr}$ & 5 & 43.4 B/elem & $N \ge 2$ \\
 \texttt{poly} & PUMA/BOLT/Nimbus Piecewise Polynomials~\cite{dong2023puma,pang2024bolt,li2024nimbus} & Probabilistic $\mathsf{TruncPr}$ & 8 & 91.4 B/elem & $N \ge 2$ \\
 \texttt{crypten} & Limit Exp + Newton--Raphson Reciprocal/InvSqrt~\cite{knott2021crypten} & Probabilistic $\mathsf{TruncPr}$ & 81 & 760.0 B/elem & $N \ge 2$ \\
-\texttt{fission} & Hybrid Permute-and-Reveal Evaluator~\cite{ugurbil2025fission} & Plaintext exact float64 & 1 & 8.0 B/elem & $N \ge 2$ (+1 eval) \\
 \bottomrule
 \end{tabular}%
 }
@@ -440,7 +439,7 @@ As in FuseFSS, the truncation of the producing linear layer is folded into the g
 
 \subsection{Unified Protocol Presets}
 \label{sec:presets}
-Table~\ref{tab:protocol_landscape} presents all 10 protocol presets supported in PriX, sharing the exact same fixed-point representation ($\Zring$, $f = 16$).
+Table~\ref{tab:protocol_landscape} presents all 9 protocol presets supported in PriX, sharing the exact same fixed-point representation ($\Zring$, $f = 16$).
 All presets strictly enforce secure interactive truncation ($\mathsf{TruncPr}$ or $\Pi^{\text{ARS}}$); insecure local share shifts are unconditionally rejected across the entire library.
 
 %======================================================================
@@ -594,7 +593,7 @@ Accuracy is evaluated against plaintext 32-bit floating-point execution.
 \subsection{Compiler Isolation: PriX vs.\ CrypTen}
 \label{sec:eval_crypten}
 To isolate the speedup resulting from XLA compilation, limb-GEMM fusion, and asynchronous execution from mathematical approximation differences, we evaluate PriX and CrypTen on identical protocol mathematics.
-Both frameworks execute the five CrypTen-compatible presets (\texttt{crypten}, \texttt{poly}, \texttt{shaft}, \texttt{curl}, \texttt{fission}) across 5 model architectures (\texttt{BertTiny}, \texttt{BertBase}, \texttt{GPT2}, \texttt{Llama-768}, \texttt{ModernBERT}) at sequence length $L = 16$.
+Both frameworks execute the four CrypTen-compatible presets (\texttt{crypten}, \texttt{poly}, \texttt{shaft}, \texttt{curl}) across 5 model architectures (\texttt{BertTiny}, \texttt{BertBase}, \texttt{GPT2}, \texttt{Llama-768}, \texttt{ModernBERT}) at sequence length $L = 16$.
 
 Across all \cpuNumConfigs{} matched configurations (Figure~\ref{fig:crypten_speedups} and Appendix~\ref{app:full_tables}):
 \begin{itemize}
@@ -783,10 +782,14 @@ Our audit uncovered critical input-recovery vulnerabilities in two published sys
     PriX's \texttt{shaft} samples $t \leftarrow \Zring$ and reduces modulo $P \cdot 2^f$ locally, guaranteeing uniform masking.
 \end{itemize}
 
-\paragraph{Opt-in leakage and PRG overhead.}
-PriX's \texttt{fission} mode evaluates nonlinearities on permuted plaintext activations using independent per-row column permutations.
-While this disrupts the cross-row token Gram matrix $X X^\top$, activation multisets remain exposed.
-Following Li et al.~\cite{li2026shuffling}, who showed that shuffled activations can be aligned across layers to reconstruct weights, \texttt{fission} does not achieve simulation-based cryptographic privacy and is categorized as an experimental leakage baseline.
+\paragraph{Fission is not a preset.}
+Fission~\cite{ugurbil2025fission} sends each nonlinearity's input to a third, non-colluding evaluator as plaintext under a random permutation, so the evaluator learns every activation value; only its position is hidden.
+PriX's implementation draws an independent column permutation for every row, which hides the cross-row token Gram matrix $X X^\top$, but each row's multiset of activations remains exposed, together with its statistics (maxima, means and variances for $\operatorname{Softmax}$ and $\operatorname{LayerNorm}$).
+Li et al.~\cite{li2026shuffling} showed that shuffled activations can be aligned across layers to reconstruct weights.
+Fission therefore admits no simulation-based proof against the evaluator, and its costs (1 round, exact float64 nonlinearities) are not comparable with those of the presets.
+PriX keeps the Fission evaluator mode in the library only behind an explicit opt-in (\texttt{mpc.allow\_fission\_reveal} or \texttt{PRIX\_ALLOW\_FISSION\_REVEAL=1}); \texttt{prix.security\_profile()} reports such sessions as insecure, and we exclude it from every table and figure.
+
+\paragraph{PRG overhead.}
 
 Table~\ref{tab:prg} quantifies PRG overhead: software ChaCha12/20 induces a \textbf{25.1$\times$--47.9$\times$} slowdown on FSS tree-heavy presets (\texttt{sigma}, \texttt{wave}), whereas PriX \texttt{default} (using $\Pi_{\text{OneHot-Cmp}}$) experiences only a 1.02$\times$--1.18$\times$ impact, making it practical on hardware lacking AES-NI.
 
@@ -1024,28 +1027,28 @@ In local evaluation, speculative decoding achieves a $1.8\times$--$2.4\times$ wa
 \label{app:full_tables}
 %======================================================================
 
-Tables~\ref{tab:all_hardware_llm} and~\ref{tab:all_hardware_ops} report complete measurements across all 75 configurations on Intel Xeon CPU, Tesla T4 GPU, and A100 GPU.
+Tables~\ref{tab:all_hardware_llm} and~\ref{tab:all_hardware_ops} report complete measurements across all \cpuNumConfigs{} configurations on Intel Xeon CPU, Tesla T4 GPU, and A100 GPU.
 
 \begin{table*}[t]
 \centering
 \caption{End-to-end latency of transformer blocks across hardware accelerators (Intel Xeon CPU, Tesla T4 GPU, A100 GPU, 2 parties, loopback TCP, $L=16$).}
 \label{tab:all_hardware_llm}
 \resizebox{\textwidth}{!}{%
-\begin{tabular}{@{}lrrrrrrrrrr@{}}
+\begin{tabular}{@{}lrrrrrrrr@{}}
 \toprule
-& \multicolumn{2}{c}{\textbf{CrypTen Approx.}} & \multicolumn{2}{c}{\textbf{Piecewise Poly}} & \multicolumn{2}{c}{\textbf{SHAFT (Fourier+ODE)}} & \multicolumn{2}{c}{\textbf{Curl Wavelet LUTs}} & \multicolumn{2}{c}{\textbf{Fission Evaluator}} \\
-\cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7} \cmidrule(lr){8-9} \cmidrule(lr){10-11}
-\textbf{Model} & CrypTen & \textbf{PriX (Speedup)} & CrypTen & \textbf{PriX (Speedup)} & CrypTen & \textbf{PriX (Speedup)} & CrypTen & \textbf{PriX (Speedup)} & CrypTen & \textbf{PriX (Speedup)} \\
+& \multicolumn{2}{c}{\textbf{CrypTen Approx.}} & \multicolumn{2}{c}{\textbf{Piecewise Poly}} & \multicolumn{2}{c}{\textbf{SHAFT (Fourier+ODE)}} & \multicolumn{2}{c}{\textbf{Curl Wavelet LUTs}} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7} \cmidrule(lr){8-9}
+\textbf{Model} & CrypTen & \textbf{PriX (Speedup)} & CrypTen & \textbf{PriX (Speedup)} & CrypTen & \textbf{PriX (Speedup)} & CrypTen & \textbf{PriX (Speedup)} \\
 \midrule
-\multicolumn{11}{@{}l}{\textit{CPU: Intel Xeon @ 2.20 GHz (2 parties, loopback TCP)}} \\
+\multicolumn{9}{@{}l}{\textit{CPU: Intel Xeon @ 2.20 GHz (2 parties, loopback TCP)}} \\
 \midrule
 \input{tables/cpu_llm}\\
 \midrule
-\multicolumn{11}{@{}l}{\textit{Tesla T4 GPU (2 parties, loopback TCP)}} \\
+\multicolumn{9}{@{}l}{\textit{Tesla T4 GPU (2 parties, loopback TCP)}} \\
 \midrule
 \input{tables/gpu_llm}\\
 \midrule
-\multicolumn{11}{@{}l}{\textit{A100 GPU (2 parties, loopback TCP)}} \\
+\multicolumn{9}{@{}l}{\textit{A100 GPU (2 parties, loopback TCP)}} \\
 \midrule
 \input{tables/a100_llm}\\
 \bottomrule
@@ -1058,19 +1061,19 @@ Tables~\ref{tab:all_hardware_llm} and~\ref{tab:all_hardware_ops} report complete
 \caption{Latency of elementary MPC primitives and nonlinearities across Intel Xeon CPU, Tesla T4 GPU, and A100 GPU (2 parties).}
 \label{tab:all_hardware_ops}
 \resizebox{\textwidth}{!}{%
-\begin{tabular}{@{}lrrrrr@{}}
+\begin{tabular}{@{}lrrrr@{}}
 \toprule
-\textbf{Operation (Shape)} & \textbf{CrypTen Approx.} & \textbf{Piecewise Poly} & \textbf{SHAFT (Fourier+ODE)} & \textbf{Curl Wavelet LUTs} & \textbf{Fission Evaluator} \\
+\textbf{Operation (Shape)} & \textbf{CrypTen Approx.} & \textbf{Piecewise Poly} & \textbf{SHAFT (Fourier+ODE)} & \textbf{Curl Wavelet LUTs} \\
 \midrule
-\multicolumn{6}{@{}l}{\textit{CPU: Intel Xeon @ 2.20 GHz}} \\
+\multicolumn{5}{@{}l}{\textit{CPU: Intel Xeon @ 2.20 GHz}} \\
 \midrule
 \input{tables/cpu_ops}\\
 \midrule
-\multicolumn{6}{@{}l}{\textit{Tesla T4 GPU}} \\
+\multicolumn{5}{@{}l}{\textit{Tesla T4 GPU}} \\
 \midrule
 \input{tables/gpu_ops}\\
 \midrule
-\multicolumn{6}{@{}l}{\textit{A100 GPU}} \\
+\multicolumn{5}{@{}l}{\textit{A100 GPU}} \\
 \midrule
 \input{tables/a100_ops}\\
 \bottomrule

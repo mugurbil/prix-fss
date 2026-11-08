@@ -8,7 +8,7 @@
 - **`prix.run(fn, *args, world_size=2, mode=None, evaluator_size=0, device=None, cfg_file=None, timeout=None, start_method=None, transport=None, tls=None, network=None, dealer=None, pin_cores=None, **kwargs)`**
   Functional equivalent of `@prix.mpc.run_multiprocess`: runs `fn(*args, **kwargs)` across `world_size` MPC parties and returns Party 0's result.
   - With the default provider (`mpc.provider: "TTP"`) and two or more parties it also starts the dealer process (rank `world_size`); with `mpc.dealer` set it does not (bundles come from `dealer=` or from files).
-  - Automatically sets `evaluator_size=1` when `mode="fission"`.
+  - Automatically sets `evaluator_size=1` when `mode="fission"`. Fission needs the opt-in `mpc.allow_fission_reveal: True` or `PRIX_ALLOW_FISSION_REVEAL=1` in the parent ([Modes](modes_and_configuration.md)).
   - `network="lan" | "wan" | (latency_ms, bandwidth_mbps)` emulates a network between the local processes (`"lan"`: 0.1 ms one-way, 10 Gbit/s; `"wan"`: 20 ms, 100 Mbit/s; see [Transports](transports.md#emulating-lan-and-wan-on-one-machine)).
   - `dealer=prix.dealer.Job(trace, n)` adds an offline dealer process ([Offline dealer](dealer.md)).
   - `pin_cores=True` (or `PRIX_PIN_CORES=1`) gives every local process a disjoint CPU set and sizes its thread pools; `prix.launcher.runtime_env()` reports the placement.

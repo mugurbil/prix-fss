@@ -74,7 +74,6 @@ if __name__ == "__main__":
         "poly",
         "shaft",
         "crypten",
-        "fission",
     ]:
         print(
             f"[{mode:>8}]",

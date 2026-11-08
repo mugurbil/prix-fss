@@ -13,11 +13,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
 import prix
 from prix.communicator import wire
+
+# Fission reveals permuted plaintext to its evaluator; tests opt in per case.
+fission_opt_in = mock.patch.dict(os.environ, {"PRIX_ALLOW_FISSION_REVEAL": "1"})
 
 
 def _workload():
@@ -159,6 +163,7 @@ class TestWire(unittest.TestCase):
 
 
 class TestTCPTransport(unittest.TestCase):
+    @fission_opt_in
     def test_modes_over_tcp(self):
         for mode in ("crypten", "curl", "fission"):
             _check(

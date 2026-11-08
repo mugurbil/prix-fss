@@ -1600,7 +1600,6 @@ def test_prix_vs_crypten_micro_refs_and_modes():
         "poly",
         "shaft",
         "curl",
-        "fission",
     ):
         assert expected in mode_keys, f"Missing mode {expected}"
 

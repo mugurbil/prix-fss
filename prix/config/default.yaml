@@ -151,6 +151,7 @@ mpc:
   active_security: False   # Beaver-sacrifice consistency check on mul/matmul/conv (prix.security); NOT malicious security
   provider: "TTP"          # TTP: a separate, non-colluding dealer process (secure default) | TFP: the SIMULATED dealer (parties derive the dealer randomness from shared seeds: NO privacy; cost benchmarks only, needs simulated_dealer: True) | TFP_INSECURE_SIMULATION (= TFP + simulated_dealer)
   simulated_dealer: False  # explicit opt-in to the insecure simulated dealer (provider TFP); also PRIX_SIMULATED_DEALER=1; recorded by prix.security_profile()
+  allow_fission_reveal: False  # explicit opt-in to Fission (mode "fission" or any method "fission"): the evaluator sees permuted plaintext activations, so it is NOT private; also PRIX_ALLOW_FISSION_REVEAL=1; recorded by prix.security_profile()
   dealer: False   # True: an offline dealer process (prix.dealer, TTP slot) ships preprocessing bundles; "files": bundles loaded from files (prix.preprocessing.load); parties then only replay bundles
   prng: "auto"             # stream PRG for triples / masks (128-bit keys): auto (aes128-ni on CPU with AES-NI, else chacha12) | aes128-ni | chacha12 | siphash24
   fss_prg: "auto"          # PRG for DPF/DCF trees (128-bit seeds): auto (aes128-ni on CPU with AES-NI, else chacha<fss_prg_rounds>) | aes128-ni (fixed-key AES MMO) | chacha | chacha12 | chacha20

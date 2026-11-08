@@ -73,7 +73,6 @@ PALETTE = {
     "shaft": "#9467bd",  # Purple
     "poly": "#17becf",  # Sky blue
     "crypten": "#7f7f7f",  # Neutral gray
-    "fission": "#8c564b",  # Brown
     "baseline": "#444444",
 }
 
@@ -90,7 +89,7 @@ def load_json(filename):
 
 def _load_cpu_crypten():
     """Load CPU CrypTen benchmark results (prefer Xeon, fallback EPYC)."""
-    modes = ("crypten", "poly", "shaft", "curl", "fission")
+    modes = ("crypten", "poly", "shaft", "curl")
     for fname, label in (
         ("cpu_intel_xeon.json", "CPU (Intel Xeon @ 2.20 GHz)"),
         ("cpu_amd_epyc_7b12.json", "CPU (AMD EPYC)"),
@@ -193,7 +192,7 @@ def plot_fig1_teaser():
     total_speedups, online_speedups = [], []
     for d in [cpu, t4, a100]:
         ts, os_list = [], []
-        for m in ["crypten", "poly", "shaft", "curl", "fission"]:
+        for m in ["crypten", "poly", "shaft", "curl"]:
             for b in d["prix"][m]["llm"]:
                 c_val = d["crypten"][m]["llm"][b]
                 p_val = d["prix"][m]["llm"][b]
@@ -308,20 +307,18 @@ def plot_fig3_crypten_speedup():
         ("poly", "Poly"),
         ("shaft", "SHAFT"),
         ("curl", "Curl"),
-        ("fission", "Fission"),
     ]
     mode_colors = [
         PALETTE["crypten"],
         PALETTE["poly"],
         PALETTE["shaft"],
         PALETTE["curl"],
-        PALETTE["fission"],
     ]
 
     for ax_idx, (d, title) in enumerate(datasets):
         ax = axes[ax_idx]
         x = np.arange(len(models))
-        w = 0.15
+        w = 0.18
         all_speedups = []
 
         for m_idx, (m, label) in enumerate(modes):
@@ -334,7 +331,7 @@ def plot_fig3_crypten_speedup():
                 ratio = c_s / p_s
                 sp.append(ratio)
                 all_speedups.append(ratio)
-            offset = (m_idx - 2) * w
+            offset = (m_idx - 1.5) * w
             ax.bar(
                 x + offset,
                 sp,

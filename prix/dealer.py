@@ -86,6 +86,7 @@ _HASH_EXCLUDE = {
     ("mpc", "provider"),
     ("mpc", "dealer"),
     ("mpc", "simulated_dealer"),
+    ("mpc", "allow_fission_reveal"),
     (
         "mpc",
         "fss_prg_rounds",

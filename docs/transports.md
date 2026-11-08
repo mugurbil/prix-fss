@@ -99,14 +99,14 @@ python3 examples/multi_party_tcp.py --rank 2 --mode curl --provider TTP
 ```
 
 #### With a Fission hybrid evaluator (`--mode fission`):
-With the script's default `--provider TFP` (simulated dealer, opt-in required), the evaluator is rank 2:
+Fission reveals permuted plaintext activations to the evaluator, so every process needs `PRIX_ALLOW_FISSION_REVEAL=1`. With the script's default `--provider TFP` (simulated dealer, opt-in required), the evaluator is rank 2:
 ```bash
 # Terminal 1 (Party 0)
-PRIX_SIMULATED_DEALER=1 python3 examples/multi_party_tcp.py --rank 0 --mode fission
+PRIX_SIMULATED_DEALER=1 PRIX_ALLOW_FISSION_REVEAL=1 python3 examples/multi_party_tcp.py --rank 0 --mode fission
 # Terminal 2 (Party 1)
-PRIX_SIMULATED_DEALER=1 python3 examples/multi_party_tcp.py --rank 1 --mode fission
+PRIX_SIMULATED_DEALER=1 PRIX_ALLOW_FISSION_REVEAL=1 python3 examples/multi_party_tcp.py --rank 1 --mode fission
 # Terminal 3 (Fission evaluator, rank 2)
-PRIX_SIMULATED_DEALER=1 python3 examples/multi_party_tcp.py --rank 2 --mode fission
+PRIX_SIMULATED_DEALER=1 PRIX_ALLOW_FISSION_REVEAL=1 python3 examples/multi_party_tcp.py --rank 2 --mode fission
 ```
 With `--provider TTP` on every terminal, run four processes instead: the TTP is rank 2 and the evaluator rank 3.
 
@@ -191,7 +191,7 @@ y = (x @ w).gelu().reconstruct()
 prix.uninit()
 ```
 
-A Fission evaluator on another host runs (here after the TTP, so rank 3):
+A Fission evaluator on another host runs (here after the TTP, so rank 3; every process sets `PRIX_ALLOW_FISSION_REVEAL=1`):
 
 ```python
 prix.serve(
