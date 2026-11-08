@@ -18,6 +18,8 @@ For CUDA 12 GPU acceleration on Linux / Google Colab:
 pip install -U "jax[cuda12]" prix-jax
 ```
 
+Compiled kernels are cached in `~/.cache/prix/jax` (`$PRIX_CACHE_DIR/jax` if set, or `JAX_COMPILATION_CACHE_DIR`), so the first run of a mode compiles and later runs start in seconds. `PRIX_COMPILATION_CACHE=0` turns the cache off.
+
 ## 2. Your first private computation
 
 `prix.mpc.run_multiprocess` starts one process per party and runs the function in each. Define worker functions at module level and call them under a `__main__` guard, because PriX may start parties with `spawn`.

@@ -17,7 +17,7 @@ make test-full                                               # everything; CI re
 SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path on tiny inputs; results go to /tmp
 ```
 
-- Always set `JAX_PLATFORMS=cpu` unless testing an accelerator. Most tests spawn party processes and compile XLA kernels, so even two small files take about a minute. Set `JAX_COMPILATION_CACHE_DIR` to reuse kernels between runs.
+- Always set `JAX_PLATFORMS=cpu` unless testing an accelerator. Most tests spawn party processes and compile XLA kernels, so even two small files take about a minute. `import prix` caches compiled kernels in `~/.cache/prix/jax` (`JAX_COMPILATION_CACHE_DIR` overrides, `PRIX_COMPILATION_CACHE=0` disables).
 - `PRIX_SLOW_TESTS` defaults to **on** under plain `pytest`, so set `PRIX_SLOW_TESTS=0` to skip the slow tests. `tests/run_tiers.py` sets it to 0 except in the `full` tier.
 - Pushes and PRs run the `changed` tier on Python 3.12. `publish.yml` runs the `full` tier on 3.10-3.13 (slow tests and `make_tables --check` on 3.12 only) and publishes only if it passes. Nothing else runs the rest of the suite, so run `make test-full` after a risky change.
 - `tests/run_tiers.py` holds the path-to-tests rules. A path no rule matches selects every file, and a new test file must be added to a rule (`tests/test_tiers.py` enforces it). It runs each file in its own process and kills a file after `--timeout`.

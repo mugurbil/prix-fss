@@ -253,9 +253,7 @@ def main(argv=None):
 
     env = dict(os.environ)
     env.setdefault("JAX_PLATFORMS", "cpu")
-    env.setdefault(
-        "JAX_COMPILATION_CACHE_DIR", os.path.expanduser("~/.cache/prix/jax")
-    )
+    # `import prix` caches compiled kernels in ~/.cache/prix/jax.
     env.setdefault("PRIX_SLOW_TESTS", "1" if args.tier == "full" else "0")
 
     print(

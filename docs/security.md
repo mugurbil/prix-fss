@@ -34,7 +34,7 @@
 - An **explicit** AES request without AES-NI raises; there is no silent fallback.
 - All seeds (party, pairwise PRZS, global, TTP, dealer) are 128 bits from OS entropy.
 - The parties exchange their resolved tags at `prix.init`: if every party asked for `auto` but they resolved differently, all fall back to ChaCha; otherwise a mismatch raises. Each party also sends its PRG profile to the TTP, which rejects mismatches. The resolved tags enter `prix.dealer.config_hash()`, so dealer and parties with different PRGs never match.
-- The AES library is compiled on first use, named by a hash of its C source, into `$PRIX_CACHE_DIR`, `csrc/` or `~/.cache/prix`; a CPUID check runs before use.
+- The AES library is compiled on first use, named by a hash of its C source, into `$PRIX_CACHE_DIR`, `csrc/` or `~/.cache/prix`; a CPUID check runs before use. Compiled XLA kernels are cached in a per-user `0700` directory (`$PRIX_CACHE_DIR/jax` or `~/.cache/prix/jax`); jit static arguments are public shapes, flags and bit widths, so no share, seed or weight is stored there.
 
 ## Truncation security
 

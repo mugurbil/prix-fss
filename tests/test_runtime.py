@@ -17,6 +17,7 @@ import shutil
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -27,6 +28,44 @@ import numpy as np
 
 import prix
 from prix.communicator import tcp_communicator as tcpc
+
+
+# ------------------------------------------------------- compilation cache
+class TestCompilationCache(unittest.TestCase):
+    def _config(self, **env):
+        """(cache dir, min compile time) after `import prix` with `env`."""
+        code = (
+            "import jax, prix; c = jax.config; "
+            "print(c.jax_compilation_cache_dir, "
+            "c.jax_persistent_cache_min_compile_time_secs)"
+        )
+        base = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("JAX_COMPILATION_CACHE_DIR", "PRIX_COMPILATION_CACHE")
+        }
+        out = subprocess.run(
+            [sys.executable, "-c", code],
+            env={**base, "JAX_PLATFORMS": "cpu", **env},
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+        return out[0], float(out[1])
+
+    def test_default_explicit_and_disabled(self):
+        with tempfile.TemporaryDirectory() as d:
+            path, t = self._config(PRIX_CACHE_DIR=d)
+            self.assertEqual((path, t), (os.path.join(d, "jax"), 0.0))
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o700)
+            mine = os.path.join(d, "mine")
+            self.assertEqual(
+                self._config(JAX_COMPILATION_CACHE_DIR=mine), (mine, 0.0)
+            )
+            self.assertEqual(
+                self._config(PRIX_CACHE_DIR=d, PRIX_COMPILATION_CACHE="0"),
+                ("None", 1.0),
+            )
 
 
 # -------------------------------------------------------------- shm slot race

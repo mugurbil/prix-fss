@@ -22,6 +22,42 @@ import jax.numpy as jnp  # noqa: E402
 
 jax.config.update("jax_enable_x64", True)
 
+
+def _enable_compilation_cache():
+    """Persist compiled XLA kernels across runs (`~/.cache/prix/jax`).
+
+    FSS kernels take minutes to compile on a GPU, and every party process
+    compiles the same kernels. JAX keys each entry on the program, backend
+    and flags. PriX's static jit arguments are shapes, flags and bit widths,
+    and jitted closures capture only public tables, so no secret is a
+    compile-time constant written to the cache. `JAX_COMPILATION_CACHE_DIR`
+    chooses another directory; `PRIX_COMPILATION_CACHE=0` turns it off.
+    """
+    if os.environ.get("PRIX_COMPILATION_CACHE", "1") == "0":
+        return
+    if not (
+        os.environ.get("JAX_COMPILATION_CACHE_DIR")
+        or getattr(jax.config, "jax_compilation_cache_dir", None)
+    ):
+        base = os.environ.get("PRIX_CACHE_DIR") or os.path.join(
+            os.path.expanduser("~"), ".cache", "prix"
+        )
+        path = os.path.join(base, "jax")
+        try:
+            os.makedirs(path, mode=0o700, exist_ok=True)
+            os.chmod(path, 0o700)
+        except OSError as e:
+            logging.info(f"PriX: no compilation cache ({e})")
+            return
+        jax.config.update("jax_compilation_cache_dir", path)
+    if "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS" not in os.environ:
+        # Most kernels compile in under JAX's 1 s default but add up: caching
+        # all of them makes a warm two-party run about 3x faster on CPU.
+        jax.config.update("jax_persistent_cache_min_compile_time_secs", 0.0)
+
+
+_enable_compilation_cache()
+
 from prix import autograd as _autograd  # noqa: E402
 from prix.approximations import LookupTables  # noqa: E402
 from prix.approximations import bernoulli  # noqa: E402
