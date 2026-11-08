@@ -40,6 +40,8 @@ ENCODER_KEYS = {
 # Read only by Wave bior LUTs (lut_indexing wave).
 WAVE_ENCODER_KEYS = {"bior_scale_bits", "bior_defer_shift"}
 SPLINE_DEFER_ENCODER_KEYS = {"spline_scale_bits", "spline_defer_shift"}
+# Read only by FuseFSS spline gates (a preset with a `fusefss` method).
+SPLINE_INPUT_ENCODER_KEYS = {"matmul_defer_shift"}
 HE_KEYS = {
     "he_linear",
     "he_backend",
@@ -249,11 +251,18 @@ class TestPresetConfigs(unittest.TestCase):
                 fcfg.get("method") == "fusefss"
                 for fcfg in preset["functions"].values()
             )
+            spline_input = bool(
+                preset["encoder"].get("matmul_defer_shift")
+            ) and any(
+                fcfg.get("method") == "fusefss"
+                for fcfg in preset["functions"].values()
+            )
             self.assertEqual(
                 set(preset["encoder"]),
                 ENCODER_KEYS
                 | (WAVE_ENCODER_KEYS if wave else set())
-                | (SPLINE_DEFER_ENCODER_KEYS if spline_defer else set()),
+                | (SPLINE_DEFER_ENCODER_KEYS if spline_defer else set())
+                | (SPLINE_INPUT_ENCODER_KEYS if spline_input else set()),
                 f,
             )
             cmp_keys = {"cmp", "cmp_bits", "cmp_chunk_bits", "masked_weights"}

@@ -14,6 +14,7 @@ encoder:
   bior_defer_shift: False    # Wave bior LUTs: return the output at precision f+s and fold the >> s into the next product's truncation (2 rounds)
   spline_scale_bits: 14     # FuseFSS deferred shift: extra output bits s (output at 2^(f+s)); null = gate's natural scale - f
   spline_defer_shift: False # FuseFSS spline gates: return output at precision f+s and fold >> s into the next product's truncation (1 round, 8 B/elem)
+  matmul_defer_shift: False # matmul/conv outputs stay at 2f; a FuseFSS spline gate reads them directly, every other consumer truncates once (egk only)
 functions:
   max:
     method: "tree"

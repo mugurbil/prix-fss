@@ -68,6 +68,27 @@ def _egk_trunc_pr(x, ring_bits, m):
     return protocols._egk_trunc_pr(x, ring_bits, m, impl_fn=_egk_trunc_pr_impl)
 
 
+_GEMM_OPS = ("matmul", "conv1d", "conv2d")
+
+
+def _defer_gemm_shift(op, p_out):
+    """True if a GEMM output at precision `p_out` keeps its shift deferred.
+
+    With `encoder.matmul_defer_shift`, a matmul or convolution of two
+    precision-f operands returns its output at 2f. A FuseFSS spline gate then
+    reads the 2f input directly (its interval index and polynomial shifts
+    absorb the extra f bits), and every other consumer truncates once, as the
+    GEMM would have.
+    """
+    f = int(cfg.encoder.precision_bits)
+    return (
+        op in _GEMM_OPS
+        and cfg.encoder.truncation == "egk"
+        and bool(getattr(cfg.encoder, "matmul_defer_shift", False))
+        and p_out <= 2 * f
+    )
+
+
 class Ptype(str, Enum):
     """Sharing domain for a secret-shared `Array`."""
 
@@ -689,6 +710,17 @@ class Array(TensorOpsMixin):
                 )
             else:
                 y_arg = y
+                if (
+                    cfg.encoder.truncation == "egk"
+                    and result.precision + y_arg.precision > 61
+                ):
+                    # Two deferred operands whose product leaves no ring
+                    # headroom (Q @ K^T at 2f each is 64 bits): bring the
+                    # wider one to f first.
+                    if result.precision >= y_arg.precision:
+                        result = _to_base_precision(result)
+                    else:
+                        y = y_arg = _to_base_precision(y_arg)
                 if cfg.encoder.truncation == "fission":
                     if result.precision > cfg.encoder.precision_bits:
                         result = result.egk_trunc_pr(
@@ -711,6 +743,11 @@ class Array(TensorOpsMixin):
 
         if not additive_func:
             if public:
+                if self.precision > 0 and _defer_gemm_shift(
+                    op, result.precision + enc_prec
+                ):
+                    result.precision = result.precision + enc_prec
+                    return result
                 if self.precision > 0:
                     method = cfg.encoder.truncation
                     if method == "egk":
@@ -732,6 +769,9 @@ class Array(TensorOpsMixin):
                 if result.precision > 0 and y.precision > 0:
                     method = cfg.encoder.truncation
                     f = int(cfg.encoder.precision_bits)
+                    if _defer_gemm_shift(op, result.precision + y.precision):
+                        result.precision = result.precision + y.precision
+                        return result
                     if (
                         method == "egk"
                         and max(result.precision, y.precision) > f
@@ -851,6 +891,11 @@ class Array(TensorOpsMixin):
             device=self.device,
         )
         result.share = jnp.matmul(other_enc, result.share)
+        if self.precision > 0 and _defer_gemm_shift(
+            "matmul", result.precision + f
+        ):
+            result.precision = result.precision + f
+            return result
         if self.precision > 0:
             method = cfg.encoder.truncation
             if method == "egk":
@@ -1147,11 +1192,43 @@ def _to_base_precision(x):
     return x
 
 
+# Nonlinearities whose `fusefss` spline gate reads a deferred input directly
+# (`prix.fss.spline.accepts_input_precision`), with their config node.
+_SPLINE_GATE_FNS = {
+    "gelu": "gelu",
+    "silu": "silu",
+    "sigmoid": "sigmoid_tanh",
+    "tanh": "sigmoid_tanh",
+    "erf": "erf",
+    "exp": "exp",
+}
+
+
+def _gate_reads_deferred(name, x):
+    node = _SPLINE_GATE_FNS.get(name)
+    if (
+        node is None
+        or not isinstance(x, Array)
+        or getattr(cfg.functions, node).method != "fusefss"
+    ):
+        return False
+    from prix.fss import spline
+
+    return spline.accepts_input_precision(
+        spline.params_from_cfg(getattr(cfg.functions, node)),
+        x.precision,
+        cfg.encoder.precision_bits,
+    )
+
+
 def _base_precision_inputs(fn):
     """Wraps `fn` so its `Array` arguments enter at precision <= f."""
+    name = fn.__name__
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
+        if args and _gate_reads_deferred(name, args[0]):
+            return fn(*args, **kwargs)
         args = tuple(_to_base_precision(a) for a in args)
         kwargs = {k: _to_base_precision(v) for k, v in kwargs.items()}
         return fn(*args, **kwargs)

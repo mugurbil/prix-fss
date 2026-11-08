@@ -937,6 +937,33 @@ def params_from_cfg(fcfg):
     return {k: getattr(fcfg, f"spline_{k}", None) for k in SPEC_KEYS}
 
 
+def accepts_input_precision(params, p_in, f):
+    """True if a gate can read an input at precision `p_in` without a shift.
+
+    A deferred GEMM output (`encoder.matmul_defer_shift`) arrives at `p_in`
+    up to 2f. The gate's interval index (`x_hat >> (p_in - frac_bits)`) and
+    reduced-precision polynomial (`x_hat >> (p_in - poly_bits)`) read the
+    masked input at any scale, so the input's extra bits cost nothing as long
+    as `p_in + input_bits + 1` fits the ring and both shifts stay positive.
+    """
+    from prix.config import cfg
+
+    p_in, f = int(p_in), int(f)
+    if p_in == f:
+        return True
+    if p_in < f or cfg.encoder.truncation != "egk":
+        return False
+    fb = params.get("frac_bits")
+    pb = params.get("poly_bits")
+    eff_frac = f if fb is None else min(f, int(fb))
+    eff_poly = f if pb is None else max(eff_frac, min(f, int(pb)))
+    return (
+        p_in + int(params["input_bits"]) + 1 <= 64
+        and eff_frac < p_in
+        and eff_poly < p_in
+    )
+
+
 def spline_gate(x, fn_name, params):
     """Evaluates the FuseFSS spline gate for `fn_name` on `Array` `x`.
 
@@ -952,7 +979,9 @@ def spline_gate(x, fn_name, params):
     from prix.config import cfg
     from prix.provider import get_default_provider
 
-    x = _to_base_precision(x)
+    f_out = int(cfg.encoder.precision_bits)
+    if not accepts_input_precision(params, int(x.precision), f_out):
+        x = _to_base_precision(x)
     f = int(x.precision)
     defer = (
         bool(getattr(cfg.encoder, "spline_defer_shift", False))
@@ -962,7 +991,7 @@ def spline_gate(x, fn_name, params):
     if defer:
         s_cfg = getattr(cfg.encoder, "spline_scale_bits", None)
         if s_cfg is not None:
-            target_scale = f + int(s_cfg)
+            target_scale = f_out + int(s_cfg)
     starts, offsets, coeffs, nbits, scale = fusefss_spec(
         fn_name, params, f, target_scale
     )
@@ -1009,6 +1038,9 @@ def spline_gate(x, fn_name, params):
             ptype=Ptype.arithmetic,
         )
     out = Array.from_shares(
-        y.reshape(shape), precision=f, device=x.device, ptype=Ptype.arithmetic
+        y.reshape(shape),
+        precision=f_out,
+        device=x.device,
+        ptype=Ptype.arithmetic,
     )
-    return out.egk_trunc_pr(62, scale - f)
+    return out.egk_trunc_pr(62, scale - f_out)

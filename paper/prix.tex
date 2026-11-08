@@ -165,7 +165,7 @@ PriX provides three accurate modes for private transformers:
 \begin{enumerate}
     \item \texttt{default} ($N \ge 2$, Beaver/one-hot): Combines 2-round dynamic-programming-balanced one-hot comparisons, exact floor spline indexing, 4-window range-extended $\operatorname{inv\_sqrt}$, and tail-safe Chebyshev splines (87 rounds, 79.2 MB online, 1.71 GB offline material, 0.00021 block MAE on BERT-base $L=128$).
     \item \texttt{fss} ($N=2$, FSS): Evaluates identical Chebyshev splines and range-extended tables via Wave DPFs and early-terminated DCFs (62 rounds, 72.6 MB online, 1.02 GB keys, 0.00021 block MAE; \FssVsSigmaRoundsPct\% fewer rounds, \FssVsSigmaKeyPct\% smaller keys, and \FssVsSigmaTimeX$\times$ faster CPU execution than SIGMA).
-    \item \texttt{fusefss} ($N=2$, FSS): Single-gate degree-2 spline evaluation via leaf-folded vector DCFs and wrap-safe polynomial tables (64 rounds, 44.1 MB online, 1.81 GB keys, 0.00082 block MAE; \FusefssVsSigmaOnlinePct\% less online traffic than SIGMA; 2 rounds / 16 B per GeLU, or 1 round / 8 B deferred).
+    \item \texttt{fusefss} ($N=2$, FSS): Single-gate degree-2 spline evaluation via leaf-folded vector DCFs and wrap-safe polynomial tables (2 rounds / 16 B per GeLU, or 1 round / 8 B deferred, with the producing matmul's truncation folded into the gate).
 \end{enumerate}
 
 \paragraph{Contributions.}
@@ -391,6 +391,7 @@ PriX \texttt{onehot} (\texttt{default}, CDF, $C=5$) & $\Zring$ & $N \ge 2$ & 2 &
 \label{sec:fusefss_protocol}
 FuseFSS~\cite{fusefss2026} proposed evaluating degree-$d$ piecewise polynomials via fused FSS gates.
 PriX reconstructs and hardens this construction ($\Pi_{\text{FuseFSS}}$): coarse index comparison ($f_{\text{idx}} = 6$) cuts vDCF depth from 20 to 10; leaf-folded vector DCFs save 16 B/elem key material; cyclic summation-by-parts eliminates separate wrap queries; and wrap-safe public tables $(W_{\text{lo}}, W_{\text{hi}})$ correct modular wrap-around at reduced polynomial precision ($f_{\text{poly}} \in \{11, 12\}$).
+As in FuseFSS, the truncation of the producing linear layer is folded into the gate: the matmul leaves its output at scale $2^{2f}$, and the gate reads the opened $\hat{x}$ at that scale through its index shift $2f - f_{\text{idx}}$ and polynomial shift $2f - f_{\text{poly}}$, removing one $\Pi^{\text{ARS}}$ (1 round, 8 B/elem and its key) from every linear + GeLU/SiLU pair (\texttt{encoder.matmul\_defer\_shift}).
 
 \protocolbox{Protocol $\Pi_{\text{FuseFSS}}$: Fused Spline Evaluation via Vector DCF}{prot:fusefss}{
 \textbf{Parameters:} Degree $d=2$ ($p = 3$), $m=16$ intervals $[a_i, a_{i+1})$. Scale $f=16$, coarse index $f_{\text{idx}} = 6$ ($k=10$), polynomial scale $f_{\text{poly}} \in \{11, 12\}$.
@@ -642,14 +643,13 @@ Across all models, secret-shared training matches plaintext convergence within 0
 Table~\ref{tab:fss_summary} and Figure~\ref{fig:fss_landscape} compare the non-linear protocol presets on a full \texttt{BERT-base} block ($d=768$, sequence length $L=128$):
 \begin{itemize}
     \item \textbf{\texttt{fss} vs.\ SIGMA:} PriX \texttt{fss} achieves \textbf{0.00021} block MAE ($6.4\times$ lower than SIGMA's 0.00135) while cutting round count by \textbf{\FssVsSigmaRoundsPct\%} (62 vs.\ 75 rounds), online traffic by \textbf{\FssVsSigmaOnlinePct\%} (72.6 vs.\ 78.9 MB 1P), offline key storage by \textbf{\FssVsSigmaKeyPct\%} (1.02 vs.\ 2.07 GB 1P), and executing \textbf{\FssVsSigmaTimeX$\times$} faster on CPU (4.51 s vs.\ 6.11 s).
-    \item \textbf{\texttt{fusefss}:} PriX \texttt{fusefss} reduces online traffic to \textbf{44.1 MB 1P} (\textbf{\FusefssVsSigmaOnlinePct\%} lower than SIGMA) in 64 rounds with 0.00082 block MAE and 4.26 s CPU execution.
     \item \textbf{\texttt{default} (Non-FSS):} Evaluated without FSS via 2-round $\Pi_{\text{OneHot-Cmp}}$, \texttt{default} achieves identical 0.00021 block MAE in 87 rounds, 79.2 MB 1P online traffic, and 4.95 s CPU time.
     \item \textbf{Wave, Curl, and SHAFT:} Wave (61 rounds, 3.36 s) incurs $13.4\times$ higher error (0.00281 MAE); Curl trades $91\times$ worse MAE (0.01916); and SHAFT requires 211 rounds, 203.2 MB online traffic, and 7.96 s CPU time.
 \end{itemize}
 
 \paragraph{Network latency scaling.}
 Table~\ref{tab:net} details block execution under local loopback, LAN (0.2 ms RTT, 10 Gbps), and WAN (40 ms RTT, 100 Mbps) links.
-On WAN, round count dominates: \texttt{fss} executes in \textbf{3.47 s} and \texttt{default} in \textbf{3.54 s}, outperforming Wave (4.70 s), FuseFSS (6.46 s), SIGMA (8.23 s), and SHAFT (8.44 s).
+On WAN, round count dominates: \texttt{fss} executes in \textbf{3.47 s} and \texttt{default} in \textbf{3.54 s}, outperforming Wave (4.70 s), SIGMA (8.23 s), and SHAFT (8.44 s).
 
 \begin{table}[t]
 \centering

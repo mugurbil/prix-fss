@@ -217,6 +217,52 @@ def _wave_defer_checks():
     return out
 
 
+def _fusefss_fold_checks():
+    """Deferred GEMM shift: costs of each consumer of a 2f matmul output."""
+    from prix.provider import get_preproc_stats
+    from prix.provider import reset_preproc_stats
+
+    c = prix.comm.get()
+    c.set_verbosity(True)
+    rng = np.random.default_rng(11)
+    x_np = rng.normal(0, 1, (16, 32)).astype(np.float32)
+    w_np = rng.uniform(-0.4, 0.4, (32, 24)).astype(np.float32)
+    b_np = rng.uniform(-0.5, 0.5, (24,)).astype(np.float32)
+    v_np = rng.uniform(-0.4, 0.4, (24, 8)).astype(np.float32)
+    x = prix.array(x_np, src=0)
+    w = prix.array(w_np, src=1)
+    v = prix.array(v_np, src=1)
+    out = {"x": x_np, "w": w_np, "b": b_np, "v": v_np}
+
+    def cost(fn):
+        reset_preproc_stats()
+        c.reset_communication_stats()
+        y = fn()
+        return (
+            c.comm_rounds,
+            c.comm_bytes,
+            get_preproc_stats()["bytes"],
+            y.precision,
+            np.asarray(y.reconstruct()),
+        )
+
+    out["h"] = cost(lambda: x @ w + b_np)
+    h = x @ w + b_np
+    h_pub = x @ w_np
+    for name, fn in (
+        ("gelu", lambda: (x @ w + b_np).gelu()),
+        ("silu_pub", lambda: (x @ w_np).silu()),
+        ("h_gelu", lambda: h.gelu()),
+        ("h_relu", lambda: h.relu()),
+        ("h_matmul", lambda: h @ v),
+        ("h_hT", lambda: h @ h.t()),
+        ("h_add", lambda: h + h_pub),
+        ("h_softmax", lambda: h.softmax(dim=-1)),
+    ):
+        out[name] = cost(fn)
+    return out
+
+
 def _fusefss_checks():
     """FuseFSS spline gates: one opening + one truncation per nonlinearity."""
     from prix.provider import get_preproc_stats
@@ -774,6 +820,89 @@ class TestRegressions(unittest.TestCase):
         for name, v in results["TFP"].items():
             if isinstance(v, tuple):
                 self.assertEqual(v[:3], results["TTP"][name][:3], name)
+
+    def test_fusefss_folds_gemm_shift(self):
+        # encoder.matmul_defer_shift (preset fusefss): a matmul output stays at
+        # 2f and the GeLU/SiLU gate reads it directly, so matmul + GeLU costs
+        # the gate's 2 rounds and no matmul truncation. Every other consumer
+        # pays the one truncation the matmul would have paid.
+        from scipy.special import erf
+
+        def gelu(v):
+            return 0.5 * v * (1 + erf(v / np.sqrt(2)))
+
+        results = {}
+        for prov in ("TFP", "TTP"):
+            for fold in (True, False):
+                results[prov, fold] = _run_preset(
+                    _fusefss_fold_checks,
+                    "fusefss",
+                    {
+                        "mpc.provider": prov,
+                        "encoder.matmul_defer_shift": fold,
+                    },
+                    timeout=600,
+                )
+        for prov in ("TFP", "TTP"):
+            on, off = results[prov, True], results[prov, False]
+            x, w, b, v = (on[k].astype(np.float64) for k in "xwbv")
+            h = x @ w + b
+            refs = {
+                "h": h,
+                "gelu": gelu(h),
+                "silu_pub": (x @ w) / (1 + np.exp(-(x @ w))),
+                "h_gelu": gelu(h),
+                "h_relu": np.maximum(h, 0),
+                "h_matmul": h @ v,
+                "h_hT": h @ h.T,
+                "h_add": h + x @ w,
+                "h_softmax": np.exp(h - h.max(-1, keepdims=True))
+                / np.exp(h - h.max(-1, keepdims=True)).sum(-1, keepdims=True),
+            }
+            for name, ref in refs.items():
+                msg = f"{prov}:{name}"
+                tol = 0.05 if name == "h_hT" else 0.01
+                np.testing.assert_allclose(
+                    on[name][4], ref, atol=tol, err_msg=msg
+                )
+                np.testing.assert_allclose(
+                    off[name][4], ref, atol=tol, err_msg=msg
+                )
+            self.assertEqual(on["h"][3], 32, f"{prov}: matmul output at 2f")
+            self.assertEqual(off["h"][3], 16, prov)
+            self.assertEqual(on["h"][0], off["h"][0] - 1, prov)
+            # matmul + GeLU: one round, 8 B/elem and the ARS key fewer.
+            n = 16 * 24
+            for name in ("gelu", "silu_pub"):
+                msg = f"{prov}:{name}"
+                self.assertEqual(on[name][0], off[name][0] - 1, msg)
+                self.assertEqual(on[name][1], off[name][1] - n * 8, msg)
+                if prov == "TFP":  # key accounting is the simulated dealer's
+                    self.assertLess(on[name][2], off[name][2], msg)
+                self.assertEqual(on[name][3], 16, msg)
+
+            # Any other consumer pays the truncation the matmul skipped, so
+            # matmul + consumer costs what it did; a following product folds
+            # it into its own truncation and saves it.
+            def total(res, name):
+                return res["h"][0] + res[name][0], res["h"][1] + res[name][1]
+
+            for name in ("h_relu", "h_softmax"):
+                msg = f"{prov}:{name}"
+                self.assertEqual(total(on, name), total(off, name), msg)
+                self.assertEqual(on[name][3], 16, msg)
+            r_on, b_on = total(on, "h_matmul")
+            r_off, b_off = total(off, "h_matmul")
+            self.assertEqual((r_on, b_on), (r_off - 1, b_off - n * 8), prov)
+            self.assertEqual(on["h_matmul"][3], 16, prov)
+            # 2f @ 2f would need 64 fractional bits: one operand is
+            # truncated first.
+            self.assertEqual(on["h_hT"][3], 16, prov)
+            self.assertEqual(on["h_add"][3], 32, prov)  # still deferred
+        # A real dealer runs the same online protocol as the simulated one.
+        for name, val in results["TFP", True].items():
+            if isinstance(val, tuple):
+                self.assertEqual(val[:2], results["TTP", True][name][:2], name)
 
     def test_fusefss_spline_gates(self):
         # FuseFSS (preset fusefss): GeLU, SiLU and nExp are one fused spline
