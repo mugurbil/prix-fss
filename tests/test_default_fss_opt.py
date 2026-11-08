@@ -1,0 +1,524 @@
+#!/usr/bin/env python3
+
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Tests for default, fss, and fss_spline optimizations."""
+
+import unittest
+
+import numpy as np
+from scipy.special import erf
+
+import prix
+from prix.provider import get_preproc_stats
+from prix.provider import reset_preproc_stats
+
+
+def _fss_ops_party():
+    """Worker evaluating fss mode operations."""
+    c = prix.comm.get()
+    x_np = np.linspace(-6.0, 6.0, 256, dtype=np.float32)
+    x_pos_np = np.linspace(0.0, 10.0, 256, dtype=np.float32)
+    s_np = (np.random.RandomState(42).randn(4, 128) * 0.05).astype(np.float32)
+    knots = [
+        2.0**-16,
+        2.0**-14,
+        2.0**-10,
+        2.0**-5,
+        0.25,
+        1.0,
+        16.0,
+        500.0,
+        42175.0,
+    ]
+    v_np = np.array(knots * 8)[:64].astype(np.float32)
+
+    x = prix.array(x_np, src=0)
+    x_neg = -prix.array(x_pos_np, src=0)
+    s = prix.array(s_np, src=0)
+    v = prix.array(v_np, src=0)
+
+    res = {}
+    for name, arg, op_fn in [
+        ("gelu", x, lambda a: a.gelu()),
+        ("silu", x, lambda a: a.silu()),
+        ("sigmoid", x, lambda a: a.sigmoid()),
+        ("tanh", x, lambda a: a.tanh()),
+        ("erf", x, lambda a: a.erf()),
+        ("exp", x_neg, lambda a: a.exp()),
+    ]:
+        c.set_verbosity(True)
+        c.reset_communication_stats()
+        y = op_fn(arg)
+        rounds = int(c.comm_rounds)
+        nbytes = int(c.comm_bytes)
+        c.set_verbosity(False)
+        res[name] = (rounds, nbytes, np.asarray(y.reconstruct()))
+
+    # Softmax on (4, 128)
+    c.set_verbosity(True)
+    c.reset_communication_stats()
+    sm = s.softmax(dim=-1)
+    sm_rounds = int(c.comm_rounds)
+    c.set_verbosity(False)
+    res["softmax"] = (sm_rounds, np.asarray(sm.reconstruct()))
+
+    # inv_sqrt on N = 64
+    c.set_verbosity(True)
+    c.reset_communication_stats()
+    reset_preproc_stats()
+    inv = v.inv_sqrt()
+    inv_rounds = int(c.comm_rounds)
+    inv_bytes = int(c.comm_bytes)
+    c.set_verbosity(False)
+    key_bytes = get_preproc_stats()["bytes_l128"]
+    res["inv_sqrt"] = (
+        inv_rounds,
+        inv_bytes,
+        key_bytes,
+        np.asarray(inv.reconstruct()),
+    )
+    res["x_np"] = x_np
+    res["x_pos_np"] = x_pos_np
+    res["s_np"] = s_np
+    res["v_np"] = v_np
+    return res
+
+
+def _default_coalesced_party(defer_shift):
+    """Worker evaluating default mode with and without deferred shift."""
+    c = prix.comm.get()
+    x_np = np.linspace(-4.0, 4.0, 64, dtype=np.float32)
+    v_np = np.array([0.01, 0.25, 1.0, 16.0, 500.0, 10000.0], dtype=np.float32)
+    w_np = np.ones((64, 32), dtype=np.float32) * 0.05
+
+    res = {}
+    for name, arr, fn in [
+        ("gelu", prix.array(x_np, src=0), lambda a: a.gelu()),
+        ("silu", prix.array(x_np, src=0), lambda a: a.silu()),
+        ("inv_sqrt", prix.array(v_np, src=0), lambda a: a.inv_sqrt()),
+    ]:
+        c.set_verbosity(True)
+        c.reset_communication_stats()
+        out = fn(arr)
+        r = int(c.comm_rounds)
+        c.set_verbosity(False)
+        prec = int(out.precision)
+        res[name] = (r, prec, np.asarray(out.reconstruct()))
+
+    if defer_shift:
+        x = prix.array(x_np.reshape(2, 32), src=0)
+        w = prix.array(w_np[:32, :16], src=1)
+        c.set_verbosity(True)
+        c.reset_communication_stats()
+        prod = x.gelu() @ w
+        r_prod = int(c.comm_rounds)
+        c.set_verbosity(False)
+        res["matmul"] = (
+            r_prod,
+            int(prod.precision),
+            np.asarray(prod.reconstruct()),
+        )
+    res["x_np"] = x_np
+    res["v_np"] = v_np
+    return res
+
+
+def _fss_spline_party():
+    """Worker evaluating fss_spline mode."""
+    c = prix.comm.get()
+    x_np = np.linspace(-3.5, 3.5, 256, dtype=np.float32)
+    x_pos_np = np.linspace(0.0, 10.0, 256, dtype=np.float32)
+    w_np = (np.ones((256, 128), dtype=np.float32) * 0.01).astype(np.float32)
+    s_np = (np.random.RandomState(7).randn(4, 128) * 0.05).astype(np.float32)
+
+    x = prix.array(x_np, src=0)
+    x_neg = -prix.array(x_pos_np, src=0)
+    s = prix.array(s_np, src=0)
+
+    res = {}
+    for name, arg, op_fn in [
+        ("gelu", x, lambda a: a.gelu()),
+        ("silu", x, lambda a: a.silu()),
+        ("sigmoid", x, lambda a: a.sigmoid()),
+        ("tanh", x, lambda a: a.tanh()),
+        ("erf", x, lambda a: a.erf()),
+        ("exp", x_neg, lambda a: a.exp()),
+    ]:
+        c.set_verbosity(True)
+        c.reset_communication_stats()
+        y = op_fn(arg)
+        rounds = int(c.comm_rounds)
+        nbytes = int(c.comm_bytes)
+        c.set_verbosity(False)
+        prec = int(y.precision)
+        res[name] = (rounds, nbytes, prec, np.asarray(y.reconstruct()))
+
+    # (x.gelu() @ w): 1-round gelu + 1-round beaver + 1-round truncpr = 3 rounds
+    x_mat = prix.array(x_np.reshape(2, 128), src=0)
+    w = prix.array(w_np[:128, :64], src=1)
+    c.set_verbosity(True)
+    c.reset_communication_stats()
+    prod = x_mat.gelu() @ w
+    prod_rounds = int(c.comm_rounds)
+    c.set_verbosity(False)
+    res["prod"] = (
+        prod_rounds,
+        int(prod.precision),
+        np.asarray(prod.reconstruct()),
+    )
+
+    # Softmax on (4, 128)
+    c.set_verbosity(True)
+    c.reset_communication_stats()
+    sm = s.softmax(dim=-1)
+    sm_rounds = int(c.comm_rounds)
+    c.set_verbosity(False)
+    res["softmax"] = (sm_rounds, np.asarray(sm.reconstruct()))
+
+    res["x_np"] = x_np
+    res["x_pos_np"] = x_pos_np
+    res["s_np"] = s_np
+    return res
+
+
+def _replay_step_party(mode):
+    """Worker testing record and replay on mode."""
+    import prix.preprocessing as pp
+
+    x_np = np.linspace(-2.0, 2.0, 32, dtype=np.float32)
+    v_np = np.array([0.25, 1.0, 4.0, 16.0], dtype=np.float32)
+    s_np = np.zeros((2, 16), dtype=np.float32)
+    w_np = np.ones((32, 16), dtype=np.float32) * 0.05
+
+    def step():
+        x = prix.array(x_np, src=0)
+        v = prix.array(v_np, src=0)
+        s = prix.array(s_np, src=0)
+        out = {
+            "gelu": x.gelu().reconstruct(),
+            "inv_sqrt": v.inv_sqrt().reconstruct(),
+            "softmax": s.softmax(dim=-1).reconstruct(),
+        }
+        if mode == "fss_spline":
+            w = prix.array(w_np, src=1)
+            out["prod"] = (x @ w).reconstruct()
+        return out
+
+    calls = {"online_gen": 0}
+    orig_next = prix.generators.get("global").next_offset
+
+    def spy_next(*a, **k):
+        calls["online_gen"] += 1
+        return orig_next(*a, **k)
+
+    pre = pp.record(step)
+    prix.generators.get("global").next_offset = spy_next
+    try:
+        with pp.replay(pre):
+            replayed_out = step()
+    finally:
+        prix.generators.get("global").next_offset = orig_next
+
+    return {
+        "n_requests": pre.n_requests,
+        "left": len(pre),
+        "online_gen": calls["online_gen"],
+        "out": {k: np.asarray(v) for k, v in replayed_out.items()},
+        "rec": {k: np.asarray(v) for k, v in pre.result.items()},
+    }
+
+
+def _trace_step_party():
+    """Step function for dealer tracing."""
+    x = prix.array(np.linspace(-2.0, 2.0, 32, dtype=np.float32), src=0)
+    v = prix.array(np.array([0.25, 1.0, 4.0, 16.0], dtype=np.float32), src=0)
+    return {
+        "gelu": x.gelu().reconstruct(),
+        "inv_sqrt": v.inv_sqrt().reconstruct(),
+    }
+
+
+def _dealer_client_party(n):
+    """Worker testing offline dealer serving bundles."""
+    import prix.dealer as dealer
+    import prix.preprocessing as pp
+
+    setup = dealer.receive_setup()
+    dealer.bind_setup(setup)
+    outs = []
+    for _ in range(n):
+        bundle = dealer.receive()
+        pre = dealer.prepare(bundle)
+        with pp.replay(pre):
+            outs.append(_trace_step_party())
+    return outs
+
+
+def _baseline_party():
+    """Worker checking wave and fusefss baseline rounds and bytes."""
+    c = prix.comm.get()
+    x_np = np.linspace(-3.0, 3.0, 256, dtype=np.float32)
+    x = prix.array(x_np, src=0)
+    c.set_verbosity(True)
+    c.reset_communication_stats()
+    y = x.gelu()
+    rounds = int(c.comm_rounds)
+    nbytes = int(c.comm_bytes)
+    c.set_verbosity(False)
+    return rounds, nbytes, np.asarray(y.reconstruct())
+
+
+class TestDefaultFSSOptimizations(unittest.TestCase):
+    """Regression test suite for default, fss, and fss_spline optimizations."""
+
+    def test_fss_shared_mask_gates_and_inv_sqrt_ttp_and_tfp(self):
+        """Test fss 3-round shared mask gates and unshifted inv_sqrt."""
+        results = {}
+        for prov in ("TTP", "TFP"):
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("fss")
+                prix.cfg.mpc.provider = prov
+                prix.cfg.mpc.simulated_dealer = prov == "TFP"
+                r = prix.run(_fss_ops_party, world_size=2, timeout=600)
+                results[prov] = r
+
+            # (1) Gates take 3 rounds and 14400 bytes (56.25 B/elem for N=256)
+            x64 = r["x_np"].astype(np.float64)
+            ref_dict = {
+                "gelu": 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0))),
+                "silu": x64 / (1.0 + np.exp(-x64)),
+                "sigmoid": 1.0 / (1.0 + np.exp(-x64)),
+                "tanh": np.tanh(x64),
+                "erf": erf(x64),
+            }
+            for name, ref in ref_dict.items():
+                rounds, nbytes, got = r[name]
+                self.assertEqual(rounds, 3, f"{prov}/{name}")
+                self.assertEqual(nbytes, 14400, f"{prov}/{name}")
+                np.testing.assert_allclose(
+                    got, ref, atol=5e-3, err_msg=f"{prov}/{name}"
+                )
+
+            # (2) exp(-x): 3 rounds and 14368 bytes (56.125 B/elem for N=256)
+            x_pos64 = r["x_pos_np"].astype(np.float64)
+            exp_rounds, exp_bytes, exp_got = r["exp"]
+            self.assertEqual(exp_rounds, 3, f"{prov}/exp")
+            self.assertEqual(exp_bytes, 14368, f"{prov}/exp")
+            np.testing.assert_allclose(
+                exp_got,
+                np.exp(-x_pos64),
+                atol=5e-3,
+                err_msg=f"{prov}/exp",
+            )
+
+            # (3) Softmax takes 22 rounds and rows sum to 1.0
+            sm_rounds, sm_got = r["softmax"]
+            self.assertEqual(sm_rounds, 22, f"{prov}/softmax")
+            s64 = r["s_np"].astype(np.float64)
+            sm_ref = np.exp(s64 - s64.max(-1, keepdims=True))
+            sm_ref = sm_ref / sm_ref.sum(-1, keepdims=True)
+            np.testing.assert_allclose(
+                sm_got, sm_ref, atol=2e-3, err_msg=f"{prov}/softmax"
+            )
+            np.testing.assert_allclose(
+                sm_got.sum(-1), 1.0, atol=5e-3, err_msg=f"{prov}/softmax_sum"
+            )
+
+            # (4) inv_sqrt takes 3 rounds, 12840 bytes (200.625 B/elem for N=64)
+            inv_rounds, inv_bytes, key_bytes, inv_got = r["inv_sqrt"]
+            self.assertEqual(inv_rounds, 3, f"{prov}/inv_sqrt")
+            self.assertEqual(inv_bytes, 12840, f"{prov}/inv_sqrt")
+            v64 = r["v_np"].astype(np.float64)
+            np.testing.assert_allclose(
+                inv_got,
+                v64**-0.5,
+                rtol=2e-3,
+                atol=2.0**-15,
+                err_msg=f"{prov}/inv_sqrt",
+            )
+            if prov == "TFP":
+                # Key size drops below 4500 B/elem due to per-window j_k
+                self.assertLess(key_bytes / 64.0, 4500.0)
+
+        # (5) TFP and TTP have identical rounds and online bytes
+        for k in ("gelu", "silu", "sigmoid", "tanh", "erf", "exp"):
+            self.assertEqual(results["TFP"][k][:2], results["TTP"][k][:2], k)
+        self.assertEqual(
+            results["TFP"]["softmax"][0], results["TTP"]["softmax"][0]
+        )
+        self.assertEqual(
+            results["TFP"]["inv_sqrt"][:2], results["TTP"]["inv_sqrt"][:2]
+        )
+
+    def test_default_coalesced_and_deferred_shift_2pc_and_3pc(self):
+        """Test default coalesced exact truncmod and bior_defer_shift."""
+        for ws in (2, 3):
+            # Default preset: 7 rounds for gelu, silu, and inv_sqrt
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("default")
+                r = prix.run(
+                    _default_coalesced_party,
+                    False,
+                    world_size=ws,
+                    timeout=600,
+                )
+            for k in ("gelu", "silu", "inv_sqrt"):
+                self.assertEqual(r[k][0], 7, f"{ws}p/default/{k}")
+                self.assertEqual(r[k][1], 16, f"{ws}p/default/{k}_prec")
+
+            x64 = r["x_np"].astype(np.float64)
+            np.testing.assert_allclose(
+                r["gelu"][2],
+                0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0))),
+                atol=5e-3,
+                err_msg=f"{ws}p/default/gelu",
+            )
+            v64 = r["v_np"].astype(np.float64)
+            np.testing.assert_allclose(
+                r["inv_sqrt"][2],
+                v64**-0.5,
+                rtol=2e-3,
+                atol=2.0**-15,
+                err_msg=f"{ws}p/default/inv_sqrt",
+            )
+
+            # bior_defer_shift: True -> 6 rounds standalone, folds in matmul
+            ov = {
+                "encoder.bior_defer_shift": True,
+                "encoder.bior_scale_bits": 12,
+            }
+            with prix.cfg.temp_override(ov):
+                r_def = prix.run(
+                    _default_coalesced_party,
+                    True,
+                    world_size=ws,
+                    timeout=600,
+                )
+            for k in ("gelu", "silu", "inv_sqrt"):
+                self.assertEqual(r_def[k][0], 6, f"{ws}p/defer/{k}")
+            for k in ("gelu", "silu"):
+                self.assertEqual(r_def[k][1], 28, f"{ws}p/defer/{k}_prec")
+            self.assertEqual(
+                r_def["inv_sqrt"][1], 36, f"{ws}p/defer/inv_sqrt_prec"
+            )
+
+            # matmul folds >> 12 back to precision 16
+            prod_rounds, prod_prec, prod_val = r_def["matmul"]
+            self.assertEqual(prod_prec, 16, f"{ws}p/matmul_prec")
+            # x_mat (2, 32), w_mat (32, 16)
+            x_mat = r_def["x_np"].reshape(2, 32).astype(np.float64)
+            w_mat = (np.ones((32, 16), dtype=np.float32) * 0.05).astype(
+                np.float64
+            )
+            ref_gelu = 0.5 * x_mat * (1.0 + erf(x_mat / np.sqrt(2.0)))
+            ref_matmul = ref_gelu @ w_mat
+            np.testing.assert_allclose(
+                prod_val, ref_matmul, atol=1e-2, err_msg=f"{ws}p/matmul"
+            )
+
+    def test_fss_spline_preset_and_offline_replay(self):
+        """Test fss_spline preset and offline preprocessing replay."""
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config("fss_spline")
+            r = prix.run(_fss_spline_party, world_size=2, timeout=600)
+
+        # 1 round and 2048 bytes (8 B/elem for N=256) at precision 30
+        x64 = r["x_np"].astype(np.float64)
+        ref_dict = {
+            "gelu": 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0))),
+            "silu": x64 / (1.0 + np.exp(-x64)),
+            "sigmoid": 1.0 / (1.0 + np.exp(-x64)),
+            "tanh": np.tanh(x64),
+            "erf": erf(x64),
+        }
+        for name, ref in ref_dict.items():
+            rounds, nbytes, prec, got = r[name]
+            self.assertEqual(rounds, 1, f"fss_spline/{name}_rounds")
+            self.assertEqual(nbytes, 2048, f"fss_spline/{name}_bytes")
+            self.assertEqual(prec, 30, f"fss_spline/{name}_prec")
+            np.testing.assert_allclose(
+                got, ref, atol=5e-3, err_msg=f"fss_spline/{name}"
+            )
+
+        # exp in 1 round, 2048 bytes
+        x_pos64 = r["x_pos_np"].astype(np.float64)
+        exp_rounds, exp_bytes, exp_prec, exp_got = r["exp"]
+        self.assertEqual(exp_rounds, 1, "fss_spline/exp_rounds")
+        self.assertEqual(exp_bytes, 2048, "fss_spline/exp_bytes")
+        self.assertEqual(exp_prec, 30, "fss_spline/exp_prec")
+        np.testing.assert_allclose(
+            exp_got, np.exp(-x_pos64), atol=5e-3, err_msg="fss_spline/exp"
+        )
+
+        # (x.gelu() @ w) executes in 3 rounds total: 1 gate + 1 open + 1 TruncPr
+        prod_rounds, prod_prec, prod_val = r["prod"]
+        self.assertEqual(prod_rounds, 3, "fss_spline/prod_rounds")
+        self.assertEqual(prod_prec, 16, "fss_spline/prod_prec")
+
+        # Softmax on (4, 128) executes in 20 rounds
+        sm_rounds, sm_got = r["softmax"]
+        self.assertEqual(sm_rounds, 20, "fss_spline/sm_rounds")
+        s64 = r["s_np"].astype(np.float64)
+        sm_ref = np.exp(s64 - s64.max(-1, keepdims=True))
+        sm_ref = sm_ref / sm_ref.sum(-1, keepdims=True)
+        np.testing.assert_allclose(
+            sm_got, sm_ref, atol=2e-3, err_msg="fss_spline/softmax"
+        )
+
+        # Preprocessing record and replay on fss and fss_spline
+        for m in ("fss", "fss_spline"):
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config(m)
+                r_rep = prix.run(
+                    _replay_step_party,
+                    m,
+                    world_size=2,
+                    timeout=600,
+                )
+            self.assertEqual(r_rep["left"], 0, f"{m}/left")
+            self.assertEqual(r_rep["online_gen"], 0, f"{m}/online_gen")
+            self.assertGreater(r_rep["n_requests"], 0, f"{m}/n_requests")
+            for k in r_rep["out"]:
+                np.testing.assert_allclose(
+                    r_rep["out"][k],
+                    r_rep["rec"][k],
+                    atol=2e-3,
+                    err_msg=f"{m}/replay_{k}",
+                )
+
+        # Dealer trace and job serving on fss mode
+        import prix.dealer as dealer
+
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config("fss")
+            tr = dealer.trace(_trace_step_party, world_size=2)
+            outs = prix.run(
+                _dealer_client_party,
+                1,
+                world_size=2,
+                dealer=dealer.Job(tr, n=1),
+                timeout=600,
+            )
+        self.assertEqual(len(outs), 1)
+
+    def test_baseline_presets_untouched(self):
+        """Test wave and fusefss baseline presets preserve rounds and bytes."""
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config("wave")
+            wave_r, wave_b, wave_val = prix.run(
+                _baseline_party, world_size=2, timeout=600
+            )
+        self.assertEqual(wave_r, 2, "wave/rounds")
+        self.assertEqual(wave_b, 10240, "wave/bytes")  # 256 x 40 B
+
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config("fusefss")
+            fuse_r, fuse_b, fuse_val = prix.run(
+                _baseline_party, world_size=2, timeout=600
+            )
+        self.assertEqual(fuse_r, 2, "fusefss/rounds")
+        self.assertEqual(fuse_b, 4096, "fusefss/bytes")  # 256 x 16 B

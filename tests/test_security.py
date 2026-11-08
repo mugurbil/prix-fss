@@ -540,6 +540,7 @@ class TestFSSWorldSize(unittest.TestCase):
 
     FSS_MODES = (
         "fss",
+        "fss_spline",
         "wave",
         "sigma",
         "fusefss",

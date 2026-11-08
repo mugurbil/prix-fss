@@ -32,6 +32,7 @@ ALWAYS = {"benchmarks", "numerics", "security", "tiers"}
 # rules below pull them in.
 CORE = {
     "autograd",
+    "default_fss_opt",
     "encoder",
     "fused",
     "integration",

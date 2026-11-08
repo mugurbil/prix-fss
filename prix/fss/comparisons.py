@@ -519,6 +519,27 @@ def _tfp_dcf_key_jit(
             msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
             rB_sh = diff_b[1].reshape(shape)
         return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh, w_sh
+    elif mode == "ltz_abs_lt_b2a":
+        p0 = _sm64_raw(s0, c0, (6, n))
+        p1 = _sm64_raw(s1, c1, (6, n))
+        diff_a = p0[:3] - p1[:3]
+        diff_b = (p0[3:] ^ p1[3:]) & jnp.int64(1)
+        r0 = r_bits & jnp.int64(1)
+        r1 = (r_bits >> jnp.int64(1)) & jnp.int64(1)
+        r_pair = jnp.stack([r0, r1], axis=0)
+        if is_rank0:
+            r_in_sh = (diff_a[0] + r_in).reshape(shape)
+            rA_sh = (diff_a[1:3] + r_pair).reshape((2,) + shape)
+            msb_r_sh = (
+                jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64) ^ msb_r
+            )
+            rB_sh = (diff_b[1:3] ^ r_pair).reshape((2,) + shape)
+        else:
+            r_in_sh = diff_a[0].reshape(shape)
+            rA_sh = diff_a[1:3].reshape((2,) + shape)
+            msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
+            rB_sh = diff_b[1:3].reshape((2,) + shape)
+        return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh
     else:
         p0 = _sm64_raw(s0, c0, (7, n))
         p1 = _sm64_raw(s1, c1, (7, n))

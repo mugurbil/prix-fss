@@ -986,7 +986,10 @@ class Array(TensorOpsMixin):
     def evaluate_bior_lut(self, luts, scale, bias):
         """Evaluate a Biorthogonal (5,3) wavelet lookup table."""
         result = self.clone()
-        result.share = _evaluate_bior_lut(result, luts, scale, bias).share
+        out = _evaluate_bior_lut(result, luts, scale, bias)
+        result.share = out.share
+        if out.precision > 0:
+            result.precision = out.precision
         return result
 
     def evaluate_embed(self, embed):

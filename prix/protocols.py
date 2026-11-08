@@ -813,6 +813,247 @@ def _onehot_lt_multi(
     )
 
 
+def _exact_truncmod_with_onehot_cmp(
+    lut_in,
+    m,
+    cmp_in,
+    cmp_mode,
+    width=None,
+    thresholds=None,
+    thresholds_are_raw: bool = False,
+):
+    """Coalesce _exact_truncmod and onehot_cmp into 3 rounds."""
+    if (
+        not _onehot_active()
+        or int(m) <= 0
+        or int(cmp_in.share.size) == 0
+        or int(lut_in.share.size) == 0
+    ):
+        from prix.approximations.dispatch import _exact_truncmod
+
+        msb, lsb = _exact_truncmod(lut_in, m)
+        if cmp_mode in ("ltz_abs_lt_neg", "ltz_abs_lt"):
+            cmp_out = _onehot_ltz_and_abs_lt(
+                cmp_in, width, return_neg_part=(cmp_mode == "ltz_abs_lt_neg")
+            )
+        else:
+            cmp_out = _onehot_lt_multi(
+                cmp_in, thresholds, thresholds_are_raw=thresholds_are_raw
+            )
+        return msb, lsb, cmp_out
+
+    from prix import fss
+    from prix import onehot_cmp
+    from prix.array import Array
+    from prix.array import Ptype
+
+    ringprobe.record("trunc_egk", lut_in.share)
+    ringprobe.record("cmp", cmp_in.share)
+
+    provider = get_default_provider()
+    is_rank0 = comm.get().get_rank() == 0
+    m_i = int(m)
+
+    # 1. Truncation pre-reveal on lut_in
+    if (
+        use_fused_kernels()
+        and hasattr(provider, "egk_rng_and_pre")
+        and not provider.tracing
+        and len(provider.tuple_cache) == 0
+    ):
+        enc_c_share, r_trunc_sh, b_trunc_sh = provider.egk_rng_and_pre(
+            lut_in.share, 62, m_i
+        )
+    else:
+        r_t, r_tp, b_t = provider.egk_trunc_pr_rng(
+            lut_in.size(), 62, m_i, device=lut_in.device
+        )
+        enc_c_share = _egk_pre_reveal(
+            lut_in.share, r_t.share, r_tp.share, b_t.share, 62, m_i, is_rank0
+        )
+        r_trunc_sh, b_trunc_sh = r_t.share, b_t.share
+
+    # 2. Comparison randomness on cmp_in
+    lay_cmp, chunk_cmp, shape_cmp, n_cmp = _onehot_setup(cmp_in, "ltz")
+    if cmp_mode in ("ltz_abs_lt_neg", "ltz_abs_lt"):
+        w_int = int(round(float(width) * (1 << cmp_in.precision)))
+        r_cmp, m_cmp, blk_cmp = provider.generate_onehot_cmp(
+            n_cmp,
+            "ltz",
+            lay_cmp.nbits,
+            chunk_cmp,
+            mode=cmp_mode,
+            device=cmp_in.device,
+        )
+    else:
+        thr_ints = [
+            int(t)
+            if thresholds_are_raw
+            else int(round(float(t) * (1 << cmp_in.precision)))
+            for t in thresholds
+        ]
+        k_thresh = len(thr_ints)
+        r_cmp, m_cmp, blk_cmp = provider.generate_onehot_cmp(
+            n_cmp,
+            "ltz",
+            lay_cmp.nbits,
+            chunk_cmp,
+            mode=f"multi_{k_thresh}",
+            device=cmp_in.device,
+        )
+
+    # 3. Remainder sign-check randomness on lut_in (m_i + 1 bits)
+    lay_rem, chunk_rem, shape_lut, n_lut = _onehot_setup(
+        lut_in, "ltz", nbits=m_i + 1
+    )
+    r_rem, m_rem, blk_rem = provider.generate_onehot_cmp(
+        n_lut,
+        "ltz",
+        lay_rem.nbits,
+        chunk_rem,
+        mode="cmp",
+        device=lut_in.device,
+    )
+
+    # Round 1: launch both async all_reduce collectives before waiting
+    cmp_flat = to_jax(cmp_in.share, dtype=DATATYPE).reshape(-1)
+    h_trunc = comm.get().all_reduce(enc_c_share, op="sum", async_op=True)
+    h_cmp1 = comm.get().all_reduce(
+        cmp_flat + r_cmp.share, op="sum", async_op=True
+    )
+    c_trunc = h_trunc.wait()
+    c_cmp = to_jax(h_cmp1.wait(), dtype=DATATYPE)
+
+    # Local Phase 1
+    q_share = _egk_post_reveal(
+        c_trunc, r_trunc_sh, b_trunc_sh, 62, m_i, is_rank0
+    )
+    if ringprobe.ENABLED:
+        ringprobe.record_trunc_outcome(
+            ringprobe.trunc_tag("trunc_egk"),
+            lut_in.share,
+            q_share,
+            m_i,
+            bits=True,
+            l=62,
+        )
+    rem_share = lut_in.share - q_share * jnp.int64(1 << m_i)
+    ringprobe.record("cmp", rem_share)
+    cdf_cmp = blk_cmp.share[:, : lay_cmp.total_words]
+    rest_cmp = blk_cmp.share[:, lay_cmp.total_words :]
+    if cmp_mode in ("ltz_abs_lt_neg", "ltz_abs_lt"):
+        cmp_bits = onehot_cmp.cdf_ltz_abs_lt_masked_bits(
+            c_cmp, w_int, cdf_cmp, m_cmp.share, lay_cmp
+        )
+    else:
+        c_list = [c_cmp - jnp.int64(t_i) for t_i in thr_ints]
+        cmp_bits = onehot_cmp.cdf_multi_masked_bits(
+            c_list, cdf_cmp, m_cmp.share, lay_cmp
+        )
+
+    # Round 2: launch both async collectives before waiting
+    rem_flat = to_jax(rem_share, dtype=DATATYPE).reshape(-1)
+    h_cmp2 = fss.reveal_packed_bits(cmp_bits, async_op=True)
+    h_rem1 = comm.get().all_reduce(
+        rem_flat + r_rem.share, op="sum", async_op=True
+    )
+    e_cmp = h_cmp2.wait()
+    c_rem = to_jax(h_rem1.wait(), dtype=DATATYPE)
+
+    # Local Phase 2
+    if cmp_mode == "ltz_abs_lt_neg":
+        z0, check, neg_part = onehot_cmp.cdf_ltz_abs_lt_output_shares(
+            c_cmp,
+            w_int,
+            e_cmp,
+            rest_cmp,
+            r_cmp.share,
+            lay_cmp,
+            is_rank0,
+            with_neg=True,
+        )
+        cmp_out = (
+            Array.from_shares(
+                z0.reshape(shape_cmp),
+                precision=0,
+                device=cmp_in.device,
+                ptype=Ptype.arithmetic,
+            ),
+            Array.from_shares(
+                check.reshape(shape_cmp),
+                precision=0,
+                device=cmp_in.device,
+                ptype=Ptype.arithmetic,
+            ),
+            Array.from_shares(
+                neg_part.reshape(shape_cmp),
+                precision=cmp_in.precision,
+                device=cmp_in.device,
+                ptype=Ptype.arithmetic,
+            ),
+        )
+    elif cmp_mode == "ltz_abs_lt":
+        z0, check = onehot_cmp.cdf_ltz_abs_lt_output_shares(
+            c_cmp,
+            w_int,
+            e_cmp,
+            rest_cmp,
+            r_cmp.share,
+            lay_cmp,
+            is_rank0,
+            with_neg=False,
+        )
+        cmp_out = (
+            Array.from_shares(
+                z0.reshape(shape_cmp),
+                precision=0,
+                device=cmp_in.device,
+                ptype=Ptype.arithmetic,
+            ),
+            Array.from_shares(
+                check.reshape(shape_cmp),
+                precision=0,
+                device=cmp_in.device,
+                ptype=Ptype.arithmetic,
+            ),
+        )
+    else:
+        out_sh = onehot_cmp.cdf_multi_output_shares(
+            c_list, e_cmp, rest_cmp, lay_cmp, is_rank0
+        )
+        cmp_out = Array.from_shares(
+            out_sh.reshape((k_thresh, *shape_cmp)),
+            precision=0,
+            device=cmp_in.device,
+            ptype=Ptype.arithmetic,
+        )
+
+    cdf_rem, g_rem = onehot_cmp.split_v2_material(blk_rem.share, lay_rem)
+    rem_bits = onehot_cmp.cdf_masked_bits(c_rem, cdf_rem, m_rem.share, lay_rem)
+
+    # Round 3: 1 collective
+    e_rem = fss.reveal_packed_bits(rem_bits)
+    neg_flat = onehot_cmp.cdf_output_share(
+        c_rem, e_rem, g_rem, lay_rem, is_rank0
+    )
+    neg_share = neg_flat.reshape(shape_lut)
+    msb_share = q_share - neg_share
+    lsb_share = rem_share + neg_share * jnp.int64(1 << m_i)
+    msb = Array.from_shares(
+        msb_share,
+        precision=lut_in.precision,
+        device=lut_in.device,
+        ptype=Ptype.arithmetic,
+    )
+    lsb = Array.from_shares(
+        lsb_share,
+        precision=lut_in.precision,
+        device=lut_in.device,
+        ptype=Ptype.arithmetic,
+    )
+    return msb, lsb, cmp_out
+
+
 def _secure_int_div(x, y):
     """Compute `[x / y]` for a public nonzero integer with truncation."""
     y_np = np.asarray(y, dtype=np.int64)
@@ -1001,8 +1242,26 @@ def _evaluate_bior_lut(x, luts, scale, bias):
     shape = x.size()
     x_flat = x.flatten()
     bias = int(bias)
+    defer = bool(getattr(cfg.encoder, "bior_defer_shift", False))
     l0, l1 = luts[..., 0, :], luts[..., 1, :]
-    if bias > 0:
+    if defer:
+        from prix.fss.wave import _bior_scale_bits
+
+        f = int(cfg.encoder.precision_bits)
+        s_out = _bior_scale_bits(bias) if bias > 0 else 0
+        if bias == s_out:
+            c0s = l0
+        else:
+            c0s = jnp.round(
+                l0.astype(jnp.float64) / float(1 << (bias - s_out))
+            ).astype(DATATYPE)
+        if bias == 0:
+            ds = jnp.zeros_like(c0s)
+        else:
+            ds = jnp.round(
+                (l1 - l0).astype(jnp.float64) / float(1 << (2 * bias - s_out))
+            ).astype(DATATYPE)
+    elif bias > 0:
         half = jnp.int64(1 << (bias - 1))
         c0s = (l0 + half) >> jnp.int64(bias)
         ds = (l1 - l0 + half) >> jnp.int64(bias)
@@ -1034,9 +1293,15 @@ def _evaluate_bior_lut(x, luts, scale, bias):
 
     with IgnoreEncodings([scale, lut0, dlut]):
         scaling = scale.flatten()
-        lut = dlut * scaling + (2**bias) * lut0
-        result = lut.egk_trunc_pr(62, bias)
-        result = result.reshape(shape)
+        if defer:
+            lut = dlut * scaling + lut0
+            result = lut.reshape(shape)
+            result.precision = f + s_out
+        else:
+            lut = dlut * scaling + (2**bias) * lut0
+            result = lut.egk_trunc_pr(62, bias)
+            result = result.reshape(shape)
+            result.precision = x.precision
     return result
 
 

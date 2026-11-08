@@ -270,6 +270,343 @@ def _tfp_wave_key_jit(
         )
 
 
+@_fss_jit(
+    static_argnames=(
+        "shape",
+        "nbits",
+        "dcf_mode",
+        "J",
+        "j_depths",
+        "wave_mode",
+        "is_rank0",
+        "lanes",
+    ),
+    eager_aes=False,
+)
+def _tfp_gated_wave_key_jit(
+    c_glob,
+    c0,
+    c1,
+    s_glob,
+    s0,
+    s1,
+    shape,
+    nbits: int,
+    dcf_mode: str,
+    J: int,
+    j_depths: tuple,
+    wave_mode: str,
+    is_rank0: bool,
+    lanes: int = 2,
+):
+    """Generates correlated comparison and Wave FSS keys sharing one input mask.
+
+    Returns a flat tuple: (*dcf_outs, *window_0_outs, *window_1_outs, ...).
+    """
+    n = int(np.prod(shape)) if len(shape) > 0 else 1
+    dcf_s = str(dcf_mode)
+    wmode = str(wave_mode)
+    is_multi = dcf_s.startswith("multi_")
+    m_multi = int(dcf_s.split("_")[1]) if is_multi else 0
+
+    dcf_glob = (
+        (3 + m_multi + 2 * (lanes - 1)) if is_multi else (4 + 2 * (lanes - 1))
+    )
+    if is_multi:
+        dcf_przs = 2 + 2 * m_multi
+    elif dcf_s == "ltz":
+        dcf_przs = 4
+    elif dcf_s == "relu":
+        dcf_przs = 5
+    elif dcf_s == "ltz_abs_lt_b2a":
+        dcf_przs = 6
+    else:  # "ltz_abs_lt"
+        dcf_przs = 7
+
+    total_glob = dcf_glob
+    total_przs = dcf_przs
+    for jk_int in j_depths:
+        jk = int(jk_int)
+        if wmode == "haar" or jk == 0:
+            total_glob += 6
+            total_przs += 3
+        else:
+            total_glob += 12
+            total_przs += 9
+
+    glob_raw = _sm64_raw(s_glob, c_glob, (total_glob, n))
+    p0 = _sm64_raw(s0, c0, (total_przs, n))
+    p1 = _sm64_raw(s1, c1, (total_przs, n))
+
+    # 1. DCF comparison portion
+    r_in = glob_raw[0]
+    k0_cmp = seed_from_raw(
+        glob_raw[1],
+        glob_raw[3 + m_multi]
+        if (is_multi and lanes == 2)
+        else (glob_raw[4] if lanes == 2 else None),
+    )
+    k1_cmp = seed_from_raw(
+        glob_raw[2],
+        glob_raw[4 + m_multi]
+        if (is_multi and lanes == 2)
+        else (glob_raw[5] if lanes == 2 else None),
+    )
+    r_bits = glob_raw[3 : 3 + m_multi] if is_multi else glob_raw[3]
+
+    neg_r_u = jax.lax.bitcast_convert_type(-r_in, jnp.uint64)
+    low_mask = (
+        (jnp.uint64(1) << jnp.uint64(nbits)) - jnp.uint64(1)
+        if nbits < 64
+        else ~jnp.uint64(0)
+    )
+    alpha_cmp = neg_r_u & low_mask
+    msb_r = (neg_r_u >> jnp.uint64(nbits)) & jnp.uint64(1)
+    cw_all_cmp = dpf_gen_jit(alpha_cmp, k0_cmp, k1_cmp, nbits, early_term=True)
+    s_init_cmp = k0_cmp if is_rank0 else k1_cmp
+
+    p0_dcf = p0[:dcf_przs]
+    p1_dcf = p1[:dcf_przs]
+
+    if is_multi:
+        diff_a = p0_dcf[: 1 + m_multi] - p1_dcf[: 1 + m_multi]
+        diff_b = (p0_dcf[1 + m_multi :] ^ p1_dcf[1 + m_multi :]) & jnp.int64(1)
+        r_bits_m = r_bits & jnp.int64(1)
+        out_b2a_shape = (m_multi,) + shape
+        if is_rank0:
+            r_in_sh = (diff_a[0] + r_in).reshape(shape)
+            rA_sh = (diff_a[1 : 1 + m_multi] + r_bits_m).reshape(out_b2a_shape)
+            msb_r_sh = (
+                jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64) ^ msb_r
+            )
+            rB_sh = (diff_b[1 : 1 + m_multi] ^ r_bits_m).reshape(out_b2a_shape)
+        else:
+            r_in_sh = diff_a[0].reshape(shape)
+            rA_sh = diff_a[1 : 1 + m_multi].reshape(out_b2a_shape)
+            msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
+            rB_sh = diff_b[1 : 1 + m_multi].reshape(out_b2a_shape)
+        dcf_outs = (r_in_sh, s_init_cmp, cw_all_cmp, msb_r_sh, rA_sh, rB_sh)
+    elif dcf_s == "ltz":
+        diff_a = p0_dcf[:2] - p1_dcf[:2]
+        diff_b = (p0_dcf[2:] ^ p1_dcf[2:]) & jnp.int64(1)
+        r0 = r_bits & jnp.int64(1)
+        if is_rank0:
+            r_in_sh = (diff_a[0] + r_in).reshape(shape)
+            rA_sh = (diff_a[1] + r0).reshape(shape)
+            msb_r_sh = (
+                jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64) ^ msb_r
+            )
+            rB_sh = (diff_b[1] ^ r0).reshape(shape)
+        else:
+            r_in_sh = diff_a[0].reshape(shape)
+            rA_sh = diff_a[1].reshape(shape)
+            msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
+            rB_sh = diff_b[1].reshape(shape)
+        dcf_outs = (r_in_sh, s_init_cmp, cw_all_cmp, msb_r_sh, rA_sh, rB_sh)
+    elif dcf_s == "relu":
+        diff_a = p0_dcf[:3] - p1_dcf[:3]
+        diff_b = (p0_dcf[3:] ^ p1_dcf[3:]) & jnp.int64(1)
+        r0 = r_bits & jnp.int64(1)
+        w = r0 * r_in
+        if is_rank0:
+            r_in_sh = (diff_a[0] + r_in).reshape(shape)
+            rA_sh = (diff_a[1] + r0).reshape(shape)
+            w_sh = (diff_a[2] + w).reshape(shape)
+            msb_r_sh = (
+                jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64) ^ msb_r
+            )
+            rB_sh = (diff_b[1] ^ r0).reshape(shape)
+        else:
+            r_in_sh = diff_a[0].reshape(shape)
+            rA_sh = diff_a[1].reshape(shape)
+            w_sh = diff_a[2].reshape(shape)
+            msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
+            rB_sh = diff_b[1].reshape(shape)
+        dcf_outs = (
+            r_in_sh,
+            s_init_cmp,
+            cw_all_cmp,
+            msb_r_sh,
+            rA_sh,
+            rB_sh,
+            w_sh,
+        )
+    elif dcf_s == "ltz_abs_lt_b2a":
+        diff_a = p0_dcf[:3] - p1_dcf[:3]
+        diff_b = (p0_dcf[3:] ^ p1_dcf[3:]) & jnp.int64(1)
+        r0 = r_bits & jnp.int64(1)
+        r1 = (r_bits >> jnp.int64(1)) & jnp.int64(1)
+        r_pair = jnp.stack([r0, r1], axis=0)
+        if is_rank0:
+            r_in_sh = (diff_a[0] + r_in).reshape(shape)
+            rA_sh = (diff_a[1:3] + r_pair).reshape((2,) + shape)
+            msb_r_sh = (
+                jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64) ^ msb_r
+            )
+            rB_sh = (diff_b[1:3] ^ r_pair).reshape((2,) + shape)
+        else:
+            r_in_sh = diff_a[0].reshape(shape)
+            rA_sh = diff_a[1:3].reshape((2,) + shape)
+            msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
+            rB_sh = diff_b[1:3].reshape((2,) + shape)
+        dcf_outs = (r_in_sh, s_init_cmp, cw_all_cmp, msb_r_sh, rA_sh, rB_sh)
+    else:  # "ltz_abs_lt"
+        diff_a = p0_dcf[:4] - p1_dcf[:4]
+        diff_b = (p0_dcf[4:] ^ p1_dcf[4:]) & jnp.int64(1)
+        r0 = r_bits & jnp.int64(1)
+        r1 = (r_bits >> jnp.int64(1)) & jnp.int64(1)
+        r_pair = jnp.stack([r0, r1], axis=0)
+        w0 = r0 * r_in
+        if is_rank0:
+            r_in_sh = (diff_a[0] + r_in).reshape(shape)
+            rA_sh = (diff_a[1:3] + r_pair).reshape((2,) + shape)
+            w_sh = (diff_a[3] + w0).reshape(shape)
+            msb_r_sh = (
+                jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64) ^ msb_r
+            )
+            rB_sh = (diff_b[1:3] ^ r_pair).reshape((2,) + shape)
+        else:
+            r_in_sh = diff_a[0].reshape(shape)
+            rA_sh = diff_a[1:3].reshape((2,) + shape)
+            w_sh = diff_a[3].reshape(shape)
+            msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
+            rB_sh = diff_b[1:3].reshape((2,) + shape)
+        dcf_outs = (
+            r_in_sh,
+            s_init_cmp,
+            cw_all_cmp,
+            msb_r_sh,
+            rA_sh,
+            rB_sh,
+            w_sh,
+        )
+
+    # 2. Wave window portions (sharing r_wave = -r_in)
+    r_u = neg_r_u
+    two_J_mask = jnp.uint64((1 << J) - 1)
+
+    outs = list(dcf_outs)
+    glob_idx = dcf_glob
+    przs_idx = dcf_przs
+
+    for jk_int in j_depths:
+        jk = int(jk_int)
+        two_j_mask = jnp.uint64((1 << jk) - 1) if jk > 0 else jnp.uint64(0)
+        r_J = (r_u >> jnp.uint64(jk)) & two_J_mask
+
+        if wmode == "haar" or jk == 0:
+            gw = glob_raw[glob_idx : glob_idx + 6]
+            glob_idx += 6
+            k0_dpf = seed_from_raw(gw[0], gw[4])
+            k1_dpf = seed_from_raw(gw[1], gw[5])
+            U = gw[2]
+            IP = gw[3]
+            C = U * IP
+
+            if jk > 0:
+                r_lo = r_u & two_j_mask
+                alpha_lo = two_j_mask - r_lo
+                alpha_full = (r_J << jnp.uint64(jk)) | alpha_lo
+            else:
+                alpha_full = r_J
+
+            cw_dpf = dpf_gen_jit(alpha_full, k0_dpf, k1_dpf, J + jk)
+            s_dpf = k0_dpf if is_rank0 else k1_dpf
+
+            p0_w = p0[przs_idx : przs_idx + 3]
+            p1_w = p1[przs_idx : przs_idx + 3]
+            przs_idx += 3
+            diff = p0_w - p1_w
+            if is_rank0:
+                bvr_sh = diff + jnp.stack([U, IP, C], axis=0)
+            else:
+                bvr_sh = diff
+            outs.extend([s_dpf, cw_dpf, bvr_sh])
+        else:  # "bior" and jk > 0
+            gw = glob_raw[glob_idx : glob_idx + 12]
+            glob_idx += 12
+            k0_dpf = seed_from_raw(gw[0], gw[8])
+            k1_dpf = seed_from_raw(gw[1], gw[9])
+            k0_dcf = seed_from_raw(gw[2], gw[10])
+            k1_dcf = seed_from_raw(gw[3], gw[11])
+            U = gw[4]
+            A = gw[5]
+            B = gw[6]
+            X = gw[7]
+            AXmB = A * X - B
+            UX = U * X
+            UA = U * A
+            UAXmB = U * AXmB
+
+            r_lo = r_u & two_j_mask
+            alpha_lo = two_j_mask - r_lo
+            alpha_full = (r_J << jnp.uint64(jk)) | alpha_lo
+
+            cw_dpf = dpf_gen_jit(alpha_full, k0_dpf, k1_dpf, J + jk)
+            cw_dcf, v_cw_dcf, g_cw_dcf = dcf_gen_arith_jit(
+                alpha_lo, k0_dcf, k1_dcf, jk
+            )
+            s_dpf = k0_dpf if is_rank0 else k1_dpf
+            s_dcf = k0_dcf if is_rank0 else k1_dcf
+
+            p0_w = p0[przs_idx : przs_idx + 9]
+            p1_w = p1[przs_idx : przs_idx + 9]
+            przs_idx += 9
+            diff = p0_w - p1_w
+            r_lo_i64 = jax.lax.bitcast_convert_type(r_lo, DATATYPE)
+            bvr_plain = jnp.stack([U, A, B, X, AXmB, UX, UA, UAXmB], axis=0)
+            if is_rank0:
+                r_lo_sh = diff[0] + r_lo_i64
+                bvr_sh = diff[1:9] + bvr_plain
+            else:
+                r_lo_sh = diff[0]
+                bvr_sh = diff[1:9]
+            outs.extend(
+                [
+                    r_lo_sh,
+                    s_dpf,
+                    cw_dpf,
+                    s_dcf,
+                    cw_dcf,
+                    v_cw_dcf,
+                    g_cw_dcf,
+                    bvr_sh,
+                ]
+            )
+
+    return tuple(outs)
+
+
+def _unpack_gated_wave_key(outs, dcf_mode, j_depths, wave_mode):
+    """Unpacks flat tuple returned by generate_gated_wave_key."""
+    dcf_s = str(dcf_mode)
+    wmode = str(wave_mode)
+    dcf_len = 7 if dcf_s in ("relu", "ltz_abs_lt") else 6
+    dcf_outs = outs[:dcf_len]
+    idx = dcf_len
+    win_keys = []
+    for jk_int in j_depths:
+        jk = int(jk_int)
+        if wmode == "haar" or jk == 0:
+            win_keys.append((outs[idx], outs[idx + 1], outs[idx + 2]))
+            idx += 3
+        else:
+            win_keys.append(
+                (
+                    outs[idx],
+                    outs[idx + 1],
+                    outs[idx + 2],
+                    outs[idx + 3],
+                    outs[idx + 4],
+                    outs[idx + 5],
+                    outs[idx + 6],
+                    outs[idx + 7],
+                )
+            )
+            idx += 8
+    return dcf_outs, win_keys
+
+
 @_fss_jit(static_argnames=("party_id", "J", "j_depth"))
 def _wave_haar_r1_jit(
     x_open: jnp.ndarray,
@@ -363,30 +700,40 @@ def _map_chunks(fn, n, chunk, per_elem, **static):
     return jnp.concatenate(outs, axis=-1)
 
 
-def _bior_coeffs(t0, t1, j_depth: int, s: int):
+def _bior_coeffs(t0, t1, j_depth: int, s: int, base_j: int = None):
     """Returns `(c0, c1)` at output scale 2^(f + s) from a 2^(f + j) table.
 
     `c0 = t0 / 2^(j - s)` and `c1 = (t1 - t0) / 2^(2j - s)`, so that
     `c1 * x_lsb + c0` (with `x_lsb` in [0, 2^j)) is at scale 2^(f + s).
     `s = j` is exact for c0 (PriX's default); `s = 0` is Wave's Figure 6
     scaling `A_c0 = 2^(f - j/2) a_J`, `A_c1 = 2^(f - 3j/2) (a_J << 1 - a_J)`.
+    `base_j` allows knot spacing 2^j while table values are scaled to
+    2^(f + base_j).
     """
-    if s == j_depth:
+    bj = int(j_depth) if base_j is None else int(base_j)
+    if s == bj:
         c0 = t0
     else:
-        c0 = jnp.round(t0.astype(jnp.float64) / float(1 << (j_depth - s)))
+        c0 = jnp.round(t0.astype(jnp.float64) / float(1 << (bj - s)))
         c0 = c0.astype(DATATYPE)
-    c1 = jnp.round(
-        (t1 - t0).astype(jnp.float64) / float(1 << (2 * j_depth - s))
-    ).astype(DATATYPE)
+    if int(j_depth) == 0:
+        c1 = jnp.zeros_like(c0)
+    else:
+        c1 = jnp.round(
+            (t1 - t0).astype(jnp.float64) / float(1 << (bj + int(j_depth) - s))
+        ).astype(DATATYPE)
     return c0, c1
 
 
-def _bior_inner_products(p, table, party_id: int, J: int, j_depth: int, s: int):
+def _bior_inner_products(
+    p, table, party_id: int, J: int, j_depth: int, s: int, base_j: int = None
+):
     """Computes `([u], [a_ip], [b_ip])` from segment parities and `table`."""
     if table.ndim == 3:
         K = int(table.shape[0])
-        c0, c1 = _bior_coeffs(table[:, 0, :], table[:, 1, :], j_depth, s)
+        c0, c1 = _bior_coeffs(
+            table[:, 0, :], table[:, 1, :], j_depth, s, base_j=base_j
+        )
         W_f64 = jnp.stack([jnp.ones_like(c1), c1, c0], axis=1).astype(
             jnp.float64
         )
@@ -400,7 +747,7 @@ def _bior_inner_products(p, table, party_id: int, J: int, j_depth: int, s: int):
             .reshape(3, -1)
         )
         return u_a_b[0], u_a_b[1], u_a_b[2]
-    c0, c1 = _bior_coeffs(table[0], table[1], j_depth, s)
+    c0, c1 = _bior_coeffs(table[0], table[1], j_depth, s, base_j=base_j)
     if J <= 5:
         v = p.astype(DATATYPE) if party_id == 0 else -p.astype(DATATYPE)
         u_sh = jnp.sum(v, axis=0)
@@ -414,7 +761,7 @@ def _bior_inner_products(p, table, party_id: int, J: int, j_depth: int, s: int):
     return u_a_b[0], u_a_b[1], u_a_b[2]
 
 
-@_fss_jit(static_argnames=("party_id", "J", "j_depth", "s"))
+@_fss_jit(static_argnames=("party_id", "J", "j_depth", "s", "base_j"))
 def _wave_bior_r1_jit(
     x_open: jnp.ndarray,
     r_lo_sh: jnp.ndarray,
@@ -430,6 +777,7 @@ def _wave_bior_r1_jit(
     J: int,
     j_depth: int,
     s: int,
+    base_j: int = None,
 ):
     x_u = jax.lax.bitcast_convert_type(x_open, jnp.uint64)
     two_J_mask = jnp.uint64((1 << J) - 1)
@@ -442,7 +790,7 @@ def _wave_bior_r1_jit(
         x_J, z_lo, s_dpf, cw_dpf, party_id, J, j_depth
     )
     u_sh, a_ip_sh, b_ip_sh = _bior_inner_products(
-        p, table_2d, party_id, J, j_depth, s
+        p, table_2d, party_id, J, j_depth, s, base_j=base_j
     )
 
     borrow_sh = dcf_eval_arith_jit(
@@ -809,24 +1157,26 @@ def wave_bior_lut(x, luts, truncation):
     return _bior_final_shift(hat_4, bvr_sh, s_out, is_rank0, shape, x.device)
 
 
-def fss_gated_lut(x, width, lut, truncation, kind="bior"):
-    """Evaluates 3-round tail-safe GeLU / SiLU via coalesced comparison & LUT.
+def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
+    """Evaluates 3-round tail-safe GeLU / SiLU / sigmoid / tanh / erf / nexp.
 
-    - Round 1 (16 B/elem): open comparison `x + r_in` and Wave LUT input
-      `x + width + r_in_wave` simultaneously via non-blocking all_reduce.
-    - Local evaluation: DPF prefix-comparisons and Wave Grotto segment
-      parities are evaluated locally.
+    - Round 1 (8 B/elem): open comparison input `x + r_in_cmp` once; the Wave
+      LUT input derives from `-x_hat_cmp` (sharing `r_in_wave = -r_in_cmp`).
+    - Local evaluation: DPF prefix-comparisons and Wave Grotto segment parities
+      are evaluated locally.
     - Round 2 (32.25 B/elem): reveal comparison binary shares `b ^ rB` (0.25 B)
       and Wave Beaver shares `hat_4` (32 B) simultaneously.
-    - Local reconstruction: reconstruct `ltz`, `check`, `relu(x) = x - ltz * x`
-      (via preprocessed `w = rA * r_in`, 0 extra rounds), and `lut(x + width)`.
-    - Round 3 (16 B/elem): one Beaver product `delta = lut * check`.
-    Total: 3 rounds, 64.25 B/elem (vs 5 rounds in uncoalesced execution).
+    - Local reconstruction: reconstruct `ltz`, `check`, `relu(x)`
+      (via `w = rA * r_in`), and `lut`.
+    - Round 3 (16 B/elem): one Beaver product.
+    Total: 3 rounds, 56.25 B/elem (vs 64.25 B with separate Round 1 masks).
     """
     from prix.array import Array
     from prix.array import Ptype
+    from prix.fss.comparisons import _b2a_combine_jit
     from prix.fss.comparisons import _ltz_abs_lt_combine_jit
     from prix.fss.comparisons import fss_msb_eval_3way_jit
+    from prix.fss.comparisons import fss_msb_eval_jit
     from prix.fss.comparisons import get_fss_nbits
     from prix.fss.primitives import reveal_packed_bits
     from prix.provider import get_default_provider
@@ -847,19 +1197,6 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior"):
     shape = x.size()
     w_int = int(round(float(width) * (1 << f)))
 
-    (
-        r_in_cmp_sh,
-        s_init_cmp,
-        cw_all_cmp,
-        msb_r_cmp_sh,
-        rA_cmp_sh,
-        rB_cmp_sh,
-        w_cmp_sh,
-    ) = provider.generate_dcf_key(
-        shape, nbits=nbits, mode="ltz_abs_lt", device=x.device
-    )
-
-    x_shift = x + float(width)
     lut_jax = to_jax(lut, device=x.device, dtype=DATATYPE)
     size = int(lut_jax.shape[-1])
     J = int(round(np.log2(size)))
@@ -868,25 +1205,182 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior"):
     n_per = int(x.share.size)
     s_out = _bior_scale_bits(j_depth) if kind == "bior" else 0
 
-    x_shift_flat = x_shift.share.reshape(-1)
-    if kind == "bior":
-        if cfg.encoder.lut_indexing == "sigma":
-            import prix.fss as _fss
+    if kind == "bior" and cfg.encoder.lut_indexing == "sigma":
+        import prix.fss as _fss
 
-            x_high_sh = _fss.sigma_tr_trunc(x_shift, j_depth).share.reshape(-1)
-            x_lsb_sh = x_shift_flat - (x_high_sh << jnp.int64(j_depth))
-            (
-                r_sh_lut,
-                s_dpf_lut,
-                cw_dpf_lut,
-                bvr_sh_lut,
-            ) = provider.generate_wave_key(
-                shape, J=J, j_depth=0, mode="bior_prob", device=x.device
-            )
-            wave_r1_input = r_sh_lut - x_high_sh
+        x_shift = x + float(width)
+        x_shift_flat = x_shift.share.reshape(-1)
+        x_high_sh = _fss.sigma_tr_trunc(x_shift, j_depth).share.reshape(-1)
+        x_lsb_sh = x_shift_flat - (x_high_sh << jnp.int64(j_depth))
+        (
+            r_sh_lut,
+            s_dpf_lut,
+            cw_dpf_lut,
+            bvr_sh_lut,
+        ) = provider.generate_wave_key(
+            shape, J=J, j_depth=0, mode="bior_prob", device=x.device
+        )
+        (
+            r_in_cmp_sh,
+            s_init_cmp,
+            cw_all_cmp,
+            msb_r_cmp_sh,
+            rA_cmp_sh,
+            rB_cmp_sh,
+            w_cmp_sh,
+        ) = provider.generate_dcf_key(
+            shape, nbits=nbits, mode="ltz_abs_lt", device=x.device
+        )
+        h_cmp_r1 = comm.get().all_reduce(
+            x.share + r_in_cmp_sh, op="sum", async_op=True
+        )
+        h_lut_r1 = comm.get().all_reduce(
+            r_sh_lut - x_high_sh, op="sum", async_op=True
+        )
+        x_hat_cmp = h_cmp_r1.wait()
+        x_open_lut = h_lut_r1.wait()
+        b_both = fss_msb_eval_3way_jit(
+            x_hat_cmp,
+            w_int,
+            s_init_cmp,
+            cw_all_cmp,
+            msb_r_cmp_sh,
+            party_id,
+            nbits,
+        )
+        hat_lut_sh = _map_chunks(
+            lambda xo, xl, sd, cw, b: _wave_bior_prob_r1_jit(
+                xo, xl, sd, cw, lut_jax, b, party_id, J, j_depth, s_out
+            ),
+            n_per,
+            chunk,
+            [x_open_lut, x_lsb_sh, s_dpf_lut, cw_dpf_lut, bvr_sh_lut],
+        )
+        h_cmp_r2 = reveal_packed_bits(b_both ^ rB_cmp_sh, async_op=True)
+        h_lut_r2 = comm.get().all_reduce(hat_lut_sh, op="sum", async_op=True)
+        z_both = h_cmp_r2.wait()
+        hat_lut = h_lut_r2.wait()
+        ltz_sh, check_sh, neg_part_sh = _ltz_abs_lt_combine_jit(
+            x.share, x_hat_cmp, rA_cmp_sh, w_cmp_sh, z_both, is_rank0
+        )
+        relu_arr = Array.from_shares(
+            x.share - neg_part_sh,
+            precision=f,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        check_arr = Array.from_shares(
+            check_sh, precision=0, device=x.device, ptype=Ptype.arithmetic
+        )
+        lut_arr = _bior_final_shift(
+            hat_lut, bvr_sh_lut, s_out, is_rank0, shape, x.device
+        )
+        return relu_arr - lut_arr * check_arr
+
+    # Shared mask path: single Round-1 opening
+    if gate_mode == "relu_sub":
+        dcf_mode = "ltz_abs_lt"
+    elif gate_mode == "lt_mul":
+        dcf_mode = "ltz"
+    elif gate_mode in ("sym_sigmoid", "sym_signed"):
+        dcf_mode = "ltz_abs_lt_b2a"
+    else:
+        raise ValueError(f"Unsupported gate_mode {gate_mode!r}")
+
+    wave_mode = "bior" if kind == "bior" else "haar"
+    raw_key = provider.generate_gated_wave_key(
+        shape,
+        nbits=nbits,
+        dcf_mode=dcf_mode,
+        J=J,
+        j_depths=(j_depth,),
+        wave_mode=wave_mode,
+        device=x.device,
+    )
+    dcf_outs, win_keys = _unpack_gated_wave_key(
+        raw_key, dcf_mode, (j_depth,), wave_mode
+    )
+
+    r_in_cmp_sh = dcf_outs[0]
+    x_hat_cmp = comm.get().all_reduce(x.share + r_in_cmp_sh, op="sum")
+
+    if gate_mode == "lt_mul":
+        x_open_lut = (-x_hat_cmp).reshape(-1)
+        _, s_init_cmp, cw_all_cmp, msb_r_cmp_sh, rA_cmp_sh, rB_cmp_sh = dcf_outs
+        b_cmp = fss_msb_eval_jit(
+            x_hat_cmp - jnp.int64(w_int),
+            s_init_cmp,
+            cw_all_cmp,
+            msb_r_cmp_sh,
+            party_id,
+            nbits,
+        )
+    else:
+        x_open_lut = (-x_hat_cmp - jnp.int64(w_int)).reshape(-1)
+        (
+            s_init_cmp,
+            cw_all_cmp,
+            msb_r_cmp_sh,
+            rA_cmp_sh,
+            rB_cmp_sh,
+        ) = dcf_outs[1:6]
+        b_cmp = fss_msb_eval_3way_jit(
+            x_hat_cmp,
+            w_int,
+            s_init_cmp,
+            cw_all_cmp,
+            msb_r_cmp_sh,
+            party_id,
+            nbits,
+        )
+
+    wkey = win_keys[0]
+    if kind == "haar" or j_depth == 0:
+        s_dpf_lut, cw_dpf_lut, bvr_sh_lut = wkey
+        if kind == "bior":
+            tbl_1d, _ = _bior_coeffs(lut_jax[0], lut_jax[1], 0, s_out, base_j=0)
         else:
-            (
-                r_sh_lut,
+            tbl_1d = lut_jax
+        hat_lut_sh = _map_chunks(
+            lambda xo, s, cw, b: _wave_haar_r1_jit(
+                xo, s, cw, tbl_1d, b, party_id, J, j_depth
+            ),
+            n_per,
+            chunk,
+            [x_open_lut, s_dpf_lut, cw_dpf_lut, bvr_sh_lut],
+        )
+    else:
+        (
+            r_lo_sh_lut,
+            s_dpf_lut,
+            cw_dpf_lut,
+            s_dcf_lut,
+            cw_dcf_lut,
+            v_cw_dcf_lut,
+            g_cw_dcf_lut,
+            bvr_sh_lut,
+        ) = wkey
+        hat_lut_sh = _map_chunks(
+            lambda xo, rl, sp, cw, sd, cwd, vd, gd, b: _wave_bior_r1_jit(
+                xo,
+                rl,
+                sp,
+                cw,
+                sd,
+                cwd,
+                vd,
+                gd,
+                lut_jax,
+                b,
+                party_id,
+                J,
+                j_depth,
+                s_out,
+            ),
+            n_per,
+            chunk,
+            [
+                x_open_lut,
                 r_lo_sh_lut,
                 s_dpf_lut,
                 cw_dpf_lut,
@@ -895,105 +1389,15 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior"):
                 v_cw_dcf_lut,
                 g_cw_dcf_lut,
                 bvr_sh_lut,
-            ) = provider.generate_wave_key(
-                shape, J=J, j_depth=j_depth, mode="bior", device=x.device
-            )
-            wave_r1_input = r_sh_lut - x_shift_flat
-    else:
-        x_h_flat = x_shift_flat
-        (
-            r_sh_lut,
-            s_dpf_lut,
-            cw_dpf_lut,
-            bvr_sh_lut,
-        ) = provider.generate_wave_key(
-            shape, J=J, j_depth=j_depth, mode="haar", device=x.device
-        )
-        wave_r1_input = r_sh_lut - x_h_flat
-
-    h_cmp_r1 = comm.get().all_reduce(
-        x.share + r_in_cmp_sh, op="sum", async_op=True
-    )
-    h_lut_r1 = comm.get().all_reduce(wave_r1_input, op="sum", async_op=True)
-    x_hat_cmp = h_cmp_r1.wait()
-    x_open_lut = h_lut_r1.wait()
-
-    b_both = fss_msb_eval_3way_jit(
-        x_hat_cmp, w_int, s_init_cmp, cw_all_cmp, msb_r_cmp_sh, party_id, nbits
-    )
-    if kind == "bior":
-        if cfg.encoder.lut_indexing == "sigma":
-            hat_lut_sh = _map_chunks(
-                lambda xo, xl, sd, cw, b: _wave_bior_prob_r1_jit(
-                    xo, xl, sd, cw, lut_jax, b, party_id, J, j_depth, s_out
-                ),
-                n_per,
-                chunk,
-                [x_open_lut, x_lsb_sh, s_dpf_lut, cw_dpf_lut, bvr_sh_lut],
-            )
-        else:
-            hat_lut_sh = _map_chunks(
-                lambda xo, rl, sp, cw, sd, cwd, vd, gd, b: _wave_bior_r1_jit(
-                    xo,
-                    rl,
-                    sp,
-                    cw,
-                    sd,
-                    cwd,
-                    vd,
-                    gd,
-                    lut_jax,
-                    b,
-                    party_id,
-                    J,
-                    j_depth,
-                    s_out,
-                ),
-                n_per,
-                chunk,
-                [
-                    x_open_lut,
-                    r_lo_sh_lut,
-                    s_dpf_lut,
-                    cw_dpf_lut,
-                    s_dcf_lut,
-                    cw_dcf_lut,
-                    v_cw_dcf_lut,
-                    g_cw_dcf_lut,
-                    bvr_sh_lut,
-                ],
-            )
-    else:
-        hat_lut_sh = _map_chunks(
-            lambda xo, s, cw, b: _wave_haar_r1_jit(
-                xo, s, cw, lut_jax, b, party_id, J, j_depth
-            ),
-            n_per,
-            chunk,
-            [x_open_lut, s_dpf_lut, cw_dpf_lut, bvr_sh_lut],
+            ],
         )
 
-    h_cmp_r2 = reveal_packed_bits(b_both ^ rB_cmp_sh, async_op=True)
+    h_cmp_r2 = reveal_packed_bits(b_cmp ^ rB_cmp_sh, async_op=True)
     h_lut_r2 = comm.get().all_reduce(hat_lut_sh, op="sum", async_op=True)
-    z_both = h_cmp_r2.wait()
+    z_cmp = h_cmp_r2.wait()
     hat_lut = h_lut_r2.wait()
 
-    ltz_sh, check_sh, neg_part_sh = _ltz_abs_lt_combine_jit(
-        x.share, x_hat_cmp, rA_cmp_sh, w_cmp_sh, z_both, is_rank0
-    )
-    relu_arr = Array.from_shares(
-        x.share - neg_part_sh,
-        precision=f,
-        device=x.device,
-        ptype=Ptype.arithmetic,
-    )
-    check_arr = Array.from_shares(
-        check_sh,
-        precision=0,
-        device=x.device,
-        ptype=Ptype.arithmetic,
-    )
-    if kind == "bior":
+    if kind == "bior" and j_depth > 0:
         lut_arr = _bior_final_shift(
             hat_lut, bvr_sh_lut, s_out, is_rank0, shape, x.device
         )
@@ -1006,12 +1410,61 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior"):
             ptype=Ptype.arithmetic,
         )
 
-    delta = lut_arr * check_arr
-    return relu_arr - delta
+    if gate_mode == "relu_sub":
+        w_cmp_sh = dcf_outs[6]
+        ltz_sh, check_sh, neg_part_sh = _ltz_abs_lt_combine_jit(
+            x.share, x_hat_cmp, rA_cmp_sh, w_cmp_sh, z_cmp, is_rank0
+        )
+        relu_arr = Array.from_shares(
+            x.share - neg_part_sh,
+            precision=f,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        check_arr = Array.from_shares(
+            check_sh, precision=0, device=x.device, ptype=Ptype.arithmetic
+        )
+        return relu_arr - lut_arr * check_arr
+
+    if gate_mode == "lt_mul":
+        check_sh = _b2a_combine_jit(rA_cmp_sh, z_cmp, is_rank0)
+        check_arr = Array.from_shares(
+            check_sh, precision=0, device=x.device, ptype=Ptype.arithmetic
+        )
+        return lut_arr * check_arr
+
+    if gate_mode == "sym_sigmoid":
+        both_sh = _b2a_combine_jit(rA_cmp_sh, z_cmp, is_rank0)
+        ltz_arr = Array.from_shares(
+            both_sh[0], precision=0, device=x.device, ptype=Ptype.arithmetic
+        )
+        check_arr = Array.from_shares(
+            both_sh[1], precision=0, device=x.device, ptype=Ptype.arithmetic
+        )
+        limit = 1 - ltz_arr
+        return limit + (lut_arr - limit) * check_arr
+
+    if gate_mode == "sym_signed":
+        both_sh = _b2a_combine_jit(rA_cmp_sh, z_cmp, is_rank0)
+        ltz_arr = Array.from_shares(
+            both_sh[0], precision=0, device=x.device, ptype=Ptype.arithmetic
+        )
+        check_arr = Array.from_shares(
+            both_sh[1], precision=0, device=x.device, ptype=Ptype.arithmetic
+        )
+        tail = 1 - 2 * ltz_arr
+        return tail + (lut_arr - tail) * check_arr
 
 
 def fss_multi_lut_and_lt(
-    x, xs, tables, truncation, cmp_thresholds, kind="bior"
+    x,
+    xs,
+    tables,
+    truncation,
+    cmp_thresholds,
+    kind="bior",
+    j_depths=None,
+    all_unshifted: bool = False,
 ):
     """Coalesces Wave multi-window LUT and multi-threshold comparison."""
     from prix.array import Array
@@ -1032,6 +1485,195 @@ def fss_multi_lut_and_lt(
         dtype=DATATYPE,
     )
     m = int(thr_i64.shape[0])
+
+    if all_unshifted:
+        tables_jax = to_jax(tables, device=x.device, dtype=DATATYPE)
+        size = int(tables_jax.shape[-1])
+        J = int(round(np.log2(size)))
+        K = int(tables_jax.shape[0])
+        j_depths_t = tuple(int(jk) for jk in j_depths)
+        base_j = int(truncation)
+        s_out = _bior_scale_bits(base_j) if kind == "bior" else 0
+        wave_mode = "bior" if kind == "bior" else "haar"
+        chunk = _lut_chunk(size)
+        n_per = int(x.share.size)
+
+        raw_key = provider.generate_gated_wave_key(
+            x.size(),
+            nbits=nbits,
+            dcf_mode=f"multi_{m}",
+            J=J,
+            j_depths=j_depths_t,
+            wave_mode=wave_mode,
+            device=x.device,
+        )
+        dcf_outs, win_keys = _unpack_gated_wave_key(
+            raw_key, f"multi_{m}", j_depths_t, wave_mode
+        )
+        (
+            r_in_cmp_sh,
+            s_init_cmp,
+            cw_all_cmp,
+            msb_r_cmp_sh,
+            rA_cmp_sh,
+            rB_cmp_sh,
+        ) = dcf_outs
+
+        # Round 1: single collective opening
+        x_hat_cmp = comm.get().all_reduce(x.share + r_in_cmp_sh, op="sum")
+        x_open_lut = (-x_hat_cmp).reshape(-1)
+
+        b_all = fss_msb_eval_multi_jit(
+            x_hat_cmp,
+            thr_i64,
+            s_init_cmp,
+            cw_all_cmp,
+            msb_r_cmp_sh,
+            party_id,
+            nbits,
+        )
+
+        hat_sh_list = []
+        for k in range(K):
+            jk = j_depths_t[k]
+            wkey = win_keys[k]
+            if kind == "haar" or jk == 0:
+                s_dpf_k, cw_dpf_k, bvr_sh_k = wkey
+                if kind == "bior":
+                    tbl_k, _ = _bior_coeffs(
+                        tables_jax[k, 0],
+                        tables_jax[k, 1],
+                        0,
+                        s_out,
+                        base_j=base_j,
+                    )
+                else:
+                    tbl_k = tables_jax[k]
+                hat_k_sh = _map_chunks(
+                    lambda xo, s, cw, b, t=tbl_k, j_k=jk: _wave_haar_r1_jit(
+                        xo, s, cw, t, b, party_id, J, j_k
+                    ),
+                    n_per,
+                    chunk,
+                    [x_open_lut, s_dpf_k, cw_dpf_k, bvr_sh_k],
+                )
+            else:
+                (
+                    r_lo_k,
+                    s_dpf_k,
+                    cw_dpf_k,
+                    s_dcf_k,
+                    cw_dcf_k,
+                    v_cw_k,
+                    g_cw_k,
+                    bvr_sh_k,
+                ) = wkey
+
+                def _eval_k(
+                    xo,
+                    rl,
+                    sp,
+                    cw,
+                    sd,
+                    cwd,
+                    vd,
+                    gd,
+                    b,
+                    t=tables_jax[k],
+                    j_k=jk,
+                ):
+                    return _wave_bior_r1_jit(
+                        xo,
+                        rl,
+                        sp,
+                        cw,
+                        sd,
+                        cwd,
+                        vd,
+                        gd,
+                        t,
+                        b,
+                        party_id,
+                        J,
+                        j_k,
+                        s_out,
+                        base_j=base_j,
+                    )
+
+                hat_k_sh = _map_chunks(
+                    _eval_k,
+                    n_per,
+                    chunk,
+                    [
+                        x_open_lut,
+                        r_lo_k,
+                        s_dpf_k,
+                        cw_dpf_k,
+                        s_dcf_k,
+                        cw_dcf_k,
+                        v_cw_k,
+                        g_cw_k,
+                        bvr_sh_k,
+                    ],
+                )
+            hat_sh_list.append(hat_k_sh)
+
+        hat_all_sh = jnp.concatenate(
+            [h.reshape(-1) for h in hat_sh_list], axis=0
+        )
+
+        h_cmp_r2 = reveal_packed_bits(b_all ^ rB_cmp_sh, async_op=True)
+        h_lut_r2 = comm.get().all_reduce(hat_all_sh, op="sum", async_op=True)
+        z_all = h_cmp_r2.wait()
+        hat_all = h_lut_r2.wait()
+
+        out_cmp_share = _b2a_combine_jit(rA_cmp_sh, z_all, is_rank0)
+        lt_arr = Array.from_shares(
+            out_cmp_share,
+            precision=0,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+
+        offset = 0
+        y_list = []
+        for k in range(K):
+            jk = j_depths_t[k]
+            rows_k = 2 if (kind == "haar" or jk == 0) else 4
+            hat_k = hat_all[offset : offset + rows_k * n_per].reshape(
+                (rows_k, n_per)
+            )
+            offset += rows_k * n_per
+            if kind == "haar" or jk == 0:
+                y_k = _wave_haar_r2_jit(hat_k, win_keys[k][2], is_rank0)
+            else:
+                y_k = _wave_bior_r2_jit(
+                    hat_k, win_keys[k][7], s_out, is_rank0, shift=False
+                )
+            y_list.append(y_k)
+
+        y_raw_all = jnp.stack(y_list, axis=0).reshape((K,) + x.size())
+        if kind == "bior":
+            _lut_shift_mode()
+            f = int(cfg.encoder.precision_bits)
+            defer = bool(getattr(cfg.encoder, "bior_defer_shift", False))
+            ys_arr = Array.from_shares(
+                y_raw_all,
+                precision=f + s_out if defer else f,
+                device=x.device,
+                ptype=Ptype.arithmetic,
+            )
+            if s_out > 0 and not defer:
+                ys_arr = ys_arr.egk_trunc_pr(62, int(s_out))
+                ys_arr.precision = f
+        else:
+            ys_arr = Array.from_shares(
+                y_raw_all,
+                precision=int(cfg.encoder.precision_bits),
+                device=x.device,
+                ptype=Ptype.arithmetic,
+            )
+        return ys_arr, lt_arr
     (
         r_in_cmp_sh,
         s_init_cmp,

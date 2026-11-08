@@ -285,6 +285,16 @@ def _fss_cmp_max_real_bits():
     return None
 
 
+def _fss_spline_wave_active() -> bool:
+    """Return True if 2PC Wave-indexed minimax spline FSS is active."""
+    return comm.fss_active(
+        cfg.encoder.lut_indexing == "wave"
+        and getattr(cfg.mpc, "protocol", "beaver") == "fss"
+        and str(getattr(cfg.encoder, "wavelet_method", "minimax")).lower()
+        != "pywt"
+    )
+
+
 def _msb_onehot_normalize(
     x, kmin, kmax, out_bits, below=False, round_nearest=False
 ):
