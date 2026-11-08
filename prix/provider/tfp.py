@@ -330,7 +330,8 @@ def _tfp_onehot_cmp_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
         k_masks = 3
     elif str(mode).startswith("multi_"):
         k_masks = int(str(mode)[6:])
-    m_shape = (n,) if k_masks == 1 else (n, k_masks)
+    is_vec_m = mode not in ("cmp", "relu")
+    m_shape = (n, k_masks) if is_vec_m else (n,)
 
     if mode == "cmp":
         width = onehot_cmp.v2_material_width(lay, include_fused_relu=False)
@@ -350,7 +351,7 @@ def _tfp_onehot_cmp_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
     a0, a1 = _prg_raw(s0, c0, (tot,)), _prg_raw(s1, c1, (tot,))
     d_r = (a0 - a1)[:n]
     d_m_flat = (a0 ^ a1)[n : n * (1 + k_masks)]
-    d_m = d_m_flat if k_masks == 1 else d_m_flat.reshape(m_shape)
+    d_m = d_m_flat.reshape(m_shape) if is_vec_m else d_m_flat
     blk0 = a0[n * (1 + k_masks) :].reshape(n, width)
     blk1 = a1[n * (1 + k_masks) :].reshape(n, width)
     d_blk = jnp.concatenate(
@@ -359,7 +360,7 @@ def _tfp_onehot_cmp_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
     if is_rank0:
         rm = _prg_raw(s_loc, c_loc, (n * (1 + k_masks),))
         r = rm[:n]
-        m = rm[n:] if k_masks == 1 else rm[n:].reshape(m_shape)
+        m = rm[n:].reshape(m_shape) if is_vec_m else rm[n:]
         if mode == "cmp":
             val = onehot_cmp.cdf_dealer_material(
                 r, m, lay, include_fused_relu=False
@@ -1015,6 +1016,10 @@ class TrustedFirstParty(TupleProvider):
             s_glob, c_glob = g_glob.next_offset((4 + 2 * (lanes - 1)) * n)
             k_przs = 5
             _acct_fss_key(n, dpf_levels=dpf_lvls, ring_elems=3, bit_elems=2)
+        elif mode == "ltz_abs_lt_b2a":
+            s_glob, c_glob = g_glob.next_offset((4 + 2 * (lanes - 1)) * n)
+            k_przs = 6
+            _acct_fss_key(n, dpf_levels=dpf_lvls, ring_elems=3, bit_elems=3)
         else:
             s_glob, c_glob = g_glob.next_offset((4 + 2 * (lanes - 1)) * n)
             k_przs = 7
@@ -1172,5 +1177,104 @@ class TrustedFirstParty(TupleProvider):
             mode_s,
             is_rank0,
             2,
+        )
+        return _place_tuple(outs, shape, device=device)
+
+    def generate_gated_wave_key(
+        self,
+        size,
+        nbits=63,
+        dcf_mode="ltz_abs_lt",
+        J=5,
+        j_depths=(14,),
+        wave_mode="bior",
+        device=None,
+    ):
+        """Generate correlated comparison and Wave FSS keys sharing one mask."""
+        import prix
+        from prix.fss import _tfp_gated_wave_key_jit
+        from prix.fss import dpf_cw_levels
+        from prix.fss import fss_prg_lanes
+
+        shape = tuple(size)
+        n = int(np.prod(shape)) if len(shape) > 0 else 1
+        is_rank0 = self.rank == 0
+        g_glob = prix.generators.get("global")
+        g0 = prix.generators.get("prev")
+        g1 = prix.generators.get("next")
+        lanes = fss_prg_lanes()
+        dpf_lvls = dpf_cw_levels(int(nbits), True)
+        dcf_s = str(dcf_mode)
+        wmode = str(wave_mode)
+        is_multi = dcf_s.startswith("multi_")
+        m_multi = int(dcf_s.split("_")[1]) if is_multi else 0
+
+        dcf_glob = (
+            (3 + m_multi + 2 * (lanes - 1))
+            if is_multi
+            else (4 + 2 * (lanes - 1))
+        )
+        if is_multi:
+            dcf_przs = 2 + 2 * m_multi
+            ring_elems = 1 + m_multi
+            bit_elems = 1 + m_multi
+        elif dcf_s == "ltz":
+            dcf_przs = 4
+            ring_elems = 2
+            bit_elems = 2
+        elif dcf_s == "relu":
+            dcf_przs = 5
+            ring_elems = 3
+            bit_elems = 2
+        elif dcf_s == "ltz_abs_lt_b2a":
+            dcf_przs = 6
+            ring_elems = 3
+            bit_elems = 3
+        else:  # "ltz_abs_lt"
+            dcf_przs = 7
+            ring_elems = 4
+            bit_elems = 3
+
+        _acct_fss_key(
+            n, dpf_levels=dpf_lvls, ring_elems=ring_elems, bit_elems=bit_elems
+        )
+
+        total_glob = dcf_glob
+        total_przs = dcf_przs
+        for jk_int in j_depths:
+            jk = int(jk_int)
+            if wmode == "haar" or jk == 0:
+                total_glob += 6
+                total_przs += 3
+                _acct_fss_key(n, dpf_levels=int(J) + jk, ring_elems=4)
+            else:
+                total_glob += 12
+                total_przs += 9
+                _acct_fss_key(
+                    n,
+                    dpf_levels=int(J) + jk,
+                    dcf_levels=jk,
+                    ring_elems=10,
+                )
+
+        s_glob, c_glob = g_glob.next_offset(total_glob * n)
+        s0, c0 = g0.next_offset(total_przs * n)
+        s1, c1 = g1.next_offset(total_przs * n)
+
+        outs = _tfp_gated_wave_key_jit(
+            c_glob,
+            c0,
+            c1,
+            s_glob,
+            s0,
+            s1,
+            shape,
+            int(nbits),
+            dcf_s,
+            int(J),
+            tuple(int(x) for x in j_depths),
+            wmode,
+            is_rank0,
+            lanes,
         )
         return _place_tuple(outs, shape, device=device)

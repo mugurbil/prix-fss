@@ -367,6 +367,9 @@ def set_mode(mode, device=None, overrides=None):
       - 'fss': first-order spline tables as 2-party FSS LUTs (Wave's Grotto
         DPF + arithmetic DCF indexing with deferred output shift), 48-bit
         DPF/DCF comparisons and EGK product truncation
+      - 'fss_spline': hybrid 2-party FSS combining the 'fss' backbone with
+        1-round deferred-shift FuseFSS degree-2 spline gates for GeLU, SiLU,
+        erf, sigmoid, tanh and softmax exp
       - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot) + EGK
         truncation, widened tables for real checkpoints
       - 'wave': Wave (PoPETs 2025) 2-round FSS Wavelet Look-Up Tables

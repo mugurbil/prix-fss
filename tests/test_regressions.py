@@ -1228,13 +1228,13 @@ class TestDefaultPreset(unittest.TestCase):
                 _default_preset_checks, "fss", {"mpc.provider": prov}
             )
 
-            # (a) Tail-safe Wave-indexed spline GeLU: 3 rounds, 64.25 B/elem,
+            # (a) Tail-safe Wave-indexed spline GeLU: 3 rounds, 56.25 B/elem,
             #     32-knot accuracy (deferred >> s folded into check * lut).
             rounds, nbytes, gelu, key_bytes = res["gelu"]
             x64 = res["x_np"].astype(np.float64)
             gelu_ref = 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0)))
             self.assertEqual(rounds, 3, prov)
-            self.assertEqual(nbytes, 16448, prov)  # 256 x 64.25 B
+            self.assertEqual(nbytes, 14400, prov)  # 256 x 56.25 B
             np.testing.assert_allclose(
                 res["gelu_tails"],
                 [0.0, 0.0, 9.0, 46.0],

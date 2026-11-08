@@ -67,6 +67,7 @@ if __name__ == "__main__":
     for mode in [
         "default",
         "fss",
+        "fss_spline",
         "curl",
         "wave",
         "sigma",

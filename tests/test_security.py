@@ -31,6 +31,7 @@ DEALER_VIEW_MODES = (
     (
         "default",
         "fss",
+        "fss_spline",
         "sigma",
         "curl",
         "wave",
@@ -588,6 +589,7 @@ class TestFSSWorldSize(unittest.TestCase):
 
     FSS_MODES = (
         "fss",
+        "fss_spline",
         "wave",
         "sigma",
         "fusefss",
@@ -791,13 +793,20 @@ VIEW_OPS = {
 }
 
 
+VIEW_SAMPLES = 8192
+
+
 def _record_views(c):
     """Wrap `c` so every value it receives (openings, peer messages) is kept."""
     seen = []
 
     def keep(v):
+        # At most VIEW_SAMPLES evenly spaced values per message: enough for
+        # the per-bit test, and dealer key material can be millions of words.
         for a in v if isinstance(v, (list, tuple)) else (v,):
-            seen.append(np.asarray(a).astype(np.int64).view(np.uint64).ravel())
+            flat = np.asarray(a).astype(np.int64).view(np.uint64).ravel()
+            step = max(1, flat.size // VIEW_SAMPLES)
+            seen.append(flat[::step][:VIEW_SAMPLES].copy())
         return v
 
     orig_ar, orig_recv = c.all_reduce, c.recv

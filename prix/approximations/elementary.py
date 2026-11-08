@@ -18,6 +18,7 @@ from prix import ringprobe
 from prix.approximations.dispatch import _eval_bior_lut
 from prix.approximations.dispatch import _eval_haar_lut
 from prix.approximations.dispatch import _float_kmax
+from prix.approximations.dispatch import _fss_spline_wave_active
 from prix.approximations.dispatch import _msb_onehot_normalize
 from prix.approximations.dispatch import _mul_pow2_factor
 from prix.approximations.dispatch import _onehot_combine
@@ -84,26 +85,45 @@ def _nexp_lut(self, method):
                 c, luts.get_lut("nexp_high", self.device), size_bits
             )
         return t0 * t1
-    elif method == "haar":
-        check = self < (2**cfg.functions.exp.lut_max_bits)
+    elif method in ("haar", "bior"):
+        width = float(2**cfg.functions.exp.lut_max_bits)
         truncation = (
             cfg.functions.exp.lut_max_bits
             + cfg.encoder.precision_bits
-            - cfg.functions.exp.haar_size_bits
+            - (
+                cfg.functions.exp.bior_size_bits
+                if method == "bior"
+                else cfg.functions.exp.haar_size_bits
+            )
         )
-        lut = _eval_haar_lut(
-            self, luts.get_lut("nexp_haar", self.device), truncation
-        )
-        return check * lut
-    elif method == "bior":
-        check = self < (2**cfg.functions.exp.lut_max_bits)
-        truncation = (
-            cfg.functions.exp.lut_max_bits
-            + cfg.encoder.precision_bits
-            - cfg.functions.exp.bior_size_bits
-        )
-        lut = _eval_bior_lut(
-            self, luts.get_lut("nexp_bior", self.device), truncation
+        if _fss_spline_wave_active():
+            return fss.fss_gated_lut(
+                self,
+                width,
+                luts.get_lut(f"nexp_{method}", self.device),
+                truncation,
+                kind=method,
+                gate_mode="lt_mul",
+            )
+        if cfg.encoder.lut_indexing == "exact":
+            from prix.protocols import _exact_truncmod_with_onehot_cmp
+            from prix.protocols import _onehot_active
+
+            if _onehot_active():
+                msb, lsb, check_m = _exact_truncmod_with_onehot_cmp(
+                    self, truncation, self, "multi", thresholds=[width]
+                )
+                tbl = luts.get_lut(f"nexp_{method}", self.device)
+                lut = (
+                    msb.evaluate_bior_lut(tbl, lsb, truncation)
+                    if method == "bior"
+                    else msb.evaluate_lut(tbl)
+                )
+                return lut * check_m[0]
+        check = self < width
+        lut_fn = _eval_bior_lut if method == "bior" else _eval_haar_lut
+        lut = lut_fn(
+            self, luts.get_lut(f"nexp_{method}", self.device), truncation
         )
         return check * lut
     else:
@@ -431,7 +451,6 @@ def _range_ext_inv_sqrt(self, kind):
         )
     # One batched LUT call with one table per window, under FSS and one-hot
     # LUTs alike.
-    xs = prix.stack([_shl(self, e) for e in scales])
     tables = jnp.stack(
         [luts.get_lut(f"{prefix}{e}", self.device) for e in scales]
     )
@@ -444,20 +463,49 @@ def _range_ext_inv_sqrt(self, kind):
     if saturate:
         cmp_thresholds += [x_hi, 2.0 ** (-f)]
 
-    if comm.fss_active(
+    if _fss_spline_wave_active() and all(
+        int(truncation) >= int(e) for e in scales
+    ):
+        j_depths = [int(truncation) - int(e) for e in scales]
+        ys, lt = fss.fss_multi_lut_and_lt(
+            self,
+            self,
+            tables,
+            truncation,
+            cmp_thresholds,
+            kind=kind,
+            j_depths=j_depths,
+            all_unshifted=True,
+        )
+    elif comm.fss_active(
         cfg.encoder.lut_indexing == "wave"
         and getattr(cfg.mpc, "protocol", "beaver") == "fss"
     ):
+        xs = prix.stack([_shl(self, e) for e in scales])
         ys, lt = fss.fss_multi_lut_and_lt(
             self, xs, tables, truncation, cmp_thresholds, kind=kind
         )
     else:
-        ys = evaluate(xs, tables, truncation)
-        if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
-            lt = fss.fss_lt_multi_const(self, cmp_thresholds)
+        xs = prix.stack([_shl(self, e) for e in scales])
+        from prix.protocols import _exact_truncmod_with_onehot_cmp
+        from prix.protocols import _onehot_active
+
+        if cfg.encoder.lut_indexing == "exact" and _onehot_active():
+            msb, lsb, lt = _exact_truncmod_with_onehot_cmp(
+                xs, truncation, self, "multi", thresholds=cmp_thresholds
+            )
+            ys = (
+                msb.evaluate_bior_lut(tables, lsb, truncation)
+                if kind == "bior"
+                else msb.evaluate_lut(tables)
+            )
         else:
-            cmp = [self - t for t in cmp_thresholds]
-            lt = prix.stack(cmp) < 0
+            ys = evaluate(xs, tables, truncation)
+            if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
+                lt = fss.fss_lt_multi_const(self, cmp_thresholds)
+            else:
+                cmp = [self - t for t in cmp_thresholds]
+                lt = prix.stack(cmp) < 0
     sel = [lt[k] for k in range(K - 1)]
     vals = [ys[k + 1] - ys[k] for k in range(K - 1)]
     if saturate:

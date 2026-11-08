@@ -19,6 +19,7 @@ from prix.approximations.dispatch import _chebyshev_polynomials
 from prix.approximations.dispatch import _eval_bior_lut
 from prix.approximations.dispatch import _eval_haar_lut
 from prix.approximations.dispatch import _fourier_series
+from prix.approximations.dispatch import _fss_spline_wave_active
 from prix.approximations.dispatch import _on_sum_of_exps
 from prix.approximations.dispatch import _poly_rows
 from prix.approximations.dispatch import permute_reveal_evaluate_share
@@ -143,6 +144,27 @@ def sigmoid(self):
         ringprobe.record_range("sigmoid.fusefss", self, -w, w)
         return spline.spline_gate(self, "sigmoid", spline.params_from_cfg(fcfg))
     if method in ("haar", "bior"):
+        if _fss_spline_wave_active():
+            fcfg = cfg.functions.sigmoid_tanh
+            width = float(2**fcfg.sigmoid_lut_max_bits)
+            st_truncation = (
+                fcfg.sigmoid_lut_max_bits
+                + cfg.encoder.precision_bits
+                - (
+                    fcfg.bior_size_bits
+                    if method == "bior"
+                    else fcfg.haar_size_bits
+                )
+            )
+            luts = LookupTables(self.device)
+            return fss.fss_gated_lut(
+                self,
+                width,
+                luts.get_lut(f"sigmoid_{method}_lut_only", self.device),
+                st_truncation,
+                kind=method,
+                gate_mode="sym_sigmoid",
+            )
         luts = LookupTables(self.device)
         ltz, check, neg_part = _ltz_and_abs_lt(
             self,
@@ -256,6 +278,27 @@ def tanh(self):
         ringprobe.record_range("tanh.fusefss", self, -w, w)
         return spline.spline_gate(self, "tanh", spline.params_from_cfg(fcfg))
     if method in ("haar", "bior"):
+        if _fss_spline_wave_active():
+            fcfg = cfg.functions.sigmoid_tanh
+            width = float(2**fcfg.tanh_lut_max_bits)
+            st_truncation = (
+                fcfg.tanh_lut_max_bits
+                + cfg.encoder.precision_bits
+                - (
+                    fcfg.bior_size_bits
+                    if method == "bior"
+                    else fcfg.haar_size_bits
+                )
+            )
+            luts = LookupTables(self.device)
+            return fss.fss_gated_lut(
+                self,
+                width,
+                luts.get_lut(f"tanh_{method}_lut_only", self.device),
+                st_truncation,
+                kind=method,
+                gate_mode="sym_signed",
+            )
         luts = LookupTables(self.device)
         ltz, check, neg_part = _ltz_and_abs_lt(
             self,
@@ -355,6 +398,27 @@ def erf(self):
         ringprobe.record_range("erf.fusefss", self, -w, w)
         return spline.spline_gate(self, "erf", spline.params_from_cfg(fcfg))
     if method in ("haar", "bior"):
+        if _fss_spline_wave_active():
+            fcfg = cfg.functions.erf
+            width = float(2**fcfg.lut_max_bits)
+            erf_truncation = (
+                fcfg.lut_max_bits
+                + cfg.encoder.precision_bits
+                - (
+                    fcfg.bior_size_bits
+                    if method == "bior"
+                    else fcfg.haar_size_bits
+                )
+            )
+            luts = LookupTables(self.device)
+            return fss.fss_gated_lut(
+                self,
+                width,
+                luts.get_lut(f"erf_{method}_lut_only", self.device),
+                erf_truncation,
+                kind=method,
+                gate_mode="sym_signed",
+            )
         luts = LookupTables(self.device)
         ltz, check, neg_part = _ltz_and_abs_lt(
             self, 2**cfg.functions.erf.lut_max_bits - 1, return_neg_part=True
@@ -504,10 +568,26 @@ def gelu(self):
         elif cfg.encoder.lut_indexing == "exact":
             from prix.protocols import _onehot_active
 
-            if (
-                comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
-                or _onehot_active()
-            ):
+            if _onehot_active():
+                from prix.protocols import _exact_truncmod_with_onehot_cmp
+
+                msb, lsb, (_, check, neg_part) = (
+                    _exact_truncmod_with_onehot_cmp(
+                        self + width,
+                        truncation,
+                        self,
+                        "ltz_abs_lt_neg",
+                        width=width,
+                    )
+                )
+                tbl = luts.get_lut(f"gelu_{method}_sym", self.device)
+                lut = (
+                    msb.evaluate_bior_lut(tbl, lsb, truncation)
+                    if method == "bior"
+                    else msb.evaluate_lut(tbl)
+                )
+                return (self - neg_part) - lut * check
+            if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
                 _, check, neg_part = _ltz_and_abs_lt(
                     self, width, return_neg_part=True
                 )
@@ -634,10 +714,26 @@ def silu(self):
         elif cfg.encoder.lut_indexing == "exact":
             from prix.protocols import _onehot_active
 
-            if (
-                comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
-                or _onehot_active()
-            ):
+            if _onehot_active():
+                from prix.protocols import _exact_truncmod_with_onehot_cmp
+
+                msb, lsb, (_, check, neg_part) = (
+                    _exact_truncmod_with_onehot_cmp(
+                        self + width,
+                        truncation,
+                        self,
+                        "ltz_abs_lt_neg",
+                        width=width,
+                    )
+                )
+                tbl = luts.get_lut(f"silu_{method}_sym", self.device)
+                lut = (
+                    msb.evaluate_bior_lut(tbl, lsb, truncation)
+                    if method == "bior"
+                    else msb.evaluate_lut(tbl)
+                )
+                return (self - neg_part) - lut * check
+            if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
                 _, check, neg_part = _ltz_and_abs_lt(
                     self, width, return_neg_part=True
                 )

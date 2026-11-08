@@ -29,6 +29,7 @@ slow = unittest.skipIf(
 MODES = (
     "default",
     "fss",
+    "fss_spline",
     "wave",
     "sigma",
     "fusefss",

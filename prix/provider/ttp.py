@@ -7,6 +7,7 @@
 
 """Trusted Third Party (TTP) provider, client, and dealer server."""
 
+import collections
 import logging
 
 import jax
@@ -216,7 +217,7 @@ class TrustedThirdParty(TupleProvider):
             k_masks = 3
         elif str(mode).startswith("multi_"):
             k_masks = int(str(mode)[6:])
-        m_shape = (n,) if k_masks == 1 else (n, k_masks)
+        m_shape = (n,) if mode in ("cmp", "relu") else (n, k_masks)
 
         if mode == "cmp":
             width = onehot_cmp.v2_material_width(lay, include_fused_relu=False)
@@ -480,7 +481,11 @@ class TrustedThirdParty(TupleProvider):
         b2a_shape = (
             ((int(mode_s.split("_")[1]),) + shape)
             if mode_s.startswith("multi_")
-            else (((2,) + shape) if mode_s == "ltz_abs_lt" else shape)
+            else (
+                ((2,) + shape)
+                if mode_s in ("ltz_abs_lt", "ltz_abs_lt_b2a")
+                else shape
+            )
         )
         rB_sh = generate_kbit_random_tensor(
             b2a_shape, bitlength=1, generator=generator, device=device
@@ -515,7 +520,7 @@ class TrustedThirdParty(TupleProvider):
                     shape, generator=generator, device=device
                 )
 
-        if mode_s == "ltz" or mode_s.startswith("multi_"):
+        if mode_s in ("ltz", "ltz_abs_lt_b2a") or mode_s.startswith("multi_"):
             return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh
         return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh, w_sh
 
@@ -618,6 +623,211 @@ class TrustedThirdParty(TupleProvider):
                 g_cw_dcf,
                 bvr_sh,
             )
+
+    def generate_gated_wave_key(
+        self,
+        size,
+        nbits=63,
+        dcf_mode="ltz_abs_lt",
+        J=5,
+        j_depths=(14,),
+        wave_mode="bior",
+        device=None,
+    ):
+        """Generate correlated comparison and Wave keys via TTP."""
+        if device is None:
+            device = self.device
+        generator = TTPClient.get().get_generator(device=device)
+        shape = tuple(size)
+        n = int(np.prod(shape)) if len(shape) > 0 else 1
+        nbits_i = int(nbits)
+        dcf_s = str(dcf_mode)
+        J_i = int(J)
+        j_depths_t = tuple(int(x) for x in j_depths)
+        wmode = str(wave_mode)
+        is_multi = dcf_s.startswith("multi_")
+        m_multi = int(dcf_s.split("_")[1]) if is_multi else 0
+
+        r_in_sh = generate_random_ring_element(
+            shape, generator=generator, device=device
+        )
+        s_cmp_raw = generate_random_ring_element(
+            _seed_shape(n), generator=generator, device=device
+        )
+        s_init_cmp = _seed(s_cmp_raw)
+        msb_raw = generate_kbit_random_tensor(
+            (n,), bitlength=1, generator=generator, device=device
+        )
+        msb_r_sh = jax.lax.bitcast_convert_type(msb_raw, jnp.uint64)
+        b2a_shape = (
+            ((m_multi,) + shape)
+            if is_multi
+            else (
+                ((2,) + shape)
+                if dcf_s in ("ltz_abs_lt", "ltz_abs_lt_b2a")
+                else shape
+            )
+        )
+        rB_sh = generate_kbit_random_tensor(
+            b2a_shape, bitlength=1, generator=generator, device=device
+        )
+
+        if comm.get().get_rank() == 0:
+            cw_cmp_i64 = TTPClient.get().ttp_request(
+                "gated_wave_cw",
+                device,
+                shape,
+                nbits_i,
+                dcf_s,
+                J_i,
+                j_depths_t,
+                wmode,
+            )
+            cw_all_cmp = jax.lax.bitcast_convert_type(cw_cmp_i64, jnp.uint64)
+            msb_0_i64 = TTPClient.get().ttp_request("gated_wave_next", device)
+            msb_r_sh = jax.lax.bitcast_convert_type(msb_0_i64, jnp.uint64)
+            rA_sh = TTPClient.get().ttp_request("gated_wave_next", device)
+            if dcf_s in ("relu", "ltz_abs_lt"):
+                w_sh = TTPClient.get().ttp_request("gated_wave_next", device)
+        else:
+            ttp_rank = comm.get().get_ttp_rank()
+            old_v = comm.get().is_verbose()
+            comm.get().set_verbosity(False)
+            try:
+                cw_cmp_i64 = comm.get().recv(src=ttp_rank)
+            finally:
+                comm.get().set_verbosity(old_v)
+            cw_all_cmp = jax.lax.bitcast_convert_type(
+                to_jax(cw_cmp_i64, device=device, dtype=DATATYPE), jnp.uint64
+            )
+            rA_sh = generate_random_ring_element(
+                b2a_shape, generator=generator, device=device
+            )
+            if dcf_s in ("relu", "ltz_abs_lt"):
+                w_sh = generate_random_ring_element(
+                    shape, generator=generator, device=device
+                )
+
+        if dcf_s in ("relu", "ltz_abs_lt"):
+            dcf_outs = [
+                r_in_sh,
+                s_init_cmp,
+                cw_all_cmp,
+                msb_r_sh,
+                rA_sh,
+                rB_sh,
+                w_sh,
+            ]
+        else:
+            dcf_outs = [r_in_sh, s_init_cmp, cw_all_cmp, msb_r_sh, rA_sh, rB_sh]
+
+        outs = list(dcf_outs)
+        for jk in j_depths_t:
+            s_dpf_raw = generate_random_ring_element(
+                _seed_shape(n), generator=generator, device=device
+            )
+            s_dpf = _seed(s_dpf_raw)
+            if wmode == "haar" or jk == 0:
+                if comm.get().get_rank() == 0:
+                    cw_dpf_i64 = TTPClient.get().ttp_request(
+                        "gated_wave_next", device
+                    )
+                    cw_dpf = jax.lax.bitcast_convert_type(
+                        cw_dpf_i64, jnp.uint64
+                    )
+                    bvr_sh = TTPClient.get().ttp_request(
+                        "gated_wave_next", device
+                    )
+                else:
+                    ttp_rank = comm.get().get_ttp_rank()
+                    old_v = comm.get().is_verbose()
+                    comm.get().set_verbosity(False)
+                    try:
+                        cw_dpf_i64 = comm.get().recv(src=ttp_rank)
+                    finally:
+                        comm.get().set_verbosity(old_v)
+                    cw_dpf = jax.lax.bitcast_convert_type(
+                        to_jax(cw_dpf_i64, device=device, dtype=DATATYPE),
+                        jnp.uint64,
+                    )
+                    bvr_sh = generate_random_ring_element(
+                        (3, n), generator=generator, device=device
+                    )
+                outs.extend([s_dpf, cw_dpf, bvr_sh])
+            else:
+                s_dcf_raw = generate_random_ring_element(
+                    _seed_shape(n), generator=generator, device=device
+                )
+                s_dcf = _seed(s_dcf_raw)
+                if comm.get().get_rank() == 0:
+                    r_lo_sh = TTPClient.get().ttp_request(
+                        "gated_wave_next", device
+                    )
+                    cw_dpf_i64 = TTPClient.get().ttp_request(
+                        "gated_wave_next", device
+                    )
+                    cw_dpf = jax.lax.bitcast_convert_type(
+                        cw_dpf_i64, jnp.uint64
+                    )
+                    cw_dcf_i64 = TTPClient.get().ttp_request(
+                        "gated_wave_next", device
+                    )
+                    cw_dcf = jax.lax.bitcast_convert_type(
+                        cw_dcf_i64, jnp.uint64
+                    )
+                    v_cw_dcf = TTPClient.get().ttp_request(
+                        "gated_wave_next", device
+                    )
+                    g_cw_dcf = TTPClient.get().ttp_request(
+                        "gated_wave_next", device
+                    )
+                    bvr_sh = TTPClient.get().ttp_request(
+                        "gated_wave_next", device
+                    )
+                else:
+                    ttp_rank = comm.get().get_ttp_rank()
+                    old_v = comm.get().is_verbose()
+                    comm.get().set_verbosity(False)
+                    try:
+                        cw_dpf_i64 = comm.get().recv(src=ttp_rank)
+                        cw_dcf_i64 = comm.get().recv(src=ttp_rank)
+                        v_cw_dcf_np = comm.get().recv(src=ttp_rank)
+                        g_cw_dcf_np = comm.get().recv(src=ttp_rank)
+                    finally:
+                        comm.get().set_verbosity(old_v)
+                    cw_dpf = jax.lax.bitcast_convert_type(
+                        to_jax(cw_dpf_i64, device=device, dtype=DATATYPE),
+                        jnp.uint64,
+                    )
+                    cw_dcf = jax.lax.bitcast_convert_type(
+                        to_jax(cw_dcf_i64, device=device, dtype=DATATYPE),
+                        jnp.uint64,
+                    )
+                    v_cw_dcf = to_jax(
+                        v_cw_dcf_np, device=device, dtype=DATATYPE
+                    )
+                    g_cw_dcf = to_jax(
+                        g_cw_dcf_np, device=device, dtype=DATATYPE
+                    )
+                    r_lo_sh = generate_random_ring_element(
+                        (n,), generator=generator, device=device
+                    )
+                    bvr_sh = generate_random_ring_element(
+                        (8, n), generator=generator, device=device
+                    )
+                outs.extend(
+                    [
+                        r_lo_sh,
+                        s_dpf,
+                        cw_dpf,
+                        s_dcf,
+                        cw_dcf,
+                        v_cw_dcf,
+                        g_cw_dcf,
+                        bvr_sh,
+                    ]
+                )
+        return tuple(outs)
 
     def generate_spline_key(self, size, *spec, device=None):
         """Generate a FuseFSS spline-gate key (`prix.fss.spline`) via the TTP.
@@ -851,6 +1061,8 @@ class TTPServer:
             "wave_dcf_v",
             "wave_dcf_g",
             "wave_bvr",
+            "gated_wave_cw",
+            "gated_wave_next",
             "spline_cw",
             "spline_v",
             "spline_g",
@@ -878,6 +1090,7 @@ class TTPServer:
         self.device = "cpu"
         self._pending_trig_u = None
         self._pending_trig_v = None
+        self._pending_gated_p0 = collections.deque()
         # weight id -> b (the dealer never receives the weights)
         self._weight_masks = {}
         self._setup_generators()
@@ -1032,7 +1245,7 @@ class TTPServer:
             k_masks = 3
         elif str(mode).startswith("multi_"):
             k_masks = int(str(mode)[6:])
-        m_shape = (n,) if k_masks == 1 else (n, k_masks)
+        m_shape = (n,) if mode in ("cmp", "relu") else (n, k_masks)
 
         r = self._get_additive_prss((n,))
         m = self._get_binary_prss(m_shape)
@@ -1174,7 +1387,11 @@ class TTPServer:
         b2a_shape = (
             ((int(mode_s.split("_")[1]),) + shape)
             if mode_s.startswith("multi_")
-            else (((2,) + shape) if mode_s == "ltz_abs_lt" else shape)
+            else (
+                ((2,) + shape)
+                if mode_s in ("ltz_abs_lt", "ltz_abs_lt_b2a")
+                else shape
+            )
         )
         rB = self._get_binary_prss(b2a_shape, bitlength=1)
         self._pending_dcf_rA = rB - self._get_additive_prss(
@@ -1302,6 +1519,173 @@ class TTPServer:
                 (8, n), remove_rank=True
             )
         return cw_dpf_i64
+
+    def gated_wave_cw(self, shape, nbits, dcf_mode, J, j_depths, wave_mode):
+        """Generate comparison and Wave keys sharing one input mask."""
+        from prix.fss import dcf_gen_arith_jit
+        from prix.fss import dpf_gen_jit
+
+        shape = tuple(shape)
+        n = int(np.prod(shape)) if len(shape) > 0 else 1
+        nbits_i = int(nbits)
+        dcf_s = str(dcf_mode)
+        J_i = int(J)
+        j_depths_t = tuple(int(x) for x in j_depths)
+        wmode = str(wave_mode)
+        is_multi = dcf_s.startswith("multi_")
+        m_multi = int(dcf_s.split("_")[1]) if is_multi else 0
+
+        # DCF portion:
+        r_in = self._get_additive_prss(shape)
+        s0_cmp_raw = generate_random_ring_element(
+            _seed_shape(n), generator=self.generators[0]
+        )
+        s1_cmp_raw = generate_random_ring_element(
+            _seed_shape(n), generator=self.generators[1]
+        )
+        k0_cmp = _seed(s0_cmp_raw)
+        k1_cmp = _seed(s1_cmp_raw)
+
+        neg_r_u = jax.lax.bitcast_convert_type(-r_in.reshape(-1), jnp.uint64)
+        low_mask = (
+            (jnp.uint64(1) << jnp.uint64(nbits_i)) - jnp.uint64(1)
+            if nbits_i < 64
+            else ~jnp.uint64(0)
+        )
+        alpha_cmp = neg_r_u & low_mask
+        msb_r = ((neg_r_u >> jnp.uint64(nbits_i)) & jnp.uint64(1)).astype(
+            DATATYPE
+        )
+        _ = generate_kbit_random_tensor(
+            (n,), bitlength=1, generator=self.generators[0]
+        )
+        msb_1 = generate_kbit_random_tensor(
+            (n,), bitlength=1, generator=self.generators[1]
+        )
+        msb_0 = msb_r ^ msb_1
+
+        cw_all_cmp = dpf_gen_jit(alpha_cmp, k0_cmp, k1_cmp, nbits_i, True)
+        cw_cmp_i64 = jax.lax.bitcast_convert_type(cw_all_cmp, DATATYPE)
+        comm.get().send(cw_cmp_i64, 1)
+
+        b2a_shape = (
+            ((m_multi,) + shape)
+            if is_multi
+            else (
+                ((2,) + shape)
+                if dcf_s in ("ltz_abs_lt", "ltz_abs_lt_b2a")
+                else shape
+            )
+        )
+        rB = self._get_binary_prss(b2a_shape, bitlength=1)
+        rA_0 = rB - self._get_additive_prss(b2a_shape, remove_rank=True)
+
+        pending = collections.deque()
+        pending.append(msb_0)
+        pending.append(rA_0)
+
+        if dcf_s in ("relu", "ltz_abs_lt"):
+            r0 = rB[0] if dcf_s == "ltz_abs_lt" else rB
+            w = r0 * r_in
+            w_0 = w - self._get_additive_prss(shape, remove_rank=True)
+            pending.append(w_0)
+
+        # Wave portions:
+        r_u = neg_r_u
+        two_J_mask = jnp.uint64((1 << J_i) - 1)
+
+        for jk in j_depths_t:
+            two_j_mask = jnp.uint64((1 << jk) - 1) if jk > 0 else jnp.uint64(0)
+            r_J = (r_u >> jnp.uint64(jk)) & two_J_mask
+            s0_dpf_raw = generate_random_ring_element(
+                _seed_shape(n), generator=self.generators[0]
+            )
+            s1_dpf_raw = generate_random_ring_element(
+                _seed_shape(n), generator=self.generators[1]
+            )
+            k0_dpf = _seed(s0_dpf_raw)
+            k1_dpf = _seed(s1_dpf_raw)
+
+            if wmode == "haar" or jk == 0:
+                if jk > 0:
+                    r_lo = r_u & two_j_mask
+                    alpha_lo = two_j_mask - r_lo
+                    alpha_full = (r_J << jnp.uint64(jk)) | alpha_lo
+                else:
+                    alpha_full = r_J
+
+                cw_dpf = dpf_gen_jit(alpha_full, k0_dpf, k1_dpf, J_i + jk)
+                cw_dpf_i64 = jax.lax.bitcast_convert_type(cw_dpf, DATATYPE)
+                comm.get().send(cw_dpf_i64, 1)
+
+                U = generate_random_ring_element((n,))
+                IP = generate_random_ring_element((n,))
+                C = U * IP
+                bvr_plain = jnp.stack([U, IP, C], axis=0)
+                bvr_0 = bvr_plain - self._get_additive_prss(
+                    (3, n), remove_rank=True
+                )
+                pending.append(cw_dpf_i64)
+                pending.append(bvr_0)
+            else:  # "bior" and jk > 0
+                r_lo = r_u & two_j_mask
+                alpha_lo = two_j_mask - r_lo
+                alpha_full = (r_J << jnp.uint64(jk)) | alpha_lo
+
+                cw_dpf = dpf_gen_jit(alpha_full, k0_dpf, k1_dpf, J_i + jk)
+                cw_dpf_i64 = jax.lax.bitcast_convert_type(cw_dpf, DATATYPE)
+                comm.get().send(cw_dpf_i64, 1)
+
+                s0_dcf_raw = generate_random_ring_element(
+                    _seed_shape(n), generator=self.generators[0]
+                )
+                s1_dcf_raw = generate_random_ring_element(
+                    _seed_shape(n), generator=self.generators[1]
+                )
+                k0_dcf = _seed(s0_dcf_raw)
+                k1_dcf = _seed(s1_dcf_raw)
+                cw_dcf, v_cw_dcf, g_cw_dcf = dcf_gen_arith_jit(
+                    alpha_lo, k0_dcf, k1_dcf, jk
+                )
+                cw_dcf_i64 = jax.lax.bitcast_convert_type(cw_dcf, DATATYPE)
+                comm.get().send(cw_dcf_i64, 1)
+                comm.get().send(v_cw_dcf, 1)
+                comm.get().send(g_cw_dcf, 1)
+
+                r_lo_i64 = jax.lax.bitcast_convert_type(r_lo, DATATYPE)
+                r_lo_0 = r_lo_i64 - self._get_additive_prss(
+                    (n,), remove_rank=True
+                )
+
+                U = generate_random_ring_element((n,))
+                A = generate_random_ring_element((n,))
+                B = generate_random_ring_element((n,))
+                X = generate_random_ring_element((n,))
+                AXmB = A * X - B
+                UX = U * X
+                UA = U * A
+                UAXmB = U * AXmB
+                bvr_plain = jnp.stack([U, A, B, X, AXmB, UX, UA, UAXmB], axis=0)
+                bvr_0 = bvr_plain - self._get_additive_prss(
+                    (8, n), remove_rank=True
+                )
+                pending.extend(
+                    [
+                        r_lo_0,
+                        cw_dpf_i64,
+                        cw_dcf_i64,
+                        v_cw_dcf,
+                        g_cw_dcf,
+                        bvr_0,
+                    ]
+                )
+
+        self._pending_gated_p0 = pending
+        return cw_cmp_i64
+
+    def gated_wave_next(self):
+        """Return next pending tensor for party 0 from gated wave generation."""
+        return self._pending_gated_p0.popleft()
 
     def spline_cw(self, shape, *spec):
         """Generate FuseFSS spline-gate keys; party 1 gets its CWs directly."""

@@ -39,6 +39,7 @@ ENCODER_KEYS = {
 }
 # Read only by Wave bior LUTs (lut_indexing wave).
 WAVE_ENCODER_KEYS = {"bior_scale_bits", "bior_defer_shift"}
+SPLINE_DEFER_ENCODER_KEYS = {"spline_scale_bits", "spline_defer_shift"}
 HE_KEYS = {
     "he_linear",
     "he_backend",
@@ -242,9 +243,17 @@ class TestPresetConfigs(unittest.TestCase):
             extra_sections = set(preset) - {"encoder", "functions", "mpc", "nn"}
             self.assertFalse(extra_sections, f"{f}: {sorted(extra_sections)}")
             wave = preset["encoder"].get("lut_indexing") == "wave"
+            spline_defer = bool(
+                preset["encoder"].get("spline_defer_shift")
+            ) and any(
+                fcfg.get("method") == "fusefss"
+                for fcfg in preset["functions"].values()
+            )
             self.assertEqual(
                 set(preset["encoder"]),
-                ENCODER_KEYS | (WAVE_ENCODER_KEYS if wave else set()),
+                ENCODER_KEYS
+                | (WAVE_ENCODER_KEYS if wave else set())
+                | (SPLINE_DEFER_ENCODER_KEYS if spline_defer else set()),
                 f,
             )
             cmp_keys = {"cmp", "cmp_bits", "cmp_chunk_bits", "masked_weights"}

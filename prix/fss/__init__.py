@@ -123,7 +123,9 @@ from prix.fss.wave import _bior_inner_products
 from prix.fss.wave import _lut_chunk
 from prix.fss.wave import _lut_shift_mode
 from prix.fss.wave import _map_chunks
+from prix.fss.wave import _tfp_gated_wave_key_jit
 from prix.fss.wave import _tfp_wave_key_jit
+from prix.fss.wave import _unpack_gated_wave_key
 from prix.fss.wave import _wave_bior_prob_r1_jit
 from prix.fss.wave import _wave_bior_r1_jit
 from prix.fss.wave import _wave_bior_r2_jit
