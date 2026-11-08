@@ -328,6 +328,12 @@ def _merged_config(root, cfg_name, tmp_dir, tag, fallback_root=None):
             with open(prix_mode_path) as f:
                 prix_merged = _deep_merge(prix_merged, yaml.safe_load(f))
         merged = _deep_merge(merged, _shared_keys(prix_merged, merged))
+        # Same algorithm, different names: PriX calls CrypTen's softmax
+        # "approximation" (max-subtract, exp, reciprocal) "composite".
+        for fn in ("softmax", "log_softmax"):
+            f_cfg = merged.get("functions", {}).get(fn, {})
+            if f_cfg.get("method") == "composite":
+                f_cfg["method"] = "approximation"
         fn_map = {
             "max_method": ("max", "method"),
             "exp_method": ("exp", "method"),
@@ -1144,6 +1150,16 @@ def _run_baseline_worker(a):
 
         cfg.load_config(a["config_path"])
         crypten.init()
+        from crypten.mpc import MPCTensor
+
+        if not hasattr(MPCTensor, "chunk"):
+            # ModernBERT's gated MLP calls chunk(); SHAFT's CrypTen lacks it.
+            # A local split, so no communication or protocol change.
+            def _chunk(self, chunks, dim=0):
+                n = self.size(dim)
+                return self.split((n + chunks - 1) // chunks, dim=dim)
+
+            MPCTensor.chunk = _chunk
         sys.modules["curl"] = crypten
         sys.modules["curl.nn"] = crypten.nn
 
@@ -1277,14 +1293,26 @@ def run_baseline(
             **bench_args,
         )
         if n_eval > 0:
-            _apply_baseline_runtime_shims("curl")
             if root_dir not in sys.path:
                 sys.path.insert(0, root_dir)
+            _apply_baseline_runtime_shims("curl")
             from examples.multiprocess_launcher import MultiProcessLauncher
 
-            launcher = MultiProcessLauncher(
-                2, n_eval, _run_baseline_worker, args, cfg_file=cfg_path
-            )
+            # The launcher calls set_start_method("spawn") without force,
+            # which raises once torch/CUDA has fixed the parent's context.
+            if mp.get_start_method(allow_none=True) is not None:
+                mp.set_start_method("spawn", force=True)
+                set_sm = mp.set_start_method
+                mp.set_start_method = lambda m, force=False: None
+            else:
+                set_sm = None
+            try:
+                launcher = MultiProcessLauncher(
+                    2, n_eval, _run_baseline_worker, args, cfg_file=cfg_path
+                )
+            finally:
+                if set_sm is not None:
+                    mp.set_start_method = set_sm
             launcher.start()
             launcher.join()
             launcher.terminate()
