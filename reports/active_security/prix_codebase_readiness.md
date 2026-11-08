@@ -1,6 +1,6 @@
 # PriX codebase readiness for SHARK (actively secure 2PC+dealer FSS inference)
 
-Scope: a read-only survey of /home/memo/prix on branch `test-tiers` at HEAD 4291678, 2026-11-04. Sources are repo files with line numbers, git history, and the SHARK ePrint page. Where a statement about SHARK's internals comes from background knowledge and was not checked against the paper during this session, it says so.
+Scope: a read-only survey of the PriX repository at commit `4291678` (2026-11-04). Sources are repo files with line numbers, git history, and the SHARK ePrint page. Where a statement about SHARK's internals came from initial background knowledge before full paper/code audits, it says so; see [`shark_lightshark_audit.md`](shark_lightshark_audit.md) and [`prix_protocols_and_algebra.md`](prix_protocols_and_algebra.md) for the subsequent primary-source audits, exact $\mathbb{Z}_{2^{128}}$ algebra, and refined effort estimates (summarized in [`../active_security.md`](../active_security.md)).
 
 SHARK reference: Kanav Gupta, Nishanth Chandran, Divya Gupta, Jonathan Katz and Rahul Sharma, "SHARK: Actively Secure Inference using Function Secret Sharing", IEEE S&P 2025. It is actively secure 2PC in the preprocessing model. The authors attribute their speedups to mixing boolean and arithmetic values in FSS protocols and to "interactive FSS", and claim up to 2300x over the prior state of the art. — [ePrint 2025/716](https://eprint.iacr.org/2025/716); [dblp](https://dblp.org/rec/journals/iacr/GuptaCGKS25); public code at [kanav99/shark mirror](https://gh.r-mj.com/kanav99/shark)
 
@@ -10,19 +10,19 @@ SHARK reference: Kanav Gupta, Nishanth Chandran, Divya Gupta, Jonathan Katz and 
 PriX is semi-honest only: dishonest-majority 2PC with a non-colluding semi-honest dealer. None of its "malicious-sounding" features gives active security. `malicious_audit` hashes the transcript to catch bugs. `active_security` only runs a Beaver-triple sacrifice check, and it turns off masked weights. RSS3 is an experimental semi-honest 3PC type. In practice SHARK would be the first actively secure code path in the repo.
 
 ### Cited Findings
-- The threat model is "Semi-honest, dishonest-majority 2PC ... in the preprocessing model. The dealer (TTP or offline dealer) and Fission evaluators are semi-honest third parties that must not collude with any party. `cfg.mpc.active_security` is a Beaver-consistency check, not malicious security." — [docs/security.md:4-6](file:///home/memo/prix/docs/security.md)
-- The project instructions say: "Describe guarantees as semi-honest with a non-colluding dealer. `malicious_audit`, `active_security` and RSS3 are not malicious security." — [AGENTS.md, Security invariants](file:///home/memo/prix/AGENTS.md)
+- The threat model is "Semi-honest, dishonest-majority 2PC ... in the preprocessing model. The dealer (TTP or offline dealer) and Fission evaluators are semi-honest third parties that must not collude with any party. `cfg.mpc.active_security` is a Beaver-consistency check, not malicious security." — [`docs/security.md`](../../docs/security.md)
+- The project instructions say: "Describe guarantees as semi-honest with a non-colluding dealer. `malicious_audit`, `active_security` and RSS3 are not malicious security." — [`AGENTS.md`, Security invariants](../../AGENTS.md)
 - **`TranscriptAuditor` / `malicious_audit`** (prix/security.py:61-206):
   - Every `all_reduce` opening is hashed into a Blake2b-256 state, and on exit the parties exchange the 32-byte digests. The `all_reduce` hook is installed at security.py:180-202.
   - The docstring states its limits: "in 2PC a cheating party knows exactly what the honest party opened and can always send a matching digest, digests are not committed before they are revealed, and only `all_reduce` openings are covered (not `reduce`, `gather`, `broadcast` or `send_obj` traffic)."
-  - — [prix/security.py:13-23](file:///home/memo/prix/prix/security.py)
+  - — [`prix/security.py`](../../prix/security.py)
 - **`verify_beaver_sacrifice`** (security.py:209-249):
   - It pulls a second triple (f,g,h) and draws a random challenge t. The challenge is jointly opened, so it is not committed or coin-tossed with commitments.
   - It opens rho = t·a − f and sigma = b − g, then checks t·c − h − op(f,σ) − op(ρ,g) − op(ρ,σ) = 0 mod 2^64.
   - It is invoked from `protocols.py:295-307` when `cfg.mpc.active_security` is set.
   - That flag also disables the fused mul kernel (protocols.py:282) and masked weights (`masked_weights_active` returns False, protocols.py:515-516).
-  - — [prix/protocols.py:270-307, 505-530](file:///home/memo/prix/prix/protocols.py); [prix/security.py:209-249](file:///home/memo/prix/prix/security.py)
-- **`RSS3Share`** (security.py:280-600) is experimental 3-party replicated sharing over Z_2^64 with dealerless `mul`/`matmul`, Party-2-assisted truncation, `relu`/`ltz`/`softmax`, and conversions to and from additive sharing. It is gated by `PRIX_EXPERIMENTAL_RSS3=1` and used by no preset. — [prix/security.py:24-35](file:///home/memo/prix/prix/security.py); [docs/security.md:70](file:///home/memo/prix/docs/security.md)
+  - — [`prix/protocols.py`](../../prix/protocols.py); [`prix/security.py`](../../prix/security.py)
+- **`RSS3Share`** (security.py:280-600) is experimental 3-party replicated sharing over Z_2^64 with dealerless `mul`/`matmul`, Party-2-assisted truncation, `relu`/`ltz`/`softmax`, and conversions to and from additive sharing. It is gated by `PRIX_EXPERIMENTAL_RSS3=1` and used by no preset. — [`prix/security.py`](../../prix/security.py); [`docs/security.md`](../../docs/security.md)
 
 ### Inferences
 - The sacrifice check is not malicious security, for these reasons:
@@ -56,7 +56,7 @@ Keys come from the dealer through three provider implementations (TFP, TTP clien
   - `dcf_gen_arith_jit`/`dcf_eval_arith_jit`.
   - `sigma_tr_trunc`: 1-round TR. `sigma_ars_trunc`.
   - `grotto_segment_parities_jit`, plus `wave_haar_lut` (2 rounds, 24 B/elem) and `wave_bior_lut` (3 rounds, 48 B/elem).
-  - — [prix/fss/__init__.py](file:///home/memo/prix/prix/fss/__init__.py)
+  - — [`prix/fss/__init__.py`](../../prix/fss/__init__.py)
 - File sizes:
 
   | File | Lines |
@@ -73,22 +73,22 @@ Keys come from the dealer through three provider implementations (TFP, TTP clien
   | preprocessing.py | 760 |
 
   — `wc -l` on the repo
-- **FuseFSS spline gate** (prix/fss/spline.py):
-  - `vdcf_gen_jit`/`vdcf_eval_jit` (lines 104, 182) and `spline_gen_jit`/`spline_eval_jit` (lines 254, 293), with key sizing in `spline_key_bits` (line 508).
-  - It was added in commit dc896fe on 2026-11-03.
-  - Measured: GeLU in 2 rounds / 16 B against sigma's 6 / 56 B, with keys of 18.5 KB against 1.5 KB per element.
-  - — [prix/fss/spline.py](file:///home/memo/prix/prix/fss/spline.py); [memory: paper-findings-todo.md](file:///home/memo/.claude/projects/-home-memo-prix/memory/paper-findings-todo.md)
-- **Key generation and transport under TTP** (example: `generate_dcf_key`, ttp.py:454-515; server `dcf_cw`, ttp.py:1107-1163):
+- **FuseFSS spline gate** (`prix/fss/spline.py`):
+  - `vdcf_gen_jit`/`vdcf_eval_jit` and `spline_gen_jit`/`spline_eval_jit`, with key sizing in `spline_key_bits`.
+  - Added in commit `dc896fe` (2026-11-03) and subsequently optimized (`e548426`, `346d36a`).
+  - Historical note (`dc896fe` initial prototype): initially measured `GeLU` in 2 rounds / 16 B online with 18.5 KB keys per element; after cyclic telescoping and domain narrowing on `main`, semi-honest `fusefss` ([`prix/config/fusefss.yaml`](../../prix/config/fusefss.yaml)) uses **1,064 B** keys (2 rds, 16 B online) on `GeLU`/`SiLU` and **1,408 B** on `exp`, and [`prix/config/fss_spline.yaml`](../../prix/config/fss_spline.yaml) uses **600 B** / **800 B** keys (1 rd, 8 B online) with deferred shift. (By contrast, 128-bit `Active FuseFSS` uses ~51.5 KB / ~40.7 KB Half-Tree; see [`prix_protocols_and_algebra.md`](prix_protocols_and_algebra.md).)
+  - — [`prix/fss/spline.py`](../../prix/fss/spline.py)
+- **Key generation and transport under TTP** (example: `generate_dcf_key`, `ttp.py`; server `dcf_cw`):
   - The TTP server samples r_in from PRSS and the seeds k0, k1 from per-party generators.
   - It computes `dpf_gen_jit(alpha=-r_in mod 2^nbits, ...)` and **sends the correction words to party 1 directly** with `comm.get().send(cw_i64, 1)`.
   - Party 0 receives the same CWs through `ttp_request("dcf_cw", ...)`.
   - Both parties expand their own seeds, mask shares, `rA`/`rB` and B2A shares locally from the PRG stream they share with the dealer.
-  - — [prix/provider/ttp.py:454-515, 1107-1163](file:///home/memo/prix/prix/provider/ttp.py)
-- Each FSS gate has its own pair of TTP methods: `generate_{dcf,wave,spline,sigma_tr}_key` on the client, and `dcf_cw/dcf_msb/dcf_ra/dcf_w`, `wave_cw/...`, `spline_cw/spline_v/g/c` and `sigma_tr_cw/...` on the server. — [prix/provider/ttp.py:454-717, 1107-1426](file:///home/memo/prix/prix/provider/ttp.py)
-- TFP has a matching implementation of each key method (`generate_dcf_key` at tfp.py:982, `generate_sigma_tr_key` at 1040, `generate_spline_key` at 1079, `generate_wave_key` at 1129). — [prix/provider/tfp.py](file:///home/memo/prix/prix/provider/tfp.py)
-- Key sizes are *accounted* rather than measured on the wire, through `_acct_fss_key(n, dpf_levels, dcf_levels, ring_elems, bit_elems)`. The accounting uses 128-bit DPF CWs and, for DCFs, 64-bit value CWs. — [prix/provider/base.py:302-308](file:///home/memo/prix/prix/provider/base.py)
-- Accounted bytes are reported through `prix.provider.get_preproc_stats()`. Benchmark latencies under the simulated dealer exclude key transfer. — [docs/security.md:20](file:///home/memo/prix/docs/security.md)
-- A grep for `verify`, `mac` and `commit` in prix/fss and prix/provider found no key verification. The only "verify" in prix/ is `TranscriptAuditor.verify` and `verify_beaver_sacrifice` in security.py. — grep, [prix/security.py](file:///home/memo/prix/prix/security.py)
+  - — [`prix/provider/ttp.py`](../../prix/provider/ttp.py)
+- Each FSS gate has its own pair of TTP methods: `generate_{dcf,wave,spline,sigma_tr}_key` on the client, and `dcf_cw/dcf_msb/dcf_ra/dcf_w`, `wave_cw/...`, `spline_cw/spline_v/g/c` and `sigma_tr_cw/...` on the server. — [`prix/provider/ttp.py`](../../prix/provider/ttp.py)
+- TFP has a matching implementation of each key method (`generate_dcf_key`, `generate_sigma_tr_key`, `generate_spline_key`, `generate_wave_key`). — [`prix/provider/tfp.py`](../../prix/provider/tfp.py)
+- Key sizes are *accounted* rather than measured on the wire, through `_acct_fss_key(n, dpf_levels, dcf_levels, ring_elems, bit_elems)`. The accounting uses 128-bit DPF CWs and, for DCFs, 64-bit value CWs. — [`prix/provider/base.py`](../../prix/provider/base.py)
+- Accounted bytes are reported through `prix.provider.get_preproc_stats()`. Benchmark latencies under the simulated dealer exclude key transfer. — [`docs/security.md`](../../docs/security.md)
+- A grep for `verify`, `mac` and `commit` in `prix/fss` and `prix/provider` found no key verification. The only "verify" in `prix/` is `TranscriptAuditor.verify` and `verify_beaver_sacrifice` in `security.py`. — [`prix/security.py`](../../prix/security.py)
 
 ### Inferences
 - SHARK needs every FSS gate to output authenticated shares (value plus MAC), and the masked input x̂ = x + r must be MAC-checked before or after use.
@@ -114,10 +114,10 @@ If SHARK's MACs need Z_2^(k+s) with k+s > 64 (for example 64 + 64 = 128 bits), w
 ### Cited Findings
 - `DATATYPE = jnp.int64` appears in prix/encoder.py:39, prix/onehot_cmp.py:51 and prix/fss/primitives.py:22. — grep
 - A grep for uint128 or multi-limb helpers (`uint128`, `multi.limb`, `mulhi`, `umulh`, `_add128`) in prix/ found nothing. — grep
-- `prix/random.py:908-916`: random ring elements default to `ring_size=2**64`. Other sizes are reduced by modulo, so they are not native. — [prix/random.py](file:///home/memo/prix/prix/random.py)
-- `prix/ringprobe.py` is a diagnostic that reconstructs values to check whether a *smaller* ring (default 32 bits) would be correct. It tracks inputs to EGK TruncPr (|x| < 2^(l−1), l ≤ k−2), to comparisons (|x| < 2^(k−2)) and to SIGMA TR (|x| < 2^(k−1)). — [prix/ringprobe.py:8-27](file:///home/memo/prix/prix/ringprobe.py)
-- FSS comparisons already support a reduced effective bit width: `fss_bits: 48` in default.yaml is "exact for |x| < 2^(fss_bits-2)". The sigma preset uses 64, and SIGMA itself uses n = 50. — [prix/config/default.yaml:151](file:///home/memo/prix/prix/config/default.yaml); [prix/config/sigma.yaml:63](file:///home/memo/prix/prix/config/sigma.yaml)
-- The HE path has a Z_t → Z_2^64 lift at t = 2^45 or 2^52 (`_lift_mod_t`). This is a precedent for mixing ring widths through one secure comparison. — [prix/he/bfv.py:1274-1305](file:///home/memo/prix/prix/he/bfv.py)
+- `prix/random.py`: random ring elements default to `ring_size=2**64`. Other sizes are reduced by modulo, so they are not native. — [`prix/random.py`](../../prix/random.py)
+- `prix/ringprobe.py` is a diagnostic that reconstructs values to check whether a *smaller* ring (default 32 bits) would be correct. It tracks inputs to EGK TruncPr (|x| < 2^(l−1), l ≤ k−2), to comparisons (|x| < 2^(k−2)) and to SIGMA TR (|x| < 2^(k−1)). — [`prix/ringprobe.py`](../../prix/ringprobe.py)
+- FSS comparisons already support a reduced effective bit width: `fss_bits: 48` in default.yaml is "exact for |x| < 2^(fss_bits-2)". The sigma preset uses 64, and SIGMA itself uses n = 50. — [`prix/config/default.yaml`](../../prix/config/default.yaml); [`prix/config/sigma.yaml`](../../prix/config/sigma.yaml)
+- The HE path has a Z_t → Z_2^64 lift at t = 2^45 or 2^52 (`_lift_mod_t`). This is a precedent for mixing ring widths through one secure comparison. — [`prix/he/bfv.py`](../../prix/he/bfv.py)
 
 ### Inferences
 - **Option A, the cheapest: keep the 64-bit ring and shrink the data ring.**
@@ -151,22 +151,22 @@ Every new kind of correlated randomness must satisfy all of the following:
 Authenticated triples and keys fit this pattern mechanically. The problems are that the volume of new methods is large, and the global MAC key must be dealt once per session, which the per-request structure does not provide yet.
 
 ### Cited Findings
-- `RANDOMNESS_METHODS` lists 16 methods plus 4 fused `*_and_pre` methods. The plain methods include `generate_additive_triple`, `generate_linear_triple`, `generate_dcf_key`, `generate_sigma_tr_key`, `generate_wave_key` and `generate_spline_key`. — [prix/provider/base.py:324-353](file:///home/memo/prix/prix/provider/base.py)
+- `RANDOMNESS_METHODS` lists the provider methods plus fused `*_and_pre` methods, including `generate_additive_triple`, `generate_linear_triple`, `generate_dcf_key`, `generate_sigma_tr_key`, `generate_wave_key`, `generate_gated_wave_key`, and `generate_spline_key`. — [`prix/provider/base.py`](../../prix/provider/base.py)
 - Record/replay rules:
   - Every correlated-randomness request goes through a method in `RANDOMNESS_METHODS`.
   - Replay is strict: same method and signature at each position, no left-over material.
   - Bundles are single-use and checked by `bundle_id` and a persistent ledger.
   - The record run consumes its own fresh randomness.
   - Fused `*_and_pre` methods record only their input-independent part.
-  - — [prix/preprocessing.py:8-50](file:///home/memo/prix/prix/preprocessing.py)
-- The offline dealer "replays the trace once per virtual party r through the simulated dealer's generators (`TrustedFirstParty`), with seeds drawn from OS entropy that never leave the dealer". A new key type therefore works under `prix.dealer` automatically once TFP implements it. — [prix/dealer.py:31-37](file:///home/memo/prix/prix/dealer.py)
-- The faithful-cost regression test, `test_online_cost_identical_for_simulated_and_real_dealers` (tests/test_security.py:712-750), runs a workload over the modes `default`, `sigma` and `fss`. It asserts that `(comm_rounds, comm_bytes)` are equal under the simulated dealer, the TTP and offline bundles, and that outputs agree to within 5e-2. The workload is mul + relu + gelu + matmul + softmax. — [tests/test_security.py:62-90, 712-750](file:///home/memo/prix/tests/test_security.py)
-- Static weights under real dealers use masked weights: δ = W − b is opened once per weight, so the dealer never sees the model. `masked_weights_active()` returns False under `active_security`. — [docs/security.md:18](file:///home/memo/prix/docs/security.md); [prix/protocols.py:505-516](file:///home/memo/prix/prix/protocols.py)
+  - — [`prix/preprocessing.py`](../../prix/preprocessing.py)
+- The offline dealer "replays the trace once per virtual party r through the simulated dealer's generators (`TrustedFirstParty`), with seeds drawn from OS entropy that never leave the dealer". A new key type therefore works under `prix.dealer` automatically once TFP implements it. — [`prix/dealer.py`](../../prix/dealer.py)
+- The faithful-cost regression test, `test_online_cost_identical_for_simulated_and_real_dealers` runs a workload over the core modes and asserts that `(comm_rounds, comm_bytes)` are equal under the simulated dealer, the TTP and offline bundles, and that outputs agree within tolerance. — [`tests/test_security.py`](../../tests/test_security.py)
+- Static weights under real dealers use masked weights: δ = W − b is opened once per weight, so the dealer never sees the model. `masked_weights_active()` returns False under `active_security`. — [`docs/security.md`](../../docs/security.md); [`prix/protocols.py`](../../prix/protocols.py)
 - How the TTP client/server pattern works:
   - Party 0 calls `ttp_request(name, ...)`.
   - The server computes both parties' material and sends party 1's non-PRG part directly.
   - Party 1 derives everything else from its PRG stream shared with the dealer.
-  - — [prix/provider/ttp.py:454-515, 766-805](file:///home/memo/prix/prix/provider/ttp.py)
+  - — [`prix/provider/ttp.py`](../../prix/provider/ttp.py)
 
 ### Inferences
 - **The MAC key Δ.** It must be dealt as shares once per session (or per bundle) and bound to every authenticated item.
@@ -189,20 +189,20 @@ Authenticated triples and keys fit this pattern mechanically. The problems are t
 Adding a mode is well trodden and cheap: a YAML preset, one `_PRESET_FILES` entry, `_METHOD_KEYS` entries for new methods, run_tiers rules for new test files, benchmark columns, and generated docs. SHARK would also need changes to the security-profile and invariant tests, because PriX's docs and invariants currently assert "semi-honest only".
 
 ### Cited Findings
-- Presets are deep-merged onto `default.yaml`. They are listed in `PrixConfig._PRESET_FILES` (prix/config/config.py:244), and each must set `encoder.wavelet_method` explicitly. — [AGENTS.md, Configuration](file:///home/memo/prix/AGENTS.md); [prix/config/config.py:244](file:///home/memo/prix/prix/config/config.py)
-- Existing presets are 46-81 lines each (fss.yaml 73, sigma.yaml 63, fusefss.yaml 81). — `wc -l`
-- `tests/test_numerics.py:78` holds the `_METHOD_KEYS` method-to-keys table, which every new method must extend. It is enforced at lines 266-294. — [tests/test_numerics.py](file:///home/memo/prix/tests/test_numerics.py)
+- Presets are deep-merged onto `default.yaml`. They are listed in `PrixConfig._PRESET_FILES` (11 presets on `main`: `default`, `fss`, `fss_spline`, `curl`, `wave`, `sigma`, `fusefss`, `poly`, `shaft`, `crypten`, `fission`), and each must set `encoder.wavelet_method` explicitly. — [`AGENTS.md`, Configuration](../../AGENTS.md); [`prix/config/config.py`](../../prix/config/config.py)
+- Existing presets are ~50–90 lines each (`fss.yaml`, `sigma.yaml`, `fusefss.yaml`, `fss_spline.yaml`).
+- `tests/test_numerics.py` holds the `_METHOD_KEYS` method-to-keys table, which every new method must extend. — [`tests/test_numerics.py`](../../tests/test_numerics.py)
 - `tests/run_tiers.py`:
   - It always runs `{"benchmarks", "numerics", "security", "tiers"}`.
   - `prix/fss/*` maps to CORE, and `prix/provider/*` to `CORE | {dealer, matmul, profiling}`.
   - New test files must be added to a rule, which `tests/test_tiers.py` enforces.
-  - — [tests/run_tiers.py:27-113](file:///home/memo/prix/tests/run_tiers.py)
-- `prix.security_profile()` returns `provider`, `simulated_dealer`, `secure` and related keys, but has no field for the adversary model. — [docs/security.md:43-58](file:///home/memo/prix/docs/security.md)
+  - — [`tests/run_tiers.py`](../../tests/run_tiers.py)
+- `prix.security_profile()` returns `provider`, `simulated_dealer`, `secure` and related keys, and would gain an adversary-model field for active security. — [`docs/security.md`](../../docs/security.md)
 - Benchmarks:
   - New drivers must record `provenance.variant_env()` inside each variant.
   - Strict `make_tables` refuses results without provenance.
   - Committed results are mostly pre-audit.
-  - — [AGENTS.md, Numbers and benchmarks](file:///home/memo/prix/AGENTS.md)
+  - — [`AGENTS.md`, Numbers and benchmarks](../../AGENTS.md)
 
 ### Inferences
 - New config keys would be needed, for example `mpc.security: semi_honest|active`, `mpc.mac_bits`/`stat_sec`, and `mpc.mac_check: deferred|eager`. They must be documented in docs/modes_and_configuration.md.

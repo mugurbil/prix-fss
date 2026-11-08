@@ -1,6 +1,7 @@
 # PriX performance: where time and memory go, and whether custom GPU/TPU kernels pay off
 
-Scope note: this covers the PriX source at commit 74eaa4b (branch `security`), the committed benchmark JSONs in `benchmarks/results/`, one quick local CPU microbenchmark (run 2026-11-07, `JAX_PLATFORMS=cpu`, this WSL2 machine), and a few external sources. Under the tool-call budget I could not fetch the full CryptGPU, Piranha or SIGMA PDFs, or the Pallas dtype and `jax.ffi` docs. Those items are listed under Gaps.
+> [!NOTE]
+> Scope note: this covers the PriX source at commit `74eaa4b` (branch `security`), the committed benchmark JSONs in `benchmarks/results/` (see [`docs/provenance.md`](../../docs/provenance.md) and [`fss_modes_cpu_intel_xeon.json`](../../benchmarks/results/fss_modes_cpu_intel_xeon.json)), one local CPU microbenchmark (run 2026-11-07, `JAX_PLATFORMS=cpu`), and a few external sources. Since `74eaa4b`, [`prix/__init__.py`](../../prix/__init__.py) has enabled persistent XLA compilation caching by default (`9a10038`), and `fusefss` / `fss_spline` were optimized via C AES-NI frontier VDCF & deferred shifts. Full CryptGPU/Piranha/SIGMA PDFs and Pallas/`jax.ffi` docs remain under Gaps. See [`../prix_codebase_audit_approach.md`](../prix_codebase_audit_approach.md).
 
 Caveat on the data: AGENTS.md says committed results are mostly **pre-audit** (simulated dealer, SplitMix64, old presets). The GPU files (`fss_modes_gpu*.json`) record `fss_prg: splitmix64`, so they are pre-audit. The `*_intel_xeon.json` CPU files record `fss_prg: aes128`/`chacha`, so they look post-audit. Use the numbers to see structure, not as current headline figures.
 
@@ -10,14 +11,14 @@ Caveat on the data: AGENTS.md says committed results are mostly **pre-audit** (s
 Plain XLA int64 `dot` is very slow, because no backend has int64 GEMM hardware. PriX already avoids it. It uses float64 limb splitting (3x22-bit limbs, 6 GEMMs; or 4x16-bit, 10 GEMMs) on CPU and on datacenter GPUs, and int8-digit GEMMs (int8 x int8 -> int32) on TPU and consumer GPUs. These are the same tricks CrypTen and CryptGPU use, and CROSS uses a related one for TPU HE. A custom matmul kernel would add little except on consumer GPUs and TPUs, where the int8 path's GEMM count is the cost to attack.
 
 ### Cited Findings
-- Local measurement (this machine, CPU, 2026-11-07). A native `jnp.matmul` on int64 takes 102 ms for 128x768x768 and 671 ms for 128x768x3072. PriX's `ring._int64_matmul` (f64 limbs) takes 3.9 ms and 14.2 ms, gives bit-identical results, and is **26-47x faster**. An fp32 GEMM of the same shape takes 0.3-0.6 ms, so the limb path costs about 13-24x one fp32 GEMM. Script: inline in this session; it uses `prix.provider.ring._int64_matmul`. — [PriX source: prix/provider/ring.py](file:///home/memo/prix/prix/provider/ring.py)
+- Local measurement (this machine, CPU, 2026-11-07). A native `jnp.matmul` on int64 takes 102 ms for 128x768x768 and 671 ms for 128x768x3072. PriX's `ring._int64_matmul` (f64 limbs) takes 3.9 ms and 14.2 ms, gives bit-identical results, and is **26-47x faster**. An fp32 GEMM of the same shape takes 0.3-0.6 ms, so the limb path costs about 13-24x one fp32 GEMM. Script: inline in this session; it uses `prix.provider.ring._int64_matmul`. — [prix/provider/ring.py](../../prix/provider/ring.py)
 - PriX ring matmul design, from `prix/provider/ring.py`:
   - For K <= 512 it uses 3 limbs of 22 bits, which is 6 float64 GEMMs (CrypTen's 22-bit variant needs more). For K > 512 it uses 4x16-bit limbs, which is 10 GEMMs. Chunks are exact for K <= 2^21 because every limb product stays below 2^53.
   - On GPU the limbs are stacked to run a single `cublasDgemmStridedBatched`.
   - On TPU, and on GPUs without fast FP64, `_int64_matmul_int8` splits each operand into 8 signed int8 digits and runs int8 x int8 -> int32 GEMMs (`preferred_element_type=jnp.int32`).
   - `_gpu_has_fast_fp64()` uses a device-name allowlist (V100/A100/H100/H200/B100/B200/MI2/MI3). T4, L4, A10 and RTX cards take the int8 path.
   - Grouped int8 convolutions "were observed to be inexact on TPU", so each group runs separately.
-  - All of this is in [ring.py](file:///home/memo/prix/prix/provider/ring.py).
+  - All of this is in [ring.py](../../prix/provider/ring.py).
 - CrypTen splits each 64-bit value into four 16-bit components (10 pairwise products), or three 22-bit components (6 products), and runs the products as floating-point GEMMs on GPU. — [CrypTen paper, arXiv 2109.00984](https://arxiv.org/pdf/2109.00984) (as described in [Spin, arXiv 2402.02320](https://arxiv.org/pdf/2402.02320))
 - CryptGPU builds a 64-bit integer from four floating-point components and uses tensor cores for the float ops. Piranha implements integer kernels on CUTLASS, and its evaluation found them faster than CryptGPU's. Spin uses native int64/int128 CUDA kernels. — [Spin, arXiv 2402.02320](https://arxiv.org/pdf/2402.02320)
 - On A100, Spin's 64-bit integer matmul kernel was about 2.4x faster than Piranha's CUTLASS kernel for matrices under 1000x1000, and about the same for larger ones. — [Spin, arXiv 2402.02320](https://arxiv.org/pdf/2402.02320) (via search-result summary; not verified in the full PDF)
@@ -27,7 +28,7 @@ Plain XLA int64 `dot` is very slow, because no backend has int64 GEMM hardware. 
   - BERT-large: 545 ms vs 1158 ms.
   - inv_sqrt primitive: 173 ms vs 1090 ms.
   - The CPU Xeon file `fss_modes_cpu.json` has BERT-base at 4945 ms, about 10x the A100.
-  - Source: [benchmarks/results/fss_modes_gpu.json](file:///home/memo/prix/benchmarks/results/fss_modes_gpu.json), [fss_modes_gpu_t4.json](file:///home/memo/prix/benchmarks/results/fss_modes_gpu_t4.json)
+  - Source: [benchmarks/results/fss_modes_gpu.json](../../benchmarks/results/fss_modes_gpu.json), [fss_modes_gpu_t4.json](../../benchmarks/results/fss_modes_gpu_t4.json)
 
 ### Inferences
 - The int64 matmul problem is already solved at the algorithm level. With the f64 path at roughly 6-10 GEMM equivalents per ring matmul (vs about 4 for an ideal 32-bit two-limb scheme), the remaining headroom is about 1.5-2.5x on matmul time alone.
@@ -49,11 +50,11 @@ Plain XLA int64 `dot` is very slow, because no backend has int64 GEMM hardware. 
 PriX's DPF/DCF evaluation is already a level-by-level, whole-tensor, vectorized computation. On CPU it calls an AES-NI C library through `jax.pure_callback`. On GPU/TPU it uses ChaCha implemented in JAX (`fori_loop`/`scan` over tree levels). Committed CPU results show **no measurable end-to-end difference between AES-128 and ChaCha8/12** (BERT-base 3.45-3.61 s), so the PRG is not the bottleneck at current sizes. A custom AES kernel is not justified. ChaCha is the right PRG for TPU and GPU, since it is pure 32-bit add/rotate/xor and maps to vector units with no tables.
 
 ### Cited Findings
-- PRG selection: `fss_prg: auto` resolves to `aes128-ni` on the CPU backend when AES-NI is available, and otherwise to `chacha<fss_prg_rounds>` (default 12). An explicit AES request without AES-NI raises. All AES FSS primitives are `jax.pure_callback`s into `prix/csrc/aes_prng.c` (`_aes128_dpf_eval_lt_jax`, `_aes128_dcf_eval_arith_jax`, `_aes128_vdcf_eval_jax`, `_aes128_spline_eval_jax`, `_aes128_grotto_parities_jax`, and others). They run on the host, so they cannot run on GPU/TPU without a device-to-host copy. — [prix/fss/primitives.py](file:///home/memo/prix/prix/fss/primitives.py) lines 95-215, 363-925
+- PRG selection: `fss_prg: auto` resolves to `aes128-ni` on the CPU backend when AES-NI is available, and otherwise to `chacha<fss_prg_rounds>` (default 12). An explicit AES request without AES-NI raises. All AES FSS primitives are `jax.pure_callback`s into `prix/csrc/aes_prng.c` (`_aes128_dpf_eval_lt_jax`, `_aes128_dcf_eval_arith_jax`, `_aes128_vdcf_eval_jax`, `_aes128_spline_eval_jax`, `_aes128_grotto_parities_jax`, and others). They run on the host, so they cannot run on GPU/TPU without a device-to-host copy. — [prix/fss/primitives.py](../../prix/fss/primitives.py) lines 95-215, 363-925
 - ChaCha in JAX: `_chacha_core` unrolls `rounds//2` double rounds in Python at trace time, and `_rotl32` does the rotations. Tree traversal uses `jax.lax.scan`/`fori_loop` over levels. Locations:
-  - [comparisons.py](file:///home/memo/prix/prix/fss/comparisons.py) lines 99, 135, 205, 226
-  - [spline.py](file:///home/memo/prix/prix/fss/spline.py) lines 152, 232, 534
-  - [truncation.py](file:///home/memo/prix/prix/fss/truncation.py) lines 89, 145
+  - [comparisons.py](../../prix/fss/comparisons.py) lines 99, 135, 205, 226
+  - [spline.py](../../prix/fss/spline.py) lines 152, 232, 534
+  - [truncation.py](../../prix/fss/truncation.py) lines 89, 145
   - A comment at primitives.py:304 notes an optimization barrier inside `fori_loop` bodies is "~4x slower than letting XLA" fuse.
 - The Wave/Grotto parity path (`prix/fss/wave.py` line 66) is an **unrolled Python `for lvl in range(J)` loop** with `barrier=True`. It is small (J=5), but it adds to trace and compile time on accelerators.
 - Committed PRG ablation (`fss_prg_*_cpu_intel_xeon.json`, mode `default`):
@@ -65,7 +66,7 @@ PriX's DPF/DCF evaluation is already a level-by-level, whole-tensor, vectorized 
   | ChaCha12 | 29.5 ms | 36.7 ms | 209.1 ms | 3608 ms |
   | ChaCha20 | 36.0 ms | 90.7 ms | 206.5 ms | 4193 ms |
 
-  Differences are within noise, except that ChaCha20 is about 18% slower on BERT. — [benchmarks/results/](file:///home/memo/prix/benchmarks/results/)
+  Differences are within noise, except that ChaCha20 is about 18% slower on BERT. — [`fss_prg_aes128_cpu_intel_xeon.json`](../../benchmarks/results/fss_prg_aes128_cpu_intel_xeon.json), [`fss_prg_chacha8_cpu_intel_xeon.json`](../../benchmarks/results/fss_prg_chacha8_cpu_intel_xeon.json), [`fss_prg_chacha12_cpu_intel_xeon.json`](../../benchmarks/results/fss_prg_chacha12_cpu_intel_xeon.json), [`fss_prg_chacha20_cpu_intel_xeon.json`](../../benchmarks/results/fss_prg_chacha20_cpu_intel_xeon.json)
 - Facebook GPU-DPF (ASPLOS '24) implements the BGI Eurocrypt'14 DPF on GPU with AES-128, Salsa20 and ChaCha20 PRFs. V100 throughput in DPFs/sec, 16x32-bit values per entry:
 
   | Table entries | AES-128 | Salsa20 | ChaCha20 |
@@ -79,12 +80,12 @@ PriX's DPF/DCF evaluation is already a level-by-level, whole-tensor, vectorized 
 - The GPU-DPF paper describes DPF evaluation as compute-bound because of its cryptographic instruction mix. It reports more than 20x over optimized CPU PIR from GPU alone, and up to 100k queries/s on one V100 (more than 100x) with co-design. — [arXiv 2301.10904](https://arxiv.org/pdf/2301.10904)
 - Orca (S&P 2024) reports GPU FSS protocols about an order of magnitude faster than CPU FSS. Once compute was optimized, **reading large FSS keys from SSD became the bottleneck**, and it reduced key storage by up to 5x. It reports 26x over Piranha on CIFAR-10 training with 98x less communication. — [Orca, Microsoft Research](https://www.microsoft.com/en-us/research/?p=951414); [Orca PDF](https://www.csa.iisc.ac.in/~arkapravab/papers/SP2024_Orca.pdf)
 - SIGMA (PoPETs 2024) reports GPU-accelerated FSS protocols for Softmax/GeLU/SiLU, 11-19x lower latency than the prior preprocessing+GPU state of the art, GPT-2 in 1.6 s and LLaMA2-13B in 44 s. — [ePrint 2023/1269](https://eprint.iacr.org/2023/1269)
-- FSS key material in PriX is large. The committed GPU default-mode gelu uses 792 key bytes per element (1320 at L=128) against 72 online bytes per element. — [fss_modes_gpu.json](file:///home/memo/prix/benchmarks/results/fss_modes_gpu.json)
+- FSS key material in PriX is large. The committed GPU default-mode gelu uses 792 key bytes per element (1320 at L=128) against 72 online bytes per element. — [fss_modes_gpu.json](../../benchmarks/results/fss_modes_gpu.json)
 
 ### Inferences
 - On TPU, AES would have to be bitsliced (TPUs have no AES instructions and no fast byte-gather S-box lookups), so it would be far slower than ChaCha. Keep `auto` -> ChaCha on TPU and GPU. GPU-DPF's own numbers support this on GPU as well.
 - A Pallas/Triton DPF kernel could still help on accelerators. The XLA ChaCha path materializes per-level 64-bit seed tensors in HBM, while a fused kernel keeps the seed tree in registers/SMEM/VMEM across all levels (this is GPU-DPF's design point). Expected gain: by analogy to GPU-DPF's "order of magnitude over CPU", perhaps 2-5x on the DPF portion over XLA-fused ChaCha. That figure is speculative; PriX must profile first. It only pays if DPF eval dominates accelerator time, which the inv_sqrt-on-T4 outlier (1090 ms) suggests is plausible for FSS-heavy modes.
-- Orca's lesson matters for PriX too. Once the PRG is fast, key bytes (about 0.8-1.3 KB/element) set the memory and bandwidth cost, which matches the memory note that fusefss OOMs at L=128 on 15 GB. Reducing key size, or streaming keys in chunks, likely beats a faster PRG.
+- Orca's lesson matters for PriX too. Once the PRG is fast, key bytes (about 0.8-1.3 KB/element) set the memory and bandwidth cost, which matches prior benchmark observations that fusefss OOMs at L=128 on 15 GB. Reducing key size, or streaming keys in chunks, likely beats a faster PRG.
 - On CPU the AES path is a host `pure_callback`. It blocks XLA fusion and adds a host round-trip per call. The table above shows ChaCha-in-XLA is just as fast, so the callback path could be simplified without loss.
 
 ### Gaps
@@ -95,19 +96,19 @@ PriX's DPF/DCF evaluation is already a level-by-level, whole-tensor, vectorized 
 ## 3. Gains available without custom kernels (compile, memory, overlap, rounds)
 
 ### Takeaway
-The likely larger wins are compile time (persistent cache, fewer retraces, `scan` instead of unrolled loops), peak memory (chunking FSS key tensors and intermediates, buffer donation), and overlapping communication with compute. PriX currently uses no `donate_argnums`, no `jax.checkpoint`, and no persistent compilation cache in library code.
+The likely larger wins are compile time (persistent cache, fewer retraces, `scan` instead of unrolled loops), peak memory (chunking FSS key tensors and intermediates, buffer donation), and overlapping communication with compute. At `74eaa4b`, PriX used no `donate_argnums`, no `jax.checkpoint`, and no persistent compilation cache in library code (default compilation caching has since landed in `9a10038`).
 
 ### Cited Findings
-- A grep of `prix/` for `donate`, `remat`, `checkpoint(` and `compilation_cache` finds only one hit: a `"remat"` name in `prix/nn/from_jax.py:648`, which is a converter mapping, not a use. So there is no buffer donation and no persistent compile cache configured in the library. AGENTS.md tells users to set `JAX_COMPILATION_CACHE_DIR` manually. — PriX source grep; [AGENTS.md](file:///home/memo/prix/AGENTS.md)
-- `_fss_jit` builds a separate `jax.jit` per resolved `(fss_prg, prng)` tag. With `eager_aes=True` and concrete arguments it runs eagerly, so AES callbacks stay outside traced graphs. — [primitives.py](file:///home/memo/prix/prix/fss/primitives.py) lines 174-215
-- Memory notes in the user's auto-memory say FSS compile takes minutes on GPU (the cache fixes reruns), and fusefss sublayers/models at L=128 OOM on a 15 GB machine.
+- A grep of `prix/` at `74eaa4b` for `donate`, `remat`, `checkpoint(` and `compilation_cache` found only one hit: a `"remat"` name in `prix/nn/from_jax.py:648`, which is a converter mapping, not a use. (Subsequently, `prix/__init__.py` enabled persistent XLA compilation caching by default in `9a10038`.) Previously, AGENTS.md told users to set `JAX_COMPILATION_CACHE_DIR` manually. — PriX source grep; [AGENTS.md](../../AGENTS.md)
+- `_fss_jit` builds a separate `jax.jit` per resolved `(fss_prg, prng)` tag. With `eager_aes=True` and concrete arguments it runs eagerly, so AES callbacks stay outside traced graphs. — [primitives.py](../../prix/fss/primitives.py) lines 174-215
+- Prior project notes record that FSS compile takes minutes on GPU (the persistent cache fixes reruns), and fusefss sublayers/models at L=128 OOM on a 15 GB machine.
 - CPU end-to-end numbers (`fss_modes_cpu.json`, default mode):
   - Sublayers: gelu_128x3072 1940 ms, softmax_12x128x128 1206 ms, layernorm_128x768 109 ms.
   - Models: BERT-base 4945 ms, bert_base_16 1614 ms.
   - So nonlinearities, not matmuls, dominate CPU time. Given the local measurement above (about 14 ms per 128x768x3072 ring matmul), the matmuls in one BERT-base layer total well under 100 ms.
-  - Source: [fss_modes_cpu.json](file:///home/memo/prix/benchmarks/results/fss_modes_cpu.json)
-- Existing profiling: `prix/profiling.py` offers `profile(sync=True)` and `offline_online(step)`. It wraps provider calls with an interceptor and syncs device results at phase boundaries, giving per-provider-call wall times, rounds and bytes. It has no JAX-profiler/perfetto integration. — [prix/profiling.py](file:///home/memo/prix/prix/profiling.py)
-- `prix/pipeline.py` already implements micro-batch pipelining, a form of comm/compute overlap. — [AGENTS.md layout table](file:///home/memo/prix/AGENTS.md)
+  - Source: [fss_modes_cpu.json](../../benchmarks/results/fss_modes_cpu.json)
+- Existing profiling: `prix/profiling.py` offers `profile(sync=True)` and `offline_online(step)`. It wraps provider calls with an interceptor and syncs device results at phase boundaries, giving per-provider-call wall times, rounds and bytes. It has no JAX-profiler/perfetto integration. — [prix/profiling.py](../../prix/profiling.py)
+- `prix/pipeline.py` already implements micro-batch pipelining, a form of comm/compute overlap. — [AGENTS.md layout table](../../AGENTS.md)
 
 ### Inferences (each needs measurement)
 - **Compile time:** Compile time is minutes on GPU. Three fixes:
@@ -130,7 +131,7 @@ Pallas lowers to Mosaic GPU on GPUs and to Mosaic on TPUs. Mosaic GPU APIs are d
 - On GPUs, Pallas lowers to Mosaic GPU; on TPUs, Pallas lowers to Mosaic. — [Pallas quickstart](https://docs.jax.dev/en/latest/pallas/quickstart.html)
 - The Mosaic GPU module docs warn that its APIs are highly unstable and may change weekly. — [jax.experimental.pallas.mosaic_gpu](https://docs.jax.dev/en/latest/jax.experimental.pallas.mosaic_gpu.html)
 - JAX 0.11.0 (2026-07-16) adds Ampere MMA support (`pallas.mosaic_gpu.mma`) and `cp.async`. The 0.9.2 notes add Mosaic GPU atomics. Neither entry mentions integer types. — [Pallas CHANGELOG](https://docs.jax.dev/en/latest/_sources/pallas/CHANGELOG.md)
-- The A100 benchmark metadata shows PriX ran on jax 0.11.1. — [gpu_nvidia_a100-sxm4-40gb.json](file:///home/memo/prix/benchmarks/results/gpu_nvidia_a100-sxm4-40gb.json)
+- The A100 benchmark metadata shows PriX ran on jax 0.11.1. — [gpu_nvidia_a100-sxm4-40gb.json](../../benchmarks/results/gpu_nvidia_a100-sxm4-40gb.json)
 - The CROSS kernels for TPU are written in JAX (google/jaxite), which shows that int8-MXU tricks for modular arithmetic can be expressed at the JAX level. — [CROSS](https://arxiv.org/abs/2501.07047)
 
 ### Inferences: recommended methodology and decision rule

@@ -1,6 +1,9 @@
 # Security-audit plan for PriX (MPC/FSS/HE Transformer inference in JAX)
 
-Scope note: code facts below come from reading the PriX tree on branch `security` (HEAD 74eaa4b) on 2026-11-07. Items marked LEAD are suspicious spots to verify. They are not confirmed bugs. Web sources were gathered with a limited search budget, and several primary documents (the USENIX'23 slides as text, the official GHSA pages) could not be read in full. Those limits are listed under Gaps.
+> [!NOTE]
+> Code facts below come from reading the PriX tree on branch `security` at HEAD `74eaa4b` (2026-11-07). Since then on `main` (`4791537` + local TCP hardening): multi-host TCP requires mutual TLS (`8f95eaa`) and strictly validates loopback bind hosts (`tcp_communicator.py`); [`test_security.py`](../../tests/test_security.py) adds dealer/party view & cost-equality tests (`7b05084`); and runtime `assert`s in `ttp.py`/`evaluator.py` were replaced with exceptions (`d5f441b`). Items marked `LEAD` remain leads from the `74eaa4b` snapshot unless noted (e.g., `wire.decode` `ndim` bounds remain open). See [`../prix_codebase_audit_approach.md`](../prix_codebase_audit_approach.md).
+
+Items marked LEAD are suspicious spots to verify. They are not confirmed bugs. Web sources were gathered with a limited search budget, and several primary documents (the USENIX'23 slides as text, the official GHSA pages) could not be read in full. Those limits are listed under Gaps.
 
 ## Q1. Which vulnerability classes recur in MPC/FHE/FSS implementations, and what do real findings show?
 
@@ -19,7 +22,7 @@ Published MPC/FHE incidents fall into four groups. (a) Memory-safety and DoS bug
 - **Key recovery against FHE libraries in the decryption-oracle model (IND-CPA-D).** Li and Micciancio (Eurocrypt 2021) defined IND-CPA-D. A CRYPTO 2024 paper (ePrint 2024/116) gives passive key-recovery attacks on BFV, BGV and TFHE in SEAL, OpenFHE, Lattigo (including threshold) and TFHElib, each taking minutes to about an hour. — [ePrint 2024/116](https://eprint.iacr.org/2024/116.pdf), [artifact](https://artifacts.iacr.org/crypto/2024/a11/readme.html)
 - Guo et al. (USENIX Security 2024) recover keys in OpenFHE CKKS by defeating noise flooding that relies on non-worst-case noise estimates. — [USENIX'24](https://usenix.org/system/files/sec24summer-prepub-822-guo.pdf). Choe, Kang and Stehlé (CCS 2026) fully recover OpenFHE keys in minutes to hours. — [ePrint 2026/2546](https://eprint.iacr.org/2026/2546). Santato and Zanotto (2026) show that PEGASUS is not IND-CPA-D secure and attack OpenFHE's CKKS-to-FHEW switching. — [ePrint 2026/285](https://eprint.iacr.org/2026/285). Zellic has a practitioner overview. — [Zellic FHE attacks](https://www.zellic.io/blog/fhe-security-attacks)
 - **Deserialization in ML stacks.** Pickle-based model loading is a common RCE vector. `torch.package` `load_pickle()` RCE, the lmdeploy `torch.load` RCE, and a memory-corruption CVE in PyTorch's `weights_only` unpickler (CVE-2026-24747) are examples. Since PyTorch 2.6, `torch.load` defaults to `weights_only=True`. — [CVE-2025-67729](https://corgea.com/advisories/vulnerabilities/CVE-2025-67729), [CVE-2026-24747](https://corgea.com/advisories/vulnerabilities/CVE-2026-24747), [PYSEC-2026-1578](https://osv.dev/vulnerability/PYSEC-2026-1578)
-- **Leakage that PriX already found in a reproduced protocol.** Upstream SHAFT opens `delta = x - t` with `t ~ U[0,P)` not reduced modulo the period, so it reveals x to within one period (PriX audit #18). PriX documents that it removed CrypTen/SecureML local truncation as non-simulatable. — `/home/memo/prix/docs/security.md` (local file)
+- **Leakage that PriX already found in a reproduced protocol.** Upstream SHAFT opens `delta = x - t` with `t ~ U[0,P)` not reduced modulo the period, so it reveals x to within one period (PriX audit #18). PriX documents that it removed CrypTen/SecureML local truncation as non-simulatable. — [`docs/security.md`](../../docs/security.md)
 
 ### Inferences
 - PriX's vulnerability classes, ranked by likely impact and novelty:
@@ -45,8 +48,7 @@ Published MPC/FHE incidents fall into four groups. (a) Memory-safety and DoS bug
 ### Takeaway
 PriX already has several defenses in code: a pickle-free wire format, a rank-bound mTLS plus HMAC handshake, a bundle-id exchange plus an O_EXCL ledger, masked static weights, CSPRNG evaluator masks, and per-row Fission permutations. The leads worth verifying are these. Non-TLS multi-host TCP authenticates only the handshake. The ledger is local to one host. The EGK TruncPr implementation should be checked against the probabilistic-truncation critique. The AES C library has unchecked `malloc` and `int` counters. HE noise-flooding and test-seed paths need review. `pickle.loads` in the launcher needs its trust boundary confirmed.
 
-### Cited Findings (code map; sources are local files)
-The repo root is `/home/memo/prix`.
+### Cited Findings (code map; sources are local files relative to repo root)
 
 - **Correlated-randomness reuse and single use.**
   - `prix/preprocessing.py`: rank 0 draws `bundle_id = secrets.token_hex(16)` (line ~409). `_check_bundle_id` makes all parties exchange the id and raise on a mismatch. `_ledger_consume` creates `~/.cache/prix/consumed_bundles/<bid>.r<rank>` with `O_CREAT|O_EXCL`, mode 0600 (lines 520-545). `pre._persisted = True` marks bundles loaded from bytes/files (line ~749).
@@ -60,7 +62,7 @@ The repo root is `/home/memo/prix`.
 - **Fission evaluator leakage.**
   - `prix/approximations/dispatch.py::permute_reveal_evaluate_share` (line 73), `_fresh_perm_np` (line 37, drawn from the jointly seeded "global" generator), and `_fresh_row_perms_np` (line 52). That last function fixed a shared column permutation that leaked `X X^T` (the comment cites "audit 2027 numerics #2").
   - `prix/evaluator.py`: `_csprng_ring_elements` draws output masks from `os.urandom` (line 212). `evaluator_request` (line 100) sends both parties' shares to the same evaluator by design.
-  - The residual leakage is documented: the per-row multiset and the float64 values. User memory notes an open "Fission attack" paper item.
+  - The residual leakage is documented: the per-row multiset and the float64 values. Prior project notes flag an open "Fission attack" paper item.
   - LEAD: check what metadata goes into the request (`scale`, `array_size`, `**kwargs` such as a softmax mask or causal structure). Check also whether tensor shape across calls lets the evaluator link rows between layers.
 - **PRGs and seeding.**
   - `prix/random.py`: `secrets.token_bytes(SEED_BITS//8)` (line 194). The AES C library is built with `gcc -O3` via `subprocess` (lines ~260-295).

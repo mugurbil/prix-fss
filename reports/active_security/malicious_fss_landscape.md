@@ -54,7 +54,7 @@ SHARK (S&P 2025) is the first implemented actively secure FSS inference system, 
 
 ### Gaps
 - Orca (S&P 2024), Grotto (CCS 2023) and Doerner-shelat (CCS 2017, distributed DPF keygen) primary texts were not fetched; only mentioned via SHARK/LightShark citations. Doerner-shelat's malicious keygen cost is not reported here.
-- No Semantic Scholar "cited by" crawl of SHARK was possible; other citing papers (e.g. Chinese journals) may be missing. "Mario" (named in the brief) was not found.
+- No Semantic Scholar "cited by" crawl of SHARK was possible; other citing papers (e.g. Chinese journals) may be missing. "Mario" (a candidate comparison system) was not found.
 
 ## Q2. Malicious secure Transformer inference not based on 2PC FSS, and overheads vs. semi-honest
 
@@ -122,7 +122,7 @@ SHARK's overhead over semi-honest FSS decomposes into: (1) MAC ring expansion â€
 
 ### Inferences
 - Rough budget for SHARK BERT-base relative to SIGMA: ~1.4x online bytes (MAC widening on arithmetic openings, partly offset because many openings are boolean) and ~4x preprocessing (DCF key MACs + wider payloads + extra keys); runtime gap is mostly CPU vs GPU plus AES count.
-- For PriX: PriX is currently semi-honest with a non-colluding dealer, and its docs state `malicious_audit`/`active_security`/RSS3 are not malicious security ([AGENTS.md](/home/memo/prix/AGENTS.md)). To "beat SHARK" honestly, PriX would need SHARK-style authenticated masked values (SPDZ2k tags in Z_{2^{n+s}} plus boolean MACs) and IFSS AUX batch checks; then its LUT/spline/Wave methods could carry over with mostly payload-widening cost. Beating SHARK on semi-honest numbers alone would not be a like-for-like comparison.
+- For PriX: PriX is currently semi-honest with a non-colluding dealer, and its docs state `malicious_audit`/`active_security`/RSS3 are not malicious security ([`AGENTS.md`](../../AGENTS.md)). To "beat SHARK" honestly, PriX would need SHARK-style authenticated masked values (SPDZ2k tags in Z_{2^{n+s}} plus boolean MACs) and IFSS AUX batch checks; then its LUT/spline/Wave methods could carry over with mostly payload-widening cost. Beating SHARK on semi-honest numbers alone would not be a like-for-like comparison.
 
 ### Gaps
 - No source separates SHARK's runtime into MAC-widening vs key-size vs extra-round components; the decomposition above is analytical from Table 1 and LightShark's tables.

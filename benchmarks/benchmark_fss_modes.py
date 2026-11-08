@@ -109,6 +109,7 @@ sys.path.insert(
     0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 )
 import prix  # noqa: E402
+from prix.communicator import tcp_communicator  # noqa: E402
 from prix.config import cfg  # noqa: E402
 import prix.nn as nn  # noqa: E402
 from prix.provider import get_preproc_stats  # noqa: E402
@@ -861,12 +862,12 @@ def _run_multihost(args):
             "--peers needs exactly 2 host:port entries "
             f"(2 MPC parties, simulated dealer); got {peers}"
         )
-    os.environ.setdefault(
-        "PRIX_BIND_HOST",
-        "0.0.0.0"
-        if not all(p.startswith("127.") for p in peers)
-        else "127.0.0.1",
+    all_loopback = all(
+        tcp_communicator.is_local_host(h)
+        for h, _ in tcp_communicator.parse_peers(peers)
     )
+    if not all_loopback:
+        os.environ.setdefault("PRIX_BIND_HOST", "0.0.0.0")
     prix.init(
         rank=args.rank,
         world_size=2,

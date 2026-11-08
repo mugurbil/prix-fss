@@ -116,38 +116,27 @@ def _net_emulation():
     )
 
 
-@functools.lru_cache(maxsize=1)
-def _local_addresses():
-    """Return local host addresses (best effort, local resolution only)."""
-    names = {"localhost", socket.gethostname(), socket.getfqdn()}
-    addrs = set()
-    for name in names:
-        try:
-            for info in socket.getaddrinfo(name, None):
-                addrs.add(info[4][0])
-        except OSError:
-            pass
-    return names | addrs
+def _is_loopback_ip(addr):
+    """Return True iff `addr` is a literal IPv4 or IPv6 loopback address."""
+    ip = ipaddress.ip_address(addr.split("%")[0])
+    return ip.is_loopback or bool(
+        getattr(ip, "ipv4_mapped", None) and ip.ipv4_mapped.is_loopback
+    )
 
 
-def is_local_host(host, _local=None):
-    """Return True if `host` is loopback or one of this machine's addresses."""
+def is_local_host(host):
+    """Return True iff `host` is a loopback IP or loopback-only hostname."""
+    h = str(host).strip().strip("[]")
+    if not h:
+        return False
     try:
-        if ipaddress.ip_address(host.split("%")[0]).is_loopback:
-            return True
+        return _is_loopback_ip(h)
     except ValueError:
         pass
-    if host in ("localhost",):
-        return True
-    local = _local if _local is not None else frozenset(_local_addresses())
-    if host in local:
-        return True
     try:
-        infos = socket.getaddrinfo(host, None)
+        infos = socket.getaddrinfo(h, None)
         return bool(infos) and all(
-            info[4][0] in local
-            or ipaddress.ip_address(info[4][0].split("%")[0]).is_loopback
-            for info in infos
+            _is_loopback_ip(info[4][0]) for info in infos
         )
     except (OSError, ValueError):
         return False
@@ -485,6 +474,19 @@ class TCPCommunicator(PeerCommunicator):
         )
         session = str(session)
         multi_host = not all(is_local_host(h) for h, _ in self.addresses)
+        raw_bind = os.environ.get("PRIX_BIND_HOST")
+        if raw_bind is not None:
+            bind_clean = raw_bind.strip().strip("[]")
+            if not multi_host and not is_local_host(bind_clean):
+                raise ValueError(
+                    "PriX TCP: PRIX_BIND_HOST must be a loopback address "
+                    f"when all peers are loopback (got {raw_bind!r}); unset "
+                    "PRIX_BIND_HOST for single-host runs or pass reachable "
+                    "host addresses in `peers`."
+                )
+            self._bind_host = bind_clean
+        else:
+            self._bind_host = None
         if multi_host and len(session) < _MIN_SESSION_LEN:
             raise ValueError(
                 "PriX TCP: multi-host runs need a random session secret shared "
@@ -568,7 +570,7 @@ class TCPCommunicator(PeerCommunicator):
             else (None, None)
         )
         host, port = self.addresses[self.rank]
-        bind_host = os.environ.get("PRIX_BIND_HOST", host)
+        bind_host = self._bind_host if self._bind_host is not None else host
         listener = socket.create_server(
             (bind_host, port), reuse_port=False, backlog=total
         )

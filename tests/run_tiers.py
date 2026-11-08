@@ -64,7 +64,6 @@ IGNORED = [
     "docs/*",
     "paper/*",
     "reports/*",
-    "research_notes/*",
     "*.md",
     "LICENSE",
     "prix.png",

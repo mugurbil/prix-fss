@@ -1,6 +1,9 @@
 # Systematic bug-finding and correctness verification for PriX
 
-Scope note: code facts below were checked against the working tree at commit `74eaa4b` (branch `security`, 2026-11-07) by reading or grepping files. They are cited as local `file:line`. "Leads" are **unverified**: no test was written or run to confirm any of them. No test suite was run. This session made about 15 tool calls, so the web literature review is shallow.
+> [!NOTE]
+> Code facts below were checked against the working tree at commit `74eaa4b` (branch `security`, 2026-11-07). Since then on `main` (`4791537`), [`pyproject.toml`](../../pyproject.toml) added `hypothesis` with [`tests/test_properties.py`](../../tests/test_properties.py), [`tests/test_mode_ranges.py`](../../tests/test_mode_ranges.py) added `fusefss` & `fss_spline`, [`tests/test_feature_matrix.py`](../../tests/test_feature_matrix.py) added `fss` & `wave`, and `fss`'s `inv_sqrt` was upgraded from 10-bit to 12-bit per-window `bior_scaled`. `tests/test_training.py` (`fss`/`fusefss`) and `ringprobe.py` insecure opt-in gating remain open. See [`../prix_codebase_audit_approach.md`](../prix_codebase_audit_approach.md).
+
+Citations use repo-relative `file:line`. "Leads" are **unverified**: no test was written or run to confirm any of them. No test suite was run during this snapshot pass. This session made about 15 tool calls, so the web literature review is shallow.
 
 ## Q1. Which testing techniques suit numerical MPC code like PriX?
 

@@ -118,7 +118,7 @@ Encrypting the channel is affordable at 400G only with NIC inline crypto (Connec
   - Lecture-deck claims (unverified): 1623 Gb/s on RTX 3080 and 4215 Gb/s on RTX 4090.
 
   — [Bohrium summary of Lee et al. 2024](https://www.bohrium.com/paper-details/fast-aes-implementation-a-high-throughput-bitsliced-approach/812780983743938561-2517); [lecture deck (ulakbim)](https://acikders.ulakbim.gov.tr/mod/resource/view.php?id=463)
-- PriX TCP transport: mutual TLS (Python `ssl`, TLS ≥ 1.2) with rank-bound certificates, plus HMAC authentication — `prix/communicator/tcp_communicator.py` (read-only).
+- PriX TCP transport: mandatory multi-host mutual TLS (`8f95eaa`, Python `ssl`, TLS ≥ 1.2, `tls=False` is an explicit recorded opt-in) with rank-bound certificates, HMAC authentication, and strict loopback validation (`PRIX_BIND_HOST`) — [`prix/communicator/tcp_communicator.py`](../../prix/communicator/tcp_communicator.py).
 
 ### Inferences
 - **Per-link crypto budgets:**
@@ -156,7 +156,7 @@ For Beaver-triple linear layers, the communication per FLOP falls as 1/d. Linear
 
 ### Inferences
 
-**Model, all mine, parametric.** Two parties plus a dealer, Z_2^64, 8 B per ring element. Script: `/tmp/claude-1000/-home-memo-prix/c483c6d7-078c-46e2-bb0e-9e349758bc00/scratchpad/scripts/cost.py`.
+**Model, all mine, parametric.** Two parties plus a dealer, Z_2^64, 8 B per ring element (reproduced in full below).
 
 *Matmul X(m×k)·W(k×n):*
 - Each party sends E=X−A and F=W−B: 8(mk+kn) bytes per party in 1 round. The result has m·n elements.

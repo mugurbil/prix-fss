@@ -482,6 +482,102 @@ class TestSessionSecret(unittest.TestCase):
         with mock.patch("socket.getaddrinfo", return_value=mixed):
             self.assertFalse(tcpc.is_local_host("mixed.example.com"))
 
+    def test_is_local_host_strict_loopback_only(self):
+        for addr in (
+            "127.0.0.1",
+            "127.0.1.1",
+            "::1",
+            "[::1]",
+            "::1%lo",
+            "::ffff:127.0.0.1",
+            "[::ffff:127.0.0.1]",
+            "localhost",
+        ):
+            self.assertTrue(tcpc.is_local_host(addr), msg=addr)
+
+        for addr in (
+            "",
+            "   ",
+            "[]",
+            "0.0.0.0",
+            "::",
+            "[::]",
+            "0",
+            "10.0.0.5",
+            "192.168.1.10",
+            "::ffff:10.0.0.5",
+            "unresolvable.invalid",
+        ):
+            self.assertFalse(tcpc.is_local_host(addr), msg=addr)
+
+        lan_info = [(2, 1, 6, "", ("10.0.0.5", 0))]
+        with mock.patch("socket.getaddrinfo", return_value=lan_info):
+            self.assertFalse(tcpc.is_local_host(socket.gethostname()))
+
+        loop_infos = [
+            (10, 1, 6, "", ("::1", 0, 0, 0)),
+            (2, 1, 6, "", ("127.0.0.1", 0)),
+        ]
+        with mock.patch("socket.getaddrinfo", return_value=loop_infos):
+            self.assertTrue(tcpc.is_local_host("looponly.example.com"))
+
+        with mock.patch("socket.getaddrinfo", return_value=[]):
+            self.assertFalse(tcpc.is_local_host("empty.example.com"))
+
+    def test_same_host_lan_ip_treated_as_multi_host(self):
+        lan_peers = ["10.0.0.5:29500", "10.0.0.5:29501"]
+        session = "s" * 32
+        with self.assertRaisesRegex(ValueError, "session secret"):
+            tcpc.TCPCommunicator(0, 2, peers=lan_peers, session="")
+        with self.assertRaisesRegex(ValueError, "need mutual TLS"):
+            tcpc.TCPCommunicator(0, 2, peers=lan_peers, session=session)
+        with mock.patch.object(tcpc.TCPCommunicator, "_connect_all"):
+            with self.assertLogs(level="WARNING"):
+                c = tcpc.TCPCommunicator(
+                    0, 2, peers=lan_peers, session=session, tls=False
+                )
+        self.assertTrue(c.multi_host)
+        self.assertTrue(c.plaintext_multi_host)
+
+    def test_prix_bind_host_validation(self):
+        loop_peers = ["127.0.0.1:29500", "127.0.0.1:29501"]
+        lan_peers = ["10.0.0.1:29500", "10.0.0.2:29500"]
+        session = "s" * 32
+
+        for bad_bind in ("0.0.0.0", "::", "[::]", "", "10.0.0.5"):
+            with mock.patch.dict(os.environ, {"PRIX_BIND_HOST": bad_bind}):
+                with self.assertRaisesRegex(
+                    ValueError, "PRIX_BIND_HOST must be a loopback address"
+                ):
+                    tcpc.TCPCommunicator(0, 2, peers=loop_peers, session="")
+
+        with mock.patch.object(tcpc.TCPCommunicator, "_connect_all"):
+            for good_bind, expected in (
+                ("127.0.0.1", "127.0.0.1"),
+                ("[::1]", "::1"),
+                ("localhost", "localhost"),
+            ):
+                with mock.patch.dict(os.environ, {"PRIX_BIND_HOST": good_bind}):
+                    c = tcpc.TCPCommunicator(0, 2, peers=loop_peers, session="")
+                    self.assertEqual(c._bind_host, expected)
+
+            for multi_bind, expected in (
+                ("0.0.0.0", "0.0.0.0"),
+                ("[::]", "::"),
+            ):
+                with mock.patch.dict(
+                    os.environ, {"PRIX_BIND_HOST": multi_bind}
+                ):
+                    with self.assertLogs(level="WARNING"):
+                        c = tcpc.TCPCommunicator(
+                            0,
+                            2,
+                            peers=lan_peers,
+                            session=session,
+                            tls=False,
+                        )
+                    self.assertEqual(c._bind_host, expected)
+
     def test_wrong_session_is_rejected(self):
         ports = prix.launcher._free_ports(2)
         peers = [f"127.0.0.1:{p}" for p in ports]

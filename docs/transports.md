@@ -27,7 +27,10 @@ PriX parties exchange messages through a **transport**. Pick one based on what y
   keyed with `SHA256(session | peer list | network-emulation settings)`, so processes outside the
   run (or with a different peer list) cannot join it. `prix.run` draws a random session for its
   local processes; **multi-host runs require a shared session secret of at least 16 characters**
-  (`session=` or `PRIX_SESSION`), otherwise `prix.init` raises `ValueError`.
+  (`session=` or `PRIX_SESSION`), otherwise `prix.init` raises `ValueError`. Here and below,
+  "single-host" applies strictly to loopback addresses (`127.0.0.0/8`, `::1`, `localhost`): any run
+  addressing or binding a non-loopback NIC or LAN IP—even if all processes run on the same
+  machine—is treated as multi-host.
 - **Mutual TLS, bound to ranks; required between hosts.** Pass `tls={"certfile": ..., "keyfile": ..., "cafile": ...}`
   to encrypt and authenticate every connection. Each side must present a certificate signed by the
   shared CA **and issued to the rank it claims** (see [the TLS reference](#certificates--mutual-tls-reference)).
@@ -208,8 +211,8 @@ prix.serve(
 
 Useful environment variables:
 - `PRIX_PEERS`: comma-separated `host:port` list in rank order (used when `peers=` is omitted).
-- `PRIX_SESSION`: the session secret shared by all processes of one run (used when `session=` is omitted). It keys the HMAC handshake, so connections from other runs are rejected; required (≥ 16 characters) whenever any peer is on another host.
-- `PRIX_BIND_HOST`: local listen address (e.g. `0.0.0.0`) if a machine's advertised address is behind NAT.
+- `PRIX_SESSION`: the session secret shared by all processes of one run (used when `session=` is omitted). It keys the HMAC handshake, so connections from other runs are rejected; required (≥ 16 characters) whenever any peer is non-loopback.
+- `PRIX_BIND_HOST`: local listen address (e.g. `0.0.0.0`) if a machine's advertised address is behind NAT. Cannot be set to a non-loopback or wildcard address (`0.0.0.0`, `::`, `""`) when all `peers` are loopback.
 - `PRIX_MAX_PEER_BUFFER_BYTES`: per-peer budget for received but unconsumed bytes (default 16 GiB).
 
 ---
@@ -238,8 +241,8 @@ including the dealer's and Fission evaluators'. How it works:
 
 - **Same host only.** Every frame carries its sender's departure time (`time.monotonic()`, a
   16-byte frame header while emulation is on), so emulation raises `ValueError` unless every peer
-  is on this host; emulate cross-host networks with `tc netem` instead. All processes must use the
-  same settings (they enter the session key).
+  (and `PRIX_BIND_HOST`, if set) is loopback; emulate cross-host networks with `tc netem` instead.
+  All processes must use the same settings (they enter the session key).
 - **Link occupancy** is computed at arrival, in link order: a frame is delivered at
   `max(departure, link idle) + size / rate + latency`.
 - **Shared uplink.** A sender's outgoing bandwidth is shared across all its destinations, so the
@@ -315,7 +318,7 @@ sudo tc qdisc del dev lo root
 
 ### Do I need TLS?
 
-- **One machine:** no.
+- **Loopback (`127.0.0.1`, `::1`, `localhost`):** no (same-machine non-loopback NIC/LAN IPs count as multi-host).
 - **Between hosts:** yes. `prix.init` raises without `tls`. For cost measurements on a trusted isolated lab network (CrypTen's `gloo` has no TLS either), pass `tls=False` to opt in to plaintext: PriX logs a warning and `prix.security_profile()` reports `plaintext_transport: True` and `secure: False`.
 - **Why:** the session handshake authenticates connections but not the frames after it, and nothing is encrypted. Without TLS an eavesdropper can record the PRNG seeds exchanged at startup, the TTP dealer's messages and output shares, which together reveal secrets, and an on-path attacker can inject or change frames.
 
