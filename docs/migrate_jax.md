@@ -1,6 +1,6 @@
 # Migrating from JAX
 
-`prix.nn.from_jax` runs any function of the form `fn(params, *inputs)` under MPC, whichever library built it: Flax, Equinox, Haiku or plain JAX. PriX itself runs on JAX/XLA, so your JAX installation and device setup carry over. New to PriX? Start with the [Quickstart](quickstart.md).
+`prix.nn.from_jax` runs any function of the form `fn(params, *inputs)` under MPC, whichever library built it: Flax, Equinox or plain JAX. PriX itself runs on JAX/XLA, so your JAX installation and device setup carry over. New to PriX? Start with the [Quickstart](quickstart.md).
 
 ## Convert a model
 
@@ -33,11 +33,35 @@ if __name__ == "__main__":
 
 The function is traced once with `jax.make_jaxpr` on the example inputs. Each leaf of `params` becomes a parameter of the returned `prix.nn.Module`, secret-shared by `.make_private()` and trainable after `.train()`.
 
-## Flax, Equinox and Haiku
+## Flax and Equinox
 
-Pass the library's apply function and its parameters.
+Pass the library's apply function and its parameters. Other libraries, such as Haiku, work the same way through their `apply(params, *inputs)`.
 
-**Flax:**
+**Flax NNX:** split the parameters from the graph definition.
+
+```python
+from flax import nnx
+import jax.numpy as jnp
+import numpy as np
+import prix
+
+
+def worker():
+    example = jnp.zeros((1, 4))
+    net = nnx.Linear(4, 2, rngs=nnx.Rngs(0))
+    graphdef, params = nnx.split(net)
+    apply = lambda p, x: nnx.merge(graphdef, p)(x)
+    model = prix.nn.from_jax(apply, params, example).make_private(src=0)
+    return model(
+        prix.array(np.ones((1, 4), dtype=np.float32), src=1)
+    ).reconstruct()
+
+
+if __name__ == "__main__":
+    print(prix.run(worker, world_size=2))
+```
+
+**Flax Linen:**
 
 ```python
 import flax.linen as fnn
@@ -78,30 +102,6 @@ def worker():
     apply = lambda p, x: eqx.combine(p, static)(x)
     model = prix.nn.from_jax(apply, params, example).make_private(src=0)
     return model(prix.array(np.ones(4, dtype=np.float32), src=1)).reconstruct()
-
-
-if __name__ == "__main__":
-    print(prix.run(worker, world_size=2))
-```
-
-**Haiku:**
-
-```python
-import haiku as hk
-import jax
-import jax.numpy as jnp
-import numpy as np
-import prix
-
-
-def worker():
-    example = jnp.zeros((1, 4))
-    net = hk.without_apply_rng(hk.transform(lambda x: hk.Linear(2)(x)))
-    params = net.init(jax.random.PRNGKey(0), example)
-    model = prix.nn.from_jax(net.apply, params, example).make_private(src=0)
-    return model(
-        prix.array(np.ones((1, 4), dtype=np.float32), src=1)
-    ).reconstruct()
 
 
 if __name__ == "__main__":

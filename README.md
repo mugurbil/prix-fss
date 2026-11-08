@@ -137,7 +137,7 @@ opt.step()
 ```
 **Private mixture of experts (Kimi K2 / Moonlight / DeepSeek-V3)**: `prix.nn.MLAttention` and `prix.nn.MoE` with secret top-k routing (no expert choice is revealed); `examples/llms/models/moe.py` loads real Moonlight layers.
 
-PyTorch models convert with `prix.nn.from_pytorch(net)` and JAX models (Flax, Equinox, Haiku) with `prix.nn.from_jax(apply_fn, params, x)`; see the [PyTorch](docs/migrate_pytorch.md) and [JAX](docs/migrate_jax.md) guides. `prix.preprocessing` separates the offline and online phases ([quickstart](docs/quickstart.md#8-offline--online-timing-prixpreprocessing)).
+PyTorch models convert with `prix.nn.from_pytorch(net)` and JAX models (Flax, Equinox) with `prix.nn.from_jax(apply_fn, params, x)`; see the [PyTorch](docs/migrate_pytorch.md) and [JAX](docs/migrate_jax.md) guides. `prix.preprocessing` separates the offline and online phases ([quickstart](docs/quickstart.md#8-offline--online-timing-prixpreprocessing)).
 
 Every approximation, truncation and bit-width is tunable through `prix.cfg`; see [Modes & configuration](docs/modes_and_configuration.md).
 
