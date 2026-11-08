@@ -44,7 +44,12 @@ def _enable_compilation_cache():
         )
         path = os.path.join(base, "jax")
         try:
+            if os.path.islink(base) or os.path.islink(path):
+                raise OSError("refusing symlinked compilation cache directory")
             os.makedirs(path, mode=0o700, exist_ok=True)
+            if os.path.islink(base) or os.path.islink(path):
+                raise OSError("refusing symlinked compilation cache directory")
+            os.chmod(base, 0o700)
             os.chmod(path, 0o700)
         except OSError as e:
             logging.info(f"PriX: no compilation cache ({e})")
@@ -532,6 +537,10 @@ def init(
 def init_thread(rank, world_size, evaluator_size=0, device="cpu"):
     """Initialize PriX for a thread within a single process."""
     jax.config.update("jax_enable_x64", True)
+    _check_insecure_settings()
+    _check_fss_world_size(world_size)
+    if int(world_size) >= 2 and int(rank) < int(world_size):
+        _check_fission_evaluators(evaluator_size)
     comm._init(
         use_threads=True,
         rank=rank,
@@ -541,7 +550,6 @@ def init_thread(rank, world_size, evaluator_size=0, device="cpu"):
     if rank < world_size:
         import prix.provider as _provider
 
-        _check_insecure_settings()
         _provider.set_single_party_session(int(world_size) == 1)
         _provider.normalize_provider_config()
         _provider.check_provider_security(world_size)

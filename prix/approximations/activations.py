@@ -907,7 +907,7 @@ def softmax(self, dim=-1, mask=None, **kwargs):
             inv_den_keep = inv_denominator.expand(*self.shape).flatten()[
                 idx_keep
             ]
-            out_keep = num_keep * inv_den_keep
+            out_keep = num_keep._mul_unit_bounded(inv_den_keep)
             out_share = (
                 jnp.zeros_like(self.share)
                 .reshape(-1)
@@ -923,7 +923,7 @@ def softmax(self, dim=-1, mask=None, **kwargs):
         inv_denominator = _inv_den(
             numerator.sum(dim, keepdim=True), int(self.size(dim))
         )
-        return numerator * inv_denominator
+        return numerator._mul_unit_bounded(inv_denominator)
     elif method == "ode":
         iter_num = int(getattr(cfg.functions.softmax, "ode_iter_num", 16))
         clip = bool(getattr(cfg.functions.softmax, "ode_clip", True))

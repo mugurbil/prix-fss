@@ -217,7 +217,7 @@ def _exact_truncmod(x, m):
     if m <= 0:
         return q, rem
     # On the raw share: |rem| < 2^m, so m + 1 bits suffice for the sign.
-    neg = rem._ltz(nbits=int(m) + 1)
+    neg = rem._ltz(nbits=int(m) + 1, widen=True)
     q, rem = q.clone(), rem.clone()
     q.share = q.share - neg.share
     rem.share = rem.share + neg.share * jnp.int64(1 << int(m))

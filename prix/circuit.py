@@ -484,7 +484,7 @@ def b2a(self, precision=None, bits=None):
     return arithmetic_tensor
 
 
-def ltz(self, nbits=None):
+def ltz(self, nbits=None, widen=False):
     """Return 1 for elements < 0 and 0 otherwise (precision=0)."""
     from prix import ringprobe
     from prix.array import Array
@@ -503,7 +503,7 @@ def ltz(self, nbits=None):
         from prix.protocols import _onehot_cmp
 
         if _cmp_method() == "onehot":
-            return _onehot_cmp(self, "ltz", nbits=nbits)
+            return _onehot_cmp(self, "ltz", nbits=nbits, widen=widen)
     if comm.get().get_world_size() == 2:
         provider = get_default_provider()
         if (

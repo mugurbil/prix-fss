@@ -56,8 +56,10 @@ import prix.nn as nn  # noqa: E402
 VARIANTS = {
     "default": ("default", {}),
     "fss": ("fss", {}),
+    "fss_spline": ("fss_spline", {}),
     "wave": ("wave", {}),
     "sigma": ("sigma", {}),
+    "fusefss": ("fusefss", {}),
     "curl": ("curl", {}),
     "shaft": ("shaft", {}),
     "poly": ("poly", {}),
@@ -91,7 +93,12 @@ def worker(args):
         fss_prg = fss_prg_rounds = prng = None
     else:
         variant, f, seq, fss_prg, fss_prg_rounds, prng = args
-    mode, overrides = VARIANTS[variant]
+    if variant in VARIANTS:
+        mode, overrides = VARIANTS[variant]
+    else:
+        from variants_ablation import ABLATION_VARIANTS
+
+        mode, overrides, _ = ABLATION_VARIANTS[variant]
     prix.set_mode(mode)
     if any(x is not None for x in (fss_prg, fss_prg_rounds, prng)):
         from benchmark_fss_modes import _resolve_fss_prg

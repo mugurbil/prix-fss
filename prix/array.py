@@ -594,7 +594,9 @@ class Array(TensorOpsMixin):
     def _arithmetic_function_(self, y, op, *args, **kwargs):
         return self._arithmetic_function(y, op, *args, inplace=True, **kwargs)
 
-    def _arithmetic_function(self, y, op, inplace=False, *args, **kwargs):
+    def _arithmetic_function(
+        self, y, op, inplace=False, *args, allow_double_defer=False, **kwargs
+    ):
         assert op in (
             "add",
             "sub",
@@ -689,17 +691,40 @@ class Array(TensorOpsMixin):
                 )
             else:
                 y_arg = y
+                f = int(cfg.encoder.precision_bits)
+                max_prod_bits = 58 if allow_double_defer else 52
                 if cfg.encoder.truncation == "fission":
-                    if result.precision > cfg.encoder.precision_bits:
-                        result = result.egk_trunc_pr(
-                            62, result.precision - cfg.encoder.precision_bits
-                        )
-                        result.precision = cfg.encoder.precision_bits
-                    if y_arg.precision > cfg.encoder.precision_bits:
-                        y_arg = y_arg.egk_trunc_pr(
-                            62, y_arg.precision - cfg.encoder.precision_bits
-                        )
-                        y_arg.precision = cfg.encoder.precision_bits
+                    if result.precision > f:
+                        reduced = result.egk_trunc_pr(62, result.precision - f)
+                        result.share, result.precision = reduced.share, f
+                    if y_arg.precision > f:
+                        y_arg = y_arg.egk_trunc_pr(62, y_arg.precision - f)
+                        y_arg.precision = f
+                elif cfg.encoder.truncation == "egk":
+                    if (
+                        not allow_double_defer
+                        and result.precision > f
+                        and y_arg.precision > f
+                    ) or result.precision + y_arg.precision > max_prod_bits:
+                        if (
+                            result.precision >= y_arg.precision
+                            and result.precision > f
+                        ):
+                            reduced = result.egk_trunc_pr(
+                                62, result.precision - f
+                            )
+                            result.share, result.precision = reduced.share, f
+                        if (
+                            not allow_double_defer
+                            and result.precision > f
+                            and y_arg.precision > f
+                        ) or (
+                            y_arg.precision > f
+                            and result.precision + y_arg.precision
+                            > max_prod_bits
+                        ):
+                            y_arg = y_arg.egk_trunc_pr(62, y_arg.precision - f)
+                            y_arg.precision = f
                 beaver_out = _beaver_protocol(
                     op,
                     result,
@@ -715,10 +740,11 @@ class Array(TensorOpsMixin):
                     method = cfg.encoder.truncation
                     if method == "egk":
                         out = result.egk_trunc_pr(62, result.precision)
-                        out.precision = min(
+                        result.share = out.share
+                        result.precision = min(
                             result.precision, cfg.encoder.precision_bits
                         )
-                        return out
+                        return result
                     elif method == "fission":
                         result.precision = 2 * result.precision
                         return result
@@ -729,22 +755,25 @@ class Array(TensorOpsMixin):
                 else:
                     result.precision = self.precision
             else:
-                if result.precision > 0 and y.precision > 0:
+                if result.precision > 0 and y_arg.precision > 0:
                     method = cfg.encoder.truncation
                     f = int(cfg.encoder.precision_bits)
                     if (
                         method == "egk"
-                        and max(result.precision, y.precision) > f
+                        and max(result.precision, y_arg.precision) > f
                     ):
                         # Deferred-shift operand: product at p_x + p_y, one
                         # truncation back to f.
                         out = result.egk_trunc_pr(
-                            62, result.precision + y.precision - f
+                            62, result.precision + y_arg.precision - f
                         )
-                        out.precision = f
-                        return out
+                        result.share = out.share
+                        result.precision = f
+                        return result
                     if method == "egk":
-                        return result.egk_trunc_pr(62, result.precision)
+                        out = result.egk_trunc_pr(62, result.precision)
+                        result.share = out.share
+                        return result
                     elif method == "fission":
                         result.precision = result.precision + y_arg.precision
                         return result
@@ -752,7 +781,7 @@ class Array(TensorOpsMixin):
                         raise ValueError(
                             f"Unsupported truncation method {method}"
                         )
-                elif y.precision > 0:
+                elif y_arg.precision > 0:
                     result.precision = y_arg.precision
         return result
 
@@ -805,6 +834,10 @@ class Array(TensorOpsMixin):
             self.share = self.share * jnp.asarray(y, dtype=DATATYPE)
             return self
         return self._arithmetic_function_(y, "mul")
+
+    def _mul_unit_bounded(self, y):
+        """Multiply unit-bounded (`[0, 1]`) operands, folding both shifts."""
+        return self._arithmetic_function(y, "mul", allow_double_defer=True)
 
     def matmul(self, y):
         """Matrix-multiply `self` with `y`."""
@@ -960,13 +993,19 @@ class Array(TensorOpsMixin):
         """Square `self` elementwise in-place."""
         method = cfg.encoder.truncation
         f = int(cfg.encoder.precision_bits)
-        if method == "fission" and self.precision > f:
+        if (method == "fission" and self.precision > f) or (
+            method == "egk" and self.precision > f and 2 * self.precision > 48
+        ):
             reduced = self.egk_trunc_pr(62, self.precision - f)
             self.share, self.precision = reduced.share, f
         sq = _square(self)
         if self.precision > 0:
             if method == "egk":
-                sq = sq.egk_trunc_pr(62, self.precision)
+                if self.precision > f:
+                    sq = sq.egk_trunc_pr(62, 2 * self.precision - f)
+                    self.precision = f
+                else:
+                    sq = sq.egk_trunc_pr(62, self.precision)
             elif method == "fission":
                 self.precision = 2 * self.precision
             else:

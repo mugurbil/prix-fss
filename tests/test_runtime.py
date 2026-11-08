@@ -448,6 +448,19 @@ class TestSessionSecret(unittest.TestCase):
         session = "s" * 32
         with self.assertRaisesRegex(ValueError, "need mutual TLS"):
             tcpc.TCPCommunicator(0, 2, peers=peers, session=session)
+        for bad_tls in ({}, True, "", {"certfile": "a"}):
+            with self.assertRaisesRegex(ValueError, "must be a dict"):
+                tcpc.TCPCommunicator(
+                    0, 2, peers=peers, session=session, tls=bad_tls
+                )
+            with self.assertRaisesRegex(ValueError, "must be a dict"):
+                tcpc.TCPCommunicator(
+                    0,
+                    2,
+                    peers=["127.0.0.1:1", "127.0.0.1:2"],
+                    session="",
+                    tls=bad_tls,
+                )
         with mock.patch.object(tcpc.TCPCommunicator, "_connect_all"):
             with self.assertLogs(level="WARNING") as logs:
                 c = tcpc.TCPCommunicator(
@@ -460,6 +473,14 @@ class TestSessionSecret(unittest.TestCase):
                 0, 2, peers=["127.0.0.1:1", "127.0.0.1:2"], session=""
             )
             self.assertFalse(local.plaintext_multi_host)
+
+        self.assertEqual(tcpc.parse_peers([("[::1]", 9000)]), [("::1", 9000)])
+        mixed = [
+            (2, 1, 6, "", ("192.0.2.10", 0)),
+            (2, 1, 6, "", ("127.0.0.1", 0)),
+        ]
+        with mock.patch("socket.getaddrinfo", return_value=mixed):
+            self.assertFalse(tcpc.is_local_host("mixed.example.com"))
 
     def test_wrong_session_is_rejected(self):
         ports = prix.launcher._free_ports(2)

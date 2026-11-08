@@ -235,21 +235,6 @@ def summarize(name, runs, ref):
     }
 
 
-if __name__ == "__main__":
-    import provenance
-
-    import prix
-
-    args = parse_args()
-    modes = [m.strip() for m in args.modes.split(",") if m.strip()]
-    sm_ref = np.exp(SOFTMAX_IN - SOFTMAX_IN.max(-1, keepdims=True))
-    sm_ref /= sm_ref.sum(-1, keepdims=True)
-    ln_ref = (LN_IN - LN_IN.mean(-1, keepdims=True)) / np.sqrt(
-        LN_IN.var(-1, keepdims=True) + 1e-5
-    )
-    results = {}
-
-
 def compare_against_paper_bounds(results):
     """Compare empirical errors with published bounds in companion papers."""
     comparisons = {}

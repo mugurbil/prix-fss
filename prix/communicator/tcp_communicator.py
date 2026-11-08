@@ -143,10 +143,11 @@ def is_local_host(host, _local=None):
     if host in local:
         return True
     try:
-        return any(
+        infos = socket.getaddrinfo(host, None)
+        return bool(infos) and all(
             info[4][0] in local
             or ipaddress.ip_address(info[4][0].split("%")[0]).is_loopback
-            for info in socket.getaddrinfo(host, None)
+            for info in infos
         )
     except (OSError, ValueError):
         return False
@@ -160,6 +161,7 @@ def parse_peers(peers):
     for p in peers:
         if isinstance(p, (tuple, list)):
             host, port = p
+            host = str(host).strip().strip("[]")
         else:
             host, _, port = str(p).strip().rpartition(":")
             host = host.strip("[]")
@@ -516,6 +518,16 @@ class TCPCommunicator(PeerCommunicator):
             + b"|"
             + net_desc.encode()
         ).digest()
+        if tls is not None and tls is not False:
+            if (
+                not isinstance(tls, dict)
+                or not tls.get("certfile")
+                or not tls.get("cafile")
+            ):
+                raise ValueError(
+                    "PriX TCP: `tls` must be a dict with 'certfile' and "
+                    "'cafile' (and optional 'keyfile'), False, or None."
+                )
         if tls is None and multi_host:
             raise ValueError(
                 "PriX TCP: multi-host runs need mutual TLS. Without it, "
@@ -532,7 +544,7 @@ class TCPCommunicator(PeerCommunicator):
                 "neither encrypted nor authenticated; use only on a trusted "
                 "isolated network for cost measurements."
             )
-        self.tls = tls or None
+        self.tls = None if tls is False else tls
         self.multi_host = multi_host
         self.plaintext_multi_host = multi_host and self.tls is None
         self._selector = selectors.DefaultSelector()
@@ -551,7 +563,9 @@ class TCPCommunicator(PeerCommunicator):
     # ------------------------------------------------------------------ setup
     def _connect_all(self, total):
         server_ctx, client_ctx = (
-            _tls_contexts(self.tls, self.rank) if self.tls else (None, None)
+            _tls_contexts(self.tls, self.rank)
+            if self.tls is not None
+            else (None, None)
         )
         host, port = self.addresses[self.rank]
         bind_host = os.environ.get("PRIX_BIND_HOST", host)

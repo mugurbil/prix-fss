@@ -817,7 +817,7 @@ def _exact_truncmod_with_onehot_cmp(
 
     # 3. Remainder sign-check randomness on lut_in (m_i + 1 bits)
     lay_rem, chunk_rem, shape_lut, n_lut = _onehot_setup(
-        lut_in, "ltz", nbits=m_i + 1
+        lut_in, "ltz", nbits=m_i + 1, widen=True
     )
     r_rem, m_rem, blk_rem = provider.generate_onehot_cmp(
         n_lut,

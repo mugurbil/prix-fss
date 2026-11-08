@@ -272,6 +272,56 @@ def _baseline_party():
     return rounds, nbytes, np.asarray(y.reconstruct())
 
 
+def _deferred_overflow_party():
+    """Worker testing square, double-deferred mul/div, and layernorm."""
+    c = prix.comm.get()
+    v_np = np.array([1.0, 4.0], dtype=np.float32)
+    a_np = np.array([2.0, 6.0], dtype=np.float32)
+    b_np = np.array([2.0, 2.5], dtype=np.float32)
+    x_ln_np = np.array(
+        [[1.0, 2.0, 3.0, 4.0], [-2.0, 0.5, 1.5, 3.0]], dtype=np.float32
+    )
+
+    v = prix.array(v_np, src=0)
+    a = prix.array(a_np, src=0)
+    b = prix.array(b_np, src=0)
+    x_ln = prix.array(x_ln_np, src=0)
+
+    inv_sq = v.inv_sqrt().square()
+    gelu_sq = a.gelu().square()
+    inv_mul_gelu = v.inv_sqrt() * b.gelu()
+    gelu_mul_silu = a.gelu() * b.silu()
+    gelu_div_v = a.gelu() / v
+
+    c.set_verbosity(True)
+    c.reset_communication_stats()
+    ln_out = x_ln.layernorm()
+    ln_rounds = int(c.comm_rounds)
+    c.set_verbosity(False)
+
+    return {
+        "inv_sq": (int(inv_sq.precision), np.asarray(inv_sq.reconstruct())),
+        "gelu_sq": (int(gelu_sq.precision), np.asarray(gelu_sq.reconstruct())),
+        "inv_mul_gelu": (
+            int(inv_mul_gelu.precision),
+            np.asarray(inv_mul_gelu.reconstruct()),
+        ),
+        "gelu_mul_silu": (
+            int(gelu_mul_silu.precision),
+            np.asarray(gelu_mul_silu.reconstruct()),
+        ),
+        "gelu_div_v": (
+            int(gelu_div_v.precision),
+            np.asarray(gelu_div_v.reconstruct()),
+        ),
+        "ln": (
+            ln_rounds,
+            int(ln_out.precision),
+            np.asarray(ln_out.reconstruct()),
+        ),
+    }
+
+
 class TestDefaultFSSOptimizations(unittest.TestCase):
     """Regression test suite for default, fss, and fss_spline optimizations."""
 
@@ -522,3 +572,66 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             )
         self.assertEqual(fuse_r, 2, "fusefss/rounds")
         self.assertEqual(fuse_b, 4096, "fusefss/bytes")  # 256 x 16 B
+
+    def test_deferred_shift_square_and_double_mul_do_not_overflow(self):
+        """Test square, double-deferred mul/div, and 9-round layernorm."""
+        v = np.array([1.0, 4.0], dtype=np.float64)
+        a = np.array([2.0, 6.0], dtype=np.float64)
+        b = np.array([2.0, 2.5], dtype=np.float64)
+        x_ln = np.array(
+            [[1.0, 2.0, 3.0, 4.0], [-2.0, 0.5, 1.5, 3.0]], dtype=np.float64
+        )
+        gelu_a = 0.5 * a * (1.0 + erf(a / np.sqrt(2.0)))
+        gelu_b = 0.5 * b * (1.0 + erf(b / np.sqrt(2.0)))
+        silu_b = b / (1.0 + np.exp(-b))
+        ln_ref = (x_ln - x_ln.mean(-1, keepdims=True)) / np.sqrt(
+            x_ln.var(-1, keepdims=True) + 1e-5
+        )
+        inv_sq_ref = 1.0 / v
+        gelu_sq_ref = gelu_a**2
+        inv_mul_gelu_ref = (v**-0.5) * gelu_b
+        gelu_mul_silu_ref = gelu_a * silu_b
+        gelu_div_v_ref = gelu_a / v
+
+        configs = [
+            ("fss", {}),
+            ("fss_spline", {}),
+            ("wave", {}),
+            (
+                "default",
+                {
+                    "encoder.bior_defer_shift": True,
+                    "encoder.bior_scale_bits": 12,
+                },
+            ),
+        ]
+        for mode, ov in configs:
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config(mode)
+                for k, val in ov.items():
+                    setattr(prix.cfg, k, val)
+                r = prix.run(
+                    _deferred_overflow_party, world_size=2, timeout=600
+                )
+
+            div_atol = 3e-2 if mode == "wave" else 5e-3
+            for key, ref, atol in [
+                ("inv_sq", inv_sq_ref, 5e-3),
+                ("gelu_sq", gelu_sq_ref, 5e-2),
+                ("inv_mul_gelu", inv_mul_gelu_ref, 5e-3),
+                ("gelu_mul_silu", gelu_mul_silu_ref, 3e-2),
+                ("gelu_div_v", gelu_div_v_ref, div_atol),
+            ]:
+                prec, got = r[key]
+                self.assertEqual(prec, 16, f"{mode}/{key}_prec")
+                np.testing.assert_allclose(
+                    got, ref, atol=atol, err_msg=f"{mode}/{key}"
+                )
+
+            ln_rounds, ln_prec, ln_got = r["ln"]
+            self.assertEqual(ln_prec, 16, f"{mode}/ln_prec")
+            if mode in ("fss", "fss_spline"):
+                self.assertEqual(ln_rounds, 9, f"{mode}/ln_rounds")
+            np.testing.assert_allclose(
+                ln_got, ln_ref, atol=1e-2, err_msg=f"{mode}/ln"
+            )

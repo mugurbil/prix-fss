@@ -60,7 +60,16 @@ MODELS = {
 }
 
 # Paths that cannot change behaviour under test.
-IGNORED = ["docs/*", "paper/*", "*.md", "LICENSE", "prix.png", ".gitignore"]
+IGNORED = [
+    "docs/*",
+    "paper/*",
+    "reports/*",
+    "research_notes/*",
+    "*.md",
+    "LICENSE",
+    "prix.png",
+    ".gitignore",
+]
 
 # (glob, test files). Every matching rule contributes; unmatched selects all.
 RULES = [

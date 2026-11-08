@@ -1246,7 +1246,7 @@ class TrustedFirstParty(TupleProvider):
             if wmode == "haar" or jk == 0:
                 total_glob += 6
                 total_przs += 3
-                _acct_fss_key(n, dpf_levels=int(J) + jk, ring_elems=4)
+                _acct_fss_key(n, dpf_levels=int(J) + jk, ring_elems=3)
             else:
                 total_glob += 12
                 total_przs += 9
@@ -1254,7 +1254,7 @@ class TrustedFirstParty(TupleProvider):
                     n,
                     dpf_levels=int(J) + jk,
                     dcf_levels=jk,
-                    ring_elems=10,
+                    ring_elems=9,
                 )
 
         s_glob, c_glob = g_glob.next_offset(total_glob * n)
