@@ -29,7 +29,6 @@ from prix.provider.base import prg_handshake_profile
 from prix.provider.base import resolve_wview
 from prix.provider.ring import _eval_ring_op
 from prix.random import PRNGGenerator
-from prix.random import count_wraps
 from prix.random import fresh_seed
 from prix.random import generate_kbit_random_tensor
 from prix.random import generate_permutation
@@ -151,28 +150,6 @@ class TrustedThirdParty(TupleProvider):
         b = Array.from_shares(b, precision=0, device=dev_b, ptype="binary")
         c = Array.from_shares(c, precision=0, device=dev_c, ptype="binary")
         return a, b, c
-
-    def wrap_rng(self, size, device=None):
-        """Generate a random ring element `r` and its wrap count `theta_r`."""
-        from prix.array import Array
-
-        if device is None:
-            device = self.device
-        generator = TTPClient.get().get_generator(device=device)
-
-        r = generate_random_ring_element(
-            size, generator=generator, device=device
-        )
-        if comm.get().get_rank() == 0:
-            theta_r = TTPClient.get().ttp_request("wraps", device, size)
-        else:
-            theta_r = generate_random_ring_element(
-                size, generator=generator, device=device
-            )
-
-        r = Array.from_shares(r, precision=0, device=device)
-        theta_r = Array.from_shares(theta_r, precision=0, device=device)
-        return r, theta_r
 
     def B2A_rng(self, size, device=None):  # noqa: N802
         """Generate correlated arithmetic and binary bit shares via the TTP."""
@@ -885,7 +862,6 @@ class TTPServer:
             "sigma_tr_msb",
             "square",
             "binary",
-            "wraps",
             "b2a",
             "generate_one_hot",
             "onehot_cmp",
@@ -1029,15 +1005,6 @@ class TTPServer:
         b = self._get_binary_prss(size1)
         c = a & b
         return c ^ self._get_binary_prss(c.shape, remove_rank=True)
-
-    def wraps(self, size):
-        """Generate party 0's share of the wrap count `theta_r`."""
-        r = [
-            generate_random_ring_element(size, generator=g)
-            for g in self.generators
-        ]
-        theta_r = count_wraps(r)
-        return theta_r - self._get_additive_prss(size, remove_rank=True)
 
     def b2a(self, size):
         """Generate party 0's arithmetic share for B2A conversion."""

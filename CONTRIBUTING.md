@@ -33,7 +33,7 @@ A pull request should:
 ```bash
 git clone https://github.com/mugurbil/prix.git && cd prix
 python -m venv .venv && source .venv/bin/activate   # Python >= 3.10
-pip install -e ".[torch]" pytest
+pip install -e ".[torch,test]"
 
 make test-changed                                                # tests relevant to your diff, as in PR CI
 make test-quick                                                  # every test file, without the slow matrices

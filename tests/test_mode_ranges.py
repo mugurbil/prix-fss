@@ -19,8 +19,8 @@ import unittest
 
 import numpy as np
 
-# Heavy matrix tests run in the full CI job (PRIX_SLOW_TESTS=1) and locally
-# by default.
+# Presets outside FAST_MODES run in the full CI job (PRIX_SLOW_TESTS=1) and
+# locally by default.
 slow = unittest.skipIf(
     os.environ.get("PRIX_SLOW_TESTS", "1") == "0",
     "slow test (PRIX_SLOW_TESTS=0)",
@@ -31,6 +31,7 @@ MODES = (
     "fss",
     "wave",
     "sigma",
+    "fusefss",
     "curl",
     "poly",
     "shaft",
@@ -118,6 +119,8 @@ MODE_TOL = {
         "log": 0.15,
         "reciprocal": 0.04,
     },
+    # sigma's log, reciprocal and inv_sqrt tables; spline gates elsewhere.
+    "fusefss": {"log": 0.15, "reciprocal": 0.04, "inv_sqrt": 0.05},
     "wave": {"silu": 0.05},
     "crypten": {"erf": 0.05, "gelu": 0.05, "log": 0.05},
 }
@@ -154,7 +157,6 @@ def _party(mode):
     return out
 
 
-@slow
 class TestModeRanges(unittest.TestCase):
     def _mode(self, mode):
         import prix
@@ -189,8 +191,11 @@ class TestModeRanges(unittest.TestCase):
         self.assertFalse(bad, f"{mode}: " + "; ".join(bad))
 
 
+# default and fss run in every tier; the other presets with the slow tests.
+FAST_MODES = ("default", "fss")
 for _m in MODES:
-    setattr(TestModeRanges, f"test_{_m}", lambda self, m=_m: self._mode(m))
+    _t = lambda self, m=_m: self._mode(m)  # noqa: E731
+    setattr(TestModeRanges, f"test_{_m}", _t if _m in FAST_MODES else slow(_t))
 
 
 if __name__ == "__main__":

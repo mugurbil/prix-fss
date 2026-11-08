@@ -28,6 +28,10 @@ CONFIGS = [
     ("crypten", "TTP", 3, "0"),
     ("default", "TFP", 2, "1"),
     ("default", "TTP", 2, "0"),
+    ("fss", "TFP", 2, "1"),
+    ("fss", "TTP", 2, "0"),
+    ("sigma", "TTP", 2, "1"),
+    ("wave", "TTP", 2, "0"),
 ]
 
 

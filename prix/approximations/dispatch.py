@@ -629,7 +629,16 @@ def _on_sum_of_exps(x, fn_name, upper):
     """
     fcfg = getattr(cfg.functions, fn_name)
     method = fcfg.method
-    fn = (lambda v: v.log()) if fn_name == "log" else (lambda v: v.reciprocal())
+    # The registered (precision-normalizing) functions, as Array methods use.
+    from prix import approximations
+
+    lut_fn = (
+        approximations.log if fn_name == "log" else approximations.reciprocal
+    )
+
+    def fn(v):
+        return lut_fn(v, at_least_one=True)
+
     override = (
         {"functions.reciprocal.all_pos": True}
         if fn_name == "reciprocal"

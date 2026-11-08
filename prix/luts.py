@@ -56,6 +56,18 @@ class _LazyLUTDict(dict):
         return super().__contains__(key)
 
 
+def _reciprocal_ge1(x):
+    """1 / max(x, 1): the reciprocal of a softmax denominator (>= 1)."""
+    with np.errstate(divide="ignore"):
+        return np.minimum(np.reciprocal(x), 1.0)
+
+
+def _log_ge1(x):
+    """log(max(x, 1)): the log of a softmax denominator (>= 1)."""
+    with np.errstate(divide="ignore"):
+        return np.maximum(np.log(x), 0.0)
+
+
 class LookupTables:
     """Singleton manager for wavelet-transformed Lookup Tables."""
 
@@ -77,6 +89,10 @@ class LookupTables:
             "log_bior",
             "reciprocal_haar",
             "reciprocal_bior",
+            "reciprocal_haar_ge1",
+            "reciprocal_bior_ge1",
+            "log_haar_ge1",
+            "log_bior_ge1",
             "sqrt_haar",
             "sqrt_bior",
             "inv_sqrt_haar",
@@ -252,7 +268,7 @@ class LookupTables:
         """Return the 0th-order (Haar / DPF step) sampling mode for `name`.
 
         Uses `functions.<fn>.haar_sampling` if set, else
-        `encoder.haar_sampling`, else "mean" (the historical behaviour):
+        `encoder.haar_sampling`, else "mean":
           left: entry k = f(x_k), the left bin edge (SIGMA's tables)
           mean: entry k = mean of f over (x_k, x_k + h]
           mid:  entry k = f(x_k + h/2)
@@ -700,36 +716,36 @@ class LookupTables:
                 "nexp_bior",
                 device=device,
             )
-        elif name == "log_haar":
+        elif name in ("log_haar", "log_haar_ge1"):
             cls.generate_haar(
                 cfg.functions.log.lut_max_bits,
                 cfg.functions.log.haar_size_bits,
-                np.log,
-                "log_haar",
+                _log_ge1 if name.endswith("_ge1") else np.log,
+                name,
                 device=device,
             )
-        elif name == "log_bior":
+        elif name in ("log_bior", "log_bior_ge1"):
             cls.generate_bior(
                 cfg.functions.log.lut_max_bits,
                 cfg.functions.log.bior_size_bits,
-                np.log,
-                "log_bior",
+                _log_ge1 if name.endswith("_ge1") else np.log,
+                name,
                 device=device,
             )
-        elif name == "reciprocal_haar":
+        elif name in ("reciprocal_haar", "reciprocal_haar_ge1"):
             cls.generate_haar(
                 cfg.functions.reciprocal.lut_max_bits,
                 cfg.functions.reciprocal.haar_size_bits,
-                np.reciprocal,
-                "reciprocal_haar",
+                _reciprocal_ge1 if name.endswith("_ge1") else np.reciprocal,
+                name,
                 device=device,
             )
-        elif name == "reciprocal_bior":
+        elif name in ("reciprocal_bior", "reciprocal_bior_ge1"):
             cls.generate_bior(
                 cfg.functions.reciprocal.lut_max_bits,
                 cfg.functions.reciprocal.bior_size_bits,
-                np.reciprocal,
-                "reciprocal_bior",
+                _reciprocal_ge1 if name.endswith("_ge1") else np.reciprocal,
+                name,
                 device=device,
             )
         elif name == "sqrt_haar":

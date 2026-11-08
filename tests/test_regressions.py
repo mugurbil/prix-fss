@@ -1397,6 +1397,35 @@ def _modern_block_checks():
     return out
 
 
+def _near_one_hot_softmax():
+    x = np.linspace(-2.0, 2.0, 64).reshape(4, 16)
+    s = (x @ x.T).astype(np.float32)
+    a = prix.array(s, src=0)
+    return (
+        s,
+        np.asarray(a.softmax(dim=-1).reconstruct()),
+        np.asarray(a.log_softmax(dim=-1).reconstruct()),
+    )
+
+
+class TestSoftmaxDenominator(unittest.TestCase):
+    def test_denominator_just_below_one_keeps_probabilities_exact(self):
+        # Nearly one-hot rows: the approximate exp makes the denominator
+        # 0.9999..., which must not select a reciprocal or log bin below 1.
+        for mode in ("fusefss", "sigma", "default"):
+            s, p, lp = _run_preset(
+                _near_one_hot_softmax, mode, {"mpc.provider": "TFP"}
+            )
+            e = np.exp(s - s.max(-1, keepdims=True))
+            ref = e / e.sum(-1, keepdims=True)
+            self.assertLessEqual(float(p.max()), 1.0 + 2e-3, mode)
+            np.testing.assert_allclose(p, ref, atol=5e-3, err_msg=mode)
+            keep = np.log(ref) > -8
+            np.testing.assert_allclose(
+                lp[keep], np.log(ref)[keep], atol=5e-3, err_msg=mode
+            )
+
+
 class TestPrecisionAndModels(unittest.TestCase):
     def test_precision0_times_fraction_and_sigma_exp_range(self):
         # A precision-0 (bit) array times a public fraction must not round the

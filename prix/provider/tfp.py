@@ -13,7 +13,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-import prix.communicator as comm
 from prix.config import cfg
 from prix.encoder import DATATYPE
 from prix.encoder import replicated_device
@@ -25,14 +24,12 @@ from prix.provider.base import _acct_preproc
 from prix.provider.base import _check_trig_period
 from prix.provider.base import _get_prng_offsets
 from prix.provider.base import _place_tuple
-from prix.provider.base import _przs_np
 from prix.provider.base import _share_batch
 from prix.provider.base import _share_batch_np
 from prix.provider.base import _wrap_shares
 from prix.provider.ring import _eval_ring_op
 from prix.provider.ring import _int64_matmul
 from prix.random import _prg_raw
-from prix.random import count_wraps
 from prix.random import generate_kbit_random_tensor_np
 from prix.random import generate_permutation
 from prix.random import generate_random_ring_element
@@ -264,20 +261,6 @@ def _tfp_b2a_rng_jit(c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0):
         r = _prg_raw(s_loc, c_loc, shape) & jnp.int64(1)
         return diff_a + r, diff_b ^ r
     return diff_a, diff_b
-
-
-@prng_jit(static_argnames=("shape", "is_rank0"))
-def _tfp_wrap_rng_jit(c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0):
-    diff = _prg_raw(s0, c0, (2, *shape)) - _prg_raw(s1, c1, (2, *shape))
-    if is_rank0:
-        r_loc = _prg_raw(s_loc, c_loc, shape)
-        r0 = diff[0] + r_loc
-        r1 = -diff[0]
-        theta_r = ((r0 > 0) & (r1 > 0) & (r_loc < 0)).astype(DATATYPE) - (
-            (r0 < 0) & (r1 < 0) & (r_loc > 0)
-        ).astype(DATATYPE)
-        return r0, diff[1] + theta_r
-    return diff[0], diff[1]
 
 
 @prng_jit(static_argnames=("t_shape", "lut_size", "is_rank0"))
@@ -697,57 +680,6 @@ class TrustedFirstParty(TupleProvider):
             int(m),
             is_rank0,
         )
-
-    def wrap_rng(self, size, device=None):
-        """Generate a random ring element `r` and its wrap count `theta_r`."""
-        from prix.array import Array
-
-        num_parties = comm.get().get_world_size()
-        if num_parties == 2:
-            shape = tuple(size)
-            is_rank0 = self.rank == 0
-            _acct_preproc(64 * 2 * int(np.prod(shape)))
-            if use_fused_kernels():
-                n = int(np.prod(shape)) if len(shape) > 0 else 1
-                c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
-                    2 * n, n if is_rank0 else 0
-                )
-                shares = _tfp_wrap_rng_jit(
-                    c_loc, c0, c1, s_loc, sd0, sd1, shape, is_rank0
-                )
-                return _wrap_shares(
-                    shares, ("arithmetic", "arithmetic"), device=device
-                )
-            diff_r = _przs_np(shape, "arithmetic")
-            diff_theta = _przs_np(shape, "arithmetic")
-            if is_rank0:
-                r_loc = generate_random_ring_element_np(shape, device=device)
-                r0 = diff_r + r_loc
-                r1 = -diff_r
-                theta_r = ((r0 > 0) & (r1 > 0) & (r_loc < 0)).astype(
-                    np.int64
-                ) - ((r0 < 0) & (r1 < 0) & (r_loc > 0)).astype(np.int64)
-                shares = (r0, diff_theta + theta_r)
-            else:
-                shares = (diff_r, diff_theta)
-            return _wrap_shares(
-                shares, ("arithmetic", "arithmetic"), device=device
-            )
-
-        if self.rank == 0:
-            r = [
-                generate_random_ring_element(size, device=device)
-                for _ in range(num_parties)
-            ]
-            theta_r = count_wraps(r)
-        else:
-            r = None
-            theta_r = jnp.zeros(size, dtype=DATATYPE)
-
-        shares = comm.get().scatter(r, 0)
-        r_shared = Array.from_shares(shares, precision=0, device=device)
-        theta_r_shared = Array(theta_r, precision=0, src=0, device=device)
-        return r_shared, theta_r_shared
 
     def B2A_rng(self, size, device=None):  # noqa: N802
         """Generate correlated arithmetic and binary shares of a random bit."""

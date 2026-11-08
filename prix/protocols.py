@@ -24,7 +24,6 @@ from prix.encoder import use_fused_kernels
 from prix.provider import _eval_ring_op
 from prix.provider import _int64_matmul
 from prix.provider import get_default_provider
-from prix.random import count_wraps
 from prix.sharding import infer_triple_devices
 
 
@@ -378,92 +377,6 @@ def _square(x):
     epsilon = comm.get().all_reduce(eps_share, op="sum")
     r2.share = _square_combine_jit(r.share, r2.share, epsilon, is_rank0)
     return r2
-
-
-@jax.jit
-def _wraps_pre_jit(x_share, r_share, theta_r_share):
-    z_share = x_share + r_share
-    beta_xr = ((x_share > 0) & (r_share > 0) & (z_share < 0)).astype(
-        DATATYPE
-    ) - ((x_share < 0) & (r_share < 0) & (z_share > 0)).astype(DATATYPE)
-    return z_share, beta_xr - theta_r_share
-
-
-@jax.jit
-def _wraps_post_2pc_jit(theta_x_share, z0, z1):
-    z_sum = z0 + z1
-    theta_z = ((z0 > 0) & (z1 > 0) & (z_sum < 0)).astype(DATATYPE) - (
-        (z0 < 0) & (z1 < 0) & (z_sum > 0)
-    ).astype(DATATYPE)
-    return theta_x_share + theta_z
-
-
-@jax.jit
-def _truncate_post_jit(x_share, wrap_share, y_arr, corr_factor):
-    return jax.lax.div(x_share, y_arr) - wrap_share * corr_factor
-
-
-@jax.jit
-def _truncate_post_rank0_2pc_jit(
-    x_share, theta_x_share, z0, z1, y_arr, corr_factor
-):
-    z_sum = z0 + z1
-    theta_z = ((z0 > 0) & (z1 > 0) & (z_sum < 0)).astype(DATATYPE) - (
-        (z0 < 0) & (z1 < 0) & (z_sum > 0)
-    ).astype(DATATYPE)
-    return jax.lax.div(x_share, y_arr) - (theta_x_share + theta_z) * corr_factor
-
-
-def _wraps(x):
-    from prix.array import Array
-
-    provider = get_default_provider()
-    r, theta_r = provider.wrap_rng(x.size(), device=x.device)
-    z_share, theta_x_share = _wraps_pre_jit(x.share, r.share, theta_r.share)
-    theta_z = comm.get().gather(z_share, 0)
-
-    if x.rank == 0:
-        if len(theta_z) == 2:
-            theta_x_share = _wraps_post_2pc_jit(
-                theta_x_share, theta_z[0], theta_z[1]
-            )
-        else:
-            theta_x_share = theta_x_share + count_wraps(theta_z)
-    return Array.from_shares(theta_x_share, precision=0, device=x.device)
-
-
-def _truncate(x, y):
-    if isinstance(y, (int, float, np.number)):
-        y_int = int(y)
-        y_arr = jnp.int64(y_int)
-        corr = 4 * ((1 << 62) // y_int)
-        corr_factor = jnp.int64(((corr + (1 << 63)) % (1 << 64)) - (1 << 63))
-    else:
-        y_arr = jnp.asarray(y, dtype=DATATYPE)
-        corr_factor = jnp.int64(4) * (jnp.int64(1 << 62) // y_arr)
-    if comm.get().get_world_size() == 2:
-        provider = get_default_provider()
-        r, theta_r = provider.wrap_rng(x.size(), device=x.device)
-        z_share, theta_x_share = _wraps_pre_jit(x.share, r.share, theta_r.share)
-        theta_z = comm.get().gather(z_share, 0)
-        if x.rank == 0:
-            x.share = _truncate_post_rank0_2pc_jit(
-                x.share,
-                theta_x_share,
-                theta_z[0],
-                theta_z[1],
-                y_arr,
-                corr_factor,
-            )
-        else:
-            x.share = _truncate_post_jit(
-                x.share, theta_x_share, y_arr, corr_factor
-            )
-        return x
-
-    wrap_count = _wraps(x)
-    x.share = _truncate_post_jit(x.share, wrap_count.share, y_arr, corr_factor)
-    return x
 
 
 @jax.jit

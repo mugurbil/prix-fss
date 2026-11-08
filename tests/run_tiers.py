@@ -41,6 +41,7 @@ CORE = {
     "preprocessing",
     "prix",
     "process",
+    "properties",
     "regressions",
     "runtime",
     "security",

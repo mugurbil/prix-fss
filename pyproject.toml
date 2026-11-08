@@ -53,6 +53,7 @@ dependencies = [
 [project.optional-dependencies]
 torch = ["torch>=2.0"]  # prix.nn.from_pytorch
 seal = ["tenseal"]  # prix.he.seal (insecure micro-benchmark toy only)
+test = ["pytest", "hypothesis"]
 # Pinned: the formatter's output can change between versions.
 lint = ["ruff==0.17.3"]
 

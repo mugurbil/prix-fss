@@ -1010,31 +1010,6 @@ def _invert_permutation(perm_np):
     return inv
 
 
-@jax.jit
-def _count_wraps_scan(stacked):
-    def _body(carry, cur):
-        prev, result = carry
-        next_val = cur + prev
-        result = result - ((prev < 0) & (cur < 0) & (next_val > 0)).astype(
-            DATATYPE
-        )
-        result = result + ((prev > 0) & (cur > 0) & (next_val < 0)).astype(
-            DATATYPE
-        )
-        return (next_val, result), None
-
-    init = (stacked[0], jnp.zeros_like(stacked[0], dtype=DATATYPE))
-    (_, result), _ = jax.lax.scan(_body, init, stacked[1:])
-    return result
-
-
-def count_wraps(share_list):
-    """Computes signed 64-bit overflows/underflows across `share_list`."""
-    if len(share_list) <= 1:
-        return jnp.zeros_like(share_list[0], dtype=DATATYPE)
-    return _count_wraps_scan(jnp.stack(share_list, axis=0))
-
-
 @functools.lru_cache(maxsize=10)
 def chebyshev_series(func, width, terms):
     """Computes Chebyshev coefficients for `func` on `[-width, width]`."""

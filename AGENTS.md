@@ -7,7 +7,7 @@ Read before changing the matching area: `docs/security.md` (threat model, dealer
 ## Commands
 
 ```bash
-source .venv/bin/activate                # Python 3.12; dev install: pip install -e ".[torch]" pytest
+source .venv/bin/activate                # Python 3.12; dev install: pip install -e ".[torch,test]"
 
 JAX_PLATFORMS=cpu python -m pytest tests/test_<area>.py -q   # one file
 make test-changed                                            # default: invariants + tests relevant to the diff from origin/main

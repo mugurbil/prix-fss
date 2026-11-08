@@ -93,7 +93,6 @@ from prix.provider.tfp import _tfp_spk_triples_jit
 from prix.provider.tfp import _tfp_square_and_pre_jit
 from prix.provider.tfp import _tfp_square_jit
 from prix.provider.tfp import _tfp_trig_triple_jit
-from prix.provider.tfp import _tfp_wrap_rng_jit
 from prix.provider.ttp import TrustedThirdParty
 from prix.provider.ttp import TTPClient
 from prix.provider.ttp import TTPServer

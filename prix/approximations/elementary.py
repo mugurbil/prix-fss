@@ -229,8 +229,14 @@ def exp(self):
         raise ValueError(f"Invalid method {method} given for exp function")
 
 
-def log(self, input_in_01=False):
-    """Approximate the natural logarithm."""
+def log(self, input_in_01=False, at_least_one=False):
+    """Approximate the natural logarithm.
+
+    `at_least_one`: the input is known to be >= 1 (a softmax denominator);
+    LUT methods then return log(max(x, 1)), so fixed-point noise that puts
+    the input just below 1 cannot select a table bin below 1.
+    """
+    ge1 = "_ge1" if at_least_one else ""
     if input_in_01:
         factor = 32 if cfg.functions.log.method in ("haar", "bior") else 100
         return log(self.mul(factor)) - math.log(factor)
@@ -255,7 +261,9 @@ def log(self, input_in_01=False):
                 - cfg.functions.log.haar_size_bits
             )
             return _eval_haar_lut(
-                self, luts.get_lut("log_haar", self.device), log_truncation
+                self,
+                luts.get_lut(f"log_haar{ge1}", self.device),
+                log_truncation,
             )
         elif method == "bior":
             log_truncation = (
@@ -264,7 +272,9 @@ def log(self, input_in_01=False):
                 - cfg.functions.log.bior_size_bits
             )
             return _eval_bior_lut(
-                self, luts.get_lut("log_bior", self.device), log_truncation
+                self,
+                luts.get_lut(f"log_bior{ge1}", self.device),
+                log_truncation,
             )
     elif method == "iter":
         term1 = self.div(120)
@@ -308,8 +318,13 @@ def _spu_reciprocal(self):
     return _mul_pow2_factor(w, factor, q)
 
 
-def reciprocal(self, input_in_01=False):
-    """Computes the reciprocal of the input tensor."""
+def reciprocal(self, input_in_01=False, at_least_one=False):
+    """Computes the reciprocal of the input tensor.
+
+    `at_least_one`: the input is known to be >= 1 (a softmax denominator);
+    LUT methods then return 1 / max(x, 1) at no extra online cost.
+    """
+    ge1 = "_ge1" if at_least_one else ""
     pos_override = {"functions.reciprocal.all_pos": True}
     if input_in_01:
         with cfg.temp_override(pos_override):
@@ -342,7 +357,7 @@ def reciprocal(self, input_in_01=False):
             )
             return _eval_haar_lut(
                 self,
-                luts.get_lut("reciprocal_haar", self.device),
+                luts.get_lut(f"reciprocal_haar{ge1}", self.device),
                 reciprocal_truncation,
             )
         elif method == "bior":
@@ -353,7 +368,7 @@ def reciprocal(self, input_in_01=False):
             )
             return _eval_bior_lut(
                 self,
-                luts.get_lut("reciprocal_bior", self.device),
+                luts.get_lut(f"reciprocal_bior{ge1}", self.device),
                 reciprocal_truncation,
             )
     elif method == "NR":
