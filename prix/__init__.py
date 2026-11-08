@@ -179,8 +179,10 @@ def security_profile():
       provider          "TTP" | "TFP" | "dealer" (offline bundles)
       simulated_dealer  True if the insecure simulated dealer (TFP) provides
                         the randomness
-      secure            False if any component is insecure (simulated dealer or
-                        a non-cryptographic PRG)
+      secure            False if any component is insecure (simulated dealer
+                        or plaintext TCP between hosts)
+      plaintext_transport  True if TCP runs between hosts without TLS
+                        (`tls=False`)
       prng              the requested cfg.mpc.prng; prng_effective: resolved tag
       fss_prg           the requested cfg.mpc.fss_prg; fss_prg_effective:
                         resolved tag
@@ -197,10 +199,15 @@ def security_profile():
     dealer = _provider.dealer_mode()
     sim = _provider.simulated_dealer_active(ws)
     prng_eff, fss_eff = _rnd.prng_tag(), fss_prg_tag()
+    plain = bool(
+        comm.is_initialized()
+        and getattr(comm.get(), "plaintext_multi_host", False)
+    )
     return {
         "provider": "dealer" if dealer else _provider.canonical_provider_name(),
         "simulated_dealer": bool(sim),
-        "secure": not sim,
+        "plaintext_transport": plain,
+        "secure": not (sim or plain),
         "prng": str(getattr(cfg.mpc, "prng", "auto")),
         "prng_effective": prng_eff,
         "fss_prg": str(getattr(cfg.mpc, "fss_prg", "auto")),

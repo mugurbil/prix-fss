@@ -841,7 +841,9 @@ def _party_main(args):
     return out
 
 
-def _tls_for(tls_dir, rank):
+def _tls_for(tls_dir, rank, no_tls=False):
+    if no_tls:
+        return False
     if not tls_dir:
         return None
     return {
@@ -870,7 +872,7 @@ def _run_multihost(args):
         world_size=2,
         transport="tcp",
         peers=peers,
-        tls=_tls_for(args.tls_dir, args.rank),
+        tls=_tls_for(args.tls_dir, args.rank, args.no_tls),
         device=args.device,
     )
     try:
@@ -1029,6 +1031,14 @@ def parse_args(argv=None):
         help=(
             "multi-host: directory with ca.pem, party<rank>.pem, "
             "party<rank>.key (mutual TLS)"
+        ),
+    )
+    p.add_argument(
+        "--no-tls",
+        action="store_true",
+        help=(
+            "multi-host: plaintext TCP on a trusted isolated network (cost "
+            "measurement; recorded as plaintext_transport)"
         ),
     )
     p.add_argument(

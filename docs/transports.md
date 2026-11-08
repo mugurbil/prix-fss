@@ -28,7 +28,7 @@ PriX parties exchange messages through a **transport**. Pick one based on what y
   run (or with a different peer list) cannot join it. `prix.run` draws a random session for its
   local processes; **multi-host runs require a shared session secret of at least 16 characters**
   (`session=` or `PRIX_SESSION`), otherwise `prix.init` raises `ValueError`.
-- **Optional mutual TLS, bound to ranks.** Pass `tls={"certfile": ..., "keyfile": ..., "cafile": ...}`
+- **Mutual TLS, bound to ranks; required between hosts.** Pass `tls={"certfile": ..., "keyfile": ..., "cafile": ...}`
   to encrypt and authenticate every connection. Each side must present a certificate signed by the
   shared CA **and issued to the rank it claims** (see [the TLS reference](#certificates--mutual-tls-reference)).
 
@@ -315,8 +315,9 @@ sudo tc qdisc del dev lo root
 
 ### Do I need TLS?
 
-- **Benchmarks on one machine or a trusted isolated lab network:** no. CrypTen's `gloo` transport has no TLS either, so comparisons stay fair. The HMAC session handshake still authenticates the processes of a run.
-- **Anything protecting real data or running over an untrusted network:** yes. The session handshake authenticates connections but does not encrypt them: without TLS an eavesdropper can record the PRNG seeds exchanged at startup, the TTP dealer's messages, and output shares, which together reveal secrets. PriX logs a warning when you use TCP between distinct hosts without TLS.
+- **One machine:** no.
+- **Between hosts:** yes. `prix.init` raises without `tls`. For cost measurements on a trusted isolated lab network (CrypTen's `gloo` has no TLS either), pass `tls=False` to opt in to plaintext: PriX logs a warning and `prix.security_profile()` reports `plaintext_transport: True` and `secure: False`.
+- **Why:** the session handshake authenticates connections but not the frames after it, and nothing is encrypted. Without TLS an eavesdropper can record the PRNG seeds exchanged at startup, the TTP dealer's messages and output shares, which together reveal secrets, and an on-path attacker can inject or change frames.
 
 ### Certificates are bound to ranks
 

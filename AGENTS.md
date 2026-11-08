@@ -35,7 +35,7 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 | `prix/provider/` | Correlated randomness (`base`, `ring`, `tfp`, `ttp`): `TupleProvider`, `TrustedFirstParty` (simulated), `TrustedThirdParty` + `TTPClient`/`TTPServer`, ring matmul kernels, interceptors, weight registry |
 | `prix/dealer.py`, `prix/preprocessing.py` | Offline dealer jobs and bundles; record/replay of the offline phase |
 | `prix/random.py`, `prix/csrc/aes_prng.c` | PRGs (AES-NI, ChaCha, SipHash); the C library is compiled on first use, so `gcc` is needed for AES |
-| `prix/communicator/` | Transports: `process` (shared memory), `tcp` (HMAC auth, mTLS), `distributed`; `wire.py` is the pickle-free format |
+| `prix/communicator/` | Transports: `process` (shared memory), `tcp` (HMAC auth, mTLS required between hosts) on the `peer_communicator` base; `wire.py` is the pickle-free format |
 | `prix/evaluator.py` | Fission's plaintext evaluator party |
 | `prix/nn/`, `prix/optim/`, `prix/autograd.py`, `prix/gradients.py` | Modules, PyTorch/JAX converters, generation, sharding, training |
 | `prix/he/` | RNS-BFV linear layers (`mpc.he_linear`) |
@@ -70,7 +70,7 @@ Do not weaken these for convenience, including in tests or benchmarks:
 - `TTP` is the default. Its dealer must never see inputs or weights: static weights use masked-weight correlations.
 - PRGs are cryptographic with 128-bit OS-entropy seeds (`auto`, `aes128-ni`, `chacha12`, `siphash24`); non-cryptographic PRGs like SplitMix64 are rejected; an explicit AES request without AES-NI raises rather than falling back.
 - Insecure local truncation (`encoder.truncation: "crypten"`, `encoder.lut_indexing: "crypten"` or `"wave_prob"`, `encoder.lut_shift: "local"`) is unconditionally rejected. PriX uses secure interactive truncation (`egk`, `exact`).
-- Offline bundles are single-use. The transport stays pickle-free, and rank-bound TLS covers the dealer too.
+- Offline bundles are single-use. The transport stays pickle-free, multi-host TCP requires rank-bound TLS (`tls=False` is an explicit, recorded opt-in), and TLS covers the dealer too.
 - Describe guarantees as semi-honest with a non-colluding dealer. `malicious_audit`, `active_security` and RSS3 are not malicious security.
 - A protocol must keep its faithful online cost (rounds and bytes) under both dealers; TFP/TTP equality has a regression test.
 

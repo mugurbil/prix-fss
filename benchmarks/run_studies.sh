@@ -223,15 +223,16 @@ stage_multihost() {
   if [[ -z "${RANK:-}" || -z "${PEERS:-}" ]]; then
     echo "multihost FULL: set RANK=0|1 and PEERS=hostA:port,hostB:port (and TLS_DIR=dir with ca.pem, party<r>.pem/.key;"
     echo "generate once with: $PY examples/multi_party_tcp.py --generate-certs DIR, then copy to both hosts)."
+    echo "NO_TLS=1 instead runs plaintext TCP on a trusted isolated network (recorded in the results)."
     return 1
   fi
   local peer_host; peer_host="$(echo "$PEERS" | cut -d, -f$((1 - RANK + 1)) | cut -d: -f1)"
   { echo "# ping"; ping -c 100 -i 0.2 "$peer_host" 2>&1 | tail -3; echo "# iperf3"; (command -v iperf3 >/dev/null && iperf3 -c "$peer_host" -t 10 2>&1 | tail -4) || echo "iperf3 not installed"; } \
     > "$OUT/multihost_link_rank${RANK}.txt"
-  $FSS --rank "$RANK" --peers "$PEERS" ${TLS_DIR:+--tls-dir "$TLS_DIR"} --modes default,fss,sigma,wave \
+  $FSS --rank "$RANK" --peers "$PEERS" ${TLS_DIR:+--tls-dir "$TLS_DIR"} ${NO_TLS:+--no-tls} --modes default,fss,sigma,wave \
     --models bert_base,bert_base_full --skip-primitives --skip-sublayers --repeats 5 $PRG_FLAGS $LOADF \
     --out "$OUT/fss_multihost_cpu_${CPU}.json" || return 1
-  $FSS --rank "$RANK" --peers "$PEERS" ${TLS_DIR:+--tls-dir "$TLS_DIR"} --modes default,fss,sigma,wave \
+  $FSS --rank "$RANK" --peers "$PEERS" ${TLS_DIR:+--tls-dir "$TLS_DIR"} ${NO_TLS:+--no-tls} --modes default,fss,sigma,wave \
     --models bert_base,bert_base_full --skip-primitives --skip-sublayers --repeats 5 --online-only $PRG_FLAGS $LOADF \
     --out "$OUT/fss_multihost_online_cpu_${CPU}.json"
 }

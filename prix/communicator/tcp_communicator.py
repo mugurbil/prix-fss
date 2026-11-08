@@ -516,15 +516,25 @@ class TCPCommunicator(PeerCommunicator):
             + b"|"
             + net_desc.encode()
         ).digest()
-        self.tls = tls
         if tls is None and multi_host:
-            logging.warning(
-                "PriX TCP transport without TLS between hosts: traffic "
-                "(including PRNG seeds, dealer messages and output shares) is "
-                "neither encrypted nor authenticated. Pass "
-                "tls={'certfile', 'keyfile', 'cafile'} for anything beyond "
-                "experiments."
+            raise ValueError(
+                "PriX TCP: multi-host runs need mutual TLS. Without it, "
+                "traffic (PRNG seeds, dealer messages, output shares) is "
+                "neither encrypted nor authenticated after the handshake, so "
+                "an on-path attacker can read or change it. Pass "
+                "tls={'certfile', 'keyfile', 'cafile'}, or tls=False to opt "
+                "in to plaintext on a trusted isolated network (cost "
+                "measurements only)."
             )
+        if tls is False and multi_host:
+            logging.warning(
+                "PriX TCP: plaintext between hosts (tls=False). Traffic is "
+                "neither encrypted nor authenticated; use only on a trusted "
+                "isolated network for cost measurements."
+            )
+        self.tls = tls or None
+        self.multi_host = multi_host
+        self.plaintext_multi_host = multi_host and self.tls is None
         self._selector = selectors.DefaultSelector()
         self._uplink_free = (
             0.0  # emulated: time this process's outgoing link becomes idle

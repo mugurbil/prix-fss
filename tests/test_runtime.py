@@ -21,6 +21,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -402,6 +403,24 @@ class TestSessionSecret(unittest.TestCase):
             tcpc.TCPCommunicator(
                 0, 2, peers=["127.0.0.1:1", "192.0.2.1:2"], session="short"
             )
+
+    def test_multi_host_requires_tls_or_explicit_opt_out(self):
+        peers = ["127.0.0.1:1", "192.0.2.1:2"]
+        session = "s" * 32
+        with self.assertRaisesRegex(ValueError, "need mutual TLS"):
+            tcpc.TCPCommunicator(0, 2, peers=peers, session=session)
+        with mock.patch.object(tcpc.TCPCommunicator, "_connect_all"):
+            with self.assertLogs(level="WARNING") as logs:
+                c = tcpc.TCPCommunicator(
+                    0, 2, peers=peers, session=session, tls=False
+                )
+            self.assertTrue(c.plaintext_multi_host)
+            self.assertIsNone(c.tls)
+            self.assertIn("plaintext", "".join(logs.output))
+            local = tcpc.TCPCommunicator(
+                0, 2, peers=["127.0.0.1:1", "127.0.0.1:2"], session=""
+            )
+            self.assertFalse(local.plaintext_multi_host)
 
     def test_wrong_session_is_rejected(self):
         ports = prix.launcher._free_ports(2)
