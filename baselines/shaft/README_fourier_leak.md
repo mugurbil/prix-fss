@@ -28,14 +28,14 @@ attacker recovers every Fourier argument to <= 1 ULP.
    ```python
    t, u, v = provider.generate_trig_triple(self.size(), period, terms, ...)
    delta = self - t
-   delta = delta.get_plain_text()     # opened to BOTH parties
+   delta = delta.get_plain_text()  # opened to BOTH parties
    ```
 
 2. `TFPProvider.generate_trig_triple` (`crypten/mpc/provider/tfp_provider.py:47`)
    and the TTP path both sample
 
    ```python
-   t = torch.rand(size, device=device) * period   # real, uniform on [0, period)
+   t = torch.rand(size, device=device) * period  # real, uniform on [0, period)
    ```
 
    with no `mod period`. So `delta = x - t in (x - P, x]`: the opening leaks

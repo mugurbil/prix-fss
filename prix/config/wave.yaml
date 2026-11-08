@@ -2,7 +2,7 @@
 # Everything else (PyWT bior tables, Wave's 2-round LUTs, egk truncation) is
 # Wave, except for the bior LUT's final shift: Wave shifts shares locally,
 # which is insecure; here the tables keep s = 8 extra output bits and the
-# >> 8 is deferred into the next product's secure truncation, so the LUT keeps
+# >> 8 is deferred into the next product's truncation, so the LUT keeps
 # Wave's 2 rounds and 40 B/elem (a non-product consumer pays one TruncPr).
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:

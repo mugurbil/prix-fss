@@ -907,7 +907,7 @@ def _bior_final_shift(hat_4, bvr_sh, s: int, is_rank0: bool, shape, device):
     The raw output is at scale 2^(f + s). With `s == 0` it is returned as is
     (Wave's two rounds); with `encoder.bior_defer_shift` it is returned at
     precision f + s so that the next product's truncation removes the extra
-    s bits; otherwise `>> s` runs via secure truncation (+1 round).
+    s bits; otherwise `>> s` runs via interactive truncation (+1 round).
     """
     from prix.array import Array
     from prix.array import Ptype

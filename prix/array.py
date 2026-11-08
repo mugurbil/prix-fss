@@ -64,7 +64,7 @@ SENTINEL = -1
 
 
 def _egk_trunc_pr(x, ring_bits, m):
-    """Apply secure 1-round truncation by `m` bits."""
+    """Apply interactive 1-round truncation by `m` bits."""
     return protocols._egk_trunc_pr(x, ring_bits, m, impl_fn=_egk_trunc_pr_impl)
 
 

@@ -21,7 +21,7 @@ if __name__ == "__main__":
     print(demo())
 ```
 
-`mode="crypten"` selects CrypTen's approximations with PriX's secure EGK truncation and range-reduced softmax. CrypTen's insecure local truncation is not supported. Remove `mode=` to use PriX's default preset, and see [Modes & configuration](modes_and_configuration.md) for the others.
+`mode="crypten"` selects CrypTen's approximations with PriX's interactive EGK truncation and range-reduced softmax. EGK TruncPr is secure under Curl's cutoff-revealing functionality, not the standard one ([Truncation security](security.md#truncation-security)). CrypTen's insecure local truncation is not supported. Remove `mode=` to use PriX's default preset, and see [Modes & configuration](modes_and_configuration.md) for the others.
 
 ## Side by side
 
@@ -53,7 +53,7 @@ if __name__ == "__main__":
 - **PRGs are cryptographic.** Non-cryptographic PRGs are rejected.
 - **The default preset isn't CrypTen's.** Without `mode="crypten"`, the same code runs PriX's default preset, so accuracy and costs differ. Input ranges differ as well; see [valid input ranges](modes_and_configuration.md).
 - **FSS modes are 2-party only.** The default preset and `mode="crypten"` run with any number of parties, but the FSS modes (`fss`, `sigma`, `wave`, `fusefss`) raise `ValueError` for `world_size=3` or more.
-- **`crypten` uses PriX's range-reduced softmax.** CrypTen's own softmax inverts the sum of exponentials directly, so its Newton–Raphson reciprocal fails once a row's sum exceeds about 256; PriX widens the reciprocal's range to the row length instead. It also uses secure EGK truncation in place of CrypTen's local truncation.
+- **`crypten` uses PriX's range-reduced softmax.** CrypTen's own softmax inverts the sum of exponentials directly, so its Newton–Raphson reciprocal fails once a row's sum exceeds about 256; PriX widens the reciprocal's range to the row length instead. It also uses interactive EGK truncation in place of CrypTen's local truncation.
 - **`from_pytorch` traces with `torch.fx`, not ONNX.** `dummy_input` is optional; when given, the module is run on it once to check it executes. See [Migrating from PyTorch](migrate_pytorch.md).
 - **Save and load don't use pickle.** Files are NumPy `.npz` archives plus a JSON description of the nesting, so they hold arrays, numbers, strings, `None` and nested dicts, lists and tuples, not arbitrary objects.
 - **Protocols run on JAX/XLA.** `prix.Array` wraps JAX arrays rather than `torch.Tensor`, so code that reaches into PyTorch tensors directly needs porting.

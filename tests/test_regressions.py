@@ -1668,6 +1668,27 @@ class TestNormPrescale(unittest.TestCase):
                 float(np.abs(got[3] - ref[3]).max()), 6e-2, name
             )  # the 40000 row is right
 
+    def test_prescale_targets_the_presets_inv_sqrt_domain(self):
+        # curl's bior inv_sqrt and default_norange (range_scales=[12]) cover
+        # [0, 16), and the NR inv_sqrt of crypten covers about [0.15, 150]:
+        # a 2^15 variance target leaves the 40000 row outside all three
+        # (curl returns 136 for inv_sqrt(30000)).
+        cases = (
+            ("curl", {}, 3),
+            ("crypten", {}, 7),
+            ("default", {"functions.inv_sqrt.range_scales": [12]}, 3),
+        )
+        for mode, overrides, var_bits in cases:
+            res = _run_preset(_prescale_checks, mode, overrides)
+            x = res["x"].astype(np.float64)
+            for name in ("layernorm", "rmsnorm"):
+                got, ref, bits = res[name]
+                c = x - x.mean(-1, keepdims=True) if name == "layernorm" else x
+                ms = float((c**2).mean(-1).max())
+                tag = (mode, overrides, name)
+                self.assertLess(ms / 4.0**bits, 2.0**var_bits, tag)
+                self.assertLess(float(np.abs(got[3] - ref[3]).max()), 6e-2, tag)
+
 
 def _sigma_ars_values():
     rng = np.random.default_rng(3)

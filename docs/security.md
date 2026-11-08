@@ -38,7 +38,18 @@
 
 ## Truncation security
 
-CrypTen-style local share truncation (`encoder.truncation: "crypten"`, `encoder.lut_indexing: "crypten"` or `"wave_prob"`, `encoder.lut_shift: "local"`), which has each party truncate its share independently without communication, has been completely eliminated from PriX. Local truncation fails with probability $|x|/2^{64}$ per element (causing catastrophic wrap-around of values) and leaks information through MSB correlations. It is unconditionally rejected across all presets and runtime options. PriX uses secure interactive truncation (`[EGK+20]` TruncPr, `encoder.truncation: "egk"` / `exact`) and secure public-integer division for all modes.
+Local share truncation as in SecureML and CrypTen (`encoder.truncation: "crypten"`, `encoder.lut_indexing: "crypten"` or `"wave_prob"`, `encoder.lut_shift: "local"`) has each party shift its own share without communication. It fails with probability about $|x|/2^{64}$ per element (a catastrophic wrap-around), and both the wrap and the rounding are fixed by the secret together with one party's share, so the protocol is not simulatable. PriX rejects these settings unconditionally, in every preset and runtime option.
+
+`encoder.trunc_pr` selects the interactive truncation behind every product rescaling (`encoder.truncation: "egk"`), `Array.div(int)` and `encoder.lut_shift: "exact"`. The two choices realize different ideal functionalities:
+
+| `encoder.trunc_pr` | Protocol | Ideal functionality | Parties |
+|---|---|---|---|
+| `"egk"` (`default` and every preset except `sigma` and `fusefss`) | `[EGK+20]` TruncPr: open $x + r$, subtract the dealer's $[r \gg m]$ | Probabilistic truncation that also reveals a uniformly random cutoff $s \in \mathbb{Z}_{2^m}$ and rounds up iff $x \bmod 2^m \ge s$. TruncPr realizes it against a semi-honest adversary (Curl, [ePrint 2024/1127](https://eprint.iacr.org/2024/1127), Theorem 3.1). It does **not** realize the standard functionality with a hidden rounding coin, because the opened $x + r$ fixes the rounding bit (Li et al., [USENIX Security 2023](https://www.usenix.org/conference/usenixsecurity23/presentation/li-yun), Theorem 5.2.1). | any $N \ge 2$ |
+| `"sigma_ars"` (`sigma`, `fusefss`) | SIGMA's faithful arithmetic right shift (FSS DCF) | Deterministic $\lfloor x / 2^m \rfloor$ with standard simulation-based security, for inputs within the shift's input gap | 2 |
+
+LUT indexing has its own setting. `encoder.lut_indexing: "exact"` corrects TruncPr's quotient with a secure comparison of its remainder, and `"wave"` and `"sigma"` are deterministic FSS protocols, so all three output the exact floor and meet the standard definition whichever `trunc_pr` is set. `lut_indexing: "egk"` (`curl`, `crypten`, `shaft`, `poly`) inherits TruncPr's functionality.
+
+The configuration that meets the standard definition throughout is `trunc_pr: "sigma_ars"` with `lut_indexing` set to `"exact"`, `"wave"` or `"sigma"`, as in `mode="sigma"` and `mode="fusefss"`. It needs 2 parties; with more, every preset uses `egk`.
 
 ## `prix.security_profile()`
 
@@ -60,7 +71,7 @@ Returns the security-relevant settings of the running session as a plain dict (b
 
 ## Reproduced protocols that are weaker than PriX's defaults
 
-- **Local share truncation.** SecureML and CrypTen shifted each party's share independently without communication. Because error distributions depended jointly on inputs and shares, the protocol was non-simulatable and leaked input information. PriX has removed local truncation entirely; every preset uses secure `[EGK+20]` `TruncPr` or exact shifts.
+- **Local share truncation.** SecureML and CrypTen shift each party's share independently without communication, so the error depends jointly on the input and the shares and the protocol is not simulatable. PriX's `crypten` preset uses interactive truncation instead ([Truncation security](#truncation-security)).
 - **SHAFT's Fourier masks.** Upstream SHAFT opens `delta = x - t` with `t ~ U[0, P)` drawn as a real number and not reduced modulo the period, so every opening reveals the input to within one period (`P = 8` for GeLU, `16` for erf; pinned in `tests/test_baselines.py`). PriX's `shaft` preset draws `t` uniformly from the whole ring and builds the trigonometric triples from `t mod P*2^f` (`P*2^f` must be a power of two), so the opened value is uniform, at the same cost.
 
 ## Other components

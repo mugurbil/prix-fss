@@ -982,7 +982,7 @@ def _secure_int_div(x, y):
 
 
 def _egk_trunc_pr(x, ring_bits, m, impl_fn=None):
-    """Apply secure 1-round truncation by `m` bits."""
+    """Apply interactive 1-round truncation by `m` bits."""
     fn = _egk_trunc_pr_impl if impl_fn is None else impl_fn
     y = fn(x, ring_bits, m)
     if ringprobe.ENABLED:
