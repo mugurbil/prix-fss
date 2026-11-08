@@ -7,11 +7,16 @@
 
 """Real dealers: masked static weights (the dealer never sees the model)."""
 
+import os
 import unittest
+from unittest import mock
 
 import numpy as np
 
 import prix
+
+# Fission reveals permuted plaintext to its evaluator; tests opt in per case.
+fission_opt_in = mock.patch.dict(os.environ, {"PRIX_ALLOW_FISSION_REVEAL": "1"})
 
 
 def _linear_party():
@@ -297,7 +302,8 @@ def _refuse_party(trace_json):
 
     try:
         prix.cfg.mpc.prng = "auto"
-        rand.set_agreed_tag("prng", "splitmix64")
+        # Bypass set_agreed_tag's own check: generate must refuse on its own.
+        rand._AGREED["prng"] = "insecure-test-prg"
         tr = dealer.Trace.from_json(trace_json)
         tr.config_hash = dealer.config_hash()
         dealer.generate(tr, n=1)
@@ -361,6 +367,7 @@ class TestOfflineDealer(unittest.TestCase):
         ):
             self._network(mode)
 
+    @fission_opt_in
     def test_fission(self):
         self._network("fission", n=1)
 

@@ -8,9 +8,9 @@
 """Head-to-head benchmark: CrypTen (PyTorch) vs PriX (JAX), on CPU or GPU.
 
 The PyTorch baseline is the CrypTen-based reference implementation from
-https://github.com/jimouris/curl (a CrypTen fork that adds Curl wavelet LUTs and
-Fission evaluators), augmented with SHAFT (https://github.com/andeskyl/SHAFT,
-NDSS 2025). Both frameworks are benchmarked in five approximation modes:
+https://github.com/jimouris/curl (a CrypTen fork that adds Curl wavelet LUTs),
+augmented with SHAFT (https://github.com/andeskyl/SHAFT,
+NDSS 2025). Both frameworks are benchmarked in four approximation modes:
 
   crypten  - CrypTen's original approximations (Newton-Raphson, limit exp,
              Taylor erf, ...) with CrypTen truncation
@@ -20,7 +20,6 @@ NDSS 2025). Both frameworks are benchmarked in five approximation modes:
   shaft    - SHAFT constant-round Fourier-series activations & ODE softmax
              (prix/config/shaft.yaml)
   curl     - Curl wavelet look-up tables           (prix/config/curl.yaml)
-  fission  - Fission hybrid plaintext evaluator    (prix/config/fission.yaml)
 
 Each mode's YAML is deep-merged on top of the framework's default.yaml (so every
 key exists) and the dealer is set to simulated for both frameworks (PriX:
@@ -58,18 +57,16 @@ import time
 import numpy as np
 
 MODES = [
-    # (key, title, config file (CrypTen-fork name), number of Fission
-    # evaluators)
-    ("default", "PriX default", "default.yaml", 0),
-    ("fss", "PriX FSS", "fss.yaml", 0),
-    ("crypten", "CrypTen approximations", "approximations.yaml", 0),
-    ("poly", "PUMA/Nimbus piecewise poly", "poly.yaml", 0),
-    ("shaft", "SHAFT (Fourier + ODE)", "shaft.yaml", 0),
-    ("curl", "Curl wavelet LUTs", "curl.yaml", 0),
-    ("fission", "Fission evaluator", "fission.yaml", 1),
+    # (key, title, config file (CrypTen-fork name))
+    ("default", "PriX default", "default.yaml"),
+    ("fss", "PriX FSS", "fss.yaml"),
+    ("crypten", "CrypTen approximations", "approximations.yaml"),
+    ("poly", "PUMA/Nimbus piecewise poly", "poly.yaml"),
+    ("shaft", "SHAFT (Fourier + ODE)", "shaft.yaml"),
+    ("curl", "Curl wavelet LUTs", "curl.yaml"),
 ]
 MODE_KEYS = [m[0] for m in MODES]
-CRYPTEN_MODES = ("crypten", "poly", "shaft", "curl", "fission")
+CRYPTEN_MODES = ("crypten", "poly", "shaft", "curl")
 SHAFT_BASELINE_LABEL = (
     "SHAFT baseline runs against official upstream andeskyl/SHAFT repository "
     "(NDSS 2025); TFP simulated dealer"
@@ -329,6 +326,12 @@ def _merged_config(root, cfg_name, tmp_dir, tag, fallback_root=None):
             with open(prix_mode_path) as f:
                 prix_merged = _deep_merge(prix_merged, yaml.safe_load(f))
         merged = _deep_merge(merged, _shared_keys(prix_merged, merged))
+        # Same algorithm, different names: PriX calls CrypTen's softmax
+        # "approximation" (max-subtract, exp, reciprocal) "composite".
+        for fn in ("softmax", "log_softmax"):
+            f_cfg = merged.get("functions", {}).get(fn, {})
+            if f_cfg.get("method") == "composite":
+                f_cfg["method"] = "approximation"
         fn_map = {
             "max_method": ("max", "method"),
             "exp_method": ("exp", "method"),
@@ -970,7 +973,7 @@ def run_prix(
     from prix.launcher import MultiProcessLauncher
 
     results = {}
-    for key, _title, cfg_name, n_eval in MODES:
+    for key, _title, cfg_name in MODES:
         if key not in modes:
             continue
         cfg_path = _merged_config(prix_root, cfg_name, tmp_dir, "prix")
@@ -992,7 +995,7 @@ def run_prix(
         )
         launcher = MultiProcessLauncher(
             2,
-            n_eval,
+            0,
             _prix_worker,
             args,
             cfg_file=cfg_path,
@@ -1145,6 +1148,16 @@ def _run_baseline_worker(a):
 
         cfg.load_config(a["config_path"])
         crypten.init()
+        from crypten.mpc import MPCTensor
+
+        if not hasattr(MPCTensor, "chunk"):
+            # ModernBERT's gated MLP calls chunk(); SHAFT's CrypTen lacks it.
+            # A local split, so no communication or protocol change.
+            def _chunk(self, chunks, dim=0):
+                n = self.size(dim)
+                return self.split((n + chunks - 1) // chunks, dim=dim)
+
+            MPCTensor.chunk = _chunk
         sys.modules["curl"] = crypten
         sys.modules["curl.nn"] = crypten.nn
 
@@ -1242,7 +1255,7 @@ def run_baseline(
 ):
     """Run baseline benchmark modes (SHAFT or CrypTen/Curl)."""
     results = {}
-    for key, _title, cfg_name, n_eval in MODES:
+    for key, _title, cfg_name in MODES:
         if key not in modes or key not in CRYPTEN_MODES:
             continue
         is_shaft = key.startswith("shaft")
@@ -1277,26 +1290,13 @@ def run_baseline(
             multi_gpu=False,
             **bench_args,
         )
-        if n_eval > 0:
-            _apply_baseline_runtime_shims("curl")
-            if root_dir not in sys.path:
-                sys.path.insert(0, root_dir)
-            from examples.multiprocess_launcher import MultiProcessLauncher
-
-            launcher = MultiProcessLauncher(
-                2, n_eval, _run_baseline_worker, args, cfg_file=cfg_path
-            )
-            launcher.start()
-            launcher.join()
-            launcher.terminate()
-        else:
-            _launch_baseline_mp(
-                2,
-                _run_baseline_worker,
-                args,
-                root_dir=root_dir,
-                extra_path=extra_path,
-            )
+        _launch_baseline_mp(
+            2,
+            _run_baseline_worker,
+            args,
+            root_dir=root_dir,
+            extra_path=extra_path,
+        )
         results[key] = _load_part(part)
     return results
 
@@ -1322,7 +1322,7 @@ def print_report(data):
 
     print("\n### Private LLM inference: all modes (ms)")
     hdr = ["Model"]
-    for _key, title, _, _ in MODES:
+    for _key, title, _ in MODES:
         hdr += [f"CrypTen · {title}", f"PriX · {title}"]
     print("| " + " | ".join(hdr) + " |")
     print("|---|" + "---:|" * (len(hdr) - 1))
@@ -1342,7 +1342,7 @@ def print_report(data):
             ]
         print("| " + " | ".join(row) + " |")
 
-    for key, title, _, _ in MODES:
+    for key, title, _ in MODES:
         for section, sec_title in [
             ("llm", "Private LLM inference"),
             ("micro", "MPC primitives & nonlinearities"),
@@ -1370,7 +1370,7 @@ def print_report(data):
     )
     if has_micro_acc:
         print("\n### Accuracy: Micro-ops vs FP64 reference")
-        for key, title, _, _ in MODES:
+        for key, title, _ in MODES:
             c_acc = c_all.get(key, {}).get("accuracy", {}).get("micro", {})
             p_acc = p_all.get(key, {}).get("accuracy", {}).get("micro", {})
             if not c_acc and not p_acc:
@@ -1414,7 +1414,7 @@ def print_report(data):
         )
         if has_llm_acc:
             print("\n### Accuracy: LLM inference vs Plaintext model")
-            for key, title, _, _ in MODES:
+            for key, title, _ in MODES:
                 c_acc = c_all.get(key, {}).get("accuracy", {}).get("llm", {})
                 p_acc = p_all.get(key, {}).get("accuracy", {}).get("llm", {})
                 if not c_acc and not p_acc:

@@ -67,7 +67,6 @@ if __name__ == "__main__":
     for mode in [
         "default",
         "fss",
-        "fss_spline",
         "curl",
         "wave",
         "sigma",
@@ -75,7 +74,6 @@ if __name__ == "__main__":
         "poly",
         "shaft",
         "crypten",
-        "fission",
     ]:
         print(
             f"[{mode:>8}]",

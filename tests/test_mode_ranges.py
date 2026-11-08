@@ -16,8 +16,13 @@ import functools
 import math
 import os
 import unittest
+from unittest import mock
 
 import numpy as np
+
+# Fission reveals permuted plaintext to its evaluator; tests opt in per case.
+fission_opt_in = mock.patch.dict(os.environ, {"PRIX_ALLOW_FISSION_REVEAL": "1"})
+
 
 # Presets outside FAST_MODES run in the full CI job (PRIX_SLOW_TESTS=1) and
 # locally by default.
@@ -29,7 +34,6 @@ slow = unittest.skipIf(
 MODES = (
     "default",
     "fss",
-    "fss_spline",
     "wave",
     "sigma",
     "fusefss",
@@ -196,6 +200,7 @@ class TestModeRanges(unittest.TestCase):
 FAST_MODES = ("default", "fss")
 for _m in MODES:
     _t = lambda self, m=_m: self._mode(m)  # noqa: E731
+    _t = fission_opt_in(_t) if _m == "fission" else _t
     setattr(TestModeRanges, f"test_{_m}", _t if _m in FAST_MODES else slow(_t))
 
 

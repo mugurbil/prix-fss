@@ -18,11 +18,17 @@ Quick examples (run each line in a separate terminal):
        python3 examples/multi_party_tcp.py --rank 0 --dealer simulated
        python3 examples/multi_party_tcp.py --rank 1 --dealer simulated
 
-  3. Four terminals in Fission mode (parties, online dealer, evaluator):
-       python3 examples/multi_party_tcp.py --rank 0 --mode fission
-       python3 examples/multi_party_tcp.py --rank 1 --mode fission
-       python3 examples/multi_party_tcp.py --rank 2 --mode fission  # dealer
-       python3 examples/multi_party_tcp.py --rank 3 --mode fission  # Evaluator
+  3. Four terminals in Fission hybrid-evaluator mode (parties, online dealer,
+     evaluator; each needs PRIX_ALLOW_FISSION_REVEAL=1 since the evaluator sees
+     permuted plaintext activations):
+       PRIX_ALLOW_FISSION_REVEAL=1 python3 examples/multi_party_tcp.py \
+           --rank 0 --mode fission
+       PRIX_ALLOW_FISSION_REVEAL=1 python3 examples/multi_party_tcp.py \
+           --rank 1 --mode fission
+       PRIX_ALLOW_FISSION_REVEAL=1 python3 examples/multi_party_tcp.py \
+           --rank 2 --mode fission   # online dealer
+       PRIX_ALLOW_FISSION_REVEAL=1 python3 examples/multi_party_tcp.py \
+           --rank 3 --mode fission   # evaluator
 
   4. Two separate machines over a LAN or WAN (with mutual TLS):
        # Generate a test CA and per-party certs once, then copy to each host:

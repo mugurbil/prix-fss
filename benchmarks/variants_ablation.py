@@ -19,6 +19,7 @@ Groups:
   * default ablations (paper Sec. "What matters"): 0th-order tables with
     matched sizes (left / mean sampled), no range extension, no tail gating,
     clipping instead of gating;
+  * FSS attribution: fss_lut, fss with default's tables as FSS LUTs;
   * SIGMA attribution: SIGMA + range-extended LayerNorm, + first-order tables,
     + 48-bit comparisons and EGK truncation;
   * paper configurations: sigma_paper (SIGMA's published settings) and puma
@@ -71,6 +72,30 @@ _SIGMA_EXT_BIOR = dict(
     },
 )
 
+# fss with the default preset's tables in place of its spline gates: the same
+# first-order Chebyshev-node tables as `default`, evaluated as Wave-indexed
+# FSS LUTs (tail-safe GeLU/SiLU, correct for every input).
+_FSS_LUT = {
+    "encoder.spline_defer_shift": False,
+    "encoder.matmul_defer_shift": False,
+    "functions.exp.method": "bior",
+    "functions.exp.bior_size_bits": 6,
+    "functions.exp.lut_max_bits": 3,
+    "functions.sigmoid_tanh.method": "bior",
+    "functions.sigmoid_tanh.bior_size_bits": 9,
+    "functions.sigmoid_tanh.sigmoid_lut_max_bits": 4,
+    "functions.sigmoid_tanh.tanh_lut_max_bits": 3,
+    "functions.erf.method": "bior",
+    "functions.erf.bior_size_bits": 8,
+    "functions.erf.lut_max_bits": 5,
+    "functions.gelu.method": "bior",
+    "functions.gelu.bior_size_bits": 5,
+    "functions.gelu.lut_max_bits": 2,
+    "functions.silu.method": "bior",
+    "functions.silu.bior_size_bits": 7,
+    "functions.silu.lut_max_bits": 4,
+}
+
 ABLATION_VARIANTS = {
     # ---------------- default ablations ----------------
     "default_haar": (
@@ -110,6 +135,15 @@ ABLATION_VARIANTS = {
         },
         "default with clipping instead of gating: x clamped to [-2^m, 2^m) "
         "then a GeLU / SiLU table (saturates at f(2^m) for large x)",
+    ),
+    # ---------------- FSS attribution ----------------
+    "fss_lut": (
+        "fss",
+        dict(_FSS_LUT),
+        "fss with default's first-order tables as Wave-indexed FSS LUTs "
+        "(3-round tail-safe GeLU/SiLU) instead of FuseFSS spline gates: "
+        "the same tables as default, so default vs fss_lut isolates "
+        "Beaver/one-hot vs FSS indexing",
     ),
     # ---------------- SIGMA attribution ----------------
     "sigma_ext": (

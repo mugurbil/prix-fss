@@ -676,18 +676,25 @@ def resolved_prg_tags():
 
 
 def check_prg_security():
-    """Raise if a non-cryptographic PRG is selected."""
+    """Raise unless both resolved PRG tags are on the cryptographic allowlist.
+
+    Covers tags agreed with peers at `prix.init` as well as local settings.
+    """
+    from prix.random import FSS_PRG_TAGS
+    from prix.random import PRNG_TAGS
+
     prng, fss = resolved_prg_tags()
     bad = []
-    if prng in ("splitmix64", "splitmix"):
+    if prng not in PRNG_TAGS:
         bad.append(f"cfg.mpc.prng -> {prng!r}")
-    if fss in ("splitmix64", "splitmix"):
+    if fss not in FSS_PRG_TAGS:
         bad.append(f"cfg.mpc.fss_prg -> {fss!r}")
     if bad:
         tags = ", ".join(bad)
         raise ValueError(
-            f"non-cryptographic PRG selected ({tags}): SplitMix64 is not "
-            "supported. Use 'auto' (AES-128 / ChaCha12)."
+            f"non-cryptographic PRG selected ({tags}); allowed "
+            f"stream PRGs: {PRNG_TAGS}, FSS PRGs: "
+            f"{FSS_PRG_TAGS}. Use 'auto' (AES-128 / ChaCha12)."
         )
     return prng, fss
 

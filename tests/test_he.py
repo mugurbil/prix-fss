@@ -678,6 +678,56 @@ class TestHESecurity(unittest.TestCase):
             self.assertTrue(bfv.plan_is_feasible(self.params, plan, F + 4))
 
 
+def _worker_he_linear_fss_deferred():
+    import jax.numpy as jnp
+
+    import prix
+    from prix.config import cfg
+    import prix.nn as nn
+
+    rng = np.random.default_rng(13)
+    x_np = rng.normal(0, 0.4, size=(2, 8)).astype(np.float32)
+    u_np = rng.normal(0, 0.3, size=(8, 8)).astype(np.float32)
+    w1_np = rng.normal(0, 0.25, size=(8, 8)).astype(np.float32)
+    b1_np = rng.normal(0, 0.05, size=(8,)).astype(np.float32)
+    w2_np = rng.normal(0, 0.25, size=(4, 8)).astype(np.float32)
+    b2_np = rng.normal(0, 0.05, size=(4,)).astype(np.float32)
+
+    cfg.mpc.he_linear = True
+    cfg.mpc.he_backend = "bfv"
+    try:
+        fc1 = nn.Linear(8, 8)
+        fc1.weight = jnp.asarray(w1_np)
+        fc1.bias = jnp.asarray(b1_np)
+        fc1.make_private(src=1)
+
+        fc2 = nn.Linear(8, 4)
+        fc2.weight = jnp.asarray(w2_np)
+        fc2.bias = jnp.asarray(b2_np)
+        fc2.make_private(src=1)
+
+        z = prix.array(x_np, src=0) @ prix.array(u_np, src=0)
+        assert z.precision == 32
+        h1 = fc1(z)
+        assert h1.precision == 16
+        a1 = h1.gelu()
+        assert a1.precision == 30
+        y = fc2(a1)
+        assert y.precision == 16
+        return (
+            np.asarray(y.reconstruct()),
+            x_np,
+            u_np,
+            w1_np,
+            b1_np,
+            w2_np,
+            b2_np,
+        )
+    finally:
+        cfg.mpc.he_linear = False
+        cfg.mpc.he_backend = "auto"
+
+
 class TestHESecurityDistributed(unittest.TestCase):
     def test_linear_uses_real_weights_one_round_trip(self):
         import jax.numpy as jnp
@@ -801,6 +851,20 @@ class TestHESecurityDistributed(unittest.TestCase):
 
         out = prix.run(_worker, world_size=2)
         np.testing.assert_array_equal(out, ys)
+
+    def test_he_linear_fss_deferred_inputs(self):
+        from scipy.special import erf
+
+        import prix
+
+        got, x_np, u_np, w1_np, b1_np, w2_np, b2_np = prix.run(
+            _worker_he_linear_fss_deferred, world_size=2, mode="fss"
+        )
+        z = x_np @ u_np
+        h1 = z @ w1_np.T + b1_np
+        a1 = 0.5 * h1 * (1.0 + erf(h1 / np.sqrt(2.0)))
+        ref = a1 @ w2_np.T + b2_np
+        np.testing.assert_allclose(got, ref, atol=2e-2)
 
 
 if __name__ == "__main__":

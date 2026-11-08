@@ -1,0 +1,77 @@
+{
+  "experiment": "shaft_fourier_leak",
+  "n_per_function": 1000,
+  "seed": 1,
+  "frac_bits": 16,
+  "ulp_tolerance": 6.103515625e-05,
+  "provider": "TFP (upstream + repo default)",
+  "leak": "SHAFT opens delta = x - t with t = rand*period in [0, P) and no reduction mod P; rank 0 holds t (TFP) and recovers x = delta + t exactly; either 2PC party learns x in [delta, delta + P).",
+  "source": {
+    "open": "crypten/common/functions/approximations.py:473-477",
+    "mask": "crypten/mpc/provider/tfp_provider.py:47-57"
+  },
+  "functions": {
+    "gelu": {
+      "n": 1000,
+      "period": 8.0,
+      "tfp_exact_recovered": 1000,
+      "tfp_max_abs_err": 0.0,
+      "twopc_interval_contains_x": 1000,
+      "twopc_interval_width": 8.0,
+      "twopc_mean_feasible_width": 3.3458069305419924,
+      "twopc_mean_bits_leaked": 0.3458917453479246,
+      "arg_is_abs": true
+    },
+    "erf": {
+      "n": 1000,
+      "period": 16.0,
+      "tfp_exact_recovered": 1000,
+      "tfp_max_abs_err": 0.0,
+      "twopc_interval_contains_x": 1000,
+      "twopc_interval_width": 16.0,
+      "twopc_mean_feasible_width": 10.727164138793945,
+      "twopc_mean_bits_leaked": 0.7224718481075714,
+      "arg_is_abs": false
+    },
+    "silu": {
+      "n": 1000,
+      "period": 16.0,
+      "tfp_exact_recovered": 1000,
+      "tfp_max_abs_err": 0.0,
+      "twopc_interval_contains_x": 1000,
+      "twopc_interval_width": 16.0,
+      "twopc_mean_feasible_width": 6.626851501464844,
+      "twopc_mean_bits_leaked": 0.36976000900942135,
+      "arg_is_abs": true
+    },
+    "sigmoid": {
+      "n": 1000,
+      "period": 5.0,
+      "tfp_exact_recovered": 1000,
+      "tfp_max_abs_err": 0.0,
+      "twopc_interval_contains_x": 1000,
+      "twopc_interval_width": 5.0,
+      "twopc_mean_feasible_width": 3.3062686614990233,
+      "twopc_mean_bits_leaked": 0.7421211512548975,
+      "arg_is_abs": false
+    },
+    "tanh": {
+      "n": 1000,
+      "period": 4.0,
+      "tfp_exact_recovered": 1000,
+      "tfp_max_abs_err": 0.0,
+      "twopc_interval_contains_x": 1000,
+      "twopc_interval_width": 4.0,
+      "twopc_mean_feasible_width": 2.672349136352539,
+      "twopc_mean_bits_leaked": 0.72860634370413,
+      "arg_is_abs": false
+    }
+  },
+  "all_exact": true,
+  "artifact": {
+    "url": "https://github.com/andeskyl/SHAFT.git",
+    "commit": "e7536c94d256a7437f543c0a47fa2208247c91e2"
+  },
+  "python": "Python 3.10.19",
+  "date": "2026-11-08"
+}

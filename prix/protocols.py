@@ -969,6 +969,9 @@ def _secure_int_div(x, y):
             res = res.egk_trunc_pr(62, m)
     else:
         f = int(cfg.encoder.precision_bits)
+        if cfg.encoder.truncation == "egk" and res.precision > f:
+            res = res.egk_trunc_pr(62, res.precision - f)
+            res.precision = f
         k = f + 4 + int(np.ceil(np.log2(float(d.max()))))
         r = np.round(np.ldexp(1.0, k) / d.astype(np.float64)).astype(np.int64)
         res.share = res.share * jnp.asarray(r, dtype=DATATYPE)

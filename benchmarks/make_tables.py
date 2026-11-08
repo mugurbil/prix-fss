@@ -53,20 +53,18 @@ import provenance as _prov  # noqa: E402
 REFUSED = []  # (table, reason)
 _LOADED_FROM = {}  # id(results dict) -> path relative to benchmarks/
 
-MODES5 = ["crypten", "poly", "shaft", "curl", "fission"]
+CRYPTEN_MODES = ["crypten", "poly", "shaft", "curl"]
 MODE_TITLES = {
     "crypten": "CrypTen Approx.",
     "poly": "Piecewise Poly",
     "shaft": "SHAFT (Fourier+ODE)",
     "curl": "Curl Wavelet LUTs",
-    "fission": "Fission Evaluator",
 }
 MODE_SHORT = {
     "crypten": "CrypTen approx.",
     "poly": "Piecewise poly",
     "shaft": "SHAFT",
     "curl": "Curl LUTs",
-    "fission": "Fission",
 }
 LLM_ROWS = [
     ("BertTiny (2-Block, seq=16)", "BertTiny (2-Blk)"),
@@ -107,6 +105,9 @@ ACC_ROWS = [
     ("erf", r"Erf, $[-4, 4]$"),
     ("gelu", r"GeLU, $[-6, 6]$"),
     ("silu", r"SiLU, $[-8, 8]$"),
+    ("gelu(tail)", r"GeLU, $100 \le |x| \le 300$"),
+    ("silu(tail)", r"SiLU, $100 \le |x| \le 300$"),
+    ("exp(far)", r"$\exp$, $[-8000, -4000]$"),
     ("softmax", r"Softmax ($L=32$)"),
     ("layernorm", r"LayerNorm ($d=64$)"),
 ]
@@ -413,13 +414,14 @@ def replace_block(path, name, body):
 def crypten_tables(d, tag, device_label):
     """Write tab:<tag>_llm and tab:<tag>_ops bodies + speedup macros."""
     if not d or not all(
-        m in d.get("crypten", {}) and m in d.get("prix", {}) for m in MODES5
+        m in d.get("crypten", {}) and m in d.get("prix", {})
+        for m in CRYPTEN_MODES
     ):
         return
     env = env_of(d)
     entries = [
         (f"prix:{m}", (d.get("prix", {}).get(m) or {}).get("_env") or env)
-        for m in MODES5
+        for m in CRYPTEN_MODES
         if m in d.get("prix", {})
     ] or [("prix", env)]
     if not guard(f"tab:{tag}_llm/ops", entries):
@@ -436,7 +438,7 @@ def crypten_tables(d, tag, device_label):
     lines = []
     for key, label in LLM_ROWS:
         cells = []
-        for m in MODES5:
+        for m in CRYPTEN_MODES:
             ct, px = d["crypten"][m]["llm"][key], d["prix"][m]["llm"][key]
             sp = ct / px
             sp_llm.append(sp)
@@ -447,7 +449,7 @@ def crypten_tables(d, tag, device_label):
     lines = []
     for key, label in OP_ROWS:
         cells = []
-        for m in MODES5:
+        for m in CRYPTEN_MODES:
             ct, px = d["crypten"][m]["micro"][key], d["prix"][m]["micro"][key]
             sp = ct / px
             sp_ops.append(sp)
@@ -472,7 +474,7 @@ def crypten_tables(d, tag, device_label):
         "Llama (1-Block, d=768, seq=16)": "Llama",
         "ModernBert (1-Block, seq=16)": "ModernBert",
     }
-    for m in MODES5:
+    for m in CRYPTEN_MODES:
         for sec in ("micro", "llm"):
             for key, name in short.items():
                 if key in d["prix"][m][sec]:
@@ -492,13 +494,13 @@ def crypten_tables(d, tag, device_label):
         spo_llm = [
             d["crypten"][m]["llm"][k] / d["prix_online"][m]["llm"][k]
             for k, _ in LLM_ROWS
-            for m in MODES5
+            for m in CRYPTEN_MODES
             if k in d["prix_online"].get(m, {}).get("llm", {})
         ]
         spo_ops = [
             d["crypten"][m]["micro"][k] / d["prix_online"][m]["micro"][k]
             for k, _ in OP_ROWS
-            for m in MODES5
+            for m in CRYPTEN_MODES
             if k in d["prix_online"].get(m, {}).get("micro", {})
         ]
         if spo_llm:
@@ -511,20 +513,21 @@ def crypten_tables(d, tag, device_label):
             macro(f"{tag}OpsOnlineSpeedupGeomean", f"{geomean(spo_ops):.2f}")
     relu_ct = [
         d["crypten"][m]["micro"]["Comparison / ReLU (32x64)"]
-        for m in MODES5[:4]
+        for m in CRYPTEN_MODES
     ]
     relu_px = [
-        d["prix"][m]["micro"]["Comparison / ReLU (32x64)"] for m in MODES5
+        d["prix"][m]["micro"]["Comparison / ReLU (32x64)"]
+        for m in CRYPTEN_MODES
     ]
     relu_sp = [
         d["crypten"][m]["micro"]["Comparison / ReLU (32x64)"]
         / d["prix"][m]["micro"]["Comparison / ReLU (32x64)"]
-        for m in MODES5
+        for m in CRYPTEN_MODES
     ]
     mm_sp = [
         d["crypten"][m]["micro"]["Private MatMul (128x128)"]
         / d["prix"][m]["micro"]["Private MatMul (128x128)"]
-        for m in MODES5
+        for m in CRYPTEN_MODES
     ]
     macro(f"{tag}CryptenReLUMin", f"{min(relu_ct):.1f}")
     macro(f"{tag}CryptenReLUMax", f"{max(relu_ct):.1f}")
@@ -566,12 +569,12 @@ def accuracy_table(a):
             "fss",
             "wave",
             "sigma",
+            "fusefss",
             "sigma_ext",
             "curl",
             "shaft",
             "poly",
             "crypten",
-            "fission",
             "sigma_paper",
             "puma",
         ]
@@ -903,7 +906,15 @@ def fss_tables(d, d_online=None):
             "FusefssVsSigmaTimeX",
             f"{sig_m['total_time_s'] / fuse_m['total_time_s']:.1f}",
         )
-    for m in ("default", "fss", "fusefss", "wave", "sigma", "curl", "shaft"):
+    for m in (
+        "default",
+        "fss",
+        "fusefss",
+        "wave",
+        "sigma",
+        "curl",
+        "shaft",
+    ):
         if _bb(m):
             macro(
                 f"{m.capitalize()}BertRounds",
@@ -988,8 +999,7 @@ def fss_tables(d, d_online=None):
             "first-order spline FSS tables + SIGMA Truncate-Reduce + `[EGK+20]`"
         ),
         "fss": (
-            "PriX FSS (3-round symmetric wave/spline LUTs + "
-            "single-key comparisons)"
+            "PriX FSS (1-round FuseFSS spline gates + Wave-indexed spline LUTs)"
         ),
         "wave": "2-round Wave (Grotto DPF + DCF)",
         "wave_sigma_tr": (
@@ -1048,8 +1058,8 @@ def fss_tables(d, d_online=None):
                 f"{c(k, 'mae', '{:.4f}')} |"
             )
     md.append(
-        "| `crypten` / `poly` / `fission` | CrypTen Newton/limit · PUMA "
-        "polynomials · hybrid evaluator | see [benchmarks](docs/benchmarks.md) "
+        "| `crypten` / `poly` | CrypTen Newton/limit · PUMA "
+        "polynomials | see [benchmarks](docs/benchmarks.md) "
         "| | | | |"
     )
     return "\n".join(md)
@@ -1117,48 +1127,52 @@ MD_MODE_TITLES = {
     "poly": "Piecewise poly",
     "shaft": "SHAFT (Fourier + ODE)",
     "curl": "Curl LUTs",
-    "fission": "Fission",
 }
 
 
 def md_crypten(d):
     """Return (llm_latency_md, llm_speedup_md, primitives_md) tables."""
     if not d or not all(
-        m in d.get("crypten", {}) and m in d.get("prix", {}) for m in MODES5
+        m in d.get("crypten", {}) and m in d.get("prix", {})
+        for m in CRYPTEN_MODES
     ):
         return None
     hdr = (
         "| Model | "
         + " | ".join(
             f"CrypTen · {MD_MODE_TITLES[m]} | PriX · {MD_MODE_TITLES[m]}"
-            for m in MODES5
+            for m in CRYPTEN_MODES
         )
         + " |"
     )
-    lat = [hdr, "|---|" + "---:|" * (2 * len(MODES5))]
+    lat = [hdr, "|---|" + "---:|" * (2 * len(CRYPTEN_MODES))]
     spd = [
-        "| Model | " + " | ".join(MD_MODE_TITLES[m] for m in MODES5) + " |",
-        "|---|" + "---:|" * len(MODES5),
+        "| Model | "
+        + " | ".join(MD_MODE_TITLES[m] for m in CRYPTEN_MODES)
+        + " |",
+        "|---|" + "---:|" * len(CRYPTEN_MODES),
     ]
     for key, _ in LLM_ROWS:
         lat_cells = [
             f"{d['crypten'][m]['llm'][key]:.2f} | "
             f"{d['prix'][m]['llm'][key]:.2f}"
-            for m in MODES5
+            for m in CRYPTEN_MODES
         ]
         lat.append(f"| {key} | " + " | ".join(lat_cells) + " |")
         spd_cells = [
             f"**{d['crypten'][m]['llm'][key] / d['prix'][m]['llm'][key]:.2f}x**"
-            for m in MODES5
+            for m in CRYPTEN_MODES
         ]
         spd.append(f"| {key} | " + " | ".join(spd_cells) + " |")
     ops = [
-        "| Benchmark | " + " | ".join(MD_MODE_TITLES[m] for m in MODES5) + " |",
-        "|---|" + "---:|" * len(MODES5),
+        "| Benchmark | "
+        + " | ".join(MD_MODE_TITLES[m] for m in CRYPTEN_MODES)
+        + " |",
+        "|---|" + "---:|" * len(CRYPTEN_MODES),
     ]
     for key, _ in OP_ROWS:
         cells = []
-        for m in MODES5:
+        for m in CRYPTEN_MODES:
             ct, px = d["crypten"][m]["micro"][key], d["prix"][m]["micro"][key]
             cells.append(f"{ct:.2f} / {px:.2f} (**{ct / px:.2f}x**)")
         ops.append(f"| {key} | " + " | ".join(cells) + " |")
@@ -1885,7 +1899,6 @@ def real_weight_tables():
 
 PRG_CONFIGS = [
     ("aes128", "AES-128"),
-    ("chacha8", "ChaCha8"),
     ("chacha12", "ChaCha12"),
     ("chacha20", "ChaCha20"),
 ]
@@ -1898,10 +1911,8 @@ PRG_VARIANTS = [
 _PRG_TAGS = {
     "aes128": "aes128",
     "aes128-ni": "aes128",
-    "chacha_8": "chacha8",
     "chacha_12": "chacha12",
     "chacha_20": "chacha20",
-    "chacha8": "chacha8",
     "chacha12": "chacha12",
     "chacha20": "chacha20",
 }

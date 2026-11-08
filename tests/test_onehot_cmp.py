@@ -5,12 +5,22 @@ online dealer and the simulated dealer, its online cost, uniform openings, and
 every Beaver preset with it switched on.
 """
 
+import os
+import sys
 import unittest
 
 import numpy as np
 
 import prix
 from prix import onehot_cmp as oc
+
+_BENCH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "benchmarks")
+if _BENCH not in sys.path:
+    sys.path.insert(0, _BENCH)
+from variants_ablation import ABLATION_VARIANTS  # noqa: E402
+
+# fss with default's tables (Wave-indexed FSS LUTs).
+_FSS_LUT = ABLATION_VARIANTS["fss_lut"][1]
 
 SIM = {"mpc.dealer": "simulated", "mpc.simulated_dealer": True}
 
@@ -441,13 +451,13 @@ class TestOneHotComparison(unittest.TestCase):
             name: _run(_party_activations, mode=mode, overrides=ov)
             for name, (mode, ov) in {
                 "default": ("default", {}),
-                "fss": ("fss", {}),
+                "fss_lut": ("fss", dict(_FSS_LUT)),
                 "egk": ("default", {"encoder.lut_indexing": "egk"}),
             }.items()
         }
         for i in (0, 1):  # gelu, silu
             ref = np.abs(got["default"][i])
-            d_fss = np.abs(got["fss"][i] - got["default"][i]).max()
+            d_fss = np.abs(got["fss_lut"][i] - got["default"][i]).max()
             d_egk = np.abs(got["egk"][i] - got["default"][i]).max()
             self.assertLess(d_fss, 2e-4, i)
             self.assertGreater(d_egk, 5e-3, i)

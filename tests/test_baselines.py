@@ -415,6 +415,9 @@ def test_launch_sigma_dry_run():
 # Upstream SHAFT trig triple (pin)
 # ------------------------------------------------------------------------------
 SHAFT = os.path.join(BASELINES, "third_party", "shaft", "crypten")
+SHAFT_PY = os.path.join(
+    BASELINES, "third_party", "venvs", "shaft", "bin", "python"
+)
 
 
 @pytest.mark.skipif(
@@ -455,6 +458,38 @@ def test_one_period_mask_leaks_input_range():
     tr = rng.integers(0, 2**k, (3, 100000))
     for row in (xs[:, None] - tr) % 2**k:
         assert abs(row.mean() / 2**k - 0.5) < 0.01
+
+
+@pytest.mark.skipif(
+    not os.path.isfile(SHAFT_PY),
+    reason="SHAFT venv not present (run baselines/shaft/setup.sh)",
+)
+def test_shaft_fourier_leak_recovers_inputs_exactly():
+    """Drive the artifact's own generate_trig_triple / _fourier_series: under
+    TFP the opened delta plus the src=0 mask recovers every Fourier argument
+    exactly (baselines/shaft/fourier_leak.py, README_fourier_leak.md)."""
+    out = subprocess.run(
+        [
+            SHAFT_PY,
+            os.path.join(BASELINES, "shaft", "fourier_leak.py"),
+            "--n",
+            "128",
+            "--seed",
+            "1",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert out.returncode == 0, out.stderr[-2000:]
+    res = json.loads(out.stdout)
+    assert res["all_exact"] is True
+    assert set(res["functions"]) >= {"gelu", "erf", "silu", "sigmoid", "tanh"}
+    for name, m in res["functions"].items():
+        # TFP attacker (rank 0 holds t): x = delta + t is bit-exact.
+        assert m["tfp_exact_recovered"] == m["n"], name
+        assert m["tfp_max_abs_err"] == 0.0, name
+        # 2PC attacker: opened delta always bounds x to [delta, delta + P).
+        assert m["twopc_interval_contains_x"] == m["n"], name
 
 
 @pytest.mark.skipif(

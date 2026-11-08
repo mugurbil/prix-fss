@@ -36,6 +36,8 @@ baselines/
   results/smoke_cpu.json   smoke-run results (schema below)
   fusefss/run_mask_leak.sh FuseFSS artifact mask leak: one party's key recovers r_in (CPU, g++; see fusefss/README.md)
   results/fusefss_mask_leak.json  its result
+  shaft/run_fourier_leak.sh  SHAFT artifact Fourier leak: opened delta recovers x (TFP exact; see shaft/README_fourier_leak.md)
+  results/shaft_fourier_leak.json  its result
 ```
 
 ## Shared subsets
@@ -123,7 +125,11 @@ checkpoint in the baseline's own framework (PyTorch for SHAFT, Flax for PUMA).
   to within one period (P = 8 for GELU, 16 for erf). A secure variant would open `(x − t) mod P·2^f`
   with `t` uniform over `Z_{P·2^f}` (P·2^f a power of two), which hides `x mod P` perfectly and
   is all a P-periodic series needs. Under TFP rank 0 additionally knows `t` and so learns `x`
-  exactly. Report SHAFT's numbers as "as published"; its security is weaker than PriX's.
+  exactly. `baselines/shaft/run_fourier_leak.sh` demonstrates it against the artifact's own
+  `generate_trig_triple` / `_fourier_series` (`baselines/shaft/README_fourier_leak.md`): 5,000 of
+  5,000 GELU/erf/SiLU/sigmoid/tanh arguments recovered to 0 ULP under TFP, and the 2PC
+  `[delta, delta+P)` interval always contains the input. Report SHAFT's numbers as "as published";
+  its security is weaker than PriX's.
 * **Comparable:** accuracy/agreement/logit error on identical inputs; per-example latency and
   communication on the same CPU host (CrypTen's counters are rank 0's sends+receives).
   **Not comparable:** SHAFT's paper timings are GPU (cu118) with TFP; PriX starts from
@@ -202,6 +208,20 @@ checkpoint in the baseline's own framework (PyTorch for SHAFT, Flax for PUMA).
   PriX's `sigma`/`sigma_ext` presets for fidelity and the official artifact for latency only.
 * **Threat model / ring:** 2PC semi-honest + trusted dealer (FSS keys) — same as PriX. Z_2^64
   storage with bw = 50-bit effective ring for bert-base, scale 12 fractional bits (vs PriX f=16).
+* **FSS PRG (cache-timing exposure):** the DPF/DCF tree PRG is software AES-128 with lookup
+  tables in shared memory (`GPU-MPC/fss/gpu_aes_shm.cu`, read from the copy vendored in
+  `third_party/FuseFSS`). It is keyed with the **secret tree seed**: `applyAESPRG*` runs a fresh
+  key schedule on each seed and encrypts small counters, so it is not fixed-key MMO like PriX's
+  `aes128-ni`. The round T-table `t0_s[256][32]` and the S-box are copied once per warp lane
+  (`[value][threadIdx.x & 31]`), so the cipher rounds do not cause seed-dependent bank conflicts.
+  The key-schedule tables `t4_0S..t4_3S[256]` exist **once**, though, and are indexed by bytes of
+  the seed-derived round key: the bank conflicts in key expansion depend on the secret seed. That
+  is the channel of published shared-memory timing attacks on GPU AES (Jiang, Fei, Kaeli,
+  HPCA 2016 and GLSVLSI 2017; verify these citations). The attacker in that model shares the GPU
+  (co-tenant, time-slicing, MIG) or times kernels remotely; it is not the MPC peer, which never
+  runs the other party's kernels. The dealer is the most exposed role: it expands both parties'
+  seeds. No attack on SIGMA itself has been shown here. PriX runs no table-based AES: AES-NI on
+  CPU and constant-time ChaCha12 (ARX) on GPU.
 
 ---
 

@@ -143,6 +143,43 @@ def _worker_pipelined_deferred_shift():
             )
 
 
+def _worker_pipelined_fss_mode():
+    rng = np.random.default_rng(19)
+    x_np = rng.normal(0, 0.7, (8, 16)).astype(np.float32)
+
+    fc1 = nn.Linear(16, 32)
+    fc2 = nn.Linear(32, 8)
+    w1_np = np.asarray(fc1.weight, dtype=np.float32)
+    b1_np = np.asarray(fc1.bias, dtype=np.float32)
+    w2_np = np.asarray(fc2.weight, dtype=np.float32)
+    b2_np = np.asarray(fc2.bias, dtype=np.float32)
+    mlp = nn.Sequential(fc1, nn.GELU(), fc2).make_private(src=0)
+
+    x = prix.array(x_np, src=1)
+    pipeline = MicroBatchPipeline(num_microbatches=4)
+
+    y1_pipe = pipeline.run(mlp[0], x, dim=0)
+    assert y1_pipe.precision == 32
+
+    y_std = mlp(x)
+    y_pipe = pipeline.run(mlp, x, dim=0)
+    assert y_pipe.precision == 16
+
+    pre = prix.dealer.record(lambda z: pipeline.run(mlp, z, dim=0), x)
+    with prix.dealer.replay(pre):
+        y_replay = pipeline.run(mlp, x, dim=0)
+    return (
+        np.asarray(y_pipe.reconstruct()),
+        np.asarray(y_std.reconstruct()),
+        np.asarray(y_replay.reconstruct()),
+        x_np,
+        w1_np,
+        b1_np,
+        w2_np,
+        b2_np,
+    )
+
+
 class TestPipeline(unittest.TestCase):
     def test_pipelined_linear(self):
         launcher = MultiProcessLauncher(
@@ -175,6 +212,34 @@ class TestPipeline(unittest.TestCase):
             mode="fusefss",
             timeout=600,
         )
+
+    def test_pipelined_fss_mode(self):
+        from scipy.special import erf
+
+        for dlr in ("online", "simulated"):
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("fss")
+                prix.cfg.mpc.dealer = dlr
+                if dlr == "simulated":
+                    prix.cfg.mpc.simulated_dealer = True
+                (
+                    y_pipe,
+                    y_std,
+                    y_replay,
+                    x_np,
+                    w1_np,
+                    b1_np,
+                    w2_np,
+                    b2_np,
+                ) = prix.run(
+                    _worker_pipelined_fss_mode, world_size=2, timeout=600
+                )
+            h1 = x_np @ w1_np.T + b1_np
+            gelu = 0.5 * h1 * (1.0 + erf(h1 / np.sqrt(2.0)))
+            ref = gelu @ w2_np.T + b2_np
+            np.testing.assert_allclose(y_pipe, y_std, atol=5e-3, err_msg=dlr)
+            np.testing.assert_allclose(y_pipe, y_replay, atol=5e-3, err_msg=dlr)
+            np.testing.assert_allclose(y_pipe, ref, atol=1e-2, err_msg=dlr)
 
 
 if __name__ == "__main__":

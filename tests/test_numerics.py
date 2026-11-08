@@ -17,9 +17,14 @@ import math
 import os
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 import yaml
+
+# Fission reveals permuted plaintext to its evaluator; tests opt in per case.
+fission_opt_in = mock.patch.dict(os.environ, {"PRIX_ALLOW_FISSION_REVEAL": "1"})
+
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_DIR = os.path.join(ROOT, "prix", "config")
@@ -40,6 +45,8 @@ ENCODER_KEYS = {
 # Read only by Wave bior LUTs (lut_indexing wave).
 WAVE_ENCODER_KEYS = {"bior_scale_bits", "bior_defer_shift"}
 SPLINE_DEFER_ENCODER_KEYS = {"spline_scale_bits", "spline_defer_shift"}
+# Read only by FuseFSS spline gates (a preset with a `fusefss` method).
+SPLINE_INPUT_ENCODER_KEYS = {"matmul_defer_shift"}
 HE_KEYS = {
     "he_linear",
     "he_backend",
@@ -249,11 +256,18 @@ class TestPresetConfigs(unittest.TestCase):
                 fcfg.get("method") == "fusefss"
                 for fcfg in preset["functions"].values()
             )
+            spline_input = bool(
+                preset["encoder"].get("matmul_defer_shift")
+            ) and any(
+                fcfg.get("method") == "fusefss"
+                for fcfg in preset["functions"].values()
+            )
             self.assertEqual(
                 set(preset["encoder"]),
                 ENCODER_KEYS
                 | (WAVE_ENCODER_KEYS if wave else set())
-                | (SPLINE_DEFER_ENCODER_KEYS if spline_defer else set()),
+                | (SPLINE_DEFER_ENCODER_KEYS if spline_defer else set())
+                | (SPLINE_INPUT_ENCODER_KEYS if spline_input else set()),
                 f,
             )
             cmp_keys = {"cmp", "cmp_bits", "cmp_chunk_bits", "masked_weights"}
@@ -448,8 +462,11 @@ class TestPresetLists(unittest.TestCase):
                 re.findall(r'`"(\w+)"`', api.group(1))
             ),
         }
+        # Mode loops run each preset, so they skip Fission (explicit opt-in).
+        runnable = self._presets() - {"fission"}
         for where, names in lists.items():
-            self.assertEqual(names, self._presets(), where)
+            want = runnable if where.endswith("mode loop") else self._presets()
+            self.assertEqual(names, want, where)
 
     def test_removed_preset_files_are_gone(self):
         from prix.config.config import PrixConfig
@@ -933,6 +950,7 @@ class TestMPCNumerics(unittest.TestCase):
             np.all(rec_err <= np.maximum(0.01 / v, 2.0**-16)), rec_err
         )  # 1% or 4 ULP at f=18
 
+    @fission_opt_in
     def test_fission_rowwise_per_row_permutation(self):
         import prix
 

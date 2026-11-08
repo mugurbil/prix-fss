@@ -221,8 +221,10 @@ def security_profile():
       dealer            "online" | "offline" | "files" | "simulated"
       simulated_dealer  True if the insecure simulated dealer
                         (`cfg.mpc.dealer = "simulated"`) provides randomness
-      secure            False if any component is insecure (simulated dealer
-                        or plaintext TCP between hosts)
+      fission_reveal    True if a Fission evaluator sees permuted plaintext
+                        activations
+      secure            False if any component is insecure (simulated dealer,
+                        Fission reveal or plaintext TCP between hosts)
       plaintext_transport  True if TCP runs between hosts without TLS
                         (`tls=False`)
       prng              the requested cfg.mpc.prng; prng_effective: resolved tag
@@ -243,11 +245,13 @@ def security_profile():
         comm.is_initialized()
         and getattr(comm.get(), "plaintext_multi_host", False)
     )
+    fission = bool(_uses_fission())
     return {
         "dealer": dealer.canonical_dealer_mode(),
         "simulated_dealer": bool(sim),
+        "fission_reveal": fission,
         "plaintext_transport": plain,
-        "secure": not (sim or plain),
+        "secure": not (sim or fission or plain),
         "prng": str(getattr(cfg.mpc, "prng", "auto")),
         "prng_effective": prng_eff,
         "fss_prg": str(getattr(cfg.mpc, "fss_prg", "auto")),
@@ -318,6 +322,35 @@ def _check_fission_evaluators(evaluator_size):
         )
 
 
+FISSION_OPT_IN_ENV = "PRIX_ALLOW_FISSION_REVEAL"
+
+
+def fission_opt_in():
+    """Return True if the user opted into Fission's plaintext reveal."""
+    if bool(cfg.mpc.get("allow_fission_reveal", False)):
+        return True
+    return os.environ.get(FISSION_OPT_IN_ENV, "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _check_fission_opt_in():
+    """Refuse Fission configurations without an explicit opt-in."""
+    uses = _uses_fission()
+    if uses and not fission_opt_in():
+        raise ValueError(
+            "Fission reveals permuted plaintext activations to the evaluator "
+            "party, so it is not private under PriX's threat model "
+            f"({', '.join(uses)}). Opt in explicitly with "
+            "mpc.allow_fission_reveal = True (e.g. "
+            'overrides={"mpc.allow_fission_reveal": True}) or the '
+            f"environment variable {FISSION_OPT_IN_ENV}=1."
+        )
+
+
 def _check_insecure_settings():
     """Refuse removed insecure settings."""
     if cfg.encoder.get("truncation", None) == "crypten":
@@ -339,6 +372,7 @@ def _check_insecure_settings():
             "Insecure local LUT shift has been removed from PriX. "
             "Use lut_shift: 'exact'."
         )
+    _check_fission_opt_in()
 
 
 def _check_fss_world_size(world_size):
@@ -368,12 +402,10 @@ def set_mode(mode, device=None, overrides=None):
       - 'default': first-order Chebyshev-node spline one-hot LUTs with exact
         LUT indexing, one-hot comparisons and EGK product truncation (any
         number of parties)
-      - 'fss': first-order spline tables as 2-party FSS LUTs (Wave's Grotto
-        DPF + arithmetic DCF indexing with deferred output shift), 48-bit
-        DPF/DCF comparisons and EGK product truncation
-      - 'fss_spline': hybrid 2-party FSS combining the 'fss' backbone with
-        1-round deferred-shift FuseFSS degree-2 spline gates for GeLU, SiLU,
-        erf, sigmoid, tanh and softmax exp
+      - 'fss': 2-party FSS with 1-round deferred-shift FuseFSS degree-2
+        spline gates for GeLU, SiLU, erf, sigmoid, tanh and softmax exp,
+        Wave-indexed first-order spline LUTs for the other nonlinearities,
+        48-bit DPF/DCF comparisons and EGK product truncation
       - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot) + EGK
         truncation, widened tables for real checkpoints
       - 'wave': Wave (PoPETs 2025) 2-round FSS Wavelet Look-Up Tables
@@ -392,20 +424,22 @@ def set_mode(mode, device=None, overrides=None):
         with EGK truncation
       - 'crypten': CrypTen polynomial / Newton-Raphson / limit approximations
         with EGK truncation and PriX's softmax
-      - 'fission': Fission hybrid plaintext evaluator
+      - 'fission': Fission hybrid plaintext evaluator; reveals permuted
+        plaintext activations, so it needs
+        `mpc.allow_fission_reveal`
 
     HE linear layers are not a mode: set `mpc.he_linear: True` (through
     `overrides`) on a 2-party preset.
 
     Inside a running session the correlated-randomness source chosen at
-    `prix.init` (dealer mode and simulated-dealer opt-in) cannot change: those
-    keys keep their session values.
+    `prix.init` (dealer mode and simulated-dealer opt-in) and the Fission
+    opt-in cannot change: those keys keep their session values.
     """
     in_session = (
         comm.is_initialized()
         and comm.get().get_rank() < comm.get().get_world_size()
     )
-    session_keys = ("dealer", "simulated_dealer")
+    session_keys = ("dealer", "simulated_dealer", "allow_fission_reveal")
     kept = (
         {k: cfg.mpc.get(k, None) for k in session_keys} if in_session else None
     )
@@ -413,6 +447,14 @@ def set_mode(mode, device=None, overrides=None):
     try:
         cfg.set_mode(mode)
         _apply_overrides(overrides)
+        if in_session:
+            for k, v in kept.items():
+                if cfg.mpc.get(k, None) != v:
+                    logging.info(
+                        f"PriX: set_mode({mode!r}) keeps the session's "
+                        f"mpc.{k}={v!r}"
+                    )
+                    setattr(cfg.mpc, k, v)
         _check_insecure_settings()
         if in_session:
             _check_fss_world_size(comm.get().get_world_size())
@@ -421,13 +463,6 @@ def set_mode(mode, device=None, overrides=None):
         cfg.set_config(previous)
         raise
     if in_session:
-        for k, v in kept.items():
-            if cfg.mpc.get(k, None) != v:
-                logging.info(
-                    f"PriX: set_mode({mode!r}) keeps the session's "
-                    f"mpc.{k}={v!r}"
-                )
-                setattr(cfg.mpc, k, v)
         LookupTables(device=device)
     return cfg
 
@@ -474,12 +509,17 @@ def init(
         cfg_file = mode
 
     prev_sim = bool(getattr(cfg.mpc, "simulated_dealer", False))
+    prev_fission = bool(cfg.mpc.get("allow_fission_reveal", False))
     if cfg_file is not None:
         cfg.load_config(cfg_file)
         if prev_sim and (
             overrides is None or "mpc.simulated_dealer" not in overrides
         ):
             cfg.mpc.simulated_dealer = True
+        if prev_fission and (
+            overrides is None or "mpc.allow_fission_reveal" not in overrides
+        ):
+            cfg.mpc.allow_fission_reveal = True
     _apply_overrides(overrides)
 
     if comm.is_initialized():
@@ -607,11 +647,16 @@ def serve(
     overrides = comm_kwargs.pop("overrides", None)
     if cfg_file is not None or mode is not None:
         prev_sim = bool(getattr(cfg.mpc, "simulated_dealer", False))
+        prev_fission = bool(cfg.mpc.get("allow_fission_reveal", False))
         cfg.load_config(cfg_file if cfg_file is not None else mode)
         if prev_sim and (
             overrides is None or "mpc.simulated_dealer" not in overrides
         ):
             cfg.mpc.simulated_dealer = True
+        if prev_fission and (
+            overrides is None or "mpc.allow_fission_reveal" not in overrides
+        ):
+            cfg.mpc.allow_fission_reveal = True
         cfg_file = mode = None
     _apply_overrides(overrides)
     if dealer is not None:

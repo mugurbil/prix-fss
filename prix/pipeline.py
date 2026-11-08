@@ -23,6 +23,7 @@ import jax.numpy as jnp
 import prix
 from prix import ringprobe
 from prix.array import Array
+from prix.array import _defer_gemm_shift
 import prix.communicator as comm
 from prix.communicator import AsyncCommHandle as AsyncCommHandle
 from prix.config import cfg
@@ -85,15 +86,20 @@ class PipelinedLinearExecutor:
         w_t = (
             weight.t() if hasattr(weight, "t") else jnp.swapaxes(weight, -1, -2)
         )
-        if (
-            isinstance(w_t, Array)
-            and cfg.encoder.truncation == "fission"
-            and w_t.precision > cfg.encoder.precision_bits
-        ):
-            w_t = w_t.egk_trunc_pr(
-                62, w_t.precision - cfg.encoder.precision_bits
-            )
-            w_t.precision = cfg.encoder.precision_bits
+        f_cfg = int(cfg.encoder.precision_bits)
+        allow_double_defer = False
+        max_prod_bits = 52
+        max_mb_prec = max(mb.precision for mb in microbatches)
+        if isinstance(w_t, Array) and w_t.precision > f_cfg:
+            if cfg.encoder.truncation == "fission" or (
+                cfg.encoder.truncation == "egk"
+                and (
+                    w_t.precision + max_mb_prec > max_prod_bits
+                    or (not allow_double_defer and max_mb_prec > f_cfg)
+                )
+            ):
+                w_t = w_t.egk_trunc_pr(62, w_t.precision - f_cfg)
+                w_t.precision = f_cfg
 
         dealer = get_dealer()
         results = []
@@ -103,14 +109,25 @@ class PipelinedLinearExecutor:
         in_flight_r2 = []
 
         def _launch_opening(x_k):
-            if (
+            if x_k.precision > f_cfg and (
                 cfg.encoder.truncation == "fission"
-                and x_k.precision > cfg.encoder.precision_bits
-            ):
-                x_k = x_k.egk_trunc_pr(
-                    62, x_k.precision - cfg.encoder.precision_bits
+                or (
+                    cfg.encoder.truncation == "egk"
+                    and (
+                        (
+                            not allow_double_defer
+                            and isinstance(w_t, Array)
+                            and w_t.precision > f_cfg
+                        )
+                        or (
+                            isinstance(w_t, Array)
+                            and x_k.precision + w_t.precision > max_prod_bits
+                        )
+                    )
                 )
-                x_k.precision = cfg.encoder.precision_bits
+            ):
+                x_k = x_k.egk_trunc_pr(62, x_k.precision - f_cfg)
+                x_k.precision = f_cfg
 
             dev_a, dev_b, dev_c = infer_triple_devices("matmul", x_k, w_t)
             x_sh = (
@@ -220,6 +237,9 @@ class PipelinedLinearExecutor:
                 out = c
             f_cfg = int(cfg.encoder.precision_bits)
             if x_k.precision > 0 and w_t.precision > 0:
+                if _defer_gemm_shift("matmul", x_k.precision + w_t.precision):
+                    out.precision = x_k.precision + w_t.precision
+                    return ("done", out)
                 method = cfg.encoder.truncation
                 deferred = (
                     method == "egk"

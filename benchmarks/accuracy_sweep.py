@@ -25,9 +25,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_MODES = (
-    "default,fss,fusefss,wave,sigma,curl,poly,shaft,crypten,fission,puma"
-)
+DEFAULT_MODES = "default,fss,fusefss,wave,sigma,curl,poly,shaft,crypten,puma"
 REPS = int(os.environ.get("REPS", "10"))
 rng = np.random.default_rng(0)
 
@@ -42,6 +40,15 @@ GRIDS = {
     "erf": np.linspace(-4, 4, 257),
     "gelu": np.linspace(-6, 6, 241),
     "silu": np.linspace(-8, 8, 257),
+    # Outlier activations and far-negative softmax logits (large attention
+    # masks): exposes LUT and spline gates' input-range limits.
+    "gelu(tail)": np.concatenate(
+        [np.linspace(-300, -100, 101), np.linspace(100, 300, 101)]
+    ),
+    "silu(tail)": np.concatenate(
+        [np.linspace(-300, -100, 101), np.linspace(100, 300, 101)]
+    ),
+    "exp(far)": np.linspace(-8000, -4000, 101),
 }
 SOFTMAX_IN = rng.normal(0, 2.0, size=(8, 32))
 LN_IN = rng.normal(0.5, 2.0, size=(8, 64))
@@ -104,6 +111,9 @@ REF = {
     "erf": _erf,
     "gelu": lambda x: 0.5 * x * (1 + _erf(x / math.sqrt(2))),
     "silu": lambda x: x / (1 + np.exp(-x)),
+    "gelu(tail)": lambda x: 0.5 * x * (1 + _erf(x / math.sqrt(2))),
+    "silu(tail)": lambda x: x / (1 + np.exp(-x)),
+    "exp(far)": np.exp,
 }
 
 
@@ -133,7 +143,7 @@ def parse_args(argv=None):
         "--fss-prg-rounds",
         type=int,
         default=None,
-        help="Override cfg.mpc.fss_prg_rounds (8, 12, or 20)",
+        help="Override cfg.mpc.fss_prg_rounds (12 or 20)",
     )
     p.add_argument(
         "--prng",
@@ -191,6 +201,9 @@ def worker(spec):
         "erf": lambda a: a.erf(),
         "gelu": lambda a: a.gelu(),
         "silu": lambda a: a.silu(),
+        "gelu(tail)": lambda a: a.gelu(),
+        "silu(tail)": lambda a: a.silu(),
+        "exp(far)": lambda a: a.exp(),
     }
     for name, fn in calls.items():
         x = prix.array(GRIDS[name].astype(np.float32))

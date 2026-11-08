@@ -95,7 +95,7 @@ _TAU = (0x61707865, 0x3120646E, 0x79622D36, 0x6B206574)  # "expand 16-byte k"
 #   "aes128-ni"  fixed-key AES-128 in Matyas-Meyer-Oseas mode,
 #                MMO_K(x) = AES_K(x) ^ x (a correlation-robust hash;
 #                `csrc/aes_prng.c`), 128-bit seeds;
-#   "chacha<r>"  one ChaCha block with r in {8, 12, 20} rounds, 128-bit seeds;
+#   "chacha<r>"  one ChaCha block with r in {12, 20} rounds, 128-bit seeds;
 #   "auto" (default): "aes128-ni" on the CPU backend with AES-NI, else
 #   "chacha<fss_prg_rounds>". Explicitly requesting AES when the AES-NI library
 #   is unavailable raises (no silent fallback); on a non-CPU backend an
@@ -110,11 +110,10 @@ _FSS_PRG_ALIASES = {
     "aes128-ni": "aes128-ni",
     "aes128_ni": "aes128-ni",
     "chacha": "chacha",
-    "chacha8": "chacha8",
     "chacha12": "chacha12",
     "chacha20": "chacha20",
 }
-_CHACHA_ROUNDS_OK = (8, 12, 20)
+_CHACHA_ROUNDS_OK = (12, 20)
 
 
 def _fss_prg_name() -> str:

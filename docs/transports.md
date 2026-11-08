@@ -104,18 +104,18 @@ python3 examples/multi_party_tcp.py --rank 2 --mode curl --dealer online
 ```
 
 #### With a Fission hybrid evaluator (`--mode fission`):
-With the default `--dealer online`, run four processes: the online dealer is rank 2 and the evaluator is rank 3:
+Fission reveals permuted plaintext activations to the evaluator, so every process needs `PRIX_ALLOW_FISSION_REVEAL=1`. With the default `--dealer online`, run four processes: the online dealer is rank 2 and the evaluator is rank 3:
 ```bash
 # Terminal 1 (Party 0)
-python3 examples/multi_party_tcp.py --rank 0 --mode fission
+PRIX_ALLOW_FISSION_REVEAL=1 python3 examples/multi_party_tcp.py --rank 0 --mode fission
 # Terminal 2 (Party 1)
-python3 examples/multi_party_tcp.py --rank 1 --mode fission
+PRIX_ALLOW_FISSION_REVEAL=1 python3 examples/multi_party_tcp.py --rank 1 --mode fission
 # Terminal 3 (Online dealer, rank 2)
-python3 examples/multi_party_tcp.py --rank 2 --mode fission
+PRIX_ALLOW_FISSION_REVEAL=1 python3 examples/multi_party_tcp.py --rank 2 --mode fission
 # Terminal 4 (Fission evaluator, rank 3)
-python3 examples/multi_party_tcp.py --rank 3 --mode fission
+PRIX_ALLOW_FISSION_REVEAL=1 python3 examples/multi_party_tcp.py --rank 3 --mode fission
 ```
-With `--dealer simulated` (insecure, for cost runs), the evaluator is rank 2 and only 3 terminals are needed.
+With `--dealer simulated` (insecure, for cost runs; also needs `PRIX_SIMULATED_DEALER=1`), the evaluator is rank 2 and only 3 terminals are needed.
 
 ### 4. Separate Machines Over a LAN or WAN
 
@@ -204,7 +204,7 @@ y = (x @ w).gelu().reconstruct()
 prix.uninit()
 ```
 
-A Fission evaluator on another host runs (here after the dealer, so rank 3):
+A Fission evaluator on another host runs (here after the dealer, so rank 3; every process sets `PRIX_ALLOW_FISSION_REVEAL=1`):
 
 ```python
 prix.serve(

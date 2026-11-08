@@ -8,12 +8,17 @@
 """Regression tests across presets and features."""
 
 import os
+import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 
 import prix
 import prix.nn as nn
+
+# Fission reveals permuted plaintext to its evaluator; tests opt in per case.
+fission_opt_in = mock.patch.dict(os.environ, {"PRIX_ALLOW_FISSION_REVEAL": "1"})
 
 
 def _large_return():
@@ -217,6 +222,52 @@ def _wave_defer_checks():
     return out
 
 
+def _fusefss_fold_checks():
+    """Deferred GEMM shift: costs of each consumer of a 2f matmul output."""
+    from prix.dealer import get_preproc_stats
+    from prix.dealer import reset_preproc_stats
+
+    c = prix.comm.get()
+    c.set_verbosity(True)
+    rng = np.random.default_rng(11)
+    x_np = rng.normal(0, 1, (16, 32)).astype(np.float32)
+    w_np = rng.uniform(-0.4, 0.4, (32, 24)).astype(np.float32)
+    b_np = rng.uniform(-0.5, 0.5, (24,)).astype(np.float32)
+    v_np = rng.uniform(-0.4, 0.4, (24, 8)).astype(np.float32)
+    x = prix.array(x_np, src=0)
+    w = prix.array(w_np, src=1)
+    v = prix.array(v_np, src=1)
+    out = {"x": x_np, "w": w_np, "b": b_np, "v": v_np}
+
+    def cost(fn):
+        reset_preproc_stats()
+        c.reset_communication_stats()
+        y = fn()
+        return (
+            c.comm_rounds,
+            c.comm_bytes,
+            get_preproc_stats()["bytes"],
+            y.precision,
+            np.asarray(y.reconstruct()),
+        )
+
+    out["h"] = cost(lambda: x @ w + b_np)
+    h = x @ w + b_np
+    h_pub = x @ w_np
+    for name, fn in (
+        ("gelu", lambda: (x @ w + b_np).gelu()),
+        ("silu_pub", lambda: (x @ w_np).silu()),
+        ("h_gelu", lambda: h.gelu()),
+        ("h_relu", lambda: h.relu()),
+        ("h_matmul", lambda: h @ v),
+        ("h_hT", lambda: h @ h.t()),
+        ("h_add", lambda: h + h_pub),
+        ("h_softmax", lambda: h.softmax(dim=-1)),
+    ):
+        out[name] = cost(fn)
+    return out
+
+
 def _fusefss_checks():
     """FuseFSS spline gates: one opening + one truncation per nonlinearity."""
     from prix.dealer import get_preproc_stats
@@ -392,6 +443,7 @@ class TestRegressions(unittest.TestCase):
                 self.assertEqual(got.shape, ref.shape, name)
                 np.testing.assert_allclose(got, ref, atol=1e-2, err_msg=name)
 
+    @fission_opt_in
     def test_fission_mul_with_deferred_truncation(self):
         res = prix.run(
             _fission_deferred_precision,
@@ -402,11 +454,13 @@ class TestRegressions(unittest.TestCase):
         for name, (got, ref) in res.items():
             np.testing.assert_allclose(got, ref, atol=1e-2, err_msg=name)
 
+    @fission_opt_in
     def test_run_mode_does_not_change_caller_config(self):
         before = prix.cfg.encoder.truncation
         prix.run(_large_return, world_size=2, mode="fission", timeout=180)
         self.assertEqual(prix.cfg.encoder.truncation, before)
 
+    @fission_opt_in
     def test_multihead_attention_matches_plaintext(self):
         for mode in ("wave", "sigma", "shaft", "fission"):
             got, plain = prix.run(
@@ -496,6 +550,7 @@ class TestRegressions(unittest.TestCase):
         np.testing.assert_allclose(relu_o, np.maximum(x_np, 0.0), atol=1e-2)
         np.testing.assert_allclose(div_o, x_np / div_np, atol=1e-2)
 
+    @fission_opt_in
     def test_fission_multi_evaluator_and_online_dealer(self):
         from scipy.special import erf
 
@@ -518,6 +573,7 @@ class TestRegressions(unittest.TestCase):
             np.testing.assert_allclose(sm, sm_ref, atol=1e-4)
             np.testing.assert_allclose(ln, ln_ref, atol=1e-4)
 
+    @fission_opt_in
     def test_dense_accuracy_and_range_invariants_all_modes(self):
         from scipy.special import erf
 
@@ -781,6 +837,128 @@ class TestRegressions(unittest.TestCase):
             if isinstance(v, tuple):
                 self.assertEqual(v[:3], results["online"][name][:3], name)
 
+    def test_fusefss_folds_gemm_shift(self):
+        # encoder.matmul_defer_shift (preset fusefss): a matmul output stays at
+        # 2f and the GeLU/SiLU gate reads it directly, so matmul + GeLU costs
+        # the gate's 2 rounds and no matmul truncation. Every other consumer
+        # pays the one truncation the matmul would have paid.
+        from scipy.special import erf
+
+        def gelu(v):
+            return 0.5 * v * (1 + erf(v / np.sqrt(2)))
+
+        results = {}
+        for dlr in ("simulated", "online"):
+            for fold in (True, False):
+                results[dlr, fold] = _run_preset(
+                    _fusefss_fold_checks,
+                    "fusefss",
+                    {
+                        "mpc.dealer": dlr,
+                        "encoder.matmul_defer_shift": fold,
+                    },
+                    timeout=600,
+                )
+        for dlr in ("simulated", "online"):
+            on, off = results[dlr, True], results[dlr, False]
+            x, w, b, v = (on[k].astype(np.float64) for k in "xwbv")
+            h = x @ w + b
+            refs = {
+                "h": h,
+                "gelu": gelu(h),
+                "silu_pub": (x @ w) / (1 + np.exp(-(x @ w))),
+                "h_gelu": gelu(h),
+                "h_relu": np.maximum(h, 0),
+                "h_matmul": h @ v,
+                "h_hT": h @ h.T,
+                "h_add": h + x @ w,
+                "h_softmax": np.exp(h - h.max(-1, keepdims=True))
+                / np.exp(h - h.max(-1, keepdims=True)).sum(-1, keepdims=True),
+            }
+            for name, ref in refs.items():
+                msg = f"{dlr}:{name}"
+                tol = 0.05 if name == "h_hT" else 0.01
+                np.testing.assert_allclose(
+                    on[name][4], ref, atol=tol, err_msg=msg
+                )
+                np.testing.assert_allclose(
+                    off[name][4], ref, atol=tol, err_msg=msg
+                )
+            self.assertEqual(on["h"][3], 32, f"{dlr}: matmul output at 2f")
+            self.assertEqual(off["h"][3], 16, dlr)
+            self.assertEqual(on["h"][0], off["h"][0] - 1, dlr)
+            # matmul + GeLU: one round, 8 B/elem and the ARS key fewer.
+            n = 16 * 24
+            for name in ("gelu", "silu_pub"):
+                msg = f"{dlr}:{name}"
+                self.assertEqual(on[name][0], off[name][0] - 1, msg)
+                self.assertEqual(on[name][1], off[name][1] - n * 8, msg)
+                if (
+                    dlr == "simulated"
+                ):  # key accounting is the simulated dealer's
+                    self.assertLess(on[name][2], off[name][2], msg)
+                self.assertEqual(on[name][3], 16, msg)
+
+            # Any other consumer pays the truncation the matmul skipped, so
+            # matmul + consumer costs what it did; a following product folds
+            # it into its own truncation and saves it.
+            def total(res, name):
+                return res["h"][0] + res[name][0], res["h"][1] + res[name][1]
+
+            for name in ("h_relu", "h_softmax"):
+                msg = f"{dlr}:{name}"
+                self.assertEqual(total(on, name), total(off, name), msg)
+                self.assertEqual(on[name][3], 16, msg)
+            r_on, b_on = total(on, "h_matmul")
+            r_off, b_off = total(off, "h_matmul")
+            self.assertEqual((r_on, b_on), (r_off - 1, b_off - n * 8), dlr)
+            self.assertEqual(on["h_matmul"][3], 16, dlr)
+            # 2f @ 2f would need 64 fractional bits: one operand is
+            # truncated first.
+            self.assertEqual(on["h_hT"][3], 16, dlr)
+            self.assertEqual(on["h_add"][3], 32, dlr)  # still deferred
+        # A real dealer runs the same online protocol as the simulated one.
+        for name, val in results["simulated", True].items():
+            if isinstance(val, tuple):
+                self.assertEqual(
+                    val[:2], results["online", True][name][:2], name
+                )
+
+    def test_fss_folds_gemm_shift(self):
+        # fss: the deferred-output spline gates also read the 2f
+        # matmul output, so linear + GeLU drops the matmul's truncation.
+        from scipy.special import erf
+
+        results = {}
+        for dlr in ("simulated", "online"):
+            for fold in (True, False):
+                results[dlr, fold] = _run_preset(
+                    _fusefss_fold_checks,
+                    "fss",
+                    {
+                        "mpc.dealer": dlr,
+                        "encoder.matmul_defer_shift": fold,
+                    },
+                    timeout=600,
+                )
+        n = 16 * 24
+        for dlr in ("simulated", "online"):
+            on, off = results[dlr, True], results[dlr, False]
+            x, w, b = (on[k].astype(np.float64) for k in "xwb")
+            h = x @ w + b
+            ref = 0.5 * h * (1 + erf(h / np.sqrt(2)))
+            for res in (on, off):
+                np.testing.assert_allclose(
+                    res["gelu"][4], ref, atol=0.01, err_msg=dlr
+                )
+            self.assertEqual(on["gelu"][0], off["gelu"][0] - 1, dlr)
+            self.assertEqual(on["gelu"][1], off["gelu"][1] - n * 8, dlr)
+        for name, val in results["simulated", True].items():
+            if isinstance(val, tuple):
+                self.assertEqual(
+                    val[:2], results["online", True][name][:2], name
+                )
+
     def test_fusefss_spline_gates(self):
         # FuseFSS (preset fusefss): GeLU, SiLU and nExp are one fused spline
         # gate each: open x + r (8 B), local interval selection and
@@ -895,7 +1073,7 @@ class TestRegressions(unittest.TestCase):
         from prix.random import _przs_jit
 
         # Verify CPU (next_uint64) and device (next_offset) streams match
-        # bit-for-bit across SplitMix64 and SipHash-2-4, including MSB seeds.
+        # bit-for-bit for SipHash-2-4, including MSB seeds.
         seed_a = 0xFEDCBA9876543210
         seed_b = 0x89ABCDEF01234567
         shape = (7, 13)
@@ -1012,26 +1190,26 @@ slow = unittest.skipIf(
 class TestChaChaPRG(unittest.TestCase):
     """128-bit-seed ChaCha PRG for DPF/DCF trees (`cfg.mpc.fss_prg`)."""
 
-    def test_chacha_matches_splitmix_protocols(self):
+    def test_chacha_round_counts_match_protocols(self):
         from scipy.special import erf
 
         for mode in (
             "fss",
             "wave",
         ):  # Grotto DPF + arithmetic DCF (spline and pywt tables)
-            # Baseline: ChaCha8 under simulated dealer.
+            # Baseline: ChaCha20 under simulated dealer.
             base = _run_preset(
                 _prg_checks,
                 mode,
                 {
                     "mpc.dealer": "simulated",
-                    "mpc.fss_prg": "chacha8",
+                    "mpc.fss_prg": "chacha20",
                 },
             )
             self.assertEqual(base["lanes"], 2)
             for dlr in ("simulated", "online"):
-                # ChaCha kernels compile/run slower than SplitMix64; shared
-                # GitHub runners need > 300 s (~100 s on a workstation).
+                # ChaCha kernels compile slowly: shared GitHub runners need
+                # > 300 s (~100 s on a workstation).
                 res = _run_preset(
                     _prg_checks,
                     mode,
@@ -1080,6 +1258,18 @@ class TestChaChaPRG(unittest.TestCase):
 # Default preset (SIGMA Truncate-Reduce indexing, range-robust softmax /
 # LayerNorm, per-window LUTs, preprocessing accounting, comparison bit-width).
 # ------------------------------------------------------------------------------
+
+
+def _fss_lut_overrides():
+    """fss with default's tables (`fss_lut`, benchmarks/variants_ablation)."""
+    bench = os.path.join(
+        os.path.dirname(os.path.dirname(__file__)), "benchmarks"
+    )
+    if bench not in sys.path:
+        sys.path.insert(0, bench)
+    from variants_ablation import ABLATION_VARIANTS
+
+    return dict(ABLATION_VARIANTS["fss_lut"][1])
 
 
 def _run_preset(fn, mode, overrides, timeout=300, **run_kwargs):
@@ -1197,7 +1387,9 @@ class TestDefaultPreset(unittest.TestCase):
         ref_sim = None
         for dlr in ("simulated", "online"):
             res = _run_preset(
-                _default_preset_checks, "fss", {"mpc.dealer": dlr}
+                _default_preset_checks,
+                "fss",
+                dict(_fss_lut_overrides(), **{"mpc.dealer": dlr}),
             )
 
             # (a) Tail-safe Wave-indexed spline GeLU: 3 rounds, 56.25 B/elem,
@@ -1671,6 +1863,7 @@ def _masked_softmax_party():
 
 @slow
 class TestSoftmaxMask(unittest.TestCase):
+    @fission_opt_in
     def test_mask_in_every_softmax_method(self):
         for mode in (
             "shaft",
@@ -1759,6 +1952,7 @@ def _fission_party():
 
 
 class TestFissionPrecision(unittest.TestCase):
+    @fission_opt_in
     def test_square_and_max_of_deferred_products(self):
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("fission")
@@ -1924,6 +2118,151 @@ class TestOptimizations(unittest.TestCase):
                 self.assertTrue(ring_mod._use_int8_matmul())
             with mock.patch("jax.devices", return_value=[FakeA100()]):
                 self.assertFalse(ring_mod._use_int8_matmul())
+
+
+def _deferred_spline_none_params_worker():
+    a_np = np.array([[0.5, -0.25, 0.75, 0.1]], dtype=np.float32)
+    b_np = np.array([[0.5], [1.0], [-0.5], [0.25]], dtype=np.float32)
+    z = prix.array(a_np, src=0) @ prix.array(b_np, src=1)
+    assert z.precision == 32
+    cases = [
+        (
+            16,
+            {
+                "encoder.spline_defer_shift": False,
+                "functions.gelu.spline_frac_bits": None,
+                "functions.gelu.spline_poly_bits": None,
+            },
+        ),
+        (
+            16,
+            {
+                "encoder.spline_defer_shift": False,
+                "functions.gelu.spline_frac_bits": None,
+            },
+        ),
+        (
+            16,
+            {
+                "encoder.spline_defer_shift": False,
+                "functions.gelu.spline_poly_bits": None,
+            },
+        ),
+        (30, {"functions.gelu.spline_poly_bits": None}),
+    ]
+    outs = []
+    for expected_prec, ov in cases:
+        with prix.cfg.temp_override(ov):
+            y = z.gelu()
+            outs.append(
+                (expected_prec, y.precision, np.asarray(y.reconstruct()))
+            )
+    return a_np @ b_np, outs
+
+
+def _deferred_nonpow2_div_and_mean_worker():
+    rng = np.random.default_rng(17)
+    x_np = rng.normal(0, 0.5, (2, 4)).astype(np.float32)
+    w_np = rng.normal(0, 0.4, (4, 6)).astype(np.float32)
+    z = prix.array(x_np, src=0) @ prix.array(w_np, src=1)
+    assert z.precision == 32
+    m = z.mean(-1)
+    d3 = z / 3
+    return (
+        x_np @ w_np,
+        m.precision,
+        np.asarray(m.reconstruct()),
+        d3.precision,
+        np.asarray(d3.reconstruct()),
+    )
+
+
+def _deferred_rmsnorm_worker():
+    from prix.approximations import norm_prescale
+
+    rng = np.random.default_rng(23)
+    x_np = rng.normal(0, 0.5, (2, 16)).astype(np.float32)
+    a_np = rng.normal(0, 0.4, (2, 8)).astype(np.float32)
+    b_np = rng.normal(0, 0.3, (8, 16)).astype(np.float32)
+
+    res_plain = x_np + a_np @ b_np
+    prod = prix.array(a_np, src=0) @ prix.array(b_np, src=1)
+    assert prod.precision == 32
+    res = prix.array(x_np, src=0) + prod
+    assert res.precision == 32
+
+    c = prix.comm.get()
+    c.set_verbosity(True)
+    c.reset_communication_stats()
+    xs2 = norm_prescale(res, 2)
+    prescale_rounds = int(c.comm_rounds)
+    prescale_prec = xs2.precision
+
+    rm0 = nn.RMSNorm(16)
+    rm2 = nn.RMSNorm(16)
+    rm2.prescale_bits = 2
+    ref0 = np.asarray(rm0(res_plain), dtype=np.float64)
+    ref2 = np.asarray(rm2(res_plain), dtype=np.float64)
+    rm0.make_private(src=0)
+    rm2.make_private(src=0)
+    got0 = np.asarray(rm0(res).reconstruct())
+    got2 = np.asarray(rm2(res).reconstruct())
+    return prescale_rounds, prescale_prec, got0, ref0, got2, ref2
+
+
+class TestSecurityMergeFixes(unittest.TestCase):
+    def test_spline_gate_none_bits_with_deferred_2f_input(self):
+        from scipy.special import erf
+
+        ref_in, outs = _run_preset(
+            _deferred_spline_none_params_worker, "fss", {}
+        )
+        ref = 0.5 * ref_in * (1.0 + erf(ref_in / np.sqrt(2.0)))
+        for expected_prec, got_prec, got in outs:
+            self.assertEqual(got_prec, expected_prec)
+            np.testing.assert_allclose(got, ref, atol=5e-3)
+
+    def test_non_power_of_two_mean_and_div_on_deferred_2f_input(self):
+        plain, m_prec, m_got, d3_prec, d3_got = _run_preset(
+            _deferred_nonpow2_div_and_mean_worker, "fss", {}
+        )
+        self.assertEqual(m_prec, 16)
+        self.assertEqual(d3_prec, 16)
+        np.testing.assert_allclose(m_got, plain.mean(-1), atol=5e-3)
+        np.testing.assert_allclose(d3_got, plain / 3.0, atol=5e-3)
+
+    def test_rmsnorm_on_deferred_2f_residual_single_round_prescale(self):
+        rounds, prescale_prec, got0, ref0, got2, ref2 = _run_preset(
+            _deferred_rmsnorm_worker, "fss", {}
+        )
+        self.assertEqual(rounds, 1)
+        self.assertEqual(prescale_prec, 16)
+        np.testing.assert_allclose(got0, ref0, atol=1e-2)
+        np.testing.assert_allclose(got2, ref2, atol=1e-2)
+
+    def test_serve_preserves_allow_fission_reveal_with_mode_fission(self):
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config("default")
+            prix.cfg.mpc.allow_fission_reveal = True
+            seen = {}
+
+            def _fake_init(*args, **kwargs):
+                seen["allow_fission_reveal"] = prix.cfg.mpc.allow_fission_reveal
+
+            with (
+                mock.patch("prix.init", side_effect=_fake_init),
+                mock.patch(
+                    "prix.EvaluatorServer", side_effect=RuntimeError("stop")
+                ),
+            ):
+                with self.assertRaises(RuntimeError):
+                    prix.serve(
+                        rank=3,
+                        world_size=2,
+                        evaluator_size=1,
+                        mode="fission",
+                    )
+            self.assertTrue(seen["allow_fission_reveal"])
 
 
 if __name__ == "__main__":

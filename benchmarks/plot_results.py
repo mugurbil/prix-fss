@@ -36,7 +36,6 @@ MODES = [
     ("poly", "Piecewise\npoly"),
     ("shaft", "SHAFT"),
     ("curl", "Curl\nLUTs"),
-    ("fission", "Fission"),
 ]
 MODELS = [
     ("BertTiny (2-Block, seq=16)", "BertTiny"),
@@ -57,7 +56,7 @@ OPS = [
     ("Softmax (4x32x32)", "Softmax"),
     ("LayerNorm (4x32x64)", "LayerNorm"),
 ]
-SHORT_MODES = ["CrypTen", "Poly", "SHAFT", "Curl", "Fission"]
+SHORT_MODES = ["CrypTen", "Poly", "SHAFT", "Curl"]
 PLATFORMS = [("cpu", "CPU · AMD EPYC 7B12"), ("gpu", "GPU · NVIDIA Tesla T4")]
 
 CRYPTEN_COLOR = "#9aa5b1"

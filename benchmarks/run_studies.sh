@@ -24,7 +24,7 @@
 #                    sigma_ext, crypten, 4 shards x 6 pinned cores, resumable                   (~4-5 d)
 #   glue_subset1000  stratified seeded 1000-example subsets (MRPC/SST-2: full split) for
 #                    wave, sigma, curl, shaft, poly                                          (~1.7 d)
-#   prg              {aes128, chacha8, chacha12, chacha20} x {default, sigma,
+#   prg              {aes128, chacha12, chacha20} x {default, sigma,
 #                    wave}, bert_base + primitives, 10 repeats                               (~6 h)
 #   training_mnist   MNIST logreg / MLP / LeNet, 3 epochs, PriX vs plaintext vs CrypTen,
 #                    identical init and batch order, test-accuracy curves                         (~4.5 h)
@@ -170,8 +170,7 @@ stage_trunc_failure() {
 
 stage_prg() {
   local models="bert_base" reps=10 variants="default,sigma,wave" extra="--skip-sublayers"
-  # SplitMix64 is not cryptographic and PriX rejects it, so it has no column.
-  local prgs="aes128 chacha8 chacha12 chacha20"
+  local prgs="aes128 chacha12 chacha20"
   # SMOKE: one primitive per PRG code path (AES-NI, ChaCha); the block dominates the run time
   if [[ "$SMOKE" == "1" ]]; then models=""; reps=2; variants="default"; extra="--skip-sublayers --n-prim 64 --primitives gelu"; prgs="aes128 chacha12"; fi
   local ok=0
@@ -239,7 +238,7 @@ stage_multihost() {
 
 stage_accuracy() {
   if [[ "$SMOKE" == "1" ]]; then
-    "$PY" benchmarks/accuracy_sweep.py --modes default,sigma,shaft --reps 2 $PRG_FLAGS $LOADF \
+    "$PY" benchmarks/accuracy_sweep.py --modes default,fss,sigma,shaft --reps 2 $PRG_FLAGS $LOADF \
       --out "$OUT/accuracy_sweep_${CPU}.json"
     return
   fi

@@ -31,14 +31,34 @@ from prix.luts import LookupTables
 
 
 def norm_prescale(x, bits):
-    """Return `x / 2^bits` at the same fixed-point precision.
+    """Return `x / 2^bits` at base fixed-point precision `f`.
 
     Uses [EGK+20] TruncPr. Used by LayerNorm / RMSNorm so that squaring large
-    activations stays inside the ring (see `layernorm`).
+    activations stays inside the ring (see `layernorm`). Folds any deferred
+    precision above `f` into the same truncation round.
     """
-    if bits <= 0:
+    from prix.array import Array
+    from prix.array import Ptype
+
+    b = max(0, int(bits))
+    f = int(cfg.encoder.precision_bits)
+    extra = (
+        x.precision - f
+        if (
+            isinstance(x, Array)
+            and x.ptype == Ptype.arithmetic
+            and cfg.encoder.truncation == "egk"
+            and x.precision > f
+        )
+        else 0
+    )
+    shift = b + extra
+    if shift <= 0:
         return x
-    return x.egk_trunc_pr(62, int(bits))
+    y = x.egk_trunc_pr(62, shift)
+    if extra > 0:
+        y.precision = f
+    return y
 
 
 def _nexp_lut(self, method):

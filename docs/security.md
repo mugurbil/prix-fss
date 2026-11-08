@@ -26,11 +26,11 @@
   | Tag | Construction |
   |---|---|
   | `aes128-ni` | Stream: AES-128 in counter mode. FSS: fixed-key AES-128 in Matyas-Meyer-Oseas mode, $\mathrm{AES}_K(x) \oplus x$ (a correlation-robust hash; not Davies-Meyer). x86-64 AES-NI + AVX-512 VAES and ARM64 NEON Crypto kernels (`csrc/aes_prng.c`), OpenMP-parallel (`PRIX_AES_THREADS`, default `min(8, cores)`); in-`jit` draws call the same C kernel, so host and device streams agree. |
-  | `chacha12` (FSS also `chacha8`, `chacha20`; `fss_prg_rounds`) | ChaCha with 128-bit keys; bit-identical NumPy and XLA versions. |
+  | `chacha12` (FSS also `chacha20`; `fss_prg_rounds`) | ChaCha with 128-bit keys; bit-identical NumPy and XLA versions. |
   | `siphash24` | SipHash-2-4 as a counter-mode PRF with the full 128-bit key (stream PRG only). |
-  | `splitmix64` | **Removed from PriX.** Invertible mixer; a party could recover seeds or DPF keys. Unconditionally rejected by `prix.init`, `prix.set_mode`, the dealer server and `prix.dealer.generate`. |
   | `auto` (default) | `aes128-ni` on the CPU backend when AES-NI is available, otherwise ChaCha12 (e.g. on GPU/TPU). |
 
+- Only these tags are accepted. `prix.init`, `prix.set_mode`, the dealer server and `prix.dealer.generate` reject any other name, and a tag agreed with peers must be on the same allowlist.
 - An **explicit** AES request without AES-NI raises; there is no silent fallback.
 - All seeds (party, pairwise PRZS, global, dealer) are 128 bits from OS entropy.
 - The parties exchange their resolved tags at `prix.init`: if every party asked for `auto` but they resolved differently, all fall back to ChaCha; otherwise a mismatch raises. Each party also sends its PRG profile to the online dealer (`OnlineDealerServer`), which rejects mismatches. The resolved tags enter `prix.dealer.config_hash()`, so dealer and parties with different PRGs never match.
@@ -48,8 +48,9 @@ Returns the security-relevant settings of the running session as a plain dict (b
 |---|---|
 | `dealer` | `"online"`, `"offline"`, `"files"`, or `"simulated"` |
 | `simulated_dealer` | `True` if the insecure simulated dealer (`mpc.dealer: "simulated"`) provides the randomness |
+| `fission_reveal` | `True` if a Fission evaluator sees permuted plaintext activations |
 | `plaintext_transport` | `True` if TCP runs between hosts without TLS (`tls=False`) |
-| `secure` | `False` if the simulated dealer or plaintext multi-host TCP is in use |
+| `secure` | `False` if the simulated dealer, a Fission evaluator or plaintext multi-host TCP is in use |
 | `prng`, `prng_effective` | requested `cfg.mpc.prng` and its resolved tag |
 | `fss_prg`, `fss_prg_effective`, `fss_prg_rounds` | requested `cfg.mpc.fss_prg`, its resolved tag, and the ChaCha rounds (or `None`) |
 | `seed_bits` | PRG key size (128) |
@@ -68,5 +69,5 @@ Returns the security-relevant settings of the running session as a plain dict (b
 - **Hybrid HE linear layers** (`mpc.he_linear: True` on a 2-party preset, `prix.he`). Secure RNS-BFV backend: $N = 8192$, six 31-bit NTT primes ($\log_2 q \approx 186$), plaintext modulus $t = 2^l$ ($l = 45$ under FSS, 52 otherwise), every returned coefficient masked and flooded with 80 bits of statistical noise, keys/noise/masks from the OS CSPRNG. The server is rank 1, so the model must be secret-shared with `.make_private(src=1)`. Each layer costs one HE round trip for all rows plus one secure comparison (the $\mathbb{Z}_t \to \mathbb{Z}_{2^{64}}$ lift), so the dealer is still needed for those comparison keys. The TenSEAL backend (`mpc.he_backend: "seal"`) is an insecure toy and is rejected. Settings: the `mpc.he_*` keys in [`prix/config/default.yaml`](../prix/config/default.yaml).
 - **`prix.security.malicious_audit()` / `TranscriptAuditor`** is a transcript *consistency/debug check*. It offers **no protection against a malicious party**.
 - **`prix.security.RSS3Share`** (3-party replicated sharing) is experimental and unused by the presets. It raises unless enabled with `PRIX_EXPERIMENTAL_RSS3=1` or `prix.security.enable_experimental_rss3()`. It supports dealerless 3PC `mul` and `matmul` (`@`) with Party-2-assisted wrap-corrected truncation (exact up to 1 ulp for all $|z| < 2^{62}$; `exact_trunc=False` selects the older ABY3 local truncation with failure probability $|z|/2^{63}$), plus `to_additive()` / `from_additive()` conversions and nonlinearities (`relu`, `ltz`, ` softmax`).
-- **Fission.** The evaluator sees randomly *permuted*, not masked, plaintext values: for row-wise ops (softmax, LayerNorm) each row's multiset, under an independent column permutation per row; for elementwise ops the whole tensor's multiset. It computes in float64.
+- **Fission.** The evaluator sees randomly *permuted*, not masked, plaintext values: for row-wise ops (softmax, LayerNorm) each row's multiset, under an independent column permutation per row; for elementwise ops the whole tensor's multiset. It computes in float64. Shuffled activations can be aligned across layers to reconstruct weights (Li et al., 2026), so Fission has no simulation-based guarantee against the evaluator: every Fission configuration raises unless `mpc.allow_fission_reveal: True` or `PRIX_ALLOW_FISSION_REVEAL=1` is set.
 - **Input ranges.** LUT modes are exact only on their configured domains. The `default` preset sizes the softmax reciprocal from the sequence length and uses a range-extended, saturating `inv_sqrt` (variances in $[2^{-16}, 2^{16})$), but every other function's range is documented in [Modes & Configuration](modes_and_configuration.md#5-accuracy-and-valid-input-ranges) and is **not** checked at run time.

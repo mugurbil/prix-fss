@@ -25,13 +25,16 @@ import numpy as np
 import prix
 from prix import random as rand
 
+# Fission reveals permuted plaintext to its evaluator; tests opt in per case.
+fission_opt_in = mock.patch.dict(os.environ, {"PRIX_ALLOW_FISSION_REVEAL": "1"})
+
+
 # Presets checked for the dealer's view (fission's evaluator sees masked data
 # by design; it has its own tests).
 DEALER_VIEW_MODES = (
     (
         "default",
         "fss",
-        "fss_spline",
         "sigma",
         "curl",
         "wave",
@@ -308,16 +311,35 @@ class TestPRGs(unittest.TestCase):
         finally:
             rand._AES_LIB, rand._AES_ERROR = saved
 
-    def test_splitmix_is_rejected(self):
-        """SplitMix64 is unconditionally rejected."""
+    def test_prgs_outside_allowlist_are_rejected(self):
+        """Only allowlisted PRG tags pass, locally or agreed with peers."""
         from prix.dealer import check_prg_security
+        from prix.fss import resolve_fss_prg_tag
 
+        bad = "insecure-test-prg"
         with self.assertRaises(ValueError):
-            rand.resolve_prng_tag("splitmix64")
-        for ov in ({"mpc.prng": "splitmix64"}, {"mpc.fss_prg": "splitmix64"}):
+            rand.resolve_prng_tag(bad)
+        for name in (bad, "chacha8"):
+            with self.assertRaises(ValueError):
+                resolve_fss_prg_tag(name)
+        with prix.cfg.temp_override({"mpc.fss_prg_rounds": 8}):
+            with self.assertRaises(ValueError):
+                resolve_fss_prg_tag("chacha")
+        for ov in ({"mpc.prng": bad}, {"mpc.fss_prg": bad}):
             with prix.cfg.temp_override(ov):
                 with self.assertRaises(ValueError):
                     check_prg_security()
+        for kind in ("prng", "fss_prg"):
+            with self.assertRaises(ValueError):
+                rand.set_agreed_tag(kind, bad)
+        with self.assertRaises(ValueError):
+            rand.set_agreed_tag("prng", "chacha20")  # FSS-only tag
+        try:
+            rand._AGREED["fss_prg"] = bad
+            with self.assertRaises(ValueError):
+                check_prg_security()
+        finally:
+            rand.clear_agreed_tags()
         with prix.cfg.temp_override(
             {"mpc.prng": "auto", "mpc.fss_prg": "auto"}
         ):
@@ -381,7 +403,7 @@ class TestPRGs(unittest.TestCase):
                 self.assertEqual(config_hash(), h_auto)
 
     def test_default_presets_are_cryptographic_and_secure(self):
-        """No preset defaults to SplitMix64 or the simulated dealer."""
+        """No preset defaults to an insecure PRG or the simulated dealer."""
         from prix.config.config import PrixConfig
 
         for mode in sorted(PrixConfig._PRESET_FILES):
@@ -610,7 +632,6 @@ class TestFSSWorldSize(unittest.TestCase):
 
     FSS_MODES = (
         "fss",
-        "fss_spline",
         "wave",
         "sigma",
         "fusefss",
@@ -699,6 +720,7 @@ class TestFSSWorldSize(unittest.TestCase):
         self.assertIn("2-party only", message)
         self.assertEqual(protocol, "beaver")  # the session keeps its mode
 
+    @fission_opt_in
     def test_fission_without_evaluator_raises_and_restores_mode(self):
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("fission")
@@ -716,6 +738,7 @@ class TestFSSWorldSize(unittest.TestCase):
         self.assertIn("evaluator_size >= 1", msg_ov or "")
         np.testing.assert_allclose(relu_out, [0.0, 0.5, 1.5], atol=1e-2)
 
+    @fission_opt_in
     def test_fission_override_at_launch_spawns_evaluator(self):
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("crypten")
@@ -928,6 +951,7 @@ class TestDealerSecurity(unittest.TestCase):
         prof, keys = _run(_profile_party)
         self.assertEqual(prof["dealer"], "online")
         self.assertFalse(prof["simulated_dealer"])
+        self.assertFalse(prof["fission_reveal"])
         self.assertTrue(prof["secure"])
         self.assertEqual(prof["seed_bits"], 128)
         self.assertIn(prof["prng_effective"], ("aes128-ni", "chacha12"))
@@ -1970,6 +1994,33 @@ class TestFissionMasks(unittest.TestCase):
         bits = np.unpackbits(m1.view(np.uint8))
         self.assertAlmostEqual(bits.mean(), 0.5, delta=0.02)
 
+    def test_fission_requires_explicit_opt_in(self):
+        """Fission is refused without an opt-in and recorded as insecure."""
+        opt_in = {"mpc.allow_fission_reveal": True}
+        with mock.patch.dict(os.environ):
+            os.environ.pop(prix.FISSION_OPT_IN_ENV, None)
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("fission")
+                with self.assertRaisesRegex(ValueError, "allow_fission"):
+                    prix._check_fission_opt_in()
+                prix.cfg.mpc.allow_fission_reveal = True
+                prix._check_fission_opt_in()
+            with self.assertRaisesRegex(ValueError, "allow_fission"):
+                _run(_fission_party, mode="fission", timeout=120)
+            with self.assertRaisesRegex(ValueError, "allow_fission"):
+                _run(
+                    _fission_party,
+                    mode="crypten",
+                    overrides={"functions.exp.method": "fission"},
+                    timeout=120,
+                )
+            prof, _ = _run(
+                _profile_party, mode="fission", overrides=opt_in, timeout=300
+            )
+        self.assertTrue(prof["fission_reveal"])
+        self.assertFalse(prof["secure"])
+
+    @fission_opt_in
     def test_fission_end_to_end(self):
         out = _run(_fission_party, mode="fission")
         np.testing.assert_allclose(

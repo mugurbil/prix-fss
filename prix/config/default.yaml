@@ -14,6 +14,7 @@ encoder:
   bior_defer_shift: False    # Wave bior LUTs: return the output at precision f+s and fold the >> s into the next product's truncation (2 rounds)
   spline_scale_bits: 14     # FuseFSS deferred shift: extra output bits s (output at 2^(f+s)); null = gate's natural scale - f
   spline_defer_shift: False # FuseFSS spline gates: return output at precision f+s and fold >> s into the next product's truncation (1 round, 8 B/elem)
+  matmul_defer_shift: False # matmul/conv outputs stay at 2f; a FuseFSS spline gate reads them directly, every other consumer truncates once (egk only)
 functions:
   max:
     method: "tree"
@@ -150,9 +151,10 @@ mpc:
   active_security: False   # Beaver-sacrifice consistency check on mul/matmul/conv (prix.security); NOT malicious security
   dealer: "online"         # online: a separate, non-colluding dealer process (OnlineDealerServer, secure default) | offline: offline dealer process (OfflineDealerServer) ships pre-generated bundles | files: replay pre-generated .prixpre bundles from disk | simulated: INSECURE simulated dealer (parties derive randomness from shared seeds; NO privacy; needs simulated_dealer: True)
   simulated_dealer: False  # explicit opt-in to the insecure simulated dealer (mpc.dealer: "simulated"); also PRIX_SIMULATED_DEALER=1; recorded by prix.security_profile()
+  allow_fission_reveal: False  # explicit opt-in to Fission (mode "fission" or any method "fission"): the evaluator sees permuted plaintext activations, so it is NOT private; also PRIX_ALLOW_FISSION_REVEAL=1; recorded by prix.security_profile()
   prng: "auto"             # stream PRG for triples / masks (128-bit keys): auto (aes128-ni on CPU with AES-NI, else chacha12) | aes128-ni | chacha12 | siphash24
-  fss_prg: "auto"          # PRG for DPF/DCF trees (128-bit seeds): auto (aes128-ni on CPU with AES-NI, else chacha<fss_prg_rounds>) | aes128-ni (fixed-key AES MMO) | chacha | chacha8 | chacha12 | chacha20
-  fss_prg_rounds: 12       # ChaCha rounds when fss_prg resolves to chacha (8 | 12 | 20)
+  fss_prg: "auto"          # PRG for DPF/DCF trees (128-bit seeds): auto (aes128-ni on CPU with AES-NI, else chacha<fss_prg_rounds>) | aes128-ni (fixed-key AES MMO) | chacha | chacha12 | chacha20
+  fss_prg_rounds: 12       # ChaCha rounds when fss_prg resolves to chacha (12 | 20)
   protocol: "beaver"
   cmp: "onehot"    # comparison without FSS (protocol beaver): gmw = A2B + carry-lookahead circuit + B2A (8 rounds, ~168 B/elem) | onehot = dealer cumulative step bitmasks + DP-balanced chunks (prix.onehot_cmp: 2 rounds, ~9.1 B/elem, exact for |x| < 2^(cmp_bits-1)); fused 2-round ReLU and shared-r multi-gating; onehot also serves equality (>= 2 computing parties)
   cmp_bits: 48     # onehot: ring width of the comparison; dealer material with cmp_chunk_bits: 0 is ~0.3 KB/elem at 32, ~0.84 KB at 48, ~2.0 KB at 64 bits

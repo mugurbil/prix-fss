@@ -1353,6 +1353,7 @@ def evaluate_he_linear_layer(
     import jax.numpy as jnp
 
     from prix.array import Array
+    from prix.array import _to_base_precision
     import prix.communicator as comm
     from prix.config import cfg
     from prix.encoder import encode
@@ -1375,6 +1376,8 @@ def evaluate_he_linear_layer(
         c, world_size = None, 1
     if world_size != 2 or not isinstance(x, Array):
         return _matmul_fallback(x, weight, bias)
+
+    x = _to_base_precision(x)
 
     rank = c.get_rank()
     w_shape = tuple(weight.shape)

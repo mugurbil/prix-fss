@@ -12,6 +12,7 @@ encoder:
   wavelet_method: "minimax"
   haar_sampling: "left"   # SIGMA stores f at the truncated index
   lut_shift: "exact"
+  matmul_defer_shift: True   # FuseFSS folds the producing GEMM's truncation into the gate: GeLU/SiLU read the 2f matmul output directly
 functions:
   max:
     method: "tree"

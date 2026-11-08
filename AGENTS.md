@@ -68,7 +68,7 @@ Do not weaken these for convenience, including in tests or benchmarks:
 
 - `mpc.dealer: "simulated"` (`SimulatedDealer`) gives each party the other's randomness. It needs an explicit opt-in (`mpc.simulated_dealer`, `PRIX_SIMULATED_DEALER=1`) and is for cost measurement only. Tests opt in per case; benchmarks use `provenance.use_simulated_dealer()` in the parent process.
 - `mpc.dealer: "online"` (`OnlineDealerServer`) is the default. Its dealer must never see inputs or weights: static weights use masked-weight correlations.
-- PRGs are cryptographic with 128-bit OS-entropy seeds (`auto`, `aes128-ni`, `chacha12`, `siphash24`); non-cryptographic PRGs like SplitMix64 are rejected; an explicit AES request without AES-NI raises rather than falling back.
+- PRGs are cryptographic with 128-bit OS-entropy seeds (`auto`, `aes128-ni`, `chacha12`, `siphash24`; FSS trees also `chacha20`); every other PRG is rejected, including tags agreed with peers; an explicit AES request without AES-NI raises rather than falling back.
 - Insecure local truncation (`encoder.truncation: "crypten"`, `encoder.lut_indexing: "crypten"` or `"wave_prob"`, `encoder.lut_shift: "local"`) is unconditionally rejected. PriX uses secure interactive truncation (`egk`, `exact`).
 - Offline bundles are single-use. The transport stays pickle-free, multi-host TCP requires rank-bound TLS (`tls=False` is an explicit, recorded opt-in), and TLS covers the dealer too.
 - Describe guarantees as semi-honest with a non-colluding dealer. `malicious_audit`, `active_security` and RSS3 are not malicious security.

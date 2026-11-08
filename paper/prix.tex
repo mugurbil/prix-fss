@@ -115,12 +115,12 @@ We reimplement these protocols on a common substrate and find that their approxi
 We trace these failures to the inverse square root in LayerNorm and RMSNorm, whose inputs in real models span 12 orders of magnitude, and to the first-order truncation bias of piecewise-constant lookup tables.
 
 We present \textbf{PriX}, an MPC framework for transformers built on JAX that compiles local protocol steps into fused XLA kernels across CPU, GPU, and TPU clusters.
-PriX unifies 10 protocol presets spanning 8 protocol families behind a single API and fixed-point layer, supporting both private inference and secret-shared reverse-mode autograd.
+PriX unifies 9 protocol presets spanning 7 protocol families behind a single API and fixed-point layer, supporting both private inference and secret-shared reverse-mode autograd.
 Its default mode evaluates nonlinearities via FSS or 2-round dealer-assisted one-hot comparisons, first-order splines fitted at Chebyshev nodes, a four-window range-extended inverse square root, and tail-safe gating.
 On 12-layer BERT-base, PriX reproduces the plaintext prediction on every evaluated SST-2, MRPC, and MNLI example, achieving $6.4\times$ lower block error than SIGMA with \FssVsSigmaRoundsPct\% fewer rounds and \FssVsSigmaKeyPct\% smaller keys.
 On real checkpoints (Qwen3, SmolLM2, Gemma~3, Gemma~2, ViT), PriX maintains high fidelity where prior methods diverge.
 Pruned limb-decomposed ring GEMMs and fused kernel execution make PriX \cpuLlmSpeedupGeomean$\times$ faster than CrypTen on Intel Xeon CPU (\cpuLlmOnlineSpeedupGeomean$\times$ online), \gpuLlmSpeedupGeomean$\times$ on Tesla T4, and \aLlmSpeedupGeomean$\times$ on A100.
-Finally, our cryptographic audit identifies and patches critical input-recovery flaws in published artifacts of FuseFSS (unshared mask-dependent polynomial payloads in offline keys and scalar batch mask reuse, recovering 4,000 of 4,000 activations to 0 ULP) and SHAFT.
+Finally, our cryptographic audit identifies and patches critical input-recovery flaws in published artifacts of FuseFSS (unshared mask-dependent polynomial payloads in offline keys and scalar batch mask reuse, recovering 4,000 of 4,000 activations to 0 ULP) and SHAFT (unreduced periodic Fourier masks, recovering 5,000 of 5,000 activations to 0 ULP).
 \end{abstract}
 
 %======================================================================
@@ -142,7 +142,7 @@ A recent line of specialized protocols has cut this overhead:
     \item \textbf{Fourier series.} SHAFT~\cite{kei2025shaft} computes activations via one-round trigonometric triples and evaluates $\operatorname{Softmax}$ via a numerical ODE solver.
     \item \textbf{Piecewise polynomials.} PUMA~\cite{dong2023puma}, BOLT~\cite{pang2024bolt}, and Nimbus~\cite{li2024nimbus} evaluate low-degree polynomials selected by secure comparison circuits.
     \item \textbf{Fused gates.} FuseFSS~\cite{fusefss2026} schedules interval comparisons and polynomial evaluation into single-gate FSS lookups.
-    \item \textbf{Third-party evaluation.} Fission~\cite{ugurbil2025fission} delegates nonlinearities to a third non-colluding party operating on randomly permuted plaintext activations.
+    \item \textbf{Third-party evaluation.} Fission~\cite{ugurbil2025fission} delegates nonlinearities to a third non-colluding party operating on randomly permuted plaintext activations. The permutation hides positions, not values, so this approach falls outside the threat model of the presets we evaluate (\S\ref{sec:security}).
 \end{itemize}
 
 Despite these innovations, two fundamental problems hinder the field.
@@ -160,12 +160,12 @@ Our root-cause analysis isolates two primary failure modes: normalization inputs
 
 To resolve these challenges, we introduce \textbf{PriX} (\emph{Private Transformers Accelerated with JAX}), a high-performance MPC framework built on JAX and XLA~\cite{bradbury2018jax}.
 PriX compiles the local computation between communication rounds into fused XLA kernels on CPUs, GPUs, and TPUs, eliminating Python interpreter overhead.
-PriX unifies 10 protocol presets spanning 8 protocol families behind one API and one fixed-point layer.
+PriX unifies 9 protocol presets spanning 7 protocol families behind one API and one fixed-point layer.
 PriX provides three accurate modes for private transformers:
 \begin{enumerate}
     \item \texttt{default} ($N \ge 2$, Beaver/one-hot): Combines 2-round dynamic-programming-balanced one-hot comparisons, exact floor spline indexing, 4-window range-extended $\operatorname{inv\_sqrt}$, and tail-safe Chebyshev splines (87 rounds, 79.2 MB online, 1.71 GB offline material, 0.00021 block MAE on BERT-base $L=128$).
-    \item \texttt{fss} ($N=2$, FSS): Evaluates identical Chebyshev splines and range-extended tables via Wave DPFs and early-terminated DCFs (62 rounds, 72.6 MB online, 1.02 GB keys, 0.00021 block MAE; \FssVsSigmaRoundsPct\% fewer rounds, \FssVsSigmaKeyPct\% smaller keys, and \FssVsSigmaTimeX$\times$ faster CPU execution than SIGMA).
-    \item \texttt{fusefss} ($N=2$, FSS): Single-gate degree-2 spline evaluation via leaf-folded vector DCFs and wrap-safe polynomial tables (64 rounds, 44.1 MB online, 1.81 GB keys, 0.00082 block MAE; \FusefssVsSigmaOnlinePct\% less online traffic than SIGMA; 2 rounds / 16 B per GeLU, or 1 round / 8 B deferred).
+    \item \texttt{fss} ($N=2$, FSS): Evaluates activations and softmax's $\exp$ as 1-round degree-2 spline gates whose output shift is deferred into the next product and which read the producing matmul's untruncated output, and the remaining Chebyshev splines and range-extended tables via Wave DPFs and early-terminated DCFs (\FssVsSigmaRoundsPct\% fewer rounds, \FssVsSigmaKeyPct\% smaller keys, and \FssVsSigmaTimeX$\times$ faster CPU execution than SIGMA).
+    \item \texttt{fusefss} ($N=2$, FSS): Single-gate degree-2 spline evaluation via leaf-folded vector DCFs and wrap-safe polynomial tables (2 rounds / 16 B per GeLU, or 1 round / 8 B deferred, with the producing matmul's truncation folded into the gate).
 \end{enumerate}
 
 \paragraph{Contributions.}
@@ -174,7 +174,7 @@ PriX provides three accurate modes for private transformers:
     \item \textbf{Depth-robust, range-extended protocol primitives.} We introduce first-order splines fitted at Chebyshev nodes (Proposition~\ref{prop:spline}), an oblivious 4-window range-extended inverse square root spanning $[2^{-16}, 2^{16})$ (extended to $[2^{-16}, 2^{24})$ with variance prescaling), and tail-safe gating. On 12-layer BERT-base, PriX reproduces 100\% of plaintext predictions across SST-2, MRPC, and MNLI; on a single block, it achieves $6.4\times$ lower error than SIGMA with fewer rounds and smaller keys.
     \item \textbf{Communication- and key-optimal protocols.} We propose a 2-round $N$-party dealer-assisted comparison ($\Pi_{\text{OneHot-Cmp}}$: 9.13 B online, 840 B dealer material) with shared-$r$ multi-threshold gating (11.38 B) and Beaver-free ReLU. We also design a repaired, coarse-indexed, wrap-safe fused spline gate ($\Pi_{\text{FuseFSS}}$: 24\% smaller GeLU keys and $3.5\times$ less online traffic than SIGMA).
     \item \textbf{Compiled substrate, secret-shared autograd, and sharding.} PriX evaluates exact $\Zring$ GEMMs via pruned limb decomposition on floating-point and INT8 units, executes secret-shared reverse-mode autograd for private training (matching plaintext MNIST accuracy within 0.06\%), and provides intra-party SPMD mesh sharding across multi-accelerator nodes without extra cross-party rounds.
-    \item \textbf{Cryptographic audit and vulnerability disclosures.} We identify and repair critical input-recovery flaws in upstream artifacts of FuseFSS~\cite{fusefss2026} (unshared mask-dependent payload differences in offline keys allowing single-party mask recovery in 4,000 of 4,000 trials, and scalar batch mask reuse) and SHAFT~\cite{kei2025shaft} (unreduced periodic masks), alongside empirical verification of probabilistic truncation across $5.27 \times 10^8$ real-model operations.
+    \item \textbf{Cryptographic audit and vulnerability disclosures.} We identify and repair critical input-recovery flaws in upstream artifacts of FuseFSS~\cite{fusefss2026} (unshared mask-dependent payload differences in offline keys allowing single-party mask recovery in 4,000 of 4,000 trials, and scalar batch mask reuse) and SHAFT~\cite{kei2025shaft} (unreduced periodic Fourier masks allowing exact recovery in 5,000 of 5,000 trials under the default provider), alongside empirical verification of probabilistic truncation across $5.27 \times 10^8$ real-model operations.
 \end{itemize}
 
 %======================================================================
@@ -243,7 +243,7 @@ The primary setting consists of two computing parties $P_0$ (evaluator/server) a
 The dealer does not collude with either party.
 In $N$-party presets (\texttt{default}, \texttt{poly}, \texttt{crypten}), up to $N-1$ computing parties may be corrupted.
 PriX guarantees that no party learns any information about the other party's private inputs or model weights beyond the output and public model metadata (layer shapes and sequence lengths).
-Opt-in relaxations are explicitly isolated: revealed MoE routing opens expert indices, speculative decoding opens accepted token counts, and \texttt{fission} reveals permuted plaintext activations to a third party (\S\ref{sec:security}).
+Opt-in relaxations are explicitly isolated: revealed MoE routing opens expert indices, speculative decoding opens accepted token counts, and the Fission evaluator mode, which requires an explicit opt-in (\texttt{mpc.allow\_fission\_reveal}), reveals permuted plaintext activations to a third party. Fission is not a preset and is excluded from our evaluation (\S\ref{sec:security}).
 
 %======================================================================
 \section{Cryptographic Nonlinearity Protocols}
@@ -293,13 +293,13 @@ Because piecewise-constant tables have $O(h)$ bias whose sign matches $f'$, thei
 \begin{enumerate}
     \item \emph{Round 1 (Sign \& Interval Indexing):} Evaluate $\share{b_{\text{neg}}} = \share{\mathbf{1}\{x < 0\}}$ and $\share{b_{\text{in}}} = \share{\mathbf{1}\{|x| < B\}}$.
     \begin{itemize}
-        \item In \texttt{fss} ($N=2$): Open $\hat{x} = x + r_{\text{in}}$ (8 B). Evaluate Wave prefix-parity DPF with wrap check $\Pi^{\text{TR}}$ at shift $s=13$ for one-hot shares $\share{\mathbf{e}_k}$ and offset $\share{\delta}$, plus early-terminated DCFs for $\share{b_{\text{neg}}}, \share{b_{\text{in}}}$.
+        \item In \texttt{fss\_lut} ($N=2$; the \texttt{fss} preset with these tables in place of its spline gates): Open $\hat{x} = x + r_{\text{in}}$ (8 B). Evaluate Wave prefix-parity DPF with wrap check $\Pi^{\text{TR}}$ at shift $s=13$ for one-hot shares $\share{\mathbf{e}_k}$ and offset $\share{\delta}$, plus early-terminated DCFs for $\share{b_{\text{neg}}}, \share{b_{\text{in}}}$.
         \item In \texttt{default} ($N \ge 2$): Execute $\Pi_{\text{OneHot-Cmp}}$ opening $x+r$ and 27 mask bits (11.38 B, 2 rounds), yielding $\share{b_{\text{neg}}}$, $\share{b_{\text{in}}}$, and Beaver-free negative part $\share{x_{\text{neg}}} = \share{x \cdot \mathbf{1}\{x < 0\}}$. Compute exact floor index $\lfloor |x| / 2^s \rfloor$ via 1 one-hot comparison.
     \end{itemize}
     \item \emph{Spline Evaluation:} Gather $\share{c} = \sum_k \share{e_k} c_k$, $\share{d} = \sum_k \share{e_k} d_k$. Compute $\share{y_{\text{lut}}} = \share{c} + \mathsf{TruncPr}(\share{d} \cdot \share{\delta}, s)$.
     \item \emph{Tail-Safe Output:} Compute $\share{\operatorname{ReLU}(x)} = \share{x} - \share{x_{\text{neg}}}$, and output $\share{y} = \share{\operatorname{ReLU}(x)} - \mathsf{TruncPr}(\share{b_{\text{in}}} \cdot \share{y_{\text{lut}}}, f)$.
 \end{enumerate}
-\textbf{Cost:} \texttt{fss}: 3 rounds, 64.3 B/elem online, 1,416 B key (MAE $1.19 \times 10^{-4}$); \texttt{default}: 9 rounds, 75.8 B/elem online, 2,648 B dealer (MAE $1.19 \times 10^{-4}$).
+\textbf{Cost:} \texttt{fss\_lut}: 3 rounds, 64.3 B/elem online, 1,416 B key (MAE $1.19 \times 10^{-4}$); \texttt{default}: 9 rounds, 75.8 B/elem online, 2,648 B dealer (MAE $1.19 \times 10^{-4}$).
 }
 
 \subsection{Range-Extended Normalization (\texorpdfstring{$\operatorname{inv\_sqrt}$}{inv\_sqrt})}
@@ -391,6 +391,7 @@ PriX \texttt{onehot} (\texttt{default}, CDF, $C=5$) & $\Zring$ & $N \ge 2$ & 2 &
 \label{sec:fusefss_protocol}
 FuseFSS~\cite{fusefss2026} proposed evaluating degree-$d$ piecewise polynomials via fused FSS gates.
 PriX reconstructs and hardens this construction ($\Pi_{\text{FuseFSS}}$): coarse index comparison ($f_{\text{idx}} = 6$) cuts vDCF depth from 20 to 10; leaf-folded vector DCFs save 16 B/elem key material; cyclic summation-by-parts eliminates separate wrap queries; and wrap-safe public tables $(W_{\text{lo}}, W_{\text{hi}})$ correct modular wrap-around at reduced polynomial precision ($f_{\text{poly}} \in \{11, 12\}$).
+As in FuseFSS, the truncation of the producing linear layer is folded into the gate: the matmul leaves its output at scale $2^{2f}$, and the gate reads the opened $\hat{x}$ at that scale through its index shift $2f - f_{\text{idx}}$ and polynomial shift $2f - f_{\text{poly}}$, removing one $\Pi^{\text{ARS}}$ (1 round, 8 B/elem and its key) from every linear + GeLU/SiLU pair (\texttt{encoder.matmul\_defer\_shift}).
 
 \protocolbox{Protocol $\Pi_{\text{FuseFSS}}$: Fused Spline Evaluation via Vector DCF}{prot:fusefss}{
 \textbf{Parameters:} Degree $d=2$ ($p = 3$), $m=16$ intervals $[a_i, a_{i+1})$. Scale $f=16$, coarse index $f_{\text{idx}} = 6$ ($k=10$), polynomial scale $f_{\text{poly}} \in \{11, 12\}$.
@@ -415,7 +416,7 @@ PriX reconstructs and hardens this construction ($\Pi_{\text{FuseFSS}}$): coarse
 \begin{table*}[t]
 \centering
 \small
-\caption{The 10 protocol presets unified in PriX. Rounds and traffic are measured for one batched $\operatorname{GeLU}$ over 4,096 elements in $[-4, 4]$ ($f = 16$, 2 parties): rounds are synchronous network wait points; traffic is bytes sent per element by each party (for \texttt{fission}, to the evaluator). Truncation specifies both LUT indexing (right-shift by $\mathfrak{j}$) and product rescaling (right-shift by $f$).}
+\caption{The 9 protocol presets unified in PriX. Rounds and traffic are measured for one batched $\operatorname{GeLU}$ over 4,096 elements in $[-4, 4]$ ($f = 16$, 2 parties): rounds are synchronous network wait points; traffic is bytes sent per element by each party. Truncation specifies both LUT indexing (right-shift by $\mathfrak{j}$) and product rescaling (right-shift by $f$).}
 \label{tab:protocol_landscape}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{lllccc}
@@ -423,7 +424,7 @@ PriX reconstructs and hardens this construction ($\Pi_{\text{FuseFSS}}$): coarse
 \textbf{Preset} & \textbf{Activation / Nonlinearity Method} & \textbf{LUT Indexing / Product Truncation} & \textbf{Rounds} & \textbf{Traffic} & \textbf{Parties ($N$)} \\
 \midrule
 \texttt{default} & Chebyshev spline LUT + tail-safe gating & Exact floor via one-hot comparison / $\mathsf{TruncPr}$ & 9 & 75.8 B/elem & $N \ge 2$ \\
-\texttt{fss} & Chebyshev spline LUT + Wave DPF / DCF & Grotto DPF + wrap DCF, deferred shift / $\mathsf{TruncPr}$ & 3 & 64.3 B/elem & 2 \\
+\texttt{fss} & Deferred degree-2 spline via leaf-folded vDCF & Fused interval comparison, shift deferred into next product / $\mathsf{TruncPr}$ & 1 & 8.0 B/elem & 2 \\
 \texttt{fusefss} & Fused degree-2 spline via leaf-folded vDCF & Fused interval comparison / 18-bit $\Pi^{\text{ARS}}$ (or 1 rd deferred) & 2 & 16.0 B/elem & 2 \\
 \texttt{wave} & Biorthogonal wavelet LUT ($\text{bior}(5,3)$)~\cite{reis2025wave} & Grotto DPF + wrap DCF, deferred shift / $\mathsf{TruncPr}$ & 2 & 40.0 B/elem & 2 \\
 \texttt{sigma} & Pointwise DPF LUT + DCF~\cite{gupta2024sigma} & SIGMA $\Pi^{\text{TR}}$ indexing / $\Pi^{\text{ARS}}$ truncation & 6 & 56.3 B/elem & 2 \\
@@ -431,7 +432,6 @@ PriX reconstructs and hardens this construction ($\Pi_{\text{FuseFSS}}$): coarse
 \texttt{shaft} & 1-Round Fourier Series + ODE Softmax~\cite{kei2025shaft} & Probabilistic $\mathsf{TruncPr}$ & 5 & 43.4 B/elem & $N \ge 2$ \\
 \texttt{poly} & PUMA/BOLT/Nimbus Piecewise Polynomials~\cite{dong2023puma,pang2024bolt,li2024nimbus} & Probabilistic $\mathsf{TruncPr}$ & 8 & 91.4 B/elem & $N \ge 2$ \\
 \texttt{crypten} & Limit Exp + Newton--Raphson Reciprocal/InvSqrt~\cite{knott2021crypten} & Probabilistic $\mathsf{TruncPr}$ & 81 & 760.0 B/elem & $N \ge 2$ \\
-\texttt{fission} & Hybrid Permute-and-Reveal Evaluator~\cite{ugurbil2025fission} & Plaintext exact float64 & 1 & 8.0 B/elem & $N \ge 2$ (+1 eval) \\
 \bottomrule
 \end{tabular}%
 }
@@ -439,7 +439,7 @@ PriX reconstructs and hardens this construction ($\Pi_{\text{FuseFSS}}$): coarse
 
 \subsection{Unified Protocol Presets}
 \label{sec:presets}
-Table~\ref{tab:protocol_landscape} presents all 10 protocol presets supported in PriX, sharing the exact same fixed-point representation ($\Zring$, $f = 16$).
+Table~\ref{tab:protocol_landscape} presents all 9 protocol presets supported in PriX, sharing the exact same fixed-point representation ($\Zring$, $f = 16$).
 All presets strictly enforce secure interactive truncation ($\mathsf{TruncPr}$ or $\Pi^{\text{ARS}}$); insecure local share shifts are unconditionally rejected across the entire library.
 
 %======================================================================
@@ -593,7 +593,7 @@ Accuracy is evaluated against plaintext 32-bit floating-point execution.
 \subsection{Compiler Isolation: PriX vs.\ CrypTen}
 \label{sec:eval_crypten}
 To isolate the speedup resulting from XLA compilation, limb-GEMM fusion, and asynchronous execution from mathematical approximation differences, we evaluate PriX and CrypTen on identical protocol mathematics.
-Both frameworks execute the five CrypTen-compatible presets (\texttt{crypten}, \texttt{poly}, \texttt{shaft}, \texttt{curl}, \texttt{fission}) across 5 model architectures (\texttt{BertTiny}, \texttt{BertBase}, \texttt{GPT2}, \texttt{Llama-768}, \texttt{ModernBERT}) at sequence length $L = 16$.
+Both frameworks execute the four CrypTen-compatible presets (\texttt{crypten}, \texttt{poly}, \texttt{shaft}, \texttt{curl}) across 5 model architectures (\texttt{BertTiny}, \texttt{BertBase}, \texttt{GPT2}, \texttt{Llama-768}, \texttt{ModernBERT}) at sequence length $L = 16$.
 
 Across all \cpuNumConfigs{} matched configurations (Figure~\ref{fig:crypten_speedups} and Appendix~\ref{app:full_tables}):
 \begin{itemize}
@@ -641,15 +641,14 @@ Across all models, secret-shared training matches plaintext convergence within 0
 
 Table~\ref{tab:fss_summary} and Figure~\ref{fig:fss_landscape} compare the non-linear protocol presets on a full \texttt{BERT-base} block ($d=768$, sequence length $L=128$):
 \begin{itemize}
-    \item \textbf{\texttt{fss} vs.\ SIGMA:} PriX \texttt{fss} achieves \textbf{0.00021} block MAE ($6.4\times$ lower than SIGMA's 0.00135) while cutting round count by \textbf{\FssVsSigmaRoundsPct\%} (62 vs.\ 75 rounds), online traffic by \textbf{\FssVsSigmaOnlinePct\%} (72.6 vs.\ 78.9 MB 1P), offline key storage by \textbf{\FssVsSigmaKeyPct\%} (1.02 vs.\ 2.07 GB 1P), and executing \textbf{\FssVsSigmaTimeX$\times$} faster on CPU (4.51 s vs.\ 6.11 s).
-    \item \textbf{\texttt{fusefss}:} PriX \texttt{fusefss} reduces online traffic to \textbf{44.1 MB 1P} (\textbf{\FusefssVsSigmaOnlinePct\%} lower than SIGMA) in 64 rounds with 0.00082 block MAE and 4.26 s CPU execution.
+    \item \textbf{\texttt{fss} vs.\ SIGMA:} PriX \texttt{fss} cuts round count by \textbf{\FssVsSigmaRoundsPct\%}, online traffic by \textbf{\FssVsSigmaOnlinePct\%}, offline key storage by \textbf{\FssVsSigmaKeyPct\%}, and executes \textbf{\FssVsSigmaTimeX$\times$} faster on CPU.
     \item \textbf{\texttt{default} (Non-FSS):} Evaluated without FSS via 2-round $\Pi_{\text{OneHot-Cmp}}$, \texttt{default} achieves identical 0.00021 block MAE in 87 rounds, 79.2 MB 1P online traffic, and 4.95 s CPU time.
     \item \textbf{Wave, Curl, and SHAFT:} Wave (61 rounds, 3.36 s) incurs $13.4\times$ higher error (0.00281 MAE); Curl trades $91\times$ worse MAE (0.01916); and SHAFT requires 211 rounds, 203.2 MB online traffic, and 7.96 s CPU time.
 \end{itemize}
 
 \paragraph{Network latency scaling.}
 Table~\ref{tab:net} details block execution under local loopback, LAN (0.2 ms RTT, 10 Gbps), and WAN (40 ms RTT, 100 Mbps) links.
-On WAN, round count dominates: \texttt{fss} executes in \textbf{3.47 s} and \texttt{default} in \textbf{3.54 s}, outperforming Wave (4.70 s), FuseFSS (6.46 s), SIGMA (8.23 s), and SHAFT (8.44 s).
+On WAN, round count dominates: \texttt{default} executes in \textbf{3.54 s}, outperforming Wave (4.70 s), SIGMA (8.23 s), and SHAFT (8.44 s).
 
 \begin{table}[t]
 \centering
@@ -779,16 +778,19 @@ To empirically verify this bound, we instrumented all \textbf{$5.27 \times 10^8$
 Our audit uncovered critical input-recovery vulnerabilities in two published systems:
 \begin{itemize}
     \item \textbf{FuseFSS~\cite{fusefss2026} (ICML 2026):} In the official C++ artifact (\texttt{ponyyuhan/FuseFSS} at commit \texttt{6f8dbbe}), mask-aware interval compilation (\texttt{translate\_payload\_lookup} in \texttt{operator\_spec.hpp}) re-expands each piece's polynomial at $-r_{\text{in}}$, producing $r_{\text{in}}$-dependent coefficients $(c_0 - c_1 r_{\text{in}} + c_2 r_{\text{in}}^2, \, c_1 - 2 c_2 r_{\text{in}}, \, c_2)$. For input widths exceeding 16 bits---including the default 64-bit \texttt{GpuSecureSufProgram} path---\texttt{gen\_interval\_lut\_v2} (\texttt{src/interval\_lut.cpp}) and \texttt{gen\_dmpf\_key} (\texttt{src/dmpf.cpp}) store consecutive payload differences $\Delta_i = \mathrm{payload}_i - \mathrm{payload}_{i+1}$ \textbf{unshared} in both parties' offline keys. From a single party's offline key and the public spline specification alone, solving $2 \Delta c_2 (-r_{\text{in}}) \equiv \delta_1 - \Delta c_1 \pmod{2^{64}}$ across the cyclic piece order uniquely recovers $r_{\text{in}}$ in \textbf{4,000 of 4,000 trials} (across 24-, 32-, 48-, and 64-bit inputs), revealing every activation $x = \hat{x} - r_{\text{in}}$ to \textbf{exact 0-ULP precision} upon opening $\hat{x}$. Separately, the GPU model benchmark (\texttt{bench\_fusefss\_model.cpp}) reuses a single scalar mask $r$ across an entire activation tensor, leaking all pairwise differences $\hat{x}_i - \hat{x}_j = x_i - x_j$ in the clear, while \texttt{PaperStrictSharedX} reconstructs $x$ in plaintext on the host. PriX's \texttt{fusefss} repairs both flaws: mask-dependent monomials $\rho = (1, -r_{\text{poly}}, r_{\text{poly}}^2)$ are secret-shared inside leaf-folded vector-DCF correction words masked under the peer's PRG seed, and each element uses an independent uniform mask $r \leftarrow \Zring$.
-    \item \textbf{SHAFT~\cite{kei2025shaft}:} SHAFT evaluates Fourier series by opening $\delta = x - t$ with $t \in [0, P)$ without reducing modulo period $P$, revealing $x \in [\delta, \delta + P)$.
-    PriX's \texttt{shaft} samples $t \leftarrow \Zring$ and reduces modulo $P \cdot 2^f$ locally, guaranteeing uniform masking.
+    \item \textbf{SHAFT~\cite{kei2025shaft} (NDSS 2025):} In the official artifact (\texttt{andeskyl/SHAFT} at commit \texttt{e7536c9}), every Fourier-evaluated activation (GeLU, erf, SiLU, sigmoid, tanh) opens the masked input $\delta = x - t$ in the clear (\texttt{\_fourier\_series} in \texttt{approximations.py}), but the trigonometric-triple provider draws the mask as a \emph{real} value $t \leftarrow \mathcal{U}[0, P)$ and never reduces it modulo the period $P$ (\texttt{generate\_trig\_triple} in \texttt{tfp\_provider.py}/\texttt{ttp\_provider.py}). The opening therefore lies in $(x - P, x]$, so either party learns $x \in [\delta, \delta + P)$ from the public period alone. Under the trusted-first-party provider---the artifact's and our harness's default---the triple is shared with $\mathsf{src}=0$, so the mask holder additionally knows $t$ and recovers $x = \delta + t$ exactly: driving the artifact's own \texttt{generate\_trig\_triple} and \texttt{\_fourier\_series} recovers \textbf{5,000 of 5,000} Fourier arguments (1{,}000 each across the five activations, periods $P \in \{4,5,8,16\}$) to \textbf{exact 0-ULP precision}, while the $[\delta, \delta + P)$ interval contains the true input in every trial. PriX's \texttt{shaft} instead samples $t \leftarrow \Zring$ and reduces modulo $P \cdot 2^f$ locally, which hides $x \bmod P$ perfectly at identical cost.
 \end{itemize}
 
-\paragraph{Opt-in leakage and PRG overhead.}
-PriX's \texttt{fission} mode evaluates nonlinearities on permuted plaintext activations using independent per-row column permutations.
-While this disrupts the cross-row token Gram matrix $X X^\top$, activation multisets remain exposed.
-Following Li et al.~\cite{li2026shuffling}, who showed that shuffled activations can be aligned across layers to reconstruct weights, \texttt{fission} does not achieve simulation-based cryptographic privacy and is categorized as an experimental leakage baseline.
+\paragraph{Fission is not a preset.}
+Fission~\cite{ugurbil2025fission} sends each nonlinearity's input to a third, non-colluding evaluator as plaintext under a random permutation, so the evaluator learns every activation value; only its position is hidden.
+PriX's implementation draws an independent column permutation for every row, which hides the cross-row token Gram matrix $X X^\top$, but each row's multiset of activations remains exposed, together with its statistics (maxima, means and variances for $\operatorname{Softmax}$ and $\operatorname{LayerNorm}$).
+Li et al.~\cite{li2026shuffling} showed that shuffled activations can be aligned across layers to reconstruct weights.
+Fission therefore admits no simulation-based proof against the evaluator, and its costs (1 round, exact float64 nonlinearities) are not comparable with those of the presets.
+PriX keeps the Fission evaluator mode in the library only behind an explicit opt-in (\texttt{mpc.allow\_fission\_reveal} or \texttt{PRIX\_ALLOW\_FISSION\_REVEAL=1}); \texttt{prix.security\_profile()} reports such sessions as insecure, and we exclude it from every table and figure.
 
-Table~\ref{tab:prg} quantifies PRG overhead: software ChaCha8/12/20 induces a \textbf{16.5$\times$--47.9$\times$} slowdown on FSS tree-heavy presets (\texttt{sigma}, \texttt{wave}), whereas PriX \texttt{default} (using $\Pi_{\text{OneHot-Cmp}}$) experiences only a 0.97$\times$--1.18$\times$ impact, making it practical on hardware lacking AES-NI.
+\paragraph{PRG overhead.}
+
+Table~\ref{tab:prg} quantifies PRG overhead: software ChaCha12/20 induces a \textbf{25.1$\times$--47.9$\times$} slowdown on FSS tree-heavy presets (\texttt{sigma}, \texttt{wave}), whereas PriX \texttt{default} (using $\Pi_{\text{OneHot-Cmp}}$) experiences only a 1.02$\times$--1.18$\times$ impact, making it practical on hardware lacking AES-NI.
 
 \begin{table}[t]
 \centering
@@ -899,7 +901,7 @@ Computational indistinguishability reduces directly to the pseudo-randomness of 
     \item \emph{Sum and Inversion:} Compute $\share{S} = \sum_{j=1}^L \share{e_j}$ locally. Evaluate $\share{I} = \operatorname{recip}(\share{S})$ via 2-round Chebyshev reciprocal over $[1, L]$.
     \item \emph{Normalization:} Output probability vector $\share{p_j} = \mathsf{TruncPr}(\share{e_j} \cdot \share{I}, f)$ in 1 Beaver multiplication round.
 \end{enumerate}
-\textbf{Cost:} 22 rounds in \texttt{fss}, 25 rounds in \texttt{default}.
+\textbf{Cost:} 20 rounds in \texttt{fss}, 25 rounds in \texttt{default}.
 }
 
 \subsection{Kogge--Stone Carry-Lookahead Comparison Circuit}
@@ -1024,28 +1026,28 @@ In local evaluation, speculative decoding achieves a $1.8\times$--$2.4\times$ wa
 \label{app:full_tables}
 %======================================================================
 
-Tables~\ref{tab:all_hardware_llm} and~\ref{tab:all_hardware_ops} report complete measurements across all 75 configurations on Intel Xeon CPU, Tesla T4 GPU, and A100 GPU.
+Tables~\ref{tab:all_hardware_llm} and~\ref{tab:all_hardware_ops} report complete measurements across all \cpuNumConfigs{} configurations on Intel Xeon CPU, Tesla T4 GPU, and A100 GPU.
 
 \begin{table*}[t]
 \centering
 \caption{End-to-end latency of transformer blocks across hardware accelerators (Intel Xeon CPU, Tesla T4 GPU, A100 GPU, 2 parties, loopback TCP, $L=16$).}
 \label{tab:all_hardware_llm}
 \resizebox{\textwidth}{!}{%
-\begin{tabular}{@{}lrrrrrrrrrr@{}}
+\begin{tabular}{@{}lrrrrrrrr@{}}
 \toprule
-& \multicolumn{2}{c}{\textbf{CrypTen Approx.}} & \multicolumn{2}{c}{\textbf{Piecewise Poly}} & \multicolumn{2}{c}{\textbf{SHAFT (Fourier+ODE)}} & \multicolumn{2}{c}{\textbf{Curl Wavelet LUTs}} & \multicolumn{2}{c}{\textbf{Fission Evaluator}} \\
-\cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7} \cmidrule(lr){8-9} \cmidrule(lr){10-11}
-\textbf{Model} & CrypTen & \textbf{PriX (Speedup)} & CrypTen & \textbf{PriX (Speedup)} & CrypTen & \textbf{PriX (Speedup)} & CrypTen & \textbf{PriX (Speedup)} & CrypTen & \textbf{PriX (Speedup)} \\
+& \multicolumn{2}{c}{\textbf{CrypTen Approx.}} & \multicolumn{2}{c}{\textbf{Piecewise Poly}} & \multicolumn{2}{c}{\textbf{SHAFT (Fourier+ODE)}} & \multicolumn{2}{c}{\textbf{Curl Wavelet LUTs}} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7} \cmidrule(lr){8-9}
+\textbf{Model} & CrypTen & \textbf{PriX (Speedup)} & CrypTen & \textbf{PriX (Speedup)} & CrypTen & \textbf{PriX (Speedup)} & CrypTen & \textbf{PriX (Speedup)} \\
 \midrule
-\multicolumn{11}{@{}l}{\textit{CPU: Intel Xeon @ 2.20 GHz (2 parties, loopback TCP)}} \\
+\multicolumn{9}{@{}l}{\textit{CPU: Intel Xeon @ 2.20 GHz (2 parties, loopback TCP)}} \\
 \midrule
 \input{tables/cpu_llm}\\
 \midrule
-\multicolumn{11}{@{}l}{\textit{Tesla T4 GPU (2 parties, loopback TCP)}} \\
+\multicolumn{9}{@{}l}{\textit{Tesla T4 GPU (2 parties, loopback TCP)}} \\
 \midrule
 \input{tables/gpu_llm}\\
 \midrule
-\multicolumn{11}{@{}l}{\textit{A100 GPU (2 parties, loopback TCP)}} \\
+\multicolumn{9}{@{}l}{\textit{A100 GPU (2 parties, loopback TCP)}} \\
 \midrule
 \input{tables/a100_llm}\\
 \bottomrule
@@ -1058,19 +1060,19 @@ Tables~\ref{tab:all_hardware_llm} and~\ref{tab:all_hardware_ops} report complete
 \caption{Latency of elementary MPC primitives and nonlinearities across Intel Xeon CPU, Tesla T4 GPU, and A100 GPU (2 parties).}
 \label{tab:all_hardware_ops}
 \resizebox{\textwidth}{!}{%
-\begin{tabular}{@{}lrrrrr@{}}
+\begin{tabular}{@{}lrrrr@{}}
 \toprule
-\textbf{Operation (Shape)} & \textbf{CrypTen Approx.} & \textbf{Piecewise Poly} & \textbf{SHAFT (Fourier+ODE)} & \textbf{Curl Wavelet LUTs} & \textbf{Fission Evaluator} \\
+\textbf{Operation (Shape)} & \textbf{CrypTen Approx.} & \textbf{Piecewise Poly} & \textbf{SHAFT (Fourier+ODE)} & \textbf{Curl Wavelet LUTs} \\
 \midrule
-\multicolumn{6}{@{}l}{\textit{CPU: Intel Xeon @ 2.20 GHz}} \\
+\multicolumn{5}{@{}l}{\textit{CPU: Intel Xeon @ 2.20 GHz}} \\
 \midrule
 \input{tables/cpu_ops}\\
 \midrule
-\multicolumn{6}{@{}l}{\textit{Tesla T4 GPU}} \\
+\multicolumn{5}{@{}l}{\textit{Tesla T4 GPU}} \\
 \midrule
 \input{tables/gpu_ops}\\
 \midrule
-\multicolumn{6}{@{}l}{\textit{A100 GPU}} \\
+\multicolumn{5}{@{}l}{\textit{A100 GPU}} \\
 \midrule
 \input{tables/a100_ops}\\
 \bottomrule

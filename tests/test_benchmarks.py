@@ -39,13 +39,13 @@ def test_provenance_records_effective_prg_and_cfg_hash():
             "simulated",
             True,
         )  # what use_simulated_dealer() sets
-        cfg.mpc.prng, cfg.mpc.fss_prg = "splitmix64", "splitmix64"
+        cfg.mpc.prng, cfg.mpc.fss_prg = "insecure-test-prg", "insecure-test-prg"
         e1 = p.variant_env()
-        assert e1["prg"]["fss_prg_effective"] == "splitmix64"
+        assert e1["prg"]["fss_prg_effective"] == "insecure-test-prg"
         assert e1["prg"]["secure"] is False
         assert e1["simulated_dealer"] is True
         assert e1["git"]["commit"] and e1["cpu"] and e1["timestamp"]
-        assert e1["cfg"]["mpc"]["fss_prg"] == "splitmix64"
+        assert e1["cfg"]["mpc"]["fss_prg"] == "insecure-test-prg"
         cfg.mpc.fss_prg = "chacha"
         e2 = p.variant_env()
         assert e2["cfg_hash"] != e1["cfg_hash"]
@@ -80,7 +80,7 @@ def test_assert_consistent_refuses_mixed_code_cfg_and_insecure_prg():
         )
     insecure = {
         **a,
-        "prg": {"secure": False, "fss_prg_effective": "splitmix64"},
+        "prg": {"secure": False, "fss_prg_effective": "insecure-test-prg"},
     }
     with pytest.raises(p.ProvenanceError, match="insecure"):
         p.assert_consistent([("default", insecure)], "t")
@@ -1319,7 +1319,7 @@ def test_glue_merge_shards_and_tables(tmp_path):
     d = _shard_doc(0, 1, list(range(6)))
     d["result"]["_env"]["prg"] = {
         "secure": False,
-        "fss_prg_effective": "splitmix64",
+        "fss_prg_effective": "insecure-test-prg",
     }
     p0 = tmp_path / "one.json"
     p0.write_text(json.dumps(d))
@@ -1600,7 +1600,6 @@ def test_prix_vs_crypten_micro_refs_and_modes():
         "poly",
         "shaft",
         "curl",
-        "fission",
     ):
         assert expected in mode_keys, f"Missing mode {expected}"
 
