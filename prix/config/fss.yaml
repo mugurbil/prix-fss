@@ -1,9 +1,13 @@
-# Preset fss: PriX's Function Secret Sharing configuration. First-order
-# Chebyshev-node spline LUTs (wavelet_method: minimax), Wave's Grotto DPF +
-# arithmetic DCF LUT indexing (lut_indexing: wave) with deferred output
-# shift (bior_scale_bits: 12, bior_defer_shift: True), [EGK+20] TruncPr for
-# products, tail-safe GeLU/SiLU, range-extended saturating inv_sqrt, and
-# 48-bit DPF/DCF comparisons (fss_bits: 48).
+# Preset fss: PriX's 2-party Function Secret Sharing configuration.
+# GeLU, SiLU, erf, sigmoid, tanh and softmax's exp are 1-round FuseFSS
+# degree-2 spline gates (16 intervals, 8 B/elem online) whose output shift is
+# deferred into the next product (spline_defer_shift) and which read the
+# producing matmul's untruncated output (matmul_defer_shift). Reciprocal, log,
+# sqrt and trigonometry are first-order Chebyshev-node spline LUTs with
+# Wave's Grotto DPF + arithmetic DCF indexing and deferred output shift
+# (bior_scale_bits: 12, bior_defer_shift: True); inv_sqrt is 3-round
+# range-extended and saturating; products use [EGK+20] TruncPr; comparisons
+# are 48-bit DPF/DCF (fss_bits: 48).
 encoder:
   precision_bits: 16
   truncation: "egk"
@@ -14,14 +18,22 @@ encoder:
   lut_shift: "exact"
   bior_scale_bits: 12
   bior_defer_shift: True
+  spline_scale_bits: 14
+  spline_defer_shift: True
+  matmul_defer_shift: True   # spline gates read the producing matmul's 2f output directly
 functions:
   max:
     method: "tree"
   exp:
-    method: "bior"
+    method: "fusefss"
     all_neg: True
-    bior_size_bits: 6
-    lut_max_bits: 3
+    spline_degree: 2
+    spline_intervals: 16
+    spline_bound: 12.0
+    spline_input_bits: 12
+    spline_coeff_bits: 16
+    spline_frac_bits: 6
+    spline_poly_bits: 12
   log:
     method: "bior"
     bior_size_bits: 8
@@ -40,30 +52,47 @@ functions:
     range_scales: [20, 12, 6, 0]
     saturate: True
     window_endpoint_tables: True
-    # 12 bits (4096 knots): exact 1-ULP e=20 endpoint table (j_0 = 0) and
-    # < 0.1% error across [2^-16, 2^16) at the same online cost.
     bior_size_bits: 12
     lut_max_bits: 16
   sigmoid_tanh:
-    method: "bior"
-    bior_size_bits: 9
-    sigmoid_lut_max_bits: 4
-    tanh_lut_max_bits: 3
+    method: "fusefss"
+    spline_degree: 2
+    spline_intervals: 16
+    spline_bound: 6.0
+    spline_input_bits: 7
+    spline_coeff_bits: 12
+    spline_frac_bits: 6
+    spline_poly_bits: 11
   trigonometry:
     method: "bior"
     bior_size_bits: 8
   erf:
-    method: "bior"
-    bior_size_bits: 8
-    lut_max_bits: 5
+    method: "fusefss"
+    spline_degree: 2
+    spline_intervals: 16
+    spline_bound: 4.0
+    spline_input_bits: 7
+    spline_coeff_bits: 12
+    spline_frac_bits: 6
+    spline_poly_bits: 11
   gelu:
-    method: "bior"
-    bior_size_bits: 5
-    lut_max_bits: 2
+    method: "fusefss"
+    spline_degree: 2
+    spline_intervals: 16
+    spline_bound: 4.0
+    spline_input_bits: 7
+    spline_coeff_bits: 12
+    spline_frac_bits: 6
+    spline_poly_bits: 11
   silu:
-    method: "bior"
-    bior_size_bits: 7
-    lut_max_bits: 4
+    method: "fusefss"
+    spline_degree: 2
+    spline_intervals: 16
+    spline_bound: 8.0
+    spline_input_bits: 7
+    spline_coeff_bits: 12
+    spline_frac_bits: 6
+    spline_poly_bits: 11
   softmax:
     method: "composite"
   log_softmax:

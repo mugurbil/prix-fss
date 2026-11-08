@@ -246,10 +246,8 @@ class PrixConfig:
     _PRESET_FILES = {
         # PriX default: one-hot spline LUTs + exact floor + one-hot comparisons
         "default": "default.yaml",
-        # PriX's tables as 2-party FSS LUTs (Wave DPF/DCF indexing)
+        # 2-party FSS: FuseFSS spline gates + Wave-indexed spline LUTs
         "fss": "fss.yaml",
-        # Hybrid 2-party FSS: fss backbone + deferred FuseFSS spline gates
-        "fss_spline": "fss_spline.yaml",
         "curl": "curl.yaml",  # widened tables, for real checkpoints
         "wave": "wave.yaml",  # Wave + PriX range-extended LayerNorm
         "sigma": "sigma.yaml",  # f=16, 64-bit comparisons

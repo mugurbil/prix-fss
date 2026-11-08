@@ -17,7 +17,7 @@ $PY benchmarks/benchmark_prix_vs_crypten.py --device cpu --crypten-root "$CRYPTE
     --repeats 5 --llm-repeats 5 --comm-stats --prix-online-only --out "$OUT" --overwrite
 log "R4  accuracy sweep, every preset plus the puma variant (accuracy_sweep.DEFAULT_MODES)"
 $PY benchmarks/accuracy_sweep.py
-log "R5  FSS modes (benchmark_fss_modes.MAIN_VARIANTS: default, fss, fss_spline, wave, sigma, fusefss, curl, shaft), 5 repeats"
+log "R5  FSS modes (benchmark_fss_modes.MAIN_VARIANTS: default, fss, wave, sigma, fusefss, curl, shaft), 5 repeats"
 $PY benchmarks/benchmark_fss_modes.py --repeats 5 --models bert_base,bert_large,gpt2_64,gpt2_128
 log "R8  figures"
 $PY benchmarks/plot_results.py --cpu "$OUT"

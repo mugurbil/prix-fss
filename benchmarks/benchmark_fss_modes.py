@@ -25,11 +25,9 @@ Runs with 2 parties and a simulated TFP dealer, comparing on identical inputs:
   shaft         mode="shaft"
                 SHAFT Fourier activations + ODE softmax
   fss           mode="fss"
-                First-order Chebyshev-node spline tables + Wave's Grotto
-                DPF/DCF indexing + EGK, 48-bit FSS comparisons
-  fss_spline    mode="fss_spline"
-                fss with 1-round deferred-shift FuseFSS spline gates for
-                GeLU, SiLU, erf, sigmoid, tanh and softmax exp
+                1-round deferred-shift FuseFSS spline gates for GeLU, SiLU,
+                erf, sigmoid, tanh and softmax exp + Wave-indexed spline LUTs
+                + EGK, 48-bit FSS comparisons
 Any key of benchmarks/variants_ablation.py (e.g. sigma_ext, default_lutonly)
 is accepted too.
 
@@ -123,7 +121,6 @@ import provenance  # noqa: E402
 MAIN_VARIANTS = (
     "default",
     "fss",
-    "fss_spline",
     "wave",
     "sigma",
     "fusefss",
@@ -159,14 +156,8 @@ VARIANTS = {
         "fss",
         None,
         None,
-        'PriX with FSS (mode="fss": first-order spline LUTs + Wave indexing + '
-        "EGK, tail-safe GeLU/SiLU, fss_bits=48)",
-    ),
-    "fss_spline": (
-        "fss_spline",
-        None,
-        None,
-        'PriX FSS + FuseFSS spline gates (mode="fss_spline")',
+        'PriX FSS (mode="fss": 1-round FuseFSS spline gates + Wave-indexed '
+        "spline LUTs + EGK, fss_bits=48)",
     ),
 }
 EXTRA_OVERRIDES = {}

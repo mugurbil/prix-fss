@@ -164,7 +164,7 @@ PriX unifies 10 protocol presets spanning 8 protocol families behind one API and
 PriX provides three accurate modes for private transformers:
 \begin{enumerate}
     \item \texttt{default} ($N \ge 2$, Beaver/one-hot): Combines 2-round dynamic-programming-balanced one-hot comparisons, exact floor spline indexing, 4-window range-extended $\operatorname{inv\_sqrt}$, and tail-safe Chebyshev splines (87 rounds, 79.2 MB online, 1.71 GB offline material, 0.00021 block MAE on BERT-base $L=128$).
-    \item \texttt{fss} ($N=2$, FSS): Evaluates identical Chebyshev splines and range-extended tables via Wave DPFs and early-terminated DCFs (62 rounds, 72.6 MB online, 1.02 GB keys, 0.00021 block MAE; \FssVsSigmaRoundsPct\% fewer rounds, \FssVsSigmaKeyPct\% smaller keys, and \FssVsSigmaTimeX$\times$ faster CPU execution than SIGMA).
+    \item \texttt{fss} ($N=2$, FSS): Evaluates activations and softmax's $\exp$ as 1-round degree-2 spline gates whose output shift is deferred into the next product and which read the producing matmul's untruncated output, and the remaining Chebyshev splines and range-extended tables via Wave DPFs and early-terminated DCFs (\FssVsSigmaRoundsPct\% fewer rounds, \FssVsSigmaKeyPct\% smaller keys, and \FssVsSigmaTimeX$\times$ faster CPU execution than SIGMA).
     \item \texttt{fusefss} ($N=2$, FSS): Single-gate degree-2 spline evaluation via leaf-folded vector DCFs and wrap-safe polynomial tables (2 rounds / 16 B per GeLU, or 1 round / 8 B deferred, with the producing matmul's truncation folded into the gate).
 \end{enumerate}
 
@@ -293,13 +293,13 @@ Because piecewise-constant tables have $O(h)$ bias whose sign matches $f'$, thei
 \begin{enumerate}
     \item \emph{Round 1 (Sign \& Interval Indexing):} Evaluate $\share{b_{\text{neg}}} = \share{\mathbf{1}\{x < 0\}}$ and $\share{b_{\text{in}}} = \share{\mathbf{1}\{|x| < B\}}$.
     \begin{itemize}
-        \item In \texttt{fss} ($N=2$): Open $\hat{x} = x + r_{\text{in}}$ (8 B). Evaluate Wave prefix-parity DPF with wrap check $\Pi^{\text{TR}}$ at shift $s=13$ for one-hot shares $\share{\mathbf{e}_k}$ and offset $\share{\delta}$, plus early-terminated DCFs for $\share{b_{\text{neg}}}, \share{b_{\text{in}}}$.
+        \item In \texttt{fss\_lut} ($N=2$; the \texttt{fss} preset with these tables in place of its spline gates): Open $\hat{x} = x + r_{\text{in}}$ (8 B). Evaluate Wave prefix-parity DPF with wrap check $\Pi^{\text{TR}}$ at shift $s=13$ for one-hot shares $\share{\mathbf{e}_k}$ and offset $\share{\delta}$, plus early-terminated DCFs for $\share{b_{\text{neg}}}, \share{b_{\text{in}}}$.
         \item In \texttt{default} ($N \ge 2$): Execute $\Pi_{\text{OneHot-Cmp}}$ opening $x+r$ and 27 mask bits (11.38 B, 2 rounds), yielding $\share{b_{\text{neg}}}$, $\share{b_{\text{in}}}$, and Beaver-free negative part $\share{x_{\text{neg}}} = \share{x \cdot \mathbf{1}\{x < 0\}}$. Compute exact floor index $\lfloor |x| / 2^s \rfloor$ via 1 one-hot comparison.
     \end{itemize}
     \item \emph{Spline Evaluation:} Gather $\share{c} = \sum_k \share{e_k} c_k$, $\share{d} = \sum_k \share{e_k} d_k$. Compute $\share{y_{\text{lut}}} = \share{c} + \mathsf{TruncPr}(\share{d} \cdot \share{\delta}, s)$.
     \item \emph{Tail-Safe Output:} Compute $\share{\operatorname{ReLU}(x)} = \share{x} - \share{x_{\text{neg}}}$, and output $\share{y} = \share{\operatorname{ReLU}(x)} - \mathsf{TruncPr}(\share{b_{\text{in}}} \cdot \share{y_{\text{lut}}}, f)$.
 \end{enumerate}
-\textbf{Cost:} \texttt{fss}: 3 rounds, 64.3 B/elem online, 1,416 B key (MAE $1.19 \times 10^{-4}$); \texttt{default}: 9 rounds, 75.8 B/elem online, 2,648 B dealer (MAE $1.19 \times 10^{-4}$).
+\textbf{Cost:} \texttt{fss\_lut}: 3 rounds, 64.3 B/elem online, 1,416 B key (MAE $1.19 \times 10^{-4}$); \texttt{default}: 9 rounds, 75.8 B/elem online, 2,648 B dealer (MAE $1.19 \times 10^{-4}$).
 }
 
 \subsection{Range-Extended Normalization (\texorpdfstring{$\operatorname{inv\_sqrt}$}{inv\_sqrt})}
@@ -424,7 +424,7 @@ As in FuseFSS, the truncation of the producing linear layer is folded into the g
 \textbf{Preset} & \textbf{Activation / Nonlinearity Method} & \textbf{LUT Indexing / Product Truncation} & \textbf{Rounds} & \textbf{Traffic} & \textbf{Parties ($N$)} \\
 \midrule
 \texttt{default} & Chebyshev spline LUT + tail-safe gating & Exact floor via one-hot comparison / $\mathsf{TruncPr}$ & 9 & 75.8 B/elem & $N \ge 2$ \\
-\texttt{fss} & Chebyshev spline LUT + Wave DPF / DCF & Grotto DPF + wrap DCF, deferred shift / $\mathsf{TruncPr}$ & 3 & 64.3 B/elem & 2 \\
+\texttt{fss} & Deferred degree-2 spline via leaf-folded vDCF & Fused interval comparison, shift deferred into next product / $\mathsf{TruncPr}$ & 1 & 8.0 B/elem & 2 \\
 \texttt{fusefss} & Fused degree-2 spline via leaf-folded vDCF & Fused interval comparison / 18-bit $\Pi^{\text{ARS}}$ (or 1 rd deferred) & 2 & 16.0 B/elem & 2 \\
 \texttt{wave} & Biorthogonal wavelet LUT ($\text{bior}(5,3)$)~\cite{reis2025wave} & Grotto DPF + wrap DCF, deferred shift / $\mathsf{TruncPr}$ & 2 & 40.0 B/elem & 2 \\
 \texttt{sigma} & Pointwise DPF LUT + DCF~\cite{gupta2024sigma} & SIGMA $\Pi^{\text{TR}}$ indexing / $\Pi^{\text{ARS}}$ truncation & 6 & 56.3 B/elem & 2 \\
@@ -642,14 +642,14 @@ Across all models, secret-shared training matches plaintext convergence within 0
 
 Table~\ref{tab:fss_summary} and Figure~\ref{fig:fss_landscape} compare the non-linear protocol presets on a full \texttt{BERT-base} block ($d=768$, sequence length $L=128$):
 \begin{itemize}
-    \item \textbf{\texttt{fss} vs.\ SIGMA:} PriX \texttt{fss} achieves \textbf{0.00021} block MAE ($6.4\times$ lower than SIGMA's 0.00135) while cutting round count by \textbf{\FssVsSigmaRoundsPct\%} (62 vs.\ 75 rounds), online traffic by \textbf{\FssVsSigmaOnlinePct\%} (72.6 vs.\ 78.9 MB 1P), offline key storage by \textbf{\FssVsSigmaKeyPct\%} (1.02 vs.\ 2.07 GB 1P), and executing \textbf{\FssVsSigmaTimeX$\times$} faster on CPU (4.51 s vs.\ 6.11 s).
+    \item \textbf{\texttt{fss} vs.\ SIGMA:} PriX \texttt{fss} cuts round count by \textbf{\FssVsSigmaRoundsPct\%}, online traffic by \textbf{\FssVsSigmaOnlinePct\%}, offline key storage by \textbf{\FssVsSigmaKeyPct\%}, and executes \textbf{\FssVsSigmaTimeX$\times$} faster on CPU.
     \item \textbf{\texttt{default} (Non-FSS):} Evaluated without FSS via 2-round $\Pi_{\text{OneHot-Cmp}}$, \texttt{default} achieves identical 0.00021 block MAE in 87 rounds, 79.2 MB 1P online traffic, and 4.95 s CPU time.
     \item \textbf{Wave, Curl, and SHAFT:} Wave (61 rounds, 3.36 s) incurs $13.4\times$ higher error (0.00281 MAE); Curl trades $91\times$ worse MAE (0.01916); and SHAFT requires 211 rounds, 203.2 MB online traffic, and 7.96 s CPU time.
 \end{itemize}
 
 \paragraph{Network latency scaling.}
 Table~\ref{tab:net} details block execution under local loopback, LAN (0.2 ms RTT, 10 Gbps), and WAN (40 ms RTT, 100 Mbps) links.
-On WAN, round count dominates: \texttt{fss} executes in \textbf{3.47 s} and \texttt{default} in \textbf{3.54 s}, outperforming Wave (4.70 s), SIGMA (8.23 s), and SHAFT (8.44 s).
+On WAN, round count dominates: \texttt{default} executes in \textbf{3.54 s}, outperforming Wave (4.70 s), SIGMA (8.23 s), and SHAFT (8.44 s).
 
 \begin{table}[t]
 \centering
@@ -899,7 +899,7 @@ Computational indistinguishability reduces directly to the pseudo-randomness of 
     \item \emph{Sum and Inversion:} Compute $\share{S} = \sum_{j=1}^L \share{e_j}$ locally. Evaluate $\share{I} = \operatorname{recip}(\share{S})$ via 2-round Chebyshev reciprocal over $[1, L]$.
     \item \emph{Normalization:} Output probability vector $\share{p_j} = \mathsf{TruncPr}(\share{e_j} \cdot \share{I}, f)$ in 1 Beaver multiplication round.
 \end{enumerate}
-\textbf{Cost:} 22 rounds in \texttt{fss}, 25 rounds in \texttt{default}.
+\textbf{Cost:} 20 rounds in \texttt{fss}, 25 rounds in \texttt{default}.
 }
 
 \subsection{Kogge--Stone Carry-Lookahead Comparison Circuit}

@@ -8,6 +8,7 @@
 """Regression tests across presets and features."""
 
 import os
+import sys
 import unittest
 
 import numpy as np
@@ -904,8 +905,8 @@ class TestRegressions(unittest.TestCase):
             if isinstance(val, tuple):
                 self.assertEqual(val[:2], results["TTP", True][name][:2], name)
 
-    def test_fss_spline_folds_gemm_shift(self):
-        # fss_spline: the deferred-output spline gates also read the 2f
+    def test_fss_folds_gemm_shift(self):
+        # fss: the deferred-output spline gates also read the 2f
         # matmul output, so linear + GeLU drops the matmul's truncation.
         from scipy.special import erf
 
@@ -914,7 +915,7 @@ class TestRegressions(unittest.TestCase):
             for fold in (True, False):
                 results[prov, fold] = _run_preset(
                     _fusefss_fold_checks,
-                    "fss_spline",
+                    "fss",
                     {
                         "mpc.provider": prov,
                         "encoder.matmul_defer_shift": fold,
@@ -1272,6 +1273,18 @@ class TestChaChaPRG(unittest.TestCase):
 # ------------------------------------------------------------------------------
 
 
+def _fss_lut_overrides():
+    """fss with default's tables (`fss_lut`, benchmarks/variants_ablation)."""
+    bench = os.path.join(
+        os.path.dirname(os.path.dirname(__file__)), "benchmarks"
+    )
+    if bench not in sys.path:
+        sys.path.insert(0, bench)
+    from variants_ablation import ABLATION_VARIANTS
+
+    return dict(ABLATION_VARIANTS["fss_lut"][1])
+
+
 def _run_preset(fn, mode, overrides, timeout=300, **run_kwargs):
     """Runs `fn` on 2 parties with preset `mode` plus `overrides`.
 
@@ -1387,7 +1400,9 @@ class TestDefaultPreset(unittest.TestCase):
         ref_tfp = None
         for prov in ("TFP", "TTP"):
             res = _run_preset(
-                _default_preset_checks, "fss", {"mpc.provider": prov}
+                _default_preset_checks,
+                "fss",
+                dict(_fss_lut_overrides(), **{"mpc.provider": prov}),
             )
 
             # (a) Tail-safe Wave-indexed spline GeLU: 3 rounds, 56.25 B/elem,

@@ -102,7 +102,6 @@ import prix.nn as nn  # noqa: E402
 DEFAULT_VARIANTS = [
     "default",
     "fss",
-    "fss_spline",
     "wave",
     "sigma",
     "fusefss",

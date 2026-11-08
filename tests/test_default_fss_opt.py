@@ -5,8 +5,10 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Tests for default, fss, and fss_spline optimizations."""
+"""Tests for default, fss, and fss_lut optimizations."""
 
+import os
+import sys
 import unittest
 
 import numpy as np
@@ -16,9 +18,25 @@ import prix
 from prix.provider import get_preproc_stats
 from prix.provider import reset_preproc_stats
 
+_BENCH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "benchmarks")
+if _BENCH not in sys.path:
+    sys.path.insert(0, _BENCH)
+from variants_ablation import ABLATION_VARIANTS  # noqa: E402
+
+
+def _load(mode):
+    """Loads preset `mode` or the `fss_lut` variant (fss, default's tables)."""
+    if mode == "fss_lut":
+        base, overrides, _ = ABLATION_VARIANTS["fss_lut"]
+        prix.cfg.load_config(base)
+        for k, v in overrides.items():
+            setattr(prix.cfg, k, v)
+    else:
+        prix.cfg.load_config(mode)
+
 
 def _fss_ops_party():
-    """Worker evaluating fss mode operations."""
+    """Worker evaluating fss_lut operations."""
     c = prix.comm.get()
     x_np = np.linspace(-6.0, 6.0, 256, dtype=np.float32)
     x_pos_np = np.linspace(0.0, 10.0, 256, dtype=np.float32)
@@ -128,7 +146,7 @@ def _default_coalesced_party(defer_shift):
 
 
 def _fss_spline_party():
-    """Worker evaluating fss_spline mode."""
+    """Worker evaluating fss mode spline gates."""
     c = prix.comm.get()
     x_np = np.linspace(-3.5, 3.5, 256, dtype=np.float32)
     x_pos_np = np.linspace(0.0, 10.0, 256, dtype=np.float32)
@@ -203,7 +221,7 @@ def _replay_step_party(mode):
             "inv_sqrt": v.inv_sqrt().reconstruct(),
             "softmax": s.softmax(dim=-1).reconstruct(),
         }
-        if mode == "fss_spline":
+        if mode == "fss":
             w = prix.array(w_np, src=1)
             out["prod"] = (x @ w).reconstruct()
         return out
@@ -273,14 +291,14 @@ def _baseline_party():
 
 
 class TestDefaultFSSOptimizations(unittest.TestCase):
-    """Regression test suite for default, fss, and fss_spline optimizations."""
+    """Regression test suite for default, fss, and fss_lut optimizations."""
 
-    def test_fss_shared_mask_gates_and_inv_sqrt_ttp_and_tfp(self):
-        """Test fss 3-round shared mask gates and unshifted inv_sqrt."""
+    def test_fss_lut_shared_mask_gates_and_inv_sqrt_ttp_and_tfp(self):
+        """Test fss_lut 3-round shared mask gates and unshifted inv_sqrt."""
         results = {}
         for prov in ("TTP", "TFP"):
             with prix.cfg.temp_override({}):
-                prix.cfg.load_config("fss")
+                _load("fss_lut")
                 prix.cfg.mpc.provider = prov
                 prix.cfg.mpc.simulated_dealer = prov == "TFP"
                 r = prix.run(_fss_ops_party, world_size=2, timeout=600)
@@ -420,10 +438,10 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                 prod_val, ref_matmul, atol=1e-2, err_msg=f"{ws}p/matmul"
             )
 
-    def test_fss_spline_preset_and_offline_replay(self):
-        """Test fss_spline preset and offline preprocessing replay."""
+    def test_fss_preset_and_offline_replay(self):
+        """Test fss preset spline gates and offline preprocessing replay."""
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config("fss_spline")
+            prix.cfg.load_config("fss")
             r = prix.run(_fss_spline_party, world_size=2, timeout=600)
 
         # 1 round and 2048 bytes (8 B/elem for N=256) at precision 30
@@ -437,42 +455,42 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         }
         for name, ref in ref_dict.items():
             rounds, nbytes, prec, got = r[name]
-            self.assertEqual(rounds, 1, f"fss_spline/{name}_rounds")
-            self.assertEqual(nbytes, 2048, f"fss_spline/{name}_bytes")
-            self.assertEqual(prec, 30, f"fss_spline/{name}_prec")
+            self.assertEqual(rounds, 1, f"fss/{name}_rounds")
+            self.assertEqual(nbytes, 2048, f"fss/{name}_bytes")
+            self.assertEqual(prec, 30, f"fss/{name}_prec")
             np.testing.assert_allclose(
-                got, ref, atol=5e-3, err_msg=f"fss_spline/{name}"
+                got, ref, atol=5e-3, err_msg=f"fss/{name}"
             )
 
         # exp in 1 round, 2048 bytes
         x_pos64 = r["x_pos_np"].astype(np.float64)
         exp_rounds, exp_bytes, exp_prec, exp_got = r["exp"]
-        self.assertEqual(exp_rounds, 1, "fss_spline/exp_rounds")
-        self.assertEqual(exp_bytes, 2048, "fss_spline/exp_bytes")
-        self.assertEqual(exp_prec, 30, "fss_spline/exp_prec")
+        self.assertEqual(exp_rounds, 1, "fss/exp_rounds")
+        self.assertEqual(exp_bytes, 2048, "fss/exp_bytes")
+        self.assertEqual(exp_prec, 30, "fss/exp_prec")
         np.testing.assert_allclose(
-            exp_got, np.exp(-x_pos64), atol=5e-3, err_msg="fss_spline/exp"
+            exp_got, np.exp(-x_pos64), atol=5e-3, err_msg="fss/exp"
         )
 
         # (x.gelu() @ w) executes in 3 rounds total: 1 gate + 1 open + 1 TruncPr
         prod_rounds, prod_prec, prod_val = r["prod"]
-        self.assertEqual(prod_rounds, 3, "fss_spline/prod_rounds")
-        self.assertEqual(prod_prec, 16, "fss_spline/prod_prec")
+        self.assertEqual(prod_rounds, 3, "fss/prod_rounds")
+        self.assertEqual(prod_prec, 16, "fss/prod_prec")
 
         # Softmax on (4, 128) executes in 20 rounds
         sm_rounds, sm_got = r["softmax"]
-        self.assertEqual(sm_rounds, 20, "fss_spline/sm_rounds")
+        self.assertEqual(sm_rounds, 20, "fss/sm_rounds")
         s64 = r["s_np"].astype(np.float64)
         sm_ref = np.exp(s64 - s64.max(-1, keepdims=True))
         sm_ref = sm_ref / sm_ref.sum(-1, keepdims=True)
         np.testing.assert_allclose(
-            sm_got, sm_ref, atol=2e-3, err_msg="fss_spline/softmax"
+            sm_got, sm_ref, atol=2e-3, err_msg="fss/softmax"
         )
 
-        # Preprocessing record and replay on fss and fss_spline
-        for m in ("fss", "fss_spline"):
+        # Preprocessing record and replay on fss and fss_lut
+        for m in ("fss", "fss_lut"):
             with prix.cfg.temp_override({}):
-                prix.cfg.load_config(m)
+                _load(m)
                 r_rep = prix.run(
                     _replay_step_party,
                     m,

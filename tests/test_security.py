@@ -31,7 +31,6 @@ DEALER_VIEW_MODES = (
     (
         "default",
         "fss",
-        "fss_spline",
         "sigma",
         "curl",
         "wave",
@@ -608,7 +607,6 @@ class TestFSSWorldSize(unittest.TestCase):
 
     FSS_MODES = (
         "fss",
-        "fss_spline",
         "wave",
         "sigma",
         "fusefss",

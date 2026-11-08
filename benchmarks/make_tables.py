@@ -90,7 +90,6 @@ OP_ROWS = [
 FSS_COLS = [
     ("default", "PriX default", r'\texttt{mode="default"}'),
     ("fss", "PriX FSS", r'\texttt{mode="fss"}'),
-    ("fss_spline", "PriX FSS + spline", r'\texttt{mode="fss\_spline"}'),
     ("wave", "Wave", r'\texttt{mode="wave"}'),
     ("sigma", "SIGMA", r'\texttt{mode="sigma"}'),
     ("fusefss", "FuseFSS", r'\texttt{mode="fusefss"}'),
@@ -568,7 +567,6 @@ def accuracy_table(a):
         for m in [
             "default",
             "fss",
-            "fss_spline",
             "wave",
             "sigma",
             "fusefss",
@@ -912,7 +910,6 @@ def fss_tables(d, d_online=None):
     for m in (
         "default",
         "fss",
-        "fss_spline",
         "fusefss",
         "wave",
         "sigma",
@@ -949,7 +946,6 @@ def fss_tables(d, d_online=None):
     bert_presets = [
         ("default", "PriX default"),
         ("fss", "PriX FSS"),
-        ("fss_spline", "PriX FSS + spline"),
         ("wave", "Wave"),
         ("sigma", "SIGMA"),
         ("fusefss", "FuseFSS"),
@@ -1004,8 +1000,7 @@ def fss_tables(d, d_online=None):
             "first-order spline FSS tables + SIGMA Truncate-Reduce + `[EGK+20]`"
         ),
         "fss": (
-            "PriX FSS (3-round symmetric wave/spline LUTs + "
-            "single-key comparisons)"
+            "PriX FSS (1-round FuseFSS spline gates + Wave-indexed spline LUTs)"
         ),
         "wave": "2-round Wave (Grotto DPF + DCF)",
         "wave_sigma_tr": (
@@ -1013,9 +1008,6 @@ def fss_tables(d, d_online=None):
         ),
         "sigma": "SIGMA 0th-order Haar FSS LUTs + float_lut inv_sqrt",
         "sigma_ext": "SIGMA with the default preset's LayerNorm domain",
-        "fss_spline": (
-            "PriX FSS with 1-round deferred-shift FuseFSS spline gates"
-        ),
         "fusefss": "FuseFSS 2-round spline gates (Ma et al., ICML 2026)",
         "curl": "Curl wavelet LUTs (one-hot) + `[EGK+20]`",
         "shaft": "SHAFT Fourier activations + ODE Softmax",
@@ -1027,7 +1019,6 @@ def fss_tables(d, d_online=None):
         "wave_sigma_tr": '`wave`, `lut_indexing="sigma"`',
         "sigma": "`sigma`",
         "sigma_ext": "`sigma` + wide `inv_sqrt`",
-        "fss_spline": "`fss_spline`",
         "fusefss": "`fusefss`",
         "curl": "`curl`",
         "shaft": "`shaft`",
@@ -1634,7 +1625,6 @@ def ring_sweep_tables(d):
 NET_VARIANTS = [
     ("default", "PriX default"),
     ("fss", "PriX FSS"),
-    ("fss_spline", "PriX FSS + spline"),
     ("wave", "Wave"),
     ("sigma", "SIGMA"),
     ("fusefss", "FuseFSS"),
@@ -1738,7 +1728,6 @@ MODERN_ROWS = [
 MODERN_COLS = [
     ("default", "PriX default"),
     ("fss", "PriX FSS"),
-    ("fss_spline", "PriX FSS + spline"),
     ("wave", "Wave"),
     ("sigma", "SIGMA"),
     ("fusefss", "FuseFSS"),
@@ -1813,7 +1802,6 @@ RW_VARIANTS = [
     ("default", "PriX default"),
     ("default_lutonly", "default, LUT-only act."),
     ("fss", "PriX FSS"),
-    ("fss_spline", "PriX FSS + spline"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("sigma", "SIGMA"),
