@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Regression tests for previously fixed bugs, across presets and features."""
+"""Regression tests across presets and features."""
 
 import os
 import unittest
@@ -17,7 +17,7 @@ import prix.nn as nn
 
 
 def _large_return():
-    # ~800 KB result: used to deadlock the launcher (queue read after join).
+    # ~800 KB result: the launcher must read the queue before join.
     return prix.array(np.ones(200_000, np.float32)).reconstruct()
 
 
@@ -882,8 +882,8 @@ class TestRegressions(unittest.TestCase):
     def test_prng_cpu_gpu_stream_sync_and_siphash(self):
         from prix.random import PRNGGenerator
         from prix.random import _generate_kbit_jit
+        from prix.random import _prg_raw
         from prix.random import _przs_jit
-        from prix.random import _sm64_raw
 
         # Verify CPU (next_uint64) and device (next_offset) streams match
         # bit-for-bit across SplitMix64 and SipHash-2-4, including MSB seeds.
@@ -891,23 +891,19 @@ class TestRegressions(unittest.TestCase):
         seed_b = 0x89ABCDEF01234567
         shape = (7, 13)
         n = int(np.prod(shape))
-        for prng_mode, use_sip in (("siphash24", True),):
+        for prng_mode, prg_tag in (("siphash24", "siphash24"),):
             with prix.cfg.temp_override({"mpc.prng": prng_mode}):
                 g_cpu = PRNGGenerator(seed=seed_a)
                 g_dev = PRNGGenerator(seed=seed_a)
                 for _ in range(3):
                     cpu_val = g_cpu.next_uint64(shape).view(np.int64)
                     s, off = g_dev.next_offset(n)
-                    dev_val = np.asarray(
-                        _sm64_raw(s, off, shape, use_siphash=use_sip)
-                    )
+                    dev_val = np.asarray(_prg_raw(s, off, shape, prg=prg_tag))
                     np.testing.assert_array_equal(
                         cpu_val, dev_val, err_msg=prng_mode
                     )
                     kbit_val = np.asarray(
-                        _generate_kbit_jit(
-                            off, s, shape, 19, use_siphash=use_sip
-                        )
+                        _generate_kbit_jit(off, s, shape, 19, prg=prg_tag)
                     )
                     np.testing.assert_array_equal(
                         cpu_val & ((1 << 19) - 1), kbit_val, err_msg=prng_mode
@@ -930,17 +926,13 @@ class TestRegressions(unittest.TestCase):
                 np.testing.assert_array_equal(
                     (u0_cpu - u1_cpu).view(np.int64),
                     np.asarray(
-                        _przs_jit(
-                            c0, c1, s0, s1, shape, False, use_siphash=use_sip
-                        )
+                        _przs_jit(c0, c1, s0, s1, shape, False, prg=prg_tag)
                     ),
                 )
                 np.testing.assert_array_equal(
                     (u0_cpu ^ u1_cpu).view(np.int64),
                     np.asarray(
-                        _przs_jit(
-                            c0, c1, s0, s1, shape, True, use_siphash=use_sip
-                        )
+                        _przs_jit(c0, c1, s0, s1, shape, True, prg=prg_tag)
                     ),
                 )
 
@@ -1163,7 +1155,7 @@ def _default_preset_checks():
         .reconstruct()
     )
 
-    # (b) Softmax with a 128-long row (denominator above old 64 limit).
+    # (b) Softmax with a 128-long row (denominator above 64).
     rng = np.random.RandomState(0)
     s_np = (rng.randn(4, 128) * 0.05).astype(np.float32)
     out["softmax_in"] = s_np
@@ -1407,8 +1399,8 @@ def _modern_block_checks():
 
 class TestPrecisionAndModels(unittest.TestCase):
     def test_precision0_times_fraction_and_sigma_exp_range(self):
-        # A precision-0 (bit) array times a public fraction used to round it
-        # (0.99998 -> 1), making split exp return exp(0) = 1 for x < -16.
+        # A precision-0 (bit) array times a public fraction must not round the
+        # fraction (0.99998 -> 1), or split exp returns exp(0) = 1 for x < -16.
         for mode in ("sigma", "default"):
             res = _run_preset(_fraction_and_exp_range_checks, mode, {})
             np.testing.assert_allclose(

@@ -948,7 +948,7 @@ def resolved_prg_tags():
     return prng_tag(), fss_prg_tag()
 
 
-def check_prg_security(insecure_ok=False):
+def check_prg_security():
     """Raise if a non-cryptographic PRG is selected."""
     prng, fss = resolved_prg_tags()
     bad = []
@@ -959,8 +959,8 @@ def check_prg_security(insecure_ok=False):
     if bad:
         tags = ", ".join(bad)
         raise ValueError(
-            f"non-cryptographic PRG selected ({tags}): SplitMix64 was "
-            "removed from PriX. Use 'auto' (AES-128 / ChaCha12)."
+            f"non-cryptographic PRG selected ({tags}): SplitMix64 is not "
+            "supported. Use 'auto' (AES-128 / ChaCha12)."
         )
     return prng, fss
 

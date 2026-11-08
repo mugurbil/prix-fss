@@ -7,9 +7,7 @@
 
 r"""Training table and convergence-curve data from benchmark_training.py.
 
-(Audit 2027, #11.)
-
-  render(results, allow_insecure_prg=False)
+  render(results)
       LaTeX rows for `tabular(COLSPEC, ...)`, header first; column order is
       explicit in the header.
   render_tabular(results, ...)
@@ -23,12 +21,8 @@ r"""Training table and convergence-curve data from benchmark_training.py.
 
 Model labels come from the result (`label`, derived from the model definitions
 by benchmark_training.model_label). `provenance.assert_consistent` is applied
-to every PriX result (one code version, one config per row, cryptographic PRG
-unless allow_insecure_prg).
-
-Legacy files (pre-audit schema: no per-result `_env`, accuracy on the 64
-training examples) raise ProvenanceError unless `allow_legacy=True`; their
-accuracy columns are then marked as training-set accuracy.
+to every PriX result (one code version, one config per row, cryptographic
+PRG); a result without its `_env` record raises ProvenanceError.
 """
 
 import json
@@ -43,11 +37,6 @@ import provenance  # noqa: E402
 
 MODEL_ORDER = ("logreg", "mlp", "lenet")
 _FAMILY = {"logreg": "LogReg", "mlp": "MLP", "lenet": ""}
-_LEGACY_LABELS = {
-    "logreg": "784→10",
-    "mlp": "784→128→128→10",
-    "lenet": "LeNet 1×28×28→10",
-}
 SYSTEMS = ("prix", "plaintext", "crypten")
 
 COLSPEC = "lrrrrrr"
@@ -78,14 +67,6 @@ def _load(results):
     return results
 
 
-def _is_legacy(d):
-    p = d.get("prix", {})
-    return any(
-        isinstance(v, dict) and "train_acc" in v and "_env" not in v
-        for v in p.values()
-    )
-
-
 def _models(d):
     seen = [
         m
@@ -104,7 +85,7 @@ def label(d, model):
         if isinstance(r, dict) and r.get("label"):
             return r["label"]
     lab = (d.get("_meta", {}).get("models") or {}).get(model)
-    return lab or _LEGACY_LABELS.get(model, model)
+    return lab or model
 
 
 def _tex(s):
@@ -119,11 +100,9 @@ def display_name(d, model, tex=True):
     return _tex(s) if tex else s
 
 
-def _acc(r, legacy, plain=False):
+def _acc(r):
     if not isinstance(r, dict):
         return None
-    if legacy:
-        return r.get("plain_train_acc" if plain else "train_acc")
     return r.get("test_acc")
 
 
@@ -133,7 +112,7 @@ def _time(r):
     return r.get("time_s") or r.get("train_step_time_s")
 
 
-def check(d, allow_insecure_prg=False, allow_legacy=False):
+def check(d):
     """Assert provenance consistency over PriX results in a training file."""
     entries = [
         (f"prix/{k}", v.get("_env"))
@@ -142,38 +121,27 @@ def check(d, allow_insecure_prg=False, allow_legacy=False):
     ]
     if not entries:
         return None
-    legacy = _is_legacy(d)
-    if legacy and not allow_legacy:
+    if any(e is None for _, e in entries):
         raise provenance.ProvenanceError(
-            "[tab:training] legacy result file "
-            "(no per-result _env; accuracy on 64 training examples); "
+            "[tab:training] result without a per-result _env; "
             "rerun benchmark_training.py"
         )
-    return provenance.assert_consistent(
-        entries,
-        "tab:training",
-        allow_insecure_prg=allow_insecure_prg,
-        allow_mixed=legacy,
-    )
+    return provenance.assert_consistent(entries, "tab:training")
 
 
-def rows(d, legacy=None):
+def rows(d):
     """Extract (model, prix_acc, plain_acc, crypten_acc, prix_s, crypten_s)."""
-    legacy = _is_legacy(d) if legacy is None else legacy
     p, pl = d.get("prix") or {}, d.get("plaintext") or {}
     c = d.get("crypten") or {}
     out = []
     for m in _models(d):
         pr = p.get(m)
-        plain = (
-            _acc(pl.get(m), False) if not legacy else _acc(pr, True, plain=True)
-        )
         out.append(
             (
                 m,
-                _acc(pr, legacy),
-                plain,
-                _acc(c.get(m), False),
+                _acc(pr),
+                _acc(pl.get(m)),
+                _acc(c.get(m)),
                 _time(pr),
                 _time(c.get(m)),
             )
@@ -195,16 +163,12 @@ def _f_sp(pt, ct, tex=True):
     return f"{ct / pt:.2f}$\\times$" if tex else f"{ct / pt:.2f}x"
 
 
-def render(results, allow_insecure_prg=False, allow_legacy=False):
+def render(results):
     r"""Render LaTeX rows (header, \midrule, model rows) for `tabular`."""
     d = _load(results)
-    check(d, allow_insecure_prg, allow_legacy)
-    legacy = _is_legacy(d)
-    hdr = list(HEADER)
-    if legacy:
-        hdr[1:4] = [h.replace("acc", "train acc") for h in hdr[1:4]]
-    lines = [" & ".join(hdr) + " \\\\", "\\midrule"]
-    for m, pa, pla, ca, pt, ct in rows(d, legacy):
+    check(d)
+    lines = [" & ".join(HEADER) + " \\\\", "\\midrule"]
+    for m, pa, pla, ca, pt, ct in rows(d):
         lines.append(
             " & ".join(
                 [
@@ -228,9 +192,9 @@ def render(results, allow_insecure_prg=False, allow_legacy=False):
     return "\n".join(lines) + "\n"
 
 
-def render_tabular(results, allow_insecure_prg=False, allow_legacy=False):
+def render_tabular(results):
     """Render a complete LaTeX tabular environment for training results."""
-    body = render(results, allow_insecure_prg, allow_legacy)
+    body = render(results)
     return (
         "\\begin{tabular}{"
         + COLSPEC
@@ -240,16 +204,13 @@ def render_tabular(results, allow_insecure_prg=False, allow_legacy=False):
     )
 
 
-def render_md(results, allow_insecure_prg=False, allow_legacy=False):
+def render_md(results):
     """Render the training results table in Markdown."""
     d = _load(results)
-    check(d, allow_insecure_prg, allow_legacy)
-    legacy = _is_legacy(d)
-    hdr = list(HEADER_MD)
-    if legacy:
-        hdr[1:4] = [h.replace("acc", "train acc") for h in hdr[1:4]]
+    check(d)
+    hdr = HEADER_MD
     md = ["| " + " | ".join(hdr) + " |", "|---|" + "---:|" * (len(hdr) - 1)]
-    for m, pa, pla, ca, pt, ct in rows(d, legacy):
+    for m, pa, pla, ca, pt, ct in rows(d):
         md.append(
             "| "
             + " | ".join(
@@ -271,10 +232,9 @@ def render_md(results, allow_insecure_prg=False, allow_legacy=False):
 def macros(results):
     """Build LaTeX macro dictionary for training timings and accuracies."""
     d = _load(results)
-    legacy = _is_legacy(d)
     out = {}
     p, c = d.get("prix") or {}, d.get("crypten") or {}
-    for m, pa, pla, ca, pt, ct in rows(d, legacy):
+    for m, pa, pla, ca, pt, ct in rows(d):
         tag = f"Train{m.title()}"
         po = (p.get(m) or {}).get("online_time_s")
         if pt:
@@ -288,7 +248,7 @@ def macros(results):
             if po:
                 out[f"{tag}SpOnlineX"] = f"{ct / po:.2f}"
         for key, a in (("PrixAcc", pa), ("PlainAcc", pla), ("CryptenAcc", ca)):
-            if a is not None and not legacy:
+            if a is not None:
                 out[f"{tag}{key}"] = f"{100 * a:.2f}"
     tb = p.get("tiny_bert_block")
     if isinstance(tb, dict) and tb.get("time_s"):
@@ -362,11 +322,9 @@ if __name__ == "__main__":
 
     ap = argparse.ArgumentParser()
     ap.add_argument("results")
-    ap.add_argument("--allow-insecure-prg", action="store_true")
-    ap.add_argument("--allow-legacy", action="store_true")
     ap.add_argument("--plot", default=None)
     a = ap.parse_args()
-    print(render_tabular(a.results, a.allow_insecure_prg, a.allow_legacy))
-    print(render_md(a.results, a.allow_insecure_prg, a.allow_legacy))
+    print(render_tabular(a.results))
+    print(render_md(a.results))
     if a.plot:
         print(plot_curves(a.results, a.plot))

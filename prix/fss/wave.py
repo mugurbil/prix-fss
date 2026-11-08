@@ -29,7 +29,7 @@ from prix.fss.primitives import _use_aes_fss
 from prix.fss.primitives import seed_from_raw
 from prix.fss.truncation import dcf_eval_arith_jit
 from prix.fss.truncation import dcf_gen_arith_jit
-from prix.random import _sm64_raw
+from prix.random import _prg_raw
 
 
 @_fss_jit(static_argnames=("party_id", "J", "j_depth"))
@@ -155,7 +155,7 @@ def _tfp_wave_key_jit(
     )
 
     if mode == "haar":
-        glob_raw = _sm64_raw(s_glob, c_glob, (7, n))
+        glob_raw = _prg_raw(s_glob, c_glob, (7, n))
         r_i64 = glob_raw[0]
         r_u = jax.lax.bitcast_convert_type(r_i64, jnp.uint64)
         k0_dpf = seed_from_raw(glob_raw[1], glob_raw[5])
@@ -175,8 +175,8 @@ def _tfp_wave_key_jit(
         cw_dpf = dpf_gen_jit(alpha_full, k0_dpf, k1_dpf, J + j_depth)
         s_dpf = k0_dpf if is_rank0 else k1_dpf
 
-        p0 = _sm64_raw(s0, c0, (4, n))
-        p1 = _sm64_raw(s1, c1, (4, n))
+        p0 = _prg_raw(s0, c0, (4, n))
+        p1 = _prg_raw(s1, c1, (4, n))
         diff = p0 - p1
         if is_rank0:
             r_sh = diff[0] + r_i64
@@ -186,7 +186,7 @@ def _tfp_wave_key_jit(
             bvr_sh = diff[1:4]
         return r_sh, s_dpf, cw_dpf, bvr_sh
     elif mode == "bior_prob":
-        glob_raw = _sm64_raw(s_glob, c_glob, (9, n))
+        glob_raw = _prg_raw(s_glob, c_glob, (9, n))
         r_i64 = glob_raw[0]
         r_u = jax.lax.bitcast_convert_type(r_i64, jnp.uint64)
         k0_dpf = seed_from_raw(glob_raw[1], glob_raw[7])
@@ -204,8 +204,8 @@ def _tfp_wave_key_jit(
         cw_dpf = dpf_gen_jit(r_J, k0_dpf, k1_dpf, J)
         s_dpf = k0_dpf if is_rank0 else k1_dpf
 
-        p0 = _sm64_raw(s0, c0, (9, n))
-        p1 = _sm64_raw(s1, c1, (9, n))
+        p0 = _prg_raw(s0, c0, (9, n))
+        p1 = _prg_raw(s1, c1, (9, n))
         diff = p0 - p1
         bvr_plain = jnp.stack([U, A, B, X, AXmB, UX, UA, UAXmB], axis=0)
         if is_rank0:
@@ -216,7 +216,7 @@ def _tfp_wave_key_jit(
             bvr_sh = diff[1:9]
         return r_sh, s_dpf, cw_dpf, bvr_sh
     else:
-        glob_raw = _sm64_raw(s_glob, c_glob, (13, n))
+        glob_raw = _prg_raw(s_glob, c_glob, (13, n))
         r_i64 = glob_raw[0]
         r_u = jax.lax.bitcast_convert_type(r_i64, jnp.uint64)
         k0_dpf = seed_from_raw(glob_raw[1], glob_raw[9])
@@ -244,8 +244,8 @@ def _tfp_wave_key_jit(
         s_dpf = k0_dpf if is_rank0 else k1_dpf
         s_dcf = k0_dcf if is_rank0 else k1_dcf
 
-        p0 = _sm64_raw(s0, c0, (10, n))
-        p1 = _sm64_raw(s1, c1, (10, n))
+        p0 = _prg_raw(s0, c0, (10, n))
+        p1 = _prg_raw(s1, c1, (10, n))
         diff = p0 - p1
         r_lo_i64 = jax.lax.bitcast_convert_type(r_lo, DATATYPE)
         bvr_plain = jnp.stack([U, A, B, X, AXmB, UX, UA, UAXmB], axis=0)

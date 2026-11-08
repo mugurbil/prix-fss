@@ -82,8 +82,8 @@ def _init(
     """Select and initialize the communicator.
 
     `transport` is "shm" (single-host processes, the default), "tcp" (direct
-    peer-to-peer TCP, optionally TLS; needs `peers`), or "jax" (legacy:
-    messages relayed through the jax.distributed coordinator).
+    peer-to-peer TCP, optionally TLS; needs `peers`), or "jax"
+    (messages relayed through the jax.distributed coordinator).
     """
     global _transport
     if transport is None:

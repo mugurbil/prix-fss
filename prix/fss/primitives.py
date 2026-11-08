@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""FSS bit-packing, tree-PRGs (AES-128-NI, ChaCha, SplitMix64), and C API."""
+"""FSS bit-packing, tree-PRGs (AES-128-NI, ChaCha), and C API."""
 
 import ctypes
 import functools
@@ -162,9 +162,6 @@ def resolve_fss_prg_tag(raw=None, agreed: bool = True) -> str:
 def fss_prg_tag() -> str:
     """The concrete FSS tree-PRG tag in effect now."""
     return resolve_fss_prg_tag()
-
-
-_fss_prg_tag = fss_prg_tag  # backwards-compatible name
 
 
 def _use_aes_fss() -> bool:

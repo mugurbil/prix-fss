@@ -22,7 +22,7 @@ Two things are measured per model and system:
     accuracy and mean training loss since the previous evaluation point are
     recorded every --eval-every steps (and at the end of an epoch) in `curve`.
 
-Matched setups (audit 2027, finding #11 / study 5): PriX, plaintext JAX and
+Matched setups: PriX, plaintext JAX and
 CrypTen start from the SAME initial parameters (`init_params`, recorded as
 `init_sha`), visit the SAME batches in the SAME order (`batch_order`, one
 seeded permutation per epoch, recorded as `order_sha`), and use the same
@@ -1188,13 +1188,13 @@ def parse_args(argv=None):
     p.add_argument(
         "--fss-prg",
         default="auto",
-        choices=["splitmix64", "chacha", "aes128", "auto"],
+        choices=["chacha", "aes128", "auto"],
     )
     p.add_argument("--fss-prg-rounds", type=int, default=None)
     p.add_argument(
         "--prng",
         default="auto",
-        choices=["auto", "aes128", "chacha12", "siphash24", "splitmix64"],
+        choices=["auto", "aes128", "chacha12", "siphash24"],
     )
     p.add_argument(
         "--transformer",

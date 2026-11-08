@@ -30,7 +30,7 @@ NOT secure executions.
 SHAFT baseline (CrypTen side): the shim is FAITHFUL TO UPSTREAM andeskyl/SHAFT,
 including its leak: the Fourier mask t is drawn from [0, period) only and x - t
 is opened, so every opening reveals x to within one period; under upstream's TFP
-provider rank 0 also generated t and learns x exactly (audit 2027 finding #18).
+provider rank 0 also generated t and learns x exactly.
 PriX's own `shaft` mode masks over the whole ring.
 
 Both frameworks simulate the dealer inline, so their latencies include
@@ -290,13 +290,13 @@ def _config_dir(root):
     return pkg if os.path.isdir(pkg) else os.path.join(root, "configs")
 
 
-# PriX renamed its copy of the CrypTen-fork config; the fork still ships the
-# old name, and both sides are looked up by the fork's file name.
+# The CrypTen fork's config file and PriX's copy of it have different names;
+# both sides are looked up by the fork's file name.
 _PRIX_CFG_NAMES = {"approximations.yaml": "crypten.yaml"}
 
 
 def _cfg_path(root, cfg_name):
-    """Returns `cfg_name` in `root`'s config dir, or PriX's renamed copy."""
+    """Returns `cfg_name` in `root`'s config dir, or PriX's copy of it."""
     path = os.path.join(_config_dir(root), cfg_name)
     if not os.path.exists(path) and cfg_name in _PRIX_CFG_NAMES:
         path = os.path.join(_config_dir(root), _PRIX_CFG_NAMES[cfg_name])

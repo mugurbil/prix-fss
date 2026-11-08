@@ -31,7 +31,7 @@ from prix.provider.base import _share_batch_np
 from prix.provider.base import _wrap_shares
 from prix.provider.ring import _eval_ring_op
 from prix.provider.ring import _int64_matmul
-from prix.random import _sm64_raw
+from prix.random import _prg_raw
 from prix.random import count_wraps
 from prix.random import generate_kbit_random_tensor_np
 from prix.random import generate_permutation
@@ -48,12 +48,12 @@ def _tfp_mul_triple_jit(
     n1 = int(np.prod(s1_shape)) if len(s1_shape) > 0 else 1
     n2 = int(np.prod(c_shape)) if len(c_shape) > 0 else 1
     tot = n0 + n1 + n2
-    diff_all = _sm64_raw(s0, c0, (tot,)) - _sm64_raw(s1, c1, (tot,))
+    diff_all = _prg_raw(s0, c0, (tot,)) - _prg_raw(s1, c1, (tot,))
     diff_a = diff_all[:n0].reshape(s0_shape)
     diff_b = diff_all[n0 : n0 + n1].reshape(s1_shape)
     diff_c = diff_all[n0 + n1 :].reshape(c_shape)
     if is_rank0:
-        ab = _sm64_raw(s_loc, c_loc, (n0 + n1,))
+        ab = _prg_raw(s_loc, c_loc, (n0 + n1,))
         a = ab[:n0].reshape(s0_shape)
         b = ab[n0:].reshape(s1_shape)
         c = a * b
@@ -69,12 +69,12 @@ def _tfp_matmul_triple_jit(
     n1 = int(np.prod(s1_shape)) if len(s1_shape) > 0 else 1
     n2 = int(np.prod(c_shape)) if len(c_shape) > 0 else 1
     tot = n0 + n1 + n2
-    diff_all = _sm64_raw(s0, c0, (tot,)) - _sm64_raw(s1, c1, (tot,))
+    diff_all = _prg_raw(s0, c0, (tot,)) - _prg_raw(s1, c1, (tot,))
     diff_a = diff_all[:n0].reshape(s0_shape)
     diff_b = diff_all[n0 : n0 + n1].reshape(s1_shape)
     diff_c = diff_all[n0 + n1 :].reshape(c_shape)
     if is_rank0:
-        ab = _sm64_raw(s_loc, c_loc, (n0 + n1,))
+        ab = _prg_raw(s_loc, c_loc, (n0 + n1,))
         a = ab[:n0].reshape(s0_shape)
         b = ab[n0:].reshape(s1_shape)
         c = _int64_matmul(a, b)
@@ -89,11 +89,11 @@ def _tfp_linear_matmul_jit(
     n0 = int(np.prod(s0_shape)) if len(s0_shape) > 0 else 1
     n2 = int(np.prod(c_shape)) if len(c_shape) > 0 else 1
     tot = n0 + n2
-    diff_all = _sm64_raw(s0, c0, (tot,)) - _sm64_raw(s1, c1, (tot,))
+    diff_all = _prg_raw(s0, c0, (tot,)) - _prg_raw(s1, c1, (tot,))
     diff_a = diff_all[:n0].reshape(s0_shape)
     diff_c = diff_all[n0:].reshape(c_shape)
     if is_rank0:
-        a = _sm64_raw(s_loc, c_loc, s0_shape)
+        a = _prg_raw(s_loc, c_loc, s0_shape)
         c = _int64_matmul(a, w_plain)
         return diff_a + a, diff_c + c
     return diff_a, diff_c
@@ -106,11 +106,11 @@ def _tfp_linear_mul_jit(
     n0 = int(np.prod(s0_shape)) if len(s0_shape) > 0 else 1
     n2 = int(np.prod(c_shape)) if len(c_shape) > 0 else 1
     tot = n0 + n2
-    diff_all = _sm64_raw(s0, c0, (tot,)) - _sm64_raw(s1, c1, (tot,))
+    diff_all = _prg_raw(s0, c0, (tot,)) - _prg_raw(s1, c1, (tot,))
     diff_a = diff_all[:n0].reshape(s0_shape)
     diff_c = diff_all[n0:].reshape(c_shape)
     if is_rank0:
-        a = _sm64_raw(s_loc, c_loc, s0_shape)
+        a = _prg_raw(s_loc, c_loc, s0_shape)
         c = a * w_plain
         return diff_a + a, diff_c + c
     return diff_a, diff_c
@@ -120,9 +120,9 @@ def _tfp_linear_mul_jit(
 def _tfp_mul_triple_and_pre_jit(
     x_share, y_share, c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0
 ):
-    diff = _sm64_raw(s0, c0, (3, *shape)) - _sm64_raw(s1, c1, (3, *shape))
+    diff = _prg_raw(s0, c0, (3, *shape)) - _prg_raw(s1, c1, (3, *shape))
     if is_rank0:
-        ab = _sm64_raw(s_loc, c_loc, (2, *shape))
+        ab = _prg_raw(s_loc, c_loc, (2, *shape))
         a_sh = diff[0] + ab[0]
         b_sh = diff[1] + ab[1]
         c_sh = diff[2] + ab[0] * ab[1]
@@ -134,9 +134,9 @@ def _tfp_mul_triple_and_pre_jit(
 
 @prng_jit(static_argnames=("shape", "is_rank0"))
 def _tfp_square_jit(c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0):
-    diff = _sm64_raw(s0, c0, (2, *shape)) - _sm64_raw(s1, c1, (2, *shape))
+    diff = _prg_raw(s0, c0, (2, *shape)) - _prg_raw(s1, c1, (2, *shape))
     if is_rank0:
-        r = _sm64_raw(s_loc, c_loc, shape)
+        r = _prg_raw(s_loc, c_loc, shape)
         return diff[0] + r, diff[1] + (r * r)
     return diff[0], diff[1]
 
@@ -145,9 +145,9 @@ def _tfp_square_jit(c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0):
 def _tfp_square_and_pre_jit(
     x_share, c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0
 ):
-    diff = _sm64_raw(s0, c0, (2, *shape)) - _sm64_raw(s1, c1, (2, *shape))
+    diff = _prg_raw(s0, c0, (2, *shape)) - _prg_raw(s1, c1, (2, *shape))
     if is_rank0:
-        r = _sm64_raw(s_loc, c_loc, shape)
+        r = _prg_raw(s_loc, c_loc, shape)
         r_sh = diff[0] + r
         r2_sh = diff[1] + (r * r)
     else:
@@ -163,12 +163,12 @@ def _tfp_binary_triple_jit(
     n1 = int(np.prod(s1_shape)) if len(s1_shape) > 0 else 1
     n2 = int(np.prod(c_shape)) if len(c_shape) > 0 else 1
     tot = n0 + n1 + n2
-    diff_all = _sm64_raw(s0, c0, (tot,)) ^ _sm64_raw(s1, c1, (tot,))
+    diff_all = _prg_raw(s0, c0, (tot,)) ^ _prg_raw(s1, c1, (tot,))
     diff_a = diff_all[:n0].reshape(s0_shape)
     diff_b = diff_all[n0 : n0 + n1].reshape(s1_shape)
     diff_c = diff_all[n0 + n1 :].reshape(c_shape)
     if is_rank0:
-        ab = _sm64_raw(s_loc, c_loc, (n0 + n1,))
+        ab = _prg_raw(s_loc, c_loc, (n0 + n1,))
         a = ab[:n0].reshape(s0_shape)
         b = ab[n0:].reshape(s1_shape)
         c = a & b
@@ -185,12 +185,12 @@ def _tfp_spk_triples_jit(
     n_a = int(np.prod(a_shape))
     n_b = int(np.prod(b_shape))
     tot = n_a + 2 * n_b
-    diff_all = _sm64_raw(s0, c0, (tot,)) ^ _sm64_raw(s1, c1, (tot,))
+    diff_all = _prg_raw(s0, c0, (tot,)) ^ _prg_raw(s1, c1, (tot,))
     diff_a = diff_all[:n_a].reshape(a_shape)
     diff_b = diff_all[n_a : n_a + n_b].reshape(b_shape)
     diff_c = diff_all[n_a + n_b :].reshape(b_shape)
     if is_rank0:
-        ab = _sm64_raw(s_loc, c_loc, (n_a + n_b,))
+        ab = _prg_raw(s_loc, c_loc, (n_a + n_b,))
         a = ab[:n_a].reshape(a_shape)
         b = ab[n_a:].reshape(b_shape)
         c = a[:, None] & b
@@ -210,8 +210,8 @@ def _tfp_ltz_rng_and_pre_jit(
     tot_bin = 3 * n + n_a + 2 * n_b
     tot_all = tot_bin + 2 * n
 
-    u0 = _sm64_raw(s0, c0, (tot_all,))
-    u1 = _sm64_raw(s1, c1, (tot_all,))
+    u0 = _prg_raw(s0, c0, (tot_all,))
+    u1 = _prg_raw(s1, c1, (tot_all,))
     diff_xor = u0 ^ u1
     diff_rA = (u0[tot_bin : tot_bin + n] - u1[tot_bin : tot_bin + n]).reshape(
         shape
@@ -227,7 +227,7 @@ def _tfp_ltz_rng_and_pre_jit(
     diff_c = diff_xor[off + n_a + n_b : tot_bin].reshape(b_shape)
 
     if is_rank0:
-        loc = _sm64_raw(s_loc, c_loc, (2 * n + n_a + n_b + n,))
+        loc = _prg_raw(s_loc, c_loc, (2 * n + n_a + n_b + n,))
         a0 = loc[:n].reshape(shape)
         b0 = loc[n : 2 * n].reshape(shape)
         c0 = a0 & b0
@@ -256,21 +256,21 @@ def _tfp_ltz_rng_and_pre_jit(
 
 @prng_jit(static_argnames=("shape", "is_rank0"))
 def _tfp_b2a_rng_jit(c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0):
-    u0 = _sm64_raw(s0, c0, (2, *shape))
-    u1 = _sm64_raw(s1, c1, (2, *shape))
+    u0 = _prg_raw(s0, c0, (2, *shape))
+    u1 = _prg_raw(s1, c1, (2, *shape))
     diff_a = u0[0] - u1[0]
     diff_b = u0[1] ^ u1[1]
     if is_rank0:
-        r = _sm64_raw(s_loc, c_loc, shape) & jnp.int64(1)
+        r = _prg_raw(s_loc, c_loc, shape) & jnp.int64(1)
         return diff_a + r, diff_b ^ r
     return diff_a, diff_b
 
 
 @prng_jit(static_argnames=("shape", "is_rank0"))
 def _tfp_wrap_rng_jit(c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0):
-    diff = _sm64_raw(s0, c0, (2, *shape)) - _sm64_raw(s1, c1, (2, *shape))
+    diff = _prg_raw(s0, c0, (2, *shape)) - _prg_raw(s1, c1, (2, *shape))
     if is_rank0:
-        r_loc = _sm64_raw(s_loc, c_loc, shape)
+        r_loc = _prg_raw(s_loc, c_loc, shape)
         r0 = diff[0] + r_loc
         r1 = -diff[0]
         theta_r = ((r0 > 0) & (r1 > 0) & (r_loc < 0)).astype(DATATYPE) - (
@@ -285,7 +285,7 @@ def _tfp_one_hot_jit(c_loc, c0, c1, s_loc, s0, s1, t_shape, lut_size, is_rank0):
     n_elem = int(np.prod(t_shape)) if len(t_shape) > 0 else 1
     oh_shape = (n_elem, lut_size)
     tot = n_elem + n_elem * lut_size
-    diff_all = _sm64_raw(s0, c0, (tot,)) - _sm64_raw(s1, c1, (tot,))
+    diff_all = _prg_raw(s0, c0, (tot,)) - _prg_raw(s1, c1, (tot,))
     diff_r = diff_all[:n_elem].reshape(t_shape)
     diff_oh = diff_all[n_elem:].reshape(oh_shape)
     if is_rank0:
@@ -294,7 +294,7 @@ def _tfp_one_hot_jit(c_loc, c0, c1, s_loc, s0, s1, t_shape, lut_size, is_rank0):
         # from [0, 2^61): this hides any |x| << 2^61 with statistical distance
         # |x| / 2^61, and since x - r never wraps mod 2^64, (x - r) mod lut_size
         # stays exact for every LUT size (power of two or not).
-        r = _sm64_raw(s_loc, c_loc, t_shape) & jnp.int64((1 << 61) - 1)
+        r = _prg_raw(s_loc, c_loc, t_shape) & jnp.int64((1 << 61) - 1)
         r_clear = r % jnp.int64(lut_size)
         r_share = diff_r + r
         oh_share = diff_oh.at[jnp.arange(n_elem), r_clear.reshape(-1)].add(1)
@@ -306,9 +306,9 @@ def _tfp_one_hot_jit(c_loc, c0, c1, s_loc, s0, s1, t_shape, lut_size, is_rank0):
 def _tfp_egk_rng_jit(
     c_loc, c0, c1, s_loc, s0, s1, shape, l_minus_m, m, is_rank0
 ):
-    diff = _sm64_raw(s0, c0, (3, *shape)) - _sm64_raw(s1, c1, (3, *shape))
+    diff = _prg_raw(s0, c0, (3, *shape)) - _prg_raw(s1, c1, (3, *shape))
     if is_rank0:
-        loc = _sm64_raw(s_loc, c_loc, (3, *shape))
+        loc = _prg_raw(s_loc, c_loc, (3, *shape))
         r = loc[0] & jnp.int64((1 << l_minus_m) - 1)
         rp = loc[1] & jnp.int64((1 << m) - 1)
         b = loc[2] & jnp.int64(1)
@@ -321,9 +321,9 @@ def _tfp_egk_rng_and_pre_jit(
     x_share, c_loc, c0, c1, s_loc, s0, s1, shape, l_bits, m, is_rank0
 ):
     l_minus_m = l_bits - m
-    diff = _sm64_raw(s0, c0, (3, *shape)) - _sm64_raw(s1, c1, (3, *shape))
+    diff = _prg_raw(s0, c0, (3, *shape)) - _prg_raw(s1, c1, (3, *shape))
     if is_rank0:
-        loc = _sm64_raw(s_loc, c_loc, (3, *shape))
+        loc = _prg_raw(s_loc, c_loc, (3, *shape))
         r_sh = diff[0] + (loc[0] & jnp.int64((1 << l_minus_m) - 1))
         rp_sh = diff[1] + (loc[1] & jnp.int64((1 << m) - 1))
         b_sh = diff[2] + (loc[2] & jnp.int64(1))
@@ -364,7 +364,7 @@ def _tfp_onehot_cmp_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
 
     tw = lay.total_words
     tot = n * (1 + k_masks + width)
-    a0, a1 = _sm64_raw(s0, c0, (tot,)), _sm64_raw(s1, c1, (tot,))
+    a0, a1 = _prg_raw(s0, c0, (tot,)), _prg_raw(s1, c1, (tot,))
     d_r = (a0 - a1)[:n]
     d_m_flat = (a0 ^ a1)[n : n * (1 + k_masks)]
     d_m = d_m_flat if k_masks == 1 else d_m_flat.reshape(m_shape)
@@ -374,7 +374,7 @@ def _tfp_onehot_cmp_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
         [blk0[:, :tw] ^ blk1[:, :tw], blk0[:, tw:] - blk1[:, tw:]], axis=1
     )
     if is_rank0:
-        rm = _sm64_raw(s_loc, c_loc, (n * (1 + k_masks),))
+        rm = _prg_raw(s_loc, c_loc, (n * (1 + k_masks),))
         r = rm[:n]
         m = rm[n:] if k_masks == 1 else rm[n:].reshape(m_shape)
         if mode == "cmp":
@@ -433,7 +433,7 @@ def _tfp_trig_triple_jit(
     uv_shape = (terms,) + shape
     n_uv = terms * n0
     tot = n0 + 2 * n_uv
-    diff_all = _sm64_raw(s0, c0, (tot,)) - _sm64_raw(s1, c1, (tot,))
+    diff_all = _prg_raw(s0, c0, (tot,)) - _prg_raw(s1, c1, (tot,))
     diff_t = diff_all[:n0].reshape(shape)
     diff_u = diff_all[n0 : n0 + n_uv].reshape(uv_shape)
     diff_v = diff_all[n0 + n_uv :].reshape(uv_shape)
@@ -441,7 +441,7 @@ def _tfp_trig_triple_jit(
         # t is uniform over the whole ring, so delta = x - t is uniform
         # (perfect masking); the series only needs t mod P*2^f, which is
         # consistent because P*2^f divides 2^64.
-        t = _sm64_raw(s_loc, c_loc, shape)
+        t = _prg_raw(s_loc, c_loc, shape)
         t_mod = jnp.mod(t, jnp.int64(period_scaled)).astype(
             jnp.float32
         ) / jnp.float32(scale)
@@ -1166,7 +1166,7 @@ class TrustedFirstParty(TupleProvider):
         s_glob, c_glob = g_glob.next_offset(5 * n)
         s0, c0 = g0.next_offset((1 + p) * n)
         s1, c1 = g1.next_offset((1 + p) * n)
-        glob = _sm64_raw(s_glob, c_glob, (5, n))
+        glob = _prg_raw(s_glob, c_glob, (5, n))
         r = glob[0]
         k0 = seed_from_raw(glob[1], glob[2])
         k1 = seed_from_raw(glob[3], glob[4])
@@ -1174,7 +1174,7 @@ class TrustedFirstParty(TupleProvider):
         rho, cw_all, v_cw_all, g_cw = fss_spline.spline_gen_jit(
             r, k0, k1, nbits, p, shift, poly_shift, poly_nbits
         )
-        diff = _sm64_raw(s0, c0, (1 + p, n)) - _sm64_raw(s1, c1, (1 + p, n))
+        diff = _prg_raw(s0, c0, (1 + p, n)) - _prg_raw(s1, c1, (1 + p, n))
         if self.rank == 0:
             r_sh, rho_sh = diff[0] + r, diff[1:].T + rho
         else:

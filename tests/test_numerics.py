@@ -42,7 +42,6 @@ WAVE_ENCODER_KEYS = {"bior_scale_bits", "bior_defer_shift"}
 HE_KEYS = {
     "he_linear",
     "he_backend",
-    "he_packing",
     "he_poly_degree",
     "he_plain_bits",
     "he_flood_bits",
@@ -293,29 +292,12 @@ class TestPresetConfigs(unittest.TestCase):
             set(METHOD_KEYS["softmax"]), set(_METHOD_KEYS["softmax"])
         )
 
-    def test_removed_preset_names_point_to_the_replacement(self):
+    def test_unknown_preset_name_raises(self):
         from prix.config.config import PrixConfig
 
-        pairs = (
-            ("sigma_ext", "sigma"),
-            ("curl_ext", "curl"),
-            ("wave_ext", "wave"),
-            ("crypten_ext", "crypten"),
-            ("approximations", "crypten"),
-            ("curl_paper", "curl"),
-            ("wave_paper", "wave"),
-            ("shaft_paper", "shaft"),
-            ("crypten_paper", "crypten"),
-            ("sigma_paper", "sigma"),
-            ("nimbus", "poly"),
-            ("puma", "poly"),
-            ("hybrid_he", "fss"),
-        )
-        self.assertEqual(dict(pairs), PrixConfig._REMOVED_PRESETS)
-        for old, new in pairs:
-            self.assertIn(new, PrixConfig._PRESET_FILES)
-            with self.assertRaisesRegex(ValueError, repr(new)):
-                PrixConfig.resolve_config_path(old)
+        for name in ("sigma_ext", "puma", "no_such_preset"):
+            with self.assertRaisesRegex(ValueError, "unknown preset"):
+                PrixConfig.resolve_config_path(name)
 
     def test_faithful_preset_values(self):
         _, cfg = _load("curl")
@@ -402,6 +384,32 @@ class TestPresetLists(unittest.TestCase):
     def _read(self, rel):
         with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
             return f.read()
+
+    def test_every_config_key_is_documented(self):
+        import glob
+        import re
+
+        doc = self._read("docs/modes_and_configuration.md")
+        keys = set()
+
+        def walk(d, path=()):
+            for k, v in d.items():
+                if isinstance(v, dict):
+                    walk(v, path + (k,))
+                else:
+                    keys.add(path + (k,))
+
+        for f in glob.glob(os.path.join(ROOT, "prix", "config", "*.yaml")):
+            with open(f, encoding="utf-8") as fh:
+                walk(yaml.safe_load(fh) or {})
+        missing = sorted(
+            ".".join(k)
+            for k in keys
+            if not re.search(rf"[`.]{re.escape(k[-1])}\b", doc)
+        )
+        self.assertEqual(
+            missing, [], "config keys missing from modes_and_configuration.md"
+        )
 
     def test_lists_match_the_registry(self):
         import re
@@ -659,7 +667,7 @@ def _party_sigma():
             orig_rand,
         )
     out["tr_calls"] = calls["tr"]
-    # #11 tailored_haar saturation (the old bounded table)
+    # tailored_haar saturation
     with cfg.temp_override(
         {
             "functions.inv_sqrt.method": "tailored_haar",
@@ -880,7 +888,7 @@ class TestMPCNumerics(unittest.TestCase):
 
         One call takes 4 rounds instead of 4 x 4 for one call per window, and
         stacked tables also work with FSS comparisons and one-hot LUTs
-        (`lut_indexing: egk`), which used to read the table size as 2.
+        (`lut_indexing: egk`), which must read the full table size.
         """
         v = np.asarray([2.0**-14, 2.0**-9, 0.3, 7.0, 900.0, 3e4])
         import prix

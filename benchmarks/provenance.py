@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Provenance for every benchmark result (audit 2027, finding #4/#5/#6/#9/#16).
+"""Provenance for every benchmark result.
 
 Every driver stores `variant_env()` inside EACH variant result (not once per
 file), computed inside the party process after the preset and all overrides
@@ -18,7 +18,7 @@ have been applied, so the record reflects the configuration that actually ran:
   prg               effective PRG(s): `prix.security_profile()` when
                     available, else the configured `cfg.mpc.prng` /
                     `cfg.mpc.fss_prg` plus the tag the FSS kernels actually use
-                    (`prix.fss._fss_prg_tag()`), marked `verified: False`
+                    (`prix.fss.fss_prg_tag()`), marked `verified: False`
   simulated_dealer  True when correlated randomness is expanded locally by both
                     parties from a shared seed (TFP; no key transfer): a cost
                     measurement, NOT a secure execution. Drivers opt in
@@ -50,7 +50,8 @@ REPO = os.path.normpath(
 )
 
 # Effective PRG tags considered cryptographic for the 128-bit target.
-# Includes prix's resolved tags (aes128-ni, chacha12, ...) and legacy names.
+# Includes prix's resolved tags (aes128-ni, chacha12, ...) and the benchmark
+# drivers' names (aes128, chacha_12, ...).
 SECURE_FSS_PRGS = (
     "aes128-ni",
     "chacha12",
@@ -70,34 +71,6 @@ SIMULATED_DEALER_OVERRIDES = {
     "mpc.provider": "TFP",
     "mpc.simulated_dealer": True,
 }
-
-
-# Variant keys renamed since results were committed: old -> new.
-LEGACY_VARIANT_KEYS = {"wave_det": "wave"}
-
-
-def rename_legacy_variants(d):
-    """`json.load` object_hook: rename old variant keys in a results file.
-
-    Renames keys of `d` (and entries of a `variants` list) found in
-    `LEGACY_VARIANT_KEYS`, keeping their order. A key whose new name is
-    already present is left alone.
-    """
-    if any(k in d for k in LEGACY_VARIANT_KEYS):
-        d = {
-            (
-                LEGACY_VARIANT_KEYS[k]
-                if k in LEGACY_VARIANT_KEYS and LEGACY_VARIANT_KEYS[k] not in d
-                else k
-            ): v
-            for k, v in d.items()
-        }
-    if isinstance(d.get("variants"), list):
-        d["variants"] = [
-            LEGACY_VARIANT_KEYS.get(v, v) if isinstance(v, str) else v
-            for v in d["variants"]
-        ]
-    return d
 
 
 def use_simulated_dealer(enable=True):
@@ -158,10 +131,8 @@ def git_info():
 def code_id(env):
     """Return a string identifying the code version (commit + diff hash)."""
     g = (env or {}).get("git") or {}
-    if not g:  # legacy result files
-        return str(
-            (env or {}).get("git_commit") or (env or {}).get("git") or "unknown"
-        )
+    if not isinstance(g, dict) or not g:
+        return "unknown"
     rev = g.get("commit") or g.get("describe")
     diff = g.get("diff_sha256") or "clean"
     return f"{rev}+{diff}"
@@ -262,12 +233,12 @@ def prg_info():
         except Exception as e:  # noqa: BLE001
             err = f"{type(e).__name__}: {e}"[:200]
     mpc = cfg.mpc
-    fss_cfg = str(mpc.get("fss_prg", "splitmix64"))
-    prng_cfg = str(mpc.get("prng", "splitmix64"))
+    fss_cfg = str(mpc.get("fss_prg", "auto"))
+    prng_cfg = str(mpc.get("prng", "auto"))
     try:
-        from prix.fss import _fss_prg_tag
+        from prix.fss import fss_prg_tag
 
-        fss_eff = _fss_prg_tag()
+        fss_eff = fss_prg_tag()
     except Exception:  # noqa: BLE001
         fss_eff = fss_cfg.lower() if fss_cfg else "unknown"
     prng_eff = _effective_prng_tag(prng_cfg)
@@ -341,7 +312,7 @@ def cpu_model():
 
 
 def cpu_slug():
-    """Filesystem-safe CPU name for result file names (finding #5)."""
+    """Filesystem-safe CPU name for result file names."""
     s = re.sub(
         r"\(r\)|\(tm\)|cpu|@.*$|processor", "", (cpu_model() or "cpu").lower()
     )
@@ -414,7 +385,7 @@ def variant_env(extra=None, include_cfg=True):
 
 
 def check_load(max_load=2.0, ignore=False, what="timing run", wait_s=None):
-    """Abort when 1-minute load average exceeds `max_load` (finding #6).
+    """Abort when 1-minute load average exceeds `max_load`.
 
     Waits up to `wait_s` seconds (default: env `PRIX_LOAD_WAIT_S`, else 0)
     for the load to fall first, polling every 15 s, so a run that directly
@@ -471,62 +442,46 @@ def env_prg_secure(env):
                 str(prof.get("fss_prg_effective")),
             )
         return bool(prg.get("secure")), str(prg.get("fss_prg_effective"))
-    # Legacy files: only configured FSS PRG was recorded (never Beaver PRNG).
-    tag = (
-        env.get("fss_prg_effective")
-        or env.get("fss_prg")
-        or (env.get("config") or {}).get("fss_prg")
-        or "splitmix64"
-    )
-    return False, f"{tag}(legacy,unverified)"
+    return False, "unrecorded"
 
 
 class ProvenanceError(RuntimeError):
     """Raised when benchmark result provenance checks fail."""
 
 
-def assert_consistent(
-    entries, table, allow_insecure_prg=False, allow_mixed=False
-):
+def assert_consistent(entries, table):
     """Assert provenance consistency across `(row_key, env)` entries.
 
     Verifies that the whole table comes from ONE code version (commit + diff
-    hash), that every row_key has ONE cfg hash, and (unless
-    allow_insecure_prg) that every result used a cryptographic PRG.
+    hash), that every row_key has ONE cfg hash, and that every result used a
+    cryptographic PRG.
     """
     entries = list(entries)
     codes = {code_id(e) for _, e in entries}
     problems = []
-    if len(codes) > 1 and not allow_mixed:
+    if len(codes) > 1:
         problems.append(f"mixed code versions {sorted(codes)}")
     per_key = {}
     for k, e in entries:
         h = (e or {}).get("cfg_hash")
         per_key.setdefault(k, set()).add(h)
     for k, hs in per_key.items():
-        if len(hs) > 1 and not allow_mixed:
+        if len(hs) > 1:
             problems.append(
                 f"{k}: {len(hs)} different config hashes {sorted(map(str, hs))}"
             )
-        if None in hs and not allow_mixed:
-            problems.append(
-                f"{k}: result without a config hash (legacy file; rerun)"
-            )
-    if not allow_insecure_prg:
-        bad = sorted(
-            {
-                f"{k}={t}"
-                for k, e in entries
-                for s, t in [env_prg_secure(e)]
-                if not s
-            }
-        )
-        if bad:
-            problems.append(
-                "insecure/unverified PRG "
-                "(pass --allow-insecure-prg to render anyway): "
-                + ", ".join(bad[:8])
-            )
+        if None in hs:
+            problems.append(f"{k}: result without a config hash (rerun)")
+    bad = sorted(
+        {
+            f"{k}={t}"
+            for k, e in entries
+            for s, t in [env_prg_secure(e)]
+            if not s
+        }
+    )
+    if bad:
+        problems.append("insecure/unverified PRG: " + ", ".join(bad[:8]))
     if problems:
         raise ProvenanceError(f"[{table}] " + "; ".join(problems))
     return {

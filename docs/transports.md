@@ -6,7 +6,7 @@ PriX parties exchange messages through a **transport**. Pick one based on what y
 |---|---|---|
 | `"tcp"` (default for `prix.run`) | Everything: single-host runs and benchmarks, multi-terminal testing, and real multi-host LAN/WAN deployments | `prix.run(fn, world_size=2)` or `prix.init(..., transport="tcp", peers=[...])` |
 | `"shm"` | Single-host simulation through shared memory | `prix.run(..., transport="shm")` |
-| `"jax"` (legacy) | Nothing new; kept for compatibility | `prix.init(..., use_distributed=True)` |
+| `"jax"` | Relaying messages through the `jax.distributed` coordinator | `prix.init(..., use_distributed=True)` |
 
 > [!NOTE]
 > `"shm"` passes openings through shared memory between processes on one machine. That is a
@@ -28,8 +28,7 @@ PriX parties exchange messages through a **transport**. Pick one based on what y
   keyed with `SHA256(session | peer list | network-emulation settings)`, so processes outside the
   run (or with a different peer list) cannot join it. `prix.run` draws a random session for its
   local processes; **multi-host runs require a shared session secret of at least 16 characters**
-  (`session=` or `PRIX_SESSION`), otherwise `prix.init` raises `ValueError`. The hello format
-  (magic `PRIX\x02`) is not compatible with older PriX builds.
+  (`session=` or `PRIX_SESSION`), otherwise `prix.init` raises `ValueError`.
 - **Optional mutual TLS, bound to ranks.** Pass `tls={"certfile": ..., "keyfile": ..., "cafile": ...}`
   to encrypt and authenticate every connection. Each side must present a certificate signed by the
   shared CA **and issued to the rank it claims** (see [the TLS reference](#certificates--mutual-tls-reference)).

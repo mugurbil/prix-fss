@@ -4,7 +4,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 #
-# Full / subset GLUE accuracy runs, sharded over pinned core ranges (audit 2027, study 2).
+# Full / subset GLUE accuracy runs, sharded over pinned core ranges.
 #
 # K shards (default 4) run concurrently; shard i is pinned with taskset to cores
 # [i*C, (i+1)*C) with C = nproc/K (6 on 24 cores) and JAX/XLA thread limits, and each runs the
@@ -111,7 +111,7 @@ for M in "${MODEL_LIST[@]}"; do
       export PRIX_GLUE_SHARD_CORES="$LO-$HI"
       exec taskset -c "$LO-$HI" "$PY" benchmarks/benchmark_glue.py --models "$M" --variants "$VARIANTS" \
         --max-samples "$MAX_SAMPLES" --sample "$SAMPLE" --seed "$SEED" --batch-size "$BATCH_SIZE" \
-        --seq-len "$SEQ_LEN" --calib-split train --calib-n "$CALIB_N" \
+        --seq-len "$SEQ_LEN" --calib-n "$CALIB_N" \
         --shard-index "$i" --num-shards "$NUM_SHARDS" --out-dir "$OUT_DIR" "${EXTRA[@]}"
     ) > "$LOG" 2>&1 &
     pids+=($!)

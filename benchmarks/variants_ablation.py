@@ -20,8 +20,7 @@ Groups:
     matched sizes (left / mean sampled), no range extension, no tail gating,
     clipping instead of gating;
   * SIGMA attribution: SIGMA + range-extended LayerNorm, + first-order tables,
-    + 48-bit comparisons and EGK truncation, and the pre-2027 bounded [0, 16)
-    LayerNorm table;
+    + 48-bit comparisons and EGK truncation;
   * paper configurations: sigma_paper (SIGMA's published settings) and puma
     (PUMA's approximations on top of `poly`).
 
@@ -131,20 +130,6 @@ ABLATION_VARIANTS = {
         dict(_SIGMA_EXT, **{"mpc.fss_bits": 48, "encoder.trunc_pr": "egk"}),
         "sigma_ext with 48-bit comparisons and EGK TruncPr (the two remaining "
         "non-table differences to default)",
-    ),
-    "sigma_bounded_ln": (
-        "sigma",
-        {
-            "functions.inv_sqrt.method": "tailored_haar",
-            "functions.inv_sqrt.saturate": False,
-            "functions.inv_sqrt.tailored_0_lut_max_bits": 0,
-            "functions.inv_sqrt.tailored_0_haar_size_bits": 10,
-            "functions.inv_sqrt.tailored_1_lut_max_bits": 4,
-            "functions.inv_sqrt.tailored_1_haar_size_bits": 10,
-        },
-        "PriX's pre-2027 `sigma` LayerNorm: two 2^10 tables over [0, 1) and "
-        "[0, 16), no saturation (NOT SIGMA's rsqrt, which is a 13-bit float "
-        "table; kept to reproduce old numbers)",
     ),
     # ---------------- paper-configuration presets ----------------
     "sigma_paper": (

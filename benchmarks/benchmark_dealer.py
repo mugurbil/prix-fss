@@ -34,9 +34,9 @@ block (one inference):
                                    --online-only
   mae                     block error vs. float64
 
-`--secure` (default) uses the cryptographic PRNGs a real dealer needs
-(cfg.mpc.prng="siphash24", cfg.mpc.fss_prg="chacha"); `--fast` measures
-SplitMix64 for comparison (not secure). Network settings (`--net
+Every run uses cryptographic PRNGs (cfg.mpc.prng="siphash24",
+cfg.mpc.fss_prg="chacha"); the dealer refuses anything else. Network settings
+(`--net
 local,lan,wan`) use `prix.run(network=...)` (the TCP transport's emulation),
 which applies to the dealer's transfer and the online phase alike.
 
@@ -169,22 +169,21 @@ def _party(model, n):
         bind_s=t_bind,
         key_mb_1p=meta["key_bytes_1p"] / 1e6,
         key_mb_1p_l128=meta["key_bytes_1p_l128"] / 1e6,
-        insecure_fast_prng=meta.get("insecure_fast_prng", False),
         mae=float(np.abs(y - ref).mean()),
     )
-    # Inside the party: the config / PRG that actually ran (audit 2027).
+    # Inside the party: the config / PRG that actually ran.
     import provenance
 
     med["_env"] = provenance.variant_env(extra={"model": model, "n": n})
     return med
 
 
-def run_one(mode, model, n, secure, net):
+def run_one(mode, model, n, net):
     """Trace and run one dealer + online benchmark configuration."""
     import prix.dealer as dealer
 
     preset, ov = MODES[mode]
-    overrides = dict(ov, **(SECURE if secure else {}))
+    overrides = dict(ov, **SECURE)
     with prix.cfg.temp_override({}):
         prix.cfg.load_config(preset)
         for k, v in overrides.items():
@@ -198,10 +197,10 @@ def run_one(mode, model, n, secure, net):
             n,
             world_size=2,
             network=None if net == "local" else net,
-            dealer=dealer.Job(tr, n=n + 1, insecure_fast_prng=not secure),
+            dealer=dealer.Job(tr, n=n + 1),
             timeout=7200,
         )
-    res.update(trace_s=trace_s, trace_requests=len(tr), net=net, secure=secure)
+    res.update(trace_s=trace_s, trace_requests=len(tr), net=net, secure=True)
     return res
 
 
@@ -225,11 +224,6 @@ def main():
         help="comma list of local,lan,wan (first mode/model only for lan/wan)",
     )
     ap.add_argument(
-        "--fast",
-        action="store_true",
-        help="also measure the non-cryptographic PRNG (not secure)",
-    )
-    ap.add_argument(
         "--out", default=os.path.join(HERE, "results", "dealer_cpu.json")
     )
     a = ap.parse_args()
@@ -243,14 +237,12 @@ def main():
     for mode in modes:
         for model in models:
             key = f"{mode}/{model}"
-            out[key] = {"secure": run_one(mode, model, a.n, True, "local")}
-            if a.fast:
-                out[key]["fast"] = run_one(mode, model, a.n, False, "local")
+            out[key] = {"secure": run_one(mode, model, a.n, "local")}
             if mode == modes[0] and model == models[0]:
                 for net in nets:
                     if net != "local":
                         out[key][f"secure_{net}"] = run_one(
-                            mode, model, a.n, True, net
+                            mode, model, a.n, net
                         )
             r = out[key]["secure"]
             print(

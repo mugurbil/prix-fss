@@ -27,8 +27,8 @@ baselines/
   shaft/setup.sh           SHAFT venv (Python 3.10, torch 2.0.1+cpu, transformers 4.45.0)
   shaft/run_shaft_glue.py  SHAFT private inference driver
   spu/setup.sh             SPU venv (Python 3.11, spu 0.9.5 wheel, jax 0.4.34, flax, transformers 4.45.0)
-  spu/run_puma_glue.py     SPU/PUMA driver (sim or nodectl)
-  spu/puma_3pc.json        PUMA runtime config (from puma_benchmarks/bench_bert/3pc.json)
+  spu/run_puma_glue.py     SPU/PUMA driver (sim or nodectl); loads PUMA's runtime config (bench_bert/3pc.json)
+                           and hack_gelu/hack_softmax from the pinned puma_benchmarks clone at run time
   sigma/setup_cuda.sh      build SIGMA on a CUDA host
   sigma/launch_sigma.sh    run P0/P1 (each = dealer pass + online) on 1 host/2 GPUs or 2 hosts
   sigma/parse_sigma_logs.py  SIGMA dealer.txt/evaluator.txt -> JSON
@@ -116,7 +116,7 @@ checkpoint in the baseline's own framework (PyTorch for SHAFT, Flax for PUMA).
   range-extended LayerNorm, so it is *stronger* than the official SHAFT artifact on this task; the
   paper must not present official-SHAFT accuracy on these checkpoints as SHAFT's design accuracy
   without saying this.
-* **Security caveat (audit finding #18, confirmed in upstream):** SHAFT's Fourier-series
+* **Security caveat (confirmed in upstream):** SHAFT's Fourier-series
   evaluation opens `delta = x − t` with `t ~ U[0, period)` drawn as a *real* number and encoded in
   fixed point (`tfp_provider.py`, `ttp_provider.py`, `approximations.py::_fourier_series`), without
   any reduction modulo the period. `delta ∈ (x − P, x]`, so every opening reveals the GELU/erf input
@@ -146,8 +146,9 @@ checkpoint in the baseline's own framework (PyTorch for SHAFT, Flax for PUMA).
   `--mode sim`: three ABY3 parties as threads in one process over SPU's in-memory link (numerics
   identical to a networked run; no network cost in the timing; the program is compiled once).
   `--mode nodectl`: real 3PC through SPU's `examples/python/utils/distributed.py` with the node
-  addresses of `puma_3pc.json` (start the 5 nodes first with
-  `cd baselines/third_party/spu && ../venvs/spu/bin/python -m examples.python.utils.nodectl --config ../../spu/puma_3pc.json up`;
+  addresses of the default config (write it with `run_puma_glue.py --write-config baselines/third_party/puma_3pc.json`,
+  then start the 5 nodes with
+  `cd baselines/third_party/spu && ../venvs/spu/bin/python -m examples.python.utils.nodectl --config ../puma_3pc.json up`;
   needs `grpcio` in the venv; **not smoke-tested**).
 * **PUMA configuration** (from `bench_bert/3pc.json` and `bench_bert.py`): ABY3, FM64,
   `fxp_exp_mode=0` (Taylor), `fxp_exp_iters=5`, default `fxp_fraction_bits` (18 for FM64),

@@ -41,9 +41,8 @@ Security: the dealer must not collude with any party, and its PRNGs must be
 cryptographic: a party holding outputs of a non-cryptographic PRNG (SplitMix64)
 could recover the seed and the other party's shares. `generate` therefore
 refuses non-cryptographic PRGs (`cfg.mpc.prng` / `cfg.mpc.fss_prg` must resolve
-to AES-128, ChaCha or SipHash; the default "auto" does) unless
-`insecure_fast_prng=True` (measurement only; recorded in each bundle's
-metadata). All dealer seeds are 128 bits of OS entropy.
+to AES-128, ChaCha or SipHash; the default "auto" does), with no opt-out.
+All dealer seeds are 128 bits of OS entropy.
 
 Single use: every inference index gets a fresh random `bundle_id` shared by the
 parties' bundles. `prix.preprocessing.replay` checks that all parties replay
@@ -169,7 +168,7 @@ class Trace:
 class Job:
     """Network dealer job: generate `n` bundles for `trace` and send them."""
 
-    def __init__(self, trace, n=1, insecure_fast_prng=False):
+    def __init__(self, trace, n=1):
         self.trace_json = trace.to_json() if isinstance(trace, Trace) else trace
         self.n = int(n)
 
@@ -322,11 +321,6 @@ def _rebuild(v):
     return v
 
 
-def _check_prng(insecure=False):
-    """Raise unless both resolved PRGs are cryptographic."""
-    return _prov.check_prg_security()
-
-
 def _gen_items(provider, trace, rank, masks):
     pre = _pp.Preprocessing()
     for sig in trace.items:
@@ -362,7 +356,7 @@ def _gen_items(provider, trace, rank, masks):
     return pre
 
 
-def generate(trace, n=1, insecure_fast_prng=False):
+def generate(trace, n=1):
     """Generate `(setup, bundles)` for `trace`.
 
     `setup[r]` holds party r's shares of the weight masks (once per model),
@@ -381,7 +375,7 @@ def generate(trace, n=1, insecure_fast_prng=False):
             "the trace was made with a different configuration than the "
             "dealer's"
         )
-    prng_eff, fss_eff = _check_prng()
+    prng_eff, fss_eff = _prov.check_prg_security()
     sync_prng_mode()
     ws = trace.world_size
     # 128-bit seeds from OS entropy that never leave the dealer.
@@ -485,9 +479,7 @@ def write_bundles(setup, bundles, out_dir, compress=False):
             )
 
 
-def generate_to_dir(
-    trace, out_dir, n=1, insecure_fast_prng=False, compress=False
-):
+def generate_to_dir(trace, out_dir, n=1, compress=False):
     """Stream-generate setup and `n` inference bundles directly to `out_dir`.
 
     Unlike `generate()` + `write_bundles()`, this writes each bundle to disk as
@@ -510,7 +502,7 @@ def generate_to_dir(
             "the trace was made with a different configuration than the "
             "dealer's"
         )
-    prng_eff, fss_eff = _check_prng()
+    prng_eff, fss_eff = _prov.check_prg_security()
     sync_prng_mode()
     os.makedirs(out_dir, exist_ok=True)
     ws = trace.world_size

@@ -11,9 +11,10 @@ it for PriX's task:
   ``fxp_fraction_bits`` (18 for FM64); compiler option
   ``enable_optimize_denominator_with_broadcast=True``;
 * PUMA's ``hack_gelu`` (piecewise polynomial, segments at -4, -1.95, 3) and
-  ``hack_softmax`` (max-subtracted exp with ``x > -14`` clipping), copied
-  verbatim from bench_bert.py.  NOTE: in the upstream script both context
-  managers default to ``enabled=False`` and are used without
+  ``hack_softmax`` (max-subtracted exp with ``x > -14`` clipping), loaded at
+  run time from the pinned clone's bench_bert.py (not copied here).  NOTE:
+  in the upstream script both context managers default to
+  ``enabled=False`` and are used without
   ``enabled=True``, and Flax BERT binds ``ACT2FN['gelu']`` at module setup, so
   upstream as written runs SPU's *generic* GELU/softmax.  ``--approx puma``
   (default) applies PUMA's replacements as the paper describes; ``--approx
@@ -66,66 +67,84 @@ import glue_task as gt  # noqa: E402
 import numpy as np  # noqa: E402
 
 SPU_SRC = os.path.join(BASELINES, "third_party", "spu")
-PUMA_CONFIG = os.path.join(HERE, "puma_3pc.json")
 
 
 # ----------------------------------------------------------------------------
-# PUMA approximations (from AntCPLab/puma_benchmarks bench_bert/bench_bert.py)
+# PUMA approximations and runtime config, loaded from the pinned upstream clone
+# (AntCPLab/puma_benchmarks, Apache-2.0; see setup.sh) instead of being copied.
 # ----------------------------------------------------------------------------
-def hack_softmax(x, axis=-1, where=None, initial=None):
-    """Compute PUMA's clipped-exponential softmax approximation."""
-    import jax.numpy as jnp
-
-    x_max = jnp.max(x, axis, where=where, initial=initial, keepdims=True)
-    x = x - x_max
-    # exp on large negative is clipped to zero
-    b = x > -14
-    nexp = jnp.exp(x) * b
-    divisor = jnp.sum(nexp, axis, where=where, keepdims=True)
-    return nexp / divisor
+PUMA_BENCH = os.path.join(
+    BASELINES, "third_party", "puma_benchmarks", "bench_bert"
+)
+_PUMA_FNS = {}
 
 
-def hack_gelu(x, axis=-1, where=None, initial=None):
-    """Compute PUMA's piecewise-polynomial GELU approximation."""
-    import jax.numpy as jnp
+def _need_upstream(path):
+    if not os.path.exists(path):
+        raise SystemExit(
+            f"{path} not found: run `bash baselines/spu/setup.sh` first"
+        )
 
-    b0 = x < -4.0
-    b1 = x < -1.95
-    b2 = x > 3.0
-    b3 = b1 ^ b2 ^ True  # x in [-1.95, 3.0]
-    b4 = b0 ^ b1  # x in [-4, -1.95]
-    a_coeffs = jnp.array(
-        [
-            -0.5054031199708174,
-            -0.42226581151983866,
-            -0.11807612951181953,
-            -0.011034134030615728,
+
+def puma_functions():
+    """Return upstream's ``(hack_softmax, hack_gelu)`` from bench_bert.py.
+
+    Only the two function definitions are taken from the source (the script
+    itself is never imported or run); type annotations are dropped so they
+    need nothing beyond ``jax.numpy``.
+    """
+    if not _PUMA_FNS:
+        import ast
+
+        import jax.numpy as jnp
+
+        src = os.path.join(PUMA_BENCH, "bench_bert.py")
+        _need_upstream(src)
+        with open(src) as f:
+            tree = ast.parse(f.read(), src)
+        wanted = ("hack_softmax", "hack_gelu")
+        defs = [
+            n
+            for n in tree.body
+            if isinstance(n, ast.FunctionDef) and n.name in wanted
         ]
-    )
-    b_coeffs = jnp.array(
-        [
-            0.008526321541038084,
-            0.5,
-            0.3603292692789629,
-            0.0,
-            -0.037688200365904236,
-            0.0,
-            0.0018067462606141187,
-        ]
-    )
-    x2 = jnp.square(x)
-    x3 = jnp.multiply(x, x2)
-    x4 = jnp.square(x2)
-    x6 = jnp.square(x3)
-    seg1 = a_coeffs[3] * x3 + a_coeffs[2] * x2 + a_coeffs[1] * x + a_coeffs[0]
-    seg2 = (
-        b_coeffs[6] * x6
-        + b_coeffs[4] * x4
-        + b_coeffs[2] * x2
-        + b_coeffs[1] * x
-        + b_coeffs[0]
-    )
-    return b2 * x + b4 * seg1 + b3 * seg2
+        if sorted(d.name for d in defs) != sorted(wanted):
+            raise RuntimeError(f"{src} does not define {wanted}")
+        for d in defs:
+            d.decorator_list = []
+            d.returns = None
+            for a in d.args.args + d.args.kwonlyargs:
+                a.annotation = None
+        ns = {"jnp": jnp}
+        mod = ast.fix_missing_locations(ast.Module(body=defs, type_ignores=[]))
+        exec(compile(mod, src, "exec"), ns)  # noqa: S102 (pinned upstream)
+        _PUMA_FNS.update((k, ns[k]) for k in wanted)
+    return _PUMA_FNS["hack_softmax"], _PUMA_FNS["hack_gelu"]
+
+
+def puma_config():
+    """Upstream bench_bert/3pc.json with the changes PriX's runs need.
+
+    Changes: distinct ``spu_internal_addrs`` (upstream lists 127.0.0.1:8930
+    three times), no ``experimental_data_folder``, profiling and tracing off
+    (``enable_pphlo_trace`` slows execution a lot). The runtime_config
+    numerics are unchanged: ABY3, FM64, fxp_exp_mode 0, fxp_exp_iters 5,
+    SPU's default fxp_fraction_bits.
+    """
+    path = os.path.join(PUMA_BENCH, "3pc.json")
+    _need_upstream(path)
+    with open(path) as f:
+        conf = json.load(f)
+    spu_cfg = conf["devices"]["SPU"]["config"]
+    spu_cfg["spu_internal_addrs"] = [
+        f"127.0.0.1:{8930 + i}" for i in range(len(spu_cfg["node_ids"]))
+    ]
+    spu_cfg.pop("experimental_data_folder", None)
+    rc = spu_cfg["runtime_config"]
+    rc["enable_pphlo_profile"] = False
+    rc["enable_hal_profile"] = False
+    rc.pop("enable_pphlo_trace", None)
+    return conf
 
 
 @contextmanager
@@ -138,6 +157,7 @@ def puma_approximations(enabled: bool):
     import transformers.modeling_flax_utils as mfu
     import transformers.models.bert.modeling_flax_bert as mfb
 
+    hack_softmax, hack_gelu = puma_functions()
     raw_softmax, raw_gelu = jnn.softmax, mfu.ACT2FN["gelu"]
     jnn.softmax = hack_softmax
     mfu.ACT2FN["gelu"] = hack_gelu
@@ -194,13 +214,23 @@ def parse_args(argv=None):
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    ap.add_argument("--subset", required=True)
+    ap.add_argument(
+        "--subset", help="subset file (required unless --write-config)"
+    )
     ap.add_argument("--seq-len", type=int, default=64)
     ap.add_argument("--mode", choices=("sim", "nodectl"), default="sim")
     ap.add_argument(
         "--config",
-        default=PUMA_CONFIG,
-        help="SPU 3pc.json (runtime_config + nodes for nodectl)",
+        default=None,
+        help=(
+            "SPU 3pc.json (runtime_config + nodes for nodectl); default: "
+            "upstream bench_bert/3pc.json with puma_config()'s changes"
+        ),
+    )
+    ap.add_argument(
+        "--write-config",
+        metavar="PATH",
+        help="write the default config to PATH (for nodectl) and exit",
     )
     ap.add_argument("--approx", choices=("puma", "spu"), default="puma")
     ap.add_argument(
@@ -426,8 +456,17 @@ def main(argv=None):
     from transformers import BertConfig
     from transformers import FlaxBertForSequenceClassification
 
-    with open(args.config) as f:
-        conf = json.load(f)
+    if args.write_config:
+        with open(args.write_config, "w") as f:
+            json.dump(puma_config(), f, indent=4)
+        return
+    if not args.subset:
+        raise SystemExit("--subset is required")
+    if args.config:
+        with open(args.config) as f:
+            conf = json.load(f)
+    else:
+        conf = puma_config()
     for kv in args.rt:
         k, v = kv.split("=", 1)
         conf["devices"]["SPU"]["config"]["runtime_config"][k] = json.loads(v)

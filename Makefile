@@ -1,6 +1,6 @@
 PYTHON ?= python3
 
-.PHONY: lint format test test-changed test-quick test-full paper-figures accuracy-sweep paper tables tables-draft studies-smoke studies
+.PHONY: lint format test test-changed test-quick test-full paper-figures accuracy-sweep paper tables studies-smoke studies
 
 # style checks, writing nothing (pip install -e ".[lint]")
 lint:
@@ -33,10 +33,6 @@ accuracy-sweep:
 # paper tables from benchmarks/results: refuses results without provenance or with an insecure PRG
 tables:
 	PYTHONPATH=. $(PYTHON) benchmarks/make_tables.py
-
-# drafts only: also renders legacy (pre-provenance, SplitMix64) results
-tables-draft:
-	PYTHONPATH=. $(PYTHON) benchmarks/make_tables.py --allow-insecure-prg --allow-legacy
 
 # every study stage in SMOKE mode (< 5 min each); results go to /tmp
 studies-smoke:

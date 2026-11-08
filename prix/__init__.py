@@ -475,6 +475,8 @@ def init(
         tls=tls,
         session=session,
     )
+    if cfg.communicator.get("verbose", False):
+        comm.get().set_verbosity(True)
 
     rank = comm.get().get_rank()
     if rank < comm.get().get_world_size():

@@ -23,7 +23,7 @@ from prix import launcher
 
 
 class TestPlanDevices(unittest.TestCase):
-    def test_no_tpu_keeps_legacy_behaviour(self):
+    def test_no_tpu_makes_no_env_changes(self):
         with mock.patch.dict(os.environ, {"PRIX_TPU_CHIPS": "0"}):
             self.assertIsNone(launcher._plan_devices(None, 2))
             self.assertIsNone(launcher._plan_devices("cuda:0", 2))

@@ -76,7 +76,7 @@ class Ptype(str, Enum):
 
 
 class _EncoderProxy:
-    """Compatibility proxy exposing `.encoder` attributes on `Array`."""
+    """CrypTen-style `.encoder` view of an `Array`'s fixed-point settings."""
 
     def __init__(self, array_obj):
         self._array = array_obj
@@ -207,10 +207,11 @@ class Array(TensorOpsMixin):
             return
 
         world_size = comm.get().get_world_size()
-        assert isinstance(src, int) and 0 <= src < world_size, (
-            f"Specified source party {src} does not exist "
-            f"(world_size={world_size})"
-        )
+        if not (isinstance(src, int) and 0 <= src < world_size):
+            raise ValueError(
+                f"Specified source party {src} does not exist "
+                f"(world_size={world_size})"
+            )
 
         rank = comm.get().get_rank()
         if rank == src:
@@ -301,7 +302,7 @@ class Array(TensorOpsMixin):
                     s1,
                     shape,
                     ptype == Ptype.binary,
-                    use_siphash=prng_tag(),
+                    prg=prng_tag(),
                 )
                 result.share = to_jax(diff, device=device, dtype=DATATYPE)
             else:
@@ -393,7 +394,7 @@ class Array(TensorOpsMixin):
 
     @property
     def encoder(self):
-        """Return a compatibility proxy for fixed-point encoder settings."""
+        """Return a CrypTen-style view of the fixed-point encoder settings."""
         return _EncoderProxy(self)
 
     @encoder.setter

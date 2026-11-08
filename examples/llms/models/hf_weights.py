@@ -56,7 +56,7 @@ TEXT = (
 # Two cats; the standard HF docs example.
 IMAGE_URL = "http://images.cocodataset.org/val2017/000000039769.jpg"
 
-# Calibration inputs (audit 2027, finding #15). The norm prescale is a PUBLIC
+# Calibration inputs. The norm prescale is a PUBLIC
 # parameter, so it must be derived from data disjoint from the private
 # evaluation input: a different English passage (no sentence shared with TEXT)
 # and a different COCO val2017 image (a bear in the grass instead of two cats).
@@ -329,7 +329,7 @@ GLUE_DATASETS = {
     "mrpc": ("SetFit/mrpc", "validation.jsonl", ("text1", "text2")),
     "mnli": ("SetFit/mnli", "validation_matched.jsonl", ("text1", "text2")),
 }
-# Same SetFit repos; used for norm-prescale calibration (finding #15).
+# Same SetFit repos; used for norm-prescale calibration.
 GLUE_TRAIN_FILE = "train.jsonl"
 SAMPLE_MODES = ("head", "random", "stratified")
 
@@ -358,11 +358,11 @@ def _stratified_counts(label_counts, n):
 def sample_frame(
     df, max_samples=None, sample="head", seed=0, label_col="label"
 ):
-    """Select a deterministic subset of ``df`` (audit 2027, finding #8).
+    """Select a deterministic subset of ``df``.
 
     Adds a ``row`` column with the original row index (so shards and variants
     can be paired example by example):
-      head        first ``max_samples`` rows (pre-2027 behaviour; NOT
+      head        first ``max_samples`` rows (NOT
                   representative)
       random      ``df.sample(max_samples, random_state=seed)``
       stratified  per-label proportional sample of ``max_samples`` rows, each
@@ -515,7 +515,7 @@ def load_vit_classifier(
     The ``n_images`` inputs are deterministic flips/crops of one COCO image
     (``image_url``, default ``IMAGE_URL``; pass ``CALIB_IMAGE_URL`` for disjoint
     calibration images). There are NO ground-truth labels: any "accuracy"
-    against ``argmax(ref_logits)`` is MPC-vs-plaintext agreement (finding #17).
+    against ``argmax(ref_logits)`` is MPC-vs-plaintext agreement.
     """
     from PIL import Image
     import torch

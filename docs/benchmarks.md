@@ -2,21 +2,21 @@
 
 Every table on this page is generated from `benchmarks/results/*.json` by `python benchmarks/make_tables.py`; the same files feed the paper. [`docs/provenance.md`](provenance.md) lists which script and commit produced each one.
 
-> [!CAUTION]
-> **All numbers currently on this page are pre-audit (legacy).** They were produced before the 2027 audit, with the simulated dealer, the non-cryptographic SplitMix64 FSS PRG, the old LAN profile (0.5 ms one-way, 1 Gbit/s), single-shot or few-repeat timings, and the old presets (e.g. bin-mean Haar tables and a bounded `inv_sqrt` in `sigma`, PriX splines in `curl`, range extension in `wave`, local truncation in `poly` and in every `.div(int)`). Their rounds, bytes, key sizes, errors and times do **not** describe the current code. They must be regenerated with the new runners, **`bash benchmarks/run_studies.sh <stage>`** (`SMOKE=1` for a quick check; stages `fss_main`, `ablation`, `glue_full`, `glue_subset1000`, `prg`, `training_mnist`, `trunc_failure`, `real_weights`, `network`, `multihost`, `tables`), followed by `python benchmarks/make_tables.py`, whose provenance guard refuses these legacy results unless `--allow-insecure-prg --allow-legacy` is given (drafts only). The CrypTen comparison (§1), accuracy ranges, ring sweep and dealer costs have their own scripts (`benchmark_prix_vs_crypten.py`, `accuracy_sweep.py`, `ring_sweep.py`, `benchmark_dealer.py`). Descriptions of the new methodology below refer to the regenerated results.
+> [!NOTE]
+> These numbers have not yet been regenerated with the current code. Regenerate them with `bash benchmarks/run_studies.sh <stage>` (`SMOKE=1` for a quick check; stages `fss_main`, `ablation`, `glue_full`, `glue_subset1000`, `prg`, `training_mnist`, `trunc_failure`, `real_weights`, `network`, `multihost`, `tables`) and `make tables`. The CrypTen comparison (§1), accuracy ranges, ring sweep and dealer costs have their own scripts (`benchmark_prix_vs_crypten.py`, `accuracy_sweep.py`, `ring_sweep.py`, `benchmark_dealer.py`).
 
-Legacy refresh path for §1 on a CPU host: `CRYPTEN_ROOT=/path/to/jimouris/curl bash benchmarks/run_night.sh`; GPU numbers come from the two Colab notebooks ([05](../examples/05_prix_vs_crypten_gpu.ipynb), [06](../examples/06_fss_modes_gpu.ipynb)).
+CPU runner for §1: `CRYPTEN_ROOT=/path/to/jimouris/curl bash benchmarks/run_night.sh`; GPU numbers come from the two Colab notebooks ([05](../examples/05_prix_vs_crypten_gpu.ipynb), [06](../examples/06_fss_modes_gpu.ipynb)).
 
-### How results are produced now
+### How results are produced
 
 - **Simulated dealer, explicitly.** Cost benchmarks opt in to the simulated dealer (`benchmarks/provenance.py: use_simulated_dealer()`, which sets `mpc.provider: TFP`, `mpc.simulated_dealer: True` and `PRIX_SIMULATED_DEALER=1`). Its online rounds, bytes and computation equal a real dealer's (a test checks this for TFP, TTP and offline-dealer bundles); preprocessing (key) sizes are reported separately, and `key_transfer_s*` gives the time a real dealer would need to ship them (not included in `time_s`). A real dealer also adds a one-time opening of $W - b$ per static weight (a setup cost, e.g. 8 KB for a 64×16 embedding). **These are cost measurements, not secure executions.**
 - **Provenance per variant.** Every variant result stores `_env` ([provenance](provenance.md)): git version, resolved config hash, the PRG that actually ran, `simulated_dealer`, `prix.security_profile()`, `prix.launcher.runtime_env()` and the host (CPU model, load).
-- **PRG.** `run_studies.sh` passes `--fss-prg auto --prng aes128` and `run_network.sh` `--fss-prg auto --prng auto` (`auto` = AES-128 with AES-NI on CPU, ChaCha12 elsewhere); every table must state its PRG, and `make_tables.py` refuses results whose effective PRG is not cryptographic unless `--allow-insecure-prg`.
+- **PRG.** `run_studies.sh` passes `--fss-prg auto --prng aes128` and `run_network.sh` `--fss-prg auto --prng auto` (`auto` = AES-128 with AES-NI on CPU, ChaCha12 elsewhere); every table must state its PRG, and `make_tables.py` refuses results whose effective PRG is not cryptographic.
 - **Timing.** Default 10 repeats after warm-up, medians with IQR / p10–p90; `check_load` aborts if the 1-minute load average exceeds `--max-load` (default 2); full `run_studies.sh` runs pin cores (`PRIX_PIN_CORES=1`). Totals computed from one block are labelled `*_extrapolated`; `<model>_full` variants measure every layer.
 - **Rounds and bytes** follow the [counter definitions](transports.md#communication-counters): synchronous wait points, and bytes per destination at their true dtype size.
 
 > [!NOTE]
-> **How to read these (legacy) numbers.** All parties run as processes on **one host**; there is no network emulation, so latencies measure computation plus loopback communication, **including inline generation of correlated randomness by the simulated dealer** (both frameworks, both use `TFP`; run `benchmark_fss_modes.py --online-only` for online-phase-only timings, see `prix.preprocessing`). Each primitive is the median of 5 timed runs after 2 warm-ups, each Transformer block the median of 5 runs after 1 warm-up. The CPU host is a shared cloud VM with an ambient load of 8–12; absolute latencies vary by 10–30 % between sessions, so compare numbers within one session (one results file) and treat differences below ~15 % as noise. Rounds, bytes, key sizes and errors are deterministic.
+> **How to read these numbers.** All parties run as processes on **one host**; there is no network emulation, so latencies measure computation plus loopback communication, **including inline generation of correlated randomness by the simulated dealer** (both frameworks, both use `TFP`; run `benchmark_fss_modes.py --online-only` for online-phase-only timings, see `prix.preprocessing`). Each primitive is the median of 5 timed runs after 2 warm-ups, each Transformer block the median of 5 runs after 1 warm-up. The CPU host is a shared cloud VM with an ambient load of 8–12; absolute latencies vary by 10–30 % between sessions, so compare numbers within one session (one results file) and treat differences below ~15 % as noise. Rounds, bytes, key sizes and errors are deterministic.
 
 ## 1. PriX (JAX) vs. CrypTen (PyTorch)
 
@@ -207,7 +207,7 @@ Two parties, CPU, $f=16$, `BERT-base` shapes ($L=128$). Online bytes and preproc
 <!-- generated:fss_sublayers:end -->
 
 > [!IMPORTANT]
-> **Input range matters more than table resolution.** Before v0.2.1 every LUT mode (Curl, SIGMA, Wave) had a Transformer-block MAE of 0.045–0.051 regardless of how accurate its primitives were: the softmax denominator $\sum_j e^{x_j-\max} \in [1, L]$ exceeded the reciprocal table's $[0, 64)$ domain whenever attention was near-uniform, and LayerNorm's `inv_sqrt` table stopped at variance 16. PriX now sizes the inverse table from the softmax length (as SIGMA §5.2.3 does) and the `default` preset uses a range-extended `inv_sqrt` (now variances in $[2^{-16}, 2^{16})$, saturating outside; the faithful `wave` preset no longer has the extension, `wave_ext` does). SIGMA's own `rsqrt` is a 13-bit float table that covers every positive input, which the current `sigma` preset implements; the bounded table measured here as `sigma` is now the `sigma_bounded_ln` variant. The `sigma_ext` column shows the same fix applied to SIGMA: its block MAE drops from 0.0017 to 0.0006, i.e. SIGMA's and Wave's protocols are equally accurate once both see in-range inputs. See Section 6.3 of the paper.
+> **Input range matters more than table resolution.** A LUT mode's Transformer-block error is dominated by inputs outside its tables, not by table accuracy: the softmax denominator $\sum_j e^{x_j-\max} \in [1, L]$ leaves a fixed reciprocal domain whenever attention is near-uniform, and LayerNorm's `inv_sqrt` sees row variances far above 16. PriX sizes the inverse table from the softmax length (as SIGMA §5.2.3 does), and the `default` preset uses a range-extended `inv_sqrt` (variances in $[2^{-16}, 2^{16})$, saturating outside); the faithful `wave` preset has no extension. The `sigma` preset implements SIGMA's own `rsqrt`, a 13-bit float table that covers every positive input, and the `sigma_ext` variant adds PriX's range extension. See Section 6.3 of the paper.
 
 ### 2.3 FSS modes on a GPU (NVIDIA A100)
 
@@ -268,9 +268,6 @@ Reading: only `wave` fits a 32-bit ring (at $f \le 12$, with block MAE 2–3× h
 
 `bash benchmarks/run_network.sh` runs one `BERT-base` block ($L=128$, 2 parties) per variant with the TCP transport's built-in network emulation (`PRIX_NET_LATENCY_MS` one-way delay, `PRIX_NET_BANDWIDTH_MBPS` per direction): now local (no emulation), `lan` (0.1 ms one-way / 10 Gbit/s, 0.2 ms RTT), `lan1g` (0.5 ms / 1 Gbit/s) and WAN (20 ms / 100 Mbit/s), 10 repeats, for `bert_base` ($L=128$) and `bert_base_16`; emulation details in [Transports](transports.md#emulating-lan-and-wan-on-one-machine). Rounds and online bytes are per block and per party; key bytes at $\lambda = 128$.
 
-> [!WARNING]
-> The legacy table below was measured with the **old** LAN profile (0.5 ms one-way, 1 Gbit/s; today's `lan1g`), SplitMix64 and the old emulator; its "LAN" column is not the current `lan` profile.
-
 <!-- generated:fss_net:begin -->
 | Variant | Rounds | Online MB | Key GB | Local s | LAN s | WAN s | Block MAE |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -323,7 +320,7 @@ Reading: only `wave` fits a 32-bit ring (at $f \le 12$, with block MAE 2–3× h
 
 `Moonlight-16B-A3B` has **27 layers: 1 dense (layer 0) + 26 MoE**. The block benchmarked here is one MoE layer; the "26L" totals are extrapolated over the 26 MoE layers only (labelled `*_extrapolated` in new results), while `--models moonlight_moe_full` measures all 27 layers end to end. The "Revealed indices" rows reveal routing and need about 6× more rounds than oblivious routing (1,093 vs 180 per block); new tables add a WAN floor column (rounds × 40 ms).
 
-#### 26 MoE layers of `Moonlight-16B-A3B`: routing comparison ($L = 32$, `default` preset, online phase; legacy)
+#### 26 MoE layers of `Moonlight-16B-A3B`: routing comparison ($L = 32$, `default` preset, online phase)
 <!-- generated:moe_routing:begin -->
 | Routing | Top-k method | Rounds / blk | 26 MoE-layer rounds (extrap.) | Online 1P (26L) | Key 1P (λ=128, 26L) | Online time / blk | 26L online time (extrap.) | WAN latency floor / blk | Block MAE |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|

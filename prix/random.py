@@ -162,26 +162,15 @@ def prng_tag():
     return resolve_prng_tag()
 
 
-def _use_siphash():
-    """Returns the current concrete PRG tag (deprecated helper name).
-
-    Kept for callers that pass it as the `use_siphash` static argument of
-    `_przs_jit` / `_generate_kbit_jit`.
-    """
-    return prng_tag()
-
-
 def _use_aes_ni():
     return prng_tag() == "aes128-ni"
 
 
-def _tag_from_flag(flag):
-    """Maps a `use_siphash` flag or tag to a concrete PRG tag."""
-    if flag is None:
+def _tag_from_flag(tag):
+    """Maps a PRG tag (None: the current one) to a concrete PRG tag."""
+    if tag is None:
         return prng_tag()
-    if isinstance(flag, (bool, np.bool_)):
-        return "siphash24" if flag else prng_tag()
-    return resolve_prng_tag(flag)
+    return resolve_prng_tag(tag)
 
 
 # ----------------------------------------------------------------------------
@@ -711,7 +700,7 @@ def _key_jax(seed):
         k = jax.lax.bitcast_convert_type(k, jnp.uint64)
     elif k.dtype != jnp.uint64:
         k = k.astype(jnp.uint64)
-    if k.ndim == 0:  # legacy 64-bit seed
+    if k.ndim == 0:  # 64-bit key: high word 0
         return k, jnp.uint64(0)
     k = k.reshape(-1)
     return k[0], k[1]
@@ -802,10 +791,6 @@ class PRNGGenerator:
         """Returns a copy of the 128-bit key as a `uint64[2]` array."""
         return self._key.copy()
 
-    @property
-    def _seed_u64(self):  # backwards compatibility (low key word)
-        return int(self._key[0])
-
     def next_offset(self, count=1):
         """Reserves `count` words and returns `(key, start_counter)`."""
         c = self._counter
@@ -847,7 +832,7 @@ def sync_prng_mode():
     """Clears JAX compilation caches if the resolved PRG tags changed.
 
     `prix.init` and `prix.dealer` call this so that no compiled kernel keeps
-    an old PRG.
+    a PRG that is no longer selected.
     """
     cur = (prng_tag(), _fss_tag_or_none())
     if _TRACED_PRNG[0] is not None and _TRACED_PRNG[0] != cur:
@@ -875,34 +860,28 @@ def prng_jit(fn=None, *, static_argnames=()):
     return deco(fn) if fn is not None else deco
 
 
-def _sm64_raw(seed, offset_u64, shape, use_siphash=None):
+def _prg_raw(seed, offset_u64, shape, prg=None):
     """Device PRG stream for inside `jax.jit` kernels.
 
-    Uses the current PRG (or the tag / legacy flag `use_siphash`) and returns
+    Uses the PRG tagged `prg` (default: the current one) and returns
     an int64 array of `shape`, bit-identical to `PRNGGenerator.next_uint64`.
     """
-    return _STREAM_JAX[_tag_from_flag(use_siphash)](
-        seed, offset_u64, tuple(shape)
-    )
+    return _STREAM_JAX[_tag_from_flag(prg)](seed, offset_u64, tuple(shape))
 
 
-@functools.partial(
-    jax.jit, static_argnames=("shape", "bitlength", "use_siphash")
-)
-def _generate_kbit_jit(offset_u64, seed, shape, bitlength, use_siphash=None):
-    val = _sm64_raw(seed, offset_u64, shape, use_siphash=use_siphash)
+@functools.partial(jax.jit, static_argnames=("shape", "bitlength", "prg"))
+def _generate_kbit_jit(offset_u64, seed, shape, bitlength, prg=None):
+    val = _prg_raw(seed, offset_u64, shape, prg=prg)
     if bitlength is not None and bitlength < 64:
         mask = jnp.int64((1 << int(bitlength)) - 1)
         val = val & mask
     return val
 
 
-@functools.partial(
-    jax.jit, static_argnames=("shape", "is_binary", "use_siphash")
-)
-def _przs_jit(c0, c1, s0, s1, shape, is_binary, use_siphash=None):
-    u0 = _sm64_raw(s0, c0, shape, use_siphash=use_siphash)
-    u1 = _sm64_raw(s1, c1, shape, use_siphash=use_siphash)
+@functools.partial(jax.jit, static_argnames=("shape", "is_binary", "prg"))
+def _przs_jit(c0, c1, s0, s1, shape, is_binary, prg=None):
+    u0 = _prg_raw(s0, c0, shape, prg=prg)
+    u1 = _prg_raw(s1, c1, shape, prg=prg)
     return (u0 ^ u1) if is_binary else (u0 - u1)
 
 
@@ -981,9 +960,7 @@ def generate_random_ring_element(
         n = int(np.prod(shape)) if len(shape) > 0 else 1
         key, offset_u64 = gen.next_offset(n)
         return to_jax(
-            _generate_kbit_jit(
-                offset_u64, key, shape, None, use_siphash=prng_tag()
-            ),
+            _generate_kbit_jit(offset_u64, key, shape, None, prg=prng_tag()),
             device=device,
             dtype=DATATYPE,
         )
@@ -1004,9 +981,7 @@ def generate_kbit_random_tensor(
         key, offset_u64 = gen.next_offset(n)
         bl = None if (bitlength is None or bitlength >= 64) else int(bitlength)
         return to_jax(
-            _generate_kbit_jit(
-                offset_u64, key, shape, bl, use_siphash=prng_tag()
-            ),
+            _generate_kbit_jit(offset_u64, key, shape, bl, prg=prng_tag()),
             device=device,
             dtype=DATATYPE,
         )

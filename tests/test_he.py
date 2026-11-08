@@ -483,7 +483,7 @@ class TestHESecurity(unittest.TestCase):
         full = self.client.decrypt_full(
             self.reply
         )  # (n_rb, n_jb, N): the client's whole view
-        # Unmasked plaintext of old protocol: (x0_poly * w_poly) mod (X^N + 1)
+        # Unmasked plaintext: (x0_poly * w_poly) mod (X^N + 1)
         # reduced mod t. |coefficients| < 2^45 * 2^20 * N * n_kc << q, so RNS
         # NTT product + CRT is exact.
         ctx = self.client.ctx

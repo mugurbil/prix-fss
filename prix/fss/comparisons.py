@@ -29,7 +29,7 @@ from prix.fss.primitives import _u64
 from prix.fss.primitives import _use_aes_fss
 from prix.fss.primitives import reveal_packed_bits
 from prix.fss.primitives import seed_from_raw
-from prix.random import _sm64_raw
+from prix.random import _prg_raw
 
 
 def dpf_cw_levels(nbits: int, early_term: bool = True) -> int:
@@ -430,7 +430,7 @@ def _tfp_dcf_key_jit(
     k_glob = (
         3 + m_multi + 2 * (lanes - 1) if is_multi else (4 + 2 * (lanes - 1))
     )
-    glob_raw = _sm64_raw(s_glob, c_glob, (k_glob, n))
+    glob_raw = _prg_raw(s_glob, c_glob, (k_glob, n))
     r_in = glob_raw[0]
     k0_0 = seed_from_raw(
         glob_raw[1],
@@ -459,8 +459,8 @@ def _tfp_dcf_key_jit(
 
     if is_multi:
         k_przs = 2 + 2 * m_multi
-        p0 = _sm64_raw(s0, c0, (k_przs, n))
-        p1 = _sm64_raw(s1, c1, (k_przs, n))
+        p0 = _prg_raw(s0, c0, (k_przs, n))
+        p1 = _prg_raw(s1, c1, (k_przs, n))
         diff_a = p0[: 1 + m_multi] - p1[: 1 + m_multi]
         diff_b = (p0[1 + m_multi :] ^ p1[1 + m_multi :]) & jnp.int64(1)
         r_bits_m = r_bits & jnp.int64(1)
@@ -479,8 +479,8 @@ def _tfp_dcf_key_jit(
             rB_sh = diff_b[1 : 1 + m_multi].reshape(out_b2a_shape)
         return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh
     elif mode == "ltz":
-        p0 = _sm64_raw(s0, c0, (4, n))
-        p1 = _sm64_raw(s1, c1, (4, n))
+        p0 = _prg_raw(s0, c0, (4, n))
+        p1 = _prg_raw(s1, c1, (4, n))
         diff_a = p0[:2] - p1[:2]
         diff_b = (p0[2:] ^ p1[2:]) & jnp.int64(1)
         r0 = r_bits & jnp.int64(1)
@@ -498,8 +498,8 @@ def _tfp_dcf_key_jit(
             rB_sh = diff_b[1].reshape(shape)
         return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh
     elif mode == "relu":
-        p0 = _sm64_raw(s0, c0, (5, n))
-        p1 = _sm64_raw(s1, c1, (5, n))
+        p0 = _prg_raw(s0, c0, (5, n))
+        p1 = _prg_raw(s1, c1, (5, n))
         diff_a = p0[:3] - p1[:3]
         diff_b = (p0[3:] ^ p1[3:]) & jnp.int64(1)
         r0 = r_bits & jnp.int64(1)
@@ -520,8 +520,8 @@ def _tfp_dcf_key_jit(
             rB_sh = diff_b[1].reshape(shape)
         return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh, w_sh
     else:
-        p0 = _sm64_raw(s0, c0, (7, n))
-        p1 = _sm64_raw(s1, c1, (7, n))
+        p0 = _prg_raw(s0, c0, (7, n))
+        p1 = _prg_raw(s1, c1, (7, n))
         diff_a = p0[:4] - p1[:4]
         diff_b = (p0[4:] ^ p1[4:]) & jnp.int64(1)
         r0 = r_bits & jnp.int64(1)

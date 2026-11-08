@@ -39,7 +39,7 @@ functions:
     haar_size_bits: 8
     lut_max_bits: 6
   inv_sqrt:
-    method: "float_lut"     # SIGMA's rsqrt: 13-bit float (6-bit exponent, 7-bit mantissa) indexing a point-sampled 2^13-entry table; covers every positive input (the old [0, 16) "tailored_haar" table is not SIGMA's)
+    method: "float_lut"     # SIGMA's rsqrt: 13-bit float (6-bit exponent, 7-bit mantissa) indexing a point-sampled 2^13-entry table; covers every positive input
     mantissa_bits: 7
   sigmoid_tanh:
     method: "fusefss"

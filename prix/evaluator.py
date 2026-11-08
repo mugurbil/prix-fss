@@ -103,9 +103,10 @@ class EvaluatorClient:
             world_size = communicator.get_world_size()
             evaluators_size = communicator.get_evaluators_size()
             mpc_party_rank = communicator.get_rank()
-            assert mpc_party_rank < world_size, (
-                "Only MPC parties communicate with the EvaluatorServers"
-            )
+            if mpc_party_rank >= world_size:
+                raise RuntimeError(
+                    "Only MPC parties communicate with the EvaluatorServers"
+                )
 
             base_eval_rank = world_size + (
                 1 if communicator.ttp_initialized else 0

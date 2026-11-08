@@ -23,7 +23,7 @@ from prix.fss.primitives import _prg4
 from prix.fss.primitives import _smask
 from prix.fss.primitives import _use_aes_fss
 from prix.fss.primitives import seed_from_raw
-from prix.random import _sm64_raw
+from prix.random import _prg_raw
 
 
 @_fss_jit(static_argnames=("nbits",))
@@ -172,7 +172,7 @@ def _tfp_sigma_tr_key_jit(
     """
     n = int(np.prod(shape)) if len(shape) > 0 else 1
     two_j_mask = jnp.uint64((1 << j_depth) - 1)
-    glob_raw = _sm64_raw(s_glob, c_glob, (3 + 2 * (lanes - 1), n))
+    glob_raw = _prg_raw(s_glob, c_glob, (3 + 2 * (lanes - 1), n))
     r_i64 = glob_raw[0]
     r_u = jax.lax.bitcast_convert_type(r_i64, jnp.uint64)
     k0_dcf = seed_from_raw(glob_raw[1], glob_raw[3] if lanes == 2 else None)
@@ -188,8 +188,8 @@ def _tfp_sigma_tr_key_jit(
     s_dcf = k0_dcf if is_rank0 else k1_dcf
 
     k = 3 if with_msb else 2
-    p0 = _sm64_raw(s0, c0, (k, n))
-    p1 = _sm64_raw(s1, c1, (k, n))
+    p0 = _prg_raw(s0, c0, (k, n))
+    p1 = _prg_raw(s1, c1, (k, n))
     diff = p0 - p1
     if is_rank0:
         r_sh = diff[0] + r_i64

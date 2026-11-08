@@ -21,7 +21,7 @@ if BENCH not in sys.path:
 
 
 # ------------------------------------------------------------------------------
-# provenance (findings #4, #5, #6, #9, #16)
+# provenance
 # ------------------------------------------------------------------------------
 def test_provenance_records_effective_prg_and_cfg_hash():
     import provenance as p
@@ -84,9 +84,7 @@ def test_assert_consistent_refuses_mixed_code_cfg_and_insecure_prg():
     }
     with pytest.raises(p.ProvenanceError, match="insecure"):
         p.assert_consistent([("default", insecure)], "t")
-    p.assert_consistent([("default", insecure)], "t", allow_insecure_prg=True)
-    legacy = {"git_commit": "800d345", "fss_prg": "splitmix64"}
-    assert p.env_prg_secure(legacy)[0] is False
+    assert p.env_prg_secure({}) == (False, "unrecorded")
 
 
 def test_check_load_aborts_above_threshold():
@@ -126,27 +124,25 @@ def test_fss_cli_prg_choices_and_defaults():
     assert b.parse_args(["--fss-prg", "auto"]).fss_prg == "auto"
     assert (
         b.parse_args([]).repeats >= 10
-    )  # accuracy runs need >= 10 MAE samples (finding #2)
+    )  # accuracy runs need >= 10 MAE samples
     with pytest.raises(SystemExit):
         b.parse_args(["--rank", "0"])  # --rank without --peers
     a = b.parse_args(["--models", "bert_base,bert_base_16,bert_base_full"])
     assert a.models == ["bert_base", "bert_base_16", "bert_base_full"]
-    assert (
-        b.MODELS["bert_base"][3] == 128 and b.MODELS["bert_base_16"][3] == 16
-    )  # finding #3
+    assert b.MODELS["bert_base"][3] == 128 and b.MODELS["bert_base_16"][3] == 16
 
 
 def test_fss_auto_prg_resolves_to_aes_or_chacha():
     import benchmark_fss_modes as b
 
     assert b._resolve_fss_prg("auto") in ("aes128", "chacha")
-    assert b._resolve_fss_prg("splitmix64") == "splitmix64"
+    assert b._resolve_fss_prg("chacha") == "chacha"
 
 
 def test_fss_model_input_independent_of_sections():
     import benchmark_fss_modes as b
 
-    # finding #13: block input depends only on model, not --skip-sublayers
+    # block input depends only on model, not --skip-sublayers
     assert b.model_input_seed("bert_base") == b.model_input_seed(
         "bert_base_full"
     )
@@ -244,8 +240,6 @@ def test_fss_variant_registry_and_apply_variant():
     assert {"default", "sigma", "sigma_ext", "poly", "crypten", "wave"} <= set(
         keys
     )
-    assert "wave_det" not in keys
-    assert b.variant_spec("wave_det") == b.variant_spec("wave")
     try:
         b.apply_variant(
             "sigma_ext", fss_prg="chacha", fss_prg_rounds=20, prng="siphash24"
@@ -287,7 +281,7 @@ def _resolved(mode, overrides=None):
 def test_attribution_labels_derived_from_live_config():
     import real_weights_attribution as ra
 
-    # finding #19: each "range-extended LayerNorm" case changes ONE function
+    # each "range-extended LayerNorm" case changes ONE function
     for mode in ("sigma", "curl", "shaft", "crypten"):
         case = ra.annotate(
             {"_env": {"cfg": _resolved(mode, ra.EXT_LN)}}, _resolved(mode)
@@ -391,9 +385,6 @@ def test_make_tables_prg_table_has_aes_column_and_checks_effective_tag(
     ok = {
         "fss_prg_aes128_testcpu.json": _prg_result("aes128", "aes128"),
         "fss_prg_chacha12_testcpu.json": _prg_result("chacha12", "chacha_12"),
-        "fss_prg_splitmix64_testcpu.json": _prg_result(
-            "splitmix64", "splitmix64", secure=False
-        ),
     }
     p, td = _run_make_tables(tmp_path, ok)
     assert p.returncode == 0, p.stderr
@@ -502,12 +493,12 @@ def test_study_scripts_have_no_machine_specific_paths(script):
         assert "/usr/local/google/" not in f.read()
 
 
-def test_make_tables_refuses_insecure_or_legacy_fss_results(tmp_path):
-    legacy = {
+def test_make_tables_refuses_results_without_provenance(tmp_path):
+    bare = {
         "default": {"models": {}, "primitives": {}, "sublayers": {}},
-        "_env": {"git_commit": "800d345", "fss_prg": "splitmix64"},
+        "_env": {"fss_prg": "chacha"},
     }
-    p, td = _run_make_tables(tmp_path, {"fss_modes_cpu.json": legacy})
+    p, td = _run_make_tables(tmp_path, {"fss_modes_cpu.json": bare})
     assert (
         p.returncode == 2
         and "insecure" in p.stderr
@@ -516,7 +507,7 @@ def test_make_tables_refuses_insecure_or_legacy_fss_results(tmp_path):
 
 
 # ---- training ----
-# finding #11 / study 5: derived labels, matched init + batch order, MNIST
+# training: derived labels, matched init + batch order, MNIST
 def test_training_model_label_matches_model_dims():
     import benchmark_training as bt
     import jax
@@ -780,26 +771,13 @@ def test_training_table_header_order_and_values():
     }
     with pytest.raises(provenance.ProvenanceError, match="insecure"):
         tt.render(d3)
-    assert "90.00" in tt.render(d3, allow_insecure_prg=True)
-    # legacy files: refused unless allow_legacy; then marked training accuracy
-    legacy = {
-        "prix": {
-            "mlp": {
-                "time_s": 0.25,
-                "train_acc": 0.375,
-                "plain_train_acc": 0.375,
-            }
-        },
+    # a result without its per-result _env is refused
+    bare = {
+        "prix": {"mlp": {"time_s": 0.25, "test_acc": 0.375}},
         "crypten": {"mlp": {"time_s": 1.7}},
     }
-    with pytest.raises(provenance.ProvenanceError, match="legacy"):
-        tt.render(legacy)
-    out = tt.render(legacy, allow_insecure_prg=True, allow_legacy=True)
-    assert (
-        "PriX train acc" in out
-        and "784$\\to$128$\\to$128$\\to$10" in out
-        and "37.50 & 37.50 & --" in out
-    )
+    with pytest.raises(provenance.ProvenanceError, match="_env"):
+        tt.render(bare)
 
 
 # ---- trunc failure ----
@@ -1024,8 +1002,8 @@ def test_trunc_study_report_helpers(_trunc_study):
 
 
 # ---- glue ----
-# findings #8 (sampling, CIs, McNemar), #9 (stale resume key), #17 (ViT),
-# study 2 (shards, checkpoints, merge) -- benchmark_glue.py, tables_glue.py
+# GLUE: sampling, CIs, McNemar, stale resume key, ViT, shards, checkpoints,
+# merge -- benchmark_glue.py, tables_glue.py
 def _glue_df(n0=60, n1=30, n2=10):
     pd = pytest.importorskip("pandas")
 
@@ -1349,7 +1327,6 @@ def test_glue_merge_shards_and_tables(tmp_path):
 
     with pytest.raises(provenance.ProvenanceError, match="insecure"):
         tables_glue.render(mg.merge([str(p0)]))
-    assert tables_glue.render(mg.merge([str(p0)]), allow_insecure_prg=True)
 
 
 # ---- trunc failure (cont.) ----
@@ -1491,7 +1468,7 @@ def test_make_tables_resolve_prefers_provenance_and_populates_prov_row(
         "cpu": "Test Xeon CPU",
         "timestamp": "2026-11-02T12:00:00",
     }
-    legacy = {
+    stale = {
         "_env": {"git_commit": "old0000", "timestamp": "2026-10-28T00:00:00"}
     }
     fresh = {
@@ -1506,7 +1483,7 @@ def test_make_tables_resolve_prefers_provenance_and_populates_prov_row(
             "gelu": {"median_abs": 1e-4, "worst_run_max_abs": 1e-3},
         },
     }
-    (tmp_path / "accuracy_sweep.json").write_text(json.dumps(legacy))
+    (tmp_path / "accuracy_sweep.json").write_text(json.dumps(stale))
     (tmp_path / "accuracy_sweep_xeon.json").write_text(json.dumps(fresh))
 
     old_res, old_tables, old_prov, old_refused = (

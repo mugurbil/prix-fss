@@ -793,9 +793,10 @@ class TTPClient:
             return gen
 
         def ttp_request(self, func_name, device, *args, **kwargs):
-            assert comm.get().get_rank() == 0, (
-                "Only party 0 communicates with the TTPServer"
-            )
+            if comm.get().get_rank() != 0:
+                raise RuntimeError(
+                    "Only party 0 communicates with the TTPServer"
+                )
             if func_name not in TTPServer._ALLOWED_RPC_METHODS:
                 raise ValueError(f"Disallowed TTP RPC method: {func_name!r}")
             message = {

@@ -7,9 +7,9 @@
 
 """LaTeX table bodies for the merged GLUE results.
 
-Consumes `merge_glue_shards.py` output (audit 2027 study 2).
+Consumes `merge_glue_shards.py` output.
 
-  render(results, allow_insecure_prg=False, variants=None, label_map=None)
+  render(results, variants=None, label_map=None)
       -> str
       one row per (task, preset): n, accuracy [Wilson 95% CI], agreement [CI],
       exact McNemar p, final-layer hidden-state NMAE (layer_nmae_all[-1], else
@@ -21,8 +21,8 @@ Consumes `merge_glue_shards.py` output (audit 2027 study 2).
       LaTeX table body: NMAE (and signed bias) per preset at selected layers.
 
 Both renderers call provenance.assert_consistent over the per-variant `_env`s:
-one code version per table, one cfg hash per preset, and a cryptographic PRG
-unless allow_insecure_prg=True. `results` is a path to the merged JSON or the
+one code version per table, one cfg hash per preset, and a cryptographic PRG.
+`results` is a path to the merged JSON or the
 loaded dict. make_tables.py imports this module.
 """
 
@@ -114,7 +114,7 @@ def compare_with_paper_glue(results):
 def _load(results):
     if isinstance(results, (str, os.PathLike)):
         with open(results) as f:
-            return json.load(f, object_hook=provenance.rename_legacy_variants)
+            return json.load(f)
     return results
 
 
@@ -128,15 +128,13 @@ def _envs(doc, variants=None):
             yield tag, v, r
 
 
-def check_provenance(doc, table, allow_insecure_prg=False, variants=None):
+def check_provenance(doc, table, variants=None):
     """Assert provenance consistency across presets in a GLUE result doc."""
     entries = [
         (v.split("#")[0], r.get("_env") or {})
         for _, v, r in _envs(doc, variants)
     ]
-    return provenance.assert_consistent(
-        entries, table, allow_insecure_prg=allow_insecure_prg
-    )
+    return provenance.assert_consistent(entries, table)
 
 
 def _pct(x):
@@ -180,16 +178,13 @@ def final_nmae(r):
 
 def render(
     results,
-    allow_insecure_prg=False,
     variants=None,
     label_map=None,
     task_labels=None,
 ):
     r"""Render LaTeX table body (rows end with \\; no tabular environment)."""
     doc = _load(results)
-    check_provenance(
-        doc, "glue", allow_insecure_prg=allow_insecure_prg, variants=variants
-    )
+    check_provenance(doc, "glue", variants=variants)
     vl = {**VARIANT_LABELS, **(label_map or {})}
     tl = {**TASK_LABELS, **(task_labels or {})}
     lines = []
@@ -243,13 +238,11 @@ def render(
     return "\n".join(lines) + "\n"
 
 
-def layer_drift(results, variants=None, allow_insecure_prg=True):
+def layer_drift(results, variants=None, check=False):
     """Extract per-layer drift series by tag and variant."""
     doc = _load(results)
-    if not allow_insecure_prg:
-        check_provenance(
-            doc, "glue_layer_drift", allow_insecure_prg=False, variants=variants
-        )
+    if check:
+        check_provenance(doc, "glue_layer_drift", variants=variants)
     out = {}
     for tag, v, r in _envs(doc, variants):
         if not r.get("layer_nmae_all"):
@@ -271,19 +264,13 @@ def layer_drift(results, variants=None, allow_insecure_prg=True):
 def render_layer_drift(
     results,
     layers=None,
-    allow_insecure_prg=False,
     variants=None,
     label_map=None,
     show_bias=True,
 ):
     """Render LaTeX body of per-layer NMAE and bias per (task, preset)."""
     doc = _load(results)
-    check_provenance(
-        doc,
-        "glue_layer_drift",
-        allow_insecure_prg=allow_insecure_prg,
-        variants=variants,
-    )
+    check_provenance(doc, "glue_layer_drift", variants=variants)
     vl = {**VARIANT_LABELS, **(label_map or {})}
     drift = layer_drift(doc, variants)
     lines = []
@@ -312,13 +299,8 @@ if __name__ == "__main__":
 
     ap = argparse.ArgumentParser()
     ap.add_argument("results")
-    ap.add_argument("--allow-insecure-prg", action="store_true")
     ap.add_argument("--drift", action="store_true")
     a = ap.parse_args()
-    print(render(a.results, allow_insecure_prg=a.allow_insecure_prg))
+    print(render(a.results))
     if a.drift:
-        print(
-            render_layer_drift(
-                a.results, allow_insecure_prg=a.allow_insecure_prg
-            )
-        )
+        print(render_layer_drift(a.results))

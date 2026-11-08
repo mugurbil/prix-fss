@@ -11,8 +11,8 @@ failures.
 Usage (from the repository root):
     JAX_PLATFORMS=cpu python benchmarks/accuracy_sweep.py
 Results are written to benchmarks/results/accuracy_sweep.json (override with
-OUT=...). PRG overrides: FSS_PRG=aes128|chacha|splitmix64|auto,
-PRNG=aes128|siphash24|splitmix64 (recorded per mode).
+OUT=...). PRG overrides: FSS_PRG=aes128|chacha|auto,
+PRNG=aes128|siphash24|chacha12 (recorded per mode).
 """
 
 import argparse
@@ -108,7 +108,7 @@ REF = {
 
 
 def parse_args(argv=None):
-    """Parse CLI arguments, falling back to legacy environment variables."""
+    """Parse CLI arguments (defaults from MODES, REPS, FSS_PRG, PRNG, OUT)."""
     p = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -127,7 +127,7 @@ def parse_args(argv=None):
     p.add_argument(
         "--fss-prg",
         default=os.environ.get("FSS_PRG"),
-        help="Override cfg.mpc.fss_prg (auto|aes128|chacha|splitmix64)",
+        help="Override cfg.mpc.fss_prg (auto|aes128|chacha)",
     )
     p.add_argument(
         "--fss-prg-rounds",
@@ -138,9 +138,7 @@ def parse_args(argv=None):
     p.add_argument(
         "--prng",
         default=os.environ.get("PRNG"),
-        help=(
-            "Override cfg.mpc.prng (auto|aes128|chacha12|siphash24|splitmix64)"
-        ),
+        help=("Override cfg.mpc.prng (auto|aes128|chacha12|siphash24)"),
     )
     p.add_argument(
         "--ignore-load",
@@ -213,7 +211,7 @@ def worker(spec):
         np.asarray(ln.layernorm().reconstruct(), dtype=np.float64).tolist()
         for _ in range(reps)
     ]
-    # Per-mode provenance, recorded inside the party (audit 2027).
+    # Per-mode provenance, recorded inside the party.
     import provenance
 
     out["_env"] = provenance.variant_env(extra={"variant": mode, "reps": reps})

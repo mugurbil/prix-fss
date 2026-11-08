@@ -90,7 +90,6 @@ from prix.fss.primitives import _cw_pack
 from prix.fss.primitives import _cw_unpack
 from prix.fss.primitives import _fss_jit
 from prix.fss.primitives import _fss_prg_name
-from prix.fss.primitives import _fss_prg_tag
 from prix.fss.primitives import _is_lane0
 from prix.fss.primitives import _lane0
 from prix.fss.primitives import _lane_select

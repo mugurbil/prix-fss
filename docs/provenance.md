@@ -25,7 +25,7 @@ GPU results are produced on Google Colab with `examples/05_prix_vs_crypten_gpu.i
 
 ## Per-result provenance (`_env`)
 
-New results store `benchmarks/provenance.py: variant_env()` inside **each variant result** (not once per file), computed in the party process after the preset and all overrides are applied:
+Results store `benchmarks/provenance.py: variant_env()` inside **each variant result** (not once per file), computed in the party process after the preset and all overrides are applied:
 
 | Field | Content |
 |---|---|
@@ -41,4 +41,4 @@ New results store `benchmarks/provenance.py: variant_env()` inside **each varian
 
 ## The `make_tables.py` guard
 
-Every table checks the `_env` records of the results it renders: one code version (commit + diff hash) per table, one config hash per row/variant, and a **cryptographic effective PRG**. A table that fails is not written, it is listed under "Refused tables", and the run exits with status 2. Escape hatches, for drafts only: `--allow-insecure-prg` (non-cryptographic or unverified PRG, e.g. SplitMix64) and `--allow-legacy` (result files without provenance or with mixed commits). The PRG table also refuses a column whose effective PRG differs from its label (e.g. a silent AES→ChaCha change). Other options: `--results-dir`, `--tables-dir`, `--no-docs` (do not touch README.md / docs).
+Every table checks the `_env` records of the results it renders: one code version (commit + diff hash) per table, one config hash per row/variant, and a **cryptographic effective PRG**. A table that fails is not written, it is listed under "Refused tables", and the run exits with status 2. The PRG table also refuses a column whose effective PRG differs from its label (e.g. a silent AES→ChaCha change). Other options: `--results-dir`, `--tables-dir`, `--no-docs` (do not touch README.md / docs).

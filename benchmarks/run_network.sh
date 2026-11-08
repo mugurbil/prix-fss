@@ -11,7 +11,7 @@
 #   lan1g    0.5 ms / 1 Gbit/s    (1 ms RTT; a slower LAN for comparison)
 #   wan      20 ms / 100 Mbit/s   (40 ms RTT)
 # The simulated dealer never ships keys: the result's key_transfer_s* fields give the time a real
-# dealer would need per link speed (finding #12); they are NOT part of time_s.
+# dealer would need per link speed; they are NOT part of time_s.
 #
 #   bash benchmarks/run_network.sh                    # all profiles
 #   PROFILES="wan" bash benchmarks/run_network.sh

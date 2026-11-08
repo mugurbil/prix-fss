@@ -189,7 +189,7 @@ def parse_args(argv=None):
     p.add_argument(
         "--fss-prg",
         default=os.environ.get("FSS_PRG"),
-        help="override cfg.mpc.fss_prg (auto|aes128|chacha|splitmix64)",
+        help="override cfg.mpc.fss_prg (auto|aes128|chacha)",
     )
     p.add_argument(
         "--fss-prg-rounds",
@@ -200,9 +200,7 @@ def parse_args(argv=None):
     p.add_argument(
         "--prng",
         default=os.environ.get("PRNG"),
-        help=(
-            "override cfg.mpc.prng (auto|aes128|chacha12|siphash24|splitmix64)"
-        ),
+        help=("override cfg.mpc.prng (auto|aes128|chacha12|siphash24)"),
     )
     p.add_argument(
         "--ignore-load",

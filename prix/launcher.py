@@ -186,19 +186,19 @@ _PLACEMENT_WARNED = (
 def _plan_devices(device, world_size):
     """Resolve `device` into per-party `(device, env)` pairs and helper env.
 
-    Returns None to keep the legacy behaviour (no environment changes; every
-    child uses the default JAX backend).
+    Returns None to make no environment changes (every child uses the
+    default JAX backend).
 
     `device` may be:
       - None: "tpu" on a TPU host (detected from /dev, or PRIX_TPU_CHIPS),
-        else legacy behaviour.
+        else None.
       - "tpu": party r gets chip r; parties beyond the chip count fall back to
         CPU.
       - "cpu": every process runs on CPU (JAX_PLATFORMS=cpu).
       - a list/tuple with one entry per party, each "tpu:<chip>", "tpu" (next
         free chip) or "cpu".
-      - any other string (e.g. "cuda:0"): passed through unchanged (legacy
-        behaviour).
+      - any other string (e.g. "cuda:0"): passed through unchanged
+        (returns None).
     """
     if isinstance(device, (list, tuple)):
         if len(device) != world_size:
@@ -624,7 +624,7 @@ class MultiProcessLauncher:
             self._error_pipes[name] = ctx.Pipe(duplex=False)
             return self._error_pipes[name][1]
 
-        # Per-party (device, env) and helper env; None = legacy.
+        # Per-party (device, env) and helper env; None = no changes.
         device_plan = _plan_devices(device, world_size)
         if device_plan is not None:
             party_plan, helper_env = device_plan

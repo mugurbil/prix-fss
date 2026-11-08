@@ -13,7 +13,7 @@ Before any MPC run, the PriX block with the loaded weights must reproduce the
 `transformers` output in plaintext (relative error < 2e-5), which validates
 the loader.
 
-Measurement protocol (audit 2027, findings #10, #14, #15):
+Measurement protocol:
   * LayerNorm/RMSNorm prescale (a PUBLIC parameter) is calibrated on SEPARATE
     data: the same layer fed a different passage (hf_weights.CALIB_TEXT) or
     image (CALIB_IMAGE_URL), never on the private input that is evaluated.
@@ -98,9 +98,8 @@ def worker(args):
 
     args = (name, variant, weights, x, y, meta[, extra_overrides[, opts]]).
     opts: {"x_cal": calibration input (separate data), "repeats": int,
-    "online_only": bool, "fss_prg": str, "prng": str}. Without x_cal the
-    prescale is calibrated on `x` itself and the result is flagged
-    `calib_on_eval_input` (legacy behaviour; not for the paper).
+    "online_only": bool, "fss_prg": str, "prng": str}. `x_cal` is required:
+    the public prescale is never calibrated on the evaluated input.
     """
     name, variant, weights, x, y, meta = args[:6]
     extra = args[6] if len(args) > 6 else {}
@@ -151,12 +150,11 @@ def worker(args):
     import prix.nn as nn
 
     x_cal = opts.get("x_cal")
-    calib_on_eval = x_cal is None
+    if x_cal is None:
+        raise ValueError("real_weights.worker needs opts['x_cal']")
     prescale = {
         k: v[1]
-        for k, v in nn.calibrate_norm_prescale(
-            blk, x if calib_on_eval else x_cal
-        ).items()
+        for k, v in nn.calibrate_norm_prescale(blk, x_cal).items()
         if v[1] > 0
     }
     blk.make_private()
@@ -201,7 +199,6 @@ def worker(args):
         {
             "plaintext_rel_err": plain_rel,
             "norm_prescale_bits": prescale,
-            "calib_on_eval_input": calib_on_eval,
             "latency_floor_s": latency_floor(res.get("rounds", 0)),
             "_env": env,
             "timing": "online only (replay)"
@@ -212,28 +209,20 @@ def worker(args):
     return res
 
 
-def _load(name, layer, seq, calib=True):
+def _load(name, layer, seq):
     """Load (weights, x, y, meta, x_cal) with separate calibration data."""
     if name in MOE_REPOS:
         weights, x, y, meta = load_moe_layer(name, layer, seq)
-        x_cal = (
-            load_moe_layer(name, layer, seq, text=hf_weights.CALIB_TEXT)[1]
-            if calib
-            else None
-        )
+        x_cal = load_moe_layer(name, layer, seq, text=hf_weights.CALIB_TEXT)[1]
     else:
         weights, x, y, meta = load_layer(name, layer, seq)
-        x_cal = (
-            load_layer(
-                name,
-                layer,
-                seq,
-                text=hf_weights.CALIB_TEXT,
-                image_url=hf_weights.CALIB_IMAGE_URL,
-            )[1]
-            if calib
-            else None
-        )
+        x_cal = load_layer(
+            name,
+            layer,
+            seq,
+            text=hf_weights.CALIB_TEXT,
+            image_url=hf_weights.CALIB_IMAGE_URL,
+        )[1]
     return weights, x, y, meta, x_cal
 
 
@@ -259,23 +248,14 @@ def main(argv=None):
         help="time only the online phase (record + replay)",
     )
     p.add_argument(
-        "--calib",
-        default="separate",
-        choices=["separate", "eval"],
-        help=(
-            "norm-prescale calibration data: separate passage/image "
-            "(default) or the evaluated input (legacy)"
-        ),
-    )
-    p.add_argument(
         "--fss-prg",
         default=None,
-        choices=["splitmix64", "chacha", "aes128", "auto"],
+        choices=["chacha", "aes128", "auto"],
     )
     p.add_argument(
         "--prng",
         default=None,
-        choices=["auto", "aes128", "chacha12", "siphash24", "splitmix64"],
+        choices=["auto", "aes128", "chacha12", "siphash24"],
     )
     p.add_argument("--max-load", type=float, default=2.0)
     p.add_argument("--ignore-load", action="store_true")
@@ -303,9 +283,7 @@ def main(argv=None):
     for name in [m for m in a.models.split(",") if m]:
         for layer in [int(v) for v in a.layers.split(",") if v]:
             try:
-                weights, x, y, meta, x_cal = _load(
-                    name, layer, a.seq, calib=(a.calib == "separate")
-                )
+                weights, x, y, meta, x_cal = _load(name, layer, a.seq)
             # e.g. gated checkpoint without access
             except Exception as e:  # noqa: BLE001
                 print(
@@ -374,7 +352,6 @@ def main(argv=None):
                 "seq": a.seq,
                 "repeats": a.repeats,
                 "online_only": a.online_only,
-                "calib": a.calib,
                 "transformers": __import__("transformers").__version__,
             }
             json.dump(res, open(out_path, "w"), indent=1)

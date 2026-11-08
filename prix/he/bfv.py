@@ -1332,7 +1332,6 @@ def evaluate_he_linear_layer(
     weight,
     bias=None,
     params: Any | None = None,
-    packing: str | None = None,
     backend: str | None = None,
 ):
     """Evaluates Y = x @ weight.T + bias under RNS-BFV.
@@ -1345,8 +1344,6 @@ def evaluate_he_linear_layer(
         bias: optional public array or secret-shared Array; added by both
             parties.
         params: optional `BFVParams`; defaults come from `mpc.he_*` config keys.
-        packing: ignored (kept for API compatibility; Cheetah coefficient
-            packing is always used).
         backend: "auto" | "bfv" (both: this secure NumPy RNS-BFV backend).
             "seal" (the TenSEAL batching toy) is not a secure protocol backend
             and raises.

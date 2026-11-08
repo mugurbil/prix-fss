@@ -31,16 +31,15 @@ Tracks both:
      `layer_cls_mae`, ...; real tokens only, i.e. attention-mask weighted).
 
 ViT has no ground-truth labels here (crops of one COCO image): it reports
-`agreement` / `top5_agreement` only; `task_acc` / `plaintext_acc` are None
-(audit finding #17).
+`agreement` / `top5_agreement` only; `task_acc` / `plaintext_acc` are None.
 
-Sampling (audit finding #8): `--max-samples N --sample
+Sampling: `--max-samples N --sample
 {head,random,stratified} --seed S` picks the evaluated examples from the
 validation split (`--max-samples 0` = the full split). The CLI default is
-`stratified` (seeded, exact label proportions); `head` reproduces the pre-2027
-first-N runs.
+`stratified` (seeded, exact label proportions); `head` takes the first N rows
+(not representative).
 
-Sharding / resuming (study 2): `--shard-index i --num-shards K` evaluates the
+Sharding / resuming: `--shard-index i --num-shards K` evaluates the
 contiguous slice [i*N/K, (i+1)*N/K) of the sampled split. With `--out-dir DIR`
 each (model, variant, shard) is written to
 DIR/{model}_{variant}_s{seq}_{sampletag}_shard{i}of{K}.json (merge with
@@ -48,16 +47,14 @@ merge_glue_shards.py). After every batch the MPC logits and per-layer sums are
 appended to a `.ckpt.jsonl` sidecar; a rerun skips the batches already present,
 but only when the run key (code version + resolved cfg hash +
 model/variant/sample/shard/batch/calibration settings) matches; stale sidecars
-are set aside. Without --out-dir, results are merged into --out (legacy layout)
-with the same per-batch resume.
+are set aside. Without --out-dir, results are merged into --out with the same
+per-batch resume.
 
-Calibration (audit finding #15): the LayerNorm prescale is a public parameter,
-so by default it is calibrated on `--calib-n` examples of the TRAIN split
-(`--calib-split train`; for ViT on crops of a different COCO image), never on
-the evaluated examples. `--calib-split eval` restores the old behaviour (first
-evaluated batch) for reproduction only.
+Calibration: the LayerNorm prescale is a public parameter,
+so it is calibrated on `--calib-n` examples of the TRAIN split (for ViT on
+crops of a different COCO image), never on the evaluated examples.
 
-Provenance (finding #9): every variant result carries `_env` =
+Provenance: every variant result carries `_env` =
 provenance.variant_env(...) computed in the party after the preset was applied.
 
 Usage:
@@ -152,7 +149,7 @@ def run_key(fields):
 
 
 def key_fields(env, job):
-    """Collect all fields that must match for checkpoint reuse (finding #9)."""
+    """Collect all fields that must match for checkpoint reuse."""
     return {
         "v": KEY_VERSION,
         "code": provenance.code_id(env),
@@ -305,11 +302,7 @@ def _hf_logits(hf_model, ids, tt, am, label_perm, bs=32):
 
 
 def _calib_tag(calib_split, calib_n, calib_seed):
-    return (
-        None
-        if calib_split == "eval"
-        else {"split": calib_split, "n": int(calib_n), "seed": int(calib_seed)}
-    )
+    return {"split": calib_split, "n": int(calib_n), "seed": int(calib_seed)}
 
 
 def load_subset_file(path):
@@ -527,13 +520,6 @@ def prepare_bundle(
     }
 
 
-def _prepare_model_bundle(model_name, max_samples, seq_len):
-    """Backward-compatible wrapper (head sample, no sharding, eval calib)."""
-    return prepare_bundle(
-        model_name, max_samples, seq_len, sample="head", calib_split="eval"
-    )
-
-
 def _build_from_bundle(bundle):
     meta = bundle["meta"]
     if bundle["kind"] == "vit":
@@ -595,7 +581,7 @@ def _batch_compute(
             np.max(np.abs(np.asarray(ref_logits, np.float64) - hf))
             / max(np.max(np.abs(hf)), 1e-12)
         )
-        if start == 0:  # legacy first-batch fields (all tokens, unmasked)
+        if start == 0:  # first-batch fields (all tokens, unmasked)
             rec["layer_mae_first"] = [
                 float(np.abs(g - r).mean())
                 for g, r in zip(hs_got, ref_hs, strict=True)
@@ -728,10 +714,7 @@ def summarize(job, recs, prescale, env, wall_s):
 
 
 def worker(job):
-    """Party entry point (`job` dict or legacy `(bundle, variant, bs)`)."""
-    if isinstance(job, tuple):
-        bundle, variant, bs = job
-        job = make_job(bundle, variant, bs)
+    """Party entry point (a `make_job` dict)."""
     bundle = job["bundle"]
     t_wall = time.perf_counter()
     c = prix.comm.get()
@@ -777,22 +760,12 @@ def worker(job):
         ref_mdl = _build_from_bundle(
             bundle
         )  # stays plaintext: fp32 reference hidden states
-        if bundle.get("calib_embeddings") is not None:
-            cx, cam = (
-                bundle["calib_embeddings"],
-                bundle.get("calib_attention_mask"),
-            )
-        else:
-            # Legacy: calibrate on first evaluated batch (#15; repro only).
-            b0 = min(job["batch_size"], n)
-            cx, cam = (
-                bundle["raw_embeddings"][:b0],
-                (
-                    bundle["attention_mask"][:b0]
-                    if bundle["attention_mask"] is not None
-                    else None
-                ),
-            )
+        if bundle.get("calib_embeddings") is None:
+            raise ValueError("bundle has no calibration data")
+        cx, cam = (
+            bundle["calib_embeddings"],
+            bundle.get("calib_attention_mask"),
+        )
         args = (cx,) if bundle["kind"] == "vit" else (cx, None, cam)
         prescale = {
             k: v[1]
@@ -959,7 +932,7 @@ def main():
         default="stratified",
         help=(
             "How --max-samples examples are chosen "
-            "(head = first N, the pre-2027 behaviour)"
+            "(head = first N, not representative)"
         ),
     )
     ap.add_argument(
@@ -1007,15 +980,6 @@ def main():
             "layer_bias_all, layer_nmae_all, layer_cls_mae)"
         ),
     )
-    ap.add_argument(
-        "--calib-split",
-        choices=["train", "eval"],
-        default="train",
-        help=(
-            "Norm-prescale calibration data: train split (default) or "
-            "the first evaluated batch (legacy)"
-        ),
-    )
     ap.add_argument("--calib-n", type=int, default=64)
     ap.add_argument("--calib-seed", type=int, default=0)
     ap.add_argument(
@@ -1053,7 +1017,7 @@ def main():
     ap.add_argument(
         "--out",
         default=os.path.join(HERE, "results", "glue_cpu.json"),
-        help="Legacy merged output JSON (used when --out-dir is not given)",
+        help="Merged output JSON (used when --out-dir is not given)",
     )
     args = ap.parse_args()
     # Cost benchmark: explicit opt-in to the simulated dealer.
@@ -1088,10 +1052,6 @@ def main():
             else {"runs": {}}
         )
         doc.setdefault("runs", {})
-        doc["_meta_note"] = (
-            "file-level _meta (if any) is legacy; provenance is per variant "
-            "in variants[v]._env"
-        )
         ckpt_dir = os.path.abspath(args.out) + ".ckpt"
         os.makedirs(ckpt_dir, exist_ok=True)
 
@@ -1111,7 +1071,7 @@ def main():
             args.seed,
             args.shard_index,
             args.num_shards,
-            args.calib_split,
+            "train",
             args.calib_n,
             args.calib_seed,
             args.cache_dir,

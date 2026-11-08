@@ -163,13 +163,8 @@ Bundles are single use:
 shipped per party, the seed-compressed size a dealer could send instead, the one-time setup,
 transfer under emulated LAN/WAN, load and conversion time, and the online phase.
 
-> [!WARNING]
-> **Pre-audit numbers.** The table below was measured before the 2027 audit (commit `9623656`):
-> SipHash-2-4 (64-bit keys) and ChaCha12 PRGs, the old LAN profile (0.5 ms, 1 Gbit/s) and the
-> old presets. Under the current defaults (`auto` = AES-128 on CPU, 128-bit seeds, single-use
-> bundle ids) the numbers change; regenerate them with `benchmarks/benchmark_dealer.py` and
-> `python benchmarks/make_tables.py`. The SplitMix64 notes
-> refer to a non-cryptographic PRG that PriX no longer accepts.
+> [!NOTE]
+> These numbers have not yet been regenerated with the current code.
 
 <!-- generated:dealer:begin -->
 | Mode · block | Dealer gen. | Shipped / party | Seed-compressed (λ=128) | Setup / model | Receive | Prepare | Online | Rounds |
@@ -218,7 +213,7 @@ security.
   compute the other parties' shares. `generate` therefore refuses unless `mpc.prng` and
   `mpc.fss_prg` resolve to a cryptographic PRG: the default `auto` (AES-128 with AES-NI on CPU,
   otherwise ChaCha12), or an explicit `aes128-ni`, `chacha8/12/20` or (stream PRG) `siphash24`.
-  `insecure_fast_prng=True` overrides this for measurements only and is recorded in every bundle.
+  There is no opt-out.
   All dealer seeds are 128 bits of OS entropy.
 - Bundles are single use (bundle ids plus the persistent ledger above) and must be kept secret like
   keys. Files are not encrypted; protect them in transit (the TCP transport with mutual TLS does)

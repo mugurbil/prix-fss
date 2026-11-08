@@ -27,14 +27,12 @@ Outputs:
     README.md, docs/benchmarks.md     <!-- generated:NAME:begin/end --> blocks
     docs/provenance.md                table -> script -> file -> commit map
 
-Provenance guard (audit 2027, findings #1/#4/#5): every table checks the
+Provenance guard: every table checks the
 per-variant `_env` records (benchmarks/provenance.py) of the results it
 renders: one code version (commit + diff hash) per table, one config hash per
 row/variant, and a cryptographic EFFECTIVE PRG. Tables that fail are NOT
-written and the run exits non-zero. Escape hatches (for drafts only):
---allow-insecure-prg, --allow-legacy (result files without provenance / mixed
-commits). Results files named `<stem>_<cpu>.json` (the new default of the
-drivers) are found automatically.
+written and the run exits non-zero. Results files named `<stem>_<cpu>.json`
+are found automatically.
 """
 
 import argparse
@@ -52,7 +50,6 @@ TABLES = os.path.join(ROOT, "paper", "tables")
 sys.path.insert(0, HERE)
 import provenance as _prov  # noqa: E402
 
-GUARD = {"allow_insecure_prg": False, "allow_legacy": False}
 REFUSED = []  # (table, reason)
 _LOADED_FROM = {}  # id(results dict) -> path relative to benchmarks/
 
@@ -205,7 +202,7 @@ def load(name):
     if not p:
         return None
     with open(p) as f:
-        d = json.load(f, object_hook=_prov.rename_legacy_variants)
+        d = json.load(f)
     _LOADED_FROM[id(d)] = os.path.relpath(p, HERE)
     return _alias_extrapolated(d)
 
@@ -226,17 +223,10 @@ def variant_entries(d, prefix="", key_env="cfg_hash"):
     return out
 
 
-def guard(table, entries, allow_insecure_prg=None):
+def guard(table, entries):
     """Check provenance of `table` inputs; return True if valid."""
     try:
-        _prov.assert_consistent(
-            entries,
-            table,
-            allow_insecure_prg=GUARD["allow_insecure_prg"]
-            if allow_insecure_prg is None
-            else allow_insecure_prg,
-            allow_mixed=GUARD["allow_legacy"],
-        )
+        _prov.assert_consistent(entries, table)
         return True
     except _prov.ProvenanceError as e:
         REFUSED.append((table, str(e)))
@@ -1238,12 +1228,6 @@ def dealer_tables(d):
     for key, v in d.items():
         if key.startswith("_"):
             continue
-        if "fast" in v:
-            notes.append(
-                f"- {key}: with SplitMix64 (not secure) generation takes "
-                f"{v['fast']['gen_s']:.2f} s instead of "
-                f"{v['secure']['gen_s']:.2f} s."
-            )
         for net in ("lan", "wan"):
             if f"secure_{net}" in v:
                 r = v[f"secure_{net}"]
@@ -1904,7 +1888,6 @@ PRG_CONFIGS = [
     ("chacha8", "ChaCha8"),
     ("chacha12", "ChaCha12"),
     ("chacha20", "ChaCha20"),
-    ("splitmix64", "SplitMix64$^\\dagger$"),
 ]
 PRG_VARIANTS = [
     ("default", "PriX default"),
@@ -1921,12 +1904,14 @@ _PRG_TAGS = {
     "chacha8": "chacha8",
     "chacha12": "chacha12",
     "chacha20": "chacha20",
-    "splitmix64": "splitmix64",
 }
 
 
 def _prg_runs():
-    """Return {prg: results} from fss_prg_<key>[_<cpu>].json or legacy files."""
+    """Return {prg: results} from fss_prg_<key>[_<cpu>].json.
+
+    Also reads run_night.sh's fss_prg_cost_cpu_<key>.json.
+    """
     runs = {}
     for k, _ in PRG_CONFIGS:
         runs[k] = load(f"fss_prg_{k}.json") or load(
@@ -1944,8 +1929,7 @@ def _iqr_cell(p):
 def prg_table():
     """Write paper/tables/prg.tex and return docs PRG comparison table.
 
-    The table compares PRGs on purpose, so insecure PRG columns are allowed
-    here, but every column must use the PRG it is labelled with (checked
+    Every column must use the PRG it is labelled with (checked
     against the EFFECTIVE tag recorded by the driver: e.g. AES silently falls
     back to ChaCha on GPU / without AES-NI) and the configs must agree up to
     the PRG keys (cfg_hash_noprg) and come from one code version.
@@ -1971,7 +1955,7 @@ def prg_table():
                 print(f"REFUSED [tab:prg] {msg}", file=sys.stderr)
                 return None
             entries.append((v, {**env, "cfg_hash": env.get("cfg_hash_noprg")}))
-    if not guard("tab:prg", entries, allow_insecure_prg=True):
+    if not guard("tab:prg", entries):
         return None
     prov_row(
         "tab:prg",
@@ -1980,9 +1964,7 @@ def prg_table():
     )
     cfgs = [(k, lab) for k, lab in PRG_CONFIGS if k in runs]
     md = [
-        "| Variant | "
-        + " | ".join(lab.replace("$^\\dagger$", "†") for _, lab in cfgs)
-        + " |",
+        "| Variant | " + " | ".join(lab for _, lab in cfgs) + " |",
         "|---|" + "---:|" * len(cfgs),
     ]
     tex = []
@@ -2267,16 +2249,8 @@ def training_tables(d, name="training_mnist_cpu.json"):
     if not d or "prix" not in d:
         return None
     try:
-        rows = tables_training.render(
-            d,
-            allow_insecure_prg=GUARD["allow_insecure_prg"],
-            allow_legacy=GUARD["allow_legacy"],
-        )
-        md = tables_training.render_md(
-            d,
-            allow_insecure_prg=GUARD["allow_insecure_prg"],
-            allow_legacy=GUARD["allow_legacy"],
-        )
+        rows = tables_training.render(d)
+        md = tables_training.render_md(d)
     except _prov.ProvenanceError as e:
         REFUSED.append(("tab:training", str(e)))
         print(f"REFUSED [tab:training] {e}", file=sys.stderr)
@@ -2330,14 +2304,10 @@ def glue_tables():
         )
         try:
             if stem == "glue_ablation":
-                rows = tables_glue.render_layer_drift(
-                    d, allow_insecure_prg=GUARD["allow_insecure_prg"]
-                )
+                rows = tables_glue.render_layer_drift(d)
                 spec = "llrrr"
             else:
-                rows = tables_glue.render(
-                    d, allow_insecure_prg=GUARD["allow_insecure_prg"]
-                )
+                rows = tables_glue.render(d)
                 spec = "llrrrrr"
         except _prov.ProvenanceError as e:
             REFUSED.append((f"tab:{stem}", str(e)))
@@ -2413,22 +2383,6 @@ def main(argv=None):
         help="write nothing; fail if any generated file would change",
     )
     ap.add_argument(
-        "--allow-insecure-prg",
-        action="store_true",
-        help=(
-            "render tables from results whose effective PRG is not "
-            "cryptographic (drafts only; legacy SplitMix64 runs)"
-        ),
-    )
-    ap.add_argument(
-        "--allow-legacy",
-        action="store_true",
-        help=(
-            "accept result files without per-variant provenance / with mixed "
-            "commits or config hashes (drafts only)"
-        ),
-    )
-    ap.add_argument(
         "--results-dir",
         default=None,
         help="read results from this directory (default: benchmarks/results)",
@@ -2450,10 +2404,6 @@ def main(argv=None):
     global tag_file, RES, TABLES, CHECK_OUTPUTS
     if args.check:
         CHECK_OUTPUTS = {}
-    GUARD.update(
-        allow_insecure_prg=args.allow_insecure_prg,
-        allow_legacy=args.allow_legacy,
-    )
     if args.results_dir:
         RES = os.path.abspath(args.results_dir)
     if args.tables_dir:
@@ -2637,7 +2587,7 @@ def main(argv=None):
     if REFUSED:
         print(
             f"ERROR: {len(REFUSED)} table(s) refused by the provenance guard "
-            f"(see above; --allow-insecure-prg / --allow-legacy for drafts):",
+            f"(see above):",
             file=sys.stderr,
         )
         for t, r in REFUSED:

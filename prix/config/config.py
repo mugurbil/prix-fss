@@ -257,26 +257,6 @@ class PrixConfig:
         "crypten": "crypten.yaml",  # CrypTen approximations + EGK
         "fission": "fission.yaml",
     }
-    _REMOVED_PRESETS = {
-        "sigma_ext": "sigma",
-        "curl_ext": "curl",
-        "wave_ext": "wave",
-        "crypten_ext": "crypten",
-        "approximations": "crypten",
-        "curl_paper": "curl",
-        "wave_paper": "wave",
-        "shaft_paper": "shaft",
-        "crypten_paper": "crypten",
-        "sigma_paper": "sigma",
-        "nimbus": "poly",
-        "puma": "poly",
-        "hybrid_he": "fss",
-    }
-    # How to get a removed preset's behaviour on top of its replacement.
-    _REMOVED_PRESET_HINTS = {
-        "puma": " with the 'puma' variant (benchmarks/variants_ablation.py)",
-        "hybrid_he": " with mpc.he_linear: True",
-    }
 
     @classmethod
     @functools.cache
@@ -340,11 +320,10 @@ class PrixConfig:
             key = os.path.basename(key)[:-5]
         if key in cls._PRESET_FILES:
             return os.path.join(cls._PKG_CONFIG_DIR, cls._PRESET_FILES[key])
-        if key in cls._REMOVED_PRESETS and not os.path.exists(config_file):
+        if not os.path.exists(config_file):
             raise ValueError(
-                f"preset {key!r} was removed; use "
-                f"{cls._REMOVED_PRESETS[key]!r}"
-                f"{cls._REMOVED_PRESET_HINTS.get(key, '')}"
+                f"unknown preset or config file {config_file!r}; presets: "
+                f"{', '.join(sorted(cls._PRESET_FILES))}"
             )
         return config_file
 

@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-r"""Truncation wrap-around failure study (audit study design 6).
+r"""Truncation wrap-around failure study.
 
 Measures how often PriX's probabilistic truncations actually fail on real
 checkpoints, and whether theory predicts the failure rate.
@@ -23,7 +23,7 @@ site; active only when the ring probe is enabled):
   trunc_sigma      the same call under `trunc_pr: sigma_ars` (SIGMA's ARS with
                    a 2^62 gap).
 
-PriX no longer has local (SecureML/CrypTen-style) share truncation, so every
+PriX has no local (SecureML/CrypTen-style) share truncation, so every
 preset is measured on these two sites.
 
 The detector reconstructs input and output (extra openings: NEVER take timings

@@ -15,7 +15,7 @@ PriX lets a model owner and a data owner run modern Transformers such as Gemma 3
 <!-- generated:hero_caption:begin -->
 <p align="center"><sub>One GPT-2 block, 2 parties, same protocols on both sides: up to 9.7× faster on CPU and 2.5× on a T4 GPU. <a href="docs/benchmarks.md">More benchmarks</a></sub></p>
 <!-- generated:hero_caption:end -->
-<p align="center"><sub>Benchmark figures on this page and in the docs predate the 2027 security audit (simulated dealer, SplitMix64 PRG, old presets) and are being regenerated with <code>benchmarks/run_studies.sh</code>; see <a href="docs/benchmarks.md">Benchmarks</a>.</sub></p>
+<p align="center"><sub>Benchmark figures on this page and in the docs have not yet been regenerated with the current code; see <a href="docs/benchmarks.md">Benchmarks</a>.</sub></p>
 
 ## Why PriX?
 
@@ -149,7 +149,7 @@ Every approximation, truncation and bit-width is tunable through `prix.cfg`; see
 | [Quickstart](docs/quickstart.md) | First private computation, secret sharing, choosing a mode, dealers, `prix.nn`, training. |
 | Migrating from [PyTorch](docs/migrate_pytorch.md) · [JAX](docs/migrate_jax.md) · [CrypTen](docs/migrate_crypten.md) | Converting models, API equivalents, and what changes under MPC. |
 | [Modes & configuration](docs/modes_and_configuration.md) | Every preset, every `prix.cfg` knob, valid input ranges per function. |
-| [Benchmarks](docs/benchmarks.md) | CPU/GPU speedups, FSS protocol study with key sizes (pre-audit numbers, being regenerated). Reproduce with `benchmarks/run_studies.sh`; every number traces to a results file ([provenance](docs/provenance.md)). |
+| [Benchmarks](docs/benchmarks.md) | CPU/GPU speedups, FSS protocol study with key sizes (not yet regenerated with the current code). Reproduce with `benchmarks/run_studies.sh`; every number traces to a results file ([provenance](docs/provenance.md)). |
 | [Transports & multi-host](docs/transports.md) | Peer-to-peer TCP with session authentication and optional rank-bound mTLS, shared memory, LAN/WAN emulation, communication counters, core pinning. |
 | [Offline dealer](docs/dealer.md) | TTP vs. offline dealer vs. simulated dealer; public traces, single-use bundles shipped as files or over TCP, masked static weights, offline costs. |
 | [PriX on TPU](docs/tpu.md) | int8-digit ring kernels, per-party chip placement, `prix.profiling`, [TPU Colab](examples/07_tpu.ipynb). |

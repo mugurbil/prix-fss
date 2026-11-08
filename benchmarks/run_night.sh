@@ -4,8 +4,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 #
-# One quiet-host session that re-measures every CPU number behind the docs and the paper, after
-# the pre-release audit (faithful SIGMA truncation, causal-mask fix, online-only timing). Runs
+# One quiet-host session that measures every CPU number behind the docs and the paper. Runs
 # sequentially; each step logs the host load. Nothing else should run on the host meanwhile.
 #
 # Usage:  CRYPTEN_ROOT=/path/to/jimouris/curl bash benchmarks/run_night.sh [tag]
@@ -56,7 +55,7 @@ has prg && run "PRG cost: AES-128 vs ChaCha 8/12/20" bash -c "
       --repeats 3 --fss-prg chacha --fss-prg-rounds \$r --out '$RES/fss_prg_cost_cpu_chacha'\$r'.json' || exit 1; done"
 has dealer && run "offline dealer: generation, shipping, setup, online (LAN/WAN for default)" \
   $PY benchmarks/benchmark_dealer.py --modes default,sigma,wave,curl,shaft,crypten --models bert_base,gpt2_64 \
-    --n 3 --net local,lan,wan --fast
+    --n 3 --net local,lan,wan
 has training && run "private training vs CrypTen" \
   $PY benchmarks/benchmark_training.py ${CRYPTEN_ROOT:+--crypten-root "$CRYPTEN_ROOT"} --out "$RES/training_cpu.json"
 has moe && run "MoE routing: oblivious vs revealed, pairwise vs argmax top-k (Moonlight shapes)" bash -c "

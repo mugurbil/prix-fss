@@ -14,8 +14,8 @@ label printed and stored for every case is DERIVED FROM THE LIVE CONFIG: the
 resolved config of the case is diffed against the resolved config of the
 baseline run (`changes`, `label_live`), so a stale description can no longer
 disagree with what ran, overrides that equal the preset value show up as
-no-ops, and a case touching more than one function is flagged `multi_change`
-(audit 2027, finding #19).
+no-ops, and a case touching more than one function is flagged
+`multi_change`.
 
     JAX_PLATFORMS=cpu python benchmarks/real_weights_attribution.py \
         [--gemma | --sigma-gemma2]
@@ -89,9 +89,8 @@ SIGMA_GEMMA2_CASES = {
 }
 CASES = {
     # (model, variant): {intended label: overrides}; stored label is live.
-    # Since v0.3 the default preset already has tail-safe GeLU/SiLU ("bior"),
-    # so the activation cases start from the pre-0.3 LUT-only preset
-    # (`default_lutonly`); against `default` they were no-ops.
+    # The default preset has tail-safe GeLU/SiLU ("bior"), so the activation
+    # cases start from the LUT-only variant (`default_lutonly`).
     ("vit_b16", "default_lutonly"): {
         "gelu with tails": {"functions.gelu.method": "bior"},
         "gelu LUT-only over a wider table": {
@@ -105,9 +104,6 @@ CASES = {
     ("qwen3_06b", "sigma"): {"range-extended LayerNorm": EXT_LN},
     ("qwen3_06b", "curl"): {"range-extended LayerNorm": EXT_LN_CURL},
     ("vit_b16", "curl"): {"range-extended LayerNorm": EXT_LN_CURL},
-    # shaft.yaml / crypten.yaml already use lut_indexing "crypten": the
-    # old extra "encoder.lut_indexing": "crypten" override was a no-op and is
-    # dropped (one change only).
     ("qwen3_06b", "shaft"): {"range-extended LayerNorm": EXT_LN},
     ("qwen3_06b", "crypten"): {"range-extended LayerNorm": EXT_LN},
 }
@@ -220,12 +216,12 @@ def main(argv=None):
     ap.add_argument(
         "--fss-prg",
         default=None,
-        choices=["splitmix64", "chacha", "aes128", "auto"],
+        choices=["chacha", "aes128", "auto"],
     )
     ap.add_argument(
         "--prng",
         default=None,
-        choices=["auto", "aes128", "chacha12", "siphash24", "splitmix64"],
+        choices=["auto", "aes128", "chacha12", "siphash24"],
     )
     ap.add_argument("--out", default=None)
     a = ap.parse_args(argv)

@@ -36,7 +36,7 @@ them):
   rounds              online communication rounds
   online_bytes_1p     online bytes sent by ONE party
   key_bytes_1p        preprocessing (dealer key) bytes ONE party would have to
-                      receive (PriX's 62-bit PRG seeds with splitmix64; see
+                      receive (PriX's key format; see
                       prix.provider._acct_preproc)
   key_bytes_1p_l128   the same key re-counted with lambda = 128 seed correction
                       words (16 B / DPF level, as in SIGMA / Orca) for a
@@ -161,7 +161,7 @@ VARIANTS = {
 }
 EXTRA_OVERRIDES = {}
 
-# Default-mode ablation variants (audit study 1) live in
+# Default-mode ablation variants live in
 # benchmarks/variants_ablation.py, owned by the numerics work package. Accepted
 # formats per key: (mode, lut_indexing, truncation, title) or {"mode": ...,
 # "lut_indexing": ..., "truncation": ..., "overrides": {...}, "title": ...};
@@ -206,7 +206,6 @@ PRESET_VARIANTS = {
 
 def variant_spec(key):
     """Return (mode, lut_indexing, truncation, title) for any variant key."""
-    key = provenance.LEGACY_VARIANT_KEYS.get(key, key)
     return {**PRESET_VARIANTS, **VARIANTS}[key]
 
 
@@ -224,7 +223,6 @@ def apply_variant(
     `prix.random.sync_prng_mode()` is called so compiled kernels follow
     `cfg.mpc.prng`. Returns the variant title.
     """
-    key = provenance.LEGACY_VARIANT_KEYS.get(key, key)
     mode, lut_trunc, prod_trunc, title = variant_spec(key)
     extra_ov = dict(EXTRA_OVERRIDES.get(key, {}))
     if extra:
@@ -314,7 +312,7 @@ def _block_until_ready(arr):
 # --online-only: time a replay of recorded randomness (prix.preprocessing).
 ONLINE_ONLY = False
 
-# Links used for the "key transfer at link speed" estimate (finding #12):
+# Links used for the "key transfer at link speed" estimate:
 # simulated dealer never ships keys, so transfer time is reported separately.
 KEY_LINKS_GBPS = {"lan_10gbps": 10.0, "lan_1gbps": 1.0, "wan_100mbps": 0.1}
 # Round-trip times of emulated profiles in prix/communicator/tcp_communicator.py
@@ -385,8 +383,8 @@ def _timed(fn, repeats, c, ref=None):
     Every repeat consumes fresh correlated randomness (PRG streams advance),
     and when `ref` is given the output of EVERY repeat is reconstructed
     (outside the timed region) and its error recorded, so MAE is reported as a
-    distribution (median, p10, p90), not a single draw (finding #2). All
-    per-repeat samples are stored (finding #7).
+    distribution (median, p10, p90), not a single draw. All
+    per-repeat samples are stored.
 
     With --online-only, each repeat first records `fn`'s correlated randomness
     (offline; its wall time is reported as `time_offline_s`, and key bytes
@@ -459,7 +457,7 @@ def _err(got, ref):
 
 
 def model_input_seed(mname):
-    """Per-model input seed, independent of which sections ran (finding #13)."""
+    """Per-model input seed, independent of which sections ran."""
     base = mname[: -len("_full")] if mname.endswith("_full") else mname
     return 1000 + zlib.crc32(base.encode()) % 1000
 
@@ -516,8 +514,8 @@ def run_variant(
         "config": {
             "truncation": cfg.encoder.truncation,
             "lut_indexing": cfg.encoder.lut_indexing,
-            "fss_prg": str(cfg.mpc.get("fss_prg", "splitmix64")),
-            "prng": str(cfg.mpc.get("prng", "splitmix64")),
+            "fss_prg": str(cfg.mpc.get("fss_prg", "auto")),
+            "prng": str(cfg.mpc.get("prng", "auto")),
             "fss_prg_rounds": int(cfg.mpc.get("fss_prg_rounds", 12)),
         },
         "primitives": {},
@@ -570,7 +568,7 @@ def run_variant(
             st["key_bytes_per_elem_l128"] = st["key_bytes_1p_l128"] / n_prim
             res["primitives"][name] = st
 
-    if not skip_sublayers:  # every sublayer has its own input RNG (finding #13)
+    if not skip_sublayers:  # every sublayer has its own input RNG
         g_np = (
             np.random.RandomState(42)
             .uniform(-3.5, 3.5, size=(1, 128, 3072))
@@ -694,7 +692,7 @@ def add_totals(st, n_layers, measured):
     One measured block -> totals named *_extrapolated (x n_layers; embeddings,
     pooler and inter-layer effects ignored). *_full models: the timed run
     already covers every layer, totals are measured and per-block values are
-    averages (finding #7).
+    averages.
     """
     st = dict(st)
     st["measured"] = bool(measured)
@@ -815,8 +813,6 @@ def _party_main(args):
     out["_env"] = {
         **provenance.host_info(),
         "git": provenance.git_info(),
-        "git_commit": (provenance.git_info().get("commit") or "")[:7]
-        or None,  # legacy key
         "argv": sys.argv[1:],
         "repeats": args.repeats,
         "n_prim": args.n_prim,
@@ -834,9 +830,6 @@ def _party_main(args):
         "peers": getattr(args, "peers", None),
         "simulated_dealer": provenance.simulated_dealer(),
     }
-    out["_env"]["loadavg_1m"] = (out["_env"]["loadavg"] or [None])[
-        0
-    ]  # legacy key
     try:
         out["_env"]["gpu"] = subprocess.check_output(
             ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
@@ -955,7 +948,7 @@ def parse_args(argv=None):
     p.add_argument(
         "--fss-prg",
         default=None,
-        choices=["splitmix64", "chacha", "aes128", "auto"],
+        choices=["chacha", "aes128", "auto"],
         help=(
             "PRG for DPF/DCF trees (default: the preset's). auto = aes128 if "
             "the AES-NI kernel loads on this CPU backend, else chacha. The "
@@ -971,7 +964,7 @@ def parse_args(argv=None):
     p.add_argument(
         "--prng",
         default=None,
-        choices=["auto", "aes128", "chacha12", "siphash24", "splitmix64"],
+        choices=["auto", "aes128", "chacha12", "siphash24"],
         help="PRG for Beaver triples / masks (cfg.mpc.prng; default: preset's)",
     )
     p.add_argument(

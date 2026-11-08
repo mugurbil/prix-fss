@@ -35,7 +35,6 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-import provenance  # noqa: E402
 
 RESULTS = os.path.join(HERE, "results")
 FIGS = os.path.join(ROOT, "paper", "figures")
@@ -86,7 +85,7 @@ def load_json(filename):
         print(f"Warning: {p} not found", file=sys.stderr)
         return None
     with open(p) as f:
-        return json.load(f, object_hook=provenance.rename_legacy_variants)
+        return json.load(f)
 
 
 def _load_cpu_crypten():

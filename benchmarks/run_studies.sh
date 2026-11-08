@@ -4,7 +4,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 #
-# Top-level runner for the 2027 evaluation (audit 2027, study designs 1-6). Every stage writes
+# Top-level runner for the paper's evaluation studies. Every stage writes
 # results with per-variant provenance (benchmarks/provenance.py) and has a SMOKE mode (< 5 min)
 # that exercises the same code path on tiny inputs.
 #
@@ -17,25 +17,25 @@
 #   fss_main         main FSS tables: all variants x {bert_base(L=128), bert_base_16, bert_large,
 #                    gpt2_64, gpt2_128}, primitives + sublayers, 10 repeats, inline and online-only,
 #                    plus measured 12-layer bert_base_full                                       (~10 h)
-#   ablation         study 1: default-mode ablation variants (benchmarks/variants_ablation.py,
+#   ablation         default-mode ablation variants (benchmarks/variants_ablation.py,
 #                    numerics WP) + sigma/sigma_ext/default_lutonly on bert_base and bert_base_full,
 #                    3 sessions x 10 repeats; GLUE per-layer drift                                (~2 d)
-#   glue_full        study 2: full GLUE validation sets (MRPC 408, SST-2 872, MNLI-m 9815) for default,
+#   glue_full        full GLUE validation sets (MRPC 408, SST-2 872, MNLI-m 9815) for default,
 #                    sigma_ext, crypten, 4 shards x 6 pinned cores, resumable                   (~4-5 d)
-#   glue_subset1000  study 2: stratified seeded 1000-example subsets (MRPC/SST-2: full split) for
+#   glue_subset1000  stratified seeded 1000-example subsets (MRPC/SST-2: full split) for
 #                    wave, sigma, curl, shaft, poly                                          (~1.7 d)
-#   prg              study 4: {aes128, chacha8, chacha12, chacha20} x {default, sigma,
+#   prg              {aes128, chacha8, chacha12, chacha20} x {default, sigma,
 #                    wave}, bert_base + primitives, 10 repeats                               (~6 h)
-#   training_mnist   study 5: MNIST logreg / MLP / LeNet, 3 epochs, PriX vs plaintext vs CrypTen,
+#   training_mnist   MNIST logreg / MLP / LeNet, 3 epochs, PriX vs plaintext vs CrypTen,
 #                    identical init and batch order, test-accuracy curves                         (~4.5 h)
-#   trunc_failure    study 6: empirical truncation-failure rates on real checkpoints (probe mode:
+#   trunc_failure    empirical truncation-failure rates on real checkpoints (probe mode:
 #                    extra openings, never use its timings), Clopper-Pearson CIs vs predictions   (~10-15 h)
 #   real_weights     real-checkpoint layers (warm-up + repeats, separate calibration data) and
 #                    the one-change-at-a-time attribution                                        (~6 h)
 #   accuracy         per-function accuracy across all presets (accuracy_sweep.py, 10 reps)       (~30 min)
 #   ring_sweep       ring-width probe across presets and precisions f in {16,12,10,8}            (~1 h)
 #   network          run_network.sh: local / lan (0.2 ms RTT, 10 Gbit/s) / lan1g (1 ms, 1 Gbit/s) / wan  (~8 h)
-#   multihost        study 3: two-host 12-layer BERT-base over TCP+TLS. FULL needs RANK and PEERS
+#   multihost        two-host 12-layer BERT-base over TCP+TLS. FULL needs RANK and PEERS
 #                    (run the same command on both hosts); SMOKE runs both ranks on loopback     (~1 h per host pair)
 #   tables           make_tables.py over $OUT (strict provenance guard), tables into $OUT/tables      (~10 s)
 #

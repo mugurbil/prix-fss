@@ -385,8 +385,7 @@ class LookupTables:
         sets it, see tests/test_numerics.py):
           pywt: bior2.2 approximation coefficients from PyWavelets' filter bank
           minimax / spline: PriX's per-bin line through two Chebyshev nodes
-        It no longer depends on `lut_indexing` (previously wave/wave_prob
-        indexing silently switched the table type; audit 2027 numerics #3, #20).
+        It does not depend on `lut_indexing`.
         """
         val = getattr(cfg.encoder, "wavelet_method", None)
         if val is None:
@@ -567,7 +566,7 @@ class LookupTables:
         2^4 = h = 16). The interpolation offset is then always 0, so a
         first-order table returns its left coefficient c0; an endpoint table
         (c0 = f(x_k)) is exact there, while a Chebyshev-node line has error
-        f''h^2/16 (4.7 %/k^2 at v = 16k for 1/sqrt; audit 2027 numerics #12).
+        f''h^2/16 (4.7 %/k^2 at v = 16k for 1/sqrt).
         `inv_sqrt.window_endpoint_tables: False` disables it.
         """
         icfg = cfg.functions.inv_sqrt

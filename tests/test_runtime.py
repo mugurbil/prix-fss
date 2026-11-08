@@ -7,7 +7,7 @@
 
 """
 Regression tests for the runtime (communicators, TLS / session binding, network
-emulation, communication counters, legacy jax transport, RSS3Share, speculative
+emulation, communication counters, jax transport, RSS3Share, speculative
 benchmark_overlap and core pinning).
 """
 
@@ -558,7 +558,7 @@ class TestFrameAllocation(unittest.TestCase):
             b.close()
 
 
-# --------------------------------------------------- legacy jax transport (#15)
+# ------------------------------------------------------------ jax transport
 class _FakeKV:
     def __init__(self):
         self.store = {}
@@ -579,7 +579,7 @@ class _FakeKV:
             self.store.pop(k, None)
 
 
-class TestLegacyJaxTransport(unittest.TestCase):
+class TestJaxTransport(unittest.TestCase):
     def test_async_op_and_key_deletion(self):
         from prix.communicator import distributed_communicator as dc
 
@@ -655,7 +655,7 @@ def _rss3_party():
     y = security.RSS3Share.share_from_plain(y_np, src=1)
     z = (
         (x * y) * y
-    ) * y + x  # depth 3: the old local truncation wrapped after depth 1
+    ) * y + x  # depth 3: local truncation would wrap after depth 1
     z_plain = np.asarray(z.reconstruct())
     zero = security.RSS3Share.share_from_plain(np.zeros(256, np.float32), src=0)
     high = float(
@@ -852,8 +852,8 @@ class TestDraftCacheRollback(unittest.TestCase):
             "needs partial (not only zero) acceptance",
         )
         # Before every verification the draft's last proposal must sit at
-        # start + cur_gamma - 1, where start is target's cache length (the old
-        # rollback lost one position after a partial acceptance).
+        # start + cur_gamma - 1, where start is target's cache length (the
+        # rollback must not lose a position after a partial acceptance).
         verify_idx = [k for k, e in enumerate(log) if e[0] == "t" and k > 0]
         prev = 0
         for b in verify_idx:

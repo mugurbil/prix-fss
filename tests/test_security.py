@@ -189,18 +189,14 @@ class TestPRGs(unittest.TestCase):
         )
         for tag in tags:
             dev = jax.jit(
-                lambda k, o, tag=tag: rand._sm64_raw(
-                    k, o, (5, 7), use_siphash=tag
-                )
+                lambda k, o, tag=tag: rand._prg_raw(k, o, (5, 7), prg=tag)
             )
             for off in (0, 1, 7, 8, 13, 2**40 + 3):
                 host = rand.stream_np(tag, key, off, (5, 7)).view(np.int64)
                 np.testing.assert_array_equal(
                     host,
                     np.asarray(
-                        rand._sm64_raw(
-                            key, np.uint64(off), (5, 7), use_siphash=tag
-                        )
+                        rand._prg_raw(key, np.uint64(off), (5, 7), prg=tag)
                     ),
                     tag,
                 )
@@ -271,7 +267,7 @@ class TestPRGs(unittest.TestCase):
             rand._AES_LIB, rand._AES_ERROR = saved
 
     def test_splitmix_is_rejected(self):
-        """SplitMix64 was removed from PriX and is unconditionally rejected."""
+        """SplitMix64 is unconditionally rejected."""
         from prix.provider import check_prg_security
 
         with self.assertRaises(ValueError):
@@ -284,6 +280,33 @@ class TestPRGs(unittest.TestCase):
             {"mpc.prng": "auto", "mpc.fss_prg": "auto"}
         ):
             check_prg_security()
+
+    def test_no_insecure_prg_opt_out(self):
+        """The dealer and PRG check accept no insecure-PRG opt-out."""
+        import inspect
+
+        import prix.dealer as dealer
+        from prix.provider import check_prg_security
+
+        for fn in (
+            dealer.Job.__init__,
+            dealer.generate,
+            dealer.generate_to_dir,
+            check_prg_security,
+        ):
+            params = inspect.signature(fn).parameters
+            self.assertFalse(
+                [p for p in params if "insecure" in p], fn.__qualname__
+            )
+
+    def test_aes_source_is_package_data(self):
+        """The wheel ships csrc/aes_prng.c, so installs can build AES-NI."""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "pyproject.toml"), encoding="utf-8") as f:
+            text = f.read()
+        section = text.split("[tool.setuptools.package-data]", 1)[1]
+        section = section.split("\n[", 1)[0]
+        self.assertIn('"prix" = ["csrc/*.c"]', section)
 
     def test_config_hash_uses_resolved_tags(self):
         """Different resolved PRGs produce different config hashes."""

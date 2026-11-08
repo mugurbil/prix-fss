@@ -278,16 +278,6 @@ class Communicator:
         self.comm_rounds += 1
         self._sent_since_wait["mpc"] = False
 
-    def _log_communication(self, nelement):
-        """Record one round and `nelement` 8-byte elements (legacy helper)."""
-        self.comm_rounds += 1
-        self.comm_bytes += int(nelement) * self.BYTES_PER_ELEMENT
-
-    def _log_eval_communication(self, nelement):
-        """Legacy helper for evaluator traffic (kept for external callers)."""
-        self.eval_comm_rounds += 1
-        self.eval_comm_bytes += int(nelement) * self.BYTES_PER_ELEMENT
-
     def _log_communication_time(self, comm_time):
         self.comm_time += comm_time
 

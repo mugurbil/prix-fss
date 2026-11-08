@@ -57,7 +57,7 @@ def _fresh_row_perms_np(rows, cols):
     column permutation shared by every row (as before) let the evaluator line
     up columns across rows and learn the activation matrix up to one row and
     one column permutation, e.g. the token Gram matrix X X^T and per-feature
-    statistics (audit 2027 numerics #2).
+    statistics.
     """
     gen = prix.generators.get("global")
     if gen is None:

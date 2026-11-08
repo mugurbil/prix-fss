@@ -7,8 +7,6 @@
 
 """Merge per-shard result files of `benchmark_glue.py --out-dir DIR`.
 
-(Audit 2027, study 2.)
-
 For every (model, sample tag, seq_len, variant[, repeat]) group it:
   - checks that the shards are 0..K-1 of ONE K, cover disjoint rows, and come
     from ONE code version (provenance.code_id) and ONE resolved config
@@ -103,7 +101,7 @@ def classification_metrics(
 ):
     """Compute accuracy, agreement, and logit-error metrics vs fp32 logits.
 
-    When `kind == "vit"`, `labels` are ignored (no ground truth; finding #17):
+    When `kind == "vit"`, `labels` are ignored (no ground truth):
     only agreement metrics are reported and task_acc / plaintext_acc are None.
     """
     ref_logits = np.asarray(ref_logits, dtype=np.float64)
