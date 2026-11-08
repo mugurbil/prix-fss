@@ -152,8 +152,8 @@ mpc:
   simulated_dealer: False  # explicit opt-in to the insecure simulated dealer (provider TFP); also PRIX_SIMULATED_DEALER=1; recorded by prix.security_profile()
   dealer: False   # True: an offline dealer process (prix.dealer, TTP slot) ships preprocessing bundles; "files": bundles loaded from files (prix.preprocessing.load); parties then only replay bundles
   prng: "auto"             # stream PRG for triples / masks (128-bit keys): auto (aes128-ni on CPU with AES-NI, else chacha12) | aes128-ni | chacha12 | siphash24
-  fss_prg: "auto"          # PRG for DPF/DCF trees (128-bit seeds): auto (aes128-ni on CPU with AES-NI, else chacha<fss_prg_rounds>) | aes128-ni (fixed-key AES MMO) | chacha | chacha8 | chacha12 | chacha20
-  fss_prg_rounds: 12       # ChaCha rounds when fss_prg resolves to chacha (8 | 12 | 20)
+  fss_prg: "auto"          # PRG for DPF/DCF trees (128-bit seeds): auto (aes128-ni on CPU with AES-NI, else chacha<fss_prg_rounds>) | aes128-ni (fixed-key AES MMO) | chacha | chacha12 | chacha20
+  fss_prg_rounds: 12       # ChaCha rounds when fss_prg resolves to chacha (12 | 20)
   protocol: "beaver"
   cmp: "onehot"    # comparison without FSS (protocol beaver): gmw = A2B + carry-lookahead circuit + B2A (8 rounds, ~168 B/elem) | onehot = dealer cumulative step bitmasks + DP-balanced chunks (prix.onehot_cmp: 2 rounds, ~9.1 B/elem, exact for |x| < 2^(cmp_bits-1)); fused 2-round ReLU and shared-r multi-gating; onehot also serves equality (>= 2 computing parties)
   cmp_bits: 48     # onehot: ring width of the comparison; dealer material with cmp_chunk_bits: 0 is ~0.3 KB/elem at 32, ~0.84 KB at 48, ~2.0 KB at 64 bits

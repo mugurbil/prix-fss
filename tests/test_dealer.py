@@ -298,7 +298,8 @@ def _refuse_party(trace_json):
 
     try:
         prix.cfg.mpc.prng = "auto"
-        rand.set_agreed_tag("prng", "splitmix64")
+        # Bypass set_agreed_tag's own check: generate must refuse on its own.
+        rand._AGREED["prng"] = "insecure-test-prg"
         tr = dealer.Trace.from_json(trace_json)
         tr.config_hash = dealer.config_hash()
         dealer.generate(tr, n=1)

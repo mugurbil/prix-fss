@@ -202,6 +202,20 @@ checkpoint in the baseline's own framework (PyTorch for SHAFT, Flax for PUMA).
   PriX's `sigma`/`sigma_ext` presets for fidelity and the official artifact for latency only.
 * **Threat model / ring:** 2PC semi-honest + trusted dealer (FSS keys) — same as PriX. Z_2^64
   storage with bw = 50-bit effective ring for bert-base, scale 12 fractional bits (vs PriX f=16).
+* **FSS PRG (cache-timing exposure):** the DPF/DCF tree PRG is software AES-128 with lookup
+  tables in shared memory (`GPU-MPC/fss/gpu_aes_shm.cu`, read from the copy vendored in
+  `third_party/FuseFSS`). It is keyed with the **secret tree seed**: `applyAESPRG*` runs a fresh
+  key schedule on each seed and encrypts small counters, so it is not fixed-key MMO like PriX's
+  `aes128-ni`. The round T-table `t0_s[256][32]` and the S-box are copied once per warp lane
+  (`[value][threadIdx.x & 31]`), so the cipher rounds do not cause seed-dependent bank conflicts.
+  The key-schedule tables `t4_0S..t4_3S[256]` exist **once**, though, and are indexed by bytes of
+  the seed-derived round key: the bank conflicts in key expansion depend on the secret seed. That
+  is the channel of published shared-memory timing attacks on GPU AES (Jiang, Fei, Kaeli,
+  HPCA 2016 and GLSVLSI 2017; verify these citations). The attacker in that model shares the GPU
+  (co-tenant, time-slicing, MIG) or times kernels remotely; it is not the MPC peer, which never
+  runs the other party's kernels. The dealer is the most exposed role: it expands both parties'
+  seeds. No attack on SIGMA itself has been shown here. PriX runs no table-based AES: AES-NI on
+  CPU and constant-time ChaCha12 (ARX) on GPU.
 
 ---
 

@@ -292,16 +292,35 @@ class TestPRGs(unittest.TestCase):
         finally:
             rand._AES_LIB, rand._AES_ERROR = saved
 
-    def test_splitmix_is_rejected(self):
-        """SplitMix64 is unconditionally rejected."""
+    def test_prgs_outside_allowlist_are_rejected(self):
+        """Only allowlisted PRG tags pass, locally or agreed with peers."""
+        from prix.fss import resolve_fss_prg_tag
         from prix.provider import check_prg_security
 
+        bad = "insecure-test-prg"
         with self.assertRaises(ValueError):
-            rand.resolve_prng_tag("splitmix64")
-        for ov in ({"mpc.prng": "splitmix64"}, {"mpc.fss_prg": "splitmix64"}):
+            rand.resolve_prng_tag(bad)
+        for name in (bad, "chacha8"):
+            with self.assertRaises(ValueError):
+                resolve_fss_prg_tag(name)
+        with prix.cfg.temp_override({"mpc.fss_prg_rounds": 8}):
+            with self.assertRaises(ValueError):
+                resolve_fss_prg_tag("chacha")
+        for ov in ({"mpc.prng": bad}, {"mpc.fss_prg": bad}):
             with prix.cfg.temp_override(ov):
                 with self.assertRaises(ValueError):
                     check_prg_security()
+        for kind in ("prng", "fss_prg"):
+            with self.assertRaises(ValueError):
+                rand.set_agreed_tag(kind, bad)
+        with self.assertRaises(ValueError):
+            rand.set_agreed_tag("prng", "chacha20")  # FSS-only tag
+        try:
+            rand._AGREED["fss_prg"] = bad
+            with self.assertRaises(ValueError):
+                check_prg_security()
+        finally:
+            rand.clear_agreed_tags()
         with prix.cfg.temp_override(
             {"mpc.prng": "auto", "mpc.fss_prg": "auto"}
         ):
@@ -365,7 +384,7 @@ class TestPRGs(unittest.TestCase):
                 self.assertEqual(config_hash(), h_auto)
 
     def test_default_presets_are_cryptographic_and_secure(self):
-        """No preset defaults to SplitMix64 or the simulated dealer."""
+        """No preset defaults to an insecure PRG or the simulated dealer."""
         from prix.config.config import PrixConfig
 
         for mode in sorted(PrixConfig._PRESET_FILES):

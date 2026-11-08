@@ -788,7 +788,7 @@ PriX's \texttt{fission} mode evaluates nonlinearities on permuted plaintext acti
 While this disrupts the cross-row token Gram matrix $X X^\top$, activation multisets remain exposed.
 Following Li et al.~\cite{li2026shuffling}, who showed that shuffled activations can be aligned across layers to reconstruct weights, \texttt{fission} does not achieve simulation-based cryptographic privacy and is categorized as an experimental leakage baseline.
 
-Table~\ref{tab:prg} quantifies PRG overhead: software ChaCha8/12/20 induces a \textbf{16.5$\times$--47.9$\times$} slowdown on FSS tree-heavy presets (\texttt{sigma}, \texttt{wave}), whereas PriX \texttt{default} (using $\Pi_{\text{OneHot-Cmp}}$) experiences only a 0.97$\times$--1.18$\times$ impact, making it practical on hardware lacking AES-NI.
+Table~\ref{tab:prg} quantifies PRG overhead: software ChaCha12/20 induces a \textbf{25.1$\times$--47.9$\times$} slowdown on FSS tree-heavy presets (\texttt{sigma}, \texttt{wave}), whereas PriX \texttt{default} (using $\Pi_{\text{OneHot-Cmp}}$) experiences only a 1.02$\times$--1.18$\times$ impact, making it practical on hardware lacking AES-NI.
 
 \begin{table}[t]
 \centering

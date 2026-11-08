@@ -886,7 +886,7 @@ class TestRegressions(unittest.TestCase):
         from prix.random import _przs_jit
 
         # Verify CPU (next_uint64) and device (next_offset) streams match
-        # bit-for-bit across SplitMix64 and SipHash-2-4, including MSB seeds.
+        # bit-for-bit for SipHash-2-4, including MSB seeds.
         seed_a = 0xFEDCBA9876543210
         seed_b = 0x89ABCDEF01234567
         shape = (7, 13)
@@ -1041,26 +1041,26 @@ slow = unittest.skipIf(
 class TestChaChaPRG(unittest.TestCase):
     """128-bit-seed ChaCha PRG for DPF/DCF trees (`cfg.mpc.fss_prg`)."""
 
-    def test_chacha_matches_splitmix_protocols(self):
+    def test_chacha_round_counts_match_protocols(self):
         from scipy.special import erf
 
         for mode in (
             "fss",
             "wave",
         ):  # Grotto DPF + arithmetic DCF (spline and pywt tables)
-            # Baseline: ChaCha8 under simulated dealer.
+            # Baseline: ChaCha20 under simulated dealer.
             base = _run_preset(
                 _prg_checks,
                 mode,
                 {
                     "mpc.provider": "TFP",
-                    "mpc.fss_prg": "chacha8",
+                    "mpc.fss_prg": "chacha20",
                 },
             )
             self.assertEqual(base["lanes"], 2)
             for prov in ("TFP", "TTP"):
-                # ChaCha kernels compile/run slower than SplitMix64; shared
-                # GitHub runners need > 300 s (~100 s on a workstation).
+                # ChaCha kernels compile slowly: shared GitHub runners need
+                # > 300 s (~100 s on a workstation).
                 res = _run_preset(
                     _prg_checks,
                     mode,

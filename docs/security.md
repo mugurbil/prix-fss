@@ -26,11 +26,11 @@
   | Tag | Construction |
   |---|---|
   | `aes128-ni` | Stream: AES-128 in counter mode. FSS: fixed-key AES-128 in Matyas-Meyer-Oseas mode, $\mathrm{AES}_K(x) \oplus x$ (a correlation-robust hash; not Davies-Meyer). x86-64 AES-NI + AVX-512 VAES and ARM64 NEON Crypto kernels (`csrc/aes_prng.c`), OpenMP-parallel (`PRIX_AES_THREADS`, default `min(8, cores)`); in-`jit` draws call the same C kernel, so host and device streams agree. |
-  | `chacha12` (FSS also `chacha8`, `chacha20`; `fss_prg_rounds`) | ChaCha with 128-bit keys; bit-identical NumPy and XLA versions. |
+  | `chacha12` (FSS also `chacha20`; `fss_prg_rounds`) | ChaCha with 128-bit keys; bit-identical NumPy and XLA versions. |
   | `siphash24` | SipHash-2-4 as a counter-mode PRF with the full 128-bit key (stream PRG only). |
-  | `splitmix64` | **Removed from PriX.** Invertible mixer; a party could recover seeds or DPF keys. Unconditionally rejected by `prix.init`, `prix.set_mode`, the TTP and `prix.dealer.generate`. |
   | `auto` (default) | `aes128-ni` on the CPU backend when AES-NI is available, otherwise ChaCha12 (e.g. on GPU/TPU). |
 
+- Only these tags are accepted. `prix.init`, `prix.set_mode`, the TTP and `prix.dealer.generate` reject any other name, and a tag agreed with peers must be on the same allowlist.
 - An **explicit** AES request without AES-NI raises; there is no silent fallback.
 - All seeds (party, pairwise PRZS, global, TTP, dealer) are 128 bits from OS entropy.
 - The parties exchange their resolved tags at `prix.init`: if every party asked for `auto` but they resolved differently, all fall back to ChaCha; otherwise a mismatch raises. Each party also sends its PRG profile to the TTP, which rejects mismatches. The resolved tags enter `prix.dealer.config_hash()`, so dealer and parties with different PRGs never match.

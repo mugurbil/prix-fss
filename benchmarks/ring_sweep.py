@@ -56,8 +56,10 @@ import prix.nn as nn  # noqa: E402
 VARIANTS = {
     "default": ("default", {}),
     "fss": ("fss", {}),
+    "fss_spline": ("fss_spline", {}),
     "wave": ("wave", {}),
     "sigma": ("sigma", {}),
+    "fusefss": ("fusefss", {}),
     "curl": ("curl", {}),
     "shaft": ("shaft", {}),
     "poly": ("poly", {}),
@@ -195,7 +197,7 @@ def parse_args(argv=None):
         "--fss-prg-rounds",
         type=int,
         default=None,
-        help="override cfg.mpc.fss_prg_rounds (8, 12, or 20)",
+        help="override cfg.mpc.fss_prg_rounds (12 or 20)",
     )
     p.add_argument(
         "--prng",

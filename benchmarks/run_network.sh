@@ -22,7 +22,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 PY=${PY:-.venv/bin/python}
 OUT=${OUT:-benchmarks/results}
-VARIANTS=${VARIANTS:-default,fss,wave,sigma,fusefss,curl,shaft}
+VARIANTS=${VARIANTS:-default,fss,fss_spline,wave,sigma,fusefss,curl,shaft}
 PROFILES=${PROFILES:-local lan lan1g wan}
 REPEATS=${REPEATS:-10}
 MODELS=${MODELS:-bert_base,bert_base_16}

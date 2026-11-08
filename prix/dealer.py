@@ -38,10 +38,10 @@ recording. Static weights use masked weights
 shapes in the trace.
 
 Security: the dealer must not collude with any party, and its PRNGs must be
-cryptographic: a party holding outputs of a non-cryptographic PRNG (SplitMix64)
-could recover the seed and the other party's shares. `generate` therefore
-refuses non-cryptographic PRGs (`cfg.mpc.prng` / `cfg.mpc.fss_prg` must resolve
-to AES-128, ChaCha or SipHash; the default "auto" does), with no opt-out.
+cryptographic: a party holding outputs of a predictable PRNG could recover the
+seed and the other party's shares. `generate` therefore refuses any PRG outside
+the allowlist (`cfg.mpc.prng` / `cfg.mpc.fss_prg` must resolve to AES-128,
+ChaCha12/20 or SipHash-2-4; the default "auto" does), with no opt-out.
 All dealer seeds are 128 bits of OS entropy.
 
 Single use: every inference index gets a fresh random `bundle_id` shared by the

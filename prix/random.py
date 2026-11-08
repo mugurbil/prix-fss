@@ -98,8 +98,20 @@ PRNG_TAGS = ("aes128-ni", "chacha12", "siphash24")
 _AGREED = {}
 
 
+# Concrete FSS tree-PRG tags (128-bit keys, cryptographic); `PRNG_TAGS` is
+# the stream-PRG counterpart.
+FSS_PRG_TAGS = ("aes128-ni", "chacha12", "chacha20")
+
+
 def set_agreed_tag(kind, tag):
-    """Records the agreed PRG `tag` for `kind` (`"prng"` or `"fss_prg"`)."""
+    """Records the agreed PRG `tag` for `kind` (`"prng"` or `"fss_prg"`).
+
+    Raises for a tag outside the slot's cryptographic allowlist, so a peer
+    cannot select a weaker PRG through the agreement.
+    """
+    allowed = {"prng": PRNG_TAGS, "fss_prg": FSS_PRG_TAGS}[kind]
+    if tag not in allowed:
+        raise ValueError(f"agreed {kind} tag {tag!r} is not one of {allowed}")
     _AGREED[kind] = tag
 
 

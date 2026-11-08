@@ -66,6 +66,7 @@ import prix  # noqa: E402
 MODES = {  # key: (preset, overrides)
     "default": ("default", {}),
     "fss": ("fss", {}),
+    "fss_spline": ("fss_spline", {}),
     "fusefss": ("fusefss", {}),
     "sigma": ("sigma", {}),
     "wave": (

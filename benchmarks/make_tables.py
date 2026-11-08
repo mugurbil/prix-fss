@@ -90,6 +90,7 @@ OP_ROWS = [
 FSS_COLS = [
     ("default", "PriX default", r'\texttt{mode="default"}'),
     ("fss", "PriX FSS", r'\texttt{mode="fss"}'),
+    ("fss_spline", "PriX FSS + spline", r'\texttt{mode="fss\_spline"}'),
     ("wave", "Wave", r'\texttt{mode="wave"}'),
     ("sigma", "SIGMA", r'\texttt{mode="sigma"}'),
     ("fusefss", "FuseFSS", r'\texttt{mode="fusefss"}'),
@@ -107,6 +108,9 @@ ACC_ROWS = [
     ("erf", r"Erf, $[-4, 4]$"),
     ("gelu", r"GeLU, $[-6, 6]$"),
     ("silu", r"SiLU, $[-8, 8]$"),
+    ("gelu(tail)", r"GeLU, $100 \le |x| \le 300$"),
+    ("silu(tail)", r"SiLU, $100 \le |x| \le 300$"),
+    ("exp(far)", r"$\exp$, $[-8000, -4000]$"),
     ("softmax", r"Softmax ($L=32$)"),
     ("layernorm", r"LayerNorm ($d=64$)"),
 ]
@@ -564,8 +568,10 @@ def accuracy_table(a):
         for m in [
             "default",
             "fss",
+            "fss_spline",
             "wave",
             "sigma",
+            "fusefss",
             "sigma_ext",
             "curl",
             "shaft",
@@ -903,7 +909,16 @@ def fss_tables(d, d_online=None):
             "FusefssVsSigmaTimeX",
             f"{sig_m['total_time_s'] / fuse_m['total_time_s']:.1f}",
         )
-    for m in ("default", "fss", "fusefss", "wave", "sigma", "curl", "shaft"):
+    for m in (
+        "default",
+        "fss",
+        "fss_spline",
+        "fusefss",
+        "wave",
+        "sigma",
+        "curl",
+        "shaft",
+    ):
         if _bb(m):
             macro(
                 f"{m.capitalize()}BertRounds",
@@ -934,6 +949,7 @@ def fss_tables(d, d_online=None):
     bert_presets = [
         ("default", "PriX default"),
         ("fss", "PriX FSS"),
+        ("fss_spline", "PriX FSS + spline"),
         ("wave", "Wave"),
         ("sigma", "SIGMA"),
         ("fusefss", "FuseFSS"),
@@ -997,6 +1013,9 @@ def fss_tables(d, d_online=None):
         ),
         "sigma": "SIGMA 0th-order Haar FSS LUTs + float_lut inv_sqrt",
         "sigma_ext": "SIGMA with the default preset's LayerNorm domain",
+        "fss_spline": (
+            "PriX FSS with 1-round deferred-shift FuseFSS spline gates"
+        ),
         "fusefss": "FuseFSS 2-round spline gates (Ma et al., ICML 2026)",
         "curl": "Curl wavelet LUTs (one-hot) + `[EGK+20]`",
         "shaft": "SHAFT Fourier activations + ODE Softmax",
@@ -1008,6 +1027,7 @@ def fss_tables(d, d_online=None):
         "wave_sigma_tr": '`wave`, `lut_indexing="sigma"`',
         "sigma": "`sigma`",
         "sigma_ext": "`sigma` + wide `inv_sqrt`",
+        "fss_spline": "`fss_spline`",
         "fusefss": "`fusefss`",
         "curl": "`curl`",
         "shaft": "`shaft`",
@@ -1614,6 +1634,7 @@ def ring_sweep_tables(d):
 NET_VARIANTS = [
     ("default", "PriX default"),
     ("fss", "PriX FSS"),
+    ("fss_spline", "PriX FSS + spline"),
     ("wave", "Wave"),
     ("sigma", "SIGMA"),
     ("fusefss", "FuseFSS"),
@@ -1717,6 +1738,7 @@ MODERN_ROWS = [
 MODERN_COLS = [
     ("default", "PriX default"),
     ("fss", "PriX FSS"),
+    ("fss_spline", "PriX FSS + spline"),
     ("wave", "Wave"),
     ("sigma", "SIGMA"),
     ("fusefss", "FuseFSS"),
@@ -1791,6 +1813,7 @@ RW_VARIANTS = [
     ("default", "PriX default"),
     ("default_lutonly", "default, LUT-only act."),
     ("fss", "PriX FSS"),
+    ("fss_spline", "PriX FSS + spline"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("sigma", "SIGMA"),
@@ -1885,7 +1908,6 @@ def real_weight_tables():
 
 PRG_CONFIGS = [
     ("aes128", "AES-128"),
-    ("chacha8", "ChaCha8"),
     ("chacha12", "ChaCha12"),
     ("chacha20", "ChaCha20"),
 ]
@@ -1898,10 +1920,8 @@ PRG_VARIANTS = [
 _PRG_TAGS = {
     "aes128": "aes128",
     "aes128-ni": "aes128",
-    "chacha_8": "chacha8",
     "chacha_12": "chacha12",
     "chacha_20": "chacha20",
-    "chacha8": "chacha8",
     "chacha12": "chacha12",
     "chacha20": "chacha20",
 }

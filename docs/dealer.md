@@ -209,10 +209,10 @@ security.
 - The dealer is a **semi-honest third party that must not collude** with any party. It sees the
   trace (shapes) and generates every share; it never sees inputs, outputs or weights.
 - **Cryptographic PRGs are required.** The dealer expands party material from seeds. With a
-  non-cryptographic PRG (SplitMix64), a party could recover the seeds from its own material and
+  predictable PRG, a party could recover the seeds from its own material and
   compute the other parties' shares. `generate` therefore refuses unless `mpc.prng` and
   `mpc.fss_prg` resolve to a cryptographic PRG: the default `auto` (AES-128 with AES-NI on CPU,
-  otherwise ChaCha12), or an explicit `aes128-ni`, `chacha8/12/20` or (stream PRG) `siphash24`.
+  otherwise ChaCha12), or an explicit `aes128-ni`, `chacha12`, `chacha20` (FSS PRG) or `siphash24` (stream PRG).
   There is no opt-out.
   All dealer seeds are 128 bits of OS entropy.
 - Bundles are single use (bundle ids plus the persistent ledger above) and must be kept secret like
