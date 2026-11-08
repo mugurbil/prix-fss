@@ -3,7 +3,8 @@
 # Wave-indexed spline LUTs for reciprocal/log/sqrt/trigonometry, and 3-round
 # range-extended saturating inv_sqrt) with 1-round deferred-shift FuseFSS
 # degree-2 spline gates (16 intervals, 8 B/elem online) for GeLU, SiLU, erf,
-# sigmoid, tanh, and softmax exp.
+# sigmoid, tanh, and softmax exp, which also read the producing matmul's
+# untruncated output (matmul_defer_shift).
 encoder:
   precision_bits: 16
   truncation: "egk"
@@ -16,6 +17,7 @@ encoder:
   bior_defer_shift: True
   spline_scale_bits: 14
   spline_defer_shift: True
+  matmul_defer_shift: True   # spline gates read the producing matmul's 2f output directly
 functions:
   max:
     method: "tree"

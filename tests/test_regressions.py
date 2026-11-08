@@ -904,6 +904,39 @@ class TestRegressions(unittest.TestCase):
             if isinstance(val, tuple):
                 self.assertEqual(val[:2], results["TTP", True][name][:2], name)
 
+    def test_fss_spline_folds_gemm_shift(self):
+        # fss_spline: the deferred-output spline gates also read the 2f
+        # matmul output, so linear + GeLU drops the matmul's truncation.
+        from scipy.special import erf
+
+        results = {}
+        for prov in ("TFP", "TTP"):
+            for fold in (True, False):
+                results[prov, fold] = _run_preset(
+                    _fusefss_fold_checks,
+                    "fss_spline",
+                    {
+                        "mpc.provider": prov,
+                        "encoder.matmul_defer_shift": fold,
+                    },
+                    timeout=600,
+                )
+        n = 16 * 24
+        for prov in ("TFP", "TTP"):
+            on, off = results[prov, True], results[prov, False]
+            x, w, b = (on[k].astype(np.float64) for k in "xwb")
+            h = x @ w + b
+            ref = 0.5 * h * (1 + erf(h / np.sqrt(2)))
+            for res in (on, off):
+                np.testing.assert_allclose(
+                    res["gelu"][4], ref, atol=0.01, err_msg=prov
+                )
+            self.assertEqual(on["gelu"][0], off["gelu"][0] - 1, prov)
+            self.assertEqual(on["gelu"][1], off["gelu"][1] - n * 8, prov)
+        for name, val in results["TFP", True].items():
+            if isinstance(val, tuple):
+                self.assertEqual(val[:2], results["TTP", True][name][:2], name)
+
     def test_fusefss_spline_gates(self):
         # FuseFSS (preset fusefss): GeLU, SiLU and nExp are one fused spline
         # gate each: open x + r (8 B), local interval selection and
