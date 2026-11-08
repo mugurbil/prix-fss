@@ -36,6 +36,8 @@ baselines/
   results/smoke_cpu.json   smoke-run results (schema below)
   fusefss/run_mask_leak.sh FuseFSS artifact mask leak: one party's key recovers r_in (CPU, g++; see fusefss/README.md)
   results/fusefss_mask_leak.json  its result
+  shaft/run_fourier_leak.sh  SHAFT artifact Fourier leak: opened delta recovers x (TFP exact; see shaft/README_fourier_leak.md)
+  results/shaft_fourier_leak.json  its result
 ```
 
 ## Shared subsets
@@ -123,7 +125,11 @@ checkpoint in the baseline's own framework (PyTorch for SHAFT, Flax for PUMA).
   to within one period (P = 8 for GELU, 16 for erf). A secure variant would open `(x − t) mod P·2^f`
   with `t` uniform over `Z_{P·2^f}` (P·2^f a power of two), which hides `x mod P` perfectly and
   is all a P-periodic series needs. Under TFP rank 0 additionally knows `t` and so learns `x`
-  exactly. Report SHAFT's numbers as "as published"; its security is weaker than PriX's.
+  exactly. `baselines/shaft/run_fourier_leak.sh` demonstrates it against the artifact's own
+  `generate_trig_triple` / `_fourier_series` (`baselines/shaft/README_fourier_leak.md`): 5,000 of
+  5,000 GELU/erf/SiLU/sigmoid/tanh arguments recovered to 0 ULP under TFP, and the 2PC
+  `[delta, delta+P)` interval always contains the input. Report SHAFT's numbers as "as published";
+  its security is weaker than PriX's.
 * **Comparable:** accuracy/agreement/logit error on identical inputs; per-example latency and
   communication on the same CPU host (CrypTen's counters are rank 0's sends+receives).
   **Not comparable:** SHAFT's paper timings are GPU (cu118) with TFP; PriX starts from
