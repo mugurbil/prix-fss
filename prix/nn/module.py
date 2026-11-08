@@ -840,8 +840,29 @@ def _observe_norm_input(module, x):
         _NORM_OBSERVER[module] = (max(old[0], m), max(old[1], ms))
 
 
+def _inv_sqrt_var_bits():
+    """Returns log2 of the largest mean square the active inv_sqrt handles.
+
+    One bit below the top of the table (or, for Newton-Raphson with CrypTen's
+    initial guess, of its accurate range, about 0.15 to 150), so prescaled
+    variances stay inside the domain. Methods that cover every positive input
+    use 15.
+    """
+    from prix.config import cfg
+
+    icfg = cfg.functions.inv_sqrt
+    method = icfg.method
+    if method in ("haar", "bior", "haar_scaled", "bior_scaled"):
+        return int(icfg.lut_max_bits) - 1
+    if method == "tailored_haar":
+        return int(icfg.tailored_1_lut_max_bits) - 1
+    if method == "NR":
+        return 7
+    return 15
+
+
 def calibrate_norm_prescale(
-    model, *inputs, precision_bits=None, safe_bits=13, var_bits=15
+    model, *inputs, precision_bits=None, safe_bits=13, var_bits=None
 ):
     """Calibrates LayerNorm / RMSNorm prescaling on plaintext inputs.
 
@@ -850,8 +871,10 @@ def calibrate_norm_prescale(
     LayerNorm), and sets each module's `prescale_bits` to the smallest s with:
       - max|x| / 2^s < 2^safe_bits (squares stay below the TruncPr bound: at
         f = 16 the bound allows |x| < 2^14.5; 13 leaves a 2.8x margin), and
-      - max mean-square / 4^s < 2^var_bits (inside the default inv_sqrt table,
-        whose top is 2^16).
+      - max mean-square / 4^s < 2^var_bits (inside the active inv_sqrt
+        method's domain; `None` reads it from `cfg.functions.inv_sqrt`: 15
+        for `default`'s table up to 2^16, 3 for `curl`'s [0, 16), 7 for the
+        Newton-Raphson `inv_sqrt` of `crypten`, `shaft` and `poly`).
     One s per module: rows much smaller than the largest lose s bits of
     precision (a row with std 1 keeps ~16 - s fractional bits), so calibrate on
     representative inputs. Returns `{module path: (max |x|, prescale_bits)}`.
@@ -868,6 +891,8 @@ def calibrate_norm_prescale(
     limit_bits = safe_bits - (
         f - 16
     )  # the bound on |x| / 2^s scales as 2^(30.5 - f)
+    if var_bits is None:
+        var_bits = _inv_sqrt_var_bits()
     _NORM_OBSERVER = {}
     try:
         model(*inputs)
