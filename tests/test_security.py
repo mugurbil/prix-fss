@@ -25,6 +25,31 @@ import numpy as np
 import prix
 from prix import random as rand
 
+# Presets checked for the dealer's view (fission's evaluator sees masked data
+# by design; it has its own tests).
+DEALER_VIEW_MODES = (
+    (
+        "default",
+        "fss",
+        "sigma",
+        "curl",
+        "wave",
+        "fusefss",
+        "poly",
+        "shaft",
+        "crypten",
+    )
+    if os.environ.get("PRIX_SLOW_TESTS", "1") != "0"
+    else ("default", "fss")
+)
+# Presets checked for what a party receives (fission's evaluator opens masked
+# activations by design).
+VIEW_MODES = DEALER_VIEW_MODES
+COST_EQUALITY_MODES = (
+    DEALER_VIEW_MODES
+    if os.environ.get("PRIX_SLOW_TESTS", "1") != "0"
+    else ("default", "sigma", "fss")
+)
 SIM = {"mpc.provider": "TFP", "mpc.simulated_dealer": True}
 # Dealer mode with bundle files: parties hold the TFP stand-in, which may only
 # serve replayed bundles. (The launcher decides whether to start a TTP process
@@ -683,6 +708,147 @@ class TestFSSWorldSize(unittest.TestCase):
         )
 
 
+# ------------------------------------------------------------------------------
+# Dealer view: what the parties send to the dealer rank
+# ------------------------------------------------------------------------------
+# Distinctive plaintext values: their fixed-point encodings must never reach
+# the dealer.
+CANARY_X = 13.375
+CANARY_W = 0.828125
+
+
+def _dealer_view_party(seed):
+    """Run a model step and return every message sent to the dealer rank.
+
+    Inputs (rank 0) and static weights (rank 1) depend on `seed`, with one
+    canary entry each. The dealer must see the same bytes for every seed.
+    """
+    import jax.numpy as jnp
+
+    from prix import nn
+    from prix.communicator import wire
+
+    c = prix.comm.get()
+    dealer = c.get_ttp_rank() if c.ttp_initialized else None
+    log = []
+
+    def _blob(obj):
+        return b"".join(bytes(b) for b in wire.encode(obj))
+
+    def _wrap(name):
+        orig = getattr(c, name)
+
+        def f(obj, dst, *a, **k):
+            if dst == dealer:
+                log.append((name, _blob(obj)))
+            return orig(obj, dst, *a, **k)
+
+        setattr(c, name, f)
+
+    for name in ("send_obj", "send"):
+        _wrap(name)
+    rng = np.random.default_rng(seed)
+    xa = rng.normal(0.0, 1.0, (4, 16)).astype(np.float32)
+    xa[0, 0] = CANARY_X
+    wa = rng.normal(0.0, 0.3, (16, 16)).astype(np.float32)
+    wa[0, 0] = CANARY_W
+    lin = nn.Linear(16, 16, bias=False)
+    lin.weight = jnp.asarray(wa)
+    lin.make_private(src=1)
+    x = prix.array(
+        xa if c.get_rank() == 0 else None, src=0, broadcast_size=True
+    )
+    y = lin(x)
+    outs = (
+        y.gelu(),
+        y.softmax(dim=-1),
+        y.layernorm(),
+        (y * y).relu(),
+        y.div(3),
+    )
+    for o in outs:
+        o.reconstruct()
+    return [(n, b.hex()) for n, b in log]
+
+
+def _fixed_point_bytes(v, f=16):
+    return int(round(v * (1 << f))).to_bytes(8, "little", signed=True)
+
+
+# ------------------------------------------------------------------------------
+# Party view: openings must not depend on the other party's input
+# ------------------------------------------------------------------------------
+VIEW_OPS = {
+    "mul": lambda x: x * x,
+    "relu": lambda x: x.relu(),
+    "gelu": lambda x: x.gelu(),
+    "exp": lambda x: (x - 16.0).exp(),
+    "reciprocal": lambda x: (x * x + 1.0).reciprocal(),
+    "inv_sqrt": lambda x: (x * x + 1.0).inv_sqrt(),
+    "div_int": lambda x: x.div(3),
+    "softmax": lambda x: x.softmax(dim=-1),
+    "layernorm": lambda x: x.layernorm(),
+}
+
+
+def _record_views(c):
+    """Wrap `c` so every value it receives (openings, peer messages) is kept."""
+    seen = []
+
+    def keep(v):
+        for a in v if isinstance(v, (list, tuple)) else (v,):
+            seen.append(np.asarray(a).astype(np.int64).view(np.uint64).ravel())
+        return v
+
+    orig_ar, orig_recv = c.all_reduce, c.recv
+
+    def all_reduce(array, op="sum", batched=False, async_op=False):
+        res = orig_ar(array, op=op, batched=batched, async_op=async_op)
+        if async_op and isinstance(res, prix.comm.AsyncCommHandle):
+            wait = res._wait_fn
+            res._wait_fn = lambda: keep(wait())
+            return res
+        return keep(res)
+
+    c.all_reduce = all_reduce
+    c.recv = lambda *a, **k: keep(orig_recv(*a, **k))
+    return seen, (orig_ar, orig_recv)
+
+
+def _view_party(values, ops, n=2048):
+    """Rank 0's view of each op on rank 1's input `values[i]` (all entries).
+
+    Returns {op: [per value: list of uint64 arrays rank 0 received]}.
+    """
+    c = prix.comm.get()
+    out = {}
+    for name in ops:
+        out[name] = []
+        for v in values:
+            xa = np.full((n // 16, 16), v, dtype=np.float32)
+            x = prix.array(
+                xa if c.get_rank() == 1 else None, src=1, broadcast_size=True
+            )
+            seen, orig = _record_views(c)
+            try:
+                VIEW_OPS[name](x).share.block_until_ready()
+            finally:
+                c.all_reduce, c.recv = orig
+            out[name].append(seen)
+    return out
+
+
+def _bit_z(a, b):
+    """Max two-proportion z score over the 64 bit positions of a and b."""
+    bits = np.arange(64, dtype=np.uint64)
+    pa = ((a[:, None] >> bits) & np.uint64(1)).mean(0)
+    pb = ((b[:, None] >> bits) & np.uint64(1)).mean(0)
+    p = (pa + pb) / 2
+    se = np.sqrt(np.maximum(p * (1 - p), 1e-12) * (1 / len(a) + 1 / len(b)))
+    z = np.abs(pa - pb) / se
+    return float(z.max()), int(z.argmax())
+
+
 class TestProviderSecurity(unittest.TestCase):
     def test_tfp_requires_explicit_opt_in(self):
         """The simulated dealer is refused for 2+ parties without opt-in."""
@@ -738,6 +904,44 @@ class TestProviderSecurity(unittest.TestCase):
         self.assertTrue(prof["simulated_dealer"])
         self.assertFalse(prof["secure"])
 
+    def test_dealer_view_is_independent_of_inputs_and_weights(self):
+        """Every message to the TTP is byte-identical for different inputs
+        and weights, and no canary input or weight encoding appears in it."""
+        canaries = [
+            _fixed_point_bytes(v, f)
+            for v in (CANARY_X, CANARY_W)
+            for f in (12, 16, 20)
+        ]
+        for mode in DEALER_VIEW_MODES:
+            # prix.run returns rank 0's view; only rank 0 sends requests.
+            a, b = (_run(_dealer_view_party, s, mode=mode) for s in (1, 2))
+            self.assertTrue(a, f"{mode}: no dealer traffic")
+            self.assertEqual([n for n, _ in a], [n for n, _ in b], mode)
+            for (n, ha), (_, hb) in zip(a, b, strict=True):
+                self.assertEqual(ha, hb, f"{mode}: {n} depends on the data")
+                raw = bytes.fromhex(ha)
+                for cb in canaries:
+                    self.assertNotIn(cb, raw, f"{mode}: canary in {n}")
+
+    def test_party_view_is_independent_of_the_other_input(self):
+        """Every value rank 0 receives while computing on rank 1's secret
+        has the same per-bit distribution for two very different inputs (a
+        statistical simulation check; a z score above 7 means a leak)."""
+        values = (-3.25, 11.5)
+        for mode in VIEW_MODES:
+            views = _run(_view_party, values, tuple(VIEW_OPS), mode=mode)
+            for op, (va, vb) in views.items():
+                self.assertEqual(
+                    [a.shape for a in va], [b.shape for b in vb], (mode, op)
+                )
+                for k, (a, b) in enumerate(zip(va, vb, strict=True)):
+                    if a.size < 256:
+                        continue
+                    z, bit = _bit_z(a, b)
+                    self.assertLess(
+                        z, 7.0, f"{mode} {op}: opening {k} bit {bit} z={z:.1f}"
+                    )
+
     def test_online_cost_identical_for_simulated_and_real_dealers(self):
         """
         Cost benchmarks with the simulated dealer stay valid: party-to-party
@@ -746,7 +950,7 @@ class TestProviderSecurity(unittest.TestCase):
         """
         import prix.dealer as dealer
 
-        for mode in ("default", "sigma", "fss"):
+        for mode in COST_EQUALITY_MODES:
             sim_stats, sim_out = _run(
                 _online_cost_party, "sim", mode=mode, overrides=SIM
             )
@@ -773,9 +977,12 @@ class TestProviderSecurity(unittest.TestCase):
                 sim_stats, dl_stats, f"{mode}: simulated vs offline dealer"
             )
             self.assertEqual(sim_stats, ttp_stats, f"{mode}: simulated vs TTP")
+            # Same outputs up to fixed-point noise; curl's coarse tables turn
+            # truncation noise into a randomness-dependent table error.
+            tol = 0.3 if mode == "curl" else 5e-2
             for a, b, c in zip(sim_out, ttp_out, dl_out, strict=True):
-                np.testing.assert_allclose(a, b, atol=5e-2, err_msg=mode)
-                np.testing.assert_allclose(a, c, atol=5e-2, err_msg=mode)
+                np.testing.assert_allclose(a, b, atol=tol, err_msg=mode)
+                np.testing.assert_allclose(a, c, atol=tol, err_msg=mode)
 
 
 class TestSplineKeyMasking(unittest.TestCase):
