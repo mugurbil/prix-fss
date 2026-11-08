@@ -6,10 +6,10 @@
 # LICENSE file in the root directory of this source tree.
 
 """
-New features across configurations: preprocessing replay, autograd and MoE
-routing under each provider (TFP / TTP), party count (2 / 3) and kernel path
-(fused on-device / host), in a Beaver mode and an FSS mode. One small workload
-per configuration, compared with plaintext.
+New features across configurations: bundle replay, autograd and MoE
+routing under each dealer (simulated / online), party count (2 / 3) and
+kernel path (fused on-device / host), in a Beaver mode and an FSS mode. One
+small workload per configuration, compared with plaintext.
 """
 
 import functools
@@ -20,18 +20,18 @@ import numpy as np
 
 import prix
 
-# (mode, provider, world_size, fused); FSS modes are 2-party only.
+# (mode, dealer, world_size, fused); FSS modes are 2-party only.
 CONFIGS = [
-    ("crypten", "TFP", 2, "0"),
-    ("crypten", "TTP", 2, "1"),
-    ("crypten", "TFP", 3, "0"),
-    ("crypten", "TTP", 3, "0"),
-    ("default", "TFP", 2, "1"),
-    ("default", "TTP", 2, "0"),
-    ("fss", "TFP", 2, "1"),
-    ("fss", "TTP", 2, "0"),
-    ("sigma", "TTP", 2, "1"),
-    ("wave", "TTP", 2, "0"),
+    ("crypten", "simulated", 2, "0"),
+    ("crypten", "online", 2, "1"),
+    ("crypten", "simulated", 3, "0"),
+    ("crypten", "online", 3, "0"),
+    ("default", "simulated", 2, "1"),
+    ("default", "online", 2, "0"),
+    ("fss", "simulated", 2, "1"),
+    ("fss", "online", 2, "0"),
+    ("sigma", "online", 2, "1"),
+    ("wave", "online", 2, "0"),
 ]
 
 
@@ -39,9 +39,9 @@ def _workload(fused):
     import jax
     import jax.numpy as jnp
 
+    import prix.dealer as dealer
     import prix.nn as nn
     import prix.nn.module as mod
-    import prix.preprocessing as pp
 
     os.environ["PRIX_FUSED_KERNELS"] = fused
     mod._PARAM_KEY = None
@@ -58,8 +58,8 @@ def _workload(fused):
     def step():
         return mlp(x).softmax(dim=-1).reconstruct()
 
-    pre = pp.record(step)
-    with pp.replay(pre):
+    pre = dealer.record(step)
+    with dealer.replay(pre):
         y = step()
     e = np.exp(ref - ref.max(-1, keepdims=True))
     out["replay"] = float(
@@ -99,19 +99,19 @@ slow = unittest.skipIf(
 class TestFeatureMatrix(unittest.TestCase):
     def test_configs(self):
         bad = []
-        for mode, prov, ws, fused in CONFIGS:
+        for mode, dlr, ws, fused in CONFIGS:
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
-                prix.cfg.mpc.provider = prov
+                prix.cfg.mpc.dealer = dlr
                 prix.cfg.mpc.simulated_dealer = (
-                    prov == "TFP"
+                    dlr == "simulated"
                 )  # the simulated dealer is an explicit opt-in
                 r = prix.run(
                     functools.partial(_workload, fused),
                     world_size=ws,
                     timeout=900,
                 )
-            tag = f"{mode}/{prov}/{ws}pc/fused={fused}"
+            tag = f"{mode}/{dlr}/{ws}pc/fused={fused}"
             for k, tol in (("replay", 0.02), ("grad", 0.02), ("moe", 0.05)):
                 if not r[k] <= tol:
                     bad.append(f"{tag}: {k} error {r[k]:.3g} > {tol}")

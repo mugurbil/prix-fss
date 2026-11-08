@@ -16,14 +16,14 @@ import numpy as np
 from prix import ringprobe
 import prix.communicator as comm
 from prix.config import cfg
+from prix.dealer import get_dealer
 from prix.encoder import DATATYPE
 from prix.encoder import adapt_sharding
 from prix.encoder import replicated_device
 from prix.encoder import to_jax
 from prix.encoder import use_fused_kernels
-from prix.provider import _eval_ring_op
-from prix.provider import _int64_matmul
-from prix.provider import get_default_provider
+from prix.ring import _eval_ring_op
+from prix.ring import _int64_matmul
 from prix.sharding import infer_triple_devices
 
 
@@ -179,10 +179,10 @@ def _linear_matmul_combine(c_share, eps, y_share):
     return c_share + _int64_matmul(eps, y_share)
 
 
-def _prov_mod():
-    import prix.provider as prov
+def _dealer_mod():
+    import prix.dealer as dealer
 
-    return prov
+    return dealer
 
 
 def _align_shares(x_sh, y_sh):
@@ -213,7 +213,7 @@ def _beaver_protocol(op, x, y, *args, **kwargs):
 
     if getattr(cfg.mpc, "protocol", "beaver") == "fss":
         comm.check_fss_parties()
-    provider = get_default_provider()
+    dealer = get_dealer()
     is_rank0 = comm.get().get_rank() == 0
     masked_weights = masked_weights_active()
     if (
@@ -238,7 +238,7 @@ def _beaver_protocol(op, x, y, *args, **kwargs):
 
     if masked_weights:
         if getattr(y, "_is_parameter", False) and (
-            not getattr(provider, "MASKED_WEIGHTS", False)
+            not getattr(dealer, "MASKED_WEIGHTS", False)
             or getattr(y, "_wview", None) is not None
         ):
             w_plain = getattr(y, "_plain_encoded", None)
@@ -246,7 +246,7 @@ def _beaver_protocol(op, x, y, *args, **kwargs):
                 dev_b, jax.sharding.NamedSharding
             ):
                 w_plain = to_jax(w_plain, device=dev_b, dtype=DATATYPE)
-            a, c = provider.generate_linear_triple(
+            a, c = dealer.generate_linear_triple(
                 x.size(),
                 y.size(),
                 op,
@@ -275,26 +275,24 @@ def _beaver_protocol(op, x, y, *args, **kwargs):
         and x.size() == y.size()
         and dev_a == dev_b
         and use_fused_kernels()
-        and hasattr(provider, "generate_mul_triple_and_pre")
-        and not provider.tracing
-        and len(provider.tuple_cache) == 0
+        and hasattr(dealer, "generate_mul_triple_and_pre")
         and not getattr(cfg.mpc, "active_security", False)
     ):
-        ed_share, a_sh, b_sh, c_sh = provider.generate_mul_triple_and_pre(
+        ed_share, a_sh, b_sh, c_sh = dealer.generate_mul_triple_and_pre(
             x_sh, y_sh
         )
         ed = comm.get().all_reduce(ed_share, op="sum")
         out_share = _beaver_mul_combine_ed(c_sh, ed, a_sh, b_sh, is_rank0)
         return Array.from_shares(out_share, precision=0, device=dev_c)
 
-    a, b, c = provider.generate_additive_triple(
+    a, b, c = dealer.generate_additive_triple(
         x.size(), y.size(), op, *args, device=(dev_a, dev_b, dev_c), **kwargs
     )
 
     if getattr(cfg.mpc, "active_security", False):
         from prix.security import verify_beaver_sacrifice
 
-        f, g, h = provider.generate_additive_triple(
+        f, g, h = dealer.generate_additive_triple(
             x.size(),
             y.size(),
             op,
@@ -359,20 +357,15 @@ def _square_combine_jit(r_share, r2_share, eps, is_rank0: bool):
 def _square(x):
     from prix.array import Array
 
-    provider = get_default_provider()
+    dealer = get_dealer()
     is_rank0 = comm.get().get_rank() == 0
-    if (
-        use_fused_kernels()
-        and hasattr(provider, "square_and_pre")
-        and not provider.tracing
-        and len(provider.tuple_cache) == 0
-    ):
-        eps_share, r_sh, r2_sh = provider.square_and_pre(x.share)
+    if use_fused_kernels() and hasattr(dealer, "square_and_pre"):
+        eps_share, r_sh, r2_sh = dealer.square_and_pre(x.share)
         epsilon = comm.get().all_reduce(eps_share, op="sum")
         out_share = _square_combine_jit(r_sh, r2_sh, epsilon, is_rank0)
         return Array.from_shares(out_share, precision=0, device=x.device)
 
-    r, r2 = provider.square(x.size(), device=x.device)
+    r, r2 = dealer.square(x.size(), device=x.device)
     eps_share = _sub_jit(x.share, r.share)
     epsilon = comm.get().all_reduce(eps_share, op="sum")
     r2.share = _square_combine_jit(r.share, r2.share, epsilon, is_rank0)
@@ -497,8 +490,8 @@ def _onehot_cmp(x, kind, nbits=None, widen=False):
         return Array.from_shares(
             jnp.zeros(shape, dtype=DATATYPE), precision=0, device=x.device
         )
-    provider = get_default_provider()
-    r, m, blk = provider.generate_onehot_cmp(
+    dealer = get_dealer()
+    r, m, blk = dealer.generate_onehot_cmp(
         n, kind, lay.nbits, chunk_bits, mode="cmp", device=x.device
     )
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
@@ -541,8 +534,8 @@ def _onehot_relu(x, return_ltz: bool = False):
             return relu_arr, ltz_arr
         return relu_arr
 
-    provider = get_default_provider()
-    r, m, blk = provider.generate_onehot_cmp(
+    dealer = get_dealer()
+    r, m, blk = dealer.generate_onehot_cmp(
         n, "ltz", lay.nbits, chunk_bits, mode="relu", device=x.device
     )
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
@@ -612,9 +605,9 @@ def _onehot_ltz_and_abs_lt(x, width, return_neg_part: bool = False):
             return ltz_arr, check_arr, neg_arr
         return ltz_arr, check_arr
 
-    provider = get_default_provider()
+    dealer = get_dealer()
     mode = "ltz_abs_lt_neg" if return_neg_part else "ltz_abs_lt"
-    r, m, blk = provider.generate_onehot_cmp(
+    r, m, blk = dealer.generate_onehot_cmp(
         n, "ltz", lay.nbits, chunk_bits, mode=mode, device=x.device
     )
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
@@ -697,8 +690,8 @@ def _onehot_lt_multi(
             ptype=Ptype.arithmetic,
         )
 
-    provider = get_default_provider()
-    r, m, blk = provider.generate_onehot_cmp(
+    dealer = get_dealer()
+    r, m, blk = dealer.generate_onehot_cmp(
         n,
         "ltz",
         lay.nbits,
@@ -763,22 +756,17 @@ def _exact_truncmod_with_onehot_cmp(
     ringprobe.record("trunc_egk", lut_in.share)
     ringprobe.record("cmp", cmp_in.share)
 
-    provider = get_default_provider()
+    dealer = get_dealer()
     is_rank0 = comm.get().get_rank() == 0
     m_i = int(m)
 
     # 1. Truncation pre-reveal on lut_in
-    if (
-        use_fused_kernels()
-        and hasattr(provider, "egk_rng_and_pre")
-        and not provider.tracing
-        and len(provider.tuple_cache) == 0
-    ):
-        enc_c_share, r_trunc_sh, b_trunc_sh = provider.egk_rng_and_pre(
+    if use_fused_kernels() and hasattr(dealer, "egk_rng_and_pre"):
+        enc_c_share, r_trunc_sh, b_trunc_sh = dealer.egk_rng_and_pre(
             lut_in.share, 62, m_i
         )
     else:
-        r_t, r_tp, b_t = provider.egk_trunc_pr_rng(
+        r_t, r_tp, b_t = dealer.egk_trunc_pr_rng(
             lut_in.size(), 62, m_i, device=lut_in.device
         )
         enc_c_share = _egk_pre_reveal(
@@ -790,7 +778,7 @@ def _exact_truncmod_with_onehot_cmp(
     lay_cmp, chunk_cmp, shape_cmp, n_cmp = _onehot_setup(cmp_in, "ltz")
     if cmp_mode in ("ltz_abs_lt_neg", "ltz_abs_lt"):
         w_int = int(round(float(width) * (1 << cmp_in.precision)))
-        r_cmp, m_cmp, blk_cmp = provider.generate_onehot_cmp(
+        r_cmp, m_cmp, blk_cmp = dealer.generate_onehot_cmp(
             n_cmp,
             "ltz",
             lay_cmp.nbits,
@@ -806,7 +794,7 @@ def _exact_truncmod_with_onehot_cmp(
             for t in thresholds
         ]
         k_thresh = len(thr_ints)
-        r_cmp, m_cmp, blk_cmp = provider.generate_onehot_cmp(
+        r_cmp, m_cmp, blk_cmp = dealer.generate_onehot_cmp(
             n_cmp,
             "ltz",
             lay_cmp.nbits,
@@ -819,7 +807,7 @@ def _exact_truncmod_with_onehot_cmp(
     lay_rem, chunk_rem, shape_lut, n_lut = _onehot_setup(
         lut_in, "ltz", nbits=m_i + 1, widen=True
     )
-    r_rem, m_rem, blk_rem = provider.generate_onehot_cmp(
+    r_rem, m_rem, blk_rem = dealer.generate_onehot_cmp(
         n_lut,
         "ltz",
         lay_rem.nbits,
@@ -1018,17 +1006,10 @@ def _egk_trunc_pr_impl(x, ring_bits, m):
 
         return fss.sigma_ars_trunc(x, m)
     ringprobe.record("trunc_egk", x.share)
-    provider = get_default_provider()
+    dealer = get_dealer()
     is_rank0 = comm.get().get_rank() == 0
-    if (
-        use_fused_kernels()
-        and hasattr(provider, "egk_rng_and_pre")
-        and not provider.tracing
-        and len(provider.tuple_cache) == 0
-    ):
-        enc_c_share, r_sh, b_sh = provider.egk_rng_and_pre(
-            x.share, ring_bits, m
-        )
+    if use_fused_kernels() and hasattr(dealer, "egk_rng_and_pre"):
+        enc_c_share, r_sh, b_sh = dealer.egk_rng_and_pre(x.share, ring_bits, m)
         c = comm.get().all_reduce(enc_c_share, op="sum")
         y_share = _egk_post_reveal(
             c, r_sh, b_sh, int(ring_bits), int(m), is_rank0
@@ -1038,7 +1019,7 @@ def _egk_trunc_pr_impl(x, ring_bits, m):
         )
 
     tensor_size = x.size()
-    r, r_p, b = provider.egk_trunc_pr_rng(
+    r, r_p, b = dealer.egk_trunc_pr_rng(
         tensor_size, ring_bits, m, device=x.device
     )
     enc_c_share = _egk_pre_reveal(
@@ -1118,13 +1099,11 @@ def _evaluate_lut(x, lut):
         from prix import fss
 
         return fss.wave_haar_lut(x, lut, truncation=0)
-    provider = get_default_provider()
+    dealer = get_dealer()
     shape = x.size()
     x_flat = x.flatten()
 
-    r, one_hot_r = provider.generate_one_hot(
-        x_flat.size(), size, device=x.device
-    )
+    r, one_hot_r = dealer.generate_one_hot(x_flat.size(), size, device=x.device)
 
     with IgnoreEncodings([x_flat, r]):
         z = x_flat - r
@@ -1148,7 +1127,7 @@ def _evaluate_bior_lut(x, luts, scale, bias):
     from prix.array import Array
     from prix.array import IgnoreEncodings
 
-    provider = get_default_provider()
+    dealer = get_dealer()
     luts = to_jax(luts, device=replicated_device(x.device), dtype=DATATYPE)
     _check_stacked_tables(x, luts, 2)
     size = luts.shape[-1]
@@ -1182,9 +1161,7 @@ def _evaluate_bior_lut(x, luts, scale, bias):
         c0s, ds = l0, l1 - l0
     luts_scaled = jnp.stack([c0s, ds], axis=-2)
 
-    r, one_hot_r = provider.generate_one_hot(
-        x_flat.size(), size, device=x.device
-    )
+    r, one_hot_r = dealer.generate_one_hot(x_flat.size(), size, device=x.device)
 
     with IgnoreEncodings([x_flat, r]):
         z = x_flat - r
@@ -1223,7 +1200,7 @@ def _evaluate_embed(x, embed_share, embed_obj=None):
     from prix.array import Array
     from prix.array import IgnoreEncodings
 
-    provider = get_default_provider()
+    dealer = get_dealer()
     size = embed_share.shape[0]
     shape = x.size() + (embed_share.shape[1],)
     x_flat = x.flatten()
@@ -1234,9 +1211,7 @@ def _evaluate_embed(x, embed_share, embed_obj=None):
         embed._plain_encoded = getattr(embed_obj, "_plain_encoded", None)
         embed._wview = getattr(embed_obj, "_wview", None)
         embed._w_src = getattr(embed_obj, "_w_src", 0)
-    r, one_hot_r = provider.generate_one_hot(
-        x_flat.size(), size, device=x.device
-    )
+    r, one_hot_r = dealer.generate_one_hot(x_flat.size(), size, device=x.device)
 
     with IgnoreEncodings([x_flat, r]):
         z = x_flat - r
@@ -1254,8 +1229,8 @@ def _evaluate_embed(x, embed_share, embed_obj=None):
 
 
 def _shuffle(x):
-    provider = get_default_provider()
-    permutation, inv_permutation = provider.generate_permutation(
+    dealer = get_dealer()
+    permutation, inv_permutation = dealer.generate_permutation(
         x.size(0), device=x.device
     )
     return x[permutation], inv_permutation

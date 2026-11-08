@@ -189,7 +189,7 @@ class TestModuleGradients(unittest.TestCase):
 
 
 def _replay_party():
-    import prix.preprocessing as pp
+    import prix.dealer as pp
 
     model, x_np, _ = _model_and_input("mlp")
     model.make_private(src=0).train()

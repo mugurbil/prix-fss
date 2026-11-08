@@ -234,14 +234,14 @@ def sigma_tr_trunc(x, truncation: int):
 
     Truncates `x` by `truncation` bits using 1 online round (8 B/elem) and a
     single-path `truncation`-level arithmetic DCF evaluation (`truncation` PRG
-    calls). Keys come from the active provider (`TFP` simulated dealer or
-    `TTP`); the result is exact modulo 2^(64 - j), which is all its consumers
-    (LUT bin indices, `x - 2^j * x_high`) require.
+    calls). Keys come from the active dealer (`online`, `offline`, `files`, or
+    `simulated`); the result is exact modulo 2^(64 - j), which is all its
+    consumers (LUT bin indices, `x - 2^j * x_high`) require.
     """
     ringprobe.record("sigma_tr", x.share)
     from prix.array import Array
     from prix.array import Ptype
-    from prix.provider import get_default_provider
+    from prix.dealer import get_dealer
 
     j_depth = int(truncation)
     if j_depth <= 0:
@@ -252,7 +252,7 @@ def sigma_tr_trunc(x, truncation: int):
         return x
     party_id = comm.get().get_rank()
     r_sh, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf = (
-        get_default_provider().generate_sigma_tr_key(
+        get_dealer().generate_sigma_tr_key(
             shape, j_depth=j_depth, device=x.device
         )
     )
@@ -326,7 +326,7 @@ def sigma_ars_trunc(x, truncation: int):
     )  # same correctness bound site as TruncPr for the ring probe
     from prix.array import Array
     from prix.array import Ptype
-    from prix.provider import get_default_provider
+    from prix.dealer import get_dealer
 
     f = int(truncation)
     if f <= 0:
@@ -337,7 +337,7 @@ def sigma_ars_trunc(x, truncation: int):
         return x
     party_id = comm.get().get_rank()
     r_sh, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, msb_sh = (
-        get_default_provider().generate_sigma_tr_key(
+        get_dealer().generate_sigma_tr_key(
             shape, j_depth=f, device=x.device, with_msb=True
         )
     )

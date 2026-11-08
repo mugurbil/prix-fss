@@ -7,7 +7,7 @@
 
 """FSS / wavelet-LUT mode benchmark for PriX on CPU or GPU.
 
-Runs with 2 parties and a simulated TFP dealer, comparing on identical inputs:
+Runs with 2 parties and a simulated dealer, comparing on identical inputs:
   default       mode="default"
                 PriX without FSS: one-hot spline LUTs + exact floor + 2-round
                 one-hot comparisons
@@ -37,7 +37,7 @@ them):
   online_bytes_1p     online bytes sent by ONE party
   key_bytes_1p        preprocessing (dealer key) bytes ONE party would have to
                       receive (PriX's key format; see
-                      prix.provider._acct_preproc)
+                      prix.dealer._acct_preproc)
   key_bytes_1p_l128   the same key re-counted with lambda = 128 seed correction
                       words (16 B / DPF level, as in SIGMA / Orca) for a
                       like-for-like comparison
@@ -111,9 +111,9 @@ sys.path.insert(
 import prix  # noqa: E402
 from prix.communicator import tcp_communicator  # noqa: E402
 from prix.config import cfg  # noqa: E402
+from prix.dealer import get_preproc_stats  # noqa: E402
+from prix.dealer import reset_preproc_stats  # noqa: E402
 import prix.nn as nn  # noqa: E402
-from prix.provider import get_preproc_stats  # noqa: E402
-from prix.provider import reset_preproc_stats  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import provenance  # noqa: E402
@@ -310,7 +310,7 @@ def _block_until_ready(arr):
     jax.block_until_ready(arr.share)
 
 
-# --online-only: time a replay of recorded randomness (prix.preprocessing).
+# --online-only: time a replay of recorded randomness (prix.dealer).
 ONLINE_ONLY = False
 
 # Links used for the "key transfer at link speed" estimate:
@@ -392,13 +392,13 @@ def _timed(fn, repeats, c, ref=None):
     come from this run because replay calls no generator) and then times `fn`
     under replay (`time_s` = online only).
     """
-    import prix.preprocessing as pp
+    import prix.dealer as dealer
 
     out = fn()
     _block_until_ready(out)  # warm-up (JIT compile)
     if ONLINE_ONLY:  # warm up the replay path too
-        pre = pp.record(fn)
-        with pp.replay(pre):
+        pre = dealer.record(fn)
+        with dealer.replay(pre):
             _block_until_ready(fn())
     st = {
         k: []
@@ -419,7 +419,7 @@ def _timed(fn, repeats, c, ref=None):
         if ONLINE_ONLY:
             c.barrier()
             reset_preproc_stats()
-            pre = pp.record(fn)
+            pre = dealer.record(fn)
             st["time_offline_samples"].append(pre.offline_ms / 1e3)
             st["preproc_held_samples"].append(pre.nbytes)
             ks = get_preproc_stats()
@@ -431,7 +431,7 @@ def _timed(fn, repeats, c, ref=None):
         if pre is None:
             out = fn()
         else:
-            with pp.replay(pre):
+            with dealer.replay(pre):
                 out = fn()
         _block_until_ready(out)
         st["time_samples"].append(time.perf_counter() - t0)
@@ -990,7 +990,7 @@ def parse_args(argv=None):
         action="store_true",
         help=(
             "time only the online phase: record each run's correlated "
-            "randomness first (prix.preprocessing), then time its replay"
+            "randomness first (prix.dealer), then time its replay"
         ),
     )
     p.add_argument(

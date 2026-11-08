@@ -581,14 +581,14 @@ def fss_ltz(x):
     """
     from prix.array import Array
     from prix.array import Ptype
-    from prix.provider import get_default_provider
+    from prix.dealer import get_dealer
 
-    provider = get_default_provider()
+    dealer = get_dealer()
     nbits = get_fss_nbits()
     party_id = comm.get().get_rank()
     is_rank0 = party_id == 0
 
-    r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh = provider.generate_dcf_key(
+    r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh = dealer.generate_dcf_key(
         x.size(), nbits=nbits, mode="ltz", device=x.device
     )
     x_hat = comm.get().all_reduce(x.share + r_in_sh, op="sum")
@@ -611,14 +611,14 @@ def fss_relu(x, return_ltz: bool = False):
     """
     from prix.array import Array
     from prix.array import Ptype
-    from prix.provider import get_default_provider
+    from prix.dealer import get_dealer
 
-    provider = get_default_provider()
+    dealer = get_dealer()
     nbits = get_fss_nbits()
     party_id = comm.get().get_rank()
 
     r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh, w_sh = (
-        provider.generate_dcf_key(
+        dealer.generate_dcf_key(
             x.size(), nbits=nbits, mode="relu", device=x.device
         )
     )
@@ -666,16 +666,16 @@ def fss_ltz_and_abs_lt(x, width, return_neg_part=False):
     ringprobe.record("cmp", x.share)
     from prix.array import Array
     from prix.array import Ptype
-    from prix.provider import get_default_provider
+    from prix.dealer import get_dealer
 
-    provider = get_default_provider()
+    dealer = get_dealer()
     nbits = get_fss_nbits()
     party_id = comm.get().get_rank()
     is_rank0 = party_id == 0
 
     w_int = int(round(float(width) * (1 << x.precision)))
     r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh, w_sh = (
-        provider.generate_dcf_key(
+        dealer.generate_dcf_key(
             x.size(), nbits=nbits, mode="ltz_abs_lt", device=x.device
         )
     )
@@ -717,9 +717,9 @@ def fss_lt_multi_const(x, thresholds, thresholds_are_raw: bool = False):
     """
     from prix.array import Array
     from prix.array import Ptype
-    from prix.provider import get_default_provider
+    from prix.dealer import get_dealer
 
-    provider = get_default_provider()
+    dealer = get_dealer()
     nbits = get_fss_nbits()
     party_id = comm.get().get_rank()
     is_rank0 = party_id == 0
@@ -732,7 +732,7 @@ def fss_lt_multi_const(x, thresholds, thresholds_are_raw: bool = False):
             dtype=DATATYPE,
         )
     m = int(thr_i64.shape[0])
-    r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh = provider.generate_dcf_key(
+    r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh = dealer.generate_dcf_key(
         x.size(), nbits=nbits, mode=f"multi_{m}", device=x.device
     )
     x_hat = comm.get().all_reduce(x.share + r_in_sh, op="sum")

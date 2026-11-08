@@ -7,7 +7,7 @@
 
 """Peer-to-peer TCP communicator, optionally over mutually authenticated TLS.
 
-Every process (MPC parties, the TTP dealer if used, and Fission evaluators)
+Every process (MPC parties, the dealer if used, and Fission evaluators)
 has an address in `peers`, indexed by rank. Each pair of processes shares one
 direct TCP connection; there is no coordinator in the data path. Messages use
 PriX's pickle-free wire format (`prix.communicator.wire`).
@@ -308,7 +308,12 @@ class _Peer:
     def _enqueue_frame(self, body):
         t_deliver = self._deliver_time(len(body))
         data = wire.decode(body)
-        if isinstance(data, tuple) and len(data) == 3 and data[0] == _TAG_MAGIC:
+        if (
+            isinstance(data, tuple)
+            and len(data) == 3
+            and isinstance(data[0], bytes)
+            and data[0] == _TAG_MAGIC
+        ):
             self.tagged[data[1]] = (data[2], t_deliver, len(body))
         else:
             self.untagged.append((data, t_deliver, len(body)))
@@ -412,7 +417,7 @@ class TCPCommunicator(PeerCommunicator):
         rank,
         world_size,
         evaluator_size=0,
-        init_ttp=False,
+        init_dealer=False,
         peers=None,
         tls=None,
         session=None,
@@ -426,7 +431,7 @@ class TCPCommunicator(PeerCommunicator):
             rank,
             world_size,
             evaluator_size=evaluator_size,
-            init_ttp=init_ttp,
+            init_dealer=init_dealer,
             peers=peers,
             tls=tls,
             session=session,
@@ -439,7 +444,7 @@ class TCPCommunicator(PeerCommunicator):
         rank,
         world_size,
         evaluator_size=0,
-        init_ttp=False,
+        init_dealer=False,
         peers=None,
         tls=None,
         session=None,
@@ -447,7 +452,10 @@ class TCPCommunicator(PeerCommunicator):
         num_streams=None,
     ):
         super().__init__(
-            rank, world_size, evaluator_size=evaluator_size, init_ttp=init_ttp
+            rank,
+            world_size,
+            evaluator_size=evaluator_size,
+            init_dealer=init_dealer,
         )
         if num_streams is None:
             num_streams = int(os.environ.get("PRIX_TCP_STREAMS", "1") or "1")
@@ -459,11 +467,11 @@ class TCPCommunicator(PeerCommunicator):
                 "(or PRIX_PEERS)"
             )
         self.addresses = parse_peers(peers)
-        total = world_size + self.ttp_offset + evaluator_size
+        total = world_size + self.dealer_offset + evaluator_size
         if len(self.addresses) != total:
             raise ValueError(
                 f"transport='tcp' needs {total} peer addresses "
-                f"(parties, TTP, evaluators); got {len(self.addresses)}"
+                f"(parties, dealer, evaluators); got {len(self.addresses)}"
             )
         if timeout is not None:
             self._TIMEOUT_S = float(timeout)
@@ -868,6 +876,8 @@ class TCPCommunicator(PeerCommunicator):
         raise NotImplementedError(f"Unsupported reduction op: {op}")
 
     def _device_put(self, arr, device):
+        if isinstance(arr, tuple):
+            return tuple(self._device_put(x, device) for x in arr)
         if isinstance(arr, np.ndarray):
             if device is not None:
                 from prix.encoder import adapt_sharding

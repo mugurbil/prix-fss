@@ -400,8 +400,8 @@ class TestTLSRankBinding(unittest.TestCase):
     def test_impersonating_rank_fails_end_to_end(self):
         with tempfile.TemporaryDirectory() as tmp:
             # Rank 1 holds a valid CA-signed cert, but it is rank 0's
-            # identity. Rank 2 is the TTP (the default dealer), which needs
-            # its own certificate.
+            # identity. Rank 2 is the online dealer, which needs its own
+            # certificate.
             tls = _make_certs(
                 tmp, ["prix-rank-0", "prix-rank-0", "prix-rank-2"]
             )

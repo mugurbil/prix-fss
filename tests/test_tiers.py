@@ -32,11 +32,11 @@ class TestSelection(unittest.TestCase):
         selected = rt.select(["prix/he/bfv.py", "prix/communicator/wire.py"])
         self.assertTrue({"he", "tcp"} <= selected)
 
-    def test_provider_reaches_the_dealer_tests(self):
-        """A provider method must work under record/replay and TTP."""
+    def test_dealer_package_reaches_the_dealer_tests(self):
+        """A dealer method must work under record/replay and online dealer."""
         self.assertTrue(
-            {"dealer", "preprocessing", "security"}
-            <= rt.select(["prix/provider/base.py"])
+            {"dealer", "bundles", "security"}
+            <= rt.select(["prix/dealer/base.py"])
         )
 
     def test_rules_name_real_test_files(self):

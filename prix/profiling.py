@@ -30,7 +30,7 @@ the phase that issued it. This adds a little overhead; use the profile to find
 bottlenecks, and time unprofiled runs for headline numbers.
 
 `offline_online(step)` records `step`'s correlated randomness (offline, see
-`prix.preprocessing`) and then replays it (online), returning one profile per
+`prix.dealer`) and then replays it (online), returning one profile per
 party for each phase.
 """
 
@@ -124,12 +124,12 @@ class _Profile:
 
 
 class _Timer:
-    """Provider interceptor timing correlated-randomness requests."""
+    """Dealer interceptor timing correlated-randomness requests."""
 
     def __init__(self, c, sync):
         self.c, self.sync, self.preproc = c, sync, 0.0
 
-    def call(self, provider, name, call, *args, **kwargs):
+    def call(self, dealer, name, call, *args, **kwargs):
         from prix.communicator.communicator import _block_until_ready
 
         if self.sync and args:
@@ -150,13 +150,13 @@ class _Timer:
 def profile(sync=True):
     """Profile the enclosed MPC code on this party; see module docstring."""
     from prix import communicator as comm
-    from prix import provider as prov
+    from prix import dealer
     from prix.communicator.communicator import Communicator
 
     c = comm.get()
     timer = _Timer(c, bool(sync))
     # Outermost interceptor: times record-time generation and replay serving.
-    prov.push_interceptor(timer, outermost=True)
+    dealer.push_interceptor(timer, outermost=True)
     old_verbose, old_sync = (
         Communicator.is_verbose(),
         Communicator.sync_before_timing,
@@ -175,7 +175,7 @@ def profile(sync=True):
         total = time.perf_counter() - t0
         Communicator.set_verbosity(old_verbose)
         Communicator.sync_before_timing = old_sync
-        prov.pop_interceptor(timer)
+        dealer.pop_interceptor(timer)
         prof.result = PartyProfile(
             rank=c.get_rank(),
             backend=jax.default_backend(),
@@ -196,13 +196,13 @@ def offline_online(step, sync=True):
     pass (an upper bound on a dealer's work; its `preproc_ms` is the
     generation part).
     """
-    from prix import preprocessing
+    from prix import dealer
 
     with profile(sync=sync) as p_off:
-        pre = preprocessing.record(step)
+        pre = dealer.record(step)
     nbytes = pre.nbytes
     with profile(sync=sync) as p_on:
-        with preprocessing.replay(pre):
+        with dealer.replay(pre):
             result = step()
     p_off.result.preproc_mbytes = nbytes / 1e6
     p_on.result.preproc_mbytes = nbytes / 1e6

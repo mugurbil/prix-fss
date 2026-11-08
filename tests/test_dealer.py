@@ -15,7 +15,7 @@ import prix
 
 
 def _linear_party():
-    from prix import provider as prov
+    import prix.dealer as dealer
     import prix.nn as nn
 
     rng = np.random.default_rng(1)
@@ -25,11 +25,11 @@ def _linear_party():
     model.make_private(src=0)
     model.eval()
 
-    sent = []  # every TTP request party 0 makes, with its array arguments
-    ttp = None
-    if prix.cfg.mpc.provider == "TTP" and prix.comm.get().get_rank() == 0:
-        ttp = prov.TTPClient.get()
-        orig = ttp.ttp_request
+    sent = []  # every online-dealer request party 0 makes, with array args
+    client = None
+    if prix.cfg.mpc.dealer == "online" and prix.comm.get().get_rank() == 0:
+        client = dealer.OnlineDealerClient.get()
+        orig = client.request
 
         def spy(func_name, device, *args, **kwargs):
             sent.append(
@@ -40,13 +40,13 @@ def _linear_party():
             )
             return orig(func_name, device, *args, **kwargs)
 
-        ttp.ttp_request = spy
+        client.request = spy
     x = prix.array(xa, src=1)
     outs = [
         np.asarray(model(x).reconstruct()) for _ in range(2)
     ]  # second run reuses the masks
-    if ttp is not None:
-        ttp.ttp_request = orig
+    if client is not None:
+        client.request = orig
     return dict(xa=xa, ws=ws, outs=outs, sent=sent)
 
 
@@ -56,18 +56,20 @@ def _plain(xa, ws):
     return h @ w2.T + b2
 
 
-def _run(mode, provider):
+def _run(mode, dealer_mode):
     with prix.cfg.temp_override({}):
         prix.cfg.load_config(mode)
-        prix.cfg.mpc.provider = provider
-        prix.cfg.mpc.simulated_dealer = provider == "TFP"  # explicit opt-in
+        prix.cfg.mpc.dealer = dealer_mode
+        prix.cfg.mpc.simulated_dealer = (
+            dealer_mode == "simulated"
+        )  # explicit opt-in
         return prix.run(_linear_party, world_size=2, timeout=600)
 
 
 class TestMaskedWeights(unittest.TestCase):
-    def test_ttp_never_sees_weights(self):
+    def test_online_dealer_never_sees_weights(self):
         for mode in ("default", "sigma"):
-            r = _run(mode, "TTP")
+            r = _run(mode, "online")
             ref = _plain(r["xa"], r["ws"])
             for out in r["outs"]:
                 np.testing.assert_allclose(out, ref, atol=2e-2, err_msg=mode)
@@ -88,8 +90,8 @@ class TestMaskedWeights(unittest.TestCase):
                         f"{mode}: {name} sent an array shaped like a weight",
                     )
 
-    def test_tfp_and_ttp_agree(self):
-        a, b = _run("default", "TFP"), _run("default", "TTP")
+    def test_simulated_and_online_dealers_agree(self):
+        a, b = _run("default", "simulated"), _run("default", "online")
         np.testing.assert_allclose(a["outs"][0], b["outs"][0], atol=2e-2)
 
 
@@ -175,9 +177,7 @@ def _trace_step():
 
 
 def _online_party(n, source="network", files=None):
-    from prix import provider as prov
     import prix.dealer as dealer
-    import prix.preprocessing as pp
 
     model = _model()
     ws = [np.asarray(p) for _, p in model.named_parameters()]
@@ -188,16 +188,17 @@ def _online_party(n, source="network", files=None):
         setup = dealer.receive_setup()
         bundles = [dealer.receive() for _ in range(n)]
     else:
-        setup = pp.load(f"{files}/setup_party{rank}.prixpre")
+        setup = dealer.load(f"{files}/setup_party{rank}.prixpre")
         bundles = [
-            pp.load(f"{files}/party{rank}_{i:05d}.prixpre") for i in range(n)
+            dealer.load(f"{files}/party{rank}_{i:05d}.prixpre")
+            for i in range(n)
         ]
     dealer.bind_setup(setup)
     executed, outs = [], []
 
     class _Innermost:
-        # Sees only requests that the replayer passes on to the provider.
-        def call(self, provider, name, call, *a, **k):
+        # Sees only requests that the replayer passes on to the dealer.
+        def call(self, dealer_obj, name, call, *a, **k):
             executed.append(name)
             return call(*a, **k)
 
@@ -205,9 +206,9 @@ def _online_party(n, source="network", files=None):
     for pre in bundles:
         dealer.prepare(pre)
         x = prix.array(xa, src=1)
-        with pp.replay(pre):
+        with dealer.replay(pre):
             inner = _Innermost()
-            prov.push_interceptor(inner)
+            dealer.push_interceptor(inner)
             try:
                 outs.append(
                     {
@@ -216,7 +217,7 @@ def _online_party(n, source="network", files=None):
                     }
                 )
             finally:
-                prov.pop_interceptor(inner)
+                dealer.pop_interceptor(inner)
     return dict(
         outs=outs, ref=_refs(xa, ws), executed=executed, meta=bundles[0].meta
     )
@@ -234,7 +235,7 @@ def _gen_files_party(trace_json, out_dir, n):
     return sum(pre.nbytes for pre in bundles[0])
 
 
-def _gen_stream_party(trace_json, out_dir, n):
+def _gen_dir_party(trace_json, out_dir, n):
     import prix.dealer as dealer
 
     return dealer.generate_to_dir(trace_json, out_dir, n=n, compress=True)
@@ -252,12 +253,10 @@ def _coalesced_trace_step():
     return (y1.reconstruct(), y2.reconstruct())
 
 
-def _coalesced_stream_party(out_dir, n):
-    from prix import provider as prov
+def _coalesced_files_party(out_dir, n):
     import prix.dealer as dealer
     import prix.nn as nn
     import prix.nn.module as mod
-    import prix.preprocessing as pp
 
     mod._PARAM_KEY = None
     l1 = nn.Linear(8, 4)
@@ -272,23 +271,23 @@ def _coalesced_stream_party(out_dir, n):
     executed = []
 
     class _Innermost:
-        def call(self, provider, name, call, *a, **k):
+        def call(self, dealer_obj, name, call, *a, **k):
             executed.append(name)
             return call(*a, **k)
 
     outs = []
     for pre in dealer.iter_bundles(out_dir, n=n, prefetch=True):
         x = prix.array(xa, src=1)
-        with pp.replay(pre):
+        with dealer.replay(pre):
             inner = _Innermost()
-            prov.push_interceptor(inner)
+            dealer.push_interceptor(inner)
             try:
                 y1, y2 = nn.coalesced_linear(x, (l1, l2))
                 outs.append(
                     (np.asarray(y1.reconstruct()), np.asarray(y2.reconstruct()))
                 )
             finally:
-                prov.pop_interceptor(inner)
+                dealer.pop_interceptor(inner)
     return dict(outs=outs, ref=(ref1, ref2), executed=executed)
 
 
@@ -381,11 +380,8 @@ class TestOfflineDealer(unittest.TestCase):
                     _gen_files_party, tr.to_json(), d, 2, world_size=1
                 )
                 self.assertGreater(nbytes, 0)
-                # Bundles from files: no dealer process; the parties hold
-                # the TFP stand-in.
-                with prix.cfg.temp_override(
-                    {"mpc.dealer": "files", "mpc.provider": "TFP"}
-                ):
+                # Bundles from files: no dealer process; parties replay bundles.
+                with prix.cfg.temp_override({"mpc.dealer": "files"}):
                     r = prix.run(
                         _online_party, 2, "files", d, world_size=2, timeout=900
                     )
@@ -403,7 +399,7 @@ class TestOfflineDealer(unittest.TestCase):
             ctx.__exit__(None, None, None)
         self.assertIn("non-cryptographic PRG", msg)
 
-    def test_streaming_generate_to_dir_and_coalesced_iter_bundles(self):
+    def test_generate_to_dir_and_coalesced_iter_bundles(self):
         import tempfile
 
         import prix.dealer as dealer
@@ -420,15 +416,13 @@ class TestOfflineDealer(unittest.TestCase):
             self.assertEqual(len(lin_items), 1)
             with tempfile.TemporaryDirectory() as d:
                 summary = prix.run(
-                    _gen_stream_party, tr.to_json(), d, 2, world_size=1
+                    _gen_dir_party, tr.to_json(), d, 2, world_size=1
                 )
                 self.assertEqual(summary["n"], 2)
                 self.assertEqual(len(summary["bundle_ids"]), 2)
-                with prix.cfg.temp_override(
-                    {"mpc.dealer": "files", "mpc.provider": "TFP"}
-                ):
+                with prix.cfg.temp_override({"mpc.dealer": "files"}):
                     r = prix.run(
-                        _coalesced_stream_party,
+                        _coalesced_files_party,
                         d,
                         2,
                         world_size=2,
@@ -441,6 +435,24 @@ class TestOfflineDealer(unittest.TestCase):
                 np.testing.assert_allclose(y2, r["ref"][1], atol=1e-2)
         finally:
             ctx.__exit__(None, None, None)
+
+    def test_offline_dealer_requires_job(self):
+        with self.assertRaisesRegex(ValueError, "dealer=prix.dealer.Job"):
+            with prix.cfg.temp_override({"mpc.dealer": "offline"}):
+                prix.run(_trace_step, world_size=2, timeout=60)
+
+        with self.assertRaisesRegex(ValueError, "dealer=prix.dealer.Job"):
+            with prix.cfg.temp_override({"mpc.dealer": "offline"}):
+                prix.serve(
+                    rank=2,
+                    world_size=2,
+                    transport="tcp",
+                    peers=[
+                        "127.0.0.1:29500",
+                        "127.0.0.1:29501",
+                        "127.0.0.1:29502",
+                    ],
+                )
 
 
 if __name__ == "__main__":

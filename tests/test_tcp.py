@@ -184,9 +184,10 @@ class TestTCPTransport(unittest.TestCase):
             ),
         )
 
-    def test_ttp_dealer_over_tcp(self):
-        prix.set_mode("crypten")
-        with prix.cfg.temp_override({"mpc.provider": "TTP"}):
+    def test_online_dealer_over_tcp(self):
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config("crypten")
+            prix.cfg.mpc.dealer = "online"
             _check(
                 self,
                 prix.run(_workload, world_size=2, transport="tcp", timeout=300),
@@ -211,7 +212,7 @@ class TestTCPTransport(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tls = _make_certs(
                 tmp, 3
-            )  # ranks 0, 1 and the TTP (rank 2, the default dealer)
+            )  # ranks 0, 1 and the online dealer (rank 2)
             _check(
                 self,
                 prix.run(
@@ -226,7 +227,7 @@ class TestTCPTransport(unittest.TestCase):
 
     def test_manual_multi_host_api(self):
         """Independent interpreters joined only by prix.init(peers=...), as on
-        separate hosts: two parties plus the TTP dealer (`prix.serve`)."""
+        separate hosts: two parties plus the online dealer (`prix.serve`)."""
         from prix.launcher import _free_ports
 
         peers = ",".join(f"127.0.0.1:{p}" for p in _free_ports(3))
@@ -239,7 +240,7 @@ class TestTCPTransport(unittest.TestCase):
             "    sys.exit(0)\n"
             f"prix.init(rank=r, world_size=2, mode='crypten', "
             f"transport='tcp', peers='{peers}')\n"
-            "assert prix.security_profile()['provider'] == 'TTP'\n"
+            "assert prix.security_profile()['dealer'] == 'online'\n"
             "x = prix.array(np.arange(6.0).reshape(2, 3) if r == 0 else None, "
             "src=0, broadcast_size=True)\n"
             "w = prix.array(np.ones((3, 2)) if r == 1 else None, "

@@ -343,8 +343,8 @@ def _worker_fission():
     np.testing.assert_allclose(ln_out, ln_ref, atol=5e-2)
 
 
-def _worker_ttp():
-    assert prix.get_default_provider().NAME == "TTP"
+def _worker_online_dealer():
+    assert prix.get_dealer().NAME == "online"
     x_val = jnp.array([[1.5, -2.0], [0.5, 3.0]], dtype=jnp.float32)
     y_val = jnp.array([[2.0, 1.0], [-1.0, 2.0]], dtype=jnp.float32)
 
@@ -569,24 +569,25 @@ class TestPrix(unittest.TestCase):
             cfg_file=fission_cfg,
         )
 
-    def test_07_ttp_provider(self):
+    def test_07_online_dealer(self):
         with tempfile.NamedTemporaryFile(
             "w", suffix=".yaml", delete=False
         ) as f:
             default_cfg = cfg.resolve_config_path("default")
             with open(default_cfg) as src:
-                content = src.read().replace(
-                    'provider: "TFP"', 'provider: "TTP"'
-                )
+                content = src.read()
             f.write(content)
-            ttp_cfg = f.name
+            dealer_cfg = f.name
         try:
             _run_mpc(
-                _worker_ttp, world_size=2, evaluator_size=0, cfg_file=ttp_cfg
+                _worker_online_dealer,
+                world_size=2,
+                evaluator_size=0,
+                cfg_file=dealer_cfg,
             )
         finally:
-            if os.path.exists(ttp_cfg):
-                os.remove(ttp_cfg)
+            if os.path.exists(dealer_cfg):
+                os.remove(dealer_cfg)
 
     def test_08_nn_and_llms(self):
         fission_cfg = cfg.resolve_config_path("fission")

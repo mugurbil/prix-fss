@@ -31,12 +31,12 @@ def test_provenance_records_effective_prg_and_cfg_hash():
     old = (
         cfg.mpc.prng,
         cfg.mpc.fss_prg,
-        cfg.mpc.provider,
+        cfg.mpc.dealer,
         cfg.mpc.get("simulated_dealer", False),
     )
     try:
-        cfg.mpc.provider, cfg.mpc.simulated_dealer = (
-            "TFP",
+        cfg.mpc.dealer, cfg.mpc.simulated_dealer = (
+            "simulated",
             True,
         )  # what use_simulated_dealer() sets
         cfg.mpc.prng, cfg.mpc.fss_prg = "splitmix64", "splitmix64"
@@ -52,13 +52,13 @@ def test_provenance_records_effective_prg_and_cfg_hash():
         assert e2["cfg_hash_noprg"] == e1["cfg_hash_noprg"]
         assert e2["prg"]["fss_prg_effective"].startswith("chacha")
         assert "security_profile" in e2 and "runtime_env" in e2
-        cfg.mpc.provider, cfg.mpc.simulated_dealer = "TTP", False
+        cfg.mpc.dealer, cfg.mpc.simulated_dealer = "online", False
         assert p.variant_env()["simulated_dealer"] is False
     finally:
         (
             cfg.mpc.prng,
             cfg.mpc.fss_prg,
-            cfg.mpc.provider,
+            cfg.mpc.dealer,
             cfg.mpc.simulated_dealer,
         ) = old
 

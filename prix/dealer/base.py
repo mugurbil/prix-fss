@@ -5,12 +5,10 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Base TupleProvider, security checks, interceptors, and weight registry."""
+"""Base Dealer class, security checks, interceptors, and weight registry."""
 
-import contextlib
 import functools
 import os
-import tempfile
 import threading
 
 import jax
@@ -18,7 +16,6 @@ import jax.numpy as jnp
 import numpy as np
 
 import prix.communicator as comm
-from prix.communicator import wire
 from prix.config import cfg
 from prix.encoder import DATATYPE
 from prix.encoder import adapt_sharding
@@ -28,30 +25,23 @@ from prix.encoder import to_jax
 # ==============================================================================
 # Security of the correlated-randomness source.
 #
-#   - "TTP" (default): a separate, non-colluding dealer process (`TTPServer`)
-#     generates every correlation; each party expands only the stream it shares
-#     with the dealer.
-#   - `cfg.mpc.dealer = True`: an offline dealer (`prix.dealer`) ships
-#     preprocessing bundles; parties replay them (`prix.preprocessing.replay`).
-#     Parties then hold a `TrustedFirstParty` only as a stand-in that MUST NOT
-#     generate anything: requests outside a replay raise.
-#   - "TFP": the SIMULATED dealer. Both parties derive the dealer's randomness
-#     from seeds they share (the "global" seed gives both parties every FSS
-#     mask and DPF root key; party 0 draws the Beaver triples in the clear), so
-#     it provides NO security against the other party. Its online communication
-#     and computation are those of a real dealer, so it is kept for cost
-#     benchmarks, behind an explicit opt-in: `cfg.mpc.simulated_dealer = True`,
-#     provider name "TFP_INSECURE_SIMULATION", or the environment variable
-#     PRIX_SIMULATED_DEALER=1. `prix.init` raises for TFP with 2+ parties
-#     otherwise; `prix.security_profile()` records it.
+#   - "online" (default): a separate, non-colluding dealer process
+#     (`OnlineDealerServer`) generates every correlation on demand; each party
+#     expands only the stream it shares with the dealer.
+#   - "offline": non-colluding dealer process (`OfflineDealerServer`) that
+#     pre-generates every bundle upfront from a trace and serves them over the
+#     transport; parties replay them inside `prix.dealer.replay(bundle)`.
+#   - "files": parties load pre-generated `.prixpre` bundles from disk and
+#     replay them inside `prix.dealer.replay(bundle)` without a dealer process.
+#   - "simulated": the SIMULATED dealer (`SimulatedDealer`). Both parties derive
+#     the dealer's randomness from seeds they share (the "global" seed gives
+#     both parties every FSS mask and DPF root key; party 0 draws the Beaver
+#     triples in the clear), so it provides NO security against the other party.
+#     Its online communication and computation equal those of a real dealer, so
+#     it is kept for cost benchmarks behind an explicit opt-in:
+#     `cfg.mpc.simulated_dealer = True` or `PRIX_SIMULATED_DEALER=1`.
 # ==============================================================================
-SIMULATED_PROVIDER_ALIAS = "TFP_INSECURE_SIMULATION"
-_SIM_STATE = {
-    "armed": False
-}  # True on dealer-mode parties: TFP generation is forbidden
-_SIM_ALLOW = (
-    threading.local()
-)  # depth > 0: TFP generation explicitly allowed (prix.dealer)
+DEALER_MODES = ("online", "offline", "files", "simulated")
 
 
 def _env_flag(name):
@@ -73,110 +63,82 @@ def set_single_party_session(flag):
     _SESSION["single_party"] = bool(flag)
 
 
-def dealer_mode():
-    """Return True if an offline dealer provides the randomness."""
-    v = getattr(cfg.mpc, "dealer", False)
-    return bool(v) and str(v).strip().lower() not in (
-        "false",
-        "0",
-        "none",
-        "off",
+def reset_dealer_session():
+    """Reset session-local dealer flags."""
+    _SESSION["single_party"] = False
+
+
+def canonical_dealer_mode(mode=None, *, world_size=None):
+    """Return normalized dealer mode: online, offline, files, or simulated."""
+    mpc = getattr(cfg, "mpc", None)
+    if mpc is not None and "provider" in mpc:
+        raise ValueError(
+            "cfg.mpc.provider has been removed; use cfg.mpc.dealer "
+            "('online', 'offline', 'files', or 'simulated')"
+        )
+    raw = getattr(mpc, "dealer", "online") if mode is None else mode
+    if isinstance(raw, bool):
+        raise ValueError(
+            "boolean cfg.mpc.dealer has been removed; use 'online', "
+            "'offline', 'files', or 'simulated'"
+        )
+    norm = str(raw).strip().lower()
+    if norm not in DEALER_MODES:
+        raise ValueError(
+            f"unknown cfg.mpc.dealer {raw!r} (expected one of {DEALER_MODES})"
+        )
+    single_party = (
+        (int(world_size) == 1)
+        if world_size is not None
+        else _SESSION["single_party"]
     )
+    if mode is None and single_party and norm in ("online", "offline"):
+        # A single party has nobody to hide its randomness from.
+        return "simulated"
+    return norm
 
 
-def network_dealer():
-    """Return True if the offline dealer occupies the TTP slot."""
-    v = getattr(cfg.mpc, "dealer", False)
-    return dealer_mode() and str(v).strip().lower() not in (
-        "files",
-        "file",
-        "offline",
-    )
-
-
-def canonical_provider_name(name=None):
-    """Return the normalized provider name ('TFP' or 'TTP')."""
-    from_cfg = name is None
-    name = str(cfg.mpc.provider if name is None else name).strip().upper()
-    if name == SIMULATED_PROVIDER_ALIAS:
-        return "TFP"
-    if from_cfg and name == "TTP" and _SESSION["single_party"]:
-        return "TFP"  # a single party has nobody to hide its randomness from
-    return name
+def uses_dealer_process(world_size=None):
+    """Return True if the active dealer mode uses a dealer process."""
+    if world_size is not None and int(world_size) <= 1:
+        return False
+    return canonical_dealer_mode(world_size=world_size) in ("online", "offline")
 
 
 def simulated_dealer_opt_in():
     """Return True if the user opted into the insecure simulated dealer."""
     mpc = getattr(cfg, "mpc", None)
-    return (
-        bool(getattr(mpc, "simulated_dealer", False))
-        or str(getattr(mpc, "provider", "")).strip().upper()
-        == SIMULATED_PROVIDER_ALIAS
-        or _env_flag("PRIX_SIMULATED_DEALER")
+    return bool(getattr(mpc, "simulated_dealer", False)) or _env_flag(
+        "PRIX_SIMULATED_DEALER"
     )
 
 
 def simulated_dealer_active(world_size=None):
     """Return True if parties derive dealer randomness from shared seeds."""
-    if canonical_provider_name() != "TFP" or dealer_mode():
+    if canonical_dealer_mode(world_size=world_size) != "simulated":
         return False
     if world_size is None:
         world_size = comm.get().get_world_size() if comm.is_initialized() else 2
     return int(world_size) >= 2
 
 
-def normalize_provider_config():
-    """Normalize `cfg.mpc.provider` for simulated and offline dealer modes.
+def check_dealer_security(world_size):
+    """Validate dealer security on every MPC party during `prix.init`.
 
-    Maps the provider alias "TFP_INSECURE_SIMULATION" to provider "TFP" with
-    `simulated_dealer = True`, and dealer mode (`cfg.mpc.dealer`) to the TFP
-    stand-in (the offline dealer occupies the TTP slot; parties only consume
-    its bundles).
+    Refuses the simulated dealer without an explicit opt-in and logs a loud
+    warning when it is used with 2 or more parties.
     """
-    if str(cfg.mpc.provider).strip().upper() == SIMULATED_PROVIDER_ALIAS:
-        cfg.mpc.provider = "TFP"
-        cfg.mpc.simulated_dealer = True
-    name = canonical_provider_name()
-    if name not in ("TFP", "TTP"):
-        raise ValueError(
-            f"unknown cfg.mpc.provider {cfg.mpc.provider!r} "
-            f"(expected 'TTP', 'TFP' or {SIMULATED_PROVIDER_ALIAS!r})"
-        )
-    if dealer_mode() and name == "TTP":
-        cfg.mpc.provider = "TFP"
-    elif (
-        str(cfg.mpc.provider).strip().upper() != name
-        and not _SESSION["single_party"]
-    ):
-        cfg.mpc.provider = name
-
-
-def check_provider_security(world_size):
-    """Validate provider security on every MPC party during `prix.init`.
-
-    Refuses the simulated dealer without an explicit opt-in, logs a loud
-    warning when it is used, and arms the dealer-mode TFP guard.
-    """
-    normalize_provider_config()
-    name = canonical_provider_name()
-    dealer = dealer_mode()
-    _SIM_STATE["armed"] = bool(
-        dealer
-        and name == "TFP"
-        and int(world_size) >= 2
-        and not simulated_dealer_opt_in()
-    )
-    if name == "TFP" and not dealer and int(world_size) >= 2:
+    mode = canonical_dealer_mode(world_size=world_size)
+    if mode == "simulated" and int(world_size) >= 2:
         if not simulated_dealer_opt_in():
             raise RuntimeError(
-                "cfg.mpc.provider = 'TFP' is the INSECURE simulated dealer: "
-                "both parties derive the dealer's randomness from shared "
-                "seeds, so each party learns the other's inputs. Use provider "
-                "'TTP' (a separate dealer process; the default) or "
-                "cfg.mpc.dealer = True (offline dealer bundles). For cost "
-                "benchmarks only, opt in explicitly with "
-                "cfg.mpc.simulated_dealer = True, provider "
-                "'TFP_INSECURE_SIMULATION', or the environment variable "
+                "cfg.mpc.dealer = 'simulated' is the INSECURE simulated "
+                "dealer: both parties derive the dealer's randomness from "
+                "shared seeds, so each party learns the other's inputs. Use "
+                "'online' (a separate dealer process; the default), 'offline' "
+                "(offline dealer server), or 'files' (pre-generated bundles). "
+                "For cost benchmarks only, opt in explicitly with "
+                "cfg.mpc.simulated_dealer = True or the environment variable "
                 "PRIX_SIMULATED_DEALER=1."
             )
         from prix.random import warn_once
@@ -186,56 +148,19 @@ def check_provider_security(world_size):
                 "simulated_dealer",
                 comm.get().get_rank() if comm.is_initialized() else 0,
             ),
-            "the SIMULATED dealer (provider 'TFP') is active: every party can "
-            "compute the other parties' masks, triples and FSS keys, so this "
-            "run provides NO privacy. Use it only to measure costs (online "
-            "communication and computation equal a real dealer's).",
+            "the SIMULATED dealer (cfg.mpc.dealer = 'simulated') is active: "
+            "every party can compute the other parties' masks, triples and "
+            "FSS keys, so this run provides NO privacy. Use it only to "
+            "measure costs (online communication and computation equal a real "
+            "dealer's).",
         )
-
-
-def disarm_simulated_dealer_guard():
-    """Reset simulated-dealer guard and single-party session flags."""
-    _SIM_STATE["armed"] = False
-    _SESSION["single_party"] = False
-
-
-@contextlib.contextmanager
-def allow_simulated_dealer():
-    """Allow this thread to run `TrustedFirstParty` generation."""
-    _SIM_ALLOW.depth = getattr(_SIM_ALLOW, "depth", 0) + 1
-    try:
-        yield
-    finally:
-        _SIM_ALLOW.depth -= 1
-
-
-def _simulated_dealer_blocked(provider):
-    from prix.provider.tfp import TrustedFirstParty
-
-    return (
-        _SIM_STATE["armed"]
-        and type(provider) is TrustedFirstParty
-        and not getattr(_SIM_ALLOW, "depth", 0)
-    )
-
-
-def _raise_simulated_dealer_blocked(name, *args, **kwargs):
-    raise RuntimeError(
-        f"dealer mode (cfg.mpc.dealer = True): {name} was requested outside "
-        "prix.preprocessing.replay(bundle), and generating it locally would "
-        "use the insecure simulated dealer. Run the step inside replay() with "
-        "a bundle from prix.dealer."
-    )
 
 
 # ==============================================================================
 # Preprocessing (dealer key) size accounting.
 #
-# PriX's TFP provider is a *simulated* dealer: both parties expand the same PRG
-# seeds locally, so no key material is ever transmitted. To report what a real
-# dealer would have to send to each party, every TFP generation routine calls
-# `_acct_preproc` with the number of bits of non-seed-derivable material in the
-# key of ONE party:
+# Both SimulatedDealer and OnlineDealer record the number of bits of
+# non-seed-derivable material in ONE party's key via `_acct_preproc`:
 #   - FSS correction words (received identically by both parties): one 64-bit
 #     word per DPF level in PriX (62-bit seed + 2 control bits). `bits_l128`
 #     re-counts each seed CW at lambda = 128 (16 B / level, as in SIGMA / Orca)
@@ -315,11 +240,10 @@ def _acct_fss_key(n, dpf_levels=0, dcf_levels=0, ring_elems=0, bit_elems=0):
 
 
 # ------------------------------------------------------------------------------
-# Correlated-randomness interceptors (shared by prix.preprocessing and
-# prix.profiling)
+# Correlated-randomness interceptors (shared by bundles and prix.profiling)
 # ------------------------------------------------------------------------------
 
-# Every provider method that hands out correlated randomness. The fused methods
+# Every dealer method that hands out correlated randomness. The fused methods
 # also compute the first input-dependent step (e.g. x - a) in the same kernel.
 FUSED_RANDOMNESS_METHODS = frozenset(
     [
@@ -368,7 +292,7 @@ def _interceptors():
 def push_interceptor(icpt, outermost=False):
     """Install a correlated-randomness interceptor on the current party.
 
-    `icpt` is an object with `.call(provider, name, call, *args, **kwargs)`
+    `icpt` is an object with `.call(dealer, name, call, *args, **kwargs)`
     that must return the request's result (typically by invoking
     `call(*args, **kwargs)`). Only the outermost randomness request is
     intercepted (not requests made from inside one).
@@ -390,7 +314,7 @@ def pop_interceptor(icpt):
     raise ValueError("interceptor is not installed")
 
 
-def _dispatch(provider, name, bound, *args, **kwargs):
+def _dispatch(dealer, name, bound, *args, **kwargs):
     if getattr(_ICPT, "depth", 0):  # a request made from inside another one
         return bound(*args, **kwargs)
     _ICPT.depth = 1
@@ -399,15 +323,14 @@ def _dispatch(provider, name, bound, *args, **kwargs):
         for icpt in reversed(
             list(_interceptors())
         ):  # stack[0] ends up outermost
-            call = functools.partial(icpt.call, provider, name, call)
+            call = functools.partial(icpt.call, dealer, name, call)
         return call(*args, **kwargs)
     finally:
         _ICPT.depth = 0
 
 
 # ------------------------------------------------------------------------------
-# Masked static weights: a real dealer (TTP, prix.dealer) never sees the model
-# weights
+# Masked static weights: a real dealer never sees the model weights
 # ------------------------------------------------------------------------------
 #
 # A static weight W (a private model parameter) is used with linear triples
@@ -553,36 +476,13 @@ def _weight_entry(wid):
     return ent
 
 
-class TupleProvider:
-    """Base class for Beaver tuple and correlated randomness providers."""
+class Dealer:
+    """Base class for correlated-randomness dealers."""
 
-    TRACEABLE_FUNCTIONS = [
-        "generate_additive_triple",
-        "generate_linear_triple",
-        "generate_dcf_key",
-        "generate_wave_key",
-        "generate_gated_wave_key",
-        "generate_spline_key",
-        "square",
-        "generate_binary_triple",
-        "B2A_rng",
-        "generate_one_hot",
-        "generate_onehot_cmp",
-        "egk_trunc_pr_rng",
-        "generate_trig_triple",
-    ]
-
-    _CACHE_UID = os.getuid() if hasattr(os, "getuid") else "default"
-    _DEFAULT_CACHE_PATH = os.path.join(
-        tempfile.gettempdir(),
-        f"prix_tuple_cache_{_CACHE_UID}",
-    )
-    CACHE_SAVE_BATCH_SIZE = 1000
+    NAME = "base"
+    MASKED_WEIGHTS = False
 
     def __init__(self, device=None):
-        self.tracing = False
-        self.request_cache = []
-        self.tuple_cache = {}
         self.device = device
 
     @property
@@ -590,231 +490,58 @@ class TupleProvider:
         """Return the communicator rank of the current party."""
         return comm.get().get_rank()
 
-    def _get_request_path(self, prefix=None):
-        if prefix is None:
-            prefix = self._DEFAULT_CACHE_PATH
-        os.makedirs(prefix, mode=0o700, exist_ok=True)
-        return os.path.join(prefix, f"request_cache-{self.rank}.bin")
-
-    def _get_tuple_path(self, prefix=None):
-        if prefix is None:
-            prefix = self._DEFAULT_CACHE_PATH
-        os.makedirs(prefix, mode=0o700, exist_ok=True)
-        return os.path.join(prefix, f"tuple_cache-{self.rank}")
-
-    def trace(self, tracing=True):
-        """Enable or disable tracing of randomness requests."""
-        self.tracing = tracing
-
-    def trace_once(self):
-        """Enable tracing only if no requests have been recorded yet."""
-        untraced = len(self.request_cache) == 0
-        self.trace(tracing=untraced)
-
-    def _save_requests(self, filepath=None):
-        if len(self.request_cache) == 0:
-            return
-        path = self._get_request_path(prefix=filepath)
-        serialized = [_serialize_cache_obj(req) for req in self.request_cache]
-        with open(path, "wb") as f:
-            for part in wire.encode(serialized):
-                f.write(part)
-        self.request_cache = []
-
-    def _load_requests(self, filepath=None):
-        path = self._get_request_path(prefix=filepath)
-        if os.path.exists(path):
-            with open(path, "rb") as f:
-                raw = wire.decode(bytearray(f.read()))
-            self.request_cache = [
-                _deserialize_cache_obj(req, device=self.device) for req in raw
-            ]
-
-    def _save_tuples(self, filepath=None):
-        if len(self.tuple_cache) == 0:
-            return
-        dirpath = self._get_tuple_path(prefix=filepath)
-        os.makedirs(dirpath, mode=0o700, exist_ok=True)
-        existing_files = [
-            f for f in os.listdir(dirpath) if f.startswith("tuple_batch_")
-        ]
-        next_index = len(existing_files)
-        batch_file = os.path.join(dirpath, f"tuple_batch_{next_index}.bin")
-        tensor_cache = {
-            k: [_serialize_cache_obj(item) for item in v]
-            for k, v in self.tuple_cache.items()
-        }
-        with open(batch_file, "wb") as f:
-            for part in wire.encode(tensor_cache):
-                f.write(part)
-        self.tuple_cache.clear()
-
-    def _load_tuples(self, filepath=None):
-        dirpath = self._get_tuple_path(prefix=filepath)
-        if not os.path.exists(dirpath):
-            return
-        batch_files = sorted(
-            f for f in os.listdir(dirpath) if f.startswith("tuple_batch_")
-        )
-        self.tuple_cache = {}
-        for batch_file in batch_files:
-            batch_path = os.path.join(dirpath, batch_file)
-            with open(batch_path, "rb") as f:
-                batch_data = wire.decode(bytearray(f.read()))
-            for key, values in batch_data.items():
-                deser = [
-                    _deserialize_cache_obj(item, device=self.device)
-                    for item in values
-                ]
-                self.tuple_cache.setdefault(key, []).extend(deser)
-
-    def load_cache(self, filepath=None):
-        """Load cached requests and pre-generated tuples from disk."""
-        self._load_requests(filepath=filepath)
-        self._load_tuples(filepath=filepath)
-
-    def remove_cache(self):
-        """Delete cached request and tuple files from disk."""
-        req_path = self._get_request_path()
-        if os.path.exists(req_path):
-            os.remove(req_path)
-        dirpath = self._get_tuple_path()
-        if os.path.exists(dirpath):
-            for f in os.listdir(dirpath):
-                if f.startswith("tuple_batch_"):
-                    os.remove(os.path.join(dirpath, f))
-
-    def fill_cache(self):
-        """Pre-generate and save tuples for all traced requests."""
-        self.remove_cache()
-        batch_count = 0
-        for func_name, args, kwargs in self.request_cache:
-            result = object.__getattribute__(self, func_name)(*args, **kwargs)
-            hashable_request = _cache_key(func_name, args, kwargs)
-            # Each request gets its own fresh tuple: correlated randomness must
-            # never be reused (opening x - a and x' - a would reveal x - x').
-            self.tuple_cache.setdefault(hashable_request, []).append(result)
-            batch_count += 1
-            if batch_count >= self.CACHE_SAVE_BATCH_SIZE:
-                self._save_tuples()
-                batch_count = 0
-        if len(self.tuple_cache) > 0:
-            self._save_tuples()
-        self._save_requests()
-
     def __getattribute__(self, func_name):
-        if func_name in RANDOMNESS_METHODS:
-            guarded = _simulated_dealer_blocked(self)
-            if getattr(_ICPT, "stack", None):
-                bound = TupleProvider._resolve(self, func_name)
-                # e.g. a record() run in dealer mode would consume TFP
-                # randomness
-                if guarded:
-                    bound = functools.partial(
-                        _raise_simulated_dealer_blocked, func_name
-                    )
-                return functools.partial(_dispatch, self, func_name, bound)
-            if guarded:
-                _raise_simulated_dealer_blocked(func_name)
-        return TupleProvider._resolve(self, func_name)
+        if func_name in RANDOMNESS_METHODS and getattr(_ICPT, "stack", None):
+            bound = object.__getattribute__(self, func_name)
+            return functools.partial(_dispatch, self, func_name, bound)
+        return object.__getattribute__(self, func_name)
 
-    @staticmethod
-    def _resolve(self, func_name):
-        if func_name not in TupleProvider.TRACEABLE_FUNCTIONS:
-            return object.__getattribute__(self, func_name)
+    def generate_permutation(self, tensor_size, device=None):
+        """Generate a random permutation shared by all MPC parties."""
+        # Shared by all MPC parties (via the jointly-seeded "global" generator)
+        # but unknown to external dealers and Fission evaluators.
+        import prix
+        from prix.random import generate_permutation as _gen_perm
 
-        if object.__getattribute__(self, "tracing"):
-
-            def func_with_trace(*args, **kwargs):
-                object.__getattribute__(self, "request_cache").append(
-                    (func_name, args, kwargs)
-                )
-                return object.__getattribute__(self, func_name)(*args, **kwargs)
-
-            return func_with_trace
-
-        tuple_cache = object.__getattribute__(self, "tuple_cache")
-        if len(tuple_cache) == 0:
-            return object.__getattribute__(self, func_name)
-
-        def func_from_cache(*args, **kwargs):
-            request = _cache_key(func_name, args, kwargs)
-            pool = tuple_cache.get(request)
-            if pool:
-                # Single-use: pop so the same tuple is never handed out twice.
-                result = pool.pop(0)
-                if not pool:
-                    del tuple_cache[request]
-                return result
-            return object.__getattribute__(self, func_name)(*args, **kwargs)
-
-        return func_from_cache
-
-
-def _serialize_cache_obj(v):
-    from prix.array import Array
-
-    if isinstance(v, Array):
-        return (
-            "__prix_array__",
-            np.asarray(v.share),
-            v.precision,
-            str(v.ptype.value),
-        )
-    if isinstance(v, tuple):
-        return tuple(_serialize_cache_obj(x) for x in v)
-    if isinstance(v, list):
-        return [_serialize_cache_obj(x) for x in v]
-    if isinstance(v, dict):
-        return {k: _serialize_cache_obj(x) for k, x in v.items()}
-    return v
-
-
-def _deserialize_cache_obj(v, device=None):
-    from prix.array import SENTINEL
-    from prix.array import Array
-    from prix.array import Ptype
-
-    if isinstance(v, tuple) and len(v) == 4 and v[0] == "__prix_array__":
-        _, share_np, precision, ptype_val = v
-        arr = Array(
-            src=SENTINEL,
-            precision=precision,
-            device=device,
-            ptype=Ptype(ptype_val),
-        )
-        arr.share = to_jax(share_np, device=device, dtype=DATATYPE)
-        return arr
-    if isinstance(v, tuple):
-        return tuple(_deserialize_cache_obj(x, device=device) for x in v)
-    if isinstance(v, list):
-        return [_deserialize_cache_obj(x, device=device) for x in v]
-    if isinstance(v, dict):
-        return {
-            k: _deserialize_cache_obj(x, device=device) for k, x in v.items()
-        }
-    return v
-
-
-def _cache_key(func_name, args, kwargs):
-    """Hashable tuple-cache key that includes kwargs."""
-
-    def _freeze(v):
-        if isinstance(v, (list, tuple)):
-            return tuple(_freeze(e) for e in v)
-        if isinstance(v, dict):
-            return tuple(
-                sorted((k, _freeze(e)) for k, e in v.items() if k != "_w_plain")
+        if device is None:
+            device = self.device
+        gen = prix.generators.get("global")
+        if gen is None:
+            raise RuntimeError(
+                "prix.init() must be called before generating permutations"
             )
-        if hasattr(v, "shape") and hasattr(v, "dtype"):
-            return ("array", tuple(v.shape), str(v.dtype), id(v))
-        try:
-            hash(v)
-            return v
-        except TypeError:
-            return repr(v)
+        return _gen_perm(tensor_size, generator=gen, device=device)
 
-    return (func_name, _freeze(args), _freeze(kwargs or {}))
+
+class ReplayDealer(Dealer):
+    """Party-side stand-in for `offline` and `files` dealer modes.
+
+    Parties in `"offline"` or `"files"` mode consume bundles inside
+    `prix.dealer.replay(bundle)`. Requesting correlated randomness outside
+    a replay raises immediately so live execution never falls back to the
+    simulated dealer.
+    """
+
+    NAME = "replay"
+    MASKED_WEIGHTS = True
+
+
+def _make_forbidden(name):
+    def _forbidden(self, *args, **kwargs):
+        mode = getattr(cfg.mpc, "dealer", "offline")
+        raise RuntimeError(
+            f"cfg.mpc.dealer = {mode!r}: {name} was requested outside "
+            "prix.dealer.replay(bundle). Run this step inside "
+            "`with prix.dealer.replay(bundle):` using bundles from prix.dealer."
+        )
+
+    _forbidden.__name__ = name
+    _forbidden.__doc__ = f"Reject {name} outside `prix.dealer.replay`."
+    return _forbidden
+
+
+for _method in sorted(RANDOMNESS_METHODS - {"generate_permutation"}):
+    setattr(ReplayDealer, _method, _make_forbidden(_method))
 
 
 def _przs_np(shape, ptype="arithmetic"):
@@ -936,7 +663,7 @@ def _share_batch(tensors, shapes, ptypes, device=None, src=0):
 
 
 # ------------------------------------------------------------------------------
-# PRG security checks shared by prix.init, the TTP and the dealer
+# PRG security checks shared by prix.init and the dealer servers / generators
 # ------------------------------------------------------------------------------
 
 
@@ -966,8 +693,8 @@ def check_prg_security():
 
 
 def prg_handshake_profile():
-    """Return PRG and config profile exchanged during the TTP handshake."""
-    from prix.dealer import config_hash
+    """Return PRG and config profile exchanged during the dealer handshake."""
+    from prix.dealer.bundles import config_hash
     from prix.random import SEED_BITS
 
     prng, fss = resolved_prg_tags()

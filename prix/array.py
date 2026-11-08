@@ -53,10 +53,10 @@ from prix.protocols import _sub_jit
 from prix.protocols import _unshuffle
 from prix.protocols import _w_src_kw  # noqa: F401
 from prix.protocols import masked_weights_active  # noqa: F401
-from prix.provider import _eval_ring_op
 from prix.random import _przs_jit
 from prix.random import generate_kbit_random_tensor
 from prix.random import generate_random_ring_element
+from prix.ring import _eval_ring_op
 from prix.sharding import infer_triple_devices  # noqa: F401
 from prix.tensor_ops import TensorOpsMixin
 

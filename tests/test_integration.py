@@ -14,7 +14,7 @@ import numpy as np
 
 import prix
 
-SIM = {"mpc.provider": "TFP", "mpc.simulated_dealer": True}
+SIM = {"mpc.dealer": "simulated", "mpc.simulated_dealer": True}
 SECURE_PRG = {"mpc.prng": "auto", "mpc.fss_prg": "auto"}
 
 
@@ -92,7 +92,6 @@ def _trace_step(src):
 
 def _dealer_party(src, n):
     import prix.dealer as dealer
-    import prix.preprocessing as pp
 
     model = _model()
     ws = [np.asarray(p) for _, p in model.named_parameters()]
@@ -104,7 +103,7 @@ def _dealer_party(src, n):
         pre = dealer.receive()
         dealer.prepare(pre)
         x = prix.array(_xa(), src=1 - src)
-        with pp.replay(pre):
+        with dealer.replay(pre):
             outs.append(np.asarray(model(x).reconstruct()))
     return dict(outs=outs, ref=_plain(_xa(), ws))
 
@@ -130,11 +129,11 @@ class TestWeightOwner(unittest.TestCase):
 
     def test_simulated_dealer(self):
         for mode in ("default", "sigma", "crypten"):
-            self._check_online(mode, SIM, f"{mode}/TFP")
+            self._check_online(mode, SIM, f"{mode}/simulated")
 
-    def test_ttp(self):
+    def test_online_dealer(self):
         for mode in ("default", "crypten"):
-            self._check_online(mode, {"mpc.provider": "TTP"}, f"{mode}/TTP")
+            self._check_online(mode, {"mpc.dealer": "online"}, f"{mode}/online")
 
     def test_offline_dealer(self):
         import prix.dealer as dealer
@@ -186,7 +185,6 @@ def _he_trace_step():
 
 def _he_dealer_party(n):
     import prix.dealer as dealer
-    import prix.preprocessing as pp
 
     m = _he_model()
     w, b = np.asarray(m.weight), np.asarray(m.bias)
@@ -198,7 +196,7 @@ def _he_dealer_party(n):
         pre = dealer.receive()
         dealer.prepare(pre)
         x = prix.array(_he_x(), src=0)
-        with pp.replay(pre):
+        with dealer.replay(pre):
             outs.append(np.asarray(m(x).reconstruct()))
     return outs, _he_x() @ w.T + b
 
@@ -255,23 +253,19 @@ class TestLauncherSession(unittest.TestCase):
         finally:
             prix.uninit()
 
-    def test_no_ttp_process_with_dealer_files(self):
+    def test_no_dealer_process_with_dealer_files(self):
         from prix.launcher import MultiProcessLauncher
 
-        with prix.cfg.temp_override(
-            {"mpc.provider": "TTP", "mpc.dealer": "files"}
-        ):
+        with prix.cfg.temp_override({"mpc.dealer": "files"}):
             launcher = MultiProcessLauncher(
                 world_size=2, run_process_fn=_world_size_party
             )
-            self.assertIsNone(launcher.ttp_process)
-        with prix.cfg.temp_override(
-            {"mpc.provider": "TTP", "mpc.dealer": False}
-        ):
+            self.assertIsNone(launcher.dealer_process)
+        with prix.cfg.temp_override({"mpc.dealer": "online"}):
             launcher = MultiProcessLauncher(
                 world_size=2, run_process_fn=_world_size_party
             )
-            self.assertIsNotNone(launcher.ttp_process)
+            self.assertIsNotNone(launcher.dealer_process)
 
     def test_security_profile_has_runtime_env(self):
         prof = _run(lambda: prix.security_profile(), overrides={})

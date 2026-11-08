@@ -332,7 +332,7 @@ class Module:
                         enc_param._w_src = int(
                             src
                         )  # public: who holds the plaintext weight
-                        prix.provider.register_weight(enc_param)
+                        prix.dealer.register_weight(enc_param)
                         if (
                             param is not None
                             and prix.comm.get().get_rank() == src

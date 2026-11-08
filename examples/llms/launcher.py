@@ -21,7 +21,6 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 import prix  # noqa: E402
-from prix.config import cfg  # noqa: E402
 from prix.launcher import MultiProcessLauncher  # noqa: E402
 
 
@@ -84,12 +83,6 @@ def get_args():
         default=False,
         action="store_true",
         help="Print communication statistics",
-    )
-    parser.add_argument(
-        "--fill-cache",
-        default=False,
-        action="store_true",
-        help="Populate the cache and run with it",
     )
     parser.add_argument(
         "--not-full",
@@ -166,7 +159,6 @@ def _run_experiment(args):
     run_llm(
         args.tensor_size,
         args.model,
-        args.fill_cache,
         args.communication,
         not args.not_full,
         args.device,
@@ -179,11 +171,6 @@ def main():
     args = get_args()
     cfg_file = get_config(args)
     prix.cfg.load_config(cfg_file)
-
-    if args.communication and cfg.mpc.provider == "TTP":
-        raise ValueError(
-            "Communication statistics are not available for TTP provider"
-        )
 
     if args.multiprocess:
         launcher = MultiProcessLauncher(

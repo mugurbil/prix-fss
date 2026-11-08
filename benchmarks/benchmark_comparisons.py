@@ -1419,7 +1419,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "--real-dealer",
         action="store_true",
-        help="Run with real TTP dealer instead of simulated dealer",
+        help="Run with real online dealer instead of simulated dealer",
     )
     parser.add_argument(
         "--max-load",
@@ -1461,7 +1461,7 @@ def main(argv=None):
     )
 
     old_env = os.environ.get("PRIX_SIMULATED_DEALER")
-    old_prov = prix.cfg.mpc.get("provider", "TTP")
+    old_dealer = prix.cfg.mpc.get("dealer", "online")
     old_sim = prix.cfg.mpc.get("simulated_dealer", False)
     try:
         base_overrides = {}
@@ -1469,7 +1469,7 @@ def main(argv=None):
         if is_simulated:
             base_overrides.update(p.use_simulated_dealer(True))
         else:
-            base_overrides["mpc.provider"] = "TTP"
+            base_overrides["mpc.dealer"] = "online"
 
         variants = [v.strip() for v in args.variants.split(",") if v.strip()]
         results = {}
@@ -1552,12 +1552,12 @@ def main(argv=None):
             os.environ.pop("PRIX_SIMULATED_DEALER", None)
         else:
             os.environ["PRIX_SIMULATED_DEALER"] = old_env
-        prix.cfg.mpc.provider = old_prov
+        prix.cfg.mpc.dealer = old_dealer
         prix.cfg.mpc.simulated_dealer = old_sim
         try:
-            from prix import provider
+            from prix import dealer
 
-            provider.disarm_simulated_dealer_guard()
+            dealer.reset_dealer_session()
         except Exception:  # noqa: BLE001
             pass
 

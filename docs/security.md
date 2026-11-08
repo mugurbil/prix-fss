@@ -1,23 +1,23 @@
 # Security, and what PriX is not
 
 > [!WARNING]
-> **Research prototype: not suitable for protecting real secrets.** Security is semi-honest, with a non-colluding dealer. Defaults: a real dealer process (`mpc.provider: "TTP"`, started by `prix.run`), cryptographic PRGs (`mpc.prng` / `mpc.fss_prg` = `"auto"`: AES-128 with AES-NI on CPU, otherwise ChaCha12) and 128-bit seeds from OS entropy. The insecure *simulated* dealer (`TFP`) runs only after an explicit opt-in, and `prix.security_profile()` reports it.
+> **Research prototype: not suitable for protecting real secrets.** Security is semi-honest, with a non-colluding dealer. Defaults: a real online dealer process (`mpc.dealer: "online"`, started by `prix.run`), cryptographic PRGs (`mpc.prng` / `mpc.fss_prg` = `"auto"`: AES-128 with AES-NI on CPU, otherwise ChaCha12) and 128-bit seeds from OS entropy. The insecure *simulated* dealer (`mpc.dealer: "simulated"`) runs only after an explicit opt-in, and `prix.security_profile()` reports it.
 
-- **Threat model.** Semi-honest, dishonest-majority 2PC (and $N$-party additive sharing for the modes that do not use FSS; FSS protocols are 2-party only) in the preprocessing model. The dealer (TTP or offline dealer) and Fission evaluators are semi-honest third parties that must not collude with any party. `cfg.mpc.active_security` is a Beaver-consistency check, not malicious security.
+- **Threat model.** Semi-honest, dishonest-majority 2PC (and $N$-party additive sharing for the modes that do not use FSS; FSS protocols are 2-party only) in the preprocessing model. The dealer (`"online"` or `"offline"`) and Fission evaluators are semi-honest third parties that must not collude with any party. `cfg.mpc.active_security` is a Beaver-consistency check, not malicious security.
 
 ## Correlated randomness (the dealer)
 
-| Source | Config | Security |
+| Mode | Config | Security |
 |---|---|---|
-| **TTP** (default) | `mpc.provider: "TTP"` | A separate dealer process (`TTPServer`, rank `world_size`) answers requests online. `prix.run` starts it automatically; multi-host deployments run `prix.serve(rank=world_size, ...)`. Each party expands only the stream it shares with the dealer. |
-| **Offline dealer** | `mpc.dealer: true` (dealer process, `prix.dealer.Job`) or `mpc.dealer: "files"` (bundles loaded from files, no dealer process) | Bundles are generated before any input exists and replayed online ([Offline dealer](dealer.md)). |
-| **Simulated dealer** (`TFP`) | `mpc.provider: "TFP"` **plus** an opt-in: `mpc.simulated_dealer: true`, provider `"TFP_INSECURE_SIMULATION"`, or `PRIX_SIMULATED_DEALER=1` | **Insecure.** Both parties derive the dealer's randomness from seeds they share, so each party can compute the other's masks, triples and FSS keys. Kept only to measure costs: its online rounds, bytes and computation equal a real dealer's (a regression test checks this). |
+| **Online dealer** (default) | `mpc.dealer: "online"` | A separate dealer process (`OnlineDealerServer`, rank `world_size`) answers per-operation requests online. `prix.run` starts it automatically; multi-host deployments run `prix.serve(rank=world_size, ...)`. Each party expands only the stream it shares with the dealer. |
+| **Offline dealer** | `mpc.dealer: "offline"` (dealer process `OfflineDealerServer`, `prix.dealer.Job`) or `mpc.dealer: "files"` (bundles loaded from files, no dealer process) | Bundles are generated before any input exists and replayed online ([Offline dealer](dealer.md)). |
+| **Simulated dealer** | `mpc.dealer: "simulated"` **plus** an opt-in: `mpc.simulated_dealer: true` or `PRIX_SIMULATED_DEALER=1` | **Insecure.** Both parties derive the dealer's randomness from seeds they share, so each party can compute the other's masks, triples and FSS keys. Kept only to measure costs: its online rounds, bytes and computation equal a real dealer's (a regression test checks this). |
 
-- `prix.init` **raises** for `TFP` with two or more parties unless one of the opt-ins is set; with the opt-in it logs a `PriX SECURITY WARNING`.
-- A single party (`world_size=1`) silently uses `TFP`: there is nobody to hide its randomness from.
+- `prix.init` **raises** for `mpc.dealer: "simulated"` with two or more parties unless an opt-in (`mpc.simulated_dealer: true` or `PRIX_SIMULATED_DEALER=1`) is set; with the opt-in it logs a `PriX SECURITY WARNING`.
+- A single party (`world_size=1`) silently uses `SimulatedDealer`: there is nobody to hide its randomness from.
 - **Static weights.** Real dealers never see the model. A layer with secret-shared static weights $[W]$ uses masked weights: the dealer deals shares of a random mask $[b]$ and the parties open $\delta = W - b$ **once per static weight** (a one-time setup cost that the simulated dealer does not have). Either party may own the weights (`.make_private(src=0)` or `.make_private(src=1)`).
-- **Single use.** Offline bundles carry a random `bundle_id` that every party must agree on at `replay()`; bundles loaded from bytes or files are recorded in a persistent consumed-bundle ledger (`$PRIX_BUNDLE_LEDGER`, default `~/.cache/prix/consumed_bundles`), so a file cannot be replayed twice. `prix.preprocessing.record()` stores fresh randomness that its own dry run never used.
-- **Key transfer.** The simulated dealer transfers no key material. Benchmark latencies under it include local key generation but not key transfer (`--online-only` / `prix.preprocessing` time the online phase alone); `prix.provider.get_preproc_stats()` reports the bytes a real dealer would send. SIGMA's published GPU latencies *include* key transfer; do not compare device-local PriX timings against them.
+- **Single use.** Offline bundles carry a random `bundle_id` that every party must agree on at `replay()`; bundles loaded from bytes or files are recorded in a persistent consumed-bundle ledger (`$PRIX_BUNDLE_LEDGER`, default `~/.cache/prix/consumed_bundles`), so a file cannot be replayed twice. `prix.dealer.record()` stores fresh randomness that its own dry run never used.
+- **Key transfer.** The simulated dealer transfers no key material. Benchmark latencies under it include local key generation but not key transfer (`--online-only` / `prix.dealer` record & replay time the online phase alone); `prix.dealer.get_preproc_stats()` reports the bytes a real dealer would send. SIGMA's published GPU latencies *include* key transfer; do not compare device-local PriX timings against them.
 
 ## PRGs
 
@@ -28,12 +28,12 @@
   | `aes128-ni` | Stream: AES-128 in counter mode. FSS: fixed-key AES-128 in Matyas-Meyer-Oseas mode, $\mathrm{AES}_K(x) \oplus x$ (a correlation-robust hash; not Davies-Meyer). x86-64 AES-NI + AVX-512 VAES and ARM64 NEON Crypto kernels (`csrc/aes_prng.c`), OpenMP-parallel (`PRIX_AES_THREADS`, default `min(8, cores)`); in-`jit` draws call the same C kernel, so host and device streams agree. |
   | `chacha12` (FSS also `chacha8`, `chacha20`; `fss_prg_rounds`) | ChaCha with 128-bit keys; bit-identical NumPy and XLA versions. |
   | `siphash24` | SipHash-2-4 as a counter-mode PRF with the full 128-bit key (stream PRG only). |
-  | `splitmix64` | **Removed from PriX.** Invertible mixer; a party could recover seeds or DPF keys. Unconditionally rejected by `prix.init`, `prix.set_mode`, the TTP and `prix.dealer.generate`. |
+  | `splitmix64` | **Removed from PriX.** Invertible mixer; a party could recover seeds or DPF keys. Unconditionally rejected by `prix.init`, `prix.set_mode`, the dealer server and `prix.dealer.generate`. |
   | `auto` (default) | `aes128-ni` on the CPU backend when AES-NI is available, otherwise ChaCha12 (e.g. on GPU/TPU). |
 
 - An **explicit** AES request without AES-NI raises; there is no silent fallback.
-- All seeds (party, pairwise PRZS, global, TTP, dealer) are 128 bits from OS entropy.
-- The parties exchange their resolved tags at `prix.init`: if every party asked for `auto` but they resolved differently, all fall back to ChaCha; otherwise a mismatch raises. Each party also sends its PRG profile to the TTP, which rejects mismatches. The resolved tags enter `prix.dealer.config_hash()`, so dealer and parties with different PRGs never match.
+- All seeds (party, pairwise PRZS, global, dealer) are 128 bits from OS entropy.
+- The parties exchange their resolved tags at `prix.init`: if every party asked for `auto` but they resolved differently, all fall back to ChaCha; otherwise a mismatch raises. Each party also sends its PRG profile to the online dealer (`OnlineDealerServer`), which rejects mismatches. The resolved tags enter `prix.dealer.config_hash()`, so dealer and parties with different PRGs never match.
 - The AES library is compiled on first use, named by a hash of its C source, into `$PRIX_CACHE_DIR`, `csrc/` or `~/.cache/prix`; a CPUID check runs before use. Compiled XLA kernels are cached in a per-user `0700` directory (`$PRIX_CACHE_DIR/jax` or `~/.cache/prix/jax`); jit static arguments are public shapes, flags and bit widths, so no share, seed or weight is stored there.
 
 ## Truncation security
@@ -46,10 +46,10 @@ Returns the security-relevant settings of the running session as a plain dict (b
 
 | Key | Meaning |
 |---|---|
-| `provider` | `"TTP"`, `"TFP"`, or `"dealer"` (offline bundles) |
-| `simulated_dealer` | `True` if the insecure simulated dealer provides the randomness |
-| `insecure_truncation` | Always `False` (insecure CrypTen local truncation has been removed) |
-| `secure` | `False` if the simulated dealer is in use |
+| `dealer` | `"online"`, `"offline"`, `"files"`, or `"simulated"` |
+| `simulated_dealer` | `True` if the insecure simulated dealer (`mpc.dealer: "simulated"`) provides the randomness |
+| `plaintext_transport` | `True` if TCP runs between hosts without TLS (`tls=False`) |
+| `secure` | `False` if the simulated dealer or plaintext multi-host TCP is in use |
 | `prng`, `prng_effective` | requested `cfg.mpc.prng` and its resolved tag |
 | `fss_prg`, `fss_prg_effective`, `fss_prg_rounds` | requested `cfg.mpc.fss_prg`, its resolved tag, and the ChaCha rounds (or `None`) |
 | `seed_bits` | PRG key size (128) |
@@ -64,7 +64,7 @@ Returns the security-relevant settings of the running session as a plain dict (b
 
 ## Other components
 
-- **Transport.** Peer-to-peer TCP with a pickle-free wire format. Single-host exemptions apply strictly to loopback interfaces (`127.0.0.0/8`, `::1`, `localhost`), so non-loopback local NIC/LAN addresses and wildcard `PRIX_BIND_HOST` cannot bypass multi-host checks. Multi-host runs require a session secret of at least 16 characters, which authenticates every connection with a mutual HMAC-SHA256 handshake. Mutual TLS binds each certificate to its rank (CN/SAN `prix-rank-{rank}` or pinned fingerprints); the TTP is a rank too and needs its own certificate. Multi-host runs require TLS; `tls=False` opts in to plaintext for cost measurements on a trusted isolated network and is reported by `prix.security_profile()` ([Transports](transports.md#certificates--mutual-tls-reference)).
+- **Transport.** Peer-to-peer TCP with a pickle-free wire format. Single-host exemptions apply strictly to loopback interfaces (`127.0.0.0/8`, `::1`, `localhost`), so non-loopback local NIC/LAN addresses and wildcard `PRIX_BIND_HOST` cannot bypass multi-host checks. Multi-host runs require a session secret of at least 16 characters, which authenticates every connection with a mutual HMAC-SHA256 handshake. Mutual TLS binds each certificate to its rank (CN/SAN `prix-rank-{rank}` or pinned fingerprints); the dealer is a rank too and needs its own certificate. Multi-host runs require TLS; `tls=False` opts in to plaintext for cost measurements on a trusted isolated network and is reported by `prix.security_profile()` ([Transports](transports.md#certificates--mutual-tls-reference)).
 - **Hybrid HE linear layers** (`mpc.he_linear: True` on a 2-party preset, `prix.he`). Secure RNS-BFV backend: $N = 8192$, six 31-bit NTT primes ($\log_2 q \approx 186$), plaintext modulus $t = 2^l$ ($l = 45$ under FSS, 52 otherwise), every returned coefficient masked and flooded with 80 bits of statistical noise, keys/noise/masks from the OS CSPRNG. The server is rank 1, so the model must be secret-shared with `.make_private(src=1)`. Each layer costs one HE round trip for all rows plus one secure comparison (the $\mathbb{Z}_t \to \mathbb{Z}_{2^{64}}$ lift), so the dealer is still needed for those comparison keys. The TenSEAL backend (`mpc.he_backend: "seal"`) is an insecure toy and is rejected. Settings: the `mpc.he_*` keys in [`prix/config/default.yaml`](../prix/config/default.yaml).
 - **`prix.security.malicious_audit()` / `TranscriptAuditor`** is a transcript *consistency/debug check*. It offers **no protection against a malicious party**.
 - **`prix.security.RSS3Share`** (3-party replicated sharing) is experimental and unused by the presets. It raises unless enabled with `PRIX_EXPERIMENTAL_RSS3=1` or `prix.security.enable_experimental_rss3()`. It supports dealerless 3PC `mul` and `matmul` (`@`) with Party-2-assisted wrap-corrected truncation (exact up to 1 ulp for all $|z| < 2^{62}$; `exact_trunc=False` selects the older ABY3 local truncation with failure probability $|z|/2^{63}$), plus `to_additive()` / `from_additive()` conversions and nonlinearities (`relu`, `ltz`, ` softmax`).

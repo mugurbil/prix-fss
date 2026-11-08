@@ -136,8 +136,8 @@ def coalesced_linear(x, layers):
     Fuses weights of `[L_1, ..., L_m]` (each taking `(..., in_features)`) along
     `out_features`. In MPC, this opens `x - a` once instead of `m` times.
 
-    Preserves static masked-weight (`_wview`) metadata so that `TTP` and
-    `prix.dealer` reuse the registered per-layer weight masks without opening
+    Preserves static masked-weight (`_wview`) metadata so that the online and
+    offline dealers reuse the registered per-layer weight masks without opening
     the concatenated weights or falling back to general Beaver triples.
     """
     layers = list(layers)
@@ -146,8 +146,8 @@ def coalesced_linear(x, layers):
     if len(layers) == 1:
         return (layers[0](x),)
     from prix.autograd import is_grad_enabled
+    from prix.dealer import cat_wview
     from prix.pipeline import get_active_pipeline
-    from prix.provider import cat_wview
     import prix.ringprobe as ringprobe
 
     pipe = get_active_pipeline()

@@ -32,8 +32,8 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 | `prix/array.py`, `prix/tensor_ops.py`, `prix/protocols.py`, `prix/circuit.py` | `prix.Array`: secret-shared tensor, tensor views/reductions, arithmetic ring protocols/truncation, and binary/A2B/B2A circuits |
 | `prix/approximations/`, `prix/luts.py` | Nonlinearities (`dispatch`, `elementary`, `activations`, `reductions`) dispatched on `cfg.functions.<fn>.method`; table construction |
 | `prix/fss/` | DPF/DCF protocols (`primitives`, `comparisons`, `truncation`, `wave`): SIGMA comparisons and truncation, Wave LUTs |
-| `prix/provider/` | Correlated randomness (`base`, `ring`, `tfp`, `ttp`): `TupleProvider`, `TrustedFirstParty` (simulated), `TrustedThirdParty` + `TTPClient`/`TTPServer`, ring matmul kernels, interceptors, weight registry |
-| `prix/dealer.py`, `prix/preprocessing.py` | Offline dealer jobs and bundles; record/replay of the offline phase |
+| `prix/dealer/` | Correlated randomness (`base`, `kernels`, `simulated`, `online`, `bundles`, `offline`): `Dealer`, `OnlineDealerServer`/`Client`, `SimulatedDealer`, `OfflineDealerServer`, `Job`, `Trace`/`Bundle`, interceptors, weight registry |
+| `prix/ring.py` | 64-bit fixed-point ring matmul kernels (int8-digit exact matmul for TPU/GPU) |
 | `prix/random.py`, `prix/csrc/aes_prng.c` | PRGs (AES-NI, ChaCha, SipHash); the C library is compiled on first use, so `gcc` is needed for AES |
 | `prix/communicator/` | Transports: `process` (shared memory), `tcp` (HMAC auth, mTLS required between hosts) on the `peer_communicator` base; `wire.py` is the pickle-free format |
 | `prix/evaluator.py` | Fission's plaintext evaluator party |
@@ -49,30 +49,30 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 
 ## How a computation runs
 
-1. `prix.run(fn, world_size=2, mode=...)` starts one process per party, plus a dealer at rank `world_size` (TTP or offline dealer) and any Fission evaluators, then sends each the config snapshot.
+1. `prix.run(fn, world_size=2, mode=...)` starts one process per party, plus a dealer at rank `world_size` (when `mpc.dealer in ("online", "offline")`) and any Fission evaluators, then sends each the config snapshot.
 2. `prix.init` sets up the communicator, exchanges resolved PRG tags and seeds, and refuses insecure settings.
-3. `Array` ops call the provider for correlated randomness, then communicate. Nonlinearities pick their protocol from `prix.cfg`.
+3. `Array` ops call `prix.get_dealer()` for correlated randomness, then communicate. Nonlinearities pick their protocol from `prix.cfg`.
 4. Protocols run as fused XLA kernels over whole tensors, not per-element Python. Keep new work in that shape: `@jit` kernels, no Python loops over elements.
-5. `prix.preprocessing` and `prix.dealer` intercept provider calls to separate the offline and online phases, so a new provider method must work under record/replay and under TTP.
+5. `prix.dealer` (`bundles.py` / `offline.py`) intercepts dealer calls to separate the offline and online phases, so a new dealer method must work under record/replay and under `OnlineDealerServer`.
 
 ## Configuration
 
 - Each preset is deep-merged onto `default.yaml`; names map to files in `PrixConfig._PRESET_FILES`. `sigma`, `curl`, `wave`, `shaft` and `crypten` hold PriX's settings for each protocol family, with secure EGK truncation; `default` and `fss` are PriX's own. `puma` and the paper configurations are variants in `benchmarks/variants_ablation.py`, and HE linear layers are the `mpc.he_linear` switch, not presets.
 - A new preset needs a `_PRESET_FILES` entry, a file in `prix/config/`, and an entry in every mode list that `tests/test_numerics.py::TestPresetLists` checks. Every preset must set `encoder.wavelet_method` explicitly.
 - A preset holds only its mode's `encoder` settings, methods, the parameters those methods read (even when equal to the default) and `mpc` protocol settings; `tests/test_numerics.py` enforces this with a method-to-keys table, which a new method must extend. Other values come from `default.yaml`, so an override that switches `method` on a preset must also set that method's sizes.
-- A new config key belongs in `docs/modes_and_configuration.md`. In a session, `set_mode` deliberately keeps `provider`, `simulated_dealer` and `dealer`.
+- A new config key belongs in `docs/modes_and_configuration.md`. In a session, `set_mode` deliberately keeps `dealer` and `simulated_dealer`.
 
 ## Security invariants
 
 Do not weaken these for convenience, including in tests or benchmarks:
 
-- `TFP` gives each party the other's randomness. It needs an explicit opt-in (`mpc.simulated_dealer`, `PRIX_SIMULATED_DEALER=1`) and is for cost measurement only. Tests opt in per case; benchmarks use `provenance.use_simulated_dealer()` in the parent process.
-- `TTP` is the default. Its dealer must never see inputs or weights: static weights use masked-weight correlations.
+- `mpc.dealer: "simulated"` (`SimulatedDealer`) gives each party the other's randomness. It needs an explicit opt-in (`mpc.simulated_dealer`, `PRIX_SIMULATED_DEALER=1`) and is for cost measurement only. Tests opt in per case; benchmarks use `provenance.use_simulated_dealer()` in the parent process.
+- `mpc.dealer: "online"` (`OnlineDealerServer`) is the default. Its dealer must never see inputs or weights: static weights use masked-weight correlations.
 - PRGs are cryptographic with 128-bit OS-entropy seeds (`auto`, `aes128-ni`, `chacha12`, `siphash24`); non-cryptographic PRGs like SplitMix64 are rejected; an explicit AES request without AES-NI raises rather than falling back.
 - Insecure local truncation (`encoder.truncation: "crypten"`, `encoder.lut_indexing: "crypten"` or `"wave_prob"`, `encoder.lut_shift: "local"`) is unconditionally rejected. PriX uses secure interactive truncation (`egk`, `exact`).
 - Offline bundles are single-use. The transport stays pickle-free, multi-host TCP requires rank-bound TLS (`tls=False` is an explicit, recorded opt-in), and TLS covers the dealer too.
 - Describe guarantees as semi-honest with a non-colluding dealer. `malicious_audit`, `active_security` and RSS3 are not malicious security.
-- A protocol must keep its faithful online cost (rounds and bytes) under both dealers; TFP/TTP equality has a regression test.
+- A protocol must keep its faithful online cost (rounds and bytes) under all four dealer modes (`online`, `offline`, `files`, `simulated`); parity has a regression test.
 
 ## Numbers and benchmarks
 
@@ -93,6 +93,6 @@ Do not weaken these for convenience, including in tests or benchmarks:
 
 ## Change checklist
 
-- Add a regression test. Exercise every affected mode with `prix.run(fn, world_size=2, mode=...)`, under TTP and, where relevant, opted-in TFP.
+- Add a regression test. Exercise every affected mode with `prix.run(fn, world_size=2, mode=...)`, under the default `online` dealer and, where relevant, opted-in `simulated`.
 - Update `docs/` for API or config changes. Version bumps touch both `pyproject.toml` and `prix/__init__.py`; the publish workflow requires both to match the tag.
 - External PRs are for substantial, pre-discussed contributions; small fixes go through issues (`CONTRIBUTING.md`).

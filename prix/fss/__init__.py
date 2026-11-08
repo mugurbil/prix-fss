@@ -8,7 +8,8 @@
 """Function Secret Sharing (FSS) protocols for 2-party MPC in PriX.
 
 All PRG trees are evaluated as fused XLA kernels over whole tensors; keys
-come from the provider (`TFP` simulated dealer or `TTP`). Module map:
+come from the active dealer (`online`, `offline`, `files`, or `simulated`).
+Module map:
 
 Comparisons (`prix.fss.comparisons`, SIGMA, PoPETs 2024):
   - `dpf_gen_jit` / `dpf_eval_lt_jit`: DPF key generation and 1-word-per-level
@@ -42,9 +43,9 @@ Wavelet look-up tables (`prix.fss.wave`, Wave, PoPETs 2025):
     Accepts per-window table stacks `(K, 2, size)` for range-extended
     evaluations.
 
-Dealer (TFP) key generation: `_tfp_dcf_key_jit`, `_tfp_wave_key_jit`,
+Simulated dealer key generation: `_tfp_dcf_key_jit`, `_tfp_wave_key_jit`,
 `_tfp_sigma_tr_key_jit`; preprocessing bytes are accounted through
-`prix.provider._acct_fss_key`.
+`prix.dealer._acct_fss_key`.
 """
 # ruff: noqa: F401
 

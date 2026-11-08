@@ -26,6 +26,7 @@ from prix.array import Array
 import prix.communicator as comm
 from prix.communicator import AsyncCommHandle as AsyncCommHandle
 from prix.config import cfg
+from prix.dealer import get_dealer
 from prix.encoder import DATATYPE
 from prix.encoder import encode as encode
 from prix.encoder import to_jax
@@ -40,8 +41,7 @@ from prix.protocols import _linear_matmul_combine
 from prix.protocols import _sub_jit
 from prix.protocols import _w_src_kw
 from prix.protocols import masked_weights_active
-from prix.provider import _eval_ring_op as _eval_ring_op
-from prix.provider import get_default_provider
+from prix.ring import _eval_ring_op as _eval_ring_op
 from prix.sharding import infer_triple_devices
 
 __all__ = [
@@ -95,7 +95,7 @@ class PipelinedLinearExecutor:
             )
             w_t.precision = cfg.encoder.precision_bits
 
-        provider = get_default_provider()
+        dealer = get_dealer()
         results = []
 
         # Two-stage queues for Round 1 (Beaver opening) and Round 2 (EGK):
@@ -130,7 +130,7 @@ class PipelinedLinearExecutor:
                 masked_weights_active()
                 and is_param
                 and (
-                    not getattr(provider, "MASKED_WEIGHTS", False)
+                    not getattr(dealer, "MASKED_WEIGHTS", False)
                     or getattr(w_t, "_wview", None) is not None
                 )
             ):
@@ -139,7 +139,7 @@ class PipelinedLinearExecutor:
                     dev_b, jax.sharding.NamedSharding
                 ):
                     w_plain = to_jax(w_plain, device=dev_b, dtype=DATATYPE)
-                a, c = provider.generate_linear_triple(
+                a, c = dealer.generate_linear_triple(
                     x_k.size(),
                     w_t.size(),
                     "matmul",
@@ -154,7 +154,7 @@ class PipelinedLinearExecutor:
                 return ("linear", handle, c, y_sh, dev_c, x_k)
 
             # General Beaver triple path
-            a, b, c = provider.generate_additive_triple(
+            a, b, c = dealer.generate_additive_triple(
                 x_k.size(), w_t.size(), "matmul", device=(dev_a, dev_b, dev_c)
             )
             if x_k.size() == w_t.size() and dev_a == dev_b:
@@ -236,17 +236,14 @@ class PipelinedLinearExecutor:
                         else int(w_t.precision)
                     )
                     ringprobe.record("trunc_egk", out.share)
-                    if (
-                        use_fused_kernels()
-                        and hasattr(provider, "egk_rng_and_pre")
-                        and not provider.tracing
-                        and len(provider.tuple_cache) == 0
+                    if use_fused_kernels() and hasattr(
+                        dealer, "egk_rng_and_pre"
                     ):
-                        enc_c_share, r_sh, b_sh = provider.egk_rng_and_pre(
+                        enc_c_share, r_sh, b_sh = dealer.egk_rng_and_pre(
                             out.share, 62, m
                         )
                     else:
-                        r, r_p, b = provider.egk_trunc_pr_rng(
+                        r, r_p, b = dealer.egk_trunc_pr_rng(
                             out.size(), 62, m, device=out.device
                         )
                         enc_c_share = _egk_pre_reveal(

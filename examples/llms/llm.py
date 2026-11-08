@@ -148,13 +148,12 @@ class LLMs:
 def run_llm(
     tensor_size,
     model,
-    fill_cache=False,
     communication=False,
     full=True,
     device=None,
     kv_cache=0,
 ):
-    """Initialize provider cache, run LLM benchmark, and log results."""
+    """Run LLM benchmark and log results."""
     rank = comm.get().get_rank()
     logging.info(f"[Party {rank}][Device] running in {device}")
     logging.info(f"[Party {rank}] Tensor size {tensor_size}")
@@ -170,25 +169,12 @@ def run_llm(
     }
     logging.info(f"[Party {rank}] Config: {filtered_data}")
 
-    provider = prix.mpc.get_default_provider()
-    if fill_cache:
-        logging.info(
-            f"[Party {rank}] Tracing requests for the cache " + "=" * 20
-        )
-        provider.trace_once()
-    else:
-        provider.load_cache()
-
     benches = LLMs(
         model, tensor_size, device=device, full=full, kv_cache=kv_cache
     )
     benches.run()
 
     logging.info(f"[Party {rank}] {benches}")
-
-    if fill_cache:
-        logging.info(f"[Party {rank}] Filling the cache " + "=" * 20)
-        provider.fill_cache()
 
     if communication:
         comm.get().print_communication_stats()

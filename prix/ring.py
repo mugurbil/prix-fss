@@ -53,12 +53,10 @@ def _int64_matmul(a, b):
     cublasDgemmStridedBatched kernel. On TPU (no float64 hardware) the
     int8-limb path `_int64_matmul_int8` is used instead.
     """
-    import prix.provider as _prov
-
-    if _prov._use_int8_matmul():
-        exact_fn, max_k = _prov._int64_matmul_int8, _prov._MATMUL_MAX_K_INT8
+    if _use_int8_matmul():
+        exact_fn, max_k = _int64_matmul_int8, _MATMUL_MAX_K_INT8
     else:
-        exact_fn, max_k = _prov._int64_matmul_exact, _prov._MATMUL_MAX_K_16
+        exact_fn, max_k = _int64_matmul_exact, _MATMUL_MAX_K_16
     k = a.shape[-1]
     if k <= max_k:
         return exact_fn(a, b)
@@ -78,8 +76,6 @@ def _int64_matmul(a, b):
 
 def _int64_matmul_exact(a, b):
     """Exact limb-split matmul for a single chunk with K <= _MATMUL_MAX_K_16."""
-    import prix.provider as _prov
-
     ua = jax.lax.bitcast_convert_type(a, jnp.uint64)
     ub = jax.lax.bitcast_convert_type(b, jnp.uint64)
     k = a.shape[-1]
@@ -89,7 +85,7 @@ def _int64_matmul_exact(a, b):
             ub = ub.reshape((1,) * (ua.ndim - ub.ndim) + ub.shape)
         elif ub.ndim > ua.ndim:
             ua = ua.reshape((1,) * (ub.ndim - ua.ndim) + ua.shape)
-    if k <= _prov._MATMUL_MAX_K_22:
+    if k <= _MATMUL_MAX_K_22:
         mask22 = jnp.uint64((1 << 22) - 1)
         a0 = (ua & mask22).astype(jnp.float64)
         a1 = ((ua >> 22) & mask22).astype(jnp.float64)
@@ -197,9 +193,7 @@ def _gpu_has_fast_fp64() -> bool:
 
 def _use_int8_matmul():
     """True if ring matmuls should use int8 limbs (trace-time decision)."""
-    import prix.provider as _prov
-
-    impl = _prov._MATMUL_IMPL
+    impl = _MATMUL_IMPL
     if impl == "int8":
         return True
     if impl == "f64":
@@ -275,9 +269,7 @@ def _ring_conv(a, b, **conv_kwargs):
     input channels into chunks of at most _MATMUL_MAX_K_INT8 so the int32
     accumulators cannot overflow.
     """
-    import prix.provider as _prov
-
-    if not _prov._use_int8_matmul():
+    if not _use_int8_matmul():
         return jax.lax.conv_general_dilated(a, b, **conv_kwargs)
     groups = conv_kwargs.get("feature_group_count", 1)
     if groups != 1:
@@ -297,15 +289,15 @@ def _ring_conv(a, b, **conv_kwargs):
             axis=1,
         )
     spatial = int(np.prod(b.shape[2:]))
-    max_k = _prov._MATMUL_MAX_K_INT8
+    max_k = _MATMUL_MAX_K_INT8
     if b.shape[1] * spatial <= max_k:
-        return _prov._int64_conv_int8(a, b, conv_kwargs)
+        return _int64_conv_int8(a, b, conv_kwargs)
     # Split input channels: conv is linear in the channel sum.
     c_chunk = max(1, max_k // spatial)
     res = None
     for start in range(0, b.shape[1], c_chunk):
         stop = min(start + c_chunk, b.shape[1])
-        part = _prov._int64_conv_int8(
+        part = _int64_conv_int8(
             jax.lax.slice_in_dim(a, start, stop, axis=1),
             jax.lax.slice_in_dim(b, start, stop, axis=1),
             conv_kwargs,

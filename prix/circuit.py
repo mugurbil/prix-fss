@@ -186,18 +186,14 @@ def _spk_circuit(S, P):
     from prix.array import Array
     from prix.array import Ptype
     import prix.communicator as comm
-    from prix.provider import get_default_provider
+    from prix.dealer import get_dealer
 
-    provider = get_default_provider()
+    dealer = get_dealer()
     s_shape = S.size()
     is_rank0 = comm.get().get_rank() == 0
 
-    if (
-        hasattr(provider, "generate_spk_triples")
-        and not provider.tracing
-        and len(provider.tuple_cache) == 0
-    ):
-        a_all, b_all, c_all = provider.generate_spk_triples(
+    if hasattr(dealer, "generate_spk_triples"):
+        a_all, b_all, c_all = dealer.generate_spk_triples(
             s_shape, k_rounds=__LOG_BITS, device=S.device
         )
         sp_share, ef_share = _spk_round0_pre(S.share, P.share, a_all, b_all)
@@ -215,7 +211,7 @@ def _spk_circuit(S, P):
         sp_share = jnp.stack([S.share, P.share], axis=0)
         sp_shape = (2,) + s_shape
         for i in range(__LOG_BITS):
-            a, b, c = provider.generate_binary_triple(
+            a, b, c = dealer.generate_binary_triple(
                 s_shape, sp_shape, device=S.device
             )
             ef_share = _spk_pre_and_mask(
@@ -354,12 +350,10 @@ def _binary_and(x, y):
     """Perform Beaver AND protocol for binary secret-shared Arrays x and y."""
     from prix.array import Array
     import prix.communicator as comm
-    from prix.provider import get_default_provider
+    from prix.dealer import get_dealer
 
-    provider = get_default_provider()
-    a, b, c = provider.generate_binary_triple(
-        x.size(), y.size(), device=x.device
-    )
+    dealer = get_dealer()
+    a, b, c = dealer.generate_binary_triple(x.size(), y.size(), device=x.device)
     epsilon, delta = Array.reveal_batch([x ^ a, y ^ b])
     c.share = _binary_and_combine(
         c.share, epsilon, delta, a.share, b.share, comm.get().get_rank() == 0
@@ -373,7 +367,7 @@ def _b2a_single_bit(xB):
     from prix.array import Ptype
     import prix.communicator as comm
     from prix.config import cfg
-    from prix.provider import get_default_provider
+    from prix.dealer import get_dealer
 
     if comm.get().get_world_size() < 2:
         return Array(
@@ -384,8 +378,8 @@ def _b2a_single_bit(xB):
             ptype=Ptype.arithmetic,
         )
 
-    provider = get_default_provider()
-    rA, rB = provider.B2A_rng(xB.size(), device=xB.device)
+    dealer = get_dealer()
+    rA, rB = dealer.B2A_rng(xB.size(), device=xB.device)
     if getattr(cfg.mpc, "protocol", "beaver") == "fss":
         from prix import fss
 
@@ -404,13 +398,13 @@ def a2b(self):
     from prix.array import Array
     from prix.array import Ptype
     import prix.communicator as comm
-    from prix.provider import get_default_provider
+    from prix.dealer import get_dealer
 
     world_size = comm.get().get_world_size()
     if world_size == 2:
-        provider = get_default_provider()
+        dealer = get_dealer()
         s_shape = self.size()
-        a, b, c = provider.generate_binary_triple(
+        a, b, c = dealer.generate_binary_triple(
             s_shape, s_shape, device=self.device
         )
         is_rank0 = self.rank == 0
@@ -491,7 +485,7 @@ def ltz(self, nbits=None, widen=False):
     from prix.array import Ptype
     import prix.communicator as comm
     from prix.config import cfg
-    from prix.provider import get_default_provider
+    from prix.dealer import get_dealer
 
     ringprobe.record("cmp", self.share)
     if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
@@ -505,12 +499,8 @@ def ltz(self, nbits=None, widen=False):
         if _cmp_method() == "onehot":
             return _onehot_cmp(self, "ltz", nbits=nbits, widen=widen)
     if comm.get().get_world_size() == 2:
-        provider = get_default_provider()
-        if (
-            hasattr(provider, "generate_ltz_rng_and_pre")
-            and not provider.tracing
-            and len(provider.tuple_cache) == 0
-        ):
+        dealer = get_dealer()
+        if hasattr(dealer, "generate_ltz_rng_and_pre"):
             is_rank0 = self.rank == 0
             (
                 ed_share,
@@ -522,7 +512,7 @@ def ltz(self, nbits=None, widen=False):
                 c_all,
                 rA_sh,
                 rB_sh,
-            ) = provider.generate_ltz_rng_and_pre(self.share, k_rounds=6)
+            ) = dealer.generate_ltz_rng_and_pre(self.share, k_rounds=6)
             ed = comm.get().all_reduce(ed_share, op="bxor")
             sp_share, ef_share = _a2b_post_and_spk_round0_pre(
                 self.share, c0_sh, ed, a0_sh, b0_sh, a_all, b_all, is_rank0

@@ -38,6 +38,8 @@ if __name__ == "__main__":
 | **Share type** | `crypten.mpc.arithmetic` / `crypten.mpc.binary` | `prix.mpc.arithmetic` / `prix.mpc.binary` |
 | **Switch approximations** | Edit the config file | `prix.set_mode("shaft")` or `prix.run(fn, mode="shaft")` |
 | **Temporary config override** | `with cfg.temp_override({...}):` | `with prix.cfg.temp_override({...}):` |
+| **Correlated-randomness dealer** | `cfg.mpc.provider = "TTP"` / `"TFP"`, `crypten.mpc.get_default_provider()` | `cfg.mpc.dealer = "online"` *(default)* \| `"offline"` \| `"files"` \| `"simulated"` *(needs `mpc.simulated_dealer = True`)*; `prix.get_dealer()` |
+| **Offline preprocessing** | `provider.trace()` / `provider.fill_cache()` | `prix.dealer.trace()` + `generate()` *(or `record()` / `replay()`)* |
 | **Neural network modules** | `import crypten.nn as nn` | `import prix.nn as nn` |
 | **Secret-share neural network** | `model.encrypt(src=0)` / `model.decrypt()` | `model.make_private(src=0)` / `model.make_public()` |
 | **Import a PyTorch model** | `crypten.nn.from_pytorch(net, dummy_input)` | `prix.nn.from_pytorch(net)` |
@@ -47,10 +49,10 @@ if __name__ == "__main__":
 
 ## What behaves differently
 
-- **A real dealer is the default.** PriX uses `mpc.provider: "TTP"` and starts the dealer process for you. CrypTen's default, `TFP`, gives each party the other's randomness, so PriX refuses it with two or more parties unless you opt in for cost measurement (`mpc.simulated_dealer: True`). See [Offline dealer](dealer.md) and [Security](security.md).
+- **A real dealer is the default.** PriX defaults to `mpc.dealer: "online"` and starts the dealer process (`OnlineDealerServer`) for you. CrypTen's `cfg.mpc.provider` (`"TTP"` / `"TFP"`) and in-memory `TupleProvider` cache (`fill_cache`) are not used (`cfg.mpc.provider` raises `ValueError`; offline preprocessing uses `prix.dealer` bundles instead). Because CrypTen's default `TFP` gives each party the other's randomness, PriX refuses its equivalent (`mpc.dealer: "simulated"`) with two or more parties unless you opt in for cost measurement (`mpc.simulated_dealer: True`). See [Dealers](dealer.md) and [Security](security.md).
 - **PRGs are cryptographic.** Non-cryptographic PRGs are rejected.
 - **The default preset isn't CrypTen's.** Without `mode="crypten"`, the same code runs PriX's default preset, so accuracy and costs differ. Input ranges differ as well; see [valid input ranges](modes_and_configuration.md).
-- **FSS modes are 2-party only.** The default preset and `mode="crypten"` run with any number of parties, but the FSS modes (`fss`, `sigma`, `wave`, `fusefss`) raise `ValueError` for `world_size=3` or more.
+- **FSS modes are 2-party only.** The default preset and `mode="crypten"` run with any number of parties, but the FSS modes (`fss`, `fss_spline`, `sigma`, `wave`, `fusefss`) raise `ValueError` for `world_size=3` or more.
 - **`crypten` uses PriX's range-reduced softmax.** CrypTen's own softmax inverts the sum of exponentials directly, so its Newton–Raphson reciprocal fails once a row's sum exceeds about 256; PriX widens the reciprocal's range to the row length instead. It also uses secure EGK truncation in place of CrypTen's local truncation.
 - **`from_pytorch` traces with `torch.fx`, not ONNX.** `dummy_input` is optional; when given, the module is run on it once to check it executes. See [Migrating from PyTorch](migrate_pytorch.md).
 - **Save and load don't use pickle.** Files are NumPy `.npz` archives plus a JSON description of the nesting, so they hold arrays, numbers, strings, `None` and nested dicts, lists and tuples, not arbitrary objects.

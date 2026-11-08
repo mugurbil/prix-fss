@@ -16,10 +16,10 @@ import prix
 
 def _profiled():
     from prix.communicator.communicator import Communicator
+    from prix.dealer import get_dealer
     import prix.profiling
-    from prix.provider import get_default_provider
 
-    cls = type(get_default_provider())
+    cls = type(get_dealer())
     before = {n: cls.__dict__.get(n) for n in dir(cls)}
     rng = np.random.default_rng(0)
     x = prix.array(rng.uniform(-2, 2, size=(8, 32)).astype(np.float32), src=0)
@@ -52,7 +52,7 @@ def _profiled():
 class TestProfiling(unittest.TestCase):
     def test_profile_two_parties(self):
         r = prix.run(_profiled, world_size=2, device="cpu")
-        self.assertTrue(r["restored"], "provider methods were not restored")
+        self.assertTrue(r["restored"], "dealer methods were not restored")
         self.assertFalse(r["verbose"])
         self.assertFalse(r["sync"])
         self.assertEqual([p[0] for p in r["parties"]], [0, 1])

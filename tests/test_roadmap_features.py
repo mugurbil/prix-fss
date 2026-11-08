@@ -225,21 +225,21 @@ def _worker_audit_and_flash_and_rag():
 
     x_enc = prix.array(x_np)
     sent_mha = []
-    if prix.cfg.mpc.provider == "TTP" and comm.get().get_rank() == 0:
-        from prix import provider as prov
+    if prix.cfg.mpc.dealer == "online" and comm.get().get_rank() == 0:
+        from prix import dealer
 
-        ttp = prov.TTPClient.get()
-        orig_req = ttp.ttp_request
+        client = dealer.OnlineDealerClient.get()
+        orig_req = client.request
 
         def _spy(func_name, device, *args, **kwargs):
             sent_mha.append(func_name)
             return orig_req(func_name, device, *args, **kwargs)
 
-        ttp.ttp_request = _spy
+        client.request = _spy
         try:
             out_mha_ref = np.asarray(mha_ref(x_enc).reconstruct())
         finally:
-            ttp.ttp_request = orig_req
+            client.request = orig_req
     else:
         out_mha_ref = np.asarray(mha_ref(x_enc).reconstruct())
     out_mha_flash = np.asarray(mha_flash(x_enc).reconstruct())
@@ -277,9 +277,9 @@ def _worker_audit_and_flash_and_rag():
         m_prod = np.asarray(m_lhs.matmul(m_rhs).reconstruct())
     sacrifice_matmul_err = float(np.max(np.abs(m_prod - (m_lhs_np @ m_rhs_np))))
 
-    prov = prix.provider.get_default_provider()
-    a, b, c_tr = prov.generate_additive_triple((2, 3), (3, 2), "matmul")
-    f_tr, g_tr, h_tr = prov.generate_additive_triple((2, 3), (3, 2), "matmul")
+    dlr = prix.dealer.get_dealer()
+    a, b, c_tr = dlr.generate_additive_triple((2, 3), (3, 2), "matmul")
+    f_tr, g_tr, h_tr = dlr.generate_additive_triple((2, 3), (3, 2), "matmul")
     if comm.get().get_rank() == 0:
         c_tr.share = c_tr.share + jnp.int64(1)
     sacrifice_tamper_caught = False

@@ -23,7 +23,7 @@ block (one inference):
   bundle_mb_1p            bytes actually shipped to ONE party (expanded
                           material, pickle-free .npz)
   key_mb_1p / _l128       the seed-compressed size a dealer could send instead
-                          (prix.provider accounting; lambda = 128 for FSS
+                          (prix.dealer accounting; lambda = 128 for FSS
                           seeds), for comparison with SIGMA
   setup_mb_1p             masked-weight setup shipped once per model (shares of
                           b, |W| words)
@@ -109,7 +109,6 @@ def _trace_step(model):
 
 def _party(model, n):
     import prix.dealer as dealer
-    import prix.preprocessing as pp
 
     d, h, ffn, L = MODELS[model]
     np.random.seed(123)
@@ -144,7 +143,7 @@ def _party(model, n):
         c.barrier()
         c.reset_communication_stats()
         t0 = time.perf_counter()
-        with pp.replay(pre):
+        with dealer.replay(pre):
             out = blk(x)
             out.share.block_until_ready()
         t_on = time.perf_counter() - t0

@@ -96,7 +96,8 @@ def permute_reveal_evaluate_share(self, func, **extra):
     if (
         communicator.get_evaluators_size() == 1
         and hasattr(communicator, "_put_to_mailbox")
-        and cfg.mpc.provider == "TFP"
+        and cfg.mpc.dealer == "simulated"
+        and prix.dealer.active() is None
     ):
         arr_np = np.asarray(self.share)
         if func in ("layernorm", "softmax", "log_softmax") and arr_np.ndim > 1:
@@ -114,9 +115,7 @@ def permute_reveal_evaluate_share(self, func, **extra):
             inv_col_perm_np = None
             shuffled_np = flat_np[perm_np]
 
-        eval_rank = communicator.get_world_size() + (
-            1 if communicator.ttp_initialized else 0
-        )
+        eval_rank = communicator.get_world_size() + communicator.dealer_offset
         if communicator.get_rank() == 0:
             communicator.send_obj(
                 {
@@ -538,8 +537,8 @@ def _fourier_series(
     scale_f = float(1 << x.precision)
     inv_scale_f = jnp.float32(1.0 / scale_f)
     period_scaled = jnp.int64(int(round(period_f * scale_f)))
-    provider = prix.get_default_provider()
-    t, u, v = provider.generate_trig_triple(
+    dealer = prix.get_dealer()
+    t, u, v = dealer.generate_trig_triple(
         x.size(), period_f, terms_int, device=x.device
     )
 

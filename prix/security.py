@@ -216,8 +216,8 @@ def verify_beaver_sacrifice(a, b, c, f, g, h, op: str = "mul", *args, **kwargs):
     `t * c - h - op(f, sigma) - op(rho, g) - op(rho, sigma) == 0 (mod 2^64)`.
     Raises `SecurityError` if any entry is non-zero.
     """
-    from prix.provider import _eval_ring_op
     from prix.random import generate_random_ring_element
+    from prix.ring import _eval_ring_op
 
     c_comm = comm.get()
     t_shape = a.share.shape if op == "mul" else ()
@@ -524,7 +524,7 @@ class RSS3Share:
 
     def matmul(self, other, exact_trunc: bool = True):
         """Dealerless 3PC matrix multiplication over Z_{2^64} (2 rounds)."""
-        from prix.provider import _int64_matmul
+        from prix.ring import _int64_matmul
 
         f = self.precision
         if isinstance(other, RSS3Share):

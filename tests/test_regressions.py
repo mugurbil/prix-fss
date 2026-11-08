@@ -69,12 +69,12 @@ def _mha_vs_plaintext():
     return np.asarray(mha.make_private(src=0)(x, x, x).reconstruct()), plain
 
 
-def _ttp_trig_and_perm():
-    assert prix.get_default_provider().NAME == "TTP"
-    provider = prix.get_default_provider()
+def _online_dealer_trig_and_perm():
+    assert prix.get_dealer().NAME == "online"
+    dealer = prix.get_dealer()
     # The trig-triple mask t is uniform over the whole ring (perfect masking
     # of x - t), and u, v are sin/cos of t mod P*2^f
-    t, u, v = provider.generate_trig_triple((32,), 8.0, 8)
+    t, u, v = dealer.generate_trig_triple((32,), 8.0, 8)
     t_raw = np.asarray(prix.comm.get().all_reduce(t.share))
     # P[all in [0, 2^61)] = 8^-32
     assert np.any((t_raw < 0) | (t_raw >= (1 << 61)))
@@ -84,7 +84,7 @@ def _ttp_trig_and_perm():
         u_raw[0] / 65536.0, np.sin(2 * np.pi * t_mod / 8.0), atol=1e-3
     )
     # Verify permutation comes from joint MPC generator and matches parties.
-    perm, inv_perm = provider.generate_permutation((16,))
+    perm, inv_perm = dealer.generate_permutation((16,))
     p_np = np.asarray(perm)
     ip_np = np.asarray(inv_perm)
     assert np.array_equal(p_np[ip_np], np.arange(16))
@@ -92,7 +92,7 @@ def _ttp_trig_and_perm():
     rejected = False
     if prix.comm.get().get_rank() == 0:
         try:
-            prix.provider.TTPClient.get().ttp_request(
+            prix.dealer.OnlineDealerClient.get().request(
                 "_get_additive_PRSS", "cpu", (4,)
             )
         except ValueError:
@@ -186,7 +186,7 @@ def _wave_defer_checks():
     lin_w = np.asarray(jax.device_get(lin.weight))
     lin_b = np.asarray(jax.device_get(lin.bias))
     lin.make_private(src=1)
-    lin(x.reshape(1, 128))  # TTP opens the masked weights once, at first use
+    lin(x.reshape(1, 128))  # dealer opens the masked weights once, at first use
 
     def cost(fn):
         c.reset_communication_stats()
@@ -219,8 +219,8 @@ def _wave_defer_checks():
 
 def _fusefss_checks():
     """FuseFSS spline gates: one opening + one truncation per nonlinearity."""
-    from prix.provider import get_preproc_stats
-    from prix.provider import reset_preproc_stats
+    from prix.dealer import get_preproc_stats
+    from prix.dealer import reset_preproc_stats
 
     c = prix.comm.get()
     c.set_verbosity(True)
@@ -251,8 +251,8 @@ def _fusefss_checks():
 
 def _fusefss_defer_checks():
     """Deferred spline shift: 1-round gate, then downstream consumers."""
-    from prix.provider import get_preproc_stats
-    from prix.provider import reset_preproc_stats
+    from prix.dealer import get_preproc_stats
+    from prix.dealer import reset_preproc_stats
 
     c = prix.comm.get()
     c.set_verbosity(True)
@@ -432,17 +432,17 @@ class TestRegressions(unittest.TestCase):
                 np.asarray(layer(x)).shape, x.shape, type(layer).__name__
             )
 
-    def test_ttp_hardening_and_trig_triple(self):
-        prev_provider = prix.cfg.mpc.provider
+    def test_online_dealer_hardening_and_trig_triple(self):
+        prev_dealer = prix.cfg.mpc.dealer
         try:
-            prix.cfg.mpc.provider = "TTP"
+            prix.cfg.mpc.dealer = "online"
             rejected, perm = prix.run(
-                _ttp_trig_and_perm, world_size=2, timeout=180
+                _online_dealer_trig_and_perm, world_size=2, timeout=180
             )
             self.assertTrue(rejected)
             self.assertEqual(sorted(perm.tolist()), list(range(16)))
         finally:
-            prix.cfg.mpc.provider = prev_provider
+            prix.cfg.mpc.dealer = prev_dealer
 
     def test_lut_cache_hardening(self):
         import os
@@ -496,14 +496,14 @@ class TestRegressions(unittest.TestCase):
         np.testing.assert_allclose(relu_o, np.maximum(x_np, 0.0), atol=1e-2)
         np.testing.assert_allclose(div_o, x_np / div_np, atol=1e-2)
 
-    def test_fission_multi_evaluator_and_ttp(self):
+    def test_fission_multi_evaluator_and_online_dealer(self):
         from scipy.special import erf
 
-        for eval_size, prov in ((2, "TFP"), (1, "TTP")):
+        for eval_size, dlr in ((2, "simulated"), (1, "online")):
             x_np, g, sm, ln = _run_preset(
                 _fission_multi_eval,
                 "fission",
-                {"mpc.provider": prov},
+                {"mpc.dealer": dlr},
                 timeout=180,
                 evaluator_size=eval_size,
             )
@@ -636,12 +636,12 @@ class TestRegressions(unittest.TestCase):
                 self.assertEqual(py_deps, req_deps)
 
     def test_sigma_fss_protocol(self):
-        for prov in ("TFP", "TTP"):
-            self._sigma_fss_protocol(prov)
+        for dlr in ("simulated", "online"):
+            self._sigma_fss_protocol(dlr)
 
-    def _sigma_fss_protocol(self, prov):
+    def _sigma_fss_protocol(self, dlr):
         res = _run_preset(
-            _sigma_fss_checks, "sigma", {"mpc.provider": prov}, timeout=180
+            _sigma_fss_checks, "sigma", {"mpc.dealer": dlr}, timeout=180
         )
         x_np = res["x_np"]
         relu_rounds, relu_bytes, relu_out = res["relu"]
@@ -666,22 +666,22 @@ class TestRegressions(unittest.TestCase):
 
         emb_bytes, emb_got, emb_plain = res["emb"]
         # Static-weight triple: 4 indices (32B) + 4*64 one-hot (2048B) opened.
-        # A real dealer (TTP) also opens masked W - b once at setup (8192B).
+        # A real dealer also opens masked W - b once at setup (8192B).
         self.assertEqual(
             emb_bytes,
-            4 * 8 + 4 * 64 * 8 + (64 * 16 * 8 if prov == "TTP" else 0),
-            prov,
+            4 * 8 + 4 * 64 * 8 + (64 * 16 * 8 if dlr == "online" else 0),
+            dlr,
         )
         np.testing.assert_allclose(emb_got, emb_plain, atol=1e-3)
 
     def test_wave_fss_lut_protocol(self):
         from scipy.special import erf
 
-        for prov in ("TFP", "TTP"):
+        for dlr in ("simulated", "online"):
             res = _run_preset(
                 _wave_fss_lut_checks,
                 "wave",
-                {"mpc.provider": prov},
+                {"mpc.dealer": dlr},
                 timeout=180,
             )
             x64 = res["x_np"].astype(np.float64)
@@ -690,19 +690,19 @@ class TestRegressions(unittest.TestCase):
             bior_rounds, bior_bytes, bior_out = res["bior"]
             # Wave's 2 rounds (8B R1 + 32B R2): the preset defers the final
             # >> s into the next product's secure truncation.
-            self.assertEqual(bior_rounds, 2, f"{prov}:bior_rounds")
-            self.assertEqual(bior_bytes, 128 * 40, f"{prov}:bior_bytes")
+            self.assertEqual(bior_rounds, 2, f"{dlr}:bior_rounds")
+            self.assertEqual(bior_bytes, 128 * 40, f"{dlr}:bior_bytes")
             np.testing.assert_allclose(
-                bior_out, gelu_ref, atol=0.015, err_msg=f"{prov}:bior_acc"
+                bior_out, gelu_ref, atol=0.015, err_msg=f"{dlr}:bior_acc"
             )
 
             haar_rounds, haar_bytes, haar_out = res["haar"]
-            self.assertEqual(haar_rounds, 2, f"{prov}:haar_rounds")
+            self.assertEqual(haar_rounds, 2, f"{dlr}:haar_rounds")
             self.assertEqual(
-                haar_bytes, 128 * 24, f"{prov}:haar_bytes"
+                haar_bytes, 128 * 24, f"{dlr}:haar_bytes"
             )  # 24 B/elem (8B R1 + 16B R2)
             np.testing.assert_allclose(
-                haar_out, gelu_ref, atol=0.03, err_msg=f"{prov}:haar_acc"
+                haar_out, gelu_ref, atol=0.03, err_msg=f"{dlr}:haar_acc"
             )
 
     def test_wave_bior_deferred_shift(self):
@@ -717,23 +717,23 @@ class TestRegressions(unittest.TestCase):
 
         f = int(prix.cfg.encoder.precision_bits)
         results = {}
-        for prov in ("TFP", "TTP"):
+        for dlr in ("simulated", "online"):
             res = _run_preset(
                 _wave_defer_checks,
                 "wave",
                 {
-                    "mpc.provider": prov,
+                    "mpc.dealer": dlr,
                     "encoder.bior_defer_shift": True,
                     "encoder.bior_scale_bits": 8,
                 },
                 timeout=300,
             )
-            results[prov] = res
+            results[dlr] = res
             x, z, w = res["x"], res["z"], res["w"].astype(np.float64)
             g = gelu(x)
             rounds, nbytes, extra, y = res["lut"]
-            self.assertEqual((rounds, nbytes, extra), (2, 128 * 40, 8), prov)
-            np.testing.assert_allclose(y, g, atol=0.015, err_msg=prov)
+            self.assertEqual((rounds, nbytes, extra), (2, 128 * 40, 8), dlr)
+            np.testing.assert_allclose(y, g, atol=0.015, err_msg=dlr)
             lin = res["lin_w"].astype(np.float64) @ g + res["lin_b"]
             refs = {
                 "mul_priv": (g * z, 0.05),
@@ -752,7 +752,7 @@ class TestRegressions(unittest.TestCase):
             mul_rounds = res["ref_mul"]
             for name, (ref, tol) in refs.items():
                 r, _, prec, got = res[name]
-                msg = f"{prov}:{name}"
+                msg = f"{dlr}:{name}"
                 if name == "ltz":
                     # |gelu| < tol near its minimum and zero: sign is fuzzy.
                     sure = np.abs(g) > 0.015
@@ -763,17 +763,23 @@ class TestRegressions(unittest.TestCase):
                 np.testing.assert_allclose(
                     got.reshape(ref.shape), ref, atol=tol, err_msg=msg
                 )
-                if name in ("mul_priv", "rmul_priv", "linear", "matmul_pub"):
+                if name in (
+                    "mul_priv",
+                    "rmul_priv",
+                    "linear",
+                    "matmul_pub",
+                    "square",
+                ):
                     # The deferred >> s folds into the product's truncation.
                     self.assertEqual(prec, f, msg)
                 if name in ("mul_priv", "rmul_priv"):
                     self.assertEqual(r, mul_rounds, msg)
-                if name in ("add", "cat", "square"):
+                if name in ("add", "cat"):
                     self.assertEqual(prec, f + 8, msg)  # still deferred
         # A real dealer runs the same online protocol as the simulated one.
-        for name, v in results["TFP"].items():
+        for name, v in results["simulated"].items():
             if isinstance(v, tuple):
-                self.assertEqual(v[:3], results["TTP"][name][:3], name)
+                self.assertEqual(v[:3], results["online"][name][:3], name)
 
     def test_fusefss_spline_gates(self):
         # FuseFSS (preset fusefss): GeLU, SiLU and nExp are one fused spline
@@ -791,33 +797,34 @@ class TestRegressions(unittest.TestCase):
             "exp": (np.exp, 1e-3),
         }
         results = {}
-        for prov in ("TFP", "TTP"):
+        for dlr in ("simulated", "online"):
             res = _run_preset(
-                _fusefss_checks, "fusefss", {"mpc.provider": prov}, timeout=600
+                _fusefss_checks, "fusefss", {"mpc.dealer": dlr}, timeout=600
             )
-            results[prov] = res
+            results[dlr] = res
             for name, (fn, tol) in refs.items():
                 x, y, rounds, nbytes, _ = res[name]
                 np.testing.assert_allclose(
-                    y, fn(x.astype(np.float64)), atol=tol, err_msg=prov + name
+                    y, fn(x.astype(np.float64)), atol=tol, err_msg=dlr + name
                 )
-                self.assertEqual(rounds, 3, f"{prov}:{name}:rounds")
-                self.assertEqual(nbytes, x.size * 24, f"{prov}:{name}:bytes")
+                self.assertEqual(rounds, 3, f"{dlr}:{name}:rounds")
+                self.assertEqual(nbytes, x.size * 24, f"{dlr}:{name}:bytes")
             x, y, _, _, _ = res["softmax"]
             e = np.exp(x - x.max(-1, keepdims=True))
             np.testing.assert_allclose(
-                y, e / e.sum(-1, keepdims=True), atol=0.03, err_msg=prov
+                y, e / e.sum(-1, keepdims=True), atol=0.03, err_msg=dlr
             )
         # A real dealer runs the same online protocol as the simulated one.
-        for name, v in results["TFP"].items():
-            self.assertEqual(v[2:4], results["TTP"][name][2:4], name)
-        # Key accounting (TFP): one vector DCF of 14 levels per GeLU element
-        # (shared by all 10 interval starts) plus the ARS key: under 1.5 KB.
+        for name, v in results["simulated"].items():
+            self.assertEqual(v[2:4], results["online"][name][2:4], name)
+        # Key accounting (simulated): one vector DCF of 14 levels per GeLU
+        # element (shared by all 10 interval starts) plus the ARS key: under
+        # 1.5 KB.
         from prix.fss import spline
 
         bits = spline.spline_key_bits(256, 3, 14)
-        self.assertGreaterEqual(results["TFP"]["gelu"][4], bits)
-        self.assertLess(results["TFP"]["gelu"][4], 256 * 1100 * 8)
+        self.assertGreaterEqual(results["simulated"]["gelu"][4], bits)
+        self.assertLess(results["simulated"]["gelu"][4], 256 * 1100 * 8)
 
     def test_fusefss_spline_deferred_shift(self):
         from scipy.special import erf
@@ -825,59 +832,61 @@ class TestRegressions(unittest.TestCase):
         from prix.fss import spline
 
         results = {}
-        for prov in ("TFP", "TTP"):
+        for dlr in ("simulated", "online"):
             res = _run_preset(
                 _fusefss_defer_checks,
                 "fusefss",
-                {"mpc.provider": prov, "encoder.spline_defer_shift": True},
+                {"mpc.dealer": dlr, "encoder.spline_defer_shift": True},
                 timeout=600,
             )
-            results[prov] = res
+            results[dlr] = res
             x_np = res["x"]
             w_np = res["w"]
             g_rounds, g_bytes, g_preproc_bits, g_prec, g_rec = res["gelu"]
-            self.assertEqual(g_rounds, 1, f"{prov}:gelu:rounds")
-            self.assertEqual(g_bytes, 256 * 8, f"{prov}:gelu:bytes")
-            self.assertEqual(g_prec, 30, f"{prov}:gelu:prec")
+            self.assertEqual(g_rounds, 1, f"{dlr}:gelu:rounds")
+            self.assertEqual(g_bytes, 256 * 8, f"{dlr}:gelu:bytes")
+            self.assertEqual(g_prec, 30, f"{dlr}:gelu:prec")
             ref_gelu = (
                 0.5
                 * x_np.astype(np.float64)
                 * (1.0 + erf(x_np.astype(np.float64) / np.sqrt(2.0)))
             )
             np.testing.assert_allclose(
-                g_rec, ref_gelu, atol=2e-3, err_msg=f"{prov}:gelu:acc"
+                g_rec, ref_gelu, atol=2e-3, err_msg=f"{dlr}:gelu:acc"
             )
 
             m_rounds, m_bytes, m_prec, m_rec = res["matmul"]
-            self.assertEqual(m_rounds, 3, f"{prov}:matmul:rounds")
-            self.assertEqual(m_prec, 16, f"{prov}:matmul:prec")
+            self.assertEqual(m_rounds, 3, f"{dlr}:matmul:rounds")
+            self.assertEqual(m_prec, 16, f"{dlr}:matmul:prec")
             ref_matmul = ref_gelu.reshape(16, 16) @ w_np.astype(np.float64)
             np.testing.assert_allclose(
-                m_rec, ref_matmul, atol=5e-3, err_msg=f"{prov}:matmul:acc"
+                m_rec, ref_matmul, atol=5e-3, err_msg=f"{dlr}:matmul:acc"
             )
 
             s_prec, s_rec = res["softmax"]
-            self.assertEqual(s_prec, 16, f"{prov}:softmax:prec")
+            self.assertEqual(s_prec, 16, f"{dlr}:softmax:prec")
             sm_f64 = res["sm"].astype(np.float64)
             e = np.exp(sm_f64 - sm_f64.max(-1, keepdims=True))
             np.testing.assert_allclose(
                 s_rec,
                 e / e.sum(-1, keepdims=True),
                 atol=0.03,
-                err_msg=f"{prov}:softmax:acc",
+                err_msg=f"{dlr}:softmax:acc",
             )
 
-        # TFP and TTP online rounds and bytes match
-        self.assertEqual(results["TFP"]["gelu"][:2], results["TTP"]["gelu"][:2])
+        # simulated and online dealer rounds and bytes match
         self.assertEqual(
-            results["TFP"]["matmul"][:2], results["TTP"]["matmul"][:2]
+            results["simulated"]["gelu"][:2], results["online"]["gelu"][:2]
+        )
+        self.assertEqual(
+            results["simulated"]["matmul"][:2], results["online"]["matmul"][:2]
         )
 
-        # Standalone 1-round key size under TFP (no ARS key needed: 600 B/elem)
+        # Standalone 1-round key size under simulated (no ARS key needed)
         expected_key_bits = spline.spline_key_bits(256, 3, 14)
-        bits_tfp = results["TFP"]["gelu"][2]
-        msg = f"expected {expected_key_bits} bits, got {bits_tfp}"
-        self.assertEqual(bits_tfp, expected_key_bits, msg)
+        bits_sim = results["simulated"]["gelu"][2]
+        msg = f"expected {expected_key_bits} bits, got {bits_sim}"
+        self.assertEqual(bits_sim, expected_key_bits, msg)
 
     def test_prng_cpu_gpu_stream_sync_and_siphash(self):
         from prix.random import PRNGGenerator
@@ -944,44 +953,6 @@ class TestRegressions(unittest.TestCase):
         np.testing.assert_allclose(res["prod"], res["prod_ref"], atol=1e-2)
         np.testing.assert_allclose(res["gelu"], res["gelu_ref"], atol=2e-2)
 
-    def test_tuple_provider_pickle_free_cache(self):
-        res = prix.run(
-            _tuple_cache_check, world_size=2, mode="crypten", timeout=120
-        )
-        np.testing.assert_allclose(
-            res["cached_prod"], res["prod_ref"], atol=1e-2
-        )
-        self.assertFalse(res["shares_reused"])
-
-
-def _tuple_cache_check():
-    provider = prix.get_default_provider()
-    rng = np.random.default_rng(99)
-    a_np = rng.uniform(-1.0, 1.0, size=(4, 4)).astype(np.float32)
-    b_np = rng.uniform(-1.0, 1.0, size=(4, 4)).astype(np.float32)
-    a = prix.array(a_np)
-    b = prix.array(b_np)
-
-    provider.trace(True)
-    _ = a * b
-    _ = a * b
-    provider.trace(False)
-    provider.fill_cache()
-    provider.load_cache()
-    t1 = provider.generate_additive_triple((4, 4), (4, 4), "mul")
-    t2 = provider.generate_additive_triple((4, 4), (4, 4), "mul")
-    shares_reused = bool(
-        np.array_equal(np.asarray(t1[0].share), np.asarray(t2[0].share))
-    )
-    provider.load_cache()
-    cached_prod = np.asarray((a * b).reconstruct())
-    provider.remove_cache()
-    return {
-        "cached_prod": cached_prod,
-        "prod_ref": a_np * b_np,
-        "shares_reused": shares_reused,
-    }
-
 
 def _basic_2pc_siphash_check():
     from scipy.special import erf
@@ -1002,10 +973,10 @@ def _basic_2pc_siphash_check():
 
 
 def _prg_checks():
+    from prix.dealer import get_dealer
+    from prix.dealer import get_preproc_stats
+    from prix.dealer import reset_preproc_stats
     from prix.fss import fss_prg_lanes
-    from prix.provider import get_default_provider
-    from prix.provider import get_preproc_stats
-    from prix.provider import reset_preproc_stats
 
     c = prix.comm.get()
     c.set_verbosity(True)
@@ -1021,7 +992,7 @@ def _prg_checks():
     )._ltz()
     return {
         "lanes": fss_prg_lanes(),
-        "provider": type(get_default_provider()).__name__,
+        "dealer": type(get_dealer()).__name__,
         "x": x_np,
         "gelu": np.asarray(y.reconstruct()),
         "rounds": rounds,
@@ -1053,27 +1024,28 @@ class TestChaChaPRG(unittest.TestCase):
                 _prg_checks,
                 mode,
                 {
-                    "mpc.provider": "TFP",
+                    "mpc.dealer": "simulated",
                     "mpc.fss_prg": "chacha8",
                 },
             )
             self.assertEqual(base["lanes"], 2)
-            for prov in ("TFP", "TTP"):
+            for dlr in ("simulated", "online"):
                 # ChaCha kernels compile/run slower than SplitMix64; shared
                 # GitHub runners need > 300 s (~100 s on a workstation).
                 res = _run_preset(
                     _prg_checks,
                     mode,
-                    {"mpc.provider": prov, "mpc.fss_prg": "chacha"},
+                    {"mpc.dealer": dlr, "mpc.fss_prg": "chacha"},
                     timeout=900,
                 )
-                tag = f"{mode}/{prov}"
+                tag = f"{mode}/{dlr}"
                 self.assertEqual(res["lanes"], 2, tag)
                 self.assertEqual(
-                    res["provider"],
-                    {"TFP": "TrustedFirstParty", "TTP": "TrustedThirdParty"}[
-                        prov
-                    ],
+                    res["dealer"],
+                    {
+                        "simulated": "SimulatedDealer",
+                        "online": "OnlineDealer",
+                    }[dlr],
                     tag,
                 )
                 x64 = res["x"].astype(np.float64)
@@ -1098,7 +1070,7 @@ class TestChaChaPRG(unittest.TestCase):
                     (base["rounds"], base["bytes"]),
                     tag,
                 )
-                if prov == "TFP":
+                if dlr == "simulated":
                     # With 128-bit seeds the produced key IS the lambda=128 key.
                     self.assertEqual(res["key"][0], res["key"][1], tag)
                     self.assertEqual(res["key"][1], base["key"][1], tag)
@@ -1120,7 +1092,7 @@ def _run_preset(fn, mode, overrides, timeout=300, **run_kwargs):
         prix.cfg.load_config(mode)
         for k, v in overrides.items():
             setattr(prix.cfg, k, v)
-        if str(prix.cfg.mpc.provider).upper() == "TFP":
+        if str(prix.cfg.mpc.dealer).lower() == "simulated":
             prix.cfg.mpc.simulated_dealer = (
                 True  # the simulated dealer is an explicit opt-in
             )
@@ -1128,8 +1100,8 @@ def _run_preset(fn, mode, overrides, timeout=300, **run_kwargs):
 
 
 def _default_preset_checks():
-    from prix.provider import get_preproc_stats
-    from prix.provider import reset_preproc_stats
+    from prix.dealer import get_preproc_stats
+    from prix.dealer import reset_preproc_stats
 
     c = prix.comm.get()
     c.set_verbosity(True)
@@ -1208,8 +1180,8 @@ def _default_preset_checks():
 
 
 def _sigma_key_size_check():
-    from prix.provider import get_preproc_stats
-    from prix.provider import reset_preproc_stats
+    from prix.dealer import get_preproc_stats
+    from prix.dealer import reset_preproc_stats
 
     x = prix.array(np.linspace(-3.5, 3.5, 1000, dtype=np.float32), src=0)
     _ = x.gelu()
@@ -1219,13 +1191,13 @@ def _sigma_key_size_check():
 
 
 class TestDefaultPreset(unittest.TestCase):
-    def test_default_preset_tfp_and_ttp(self):
+    def test_default_preset_simulated_and_online(self):
         from scipy.special import erf
 
-        ref_tfp = None
-        for prov in ("TFP", "TTP"):
+        ref_sim = None
+        for dlr in ("simulated", "online"):
             res = _run_preset(
-                _default_preset_checks, "fss", {"mpc.provider": prov}
+                _default_preset_checks, "fss", {"mpc.dealer": dlr}
             )
 
             # (a) Tail-safe Wave-indexed spline GeLU: 3 rounds, 56.25 B/elem,
@@ -1233,24 +1205,24 @@ class TestDefaultPreset(unittest.TestCase):
             rounds, nbytes, gelu, key_bytes = res["gelu"]
             x64 = res["x_np"].astype(np.float64)
             gelu_ref = 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0)))
-            self.assertEqual(rounds, 3, prov)
-            self.assertEqual(nbytes, 14400, prov)  # 256 x 56.25 B
+            self.assertEqual(rounds, 3, dlr)
+            self.assertEqual(nbytes, 14400, dlr)  # 256 x 56.25 B
             np.testing.assert_allclose(
                 res["gelu_tails"],
                 [0.0, 0.0, 9.0, 46.0],
                 atol=2e-3,
-                err_msg=prov,
+                err_msg=dlr,
             )
-            np.testing.assert_allclose(gelu, gelu_ref, atol=5e-3, err_msg=prov)
-            if prov == "TFP":
+            np.testing.assert_allclose(gelu, gelu_ref, atol=5e-3, err_msg=dlr)
+            if dlr == "simulated":
                 self.assertGreater(
                     key_bytes, 0
                 )  # accounting active under the simulated dealer
-                ref_tfp = gelu
+                ref_sim = gelu
             else:
-                # TTP must run the same protocol as TFP (keys from dealer).
+                # Online dealer must run the same protocol as simulated.
                 np.testing.assert_allclose(
-                    gelu, ref_tfp, atol=2e-4, err_msg="TTP vs TFP"
+                    gelu, ref_sim, atol=2e-4, err_msg="online vs simulated"
                 )
 
             # (b) Softmax rows sum to 1 even when the denominator is ~128.
@@ -1260,38 +1232,39 @@ class TestDefaultPreset(unittest.TestCase):
                 res["softmax"],
                 e / e.sum(-1, keepdims=True),
                 atol=1e-3,
-                err_msg=prov,
+                err_msg=dlr,
             )
             np.testing.assert_allclose(
-                res["softmax"].sum(-1), 1.0, atol=5e-3, err_msg=prov
+                res["softmax"].sum(-1), 1.0, atol=5e-3, err_msg=dlr
             )
 
             # (c) inv_sqrt over [0.005, 60000] within 3e-3 rel err, 3 rounds.
             inv_rounds, inv = res["inv_sqrt"]
             v = res["inv_sqrt_in"].astype(np.float64)
-            self.assertEqual(inv_rounds, 3, prov)
+            self.assertEqual(inv_rounds, 3, dlr)
             np.testing.assert_allclose(
-                inv, v**-0.5, rtol=3e-3, atol=2.0**-15, err_msg=prov
+                inv, v**-0.5, rtol=3e-3, atol=2.0**-15, err_msg=dlr
             )  # + 2 ULP output quantisation
 
             # (d) Per-window tables are bit-exact with separate evaluations.
             stacked, separate = res["per_window"]
             np.testing.assert_allclose(
-                stacked, separate, atol=4e-5, err_msg=prov
+                stacked, separate, atol=4e-5, err_msg=dlr
             )  # masks differ -> last-ULP rounding
 
             # (e) 48-bit comparisons are exact for |x| < 2^30.
             np.testing.assert_array_equal(
-                res["ltz_ok"], np.array([1.0, 0.0, 1.0, 0.0]), err_msg=prov
+                res["ltz_ok"], np.array([1.0, 0.0, 1.0, 0.0]), err_msg=dlr
             )
 
     def test_sigma_key_size_matches_paper(self):
         # SIGMA (PoPETs 2024) Table 2 reports a 1.43 KB GeLU key at lambda=128.
-        # Key accounting runs under TFP (a real dealer sends the same keys).
+        # Key accounting runs under simulated (a real dealer sends the same
+        # keys).
         key_per_elem = _run_preset(
             _sigma_key_size_check,
             "sigma",
-            {"mpc.provider": "TFP"},
+            {"mpc.dealer": "simulated"},
             timeout=180,
         )
         self.assertAlmostEqual(key_per_elem / 1430.0, 1.0, delta=0.05)
@@ -1414,7 +1387,7 @@ class TestSoftmaxDenominator(unittest.TestCase):
         # 0.9999..., which must not select a reciprocal or log bin below 1.
         for mode in ("fusefss", "sigma", "default"):
             s, p, lp = _run_preset(
-                _near_one_hot_softmax, mode, {"mpc.provider": "TFP"}
+                _near_one_hot_softmax, mode, {"mpc.dealer": "simulated"}
             )
             e = np.exp(s - s.max(-1, keepdims=True))
             ref = e / e.sum(-1, keepdims=True)
@@ -1517,14 +1490,14 @@ class TestSigmaARS(unittest.TestCase):
     """`sigma` preset: products use SIGMA's faithful ARS, not TruncPr."""
 
     def test_sigma_products_are_exact_floor(self):
-        for prov in ("TFP", "TTP"):
+        for dlr in ("simulated", "online"):
             a_i, b_i, got = _run_preset(
-                _sigma_ars_values, "sigma", {"mpc.provider": prov}
+                _sigma_ars_values, "sigma", {"mpc.dealer": dlr}
             )
             exact = (
                 np.floor((a_i * b_i) / 2.0**16) / 2.0**16
             )  # floor(a*b*2^16) at f = 16
-            np.testing.assert_array_equal(got, exact, err_msg=prov)
+            np.testing.assert_array_equal(got, exact, err_msg=dlr)
 
 
 def _chacha_party():
@@ -1936,7 +1909,7 @@ class TestOptimizations(unittest.TestCase):
     def test_auto_int8_matmul_gpu_selection(self):
         import unittest.mock as mock
 
-        import prix.provider as provider_mod
+        import prix.ring as ring_mod
 
         FakeT4 = type(
             "FakeDev", (), {"platform": "gpu", "device_kind": "Tesla T4"}
@@ -1948,9 +1921,9 @@ class TestOptimizations(unittest.TestCase):
         )
         with mock.patch("jax.default_backend", return_value="gpu"):
             with mock.patch("jax.devices", return_value=[FakeT4()]):
-                self.assertTrue(provider_mod._use_int8_matmul())
+                self.assertTrue(ring_mod._use_int8_matmul())
             with mock.patch("jax.devices", return_value=[FakeA100()]):
-                self.assertFalse(provider_mod._use_int8_matmul())
+                self.assertFalse(ring_mod._use_int8_matmul())
 
 
 if __name__ == "__main__":

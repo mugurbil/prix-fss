@@ -29,8 +29,10 @@ import numpy as np
 import prix
 from prix.communicator.process_communicator import InProcessCommunicator
 from prix.config import cfg
+from prix.dealer import OfflineDealerServer
+from prix.dealer import OnlineDealerClient
+from prix.dealer import OnlineDealerServer
 from prix.evaluator import EvaluatorServer
-from prix.provider import TTPServer
 
 
 def _to_host_return_value(val):
@@ -144,7 +146,7 @@ def _dumps(obj):
 # libtpu lets only one process own a TPU chip, so on a TPU VM every party
 # process is pinned to its own chip through the libtpu environment (the TPU
 # analogue of CUDA_VISIBLE_DEVICES). Processes without a chip (extra parties,
-# the TTP and evaluators) run on CPU. Ring arithmetic is exact mod 2^64 on
+# the dealer and evaluators) run on CPU. Ring arithmetic is exact mod 2^64 on
 # every backend, so parties on different backends interoperate.
 # ==============================================================================
 
@@ -290,7 +292,7 @@ def _apply_process_env(env):
 
 
 # ==============================================================================
-# Optional core pinning: every local process (parties, TTP / dealer,
+# Optional core pinning: every local process (parties, dealer,
 # evaluators) gets a disjoint set of CPUs, so parties sharing one host do not
 # compete for the same cores and per-party CPU time is comparable to a
 # deployment on separate machines.
@@ -316,7 +318,7 @@ def plan_cpu_sets(
 
     `pin_cores` is True / False, None (read PRIX_PIN_CORES), or an explicit
     list with one CPU list per process. By default the CPUs this process may
-    use are split evenly (rank order: parties, then TTP, then evaluators);
+    use are split evenly (rank order: parties, then dealer, then evaluators);
     `cores_per_process` (or PRIX_PIN_CORES_PER_PROCESS) caps each set. Raises
     ValueError when there are fewer CPUs than processes.
     """
@@ -420,7 +422,7 @@ def runtime_env():
 def _forget_inherited_session():
     """Drop a PriX session copied into this process by fork."""
     from prix import communicator as _comm
-    from prix import provider as _prov
+    from prix import dealer as _dealer
 
     for cls in _comm._TRANSPORTS.values():
         if cls.is_initialized():
@@ -428,7 +430,9 @@ def _forget_inherited_session():
                 cls._instance = None
             if hasattr(cls, "tls"):
                 cls.tls = threading.local()
-    _prov.TTPClient._TTPClient__instance = None
+    OnlineDealerClient._reset()
+    _dealer._DEALER_INSTANCES.clear()
+    _dealer.reset_dealer_session()
     try:
         from prix.evaluator import EvaluatorClient
 
@@ -438,7 +442,7 @@ def _forget_inherited_session():
             setattr(EvaluatorClient, attr, None)
     except Exception:  # noqa: BLE001
         pass
-    _prov.reset_weight_registry()
+    _dealer.reset_weight_registry()
 
 
 # Exception types `join()` re-raises as themselves; others become RuntimeError.
@@ -478,7 +482,7 @@ class _RemoteTracebackError(Exception):
 
 
 class MultiProcessLauncher:
-    """Launch MPC parties, optional TTP server, and optional evaluators."""
+    """Launch MPC parties, optional dealer server, and optional evaluators."""
 
     def __init__(
         self,
@@ -525,6 +529,7 @@ class MultiProcessLauncher:
 
         # Refuse in caller's process so the error names the cause.
         import prix
+        from prix import dealer as _dealer
 
         try:
             prix._check_fss_world_size(world_size)
@@ -539,26 +544,25 @@ class MultiProcessLauncher:
         os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
         self.start_method = _resolve_start_method(start_method)
         ctx = multiprocessing.get_context(self.start_method)
-        cfg_snapshot = _config_snapshot()
-        if (
-            dealer is not None
-        ):  # offline dealer (prix.dealer.Job) in the TTP slot
+        if dealer is not None:  # offline dealer (prix.dealer.Job)
             if caller_config is None:
                 caller_config = copy.deepcopy(
                     object.__getattribute__(cfg, "config")
                 )
-            cfg.mpc.dealer = True
-            cfg_snapshot = _config_snapshot()
-        # A TTP process is started only when parties will connect to one:
-        # provider TTP without an offline dealer (`mpc.dealer: true|"files"`
-        # uses TFP), with 2+ parties, or the offline dealer process itself.
-        from prix import provider as _prov
-
-        init_ttp = (
-            str(cfg.mpc.provider).strip().upper() == "TTP"
-            and not _prov.dealer_mode()
-            and int(world_size) > 1
-        ) or dealer is not None
+            cfg.mpc.dealer = "offline"
+        elif _dealer.canonical_dealer_mode(world_size=world_size) == "offline":
+            if caller_config is not None:
+                cfg.set_config(caller_config)
+            raise ValueError(
+                "cfg.mpc.dealer = 'offline' requires passing "
+                "dealer=prix.dealer.Job(...) to prix.run()"
+            )
+        cfg_snapshot = _config_snapshot()
+        # A dealer process is started for 2+ parties in "online" or "offline"
+        # mode (not for "files" or "simulated").
+        init_dealer = int(world_size) > 1 and _dealer.uses_dealer_process(
+            world_size=world_size
+        )
         if caller_config is not None:
             # Children receive cfg_snapshot explicitly; restore caller config.
             cfg.set_config(caller_config)
@@ -567,8 +571,8 @@ class MultiProcessLauncher:
         pack = (lambda obj: obj) if self.start_method == "fork" else _dumps
         run_process_fn = pack(run_process_fn)
 
-        ttp_count = 1 if init_ttp else 0
-        total_ranks = world_size + ttp_count + evaluator_size
+        dealer_count = 1 if init_dealer else 0
+        total_ranks = world_size + dealer_count + evaluator_size
         # Disjoint CPU sets per process (rank order), or None when off.
         self.cpu_sets = plan_cpu_sets(total_ranks, pin_cores)
         cpu_of = (
@@ -591,7 +595,7 @@ class MultiProcessLauncher:
         self.transport = transport
         comm_kwargs = {}
         if transport == "tcp":
-            # Every process (parties, TTP, evaluators) gets its own loopback
+            # Every process (parties, dealer, evaluators) gets its own loopback
             # port; parties talk over direct TCP as in multi-host runs.
             comm_kwargs = {
                 "transport": "tcp",
@@ -615,7 +619,7 @@ class MultiProcessLauncher:
         self._ipc_refs = (mailbox, barrier, shared, self._result_send)
 
         self.processes = []
-        self.ttp_process = None
+        self.dealer_process = None
         self.eval_processes = []
         # One pipe per process for its failure report (see `_failure`).
         self._error_pipes = {}
@@ -673,18 +677,20 @@ class MultiProcessLauncher:
             )
             self.processes.append(process)
 
-        if init_ttp:
-            ttp_rank = world_size
-            self.ttp_process = ctx.Process(
+        if init_dealer:
+            dealer_rank = world_size
+            self.dealer_process = ctx.Process(
                 target=self.__class__._run_process,
-                name="TTP",
+                name="Dealer",
                 args=(
-                    ttp_rank,
+                    dealer_rank,
                     world_size,
                     evaluator_size,
                     mailbox,
                     barrier,
-                    TTPServer if dealer is None else pack(_dealer_server()),
+                    OnlineDealerServer
+                    if dealer is None
+                    else OfflineDealerServer,
                     None if dealer is None else pack(dealer),
                     None,
                     cfg_file,
@@ -693,13 +699,13 @@ class MultiProcessLauncher:
                 ),
                 kwargs={
                     "proc_env": helper_env,
-                    "cpus": cpu_of(ttp_rank),
-                    "error_pipe": error_pipe("TTP"),
+                    "cpus": cpu_of(dealer_rank),
+                    "error_pipe": error_pipe("Dealer"),
                 },
             )
 
         for i in range(evaluator_size):
-            evaluator_rank = world_size + ttp_count + i
+            evaluator_rank = world_size + dealer_count + i
             process_name = f"evaluator process {evaluator_rank}"
             process = ctx.Process(
                 target=self.__class__._run_process,
@@ -825,9 +831,9 @@ class MultiProcessLauncher:
                 prix.uninit()
 
     def start(self):
-        """Start all launched TTP, party, and evaluator processes."""
-        if self.ttp_process is not None:
-            self.ttp_process.start()
+        """Start all launched dealer, party, and evaluator processes."""
+        if self.dealer_process is not None:
+            self.dealer_process.start()
         for process in self.processes:
             process.start()
         for process in self.eval_processes:
@@ -883,7 +889,9 @@ class MultiProcessLauncher:
         deadline = None if timeout is None else time.monotonic() + timeout
         pending = list(self.processes)
         helpers = [
-            p for p in [self.ttp_process] + self.eval_processes if p is not None
+            p
+            for p in [self.dealer_process] + self.eval_processes
+            if p is not None
         ]
         while pending:
             remaining = (
@@ -923,8 +931,8 @@ class MultiProcessLauncher:
                         f"{process.name} exited with non-zero exit code "
                         f"{process.exitcode}"
                     )
-        if self.ttp_process is not None:
-            self.ttp_process.join(timeout=2.0)
+        if self.dealer_process is not None:
+            self.dealer_process.join(timeout=2.0)
         for process in self.eval_processes:
             process.join(timeout=2.0)
         if not self._result_received and self._result_recv.poll(0):
@@ -937,17 +945,11 @@ class MultiProcessLauncher:
         for process in self.processes:
             if process.is_alive():
                 process.terminate()
-        if self.ttp_process is not None and self.ttp_process.is_alive():
-            self.ttp_process.terminate()
+        if self.dealer_process is not None and self.dealer_process.is_alive():
+            self.dealer_process.terminate()
         for process in self.eval_processes:
             if process.is_alive():
                 process.terminate()
-
-
-def _dealer_server():
-    from prix.dealer import DealerServer
-
-    return DealerServer
 
 
 def run(
@@ -1099,7 +1101,7 @@ class MultiThreadLauncher:
         env["RENDEZVOUS"] = f"file:///tmp/prix-rendezvous-{uuid.uuid1()}"
 
         self.processes = []
-        self.ttp_process = None
+        self.dealer_process = None
         self.eval_processes = []
 
         if threading.current_thread() != threading.main_thread():

@@ -5,9 +5,8 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Trusted Third Party (TTP) provider, client, and dealer server."""
+"""Online dealer (`cfg.mpc.dealer = 'online'`), client, and server."""
 
-import collections
 import logging
 
 import jax
@@ -16,41 +15,41 @@ import numpy as np
 
 import prix.communicator as comm
 from prix.config import cfg
+from prix.dealer.base import Dealer
+from prix.dealer.base import _acct_fss_key
+from prix.dealer.base import _acct_preproc
+from prix.dealer.base import _check_trig_period
+from prix.dealer.base import _place_tuple
+from prix.dealer.base import _seed
+from prix.dealer.base import _seed_shape
+from prix.dealer.base import _weight_entry
+from prix.dealer.base import check_prg_security
+from prix.dealer.base import prg_handshake_profile
+from prix.dealer.base import resolve_wview
 from prix.encoder import DATATYPE
 from prix.encoder import adapt_sharding
+from prix.encoder import replicated_device
 from prix.encoder import resolve_device
 from prix.encoder import to_jax
-from prix.provider.base import TupleProvider
-from prix.provider.base import _check_trig_period
-from prix.provider.base import _seed
-from prix.provider.base import _seed_shape
-from prix.provider.base import _weight_entry
-from prix.provider.base import check_prg_security
-from prix.provider.base import prg_handshake_profile
-from prix.provider.base import resolve_wview
-from prix.provider.ring import _eval_ring_op
 from prix.random import PRNGGenerator
 from prix.random import fresh_seed
 from prix.random import generate_kbit_random_tensor
-from prix.random import generate_permutation
 from prix.random import generate_random_ring_element
 from prix.random import seed_to_key
+from prix.ring import _eval_ring_op
 
 
-class TrustedThirdParty(TupleProvider):
-    """Trusted Third Party provider backed by a dedicated TTPServer process."""
+class OnlineDealer(Dealer):
+    """Correlated-randomness dealer backed by an `OnlineDealerServer`."""
 
-    NAME = "TTP"
+    NAME = "online"
     # Static-weight triples use masked weights (the dealer never sees W).
     MASKED_WEIGHTS = True
-
-    def __init__(self, device=None):
-        super().__init__(device=device)
 
     def generate_additive_triple(
         self, size0, size1, op="mul", device=None, *args, **kwargs
     ):
-        """Generate an arithmetic Beaver triple via the TTP."""
+        """Generate an arithmetic Beaver triple via the online dealer."""
         from prix.array import Array
 
         if device is None:
@@ -62,7 +61,7 @@ class TrustedThirdParty(TupleProvider):
         else:
             dev_a = dev_b = dev_c = device
 
-        generator = TTPClient.get().get_generator(device=dev_a)
+        generator = OnlineDealerClient.get().get_generator(device=dev_a)
 
         a = generate_random_ring_element(
             size0, generator=generator, device=dev_a
@@ -71,13 +70,13 @@ class TrustedThirdParty(TupleProvider):
             size1, generator=generator, device=dev_b
         )
         if comm.get().get_rank() == 0:
-            c = TTPClient.get().ttp_request(
+            c = OnlineDealerClient.get().request(
                 "additive", dev_c, size0, size1, op, *args, **kwargs
             )
         else:
             c_shape = _eval_ring_op(op, a, b, *args, **kwargs).shape
             generator_c = (
-                TTPClient.get().get_generator(device=dev_c)
+                OnlineDealerClient.get().get_generator(device=dev_c)
                 if dev_c != dev_a
                 else generator
             )
@@ -85,35 +84,45 @@ class TrustedThirdParty(TupleProvider):
                 c_shape, generator=generator_c, device=dev_c
             )
 
+        _acct_preproc(
+            64
+            * (
+                int(np.prod(size0))
+                + int(np.prod(size1))
+                + int(np.prod(c.shape))
+            )
+        )
         a = Array.from_shares(a, precision=0, device=dev_a)
         b = Array.from_shares(b, precision=0, device=dev_b)
         c = Array.from_shares(c, precision=0, device=dev_c)
         return a, b, c
 
     def square(self, size, device=None):
-        """Generate a Beaver square tuple `(r, r^2)` via the TTP."""
+        """Generate a Beaver square tuple `(r, r^2)` via the online dealer."""
         from prix.array import Array
 
         if device is None:
             device = self.device
-        generator = TTPClient.get().get_generator(device=device)
+        shape = tuple(size)
+        generator = OnlineDealerClient.get().get_generator(device=device)
 
         r = generate_random_ring_element(
-            size, generator=generator, device=device
+            shape, generator=generator, device=device
         )
         if comm.get().get_rank() == 0:
-            r2 = TTPClient.get().ttp_request("square", device, size)
+            r2 = OnlineDealerClient.get().request("square", device, shape)
         else:
             r2 = generate_random_ring_element(
-                size, generator=generator, device=device
+                shape, generator=generator, device=device
             )
 
+        _acct_preproc(64 * 2 * int(np.prod(shape)))
         r = Array.from_shares(r, precision=0, device=device)
         r2 = Array.from_shares(r2, precision=0, device=device)
         return r, r2
 
     def generate_binary_triple(self, size0, size1, device=None):
-        """Generate a binary Beaver triple `(a, b, a & b)` via the TTP."""
+        """Generate a binary Beaver triple `(a, b, a & b)` via dealer."""
         from prix.array import Array
 
         if device is None:
@@ -125,7 +134,7 @@ class TrustedThirdParty(TupleProvider):
         else:
             dev_a = dev_b = dev_c = device
 
-        generator = TTPClient.get().get_generator(device=dev_a)
+        generator = OnlineDealerClient.get().get_generator(device=dev_a)
 
         a = generate_kbit_random_tensor(
             size0, generator=generator, device=dev_a
@@ -135,11 +144,11 @@ class TrustedThirdParty(TupleProvider):
         )
 
         if comm.get().get_rank() == 0:
-            c = TTPClient.get().ttp_request("binary", dev_c, size0, size1)
+            c = OnlineDealerClient.get().request("binary", dev_c, size0, size1)
         else:
             size2 = jnp.broadcast_shapes(tuple(size0), tuple(size1))
             generator_c = (
-                TTPClient.get().get_generator(device=dev_c)
+                OnlineDealerClient.get().get_generator(device=dev_c)
                 if dev_c != dev_a
                 else generator
             )
@@ -147,29 +156,39 @@ class TrustedThirdParty(TupleProvider):
                 size2, generator=generator_c, device=dev_c
             )
 
+        _acct_preproc(
+            64
+            * (
+                int(np.prod(size0))
+                + int(np.prod(size1))
+                + int(np.prod(c.shape))
+            )
+        )
         a = Array.from_shares(a, precision=0, device=dev_a, ptype="binary")
         b = Array.from_shares(b, precision=0, device=dev_b, ptype="binary")
         c = Array.from_shares(c, precision=0, device=dev_c, ptype="binary")
         return a, b, c
 
     def B2A_rng(self, size, device=None):  # noqa: N802
-        """Generate correlated arithmetic and binary bit shares via the TTP."""
+        """Generate correlated arithmetic and binary bit shares."""
         from prix.array import Array
 
         if device is None:
             device = self.device
-        generator = TTPClient.get().get_generator(device=device)
+        shape = tuple(size)
+        generator = OnlineDealerClient.get().get_generator(device=device)
 
         rB = generate_kbit_random_tensor(
-            size, bitlength=1, generator=generator, device=device
+            shape, bitlength=1, generator=generator, device=device
         )
         if comm.get().get_rank() == 0:
-            rA = TTPClient.get().ttp_request("b2a", device, size)
+            rA = OnlineDealerClient.get().request("b2a", device, shape)
         else:
             rA = generate_random_ring_element(
-                size, generator=generator, device=device
+                shape, generator=generator, device=device
             )
 
+        _acct_preproc(65 * int(np.prod(shape)))
         rA = Array.from_shares(
             rA, precision=0, device=device, ptype="arithmetic"
         )
@@ -177,34 +196,38 @@ class TrustedThirdParty(TupleProvider):
         return rA, rB
 
     def generate_one_hot(self, tensor_size, lut_size, device=None):
-        """Generate a random mask `r` and one-hot shares via the TTP."""
+        """Generate a random mask `r` and one-hot shares of `r mod lut_size`."""
         from prix.array import Array
 
         if device is None:
             device = self.device
-        generator = TTPClient.get().get_generator(device=device)
+        t_shape = tuple(tensor_size)
+        n_elem = int(np.prod(t_shape)) if len(t_shape) > 0 else 1
+        lut_sz = int(lut_size)
+        dev_oh = replicated_device(device)
+        generator = OnlineDealerClient.get().get_generator(device=device)
 
         r = generate_random_ring_element(
-            tensor_size, generator=generator, device=device
+            t_shape, generator=generator, device=device
         )
-        n_elem = int(np.prod(tensor_size)) if len(tensor_size) > 0 else 1
         if comm.get().get_rank() == 0:
-            one_hot_r = TTPClient.get().ttp_request(
-                "generate_one_hot", device, tensor_size, lut_size
+            one_hot_r = OnlineDealerClient.get().request(
+                "one_hot", dev_oh, t_shape, lut_sz
             )
         else:
             one_hot_r = generate_random_ring_element(
-                (n_elem, int(lut_size)), generator=generator, device=device
+                (n_elem, lut_sz), generator=generator, device=dev_oh
             )
 
+        _acct_preproc(64 * (n_elem + n_elem * lut_sz))
         r = Array.from_shares(r, precision=0, device=device)
-        one_hot_r = Array.from_shares(one_hot_r, precision=0, device=device)
+        one_hot_r = Array.from_shares(one_hot_r, precision=0, device=dev_oh)
         return r, one_hot_r
 
     def generate_onehot_cmp(
         self, n, kind, nbits, chunk_bits=0, mode="cmp", device=None
     ):
-        """Generate one-hot comparison material via the TTP."""
+        """Generate one-hot comparison material via the online dealer."""
         from prix import onehot_cmp
         from prix.array import Array
 
@@ -221,18 +244,24 @@ class TrustedThirdParty(TupleProvider):
 
         if mode == "cmp":
             width = onehot_cmp.v2_material_width(lay, include_fused_relu=False)
+            bits = onehot_cmp.v2_preproc_bits(lay, n, False)
         elif mode == "relu":
             width = onehot_cmp.v2_material_width(lay, include_fused_relu=True)
+            bits = onehot_cmp.v2_preproc_bits(lay, n, True)
         elif mode == "ltz_abs_lt":
             width = onehot_cmp.v2_ltz_abs_lt_width(lay, with_neg=False)
+            bits = onehot_cmp.v2_ltz_abs_lt_preproc_bits(lay, n, False)
         elif mode == "ltz_abs_lt_neg":
             width = onehot_cmp.v2_ltz_abs_lt_width(lay, with_neg=True)
+            bits = onehot_cmp.v2_ltz_abs_lt_preproc_bits(lay, n, True)
         elif str(mode).startswith("multi_"):
             width = lay.total_words + k_masks * len(lay.monos)
+            bits = onehot_cmp.v2_multi_preproc_bits(lay, n, k_masks)
         else:
             raise ValueError(f"Unknown onehot_cmp mode: {mode}")
 
-        generator = TTPClient.get().get_generator(device=device)
+        _acct_preproc(bits)
+        generator = OnlineDealerClient.get().get_generator(device=device)
         r = generate_random_ring_element(
             (n,), generator=generator, device=device
         )
@@ -240,7 +269,7 @@ class TrustedThirdParty(TupleProvider):
             m_shape, generator=generator, device=device
         )
         if comm.get().get_rank() == 0:
-            blk = TTPClient.get().ttp_request(
+            blk = OnlineDealerClient.get().request(
                 "onehot_cmp",
                 device,
                 (n,),
@@ -261,103 +290,74 @@ class TrustedThirdParty(TupleProvider):
             Array.from_shares(blk, precision=0, device=device),
         )
 
-    def generate_permutation(self, tensor_size, device=None):
-        """Generate a random permutation shared by all MPC parties."""
-        # Shared by all MPC parties (via the jointly-seeded "global" generator)
-        # but unknown to the TTP / Fission evaluators; fresh on every call.
-        import prix
-
-        if device is None:
-            device = self.device
-        gen = prix.generators.get("global")
-        if gen is None:
-            raise RuntimeError(
-                "prix.init() must be called before generating permutations"
-            )
-        return generate_permutation(tensor_size, generator=gen, device=device)
-
     def egk_trunc_pr_rng(self, size, l_bits, m, device=None):
-        """Generate EGK probabilistic truncation masks via the TTP."""
+        """Generate EGK probabilistic truncation masks via the online dealer."""
         from prix.array import Array
 
         if device is None:
             device = self.device
-        generator = TTPClient.get().get_generator(device=device)
+        shape = tuple(size)
+        _acct_preproc((int(l_bits) + 1) * int(np.prod(shape)))
+        generator = OnlineDealerClient.get().get_generator(device=device)
 
-        _ = generate_random_ring_element(
-            size, generator=generator, device=device
-        )
         if comm.get().get_rank() == 0:
-            r = TTPClient.get().ttp_request(
-                "egk_trunc_pr_rng", device, size, l_bits - m
+            r, r_p, b = OnlineDealerClient.get().request(
+                "egk_trunc_pr", device, shape, int(l_bits), int(m)
             )
         else:
             r = generate_random_ring_element(
-                size, generator=generator, device=device
+                shape, generator=generator, device=device
             )
-
-        _ = generate_random_ring_element(
-            size, generator=generator, device=device
-        )
-        if comm.get().get_rank() == 0:
-            r_p = TTPClient.get().ttp_request(
-                "egk_trunc_pr_rng", device, size, m
-            )
-        else:
             r_p = generate_random_ring_element(
-                size, generator=generator, device=device
+                shape, generator=generator, device=device
             )
-
-        _ = generate_random_ring_element(
-            size, generator=generator, device=device
-        )
-        if comm.get().get_rank() == 0:
-            b = TTPClient.get().ttp_request("egk_trunc_pr_rng", device, size, 1)
-        else:
             b = generate_random_ring_element(
-                size, generator=generator, device=device
+                shape, generator=generator, device=device
             )
 
-        r = Array.from_shares(r, precision=0, device=device)
-        r_p = Array.from_shares(r_p, precision=0, device=device)
-        b = Array.from_shares(b, precision=0, device=device)
-        return r, r_p, b
+        return (
+            Array.from_shares(r, precision=0, device=device),
+            Array.from_shares(r_p, precision=0, device=device),
+            Array.from_shares(b, precision=0, device=device),
+        )
 
     def generate_trig_triple(self, size, period, terms, device=None):
-        """Generate trigonometric triple `(t, sin(k*t), cos(k*t))` via TTP."""
+        """Generate trigonometric triple `(t, sin(k*t), cos(k*t))`."""
         from prix.array import Array
 
         if device is None:
             device = self.device
-        generator = TTPClient.get().get_generator(device=device)
+        generator = OnlineDealerClient.get().get_generator(device=device)
         prec = int(cfg.encoder.precision_bits)
         shape = tuple(size)
-        uv_shape = (int(terms),) + shape
+        terms_int = int(terms)
+        uv_shape = (terms_int,) + shape
+        n0 = int(np.prod(shape)) if len(shape) > 0 else 1
+        _acct_preproc(64 * (n0 + 2 * terms_int * n0))
 
-        _ = generate_random_ring_element(
-            shape, generator=generator, device=device
-        )
         if comm.get().get_rank() == 0:
-            t = TTPClient.get().ttp_request(
-                "trig_triple_t", device, shape, float(period), int(terms), prec
-            )
-            u = TTPClient.get().ttp_request(
-                "trig_triple_u", device, shape, float(period), int(terms), prec
-            )
-            v = TTPClient.get().ttp_request(
-                "trig_triple_v", device, shape, float(period), int(terms), prec
+            t, u, v = OnlineDealerClient.get().request(
+                "trig_triple", None, shape, float(period), terms_int, prec
             )
         else:
             t = generate_random_ring_element(
-                shape, generator=generator, device=device
+                shape, generator=generator, device=None
             )
             u = generate_random_ring_element(
-                uv_shape, generator=generator, device=device
+                uv_shape, generator=generator, device=None
             )
             v = generate_random_ring_element(
-                uv_shape, generator=generator, device=device
+                uv_shape, generator=generator, device=None
             )
-
+        t, u, v = _place_tuple(
+            (
+                to_jax(t, dtype=DATATYPE),
+                to_jax(u, dtype=DATATYPE),
+                to_jax(v, dtype=DATATYPE),
+            ),
+            shape,
+            device=device,
+        )
         return (
             Array.from_shares(t, precision=prec, device=device),
             Array.from_shares(u, precision=prec, device=device),
@@ -376,14 +376,14 @@ class TrustedThirdParty(TupleProvider):
                 )
                 else getattr(base, "device", None)
             )
-            generator = TTPClient.get().get_generator(device=w_dev)
+            generator = OnlineDealerClient.get().get_generator(device=w_dev)
             b = generate_random_ring_element(
                 tuple(base.share.shape), generator=generator, device=w_dev
             )
             if comm.get().get_rank() == 0:
                 # The reply is a scalar acknowledgement: never place it on the
                 # weight's (sharded) device.
-                TTPClient.get().ttp_request(
+                OnlineDealerClient.get().request(
                     "weight_mask", None, wid, tuple(base.share.shape)
                 )
             ent["delta"] = comm.get().all_reduce(base.share - b, op="sum")
@@ -401,22 +401,22 @@ class TrustedThirdParty(TupleProvider):
         *args,
         **kwargs,
     ):
-        """Generate a masked static-weight linear triple via the TTP."""
+        """Generate a masked static-weight linear triple via online dealer."""
         # Masked static weights: the dealer never sees W (see the comment above
         # register_weight).
         from prix.array import Array
 
         if _wview is None:
             raise RuntimeError(
-                "TTP static-weight triples need a weight view (_wview); "
-                "use a Beaver triple"
+                "online dealer static-weight triples need a weight view "
+                "(_wview); use a Beaver triple"
             )
         if device is None:
             device = self.device
         dev_b = kwargs.pop("_dev_b", None)
         kwargs.pop(
             "_w_src", None
-        )  # the TTP never sees W; who holds it does not matter here
+        )  # the dealer never sees W; who holds it does not matter here
         if isinstance(device, (tuple, list)):
             dev_a = device[0] if len(device) > 0 else None
             dev_c = device[1] if len(device) > 1 else dev_a
@@ -426,18 +426,18 @@ class TrustedThirdParty(TupleProvider):
         delta_view = resolve_wview(
             wid, chain, lambda w: self._weight_delta(w, dev_b)
         )
-        generator_a = TTPClient.get().get_generator(device=dev_a)
+        generator_a = OnlineDealerClient.get().get_generator(device=dev_a)
         s0 = tuple(size0)
         a = generate_random_ring_element(
             s0, generator=generator_a, device=dev_a
         )
         if comm.get().get_rank() == 0:
-            c = TTPClient.get().ttp_request(
+            c = OnlineDealerClient.get().request(
                 "masked_linear", dev_c, s0, op, wid, chain, *args, **kwargs
             )
         else:
             generator_c = (
-                TTPClient.get().get_generator(device=dev_c)
+                OnlineDealerClient.get().get_generator(device=dev_c)
                 if dev_c != dev_a
                 else generator_a
             )
@@ -451,6 +451,7 @@ class TrustedThirdParty(TupleProvider):
             c = generate_random_ring_element(
                 c_shape, generator=generator_c, device=dev_c
             )
+        _acct_preproc(64 * (int(np.prod(s0)) + int(np.prod(c.shape))))
         c = c + _eval_ring_op(op, a, delta_view, *args, **kwargs)
         return (
             Array.from_shares(a, precision=0, device=dev_a),
@@ -458,24 +459,41 @@ class TrustedThirdParty(TupleProvider):
         )
 
     def generate_dcf_key(self, size, nbits=63, mode="ltz", device=None):
-        """Generate correlated FSS/DCF comparison keys and masks via the TTP."""
+        """Generate correlated FSS/DCF comparison keys via online dealer."""
+        from prix.fss import dpf_cw_levels
+
         if device is None:
             device = self.device
-        generator = TTPClient.get().get_generator(device=device)
+        generator = OnlineDealerClient.get().get_generator()
         shape = tuple(size)
         n = int(np.prod(shape)) if len(shape) > 0 else 1
         nbits_i = int(nbits)
         mode_s = str(mode)
+        dpf_lvls = dpf_cw_levels(nbits_i, True)
+        if mode_s.startswith("multi_"):
+            m_multi = int(mode_s.split("_")[1])
+            _acct_fss_key(
+                n,
+                dpf_levels=dpf_lvls,
+                ring_elems=1 + m_multi,
+                bit_elems=1 + m_multi,
+            )
+        elif mode_s == "ltz":
+            _acct_fss_key(n, dpf_levels=dpf_lvls, ring_elems=2, bit_elems=2)
+        elif mode_s == "relu":
+            _acct_fss_key(n, dpf_levels=dpf_lvls, ring_elems=3, bit_elems=2)
+        elif mode_s == "ltz_abs_lt_b2a":
+            _acct_fss_key(n, dpf_levels=dpf_lvls, ring_elems=3, bit_elems=3)
+        else:
+            _acct_fss_key(n, dpf_levels=dpf_lvls, ring_elems=4, bit_elems=3)
 
-        r_in_sh = generate_random_ring_element(
-            shape, generator=generator, device=device
-        )
+        r_in_sh = generate_random_ring_element(shape, generator=generator)
         s_raw = generate_random_ring_element(
-            _seed_shape(n), generator=generator, device=device
+            _seed_shape(n), generator=generator
         )
         s_init = _seed(s_raw)
         msb_raw = generate_kbit_random_tensor(
-            (n,), bitlength=1, generator=generator, device=device
+            (n,), bitlength=1, generator=generator
         )
         msb_r_sh = jax.lax.bitcast_convert_type(msb_raw, jnp.uint64)
         b2a_shape = (
@@ -488,131 +506,147 @@ class TrustedThirdParty(TupleProvider):
             )
         )
         rB_sh = generate_kbit_random_tensor(
-            b2a_shape, bitlength=1, generator=generator, device=device
+            b2a_shape, bitlength=1, generator=generator
         )
 
         if comm.get().get_rank() == 0:
-            cw_i64 = TTPClient.get().ttp_request(
-                "dcf_cw", device, shape, nbits_i, mode_s
+            res = OnlineDealerClient.get().request(
+                "dcf_key", None, shape, nbits_i, mode_s
             )
-            cw_all = jax.lax.bitcast_convert_type(cw_i64, jnp.uint64)
-            msb_0_i64 = TTPClient.get().ttp_request("dcf_msb", device)
-            msb_r_sh = jax.lax.bitcast_convert_type(msb_0_i64, jnp.uint64)
-            rA_sh = TTPClient.get().ttp_request("dcf_ra", device)
+            cw_all = jax.lax.bitcast_convert_type(
+                to_jax(res[0], dtype=DATATYPE), jnp.uint64
+            )
+            msb_r_sh = jax.lax.bitcast_convert_type(
+                to_jax(res[1], dtype=DATATYPE), jnp.uint64
+            )
+            rA_sh = to_jax(res[2], dtype=DATATYPE)
             if mode_s in ("relu", "ltz_abs_lt"):
-                w_sh = TTPClient.get().ttp_request("dcf_w", device)
+                w_sh = to_jax(res[3], dtype=DATATYPE)
         else:
-            ttp_rank = comm.get().get_ttp_rank()
+            dealer_rank = comm.get().get_dealer_rank()
             old_v = comm.get().is_verbose()
             comm.get().set_verbosity(False)
             try:
-                cw_i64 = comm.get().recv(src=ttp_rank)
+                cw_i64 = comm.get().recv(src=dealer_rank)
             finally:
                 comm.get().set_verbosity(old_v)
             cw_all = jax.lax.bitcast_convert_type(
-                to_jax(cw_i64, device=device, dtype=DATATYPE), jnp.uint64
+                to_jax(cw_i64, dtype=DATATYPE), jnp.uint64
             )
-            rA_sh = generate_random_ring_element(
-                b2a_shape, generator=generator, device=device
-            )
+            rA_sh = generate_random_ring_element(b2a_shape, generator=generator)
             if mode_s in ("relu", "ltz_abs_lt"):
-                w_sh = generate_random_ring_element(
-                    shape, generator=generator, device=device
-                )
+                w_sh = generate_random_ring_element(shape, generator=generator)
 
         if mode_s in ("ltz", "ltz_abs_lt_b2a") or mode_s.startswith("multi_"):
-            return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh
-        return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh, w_sh
+            outs = (r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh)
+        else:
+            outs = (r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh, w_sh)
+        return _place_tuple(outs, shape, device=device)
 
     def generate_wave_key(
         self, size, J=5, j_depth=14, mode="bior", device=None
     ):
-        """Generate correlated Wave FSS keys via the TTP."""
+        """Generate correlated Wave FSS keys via the online dealer."""
         if device is None:
             device = self.device
-        generator = TTPClient.get().get_generator(device=device)
+        generator = OnlineDealerClient.get().get_generator()
         shape = tuple(size)
         n = int(np.prod(shape)) if len(shape) > 0 else 1
         J_i = int(J)
         j_i = int(j_depth)
         mode_s = str(mode)
 
-        r_sh = generate_random_ring_element(
-            (n,), generator=generator, device=device
-        )
+        if mode_s == "haar":
+            _acct_fss_key(n, dpf_levels=J_i + j_i, ring_elems=4)
+        elif mode_s == "bior_prob":
+            _acct_fss_key(n, dpf_levels=J_i, ring_elems=9)
+        else:
+            _acct_fss_key(
+                n, dpf_levels=J_i + j_i, dcf_levels=j_i, ring_elems=10
+            )
+
+        r_sh = generate_random_ring_element((n,), generator=generator)
         s_dpf_raw = generate_random_ring_element(
-            _seed_shape(n), generator=generator, device=device
+            _seed_shape(n), generator=generator
         )
         s_dpf = _seed(s_dpf_raw)
 
         if mode_s in ("haar", "bior_prob"):
             bvr_rows = 3 if mode_s == "haar" else 8
             if comm.get().get_rank() == 0:
-                cw_dpf_i64 = TTPClient.get().ttp_request(
-                    "wave_cw", device, shape, J_i, j_i, mode_s
+                cw_dpf_i64, bvr_sh = OnlineDealerClient.get().request(
+                    "wave_key", None, shape, J_i, j_i, mode_s
                 )
-                cw_dpf = jax.lax.bitcast_convert_type(cw_dpf_i64, jnp.uint64)
-                bvr_sh = TTPClient.get().ttp_request("wave_bvr", device)
+                cw_dpf = jax.lax.bitcast_convert_type(
+                    to_jax(cw_dpf_i64, dtype=DATATYPE), jnp.uint64
+                )
+                bvr_sh = to_jax(bvr_sh, dtype=DATATYPE)
             else:
-                ttp_rank = comm.get().get_ttp_rank()
+                dealer_rank = comm.get().get_dealer_rank()
                 old_v = comm.get().is_verbose()
                 comm.get().set_verbosity(False)
                 try:
-                    cw_dpf_i64 = comm.get().recv(src=ttp_rank)
+                    cw_dpf_i64 = comm.get().recv(src=dealer_rank)
                 finally:
                     comm.get().set_verbosity(old_v)
                 cw_dpf = jax.lax.bitcast_convert_type(
-                    to_jax(cw_dpf_i64, device=device, dtype=DATATYPE),
-                    jnp.uint64,
+                    to_jax(cw_dpf_i64, dtype=DATATYPE), jnp.uint64
                 )
                 bvr_sh = generate_random_ring_element(
-                    (bvr_rows, n), generator=generator, device=device
+                    (bvr_rows, n), generator=generator
                 )
-            return r_sh, s_dpf, cw_dpf, bvr_sh
+            outs = (r_sh, s_dpf, cw_dpf, bvr_sh)
         else:
             s_dcf_raw = generate_random_ring_element(
-                _seed_shape(n), generator=generator, device=device
+                _seed_shape(n), generator=generator
             )
             s_dcf = _seed(s_dcf_raw)
             if comm.get().get_rank() == 0:
-                cw_dpf_i64 = TTPClient.get().ttp_request(
-                    "wave_cw", device, shape, J_i, j_i, mode_s
+                (
+                    cw_dpf_i64,
+                    r_lo_sh,
+                    cw_dcf_i64,
+                    v_cw_dcf,
+                    g_cw_dcf,
+                    bvr_sh,
+                ) = OnlineDealerClient.get().request(
+                    "wave_key", None, shape, J_i, j_i, mode_s
                 )
-                cw_dpf = jax.lax.bitcast_convert_type(cw_dpf_i64, jnp.uint64)
-                r_lo_sh = TTPClient.get().ttp_request("wave_r_lo", device)
-                cw_dcf_i64 = TTPClient.get().ttp_request("wave_dcf_cw", device)
-                cw_dcf = jax.lax.bitcast_convert_type(cw_dcf_i64, jnp.uint64)
-                v_cw_dcf = TTPClient.get().ttp_request("wave_dcf_v", device)
-                g_cw_dcf = TTPClient.get().ttp_request("wave_dcf_g", device)
-                bvr_sh = TTPClient.get().ttp_request("wave_bvr", device)
+                cw_dpf = jax.lax.bitcast_convert_type(
+                    to_jax(cw_dpf_i64, dtype=DATATYPE), jnp.uint64
+                )
+                r_lo_sh = to_jax(r_lo_sh, dtype=DATATYPE)
+                cw_dcf = jax.lax.bitcast_convert_type(
+                    to_jax(cw_dcf_i64, dtype=DATATYPE), jnp.uint64
+                )
+                v_cw_dcf = to_jax(v_cw_dcf, dtype=DATATYPE)
+                g_cw_dcf = to_jax(g_cw_dcf, dtype=DATATYPE)
+                bvr_sh = to_jax(bvr_sh, dtype=DATATYPE)
             else:
-                ttp_rank = comm.get().get_ttp_rank()
+                dealer_rank = comm.get().get_dealer_rank()
                 old_v = comm.get().is_verbose()
                 comm.get().set_verbosity(False)
                 try:
-                    cw_dpf_i64 = comm.get().recv(src=ttp_rank)
-                    cw_dcf_i64 = comm.get().recv(src=ttp_rank)
-                    v_cw_dcf_np = comm.get().recv(src=ttp_rank)
-                    g_cw_dcf_np = comm.get().recv(src=ttp_rank)
+                    cw_dpf_i64, cw_dcf_i64, v_cw_dcf_np, g_cw_dcf_np = (
+                        comm.get().recv(src=dealer_rank)
+                    )
                 finally:
                     comm.get().set_verbosity(old_v)
                 cw_dpf = jax.lax.bitcast_convert_type(
-                    to_jax(cw_dpf_i64, device=device, dtype=DATATYPE),
-                    jnp.uint64,
+                    to_jax(cw_dpf_i64, dtype=DATATYPE), jnp.uint64
                 )
                 cw_dcf = jax.lax.bitcast_convert_type(
-                    to_jax(cw_dcf_i64, device=device, dtype=DATATYPE),
-                    jnp.uint64,
+                    to_jax(cw_dcf_i64, dtype=DATATYPE), jnp.uint64
                 )
-                v_cw_dcf = to_jax(v_cw_dcf_np, device=device, dtype=DATATYPE)
-                g_cw_dcf = to_jax(g_cw_dcf_np, device=device, dtype=DATATYPE)
+                v_cw_dcf = to_jax(v_cw_dcf_np, dtype=DATATYPE)
+                g_cw_dcf = to_jax(g_cw_dcf_np, dtype=DATATYPE)
                 r_lo_sh = generate_random_ring_element(
-                    (n,), generator=generator, device=device
+                    (n,), generator=generator
                 )
                 bvr_sh = generate_random_ring_element(
-                    (8, n), generator=generator, device=device
+                    (8, n), generator=generator
                 )
-            return (
+            outs = (
                 r_sh,
                 r_lo_sh,
                 s_dpf,
@@ -623,6 +657,7 @@ class TrustedThirdParty(TupleProvider):
                 g_cw_dcf,
                 bvr_sh,
             )
+        return _place_tuple(outs, shape, device=device)
 
     def generate_gated_wave_key(
         self,
@@ -634,10 +669,12 @@ class TrustedThirdParty(TupleProvider):
         wave_mode="bior",
         device=None,
     ):
-        """Generate correlated comparison and Wave keys via TTP."""
+        """Generate correlated comparison and Wave keys via online dealer."""
+        from prix.fss import dpf_cw_levels
+
         if device is None:
             device = self.device
-        generator = TTPClient.get().get_generator(device=device)
+        generator = OnlineDealerClient.get().get_generator()
         shape = tuple(size)
         n = int(np.prod(shape)) if len(shape) > 0 else 1
         nbits_i = int(nbits)
@@ -647,16 +684,38 @@ class TrustedThirdParty(TupleProvider):
         wmode = str(wave_mode)
         is_multi = dcf_s.startswith("multi_")
         m_multi = int(dcf_s.split("_")[1]) if is_multi else 0
+        dpf_lvls = dpf_cw_levels(nbits_i, True)
 
-        r_in_sh = generate_random_ring_element(
-            shape, generator=generator, device=device
-        )
+        if is_multi:
+            _acct_fss_key(
+                n,
+                dpf_levels=dpf_lvls,
+                ring_elems=1 + m_multi,
+                bit_elems=1 + m_multi,
+            )
+        elif dcf_s == "ltz":
+            _acct_fss_key(n, dpf_levels=dpf_lvls, ring_elems=2, bit_elems=2)
+        elif dcf_s == "relu":
+            _acct_fss_key(n, dpf_levels=dpf_lvls, ring_elems=3, bit_elems=2)
+        elif dcf_s == "ltz_abs_lt_b2a":
+            _acct_fss_key(n, dpf_levels=dpf_lvls, ring_elems=3, bit_elems=3)
+        else:
+            _acct_fss_key(n, dpf_levels=dpf_lvls, ring_elems=4, bit_elems=3)
+        for jk in j_depths_t:
+            if wmode == "haar" or jk == 0:
+                _acct_fss_key(n, dpf_levels=J_i + jk, ring_elems=3)
+            else:
+                _acct_fss_key(
+                    n, dpf_levels=J_i + jk, dcf_levels=jk, ring_elems=9
+                )
+
+        r_in_sh = generate_random_ring_element(shape, generator=generator)
         s_cmp_raw = generate_random_ring_element(
-            _seed_shape(n), generator=generator, device=device
+            _seed_shape(n), generator=generator
         )
         s_init_cmp = _seed(s_cmp_raw)
         msb_raw = generate_kbit_random_tensor(
-            (n,), bitlength=1, generator=generator, device=device
+            (n,), bitlength=1, generator=generator
         )
         msb_r_sh = jax.lax.bitcast_convert_type(msb_raw, jnp.uint64)
         b2a_shape = (
@@ -669,47 +728,50 @@ class TrustedThirdParty(TupleProvider):
             )
         )
         rB_sh = generate_kbit_random_tensor(
-            b2a_shape, bitlength=1, generator=generator, device=device
+            b2a_shape, bitlength=1, generator=generator
         )
 
-        if comm.get().get_rank() == 0:
-            cw_cmp_i64 = TTPClient.get().ttp_request(
-                "gated_wave_cw",
-                device,
-                shape,
-                nbits_i,
-                dcf_s,
-                J_i,
-                j_depths_t,
-                wmode,
+        is_rank0 = comm.get().get_rank() == 0
+        if is_rank0:
+            p0_iter = iter(
+                OnlineDealerClient.get().request(
+                    "gated_wave_key",
+                    None,
+                    shape,
+                    nbits_i,
+                    dcf_s,
+                    J_i,
+                    j_depths_t,
+                    wmode,
+                )
             )
-            cw_all_cmp = jax.lax.bitcast_convert_type(cw_cmp_i64, jnp.uint64)
-            msb_0_i64 = TTPClient.get().ttp_request("gated_wave_next", device)
-            msb_r_sh = jax.lax.bitcast_convert_type(msb_0_i64, jnp.uint64)
-            rA_sh = TTPClient.get().ttp_request("gated_wave_next", device)
+            cw_all_cmp = jax.lax.bitcast_convert_type(
+                to_jax(next(p0_iter), dtype=DATATYPE), jnp.uint64
+            )
+            msb_r_sh = jax.lax.bitcast_convert_type(
+                to_jax(next(p0_iter), dtype=DATATYPE), jnp.uint64
+            )
+            rA_sh = to_jax(next(p0_iter), dtype=DATATYPE)
             if dcf_s in ("relu", "ltz_abs_lt"):
-                w_sh = TTPClient.get().ttp_request("gated_wave_next", device)
+                w_sh = to_jax(next(p0_iter), dtype=DATATYPE)
         else:
-            ttp_rank = comm.get().get_ttp_rank()
+            dealer_rank = comm.get().get_dealer_rank()
             old_v = comm.get().is_verbose()
             comm.get().set_verbosity(False)
             try:
-                cw_cmp_i64 = comm.get().recv(src=ttp_rank)
+                p1_cws = comm.get().recv(src=dealer_rank)
             finally:
                 comm.get().set_verbosity(old_v)
+            p1_iter = iter(p1_cws)
             cw_all_cmp = jax.lax.bitcast_convert_type(
-                to_jax(cw_cmp_i64, device=device, dtype=DATATYPE), jnp.uint64
+                to_jax(next(p1_iter), dtype=DATATYPE), jnp.uint64
             )
-            rA_sh = generate_random_ring_element(
-                b2a_shape, generator=generator, device=device
-            )
+            rA_sh = generate_random_ring_element(b2a_shape, generator=generator)
             if dcf_s in ("relu", "ltz_abs_lt"):
-                w_sh = generate_random_ring_element(
-                    shape, generator=generator, device=device
-                )
+                w_sh = generate_random_ring_element(shape, generator=generator)
 
         if dcf_s in ("relu", "ltz_abs_lt"):
-            dcf_outs = [
+            outs = [
                 r_in_sh,
                 s_init_cmp,
                 cw_all_cmp,
@@ -719,101 +781,57 @@ class TrustedThirdParty(TupleProvider):
                 w_sh,
             ]
         else:
-            dcf_outs = [r_in_sh, s_init_cmp, cw_all_cmp, msb_r_sh, rA_sh, rB_sh]
+            outs = [r_in_sh, s_init_cmp, cw_all_cmp, msb_r_sh, rA_sh, rB_sh]
 
-        outs = list(dcf_outs)
         for jk in j_depths_t:
             s_dpf_raw = generate_random_ring_element(
-                _seed_shape(n), generator=generator, device=device
+                _seed_shape(n), generator=generator
             )
             s_dpf = _seed(s_dpf_raw)
             if wmode == "haar" or jk == 0:
-                if comm.get().get_rank() == 0:
-                    cw_dpf_i64 = TTPClient.get().ttp_request(
-                        "gated_wave_next", device
-                    )
+                if is_rank0:
                     cw_dpf = jax.lax.bitcast_convert_type(
-                        cw_dpf_i64, jnp.uint64
+                        to_jax(next(p0_iter), dtype=DATATYPE), jnp.uint64
                     )
-                    bvr_sh = TTPClient.get().ttp_request(
-                        "gated_wave_next", device
-                    )
+                    bvr_sh = to_jax(next(p0_iter), dtype=DATATYPE)
                 else:
-                    ttp_rank = comm.get().get_ttp_rank()
-                    old_v = comm.get().is_verbose()
-                    comm.get().set_verbosity(False)
-                    try:
-                        cw_dpf_i64 = comm.get().recv(src=ttp_rank)
-                    finally:
-                        comm.get().set_verbosity(old_v)
                     cw_dpf = jax.lax.bitcast_convert_type(
-                        to_jax(cw_dpf_i64, device=device, dtype=DATATYPE),
-                        jnp.uint64,
+                        to_jax(next(p1_iter), dtype=DATATYPE), jnp.uint64
                     )
                     bvr_sh = generate_random_ring_element(
-                        (3, n), generator=generator, device=device
+                        (3, n), generator=generator
                     )
                 outs.extend([s_dpf, cw_dpf, bvr_sh])
             else:
                 s_dcf_raw = generate_random_ring_element(
-                    _seed_shape(n), generator=generator, device=device
+                    _seed_shape(n), generator=generator
                 )
                 s_dcf = _seed(s_dcf_raw)
-                if comm.get().get_rank() == 0:
-                    r_lo_sh = TTPClient.get().ttp_request(
-                        "gated_wave_next", device
-                    )
-                    cw_dpf_i64 = TTPClient.get().ttp_request(
-                        "gated_wave_next", device
-                    )
+                if is_rank0:
+                    r_lo_sh = to_jax(next(p0_iter), dtype=DATATYPE)
                     cw_dpf = jax.lax.bitcast_convert_type(
-                        cw_dpf_i64, jnp.uint64
-                    )
-                    cw_dcf_i64 = TTPClient.get().ttp_request(
-                        "gated_wave_next", device
+                        to_jax(next(p0_iter), dtype=DATATYPE), jnp.uint64
                     )
                     cw_dcf = jax.lax.bitcast_convert_type(
-                        cw_dcf_i64, jnp.uint64
+                        to_jax(next(p0_iter), dtype=DATATYPE), jnp.uint64
                     )
-                    v_cw_dcf = TTPClient.get().ttp_request(
-                        "gated_wave_next", device
-                    )
-                    g_cw_dcf = TTPClient.get().ttp_request(
-                        "gated_wave_next", device
-                    )
-                    bvr_sh = TTPClient.get().ttp_request(
-                        "gated_wave_next", device
-                    )
+                    v_cw_dcf = to_jax(next(p0_iter), dtype=DATATYPE)
+                    g_cw_dcf = to_jax(next(p0_iter), dtype=DATATYPE)
+                    bvr_sh = to_jax(next(p0_iter), dtype=DATATYPE)
                 else:
-                    ttp_rank = comm.get().get_ttp_rank()
-                    old_v = comm.get().is_verbose()
-                    comm.get().set_verbosity(False)
-                    try:
-                        cw_dpf_i64 = comm.get().recv(src=ttp_rank)
-                        cw_dcf_i64 = comm.get().recv(src=ttp_rank)
-                        v_cw_dcf_np = comm.get().recv(src=ttp_rank)
-                        g_cw_dcf_np = comm.get().recv(src=ttp_rank)
-                    finally:
-                        comm.get().set_verbosity(old_v)
                     cw_dpf = jax.lax.bitcast_convert_type(
-                        to_jax(cw_dpf_i64, device=device, dtype=DATATYPE),
-                        jnp.uint64,
+                        to_jax(next(p1_iter), dtype=DATATYPE), jnp.uint64
                     )
                     cw_dcf = jax.lax.bitcast_convert_type(
-                        to_jax(cw_dcf_i64, device=device, dtype=DATATYPE),
-                        jnp.uint64,
+                        to_jax(next(p1_iter), dtype=DATATYPE), jnp.uint64
                     )
-                    v_cw_dcf = to_jax(
-                        v_cw_dcf_np, device=device, dtype=DATATYPE
-                    )
-                    g_cw_dcf = to_jax(
-                        g_cw_dcf_np, device=device, dtype=DATATYPE
-                    )
+                    v_cw_dcf = to_jax(next(p1_iter), dtype=DATATYPE)
+                    g_cw_dcf = to_jax(next(p1_iter), dtype=DATATYPE)
                     r_lo_sh = generate_random_ring_element(
-                        (n,), generator=generator, device=device
+                        (n,), generator=generator
                     )
                     bvr_sh = generate_random_ring_element(
-                        (8, n), generator=generator, device=device
+                        (8, n), generator=generator
                     )
                 outs.extend(
                     [
@@ -827,144 +845,148 @@ class TrustedThirdParty(TupleProvider):
                         bvr_sh,
                     ]
                 )
-        return tuple(outs)
+        return _place_tuple(tuple(outs), shape, device=device)
 
     def generate_spline_key(self, size, *spec, device=None):
-        """Generate a FuseFSS spline-gate key (`prix.fss.spline`) via the TTP.
-
-        The dealer derives the input mask and both parties' root seeds from
-        the generators it shares with each party; party 0 receives its share
-        of `rho = (1, -r, r^2, ...)`, and both parties receive the correction
-        words of the gate's one vector DCF.
-        """
+        """Generate a FuseFSS spline-gate key (`prix.fss.spline`)."""
         from prix.fss import spline as fss_spline
 
         if device is None:
             device = self.device
-        generator = TTPClient.get().get_generator(device=device)
-        _, _, coeffs, _, _ = fss_spline.spec_from_args(*spec)
+        generator = OnlineDealerClient.get().get_generator()
+        _, _, coeffs, nbits, _ = fss_spline.spec_from_args(*spec)
         shape = tuple(size)
         n = int(np.prod(shape)) if len(shape) > 0 else 1
         p = int(coeffs.shape[1])
+        bits = fss_spline.spline_key_bits(n, p, nbits)
+        _acct_preproc(bits, bits)
 
-        r_sh = generate_random_ring_element(
-            (n,), generator=generator, device=device
-        )
+        r_sh = generate_random_ring_element((n,), generator=generator)
         s_raw = generate_random_ring_element(
-            _seed_shape(n), generator=generator, device=device
+            _seed_shape(n), generator=generator
         )
         s_init = _seed(s_raw)
         if comm.get().get_rank() == 0:
-            client = TTPClient.get()
-            cw_i64 = client.ttp_request("spline_cw", device, shape, *spec)
-            v_cw = client.ttp_request("spline_v", device)
-            g_cw = client.ttp_request("spline_g", device)
-            rho_sh = client.ttp_request("spline_rho", device)
+            cw_i64, v_cw, g_cw, rho_sh = OnlineDealerClient.get().request(
+                "spline_key", None, shape, *spec
+            )
+            cw_i64 = to_jax(cw_i64, dtype=DATATYPE)
+            v_cw = to_jax(v_cw, dtype=DATATYPE)
+            g_cw = to_jax(g_cw, dtype=DATATYPE)
+            rho_sh = to_jax(rho_sh, dtype=DATATYPE)
         else:
-            ttp_rank = comm.get().get_ttp_rank()
+            dealer_rank = comm.get().get_dealer_rank()
             old_v = comm.get().is_verbose()
             comm.get().set_verbosity(False)
             try:
-                cw_i64 = comm.get().recv(src=ttp_rank)
-                v_np = comm.get().recv(src=ttp_rank)
-                g_np = comm.get().recv(src=ttp_rank)
+                cw_i64, v_np, g_np = comm.get().recv(src=dealer_rank)
             finally:
                 comm.get().set_verbosity(old_v)
-            cw_i64 = to_jax(cw_i64, device=device, dtype=DATATYPE)
-            v_cw = to_jax(v_np, device=device, dtype=DATATYPE)
-            g_cw = to_jax(g_np, device=device, dtype=DATATYPE)
-            rho_sh = generate_random_ring_element(
-                (n, p), generator=generator, device=device
-            )
+            cw_i64 = to_jax(cw_i64, dtype=DATATYPE)
+            v_cw = to_jax(v_np, dtype=DATATYPE)
+            g_cw = to_jax(g_np, dtype=DATATYPE)
+            rho_sh = generate_random_ring_element((n, p), generator=generator)
         cw_all = jax.lax.bitcast_convert_type(cw_i64, jnp.uint64)
-        return r_sh.reshape(shape), rho_sh, s_init, cw_all, v_cw, g_cw
+        return _place_tuple(
+            (r_sh.reshape(shape), rho_sh, s_init, cw_all, v_cw, g_cw),
+            shape,
+            device=device,
+        )
 
     def generate_sigma_tr_key(self, size, j_depth, device=None, with_msb=False):
-        """Generate SIGMA faithful Truncate-Reduce key via the TTP."""
+        """Generate SIGMA faithful Truncate-Reduce key via online dealer."""
         if device is None:
             device = self.device
-        generator = TTPClient.get().get_generator(device=device)
+        generator = OnlineDealerClient.get().get_generator()
         shape = tuple(size)
         n = int(np.prod(shape)) if len(shape) > 0 else 1
         j_i = int(j_depth)
+        k = 3 if with_msb else 2
+        _acct_fss_key(n, dcf_levels=j_i, ring_elems=k)
 
-        r_sh = generate_random_ring_element(
-            (n,), generator=generator, device=device
-        )
+        r_sh = generate_random_ring_element((n,), generator=generator)
         s_dcf_raw = generate_random_ring_element(
-            _seed_shape(n), generator=generator, device=device
+            _seed_shape(n), generator=generator
         )
         s_dcf = _seed(s_dcf_raw)
         if comm.get().get_rank() == 0:
-            cw_dcf_i64 = TTPClient.get().ttp_request(
-                "sigma_tr_cw", device, shape, j_i, bool(with_msb)
+            res = OnlineDealerClient.get().request(
+                "sigma_tr_key", None, shape, j_i, bool(with_msb)
             )
-            cw_dcf = jax.lax.bitcast_convert_type(cw_dcf_i64, jnp.uint64)
-            v_cw_dcf = TTPClient.get().ttp_request("sigma_tr_dcf_v", device)
-            g_cw_dcf = TTPClient.get().ttp_request("sigma_tr_dcf_g", device)
-            r_hi_sh = TTPClient.get().ttp_request("sigma_tr_r_hi", device)
+            cw_dcf = jax.lax.bitcast_convert_type(
+                to_jax(res[0], dtype=DATATYPE), jnp.uint64
+            )
+            v_cw_dcf = to_jax(res[1], dtype=DATATYPE)
+            g_cw_dcf = to_jax(res[2], dtype=DATATYPE)
+            r_hi_sh = to_jax(res[3], dtype=DATATYPE)
             if with_msb:
-                msb_sh = TTPClient.get().ttp_request("sigma_tr_msb", device)
+                msb_sh = to_jax(res[4], dtype=DATATYPE)
         else:
-            ttp_rank = comm.get().get_ttp_rank()
+            dealer_rank = comm.get().get_dealer_rank()
             old_v = comm.get().is_verbose()
             comm.get().set_verbosity(False)
             try:
-                cw_dcf_i64 = comm.get().recv(src=ttp_rank)
-                v_cw_dcf_np = comm.get().recv(src=ttp_rank)
-                g_cw_dcf_np = comm.get().recv(src=ttp_rank)
+                cw_dcf_i64, v_cw_dcf_np, g_cw_dcf_np = comm.get().recv(
+                    src=dealer_rank
+                )
             finally:
                 comm.get().set_verbosity(old_v)
             cw_dcf = jax.lax.bitcast_convert_type(
-                to_jax(cw_dcf_i64, device=device, dtype=DATATYPE), jnp.uint64
+                to_jax(cw_dcf_i64, dtype=DATATYPE), jnp.uint64
             )
-            v_cw_dcf = to_jax(v_cw_dcf_np, device=device, dtype=DATATYPE)
-            g_cw_dcf = to_jax(g_cw_dcf_np, device=device, dtype=DATATYPE)
-            r_hi_sh = generate_random_ring_element(
-                (n,), generator=generator, device=device
-            )
+            v_cw_dcf = to_jax(v_cw_dcf_np, dtype=DATATYPE)
+            g_cw_dcf = to_jax(g_cw_dcf_np, dtype=DATATYPE)
+            r_hi_sh = generate_random_ring_element((n,), generator=generator)
             if with_msb:
-                msb_sh = generate_random_ring_element(
-                    (n,), generator=generator, device=device
-                )
+                msb_sh = generate_random_ring_element((n,), generator=generator)
         if with_msb:
-            return r_sh, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, msb_sh
-        return r_sh, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf
+            outs = (r_sh, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, msb_sh)
+        else:
+            outs = (r_sh, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf)
+        return _place_tuple(outs, shape, device=device)
 
     @staticmethod
     def _init(device=None):
-        TTPClient._init(device)
+        OnlineDealerClient._init(device)
 
     @staticmethod
     def uninit():
-        """Shut down the TTP client and terminate the TTP server."""
-        TTPClient.uninit()
+        """Shut down the online dealer client and terminate the server."""
+        OnlineDealerClient.uninit()
 
 
-class TTPClient:
-    """Client on each MPC party that communicates with TTPServer."""
+class OnlineDealerClient:
+    """Client on each MPC party that communicates with `OnlineDealerServer`."""
 
-    __instance = None
+    _instance = None
 
-    class _TTPClient:
+    class _Client:
         def __init__(self, device=None):
-            self.ttp_group = comm.get().ttp_group
-            self.comm_group = comm.get().ttp_comm_group
+            self.dealer_group = comm.get().dealer_group
+            self.comm_group = comm.get().dealer_comm_group
             self.device = device
             self._setup_generators(device)
 
         def _setup_generators(self, device=None):
-            ttp_rank = comm.get().get_ttp_rank()
-            seed = np.asarray(comm.get().recv(src=ttp_rank))
+            c = comm.get()
+            dealer_rank = c.get_dealer_rank()
+            old_v = c.is_verbose()
+            c.set_verbosity(False)
+            try:
+                seed = np.asarray(c.recv(src=dealer_rank))
+                c.send_obj(prg_handshake_profile(), dealer_rank)
+                ack = c.recv_obj(dealer_rank)
+            finally:
+                c.set_verbosity(old_v)
             self.generator = PRNGGenerator(
                 seed=seed_to_key(seed), device=device
             )
-            # Cross-check the resolved PRGs (and configuration) with the dealer:
-            # it must expand exactly the streams this party expands.
-            comm.get().send_obj(prg_handshake_profile(), ttp_rank)
-            ack = comm.get().recv_obj(ttp_rank)
+            # Cross-check the resolved PRGs (and configuration) with the
+            # dealer: it must expand exactly the streams this party expands.
             if ack != "ok":
-                raise RuntimeError(f"TTP dealer rejected this session: {ack}")
+                raise RuntimeError(
+                    f"Online dealer rejected this session: {ack}"
+                )
 
         def get_generator(self, device=None):
             return self.generator
@@ -979,25 +1001,26 @@ class TTPClient:
                 )
             return gen
 
-        def ttp_request(self, func_name, device, *args, **kwargs):
+        def request(self, func_name, device, *args, **kwargs):
+            """Send one RPC request from party 0 to `OnlineDealerServer`."""
             if comm.get().get_rank() != 0:
                 raise RuntimeError(
-                    "Only party 0 communicates with the TTPServer"
+                    "Only party 0 communicates with OnlineDealerServer"
                 )
-            if func_name not in TTPServer._ALLOWED_RPC_METHODS:
-                raise ValueError(f"Disallowed TTP RPC method: {func_name!r}")
+            if func_name not in OnlineDealerServer._ALLOWED_RPC_METHODS:
+                raise ValueError(f"Disallowed dealer RPC method: {func_name!r}")
             message = {
                 "function": func_name,
                 "device": str(device) if device is not None else None,
                 "args": args,
                 "kwargs": kwargs,
             }
-            ttp_rank = comm.get().get_ttp_rank()
+            dealer_rank = comm.get().get_dealer_rank()
             old_v = comm.get().is_verbose()
             comm.get().set_verbosity(False)
             try:
-                comm.get().send_obj(message, ttp_rank, self.ttp_group)
-                result = comm.get().recv(src=ttp_rank)
+                comm.get().send_obj(message, dealer_rank, self.dealer_group)
+                result = comm.get().recv(src=dealer_rank)
             finally:
                 comm.get().set_verbosity(old_v)
             req_dev = (
@@ -1021,98 +1044,89 @@ class TTPClient:
 
     @staticmethod
     def _init(device=None):
-        if TTPClient.__instance is None:
-            TTPClient.__instance = TTPClient._TTPClient(device)
+        if OnlineDealerClient._instance is None:
+            OnlineDealerClient._instance = OnlineDealerClient._Client(device)
+
+    @staticmethod
+    def _reset():
+        """Discard an inherited singleton instance in a child process."""
+        OnlineDealerClient._instance = None
 
     @staticmethod
     def uninit():
-        """Terminate the singleton TTP client and notify the TTP server."""
-        if TTPClient.__instance is not None and comm.is_initialized():
+        """Terminate the singleton client and notify `OnlineDealerServer`."""
+        if OnlineDealerClient._instance is not None and comm.is_initialized():
             if comm.get().get_rank() == 0:
                 try:
-                    comm.get().send_obj("terminate", comm.get().get_ttp_rank())
+                    comm.get().send_obj(
+                        "terminate", comm.get().get_dealer_rank()
+                    )
                 except Exception:
                     pass
-        TTPClient.__instance = None
+        OnlineDealerClient._instance = None
 
     @staticmethod
     def get():
-        """Return the active singleton `_TTPClient` instance."""
-        if TTPClient.__instance is None:
-            raise RuntimeError("TTPClient is not initialized")
-        return TTPClient.__instance
+        """Return the active singleton `_Client` instance."""
+        if OnlineDealerClient._instance is None:
+            raise RuntimeError("OnlineDealerClient is not initialized")
+        return OnlineDealerClient._instance
 
 
-class TTPServer:
-    """Trusted Third Party server process."""
+class OnlineDealerServer:
+    """Dedicated online dealer process (`cfg.mpc.dealer = 'online'`)."""
 
     _ALLOWED_RPC_METHODS = frozenset(
         {
             "additive",
-            "weight_mask",
-            "masked_linear",
-            "dcf_cw",
-            "dcf_msb",
-            "dcf_ra",
-            "dcf_w",
-            "wave_cw",
-            "wave_r_lo",
-            "wave_dcf_cw",
-            "wave_dcf_v",
-            "wave_dcf_g",
-            "wave_bvr",
-            "gated_wave_cw",
-            "gated_wave_next",
-            "spline_cw",
-            "spline_v",
-            "spline_g",
-            "spline_rho",
-            "sigma_tr_cw",
-            "sigma_tr_dcf_v",
-            "sigma_tr_dcf_g",
-            "sigma_tr_r_hi",
-            "sigma_tr_msb",
             "square",
             "binary",
             "b2a",
-            "generate_one_hot",
+            "one_hot",
             "onehot_cmp",
-            "egk_trunc_pr_rng",
-            "trig_triple_t",
-            "trig_triple_u",
-            "trig_triple_v",
+            "egk_trunc_pr",
+            "trig_triple",
+            "weight_mask",
+            "masked_linear",
+            "dcf_key",
+            "wave_key",
+            "gated_wave_key",
+            "spline_key",
+            "sigma_tr_key",
         }
     )
 
     def __init__(self):
-        self.ttp_group = comm.get().ttp_group
-        self.comm_group = comm.get().ttp_comm_group
+        self.dealer_group = comm.get().dealer_group
+        self.comm_group = comm.get().dealer_comm_group
         self.device = "cpu"
-        self._pending_trig_u = None
-        self._pending_trig_v = None
-        self._pending_gated_p0 = collections.deque()
         # weight id -> b (the dealer never receives the weights)
         self._weight_masks = {}
+        self._local_gen = PRNGGenerator(seed=seed_to_key(fresh_seed()))
         self._setup_generators()
-        logging.info("TTPServer Initialized")
+        logging.info("OnlineDealerServer Initialized")
 
         try:
             while True:
-                message = comm.get().recv_obj(0, self.ttp_group)
+                message = comm.get().recv_obj(0, self.dealer_group)
                 if message == "terminate":
-                    logging.info("TTPServer shutting down.")
+                    logging.info("OnlineDealerServer shutting down.")
                     return
 
                 function = message["function"]
                 if function not in self._ALLOWED_RPC_METHODS:
-                    raise ValueError(f"Disallowed TTP RPC method: {function!r}")
+                    raise ValueError(
+                        f"Disallowed dealer RPC method: {function!r}"
+                    )
                 args = message["args"]
                 kwargs = message["kwargs"]
 
                 result = getattr(self, function)(*args, **kwargs)
                 comm.get().send(result, 0)
         except Exception as err:
-            logging.error(f"Encountered error. TTPServer shutting down: {err}")
+            logging.error(
+                f"Encountered error. OnlineDealerServer shutting down: {err}"
+            )
             raise
 
     def _setup_generators(self):
@@ -1164,12 +1178,12 @@ class TTPServer:
                         )
                 check_prg_security()
                 _rnd.sync_prng_mode()
-                from prix.dealer import config_hash
+                from prix.dealer.bundles import config_hash
 
                 if ref.get("config_hash") != config_hash():
                     logging.warning(
-                        "TTPServer: the parties' configuration hash differs "
-                        "from the dealer's"
+                        "OnlineDealerServer: the parties' configuration hash "
+                        "differs from the dealer's"
                     )
             except (
                 Exception
@@ -1178,7 +1192,7 @@ class TTPServer:
         for i in range(ws):
             comm.get().send_obj("ok" if err is None else err, i)
         if err is not None:
-            raise RuntimeError(f"TTPServer: {err}")
+            raise RuntimeError(f"OnlineDealerServer: {err}")
 
     def _get_additive_prss(self, size, remove_rank=False):
         gens = self.generators[1:] if remove_rank else self.generators
@@ -1198,13 +1212,23 @@ class TTPServer:
             result = elem if idx == 0 else result ^ elem
         return result
 
+    def _draw_kbit(self, size, exp):
+        exp_i = int(exp)
+        if exp_i <= 0:
+            return jnp.zeros(size, dtype=DATATYPE)
+        if exp_i >= 64:
+            return generate_random_ring_element(size, generator=self._local_gen)
+        raw = generate_random_ring_element(size, generator=self._local_gen)
+        return (raw.view(jnp.uint64) & jnp.uint64((1 << exp_i) - 1)).astype(
+            DATATYPE
+        )
+
     def additive(self, size0, size1, op, *args, **kwargs):
         """Generate party 0's share of an arithmetic Beaver triple."""
         a = self._get_additive_prss(size0)
         b = self._get_additive_prss(size1)
         c = _eval_ring_op(op, a, b, *args, **kwargs)
-        c0 = c - self._get_additive_prss(c.shape, remove_rank=True)
-        return c0
+        return c - self._get_additive_prss(c.shape, remove_rank=True)
 
     def square(self, size):
         """Generate party 0's share of a Beaver square tuple."""
@@ -1224,7 +1248,7 @@ class TTPServer:
         rB = self._get_binary_prss(size, bitlength=1)
         return rB - self._get_additive_prss(size, remove_rank=True)
 
-    def generate_one_hot(self, tensor_size, lut_size):
+    def one_hot(self, tensor_size, lut_size):
         """Generate party 0's share of one-hot encoded `r mod lut_size`."""
         r = self._get_additive_prss(tensor_size)
         r_clear = r % int(lut_size)
@@ -1279,27 +1303,22 @@ class TTPServer:
             rest = rest - blk[:, tw:]
         return jnp.concatenate([cdf, rest], axis=1)
 
-    def egk_trunc_pr_rng(self, size, exp):
-        """Generate party 0's share of an `exp`-bit EGK truncation mask."""
-        raw = self._get_additive_prss(size)
-        if exp <= 0:
-            r = jnp.zeros_like(raw)
-        elif exp >= 64:
-            r = raw
-        else:
-            r = (raw.view(jnp.uint64) & jnp.uint64((1 << int(exp)) - 1)).astype(
-                DATATYPE
-            )
-        return r - self._get_additive_prss(size, remove_rank=True)
+    def egk_trunc_pr(self, size, l_bits, m):
+        """Generate party 0's shares `(r_0, rp_0, b_0)` for EGK truncation."""
+        r = self._draw_kbit(size, int(l_bits) - int(m))
+        r_p = self._draw_kbit(size, int(m))
+        b = self._draw_kbit(size, 1)
+        r0 = r - self._get_additive_prss(size, remove_rank=True)
+        rp0 = r_p - self._get_additive_prss(size, remove_rank=True)
+        b0 = b - self._get_additive_prss(size, remove_rank=True)
+        return (r0, rp0, b0)
 
-    def trig_triple_t(self, size, period, terms, prec):
-        """Generate party 0's share of `t` and cache `u` and `v` shares."""
+    def trig_triple(self, size, period, terms, prec):
+        """Generate party 0's shares `(t_0, u_0, v_0)` of trig triple."""
         scale = 1 << int(prec)
         period_scaled = int(round(float(period) * scale))
         _check_trig_period(period_scaled)
-        # Uniform over the whole ring: the opened x - t is uniform (see
-        # _tfp_trig_triple_jit).
-        t = self._get_additive_prss(size)
+        t = generate_random_ring_element(size, generator=self._local_gen)
         t_mod = jnp.mod(t, jnp.int64(period_scaled)).astype(
             jnp.float32
         ) / jnp.float32(scale)
@@ -1307,27 +1326,13 @@ class TTPServer:
             2.0 * np.pi / float(period)
         )
         angles = jnp.tensordot(ks, t_mod, axes=0)
-        self._pending_trig_u = jnp.round(
-            jnp.sin(angles) * jnp.float32(scale)
-        ).astype(DATATYPE)
-        self._pending_trig_v = jnp.round(
-            jnp.cos(angles) * jnp.float32(scale)
-        ).astype(DATATYPE)
-        return t - self._get_additive_prss(size, remove_rank=True)
-
-    def trig_triple_u(self, size, period, terms, prec):
-        """Return party 0's share of cached trigonometric `u`."""
-        u = self._pending_trig_u
-        self._pending_trig_u = None
+        u = jnp.round(jnp.sin(angles) * jnp.float32(scale)).astype(DATATYPE)
+        v = jnp.round(jnp.cos(angles) * jnp.float32(scale)).astype(DATATYPE)
         uv_shape = (int(terms),) + tuple(size)
-        return u - self._get_additive_prss(uv_shape, remove_rank=True)
-
-    def trig_triple_v(self, size, period, terms, prec):
-        """Return party 0's share of cached trigonometric `v`."""
-        v = self._pending_trig_v
-        self._pending_trig_v = None
-        uv_shape = (int(terms),) + tuple(size)
-        return v - self._get_additive_prss(uv_shape, remove_rank=True)
+        t0 = t - self._get_additive_prss(size, remove_rank=True)
+        u0 = u - self._get_additive_prss(uv_shape, remove_rank=True)
+        v0 = v - self._get_additive_prss(uv_shape, remove_rank=True)
+        return (t0, u0, v0)
 
     def weight_mask(self, wid, shape):
         """Record the sum of parties' mask shares for static weight `wid`."""
@@ -1343,8 +1348,8 @@ class TTPServer:
         c = _eval_ring_op(op, a, b, *args, **kwargs)
         return c - self._get_additive_prss(c.shape, remove_rank=True)
 
-    def dcf_cw(self, shape, nbits, mode):
-        """Generate DPF correction words and cache auxiliary DCF shares."""
+    def dcf_key(self, shape, nbits, mode):
+        """Generate DPF comparison CWs and party 0/1 key material."""
         from prix.fss import dpf_gen_jit
 
         shape = tuple(shape)
@@ -1378,7 +1383,7 @@ class TTPServer:
         msb_1 = generate_kbit_random_tensor(
             (n,), bitlength=1, generator=self.generators[1]
         )
-        self._pending_dcf_msb = msb_r ^ msb_1
+        msb_0 = msb_r ^ msb_1
 
         cw_all = dpf_gen_jit(alpha, k0_0, k1_0, nbits_i, True)
         cw_i64 = jax.lax.bitcast_convert_type(cw_all, DATATYPE)
@@ -1394,37 +1399,15 @@ class TTPServer:
             )
         )
         rB = self._get_binary_prss(b2a_shape, bitlength=1)
-        self._pending_dcf_rA = rB - self._get_additive_prss(
-            b2a_shape, remove_rank=True
-        )
+        rA_0 = rB - self._get_additive_prss(b2a_shape, remove_rank=True)
         if mode_s in ("relu", "ltz_abs_lt"):
             r0 = rB[0] if mode_s == "ltz_abs_lt" else rB
-            w = r0 * r_in
-            self._pending_dcf_w = w - self._get_additive_prss(
-                shape, remove_rank=True
-            )
-        return cw_i64
+            w_0 = r0 * r_in - self._get_additive_prss(shape, remove_rank=True)
+            return (cw_i64, msb_0, rA_0, w_0)
+        return (cw_i64, msb_0, rA_0)
 
-    def dcf_msb(self):
-        """Return and clear party 0's pending DCF `msb(r)` share."""
-        res = self._pending_dcf_msb
-        self._pending_dcf_msb = None
-        return res
-
-    def dcf_ra(self):
-        """Return and clear party 0's pending DCF B2A arithmetic share."""
-        res = self._pending_dcf_rA
-        self._pending_dcf_rA = None
-        return res
-
-    def dcf_w(self):
-        """Return and clear party 0's pending DCF `rA * r_in` share."""
-        res = self._pending_dcf_w
-        self._pending_dcf_w = None
-        return res
-
-    def wave_cw(self, shape, J, j_depth, mode):
-        """Generate Wave DPF/DCF keys and cache Beaver tuple shares."""
+    def wave_key(self, shape, J, j_depth, mode):
+        """Generate Wave DPF/DCF keys and Beaver tuple shares."""
         from prix.fss import dcf_gen_arith_jit
         from prix.fss import dpf_gen_jit
 
@@ -1459,68 +1442,73 @@ class TTPServer:
 
         cw_dpf = dpf_gen_jit(alpha_full, k0_dpf, k1_dpf, J_i + j_i)
         cw_dpf_i64 = jax.lax.bitcast_convert_type(cw_dpf, DATATYPE)
-        comm.get().send(cw_dpf_i64, 1)
 
-        if mode_s == "haar":
-            U = generate_random_ring_element((n,))
-            IP = generate_random_ring_element((n,))
-            C = U * IP
-            bvr_plain = jnp.stack([U, IP, C], axis=0)
-            self._pending_wave_bvr = bvr_plain - self._get_additive_prss(
-                (3, n), remove_rank=True
-            )
-        elif mode_s == "bior_prob":
-            U = generate_random_ring_element((n,))
-            A = generate_random_ring_element((n,))
-            B = generate_random_ring_element((n,))
-            X = generate_random_ring_element((n,))
-            AXmB = A * X - B
-            UX = U * X
-            UA = U * A
-            UAXmB = U * AXmB
-            bvr_plain = jnp.stack([U, A, B, X, AXmB, UX, UA, UAXmB], axis=0)
-            self._pending_wave_bvr = bvr_plain - self._get_additive_prss(
-                (8, n), remove_rank=True
-            )
-        else:
-            s0_dcf_raw = generate_random_ring_element(
-                _seed_shape(n), generator=self.generators[0]
-            )
-            s1_dcf_raw = generate_random_ring_element(
-                _seed_shape(n), generator=self.generators[1]
-            )
-            k0_dcf = _seed(s0_dcf_raw)
-            k1_dcf = _seed(s1_dcf_raw)
-            cw_dcf, v_cw_dcf, g_cw_dcf = dcf_gen_arith_jit(
-                alpha_lo, k0_dcf, k1_dcf, j_i
-            )
-            cw_dcf_i64 = jax.lax.bitcast_convert_type(cw_dcf, DATATYPE)
-            comm.get().send(cw_dcf_i64, 1)
-            comm.get().send(v_cw_dcf, 1)
-            comm.get().send(g_cw_dcf, 1)
-            self._pending_wave_dcf_cw = cw_dcf_i64
-            self._pending_wave_dcf_v = v_cw_dcf
-            self._pending_wave_dcf_g = g_cw_dcf
-            r_lo_i64 = jax.lax.bitcast_convert_type(r_lo, DATATYPE)
-            self._pending_wave_r_lo = r_lo_i64 - self._get_additive_prss(
-                (n,), remove_rank=True
-            )
+        if mode_s in ("haar", "bior_prob"):
+            comm.get().send(cw_dpf_i64, 1)
+            if mode_s == "haar":
+                U = generate_random_ring_element(
+                    (n,), generator=self._local_gen
+                )
+                IP = generate_random_ring_element(
+                    (n,), generator=self._local_gen
+                )
+                C = U * IP
+                bvr_plain = jnp.stack([U, IP, C], axis=0)
+                bvr_0 = bvr_plain - self._get_additive_prss(
+                    (3, n), remove_rank=True
+                )
+            else:
+                U = generate_random_ring_element(
+                    (n,), generator=self._local_gen
+                )
+                A = generate_random_ring_element(
+                    (n,), generator=self._local_gen
+                )
+                B = generate_random_ring_element(
+                    (n,), generator=self._local_gen
+                )
+                X = generate_random_ring_element(
+                    (n,), generator=self._local_gen
+                )
+                AXmB = A * X - B
+                UX = U * X
+                UA = U * A
+                UAXmB = U * AXmB
+                bvr_plain = jnp.stack([U, A, B, X, AXmB, UX, UA, UAXmB], axis=0)
+                bvr_0 = bvr_plain - self._get_additive_prss(
+                    (8, n), remove_rank=True
+                )
+            return (cw_dpf_i64, bvr_0)
 
-            U = generate_random_ring_element((n,))
-            A = generate_random_ring_element((n,))
-            B = generate_random_ring_element((n,))
-            X = generate_random_ring_element((n,))
-            AXmB = A * X - B
-            UX = U * X
-            UA = U * A
-            UAXmB = U * AXmB
-            bvr_plain = jnp.stack([U, A, B, X, AXmB, UX, UA, UAXmB], axis=0)
-            self._pending_wave_bvr = bvr_plain - self._get_additive_prss(
-                (8, n), remove_rank=True
-            )
-        return cw_dpf_i64
+        s0_dcf_raw = generate_random_ring_element(
+            _seed_shape(n), generator=self.generators[0]
+        )
+        s1_dcf_raw = generate_random_ring_element(
+            _seed_shape(n), generator=self.generators[1]
+        )
+        k0_dcf = _seed(s0_dcf_raw)
+        k1_dcf = _seed(s1_dcf_raw)
+        cw_dcf, v_cw_dcf, g_cw_dcf = dcf_gen_arith_jit(
+            alpha_lo, k0_dcf, k1_dcf, j_i
+        )
+        cw_dcf_i64 = jax.lax.bitcast_convert_type(cw_dcf, DATATYPE)
+        comm.get().send((cw_dpf_i64, cw_dcf_i64, v_cw_dcf, g_cw_dcf), 1)
+        r_lo_i64 = jax.lax.bitcast_convert_type(r_lo, DATATYPE)
+        r_lo_0 = r_lo_i64 - self._get_additive_prss((n,), remove_rank=True)
 
-    def gated_wave_cw(self, shape, nbits, dcf_mode, J, j_depths, wave_mode):
+        U = generate_random_ring_element((n,), generator=self._local_gen)
+        A = generate_random_ring_element((n,), generator=self._local_gen)
+        B = generate_random_ring_element((n,), generator=self._local_gen)
+        X = generate_random_ring_element((n,), generator=self._local_gen)
+        AXmB = A * X - B
+        UX = U * X
+        UA = U * A
+        UAXmB = U * AXmB
+        bvr_plain = jnp.stack([U, A, B, X, AXmB, UX, UA, UAXmB], axis=0)
+        bvr_0 = bvr_plain - self._get_additive_prss((8, n), remove_rank=True)
+        return (cw_dpf_i64, r_lo_0, cw_dcf_i64, v_cw_dcf, g_cw_dcf, bvr_0)
+
+    def gated_wave_key(self, shape, nbits, dcf_mode, J, j_depths, wave_mode):
         """Generate comparison and Wave keys sharing one input mask."""
         from prix.fss import dcf_gen_arith_jit
         from prix.fss import dpf_gen_jit
@@ -1535,7 +1523,6 @@ class TTPServer:
         is_multi = dcf_s.startswith("multi_")
         m_multi = int(dcf_s.split("_")[1]) if is_multi else 0
 
-        # DCF portion:
         r_in = self._get_additive_prss(shape)
         s0_cmp_raw = generate_random_ring_element(
             _seed_shape(n), generator=self.generators[0]
@@ -1566,7 +1553,6 @@ class TTPServer:
 
         cw_all_cmp = dpf_gen_jit(alpha_cmp, k0_cmp, k1_cmp, nbits_i, True)
         cw_cmp_i64 = jax.lax.bitcast_convert_type(cw_all_cmp, DATATYPE)
-        comm.get().send(cw_cmp_i64, 1)
 
         b2a_shape = (
             ((m_multi,) + shape)
@@ -1580,17 +1566,15 @@ class TTPServer:
         rB = self._get_binary_prss(b2a_shape, bitlength=1)
         rA_0 = rB - self._get_additive_prss(b2a_shape, remove_rank=True)
 
-        pending = collections.deque()
-        pending.append(msb_0)
-        pending.append(rA_0)
+        p1_cws = [cw_cmp_i64]
+        p0_out = [cw_cmp_i64, msb_0, rA_0]
 
         if dcf_s in ("relu", "ltz_abs_lt"):
             r0 = rB[0] if dcf_s == "ltz_abs_lt" else rB
             w = r0 * r_in
             w_0 = w - self._get_additive_prss(shape, remove_rank=True)
-            pending.append(w_0)
+            p0_out.append(w_0)
 
-        # Wave portions:
         r_u = neg_r_u
         two_J_mask = jnp.uint64((1 << J_i) - 1)
 
@@ -1616,17 +1600,20 @@ class TTPServer:
 
                 cw_dpf = dpf_gen_jit(alpha_full, k0_dpf, k1_dpf, J_i + jk)
                 cw_dpf_i64 = jax.lax.bitcast_convert_type(cw_dpf, DATATYPE)
-                comm.get().send(cw_dpf_i64, 1)
 
-                U = generate_random_ring_element((n,))
-                IP = generate_random_ring_element((n,))
+                U = generate_random_ring_element(
+                    (n,), generator=self._local_gen
+                )
+                IP = generate_random_ring_element(
+                    (n,), generator=self._local_gen
+                )
                 C = U * IP
                 bvr_plain = jnp.stack([U, IP, C], axis=0)
                 bvr_0 = bvr_plain - self._get_additive_prss(
                     (3, n), remove_rank=True
                 )
-                pending.append(cw_dpf_i64)
-                pending.append(bvr_0)
+                p1_cws.append(cw_dpf_i64)
+                p0_out.extend([cw_dpf_i64, bvr_0])
             else:  # "bior" and jk > 0
                 r_lo = r_u & two_j_mask
                 alpha_lo = two_j_mask - r_lo
@@ -1634,7 +1621,6 @@ class TTPServer:
 
                 cw_dpf = dpf_gen_jit(alpha_full, k0_dpf, k1_dpf, J_i + jk)
                 cw_dpf_i64 = jax.lax.bitcast_convert_type(cw_dpf, DATATYPE)
-                comm.get().send(cw_dpf_i64, 1)
 
                 s0_dcf_raw = generate_random_ring_element(
                     _seed_shape(n), generator=self.generators[0]
@@ -1648,19 +1634,24 @@ class TTPServer:
                     alpha_lo, k0_dcf, k1_dcf, jk
                 )
                 cw_dcf_i64 = jax.lax.bitcast_convert_type(cw_dcf, DATATYPE)
-                comm.get().send(cw_dcf_i64, 1)
-                comm.get().send(v_cw_dcf, 1)
-                comm.get().send(g_cw_dcf, 1)
 
                 r_lo_i64 = jax.lax.bitcast_convert_type(r_lo, DATATYPE)
                 r_lo_0 = r_lo_i64 - self._get_additive_prss(
                     (n,), remove_rank=True
                 )
 
-                U = generate_random_ring_element((n,))
-                A = generate_random_ring_element((n,))
-                B = generate_random_ring_element((n,))
-                X = generate_random_ring_element((n,))
+                U = generate_random_ring_element(
+                    (n,), generator=self._local_gen
+                )
+                A = generate_random_ring_element(
+                    (n,), generator=self._local_gen
+                )
+                B = generate_random_ring_element(
+                    (n,), generator=self._local_gen
+                )
+                X = generate_random_ring_element(
+                    (n,), generator=self._local_gen
+                )
                 AXmB = A * X - B
                 UX = U * X
                 UA = U * A
@@ -1669,7 +1660,8 @@ class TTPServer:
                 bvr_0 = bvr_plain - self._get_additive_prss(
                     (8, n), remove_rank=True
                 )
-                pending.extend(
+                p1_cws.extend([cw_dpf_i64, cw_dcf_i64, v_cw_dcf, g_cw_dcf])
+                p0_out.extend(
                     [
                         r_lo_0,
                         cw_dpf_i64,
@@ -1680,15 +1672,11 @@ class TTPServer:
                     ]
                 )
 
-        self._pending_gated_p0 = pending
-        return cw_cmp_i64
+        comm.get().send(tuple(p1_cws), 1)
+        return tuple(p0_out)
 
-    def gated_wave_next(self):
-        """Return next pending tensor for party 0 from gated wave generation."""
-        return self._pending_gated_p0.popleft()
-
-    def spline_cw(self, shape, *spec):
-        """Generate FuseFSS spline-gate keys; party 1 gets its CWs directly."""
+    def spline_key(self, shape, *spec):
+        """Generate FuseFSS spline-gate keys for both parties."""
         from prix.fss import spline as fss_spline
 
         _, _, coeffs, nbits, _ = fss_spline.spec_from_args(*spec)
@@ -1714,40 +1702,18 @@ class TTPServer:
             poly_nbits,
         )
         cw_i64 = jax.lax.bitcast_convert_type(cw_all, DATATYPE)
-        comm.get().send(cw_i64, 1)
-        comm.get().send(v_cw, 1)
-        comm.get().send(g_cw, 1)
-        self._pending_spline = (
-            v_cw,
-            g_cw,
-            rho - self._get_additive_prss((n, p), remove_rank=True),
-        )
-        return cw_i64
+        comm.get().send((cw_i64, v_cw, g_cw), 1)
+        rho_0 = rho - self._get_additive_prss((n, p), remove_rank=True)
+        return (cw_i64, v_cw, g_cw, rho_0)
 
-    def spline_v(self):
-        """Return party 0's pending spline value CWs."""
-        return self._pending_spline[0]
-
-    def spline_g(self):
-        """Return party 0's pending spline final CWs."""
-        return self._pending_spline[1]
-
-    def spline_rho(self):
-        """Return and clear party 0's pending share of `rho`."""
-        res = self._pending_spline[2]
-        self._pending_spline = None
-        return res
-
-    def sigma_tr_cw(self, shape, j_depth, with_msb=False):
+    def sigma_tr_key(self, shape, j_depth, with_msb=False):
         """Generate SIGMA Truncate-Reduce DCF keys on the dealer side."""
         from prix.fss import dcf_gen_arith_jit
 
         shape = tuple(shape)
         n = int(np.prod(shape)) if len(shape) > 0 else 1
         j_i = int(j_depth)
-        r_in = self._get_additive_prss(
-            (n,)
-        )  # parties hold r_sh from their TTP generators
+        r_in = self._get_additive_prss((n,))
         r_u = jax.lax.bitcast_convert_type(r_in, jnp.uint64)
         s0_raw = generate_random_ring_element(
             _seed_shape(n), generator=self.generators[0]
@@ -1764,75 +1730,14 @@ class TTPServer:
         )
         cw_dcf, v_cw_dcf, g_cw_dcf = dcf_gen_arith_jit(r_lo, k0, k1, j_i)
         cw_dcf_i64 = jax.lax.bitcast_convert_type(cw_dcf, DATATYPE)
-        comm.get().send(cw_dcf_i64, 1)
-        comm.get().send(v_cw_dcf, 1)
-        comm.get().send(g_cw_dcf, 1)
-        self._pending_sigma_tr_dcf_v = v_cw_dcf
-        self._pending_sigma_tr_dcf_g = g_cw_dcf
-        self._pending_sigma_tr_r_hi = r_hi_i64 - self._get_additive_prss(
-            (n,), remove_rank=True
-        )
-        # Party 1 draws its msb share from its TTP generator after r_hi
+        comm.get().send((cw_dcf_i64, v_cw_dcf, g_cw_dcf), 1)
+        r_hi_0 = r_hi_i64 - self._get_additive_prss((n,), remove_rank=True)
+        # Party 1 draws its msb share from its dealer generator after r_hi
         # (same order as the client).
         if with_msb:
             msb_i64 = jax.lax.bitcast_convert_type(
                 r_u >> jnp.uint64(63), DATATYPE
             )
-            self._pending_sigma_tr_msb = msb_i64 - self._get_additive_prss(
-                (n,), remove_rank=True
-            )
-        return cw_dcf_i64
-
-    def sigma_tr_dcf_v(self):
-        """Return and clear pending SIGMA Truncate-Reduce `v` CW."""
-        res = self._pending_sigma_tr_dcf_v
-        self._pending_sigma_tr_dcf_v = None
-        return res
-
-    def sigma_tr_dcf_g(self):
-        """Return and clear pending SIGMA Truncate-Reduce `g` CW."""
-        res = self._pending_sigma_tr_dcf_g
-        self._pending_sigma_tr_dcf_g = None
-        return res
-
-    def sigma_tr_msb(self):
-        """Return and clear party 0's pending SIGMA `msb(r)` share."""
-        res = self._pending_sigma_tr_msb
-        self._pending_sigma_tr_msb = None
-        return res
-
-    def sigma_tr_r_hi(self):
-        """Return and clear party 0's pending SIGMA `r_hi` share."""
-        res = self._pending_sigma_tr_r_hi
-        self._pending_sigma_tr_r_hi = None
-        return res
-
-    def wave_r_lo(self):
-        """Return and clear party 0's pending Wave `r_lo` share."""
-        res = self._pending_wave_r_lo
-        self._pending_wave_r_lo = None
-        return res
-
-    def wave_dcf_cw(self):
-        """Return and clear pending Wave arithmetic DCF CWs."""
-        res = self._pending_wave_dcf_cw
-        self._pending_wave_dcf_cw = None
-        return res
-
-    def wave_dcf_v(self):
-        """Return and clear pending Wave arithmetic DCF `v` CW."""
-        res = self._pending_wave_dcf_v
-        self._pending_wave_dcf_v = None
-        return res
-
-    def wave_dcf_g(self):
-        """Return and clear pending Wave arithmetic DCF `g` CW."""
-        res = self._pending_wave_dcf_g
-        self._pending_wave_dcf_g = None
-        return res
-
-    def wave_bvr(self):
-        """Return and clear party 0's pending Wave Beaver tuple share."""
-        res = self._pending_wave_bvr
-        self._pending_wave_bvr = None
-        return res
+            msb_0 = msb_i64 - self._get_additive_prss((n,), remove_rank=True)
+            return (cw_dcf_i64, v_cw_dcf, g_cw_dcf, r_hi_0, msb_0)
+        return (cw_dcf_i64, v_cw_dcf, g_cw_dcf, r_hi_0)

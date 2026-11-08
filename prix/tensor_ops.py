@@ -14,7 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from prix.encoder import encode
-from prix.protocols import _prov_mod
+from prix.protocols import _dealer_mod
 
 
 def _common_precision(tensors):
@@ -70,7 +70,7 @@ class TensorOpsMixin:
             result._w_src = getattr(self, "_w_src", 0)
             if getattr(self, "_plain_encoded", None) is not None:
                 result._plain_encoded = self._plain_encoded[index]
-            result._wview = _prov_mod().extend_wview(
+            result._wview = _dealer_mod().extend_wview(
                 getattr(self, "_wview", None), "index", index
             )
         return result
@@ -99,7 +99,7 @@ class TensorOpsMixin:
             result._w_src = getattr(self, "_w_src", 0)
             if getattr(self, "_plain_encoded", None) is not None:
                 result._plain_encoded = self._plain_encoded.reshape(shape)
-            result._wview = _prov_mod().extend_wview(
+            result._wview = _dealer_mod().extend_wview(
                 getattr(self, "_wview", None), "reshape", result.share.shape
             )
         return result
@@ -133,7 +133,7 @@ class TensorOpsMixin:
             result._w_src = getattr(self, "_w_src", 0)
             if getattr(self, "_plain_encoded", None) is not None:
                 result._plain_encoded = jnp.transpose(self._plain_encoded, axes)
-            result._wview = _prov_mod().extend_wview(
+            result._wview = _dealer_mod().extend_wview(
                 getattr(self, "_wview", None), "perm", axes
             )
         return result
@@ -156,7 +156,7 @@ class TensorOpsMixin:
             result._w_src = getattr(self, "_w_src", 0)
             if getattr(self, "_plain_encoded", None) is not None:
                 result._plain_encoded = jnp.transpose(self._plain_encoded, dims)
-            result._wview = _prov_mod().extend_wview(
+            result._wview = _dealer_mod().extend_wview(
                 getattr(self, "_wview", None), "perm", dims
             )
         return result
@@ -348,7 +348,7 @@ class TensorOpsMixin:
                 result._plain_encoded = jnp.concatenate(
                     [t._plain_encoded for t in non_empty], axis=dim
                 )
-            result._wview = _prov_mod().cat_wview(
+            result._wview = _dealer_mod().cat_wview(
                 [getattr(t, "_wview", None) for t in non_empty], axis=dim
             )
         return result

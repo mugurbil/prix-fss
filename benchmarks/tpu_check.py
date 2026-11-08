@@ -38,7 +38,7 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp  # noqa: E402
 import numpy as np  # noqa: E402
 
-import prix.provider as provider  # noqa: E402
+import prix.ring as ring  # noqa: E402
 
 MATMUL_SHAPES = [  # (lhs shape, rhs shape, label)
     ((4, 1), (1, 4), "tiny K=1"),
@@ -149,7 +149,7 @@ def main():
         f"JAX {jax.__version__} | default backend: {backend} | "
         f"devices: {jax.devices()}"
     )
-    kind = "int8 digits" if provider._use_int8_matmul() else "float64 limbs"
+    kind = "int8 digits" if ring._use_int8_matmul() else "float64 limbs"
     print(f"PriX ring matmul on this backend: {kind}")
     if backend != "tpu":
         print(
@@ -175,9 +175,9 @@ def main():
         "NumPy int64 matmul does not wrap"
     )
 
-    ring_auto = jax.jit(provider._int64_matmul)
+    ring_auto = jax.jit(ring._int64_matmul)
     # Float64-limb kernel, regardless of backend.
-    ring_f64 = jax.jit(provider._int64_matmul_exact)
+    ring_f64 = jax.jit(ring._int64_matmul_exact)
     f32 = jax.jit(lambda x, y: x @ y)
 
     hdr = (
@@ -194,7 +194,7 @@ def main():
         out, ms_auto = _bench(ring_auto, a_d, b_d, reps=args.reps)
         exact = np.array_equal(np.asarray(out), ref)
         ok &= exact
-        if sa[-1] <= provider._MATMUL_MAX_K_16:
+        if sa[-1] <= ring._MATMUL_MAX_K_16:
             st_f64, ms_f64 = _try(ring_f64, a_d, b_d, reps=args.reps, ref=ref)
         else:
             st_f64, ms_f64 = "n/a (K chunked)", None
@@ -244,7 +244,7 @@ def main():
         x, w = _rand(rng, xs), _rand(rng, ws)
         op = "conv2d" if len(xs) == 4 else "conv1d"
         conv = jax.jit(
-            lambda x, w, op=op, kw=kw: provider._eval_ring_op(op, x, w, **kw)
+            lambda x, w, op=op, kw=kw: ring._eval_ring_op(op, x, w, **kw)
         )
         # Reference: native int64 convolution on host CPU (wraps mod 2^64).
         native = jax.jit(

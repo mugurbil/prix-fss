@@ -20,11 +20,12 @@ have been applied, so the record reflects the configuration that actually ran:
                     `cfg.mpc.fss_prg` plus the tag the FSS kernels actually use
                     (`prix.fss.fss_prg_tag()`), marked `verified: False`
   simulated_dealer  True when correlated randomness is expanded locally by both
-                    parties from a shared seed (TFP; no key transfer): a cost
-                    measurement, NOT a secure execution. Drivers opt in
-                    explicitly with `use_simulated_dealer()` (parent process).
-  security_profile  `prix.security_profile()` (provider, PRG tags, seed bits,
-                    runtime_env)
+                    parties from a shared seed (`cfg.mpc.dealer = "simulated"`;
+                    no key transfer): a cost measurement, NOT a secure
+                    execution. Drivers opt in explicitly with
+                    `use_simulated_dealer()` (parent process).
+  security_profile  `prix.security_profile()` (dealer mode, PRG tags, seed
+                    bits, runtime_env)
   runtime_env       `prix.launcher.runtime_env()` (core pinning, thread pools,
                     transport, network)
   host              CPU model (/proc/cpuinfo), nproc, loadavg, core affinity,
@@ -65,10 +66,10 @@ SECURE_PRNGS = ("aes128-ni", "chacha12", "chacha20", "siphash24", "aes128")
 # Cost benchmarks run the SIMULATED dealer on purpose: its online rounds,
 # bytes and computation equal a real dealer's (tests/test_security.py checks
 # this), preprocessing is reported separately, and it needs no dealer process.
-# It provides NO privacy, so it is an explicit opt-in (prix refuses TFP with
-# 2+ parties otherwise) and every result records it.
+# It provides NO privacy, so it is an explicit opt-in (prix refuses simulated
+# dealer with 2+ parties otherwise) and every result records it.
 SIMULATED_DEALER_OVERRIDES = {
-    "mpc.provider": "TFP",
+    "mpc.dealer": "simulated",
     "mpc.simulated_dealer": True,
 }
 
@@ -78,7 +79,7 @@ def use_simulated_dealer(enable=True):
 
     Call in the PARENT process before `prix.run` (the parties are initialised
     from the parent's config and environment; `prix.set_mode` inside a party
-    keeps the session's provider). Returns the overrides applied.
+    keeps the session's dealer mode). Returns the overrides applied.
     """
     from prix.config import cfg
 
@@ -269,10 +270,7 @@ def simulated_dealer():
     except Exception:  # noqa: BLE001
         pass
     mpc = cfg.mpc
-    return str(mpc.get("provider")).upper() in (
-        "TFP",
-        "TFP_INSECURE_SIMULATION",
-    ) and not bool(mpc.get("dealer", False))
+    return str(mpc.get("dealer", "online")).strip().lower() == "simulated"
 
 
 def security_profile():

@@ -121,8 +121,8 @@ Suppose Party 0 has internal VPC IP `10.128.0.2` and Party 1 has internal VPC IP
 > `benchmark_multidevice.py` is a cost benchmark: it opts in to the insecure simulated dealer
 > (`provenance.use_simulated_dealer()`), so no dealer machine is needed. Export the same random
 > `PRIX_SESSION` (at least 16 characters, e.g. `python3 -c "import secrets; print(secrets.token_hex(16))"`)
-> on both VMs before running the commands below. A secure deployment uses the default `TTP`
-> provider, i.e. a third, non-colluding machine for the dealer (`prix.serve(rank=2, ...)`).
+> on both VMs before running the commands below. A secure deployment uses the default `"online"`
+> dealer, i.e. a third, non-colluding machine for the dealer (`prix.serve(rank=2, ...)`).
 
 **On Party 0 (`10.128.0.2`):**
 ```bash

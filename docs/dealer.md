@@ -1,4 +1,4 @@
-# Offline dealer
+# Dealers (online, offline, files, simulated)
 
 MPC protocols in the *preprocessing model* split each computation into two phases:
 
@@ -7,35 +7,40 @@ MPC protocols in the *preprocessing model* split each computation into two phase
 - **Online:** the parties compute on their real inputs, consuming that randomness, without talking
   to the dealer.
 
-PriX has three ways to provide the randomness:
+PriX selects how correlated randomness is supplied through one setting, `cfg.mpc.dealer`
+(`"online"` | `"offline"` | `"files"` | `"simulated"`):
 
-| | What it is | Use it for |
+| `mpc.dealer` | What it is | Use it for |
 |---|---|---|
-| `mpc.provider: TTP` (default) | A dealer process answering requests **during** the online phase. `prix.run` starts it automatically as rank `world_size` | A non-colluding dealer when an offline phase is not possible |
-| **`prix.dealer`** (`mpc.dealer: true` or `"files"`) | An offline dealer: bundles are generated and shipped before the online phase | Deployments, and measuring real offline costs |
-| `mpc.provider: TFP` + opt-in | Simulated dealer: the parties expand the same seeds, so each knows every share. Needs `mpc.simulated_dealer: true`, provider `"TFP_INSECURE_SIMULATION"` or `PRIX_SIMULATED_DEALER=1`, and logs a loud warning | Cost benchmarks only (same online rounds, bytes and computation as a real dealer). **Not secure** |
+| **`"online"`** (default) | Separate dealer process (`OnlineDealerServer`, rank `world_size`, auto-started by `prix.run`) answering per-operation requests **during** the online phase | Interactive semi-honest execution with a non-colluding dealer when upfront bundle tracing is not needed |
+| **`"offline"`** | Separate offline dealer process (`OfflineDealerServer`, rank `world_size`, configured via `dealer=prix.dealer.Job(trace, n)`) that pre-generates all `n` bundles upfront in the offline phase via `generate()` and serves party pulls (`receive_setup()`, `receive()`) over TCP/SHM | Measuring end-to-end offline generation + network delivery, or serving pre-generated bundles to parties without persistent shared storage |
+| **`"files"`** | Parties replay pre-generated `.prixpre` bundles loaded from disk (`load()`, `iter_bundles()`), with **no dealer process** running | Separating offline generation (`generate` / `generate_to_dir`) from the online phase cleanly in deployments |
+| **`"simulated"`** + opt-in | Simulated dealer (`SimulatedDealer`): the parties expand the same shared seeds locally, so each knows every share. Requires explicit opt-in (`mpc.simulated_dealer: True` or `PRIX_SIMULATED_DEALER=1`) and logs a loud warning | Cost benchmarks only (same online rounds, bytes and computation as a real dealer). **Not secure** |
 
-With one party (`world_size=1`) the session silently uses `TFP`. `prix.security_profile()` reports
-which source is active ([Security](security.md#prixsecurity_profile)).
+With one party (`world_size=1`) the session silently uses `SimulatedDealer`. `prix.security_profile()`
+reports which mode is active ([Security](security.md#prixsecurity_profile)).
 
-`mpc.dealer` selects the offline dealer on the parties:
+> [!NOTE]
+> Why `"offline"` (`OfflineDealerServer`) rather than `"stream"`? Even over a TCP connection, the
+> offline network dealer generates every bundle upfront from `Job(trace, n)` via `generate()` before
+> serving any request—so the dealer cost is strictly offline, and parties merely pull prepared
+> bundles (`receive_setup` / `receive`) in order rather than streaming correlations generated on the
+> fly.
 
-- `mpc.dealer: true`: the dealer is a process in the TTP slot (`prix.dealer.Job`), which streams
-  the bundles over the transport. `prix.run(..., dealer=Job(...))` sets this for you.
-- `mpc.dealer: "files"`: bundles are loaded from files (`prix.preprocessing.load`); no dealer or
-  TTP process runs.
+In both `"offline"` and `"files"` modes, the parties only replay bundles: any randomness request
+outside `prix.dealer.replay()` raises.
 
-In both cases the parties only replay bundles: any randomness request outside `replay()` raises.
-
-`prix.preprocessing` (record and replay) splits a run into offline and online parts for
-measurement (`record()` stores fresh randomness that its own dry run never used);
-`prix.dealer` produces the same bundles from a real, separate dealer.
+`prix.dealer` provides both local record/replay (`record()`, `replay()`, which splits a run into
+offline and online parts on the running parties for timing—`record()` stores fresh randomness that
+its own dry run never used) and real separate-dealer offline pipelines (`trace()`, `generate()`,
+`generate_to_dir()`, `Job` / `OfflineDealerServer`).
 
 ## The four steps
 
 ```python
 import numpy as np
-import prix, prix.dealer, prix.preprocessing
+import prix
+import prix.dealer
 
 prix.cfg.load_config(
     "default"
@@ -57,22 +62,20 @@ def step_on_dummy_inputs():
 
 
 # 3 + 4. Party r: bind the setup once, then one bundle per inference.
-#        Run with prix.cfg.mpc.dealer = "files" (no dealer or TTP process).
+#        Run with prix.cfg.mpc.dealer = "files" (no dealer process).
 def party():
     r = prix.comm.get().get_rank()
     model = make_model()
     model.make_private(src=0)
     model.eval()
-    prix.dealer.bind_setup(
-        prix.preprocessing.load(f"bundles/setup_party{r}.prixpre")
-    )
+    prix.dealer.bind_setup(prix.dealer.load(f"bundles/setup_party{r}.prixpre"))
     pre = prix.dealer.prepare(
-        prix.preprocessing.load(f"bundles/party{r}_00000.prixpre")
+        prix.dealer.load(f"bundles/party{r}_00000.prixpre")
     )
     x = prix.array(  # the shape is public; only party 1 holds the values
         client_input if r == 1 else None, src=1, size=(1, 128, 768)
     )
-    with prix.preprocessing.replay(pre):  # online: no randomness is generated
+    with prix.dealer.replay(pre):  # online: no randomness is generated
         return model(x).reconstruct()
 
 
@@ -82,9 +85,9 @@ if __name__ == "__main__":
     tr.save("bert.trace.json")
 
     # 2. Dealer: n inference bundles per party plus a one-time setup bundle per party.
-    #    For large n, use prix.dealer.generate_to_dir(tr, "bundles/", n=100) to stream
+    #    For large n, use prix.dealer.generate_to_dir(tr, "bundles/", n=100) to write
     #    directly to disk in O(1) memory, and prix.dealer.iter_bundles("bundles/", prefetch=True)
-    #    on the parties to stream and background-prefetch one bundle at a time.
+    #    on the parties to load and background-prefetch one bundle at a time.
     setup, bundles = prix.dealer.generate(tr, n=100)
     prix.dealer.write_bundles(
         setup, bundles, "bundles/"
@@ -97,8 +100,8 @@ if __name__ == "__main__":
 `prix.dealer.trace` runs the step under the simulated dealer (it only records the request
 sequence), so never trace on real inputs.
 
-Instead of files, the dealer can stream the bundles over PriX's TCP transport (mutual TLS if
-configured):
+Instead of files, `OfflineDealerServer` can deliver pre-generated bundles over PriX's TCP transport
+(mutual TLS if configured):
 
 ```python
 def party():
@@ -107,20 +110,22 @@ def party():
     model.eval()
     prix.dealer.bind_setup(prix.dealer.receive_setup())
     pre = prix.dealer.prepare(prix.dealer.receive())
-    with prix.preprocessing.replay(pre):
+    with prix.dealer.replay(pre):
         return model(prix.array(...)).reconstruct()
 
 
 prix.run(party, world_size=2, dealer=prix.dealer.Job(tr, n=1))
 ```
 
-Across machines, the dealer is the process with rank `world_size` (the slot the `TTP` uses):
-run `prix.serve(rank=world_size, world_size=2, dealer=prix.dealer.Job(tr, n=100), transport="tcp",
-peers=PEERS, tls=TLS, session=SESSION)` on the dealer machine, and set `prix.cfg.mpc.dealer = True`
-on the parties before `prix.init(...)` (peers list: parties, then the dealer, then any Fission
-evaluators; multi-host runs need the shared `session` secret, and with TLS the dealer needs its own
-`prix-rank-{world_size}` certificate, see [Transports](transports.md)). The dealer exits when
-party 0 shuts down; it is not contacted during the online phase.
+Passing `dealer=prix.dealer.Job(...)` to `prix.run` sets `cfg.mpc.dealer = "offline"` for that run
+automatically. Across machines, the dealer is the process with rank `world_size` (the same slot
+used by the `"online"` dealer): run `prix.serve(rank=world_size, world_size=2,
+dealer=prix.dealer.Job(tr, n=100), transport="tcp", peers=PEERS, tls=TLS, session=SESSION)` on the
+dealer machine, and set `prix.cfg.mpc.dealer = "offline"` on the parties before `prix.init(...)`
+(peers list: parties, then the dealer, then any Fission evaluators; multi-host runs need the shared
+`session` secret, and with TLS the dealer needs its own `prix-rank-{world_size}` certificate, see
+[Transports](transports.md)). The dealer exits when party 0 shuts down; it is not contacted during
+the online phase.
 
 ## Static weights
 
@@ -133,12 +138,13 @@ must never see the model. PriX therefore uses **masked weights**:
 2. **Per inference:** the dealer sends $([a], [a b])$.
 3. **Before the online phase:** each party computes $[a W] = [a b] + [a]\,\delta$ locally (`prepare`).
 
-The online phase is unchanged. The `TTP` provider uses the same protocol; before PriX 0.3.0 it
+The online phase is unchanged. The `"online"` dealer uses the same protocol; before PriX 0.3.0 it
 sent the plaintext weights to the dealer process. The one-time opening of $W - b$ is a setup cost
-of every real dealer (TTP or offline) that the simulated dealer does not have, e.g. 8 KB for a
-64×16 embedding. The weights may be owned by either party (`.make_private(src=0)` or
-`.make_private(src=1)`; HE linear layers (`mpc.he_linear: True`) require `src=1`). If the weights change (training),
-re-share the model (`make_private`) and run a new setup: reusing a mask for new weights would reveal the update.
+of every real dealer (`"online"`, `"offline"`, or `"files"`) that the simulated dealer does not
+have, e.g. 8 KB for a 64×16 embedding. The weights may be owned by either party (`.make_private(src=0)`
+or `.make_private(src=1)`; HE linear layers (`mpc.he_linear: True`) require `src=1`). If the
+weights change (training), re-share the model (`make_private`) and run a new setup: reusing a mask
+for new weights would reveal the update.
 
 ## Checks
 
@@ -152,7 +158,7 @@ Bundles are single use:
 - Every inference bundle carries a random `bundle_id` shared by all parties' bundles; `replay()`
   checks with one message exchange (not counted in the communication statistics) that every party
   replays the same id. Time the online phase inside the `with` block.
-- Bundles loaded with `prix.preprocessing.load` / `loads` are recorded in a persistent
+- Bundles loaded with `prix.dealer.load` / `loads` are recorded in a persistent
   consumed-bundle ledger (`$PRIX_BUNDLE_LEDGER`, default `~/.cache/prix/consumed_bundles`), so a
   bundle file cannot be replayed twice, even across processes.
 - Bundle metadata records `bundle_id`, `prng`, `fss_prg` and `seed_bits`.

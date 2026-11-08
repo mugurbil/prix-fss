@@ -64,6 +64,7 @@ def _enable_compilation_cache():
 _enable_compilation_cache()
 
 from prix import autograd as _autograd  # noqa: E402
+from prix import dealer  # noqa: E402
 from prix.approximations import LookupTables  # noqa: E402
 from prix.approximations import bernoulli  # noqa: E402
 from prix.approximations import randn  # noqa: E402
@@ -78,14 +79,16 @@ from prix.autograd import set_grad_enabled  # noqa: E402
 from prix.autograd import value_and_grad  # noqa: E402
 import prix.communicator as comm  # noqa: E402
 from prix.config import cfg  # noqa: E402
+from prix.dealer import OfflineDealerServer  # noqa: E402
+from prix.dealer import OnlineDealer  # noqa: E402
+from prix.dealer import OnlineDealerClient  # noqa: E402
+from prix.dealer import OnlineDealerServer  # noqa: E402
+from prix.dealer import ReplayDealer  # noqa: E402
+from prix.dealer import SimulatedDealer  # noqa: E402
+from prix.dealer import get_dealer  # noqa: E402
+from prix.dealer import set_dealer  # noqa: E402
 from prix.evaluator import EvaluatorClient  # noqa: E402
 from prix.evaluator import EvaluatorServer  # noqa: E402
-from prix.provider import TrustedFirstParty  # noqa: E402
-from prix.provider import TrustedThirdParty  # noqa: E402
-from prix.provider import TTPClient  # noqa: E402
-from prix.provider import TTPServer  # noqa: E402
-from prix.provider import get_default_provider  # noqa: E402
-from prix.provider import set_default_provider  # noqa: E402
 from prix.random import PRNGGenerator  # noqa: E402
 from prix.random import generate_kbit_random_tensor  # noqa: E402
 
@@ -165,7 +168,7 @@ def _setup_prng():
     # All seeds are 128 bits of OS entropy (never hard-coded): a party's "local"
     # seed is private to it, pairwise PRZS seeds are known only to the two
     # adjacent parties, and the "global" seed is known only to the MPC parties
-    # (not to the TTP or Fission evaluators).
+    # (not to the dealer or Fission evaluators).
     from prix.random import clear_agreed_tags
     from prix.random import fresh_seed
 
@@ -202,12 +205,10 @@ def _setup_prng():
     generators["next"] = PRNGGenerator(seed=seed_next)
     generators["local"] = PRNGGenerator(seed=fresh_seed())
     generators["global"] = PRNGGenerator(seed=seed_global)
-    import prix.provider as _provider
-
-    # Static weight ids restart per session (prix.provider.register_weight).
-    _provider.reset_weight_registry()
+    # Static weight ids restart per session (prix.dealer.register_weight).
+    dealer.reset_weight_registry()
     if world_size >= 2:
-        _provider.check_prg_security()
+        dealer.check_prg_security()
     from prix.random import sync_prng_mode
 
     sync_prng_mode()
@@ -217,9 +218,9 @@ def security_profile():
     """Return the security-relevant settings of this session as a plain dict.
 
     For benchmarks to store with their results:
-      provider          "TTP" | "TFP" | "dealer" (offline bundles)
-      simulated_dealer  True if the insecure simulated dealer (TFP) provides
-                        the randomness
+      dealer            "online" | "offline" | "files" | "simulated"
+      simulated_dealer  True if the insecure simulated dealer
+                        (`cfg.mpc.dealer = "simulated"`) provides randomness
       secure            False if any component is insecure (simulated dealer
                         or plaintext TCP between hosts)
       plaintext_transport  True if TCP runs between hosts without TLS
@@ -234,18 +235,16 @@ def security_profile():
     """
     from prix import random as _rnd
     from prix.fss import fss_prg_tag
-    import prix.provider as _provider
 
     ws = comm.get().get_world_size() if comm.is_initialized() else None
-    dealer = _provider.dealer_mode()
-    sim = _provider.simulated_dealer_active(ws)
+    sim = dealer.simulated_dealer_active(ws)
     prng_eff, fss_eff = _rnd.prng_tag(), fss_prg_tag()
     plain = bool(
         comm.is_initialized()
         and getattr(comm.get(), "plaintext_multi_host", False)
     )
     return {
-        "provider": "dealer" if dealer else _provider.canonical_provider_name(),
+        "dealer": dealer.canonical_dealer_mode(),
         "simulated_dealer": bool(sim),
         "plaintext_transport": plain,
         "secure": not (sim or plain),
@@ -399,14 +398,14 @@ def set_mode(mode, device=None, overrides=None):
     `overrides`) on a 2-party preset.
 
     Inside a running session the correlated-randomness source chosen at
-    `prix.init` (provider, simulated-dealer opt-in, offline dealer) cannot
-    change: those keys keep their session values.
+    `prix.init` (dealer mode and simulated-dealer opt-in) cannot change: those
+    keys keep their session values.
     """
     in_session = (
         comm.is_initialized()
         and comm.get().get_rank() < comm.get().get_world_size()
     )
-    session_keys = ("provider", "simulated_dealer", "dealer")
+    session_keys = ("dealer", "simulated_dealer")
     kept = (
         {k: cfg.mpc.get(k, None) for k in session_keys} if in_session else None
     )
@@ -452,12 +451,13 @@ def init(
     """Initialize PriX runtime and communication backends.
 
     Loads config, initializes communicator, PRNG generators, Wavelet
-    LookupTables, TTPClient (if configured), and EvaluatorClient (if
+    LookupTables, OnlineDealerClient (if configured), and EvaluatorClient (if
     configured).
 
     Multi-host runs use `transport="tcp"` with `peers`, one "host:port" per
-    process in rank order (MPC parties, then the TTP if
-    `cfg.mpc.provider == "TTP"`, then evaluators), and optionally
+    process in rank order (MPC parties, then the dealer if
+    `cfg.mpc.dealer in ("online", "offline")`, then evaluators), and
+    optionally
     `tls={"certfile": ..., "keyfile": ..., "cafile": ...}` for mutually
     authenticated, encrypted channels. Processes with rank >= world_size should
     call `prix.serve(...)` instead. `network` ("lan", "wan" or
@@ -493,20 +493,14 @@ def init(
         logging.info(f"Comm is already initialized for rank {rank}")
         return
 
-    import prix.provider as _provider
-
     _check_insecure_settings()
     _check_fss_world_size(world_size)
     if int(world_size) >= 2 and int(rank) < int(world_size):
         _check_fission_evaluators(evaluator_size)
-    _provider.set_single_party_session(int(world_size) == 1)
-    _provider.normalize_provider_config()
-    # The TTP slot holds the TTP dealer or the network offline dealer
-    # (cfg.mpc.dealer is True); cfg.mpc.dealer == "files" means bundles are
-    # loaded from files (no dealer process).
-    init_ttp = (
-        _provider.canonical_provider_name() == "TTP"
-        or _provider.network_dealer()
+    dealer.set_single_party_session(int(world_size) == 1)
+    mode_name = dealer.canonical_dealer_mode(world_size=world_size)
+    init_dealer = int(world_size) > 1 and dealer.uses_dealer_process(
+        world_size=world_size
     )
     comm._init(
         rank=rank,
@@ -514,7 +508,7 @@ def init(
         evaluator_size=evaluator_size,
         mailbox=mailbox,
         barrier=barrier,
-        init_ttp=init_ttp,
+        init_dealer=init_dealer,
         transport=transport,
         peers=peers,
         tls=tls,
@@ -525,11 +519,11 @@ def init(
 
     rank = comm.get().get_rank()
     if rank < comm.get().get_world_size():
-        _provider.check_provider_security(comm.get().get_world_size())
+        dealer.check_dealer_security(comm.get().get_world_size())
         _setup_prng()
         LookupTables(device=device)
-        if _provider.canonical_provider_name() == "TTP":
-            TTPClient._init(device=device)
+        if mode_name == "online" and comm.get().get_world_size() > 1:
+            OnlineDealerClient._init(device=device)
         if comm.get().get_evaluators_size() > 0:
             EvaluatorClient._init()
 
@@ -548,35 +542,35 @@ def init_thread(rank, world_size, evaluator_size=0, device="cpu"):
         evaluator_size=evaluator_size,
     )
     if rank < world_size:
-        import prix.provider as _provider
-
-        _provider.set_single_party_session(int(world_size) == 1)
-        _provider.normalize_provider_config()
-        _provider.check_provider_security(world_size)
+        dealer.set_single_party_session(int(world_size) == 1)
+        dealer.check_dealer_security(world_size)
         _setup_prng()
         LookupTables(device=device)
 
 
 def uninit():
     """Tear down the PriX session and reset communicator and PRNG state."""
-    import prix.provider as _provider
     from prix.random import clear_agreed_tags
 
     if comm.is_initialized():
         if comm.get().get_rank() < comm.get().get_world_size():
-            TTPClient.uninit()
+            OnlineDealerClient.uninit()
             EvaluatorClient.uninit()
             if (
-                _provider.network_dealer()
-                and cfg.mpc.provider != "TTP"
+                dealer.canonical_dealer_mode() == "offline"
+                and comm.get().dealer_initialized
                 and comm.get().get_rank() == 0
             ):
-                try:  # releases the network dealer (prix.dealer.DealerServer)
-                    comm.get().send_obj("terminate", comm.get().get_ttp_rank())
+                try:  # releases the offline dealer server
+                    comm.get().send_obj(
+                        "terminate", comm.get().get_dealer_rank()
+                    )
                 except Exception:
                     pass
         comm.uninit()
-    _provider.disarm_simulated_dealer_guard()
+    dealer._DEALER_INSTANCES.clear()
+    dealer.reset_dealer_session()
+    dealer.reset_weight_registry()
     clear_agreed_tags()
 
 
@@ -596,38 +590,53 @@ def serve(
 ):
     """Run a helper process for multi-host deployments.
 
-    Serves the TTP dealer (rank == world_size when `cfg.mpc.provider == "TTP"`)
-    or a Fission evaluator (any later rank). Takes the same transport arguments
-    as `prix.init` (e.g. `transport="tcp", peers=[...], tls={...}`) and returns
-    when the MPC parties shut down. With `dealer=prix.dealer.Job(...)`,
-    rank == world_size is the offline dealer instead (`cfg.mpc.dealer = True`
-    on every process).
+    Serves the dealer (rank == world_size when `cfg.mpc.dealer` is `"online"`
+    or `"offline"`) or a Fission evaluator (any later rank). Takes the same
+    transport arguments as `prix.init` (e.g. `transport="tcp", peers=[...],
+    tls={...}`) and returns when the MPC parties shut down. With
+    `dealer=prix.dealer.Job(...)`, rank == world_size is the offline dealer
+    instead (`cfg.mpc.dealer = "offline"` on every process).
     """
-    if dealer is not None:
-        if cfg_file or mode:
-            cfg.load_config(cfg_file or mode)
-        cfg.mpc.dealer = True
+    import prix.dealer as _dealer_mod
+
+    if int(rank) < int(world_size):
+        raise ValueError(
+            "prix.serve is for dealer/evaluator ranks; MPC parties call "
+            "prix.init"
+        )
+    overrides = comm_kwargs.pop("overrides", None)
+    if cfg_file is not None or mode is not None:
+        prev_sim = bool(getattr(cfg.mpc, "simulated_dealer", False))
+        cfg.load_config(cfg_file if cfg_file is not None else mode)
+        if prev_sim and (
+            overrides is None or "mpc.simulated_dealer" not in overrides
+        ):
+            cfg.mpc.simulated_dealer = True
         cfg_file = mode = None
+    _apply_overrides(overrides)
+    if dealer is not None:
+        cfg.mpc.dealer = "offline"
+    elif _dealer_mod.canonical_dealer_mode(
+        world_size=world_size
+    ) == "offline" and int(rank) == int(world_size):
+        raise ValueError(
+            "cfg.mpc.dealer = 'offline' requires passing "
+            "dealer=prix.dealer.Job(...) to prix.serve()"
+        )
     init(
         rank,
         world_size,
         evaluator_size,
-        cfg_file=cfg_file,
-        mode=mode,
+        cfg_file=None,
+        mode=None,
         **comm_kwargs,
     )
     try:
-        if rank < world_size:
-            raise ValueError(
-                "prix.serve is for TTP/evaluator ranks; MPC parties call "
-                "prix.init"
-            )
+        dealer_mode = _dealer_mod.canonical_dealer_mode(world_size=world_size)
         if dealer is not None and rank == world_size:
-            from prix.dealer import DealerServer
-
-            DealerServer(dealer)
-        elif cfg.mpc.provider == "TTP" and rank == world_size:
-            TTPServer()
+            OfflineDealerServer(dealer)
+        elif dealer_mode == "online" and rank == world_size:
+            OnlineDealerServer()
         else:
             EvaluatorServer()
     finally:
@@ -714,31 +723,6 @@ def eye(n, m=None, device=None, ptype=Ptype.arithmetic):
     )
 
 
-def trace(tracing=True):
-    """Enable or disable provider operation tracing."""
-    return get_default_provider().trace(tracing=tracing)
-
-
-def fill_cache():
-    """Populate the default provider's correlation cache."""
-    return get_default_provider().fill_cache()
-
-
-def dump_cache(filename):
-    """Dump the default provider's correlation cache to `filename`."""
-    return get_default_provider().dump_cache(filename)
-
-
-def save_cache():
-    """Save the default provider's correlation cache."""
-    return get_default_provider().save_cache()
-
-
-def load_cache():
-    """Load the default provider's correlation cache."""
-    return get_default_provider().load_cache()
-
-
 def print(*args, in_order=False, dst=0, **kwargs):
     """Print from rank `dst` (default 0) or across all parties in rank order."""
     if not comm.is_initialized():
@@ -773,12 +757,14 @@ from prix.launcher import run_multiprocess  # noqa: E402
 import prix.nn as nn  # noqa: E402
 
 mpc = SimpleNamespace(
-    get_default_provider=get_default_provider,
-    set_default_provider=set_default_provider,
-    TrustedFirstParty=TrustedFirstParty,
-    TrustedThirdParty=TrustedThirdParty,
-    TTPClient=TTPClient,
-    TTPServer=TTPServer,
+    get_dealer=get_dealer,
+    set_dealer=set_dealer,
+    SimulatedDealer=SimulatedDealer,
+    OnlineDealer=OnlineDealer,
+    ReplayDealer=ReplayDealer,
+    OnlineDealerClient=OnlineDealerClient,
+    OnlineDealerServer=OnlineDealerServer,
+    OfflineDealerServer=OfflineDealerServer,
     binary=Ptype.binary,
     arithmetic=Ptype.arithmetic,
     run_multiprocess=run_multiprocess,
@@ -797,13 +783,13 @@ __all__ = [
     "cat",
     "cfg",
     "comm",
-    "dump_cache",
+    "dealer",
     "enable_grad",
     "eye",
-    "fill_cache",
     "full",
     "generate_kbit_random_tensor",
     "generators",
+    "get_dealer",
     "grad",
     "init",
     "init_thread",
@@ -811,7 +797,6 @@ __all__ = [
     "is_grad_enabled",
     "is_initialized",
     "load",
-    "load_cache",
     "load_shares",
     "log",
     "mpc",
@@ -827,15 +812,14 @@ __all__ = [
     "run",
     "run_multiprocess",
     "save",
-    "save_cache",
     "save_shares",
     "security",
     "security_profile",
+    "set_dealer",
     "set_grad_enabled",
     "set_mode",
     "sharding",
     "stack",
-    "trace",
     "uninit",
     "value_and_grad",
     "where",

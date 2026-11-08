@@ -9,19 +9,19 @@ r"""Run PriX across multiple terminals or machines over peer-to-peer TCP.
 
 Quick examples (run each line in a separate terminal):
 
-  1. Three terminals on one machine with the non-colluding TTP dealer (default):
+  1. Three terminals on one machine with the online dealer (default):
        python3 examples/multi_party_tcp.py --rank 0
        python3 examples/multi_party_tcp.py --rank 1
-       python3 examples/multi_party_tcp.py --rank 2   # TTP dealer
+       python3 examples/multi_party_tcp.py --rank 2   # online dealer
 
   2. Two terminals with the INSECURE simulated dealer (cost measurements only):
-       python3 examples/multi_party_tcp.py --rank 0 --provider TFP
-       python3 examples/multi_party_tcp.py --rank 1 --provider TFP
+       python3 examples/multi_party_tcp.py --rank 0 --dealer simulated
+       python3 examples/multi_party_tcp.py --rank 1 --dealer simulated
 
-  3. Four terminals in Fission hybrid-evaluator mode (parties, TTP, evaluator):
+  3. Four terminals in Fission mode (parties, online dealer, evaluator):
        python3 examples/multi_party_tcp.py --rank 0 --mode fission
        python3 examples/multi_party_tcp.py --rank 1 --mode fission
-       python3 examples/multi_party_tcp.py --rank 2 --mode fission  # TTP dealer
+       python3 examples/multi_party_tcp.py --rank 2 --mode fission  # dealer
        python3 examples/multi_party_tcp.py --rank 3 --mode fission  # Evaluator
 
   4. Two separate machines over a LAN or WAN (with mutual TLS):
@@ -255,7 +255,7 @@ def main() -> None:
         default=int(os.environ.get("RANK", -1)),
         help=(
             "Rank of this process (0..world_size-1 for parties; "
-            ">=world_size for TTP/evaluator)."
+            ">=world_size for dealer/evaluator)."
         ),
     )
     parser.add_argument(
@@ -271,12 +271,12 @@ def main() -> None:
         help="MPC approximation mode (FSS presets need --world-size 2).",
     )
     parser.add_argument(
-        "--provider",
-        default="TTP",
-        choices=["TTP", "TFP"],
+        "--dealer",
+        default="online",
+        choices=["online", "simulated"],
         help=(
-            "Correlated randomness provider: TTP (dealer process, default) "
-            "or TFP (the INSECURE simulated dealer; choosing it is the "
+            "Correlated randomness dealer: online (dealer process, default) "
+            "or simulated (the INSECURE simulated dealer; choosing it is the "
             "explicit opt-in, for cost measurements only)."
         ),
     )
@@ -325,16 +325,16 @@ def main() -> None:
     if args.rank < 0:
         parser.error("Please specify --rank (or set RANK=...).")
 
-    # Load mode config first, then apply --provider override and comm stats.
+    # Load mode config first, then apply --dealer override and comm stats.
     cfg.load_config(args.mode)
-    cfg.mpc.provider = args.provider
+    cfg.mpc.dealer = args.dealer
     cfg.mpc.simulated_dealer = (
-        args.provider == "TFP"
-    )  # --provider TFP is the explicit opt-in
+        args.dealer == "simulated"
+    )  # --dealer simulated is the explicit opt-in
     cfg.communicator.verbose = True
     evaluator_size = 1 if args.mode == "fission" else 0
     total_ranks = (
-        args.world_size + (1 if args.provider == "TTP" else 0) + evaluator_size
+        args.world_size + (1 if args.dealer == "online" else 0) + evaluator_size
     )
 
     if args.peers:
@@ -343,11 +343,11 @@ def main() -> None:
         peers = [f"127.0.0.1:{args.base_port + r}" for r in range(total_ranks)]
 
     if len(peers) != total_ranks:
-        n_ttp = int(args.provider == "TTP")
+        n_dealer = int(args.dealer == "online")
         raise ValueError(
-            f"Mode '{args.mode}' with provider='{args.provider}' requires "
+            f"Mode '{args.mode}' with dealer='{args.dealer}' requires "
             f"{total_ranks} processes (world_size={args.world_size}, "
-            f"TTP={n_ttp}, evaluators={evaluator_size}), "
+            f"dealer={n_dealer}, evaluators={evaluator_size}), "
             f"but got {len(peers)} peers: {peers}"
         )
 
@@ -362,10 +362,10 @@ def main() -> None:
     tls_state = "on" if tls else "off"
     print(
         f"[Rank {args.rank}/{total_ranks - 1}] Connecting to peers={peers} "
-        f"(mode={args.mode}, provider={args.provider}, tls={tls_state})..."
+        f"(mode={args.mode}, dealer={args.dealer}, tls={tls_state})..."
     )
 
-    # Helper processes (TTP dealer or Fission evaluator) call prix.serve(...)
+    # Helper processes (online dealer or Fission evaluator) call prix.serve(...)
     if args.rank >= args.world_size:
         prix.serve(
             rank=args.rank,

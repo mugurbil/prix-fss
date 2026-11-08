@@ -39,7 +39,7 @@ CORE = {
     "mode_ranges",
     "numerics",
     "onehot_cmp",
-    "preprocessing",
+    "bundles",
     "prix",
     "process",
     "properties",
@@ -87,14 +87,14 @@ RULES = [
     ("prix/csrc/*", CORE),
     ("prix/config/*", CORE),
     ("prix/launcher.py", CORE | {"async_comm", "devices"}),
-    ("prix/provider/*", CORE | {"dealer", "matmul", "profiling"}),
-    ("prix/dealer.py", {"dealer", "preprocessing", "integration", "security"}),
+    ("prix/ring.py", CORE | {"matmul", "dealer"}),
     (
-        "prix/preprocessing.py",
-        {
+        "prix/dealer/*",
+        CORE
+        | {
             "dealer",
-            "preprocessing",
-            "integration",
+            "matmul",
+            "profiling",
             "feature_matrix",
             "training",
         },
@@ -118,7 +118,7 @@ RULES = [
     ("prix/gradients.py", {"autograd", "training", "feature_matrix"}),
     ("prix/pipeline.py", {"pipeline", "runtime"}),
     ("prix/sharding.py", {"devices", "sharded"}),
-    ("prix/profiling.py", {"profiling", "preprocessing"}),
+    ("prix/profiling.py", {"profiling", "bundles"}),
     ("prix/ringprobe.py", {"integration"}),
     ("prix/security.py", {"runtime"}),
     ("benchmarks/*", {"process", "baselines"}),

@@ -950,7 +950,7 @@ def spline_gate(x, fn_name, params):
     from prix.array import Ptype
     from prix.array import _to_base_precision
     from prix.config import cfg
-    from prix.provider import get_default_provider
+    from prix.dealer import get_dealer
 
     x = _to_base_precision(x)
     f = int(x.precision)
@@ -978,9 +978,7 @@ def spline_gate(x, fn_name, params):
     shift, poly_shift, poly_nbits = poly_params_from_args(*s_args)
     party_id = comm.get().get_rank()
     r_sh, rho_sh, s_init, cw_all, v_cw_all, g_cw = (
-        get_default_provider().generate_spline_key(
-            tuple(shape), *s_args, device=x.device
-        )
+        get_dealer().generate_spline_key(tuple(shape), *s_args, device=x.device)
     )
     x_hat = comm.get().all_reduce(flat + r_sh.reshape(-1), op="sum")
     y = spline_eval_jit(

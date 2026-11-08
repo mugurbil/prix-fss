@@ -147,7 +147,7 @@ class InProcessCommunicator(Communicator):
         evaluator_size=0,
         mailbox=None,
         barrier=None,
-        init_ttp=False,
+        init_dealer=False,
     ):
         """Initialize the thread-local communicator instance."""
         if mailbox is not None:
@@ -155,15 +155,15 @@ class InProcessCommunicator(Communicator):
         if barrier is not None:
             InProcessCommunicator.barrier_obj = barrier
         cls.tls.instance = cls(
-            rank, world_size, evaluator_size, init_ttp=init_ttp
+            rank, world_size, evaluator_size, init_dealer=init_dealer
         )
 
-    def __init__(self, rank, world_size, evaluator_size=0, init_ttp=False):
+    def __init__(self, rank, world_size, evaluator_size=0, init_dealer=False):
         self.rank = rank
         self.world_size = world_size
         self.evaluator_size = evaluator_size
-        self.ttp_initialized = init_ttp
-        self.ttp_offset = 1 if init_ttp else 0
+        self.dealer_initialized = init_dealer
+        self.dealer_offset = 1 if init_dealer else 0
         self._pending = []
         self._shm = None
         if (
@@ -177,8 +177,8 @@ class InProcessCommunicator(Communicator):
         self._name = f"rank_{rank}"
         self._seq_id = 0
 
-        # Setup evaluator & TTP groups
-        eval_base = self.world_size + self.ttp_offset
+        # Setup evaluator & dealer groups
+        eval_base = self.world_size + self.dealer_offset
         self.eval_groups = [
             [[i, eval_base + j] for j in range(self.evaluator_size)]
             for i in range(self.world_size)
@@ -186,8 +186,10 @@ class InProcessCommunicator(Communicator):
         self.eval_comm_group = [
             eval_base + i for i in range(self.evaluator_size)
         ]
-        self.ttp_group = list(range(self.world_size + 1)) if init_ttp else []
-        self.ttp_comm_group = [0, self.world_size] if init_ttp else []
+        self.dealer_group = (
+            list(range(self.world_size + 1)) if init_dealer else []
+        )
+        self.dealer_comm_group = [0, self.world_size] if init_dealer else []
 
     def _next_seq_id(self):
         s = self._seq_id
@@ -244,6 +246,13 @@ class InProcessCommunicator(Communicator):
         # arrays now.
         if isinstance(payload, np.ndarray) and payload.flags.writeable:
             payload = payload.copy()
+        elif isinstance(payload, tuple):
+            payload = tuple(
+                p.copy()
+                if isinstance(p, np.ndarray) and p.flags.writeable
+                else p
+                for p in payload
+            )
         self._account_send(dst, payload)
         self.mailbox[dst].put((self.rank, tag, payload))
 
@@ -291,6 +300,8 @@ class InProcessCommunicator(Communicator):
 
     @staticmethod
     def _to_transport(array):
+        if isinstance(array, tuple):
+            return tuple(InProcessCommunicator._to_transport(x) for x in array)
         if hasattr(array, "share"):
             array = array.share
         if isinstance(array, (np.ndarray, jnp.ndarray)):
@@ -304,6 +315,11 @@ class InProcessCommunicator(Communicator):
 
     @staticmethod
     def _from_transport(payload, device=None):
+        if isinstance(payload, tuple):
+            return tuple(
+                InProcessCommunicator._from_transport(x, device=device)
+                for x in payload
+            )
         if isinstance(payload, np.ndarray):
             if device is not None:
                 from prix.encoder import adapt_sharding

@@ -35,17 +35,17 @@ class PeerCommunicator(Communicator):
     BYTES_PER_ELEMENT = 8
     _instance = None
 
-    def __init__(self, rank, world_size, evaluator_size=0, init_ttp=False):
+    def __init__(self, rank, world_size, evaluator_size=0, init_dealer=False):
         self.rank = rank
         self.world_size = world_size
         self.evaluator_size = evaluator_size
-        self.ttp_initialized = init_ttp
-        self.ttp_offset = 1 if init_ttp else 0
+        self.dealer_initialized = init_dealer
+        self.dealer_offset = 1 if init_dealer else 0
         self._barrier_counter = 0
         self.reset_communication_stats()
         self._name = f"rank_{rank}"
 
-        eval_base = self.world_size + self.ttp_offset
+        eval_base = self.world_size + self.dealer_offset
         self.eval_groups = [
             [[i, eval_base + j] for j in range(self.evaluator_size)]
             for i in range(self.world_size)
@@ -53,8 +53,10 @@ class PeerCommunicator(Communicator):
         self.eval_comm_group = [
             eval_base + i for i in range(self.evaluator_size)
         ]
-        self.ttp_group = list(range(self.world_size + 1)) if init_ttp else []
-        self.ttp_comm_group = [0, self.world_size] if init_ttp else []
+        self.dealer_group = (
+            list(range(self.world_size + 1)) if init_dealer else []
+        )
+        self.dealer_comm_group = [0, self.world_size] if init_dealer else []
 
     @classmethod
     def get(cls):
@@ -89,6 +91,8 @@ class PeerCommunicator(Communicator):
 
     @staticmethod
     def _to_transport(array):
+        if isinstance(array, tuple):
+            return tuple(PeerCommunicator._to_transport(x) for x in array)
         if hasattr(array, "share"):
             array = array.share
         if isinstance(array, (np.ndarray, jnp.ndarray)):
@@ -97,6 +101,8 @@ class PeerCommunicator(Communicator):
 
     @staticmethod
     def _from_transport(payload):
+        if isinstance(payload, tuple):
+            return tuple(PeerCommunicator._from_transport(x) for x in payload)
         if isinstance(payload, np.ndarray):
             return jnp.asarray(payload)
         return payload

@@ -108,9 +108,7 @@ class EvaluatorClient:
                     "Only MPC parties communicate with the EvaluatorServers"
                 )
 
-            base_eval_rank = world_size + (
-                1 if communicator.ttp_initialized else 0
-            )
+            base_eval_rank = world_size + communicator.dealer_offset
 
             if evaluators_size == 1:
                 evaluator_rank = base_eval_rank
@@ -191,9 +189,7 @@ class EvaluatorClient:
             if communicator.get_rank() == 0:
                 world_size = communicator.get_world_size()
                 evaluators_size = communicator.get_evaluators_size()
-                base_eval_rank = world_size + (
-                    1 if communicator.ttp_initialized else 0
-                )
+                base_eval_rank = world_size + communicator.dealer_offset
                 for i in range(evaluators_size):
                     communicator.send_obj(
                         "terminate",
@@ -228,8 +224,7 @@ class EvaluatorServer:
         communicator = comm.get()
         evaluator_rank = communicator.get_rank()
         world_size = communicator.get_world_size()
-        ttp_offset = 1 if communicator.ttp_initialized else 0
-        eval_idx = evaluator_rank - world_size - ttp_offset
+        eval_idx = evaluator_rank - world_size - communicator.dealer_offset
 
         # Output masks come from the OS CSPRNG (os.urandom), independent of
         # cfg.mpc.prng: a party that knows its share of an output and the

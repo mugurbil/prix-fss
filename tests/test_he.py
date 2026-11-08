@@ -716,7 +716,7 @@ class TestHESecurityDistributed(unittest.TestCase):
 
                 def counting_send(obj, dst, group=None):
                     if dst == 1:
-                        # Server; requests to the TTP are not HE traffic.
+                        # Server; requests to the dealer are not HE traffic.
                         sends.append(dst)
                     return orig(obj, dst, group)
 

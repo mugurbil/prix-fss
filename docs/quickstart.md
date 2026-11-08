@@ -108,11 +108,11 @@ Modes that use FSS, including `default`, `wave` and `sigma`, support exactly 2 p
 
 ## 5. Where correlated randomness comes from
 
-Beaver triples, random bit shares and wavelet LUT shares come from a provider (`prix.cfg.mpc.provider`):
+Beaver triples, random bit shares and wavelet LUT shares come from the dealer configured by `prix.cfg.mpc.dealer`:
 
-- **`"TTP"` (Trusted Third Party, default)**: `prix.run` automatically starts a dedicated dealer process (`TTPServer`, rank `world_size`) that distributes correlated randomness to the parties. A single party (`world_size=1`) needs no dealer and uses `TFP` silently.
-- **Offline dealer** ([`prix.dealer`](dealer.md), `mpc.dealer`): ships preprocessing bundles before the online phase.
-- **`"TFP"` (Trusted First Party)**: a *simulated* dealer. The parties expand shared PRG seeds locally, so no extra process runs and no key material is sent. Its online communication and computation equal a real dealer's, so it is useful for cost benchmarks, but it is **insecure** because each party can compute the other's masks and keys. PriX refuses it with two or more parties unless you opt in with `mpc.simulated_dealer: True`, provider `"TFP_INSECURE_SIMULATION"`, or `PRIX_SIMULATED_DEALER=1`, and then logs a security warning.
+- **`"online"` (default)**: `prix.run` automatically starts a dedicated online dealer process (`OnlineDealerServer`, rank `world_size`) that distributes correlated randomness to the parties during the run. A single party (`world_size=1`) needs no dealer and uses `SimulatedDealer` silently.
+- **`"offline"` / `"files"`** ([`prix.dealer`](dealer.md)): pre-generates preprocessing bundles before the online phase—either served by `OfflineDealerServer` (`prix.dealer.Job`) or loaded directly from `.prixpre` files.
+- **`"simulated"`**: a *simulated* dealer (`SimulatedDealer`). The parties expand shared PRG seeds locally, so no extra process runs and no key material is sent. Its online communication and computation equal a real dealer's, so it is useful for cost benchmarks, but it is **insecure** because each party can compute the other's masks and keys. PriX refuses it with two or more parties unless you opt in with `mpc.simulated_dealer: True` or `PRIX_SIMULATED_DEALER=1`, and then logs a security warning.
 
 `prix.security_profile()` inside a party tells you which source is active ([Security](security.md)).
 
@@ -176,15 +176,15 @@ if __name__ == "__main__":
 
 Prefer SGD (with momentum) over Adam: Adam's squared gradients can underflow 16-bit fixed point, which is why `prix.optim.Adam` defaults to `eps=1e-2`.
 
-## 8. Offline / online timing (`prix.preprocessing`)
+## 8. Offline / online timing (`prix.dealer`)
 
 In a deployment, correlated randomness is generated before the inputs arrive. To measure only the online phase, record a step once and replay it:
 
 ```python
 import numpy as np
 import prix
+import prix.dealer
 import prix.nn as nn
-import prix.preprocessing
 
 
 @prix.mpc.run_multiprocess(world_size=2)
@@ -192,10 +192,8 @@ def timed():
     model = nn.Linear(4, 2).make_private(src=0)
     x = prix.array(np.ones((1, 4), dtype=np.float32), src=1)
     step = lambda: model(x).reconstruct()
-    pre = prix.preprocessing.record(
-        step
-    )  # offline: stores this party's randomness
-    with prix.preprocessing.replay(pre):  # online: no randomness is generated
+    pre = prix.dealer.record(step)  # offline: stores this party's randomness
+    with prix.dealer.replay(pre):  # online: no randomness is generated
         return step()
 
 

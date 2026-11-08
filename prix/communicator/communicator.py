@@ -58,13 +58,13 @@ class Communicator:
     @classmethod
     def is_verbose(cls):
         """Return whether verbose communication logging is enabled."""
-        return cls.__verbosity
+        return Communicator.__verbosity
 
     @classmethod
     def set_verbosity(cls, verbosity):
         """Enable or disable verbose communication logging."""
         assert isinstance(verbosity, bool), "Verbosity must be a boolean value"
-        cls.__verbosity = verbosity
+        Communicator.__verbosity = verbosity
 
     @classmethod
     def is_initialized(cls):
@@ -146,8 +146,8 @@ class Communicator:
         """Alias for get_evaluators_size."""
         return self.get_evaluators_size()
 
-    def get_ttp_rank(self):
-        """Returns the rank of the Trusted Third Party (TTP) server."""
+    def get_dealer_rank(self):
+        """Returns the rank of the dedicated dealer server process."""
         return self.get_world_size()
 
     def get_rank(self):
@@ -171,7 +171,7 @@ class Communicator:
             counts its payload twice). Arrays count ``nbytes`` at their true
             dtype; other objects count their wire-encoded size.
           * ``eval_comm_bytes``: the same for traffic to/from helpers (the
-            dealer / TTP and Fission evaluators), or all traffic of a helper
+            dealer server and Fission evaluators), or all traffic of a helper
             process.
           * ``comm_wire_bytes``: everything sent including framing / headers
             (TCP, jax KV).

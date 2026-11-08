@@ -68,7 +68,7 @@ def _init(
     evaluator_size=0,
     mailbox=None,
     barrier=None,
-    init_ttp=False,
+    init_dealer=False,
     transport=None,
     peers=None,
     tls=None,
@@ -100,7 +100,7 @@ def _init(
             rank=rank,
             world_size=world_size,
             evaluator_size=evaluator_size,
-            init_ttp=init_ttp,
+            init_dealer=init_dealer,
             peers=peers,
             tls=tls,
             session=session,
@@ -112,7 +112,7 @@ def _init(
             evaluator_size=evaluator_size,
             mailbox=mailbox,
             barrier=barrier,
-            init_ttp=init_ttp,
+            init_dealer=init_dealer,
         )
 
 

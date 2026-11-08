@@ -16,7 +16,7 @@ Two things are measured per model and system:
 
   * time per SGD step (`time_s`, median of --iters steps on a fixed batch after
     warm-up). For PriX also the online part only (`online_time_s`, with
-    prix.preprocessing). Randomness is generated inline by the simulated
+    prix.dealer). Randomness is generated inline by the simulated
     dealer, the setting CrypTen also runs in.
   * convergence: SGD for --epochs epochs over the training set; test-set
     accuracy and mean training loss since the previous evaluation point are
@@ -560,8 +560,8 @@ def _prix_party(args):
     import jax
 
     import prix
+    import prix.dealer as dealer
     import prix.nn as nn
-    import prix.preprocessing as pp
 
     title = apply_variant(
         args.mode,
@@ -612,7 +612,7 @@ def _prix_party(args):
                 return loss
 
             jax.block_until_ready(tstep().share)  # warm-up / compile
-            with pp.replay(pp.record(tstep)):  # ... and the replay path
+            with dealer.replay(dealer.record(tstep)):  # ... and the replay path
                 jax.block_until_ready(tstep().share)
             times, online = [], []
             for _ in range(args.iters):
@@ -621,10 +621,10 @@ def _prix_party(args):
                 jax.block_until_ready(tstep().share)
                 times.append(time.perf_counter() - t0)
             for _ in range(args.iters):
-                pre = pp.record(tstep)
+                pre = dealer.record(tstep)
                 prix.comm.get().barrier()
                 t0 = time.perf_counter()
-                with pp.replay(pre):
+                with dealer.replay(pre):
                     jax.block_until_ready(tstep().share)
                 online.append(time.perf_counter() - t0)
             res.update(

@@ -181,20 +181,66 @@ METHOD_KEYS = {
 }
 
 
+_DEALER_MODES = ("online", "offline", "files", "simulated")
+
+
+def _validate_mpc_entry(key, value):
+    if key == "provider":
+        raise ValueError(
+            "cfg.mpc.provider has been removed; use cfg.mpc.dealer "
+            "('online', 'offline', 'files', or 'simulated')"
+        )
+    if key == "dealer":
+        if isinstance(value, bool):
+            raise ValueError(
+                "boolean cfg.mpc.dealer has been removed; use 'online', "
+                "'offline', 'files', or 'simulated'"
+            )
+        norm = value.strip().lower() if isinstance(value, str) else None
+        if norm not in _DEALER_MODES:
+            raise ValueError(
+                f"unknown cfg.mpc.dealer {value!r} "
+                f"(expected one of {_DEALER_MODES})"
+            )
+        return norm
+    return value
+
+
 class ConfigNode(dict):
     """Dictionary wrapper supporting attribute-style dot access."""
 
-    def __init__(self, data=None):
+    def __init__(self, data=None, _section=None):
         super().__init__()
+        object.__setattr__(self, "_section", _section)
         if data:
             for k, v in data.items():
-                self[k] = self._wrap(v)
+                self[k] = v
 
     @classmethod
-    def _wrap(cls, value):
+    def _wrap(cls, value, _section=None):
         if isinstance(value, dict) and not isinstance(value, ConfigNode):
-            return cls(value)
+            return cls(value, _section=_section)
         return value
+
+    def __setitem__(self, key, value):
+        sec = self.__dict__.get("_section")
+        if sec == "mpc":
+            value = _validate_mpc_entry(key, value)
+        elif sec is None and key == "mpc" and isinstance(value, dict):
+            if isinstance(value, ConfigNode):
+                object.__setattr__(value, "_section", "mpc")
+                for k, v in list(value.items()):
+                    value[k] = v
+            else:
+                value = self._wrap(value, _section="mpc")
+        else:
+            value = self._wrap(value)
+        super().__setitem__(key, value)
+
+    def update(self, other=(), **kwargs):
+        """Update entries via ``__setitem__`` so validation runs."""
+        for k, v in dict(other, **kwargs).items():
+            self[k] = v
 
     def __getattr__(self, name):
         try:
@@ -206,13 +252,20 @@ class ConfigNode(dict):
         if "." in name:
             keys = name.split(".")
             node = self
-            for key in keys[:-1]:
+            for i, key in enumerate(keys[:-1]):
                 if key not in node or not isinstance(node[key], ConfigNode):
-                    node[key] = ConfigNode()
+                    child_sec = (
+                        "mpc"
+                        if i == 0
+                        and key == "mpc"
+                        and node.__dict__.get("_section") is None
+                        else None
+                    )
+                    node[key] = ConfigNode(_section=child_sec)
                 node = node[key]
-            node[keys[-1]] = self._wrap(value)
+            node[keys[-1]] = value
         else:
-            self[name] = self._wrap(value)
+            self[name] = value
 
 
 def _flat_keys(d, prefix=""):
@@ -296,6 +349,10 @@ class PrixConfig:
 
     def check_known_keys(self, override_dict):
         """Raises `ValueError` for a key of `override_dict` no preset has."""
+        for k, v in (override_dict or {}).items():
+            parts = str(k).split(".")
+            if len(parts) == 2 and parts[0] == "mpc":
+                _validate_mpc_entry(parts[1], v)
         unknown = self.unknown_keys(override_dict)
         if unknown:
             raise ValueError(
@@ -353,6 +410,11 @@ class PrixConfig:
         """Replace the active configuration with `config`."""
         if isinstance(config, PrixConfig):
             object.__setattr__(self, "config", copy.deepcopy(config.config))
+        elif isinstance(config, ConfigNode):
+            cloned = copy.deepcopy(config)
+            if "mpc" in cloned and isinstance(cloned["mpc"], ConfigNode):
+                object.__setattr__(cloned["mpc"], "_section", "mpc")
+            object.__setattr__(self, "config", cloned)
         elif isinstance(config, dict):
             object.__setattr__(
                 self, "config", ConfigNode(copy.deepcopy(config))
@@ -424,6 +486,12 @@ class PrixConfig:
             if parts[0] not in cfg_node:
                 issues.append(f"Unknown top-level config section in {k!r}")
                 continue
+            if len(parts) == 2 and parts[0] == "mpc":
+                try:
+                    _validate_mpc_entry(parts[1], v)
+                except ValueError as exc:
+                    issues.append(str(exc))
+                    continue
             if parts[0] != "functions" and self.unknown_keys({k: v}):
                 issues.append(f"Unknown config key {k!r}")
                 continue

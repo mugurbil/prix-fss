@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""prix.preprocessing: record & replay of correlated randomness."""
+"""prix.dealer: record & replay of correlated-randomness bundles."""
 
 import functools
 import os
@@ -66,8 +66,10 @@ _TOL = {
 
 
 def _replay_party(fused):
-    from prix import provider as prov
-    import prix.preprocessing as pp
+    import prix.dealer as dealer
+    import prix.dealer.base as dealer_base
+    import prix.dealer.bundles as dealer_bundles
+    import prix.dealer.simulated as dealer_sim
 
     if fused == "mixed":  # party 0 fused on-device kernels, party 1 host path
         fused = "1" if prix.comm.get().get_rank() == 0 else "0"
@@ -76,8 +78,9 @@ def _replay_party(fused):
     xa, xb, x, w = _inputs()
 
     # Spy on every source of correlated randomness.
-    calls = {"offsets": 0, "ttp": 0, "fused_replay": 0}
-    orig_offsets, orig_fr = prov._get_prng_offsets, pp._fused_replay
+    calls = {"offsets": 0, "online": 0, "fused_replay": 0}
+    orig_offsets = dealer_base._get_prng_offsets
+    orig_fr = dealer_bundles._fused_replay
 
     def offsets(*a, **k):
         calls["offsets"] += 1
@@ -87,11 +90,14 @@ def _replay_party(fused):
         calls["fused_replay"] += 1
         return orig_fr(*a, **k)
 
-    prov._get_prng_offsets, pp._fused_replay = offsets, fused_replay
+    dealer._get_prng_offsets = dealer_base._get_prng_offsets = (
+        dealer_sim._get_prng_offsets
+    ) = offsets
+    dealer._fused_replay = dealer_bundles._fused_replay = fused_replay
     # prev/next also mask public constants (input sharing) and the local
     # generator serves the online protocol's own randomness (argmax
     # tie-breaking), both online by design; dealer material comes from
-    # _get_prng_offsets, the global generator (FSS keys) and the TTP.
+    # _get_prng_offsets, the global generator (FSS keys) and OnlineDealerClient.
     gens = [prix.generators.get("global")]
     gen_calls = []
     for g in gens:
@@ -100,42 +106,45 @@ def _replay_party(fused):
             g.next_offset = (
                 lambda o: lambda *a, **k: (gen_calls.append(1), o(*a, **k))[1]
             )(orig)
-    ttp = None
-    if type(prov.get_default_provider()).__name__ == "TrustedThirdParty":
-        ttp = prov.TTPClient.get()
-        orig_req = ttp.ttp_request
-        ttp.ttp_request = lambda *a, **k: (
-            calls.__setitem__("ttp", calls["ttp"] + 1),
+    client = None
+    if type(dealer.get_dealer()).__name__ == "OnlineDealer":
+        client = dealer.OnlineDealerClient.get()
+        orig_req = client.request
+        client.request = lambda *a, **k: (
+            calls.__setitem__("online", calls["online"] + 1),
             orig_req(*a, **k),
         )[1]
     try:
-        pre = pp.record(_ops, x, w)
+        pre = dealer.record(_ops, x, w)
         n_rec, nbytes = pre.n_requests, pre.nbytes
-        calls["offsets"] = calls["ttp"] = 0
+        calls["offsets"] = calls["online"] = 0
         del gen_calls[:]
         executed = []
 
         class _Innermost:
-            # Sees only requests that the replayer passes on to the provider.
-            def call(self, provider, name, call, *a, **k):
+            # Sees only requests that the replayer passes on to the dealer.
+            def call(self, dealer_obj, name, call, *a, **k):
                 executed.append(name)
                 return call(*a, **k)
 
-        with pp.replay(pre):
+        with dealer.replay(pre):
             inner = _Innermost()
-            prov.push_interceptor(inner)
+            dealer.push_interceptor(inner)
             try:
                 out = _ops(x, w)
             finally:
-                prov.pop_interceptor(inner)
+                dealer.pop_interceptor(inner)
         online_gen = (
-            calls["offsets"] + calls["ttp"] + len(gen_calls) + len(executed)
+            calls["offsets"] + calls["online"] + len(gen_calls) + len(executed)
         )
     finally:
-        prov._get_prng_offsets, pp._fused_replay = orig_offsets, orig_fr
+        dealer._get_prng_offsets = dealer_base._get_prng_offsets = (
+            dealer_sim._get_prng_offsets
+        ) = orig_offsets
+        dealer._fused_replay = dealer_bundles._fused_replay = orig_fr
         os.environ.pop("PRIX_FUSED_KERNELS", None)
-        if ttp is not None:
-            ttp.ttp_request = orig_req
+        if client is not None:
+            client.request = orig_req
     return dict(
         out={k: np.asarray(v) for k, v in out.items()},
         rec={k: np.asarray(v) for k, v in pre.result.items()},
@@ -148,10 +157,10 @@ def _replay_party(fused):
     )
 
 
-# The simulated dealer (TFP), an explicit opt-in: the fused randomness kernels
-# and plaintext-weight linear triples are TFP features (the default provider
-# is the TTP).
-SIM = {"mpc.provider": "TFP", "mpc.simulated_dealer": True}
+# The simulated dealer ("simulated"), an explicit opt-in: fused randomness
+# kernels and plaintext-weight linear triples are simulated-dealer features
+# (the default dealer is "online").
+SIM = {"mpc.dealer": "simulated", "mpc.simulated_dealer": True}
 
 
 def _run(mode, overrides=None, fused=None, world_size=2):
@@ -166,7 +175,7 @@ def _run(mode, overrides=None, fused=None, world_size=2):
         )
 
 
-class TestPreprocessingReplay(unittest.TestCase):
+class TestBundlesReplay(unittest.TestCase):
     def _check(self, r, tag):
         self.assertGreater(r["n_rec"], 0, tag)
         self.assertGreater(r["nbytes"], 0, tag)
@@ -207,81 +216,74 @@ class TestPreprocessingReplay(unittest.TestCase):
 
     def test_simulated_dealer(self):
         for mode in ("default", "crypten"):
-            self._check(_run(mode, SIM), f"{mode}/TFP")
+            self._check(_run(mode, SIM), f"{mode}/simulated")
 
-    def test_ttp(self):
-        self._check(_run("crypten", {"mpc.provider": "TTP"}), "crypten/TTP")
-        self._check(_run("default", {"mpc.provider": "TTP"}), "default/TTP")
+    def test_online_dealer(self):
+        self._check(_run("crypten", {"mpc.dealer": "online"}), "crypten/online")
+        self._check(_run("default", {"mpc.dealer": "online"}), "default/online")
 
 
 def _strict_party():
-    import prix.preprocessing as pp
+    import jax.numpy as jnp
+
+    import prix.dealer as dealer
 
     x = prix.array(np.ones((4, 8), dtype=np.float32), src=0)
     errs = {}
     # Different shape at the same position.
-    pre = pp.record(lambda: (x * x).reconstruct())
+    pre = dealer.record(lambda: (x * x).reconstruct())
     y = prix.array(np.ones((2, 8), dtype=np.float32), src=0)
     try:
-        with pp.replay(pre):
+        with dealer.replay(pre):
             (y * y).reconstruct()
-    except pp.PreprocessingMismatch as e:
+    except dealer.BundleMismatch as e:
         errs["shape"] = str(e)
     # Shorter program: leftover material.
-    pre = pp.record(lambda: (x * x * x).reconstruct())
+    pre = dealer.record(lambda: (x * x * x).reconstruct())
     try:
-        with pp.replay(pre):
+        with dealer.replay(pre):
             (x * x).reconstruct()
-    except pp.PreprocessingMismatch as e:
+    except dealer.BundleMismatch as e:
         errs["leftover"] = str(e)
     # Single use.
-    pre = pp.record(lambda: (x * x).reconstruct())
-    with pp.replay(pre):
+    pre = dealer.record(lambda: (x * x).reconstruct())
+    with dealer.replay(pre):
         (x * x).reconstruct()
     try:
-        with pp.replay(pre):
+        with dealer.replay(pre):
             pass
-    except pp.PreprocessingMismatch as e:
+    except dealer.BundleMismatch as e:
         errs["twice"] = str(e)
-    # Static-weight fingerprint (provider level, no communication involved).
-    import jax.numpy as jnp
-
-    from prix.provider import get_default_provider
-
-    prov = get_default_provider()
+    # Static-weight fingerprint (dealer level, no communication involved).
+    dlr = dealer.get_dealer()
     w0 = jnp.arange(32, dtype=jnp.int64).reshape(8, 4)
 
     def req(w):
-        return prov.generate_linear_triple((2, 8), (8, 4), "matmul", _w_plain=w)
+        return dlr.generate_linear_triple((2, 8), (8, 4), "matmul", _w_plain=w)
 
-    pre = pp.record(req, w0)
-    with pp.replay(pre):
+    pre = dealer.record(req, w0)
+    with dealer.replay(pre):
         req(w0)
-    pre = pp.record(req, w0)
+    pre = dealer.record(req, w0)
     try:
-        with pp.replay(pre):
+        with dealer.replay(pre):
             req(w0.at[3, 1].add(1))
-    except pp.PreprocessingMismatch as e:
+    except dealer.BundleMismatch as e:
         errs["weights"] = str(e)
-    # Cannot nest sessions or mix with the tuple cache.
+    # Cannot nest sessions.
     try:
-        with pp.replay(pp.record(lambda: None)):
-            pp.record(lambda: None)
+        with dealer.replay(dealer.record(lambda: None)):
+            dealer.record(lambda: None)
     except RuntimeError as e:
         errs["nested"] = str(e)
     return errs
 
 
-class TestPreprocessingStrict(unittest.TestCase):
+class TestBundlesStrict(unittest.TestCase):
     def test_strict(self):
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("crypten")
-            for (
-                k,
-                v,
-            ) in (
-                SIM.items()
-            ):  # the weight-fingerprint check uses TFP plaintext-weight triples
+            for k, v in SIM.items():
                 setattr(prix.cfg, k, v)
             errs = prix.run(_strict_party, world_size=2, timeout=300)
         self.assertIn("call #1", errs.get("shape", ""))
@@ -292,22 +294,22 @@ class TestPreprocessingStrict(unittest.TestCase):
 
 
 def _square_generic_party():
-    # Fused kernels off: `_square` mutates the provider's returned Arrays.
-    import prix.preprocessing as pp
+    # Fused kernels off: `_square` mutates the dealer's returned Arrays.
+    import prix.dealer as dealer
 
     os.environ["PRIX_FUSED_KERNELS"] = "0"
     try:
         xa = np.linspace(-3, 3, 32, dtype=np.float32)
         x = prix.array(xa, src=0)
-        pre = pp.record(lambda: x.square().reconstruct())
-        with pp.replay(pre):
+        pre = dealer.record(lambda: x.square().reconstruct())
+        with dealer.replay(pre):
             y = x.square().reconstruct()
     finally:
         os.environ.pop("PRIX_FUSED_KERNELS", None)
     return np.asarray(y), xa * xa
 
 
-class TestPreprocessingSnapshot(unittest.TestCase):
+class TestBundlesSnapshot(unittest.TestCase):
     def test_square_generic(self):
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("crypten")
@@ -351,6 +353,27 @@ class TestOfflineOnline(unittest.TestCase):
             self.assertGreater(on[3], 0)
         self.assertEqual(len(r["nbytes"]), 2)
         self.assertTrue(all(b > 0 for b in r["nbytes"]))
+
+
+def _replay_guard_party():
+    import prix.dealer as dealer
+
+    dlr = dealer.get_dealer()
+    try:
+        dlr.generate_additive_triple((2, 2), (2, 2), "mul")
+    except RuntimeError as e:
+        return type(dlr).__name__, str(e)
+    return type(dlr).__name__, ""
+
+
+class TestReplayDealerGuard(unittest.TestCase):
+    def test_files_mode_refuses_calls_outside_replay(self):
+        with prix.cfg.temp_override({"mpc.dealer": "files"}):
+            cls_name, msg = prix.run(
+                _replay_guard_party, world_size=2, timeout=120
+            )
+        self.assertEqual(cls_name, "ReplayDealer")
+        self.assertIn("prix.dealer.replay", msg)
 
 
 if __name__ == "__main__":

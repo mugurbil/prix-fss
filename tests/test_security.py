@@ -7,7 +7,7 @@
 
 """
 Regression tests for core security: PRG selection,
-128-bit seeds, the simulated dealer (TFP) opt-in, record/replay single use,
+128-bit seeds, the simulated dealer opt-in, record/replay single use,
 Fission evaluator masks, and the AES-NI library.
 """
 
@@ -51,11 +51,9 @@ COST_EQUALITY_MODES = (
     if os.environ.get("PRIX_SLOW_TESTS", "1") != "0"
     else ("default", "sigma", "fss")
 )
-SIM = {"mpc.provider": "TFP", "mpc.simulated_dealer": True}
-# Dealer mode with bundle files: parties hold the TFP stand-in, which may only
-# serve replayed bundles. (The launcher decides whether to start a TTP process
-# from cfg.mpc.provider.)
-DEALER = {"mpc.dealer": "files", "mpc.provider": "TFP"}
+SIM = {"mpc.dealer": "simulated", "mpc.simulated_dealer": True}
+# Bundle-file mode: parties replay pre-generated bundles with no dealer process.
+FILES = {"mpc.dealer": "files"}
 
 
 def _run(
@@ -100,16 +98,34 @@ def _workload(x):
 
 
 def _online_cost_party(kind, bundle=None):
-    """Rounds / bytes of `_workload`, for TFP, TTP, and dealer bundles."""
-    import prix.preprocessing as pp
+    """Rounds, bytes, preproc stats, and output across all 4 dealer modes."""
+    import prix.dealer as dealer
 
     c = prix.comm.get()
     xa = np.linspace(-2.0, 2.0, 4 * 16, dtype=np.float32).reshape(4, 16)
     x = prix.array(xa, src=0)
     c.set_verbosity(True)
-    if kind == "dealer":
-        pre = pp.load(bundle.format(rank=c.get_rank()))
-        with pp.replay(pre):
+    dealer.reset_preproc_stats()
+    if kind == "files":
+        setup = dealer.load(
+            bundle.format(rank=c.get_rank()).replace(
+                f"party{c.get_rank()}_00000.prixpre",
+                f"setup_party{c.get_rank()}.prixpre",
+            )
+        )
+        dealer.bind_setup(setup)
+        pre = dealer.load(bundle.format(rank=c.get_rank()))
+        dealer.prepare(pre)
+        with dealer.replay(pre):
+            c.reset_communication_stats()
+            out = _workload(x)
+            stats = (c.comm_rounds, c.comm_bytes)
+    elif kind == "offline":
+        setup = dealer.receive_setup()
+        dealer.bind_setup(setup)
+        pre = dealer.receive()
+        dealer.prepare(pre)
+        with dealer.replay(pre):
             c.reset_communication_stats()
             out = _workload(x)
             stats = (c.comm_rounds, c.comm_bytes)
@@ -117,8 +133,9 @@ def _online_cost_party(kind, bundle=None):
         c.reset_communication_stats()
         out = _workload(x)
         stats = (c.comm_rounds, c.comm_bytes)
+    pstats = dealer.get_preproc_stats()
     c.set_verbosity(False)
-    return stats, [np.asarray(o) for o in out]
+    return stats, pstats, [np.asarray(o) for o in out]
 
 
 def _trace_workload():
@@ -128,16 +145,15 @@ def _trace_workload():
 
 def _record_party():
     """The record run must not consume the stored randomness."""
-    import prix.preprocessing as pp
-    from prix.provider import get_default_provider
+    import prix.dealer as dealer
 
     def step():
-        a, b, c = get_default_provider().generate_additive_triple(
+        a, b, c = dealer.get_dealer().generate_additive_triple(
             (8,), (8,), "mul"
         )
         return np.asarray(a.share)
 
-    pre = pp.record(step)
+    pre = dealer.record(step)
     ((_, _, (kind, payload)),) = list(pre.items)
     stored_a = np.asarray(payload[0].share)
     return pre.result, stored_a, pre.meta
@@ -145,31 +161,31 @@ def _record_party():
 
 def _replay_mismatch_party(files):
     """Party 0 replays bundle 0, party 1 bundle 1: must be refused."""
-    import prix.preprocessing as pp
+    import prix.dealer as dealer
 
     r = prix.comm.get().get_rank()
-    pre = pp.load(f"{files}/party{r}_{r:05d}.prixpre")
+    pre = dealer.load(f"{files}/party{r}_{r:05d}.prixpre")
     try:
-        with pp.replay(pre):
+        with dealer.replay(pre):
             pass
-    except pp.PreprocessingMismatch as e:
+    except dealer.BundleMismatch as e:
         return str(e)
     return ""
 
 
 def _replay_twice_party(files):
     """A bundle file may be consumed once (persistent ledger)."""
-    import prix.preprocessing as pp
+    import prix.dealer as dealer
 
     r = prix.comm.get().get_rank()
     results = []
     for _ in range(2):
-        pre = pp.load(f"{files}/party{r}_00000.prixpre")
+        pre = dealer.load(f"{files}/party{r}_00000.prixpre")
         try:
-            with pp.replay(pre):
+            with dealer.replay(pre):
                 _trace_workload()
             results.append("ok")
-        except pp.PreprocessingMismatch as e:
+        except dealer.BundleMismatch as e:
             results.append(str(e))
     return results
 
@@ -185,7 +201,7 @@ def _gen_party(trace_json, out_dir, n):
 
 
 def _dealer_mode_guard_party():
-    """Dealer-mode parties must not generate TFP randomness outside replay."""
+    """Files-mode parties must not generate simulated randomness off-replay."""
     x = prix.array(np.ones(4, dtype=np.float32), src=0)
     try:
         (x * x).reconstruct()
@@ -294,7 +310,7 @@ class TestPRGs(unittest.TestCase):
 
     def test_splitmix_is_rejected(self):
         """SplitMix64 is unconditionally rejected."""
-        from prix.provider import check_prg_security
+        from prix.dealer import check_prg_security
 
         with self.assertRaises(ValueError):
             rand.resolve_prng_tag("splitmix64")
@@ -312,7 +328,7 @@ class TestPRGs(unittest.TestCase):
         import inspect
 
         import prix.dealer as dealer
-        from prix.provider import check_prg_security
+        from prix.dealer import check_prg_security
 
         for fn in (
             dealer.Job.__init__,
@@ -372,7 +388,7 @@ class TestPRGs(unittest.TestCase):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
                 self.assertEqual(
-                    str(prix.cfg.mpc.provider).upper(), "TTP", mode
+                    str(prix.cfg.mpc.dealer).lower(), "online", mode
                 )
                 self.assertFalse(
                     bool(getattr(prix.cfg.mpc, "simulated_dealer", False)), mode
@@ -472,10 +488,10 @@ class TestAESLibrary(unittest.TestCase):
             )
             np.testing.assert_array_equal(d0 + d1, (x < alpha).astype(np.int64))
 
-    def test_tfp_keygen_runs_jitted_with_aes(self):
+    def test_simulated_keygen_runs_jitted_with_aes(self):
         """AES key generation inside the dealer kernels is traced, not eager."""
         from prix import fss
-        from prix.provider import TrustedFirstParty
+        from prix.dealer import SimulatedDealer
 
         seen = []
         orig = fss._aes128_dpf_gen_jax
@@ -487,11 +503,16 @@ class TestAESLibrary(unittest.TestCase):
         fss._aes128_dpf_gen_jax = spy
         try:
             with prix.cfg.temp_override(
-                {"mpc.fss_prg": "aes128", "mpc.prng": "aes128"}
+                {
+                    "mpc.dealer": "simulated",
+                    "mpc.simulated_dealer": True,
+                    "mpc.fss_prg": "aes128",
+                    "mpc.prng": "aes128",
+                }
             ):
                 prix.init(world_size=1)
                 try:
-                    TrustedFirstParty().generate_dcf_key(
+                    SimulatedDealer().generate_dcf_key(
                         (37,), nbits=23, mode="relu"
                     )
                 finally:
@@ -731,7 +752,7 @@ def _dealer_view_party(seed):
     from prix.communicator import wire
 
     c = prix.comm.get()
-    dealer = c.get_ttp_rank() if c.ttp_initialized else None
+    dealer = c.get_dealer_rank() if c.dealer_initialized else None
     log = []
 
     def _blob(obj):
@@ -858,47 +879,54 @@ def _bit_z(a, b):
     return float(z.max()), int(z.argmax())
 
 
-class TestProviderSecurity(unittest.TestCase):
-    def test_tfp_requires_explicit_opt_in(self):
+class TestDealerSecurity(unittest.TestCase):
+    def test_removed_config_keys_and_booleans_raise(self):
+        """Removed cfg.mpc.provider and boolean cfg.mpc.dealer raise."""
+        with self.assertRaisesRegex(ValueError, "provider"):
+            prix.cfg.mpc.provider = "TTP"
+        with self.assertRaisesRegex(ValueError, "provider"):
+            prix.cfg["mpc.provider"] = "TFP"
+        with self.assertRaisesRegex(ValueError, "provider"):
+            with prix.cfg.temp_override({"mpc.provider": "TTP"}):
+                pass
+        with self.assertRaisesRegex(ValueError, "provider"):
+            prix.cfg.validate_overrides({"mpc.provider": "TTP"}, strict=True)
+        for flag in (True, False):
+            with self.assertRaisesRegex(ValueError, "boolean"):
+                prix.cfg.mpc.dealer = flag
+            with self.assertRaisesRegex(ValueError, "boolean"):
+                with prix.cfg.temp_override({"mpc.dealer": flag}):
+                    pass
+
+    def test_simulated_requires_explicit_opt_in(self):
         """The simulated dealer is refused for 2+ parties without opt-in."""
-        from prix import provider as prov
+        import prix.dealer as dealer
 
         with prix.cfg.temp_override(
-            {
-                "mpc.provider": "TFP",
-                "mpc.simulated_dealer": False,
-                "mpc.dealer": False,
-            }
+            {"mpc.dealer": "simulated", "mpc.simulated_dealer": False}
         ):
             os.environ.pop("PRIX_SIMULATED_DEALER", None)
             with self.assertRaises(RuntimeError):
-                prov.check_provider_security(2)
-            prov.check_provider_security(
+                dealer.check_dealer_security(2)
+            dealer.check_dealer_security(
                 1
             )  # a single party has nobody to hide from
             prix.cfg.mpc.simulated_dealer = True
-            prov.check_provider_security(2)
-            self.assertTrue(prov.simulated_dealer_active(2))
+            dealer.check_dealer_security(2)
+            self.assertTrue(dealer.simulated_dealer_active(2))
         with prix.cfg.temp_override(
-            {"mpc.provider": "TFP_INSECURE_SIMULATION", "mpc.dealer": False}
-        ):
-            prov.check_provider_security(2)
-            self.assertEqual(prix.cfg.mpc.provider, "TFP")
-            self.assertTrue(prix.cfg.mpc.simulated_dealer)
-        with prix.cfg.temp_override(
-            {"mpc.provider": "TFP", "mpc.simulated_dealer": False}
+            {"mpc.dealer": "simulated", "mpc.simulated_dealer": False}
         ):
             os.environ["PRIX_SIMULATED_DEALER"] = "1"
             try:
-                prov.check_provider_security(2)
+                dealer.check_dealer_security(2)
             finally:
                 os.environ.pop("PRIX_SIMULATED_DEALER", None)
-        prov.disarm_simulated_dealer_guard()
 
-    def test_init_refuses_tfp_and_default_session_is_secure(self):
+    def test_init_refuses_simulated_and_default_session_is_secure(self):
         """prix.run with the defaults is secure and queryable."""
         prof, keys = _run(_profile_party)
-        self.assertEqual(prof["provider"], "TTP")
+        self.assertEqual(prof["dealer"], "online")
         self.assertFalse(prof["simulated_dealer"])
         self.assertTrue(prof["secure"])
         self.assertEqual(prof["seed_bits"], 128)
@@ -908,14 +936,18 @@ class TestProviderSecurity(unittest.TestCase):
             any(k[1] != 0 for k in keys.values())
         )  # high key words are in use
         with self.assertRaises(RuntimeError):
-            _run(_profile_party, overrides={"mpc.provider": "TFP"}, timeout=120)
+            _run(
+                _profile_party,
+                overrides={"mpc.dealer": "simulated"},
+                timeout=120,
+            )
         prof, _ = _run(_profile_party, overrides=SIM)
         self.assertTrue(prof["simulated_dealer"])
         self.assertFalse(prof["secure"])
 
     def test_dealer_view_is_independent_of_inputs_and_weights(self):
-        """Every message to the TTP is byte-identical for different inputs
-        and weights, and no canary input or weight encoding appears in it."""
+        """Every message to the online dealer is byte-identical for different
+        inputs and weights, and no canary input or weight encoding appears."""
         canaries = [
             _fixed_point_bytes(v, f)
             for v in (CANARY_X, CANARY_W)
@@ -951,47 +983,69 @@ class TestProviderSecurity(unittest.TestCase):
                         z, 7.0, f"{mode} {op}: opening {k} bit {bit} z={z:.1f}"
                     )
 
-    def test_online_cost_identical_for_simulated_and_real_dealers(self):
+    def test_online_cost_identical_for_all_four_dealer_modes(self):
         """
-        Cost benchmarks with the simulated dealer stay valid: party-to-party
-        rounds and bytes are identical for TFP (simulated), the offline dealer
-        (bundles) and the TTP, and so are the outputs up to fixed-point noise.
+        Party-to-party rounds and bytes are identical across all four dealer
+        modes (simulated, online, offline, and files), preprocessing stats
+        match between simulated and online, and outputs agree within noise.
         """
         import prix.dealer as dealer
 
         for mode in COST_EQUALITY_MODES:
-            sim_stats, sim_out = _run(
-                _online_cost_party, "sim", mode=mode, overrides=SIM
+            sim_stats, sim_pstats, sim_out = _run(
+                _online_cost_party, "simulated", mode=mode, overrides=SIM
             )
-            ttp_stats, ttp_out = _run(_online_cost_party, "ttp", mode=mode)
+            online_stats, online_pstats, online_out = _run(
+                _online_cost_party, "online", mode=mode
+            )
             with tempfile.TemporaryDirectory() as d:
                 os.environ["PRIX_BUNDLE_LEDGER"] = os.path.join(d, "ledger")
                 try:
                     tr = dealer.trace(_trace_workload, world_size=2, mode=mode)
                     with prix.cfg.temp_override({}):
                         prix.cfg.load_config(mode)
+                        off_stats, _, off_out = prix.run(
+                            _online_cost_party,
+                            "offline",
+                            world_size=2,
+                            dealer=dealer.Job(tr, n=1),
+                            timeout=600,
+                        )
                         setup, bundles = dealer.generate(tr, n=1)
                         dealer.write_bundles(setup, bundles, d)
-                    dl_stats, dl_out = _run(
+                    files_stats, _, files_out = _run(
                         _online_cost_party,
-                        "dealer",
+                        "files",
                         f"{d}/party{{rank}}_00000.prixpre",
                         mode=mode,
-                        overrides=DEALER,
+                        overrides=FILES,
                     )
                 finally:
                     os.environ.pop("PRIX_BUNDLE_LEDGER", None)
             self.assertGreater(sim_stats[0], 0)
             self.assertEqual(
-                sim_stats, dl_stats, f"{mode}: simulated vs offline dealer"
+                sim_stats, online_stats, f"{mode}: simulated vs online"
             )
-            self.assertEqual(sim_stats, ttp_stats, f"{mode}: simulated vs TTP")
+            self.assertEqual(
+                sim_stats, off_stats, f"{mode}: simulated vs offline"
+            )
+            self.assertEqual(
+                sim_stats, files_stats, f"{mode}: simulated vs files"
+            )
+            self.assertEqual(
+                sim_pstats,
+                online_pstats,
+                f"{mode}: preproc stats simulated vs online",
+            )
             # Same outputs up to fixed-point noise; curl's coarse tables turn
             # truncation noise into a randomness-dependent table error.
             tol = 0.3 if mode == "curl" else 5e-2
-            for a, b, c in zip(sim_out, ttp_out, dl_out, strict=True):
+            for a, b, c, f_o in zip(
+                sim_out, online_out, off_out, files_out, strict=True
+            ):
                 np.testing.assert_allclose(a, b, atol=tol, err_msg=mode)
                 np.testing.assert_allclose(a, c, atol=tol, err_msg=mode)
+                np.testing.assert_allclose(a, f_o, atol=tol, err_msg=mode)
 
 
 class TestSplineKeyMasking(unittest.TestCase):
@@ -1854,7 +1908,7 @@ class TestSplineKeyMasking(unittest.TestCase):
             self.assertLess(max_err, tol, err_tol_msg)
 
 
-class TestPreprocessingSingleUse(unittest.TestCase):
+class TestBundleSingleUse(unittest.TestCase):
     def test_record_stores_fresh_randomness(self):
         """The material stored by record() is not what the record run used."""
         for ov in (SIM, {}):
@@ -1878,17 +1932,17 @@ class TestPreprocessingSingleUse(unittest.TestCase):
                 ids1 = [b[1].meta["bundle_id"] for b in bundles]
                 self.assertEqual(ids0, ids1)
                 self.assertNotEqual(ids0[0], ids0[1])
-                err = _run(_replay_mismatch_party, d, overrides=DEALER)
+                err = _run(_replay_mismatch_party, d, overrides=FILES)
                 self.assertIn("different", err)
-                res = _run(_replay_twice_party, d, overrides=DEALER)
+                res = _run(_replay_twice_party, d, overrides=FILES)
                 self.assertEqual(res[0], "ok")
                 self.assertIn("already consumed", res[1])
             finally:
                 os.environ.pop("PRIX_BUNDLE_LEDGER", None)
 
     def test_dealer_mode_blocks_local_generation(self):
-        """Dealer-mode parties never fall back to TFP outside replay."""
-        err = _run(_dealer_mode_guard_party, overrides=DEALER)
+        """Files-mode parties never fall back to local generation off-replay."""
+        err = _run(_dealer_mode_guard_party, overrides=FILES)
         self.assertIn("replay", err)
 
 

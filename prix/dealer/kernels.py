@@ -1,0 +1,421 @@
+#!/usr/bin/env python3
+
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Fused XLA PRG kernels for `SimulatedDealer`."""
+
+import functools
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from prix.encoder import DATATYPE
+from prix.random import _prg_raw
+from prix.random import prng_jit
+from prix.ring import _int64_matmul
+
+
+@prng_jit(static_argnames=("s0_shape", "s1_shape", "c_shape", "is_rank0"))
+def _sim_mul_triple_jit(
+    c_loc, c0, c1, s_loc, s0, s1, s0_shape, s1_shape, c_shape, is_rank0
+):
+    n0 = int(np.prod(s0_shape)) if len(s0_shape) > 0 else 1
+    n1 = int(np.prod(s1_shape)) if len(s1_shape) > 0 else 1
+    n2 = int(np.prod(c_shape)) if len(c_shape) > 0 else 1
+    tot = n0 + n1 + n2
+    diff_all = _prg_raw(s0, c0, (tot,)) - _prg_raw(s1, c1, (tot,))
+    diff_a = diff_all[:n0].reshape(s0_shape)
+    diff_b = diff_all[n0 : n0 + n1].reshape(s1_shape)
+    diff_c = diff_all[n0 + n1 :].reshape(c_shape)
+    if is_rank0:
+        ab = _prg_raw(s_loc, c_loc, (n0 + n1,))
+        a = ab[:n0].reshape(s0_shape)
+        b = ab[n0:].reshape(s1_shape)
+        c = a * b
+        return diff_a + a, diff_b + b, diff_c + c
+    return diff_a, diff_b, diff_c
+
+
+@prng_jit(static_argnames=("s0_shape", "s1_shape", "c_shape", "is_rank0"))
+def _sim_matmul_triple_jit(
+    c_loc, c0, c1, s_loc, s0, s1, s0_shape, s1_shape, c_shape, is_rank0
+):
+    n0 = int(np.prod(s0_shape)) if len(s0_shape) > 0 else 1
+    n1 = int(np.prod(s1_shape)) if len(s1_shape) > 0 else 1
+    n2 = int(np.prod(c_shape)) if len(c_shape) > 0 else 1
+    tot = n0 + n1 + n2
+    diff_all = _prg_raw(s0, c0, (tot,)) - _prg_raw(s1, c1, (tot,))
+    diff_a = diff_all[:n0].reshape(s0_shape)
+    diff_b = diff_all[n0 : n0 + n1].reshape(s1_shape)
+    diff_c = diff_all[n0 + n1 :].reshape(c_shape)
+    if is_rank0:
+        ab = _prg_raw(s_loc, c_loc, (n0 + n1,))
+        a = ab[:n0].reshape(s0_shape)
+        b = ab[n0:].reshape(s1_shape)
+        c = _int64_matmul(a, b)
+        return diff_a + a, diff_b + b, diff_c + c
+    return diff_a, diff_b, diff_c
+
+
+@prng_jit(static_argnames=("s0_shape", "c_shape", "is_rank0"))
+def _sim_linear_matmul_jit(
+    w_plain, c_loc, c0, c1, s_loc, s0, s1, s0_shape, c_shape, is_rank0
+):
+    n0 = int(np.prod(s0_shape)) if len(s0_shape) > 0 else 1
+    n2 = int(np.prod(c_shape)) if len(c_shape) > 0 else 1
+    tot = n0 + n2
+    diff_all = _prg_raw(s0, c0, (tot,)) - _prg_raw(s1, c1, (tot,))
+    diff_a = diff_all[:n0].reshape(s0_shape)
+    diff_c = diff_all[n0:].reshape(c_shape)
+    if is_rank0:
+        a = _prg_raw(s_loc, c_loc, s0_shape)
+        c = _int64_matmul(a, w_plain)
+        return diff_a + a, diff_c + c
+    return diff_a, diff_c
+
+
+@prng_jit(static_argnames=("s0_shape", "c_shape", "is_rank0"))
+def _sim_linear_mul_jit(
+    w_plain, c_loc, c0, c1, s_loc, s0, s1, s0_shape, c_shape, is_rank0
+):
+    n0 = int(np.prod(s0_shape)) if len(s0_shape) > 0 else 1
+    n2 = int(np.prod(c_shape)) if len(c_shape) > 0 else 1
+    tot = n0 + n2
+    diff_all = _prg_raw(s0, c0, (tot,)) - _prg_raw(s1, c1, (tot,))
+    diff_a = diff_all[:n0].reshape(s0_shape)
+    diff_c = diff_all[n0:].reshape(c_shape)
+    if is_rank0:
+        a = _prg_raw(s_loc, c_loc, s0_shape)
+        c = a * w_plain
+        return diff_a + a, diff_c + c
+    return diff_a, diff_c
+
+
+@prng_jit(static_argnames=("shape", "is_rank0"))
+def _sim_mul_triple_and_pre_jit(
+    x_share, y_share, c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0
+):
+    diff = _prg_raw(s0, c0, (3, *shape)) - _prg_raw(s1, c1, (3, *shape))
+    if is_rank0:
+        ab = _prg_raw(s_loc, c_loc, (2, *shape))
+        a_sh = diff[0] + ab[0]
+        b_sh = diff[1] + ab[1]
+        c_sh = diff[2] + ab[0] * ab[1]
+    else:
+        a_sh, b_sh, c_sh = diff[0], diff[1], diff[2]
+    ed_share = jnp.stack([x_share - a_sh, y_share - b_sh], axis=0)
+    return ed_share, a_sh, b_sh, c_sh
+
+
+@prng_jit(static_argnames=("shape", "is_rank0"))
+def _sim_square_jit(c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0):
+    diff = _prg_raw(s0, c0, (2, *shape)) - _prg_raw(s1, c1, (2, *shape))
+    if is_rank0:
+        r = _prg_raw(s_loc, c_loc, shape)
+        return diff[0] + r, diff[1] + (r * r)
+    return diff[0], diff[1]
+
+
+@prng_jit(static_argnames=("shape", "is_rank0"))
+def _sim_square_and_pre_jit(
+    x_share, c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0
+):
+    diff = _prg_raw(s0, c0, (2, *shape)) - _prg_raw(s1, c1, (2, *shape))
+    if is_rank0:
+        r = _prg_raw(s_loc, c_loc, shape)
+        r_sh = diff[0] + r
+        r2_sh = diff[1] + (r * r)
+    else:
+        r_sh, r2_sh = diff[0], diff[1]
+    return x_share - r_sh, r_sh, r2_sh
+
+
+@prng_jit(static_argnames=("s0_shape", "s1_shape", "c_shape", "is_rank0"))
+def _sim_binary_triple_jit(
+    c_loc, c0, c1, s_loc, s0, s1, s0_shape, s1_shape, c_shape, is_rank0
+):
+    n0 = int(np.prod(s0_shape)) if len(s0_shape) > 0 else 1
+    n1 = int(np.prod(s1_shape)) if len(s1_shape) > 0 else 1
+    n2 = int(np.prod(c_shape)) if len(c_shape) > 0 else 1
+    tot = n0 + n1 + n2
+    diff_all = _prg_raw(s0, c0, (tot,)) ^ _prg_raw(s1, c1, (tot,))
+    diff_a = diff_all[:n0].reshape(s0_shape)
+    diff_b = diff_all[n0 : n0 + n1].reshape(s1_shape)
+    diff_c = diff_all[n0 + n1 :].reshape(c_shape)
+    if is_rank0:
+        ab = _prg_raw(s_loc, c_loc, (n0 + n1,))
+        a = ab[:n0].reshape(s0_shape)
+        b = ab[n0:].reshape(s1_shape)
+        c = a & b
+        return diff_a ^ a, diff_b ^ b, diff_c ^ c
+    return diff_a, diff_b, diff_c
+
+
+@prng_jit(static_argnames=("shape", "k_rounds", "is_rank0"))
+def _sim_spk_triples_jit(
+    c_loc, c0, c1, s_loc, s0, s1, shape, k_rounds, is_rank0
+):
+    a_shape = (k_rounds,) + shape
+    b_shape = (k_rounds, 2) + shape
+    n_a = int(np.prod(a_shape))
+    n_b = int(np.prod(b_shape))
+    tot = n_a + 2 * n_b
+    diff_all = _prg_raw(s0, c0, (tot,)) ^ _prg_raw(s1, c1, (tot,))
+    diff_a = diff_all[:n_a].reshape(a_shape)
+    diff_b = diff_all[n_a : n_a + n_b].reshape(b_shape)
+    diff_c = diff_all[n_a + n_b :].reshape(b_shape)
+    if is_rank0:
+        ab = _prg_raw(s_loc, c_loc, (n_a + n_b,))
+        a = ab[:n_a].reshape(a_shape)
+        b = ab[n_a:].reshape(b_shape)
+        c = a[:, None] & b
+        return diff_a ^ a, diff_b ^ b, diff_c ^ c
+    return diff_a, diff_b, diff_c
+
+
+@prng_jit(static_argnames=("shape", "k_rounds", "is_rank0"))
+def _sim_ltz_rng_and_pre_jit(
+    x_share, c_loc, c0, c1, s_loc, s0, s1, shape, k_rounds, is_rank0
+):
+    n = int(np.prod(shape)) if len(shape) > 0 else 1
+    a_shape = (k_rounds,) + shape
+    b_shape = (k_rounds, 2) + shape
+    n_a = k_rounds * n
+    n_b = k_rounds * 2 * n
+    tot_bin = 3 * n + n_a + 2 * n_b
+    tot_all = tot_bin + 2 * n
+
+    u0 = _prg_raw(s0, c0, (tot_all,))
+    u1 = _prg_raw(s1, c1, (tot_all,))
+    diff_xor = u0 ^ u1
+    diff_rA = (u0[tot_bin : tot_bin + n] - u1[tot_bin : tot_bin + n]).reshape(
+        shape
+    )
+    diff_rB = diff_xor[tot_bin + n : tot_bin + 2 * n].reshape(shape)
+
+    diff_a0 = diff_xor[:n].reshape(shape)
+    diff_b0 = diff_xor[n : 2 * n].reshape(shape)
+    diff_c0 = diff_xor[2 * n : 3 * n].reshape(shape)
+    off = 3 * n
+    diff_a = diff_xor[off : off + n_a].reshape(a_shape)
+    diff_b = diff_xor[off + n_a : off + n_a + n_b].reshape(b_shape)
+    diff_c = diff_xor[off + n_a + n_b : tot_bin].reshape(b_shape)
+
+    if is_rank0:
+        loc = _prg_raw(s_loc, c_loc, (2 * n + n_a + n_b + n,))
+        a0 = loc[:n].reshape(shape)
+        b0 = loc[n : 2 * n].reshape(shape)
+        c0 = a0 & b0
+        a_spk = loc[2 * n : 2 * n + n_a].reshape(a_shape)
+        b_spk = loc[2 * n + n_a : 2 * n + n_a + n_b].reshape(b_shape)
+        c_spk = a_spk[:, None] & b_spk
+        r_bit = loc[2 * n + n_a + n_b :].reshape(shape) & jnp.int64(1)
+
+        a0_sh = diff_a0 ^ a0
+        b0_sh = diff_b0 ^ b0
+        c0_sh = diff_c0 ^ c0
+        a_all = diff_a ^ a_spk
+        b_all = diff_b ^ b_spk
+        c_all = diff_c ^ c_spk
+        rA_sh = diff_rA + r_bit
+        rB_sh = diff_rB ^ r_bit
+        ed_share = jnp.stack([x_share ^ a0_sh, b0_sh], axis=0)
+    else:
+        a0_sh, b0_sh, c0_sh = diff_a0, diff_b0, diff_c0
+        a_all, b_all, c_all = diff_a, diff_b, diff_c
+        rA_sh, rB_sh = diff_rA, diff_rB
+        ed_share = jnp.stack([a0_sh, x_share ^ b0_sh], axis=0)
+
+    return ed_share, a0_sh, b0_sh, c0_sh, a_all, b_all, c_all, rA_sh, rB_sh
+
+
+@prng_jit(static_argnames=("shape", "is_rank0"))
+def _sim_b2a_rng_jit(c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0):
+    u0 = _prg_raw(s0, c0, (2, *shape))
+    u1 = _prg_raw(s1, c1, (2, *shape))
+    diff_a = u0[0] - u1[0]
+    diff_b = u0[1] ^ u1[1]
+    if is_rank0:
+        r = _prg_raw(s_loc, c_loc, shape) & jnp.int64(1)
+        return diff_a + r, diff_b ^ r
+    return diff_a, diff_b
+
+
+@prng_jit(static_argnames=("t_shape", "lut_size", "is_rank0"))
+def _sim_one_hot_jit(c_loc, c0, c1, s_loc, s0, s1, t_shape, lut_size, is_rank0):
+    n_elem = int(np.prod(t_shape)) if len(t_shape) > 0 else 1
+    oh_shape = (n_elem, lut_size)
+    tot = n_elem + n_elem * lut_size
+    diff_all = _prg_raw(s0, c0, (tot,)) - _prg_raw(s1, c1, (tot,))
+    diff_r = diff_all[:n_elem].reshape(t_shape)
+    diff_oh = diff_all[n_elem:].reshape(oh_shape)
+    if is_rank0:
+        # The additive mask r must be (statistically) uniform over a range much
+        # larger than |x| so that opening z = x - r hides x. We draw r uniformly
+        # from [0, 2^61): this hides any |x| << 2^61 with statistical distance
+        # |x| / 2^61, and since x - r never wraps mod 2^64, (x - r) mod lut_size
+        # stays exact for every LUT size (power of two or not).
+        r = _prg_raw(s_loc, c_loc, t_shape) & jnp.int64((1 << 61) - 1)
+        r_clear = r % jnp.int64(lut_size)
+        r_share = diff_r + r
+        oh_share = diff_oh.at[jnp.arange(n_elem), r_clear.reshape(-1)].add(1)
+        return r_share, oh_share
+    return diff_r, diff_oh
+
+
+@prng_jit(static_argnames=("shape", "l_minus_m", "m", "is_rank0"))
+def _sim_egk_rng_jit(
+    c_loc, c0, c1, s_loc, s0, s1, shape, l_minus_m, m, is_rank0
+):
+    diff = _prg_raw(s0, c0, (3, *shape)) - _prg_raw(s1, c1, (3, *shape))
+    if is_rank0:
+        loc = _prg_raw(s_loc, c_loc, (3, *shape))
+        r = loc[0] & jnp.int64((1 << l_minus_m) - 1)
+        rp = loc[1] & jnp.int64((1 << m) - 1)
+        b = loc[2] & jnp.int64(1)
+        return diff[0] + r, diff[1] + rp, diff[2] + b
+    return diff[0], diff[1], diff[2]
+
+
+@prng_jit(static_argnames=("shape", "l_bits", "m", "is_rank0"))
+def _sim_egk_rng_and_pre_jit(
+    x_share, c_loc, c0, c1, s_loc, s0, s1, shape, l_bits, m, is_rank0
+):
+    l_minus_m = l_bits - m
+    diff = _prg_raw(s0, c0, (3, *shape)) - _prg_raw(s1, c1, (3, *shape))
+    if is_rank0:
+        loc = _prg_raw(s_loc, c_loc, (3, *shape))
+        r_sh = diff[0] + (loc[0] & jnp.int64((1 << l_minus_m) - 1))
+        rp_sh = diff[1] + (loc[1] & jnp.int64((1 << m) - 1))
+        b_sh = diff[2] + (loc[2] & jnp.int64(1))
+        a_p = x_share + (jnp.int64(1) << (l_bits - 1))
+    else:
+        r_sh, rp_sh, b_sh = diff[0], diff[1], diff[2]
+        a_p = x_share
+    rpp = (jnp.int64(1) << m) * r_sh + rp_sh
+    enc_c_share = (jnp.int64(1) << (64 - l_bits - 1)) * (
+        a_p + (jnp.int64(1) << l_bits) * b_sh + rpp
+    )
+    return enc_c_share, r_sh, b_sh
+
+
+@prng_jit(static_argnames=("n", "lay", "mode", "is_rank0"))
+def _sim_onehot_cmp_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
+    from prix import onehot_cmp
+
+    k_masks = 1
+    if mode in ("ltz_abs_lt", "ltz_abs_lt_neg"):
+        k_masks = 3
+    elif str(mode).startswith("multi_"):
+        k_masks = int(str(mode)[6:])
+    is_vec_m = mode not in ("cmp", "relu")
+    m_shape = (n, k_masks) if is_vec_m else (n,)
+
+    if mode == "cmp":
+        width = onehot_cmp.v2_material_width(lay, include_fused_relu=False)
+    elif mode == "relu":
+        width = onehot_cmp.v2_material_width(lay, include_fused_relu=True)
+    elif mode == "ltz_abs_lt":
+        width = onehot_cmp.v2_ltz_abs_lt_width(lay, with_neg=False)
+    elif mode == "ltz_abs_lt_neg":
+        width = onehot_cmp.v2_ltz_abs_lt_width(lay, with_neg=True)
+    elif str(mode).startswith("multi_"):
+        width = lay.total_words + k_masks * len(lay.monos)
+    else:
+        raise ValueError(f"Unknown onehot_cmp mode: {mode}")
+
+    tw = lay.total_words
+    tot = n * (1 + k_masks + width)
+    a0, a1 = _prg_raw(s0, c0, (tot,)), _prg_raw(s1, c1, (tot,))
+    d_r = (a0 - a1)[:n]
+    d_m_flat = (a0 ^ a1)[n : n * (1 + k_masks)]
+    d_m = d_m_flat.reshape(m_shape) if is_vec_m else d_m_flat
+    blk0 = a0[n * (1 + k_masks) :].reshape(n, width)
+    blk1 = a1[n * (1 + k_masks) :].reshape(n, width)
+    d_blk = jnp.concatenate(
+        [blk0[:, :tw] ^ blk1[:, :tw], blk0[:, tw:] - blk1[:, tw:]], axis=1
+    )
+    if is_rank0:
+        rm = _prg_raw(s_loc, c_loc, (n * (1 + k_masks),))
+        r = rm[:n]
+        m = rm[n:].reshape(m_shape) if is_vec_m else rm[n:]
+        if mode == "cmp":
+            val = onehot_cmp.cdf_dealer_material(
+                r, m, lay, include_fused_relu=False
+            )
+        elif mode == "relu":
+            val = onehot_cmp.cdf_dealer_material(
+                r, m, lay, include_fused_relu=True
+            )
+        elif mode == "ltz_abs_lt":
+            val = onehot_cmp.cdf_ltz_abs_lt_dealer_material(
+                r, m, lay, with_neg=False
+            )
+        elif mode == "ltz_abs_lt_neg":
+            val = onehot_cmp.cdf_ltz_abs_lt_dealer_material(
+                r, m, lay, with_neg=True
+            )
+        elif str(mode).startswith("multi_"):
+            val = onehot_cmp.cdf_multi_dealer_material(r, m, lay)
+        else:
+            raise ValueError(f"Unknown onehot_cmp mode: {mode}")
+        blk = jnp.concatenate(
+            [d_blk[:, :tw] ^ val[:, :tw], d_blk[:, tw:] + val[:, tw:]], axis=1
+        )
+        return d_r + r, d_m ^ m, blk
+    return d_r, d_m, d_blk
+
+
+@functools.partial(
+    jax.jit,
+    static_argnames=(
+        "shape",
+        "period_scaled",
+        "period_f",
+        "terms",
+        "scale",
+        "is_rank0",
+    ),
+)
+def _sim_trig_triple_jit(
+    c_loc,
+    c0,
+    c1,
+    s_loc,
+    s0,
+    s1,
+    shape,
+    period_scaled,
+    period_f,
+    terms,
+    scale,
+    is_rank0,
+):
+    n0 = int(np.prod(shape)) if len(shape) > 0 else 1
+    uv_shape = (terms,) + shape
+    n_uv = terms * n0
+    tot = n0 + 2 * n_uv
+    diff_all = _prg_raw(s0, c0, (tot,)) - _prg_raw(s1, c1, (tot,))
+    diff_t = diff_all[:n0].reshape(shape)
+    diff_u = diff_all[n0 : n0 + n_uv].reshape(uv_shape)
+    diff_v = diff_all[n0 + n_uv :].reshape(uv_shape)
+    if is_rank0:
+        # t is uniform over the whole ring, so delta = x - t is uniform
+        # (perfect masking); the series only needs t mod P*2^f, which is
+        # consistent because P*2^f divides 2^64.
+        t = _prg_raw(s_loc, c_loc, shape)
+        t_mod = jnp.mod(t, jnp.int64(period_scaled)).astype(
+            jnp.float32
+        ) / jnp.float32(scale)
+        ks = jnp.arange(1, terms + 1, dtype=jnp.float32) * jnp.float32(
+            2.0 * np.pi / period_f
+        )
+        angles = jnp.tensordot(ks, t_mod, axes=0)
+        u = jnp.round(jnp.sin(angles) * jnp.float32(scale)).astype(DATATYPE)
+        v = jnp.round(jnp.cos(angles) * jnp.float32(scale)).astype(DATATYPE)
+        return diff_t + t, diff_u + u, diff_v + v
+    return diff_t, diff_u, diff_v

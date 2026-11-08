@@ -7,7 +7,7 @@
 
 """
 Device placement of local MPC parties (`prix.launcher._plan_devices`): one
-TPU chip per party on TPU VMs, CPU for parties without a chip and for TTP /
+TPU chip per party on TPU VMs, CPU for parties without a chip and for dealer /
 evaluator processes.
 
 TPU hosts are simulated with PRIX_TPU_CHIPS; only the planning is checked here
@@ -47,7 +47,7 @@ class TestPlanDevices(unittest.TestCase):
             self.assertEqual(e["ALLOW_MULTIPLE_LIBTPU_LOAD"], "1")
         self.assertEqual(
             helper_env, {"JAX_PLATFORMS": "cpu"}
-        )  # TTP / evaluators never take a chip
+        )  # dealer / evaluators never take a chip
 
     def test_fewer_chips_than_parties(self):
         with mock.patch.dict(os.environ, {"PRIX_TPU_CHIPS": "1"}):
@@ -119,16 +119,16 @@ class TestLaunchWithDevices(unittest.TestCase):
             self.assertEqual((backend, platforms), ("cpu", "cpu"))
             self.assertAlmostEqual(total, 3.0, places=3)
 
-    def test_device_cpu_with_ttp_and_evaluator(self):
+    def test_device_cpu_with_dealer_and_evaluator(self):
         cfg = prix.cfg
-        old = cfg.mpc.provider
-        cfg.mpc.provider = "TTP"
+        old = cfg.mpc.dealer
+        cfg.mpc.dealer = "online"
         try:
             backend, _, total = prix.run(
                 _backend_and_sum, world_size=2, device="cpu"
             )
         finally:
-            cfg.mpc.provider = old
+            cfg.mpc.dealer = old
         self.assertEqual(backend, "cpu")
         self.assertAlmostEqual(total, 3.0, places=3)
         backend, _, total = prix.run(

@@ -1,8 +1,8 @@
 """Tests the 2-round one-hot comparison (`mpc.cmp: onehot`).
 
 Covers prix/onehot_cmp.py: exact sign and zero tests on its domain under the
-TTP and the simulated dealer, its online cost, uniform openings, and every
-Beaver preset with it switched on.
+online dealer and the simulated dealer, its online cost, uniform openings, and
+every Beaver preset with it switched on.
 """
 
 import unittest
@@ -12,7 +12,7 @@ import numpy as np
 import prix
 from prix import onehot_cmp as oc
 
-SIM = {"mpc.provider": "TFP", "mpc.simulated_dealer": True}
+SIM = {"mpc.dealer": "simulated", "mpc.simulated_dealer": True}
 
 
 def _run(fn, *args, mode="default", overrides=None, timeout=900, world_size=2):
@@ -484,7 +484,7 @@ class TestOneHotComparison(unittest.TestCase):
                 self.assertEqual(cost_lt[1], 8 * n + packed, str(ov))
                 costs.append((cost_lt, cost_eq))
             self.assertEqual(
-                costs[0], costs[1], f"{ov}: TTP vs simulated dealer"
+                costs[0], costs[1], f"{ov}: online vs simulated dealer"
             )
 
     def test_openings_are_uniform(self):
@@ -525,7 +525,7 @@ class TestOneHotComparison(unittest.TestCase):
 
         # >2 parties works with onehot comparison
         for sim in ({}, SIM):
-            with self.subTest(provider="TFP" if sim else "TTP"):
+            with self.subTest(dealer="simulated" if sim else "online"):
                 r_ops = _run(
                     _party_ops, mode="default", overrides=sim, world_size=3
                 )
@@ -609,7 +609,7 @@ class TestOneHotComparison(unittest.TestCase):
     def test_default_fused_relu_and_abs_cost(self):
         """Fused ReLU and abs take 2 rounds and 0 Beaver muls in default."""
         for sim in ({}, SIM):
-            with self.subTest(provider="TFP" if sim else "TTP"):
+            with self.subTest(dealer="simulated" if sim else "online"):
                 r, ab, cost_relu, cost_abs = _run(
                     _party_fused_relu_rounds, 128, mode="default", overrides=sim
                 )

@@ -13,8 +13,8 @@ import numpy as np
 from scipy.special import erf
 
 import prix
-from prix.provider import get_preproc_stats
-from prix.provider import reset_preproc_stats
+from prix.dealer import get_preproc_stats
+from prix.dealer import reset_preproc_stats
 
 
 def _fss_ops_party():
@@ -187,7 +187,7 @@ def _fss_spline_party():
 
 def _replay_step_party(mode):
     """Worker testing record and replay on mode."""
-    import prix.preprocessing as pp
+    import prix.dealer as pp
 
     x_np = np.linspace(-2.0, 2.0, 32, dtype=np.float32)
     v_np = np.array([0.25, 1.0, 4.0, 16.0], dtype=np.float32)
@@ -245,7 +245,6 @@ def _trace_step_party():
 def _dealer_client_party(n):
     """Worker testing offline dealer serving bundles."""
     import prix.dealer as dealer
-    import prix.preprocessing as pp
 
     setup = dealer.receive_setup()
     dealer.bind_setup(setup)
@@ -253,7 +252,7 @@ def _dealer_client_party(n):
     for _ in range(n):
         bundle = dealer.receive()
         pre = dealer.prepare(bundle)
-        with pp.replay(pre):
+        with dealer.replay(pre):
             outs.append(_trace_step_party())
     return outs
 
@@ -325,16 +324,16 @@ def _deferred_overflow_party():
 class TestDefaultFSSOptimizations(unittest.TestCase):
     """Regression test suite for default, fss, and fss_spline optimizations."""
 
-    def test_fss_shared_mask_gates_and_inv_sqrt_ttp_and_tfp(self):
+    def test_fss_shared_mask_gates_and_inv_sqrt_online_and_simulated(self):
         """Test fss 3-round shared mask gates and unshifted inv_sqrt."""
         results = {}
-        for prov in ("TTP", "TFP"):
+        for dlr in ("online", "simulated"):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config("fss")
-                prix.cfg.mpc.provider = prov
-                prix.cfg.mpc.simulated_dealer = prov == "TFP"
+                prix.cfg.mpc.dealer = dlr
+                prix.cfg.mpc.simulated_dealer = dlr == "simulated"
                 r = prix.run(_fss_ops_party, world_size=2, timeout=600)
-                results[prov] = r
+                results[dlr] = r
 
             # (1) Gates take 3 rounds and 14400 bytes (56.25 B/elem for N=256)
             x64 = r["x_np"].astype(np.float64)
@@ -347,61 +346,64 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             }
             for name, ref in ref_dict.items():
                 rounds, nbytes, got = r[name]
-                self.assertEqual(rounds, 3, f"{prov}/{name}")
-                self.assertEqual(nbytes, 14400, f"{prov}/{name}")
+                self.assertEqual(rounds, 3, f"{dlr}/{name}")
+                self.assertEqual(nbytes, 14400, f"{dlr}/{name}")
                 np.testing.assert_allclose(
-                    got, ref, atol=5e-3, err_msg=f"{prov}/{name}"
+                    got, ref, atol=5e-3, err_msg=f"{dlr}/{name}"
                 )
 
             # (2) exp(-x): 3 rounds and 14368 bytes (56.125 B/elem for N=256)
             x_pos64 = r["x_pos_np"].astype(np.float64)
             exp_rounds, exp_bytes, exp_got = r["exp"]
-            self.assertEqual(exp_rounds, 3, f"{prov}/exp")
-            self.assertEqual(exp_bytes, 14368, f"{prov}/exp")
+            self.assertEqual(exp_rounds, 3, f"{dlr}/exp")
+            self.assertEqual(exp_bytes, 14368, f"{dlr}/exp")
             np.testing.assert_allclose(
                 exp_got,
                 np.exp(-x_pos64),
                 atol=5e-3,
-                err_msg=f"{prov}/exp",
+                err_msg=f"{dlr}/exp",
             )
 
             # (3) Softmax takes 22 rounds and rows sum to 1.0
             sm_rounds, sm_got = r["softmax"]
-            self.assertEqual(sm_rounds, 22, f"{prov}/softmax")
+            self.assertEqual(sm_rounds, 22, f"{dlr}/softmax")
             s64 = r["s_np"].astype(np.float64)
             sm_ref = np.exp(s64 - s64.max(-1, keepdims=True))
             sm_ref = sm_ref / sm_ref.sum(-1, keepdims=True)
             np.testing.assert_allclose(
-                sm_got, sm_ref, atol=2e-3, err_msg=f"{prov}/softmax"
+                sm_got, sm_ref, atol=2e-3, err_msg=f"{dlr}/softmax"
             )
             np.testing.assert_allclose(
-                sm_got.sum(-1), 1.0, atol=5e-3, err_msg=f"{prov}/softmax_sum"
+                sm_got.sum(-1), 1.0, atol=5e-3, err_msg=f"{dlr}/softmax_sum"
             )
 
             # (4) inv_sqrt takes 3 rounds, 12840 bytes (200.625 B/elem for N=64)
             inv_rounds, inv_bytes, key_bytes, inv_got = r["inv_sqrt"]
-            self.assertEqual(inv_rounds, 3, f"{prov}/inv_sqrt")
-            self.assertEqual(inv_bytes, 12840, f"{prov}/inv_sqrt")
+            self.assertEqual(inv_rounds, 3, f"{dlr}/inv_sqrt")
+            self.assertEqual(inv_bytes, 12840, f"{dlr}/inv_sqrt")
             v64 = r["v_np"].astype(np.float64)
             np.testing.assert_allclose(
                 inv_got,
                 v64**-0.5,
                 rtol=2e-3,
                 atol=2.0**-15,
-                err_msg=f"{prov}/inv_sqrt",
+                err_msg=f"{dlr}/inv_sqrt",
             )
-            if prov == "TFP":
+            if dlr == "simulated":
                 # Key size drops below 4500 B/elem due to per-window j_k
                 self.assertLess(key_bytes / 64.0, 4500.0)
 
-        # (5) TFP and TTP have identical rounds and online bytes
+        # (5) simulated and online dealers keep identical rounds/online bytes
         for k in ("gelu", "silu", "sigmoid", "tanh", "erf", "exp"):
-            self.assertEqual(results["TFP"][k][:2], results["TTP"][k][:2], k)
+            self.assertEqual(
+                results["simulated"][k][:2], results["online"][k][:2], k
+            )
         self.assertEqual(
-            results["TFP"]["softmax"][0], results["TTP"]["softmax"][0]
+            results["simulated"]["softmax"][0], results["online"]["softmax"][0]
         )
         self.assertEqual(
-            results["TFP"]["inv_sqrt"][:2], results["TTP"]["inv_sqrt"][:2]
+            results["simulated"]["inv_sqrt"][:2],
+            results["online"]["inv_sqrt"][:2],
         )
 
     def test_default_coalesced_and_deferred_shift_2pc_and_3pc(self):
@@ -441,7 +443,10 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                 "encoder.bior_defer_shift": True,
                 "encoder.bior_scale_bits": 12,
             }
-            with prix.cfg.temp_override(ov):
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("default")
+                for k, val in ov.items():
+                    setattr(prix.cfg, k, val)
                 r_def = prix.run(
                     _default_coalesced_party,
                     True,

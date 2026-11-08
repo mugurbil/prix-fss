@@ -940,7 +940,7 @@ def wave_haar_lut(x, lut, truncation=0):
     ringprobe.record("lut_in", x.share)
     from prix.array import Array
     from prix.array import Ptype
-    from prix.provider import get_default_provider
+    from prix.dealer import get_dealer
 
     lut_jax = to_jax(lut, device=x.device, dtype=DATATYPE)
     size = int(lut_jax.shape[-1])
@@ -970,13 +970,13 @@ def wave_haar_lut(x, lut, truncation=0):
             ptype=Ptype.arithmetic,
         )
 
-    provider = get_default_provider()
+    dealer = get_dealer()
     party_id = comm.get().get_rank()
     is_rank0 = party_id == 0
     chunk = _lut_chunk(size)
     n_per = int(x_flat.size) // K
 
-    r_sh, s_dpf, cw_dpf, bvr_sh = provider.generate_wave_key(
+    r_sh, s_dpf, cw_dpf, bvr_sh = dealer.generate_wave_key(
         shape, J=J, j_depth=j_depth, mode="haar", device=x.device
     )
     x_open = comm.get().all_reduce(r_sh - x_flat, op="sum")
@@ -1036,8 +1036,8 @@ def wave_bior_lut(x, luts, truncation):
     ringprobe.record("lut_in", x.share)
     from prix.array import Array
     from prix.array import Ptype
+    from prix.dealer import get_dealer
     import prix.fss as _fss
-    from prix.provider import get_default_provider
 
     luts_jax = to_jax(luts, device=x.device, dtype=DATATYPE)
     size = int(luts_jax.shape[-1])
@@ -1075,7 +1075,7 @@ def wave_bior_lut(x, luts, truncation):
             ptype=Ptype.arithmetic,
         )
 
-    provider = get_default_provider()
+    dealer = get_dealer()
     party_id = comm.get().get_rank()
     is_rank0 = party_id == 0
     chunk = _lut_chunk(size)
@@ -1108,7 +1108,7 @@ def wave_bior_lut(x, luts, truncation):
     if cfg.encoder.lut_indexing == "sigma":
         x_high_sh = _fss.sigma_tr_trunc(x, j_depth).share.reshape(-1)
         x_lsb_sh = x_flat - (x_high_sh << jnp.int64(j_depth))
-        r_sh, s_dpf, cw_dpf, bvr_sh = provider.generate_wave_key(
+        r_sh, s_dpf, cw_dpf, bvr_sh = dealer.generate_wave_key(
             shape, J=J, j_depth=0, mode="bior_prob", device=x.device
         )
         x_open = comm.get().all_reduce(r_sh - x_high_sh, op="sum")
@@ -1133,7 +1133,7 @@ def wave_bior_lut(x, luts, truncation):
         v_cw_dcf,
         g_cw_dcf,
         bvr_sh,
-    ) = provider.generate_wave_key(
+    ) = dealer.generate_wave_key(
         shape, J=J, j_depth=j_depth, mode="bior", device=x.device
     )
     x_open = comm.get().all_reduce(r_sh - x_flat, op="sum")
@@ -1173,13 +1173,13 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
     """
     from prix.array import Array
     from prix.array import Ptype
+    from prix.dealer import get_dealer
     from prix.fss.comparisons import _b2a_combine_jit
     from prix.fss.comparisons import _ltz_abs_lt_combine_jit
     from prix.fss.comparisons import fss_msb_eval_3way_jit
     from prix.fss.comparisons import fss_msb_eval_jit
     from prix.fss.comparisons import get_fss_nbits
     from prix.fss.primitives import reveal_packed_bits
-    from prix.provider import get_default_provider
 
     f = int(cfg.encoder.precision_bits)
     if x.precision != f:
@@ -1190,7 +1190,7 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
             x = x.clone()
             x.encode_(f)
 
-    provider = get_default_provider()
+    dealer = get_dealer()
     nbits = get_fss_nbits()
     party_id = comm.get().get_rank()
     is_rank0 = party_id == 0
@@ -1217,7 +1217,7 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
             s_dpf_lut,
             cw_dpf_lut,
             bvr_sh_lut,
-        ) = provider.generate_wave_key(
+        ) = dealer.generate_wave_key(
             shape, J=J, j_depth=0, mode="bior_prob", device=x.device
         )
         (
@@ -1228,7 +1228,7 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
             rA_cmp_sh,
             rB_cmp_sh,
             w_cmp_sh,
-        ) = provider.generate_dcf_key(
+        ) = dealer.generate_dcf_key(
             shape, nbits=nbits, mode="ltz_abs_lt", device=x.device
         )
         h_cmp_r1 = comm.get().all_reduce(
@@ -1288,7 +1288,7 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
         raise ValueError(f"Unsupported gate_mode {gate_mode!r}")
 
     wave_mode = "bior" if kind == "bior" else "haar"
-    raw_key = provider.generate_gated_wave_key(
+    raw_key = dealer.generate_gated_wave_key(
         shape,
         nbits=nbits,
         dcf_mode=dcf_mode,
@@ -1469,13 +1469,13 @@ def fss_multi_lut_and_lt(
     """Coalesces Wave multi-window LUT and multi-threshold comparison."""
     from prix.array import Array
     from prix.array import Ptype
+    from prix.dealer import get_dealer
     from prix.fss.comparisons import _b2a_combine_jit
     from prix.fss.comparisons import fss_msb_eval_multi_jit
     from prix.fss.comparisons import get_fss_nbits
     from prix.fss.primitives import reveal_packed_bits
-    from prix.provider import get_default_provider
 
-    provider = get_default_provider()
+    dealer = get_dealer()
     nbits = get_fss_nbits()
     party_id = comm.get().get_rank()
     is_rank0 = party_id == 0
@@ -1498,7 +1498,7 @@ def fss_multi_lut_and_lt(
         chunk = _lut_chunk(size)
         n_per = int(x.share.size)
 
-        raw_key = provider.generate_gated_wave_key(
+        raw_key = dealer.generate_gated_wave_key(
             x.size(),
             nbits=nbits,
             dcf_mode=f"multi_{m}",
@@ -1681,7 +1681,7 @@ def fss_multi_lut_and_lt(
         msb_r_cmp_sh,
         rA_cmp_sh,
         rB_cmp_sh,
-    ) = provider.generate_dcf_key(
+    ) = dealer.generate_dcf_key(
         x.size(), nbits=nbits, mode=f"multi_{m}", device=x.device
     )
 
@@ -1707,7 +1707,7 @@ def fss_multi_lut_and_lt(
                 s_dpf_lut,
                 cw_dpf_lut,
                 bvr_sh_lut,
-            ) = provider.generate_wave_key(
+            ) = dealer.generate_wave_key(
                 shape_xs, J=J, j_depth=0, mode="bior_prob", device=xs.device
             )
             wave_r1_input = r_sh_lut - x_high_sh
@@ -1722,7 +1722,7 @@ def fss_multi_lut_and_lt(
                 v_cw_dcf_lut,
                 g_cw_dcf_lut,
                 bvr_sh_lut,
-            ) = provider.generate_wave_key(
+            ) = dealer.generate_wave_key(
                 shape_xs, J=J, j_depth=j_depth, mode="bior", device=xs.device
             )
             wave_r1_input = r_sh_lut - xs_flat
@@ -1733,7 +1733,7 @@ def fss_multi_lut_and_lt(
             s_dpf_lut,
             cw_dpf_lut,
             bvr_sh_lut,
-        ) = provider.generate_wave_key(
+        ) = dealer.generate_wave_key(
             shape_xs, J=J, j_depth=j_depth, mode="haar", device=xs.device
         )
         wave_r1_input = r_sh_lut - x_h_flat

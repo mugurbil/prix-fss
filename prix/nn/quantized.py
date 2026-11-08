@@ -178,7 +178,7 @@ class Int8Linear(Module):
             )
             enc_q._is_parameter = True
             enc_q._w_src = int(src)
-            prix.provider.register_weight(enc_q)
+            prix.dealer.register_weight(enc_q)
             if prix.comm.get().get_rank() == src:
                 enc_q._plain_encoded = self.w_int8.astype(DATATYPE)
             self.set_parameter("weight_q", enc_q)

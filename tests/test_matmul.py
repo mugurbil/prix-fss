@@ -39,7 +39,7 @@ def _run_checks():
     import jax.numpy as jnp
     import numpy as np
 
-    import prix.provider as provider
+    import prix.ring as ring
 
     rng = np.random.default_rng(0)
     lo, hi = np.iinfo(np.int64).min, np.iinfo(np.int64).max
@@ -51,21 +51,21 @@ def _run_checks():
 
     def check(sa, sb, label):
         a, b = rand(sa), rand(sb)
-        got = np.asarray(provider._int64_matmul(jnp.asarray(a), jnp.asarray(b)))
+        got = np.asarray(ring._int64_matmul(jnp.asarray(a), jnp.asarray(b)))
         if not np.array_equal(got, _ref_matmul(a, b)):
             failures.append(f"{label}: mismatch for shapes {sa} @ {sb}")
 
     # K <= 512 uses 3x22-bit limbs, K > 512 uses 4x16-bit limbs; full ring.
-    with mock.patch.object(provider, "_MATMUL_IMPL", "f64"):
+    with mock.patch.object(ring, "_MATMUL_IMPL", "f64"):
         for k in (1, 128, 129, 512, 513, 1024):
             check((3, k), (k, 4), "exact")
 
     # Shrink the limits so small matrices exercise the chunking path.
     # disable_jit makes patched module constants visible on every call.
     with (
-        mock.patch.object(provider, "_MATMUL_IMPL", "f64"),
-        mock.patch.object(provider, "_MATMUL_MAX_K_22", 4),
-        mock.patch.object(provider, "_MATMUL_MAX_K_16", 16),
+        mock.patch.object(ring, "_MATMUL_IMPL", "f64"),
+        mock.patch.object(ring, "_MATMUL_MAX_K_22", 4),
+        mock.patch.object(ring, "_MATMUL_MAX_K_16", 16),
         jax.disable_jit(),
     ):
         for sa, sb in [
@@ -81,7 +81,7 @@ def _run_checks():
 
         # Confirm the chunked path is really taken: K=70 -> 16,16,16,16,6.
         with mock.patch.object(
-            provider, "_int64_matmul_exact", wraps=provider._int64_matmul_exact
+            ring, "_int64_matmul_exact", wraps=ring._int64_matmul_exact
         ) as spy:
             check((3, 70), (70, 5), "chunk-split")
             ks = [c.args[0].shape[-1] for c in spy.call_args_list]
@@ -91,8 +91,8 @@ def _run_checks():
                 )
 
     # int8-limb path (default on TPU), forced on here so it runs on CPU too.
-    with mock.patch.object(provider, "_MATMUL_IMPL", "int8"), jax.disable_jit():
-        if not provider._use_int8_matmul():
+    with mock.patch.object(ring, "_MATMUL_IMPL", "int8"), jax.disable_jit():
+        if not ring._use_int8_matmul():
             failures.append(
                 "int8: _use_int8_matmul() is False with _MATMUL_IMPL='int8'"
             )
@@ -122,7 +122,7 @@ def _run_checks():
             dtype=np.int64,
         )
         for x in (edge, rand((1000,))):
-            digits = provider._int8_digits(jnp.asarray(x))
+            digits = ring._int8_digits(jnp.asarray(x))
             back = sum(
                 np.asarray(d).astype(object) * (256**i)
                 for i, d in enumerate(digits)
@@ -136,26 +136,24 @@ def _run_checks():
                 )
 
         # Worst-case int32 accumulation at chunk limit: every digit is -128.
-        k = provider._MATMUL_MAX_K_INT8
+        k = ring._MATMUL_MAX_K_INT8
         worst = np.full((2, k), 0x7F7F7F7F7F7F7F80, dtype=np.int64)
         if any(
             int(np.asarray(d).min()) != -128 or int(np.asarray(d).max()) != -128
-            for d in provider._int8_digits(jnp.asarray(worst[:, :1]))
+            for d in ring._int8_digits(jnp.asarray(worst[:, :1]))
         ):
             failures.append(
                 "int8-worst: test constant does not have all digits -128"
             )
         got = np.asarray(
-            provider._int64_matmul(
-                jnp.asarray(worst), jnp.asarray(worst.T.copy())
-            )
+            ring._int64_matmul(jnp.asarray(worst), jnp.asarray(worst.T.copy()))
         )
         if not np.array_equal(got, _ref_matmul(worst, worst.T)):
             failures.append(f"int8-worst: mismatch at K={k}")
 
     with (
-        mock.patch.object(provider, "_MATMUL_IMPL", "int8"),
-        mock.patch.object(provider, "_MATMUL_MAX_K_INT8", 16),
+        mock.patch.object(ring, "_MATMUL_IMPL", "int8"),
+        mock.patch.object(ring, "_MATMUL_MAX_K_INT8", 16),
         jax.disable_jit(),
     ):
         for sa, sb in [
@@ -166,7 +164,7 @@ def _run_checks():
         ]:
             check(sa, sb, "int8-chunked")
         with mock.patch.object(
-            provider, "_int64_matmul_int8", wraps=provider._int64_matmul_int8
+            ring, "_int64_matmul_int8", wraps=ring._int64_matmul_int8
         ) as spy:
             check((3, 70), (70, 5), "int8-chunk-split")
             ks = [c.args[0].shape[-1] for c in spy.call_args_list]
@@ -175,7 +173,7 @@ def _run_checks():
                     f"int8-chunk-split: expected [16,16,16,16,6], got {ks}"
                 )
 
-    failures += _conv_checks(provider, rand)
+    failures += _conv_checks(ring, rand)
     return failures
 
 
@@ -217,7 +215,7 @@ def _ref_conv2d(x, w, stride, padding, dilation, groups):
     return wrap(out).astype(np.int64)
 
 
-def _conv_checks(provider, rand):
+def _conv_checks(ring, rand):
     """int8-digit ring convolutions vs. an exact Python-int reference."""
     from unittest import mock
 
@@ -233,12 +231,12 @@ def _conv_checks(provider, rand):
     ]
     for impl in ("f64", "int8"):
         with (
-            mock.patch.object(provider, "_MATMUL_IMPL", impl),
+            mock.patch.object(ring, "_MATMUL_IMPL", impl),
             jax.disable_jit(),
         ):
             for xs, ws, st, pd, dl, gr in cases:
                 x, w = rand(xs), rand(ws)
-                got = provider._eval_ring_op(
+                got = ring._eval_ring_op(
                     "conv2d",
                     jnp.asarray(x),
                     jnp.asarray(w),
@@ -253,7 +251,7 @@ def _conv_checks(provider, rand):
                     failures.append(f"conv2d[{impl}]: mismatch for {xs} * {ws}")
             # conv1d == conv2d with a height-1 image.
             x, w = rand((2, 3, 9)), rand((4, 3, 3))
-            got = provider._eval_ring_op(
+            got = ring._eval_ring_op(
                 "conv1d", jnp.asarray(x), jnp.asarray(w), stride=2, padding=1
             )
             ref = _ref_conv2d(
@@ -269,8 +267,8 @@ def _conv_checks(provider, rand):
 
     # Channel chunking, and grouped convs split into one conv per group.
     with (
-        mock.patch.object(provider, "_MATMUL_IMPL", "int8"),
-        mock.patch.object(provider, "_MATMUL_MAX_K_INT8", 20),
+        mock.patch.object(ring, "_MATMUL_IMPL", "int8"),
+        mock.patch.object(ring, "_MATMUL_MAX_K_INT8", 20),
         jax.disable_jit(),
     ):
         x, w = (
@@ -278,11 +276,9 @@ def _conv_checks(provider, rand):
             rand((3, 7, 2, 2)),
         )  # K = 28 -> chunks of 5 channels
         with mock.patch.object(
-            provider, "_int64_conv_int8", wraps=provider._int64_conv_int8
+            ring, "_int64_conv_int8", wraps=ring._int64_conv_int8
         ) as spy:
-            got = provider._eval_ring_op(
-                "conv2d", jnp.asarray(x), jnp.asarray(w)
-            )
+            got = ring._eval_ring_op("conv2d", jnp.asarray(x), jnp.asarray(w))
             cs = [c.args[1].shape[1] for c in spy.call_args_list]
         if not np.array_equal(np.asarray(got), _ref_conv2d(x, w, 1, 0, 1, 1)):
             failures.append("conv2d-chunked: mismatch")
@@ -295,9 +291,9 @@ def _conv_checks(provider, rand):
             rand((4, 6, 2, 2)),
         )  # groups=2, K = 24 per group -> 2 chunks each
         with mock.patch.object(
-            provider, "_int64_conv_int8", wraps=provider._int64_conv_int8
+            ring, "_int64_conv_int8", wraps=ring._int64_conv_int8
         ) as spy:
-            got = provider._eval_ring_op(
+            got = ring._eval_ring_op(
                 "conv2d",
                 jnp.asarray(x),
                 jnp.asarray(w),
@@ -321,13 +317,13 @@ def _conv_checks(provider, rand):
             )
 
     # Worst-case int32 accumulation for channel-concatenated conv at limit.
-    with mock.patch.object(provider, "_MATMUL_IMPL", "int8"), jax.disable_jit():
-        k = provider._MATMUL_MAX_K_INT8
+    with mock.patch.object(ring, "_MATMUL_IMPL", "int8"), jax.disable_jit():
+        k = ring._MATMUL_MAX_K_INT8
         x = np.full(
             (1, k, 2, 1), 0x7F7F7F7F7F7F7F80, dtype=np.int64
         )  # every digit is -128
         w = np.full((1, k, 1, 1), 0x7F7F7F7F7F7F7F80, dtype=np.int64)
-        got = provider._eval_ring_op("conv2d", jnp.asarray(x), jnp.asarray(w))
+        got = ring._eval_ring_op("conv2d", jnp.asarray(x), jnp.asarray(w))
         v = (
             0x7F7F7F7F7F7F7F80 * 0x7F7F7F7F7F7F7F80 * k + 2**63
         ) % 2**64 - 2**63

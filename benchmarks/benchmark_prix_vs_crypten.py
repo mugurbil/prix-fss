@@ -23,9 +23,10 @@ NDSS 2025). Both frameworks are benchmarked in five approximation modes:
   fission  - Fission hybrid plaintext evaluator    (prix/config/fission.yaml)
 
 Each mode's YAML is deep-merged on top of the framework's default.yaml (so every
-key exists) and the provider is forced to TFP for both frameworks (PriX: with
-the explicit `mpc.simulated_dealer: true` opt-in). These are cost measurements,
-NOT secure executions.
+key exists) and the dealer is set to simulated for both frameworks (PriX:
+`mpc.dealer: simulated` with the explicit `mpc.simulated_dealer: true` opt-in;
+CrypTen: `mpc.provider: TFP`). These are cost measurements, NOT secure
+executions.
 
 SHAFT baseline (CrypTen side): the shim is FAITHFUL TO UPSTREAM andeskyl/SHAFT,
 including its leak: the Fourier mask t is drawn from [0, period) only and x - t
@@ -36,7 +37,7 @@ PriX's own `shaft` mode masks over the whole ring.
 Both frameworks simulate the dealer inline, so their latencies include
 correlated-randomness generation ('crypten', 'prix'). `--prix-online-only`
 additionally times PriX's online phase alone ('prix_online'): each repeat first
-records the run's correlated randomness with `prix.preprocessing.record`
+records the run's correlated randomness with `prix.dealer.record`
 (offline, untimed) and then times its replay. CrypTen has no offline/online
 split, so speedups over CrypTen use 'prix'; 'prix_online' shows how much of
 PriX's latency a real offline phase would remove.
@@ -304,7 +305,7 @@ def _cfg_path(root, cfg_name):
 
 
 def _merged_config(root, cfg_name, tmp_dir, tag, fallback_root=None):
-    """default.yaml <- mode yaml, provider forced to TFP; written to tmp_dir."""
+    """default.yaml <- mode yaml, simulated dealer on; written to tmp_dir."""
     import yaml
 
     with open(os.path.join(_config_dir(root), "default.yaml")) as f:
@@ -362,10 +363,10 @@ def _merged_config(root, cfg_name, tmp_dir, tag, fallback_root=None):
             for shaft_k, (p_grp, p_k) in fn_map.items():
                 if p_grp in prix_fns and p_k in prix_fns[p_grp]:
                     merged["functions"][shaft_k] = prix_fns[p_grp][p_k]
-    merged.setdefault("mpc", {})["provider"] = "TFP"
-    if (
-        fallback_root is None
-    ):  # PriX side: the simulated dealer needs an explicit opt-in
+    if fallback_root is not None:
+        merged.setdefault("mpc", {})["provider"] = "TFP"
+    else:  # PriX side: the simulated dealer needs an explicit opt-in
+        merged.setdefault("mpc", {})["dealer"] = "simulated"
         merged["mpc"]["simulated_dealer"] = True
     merged.setdefault("functions", {}).setdefault("exp", {}).setdefault(
         "all_neg", False
@@ -935,11 +936,11 @@ def _prix_worker(a):
 
     prepare_for = None
     if a.get("online_only"):
-        import prix.preprocessing as pp
+        import prix.dealer as dealer
 
         def prepare_for(fn):
-            return lambda: pp.replay(
-                pp.record(fn)
+            return lambda: dealer.replay(
+                dealer.record(fn)
             )  # record is untimed; the run replays it
 
     _run_workload(
