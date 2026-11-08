@@ -9,7 +9,7 @@ encoder:
   trunc_pr: "egk"   # secure 1-round truncation: egk ([EGK+20] TruncPr) | sigma_ars (SIGMA's faithful ARS, larger keys)
   wavelet_method: "minimax" # first-order tables: minimax = PriX per-bin line through two Chebyshev nodes (a spline, not a wavelet) | pywt = PyWavelets bior2.2 coefficients (Curl, Wave). Required in every preset (no default)
   haar_sampling: "left"     # 0th-order (Haar/DPF) tables: left = f(x_k) (SIGMA) | mean = bin average (PyWT Haar coefficient, Curl) | mid = f(x_k + h/2); override per function with functions.<fn>.haar_sampling
-  lut_shift: "exact"         # final >> j of first-order LUT outputs: exact = secure TruncPr / ARS (+1 round, +8 B/elem)
+  lut_shift: "exact"         # final >> j of first-order LUT outputs: exact = interactive TruncPr / ARS (+1 round, +8 B/elem)
   bior_scale_bits: null      # Wave bior LUTs: extra output scale s <= j (slope rounded at 2^(f+s-j), output at 2^(f+s)); null = j; 0 = Wave paper tables (no final shift)
   bior_defer_shift: False    # Wave bior LUTs: return the output at precision f+s and fold the >> s into the next product's truncation (2 rounds)
   spline_scale_bits: 14     # FuseFSS deferred shift: extra output bits s (output at 2^(f+s)); null = gate's natural scale - f

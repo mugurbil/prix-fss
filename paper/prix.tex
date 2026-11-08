@@ -440,7 +440,7 @@ As in FuseFSS, the truncation of the producing linear layer is folded into the g
 \subsection{Unified Protocol Presets}
 \label{sec:presets}
 Table~\ref{tab:protocol_landscape} presents all 9 protocol presets supported in PriX, sharing the exact same fixed-point representation ($\Zring$, $f = 16$).
-All presets strictly enforce secure interactive truncation ($\mathsf{TruncPr}$ or $\Pi^{\text{ARS}}$); insecure local share shifts are unconditionally rejected across the entire library.
+All presets use interactive truncation ($\mathsf{TruncPr}$ or $\Pi^{\text{ARS}}$; \S\ref{sec:security} gives the functionality each realizes); insecure local share shifts are unconditionally rejected across the entire library.
 
 %======================================================================
 \section{Compiled Substrate, Secret-Shared Autograd, and Sharding}
@@ -769,8 +769,8 @@ Formal functionality $\mathcal{F}_{\text{dealer}}$ and simulation proofs are pre
 CrypTen and SHAFT implemented local share truncation ($\lfloor \share{x}_p / 2^f \rfloor$), which is insecure: rounding and MSB wrap errors depend on the party's individual share, leaking private information upon output reveal~\cite{gupta2024sigma}.
 PriX unconditionally rejects local truncation.
 In PriX, interactive rescaling uses probabilistic truncation $\mathsf{TruncPr}(\ell=62, f)$~\cite{escudero2020improved}.
-Li et al.~\cite{li2023efficient} proved that protocols reusing a single mask for input blinding and carry rounding can leak carry correlations if low bits are observed.
-In PriX, the dealer supplies independently sampled masking pairs $(r, \lfloor r / 2^f \rfloor)$, maintaining simulation security with statistical hiding distance $2^{\ell - 64}$.
+Li et al.~\cite{li2023efficient} proved that $\mathsf{TruncPr}$ does not realize the standard probabilistic-truncation functionality, whose rounding coin is hidden, even against a semi-honest adversary: the same mask $r$ blinds $x$ and fixes the rounding bit, so the opened $x + r$ determines it. Independently sampled dealer pairs $(r, \lfloor r / 2^f \rfloor)$ do not change this.
+$\mathsf{TruncPr}$ does realize a functionality that also reveals a uniformly random cutoff $s \in \mathbb{Z}_{2^f}$ and rounds up iff $x \bmod 2^f \ge s$~\cite{santos2024curl}, with statistical hiding distance $2^{\ell - 64}$; PriX claims security for its $\mathsf{TruncPr}$ presets under that functionality. The deterministic $\Pi^{\text{ARS}}$ of \texttt{sigma} and \texttt{fusefss}, and the exact-floor LUT indexing of \texttt{default}, meet the standard definition.
 Wrap-around occurs only if $|x + r| \ge 2^{63}$.
 To empirically verify this bound, we instrumented all \textbf{$5.27 \times 10^8$} $\mathsf{TruncPr}_{62, f}$ invocations across all 5 Hugging Face checkpoints at 2, 6, and 12 layers: \textbf{zero (0) wrap-around failures occurred} ($\max |x| = 1.09 \times 10^{18} < 2^{60}$ on Gemma~3).
 
@@ -945,7 +945,7 @@ Protocols exhibit fundamental trade-offs between communication and exactness:
     Parties open $c = x + r$ for dealer-provided pairs $(r, \lfloor r / 2^f \rfloor)$ and locally compute $\share{y} = \lfloor c / 2^f \rfloor - \share{\lfloor r / 2^f \rfloor}$.
     The protocol takes 1 round and 8 B/elem.
     The result equals $\lfloor x / 2^f \rfloor$ with probability $1 - \mathrm{frac}(x/2^f)$ and $\lfloor x / 2^f \rfloor + 1$ with probability $\mathrm{frac}(x/2^f)$.
-    Simulation security holds with statistical distance $2^{\ell - 64}$ for $|x| < 2^{\ell-1}$~\cite{escudero2020improved}.
+    Because the opened $c$ fixes the rounding bit, the protocol does not realize the standard functionality with a hidden rounding coin~\cite{li2023efficient}. It realizes, with statistical distance $2^{\ell - 64}$ for $|x| < 2^{\ell-1}$, the functionality that also reveals a uniformly random cutoff $s \in \mathbb{Z}_{2^f}$ and rounds up iff $x \bmod 2^f \ge s$~\cite{santos2024curl}.
     \item \textbf{Deterministic Truncation ($\Pi^{\text{TR}}$ / $\Pi^{\text{ARS}}$~\cite{gupta2024sigma,reis2025wave}):}
     Uses a DCF key to detect and correct whether $x + r$ wraps around modulo $2^{64}$, producing the exact floor $\lfloor x / 2^f \rfloor$ in 1 round (8 B online, 464 B key).
 \end{enumerate}
