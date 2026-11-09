@@ -598,6 +598,11 @@ def _micro_refs(plain):
     }
 
 
+# Number of entries in _llm_specs(); the parent uses it to launch one process
+# per model without importing the model zoo (and JAX) itself.
+N_LLM_SPECS = 5
+
+
 def _llm_specs():
     from examples.llms.models.bert import BertModel
     from examples.llms.models.bert import BertTiny
@@ -605,7 +610,7 @@ def _llm_specs():
     from examples.llms.models.llama import Llama
     from examples.llms.models.modern_bert import ModernBertModel
 
-    return [
+    specs = [
         (
             "BertTiny (2-Block, seq=16)",
             lambda: BertTiny(seq_len=16, full=False),
@@ -665,6 +670,8 @@ def _llm_specs():
             (1, 16, 768),
         ),
     ]
+    assert len(specs) == N_LLM_SPECS
+    return specs
 
 
 def _run_workload(
@@ -724,42 +731,49 @@ def _run_workload(
         except (AttributeError, TypeError):
             pass
 
-        plain_inputs = _micro_inputs()
-        t = {k: to_private(v) for k, v in plain_inputs.items()}
-        for name, fn in _micro_ops(t):
-            bench("micro", name, fn, a["warmup"], a["repeats"])
-
-        # Measure accuracy of micro ops against FP64 reference
+        # "part" limits a run to the micro ops or one LLM (index into
+        # _llm_specs()), so each runs in a fresh process.
+        part = a.get("part")
         out["accuracy"] = {"micro": {}, "llm": {}}
-        refs = _micro_refs(plain_inputs)
-        for name, fn in _micro_ops(t):
-            try:
-                res = fn()
-                if type(res).__module__.startswith("prix."):
-                    val = res.reconstruct()
-                elif hasattr(res, "get_plain_text"):
-                    val = res.get_plain_text()
-                elif hasattr(res, "reveal"):
-                    val = res.reveal()
-                else:
-                    val = res
-                if hasattr(val, "cpu"):
-                    val_np = val.cpu().numpy()
-                else:
-                    val_np = np.asarray(val)
-                ref_np = refs[name]()
-                err = np.abs(val_np.astype(np.float64) - ref_np)
-                if rank == 0:
-                    out["accuracy"]["micro"][name] = {
-                        "mae": float(np.mean(err)),
-                        "max_abs_err": float(np.max(err)),
-                    }
-            except Exception as e:
-                if rank == 0:
-                    out["accuracy"]["micro"][name] = {"error": str(e)}
+        if part in (None, "micro"):
+            plain_inputs = _micro_inputs()
+            t = {k: to_private(v) for k, v in plain_inputs.items()}
+            for name, fn in _micro_ops(t):
+                bench("micro", name, fn, a["warmup"], a["repeats"])
 
-        if a.get("llm_repeats", 0) > 0:
-            for label, builder, shape in _llm_specs():
+            # Measure accuracy of micro ops against FP64 reference
+            refs = _micro_refs(plain_inputs)
+            for name, fn in _micro_ops(t):
+                try:
+                    res = fn()
+                    if type(res).__module__.startswith("prix."):
+                        val = res.reconstruct()
+                    elif hasattr(res, "get_plain_text"):
+                        val = res.get_plain_text()
+                    elif hasattr(res, "reveal"):
+                        val = res.reveal()
+                    else:
+                        val = res
+                    if hasattr(val, "cpu"):
+                        val_np = val.cpu().numpy()
+                    else:
+                        val_np = np.asarray(val)
+                    ref_np = refs[name]()
+                    err = np.abs(val_np.astype(np.float64) - ref_np)
+                    if rank == 0:
+                        out["accuracy"]["micro"][name] = {
+                            "mae": float(np.mean(err)),
+                            "max_abs_err": float(np.max(err)),
+                        }
+                except Exception as e:
+                    if rank == 0:
+                        out["accuracy"]["micro"][name] = {"error": str(e)}
+
+        llm_specs = _llm_specs()
+        if part not in (None, "micro"):
+            llm_specs = [llm_specs[part]]
+        if part != "micro" and a.get("llm_repeats", 0) > 0:
+            for label, builder, shape in llm_specs:
                 m = _share_model(builder().to(a["device"]))
                 m.eval()
                 x_np = (
@@ -776,7 +790,7 @@ def _run_workload(
                     a["llm_repeats"],
                 )
 
-            for label, builder, shape in _llm_specs():
+            for label, builder, shape in llm_specs:
                 try:
                     x_np = (
                         np.random.RandomState(123)
@@ -978,34 +992,53 @@ def run_prix(
             continue
         cfg_path = _merged_config(prix_root, cfg_name, tmp_dir, "prix")
         suffix = "_online" if online_only else ""
-        part = _fresh_part(
-            os.path.join(tmp_dir, f"_prix_{transport}{suffix}_{key}.json")
-        )
-        args = AttrDict(
-            config_path=cfg_path,
-            out_path=part,
-            device=device,
-            mode=key,
-            transport=transport,
-            online_only=online_only,
-            gloo_rendezvous=os.path.join(
-                tmp_dir, f"_prix_gloo_{key}_{os.getpid()}_{time.time_ns()}"
-            ),
-            **bench_args,
-        )
-        launcher = MultiProcessLauncher(
-            2,
-            0,
-            _prix_worker,
-            args,
-            cfg_file=cfg_path,
-            # 'gloo' patches the shared-memory all_reduce (ablation only).
-            transport="tcp" if transport == "tcp" else "shm",
-        )
-        launcher.start()
-        launcher.join()
-        launcher.terminate()
-        results[key] = _load_part(part)
+        # One process pair per part (micro ops, then each LLM): compiled
+        # kernels and dealer state accumulate in a process, and FSS modes on
+        # GPU outgrow a 12 GB Colab host when everything shares one process.
+        parts = ["micro"]
+        if bench_args.get("llm_repeats", 0) > 0:
+            parts += list(range(N_LLM_SPECS))
+        merged = {}
+        for p in parts:
+            part = _fresh_part(
+                os.path.join(
+                    tmp_dir, f"_prix_{transport}{suffix}_{key}_{p}.json"
+                )
+            )
+            args = AttrDict(
+                config_path=cfg_path,
+                out_path=part,
+                device=device,
+                mode=key,
+                part=p,
+                transport=transport,
+                online_only=online_only,
+                gloo_rendezvous=os.path.join(
+                    tmp_dir,
+                    f"_prix_gloo_{key}_{p}_{os.getpid()}_{time.time_ns()}",
+                ),
+                **bench_args,
+            )
+            launcher = MultiProcessLauncher(
+                2,
+                0,
+                _prix_worker,
+                args,
+                cfg_file=cfg_path,
+                # 'gloo' patches the shared-memory all_reduce (ablation only).
+                transport="tcp" if transport == "tcp" else "shm",
+            )
+            launcher.start()
+            try:
+                launcher.join()
+                merged = _deep_merge(merged, _load_part(part))
+            except RuntimeError as e:
+                # Keep the other parts; exit -9 is usually the host OOM killer.
+                print(f"[PriX | {key}] part {p} FAILED: {e}", flush=True)
+                merged.setdefault("errors", {})[str(p)] = str(e)
+            finally:
+                launcher.terminate()
+        results[key] = merged
     return results
 
 
