@@ -1691,7 +1691,7 @@ def test_plot_paper_load_json_resolves_slugged_files(tmp_path, monkeypatch):
 
 
 def test_colab_fss_gpu_notebook_modes_and_filenames():
-    """Verify notebook 06 uses the 7 FSS_COLS presets and expected outputs."""
+    """Verify notebook 06 uses the 7 FSS_COLS presets and Drive persistence."""
     import json
     import re
 
@@ -1700,6 +1700,7 @@ def test_colab_fss_gpu_notebook_modes_and_filenames():
     nb_path = os.path.join(ROOT, "examples", "06_fss_modes_gpu.ipynb")
     with open(nb_path) as f:
         nb = json.load(f)
+    assert nb["nbformat"] >= 4
     src = "\n".join("".join(c.get("source", [])) for c in nb["cells"])
     m = re.search(r'MODES\s*=\s*"([^"]+)"', src)
     assert m is not None
@@ -1707,6 +1708,10 @@ def test_colab_fss_gpu_notebook_modes_and_filenames():
     assert "fss_modes_gpu_t4_online.json" in src
     assert "fss_modes_gpu_online.json" in src
     assert "fss_modes_{device_flag}_online.json" not in src
+    assert "OVERWRITE = False" in src
+    assert "/content/drive/MyDrive/prix_jax_cache" in src
+    assert "/content/drive/MyDrive/prix_results" in src
+    assert "fss_modes_{hw_slug}_online_" in src
 
 
 def test_ablation_includes_fss_and_fss_lut(tmp_path, monkeypatch):
@@ -1897,3 +1902,268 @@ def test_shim_baseline_llama_respects_embed_dim(monkeypatch):
     assert model.embed_dim == 768
     assert model.head_dim == 12
     assert model.config.dim == 768
+
+
+def test_colab_crypten_gpu_notebook_modes_and_online():
+    """Verify notebook 05 runs curl in online rotate mode."""
+    import json
+    import re
+    import subprocess
+
+    import benchmark_prix_vs_crypten as bpvc
+
+    assert bpvc.CRYPTEN_MODES == ("curl",)
+    nb_path = os.path.join(ROOT, "examples", "05_prix_vs_crypten_gpu.ipynb")
+    with open(nb_path) as f:
+        nb = json.load(f)
+    assert nb["nbformat"] >= 4
+    src = "\n".join("".join(c.get("source", [])) for c in nb["cells"])
+    m = re.search(r'MODES\s*=\s*"([^"]+)"', src)
+    assert m is not None
+    modes = m.group(1).split(",")
+    assert modes == ["curl"]
+    assert modes == list(bpvc.CRYPTEN_MODES)
+    assert "fss" not in modes and "default" not in modes
+    assert "--framework rotate" in src
+    assert "OVERWRITE = False" in src
+    assert 'd.get("prix_online")' in src
+    assert "/content/drive/MyDrive/prix_results" in src
+
+    help_out = subprocess.check_output(
+        [
+            sys.executable,
+            os.path.join(BENCH, "benchmark_prix_vs_crypten.py"),
+            "--help",
+        ],
+        text=True,
+    )
+    normalized_help = " ".join(help_out.split())
+    assert f"default: {','.join(bpvc.CRYPTEN_MODES)}" in normalized_help
+
+
+def test_curl_preset_matches_upstream_paper_config():
+    """Verify prix/config/curl.yaml matches jimouris/curl paper settings."""
+    import yaml
+
+    cfg_dir = os.path.join(ROOT, "prix", "config")
+    with open(os.path.join(cfg_dir, "default.yaml")) as f:
+        default_cfg = yaml.safe_load(f)
+    with open(os.path.join(cfg_dir, "curl.yaml")) as f:
+        curl_raw = yaml.safe_load(f)
+
+    def _merge(a, b):
+        out = dict(a)
+        for k, v in b.items():
+            if isinstance(v, dict) and isinstance(out.get(k), dict):
+                out[k] = _merge(out[k], v)
+            else:
+                out[k] = v
+        return out
+
+    merged = _merge(default_cfg, curl_raw)
+    assert merged["functions"]["exp"]["lut_max_bits"] == 6
+    assert merged["functions"]["reciprocal"]["bior_size_bits"] == 7
+    assert merged["functions"]["inv_sqrt"]["lut_max_bits"] == 1
+    assert merged["functions"]["gelu"]["lut_max_bits"] == 2
+    assert merged["mpc"]["cmp"] == "gmw"
+    assert merged["mpc"]["masked_weights"] is False
+
+    upstream_path = os.path.abspath(
+        os.path.join(ROOT, "..", "curl", "configs", "default.yaml")
+    )
+    if os.path.exists(upstream_path):
+        with open(upstream_path) as f:
+            upstream = yaml.safe_load(f)
+        shared_fields = (
+            "method",
+            "lut_max_bits",
+            "bior_size_bits",
+            "haar_size_bits",
+            "all_neg",
+            "all_pos",
+            "sigmoid_lut_max_bits",
+            "tanh_lut_max_bits",
+        )
+        for fn, fcfg in curl_raw["functions"].items():
+            if fn in upstream["functions"]:
+                ucfg = upstream["functions"][fn]
+                for key in shared_fields:
+                    if key in fcfg and key in ucfg:
+                        expected = (
+                            "composite"
+                            if fn in ("softmax", "log_softmax")
+                            and key == "method"
+                            and ucfg[key] == "approximation"
+                            else ucfg[key]
+                        )
+                        assert fcfg[key] == expected, (
+                            f"curl.yaml functions.{fn}.{key}={fcfg[key]!r} "
+                            f"!= expected {expected!r} (upstream {ucfg[key]!r})"
+                        )
+
+
+def test_prix_vs_crypten_bench_fn_return_last_out():
+    """Verify _bench_fn(return_last_out=True) avoids an extra fn() call."""
+    import contextlib
+
+    import benchmark_prix_vs_crypten as bpvc
+
+    calls = 0
+    prepares = 0
+
+    @contextlib.contextmanager
+    def _prep():
+        nonlocal prepares
+        prepares += 1
+        yield
+
+    def _fn():
+        nonlocal calls
+        calls += 1
+        return calls * 10
+
+    med, last = bpvc._bench_fn(
+        _fn, warmup=2, repeats=3, prepare=_prep, return_last_out=True
+    )
+    assert med >= 0.0
+    assert calls == 5 and prepares == 5 and last == 50
+
+    calls = 0
+    prepares = 0
+
+    class _DummyComm:
+        comm_time = 0.002
+        comm_rounds = 4
+        comm_bytes = 128
+
+        def reset_communication_stats(self):
+            pass
+
+    med, stats, samples, last = bpvc._bench_fn(
+        _fn,
+        warmup=1,
+        repeats=2,
+        comm_get=_DummyComm,
+        return_samples=True,
+        prepare=_prep,
+        return_last_out=True,
+    )
+    assert med >= 0.0 and len(samples) == 2
+    assert stats == {"comm_ms": 2.0, "rounds": 4.0, "bytes": 128.0}
+    assert calls == 3 and prepares == 3 and last == 30
+
+
+def test_crypten_outputs_accept_prix_online_only(tmp_path, monkeypatch):
+    """Verify tables, docs, and paper plots work with prix_online only."""
+    import json
+
+    import make_tables as mt
+    import plot_paper as pp
+    import plot_results as pr
+
+    env = {
+        "git": {"commit": "abc1234", "diff_sha256": None},
+        "cfg_hash": "h-crypten",
+        "prg": {"fss_prg_effective": "aes128-ni", "secure": True},
+        "cpu": "Test Xeon CPU",
+        "timestamp": "2026-11-09T12:00:00",
+    }
+
+    def _dataset(scale):
+        payload = {"_env": env, "crypten": {}, "prix_online": {}}
+        for idx, m in enumerate(mt.CRYPTEN_MODES):
+            factor = 1.0 + 0.1 * idx
+            payload["crypten"][m] = {
+                "_env": env,
+                "micro": {
+                    k: 10.0 * scale * factor * (i + 1)
+                    for i, (k, _) in enumerate(mt.OP_ROWS)
+                },
+                "llm": {
+                    k: 50.0 * scale * factor * (i + 1)
+                    for i, (k, _) in enumerate(mt.LLM_ROWS)
+                },
+            }
+            payload["prix_online"][m] = {
+                "_env": env,
+                "micro": {
+                    k: 2.0 * scale * (i + 1)
+                    for i, (k, _) in enumerate(mt.OP_ROWS)
+                },
+                "llm": {
+                    k: 10.0 * scale * (i + 1)
+                    for i, (k, _) in enumerate(mt.LLM_ROWS)
+                },
+            }
+        return payload
+
+    cpu = _dataset(1.0)
+    t4 = _dataset(0.5)
+    a100 = _dataset(0.25)
+    assert "prix" not in cpu
+
+    res_dir = tmp_path / "results"
+    tab_dir = tmp_path / "tables"
+    fig_dir = tmp_path / "figures"
+    res_dir.mkdir()
+    tab_dir.mkdir()
+    fig_dir.mkdir()
+
+    (res_dir / "cpu_intel_xeon.json").write_text(json.dumps(cpu))
+    (res_dir / "gpu_tesla_t4.json").write_text(json.dumps(t4))
+    (res_dir / "gpu_nvidia_a100-sxm4-40gb.json").write_text(json.dumps(a100))
+    fss_cpu = {
+        k: {
+            "models": {
+                "bert_base": {
+                    "block_rounds": 60 + 5 * i,
+                    "mae": 2e-4 * (i + 1),
+                    "key_bytes_1p_l128": 1.0e9,
+                }
+            }
+        }
+        for i, k in enumerate(("fss", "default"))
+    }
+    (res_dir / "fss_modes_cpu.json").write_text(json.dumps(fss_cpu))
+
+    old_macros = dict(mt.MACROS)
+    old_prov = list(mt.PROVENANCE)
+    old_refused = list(mt.REFUSED)
+    monkeypatch.setattr(mt, "RES", str(res_dir))
+    monkeypatch.setattr(mt, "TABLES", str(tab_dir))
+    monkeypatch.setattr(pp, "RESULTS", str(res_dir))
+    monkeypatch.setattr(pp, "FIGS", str(fig_dir))
+    try:
+        mt.MACROS.clear()
+        mt.PROVENANCE.clear()
+        mt.REFUSED.clear()
+        sp_llm, sp_ops = mt.crypten_tables(cpu, "cpu", "CPU")
+        assert sp_llm and sp_ops
+        assert not mt.REFUSED and len(mt.PROVENANCE) == 1
+        assert (tab_dir / "cpu_llm.tex").exists()
+        assert (tab_dir / "cpu_ops.tex").exists()
+        assert (
+            mt.MACROS["cpuLlmSpeedupGeomean"]
+            == (mt.MACROS["cpuLlmOnlineSpeedupGeomean"])
+        )
+
+        lat, spd, ops = mt.md_crypten(cpu)
+        assert "GPT2 (1-Block, seq=16)" in lat
+        assert "**" in spd and "**" in ops
+        hero = mt.md_hero_caption(cpu, t4)
+        assert "faster on CPU" in hero and "on a T4 GPU" in hero
+
+        assert (
+            pr._get(cpu, "prix", "curl", "llm", mt.LLM_ROWS[0][0])
+            == (cpu["prix_online"]["curl"]["llm"][mt.LLM_ROWS[0][0]])
+        )
+
+        pp.plot_fig1_teaser()
+        pp.plot_fig3_crypten_speedup()
+        assert (fig_dir / "fig1_teaser.pdf").exists()
+        assert (fig_dir / "fig3_crypten_speedup.pdf").exists()
+    finally:
+        mt.MACROS.clear()
+        mt.MACROS.update(old_macros)
+        mt.PROVENANCE[:] = old_prov
+        mt.REFUSED[:] = old_refused

@@ -32,9 +32,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
 MODES = [
-    ("crypten", "CrypTen\napprox."),
-    ("poly", "Piecewise\npoly"),
-    ("shaft", "SHAFT"),
     ("curl", "Curl\nLUTs"),
 ]
 MODELS = [
@@ -56,7 +53,7 @@ OPS = [
     ("Softmax (4x32x32)", "Softmax"),
     ("LayerNorm (4x32x64)", "LayerNorm"),
 ]
-SHORT_MODES = ["CrypTen", "Poly", "SHAFT", "Curl"]
+SHORT_MODES = ["Curl"]
 PLATFORMS = [("cpu", "CPU · AMD EPYC 7B12"), ("gpu", "GPU · NVIDIA Tesla T4")]
 
 CRYPTEN_COLOR = "#9aa5b1"
@@ -77,6 +74,9 @@ plt.rcParams.update(
 
 
 def _get(data, fw, mode, section, key):
+    if fw == "prix":
+        px = data.get("prix_online") or data.get("prix", {})
+        return px[mode][section][key]
     return data[fw][mode][section][key]
 
 

@@ -5,45 +5,34 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Head-to-head benchmark: CrypTen (PyTorch) vs PriX (JAX), on CPU or GPU.
+"""Head-to-head compiler-isolation benchmark: PyTorch Curl (CrypTen) vs PriX.
 
-The PyTorch baseline is the CrypTen-based reference implementation from
-https://github.com/jimouris/curl (a CrypTen fork that adds Curl wavelet LUTs),
-augmented with SHAFT (https://github.com/andeskyl/SHAFT,
-NDSS 2025). Both frameworks are benchmarked in four approximation modes:
+The PyTorch baseline is the official Curl reference implementation
+(https://github.com/jimouris/curl, built on CrypTen) running its published
+configuration (`configs/default.yaml`: bior2.2 wavelet one-hot LUTs, [EGK+20]
+TruncPr, 8-round GMW carry-lookahead comparisons, and standard Beaver triples).
+PriX runs `mode="curl"` (`prix/config/curl.yaml`), which matches Curl's exact
+table sizes, domains, GMW comparison circuit, and standard Beaver triples.
 
-  crypten  - CrypTen's original approximations (Newton-Raphson, limit exp,
-             Taylor erf, ...) with CrypTen truncation
-             (prix/config/crypten.yaml)
-  poly     - PUMA / Nimbus piecewise low-degree polynomials (no LUTs)
-             (prix/config/poly.yaml)
-  shaft    - SHAFT constant-round Fourier-series activations & ODE softmax
-             (prix/config/shaft.yaml)
-  curl     - Curl wavelet look-up tables           (prix/config/curl.yaml)
+Both frameworks simulate the dealer locally (`mpc.dealer: simulated` with the
+explicit `mpc.simulated_dealer: true` opt-in for PriX; `mpc.provider: TFP` for
+PyTorch Curl), so these are cost measurements, NOT secure executions. Following
+standard MPC evaluation practice, PriX defaults to timing the **online phase**
+alone (`prix_online`): before each repeat, `prix.dealer.record` runs the dealer
+phase untimed and `prix.dealer.replay` executes the online phase. PyTorch Curl
+has no offline/online split and generates triples inline under `TFP`. Pass
+`--prix-inline` to also (or instead) time PriX with inline simulated-dealer
+randomness generation under `'prix'`.
 
-Each mode's YAML is deep-merged on top of the framework's default.yaml (so every
-key exists) and the dealer is set to simulated for both frameworks (PriX:
-`mpc.dealer: simulated` with the explicit `mpc.simulated_dealer: true` opt-in;
-CrypTen: `mpc.provider: TFP`). These are cost measurements, NOT secure
-executions.
-
-SHAFT baseline (CrypTen side): the shim is FAITHFUL TO UPSTREAM andeskyl/SHAFT,
-including its leak: the Fourier mask t is drawn from [0, period) only and x - t
-is opened, so every opening reveals x to within one period; under upstream's TFP
-provider rank 0 also generated t and learns x exactly.
-PriX's own `shaft` mode masks over the whole ring.
-
-Both frameworks simulate the dealer inline, so their latencies include
-correlated-randomness generation ('crypten', 'prix'). `--prix-online-only`
-additionally times PriX's online phase alone ('prix_online'): each repeat first
-records the run's correlated randomness with `prix.dealer.record`
-(offline, untimed) and then times its replay. CrypTen has no offline/online
-split, so speedups over CrypTen use 'prix'; 'prix_online' shows how much of
-PriX's latency a real offline phase would remove.
+Additional PriX presets (`default`, `fss`, `crypten`, `poly`, `shaft`) remain
+selectable via `--modes` when benchmarking PriX alone (`--framework prix`), and
+legacy CrypTen/SHAFT/Poly compatibility shims remain only for explicit `--modes`
+invocations with `--shaft-root`.
 """
 
 import argparse
 import datetime
+import gc
 import json
 import math
 import multiprocessing as mp
@@ -66,7 +55,7 @@ MODES = [
     ("curl", "Curl wavelet LUTs", "curl.yaml"),
 ]
 MODE_KEYS = [m[0] for m in MODES]
-CRYPTEN_MODES = ("crypten", "poly", "shaft", "curl")
+CRYPTEN_MODES = ("curl",)
 SHAFT_BASELINE_LABEL = (
     "SHAFT baseline runs against official upstream andeskyl/SHAFT repository "
     "(NDSS 2025); TFP simulated dealer"
@@ -105,6 +94,7 @@ def _bench_fn(
     comm_get=None,
     return_samples=False,
     prepare=None,
+    return_last_out=False,
 ):
     """Return median wall time (ms) over `repeats` runs.
 
@@ -114,16 +104,20 @@ def _bench_fn(
 
     `prepare`, if given, is called untimed before every run and returns a
     context manager that the run executes in (PriX online-only: record the
-    randomness, then replay it).
+    randomness, then replay it). If `return_last_out` is True, appends the
+    output of the final `fn()` call to the returned tuple without running `fn`
+    an extra time.
     """
     import contextlib
 
     prepare = prepare or contextlib.nullcontext
+    last_out = None
     for _ in range(warmup):
         with prepare():
             out = fn()
             if sync_fn is not None:
                 sync_fn(out)
+            last_out = out
     times, comm = [], []
     for _ in range(repeats):
         if barrier is not None:
@@ -139,12 +133,19 @@ def _bench_fn(
             if sync_fn is not None:
                 sync_fn(out)
         times.append((time.perf_counter() - t0) * 1000.0)  # ms
+        last_out = out
         if comm_get is not None:
             c = comm_get()
             comm.append((c.comm_time * 1000.0, c.comm_rounds, c.comm_bytes))
     median_ms = float(np.median(times))
     samples = [round(float(t), 4) for t in times]
     if comm_get is None:
+        if return_last_out:
+            return (
+                (median_ms, samples, last_out)
+                if return_samples
+                else (median_ms, last_out)
+            )
         return (median_ms, samples) if return_samples else median_ms
     arr = np.array(comm, dtype=np.float64)
     stats = {
@@ -152,6 +153,12 @@ def _bench_fn(
         "rounds": float(np.median(arr[:, 1])),
         "bytes": float(np.median(arr[:, 2])),
     }
+    if return_last_out:
+        return (
+            (median_ms, stats, samples, last_out)
+            if return_samples
+            else (median_ms, stats, last_out)
+        )
     return (median_ms, stats, samples) if return_samples else (median_ms, stats)
 
 
@@ -196,6 +203,11 @@ def _gpu_model():
 
 
 def _collect_metadata(args):
+    req_modes = [
+        m.strip()
+        for m in getattr(args, "modes", ",".join(CRYPTEN_MODES)).split(",")
+        if m.strip()
+    ]
     meta = {
         "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).strftime(
             "%Y-%m-%dT%H:%M:%SZ"
@@ -220,7 +232,11 @@ def _collect_metadata(args):
         "llm_warmup": args.llm_warmup,
         "llm_repeats": args.llm_repeats,
         "simulated_dealer": True,
-        "notes": {"shaft/crypten": SHAFT_BASELINE_LABEL},
+        "notes": (
+            {"shaft/crypten": SHAFT_BASELINE_LABEL}
+            if "shaft" in req_modes
+            else {}
+        ),
     }
     try:
         import jax
@@ -295,9 +311,12 @@ _PRIX_CFG_NAMES = {"approximations.yaml": "crypten.yaml"}
 
 def _cfg_path(root, cfg_name):
     """Returns `cfg_name` in `root`'s config dir, or PriX's copy of it."""
-    path = os.path.join(_config_dir(root), cfg_name)
+    cdir = _config_dir(root)
+    if os.path.basename(cdir) == "configs" and cfg_name == "curl.yaml":
+        return os.path.join(cdir, "default.yaml")
+    path = os.path.join(cdir, cfg_name)
     if not os.path.exists(path) and cfg_name in _PRIX_CFG_NAMES:
-        path = os.path.join(_config_dir(root), _PRIX_CFG_NAMES[cfg_name])
+        path = os.path.join(cdir, _PRIX_CFG_NAMES[cfg_name])
     return path
 
 
@@ -700,9 +719,10 @@ def _run_workload(
             comm_get,
             return_samples=True,
             prepare=prepare,
+            return_last_out=True,
         )
-        ms, stats, samples = (
-            res if comm_get is not None else (res[0], None, res[1])
+        ms, stats, samples, last_out = (
+            res if comm_get is not None else (res[0], None, res[1], res[2])
         )
         if rank == 0:
             extra = ""
@@ -716,6 +736,20 @@ def _run_workload(
             print(f"{tag} {name}: {ms:.2f} ms{extra}", flush=True)
             out[section][name] = ms
             out["samples"][section][name] = samples
+        return last_out
+
+    def _reveal_np(res):
+        if type(res).__module__.startswith("prix."):
+            val = res.reconstruct()
+        elif hasattr(res, "get_plain_text"):
+            val = res.get_plain_text()
+        elif hasattr(res, "reveal"):
+            val = res.reveal()
+        else:
+            val = res
+        if hasattr(val, "cpu"):
+            return val.cpu().numpy()
+        return np.asarray(val)
 
     with no_grad():
         try:
@@ -737,30 +771,15 @@ def _run_workload(
         out["accuracy"] = {"micro": {}, "llm": {}}
         if part in (None, "micro"):
             plain_inputs = _micro_inputs()
+            refs = _micro_refs(plain_inputs) if rank == 0 else None
             t = {k: to_private(v) for k, v in plain_inputs.items()}
             for name, fn in _micro_ops(t):
-                bench("micro", name, fn, a["warmup"], a["repeats"])
-
-            # Measure accuracy of micro ops against FP64 reference
-            refs = _micro_refs(plain_inputs)
-            for name, fn in _micro_ops(t):
+                last_out = bench("micro", name, fn, a["warmup"], a["repeats"])
                 try:
-                    res = fn()
-                    if type(res).__module__.startswith("prix."):
-                        val = res.reconstruct()
-                    elif hasattr(res, "get_plain_text"):
-                        val = res.get_plain_text()
-                    elif hasattr(res, "reveal"):
-                        val = res.reveal()
-                    else:
-                        val = res
-                    if hasattr(val, "cpu"):
-                        val_np = val.cpu().numpy()
-                    else:
-                        val_np = np.asarray(val)
-                    ref_np = refs[name]()
-                    err = np.abs(val_np.astype(np.float64) - ref_np)
+                    val_np = _reveal_np(last_out)
                     if rank == 0:
+                        ref_np = refs[name]()
+                        err = np.abs(val_np.astype(np.float64) - ref_np)
                         out["accuracy"]["micro"][name] = {
                             "mae": float(np.mean(err)),
                             "max_abs_err": float(np.max(err)),
@@ -768,6 +787,7 @@ def _run_workload(
                 except Exception as e:
                     if rank == 0:
                         out["accuracy"]["micro"][name] = {"error": str(e)}
+                del last_out
 
         llm_specs = _llm_specs()
         if part not in (None, "micro"):
@@ -789,63 +809,9 @@ def _run_workload(
                     a["llm_warmup"],
                     a["llm_repeats"],
                 )
-
-            for label, builder, shape in llm_specs:
-                try:
-                    x_np = (
-                        np.random.RandomState(123)
-                        .uniform(-1.0, 1.0, size=shape)
-                        .astype(np.float32)
-                    )
-                    m_plain = builder().to(a["device"])
-                    m_plain.eval()
-                    if fw.startswith("prix"):
-                        import jax.numpy as jnp
-
-                        ref_out = m_plain(jnp.asarray(x_np))
-                        if hasattr(ref_out, "block_until_ready"):
-                            ref_out.block_until_ready()
-                        ref_out_np = np.asarray(ref_out, dtype=np.float64)
-                    else:
-                        import torch
-
-                        with torch.no_grad():
-                            ref_out = m_plain(
-                                torch.from_numpy(x_np).to(a["device"])
-                            )
-                            if hasattr(ref_out, "cpu"):
-                                ref_out_np = (
-                                    ref_out.cpu().numpy().astype(np.float64)
-                                )
-                            else:
-                                ref_out_np = np.asarray(
-                                    ref_out, dtype=np.float64
-                                )
-                    m_enc = _share_model(builder().to(a["device"]))
-                    m_enc.eval()
-                    x = to_private(x_np)
-                    res = m_enc(x)
-                    if type(res).__module__.startswith("prix."):
-                        val = res.reconstruct()
-                    elif hasattr(res, "get_plain_text"):
-                        val = res.get_plain_text()
-                    elif hasattr(res, "reveal"):
-                        val = res.reveal()
-                    else:
-                        val = res
-                    if hasattr(val, "cpu"):
-                        val_np = val.cpu().numpy().astype(np.float64)
-                    else:
-                        val_np = np.asarray(val, dtype=np.float64)
-                    err = np.abs(val_np - ref_out_np)
-                    if rank == 0:
-                        out["accuracy"]["llm"][label] = {
-                            "mae": float(np.mean(err)),
-                            "max_abs_err": float(np.max(err)),
-                        }
-                except Exception as e:
-                    if rank == 0:
-                        out["accuracy"]["llm"][label] = {"error": str(e)}
+                del m
+                del x
+                gc.collect()
 
     if rank == 0:
         if fw.startswith("prix"):
@@ -1415,16 +1381,21 @@ def _fmt_err(v):
 
 def print_report(data):
     """Print markdown comparison tables from benchmark results."""
-    c_all, p_all = data.get("crypten", {}), data.get("prix", {})
+    c_all = data.get("crypten", {})
+    p_key = "prix_online" if "prix_online" in data else "prix"
+    p_all = data.get(p_key, {})
+    p_tag = "PriX (online)" if p_key == "prix_online" else "PriX"
+    active_modes = [m for m in MODES if m[0] in p_all or m[0] in c_all]
+    active_keys = [m[0] for m in active_modes]
 
     print("\n### Private LLM inference: all modes (ms)")
     hdr = ["Model"]
-    for _key, title, _ in MODES:
-        hdr += [f"CrypTen · {title}", f"PriX · {title}"]
+    for _key, title, _ in active_modes:
+        hdr += [f"CrypTen · {title}", f"{p_tag} · {title}"]
     print("| " + " | ".join(hdr) + " |")
     print("|---|" + "---:|" * (len(hdr) - 1))
     labels = []
-    for key in MODE_KEYS:
+    for key in active_keys:
         for k in list(p_all.get(key, {}).get("llm", {})) + list(
             c_all.get(key, {}).get("llm", {})
         ):
@@ -1432,14 +1403,14 @@ def print_report(data):
                 labels.append(k)
     for k in labels:
         row = [k]
-        for key in MODE_KEYS:
+        for key in active_keys:
             row += [
                 _fmt(c_all.get(key, {}).get("llm", {}).get(k)),
                 _fmt(p_all.get(key, {}).get("llm", {}).get(k)),
             ]
         print("| " + " | ".join(row) + " |")
 
-    for key, title, _ in MODES:
+    for key, title, _ in active_modes:
         for section, sec_title in [
             ("llm", "Private LLM inference"),
             ("micro", "MPC primitives & nonlinearities"),
@@ -1450,8 +1421,8 @@ def print_report(data):
                 continue
             print(f"\n### {sec_title}: {title} (ms)")
             print(
-                "| Benchmark | CrypTen (PyTorch, ms) | PriX (JAX, ms) "
-                "| Speedup (CrypTen / PriX) |"
+                f"| Benchmark | CrypTen (PyTorch, ms) | {p_tag} (JAX, ms) "
+                f"| Speedup (CrypTen / {p_tag}) |"
             )
             print("|---|---:|---:|---:|")
             for k in dict.fromkeys(list(p_sec) + list(c_sec)):
@@ -1463,19 +1434,19 @@ def print_report(data):
 
     has_micro_acc = any(
         "accuracy" in c_all.get(k, {}) or "accuracy" in p_all.get(k, {})
-        for k in MODE_KEYS
+        for k in active_keys
     )
     if has_micro_acc:
         print("\n### Accuracy: Micro-ops vs FP64 reference")
-        for key, title, _ in MODES:
+        for key, title, _ in active_modes:
             c_acc = c_all.get(key, {}).get("accuracy", {}).get("micro", {})
             p_acc = p_all.get(key, {}).get("accuracy", {}).get("micro", {})
             if not c_acc and not p_acc:
                 continue
             print(f"\n#### Accuracy: {title}")
             print(
-                "| Operation | Baseline MAE | PriX MAE | Baseline MaxAE |"
-                " PriX MaxAE |"
+                f"| Operation | Baseline MAE | {p_tag} MAE | Baseline MaxAE |"
+                f" {p_tag} MaxAE |"
             )
             print("|---|---:|---:|---:|---:|")
             for k in dict.fromkeys(list(p_acc) + list(c_acc)):
@@ -1507,19 +1478,19 @@ def print_report(data):
         has_llm_acc = any(
             bool(c_all.get(k, {}).get("accuracy", {}).get("llm"))
             or bool(p_all.get(k, {}).get("accuracy", {}).get("llm"))
-            for k in MODE_KEYS
+            for k in active_keys
         )
         if has_llm_acc:
             print("\n### Accuracy: LLM inference vs Plaintext model")
-            for key, title, _ in MODES:
+            for key, title, _ in active_modes:
                 c_acc = c_all.get(key, {}).get("accuracy", {}).get("llm", {})
                 p_acc = p_all.get(key, {}).get("accuracy", {}).get("llm", {})
                 if not c_acc and not p_acc:
                     continue
                 print(f"\n#### Accuracy: {title}")
                 print(
-                    "| Model | Baseline MAE | PriX MAE | Baseline MaxAE |"
-                    " PriX MaxAE |"
+                    f"| Model | Baseline MAE | {p_tag} MAE | Baseline MaxAE |"
+                    f" {p_tag} MaxAE |"
                 )
                 print("|---|---:|---:|---:|---:|")
                 for k in dict.fromkeys(list(p_acc) + list(c_acc)):
@@ -1564,8 +1535,11 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--modes",
-        default=",".join(MODE_KEYS),
-        help=f"Comma-separated subset of {MODE_KEYS}",
+        default=",".join(CRYPTEN_MODES),
+        help=(
+            f"Comma-separated subset of {MODE_KEYS} "
+            f"(default: {','.join(CRYPTEN_MODES)})"
+        ),
     )
     parser.add_argument(
         "--prix-root",
@@ -1610,7 +1584,13 @@ if __name__ == "__main__":
         "--prix-online-only",
         action="store_true",
         help="Time PriX online phase only (record randomness untimed, time "
-        "replay) under 'prix_online'; included with --framework all/rotate",
+        "replay) under 'prix_online' (this is the default)",
+    )
+    parser.add_argument(
+        "--prix-inline",
+        action="store_true",
+        help="Time PriX with inline simulated-dealer randomness generation "
+        "under 'prix' (default: online phase only under 'prix_online')",
     )
     parser.add_argument(
         "--overwrite",
@@ -1618,7 +1598,13 @@ if __name__ == "__main__":
         help="Start with fresh output JSON instead of merging into --out",
     )
     args = parser.parse_args()
-    if not args.shaft_root:
+    modes = [m.strip() for m in args.modes.split(",") if m.strip()]
+    unknown = set(modes) - set(MODE_KEYS)
+    if unknown:
+        parser.error(
+            f"unknown modes {sorted(unknown)}; choose from {MODE_KEYS}"
+        )
+    if not args.shaft_root and "shaft" in modes:
         for cand in [
             os.path.join(args.prix_root, "baselines", "third_party", "shaft"),
             os.environ.get("SHAFT_ROOT"),
@@ -1650,17 +1636,28 @@ if __name__ == "__main__":
             )
     if args.framework == "curl":
         args.framework = "crypten"
-    modes = [m.strip() for m in args.modes.split(",") if m.strip()]
-    unknown = set(modes) - set(MODE_KEYS)
-    if unknown:
-        parser.error(
-            f"unknown modes {sorted(unknown)}; choose from {MODE_KEYS}"
-        )
+
+    def _rotate_part_done(out_path, target_key, mode, llm_repeats):
+        if not os.path.exists(out_path):
+            return False
+        try:
+            with open(out_path) as f:
+                existing = json.load(f)
+        except (OSError, ValueError):
+            return False
+        entry = existing.get(target_key, {}).get(mode)
+        if not isinstance(entry, dict):
+            return False
+        if entry.get("errors") or not entry.get("micro"):
+            return False
+        if llm_repeats > 0 and len(entry.get("llm", {})) != N_LLM_SPECS:
+            return False
+        return True
 
     if args.framework == "rotate":
-        # Controlled session: for each mode, run PriX and CrypTen (and PriX
-        # online-only) back to back, rotating order across modes so slow host
-        # load drift does not favour one framework (paper methodology).
+        # Controlled session: for each mode, run PriX and CrypTen back to back,
+        # rotating order across modes so slow host load drift does not favour
+        # one framework (paper methodology).
         if args.overwrite and os.path.exists(args.out):
             os.remove(args.out)
         cmd_base = [
@@ -1685,13 +1682,42 @@ if __name__ == "__main__":
         ] + (["--comm-stats"] if args.comm_stats else [])
         if args.shaft_root:
             cmd_base.extend(["--shaft-root", args.shaft_root])
-        runs = [["--framework", "prix"], ["--framework", "crypten"]]
-        if args.prix_online_only:
-            runs.append(["--framework", "prix", "--prix-online-only"])
+        if args.prix_inline and args.prix_online_only:
+            runs = [
+                ["--framework", "prix", "--prix-inline"],
+                ["--framework", "crypten"],
+                ["--framework", "prix", "--prix-online-only"],
+            ]
+        elif args.prix_inline:
+            runs = [
+                ["--framework", "prix", "--prix-inline"],
+                ["--framework", "crypten"],
+            ]
+        else:
+            runs = [
+                ["--framework", "prix", "--prix-online-only"],
+                ["--framework", "crypten"],
+            ]
         order_log = []
         for i, m in enumerate(modes):
             order = runs[i % len(runs) :] + runs[: i % len(runs)]
             for r in order:
+                if "crypten" in r and m not in CRYPTEN_MODES:
+                    continue
+                target_key = (
+                    "crypten"
+                    if "crypten" in r
+                    else ("prix" if "--prix-inline" in r else "prix_online")
+                )
+                if not args.overwrite and _rotate_part_done(
+                    args.out, target_key, m, args.llm_repeats
+                ):
+                    print(
+                        f"[rotate] {m}: {' '.join(r[1:])} — already done, "
+                        "skipping",
+                        flush=True,
+                    )
+                    continue
                 load = os.getloadavg()[0] if hasattr(os, "getloadavg") else None
                 order_log.append(
                     {"mode": m, "run": " ".join(r[1:]), "loadavg_1m": load}
@@ -1702,8 +1728,10 @@ if __name__ == "__main__":
                 subprocess.run(cmd_base + ["--modes", m] + r, check=True)
         with open(args.out) as f:
             data = json.load(f)
-        data.setdefault("metadata", {})["session_order"] = order_log
-        data["metadata"]["session_note"] = (
+        meta = data.setdefault("metadata", {})
+        prev_order = meta.get("session_order") or []
+        meta["session_order"] = prev_order + order_log
+        meta["session_note"] = (
             "rotated per mode: "
             + " / ".join(" ".join(r[1:]) for r in runs)
             + ", order shifted by one per mode"
@@ -1745,13 +1773,19 @@ if __name__ == "__main__":
             cmd_base.extend(["--shaft-root", args.shaft_root])
         if args.comm_stats:
             cmd_base.append("--comm-stats")
-        subprocess.run(
-            cmd_base
-            + ["--framework", "prix", "--prix-transport", args.prix_transport],
-            check=True,
-        )
-        subprocess.run(cmd_base + ["--framework", "crypten"], check=True)
-        if args.prix_online_only:
+        if args.prix_inline and args.prix_online_only:
+            subprocess.run(
+                cmd_base
+                + [
+                    "--framework",
+                    "prix",
+                    "--prix-transport",
+                    args.prix_transport,
+                    "--prix-inline",
+                ],
+                check=True,
+            )
+            subprocess.run(cmd_base + ["--framework", "crypten"], check=True)
             subprocess.run(
                 cmd_base
                 + [
@@ -1763,6 +1797,32 @@ if __name__ == "__main__":
                 ],
                 check=True,
             )
+        elif args.prix_inline:
+            subprocess.run(
+                cmd_base
+                + [
+                    "--framework",
+                    "prix",
+                    "--prix-transport",
+                    args.prix_transport,
+                    "--prix-inline",
+                ],
+                check=True,
+            )
+            subprocess.run(cmd_base + ["--framework", "crypten"], check=True)
+        else:
+            subprocess.run(
+                cmd_base
+                + [
+                    "--framework",
+                    "prix",
+                    "--prix-transport",
+                    args.prix_transport,
+                    "--prix-online-only",
+                ],
+                check=True,
+            )
+            subprocess.run(cmd_base + ["--framework", "crypten"], check=True)
         subprocess.run(cmd_base + ["--framework", "report"], check=True)
         sys.exit(0)
 
@@ -1780,6 +1840,7 @@ if __name__ == "__main__":
     )
 
     if args.framework in ("prix", "crypten"):
+        online_only = not args.prix_inline or args.prix_online_only
         new_meta = _collect_metadata(args)
         old_meta = data.get("metadata")
         if isinstance(old_meta, dict):
@@ -1804,7 +1865,7 @@ if __name__ == "__main__":
                 modes,
                 bench_args,
                 transport=args.prix_transport,
-                online_only=args.prix_online_only,
+                online_only=online_only,
             )
         else:
             res = run_crypten(
@@ -1819,7 +1880,7 @@ if __name__ == "__main__":
         key = args.framework
         if args.framework == "prix" and args.prix_transport != "tcp":
             key = f"prix_{args.prix_transport}"
-        if args.framework == "prix" and args.prix_online_only:
+        if args.framework == "prix" and online_only:
             key += "_online"
         data.setdefault(key, {}).update(res)
         with open(args.out, "w") as f:

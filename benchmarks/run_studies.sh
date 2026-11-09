@@ -29,7 +29,7 @@
 #   modern           modern LLM blocks (Gemma 2/3, Qwen3, SmolLM2, ViT-B/16) x 7 presets   (~35 min)
 #   moe              DeepSeek-V3/Moonlight MoE routing & top-k ablations                   (~25 min)
 #   dealer           OnlineDealerServer / offline bundles vs simulated dealer              (~25 min)
-#   crypten          PriX (JAX) vs CrypTen (PyTorch) head-to-head (needs CRYPTEN_ROOT)     (~2.5 h)
+#   crypten          PriX (JAX, online) vs Curl/CrypTen (PyTorch) in curl mode (needs CRYPTEN_ROOT) (~8 min)
 #   training_mnist   MNIST logreg / MLP / LeNet, 3 epochs, PriX vs plaintext vs CrypTen,
 #                    identical init and batch order, test-accuracy curves                         (~4.5 h)
 #   trunc_failure    empirical truncation-failure rates on real checkpoints (probe mode:
@@ -210,16 +210,17 @@ stage_crypten() {
     return 1
   fi
   local -a extra=()
-  local sroot="${SHAFT_ROOT:-$ROOT/baselines/third_party/shaft}"
-  [[ -d "$sroot" ]] && extra+=(--shaft-root "$sroot")
+  if [[ -n "${SHAFT_ROOT:-}" && -d "$SHAFT_ROOT" ]]; then
+    extra+=(--shaft-root "$SHAFT_ROOT")
+  fi
   if [[ "$SMOKE" == "1" ]]; then
     "$PY" benchmarks/benchmark_prix_vs_crypten.py --framework rotate --device cpu \
-      --modes crypten --warmup 0 --repeats 1 --llm-warmup 0 --llm-repeats 1 \
+      --modes curl --warmup 0 --repeats 1 --llm-warmup 0 --llm-repeats 1 \
       --crypten-root "$croot" "${extra[@]}" --out "$OUT/cpu_${CPU}.json" --overwrite
     return
   fi
   "$PY" benchmarks/benchmark_prix_vs_crypten.py --framework rotate --device cpu \
-    --comm-stats --prix-online-only --repeats 5 --llm-repeats 5 \
+    --modes curl --comm-stats --repeats 5 --llm-repeats 5 \
     --crypten-root "$croot" "${extra[@]}" --out "$OUT/cpu_${CPU}.json" --overwrite
 }
 

@@ -876,7 +876,7 @@ def calibrate_norm_prescale(
         f = 16 the bound allows |x| < 2^14.5; 13 leaves a 2.8x margin), and
       - max mean-square / 4^s < 2^var_bits (inside the active inv_sqrt
         method's domain; `None` reads it from `cfg.functions.inv_sqrt`: 15
-        for `default`'s table up to 2^16, 3 for `curl`'s [0, 16), 7 for the
+        for `default`'s table up to 2^16, 0 for `curl`'s [0, 2), 7 for the
         Newton-Raphson `inv_sqrt` of `crypten`, `shaft` and `poly`).
     One s per module: rows much smaller than the largest lose s bits of
     precision (a row with std 1 keeps ~16 - s fractional bits), so calibrate on
@@ -1829,16 +1829,17 @@ class MoE(Module):
 def _reciprocal_upto(x, upper):
     """Computes `1/x` for `x` in `(0, upper]`.
 
-    LUT reciprocals are accurate only for `x >~ 1`, so scale `x` by
-    `2^(lut_max_bits - 1) / upper` first (`1/x = s / (s x)`).
+    LUT reciprocals are accurate only for `x >~ 1` (and `pywt` bior2.2 LUTs
+    ring below `1`), so scale `x` by `s = (2^lut_max_bits - 1) / upper` and
+    evaluate the `>= 1` table (`1/x ~= s / max(s x, 1)`).
     """
     from prix.config import cfg
 
     rc = cfg.functions.reciprocal
     if rc.method in ("haar", "bior"):
-        s = float(2 ** (int(rc.lut_max_bits) - 1)) / float(upper)
+        s = (float(2 ** int(rc.lut_max_bits)) - 1.0) / float(upper)
         if s > 1:
-            return (x * s).reciprocal() * s
+            return (x * s).reciprocal(at_least_one=True) * s
     return x.reciprocal()
 
 

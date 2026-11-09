@@ -11,14 +11,13 @@ Installs PriX and a JAX whose CUDA plugin matches the driver, and optionally
 the CrypTen baseline:
 
     !git clone -q https://github.com/mugurbil/prix.git /content/prix
-    !python /content/prix/examples/colab_setup.py [--crypten]
+    !python /content/prix/examples/colab_setup.py [--crypten] [--shaft]
 
 Colab preinstalls JAX with one CUDA plugin; a plugin whose version differs from
 jaxlib's is silently ignored and leaves JAX on the CPU, so all JAX CUDA plugins
 are removed and the one for the driver's CUDA major version is installed.
-``--crypten`` clones jimouris/curl, the CrypTen fork that the PriX vs. CrypTen
-benchmark uses as its PyTorch baseline (it contains CrypTen plus the Curl and
-Fission reference functions), and installs its dependencies.
+``--crypten`` clones jimouris/curl, the PyTorch Curl / CrypTen baseline, and
+installs its dependencies; ``--shaft`` additionally clones andeskyl/SHAFT.
 """
 
 import glob
@@ -66,6 +65,7 @@ def _numpy_pin():
 def main():
     """Install PriX, matching JAX CUDA plugins, and optional CrypTen deps."""
     crypten = "--crypten" in sys.argv
+    shaft = "--shaft" in sys.argv
     out = subprocess.run(["nvidia-smi"], capture_output=True, text=True).stdout
     m = re.search(r"CUDA Version: (\d+)", out)
     extra = f"cuda{m.group(1)}" if m and int(m.group(1)) >= 13 else "cuda12"
@@ -76,12 +76,13 @@ def main():
             "else git clone -q https://github.com/jimouris/curl.git "
             "/content/curl; fi"
         )
-        sh(
-            "if [ -d /content/prix/baselines/third_party/shaft ]; then "
-            "git -C /content/prix/baselines/third_party/shaft pull -q; "
-            "else git clone -q https://github.com/andeskyl/SHAFT.git "
-            "/content/prix/baselines/third_party/shaft; fi"
-        )
+        if shaft:
+            sh(
+                "if [ -d /content/prix/baselines/third_party/shaft ]; then "
+                "git -C /content/prix/baselines/third_party/shaft pull -q; "
+                "else git clone -q https://github.com/andeskyl/SHAFT.git "
+                "/content/prix/baselines/third_party/shaft; fi"
+            )
         sh(
             f"pip install -q{_numpy_pin()} onnx onnxruntime omegaconf "
             "pandas scikit-learn future"

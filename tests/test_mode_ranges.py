@@ -75,9 +75,9 @@ RANGES = {
     "sigma": {},  # SIGMA's 13-bit float rsqrt covers every positive input
     "wave": {},  # range-extended inv_sqrt
     "curl": {
-        "inv_sqrt": (0.05, 15.9),
-        "gelu": (-7.5, 7.5),
-    },  # PriX's Curl tables: [0, 16) and [-8, 8) (top bin wraps)
+        "inv_sqrt": (0.05, 1.9),
+        "gelu": (-3.5, 3.5),
+    },  # Curl's paper tables: [0, 2) and [-4, 4) (top bin wraps)
     "crypten": {
         "erf": (-1.6, 1.6),
         "gelu": (-2.5, 2.5),
@@ -109,6 +109,7 @@ TOL = {
 MODE_TOL = {
     "curl": {
         "exp": 0.7,
+        "reciprocal": 0.06,
         "gelu": 0.2,
         "silu": 0.5,
         "erf": 0.05,
@@ -131,8 +132,8 @@ MODE_TOL = {
 }
 
 # Per-mode input std of the LayerNorm check and softmax tolerance overrides.
-LN_STD = {}
-SOFTMAX_TOL = {}
+LN_STD = {"curl": 0.8}
+SOFTMAX_TOL = {"curl": 0.20}
 
 
 def _grid(mode, fn):

@@ -428,8 +428,8 @@ def set_mode(mode, device=None, overrides=None):
         spline gates for GeLU, SiLU, erf, sigmoid, tanh and softmax exp,
         Wave-indexed first-order spline LUTs for the other nonlinearities,
         48-bit DPF/DCF comparisons and EGK product truncation
-      - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot) + EGK
-        truncation, widened tables for real checkpoints
+      - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot), GMW
+        comparisons and EGK truncation, matching Curl's paper configuration
       - 'wave': Wave (PoPETs 2025) 2-round FSS Wavelet Look-Up Tables
         (PyWavelets bior2.2 + deterministic DPF/DCF truncation + Beaver 8-tuple)
         with PriX's range-extended LayerNorm

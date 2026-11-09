@@ -53,7 +53,12 @@ import provenance as _prov  # noqa: E402
 REFUSED = []  # (table, reason)
 _LOADED_FROM = {}  # id(results dict) -> path relative to benchmarks/
 
-CRYPTEN_MODES = ["crypten", "poly", "shaft", "curl"]
+CRYPTEN_MODES = ["curl"]
+_CRYPTEN_TAG_FILES = {
+    "cpu": "cpu_intel_xeon.json",
+    "gpu": "gpu_tesla_t4.json",
+    "a100": "gpu_nvidia_a100-sxm4-40gb.json",
+}
 MODE_TITLES = {
     "crypten": "CrypTen Approx.",
     "poly": "Piecewise Poly",
@@ -411,26 +416,38 @@ def replace_block(path, name, body):
 
 
 # --------------------------------------------------------- CrypTen comparison
+def _crypten_prix(d):
+    """Return the online PriX results block (falling back to inline)."""
+    if not d:
+        return {}, "prix"
+    if d.get("prix_online"):
+        return d["prix_online"], "prix_online"
+    return d.get("prix", {}), "prix"
+
+
 def crypten_tables(d, tag, device_label):
     """Write tab:<tag>_llm and tab:<tag>_ops bodies + speedup macros."""
+    px_d, px_key = _crypten_prix(d)
     if not d or not all(
-        m in d.get("crypten", {}) and m in d.get("prix", {})
-        for m in CRYPTEN_MODES
+        m in d.get("crypten", {}) and m in px_d for m in CRYPTEN_MODES
     ):
         return
     env = env_of(d)
     entries = [
-        (f"prix:{m}", (d.get("prix", {}).get(m) or {}).get("_env") or env)
+        (f"{px_key}:{m}", (px_d.get(m) or {}).get("_env") or env)
         for m in CRYPTEN_MODES
-        if m in d.get("prix", {})
-    ] or [("prix", env)]
+        if m in px_d
+    ] or [(px_key, env)]
     if not guard(f"tab:{tag}_llm/ops", entries):
         return
     prov_row(
         f"tab:{tag}_llm, tab:{tag}_ops, fig:llm_*",
         "benchmark_prix_vs_crypten.py",
         d,
-        fallback_file=f"results/{tag_file[tag]}",
+        fallback_file=(
+            _LOADED_FROM.get(id(d))
+            or f"results/{_CRYPTEN_TAG_FILES.get(tag, f'{tag}.json')}"
+        ),
         entries=entries,
     )
     sp_llm, sp_ops = [], []
@@ -439,7 +456,7 @@ def crypten_tables(d, tag, device_label):
     for key, label in LLM_ROWS:
         cells = []
         for m in CRYPTEN_MODES:
-            ct, px = d["crypten"][m]["llm"][key], d["prix"][m]["llm"][key]
+            ct, px = d["crypten"][m]["llm"][key], px_d[m]["llm"][key]
             sp = ct / px
             sp_llm.append(sp)
             cells.append(f"{ct:.2f} & \\textbf{{{px:.2f} ({sp:.2f}$\\times$)}}")
@@ -450,7 +467,7 @@ def crypten_tables(d, tag, device_label):
     for key, label in OP_ROWS:
         cells = []
         for m in CRYPTEN_MODES:
-            ct, px = d["crypten"][m]["micro"][key], d["prix"][m]["micro"][key]
+            ct, px = d["crypten"][m]["micro"][key], px_d[m]["micro"][key]
             sp = ct / px
             sp_ops.append(sp)
             cells.append(f"{ct:.2f} / \\textbf{{{px:.2f} ({sp:.2f}$\\times$)}}")
@@ -474,34 +491,33 @@ def crypten_tables(d, tag, device_label):
         "Llama (1-Block, d=768, seq=16)": "Llama",
         "ModernBert (1-Block, seq=16)": "ModernBert",
     }
+    pxo_d = d.get("prix_online") or px_d
     for m in CRYPTEN_MODES:
         for sec in ("micro", "llm"):
             for key, name in short.items():
-                if key in d["prix"][m][sec]:
-                    ct, px = d["crypten"][m][sec][key], d["prix"][m][sec][key]
+                if key in px_d[m][sec]:
+                    ct, px = d["crypten"][m][sec][key], px_d[m][sec][key]
                     macro(f"{tag}Crypten{m.title()}{name}", f"{ct:.1f}")
                     macro(f"{tag}Prix{m.title()}{name}", f"{px:.1f}")
                     macro(f"{tag}Sp{m.title()}{name}", f"{ct / px:.2f}")
-                    if "prix_online" in d and key in d["prix_online"].get(
-                        m, {}
-                    ).get(sec, {}):
-                        pxo = d["prix_online"][m][sec][key]
+                    if key in pxo_d.get(m, {}).get(sec, {}):
+                        pxo = pxo_d[m][sec][key]
                         macro(f"{tag}PrixOnline{m.title()}{name}", f"{pxo:.1f}")
                         macro(
                             f"{tag}SpOnline{m.title()}{name}", f"{ct / pxo:.2f}"
                         )
-    if "prix_online" in d:
+    if pxo_d:
         spo_llm = [
-            d["crypten"][m]["llm"][k] / d["prix_online"][m]["llm"][k]
+            d["crypten"][m]["llm"][k] / pxo_d[m]["llm"][k]
             for k, _ in LLM_ROWS
             for m in CRYPTEN_MODES
-            if k in d["prix_online"].get(m, {}).get("llm", {})
+            if k in pxo_d.get(m, {}).get("llm", {})
         ]
         spo_ops = [
-            d["crypten"][m]["micro"][k] / d["prix_online"][m]["micro"][k]
+            d["crypten"][m]["micro"][k] / pxo_d[m]["micro"][k]
             for k, _ in OP_ROWS
             for m in CRYPTEN_MODES
-            if k in d["prix_online"].get(m, {}).get("micro", {})
+            if k in pxo_d.get(m, {}).get("micro", {})
         ]
         if spo_llm:
             macro(f"{tag}LlmOnlineSpeedupMin", f"{min(spo_llm):.2f}")
@@ -516,17 +532,16 @@ def crypten_tables(d, tag, device_label):
         for m in CRYPTEN_MODES
     ]
     relu_px = [
-        d["prix"][m]["micro"]["Comparison / ReLU (32x64)"]
-        for m in CRYPTEN_MODES
+        px_d[m]["micro"]["Comparison / ReLU (32x64)"] for m in CRYPTEN_MODES
     ]
     relu_sp = [
         d["crypten"][m]["micro"]["Comparison / ReLU (32x64)"]
-        / d["prix"][m]["micro"]["Comparison / ReLU (32x64)"]
+        / px_d[m]["micro"]["Comparison / ReLU (32x64)"]
         for m in CRYPTEN_MODES
     ]
     mm_sp = [
         d["crypten"][m]["micro"]["Private MatMul (128x128)"]
-        / d["prix"][m]["micro"]["Private MatMul (128x128)"]
+        / px_d[m]["micro"]["Private MatMul (128x128)"]
         for m in CRYPTEN_MODES
     ]
     macro(f"{tag}CryptenReLUMin", f"{min(relu_ct):.1f}")
@@ -1134,9 +1149,9 @@ MD_MODE_TITLES = {
 
 def md_crypten(d):
     """Return (llm_latency_md, llm_speedup_md, primitives_md) tables."""
+    px_d, _ = _crypten_prix(d)
     if not d or not all(
-        m in d.get("crypten", {}) and m in d.get("prix", {})
-        for m in CRYPTEN_MODES
+        m in d.get("crypten", {}) and m in px_d for m in CRYPTEN_MODES
     ):
         return None
     hdr = (
@@ -1156,13 +1171,12 @@ def md_crypten(d):
     ]
     for key, _ in LLM_ROWS:
         lat_cells = [
-            f"{d['crypten'][m]['llm'][key]:.2f} | "
-            f"{d['prix'][m]['llm'][key]:.2f}"
+            f"{d['crypten'][m]['llm'][key]:.2f} | {px_d[m]['llm'][key]:.2f}"
             for m in CRYPTEN_MODES
         ]
         lat.append(f"| {key} | " + " | ".join(lat_cells) + " |")
         spd_cells = [
-            f"**{d['crypten'][m]['llm'][key] / d['prix'][m]['llm'][key]:.2f}x**"
+            f"**{d['crypten'][m]['llm'][key] / px_d[m]['llm'][key]:.2f}x**"
             for m in CRYPTEN_MODES
         ]
         spd.append(f"| {key} | " + " | ".join(spd_cells) + " |")
@@ -1175,7 +1189,7 @@ def md_crypten(d):
     for key, _ in OP_ROWS:
         cells = []
         for m in CRYPTEN_MODES:
-            ct, px = d["crypten"][m]["micro"][key], d["prix"][m]["micro"][key]
+            ct, px = d["crypten"][m]["micro"][key], px_d[m]["micro"][key]
             cells.append(f"{ct:.2f} / {px:.2f} (**{ct / px:.2f}x**)")
         ops.append(f"| {key} | " + " | ".join(cells) + " |")
     return "\n".join(lat), "\n".join(spd), "\n".join(ops)
@@ -2371,14 +2385,14 @@ def md_hero_caption(cpu, gpu, row="GPT2 (1-Block, seq=16)"):
     """Return README caption under the hero figure."""
 
     def best(d):
-        if not d or "prix" not in d or "crypten" not in d:
+        px_d, _ = _crypten_prix(d)
+        if not d or not px_d or "crypten" not in d:
             return None
-        modes = [m for m in d["prix"] if m in d["crypten"]]
+        modes = [m for m in px_d if m in d["crypten"]]
         if not modes:
             return None
         return max(
-            d["crypten"][m]["llm"][row] / d["prix"][m]["llm"][row]
-            for m in modes
+            d["crypten"][m]["llm"][row] / px_d[m]["llm"][row] for m in modes
         )
 
     c, g = best(cpu), best(gpu)
@@ -2479,6 +2493,9 @@ def main(argv=None):
     a100 = (
         json.load(open(a100_default)) if os.path.exists(a100_default) else None
     )
+    for obj, path in ((cpu, cpu_path), (gpu, gpu_path), (a100, a100_default)):
+        if obj is not None and path:
+            _LOADED_FROM[id(obj)] = os.path.relpath(path, HERE)
 
     crypten_tables(cpu, "cpu", "CPU")
     crypten_tables(gpu, "gpu", "GPU")

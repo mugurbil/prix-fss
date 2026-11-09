@@ -119,7 +119,7 @@ PriX unifies 9 protocol presets spanning 7 protocol families behind a single API
 Its default mode evaluates nonlinearities via FSS or 2-round dealer-assisted one-hot comparisons, first-order splines fitted at Chebyshev nodes, a four-window range-extended inverse square root, and tail-safe gating.
 On 12-layer BERT-base, PriX reproduces the plaintext prediction on every evaluated SST-2, MRPC, and MNLI example, achieving $6.4\times$ lower block error than SIGMA with \FssVsSigmaRoundsPct\% fewer rounds and \FssVsSigmaKeyPct\% smaller keys.
 On real checkpoints (Qwen3, SmolLM2, Gemma~3, Gemma~2, ViT), PriX maintains high fidelity where prior methods diverge.
-Pruned limb-decomposed ring GEMMs and fused kernel execution make PriX \cpuLlmSpeedupGeomean$\times$ faster than CrypTen on Intel Xeon CPU (\cpuLlmOnlineSpeedupGeomean$\times$ online), \gpuLlmSpeedupGeomean$\times$ on Tesla T4, and \aLlmSpeedupGeomean$\times$ on A100.
+Pruned limb-decomposed ring GEMMs and fused kernel execution make PriX's online phase \cpuLlmSpeedupGeomean$\times$ faster than PyTorch Curl (CrypTen) under matched protocol mathematics on Intel Xeon CPU, \gpuLlmSpeedupGeomean$\times$ on Tesla T4, and \aLlmSpeedupGeomean$\times$ on A100.
 Finally, our cryptographic audit identifies and patches critical input-recovery flaws in published artifacts of FuseFSS (unshared mask-dependent polynomial payloads in offline keys and scalar batch mask reuse, recovering 4,000 of 4,000 activations to 0 ULP) and SHAFT (unreduced periodic Fourier masks, recovering 5,000 of 5,000 activations to 0 ULP).
 \end{abstract}
 
@@ -154,7 +154,7 @@ Our root-cause analysis isolates two primary failure modes: normalization inputs
 \begin{figure}[t]
 \centering
 \includegraphics[width=\columnwidth]{figures/fig1_teaser.pdf}
-\caption{PriX performance and trade-off landscape. (a) 1-block BERT-base MAE vs.\ communication rounds across protocol presets. (b) XLA compiler speedup over CrypTen at matched protocol math across hardware platforms (geometric mean over \cpuNumConfigs{} configurations; \cpuLlmSpeedupGeomean$\times$ total, \cpuLlmOnlineSpeedupGeomean$\times$ online on Intel Xeon CPU).}
+\caption{PriX performance and trade-off landscape. (a) 1-block BERT-base MAE vs.\ communication rounds across protocol presets. (b) XLA compiler speedup (PriX online phase over CrypTen) at matched protocol math across hardware platforms (geometric mean over \cpuNumConfigs{} configurations; \cpuLlmSpeedupGeomean$\times$ on Intel Xeon CPU).}
 \label{fig:teaser}
 \end{figure}
 
@@ -587,19 +587,20 @@ Benchmarks are executed across three standardized environments:
 \end{enumerate}
 Unless specified otherwise, parties communicate over loopback TCP; network scaling experiments emulate LAN (0.2 ms RTT, 10 Gbps) and WAN (40 ms RTT, 100 Mbps) links via a user-space traffic shaper.
 Reported metrics represent the mean across 15 randomized benchmark runs.
-\emph{Total latency} includes local generation of correlated randomness; \emph{online latency} replays pre-generated material.
+\emph{Online latency} replays pre-generated correlated randomness following standard MPC evaluation practice, whereas \emph{total latency} includes local inline generation.
 Accuracy is evaluated against plaintext 32-bit floating-point execution.
 
-\subsection{Compiler Isolation: PriX vs.\ CrypTen}
+\subsection{Compiler Isolation: PriX vs.\ PyTorch Curl (CrypTen)}
 \label{sec:eval_crypten}
-To isolate the speedup resulting from XLA compilation, limb-GEMM fusion, and asynchronous execution from mathematical approximation differences, we evaluate PriX and CrypTen on identical protocol mathematics.
-Both frameworks execute the four CrypTen-compatible presets (\texttt{crypten}, \texttt{poly}, \texttt{shaft}, \texttt{curl}) across 5 model architectures (\texttt{BertTiny}, \texttt{BertBase}, \texttt{GPT2}, \texttt{Llama-768}, \texttt{ModernBERT}) at sequence length $L = 16$.
+To isolate the speedup resulting from XLA compilation, limb-GEMM fusion, and asynchronous execution from mathematical approximation, truncation-security, and round-count differences, we evaluate PriX and the official PyTorch Curl implementation (\texttt{jimouris/curl}, built on CrypTen) on identical protocol mathematics.
+Both frameworks execute Curl's exact published configuration (\texttt{curl}: bior2.2 wavelet one-hot LUTs, interactive \texttt{[EGK+20]} \texttt{TruncPr}, 8-round GMW carry-lookahead comparisons, and standard Beaver triples) across 5 model architectures (\texttt{BertTiny}, \texttt{BertBase}, \texttt{GPT2}, \texttt{Llama-768}, \texttt{ModernBERT}) at sequence length $L = 16$ and 10 elementary primitives.
+Following standard MPC benchmarking methodology, PriX reports the \emph{online phase} (\texttt{prix.dealer} records correlated randomness offline and replays it during timed runs), while CrypTen's \texttt{TFP} provider lacks an offline/online separation and generates triples inline during execution.
 
 Across all \cpuNumConfigs{} matched configurations (Figure~\ref{fig:crypten_speedups} and Appendix~\ref{app:full_tables}):
 \begin{itemize}
-    \item \textbf{Intel Xeon CPU:} PriX outperforms CrypTen in \cpuNumFaster{} of \cpuNumConfigs{} configurations, achieving an end-to-end geometric-mean speedup of \textbf{\cpuLlmSpeedupGeomean$\times$} (\textbf{\cpuLlmOnlineSpeedupGeomean$\times$} online), ranging from \cpuLlmSpeedupMin$\times$ on compute-heavy configurations to \cpuLlmSpeedupMax$\times$ on linear-dominated layers.
-    \item \textbf{Tesla T4 GPU:} PriX achieves a geometric-mean speedup of \textbf{\gpuLlmSpeedupGeomean$\times$} (\textbf{\gpuLlmOnlineSpeedupGeomean$\times$} online; up to \gpuLlmSpeedupMax$\times$).
-    \item \textbf{A100 GPU:} PriX achieves a geometric-mean speedup of \textbf{\aLlmSpeedupGeomean$\times$} (\textbf{\aLlmOnlineSpeedupGeomean$\times$} online; up to \aLlmSpeedupMax$\times$).
+    \item \textbf{Intel Xeon CPU:} PriX's online phase outperforms CrypTen in \cpuNumFaster{} of \cpuNumConfigs{} configurations, achieving a geometric-mean block speedup of \textbf{\cpuLlmSpeedupGeomean$\times$}, ranging from \cpuLlmSpeedupMin$\times$ on compute-heavy configurations to \cpuLlmSpeedupMax$\times$ on linear-dominated layers.
+    \item \textbf{Tesla T4 GPU:} PriX achieves a geometric-mean block speedup of \textbf{\gpuLlmSpeedupGeomean$\times$} (up to \gpuLlmSpeedupMax$\times$).
+    \item \textbf{A100 GPU:} PriX achieves a geometric-mean block speedup of \textbf{\aLlmSpeedupGeomean$\times$} (up to \aLlmSpeedupMax$\times$).
 \end{itemize}
 Speedups are highest on CPU, where CrypTen's Python interpreter dispatch overhead is most pronounced, and remain substantial on GPUs due to fused limb contractions.
 
@@ -1028,62 +1029,62 @@ In local evaluation, speculative decoding achieves a $1.8\times$--$2.4\times$ wa
 
 Tables~\ref{tab:all_hardware_llm} and~\ref{tab:all_hardware_ops} report complete measurements across all \cpuNumConfigs{} configurations on Intel Xeon CPU, Tesla T4 GPU, and A100 GPU.
 
-\begin{table*}[t]
+\begin{table}[t]
 \centering
-\caption{End-to-end latency of transformer blocks across hardware accelerators (Intel Xeon CPU, Tesla T4 GPU, A100 GPU, 2 parties, loopback TCP, $L=16$).}
+\caption{End-to-end latency of transformer blocks across hardware accelerators in \texttt{curl} mode (Intel Xeon CPU, Tesla T4 GPU, A100 GPU, 2 parties, loopback TCP, $L=16$; PriX reports the online phase via \texttt{prix.dealer}, while PyTorch Curl uses inline \texttt{TFP} triple generation).}
 \label{tab:all_hardware_llm}
-\resizebox{\textwidth}{!}{%
-\begin{tabular}{@{}lrrrrrrrr@{}}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lrr@{}}
 \toprule
-& \multicolumn{2}{c}{\textbf{CrypTen Approx.}} & \multicolumn{2}{c}{\textbf{Piecewise Poly}} & \multicolumn{2}{c}{\textbf{SHAFT (Fourier+ODE)}} & \multicolumn{2}{c}{\textbf{Curl Wavelet LUTs}} \\
-\cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7} \cmidrule(lr){8-9}
-\textbf{Model} & CrypTen & \textbf{PriX (Speedup)} & CrypTen & \textbf{PriX (Speedup)} & CrypTen & \textbf{PriX (Speedup)} & CrypTen & \textbf{PriX (Speedup)} \\
+& \multicolumn{2}{c}{\textbf{Curl Wavelet LUTs (ms)}} \\
+\cmidrule(lr){2-3}
+\textbf{Model} & \textbf{PyTorch Curl} & \textbf{PriX Online (Speedup)} \\
 \midrule
-\multicolumn{9}{@{}l}{\textit{CPU: Intel Xeon @ 2.20 GHz (2 parties, loopback TCP)}} \\
+\multicolumn{3}{@{}l}{\textit{CPU: Intel Xeon @ 2.20 GHz (2 parties, loopback TCP)}} \\
 \midrule
 \input{tables/cpu_llm}\\
 \midrule
-\multicolumn{9}{@{}l}{\textit{Tesla T4 GPU (2 parties, loopback TCP)}} \\
+\multicolumn{3}{@{}l}{\textit{Tesla T4 GPU (2 parties, loopback TCP)}} \\
 \midrule
 \input{tables/gpu_llm}\\
 \midrule
-\multicolumn{9}{@{}l}{\textit{A100 GPU (2 parties, loopback TCP)}} \\
+\multicolumn{3}{@{}l}{\textit{A100 GPU (2 parties, loopback TCP)}} \\
 \midrule
 \input{tables/a100_llm}\\
 \bottomrule
 \end{tabular}%
 }
-\end{table*}
+\end{table}
 
-\begin{table*}[t]
+\begin{table}[t]
 \centering
-\caption{Latency of elementary MPC primitives and nonlinearities across Intel Xeon CPU, Tesla T4 GPU, and A100 GPU (2 parties).}
+\caption{Latency of elementary MPC primitives and nonlinearities in \texttt{curl} mode across Intel Xeon CPU, Tesla T4 GPU, and A100 GPU (2 parties; PyTorch Curl inline \texttt{TFP} / PriX online phase).}
 \label{tab:all_hardware_ops}
-\resizebox{\textwidth}{!}{%
-\begin{tabular}{@{}lrrrr@{}}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lr@{}}
 \toprule
-\textbf{Operation (Shape)} & \textbf{CrypTen Approx.} & \textbf{Piecewise Poly} & \textbf{SHAFT (Fourier+ODE)} & \textbf{Curl Wavelet LUTs} \\
+\textbf{Operation (Shape)} & \textbf{PyTorch Curl / PriX Online (ms)} \\
 \midrule
-\multicolumn{5}{@{}l}{\textit{CPU: Intel Xeon @ 2.20 GHz}} \\
+\multicolumn{2}{@{}l}{\textit{CPU: Intel Xeon @ 2.20 GHz}} \\
 \midrule
 \input{tables/cpu_ops}\\
 \midrule
-\multicolumn{5}{@{}l}{\textit{Tesla T4 GPU}} \\
+\multicolumn{2}{@{}l}{\textit{Tesla T4 GPU}} \\
 \midrule
 \input{tables/gpu_ops}\\
 \midrule
-\multicolumn{5}{@{}l}{\textit{A100 GPU}} \\
+\multicolumn{2}{@{}l}{\textit{A100 GPU}} \\
 \midrule
 \input{tables/a100_ops}\\
 \bottomrule
 \end{tabular}%
 }
-\end{table*}
+\end{table}
 
 \begin{figure*}[t]
 \centering
 \includegraphics[width=\textwidth]{figures/fig3_crypten_speedup.pdf}
-\caption{PriX speedup over CrypTen across Transformer blocks and approximation modes on Intel Xeon CPU, Tesla T4 GPU, and NVIDIA A100 GPU (geometric mean speedups marked with dashed red lines).}
+\caption{PriX online-phase speedup over PyTorch Curl (CrypTen) in \texttt{curl} mode across Transformer blocks on Intel Xeon CPU, Tesla T4 GPU, and NVIDIA A100 GPU (geometric mean speedups marked with dashed red lines).}
 \label{fig:crypten_speedups}
 \end{figure*}
 

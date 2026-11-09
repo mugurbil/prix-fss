@@ -326,8 +326,16 @@ class TestPresetConfigs(unittest.TestCase):
         _, cfg = _load("curl")
         self.assertEqual(cfg.encoder.wavelet_method, "pywt")
         self.assertEqual(
-            (cfg.functions.inv_sqrt.lut_max_bits, cfg.functions.softmax.method),
-            (4, "composite"),
+            (
+                cfg.functions.exp.lut_max_bits,
+                cfg.functions.reciprocal.bior_size_bits,
+                cfg.functions.inv_sqrt.lut_max_bits,
+                cfg.functions.gelu.lut_max_bits,
+                cfg.functions.softmax.method,
+                cfg.mpc.cmp,
+                cfg.mpc.masked_weights,
+            ),
+            (6, 7, 1, 2, "composite", "gmw", False),
         )
         _, cfg = _load("sigma")
         self.assertEqual(cfg.encoder.haar_sampling, "left")

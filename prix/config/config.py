@@ -301,7 +301,7 @@ class PrixConfig:
         "default": "default.yaml",
         # 2-party FSS: FuseFSS spline gates + Wave-indexed spline LUTs
         "fss": "fss.yaml",
-        "curl": "curl.yaml",  # widened tables, for real checkpoints
+        "curl": "curl.yaml",  # Curl (CAMLIS 2024) wavelet LUTs + EGK
         "wave": "wave.yaml",  # Wave + PriX range-extended LayerNorm
         "sigma": "sigma.yaml",  # f=16, 64-bit comparisons
         "fusefss": "fusefss.yaml",  # FuseFSS fused spline gates on sigma

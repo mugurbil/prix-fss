@@ -9,7 +9,7 @@
 
 Figures produced:
 - paper/figures/fig1_teaser.pdf: Speedup teaser vs CrypTen across CPU, T4,
-  A100 (total & online)
+  A100 (PriX online phase)
 - paper/figures/fig3_crypten_speedup.pdf: Per-block speedup across CPU, T4,
   A100 with geomean lines
 - paper/figures/fig4_fss_landscape.pdf: Rounds vs online traffic Pareto
@@ -95,17 +95,17 @@ def load_json(filename):
 
 
 def _load_cpu_crypten():
-    """Load CPU CrypTen benchmark results (prefer Xeon, fallback EPYC)."""
-    modes = ("crypten", "poly", "shaft", "curl")
+    """Load CPU Curl/CrypTen benchmark results (prefer Xeon, fallback EPYC)."""
+    modes = ("curl",)
     for fname, label in (
         ("cpu_intel_xeon.json", "CPU (Intel Xeon @ 2.20 GHz)"),
         ("cpu_amd_epyc_7b12.json", "CPU (AMD EPYC)"),
     ):
         d = load_json(fname)
-        if d is not None and all(
-            m in d.get("crypten", {}) and m in d.get("prix", {}) for m in modes
-        ):
-            return d, label
+        if d is not None:
+            px_d = d.get("prix_online") or d.get("prix", {})
+            if all(m in d.get("crypten", {}) and m in px_d for m in modes):
+                return d, label
     return None, "CPU"
 
 
@@ -194,75 +194,51 @@ def plot_fig1_teaser():
     )
     ax1.grid(True, linestyle=":", alpha=0.6)
 
-    # Panel (b): Speedup over CrypTen across platforms
+    # Panel (b): Speedup over PyTorch Curl across platforms
     platforms = [cpu_label, "T4 GPU", "A100 GPU"]
-    total_speedups, online_speedups = [], []
+    online_speedups = []
     for d in [cpu, t4, a100]:
-        ts, os_list = [], []
-        for m in ["crypten", "poly", "shaft", "curl"]:
-            for b in d["prix"][m]["llm"]:
+        px_d = d.get("prix_online") or d.get("prix", {})
+        os_list = []
+        for m in ("curl",):
+            for b in px_d[m]["llm"]:
                 c_val = d["crypten"][m]["llm"][b]
-                p_val = d["prix"][m]["llm"][b]
+                p_val = px_d[m]["llm"][b]
                 c_s = c_val["total_s"] if isinstance(c_val, dict) else c_val
                 p_s = p_val["total_s"] if isinstance(p_val, dict) else p_val
-                ts.append(c_s / p_s)
-                if (
-                    "prix_online" in d
-                    and m in d["prix_online"]
-                    and b in d["prix_online"][m]["llm"]
-                ):
-                    po_val = d["prix_online"][m]["llm"][b]
-                    po_s = (
-                        po_val["total_s"]
-                        if isinstance(po_val, dict)
-                        else po_val
-                    )
-                    os_list.append(c_s / po_s)
-        total_speedups.append(float(np.exp(np.mean(np.log(ts)))))
-        online_speedups.append(
-            float(np.exp(np.mean(np.log(os_list))))
-            if os_list
-            else total_speedups[-1]
-        )
+                os_list.append(c_s / p_s)
+        online_speedups.append(float(np.exp(np.mean(np.log(os_list)))))
 
     y = np.arange(len(platforms))
-    h = 0.35
-    bars1 = ax2.barh(
-        y + h / 2,
-        total_speedups,
-        height=h,
-        label="PriX Total (incl. dealer)",
-        color="#1f77b4",
-        edgecolor="#0b3c61",
-    )
-    bars2 = ax2.barh(
-        y - h / 2,
+    h = 0.52
+    bars = ax2.barh(
+        y,
         online_speedups,
         height=h,
-        label="PriX Online-only",
-        color="#aec7e8",
-        edgecolor="#1f77b4",
+        label="PriX (online phase)",
+        color="#1f77b4",
+        edgecolor="#0b3c61",
     )
     ax2.axvline(
         1.0,
         color="#d62728",
         linestyle="--",
         linewidth=1.2,
-        label="CrypTen (1.0x)",
+        label="PyTorch Curl (1.0x)",
     )
     ax2.set_yticks(y)
     ax2.set_yticklabels(platforms, fontweight="bold", fontsize=8.0)
     ax2.invert_yaxis()
-    ax2.set_xlabel("Speedup over CrypTen (Geometric Mean)", fontsize=8.5)
+    ax2.set_xlabel("Speedup over PyTorch Curl (Geometric Mean)", fontsize=8.5)
     ax2.set_xlim(0, max(online_speedups) * 1.25)
     ax2.set_title(
-        "(b) Speedup Over CrypTen (Matched Math)",
+        "(b) Speedup Over PyTorch Curl (Matched Math)",
         fontweight="bold",
         fontsize=9.5,
     )
     ax2.grid(axis="x", linestyle=":", alpha=0.7)
 
-    for b in bars1:
+    for b in bars:
         w = b.get_width()
         ax2.text(
             w + 0.1,
@@ -273,17 +249,6 @@ def plot_fig1_teaser():
             fontsize=8.0,
             fontweight="bold",
             color="#0b3c61",
-        )
-    for b in bars2:
-        w = b.get_width()
-        ax2.text(
-            w + 0.1,
-            b.get_y() + b.get_height() / 2,
-            f"{w:.2f}x",
-            va="center",
-            ha="left",
-            fontsize=8.0,
-            color="#1f77b4",
         )
     ax2.legend(loc="lower right", fontsize=7.5, framealpha=0.92)
 
@@ -309,36 +274,27 @@ def plot_fig3_crypten_speedup():
 
     fig, axes = plt.subplots(1, 3, figsize=(11.5, 3.4), sharey=True, dpi=300)
     datasets = [(cpu, cpu_label), (t4, "T4 GPU"), (a100, "A100 GPU")]
-    modes = [
-        ("crypten", "CrypTen"),
-        ("poly", "Poly"),
-        ("shaft", "SHAFT"),
-        ("curl", "Curl"),
-    ]
-    mode_colors = [
-        PALETTE["crypten"],
-        PALETTE["poly"],
-        PALETTE["shaft"],
-        PALETTE["curl"],
-    ]
+    modes = [("curl", "Curl (PriX online vs. PyTorch)")]
+    mode_colors = [PALETTE["curl"]]
 
     for ax_idx, (d, title) in enumerate(datasets):
         ax = axes[ax_idx]
         x = np.arange(len(models))
-        w = 0.18
+        w = 0.45
         all_speedups = []
 
+        px_d = d.get("prix_online") or d.get("prix", {})
         for m_idx, (m, label) in enumerate(modes):
             sp = []
             for b_key, _ in models:
                 c_val = d["crypten"][m]["llm"][b_key]
-                p_val = d["prix"][m]["llm"][b_key]
+                p_val = px_d[m]["llm"][b_key]
                 c_s = c_val["total_s"] if isinstance(c_val, dict) else c_val
                 p_s = p_val["total_s"] if isinstance(p_val, dict) else p_val
                 ratio = c_s / p_s
                 sp.append(ratio)
                 all_speedups.append(ratio)
-            offset = (m_idx - 1.5) * w
+            offset = (m_idx - 0.5 * (len(modes) - 1)) * w
             ax.bar(
                 x + offset,
                 sp,
@@ -367,7 +323,7 @@ def plot_fig3_crypten_speedup():
         ax.set_ylim(0, 10.5)
         ax.grid(axis="y", linestyle=":", alpha=0.7)
         if ax_idx == 0:
-            ax.set_ylabel("Speedup over CrypTen (x)")
+            ax.set_ylabel("Speedup over PyTorch Curl (x)")
 
     handles, labels = axes[0].get_legend_handles_labels()
     fig.legend(
@@ -375,7 +331,7 @@ def plot_fig3_crypten_speedup():
         labels,
         loc="upper center",
         bbox_to_anchor=(0.5, 0.99),
-        ncol=6,
+        ncol=2,
         frameon=True,
         facecolor="#ffffff",
         edgecolor="#e0e0e0",
