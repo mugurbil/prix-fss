@@ -34,9 +34,10 @@ block (one inference):
                                    --online-only
   mae                     block error vs. float64
 
-Every run uses cryptographic PRNGs (cfg.mpc.prng="siphash24",
-cfg.mpc.fss_prg="chacha"); the dealer refuses anything else. Network settings
-(`--net
+Every run uses cryptographic PRNGs (defaulting to `cfg.mpc.prng="auto"`,
+`cfg.mpc.fss_prg="auto"`, i.e., AES-128-NI on x86_64 CPUs with AES-NI or
+ChaCha12 / SipHash-2-4 elsewhere); the dealer refuses anything else. Network
+settings (`--net
 local,lan,wan`) use `prix.run(network=...)` (the TCP transport's emulation),
 which applies to the dealer's transfer and the online phase alike.
 
@@ -87,7 +88,7 @@ NETS = (
     "lan",
     "wan",
 )
-SECURE = {"mpc.prng": "siphash24", "mpc.fss_prg": "chacha"}
+SECURE = {"mpc.prng": "auto", "mpc.fss_prg": "auto"}
 
 
 def _block(d, h, ffn):
@@ -177,12 +178,12 @@ def _party(model, n):
     return med
 
 
-def run_one(mode, model, n, net):
+def run_one(mode, model, n, net, prg_overrides=None):
     """Trace and run one dealer + online benchmark configuration."""
     import prix.dealer as dealer
 
     preset, ov = MODES[mode]
-    overrides = dict(ov, **SECURE)
+    overrides = {**ov, **SECURE, **(prg_overrides or {})}
     with prix.cfg.temp_override({}):
         prix.cfg.load_config(preset)
         for k, v in overrides.items():
@@ -209,7 +210,9 @@ def main():
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    ap.add_argument("--modes", default="default,sigma,wave,curl,shaft,crypten")
+    ap.add_argument(
+        "--modes", default="default,fss,fusefss,sigma,wave,curl,shaft,crypten"
+    )
     ap.add_argument("--models", default="bert_base,gpt2_64")
     ap.add_argument(
         "--n",
@@ -223,10 +226,29 @@ def main():
         help="comma list of local,lan,wan (first mode/model only for lan/wan)",
     )
     ap.add_argument(
+        "--prng",
+        default="auto",
+        help="cryptographic PRNG for shares/triples (default: auto)",
+    )
+    ap.add_argument(
+        "--fss-prg",
+        default="auto",
+        help="cryptographic PRG for FSS trees (default: auto)",
+    )
+    ap.add_argument(
+        "--fss-prg-rounds",
+        type=int,
+        default=None,
+        help="optional ChaCha round count when --fss-prg chacha is used",
+    )
+    ap.add_argument(
         "--out", default=os.path.join(HERE, "results", "dealer_cpu.json")
     )
     a = ap.parse_args()
     os.environ.setdefault("JAX_PLATFORMS", "cpu")
+    prg_ov = {"mpc.prng": a.prng, "mpc.fss_prg": a.fss_prg}
+    if a.fss_prg_rounds is not None:
+        prg_ov["mpc.fss_prg_rounds"] = a.fss_prg_rounds
     out = {}
     modes, models, nets = (
         a.modes.split(","),
@@ -236,12 +258,12 @@ def main():
     for mode in modes:
         for model in models:
             key = f"{mode}/{model}"
-            out[key] = {"secure": run_one(mode, model, a.n, "local")}
+            out[key] = {"secure": run_one(mode, model, a.n, "local", prg_ov)}
             if mode == modes[0] and model == models[0]:
                 for net in nets:
                     if net != "local":
                         out[key][f"secure_{net}"] = run_one(
-                            mode, model, a.n, net
+                            mode, model, a.n, net, prg_ov
                         )
             r = out[key]["secure"]
             print(

@@ -47,6 +47,8 @@ TASK_LABELS = {
 VARIANT_LABELS = {
     "default": "PriX default",
     "fss": "PriX FSS",
+    "fss_lut": "PriX FSS (LUT-only)",
+    "fusefss": "FuseFSS",
     "wave": "Wave",
     "sigma": "SIGMA",
     "sigma_ext": "SIGMA (ext.\\ LN)",

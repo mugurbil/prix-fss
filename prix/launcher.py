@@ -498,6 +498,7 @@ class MultiProcessLauncher:
         tls=None,
         dealer=None,
         pin_cores=None,
+        timeout=None,
     ):
         # Support both (world_size, evaluator_size, run_process_fn, fn_args)
         # and (world_size, run_process_fn, fn_args, cfg_file) signatures
@@ -607,6 +608,8 @@ class MultiProcessLauncher:
                 "session": secrets.token_hex(16),
                 "tls": tls,
             }
+            if timeout is not None and float(timeout) > 600.0:
+                comm_kwargs["timeout"] = float(timeout)
         if world_size == 2 and transport == "shm":
             shm_elems = InProcessCommunicator.SHM_SLOT_ELEMS
             shm_buffers = [
@@ -1018,6 +1021,7 @@ def run(
         tls=tls,
         dealer=dealer,
         pin_cores=pin_cores,
+        timeout=timeout,
     )
     from prix.communicator.tcp_communicator import network_env
 

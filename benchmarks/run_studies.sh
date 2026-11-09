@@ -21,11 +21,15 @@
 #                    numerics WP) + sigma/sigma_ext/default_lutonly on bert_base and bert_base_full,
 #                    3 sessions x 10 repeats; GLUE per-layer drift                                (~2 d)
 #   glue_full        full GLUE validation sets (MRPC 408, SST-2 872, MNLI-m 9815) for default,
-#                    sigma_ext, crypten, 4 shards x 6 pinned cores, resumable                   (~4-5 d)
+#                    fss, fusefss, sigma_ext, crypten, 4 shards x 6 pinned cores, resumable   (~4-5 d)
 #   glue_subset1000  stratified seeded 1000-example subsets (MRPC/SST-2: full split) for
 #                    wave, sigma, curl, shaft, poly                                          (~1.7 d)
-#   prg              {aes128, chacha12, chacha20} x {default, sigma,
-#                    wave}, bert_base + primitives, 10 repeats                               (~6 h)
+#   prg              {aes128, chacha12, chacha20} x {default, fss, fusefss,
+#                    sigma, wave}, bert_base + primitives, 10 repeats                      (~6 h)
+#   modern           modern LLM blocks (Gemma 2/3, Qwen3, SmolLM2, ViT-B/16) x 7 presets   (~35 min)
+#   moe              DeepSeek-V3/Moonlight MoE routing & top-k ablations                   (~25 min)
+#   dealer           OnlineDealerServer / offline bundles vs simulated dealer              (~25 min)
+#   crypten          PriX (JAX) vs CrypTen (PyTorch) head-to-head (needs CRYPTEN_ROOT)     (~2.5 h)
 #   training_mnist   MNIST logreg / MLP / LeNet, 3 epochs, PriX vs plaintext vs CrypTen,
 #                    identical init and batch order, test-accuracy curves                         (~4.5 h)
 #   trunc_failure    empirical truncation-failure rates on real checkpoints (probe mode:
@@ -82,7 +86,7 @@ ablation_variants() {  # default-mode ablation variants defined by the numerics 
 import sys
 sys.path.insert(0, "benchmarks")
 import benchmark_fss_modes as b
-print(",".join(["default", "default_lutonly", "sigma", "sigma_ext", *b.NUMERICS_ABLATION]))
+print(",".join(dict.fromkeys(["default", "fss", "default_lutonly", "sigma", "sigma_ext", *b.NUMERICS_ABLATION])))
 EOF
 }
 
@@ -152,8 +156,71 @@ stage_training_mnist() {
     return
   fi
   "$PY" benchmarks/benchmark_training.py --dataset mnist --models logreg,mlp,lenet --epochs 3 --eval-every 313 --iters 10 \
-    $PRG_FLAGS $LOADF --out "$OUT/training_mnist_cpu.json" || return 1
-  "$PY" benchmarks/benchmark_training.py --dataset synthetic --epochs 1 $PRG_FLAGS $LOADF --out "$OUT/training_cpu.json"
+    $PRG_FLAGS $LOADF --out "$OUT/training_mnist_cpu.json"
+}
+
+stage_modern() {
+  if [[ "$SMOKE" == "1" ]]; then
+    $FSS --modes default,fss --models smollm2_135m --skip-primitives --skip-sublayers --repeats 1 \
+      $PRG_FLAGS $LOADF --out "$OUT/fss_modern_cpu_${CPU}.json"
+    return
+  fi
+  $FSS --modes default,fss,wave,sigma,fusefss,curl,shaft \
+    --models gemma3_270m,gemma2_2b,qwen3_06b,smollm2_135m,vit_b16,smollm2_135m_full \
+    --skip-primitives --skip-sublayers --repeats 3 $PRG_FLAGS $LOADF \
+    --out "$OUT/fss_modern_cpu_${CPU}.json"
+}
+
+stage_moe() {
+  if [[ "$SMOKE" == "1" ]]; then
+    $FSS --modes default --models moonlight_moe --skip-primitives --skip-sublayers --repeats 1 --online-only \
+      --moe-routing oblivious --topk-method argmax $PRG_FLAGS $LOADF \
+      --out "$OUT/moe_oblivious_argmax_cpu_${CPU}.json"
+    return
+  fi
+  for r in oblivious revealed; do
+    for t in pairwise argmax; do
+      $FSS --modes default --models moonlight_moe --skip-primitives --skip-sublayers --repeats 3 --online-only \
+        --moe-routing "$r" --topk-method "$t" $PRG_FLAGS $LOADF \
+        --out "$OUT/moe_${r}_${t}_cpu_${CPU}.json" || return 1
+    done
+  done
+}
+
+stage_dealer() {
+  if [[ "$SMOKE" == "1" ]]; then
+    "$PY" benchmarks/benchmark_dealer.py --modes default,fss --models tiny --n 1 --net local $PRG_FLAGS \
+      --out "$OUT/dealer_cpu_${CPU}.json"
+    return
+  fi
+  "$PY" benchmarks/benchmark_dealer.py --net local,lan,wan $PRG_FLAGS --out "$OUT/dealer_cpu_${CPU}.json"
+}
+
+stage_crypten() {
+  local croot="${CRYPTEN_ROOT:-}"
+  if [[ -z "$croot" && -d "$ROOT/../curl" ]]; then
+    croot="$ROOT/../curl"
+  fi
+  if [[ -z "$croot" || ! -d "$croot" ]]; then
+    if [[ "$SMOKE" == "1" ]]; then
+      echo "stage_crypten: skipping SMOKE (set CRYPTEN_ROOT to a jimouris/curl checkout)"
+      return 0
+    fi
+    echo "stage_crypten FULL requires CRYPTEN_ROOT=/path/to/jimouris/curl" >&2
+    return 1
+  fi
+  local -a extra=()
+  local sroot="${SHAFT_ROOT:-$ROOT/baselines/third_party/shaft}"
+  [[ -d "$sroot" ]] && extra+=(--shaft-root "$sroot")
+  if [[ "$SMOKE" == "1" ]]; then
+    "$PY" benchmarks/benchmark_prix_vs_crypten.py --framework rotate --device cpu \
+      --modes crypten --warmup 0 --repeats 1 --llm-warmup 0 --llm-repeats 1 \
+      --crypten-root "$croot" "${extra[@]}" --out "$OUT/cpu_${CPU}.json" --overwrite
+    return
+  fi
+  "$PY" benchmarks/benchmark_prix_vs_crypten.py --framework rotate --device cpu \
+    --comm-stats --prix-online-only --repeats 5 --llm-repeats 5 \
+    --crypten-root "$croot" "${extra[@]}" --out "$OUT/cpu_${CPU}.json" --overwrite
 }
 
 stage_trunc_failure() {
@@ -169,7 +236,7 @@ stage_trunc_failure() {
 }
 
 stage_prg() {
-  local models="bert_base" reps=10 variants="default,sigma,wave" extra="--skip-sublayers"
+  local models="bert_base" reps=10 variants="default,fss,fusefss,sigma,wave" extra="--skip-sublayers"
   local prgs="aes128 chacha12 chacha20"
   # SMOKE: one primitive per PRG code path (AES-NI, ChaCha); the block dominates the run time
   if [[ "$SMOKE" == "1" ]]; then models=""; reps=2; variants="default"; extra="--skip-sublayers --n-prim 64 --primitives gelu"; prgs="aes128 chacha12"; fi
@@ -195,7 +262,7 @@ stage_real_weights() {
     return
   fi
   "$PY" benchmarks/real_weights.py --layers 2,6,12 --repeats 3 $PRG_FLAGS $LOADF --out "$OUT/real_weights_cpu_${CPU}.json" || return 1
-  "$PY" benchmarks/real_weights.py --models moonlight_16b --layers 1 --seq 32 --variants default,fss,sigma,curl,crypten \
+  "$PY" benchmarks/real_weights.py --models moonlight_16b --layers 1 --seq 32 --variants default,fss,fusefss,sigma,curl,crypten \
     --repeats 3 --online-only $PRG_FLAGS $LOADF --out "$OUT/real_weights_moe_cpu_${CPU}.json" || return 1
   "$PY" benchmarks/real_weights_attribution.py $PRG_FLAGS --out "$OUT/real_weights_attribution_cpu_${CPU}.json" || return 1
   "$PY" benchmarks/real_weights_attribution.py --gemma $PRG_FLAGS --out "$OUT/real_weights_attribution_gemma_cpu_${CPU}.json" || return 1
@@ -259,7 +326,7 @@ stage_tables() {  # every table from the stage outputs in $OUT, with the provena
   "$PY" benchmarks/make_tables.py --results-dir "$OUT" --tables-dir "$OUT/tables" --no-docs
 }
 
-STAGES_ALL="smoke fss_main ablation glue_full glue_subset1000 prg training_mnist trunc_failure real_weights accuracy ring_sweep network multihost tables"
+STAGES_ALL="smoke fss_main modern moe dealer ablation glue_full glue_subset1000 prg training_mnist trunc_failure real_weights accuracy ring_sweep network crypten multihost tables"
 
 run_stage() {
   local s="$1" t0 t1 rc

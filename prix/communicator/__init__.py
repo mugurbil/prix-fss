@@ -73,6 +73,7 @@ def _init(
     peers=None,
     tls=None,
     session=None,
+    timeout=None,
     **kwargs,
 ):
     """Select and initialize the communicator.
@@ -104,6 +105,8 @@ def _init(
             peers=peers,
             tls=tls,
             session=session,
+            timeout=timeout,
+            num_streams=kwargs.get("num_streams"),
         )
     else:
         cls.initialize(

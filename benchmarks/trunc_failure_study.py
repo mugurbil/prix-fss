@@ -89,12 +89,14 @@ N_LAYERS = {
     "gemma3_270m": 18,
     "gemma2_2b": 26,
 }
-# All on secure truncation: trunc_pr egk, except sigma_ars in sigma.
+# All on secure truncation: trunc_pr egk, except sigma_ars in sigma/fusefss.
 DEFAULT_PRESETS = (
-    "poly",
-    "curl",
     "default",
+    "fss",
+    "fusefss",
     "sigma",
+    "curl",
+    "poly",
 )
 F_BITS = 16
 

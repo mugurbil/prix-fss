@@ -3,9 +3,9 @@
 Every table on this page is generated from `benchmarks/results/*.json` by `python benchmarks/make_tables.py`; the same files feed the paper. [`docs/provenance.md`](provenance.md) lists which script and commit produced each one.
 
 > [!NOTE]
-> These numbers have not yet been regenerated with the current code. Regenerate them with `bash benchmarks/run_studies.sh <stage>` (`SMOKE=1` for a quick check; stages `fss_main`, `ablation`, `glue_full`, `glue_subset1000`, `prg`, `training_mnist`, `trunc_failure`, `real_weights`, `network`, `multihost`, `tables`) and `make tables`. The CrypTen comparison (§1), accuracy ranges, ring sweep and dealer costs have their own scripts (`benchmark_prix_vs_crypten.py`, `accuracy_sweep.py`, `ring_sweep.py`, `benchmark_dealer.py`).
+> These numbers have not yet been regenerated with the current code. Regenerate them with `bash benchmarks/run_studies.sh <stage>` (`SMOKE=1` for a quick check; stages `fss_main`, `modern`, `moe`, `dealer`, `ablation`, `glue_full`, `glue_subset1000`, `prg`, `training_mnist`, `trunc_failure`, `real_weights`, `accuracy`, `ring_sweep`, `network`, `crypten`, `multihost`, `tables`) and `make tables`.
 
-CPU runner for §1: `CRYPTEN_ROOT=/path/to/jimouris/curl bash benchmarks/run_night.sh`; GPU numbers come from the two Colab notebooks ([05](../examples/05_prix_vs_crypten_gpu.ipynb), [06](../examples/06_fss_modes_gpu.ipynb)).
+CPU runner for §1: `CRYPTEN_ROOT=/path/to/jimouris/curl bash benchmarks/run_studies.sh crypten`; GPU numbers come from the two Colab notebooks ([05](../examples/05_prix_vs_crypten_gpu.ipynb), [06](../examples/06_fss_modes_gpu.ipynb)).
 
 ### How results are produced
 
@@ -20,9 +20,9 @@ CPU runner for §1: `CRYPTEN_ROOT=/path/to/jimouris/curl bash benchmarks/run_nig
 
 ## 1. PriX (JAX) vs. CrypTen (PyTorch)
 
-The PyTorch baseline is [jimouris/curl](https://github.com/jimouris/curl) (the CrypTen fork that is the reference implementation of Curl and Fission) augmented with the [SHAFT](https://github.com/andeskyl/SHAFT) reference functions (the SHAFT shim is faithful to upstream, including its trigonometric-triple mask $t \in [0, P)$: opening $x - t$ reveals $x$ to within one period $P$, and under TFP rank 0 learns $x$ exactly; a secure mask has the same online cost, so the timings stand, and PriX's own `shaft` mode draws $t$ over the whole ring); the `poly` functions (PUMA has no CrypTen version) are ports of PriX's algorithms. Both frameworks run the same five modes with identical configuration; CrypTen communicates through `gloo`, PriX through its own peer-to-peer TCP transport.
+The PyTorch baseline is [jimouris/curl](https://github.com/jimouris/curl) (the CrypTen fork that is the reference implementation of Curl) augmented with the [SHAFT](https://github.com/andeskyl/SHAFT) reference functions (the SHAFT shim is faithful to upstream, including its trigonometric-triple mask $t \in [0, P)$: opening $x - t$ reveals $x$ to within one period $P$, and under TFP rank 0 learns $x$ exactly; a secure mask has the same online cost, so the timings stand, and PriX's own `shaft` mode draws $t$ over the whole ring); the `poly` functions (PUMA has no CrypTen version) are ports of PriX's algorithms. Both frameworks run the same four shared modes with identical configuration; CrypTen communicates through `gloo`, PriX through its own peer-to-peer TCP transport.
 
-<p align="center"><img src="figures/llm_latency.png" alt="GPT-2 block latency, CrypTen vs PriX, CPU and GPU, five modes" width="95%"/></p>
+<p align="center"><img src="figures/llm_latency.png" alt="GPT-2 block latency, CrypTen vs PriX, CPU and GPU, four shared modes" width="95%"/></p>
 <p align="center"><img src="figures/llm_speedup.png" alt="PriX speedup over CrypTen on five Transformer blocks" width="95%"/></p>
 <p align="center"><img src="figures/primitive_speedup.png" alt="PriX speedup over CrypTen on ten primitives" width="95%"/></p>
 

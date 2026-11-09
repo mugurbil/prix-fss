@@ -1071,6 +1071,8 @@ def fss_default_ablation_table(d):
         return
     keys = [
         ("default", r"PriX default"),
+        ("fss_lut", r"PriX FSS, LUT-only (\texttt{fss\_lut})"),
+        ("fss", r"PriX FSS (\texttt{fss})"),
         ("default_lutonly", r"-- tail gating (\texttt{default\_lutonly})"),
         ("default_haar", r"-- 1st-order splines (\texttt{default\_haar})"),
         (
@@ -1233,9 +1235,33 @@ def dealer_tables(d):
         sub in host_display.lower() for sub in ("google", "corp", "internal")
     ):
         host_display = "linux-workstation"
+    prg_labels = {
+        "aes128-ni": "AES-128-NI",
+        "aes128": "AES-128-NI",
+        "siphash24": "SipHash-2-4",
+        "chacha12": "ChaCha12",
+        "chacha_12": "ChaCha12",
+        "chacha20": "ChaCha20",
+        "chacha_20": "ChaCha20",
+    }
+    prg_names = []
+    for _, entry_env in entries:
+        prg_block = (entry_env or {}).get("prg") or {}
+        prof = prg_block.get("profile") or prg_block
+        for field in ("prng_effective", "fss_prg_effective"):
+            tag = str(prof.get(field) or "").strip().lower()
+            if tag and tag in prg_labels:
+                lbl = prg_labels[tag]
+                if lbl not in prg_names:
+                    prg_names.append(lbl)
+    prg_desc = (
+        f"cryptographic PRNGs ({', '.join(prg_names)})"
+        if prg_names
+        else "cryptographic PRNGs"
+    )
     notes = [
         f"2 parties, one block per inference, CPU (`{host_display}`), "
-        f"cryptographic PRNGs (SipHash-2-4, ChaCha12), medians of "
+        f"{prg_desc}, medians of "
         f"{env.get('n')} inferences, commit `{env.get('git_commit')}`. "
         f"Receive and online times are on loopback."
     ]
@@ -1904,6 +1930,8 @@ PRG_CONFIGS = [
 ]
 PRG_VARIANTS = [
     ("default", "PriX default"),
+    ("fss", "PriX FSS"),
+    ("fusefss", "FuseFSS"),
     ("sigma", "SIGMA"),
     ("wave", "Wave"),
 ]
@@ -1921,7 +1949,7 @@ _PRG_TAGS = {
 def _prg_runs():
     """Return {prg: results} from fss_prg_<key>[_<cpu>].json.
 
-    Also reads run_night.sh's fss_prg_cost_cpu_<key>.json.
+    Also accepts legacy fss_prg_cost_cpu_<key>.json.
     """
     runs = {}
     for k, _ in PRG_CONFIGS:
@@ -2460,10 +2488,7 @@ def main(argv=None):
     fss_md = fss_tables(
         load("fss_modes_cpu.json"), load("fss_modes_cpu_online.json")
     )
-    fss_default_ablation_table(
-        load("fss_default_ablation_cpu_intel_xeon.json")
-        or load("fss_default_ablation_cpu.json")
-    )
+    fss_default_ablation_table(load("fss_default_ablation_cpu.json"))
     docs_bench = os.path.join(ROOT, "docs", "benchmarks.md")
     if fss_md:
         replace_block(

@@ -1134,6 +1134,62 @@ def _install_poly_into_curl():
     approx_mod._poly_installed = True
 
 
+def _shim_baseline_llama():
+    """Patch Curl's Llama.__init__ in memory to honor `embed_dim`/`head_dim`."""
+    from examples.llms.models import llama as llama_mod
+
+    Llama = llama_mod.Llama
+    if getattr(Llama, "_prix_shimmed", False):
+        return
+
+    def _llama_init(
+        self,
+        embed_dim,
+        head_dim,
+        n_layers,
+        n_kv_heads,
+        vocab_size,
+        multiple_of,
+        ffn_dim_multiplier,
+        seq_len,
+        full=False,
+        cache=False,
+    ):
+        super(Llama, self).__init__()
+        self.full = full
+        self.embed_dim, self.head_dim = embed_dim, head_dim
+        self.config = llama_mod.LlamaConfig(
+            self.embed_dim,
+            n_layers,
+            self.head_dim,
+            n_kv_heads,
+            vocab_size,
+            multiple_of,
+            ffn_dim_multiplier,
+            1e-05,
+            500000.0,
+            self.embed_dim // self.head_dim,
+            seq_len,
+            True,
+        )
+        self.layers = llama_mod.nn.ModuleList(
+            [
+                llama_mod.Transformer(self.config, cache)
+                for _ in range(self.config.n_layers)
+            ]
+        )
+        if full:
+            self.embedding = llama_mod.nn.Embedding(
+                self.config.vocab_size, self.config.dim
+            )
+            self.output = llama_mod.nn.Linear(
+                self.config.dim, self.config.vocab_size, bias=False
+            )
+
+    Llama.__init__ = _llama_init
+    Llama._prix_shimmed = True
+
+
 def _run_baseline_worker(a):
     backend = a.get("backend", "curl")
     _apply_baseline_runtime_shims(backend)
@@ -1160,6 +1216,7 @@ def _run_baseline_worker(a):
             MPCTensor.chunk = _chunk
         sys.modules["curl"] = crypten
         sys.modules["curl.nn"] = crypten.nn
+        _shim_baseline_llama()
 
         _run_workload(
             a,
@@ -1186,6 +1243,13 @@ def _run_baseline_worker(a):
                 party_name=str(os.environ.get("RANK", "0")),
                 device=torch.device(device),
             )
+        if cuda:
+            for gen_map in curl.generators.values():
+                gen = gen_map.get(torch.device(device))
+                if gen is not None:
+                    gen_map[torch.device("cuda")] = gen
+                    gen_map[torch.device("cuda", 0)] = gen
+        _shim_baseline_llama()
         _run_workload(
             a,
             "crypten",

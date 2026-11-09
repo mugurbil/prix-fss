@@ -197,6 +197,9 @@ cython_debug/
 # PriX runtime caches
 prix/tuple_cache/
 benchmarks/results/_*
+benchmarks/results/.staging_*
+benchmarks/results/*.ckpt/
+benchmarks/results/tables_staging/
 
 # LaTeX build artifacts
 paper/*.aux

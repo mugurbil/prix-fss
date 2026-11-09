@@ -81,7 +81,14 @@ def load_json(filename):
     """Load a benchmark result JSON file from `RESULTS`, or return None."""
     p = os.path.join(RESULTS, filename)
     if not os.path.exists(p):
-        print(f"Warning: {p} not found", file=sys.stderr)
+        import make_tables
+
+        p = make_tables.resolve(filename)
+    if not p or not os.path.exists(p):
+        print(
+            f"Warning: {os.path.join(RESULTS, filename)} not found",
+            file=sys.stderr,
+        )
         return None
     with open(p) as f:
         return json.load(f)

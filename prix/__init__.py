@@ -482,6 +482,7 @@ def init(
     tls=None,
     session=None,
     network=None,
+    timeout=None,
 ):
     """Initialize PriX runtime and communication backends.
 
@@ -553,6 +554,7 @@ def init(
         peers=peers,
         tls=tls,
         session=session,
+        timeout=timeout,
     )
     if cfg.communicator.get("verbose", False):
         comm.get().set_verbosity(True)

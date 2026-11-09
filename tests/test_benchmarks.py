@@ -487,7 +487,9 @@ def test_make_tables_check_leaves_docs_alone(tmp_path):
     assert not (tmp_path / "tab").exists()
 
 
-@pytest.mark.parametrize("script", ["run_studies.sh", "run_glue_night.sh"])
+@pytest.mark.parametrize(
+    "script", ["run_studies.sh", "run_network.sh", "run_glue_full.sh"]
+)
 def test_study_scripts_have_no_machine_specific_paths(script):
     with open(os.path.join(BENCH, script)) as f:
         assert "/usr/local/google/" not in f.read()
@@ -1671,3 +1673,227 @@ def test_comparisons_driver_smoke(tmp_path):
     assert res["fss_ltz_48"]["preproc_bytes_per_elem"] == 672.25
     assert res["gate3_shared_r_neg_48"]["online_rounds"] == 2
     assert res["gate3_shared_r_neg_48"]["online_bytes_per_elem"] == 11.375
+
+
+def test_plot_paper_load_json_resolves_slugged_files(tmp_path, monkeypatch):
+    """Verify plot_paper.load_json falls back to host-slugged files."""
+    import json
+
+    import make_tables as mt
+    import plot_paper as pp
+
+    monkeypatch.setattr(pp, "RESULTS", str(tmp_path))
+    monkeypatch.setattr(mt, "RES", str(tmp_path))
+    payload = {"default": {"ok": 1}, "_env": {"git": {"commit": "abc"}}}
+    (tmp_path / "fss_modes_cpu_testcpu.json").write_text(json.dumps(payload))
+    loaded = pp.load_json("fss_modes_cpu.json")
+    assert loaded == payload
+
+
+def test_colab_fss_gpu_notebook_modes_and_filenames():
+    """Verify notebook 06 uses the 7 FSS_COLS presets and expected outputs."""
+    import json
+    import re
+
+    import make_tables as mt
+
+    nb_path = os.path.join(ROOT, "examples", "06_fss_modes_gpu.ipynb")
+    with open(nb_path) as f:
+        nb = json.load(f)
+    src = "\n".join("".join(c.get("source", [])) for c in nb["cells"])
+    m = re.search(r'MODES\s*=\s*"([^"]+)"', src)
+    assert m is not None
+    assert set(m.group(1).split(",")) == {k for k, _, _ in mt.FSS_COLS}
+    assert "fss_modes_gpu_t4_online.json" in src
+    assert "fss_modes_gpu_online.json" in src
+    assert "fss_modes_{device_flag}_online.json" not in src
+
+
+def test_ablation_includes_fss_and_fss_lut(tmp_path, monkeypatch):
+    """Verify ablation helper and table include fss and fss_lut."""
+    import subprocess
+
+    import make_tables as mt
+
+    monkeypatch.setattr(mt, "TABLES", str(tmp_path))
+    sample = {
+        k: {
+            "models": {
+                "bert_base": {
+                    "rounds": 48,
+                    "online_bytes_1p": 1e6,
+                    "key_bytes_1p_l128": 1e9,
+                    "mae": 1e-3,
+                },
+                "bert_base_full": {"mae": 2e-3},
+            }
+        }
+        for k in ("default", "fss_lut", "fss")
+    }
+    mt.fss_default_ablation_table(sample)
+    tex = (tmp_path / "fss_default_ablation.tex").read_text()
+    assert r"\texttt{fss\_lut}" in tex
+    assert r"\texttt{fss}" in tex
+
+    out = subprocess.check_output(
+        [
+            "bash",
+            "-c",
+            'eval "$(sed -n "/^ablation_variants()/,/^}/p" '
+            'benchmarks/run_studies.sh)"; ablation_variants',
+        ],
+        cwd=ROOT,
+        env={**os.environ, "PY": sys.executable},
+        text=True,
+    )
+    variants = out.strip().splitlines()[-1].split(",")
+    assert "fss_lut" in variants
+    assert "fss" in variants
+
+
+def _noop_launcher_fn():
+    return None
+
+
+def _close_launcher_pipes(launcher):
+    for pipe in (launcher._result_recv, launcher._result_send):
+        pipe.close()
+    for r_conn, w_conn in launcher._error_pipes.values():
+        r_conn.close()
+        w_conn.close()
+    for q in launcher._ipc_refs[0]:
+        q.close()
+
+
+def test_dealer_tables_reports_recorded_prg_names(tmp_path, monkeypatch):
+    """Verify dealer_tables derives PRG names dynamically from provenance."""
+    import make_tables as mt
+
+    monkeypatch.setattr(mt, "TABLES", str(tmp_path))
+    env = {
+        "git": {"commit": "abc", "diff_sha256": None},
+        "cfg_hash": "h1",
+        "host": "workstation",
+        "n": 3,
+        "git_commit": "abc",
+        "prg": {
+            "secure": True,
+            "prng_effective": "aes128-ni",
+            "fss_prg_effective": "aes128-ni",
+        },
+    }
+    sample = {
+        "_env": env,
+        "default/tiny": {
+            "secure": {
+                "_env": env,
+                "gen_s": 0.5,
+                "bundle_mb_1p": 10.0,
+                "key_mb_1p_l128": 1.0,
+                "setup_mb_1p": 2.0,
+                "recv_s": 0.1,
+                "prepare_s": 0.05,
+                "online_s": 0.2,
+                "rounds": 48,
+            }
+        },
+    }
+    md = mt.dealer_tables(sample)
+    assert md is not None
+    assert "AES-128-NI" in md
+    assert "SipHash-2-4" not in md
+
+
+def test_launcher_forwards_large_timeout_to_tcp_comm():
+    """Verify MultiProcessLauncher forwards timeout > 600s to TCP comm."""
+    from prix.launcher import MultiProcessLauncher
+
+    l_big = MultiProcessLauncher(
+        2, 0, _noop_launcher_fn, transport="tcp", timeout=7200
+    )
+    try:
+        assert l_big._ipc_refs[2][3]["timeout"] == 7200.0
+    finally:
+        _close_launcher_pipes(l_big)
+
+    l_small = MultiProcessLauncher(
+        2, 0, _noop_launcher_fn, transport="tcp", timeout=300
+    )
+    try:
+        assert "timeout" not in l_small._ipc_refs[2][3]
+    finally:
+        _close_launcher_pipes(l_small)
+
+
+def test_shim_baseline_llama_respects_embed_dim(monkeypatch):
+    """Verify _shim_baseline_llama patches hardcoded 2048/32 dimensions."""
+    import types
+
+    import benchmark_prix_vs_crypten as bpvc
+
+    llama_mod = types.ModuleType("examples.llms.models.llama")
+
+    class _BaseModule:
+        def __init__(self):
+            self.inited = True
+
+    class _FakeConfig:
+        def __init__(self, *args):
+            self.args = args
+            self.n_layers = 1
+            self.dim = args[0]
+            self.vocab_size = args[4]
+
+    class _FakeLlama(_BaseModule):
+        def __init__(
+            self,
+            embed_dim,
+            head_dim,
+            n_layers,
+            n_kv_heads,
+            vocab_size,
+            multiple_of,
+            ffn_dim_multiplier,
+            seq_len,
+            full=False,
+            cache=False,
+        ):
+            super().__init__()
+            self.embed_dim, self.head_dim = 2048, 32
+
+    fake_nn = types.SimpleNamespace(
+        ModuleList=lambda items: list(items),
+        Embedding=lambda *a: None,
+        Linear=lambda *a, **kw: None,
+    )
+    llama_mod.Llama = _FakeLlama
+    llama_mod.LlamaConfig = _FakeConfig
+    llama_mod.Transformer = lambda cfg, cache: (cfg, cache)
+    llama_mod.nn = fake_nn
+
+    pkg_examples = types.ModuleType("examples")
+    pkg_llms = types.ModuleType("examples.llms")
+    pkg_models = types.ModuleType("examples.llms.models")
+    pkg_models.llama = llama_mod
+    pkg_llms.models = pkg_models
+    pkg_examples.llms = pkg_llms
+
+    monkeypatch.setitem(sys.modules, "examples", pkg_examples)
+    monkeypatch.setitem(sys.modules, "examples.llms", pkg_llms)
+    monkeypatch.setitem(sys.modules, "examples.llms.models", pkg_models)
+    monkeypatch.setitem(sys.modules, "examples.llms.models.llama", llama_mod)
+
+    bpvc._shim_baseline_llama()
+    model = _FakeLlama(
+        embed_dim=768,
+        head_dim=12,
+        n_layers=1,
+        n_kv_heads=4,
+        vocab_size=32000,
+        multiple_of=256,
+        ffn_dim_multiplier=1.0,
+        seq_len=16,
+    )
+    assert model.embed_dim == 768
+    assert model.head_dim == 12
+    assert model.config.dim == 768
