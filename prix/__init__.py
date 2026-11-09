@@ -91,6 +91,7 @@ from prix.evaluator import EvaluatorClient  # noqa: E402
 from prix.evaluator import EvaluatorServer  # noqa: E402
 from prix.random import PRNGGenerator  # noqa: E402
 from prix.random import generate_kbit_random_tensor  # noqa: E402
+from prix.random import set_session_device as _rnd_set_session_device  # noqa: E402
 
 _autograd.install()
 from prix import optim  # noqa: E402
@@ -289,6 +290,27 @@ def _apply_overrides(overrides):
     cfg.check_known_keys(resolved)
     for k, v in resolved.items():
         setattr(cfg, k, v)
+
+
+def _load_config_keeping_opt_ins(cfg_file, overrides=None):
+    """Loads `cfg_file`, keeping the caller's explicit opt-ins.
+
+    Presets do not choose the dealer, so loading one must not undo the
+    simulated-dealer opt-in (`mpc.simulated_dealer` with `mpc.dealer:
+    "simulated"`, as `provenance.use_simulated_dealer()` sets them) or the
+    Fission opt-in made before it. Keys named in `overrides` win.
+    """
+    overrides = overrides or {}
+    prev_sim = bool(getattr(cfg.mpc, "simulated_dealer", False))
+    prev_dealer = cfg.mpc.get("dealer", None)
+    prev_fission = bool(cfg.mpc.get("allow_fission_reveal", False))
+    cfg.load_config(cfg_file)
+    if prev_sim and "mpc.simulated_dealer" not in overrides:
+        cfg.mpc.simulated_dealer = True
+        if prev_dealer == "simulated" and "mpc.dealer" not in overrides:
+            cfg.mpc.dealer = "simulated"
+    if prev_fission and "mpc.allow_fission_reveal" not in overrides:
+        cfg.mpc.allow_fission_reveal = True
 
 
 def _uses_fission():
@@ -509,18 +531,8 @@ def init(
     if mode is not None and cfg_file is None:
         cfg_file = mode
 
-    prev_sim = bool(getattr(cfg.mpc, "simulated_dealer", False))
-    prev_fission = bool(cfg.mpc.get("allow_fission_reveal", False))
     if cfg_file is not None:
-        cfg.load_config(cfg_file)
-        if prev_sim and (
-            overrides is None or "mpc.simulated_dealer" not in overrides
-        ):
-            cfg.mpc.simulated_dealer = True
-        if prev_fission and (
-            overrides is None or "mpc.allow_fission_reveal" not in overrides
-        ):
-            cfg.mpc.allow_fission_reveal = True
+        _load_config_keeping_opt_ins(cfg_file, overrides)
     _apply_overrides(overrides)
 
     if comm.is_initialized():
@@ -562,6 +574,7 @@ def init(
     rank = comm.get().get_rank()
     if rank < comm.get().get_world_size():
         dealer.check_dealer_security(comm.get().get_world_size())
+        _rnd_set_session_device(device)
         _setup_prng()
         LookupTables(device=device)
         if mode_name == "online" and comm.get().get_world_size() > 1:
@@ -586,6 +599,7 @@ def init_thread(rank, world_size, evaluator_size=0, device="cpu"):
     if rank < world_size:
         dealer.set_single_party_session(int(world_size) == 1)
         dealer.check_dealer_security(world_size)
+        _rnd_set_session_device(device)
         _setup_prng()
         LookupTables(device=device)
 
@@ -614,6 +628,7 @@ def uninit():
     dealer.reset_dealer_session()
     dealer.reset_weight_registry()
     clear_agreed_tags()
+    _rnd_set_session_device(None)
 
 
 def is_initialized():
@@ -648,17 +663,9 @@ def serve(
         )
     overrides = comm_kwargs.pop("overrides", None)
     if cfg_file is not None or mode is not None:
-        prev_sim = bool(getattr(cfg.mpc, "simulated_dealer", False))
-        prev_fission = bool(cfg.mpc.get("allow_fission_reveal", False))
-        cfg.load_config(cfg_file if cfg_file is not None else mode)
-        if prev_sim and (
-            overrides is None or "mpc.simulated_dealer" not in overrides
-        ):
-            cfg.mpc.simulated_dealer = True
-        if prev_fission and (
-            overrides is None or "mpc.allow_fission_reveal" not in overrides
-        ):
-            cfg.mpc.allow_fission_reveal = True
+        _load_config_keeping_opt_ins(
+            cfg_file if cfg_file is not None else mode, overrides
+        )
         cfg_file = mode = None
     _apply_overrides(overrides)
     if dealer is not None:

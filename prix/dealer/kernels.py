@@ -419,3 +419,46 @@ def _sim_trig_triple_jit(
         v = jnp.round(jnp.cos(angles) * jnp.float32(scale)).astype(DATATYPE)
         return diff_t + t, diff_u + u, diff_v + v
     return diff_t, diff_u, diff_v
+
+
+@prng_jit(
+    static_argnames=(
+        "n",
+        "p",
+        "nbits",
+        "index_shift",
+        "poly_shift",
+        "poly_nbits",
+        "is_rank0",
+    )
+)
+def _sim_spline_key_jit(
+    c_glob,
+    c0,
+    c1,
+    s_glob,
+    s0,
+    s1,
+    n,
+    p,
+    nbits,
+    index_shift,
+    poly_shift,
+    poly_nbits,
+    is_rank0,
+):
+    """FuseFSS spline-gate key: masks, root seeds, DCF keys and shares."""
+    from prix.fss import seed_from_raw
+    from prix.fss import spline as fss_spline
+
+    glob = _prg_raw(s_glob, c_glob, (5, n))
+    r = glob[0]
+    k0 = seed_from_raw(glob[1], glob[2])
+    k1 = seed_from_raw(glob[3], glob[4])
+    rho, cw_all, v_cw_all, g_cw = fss_spline.spline_gen_jit(
+        r, k0, k1, nbits, p, index_shift, poly_shift, poly_nbits
+    )
+    diff = _prg_raw(s0, c0, (1 + p, n)) - _prg_raw(s1, c1, (1 + p, n))
+    if is_rank0:
+        return diff[0] + r, diff[1:].T + rho, k0, cw_all, v_cw_all, g_cw
+    return diff[0], diff[1:].T, k1, cw_all, v_cw_all, g_cw

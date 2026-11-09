@@ -23,9 +23,10 @@ bit-identical streams and parties may freely mix both paths
     (XLA / NumPy).
   - "siphash24":  SipHash-2-4 as a counter-mode PRF keyed with the full 128-bit
     key.
-  - "auto" (default): "aes128-ni" on the CPU backend when AES-NI is available,
-    else "chacha12". `prix.init` cross-checks the resolved tag between the
-    parties.
+  - "auto" (default): "aes128-ni" when the session computes on CPU (the
+    `prix.init(device=...)` platform, else JAX's default backend) and AES-NI
+    is available, else "chacha12". `prix.init` cross-checks the resolved tag
+    between the parties.
 
 Requesting AES when it is unavailable raises; there is no silent fallback.
 """
@@ -122,9 +123,42 @@ def clear_agreed_tags():
 
 _BACKEND_IS_CPU = []
 
+# Platform of the device the session computes on ("cpu", "gpu", ...), set by
+# `prix.init(device=...)`; None means JAX's default backend.
+_SESSION_PLATFORM = []
+
+
+def _device_platform(device):
+    """The platform of a device spec, or None if it names no device."""
+    dev = resolve_device(device)
+    if dev is None:
+        return None
+    if isinstance(dev, jax.sharding.Sharding):
+        platforms = {d.platform for d in dev.device_set}
+        return platforms.pop() if len(platforms) == 1 else None
+    return dev.platform
+
+
+def set_session_device(device):
+    """Resolves "auto" PRGs for the session's `device`.
+
+    None means JAX's default backend. A CPU session on a GPU host thus still
+    uses AES-NI.
+    """
+    _SESSION_PLATFORM.clear()
+    platform_name = _device_platform(device)
+    if platform_name is not None:
+        _SESSION_PLATFORM.append(platform_name)
+
 
 def _backend_is_cpu():
-    """Returns True if JAX's default backend is CPU (cached per process)."""
+    """Returns True if the session computes on CPU.
+
+    That is the platform of `prix.init(device=...)`, else JAX's default
+    backend (cached per process).
+    """
+    if _SESSION_PLATFORM:
+        return _SESSION_PLATFORM[0] == "cpu"
     if not _BACKEND_IS_CPU:
         try:
             _BACKEND_IS_CPU.append(jax.default_backend() == "cpu")

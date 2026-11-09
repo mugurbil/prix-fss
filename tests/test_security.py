@@ -311,6 +311,32 @@ class TestPRGs(unittest.TestCase):
         finally:
             rand._AES_LIB, rand._AES_ERROR = saved
 
+    def test_auto_resolution_follows_session_device(self):
+        """'auto' follows the `prix.init(device=...)` platform, not JAX's
+        default backend: a CPU session on a GPU host keeps AES-NI and a GPU
+        session uses ChaCha12."""
+        from prix.fss import resolve_fss_prg_tag
+
+        try:
+            with mock.patch.object(rand, "_device_platform", lambda d: "gpu"):
+                rand.set_session_device("cuda")
+            self.assertFalse(rand._backend_is_cpu())
+            self.assertEqual(
+                rand.resolve_prng_tag("auto", agreed=False), "chacha12"
+            )
+            self.assertEqual(
+                resolve_fss_prg_tag("auto", agreed=False), "chacha12"
+            )
+            rand.set_session_device("cpu")
+            self.assertTrue(rand._backend_is_cpu())
+            if rand.aes_available():
+                self.assertEqual(
+                    resolve_fss_prg_tag("auto", agreed=False), "aes128-ni"
+                )
+        finally:
+            rand.set_session_device(None)
+        self.assertEqual(rand._backend_is_cpu(), jax.default_backend() == "cpu")
+
     def test_prgs_outside_allowlist_are_rejected(self):
         """Only allowlisted PRG tags pass, locally or agreed with peers."""
         from prix.dealer import check_prg_security

@@ -518,23 +518,17 @@ class MultiProcessLauncher:
 
         # Loading a preset for this run must not mutate the caller's config
         # (e.g. run(..., mode="fission") leaving later runs in fission mode).
+        import prix
+        from prix import dealer as _dealer
+
         caller_config = None
         if cfg_file is not None:
             caller_config = copy.deepcopy(
                 object.__getattribute__(cfg, "config")
             )
-            prev_sim = bool(getattr(cfg.mpc, "simulated_dealer", False))
-            prev_fission = bool(cfg.mpc.get("allow_fission_reveal", False))
-            cfg.load_config(cfg_file)
-            if prev_sim:
-                cfg.mpc.simulated_dealer = True
-            if prev_fission:
-                cfg.mpc.allow_fission_reveal = True
+            prix._load_config_keeping_opt_ins(cfg_file)
 
         # Refuse in caller's process so the error names the cause.
-        import prix
-        from prix import dealer as _dealer
-
         try:
             prix._check_fss_world_size(world_size)
             prix._check_fission_opt_in()

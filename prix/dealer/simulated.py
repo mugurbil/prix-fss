@@ -33,6 +33,7 @@ from prix.dealer.kernels import _sim_mul_triple_jit
 from prix.dealer.kernels import _sim_one_hot_jit
 from prix.dealer.kernels import _sim_onehot_cmp_jit
 from prix.dealer.kernels import _sim_spk_triples_jit
+from prix.dealer.kernels import _sim_spline_key_jit
 from prix.dealer.kernels import _sim_square_and_pre_jit
 from prix.dealer.kernels import _sim_square_jit
 from prix.dealer.kernels import _sim_trig_triple_jit
@@ -40,7 +41,6 @@ from prix.encoder import DATATYPE
 from prix.encoder import replicated_device
 from prix.encoder import to_jax
 from prix.encoder import use_fused_kernels
-from prix.random import _prg_raw
 from prix.random import generate_kbit_random_tensor_np
 from prix.random import generate_random_ring_element
 from prix.random import generate_random_ring_element_np
@@ -710,7 +710,6 @@ class SimulatedDealer(Dealer):
         the correction words.
         """
         import prix
-        from prix.fss import seed_from_raw
         from prix.fss import spline as fss_spline
 
         if device is None:
@@ -725,22 +724,24 @@ class SimulatedDealer(Dealer):
         s_glob, c_glob = g_glob.next_offset(5 * n)
         s0, c0 = g0.next_offset((1 + p) * n)
         s1, c1 = g1.next_offset((1 + p) * n)
-        glob = _prg_raw(s_glob, c_glob, (5, n))
-        r = glob[0]
-        k0 = seed_from_raw(glob[1], glob[2])
-        k1 = seed_from_raw(glob[3], glob[4])
         shift, poly_shift, poly_nbits = fss_spline.poly_params_from_args(*spec)
-        rho, cw_all, v_cw_all, g_cw = fss_spline.spline_gen_jit(
-            r, k0, k1, nbits, p, shift, poly_shift, poly_nbits
+        r_sh, rho_sh, s_init, cw_all, v_cw_all, g_cw = _sim_spline_key_jit(
+            c_glob,
+            c0,
+            c1,
+            s_glob,
+            s0,
+            s1,
+            n,
+            p,
+            nbits,
+            shift,
+            poly_shift,
+            poly_nbits,
+            self.rank == 0,
         )
-        diff = _prg_raw(s0, c0, (1 + p, n)) - _prg_raw(s1, c1, (1 + p, n))
-        if self.rank == 0:
-            r_sh, rho_sh = diff[0] + r, diff[1:].T + rho
-        else:
-            r_sh, rho_sh = diff[0], diff[1:].T
         bits = fss_spline.spline_key_bits(n, p, nbits)
         _acct_preproc(bits, bits)
-        s_init = k0 if self.rank == 0 else k1
         return _place_tuple(
             (r_sh.reshape(shape), rho_sh, s_init, cw_all, v_cw_all, g_cw),
             shape,

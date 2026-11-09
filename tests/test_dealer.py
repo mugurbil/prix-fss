@@ -100,6 +100,51 @@ class TestMaskedWeights(unittest.TestCase):
         np.testing.assert_allclose(a["outs"][0], b["outs"][0], atol=2e-2)
 
 
+def _spline_party():
+    from prix.dealer import SimulatedDealer
+    from prix.dealer import get_dealer
+    from prix.dealer import kernels
+
+    xa = np.linspace(-6.0, 0.0, 96, dtype=np.float32).reshape(8, 12)
+    x = prix.array(xa)
+    return dict(
+        xa=xa,
+        dealer=prix.cfg.mpc.dealer,
+        simulated=isinstance(get_dealer(), SimulatedDealer),
+        exp=np.asarray(x.exp().reconstruct()),
+        gelu=np.asarray(x.gelu().reconstruct()),
+        fused=len(kernels._sim_spline_key_jit._prng_jit_cache) > 0,
+    )
+
+
+class TestSimulatedSplineKey(unittest.TestCase):
+    """Simulated FuseFSS spline keys come from one fused kernel."""
+
+    def _run(self, dealer_mode):
+        with prix.cfg.temp_override(
+            {
+                "mpc.dealer": dealer_mode,
+                "mpc.simulated_dealer": dealer_mode == "simulated",
+            }
+        ):
+            return prix.run(
+                _spline_party, world_size=2, mode="fss", timeout=600
+            )
+
+    def test_preset_keeps_simulated_opt_in_and_matches_online(self):
+        """`run(mode=...)` keeps the parent's simulated-dealer opt-in, its
+        spline keys use the fused kernel, and outputs match the online
+        dealer's within fixed-point tolerance."""
+        sim, onl = self._run("simulated"), self._run("online")
+        self.assertEqual(sim["dealer"], "simulated")
+        self.assertTrue(sim["simulated"] and sim["fused"])
+        self.assertEqual(onl["dealer"], "online")
+        self.assertFalse(onl["simulated"])
+        np.testing.assert_allclose(sim["exp"], np.exp(sim["xa"]), atol=3e-2)
+        for k in ("exp", "gelu"):
+            np.testing.assert_allclose(sim[k], onl[k], atol=3e-2)
+
+
 # ------------------------------------------------------------------------------
 # Offline dealer (prix.dealer)
 # ------------------------------------------------------------------------------
