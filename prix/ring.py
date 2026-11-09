@@ -33,8 +33,9 @@ _MATMUL_MAX_K_16 = 1 << 21
 # int32 wrap-around.
 _MATMUL_MAX_K_INT8 = 1 << 13
 
-# Ring matmul implementation: 'auto' (int8 on TPU, float64 limbs elsewhere),
-# 'f64', or 'int8'.
+# Ring matmul implementation: 'auto' (int8 on TPUs and on GPUs with compute
+# capability >= 8.0 but throttled FP64, float64 limbs elsewhere), 'f64', or
+# 'int8'.
 _MATMUL_IMPL = os.environ.get("PRIX_MATMUL_IMPL", "auto").lower()
 
 
@@ -191,6 +192,22 @@ def _gpu_has_fast_fp64() -> bool:
         return False
 
 
+def _gpu_int8_gemm_supported() -> bool:
+    """Return True if XLA can lower the batched int8 GEMMs on the primary GPU.
+
+    XLA lowers int8 x int8 -> int32 dots to cuBLASLt, which finds no algorithm
+    for the batched, strided layouts of `_int64_matmul_int8` before Ampere
+    (compute capability 8.0): on a Tesla T4 (7.5) compilation fails with
+    "cublasLtMatmulAlgoGetHeuristic ... the requested functionality is not
+    supported".
+    """
+    try:
+        cc = str(getattr(jax.devices("gpu")[0], "compute_capability", ""))
+        return int(cc.split(".")[0]) >= 8
+    except Exception:
+        return False
+
+
 def _use_int8_matmul():
     """True if ring matmuls should use int8 limbs (trace-time decision)."""
     impl = _MATMUL_IMPL
@@ -202,7 +219,7 @@ def _use_int8_matmul():
     if backend == "tpu":
         return True
     if backend == "gpu":
-        return not _gpu_has_fast_fp64()
+        return not _gpu_has_fast_fp64() and _gpu_int8_gemm_supported()
     return False
 
 

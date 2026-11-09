@@ -2126,19 +2126,32 @@ class TestOptimizations(unittest.TestCase):
 
         import prix.ring as ring_mod
 
-        FakeT4 = type(
-            "FakeDev", (), {"platform": "gpu", "device_kind": "Tesla T4"}
-        )
-        FakeA100 = type(
-            "FakeDev",
-            (),
-            {"platform": "gpu", "device_kind": "NVIDIA A100-SXM4-40GB"},
-        )
+        def fake(kind, cc):
+            return type(
+                "FakeDev",
+                (),
+                {
+                    "platform": "gpu",
+                    "device_kind": kind,
+                    "compute_capability": cc,
+                },
+            )()
+
+        cases = [
+            # Throttled FP64, int8 GEMMs lower: int8 limbs.
+            (fake("NVIDIA L4", "8.9"), True),
+            (fake("NVIDIA GeForce RTX 5070 Ti", "12.0"), True),
+            # Turing: cuBLASLt has no batched int8 GEMM, so float64 limbs.
+            (fake("Tesla T4", "7.5"), False),
+            # Fast FP64: float64 limbs.
+            (fake("NVIDIA A100-SXM4-40GB", "8.0"), False),
+        ]
         with mock.patch("jax.default_backend", return_value="gpu"):
-            with mock.patch("jax.devices", return_value=[FakeT4()]):
-                self.assertTrue(ring_mod._use_int8_matmul())
-            with mock.patch("jax.devices", return_value=[FakeA100()]):
-                self.assertFalse(ring_mod._use_int8_matmul())
+            for dev, want in cases:
+                with mock.patch("jax.devices", return_value=[dev]):
+                    self.assertEqual(
+                        ring_mod._use_int8_matmul(), want, dev.device_kind
+                    )
 
 
 def _deferred_spline_none_params_worker():

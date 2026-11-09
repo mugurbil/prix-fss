@@ -18,8 +18,10 @@ on CPU/GPU (`_int64_matmul_exact`) cannot be used. On TPU, ring matmuls and conv
 * the contraction is chunked at $K \le 2^{13}$ so int32 accumulators never overflow
   (the exact bound, attained when every digit is $-128$, is $8 \cdot K \cdot 2^{14} \le 2^{31} - 1$).
 
-The kernel is chosen at trace time: `PRIX_MATMUL_IMPL=auto` (default; int8 on TPU, float64
-limbs elsewhere), `int8` or `f64`. Both are bit-exact, so parties may use different backends.
+The kernel is chosen at trace time: `PRIX_MATMUL_IMPL=auto` (default; int8 on TPUs and on
+GPUs with throttled FP64 and compute capability >= 8.0, such as L4; float64 limbs elsewhere,
+including A100/H100 and pre-Ampere GPUs such as T4, where XLA's cuBLASLt int8 GEMM does not
+compile), `int8` or `f64`. Both are bit-exact, so parties may use different backends.
 
 Check a TPU with `python benchmarks/tpu_check.py` (exactness vs. a host reference, plus timings).
 
