@@ -1612,6 +1612,14 @@ def test_prix_vs_crypten_micro_refs_and_modes():
         val = refs[name]()
         assert isinstance(val, np.ndarray)
         assert np.all(np.isfinite(val))
+    # Inside every compared mode's table domain: exp tables assume x <= 0,
+    # curl's reciprocal is off for x < 1.6, curl's inv_sqrt table covers
+    # [0, 2) (wrapping at the end) and CrypTen's NR inv_sqrt is off below 0.15.
+    assert inputs["neg"].max() <= 0.0
+    assert inputs["rec"].min() >= 2.0
+    assert inputs["isq"].min() >= 0.25 and inputs["isq"].max() <= 1.75
+    var = inputs["ln"].var(axis=-1)
+    assert var.max() < 1.9
 
 
 def test_comparisons_mobius_tables_and_analytical():

@@ -547,12 +547,19 @@ def _apply_baseline_runtime_shims(backend="curl"):
 # ============================================================================
 # Shared workload definitions (identical inputs/shapes for both frameworks)
 # ============================================================================
+# Each nonlinearity's inputs lie inside every compared mode's table domain
+# (docs/modes_and_configuration.md): exp tables assume x <= 0 (`all_neg`);
+# curl's 2^7-entry reciprocal is off near its pole for x < 1.6; curl's
+# inv_sqrt table covers [0, 2) and an index rounded up past its end wraps;
+# CrypTen's Newton-Raphson inv_sqrt is off below about 0.15.
 def _micro_inputs():
     rng = np.random.RandomState(42)
     return dict(
         a=rng.uniform(-2.0, 2.0, size=(128, 128)).astype(np.float32),
         b=rng.uniform(-2.0, 2.0, size=(128, 128)).astype(np.float32),
-        pos=rng.uniform(0.5, 4.0, size=(32, 64)).astype(np.float32),
+        neg=rng.uniform(-4.0, 0.0, size=(32, 64)).astype(np.float32),
+        rec=rng.uniform(2.0, 16.0, size=(32, 64)).astype(np.float32),
+        isq=rng.uniform(0.25, 1.75, size=(32, 64)).astype(np.float32),
         act=rng.uniform(-2.0, 2.0, size=(32, 64)).astype(np.float32),
         attn=rng.uniform(-2.0, 2.0, size=(4, 32, 32)).astype(np.float32),
         ln=rng.uniform(-2.0, 2.0, size=(4, 32, 64)).astype(np.float32),
@@ -564,9 +571,9 @@ def _micro_ops(t):
         ("Private MatMul (128x128)", lambda: t["a"] @ t["b"]),
         ("Private Mul (128x128)", lambda: t["a"] * t["b"]),
         ("Comparison / ReLU (32x64)", lambda: t["act"].relu()),
-        ("Exp (32x64)", lambda: t["act"].exp()),
-        ("Reciprocal (32x64)", lambda: t["pos"].reciprocal()),
-        ("InvSqrt (32x64)", lambda: t["pos"].inv_sqrt()),
+        ("Exp (32x64)", lambda: t["neg"].exp()),
+        ("Reciprocal (32x64)", lambda: t["rec"].reciprocal()),
+        ("InvSqrt (32x64)", lambda: t["isq"].inv_sqrt()),
         ("GeLU (32x64)", lambda: t["act"].gelu()),
         ("SiLU (32x64)", lambda: t["act"].silu()),
         ("Softmax (4x32x32)", lambda: t["attn"].softmax(dim=-1)),
@@ -587,7 +594,9 @@ def _micro_refs(plain):
 
     a = plain["a"].astype(np.float64)
     b = plain["b"].astype(np.float64)
-    pos = plain["pos"].astype(np.float64)
+    neg = plain["neg"].astype(np.float64)
+    rec = plain["rec"].astype(np.float64)
+    isq = plain["isq"].astype(np.float64)
     act = plain["act"].astype(np.float64)
     attn = plain["attn"].astype(np.float64)
     ln = plain["ln"].astype(np.float64)
@@ -605,9 +614,9 @@ def _micro_refs(plain):
         "Private MatMul (128x128)": lambda: a @ b,
         "Private Mul (128x128)": lambda: a * b,
         "Comparison / ReLU (32x64)": lambda: np.maximum(act, 0.0),
-        "Exp (32x64)": lambda: np.exp(act),
-        "Reciprocal (32x64)": lambda: 1.0 / pos,
-        "InvSqrt (32x64)": lambda: 1.0 / np.sqrt(pos),
+        "Exp (32x64)": lambda: np.exp(neg),
+        "Reciprocal (32x64)": lambda: 1.0 / rec,
+        "InvSqrt (32x64)": lambda: 1.0 / np.sqrt(isq),
         "GeLU (32x64)": lambda: (
             0.5 * act * (1.0 + scipy.special.erf(act / math.sqrt(2.0)))
         ),
