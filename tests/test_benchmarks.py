@@ -2175,3 +2175,157 @@ def test_crypten_outputs_accept_prix_online_only(tmp_path, monkeypatch):
         mt.MACROS.update(old_macros)
         mt.PROVENANCE[:] = old_prov
         mt.REFUSED[:] = old_refused
+
+
+def test_prix_vs_crypten_collect_metadata_avoids_jax_torch_imports(tmp_path):
+    """Verify _collect_metadata reads versions without importing jax/torch."""
+    import subprocess
+
+    base = {
+        k: v
+        for k, v in os.environ.items()
+        if k
+        not in (
+            "XLA_PYTHON_CLIENT_PREALLOCATE",
+            "XLA_PYTHON_CLIENT_ALLOCATOR",
+        )
+    }
+    code = (
+        f"import os, sys, types; sys.path.insert(0, {BENCH!r}); "
+        "import benchmark_prix_vs_crypten as bpvc; "
+        "assert os.environ['XLA_PYTHON_CLIENT_PREALLOCATE'] == 'false'; "
+        "assert os.environ['XLA_PYTHON_CLIENT_ALLOCATOR'] == 'cuda_async'; "
+        "a = types.SimpleNamespace("
+        "modes='curl', device='cpu', prix_root='.', crypten_root='.', "
+        "warmup=1, repeats=1, llm_warmup=0, llm_repeats=0); "
+        "meta = bpvc._collect_metadata(a); "
+        "assert 'jax' not in sys.modules and 'torch' not in sys.modules; "
+        "assert 'jax_version' in meta"
+    )
+    subprocess.run(
+        [sys.executable, "-c", code],
+        env=base,
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+
+def test_prix_vs_crypten_bench_fn_releases_non_final_outputs():
+    """Verify _bench_fn drops warmup, non-final outputs, and replay contexts."""
+    import contextlib
+    import gc
+    import weakref
+
+    import benchmark_prix_vs_crypten as bpvc
+
+    class _Box:
+        pass
+
+    out_refs = []
+    ctx_refs = []
+
+    @contextlib.contextmanager
+    def _prep():
+        tok = _Box()
+        ctx_refs.append(weakref.ref(tok))
+        yield tok
+
+    def _fn():
+        b = _Box()
+        out_refs.append(weakref.ref(b))
+        return b
+
+    bpvc._bench_fn(_fn, warmup=1, repeats=3, prepare=_prep)
+    gc.collect()
+    assert len(out_refs) == 4
+    assert all(r() is None for r in out_refs)
+    assert all(r() is None for r in ctx_refs)
+
+    out_refs.clear()
+    ctx_refs.clear()
+    med, last = bpvc._bench_fn(
+        _fn, warmup=1, repeats=3, prepare=_prep, return_last_out=True
+    )
+    gc.collect()
+    assert med >= 0.0
+    assert len(out_refs) == 4
+    assert all(r() is None for r in out_refs[:-1])
+    assert out_refs[-1]() is last
+    assert all(r() is None for r in ctx_refs)
+
+
+def test_run_baseline_splits_by_part_and_records_errors(tmp_path, monkeypatch):
+    """Verify run_baseline splits worker pairs by part and isolates errors."""
+    import benchmark_prix_vs_crypten as bpvc
+
+    cfg_dir = tmp_path / "configs"
+    cfg_dir.mkdir()
+    (tmp_path / "prix" / "config").mkdir(parents=True)
+    seen_parts = []
+
+    monkeypatch.setattr(
+        bpvc,
+        "_merged_config",
+        lambda *a, **k: str(tmp_path / "dummy.yaml"),
+    )
+
+    def _fake_launch(world_size, worker_fn, fn_args, root_dir, extra_path=None):
+        p = fn_args.part
+        seen_parts.append(p)
+        if p == 2:
+            raise RuntimeError("baseline worker exited -9 (OOM)")
+        payload = (
+            {"micro": {"op": 1.5}, "llm": {}}
+            if p == "micro"
+            else {"micro": {}, "llm": {f"model_{p}": 10.0 + p}}
+        )
+        bpvc._save_part(fn_args.out_path, payload)
+
+    monkeypatch.setattr(bpvc, "_launch_baseline_mp", _fake_launch)
+    res = bpvc.run_baseline(
+        str(tmp_path),
+        "cpu",
+        str(tmp_path),
+        ["curl"],
+        dict(
+            warmup=1,
+            repeats=1,
+            llm_warmup=1,
+            llm_repeats=2,
+            comm_stats=False,
+        ),
+        prix_root=ROOT,
+    )
+    assert seen_parts == ["micro", 0, 1, 2, 3, 4]
+    curl_res = res["curl"]
+    assert curl_res["micro"] == {"op": 1.5}
+    assert curl_res["llm"] == {
+        "model_0": 10.0,
+        "model_1": 11.0,
+        "model_3": 13.0,
+        "model_4": 14.0,
+    }
+    assert curl_res["errors"] == {"2": "baseline worker exited -9 (OOM)"}
+
+
+def test_colab_notebooks_xla_allocator_and_preflight_guard():
+    """Verify notebooks 01-06 set XLA allocator env vars and 05/06 GPU guard."""
+    import json
+
+    for idx in range(1, 7):
+        matches = [
+            f
+            for f in os.listdir(os.path.join(ROOT, "examples"))
+            if f.startswith(f"{idx:02d}_") and f.endswith(".ipynb")
+        ]
+        assert len(matches) == 1, f"expected notebook {idx:02d}"
+        with open(os.path.join(ROOT, "examples", matches[0])) as f:
+            nb = json.load(f)
+        src = "\n".join("".join(c.get("source", [])) for c in nb["cells"])
+        assert "XLA_PYTHON_CLIENT_PREALLOCATE" in src, matches[0]
+        assert "XLA_PYTHON_CLIENT_ALLOCATOR" in src, matches[0]
+        assert "cuda_async" in src, matches[0]
+        if idx in (5, 6):
+            assert "memory.used" in src and "1024" in src, matches[0]

@@ -376,5 +376,139 @@ class TestReplayDealerGuard(unittest.TestCase):
         self.assertIn("prix.dealer.replay", msg)
 
 
+def _leaf_types(v, jax_types=None):
+    """Collect payload array leaf types (`staged` vs `jax`)."""
+    import jax
+
+    from prix.array import Array
+    from prix.dealer.bundles import _StagedArray
+
+    if jax_types is None:
+        jax_types = []
+    if isinstance(v, _StagedArray):
+        jax_types.append("staged")
+    elif isinstance(v, Array):
+        _leaf_types(v.share, jax_types)
+    elif isinstance(v, jax.Array):
+        jax_types.append("jax")
+    elif isinstance(v, (list, tuple)):
+        for e in v:
+            _leaf_types(e, jax_types)
+    elif isinstance(v, dict):
+        for e in v.values():
+            _leaf_types(e, jax_types)
+    return jax_types
+
+
+def _host_staging_party():
+    import prix.dealer as dealer
+    import prix.dealer.bundles as bundles
+
+    xa, xb, x, w = _inputs()
+    mid_types = []
+
+    def _step():
+        y0 = (x @ w).reconstruct()
+        sess = dealer.active()
+        if isinstance(sess, bundles._Recorder) and not mid_types:
+            for _, _, (_, payload) in sess.pre.items:
+                _leaf_types(payload, mid_types)
+        y1 = (x * x).relu().reconstruct()
+        return {"mm": y0, "relu_sq": y1}
+
+    old_env = os.environ.get("PRIX_BUNDLE_HOST")
+    os.environ["PRIX_BUNDLE_HOST"] = "1"
+    try:
+        pre = dealer.record(_step)
+        host_types = []
+        for _, _, (_, payload) in pre.items:
+            _leaf_types(payload, host_types)
+        blob = dealer.dumps(pre)
+        loaded = dealer.loads(blob)
+        loaded_types = []
+        for _, _, (_, payload) in loaded.items:
+            _leaf_types(payload, loaded_types)
+        nbytes = pre.nbytes
+        with dealer.replay(pre):
+            replayed = _step()
+        with dealer.replay(loaded):
+            loaded_replayed = _step()
+
+        # Simulate VRAM pressure during restaging: promote element 0, fail next,
+        # and verify _restage_to_device rolls all items back to _StagedArray.
+        os.environ["PRIX_BUNDLE_HOST"] = "0"
+        orig_unstage = bundles._unstage_device
+        calls = 0
+
+        def _failing_unstage(v):
+            nonlocal calls
+            calls += 1
+            if calls > 1:
+                raise RuntimeError("CUDA out of memory")
+            return orig_unstage(v)
+
+        bundles._unstage_device = _failing_unstage
+        try:
+            pre_oom = dealer.record(_step)
+        finally:
+            bundles._unstage_device = orig_unstage
+        oom_types = []
+        for _, _, (_, payload) in pre_oom.items:
+            _leaf_types(payload, oom_types)
+        with dealer.replay(pre_oom):
+            oom_replayed = _step()
+    finally:
+        if old_env is None:
+            os.environ.pop("PRIX_BUNDLE_HOST", None)
+        else:
+            os.environ["PRIX_BUNDLE_HOST"] = old_env
+
+    return dict(
+        mid_types=mid_types,
+        host_types=host_types,
+        loaded_types=loaded_types,
+        oom_types=oom_types,
+        nbytes=nbytes,
+        replayed={k: np.asarray(v) for k, v in replayed.items()},
+        loaded_replayed={k: np.asarray(v) for k, v in loaded_replayed.items()},
+        oom_replayed={k: np.asarray(v) for k, v in oom_replayed.items()},
+        ref={"mm": xa @ xb, "relu_sq": np.maximum(xa * xa, 0.0)},
+    )
+
+
+class TestHostStagingAndOomFallback(unittest.TestCase):
+    def test_mid_record_host_flag_roundtrip_and_oom_rollback(self):
+        with prix.cfg.temp_override({"mpc.dealer": "online"}):
+            prix.cfg.load_config("crypten")
+            r = prix.run(_host_staging_party, world_size=2, timeout=300)
+        self.assertTrue(r["mid_types"])
+        self.assertNotIn("jax", r["mid_types"])
+        self.assertIn("staged", r["mid_types"])
+
+        self.assertTrue(r["host_types"])
+        self.assertNotIn("jax", r["host_types"])
+        self.assertIn("staged", r["host_types"])
+        self.assertGreater(r["nbytes"], 0)
+
+        self.assertTrue(r["loaded_types"])
+        self.assertNotIn("jax", r["loaded_types"])
+        self.assertIn("staged", r["loaded_types"])
+
+        self.assertTrue(r["oom_types"])
+        self.assertNotIn("jax", r["oom_types"])
+        self.assertIn("staged", r["oom_types"])
+
+        for out_key in ("replayed", "loaded_replayed", "oom_replayed"):
+            np.testing.assert_allclose(
+                r[out_key]["mm"], r["ref"]["mm"], atol=1e-2, err_msg=out_key
+            )
+            np.testing.assert_allclose(
+                r[out_key]["relu_sq"],
+                r["ref"]["relu_sq"],
+                atol=2e-3,
+                err_msg=out_key,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

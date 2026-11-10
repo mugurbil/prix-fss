@@ -1073,6 +1073,9 @@ class OnlineDealerClient:
         return OnlineDealerClient._instance
 
 
+_ONLINE_CHUNK_U64 = 1 << 22
+
+
 class OnlineDealerServer:
     """Dedicated online dealer process (`cfg.mpc.dealer = 'online'`)."""
 
@@ -1251,16 +1254,24 @@ class OnlineDealerServer:
     def one_hot(self, tensor_size, lut_size):
         """Generate party 0's share of one-hot encoded `r mod lut_size`."""
         r = self._get_additive_prss(tensor_size)
-        r_clear = r % int(lut_size)
-        classes = jnp.arange(int(lut_size), dtype=DATATYPE)
-        one_hot = (r_clear.reshape(-1, 1) == classes[None, :]).astype(DATATYPE)
-        return one_hot - self._get_additive_prss(
-            one_hot.shape, remove_rank=True
+        lut_sz = int(lut_size)
+        r_clear = (r % lut_sz).reshape(-1)
+        n_elem = int(r_clear.shape[0])
+        prss = self._get_additive_prss((n_elem, lut_sz), remove_rank=True)
+        out = (
+            jnp.zeros((n_elem, lut_sz), dtype=DATATYPE)
+            if prss is None
+            else -prss
         )
+        return out.at[jnp.arange(n_elem), r_clear].add(1)
 
     def onehot_cmp(self, size, kind, nbits, chunk_bits=0, mode="cmp"):
         """Generate party 0's share of the one-hot comparison material."""
         from prix import onehot_cmp
+        from prix.dealer.kernels import _onehot_cmp_material
+        from prix.dealer.kernels import _onehot_cmp_width
+        from prix.random import prng_tag
+        from prix.random import stream_np
 
         n = int(size[0])
         lay = onehot_cmp.resolve_v2_layout(kind, int(nbits), int(chunk_bits))
@@ -1274,34 +1285,30 @@ class OnlineDealerServer:
         r = self._get_additive_prss((n,))
         m = self._get_binary_prss(m_shape)
 
-        if mode == "cmp":
-            val = onehot_cmp.cdf_dealer_material(
-                r, m, lay, include_fused_relu=False
-            )
-        elif mode == "relu":
-            val = onehot_cmp.cdf_dealer_material(
-                r, m, lay, include_fused_relu=True
-            )
-        elif mode == "ltz_abs_lt":
-            val = onehot_cmp.cdf_ltz_abs_lt_dealer_material(
-                r, m, lay, with_neg=False
-            )
-        elif mode == "ltz_abs_lt_neg":
-            val = onehot_cmp.cdf_ltz_abs_lt_dealer_material(
-                r, m, lay, with_neg=True
-            )
-        elif str(mode).startswith("multi_"):
-            val = onehot_cmp.cdf_multi_dealer_material(r, m, lay)
-        else:
-            raise ValueError(f"Unknown onehot_cmp mode: {mode}")
-
+        width = _onehot_cmp_width(lay, mode)
         tw = lay.total_words
-        cdf, rest = val[:, :tw], val[:, tw:]
-        for gen in self.generators[1:]:
-            blk = generate_random_ring_element(val.shape, generator=gen)
-            cdf = cdf ^ blk[:, :tw]
-            rest = rest - blk[:, tw:]
-        return jnp.concatenate([cdf, rest], axis=1)
+        tag = prng_tag()
+        prss_gens = [gen.next_offset(n * width) for gen in self.generators[1:]]
+        chunk_rows = max(1, _ONLINE_CHUNK_U64 // max(1, width))
+        out = np.empty((n, width), dtype=np.int64)
+        for row0 in range(0, n, chunk_rows):
+            rows = min(chunk_rows, n - row0)
+            r_sl = r[row0 : row0 + rows]
+            m_sl = m[row0 : row0 + rows]
+            out[row0 : row0 + rows] = np.asarray(
+                _onehot_cmp_material(r_sl, m_sl, lay, mode), dtype=np.int64
+            )
+            word_off = np.uint64(row0 * width)
+            cdf = out[row0 : row0 + rows, :tw]
+            rest = out[row0 : row0 + rows, tw:]
+            with np.errstate(over="ignore"):
+                for key, off0 in prss_gens:
+                    blk = stream_np(
+                        tag, key, off0 + word_off, (rows, width)
+                    ).view(np.int64)
+                    cdf ^= blk[:, :tw]
+                    rest -= blk[:, tw:]
+        return jnp.asarray(out)
 
     def egk_trunc_pr(self, size, l_bits, m):
         """Generate party 0's shares `(r_0, rp_0, b_0)` for EGK truncation."""

@@ -96,6 +96,7 @@ Usage:
 """
 
 import argparse
+import gc
 import json
 import os
 import subprocess
@@ -397,10 +398,14 @@ def _timed(fn, repeats, c, ref=None):
 
     out = fn()
     _block_until_ready(out)  # warm-up (JIT compile)
+    del out
     if ONLINE_ONLY:  # warm up the replay path too
         pre = dealer.record(fn)
+        pre.result = None
         with dealer.replay(pre):
-            _block_until_ready(fn())
+            w_out = fn()
+            _block_until_ready(w_out)
+        del w_out, pre
     st = {
         k: []
         for k in (
@@ -415,7 +420,9 @@ def _timed(fn, repeats, c, ref=None):
     }
     if ONLINE_ONLY:
         st["time_offline_samples"], st["preproc_held_samples"] = [], []
-    for _ in range(max(1, int(repeats))):
+    n_rep = max(1, int(repeats))
+    out = None
+    for idx in range(n_rep):
         pre = None
         if ONLINE_ONLY:
             c.barrier()
@@ -424,6 +431,7 @@ def _timed(fn, repeats, c, ref=None):
             st["time_offline_samples"].append(pre.offline_ms / 1e3)
             st["preproc_held_samples"].append(pre.nbytes)
             ks = get_preproc_stats()
+            pre.result = None
         c.barrier()
         c.reset_communication_stats()
         if pre is None:
@@ -434,11 +442,12 @@ def _timed(fn, repeats, c, ref=None):
         else:
             with dealer.replay(pre):
                 out = fn()
+            pre = None
         _block_until_ready(out)
         st["time_samples"].append(time.perf_counter() - t0)
         st["rounds_samples"].append(int(c.comm_rounds))
         st["online_bytes_1p_samples"].append(int(c.comm_bytes))
-        if pre is None:
+        if not ONLINE_ONLY:
             ks = get_preproc_stats()
         st["key_bytes_1p_samples"].append(ks["bytes"])
         st["key_bytes_1p_l128_samples"].append(ks["bytes_l128"])
@@ -446,6 +455,8 @@ def _timed(fn, repeats, c, ref=None):
             e = _err(out.reconstruct(), ref)
             st["mae_all"].append(e["mae"])
             st["max_err_all"].append(e["max_err"])
+        if idx + 1 < n_rep:
+            out = None
     return out, summarize(st)
 
 
@@ -558,17 +569,19 @@ def run_variant(
                 continue
             x_np = x_np.astype(np.float32)
             x = prix.array(x_np, src=0)
-            out, st = _timed(
+            _, st = _timed(
                 lambda x=x, name=name: getattr(x, name)(),
                 repeats,
                 c,
                 ref=ref_fn(x_np.astype(np.float64)),
             )
+            del x, x_np
             st["time_ms"] = st["time_s"] * 1000.0
             st["online_bytes_per_elem"] = st["online_bytes_1p"] / n_prim
             st["key_bytes_per_elem"] = st["key_bytes_1p"] / n_prim
             st["key_bytes_per_elem_l128"] = st["key_bytes_1p_l128"] / n_prim
             res["primitives"][name] = st
+        gc.collect()
 
     if not skip_sublayers:  # every sublayer has its own input RNG
         g_np = (
@@ -585,6 +598,7 @@ def run_variant(
         _, res["sublayers"]["gelu_128x3072"] = _timed(
             lambda: g.gelu(), repeats, c, ref=g_ref
         )
+        del g, g_np, g_ref
 
         s_np = (
             np.random.RandomState(43)
@@ -599,6 +613,7 @@ def run_variant(
             c,
             ref=e / e.sum(axis=-1, keepdims=True),
         )
+        del s, s_np, e
 
         l_np = (
             np.random.RandomState(44)
@@ -613,6 +628,8 @@ def run_variant(
         _, res["sublayers"]["layernorm_128x768"] = _timed(
             lambda: ln(lx), repeats, c, ref=(l_np - mu) / np.sqrt(var + 1e-5)
         )
+        del ln, lx, l_np, mu, var
+        gc.collect()
 
     for mname in models:
         blk, d, L, n_layers, measured = _build_model(mname)
@@ -626,6 +643,8 @@ def run_variant(
         blk.make_private()
         x = prix.array(x_np, src=0)
         _, st = _timed(lambda blk=blk, x=x: blk(x), repeats, c, ref=blk_ref)
+        del blk, x, x_np, blk_ref
+        gc.collect()
         st.update(
             {
                 "seq_len": L,
@@ -812,6 +831,8 @@ def _party_main(args):
             getattr(args, "prng", None),
             getattr(args, "primitives", None),
         )
+        gc.collect()
+        jax.clear_caches()
     out["_env"] = {
         **provenance.host_info(),
         "git": provenance.git_info(),

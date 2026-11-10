@@ -145,5 +145,41 @@ class TestLaunchWithDevices(unittest.TestCase):
         self.assertAlmostEqual(total, 3.0, places=3)
 
 
+def _close_launcher_pipes(mpc_launcher):
+    for pipe in (mpc_launcher._result_recv, mpc_launcher._result_send):
+        pipe.close()
+    for r_conn, w_conn in mpc_launcher._error_pipes.values():
+        r_conn.close()
+        w_conn.close()
+    for q in mpc_launcher._ipc_refs[0]:
+        q.close()
+
+
+class TestHelperPlacement(unittest.TestCase):
+    def test_helper_env_defaults_and_override(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PRIX_HELPER_PLATFORMS", None)
+            self.assertEqual(
+                launcher._default_helper_env(), {"JAX_PLATFORMS": "cpu"}
+            )
+        with mock.patch.dict(os.environ, {"PRIX_HELPER_PLATFORMS": "cuda,cpu"}):
+            self.assertEqual(
+                launcher._default_helper_env(), {"JAX_PLATFORMS": "cuda,cpu"}
+            )
+
+    def test_cuda_launcher_pins_helpers_to_cpu_without_tpu_plan(self):
+        with mock.patch.dict(os.environ, {"PRIX_TPU_CHIPS": "0"}):
+            mpc_launcher = launcher.MultiProcessLauncher(
+                2, 1, _backend_and_sum, device="cuda:0"
+            )
+            try:
+                self.assertIsNone(mpc_launcher.devices)
+                self.assertEqual(
+                    mpc_launcher.helper_env, {"JAX_PLATFORMS": "cpu"}
+                )
+            finally:
+                _close_launcher_pipes(mpc_launcher)
+
+
 if __name__ == "__main__":
     unittest.main()

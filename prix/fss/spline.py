@@ -54,7 +54,7 @@ from prix.fss.primitives import _u64
 from prix.fss.primitives import _use_aes_fss
 
 VDCF_MAX_PAYLOAD = 3
-_EVAL_LANES = 1 << 23
+_EVAL_LANES = 1 << 21
 _VCF_BASE_NONCE = 0x56434630  # Nonce base "VCF0" (child 0: VCF0, child 1: VCF1)
 
 

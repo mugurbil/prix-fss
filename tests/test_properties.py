@@ -14,6 +14,8 @@ processes are spawned, so Hypothesis can try many inputs, including the edges
 of each kernel's documented input range.
 """
 
+from unittest import mock
+
 import numpy as np
 import pytest
 
@@ -210,3 +212,100 @@ else:
             circuit._b2a_combine(ra1, z, False),
         )
         np.testing.assert_array_equal(got, x)
+
+
+def test_lut_gather_dot_chunked_matches_unchunked():
+    """Chunked `_lut_gather_dot` / `_bior_lut_gather_dot` match unchunked."""
+    rng = np.random.default_rng(2026)
+    size = 8
+    rows_per_win = 17
+    for k in (1, 3):
+        rows = k * rows_per_win
+        idx = rng.integers(0, size, size=rows)
+        wrap = rng.integers(-10, 10, size=rows, dtype=np.int64)
+        z = (idx - rng.integers(0, size, size=rows) + wrap * size).astype(
+            np.int64
+        )
+        oh = np.zeros((rows, size), dtype=np.int64)
+        oh[np.arange(rows), (idx - z) % size] = 1
+        o0, o1 = _share(oh, rng)
+        lut1 = rng.integers(-(1 << 30), 1 << 30, size=(k, size), dtype=np.int64)
+        tbl1 = lut1[0] if k == 1 else lut1
+        lut2 = rng.integers(
+            -(1 << 30), 1 << 30, size=(k, 2, size), dtype=np.int64
+        )
+        tbl2 = lut2[0] if k == 1 else lut2
+
+        protocols._lut_gather_dot.clear_cache()
+        protocols._bior_lut_gather_dot.clear_cache()
+        u0 = np.asarray(protocols._lut_gather_dot(o0, z, tbl1))
+        u1 = np.asarray(protocols._lut_gather_dot(o1, z, tbl1))
+        bu0 = tuple(
+            np.asarray(a) for a in protocols._bior_lut_gather_dot(o0, z, tbl2)
+        )
+        bu1 = tuple(
+            np.asarray(a) for a in protocols._bior_lut_gather_dot(o1, z, tbl2)
+        )
+
+        with mock.patch.object(protocols, "_LUT_DOT_CHUNK_ELEMS", 16):
+            protocols._lut_gather_dot.clear_cache()
+            protocols._bior_lut_gather_dot.clear_cache()
+            try:
+                c0 = np.asarray(protocols._lut_gather_dot(o0, z, tbl1))
+                c1 = np.asarray(protocols._lut_gather_dot(o1, z, tbl1))
+                bc0 = tuple(
+                    np.asarray(a)
+                    for a in protocols._bior_lut_gather_dot(o0, z, tbl2)
+                )
+                bc1 = tuple(
+                    np.asarray(a)
+                    for a in protocols._bior_lut_gather_dot(o1, z, tbl2)
+                )
+            finally:
+                protocols._lut_gather_dot.clear_cache()
+                protocols._bior_lut_gather_dot.clear_cache()
+
+        np.testing.assert_array_equal(c0, u0)
+        np.testing.assert_array_equal(c1, u1)
+        block = np.repeat(np.arange(k), rows_per_win)
+        np.testing.assert_array_equal(_open(c0, c1), lut1[block, idx])
+        for m in range(2):
+            np.testing.assert_array_equal(bc0[m], bu0[m])
+            np.testing.assert_array_equal(bc1[m], bu1[m])
+            np.testing.assert_array_equal(
+                _open(bc0[m], bc1[m]), lut2[block, m, idx]
+            )
+
+
+def test_generate_kbit_jit_chunked_matches_unchunked():
+    """Chunked `_generate_kbit_jit` matches unchunked output and `stream_np`."""
+    from prix import random as prand
+
+    seed = np.array([123456789, 987654321], dtype=np.uint64)
+    offset = np.uint64((1 << 33) + 7)
+    for prg in ("chacha12", "siphash24"):
+        for shape in ((61,), (5, 13)):
+            for bitlength in (None, 19):
+                prand._generate_kbit_jit.clear_cache()
+                whole = np.asarray(
+                    prand._generate_kbit_jit(
+                        offset, seed, shape, bitlength, prg=prg
+                    )
+                )
+                with mock.patch.object(prand, "_PRG_CHUNK_U64", 17):
+                    prand._generate_kbit_jit.clear_cache()
+                    try:
+                        chunked = np.asarray(
+                            prand._generate_kbit_jit(
+                                offset, seed, shape, bitlength, prg=prg
+                            )
+                        )
+                    finally:
+                        prand._generate_kbit_jit.clear_cache()
+                np.testing.assert_array_equal(chunked, whole)
+                ref = prand.stream_np(prg, seed, int(offset), shape).view(
+                    np.int64
+                )
+                if bitlength is not None:
+                    ref = ref & np.int64((1 << bitlength) - 1)
+                np.testing.assert_array_equal(chunked, ref)

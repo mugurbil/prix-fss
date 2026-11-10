@@ -263,6 +263,8 @@ def _nbytes(v):
 
     if isinstance(v, Array):
         return _nbytes(v.share)
+    if isinstance(v, _StagedArray):
+        return v.nbytes
     if hasattr(v, "nbytes") and hasattr(v, "shape"):
         return int(v.nbytes)
     if isinstance(v, (list, tuple)):
@@ -270,6 +272,95 @@ def _nbytes(v):
     if isinstance(v, dict):
         return sum(_nbytes(e) for e in v.values())
     return 0
+
+
+_HOST_STAGE_TRUE = ("1", "true", "yes", "on")
+
+
+def _host_stage_only():
+    return (
+        os.environ.get("PRIX_BUNDLE_HOST", "0").strip().lower()
+        in _HOST_STAGE_TRUE
+    )
+
+
+class _StagedArray:
+    """Host-buffered tensor staged off-device until replay unstages it."""
+
+    __slots__ = ("data", "sharding")
+
+    def __init__(self, data, sharding=None):
+        self.data = np.asarray(data)
+        self.sharding = sharding
+
+    @property
+    def nbytes(self):
+        return int(self.data.nbytes)
+
+    @property
+    def shape(self):
+        return self.data.shape
+
+    @property
+    def dtype(self):
+        return self.data.dtype
+
+
+def _stage_host(v):
+    """Copy JAX arrays in `v` to host NumPy buffers so VRAM is freed."""
+    from prix.array import Array
+
+    if isinstance(v, _StagedArray):
+        return v
+    if isinstance(v, Array):
+        res = copy.copy(v)
+        res.share = _stage_host(v.share)
+        return res
+    if isinstance(v, jax.Array):
+        return _StagedArray(
+            np.asarray(v), sharding=getattr(v, "sharding", None)
+        )
+    if isinstance(v, np.ndarray):
+        return v.copy()
+    if isinstance(v, tuple):
+        return tuple(_stage_host(e) for e in v)
+    if isinstance(v, list):
+        return [_stage_host(e) for e in v]
+    if isinstance(v, dict):
+        return {k: _stage_host(e) for k, e in v.items()}
+    return v
+
+
+def _unstage_device(v):
+    """Move any `_StagedArray` values in `v` back onto their JAX device."""
+    from prix.array import Array
+
+    if isinstance(v, _StagedArray):
+        if v.sharding is not None:
+            return jax.device_put(v.data, v.sharding)
+        return jnp.asarray(v.data)
+    if isinstance(v, Array):
+        if isinstance(v.share, _StagedArray):
+            res = copy.copy(v)
+            res.share = _unstage_device(v.share)
+            return res
+        return v
+    if isinstance(v, tuple):
+        elems = [_unstage_device(e) for e in v]
+        if any(a is not b for a, b in zip(v, elems, strict=True)):
+            return tuple(elems)
+        return v
+    if isinstance(v, list):
+        elems = [_unstage_device(e) for e in v]
+        if any(a is not b for a, b in zip(v, elems, strict=True)):
+            return elems
+        return v
+    if isinstance(v, dict):
+        items = {k: _unstage_device(e) for k, e in v.items()}
+        if any(items[k] is not v[k] for k in v):
+            return items
+        return v
+    return v
 
 
 # ----------------------------------------------------------------------------
@@ -383,11 +474,14 @@ class _Recorder:
         # lockstep.
         fresh = call(*args, **kwargs)
         if name in FUSED_RANDOMNESS_METHODS:
-            payload = ("fused", _fused_store(name, args, kwargs, fresh))
+            raw = _fused_store(name, args, kwargs, fresh)
             # Warm up replay pre-step kernel during record so replay is warm.
-            _fused_replay(name, args, kwargs, payload[1])
+            _fused_replay(name, args, kwargs, raw)
+            payload = ("fused", _stage_host(raw))
+            del raw
         else:
-            payload = ("plain", _snapshot(fresh))
+            payload = ("plain", _stage_host(fresh))
+        del fresh
         fp = None
         w = kwargs.get("_w_plain")
         if w is not None:
@@ -428,6 +522,7 @@ class _Replayer:
                 f"call #{self.position} {_describe(sig)}: model weights "
                 "differ from the bundle"
             )
+        payload = _unstage_device(payload)
         if kind == "fused":
             return _fused_replay(name, args, kwargs, payload)
         if kind == "masked":
@@ -461,6 +556,28 @@ def record(step, *args, **kwargs):
     return _record(step, args, kwargs, store=True)
 
 
+def _restage_to_device(pre):
+    """Move host-staged bundle payloads back onto device after `step()`."""
+    promoted = []
+    try:
+        for sig, fp, (kind, payload) in pre.items:
+            promoted.append((sig, fp, (kind, _unstage_device(payload))))
+    except RuntimeError:
+        # Bundle exceeds remaining VRAM alongside live state: keep items on
+        # host so `_Replayer.call` unstages one entry at a time.
+        rolled = [
+            (sig, fp, (kind, _stage_host(p))) for sig, fp, (kind, p) in promoted
+        ]
+        del promoted
+        rest = list(pre.items)[len(rolled) :]
+        pre.items.clear()
+        pre.items.extend(rolled)
+        pre.items.extend(rest)
+        return
+    pre.items.clear()
+    pre.items.extend(promoted)
+
+
 def _record(step, args, kwargs, store=True):
     pre = Bundle()
     t0 = time.perf_counter()
@@ -468,8 +585,9 @@ def _record(step, args, kwargs, store=True):
         pre.result = step(*args, **kwargs)
     from prix.communicator.communicator import _block_until_ready
 
-    _block_until_ready([p for _, _, (_, p) in pre.items if p is not None])
     if store:
+        if not _host_stage_only():
+            _restage_to_device(pre)
         c = comm.get()
         bid = secrets.token_hex(16) if c.get_rank() == 0 else None
         if c.get_world_size() > 1:
@@ -480,6 +598,7 @@ def _record(step, args, kwargs, store=True):
             world_size=c.get_world_size(),
             kind="recording",
         )
+    _block_until_ready([p for _, _, (_, p) in pre.items if p is not None])
     pre.offline_ms = 1e3 * (time.perf_counter() - t0)
     return pre
 
@@ -651,7 +770,8 @@ def _enc(v, arrays, compress=False):
     from prix.array import Array
 
     if isinstance(v, Array):
-        arr = np.asarray(v.share)
+        share = v.share.data if isinstance(v.share, _StagedArray) else v.share
+        arr = np.asarray(share)
         if compress and _is_bit_array(arr):
             arrays.append(np.packbits(arr.astype(np.uint8).reshape(-1)))
             return {
@@ -666,6 +786,8 @@ def _enc(v, arrays, compress=False):
             "pt": str(v.ptype.value),
             "p": int(v.precision),
         }
+    if isinstance(v, _StagedArray):
+        v = v.data
     if (
         hasattr(v, "shape")
         and hasattr(v, "dtype")
@@ -698,10 +820,11 @@ def _enc(v, arrays, compress=False):
     raise TypeError(f"cannot serialize {type(v).__name__} in a Bundle")
 
 
-def _dec(v, arrays, device=None):
+def _dec(v, arrays, device=None, stage=False):
     from prix.array import SENTINEL
     from prix.array import Array
     from prix.array import Ptype
+    from prix.encoder import DATATYPE
     from prix.encoder import to_jax
 
     if isinstance(v, dict):
@@ -721,7 +844,10 @@ def _dec(v, arrays, device=None):
                     .reshape(shape)
                     .astype(np.int64)
                 )
-            res.share = to_jax(raw, device=device)
+            if stage and device is None:
+                res.share = _StagedArray(np.asarray(raw, dtype=DATATYPE))
+            else:
+                res.share = to_jax(raw, device=device)
             return res
         if "a" in v:
             a = arrays[v["a"]]
@@ -730,13 +856,15 @@ def _dec(v, arrays, device=None):
                 cnt = int(np.prod(shape)) if shape else 1
                 dt = np.dtype(v.get("dt", "int64"))
                 a = np.unpackbits(a, count=cnt).reshape(shape).astype(dt)
+            if stage and device is None:
+                return _StagedArray(a)
             return to_jax(
                 a, device=device, dtype=a.dtype
             )  # keep uint64 FSS seeds
         if "t" in v:
-            return tuple(_dec(e, arrays, device) for e in v["t"])
+            return tuple(_dec(e, arrays, device, stage=stage) for e in v["t"])
         if "l" in v:
-            return [_dec(e, arrays, device) for e in v["l"]]
+            return [_dec(e, arrays, device, stage=stage) for e in v["l"]]
         if "b" in v:
             return bool(v["b"])
     return v
@@ -783,10 +911,11 @@ def loads(data, device=None):
             raise ValueError(f"unsupported bundle version {ver!r}")
         n = sum(1 for k in z.files if k != "__manifest__")
         arrays = [z[f"a{i}"] for i in range(n)]
+    stage = _host_stage_only() and device is None
     bundle = Bundle()
     for sig, fp, payload in manifest.pop("items"):
         bundle.items.append(
-            (_dec(sig, arrays), fp, _dec(payload, arrays, device))
+            (_dec(sig, arrays), fp, _dec(payload, arrays, device, stage=stage))
         )
     bundle.n_requests = manifest.pop("n_requests")
     bundle.nbytes = sum(_nbytes(p[1]) for _, _, p in bundle.items)
@@ -1297,16 +1426,23 @@ def bind_setup(setup):
                 f"static weight {wid!r}: shape {ent['base'].share.shape} "
                 f"!= {shape}"
             )
+        b = _unstage_device(b)
         ent["delta"] = c.all_reduce(ent["base"].share - b.share, op="sum")
         ent["share"] = ent["base"].share
 
 
 def prepare(bundle):
     """Convert masked-weight items with the opened deltas locally."""
+    host_only = _host_stage_only()
     items = []
     for sig, fp, (kind, payload) in bundle.items:
         if kind == "masked":
-            kind, payload = "plain", masked_to_linear(sig, payload)
+            kind, payload = (
+                "plain",
+                masked_to_linear(sig, _unstage_device(payload)),
+            )
+            if host_only:
+                payload = _stage_host(payload)
         items.append((sig, fp, (kind, payload)))
     bundle.items.clear()
     bundle.items.extend(items)

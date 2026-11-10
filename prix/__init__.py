@@ -17,6 +17,11 @@ from types import SimpleNamespace
 
 logging.getLogger("jax._src.xla_bridge").setLevel(logging.CRITICAL)
 
+# Without these, importing JAX/XLA in a GPU parent or notebook preallocates
+# 75% of VRAM before spawned MPC parties ever start, leaving parties OOM.
+os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+os.environ.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", "cuda_async")
+
 import jax  # noqa: E402
 import jax.numpy as jnp  # noqa: E402
 

@@ -21,7 +21,8 @@ from prix.random import check_aes_rc
 
 DATATYPE = jnp.int64
 
-_BIT_SHIFTS_U64 = jnp.arange(64, dtype=jnp.uint64)
+# NumPy literals avoid eagerly initializing JAX/XLA backends on `import prix`.
+_BIT_SHIFTS_U64 = np.arange(64, dtype=np.uint64)
 
 
 @jax.jit
@@ -87,7 +88,7 @@ def reveal_packed_bits(bit_share, async_op: bool = False):
 # The PRG is one ChaCha block (RFC 8439 round function, 128-bit-key
 # "expand 16-byte k" constants) or hardware AES-NI.
 # ------------------------------------------------------------------------------
-_SEED_MASK = ~jnp.uint64(3)
+_SEED_MASK = np.uint64(0xFFFFFFFFFFFFFFFC)
 _TAU = (0x61707865, 0x3120646E, 0x79622D36, 0x6B206574)  # "expand 16-byte k"
 
 # ------------------------------------------------------------------------------

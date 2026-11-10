@@ -180,6 +180,16 @@ def _tpu_chip_env(chip, port):
 
 
 _CPU_ENV = {"JAX_PLATFORMS": "cpu"}
+
+
+def _default_helper_env():
+    """Return the environment passed to Dealer and Evaluator helpers."""
+    platforms = os.environ.get("PRIX_HELPER_PLATFORMS")
+    if platforms:
+        return {"JAX_PLATFORMS": platforms}
+    return dict(_CPU_ENV)
+
+
 _PLACEMENT_WARNED = (
     set()
 )  # (chips, parties) combinations already reported in this process
@@ -541,6 +551,7 @@ class MultiProcessLauncher:
             evaluator_size = 1
 
         os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+        os.environ.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", "cuda_async")
         self.start_method = _resolve_start_method(start_method)
         ctx = multiprocessing.get_context(self.start_method)
         if dealer is not None:  # offline dealer (prix.dealer.Job)
@@ -629,14 +640,19 @@ class MultiProcessLauncher:
             self._error_pipes[name] = ctx.Pipe(duplex=False)
             return self._error_pipes[name][1]
 
-        # Per-party (device, env) and helper env; None = no changes.
+        # Per-party (device, env) and helper env; helpers default to CPU so
+        # Dealer / Evaluator processes never preallocate GPU VRAM.
         device_plan = _plan_devices(device, world_size)
         if device_plan is not None:
             party_plan, helper_env = device_plan
             self.devices = [d for d, _ in party_plan]
         else:
-            party_plan, helper_env = [(device, None)] * world_size, None
+            party_plan, helper_env = (
+                [(device, None)] * world_size,
+                _default_helper_env(),
+            )
             self.devices = None
+        self.helper_env = helper_env
 
         for rank in range(world_size):
             new_args = copy.deepcopy(fn_args) if fn_args is not None else None

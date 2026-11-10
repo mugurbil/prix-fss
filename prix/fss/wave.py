@@ -670,15 +670,16 @@ def _wave_haar_r2_jit(
 def _lut_chunk(size):
     """Returns elements per full-domain LUT kernel call.
 
-    Evaluating a 2^J-entry table expands an (2^J, n) DPF domain plus a few
-    same-sized temporaries, so large n is processed in chunks (default budget
-    1 GiB per call; PRIX_LUT_MEM_MB or PRIX_LUT_CHUNK override it).
+    Evaluating a 2^J-entry table expands a (2^J, n) DPF domain plus multiple
+    same-sized temporaries inside `grotto_segment_parities_jit`, so large n
+    is processed in chunks (default budget 256 MiB per call; PRIX_LUT_MEM_MB
+    or PRIX_LUT_CHUNK override it).
     """
     v = os.environ.get("PRIX_LUT_CHUNK")
     if v:
         return max(1, int(v))
-    budget = int(float(os.environ.get("PRIX_LUT_MEM_MB", "1024")) * (1 << 20))
-    return max(256, budget // (16 * int(size)))
+    budget = int(float(os.environ.get("PRIX_LUT_MEM_MB", "256")) * (1 << 20))
+    return max(256, budget // (128 * int(size)))
 
 
 def _map_chunks(fn, n, chunk, per_elem, **static):

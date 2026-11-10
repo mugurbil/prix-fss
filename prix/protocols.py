@@ -1035,40 +1035,98 @@ def _egk_trunc_pr_impl(x, ring_bits, m):
     return Array.from_shares(y_share, precision=x.precision, device=x.device)
 
 
-def _rows_dot(gathered, lut):
-    """Row-wise dot of `gathered` (n, size) with one or K stacked tables.
+_LUT_DOT_CHUNK_ELEMS = 1 << 22
 
-    `lut` is (size,) or (K, size); with K tables the n rows are K equal
-    blocks and block k uses table k.
-    """
-    if lut.ndim == 1:
-        return jnp.sum(gathered * lut, axis=1)
-    k = lut.shape[0]
-    g = gathered.reshape((k, -1, gathered.shape[-1]))
-    return jnp.sum(g * lut[:, None, :], axis=2).reshape(-1)
+
+def _lut_dot_block(oh_block, sh_block, tbls):
+    """Evaluate stacked LUT tables `tbls` `(M, S)` against one row block."""
+    size = int(tbls.shape[-1])
+    idx_dt = jnp.int32 if size < (1 << 30) else DATATYPE
+    arange = jnp.arange(size, dtype=idx_dt)
+    idx = (arange[None, :] + sh_block.astype(idx_dt)[:, None]) % size
+    return tuple(
+        jnp.einsum("rs,rs->r", oh_block, tbls[m, idx])
+        for m in range(tbls.shape[0])
+    )
+
+
+def _lut_dot_1win(oh, sh, tbls):
+    """Chunked dot of `one_hot_share` `(N, S)` with `tbls` `(M, S)`."""
+    n, size = int(oh.shape[0]), int(tbls.shape[-1])
+    m_tables = int(tbls.shape[0])
+    chunk = max(1, _LUT_DOT_CHUNK_ELEMS // max(1, size))
+    if n <= chunk:
+        return _lut_dot_block(oh, sh, tbls)
+    n_full = n // chunk
+    init = tuple(jnp.zeros((n,), dtype=DATATYPE) for _ in range(m_tables))
+
+    def body(i, acc):
+        row0 = i * chunk
+        oh_c = jax.lax.dynamic_slice(oh, (row0, 0), (chunk, size))
+        sh_c = jax.lax.dynamic_slice(sh, (row0,), (chunk,))
+        vals = _lut_dot_block(oh_c, sh_c, tbls)
+        return tuple(
+            jax.lax.dynamic_update_slice(a, v, (row0,))
+            for a, v in zip(acc, vals, strict=True)
+        )
+
+    acc = jax.lax.fori_loop(0, n_full, body, init)
+    rem = n - n_full * chunk
+    if rem:
+        row0 = n_full * chunk
+        oh_c = oh[row0:]
+        sh_c = sh[row0:]
+        vals = _lut_dot_block(oh_c, sh_c, tbls)
+        acc = tuple(
+            jax.lax.dynamic_update_slice(a, v, (row0,))
+            for a, v in zip(acc, vals, strict=True)
+        )
+    return acc
+
+
+def _lut_dot_multi(oh, sh, tbls):
+    """Dot `one_hot_share` `(K * W, S)` with stacked tables `(K, M, S)`."""
+    k_wins, m_tables, size = (
+        int(tbls.shape[0]),
+        int(tbls.shape[1]),
+        int(tbls.shape[2]),
+    )
+    n = int(oh.shape[0])
+    w = n // k_wins
+    init = tuple(jnp.zeros((n,), dtype=DATATYPE) for _ in range(m_tables))
+    if w == 0:
+        return init
+
+    def body(k, acc):
+        row0 = k * w
+        oh_k = jax.lax.dynamic_slice(oh, (row0, 0), (w, size))
+        sh_k = jax.lax.dynamic_slice(sh, (row0,), (w,))
+        vals = _lut_dot_1win(oh_k, sh_k, tbls[k])
+        return tuple(
+            jax.lax.dynamic_update_slice(a, v, (row0,))
+            for a, v in zip(acc, vals, strict=True)
+        )
+
+    return jax.lax.fori_loop(0, k_wins, body, init)
 
 
 @jax.jit
 def _lut_gather_dot(one_hot_share, z_revealed, lut):
     size = lut.shape[-1]
-    shift_amount = z_revealed % size
-    arange = jnp.arange(size, dtype=DATATYPE)
-    indices = (arange[None, :] - shift_amount[:, None]) % size
-    gathered = jnp.take_along_axis(one_hot_share, indices, axis=1)
-    return _rows_dot(gathered, lut)
+    sh = z_revealed % size
+    if lut.ndim == 1:
+        return _lut_dot_1win(one_hot_share, sh, lut[None, :])[0]
+    return _lut_dot_multi(one_hot_share, sh, lut[:, None, :])[0]
 
 
 @jax.jit
 def _bior_lut_gather_dot(one_hot_share, z_revealed, luts):
     """`luts` is (2, size), or (K, 2, size) for K stacked windows."""
     size = luts.shape[-1]
-    shift_amount = z_revealed % size
-    arange = jnp.arange(size, dtype=DATATYPE)
-    indices = (arange[None, :] - shift_amount[:, None]) % size
-    gathered = jnp.take_along_axis(one_hot_share, indices, axis=1)
-    return _rows_dot(gathered, luts[..., 0, :]), _rows_dot(
-        gathered, luts[..., 1, :]
-    )
+    sh = z_revealed % size
+    if luts.ndim == 2:
+        return _lut_dot_1win(one_hot_share, sh, luts)
+    return _lut_dot_multi(one_hot_share, sh, luts)
 
 
 def _check_stacked_tables(x, luts, table_ndim):

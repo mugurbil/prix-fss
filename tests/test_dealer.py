@@ -599,5 +599,91 @@ class TestOfflineDealer(unittest.TestCase):
                 )
 
 
+def _online_onehot_party():
+    from prix.dealer import get_dealer
+
+    xa = np.linspace(-3.0, 3.0, 48, dtype=np.float32).reshape(6, 8)
+    x = prix.array(xa, src=0)
+    r, oh = get_dealer().generate_one_hot((5, 7), 16)
+    return dict(
+        xa=xa,
+        r=np.asarray(r.reveal()),
+        oh=np.asarray(oh.reveal()),
+        relu=np.asarray(x.relu().reconstruct()),
+        gelu=np.asarray(x.gelu().reconstruct()),
+    )
+
+
+class TestOnlineOnehotAndOnehotCmp(unittest.TestCase):
+    """Chunked OnlineDealerServer one_hot and onehot_cmp match whole block."""
+
+    def test_online_dealer_one_hot_end_to_end(self):
+        from scipy.special import erf
+
+        with prix.cfg.temp_override({"mpc.dealer": "online"}):
+            prix.cfg.load_config("default")
+            r = prix.run(_online_onehot_party, world_size=2, timeout=600)
+        expect = np.zeros((35, 16), dtype=np.int64)
+        expect[np.arange(35), r["r"].reshape(-1) % 16] = 1
+        np.testing.assert_array_equal(r["oh"], expect)
+        np.testing.assert_allclose(
+            r["relu"], np.maximum(r["xa"], 0.0), atol=2e-3
+        )
+        gelu_ref = 0.5 * r["xa"] * (1.0 + erf(r["xa"] / np.sqrt(2.0)))
+        np.testing.assert_allclose(r["gelu"], gelu_ref, atol=2e-2)
+
+    def test_online_server_one_hot_and_chunked_onehot_cmp(self):
+        from prix.dealer import online as online_mod
+        from prix.random import PRNGGenerator
+        from prix.random import generate_random_ring_element
+
+        srv = object.__new__(online_mod.OnlineDealerServer)
+        seeds = (
+            np.array([17, 29], dtype=np.uint64),
+            np.array([43, 61], dtype=np.uint64),
+        )
+        srv.generators = [PRNGGenerator(seed=s) for s in seeds]
+        srv._local_gen = PRNGGenerator(seed=(7, 9))
+
+        # Verify one_hot output + rank-1 share reconstruct to exact e_{r % L}.
+        r_g0 = PRNGGenerator(seed=seeds[0])
+        r_g1 = PRNGGenerator(seed=seeds[1])
+        r_full = r_g0.next_uint64((5, 7)).view(np.int64) + r_g1.next_uint64(
+            (5, 7)
+        ).view(np.int64)
+        p1_oh = r_g1.next_uint64((35, 13)).view(np.int64)
+        p0_oh = np.asarray(srv.one_hot((5, 7), 13))
+        expect = np.zeros((35, 13), dtype=np.int64)
+        expect[np.arange(35), r_full.reshape(-1) % 13] = 1
+        np.testing.assert_array_equal(p0_oh + p1_oh, expect)
+
+        # Verify chunked OnlineDealerServer.onehot_cmp matches unchunked output.
+        for mode in ("cmp", "relu", "ltz_abs_lt_neg", "multi_2"):
+            for g, s in zip(srv.generators, seeds, strict=True):
+                g.manual_seed(s)
+            whole = np.asarray(
+                srv.onehot_cmp((53,), "ltz", 48, chunk_bits=0, mode=mode)
+            )
+            for g, s in zip(srv.generators, seeds, strict=True):
+                g.manual_seed(s)
+            with mock.patch.object(online_mod, "_ONLINE_CHUNK_U64", 16):
+                chunked = np.asarray(
+                    srv.onehot_cmp((53,), "ltz", 48, chunk_bits=0, mode=mode)
+                )
+            np.testing.assert_array_equal(chunked, whole, err_msg=mode)
+            p1_r = PRNGGenerator(seed=seeds[1])
+            p1_r.next_uint64((53,))
+            m_sh = (
+                (53,)
+                if mode in ("cmp", "relu")
+                else (53, 3 if mode == "ltz_abs_lt_neg" else 2)
+            )
+            p1_r.next_uint64(m_sh)
+            p1_blk = np.asarray(
+                generate_random_ring_element(whole.shape, generator=p1_r)
+            )
+            self.assertEqual(chunked.shape, p1_blk.shape)
+
+
 if __name__ == "__main__":
     unittest.main()

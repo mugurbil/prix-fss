@@ -1100,5 +1100,60 @@ class TestCorePinning(unittest.TestCase):
         )
 
 
+class TestImportHygiene(unittest.TestCase):
+    """Importing prix must configure allocator defaults cleanly."""
+
+    def test_import_sets_xla_allocator_and_keeps_backend_uninitialized(self):
+        base = {
+            k: v
+            for k, v in os.environ.items()
+            if k
+            not in (
+                "XLA_PYTHON_CLIENT_PREALLOCATE",
+                "XLA_PYTHON_CLIENT_ALLOCATOR",
+                "PRIX_START_METHOD",
+            )
+        }
+        code = (
+            "import multiprocessing as mp, os, prix; "
+            "from prix.launcher import ("
+            "_jax_backend_initialized, _resolve_start_method); "
+            "assert os.environ['XLA_PYTHON_CLIENT_PREALLOCATE'] == 'false'; "
+            "assert os.environ['XLA_PYTHON_CLIENT_ALLOCATOR'] == 'cuda_async'; "
+            "assert not _jax_backend_initialized(); "
+            "sm = _resolve_start_method('auto'); "
+            "print(sm, 'fork' in mp.get_all_start_methods())"
+        )
+        out = subprocess.run(
+            [sys.executable, "-c", code],
+            env={**base, "JAX_PLATFORMS": "cpu"},
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+        sm, has_fork = out[0], out[1] == "True"
+        if has_fork:
+            self.assertEqual(sm, "fork")
+
+        # User-specified XLA env vars must not be overwritten.
+        keep_code = (
+            "import os, prix; "
+            "assert os.environ['XLA_PYTHON_CLIENT_PREALLOCATE'] == 'true'; "
+            "assert os.environ['XLA_PYTHON_CLIENT_ALLOCATOR'] == 'platform'"
+        )
+        subprocess.run(
+            [sys.executable, "-c", keep_code],
+            env={
+                **base,
+                "JAX_PLATFORMS": "cpu",
+                "XLA_PYTHON_CLIENT_PREALLOCATE": "true",
+                "XLA_PYTHON_CLIENT_ALLOCATOR": "platform",
+            },
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

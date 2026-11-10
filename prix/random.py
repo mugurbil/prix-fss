@@ -915,13 +915,42 @@ def _prg_raw(seed, offset_u64, shape, prg=None):
     return _STREAM_JAX[_tag_from_flag(prg)](seed, offset_u64, tuple(shape))
 
 
+_PRG_CHUNK_U64 = 1 << 22
+
+
 @functools.partial(jax.jit, static_argnames=("shape", "bitlength", "prg"))
 def _generate_kbit_jit(offset_u64, seed, shape, bitlength, prg=None):
-    val = _prg_raw(seed, offset_u64, shape, prg=prg)
-    if bitlength is not None and bitlength < 64:
-        mask = jnp.int64((1 << int(bitlength)) - 1)
-        val = val & mask
-    return val
+    n = _numel(shape)
+    chunk = _PRG_CHUNK_U64
+    if n <= chunk:
+        val = _prg_raw(seed, offset_u64, shape, prg=prg)
+        if bitlength is not None and bitlength < 64:
+            mask = jnp.int64((1 << int(bitlength)) - 1)
+            val = val & mask
+        return val
+    off0 = _offset_jax(offset_u64)
+    n_full = n // chunk
+
+    def _draw_chunk(off, count):
+        v = _prg_raw(seed, off, (count,), prg=prg)
+        if bitlength is not None and bitlength < 64:
+            v = v & jnp.int64((1 << int(bitlength)) - 1)
+        return v
+
+    def body(i, buf):
+        off = off0 + i.astype(jnp.uint64) * jnp.uint64(chunk)
+        return jax.lax.dynamic_update_slice(
+            buf, _draw_chunk(off, chunk), (i * chunk,)
+        )
+
+    buf = jax.lax.fori_loop(0, n_full, body, jnp.zeros((n,), dtype=DATATYPE))
+    rem = n - n_full * chunk
+    if rem:
+        off = off0 + jnp.uint64(n_full * chunk)
+        buf = jax.lax.dynamic_update_slice(
+            buf, _draw_chunk(off, rem), (n_full * chunk,)
+        )
+    return buf.reshape(shape)
 
 
 @functools.partial(jax.jit, static_argnames=("shape", "is_binary", "prg"))

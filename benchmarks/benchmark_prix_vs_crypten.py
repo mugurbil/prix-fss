@@ -33,6 +33,7 @@ invocations with `--shaft-root`.
 import argparse
 import datetime
 import gc
+import importlib.metadata
 import json
 import math
 import multiprocessing as mp
@@ -44,6 +45,10 @@ import tempfile
 import time
 
 import numpy as np
+
+# Allow multi-process GPU runs without preallocating 75% VRAM per process.
+os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+os.environ.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", "cuda_async")
 
 MODES = [
     # (key, title, config file (CrypTen-fork name))
@@ -117,9 +122,10 @@ def _bench_fn(
             out = fn()
             if sync_fn is not None:
                 sync_fn(out)
-            last_out = out
+            del out
     times, comm = [], []
-    for _ in range(repeats):
+    n_rep = int(repeats)
+    for idx in range(n_rep):
         if barrier is not None:
             barrier()
         ctx = prepare()
@@ -132,8 +138,12 @@ def _bench_fn(
             out = fn()
             if sync_fn is not None:
                 sync_fn(out)
+        ctx = None
         times.append((time.perf_counter() - t0) * 1000.0)  # ms
-        last_out = out
+        if return_last_out and idx + 1 == n_rep:
+            last_out = out
+        else:
+            del out
         if comm_get is not None:
             c = comm_get()
             comm.append((c.comm_time * 1000.0, c.comm_rounds, c.comm_bytes))
@@ -238,18 +248,11 @@ def _collect_metadata(args):
             else {}
         ),
     }
-    try:
-        import jax
-
-        meta["jax_version"] = jax.__version__
-    except Exception:
-        pass
-    try:
-        import torch
-
-        meta["torch_version"] = torch.__version__
-    except Exception:
-        pass
+    for pkg, meta_key in (("jax", "jax_version"), ("torch", "torch_version")):
+        try:
+            meta[meta_key] = importlib.metadata.version(pkg)
+        except Exception:
+            pass
     return meta
 
 
@@ -821,6 +824,12 @@ def _run_workload(
                 del m
                 del x
                 gc.collect()
+                if not fw.startswith("prix") and str(a["device"]).startswith(
+                    "cuda"
+                ):
+                    import torch
+
+                    torch.cuda.empty_cache()
 
     if rank == 0:
         if fw.startswith("prix"):
@@ -1352,24 +1361,39 @@ def run_baseline(
             fallback_root=prix_root,
         )
 
-        part = _fresh_part(os.path.join(tmp_dir, f"_crypten_{key}.json"))
-        args = AttrDict(
-            config_path=cfg_path,
-            out_path=part,
-            device=device,
-            mode=key,
-            backend=backend,
-            multi_gpu=False,
-            **bench_args,
-        )
-        _launch_baseline_mp(
-            2,
-            _run_baseline_worker,
-            args,
-            root_dir=root_dir,
-            extra_path=extra_path,
-        )
-        results[key] = _load_part(part)
+        # One process pair per part (micro ops, then each LLM) so freed
+        # GPU/host allocations cannot starve later models on Colab T4/12 GB.
+        parts = ["micro"]
+        if bench_args.get("llm_repeats", 0) > 0:
+            parts += list(range(N_LLM_SPECS))
+        merged = {}
+        for p in parts:
+            part = _fresh_part(
+                os.path.join(tmp_dir, f"_crypten_{key}_{p}.json")
+            )
+            args = AttrDict(
+                config_path=cfg_path,
+                out_path=part,
+                device=device,
+                mode=key,
+                part=p,
+                backend=backend,
+                multi_gpu=False,
+                **bench_args,
+            )
+            try:
+                _launch_baseline_mp(
+                    2,
+                    _run_baseline_worker,
+                    args,
+                    root_dir=root_dir,
+                    extra_path=extra_path,
+                )
+                merged = _deep_merge(merged, _load_part(part))
+            except RuntimeError as e:
+                print(f"[CrypTen | {key}] part {p} FAILED: {e}", flush=True)
+                merged.setdefault("errors", {})[str(p)] = str(e)
+        results[key] = merged
     return results
 
 
@@ -1634,12 +1658,23 @@ if __name__ == "__main__":
         "all",
         "prix",
     ):
-        import jax
-
-        if jax.default_backend() != "gpu":
+        probe = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import jax; print(jax.default_backend()); "
+                "print(jax.devices())",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        lines = probe.stdout.strip().splitlines()
+        backend = lines[0] if lines else ""
+        devs = lines[1] if len(lines) > 1 else probe.stderr.strip()
+        if probe.returncode != 0 or backend != "gpu":
             sys.exit(
                 f"--device {args.device} requested but this Python's JAX only "
-                f"sees {jax.devices()}. Install the CUDA build *after* the "
+                f"sees {devs}. Install the CUDA build *after* the "
                 'CrypTen/torch dependencies (pip install -U "jax[cuda12]") or '
                 "use --device cpu."
             )
