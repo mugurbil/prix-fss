@@ -145,6 +145,64 @@ class TestSimulatedSplineKey(unittest.TestCase):
             np.testing.assert_allclose(sim[k], onl[k], atol=3e-2)
 
 
+class TestChunkedPrzs(unittest.TestCase):
+    """Chunked PRZS streams equal one `_prg_raw` call over the range."""
+
+    def test_matches_whole_range_for_every_prg(self):
+        import jax
+
+        from prix.dealer import kernels
+        from prix.random import _prg_raw
+
+        s0 = np.array([123, 456], np.uint64)
+        s1 = np.array([789, 1011], np.uint64)
+        cases = [(5, 13, 3, 3507), (0, 1 << 40, 0, 2000), (7, 2, 11, 999)]
+        with mock.patch.object(kernels, "_PRZS_CHUNK_U64", 1000):
+            for prg in ("chacha12", "siphash24", "aes128-ni"):
+
+                def raw(s, c, sh, prg=prg):
+                    return _prg_raw(s, c, sh, prg=prg)
+
+                with mock.patch.object(kernels, "_prg_raw", raw):
+                    for c0, c1, start, n in cases:
+                        c0, c1 = np.uint64(c0), np.uint64(c1)
+                        got = jax.jit(
+                            lambda c0=c0, c1=c1, start=start, n=n: (
+                                kernels._przs_diff_chunked(
+                                    s0, c0, s1, c1, start, n
+                                )
+                            )
+                        )()
+                        whole = raw(s0, c0, (start + n,)) - raw(
+                            s1, c1, (start + n,)
+                        )
+                        np.testing.assert_array_equal(
+                            np.asarray(got), np.asarray(whole)[start:], prg
+                        )
+
+
+def _one_hot_party():
+    from prix.dealer import get_dealer
+    from prix.dealer import kernels
+
+    kernels._PRZS_CHUNK_U64 = 1000  # several chunks plus a remainder
+    r, oh = get_dealer().generate_one_hot((5, 10), 64)
+    return np.asarray(r.reveal()), np.asarray(oh.reveal())  # ring words
+
+
+class TestSimulatedOneHot(unittest.TestCase):
+    """The chunked simulated one-hot kernel is a one-hot of `r mod L`."""
+
+    def test_one_hot_of_mask(self):
+        with prix.cfg.temp_override(
+            {"mpc.dealer": "simulated", "mpc.simulated_dealer": True}
+        ):
+            r, oh = prix.run(_one_hot_party, world_size=2, timeout=600)
+        expect = np.zeros((50, 64), np.int64)
+        expect[np.arange(50), r.reshape(-1) % 64] = 1
+        np.testing.assert_array_equal(oh, expect)
+
+
 # ------------------------------------------------------------------------------
 # Offline dealer (prix.dealer)
 # ------------------------------------------------------------------------------

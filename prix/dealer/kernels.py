@@ -14,6 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from prix.encoder import DATATYPE
+from prix.random import _offset_jax
 from prix.random import _prg_raw
 from prix.random import prng_jit
 from prix.ring import _int64_matmul
@@ -245,14 +246,47 @@ def _sim_b2a_rng_jit(c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0):
     return diff_a, diff_b
 
 
+_PRZS_CHUNK_U64 = 1 << 22  # 32 MiB of int64 words per PRG chunk
+
+
+def _przs_diff_chunked(s0, c0, s1, c1, start, n):
+    """Words [start, start + n) of `prg(s0, c0) - prg(s1, c1)`.
+
+    Generates the stream in `_PRZS_CHUNK_U64`-word chunks written into the
+    output, so the kernel's scratch memory stays O(chunk) instead of several
+    copies of the output (ChaCha state, both streams, their difference). The
+    words equal one `_prg_raw` call over the whole range.
+    """
+    c0 = _offset_jax(c0) + jnp.uint64(start)
+    c1 = _offset_jax(c1) + jnp.uint64(start)
+    chunk = _PRZS_CHUNK_U64
+    if n <= chunk:
+        return _prg_raw(s0, c0, (n,)) - _prg_raw(s1, c1, (n,))
+    n_full = n // chunk
+
+    def body(i, buf):
+        off = i.astype(jnp.uint64) * jnp.uint64(chunk)
+        d = _prg_raw(s0, c0 + off, (chunk,)) - _prg_raw(s1, c1 + off, (chunk,))
+        return jax.lax.dynamic_update_slice(buf, d, (i * chunk,))
+
+    buf = jax.lax.fori_loop(0, n_full, body, jnp.zeros((n,), dtype=DATATYPE))
+    rem = n - n_full * chunk
+    if rem:
+        off = jnp.uint64(n_full * chunk)
+        d = _prg_raw(s0, c0 + off, (rem,)) - _prg_raw(s1, c1 + off, (rem,))
+        buf = jax.lax.dynamic_update_slice(buf, d, (n_full * chunk,))
+    return buf
+
+
 @prng_jit(static_argnames=("t_shape", "lut_size", "is_rank0"))
 def _sim_one_hot_jit(c_loc, c0, c1, s_loc, s0, s1, t_shape, lut_size, is_rank0):
     n_elem = int(np.prod(t_shape)) if len(t_shape) > 0 else 1
     oh_shape = (n_elem, lut_size)
-    tot = n_elem + n_elem * lut_size
-    diff_all = _prg_raw(s0, c0, (tot,)) - _prg_raw(s1, c1, (tot,))
-    diff_r = diff_all[:n_elem].reshape(t_shape)
-    diff_oh = diff_all[n_elem:].reshape(oh_shape)
+    # One stream of n_elem + n_elem * lut_size words: r, then the table.
+    diff_r = _przs_diff_chunked(s0, c0, s1, c1, 0, n_elem).reshape(t_shape)
+    diff_oh = _przs_diff_chunked(
+        s0, c0, s1, c1, n_elem, n_elem * lut_size
+    ).reshape(oh_shape)
     if is_rank0:
         # The additive mask r must be (statistically) uniform over a range much
         # larger than |x| so that opening z = x - r hides x. We draw r uniformly
