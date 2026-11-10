@@ -151,7 +151,7 @@ def _nexp_lut(self, method):
 
 
 def _puma_exp(self):
-    """Evaluate PUMA's exp (Dong et al., 2023, Pi_exp).
+    """Evaluate PUMA / BumbleBee's exp (Dong et al., 2023; Lu et al., 2025).
 
     Returns 0 for x < T_exp (`exp.clip_lb`, PUMA: -14), else the limit
     approximation (1 + x / 2^t)^(2^t) with t = `exp.iterations` (8). Intended

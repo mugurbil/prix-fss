@@ -31,7 +31,8 @@ import prix.fss as fss
 from prix.luts import LookupTables
 from prix.random import chebyshev_series
 
-# PUMA GeLU (Dong et al., 2023, Sec. 4): 0 | F0 [-4,-1.95) | F1 [-1.95,3] | x
+# PUMA / BumbleBee GeLU (Dong et al., 2023; Lu et al., NDSS 2025):
+# 0 | F0 [-4,-1.95) | F1 [-1.95,3] | x
 _PUMA_GELU_F0 = (
     -0.5054031199708174,
     [
@@ -57,7 +58,7 @@ _PUMA_GELU_F1 = (
 
 
 def _puma_gelu(self):
-    """Evaluate PUMA's 4-segment GeLU with batched comparisons and one mux."""
+    """Evaluate PUMA / BumbleBee 4-segment GeLU with batched comparisons."""
     from prix.protocols import _onehot_active
 
     if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
