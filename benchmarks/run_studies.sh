@@ -24,8 +24,8 @@
 #                    fss, fusefss, sigma_ext, crypten, 4 shards x 6 pinned cores, resumable   (~4-5 d)
 #   glue_subset1000  stratified seeded 1000-example subsets (MRPC/SST-2: full split) for
 #                    wave, sigma, curl, shaft, poly                                          (~1.7 d)
-#   prg              {aes128, chacha12, chacha20} x {default, fss, fusefss,
-#                    sigma, wave}, bert_base + primitives, 10 repeats                      (~6 h)
+#   prg              {aes128, chacha12} (+ chacha20 if INCLUDE_CHACHA20=1) x {default, fss,
+#                    fusefss, sigma, wave}, bert_base + primitives, 10 repeats             (~4.5 h)
 #   modern           modern LLM blocks (Gemma 2/3, Qwen3, SmolLM2, ViT-B/16) x 7 presets   (~35 min)
 #   moe              DeepSeek-V3/Moonlight MoE routing & top-k ablations                   (~25 min)
 #   dealer           OnlineDealerServer / offline bundles vs simulated dealer              (~25 min)
@@ -51,6 +51,7 @@
 #   PRIX_LOAD_WAIT_S  seconds a timing run waits for loadavg_1m to fall below --max-load before
 #                 aborting (FULL default: 900)
 #   IGNORE_LOAD=1 pass --ignore-load to drivers (SMOKE default: 1, since smoke timings are not reported)
+#   INCLUDE_CHACHA20=1  also run chacha20 in stage_prg (opt-in; takes many hours)
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -238,7 +239,8 @@ stage_trunc_failure() {
 
 stage_prg() {
   local models="bert_base" reps=10 variants="default,fss,fusefss,sigma,wave" extra="--skip-sublayers"
-  local prgs="aes128 chacha12 chacha20"
+  local prgs="aes128 chacha12"
+  [[ "${INCLUDE_CHACHA20:-0}" == "1" ]] && prgs="$prgs chacha20"
   # SMOKE: one primitive per PRG code path (AES-NI, ChaCha); the block dominates the run time
   if [[ "$SMOKE" == "1" ]]; then models=""; reps=2; variants="default"; extra="--skip-sublayers --n-prim 64 --primitives gelu"; prgs="aes128 chacha12"; fi
   local ok=0

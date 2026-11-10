@@ -1,46 +1,46 @@
-\begin{tabular}{@{}llccccccc@{}}
+\begin{tabular}{@{}llcccccc@{}}
 \toprule
-\textbf{Primitive} & \textbf{Metric} & \textbf{PriX default} & \textbf{PriX FSS} & \textbf{Wave} & \textbf{SIGMA} & \textbf{FuseFSS} & \textbf{Curl} & \textbf{SHAFT} \\
- & & (\texttt{mode="default"}) & (\texttt{mode="fss"}) & (\texttt{mode="wave"}) & (\texttt{mode="sigma"}) & (\texttt{mode="fusefss"}) & (\texttt{mode="curl"}) & (\texttt{mode="shaft"}) \\
+\textbf{Primitive} & \textbf{Metric} & \textbf{PriX default} & \textbf{PriX FSS} & \textbf{SIGMA} & \textbf{FuseFSS} & \textbf{Curl} & \textbf{SHAFT} \\
+ & & (\texttt{mode="default"}) & (\texttt{mode="fss"}) & (\texttt{mode="sigma"}) & (\texttt{mode="fusefss"}) & (\texttt{mode="curl"}) & (\texttt{mode="shaft"}) \\
 \midrule
 \multirow{3}{*}{$\operatorname{GeLU}$}
- & Rounds / Online (B) & 9 / 75.8 & 3 / 64.3 & \textbf{2 / 40.0} & 6 / 56.3 & \textbf{2 / 16.0} & 4 / 40.0 & 5 / 43.4 \\
- & Key (B, $\lambda{=}128$) & 2,648 & 1,416 & 768 & 1,392 & 1,064 & \textbf{304} & 2,152 \\
- & Time / MAE & $30.2\,\text{ms}$ / $1.19\text{e}-4$ & $88.0\,\text{ms}$ / $1.19\text{e}-4$ & $23.8\,\text{ms}$ / $1.85\text{e}-3$ & $31.0\,\text{ms}$ / $6.83\text{e}-4$ & $80.6\,\text{ms}$ / $5.56\text{e}-4$ & $16.4\,\text{ms}$ / $9.59\text{e}-3$ & $38.5\,\text{ms}$ / $9.42\text{e}-4$ \\
+ & Rounds / Online (B) & 9 / 75.8 & 3 / 64.3 & 6 / 56.3 & \textbf{2 / 16.0} & 4 / 40.0 & 5 / 43.4 \\
+ & Key (B, $\lambda{=}128$) & 2,648 & 1,416 & 1,392 & 1,064 & \textbf{304} & 2,152 \\
+ & Time / MAE & $30.2\,\text{ms}$ / $1.19\text{e}-4$ & $88.0\,\text{ms}$ / $1.19\text{e}-4$ & $31.0\,\text{ms}$ / $6.83\text{e}-4$ & $80.6\,\text{ms}$ / $5.56\text{e}-4$ & $16.4\,\text{ms}$ / $9.59\text{e}-3$ & $38.5\,\text{ms}$ / $9.42\text{e}-4$ \\
 \midrule
 \multirow{3}{*}{$\operatorname{SiLU}$}
- & Rounds / Online (B) & 9 / 75.8 & 3 / 64.3 & \textbf{2 / 40.0} & 6 / 56.3 & \textbf{2 / 16.0} & 4 / 40.0 & 5 / 43.4 \\
- & Key (B, $\lambda{=}128$) & 4,184 & 1,448 & 808 & 1,400 & 1,064 & \textbf{304} & 2,216 \\
- & Time / MAE & $28.6\,\text{ms}$ / $5.69\text{e}-5$ & $79.8\,\text{ms}$ / $5.61\text{e}-5$ & $25.0\,\text{ms}$ / $3.61\text{e}-3$ & $43.1\,\text{ms}$ / $6.42\text{e}-4$ & $74.2\,\text{ms}$ / $8.36\text{e}-4$ & $14.6\,\text{ms}$ / $1.69\text{e}-2$ & $54.4\,\text{ms}$ / $8.54\text{e}-4$ \\
+ & Rounds / Online (B) & 9 / 75.8 & 3 / 64.3 & 6 / 56.3 & \textbf{2 / 16.0} & 4 / 40.0 & 5 / 43.4 \\
+ & Key (B, $\lambda{=}128$) & 4,184 & 1,448 & 1,400 & 1,064 & \textbf{304} & 2,216 \\
+ & Time / MAE & $28.6\,\text{ms}$ / $5.69\text{e}-5$ & $79.8\,\text{ms}$ / $5.61\text{e}-5$ & $43.1\,\text{ms}$ / $6.42\text{e}-4$ & $74.2\,\text{ms}$ / $8.36\text{e}-4$ & $14.6\,\text{ms}$ / $1.69\text{e}-2$ & $54.4\,\text{ms}$ / $8.54\text{e}-4$ \\
 \midrule
 \multirow{3}{*}{$\operatorname{Sigmoid}$}
- & Rounds / Online (B) & 10 / 91.8 & 6 / 80.3 & 6 / 80.3 & 7 / 72.3 & \textbf{2 / 16.0} & 8 / 83.4 & \textbf{2 / 16.0} \\
- & Key (B, $\lambda{=}128$) & 6,248 & 1,408 & 1,768 & 1,512 & 1,064 & 4,128 & \textbf{144} \\
- & Time / MAE & $45.5\,\text{ms}$ / $6.95\text{e}-6$ & $123.8\,\text{ms}$ / $2.54\text{e}-6$ & $46.3\,\text{ms}$ / $1.51\text{e}-4$ & $42.5\,\text{ms}$ / $8.53\text{e}-3$ & $84.2\,\text{ms}$ / $3.21\text{e}-4$ & $34.6\,\text{ms}$ / $3.93\text{e}-4$ & $18.0\,\text{ms}$ / $2.24\text{e}-2$ \\
+ & Rounds / Online (B) & 10 / 91.8 & 6 / 80.3 & 7 / 72.3 & \textbf{2 / 16.0} & 8 / 83.4 & \textbf{2 / 16.0} \\
+ & Key (B, $\lambda{=}128$) & 6,248 & 1,408 & 1,512 & 1,064 & 4,128 & \textbf{144} \\
+ & Time / MAE & $45.5\,\text{ms}$ / $6.95\text{e}-6$ & $123.8\,\text{ms}$ / $2.54\text{e}-6$ & $42.5\,\text{ms}$ / $8.53\text{e}-3$ & $84.2\,\text{ms}$ / $3.21\text{e}-4$ & $34.6\,\text{ms}$ / $3.93\text{e}-4$ & $18.0\,\text{ms}$ / $2.24\text{e}-2$ \\
 \midrule
 \multirow{3}{*}{$\operatorname{Tanh}$}
- & Rounds / Online (B) & 10 / 91.8 & 6 / 80.3 & 6 / 80.3 & 7 / 72.3 & \textbf{2 / 16.0} & 8 / 83.4 & \textbf{2 / 16.0} \\
- & Key (B, $\lambda{=}128$) & 6,248 & 1,368 & 1,728 & 1,488 & 1,064 & 4,128 & \textbf{144} \\
- & Time / MAE & $39.8\,\text{ms}$ / $6.91\text{e}-6$ & $88.4\,\text{ms}$ / $3.26\text{e}-6$ & $39.0\,\text{ms}$ / $1.42\text{e}-4$ & $37.1\,\text{ms}$ / $1.41\text{e}-2$ & $85.0\,\text{ms}$ / $2.80\text{e}-4$ & $34.6\,\text{ms}$ / $6.54\text{e}-4$ & $15.1\,\text{ms}$ / $3.03\text{e}-2$ \\
+ & Rounds / Online (B) & 10 / 91.8 & 6 / 80.3 & 7 / 72.3 & \textbf{2 / 16.0} & 8 / 83.4 & \textbf{2 / 16.0} \\
+ & Key (B, $\lambda{=}128$) & 6,248 & 1,368 & 1,488 & 1,064 & 4,128 & \textbf{144} \\
+ & Time / MAE & $39.8\,\text{ms}$ / $6.91\text{e}-6$ & $88.4\,\text{ms}$ / $3.26\text{e}-6$ & $37.1\,\text{ms}$ / $1.41\text{e}-2$ & $85.0\,\text{ms}$ / $2.80\text{e}-4$ & $34.6\,\text{ms}$ / $6.54\text{e}-4$ & $15.1\,\text{ms}$ / $3.03\text{e}-2$ \\
 \midrule
 \multirow{3}{*}{$\operatorname{Erf}$}
- & Rounds / Online (B) & 10 / 91.8 & 6 / 80.3 & 6 / 80.3 & 7 / 72.3 & \textbf{2 / 16.0} & 8 / 83.4 & \textbf{2 / 16.0} \\
- & Key (B, $\lambda{=}128$) & 4,208 & 1,472 & 1,728 & 1,488 & 1,064 & 4,128 & \textbf{96} \\
- & Time / MAE & $32.5\,\text{ms}$ / $1.93\text{e}-4$ & $79.1\,\text{ms}$ / $1.92\text{e}-4$ & $46.0\,\text{ms}$ / $1.81\text{e}-4$ & $32.0\,\text{ms}$ / $1.84\text{e}-2$ & $78.3\,\text{ms}$ / $2.49\text{e}-4$ & $30.4\,\text{ms}$ / $9.38\text{e}-4$ & $16.0\,\text{ms}$ / $2.37\text{e}-2$ \\
+ & Rounds / Online (B) & 10 / 91.8 & 6 / 80.3 & 7 / 72.3 & \textbf{2 / 16.0} & 8 / 83.4 & \textbf{2 / 16.0} \\
+ & Key (B, $\lambda{=}128$) & 4,208 & 1,472 & 1,488 & 1,064 & 4,128 & \textbf{96} \\
+ & Time / MAE & $32.5\,\text{ms}$ / $1.93\text{e}-4$ & $79.1\,\text{ms}$ / $1.92\text{e}-4$ & $32.0\,\text{ms}$ / $1.84\text{e}-2$ & $78.3\,\text{ms}$ / $2.49\text{e}-4$ & $30.4\,\text{ms}$ / $9.38\text{e}-4$ & $16.0\,\text{ms}$ / $2.37\text{e}-2$ \\
 \midrule
 \multirow{3}{*}{$\operatorname{nexp}$}
- & Rounds / Online (B) & 9 / 73.5 & 5 / 64.1 & 5 / 64.1 & 9 / 112.1 & \textbf{2 / 16.0} & 7 / 65.1 & 17 / 136.0 \\
- & Key (B, $\lambda{=}128$) & 1,504 & 1,400 & 1,720 & 2,048 & 1,408 & 1,168 & \textbf{199} \\
- & Time / MAE & $26.1\,\text{ms}$ / $6.33\text{e}-5$ & $56.6\,\text{ms}$ / $6.25\text{e}-5$ & $24.2\,\text{ms}$ / $6.69\text{e}-4$ & $50.1\,\text{ms}$ / $1.56\text{e}-5$ & $89.6\,\text{ms}$ / $4.28\text{e}-5$ & $21.7\,\text{ms}$ / $2.51\text{e}-3$ & $85.3\,\text{ms}$ / $3.11\text{e}-4$ \\
+ & Rounds / Online (B) & 9 / 73.5 & 5 / 64.1 & 9 / 112.1 & \textbf{2 / 16.0} & 7 / 65.1 & 17 / 136.0 \\
+ & Key (B, $\lambda{=}128$) & 1,504 & 1,400 & 2,048 & 1,408 & 1,168 & \textbf{199} \\
+ & Time / MAE & $26.1\,\text{ms}$ / $6.33\text{e}-5$ & $56.6\,\text{ms}$ / $6.25\text{e}-5$ & $50.1\,\text{ms}$ / $1.56\text{e}-5$ & $89.6\,\text{ms}$ / $4.28\text{e}-5$ & $21.7\,\text{ms}$ / $2.51\text{e}-3$ & $85.3\,\text{ms}$ / $3.11\text{e}-4$ \\
 \midrule
 \multirow{3}{*}{$1/x$}
- & Rounds / Online (B) & 6 / 48.4 & \textbf{2 / 40.0} & \textbf{2 / 40.0} & 3 / 32.0 & 3 / 32.0 & 4 / 40.0 & 57 / 536.0 \\
- & Key (B, $\lambda{=}128$) & 8,312 & 728 & 776 & \textbf{504} & \textbf{504} & 2,096 & 756 \\
- & Time / MAE & $24.7\,\text{ms}$ / $1.12\text{e}-5$ & $102.3\,\text{ms}$ / $6.96\text{e}-6$ & $21.5\,\text{ms}$ / $2.03\text{e}-4$ & $18.1\,\text{ms}$ / $1.05\text{e}-3$ & $22.0\,\text{ms}$ / $1.05\text{e}-3$ & $18.6\,\text{ms}$ / $2.83\text{e}-4$ & $311.4\,\text{ms}$ / $7.94\text{e}-5$ \\
+ & Rounds / Online (B) & 6 / 48.4 & \textbf{2 / 40.0} & 3 / 32.0 & 3 / 32.0 & 4 / 40.0 & 57 / 536.0 \\
+ & Key (B, $\lambda{=}128$) & 8,312 & 728 & \textbf{504} & \textbf{504} & 2,096 & 756 \\
+ & Time / MAE & $24.7\,\text{ms}$ / $1.12\text{e}-5$ & $102.3\,\text{ms}$ / $6.96\text{e}-6$ & $18.1\,\text{ms}$ / $1.05\text{e}-3$ & $22.0\,\text{ms}$ / $1.05\text{e}-3$ & $18.6\,\text{ms}$ / $2.83\text{e}-4$ & $311.4\,\text{ms}$ / $7.94\text{e}-5$ \\
 \midrule
 \multirow{3}{*}{$1/\sqrt{x}$}
- & Rounds / Online (B) & 9 / 320.1 & \textbf{3 / 248.6} & \textbf{3 / 248.6} & 6 / 63.5 & 6 / 63.5 & 4 / 40.0 & 55 / 520.0 \\
- & Key (B, $\lambda{=}128$) & 136,159 & 5,337 & 5,401 & 2,952 & 2,952 & 8,240 & \textbf{700} \\
- & Time / MAE & $217.6\,\text{ms}$ / $7.06\text{e}-6$ & $435.1\,\text{ms}$ / $1.29\text{e}-5$ & $847.1\,\text{ms}$ / $3.35\text{e}-5$ & $95.0\,\text{ms}$ / $3.32\text{e}-4$ & $94.7\,\text{ms}$ / $3.32\text{e}-4$ & $23.3\,\text{ms}$ / $6.33\text{e}-5$ & $319.5\,\text{ms}$ / $8.95\text{e}-6$ \\
+ & Rounds / Online (B) & 9 / 320.1 & \textbf{3 / 248.6} & 6 / 63.5 & 6 / 63.5 & 4 / 40.0 & 55 / 520.0 \\
+ & Key (B, $\lambda{=}128$) & 136,159 & 5,337 & 2,952 & 2,952 & 8,240 & \textbf{700} \\
+ & Time / MAE & $217.6\,\text{ms}$ / $7.06\text{e}-6$ & $435.1\,\text{ms}$ / $1.29\text{e}-5$ & $95.0\,\text{ms}$ / $3.32\text{e}-4$ & $94.7\,\text{ms}$ / $3.32\text{e}-4$ & $23.3\,\text{ms}$ / $6.33\text{e}-5$ & $319.5\,\text{ms}$ / $8.95\text{e}-6$ \\
 \bottomrule
 \end{tabular}

@@ -14,77 +14,77 @@
     "models": {
       "moonlight_moe": {
         "time_samples": [
-          34.24820700008422,
-          33.39162105403375,
-          19.19635748292785
+          18.374214119045064,
+          19.09012343804352,
+          18.67832806997467
         ],
         "rounds_samples": [
-          321,
-          321,
-          321
+          303,
+          303,
+          303
         ],
         "online_bytes_1p_samples": [
-          469887592,
-          469887592,
-          469887592
+          469884520,
+          469884520,
+          469884520
         ],
         "key_bytes_1p_samples": [
-          25828199496.0,
-          25828199496.0,
-          25828199496.0
+          25827849288.0,
+          25827849288.0,
+          25827849288.0
         ],
         "key_bytes_1p_l128_samples": [
-          25828199496.0,
-          25828199496.0,
-          25828199496.0
+          25827849288.0,
+          25827849288.0,
+          25827849288.0
         ],
         "mae_all": [
-          0.00015041572347485044,
-          0.00014998870545213094,
-          0.0001503901268549157
+          0.00015351362593918338,
+          0.00015552020473563744,
+          0.00015543067424772516
         ],
         "max_err_all": [
-          0.0009608268737792969,
-          0.0009455680847167969,
-          0.0009608268737792969
+          0.0014948844909667969,
+          0.0015406608581542969,
+          0.0015101432800292969
         ],
         "time_offline_samples": [
-          63.40024725697003,
-          92.22484657191671,
-          58.3710370589979
+          57.97322900709696,
+          57.74809526395984,
+          58.418028628104366
         ],
         "preproc_held_samples": [
-          13284830208,
-          13284830208,
-          13284830208
+          13284655104,
+          13284655104,
+          13284655104
         ],
-        "time_s": 33.39162105403375,
-        "time_s_p25": 26.2939892684808,
-        "time_s_p75": 33.819914027058985,
-        "time_s_iqr": 7.525924758578185,
-        "time_s_p10": 22.03541019714903,
-        "time_s_p90": 34.07688981087413,
-        "time_s_min": 19.19635748292785,
-        "time_s_max": 34.24820700008422,
-        "rounds": 321,
-        "online_bytes_1p": 469887592.0,
-        "key_bytes_1p": 25828199496.0,
-        "key_bytes_1p_l128": 25828199496.0,
-        "mae": 0.0001503901268549157,
-        "mae_p10": 0.0001500689897326879,
-        "mae_p90": 0.0001504106041508635,
-        "mae_p25": 0.00015018941615352333,
-        "mae_p75": 0.00015040292516488307,
-        "max_err": 0.0009608268737792969,
-        "time_offline_s": 63.40024725697003,
-        "time_offline_s_p25": 60.885642157983966,
-        "time_offline_s_p75": 77.81254691444337,
-        "time_offline_s_iqr": 16.926904756459408,
-        "time_offline_s_p10": 59.376879098592326,
-        "time_offline_s_p90": 86.45992670892738,
-        "time_offline_s_min": 58.3710370589979,
-        "time_offline_s_max": 92.22484657191671,
-        "preproc_held_bytes_1p": 13284830208.0,
+        "time_s": 18.67832806997467,
+        "time_s_p25": 18.526271094509866,
+        "time_s_p75": 18.884225754009094,
+        "time_s_iqr": 0.357954659499228,
+        "time_s_p10": 18.435036909230984,
+        "time_s_p90": 19.00776436442975,
+        "time_s_min": 18.374214119045064,
+        "time_s_max": 19.09012343804352,
+        "rounds": 303,
+        "online_bytes_1p": 469884520.0,
+        "key_bytes_1p": 25827849288.0,
+        "key_bytes_1p_l128": 25827849288.0,
+        "mae": 0.00015543067424772516,
+        "mae_p10": 0.00015389703560089174,
+        "mae_p90": 0.00015550229863805498,
+        "mae_p25": 0.00015447215009345427,
+        "mae_p75": 0.0001554754394916813,
+        "max_err": 0.0015406608581542969,
+        "time_offline_s": 57.97322900709696,
+        "time_offline_s_p25": 57.8606621355284,
+        "time_offline_s_p75": 58.195628817600664,
+        "time_offline_s_iqr": 0.3349666820722632,
+        "time_offline_s_p10": 57.79312201258726,
+        "time_offline_s_p90": 58.329068703902884,
+        "time_offline_s_min": 57.74809526395984,
+        "time_offline_s_max": 58.418028628104366,
+        "preproc_held_bytes_1p": 13284655104.0,
         "n_samples": 3,
         "seq_len": 32,
         "d_model": 2048,
@@ -95,46 +95,48 @@
         "model_n_dense_layers": 1,
         "model_n_moe_layers": 26,
         "measured": false,
-        "block_rounds": 321,
-        "block_time_s": 33.39162105403375,
-        "total_rounds_extrapolated": 8346,
-        "total_online_gb_1p_extrapolated": 12.217077392,
-        "total_online_gb_2p_extrapolated": 24.434154784,
-        "total_key_gb_1p_extrapolated": 671.533186896,
-        "total_key_gb_1p_l128_extrapolated": 671.533186896,
-        "total_time_s_extrapolated": 868.1821474048775,
+        "block_rounds": 303,
+        "block_time_s": 18.67832806997467,
+        "total_rounds_extrapolated": 7878,
+        "total_online_gb_1p_extrapolated": 12.21699752,
+        "total_online_gb_2p_extrapolated": 24.43399504,
+        "total_key_gb_1p_extrapolated": 671.524081488,
+        "total_key_gb_1p_l128_extrapolated": 671.524081488,
+        "total_time_s_extrapolated": 485.6365298193414,
         "key_transfer_s_extrapolated": {
-          "lan_10gbps": 537.2265495168,
-          "lan_1gbps": 5372.265495168,
-          "wan_100mbps": 53722.65495168
+          "lan_10gbps": 537.2192651904,
+          "lan_1gbps": 5372.192651904,
+          "wan_100mbps": 53721.92651904
         },
         "block_key_transfer_s": {
-          "lan_10gbps": 20.6625595968,
-          "lan_1gbps": 206.625595968,
-          "wan_100mbps": 2066.25595968
+          "lan_10gbps": 20.6622794304,
+          "lan_1gbps": 206.622794304,
+          "wan_100mbps": 2066.22794304
         },
         "latency_floor_s_extrapolated": {
-          "lan": 1.6692,
-          "wan": 333.84000000000003
+          "lan": 1.5756000000000001,
+          "wan": 315.12
         }
       }
     },
     "_env": {
       "git": {
-        "describe": "v0.3.0-210-ga48104bcd3f4-dirty",
-        "commit": "a48104bcd3f42a6b8cd2ce030e26d2b6072b57b8",
+        "describe": "v0.3.0-245-geb906f061336-dirty",
+        "commit": "eb906f0613365ddba149859272af8f28b90ee48c",
         "dirty": true,
         "diff_sha256": null,
         "untracked_py": []
       },
-      "cfg_hash": "b4ffb71ed4755723",
-      "cfg_hash_noprg": "14fc16b4e90c8a22",
+      "cfg_hash": "c5e4b845c5e95488",
+      "cfg_hash_noprg": "c29cb82199c79a44",
       "prg": {
         "source": "prix.security_profile",
         "verified": true,
         "profile": {
-          "provider": "TFP",
+          "dealer": "simulated",
           "simulated_dealer": true,
+          "fission_reveal": false,
+          "plaintext_transport": false,
           "secure": false,
           "prng": "aes128",
           "prng_effective": "aes128-ni",
@@ -196,8 +198,10 @@
       },
       "simulated_dealer": true,
       "security_profile": {
-        "provider": "TFP",
+        "dealer": "simulated",
         "simulated_dealer": true,
+        "fission_reveal": false,
+        "plaintext_transport": false,
         "secure": false,
         "prng": "aes128",
         "prng_effective": "aes128-ni",
@@ -294,9 +298,9 @@
       "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
       "nproc": 24,
       "loadavg": [
-        1.482421875,
-        8.19677734375,
-        9.748046875
+        1.59326171875,
+        8.62939453125,
+        7.884765625
       ],
       "affinity": [
         0,
@@ -318,7 +322,7 @@
       "network": {},
       "python": "3.13.15",
       "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-      "timestamp": "2026-11-06T15:16:50+00:00",
+      "timestamp": "2026-11-09T20:56:23+00:00",
       "jax": "0.12.0",
       "backend": "cpu",
       "prix_version": "0.4.0",
@@ -327,8 +331,7 @@
           "verbose": false
         },
         "debug": {
-          "debug_mode": false,
-          "validation_mode": false
+          "debug_mode": false
         },
         "encoder": {
           "precision_bits": 16,
@@ -341,7 +344,8 @@
           "bior_scale_bits": null,
           "bior_defer_shift": false,
           "spline_scale_bits": 14,
-          "spline_defer_shift": false
+          "spline_defer_shift": false,
+          "matmul_defer_shift": false
         },
         "functions": {
           "max": {
@@ -497,9 +501,9 @@
         },
         "mpc": {
           "active_security": false,
-          "provider": "TFP",
+          "dealer": "simulated",
           "simulated_dealer": true,
-          "dealer": false,
+          "allow_fission_reveal": false,
           "prng": "aes128",
           "fss_prg": "aes128",
           "fss_prg_rounds": 12,
@@ -508,17 +512,15 @@
           "cmp_bits": 48,
           "cmp_chunk_bits": 0,
           "masked_weights": true,
-          "fss_bits": 48
-        },
-        "nn": {
-          "dpsmpc": {
-            "protocol": "layer_estimation",
-            "skip_loss_forward": true,
-            "cache_pred_size": true
-          },
-          "gradients": {
-            "layernorm": "normal"
-          }
+          "fss_bits": 48,
+          "he_linear": false,
+          "he_backend": "auto",
+          "he_poly_degree": 8192,
+          "he_plain_bits": "auto",
+          "he_flood_bits": 80,
+          "he_num_primes": 6,
+          "he_allow_insecure_toy": false,
+          "he_weight_int_bits": 6
         }
       },
       "variant": "default",
@@ -530,9 +532,9 @@
     "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
     "nproc": 24,
     "loadavg": [
-      22.3193359375,
-      18.10400390625,
-      13.67431640625
+      17.29296875,
+      14.13037109375,
+      10.59033203125
     ],
     "affinity": [
       0,
@@ -554,18 +556,17 @@
     "network": {},
     "python": "3.13.15",
     "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-    "timestamp": "2026-11-06T15:24:59+00:00",
+    "timestamp": "2026-11-09T21:02:33+00:00",
     "jax": "0.12.0",
     "backend": "cpu",
     "prix_version": "0.4.0",
     "git": {
-      "describe": "v0.3.0-210-ga48104bcd3f4-dirty",
-      "commit": "a48104bcd3f42a6b8cd2ce030e26d2b6072b57b8",
+      "describe": "v0.3.0-245-geb906f061336-dirty",
+      "commit": "eb906f0613365ddba149859272af8f28b90ee48c",
       "dirty": true,
       "diff_sha256": null,
       "untracked_py": []
     },
-    "git_commit": "a48104b",
     "argv": [
       "--modes",
       "default",
@@ -585,7 +586,7 @@
       "--prng",
       "aes128",
       "--out",
-      "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/benchmarks/results/.staging_moe_oblivious_argmax_cpu_intel_xeon.json"
+      "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/benchmarks/results/moe_oblivious_argmax_cpu_intel_xeon.json"
     ],
     "repeats": 3,
     "n_prim": 1000,
@@ -606,11 +607,10 @@
     "devices": [
       "cpu:0"
     ],
-    "loadavg_start": 1.482421875,
+    "loadavg_start": 1.59326171875,
     "ignore_load": false,
     "multihost": false,
     "peers": null,
-    "simulated_dealer": true,
-    "loadavg_1m": 22.3193359375
+    "simulated_dealer": true
   }
 }

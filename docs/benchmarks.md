@@ -33,45 +33,45 @@ The PyTorch baseline is the official Curl reference implementation ([jimouris/cu
 ### 1.2 CPU
 
 <!-- generated:cpu_env:begin -->
-cpu_model: `Intel(R) Xeon(R) CPU @ 2.20GHz` · python_version: `3.13.15` · jax_version: `0.12.0` · torch_version: `2.14.1+cpu` · prix_commit: `c30460f26eaf1371cedc34fe31f854417f666420` · timestamp_utc: `2026-11-02T05:51:40Z` · loadavg_1m_at_start: `5.3740234375`
+cpu_model: `Intel(R) Xeon(R) CPU @ 2.20GHz` · python_version: `3.13.15` · jax_version: `0.12.0` · torch_version: `2.14.1+cpu` · prix_commit: `eb906f0613365ddba149859272af8f28b90ee48c` · timestamp_utc: `2026-11-09T20:30:04Z` · loadavg_1m_at_start: `11.3330078125`
 <!-- generated:cpu_env:end -->
 
 #### Transformer blocks: latency (ms)
 <!-- generated:cpu_llm_latency:begin -->
-| Model | CrypTen · CrypTen approx. | PriX · CrypTen approx. | CrypTen · Piecewise poly | PriX · Piecewise poly | CrypTen · SHAFT (Fourier + ODE) | PriX · SHAFT (Fourier + ODE) | CrypTen · Curl LUTs | PriX · Curl LUTs | CrypTen · Fission | PriX · Fission |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| BertTiny (2-Block, seq=16) | 2511.52 | 639.70 | 1357.65 | 988.59 | 1191.78 | 444.74 | 850.71 | 491.10 | 285.45 | 142.71 |
-| BertBase (1-Block, seq=16) | 6937.52 | 1570.32 | 3719.26 | 994.66 | 3650.65 | 691.05 | 3106.70 | 642.61 | 2604.27 | 467.00 |
-| GPT2 (1-Block, seq=16) | 9239.78 | 1422.28 | 4790.46 | 959.56 | 4824.38 | 640.42 | 4375.48 | 642.95 | 3930.27 | 405.89 |
-| Llama (1-Block, d=768, seq=16) | 5066.34 | 1463.42 | 2910.43 | 932.16 | 2910.48 | 641.12 | 2545.27 | 635.72 | 2238.07 | 461.18 |
-| ModernBert (1-Block, seq=16) | 4134.13 | 1210.91 | 2222.81 | 774.90 | 2151.48 | 488.40 | 1933.20 | 512.73 | 1576.81 | 324.89 |
+| Model | CrypTen · Curl LUTs | PriX · Curl LUTs |
+|---|---:|---:|
+| BertTiny (2-Block, seq=16) | 820.60 | 250.98 |
+| BertBase (1-Block, seq=16) | 3099.49 | 399.66 |
+| GPT2 (1-Block, seq=16) | 4462.17 | 366.32 |
+| Llama (1-Block, d=768, seq=16) | 2675.02 | 425.72 |
+| ModernBert (1-Block, seq=16) | 1912.82 | 307.62 |
 <!-- generated:cpu_llm_latency:end -->
 
 #### Transformer blocks: PriX speedup over CrypTen
 <!-- generated:cpu_llm_speedup:begin -->
-| Model | CrypTen approx. | Piecewise poly | SHAFT (Fourier + ODE) | Curl LUTs | Fission |
-|---|---:|---:|---:|---:|---:|
-| BertTiny (2-Block, seq=16) | **3.93x** | **1.37x** | **2.68x** | **1.73x** | **2.00x** |
-| BertBase (1-Block, seq=16) | **4.42x** | **3.74x** | **5.28x** | **4.83x** | **5.58x** |
-| GPT2 (1-Block, seq=16) | **6.50x** | **4.99x** | **7.53x** | **6.81x** | **9.68x** |
-| Llama (1-Block, d=768, seq=16) | **3.46x** | **3.12x** | **4.54x** | **4.00x** | **4.85x** |
-| ModernBert (1-Block, seq=16) | **3.41x** | **2.87x** | **4.41x** | **3.77x** | **4.85x** |
+| Model | Curl LUTs |
+|---|---:|
+| BertTiny (2-Block, seq=16) | **3.27x** |
+| BertBase (1-Block, seq=16) | **7.76x** |
+| GPT2 (1-Block, seq=16) | **12.18x** |
+| Llama (1-Block, d=768, seq=16) | **6.28x** |
+| ModernBert (1-Block, seq=16) | **6.22x** |
 <!-- generated:cpu_llm_speedup:end -->
 
 #### Primitives and nonlinearities (ms, CrypTen / PriX)
 <!-- generated:cpu_ops:begin -->
-| Benchmark | CrypTen approx. | Piecewise poly | SHAFT (Fourier + ODE) | Curl LUTs | Fission |
-|---|---:|---:|---:|---:|---:|
-| Private MatMul (128x128) | 44.59 / 7.68 (**5.81x**) | 27.79 / 8.99 (**3.09x**) | 27.54 / 6.48 (**4.25x**) | 27.89 / 8.04 (**3.47x**) | 24.03 / 6.90 (**3.49x**) |
-| Private Mul (128x128) | 9.54 / 3.09 (**3.08x**) | 7.98 / 5.37 (**1.49x**) | 8.20 / 2.69 (**3.05x**) | 7.99 / 5.26 (**1.52x**) | 4.20 / 2.78 (**1.51x**) |
-| Comparison / ReLU (32x64) | 50.36 / 10.19 (**4.94x**) | 20.36 / 11.57 (**1.76x**) | 22.16 / 9.94 (**2.23x**) | 21.28 / 10.93 (**1.95x**) | 20.08 / 10.23 (**1.96x**) |
-| Exp (32x64) | 32.55 / 11.86 (**2.74x**) | 58.87 / 26.85 (**2.19x**) | 17.09 / 12.33 (**1.39x**) | 48.39 / 24.92 (**1.94x**) | 5.19 / 1.60 (**3.24x**) |
-| Reciprocal (32x64) | 250.20 / 63.45 (**3.94x**) | 92.49 / 107.99 (**0.86x**) | 96.27 / 47.69 (**2.02x**) | 52.94 / 17.41 (**3.04x**) | 12.19 / 1.42 (**8.60x**) |
-| InvSqrt (32x64) | 109.22 / 29.21 (**3.74x**) | 59.39 / 78.59 (**0.76x**) | 67.70 / 29.66 (**2.28x**) | 121.57 / 34.59 (**3.51x**) | 11.85 / 1.51 (**7.85x**) |
-| GeLU (32x64) | 200.11 / 58.32 (**3.43x**) | 49.64 / 29.23 (**1.70x**) | 68.75 / 21.37 (**3.22x**) | 26.43 / 11.42 (**2.31x**) | 5.27 / 1.51 (**3.50x**) |
-| SiLU (32x64) | 174.01 / 40.84 (**4.26x**) | 47.49 / 29.68 (**1.60x**) | 81.81 / 21.94 (**3.73x**) | 20.65 / 11.34 (**1.82x**) | 5.31 / 1.44 (**3.69x**) |
-| Softmax (4x32x32) | 655.89 / 172.11 (**3.81x**) | 336.52 / 232.15 (**1.45x**) | 211.34 / 87.43 (**2.42x**) | 276.10 / 154.11 (**1.79x**) | 11.84 / 2.21 (**5.36x**) |
-| LayerNorm (4x32x64) | 125.82 / 34.76 (**3.62x**) | 71.99 / 84.87 (**0.85x**) | 73.82 / 31.58 (**2.34x**) | 53.44 / 26.96 (**1.98x**) | 11.14 / 3.14 (**3.55x**) |
+| Benchmark | Curl LUTs |
+|---|---:|
+| Private MatMul (128x128) | 27.42 / 11.02 (**2.49x**) |
+| Private Mul (128x128) | 7.81 / 6.87 (**1.14x**) |
+| Comparison / ReLU (32x64) | 20.93 / 18.97 (**1.10x**) |
+| Exp (32x64) | 45.85 / 30.99 (**1.48x**) |
+| Reciprocal (32x64) | 31.64 / 19.24 (**1.64x**) |
+| InvSqrt (32x64) | 127.32 / 54.02 (**2.36x**) |
+| GeLU (32x64) | 24.17 / 18.10 (**1.34x**) |
+| SiLU (32x64) | 30.40 / 13.38 (**2.27x**) |
+| Softmax (4x32x32) | 262.65 / 107.22 (**2.45x**) |
+| LayerNorm (4x32x64) | 57.85 / 23.41 (**2.47x**) |
 <!-- generated:cpu_ops:end -->
 
 ### 1.3 GPU (NVIDIA Tesla T4, Google Colab)
@@ -174,8 +174,7 @@ Two parties, CPU, $f=16$, `BERT-base` shapes ($L=128$). Online bytes and preproc
 | `mode` | Nonlinearities | Rounds | Online | Key (λ=128) | CPU time | Block MAE |
 |---|---|---:|---:|---:|---:|---:|
 | `default` | first-order spline FSS tables + SIGMA Truncate-Reduce + `[EGK+20]` | 1,044 | 0.95 GB | 20.5 GB | 59.3 s | **0.0002** |
-| `fss` | PriX FSS (3-round symmetric wave/spline LUTs + single-key comparisons) | 744 | 0.87 GB | 12.2 GB | 54.1 s | 0.0002 |
-| `wave` | 2-round Wave (Grotto DPF + DCF) | **732** | 0.76 GB | 10.5 GB | 40.3 s | 0.0028 |
+| `fss` | PriX FSS (1-round FuseFSS spline gates + Wave-indexed spline LUTs) | **744** | 0.87 GB | 12.2 GB | 54.1 s | 0.0002 |
 | `sigma` | SIGMA 0th-order Haar FSS LUTs + float_lut inv_sqrt | 900 | 0.95 GB | 24.8 GB | 73.3 s | 0.0014 |
 | `fusefss` | FuseFSS 2-round spline gates (Ma et al., ICML 2026) | 768 | **0.53 GB** | 21.7 GB | 51.1 s | 0.0008 |
 | `curl` | Curl wavelet LUTs (one-hot) + `[EGK+20]` | 864 | 0.79 GB | **8.7 GB** | **28.3 s** | 0.0192 |
@@ -188,22 +187,22 @@ Two parties, CPU, $f=16$, `BERT-base` shapes ($L=128$). Online bytes and preproc
 
 ### 2.2 Sublayers and models
 <!-- generated:fss_sublayers:begin -->
-| Benchmark | Metric | **PriX default** | **PriX FSS** | **Wave** | **SIGMA** | **FuseFSS** | **Curl** | **SHAFT** |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| **GeLU `(1,128,3072)`** | rounds / online 1P | 9 / 29.8 MB | 3 / 25.3 MB | 2 / 15.7 MB | 6 / 22.1 MB | 2 / 6.3 MB | 4 / 15.7 MB | 5 / 17.1 MB |
-| | key 1P (λ=128) / time / MAE | 1041 MB / 1.94 s / 1.3e-04 | 557 MB / 3.06 s / 1.3e-04 | 302 MB / 0.93 s / 2.0e-03 | 548 MB / 2.05 s / 7.6e-04 | 418 MB / 1.03 s / 5.4e-04 | 119 MB / 0.19 s / 9.8e-03 | 846 MB / 2.68 s / 9.8e-04 |
-| **Softmax `(1,12,128,128)`** | rounds / online 1P | 31 / 19.5 MB | 24 / 17.4 MB | 24 / 17.4 MB | 28 / 26.8 MB | 21 / 7.9 MB | 31 / 20.2 MB | 67 / 156.2 MB |
-| | key 1P (λ=128) / time / MAE | 588 MB / 1.21 s / 7.9e-06 | 414 MB / 2.80 s / 7.9e-06 | 527 MB / 1.33 s / 7.6e-05 | 671 MB / 1.89 s / 1.7e-05 | 545 MB / 1.21 s / 1.6e-05 | 556 MB / 1.27 s / 2.8e-04 | 680 MB / 3.29 s / 3.0e-04 |
-| **LayerNorm `(1,128,768)`** | rounds / online 1P | 17 / 4.8 MB | 11 / 4.8 MB | 11 / 4.8 MB | 14 / 4.7 MB | 14 / 4.7 MB | 12 / 4.7 MB | 63 / 4.8 MB |
-| | key 1P (λ=128) / time / MAE | 24 MB / 0.11 s / 1.1e-05 | 8 MB / 0.26 s / 1.0e-05 | 8 MB / 0.20 s / 2.8e-05 | 128 MB / 0.31 s / 5.6e-04 | 128 MB / 0.33 s / 5.6e-04 | 8 MB / 0.07 s / 4.4e-05 | 7 MB / 0.39 s / 1.0e-05 |
-| **`BERT-base` (12L, L=128)** | rounds / online 1P | 1,044 / 0.951 GB | 744 / 0.872 GB | 732 / 0.757 GB | 900 / 0.946 GB | 768 / 0.530 GB | 864 / 0.790 GB | 2,532 / 2.439 GB |
-| | key 1P (λ=128) / time / block MAE | 20.49 GB / 59.3 s / 0.0002 | 12.19 GB / 54.1 s / 0.0002 | 10.49 GB / 40.3 s / 0.0028 | 24.79 GB / 73.3 s / 0.0014 | 21.73 GB / 51.1 s / 0.0008 | 8.66 GB / 28.3 s / 0.0192 | 18.84 GB / 95.5 s / 0.0011 |
-| **`BERT-large` (24L, L=128)** | rounds / online 1P | 2,088 / 2.534 GB | 1,488 / 2.324 GB | 1,464 / 2.019 GB | 1,800 / 2.523 GB | 1,536 / 1.412 GB | 1,728 / 2.106 GB | 5,064 / 6.502 GB |
-| | key 1P (λ=128) / time / block MAE | 54.37 GB / 231.5 s / 0.0002 | 32.50 GB / 131.1 s / 0.0002 | 27.96 GB / 104.8 s / 0.0028 | 66.10 GB / 157.0 s / 0.0014 | 57.94 GB / 140.2 s / 0.0008 | 23.07 GB / 138.1 s / 0.0191 | 50.25 GB / 268.9 s / 0.0011 |
-| **`GPT-2` (12L, L=64)** | rounds / online 1P | 1,020 / 0.403 GB | 720 / 0.370 GB | 708 / 0.312 GB | 876 / 0.379 GB | 744 / 0.227 GB | 852 / 0.317 GB | 2,532 / 0.737 GB |
-| | key 1P (λ=128) / time / block MAE | 8.46 GB / 41.0 s / 0.0002 | 4.84 GB / 22.2 s / 0.0002 | 3.64 GB / 19.2 s / 0.0028 | 9.88 GB / 25.7 s / 0.0014 | 8.73 GB / 25.0 s / 0.0008 | 2.51 GB / 23.6 s / 0.0192 | 7.36 GB / 51.7 s / 0.0011 |
-| **`GPT-2` (12L, L=128)** | rounds / online 1P | 1,044 / 0.951 GB | 744 / 0.872 GB | 732 / 0.757 GB | 900 / 0.946 GB | 768 / 0.530 GB | 864 / 0.790 GB | 2,532 / 2.439 GB |
-| | key 1P (λ=128) / time / block MAE | 20.49 GB / 91.9 s / 0.0002 | 12.19 GB / 48.7 s / 0.0002 | 10.49 GB / 41.3 s / 0.0028 | 24.79 GB / 68.7 s / 0.0014 | 21.73 GB / 51.5 s / 0.0009 | 8.66 GB / 47.5 s / 0.0191 | 18.84 GB / 62.4 s / 0.0011 |
+| Benchmark | Metric | **PriX default** | **PriX FSS** | **SIGMA** | **FuseFSS** | **Curl** | **SHAFT** |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **GeLU `(1,128,3072)`** | rounds / online 1P | 9 / 29.8 MB | 3 / 25.3 MB | 6 / 22.1 MB | 2 / 6.3 MB | 4 / 15.7 MB | 5 / 17.1 MB |
+| | key 1P (λ=128) / time / MAE | 1041 MB / 1.94 s / 1.3e-04 | 557 MB / 3.06 s / 1.3e-04 | 548 MB / 2.05 s / 7.6e-04 | 418 MB / 1.03 s / 5.4e-04 | 119 MB / 0.19 s / 9.8e-03 | 846 MB / 2.68 s / 9.8e-04 |
+| **Softmax `(1,12,128,128)`** | rounds / online 1P | 31 / 19.5 MB | 24 / 17.4 MB | 28 / 26.8 MB | 21 / 7.9 MB | 31 / 20.2 MB | 67 / 156.2 MB |
+| | key 1P (λ=128) / time / MAE | 588 MB / 1.21 s / 7.9e-06 | 414 MB / 2.80 s / 7.9e-06 | 671 MB / 1.89 s / 1.7e-05 | 545 MB / 1.21 s / 1.6e-05 | 556 MB / 1.27 s / 2.8e-04 | 680 MB / 3.29 s / 3.0e-04 |
+| **LayerNorm `(1,128,768)`** | rounds / online 1P | 17 / 4.8 MB | 11 / 4.8 MB | 14 / 4.7 MB | 14 / 4.7 MB | 12 / 4.7 MB | 63 / 4.8 MB |
+| | key 1P (λ=128) / time / MAE | 24 MB / 0.11 s / 1.1e-05 | 8 MB / 0.26 s / 1.0e-05 | 128 MB / 0.31 s / 5.6e-04 | 128 MB / 0.33 s / 5.6e-04 | 8 MB / 0.07 s / 4.4e-05 | 7 MB / 0.39 s / 1.0e-05 |
+| **`BERT-base` (12L, L=128)** | rounds / online 1P | 1,044 / 0.951 GB | 744 / 0.872 GB | 900 / 0.946 GB | 768 / 0.530 GB | 864 / 0.790 GB | 2,532 / 2.439 GB |
+| | key 1P (λ=128) / time / block MAE | 20.49 GB / 59.3 s / 0.0002 | 12.19 GB / 54.1 s / 0.0002 | 24.79 GB / 73.3 s / 0.0014 | 21.73 GB / 51.1 s / 0.0008 | 8.66 GB / 28.3 s / 0.0192 | 18.84 GB / 95.5 s / 0.0011 |
+| **`BERT-large` (24L, L=128)** | rounds / online 1P | 2,088 / 2.534 GB | 1,488 / 2.324 GB | 1,800 / 2.523 GB | 1,536 / 1.412 GB | 1,728 / 2.106 GB | 5,064 / 6.502 GB |
+| | key 1P (λ=128) / time / block MAE | 54.37 GB / 231.5 s / 0.0002 | 32.50 GB / 131.1 s / 0.0002 | 66.10 GB / 157.0 s / 0.0014 | 57.94 GB / 140.2 s / 0.0008 | 23.07 GB / 138.1 s / 0.0191 | 50.25 GB / 268.9 s / 0.0011 |
+| **`GPT-2` (12L, L=64)** | rounds / online 1P | 1,020 / 0.403 GB | 720 / 0.370 GB | 876 / 0.379 GB | 744 / 0.227 GB | 852 / 0.317 GB | 2,532 / 0.737 GB |
+| | key 1P (λ=128) / time / block MAE | 8.46 GB / 41.0 s / 0.0002 | 4.84 GB / 22.2 s / 0.0002 | 9.88 GB / 25.7 s / 0.0014 | 8.73 GB / 25.0 s / 0.0008 | 2.51 GB / 23.6 s / 0.0192 | 7.36 GB / 51.7 s / 0.0011 |
+| **`GPT-2` (12L, L=128)** | rounds / online 1P | 1,044 / 0.951 GB | 744 / 0.872 GB | 900 / 0.946 GB | 768 / 0.530 GB | 864 / 0.790 GB | 2,532 / 2.439 GB |
+| | key 1P (λ=128) / time / block MAE | 20.49 GB / 91.9 s / 0.0002 | 12.19 GB / 48.7 s / 0.0002 | 24.79 GB / 68.7 s / 0.0014 | 21.73 GB / 51.5 s / 0.0009 | 8.66 GB / 47.5 s / 0.0191 | 18.84 GB / 62.4 s / 0.0011 |
 <!-- generated:fss_sublayers:end -->
 
 > [!IMPORTANT]
@@ -216,29 +215,29 @@ Rounds, bytes, key sizes and errors are identical to the CPU session (the protoc
 <!-- generated:fss_gpu:begin -->
 GPU session: `NVIDIA A100-SXM4-40GB` (Google Colab), JAX `0.11.1`, commit `5b408f4`, 3 repeats, both parties on one GPU. T4 session: `Tesla T4` (commit `764c49b`). CPU column: the session of §2.1/§2.2.
 
-| Model | Metric | **PriX default** | **Wave** | **SIGMA** | **Curl** | **SHAFT** |
-|---|---|---:|---:|---:|---:|---:|
-| **`BERT-base` (12L)** | time, CPU (AMD EPYC 7B12, 24 vCPU) | 59.3 s | 40.3 s | 73.3 s | 28.3 s | 95.5 s |
-| | online time, CPU | 18.3 s | 19.6 s | 52.6 s | 9.3 s | 20.1 s |
-| | time, GPU (Tesla T4) | 10.1 s | 10.9 s | 17.6 s | 20.0 s | 29.5 s |
-| | online time, GPU (Tesla T4) | 8.3 s | 8.4 s | 14.0 s | 18.0 s | 25.9 s |
-| | time, GPU (NVIDIA A100-SXM4-40GB) | 5.9 s | 5.3 s | 6.9 s | 13.6 s | 18.4 s |
-| | online time, GPU (NVIDIA A100-SXM4-40GB) | 5.6 s | 4.5 s | 5.7 s | 12.5 s | 19.8 s |
-| | block MAE (GPU) | 0.0009 | 0.0028 | 0.0016 | 0.0179 | 0.0015 |
-| **`BERT-large` (24L)** | time, CPU (AMD EPYC 7B12, 24 vCPU) | 231.5 s | 104.8 s | 157.0 s | 138.1 s | 268.9 s |
-| | online time, CPU | 49.4 s | 91.9 s | 73.7 s | 26.5 s | 56.9 s |
-| | time, GPU (Tesla T4) | 27.8 s | 29.9 s | 46.6 s | 54.6 s | 79.8 s |
-| | online time, GPU (Tesla T4) | 19.7 s | 22.8 s | 34.2 s | 49.8 s | 73.7 s |
-| | time, GPU (NVIDIA A100-SXM4-40GB) | 13.1 s | 11.8 s | 16.3 s | 31.1 s | 55.5 s |
-| | online time, GPU (NVIDIA A100-SXM4-40GB) | 10.8 s | 11.3 s | 12.4 s | 29.7 s | 52.6 s |
-| | block MAE (GPU) | 0.0010 | 0.0028 | 0.0015 | 0.0177 | 0.0015 |
-| **`GPT-2` (12L, L=64)** | time, CPU (AMD EPYC 7B12, 24 vCPU) | 41.0 s | 19.2 s | 25.7 s | 23.6 s | 51.7 s |
-| | online time, CPU | 9.4 s | 17.4 s | 13.3 s | 4.7 s | 10.1 s |
-| | time, GPU (Tesla T4) | 6.9 s | 6.3 s | 8.9 s | 11.4 s | 14.1 s |
-| | online time, GPU (Tesla T4) | 5.5 s | 4.9 s | 7.2 s | 10.3 s | 12.0 s |
-| | time, GPU (NVIDIA A100-SXM4-40GB) | 3.3 s | 3.1 s | 3.7 s | 7.1 s | 9.8 s |
-| | online time, GPU (NVIDIA A100-SXM4-40GB) | 2.9 s | 2.7 s | 2.7 s | 6.7 s | 9.6 s |
-| | block MAE (GPU) | 0.0010 | 0.0028 | 0.0017 | 0.0180 | 0.0015 |
+| Model | Metric | **PriX default** | **SIGMA** | **Curl** | **SHAFT** |
+|---|---|---:|---:|---:|---:|
+| **`BERT-base` (12L)** | time, CPU (AMD EPYC 7B12, 24 vCPU) | 59.3 s | 73.3 s | 28.3 s | 95.5 s |
+| | online time, CPU | 18.3 s | 52.6 s | 9.3 s | 20.1 s |
+| | time, GPU (Tesla T4) | 10.1 s | 17.6 s | 20.0 s | 29.5 s |
+| | online time, GPU (Tesla T4) | 8.3 s | 14.0 s | 18.0 s | 25.9 s |
+| | time, GPU (NVIDIA A100-SXM4-40GB) | 5.9 s | 6.9 s | 13.6 s | 18.4 s |
+| | online time, GPU (NVIDIA A100-SXM4-40GB) | 5.6 s | 5.7 s | 12.5 s | 19.8 s |
+| | block MAE (GPU) | 0.0009 | 0.0016 | 0.0179 | 0.0015 |
+| **`BERT-large` (24L)** | time, CPU (AMD EPYC 7B12, 24 vCPU) | 231.5 s | 157.0 s | 138.1 s | 268.9 s |
+| | online time, CPU | 49.4 s | 73.7 s | 26.5 s | 56.9 s |
+| | time, GPU (Tesla T4) | 27.8 s | 46.6 s | 54.6 s | 79.8 s |
+| | online time, GPU (Tesla T4) | 19.7 s | 34.2 s | 49.8 s | 73.7 s |
+| | time, GPU (NVIDIA A100-SXM4-40GB) | 13.1 s | 16.3 s | 31.1 s | 55.5 s |
+| | online time, GPU (NVIDIA A100-SXM4-40GB) | 10.8 s | 12.4 s | 29.7 s | 52.6 s |
+| | block MAE (GPU) | 0.0010 | 0.0015 | 0.0177 | 0.0015 |
+| **`GPT-2` (12L, L=64)** | time, CPU (AMD EPYC 7B12, 24 vCPU) | 41.0 s | 25.7 s | 23.6 s | 51.7 s |
+| | online time, CPU | 9.4 s | 13.3 s | 4.7 s | 10.1 s |
+| | time, GPU (Tesla T4) | 6.9 s | 8.9 s | 11.4 s | 14.1 s |
+| | online time, GPU (Tesla T4) | 5.5 s | 7.2 s | 10.3 s | 12.0 s |
+| | time, GPU (NVIDIA A100-SXM4-40GB) | 3.3 s | 3.7 s | 7.1 s | 9.8 s |
+| | online time, GPU (NVIDIA A100-SXM4-40GB) | 2.9 s | 2.7 s | 6.7 s | 9.6 s |
+| | block MAE (GPU) | 0.0010 | 0.0017 | 0.0180 | 0.0015 |
 <!-- generated:fss_gpu:end -->
 
 ### 2.4 Wave LUT indexing
@@ -253,13 +252,13 @@ GPU session: `NVIDIA A100-SXM4-40GB` (Google Colab), JAX `0.11.1`, commit `5b408
 | Mode | $f=16$ | $f=12$ | $f=10$ | $f=8$ |
 |---|---:|---:|---:|---:|
 | PriX default | 0.00021 ✗ | 0.0013 ✗ | 0.0051 ✗ | 0.021 ✗ |
-| PriX FSS | 0.00021 ✗ | 0.0013 ✗ | 0.005 ✗ | 0.02 ✗ |
+| PriX FSS | 0.0001 ✗ | 0.0013 ✗ | 0.0051 ✗ | 0.02 ✗ |
 | Wave | 0.0028 ✗ | 0.0031 ✗ | 0.0059 ✗ | 0.021 ✗ |
 | SIGMA | 0.0014 ✗ | 0.002 ✗ | 0.0066 ✗ | 0.025 ✗ |
-| Curl | 0.019 ✗ | 0.019 ✗ | 0.02 ✗ | 0.029 ✗ |
-| SHAFT | 0.0011 ✗ | 0.0019 ✗ | 0.0091 ✗ | diverges ✗ |
+| Curl | 0.0085 ✗ | 0.0085 ✗ | 0.0099 ✗ | n/a |
+| SHAFT | 0.0011 ✗ | 0.0019 ✗ | 0.0064 ✗ | diverges ✗ |
 | Piecewise poly | 0.0023 ✗ | diverges ✗ | diverges ✗ | diverges ✗ |
-| CrypTen approx. | 0.0022 ✗ | diverges ✗ | diverges ✗ | diverges ✗ |
+| CrypTen approx. | 0.0023 ✗ | diverges ✗ | diverges ✗ | diverges ✗ |
 <!-- generated:ring_sweep:end -->
 
 Reading: only `wave` fits a 32-bit ring (at $f \le 12$, with block MAE 2–3× higher than at $f=16$ and little headroom); the range-extended LayerNorm of `default` and `sigma_ext` needs more than 32 bits at every $f$ (see the ✗ cells above). SHAFT and the CrypTen-style modes rely on local share truncation, which in 32 bits fails catastrophically with probability $|x|/2^{31}$ per element (thousands of failures per block); the iterative `exp`/`reciprocal` of `poly` and `crypten` also diverge below $f=16$ even in 64 bits. Curl's wavelet LUT products reach $2^{47}$ at $f=16$ and need $f \le 8$.
@@ -273,7 +272,6 @@ Reading: only `wave` fits a 32-bit ring (at $f \le 12$, with block MAE 2–3× h
 |---|---:|---:|---:|---:|---:|---:|---:|
 | PriX default | 87 | 79 | 1.71 | 3.60 | 3.42 | 3.54 | 0.00021 |
 | PriX FSS | 62 | 73 | 1.02 | 3.45 | 3.42 | 3.47 | 0.00021 |
-| Wave | 61 | 63 | 0.87 | 2.73 | 2.78 | 4.70 | 0.0028 |
 | SIGMA | 75 | 79 | 2.07 | 4.73 | 4.75 | 8.23 | 0.0014 |
 | FuseFSS | 64 | 44 | 1.81 | 3.34 | 3.27 | 6.46 | 0.00082 |
 | Curl | 72 | 66 | 0.72 | 1.89 | 1.79 | 3.29 | 0.019 |
@@ -287,12 +285,12 @@ Reading: only `wave` fits a 32-bit ring (at $f \le 12$, with block MAE 2–3× h
 <!-- generated:fss_modern:begin -->
 | Model | PriX default | PriX FSS | Wave | SIGMA | FuseFSS | Curl | SHAFT |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Gemma 3 270M | 2.67 / 0.0018 | 2.53 / 0.0017 | 4.58 / 0.019 | 3.79 / 0.0076 | 3.35 / 0.0051 | 1.25 / 3.4 | 5.70 / 0.22 |
-| Gemma 2 2B | 11.11 / 0.0024 | 13.31 / 0.0024 | 9.39 / 0.02 | 13.94 / 0.41 | 11.10 / 0.017 | 7.23 / 3.1 | 30.08 / 0.39 |
-| Qwen3 0.6B | 5.53 / 0.00011 | 7.49 / 0.00011 | 5.52 / 0.0047 | 8.30 / 0.00081 | 5.63 / 0.00085 | 2.84 / 0.028 | 5.71 / 0.0031 |
-| SmolLM2 135M | 2.55 / 9.6e-05 | 3.08 / 9.9e-05 | 1.68 / 0.0046 | 3.65 / 0.00051 | 2.36 / 0.00062 | 1.29 / 0.028 | 2.78 / 0.00088 |
-| ViT-B/16 | 9.26 / 0.00021 | 5.51 / 0.00022 | 4.54 / 0.0029 | 8.27 / 0.0012 | 5.40 / 0.00038 | 4.18 / 0.019 | 6.94 / 0.0011 |
-| SmolLM2 135M, 30 layers | 2.49 / 0.001 | 3.93 / 0.001 | 1.71 / 0.035 | 3.71 / 0.01 | 2.39 / 0.029 | 1.34 / 0.23 | 2.83 / 0.0066 |
+| Gemma 3 270M | 2.61 / 0.0017 | 3.16 / 0.0012 | 2.51 / 0.019 | 3.65 / 0.0076 | 3.03 / 0.0051 | 2.60 / 0.5 | 2.98 / 0.22 |
+| Gemma 2 2B | 10.50 / 0.0023 | 7.33 / 0.014 | 8.33 / 0.02 | 13.52 / 0.41 | 10.30 / 0.017 | 19.32 / 0.83 | 14.58 / 0.39 |
+| Qwen3 0.6B | 5.32 / 0.00011 | 4.61 / 8.2e-05 | 5.29 / 0.0047 | 8.33 / 0.00081 | 5.69 / 0.00071 | 2.91 / 0.044 | 5.16 / 0.0031 |
+| SmolLM2 135M | 2.37 / 9.7e-05 | 3.56 / 6.6e-05 | 1.59 / 0.0046 | 3.73 / 0.00051 | 2.11 / 0.00048 | 1.01 / 0.035 | 2.70 / 0.00088 |
+| ViT-B/16 | 5.76 / 0.00021 | 7.41 / 0.00011 | 4.40 / 0.0029 | 8.06 / 0.0012 | 5.07 / 0.00038 | 2.48 / 0.013 | 7.80 / 0.0011 |
+| SmolLM2 135M, 30 layers | 2.40 / 0.0011 | 1.94 / 0.00075 | 1.67 / 0.035 | 3.88 / 0.01 | 2.26 / 0.01 | 1.11 / 2.2e+07 | 2.68 / 0.0066 |
 <!-- generated:fss_modern:end -->
 
 ### 2.8 Real checkpoints
@@ -303,13 +301,13 @@ Reading: only `wave` fits a 32-bit ring (at $f \le 12$, with block MAE 2–3× h
 > Even with the causal attention mask set to $-128$ (within CrypTen's `limit` exp domain), `shaft`, `poly`, and `crypten` diverge (`2e+09`) on all five dense checkpoints below (including non-causal `ViT-B/16`): massive activations ($\max|x| \in [747, 42175]$) push LayerNorm/RMSNorm variances outside Newton-Raphson `inv_sqrt`'s initial-guess range and trigger local-truncation wrap-around. On `Moonlight-16B-A3B` layer 1 (§2.9), where $\max|x| = 0.25$, `crypten` stays in range and achieves MAE 0.026.
 
 <!-- generated:real_weights:begin -->
-| Model (layer 6) | max \|x\| | PriX default | PriX FSS | FuseFSS | Wave | SIGMA | Curl | SHAFT | Poly | CrypTen |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Qwen3 0.6B | 6616 | 0.00056 | 0.00069 | 0.006 | 0.0087 | 0.0041 | **4.4** | **5e+08** | **5e+08** | **8e+08** |
-| SmolLM2 135M | 747 | 0.0017 | 0.0017 | 0.0081 | 0.049 | 0.0086 | **1e+04** | **8e+08** | **8e+08** | **8e+08** |
-| Gemma 3 270M | 42175 | 0.031 | 0.068 | 0.12 | **1.9** | 0.18 | **90** | **8e+08** | **7e+08** | **8e+08** |
-| Gemma 2 2B | 834 | 0.0024 | 0.0023 | 0.0072 | 0.02 | **0.34** | **3** | **8e+08** | **8e+08** | **8e+08** |
-| ViT-B/16 | 990 | 0.0013 | 0.0013 | 0.0047 | **0.33** | 0.0061 | **28** | **7e+08** | **8e+08** | **8e+08** |
+| Model (layer 6) | max \|x\| | PriX default | PriX FSS | FuseFSS | SIGMA | Curl | SHAFT | Poly | CrypTen |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Qwen3 0.6B | 6616 | 0.00056 | 0.00069 | 0.006 | 0.0041 | **4.4** | **5e+08** | **5e+08** | **8e+08** |
+| SmolLM2 135M | 747 | 0.0017 | 0.0017 | 0.0081 | 0.0086 | **1e+04** | **8e+08** | **8e+08** | **8e+08** |
+| Gemma 3 270M | 42175 | 0.031 | 0.068 | 0.12 | 0.18 | **90** | **8e+08** | **7e+08** | **8e+08** |
+| Gemma 2 2B | 834 | 0.0024 | 0.0023 | 0.0072 | **0.34** | **3** | **8e+08** | **8e+08** | **8e+08** |
+| ViT-B/16 | 990 | 0.0013 | 0.0013 | 0.0047 | 0.0061 | **28** | **7e+08** | **8e+08** | **8e+08** |
 <!-- generated:real_weights:end -->
 
 ### 2.9 Sparse Mixture-of-Experts (`Moonlight-16B-A3B`)
@@ -324,10 +322,10 @@ Reading: only `wave` fits a 32-bit ring (at $f \le 12$, with block MAE 2–3× h
 <!-- generated:moe_routing:begin -->
 | Routing | Top-k method | Rounds / blk | 26 MoE-layer rounds (extrap.) | Online 1P (26L) | Key 1P (λ=128, 26L) | Online time / blk | 26L online time (extrap.) | WAN latency floor / blk | Block MAE |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Oblivious | Pairwise tournament | 217 | 5,642 | 12.24 GB | 675.6 GB | 18.53 s | 481.9 s | 8.7 s | 0.0002 |
-| Oblivious | Iterated argmax | 321 | 8,346 | 12.22 GB | 671.5 GB | 33.39 s | 868.2 s | 12.8 s | 0.0002 |
-| Revealed indices | Pairwise tournament | 1,301 | 33,826 | 2.06 GB | 91.2 GB | 9.99 s | 259.8 s | 52.0 s | 0.0001 |
-| Revealed indices | Iterated argmax | 1,405 | 36,530 | 2.04 GB | 87.2 GB | 9.60 s | 249.7 s | 56.2 s | 0.0002 |
+| Oblivious | Pairwise tournament | 199 | 5,174 | 12.24 GB | 675.6 GB | 17.69 s | 459.8 s | 8.0 s | 0.0002 |
+| Oblivious | Iterated argmax | 303 | 7,878 | 12.22 GB | 671.5 GB | 18.68 s | 485.6 s | 12.1 s | 0.0002 |
+| Revealed indices | Pairwise tournament | 1,169 | 30,394 | 2.06 GB | 91.2 GB | 8.76 s | 227.8 s | 46.8 s | 0.0002 |
+| Revealed indices | Iterated argmax | 1,273 | 33,098 | 2.04 GB | 87.1 GB | 8.71 s | 226.5 s | 50.9 s | 0.0002 |
 <!-- generated:moe_routing:end -->
 
 #### Real checkpoint: `moonshotai/Moonlight-16B-A3B-Instruct` layer 1 ($L = 32$, $\max|x| = 0.25$)

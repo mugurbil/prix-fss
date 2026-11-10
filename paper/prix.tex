@@ -791,7 +791,7 @@ PriX keeps the Fission evaluator mode in the library only behind an explicit opt
 
 \paragraph{PRG overhead.}
 
-Table~\ref{tab:prg} quantifies PRG overhead: software ChaCha12/20 induces a \textbf{25.1$\times$--47.9$\times$} slowdown on FSS tree-heavy presets (\texttt{sigma}, \texttt{wave}), whereas PriX \texttt{default} (using $\Pi_{\text{OneHot-Cmp}}$) experiences only a 1.02$\times$--1.18$\times$ impact, making it practical on hardware lacking AES-NI.
+Table~\ref{tab:prg} quantifies PRG overhead: software ChaCha12 induces a \textbf{\PrgSigmaChachaOneTwoX$\times$--\PrgFssChachaOneTwoX$\times$} slowdown on FSS tree-heavy presets (\texttt{sigma}, \texttt{wave}, \texttt{fusefss}, \texttt{fss}), whereas PriX \texttt{default} (using $\Pi_{\text{OneHot-Cmp}}$) experiences only a \PrgDefaultChachaOneTwoX$\times$ impact, making it practical on hardware lacking AES-NI.
 
 \begin{table}[t]
 \centering
