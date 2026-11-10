@@ -1,3219 +1,884 @@
 {
   "metadata": {
-    "timestamp_utc": "2026-10-29T03:02:44Z",
+    "timestamp_utc": "2026-11-10T00:11:33Z",
     "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
     "python_version": "3.13.16",
     "cpu_model": "Intel(R) Xeon(R) CPU @ 2.00GHz",
     "gpu_model": "Tesla T4",
     "device": "cuda",
-    "prix_commit": "764c49b19eda6429ec1674f4854d4a0c38cebabd",
+    "prix_commit": "eb906f0613365ddba149859272af8f28b90ee48c",
     "crypten_commit": "b1147490af77706c83c810604cac3c059d2ae457",
-    "loadavg_1m_at_start": 2.43896484375,
+    "shaft_commit": null,
+    "loadavg_1m_at_start": 2.51611328125,
     "warmup": 2,
     "repeats": 5,
     "llm_warmup": 1,
     "llm_repeats": 5,
+    "simulated_dealer": true,
+    "notes": {},
     "jax_version": "0.11.1",
-    "torch_version": "2.11.0+cu130"
+    "torch_version": "2.14.1+cu130",
+    "session_order": [
+      {
+        "mode": "curl",
+        "run": "prix --prix-online-only",
+        "loadavg_1m": 0.7802734375
+      },
+      {
+        "mode": "curl",
+        "run": "crypten",
+        "loadavg_1m": 2.51611328125
+      }
+    ],
+    "session_note": "rotated per mode: prix --prix-online-only / crypten, order shifted by one per mode"
   },
-  "prix": {
-    "crypten": {
-      "micro": {
-        "Private MatMul (128x128)": 4.512109000017972,
-        "Private Mul (128x128)": 3.4115009999595713,
-        "Comparison / ReLU (32x64)": 15.92610400001604,
-        "Exp (32x64)": 19.932326999992256,
-        "Reciprocal (32x64)": 76.32417100001021,
-        "InvSqrt (32x64)": 46.16134400004057,
-        "GeLU (32x64)": 91.94616000002043,
-        "SiLU (32x64)": 59.87616599998091,
-        "Softmax (4x32x32)": 260.06238100001156,
-        "LayerNorm (4x32x64)": 56.48299799997858
-      },
-      "llm": {
-        "BertTiny (2-Block, seq=16)": 971.5498219999859,
-        "BertBase (1-Block, seq=16)": 850.6391270000222,
-        "GPT2 (1-Block, seq=16)": 844.0456060000088,
-        "Llama (1-Block, d=768, seq=16)": 820.5136250001033,
-        "ModernBert (1-Block, seq=16)": 752.4764530000994
-      },
-      "samples": {
-        "micro": {
-          "Private MatMul (128x128)": [
-            4.5121,
-            4.135,
-            5.1413,
-            4.4508,
-            5.5757
-          ],
-          "Private Mul (128x128)": [
-            3.7794,
-            3.1157,
-            3.7229,
-            3.2505,
-            3.4115
-          ],
-          "Comparison / ReLU (32x64)": [
-            15.9488,
-            15.9261,
-            15.5159,
-            15.6463,
-            19.5049
-          ],
-          "Exp (32x64)": [
-            18.7707,
-            18.9221,
-            20.5257,
-            19.9323,
-            22.1251
-          ],
-          "Reciprocal (32x64)": [
-            79.231,
-            76.3242,
-            75.2651,
-            89.0215,
-            71.8065
-          ],
-          "InvSqrt (32x64)": [
-            48.4562,
-            45.7719,
-            47.9586,
-            46.1613,
-            45.3086
-          ],
-          "GeLU (32x64)": [
-            91.9462,
-            93.8783,
-            88.3143,
-            102.8366,
-            87.8712
-          ],
-          "SiLU (32x64)": [
-            59.8762,
-            59.2198,
-            63.7545,
-            61.9164,
-            58.1392
-          ],
-          "Softmax (4x32x32)": [
-            283.4099,
-            254.658,
-            260.0624,
-            255.021,
-            280.473
-          ],
-          "LayerNorm (4x32x64)": [
-            56.1234,
-            56.483,
-            57.1871,
-            56.371,
-            57.3724
-          ]
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": [
-            947.0434,
-            974.347,
-            984.4026,
-            971.5498,
-            963.8787
-          ],
-          "BertBase (1-Block, seq=16)": [
-            872.6576,
-            821.9567,
-            850.6391,
-            826.6583,
-            870.3335
-          ],
-          "GPT2 (1-Block, seq=16)": [
-            898.6351,
-            843.1149,
-            844.0456,
-            829.7001,
-            3322.5762
-          ],
-          "Llama (1-Block, d=768, seq=16)": [
-            780.9259,
-            767.5921,
-            832.9495,
-            820.5136,
-            2264.4198
-          ],
-          "ModernBert (1-Block, seq=16)": [
-            789.8956,
-            752.4765,
-            724.6189,
-            863.7867,
-            713.9352
-          ]
-        }
-      },
-      "comm": {
-        "micro": {
-          "Private MatMul (128x128)": {
-            "comm_ms": 1.7597499999624233,
-            "rounds": 1.0,
-            "bytes": 262144.0
-          },
-          "Private Mul (128x128)": {
-            "comm_ms": 1.664575999996032,
-            "rounds": 1.0,
-            "bytes": 262144.0
-          },
-          "Comparison / ReLU (32x64)": {
-            "comm_ms": 10.17002099996489,
-            "rounds": 9.0,
-            "bytes": 376832.0
-          },
-          "Exp (32x64)": {
-            "comm_ms": 9.892478000040228,
-            "rounds": 8.0,
-            "bytes": 131072.0
-          },
-          "Reciprocal (32x64)": {
-            "comm_ms": 37.310728000022664,
-            "rounds": 28.0,
-            "bytes": 622592.0
-          },
-          "InvSqrt (32x64)": {
-            "comm_ms": 20.534666000060042,
-            "rounds": 17.0,
-            "bytes": 376832.0
-          },
-          "GeLU (32x64)": {
-            "comm_ms": 40.27773599983675,
-            "rounds": 35.0,
-            "bytes": 802816.0
-          },
-          "SiLU (32x64)": {
-            "comm_ms": 28.489483000043947,
-            "rounds": 25.0,
-            "bytes": 720896.0
-          },
-          "Softmax (4x32x32)": {
-            "comm_ms": 119.80063800001517,
-            "rounds": 105.0,
-            "bytes": 2571264.0
-          },
-          "LayerNorm (4x32x64)": {
-            "comm_ms": 23.922285000082866,
-            "rounds": 19.0,
-            "bytes": 155648.0
-          }
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": {
-            "comm_ms": 407.612325999537,
-            "rounds": 356.0,
-            "bytes": 10911232.0
-          },
-          "BertBase (1-Block, seq=16)": {
-            "comm_ms": 551.5777650000473,
-            "rounds": 178.0,
-            "bytes": 79888896.0
-          },
-          "GPT2 (1-Block, seq=16)": {
-            "comm_ms": 507.10810199893785,
-            "rounds": 176.0,
-            "bytes": 79600128.0
-          },
-          "Llama (1-Block, d=768, seq=16)": {
-            "comm_ms": 459.0348509996147,
-            "rounds": 178.0,
-            "bytes": 66558464.0
-          },
-          "ModernBert (1-Block, seq=16)": {
-            "comm_ms": 430.14024599892764,
-            "rounds": 177.0,
-            "bytes": 51184128.0
-          }
-        }
-      }
-    },
-    "poly": {
-      "micro": {
-        "Private MatMul (128x128)": 4.3396130000701305,
-        "Private Mul (128x128)": 3.5753739999790923,
-        "Comparison / ReLU (32x64)": 16.457127000080618,
-        "Exp (32x64)": 33.31715499996335,
-        "Reciprocal (32x64)": 73.94880599997578,
-        "InvSqrt (32x64)": 49.61697999999615,
-        "GeLU (32x64)": 38.545378999970126,
-        "SiLU (32x64)": 35.08579899994402,
-        "Softmax (4x32x32)": 276.65507400001843,
-        "LayerNorm (4x32x64)": 52.142452999987654
-      },
-      "llm": {
-        "BertTiny (2-Block, seq=16)": 912.5239310000097,
-        "BertBase (1-Block, seq=16)": 821.115764999945,
-        "GPT2 (1-Block, seq=16)": 856.2536140000248,
-        "Llama (1-Block, d=768, seq=16)": 847.5573890000305,
-        "ModernBert (1-Block, seq=16)": 682.7853550000782
-      },
-      "samples": {
-        "micro": {
-          "Private MatMul (128x128)": [
-            5.9367,
-            6.4299,
-            4.3396,
-            3.6538,
-            3.527
-          ],
-          "Private Mul (128x128)": [
-            3.8616,
-            2.8431,
-            4.5334,
-            3.5754,
-            2.8659
-          ],
-          "Comparison / ReLU (32x64)": [
-            15.347,
-            15.7375,
-            16.8988,
-            16.4571,
-            22.4103
-          ],
-          "Exp (32x64)": [
-            36.1243,
-            33.3172,
-            32.7543,
-            32.5771,
-            33.8726
-          ],
-          "Reciprocal (32x64)": [
-            93.6668,
-            71.2968,
-            74.5554,
-            73.9488,
-            72.6907
-          ],
-          "InvSqrt (32x64)": [
-            49.617,
-            98.2079,
-            47.9462,
-            49.3234,
-            50.4485
-          ],
-          "GeLU (32x64)": [
-            40.23,
-            39.2262,
-            38.5454,
-            37.5424,
-            35.8415
-          ],
-          "SiLU (32x64)": [
-            38.635,
-            35.1859,
-            34.0005,
-            35.0858,
-            34.4676
-          ],
-          "Softmax (4x32x32)": [
-            293.3828,
-            271.8004,
-            276.6551,
-            269.4717,
-            287.972
-          ],
-          "LayerNorm (4x32x64)": [
-            51.6203,
-            51.945,
-            53.2555,
-            54.8577,
-            52.1425
-          ]
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": [
-            952.067,
-            907.3439,
-            912.5239,
-            902.9554,
-            1048.7294
-          ],
-          "BertBase (1-Block, seq=16)": [
-            891.242,
-            800.3134,
-            812.193,
-            821.1158,
-            829.2138
-          ],
-          "GPT2 (1-Block, seq=16)": [
-            886.425,
-            856.2536,
-            810.147,
-            800.1071,
-            860.2782
-          ],
-          "Llama (1-Block, d=768, seq=16)": [
-            881.9921,
-            823.7907,
-            847.5574,
-            818.5297,
-            2506.6279
-          ],
-          "ModernBert (1-Block, seq=16)": [
-            748.1003,
-            694.2736,
-            681.742,
-            671.6138,
-            682.7854
-          ]
-        }
-      },
-      "comm": {
-        "micro": {
-          "Private MatMul (128x128)": {
-            "comm_ms": 1.554843000008077,
-            "rounds": 1.0,
-            "bytes": 262144.0
-          },
-          "Private Mul (128x128)": {
-            "comm_ms": 2.158559999998033,
-            "rounds": 1.0,
-            "bytes": 262144.0
-          },
-          "Comparison / ReLU (32x64)": {
-            "comm_ms": 10.952737000366142,
-            "rounds": 9.0,
-            "bytes": 376832.0
-          },
-          "Exp (32x64)": {
-            "comm_ms": 14.455166999937319,
-            "rounds": 11.0,
-            "bytes": 819200.0
-          },
-          "Reciprocal (32x64)": {
-            "comm_ms": 33.375731000091946,
-            "rounds": 28.0,
-            "bytes": 622592.0
-          },
-          "InvSqrt (32x64)": {
-            "comm_ms": 20.35294699987844,
-            "rounds": 17.0,
-            "bytes": 376832.0
-          },
-          "GeLU (32x64)": {
-            "comm_ms": 17.631826999945588,
-            "rounds": 12.0,
-            "bytes": 1163264.0
-          },
-          "SiLU (32x64)": {
-            "comm_ms": 15.836121000006642,
-            "rounds": 12.0,
-            "bytes": 1163264.0
-          },
-          "Softmax (4x32x32)": {
-            "comm_ms": 123.77624500049933,
-            "rounds": 108.0,
-            "bytes": 3193856.0
-          },
-          "LayerNorm (4x32x64)": {
-            "comm_ms": 20.06103799953962,
-            "rounds": 19.0,
-            "bytes": 155648.0
-          }
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": {
-            "comm_ms": 392.01886699777333,
-            "rounds": 316.0,
-            "bytes": 13950464.0
-          },
-          "BertBase (1-Block, seq=16)": {
-            "comm_ms": 542.8654030002917,
-            "rounds": 158.0,
-            "bytes": 89006592.0
-          },
-          "GPT2 (1-Block, seq=16)": {
-            "comm_ms": 518.9506910003274,
-            "rounds": 156.0,
-            "bytes": 88498944.0
-          },
-          "Llama (1-Block, d=768, seq=16)": {
-            "comm_ms": 517.2627509999757,
-            "rounds": 168.0,
-            "bytes": 73884416.0
-          },
-          "ModernBert (1-Block, seq=16)": {
-            "comm_ms": 398.27782099894193,
-            "rounds": 157.0,
-            "bytes": 54895104.0
-          }
-        }
-      }
-    },
-    "shaft": {
-      "micro": {
-        "Private MatMul (128x128)": 3.637042000036672,
-        "Private Mul (128x128)": 3.3637920000728627,
-        "Comparison / ReLU (32x64)": 15.982609999923625,
-        "Exp (32x64)": 19.95930500004306,
-        "Reciprocal (32x64)": 72.26123400005235,
-        "InvSqrt (32x64)": 44.12258499996824,
-        "GeLU (32x64)": 30.22480800007088,
-        "SiLU (32x64)": 52.07966000000397,
-        "Softmax (4x32x32)": 119.19169999998758,
-        "LayerNorm (4x32x64)": 54.534398999976474
-      },
-      "llm": {
-        "BertTiny (2-Block, seq=16)": 594.6792259999256,
-        "BertBase (1-Block, seq=16)": 673.8344930000721,
-        "GPT2 (1-Block, seq=16)": 666.0137019999866,
-        "Llama (1-Block, d=768, seq=16)": 680.4001350000135,
-        "ModernBert (1-Block, seq=16)": 485.3724260000263
-      },
-      "samples": {
-        "micro": {
-          "Private MatMul (128x128)": [
-            3.637,
-            4.0026,
-            3.7665,
-            3.3515,
-            3.5657
-          ],
-          "Private Mul (128x128)": [
-            3.9569,
-            3.3638,
-            2.9245,
-            3.5215,
-            3.2607
-          ],
-          "Comparison / ReLU (32x64)": [
-            15.8073,
-            15.6224,
-            15.9826,
-            16.3552,
-            19.0747
-          ],
-          "Exp (32x64)": [
-            20.2044,
-            19.9593,
-            18.9961,
-            18.896,
-            26.1703
-          ],
-          "Reciprocal (32x64)": [
-            72.2612,
-            72.6374,
-            72.5379,
-            69.7561,
-            70.272
-          ],
-          "InvSqrt (32x64)": [
-            44.1226,
-            52.7429,
-            56.531,
-            43.6148,
-            43.9685
-          ],
-          "GeLU (32x64)": [
-            30.0141,
-            29.9996,
-            85.5448,
-            30.2248,
-            30.6056
-          ],
-          "SiLU (32x64)": [
-            30.4185,
-            28.7698,
-            55.2105,
-            52.0797,
-            56.9724
-          ],
-          "Softmax (4x32x32)": [
-            118.5896,
-            122.4628,
-            119.1917,
-            129.6441,
-            116.532
-          ],
-          "LayerNorm (4x32x64)": [
-            54.5344,
-            53.9667,
-            53.0249,
-            59.8517,
-            56.2388
-          ]
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": [
-            599.3522,
-            586.3013,
-            594.4628,
-            594.6792,
-            654.39
-          ],
-          "BertBase (1-Block, seq=16)": [
-            689.6111,
-            673.8345,
-            676.619,
-            666.1626,
-            614.2663
-          ],
-          "GPT2 (1-Block, seq=16)": [
-            666.5932,
-            666.0137,
-            656.9286,
-            634.4987,
-            3104.7135
-          ],
-          "Llama (1-Block, d=768, seq=16)": [
-            691.3821,
-            680.4001,
-            745.9545,
-            602.6422,
-            571.9143
-          ],
-          "ModernBert (1-Block, seq=16)": [
-            498.9344,
-            507.1772,
-            478.3814,
-            481.6789,
-            485.3724
-          ]
-        }
-      },
-      "comm": {
-        "micro": {
-          "Private MatMul (128x128)": {
-            "comm_ms": 1.4511690000063027,
-            "rounds": 1.0,
-            "bytes": 262144.0
-          },
-          "Private Mul (128x128)": {
-            "comm_ms": 1.905503999978464,
-            "rounds": 1.0,
-            "bytes": 262144.0
-          },
-          "Comparison / ReLU (32x64)": {
-            "comm_ms": 10.625112000070658,
-            "rounds": 9.0,
-            "bytes": 376832.0
-          },
-          "Exp (32x64)": {
-            "comm_ms": 10.29004700023961,
-            "rounds": 8.0,
-            "bytes": 131072.0
-          },
-          "Reciprocal (32x64)": {
-            "comm_ms": 33.35230000027423,
-            "rounds": 28.0,
-            "bytes": 622592.0
-          },
-          "InvSqrt (32x64)": {
-            "comm_ms": 19.110918999899695,
-            "rounds": 17.0,
-            "bytes": 376832.0
-          },
-          "GeLU (32x64)": {
-            "comm_ms": 14.725768000175776,
-            "rounds": 11.0,
-            "bytes": 1114112.0
-          },
-          "SiLU (32x64)": {
-            "comm_ms": 21.16139200006728,
-            "rounds": 11.0,
-            "bytes": 1114112.0
-          },
-          "Softmax (4x32x32)": {
-            "comm_ms": 58.86530700047388,
-            "rounds": 41.0,
-            "bytes": 3604480.0
-          },
-          "LayerNorm (4x32x64)": {
-            "comm_ms": 24.72508099992865,
-            "rounds": 19.0,
-            "bytes": 155648.0
-          }
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": {
-            "comm_ms": 247.13847199973316,
-            "rounds": 200.0,
-            "bytes": 13574144.0
-          },
-          "BertBase (1-Block, seq=16)": {
-            "comm_ms": 488.6571299990692,
-            "rounds": 100.0,
-            "bytes": 87877632.0
-          },
-          "GPT2 (1-Block, seq=16)": {
-            "comm_ms": 457.621568999798,
-            "rounds": 98.0,
-            "bytes": 87681024.0
-          },
-          "Llama (1-Block, d=768, seq=16)": {
-            "comm_ms": 440.2332689994637,
-            "rounds": 110.0,
-            "bytes": 73459712.0
-          },
-          "ModernBert (1-Block, seq=16)": {
-            "comm_ms": 290.87961900029313,
-            "rounds": 99.0,
-            "bytes": 54503424.0
-          }
-        }
-      }
-    },
+  "prix_online": {
     "curl": {
       "micro": {
-        "Private MatMul (128x128)": 8.022217999950954,
-        "Private Mul (128x128)": 6.316169000001537,
-        "Comparison / ReLU (32x64)": 15.886512000065522,
-        "Exp (32x64)": 29.87305900001047,
-        "Reciprocal (32x64)": 13.821620000044277,
-        "InvSqrt (32x64)": 12.975453999956699,
-        "GeLU (32x64)": 14.270870000018476,
-        "SiLU (32x64)": 14.747102000001178,
-        "Softmax (4x32x32)": 237.45378799992523,
-        "LayerNorm (4x32x64)": 27.794182999969053
+        "Private MatMul (128x128)": 7.1176150000269445,
+        "Private Mul (128x128)": 6.287041000007321,
+        "Comparison / ReLU (32x64)": 14.82423300001301,
+        "Exp (32x64)": 30.915988000003836,
+        "Reciprocal (32x64)": 16.0252640000067,
+        "InvSqrt (32x64)": 28.648559999965073,
+        "GeLU (32x64)": 17.543004000003748,
+        "SiLU (32x64)": 15.88741799997706,
+        "Softmax (4x32x32)": 163.5791999999583,
+        "LayerNorm (4x32x64)": 56.655507999948895
       },
       "llm": {
-        "BertTiny (2-Block, seq=16)": 690.0548940000135,
-        "BertBase (1-Block, seq=16)": 637.3518089999379,
-        "GPT2 (1-Block, seq=16)": 661.6313529999616,
-        "Llama (1-Block, d=768, seq=16)": 694.0494709999712,
-        "ModernBert (1-Block, seq=16)": 581.7253399999345
+        "BertTiny (2-Block, seq=16)": 639.930546999949,
+        "BertBase (1-Block, seq=16)": 716.232462999983,
+        "GPT2 (1-Block, seq=16)": 647.1661450000283,
+        "Llama (1-Block, d=768, seq=16)": 692.7915129999747,
+        "ModernBert (1-Block, seq=16)": 683.0959609999354
       },
       "samples": {
         "micro": {
           "Private MatMul (128x128)": [
-            8.4688,
-            7.9752,
-            8.0373,
-            7.2896,
-            8.0222
+            6.2684,
+            7.1176,
+            7.2934,
+            7.2245,
+            6.527
           ],
           "Private Mul (128x128)": [
-            6.4361,
-            6.3162,
-            6.1656,
-            6.4537,
-            6.1137
+            6.287,
+            65.4672,
+            6.113,
+            7.1506,
+            5.9725
           ],
           "Comparison / ReLU (32x64)": [
-            16.1153,
-            15.8865,
-            16.2299,
-            15.8394,
-            15.3571
+            16.0349,
+            14.2468,
+            14.34,
+            15.1589,
+            14.8242
           ],
           "Exp (32x64)": [
-            30.0345,
-            29.4939,
-            29.8731,
-            29.2397,
-            31.1286
+            32.2776,
+            30.9051,
+            30.916,
+            31.5596,
+            29.8092
           ],
           "Reciprocal (32x64)": [
-            13.9553,
-            13.4499,
-            13.8216,
-            14.386,
-            13.6122
+            15.2737,
+            19.1823,
+            16.0253,
+            15.9329,
+            16.8279
           ],
           "InvSqrt (32x64)": [
-            13.4309,
-            12.8976,
-            13.5644,
-            12.9147,
-            12.9755
+            29.0728,
+            43.9357,
+            28.6486,
+            27.3142,
+            25.1635
           ],
           "GeLU (32x64)": [
-            15.1378,
-            14.0324,
-            13.511,
-            14.2709,
-            14.2844
+            16.6011,
+            17.9877,
+            18.1313,
+            16.3075,
+            17.543
           ],
           "SiLU (32x64)": [
-            13.9258,
-            15.4923,
-            14.2923,
-            14.7471,
-            15.1305
+            15.8874,
+            15.7558,
+            16.2716,
+            15.0522,
+            19.0368
           ],
           "Softmax (4x32x32)": [
-            243.2735,
-            228.8318,
-            252.1404,
-            231.6336,
-            237.4538
+            311.6218,
+            159.6297,
+            163.5792,
+            175.1785,
+            153.0188
           ],
           "LayerNorm (4x32x64)": [
-            27.3378,
-            27.7942,
-            27.4318,
-            29.6462,
-            28.6049
+            58.1688,
+            53.7539,
+            53.7344,
+            62.1772,
+            56.6555
           ]
         },
         "llm": {
           "BertTiny (2-Block, seq=16)": [
-            690.0549,
-            688.8806,
-            672.8806,
-            816.6266,
-            697.7786
+            661.2456,
+            638.0542,
+            639.9305,
+            996.0843,
+            597.8006
           ],
           "BertBase (1-Block, seq=16)": [
-            637.3518,
-            650.7186,
-            633.889,
-            622.4198,
-            639.9978
+            716.2325,
+            660.7902,
+            951.1464,
+            991.6962,
+            680.8976
           ],
           "GPT2 (1-Block, seq=16)": [
-            732.8438,
-            645.7446,
-            661.6873,
-            623.9379,
-            661.6314
+            652.9696,
+            608.1479,
+            647.1661,
+            626.4165,
+            717.3694
           ],
           "Llama (1-Block, d=768, seq=16)": [
-            723.6784,
-            680.6223,
-            660.1374,
-            887.8888,
-            694.0495
+            649.9131,
+            1070.1306,
+            975.8194,
+            692.7915,
+            663.0585
           ],
           "ModernBert (1-Block, seq=16)": [
-            613.2908,
-            581.7253,
-            554.567,
-            601.3271,
-            550.1959
+            632.1084,
+            683.096,
+            852.3319,
+            759.3417,
+            577.989
           ]
         }
       },
       "comm": {
         "micro": {
           "Private MatMul (128x128)": {
-            "comm_ms": 5.067861999918932,
+            "comm_ms": 4.661131999966983,
             "rounds": 2.0,
             "bytes": 393216.0
           },
           "Private Mul (128x128)": {
-            "comm_ms": 3.7110649999476664,
+            "comm_ms": 3.898861999971359,
             "rounds": 2.0,
             "bytes": 393216.0
           },
           "Comparison / ReLU (32x64)": {
-            "comm_ms": 10.8508079999865,
+            "comm_ms": 11.085714000103053,
             "rounds": 9.0,
             "bytes": 376832.0
           },
           "Exp (32x64)": {
-            "comm_ms": 16.05194999979176,
+            "comm_ms": 14.799409999966429,
             "rounds": 13.0,
             "bytes": 458752.0
           },
           "Reciprocal (32x64)": {
-            "comm_ms": 5.331290999947669,
+            "comm_ms": 4.742629000020315,
             "rounds": 4.0,
             "bytes": 81920.0
           },
           "InvSqrt (32x64)": {
-            "comm_ms": 4.929188999994949,
+            "comm_ms": 7.777890999989268,
             "rounds": 4.0,
             "bytes": 81920.0
           },
           "GeLU (32x64)": {
-            "comm_ms": 5.600849999950697,
+            "comm_ms": 4.269502999875385,
             "rounds": 4.0,
             "bytes": 81920.0
           },
           "SiLU (32x64)": {
-            "comm_ms": 5.552115000000413,
+            "comm_ms": 4.563968000013574,
             "rounds": 4.0,
             "bytes": 81920.0
           },
           "Softmax (4x32x32)": {
-            "comm_ms": 109.52770799963218,
-            "rounds": 87.0,
-            "bytes": 3225600.0
+            "comm_ms": 80.54046200015819,
+            "rounds": 70.0,
+            "bytes": 2093056.0
           },
           "LayerNorm (4x32x64)": {
-            "comm_ms": 11.445019000120737,
-            "rounds": 8.0,
-            "bytes": 268288.0
+            "comm_ms": 20.30299099988042,
+            "rounds": 10.0,
+            "bytes": 270336.0
           }
         },
         "llm": {
           "BertTiny (2-Block, seq=16)": {
-            "comm_ms": 287.9095899996855,
-            "rounds": 236.0,
-            "bytes": 5830656.0
+            "comm_ms": 275.93103100025473,
+            "rounds": 210.0,
+            "bytes": 5543936.0
           },
           "BertBase (1-Block, seq=16)": {
-            "comm_ms": 420.36254699928577,
-            "rounds": 118.0,
-            "bytes": 64670208.0
+            "comm_ms": 512.8195549992824,
+            "rounds": 105.0,
+            "bytes": 63807488.0
           },
           "GPT2 (1-Block, seq=16)": {
-            "comm_ms": 414.8824630008221,
-            "rounds": 113.0,
-            "bytes": 64114944.0
+            "comm_ms": 432.5860050009851,
+            "rounds": 101.0,
+            "bytes": 63276800.0
           },
           "Llama (1-Block, d=768, seq=16)": {
-            "comm_ms": 401.98216600037995,
-            "rounds": 138.0,
-            "bytes": 58700032.0
+            "comm_ms": 448.8361089988757,
+            "rounds": 117.0,
+            "bytes": 57542144.0
           },
           "ModernBert (1-Block, seq=16)": {
-            "comm_ms": 356.00096299913275,
-            "rounds": 119.0,
-            "bytes": 47196672.0
+            "comm_ms": 416.04186900190143,
+            "rounds": 107.0,
+            "bytes": 46358528.0
           }
         }
-      }
-    },
-    "fission": {
-      "micro": {
-        "Private MatMul (128x128)": 3.4706860001278983,
-        "Private Mul (128x128)": 3.4364159998858668,
-        "Comparison / ReLU (32x64)": 16.15284000013162,
-        "Exp (32x64)": 1.9261020001977158,
-        "Reciprocal (32x64)": 1.8707619999531744,
-        "InvSqrt (32x64)": 2.000036000026739,
-        "GeLU (32x64)": 3.90445599987288,
-        "SiLU (32x64)": 3.505743000005168,
-        "Softmax (4x32x32)": 3.3185429999775806,
-        "LayerNorm (4x32x64)": 2.9280230000949814
       },
-      "llm": {
-        "BertTiny (2-Block, seq=16)": 176.5013540000382,
-        "BertBase (1-Block, seq=16)": 384.5394689999466,
-        "GPT2 (1-Block, seq=16)": 356.9752650000737,
-        "Llama (1-Block, d=768, seq=16)": 450.1432920001207,
-        "ModernBert (1-Block, seq=16)": 315.61843899999076
-      },
-      "samples": {
-        "micro": {
-          "Private MatMul (128x128)": [
-            4.2365,
-            3.2174,
-            3.1699,
-            3.4707,
-            4.3317
-          ],
-          "Private Mul (128x128)": [
-            3.8739,
-            3.1061,
-            3.3939,
-            3.5536,
-            3.4364
-          ],
-          "Comparison / ReLU (32x64)": [
-            16.8541,
-            15.9975,
-            16.1528,
-            16.0724,
-            19.1697
-          ],
-          "Exp (32x64)": [
-            1.7928,
-            1.9261,
-            2.0054,
-            2.0145,
-            1.5628
-          ],
-          "Reciprocal (32x64)": [
-            2.2873,
-            2.0583,
-            1.7593,
-            1.8087,
-            1.8708
-          ],
-          "InvSqrt (32x64)": [
-            2.0,
-            2.1586,
-            1.7253,
-            2.3947,
-            1.7717
-          ],
-          "GeLU (32x64)": [
-            4.1467,
-            2.8916,
-            3.9045,
-            4.4164,
-            2.6109
-          ],
-          "SiLU (32x64)": [
-            5.585,
-            3.8483,
-            2.9362,
-            3.3686,
-            3.5057
-          ],
-          "Softmax (4x32x32)": [
-            3.8017,
-            3.704,
-            3.3185,
-            3.2365,
-            3.1949
-          ],
-          "LayerNorm (4x32x64)": [
-            2.928,
-            2.2493,
-            2.7416,
-            3.0934,
-            2.9578
-          ]
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": [
-            180.2879,
-            192.0299,
-            176.3983,
-            176.5014,
-            172.1671
-          ],
-          "BertBase (1-Block, seq=16)": [
-            385.002,
-            384.5395,
-            377.0252,
-            381.5811,
-            394.1512
-          ],
-          "GPT2 (1-Block, seq=16)": [
-            397.3236,
-            347.1651,
-            335.1597,
-            356.9753,
-            2809.9473
-          ],
-          "Llama (1-Block, d=768, seq=16)": [
-            465.8575,
-            450.1433,
-            461.6679,
-            417.9095,
-            443.9147
-          ],
-          "ModernBert (1-Block, seq=16)": [
-            339.1195,
-            315.6184,
-            342.8166,
-            286.63,
-            293.3934
-          ]
-        }
-      },
-      "comm": {
+      "accuracy": {
         "micro": {
           "Private MatMul (128x128)": {
-            "comm_ms": 1.5174049999586714,
-            "rounds": 1.0,
-            "bytes": 262144.0
+            "mae": 6.507812653205967e-05,
+            "max_abs_err": 0.0003340533068332263
           },
           "Private Mul (128x128)": {
-            "comm_ms": 1.9321229999604839,
-            "rounds": 1.0,
-            "bytes": 262144.0
+            "mae": 7.6054891751000436e-06,
+            "max_abs_err": 3.774069205064734e-05
           },
           "Comparison / ReLU (32x64)": {
-            "comm_ms": 11.06086500044512,
-            "rounds": 9.0,
-            "bytes": 376832.0
+            "mae": 1.878451143966231e-06,
+            "max_abs_err": 7.62939453125e-06
           },
           "Exp (32x64)": {
-            "comm_ms": 0.0,
-            "rounds": 0.0,
-            "bytes": 0.0
+            "mae": 1.3497058029922548,
+            "max_abs_err": 7.366644485873505
           },
           "Reciprocal (32x64)": {
-            "comm_ms": 0.0,
-            "rounds": 0.0,
-            "bytes": 0.0
+            "mae": 250.73442261550161,
+            "max_abs_err": 4969.8552539378625
           },
           "InvSqrt (32x64)": {
-            "comm_ms": 0.0,
-            "rounds": 0.0,
-            "bytes": 0.0
+            "mae": 0.45550850792424447,
+            "max_abs_err": 58.064405507410925
           },
           "GeLU (32x64)": {
-            "comm_ms": 0.0,
-            "rounds": 0.0,
-            "bytes": 0.0
+            "mae": 0.0037665741371761454,
+            "max_abs_err": 0.0478148622362667
           },
           "SiLU (32x64)": {
-            "comm_ms": 0.0,
-            "rounds": 0.0,
-            "bytes": 0.0
+            "mae": 0.05190999498691217,
+            "max_abs_err": 0.47451974149473314
           },
           "Softmax (4x32x32)": {
-            "comm_ms": 0.0,
-            "rounds": 0.0,
-            "bytes": 0.0
+            "mae": 0.01360814513250919,
+            "max_abs_err": 0.12475777323886031
           },
           "LayerNorm (4x32x64)": {
-            "comm_ms": 0.0,
-            "rounds": 0.0,
-            "bytes": 0.0
+            "mae": 1.9983262647089883e-05,
+            "max_abs_err": 9.121923298138768e-05
           }
         },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": {
-            "comm_ms": 71.35409099964818,
-            "rounds": 35.0,
-            "bytes": 3837952.0
+        "llm": {}
+      },
+      "_env": {
+        "git": {
+          "describe": "v0.3.0-245-geb906f061336",
+          "commit": "eb906f0613365ddba149859272af8f28b90ee48c",
+          "dirty": false,
+          "diff_sha256": null,
+          "untracked_py": []
+        },
+        "cfg_hash": "f8aee7e8f07feaa4",
+        "cfg_hash_noprg": "434b2e4aef2650b9",
+        "prg": {
+          "source": "prix.security_profile",
+          "verified": true,
+          "profile": {
+            "dealer": "simulated",
+            "simulated_dealer": true,
+            "fission_reveal": false,
+            "plaintext_transport": false,
+            "secure": false,
+            "prng": "auto",
+            "prng_effective": "chacha12",
+            "fss_prg": "auto",
+            "fss_prg_effective": "chacha12",
+            "fss_prg_rounds": 12,
+            "seed_bits": 128,
+            "world_size": 2,
+            "aes": {
+              "path": "/content/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+              "arch": "x86_64",
+              "vaes": false,
+              "openmp": true,
+              "threads": 2
+            },
+            "runtime": {
+              "pinned": false,
+              "pinned_cpus": null,
+              "affinity": [
+                0,
+                1
+              ],
+              "n_cpus": 2,
+              "intra_op_threads": null,
+              "XLA_FLAGS": "",
+              "OMP_NUM_THREADS": null,
+              "transport": "tcp",
+              "net_latency_ms": null,
+              "net_bandwidth_mbps": null
+            }
           },
-          "BertBase (1-Block, seq=16)": {
-            "comm_ms": 235.59773100009807,
-            "rounds": 16.0,
-            "bytes": 58552320.0
+          "fss_prg_effective": "chacha12",
+          "prng_effective": "chacha12",
+          "session_secure": false,
+          "secure": true
+        },
+        "simulated_dealer": true,
+        "security_profile": {
+          "dealer": "simulated",
+          "simulated_dealer": true,
+          "fission_reveal": false,
+          "plaintext_transport": false,
+          "secure": false,
+          "prng": "auto",
+          "prng_effective": "chacha12",
+          "fss_prg": "auto",
+          "fss_prg_effective": "chacha12",
+          "fss_prg_rounds": 12,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/content/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 2
           },
-          "GPT2 (1-Block, seq=16)": {
-            "comm_ms": 245.37625100037985,
-            "rounds": 14.0,
-            "bytes": 58429440.0
-          },
-          "Llama (1-Block, d=768, seq=16)": {
-            "comm_ms": 275.21328799934963,
-            "rounds": 48.0,
-            "bytes": 55013632.0
-          },
-          "ModernBert (1-Block, seq=16)": {
-            "comm_ms": 180.5623359996389,
-            "rounds": 20.0,
-            "bytes": 42553344.0
+          "runtime": {
+            "pinned": false,
+            "pinned_cpus": null,
+            "affinity": [
+              0,
+              1
+            ],
+            "n_cpus": 2,
+            "intra_op_threads": null,
+            "XLA_FLAGS": "",
+            "OMP_NUM_THREADS": null,
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
           }
-        }
+        },
+        "runtime_env": {
+          "pinned": false,
+          "pinned_cpus": null,
+          "affinity": [
+            0,
+            1
+          ],
+          "n_cpus": 2,
+          "intra_op_threads": null,
+          "XLA_FLAGS": "",
+          "OMP_NUM_THREADS": null,
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        },
+        "host": "131597fa390b",
+        "cpu": "Intel(R) Xeon(R) CPU @ 2.00GHz",
+        "nproc": 2,
+        "loadavg": [
+          2.6484375,
+          2.9228515625,
+          2.072265625
+        ],
+        "affinity": [
+          0,
+          1
+        ],
+        "n_affinity": 2,
+        "PRIX_PIN_CORES": null,
+        "XLA_FLAGS": null,
+        "network": {},
+        "python": "3.13.16",
+        "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+        "timestamp": "2026-11-10T00:11:30+00:00",
+        "jax": "0.11.1",
+        "backend": "gpu",
+        "prix_version": "0.4.0",
+        "cfg": {
+          "communicator": {
+            "verbose": false
+          },
+          "debug": {
+            "debug_mode": false
+          },
+          "encoder": {
+            "precision_bits": 16,
+            "truncation": "egk",
+            "lut_indexing": "egk",
+            "trunc_pr": "egk",
+            "wavelet_method": "pywt",
+            "haar_sampling": "mean",
+            "lut_shift": "exact",
+            "bior_scale_bits": null,
+            "bior_defer_shift": false,
+            "spline_scale_bits": 14,
+            "spline_defer_shift": false,
+            "matmul_defer_shift": false
+          },
+          "functions": {
+            "max": {
+              "method": "log_reduction"
+            },
+            "exp": {
+              "method": "bior",
+              "iterations": 8,
+              "haar_size_bits": 6,
+              "bior_size_bits": 5,
+              "lut_max_bits": 6,
+              "all_neg": true,
+              "neg_lut_size": 256,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 16.0,
+              "spline_input_bits": 12,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "log": {
+              "method": "bior",
+              "iterations": 2,
+              "exp_iterations": 8,
+              "order": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 6
+            },
+            "reciprocal": {
+              "method": "bior",
+              "nr_iters": 10,
+              "log_iters": 1,
+              "all_pos": true,
+              "initial": null,
+              "haar_size_bits": 10,
+              "bior_size_bits": 7,
+              "lut_max_bits": 6
+            },
+            "sqrt": {
+              "method": "bior",
+              "nr_iters": 3,
+              "nr_initial": null,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 6
+            },
+            "inv_sqrt": {
+              "method": "bior",
+              "saturate": true,
+              "window_endpoint_tables": true,
+              "range_scales": [
+                20,
+                12,
+                6,
+                0
+              ],
+              "haar_size_bits": 16,
+              "bior_size_bits": 10,
+              "lut_max_bits": 1,
+              "tailored_0_lut_max_bits": 0,
+              "tailored_0_haar_size_bits": 12,
+              "tailored_1_lut_max_bits": 8,
+              "tailored_1_haar_size_bits": 8
+            },
+            "sigmoid_tanh": {
+              "method": "bior",
+              "terms": 32,
+              "haar_size_bits": 9,
+              "bior_size_bits": 8,
+              "sigmoid_lut_max_bits": 6,
+              "tanh_lut_max_bits": 5,
+              "sigmoid_fs_period": 16,
+              "sigmoid_fs_terms": 8,
+              "tanh_fs_period": 16,
+              "tanh_fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 6.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "trigonometry": {
+              "method": "bior",
+              "iterations": 10,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5
+            },
+            "erf": {
+              "method": "bior",
+              "iterations": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5,
+              "fs_period": 16,
+              "fs_terms": 5,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "gelu": {
+              "method": "bior-lut-only",
+              "haar_size_bits": 5,
+              "bior_size_bits": 4,
+              "lut_max_bits": 2,
+              "fs_period": 8,
+              "fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "silu": {
+              "method": "bior-lut-only",
+              "haar_size_bits": 5,
+              "bior_size_bits": 4,
+              "lut_max_bits": 4,
+              "fs_period": 16,
+              "fs_terms": 12,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 8.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "softmax": {
+              "method": "composite",
+              "ode_clip": true,
+              "ode_iter_num": 16,
+              "ode_ub": 12,
+              "ode_lb": -4
+            },
+            "log_softmax": {
+              "method": "composite"
+            },
+            "layernorm": {
+              "method": "composite",
+              "prescale_bits": 0
+            }
+          },
+          "mpc": {
+            "active_security": false,
+            "dealer": "simulated",
+            "simulated_dealer": true,
+            "allow_fission_reveal": false,
+            "prng": "auto",
+            "fss_prg": "auto",
+            "fss_prg_rounds": 12,
+            "protocol": "beaver",
+            "cmp": "gmw",
+            "cmp_bits": 48,
+            "cmp_chunk_bits": 0,
+            "masked_weights": false,
+            "fss_bits": 48,
+            "he_linear": false,
+            "he_backend": "auto",
+            "he_poly_degree": 8192,
+            "he_plain_bits": "auto",
+            "he_flood_bits": 80,
+            "he_num_primes": 6,
+            "he_allow_insecure_toy": false,
+            "he_weight_int_bits": 6
+          }
+        },
+        "framework": "prix_online",
+        "mode": "curl",
+        "device": "cuda",
+        "online_only": true
       }
     }
   },
   "crypten": {
-    "crypten": {
-      "micro": {
-        "Private MatMul (128x128)": 12.697293999963222,
-        "Private Mul (128x128)": 4.461793000018588,
-        "Comparison / ReLU (32x64)": 48.080229000106556,
-        "Exp (32x64)": 27.824257000020225,
-        "Reciprocal (32x64)": 134.5698679999714,
-        "InvSqrt (32x64)": 85.35346500002561,
-        "GeLU (32x64)": 143.62277499981246,
-        "SiLU (32x64)": 129.4315990000996,
-        "Softmax (4x32x32)": 542.2056250001788,
-        "LayerNorm (4x32x64)": 98.18810500019026
-      },
-      "llm": {
-        "BertTiny (2-Block, seq=16)": 1899.402081000062,
-        "BertBase (1-Block, seq=16)": 1686.2633099999584,
-        "GPT2 (1-Block, seq=16)": 1628.359416999956,
-        "Llama (1-Block, d=768, seq=16)": 1596.4260420000755,
-        "ModernBert (1-Block, seq=16)": 1428.3171990000483
-      },
-      "samples": {
-        "micro": {
-          "Private MatMul (128x128)": [
-            13.5174,
-            12.298,
-            12.3606,
-            12.6973,
-            13.3962
-          ],
-          "Private Mul (128x128)": [
-            4.4618,
-            4.4732,
-            5.0275,
-            4.4393,
-            3.0958
-          ],
-          "Comparison / ReLU (32x64)": [
-            47.0985,
-            48.0802,
-            48.4085,
-            61.2985,
-            42.9314
-          ],
-          "Exp (32x64)": [
-            31.6506,
-            27.8243,
-            27.9022,
-            24.1146,
-            26.2307
-          ],
-          "Reciprocal (32x64)": [
-            140.5675,
-            134.5699,
-            129.3394,
-            146.7098,
-            132.2095
-          ],
-          "InvSqrt (32x64)": [
-            85.3535,
-            90.9891,
-            79.2522,
-            94.5119,
-            81.7029
-          ],
-          "GeLU (32x64)": [
-            144.5689,
-            143.6228,
-            146.1492,
-            135.6112,
-            141.3816
-          ],
-          "SiLU (32x64)": [
-            126.0257,
-            128.8003,
-            138.0079,
-            132.2485,
-            129.4316
-          ],
-          "Softmax (4x32x32)": [
-            542.2056,
-            533.1804,
-            547.7348,
-            528.1147,
-            555.1198
-          ],
-          "LayerNorm (4x32x64)": [
-            93.5363,
-            98.9409,
-            98.1881,
-            119.9787,
-            96.9058
-          ]
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": [
-            1871.5131,
-            1887.5678,
-            1899.4021,
-            1903.1284,
-            1951.014
-          ],
-          "BertBase (1-Block, seq=16)": [
-            1611.2326,
-            1637.741,
-            1686.2633,
-            1713.0662,
-            1730.9168
-          ],
-          "GPT2 (1-Block, seq=16)": [
-            1628.3594,
-            1622.603,
-            1607.2797,
-            1644.0734,
-            1706.7999
-          ],
-          "Llama (1-Block, d=768, seq=16)": [
-            1596.426,
-            1604.0804,
-            1576.9067,
-            1597.2399,
-            1579.8968
-          ],
-          "ModernBert (1-Block, seq=16)": [
-            1430.1826,
-            1428.3172,
-            1426.0732,
-            1518.1566,
-            1410.6805
-          ]
-        }
-      },
-      "comm": {
-        "micro": {
-          "Private MatMul (128x128)": {
-            "comm_ms": 1.341602999900715,
-            "rounds": 1.0,
-            "bytes": 262144.0
-          },
-          "Private Mul (128x128)": {
-            "comm_ms": 1.3442689999010327,
-            "rounds": 1.0,
-            "bytes": 262144.0
-          },
-          "Comparison / ReLU (32x64)": {
-            "comm_ms": 17.12992500006294,
-            "rounds": 9.0,
-            "bytes": 475136.0
-          },
-          "Exp (32x64)": {
-            "comm_ms": 9.094410999750835,
-            "rounds": 8.0,
-            "bytes": 131072.0
-          },
-          "Reciprocal (32x64)": {
-            "comm_ms": 36.622326000497196,
-            "rounds": 28.0,
-            "bytes": 622592.0
-          },
-          "InvSqrt (32x64)": {
-            "comm_ms": 18.384501000809905,
-            "rounds": 17.0,
-            "bytes": 376832.0
-          },
-          "GeLU (32x64)": {
-            "comm_ms": 37.55956899931334,
-            "rounds": 35.0,
-            "bytes": 802816.0
-          },
-          "SiLU (32x64)": {
-            "comm_ms": 30.732244000546416,
-            "rounds": 24.0,
-            "bytes": 802816.0
-          },
-          "Softmax (4x32x32)": {
-            "comm_ms": 124.07192299929193,
-            "rounds": 105.0,
-            "bytes": 3038208.0
-          },
-          "LayerNorm (4x32x64)": {
-            "comm_ms": 18.50498299972969,
-            "rounds": 19.0,
-            "bytes": 155648.0
-          }
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": {
-            "comm_ms": 420.5512430014551,
-            "rounds": 356.0,
-            "bytes": 11046400.0
-          },
-          "BertBase (1-Block, seq=16)": {
-            "comm_ms": 275.0776679997671,
-            "rounds": 178.0,
-            "bytes": 80294400.0
-          },
-          "GPT2 (1-Block, seq=16)": {
-            "comm_ms": 280.9503430003133,
-            "rounds": 176.0,
-            "bytes": 80097792.0
-          },
-          "Llama (1-Block, d=768, seq=16)": {
-            "comm_ms": 266.4241799991487,
-            "rounds": 177.0,
-            "bytes": 68336128.0
-          },
-          "ModernBert (1-Block, seq=16)": {
-            "comm_ms": 251.0796839987961,
-            "rounds": 177.0,
-            "bytes": 51589632.0
-          }
-        }
-      }
-    },
-    "poly": {
-      "micro": {
-        "Private MatMul (128x128)": 16.59062599992467,
-        "Private Mul (128x128)": 8.79685899985816,
-        "Comparison / ReLU (32x64)": 45.20305500000177,
-        "Exp (32x64)": 122.1392239999659,
-        "Reciprocal (32x64)": 177.59853600000497,
-        "InvSqrt (32x64)": 117.66510999996171,
-        "GeLU (32x64)": 84.70797700010735,
-        "SiLU (32x64)": 80.49595499983297,
-        "Softmax (4x32x32)": 638.3973209999567,
-        "LayerNorm (4x32x64)": 137.3231879999821
-      },
-      "llm": {
-        "BertTiny (2-Block, seq=16)": 2307.3926409999785,
-        "BertBase (1-Block, seq=16)": 1881.8118799999866,
-        "GPT2 (1-Block, seq=16)": 1858.7006279999514,
-        "Llama (1-Block, d=768, seq=16)": 1863.2304560001103,
-        "ModernBert (1-Block, seq=16)": 1649.8376839999764
-      },
-      "samples": {
-        "micro": {
-          "Private MatMul (128x128)": [
-            19.1003,
-            16.6277,
-            16.2957,
-            16.5906,
-            15.716
-          ],
-          "Private Mul (128x128)": [
-            8.7969,
-            9.0679,
-            9.3139,
-            8.3672,
-            8.3852
-          ],
-          "Comparison / ReLU (32x64)": [
-            42.2841,
-            48.4098,
-            45.2031,
-            48.3053,
-            42.8079
-          ],
-          "Exp (32x64)": [
-            124.8974,
-            152.1943,
-            122.1392,
-            111.2078,
-            113.5217
-          ],
-          "Reciprocal (32x64)": [
-            188.287,
-            200.222,
-            172.8215,
-            173.1747,
-            177.5985
-          ],
-          "InvSqrt (32x64)": [
-            140.1244,
-            115.4152,
-            122.3065,
-            116.3969,
-            117.6651
-          ],
-          "GeLU (32x64)": [
-            81.9328,
-            84.708,
-            85.7938,
-            96.9486,
-            82.059
-          ],
-          "SiLU (32x64)": [
-            87.8589,
-            76.3903,
-            82.4632,
-            73.364,
-            80.496
-          ],
-          "Softmax (4x32x32)": [
-            636.8474,
-            649.9543,
-            633.3748,
-            638.3973,
-            698.8333
-          ],
-          "LayerNorm (4x32x64)": [
-            135.3147,
-            133.7665,
-            137.6859,
-            137.3232,
-            157.6204
-          ]
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": [
-            2280.867,
-            2342.9086,
-            2381.6591,
-            2302.0729,
-            2307.3926
-          ],
-          "BertBase (1-Block, seq=16)": [
-            1881.8119,
-            1913.8579,
-            1853.6458,
-            1890.8461,
-            1877.7209
-          ],
-          "GPT2 (1-Block, seq=16)": [
-            1828.3421,
-            1896.6854,
-            1858.7006,
-            1816.9841,
-            1869.7089
-          ],
-          "Llama (1-Block, d=768, seq=16)": [
-            1895.3761,
-            1869.1024,
-            1862.6308,
-            1863.2305,
-            1852.3958
-          ],
-          "ModernBert (1-Block, seq=16)": [
-            1652.8133,
-            1629.1449,
-            1619.0414,
-            1670.3741,
-            1649.8377
-          ]
-        }
-      },
-      "comm": {
-        "micro": {
-          "Private MatMul (128x128)": {
-            "comm_ms": 1.8657680000160326,
-            "rounds": 2.0,
-            "bytes": 393216.0
-          },
-          "Private Mul (128x128)": {
-            "comm_ms": 1.72972700011087,
-            "rounds": 2.0,
-            "bytes": 393216.0
-          },
-          "Comparison / ReLU (32x64)": {
-            "comm_ms": 14.009413000394488,
-            "rounds": 9.0,
-            "bytes": 475136.0
-          },
-          "Exp (32x64)": {
-            "comm_ms": 22.072660999810978,
-            "rounds": 20.0,
-            "bytes": 1179648.0
-          },
-          "Reciprocal (32x64)": {
-            "comm_ms": 38.95395699896653,
-            "rounds": 38.0,
-            "bytes": 786432.0
-          },
-          "InvSqrt (32x64)": {
-            "comm_ms": 28.41275799983123,
-            "rounds": 24.0,
-            "bytes": 491520.0
-          },
-          "GeLU (32x64)": {
-            "comm_ms": 20.7619159996284,
-            "rounds": 14.0,
-            "bytes": 1556480.0
-          },
-          "SiLU (32x64)": {
-            "comm_ms": 18.701334999832397,
-            "rounds": 14.0,
-            "bytes": 1556480.0
-          },
-          "Softmax (4x32x32)": {
-            "comm_ms": 150.40499599876966,
-            "rounds": 121.0,
-            "bytes": 4097024.0
-          },
-          "LayerNorm (4x32x64)": {
-            "comm_ms": 24.84208000032595,
-            "rounds": 27.0,
-            "bytes": 228352.0
-          }
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": {
-            "comm_ms": 552.8356469983464,
-            "rounds": 400.0,
-            "bytes": 17821696.0
-          },
-          "BertBase (1-Block, seq=16)": {
-            "comm_ms": 354.4496140002593,
-            "rounds": 200.0,
-            "bytes": 100611328.0
-          },
-          "GPT2 (1-Block, seq=16)": {
-            "comm_ms": 368.2387399999243,
-            "rounds": 195.0,
-            "bytes": 100390144.0
-          },
-          "Llama (1-Block, d=768, seq=16)": {
-            "comm_ms": 341.8330889990102,
-            "rounds": 220.0,
-            "bytes": 83148032.0
-          },
-          "ModernBert (1-Block, seq=16)": {
-            "comm_ms": 304.9288379986592,
-            "rounds": 201.0,
-            "bytes": 61019392.0
-          }
-        }
-      }
-    },
-    "shaft": {
-      "micro": {
-        "Private MatMul (128x128)": 16.344245000027513,
-        "Private Mul (128x128)": 9.421390999932555,
-        "Comparison / ReLU (32x64)": 44.83694900000046,
-        "Exp (32x64)": 29.71840500003964,
-        "Reciprocal (32x64)": 190.0734769999417,
-        "InvSqrt (32x64)": 117.46919999995953,
-        "GeLU (32x64)": 110.05702900001779,
-        "SiLU (32x64)": 111.85782799998378,
-        "Softmax (4x32x32)": 359.7009979998802,
-        "LayerNorm (4x32x64)": 144.45064400001684
-      },
-      "llm": {
-        "BertTiny (2-Block, seq=16)": 1871.912543999997,
-        "BertBase (1-Block, seq=16)": 1667.0930830000543,
-        "GPT2 (1-Block, seq=16)": 1614.9185429999307,
-        "Llama (1-Block, d=768, seq=16)": 1682.6782289999755,
-        "ModernBert (1-Block, seq=16)": 1431.6967849999855
-      },
-      "samples": {
-        "micro": {
-          "Private MatMul (128x128)": [
-            17.3626,
-            17.4974,
-            16.3442,
-            16.2811,
-            16.2165
-          ],
-          "Private Mul (128x128)": [
-            9.0362,
-            9.4214,
-            10.3417,
-            10.1001,
-            8.2066
-          ],
-          "Comparison / ReLU (32x64)": [
-            44.8369,
-            41.545,
-            45.5302,
-            41.5119,
-            49.4788
-          ],
-          "Exp (32x64)": [
-            29.7184,
-            39.2302,
-            32.7481,
-            27.9086,
-            28.0102
-          ],
-          "Reciprocal (32x64)": [
-            189.7356,
-            192.7473,
-            207.6418,
-            190.0735,
-            181.033
-          ],
-          "InvSqrt (32x64)": [
-            116.8069,
-            120.7803,
-            133.7241,
-            117.2605,
-            117.4692
-          ],
-          "GeLU (32x64)": [
-            106.418,
-            114.9256,
-            110.057,
-            108.9814,
-            123.3781
-          ],
-          "SiLU (32x64)": [
-            124.0612,
-            111.8578,
-            108.5572,
-            112.5021,
-            106.9906
-          ],
-          "Softmax (4x32x32)": [
-            359.701,
-            375.5597,
-            347.5238,
-            379.1299,
-            356.7789
-          ],
-          "LayerNorm (4x32x64)": [
-            136.188,
-            137.722,
-            161.679,
-            144.4506,
-            153.3123
-          ]
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": [
-            1982.0547,
-            1898.0706,
-            1822.6615,
-            1838.7593,
-            1871.9125
-          ],
-          "BertBase (1-Block, seq=16)": [
-            1638.7795,
-            1667.0931,
-            1673.6017,
-            1655.7487,
-            1671.4886
-          ],
-          "GPT2 (1-Block, seq=16)": [
-            1640.8609,
-            1637.954,
-            1613.9375,
-            1614.9185,
-            1609.1154
-          ],
-          "Llama (1-Block, d=768, seq=16)": [
-            1700.966,
-            1682.6782,
-            1735.2159,
-            1668.5182,
-            1671.9624
-          ],
-          "ModernBert (1-Block, seq=16)": [
-            1431.6968,
-            1423.0383,
-            1432.5534,
-            1456.9933,
-            1421.5112
-          ]
-        }
-      },
-      "comm": {
-        "micro": {
-          "Private MatMul (128x128)": {
-            "comm_ms": 1.963789999990695,
-            "rounds": 2.0,
-            "bytes": 393216.0
-          },
-          "Private Mul (128x128)": {
-            "comm_ms": 2.992549000055078,
-            "rounds": 2.0,
-            "bytes": 393216.0
-          },
-          "Comparison / ReLU (32x64)": {
-            "comm_ms": 14.001112999721954,
-            "rounds": 9.0,
-            "bytes": 475136.0
-          },
-          "Exp (32x64)": {
-            "comm_ms": 11.204636000456958,
-            "rounds": 8.0,
-            "bytes": 131072.0
-          },
-          "Reciprocal (32x64)": {
-            "comm_ms": 48.46592099966074,
-            "rounds": 38.0,
-            "bytes": 786432.0
-          },
-          "InvSqrt (32x64)": {
-            "comm_ms": 26.76977299961436,
-            "rounds": 24.0,
-            "bytes": 491520.0
-          },
-          "GeLU (32x64)": {
-            "comm_ms": 33.882492000657294,
-            "rounds": 22.0,
-            "bytes": 1359872.0
-          },
-          "SiLU (32x64)": {
-            "comm_ms": 31.35158100008084,
-            "rounds": 22.0,
-            "bytes": 1556480.0
-          },
-          "Softmax (4x32x32)": {
-            "comm_ms": 87.65397399929498,
-            "rounds": 73.0,
-            "bytes": 5046272.0
-          },
-          "LayerNorm (4x32x64)": {
-            "comm_ms": 30.44199500027389,
-            "rounds": 27.0,
-            "bytes": 228352.0
-          }
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": {
-            "comm_ms": 420.65522999814675,
-            "rounds": 340.0,
-            "bytes": 16379392.0
-          },
-          "BertBase (1-Block, seq=16)": {
-            "comm_ms": 286.4350150016435,
-            "rounds": 170.0,
-            "bytes": 96284416.0
-          },
-          "GPT2 (1-Block, seq=16)": {
-            "comm_ms": 283.49246199991285,
-            "rounds": 165.0,
-            "bytes": 96063232.0
-          },
-          "Llama (1-Block, d=768, seq=16)": {
-            "comm_ms": 303.4822709978471,
-            "rounds": 190.0,
-            "bytes": 83539712.0
-          },
-          "ModernBert (1-Block, seq=16)": {
-            "comm_ms": 246.86344400106464,
-            "rounds": 171.0,
-            "bytes": 59641600.0
-          }
-        }
-      }
-    },
     "curl": {
       "micro": {
-        "Private MatMul (128x128)": 16.914388000031977,
-        "Private Mul (128x128)": 8.819320999919,
-        "Comparison / ReLU (32x64)": 48.0585620000511,
-        "Exp (32x64)": 63.01546400004554,
-        "Reciprocal (32x64)": 62.39546099982363,
-        "InvSqrt (32x64)": 140.04636100003154,
-        "GeLU (32x64)": 24.144393000142372,
-        "SiLU (32x64)": 23.719000000028245,
-        "Softmax (4x32x32)": 516.7925060000016,
-        "LayerNorm (4x32x64)": 158.66540100000748
+        "Private MatMul (128x128)": 20.110067000132403,
+        "Private Mul (128x128)": 11.738561000129266,
+        "Comparison / ReLU (32x64)": 45.756698000104734,
+        "Exp (32x64)": 72.4087620001228,
+        "Reciprocal (32x64)": 36.770620000197596,
+        "InvSqrt (32x64)": 133.21104900001046,
+        "GeLU (32x64)": 23.56122600008348,
+        "SiLU (32x64)": 23.88322000001608,
+        "Softmax (4x32x32)": 494.3120519999411,
+        "LayerNorm (4x32x64)": 201.7537330000323
       },
       "llm": {
-        "BertTiny (2-Block, seq=16)": 1942.0617109999512,
-        "BertBase (1-Block, seq=16)": 1703.062804999945,
-        "GPT2 (1-Block, seq=16)": 1658.6954609999793,
-        "Llama (1-Block, d=768, seq=16)": 1694.3590580001455,
-        "ModernBert (1-Block, seq=16)": 1483.8309120000304
+        "BertTiny (2-Block, seq=16)": 1908.1105879999996,
+        "BertBase (1-Block, seq=16)": 1681.2006289999317,
+        "GPT2 (1-Block, seq=16)": 1716.0807750001368,
+        "Llama (1-Block, d=768, seq=16)": 1711.1782340000445,
+        "ModernBert (1-Block, seq=16)": 1547.5452480000058
       },
       "samples": {
         "micro": {
           "Private MatMul (128x128)": [
-            17.2382,
-            16.536,
-            16.9144,
-            16.6487,
-            17.5318
+            18.709,
+            20.1101,
+            21.487,
+            19.6297,
+            22.9578
           ],
           "Private Mul (128x128)": [
-            8.8193,
-            8.7311,
-            8.7977,
-            10.1439,
-            11.7279
+            13.5096,
+            10.2785,
+            11.7386,
+            10.524,
+            11.7807
           ],
           "Comparison / ReLU (32x64)": [
-            48.0586,
-            44.5976,
-            49.7738,
-            60.855,
-            46.7427
+            42.1428,
+            49.3872,
+            61.2091,
+            43.9429,
+            45.7567
           ],
           "Exp (32x64)": [
-            63.5174,
-            70.5108,
-            63.0155,
-            61.1994,
-            61.2266
+            74.4888,
+            75.6206,
+            72.4088,
+            68.4923,
+            63.8156
           ],
           "Reciprocal (32x64)": [
-            59.1581,
-            62.5776,
-            62.3955,
-            62.0543,
-            65.5021
+            37.9424,
+            42.6589,
+            36.7706,
+            34.2829,
+            32.3201
           ],
           "InvSqrt (32x64)": [
-            135.9702,
-            140.1417,
-            138.5722,
-            140.0464,
-            144.8888
+            135.6323,
+            131.32,
+            132.9461,
+            506.682,
+            133.211
           ],
           "GeLU (32x64)": [
-            29.1869,
-            21.5438,
-            24.3417,
-            22.591,
-            24.1444
+            25.296,
+            23.5612,
+            23.4818,
+            23.2681,
+            25.2052
           ],
           "SiLU (32x64)": [
-            23.719,
-            22.9943,
-            22.7169,
-            27.0073,
-            26.9712
+            23.1788,
+            30.5869,
+            22.9842,
+            23.8832,
+            26.0757
           ],
           "Softmax (4x32x32)": [
-            524.4085,
-            516.7925,
-            506.8365,
-            525.9967,
-            498.0487
+            496.348,
+            478.0329,
+            474.7523,
+            505.7608,
+            494.3121
           ],
           "LayerNorm (4x32x64)": [
-            160.3672,
-            155.7334,
-            160.0827,
-            157.5409,
-            158.6654
+            151.9212,
+            193.3436,
+            217.9123,
+            201.7537,
+            231.5724
           ]
         },
         "llm": {
           "BertTiny (2-Block, seq=16)": [
-            2063.3359,
-            1942.0617,
-            1934.477,
-            1931.7253,
-            2023.3709
+            2143.8998,
+            1908.1106,
+            1924.7038,
+            1896.4705,
+            1870.2472
           ],
           "BertBase (1-Block, seq=16)": [
-            2017.69,
-            1698.2817,
-            1696.725,
-            1764.6833,
-            1703.0628
+            2150.7727,
+            1841.8268,
+            1681.2006,
+            1658.7177,
+            1659.5489
           ],
           "GPT2 (1-Block, seq=16)": [
-            1713.3673,
-            1645.1932,
-            1644.8719,
-            1658.6955,
-            1666.7443
+            1606.2619,
+            2049.7578,
+            2071.9783,
+            1716.0808,
+            1603.7138
           ],
           "Llama (1-Block, d=768, seq=16)": [
-            1668.5894,
-            1701.1138,
-            1683.9686,
-            1724.0868,
-            1694.3591
+            1663.3873,
+            1711.1782,
+            1696.7156,
+            2318.2377,
+            2331.36
           ],
           "ModernBert (1-Block, seq=16)": [
-            1515.2072,
-            1482.5545,
-            1483.8309,
-            1470.1741,
-            1561.411
+            1547.5452,
+            1951.1889,
+            1977.7165,
+            1544.7057,
+            1436.8119
           ]
         }
       },
       "comm": {
         "micro": {
           "Private MatMul (128x128)": {
-            "comm_ms": 1.505675000089468,
+            "comm_ms": 1.7950499998278246,
             "rounds": 2.0,
             "bytes": 393216.0
           },
           "Private Mul (128x128)": {
-            "comm_ms": 1.9536649999736255,
+            "comm_ms": 5.310633000135567,
             "rounds": 2.0,
             "bytes": 393216.0
           },
           "Comparison / ReLU (32x64)": {
-            "comm_ms": 15.613776000236612,
+            "comm_ms": 16.033234999895285,
             "rounds": 9.0,
             "bytes": 475136.0
           },
           "Exp (32x64)": {
-            "comm_ms": 16.491231000600237,
+            "comm_ms": 20.82498199956717,
             "rounds": 13.0,
             "bytes": 557056.0
           },
           "Reciprocal (32x64)": {
-            "comm_ms": 4.253424999888011,
+            "comm_ms": 4.138533999821448,
             "rounds": 4.0,
             "bytes": 81920.0
           },
           "InvSqrt (32x64)": {
-            "comm_ms": 5.244786000048407,
+            "comm_ms": 5.443483000135529,
             "rounds": 4.0,
             "bytes": 81920.0
           },
           "GeLU (32x64)": {
-            "comm_ms": 4.700028000343082,
+            "comm_ms": 3.2486370000697207,
             "rounds": 4.0,
             "bytes": 81920.0
           },
           "SiLU (32x64)": {
-            "comm_ms": 4.166294000015114,
+            "comm_ms": 4.418109999960507,
             "rounds": 4.0,
             "bytes": 81920.0
           },
           "Softmax (4x32x32)": {
-            "comm_ms": 115.11774600080571,
+            "comm_ms": 111.86243099882631,
             "rounds": 87.0,
             "bytes": 3889152.0
           },
           "LayerNorm (4x32x64)": {
-            "comm_ms": 6.915804000300341,
+            "comm_ms": 26.810631999978796,
             "rounds": 7.0,
             "bytes": 202752.0
           }
         },
         "llm": {
           "BertTiny (2-Block, seq=16)": {
-            "comm_ms": 303.6508850022983,
+            "comm_ms": 285.31993999808947,
             "rounds": 232.0,
             "bytes": 5949440.0
           },
           "BertBase (1-Block, seq=16)": {
-            "comm_ms": 212.11890499853325,
+            "comm_ms": 225.01060800186679,
             "rounds": 116.0,
             "bytes": 65026560.0
           },
           "GPT2 (1-Block, seq=16)": {
-            "comm_ms": 204.5349320017067,
+            "comm_ms": 223.36654800142242,
             "rounds": 111.0,
             "bytes": 64805376.0
           },
           "Llama (1-Block, d=768, seq=16)": {
-            "comm_ms": 217.55255300081444,
+            "comm_ms": 243.78675800085148,
             "rounds": 136.0,
             "bytes": 59359744.0
           },
           "ModernBert (1-Block, seq=16)": {
-            "comm_ms": 188.34362799907467,
+            "comm_ms": 247.95598199966662,
             "rounds": 117.0,
             "bytes": 47553024.0
           }
         }
-      }
-    },
-    "fission": {
-      "micro": {
-        "Private MatMul (128x128)": 11.552986999959103,
-        "Private Mul (128x128)": 3.7258949998886237,
-        "Comparison / ReLU (32x64)": 43.76868200006356,
-        "Exp (32x64)": 8.050289000038902,
-        "Reciprocal (32x64)": 19.658690999904138,
-        "InvSqrt (32x64)": 17.883416000131547,
-        "GeLU (32x64)": 8.075232000010146,
-        "SiLU (32x64)": 8.25855999983105,
-        "Softmax (4x32x32)": 8.524183999952584,
-        "LayerNorm (4x32x64)": 9.475710000060644
       },
-      "llm": {
-        "BertTiny (2-Block, seq=16)": 395.87708099998054,
-        "BertBase (1-Block, seq=16)": 903.4451079999144,
-        "GPT2 (1-Block, seq=16)": 847.1304419999797,
-        "Llama (1-Block, d=768, seq=16)": 995.8648019999146,
-        "ModernBert (1-Block, seq=16)": 714.2595350001102
-      },
-      "samples": {
-        "micro": {
-          "Private MatMul (128x128)": [
-            11.9963,
-            11.9239,
-            11.553,
-            11.3388,
-            11.4329
-          ],
-          "Private Mul (128x128)": [
-            3.7022,
-            3.7259,
-            3.7383,
-            4.375,
-            3.7072
-          ],
-          "Comparison / ReLU (32x64)": [
-            42.4284,
-            43.7687,
-            44.7467,
-            43.2636,
-            49.2579
-          ],
-          "Exp (32x64)": [
-            7.5367,
-            6.5046,
-            9.4861,
-            8.0503,
-            9.092
-          ],
-          "Reciprocal (32x64)": [
-            19.6587,
-            19.3568,
-            18.77,
-            24.4347,
-            28.7002
-          ],
-          "InvSqrt (32x64)": [
-            17.8834,
-            17.4414,
-            19.8432,
-            18.8135,
-            17.8162
-          ],
-          "GeLU (32x64)": [
-            8.3722,
-            8.0752,
-            8.232,
-            7.3362,
-            6.2367
-          ],
-          "SiLU (32x64)": [
-            7.3769,
-            6.8577,
-            8.9695,
-            8.2883,
-            8.2586
-          ],
-          "Softmax (4x32x32)": [
-            7.683,
-            9.1112,
-            8.1428,
-            9.0345,
-            8.5242
-          ],
-          "LayerNorm (4x32x64)": [
-            9.4757,
-            10.5252,
-            8.3661,
-            10.9405,
-            8.7674
-          ]
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": [
-            465.2777,
-            393.9263,
-            409.9131,
-            395.8771,
-            386.4064
-          ],
-          "BertBase (1-Block, seq=16)": [
-            897.3099,
-            912.0045,
-            913.5324,
-            889.778,
-            903.4451
-          ],
-          "GPT2 (1-Block, seq=16)": [
-            845.6616,
-            846.841,
-            868.1105,
-            850.7639,
-            847.1304
-          ],
-          "Llama (1-Block, d=768, seq=16)": [
-            991.4551,
-            989.9862,
-            999.2491,
-            996.073,
-            995.8648
-          ],
-          "ModernBert (1-Block, seq=16)": [
-            690.5568,
-            743.7944,
-            682.024,
-            743.5918,
-            714.2595
-          ]
-        }
-      },
-      "comm": {
+      "accuracy": {
         "micro": {
           "Private MatMul (128x128)": {
-            "comm_ms": 1.0733119997894391,
-            "rounds": 1.0,
-            "bytes": 262144.0
+            "mae": 0.00022306485709416032,
+            "max_abs_err": 0.9995049978699129
           },
           "Private Mul (128x128)": {
-            "comm_ms": 1.0679330000584741,
-            "rounds": 1.0,
-            "bytes": 262144.0
+            "mae": 1.572489714488049e-05,
+            "max_abs_err": 6.521404515069662e-05
           },
           "Comparison / ReLU (32x64)": {
-            "comm_ms": 13.085307999745055,
-            "rounds": 9.0,
-            "bytes": 475136.0
+            "mae": 3.7296377968232264e-06,
+            "max_abs_err": 1.519918441772461e-05
           },
           "Exp (32x64)": {
-            "comm_ms": 0.0,
-            "rounds": 0.0,
-            "bytes": 0.0
+            "mae": 1.367800032517756,
+            "max_abs_err": 7.366644485873505
           },
           "Reciprocal (32x64)": {
-            "comm_ms": 0.0,
-            "rounds": 0.0,
-            "bytes": 0.0
+            "mae": 240.89891509826256,
+            "max_abs_err": 4969.855391266964
           },
           "InvSqrt (32x64)": {
-            "comm_ms": 0.0,
-            "rounds": 0.0,
-            "bytes": 0.0
+            "mae": 0.5524374659499774,
+            "max_abs_err": 198.42358367998224
           },
           "GeLU (32x64)": {
-            "comm_ms": 0.0,
-            "rounds": 0.0,
-            "bytes": 0.0
+            "mae": 0.0038709473782767723,
+            "max_abs_err": 0.044448260008971646
           },
           "SiLU (32x64)": {
-            "comm_ms": 0.0,
-            "rounds": 0.0,
-            "bytes": 0.0
+            "mae": 0.05452053555345878,
+            "max_abs_err": 0.4896078088283666
           },
           "Softmax (4x32x32)": {
-            "comm_ms": 0.0,
-            "rounds": 0.0,
-            "bytes": 0.0
+            "mae": 0.013354847084817947,
+            "max_abs_err": 0.10181638239624105
           },
           "LayerNorm (4x32x64)": {
-            "comm_ms": 0.0,
-            "rounds": 0.0,
-            "bytes": 0.0
+            "mae": 0.0068249280076682845,
+            "max_abs_err": 0.01688101331466152
           }
         },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": {
-            "comm_ms": 50.36357799895086,
-            "rounds": 38.0,
-            "bytes": 3887104.0
-          },
-          "BertBase (1-Block, seq=16)": {
-            "comm_ms": 77.55538000014894,
-            "rounds": 19.0,
-            "bytes": 58847232.0
-          },
-          "GPT2 (1-Block, seq=16)": {
-            "comm_ms": 74.15771699993456,
-            "rounds": 13.0,
-            "bytes": 58331136.0
-          },
-          "Llama (1-Block, d=768, seq=16)": {
-            "comm_ms": 103.29921499919692,
-            "rounds": 47.0,
-            "bytes": 54884608.0
-          },
-          "ModernBert (1-Block, seq=16)": {
-            "comm_ms": 74.44900599944049,
-            "rounds": 20.0,
-            "bytes": 42553344.0
-          }
-        }
-      }
-    }
-  },
-  "prix_online": {
-    "crypten": {
-      "micro": {
-        "Private MatMul (128x128)": 3.225005999865971,
-        "Private Mul (128x128)": 2.698168000051737,
-        "Comparison / ReLU (32x64)": 15.179858000010427,
-        "Exp (32x64)": 14.440616000001683,
-        "Reciprocal (32x64)": 57.361593999985416,
-        "InvSqrt (32x64)": 36.39821799993115,
-        "GeLU (32x64)": 66.38274800002364,
-        "SiLU (32x64)": 46.81069100001878,
-        "Softmax (4x32x32)": 254.30170999993607,
-        "LayerNorm (4x32x64)": 42.710112999884586
-      },
-      "llm": {
-        "BertTiny (2-Block, seq=16)": 853.0346869999903,
-        "BertBase (1-Block, seq=16)": 709.2314510000506,
-        "GPT2 (1-Block, seq=16)": 788.1197369999882,
-        "Llama (1-Block, d=768, seq=16)": 723.1314990001465,
-        "ModernBert (1-Block, seq=16)": 617.722988999958
-      },
-      "samples": {
-        "micro": {
-          "Private MatMul (128x128)": [
-            4.1715,
-            3.4437,
-            3.1427,
-            3.225,
-            3.0704
-          ],
-          "Private Mul (128x128)": [
-            2.4789,
-            2.6982,
-            2.8831,
-            2.635,
-            2.8377
-          ],
-          "Comparison / ReLU (32x64)": [
-            15.9447,
-            15.1799,
-            14.084,
-            14.6032,
-            18.6228
-          ],
-          "Exp (32x64)": [
-            14.5445,
-            15.9832,
-            14.4231,
-            14.4406,
-            14.0652
-          ],
-          "Reciprocal (32x64)": [
-            58.3004,
-            67.7517,
-            53.51,
-            55.12,
-            57.3616
-          ],
-          "InvSqrt (32x64)": [
-            36.1039,
-            35.1356,
-            96.1963,
-            38.0107,
-            36.3982
-          ],
-          "GeLU (32x64)": [
-            67.0657,
-            66.3536,
-            134.4663,
-            65.362,
-            66.3827
-          ],
-          "SiLU (32x64)": [
-            46.7205,
-            47.3935,
-            46.8107,
-            47.1235,
-            46.8045
-          ],
-          "Softmax (4x32x32)": [
-            242.7651,
-            303.7025,
-            255.009,
-            230.4186,
-            254.3017
-          ],
-          "LayerNorm (4x32x64)": [
-            43.9526,
-            46.4174,
-            42.7101,
-            40.5423,
-            42.0497
-          ]
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": [
-            867.828,
-            974.913,
-            844.2579,
-            848.4716,
-            853.0347
-          ],
-          "BertBase (1-Block, seq=16)": [
-            700.4095,
-            709.2315,
-            790.7196,
-            709.8914,
-            696.6397
-          ],
-          "GPT2 (1-Block, seq=16)": [
-            743.859,
-            804.3646,
-            788.1197,
-            815.9234,
-            746.7593
-          ],
-          "Llama (1-Block, d=768, seq=16)": [
-            764.361,
-            723.1315,
-            717.3291,
-            710.6916,
-            745.5201
-          ],
-          "ModernBert (1-Block, seq=16)": [
-            687.9405,
-            671.1655,
-            617.6349,
-            617.723,
-            606.1576
-          ]
-        }
-      },
-      "comm": {
-        "micro": {
-          "Private MatMul (128x128)": {
-            "comm_ms": 1.884005999954752,
-            "rounds": 1.0,
-            "bytes": 262144.0
-          },
-          "Private Mul (128x128)": {
-            "comm_ms": 1.7055870000604045,
-            "rounds": 1.0,
-            "bytes": 262144.0
-          },
-          "Comparison / ReLU (32x64)": {
-            "comm_ms": 10.328024000045843,
-            "rounds": 9.0,
-            "bytes": 376832.0
-          },
-          "Exp (32x64)": {
-            "comm_ms": 8.646057000078144,
-            "rounds": 8.0,
-            "bytes": 131072.0
-          },
-          "Reciprocal (32x64)": {
-            "comm_ms": 29.909324000755078,
-            "rounds": 28.0,
-            "bytes": 622592.0
-          },
-          "InvSqrt (32x64)": {
-            "comm_ms": 18.050680999976976,
-            "rounds": 17.0,
-            "bytes": 376832.0
-          },
-          "GeLU (32x64)": {
-            "comm_ms": 36.33029300021917,
-            "rounds": 35.0,
-            "bytes": 802816.0
-          },
-          "SiLU (32x64)": {
-            "comm_ms": 25.697496000020692,
-            "rounds": 25.0,
-            "bytes": 720896.0
-          },
-          "Softmax (4x32x32)": {
-            "comm_ms": 132.72572899973056,
-            "rounds": 105.0,
-            "bytes": 2571264.0
-          },
-          "LayerNorm (4x32x64)": {
-            "comm_ms": 23.102211000605166,
-            "rounds": 19.0,
-            "bytes": 155648.0
-          }
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": {
-            "comm_ms": 434.2139290006344,
-            "rounds": 356.0,
-            "bytes": 10911232.0
-          },
-          "BertBase (1-Block, seq=16)": {
-            "comm_ms": 478.1434629994692,
-            "rounds": 178.0,
-            "bytes": 79888896.0
-          },
-          "GPT2 (1-Block, seq=16)": {
-            "comm_ms": 495.5134909998833,
-            "rounds": 176.0,
-            "bytes": 79600128.0
-          },
-          "Llama (1-Block, d=768, seq=16)": {
-            "comm_ms": 446.4672620019883,
-            "rounds": 178.0,
-            "bytes": 66558464.0
-          },
-          "ModernBert (1-Block, seq=16)": {
-            "comm_ms": 387.1876089988291,
-            "rounds": 177.0,
-            "bytes": 51184128.0
-          }
-        }
-      }
-    },
-    "poly": {
-      "micro": {
-        "Private MatMul (128x128)": 3.4694760001912073,
-        "Private Mul (128x128)": 2.775578999944628,
-        "Comparison / ReLU (32x64)": 20.023208999873532,
-        "Exp (32x64)": 32.376617999943846,
-        "Reciprocal (32x64)": 60.42644600006497,
-        "InvSqrt (32x64)": 37.48176199997033,
-        "GeLU (32x64)": 34.37611399999696,
-        "SiLU (32x64)": 36.541082999974606,
-        "Softmax (4x32x32)": 257.01484399996843,
-        "LayerNorm (4x32x64)": 43.209070000102656
-      },
-      "llm": {
-        "BertTiny (2-Block, seq=16)": 834.6755689999554,
-        "BertBase (1-Block, seq=16)": 789.9093300000004,
-        "GPT2 (1-Block, seq=16)": 885.9633889999259,
-        "Llama (1-Block, d=768, seq=16)": 812.9219350000767,
-        "ModernBert (1-Block, seq=16)": 636.6525619998811
-      },
-      "samples": {
-        "micro": {
-          "Private MatMul (128x128)": [
-            4.6017,
-            3.8422,
-            3.4695,
-            3.3994,
-            3.1703
-          ],
-          "Private Mul (128x128)": [
-            2.5912,
-            2.7756,
-            3.1797,
-            3.7288,
-            2.6522
-          ],
-          "Comparison / ReLU (32x64)": [
-            18.1553,
-            27.6423,
-            31.6257,
-            15.4081,
-            20.0232
-          ],
-          "Exp (32x64)": [
-            32.5343,
-            32.3766,
-            32.037,
-            31.3533,
-            35.5143
-          ],
-          "Reciprocal (32x64)": [
-            63.0257,
-            110.8718,
-            60.4264,
-            58.8928,
-            57.3292
-          ],
-          "InvSqrt (32x64)": [
-            37.4818,
-            36.6413,
-            40.2638,
-            35.7722,
-            38.5147
-          ],
-          "GeLU (32x64)": [
-            56.3695,
-            33.4406,
-            33.1192,
-            34.3761,
-            38.7419
-          ],
-          "SiLU (32x64)": [
-            36.6176,
-            36.5411,
-            34.0013,
-            37.723,
-            34.0839
-          ],
-          "Softmax (4x32x32)": [
-            257.0148,
-            254.6671,
-            260.5129,
-            248.5609,
-            268.8229
-          ],
-          "LayerNorm (4x32x64)": [
-            42.1385,
-            40.9332,
-            44.1584,
-            43.2091,
-            43.4888
-          ]
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": [
-            828.7041,
-            839.455,
-            804.0025,
-            869.0202,
-            834.6756
-          ],
-          "BertBase (1-Block, seq=16)": [
-            789.9093,
-            782.1856,
-            796.579,
-            761.7178,
-            815.376
-          ],
-          "GPT2 (1-Block, seq=16)": [
-            885.9634,
-            831.9007,
-            901.906,
-            829.2676,
-            3594.4792
-          ],
-          "Llama (1-Block, d=768, seq=16)": [
-            831.5835,
-            831.9191,
-            801.5693,
-            811.8642,
-            812.9219
-          ],
-          "ModernBert (1-Block, seq=16)": [
-            636.6526,
-            635.2134,
-            681.0946,
-            699.4017,
-            616.225
-          ]
-        }
-      },
-      "comm": {
-        "micro": {
-          "Private MatMul (128x128)": {
-            "comm_ms": 1.8072919999667647,
-            "rounds": 1.0,
-            "bytes": 262144.0
-          },
-          "Private Mul (128x128)": {
-            "comm_ms": 1.8041830001038761,
-            "rounds": 1.0,
-            "bytes": 262144.0
-          },
-          "Comparison / ReLU (32x64)": {
-            "comm_ms": 15.55026000005455,
-            "rounds": 9.0,
-            "bytes": 376832.0
-          },
-          "Exp (32x64)": {
-            "comm_ms": 14.927145999763525,
-            "rounds": 11.0,
-            "bytes": 819200.0
-          },
-          "Reciprocal (32x64)": {
-            "comm_ms": 31.06933200047024,
-            "rounds": 28.0,
-            "bytes": 622592.0
-          },
-          "InvSqrt (32x64)": {
-            "comm_ms": 18.86555100008991,
-            "rounds": 17.0,
-            "bytes": 376832.0
-          },
-          "GeLU (32x64)": {
-            "comm_ms": 17.438768999681997,
-            "rounds": 12.0,
-            "bytes": 1163264.0
-          },
-          "SiLU (32x64)": {
-            "comm_ms": 16.51165300017965,
-            "rounds": 12.0,
-            "bytes": 1163264.0
-          },
-          "Softmax (4x32x32)": {
-            "comm_ms": 131.85177299988027,
-            "rounds": 108.0,
-            "bytes": 3193856.0
-          },
-          "LayerNorm (4x32x64)": {
-            "comm_ms": 20.28844200003732,
-            "rounds": 19.0,
-            "bytes": 155648.0
-          }
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": {
-            "comm_ms": 408.2870619999994,
-            "rounds": 316.0,
-            "bytes": 13950464.0
-          },
-          "BertBase (1-Block, seq=16)": {
-            "comm_ms": 558.258666000711,
-            "rounds": 158.0,
-            "bytes": 89006592.0
-          },
-          "GPT2 (1-Block, seq=16)": {
-            "comm_ms": 580.7612269998117,
-            "rounds": 156.0,
-            "bytes": 88498944.0
-          },
-          "Llama (1-Block, d=768, seq=16)": {
-            "comm_ms": 519.9748419997832,
-            "rounds": 168.0,
-            "bytes": 73884416.0
-          },
-          "ModernBert (1-Block, seq=16)": {
-            "comm_ms": 402.6392860005217,
-            "rounds": 157.0,
-            "bytes": 54895104.0
-          }
-        }
-      }
-    },
-    "shaft": {
-      "micro": {
-        "Private MatMul (128x128)": 2.9447580000123708,
-        "Private Mul (128x128)": 2.784964000056789,
-        "Comparison / ReLU (32x64)": 15.563038999971468,
-        "Exp (32x64)": 15.359574000058274,
-        "Reciprocal (32x64)": 64.27057900009459,
-        "InvSqrt (32x64)": 39.38326299999062,
-        "GeLU (32x64)": 29.691368999920087,
-        "SiLU (32x64)": 29.995382999914,
-        "Softmax (4x32x32)": 104.52739499987729,
-        "LayerNorm (4x32x64)": 42.34884900006364
-      },
-      "llm": {
-        "BertTiny (2-Block, seq=16)": 630.8656470000642,
-        "BertBase (1-Block, seq=16)": 656.6102179999689,
-        "GPT2 (1-Block, seq=16)": 696.2505280000642,
-        "Llama (1-Block, d=768, seq=16)": 649.0653999999267,
-        "ModernBert (1-Block, seq=16)": 511.8921980001687
-      },
-      "samples": {
-        "micro": {
-          "Private MatMul (128x128)": [
-            3.6452,
-            2.6345,
-            2.9448,
-            3.2159,
-            2.8523
-          ],
-          "Private Mul (128x128)": [
-            2.6559,
-            2.785,
-            2.6375,
-            3.338,
-            3.1955
-          ],
-          "Comparison / ReLU (32x64)": [
-            15.4654,
-            15.1104,
-            16.9452,
-            15.563,
-            18.5868
-          ],
-          "Exp (32x64)": [
-            16.3229,
-            15.3596,
-            15.7049,
-            15.3279,
-            14.6704
-          ],
-          "Reciprocal (32x64)": [
-            64.2706,
-            60.9898,
-            64.6395,
-            68.2209,
-            63.4288
-          ],
-          "InvSqrt (32x64)": [
-            44.5392,
-            37.5873,
-            91.18,
-            35.5081,
-            39.3833
-          ],
-          "GeLU (32x64)": [
-            29.7501,
-            29.6914,
-            29.412,
-            30.0874,
-            29.6106
-          ],
-          "SiLU (32x64)": [
-            29.6296,
-            29.9954,
-            30.0171,
-            29.7071,
-            39.8451
-          ],
-          "Softmax (4x32x32)": [
-            114.5497,
-            104.5274,
-            112.4737,
-            93.8838,
-            94.9027
-          ],
-          "LayerNorm (4x32x64)": [
-            42.3488,
-            41.9746,
-            46.9495,
-            45.5355,
-            41.5328
-          ]
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": [
-            663.2294,
-            636.8049,
-            630.8656,
-            599.8536,
-            626.0735
-          ],
-          "BertBase (1-Block, seq=16)": [
-            726.9127,
-            656.6102,
-            643.9106,
-            640.8704,
-            662.7379
-          ],
-          "GPT2 (1-Block, seq=16)": [
-            700.6443,
-            696.2505,
-            647.9104,
-            640.5764,
-            3597.563
-          ],
-          "Llama (1-Block, d=768, seq=16)": [
-            728.6913,
-            649.0654,
-            637.8169,
-            605.8393,
-            2313.1268
-          ],
-          "ModernBert (1-Block, seq=16)": [
-            522.9756,
-            532.1744,
-            511.1615,
-            494.3374,
-            511.8922
-          ]
-        }
-      },
-      "comm": {
-        "micro": {
-          "Private MatMul (128x128)": {
-            "comm_ms": 1.8124009998246038,
-            "rounds": 1.0,
-            "bytes": 262144.0
-          },
-          "Private Mul (128x128)": {
-            "comm_ms": 1.8652819999260828,
-            "rounds": 1.0,
-            "bytes": 262144.0
-          },
-          "Comparison / ReLU (32x64)": {
-            "comm_ms": 11.030508999738231,
-            "rounds": 9.0,
-            "bytes": 376832.0
-          },
-          "Exp (32x64)": {
-            "comm_ms": 8.678512000187766,
-            "rounds": 8.0,
-            "bytes": 131072.0
-          },
-          "Reciprocal (32x64)": {
-            "comm_ms": 34.55586699965352,
-            "rounds": 28.0,
-            "bytes": 622592.0
-          },
-          "InvSqrt (32x64)": {
-            "comm_ms": 19.38038399907782,
-            "rounds": 17.0,
-            "bytes": 376832.0
-          },
-          "GeLU (32x64)": {
-            "comm_ms": 15.2793759996257,
-            "rounds": 11.0,
-            "bytes": 1114112.0
-          },
-          "SiLU (32x64)": {
-            "comm_ms": 14.82088699981432,
-            "rounds": 11.0,
-            "bytes": 1114112.0
-          },
-          "Softmax (4x32x32)": {
-            "comm_ms": 56.07664899980591,
-            "rounds": 41.0,
-            "bytes": 3604480.0
-          },
-          "LayerNorm (4x32x64)": {
-            "comm_ms": 21.043772000211902,
-            "rounds": 19.0,
-            "bytes": 155648.0
-          }
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": {
-            "comm_ms": 311.28429699856497,
-            "rounds": 200.0,
-            "bytes": 13574144.0
-          },
-          "BertBase (1-Block, seq=16)": {
-            "comm_ms": 490.8306559996163,
-            "rounds": 100.0,
-            "bytes": 87877632.0
-          },
-          "GPT2 (1-Block, seq=16)": {
-            "comm_ms": 487.14715699998123,
-            "rounds": 98.0,
-            "bytes": 87681024.0
-          },
-          "Llama (1-Block, d=768, seq=16)": {
-            "comm_ms": 448.6072900015188,
-            "rounds": 110.0,
-            "bytes": 73459712.0
-          },
-          "ModernBert (1-Block, seq=16)": {
-            "comm_ms": 339.95388399921467,
-            "rounds": 99.0,
-            "bytes": 54503424.0
-          }
-        }
-      }
-    },
-    "curl": {
-      "micro": {
-        "Private MatMul (128x128)": 7.242345000122441,
-        "Private Mul (128x128)": 6.290985000077853,
-        "Comparison / ReLU (32x64)": 17.59149700001217,
-        "Exp (32x64)": 32.70330100008323,
-        "Reciprocal (32x64)": 14.752480999959516,
-        "InvSqrt (32x64)": 14.938095999923462,
-        "GeLU (32x64)": 16.269625000177257,
-        "SiLU (32x64)": 15.358914999978879,
-        "Softmax (4x32x32)": 240.6687669999883,
-        "LayerNorm (4x32x64)": 29.086186999847996
-      },
-      "llm": {
-        "BertTiny (2-Block, seq=16)": 767.3540010000579,
-        "BertBase (1-Block, seq=16)": 684.0457630000856,
-        "GPT2 (1-Block, seq=16)": 690.0606379999772,
-        "Llama (1-Block, d=768, seq=16)": 751.4786140000069,
-        "ModernBert (1-Block, seq=16)": 624.3676760000199
-      },
-      "samples": {
-        "micro": {
-          "Private MatMul (128x128)": [
-            7.9867,
-            7.7951,
-            7.0369,
-            7.2423,
-            7.1618
-          ],
-          "Private Mul (128x128)": [
-            9.5325,
-            6.2358,
-            6.291,
-            6.0687,
-            6.7563
-          ],
-          "Comparison / ReLU (32x64)": [
-            18.2723,
-            17.5405,
-            17.5915,
-            16.4795,
-            17.6872
-          ],
-          "Exp (32x64)": [
-            32.6259,
-            31.7513,
-            32.9514,
-            32.7033,
-            34.5011
-          ],
-          "Reciprocal (32x64)": [
-            14.4733,
-            15.2612,
-            14.7525,
-            21.6429,
-            14.2255
-          ],
-          "InvSqrt (32x64)": [
-            14.6376,
-            14.9381,
-            15.4458,
-            15.0153,
-            14.7291
-          ],
-          "GeLU (32x64)": [
-            16.6133,
-            16.2696,
-            15.7591,
-            15.9247,
-            17.3876
-          ],
-          "SiLU (32x64)": [
-            15.5955,
-            15.3589,
-            15.3052,
-            14.4828,
-            16.0011
-          ],
-          "Softmax (4x32x32)": [
-            238.8856,
-            237.5496,
-            243.224,
-            240.6688,
-            241.1849
-          ],
-          "LayerNorm (4x32x64)": [
-            27.9614,
-            29.0862,
-            28.9844,
-            48.1857,
-            29.2232
-          ]
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": [
-            903.7248,
-            752.3889,
-            767.354,
-            752.0991,
-            788.7777
-          ],
-          "BertBase (1-Block, seq=16)": [
-            684.0458,
-            687.4833,
-            689.2433,
-            676.8833,
-            664.7644
-          ],
-          "GPT2 (1-Block, seq=16)": [
-            691.0307,
-            694.0657,
-            690.0606,
-            686.3317,
-            681.1544
-          ],
-          "Llama (1-Block, d=768, seq=16)": [
-            778.4419,
-            723.954,
-            778.1453,
-            748.4979,
-            751.4786
-          ],
-          "ModernBert (1-Block, seq=16)": [
-            635.1496,
-            623.2708,
-            629.1814,
-            624.3677,
-            603.7676
-          ]
-        }
-      },
-      "comm": {
-        "micro": {
-          "Private MatMul (128x128)": {
-            "comm_ms": 4.598574999818084,
-            "rounds": 2.0,
-            "bytes": 393216.0
-          },
-          "Private Mul (128x128)": {
-            "comm_ms": 2.8912750001381937,
-            "rounds": 2.0,
-            "bytes": 393216.0
-          },
-          "Comparison / ReLU (32x64)": {
-            "comm_ms": 12.082261000159633,
-            "rounds": 9.0,
-            "bytes": 376832.0
-          },
-          "Exp (32x64)": {
-            "comm_ms": 18.45448100016256,
-            "rounds": 13.0,
-            "bytes": 458752.0
-          },
-          "Reciprocal (32x64)": {
-            "comm_ms": 4.931208000243714,
-            "rounds": 4.0,
-            "bytes": 81920.0
-          },
-          "InvSqrt (32x64)": {
-            "comm_ms": 5.159723000133454,
-            "rounds": 4.0,
-            "bytes": 81920.0
-          },
-          "GeLU (32x64)": {
-            "comm_ms": 5.3363850001915125,
-            "rounds": 4.0,
-            "bytes": 81920.0
-          },
-          "SiLU (32x64)": {
-            "comm_ms": 4.554472999870995,
-            "rounds": 4.0,
-            "bytes": 81920.0
-          },
-          "Softmax (4x32x32)": {
-            "comm_ms": 118.76511800028311,
-            "rounds": 87.0,
-            "bytes": 3225600.0
-          },
-          "LayerNorm (4x32x64)": {
-            "comm_ms": 12.09079499994914,
-            "rounds": 8.0,
-            "bytes": 268288.0
-          }
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": {
-            "comm_ms": 343.5165830032929,
-            "rounds": 236.0,
-            "bytes": 5830656.0
-          },
-          "BertBase (1-Block, seq=16)": {
-            "comm_ms": 448.5150310015342,
-            "rounds": 118.0,
-            "bytes": 64670208.0
-          },
-          "GPT2 (1-Block, seq=16)": {
-            "comm_ms": 440.1394310016258,
-            "rounds": 113.0,
-            "bytes": 64114944.0
-          },
-          "Llama (1-Block, d=768, seq=16)": {
-            "comm_ms": 450.5350820031708,
-            "rounds": 138.0,
-            "bytes": 58700032.0
-          },
-          "ModernBert (1-Block, seq=16)": {
-            "comm_ms": 388.21870399669933,
-            "rounds": 119.0,
-            "bytes": 47196672.0
-          }
-        }
-      }
-    },
-    "fission": {
-      "micro": {
-        "Private MatMul (128x128)": 5.933636999998271,
-        "Private Mul (128x128)": 3.2560149998062116,
-        "Comparison / ReLU (32x64)": 17.0586839999487,
-        "Exp (32x64)": 2.450545000101556,
-        "Reciprocal (32x64)": 2.4576239998168603,
-        "InvSqrt (32x64)": 2.8822550002587377,
-        "GeLU (32x64)": 2.4322930003108922,
-        "SiLU (32x64)": 2.4064039998847875,
-        "Softmax (4x32x32)": 2.107926000007865,
-        "LayerNorm (4x32x64)": 3.2147400002031645
-      },
-      "llm": {
-        "BertTiny (2-Block, seq=16)": 194.25416800004314,
-        "BertBase (1-Block, seq=16)": 381.6190719999213,
-        "GPT2 (1-Block, seq=16)": 402.1178479997616,
-        "Llama (1-Block, d=768, seq=16)": 517.6481370003785,
-        "ModernBert (1-Block, seq=16)": 321.1157240002649
-      },
-      "samples": {
-        "micro": {
-          "Private MatMul (128x128)": [
-            7.0587,
-            5.5007,
-            6.5825,
-            5.9336,
-            5.5128
-          ],
-          "Private Mul (128x128)": [
-            2.4303,
-            3.3836,
-            3.256,
-            3.3378,
-            3.0672
-          ],
-          "Comparison / ReLU (32x64)": [
-            17.0817,
-            17.0587,
-            16.6953,
-            16.8478,
-            21.6312
-          ],
-          "Exp (32x64)": [
-            2.4505,
-            2.3277,
-            2.8881,
-            2.5189,
-            2.3305
-          ],
-          "Reciprocal (32x64)": [
-            2.2187,
-            2.4234,
-            2.4576,
-            4.9386,
-            3.2868
-          ],
-          "InvSqrt (32x64)": [
-            2.8823,
-            3.375,
-            2.2932,
-            2.5451,
-            3.0544
-          ],
-          "GeLU (32x64)": [
-            2.2485,
-            2.7632,
-            2.4323,
-            2.5397,
-            2.1977
-          ],
-          "SiLU (32x64)": [
-            2.1611,
-            2.5897,
-            2.4064,
-            2.7018,
-            2.2476
-          ],
-          "Softmax (4x32x32)": [
-            2.1791,
-            1.9739,
-            2.076,
-            2.1079,
-            2.2459
-          ],
-          "LayerNorm (4x32x64)": [
-            3.2993,
-            3.3501,
-            3.068,
-            3.1541,
-            3.2147
-          ]
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": [
-            180.0311,
-            195.2228,
-            184.7506,
-            196.3996,
-            194.2542
-          ],
-          "BertBase (1-Block, seq=16)": [
-            379.0903,
-            380.0977,
-            381.6191,
-            388.7123,
-            384.1618
-          ],
-          "GPT2 (1-Block, seq=16)": [
-            402.1178,
-            375.1899,
-            383.3515,
-            403.0786,
-            3166.5951
-          ],
-          "Llama (1-Block, d=768, seq=16)": [
-            517.6481,
-            520.9824,
-            592.5318,
-            492.9458,
-            488.5106
-          ],
-          "ModernBert (1-Block, seq=16)": [
-            349.7836,
-            319.1516,
-            326.3059,
-            321.1157,
-            311.1562
-          ]
-        }
-      },
-      "comm": {
-        "micro": {
-          "Private MatMul (128x128)": {
-            "comm_ms": 3.150851000100374,
-            "rounds": 1.0,
-            "bytes": 262144.0
-          },
-          "Private Mul (128x128)": {
-            "comm_ms": 2.151701000002504,
-            "rounds": 1.0,
-            "bytes": 262144.0
-          },
-          "Comparison / ReLU (32x64)": {
-            "comm_ms": 11.849631999666599,
-            "rounds": 9.0,
-            "bytes": 376832.0
-          },
-          "Exp (32x64)": {
-            "comm_ms": 0.0,
-            "rounds": 0.0,
-            "bytes": 0.0
-          },
-          "Reciprocal (32x64)": {
-            "comm_ms": 0.0,
-            "rounds": 0.0,
-            "bytes": 0.0
-          },
-          "InvSqrt (32x64)": {
-            "comm_ms": 0.0,
-            "rounds": 0.0,
-            "bytes": 0.0
-          },
-          "GeLU (32x64)": {
-            "comm_ms": 0.0,
-            "rounds": 0.0,
-            "bytes": 0.0
-          },
-          "SiLU (32x64)": {
-            "comm_ms": 0.0,
-            "rounds": 0.0,
-            "bytes": 0.0
-          },
-          "Softmax (4x32x32)": {
-            "comm_ms": 0.0,
-            "rounds": 0.0,
-            "bytes": 0.0
-          },
-          "LayerNorm (4x32x64)": {
-            "comm_ms": 0.0,
-            "rounds": 0.0,
-            "bytes": 0.0
-          }
-        },
-        "llm": {
-          "BertTiny (2-Block, seq=16)": {
-            "comm_ms": 76.92719799933911,
-            "rounds": 35.0,
-            "bytes": 3837952.0
-          },
-          "BertBase (1-Block, seq=16)": {
-            "comm_ms": 229.80537300099968,
-            "rounds": 16.0,
-            "bytes": 58552320.0
-          },
-          "GPT2 (1-Block, seq=16)": {
-            "comm_ms": 262.0514309992359,
-            "rounds": 14.0,
-            "bytes": 58429440.0
-          },
-          "Llama (1-Block, d=768, seq=16)": {
-            "comm_ms": 310.3767500001595,
-            "rounds": 48.0,
-            "bytes": 55013632.0
-          },
-          "ModernBert (1-Block, seq=16)": {
-            "comm_ms": 181.62935999953334,
-            "rounds": 20.0,
-            "bytes": 42553344.0
-          }
-        }
+        "llm": {}
       }
     }
   }

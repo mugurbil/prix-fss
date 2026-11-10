@@ -1,10 +1,10 @@
-Private MatMul ($128\times 128$)    & 12.70 / \textbf{4.51 (2.81$\times$)} & 16.59 / \textbf{4.34 (3.82$\times$)} & 16.34 / \textbf{3.64 (4.49$\times$)} & 16.91 / \textbf{8.02 (2.11$\times$)} & 11.55 / \textbf{3.47 (3.33$\times$)} \\
-Private Mul ($128\times 128$)       & 4.46 / \textbf{3.41 (1.31$\times$)} & 8.80 / \textbf{3.58 (2.46$\times$)} & 9.42 / \textbf{3.36 (2.80$\times$)} & 8.82 / \textbf{6.32 (1.40$\times$)} & 3.73 / \textbf{3.44 (1.08$\times$)} \\
-Comparison / ReLU ($32\times 64$)   & 48.08 / \textbf{15.93 (3.02$\times$)} & 45.20 / \textbf{16.46 (2.75$\times$)} & 44.84 / \textbf{15.98 (2.81$\times$)} & 48.06 / \textbf{15.89 (3.03$\times$)} & 43.77 / \textbf{16.15 (2.71$\times$)} \\
-Exp ($32\times 64$)                 & 27.82 / \textbf{19.93 (1.40$\times$)} & 122.14 / \textbf{33.32 (3.67$\times$)} & 29.72 / \textbf{19.96 (1.49$\times$)} & 63.02 / \textbf{29.87 (2.11$\times$)} & 8.05 / \textbf{1.93 (4.18$\times$)} \\
-Reciprocal ($32\times 64$)          & 134.57 / \textbf{76.32 (1.76$\times$)} & 177.60 / \textbf{73.95 (2.40$\times$)} & 190.07 / \textbf{72.26 (2.63$\times$)} & 62.40 / \textbf{13.82 (4.51$\times$)} & 19.66 / \textbf{1.87 (10.51$\times$)} \\
-InvSqrt ($32\times 64$)             & 85.35 / \textbf{46.16 (1.85$\times$)} & 117.67 / \textbf{49.62 (2.37$\times$)} & 117.47 / \textbf{44.12 (2.66$\times$)} & 140.05 / \textbf{12.98 (10.79$\times$)} & 17.88 / \textbf{2.00 (8.94$\times$)} \\
-GeLU ($32\times 64$)                & 143.62 / \textbf{91.95 (1.56$\times$)} & 84.71 / \textbf{38.55 (2.20$\times$)} & 110.06 / \textbf{30.22 (3.64$\times$)} & 24.14 / \textbf{14.27 (1.69$\times$)} & 8.08 / \textbf{3.90 (2.07$\times$)} \\
-SiLU ($32\times 64$)                & 129.43 / \textbf{59.88 (2.16$\times$)} & 80.50 / \textbf{35.09 (2.29$\times$)} & 111.86 / \textbf{52.08 (2.15$\times$)} & 23.72 / \textbf{14.75 (1.61$\times$)} & 8.26 / \textbf{3.51 (2.36$\times$)} \\
-Softmax ($4\times 32\times 32$)     & 542.21 / \textbf{260.06 (2.08$\times$)} & 638.40 / \textbf{276.66 (2.31$\times$)} & 359.70 / \textbf{119.19 (3.02$\times$)} & 516.79 / \textbf{237.45 (2.18$\times$)} & 8.52 / \textbf{3.32 (2.57$\times$)} \\
-LayerNorm ($4\times 32\times 64$)   & 98.19 / \textbf{56.48 (1.74$\times$)} & 137.32 / \textbf{52.14 (2.63$\times$)} & 144.45 / \textbf{54.53 (2.65$\times$)} & 158.67 / \textbf{27.79 (5.71$\times$)} & 9.48 / \textbf{2.93 (3.24$\times$)}
+Private MatMul ($128\times 128$)    & 20.11 / \textbf{7.12 (2.83$\times$)} \\
+Private Mul ($128\times 128$)       & 11.74 / \textbf{6.29 (1.87$\times$)} \\
+Comparison / ReLU ($32\times 64$)   & 45.76 / \textbf{14.82 (3.09$\times$)} \\
+Exp ($32\times 64$)                 & 72.41 / \textbf{30.92 (2.34$\times$)} \\
+Reciprocal ($32\times 64$)          & 36.77 / \textbf{16.03 (2.29$\times$)} \\
+InvSqrt ($32\times 64$)             & 133.21 / \textbf{28.65 (4.65$\times$)} \\
+GeLU ($32\times 64$)                & 23.56 / \textbf{17.54 (1.34$\times$)} \\
+SiLU ($32\times 64$)                & 23.88 / \textbf{15.89 (1.50$\times$)} \\
+Softmax ($4\times 32\times 32$)     & 494.31 / \textbf{163.58 (3.02$\times$)} \\
+LayerNorm ($4\times 32\times 64$)   & 201.75 / \textbf{56.66 (3.56$\times$)}

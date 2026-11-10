@@ -320,7 +320,6 @@ def plot_fig3_crypten_speedup():
         )
         ax.set_xticks(x)
         ax.set_xticklabels([m[1] for m in models], fontsize=8)
-        ax.set_ylim(0, 10.5)
         ax.grid(axis="y", linestyle=":", alpha=0.7)
         if ax_idx == 0:
             ax.set_ylabel("Speedup over PyTorch Curl (x)")

@@ -77,89 +77,89 @@ cpu_model: `Intel(R) Xeon(R) CPU @ 2.20GHz` · python_version: `3.13.15` · jax_
 ### 1.3 GPU (NVIDIA Tesla T4, Google Colab)
 
 <!-- generated:gpu_env:begin -->
-cpu_model: `Intel(R) Xeon(R) CPU @ 2.00GHz` · gpu_model: `Tesla T4` · python_version: `3.13.16` · jax_version: `0.11.1` · torch_version: `2.11.0+cu130` · prix_commit: `764c49b19eda6429ec1674f4854d4a0c38cebabd` · timestamp_utc: `2026-10-29T03:02:44Z` · loadavg_1m_at_start: `2.43896484375`
+cpu_model: `Intel(R) Xeon(R) CPU @ 2.00GHz` · gpu_model: `Tesla T4` · python_version: `3.13.16` · jax_version: `0.11.1` · torch_version: `2.14.1+cu130` · prix_commit: `eb906f0613365ddba149859272af8f28b90ee48c` · timestamp_utc: `2026-11-10T00:11:33Z` · loadavg_1m_at_start: `2.51611328125`
 <!-- generated:gpu_env:end -->
 
 #### Transformer blocks: latency (ms)
 <!-- generated:gpu_llm_latency:begin -->
-| Model | CrypTen · CrypTen approx. | PriX · CrypTen approx. | CrypTen · Piecewise poly | PriX · Piecewise poly | CrypTen · SHAFT (Fourier + ODE) | PriX · SHAFT (Fourier + ODE) | CrypTen · Curl LUTs | PriX · Curl LUTs | CrypTen · Fission | PriX · Fission |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| BertTiny (2-Block, seq=16) | 1899.40 | 971.55 | 2307.39 | 912.52 | 1871.91 | 594.68 | 1942.06 | 690.05 | 395.88 | 176.50 |
-| BertBase (1-Block, seq=16) | 1686.26 | 850.64 | 1881.81 | 821.12 | 1667.09 | 673.83 | 1703.06 | 637.35 | 903.45 | 384.54 |
-| GPT2 (1-Block, seq=16) | 1628.36 | 844.05 | 1858.70 | 856.25 | 1614.92 | 666.01 | 1658.70 | 661.63 | 847.13 | 356.98 |
-| Llama (1-Block, d=768, seq=16) | 1596.43 | 820.51 | 1863.23 | 847.56 | 1682.68 | 680.40 | 1694.36 | 694.05 | 995.86 | 450.14 |
-| ModernBert (1-Block, seq=16) | 1428.32 | 752.48 | 1649.84 | 682.79 | 1431.70 | 485.37 | 1483.83 | 581.73 | 714.26 | 315.62 |
+| Model | CrypTen · Curl LUTs | PriX · Curl LUTs |
+|---|---:|---:|
+| BertTiny (2-Block, seq=16) | 1908.11 | 639.93 |
+| BertBase (1-Block, seq=16) | 1681.20 | 716.23 |
+| GPT2 (1-Block, seq=16) | 1716.08 | 647.17 |
+| Llama (1-Block, d=768, seq=16) | 1711.18 | 692.79 |
+| ModernBert (1-Block, seq=16) | 1547.55 | 683.10 |
 <!-- generated:gpu_llm_latency:end -->
 
 #### Transformer blocks: PriX speedup over CrypTen
 <!-- generated:gpu_llm_speedup:begin -->
-| Model | CrypTen approx. | Piecewise poly | SHAFT (Fourier + ODE) | Curl LUTs | Fission |
-|---|---:|---:|---:|---:|---:|
-| BertTiny (2-Block, seq=16) | **1.96x** | **2.53x** | **3.15x** | **2.81x** | **2.24x** |
-| BertBase (1-Block, seq=16) | **1.98x** | **2.29x** | **2.47x** | **2.67x** | **2.35x** |
-| GPT2 (1-Block, seq=16) | **1.93x** | **2.17x** | **2.42x** | **2.51x** | **2.37x** |
-| Llama (1-Block, d=768, seq=16) | **1.95x** | **2.20x** | **2.47x** | **2.44x** | **2.21x** |
-| ModernBert (1-Block, seq=16) | **1.90x** | **2.42x** | **2.95x** | **2.55x** | **2.26x** |
+| Model | Curl LUTs |
+|---|---:|
+| BertTiny (2-Block, seq=16) | **2.98x** |
+| BertBase (1-Block, seq=16) | **2.35x** |
+| GPT2 (1-Block, seq=16) | **2.65x** |
+| Llama (1-Block, d=768, seq=16) | **2.47x** |
+| ModernBert (1-Block, seq=16) | **2.27x** |
 <!-- generated:gpu_llm_speedup:end -->
 
 #### Primitives and nonlinearities (ms, CrypTen / PriX)
 <!-- generated:gpu_ops:begin -->
-| Benchmark | CrypTen approx. | Piecewise poly | SHAFT (Fourier + ODE) | Curl LUTs | Fission |
-|---|---:|---:|---:|---:|---:|
-| Private MatMul (128x128) | 12.70 / 4.51 (**2.81x**) | 16.59 / 4.34 (**3.82x**) | 16.34 / 3.64 (**4.49x**) | 16.91 / 8.02 (**2.11x**) | 11.55 / 3.47 (**3.33x**) |
-| Private Mul (128x128) | 4.46 / 3.41 (**1.31x**) | 8.80 / 3.58 (**2.46x**) | 9.42 / 3.36 (**2.80x**) | 8.82 / 6.32 (**1.40x**) | 3.73 / 3.44 (**1.08x**) |
-| Comparison / ReLU (32x64) | 48.08 / 15.93 (**3.02x**) | 45.20 / 16.46 (**2.75x**) | 44.84 / 15.98 (**2.81x**) | 48.06 / 15.89 (**3.03x**) | 43.77 / 16.15 (**2.71x**) |
-| Exp (32x64) | 27.82 / 19.93 (**1.40x**) | 122.14 / 33.32 (**3.67x**) | 29.72 / 19.96 (**1.49x**) | 63.02 / 29.87 (**2.11x**) | 8.05 / 1.93 (**4.18x**) |
-| Reciprocal (32x64) | 134.57 / 76.32 (**1.76x**) | 177.60 / 73.95 (**2.40x**) | 190.07 / 72.26 (**2.63x**) | 62.40 / 13.82 (**4.51x**) | 19.66 / 1.87 (**10.51x**) |
-| InvSqrt (32x64) | 85.35 / 46.16 (**1.85x**) | 117.67 / 49.62 (**2.37x**) | 117.47 / 44.12 (**2.66x**) | 140.05 / 12.98 (**10.79x**) | 17.88 / 2.00 (**8.94x**) |
-| GeLU (32x64) | 143.62 / 91.95 (**1.56x**) | 84.71 / 38.55 (**2.20x**) | 110.06 / 30.22 (**3.64x**) | 24.14 / 14.27 (**1.69x**) | 8.08 / 3.90 (**2.07x**) |
-| SiLU (32x64) | 129.43 / 59.88 (**2.16x**) | 80.50 / 35.09 (**2.29x**) | 111.86 / 52.08 (**2.15x**) | 23.72 / 14.75 (**1.61x**) | 8.26 / 3.51 (**2.36x**) |
-| Softmax (4x32x32) | 542.21 / 260.06 (**2.08x**) | 638.40 / 276.66 (**2.31x**) | 359.70 / 119.19 (**3.02x**) | 516.79 / 237.45 (**2.18x**) | 8.52 / 3.32 (**2.57x**) |
-| LayerNorm (4x32x64) | 98.19 / 56.48 (**1.74x**) | 137.32 / 52.14 (**2.63x**) | 144.45 / 54.53 (**2.65x**) | 158.67 / 27.79 (**5.71x**) | 9.48 / 2.93 (**3.24x**) |
+| Benchmark | Curl LUTs |
+|---|---:|
+| Private MatMul (128x128) | 20.11 / 7.12 (**2.83x**) |
+| Private Mul (128x128) | 11.74 / 6.29 (**1.87x**) |
+| Comparison / ReLU (32x64) | 45.76 / 14.82 (**3.09x**) |
+| Exp (32x64) | 72.41 / 30.92 (**2.34x**) |
+| Reciprocal (32x64) | 36.77 / 16.03 (**2.29x**) |
+| InvSqrt (32x64) | 133.21 / 28.65 (**4.65x**) |
+| GeLU (32x64) | 23.56 / 17.54 (**1.34x**) |
+| SiLU (32x64) | 23.88 / 15.89 (**1.50x**) |
+| Softmax (4x32x32) | 494.31 / 163.58 (**3.02x**) |
+| LayerNorm (4x32x64) | 201.75 / 56.66 (**3.56x**) |
 <!-- generated:gpu_ops:end -->
 
 ### 1.4 GPU (NVIDIA A100-SXM4-40GB, Google Colab)
 
 <!-- generated:a100_env:begin -->
-cpu_model: `Intel(R) Xeon(R) CPU @ 2.20GHz` · gpu_model: `NVIDIA A100-SXM4-40GB` · python_version: `3.13.16` · jax_version: `0.11.1` · torch_version: `2.11.0+cu130` · prix_commit: `764c49b19eda6429ec1674f4854d4a0c38cebabd` · timestamp_utc: `2026-10-29T03:32:20Z` · loadavg_1m_at_start: `2.03369140625`
+cpu_model: `Intel(R) Xeon(R) CPU @ 2.20GHz` · gpu_model: `NVIDIA A100-SXM4-40GB` · python_version: `3.13.16` · jax_version: `0.11.1` · torch_version: `2.14.1+cu130` · prix_commit: `eb906f0613365ddba149859272af8f28b90ee48c` · timestamp_utc: `2026-11-10T00:24:00Z` · loadavg_1m_at_start: `3.12548828125`
 <!-- generated:a100_env:end -->
 
 #### Transformer blocks: latency (ms)
 <!-- generated:a100_llm_latency:begin -->
-| Model | CrypTen · CrypTen approx. | PriX · CrypTen approx. | CrypTen · Piecewise poly | PriX · Piecewise poly | CrypTen · SHAFT (Fourier + ODE) | PriX · SHAFT (Fourier + ODE) | CrypTen · Curl LUTs | PriX · Curl LUTs | CrypTen · Fission | PriX · Fission |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| BertTiny (2-Block, seq=16) | 1224.18 | 688.91 | 1464.00 | 626.25 | 1228.93 | 428.94 | 1220.24 | 469.22 | 263.21 | 115.66 |
-| BertBase (1-Block, seq=16) | 685.57 | 564.50 | 809.30 | 537.21 | 691.33 | 462.38 | 671.50 | 393.53 | 200.08 | 225.94 |
-| GPT2 (1-Block, seq=16) | 664.15 | 542.69 | 786.62 | 564.31 | 669.18 | 443.91 | 641.24 | 373.79 | 176.63 | 210.04 |
-| Llama (1-Block, d=768, seq=16) | 694.10 | 527.83 | 864.29 | 547.53 | 746.26 | 431.16 | 720.14 | 436.17 | 305.83 | 266.43 |
-| ModernBert (1-Block, seq=16) | 652.10 | 461.56 | 779.23 | 454.69 | 668.02 | 318.31 | 656.76 | 343.90 | 177.17 | 179.33 |
+| Model | CrypTen · Curl LUTs | PriX · Curl LUTs |
+|---|---:|---:|
+| BertTiny (2-Block, seq=16) | 1131.79 | 423.14 |
+| BertBase (1-Block, seq=16) | 633.03 | 383.45 |
+| GPT2 (1-Block, seq=16) | 603.38 | 377.37 |
+| Llama (1-Block, d=768, seq=16) | 696.49 | 414.78 |
+| ModernBert (1-Block, seq=16) | 610.70 | 335.92 |
 <!-- generated:a100_llm_latency:end -->
 
 #### Transformer blocks: PriX speedup over CrypTen
 <!-- generated:a100_llm_speedup:begin -->
-| Model | CrypTen approx. | Piecewise poly | SHAFT (Fourier + ODE) | Curl LUTs | Fission |
-|---|---:|---:|---:|---:|---:|
-| BertTiny (2-Block, seq=16) | **1.78x** | **2.34x** | **2.87x** | **2.60x** | **2.28x** |
-| BertBase (1-Block, seq=16) | **1.21x** | **1.51x** | **1.50x** | **1.71x** | **0.89x** |
-| GPT2 (1-Block, seq=16) | **1.22x** | **1.39x** | **1.51x** | **1.72x** | **0.84x** |
-| Llama (1-Block, d=768, seq=16) | **1.31x** | **1.58x** | **1.73x** | **1.65x** | **1.15x** |
-| ModernBert (1-Block, seq=16) | **1.41x** | **1.71x** | **2.10x** | **1.91x** | **0.99x** |
+| Model | Curl LUTs |
+|---|---:|
+| BertTiny (2-Block, seq=16) | **2.67x** |
+| BertBase (1-Block, seq=16) | **1.65x** |
+| GPT2 (1-Block, seq=16) | **1.60x** |
+| Llama (1-Block, d=768, seq=16) | **1.68x** |
+| ModernBert (1-Block, seq=16) | **1.82x** |
 <!-- generated:a100_llm_speedup:end -->
 
 #### Primitives and nonlinearities (ms, CrypTen / PriX)
 <!-- generated:a100_ops:begin -->
-| Benchmark | CrypTen approx. | Piecewise poly | SHAFT (Fourier + ODE) | Curl LUTs | Fission |
-|---|---:|---:|---:|---:|---:|
-| Private MatMul (128x128) | 7.50 / 2.99 (**2.51x**) | 10.86 / 2.52 (**4.31x**) | 11.25 / 2.82 (**3.99x**) | 11.25 / 5.10 (**2.21x**) | 7.40 / 2.59 (**2.85x**) |
-| Private Mul (128x128) | 2.77 / 2.81 (**0.99x**) | 6.00 / 2.48 (**2.42x**) | 6.02 / 2.68 (**2.25x**) | 6.17 / 4.91 (**1.26x**) | 2.76 / 2.71 (**1.02x**) |
-| Comparison / ReLU (32x64) | 25.75 / 12.34 (**2.09x**) | 25.68 / 12.62 (**2.04x**) | 26.35 / 12.48 (**2.11x**) | 26.59 / 12.10 (**2.20x**) | 25.62 / 12.10 (**2.12x**) |
-| Exp (32x64) | 18.56 / 15.06 (**1.23x**) | 78.22 / 22.77 (**3.44x**) | 17.59 / 15.25 (**1.15x**) | 41.29 / 21.75 (**1.90x**) | 5.79 / 1.53 (**3.77x**) |
-| Reciprocal (32x64) | 84.15 / 55.70 (**1.51x**) | 116.32 / 55.91 (**2.08x**) | 121.73 / 54.75 (**2.22x**) | 33.95 / 10.04 (**3.38x**) | 10.98 / 1.49 (**7.35x**) |
-| InvSqrt (32x64) | 53.68 / 31.89 (**1.68x**) | 78.38 / 32.08 (**2.44x**) | 79.07 / 32.06 (**2.47x**) | 75.31 / 10.16 (**7.41x**) | 10.45 / 1.68 (**6.21x**) |
-| GeLU (32x64) | 94.30 / 63.25 (**1.49x**) | 49.37 / 26.50 (**1.86x**) | 67.82 / 21.66 (**3.13x**) | 16.07 / 10.18 (**1.58x**) | 4.75 / 1.88 (**2.53x**) |
-| SiLU (32x64) | 82.17 / 41.39 (**1.99x**) | 49.44 / 25.71 (**1.92x**) | 69.63 / 20.92 (**3.33x**) | 16.00 / 9.93 (**1.61x**) | 4.61 / 1.70 (**2.71x**) |
-| Softmax (4x32x32) | 343.84 / 191.36 (**1.80x**) | 414.54 / 194.94 (**2.13x**) | 243.42 / 82.61 (**2.95x**) | 333.74 / 155.17 (**2.15x**) | 4.70 / 1.42 (**3.31x**) |
-| LayerNorm (4x32x64) | 62.24 / 37.16 (**1.68x**) | 92.71 / 37.01 (**2.51x**) | 94.96 / 37.39 (**2.54x**) | 88.65 / 19.32 (**4.59x**) | 6.10 / 2.19 (**2.79x**) |
+| Benchmark | Curl LUTs |
+|---|---:|
+| Private MatMul (128x128) | 11.96 / 4.68 (**2.56x**) |
+| Private Mul (128x128) | 7.52 / 4.63 (**1.62x**) |
+| Comparison / ReLU (32x64) | 26.19 / 12.10 (**2.16x**) |
+| Exp (32x64) | 40.65 / 22.20 (**1.83x**) |
+| Reciprocal (32x64) | 20.04 / 10.94 (**1.83x**) |
+| InvSqrt (32x64) | 68.07 / 10.81 (**6.30x**) |
+| GeLU (32x64) | 16.10 / 10.61 (**1.52x**) |
+| SiLU (32x64) | 15.95 / 11.57 (**1.38x**) |
+| Softmax (4x32x32) | 302.91 / 113.94 (**2.66x**) |
+| LayerNorm (4x32x64) | 79.67 / 22.71 (**3.51x**) |
 <!-- generated:a100_ops:end -->
 
 ## 2. FSS and wavelet modes: default, Wave, SIGMA, Curl, SHAFT
