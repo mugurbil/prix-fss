@@ -337,10 +337,89 @@ def _sim_egk_rng_and_pre_jit(
     return enc_c_share, r_sh, b_sh
 
 
-@prng_jit(static_argnames=("n", "lay", "mode", "is_rank0"))
-def _sim_onehot_cmp_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
+def _onehot_cmp_width(lay, mode):
+    """Number of material words per element for one-hot comparison `mode`."""
     from prix import onehot_cmp
 
+    if mode == "cmp":
+        return onehot_cmp.v2_material_width(lay, include_fused_relu=False)
+    if mode == "relu":
+        return onehot_cmp.v2_material_width(lay, include_fused_relu=True)
+    if mode == "ltz_abs_lt":
+        return onehot_cmp.v2_ltz_abs_lt_width(lay, with_neg=False)
+    if mode == "ltz_abs_lt_neg":
+        return onehot_cmp.v2_ltz_abs_lt_width(lay, with_neg=True)
+    if str(mode).startswith("multi_"):
+        return lay.total_words + int(str(mode)[6:]) * len(lay.monos)
+    raise ValueError(f"Unknown onehot_cmp mode: {mode}")
+
+
+def _onehot_cmp_material(r, m, lay, mode):
+    """Cleartext one-hot comparison block of `mode` for masks `r`, `m`."""
+    from prix import onehot_cmp
+
+    if mode in ("cmp", "relu"):
+        return onehot_cmp.cdf_dealer_material(
+            r, m, lay, include_fused_relu=(mode == "relu")
+        )
+    if mode in ("ltz_abs_lt", "ltz_abs_lt_neg"):
+        return onehot_cmp.cdf_ltz_abs_lt_dealer_material(
+            r, m, lay, with_neg=(mode == "ltz_abs_lt_neg")
+        )
+    return onehot_cmp.cdf_multi_dealer_material(r, m, lay)
+
+
+def _przs_block_chunked(s0, c0, s1, c1, start, n_rows, width, n_xor, val_fn):
+    """Words [start, start + n_rows * width) of the PRZS as (n_rows, width).
+
+    Columns below `n_xor` combine the two streams by XOR (binary shares), the
+    rest by difference (arithmetic shares). When `val_fn` is given,
+    `val_fn(row0, rows)` returns the cleartext rows `[row0, row0 + rows)`,
+    combined the same way. Rows are generated in chunks of about
+    `_PRZS_CHUNK_U64` words written into the output, so scratch memory stays
+    O(chunk) instead of several copies of the block; the words equal one
+    `_prg_raw` call over the whole range.
+    """
+    c0 = _offset_jax(c0) + jnp.uint64(start)
+    c1 = _offset_jax(c1) + jnp.uint64(start)
+
+    def combine(a, b, add):
+        lo = a[:, :n_xor] ^ b[:, :n_xor]
+        hi = a[:, n_xor:] + b[:, n_xor:] if add else a[:, n_xor:] - b[:, n_xor:]
+        return jnp.concatenate([lo, hi], axis=1)
+
+    def rows_at(row0, rows):
+        off = jnp.asarray(row0).astype(jnp.uint64) * jnp.uint64(width)
+        a0 = _prg_raw(s0, c0 + off, (rows * width,)).reshape(rows, width)
+        a1 = _prg_raw(s1, c1 + off, (rows * width,)).reshape(rows, width)
+        d = combine(a0, a1, add=False)
+        if val_fn is not None:
+            d = combine(d, val_fn(row0, rows), add=True)
+        return d
+
+    chunk = max(1, _PRZS_CHUNK_U64 // max(1, width))
+    if n_rows <= chunk:
+        return rows_at(0, n_rows)
+    n_full = n_rows // chunk
+
+    def body(i, buf):
+        return jax.lax.dynamic_update_slice(
+            buf, rows_at(i * chunk, chunk), (i * chunk, 0)
+        )
+
+    buf = jax.lax.fori_loop(
+        0, n_full, body, jnp.zeros((n_rows, width), dtype=DATATYPE)
+    )
+    rem = n_rows - n_full * chunk
+    if rem:
+        buf = jax.lax.dynamic_update_slice(
+            buf, rows_at(n_full * chunk, rem), (n_full * chunk, 0)
+        )
+    return buf
+
+
+@prng_jit(static_argnames=("n", "lay", "mode", "is_rank0"))
+def _sim_onehot_cmp_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
     k_masks = 1
     if mode in ("ltz_abs_lt", "ltz_abs_lt_neg"):
         k_masks = 3
@@ -348,60 +427,33 @@ def _sim_onehot_cmp_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
         k_masks = int(str(mode)[6:])
     is_vec_m = mode not in ("cmp", "relu")
     m_shape = (n, k_masks) if is_vec_m else (n,)
-
-    if mode == "cmp":
-        width = onehot_cmp.v2_material_width(lay, include_fused_relu=False)
-    elif mode == "relu":
-        width = onehot_cmp.v2_material_width(lay, include_fused_relu=True)
-    elif mode == "ltz_abs_lt":
-        width = onehot_cmp.v2_ltz_abs_lt_width(lay, with_neg=False)
-    elif mode == "ltz_abs_lt_neg":
-        width = onehot_cmp.v2_ltz_abs_lt_width(lay, with_neg=True)
-    elif str(mode).startswith("multi_"):
-        width = lay.total_words + k_masks * len(lay.monos)
-    else:
-        raise ValueError(f"Unknown onehot_cmp mode: {mode}")
-
+    width = _onehot_cmp_width(lay, mode)
     tw = lay.total_words
-    tot = n * (1 + k_masks + width)
-    a0, a1 = _prg_raw(s0, c0, (tot,)), _prg_raw(s1, c1, (tot,))
-    d_r = (a0 - a1)[:n]
-    d_m_flat = (a0 ^ a1)[n : n * (1 + k_masks)]
-    d_m = d_m_flat.reshape(m_shape) if is_vec_m else d_m_flat
-    blk0 = a0[n * (1 + k_masks) :].reshape(n, width)
-    blk1 = a1[n * (1 + k_masks) :].reshape(n, width)
-    d_blk = jnp.concatenate(
-        [blk0[:, :tw] ^ blk1[:, :tw], blk0[:, tw:] - blk1[:, tw:]], axis=1
-    )
+
+    # One stream of n * (1 + k_masks + width) words: r, m, then the block.
+    d_r = _przs_diff_chunked(s0, c0, s1, c1, 0, n)
+    d_m = _przs_block_chunked(s0, c0, s1, c1, n, n, k_masks, k_masks, None)
+    d_m = d_m.reshape(m_shape)
+    val_fn = None
     if is_rank0:
         rm = _prg_raw(s_loc, c_loc, (n * (1 + k_masks),))
         r = rm[:n]
-        m = rm[n:].reshape(m_shape) if is_vec_m else rm[n:]
-        if mode == "cmp":
-            val = onehot_cmp.cdf_dealer_material(
-                r, m, lay, include_fused_relu=False
+        m = rm[n:].reshape(m_shape)
+
+        def val_fn(row0, rows):
+            return _onehot_cmp_material(
+                jax.lax.dynamic_slice_in_dim(r, row0, rows),
+                jax.lax.dynamic_slice_in_dim(m, row0, rows),
+                lay,
+                mode,
             )
-        elif mode == "relu":
-            val = onehot_cmp.cdf_dealer_material(
-                r, m, lay, include_fused_relu=True
-            )
-        elif mode == "ltz_abs_lt":
-            val = onehot_cmp.cdf_ltz_abs_lt_dealer_material(
-                r, m, lay, with_neg=False
-            )
-        elif mode == "ltz_abs_lt_neg":
-            val = onehot_cmp.cdf_ltz_abs_lt_dealer_material(
-                r, m, lay, with_neg=True
-            )
-        elif str(mode).startswith("multi_"):
-            val = onehot_cmp.cdf_multi_dealer_material(r, m, lay)
-        else:
-            raise ValueError(f"Unknown onehot_cmp mode: {mode}")
-        blk = jnp.concatenate(
-            [d_blk[:, :tw] ^ val[:, :tw], d_blk[:, tw:] + val[:, tw:]], axis=1
-        )
+
+    blk = _przs_block_chunked(
+        s0, c0, s1, c1, n * (1 + k_masks), n, width, tw, val_fn
+    )
+    if is_rank0:
         return d_r + r, d_m ^ m, blk
-    return d_r, d_m, d_blk
+    return d_r, d_m, blk
 
 
 @functools.partial(

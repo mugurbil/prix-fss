@@ -203,6 +203,40 @@ class TestSimulatedOneHot(unittest.TestCase):
         np.testing.assert_array_equal(oh, expect)
 
 
+class TestChunkedOnehotCmp(unittest.TestCase):
+    """Row-chunked simulated one-hot comparison material equals the material
+    generated in one block, for every mode and both ranks."""
+
+    def test_chunked_matches_single_block(self):
+        import jax
+
+        from prix import onehot_cmp
+        from prix.dealer import kernels
+
+        lay = onehot_cmp.resolve_v2_layout("ltz", 48, 0)
+        seeds = [np.array([i, i + 1], np.uint64) for i in (1, 3, 5)]
+        offs = (np.uint64(11), np.uint64(1 << 33), np.uint64(7))
+        fn = kernels._sim_onehot_cmp_jit.__wrapped__
+        modes = ("cmp", "relu", "ltz_abs_lt", "ltz_abs_lt_neg", "multi_2")
+        for mode in modes:
+            for rank0 in (True, False):
+                n = 1001  # several row chunks plus a remainder
+
+                def gen(mode=mode, rank0=rank0, n=n):
+                    return jax.jit(
+                        lambda: fn(*offs, *seeds, n, lay, mode, rank0)
+                    )()
+
+                whole = gen()
+                with mock.patch.object(kernels, "_PRZS_CHUNK_U64", 500):
+                    chunked = gen()
+                for a, b in zip(whole, chunked, strict=True):
+                    self.assertEqual(a.shape, b.shape)
+                    np.testing.assert_array_equal(
+                        np.asarray(a), np.asarray(b), f"{mode} {rank0}"
+                    )
+
+
 # ------------------------------------------------------------------------------
 # Offline dealer (prix.dealer)
 # ------------------------------------------------------------------------------
