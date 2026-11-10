@@ -193,6 +193,19 @@ def _exit_without_report():
     os._exit(3)
 
 
+def _sigkill_rank0_while_peer_waits():
+    import signal
+
+    c = prix.comm.get()
+    if c.get_rank() == 0:
+        # Close peer sockets first so rank 1 raises ConnectionError before
+        # rank 0 finishes exiting with SIGKILL (modeling OOM teardown delay).
+        c.close(linger=0)
+        time.sleep(0.15)
+        os.kill(os.getpid(), signal.SIGKILL)
+    return c.broadcast_obj(None, 0)
+
+
 class TestPartyFailures(unittest.TestCase):
     """prix.run raises what failed in a party, not just a non-zero exit code."""
 
@@ -237,6 +250,19 @@ class TestPartyFailures(unittest.TestCase):
             prix.run(
                 _exit_without_report, world_size=2, mode="crypten", timeout=120
             )
+
+    def test_silent_signal_kill_wins_over_peer_connection_error(self):
+        with self.assertRaises(RuntimeError) as ctx:
+            self._run(_sigkill_rank0_while_peer_waits, transport="tcp")
+        msg = str(ctx.exception)
+        self.assertIn("process 0", msg)
+        self.assertIn("-9", msg)
+        self.assertIn("SIGKILL", msg)
+        self.assertIn("exited with non-zero exit code", msg)
+        self.assertIsNotNone(ctx.exception.__cause__)
+        cause = str(ctx.exception.__cause__)
+        self.assertIn("ConnectionError: PriX TCP: rank 0 closed", cause)
+        self.assertRegex(cause, r"(process 1|Dealer) failed")
 
 
 class TestCounters(unittest.TestCase):

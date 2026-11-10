@@ -9,6 +9,7 @@
 
 import functools
 import os
+import tempfile
 import unittest
 
 import numpy as np
@@ -508,6 +509,146 @@ class TestHostStagingAndOomFallback(unittest.TestCase):
                 atol=2e-3,
                 err_msg=out_key,
             )
+
+    def test_disk_spill_and_single_count_key_stats(self):
+        with prix.cfg.temp_override({"mpc.dealer": "online"}):
+            prix.cfg.load_config("default")
+            r = prix.run(
+                _disk_spill_and_key_stats_party, world_size=2, timeout=300
+            )
+        self.assertGreater(r["direct_stats"]["bytes"], 0)
+        self.assertEqual(r["rec_stats"]["bytes"], r["direct_stats"]["bytes"])
+        self.assertEqual(
+            r["rec_stats"]["bytes_l128"], r["direct_stats"]["bytes_l128"]
+        )
+        self.assertEqual(r["rec_stats"]["calls"], r["direct_stats"]["calls"])
+
+        for tag in ("rec_spilled", "loaded_spilled", "oom_spilled"):
+            big = [item for item in r[tag] if item[0] >= 4096]
+            self.assertTrue(big, f"{tag}: expected >= 4096B staged items")
+            for nbytes, no_ram_buf, has_file in big:
+                self.assertTrue(
+                    no_ram_buf and has_file,
+                    f"{tag}: {nbytes}B item was not spilled to disk",
+                )
+
+        for out_key in ("replayed", "loaded_replayed", "oom_replayed"):
+            np.testing.assert_allclose(
+                r[out_key]["mm"], r["ref"]["mm"], atol=2e-2, err_msg=out_key
+            )
+            np.testing.assert_allclose(
+                r[out_key]["relu"],
+                r["ref"]["relu"],
+                atol=2e-3,
+                err_msg=out_key,
+            )
+
+
+def _collect_staged_info(v, out):
+    from prix.array import Array
+    from prix.dealer.bundles import _StagedArray
+
+    if isinstance(v, _StagedArray):
+        out.append((v.nbytes, v._data is None, v._file is not None))
+    elif isinstance(v, Array):
+        _collect_staged_info(v.share, out)
+    elif isinstance(v, (list, tuple)):
+        for e in v:
+            _collect_staged_info(e, out)
+    elif isinstance(v, dict):
+        for e in v.values():
+            _collect_staged_info(e, out)
+
+
+def _disk_spill_and_key_stats_party():
+    import prix.dealer as dealer
+    import prix.dealer.bundles as bundles
+
+    rng = np.random.default_rng(7)
+    xa = rng.uniform(-1.5, 1.5, size=(16, 64)).astype(np.float32)
+    xb = rng.uniform(-1.0, 1.0, size=(64, 32)).astype(np.float32)
+    x = prix.array(xa, src=0)
+    w = prix.array(xb, src=1)
+
+    def _step():
+        return {
+            "mm": (x @ w).reconstruct(),
+            "relu": x.relu().reconstruct(),
+        }
+
+    dealer.reset_preproc_stats()
+    _step()
+    direct_stats = dealer.get_preproc_stats()
+
+    dealer.reset_preproc_stats()
+    _unused_pre = dealer.record(_step)
+    rec_stats = dealer.get_preproc_stats()
+    del _unused_pre
+
+    old_env = {
+        k: os.environ.get(k)
+        for k in ("PRIX_BUNDLE_HOST", "PRIX_BUNDLE_RAM_MB", "PRIX_SPILL_DIR")
+    }
+    with tempfile.TemporaryDirectory() as spill_dir:
+        os.environ["PRIX_BUNDLE_HOST"] = "1"
+        os.environ["PRIX_BUNDLE_RAM_MB"] = "0"
+        os.environ["PRIX_SPILL_DIR"] = spill_dir
+        try:
+            pre = dealer.record(_step)
+            rec_spilled = []
+            for _, _, (_, p) in pre.items:
+                _collect_staged_info(p, rec_spilled)
+
+            blob = dealer.dumps(pre)
+            loaded = dealer.loads(blob)
+            loaded_spilled = []
+            for _, _, (_, p) in loaded.items:
+                _collect_staged_info(p, loaded_spilled)
+
+            with dealer.replay(pre):
+                replayed = _step()
+            with dealer.replay(loaded):
+                loaded_replayed = _step()
+
+            os.environ["PRIX_BUNDLE_HOST"] = "0"
+            orig_unstage = bundles._unstage_device
+            calls = 0
+
+            def _failing_unstage(v):
+                nonlocal calls
+                calls += 1
+                if calls > 1:
+                    raise RuntimeError("CUDA out of memory")
+                return orig_unstage(v)
+
+            bundles._unstage_device = _failing_unstage
+            try:
+                pre_oom = dealer.record(_step)
+            finally:
+                bundles._unstage_device = orig_unstage
+            oom_spilled = []
+            for _, _, (_, p) in pre_oom.items:
+                _collect_staged_info(p, oom_spilled)
+            with dealer.replay(pre_oom):
+                oom_replayed = _step()
+        finally:
+            for k, val in old_env.items():
+                if val is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = val
+
+    return dict(
+        direct_stats=direct_stats,
+        rec_stats=rec_stats,
+        rec_spilled=rec_spilled,
+        loaded_spilled=loaded_spilled,
+        oom_spilled=oom_spilled,
+        replayed={k: np.asarray(v) for k, v in replayed.items()},
+        loaded_replayed={k: np.asarray(v) for k, v in loaded_replayed.items()},
+        oom_replayed={k: np.asarray(v) for k, v in oom_replayed.items()},
+        ref={"mm": xa @ xb, "relu": np.maximum(xa, 0.0)},
+    )
 
 
 if __name__ == "__main__":

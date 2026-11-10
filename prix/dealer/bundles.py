@@ -23,12 +23,15 @@ import collections
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import copy
+import functools
 import glob
 import hashlib
 import io
 import json
 import os
 import secrets
+import shutil
+import tempfile
 import threading
 import time
 
@@ -38,6 +41,7 @@ import numpy as np
 
 import prix.communicator as comm
 from prix.config import cfg
+from prix.dealer.base import _PREPROC_STATS
 from prix.dealer.base import FUSED_RANDOMNESS_METHODS
 from prix.dealer.base import _share_batch
 from prix.dealer.base import _weight_registry
@@ -275,6 +279,8 @@ def _nbytes(v):
 
 
 _HOST_STAGE_TRUE = ("1", "true", "yes", "on")
+_SPILL_MIN_BYTES = 4096
+_SPILL_CHUNK_BYTES = 16 << 20
 
 
 def _host_stage_only():
@@ -284,50 +290,204 @@ def _host_stage_only():
     )
 
 
+def _bundle_ram_limit_bytes():
+    """Return host RAM cap in bytes before spilling staged arrays to disk."""
+    raw = os.environ.get("PRIX_BUNDLE_RAM_MB", "512").strip()
+    try:
+        mb = int(raw)
+    except ValueError:
+        mb = 512
+    return max(0, mb) * 1024 * 1024
+
+
+@functools.cache
+def _default_spill_dir():
+    """Pick a disk-backed temporary directory (avoiding tmpfs/ramfs)."""
+    mounts = []
+    try:
+        with open("/proc/mounts") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 3:
+                    mounts.append((parts[1], parts[2]))
+    except OSError:
+        pass
+
+    def _is_ram_fs(path):
+        real = os.path.realpath(path)
+        best = None
+        for mp, fstype in mounts:
+            if real == mp or real.startswith(mp.rstrip("/") + "/") or mp == "/":
+                if best is None or len(mp) > len(best[0]):
+                    best = (mp, fstype)
+        return best is not None and best[1] in ("tmpfs", "ramfs")
+
+    candidates = []
+    for d in ("/var/tmp", tempfile.gettempdir()):
+        if d not in candidates:
+            candidates.append(d)
+
+    fallback = None
+    for d in candidates:
+        if not (os.path.isdir(d) and os.access(d, os.W_OK | os.X_OK)):
+            continue
+        if _is_ram_fs(d):
+            continue
+        if fallback is None:
+            fallback = d
+        try:
+            if shutil.disk_usage(d).free >= (1 << 30):
+                return d
+        except OSError:
+            pass
+    return fallback or tempfile.gettempdir()
+
+
+def _spill_dir():
+    d = os.environ.get("PRIX_SPILL_DIR", "").strip()
+    return d or _default_spill_dir()
+
+
+def _drop_page_cache(fd, length):
+    if (
+        length > 0
+        and hasattr(os, "posix_fadvise")
+        and hasattr(os, "POSIX_FADV_DONTNEED")
+    ):
+        try:
+            os.posix_fadvise(fd, 0, length, os.POSIX_FADV_DONTNEED)
+        except OSError:
+            pass
+
+
+def _ram_nbytes(v):
+    """Return bytes held in host RAM (excluding disk-spilled arrays)."""
+    from prix.array import Array
+
+    if isinstance(v, Array):
+        return _ram_nbytes(v.share)
+    if isinstance(v, _StagedArray):
+        return 0 if v._file is not None else v.nbytes
+    if hasattr(v, "nbytes") and hasattr(v, "shape"):
+        return int(v.nbytes)
+    if isinstance(v, (list, tuple)):
+        return sum(_ram_nbytes(e) for e in v)
+    if isinstance(v, dict):
+        return sum(_ram_nbytes(e) for e in v.values())
+    return 0
+
+
 class _StagedArray:
     """Host-buffered tensor staged off-device until replay unstages it."""
 
-    __slots__ = ("data", "sharding")
+    __slots__ = ("_data", "_dtype", "_file", "_shape", "sharding")
 
-    def __init__(self, data, sharding=None):
-        self.data = np.asarray(data)
+    def __init__(self, data, sharding=None, spill=False):
+        self._file = None
+        self._data = None
         self.sharding = sharding
+        arr = np.asarray(data)
+        self._shape = tuple(arr.shape)
+        self._dtype = np.dtype(arr.dtype)
+        nbytes = int(arr.nbytes)
+        if spill and nbytes >= _SPILL_MIN_BYTES and arr.ndim >= 1:
+            f = None
+            try:
+                f = tempfile.TemporaryFile(dir=_spill_dir(), prefix="prix_pre_")
+                if arr.flags.c_contiguous:
+                    mv = memoryview(arr).cast("B")
+                    for off in range(0, nbytes, _SPILL_CHUNK_BYTES):
+                        f.write(mv[off : off + _SPILL_CHUNK_BYTES])
+                    del mv
+                else:
+                    flat = arr.reshape(-1)
+                    step = max(
+                        1, _SPILL_CHUNK_BYTES // max(1, self._dtype.itemsize)
+                    )
+                    for off in range(0, flat.size, step):
+                        f.write(
+                            np.ascontiguousarray(
+                                flat[off : off + step]
+                            ).tobytes()
+                        )
+                f.flush()
+                _drop_page_cache(f.fileno(), nbytes)
+                self._file = f
+                return
+            except OSError:
+                if f is not None:
+                    try:
+                        f.close()
+                    except OSError:
+                        pass
+        self._data = arr.copy() if isinstance(data, np.memmap) else arr
+
+    def __del__(self):
+        f = getattr(self, "_file", None)
+        if f is not None:
+            self._file = None
+            try:
+                if not f.closed:
+                    f.close()
+            except OSError:
+                pass
+
+    @property
+    def data(self):
+        """Return host array contents, reading back from disk if spilled."""
+        if self._data is not None:
+            return self._data
+        self._file.seek(0)
+        cnt = int(np.prod(self._shape)) if self._shape else 1
+        arr = np.fromfile(self._file, dtype=self._dtype, count=cnt).reshape(
+            self._shape
+        )
+        _drop_page_cache(self._file.fileno(), arr.nbytes)
+        return arr
 
     @property
     def nbytes(self):
-        return int(self.data.nbytes)
+        cnt = int(np.prod(self._shape)) if self._shape else 1
+        return cnt * int(self._dtype.itemsize)
 
     @property
     def shape(self):
-        return self.data.shape
+        return self._shape
 
     @property
     def dtype(self):
-        return self.data.dtype
+        return self._dtype
 
 
-def _stage_host(v):
-    """Copy JAX arrays in `v` to host NumPy buffers so VRAM is freed."""
+def _stage_host(v, spill=False):
+    """Copy JAX arrays in `v` to host buffers so VRAM is freed."""
     from prix.array import Array
 
     if isinstance(v, _StagedArray):
+        if (
+            spill
+            and v._file is None
+            and v.nbytes >= _SPILL_MIN_BYTES
+            and len(v.shape) >= 1
+        ):
+            return _StagedArray(v.data, sharding=v.sharding, spill=True)
         return v
     if isinstance(v, Array):
         res = copy.copy(v)
-        res.share = _stage_host(v.share)
+        res.share = _stage_host(v.share, spill=spill)
         return res
     if isinstance(v, jax.Array):
         return _StagedArray(
-            np.asarray(v), sharding=getattr(v, "sharding", None)
+            np.asarray(v), sharding=getattr(v, "sharding", None), spill=spill
         )
     if isinstance(v, np.ndarray):
         return v.copy()
     if isinstance(v, tuple):
-        return tuple(_stage_host(e) for e in v)
+        return tuple(_stage_host(e, spill=spill) for e in v)
     if isinstance(v, list):
-        return [_stage_host(e) for e in v]
+        return [_stage_host(e, spill=spill) for e in v]
     if isinstance(v, dict):
-        return {k: _stage_host(e) for k, e in v.items()}
+        return {k: _stage_host(e, spill=spill) for k, e in v.items()}
     return v
 
 
@@ -336,9 +496,15 @@ def _unstage_device(v):
     from prix.array import Array
 
     if isinstance(v, _StagedArray):
+        arr = v.data
         if v.sharding is not None:
-            return jax.device_put(v.data, v.sharding)
-        return jnp.asarray(v.data)
+            out = jax.device_put(arr, v.sharding)
+        else:
+            out = jnp.asarray(arr)
+        if v._file is not None and hasattr(out, "block_until_ready"):
+            out.block_until_ready()
+        del arr
+        return out
     if isinstance(v, Array):
         if isinstance(v.share, _StagedArray):
             res = copy.copy(v)
@@ -460,6 +626,8 @@ class _Recorder:
     def __init__(self, pre, store=True):
         self.pre = pre
         self.store = store
+        self._ram_limit = _bundle_ram_limit_bytes()
+        self._ram_bytes = 0
 
     def call(self, dealer, name, call, *args, **kwargs):
         sig = _signature(name, args, kwargs)
@@ -471,23 +639,33 @@ class _Recorder:
             return out
         # Store FRESH material that the record run never opens anything with.
         # All parties make the same request sequence, so generators stay in
-        # lockstep.
-        fresh = call(*args, **kwargs)
+        # lockstep. Both calls above invoke the dealer, so restore
+        # _PREPROC_STATS around `fresh` to count key material once.
+        saved_stats = dict(_PREPROC_STATS)
+        try:
+            fresh = call(*args, **kwargs)
+        finally:
+            _PREPROC_STATS.clear()
+            _PREPROC_STATS.update(saved_stats)
         if name in FUSED_RANDOMNESS_METHODS:
             raw = _fused_store(name, args, kwargs, fresh)
+            del fresh
             # Warm up replay pre-step kernel during record so replay is warm.
             _fused_replay(name, args, kwargs, raw)
-            payload = ("fused", _stage_host(raw))
+            spill = self._ram_bytes + _nbytes(raw) > self._ram_limit
+            payload = ("fused", _stage_host(raw, spill=spill))
             del raw
         else:
-            payload = ("plain", _stage_host(fresh))
-        del fresh
+            spill = self._ram_bytes + _nbytes(fresh) > self._ram_limit
+            payload = ("plain", _stage_host(fresh, spill=spill))
+            del fresh
         fp = None
         w = kwargs.get("_w_plain")
         if w is not None:
             fp = _weight_fingerprint(w)
         self.pre.items.append((sig, fp, payload))
         self.pre.nbytes += _nbytes(payload[1])
+        self._ram_bytes += _ram_nbytes(payload[1])
         self.pre.n_requests += 1
         return out
 
@@ -558,23 +736,46 @@ def record(step, *args, **kwargs):
 
 def _restage_to_device(pre):
     """Move host-staged bundle payloads back onto device after `step()`."""
-    promoted = []
-    try:
-        for sig, fp, (kind, payload) in pre.items:
-            promoted.append((sig, fp, (kind, _unstage_device(payload))))
-    except RuntimeError:
-        # Bundle exceeds remaining VRAM alongside live state: keep items on
-        # host so `_Replayer.call` unstages one entry at a time.
-        rolled = [
-            (sig, fp, (kind, _stage_host(p))) for sig, fp, (kind, p) in promoted
-        ]
-        del promoted
-        rest = list(pre.items)[len(rolled) :]
-        pre.items.clear()
-        pre.items.extend(rolled)
-        pre.items.extend(rest)
+    from prix.communicator.communicator import _block_until_ready
+
+    if not pre.items:
         return
-    pre.items.clear()
+    promoted = []
+    max_item = max(_nbytes(p) for _, _, (_, p) in pre.items)
+    current = None
+    try:
+        while pre.items:
+            current = pre.items.popleft()
+            sig, fp, (kind, payload) = current
+            dev_payload = _unstage_device(payload)
+            _block_until_ready(dev_payload)
+            current = None
+            del payload
+            promoted.append((sig, fp, (kind, dev_payload)))
+        if promoted and jax.default_backend() != "cpu":
+            # Ensure replay kernels still have VRAM headroom alongside staged
+            # device payloads before declaring restaging successful.
+            headroom = min(2 << 30, max(512 << 20, 2 * max_item))
+            guard = jnp.zeros((max(1, headroom // 8),), dtype=jnp.int64)
+            _block_until_ready(guard)
+            del guard
+    except RuntimeError:
+        # Bundle exceeds remaining VRAM alongside live state: roll promoted
+        # items back to host so `_Replayer.call` unstages one entry at a time.
+        if current is not None:
+            pre.items.appendleft(current)
+            current = None
+        ram_limit = _bundle_ram_limit_bytes()
+        held = sum(_ram_nbytes(p) for _, _, (_, p) in pre.items)
+        while promoted:
+            sig, fp, (kind, p) = promoted.pop()
+            nb = _nbytes(p)
+            spill = held + nb > ram_limit
+            staged = _stage_host(p, spill=spill)
+            del p
+            pre.items.appendleft((sig, fp, (kind, staged)))
+            held += _ram_nbytes(staged)
+        return
     pre.items.extend(promoted)
 
 
@@ -820,7 +1021,7 @@ def _enc(v, arrays, compress=False):
     raise TypeError(f"cannot serialize {type(v).__name__} in a Bundle")
 
 
-def _dec(v, arrays, device=None, stage=False):
+def _dec(v, arrays, device=None, stage=False, ram_budget=None):
     from prix.array import SENTINEL
     from prix.array import Array
     from prix.array import Ptype
@@ -845,7 +1046,15 @@ def _dec(v, arrays, device=None, stage=False):
                     .astype(np.int64)
                 )
             if stage and device is None:
-                res.share = _StagedArray(np.asarray(raw, dtype=DATATYPE))
+                arr = np.asarray(raw, dtype=DATATYPE)
+                spill = (
+                    ram_budget is not None
+                    and arr.nbytes >= _SPILL_MIN_BYTES
+                    and arr.nbytes > ram_budget[0]
+                )
+                res.share = _StagedArray(arr, spill=spill)
+                if ram_budget is not None and res.share._file is None:
+                    ram_budget[0] = max(0, ram_budget[0] - res.share.nbytes)
             else:
                 res.share = to_jax(raw, device=device)
             return res
@@ -857,14 +1066,28 @@ def _dec(v, arrays, device=None, stage=False):
                 dt = np.dtype(v.get("dt", "int64"))
                 a = np.unpackbits(a, count=cnt).reshape(shape).astype(dt)
             if stage and device is None:
-                return _StagedArray(a)
+                spill = (
+                    ram_budget is not None
+                    and a.nbytes >= _SPILL_MIN_BYTES
+                    and a.nbytes > ram_budget[0]
+                )
+                staged = _StagedArray(a, spill=spill)
+                if ram_budget is not None and staged._file is None:
+                    ram_budget[0] = max(0, ram_budget[0] - staged.nbytes)
+                return staged
             return to_jax(
                 a, device=device, dtype=a.dtype
             )  # keep uint64 FSS seeds
         if "t" in v:
-            return tuple(_dec(e, arrays, device, stage=stage) for e in v["t"])
+            return tuple(
+                _dec(e, arrays, device, stage=stage, ram_budget=ram_budget)
+                for e in v["t"]
+            )
         if "l" in v:
-            return [_dec(e, arrays, device, stage=stage) for e in v["l"]]
+            return [
+                _dec(e, arrays, device, stage=stage, ram_budget=ram_budget)
+                for e in v["l"]
+            ]
         if "b" in v:
             return bool(v["b"])
     return v
@@ -912,10 +1135,21 @@ def loads(data, device=None):
         n = sum(1 for k in z.files if k != "__manifest__")
         arrays = [z[f"a{i}"] for i in range(n)]
     stage = _host_stage_only() and device is None
+    ram_budget = [_bundle_ram_limit_bytes()] if stage else None
     bundle = Bundle()
     for sig, fp, payload in manifest.pop("items"):
         bundle.items.append(
-            (_dec(sig, arrays), fp, _dec(payload, arrays, device, stage=stage))
+            (
+                _dec(sig, arrays),
+                fp,
+                _dec(
+                    payload,
+                    arrays,
+                    device,
+                    stage=stage,
+                    ram_budget=ram_budget,
+                ),
+            )
         )
     bundle.n_requests = manifest.pop("n_requests")
     bundle.nbytes = sum(_nbytes(p[1]) for _, _, p in bundle.items)
@@ -1434,6 +1668,8 @@ def bind_setup(setup):
 def prepare(bundle):
     """Convert masked-weight items with the opened deltas locally."""
     host_only = _host_stage_only()
+    ram_limit = _bundle_ram_limit_bytes()
+    ram_held = 0
     items = []
     for sig, fp, (kind, payload) in bundle.items:
         if kind == "masked":
@@ -1442,7 +1678,10 @@ def prepare(bundle):
                 masked_to_linear(sig, _unstage_device(payload)),
             )
             if host_only:
-                payload = _stage_host(payload)
+                spill = ram_held + _nbytes(payload) > ram_limit
+                payload = _stage_host(payload, spill=spill)
+        if host_only:
+            ram_held += _ram_nbytes(payload)
         items.append((sig, fp, (kind, payload)))
     bundle.items.clear()
     bundle.items.extend(items)

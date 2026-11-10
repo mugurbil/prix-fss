@@ -18,6 +18,7 @@ import multiprocessing.connection
 import os
 import pickle
 import secrets
+import signal
 import socket
 import threading
 import time
@@ -491,6 +492,21 @@ class _RemoteTracebackError(Exception):
         return "\n" + self.args[0]
 
 
+def _format_exit_code(name, code):
+    """Describe a child process that exited without reporting a Python error."""
+    if code is not None and code < 0:
+        sig = -code
+        try:
+            sig_name = signal.Signals(sig).name
+        except ValueError:
+            sig_name = f"signal {sig}"
+        hint = " (likely killed by OOM)" if sig == signal.SIGKILL else ""
+        return (
+            f"{name} exited with non-zero exit code {code} ({sig_name}{hint})"
+        )
+    return f"{name} exited with non-zero exit code {code}"
+
+
 class MultiProcessLauncher:
     """Launch MPC parties, optional dealer server, and optional evaluators."""
 
@@ -865,27 +881,100 @@ class MultiProcessLauncher:
             pass
         self._result_received = True
 
-    def _failure(self, fallback):
-        """Return the exception describing a failed run.
+    def _all_children(self):
+        return [
+            p
+            for p in (
+                self.dealer_process,
+                *self.processes,
+                *self.eval_processes,
+            )
+            if p is not None
+        ]
 
-        Picks the earliest reported error that isn't a lost connection, since
-        those follow from another process failing. A process always reports
-        before it exits, so the report of whatever caused this failure has
-        already been sent. `fallback` (the exit code message) is used if no
-        process reported, e.g. it was killed.
-        """
-        reports = []
+    def _reap_exited(self):
+        """Non-blockingly reap any already-exited child processes."""
+        exited = {}
+        for p in self._all_children():
+            if p.exitcode is None:
+                p.join(0)
+            if p.exitcode not in (0, None):
+                exited[p.name] = p.exitcode
+        return exited
+
+    def _drain_error_pipes(self, reports):
         for name, (recv, _) in self._error_pipes.items():
             try:
-                if recv.poll(0):
+                while recv.poll(0):
                     reports.append((name, *recv.recv()))
             except (EOFError, OSError):
                 pass
-        if not reports:
+
+    def _failure(self, fallback, exited=()):
+        """Return the exception describing a failed run.
+
+        Picks the earliest reported error that isn't a lost connection, since
+        those follow from another process failing. If every report is a
+        transport failure and another child exited without reporting (e.g.
+        killed by `SIGKILL` on OOM), report that silent exit and attach the
+        peer's transport traceback as `__cause__`.
+        """
+        exited_map = dict(exited)
+        exited_map.update(self._reap_exited())
+        reports = []
+        self._drain_error_pipes(reports)
+
+        def _classify():
+            non_tx = [r for r in reports if not r[4]]
+            reported = {r[0] for r in reports}
+            silent = sorted(
+                (
+                    (name, code)
+                    for name, code in exited_map.items()
+                    if name not in reported and code not in (0, None)
+                ),
+                key=lambda item: (0 if item[1] < 0 else 1, item[0]),
+            )
+            return non_tx, silent
+
+        non_transport, silent = _classify()
+        if not non_transport and reports and not silent:
+            # A peer killed silently (e.g. SIGKILL) can close its sockets a few
+            # milliseconds before the kernel finishes reaping it; wait briefly
+            # before running `terminate()`.
+            deadline = time.monotonic() + 0.5
+            while not non_transport and not silent:
+                live = [
+                    p.sentinel
+                    for p in self._all_children()
+                    if p.exitcode is None
+                ]
+                rem = deadline - time.monotonic()
+                if not live or rem <= 0:
+                    break
+                if not multiprocessing.connection.wait(live, timeout=rem):
+                    break
+                exited_map.update(self._reap_exited())
+                self._drain_error_pipes(reports)
+                non_transport, silent = _classify()
+
+        if non_transport:
+            chosen = min(non_transport, key=lambda r: r[1])
+        elif silent:
+            s_name, s_code = silent[0]
+            error = RuntimeError(_format_exit_code(s_name, s_code))
+            if reports:
+                p_name, _, _, _, _, p_trace = min(reports, key=lambda r: r[1])
+                error.__cause__ = _RemoteTracebackError(
+                    f"{p_name} failed:\n{p_trace}"
+                )
+            return error
+        elif reports:
+            chosen = min(reports, key=lambda r: r[1])
+        else:
             return RuntimeError(fallback)
-        name, _, type_name, message, _, trace = min(
-            reports, key=lambda r: (r[4], r[1])
-        )
+
+        name, _, type_name, message, _, trace = chosen
         exc_type = _REPORTED_EXCEPTIONS.get(type_name)
         if exc_type is None:
             error = RuntimeError(f"{name} failed with {type_name}: {message}")
@@ -934,20 +1023,22 @@ class MultiProcessLauncher:
             for helper in [h for h in helpers if h.sentinel in ready]:
                 helper.join()
                 if helper.exitcode not in (0, None):
-                    self.terminate()
-                    raise self._failure(
-                        f"{helper.name} exited with non-zero exit code "
-                        f"{helper.exitcode}"
+                    err = self._failure(
+                        _format_exit_code(helper.name, helper.exitcode),
+                        exited=[(helper.name, helper.exitcode)],
                     )
+                    self.terminate()
+                    raise err
             for process in [p for p in pending if p.sentinel in ready]:
                 process.join()
                 pending.remove(process)
                 if process.exitcode != 0:
-                    self.terminate()
-                    raise self._failure(
-                        f"{process.name} exited with non-zero exit code "
-                        f"{process.exitcode}"
+                    err = self._failure(
+                        _format_exit_code(process.name, process.exitcode),
+                        exited=[(process.name, process.exitcode)],
                     )
+                    self.terminate()
+                    raise err
         if self.dealer_process is not None:
             self.dealer_process.join(timeout=2.0)
         for process in self.eval_processes:

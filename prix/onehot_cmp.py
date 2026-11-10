@@ -49,6 +49,7 @@ import jax.numpy as jnp
 import numpy as np
 
 DATATYPE = jnp.int64
+_ONEHOT_EVAL_CHUNK = 1 << 15
 
 
 class Layout(NamedTuple):
@@ -642,8 +643,8 @@ def cdf_multi_dealer_material(r, m_multi, lay: LayoutV2):
 
 
 @functools.partial(jax.jit, static_argnames=("lay",))
-def cdf_masked_bits(c, cdf_share, m_share, lay: LayoutV2):
-    """Local round-1 step: XOR shares of e_k = y_k ^ m_k using CDF."""
+def _cdf_masked_bits_block(c, cdf_share, m_share, lay: LayoutV2):
+    """Local round-1 block: XOR shares of e_k = y_k ^ m_k using CDF."""
     c_u = jax.lax.bitcast_convert_type(c, jnp.uint64)
     cv = _v2_chunk_vals(c_u, lay)
     cdf_u = jax.lax.bitcast_convert_type(cdf_share, jnp.uint64)
@@ -682,6 +683,47 @@ def cdf_masked_bits(c, cdf_share, m_share, lay: LayoutV2):
     return y ^ mb
 
 
+@functools.partial(jax.jit, static_argnames=("lay", "chunk_size"))
+def _cdf_masked_bits_chunked(
+    c, cdf_share, m_share, lay: LayoutV2, chunk_size: int
+):
+    n = c.shape[0]
+    n_full = n // chunk_size
+    tail = n % chunk_size
+    out = jnp.zeros((n, lay.nvars), dtype=DATATYPE)
+
+    def body(i, acc):
+        start = i * chunk_size
+        cb = jax.lax.dynamic_slice_in_dim(c, start, chunk_size, axis=0)
+        cdf_b = jax.lax.dynamic_slice(
+            cdf_share, (start, 0), (chunk_size, lay.total_words)
+        )
+        mb = jax.lax.dynamic_slice_in_dim(m_share, start, chunk_size, axis=0)
+        res = _cdf_masked_bits_block(cb, cdf_b, mb, lay)
+        return jax.lax.dynamic_update_slice_in_dim(acc, res, start, axis=0)
+
+    if n_full > 0:
+        out = jax.lax.fori_loop(0, n_full, body, out)
+    if tail > 0:
+        start = n_full * chunk_size
+        res = _cdf_masked_bits_block(
+            c[start:],
+            cdf_share[start:, : lay.total_words],
+            m_share[start:],
+            lay,
+        )
+        out = out.at[start:].set(res)
+    return out
+
+
+def cdf_masked_bits(c, cdf_share, m_share, lay: LayoutV2):
+    """Local round-1 step: XOR shares of e_k = y_k ^ m_k using CDF."""
+    chunk_size = int(_ONEHOT_EVAL_CHUNK)
+    if chunk_size <= 0 or c.shape[0] <= chunk_size:
+        return _cdf_masked_bits_block(c, cdf_share, m_share, lay)
+    return _cdf_masked_bits_chunked(c, cdf_share, m_share, lay, chunk_size)
+
+
 def _adjust_cdf_e(c, e, lay: LayoutV2):
     """Adjust opened e for chunks where c_i == 0 on equality variables."""
     c_u = jax.lax.bitcast_convert_type(c, jnp.uint64)
@@ -694,38 +736,120 @@ def _adjust_cdf_e(c, e, lay: LayoutV2):
     return e_adj
 
 
-@functools.partial(jax.jit, static_argnames=("lay", "is_rank0"))
-def cdf_output_share(c, e, g_share, lay: LayoutV2, is_rank0: bool):
-    """Local round-2 step: arithmetic share of [x < 0] or [x == 0]."""
+@functools.partial(jax.jit, static_argnames=("lay", "is_rank0", "col_offset"))
+def _cdf_output_share_block(
+    c, e, g_share, lay: LayoutV2, is_rank0: bool, col_offset: int = 0
+):
+    """Local round-2 block: arithmetic share of [x < 0] or [x == 0]."""
+    m_len = len(lay.monos)
+    g_blk = (
+        g_share
+        if col_offset == 0 and g_share.shape[1] == m_len
+        else g_share[:, col_offset : col_offset + m_len]
+    )
     e_adj = _adjust_cdf_e(c, e, lay)
     alpha = _coeffs(e_adj, lay)
     if lay.kind == "eqz":
-        return jnp.sum(alpha * g_share, axis=1)
+        return jnp.sum(alpha * g_blk, axis=1)
     a0 = alpha[:, 0]
     alpha = alpha.at[:, 0].set(1 - 2 * a0)
-    zp = jnp.sum(alpha * g_share, axis=1)
+    zp = jnp.sum(alpha * g_blk, axis=1)
     c_u = jax.lax.bitcast_convert_type(c, jnp.uint64)
     p = ((c_u >> jnp.uint64(lay.nbits - 1)) & jnp.uint64(1)).astype(DATATYPE)
     z = (1 - 2 * p) * zp
     return z + p + (1 - 2 * p) * a0 if is_rank0 else z
 
 
-@functools.partial(jax.jit, static_argnames=("lay", "is_rank0"))
-def cdf_relu_output_shares(
-    c, e, g_share, h_share, r_share, lay: LayoutV2, is_rank0: bool, x_share=None
+@functools.partial(
+    jax.jit, static_argnames=("lay", "is_rank0", "col_offset", "chunk_size")
+)
+def _cdf_output_share_chunked(
+    c,
+    e,
+    g_share,
+    lay: LayoutV2,
+    is_rank0: bool,
+    col_offset: int,
+    chunk_size: int,
 ):
-    """Local round-2 step for fused 2-round ReLU without Beaver multiplication.
+    n = c.shape[0]
+    m_len = len(lay.monos)
+    n_full = n // chunk_size
+    tail = n % chunk_size
+    out = jnp.zeros((n,), dtype=DATATYPE)
 
-    Returns:
-        (z_share, relu_share): arithmetic shares of [x < 0] and max(0, x).
-    """
+    def body(i, acc):
+        start = i * chunk_size
+        cb = jax.lax.dynamic_slice_in_dim(c, start, chunk_size, axis=0)
+        eb = jax.lax.dynamic_slice_in_dim(e, start, chunk_size, axis=0)
+        gb = jax.lax.dynamic_slice(
+            g_share, (start, col_offset), (chunk_size, m_len)
+        )
+        res = _cdf_output_share_block(cb, eb, gb, lay, is_rank0, col_offset=0)
+        return jax.lax.dynamic_update_slice_in_dim(acc, res, start, axis=0)
+
+    if n_full > 0:
+        out = jax.lax.fori_loop(0, n_full, body, out)
+    if tail > 0:
+        start = n_full * chunk_size
+        res = _cdf_output_share_block(
+            c[start:],
+            e[start:],
+            g_share[start:, col_offset : col_offset + m_len],
+            lay,
+            is_rank0,
+            col_offset=0,
+        )
+        out = out.at[start:].set(res)
+    return out
+
+
+def cdf_output_share(
+    c, e, g_share, lay: LayoutV2, is_rank0: bool, col_offset: int = 0
+):
+    """Local round-2 step: arithmetic share of [x < 0] or [x == 0]."""
+    chunk_size = int(_ONEHOT_EVAL_CHUNK)
+    if chunk_size <= 0 or c.shape[0] <= chunk_size:
+        return _cdf_output_share_block(
+            c, e, g_share, lay, is_rank0, col_offset=col_offset
+        )
+    return _cdf_output_share_chunked(
+        c, e, g_share, lay, is_rank0, col_offset, chunk_size
+    )
+
+
+@functools.partial(jax.jit, static_argnames=("lay", "is_rank0", "g_col_offset"))
+def _cdf_relu_output_block(
+    c,
+    e,
+    g_share,
+    h_share,
+    r_share,
+    lay: LayoutV2,
+    is_rank0: bool,
+    x_share=None,
+    g_col_offset: int = 0,
+):
+    """Local round-2 block for fused 2-round ReLU without Beaver mul."""
+    m_len = len(lay.monos)
+    g_blk = (
+        g_share
+        if g_col_offset == 0 and g_share.shape[1] == m_len
+        else g_share[:, g_col_offset : g_col_offset + m_len]
+    )
+    h_blk = (
+        g_share[:, g_col_offset + m_len : g_col_offset + 2 * m_len]
+        if h_share is None
+        else h_share
+    )
+
     e_adj = _adjust_cdf_e(c, e, lay)
     alpha = _coeffs(e_adj, lay)
     a0 = alpha[:, 0]
     alpha_prime = alpha.at[:, 0].set(1 - 2 * a0)
 
-    zp = jnp.sum(alpha_prime * g_share, axis=1)
-    zh = jnp.sum(alpha_prime * h_share, axis=1)
+    zp = jnp.sum(alpha_prime * g_blk, axis=1)
+    zh = jnp.sum(alpha_prime * h_blk, axis=1)
 
     c_u = jax.lax.bitcast_convert_type(c, jnp.uint64)
     p = ((c_u >> jnp.uint64(lay.nbits - 1)) & jnp.uint64(1)).astype(DATATYPE)
@@ -750,6 +874,132 @@ def cdf_relu_output_shares(
     )
     relu_share = base_x - xz
     return z, relu_share
+
+
+@functools.partial(
+    jax.jit,
+    static_argnames=("lay", "is_rank0", "g_col_offset", "chunk_size"),
+)
+def _cdf_relu_output_chunked(
+    c,
+    e,
+    g_share,
+    h_share,
+    r_share,
+    lay: LayoutV2,
+    is_rank0: bool,
+    x_share,
+    g_col_offset: int,
+    chunk_size: int,
+):
+    n = c.shape[0]
+    m_len = len(lay.monos)
+    n_full = n // chunk_size
+    tail = n % chunk_size
+    z_out = jnp.zeros((n,), dtype=DATATYPE)
+    r_out = jnp.zeros((n,), dtype=DATATYPE)
+    cols_needed = 2 * m_len if h_share is None else m_len
+
+    def body(i, acc):
+        z_acc, r_acc = acc
+        start = i * chunk_size
+        cb = jax.lax.dynamic_slice_in_dim(c, start, chunk_size, axis=0)
+        eb = jax.lax.dynamic_slice_in_dim(e, start, chunk_size, axis=0)
+        gb = jax.lax.dynamic_slice(
+            g_share, (start, g_col_offset), (chunk_size, cols_needed)
+        )
+        hb = (
+            None
+            if h_share is None
+            else jax.lax.dynamic_slice_in_dim(
+                h_share, start, chunk_size, axis=0
+            )
+        )
+        rb = jax.lax.dynamic_slice_in_dim(r_share, start, chunk_size, axis=0)
+        xb = (
+            None
+            if x_share is None
+            else jax.lax.dynamic_slice_in_dim(
+                x_share, start, chunk_size, axis=0
+            )
+        )
+        zb, relu_b = _cdf_relu_output_block(
+            cb,
+            eb,
+            gb,
+            hb,
+            rb,
+            lay,
+            is_rank0,
+            x_share=xb,
+            g_col_offset=0,
+        )
+        return (
+            jax.lax.dynamic_update_slice_in_dim(z_acc, zb, start, axis=0),
+            jax.lax.dynamic_update_slice_in_dim(r_acc, relu_b, start, axis=0),
+        )
+
+    if n_full > 0:
+        z_out, r_out = jax.lax.fori_loop(0, n_full, body, (z_out, r_out))
+    if tail > 0:
+        start = n_full * chunk_size
+        zb, relu_b = _cdf_relu_output_block(
+            c[start:],
+            e[start:],
+            g_share[start:, g_col_offset : g_col_offset + cols_needed],
+            None if h_share is None else h_share[start:],
+            r_share[start:],
+            lay,
+            is_rank0,
+            x_share=None if x_share is None else x_share[start:],
+            g_col_offset=0,
+        )
+        z_out = z_out.at[start:].set(zb)
+        r_out = r_out.at[start:].set(relu_b)
+    return z_out, r_out
+
+
+def cdf_relu_output_shares(
+    c,
+    e,
+    g_share,
+    h_share,
+    r_share,
+    lay: LayoutV2,
+    is_rank0: bool,
+    x_share=None,
+    g_col_offset: int = 0,
+):
+    """Local round-2 step for fused 2-round ReLU without Beaver multiplication.
+
+    Returns:
+        (z_share, relu_share): arithmetic shares of [x < 0] and max(0, x).
+    """
+    chunk_size = int(_ONEHOT_EVAL_CHUNK)
+    if chunk_size <= 0 or c.shape[0] <= chunk_size:
+        return _cdf_relu_output_block(
+            c,
+            e,
+            g_share,
+            h_share,
+            r_share,
+            lay,
+            is_rank0,
+            x_share=x_share,
+            g_col_offset=g_col_offset,
+        )
+    return _cdf_relu_output_chunked(
+        c,
+        e,
+        g_share,
+        h_share,
+        r_share,
+        lay,
+        is_rank0,
+        x_share,
+        g_col_offset,
+        chunk_size,
+    )
 
 
 @functools.partial(jax.jit, static_argnames=("lay", "is_rank0"))
@@ -809,29 +1059,181 @@ def f2_output_xor_share(c, e, g_packed_share, lay: LayoutV2, is_rank0: bool):
 
 
 @functools.partial(jax.jit, static_argnames=("lay",))
-def cdf_multi_masked_bits(c_list, cdf_share, m_multi_share, lay: LayoutV2):
-    """Shared-r round-1 step with independent masks per threshold."""
+def _cdf_multi_masked_bits_block(
+    c_list, cdf_share, m_multi_share, lay: LayoutV2
+):
     return jnp.stack(
         [
-            cdf_masked_bits(c_list[t], cdf_share, m_multi_share[:, t], lay)
+            _cdf_masked_bits_block(
+                c_list[t], cdf_share, m_multi_share[:, t], lay
+            )
             for t in range(len(c_list))
         ],
         axis=0,
     )
 
 
-@functools.partial(jax.jit, static_argnames=("lay", "is_rank0"))
+@functools.partial(jax.jit, static_argnames=("lay", "chunk_size"))
+def _cdf_multi_masked_bits_chunked(
+    c_list, cdf_share, m_multi_share, lay: LayoutV2, chunk_size: int
+):
+    k_thresh = len(c_list)
+    n = c_list[0].shape[0]
+    n_full = n // chunk_size
+    tail = n % chunk_size
+    out = jnp.zeros((k_thresh, n, lay.nvars), dtype=DATATYPE)
+
+    def body(i, acc):
+        start = i * chunk_size
+        cb_list = [
+            jax.lax.dynamic_slice_in_dim(ct, start, chunk_size, axis=0)
+            for ct in c_list
+        ]
+        cdf_b = jax.lax.dynamic_slice(
+            cdf_share, (start, 0), (chunk_size, lay.total_words)
+        )
+        mb = jax.lax.dynamic_slice_in_dim(
+            m_multi_share, start, chunk_size, axis=0
+        )
+        res = _cdf_multi_masked_bits_block(cb_list, cdf_b, mb, lay)
+        return jax.lax.dynamic_update_slice_in_dim(acc, res, start, axis=1)
+
+    if n_full > 0:
+        out = jax.lax.fori_loop(0, n_full, body, out)
+    if tail > 0:
+        start = n_full * chunk_size
+        res = _cdf_multi_masked_bits_block(
+            [ct[start:] for ct in c_list],
+            cdf_share[start:, : lay.total_words],
+            m_multi_share[start:],
+            lay,
+        )
+        out = out.at[:, start:, :].set(res)
+    return out
+
+
+def cdf_multi_masked_bits(c_list, cdf_share, m_multi_share, lay: LayoutV2):
+    """Shared-r round-1 step with independent masks per threshold."""
+    if not c_list:
+        return jnp.zeros((0, cdf_share.shape[0], lay.nvars), dtype=DATATYPE)
+    chunk_size = int(_ONEHOT_EVAL_CHUNK)
+    if chunk_size <= 0 or c_list[0].shape[0] <= chunk_size:
+        return _cdf_multi_masked_bits_block(
+            c_list, cdf_share, m_multi_share, lay
+        )
+    return _cdf_multi_masked_bits_chunked(
+        c_list, cdf_share, m_multi_share, lay, chunk_size
+    )
+
+
+@functools.partial(jax.jit, static_argnames=("lay", "is_rank0", "col_offset"))
+def _cdf_multi_output_block(
+    c_list,
+    e_stack,
+    g_concat_share,
+    lay: LayoutV2,
+    is_rank0: bool,
+    col_offset: int = 0,
+):
+    m_len = len(lay.monos)
+    return jnp.stack(
+        [
+            _cdf_output_share_block(
+                c_list[t],
+                e_stack[t],
+                g_concat_share,
+                lay,
+                is_rank0,
+                col_offset=col_offset + t * m_len,
+            )
+            for t in range(len(c_list))
+        ],
+        axis=0,
+    )
+
+
+@functools.partial(
+    jax.jit, static_argnames=("lay", "is_rank0", "col_offset", "chunk_size")
+)
+def _cdf_multi_output_chunked(
+    c_list,
+    e_stack,
+    g_concat_share,
+    lay: LayoutV2,
+    is_rank0: bool,
+    col_offset: int,
+    chunk_size: int,
+):
+    k_thresh = len(c_list)
+    n = c_list[0].shape[0]
+    m_len = len(lay.monos)
+    n_full = n // chunk_size
+    tail = n % chunk_size
+    out = jnp.zeros((k_thresh, n), dtype=DATATYPE)
+
+    def body(i, acc):
+        start = i * chunk_size
+        cb_list = [
+            jax.lax.dynamic_slice_in_dim(ct, start, chunk_size, axis=0)
+            for ct in c_list
+        ]
+        eb = jax.lax.dynamic_slice_in_dim(e_stack, start, chunk_size, axis=1)
+        gb = jax.lax.dynamic_slice(
+            g_concat_share,
+            (start, col_offset),
+            (chunk_size, k_thresh * m_len),
+        )
+        res = _cdf_multi_output_block(
+            cb_list, eb, gb, lay, is_rank0, col_offset=0
+        )
+        return jax.lax.dynamic_update_slice_in_dim(acc, res, start, axis=1)
+
+    if n_full > 0:
+        out = jax.lax.fori_loop(0, n_full, body, out)
+    if tail > 0:
+        start = n_full * chunk_size
+        res = _cdf_multi_output_block(
+            [ct[start:] for ct in c_list],
+            e_stack[:, start:, :],
+            g_concat_share[start:, col_offset : col_offset + k_thresh * m_len],
+            lay,
+            is_rank0,
+            col_offset=0,
+        )
+        out = out.at[:, start:].set(res)
+    return out
+
+
 def cdf_multi_output_shares(
-    c_list, e_stack, g_concat_share, lay: LayoutV2, is_rank0: bool
+    c_list,
+    e_stack,
+    g_concat_share,
+    lay: LayoutV2,
+    is_rank0: bool,
+    col_offset: int = 0,
 ):
     """Evaluate output shares for K thresholds sharing r and cdf."""
-    m_len = len(lay.monos)
-    out_list = []
-    for t in range(len(c_list)):
-        g_t = g_concat_share[:, t * m_len : (t + 1) * m_len]
-        out_t = cdf_output_share(c_list[t], e_stack[t], g_t, lay, is_rank0)
-        out_list.append(out_t)
-    return jnp.stack(out_list, axis=0)
+    if not c_list:
+        return jnp.zeros((0, g_concat_share.shape[0]), dtype=DATATYPE)
+    chunk_size = int(_ONEHOT_EVAL_CHUNK)
+    if chunk_size <= 0 or c_list[0].shape[0] <= chunk_size:
+        return _cdf_multi_output_block(
+            c_list,
+            e_stack,
+            g_concat_share,
+            lay,
+            is_rank0,
+            col_offset=col_offset,
+        )
+    return _cdf_multi_output_chunked(
+        c_list,
+        e_stack,
+        g_concat_share,
+        lay,
+        is_rank0,
+        col_offset,
+        chunk_size,
+    )
 
 
 def v2_ltz_abs_lt_width(lay: LayoutV2, with_neg: bool = False) -> int:
@@ -862,16 +1264,69 @@ def cdf_ltz_abs_lt_dealer_material(
 
 
 @functools.partial(jax.jit, static_argnames=("lay",))
-def cdf_ltz_abs_lt_masked_bits(c, w_int, cdf_share, m_3_share, lay: LayoutV2):
-    """Evaluate masked bits for (x < 0, x < w, x <= -w) in 1 round."""
+def _cdf_ltz_abs_lt_masked_bits_block(
+    c, w_int, cdf_share, m_3_share, lay: LayoutV2
+):
     w_i64 = jnp.asarray(w_int, dtype=DATATYPE)
     w_m1 = jnp.asarray(w_int - 1, dtype=DATATYPE)
     c_list = [c, c - w_i64, c + w_m1]
-    return cdf_multi_masked_bits(c_list, cdf_share, m_3_share, lay)
+    return _cdf_multi_masked_bits_block(c_list, cdf_share, m_3_share, lay)
 
 
-@functools.partial(jax.jit, static_argnames=("lay", "is_rank0", "with_neg"))
-def cdf_ltz_abs_lt_output_shares(
+@functools.partial(jax.jit, static_argnames=("lay", "chunk_size"))
+def _cdf_ltz_abs_lt_masked_bits_chunked(
+    c, w_int, cdf_share, m_3_share, lay: LayoutV2, chunk_size: int
+):
+    n = c.shape[0]
+    n_full = n // chunk_size
+    tail = n % chunk_size
+    out = jnp.zeros((3, n, lay.nvars), dtype=DATATYPE)
+    w_i64 = jnp.asarray(w_int, dtype=DATATYPE)
+    w_m1 = jnp.asarray(w_int - 1, dtype=DATATYPE)
+
+    def body(i, acc):
+        start = i * chunk_size
+        cb = jax.lax.dynamic_slice_in_dim(c, start, chunk_size, axis=0)
+        cdf_b = jax.lax.dynamic_slice(
+            cdf_share, (start, 0), (chunk_size, lay.total_words)
+        )
+        mb = jax.lax.dynamic_slice_in_dim(m_3_share, start, chunk_size, axis=0)
+        res = _cdf_multi_masked_bits_block(
+            [cb, cb - w_i64, cb + w_m1], cdf_b, mb, lay
+        )
+        return jax.lax.dynamic_update_slice_in_dim(acc, res, start, axis=1)
+
+    if n_full > 0:
+        out = jax.lax.fori_loop(0, n_full, body, out)
+    if tail > 0:
+        start = n_full * chunk_size
+        ct = c[start:]
+        res = _cdf_multi_masked_bits_block(
+            [ct, ct - w_i64, ct + w_m1],
+            cdf_share[start:, : lay.total_words],
+            m_3_share[start:],
+            lay,
+        )
+        out = out.at[:, start:, :].set(res)
+    return out
+
+
+def cdf_ltz_abs_lt_masked_bits(c, w_int, cdf_share, m_3_share, lay: LayoutV2):
+    """Evaluate masked bits for (x < 0, x < w, x <= -w) in 1 round."""
+    chunk_size = int(_ONEHOT_EVAL_CHUNK)
+    if chunk_size <= 0 or c.shape[0] <= chunk_size:
+        return _cdf_ltz_abs_lt_masked_bits_block(
+            c, w_int, cdf_share, m_3_share, lay
+        )
+    return _cdf_ltz_abs_lt_masked_bits_chunked(
+        c, w_int, cdf_share, m_3_share, lay, chunk_size
+    )
+
+
+@functools.partial(
+    jax.jit, static_argnames=("lay", "is_rank0", "with_neg", "col_offset")
+)
+def _cdf_ltz_abs_lt_output_block(
     c,
     w_int,
     e_3,
@@ -880,21 +1335,34 @@ def cdf_ltz_abs_lt_output_shares(
     lay: LayoutV2,
     is_rank0: bool,
     with_neg: bool = False,
+    col_offset: int = 0,
 ):
     """Reconstruct output shares for (ltz, check[, neg_part])."""
     m_len = len(lay.monos)
     w_i64 = jnp.asarray(w_int, dtype=DATATYPE)
     w_m1 = jnp.asarray(w_int - 1, dtype=DATATYPE)
-    g0 = blk_rest_share[:, :m_len]
-    g1 = blk_rest_share[:, m_len : 2 * m_len]
-    g2 = blk_rest_share[:, 2 * m_len : 3 * m_len]
 
-    z1 = cdf_output_share(c - w_i64, e_3[1], g1, lay, is_rank0)
-    z2 = cdf_output_share(c + w_m1, e_3[2], g2, lay, is_rank0)
+    z1 = _cdf_output_share_block(
+        c - w_i64,
+        e_3[1],
+        blk_rest_share,
+        lay,
+        is_rank0,
+        col_offset=col_offset + m_len,
+    )
+    z2 = _cdf_output_share_block(
+        c + w_m1,
+        e_3[2],
+        blk_rest_share,
+        lay,
+        is_rank0,
+        col_offset=col_offset + 2 * m_len,
+    )
     check = z1 - z2
 
     if with_neg:
-        h0 = blk_rest_share[:, 3 * m_len : 4 * m_len]
+        g0 = blk_rest_share[:, col_offset : col_offset + m_len]
+        h0 = blk_rest_share[:, col_offset + 3 * m_len : col_offset + 4 * m_len]
         e_adj = _adjust_cdf_e(c, e_3[0], lay)
         alpha = _coeffs(e_adj, lay)
         a0 = alpha[:, 0]
@@ -913,5 +1381,160 @@ def cdf_ltz_abs_lt_output_shares(
         neg_part = c * z0 - rz
         return z0, check, neg_part
 
-    z0 = cdf_output_share(c, e_3[0], g0, lay, is_rank0)
+    z0 = _cdf_output_share_block(
+        c, e_3[0], blk_rest_share, lay, is_rank0, col_offset=col_offset
+    )
     return z0, check
+
+
+@functools.partial(
+    jax.jit,
+    static_argnames=(
+        "lay",
+        "is_rank0",
+        "with_neg",
+        "col_offset",
+        "chunk_size",
+    ),
+)
+def _cdf_ltz_abs_lt_output_chunked(
+    c,
+    w_int,
+    e_3,
+    blk_rest_share,
+    r_share,
+    lay: LayoutV2,
+    is_rank0: bool,
+    with_neg: bool,
+    col_offset: int,
+    chunk_size: int,
+):
+    n = c.shape[0]
+    m_len = len(lay.monos)
+    cols_needed = (4 if with_neg else 3) * m_len
+    n_full = n // chunk_size
+    tail = n % chunk_size
+    z0_out = jnp.zeros((n,), dtype=DATATYPE)
+    chk_out = jnp.zeros((n,), dtype=DATATYPE)
+    neg_out = jnp.zeros((n,), dtype=DATATYPE) if with_neg else None
+
+    def body(i, acc):
+        start = i * chunk_size
+        cb = jax.lax.dynamic_slice_in_dim(c, start, chunk_size, axis=0)
+        eb = jax.lax.dynamic_slice_in_dim(e_3, start, chunk_size, axis=1)
+        bb = jax.lax.dynamic_slice(
+            blk_rest_share, (start, col_offset), (chunk_size, cols_needed)
+        )
+        rb = jax.lax.dynamic_slice_in_dim(r_share, start, chunk_size, axis=0)
+        res = _cdf_ltz_abs_lt_output_block(
+            cb,
+            w_int,
+            eb,
+            bb,
+            rb,
+            lay,
+            is_rank0,
+            with_neg=with_neg,
+            col_offset=0,
+        )
+        if with_neg:
+            z_acc, c_acc, n_acc = acc
+            return (
+                jax.lax.dynamic_update_slice_in_dim(
+                    z_acc, res[0], start, axis=0
+                ),
+                jax.lax.dynamic_update_slice_in_dim(
+                    c_acc, res[1], start, axis=0
+                ),
+                jax.lax.dynamic_update_slice_in_dim(
+                    n_acc, res[2], start, axis=0
+                ),
+            )
+        z_acc, c_acc = acc
+        return (
+            jax.lax.dynamic_update_slice_in_dim(z_acc, res[0], start, axis=0),
+            jax.lax.dynamic_update_slice_in_dim(c_acc, res[1], start, axis=0),
+        )
+
+    if with_neg:
+        carry = (z0_out, chk_out, neg_out)
+        if n_full > 0:
+            carry = jax.lax.fori_loop(0, n_full, body, carry)
+        z0_out, chk_out, neg_out = carry
+        if tail > 0:
+            start = n_full * chunk_size
+            zb, cb_res, nb = _cdf_ltz_abs_lt_output_block(
+                c[start:],
+                w_int,
+                e_3[:, start:, :],
+                blk_rest_share[start:, col_offset : col_offset + cols_needed],
+                r_share[start:],
+                lay,
+                is_rank0,
+                with_neg=True,
+                col_offset=0,
+            )
+            z0_out = z0_out.at[start:].set(zb)
+            chk_out = chk_out.at[start:].set(cb_res)
+            neg_out = neg_out.at[start:].set(nb)
+        return z0_out, chk_out, neg_out
+
+    carry = (z0_out, chk_out)
+    if n_full > 0:
+        carry = jax.lax.fori_loop(0, n_full, body, carry)
+    z0_out, chk_out = carry
+    if tail > 0:
+        start = n_full * chunk_size
+        zb, cb_res = _cdf_ltz_abs_lt_output_block(
+            c[start:],
+            w_int,
+            e_3[:, start:, :],
+            blk_rest_share[start:, col_offset : col_offset + cols_needed],
+            r_share[start:],
+            lay,
+            is_rank0,
+            with_neg=False,
+            col_offset=0,
+        )
+        z0_out = z0_out.at[start:].set(zb)
+        chk_out = chk_out.at[start:].set(cb_res)
+    return z0_out, chk_out
+
+
+def cdf_ltz_abs_lt_output_shares(
+    c,
+    w_int,
+    e_3,
+    blk_rest_share,
+    r_share,
+    lay: LayoutV2,
+    is_rank0: bool,
+    with_neg: bool = False,
+    col_offset: int = 0,
+):
+    """Reconstruct output shares for (ltz, check[, neg_part])."""
+    chunk_size = int(_ONEHOT_EVAL_CHUNK)
+    if chunk_size <= 0 or c.shape[0] <= chunk_size:
+        return _cdf_ltz_abs_lt_output_block(
+            c,
+            w_int,
+            e_3,
+            blk_rest_share,
+            r_share,
+            lay,
+            is_rank0,
+            with_neg=with_neg,
+            col_offset=col_offset,
+        )
+    return _cdf_ltz_abs_lt_output_chunked(
+        c,
+        w_int,
+        e_3,
+        blk_rest_share,
+        r_share,
+        lay,
+        is_rank0,
+        with_neg,
+        col_offset,
+        chunk_size,
+    )

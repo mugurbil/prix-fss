@@ -406,6 +406,7 @@ def _timed(fn, repeats, c, ref=None):
             w_out = fn()
             _block_until_ready(w_out)
         del w_out, pre
+        gc.collect()
     st = {
         k: []
         for k in (
@@ -445,6 +446,8 @@ def _timed(fn, repeats, c, ref=None):
             pre = None
         _block_until_ready(out)
         st["time_samples"].append(time.perf_counter() - t0)
+        if ONLINE_ONLY:
+            gc.collect()
         st["rounds_samples"].append(int(c.comm_rounds))
         st["online_bytes_1p_samples"].append(int(c.comm_bytes))
         if not ONLINE_ONLY:

@@ -497,9 +497,17 @@ def _onehot_cmp(x, kind, nbits=None, widen=False):
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
     c = comm.get().all_reduce(x_flat + r.share)  # round 1: x + r
     c = to_jax(c, dtype=DATATYPE)
-    cdf, g = onehot_cmp.split_v2_material(blk.share, lay)
-    e = fss.reveal_packed_bits(onehot_cmp.cdf_masked_bits(c, cdf, m.share, lay))
-    z = onehot_cmp.cdf_output_share(c, e, g, lay, comm.get().get_rank() == 0)
+    e = fss.reveal_packed_bits(
+        onehot_cmp.cdf_masked_bits(c, blk.share, m.share, lay)
+    )
+    z = onehot_cmp.cdf_output_share(
+        c,
+        e,
+        blk.share,
+        lay,
+        comm.get().get_rank() == 0,
+        col_offset=lay.total_words,
+    )
     return Array.from_shares(
         z.reshape(shape),
         precision=0,
@@ -541,19 +549,19 @@ def _onehot_relu(x, return_ltz: bool = False):
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
     c = comm.get().all_reduce(x_flat + r.share)  # round 1: x + r (8 B/elem)
     c = to_jax(c, dtype=DATATYPE)
-    cdf, g, h = onehot_cmp.split_v2_material(
-        blk.share, lay, include_fused_relu=True
+    e = fss.reveal_packed_bits(
+        onehot_cmp.cdf_masked_bits(c, blk.share, m.share, lay)
     )
-    e = fss.reveal_packed_bits(onehot_cmp.cdf_masked_bits(c, cdf, m.share, lay))
     z, relu_sh = onehot_cmp.cdf_relu_output_shares(
         c,
         e,
-        g,
-        h,
+        blk.share,
+        None,
         r.share,
         lay,
         comm.get().get_rank() == 0,
         x_share=x_flat,
+        g_col_offset=lay.total_words,
     )
     relu_arr = Array.from_shares(
         relu_sh.reshape(shape),
@@ -613,19 +621,19 @@ def _onehot_ltz_and_abs_lt(x, width, return_neg_part: bool = False):
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
     c = comm.get().all_reduce(x_flat + r.share)  # round 1: x + r
     c = to_jax(c, dtype=DATATYPE)
-    cdf, rest = blk.share[:, : lay.total_words], blk.share[:, lay.total_words :]
     e_3 = fss.reveal_packed_bits(
-        onehot_cmp.cdf_ltz_abs_lt_masked_bits(c, w_int, cdf, m.share, lay)
+        onehot_cmp.cdf_ltz_abs_lt_masked_bits(c, w_int, blk.share, m.share, lay)
     )
     out = onehot_cmp.cdf_ltz_abs_lt_output_shares(
         c,
         w_int,
         e_3,
-        rest,
+        blk.share,
         r.share,
         lay,
         comm.get().get_rank() == 0,
         with_neg=return_neg_part,
+        col_offset=lay.total_words,
     )
     if return_neg_part:
         z0, check, neg_part = out
@@ -703,13 +711,16 @@ def _onehot_lt_multi(
     c = comm.get().all_reduce(x_flat + r.share)  # round 1: single x + r opening
     c = to_jax(c, dtype=DATATYPE)
     c_list = [c - jnp.int64(t_i) for t_i in thr_ints]
-    cdf = blk.share[:, : lay.total_words]
-    g_concat = blk.share[:, lay.total_words :]
     e_stack = fss.reveal_packed_bits(
-        onehot_cmp.cdf_multi_masked_bits(c_list, cdf, m.share, lay)
+        onehot_cmp.cdf_multi_masked_bits(c_list, blk.share, m.share, lay)
     )
     out_shares = onehot_cmp.cdf_multi_output_shares(
-        c_list, e_stack, g_concat, lay, comm.get().get_rank() == 0
+        c_list,
+        e_stack,
+        blk.share,
+        lay,
+        comm.get().get_rank() == 0,
+        col_offset=lay.total_words,
     )  # shape (k_thresh, n)
     return Array.from_shares(
         out_shares.reshape(out_shape),
@@ -840,24 +851,24 @@ def _exact_truncmod_with_onehot_cmp(
         )
     rem_share = lut_in.share - q_share * jnp.int64(1 << m_i)
     ringprobe.record("cmp", rem_share)
-    cdf_cmp = blk_cmp.share[:, : lay_cmp.total_words]
-    rest_cmp = blk_cmp.share[:, lay_cmp.total_words :]
     if cmp_mode in ("ltz_abs_lt_neg", "ltz_abs_lt"):
         cmp_bits = onehot_cmp.cdf_ltz_abs_lt_masked_bits(
-            c_cmp, w_int, cdf_cmp, m_cmp.share, lay_cmp
+            c_cmp, w_int, blk_cmp.share, m_cmp.share, lay_cmp
         )
     else:
         c_list = [c_cmp - jnp.int64(t_i) for t_i in thr_ints]
         cmp_bits = onehot_cmp.cdf_multi_masked_bits(
-            c_list, cdf_cmp, m_cmp.share, lay_cmp
+            c_list, blk_cmp.share, m_cmp.share, lay_cmp
         )
 
     # Round 2: launch both async collectives before waiting
     rem_flat = to_jax(rem_share, dtype=DATATYPE).reshape(-1)
     h_cmp2 = fss.reveal_packed_bits(cmp_bits, async_op=True)
+    del cmp_bits, m_cmp
     h_rem1 = comm.get().all_reduce(
         rem_flat + r_rem.share, op="sum", async_op=True
     )
+    del r_rem
     e_cmp = h_cmp2.wait()
     c_rem = to_jax(h_rem1.wait(), dtype=DATATYPE)
 
@@ -867,12 +878,14 @@ def _exact_truncmod_with_onehot_cmp(
             c_cmp,
             w_int,
             e_cmp,
-            rest_cmp,
+            blk_cmp.share,
             r_cmp.share,
             lay_cmp,
             is_rank0,
             with_neg=True,
+            col_offset=lay_cmp.total_words,
         )
+        del blk_cmp, r_cmp, e_cmp, c_cmp
         cmp_out = (
             Array.from_shares(
                 z0.reshape(shape_cmp),
@@ -898,12 +911,14 @@ def _exact_truncmod_with_onehot_cmp(
             c_cmp,
             w_int,
             e_cmp,
-            rest_cmp,
+            blk_cmp.share,
             r_cmp.share,
             lay_cmp,
             is_rank0,
             with_neg=False,
+            col_offset=lay_cmp.total_words,
         )
+        del blk_cmp, r_cmp, e_cmp, c_cmp
         cmp_out = (
             Array.from_shares(
                 z0.reshape(shape_cmp),
@@ -920,8 +935,14 @@ def _exact_truncmod_with_onehot_cmp(
         )
     else:
         out_sh = onehot_cmp.cdf_multi_output_shares(
-            c_list, e_cmp, rest_cmp, lay_cmp, is_rank0
+            c_list,
+            e_cmp,
+            blk_cmp.share,
+            lay_cmp,
+            is_rank0,
+            col_offset=lay_cmp.total_words,
         )
+        del blk_cmp, r_cmp, e_cmp, c_cmp, c_list
         cmp_out = Array.from_shares(
             out_sh.reshape((k_thresh, *shape_cmp)),
             precision=0,
@@ -929,14 +950,23 @@ def _exact_truncmod_with_onehot_cmp(
             ptype=Ptype.arithmetic,
         )
 
-    cdf_rem, g_rem = onehot_cmp.split_v2_material(blk_rem.share, lay_rem)
-    rem_bits = onehot_cmp.cdf_masked_bits(c_rem, cdf_rem, m_rem.share, lay_rem)
+    rem_bits = onehot_cmp.cdf_masked_bits(
+        c_rem, blk_rem.share, m_rem.share, lay_rem
+    )
+    del m_rem
 
     # Round 3: 1 collective
     e_rem = fss.reveal_packed_bits(rem_bits)
+    del rem_bits
     neg_flat = onehot_cmp.cdf_output_share(
-        c_rem, e_rem, g_rem, lay_rem, is_rank0
+        c_rem,
+        e_rem,
+        blk_rem.share,
+        lay_rem,
+        is_rank0,
+        col_offset=lay_rem.total_words,
     )
+    del blk_rem, e_rem, c_rem
     neg_share = neg_flat.reshape(shape_lut)
     msb_share = q_share - neg_share
     lsb_share = rem_share + neg_share * jnp.int64(1 << m_i)

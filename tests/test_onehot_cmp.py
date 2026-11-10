@@ -360,6 +360,212 @@ def _party_v2_multi(n_runs):
     return v, reconstructed, stacked_e
 
 
+def _party_v2_chunked_matches_unchunked():
+    """Verify chunked V2 kernels match unchunked bit-for-bit."""
+    import jax.numpy as jnp
+
+    from prix import fss
+
+    comm = prix.comm.get()
+    rank = comm.get_rank()
+    n = 53
+    nbits = 48
+    lay_lt = oc.balanced_layout("ltz", nbits, max_chunk=10)
+    lay_eq = oc.balanced_layout("eqz", nbits, max_chunk=10)
+    rng = np.random.default_rng(123)
+
+    v = rng.integers(-(1 << 40), 1 << 40, size=n, dtype=np.int64)
+    v[0] = 0
+    v[17] = -1
+    v[52] = 1
+    r_clear = rng.integers(0, 1 << 64, size=n, dtype=np.uint64).view(np.int64)
+    r_v = rng.integers(0, 1 << 64, size=n, dtype=np.uint64).view(np.int64)
+    r_r = rng.integers(0, 1 << 64, size=n, dtype=np.uint64).view(np.int64)
+    v_s = jnp.asarray(v - r_v if rank == 0 else r_v, dtype=jnp.int64)
+    r_s = jnp.asarray(r_clear - r_r if rank == 0 else r_r, dtype=jnp.int64)
+    c = jnp.asarray(comm.all_reduce(v_s + r_s), dtype=jnp.int64)
+
+    # 1. ltz + fused relu (both unpacked and packed col_offset)
+    m_lt = rng.integers(0, 1 << lay_lt.nvars, size=n, dtype=np.int64)
+    r_m_lt = rng.integers(0, 1 << lay_lt.nvars, size=n, dtype=np.int64)
+    m_lt_s = jnp.asarray(
+        m_lt ^ r_m_lt if rank == 0 else r_m_lt, dtype=jnp.int64
+    )
+    blk_relu = oc.cdf_dealer_material(
+        r_clear, m_lt, lay_lt, include_fused_relu=True
+    )
+    r_blk_relu = rng.integers(
+        0, 1 << 64, size=blk_relu.shape, dtype=np.uint64
+    ).view(np.int64)
+    blk_relu_s = (
+        oc.combine_v2_shares(
+            blk_relu, r_blk_relu, lay_lt, include_fused_relu=True
+        )
+        if rank == 0
+        else jnp.asarray(r_blk_relu, dtype=jnp.int64)
+    )
+    cdf_lt, g_lt, h_lt = oc.split_v2_material(
+        blk_relu_s, lay_lt, include_fused_relu=True
+    )
+
+    # 2. eqz
+    m_eq = rng.integers(0, 1 << lay_eq.nvars, size=n, dtype=np.int64)
+    r_m_eq = rng.integers(0, 1 << lay_eq.nvars, size=n, dtype=np.int64)
+    m_eq_s = jnp.asarray(
+        m_eq ^ r_m_eq if rank == 0 else r_m_eq, dtype=jnp.int64
+    )
+    blk_eq = oc.cdf_dealer_material(r_clear, m_eq, lay_eq)
+    r_blk_eq = rng.integers(
+        0, 1 << 64, size=blk_eq.shape, dtype=np.uint64
+    ).view(np.int64)
+    blk_eq_s = (
+        oc.combine_v2_shares(blk_eq, r_blk_eq, lay_eq)
+        if rank == 0
+        else jnp.asarray(r_blk_eq, dtype=jnp.int64)
+    )
+    cdf_eq, g_eq = oc.split_v2_material(blk_eq_s, lay_eq)
+
+    # 3. multi-threshold
+    thresholds = (-1000, 0, 1000)
+    c_list = [c - jnp.int64(t) for t in thresholds]
+    m_multi = rng.integers(0, 1 << lay_lt.nvars, size=(n, 3), dtype=np.int64)
+    r_multi = rng.integers(0, 1 << lay_lt.nvars, size=(n, 3), dtype=np.int64)
+    m_multi_s = jnp.asarray(
+        m_multi ^ r_multi if rank == 0 else r_multi, dtype=jnp.int64
+    )
+    blk_multi = oc.cdf_multi_dealer_material(r_clear, m_multi, lay_lt)
+    r_blk_multi = rng.integers(
+        0, 1 << 64, size=blk_multi.shape, dtype=np.uint64
+    ).view(np.int64)
+    blk_multi_s = (
+        oc.combine_v2_shares(blk_multi, r_blk_multi, lay_lt)
+        if rank == 0
+        else jnp.asarray(r_blk_multi, dtype=jnp.int64)
+    )
+
+    # 4. ltz_abs_lt with_neg=True
+    w_int = 500
+    blk_neg = oc.cdf_ltz_abs_lt_dealer_material(
+        r_clear, m_multi, lay_lt, with_neg=True
+    )
+    r_blk_neg = rng.integers(
+        0, 1 << 64, size=blk_neg.shape, dtype=np.uint64
+    ).view(np.int64)
+    blk_neg_s = (
+        oc.combine_v2_shares(blk_neg, r_blk_neg, lay_lt)
+        if rank == 0
+        else jnp.asarray(r_blk_neg, dtype=jnp.int64)
+    )
+
+    def _eval_all():
+        e_lt = fss.reveal_packed_bits(
+            oc.cdf_masked_bits(c, cdf_lt, m_lt_s, lay_lt)
+        )
+        e_lt_p = fss.reveal_packed_bits(
+            oc.cdf_masked_bits(c, blk_relu_s, m_lt_s, lay_lt)
+        )
+        z_lt = oc.cdf_output_share(c, e_lt, g_lt, lay_lt, rank == 0)
+        z_lt_p = oc.cdf_output_share(
+            c,
+            e_lt_p,
+            blk_relu_s,
+            lay_lt,
+            rank == 0,
+            col_offset=lay_lt.total_words,
+        )
+
+        e_eq = fss.reveal_packed_bits(
+            oc.cdf_masked_bits(c, cdf_eq, m_eq_s, lay_eq)
+        )
+        z_eq = oc.cdf_output_share(c, e_eq, g_eq, lay_eq, rank == 0)
+        z_eq_p = oc.cdf_output_share(
+            c, e_eq, blk_eq_s, lay_eq, rank == 0, col_offset=lay_eq.total_words
+        )
+
+        zr_u, rl_u = oc.cdf_relu_output_shares(
+            c, e_lt, g_lt, h_lt, r_s, lay_lt, rank == 0
+        )
+        zr_p, rl_p = oc.cdf_relu_output_shares(
+            c,
+            e_lt,
+            blk_relu_s,
+            None,
+            r_s,
+            lay_lt,
+            rank == 0,
+            x_share=v_s,
+            g_col_offset=lay_lt.total_words,
+        )
+
+        em_b = oc.cdf_multi_masked_bits(c_list, blk_multi_s, m_multi_s, lay_lt)
+        em = fss.reveal_packed_bits(em_b)
+        zm = oc.cdf_multi_output_shares(
+            c_list,
+            em,
+            blk_multi_s,
+            lay_lt,
+            rank == 0,
+            col_offset=lay_lt.total_words,
+        )
+
+        en_b = oc.cdf_ltz_abs_lt_masked_bits(
+            c, w_int, blk_neg_s, m_multi_s, lay_lt
+        )
+        en = fss.reveal_packed_bits(en_b)
+        a_no = oc.cdf_ltz_abs_lt_output_shares(
+            c,
+            w_int,
+            en,
+            blk_neg_s[:, lay_lt.total_words :],
+            r_s,
+            lay_lt,
+            rank == 0,
+            with_neg=False,
+        )
+        a_neg = oc.cdf_ltz_abs_lt_output_shares(
+            c,
+            w_int,
+            en,
+            blk_neg_s,
+            r_s,
+            lay_lt,
+            rank == 0,
+            with_neg=True,
+            col_offset=lay_lt.total_words,
+        )
+        return dict(
+            e_lt=np.asarray(e_lt),
+            e_lt_p=np.asarray(e_lt_p),
+            z_lt=np.asarray(z_lt),
+            z_lt_p=np.asarray(z_lt_p),
+            e_eq=np.asarray(e_eq),
+            z_eq=np.asarray(z_eq),
+            z_eq_p=np.asarray(z_eq_p),
+            zr_u=np.asarray(zr_u),
+            rl_u=np.asarray(rl_u),
+            zr_p=np.asarray(zr_p),
+            rl_p=np.asarray(rl_p),
+            em_b=np.asarray(em_b),
+            zm=np.asarray(zm),
+            en_b=np.asarray(en_b),
+            a_no0=np.asarray(a_no[0]),
+            a_no1=np.asarray(a_no[1]),
+            a_neg0=np.asarray(a_neg[0]),
+            a_neg1=np.asarray(a_neg[1]),
+            a_neg2=np.asarray(a_neg[2]),
+        )
+
+    old_chunk = oc._ONEHOT_EVAL_CHUNK
+    try:
+        oc._ONEHOT_EVAL_CHUNK = 1 << 15
+        unchunked = _eval_all()
+        oc._ONEHOT_EVAL_CHUNK = 17
+        chunked = _eval_all()
+    finally:
+        oc._ONEHOT_EVAL_CHUNK = old_chunk
+    return unchunked, chunked
+
+
 def _party_fused_relu_rounds(n=128):
     """Return communication stats and output of fused relu and abs."""
     c = prix.comm.get()
@@ -600,6 +806,16 @@ class TestOneHotComparison(unittest.TestCase):
                 )
                 self.assertEqual(cost_lt[0], 2)
                 self.assertEqual(cost_relu[0], 2)
+
+    def test_v2_chunked_kernels_match_unchunked(self):
+        """Chunked V2 kernels match unchunked outputs bit-for-bit."""
+        unchunked, chunked = _run(
+            _party_v2_chunked_matches_unchunked, overrides=SIM
+        )
+        for key in unchunked:
+            np.testing.assert_array_equal(
+                chunked[key], unchunked[key], err_msg=key
+            )
 
     def test_v2_multi_threshold_exact_and_joint_uniformity(self):
         """Verify multi-threshold output exactness and joint mask fairness."""
