@@ -29,6 +29,7 @@ def _lut_party(chunk):
         return orig(fn, n, ch, per_elem, **st)
 
     wave._map_chunks = spy  # every LUT path calls the wave-module name
+    prix.cfg.functions.inv_sqrt.method = "bior_scaled"  # fss uses a spline
     xs = (
         np.random.default_rng(0)
         .uniform(0.05, 50, size=(2000,))
@@ -65,7 +66,7 @@ class TestChunkedLut(unittest.TestCase):
             any(n > ch for n, ch in calls),
             "the LUT was not evaluated in chunks",
         )
-        # fss inv_sqrt uses 10-bit bior tables; worst case is ~1.1e-3 near
+        # bior_scaled inv_sqrt on fss's Wave LUTs; worst case is ~1.1e-3 near
         # the bottom window (x ~ 0.15).
         self.assertLess(err_chunk, 1.5e-3)
         self.assertLess(abs(err_chunk - err_full), 5e-4)

@@ -105,6 +105,7 @@ METHOD_KEYS = {
             "haar_sampling",
         ),
         "float_lut": ("mantissa_bits", "float_max_bits"),
+        "fusefss": ("lut_max_bits", "spline_input_bits"),
         "NR": ("nr_iters", "nr_initial"),
         "spu": ("spu_iters", "spu_max_bits"),
         "fission": (),

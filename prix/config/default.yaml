@@ -65,6 +65,7 @@ functions:
     haar_size_bits: 16
     bior_size_bits: 12       # 2^12 knots over [0, 2^16): spacing 16, minimax interpolation maintains full transformer fidelity
     lut_max_bits: 16
+    spline_input_bits: 30   # fusefss: one exact-grid spline gate, correct for x < 2^30 (saturating at 2^lut_max_bits); wrong at and above 2^30
     tailored_0_lut_max_bits: 0
     tailored_0_haar_size_bits: 12
     tailored_1_lut_max_bits: 8

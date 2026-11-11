@@ -668,6 +668,31 @@ def inv_sqrt(self):
                 [y_0 - y_1, x_hi**-0.5 - y_1, 2.0 ** (f / 2.0) - y_0]
             )
             return y_1 + (sel * vals).sum(0)
+    elif method == "fusefss":
+        from prix.fss import spline
+
+        f = int(cfg.encoder.precision_bits)
+        ringprobe.record_range(
+            "inv_sqrt.fusefss",
+            self,
+            2.0 ** (-f),
+            float(2**cfg.functions.inv_sqrt.spline_input_bits),
+        )
+        # The gate's 50-bit coefficient scale is too wide to defer whole:
+        # truncate to f + spline_scale_bits and let the next product
+        # (LayerNorm's diff * inv_std) absorb the rest.
+        s_cfg = getattr(cfg.encoder, "spline_scale_bits", None)
+        defer = (
+            bool(getattr(cfg.encoder, "spline_defer_shift", False))
+            and cfg.encoder.truncation == "egk"
+            and s_cfg is not None
+        )
+        return spline.spline_gate(
+            self,
+            "inv_sqrt",
+            spline.inv_sqrt_params(cfg.functions.inv_sqrt, f),
+            out_bits=int(s_cfg) if defer else 0,
+        )
     elif method == "float_lut":
         return _float_lut_inv_sqrt(self)
     elif method == "spu":

@@ -118,6 +118,7 @@ _METHOD_KEYS = {
         "bior": _BIOR,
         "bior_scaled": _RANGE_EXT,
         "float_lut": ("mantissa_bits",),
+        "fusefss": ("lut_max_bits", "spline_input_bits"),
         "NR": ("nr_iters", "nr_initial"),
         "spu": ("spu_iters", "spu_max_bits"),
         "fission": (),

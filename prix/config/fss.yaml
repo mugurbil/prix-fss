@@ -5,9 +5,10 @@
 # producing matmul's untruncated output (matmul_defer_shift). Reciprocal, log,
 # sqrt and trigonometry are first-order Chebyshev-node spline LUTs with
 # Wave's Grotto DPF + arithmetic DCF indexing and deferred output shift
-# (bior_scale_bits: 12, bior_defer_shift: True); inv_sqrt is 3-round
-# range-extended and saturating; products use [EGK+20] TruncPr; comparisons
-# are 48-bit DPF/DCF (fss_bits: 48).
+# (bior_scale_bits: 12, bior_defer_shift: True); inv_sqrt is a 2-round
+# saturating spline gate on the exact 2^-f grid (391 pieces, 16 B/elem
+# online); products use [EGK+20] TruncPr; comparisons are 48-bit DPF/DCF
+# (fss_bits: 48).
 encoder:
   precision_bits: 16
   truncation: "egk"
@@ -48,12 +49,9 @@ functions:
     bior_size_bits: 6
     lut_max_bits: 6
   inv_sqrt:
-    method: "bior_scaled"
-    range_scales: [20, 12, 6, 0]
-    saturate: True
-    window_endpoint_tables: True
-    bior_size_bits: 12
+    method: "fusefss"
     lut_max_bits: 16
+    spline_input_bits: 30
   sigmoid_tanh:
     method: "fusefss"
     spline_degree: 2

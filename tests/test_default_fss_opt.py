@@ -355,6 +355,40 @@ def _chacha_inv_sqrt_party():
     return rounds, comm_bytes, key_bytes_l128, np.asarray(y.reconstruct())
 
 
+_INV_SQRT_SPECIAL = [
+    0.0,
+    -1.0,
+    2.0**-16,
+    3 * 2.0**-16,
+    15 * 2.0**-16,
+    16 * 2.0**-16,
+    2.0**-4,
+    1.0 - 2.0**-16,
+    1.0,
+    15.99,
+    16.0,
+    1023.9,
+    1024.0,
+    65535.0,
+    65536.0,
+    1e5,
+    2.0**29,
+]
+
+
+def _inv_sqrt_party(v_np):
+    """Worker evaluating `inv_sqrt` with its rounds, bytes and precision."""
+    c = prix.comm.get()
+    v = prix.array(v_np, src=0)
+    c.set_verbosity(True)
+    c.reset_communication_stats()
+    y = v.inv_sqrt()
+    rounds = int(c.comm_rounds)
+    nbytes = int(c.comm_bytes)
+    c.set_verbosity(False)
+    return rounds, nbytes, int(y.precision), np.asarray(y.reconstruct())
+
+
 class TestDefaultFSSOptimizations(unittest.TestCase):
     """Regression test suite for default, fss, and fss_lut optimizations."""
 
@@ -594,6 +628,43 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             )
         self.assertEqual(len(outs), 1)
 
+    def test_fss_inv_sqrt_spline_gate(self):
+        """Test fss's 2-round exact-grid spline inv_sqrt under both dealers."""
+        rng = np.random.default_rng(3)
+        v_np = np.concatenate(
+            [_INV_SQRT_SPECIAL, 2.0 ** rng.uniform(-16, 16, 495)]
+        )
+        n = v_np.size
+        vq = np.round(v_np * 2.0**16) / 2.0**16
+        ref = np.where(vq >= 2.0**16, 2.0**-8, np.maximum(vq, 2.0**-16) ** -0.5)
+        for dlr in ("online", "simulated"):
+            for defer in (True, False):
+                with prix.cfg.temp_override({}):
+                    prix.cfg.load_config("fss")
+                    prix.cfg.encoder.spline_defer_shift = defer
+                    prix.cfg.mpc.dealer = dlr
+                    prix.cfg.mpc.simulated_dealer = dlr == "simulated"
+                    rounds, nbytes, prec, got = prix.run(
+                        _inv_sqrt_party, v_np, world_size=2, timeout=600
+                    )
+                tag = f"{dlr}/defer={defer}"
+                # 1 open of x + r and 1 TruncPr: 16 B/elem
+                self.assertEqual(rounds, 2, tag)
+                self.assertEqual(nbytes, 16 * n, tag)
+                self.assertEqual(prec, 30 if defer else 16, tag)
+                # Every input from 16 ULPs on within 1/16 ULP or 1e-5 relative,
+                # plus the TruncPr's rounding.
+                ulp = 2.0 ** -(30 if defer else 16)
+                tol = np.maximum(2.0**-16 * 0.0625 + ulp, 1e-5 * ref)
+                tiny = vq < 16 * 2.0**-16
+                np.testing.assert_array_less(
+                    np.abs(got - ref)[~tiny], tol[~tiny] + ulp, err_msg=tag
+                )
+                # x < 16 ULPs: exact constants (2^(f/2) for x < 1 ULP)
+                np.testing.assert_allclose(
+                    got[tiny], ref[tiny], atol=2 * ulp, rtol=0, err_msg=tag
+                )
+
     def test_baseline_presets_untouched(self):
         """Test wave and fusefss baseline presets preserve rounds and bytes."""
         with prix.cfg.temp_override({}):
@@ -669,7 +740,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             ln_rounds, ln_prec, ln_got = r["ln"]
             self.assertEqual(ln_prec, 16, f"{mode}/ln_prec")
             if mode == "fss":
-                self.assertEqual(ln_rounds, 9, f"{mode}/ln_rounds")
+                self.assertEqual(ln_rounds, 8, f"{mode}/ln_rounds")
             np.testing.assert_allclose(
                 ln_got, ln_ref, atol=1e-2, err_msg=f"{mode}/ln"
             )
@@ -1524,6 +1595,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                 prix.cfg.load_config("fss")
                 prix.cfg.mpc.fss_prg = "chacha12"
                 prix.cfg.mpc.prng = "chacha12"
+                prix.cfg.functions.inv_sqrt.method = "bior_scaled"
                 prix.cfg.functions.inv_sqrt.bior_size_bits = 6
                 prix.cfg.mpc.dealer = dlr
                 prix.cfg.mpc.simulated_dealer = dlr == "simulated"
@@ -1551,6 +1623,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         if prix.random.aes_available():
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config("fss")
+                prix.cfg.functions.inv_sqrt.method = "bior_scaled"
                 prix.cfg.functions.inv_sqrt.bior_size_bits = 6
                 prix.cfg.mpc.dealer = "simulated"
                 prix.cfg.mpc.simulated_dealer = True

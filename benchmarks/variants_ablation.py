@@ -94,6 +94,7 @@ _FSS_LUT = {
     "functions.silu.method": "bior",
     "functions.silu.bior_size_bits": 7,
     "functions.silu.lut_max_bits": 4,
+    "functions.inv_sqrt.method": "bior_scaled",
 }
 
 ABLATION_VARIANTS = {

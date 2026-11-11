@@ -622,6 +622,8 @@ def _pieces(fn_name, params, f, eff_frac):
     Overlaps interior fits by 1 coarse ULP (`delta`) so low-bit truncation
     carries fall cleanly into a fitted polynomial piece.
     """
+    if fn_name == "inv_sqrt":
+        return _inv_sqrt_pieces(params, f, eff_frac)
     d = int(params["degree"])
     edges = _edges(fn_name, params, eff_frac)
     lo, hi = float(edges[0]), float(edges[-1])
@@ -657,6 +659,120 @@ def _pieces(fn_name, params, f, eff_frac):
     hi_start = hi + delta if (fn_name == "exp" and delta > 0.0) else hi
     pieces.append((hi_start, hi, tail_hi))
     return pieces
+
+
+# Tolerance of `inv_sqrt` pieces: relative, or 1/16 of a precision-f ULP if
+# larger, so the output stays accurate below f bits when it keeps
+# `spline_scale_bits` extra bits for the next product.
+_INV_SQRT_REL_TOL = 1e-5
+_INV_SQRT_ABS_TOL_ULPS = 0.0625
+_INV_SQRT_EXACT_ULPS = 16
+
+
+def _inv_sqrt_fit_ok(a, b, coef, origin, f, scale, ref_fn):
+    """True if the quantized piece meets the tolerance on `[a, b)` (in ULPs)."""
+    n = b - a
+    xs = np.unique(
+        np.concatenate(
+            [np.linspace(a, b - 1, min(n, 129)).astype(np.int64), [a, b - 1]]
+        )
+    )
+    row = [
+        int(round(float(c) * 2.0 ** (scale - k * f)))
+        for k, c in enumerate(coef)
+    ]
+    z = [int(v) - origin for v in xs]
+    acc = []
+    for zz in z:
+        y = 0
+        for c in reversed(row):
+            y = y * zz + c
+        acc.append(y)
+    got = np.array([float(v) for v in acc]) * 2.0**-scale
+    ref = ref_fn(xs * 2.0**-f)
+    tol = np.maximum(_INV_SQRT_ABS_TOL_ULPS * 2.0**-f, _INV_SQRT_REL_TOL * ref)
+    return bool((np.abs(got - ref) <= tol).all())
+
+
+def _inv_sqrt_pieces(params, f, eff_frac):
+    """Pieces of the `inv_sqrt` spline gate on the exact `2^-f` grid.
+
+    `2^(f/2)` for `x < 1` ULP, exact constants on the first
+    `_INV_SQRT_EXACT_ULPS` ULPs, then greedy pieces up to `bound`, each the
+    widest one whose quantized degree-2 or degree-1 fit (centred origin)
+    stays within `_INV_SQRT_REL_TOL` (or 1/16 ULP), and `bound^(-1/2)`
+    from `bound` on. Degree 1 takes over where the `z^2` coefficient, at the
+    gate's shared scale, would round too coarsely for wide pieces. Every
+    comparison is exact (`frac_bits = f`), so the input mask's carries never
+    move a piece boundary.
+    """
+    if eff_frac != f:
+        raise ValueError("inv_sqrt spline gates need frac_bits = poly_bits = f")
+    scale = 2 * f + int(params["coeff_bits"])
+    hi_u = int(round(float(params["bound"]) * 2.0**f))
+    ulp = 2.0**-f
+
+    def fn(x):
+        return x**-0.5
+
+    pieces = [(-np.inf, 0.0, np.array([2.0 ** (f / 2.0)]))]
+    for u in range(1, _INV_SQRT_EXACT_ULPS):
+        pieces.append((u * ulp, u * ulp, np.array([fn(u * ulp)])))
+    a = _INV_SQRT_EXACT_ULPS
+    while a < hi_u:
+        best = None
+        for d in (2, 1):
+            ok, w = None, 1
+            while True:
+                b = min(a + w, hi_u)
+                o = (a + b) // 2
+                c = _fit(fn, a * ulp, b * ulp, o * ulp, d)
+                if not _inv_sqrt_fit_ok(a, b, c, o, f, scale, fn):
+                    break
+                ok = (b, o, c)
+                if b == hi_u:
+                    break
+                w *= 2
+            if ok is None:
+                continue
+            lo_b, hi_b = ok[0], min(a + w, hi_u)
+            while hi_b - lo_b > max(1, (lo_b - a) // 64):
+                mid = (lo_b + hi_b) // 2
+                o = (a + mid) // 2
+                c = _fit(fn, a * ulp, mid * ulp, o * ulp, d)
+                if _inv_sqrt_fit_ok(a, mid, c, o, f, scale, fn):
+                    lo_b, ok = mid, (mid, o, c)
+                else:
+                    hi_b = mid
+            if best is None or ok[0] > best[0]:
+                best = ok
+        if best is None:
+            raise ValueError(f"inv_sqrt: no piece meets the tolerance at {a}")
+        b, o, c = best
+        pieces.append((a * ulp, o * ulp, c))
+        a = b
+    pieces.append((hi_u * ulp, hi_u * ulp, np.array([fn(hi_u * ulp)])))
+    return pieces
+
+
+def inv_sqrt_params(fcfg, f):
+    """Spline parameters of `functions.inv_sqrt.method: fusefss`.
+
+    One exact-grid degree-2 gate (`frac_bits = poly_bits = f`) saturating at
+    `2^lut_max_bits`, with coefficient scale `58 - ceil(f / 2)` so the
+    largest output `2^(f/2)` fits the 62-bit TruncPr.
+    """
+    f = int(f)
+    scale = 58 - math.ceil(f / 2)
+    return {
+        "degree": 2,
+        "intervals": 0,
+        "bound": float(2.0 ** int(fcfg.lut_max_bits)),
+        "input_bits": int(fcfg.spline_input_bits),
+        "coeff_bits": scale - 2 * f,
+        "frac_bits": f,
+        "poly_bits": f,
+    }
 
 
 def _effective_poly_and_scale(params, f, eff_frac, target_scale=0):
@@ -964,14 +1080,17 @@ def accepts_input_precision(params, p_in, f):
     )
 
 
-def spline_gate(x, fn_name, params):
+def spline_gate(x, fn_name, params, out_bits=None):
     """Evaluates the FuseFSS spline gate for `fn_name` on `Array` `x`.
 
     - Round 1: open `x_hat = x + r_in` (8 B/elem); evaluate the gate's vector
       DCF at the `m` interval starts and the polynomial locally.
     - If `cfg.encoder.spline_defer_shift: True`, returns shares at scale
       `2^scale` directly in 1 round (8 B/elem) for downstream folding into GEMM.
-    - Otherwise, truncates by `scale - f` (`x.egk_trunc_pr`, 2 rounds total).
+    - Otherwise truncates by `scale - f` (`x.egk_trunc_pr`, 2 rounds total).
+    - `out_bits=s` instead always truncates by `scale - f - s` (2 rounds) and
+      returns shares at precision `f + s` (`s > 0` needs `egk` truncation), for
+      gates whose coefficient scale is too wide to defer whole.
     """
     from prix.array import Array
     from prix.array import Ptype
@@ -984,7 +1103,8 @@ def spline_gate(x, fn_name, params):
         x = _to_base_precision(x)
     f = int(x.precision)
     defer = (
-        bool(getattr(cfg.encoder, "spline_defer_shift", False))
+        out_bits is None
+        and bool(getattr(cfg.encoder, "spline_defer_shift", False))
         and cfg.encoder.truncation == "egk"
     )
     target_scale = 0
@@ -1035,10 +1155,15 @@ def spline_gate(x, fn_name, params):
             device=x.device,
             ptype=Ptype.arithmetic,
         )
+    s_out = 0 if out_bits is None else int(out_bits)
+    if s_out > 0 and cfg.encoder.truncation != "egk":
+        raise ValueError("spline gate out_bits > 0 needs egk truncation")
     out = Array.from_shares(
         y.reshape(shape),
         precision=f_out,
         device=x.device,
         ptype=Ptype.arithmetic,
     )
-    return out.egk_trunc_pr(62, scale - f_out)
+    out = out.egk_trunc_pr(62, scale - f_out - s_out)
+    out.precision = f_out + s_out
+    return out
