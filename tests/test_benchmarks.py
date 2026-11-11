@@ -1720,6 +1720,101 @@ def test_colab_fss_gpu_notebook_modes_and_filenames():
     assert "/content/drive/MyDrive/prix_jax_cache" in src
     assert "/content/drive/MyDrive/prix_results" in src
     assert "fss_modes_{hw_slug}_online_" in src
+    assert "waiting for loadavg" in src
+
+
+def test_fss_run_variant_streams_progress_incrementally(monkeypatch):
+    """Verify run_variant flushes header, primitive, and model lines live."""
+    import builtins
+
+    import benchmark_fss_modes as bfm
+    import numpy as np
+    import provenance
+
+    import prix
+
+    events = []
+
+    def _fake_print(*args, **kwargs):
+        text = " ".join(str(a) for a in args)
+        events.append(("print", text, kwargs.get("flush", False)))
+
+    def _fake_timed(fn, repeats, c, ref=None):
+        events.append(("timed", len(events)))
+        return None, {
+            "rounds": 3,
+            "time_s": 0.25,
+            "time_s_iqr": 0.01,
+            "online_bytes_1p": 1000.0,
+            "key_bytes_1p": 4000.0,
+            "key_bytes_1p_l128": 4000.0,
+            "mae": 1e-4,
+            "mae_p10": 5e-5,
+            "mae_p90": 2e-4,
+        }
+
+    class _FakeComm:
+        def get_rank(self):
+            return 0
+
+        def set_verbosity(self, val):
+            pass
+
+    class _FakeArr:
+        def gelu(self):
+            return None
+
+        def inv_sqrt(self):
+            return None
+
+    class _FakeBlk:
+        def __call__(self, x):
+            return np.zeros((1, 4, 8), dtype=np.float32)
+
+        def make_private(self):
+            pass
+
+    monkeypatch.setattr(builtins, "print", _fake_print)
+    monkeypatch.setattr(bfm, "_timed", _fake_timed)
+    monkeypatch.setattr(bfm, "apply_variant", lambda *a, **k: "FSS")
+    monkeypatch.setattr(
+        bfm, "_build_model", lambda m: (_FakeBlk(), 8, 4, 12, None)
+    )
+    monkeypatch.setattr(prix.comm, "get", lambda: _FakeComm())
+    monkeypatch.setattr(prix, "array", lambda *a, **k: _FakeArr())
+    monkeypatch.setattr(
+        provenance,
+        "variant_env",
+        lambda **k: {"prg": {"fss_prg_effective": "chacha12"}},
+    )
+
+    with prix.cfg.temp_override({}):
+        bfm.run_variant(
+            "fss",
+            n_prim=8,
+            repeats=1,
+            models=["bert_base"],
+            skip_primitives=False,
+            skip_sublayers=True,
+            primitives=["gelu", "inv_sqrt"],
+        )
+
+    prints = [ev for ev in events if ev[0] == "print"]
+    assert len(prints) == 4
+    assert all(flush is True for _, _, flush in prints)
+    got_events = [
+        (ev[0], ev[1].split(":")[0] if ev[0] == "print" else "")
+        for ev in events
+    ]
+    assert got_events == [
+        ("print", "=== FSS [chacha12] ==="),
+        ("timed", ""),
+        ("print", "  gelu      "),
+        ("timed", ""),
+        ("print", "  inv_sqrt  "),
+        ("timed", ""),
+        ("print", "  bert_base     "),
+    ]
 
 
 def test_ablation_includes_fss_and_fss_lut(tmp_path, monkeypatch):

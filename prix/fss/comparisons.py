@@ -42,33 +42,29 @@ def dpf_cw_levels(nbits: int, early_term: bool = True) -> int:
     return (int(nbits) - 6) if (early_term and int(nbits) >= 8) else int(nbits)
 
 
-@_fss_jit(static_argnames=("nbits", "early_term"))
-def dpf_gen_jit(
+_MAX_DPF_GEN_BITS = 64
+
+
+@_fss_jit(static_argnames=("use_et",))
+def _dpf_gen_xla_jit(
     alpha: jnp.ndarray,
     k0_0: jnp.ndarray,
     k1_0: jnp.ndarray,
-    nbits: int = 63,
-    early_term: bool = False,
+    nbits_i32: jnp.ndarray,
+    use_et: bool,
 ):
-    """Vectorized DPF key generation for prefix comparison `< alpha`.
-
-    Returns `cw_all` of shape `(levels, 2, N)` uint64 where each level packs
-    `s_cw | t_cw_L | (t_cw_R << 1)` into a single 64-bit word (and the leaf
-    level packs the 128-bit CDF correction word when early_term=True).
-    """
-    if _use_aes_fss():
-        import prix.fss as _fss
-
-        return _fss._aes128_dpf_gen_jax(
-            alpha, k0_0, k1_0, nbits, early_term=early_term
-        )
     s0 = _smask(k0_0, True)
     s1 = _smask(k1_0, True)
     t0 = jnp.zeros_like(alpha)
     t1 = jnp.ones_like(alpha)
+    nb = jnp.asarray(nbits_i32, dtype=jnp.int32)
+    cw_buf = jnp.zeros((_MAX_DPF_GEN_BITS, 2) + alpha.shape, dtype=jnp.uint64)
 
-    def scan_lanes(carry, shift):
-        s0, t0, s1, t1 = carry
+    def body(i, carry):
+        s0, t0, s1, t1, cw_buf = carry
+        shift = jnp.minimum(
+            (nb - jnp.int32(1) - i).astype(jnp.uint64), jnp.uint64(63)
+        )
         alpha_i = (alpha >> shift) & jnp.uint64(1)
         s0L, t0L, s0R, t0R = _prg2(s0, True)
         s1L, t1L, s1R, t1R = _prg2(s1, True)
@@ -92,12 +88,13 @@ def dpf_gen_jit(
         s1_next = s1_keep ^ jnp.where(t1 == jnp.uint64(1), s_cw, jnp.uint64(0))
         t0_next = t0_keep ^ (t0 & t_cw_keep)
         t1_next = t1_keep ^ (t1 & t_cw_keep)
-        return (s0_next, t0_next, s1_next, t1_next), cw_packed
+        cw_buf = cw_buf.at[i].set(cw_packed)
+        return s0_next, t0_next, s1_next, t1_next, cw_buf
 
-    if early_term and nbits >= 8:
-        shifts = jnp.arange(nbits - 1, 6, -1, dtype=jnp.uint64)
-        (s0_d, _, s1_d, _), cw_tree = jax.lax.scan(
-            scan_lanes, (s0, t0, s1, t1), shifts
+    if use_et:
+        tree_steps = nb - jnp.int32(7)
+        s0_d, _, s1_d, _, cw_buf = jax.lax.fori_loop(
+            jnp.int32(0), tree_steps, body, (s0, t0, s1, t1, cw_buf)
         )
         w0 = _chacha_block(_smask(s0_d, True), 0x4641454C, _chacha_rounds())
         w1 = _chacha_block(_smask(s1_d, True), 0x4641454C, _chacha_rounds())
@@ -129,11 +126,45 @@ def dpf_gen_jit(
         cw_leaf = jnp.stack(
             [g0_lo ^ g1_lo ^ cdf_lo, g0_hi ^ g1_hi ^ cdf_hi], axis=0
         )
-        return jnp.concatenate([cw_tree, cw_leaf[None, ...]], axis=0)
+        return cw_buf.at[tree_steps].set(cw_leaf)
 
-    shifts = jnp.arange(nbits - 1, -1, -1, dtype=jnp.uint64)
-    _, cw_all = jax.lax.scan(scan_lanes, (s0, t0, s1, t1), shifts)
-    return cw_all
+    _, _, _, _, cw_buf = jax.lax.fori_loop(
+        jnp.int32(0), nb, body, (s0, t0, s1, t1, cw_buf)
+    )
+    return cw_buf
+
+
+def dpf_gen_jit(
+    alpha: jnp.ndarray,
+    k0_0: jnp.ndarray,
+    k1_0: jnp.ndarray,
+    nbits: int = 63,
+    early_term: bool = False,
+):
+    """Vectorized DPF key generation for prefix comparison `< alpha`.
+
+    Returns `cw_all` of shape `(levels, 2, N)` uint64 where each level packs
+    `s_cw | t_cw_L | (t_cw_R << 1)` into a single 64-bit word (and the leaf
+    level packs the 128-bit CDF correction word when early_term=True).
+    """
+    nbits_i = int(nbits)
+    if nbits_i < 0 or nbits_i > _MAX_DPF_GEN_BITS:
+        raise ValueError(
+            f"dpf_gen_jit requires 0 <= nbits <= {_MAX_DPF_GEN_BITS}, "
+            f"got {nbits_i}"
+        )
+    if nbits_i == 0:
+        return jnp.zeros((0, 2) + alpha.shape, dtype=jnp.uint64)
+    if _use_aes_fss():
+        import prix.fss as _fss
+
+        return _fss._aes128_dpf_gen_jax(
+            alpha, k0_0, k1_0, nbits_i, early_term=bool(early_term)
+        )
+    use_et = bool(early_term) and nbits_i >= 8
+    lvls = dpf_cw_levels(nbits_i, bool(early_term))
+    cw_buf = _dpf_gen_xla_jit(alpha, k0_0, k1_0, np.int32(nbits_i), use_et)
+    return cw_buf[:lvls]
 
 
 @_fss_jit(static_argnames=("party_id", "nbits", "early_term"))
@@ -399,17 +430,10 @@ def _ltz_abs_lt_combine_jit(
 
 
 @_fss_jit(
-    static_argnames=(
-        "shape",
-        "nbits",
-        "mode",
-        "is_rank0",
-        "lanes",
-        "early_term",
-    ),
-    eager_aes=False,  # fused program; AES C kernels run via pure_callback
+    static_argnames=("shape", "mode", "is_rank0", "lanes"),
+    eager_aes=False,  # fused PRG prep; AES C kernels run via pure_callback
 )
-def _tfp_dcf_key_jit(
+def _tfp_dcf_prep_jit(
     c_glob,
     c0,
     c1,
@@ -417,13 +441,12 @@ def _tfp_dcf_key_jit(
     s0,
     s1,
     shape,
-    nbits: int,
+    nbits_i32,
     mode: str,
     is_rank0: bool,
     lanes: int = 1,
-    early_term: bool = True,
 ):
-    """Generates correlated FSS/DCF keys and B2A/DReLU masks in TFP."""
+    """Generates masks, PRZS shares, and DPF inputs in TFP."""
     n = int(np.prod(shape)) if len(shape) > 0 else 1
     is_multi = mode.startswith("multi_")
     m_multi = int(mode.split("_")[1]) if is_multi else 0
@@ -447,14 +470,19 @@ def _tfp_dcf_key_jit(
     r_bits = glob_raw[3 : 3 + m_multi] if is_multi else glob_raw[3]
 
     neg_r_u = jax.lax.bitcast_convert_type(-r_in, jnp.uint64)
-    low_mask = (
-        (jnp.uint64(1) << jnp.uint64(nbits)) - jnp.uint64(1)
-        if nbits < 64
-        else ~jnp.uint64(0)
+    nb_u = jnp.asarray(nbits_i32, dtype=jnp.uint64)
+    sh = jnp.minimum(nb_u, jnp.uint64(63))
+    low_mask = jnp.where(
+        nb_u >= jnp.uint64(64),
+        ~jnp.uint64(0),
+        (jnp.uint64(1) << sh) - jnp.uint64(1),
     )
     alpha = neg_r_u & low_mask
-    msb_r = (neg_r_u >> jnp.uint64(nbits)) & jnp.uint64(1)
-    cw_all = dpf_gen_jit(alpha, k0_0, k1_0, nbits, early_term=early_term)
+    msb_r = jnp.where(
+        nb_u >= jnp.uint64(64),
+        jnp.uint64(0),
+        (neg_r_u >> sh) & jnp.uint64(1),
+    )
     s_init = k0_0 if is_rank0 else k1_0
 
     if is_multi:
@@ -477,7 +505,7 @@ def _tfp_dcf_key_jit(
             rA_sh = diff_a[1 : 1 + m_multi].reshape(out_b2a_shape)
             msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
             rB_sh = diff_b[1 : 1 + m_multi].reshape(out_b2a_shape)
-        return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh
+        return alpha, k0_0, k1_0, r_in_sh, s_init, msb_r_sh, rA_sh, rB_sh
     elif mode == "ltz":
         p0 = _prg_raw(s0, c0, (4, n))
         p1 = _prg_raw(s1, c1, (4, n))
@@ -496,7 +524,7 @@ def _tfp_dcf_key_jit(
             rA_sh = diff_a[1].reshape(shape)
             msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
             rB_sh = diff_b[1].reshape(shape)
-        return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh
+        return alpha, k0_0, k1_0, r_in_sh, s_init, msb_r_sh, rA_sh, rB_sh
     elif mode == "relu":
         p0 = _prg_raw(s0, c0, (5, n))
         p1 = _prg_raw(s1, c1, (5, n))
@@ -518,7 +546,17 @@ def _tfp_dcf_key_jit(
             w_sh = diff_a[2].reshape(shape)
             msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
             rB_sh = diff_b[1].reshape(shape)
-        return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh, w_sh
+        return (
+            alpha,
+            k0_0,
+            k1_0,
+            r_in_sh,
+            s_init,
+            msb_r_sh,
+            rA_sh,
+            rB_sh,
+            w_sh,
+        )
     elif mode == "ltz_abs_lt_b2a":
         p0 = _prg_raw(s0, c0, (6, n))
         p1 = _prg_raw(s1, c1, (6, n))
@@ -539,7 +577,7 @@ def _tfp_dcf_key_jit(
             rA_sh = diff_a[1:3].reshape((2,) + shape)
             msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
             rB_sh = diff_b[1:3].reshape((2,) + shape)
-        return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh
+        return alpha, k0_0, k1_0, r_in_sh, s_init, msb_r_sh, rA_sh, rB_sh
     else:
         p0 = _prg_raw(s0, c0, (7, n))
         p1 = _prg_raw(s1, c1, (7, n))
@@ -563,7 +601,112 @@ def _tfp_dcf_key_jit(
             w_sh = diff_a[3].reshape(shape)
             msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
             rB_sh = diff_b[1:3].reshape((2,) + shape)
-        return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh, w_sh
+        return (
+            alpha,
+            k0_0,
+            k1_0,
+            r_in_sh,
+            s_init,
+            msb_r_sh,
+            rA_sh,
+            rB_sh,
+            w_sh,
+        )
+
+
+def _tfp_dcf_key_impl(
+    c_glob,
+    c0,
+    c1,
+    s_glob,
+    s0,
+    s1,
+    shape,
+    nbits: int,
+    mode: str,
+    is_rank0: bool,
+    lanes: int = 1,
+    early_term: bool = True,
+):
+    nbits_i = int(nbits)
+    res = _tfp_dcf_prep_jit(
+        c_glob,
+        c0,
+        c1,
+        s_glob,
+        s0,
+        s1,
+        shape,
+        np.int32(nbits_i),
+        mode,
+        is_rank0,
+        lanes,
+    )
+    alpha, k0_0, k1_0, r_in_sh, s_init, msb_r_sh, rA_sh, rB_sh = res[:8]
+    cw_all = dpf_gen_jit(alpha, k0_0, k1_0, nbits_i, early_term=early_term)
+    if len(res) == 9:
+        return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh, res[8]
+    return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh
+
+
+_tfp_dcf_key_aes_jit = _fss_jit(
+    _tfp_dcf_key_impl,
+    static_argnames=(
+        "shape",
+        "nbits",
+        "mode",
+        "is_rank0",
+        "lanes",
+        "early_term",
+    ),
+    eager_aes=False,
+)
+
+
+def _tfp_dcf_key_jit(
+    c_glob,
+    c0,
+    c1,
+    s_glob,
+    s0,
+    s1,
+    shape,
+    nbits: int,
+    mode: str,
+    is_rank0: bool,
+    lanes: int = 1,
+    early_term: bool = True,
+):
+    """Generates correlated FSS/DCF keys and B2A/DReLU masks in TFP."""
+    if _use_aes_fss():
+        return _tfp_dcf_key_aes_jit(
+            c_glob,
+            c0,
+            c1,
+            s_glob,
+            s0,
+            s1,
+            shape,
+            int(nbits),
+            mode,
+            is_rank0,
+            lanes,
+            early_term,
+        )
+    return _tfp_dcf_key_impl(
+        c_glob,
+        c0,
+        c1,
+        s_glob,
+        s0,
+        s1,
+        shape,
+        nbits,
+        mode,
+        is_rank0,
+        lanes,
+        early_term,
+    )
 
 
 def get_fss_nbits():

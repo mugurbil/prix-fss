@@ -505,6 +505,45 @@ def _build_model(mname):
     return TransformerBlock(d, h, ffn), d, L, n_layers, None
 
 
+def _fmt_primitive(name, st):
+    """Format one primitive benchmark summary line."""
+    return (
+        f"  {name:10s}: {st['rounds']:2d} rds | "
+        f"{st['online_bytes_per_elem']:6.1f} B | "
+        f"key {st['key_bytes_per_elem']:7.1f} B "
+        f"({st['key_bytes_per_elem_l128']:7.1f} B @l128) | "
+        f"{st['time_ms']:8.2f} ms (IQR {st['time_s_iqr'] * 1e3:.2f}) | "
+        f"MAE {st['mae']:.2e}"
+    )
+
+
+def _fmt_sublayer(name, st):
+    """Format one sublayer benchmark summary line."""
+    return (
+        f"  {name:18s}: {st['rounds']:3d} rds | "
+        f"{st['online_bytes_1p'] / 1e6:7.2f} MB | "
+        f"key {st['key_bytes_1p'] / 1e9:6.3f} GB "
+        f"({st['key_bytes_1p_l128'] / 1e9:6.3f} GB @l128) | "
+        f"{st['time_s']:7.3f} s | MAE {st['mae']:.2e}"
+    )
+
+
+def _fmt_model(name, st):
+    """Format one model benchmark summary line."""
+    sfx = "" if st["measured"] else "_extrapolated"
+    tag_m = " (extrapolated)" if sfx else " (measured)"
+    return (
+        f"  {name:14s}: {st['total_rounds' + sfx]:5d} rds | "
+        f"online {st['total_online_gb_1p' + sfx]:6.3f} GB 1P | "
+        f"key {st['total_key_gb_1p' + sfx]:7.3f} GB 1P | "
+        f"{st['total_time_s' + sfx]:7.2f} s{tag_m} "
+        f"({st['block_time_s']:.2f} s/blk, "
+        f"IQR {st['time_s_iqr']:.2f}) | "
+        f"MAE {st['mae']:.2e} "
+        f"[p10 {st['mae_p10']:.2e}, p90 {st['mae_p90']:.2e}]"
+    )
+
+
 def run_variant(
     key,
     n_prim,
@@ -524,6 +563,7 @@ def run_variant(
     mode = variant_spec(key)[0]
     c = prix.comm.get()
     c.set_verbosity(True)
+    is_rank0 = c.get_rank() == 0
     res = {
         "title": title,
         "mode": mode,
@@ -543,6 +583,11 @@ def run_variant(
     res["_env"] = provenance.variant_env(
         extra={"variant": key, "online_only": ONLINE_ONLY}
     )
+    if is_rank0:
+        print(
+            f"=== {title} [{res['_env']['prg'].get('fss_prg_effective')}] ===",
+            flush=True,
+        )
 
     if not skip_primitives:
         prim_inputs = {
@@ -584,6 +629,8 @@ def run_variant(
             st["key_bytes_per_elem"] = st["key_bytes_1p"] / n_prim
             st["key_bytes_per_elem_l128"] = st["key_bytes_1p_l128"] / n_prim
             res["primitives"][name] = st
+            if is_rank0:
+                print(_fmt_primitive(name, st), flush=True)
         gc.collect()
 
     if not skip_sublayers:  # every sublayer has its own input RNG
@@ -602,6 +649,13 @@ def run_variant(
             lambda: g.gelu(), repeats, c, ref=g_ref
         )
         del g, g_np, g_ref
+        if is_rank0:
+            print(
+                _fmt_sublayer(
+                    "gelu_128x3072", res["sublayers"]["gelu_128x3072"]
+                ),
+                flush=True,
+            )
 
         s_np = (
             np.random.RandomState(43)
@@ -617,6 +671,14 @@ def run_variant(
             ref=e / e.sum(axis=-1, keepdims=True),
         )
         del s, s_np, e
+        if is_rank0:
+            print(
+                _fmt_sublayer(
+                    "softmax_12x128x128",
+                    res["sublayers"]["softmax_12x128x128"],
+                ),
+                flush=True,
+            )
 
         l_np = (
             np.random.RandomState(44)
@@ -632,6 +694,14 @@ def run_variant(
             lambda: ln(lx), repeats, c, ref=(l_np - mu) / np.sqrt(var + 1e-5)
         )
         del ln, lx, l_np, mu, var
+        if is_rank0:
+            print(
+                _fmt_sublayer(
+                    "layernorm_128x768",
+                    res["sublayers"]["layernorm_128x768"],
+                ),
+                flush=True,
+            )
         gc.collect()
 
     for mname in models:
@@ -668,45 +738,9 @@ def run_variant(
                 }
             )
         res["models"][mname] = add_totals(st, n_layers, measured)
+        if is_rank0:
+            print(_fmt_model(mname, res["models"][mname]), flush=True)
 
-    if c.get_rank() == 0:
-        print(
-            f"=== {title} [{res['_env']['prg'].get('fss_prg_effective')}] ===",
-            flush=True,
-        )
-        for name, st in res["primitives"].items():
-            print(
-                f"  {name:10s}: {st['rounds']:2d} rds | "
-                f"{st['online_bytes_per_elem']:6.1f} B | "
-                f"key {st['key_bytes_per_elem']:7.1f} B "
-                f"({st['key_bytes_per_elem_l128']:7.1f} B @l128) | "
-                f"{st['time_ms']:8.2f} ms (IQR {st['time_s_iqr'] * 1e3:.2f}) | "
-                f"MAE {st['mae']:.2e}",
-                flush=True,
-            )
-        for name, st in res["sublayers"].items():
-            print(
-                f"  {name:18s}: {st['rounds']:3d} rds | "
-                f"{st['online_bytes_1p'] / 1e6:7.2f} MB | "
-                f"key {st['key_bytes_1p'] / 1e9:6.3f} GB "
-                f"({st['key_bytes_1p_l128'] / 1e9:6.3f} GB @l128) | "
-                f"{st['time_s']:7.3f} s | MAE {st['mae']:.2e}",
-                flush=True,
-            )
-        for name, st in res["models"].items():
-            sfx = "" if st["measured"] else "_extrapolated"
-            tag_m = " (extrapolated)" if sfx else " (measured)"
-            print(
-                f"  {name:14s}: {st['total_rounds' + sfx]:5d} rds | "
-                f"online {st['total_online_gb_1p' + sfx]:6.3f} GB 1P | "
-                f"key {st['total_key_gb_1p' + sfx]:7.3f} GB 1P | "
-                f"{st['total_time_s' + sfx]:7.2f} s{tag_m} "
-                f"({st['block_time_s']:.2f} s/blk, "
-                f"IQR {st['time_s_iqr']:.2f}) | "
-                f"MAE {st['mae']:.2e} "
-                f"[p10 {st['mae_p10']:.2e}, p90 {st['mae_p90']:.2e}]",
-                flush=True,
-            )
     return res
 
 

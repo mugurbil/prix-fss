@@ -31,8 +31,109 @@ from prix.fss.truncation import dcf_eval_arith_jit
 from prix.fss.truncation import dcf_gen_arith_jit
 from prix.random import _prg_raw
 
+_MAX_DPF_BITS = 64
+
+
+def _pad_dpf_cw(cw_all: jnp.ndarray) -> jnp.ndarray:
+    """Pads DPF correction words along axis 0 to `_MAX_DPF_BITS`."""
+    lvls = int(cw_all.shape[0])
+    if lvls > _MAX_DPF_BITS:
+        raise ValueError(f"DPF levels {lvls} exceed {_MAX_DPF_BITS}")
+    if lvls < _MAX_DPF_BITS:
+        pad = _MAX_DPF_BITS - lvls
+        cw_all = jnp.pad(cw_all, ((0, pad),) + ((0, 0),) * (cw_all.ndim - 1))
+    return cw_all
+
 
 @_fss_jit(static_argnames=("party_id", "J", "j_depth"))
+def _grotto_segment_parities_aes_jit(
+    x_J: jnp.ndarray,
+    z_lo: jnp.ndarray,
+    s_init: jnp.ndarray,
+    cw_all: jnp.ndarray,
+    party_id: int,
+    J: int,
+    j_depth: int,
+):
+    return _aes128_grotto_parities_jax(
+        x_J, z_lo, s_init, cw_all, party_id, J, j_depth
+    )
+
+
+@_fss_jit(static_argnames=("party_id", "J"))
+def _grotto_segment_parities_xla_jit(
+    x_J: jnp.ndarray,
+    z_lo: jnp.ndarray,
+    s_init: jnp.ndarray,
+    cw_pad: jnp.ndarray,
+    party_id: int,
+    J: int,
+    j_depth_i32: jnp.ndarray,
+):
+    s_tree = _smask(s_init, True)[..., None, :]
+    t_tree = jnp.full_like(x_J[None, :], jnp.uint64(party_id))
+
+    for lvl in range(J):
+        sL, tL, sR, tR = _prg2(s_tree, True, barrier=True)
+        s_cw, t_cw_L, t_cw_R = _cw_unpack(cw_pad[lvl][..., None, :], True)
+
+        t_is_1 = t_tree == jnp.uint64(1)
+        sL_next = sL ^ jnp.where(t_is_1, s_cw, jnp.uint64(0))
+        sR_next = sR ^ jnp.where(t_is_1, s_cw, jnp.uint64(0))
+        tL_next = tL ^ (t_tree & t_cw_L)
+        tR_next = tR ^ (t_tree & t_cw_R)
+
+        s_tree = jnp.stack([sL_next, sR_next], axis=2).reshape(
+            2, 1 << (lvl + 1), -1
+        )
+        t_tree = jnp.stack([tL_next, tR_next], axis=1).reshape(
+            1 << (lvl + 1), -1
+        )
+
+    t_top = t_tree
+    beta = jnp.zeros_like(t_tree)
+    jd = jnp.asarray(j_depth_i32, dtype=jnp.int32)
+
+    def low_body(k, carry):
+        s_cur, t_cur, beta_cur = carry
+        shift = jnp.minimum(
+            (jd - jnp.int32(1) - k).astype(jnp.uint64), jnp.uint64(63)
+        )
+        z_k = ((z_lo >> shift) & jnp.uint64(1))[None, :]
+        sL, tL, sR, tR = _prg2(s_cur, True)
+        s_cw, t_cw_L, t_cw_R = _cw_unpack(cw_pad[J + k][..., None, :], True)
+
+        go_right = z_k == jnp.uint64(1)
+        s_nr = jnp.where(go_right, sR, sL)
+        t_nr = jnp.where(go_right, tR, tL)
+        t_cw = jnp.where(go_right, t_cw_R, t_cw_L)
+
+        s_next = s_nr ^ jnp.where(t_cur == jnp.uint64(1), s_cw, jnp.uint64(0))
+        t_next = t_nr ^ (t_cur & t_cw)
+        beta_next = beta_cur ^ ((jnp.uint64(1) - z_k) & (t_cur ^ t_next))
+        return s_next, t_next, beta_next
+
+    _, _, beta = jax.lax.fori_loop(
+        jnp.int32(0), jd, low_body, (s_tree, t_tree, beta)
+    )
+    q = jnp.where(
+        jd > jnp.int32(0),
+        t_top ^ beta ^ jnp.roll(beta, shift=-1, axis=0),
+        t_top,
+    )
+
+    two_J = 1 << J
+    idx = (
+        jnp.arange(two_J, dtype=jnp.uint64)[:, None]
+        + (x_J[None, :] & jnp.uint64(two_J - 1))
+    ) & jnp.uint64(two_J - 1)
+    if J > 5:
+        return jnp.take_along_axis(
+            q.astype(jnp.bool_), idx.astype(jnp.int32), axis=0
+        )
+    return jnp.take_along_axis(q, idx.astype(jnp.int32), axis=0)
+
+
 def grotto_segment_parities_jit(
     x_J: jnp.ndarray,
     z_lo: jnp.ndarray,
@@ -57,75 +158,253 @@ def grotto_segment_parities_jit(
     Returns `p` of shape `(2^J, N)` uint64 with values in `{0, 1}`.
     """
     if _use_aes_fss():
-        return _aes128_grotto_parities_jax(
-            x_J, z_lo, s_init, cw_all, party_id, J, j_depth
+        return _grotto_segment_parities_aes_jit(
+            x_J, z_lo, s_init, cw_all, int(party_id), int(J), int(j_depth)
         )
-    s_tree = _smask(s_init, True)[..., None, :]
-    t_tree = jnp.full_like(x_J[None, :], jnp.uint64(party_id))
+    return _grotto_segment_parities_xla_jit(
+        x_J,
+        z_lo,
+        s_init,
+        _pad_dpf_cw(cw_all),
+        int(party_id),
+        int(J),
+        jnp.int32(j_depth),
+    )
 
-    for lvl in range(J):
-        sL, tL, sR, tR = _prg2(s_tree, True, barrier=True)
-        s_cw, t_cw_L, t_cw_R = _cw_unpack(cw_all[lvl][..., None, :], True)
 
-        t_is_1 = t_tree == jnp.uint64(1)
-        sL_next = sL ^ jnp.where(t_is_1, s_cw, jnp.uint64(0))
-        sR_next = sR ^ jnp.where(t_is_1, s_cw, jnp.uint64(0))
-        tL_next = tL ^ (t_tree & t_cw_L)
-        tR_next = tR ^ (t_tree & t_cw_R)
-
-        s_tree = jnp.stack([sL_next, sR_next], axis=2).reshape(
-            2, 1 << (lvl + 1), -1
-        )
-        t_tree = jnp.stack([tL_next, tR_next], axis=1).reshape(
-            1 << (lvl + 1), -1
-        )
-
-    t_top = t_tree
-    if j_depth > 0:
-        beta = jnp.zeros_like(t_tree)
-
-        def low_body(k, carry):
-            s_cur, t_cur, beta_cur = carry
-            shift = jnp.uint64(j_depth - 1 - k)
-            z_k = ((z_lo >> shift) & jnp.uint64(1))[None, :]
-            sL, tL, sR, tR = _prg2(s_cur, True)
-            s_cw, t_cw_L, t_cw_R = _cw_unpack(cw_all[J + k][..., None, :], True)
-
-            go_right = z_k == jnp.uint64(1)
-            s_nr = jnp.where(go_right, sR, sL)
-            t_nr = jnp.where(go_right, tR, tL)
-            t_cw = jnp.where(go_right, t_cw_R, t_cw_L)
-
-            s_next = s_nr ^ jnp.where(
-                t_cur == jnp.uint64(1), s_cw, jnp.uint64(0)
-            )
-            t_next = t_nr ^ (t_cur & t_cw)
-            beta_next = beta_cur ^ ((jnp.uint64(1) - z_k) & (t_cur ^ t_next))
-            return s_next, t_next, beta_next
-
-        _, _, beta = jax.lax.fori_loop(
-            0, j_depth, low_body, (s_tree, t_tree, beta)
-        )
-        q = t_top ^ beta ^ jnp.roll(beta, shift=-1, axis=0)
-    else:
-        q = t_top
-
-    two_J = 1 << J
-    idx = (
-        jnp.arange(two_J, dtype=jnp.uint64)[:, None]
-        + (x_J[None, :] & jnp.uint64(two_J - 1))
-    ) & jnp.uint64(two_J - 1)
-    if J > 5:
-        return jnp.take_along_axis(
-            q.astype(jnp.bool_), idx.astype(jnp.int32), axis=0
-        )
-    return jnp.take_along_axis(q, idx.astype(jnp.int32), axis=0)
+def _dyn_mask_and_alpha(
+    r_u: jnp.ndarray, J_i32: jnp.ndarray, jd_i32: jnp.ndarray
+):
+    """Splits `r_u` into top `J` and low `j` masks plus DPF/DCF targets."""
+    J_u = jnp.asarray(J_i32, dtype=jnp.uint64)
+    jd_u = jnp.asarray(jd_i32, dtype=jnp.uint64)
+    sh_J = jnp.minimum(J_u, jnp.uint64(63))
+    two_J_mask = jnp.where(
+        J_u >= jnp.uint64(64),
+        ~jnp.uint64(0),
+        (jnp.uint64(1) << sh_J) - jnp.uint64(1),
+    )
+    sh_j = jnp.minimum(jd_u, jnp.uint64(63))
+    two_j_mask = jnp.where(
+        jd_u >= jnp.uint64(64),
+        ~jnp.uint64(0),
+        (jnp.uint64(1) << sh_j) - jnp.uint64(1),
+    )
+    r_J = jnp.where(
+        jd_u >= jnp.uint64(64),
+        jnp.uint64(0),
+        (r_u >> sh_j) & two_J_mask,
+    )
+    r_lo = r_u & two_j_mask
+    alpha_lo = two_j_mask - r_lo
+    alpha_full = jnp.where(
+        jd_u > jnp.uint64(0),
+        (r_J << sh_j) | alpha_lo,
+        r_J,
+    )
+    return r_J, r_lo, alpha_lo, alpha_full
 
 
 @_fss_jit(
-    static_argnames=("shape", "J", "j_depth", "mode", "is_rank0", "lanes"),
-    eager_aes=False,  # fused program; AES C kernels run via pure_callback
+    static_argnames=("shape", "mode", "is_rank0", "lanes"),
+    eager_aes=False,  # fused PRG prep; AES C kernels run via pure_callback
 )
+def _tfp_wave_prep_jit(
+    c_glob,
+    c0,
+    c1,
+    s_glob,
+    s0,
+    s1,
+    shape,
+    J_i32,
+    j_depth_i32,
+    mode: str,
+    is_rank0: bool,
+    lanes: int = 2,
+):
+    """Generates Wave masks, PRZS shares, and DPF/DCF targets in TFP."""
+    n = int(np.prod(shape)) if len(shape) > 0 else 1
+
+    if mode == "haar":
+        glob_raw = _prg_raw(s_glob, c_glob, (7, n))
+        r_i64 = glob_raw[0]
+        r_u = jax.lax.bitcast_convert_type(r_i64, jnp.uint64)
+        k0_dpf = seed_from_raw(glob_raw[1], glob_raw[5])
+        k1_dpf = seed_from_raw(glob_raw[2], glob_raw[6])
+        U = glob_raw[3]
+        IP = glob_raw[4]
+        C = U * IP
+
+        _, _, _, alpha_full = _dyn_mask_and_alpha(r_u, J_i32, j_depth_i32)
+        s_dpf = k0_dpf if is_rank0 else k1_dpf
+
+        p0 = _prg_raw(s0, c0, (4, n))
+        p1 = _prg_raw(s1, c1, (4, n))
+        diff = p0 - p1
+        if is_rank0:
+            r_sh = diff[0] + r_i64
+            bvr_sh = diff[1:4] + jnp.stack([U, IP, C], axis=0)
+        else:
+            r_sh = diff[0]
+            bvr_sh = diff[1:4]
+        return alpha_full, k0_dpf, k1_dpf, r_sh, s_dpf, bvr_sh
+    elif mode == "bior_prob":
+        glob_raw = _prg_raw(s_glob, c_glob, (9, n))
+        r_i64 = glob_raw[0]
+        r_u = jax.lax.bitcast_convert_type(r_i64, jnp.uint64)
+        k0_dpf = seed_from_raw(glob_raw[1], glob_raw[7])
+        k1_dpf = seed_from_raw(glob_raw[2], glob_raw[8])
+        U = glob_raw[3]
+        A = glob_raw[4]
+        B = glob_raw[5]
+        X = glob_raw[6]
+        AXmB = A * X - B
+        UX = U * X
+        UA = U * A
+        UAXmB = U * AXmB
+
+        r_J, _, _, _ = _dyn_mask_and_alpha(r_u, J_i32, jnp.int32(0))
+        s_dpf = k0_dpf if is_rank0 else k1_dpf
+
+        p0 = _prg_raw(s0, c0, (9, n))
+        p1 = _prg_raw(s1, c1, (9, n))
+        diff = p0 - p1
+        bvr_plain = jnp.stack([U, A, B, X, AXmB, UX, UA, UAXmB], axis=0)
+        if is_rank0:
+            r_sh = diff[0] + r_i64
+            bvr_sh = diff[1:9] + bvr_plain
+        else:
+            r_sh = diff[0]
+            bvr_sh = diff[1:9]
+        return r_J, k0_dpf, k1_dpf, r_sh, s_dpf, bvr_sh
+    else:
+        glob_raw = _prg_raw(s_glob, c_glob, (13, n))
+        r_i64 = glob_raw[0]
+        r_u = jax.lax.bitcast_convert_type(r_i64, jnp.uint64)
+        k0_dpf = seed_from_raw(glob_raw[1], glob_raw[9])
+        k1_dpf = seed_from_raw(glob_raw[2], glob_raw[10])
+        k0_dcf = seed_from_raw(glob_raw[3], glob_raw[11])
+        k1_dcf = seed_from_raw(glob_raw[4], glob_raw[12])
+        U = glob_raw[5]
+        A = glob_raw[6]
+        B = glob_raw[7]
+        X = glob_raw[8]
+        AXmB = A * X - B
+        UX = U * X
+        UA = U * A
+        UAXmB = U * AXmB
+
+        _, r_lo, alpha_lo, alpha_full = _dyn_mask_and_alpha(
+            r_u, J_i32, j_depth_i32
+        )
+        s_dpf = k0_dpf if is_rank0 else k1_dpf
+        s_dcf = k0_dcf if is_rank0 else k1_dcf
+
+        p0 = _prg_raw(s0, c0, (10, n))
+        p1 = _prg_raw(s1, c1, (10, n))
+        diff = p0 - p1
+        r_lo_i64 = jax.lax.bitcast_convert_type(r_lo, DATATYPE)
+        bvr_plain = jnp.stack([U, A, B, X, AXmB, UX, UA, UAXmB], axis=0)
+        if is_rank0:
+            r_sh = diff[0] + r_i64
+            r_lo_sh = diff[1] + r_lo_i64
+            bvr_sh = diff[2:10] + bvr_plain
+        else:
+            r_sh = diff[0]
+            r_lo_sh = diff[1]
+            bvr_sh = diff[2:10]
+        return (
+            alpha_full,
+            alpha_lo,
+            k0_dpf,
+            k1_dpf,
+            k0_dcf,
+            k1_dcf,
+            r_sh,
+            r_lo_sh,
+            s_dpf,
+            s_dcf,
+            bvr_sh,
+        )
+
+
+def _tfp_wave_key_impl(
+    c_glob,
+    c0,
+    c1,
+    s_glob,
+    s0,
+    s1,
+    shape,
+    J: int,
+    j_depth: int,
+    mode: str,
+    is_rank0: bool,
+    lanes: int = 2,
+):
+    J_i = int(J)
+    jd_i = int(j_depth)
+    prep = _tfp_wave_prep_jit(
+        c_glob,
+        c0,
+        c1,
+        s_glob,
+        s0,
+        s1,
+        shape,
+        np.int32(J_i),
+        np.int32(jd_i),
+        mode,
+        is_rank0,
+        lanes,
+    )
+    if mode == "haar":
+        alpha_full, k0_dpf, k1_dpf, r_sh, s_dpf, bvr_sh = prep
+        cw_dpf = dpf_gen_jit(alpha_full, k0_dpf, k1_dpf, J_i + jd_i)
+        return r_sh, s_dpf, cw_dpf, bvr_sh
+    elif mode == "bior_prob":
+        r_J, k0_dpf, k1_dpf, r_sh, s_dpf, bvr_sh = prep
+        cw_dpf = dpf_gen_jit(r_J, k0_dpf, k1_dpf, J_i)
+        return r_sh, s_dpf, cw_dpf, bvr_sh
+    else:
+        (
+            alpha_full,
+            alpha_lo,
+            k0_dpf,
+            k1_dpf,
+            k0_dcf,
+            k1_dcf,
+            r_sh,
+            r_lo_sh,
+            s_dpf,
+            s_dcf,
+            bvr_sh,
+        ) = prep
+        cw_dpf = dpf_gen_jit(alpha_full, k0_dpf, k1_dpf, J_i + jd_i)
+        cw_dcf, v_cw_dcf, g_cw_dcf = dcf_gen_arith_jit(
+            alpha_lo, k0_dcf, k1_dcf, jd_i
+        )
+        return (
+            r_sh,
+            r_lo_sh,
+            s_dpf,
+            cw_dpf,
+            s_dcf,
+            cw_dcf,
+            v_cw_dcf,
+            g_cw_dcf,
+            bvr_sh,
+        )
+
+
+_tfp_wave_key_aes_jit = _fss_jit(
+    _tfp_wave_key_impl,
+    static_argnames=("shape", "J", "j_depth", "mode", "is_rank0", "lanes"),
+    eager_aes=False,
+)
+
+
 def _tfp_wave_key_jit(
     c_glob,
     c0,
@@ -148,142 +427,48 @@ def _tfp_wave_key_jit(
       DCF key + Generalized Beaver 8-tuple
       (U, A, B, X, A*X - B, U*X, U*A, U*(A*X - B)).
     """
-    n = int(np.prod(shape)) if len(shape) > 0 else 1
-    two_J_mask = jnp.uint64((1 << J) - 1)
-    two_j_mask = (
-        jnp.uint64((1 << j_depth) - 1) if j_depth > 0 else jnp.uint64(0)
+    if _use_aes_fss():
+        return _tfp_wave_key_aes_jit(
+            c_glob,
+            c0,
+            c1,
+            s_glob,
+            s0,
+            s1,
+            shape,
+            int(J),
+            int(j_depth),
+            mode,
+            is_rank0,
+            lanes,
+        )
+    return _tfp_wave_key_impl(
+        c_glob,
+        c0,
+        c1,
+        s_glob,
+        s0,
+        s1,
+        shape,
+        J,
+        j_depth,
+        mode,
+        is_rank0,
+        lanes,
     )
-
-    if mode == "haar":
-        glob_raw = _prg_raw(s_glob, c_glob, (7, n))
-        r_i64 = glob_raw[0]
-        r_u = jax.lax.bitcast_convert_type(r_i64, jnp.uint64)
-        k0_dpf = seed_from_raw(glob_raw[1], glob_raw[5])
-        k1_dpf = seed_from_raw(glob_raw[2], glob_raw[6])
-        U = glob_raw[3]
-        IP = glob_raw[4]
-        C = U * IP
-
-        r_J = (r_u >> jnp.uint64(j_depth)) & two_J_mask
-        if j_depth > 0:
-            r_lo = r_u & two_j_mask
-            alpha_lo = two_j_mask - r_lo
-            alpha_full = (r_J << jnp.uint64(j_depth)) | alpha_lo
-        else:
-            alpha_full = r_J
-
-        cw_dpf = dpf_gen_jit(alpha_full, k0_dpf, k1_dpf, J + j_depth)
-        s_dpf = k0_dpf if is_rank0 else k1_dpf
-
-        p0 = _prg_raw(s0, c0, (4, n))
-        p1 = _prg_raw(s1, c1, (4, n))
-        diff = p0 - p1
-        if is_rank0:
-            r_sh = diff[0] + r_i64
-            bvr_sh = diff[1:4] + jnp.stack([U, IP, C], axis=0)
-        else:
-            r_sh = diff[0]
-            bvr_sh = diff[1:4]
-        return r_sh, s_dpf, cw_dpf, bvr_sh
-    elif mode == "bior_prob":
-        glob_raw = _prg_raw(s_glob, c_glob, (9, n))
-        r_i64 = glob_raw[0]
-        r_u = jax.lax.bitcast_convert_type(r_i64, jnp.uint64)
-        k0_dpf = seed_from_raw(glob_raw[1], glob_raw[7])
-        k1_dpf = seed_from_raw(glob_raw[2], glob_raw[8])
-        U = glob_raw[3]
-        A = glob_raw[4]
-        B = glob_raw[5]
-        X = glob_raw[6]
-        AXmB = A * X - B
-        UX = U * X
-        UA = U * A
-        UAXmB = U * AXmB
-
-        r_J = r_u & two_J_mask
-        cw_dpf = dpf_gen_jit(r_J, k0_dpf, k1_dpf, J)
-        s_dpf = k0_dpf if is_rank0 else k1_dpf
-
-        p0 = _prg_raw(s0, c0, (9, n))
-        p1 = _prg_raw(s1, c1, (9, n))
-        diff = p0 - p1
-        bvr_plain = jnp.stack([U, A, B, X, AXmB, UX, UA, UAXmB], axis=0)
-        if is_rank0:
-            r_sh = diff[0] + r_i64
-            bvr_sh = diff[1:9] + bvr_plain
-        else:
-            r_sh = diff[0]
-            bvr_sh = diff[1:9]
-        return r_sh, s_dpf, cw_dpf, bvr_sh
-    else:
-        glob_raw = _prg_raw(s_glob, c_glob, (13, n))
-        r_i64 = glob_raw[0]
-        r_u = jax.lax.bitcast_convert_type(r_i64, jnp.uint64)
-        k0_dpf = seed_from_raw(glob_raw[1], glob_raw[9])
-        k1_dpf = seed_from_raw(glob_raw[2], glob_raw[10])
-        k0_dcf = seed_from_raw(glob_raw[3], glob_raw[11])
-        k1_dcf = seed_from_raw(glob_raw[4], glob_raw[12])
-        U = glob_raw[5]
-        A = glob_raw[6]
-        B = glob_raw[7]
-        X = glob_raw[8]
-        AXmB = A * X - B
-        UX = U * X
-        UA = U * A
-        UAXmB = U * AXmB
-
-        r_J = (r_u >> jnp.uint64(j_depth)) & two_J_mask
-        r_lo = r_u & two_j_mask
-        alpha_lo = two_j_mask - r_lo
-        alpha_full = (r_J << jnp.uint64(j_depth)) | alpha_lo
-
-        cw_dpf = dpf_gen_jit(alpha_full, k0_dpf, k1_dpf, J + j_depth)
-        cw_dcf, v_cw_dcf, g_cw_dcf = dcf_gen_arith_jit(
-            alpha_lo, k0_dcf, k1_dcf, j_depth
-        )
-        s_dpf = k0_dpf if is_rank0 else k1_dpf
-        s_dcf = k0_dcf if is_rank0 else k1_dcf
-
-        p0 = _prg_raw(s0, c0, (10, n))
-        p1 = _prg_raw(s1, c1, (10, n))
-        diff = p0 - p1
-        r_lo_i64 = jax.lax.bitcast_convert_type(r_lo, DATATYPE)
-        bvr_plain = jnp.stack([U, A, B, X, AXmB, UX, UA, UAXmB], axis=0)
-        if is_rank0:
-            r_sh = diff[0] + r_i64
-            r_lo_sh = diff[1] + r_lo_i64
-            bvr_sh = diff[2:10] + bvr_plain
-        else:
-            r_sh = diff[0]
-            r_lo_sh = diff[1]
-            bvr_sh = diff[2:10]
-        return (
-            r_sh,
-            r_lo_sh,
-            s_dpf,
-            cw_dpf,
-            s_dcf,
-            cw_dcf,
-            v_cw_dcf,
-            g_cw_dcf,
-            bvr_sh,
-        )
 
 
 @_fss_jit(
     static_argnames=(
         "shape",
-        "nbits",
         "dcf_mode",
-        "J",
-        "j_depths",
-        "wave_mode",
+        "window_kinds",
         "is_rank0",
         "lanes",
     ),
     eager_aes=False,
 )
-def _tfp_gated_wave_key_jit(
+def _tfp_gated_wave_prep_jit(
     c_glob,
     c0,
     c1,
@@ -291,21 +476,17 @@ def _tfp_gated_wave_key_jit(
     s0,
     s1,
     shape,
-    nbits: int,
+    nbits_i32,
     dcf_mode: str,
-    J: int,
-    j_depths: tuple,
-    wave_mode: str,
+    J_i32,
+    j_depths_i32,
+    window_kinds: tuple,
     is_rank0: bool,
     lanes: int = 2,
 ):
-    """Generates correlated comparison and Wave FSS keys sharing one input mask.
-
-    Returns a flat tuple: (*dcf_outs, *window_0_outs, *window_1_outs, ...).
-    """
+    """Generates correlated comparison/Wave masks and PRZS shares in TFP."""
     n = int(np.prod(shape)) if len(shape) > 0 else 1
     dcf_s = str(dcf_mode)
-    wmode = str(wave_mode)
     is_multi = dcf_s.startswith("multi_")
     m_multi = int(dcf_s.split("_")[1]) if is_multi else 0
 
@@ -325,9 +506,8 @@ def _tfp_gated_wave_key_jit(
 
     total_glob = dcf_glob
     total_przs = dcf_przs
-    for jk_int in j_depths:
-        jk = int(jk_int)
-        if wmode == "haar" or jk == 0:
+    for kind_k in window_kinds:
+        if kind_k == "haar":
             total_glob += 6
             total_przs += 3
         else:
@@ -355,14 +535,19 @@ def _tfp_gated_wave_key_jit(
     r_bits = glob_raw[3 : 3 + m_multi] if is_multi else glob_raw[3]
 
     neg_r_u = jax.lax.bitcast_convert_type(-r_in, jnp.uint64)
-    low_mask = (
-        (jnp.uint64(1) << jnp.uint64(nbits)) - jnp.uint64(1)
-        if nbits < 64
-        else ~jnp.uint64(0)
+    nb_u = jnp.asarray(nbits_i32, dtype=jnp.uint64)
+    sh_nb = jnp.minimum(nb_u, jnp.uint64(63))
+    low_mask = jnp.where(
+        nb_u >= jnp.uint64(64),
+        ~jnp.uint64(0),
+        (jnp.uint64(1) << sh_nb) - jnp.uint64(1),
     )
     alpha_cmp = neg_r_u & low_mask
-    msb_r = (neg_r_u >> jnp.uint64(nbits)) & jnp.uint64(1)
-    cw_all_cmp = dpf_gen_jit(alpha_cmp, k0_cmp, k1_cmp, nbits, early_term=True)
+    msb_r = jnp.where(
+        nb_u >= jnp.uint64(64),
+        jnp.uint64(0),
+        (neg_r_u >> sh_nb) & jnp.uint64(1),
+    )
     s_init_cmp = k0_cmp if is_rank0 else k1_cmp
 
     p0_dcf = p0[:dcf_przs]
@@ -385,7 +570,16 @@ def _tfp_gated_wave_key_jit(
             rA_sh = diff_a[1 : 1 + m_multi].reshape(out_b2a_shape)
             msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
             rB_sh = diff_b[1 : 1 + m_multi].reshape(out_b2a_shape)
-        dcf_outs = (r_in_sh, s_init_cmp, cw_all_cmp, msb_r_sh, rA_sh, rB_sh)
+        dcf_prep = (
+            r_in_sh,
+            s_init_cmp,
+            alpha_cmp,
+            k0_cmp,
+            k1_cmp,
+            msb_r_sh,
+            rA_sh,
+            rB_sh,
+        )
     elif dcf_s == "ltz":
         diff_a = p0_dcf[:2] - p1_dcf[:2]
         diff_b = (p0_dcf[2:] ^ p1_dcf[2:]) & jnp.int64(1)
@@ -402,7 +596,16 @@ def _tfp_gated_wave_key_jit(
             rA_sh = diff_a[1].reshape(shape)
             msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
             rB_sh = diff_b[1].reshape(shape)
-        dcf_outs = (r_in_sh, s_init_cmp, cw_all_cmp, msb_r_sh, rA_sh, rB_sh)
+        dcf_prep = (
+            r_in_sh,
+            s_init_cmp,
+            alpha_cmp,
+            k0_cmp,
+            k1_cmp,
+            msb_r_sh,
+            rA_sh,
+            rB_sh,
+        )
     elif dcf_s == "relu":
         diff_a = p0_dcf[:3] - p1_dcf[:3]
         diff_b = (p0_dcf[3:] ^ p1_dcf[3:]) & jnp.int64(1)
@@ -422,10 +625,12 @@ def _tfp_gated_wave_key_jit(
             w_sh = diff_a[2].reshape(shape)
             msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
             rB_sh = diff_b[1].reshape(shape)
-        dcf_outs = (
+        dcf_prep = (
             r_in_sh,
             s_init_cmp,
-            cw_all_cmp,
+            alpha_cmp,
+            k0_cmp,
+            k1_cmp,
             msb_r_sh,
             rA_sh,
             rB_sh,
@@ -449,7 +654,16 @@ def _tfp_gated_wave_key_jit(
             rA_sh = diff_a[1:3].reshape((2,) + shape)
             msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
             rB_sh = diff_b[1:3].reshape((2,) + shape)
-        dcf_outs = (r_in_sh, s_init_cmp, cw_all_cmp, msb_r_sh, rA_sh, rB_sh)
+        dcf_prep = (
+            r_in_sh,
+            s_init_cmp,
+            alpha_cmp,
+            k0_cmp,
+            k1_cmp,
+            msb_r_sh,
+            rA_sh,
+            rB_sh,
+        )
     else:  # "ltz_abs_lt"
         diff_a = p0_dcf[:4] - p1_dcf[:4]
         diff_b = (p0_dcf[4:] ^ p1_dcf[4:]) & jnp.int64(1)
@@ -471,10 +685,12 @@ def _tfp_gated_wave_key_jit(
             w_sh = diff_a[3].reshape(shape)
             msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
             rB_sh = diff_b[1:3].reshape((2,) + shape)
-        dcf_outs = (
+        dcf_prep = (
             r_in_sh,
             s_init_cmp,
-            cw_all_cmp,
+            alpha_cmp,
+            k0_cmp,
+            k1_cmp,
             msb_r_sh,
             rA_sh,
             rB_sh,
@@ -483,18 +699,15 @@ def _tfp_gated_wave_key_jit(
 
     # 2. Wave window portions (sharing r_wave = -r_in)
     r_u = neg_r_u
-    two_J_mask = jnp.uint64((1 << J) - 1)
-
-    outs = list(dcf_outs)
+    outs = list(dcf_prep)
     glob_idx = dcf_glob
     przs_idx = dcf_przs
 
-    for jk_int in j_depths:
-        jk = int(jk_int)
-        two_j_mask = jnp.uint64((1 << jk) - 1) if jk > 0 else jnp.uint64(0)
-        r_J = (r_u >> jnp.uint64(jk)) & two_J_mask
+    for idx, kind_k in enumerate(window_kinds):
+        jk_i32 = j_depths_i32[idx]
+        _, r_lo, alpha_lo, alpha_full = _dyn_mask_and_alpha(r_u, J_i32, jk_i32)
 
-        if wmode == "haar" or jk == 0:
+        if kind_k == "haar":
             gw = glob_raw[glob_idx : glob_idx + 6]
             glob_idx += 6
             k0_dpf = seed_from_raw(gw[0], gw[4])
@@ -502,15 +715,6 @@ def _tfp_gated_wave_key_jit(
             U = gw[2]
             IP = gw[3]
             C = U * IP
-
-            if jk > 0:
-                r_lo = r_u & two_j_mask
-                alpha_lo = two_j_mask - r_lo
-                alpha_full = (r_J << jnp.uint64(jk)) | alpha_lo
-            else:
-                alpha_full = r_J
-
-            cw_dpf = dpf_gen_jit(alpha_full, k0_dpf, k1_dpf, J + jk)
             s_dpf = k0_dpf if is_rank0 else k1_dpf
 
             p0_w = p0[przs_idx : przs_idx + 3]
@@ -521,7 +725,7 @@ def _tfp_gated_wave_key_jit(
                 bvr_sh = diff + jnp.stack([U, IP, C], axis=0)
             else:
                 bvr_sh = diff
-            outs.extend([s_dpf, cw_dpf, bvr_sh])
+            outs.extend([s_dpf, alpha_full, k0_dpf, k1_dpf, bvr_sh])
         else:  # "bior" and jk > 0
             gw = glob_raw[glob_idx : glob_idx + 12]
             glob_idx += 12
@@ -537,15 +741,6 @@ def _tfp_gated_wave_key_jit(
             UX = U * X
             UA = U * A
             UAXmB = U * AXmB
-
-            r_lo = r_u & two_j_mask
-            alpha_lo = two_j_mask - r_lo
-            alpha_full = (r_J << jnp.uint64(jk)) | alpha_lo
-
-            cw_dpf = dpf_gen_jit(alpha_full, k0_dpf, k1_dpf, J + jk)
-            cw_dcf, v_cw_dcf, g_cw_dcf = dcf_gen_arith_jit(
-                alpha_lo, k0_dcf, k1_dcf, jk
-            )
             s_dpf = k0_dpf if is_rank0 else k1_dpf
             s_dcf = k0_dcf if is_rank0 else k1_dcf
 
@@ -565,6 +760,106 @@ def _tfp_gated_wave_key_jit(
                 [
                     r_lo_sh,
                     s_dpf,
+                    alpha_full,
+                    k0_dpf,
+                    k1_dpf,
+                    s_dcf,
+                    alpha_lo,
+                    k0_dcf,
+                    k1_dcf,
+                    bvr_sh,
+                ]
+            )
+
+    return tuple(outs)
+
+
+def _tfp_gated_wave_key_impl(
+    c_glob,
+    c0,
+    c1,
+    s_glob,
+    s0,
+    s1,
+    shape,
+    nbits: int,
+    dcf_mode: str,
+    J: int,
+    j_depths: tuple,
+    wave_mode: str,
+    is_rank0: bool,
+    lanes: int = 2,
+):
+    nb_i = int(nbits)
+    J_i = int(J)
+    j_depths_t = tuple(int(x) for x in j_depths)
+    dcf_s = str(dcf_mode)
+    wmode = str(wave_mode)
+    window_kinds = tuple(
+        "haar" if (wmode == "haar" or jk == 0) else "bior" for jk in j_depths_t
+    )
+    prep = _tfp_gated_wave_prep_jit(
+        c_glob,
+        c0,
+        c1,
+        s_glob,
+        s0,
+        s1,
+        shape,
+        np.int32(nb_i),
+        dcf_s,
+        np.int32(J_i),
+        np.asarray(j_depths_t, dtype=np.int32),
+        window_kinds,
+        is_rank0,
+        lanes,
+    )
+    has_w = dcf_s in ("relu", "ltz_abs_lt")
+    dcf_n = 9 if has_w else 8
+    (
+        r_in_sh,
+        s_init_cmp,
+        alpha_cmp,
+        k0_cmp,
+        k1_cmp,
+        msb_r_sh,
+        rA_sh,
+        rB_sh,
+    ) = prep[:8]
+    cw_all_cmp = dpf_gen_jit(alpha_cmp, k0_cmp, k1_cmp, nb_i, early_term=True)
+    outs = [r_in_sh, s_init_cmp, cw_all_cmp, msb_r_sh, rA_sh, rB_sh]
+    if has_w:
+        outs.append(prep[8])
+
+    pidx = dcf_n
+    for jk, kind_k in zip(j_depths_t, window_kinds, strict=True):
+        if kind_k == "haar":
+            s_dpf, alpha_full, k0_dpf, k1_dpf, bvr_sh = prep[pidx : pidx + 5]
+            pidx += 5
+            cw_dpf = dpf_gen_jit(alpha_full, k0_dpf, k1_dpf, J_i + jk)
+            outs.extend([s_dpf, cw_dpf, bvr_sh])
+        else:
+            (
+                r_lo_sh,
+                s_dpf,
+                alpha_full,
+                k0_dpf,
+                k1_dpf,
+                s_dcf,
+                alpha_lo,
+                k0_dcf,
+                k1_dcf,
+                bvr_sh,
+            ) = prep[pidx : pidx + 10]
+            pidx += 10
+            cw_dpf = dpf_gen_jit(alpha_full, k0_dpf, k1_dpf, J_i + jk)
+            cw_dcf, v_cw_dcf, g_cw_dcf = dcf_gen_arith_jit(
+                alpha_lo, k0_dcf, k1_dcf, jk
+            )
+            outs.extend(
+                [
+                    r_lo_sh,
+                    s_dpf,
                     cw_dpf,
                     s_dcf,
                     cw_dcf,
@@ -575,6 +870,77 @@ def _tfp_gated_wave_key_jit(
             )
 
     return tuple(outs)
+
+
+_tfp_gated_wave_key_aes_jit = _fss_jit(
+    _tfp_gated_wave_key_impl,
+    static_argnames=(
+        "shape",
+        "nbits",
+        "dcf_mode",
+        "J",
+        "j_depths",
+        "wave_mode",
+        "is_rank0",
+        "lanes",
+    ),
+    eager_aes=False,
+)
+
+
+def _tfp_gated_wave_key_jit(
+    c_glob,
+    c0,
+    c1,
+    s_glob,
+    s0,
+    s1,
+    shape,
+    nbits: int,
+    dcf_mode: str,
+    J: int,
+    j_depths: tuple,
+    wave_mode: str,
+    is_rank0: bool,
+    lanes: int = 2,
+):
+    """Generates correlated comparison and Wave FSS keys sharing one input mask.
+
+    Returns a flat tuple: (*dcf_outs, *window_0_outs, *window_1_outs, ...).
+    """
+    if _use_aes_fss():
+        return _tfp_gated_wave_key_aes_jit(
+            c_glob,
+            c0,
+            c1,
+            s_glob,
+            s0,
+            s1,
+            shape,
+            int(nbits),
+            dcf_mode,
+            int(J),
+            tuple(int(x) for x in j_depths),
+            wave_mode,
+            is_rank0,
+            lanes,
+        )
+    return _tfp_gated_wave_key_impl(
+        c_glob,
+        c0,
+        c1,
+        s_glob,
+        s0,
+        s1,
+        shape,
+        nbits,
+        dcf_mode,
+        J,
+        j_depths,
+        wave_mode,
+        is_rank0,
+        lanes,
+    )
 
 
 def _unpack_gated_wave_key(outs, dcf_mode, j_depths, wave_mode):
@@ -607,29 +973,35 @@ def _unpack_gated_wave_key(outs, dcf_mode, j_depths, wave_mode):
     return dcf_outs, win_keys
 
 
-@_fss_jit(static_argnames=("party_id", "J", "j_depth"))
-def _wave_haar_r1_jit(
-    x_open: jnp.ndarray,
-    s_dpf: jnp.ndarray,
-    cw_dpf: jnp.ndarray,
+@functools.partial(jax.jit, static_argnames=("J",))
+def _split_wave_open_jit(x_open: jnp.ndarray, J: int, j_depth_i32: jnp.ndarray):
+    x_u = jax.lax.bitcast_convert_type(x_open, jnp.uint64)
+    two_J_mask = jnp.uint64((1 << J) - 1)
+    jd_u = jnp.asarray(j_depth_i32, dtype=jnp.uint64)
+    sh = jnp.minimum(jd_u, jnp.uint64(63))
+    two_j_mask = jnp.where(
+        jd_u >= jnp.uint64(64),
+        ~jnp.uint64(0),
+        (jnp.uint64(1) << sh) - jnp.uint64(1),
+    )
+    x_J = jnp.where(
+        jd_u >= jnp.uint64(64),
+        jnp.uint64(0),
+        (x_u >> sh) & two_J_mask,
+    )
+    x_lo = x_u & two_j_mask
+    z_lo = two_j_mask - x_lo
+    return x_J, x_lo, z_lo
+
+
+@functools.partial(jax.jit, static_argnames=("party_id", "J"))
+def _haar_r1_tail_jit(
+    p: jnp.ndarray,
     lut: jnp.ndarray,
     bvr_sh: jnp.ndarray,
     party_id: int,
     J: int,
-    j_depth: int,
 ):
-    x_u = jax.lax.bitcast_convert_type(x_open, jnp.uint64)
-    two_J_mask = jnp.uint64((1 << J) - 1)
-    x_J = (x_u >> jnp.uint64(j_depth)) & two_J_mask
-    if j_depth > 0:
-        two_j_mask = jnp.uint64((1 << j_depth) - 1)
-        z_lo = two_j_mask - (x_u & two_j_mask)
-    else:
-        z_lo = jnp.zeros_like(x_u)
-
-    p = grotto_segment_parities_jit(
-        x_J, z_lo, s_dpf, cw_dpf, party_id, J, j_depth
-    )
     if lut.ndim == 2:
         K = int(lut.shape[0])
         W_f64 = jnp.stack([jnp.ones_like(lut), lut], axis=1).astype(jnp.float64)
@@ -654,6 +1026,24 @@ def _wave_haar_r1_jit(
         u_ip = jnp.matmul(W_f64, p.astype(jnp.float64)).astype(DATATYPE)
         u_sh, ip_sh = u_ip[0], u_ip[1]
     return jnp.stack([u_sh + bvr_sh[0], ip_sh + bvr_sh[1]], axis=0)
+
+
+def _wave_haar_r1_jit(
+    x_open: jnp.ndarray,
+    s_dpf: jnp.ndarray,
+    cw_dpf: jnp.ndarray,
+    lut: jnp.ndarray,
+    bvr_sh: jnp.ndarray,
+    party_id: int,
+    J: int,
+    j_depth: int,
+):
+    """Evaluates Wave Haar LUT Round 1 via cached Grotto parities."""
+    x_J, _, z_lo = _split_wave_open_jit(x_open, int(J), jnp.int32(j_depth))
+    p = grotto_segment_parities_jit(
+        x_J, z_lo, s_dpf, cw_dpf, int(party_id), int(J), int(j_depth)
+    )
+    return _haar_r1_tail_jit(p, lut, bvr_sh, int(party_id), int(J))
 
 
 @functools.partial(jax.jit, static_argnames=("is_rank0",))
@@ -726,15 +1116,28 @@ def _bior_coeffs(t0, t1, j_depth: int, s: int, base_j: int = None):
     return c0, c1
 
 
-def _bior_inner_products(
-    p, table, party_id: int, J: int, j_depth: int, s: int, base_j: int = None
-):
-    """Computes `([u], [a_ip], [b_ip])` from segment parities and `table`."""
-    if table.ndim == 3:
-        K = int(table.shape[0])
-        c0, c1 = _bior_coeffs(
-            table[:, 0, :], table[:, 1, :], j_depth, s, base_j=base_j
-        )
+def _bior_scale_params(j_depth: int, s: int, base_j: int = None):
+    """Returns scalar shift parameters for biorthogonal tail kernels."""
+    bj = int(j_depth) if base_j is None else int(base_j)
+    jd_i = int(j_depth)
+    s_i = int(s)
+    exact_c0 = jnp.bool_(s_i == bj)
+    zero_c1 = jnp.bool_(jd_i == 0)
+    exp0 = bj - s_i
+    div0 = jnp.float64(
+        1.0 if s_i == bj else (float(1 << exp0) if exp0 >= 0 else 2.0**exp0)
+    )
+    exp1 = bj + jd_i - s_i
+    div1 = jnp.float64(
+        1.0 if jd_i == 0 else (float(1 << exp1) if exp1 >= 0 else 2.0**exp1)
+    )
+    return div0, div1, exact_c0, zero_c1
+
+
+def _bior_matmul_from_coeffs(p, c0, c1, party_id: int, J: int):
+    """Computes `([u], [a_ip], [b_ip])` from segment parities and `(c0, c1)`."""
+    if c0.ndim == 2:
+        K = int(c0.shape[0])
         W_f64 = jnp.stack([jnp.ones_like(c1), c1, c0], axis=1).astype(
             jnp.float64
         )
@@ -748,7 +1151,6 @@ def _bior_inner_products(
             .reshape(3, -1)
         )
         return u_a_b[0], u_a_b[1], u_a_b[2]
-    c0, c1 = _bior_coeffs(table[0], table[1], j_depth, s, base_j=base_j)
     if J <= 5:
         v = p.astype(DATATYPE) if party_id == 0 else -p.astype(DATATYPE)
         u_sh = jnp.sum(v, axis=0)
@@ -762,7 +1164,61 @@ def _bior_inner_products(
     return u_a_b[0], u_a_b[1], u_a_b[2]
 
 
-@_fss_jit(static_argnames=("party_id", "J", "j_depth", "s", "base_j"))
+def _bior_inner_products(
+    p, table, party_id: int, J: int, j_depth: int, s: int, base_j: int = None
+):
+    """Computes `([u], [a_ip], [b_ip])` from segment parities and `table`."""
+    if table.ndim == 3:
+        c0, c1 = _bior_coeffs(
+            table[:, 0, :], table[:, 1, :], j_depth, s, base_j=base_j
+        )
+    else:
+        c0, c1 = _bior_coeffs(table[0], table[1], j_depth, s, base_j=base_j)
+    return _bior_matmul_from_coeffs(p, c0, c1, party_id, J)
+
+
+@functools.partial(jax.jit, static_argnames=("party_id", "J"))
+def _bior_r1_tail_jit(
+    p: jnp.ndarray,
+    table_2d: jnp.ndarray,
+    x_lo: jnp.ndarray,
+    r_lo_sh: jnp.ndarray,
+    borrow_sh: jnp.ndarray,
+    bvr_sh: jnp.ndarray,
+    div0: jnp.ndarray,
+    div1: jnp.ndarray,
+    exact_c0: jnp.ndarray,
+    zero_c1: jnp.ndarray,
+    j_depth_i32: jnp.ndarray,
+    party_id: int,
+    J: int,
+):
+    t0 = table_2d[..., 0, :]
+    t1 = table_2d[..., 1, :]
+    c0 = jnp.where(
+        exact_c0, t0, jnp.round(t0.astype(jnp.float64) / div0).astype(DATATYPE)
+    )
+    c1 = jnp.where(
+        zero_c1,
+        jnp.zeros_like(c0),
+        jnp.round((t1 - t0).astype(jnp.float64) / div1).astype(DATATYPE),
+    )
+    u_sh, a_ip_sh, b_ip_sh = _bior_matmul_from_coeffs(p, c0, c1, party_id, J)
+    sh = jnp.clip(jnp.asarray(j_depth_i32, dtype=DATATYPE), 0, 63)
+    x_lsb_sh = r_lo_sh + ((jnp.int64(1) << sh) * borrow_sh)
+    if party_id == 0:
+        x_lsb_sh = x_lsb_sh - jax.lax.bitcast_convert_type(x_lo, DATATYPE)
+    return jnp.stack(
+        [
+            u_sh + bvr_sh[0],
+            a_ip_sh + bvr_sh[1],
+            b_ip_sh + bvr_sh[2],
+            x_lsb_sh + bvr_sh[3],
+        ],
+        axis=0,
+    )
+
+
 def _wave_bior_r1_jit(
     x_open: jnp.ndarray,
     r_lo_sh: jnp.ndarray,
@@ -780,27 +1236,59 @@ def _wave_bior_r1_jit(
     s: int,
     base_j: int = None,
 ):
-    x_u = jax.lax.bitcast_convert_type(x_open, jnp.uint64)
-    two_J_mask = jnp.uint64((1 << J) - 1)
-    two_j_mask = jnp.uint64((1 << j_depth) - 1)
-    x_J = (x_u >> jnp.uint64(j_depth)) & two_J_mask
-    x_lo = x_u & two_j_mask
-    z_lo = two_j_mask - x_lo
-
+    """Evaluates Wave bior(5,3) LUT Round 1 with cached Grotto and DCF."""
+    jd_i32 = jnp.int32(j_depth)
+    x_J, x_lo, z_lo = _split_wave_open_jit(x_open, int(J), jd_i32)
     p = grotto_segment_parities_jit(
-        x_J, z_lo, s_dpf, cw_dpf, party_id, J, j_depth
+        x_J, z_lo, s_dpf, cw_dpf, int(party_id), int(J), int(j_depth)
     )
-    u_sh, a_ip_sh, b_ip_sh = _bior_inner_products(
-        p, table_2d, party_id, J, j_depth, s, base_j=base_j
-    )
-
     borrow_sh = dcf_eval_arith_jit(
-        z_lo, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, party_id, j_depth
+        z_lo, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, int(party_id), int(j_depth)
     )
-    x_lsb_sh = r_lo_sh + (jnp.int64(1 << j_depth) * borrow_sh)
-    if party_id == 0:
-        x_lsb_sh = x_lsb_sh - jax.lax.bitcast_convert_type(x_lo, DATATYPE)
+    div0, div1, exact_c0, zero_c1 = _bior_scale_params(
+        j_depth, s, base_j=base_j
+    )
+    return _bior_r1_tail_jit(
+        p,
+        table_2d,
+        x_lo,
+        r_lo_sh,
+        borrow_sh,
+        bvr_sh,
+        div0,
+        div1,
+        exact_c0,
+        zero_c1,
+        jd_i32,
+        int(party_id),
+        int(J),
+    )
 
+
+@functools.partial(jax.jit, static_argnames=("party_id", "J"))
+def _bior_prob_r1_tail_jit(
+    p: jnp.ndarray,
+    table_2d: jnp.ndarray,
+    x_lsb_sh: jnp.ndarray,
+    bvr_sh: jnp.ndarray,
+    div0: jnp.ndarray,
+    div1: jnp.ndarray,
+    exact_c0: jnp.ndarray,
+    zero_c1: jnp.ndarray,
+    party_id: int,
+    J: int,
+):
+    t0 = table_2d[..., 0, :]
+    t1 = table_2d[..., 1, :]
+    c0 = jnp.where(
+        exact_c0, t0, jnp.round(t0.astype(jnp.float64) / div0).astype(DATATYPE)
+    )
+    c1 = jnp.where(
+        zero_c1,
+        jnp.zeros_like(c0),
+        jnp.round((t1 - t0).astype(jnp.float64) / div1).astype(DATATYPE),
+    )
+    u_sh, a_ip_sh, b_ip_sh = _bior_matmul_from_coeffs(p, c0, c1, party_id, J)
     return jnp.stack(
         [
             u_sh + bvr_sh[0],
@@ -812,7 +1300,6 @@ def _wave_bior_r1_jit(
     )
 
 
-@_fss_jit(static_argnames=("party_id", "J", "j_depth", "s"))
 def _wave_bior_prob_r1_jit(
     x_open: jnp.ndarray,
     x_lsb_sh: jnp.ndarray,
@@ -825,28 +1312,27 @@ def _wave_bior_prob_r1_jit(
     j_depth: int,
     s: int,
 ):
-    x_u = jax.lax.bitcast_convert_type(x_open, jnp.uint64)
-    two_J_mask = jnp.uint64((1 << J) - 1)
-    x_J = x_u & two_J_mask
-    z_lo = jnp.zeros_like(x_u)
-
-    p = grotto_segment_parities_jit(x_J, z_lo, s_dpf, cw_dpf, party_id, J, 0)
-    u_sh, a_ip_sh, b_ip_sh = _bior_inner_products(
-        p, table_2d, party_id, J, j_depth, s
+    """Evaluates sigma-indexed Wave bior(5,3) LUT Round 1."""
+    x_J, _, z_lo = _split_wave_open_jit(x_open, int(J), jnp.int32(0))
+    p = grotto_segment_parities_jit(
+        x_J, z_lo, s_dpf, cw_dpf, int(party_id), int(J), 0
+    )
+    div0, div1, exact_c0, zero_c1 = _bior_scale_params(j_depth, s)
+    return _bior_prob_r1_tail_jit(
+        p,
+        table_2d,
+        x_lsb_sh,
+        bvr_sh,
+        div0,
+        div1,
+        exact_c0,
+        zero_c1,
+        int(party_id),
+        int(J),
     )
 
-    return jnp.stack(
-        [
-            u_sh + bvr_sh[0],
-            a_ip_sh + bvr_sh[1],
-            b_ip_sh + bvr_sh[2],
-            x_lsb_sh + bvr_sh[3],
-        ],
-        axis=0,
-    )
 
-
-@functools.partial(jax.jit, static_argnames=("j_depth", "is_rank0", "shift"))
+@functools.partial(jax.jit, static_argnames=("is_rank0", "shift"))
 def _wave_bior_r2_jit(
     hat_4: jnp.ndarray,
     bvr_sh: jnp.ndarray,
@@ -876,7 +1362,8 @@ def _wave_bior_r2_jit(
         )
     if not shift:
         return y_raw
-    return y_raw >> jnp.int64(j_depth)
+    sh = jnp.clip(jnp.asarray(j_depth, dtype=DATATYPE), 0, 63)
+    return y_raw >> sh
 
 
 def _lut_shift_mode():

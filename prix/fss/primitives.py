@@ -209,6 +209,7 @@ def _fss_jit(fn=None, *, static_argnames=(), eager_aes: bool = True):
                 cache[tag] = jf
             return jf(*args, **kwargs)
 
+        wrapper._cache = cache
         return wrapper
 
     return deco(fn) if fn is not None else deco

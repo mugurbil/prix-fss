@@ -339,6 +339,22 @@ def _deferred_overflow_party():
     }
 
 
+def _chacha_inv_sqrt_party():
+    """Worker evaluating ChaCha12 wave inv_sqrt across 4 range windows."""
+    c = prix.comm.get()
+    v_np = np.array([0.02, 0.25, 1.0, 16.0, 500.0, 10000.0], dtype=np.float32)
+    v = prix.array(v_np, src=0)
+    c.set_verbosity(True)
+    c.reset_communication_stats()
+    reset_preproc_stats()
+    y = v.inv_sqrt()
+    rounds = int(c.comm_rounds)
+    comm_bytes = int(c.comm_bytes)
+    c.set_verbosity(False)
+    key_bytes_l128 = int(get_preproc_stats()["bytes_l128"])
+    return rounds, comm_bytes, key_bytes_l128, np.asarray(y.reconstruct())
+
+
 class TestDefaultFSSOptimizations(unittest.TestCase):
     """Regression test suite for default, fss, and fss_lut optimizations."""
 
@@ -656,4 +672,746 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                 self.assertEqual(ln_rounds, 9, f"{mode}/ln_rounds")
             np.testing.assert_allclose(
                 ln_got, ln_ref, atol=1e-2, err_msg=f"{mode}/ln"
+            )
+
+    def test_dynamic_j_depth_reuses_xla_kernels_and_matches_aes(self):
+        """Verify padded/dynamic-j_depth XLA kernels compile once and match."""
+        import jax
+        import jax.numpy as jnp
+
+        import prix.fss as fss
+        import prix.fss.comparisons as cmp_mod
+        import prix.fss.truncation as trunc
+        import prix.fss.wave as wave
+
+        # 1. XLA compile-count check on ChaCha12 across j_depth & nbits values.
+        with prix.cfg.temp_override(
+            {"mpc.fss_prg": "chacha12", "mpc.prng": "chacha12"}
+        ):
+            tag = (fss.fss_prg_tag(), prix.random.prng_tag())
+
+            def _csz(fn):
+                jf = fn._cache.get(tag)
+                return 0 if jf is None else jf._cache_size()
+
+            n_u = 23
+            j_top = 6
+            two_j = 1 << j_top
+            grotto_before = _csz(wave._grotto_segment_parities_xla_jit)
+            dcf_before = _csz(trunc._dcf_eval_arith_xla_jit)
+            tr_before = _csz(trunc._sigma_tr_eval_xla_jit)
+            ars_before = _csz(trunc._sigma_ars_eval_xla_jit)
+            r2_before = wave._wave_bior_r2_jit._cache_size()
+            dpf_gen_before = _csz(cmp_mod._dpf_gen_xla_jit)
+            dcf_gen_before = _csz(trunc._dcf_gen_arith_xla_jit)
+            gw_prep_before = _csz(wave._tfp_gated_wave_prep_jit)
+
+            x_open = jnp.arange(n_u, dtype=jnp.int64)
+            r_lo_sh = jnp.zeros((n_u,), dtype=jnp.int64)
+            x_lsb_sh = jnp.zeros((n_u,), dtype=jnp.int64)
+            s_seed = jnp.zeros((2, n_u), dtype=jnp.uint64)
+            g_cw = jnp.zeros((n_u,), dtype=jnp.int64)
+            tbl_2d = jnp.zeros((2, two_j), dtype=jnp.int64)
+            lut_1d = jnp.zeros((two_j,), dtype=jnp.int64)
+            bvr_haar = jnp.zeros((3, n_u), dtype=jnp.int64)
+            bvr_bior = jnp.zeros((8, n_u), dtype=jnp.int64)
+            hat_4 = jnp.zeros((4, n_u), dtype=jnp.int64)
+            msb_sh = jnp.zeros((n_u,), dtype=jnp.int64)
+
+            for jd in (20, 14, 8):
+                cw_dpf = jnp.zeros((j_top + jd, 2, n_u), dtype=jnp.uint64)
+                cw_dcf = jnp.zeros((jd, 2, n_u), dtype=jnp.uint64)
+                vcw_dcf = jnp.zeros((jd, n_u), dtype=jnp.int64)
+                wave._wave_bior_r1_jit(
+                    x_open,
+                    r_lo_sh,
+                    s_seed,
+                    cw_dpf,
+                    s_seed,
+                    cw_dcf,
+                    vcw_dcf,
+                    g_cw,
+                    tbl_2d,
+                    bvr_bior,
+                    0,
+                    j_top,
+                    jd,
+                    12,
+                    base_j=20,
+                )
+                cw_prob = jnp.zeros((j_top, 2, n_u), dtype=jnp.uint64)
+                wave._wave_bior_prob_r1_jit(
+                    x_open,
+                    x_lsb_sh,
+                    s_seed,
+                    cw_prob,
+                    tbl_2d,
+                    bvr_bior,
+                    0,
+                    j_top,
+                    jd,
+                    12,
+                )
+                wave._wave_bior_r2_jit(
+                    hat_4, bvr_bior, jd, is_rank0=True, shift=True
+                )
+
+            wave._wave_haar_r1_jit(
+                x_open,
+                s_seed,
+                jnp.zeros((j_top, 2, n_u), dtype=jnp.uint64),
+                lut_1d,
+                bvr_haar,
+                0,
+                j_top,
+                0,
+            )
+
+            self.assertEqual(
+                _csz(wave._grotto_segment_parities_xla_jit) - grotto_before, 1
+            )
+            self.assertEqual(
+                _csz(trunc._dcf_eval_arith_xla_jit) - dcf_before, 1
+            )
+            self.assertEqual(
+                wave._wave_bior_r2_jit._cache_size() - r2_before, 1
+            )
+
+            for jd in (16, 12, 8):
+                cw_dcf = jnp.zeros((jd, 2, n_u), dtype=jnp.uint64)
+                vcw_dcf = jnp.zeros((jd, n_u), dtype=jnp.int64)
+                trunc._sigma_tr_eval_jit(
+                    x_open, x_open, s_seed, cw_dcf, vcw_dcf, g_cw, 0, jd
+                )
+                trunc._sigma_ars_eval_jit(
+                    x_open, x_open, msb_sh, s_seed, cw_dcf, vcw_dcf, g_cw, 0, jd
+                )
+
+            self.assertEqual(_csz(trunc._sigma_tr_eval_xla_jit) - tr_before, 1)
+            self.assertEqual(
+                _csz(trunc._sigma_ars_eval_xla_jit) - ars_before, 1
+            )
+
+            s_u = np.array([3, 7], dtype=np.uint64)
+            s_a = np.array([11, 13], dtype=np.uint64)
+            s_b = np.array([17, 19], dtype=np.uint64)
+            c0_u = np.uint64(0)
+            for nb, jt, jds in [
+                (47, 6, (20, 8, 0)),
+                (32, 4, (14, 6, 0)),
+            ]:
+                wave._tfp_gated_wave_key_jit(
+                    c0_u,
+                    c0_u,
+                    c0_u,
+                    s_u,
+                    s_a,
+                    s_b,
+                    (n_u,),
+                    nb,
+                    "multi_5",
+                    jt,
+                    jds,
+                    "bior",
+                    True,
+                    2,
+                )
+            for jt, jd in ((6, 20), (4, 12)):
+                wave._tfp_wave_key_jit(
+                    c0_u,
+                    c0_u,
+                    c0_u,
+                    s_u,
+                    s_a,
+                    s_b,
+                    (n_u,),
+                    jt,
+                    jd,
+                    "bior",
+                    True,
+                    2,
+                )
+            for jt, jd in ((6, 12), (4, 0)):
+                wave._tfp_wave_key_jit(
+                    c0_u,
+                    c0_u,
+                    c0_u,
+                    s_u,
+                    s_a,
+                    s_b,
+                    (n_u,),
+                    jt,
+                    jd,
+                    "haar",
+                    True,
+                    2,
+                )
+            for jd in (20, 14, 8):
+                trunc._tfp_sigma_tr_key_jit(
+                    c0_u,
+                    c0_u,
+                    c0_u,
+                    s_u,
+                    s_a,
+                    s_b,
+                    (n_u,),
+                    jd,
+                    True,
+                    2,
+                    True,
+                )
+            for nb in (47, 32):
+                cmp_mod._tfp_dcf_key_jit(
+                    c0_u,
+                    c0_u,
+                    c0_u,
+                    s_u,
+                    s_a,
+                    s_b,
+                    (n_u,),
+                    nb,
+                    "ltz",
+                    True,
+                    2,
+                    True,
+                )
+
+            self.assertEqual(_csz(cmp_mod._dpf_gen_xla_jit) - dpf_gen_before, 2)
+            self.assertEqual(
+                _csz(trunc._dcf_gen_arith_xla_jit) - dcf_gen_before, 1
+            )
+            self.assertEqual(
+                _csz(wave._tfp_gated_wave_prep_jit) - gw_prep_before, 1
+            )
+
+        # 2. Cryptographic reconstruction + K=2 stacked tables across PRGs.
+        rng = np.random.RandomState(2026)
+        prgs = ["chacha12"] + (
+            ["aes128-ni"] if prix.random.aes_available() else []
+        )
+        n_el = 16
+        for prg in prgs:
+            with prix.cfg.temp_override({"mpc.fss_prg": prg, "mpc.prng": prg}):
+                k0_dpf = jnp.asarray(
+                    rng.randint(0, 2**31, size=(2, n_el), dtype=np.uint64)
+                    << np.uint64(2)
+                )
+                k1_dpf = jnp.asarray(
+                    rng.randint(0, 2**31, size=(2, n_el), dtype=np.uint64)
+                    << np.uint64(2)
+                )
+                k0_dcf = jnp.asarray(
+                    rng.randint(0, 2**31, size=(2, n_el), dtype=np.uint64)
+                    << np.uint64(2)
+                )
+                k1_dcf = jnp.asarray(
+                    rng.randint(0, 2**31, size=(2, n_el), dtype=np.uint64)
+                    << np.uint64(2)
+                )
+                r_u = rng.randint(0, 2**48, size=(n_el,), dtype=np.uint64)
+                a_u = rng.randint(0, 2**48, size=(n_el,), dtype=np.uint64)
+                x_open_u = (r_u - a_u).astype(np.uint64)
+                x_open_j = jax.lax.bitcast_convert_type(
+                    jnp.asarray(x_open_u), jnp.int64
+                )
+
+                for j_top in (4, 6):
+                    two_J_mask = np.uint64((1 << j_top) - 1)
+                    bins = np.arange(1 << j_top, dtype=np.uint64)[:, None]
+
+                    for jd in (20, 8, 0):
+                        two_j_mask = np.uint64((1 << jd) - 1 if jd > 0 else 0)
+                        r_J = (r_u >> np.uint64(jd)) & two_J_mask
+                        r_lo = r_u & two_j_mask
+                        alpha_lo = two_j_mask - r_lo
+                        alpha_full = (
+                            (r_J << np.uint64(jd)) | alpha_lo if jd > 0 else r_J
+                        )
+                        cw_dpf = fss.dpf_gen_jit(
+                            jnp.asarray(alpha_full),
+                            k0_dpf,
+                            k1_dpf,
+                            j_top + jd,
+                        )
+                        x_J = (x_open_u >> np.uint64(jd)) & two_J_mask
+                        x_lo = x_open_u & two_j_mask
+                        z_lo = two_j_mask - x_lo
+                        p0 = wave.grotto_segment_parities_jit(
+                            jnp.asarray(x_J),
+                            jnp.asarray(z_lo),
+                            k0_dpf,
+                            cw_dpf,
+                            0,
+                            j_top,
+                            jd,
+                        )
+                        p1 = wave.grotto_segment_parities_jit(
+                            jnp.asarray(x_J),
+                            jnp.asarray(z_lo),
+                            k1_dpf,
+                            cw_dpf,
+                            1,
+                            j_top,
+                            jd,
+                        )
+                        p0_u = np.asarray(p0, dtype=np.uint64)
+                        p1_u = np.asarray(p1, dtype=np.uint64)
+                        got_onehot = p0_u ^ p1_u
+                        exp_onehot = (
+                            bins
+                            == ((a_u >> np.uint64(jd)) & two_J_mask)[None, :]
+                        ).astype(np.uint64)
+                        np.testing.assert_array_equal(
+                            got_onehot,
+                            exp_onehot,
+                            err_msg=f"{prg}/grotto J={j_top} j={jd}",
+                        )
+
+                        if jd == 0:
+                            continue
+
+                        cw_dcf, vcw_dcf, gcw_dcf = trunc.dcf_gen_arith_jit(
+                            jnp.asarray(alpha_lo), k0_dcf, k1_dcf, jd
+                        )
+                        d0 = trunc.dcf_eval_arith_jit(
+                            jnp.asarray(z_lo),
+                            k0_dcf,
+                            cw_dcf,
+                            vcw_dcf,
+                            gcw_dcf,
+                            0,
+                            jd,
+                        )
+                        d1 = trunc.dcf_eval_arith_jit(
+                            jnp.asarray(z_lo),
+                            k1_dcf,
+                            cw_dcf,
+                            vcw_dcf,
+                            gcw_dcf,
+                            1,
+                            jd,
+                        )
+                        np.testing.assert_array_equal(
+                            np.asarray(d0) + np.asarray(d1),
+                            (z_lo < alpha_lo).astype(np.int64),
+                            err_msg=f"{prg}/dcf J={j_top} j={jd}",
+                        )
+
+                        # End-to-end Wave bior(5,3) R1 + R2 polynomial identity.
+                        s_out = 12
+                        slope_sh = 1 << max(0, 2 * jd - s_out)
+                        t0_np = rng.randint(
+                            -10000, 10000, size=(1 << j_top,), dtype=np.int64
+                        ) * (1 << max(0, 20 - s_out))
+                        t1_np = t0_np + (
+                            rng.randint(
+                                -20, 20, size=(1 << j_top,), dtype=np.int64
+                            )
+                            * slope_sh
+                        )
+                        table_np = np.stack([t0_np, t1_np], axis=0)
+                        table_j = jnp.asarray(table_np)
+
+                        U = rng.randint(
+                            -1000, 1000, size=(n_el,), dtype=np.int64
+                        )
+                        A = rng.randint(
+                            -1000, 1000, size=(n_el,), dtype=np.int64
+                        )
+                        B = rng.randint(
+                            -1000, 1000, size=(n_el,), dtype=np.int64
+                        )
+                        X = rng.randint(
+                            -1000, 1000, size=(n_el,), dtype=np.int64
+                        )
+                        bvr_plain = np.stack(
+                            [
+                                U,
+                                A,
+                                B,
+                                X,
+                                A * X - B,
+                                U * X,
+                                U * A,
+                                U * (A * X - B),
+                            ],
+                            axis=0,
+                        )
+                        bvr_mask = rng.randint(
+                            -10000, 10000, size=(8, n_el), dtype=np.int64
+                        )
+                        bvr_0 = jnp.asarray(bvr_mask + bvr_plain)
+                        bvr_1 = jnp.asarray(-bvr_mask)
+
+                        r_lo_mask = rng.randint(
+                            -10000, 10000, size=(n_el,), dtype=np.int64
+                        )
+                        r_lo_0 = jnp.asarray(r_lo_mask + r_lo.astype(np.int64))
+                        r_lo_1 = jnp.asarray(-r_lo_mask)
+
+                        hat0 = wave._wave_bior_r1_jit(
+                            x_open_j,
+                            r_lo_0,
+                            k0_dpf,
+                            cw_dpf,
+                            k0_dcf,
+                            cw_dcf,
+                            vcw_dcf,
+                            gcw_dcf,
+                            table_j,
+                            bvr_0,
+                            0,
+                            j_top,
+                            jd,
+                            s_out,
+                            base_j=20,
+                        )
+                        hat1 = wave._wave_bior_r1_jit(
+                            x_open_j,
+                            r_lo_1,
+                            k1_dpf,
+                            cw_dpf,
+                            k1_dcf,
+                            cw_dcf,
+                            vcw_dcf,
+                            gcw_dcf,
+                            table_j,
+                            bvr_1,
+                            1,
+                            j_top,
+                            jd,
+                            s_out,
+                            base_j=20,
+                        )
+                        hat_4 = hat0 + hat1
+                        y0 = wave._wave_bior_r2_jit(
+                            hat_4, bvr_0, jd, True, shift=False
+                        )
+                        y1 = wave._wave_bior_r2_jit(
+                            hat_4, bvr_1, jd, False, shift=False
+                        )
+                        c0_ref, c1_ref = wave._bior_coeffs(
+                            table_j[0], table_j[1], jd, s_out, base_j=20
+                        )
+                        a_J = (a_u >> np.uint64(jd)) & two_J_mask
+                        a_lo = (a_u & two_j_mask).astype(np.int64)
+                        expected_y = (
+                            np.asarray(c1_ref)[a_J] * a_lo
+                            + np.asarray(c0_ref)[a_J]
+                        )
+                        np.testing.assert_array_equal(
+                            np.asarray(y0) + np.asarray(y1),
+                            expected_y,
+                            err_msg=f"{prg}/bior J={j_top} j={jd}",
+                        )
+
+                        if jd == 20:
+                            # K=2 stacked 3D table matches separate 2D calls.
+                            half = n_el // 2
+                            tbl2_np = np.stack(
+                                [table_np, table_np * 2 + 7], axis=0
+                            )
+                            h0_sep_a = wave._wave_bior_r1_jit(
+                                x_open_j[:half],
+                                r_lo_0[:half],
+                                k0_dpf[:, :half],
+                                cw_dpf[:, :, :half],
+                                k0_dcf[:, :half],
+                                cw_dcf[:, :, :half],
+                                vcw_dcf[:, :half],
+                                gcw_dcf[:half],
+                                jnp.asarray(tbl2_np[0]),
+                                bvr_0[:, :half],
+                                0,
+                                j_top,
+                                jd,
+                                s_out,
+                                base_j=20,
+                            )
+                            h0_sep_b = wave._wave_bior_r1_jit(
+                                x_open_j[half:],
+                                r_lo_0[half:],
+                                k0_dpf[:, half:],
+                                cw_dpf[:, :, half:],
+                                k0_dcf[:, half:],
+                                cw_dcf[:, :, half:],
+                                vcw_dcf[:, half:],
+                                gcw_dcf[half:],
+                                jnp.asarray(tbl2_np[1]),
+                                bvr_0[:, half:],
+                                0,
+                                j_top,
+                                jd,
+                                s_out,
+                                base_j=20,
+                            )
+                            h0_stk = wave._wave_bior_r1_jit(
+                                x_open_j,
+                                r_lo_0,
+                                k0_dpf,
+                                cw_dpf,
+                                k0_dcf,
+                                cw_dcf,
+                                vcw_dcf,
+                                gcw_dcf,
+                                jnp.asarray(tbl2_np),
+                                bvr_0,
+                                0,
+                                j_top,
+                                jd,
+                                s_out,
+                                base_j=20,
+                            )
+                            np.testing.assert_array_equal(
+                                np.asarray(h0_stk),
+                                np.concatenate(
+                                    [
+                                        np.asarray(h0_sep_a),
+                                        np.asarray(h0_sep_b),
+                                    ],
+                                    axis=1,
+                                ),
+                                err_msg=f"{prg}/bior_k2 J={j_top} j={jd}",
+                            )
+
+                # _sigma_tr_eval_jit and _sigma_ars_eval_jit across f.
+                x_signed = rng.randint(
+                    -(1 << 38), 1 << 38, size=(n_el,), dtype=np.int64
+                )
+                r_tr = rng.randint(0, 2**63, size=(n_el,), dtype=np.uint64) | (
+                    rng.randint(0, 2, size=(n_el,), dtype=np.uint64)
+                    << np.uint64(63)
+                )
+                for f_sh in (16, 8):
+                    mask_f = np.uint64((1 << f_sh) - 1)
+                    r_lo_f = r_tr & mask_f
+                    r_hi_f = (r_tr >> np.uint64(f_sh)).astype(np.int64)
+                    cw_d, vcw_d, gcw_d = trunc.dcf_gen_arith_jit(
+                        jnp.asarray(r_lo_f), k0_dcf, k1_dcf, f_sh
+                    )
+                    rmask = rng.randint(
+                        -10000, 10000, size=(n_el,), dtype=np.int64
+                    )
+                    r_hi_0 = jnp.asarray(rmask + r_hi_f)
+                    r_hi_1 = jnp.asarray(-rmask)
+                    x_shifted = (x_signed + (1 << 62)).astype(np.uint64)
+                    x_hat_u = (x_shifted + r_tr).astype(np.uint64)
+                    x_hat_j = jax.lax.bitcast_convert_type(
+                        jnp.asarray(x_hat_u), jnp.int64
+                    )
+                    tr0 = trunc._sigma_tr_eval_jit(
+                        x_hat_j, r_hi_0, k0_dcf, cw_d, vcw_d, gcw_d, 0, f_sh
+                    )
+                    tr1 = trunc._sigma_tr_eval_jit(
+                        x_hat_j, r_hi_1, k1_dcf, cw_d, vcw_d, gcw_d, 1, f_sh
+                    )
+                    tr_sum = (np.asarray(tr0) + np.asarray(tr1)).view(np.uint64)
+                    mod_mask = np.uint64((1 << (64 - f_sh)) - 1)
+                    np.testing.assert_array_equal(
+                        tr_sum & mod_mask,
+                        (x_shifted >> np.uint64(f_sh)) & mod_mask,
+                        err_msg=f"{prg}/sigma_tr f={f_sh}",
+                    )
+                    msb_mask = rng.randint(
+                        -10000, 10000, size=(n_el,), dtype=np.int64
+                    )
+                    msb_r = (r_tr >> np.uint64(63)).astype(np.int64)
+                    msb_0 = jnp.asarray(msb_mask + msb_r)
+                    msb_1 = jnp.asarray(-msb_mask)
+                    ars0 = trunc._sigma_ars_eval_jit(
+                        x_hat_j,
+                        r_hi_0,
+                        msb_0,
+                        k0_dcf,
+                        cw_d,
+                        vcw_d,
+                        gcw_d,
+                        0,
+                        f_sh,
+                    )
+                    ars1 = trunc._sigma_ars_eval_jit(
+                        x_hat_j,
+                        r_hi_1,
+                        msb_1,
+                        k1_dcf,
+                        cw_d,
+                        vcw_d,
+                        gcw_d,
+                        1,
+                        f_sh,
+                    )
+                    np.testing.assert_array_equal(
+                        np.asarray(ars0) + np.asarray(ars1),
+                        x_signed >> f_sh,
+                        err_msg=f"{prg}/sigma_ars f={f_sh}",
+                    )
+
+                for nb_et in (47, 16, 8):
+                    mask_et = np.uint64((1 << nb_et) - 1)
+                    a_et = a_u & mask_et
+                    x_et = r_u & mask_et
+                    cw_et = fss.dpf_gen_jit(
+                        jnp.asarray(a_et),
+                        k0_dpf,
+                        k1_dpf,
+                        nb_et,
+                        early_term=True,
+                    )
+                    self.assertEqual(
+                        cw_et.shape,
+                        (cmp_mod.dpf_cw_levels(nb_et, True), 2, n_el),
+                    )
+                    e0 = cmp_mod.dpf_eval_lt_jit(
+                        jnp.asarray(x_et),
+                        k0_dpf,
+                        cw_et,
+                        0,
+                        nb_et,
+                        early_term=True,
+                    )
+                    e1 = cmp_mod.dpf_eval_lt_jit(
+                        jnp.asarray(x_et),
+                        k1_dpf,
+                        cw_et,
+                        1,
+                        nb_et,
+                        early_term=True,
+                    )
+                    np.testing.assert_array_equal(
+                        np.asarray(e0) ^ np.asarray(e1),
+                        (x_et < a_et).astype(np.uint64),
+                        err_msg=f"{prg}/dpf_et nbits={nb_et}",
+                    )
+
+                s_gl = np.array([101, 202], dtype=np.uint64)
+                s_p0 = np.array([303, 404], dtype=np.uint64)
+                s_p1 = np.array([505, 606], dtype=np.uint64)
+                c_gl = np.uint64(17)
+                c_p0 = np.uint64(31)
+                c_p1 = np.uint64(53)
+                gw0 = wave._tfp_gated_wave_key_jit(
+                    c_gl,
+                    c_p0,
+                    c_p1,
+                    s_gl,
+                    s_p0,
+                    s_p1,
+                    (n_el,),
+                    47,
+                    "multi_5",
+                    6,
+                    (20, 8, 0),
+                    "bior",
+                    True,
+                    2,
+                )
+                gw1 = wave._tfp_gated_wave_key_jit(
+                    c_gl,
+                    c_p1,
+                    c_p0,
+                    s_gl,
+                    s_p1,
+                    s_p0,
+                    (n_el,),
+                    47,
+                    "multi_5",
+                    6,
+                    (20, 8, 0),
+                    "bior",
+                    False,
+                    2,
+                )
+                dcf0, wins0 = wave._unpack_gated_wave_key(
+                    gw0, "multi_5", (20, 8, 0), "bior"
+                )
+                dcf1, wins1 = wave._unpack_gated_wave_key(
+                    gw1, "multi_5", (20, 8, 0), "bior"
+                )
+                self.assertEqual(dcf0[2].shape, (41, 2, n_el))
+                np.testing.assert_array_equal(
+                    np.asarray(dcf0[2]),
+                    np.asarray(dcf1[2]),
+                    err_msg=f"{prg}/gw_cmp_cw",
+                )
+                r_in_rec = np.asarray(dcf0[0]) + np.asarray(dcf1[0])
+                r_wave_u = (-r_in_rec).view(np.uint64)
+                for wk, jd_w in ((0, 20), (1, 8)):
+                    r_lo_rec = np.asarray(wins0[wk][0]) + np.asarray(
+                        wins1[wk][0]
+                    )
+                    mask_w = np.uint64((1 << jd_w) - 1)
+                    np.testing.assert_array_equal(
+                        r_lo_rec.view(np.uint64),
+                        r_wave_u & mask_w,
+                        err_msg=f"{prg}/gw_mask_share w={wk}",
+                    )
+                    self.assertEqual(wins0[wk][2].shape, (6 + jd_w, 2, n_el))
+                    self.assertEqual(wins0[wk][4].shape, (jd_w, 2, n_el))
+                    np.testing.assert_array_equal(
+                        np.asarray(wins0[wk][2]),
+                        np.asarray(wins1[wk][2]),
+                        err_msg=f"{prg}/gw_dpf_cw w={wk}",
+                    )
+                    np.testing.assert_array_equal(
+                        np.asarray(wins0[wk][4]),
+                        np.asarray(wins1[wk][4]),
+                        err_msg=f"{prg}/gw_dcf_cw w={wk}",
+                    )
+                self.assertEqual(len(wins0[2]), 3)
+                self.assertEqual(wins0[2][1].shape, (6, 2, n_el))
+                np.testing.assert_array_equal(
+                    np.asarray(wins0[2][1]),
+                    np.asarray(wins1[2][1]),
+                    err_msg=f"{prg}/gw_dpf_cw w=2",
+                )
+
+        # 3. 2-party end-to-end inv_sqrt under ChaCha12 (online & simulated).
+        v_np = np.array(
+            [0.02, 0.25, 1.0, 16.0, 500.0, 10000.0], dtype=np.float64
+        )
+        e2e = {}
+        for dlr in ("online", "simulated"):
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("fss")
+                prix.cfg.mpc.fss_prg = "chacha12"
+                prix.cfg.mpc.prng = "chacha12"
+                prix.cfg.functions.inv_sqrt.bior_size_bits = 6
+                prix.cfg.mpc.dealer = dlr
+                prix.cfg.mpc.simulated_dealer = dlr == "simulated"
+                e2e[dlr] = prix.run(
+                    _chacha_inv_sqrt_party, world_size=2, timeout=600
+                )
+            rounds, _, _, got = e2e[dlr]
+            self.assertEqual(rounds, 3, f"chacha12/{dlr}/rounds")
+            np.testing.assert_allclose(
+                got,
+                v_np**-0.5,
+                rtol=3e-2,
+                atol=5e-3,
+                err_msg=f"chacha12/{dlr}/inv_sqrt",
+            )
+        self.assertEqual(e2e["online"][1], e2e["simulated"][1])
+        self.assertEqual(e2e["online"][2], e2e["simulated"][2])
+        np.testing.assert_allclose(
+            e2e["online"][3],
+            e2e["simulated"][3],
+            rtol=0,
+            atol=5e-4,
+            err_msg="chacha12 online vs simulated",
+        )
+        if prix.random.aes_available():
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("fss")
+                prix.cfg.functions.inv_sqrt.bior_size_bits = 6
+                prix.cfg.mpc.dealer = "simulated"
+                prix.cfg.mpc.simulated_dealer = True
+                _, _, _, aes_got = prix.run(
+                    _chacha_inv_sqrt_party, world_size=2, timeout=600
+                )
+            np.testing.assert_allclose(
+                e2e["online"][3],
+                aes_got,
+                rtol=0,
+                atol=5e-4,
+                err_msg="chacha12 vs aes128-ni",
             )
