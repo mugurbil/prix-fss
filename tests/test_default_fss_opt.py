@@ -424,9 +424,11 @@ def _empty_spline_party():
     with prix.cfg.temp_override({"encoder.spline_defer_shift": True}):
         defer_empty = int(empty.inv_sqrt().precision)
         defer_nonempty = int(non_empty.inv_sqrt().precision)
+    p0 = prix.array(np.array([4, 16], dtype=np.int64), src=0, precision=0)
     with prix.cfg.temp_override({"encoder.spline_defer_shift": False}):
         nodefer_empty = int(empty.inv_sqrt().precision)
         nodefer_nonempty = int(non_empty.inv_sqrt().precision)
+        p0_inv_sqrt = np.asarray(p0.inv_sqrt().reconstruct())
 
     neg_shift_raised = False
     params_gelu = spline_mod.params_from_cfg(prix.cfg.functions.gelu)
@@ -459,20 +461,26 @@ def _empty_spline_party():
         "nodefer": (nodefer_empty, nodefer_nonempty),
         "neg_shift_raised": neg_shift_raised,
         "clamped_out_bits": seen_out_bits.get("out_bits"),
+        "p0_inv_sqrt": p0_inv_sqrt,
     }
 
 
 def _empty_fusefss_2f_party():
-    """Worker checking empty 2f matmul input through fusefss gelu."""
+    """Check empty 2f matmul input and wide reciprocal under fusefss."""
+    from prix.nn.module import _reciprocal_upto
+
     a_empty = prix.array(np.zeros((0, 4), dtype=np.float32), src=0)
     a_one = prix.array(np.ones((1, 4), dtype=np.float32), src=0)
     b = prix.array(np.ones((4, 2), dtype=np.float32), src=1)
     z_empty = a_empty @ b
     z_one = a_one @ b
+    x_wide = prix.array(np.array([4.0, 100.0], dtype=np.float32), src=0)
+    rec_wide = np.asarray(_reciprocal_upto(x_wide, 128.0).reconstruct())
     return (
         int(z_empty.precision),
         int(z_empty.gelu().precision),
         int(z_one.gelu().precision),
+        rec_wide,
     )
 
 
@@ -802,15 +810,17 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         self.assertEqual(r_fss["nodefer"], (16, 16))
         self.assertTrue(r_fss["neg_shift_raised"])
         self.assertEqual(r_fss["clamped_out_bits"], 10)
+        np.testing.assert_allclose(r_fss["p0_inv_sqrt"], [0.5, 0.25], atol=2e-4)
 
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("fusefss")
-            in_prec, empty_prec, nonempty_prec = prix.run(
+            in_prec, empty_prec, nonempty_prec, rec_wide = prix.run(
                 _empty_fusefss_2f_party, world_size=2, timeout=300
             )
         self.assertEqual(in_prec, 32)
         self.assertEqual(empty_prec, 16)
         self.assertEqual(nonempty_prec, 16)
+        np.testing.assert_allclose(rec_wide, [0.25, 0.01], atol=2e-4)
 
     def test_baseline_presets_untouched(self):
         """Test wave and fusefss baseline presets preserve rounds and bytes."""

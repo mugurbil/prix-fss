@@ -413,6 +413,9 @@ def _check_fss_world_size(world_size):
         uses.append(f'encoder.lut_indexing: "{cfg.encoder.lut_indexing}"')
     if cfg.encoder.get("trunc_pr", None) == "sigma_ars":
         uses.append('encoder.trunc_pr: "sigma_ars"')
+    for fn_name, fcfg in cfg.functions.items():
+        if isinstance(fcfg, dict) and fcfg.get("method") == "fusefss":
+            uses.append(f'functions.{fn_name}.method: "fusefss"')
     if uses:
         raise ValueError(
             "These protocols are 2-party only, but this configuration uses "
@@ -431,8 +434,9 @@ def set_mode(mode, device=None, overrides=None):
         number of parties)
       - 'fss': 2-party FSS with 1-round deferred-shift FuseFSS degree-2
         spline gates for GeLU, SiLU, erf, sigmoid, tanh and softmax exp,
-        Wave-indexed first-order spline LUTs for the other nonlinearities,
-        48-bit DPF/DCF comparisons and EGK product truncation
+        a 2-round exact-grid FuseFSS spline gate for inv_sqrt, Wave-indexed
+        first-order spline LUTs for the other nonlinearities, 48-bit DPF/DCF
+        comparisons and EGK product truncation
       - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot), GMW
         comparisons and EGK truncation, matching Curl's paper configuration
       - 'wave': Wave (PoPETs 2025) 2-round FSS Wavelet Look-Up Tables
@@ -443,7 +447,7 @@ def set_mode(mode, device=None, overrides=None):
         64-bit comparisons (published f=12 and 50-bit comparisons available via
         ablation variant 'sigma_paper')
       - 'fusefss': FuseFSS (ICML 2026) fused spline gates for GeLU, SiLU,
-        erf, sigmoid, tanh and exp on top of 'sigma'
+        erf, sigmoid, tanh, exp, reciprocal and inv_sqrt on top of 'sigma'
       - 'poly': PUMA / BOLT / Nimbus-style piecewise low-degree polynomials
         (no LUTs); PUMA's own approximations are the 'puma' variant in
         benchmarks/variants_ablation.py

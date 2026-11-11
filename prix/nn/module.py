@@ -1831,11 +1831,20 @@ def _reciprocal_upto(x, upper):
 
     LUT reciprocals are accurate only for `x >~ 1` (and `pywt` bior2.2 LUTs
     ring below `1`), so scale `x` by `s = (2^lut_max_bits - 1) / upper` and
-    evaluate the `>= 1` table (`1/x ~= s / max(s x, 1)`).
+    evaluate the `>= 1` table (`1/x ~= s / max(s x, 1)`). For `fusefss`,
+    widen `lut_max_bits` when `upper` exceeds `2^lut_max_bits`.
     """
     from prix.config import cfg
 
     rc = cfg.functions.reciprocal
+    if rc.method == "fusefss" and float(upper) > float(
+        2 ** int(rc.lut_max_bits)
+    ):
+        need_bits = int(math.ceil(math.log2(float(upper) + 1.0)))
+        with cfg.temp_override(
+            {"functions.reciprocal.lut_max_bits": need_bits}
+        ):
+            return x.reciprocal()
     if rc.method in ("haar", "bior"):
         s = (float(2 ** int(rc.lut_max_bits)) - 1.0) / float(upper)
         if s > 1:

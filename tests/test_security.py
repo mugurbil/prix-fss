@@ -626,17 +626,24 @@ def _three_party_mid_session_overrides():
         "mpc.protocol": ("fss", lambda: x * x),
         "encoder.lut_indexing": ("sigma", lambda: x.gelu()),
         "encoder.trunc_pr": ("sigma_ars", lambda: x.egk_trunc_pr(62, 4)),
+        "functions.inv_sqrt.method": (
+            "fusefss",
+            lambda: (x * x + 1.0).inv_sqrt(),
+        ),
     }
     raised = {}
     for key, (value, op) in ops.items():
-        section, name = key.split(".")
+        parts = key.split(".")
         for how in ("temp_override", "assignment"):
             try:
                 if how == "temp_override":
                     with prix.cfg.temp_override({key: value}):
                         op()
                 else:
-                    node = getattr(prix.cfg, section)
+                    node = prix.cfg
+                    for part in parts[:-1]:
+                        node = getattr(node, part)
+                    name = parts[-1]
                     before = getattr(node, name)
                     setattr(node, name, value)
                     try:
@@ -693,12 +700,26 @@ class TestFSSWorldSize(unittest.TestCase):
             ("encoder.lut_indexing", "wave"),
             ("encoder.lut_indexing", "sigma"),
             ("encoder.trunc_pr", "sigma_ars"),
+            ("functions.inv_sqrt.method", "fusefss"),
+            ("functions.gelu.method", "fusefss"),
         ):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config("crypten")
                 with prix.cfg.temp_override({key: value}):
                     with self.assertRaisesRegex(ValueError, "2-party only"):
                         prix._check_fss_world_size(3)
+
+    def test_single_party_spline_gate_raises(self):
+        with prix.cfg.temp_override({}):
+            prix.init(mode="fss")
+            try:
+                x = prix.array(np.array([1.0, 4.0], dtype=np.float32))
+                with self.assertRaisesRegex(ValueError, "2-party only"):
+                    x.inv_sqrt()
+                with self.assertRaisesRegex(ValueError, "2-party only"):
+                    x.gelu()
+            finally:
+                prix.uninit()
 
     def test_run_raises_for_fss_modes(self):
         for kwargs in ({"mode": "sigma"}, {"mode": "wave"}, {"mode": "fss"}):
@@ -723,7 +744,7 @@ class TestFSSWorldSize(unittest.TestCase):
             mode="curl",
             timeout=300,
         )
-        self.assertEqual(len(raised), 6)
+        self.assertEqual(len(raised), 8)
         for case, message in raised.items():
             self.assertIn("2-party only", message or "", case)
         # The session still works once the override is gone.

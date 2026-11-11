@@ -1180,9 +1180,19 @@ def spline_gate(x, fn_name, params, out_bits=None):
     from prix.config import cfg
     from prix.dealer import get_dealer
 
+    comm.check_fss_parties()
+    ws = comm.get().get_world_size()
+    if ws != 2:
+        raise ValueError(
+            "FuseFSS spline gates (method: 'fusefss') are 2-party only, got "
+            f"world_size={ws}."
+        )
     f_out = int(cfg.encoder.precision_bits)
     if not accepts_input_precision(params, int(x.precision), f_out):
         x = _to_base_precision(x)
+        if int(x.precision) < f_out:
+            x = x.clone()
+            x.encode_(f_out)
     f = int(x.precision)
     defer = (
         out_bits is None
