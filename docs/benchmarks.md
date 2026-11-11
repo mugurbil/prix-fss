@@ -223,21 +223,21 @@ GPU session: `NVIDIA A100-SXM4-40GB` (Google Colab), JAX `0.11.1`, commit `5b408
 | | time, GPU (Tesla T4) | 10.1 s | 17.6 s | 20.0 s | 29.5 s |
 | | online time, GPU (Tesla T4) | 8.3 s | 14.0 s | 18.0 s | 25.9 s |
 | | time, GPU (NVIDIA A100-SXM4-40GB) | 5.9 s | 6.9 s | 13.6 s | 18.4 s |
-| | online time, GPU (NVIDIA A100-SXM4-40GB) | 5.6 s | 5.7 s | 12.5 s | 19.8 s |
+| | online time, GPU (NVIDIA A100-SXM4-40GB) | 5.4 s | 19.0 s | 8.9 s | 12.4 s |
 | | block MAE (GPU) | 0.0009 | 0.0016 | 0.0179 | 0.0015 |
 | **`BERT-large` (24L)** | time, CPU (AMD EPYC 7B12, 24 vCPU) | 107.7 s | 139.7 s | 57.5 s | 116.7 s |
 | | online time, CPU | 45.8 s | 71.2 s | 34.6 s | 94.7 s |
 | | time, GPU (Tesla T4) | 27.8 s | 46.6 s | 54.6 s | 79.8 s |
 | | online time, GPU (Tesla T4) | 19.7 s | 34.2 s | 49.8 s | 73.7 s |
 | | time, GPU (NVIDIA A100-SXM4-40GB) | 13.1 s | 16.3 s | 31.1 s | 55.5 s |
-| | online time, GPU (NVIDIA A100-SXM4-40GB) | 10.8 s | 12.4 s | 29.7 s | 52.6 s |
+| | online time, GPU (NVIDIA A100-SXM4-40GB) | 14.1 s | 41.9 s | 25.5 s | 26.4 s |
 | | block MAE (GPU) | 0.0010 | 0.0015 | 0.0177 | 0.0015 |
 | **`GPT-2` (12L, L=64)** | time, CPU (AMD EPYC 7B12, 24 vCPU) | 19.2 s | 23.3 s | 11.0 s | 20.9 s |
 | | online time, CPU | 8.6 s | 24.8 s | 6.6 s | 18.8 s |
 | | time, GPU (Tesla T4) | 6.9 s | 8.9 s | 11.4 s | 14.1 s |
 | | online time, GPU (Tesla T4) | 5.5 s | 7.2 s | 10.3 s | 12.0 s |
 | | time, GPU (NVIDIA A100-SXM4-40GB) | 3.3 s | 3.7 s | 7.1 s | 9.8 s |
-| | online time, GPU (NVIDIA A100-SXM4-40GB) | 2.9 s | 2.7 s | 6.7 s | 9.6 s |
+| | online time, GPU (NVIDIA A100-SXM4-40GB) | 3.9 s | 8.9 s | 6.0 s | 6.6 s |
 | | block MAE (GPU) | 0.0010 | 0.0017 | 0.0180 | 0.0015 |
 <!-- generated:fss_gpu:end -->
 
