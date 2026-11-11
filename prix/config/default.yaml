@@ -50,6 +50,7 @@ functions:
     haar_size_bits: 10
     bior_size_bits: 10
     lut_max_bits: 6
+    spline_input_bits: 30   # fusefss: one exact-grid spline gate, correct for x < 2^30 (saturating at 2^lut_max_bits; softmax widens it to the row length); wrong at and above 2^30
   sqrt:
     method: "bior"
     nr_iters: 3

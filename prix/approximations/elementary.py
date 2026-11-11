@@ -411,6 +411,16 @@ def reciprocal(self, input_in_01=False, at_least_one=False):
                 luts.get_lut(f"reciprocal_bior{ge1}", self.device),
                 reciprocal_truncation,
             )
+    elif method == "fusefss":
+        from prix.fss import spline
+
+        fcfg = cfg.functions.reciprocal
+        lo = 1.0 if at_least_one else 2.0 ** (-int(cfg.encoder.precision_bits))
+        ringprobe.record_range(
+            "reciprocal.fusefss", self, lo, float(2**fcfg.spline_input_bits)
+        )
+        name = "reciprocal_ge1" if at_least_one else "reciprocal"
+        return spline.power_gate(self, name, fcfg)
     elif method == "NR":
         nr_iters = cfg.functions.reciprocal.nr_iters
         if initial is None:
@@ -678,21 +688,7 @@ def inv_sqrt(self):
             2.0 ** (-f),
             float(2**cfg.functions.inv_sqrt.spline_input_bits),
         )
-        # The gate's 50-bit coefficient scale is too wide to defer whole:
-        # truncate to f + spline_scale_bits and let the next product
-        # (LayerNorm's diff * inv_std) absorb the rest.
-        s_cfg = getattr(cfg.encoder, "spline_scale_bits", None)
-        defer = (
-            bool(getattr(cfg.encoder, "spline_defer_shift", False))
-            and cfg.encoder.truncation == "egk"
-            and s_cfg is not None
-        )
-        return spline.spline_gate(
-            self,
-            "inv_sqrt",
-            spline.inv_sqrt_params(cfg.functions.inv_sqrt, f),
-            out_bits=int(s_cfg) if defer else 0,
-        )
+        return spline.power_gate(self, "inv_sqrt", cfg.functions.inv_sqrt)
     elif method == "float_lut":
         return _float_lut_inv_sqrt(self)
     elif method == "spu":

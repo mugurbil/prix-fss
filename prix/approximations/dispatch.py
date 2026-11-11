@@ -654,6 +654,8 @@ def _on_sum_of_exps(x, fn_name, upper):
         else {}
     )
     need_bits = int(math.ceil(math.log2(upper + 1)))
+    if method == "fusefss" and need_bits > int(fcfg.lut_max_bits):
+        override[f"functions.{fn_name}.lut_max_bits"] = need_bits
     if method in _LUT_METHODS:
         extra = need_bits - int(fcfg.lut_max_bits)
         if extra > 0:

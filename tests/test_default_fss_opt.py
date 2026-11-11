@@ -389,6 +389,30 @@ def _inv_sqrt_party(v_np):
     return rounds, nbytes, int(y.precision), np.asarray(y.reconstruct())
 
 
+def _fusefss_power_party(v_np, s_np):
+    """Worker evaluating fusefss's reciprocal, inv_sqrt and softmax."""
+    c = prix.comm.get()
+    res = {}
+    for name, arr, fn in [
+        ("reciprocal", v_np, lambda a: a.reciprocal()),
+        ("inv_sqrt", v_np, lambda a: a.inv_sqrt()),
+        ("softmax", s_np, lambda a: a.softmax(dim=-1)),
+    ]:
+        a = prix.array(arr, src=0)
+        c.set_verbosity(True)
+        c.reset_communication_stats()
+        y = fn(a)
+        rounds, nbytes = int(c.comm_rounds), int(c.comm_bytes)
+        c.set_verbosity(False)
+        res[name] = (
+            rounds,
+            nbytes,
+            int(y.precision),
+            np.asarray(y.reconstruct()),
+        )
+    return res
+
+
 class TestDefaultFSSOptimizations(unittest.TestCase):
     """Regression test suite for default, fss, and fss_lut optimizations."""
 
@@ -664,6 +688,47 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                 np.testing.assert_allclose(
                     got[tiny], ref[tiny], atol=2 * ulp, rtol=0, err_msg=tag
                 )
+
+    def test_fusefss_reciprocal_and_inv_sqrt_spline_gates(self):
+        """Test fusefss's fused reciprocal, inv_sqrt and softmax reciprocal."""
+        rng = np.random.default_rng(5)
+        v_np = np.concatenate(
+            [
+                [0.0, 2.0**-16, 15 * 2.0**-16, 1.0, 63.9, 64.0, 1e3],
+                2.0 ** rng.uniform(-12, 6, 249),
+            ]
+        )
+        n = v_np.size
+        vq = np.maximum(np.round(v_np * 2.0**16) / 2.0**16, 2.0**-16)
+        s_np = rng.standard_normal((4, 128)) * 3
+        for dlr in ("online", "simulated"):
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("fusefss")
+                prix.cfg.mpc.dealer = dlr
+                prix.cfg.mpc.simulated_dealer = dlr == "simulated"
+                r = prix.run(
+                    _fusefss_power_party, v_np, s_np, world_size=2, timeout=600
+                )
+            for name, ref in [
+                ("reciprocal", 1.0 / np.minimum(vq, 64.0)),
+                ("inv_sqrt", np.minimum(vq, 2.0**16) ** -0.5),
+            ]:
+                rounds, nbytes, prec, got = r[name]
+                tag = f"{dlr}/{name}"
+                # 1 open of x + r and 1 SIGMA ARS: 16 B/elem
+                self.assertEqual(rounds, 2, tag)
+                self.assertEqual(nbytes, 16 * n, tag)
+                self.assertEqual(prec, 16, tag)
+                # fit within 1/16 ULP or 1e-5 relative, + SIGMA ARS floor
+                tol = np.maximum(2.0**-20, 1e-5 * ref) + 1.01 * 2.0**-16
+                np.testing.assert_array_less(np.abs(got - ref), tol, tag)
+            rounds, _, _, got = r["softmax"]
+            self.assertEqual(rounds, 20, f"{dlr}/softmax")
+            sm = np.exp(s_np - s_np.max(-1, keepdims=True))
+            sm = sm / sm.sum(-1, keepdims=True)
+            np.testing.assert_allclose(
+                got, sm, atol=1e-3, err_msg=f"{dlr}/softmax"
+            )
 
     def test_baseline_presets_untouched(self):
         """Test wave and fusefss baseline presets preserve rounds and bytes."""

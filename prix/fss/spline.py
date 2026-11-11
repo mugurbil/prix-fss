@@ -622,8 +622,8 @@ def _pieces(fn_name, params, f, eff_frac):
     Overlaps interior fits by 1 coarse ULP (`delta`) so low-bit truncation
     carries fall cleanly into a fitted polynomial piece.
     """
-    if fn_name == "inv_sqrt":
-        return _inv_sqrt_pieces(params, f, eff_frac)
+    if fn_name in POWER_GATES:
+        return _power_pieces(fn_name, params, f, eff_frac)
     d = int(params["degree"])
     edges = _edges(fn_name, params, eff_frac)
     lo, hi = float(edges[0]), float(edges[-1])
@@ -661,15 +661,23 @@ def _pieces(fn_name, params, f, eff_frac):
     return pieces
 
 
-# Tolerance of `inv_sqrt` pieces: relative, or 1/16 of a precision-f ULP if
+# Tolerance of power-gate pieces: relative, or 1/16 of a precision-f ULP if
 # larger, so the output stays accurate below f bits when it keeps
 # `spline_scale_bits` extra bits for the next product.
-_INV_SQRT_REL_TOL = 1e-5
-_INV_SQRT_ABS_TOL_ULPS = 0.0625
-_INV_SQRT_EXACT_ULPS = 16
+_POWER_REL_TOL = 1e-5
+_POWER_ABS_TOL_ULPS = 0.0625
+_POWER_EXACT_ULPS = 16
+
+# Power gates `x^p` on the exact `2^-f` grid: name -> (p, x >= 1 known).
+# `reciprocal_ge1` is a softmax denominator: 1 / max(x, 1).
+POWER_GATES = {
+    "inv_sqrt": (-0.5, False),
+    "reciprocal": (-1.0, False),
+    "reciprocal_ge1": (-1.0, True),
+}
 
 
-def _inv_sqrt_fit_ok(a, b, coef, origin, f, scale, ref_fn):
+def _power_fit_ok(a, b, coef, origin, f, scale, ref_fn):
     """True if the quantized piece meets the tolerance on `[a, b)` (in ULPs)."""
     n = b - a
     xs = np.unique(
@@ -690,35 +698,41 @@ def _inv_sqrt_fit_ok(a, b, coef, origin, f, scale, ref_fn):
         acc.append(y)
     got = np.array([float(v) for v in acc]) * 2.0**-scale
     ref = ref_fn(xs * 2.0**-f)
-    tol = np.maximum(_INV_SQRT_ABS_TOL_ULPS * 2.0**-f, _INV_SQRT_REL_TOL * ref)
+    tol = np.maximum(_POWER_ABS_TOL_ULPS * 2.0**-f, _POWER_REL_TOL * ref)
     return bool((np.abs(got - ref) <= tol).all())
 
 
-def _inv_sqrt_pieces(params, f, eff_frac):
-    """Pieces of the `inv_sqrt` spline gate on the exact `2^-f` grid.
+def _power_pieces(fn_name, params, f, eff_frac):
+    """Pieces of a power gate (`POWER_GATES`) on the exact `2^-f` grid.
 
-    `2^(f/2)` for `x < 1` ULP, exact constants on the first
-    `_INV_SQRT_EXACT_ULPS` ULPs, then greedy pieces up to `bound`, each the
-    widest one whose quantized degree-2 or degree-1 fit (centred origin)
-    stays within `_INV_SQRT_REL_TOL` (or 1/16 ULP), and `bound^(-1/2)`
-    from `bound` on. Degree 1 takes over where the `z^2` coefficient, at the
-    gate's shared scale, would round too coarsely for wide pieces. Every
-    comparison is exact (`frac_bits = f`), so the input mask's carries never
-    move a piece boundary.
+    Below the fitted range: `x^p` at 1 ULP for `x < 1` ULP and exact
+    constants on the first `_POWER_EXACT_ULPS` ULPs, or 1 for `x < 1` when
+    `x >= 1` is known. Then greedy pieces up to `bound`, each the widest one
+    whose quantized degree-2 or degree-1 fit (centred origin) stays within
+    `_POWER_REL_TOL` (or 1/16 ULP), and `bound^p` from `bound` on. Degree 1
+    takes over where the `z^2` coefficient, at the gate's shared scale, would
+    round too coarsely for wide pieces. Every comparison is exact
+    (`frac_bits = f`), so the input mask's carries never move a piece
+    boundary.
     """
     if eff_frac != f:
-        raise ValueError("inv_sqrt spline gates need frac_bits = poly_bits = f")
+        raise ValueError("power spline gates need frac_bits = poly_bits = f")
+    power, ge1 = POWER_GATES[fn_name]
     scale = 2 * f + int(params["coeff_bits"])
     hi_u = int(round(float(params["bound"]) * 2.0**f))
     ulp = 2.0**-f
 
     def fn(x):
-        return x**-0.5
+        return x**power
 
-    pieces = [(-np.inf, 0.0, np.array([2.0 ** (f / 2.0)]))]
-    for u in range(1, _INV_SQRT_EXACT_ULPS):
-        pieces.append((u * ulp, u * ulp, np.array([fn(u * ulp)])))
-    a = _INV_SQRT_EXACT_ULPS
+    if ge1:
+        pieces = [(-np.inf, 0.0, np.ones(1))]
+        a = 1 << f
+    else:
+        pieces = [(-np.inf, 0.0, np.array([fn(ulp)]))]
+        for u in range(1, _POWER_EXACT_ULPS):
+            pieces.append((u * ulp, u * ulp, np.array([fn(u * ulp)])))
+        a = _POWER_EXACT_ULPS
     while a < hi_u:
         best = None
         for d in (2, 1):
@@ -727,7 +741,7 @@ def _inv_sqrt_pieces(params, f, eff_frac):
                 b = min(a + w, hi_u)
                 o = (a + b) // 2
                 c = _fit(fn, a * ulp, b * ulp, o * ulp, d)
-                if not _inv_sqrt_fit_ok(a, b, c, o, f, scale, fn):
+                if not _power_fit_ok(a, b, c, o, f, scale, fn):
                     break
                 ok = (b, o, c)
                 if b == hi_u:
@@ -740,14 +754,14 @@ def _inv_sqrt_pieces(params, f, eff_frac):
                 mid = (lo_b + hi_b) // 2
                 o = (a + mid) // 2
                 c = _fit(fn, a * ulp, mid * ulp, o * ulp, d)
-                if _inv_sqrt_fit_ok(a, mid, c, o, f, scale, fn):
+                if _power_fit_ok(a, mid, c, o, f, scale, fn):
                     lo_b, ok = mid, (mid, o, c)
                 else:
                     hi_b = mid
             if best is None or ok[0] > best[0]:
                 best = ok
         if best is None:
-            raise ValueError(f"inv_sqrt: no piece meets the tolerance at {a}")
+            raise ValueError(f"{fn_name}: no piece meets the tolerance at {a}")
         b, o, c = best
         pieces.append((a * ulp, o * ulp, c))
         a = b
@@ -755,15 +769,17 @@ def _inv_sqrt_pieces(params, f, eff_frac):
     return pieces
 
 
-def inv_sqrt_params(fcfg, f):
-    """Spline parameters of `functions.inv_sqrt.method: fusefss`.
+def power_params(fn_name, fcfg, f):
+    """Spline parameters of a power gate (`method: fusefss`).
 
     One exact-grid degree-2 gate (`frac_bits = poly_bits = f`) saturating at
-    `2^lut_max_bits`, with coefficient scale `58 - ceil(f / 2)` so the
-    largest output `2^(f/2)` fits the 62-bit TruncPr.
+    `2^lut_max_bits`, with coefficient scale `58 - log2(max output)` so the
+    largest output (`2^(-p f)` at 1 ULP, or 1 when `x >= 1`) fits the 62-bit
+    truncation.
     """
+    power, ge1 = POWER_GATES[fn_name]
     f = int(f)
-    scale = 58 - math.ceil(f / 2)
+    scale = 58 - (0 if ge1 else math.ceil(-power * f))
     return {
         "degree": 2,
         "intervals": 0,
@@ -773,6 +789,30 @@ def inv_sqrt_params(fcfg, f):
         "frac_bits": f,
         "poly_bits": f,
     }
+
+
+def power_gate(x, fn_name, fcfg):
+    """Evaluates power gate `fn_name` on `x` (2 rounds, 16 B/elem online).
+
+    With `encoder.spline_defer_shift` (egk), the output keeps
+    `spline_scale_bits` extra bits for the next product; the gate's coefficient
+    scale is too wide to defer whole.
+    """
+    from prix.config import cfg
+
+    s_cfg = getattr(cfg.encoder, "spline_scale_bits", None)
+    defer = (
+        bool(getattr(cfg.encoder, "spline_defer_shift", False))
+        and cfg.encoder.truncation == "egk"
+        and s_cfg is not None
+    )
+    f = int(cfg.encoder.precision_bits)
+    return spline_gate(
+        x,
+        fn_name,
+        power_params(fn_name, fcfg, f),
+        out_bits=int(s_cfg) if defer else 0,
+    )
 
 
 def _effective_poly_and_scale(params, f, eff_frac, target_scale=0):

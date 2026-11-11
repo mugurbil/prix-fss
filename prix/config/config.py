@@ -69,6 +69,7 @@ METHOD_KEYS = {
         "bior": ("all_pos",) + _BIOR,
         "NR": ("all_pos", "initial", "nr_iters"),
         "spu": ("all_pos", "spu_iters", "spu_max_bits"),
+        "fusefss": ("all_pos", "lut_max_bits", "spline_input_bits"),
         "log": ("all_pos", "log_iters"),
         "fission": ("all_pos",),
     },
