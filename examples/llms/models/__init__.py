@@ -10,8 +10,6 @@ from .bert import BertTinyForSequenceClassification
 from .gpt2 import GPT
 from .gpt2 import GPT2
 from .gpt2 import GPT2LMHead
-from .gpt_neo import GPTNeo
-from .gpt_neo import GPTNeoLMHead
 from .llama import Llama
 from .llama import Llama1B
 from .llama import Llama8B
@@ -27,8 +25,6 @@ __all__ = [
     "GPT",
     "GPT2",
     "GPT2LMHead",
-    "GPTNeo",
-    "GPTNeoLMHead",
     "BertModel",
     "BertTiny",
     "BertBase",

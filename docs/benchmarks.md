@@ -5,7 +5,7 @@ Every table on this page is generated from `benchmarks/results/*.json` by `pytho
 > [!NOTE]
 > These numbers have not yet been regenerated with the current code. Regenerate them with `bash benchmarks/run_studies.sh <stage>` (`SMOKE=1` for a quick check; stages `fss_main`, `modern`, `moe`, `dealer`, `ablation`, `glue_full`, `glue_subset1000`, `prg`, `training_mnist`, `trunc_failure`, `real_weights`, `accuracy`, `ring_sweep`, `network`, `crypten`, `multihost`, `tables`) and `make tables`.
 
-CPU runner for §1: `CRYPTEN_ROOT=/path/to/jimouris/curl bash benchmarks/run_studies.sh crypten`; GPU numbers come from the two Colab notebooks ([05](../examples/05_prix_vs_crypten_gpu.ipynb), [06](../examples/06_fss_modes_gpu.ipynb)).
+CPU runner for §1: `CRYPTEN_ROOT=/path/to/jimouris/curl bash benchmarks/run_studies.sh crypten`; GPU numbers come from the two Colab notebooks ([05](../examples/05_prix_vs_crypten_gpu.ipynb), [06](../examples/06_protocols_gpu.ipynb)).
 
 ### How results are produced
 

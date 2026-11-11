@@ -1547,7 +1547,7 @@ def write_provenance():
         "",
         "GPU results are produced on Google Colab with "
         "`examples/05_prix_vs_crypten_gpu.ipynb` and "
-        "`examples/06_fss_modes_gpu.ipynb` and copied into "
+        "`examples/06_protocols_gpu.ipynb` and copied into "
         "`benchmarks/results/`.",
     ]
     path = os.path.join(ROOT, "docs", "provenance.md")

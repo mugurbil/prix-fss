@@ -110,3 +110,38 @@ def test_vit_classifier_plaintext_and_private():
     assert mpc_logits.shape == (2, 4)
     assert n_hs == 2
     assert np.max(np.abs(mpc_logits - np.asarray(logits_plain))) < 0.05
+
+
+def test_real_model_notebook_imports_and_calibration_call():
+    """Verifies notebook 08's imports and its calibrate_norm_prescale call."""
+    import importlib
+    import json
+    import os
+    import re
+
+    path = os.path.join(
+        os.path.dirname(__file__),
+        "..",
+        "examples",
+        "08_real_model_accuracy.ipynb",
+    )
+    with open(path) as f:
+        nb = json.load(f)
+    src = "\n".join(
+        "".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"
+    )
+    imports = re.findall(r"^from (examples\.[\w.]+) import (\w+)$", src, re.M)
+    assert imports
+    for mod, name in imports:
+        assert hasattr(importlib.import_module(mod), name), (mod, name)
+    assert "calibrate_norm_prescale(" in src
+
+    # The notebook calibrates on raw embeddings with (emb, None, mask).
+    mdl = BertForSequenceClassification(
+        vocab_size=32, emb_size=16, seq_len=8, n_heads=2, n_layers=1
+    )
+    emb = np.full((2, 6, 16), 40.0, dtype=np.float32)
+    emb[:, :, ::2] *= -1
+    mask = np.ones((2, 6), dtype=np.int32)
+    report = prix.nn.calibrate_norm_prescale(mdl, emb, None, mask)
+    assert report and all(len(v) == 2 for v in report.values())

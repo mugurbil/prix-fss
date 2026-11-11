@@ -1705,7 +1705,7 @@ def test_colab_fss_gpu_notebook_modes_and_filenames():
 
     import make_tables as mt
 
-    nb_path = os.path.join(ROOT, "examples", "06_fss_modes_gpu.ipynb")
+    nb_path = os.path.join(ROOT, "examples", "06_protocols_gpu.ipynb")
     with open(nb_path) as f:
         nb = json.load(f)
     assert nb["nbformat"] >= 4

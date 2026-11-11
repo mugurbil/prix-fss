@@ -584,10 +584,16 @@ def run_variant(
         extra={"variant": key, "online_only": ONLINE_ONLY}
     )
     if is_rank0:
-        print(
-            f"=== {title} [{res['_env']['prg'].get('fss_prg_effective')}] ===",
-            flush=True,
-        )
+        prg = res["_env"]["prg"]
+        prgs = f"prng {prg.get('prng_effective')}"
+        # DPF/DCF trees (and their PRG) appear only under protocol "fss" or
+        # SIGMA's ARS truncation; one-hot presets use the stream PRG alone.
+        if (
+            getattr(cfg.mpc, "protocol", "beaver") == "fss"
+            or getattr(cfg.encoder, "trunc_pr", "egk") == "sigma_ars"
+        ):
+            prgs += f", fss_prg {prg.get('fss_prg_effective')}"
+        print(f"=== {title} [{prgs}] ===", flush=True)
 
     if not skip_primitives:
         prim_inputs = {

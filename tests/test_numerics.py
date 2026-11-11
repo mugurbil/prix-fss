@@ -466,6 +466,9 @@ class TestPresetLists(unittest.TestCase):
             "README.md mode loop": loop("README.md"),
             "docs/quickstart.md mode loop": loop("docs/quickstart.md"),
             "examples/07_tpu.ipynb mode loop": loop("examples/07_tpu.ipynb"),
+            "examples/08_real_model_accuracy.ipynb mode loop": loop(
+                "examples/08_real_model_accuracy.ipynb"
+            ),
             "docs/api_reference.md set_mode": set(
                 re.findall(r'`"(\w+)"`', api.group(1))
             ),
