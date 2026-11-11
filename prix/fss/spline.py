@@ -558,19 +558,38 @@ def _sigmoid(x):
     return 1.0 / (1.0 + np.exp(-x))
 
 
+_CHEB_T = np.cos(np.pi * (np.arange(256) + 0.5) / 256.0)
+_CHEB_PINV = {
+    d: np.linalg.pinv(np.vander(_CHEB_T, d + 1, increasing=True))
+    for d in (1, 2)
+}
+
+
 def _fit(fn, a, b, origin, degree):
     """Near-minimax fit of `fn` on `[a, b]` in powers of `z = x - origin`.
 
     Least squares on 256 Chebyshev nodes; local coefficients keep the
     fixed-point rounding error at `O(2^-scale (b - a)^k)` per term.
     """
-    k = np.arange(256)
-    t = np.cos(np.pi * (k + 0.5) / 256)
-    xs = 0.5 * (a + b) + 0.5 * (b - a) * t
-    poly = np.polynomial.Polynomial.fit(
-        xs - origin, fn(xs), degree, domain=[a - origin, b - origin]
+    half_w = 0.5 * (b - a)
+    if degree not in _CHEB_PINV or half_w == 0.0:
+        xs = 0.5 * (a + b) + half_w * _CHEB_T
+        poly = np.polynomial.Polynomial.fit(
+            xs - origin, fn(xs), degree, domain=[a - origin, b - origin]
+        )
+        return poly.convert().coef
+    mid = 0.5 * (a + b)
+    c = _CHEB_PINV[degree] @ fn(mid + half_w * _CHEB_T)
+    shift = (mid - origin) / half_w
+    if degree == 1:
+        return np.array([c[0] - c[1] * shift, c[1] / half_w])
+    return np.array(
+        [
+            c[0] - c[1] * shift + c[2] * shift * shift,
+            (c[1] - 2.0 * c[2] * shift) / half_w,
+            c[2] / (half_w * half_w),
+        ]
     )
-    return poly.convert().coef
 
 
 def _edges(fn_name, params, eff_frac):
@@ -680,23 +699,42 @@ POWER_GATES = {
 def _power_fit_ok(a, b, coef, origin, f, scale, ref_fn):
     """True if the quantized piece meets the tolerance on `[a, b)` (in ULPs)."""
     n = b - a
-    xs = np.unique(
-        np.concatenate(
-            [np.linspace(a, b - 1, min(n, 129)).astype(np.int64), [a, b - 1]]
+    if n <= 0:
+        return True
+    if n <= 129:
+        xs = np.arange(a, b, dtype=np.int64)
+    else:
+        xs = np.unique(
+            np.concatenate(
+                [np.linspace(a, b - 1, 129).astype(np.int64), [a, b - 1]]
+            )
         )
-    )
     row = [
         int(round(float(c) * 2.0 ** (scale - k * f)))
         for k, c in enumerate(coef)
     ]
-    z = [int(v) - origin for v in xs]
-    acc = []
-    for zz in z:
-        y = 0
-        for c in reversed(row):
-            y = y * zz + c
-        acc.append(y)
-    got = np.array([float(v) for v in acc]) * 2.0**-scale
+    max_z = max(abs(int(xs[0]) - origin), abs(int(xs[-1]) - origin))
+    bound_y = 0
+    max_bound = 0
+    for c in reversed(row):
+        bound_y = bound_y * max_z + abs(c)
+        if bound_y > max_bound:
+            max_bound = bound_y
+    if max_bound < (1 << 62):
+        z = xs - np.int64(origin)
+        acc = np.full(xs.shape, row[-1], dtype=np.int64)
+        for c in reversed(row[:-1]):
+            acc = acc * z + np.int64(c)
+        got = acc.astype(np.float64) * 2.0**-scale
+    else:
+        z_list = [int(v) - origin for v in xs]
+        acc_list = []
+        for zz in z_list:
+            y = 0
+            for c in reversed(row):
+                y = y * zz + c
+            acc_list.append(y)
+        got = np.array([float(v) for v in acc_list]) * 2.0**-scale
     ref = ref_fn(xs * 2.0**-f)
     tol = np.maximum(_POWER_ABS_TOL_ULPS * 2.0**-f, _POWER_REL_TOL * ref)
     return bool((np.abs(got - ref) <= tol).all())
@@ -807,11 +845,15 @@ def power_gate(x, fn_name, fcfg):
         and s_cfg is not None
     )
     f = int(cfg.encoder.precision_bits)
+    params = power_params(fn_name, fcfg, f)
+    s_out = (
+        max(0, min(int(s_cfg), f + int(params["coeff_bits"]))) if defer else 0
+    )
     return spline_gate(
         x,
         fn_name,
-        power_params(fn_name, fcfg, f),
-        out_bits=int(s_cfg) if defer else 0,
+        params,
+        out_bits=s_out,
     )
 
 
@@ -1155,12 +1197,20 @@ def spline_gate(x, fn_name, params, out_bits=None):
     starts, offsets, coeffs, nbits, scale = fusefss_spec(
         fn_name, params, f, target_scale
     )
+    s_out = 0 if out_bits is None else int(out_bits)
+    if not defer:
+        if s_out > 0 and cfg.encoder.truncation != "egk":
+            raise ValueError("spline gate out_bits > 0 needs egk truncation")
+        if scale - f_out - s_out < 0:
+            raise ValueError(
+                f"spline gate scale {scale} < precision {f_out} + out_bits "
+                f"{s_out}"
+            )
     shape = x.size()
     flat = x.share.reshape(-1)
     if int(flat.size) == 0:
         out = x.clone()
-        if defer:
-            out.precision = scale
+        out.precision = scale if defer else (f_out + s_out)
         return out
     s_args = spec_args(fn_name, params, f, target_scale)
     W, W_lo, W_hi, a_last = _tables_cached(*s_args)
@@ -1195,9 +1245,6 @@ def spline_gate(x, fn_name, params, out_bits=None):
             device=x.device,
             ptype=Ptype.arithmetic,
         )
-    s_out = 0 if out_bits is None else int(out_bits)
-    if s_out > 0 and cfg.encoder.truncation != "egk":
-        raise ValueError("spline gate out_bits > 0 needs egk truncation")
     out = Array.from_shares(
         y.reshape(shape),
         precision=f_out,

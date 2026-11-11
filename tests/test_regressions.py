@@ -1679,6 +1679,7 @@ class TestNormPrescale(unittest.TestCase):
             ("curl", {}, 0),
             ("crypten", {}, 7),
             ("default", {"functions.inv_sqrt.range_scales": [12]}, 3),
+            ("fss", {"functions.inv_sqrt.lut_max_bits": 4}, 3),
         )
         for mode, overrides, var_bits in cases:
             res = _run_preset(_prescale_checks, mode, overrides)

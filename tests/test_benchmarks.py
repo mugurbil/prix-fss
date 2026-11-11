@@ -1774,9 +1774,13 @@ def test_fss_run_variant_streams_progress_incrementally(monkeypatch):
         def make_private(self):
             pass
 
+    def _fake_apply(key, *a, **k):
+        prix.cfg.load_config(key)
+        return key.upper()
+
     monkeypatch.setattr(builtins, "print", _fake_print)
     monkeypatch.setattr(bfm, "_timed", _fake_timed)
-    monkeypatch.setattr(bfm, "apply_variant", lambda *a, **k: "FSS")
+    monkeypatch.setattr(bfm, "apply_variant", _fake_apply)
     monkeypatch.setattr(
         bfm, "_build_model", lambda m: (_FakeBlk(), 8, 4, 12, None)
     )
@@ -1785,7 +1789,12 @@ def test_fss_run_variant_streams_progress_incrementally(monkeypatch):
     monkeypatch.setattr(
         provenance,
         "variant_env",
-        lambda **k: {"prg": {"fss_prg_effective": "chacha12"}},
+        lambda **k: {
+            "prg": {
+                "prng_effective": "chacha12",
+                "fss_prg_effective": "chacha12",
+            }
+        },
     )
 
     with prix.cfg.temp_override({}):
@@ -1807,7 +1816,7 @@ def test_fss_run_variant_streams_progress_incrementally(monkeypatch):
         for ev in events
     ]
     assert got_events == [
-        ("print", "=== FSS [chacha12] ==="),
+        ("print", "=== FSS [prng chacha12, fss_prg chacha12] ==="),
         ("timed", ""),
         ("print", "  gelu      "),
         ("timed", ""),
@@ -1815,6 +1824,18 @@ def test_fss_run_variant_streams_progress_incrementally(monkeypatch):
         ("timed", ""),
         ("print", "  bert_base     "),
     ]
+
+    events.clear()
+    with prix.cfg.temp_override({}):
+        bfm.run_variant(
+            "default",
+            n_prim=8,
+            repeats=1,
+            models=[],
+            skip_primitives=True,
+            skip_sublayers=True,
+        )
+    assert events == [("print", "=== DEFAULT [prng chacha12] ===", True)]
 
 
 def test_ablation_includes_fss_and_fss_lut(tmp_path, monkeypatch):

@@ -852,7 +852,7 @@ def _inv_sqrt_var_bits():
 
     icfg = cfg.functions.inv_sqrt
     method = icfg.method
-    if method in ("haar", "bior"):
+    if method in ("haar", "bior", "fusefss"):
         return int(icfg.lut_max_bits) - 1
     if method in ("haar_scaled", "bior_scaled"):
         min_scale = min(int(e) for e in icfg.range_scales)

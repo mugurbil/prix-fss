@@ -413,6 +413,69 @@ def _fusefss_power_party(v_np, s_np):
     return res
 
 
+def _empty_spline_party():
+    """Worker checking empty-tensor precision, shift guard, and clamping."""
+    from unittest import mock
+
+    import prix.fss.spline as spline_mod
+
+    empty = prix.array(np.zeros((0, 4), dtype=np.float32), src=0)
+    non_empty = prix.array(np.ones((1, 4), dtype=np.float32), src=0)
+    with prix.cfg.temp_override({"encoder.spline_defer_shift": True}):
+        defer_empty = int(empty.inv_sqrt().precision)
+        defer_nonempty = int(non_empty.inv_sqrt().precision)
+    with prix.cfg.temp_override({"encoder.spline_defer_shift": False}):
+        nodefer_empty = int(empty.inv_sqrt().precision)
+        nodefer_nonempty = int(non_empty.inv_sqrt().precision)
+
+    neg_shift_raised = False
+    params_gelu = spline_mod.params_from_cfg(prix.cfg.functions.gelu)
+    try:
+        spline_mod.spline_gate(empty, "gelu", params_gelu, out_bits=19)
+    except ValueError:
+        neg_shift_raised = True
+
+    seen_out_bits = {}
+
+    def _record_gate(x, fn, params, out_bits=None):
+        seen_out_bits["out_bits"] = out_bits
+
+    with (
+        prix.cfg.temp_override(
+            {
+                "encoder.precision_bits": 24,
+                "functions.reciprocal.lut_max_bits": 6,
+                "functions.reciprocal.spline_input_bits": 30,
+            }
+        ),
+        mock.patch("prix.fss.spline.spline_gate", side_effect=_record_gate),
+    ):
+        spline_mod.power_gate(
+            empty, "reciprocal", prix.cfg.functions.reciprocal
+        )
+
+    return {
+        "defer": (defer_empty, defer_nonempty),
+        "nodefer": (nodefer_empty, nodefer_nonempty),
+        "neg_shift_raised": neg_shift_raised,
+        "clamped_out_bits": seen_out_bits.get("out_bits"),
+    }
+
+
+def _empty_fusefss_2f_party():
+    """Worker checking empty 2f matmul input through fusefss gelu."""
+    a_empty = prix.array(np.zeros((0, 4), dtype=np.float32), src=0)
+    a_one = prix.array(np.ones((1, 4), dtype=np.float32), src=0)
+    b = prix.array(np.ones((4, 2), dtype=np.float32), src=1)
+    z_empty = a_empty @ b
+    z_one = a_one @ b
+    return (
+        int(z_empty.precision),
+        int(z_empty.gelu().precision),
+        int(z_one.gelu().precision),
+    )
+
+
 class TestDefaultFSSOptimizations(unittest.TestCase):
     """Regression test suite for default, fss, and fss_lut optimizations."""
 
@@ -729,6 +792,25 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             np.testing.assert_allclose(
                 got, sm, atol=1e-3, err_msg=f"{dlr}/softmax"
             )
+
+    def test_empty_spline_outputs_match_nonempty_precision(self):
+        """Empty spline gates match non-empty precision & clamp out_bits."""
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config("fss")
+            r_fss = prix.run(_empty_spline_party, world_size=2, timeout=300)
+        self.assertEqual(r_fss["defer"], (30, 30))
+        self.assertEqual(r_fss["nodefer"], (16, 16))
+        self.assertTrue(r_fss["neg_shift_raised"])
+        self.assertEqual(r_fss["clamped_out_bits"], 10)
+
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config("fusefss")
+            in_prec, empty_prec, nonempty_prec = prix.run(
+                _empty_fusefss_2f_party, world_size=2, timeout=300
+            )
+        self.assertEqual(in_prec, 32)
+        self.assertEqual(empty_prec, 16)
+        self.assertEqual(nonempty_prec, 16)
 
     def test_baseline_presets_untouched(self):
         """Test wave and fusefss baseline presets preserve rounds and bytes."""
