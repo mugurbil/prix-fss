@@ -7,8 +7,6 @@
 
 """Arithmetic MPC ring protocols: Beaver, truncation, LUTs, and shuffling."""
 
-import functools
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -22,6 +20,7 @@ from prix.encoder import adapt_sharding
 from prix.encoder import replicated_device
 from prix.encoder import to_jax
 from prix.encoder import use_fused_kernels
+from prix.random import locked_jit
 from prix.ring import _eval_ring_op
 from prix.ring import _int64_matmul
 from prix.sharding import infer_triple_devices
@@ -67,17 +66,17 @@ def _beaver_pre_diff(x_share, y_share, a_share, b_share):
     return x_share - a_share, y_share - b_share
 
 
-@functools.partial(jax.jit, static_argnames=("is_rank0",))
+@locked_jit
 def _beaver_mul_combine_ed(c_share, ed, a_share, b_share, is_rank0: bool):
     eps = ed[0]
     delta = ed[1]
-    b_eff = (b_share + delta) if is_rank0 else b_share
+    b_eff = jnp.where(is_rank0, b_share + delta, b_share)
     return c_share + eps * b_eff + a_share * delta
 
 
-@functools.partial(jax.jit, static_argnames=("is_rank0",))
+@locked_jit
 def _beaver_mul_combine(c_share, eps, delta, a_share, b_share, is_rank0: bool):
-    b_eff = (b_share + delta) if is_rank0 else b_share
+    b_eff = jnp.where(is_rank0, b_share + delta, b_share)
     return c_share + eps * b_eff + a_share * delta
 
 
@@ -133,22 +132,22 @@ def _matmul_promoting_1d(a, b, fn):
     return out
 
 
-@functools.partial(jax.jit, static_argnames=("is_rank0",))
+@locked_jit
 def _beaver_matmul_combine_ed(c_share, ed, a_share, b_share, is_rank0: bool):
     eps = ed[0]
     delta = ed[1]
-    b_eff = (b_share + delta) if is_rank0 else b_share
+    b_eff = jnp.where(is_rank0, b_share + delta, b_share)
     lhs = jnp.stack([eps, a_share], axis=0)
     rhs = jnp.stack([b_eff, delta], axis=0)
     prods = _int64_matmul(lhs, rhs)
     return c_share + prods[0] + prods[1]
 
 
-@functools.partial(jax.jit, static_argnames=("is_rank0",))
+@locked_jit
 def _beaver_matmul_combine(
     c_share, eps, delta, a_share, b_share, is_rank0: bool
 ):
-    b_eff = (b_share + delta) if is_rank0 else b_share
+    b_eff = jnp.where(is_rank0, b_share + delta, b_share)
     if eps.ndim > b_eff.ndim:
         pad = (1,) * (eps.ndim - b_eff.ndim)
         b_eff = b_eff.reshape(pad + b_eff.shape)
@@ -346,12 +345,10 @@ def _beaver_protocol(op, x, y, *args, **kwargs):
     return c
 
 
-@functools.partial(jax.jit, static_argnames=("is_rank0",))
+@locked_jit
 def _square_combine_jit(r_share, r2_share, eps, is_rank0: bool):
     res = r2_share + jnp.int64(2) * r_share * eps
-    if is_rank0:
-        res = res + eps * eps
-    return res
+    return res + jnp.where(is_rank0, eps * eps, jnp.int64(0))
 
 
 def _square(x):

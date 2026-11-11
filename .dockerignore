@@ -1,0 +1,17 @@
+.venv/
+.venv_*/
+__pycache__/
+*.py[cod]
+*.so
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+build/
+dist/
+*.egg-info/
+benchmarks/results/cache/
+paper/
+reports/
+xla_cache/
+.DS_Store

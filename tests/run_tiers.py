@@ -68,6 +68,8 @@ IGNORED = [
     "LICENSE",
     "prix.png",
     ".gitignore",
+    "Dockerfile",
+    ".dockerignore",
 ]
 
 # (glob, test files). Every matching rule contributes; unmatched selects all.

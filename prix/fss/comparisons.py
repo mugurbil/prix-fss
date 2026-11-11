@@ -7,8 +7,6 @@
 
 """DPF key generation and SIGMA 2-round comparison / ReLU protocols."""
 
-import functools
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -167,7 +165,7 @@ def dpf_gen_jit(
     return cw_buf[:lvls]
 
 
-@_fss_jit(static_argnames=("party_id", "nbits", "early_term"))
+@_fss_jit(static_argnames=("nbits", "early_term"))
 def dpf_eval_lt_jit(
     x: jnp.ndarray,
     s_init: jnp.ndarray,
@@ -189,8 +187,8 @@ def dpf_eval_lt_jit(
         return _aes128_dpf_eval_lt_jax(
             x, s_init, cw_all, party_id, nbits, early_term=early_term
         )
-    s0_lo = jnp.broadcast_to(s_init[0] & seed_mask, x.shape) | jnp.uint64(
-        party_id & 1
+    s0_lo = jnp.broadcast_to(s_init[0] & seed_mask, x.shape) | (
+        jnp.asarray(party_id, dtype=jnp.uint64) & one
     )
     s0_hi = jnp.broadcast_to(s_init[1], x.shape)
     st = jnp.stack([s0_lo, s0_hi], axis=0)
@@ -258,7 +256,7 @@ def dpf_eval_lt_jit(
     return (st_final[0] >> one) & one
 
 
-@_fss_jit(static_argnames=("party_id", "nbits", "early_term"))
+@_fss_jit(static_argnames=("nbits", "early_term"))
 def fss_msb_eval_jit(
     x_hat_i64: jnp.ndarray,
     s_init: jnp.ndarray,
@@ -286,12 +284,15 @@ def fss_msb_eval_jit(
     )
     msb_xhat = (x_hat_u >> jnp.uint64(nbits)) & jnp.uint64(1)
     out_sh = lt_sh ^ msb_r_sh
-    if party_id == 1:
-        out_sh = out_sh ^ msb_xhat
+    out_sh = jnp.where(
+        jnp.asarray(party_id, dtype=jnp.int32) == 1,
+        out_sh ^ msb_xhat,
+        out_sh,
+    )
     return out_sh.astype(DATATYPE).reshape(x_hat_i64.shape)
 
 
-@_fss_jit(static_argnames=("party_id", "nbits", "early_term"))
+@_fss_jit(static_argnames=("nbits", "early_term"))
 def fss_msb_eval_3way_jit(
     x_hat_i64: jnp.ndarray,
     w_int: jnp.ndarray,
@@ -334,12 +335,12 @@ def fss_msb_eval_3way_jit(
     b0 = acc0 ^ msb_r_sh
     # Notice: in b1 ^ b2, msb_r_sh XORs with itself and cancels out!
     b_check = acc1 ^ acc2
-    if party_id == 1:
-        msb0 = (xh0 >> jnp.uint64(nbits)) & jnp.uint64(1)
-        msb1 = (xh1 >> jnp.uint64(nbits)) & jnp.uint64(1)
-        msb2 = (xh2 >> jnp.uint64(nbits)) & jnp.uint64(1)
-        b0 = b0 ^ msb0
-        b_check = b_check ^ msb1 ^ msb2
+    is_p1 = jnp.asarray(party_id, dtype=jnp.int32) == 1
+    msb0 = (xh0 >> jnp.uint64(nbits)) & jnp.uint64(1)
+    msb1 = (xh1 >> jnp.uint64(nbits)) & jnp.uint64(1)
+    msb2 = (xh2 >> jnp.uint64(nbits)) & jnp.uint64(1)
+    b0 = jnp.where(is_p1, b0 ^ msb0, b0)
+    b_check = jnp.where(is_p1, b_check ^ msb1 ^ msb2, b_check)
 
     return jnp.stack(
         [
@@ -350,7 +351,7 @@ def fss_msb_eval_3way_jit(
     )
 
 
-@_fss_jit(static_argnames=("party_id", "nbits", "early_term"))
+@_fss_jit(static_argnames=("nbits", "early_term"))
 def fss_msb_eval_multi_jit(
     x_hat_i64: jnp.ndarray,
     thr_i64: jnp.ndarray,
@@ -384,16 +385,17 @@ def fss_msb_eval_multi_jit(
         z_all, s_b, cw_b, party_id, nbits, early_term=early_term
     )
     b_all = acc_all ^ msb_r_sh[None, :]
-    if party_id == 1:
-        msb_all = (xh_all >> jnp.uint64(nbits)) & jnp.uint64(1)
-        b_all = b_all ^ msb_all
+    msb_all = (xh_all >> jnp.uint64(nbits)) & jnp.uint64(1)
+    b_all = jnp.where(
+        jnp.asarray(party_id, dtype=jnp.int32) == 1, b_all ^ msb_all, b_all
+    )
     return b_all.astype(DATATYPE).reshape((m,) + orig_shape)
 
 
-@functools.partial(jax.jit, static_argnames=("is_rank0",))
+@_fss_jit(eager_aes=False)
 def _b2a_combine_jit(rA_share, z, is_rank0: bool):
     res = rA_share * (jnp.int64(1) - jnp.int64(2) * z)
-    return (res + z) if is_rank0 else res
+    return jnp.where(is_rank0, res + z, res)
 
 
 @jax.jit
@@ -411,7 +413,7 @@ def _drelu_mul_combine_jit(x_share, x_hat, rA_share, w_share, z):
     return x_share - bx_share
 
 
-@functools.partial(jax.jit, static_argnames=("is_rank0",))
+@_fss_jit(eager_aes=False)
 def _ltz_abs_lt_combine_jit(
     x_share, x_hat, rA_share, w_share, z_both, is_rank0: bool
 ):
@@ -430,7 +432,7 @@ def _ltz_abs_lt_combine_jit(
 
 
 @_fss_jit(
-    static_argnames=("shape", "mode", "is_rank0", "lanes"),
+    static_argnames=("shape", "mode", "lanes"),
     eager_aes=False,  # fused PRG prep; AES C kernels run via pure_callback
 )
 def _tfp_dcf_prep_jit(
@@ -483,7 +485,7 @@ def _tfp_dcf_prep_jit(
         jnp.uint64(0),
         (neg_r_u >> sh) & jnp.uint64(1),
     )
-    s_init = k0_0 if is_rank0 else k1_0
+    s_init = jnp.where(is_rank0, k0_0, k1_0)
 
     if is_multi:
         k_przs = 2 + 2 * m_multi
@@ -493,18 +495,20 @@ def _tfp_dcf_prep_jit(
         diff_b = (p0[1 + m_multi :] ^ p1[1 + m_multi :]) & jnp.int64(1)
         r_bits_m = r_bits & jnp.int64(1)
         out_b2a_shape = (m_multi,) + shape
-        if is_rank0:
-            r_in_sh = (diff_a[0] + r_in).reshape(shape)
-            rA_sh = (diff_a[1 : 1 + m_multi] + r_bits_m).reshape(out_b2a_shape)
-            msb_r_sh = (
-                jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64) ^ msb_r
-            )
-            rB_sh = (diff_b[1 : 1 + m_multi] ^ r_bits_m).reshape(out_b2a_shape)
-        else:
-            r_in_sh = diff_a[0].reshape(shape)
-            rA_sh = diff_a[1 : 1 + m_multi].reshape(out_b2a_shape)
-            msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
-            rB_sh = diff_b[1 : 1 + m_multi].reshape(out_b2a_shape)
+        r_in_sh = (diff_a[0] + jnp.where(is_rank0, r_in, jnp.int64(0))).reshape(
+            shape
+        )
+        rA_sh = (
+            diff_a[1 : 1 + m_multi]
+            + jnp.where(is_rank0, r_bits_m, jnp.int64(0))
+        ).reshape(out_b2a_shape)
+        msb_r_sh = jax.lax.bitcast_convert_type(
+            diff_b[0], jnp.uint64
+        ) ^ jnp.where(is_rank0, msb_r, jnp.uint64(0))
+        rB_sh = (
+            diff_b[1 : 1 + m_multi]
+            ^ jnp.where(is_rank0, r_bits_m, jnp.int64(0))
+        ).reshape(out_b2a_shape)
         return alpha, k0_0, k1_0, r_in_sh, s_init, msb_r_sh, rA_sh, rB_sh
     elif mode == "ltz":
         p0 = _prg_raw(s0, c0, (4, n))
@@ -512,18 +516,18 @@ def _tfp_dcf_prep_jit(
         diff_a = p0[:2] - p1[:2]
         diff_b = (p0[2:] ^ p1[2:]) & jnp.int64(1)
         r0 = r_bits & jnp.int64(1)
-        if is_rank0:
-            r_in_sh = (diff_a[0] + r_in).reshape(shape)
-            rA_sh = (diff_a[1] + r0).reshape(shape)
-            msb_r_sh = (
-                jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64) ^ msb_r
-            )
-            rB_sh = (diff_b[1] ^ r0).reshape(shape)
-        else:
-            r_in_sh = diff_a[0].reshape(shape)
-            rA_sh = diff_a[1].reshape(shape)
-            msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
-            rB_sh = diff_b[1].reshape(shape)
+        r_in_sh = (diff_a[0] + jnp.where(is_rank0, r_in, jnp.int64(0))).reshape(
+            shape
+        )
+        rA_sh = (diff_a[1] + jnp.where(is_rank0, r0, jnp.int64(0))).reshape(
+            shape
+        )
+        msb_r_sh = jax.lax.bitcast_convert_type(
+            diff_b[0], jnp.uint64
+        ) ^ jnp.where(is_rank0, msb_r, jnp.uint64(0))
+        rB_sh = (diff_b[1] ^ jnp.where(is_rank0, r0, jnp.int64(0))).reshape(
+            shape
+        )
         return alpha, k0_0, k1_0, r_in_sh, s_init, msb_r_sh, rA_sh, rB_sh
     elif mode == "relu":
         p0 = _prg_raw(s0, c0, (5, n))
@@ -532,20 +536,19 @@ def _tfp_dcf_prep_jit(
         diff_b = (p0[3:] ^ p1[3:]) & jnp.int64(1)
         r0 = r_bits & jnp.int64(1)
         w = r0 * r_in
-        if is_rank0:
-            r_in_sh = (diff_a[0] + r_in).reshape(shape)
-            rA_sh = (diff_a[1] + r0).reshape(shape)
-            w_sh = (diff_a[2] + w).reshape(shape)
-            msb_r_sh = (
-                jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64) ^ msb_r
-            )
-            rB_sh = (diff_b[1] ^ r0).reshape(shape)
-        else:
-            r_in_sh = diff_a[0].reshape(shape)
-            rA_sh = diff_a[1].reshape(shape)
-            w_sh = diff_a[2].reshape(shape)
-            msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
-            rB_sh = diff_b[1].reshape(shape)
+        r_in_sh = (diff_a[0] + jnp.where(is_rank0, r_in, jnp.int64(0))).reshape(
+            shape
+        )
+        rA_sh = (diff_a[1] + jnp.where(is_rank0, r0, jnp.int64(0))).reshape(
+            shape
+        )
+        w_sh = (diff_a[2] + jnp.where(is_rank0, w, jnp.int64(0))).reshape(shape)
+        msb_r_sh = jax.lax.bitcast_convert_type(
+            diff_b[0], jnp.uint64
+        ) ^ jnp.where(is_rank0, msb_r, jnp.uint64(0))
+        rB_sh = (diff_b[1] ^ jnp.where(is_rank0, r0, jnp.int64(0))).reshape(
+            shape
+        )
         return (
             alpha,
             k0_0,
@@ -565,18 +568,18 @@ def _tfp_dcf_prep_jit(
         r0 = r_bits & jnp.int64(1)
         r1 = (r_bits >> jnp.int64(1)) & jnp.int64(1)
         r_pair = jnp.stack([r0, r1], axis=0)
-        if is_rank0:
-            r_in_sh = (diff_a[0] + r_in).reshape(shape)
-            rA_sh = (diff_a[1:3] + r_pair).reshape((2,) + shape)
-            msb_r_sh = (
-                jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64) ^ msb_r
-            )
-            rB_sh = (diff_b[1:3] ^ r_pair).reshape((2,) + shape)
-        else:
-            r_in_sh = diff_a[0].reshape(shape)
-            rA_sh = diff_a[1:3].reshape((2,) + shape)
-            msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
-            rB_sh = diff_b[1:3].reshape((2,) + shape)
+        r_in_sh = (diff_a[0] + jnp.where(is_rank0, r_in, jnp.int64(0))).reshape(
+            shape
+        )
+        rA_sh = (
+            diff_a[1:3] + jnp.where(is_rank0, r_pair, jnp.int64(0))
+        ).reshape((2,) + shape)
+        msb_r_sh = jax.lax.bitcast_convert_type(
+            diff_b[0], jnp.uint64
+        ) ^ jnp.where(is_rank0, msb_r, jnp.uint64(0))
+        rB_sh = (
+            diff_b[1:3] ^ jnp.where(is_rank0, r_pair, jnp.int64(0))
+        ).reshape((2,) + shape)
         return alpha, k0_0, k1_0, r_in_sh, s_init, msb_r_sh, rA_sh, rB_sh
     else:
         p0 = _prg_raw(s0, c0, (7, n))
@@ -587,20 +590,21 @@ def _tfp_dcf_prep_jit(
         r1 = (r_bits >> jnp.int64(1)) & jnp.int64(1)
         r_pair = jnp.stack([r0, r1], axis=0)
         w0 = r0 * r_in
-        if is_rank0:
-            r_in_sh = (diff_a[0] + r_in).reshape(shape)
-            rA_sh = (diff_a[1:3] + r_pair).reshape((2,) + shape)
-            w_sh = (diff_a[3] + w0).reshape(shape)
-            msb_r_sh = (
-                jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64) ^ msb_r
-            )
-            rB_sh = (diff_b[1:3] ^ r_pair).reshape((2,) + shape)
-        else:
-            r_in_sh = diff_a[0].reshape(shape)
-            rA_sh = diff_a[1:3].reshape((2,) + shape)
-            w_sh = diff_a[3].reshape(shape)
-            msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64)
-            rB_sh = diff_b[1:3].reshape((2,) + shape)
+        r_in_sh = (diff_a[0] + jnp.where(is_rank0, r_in, jnp.int64(0))).reshape(
+            shape
+        )
+        rA_sh = (
+            diff_a[1:3] + jnp.where(is_rank0, r_pair, jnp.int64(0))
+        ).reshape((2,) + shape)
+        w_sh = (diff_a[3] + jnp.where(is_rank0, w0, jnp.int64(0))).reshape(
+            shape
+        )
+        msb_r_sh = jax.lax.bitcast_convert_type(
+            diff_b[0], jnp.uint64
+        ) ^ jnp.where(is_rank0, msb_r, jnp.uint64(0))
+        rB_sh = (
+            diff_b[1:3] ^ jnp.where(is_rank0, r_pair, jnp.int64(0))
+        ).reshape((2,) + shape)
         return (
             alpha,
             k0_0,
@@ -655,7 +659,6 @@ _tfp_dcf_key_aes_jit = _fss_jit(
         "shape",
         "nbits",
         "mode",
-        "is_rank0",
         "lanes",
         "early_term",
     ),

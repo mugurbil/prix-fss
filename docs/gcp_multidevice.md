@@ -151,3 +151,33 @@ You can test and benchmark the exact same XLA GSPMD shardings on a single CPU wo
 XLA_FLAGS="--xla_force_host_platform_device_count=4" JAX_PLATFORMS=cpu \
   python benchmarks/benchmark_multidevice.py --tp-degrees 1,2
 ```
+
+---
+
+## 4. Docker Deployment with Pre-Warmed XLA Cache
+
+For identical GCP VM families (e.g., two `g2-standard-24` L4 instances), build and pre-warm once to avoid cold XLA compilation across Party 0 and Party 1:
+
+```bash
+# Build GPU container image and warm XLA cache on one staging VM
+docker build -t prix:gpu .
+mkdir -p ./xla_cache
+docker run --rm --gpus all \
+  -v "$(pwd)/xla_cache:/opt/prix/xla_cache" \
+  prix:gpu python3 benchmarks/warm_xla_cache.py --device cuda
+
+# Optional: bake ./xla_cache into the image (`--target cached`) and push to Artifact Registry
+docker build --target cached --build-context xla_cache=./xla_cache -t prix:gpu-cached .
+
+# Launch Party 0 / Party 1 on each VM (`--network host`, mTLS certs, and PRIX_BIND_HOST per run).
+# Only mount ./xla_cache :ro after populating it; never mount an empty directory :ro.
+docker run --rm --gpus all --network host \
+  -v "$(pwd)/xla_cache:/opt/prix/xla_cache:ro" \
+  -v "$(pwd)/prix_certs:/certs:ro" \
+  -e PRIX_SESSION="$PRIX_SESSION" -e PRIX_BIND_HOST=0.0.0.0 \
+  prix:gpu python3 benchmarks/benchmark_fss_modes.py \
+    --rank 0 --peers 10.128.0.2:29500,10.128.0.3:29500 \
+    --device cuda --tls-dir /certs --modes default,fss
+```
+
+See [Transports](transports.md) for the single-use `PRIX_SESSION`, certificate generation, and `PRIX_COMPILE_LOCK` details.

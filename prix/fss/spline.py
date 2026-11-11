@@ -174,7 +174,7 @@ def vdcf_gen_jit(alpha, beta, k0_0, k1_0, nbits: int):
     return cw_all, v_cw_all, g_cw
 
 
-@_fss_jit(static_argnames=("party_id", "nbits"), eager_aes=True)
+@_fss_jit(static_argnames=("nbits",), eager_aes=True)
 def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
     """Evaluates a vector-payload DCF on `x` (R * N,) or (R, N) uint64.
 
@@ -199,12 +199,12 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
         r_queries = int(x.shape[0]) // n_elems if n_elems > 0 else 0
         x_2d = x.reshape(r_queries, n_elems)
 
+    pid = jnp.asarray(party_id, dtype=jnp.int32)
     s = _smask(
         jnp.broadcast_to(s_init[:, None, :], (2, r_queries, n_elems)), True
     )
-    t = jnp.full((r_queries, n_elems), jnp.uint64(party_id))
+    t = jnp.full((r_queries, n_elems), pid.astype(jnp.uint64))
     acc = jnp.zeros((r_queries, n_elems, p), dtype=DATATYPE)
-    sign = jnp.int64(-1 if party_id == 1 else 1)
 
     def body(i, carry):
         s, t, acc = carry
@@ -221,7 +221,7 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
         v_cw = v_cw_all[i][None, :, :]
 
         on = (t == jnp.uint64(1))[:, :, None]
-        acc = acc + sign * (v_raw + jnp.where(on, v_cw, jnp.int64(0)))
+        acc = acc + (v_raw + jnp.where(on, v_cw, jnp.int64(0)))
         s_next = s_child ^ jnp.where(
             t[None, :, :] == jnp.uint64(1), s_cw, jnp.uint64(0)
         )
@@ -241,7 +241,8 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
         g_cw[None, :, 0, :],
     )
     on = (t_end == jnp.uint64(1))[:, :, None]
-    out = acc + sign * (v_leaf + jnp.where(on, g_b, jnp.int64(0)))
+    out = acc + (v_leaf + jnp.where(on, g_b, jnp.int64(0)))
+    out = jnp.where(pid == 1, -out, out)
     return out if is_2d else out.reshape(x.shape[0], p)
 
 
@@ -401,7 +402,6 @@ def spline_gen_jit(
 
 @_fss_jit(
     static_argnames=(
-        "party_id",
         "nbits",
         "index_shift",
         "poly_shift",

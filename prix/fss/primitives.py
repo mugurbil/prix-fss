@@ -179,35 +179,45 @@ def _fss_jit(fn=None, *, static_argnames=(), eager_aes: bool = True):
     key generators) must keep `eager_aes=False`, otherwise every jnp op of
     their body is dispatched one by one.
     """
+    import threading
     import types
 
+    from prix.random import _has_tracer
+    from prix.random import _locked_jit_call
+    from prix.random import _static_spec
     from prix.random import prng_tag
 
     def deco(f):
         cache = {}
+        seen = {}
+        cache_lock = threading.Lock()
+        static_spec = _static_spec(f, static_argnames)
 
         @functools.wraps(f)
         def wrapper(*args, **kwargs):
-            if (
-                eager_aes
-                and _use_aes_fss()
-                and (not args or not isinstance(args[0], jax.core.Tracer))
-            ):
+            if eager_aes and _use_aes_fss() and not _has_tracer(args, kwargs):
                 return f(*args, **kwargs)
             tag = (fss_prg_tag(), prng_tag())
-            jf = cache.get(tag)
-            if jf is None:
-                name = f"{f.__name__}_{tag[0]}_{tag[1]}".replace("-", "_")
-                f_copy = types.FunctionType(
-                    f.__code__,
-                    f.__globals__,
-                    name,
-                    f.__defaults__,
-                    f.__closure__,
-                )
-                jf = jax.jit(f_copy, static_argnames=static_argnames)
-                cache[tag] = jf
-            return jf(*args, **kwargs)
+            with cache_lock:
+                jf = cache.get(tag)
+                if jf is None:
+                    name = f"{f.__name__}_{tag[0]}_{tag[1]}".replace("-", "_")
+                    f_copy = types.FunctionType(
+                        f.__code__,
+                        f.__globals__,
+                        name,
+                        f.__defaults__,
+                        f.__closure__,
+                    )
+                    jf = jax.jit(f_copy, static_argnames=static_argnames)
+                    cache[tag] = jf
+                    seen[tag] = {
+                        "seen": set(),
+                        "last_csz": 0,
+                        "lock": threading.Lock(),
+                    }
+                state = seen[tag]
+            return _locked_jit_call(jf, state, static_spec, args, kwargs)
 
         wrapper._cache = cache
         return wrapper
@@ -523,8 +533,9 @@ def _aes128_dpf_eval_lt_jax(
             else cw_b.reshape(cw_levels, 2, n_elems)
         )
 
-    def _cb(x_np, s_np, cw_np):
+    def _cb(x_np, s_np, cw_np, pid_np):
         lib = _require_aes()
+        pid_i = int(np.asarray(pid_np).item())
         xc = _c_u64(x_np)
         sc = _c_u64(s_np)
         cwc = _c_u64(cw_np)
@@ -539,7 +550,7 @@ def _aes128_dpf_eval_lt_jax(
                     out.ctypes.data_as(u64_p),
                     ctypes.c_size_t(m_queries),
                     ctypes.c_size_t(n_elems),
-                    ctypes.c_int(party_id),
+                    ctypes.c_int(pid_i),
                     ctypes.c_int(nbits),
                 ),
                 "prix_aes128_dpf_eval_lt_et",
@@ -553,18 +564,26 @@ def _aes128_dpf_eval_lt_jax(
                     out.ctypes.data_as(u64_p),
                     ctypes.c_size_t(m_queries),
                     ctypes.c_size_t(n_elems),
-                    ctypes.c_int(party_id),
+                    ctypes.c_int(pid_i),
                     ctypes.c_int(nbits),
                 ),
                 "prix_aes128_dpf_eval_lt",
             )
         return out.reshape(orig_shape)
 
-    if not isinstance(x, jax.core.Tracer):
-        return jnp.asarray(_cb(x_in, s_in, cw_in))
+    if not any(
+        isinstance(v, jax.core.Tracer) for v in (x, s_init, cw_all, party_id)
+    ):
+        return jnp.asarray(_cb(x_in, s_in, cw_in, party_id))
     sh_out = jax.ShapeDtypeStruct(orig_shape, jnp.uint64)
     return jax.pure_callback(
-        _cb, sh_out, x_in, s_in, cw_in, vmap_method="sequential"
+        _cb,
+        sh_out,
+        x_in,
+        s_in,
+        cw_in,
+        jnp.asarray(party_id, dtype=jnp.int32),
+        vmap_method="sequential",
     )
 
 
@@ -622,8 +641,9 @@ def _aes128_dcf_eval_arith_jax(
     rest = x.shape
     n = int(np.prod(rest)) if len(rest) > 0 else 1
 
-    def _cb(x_np, s_np, cw_np, vcw_np, gcw_np):
+    def _cb(x_np, s_np, cw_np, vcw_np, gcw_np, pid_np):
         lib = _require_aes()
+        pid_i = int(np.asarray(pid_np).item())
         xc = _c_u64(x_np, (n,))
         sc = _c_u64(s_np, (2, n))
         cwc = _c_u64(cw_np, (nbits, 2, n))
@@ -641,18 +661,29 @@ def _aes128_dcf_eval_arith_jax(
                 gcwc.ctypes.data_as(i64_p),
                 out.ctypes.data_as(i64_p),
                 ctypes.c_size_t(n),
-                ctypes.c_int(party_id),
+                ctypes.c_int(pid_i),
                 ctypes.c_int(nbits),
             ),
             "prix_aes128_dcf_eval_arith",
         )
         return out.reshape(rest)
 
-    if not isinstance(x, jax.core.Tracer):
-        return jnp.asarray(_cb(x, s_init, cw_all, v_cw_all, g_cw))
+    if not any(
+        isinstance(v, jax.core.Tracer)
+        for v in (x, s_init, cw_all, v_cw_all, g_cw, party_id)
+    ):
+        return jnp.asarray(_cb(x, s_init, cw_all, v_cw_all, g_cw, party_id))
     sh_out = jax.ShapeDtypeStruct(rest, DATATYPE)
     return jax.pure_callback(
-        _cb, sh_out, x, s_init, cw_all, v_cw_all, g_cw, vmap_method="sequential"
+        _cb,
+        sh_out,
+        x,
+        s_init,
+        cw_all,
+        v_cw_all,
+        g_cw,
+        jnp.asarray(party_id, dtype=jnp.int32),
+        vmap_method="sequential",
     )
 
 
@@ -727,8 +758,9 @@ def _aes128_vdcf_eval_jax(
         out_shape = x.shape + (p,)
         return jnp.zeros(out_shape, dtype=DATATYPE)
 
-    def _cb(x_np, s_np, cw_np, vcw_np, g_np):
+    def _cb(x_np, s_np, cw_np, vcw_np, g_np, pid_np):
         lib = _require_aes()
+        pid_i = int(np.asarray(pid_np).item())
         xc = _c_u64(x_np, (m_queries, n_elems))
         sc = _c_u64(s_np, (2, n_elems))
         cwc = _c_u64(cw_np, (cw_lvls, 2, n_elems))
@@ -748,7 +780,7 @@ def _aes128_vdcf_eval_jax(
                 ctypes.c_size_t(m_queries),
                 ctypes.c_size_t(n_elems),
                 ctypes.c_int(p),
-                ctypes.c_int(party_id),
+                ctypes.c_int(pid_i),
                 ctypes.c_int(nbits),
             ),
             "prix_aes128_vdcf_eval",
@@ -757,11 +789,22 @@ def _aes128_vdcf_eval_jax(
             return out
         return out.reshape((m_queries * n_elems, p))
 
-    if not isinstance(x, jax.core.Tracer):
-        return jnp.asarray(_cb(x, s_init, cw_all, v_cw_all, g_cw))
+    if not any(
+        isinstance(v, jax.core.Tracer)
+        for v in (x, s_init, cw_all, v_cw_all, g_cw, party_id)
+    ):
+        return jnp.asarray(_cb(x, s_init, cw_all, v_cw_all, g_cw, party_id))
     sh_out = jax.ShapeDtypeStruct(x.shape + (p,), DATATYPE)
     return jax.pure_callback(
-        _cb, sh_out, x, s_init, cw_all, v_cw_all, g_cw, vmap_method="sequential"
+        _cb,
+        sh_out,
+        x,
+        s_init,
+        cw_all,
+        v_cw_all,
+        g_cw,
+        jnp.asarray(party_id, dtype=jnp.int32),
+        vmap_method="sequential",
     )
 
 
@@ -803,8 +846,10 @@ def _aes128_spline_eval_jax(
         wlo_np,
         whi_np,
         al_np,
+        pid_np,
     ):
         lib = _require_aes()
+        pid_i = int(np.asarray(pid_np).item())
         xh = _c_i64(xh_np, (n_elems,))
         rho = _c_i64(rho_np, (n_elems, p))
         s = _c_u64(s_np, (2, n_elems))
@@ -837,7 +882,7 @@ def _aes128_spline_eval_jax(
                 ctypes.c_size_t(m_starts),
                 ctypes.c_size_t(n_elems),
                 ctypes.c_int(p),
-                ctypes.c_int(party_id),
+                ctypes.c_int(pid_i),
                 ctypes.c_int(nbits),
                 ctypes.c_int(index_shift),
                 ctypes.c_int(poly_shift),
@@ -847,7 +892,23 @@ def _aes128_spline_eval_jax(
         )
         return out_y
 
-    if not isinstance(x_hat, jax.core.Tracer):
+    if not any(
+        isinstance(v, jax.core.Tracer)
+        for v in (
+            x_hat,
+            rho_sh,
+            s_init,
+            cw_all,
+            v_cw_all,
+            g_cw,
+            starts,
+            W,
+            W_lo,
+            W_hi,
+            a_last,
+            party_id,
+        )
+    ):
         return jnp.asarray(
             _cb(
                 x_hat,
@@ -861,6 +922,7 @@ def _aes128_spline_eval_jax(
                 W_lo,
                 W_hi,
                 a_last,
+                party_id,
             )
         )
     sh_out = jax.ShapeDtypeStruct((n_elems,), DATATYPE)
@@ -878,6 +940,7 @@ def _aes128_spline_eval_jax(
         W_lo,
         W_hi,
         a_last,
+        jnp.asarray(party_id, dtype=jnp.int32),
         vmap_method="sequential",
     )
 
@@ -890,8 +953,9 @@ def _aes128_grotto_parities_jax(
     use_bool = J > 5
     out_dtype = jnp.bool_ if use_bool else jnp.uint64
 
-    def _cb(xj_np, zlo_np, s_np, cw_np):
+    def _cb(xj_np, zlo_np, s_np, cw_np, pid_np):
         lib = _require_aes()
+        pid_i = int(np.asarray(pid_np).item())
         xjc = _c_u64(xj_np, (n,))
         zloc = _c_u64(zlo_np, (n,))
         sc = _c_u64(s_np, (2, n))
@@ -906,7 +970,7 @@ def _aes128_grotto_parities_jax(
                 cwc.ctypes.data_as(u64_p),
                 ctypes.c_void_p(out.ctypes.data),
                 ctypes.c_size_t(n),
-                ctypes.c_int(party_id),
+                ctypes.c_int(pid_i),
                 ctypes.c_int(J),
                 ctypes.c_int(j_depth),
                 ctypes.c_int(1 if use_bool else 0),
@@ -915,11 +979,21 @@ def _aes128_grotto_parities_jax(
         )
         return out
 
-    if not isinstance(x_J, jax.core.Tracer):
-        return jnp.asarray(_cb(x_J, z_lo, s_init, cw_all))
+    if not any(
+        isinstance(v, jax.core.Tracer)
+        for v in (x_J, z_lo, s_init, cw_all, party_id)
+    ):
+        return jnp.asarray(_cb(x_J, z_lo, s_init, cw_all, party_id))
     sh_out = jax.ShapeDtypeStruct((two_J, n), out_dtype)
     return jax.pure_callback(
-        _cb, sh_out, x_J, z_lo, s_init, cw_all, vmap_method="sequential"
+        _cb,
+        sh_out,
+        x_J,
+        z_lo,
+        s_init,
+        cw_all,
+        jnp.asarray(party_id, dtype=jnp.int32),
+        vmap_method="sequential",
     )
 
 

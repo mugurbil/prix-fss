@@ -150,6 +150,35 @@ a 2-peer list (`10.0.0.1:29500,10.0.0.2:29500`).
 > [!TIP]
 > **Cloud VM / NAT tip:** On cloud instances (AWS EC2, GCP GCE, Azure) where the public or VPC IP is not directly assigned to a local interface name, set `PRIX_BIND_HOST=0.0.0.0` so the listening socket binds to all local interfaces while peers connect to the address in `peers`. Make sure TCP port `29500` is open in your firewall / security group.
 
+### 5. Containers and Pre-Warmed XLA Cache (Multi-Host Cloud)
+
+Because Party 0 and Party 1 compile symmetric rank-invariant XLA kernels (`party_id` / `is_rank0` are runtime scalars on symmetric protocol kernels), you can pre-warm `/opt/prix/xla_cache` once on a staging node matching your target GPU/CPU hardware and reuse it across every party VM without cold-start JIT waits:
+
+```bash
+# 1. Build the base GPU image (pass --build-arg JAX_EXTRAS= for CPU-only)
+docker build -t prix:gpu .
+
+# 2. Pre-warm the XLA persistent cache into ./xla_cache on one machine with the target GPU
+mkdir -p ./xla_cache
+docker run --rm --gpus all \
+  -v "$(pwd)/xla_cache:/opt/prix/xla_cache" \
+  prix:gpu python3 benchmarks/warm_xla_cache.py --device cuda
+
+# 3a. Either bake ./xla_cache into a deployable image (`cached` stage):
+docker build --target cached --build-context xla_cache=./xla_cache -t prix:gpu-cached .
+
+# 3b. Or mount the populated cache read-only at runtime (never mount an empty dir :ro):
+docker run --rm --gpus all --network host \
+  -v "$(pwd)/xla_cache:/opt/prix/xla_cache:ro" \
+  -v "$(pwd)/prix_certs:/certs:ro" \
+  -e PRIX_SESSION="$SESSION" -e PRIX_BIND_HOST=0.0.0.0 \
+  prix:gpu python3 examples/multi_party_tcp.py \
+    --rank 0 --peers 10.0.0.1:29500,10.0.0.2:29500,10.0.0.3:29500 \
+    --mode fss --workload transformer --tls-dir /certs
+```
+
+Pass `PRIX_BIND_HOST=0.0.0.0` and `PRIX_SESSION` at `docker run` time rather than baking `PRIX_BIND_HOST` into the image so local loopback runs inside containers continue to work. When sharing a writable cache directory among local party processes on one machine, PriX's cross-process compile lock (`PRIX_COMPILE_LOCK=1`, enabled by default) serializes cold cache misses with zero overhead on warm hits.
+
 ---
 
 ## Writing Your Own Multi-Host Script

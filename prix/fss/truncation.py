@@ -155,7 +155,7 @@ def _dcf_eval_arith_aes_jit(
     )
 
 
-@_fss_jit(static_argnames=("party_id",))
+@_fss_jit()
 def _dcf_eval_arith_xla_jit(
     x: jnp.ndarray,
     s_init: jnp.ndarray,
@@ -165,10 +165,10 @@ def _dcf_eval_arith_xla_jit(
     party_id: int,
     nbits_i32: jnp.ndarray,
 ):
+    pid = jnp.asarray(party_id, dtype=jnp.int32)
     s = _smask(s_init, True)
-    t = jnp.full_like(x, jnp.uint64(party_id))
+    t = jnp.full_like(x, pid.astype(jnp.uint64))
     acc = jnp.zeros(x.shape, dtype=DATATYPE)
-    sign = jnp.int64(-1 if party_id == 1 else 1)
     nb = jnp.asarray(nbits_i32, dtype=jnp.int32)
 
     def body(i, carry):
@@ -188,16 +188,14 @@ def _dcf_eval_arith_xla_jit(
         v_raw = jnp.where(go_right, vR, vL)
         t_cw = jnp.where(go_right, t_cw_R, t_cw_L)
 
-        acc = acc + sign * (
-            v_raw + jnp.where(t == jnp.uint64(1), v_cw, jnp.int64(0))
-        )
+        acc = acc + (v_raw + jnp.where(t == jnp.uint64(1), v_cw, jnp.int64(0)))
         s_next = s_next_raw ^ jnp.where(t == jnp.uint64(1), s_cw, jnp.uint64(0))
         t_next = t_next_raw ^ (t & t_cw)
         return s_next, t_next, acc
 
     _, t_end, acc = jax.lax.fori_loop(jnp.int32(0), nb, body, (s, t, acc))
-    acc = acc + sign * jnp.where(t_end == jnp.uint64(1), g_cw, jnp.int64(0))
-    return acc
+    acc = acc + jnp.where(t_end == jnp.uint64(1), g_cw, jnp.int64(0))
+    return jnp.where(pid == 1, -acc, acc)
 
 
 def dcf_eval_arith_jit(
@@ -226,12 +224,12 @@ def dcf_eval_arith_jit(
         v_cw_pad,
         g_cw,
         int(party_id),
-        jnp.int32(nbits),
+        np.int32(nbits),
     )
 
 
 @_fss_jit(
-    static_argnames=("shape", "is_rank0", "lanes", "with_msb"),
+    static_argnames=("shape", "lanes", "with_msb"),
     eager_aes=False,
 )
 def _tfp_sigma_tr_prep_jit(
@@ -268,22 +266,18 @@ def _tfp_sigma_tr_prep_jit(
         jnp.int64(0),
         jax.lax.bitcast_convert_type(r_u >> sh, DATATYPE),
     )
-    s_dcf = k0_dcf if is_rank0 else k1_dcf
+    s_dcf = jnp.where(is_rank0, k0_dcf, k1_dcf)
 
     k = 3 if with_msb else 2
     p0 = _prg_raw(s0, c0, (k, n))
     p1 = _prg_raw(s1, c1, (k, n))
     diff = p0 - p1
-    if is_rank0:
-        r_sh = diff[0] + r_i64
-        r_hi_sh = diff[1] + r_hi_i64
-    else:
-        r_sh = diff[0]
-        r_hi_sh = diff[1]
+    r_sh = diff[0] + jnp.where(is_rank0, r_i64, jnp.int64(0))
+    r_hi_sh = diff[1] + jnp.where(is_rank0, r_hi_i64, jnp.int64(0))
     if not with_msb:
         return r_lo, k0_dcf, k1_dcf, r_sh, r_hi_sh, s_dcf
     msb_r = jax.lax.bitcast_convert_type(r_u >> jnp.uint64(63), DATATYPE)
-    msb_sh = diff[2] + msb_r if is_rank0 else diff[2]
+    msb_sh = diff[2] + jnp.where(is_rank0, msb_r, jnp.int64(0))
     return r_lo, k0_dcf, k1_dcf, r_sh, r_hi_sh, s_dcf, msb_sh
 
 
@@ -323,7 +317,7 @@ def _tfp_sigma_tr_key_impl(
 
 _tfp_sigma_tr_key_aes_jit = _fss_jit(
     _tfp_sigma_tr_key_impl,
-    static_argnames=("shape", "j_depth", "is_rank0", "lanes", "with_msb"),
+    static_argnames=("shape", "j_depth", "lanes", "with_msb"),
     eager_aes=False,
 )
 
@@ -401,7 +395,7 @@ def _sigma_tr_eval_aes_jit(
     return -r_hi_sh - carry_sh
 
 
-@_fss_jit(static_argnames=("party_id",))
+@_fss_jit()
 def _sigma_tr_eval_xla_jit(
     x_hat: jnp.ndarray,
     r_hi_sh: jnp.ndarray,
@@ -429,9 +423,15 @@ def _sigma_tr_eval_xla_jit(
     carry_sh = _dcf_eval_arith_xla_jit(
         x_hat_lo, s_dcf, cw_pad, v_cw_pad, g_cw_dcf, party_id, j_depth_i32
     )
-    if party_id == 0:
-        return x_hat_hi - r_hi_sh - carry_sh
-    return -r_hi_sh - carry_sh
+    return (
+        jnp.where(
+            jnp.asarray(party_id, dtype=jnp.int32) == 0,
+            x_hat_hi,
+            jnp.int64(0),
+        )
+        - r_hi_sh
+        - carry_sh
+    )
 
 
 def _sigma_tr_eval_jit(
@@ -464,7 +464,7 @@ def _sigma_tr_eval_jit(
         v_cw_pad,
         g_cw_dcf,
         int(party_id),
-        jnp.int32(j_depth),
+        np.int32(j_depth),
     )
 
 
@@ -542,7 +542,7 @@ def _sigma_ars_eval_aes_jit(
     return out
 
 
-@_fss_jit(static_argnames=("party_id",))
+@_fss_jit()
 def _sigma_ars_eval_xla_jit(
     x_hat,
     r_hi_sh,
@@ -562,10 +562,12 @@ def _sigma_ars_eval_xla_jit(
     f_i64 = jnp.asarray(f_i32, dtype=DATATYPE)
     sh64 = jnp.clip(jnp.int64(64) - f_i64, 0, 63)
     out = tr + (jnp.int64(1) << sh64) * msb_r_sh * not_msb
-    if party_id == 0:
-        sh_gap = jnp.clip(jnp.int64(_ARS_GAP_BITS) - f_i64, 0, 62)
-        out = out - (jnp.int64(1) << sh_gap)
-    return out
+    sh_gap = jnp.clip(jnp.int64(_ARS_GAP_BITS) - f_i64, 0, 62)
+    return jnp.where(
+        jnp.asarray(party_id, dtype=jnp.int32) == 0,
+        out - (jnp.int64(1) << sh_gap),
+        out,
+    )
 
 
 def _sigma_ars_eval_jit(
@@ -610,7 +612,7 @@ def _sigma_ars_eval_jit(
         v_cw_pad,
         g_cw_dcf,
         int(party_id),
-        jnp.int32(f),
+        np.int32(f),
     )
 
 

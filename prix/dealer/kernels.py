@@ -515,7 +515,6 @@ def _sim_trig_triple_jit(
         "index_shift",
         "poly_shift",
         "poly_nbits",
-        "is_rank0",
     )
 )
 def _sim_spline_key_jit(
@@ -545,6 +544,11 @@ def _sim_spline_key_jit(
         r, k0, k1, nbits, p, index_shift, poly_shift, poly_nbits
     )
     diff = _prg_raw(s0, c0, (1 + p, n)) - _prg_raw(s1, c1, (1 + p, n))
-    if is_rank0:
-        return diff[0] + r, diff[1:].T + rho, k0, cw_all, v_cw_all, g_cw
-    return diff[0], diff[1:].T, k1, cw_all, v_cw_all, g_cw
+    return (
+        diff[0] + jnp.where(is_rank0, r, jnp.int64(0)),
+        diff[1:].T + jnp.where(is_rank0, rho, jnp.int64(0)),
+        jnp.where(is_rank0, k0, k1),
+        cw_all,
+        v_cw_all,
+        g_cw,
+    )

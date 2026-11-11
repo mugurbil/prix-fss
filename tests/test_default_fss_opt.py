@@ -679,20 +679,31 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         import jax
         import jax.numpy as jnp
 
+        import prix.dealer.kernels as dealer_kernels
         import prix.fss as fss
         import prix.fss.comparisons as cmp_mod
+        import prix.fss.spline as spline
         import prix.fss.truncation as trunc
         import prix.fss.wave as wave
+        import prix.protocols as protocols
 
-        # 1. XLA compile-count check on ChaCha12 across j_depth & nbits values.
+        # 1. XLA compile-count check on ChaCha12 across j_depth, nbits, & party.
         with prix.cfg.temp_override(
             {"mpc.fss_prg": "chacha12", "mpc.prng": "chacha12"}
         ):
-            tag = (fss.fss_prg_tag(), prix.random.prng_tag())
 
             def _csz(fn):
-                jf = fn._cache.get(tag)
-                return 0 if jf is None else jf._cache_size()
+                if hasattr(fn, "_cache"):
+                    jf = fn._cache.get(
+                        (fss.fss_prg_tag(), prix.random.prng_tag())
+                    )
+                    return 0 if jf is None else jf._cache_size()
+                if hasattr(fn, "_prng_jit_cache"):
+                    jf = fn._prng_jit_cache.get(
+                        (prix.random.prng_tag(), fss.fss_prg_tag())
+                    )
+                    return 0 if jf is None else jf._cache_size()
+                return fn._cache_size()
 
             n_u = 23
             j_top = 6
@@ -701,10 +712,16 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             dcf_before = _csz(trunc._dcf_eval_arith_xla_jit)
             tr_before = _csz(trunc._sigma_tr_eval_xla_jit)
             ars_before = _csz(trunc._sigma_ars_eval_xla_jit)
-            r2_before = wave._wave_bior_r2_jit._cache_size()
+            r2_before = _csz(wave._wave_bior_r2_jit)
             dpf_gen_before = _csz(cmp_mod._dpf_gen_xla_jit)
             dcf_gen_before = _csz(trunc._dcf_gen_arith_xla_jit)
             gw_prep_before = _csz(wave._tfp_gated_wave_prep_jit)
+            msb3_before = _csz(cmp_mod.fss_msb_eval_3way_jit)
+            dpf_lt_before = _csz(cmp_mod.dpf_eval_lt_jit)
+            spline_before = _csz(spline.spline_eval_jit)
+            vdcf_before = _csz(spline.vdcf_eval_jit)
+            sim_spline_before = _csz(dealer_kernels._sim_spline_key_jit)
+            bvr_mm_before = _csz(protocols._beaver_matmul_combine)
 
             x_open = jnp.arange(n_u, dtype=jnp.int64)
             r_lo_sh = jnp.zeros((n_u,), dtype=jnp.int64)
@@ -722,50 +739,52 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                 cw_dpf = jnp.zeros((j_top + jd, 2, n_u), dtype=jnp.uint64)
                 cw_dcf = jnp.zeros((jd, 2, n_u), dtype=jnp.uint64)
                 vcw_dcf = jnp.zeros((jd, n_u), dtype=jnp.int64)
-                wave._wave_bior_r1_jit(
-                    x_open,
-                    r_lo_sh,
-                    s_seed,
-                    cw_dpf,
-                    s_seed,
-                    cw_dcf,
-                    vcw_dcf,
-                    g_cw,
-                    tbl_2d,
-                    bvr_bior,
-                    0,
-                    j_top,
-                    jd,
-                    12,
-                    base_j=20,
-                )
                 cw_prob = jnp.zeros((j_top, 2, n_u), dtype=jnp.uint64)
-                wave._wave_bior_prob_r1_jit(
-                    x_open,
-                    x_lsb_sh,
-                    s_seed,
-                    cw_prob,
-                    tbl_2d,
-                    bvr_bior,
-                    0,
-                    j_top,
-                    jd,
-                    12,
-                )
-                wave._wave_bior_r2_jit(
-                    hat_4, bvr_bior, jd, is_rank0=True, shift=True
-                )
+                for pid in (0, 1):
+                    wave._wave_bior_r1_jit(
+                        x_open,
+                        r_lo_sh,
+                        s_seed,
+                        cw_dpf,
+                        s_seed,
+                        cw_dcf,
+                        vcw_dcf,
+                        g_cw,
+                        tbl_2d,
+                        bvr_bior,
+                        pid,
+                        j_top,
+                        jd,
+                        12,
+                        base_j=20,
+                    )
+                    wave._wave_bior_prob_r1_jit(
+                        x_open,
+                        x_lsb_sh,
+                        s_seed,
+                        cw_prob,
+                        tbl_2d,
+                        bvr_bior,
+                        pid,
+                        j_top,
+                        jd,
+                        12,
+                    )
+                    wave._wave_bior_r2_jit(
+                        hat_4, bvr_bior, jd, is_rank0=(pid == 0), shift=True
+                    )
 
-            wave._wave_haar_r1_jit(
-                x_open,
-                s_seed,
-                jnp.zeros((j_top, 2, n_u), dtype=jnp.uint64),
-                lut_1d,
-                bvr_haar,
-                0,
-                j_top,
-                0,
-            )
+            for pid in (0, 1):
+                wave._wave_haar_r1_jit(
+                    x_open,
+                    s_seed,
+                    jnp.zeros((j_top, 2, n_u), dtype=jnp.uint64),
+                    lut_1d,
+                    bvr_haar,
+                    pid,
+                    j_top,
+                    0,
+                )
 
             self.assertEqual(
                 _csz(wave._grotto_segment_parities_xla_jit) - grotto_before, 1
@@ -773,108 +792,133 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             self.assertEqual(
                 _csz(trunc._dcf_eval_arith_xla_jit) - dcf_before, 1
             )
-            self.assertEqual(
-                wave._wave_bior_r2_jit._cache_size() - r2_before, 1
-            )
+            self.assertEqual(_csz(wave._wave_bior_r2_jit) - r2_before, 1)
 
             for jd in (16, 12, 8):
                 cw_dcf = jnp.zeros((jd, 2, n_u), dtype=jnp.uint64)
                 vcw_dcf = jnp.zeros((jd, n_u), dtype=jnp.int64)
-                trunc._sigma_tr_eval_jit(
-                    x_open, x_open, s_seed, cw_dcf, vcw_dcf, g_cw, 0, jd
-                )
-                trunc._sigma_ars_eval_jit(
-                    x_open, x_open, msb_sh, s_seed, cw_dcf, vcw_dcf, g_cw, 0, jd
-                )
+                for pid in (0, 1):
+                    trunc._sigma_tr_eval_jit(
+                        x_open, x_open, s_seed, cw_dcf, vcw_dcf, g_cw, pid, jd
+                    )
+                    trunc._sigma_ars_eval_jit(
+                        x_open,
+                        x_open,
+                        msb_sh,
+                        s_seed,
+                        cw_dcf,
+                        vcw_dcf,
+                        g_cw,
+                        pid,
+                        jd,
+                    )
 
             self.assertEqual(_csz(trunc._sigma_tr_eval_xla_jit) - tr_before, 1)
             self.assertEqual(
                 _csz(trunc._sigma_ars_eval_xla_jit) - ars_before, 1
             )
 
+            cw_3way = jnp.zeros(
+                (cmp_mod.dpf_cw_levels(12, True), 2, n_u), dtype=jnp.uint64
+            )
+            msb_r_3way = jnp.zeros((n_u,), dtype=jnp.uint64)
+            x_open_u = jax.lax.bitcast_convert_type(x_open, jnp.uint64)
+            for pid in (0, 1):
+                cmp_mod.fss_msb_eval_3way_jit(
+                    x_open, 16, s_seed, cw_3way, msb_r_3way, pid, 12, True
+                )
+                cmp_mod.dpf_eval_lt_jit(
+                    x_open_u, s_seed, cw_3way, pid, 12, True
+                )
+            self.assertEqual(
+                _csz(cmp_mod.fss_msb_eval_3way_jit) - msb3_before, 1
+            )
+            self.assertEqual(_csz(cmp_mod.dpf_eval_lt_jit) - dpf_lt_before, 1)
+
             s_u = np.array([3, 7], dtype=np.uint64)
             s_a = np.array([11, 13], dtype=np.uint64)
             s_b = np.array([17, 19], dtype=np.uint64)
             c0_u = np.uint64(0)
-            for nb, jt, jds in [
-                (47, 6, (20, 8, 0)),
-                (32, 4, (14, 6, 0)),
-            ]:
-                wave._tfp_gated_wave_key_jit(
-                    c0_u,
-                    c0_u,
-                    c0_u,
-                    s_u,
-                    s_a,
-                    s_b,
-                    (n_u,),
-                    nb,
-                    "multi_5",
-                    jt,
-                    jds,
-                    "bior",
-                    True,
-                    2,
-                )
-            for jt, jd in ((6, 20), (4, 12)):
-                wave._tfp_wave_key_jit(
-                    c0_u,
-                    c0_u,
-                    c0_u,
-                    s_u,
-                    s_a,
-                    s_b,
-                    (n_u,),
-                    jt,
-                    jd,
-                    "bior",
-                    True,
-                    2,
-                )
-            for jt, jd in ((6, 12), (4, 0)):
-                wave._tfp_wave_key_jit(
-                    c0_u,
-                    c0_u,
-                    c0_u,
-                    s_u,
-                    s_a,
-                    s_b,
-                    (n_u,),
-                    jt,
-                    jd,
-                    "haar",
-                    True,
-                    2,
-                )
-            for jd in (20, 14, 8):
-                trunc._tfp_sigma_tr_key_jit(
-                    c0_u,
-                    c0_u,
-                    c0_u,
-                    s_u,
-                    s_a,
-                    s_b,
-                    (n_u,),
-                    jd,
-                    True,
-                    2,
-                    True,
-                )
-            for nb in (47, 32):
-                cmp_mod._tfp_dcf_key_jit(
-                    c0_u,
-                    c0_u,
-                    c0_u,
-                    s_u,
-                    s_a,
-                    s_b,
-                    (n_u,),
-                    nb,
-                    "ltz",
-                    True,
-                    2,
-                    True,
-                )
+            for is_r0 in (True, False):
+                for nb, jt, jds in [
+                    (47, 6, (20, 8, 0)),
+                    (32, 4, (14, 6, 0)),
+                ]:
+                    wave._tfp_gated_wave_key_jit(
+                        c0_u,
+                        c0_u,
+                        c0_u,
+                        s_u,
+                        s_a,
+                        s_b,
+                        (n_u,),
+                        nb,
+                        "multi_5",
+                        jt,
+                        jds,
+                        "bior",
+                        is_r0,
+                        2,
+                    )
+                for jt, jd in ((6, 20), (4, 12)):
+                    wave._tfp_wave_key_jit(
+                        c0_u,
+                        c0_u,
+                        c0_u,
+                        s_u,
+                        s_a,
+                        s_b,
+                        (n_u,),
+                        jt,
+                        jd,
+                        "bior",
+                        is_r0,
+                        2,
+                    )
+                for jt, jd in ((6, 12), (4, 0)):
+                    wave._tfp_wave_key_jit(
+                        c0_u,
+                        c0_u,
+                        c0_u,
+                        s_u,
+                        s_a,
+                        s_b,
+                        (n_u,),
+                        jt,
+                        jd,
+                        "haar",
+                        is_r0,
+                        2,
+                    )
+                for jd in (20, 14, 8):
+                    trunc._tfp_sigma_tr_key_jit(
+                        c0_u,
+                        c0_u,
+                        c0_u,
+                        s_u,
+                        s_a,
+                        s_b,
+                        (n_u,),
+                        jd,
+                        is_r0,
+                        2,
+                        True,
+                    )
+                for nb in (47, 32):
+                    cmp_mod._tfp_dcf_key_jit(
+                        c0_u,
+                        c0_u,
+                        c0_u,
+                        s_u,
+                        s_a,
+                        s_b,
+                        (n_u,),
+                        nb,
+                        "ltz",
+                        is_r0,
+                        2,
+                        True,
+                    )
 
             self.assertEqual(_csz(cmp_mod._dpf_gen_xla_jit) - dpf_gen_before, 2)
             self.assertEqual(
@@ -882,6 +926,67 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             )
             self.assertEqual(
                 _csz(wave._tfp_gated_wave_prep_jit) - gw_prep_before, 1
+            )
+
+            spline_p = 3
+            spline_m = 4
+            starts_j = jnp.arange(spline_m, dtype=jnp.uint64)
+            W_j = jnp.zeros((spline_m, spline_p, spline_p), dtype=jnp.int64)
+            a_last_j = jnp.zeros((spline_p, spline_p), dtype=jnp.int64)
+            z_vdcf = jnp.zeros((spline_m, n_u), dtype=jnp.uint64)
+            for pid in (0, 1):
+                _, rho_sh_s, s_sp, cw_sp, vcw_sp, gcw_sp = (
+                    dealer_kernels._sim_spline_key_jit(
+                        c0_u,
+                        c0_u,
+                        c0_u,
+                        s_u,
+                        s_a,
+                        s_b,
+                        n_u,
+                        spline_p,
+                        6,
+                        0,
+                        0,
+                        64,
+                        pid == 0,
+                    )
+                )
+                spline.spline_eval_jit(
+                    x_open,
+                    rho_sh_s,
+                    s_sp,
+                    cw_sp,
+                    vcw_sp,
+                    gcw_sp,
+                    starts_j,
+                    W_j,
+                    a_last_j,
+                    pid,
+                    6,
+                )
+                spline.vdcf_eval_jit(
+                    z_vdcf, s_sp, cw_sp, vcw_sp, gcw_sp, pid, 6
+                )
+            self.assertEqual(
+                _csz(dealer_kernels._sim_spline_key_jit) - sim_spline_before,
+                1,
+            )
+            self.assertEqual(_csz(spline.spline_eval_jit) - spline_before, 1)
+            self.assertEqual(_csz(spline.vdcf_eval_jit) - vdcf_before, 1)
+
+            mat_zeros = jnp.zeros((n_u, n_u), dtype=jnp.int64)
+            for is_r0 in (True, False):
+                protocols._beaver_matmul_combine(
+                    mat_zeros,
+                    mat_zeros,
+                    mat_zeros,
+                    mat_zeros,
+                    mat_zeros,
+                    is_r0,
+                )
+            self.assertEqual(
+                _csz(protocols._beaver_matmul_combine) - bvr_mm_before, 1
             )
 
         # 2. Cryptographic reconstruction + K=2 stacked tables across PRGs.
@@ -1283,6 +1388,50 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                         err_msg=f"{prg}/dpf_et nbits={nb_et}",
                     )
 
+                r_in_u = rng.randint(0, 2**63, size=(n_el,), dtype=np.uint64)
+                r_in_u = r_in_u | (
+                    rng.randint(0, 2, size=(n_el,), dtype=np.uint64)
+                    << np.uint64(63)
+                )
+                neg_r_u = (-r_in_u.astype(np.int64)).view(np.uint64)
+                mask63 = np.uint64((1 << 63) - 1)
+                alpha_cmp = neg_r_u & mask63
+                cw_3way = fss.dpf_gen_jit(
+                    jnp.asarray(alpha_cmp),
+                    k0_dpf,
+                    k1_dpf,
+                    63,
+                    early_term=True,
+                )
+                msb_neg_r = (neg_r_u >> np.uint64(63)) & np.uint64(1)
+                msb_r0_m = rng.randint(0, 2, size=(n_el,), dtype=np.uint64)
+                msb_r0 = jnp.asarray(msb_r0_m ^ msb_neg_r)
+                msb_r1 = jnp.asarray(msb_r0_m)
+                x_3w = rng.randint(
+                    -(1 << 22), 1 << 22, size=(n_el,), dtype=np.int64
+                )
+                x_hat_3w = jax.lax.bitcast_convert_type(
+                    jnp.asarray(x_3w.view(np.uint64) + r_in_u), jnp.int64
+                )
+                w_3w = 1 << 20
+                m3_0 = cmp_mod.fss_msb_eval_3way_jit(
+                    x_hat_3w, w_3w, k0_dpf, cw_3way, msb_r0, 0, 63, True
+                )
+                m3_1 = cmp_mod.fss_msb_eval_3way_jit(
+                    x_hat_3w, w_3w, k1_dpf, cw_3way, msb_r1, 1, 63, True
+                )
+                m3_got = np.asarray(m3_0) ^ np.asarray(m3_1)
+                np.testing.assert_array_equal(
+                    m3_got[0],
+                    (x_3w < 0).astype(np.int64),
+                    err_msg=f"{prg}/msb3_ltz",
+                )
+                np.testing.assert_array_equal(
+                    m3_got[1],
+                    (np.abs(x_3w) < w_3w).astype(np.int64),
+                    err_msg=f"{prg}/msb3_abs_lt",
+                )
+
                 s_gl = np.array([101, 202], dtype=np.uint64)
                 s_p0 = np.array([303, 404], dtype=np.uint64)
                 s_p1 = np.array([505, 606], dtype=np.uint64)
@@ -1415,3 +1564,124 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                 atol=5e-4,
                 err_msg="chacha12 vs aes128-ni",
             )
+
+    def test_cold_compile_lock_deduplicates_persistent_cache(self):
+        """Verify concurrent party processes share one cache entry safely."""
+        import subprocess
+        import tempfile
+
+        script = """
+import sys
+import jax
+import jax.numpy as jnp
+import prix
+import prix.fss.comparisons as cmp_mod
+import prix.fss.truncation as trunc
+import prix.fss.wave as wave
+import prix.protocols as protocols
+
+pid = int(sys.argv[1])
+pids = (pid,) if pid in (0, 1) else (0, 1)
+n_u = 8
+with prix.cfg.temp_override(
+    {"mpc.fss_prg": "chacha12", "mpc.prng": "chacha12"}
+):
+    x = jnp.arange(n_u, dtype=jnp.int64)
+    r0 = jnp.zeros((n_u,), dtype=jnp.uint64)
+    s = jnp.zeros((2, n_u), dtype=jnp.uint64)
+    cw_dpf = jnp.zeros(
+        (cmp_mod.dpf_cw_levels(12, True), 2, n_u), dtype=jnp.uint64
+    )
+    cw_dcf = jnp.zeros((8, 2, n_u), dtype=jnp.uint64)
+    vcw_dcf = jnp.zeros((8, n_u), dtype=jnp.int64)
+    gcw = jnp.zeros((n_u,), dtype=jnp.int64)
+    bvr = jnp.zeros((8, n_u), dtype=jnp.int64)
+    hat = jnp.zeros((4, n_u), dtype=jnp.int64)
+    m0 = jnp.zeros((n_u, n_u), dtype=jnp.int64)
+    for p in pids:
+        y1 = cmp_mod.fss_msb_eval_3way_jit(
+            x, 16, s, cw_dpf, r0, p, nbits=12, early_term=True
+        )
+        y2 = trunc._sigma_tr_eval_jit(x, x, s, cw_dcf, vcw_dcf, gcw, p, 8)
+        y3 = wave._wave_bior_r2_jit(
+            hat, bvr, 8, is_rank0=(p == 0), shift=True
+        )
+        y4 = protocols._beaver_matmul_combine(
+            m0, m0, m0, m0, m0, is_rank0=(p == 0)
+        )
+        jax.block_until_ready((y1, y2, y3, y4))
+"""
+
+        def _snap(root_dir):
+            out = {}
+            for r, _, files in os.walk(root_dir):
+                for name in files:
+                    p = os.path.join(r, name)
+                    out[os.path.relpath(p, root_dir)] = os.path.getsize(p)
+            return out
+
+        def _chmod_tree(root_dir, mode):
+            dirs = []
+            for r, _, _ in os.walk(root_dir):
+                dirs.append(r)
+            for d in reversed(dirs):
+                os.chmod(d, mode)
+
+        with (
+            tempfile.TemporaryDirectory() as cache_dir,
+            tempfile.TemporaryDirectory() as lock_dir,
+        ):
+            env = os.environ.copy()
+            env.update(
+                {
+                    "JAX_PLATFORMS": "cpu",
+                    "JAX_COMPILATION_CACHE_DIR": cache_dir,
+                    "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS": "0",
+                    "JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES": "0",
+                    "PRIX_COMPILATION_CACHE": "1",
+                    "PRIX_COMPILE_LOCK": "1",
+                    "XDG_RUNTIME_DIR": lock_dir,
+                }
+            )
+            p0 = subprocess.Popen(
+                [sys.executable, "-c", script, "0"],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            p1 = subprocess.Popen(
+                [sys.executable, "-c", script, "1"],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            out0, err0 = p0.communicate(timeout=180)
+            out1, err1 = p1.communicate(timeout=180)
+            self.assertEqual(p0.returncode, 0, f"p0 failed:\n{out0}\n{err0}")
+            self.assertEqual(p1.returncode, 0, f"p1 failed:\n{out1}\n{err1}")
+            self.assertTrue(
+                os.path.exists(os.path.join(lock_dir, "prix", "compile.lock"))
+            )
+            snap_before = _snap(cache_dir)
+            self.assertGreater(len(snap_before), 0)
+            self.assertTrue(all(sz > 0 for sz in snap_before.values()))
+
+            try:
+                _chmod_tree(cache_dir, 0o555)
+                p2 = subprocess.run(
+                    [sys.executable, "-c", script, "2"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                )
+                self.assertEqual(
+                    p2.returncode,
+                    0,
+                    f"ro cache failed:\n{p2.stdout}\n{p2.stderr}",
+                )
+                self.assertEqual(_snap(cache_dir), snap_before)
+            finally:
+                _chmod_tree(cache_dir, 0o700)

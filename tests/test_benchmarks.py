@@ -2424,3 +2424,63 @@ def test_colab_notebooks_xla_allocator_and_preflight_guard():
         assert "cuda_async" in src, matches[0]
         if idx in (5, 6):
             assert "memory.used" in src and "1024" in src, matches[0]
+
+
+def test_dockerfile_and_warm_xla_cache_smoke(tmp_path):
+    """Verify container layout and smoke-test `warm_xla_cache.py`."""
+    import subprocess
+
+    with open(os.path.join(ROOT, "Dockerfile")) as f:
+        df_lines = f.read().splitlines()
+    df_code = [
+        line.strip()
+        for line in df_lines
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    df_text = "\n".join(df_code)
+    from_lines = [line for line in df_code if line.startswith("FROM ")]
+    assert from_lines[-1] == "FROM base AS runtime"
+    assert "FROM base AS cached" in from_lines
+    assert "USER prix" in df_code
+    assert "JAX_COMPILATION_CACHE_DIR=/opt/prix/xla_cache" in df_text
+    assert "PRIX_COMPILE_LOCK=1" in df_text
+    assert not any("PRIX_BIND_HOST=" in line for line in df_code)
+
+    with open(os.path.join(ROOT, ".dockerignore")) as f:
+        di_lines = {line.strip() for line in f.read().splitlines()}
+    assert ".venv/" in di_lines
+    assert "benchmarks/results/cache/" in di_lines
+    assert ".git" not in di_lines and ".git/" not in di_lines
+
+    warm_script = os.path.join(BENCH, "warm_xla_cache.py")
+    with open(warm_script) as f:
+        assert "/usr/local/google/" not in f.read()
+
+    cache_dir = tmp_path / "xla_cache"
+    parent_ledger = tmp_path / "parent_ledger"
+    parent_ledger.mkdir()
+    env = os.environ.copy()
+    env.update(
+        {
+            "JAX_PLATFORMS": "cpu",
+            "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS": "0",
+            "JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES": "0",
+            "PRIX_BUNDLE_LEDGER": str(parent_ledger),
+        }
+    )
+    proc = subprocess.run(
+        [sys.executable, warm_script, "--smoke", "--cache-dir", str(cache_dir)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
+    cache_files = [
+        os.path.join(r, name)
+        for r, _, files in os.walk(cache_dir)
+        for name in files
+    ]
+    assert cache_files
+    assert all(os.path.getsize(p) > 0 for p in cache_files)
+    assert not list(parent_ledger.iterdir())
