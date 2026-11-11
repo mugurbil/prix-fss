@@ -129,13 +129,13 @@ def plot_fig1_teaser():
         ("shaft", "SHAFT", PALETTE["shaft"]),
     ]
     offsets_a = {
-        "curl": ((100, 2.0e-2), "left", "center"),
-        "wave": ((100, 6.5e-3), "left", "center"),
-        "sigma": ((112, 2.1e-3), "left", "center"),
-        "fusefss": ((105, 6.8e-4), "left", "center"),
-        "default": ((120, 2.2e-4), "left", "center"),
-        "fss": ((50, 8.0e-5), "left", "center"),
-        "shaft": ((222, 4.5e-3), "right", "bottom"),
+        "curl": ((140, 1.8e-2), "left", "center"),
+        "wave": ((76, 5.2e-3), "left", "center"),
+        "sigma": ((110, 1.9e-3), "left", "center"),
+        "fusefss": ((98, 6.2e-4), "left", "center"),
+        "default": ((112, 2.0e-4), "left", "center"),
+        "fss": ((82, 7.5e-5), "left", "center"),
+        "shaft": ((224, 4.5e-3), "right", "bottom"),
     }
     for k, lbl, col in presets_a:
         if k not in fss_cpu or "bert_base" not in fss_cpu[k].get("models", {}):
@@ -390,13 +390,13 @@ def plot_fig4_fss_landscape():
         )
 
     offsets_a = {
-        "fss": ((42, 245), "left", "bottom"),
-        "wave": ((38, 18), "left", "bottom"),
-        "sigma": ((105, 265), "left", "bottom"),
-        "default": ((112, 175), "left", "bottom"),
-        "curl": ((105, 92), "left", "bottom"),
-        "fusefss": ((98, 12), "left", "bottom"),
-        "shaft": ((195, 275), "center", "bottom"),
+        "fss": ((92, 6), "left", "bottom"),
+        "wave": ((39, 255), "left", "bottom"),
+        "sigma": ((96, 250), "left", "bottom"),
+        "default": ((115, 130), "left", "bottom"),
+        "curl": ((138, 395), "left", "center"),
+        "fusefss": ((162, 42), "left", "bottom"),
+        "shaft": ((228, 215), "right", "bottom"),
     }
 
     for p_key, (rounds, online_mb, key_mb, p_label, color) in pts.items():
@@ -486,13 +486,27 @@ def plot_fig4_fss_landscape():
     ax1.set_ylim(0, 480)
 
     # Panel (b): The True Pareto Frontier: Downstream Task Accuracy vs. Rounds
+    def _blk_rds(key, fallback):
+        return (
+            (fss_cpu or {})
+            .get(key, {})
+            .get("models", {})
+            .get("bert_base", {})
+            .get("block_rounds", fallback)
+        )
+
     glue_acc = {
-        "default": (87, 94.5, "PriX default (Ours)", PALETTE["default"]),
-        "fss": (62, 94.5, "PriX FSS", PALETTE["fss"]),
-        "wave": (61, 43.0, "Wave", PALETTE["wave"]),
-        "sigma": (75, 44.5, "SIGMA", PALETTE["sigma"]),
-        "shaft": (211, 46.9, "SHAFT", PALETTE["shaft"]),
-        "curl": (72, 44.5, "Curl", PALETTE["curl"]),
+        "default": (
+            _blk_rds("default", 79),
+            94.5,
+            "PriX default (Ours)",
+            PALETTE["default"],
+        ),
+        "fss": (_blk_rds("fss", 55), 94.5, "PriX FSS", PALETTE["fss"]),
+        "wave": (_blk_rds("wave", 61), 43.0, "Wave", PALETTE["wave"]),
+        "sigma": (_blk_rds("sigma", 75), 44.5, "SIGMA", PALETTE["sigma"]),
+        "shaft": (_blk_rds("shaft", 211), 46.9, "SHAFT", PALETTE["shaft"]),
+        "curl": (_blk_rds("curl", 122), 44.5, "Curl", PALETTE["curl"]),
     }
 
     ax2.axhspan(90, 100, color="#d9f0a3", alpha=0.35, zorder=1)
@@ -550,7 +564,7 @@ def plot_fig4_fss_landscape():
 
     # Connect the true Pareto frontier (Plaintext baseline to PriX default).
     ax2.plot(
-        [40, 87],
+        [40, glue_acc["default"][0]],
         [94.5, 94.5],
         color=PALETTE["default"],
         linestyle="-",
@@ -559,12 +573,12 @@ def plot_fig4_fss_landscape():
     )
 
     offsets_b = {
-        "fss": ((56, 82), "center", "top"),
-        "default": ((112, 82), "left", "top"),
-        "wave": ((52, 57), "center", "bottom"),
-        "sigma": ((95, 57), "left", "bottom"),
-        "curl": ((72, 36), "center", "top"),
-        "shaft": ((211, 60), "center", "bottom"),
+        "fss": ((52, 82), "center", "top"),
+        "default": ((96, 82), "left", "top"),
+        "wave": ((50, 57), "center", "bottom"),
+        "sigma": ((84, 57), "left", "bottom"),
+        "curl": ((126, 57), "left", "bottom"),
+        "shaft": ((206, 60), "center", "bottom"),
     }
 
     for k, (rds, acc, lbl, col) in glue_acc.items():

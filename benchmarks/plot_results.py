@@ -73,6 +73,21 @@ plt.rcParams.update(
 )
 
 
+def _platform_title(plat, data, fallback):
+    meta = (data or {}).get("metadata") or {}
+    if plat == "cpu" and meta.get("cpu_model"):
+        model = (
+            str(meta["cpu_model"])
+            .replace("(R)", "")
+            .replace(" CPU ", " ")
+            .replace("GHz", " GHz")
+        )
+        return f"CPU · {' '.join(model.split())}"
+    if plat == "gpu" and meta.get("gpu_model"):
+        return f"GPU · NVIDIA {meta['gpu_model']}"
+    return fallback
+
+
 def _get(data, fw, mode, section, key):
     if fw == "prix":
         px = data.get("prix_online") or data.get("prix", {})
@@ -128,6 +143,7 @@ def plot_llm_latency(
         axes[0], [p for p in PLATFORMS if p[0] in results], strict=True
     ):
         data = results[plat]
+        title = _platform_title(plat, data, title)
         c = [_get(data, "crypten", m, "llm", model_key) for m, _ in MODES]
         p = [_get(data, "prix", m, "llm", model_key) for m, _ in MODES]
         ax.bar(x - w / 2, c, w, color=CRYPTEN_COLOR, label="CrypTen (PyTorch)")
@@ -223,7 +239,7 @@ def plot_speedup_heatmaps(
             ax,
             vals[plat],
             [label for _, label in rows],
-            title,
+            _platform_title(plat, results[plat], title),
             norm,
             show_rows=(i == 0),
         )
@@ -244,8 +260,11 @@ def main():
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    xeon_cpu = os.path.join(HERE, "results", "cpu_intel_xeon.json")
+    epyc_cpu = os.path.join(HERE, "results", "cpu_amd_epyc_7b12.json")
     ap.add_argument(
-        "--cpu", default=os.path.join(HERE, "results", "cpu_amd_epyc_7b12.json")
+        "--cpu",
+        default=xeon_cpu if os.path.exists(xeon_cpu) else epyc_cpu,
     )
     ap.add_argument(
         "--gpu", default=os.path.join(HERE, "results", "gpu_tesla_t4.json")
