@@ -116,7 +116,7 @@ We trace these failures to the inverse square root in LayerNorm and RMSNorm, who
 
 We present \textbf{PriX}, an MPC framework for transformers built on JAX that compiles local protocol steps into fused XLA kernels across CPU, GPU, and TPU clusters.
 PriX unifies 9 protocol presets spanning 7 protocol families behind a single API and fixed-point layer, supporting both private inference and secret-shared reverse-mode autograd.
-Its default mode evaluates nonlinearities via FSS or 2-round dealer-assisted one-hot comparisons, first-order splines fitted at Chebyshev nodes, a four-window range-extended inverse square root, and tail-safe gating.
+PriX evaluates nonlinearities across $N \ge 2$ parties using 2-round dealer-assisted one-hot comparisons, first-order Chebyshev-node splines, a four-window range-extended inverse square root, and tail-safe gating, and in 2PC FSS further compiles smooth activations, $\exp$, $x^{-1/2}$, and $x^{-1}$ into 1-round deferred-shift and 2-round exact-grid adaptive power spline gates.
 On 12-layer BERT-base, PriX reproduces the plaintext prediction on every evaluated SST-2, MRPC, and MNLI example, achieving \FssVsSigmaMaeX$\times$ lower block error than SIGMA with \FssVsSigmaRoundsPct\% fewer rounds and \FssVsSigmaKeyPct\% smaller keys.
 On real checkpoints (Qwen3, SmolLM2, Gemma~3, Gemma~2, ViT), PriX maintains high fidelity where prior methods diverge.
 Pruned limb-decomposed ring GEMMs and fused kernel execution make PriX's online phase \cpuLlmSpeedupGeomean$\times$ faster than PyTorch Curl (CrypTen) under matched protocol mathematics on Intel Xeon CPU, \gpuLlmSpeedupGeomean$\times$ on Tesla T4, and \aLlmSpeedupGeomean$\times$ on A100.
@@ -164,15 +164,15 @@ PriX unifies 9 protocol presets spanning 7 protocol families behind one API and 
 PriX provides three accurate modes for private transformers:
 \begin{enumerate}
     \item \texttt{default} ($N \ge 2$, Beaver/one-hot): Combines 2-round dynamic-programming-balanced one-hot comparisons, exact floor spline indexing, 4-window range-extended $\operatorname{inv\_sqrt}$, and tail-safe Chebyshev splines (79 rounds, 79.2 MB online, 1.71 GB offline material, 0.00021 block MAE on BERT-base $L=128$).
-    \item \texttt{fss} ($N=2$, FSS): Evaluates activations and softmax's $\exp$ as 1-round degree-2 spline gates whose output shift is deferred into the next product and which read the producing matmul's untruncated output, and the remaining Chebyshev splines and range-extended tables via Wave DPFs and early-terminated DCFs (\FssVsSigmaRoundsPct\% fewer rounds, \FssVsSigmaKeyPct\% smaller keys, and \FssVsSigmaTimeX$\times$ faster CPU execution than SIGMA).
-    \item \texttt{fusefss} ($N=2$, FSS): Single-gate degree-2 spline evaluation via leaf-folded vector DCFs and wrap-safe polynomial tables (2 rounds / 16 B per GeLU, or 1 round / 8 B deferred, with the producing matmul's truncation folded into the gate).
+    \item \texttt{fss} ($N=2$, FSS): Evaluates smooth activations and softmax's $\exp$ as 1-round deferred-shift degree-2 spline gates reading the producing matmul's untruncated $2f$ output, LayerNorm's $\operatorname{inv\_sqrt}$ and softmax's $\operatorname{reciprocal}$ as 2-round exact-grid adaptive power spline gates (16 B/elem online, retaining $f{+}14$ or $f{+}12$ fractional bits), and the remaining Chebyshev splines ($\log, \sqrt{\cdot}$, trigonometry) via Wave DPFs and 48-bit early-terminated DCFs (\FssVsSigmaRoundsPct\% fewer rounds, \FssVsSigmaKeyPct\% smaller keys, and \FssVsSigmaTimeX$\times$ faster CPU execution than SIGMA).
+    \item \texttt{fusefss} ($N=2$, FSS): Replaces upstream FuseFSS's pre-truncated 6-fractional-bit degree-0 DPF lookups on $x^{-1/2}$ and $x^{-1}$ with true 2PC exact-grid adaptive power spline gates (2 rounds / 16 B online) alongside coarse-indexed leaf-folded vDCF activation and $\exp$ gates with wrap-safe degree-2 tables (folding the producing matmul's truncation).
 \end{enumerate}
 
 \paragraph{Contributions.}
 \begin{itemize}
     \item \textbf{A like-for-like study of private transformer approximations at depth.} We evaluate seven prior approximation families and our own under a shared fixed-point substrate on 12-layer BERT-base (GLUE), five real Hugging Face checkpoints (Qwen3, SmolLM2, Gemma~3, Gemma~2, ViT), and a 16B MoE layer, attributing observed failures to specific mathematical components (\S\ref{sec:evaluation}).
-    \item \textbf{Depth-robust, range-extended protocol primitives.} We introduce first-order splines fitted at Chebyshev nodes (Proposition~\ref{prop:spline}), an oblivious 4-window range-extended inverse square root spanning $[2^{-16}, 2^{16})$ (extended to $[2^{-16}, 2^{24})$ with variance prescaling), and tail-safe gating. On 12-layer BERT-base, PriX reproduces 100\% of plaintext predictions across SST-2, MRPC, and MNLI; on a single block, it achieves up to \FssVsSigmaMaeX$\times$ lower error than SIGMA with fewer rounds and smaller keys.
-    \item \textbf{Communication- and key-optimal protocols.} We propose a 2-round $N$-party dealer-assisted comparison ($\Pi_{\text{OneHot-Cmp}}$: 9.13 B online, 840 B dealer material) with shared-$r$ multi-threshold gating (11.38 B) and Beaver-free ReLU. We also design a repaired, coarse-indexed, wrap-safe fused spline gate ($\Pi_{\text{FuseFSS}}$: 24\% smaller GeLU keys and $3.5\times$ less online traffic than SIGMA).
+    \item \textbf{Depth-robust, range-extended protocol primitives.} We introduce first-order splines fitted at Chebyshev nodes (Proposition~\ref{prop:spline}), an oblivious 4-window range-extended $\operatorname{inv\_sqrt}$ over $[2^{-16}, 2^{16})$ ($[2^{-16}, 2^{24})$ with prescaling), tail-safe gating, and 2-round exact-grid adaptive power splines for $x^{-1/2}$ and $x^{-1}$ spanning $[2^{-16}, 2^{16})$. On 12-layer BERT-base, PriX reproduces 100\% of plaintext predictions across SST-2, MRPC, and MNLI; on a single block, it achieves up to \FssVsSigmaMaeX$\times$ lower error than SIGMA with fewer rounds and smaller keys.
+    \item \textbf{Communication- and key-optimal protocols.} We propose a 2-round $N$-party dealer-assisted comparison ($\Pi_{\text{OneHot-Cmp}}$: 9.13 B online, 840 B dealer material) with shared-$r$ multi-threshold gating (11.38 B) and Beaver-free ReLU. We also construct hardened coarse-indexed, wrap-safe vDCF spline gates ($\Pi_{\text{FuseFSS}}$: 1 round / 8 B deferred on GeLU, and constant 1,920 B base keys on adaptive power gates vs.\ upstream FuseFSS's 6-bit pre-truncated dense DPF LUTs).
     \item \textbf{Compiled substrate, secret-shared autograd, and sharding.} PriX evaluates exact $\Zring$ GEMMs via pruned limb decomposition on floating-point and INT8 units, executes secret-shared reverse-mode autograd for private training (matching plaintext MNIST accuracy within 0.06\%), and provides intra-party SPMD mesh sharding across multi-accelerator nodes without extra cross-party rounds.
     \item \textbf{Cryptographic audit and vulnerability disclosures.} We identify and repair critical input-recovery flaws in upstream artifacts of FuseFSS~\cite{fusefss2026} (unshared mask-dependent payload differences in offline keys allowing single-party mask recovery in 4,000 of 4,000 trials, and scalar batch mask reuse) and SHAFT~\cite{kei2025shaft} (unreduced periodic Fourier masks allowing exact recovery in 5,000 of 5,000 trials under the default provider), alongside empirical verification of probabilistic truncation across $5.27 \times 10^8$ real-model operations.
 \end{itemize}
@@ -293,13 +293,13 @@ Because piecewise-constant tables have $O(h)$ bias whose sign matches $f'$, thei
 \begin{enumerate}
     \item \emph{Round 1 (Sign \& Interval Indexing):} Evaluate $\share{b_{\text{neg}}} = \share{\mathbf{1}\{x < 0\}}$ and $\share{b_{\text{in}}} = \share{\mathbf{1}\{|x| < B\}}$.
     \begin{itemize}
-        \item In \texttt{fss\_lut} ($N=2$; the \texttt{fss} preset with these tables in place of its spline gates): Open $\hat{x} = x + r_{\text{in}}$ (8 B). Evaluate Wave prefix-parity DPF with wrap check $\Pi^{\text{TR}}$ at shift $s=13$ for one-hot shares $\share{\mathbf{e}_k}$ and offset $\share{\delta}$, plus early-terminated DCFs for $\share{b_{\text{neg}}}, \share{b_{\text{in}}}$.
-        \item In \texttt{default} ($N \ge 2$): Execute $\Pi_{\text{OneHot-Cmp}}$ opening $x+r$ and 27 mask bits (11.38 B, 2 rounds), yielding $\share{b_{\text{neg}}}$, $\share{b_{\text{in}}}$, and Beaver-free negative part $\share{x_{\text{neg}}} = \share{x \cdot \mathbf{1}\{x < 0\}}$. Compute exact floor index $\lfloor |x| / 2^s \rfloor$ via 1 one-hot comparison.
+        \item In \texttt{fss\_lut} ($N=2$; the \texttt{fss} preset with these tables in place of its spline gates): Open $\hat{x} = x + r_{\text{in}}$ (8 B). Evaluate Wave prefix-parity DPF with wrap check $\Pi^{\text{TR}}$ at shift $s=13$ for one-hot shares $\share{\mathbf{e}_k}$ and offset $\share{\delta}$, plus early-terminated DCFs for $\share{b_{\text{neg}}}, \share{b_{\text{in}}}$ using shared input mask $r_{\text{in}}$.
+        \item In \texttt{default} ($N \ge 2$): Execute $\Pi_{\text{OneHot-Cmp}}$ async-coalesced with exact floor remainder checking (opening $x+r$ and 27 mask bits, 2 rounds), yielding $\share{b_{\text{neg}}}$, $\share{b_{\text{in}}}$, Beaver-free negative part $\share{x_{\text{neg}}} = \share{x \cdot \mathbf{1}\{x < 0\}}$, and the exact floor index $\lfloor |x| / 2^s \rfloor$.
     \end{itemize}
     \item \emph{Spline Evaluation:} Gather $\share{c} = \sum_k \share{e_k} c_k$, $\share{d} = \sum_k \share{e_k} d_k$. Compute $\share{y_{\text{lut}}} = \share{c} + \mathsf{TruncPr}(\share{d} \cdot \share{\delta}, s)$.
     \item \emph{Tail-Safe Output:} Compute $\share{\operatorname{ReLU}(x)} = \share{x} - \share{x_{\text{neg}}}$, and output $\share{y} = \share{\operatorname{ReLU}(x)} - \mathsf{TruncPr}(\share{b_{\text{in}}} \cdot \share{y_{\text{lut}}}, f)$.
 \end{enumerate}
-\textbf{Cost:} \texttt{fss\_lut}: 3 rounds, 64.3 B/elem online, 1,416 B key (MAE $1.19 \times 10^{-4}$); \texttt{default}: 9 rounds, 75.8 B/elem online, 2,648 B dealer (MAE $1.19 \times 10^{-4}$).
+\textbf{Cost:} \texttt{fss\_lut}: 3 rounds, 56.3 B/elem online, 1,408 B key (MAE $1.19 \times 10^{-4}$); \texttt{default}: 7 rounds, 75.8 B/elem online, 2,648 B dealer (MAE $1.19 \times 10^{-4}$).
 }
 
 \subsection{Range-Extended Normalization (\texorpdfstring{$\operatorname{inv\_sqrt}$}{inv\_sqrt})}
@@ -313,7 +313,7 @@ Using window shifts $e \in \{20, 12, 6, 0\}$ over $[0, 2^{16})$, the effective c
     [2^{-16}, 2^{-4}) \cup [2^{-4}, 16) \cup [16, 1024) \cup [1024, 2^{16}).
 \end{equation}
 This design ensures that no window boundary falls near $v = 1.0$ (avoiding boundary-crossing instability), and the lowest window achieves 1-ULP resolution ($2^{-16}$).
-Protocol~$\Pi_{\text{Norm-Ext}}$ details the execution.
+PriX executes Protocol~$\Pi_{\text{Norm-Ext}}$ in $N$-party \texttt{default} and LUT-based FSS configurations (\texttt{fss\_lut}, \texttt{wave}), whereas 2-party \texttt{fss} and \texttt{fusefss} evaluate $v^{-1/2}$ in 2 rounds via exact-grid adaptive power splines (\S\ref{sec:fusefss_protocol}).
 
 \protocolbox{Protocol $\Pi_{\text{Norm-Ext}}$: Range-Extended $\operatorname{inv\_sqrt}$ and LayerNorm}{prot:norm_ext}{
 \textbf{Parameters:} Token variance $v = \frac{1}{D}\sum_{j=1}^D (x_j - \mu)^2 + \varepsilon$. Shifts $e \in \{20, 12, 6, 0\}$; thresholds $\tau = (2^{-4}, 16, 1024, 2^{16})$. Public Chebyshev tables $T_e(u) = 2^{e/2} u^{-1/2}$ over $u \in [0, 2^{16})$ ($J=12$ bits, 4,096 knots). Effective coverage is $[2^{-16}, 2^{16})$, extended to $[2^{-16}, 2^{24})$ with variance prescaling $p \le 4$.
@@ -321,14 +321,14 @@ Protocol~$\Pi_{\text{Norm-Ext}}$ details the execution.
 \textbf{Execution:}
 \begin{enumerate}
     \item \emph{Variance Prescaling (Optional):} If calibrated prescale $p > 0$, compute $\share{\tilde{x}} = \mathsf{TruncPr}_{62, p}(\share{x} - \share{\mu})$ (1 round) before squaring $\share{v} = \frac{1}{D}\sum_j \mathsf{TruncPr}_{62, f}(\share{\tilde{x}_j}^2) + \varepsilon$.
-    \item \emph{Batched Table Evaluation:} Form shifted shares $\share{u^{(k)}} = \share{v} \ll e_k$. In \textbf{1 fused round}, evaluate all $K=4$ lookups $\share{y_k} = T_{e_k}(\share{u^{(k)}})$, 3 window comparisons $\share{b_k} = \share{\mathbf{1}\{v < \tau_k\}}$ ($k \in \{0,1,2\}$) and 2 saturation checks $\share{s_{\text{lo}}} = \share{\mathbf{1}\{v < 2^{-16}\}}$, $\share{s_{\text{hi}}} = \share{\mathbf{1}\{v \ge 2^{16}\}}$ (5 comparisons total):
+    \item \emph{Batched Table Evaluation:} Form shifted shares $\share{u^{(k)}} = \share{v} \ll e_k$. In \textbf{1 fused comparison/lookup round} (coalesced with exact floor checks in \texttt{default}), evaluate all $K=4$ lookups $\share{y_k} = T_{e_k}(\share{u^{(k)}})$, 3 window comparisons $\share{b_k} = \share{\mathbf{1}\{v < \tau_k\}}$ ($k \in \{0,1,2\}$) and 2 saturation checks $\share{s_{\text{lo}}} = \share{\mathbf{1}\{v < 2^{-16}\}}$, $\share{s_{\text{hi}}} = \share{\mathbf{1}\{v \ge 2^{16}\}}$ (5 comparisons total):
     \begin{itemize}
-        \item In \texttt{fss}: Batched multi-lookup DPF + batched DCF comparison.
+        \item In \texttt{fss\_lut} / \texttt{wave}: Batched multi-lookup DPF + batched DCF comparison.
         \item In \texttt{default}: Batched one-hot floor lookups + stacked $\Pi_{\text{OneHot-Cmp}}$.
     \end{itemize}
     \item \emph{Telescoping Normalization:} Combine $\share{r} = \share{y_0} + \sum_{k=0}^{K-2} \share{b_k}(\share{y_{k+1}} - \share{y_k}) + \text{saturation clamping}$ in 1 product round + $\mathsf{TruncPr}$. Compute normalized token $\share{y_j} = \mathsf{TruncPr}(\share{\tilde{x}_j} \cdot \share{r}, f) \cdot \gamma_j + \beta_j$.
 \end{enumerate}
-\textbf{Cost:} $\operatorname{inv\_sqrt}$: \texttt{fss}: 3 rds, 248.6 B; \texttt{default}: 9 rds, 320.1 B. LayerNorm $(1, 128, 768)$: \texttt{fss}: 11 rds, 4.8 MB online, 8 MB key; \texttt{default}: 17 rds, 4.8 MB online, 24 MB dealer ($1.04 \times 10^{-5}$ MAE).
+\textbf{Cost:} $\operatorname{inv\_sqrt}$: \texttt{fss\_lut}: 3 rds, 200.6 B, 3,537 B key; \texttt{default}: 7 rds, 288.1 B. Affine LayerNorm $(1, 128, 768)$: \texttt{fss\_lut}: 11 rds, 4.8 MB online, 7 MB key; \texttt{default}: 15 rds, 4.8 MB online, 24 MB dealer ($1.06 \times 10^{-5}$ MAE); vs.\ \textbf{10 rounds} (8 unweighted) in \texttt{fss} / \texttt{fusefss}.
 }
 
 \subsection{2-Round Comparisons Without FSS}
@@ -408,10 +408,15 @@ As in FuseFSS, the truncation of the producing linear layer is folded into the g
 \begin{enumerate}
     \item \emph{Round 1 (8 B/elem):} Parties open $\hat{x} = x + r \in \Zring$.
     \item \emph{Local Evaluation:} Compute coarse index $\hat{x}_k$, evaluate leaf-folded vDCF at shifted starts $z_i = (\hat{x}_k - a_i) \bmod 2^k$ via fused C/AES-NI kernel to obtain $\share{d_i} = \share{\rho \cdot \mathbf{1}\{z_i < r_k\}}$. Contract with $(W_{\text{lo}}, W_{\text{hi}})$, and evaluate Horner recurrence $\share{\tilde{y}} = \sum_{j=0}^2 \share{e_j} \hat{x}_{\text{poly}}^j$ locally in $\Zring$.
-    \item \emph{Round 2 (8 B/elem):} Execute 18-bit $\Pi^{\text{ARS}}$ truncation (or in deferred-shift mode, defer shift into the next linear layer, achieving \textbf{1 round, 8 B/elem online, 600 B key}).
+    \item \emph{Round 2 (8 B/elem):} Execute 18-bit $\Pi^{\text{ARS}}$ truncation in \texttt{fusefss} (or in \texttt{fss} deferred-shift mode, defer shift into the next linear layer, achieving \textbf{1 round, 8 B/elem online, 600 B key}).
 \end{enumerate}
-\textbf{Cost:} 2 rounds, 16.0 B/elem online, 1,064 B key (vs.\ SIGMA's 6 rounds, 56.3 B, 1,392 B key; 24\% smaller key, $3.5\times$ less online traffic, $5.0\times$ lower max error).
+\textbf{Cost:} \texttt{fusefss} GeLU: 2 rounds, 16.0 B/elem online, 1,064 B key (vs.\ SIGMA's 6 rounds, 56.3 B, 1,392 B key; 24\% smaller key, $3.5\times$ less online traffic, $5.0\times$ lower max error).
 }
+
+\paragraph{Exact-grid adaptive power gates ($x^{-1/2}, x^{-1}$).}
+While FuseFSS~\cite{fusefss2026} (Table~3, App.~G) sketches scalar inverse-square-root and reciprocal gates, its released runtime (\texttt{ponyyuhan/FuseFSS} at commit \texttt{6f8dbbe}: \texttt{fusefss\_sigma\_bridge.cu}, \texttt{gpu\_layernorm.cu}, \texttt{gpu\_softmax.cu}) prepends an extra \texttt{TrWithSlack} round to downsample inputs to 6 fractional bits ($v_{\max}=16$) and evaluates a 0th-order dense DPF LUT ($\le 2^{16}$ entries), losing sub-$2^{-6}$ resolution near $0^+$ and saturating above $16$ while avoiding its $>16$-bit polynomial DCF path (\S\ref{sec:security}).
+PriX instead evaluates $\operatorname{inv\_sqrt}$, $\operatorname{reciprocal}$, and softmax denominators (\texttt{reciprocal\_ge1}) directly as 2-round exact-grid degree-2/1 spline gates across $[0, 2^{30})$: setting $f_{\text{idx}} = f_{\text{poly}} = f = 16$ eliminates pre-truncation carries so piece boundaries are exact to 1 ULP, while an adaptive greedy builder assigns exact constants on $[0, 2^{-16})$ and the first 15 positive ULPs (or constant $1$ on $x < 1$ in \texttt{reciprocal\_ge1}) followed by maximum-width degree-2 and linear Chebyshev pieces checked under integer Horner arithmetic to $\max(\tfrac{1}{16}\,\text{ULP}, 10^{-5}|x^p|)$---yielding 391 pieces for $\operatorname{inv\_sqrt}$ (158 quadratic, 216 linear, 17 constant over $[0, 2^{16})$, scale $50$), 340 for general $\operatorname{reciprocal}$ (200 quadratic, 123 linear, 17 constant over $[0, 64)$, scale $42$), and 57 (63 at $L=128$) for \texttt{reciprocal\_ge1} (55/61 quadratic, 2 constant, scale $58$).
+Because cyclic summation-by-parts compresses all $m$ pieces into a single 47-bit leaf-folded vDCF, the base key is constant in $m$ (\textbf{1,920 B/elem}); Round~2 truncates to $f+14$ fractional bits ($f+12$ for \texttt{reciprocal\_ge1} via $\mathsf{TruncPr}$ in \texttt{fss}, total \textbf{1,928 B key}; or back to $f$ via $\Pi^{\text{ARS}}$ in \texttt{fusefss}, \textbf{2,576--2,768 B key}), executing in \textbf{2 rounds and 16.0 B/elem online} and cutting Softmax $(1, 12, 128, 128)$ to \textbf{20 rounds} and affine LayerNorm $(1, 128, 768)$ to \textbf{10 rounds} (8 unweighted).
 
 \begin{table*}[t]
 \centering
@@ -423,9 +428,9 @@ As in FuseFSS, the truncation of the producing linear layer is folded into the g
 \toprule
 \textbf{Preset} & \textbf{Activation / Nonlinearity Method} & \textbf{LUT Indexing / Product Truncation} & \textbf{Rounds} & \textbf{Traffic} & \textbf{Parties ($N$)} \\
 \midrule
-\texttt{default} & Chebyshev spline LUT + tail-safe gating & Exact floor via one-hot comparison / $\mathsf{TruncPr}$ & 9 & 75.8 B/elem & $N \ge 2$ \\
-\texttt{fss} & Deferred degree-2 spline via leaf-folded vDCF & Fused interval comparison, shift deferred into next product / $\mathsf{TruncPr}$ & 1 & 8.0 B/elem & 2 \\
-\texttt{fusefss} & Fused degree-2 spline via leaf-folded vDCF & Fused interval comparison / 18-bit $\Pi^{\text{ARS}}$ (or 1 rd deferred) & 2 & 16.0 B/elem & 2 \\
+\texttt{default} & Chebyshev spline LUT + tail-safe gating & Exact floor via one-hot comparison / $\mathsf{TruncPr}$ & 7 & 75.8 B/elem & $N \ge 2$ \\
+\texttt{fss} & 1-rd deferred deg-2 \& 2-rd exact-grid power splines + Wave LUTs & Leaf-folded vDCF (deferred shift) + Wave DPF / $\mathsf{TruncPr}$ & 1 & 8.0 B/elem & 2 \\
+\texttt{fusefss} & Fused deg-2 \& exact-grid power splines via leaf-folded vDCF & Fused interval comparison / $\Pi^{\text{ARS}}$ (or 1 rd deferred) & 2 & 16.0 B/elem & 2 \\
 \texttt{wave} & Biorthogonal wavelet LUT ($\text{bior}(5,3)$)~\cite{reis2025wave} & Grotto DPF + wrap DCF, deferred shift / $\mathsf{TruncPr}$ & 2 & 40.0 B/elem & 2 \\
 \texttt{sigma} & Pointwise DPF LUT + DCF~\cite{gupta2024sigma} & SIGMA $\Pi^{\text{TR}}$ indexing / $\Pi^{\text{ARS}}$ truncation & 6 & 56.3 B/elem & 2 \\
 \texttt{curl} & Wavelet LUT ($\text{bior}(5,3)$)~\cite{santos2024curl} & Probabilistic $\mathsf{TruncPr}$~\cite{escudero2020improved} & 4 & 40.0 B/elem & $N \ge 2$ \\
@@ -810,8 +815,8 @@ Extending the framework to active security with abort requires authenticated tri
 \label{sec:conclusion}
 %======================================================================
 
-PriX unifies 10 private transformer protocols within a compiled JAX/XLA runtime.
-Our evaluation demonstrates that prior approximations degrade on deep networks and modern checkpoints, and that wide-range normalization, first-order Chebyshev splines, and tail-safe gating restore full numerical fidelity.
+PriX unifies 9 private transformer protocol presets within a compiled JAX/XLA runtime.
+Our evaluation demonstrates that prior approximations degrade on deep networks and modern checkpoints, and that wide-range normalization, first-order Chebyshev splines, exact-grid adaptive power splines, and tail-safe gating restore full numerical fidelity.
 PriX provides the foundations for scalable private inference and secret-shared training across CPU, GPU, and TPU clusters.
 
 %======================================================================
@@ -897,12 +902,12 @@ Computational indistinguishability reduces directly to the pseudo-randomness of 
 \protocolbox{Protocol $\Pi_{\text{Softmax}}$: Private Softmax Evaluation}{prot:softmax}{
 \textbf{Execution:}
 \begin{enumerate}
-    \item \emph{Max Reduction:} Compute $\share{m} = \max_{j=1}^L \share{x_j}$ via a balanced comparison tree in $\lceil \log_2 L \rceil$ rounds using $\Pi_{\text{OneHot-Cmp}}$ or DCF.
-    \item \emph{Shifted Exponentials:} Shift activations $\share{u_j} = \share{x_j} - \share{m} \in [-16, 0]$. Evaluate $\share{e_j} = \exp(\share{u_j})$ via 2-round Chebyshev spline over $[-16, 0]$.
-    \item \emph{Sum and Inversion:} Compute $\share{S} = \sum_{j=1}^L \share{e_j}$ locally. Evaluate $\share{I} = \operatorname{recip}(\share{S})$ via 2-round Chebyshev reciprocal over $[1, L]$.
-    \item \emph{Normalization:} Output probability vector $\share{p_j} = \mathsf{TruncPr}(\share{e_j} \cdot \share{I}, f)$ in 1 Beaver multiplication round.
+    \item \emph{Max Reduction:} Compute $\share{m} = \max_{j=1}^L \share{x_j}$ via a balanced comparison tree in $2\lceil \log_2 L \rceil$ rounds using $\Pi_{\text{OneHot-Cmp}}$ or DCF.
+    \item \emph{Shifted Exponentials:} Shift activations $\share{u_j} = \share{x_j} - \share{m} \in [-12, 0]$. Evaluate $\share{e_j} = \exp(\share{u_j})$ via 1-round deferred spline gate in \texttt{fss} (2-round in \texttt{fusefss}; 7-round Chebyshev spline LUT in \texttt{default}).
+    \item \emph{Sum and Inversion:} Compute $\share{S} = \sum_{j=1}^L \share{e_j}$ locally. Evaluate $\share{I} = \operatorname{recip}(\max(\share{S}, 1))$ over $[1, L]$ via 2-round exact-grid adaptive power spline (\texttt{fss} at $f{+}12$ bits, \texttt{fusefss} at $f$) or 6-round Chebyshev LUT (\texttt{default}).
+    \item \emph{Normalization:} Output probability vector $\share{p_j} = \mathsf{TruncPr}(\share{e_j} \cdot \share{I}, f)$ in 1 Beaver multiplication round + truncation (totaling 2--3 rounds depending on deferred operand precision).
 \end{enumerate}
-\textbf{Cost:} 20 rounds in \texttt{fss}, 25 rounds in \texttt{default}.
+\textbf{Cost:} At $L=128$: 20 rounds in \texttt{fss} and \texttt{fusefss}; 29 rounds in \texttt{default}.
 }
 
 \subsection{Kogge--Stone Carry-Lookahead Comparison Circuit}
