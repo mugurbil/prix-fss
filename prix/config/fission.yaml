@@ -39,7 +39,6 @@ functions:
     method: "fission"
 mpc:
   protocol: "beaver"
-  cmp: "onehot"
   masked_weights: True
 nn:
   gradients:

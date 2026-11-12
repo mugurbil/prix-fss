@@ -426,7 +426,7 @@ def _check_fss_world_size(world_size):
             "These protocols are 2-party only, but this configuration uses "
             f"them ({', '.join(uses)}) with world_size={int(world_size)}. Use "
             "world_size=2, or choose a mode that supports >2 parties, such as "
-            'mode="default", "crypten", "shaft", "poly" or "curl".'
+            'mode="curl", "crypten", "shaft" or "poly".'
         )
 
 
@@ -434,11 +434,9 @@ def set_mode(mode, device=None, overrides=None):
     """Switch PriX's MPC approximation backend in one line.
 
     Supported modes:
-      - 'default': first-order Chebyshev-node spline one-hot LUTs with exact
-        LUT indexing, one-hot comparisons and EGK product truncation (any
-        number of parties)
-      - 'fss': 2-party FSS with 1-round deferred-shift FuseFSS degree-2
-        spline gates for GeLU, SiLU, erf, sigmoid, tanh and softmax exp,
+      - 'fss': the mode used when none is given; 2-party FSS with 1-round
+        deferred-shift FuseFSS degree-2 spline gates for GeLU, SiLU, erf,
+        sigmoid, tanh and softmax exp,
         a 2-round exact-grid FuseFSS spline gate for inv_sqrt, Wave-indexed
         first-order spline LUTs for the other nonlinearities, 48-bit DPF/DCF
         comparisons and EGK product truncation
@@ -454,12 +452,12 @@ def set_mode(mode, device=None, overrides=None):
       - 'fusefss': FuseFSS (ICML 2026) fused spline gates for GeLU, SiLU,
         erf, sigmoid, tanh, exp, reciprocal and inv_sqrt on top of 'sigma'
       - 'poly': PUMA / BOLT / Nimbus-style piecewise low-degree polynomials
-        (no LUTs); PUMA's own approximations are the 'puma' variant in
-        benchmarks/variants_ablation.py
+        (no LUTs) with GMW comparisons; PUMA's own approximations are the
+        'puma' variant in benchmarks/variants_ablation.py
       - 'shaft': SHAFT 1-round Fourier activations + constant-round ODE Softmax
-        with EGK truncation
+        with GMW comparisons and EGK truncation
       - 'crypten': CrypTen polynomial / Newton-Raphson / limit approximations
-        with EGK truncation and PriX's softmax
+        with GMW comparisons, EGK truncation and PriX's softmax
       - 'fission': Fission hybrid plaintext evaluator; reveals permuted
         plaintext activations, so it needs
         `mpc.allow_fission_reveal`

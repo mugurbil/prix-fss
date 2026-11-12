@@ -224,72 +224,6 @@ class OnlineDealer(Dealer):
         one_hot_r = Array.from_shares(one_hot_r, precision=0, device=dev_oh)
         return r, one_hot_r
 
-    def generate_onehot_cmp(
-        self, n, kind, nbits, chunk_bits=0, mode="cmp", device=None
-    ):
-        """Generate one-hot comparison material via the online dealer."""
-        from prix import onehot_cmp
-        from prix.array import Array
-
-        if device is None:
-            device = self.device
-        n = int(n)
-        lay = onehot_cmp.resolve_v2_layout(kind, int(nbits), int(chunk_bits))
-        k_masks = 1
-        if mode in ("ltz_abs_lt", "ltz_abs_lt_neg"):
-            k_masks = 3
-        elif str(mode).startswith("multi_"):
-            k_masks = int(str(mode)[6:])
-        m_shape = (n,) if mode in ("cmp", "relu") else (n, k_masks)
-
-        if mode == "cmp":
-            width = onehot_cmp.v2_material_width(lay, include_fused_relu=False)
-            bits = onehot_cmp.v2_preproc_bits(lay, n, False)
-        elif mode == "relu":
-            width = onehot_cmp.v2_material_width(lay, include_fused_relu=True)
-            bits = onehot_cmp.v2_preproc_bits(lay, n, True)
-        elif mode == "ltz_abs_lt":
-            width = onehot_cmp.v2_ltz_abs_lt_width(lay, with_neg=False)
-            bits = onehot_cmp.v2_ltz_abs_lt_preproc_bits(lay, n, False)
-        elif mode == "ltz_abs_lt_neg":
-            width = onehot_cmp.v2_ltz_abs_lt_width(lay, with_neg=True)
-            bits = onehot_cmp.v2_ltz_abs_lt_preproc_bits(lay, n, True)
-        elif str(mode).startswith("multi_"):
-            width = lay.total_words + k_masks * len(lay.monos)
-            bits = onehot_cmp.v2_multi_preproc_bits(lay, n, k_masks)
-        else:
-            raise ValueError(f"Unknown onehot_cmp mode: {mode}")
-
-        _acct_preproc(bits)
-        generator = OnlineDealerClient.get().get_generator(device=device)
-        r = generate_random_ring_element(
-            (n,), generator=generator, device=device
-        )
-        m = generate_kbit_random_tensor(
-            m_shape, generator=generator, device=device
-        )
-        if comm.get().get_rank() == 0:
-            blk = OnlineDealerClient.get().request(
-                "onehot_cmp",
-                device,
-                (n,),
-                kind,
-                int(nbits),
-                int(chunk_bits),
-                str(mode),
-            )
-        else:
-            blk = generate_random_ring_element(
-                (n, width),
-                generator=generator,
-                device=device,
-            )
-        return (
-            Array.from_shares(r, precision=0, device=device),
-            Array.from_shares(m, precision=0, device=device, ptype="binary"),
-            Array.from_shares(blk, precision=0, device=device),
-        )
-
     def egk_trunc_pr_rng(self, size, l_bits, m, device=None):
         """Generate EGK probabilistic truncation masks via the online dealer."""
         from prix.array import Array
@@ -1086,7 +1020,6 @@ class OnlineDealerServer:
             "binary",
             "b2a",
             "one_hot",
-            "onehot_cmp",
             "egk_trunc_pr",
             "trig_triple",
             "weight_mask",
@@ -1264,51 +1197,6 @@ class OnlineDealerServer:
             else -prss
         )
         return out.at[jnp.arange(n_elem), r_clear].add(1)
-
-    def onehot_cmp(self, size, kind, nbits, chunk_bits=0, mode="cmp"):
-        """Generate party 0's share of the one-hot comparison material."""
-        from prix import onehot_cmp
-        from prix.dealer.kernels import _onehot_cmp_material
-        from prix.dealer.kernels import _onehot_cmp_width
-        from prix.random import prng_tag
-        from prix.random import stream_np
-
-        n = int(size[0])
-        lay = onehot_cmp.resolve_v2_layout(kind, int(nbits), int(chunk_bits))
-        k_masks = 1
-        if mode in ("ltz_abs_lt", "ltz_abs_lt_neg"):
-            k_masks = 3
-        elif str(mode).startswith("multi_"):
-            k_masks = int(str(mode)[6:])
-        m_shape = (n,) if mode in ("cmp", "relu") else (n, k_masks)
-
-        r = self._get_additive_prss((n,))
-        m = self._get_binary_prss(m_shape)
-
-        width = _onehot_cmp_width(lay, mode)
-        tw = lay.total_words
-        tag = prng_tag()
-        prss_gens = [gen.next_offset(n * width) for gen in self.generators[1:]]
-        chunk_rows = max(1, _ONLINE_CHUNK_U64 // max(1, width))
-        out = np.empty((n, width), dtype=np.int64)
-        for row0 in range(0, n, chunk_rows):
-            rows = min(chunk_rows, n - row0)
-            r_sl = r[row0 : row0 + rows]
-            m_sl = m[row0 : row0 + rows]
-            out[row0 : row0 + rows] = np.asarray(
-                _onehot_cmp_material(r_sl, m_sl, lay, mode), dtype=np.int64
-            )
-            word_off = np.uint64(row0 * width)
-            cdf = out[row0 : row0 + rows, :tw]
-            rest = out[row0 : row0 + rows, tw:]
-            with np.errstate(over="ignore"):
-                for key, off0 in prss_gens:
-                    blk = stream_np(
-                        tag, key, off0 + word_off, (rows, width)
-                    ).view(np.int64)
-                    cdf ^= blk[:, :tw]
-                    rest -= blk[:, tw:]
-        return jnp.asarray(out)
 
     def egk_trunc_pr(self, size, l_bits, m):
         """Generate party 0's shares `(r_0, rp_0, b_0)` for EGK truncation."""

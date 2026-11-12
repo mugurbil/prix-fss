@@ -909,16 +909,13 @@ class Array(TensorOpsMixin):
             return result
         f = int(cfg.encoder.precision_bits)
         deferred = cfg.encoder.truncation == "egk" and result.precision > f
-        other_enc = encode(
-            other,
-            precision=f if deferred else result.precision,
-            device=self.device,
-        )
+        enc_prec = f if deferred else result.precision
+        other_enc = encode(other, precision=enc_prec, device=self.device)
         result.share = jnp.matmul(other_enc, result.share)
         if self.precision > 0 and _defer_gemm_shift(
-            "matmul", result.precision + f
+            "matmul", result.precision + enc_prec
         ):
-            result.precision = result.precision + f
+            result.precision = result.precision + enc_prec
             return result
         if self.precision > 0:
             method = cfg.encoder.truncation

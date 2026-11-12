@@ -63,5 +63,4 @@ functions:
     method: "composite"
 mpc:
   protocol: "beaver"
-  cmp: "gmw"
   masked_weights: False

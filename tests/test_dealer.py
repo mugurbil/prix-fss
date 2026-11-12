@@ -73,7 +73,7 @@ def _run(mode, dealer_mode):
 
 class TestMaskedWeights(unittest.TestCase):
     def test_online_dealer_never_sees_weights(self):
-        for mode in ("default", "sigma"):
+        for mode in ("fss", "sigma"):
             r = _run(mode, "online")
             ref = _plain(r["xa"], r["ws"])
             for out in r["outs"]:
@@ -96,7 +96,7 @@ class TestMaskedWeights(unittest.TestCase):
                     )
 
     def test_simulated_and_online_dealers_agree(self):
-        a, b = _run("default", "simulated"), _run("default", "online")
+        a, b = _run("fss", "simulated"), _run("fss", "online")
         np.testing.assert_allclose(a["outs"][0], b["outs"][0], atol=2e-2)
 
 
@@ -201,40 +201,6 @@ class TestSimulatedOneHot(unittest.TestCase):
         expect = np.zeros((50, 64), np.int64)
         expect[np.arange(50), r.reshape(-1) % 64] = 1
         np.testing.assert_array_equal(oh, expect)
-
-
-class TestChunkedOnehotCmp(unittest.TestCase):
-    """Row-chunked simulated one-hot comparison material equals the material
-    generated in one block, for every mode and both ranks."""
-
-    def test_chunked_matches_single_block(self):
-        import jax
-
-        from prix import onehot_cmp
-        from prix.dealer import kernels
-
-        lay = onehot_cmp.resolve_v2_layout("ltz", 48, 0)
-        seeds = [np.array([i, i + 1], np.uint64) for i in (1, 3, 5)]
-        offs = (np.uint64(11), np.uint64(1 << 33), np.uint64(7))
-        fn = kernels._sim_onehot_cmp_jit.__wrapped__
-        modes = ("cmp", "relu", "ltz_abs_lt", "ltz_abs_lt_neg", "multi_2")
-        for mode in modes:
-            for rank0 in (True, False):
-                n = 1001  # several row chunks plus a remainder
-
-                def gen(mode=mode, rank0=rank0, n=n):
-                    return jax.jit(
-                        lambda: fn(*offs, *seeds, n, lay, mode, rank0)
-                    )()
-
-                whole = gen()
-                with mock.patch.object(kernels, "_PRZS_CHUNK_U64", 500):
-                    chunked = gen()
-                for a, b in zip(whole, chunked, strict=True):
-                    self.assertEqual(a.shape, b.shape)
-                    np.testing.assert_array_equal(
-                        np.asarray(a), np.asarray(b), f"{mode} {rank0}"
-                    )
 
 
 # ------------------------------------------------------------------------------
@@ -494,7 +460,7 @@ class TestOfflineDealer(unittest.TestCase):
 
     def test_network_modes(self):
         for mode in (
-            "default",
+            "fss",
             "sigma",
             "crypten",
             "curl",
@@ -516,7 +482,7 @@ class TestOfflineDealer(unittest.TestCase):
 
         import prix.dealer as dealer
 
-        ctx = _session("default", SECURE)
+        ctx = _session("fss", SECURE)
         try:
             tr = dealer.trace(_trace_step)
             with tempfile.TemporaryDirectory() as d:
@@ -535,7 +501,7 @@ class TestOfflineDealer(unittest.TestCase):
             ctx.__exit__(None, None, None)
         # The default preset is secure now (prng/fss_prg auto); the dealer
         # must refuse an explicitly selected non-cryptographic PRG.
-        ctx = _session("default", SECURE)
+        ctx = _session("fss", SECURE)
         try:
             tr = dealer.trace(_trace_step)
             msg = prix.run(_refuse_party, tr.to_json(), world_size=1)
@@ -549,7 +515,7 @@ class TestOfflineDealer(unittest.TestCase):
         import prix.dealer as dealer
         import prix.nn.module as mod
 
-        ctx = _session("default", SECURE)
+        ctx = _session("fss", SECURE)
         try:
             mod._PARAM_KEY = None
             tr = dealer.trace(_coalesced_trace_step)
@@ -614,14 +580,14 @@ def _online_onehot_party():
     )
 
 
-class TestOnlineOnehotAndOnehotCmp(unittest.TestCase):
-    """Chunked OnlineDealerServer one_hot and onehot_cmp match whole block."""
+class TestOnlineOnehot(unittest.TestCase):
+    """OnlineDealerServer one-hot material reconstructs to e_{r mod L}."""
 
     def test_online_dealer_one_hot_end_to_end(self):
         from scipy.special import erf
 
         with prix.cfg.temp_override({"mpc.dealer": "online"}):
-            prix.cfg.load_config("default")
+            prix.cfg.load_config("curl")
             r = prix.run(_online_onehot_party, world_size=2, timeout=600)
         expect = np.zeros((35, 16), dtype=np.int64)
         expect[np.arange(35), r["r"].reshape(-1) % 16] = 1
@@ -630,12 +596,12 @@ class TestOnlineOnehotAndOnehotCmp(unittest.TestCase):
             r["relu"], np.maximum(r["xa"], 0.0), atol=2e-3
         )
         gelu_ref = 0.5 * r["xa"] * (1.0 + erf(r["xa"] / np.sqrt(2.0)))
-        np.testing.assert_allclose(r["gelu"], gelu_ref, atol=2e-2)
+        # Curl's published GeLU table has 16 bins on [-4, 4).
+        np.testing.assert_allclose(r["gelu"], gelu_ref, atol=5e-2)
 
-    def test_online_server_one_hot_and_chunked_onehot_cmp(self):
+    def test_online_server_one_hot(self):
         from prix.dealer import online as online_mod
         from prix.random import PRNGGenerator
-        from prix.random import generate_random_ring_element
 
         srv = object.__new__(online_mod.OnlineDealerServer)
         seeds = (
@@ -656,33 +622,6 @@ class TestOnlineOnehotAndOnehotCmp(unittest.TestCase):
         expect = np.zeros((35, 13), dtype=np.int64)
         expect[np.arange(35), r_full.reshape(-1) % 13] = 1
         np.testing.assert_array_equal(p0_oh + p1_oh, expect)
-
-        # Verify chunked OnlineDealerServer.onehot_cmp matches unchunked output.
-        for mode in ("cmp", "relu", "ltz_abs_lt_neg", "multi_2"):
-            for g, s in zip(srv.generators, seeds, strict=True):
-                g.manual_seed(s)
-            whole = np.asarray(
-                srv.onehot_cmp((53,), "ltz", 48, chunk_bits=0, mode=mode)
-            )
-            for g, s in zip(srv.generators, seeds, strict=True):
-                g.manual_seed(s)
-            with mock.patch.object(online_mod, "_ONLINE_CHUNK_U64", 16):
-                chunked = np.asarray(
-                    srv.onehot_cmp((53,), "ltz", 48, chunk_bits=0, mode=mode)
-                )
-            np.testing.assert_array_equal(chunked, whole, err_msg=mode)
-            p1_r = PRNGGenerator(seed=seeds[1])
-            p1_r.next_uint64((53,))
-            m_sh = (
-                (53,)
-                if mode in ("cmp", "relu")
-                else (53, 3 if mode == "ltz_abs_lt_neg" else 2)
-            )
-            p1_r.next_uint64(m_sh)
-            p1_blk = np.asarray(
-                generate_random_ring_element(whole.shape, generator=p1_r)
-            )
-            self.assertEqual(chunked.shape, p1_blk.shape)
 
 
 if __name__ == "__main__":

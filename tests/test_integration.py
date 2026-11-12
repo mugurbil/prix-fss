@@ -21,7 +21,7 @@ SECURE_PRG = {"mpc.prng": "auto", "mpc.fss_prg": "auto"}
 def _run(
     fn,
     *args,
-    mode="default",
+    mode="fss",
     overrides=None,
     world_size=2,
     timeout=600,
@@ -128,17 +128,17 @@ class TestWeightOwner(unittest.TestCase):
             )
 
     def test_simulated_dealer(self):
-        for mode in ("default", "sigma", "crypten"):
+        for mode in ("fss", "sigma", "crypten"):
             self._check_online(mode, SIM, f"{mode}/simulated")
 
     def test_online_dealer(self):
-        for mode in ("default", "crypten"):
+        for mode in ("fss", "crypten"):
             self._check_online(mode, {"mpc.dealer": "online"}, f"{mode}/online")
 
     def test_offline_dealer(self):
         import prix.dealer as dealer
 
-        for mode in ("default", "sigma"):
+        for mode in ("fss", "sigma"):
             for src in (0, 1):
                 with prix.cfg.temp_override({}):
                     prix.cfg.load_config(mode)
@@ -333,7 +333,7 @@ class TestIntDiv(unittest.TestCase):
         self.assertTrue({"trunc_egk", "trunc_sigma"} & set(r["sites"]), tag)
 
     def test_modes(self):
-        for mode in ("default", "sigma", "crypten"):
+        for mode in ("fss", "sigma", "crypten"):
             r = _run(_int_div_party, mode=mode, overrides=dict(SIM))
             tag = f"{mode}"
             self._check(r, tag)

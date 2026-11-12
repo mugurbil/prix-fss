@@ -225,7 +225,7 @@ def main():
         help="Comma-separated TP degrees to benchmark",
     )
     parser.add_argument(
-        "--mode", type=str, default="default", help="PriX mode preset"
+        "--mode", type=str, default="fss", help="PriX mode preset"
     )
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--seq-len", type=int, default=32)

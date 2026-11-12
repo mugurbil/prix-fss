@@ -1,3 +1,6 @@
+# Base value and documentation of every config key. This file is not a mode:
+# each preset in prix/config/ is deep-merged onto it, and a session with no
+# mode uses the `fss` preset (PrixConfig.DEFAULT_MODE).
 communicator:
   verbose: False
 debug:
@@ -158,9 +161,6 @@ mpc:
   fss_prg: "auto"          # PRG for DPF/DCF trees (128-bit seeds): auto (aes128-ni on CPU with AES-NI, else chacha<fss_prg_rounds>) | aes128-ni (fixed-key AES MMO) | chacha | chacha12 | chacha20
   fss_prg_rounds: 12       # ChaCha rounds when fss_prg resolves to chacha (12 | 20)
   protocol: "beaver"
-  cmp: "onehot"    # comparison without FSS (protocol beaver): gmw = A2B + carry-lookahead circuit + B2A (8 rounds, ~168 B/elem) | onehot = dealer cumulative step bitmasks + DP-balanced chunks (prix.onehot_cmp: 2 rounds, ~9.1 B/elem, exact for |x| < 2^(cmp_bits-1)); fused 2-round ReLU and shared-r multi-gating; onehot also serves equality (>= 2 computing parties)
-  cmp_bits: 48     # onehot: ring width of the comparison; dealer material with cmp_chunk_bits: 0 is ~0.3 KB/elem at 32, ~0.84 KB at 48, ~2.0 KB at 64 bits
-  cmp_chunk_bits: 0   # 0: DP-balanced chunks + CDF step bitmasks; 1..16: fixed chunk width
   masked_weights: True   # static-weight products with masked-weight correlations (weight mask opened once per model; >= 2 computing parties)
   fss_bits: 48   # effective bit-width for FSS comparisons (SIGMA Sec. 5.4.1): exact for |x| < 2^(fss_bits-2), i.e. |x| < 2^30 at f=16; early-terminated 128-bit CDF leaves cut 6 CW levels (-12.5% key size at 48b)
   # Hybrid HE-MPC linear layers: evaluate nn.Linear with BFV homomorphic

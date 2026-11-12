@@ -51,5 +51,4 @@ functions:
     method: "composite"
 mpc:
   protocol: "beaver"
-  cmp: "onehot"
   masked_weights: True

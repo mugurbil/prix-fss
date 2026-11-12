@@ -478,7 +478,7 @@ def b2a(self, precision=None, bits=None):
     return arithmetic_tensor
 
 
-def ltz(self, nbits=None, widen=False):
+def ltz(self):
     """Return 1 for elements < 0 and 0 otherwise (precision=0)."""
     from prix import ringprobe
     from prix.array import Array
@@ -492,12 +492,6 @@ def ltz(self, nbits=None, widen=False):
         from prix import fss
 
         return fss.fss_ltz(self)
-    if comm.get().get_world_size() >= 2:
-        from prix.protocols import _cmp_method
-        from prix.protocols import _onehot_cmp
-
-        if _cmp_method() == "onehot":
-            return _onehot_cmp(self, "ltz", nbits=nbits, widen=widen)
     if comm.get().get_world_size() == 2:
         dealer = get_dealer()
         if hasattr(dealer, "generate_ltz_rng_and_pre"):
@@ -552,16 +546,6 @@ def eqz_2pc(self):
     """Return 1 for elements == 0 in 2PC, 0 otherwise."""
     from prix.array import Array
     from prix.array import Ptype
-    import prix.communicator as comm
-    from prix.config import cfg
-    from prix.protocols import _cmp_method
-    from prix.protocols import _onehot_cmp
-
-    if (
-        not comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
-        and _cmp_method() == "onehot"
-    ):
-        return _onehot_cmp(self, "eqz")
 
     xor_share = self.share if self.rank == 0 else -self.share
     bitwise_equal = ~Array.from_shares(

@@ -125,21 +125,6 @@ def _nexp_lut(self, method):
                 kind=method,
                 gate_mode="lt_mul",
             )
-        if cfg.encoder.lut_indexing == "exact":
-            from prix.protocols import _exact_truncmod_with_onehot_cmp
-            from prix.protocols import _onehot_active
-
-            if _onehot_active():
-                msb, lsb, check_m = _exact_truncmod_with_onehot_cmp(
-                    self, truncation, self, "multi", thresholds=[width]
-                )
-                tbl = luts.get_lut(f"nexp_{method}", self.device)
-                lut = (
-                    msb.evaluate_bior_lut(tbl, lsb, truncation)
-                    if method == "bior"
-                    else msb.evaluate_lut(tbl)
-                )
-                return lut * check_m[0]
         check = self < width
         lut_fn = _eval_bior_lut if method == "bior" else _eval_haar_lut
         lut = lut_fn(
@@ -517,25 +502,12 @@ def _range_ext_inv_sqrt(self, kind):
         )
     else:
         xs = prix.stack([_shl(self, e) for e in scales])
-        from prix.protocols import _exact_truncmod_with_onehot_cmp
-        from prix.protocols import _onehot_active
-
-        if cfg.encoder.lut_indexing == "exact" and _onehot_active():
-            msb, lsb, lt = _exact_truncmod_with_onehot_cmp(
-                xs, truncation, self, "multi", thresholds=cmp_thresholds
-            )
-            ys = (
-                msb.evaluate_bior_lut(tables, lsb, truncation)
-                if kind == "bior"
-                else msb.evaluate_lut(tables)
-            )
+        ys = evaluate(xs, tables, truncation)
+        if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
+            lt = fss.fss_lt_multi_const(self, cmp_thresholds)
         else:
-            ys = evaluate(xs, tables, truncation)
-            if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
-                lt = fss.fss_lt_multi_const(self, cmp_thresholds)
-            else:
-                cmp = [self - t for t in cmp_thresholds]
-                lt = prix.stack(cmp) < 0
+            cmp = [self - t for t in cmp_thresholds]
+            lt = prix.stack(cmp) < 0
     sel = [lt[k] for k in range(K - 1)]
     vals = [ys[k + 1] - ys[k] for k in range(K - 1)]
     if saturate:

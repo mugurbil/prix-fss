@@ -208,15 +208,13 @@ def _exact_truncmod(x, m):
     [EGK+20] TruncPr rounds up with probability (x mod 2^m) / 2^m, which sends
     a one-hot lookup to the neighbouring bin, whose line is then extrapolated
     across this bin (Curl's boundary error). TruncPr's remainder x - 2^m * q
-    lies in (-2^m, 2^m), so an (m + 1)-bit comparison of it corrects q to the
-    floor: 2 extra rounds with `mpc.cmp: onehot`, exact unless TruncPr itself
-    wraps (|x| >= 2^61).
+    lies in (-2^m, 2^m), so a comparison of it corrects q to the floor, exact
+    unless TruncPr itself wraps (|x| >= 2^61).
     """
     q, rem = x.egk_truncmod_pr(62, m)
     if m <= 0:
         return q, rem
-    # On the raw share: |rem| < 2^m, so m + 1 bits suffice for the sign.
-    neg = rem._ltz(nbits=int(m) + 1, widen=True)
+    neg = rem._ltz()
     q, rem = q.clone(), rem.clone()
     q.share = q.share - neg.share
     rem.share = rem.share + neg.share * jnp.int64(1 << int(m))
@@ -275,12 +273,6 @@ def _fss_cmp_max_real_bits():
     if getattr(cfg.mpc, "protocol", "beaver") == "fss":
         nbits = int(getattr(cfg.mpc, "fss_bits", 64) or 64)
         return nbits - 2 - f
-    cmp_mode = (
-        str(getattr(cfg.mpc, "cmp", "onehot") or "onehot").strip().lower()
-    )
-    if cmp_mode == "onehot":
-        nbits = int(getattr(cfg.mpc, "cmp_bits", 48) or 48)
-        return nbits - 1 - f
     return None
 
 
@@ -329,16 +321,9 @@ def _msb_onehot_normalize(
             f"MSB normalisation range [{kmin}, {kmax}) unsupported at f={f}"
         )
     thr = list(range(kmin if below else kmin + 1, kmax))
-    from prix.protocols import _onehot_active
-
     if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
         raw_thr = [1 << (k + f) for k in thr]
         ge = 1 - fss.fss_lt_multi_const(x, raw_thr, thresholds_are_raw=True)
-    elif _onehot_active():
-        from prix.protocols import _onehot_lt_multi
-
-        raw_thr = [1 << (k + f) for k in thr]
-        ge = 1 - _onehot_lt_multi(x, raw_thr, thresholds_are_raw=True)
     else:
         ge = 1 - (
             prix.stack([x - float(2.0**k) for k in thr]) < 0

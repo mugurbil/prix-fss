@@ -33,7 +33,6 @@ fission_opt_in = mock.patch.dict(os.environ, {"PRIX_ALLOW_FISSION_REVEAL": "1"})
 # by design; it has its own tests).
 DEALER_VIEW_MODES = (
     (
-        "default",
         "fss",
         "sigma",
         "curl",
@@ -44,7 +43,7 @@ DEALER_VIEW_MODES = (
         "crypten",
     )
     if os.environ.get("PRIX_SLOW_TESTS", "1") != "0"
-    else ("default", "fss")
+    else ("fss", "crypten")
 )
 # Presets checked for what a party receives (fission's evaluator opens masked
 # activations by design).
@@ -52,7 +51,7 @@ VIEW_MODES = DEALER_VIEW_MODES
 COST_EQUALITY_MODES = (
     DEALER_VIEW_MODES
     if os.environ.get("PRIX_SLOW_TESTS", "1") != "0"
-    else ("default", "sigma", "fss")
+    else ("crypten", "sigma", "fss")
 )
 SIM = {"mpc.dealer": "simulated", "mpc.simulated_dealer": True}
 # Bundle-file mode: parties replay pre-generated bundles with no dealer process.
@@ -62,7 +61,7 @@ FILES = {"mpc.dealer": "files"}
 def _run(
     fn,
     *args,
-    mode="default",
+    mode="fss",
     overrides=None,
     world_size=2,
     timeout=600,
@@ -460,7 +459,7 @@ class TestPRGs(unittest.TestCase):
             {"encoder.lut_shift": "local"},
         ):
             with self.assertRaises(ValueError):
-                prix.set_mode("default", overrides=ov)
+                prix.set_mode("fss", overrides=ov)
 
 
 class TestAESLibrary(unittest.TestCase):
@@ -670,7 +669,6 @@ class TestFSSWorldSize(unittest.TestCase):
         "fusefss",
     )
     OTHER_MODES = (
-        "default",
         "crypten",
         "curl",
         "poly",
@@ -1994,9 +1992,9 @@ class TestBundleSingleUse(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             os.environ["PRIX_BUNDLE_LEDGER"] = os.path.join(d, "ledger")
             try:
-                tr = dealer.trace(_trace_workload, world_size=2, mode="default")
+                tr = dealer.trace(_trace_workload, world_size=2, mode="fss")
                 with prix.cfg.temp_override({}):
-                    prix.cfg.load_config("default")
+                    prix.cfg.load_config("fss")
                     setup, bundles = dealer.generate(tr, n=2)
                     dealer.write_bundles(setup, bundles, d)
                 ids0 = [b[0].meta["bundle_id"] for b in bundles]

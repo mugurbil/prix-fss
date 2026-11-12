@@ -10,6 +10,7 @@
 import os
 import sys
 
+import numpy as np
 import pytest
 
 ROOT = os.path.normpath(
@@ -114,12 +115,10 @@ def test_fss_cli_prg_choices_and_defaults():
     import benchmark_fss_modes as b
 
     a = b.parse_args(
-        ["--fss-prg", "aes128", "--prng", "aes128", "--modes", "default"]
+        ["--fss-prg", "aes128", "--prng", "aes128", "--modes", "fss"]
     )
     assert (
-        a.fss_prg == "aes128"
-        and a.prng == "aes128"
-        and a.variants == ["default"]
+        a.fss_prg == "aes128" and a.prng == "aes128" and a.variants == ["fss"]
     )
     assert b.parse_args(["--fss-prg", "auto"]).fss_prg == "auto"
     assert (
@@ -237,10 +236,10 @@ def test_fss_variant_registry_and_apply_variant():
     from prix.config import cfg
 
     keys = b.all_variant_keys()
-    assert {"default", "sigma", "default_lutonly", "poly", "wave"} <= set(keys)
+    assert {"fss", "sigma", "fss_lut_lutonly", "poly", "wave"} <= set(keys)
     try:
         b.apply_variant(
-            "default_haar",
+            "fss_lut_haar",
             fss_prg="chacha",
             fss_prg_rounds=20,
             prng="siphash24",
@@ -252,7 +251,7 @@ def test_fss_variant_registry_and_apply_variant():
             and cfg.mpc.prng == "siphash24"
         )
     finally:
-        cfg.set_mode("default")
+        cfg.set_mode("fss")
         from prix.random import sync_prng_mode
 
         sync_prng_mode()
@@ -299,9 +298,14 @@ def test_attribution_labels_derived_from_live_config():
             _resolved(mode),
         )
         assert case["noop"]
+    scaled = {"functions.inv_sqrt.method": "bior_scaled"}
     both = ra.annotate(
-        {"_env": {"cfg": _resolved("default", {**ra.WIDE_CMP, **ra.WIDE_LN})}},
-        _resolved("default"),
+        {
+            "_env": {
+                "cfg": _resolved("fss", {**scaled, **ra.WIDE_CMP, **ra.WIDE_LN})
+            }
+        },
+        _resolved("fss", scaled),
     )
     assert both["multi_change"]
     # every declared case is a single change against its preset, except combos
@@ -456,7 +460,8 @@ def test_make_tables_check_reports_differences_without_writing(tmp_path):
 
 
 def test_make_tables_check_leaves_docs_alone(tmp_path):
-    # empty results differ from committed docs/provenance.md; --check leaves it
+    # --check over empty results reports the missing numbers.tex and writes
+    # neither it nor docs/provenance.md
     import subprocess
 
     rd = tmp_path / "res"
@@ -479,9 +484,8 @@ def test_make_tables_check_leaves_docs_alone(tmp_path):
         cwd=ROOT,
         env={**os.environ, "PYTHONPATH": ROOT},
     )
-    assert p.returncode == 1 and "docs/provenance.md" in p.stdout, (
-        p.stdout + p.stderr
-    )
+    assert p.returncode == 1 and "numbers.tex" in p.stdout, p.stdout + p.stderr
+    assert not (tmp_path / "tab" / "numbers.tex").exists()
     with open(path) as f:
         assert f.read() == before
     assert not (tmp_path / "tab").exists()
@@ -1240,7 +1244,7 @@ def test_glue_vit_reports_agreement_not_accuracy():
     assert (b["mcnemar_b_plain_only"], b["mcnemar_c_mpc_only"]) == (1, 0)
 
 
-def _shard_doc(i, k, rows, code="c1", cfg="h1", variant="default"):
+def _shard_doc(i, k, rows, code="c1", cfg="h1", variant="fss"):
     import numpy as np
 
     env = {
@@ -1294,7 +1298,7 @@ def test_glue_merge_shards_and_tables(tmp_path):
         p.write_text(json.dumps(_shard_doc(i, 2, rows)))
         paths.append(str(p))
     doc = mg.merge(paths)
-    r = doc["runs"]["bert_base_mrpc_full_s64"]["variants"]["default"]
+    r = doc["runs"]["bert_base_mrpc_full_s64"]["variants"]["fss"]
     assert (
         r["n_samples"] == 6
         and r["task_acc"] == 1.0
@@ -1306,8 +1310,8 @@ def test_glue_merge_shards_and_tables(tmp_path):
         0.5,
     ]
     body = tables_glue.render(doc)
-    assert "MRPC" in body and "PriX default" in body and "\\\\" in body
-    assert tables_glue.layer_drift(doc)["bert_base_mrpc_full_s64"]["default"][
+    assert "MRPC" in body and "PriX FSS" in body and "\\\\" in body
+    assert tables_glue.layer_drift(doc)["bert_base_mrpc_full_s64"]["fss"][
         "layer_nmae_all"
     ] == [0.1, 0.2]
     # mixed code / cfg across shards, missing shards, insecure PRG
@@ -1521,7 +1525,6 @@ def test_accuracy_sweep_paper_bounds_and_modes():
 
     modes = [m.strip() for m in acc.DEFAULT_MODES.split(",")]
     for expected in (
-        "default",
         "fss",
         "fusefss",
         "wave",
@@ -1596,7 +1599,6 @@ def test_prix_vs_crypten_micro_refs_and_modes():
 
     mode_keys = [m[0] for m in bpc.MODES]
     for expected in (
-        "default",
         "fss",
         "crypten",
         "poly",
@@ -1620,67 +1622,6 @@ def test_prix_vs_crypten_micro_refs_and_modes():
     assert inputs["isq"].min() >= 0.25 and inputs["isq"].max() <= 1.75
     var = inputs["ln"].var(axis=-1)
     assert var.max() < 1.9
-
-
-def test_comparisons_mobius_tables_and_analytical():
-    """Verify Mobius inversion tables against truth table and paper bounds."""
-    import benchmark_comparisons as bc
-    import numpy as np
-
-    for nu in (1, 2, 3, 4):
-        lt_tab, eq_tab = bc.mobius_partial_tables(nu)
-        n_sub = 1 << nu
-        for c_val in range(n_sub):
-            for r_val in range(n_sub):
-                monos = np.array(
-                    [int((r_val & s) == s) for s in range(n_sub)],
-                    dtype=np.int64,
-                )
-                lt_pred = np.sum(lt_tab[c_val] * monos)
-                eq_pred = np.sum(eq_tab[c_val] * monos)
-                assert lt_pred == int(c_val < r_val)
-                assert eq_pred == int(c_val == r_val)
-                assert (lt_pred % 2) == int(c_val < r_val)
-                assert (eq_pred % 2) == int(c_val == r_val)
-
-    summary = bc.muv_analytical_summary(48)
-    assert "P_logR_nu_4" in summary
-    assert summary["P_logR_nu_4"]["m_chunks"] == 12
-    assert summary["P_logR_nu_4"]["rounds_logR"] == 6
-    assert "P_3R_nu_4" in summary
-    assert summary["P_3R_nu_4"]["rounds"] == 3
-
-
-def test_comparisons_driver_smoke(tmp_path):
-    """Smoke test comparison benchmark driver with provenance check."""
-    import benchmark_comparisons as bc
-
-    out_path = tmp_path / "cmp.json"
-    res = bc.main(
-        [
-            "--num-elems",
-            "64",
-            "--repeats",
-            "1",
-            "--ignore-load",
-            "--variants",
-            (
-                "onehot_48_k8,onehot_opt_48,muv_z2_v4,relu_fused_v2,"
-                "fss_ltz_full_48,fss_ltz_48,gate3_shared_r_neg_48"
-            ),
-            "--out",
-            str(out_path),
-        ]
-    )
-    assert out_path.exists()
-    assert res["onehot_opt_48"]["online_rounds"] == 2
-    assert res["muv_z2_v4"]["online_rounds"] == 6
-    assert res["relu_fused_v2"]["online_rounds"] == 2
-    assert res["onehot_opt_48"]["preproc_bytes_per_elem"] == 840.0
-    assert res["fss_ltz_full_48"]["preproc_bytes_per_elem"] == 768.25
-    assert res["fss_ltz_48"]["preproc_bytes_per_elem"] == 672.25
-    assert res["gate3_shared_r_neg_48"]["online_rounds"] == 2
-    assert res["gate3_shared_r_neg_48"]["online_bytes_per_elem"] == 11.375
 
 
 def test_plot_paper_load_json_resolves_slugged_files(tmp_path, monkeypatch):
@@ -1828,14 +1769,14 @@ def test_fss_run_variant_streams_progress_incrementally(monkeypatch):
     events.clear()
     with prix.cfg.temp_override({}):
         bfm.run_variant(
-            "default",
+            "crypten",
             n_prim=8,
             repeats=1,
             models=[],
             skip_primitives=True,
             skip_sublayers=True,
         )
-    assert events == [("print", "=== DEFAULT [prng chacha12] ===", True)]
+    assert events == [("print", "=== CRYPTEN [prng chacha12] ===", True)]
 
 
 def test_ablation_includes_fss_and_fss_lut(tmp_path, monkeypatch):
@@ -1857,10 +1798,10 @@ def test_ablation_includes_fss_and_fss_lut(tmp_path, monkeypatch):
                 "bert_base_full": {"mae": 2e-3},
             }
         }
-        for k in ("default", "fss_lut", "fss")
+        for k in ("fss", "fss_lut", "fss_lut_haar")
     }
-    mt.fss_default_ablation_table(sample)
-    tex = (tmp_path / "fss_default_ablation.tex").read_text()
+    mt.fss_ablation_table(sample)
+    tex = (tmp_path / "fss_ablation.tex").read_text()
     assert r"\texttt{fss\_lut}" in tex
     assert r"\texttt{fss}" in tex
 
@@ -2089,7 +2030,6 @@ def test_curl_preset_matches_upstream_paper_config():
     assert merged["functions"]["reciprocal"]["bior_size_bits"] == 7
     assert merged["functions"]["inv_sqrt"]["lut_max_bits"] == 1
     assert merged["functions"]["gelu"]["lut_max_bits"] == 2
-    assert merged["mpc"]["cmp"] == "gmw"
     assert merged["mpc"]["masked_weights"] is False
 
     upstream_path = os.path.abspath(
@@ -2246,7 +2186,7 @@ def test_crypten_outputs_accept_prix_online_only(tmp_path, monkeypatch):
                 }
             }
         }
-        for i, k in enumerate(("fss", "default"))
+        for i, k in enumerate(("fss", "sigma"))
     }
     (res_dir / "fss_modes_cpu.json").write_text(json.dumps(fss_cpu))
 
@@ -2274,17 +2214,12 @@ def test_crypten_outputs_accept_prix_online_only(tmp_path, monkeypatch):
         lat, spd, ops = mt.md_crypten(cpu)
         assert "GPT2 (1-Block, seq=16)" in lat
         assert "**" in spd and "**" in ops
-        hero = mt.md_hero_caption(cpu, t4)
-        assert "faster on CPU" in hero and "on a T4 GPU" in hero
-
         assert (
             pr._get(cpu, "prix", "curl", "llm", mt.LLM_ROWS[0][0])
             == (cpu["prix_online"]["curl"]["llm"][mt.LLM_ROWS[0][0]])
         )
 
-        pp.plot_fig1_teaser()
         pp.plot_fig3_crypten_speedup()
-        assert (fig_dir / "fig1_teaser.pdf").exists()
         assert (fig_dir / "fig3_crypten_speedup.pdf").exists()
     finally:
         mt.MACROS.clear()
@@ -2505,3 +2440,89 @@ def test_dockerfile_and_warm_xla_cache_smoke(tmp_path):
     assert cache_files
     assert all(os.path.getsize(p) > 0 for p in cache_files)
     assert not list(parent_ledger.iterdir())
+
+
+# ---- range_study / llm_fidelity / tables_fidelity ----
+def test_tables_fidelity_interval_coverage_and_audits():
+    import tables_fidelity as tf
+
+    x = np.asarray([-4.0, -2.0, -1.0, 1.0, 2.0, 4.0, 8.0])
+    e = np.asarray([0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5])
+    # magnitude 4 fails on its negative input, 8 fails outright
+    assert tf.accurate_interval(x, e) == (1.0, 2.0)
+    assert tf.accurate_interval(x, np.ones_like(x)) is None
+    hist = {"log2_edges": [0, 1, 2, 3], "counts": [1, 1, 2]}
+    assert tf.coverage(hist, (1.0, 4.0)) == 0.5
+    assert tf.coverage(hist, None) == 0.0
+    m = tf.audit_macros(
+        {
+            "trials": 1000,
+            "results": [
+                {"in_bits": 64, "dcf_path": 1000, "r_recovered": 1000},
+                {"in_bits": 16, "dcf_path": 0, "r_recovered": 0},
+            ],
+        },
+        {
+            "n_per_function": 1000,
+            "functions": {"gelu": {"n": 1000, "tfp_exact_recovered": 1000}},
+        },
+    )
+    assert m["AuditFusefssConfigs"] == "1"
+    assert m["AuditFusefssAllRecovered"] == "every"
+    assert m["AuditShaftFunctions"] == "1"
+    assert tf.texsci(1490) == "1490" and tf.texsci(0) == "0"
+    tr = {
+        "models": {
+            "m": {
+                "2": {"fss": {"sites": {"trunc_egk": {"n": 10, "failures": 0}}}}
+            }
+        }
+    }
+    assert tf.trunc_failure_macros(tr)["TruncFailures"] == "0"
+
+
+def test_llm_fidelity_metrics():
+    import llm_fidelity as lf
+
+    rng = np.random.default_rng(0)
+    ref = rng.standard_normal((5, 11))
+    ids = np.asarray([0, 3, 4, 1, 2])
+    same = lf.token_metrics(ref, ref, ids)
+    assert same["top1_agree"] == 1.0 and abs(same["kl_mean"]) < 1e-12
+    assert same["nll_mpc"] == same["nll_plain"]
+    bad = lf.token_metrics(np.full_like(ref, np.nan), ref, ids)
+    assert not bad["finite"] and bad["kl_mean"] == float("inf")
+    lm = lf.layer_metrics(ref + 0.1, ref)
+    assert abs(lm["bias"] - 0.1) < 1e-12 and abs(lm["mae"] - 0.1) < 1e-12
+    w = {"layers": [lm, lm], "tokens": same}
+    s = lf.summarize([w, w])
+    assert s["n_windows"] == 2 and len(s["layers"]) == 2
+    assert s["ppl_mpc"] == s["ppl_plain"]
+
+
+def test_range_study_grid_and_hist():
+    import range_study as rs
+
+    g = rs._grid(-2, 2, 0)
+    assert g.min() == -4.0 and g.max() == 4.0 and len(g) == 2 * 17
+    assert np.all(rs._grid(0, 1, -1) < 0)
+    h = rs._hist([0.25, 1.0, 4.0, 0.0])
+    assert h["n"] == 3 and sum(h["counts"]) == 3
+    assert h["quantiles"]["max"] == 4.0
+
+
+def test_plot_paper_skips_and_removes_figures_without_results(
+    tmp_path, monkeypatch
+):
+    import make_tables as mt
+    import plot_paper as pp
+
+    monkeypatch.setattr(pp, "RESULTS", str(tmp_path))
+    monkeypatch.setattr(mt, "RES", str(tmp_path))
+    fig_dir = tmp_path / "figs"
+    fig_dir.mkdir()
+    monkeypatch.setattr(pp, "FIGS", str(fig_dir))
+    (fig_dir / "fig_range.pdf").write_text("stale")
+    pp.main()
+    assert not (fig_dir / "fig_range.pdf").exists()
+    assert not list(fig_dir.iterdir())

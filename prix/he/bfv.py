@@ -1290,14 +1290,7 @@ def _lift_plain_bits_limit():
 
 def _lift_ltz(D, plain_bits):
     """Returns shares of [D < 0] for D in [-2^plain_bits, 2^plain_bits)."""
-    import prix.communicator as comm
-    from prix.config import cfg
-    from prix.protocols import _cmp_method
-    from prix.protocols import _onehot_cmp
-
-    fss = comm.fss_active(str(cfg.mpc.get("protocol", "beaver")) == "fss")
-    if not fss and _cmp_method() == "onehot":
-        return _onehot_cmp(D, "ltz", nbits=plain_bits + 2, widen=True)
+    del plain_bits
     return D._ltz()
 
 

@@ -337,38 +337,6 @@ def _sim_egk_rng_and_pre_jit(
     return enc_c_share, r_sh, b_sh
 
 
-def _onehot_cmp_width(lay, mode):
-    """Number of material words per element for one-hot comparison `mode`."""
-    from prix import onehot_cmp
-
-    if mode == "cmp":
-        return onehot_cmp.v2_material_width(lay, include_fused_relu=False)
-    if mode == "relu":
-        return onehot_cmp.v2_material_width(lay, include_fused_relu=True)
-    if mode == "ltz_abs_lt":
-        return onehot_cmp.v2_ltz_abs_lt_width(lay, with_neg=False)
-    if mode == "ltz_abs_lt_neg":
-        return onehot_cmp.v2_ltz_abs_lt_width(lay, with_neg=True)
-    if str(mode).startswith("multi_"):
-        return lay.total_words + int(str(mode)[6:]) * len(lay.monos)
-    raise ValueError(f"Unknown onehot_cmp mode: {mode}")
-
-
-def _onehot_cmp_material(r, m, lay, mode):
-    """Cleartext one-hot comparison block of `mode` for masks `r`, `m`."""
-    from prix import onehot_cmp
-
-    if mode in ("cmp", "relu"):
-        return onehot_cmp.cdf_dealer_material(
-            r, m, lay, include_fused_relu=(mode == "relu")
-        )
-    if mode in ("ltz_abs_lt", "ltz_abs_lt_neg"):
-        return onehot_cmp.cdf_ltz_abs_lt_dealer_material(
-            r, m, lay, with_neg=(mode == "ltz_abs_lt_neg")
-        )
-    return onehot_cmp.cdf_multi_dealer_material(r, m, lay)
-
-
 def _przs_block_chunked(s0, c0, s1, c1, start, n_rows, width, n_xor, val_fn):
     """Words [start, start + n_rows * width) of the PRZS as (n_rows, width).
 
@@ -416,44 +384,6 @@ def _przs_block_chunked(s0, c0, s1, c1, start, n_rows, width, n_xor, val_fn):
             buf, rows_at(n_full * chunk, rem), (n_full * chunk, 0)
         )
     return buf
-
-
-@prng_jit(static_argnames=("n", "lay", "mode", "is_rank0"))
-def _sim_onehot_cmp_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
-    k_masks = 1
-    if mode in ("ltz_abs_lt", "ltz_abs_lt_neg"):
-        k_masks = 3
-    elif str(mode).startswith("multi_"):
-        k_masks = int(str(mode)[6:])
-    is_vec_m = mode not in ("cmp", "relu")
-    m_shape = (n, k_masks) if is_vec_m else (n,)
-    width = _onehot_cmp_width(lay, mode)
-    tw = lay.total_words
-
-    # One stream of n * (1 + k_masks + width) words: r, m, then the block.
-    d_r = _przs_diff_chunked(s0, c0, s1, c1, 0, n)
-    d_m = _przs_block_chunked(s0, c0, s1, c1, n, n, k_masks, k_masks, None)
-    d_m = d_m.reshape(m_shape)
-    val_fn = None
-    if is_rank0:
-        rm = _prg_raw(s_loc, c_loc, (n * (1 + k_masks),))
-        r = rm[:n]
-        m = rm[n:].reshape(m_shape)
-
-        def val_fn(row0, rows):
-            return _onehot_cmp_material(
-                jax.lax.dynamic_slice_in_dim(r, row0, rows),
-                jax.lax.dynamic_slice_in_dim(m, row0, rows),
-                lay,
-                mode,
-            )
-
-    blk = _przs_block_chunked(
-        s0, c0, s1, c1, n * (1 + k_masks), n, width, tw, val_fn
-    )
-    if is_rank0:
-        return d_r + r, d_m ^ m, blk
-    return d_r, d_m, blk
 
 
 @functools.partial(

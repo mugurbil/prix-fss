@@ -57,7 +57,7 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 
 ## Configuration
 
-- Each preset is deep-merged onto `default.yaml`; names map to files in `PrixConfig._PRESET_FILES`. `sigma`, `curl`, `wave`, `shaft` and `crypten` hold PriX's settings for each protocol family, with interactive truncation; `default` and `fss` are PriX's own. `puma` and the paper configurations are variants in `benchmarks/variants_ablation.py`, and HE linear layers are the `mpc.he_linear` switch, not presets.
+- Each preset is deep-merged onto `default.yaml`, which holds every key's base value and is not a mode; names map to files in `PrixConfig._PRESET_FILES`, and no mode means `fss` (`PrixConfig.DEFAULT_MODE`). `sigma`, `curl`, `wave`, `shaft` and `crypten` hold PriX's settings for each protocol family, with interactive truncation; `fss` is PriX's own. Presets without FSS compare with the GMW circuit (`prix.circuit`). `puma` and the paper configurations are variants in `benchmarks/variants_ablation.py`, and HE linear layers are the `mpc.he_linear` switch, not presets.
 - A new preset needs a `_PRESET_FILES` entry, a file in `prix/config/`, and an entry in every mode list that `tests/test_numerics.py::TestPresetLists` checks. Every preset must set `encoder.wavelet_method` explicitly.
 - A preset holds only its mode's `encoder` settings, methods, the parameters those methods read (even when equal to the default) and `mpc` protocol settings; `tests/test_numerics.py` enforces this with a method-to-keys table, which a new method must extend. Other values come from `default.yaml`, so an override that switches `method` on a preset must also set that method's sizes.
 - A new config key belongs in `docs/modes_and_configuration.md`. In a session, `set_mode` deliberately keeps `dealer` and `simulated_dealer`.
@@ -79,7 +79,7 @@ Do not weaken these for convenience, including in tests or benchmarks:
 - **Never hand-edit generated content:** `paper/tables/*`, `docs/provenance.md`, and `<!-- generated:NAME:begin/end -->` blocks in `README.md` and `docs/`. Commit a results file, then run `make tables`.
 - **Any `benchmarks/make_tables.py` run without `--check` or `--no-docs` rewrites tracked files.** `--check` writes nothing and compares against the working tree.
 - `make_tables.py` refuses results lacking provenance or using an insecure PRG, and exits 2.
-- Most committed results were not produced by the current code and lack provenance; they await regeneration with `benchmarks/run_studies.sh`. Do not cite them as current. Until then `--check` exits 1 at HEAD and the check in `publish.yml` blocks releases.
+- No results are committed until the studies are rerun with `benchmarks/run_studies.sh`. `make_tables.py` deletes tables whose results are missing and marks docs blocks as pending; the paper's `\res{}`, `\restable` and `\resfig` render a red TBD for them, and `plot_paper.py` removes figures without results.
 - Drivers record `provenance.variant_env()` inside each variant, in the party process, after overrides are applied. Timing runs abort on load above `--max-load`.
 - Don't start FULL study stages without being asked: they run for hours to days, and they write into `benchmarks/results/` by default.
 

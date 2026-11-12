@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Tests for default, fss, and fss_lut optimizations."""
+"""Tests for fss and fss_lut optimizations."""
 
 import os
 import sys
@@ -26,7 +26,7 @@ from variants_ablation import ABLATION_VARIANTS  # noqa: E402
 
 
 def _load(mode):
-    """Loads preset `mode` or the `fss_lut` variant (fss, default's tables)."""
+    """Loads preset `mode` or the `fss_lut` variant (fss with FSS LUTs)."""
     if mode == "fss_lut":
         base, overrides, _ = ABLATION_VARIANTS["fss_lut"]
         prix.cfg.load_config(base)
@@ -103,45 +103,6 @@ def _fss_ops_party():
     res["x_np"] = x_np
     res["x_pos_np"] = x_pos_np
     res["s_np"] = s_np
-    res["v_np"] = v_np
-    return res
-
-
-def _default_coalesced_party(defer_shift):
-    """Worker evaluating default mode with and without deferred shift."""
-    c = prix.comm.get()
-    x_np = np.linspace(-4.0, 4.0, 64, dtype=np.float32)
-    v_np = np.array([0.01, 0.25, 1.0, 16.0, 500.0, 10000.0], dtype=np.float32)
-    w_np = np.ones((64, 32), dtype=np.float32) * 0.05
-
-    res = {}
-    for name, arr, fn in [
-        ("gelu", prix.array(x_np, src=0), lambda a: a.gelu()),
-        ("silu", prix.array(x_np, src=0), lambda a: a.silu()),
-        ("inv_sqrt", prix.array(v_np, src=0), lambda a: a.inv_sqrt()),
-    ]:
-        c.set_verbosity(True)
-        c.reset_communication_stats()
-        out = fn(arr)
-        r = int(c.comm_rounds)
-        c.set_verbosity(False)
-        prec = int(out.precision)
-        res[name] = (r, prec, np.asarray(out.reconstruct()))
-
-    if defer_shift:
-        x = prix.array(x_np.reshape(2, 32), src=0)
-        w = prix.array(w_np[:32, :16], src=1)
-        c.set_verbosity(True)
-        c.reset_communication_stats()
-        prod = x.gelu() @ w
-        r_prod = int(c.comm_rounds)
-        c.set_verbosity(False)
-        res["matmul"] = (
-            r_prod,
-            int(prod.precision),
-            np.asarray(prod.reconstruct()),
-        )
-    res["x_np"] = x_np
     res["v_np"] = v_np
     return res
 
@@ -523,7 +484,7 @@ def _fss_reciprocal_and_max_party(x_np, s_np, a_np, b_np):
 
 
 class TestDefaultFSSOptimizations(unittest.TestCase):
-    """Regression test suite for default, fss, and fss_lut optimizations."""
+    """Regression test suite for fss and fss_lut optimizations."""
 
     def test_fss_lut_shared_mask_gates_and_inv_sqrt_online_and_simulated(self):
         """Test fss_lut 3-round shared mask gates and unshifted inv_sqrt."""
@@ -606,75 +567,6 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             results["simulated"]["inv_sqrt"][:2],
             results["online"]["inv_sqrt"][:2],
         )
-
-    def test_default_coalesced_and_deferred_shift_2pc_and_3pc(self):
-        """Test default coalesced exact truncmod and bior_defer_shift."""
-        for ws in (2, 3):
-            # Default preset: 7 rounds for gelu, silu, and inv_sqrt
-            with prix.cfg.temp_override({}):
-                prix.cfg.load_config("default")
-                r = prix.run(
-                    _default_coalesced_party,
-                    False,
-                    world_size=ws,
-                    timeout=600,
-                )
-            for k in ("gelu", "silu", "inv_sqrt"):
-                self.assertEqual(r[k][0], 7, f"{ws}p/default/{k}")
-                self.assertEqual(r[k][1], 16, f"{ws}p/default/{k}_prec")
-
-            x64 = r["x_np"].astype(np.float64)
-            np.testing.assert_allclose(
-                r["gelu"][2],
-                0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0))),
-                atol=5e-3,
-                err_msg=f"{ws}p/default/gelu",
-            )
-            v64 = r["v_np"].astype(np.float64)
-            np.testing.assert_allclose(
-                r["inv_sqrt"][2],
-                v64**-0.5,
-                rtol=2e-3,
-                atol=2.0**-15,
-                err_msg=f"{ws}p/default/inv_sqrt",
-            )
-
-            # bior_defer_shift: True -> 6 rounds standalone, folds in matmul
-            ov = {
-                "encoder.bior_defer_shift": True,
-                "encoder.bior_scale_bits": 12,
-            }
-            with prix.cfg.temp_override({}):
-                prix.cfg.load_config("default")
-                for k, val in ov.items():
-                    setattr(prix.cfg, k, val)
-                r_def = prix.run(
-                    _default_coalesced_party,
-                    True,
-                    world_size=ws,
-                    timeout=600,
-                )
-            for k in ("gelu", "silu", "inv_sqrt"):
-                self.assertEqual(r_def[k][0], 6, f"{ws}p/defer/{k}")
-            for k in ("gelu", "silu"):
-                self.assertEqual(r_def[k][1], 28, f"{ws}p/defer/{k}_prec")
-            self.assertEqual(
-                r_def["inv_sqrt"][1], 36, f"{ws}p/defer/inv_sqrt_prec"
-            )
-
-            # matmul folds >> 12 back to precision 16
-            prod_rounds, prod_prec, prod_val = r_def["matmul"]
-            self.assertEqual(prod_prec, 16, f"{ws}p/matmul_prec")
-            # x_mat (2, 32), w_mat (32, 16)
-            x_mat = r_def["x_np"].reshape(2, 32).astype(np.float64)
-            w_mat = (np.ones((32, 16), dtype=np.float32) * 0.05).astype(
-                np.float64
-            )
-            ref_gelu = 0.5 * x_mat * (1.0 + erf(x_mat / np.sqrt(2.0)))
-            ref_matmul = ref_gelu @ w_mat
-            np.testing.assert_allclose(
-                prod_val, ref_matmul, atol=1e-2, err_msg=f"{ws}p/matmul"
-            )
 
     def test_fss_preset_and_offline_replay(self):
         """Test fss preset spline gates and offline preprocessing replay."""
@@ -972,13 +864,6 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         configs = [
             ("fss", {}),
             ("wave", {}),
-            (
-                "default",
-                {
-                    "encoder.bior_defer_shift": True,
-                    "encoder.bior_scale_bits": 12,
-                },
-            ),
         ]
         for mode, ov in configs:
             with prix.cfg.temp_override({}):

@@ -239,15 +239,12 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
 
     def test_plain_bits_fit_the_share_lift_comparison(self):
         # `_lift_mod_t` compares values in [-t, t): t must fit the
-        # comparison's exact range. FSS caps it; the lift sizes its one-hot
-        # comparison to plain_bits + 2, independent of mpc.cmp_bits (the
-        # 48-bit default once broke the 52-bit plaintext).
+        # comparison's exact range. FSS caps it at fss_bits - 3; the GMW
+        # comparison covers the whole ring.
         from prix.config import cfg
 
         for mode, overrides, limit in (
-            ("default", {}, 62),  # onehot, sized by the lift
-            ("default", {"mpc.cmp": "gmw"}, 62),
-            ("default", {"mpc.cmp_bits": 32}, 62),
+            ("crypten", {}, 62),  # GMW comparison
             ("fss", {"mpc.he_linear": True}, 45),  # fss_bits 48
         ):
             with cfg.temp_override({}):
@@ -291,10 +288,9 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
         res = prix.run(_worker, world_size=2)
         np.testing.assert_allclose(res, x_plain @ W.T, atol=1e-3)
 
-    def test_he_linear_default_mode_large_outputs(self):
-        # |y| ~ 2^16.6, above the 2^13 a 46-bit plaintext (capped at
-        # cmp_bits - 2 under one-hot comparisons) allowed at f = 16. Needs the
-        # 52-bit plaintext and the lift's widened one-hot comparison.
+    def test_he_linear_beaver_mode_large_outputs(self):
+        # |y| ~ 2^16.6, above the 2^13 a 46-bit plaintext allows at f = 16.
+        # Needs the 52-bit plaintext and a lift comparison that covers it.
         import jax.numpy as jnp
 
         import prix
@@ -325,7 +321,7 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
                 cfg.mpc.he_linear = False
                 cfg.mpc.he_backend = "auto"
 
-        bits, res = prix.run(_worker, world_size=2, mode="default")
+        bits, res = prix.run(_worker, world_size=2, mode="crypten")
         self.assertEqual(bits, 52)
         np.testing.assert_allclose(res, expected, rtol=0, atol=0.05)
 

@@ -37,7 +37,7 @@ from real_weights import worker  # noqa: E402
 
 import prix  # noqa: E402
 
-# The default preset's four-window range-extended LayerNorm (inv_sqrt) as
+# PriX's four-window range-extended LayerNorm (inv_sqrt, as in fss_lut) as
 # 0th-order (Haar) window tables, applied to the other presets.
 EXT_LN = {
     "functions.inv_sqrt.method": "haar_scaled",
@@ -49,16 +49,23 @@ EXT_LN = {
 # range-extended LayerNorm's e=20 window is only exact with point samples, so
 # the curl cases sample that one table "left".
 EXT_LN_CURL = {**EXT_LN, "functions.inv_sqrt.haar_sampling": "left"}
+# fss_lut's first-order tail-safe sigmoid / tanh table, for other presets.
+TANH_SPLINE = {
+    "functions.sigmoid_tanh.method": "bior",
+    "functions.sigmoid_tanh.bior_size_bits": 9,
+    "functions.sigmoid_tanh.sigmoid_lut_max_bits": 4,
+    "functions.sigmoid_tanh.tanh_lut_max_bits": 3,
+}
 WIDE_CMP = {"mpc.fss_bits": 64}  # 64-bit instead of 48-bit FSS comparisons
 # inv_sqrt windows [24,16,8,0] instead of [20,12,6,0].
 WIDE_LN = {"functions.inv_sqrt.range_scales": [24, 16, 8, 0]}
 GEMMA_CASES = {
-    ("gemma3_270m", "default"): {
+    ("gemma3_270m", "fss_lut"): {
         "64-bit comparisons": WIDE_CMP,
         "LayerNorm range scales [24,16,8,0]": WIDE_LN,
         "both (two changes)": {**WIDE_CMP, **WIDE_LN},
     },
-    ("gemma2_2b", "default"): {
+    ("gemma2_2b", "fss_lut"): {
         "64-bit comparisons": WIDE_CMP,
         "LayerNorm range scales [24,16,8,0]": WIDE_LN,
         "both (two changes)": {**WIDE_CMP, **WIDE_LN},
@@ -66,18 +73,21 @@ GEMMA_CASES = {
 }
 CASES = {
     # (model, variant): {intended label: overrides}; stored label is live.
-    # The default preset has tail-safe GeLU/SiLU ("bior"), so the activation
-    # cases start from the LUT-only variant (`default_lutonly`).
-    ("vit_b16", "default_lutonly"): {
+    # fss_lut has tail-safe GeLU/SiLU ("bior"), so the activation cases start
+    # from the LUT-only variant (`fss_lut_lutonly`).
+    ("vit_b16", "fss_lut_lutonly"): {
         "gelu with tails": {"functions.gelu.method": "bior"},
         "gelu LUT-only over a wider table": {
             "functions.gelu.lut_max_bits": 5,
             "functions.gelu.bior_size_bits": 7,
         },
     },
-    ("smollm2_135m", "default_lutonly"): {
+    ("smollm2_135m", "fss_lut_lutonly"): {
         "silu with tails": {"functions.silu.method": "bior"}
     },
+    # Gemma 2's attention-logit soft-capping cap * tanh(x / cap).
+    ("gemma2_2b", "sigma"): {"tail-safe sigmoid/tanh spline": TANH_SPLINE},
+    ("gemma2_2b", "fusefss"): {"tail-safe sigmoid/tanh spline": TANH_SPLINE},
     ("qwen3_06b", "sigma"): {"range-extended LayerNorm": EXT_LN},
     ("qwen3_06b", "curl"): {"range-extended LayerNorm": EXT_LN_CURL},
     ("vit_b16", "curl"): {"range-extended LayerNorm": EXT_LN_CURL},
