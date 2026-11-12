@@ -99,16 +99,38 @@ Two parties, CPU, $f=16$, `BERT-base` shapes ($L=128$). Online bytes and preproc
 
 ### 2.1 `BERT-base`, per party
 <!-- generated:fss_bert_base:begin -->
-_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
+| `mode` | Nonlinearities | Rounds | Online | Key (λ=128) | CPU time | Block MAE |
+|---|---|---:|---:|---:|---:|---:|
+| `fss` | PriX FSS (1-round FuseFSS spline gates + Wave-indexed spline LUTs) | **636** | **0.42 GB** | 7.3 GB | 50.8 s | **0.0001** |
+| `fusefss` | FuseFSS 2-round spline gates (Ma et al., ICML 2026) | 648 | 0.47 GB | 20.2 GB | 77.5 s | 0.0003 |
+| `wave` | 2-round Wave (Grotto DPF + DCF) | 732 | 0.76 GB | 10.5 GB | 66.9 s | 0.0028 |
+| `sigma` | SIGMA 0th-order Haar FSS LUTs + float_lut inv_sqrt | 900 | 0.95 GB | 24.8 GB | 117.5 s | 0.0014 |
+| `curl` | Curl wavelet LUTs (one-hot) + `[EGK+20]` | 1,464 | 2.45 GB | **5.3 GB** | 62.2 s | 0.0085 |
+| `shaft` | SHAFT Fourier activations + ODE Softmax | 2,700 | 5.66 GB | 9.1 GB | 52.6 s | 0.0011 |
 <!-- generated:fss_bert_base:end -->
 
 <!-- generated:fss_claim:begin -->
-_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
+- **vs. SIGMA**: PriX's `sigma` mode reproduces SIGMA's communication and key sizes within 3% (Tables 2/5 of their paper). Against `sigma`, the `fss` preset needs **29% fewer rounds, 56% less online traffic, 71% smaller keys and 2.3× less CPU time** (block MAE 0.00011 vs. 0.0014).
 <!-- generated:fss_claim:end -->
 
 ### 2.2 Sublayers and models
 <!-- generated:fss_sublayers:begin -->
-_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
+| Benchmark | Metric | **PriX FSS** | **FuseFSS** | **Wave** | **SIGMA** | **Curl** | **SHAFT** | **Poly** |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| **GeLU `(1,128,3072)`** | rounds / online 1P | 1 / 3.1 MB | 2 / 6.3 MB | 2 / 15.7 MB | 6 / 22.1 MB | 4 / 15.7 MB | 12 / 217.1 MB | 15 / 235.9 MB |
+| | key 1P (λ=128) / time / MAE | 267 MB / 1.60 s / 1.3e-04 | 418 MB / 1.57 s / 5.4e-04 | 302 MB / 3.29 s / 2.0e-03 | 548 MB / 3.39 s / 7.6e-04 | 119 MB / 0.32 s / 2.5e-03 | 396 MB / 2.02 s / 9.8e-04 | 374 MB / 1.57 s / 9.1e-04 |
+| **Softmax `(1,12,128,128)`** | rounds / online 1P | 20 / 6.4 MB | 20 / 7.9 MB | 24 / 17.4 MB | 28 / 26.8 MB | 81 / 102.2 MB | 74 / 224.9 MB | 135 / 107.7 MB |
+| | key 1P (λ=128) / time / MAE | 298 MB / 1.41 s / 8.3e-06 | 549 MB / 2.03 s / 9.0e-06 | 527 MB / 2.51 s / 7.6e-05 | 671 MB / 3.13 s / 1.7e-05 | 217 MB / 0.87 s / 3.6e-03 | 319 MB / 1.53 s / 3.0e-04 | 169 MB / 0.81 s / 1.7e-04 |
+| **LayerNorm `(1,128,768)`** | rounds / online 1P | 10 / 4.7 MB | 10 / 4.7 MB | 11 / 4.8 MB | 14 / 4.7 MB | 12 / 4.7 MB | 63 / 4.8 MB | 49 / 4.8 MB |
+| | key 1P (λ=128) / time / MAE | 7 MB / 0.09 s / 9.9e-06 | 128 MB / 0.37 s / 9.2e-06 | 8 MB / 0.30 s / 2.8e-05 | 128 MB / 0.40 s / 5.6e-04 | 8 MB / 0.07 s / 2.2e-05 | 7 MB / 0.18 s / 9.9e-06 | 7 MB / 0.15 s / 8.8e-04 |
+| **`BERT-base` (12L, L=128)** | rounds / online 1P | 636 / 0.416 GB | 648 / 0.473 GB | 732 / 0.757 GB | 900 / 0.946 GB | 1,464 / 2.454 GB | 2,700 / 5.664 GB | 3,132 / 4.484 GB |
+| | key 1P (λ=128) / time / block MAE | 7.26 GB / 50.8 s / 0.0001 | 20.19 GB / 77.5 s / 0.0003 | 10.49 GB / 66.9 s / 0.0028 | 24.79 GB / 117.5 s / 0.0014 | 5.27 GB / 62.2 s / 0.0085 | 9.11 GB / 52.6 s / 0.0011 | 7.05 GB / 45.4 s / 0.0023 |
+| **`BERT-large` (24L, L=128)** | rounds / online 1P | 1,272 / 1.110 GB | 1,296 / 1.260 GB | 1,464 / 2.019 GB | 1,800 / 2.523 GB | 2,928 / 7.148 GB | 5,400 / 15.103 GB | 6,264 / 11.955 GB |
+| | key 1P (λ=128) / time / block MAE | 19.35 GB / 147.3 s / 0.0001 | 53.83 GB / 224.0 s / 0.0003 | 27.96 GB / 179.1 s / 0.0028 | 66.10 GB / 349.4 s / 0.0014 | 14.64 GB / 122.4 s / 0.0085 | 24.29 GB / 156.9 s / 0.0011 | 18.80 GB / 134.5 s / 0.0022 |
+| **`GPT-2` (12L, L=64)** | rounds / online 1P | 612 / 0.175 GB | 624 / 0.198 GB | 708 / 0.312 GB | 876 / 0.379 GB | 1,452 / 1.220 GB | 2,700 / 2.143 GB | 3,120 / 1.881 GB |
+| | key 1P (λ=128) / time / block MAE | 2.72 GB / 23.3 s / 0.0001 | 7.73 GB / 34.8 s / 0.0003 | 3.64 GB / 29.9 s / 0.0028 | 9.88 GB / 50.6 s / 0.0014 | 2.26 GB / 22.1 s / 0.0105 | 3.58 GB / 26.3 s / 0.0011 | 2.96 GB / 42.6 s / 0.0013 |
+| **`GPT-2` (12L, L=128)** | rounds / online 1P | 636 / 0.416 GB | 648 / 0.473 GB | 732 / 0.757 GB | 900 / 0.946 GB | 1,464 / 2.454 GB | 2,700 / 5.664 GB | 3,132 / 4.484 GB |
+| | key 1P (λ=128) / time / block MAE | 7.26 GB / 49.5 s / 0.0001 | 20.19 GB / 77.8 s / 0.0003 | 10.49 GB / 65.7 s / 0.0028 | 24.79 GB / 120.5 s / 0.0013 | 5.27 GB / 37.9 s / 0.0085 | 9.11 GB / 54.9 s / 0.0011 | 7.05 GB / 57.4 s / 0.0023 |
 <!-- generated:fss_sublayers:end -->
 
 > [!IMPORTANT]

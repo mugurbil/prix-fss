@@ -24,15 +24,15 @@ test-quick:
 test-full:
 	$(PYTHON) tests/run_tiers.py full
 
-paper-figures:
-	$(PYTHON) benchmarks/plot_paper.py
-
 accuracy-sweep:
 	JAX_PLATFORMS=cpu $(PYTHON) benchmarks/accuracy_sweep.py
 
 # paper tables from benchmarks/results: refuses results without provenance or with an insecure PRG
 tables:
 	PYTHONPATH=. $(PYTHON) benchmarks/make_tables.py
+
+figures:
+	$(PYTHON) benchmarks/plot_paper.py
 
 # every study stage in SMOKE mode (< 5 min each); results go to /tmp
 studies-smoke:
