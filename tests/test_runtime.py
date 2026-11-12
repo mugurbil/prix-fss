@@ -7,7 +7,7 @@
 
 """
 Regression tests for the runtime (communicators, TLS / session binding, network
-emulation, communication counters, PeerCommunicator collectives, RSS3Share,
+emulation, communication counters, PeerCommunicator collectives,
 speculative benchmark_overlap and core pinning).
 """
 
@@ -821,49 +821,6 @@ class TestPeerCommunicator(unittest.TestCase):
         self.assertIsNone(out[1][2])
         self.assertEqual(out[1][3], 7)
         self.assertTrue(all(q.empty() for q in chans.values()))
-
-
-# -------------------------------------------------------------------- RSS3Share
-def _rss3_party():
-    from prix import security
-
-    try:
-        security.RSS3Share.share_from_plain(np.ones(2, np.float32), src=0)
-        disabled = False
-    except RuntimeError:
-        disabled = True
-    security.enable_experimental_rss3()
-    x_np = np.array([1.5, -2.0, 3.25, 0.5], dtype=np.float32)
-    y_np = np.array([1.25, -0.5, 0.75, -1.5], dtype=np.float32)
-    x = security.RSS3Share.share_from_plain(x_np, src=0)
-    y = security.RSS3Share.share_from_plain(y_np, src=1)
-    z = (
-        (x * y) * y
-    ) * y + x  # depth 3: local truncation would wrap after depth 1
-    z_plain = np.asarray(z.reconstruct())
-    zero = security.RSS3Share.share_from_plain(np.zeros(256, np.float32), src=0)
-    high = float(
-        np.mean(np.abs(np.asarray(zero.s0)) > 2**40)
-    )  # full-width masks
-    return (
-        disabled,
-        float(np.max(np.abs(z_plain - (x_np * y_np**3 + x_np)))),
-        high,
-    )
-
-
-class TestRSS3(unittest.TestCase):
-    def test_full_width_masks_and_deep_products(self):
-        disabled, err, high = prix.run(
-            _rss3_party,
-            world_size=3,
-            mode="crypten",
-            transport="tcp",
-            timeout=300,
-        )
-        self.assertTrue(disabled, "RSS3Share must be opt-in")
-        self.assertLess(err, 1e-3)
-        self.assertGreater(high, 0.9)
 
 
 # --------------------------------------------------------- speculative decoding

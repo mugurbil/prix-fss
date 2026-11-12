@@ -40,7 +40,7 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 | `prix/nn/`, `prix/optim/`, `prix/autograd.py`, `prix/gradients.py` | Modules, PyTorch/JAX converters, generation, sharding, training |
 | `prix/he/` | RNS-BFV linear layers (`mpc.he_linear`) |
 | `prix/pipeline.py`, `prix/sharding.py`, `prix/profiling.py`, `prix/ringprobe.py` | Micro-batch pipelining, device sharding, profiling, ring-width probes |
-| `prix/security.py` | Transcript audit (debug only) and experimental RSS3 |
+| `prix/security.py` | Transcript audit and Beaver sacrifice check (debug only) |
 | `prix/config/` | Preset YAML files and the config loader |
 | `benchmarks/` | Study drivers, `provenance.py`, `make_tables.py`, committed `results/` |
 | `baselines/` | External comparisons (SIGMA, SPU/PUMA, SHAFT); see its README |
@@ -71,7 +71,7 @@ Do not weaken these for convenience, including in tests or benchmarks:
 - PRGs are cryptographic with 128-bit OS-entropy seeds (`auto`, `aes128-ni`, `chacha12`, `siphash24`; FSS trees also `chacha20`); every other PRG is rejected, including tags agreed with peers; an explicit AES request without AES-NI raises rather than falling back.
 - Insecure local truncation (`encoder.truncation: "crypten"`, `encoder.lut_indexing: "crypten"`, `encoder.lut_shift: "local"`) is unconditionally rejected, and `encoder.lut_indexing` accepts only the interactive methods in `prix.LUT_INDEXING_METHODS`. PriX uses interactive truncation: `trunc_pr: "egk"` (secure only under Curl's cutoff-revealing functionality; Li et al. 2023 show it misses the standard one) or `"sigma_ars"` (standard, 2 parties). Don't describe `egk` as secure without naming that functionality.
 - Offline bundles are single-use. The transport stays pickle-free, multi-host TCP requires rank-bound TLS (`tls=False` is an explicit, recorded opt-in), and TLS covers the dealer too.
-- Describe guarantees as semi-honest with a non-colluding dealer. `malicious_audit`, `active_security` and RSS3 are not malicious security.
+- Describe guarantees as semi-honest with a non-colluding dealer. `malicious_audit` and `active_security` are not malicious security.
 - A protocol must keep its faithful online cost (rounds and bytes) under all four dealer modes (`online`, `offline`, `files`, `simulated`); parity has a regression test.
 
 ## Numbers and benchmarks
