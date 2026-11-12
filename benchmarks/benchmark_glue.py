@@ -61,7 +61,7 @@ Usage:
   JAX_PLATFORMS=cpu .venv/bin/python3 benchmarks/benchmark_glue.py \
       --models bert_tiny_sst2 --max-samples 64
   JAX_PLATFORMS=cpu .venv/bin/python3 benchmarks/benchmark_glue.py \
-      --models bert_base_mrpc --max-samples 0 --variants default,sigma_ext \
+      --models bert_base_mrpc --max-samples 0 --variants default,sigma \
       --per-layer-all --shard-index 0 --num-shards 4 \
       --out-dir benchmarks/results/glue_full
 """

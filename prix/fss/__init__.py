@@ -127,9 +127,9 @@ from prix.fss.wave import _map_chunks
 from prix.fss.wave import _tfp_gated_wave_key_jit
 from prix.fss.wave import _tfp_wave_key_jit
 from prix.fss.wave import _unpack_gated_wave_key
-from prix.fss.wave import _wave_bior_prob_r1_jit
 from prix.fss.wave import _wave_bior_r1_jit
 from prix.fss.wave import _wave_bior_r2_jit
+from prix.fss.wave import _wave_bior_tr_r1_jit
 from prix.fss.wave import _wave_haar_r1_jit
 from prix.fss.wave import _wave_haar_r2_jit
 from prix.fss.wave import fss_gated_lut

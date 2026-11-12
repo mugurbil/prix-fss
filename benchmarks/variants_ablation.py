@@ -20,8 +20,6 @@ Groups:
     matched sizes (left / mean sampled), no range extension, no tail gating,
     clipping instead of gating;
   * FSS attribution: fss_lut, fss with default's tables as FSS LUTs;
-  * SIGMA attribution: SIGMA + range-extended LayerNorm, + first-order tables,
-    + 48-bit comparisons and EGK truncation;
   * paper configurations: sigma_paper (SIGMA's published settings) and puma
     (PUMA / BumbleBee's approximations on top of `poly`).
 
@@ -44,33 +42,6 @@ _DEFAULT_HAAR = {
     # = bior_size_bits 12 (default.yaml's haar_size_bits is 16).
     "functions.inv_sqrt.haar_size_bits": 12,
 }
-
-# SIGMA + the default preset's four-window LayerNorm, 0th-order (Haar) tables.
-_SIGMA_EXT = {
-    "functions.inv_sqrt.method": "haar_scaled",
-    "functions.inv_sqrt.lut_max_bits": 16,
-    "functions.inv_sqrt.haar_size_bits": 12,
-    "functions.inv_sqrt.range_scales": [20, 12, 6, 0],
-}
-
-# sigma_ext with first-order Chebyshev-node tables of SIGMA's haar table sizes.
-_SIGMA_EXT_BIOR = dict(
-    _SIGMA_EXT,
-    **{
-        "encoder.wavelet_method": "minimax",
-        "functions.inv_sqrt.method": "bior_scaled",
-        "functions.inv_sqrt.bior_size_bits": 12,
-        "functions.gelu.method": "bior",
-        "functions.gelu.bior_size_bits": 8,
-        "functions.silu.method": "bior",
-        "functions.silu.bior_size_bits": 10,
-        "functions.reciprocal.method": "bior",
-        "functions.reciprocal.bior_size_bits": 10,
-        "functions.sigmoid_tanh.method": "bior",
-        "functions.sigmoid_tanh.bior_size_bits": 8,
-        # exp stays SIGMA's "split" nExp (exact on its quantised grid)
-    },
-)
 
 # fss with the default preset's tables in place of its spline gates: the same
 # first-order Chebyshev-node tables as `default`, evaluated as Wave-indexed
@@ -148,26 +119,6 @@ ABLATION_VARIANTS = {
         "(3-round tail-safe GeLU/SiLU) instead of FuseFSS spline gates: "
         "the same tables as default, so default vs fss_lut isolates "
         "Beaver/one-hot vs FSS indexing",
-    ),
-    # ---------------- SIGMA attribution ----------------
-    "sigma_ext": (
-        "sigma",
-        dict(_SIGMA_EXT),
-        "SIGMA + the default preset's four-window range-extended LayerNorm "
-        "([20, 12, 6, 0], 2^12-entry point-sampled 0th-order window tables)",
-    ),
-    "sigma_ext_bior": (
-        "sigma",
-        dict(_SIGMA_EXT_BIOR),
-        "sigma_ext with first-order Chebyshev-node tables of the same sizes "
-        "(GeLU, SiLU, reciprocal, sigmoid, inv_sqrt windows); exp stays "
-        "SIGMA's split nExp",
-    ),
-    "sigma_ext_fss48": (
-        "sigma",
-        dict(_SIGMA_EXT, **{"mpc.fss_bits": 48, "encoder.trunc_pr": "egk"}),
-        "sigma_ext with 48-bit comparisons and EGK TruncPr (the two remaining "
-        "non-table differences to default)",
     ),
     # ---------------- paper-configuration presets ----------------
     "sigma_paper": (

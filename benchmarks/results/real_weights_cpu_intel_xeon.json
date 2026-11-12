@@ -1427,7 +1427,7 @@
      },
      "timing": "inline Gen + online (simulated dealer)"
     },
-    "wave_det": {
+    "wave": {
      "mae": 0.040289725700566235,
      "max_err": 9.768585205078125,
      "nmae": 0.007201572829612479,
@@ -1888,7 +1888,7 @@
         }
        }
       },
-      "variant": "wave_det",
+      "variant": "wave",
       "overrides": {},
       "model": "gemma3_270m",
       "layer": 2,
@@ -5681,7 +5681,7 @@
      },
      "timing": "inline Gen + online (simulated dealer)"
     },
-    "wave_det": {
+    "wave": {
      "mae": 1.9156532322646853,
      "max_err": 11936.42805480957,
      "nmae": 0.07639096936685381,
@@ -6142,7 +6142,7 @@
         }
        }
       },
-      "variant": "wave_det",
+      "variant": "wave",
       "overrides": {},
       "model": "gemma3_270m",
       "layer": 6,
@@ -9935,7 +9935,7 @@
      },
      "timing": "inline Gen + online (simulated dealer)"
     },
-    "wave_det": {
+    "wave": {
      "mae": 2.6135874479528867,
      "max_err": 897.7241058349609,
      "nmae": 0.016690964883936368,
@@ -10396,7 +10396,7 @@
         }
        }
       },
-      "variant": "wave_det",
+      "variant": "wave",
       "overrides": {},
       "model": "gemma3_270m",
       "layer": 12,
@@ -14254,7 +14254,7 @@
      },
      "timing": "inline Gen + online (simulated dealer)"
     },
-    "wave_det": {
+    "wave": {
      "mae": 0.012954626081760049,
      "max_err": 0.3728485107421875,
      "nmae": 0.012577685708373466,
@@ -14712,7 +14712,7 @@
         }
        }
       },
-      "variant": "wave_det",
+      "variant": "wave",
       "overrides": {},
       "model": "gemma2_2b",
       "layer": 2,
@@ -18481,7 +18481,7 @@
      },
      "timing": "inline Gen + online (simulated dealer)"
     },
-    "wave_det": {
+    "wave": {
      "mae": 0.020239184232711968,
      "max_err": 16.692062377929688,
      "nmae": 0.017799345648097462,
@@ -18939,7 +18939,7 @@
         }
        }
       },
-      "variant": "wave_det",
+      "variant": "wave",
       "overrides": {},
       "model": "gemma2_2b",
       "layer": 6,
@@ -22708,7 +22708,7 @@
      },
      "timing": "inline Gen + online (simulated dealer)"
     },
-    "wave_det": {
+    "wave": {
      "mae": 0.042804144624067675,
      "max_err": 31.856399536132812,
      "nmae": 0.02274611777906219,
@@ -23166,7 +23166,7 @@
         }
        }
       },
-      "variant": "wave_det",
+      "variant": "wave",
       "overrides": {},
       "model": "gemma2_2b",
       "layer": 12,
@@ -26937,7 +26937,7 @@
      },
      "timing": "inline Gen + online (simulated dealer)"
     },
-    "wave_det": {
+    "wave": {
      "mae": 0.0895622966332823,
      "max_err": 6585.683517456055,
      "nmae": 0.280065246553123,
@@ -27395,7 +27395,7 @@
         }
        }
       },
-      "variant": "wave_det",
+      "variant": "wave",
       "overrides": {},
       "model": "qwen3_06b",
       "layer": 2,
@@ -31173,7 +31173,7 @@
      },
      "timing": "inline Gen + online (simulated dealer)"
     },
-    "wave_det": {
+    "wave": {
      "mae": 0.008731003068341181,
      "max_err": 0.08656120300292969,
      "nmae": 0.01685679306420466,
@@ -31634,7 +31634,7 @@
         }
        }
       },
-      "variant": "wave_det",
+      "variant": "wave",
       "overrides": {},
       "model": "qwen3_06b",
       "layer": 6,
@@ -35427,7 +35427,7 @@
      },
      "timing": "inline Gen + online (simulated dealer)"
     },
-    "wave_det": {
+    "wave": {
      "mae": 0.011302832132461305,
      "max_err": 0.14941024780273438,
      "nmae": 0.011842654558558447,
@@ -35888,7 +35888,7 @@
         }
        }
       },
-      "variant": "wave_det",
+      "variant": "wave",
       "overrides": {},
       "model": "qwen3_06b",
       "layer": 12,
@@ -39674,7 +39674,7 @@
      },
      "timing": "inline Gen + online (simulated dealer)"
     },
-    "wave_det": {
+    "wave": {
      "mae": 0.04007252760711961,
      "max_err": 1.043914794921875,
      "nmae": 0.025549476554663685,
@@ -40132,7 +40132,7 @@
         }
        }
       },
-      "variant": "wave_det",
+      "variant": "wave",
       "overrides": {},
       "model": "smollm2_135m",
       "layer": 2,
@@ -43901,7 +43901,7 @@
      },
      "timing": "inline Gen + online (simulated dealer)"
     },
-    "wave_det": {
+    "wave": {
      "mae": 0.04852272609907181,
      "max_err": 0.49135589599609375,
      "nmae": 0.022725452687498274,
@@ -44359,7 +44359,7 @@
         }
        }
       },
-      "variant": "wave_det",
+      "variant": "wave",
       "overrides": {},
       "model": "smollm2_135m",
       "layer": 6,
@@ -48137,7 +48137,7 @@
      },
      "timing": "inline Gen + online (simulated dealer)"
     },
-    "wave_det": {
+    "wave": {
      "mae": 0.05547687876752308,
      "max_err": 0.6363182067871094,
      "nmae": 0.016906790854570312,
@@ -48598,7 +48598,7 @@
         }
        }
       },
-      "variant": "wave_det",
+      "variant": "wave",
       "overrides": {},
       "model": "smollm2_135m",
       "layer": 12,
@@ -52381,7 +52381,7 @@
      },
      "timing": "inline Gen + online (simulated dealer)"
     },
-    "wave_det": {
+    "wave": {
      "mae": 0.009865935142073711,
      "max_err": 0.07396268844604492,
      "nmae": 0.009127929461451008,
@@ -52839,7 +52839,7 @@
         }
        }
       },
-      "variant": "wave_det",
+      "variant": "wave",
       "overrides": {},
       "model": "vit_b16",
       "layer": 2,
@@ -56605,7 +56605,7 @@
      },
      "timing": "inline Gen + online (simulated dealer)"
     },
-    "wave_det": {
+    "wave": {
      "mae": 0.32881588654947885,
      "max_err": 491.95631408691406,
      "nmae": 0.1641544560108095,
@@ -57063,7 +57063,7 @@
         }
        }
       },
-      "variant": "wave_det",
+      "variant": "wave",
       "overrides": {},
       "model": "vit_b16",
       "layer": 6,

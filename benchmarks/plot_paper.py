@@ -68,7 +68,6 @@ PALETTE = {
     "fusefss": "#e7298a",
     "wave": "#0099cc",  # Cyan / Blue
     "sigma": "#d95f02",  # Vermillion
-    "sigma_ext": "#ff7f00",  # Orange
     "curl": "#2ca02c",  # Green
     "shaft": "#9467bd",  # Purple
     "poly": "#17becf",  # Sky blue
@@ -120,8 +119,8 @@ def plot_fig1_teaser():
 
     # Panel (a): Protocol trade-off space on BERT-base block
     presets_a = [
-        ("fss", "PriX FSS", PALETTE["fss"]),
         ("default", "PriX default", PALETTE["default"]),
+        ("fss", "PriX FSS", PALETTE["fss"]),
         ("fusefss", "FuseFSS", PALETTE["fusefss"]),
         ("wave", "Wave", PALETTE["wave"]),
         ("sigma", "SIGMA", PALETTE["sigma"]),
@@ -347,11 +346,10 @@ def plot_fig4_fss_landscape():
     fss_cpu = load_json("fss_modes_cpu.json")
 
     presets = [
-        ("wave", "Wave", PALETTE["wave"]),
         ("default", "PriX default", PALETTE["default"]),
-        ("fusefss", "FuseFSS", PALETTE["fusefss"]),
         ("fss", "PriX FSS", PALETTE["fss"]),
-        ("sigma_ext", "SIGMA-ext", PALETTE["sigma_ext"]),
+        ("fusefss", "FuseFSS", PALETTE["fusefss"]),
+        ("wave", "Wave", PALETTE["wave"]),
         ("sigma", "SIGMA", PALETTE["sigma"]),
         ("curl", "Curl", PALETTE["curl"]),
         ("shaft", "SHAFT", PALETTE["shaft"]),
@@ -505,8 +503,8 @@ def plot_fig4_fss_landscape():
         "fss": (_blk_rds("fss", 55), 94.5, "PriX FSS", PALETTE["fss"]),
         "wave": (_blk_rds("wave", 61), 43.0, "Wave", PALETTE["wave"]),
         "sigma": (_blk_rds("sigma", 75), 44.5, "SIGMA", PALETTE["sigma"]),
-        "shaft": (_blk_rds("shaft", 211), 46.9, "SHAFT", PALETTE["shaft"]),
         "curl": (_blk_rds("curl", 122), 44.5, "Curl", PALETTE["curl"]),
+        "shaft": (_blk_rds("shaft", 211), 46.9, "SHAFT", PALETTE["shaft"]),
     }
 
     ax2.axhspan(90, 100, color="#d9f0a3", alpha=0.35, zorder=1)
@@ -640,10 +638,9 @@ def plot_fig5_network():
 
     candidate_presets = [
         ("default", "PriX default", PALETTE["default"]),
-        ("fusefss", "FuseFSS", PALETTE["fusefss"]),
         ("fss", "PriX FSS", PALETTE["fss"]),
+        ("fusefss", "FuseFSS", PALETTE["fusefss"]),
         ("wave", "Wave", PALETTE["wave"]),
-        ("sigma_ext", "SIGMA-ext", PALETTE["sigma_ext"]),
         ("sigma", "SIGMA", PALETTE["sigma"]),
         ("curl", "Curl", PALETTE["curl"]),
         ("shaft", "SHAFT", PALETTE["shaft"]),
@@ -714,8 +711,8 @@ def plot_fig6_real_weights():
 
     presets = [
         ("default", "PriX def."),
-        ("fusefss", "FuseFSS"),
         ("fss", "PriX FSS"),
+        ("fusefss", "FuseFSS"),
         ("wave", "Wave"),
         ("sigma", "SIGMA"),
         ("curl", "Curl"),

@@ -280,7 +280,7 @@ def _tfp_wave_prep_jit(
             is_rank0, jnp.stack([U, IP, C], axis=0), jnp.int64(0)
         )
         return alpha_full, k0_dpf, k1_dpf, r_sh, s_dpf, bvr_sh
-    elif mode == "bior_prob":
+    elif mode == "bior_tr":
         glob_raw = _prg_raw(s_glob, c_glob, (9, n))
         r_i64 = glob_raw[0]
         r_u = jax.lax.bitcast_convert_type(r_i64, jnp.uint64)
@@ -385,7 +385,7 @@ def _tfp_wave_key_impl(
         alpha_full, k0_dpf, k1_dpf, r_sh, s_dpf, bvr_sh = prep
         cw_dpf = dpf_gen_jit(alpha_full, k0_dpf, k1_dpf, J_i + jd_i)
         return r_sh, s_dpf, cw_dpf, bvr_sh
-    elif mode == "bior_prob":
+    elif mode == "bior_tr":
         r_J, k0_dpf, k1_dpf, r_sh, s_dpf, bvr_sh = prep
         cw_dpf = dpf_gen_jit(r_J, k0_dpf, k1_dpf, J_i)
         return r_sh, s_dpf, cw_dpf, bvr_sh
@@ -1286,7 +1286,7 @@ def _wave_bior_r1_jit(
 
 
 @_fss_jit(static_argnames=("J",), eager_aes=False)
-def _bior_prob_r1_tail_jit(
+def _bior_tr_r1_tail_jit(
     p: jnp.ndarray,
     table_2d: jnp.ndarray,
     x_lsb_sh: jnp.ndarray,
@@ -1320,7 +1320,7 @@ def _bior_prob_r1_tail_jit(
     )
 
 
-def _wave_bior_prob_r1_jit(
+def _wave_bior_tr_r1_jit(
     x_open: jnp.ndarray,
     x_lsb_sh: jnp.ndarray,
     s_dpf: jnp.ndarray,
@@ -1338,7 +1338,7 @@ def _wave_bior_prob_r1_jit(
         x_J, z_lo, s_dpf, cw_dpf, int(party_id), int(J), 0
     )
     div0, div1, exact_c0, zero_c1 = _bior_scale_params(j_depth, s)
-    return _bior_prob_r1_tail_jit(
+    return _bior_tr_r1_tail_jit(
         p,
         table_2d,
         x_lsb_sh,
@@ -1614,11 +1614,11 @@ def wave_bior_lut(x, luts, truncation):
         x_high_sh = _fss.sigma_tr_trunc(x, j_depth).share.reshape(-1)
         x_lsb_sh = x_flat - (x_high_sh << jnp.int64(j_depth))
         r_sh, s_dpf, cw_dpf, bvr_sh = dealer.generate_wave_key(
-            shape, J=J, j_depth=0, mode="bior_prob", device=x.device
+            shape, J=J, j_depth=0, mode="bior_tr", device=x.device
         )
         x_open = comm.get().all_reduce(r_sh - x_high_sh, op="sum")
         hat_4_sh = _eval_windows(
-            lambda xo, xl, sd, cw, b, tbl: _wave_bior_prob_r1_jit(
+            lambda xo, xl, sd, cw, b, tbl: _wave_bior_tr_r1_jit(
                 xo, xl, sd, cw, tbl, b, party_id, J, j_depth, s_out
             ),
             [x_open, x_lsb_sh, s_dpf, cw_dpf, bvr_sh],
@@ -1723,7 +1723,7 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
             cw_dpf_lut,
             bvr_sh_lut,
         ) = dealer.generate_wave_key(
-            shape, J=J, j_depth=0, mode="bior_prob", device=x.device
+            shape, J=J, j_depth=0, mode="bior_tr", device=x.device
         )
         (
             r_in_cmp_sh,
@@ -1754,7 +1754,7 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
             nbits,
         )
         hat_lut_sh = _map_chunks(
-            lambda xo, xl, sd, cw, b: _wave_bior_prob_r1_jit(
+            lambda xo, xl, sd, cw, b: _wave_bior_tr_r1_jit(
                 xo, xl, sd, cw, lut_jax, b, party_id, J, j_depth, s_out
             ),
             n_per,
@@ -2213,7 +2213,7 @@ def fss_multi_lut_and_lt(
                 cw_dpf_lut,
                 bvr_sh_lut,
             ) = dealer.generate_wave_key(
-                shape_xs, J=J, j_depth=0, mode="bior_prob", device=xs.device
+                shape_xs, J=J, j_depth=0, mode="bior_tr", device=xs.device
             )
             wave_r1_input = r_sh_lut - x_high_sh
         else:
@@ -2286,7 +2286,7 @@ def fss_multi_lut_and_lt(
     if kind == "bior":
         if cfg.encoder.lut_indexing == "sigma":
             hat_lut_sh = _eval_windows(
-                lambda xo, xl, sd, cw, b, tbl: _wave_bior_prob_r1_jit(
+                lambda xo, xl, sd, cw, b, tbl: _wave_bior_tr_r1_jit(
                     xo, xl, sd, cw, tbl, b, party_id, J, j_depth, s_out
                 ),
                 [x_open_lut, x_lsb_sh, s_dpf_lut, cw_dpf_lut, bvr_sh_lut],

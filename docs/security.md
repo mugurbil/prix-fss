@@ -38,7 +38,7 @@
 
 ## Truncation security
 
-Local share truncation as in SecureML and CrypTen (`encoder.truncation: "crypten"`, `encoder.lut_indexing: "crypten"` or `"wave_prob"`, `encoder.lut_shift: "local"`) has each party shift its own share without communication. It fails with probability about $|x|/2^{64}$ per element (a catastrophic wrap-around), and both the wrap and the rounding are fixed by the secret together with one party's share, so the protocol is not simulatable. PriX rejects these settings unconditionally, in every preset and runtime option.
+Local share truncation as in SecureML and CrypTen (`encoder.truncation: "crypten"`, `encoder.lut_indexing: "crypten"`, `encoder.lut_shift: "local"`) has each party shift its own share without communication. It fails with probability about $|x|/2^{64}$ per element (a catastrophic wrap-around), and both the wrap and the rounding are fixed by the secret together with one party's share, so the protocol is not simulatable. PriX rejects these settings unconditionally, in every preset and runtime option, and `encoder.lut_indexing` accepts only the interactive methods `exact`, `egk`, `wave`, `sigma` and `fission`.
 
 `encoder.trunc_pr` selects the interactive truncation behind every product rescaling (`encoder.truncation: "egk"`), `Array.div(int)` and `encoder.lut_shift: "exact"`. The two choices realize different ideal functionalities:
 

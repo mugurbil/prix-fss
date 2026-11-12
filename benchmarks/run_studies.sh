@@ -18,10 +18,10 @@
 #                    gpt2_64, gpt2_128}, primitives + sublayers, 10 repeats, inline and online-only,
 #                    plus measured 12-layer bert_base_full                                       (~10 h)
 #   ablation         default-mode ablation variants (benchmarks/variants_ablation.py,
-#                    numerics WP) + sigma/sigma_ext/default_lutonly on bert_base and bert_base_full,
+#                    numerics WP) + sigma/default_lutonly on bert_base and bert_base_full,
 #                    3 sessions x 10 repeats; GLUE per-layer drift                                (~2 d)
 #   glue_full        full GLUE validation sets (MRPC 408, SST-2 872, MNLI-m 9815) for default,
-#                    fss, fusefss, sigma_ext, crypten, 4 shards x 6 pinned cores, resumable   (~4-5 d)
+#                    fss, fusefss, sigma, crypten, 4 shards x 6 pinned cores, resumable   (~4-5 d)
 #   glue_subset1000  stratified seeded 1000-example subsets (MRPC/SST-2: full split) for
 #                    wave, sigma, curl, shaft, poly                                          (~1.7 d)
 #   prg              {aes128, chacha12} (+ chacha20 if INCLUDE_CHACHA20=1) x {default, fss,
@@ -87,7 +87,7 @@ ablation_variants() {  # default-mode ablation variants defined by the numerics 
 import sys
 sys.path.insert(0, "benchmarks")
 import benchmark_fss_modes as b
-print(",".join(dict.fromkeys(["default", "fss", "default_lutonly", "sigma", "sigma_ext", *b.NUMERICS_ABLATION])))
+print(",".join(dict.fromkeys(["default", "fss", "default_lutonly", "sigma", *b.NUMERICS_ABLATION])))
 EOF
 }
 
@@ -268,8 +268,7 @@ stage_real_weights() {
   "$PY" benchmarks/real_weights.py --models moonlight_16b --layers 1 --seq 32 --variants default,fss,fusefss,sigma,curl,crypten \
     --repeats 3 --online-only $PRG_FLAGS $LOADF --out "$OUT/real_weights_moe_cpu_${CPU}.json" || return 1
   "$PY" benchmarks/real_weights_attribution.py $PRG_FLAGS --out "$OUT/real_weights_attribution_cpu_${CPU}.json" || return 1
-  "$PY" benchmarks/real_weights_attribution.py --gemma $PRG_FLAGS --out "$OUT/real_weights_attribution_gemma_cpu_${CPU}.json" || return 1
-  "$PY" benchmarks/real_weights_attribution.py --sigma-gemma2 $PRG_FLAGS --out "$OUT/real_weights_attribution_sigma_gemma2_cpu_${CPU}.json"
+  "$PY" benchmarks/real_weights_attribution.py --gemma $PRG_FLAGS --out "$OUT/real_weights_attribution_gemma_cpu_${CPU}.json"
 }
 
 stage_network() {

@@ -164,7 +164,7 @@ cpu_model: `Intel(R) Xeon(R) CPU @ 2.20GHz` · gpu_model: `NVIDIA A100-SXM4-40GB
 
 ## 2. FSS and wavelet modes: default, Wave, SIGMA, Curl, SHAFT
 
-Two parties, CPU, $f=16$, `BERT-base` shapes ($L=128$). Online bytes and preprocessing key bytes are **per party**; key bytes count seed correction words at $\lambda=128$ (16 B per DPF level, as SIGMA/Orca do) so they are comparable with SIGMA's Table 2, which PriX's `sigma` mode reproduces within 3–4 % for GeLU/SiLU/`inv_sqrt` (11 % for the reciprocal's online bytes). `sigma_ext` is SIGMA with the default preset's range-extended `inv_sqrt`, so that the block-error gap between `sigma` and `default` can be attributed to LayerNorm input range rather than protocol. Script: `benchmarks/benchmark_fss_modes.py`.
+Two parties, CPU, $f=16$, `BERT-base` shapes ($L=128$). Online bytes and preprocessing key bytes are **per party**; key bytes count seed correction words at $\lambda=128$ (16 B per DPF level, as SIGMA/Orca do) so they are comparable with SIGMA's Table 2, which PriX's `sigma` mode reproduces within 3–4 % for GeLU/SiLU/`inv_sqrt` (11 % for the reciprocal's online bytes). Script: `benchmarks/benchmark_fss_modes.py`.
 
 > [!WARNING]
 > Latencies use a **simulated dealer** (`mpc.dealer: "simulated"`, explicitly opted in by the benchmark drivers; PriX refuses it otherwise): both parties expand the same PRG seeds, so FSS correction words, Beaver tuples and masks are derived locally and **no key material is transmitted**. Key *generation* runs inline and **is included** in the times (key *transfer* is not); `--online-only` times only the online phase (record & replay, `prix.dealer`). This is analogous to CrypTen's `TrustedFirstParty`; it is **not a secure deployment**, and SIGMA's published *GPU* latencies include host→device key transfer; do not compare device-local PriX timings against them. The key column is what a real dealer would have to send (`prix.dealer.get_preproc_stats()`), and it exceeds the online traffic by 8–14× for every FSS scheme.
@@ -175,9 +175,9 @@ Two parties, CPU, $f=16$, `BERT-base` shapes ($L=128$). Online bytes and preproc
 |---|---|---:|---:|---:|---:|---:|
 | `default` | first-order spline FSS tables + SIGMA Truncate-Reduce + `[EGK+20]` | 948 | 0.95 GB | 20.5 GB | 40.2 s | 0.0002 |
 | `fss` | PriX FSS (1-round FuseFSS spline gates + Wave-indexed spline LUTs) | **660** | **0.42 GB** | 6.9 GB | 30.0 s | **0.0001** |
+| `fusefss` | FuseFSS 2-round spline gates (Ma et al., ICML 2026) | 756 | 0.47 GB | 20.1 GB | 34.6 s | 0.0008 |
 | `wave` | 2-round Wave (Grotto DPF + DCF) | 732 | 0.76 GB | 10.5 GB | 30.8 s | 0.0028 |
 | `sigma` | SIGMA 0th-order Haar FSS LUTs + float_lut inv_sqrt | 900 | 0.95 GB | 24.8 GB | 52.6 s | 0.0014 |
-| `fusefss` | FuseFSS 2-round spline gates (Ma et al., ICML 2026) | 756 | 0.47 GB | 20.1 GB | 34.6 s | 0.0008 |
 | `curl` | Curl wavelet LUTs (one-hot) + `[EGK+20]` | 1,464 | 2.45 GB | **5.3 GB** | **18.6 s** | 0.0084 |
 | `shaft` | SHAFT Fourier activations + ODE Softmax | 2,532 | 2.44 GB | 18.8 GB | 43.2 s | 0.0011 |
 <!-- generated:fss_bert_base:end -->
@@ -188,62 +188,62 @@ Two parties, CPU, $f=16$, `BERT-base` shapes ($L=128$). Online bytes and preproc
 
 ### 2.2 Sublayers and models
 <!-- generated:fss_sublayers:begin -->
-| Benchmark | Metric | **PriX default** | **PriX FSS** | **Wave** | **SIGMA** | **FuseFSS** | **Curl** | **SHAFT** |
+| Benchmark | Metric | **PriX default** | **PriX FSS** | **FuseFSS** | **Wave** | **SIGMA** | **Curl** | **SHAFT** |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| **GeLU `(1,128,3072)`** | rounds / online 1P | 7 / 29.8 MB | 1 / 3.1 MB | 2 / 15.7 MB | 6 / 22.1 MB | 2 / 6.3 MB | 4 / 15.7 MB | 5 / 17.1 MB |
-| | key 1P (λ=128) / time / MAE | 1041 MB / 1.82 s / 1.3e-04 | 236 MB / 0.65 s / 1.3e-04 | 302 MB / 0.85 s / 2.0e-03 | 548 MB / 1.58 s / 7.6e-04 | 418 MB / 0.72 s / 5.4e-04 | 119 MB / 0.18 s / 2.5e-03 | 846 MB / 1.44 s / 9.8e-04 |
-| **Softmax `(1,12,128,128)`** | rounds / online 1P | 29 / 19.5 MB | 20 / 6.4 MB | 24 / 17.4 MB | 28 / 26.8 MB | 21 / 7.9 MB | 81 / 102.2 MB | 67 / 156.2 MB |
-| | key 1P (λ=128) / time / MAE | 588 MB / 1.05 s / 7.9e-06 | 296 MB / 0.81 s / 8.3e-06 | 527 MB / 1.04 s / 7.6e-05 | 671 MB / 1.42 s / 1.7e-05 | 545 MB / 0.90 s / 1.6e-05 | 221 MB / 0.50 s / 3.6e-03 | 680 MB / 1.47 s / 3.0e-04 |
-| **LayerNorm `(1,128,768)`** | rounds / online 1P | 15 / 4.8 MB | 11 / 4.7 MB | 11 / 4.8 MB | 14 / 4.7 MB | 14 / 4.7 MB | 12 / 4.7 MB | 63 / 4.8 MB |
-| | key 1P (λ=128) / time / MAE | 24 MB / 0.09 s / 1.1e-05 | 7 MB / 0.33 s / 8.6e-06 | 8 MB / 0.15 s / 2.8e-05 | 128 MB / 0.20 s / 5.6e-04 | 128 MB / 0.20 s / 5.6e-04 | 8 MB / 0.05 s / 2.3e-05 | 7 MB / 0.14 s / 9.9e-06 |
-| **`BERT-base` (12L, L=128)** | rounds / online 1P | 948 / 0.951 GB | 660 / 0.417 GB | 732 / 0.757 GB | 900 / 0.946 GB | 756 / 0.473 GB | 1,464 / 2.454 GB | 2,532 / 2.439 GB |
-| | key 1P (λ=128) / time / block MAE | 20.49 GB / 40.2 s / 0.0002 | 6.86 GB / 30.0 s / 0.0001 | 10.49 GB / 30.8 s / 0.0028 | 24.79 GB / 52.6 s / 0.0014 | 20.15 GB / 34.6 s / 0.0008 | 5.31 GB / 18.6 s / 0.0084 | 18.84 GB / 43.2 s / 0.0011 |
-| **`BERT-large` (24L, L=128)** | rounds / online 1P | 1,896 / 2.534 GB | 1,320 / 1.112 GB | 1,464 / 2.019 GB | 1,800 / 2.523 GB | 1,512 / 1.261 GB | 2,928 / 7.148 GB | 5,064 / 6.502 GB |
-| | key 1P (λ=128) / time / block MAE | 54.36 GB / 107.7 s / 0.0002 | 18.29 GB / 77.1 s / 0.0001 | 27.96 GB / 82.8 s / 0.0028 | 66.10 GB / 139.7 s / 0.0014 | 53.71 GB / 94.3 s / 0.0008 | 14.76 GB / 57.5 s / 0.0084 | 50.25 GB / 116.7 s / 0.0011 |
-| **`GPT-2` (12L, L=64)** | rounds / online 1P | 924 / 0.403 GB | 636 / 0.175 GB | 708 / 0.312 GB | 876 / 0.379 GB | 732 / 0.199 GB | 1,452 / 1.220 GB | 2,532 / 0.737 GB |
-| | key 1P (λ=128) / time / block MAE | 8.46 GB / 19.2 s / 0.0002 | 2.53 GB / 15.1 s / 0.0001 | 3.64 GB / 14.2 s / 0.0028 | 9.88 GB / 23.3 s / 0.0014 | 7.71 GB / 16.3 s / 0.0008 | 2.27 GB / 11.0 s / 0.0103 | 7.36 GB / 20.9 s / 0.0011 |
-| **`GPT-2` (12L, L=128)** | rounds / online 1P | 948 / 0.951 GB | 660 / 0.417 GB | 732 / 0.757 GB | 900 / 0.946 GB | 756 / 0.473 GB | 1,464 / 2.454 GB | 2,532 / 2.439 GB |
-| | key 1P (λ=128) / time / block MAE | 20.49 GB / 39.3 s / 0.0002 | 6.86 GB / 30.6 s / 0.0001 | 10.49 GB / 30.6 s / 0.0028 | 24.79 GB / 52.2 s / 0.0014 | 20.15 GB / 35.2 s / 0.0009 | 5.31 GB / 17.8 s / 0.0084 | 18.84 GB / 43.1 s / 0.0011 |
+| **GeLU `(1,128,3072)`** | rounds / online 1P | 7 / 29.8 MB | 1 / 3.1 MB | 2 / 6.3 MB | 2 / 15.7 MB | 6 / 22.1 MB | 4 / 15.7 MB | 5 / 17.1 MB |
+| | key 1P (λ=128) / time / MAE | 1041 MB / 1.82 s / 1.3e-04 | 236 MB / 0.65 s / 1.3e-04 | 418 MB / 0.72 s / 5.4e-04 | 302 MB / 0.85 s / 2.0e-03 | 548 MB / 1.58 s / 7.6e-04 | 119 MB / 0.18 s / 2.5e-03 | 846 MB / 1.44 s / 9.8e-04 |
+| **Softmax `(1,12,128,128)`** | rounds / online 1P | 29 / 19.5 MB | 20 / 6.4 MB | 21 / 7.9 MB | 24 / 17.4 MB | 28 / 26.8 MB | 81 / 102.2 MB | 67 / 156.2 MB |
+| | key 1P (λ=128) / time / MAE | 588 MB / 1.05 s / 7.9e-06 | 296 MB / 0.81 s / 8.3e-06 | 545 MB / 0.90 s / 1.6e-05 | 527 MB / 1.04 s / 7.6e-05 | 671 MB / 1.42 s / 1.7e-05 | 221 MB / 0.50 s / 3.6e-03 | 680 MB / 1.47 s / 3.0e-04 |
+| **LayerNorm `(1,128,768)`** | rounds / online 1P | 15 / 4.8 MB | 11 / 4.7 MB | 14 / 4.7 MB | 11 / 4.8 MB | 14 / 4.7 MB | 12 / 4.7 MB | 63 / 4.8 MB |
+| | key 1P (λ=128) / time / MAE | 24 MB / 0.09 s / 1.1e-05 | 7 MB / 0.33 s / 8.6e-06 | 128 MB / 0.20 s / 5.6e-04 | 8 MB / 0.15 s / 2.8e-05 | 128 MB / 0.20 s / 5.6e-04 | 8 MB / 0.05 s / 2.3e-05 | 7 MB / 0.14 s / 9.9e-06 |
+| **`BERT-base` (12L, L=128)** | rounds / online 1P | 948 / 0.951 GB | 660 / 0.417 GB | 756 / 0.473 GB | 732 / 0.757 GB | 900 / 0.946 GB | 1,464 / 2.454 GB | 2,532 / 2.439 GB |
+| | key 1P (λ=128) / time / block MAE | 20.49 GB / 40.2 s / 0.0002 | 6.86 GB / 30.0 s / 0.0001 | 20.15 GB / 34.6 s / 0.0008 | 10.49 GB / 30.8 s / 0.0028 | 24.79 GB / 52.6 s / 0.0014 | 5.31 GB / 18.6 s / 0.0084 | 18.84 GB / 43.2 s / 0.0011 |
+| **`BERT-large` (24L, L=128)** | rounds / online 1P | 1,896 / 2.534 GB | 1,320 / 1.112 GB | 1,512 / 1.261 GB | 1,464 / 2.019 GB | 1,800 / 2.523 GB | 2,928 / 7.148 GB | 5,064 / 6.502 GB |
+| | key 1P (λ=128) / time / block MAE | 54.36 GB / 107.7 s / 0.0002 | 18.29 GB / 77.1 s / 0.0001 | 53.71 GB / 94.3 s / 0.0008 | 27.96 GB / 82.8 s / 0.0028 | 66.10 GB / 139.7 s / 0.0014 | 14.76 GB / 57.5 s / 0.0084 | 50.25 GB / 116.7 s / 0.0011 |
+| **`GPT-2` (12L, L=64)** | rounds / online 1P | 924 / 0.403 GB | 636 / 0.175 GB | 732 / 0.199 GB | 708 / 0.312 GB | 876 / 0.379 GB | 1,452 / 1.220 GB | 2,532 / 0.737 GB |
+| | key 1P (λ=128) / time / block MAE | 8.46 GB / 19.2 s / 0.0002 | 2.53 GB / 15.1 s / 0.0001 | 7.71 GB / 16.3 s / 0.0008 | 3.64 GB / 14.2 s / 0.0028 | 9.88 GB / 23.3 s / 0.0014 | 2.27 GB / 11.0 s / 0.0103 | 7.36 GB / 20.9 s / 0.0011 |
+| **`GPT-2` (12L, L=128)** | rounds / online 1P | 948 / 0.951 GB | 660 / 0.417 GB | 756 / 0.473 GB | 732 / 0.757 GB | 900 / 0.946 GB | 1,464 / 2.454 GB | 2,532 / 2.439 GB |
+| | key 1P (λ=128) / time / block MAE | 20.49 GB / 39.3 s / 0.0002 | 6.86 GB / 30.6 s / 0.0001 | 20.15 GB / 35.2 s / 0.0009 | 10.49 GB / 30.6 s / 0.0028 | 24.79 GB / 52.2 s / 0.0014 | 5.31 GB / 17.8 s / 0.0084 | 18.84 GB / 43.1 s / 0.0011 |
 <!-- generated:fss_sublayers:end -->
 
 > [!IMPORTANT]
-> **Input range matters more than table resolution.** A LUT mode's Transformer-block error is dominated by inputs outside its tables, not by table accuracy: the softmax denominator $\sum_j e^{x_j-\max} \in [1, L]$ leaves a fixed reciprocal domain whenever attention is near-uniform, and LayerNorm's `inv_sqrt` sees row variances far above 16. PriX sizes the inverse table from the softmax length (as SIGMA §5.2.3 does), and the `default` preset uses a range-extended `inv_sqrt` (variances in $[2^{-16}, 2^{16})$, saturating outside); the faithful `wave` preset has no extension. The `sigma` preset implements SIGMA's own `rsqrt`, a 13-bit float table that covers every positive input, and the `sigma_ext` variant adds PriX's range extension. See Section 6.3 of the paper.
+> **Input range matters more than table resolution.** A LUT mode's Transformer-block error is dominated by inputs outside its tables, not by table accuracy: the softmax denominator $\sum_j e^{x_j-\max} \in [1, L]$ leaves a fixed reciprocal domain whenever attention is near-uniform, and LayerNorm's `inv_sqrt` sees row variances far above 16. PriX sizes the inverse table from the softmax length (as SIGMA §5.2.3 does), and the `default` preset uses a range-extended `inv_sqrt` (variances in $[2^{-16}, 2^{16})$, saturating outside); the faithful `wave` preset has no extension. The `sigma` preset implements SIGMA's own `rsqrt`, a 13-bit float table that covers every positive input. See Section 6.3 of the paper.
 
 ### 2.3 FSS modes on a GPU (NVIDIA A100)
 
-Rounds, bytes, key sizes and errors are identical to the CPU session (the protocols do not change); only the local compute does. With both parties sharing one `NVIDIA A100-SXM4-40GB` (full-rate FP64 Tensor Cores for PriX's FP64-limb matrix multiplication and vectorized DPF/DCF tree expansion), every FSS variant is **4.7× to 16× faster on the A100 than on the 24-vCPU CPU host** (e.g. `default` on `BERT-base` drops from 31.9 s inline / 20.0 s online on CPU to 5.5 s inline / 4.3 s online on A100, and `sigma_ext` drops from 85.0 s / 57.2 s on CPU to 5.5 s / 5.3 s on A100). SIGMA's published GPU figures include host-to-device key transfer and use custom CUDA kernels, so they are not directly comparable with this column (see the warning above).
+Rounds, bytes, key sizes and errors are identical to the CPU session (the protocols do not change); only the local compute does. With both parties sharing one `NVIDIA A100-SXM4-40GB` (full-rate FP64 Tensor Cores for PriX's FP64-limb matrix multiplication and vectorized DPF/DCF tree expansion), every FSS variant is **4.7× to 16× faster on the A100 than on the 24-vCPU CPU host** (e.g. `default` on `BERT-base` drops from 31.9 s inline / 20.0 s online on CPU to 5.5 s inline / 4.3 s online on A100). SIGMA's published GPU figures include host-to-device key transfer and use custom CUDA kernels, so they are not directly comparable with this column (see the warning above).
 
 <!-- generated:fss_gpu:begin -->
 GPU session: `NVIDIA A100-SXM4-40GB` (Google Colab), JAX `0.11.1`, commit `5b408f4`, 3 repeats, both parties on one GPU. T4 session: `Tesla T4` (commit `764c49b`). CPU column: the session of §2.1/§2.2.
 
-| Model | Metric | **PriX default** | **SIGMA** | **Curl** | **SHAFT** |
-|---|---|---:|---:|---:|---:|
-| **`BERT-base` (12L)** | time, CPU (AMD EPYC 7B12, 24 vCPU) | 40.2 s | 52.6 s | 18.6 s | 43.2 s |
-| | online time, CPU | 16.7 s | 27.8 s | 10.3 s | 18.8 s |
-| | time, GPU (Tesla T4) | 10.1 s | 17.6 s | 20.0 s | 29.5 s |
-| | online time, GPU (Tesla T4) | 8.3 s | 14.0 s | 18.0 s | 25.9 s |
-| | time, GPU (NVIDIA A100-SXM4-40GB) | 5.9 s | 6.9 s | 13.6 s | 18.4 s |
-| | online time, GPU (NVIDIA A100-SXM4-40GB) | 5.4 s | 19.0 s | 8.9 s | 12.4 s |
-| | block MAE (GPU) | 0.0009 | 0.0016 | 0.0179 | 0.0015 |
-| **`BERT-large` (24L)** | time, CPU (AMD EPYC 7B12, 24 vCPU) | 107.7 s | 139.7 s | 57.5 s | 116.7 s |
-| | online time, CPU | 45.8 s | 71.2 s | 34.6 s | 94.7 s |
-| | time, GPU (Tesla T4) | 27.8 s | 46.6 s | 54.6 s | 79.8 s |
-| | online time, GPU (Tesla T4) | 19.7 s | 34.2 s | 49.8 s | 73.7 s |
-| | time, GPU (NVIDIA A100-SXM4-40GB) | 13.1 s | 16.3 s | 31.1 s | 55.5 s |
-| | online time, GPU (NVIDIA A100-SXM4-40GB) | 14.1 s | 41.9 s | 25.5 s | 26.4 s |
-| | block MAE (GPU) | 0.0010 | 0.0015 | 0.0177 | 0.0015 |
-| **`GPT-2` (12L, L=64)** | time, CPU (AMD EPYC 7B12, 24 vCPU) | 19.2 s | 23.3 s | 11.0 s | 20.9 s |
-| | online time, CPU | 8.6 s | 24.8 s | 6.6 s | 18.8 s |
-| | time, GPU (Tesla T4) | 6.9 s | 8.9 s | 11.4 s | 14.1 s |
-| | online time, GPU (Tesla T4) | 5.5 s | 7.2 s | 10.3 s | 12.0 s |
-| | time, GPU (NVIDIA A100-SXM4-40GB) | 3.3 s | 3.7 s | 7.1 s | 9.8 s |
-| | online time, GPU (NVIDIA A100-SXM4-40GB) | 3.9 s | 8.9 s | 6.0 s | 6.6 s |
-| | block MAE (GPU) | 0.0010 | 0.0017 | 0.0180 | 0.0015 |
+| Model | Metric | **PriX default** | **Wave** | **SIGMA** | **Curl** | **SHAFT** |
+|---|---|---:|---:|---:|---:|---:|
+| **`BERT-base` (12L)** | time, CPU (AMD EPYC 7B12, 24 vCPU) | 40.2 s | 30.8 s | 52.6 s | 18.6 s | 43.2 s |
+| | online time, CPU | 16.7 s | 18.8 s | 27.8 s | 10.3 s | 18.8 s |
+| | time, GPU (Tesla T4) | 10.1 s | 10.9 s | 17.6 s | 20.0 s | 29.5 s |
+| | online time, GPU (Tesla T4) | 8.3 s | 8.4 s | 14.0 s | 18.0 s | 25.9 s |
+| | time, GPU (NVIDIA A100-SXM4-40GB) | 5.9 s | 5.3 s | 6.9 s | 13.6 s | 18.4 s |
+| | online time, GPU (NVIDIA A100-SXM4-40GB) | 5.4 s | 9.8 s | 19.0 s | 8.9 s | 12.4 s |
+| | block MAE (GPU) | 0.0009 | 0.0028 | 0.0016 | 0.0179 | 0.0015 |
+| **`BERT-large` (24L)** | time, CPU (AMD EPYC 7B12, 24 vCPU) | 107.7 s | 82.8 s | 139.7 s | 57.5 s | 116.7 s |
+| | online time, CPU | 45.8 s | 49.2 s | 71.2 s | 34.6 s | 94.7 s |
+| | time, GPU (Tesla T4) | 27.8 s | 29.9 s | 46.6 s | 54.6 s | 79.8 s |
+| | online time, GPU (Tesla T4) | 19.7 s | 22.8 s | 34.2 s | 49.8 s | 73.7 s |
+| | time, GPU (NVIDIA A100-SXM4-40GB) | 13.1 s | 11.8 s | 16.3 s | 31.1 s | 55.5 s |
+| | online time, GPU (NVIDIA A100-SXM4-40GB) | 14.1 s | 22.3 s | 41.9 s | 25.5 s | 26.4 s |
+| | block MAE (GPU) | 0.0010 | 0.0028 | 0.0015 | 0.0177 | 0.0015 |
+| **`GPT-2` (12L, L=64)** | time, CPU (AMD EPYC 7B12, 24 vCPU) | 19.2 s | 14.2 s | 23.3 s | 11.0 s | 20.9 s |
+| | online time, CPU | 8.6 s | 9.3 s | 24.8 s | 6.6 s | 18.8 s |
+| | time, GPU (Tesla T4) | 6.9 s | 6.3 s | 8.9 s | 11.4 s | 14.1 s |
+| | online time, GPU (Tesla T4) | 5.5 s | 4.9 s | 7.2 s | 10.3 s | 12.0 s |
+| | time, GPU (NVIDIA A100-SXM4-40GB) | 3.3 s | 3.1 s | 3.7 s | 7.1 s | 9.8 s |
+| | online time, GPU (NVIDIA A100-SXM4-40GB) | 3.9 s | 5.2 s | 8.9 s | 6.0 s | 6.6 s |
+| | block MAE (GPU) | 0.0010 | 0.0028 | 0.0017 | 0.0180 | 0.0015 |
 <!-- generated:fss_gpu:end -->
 
 ### 2.4 Wave LUT indexing
 
-`wave` reduces a LUT input to its bin index with Wave's Grotto DPF + DCF (`lut_indexing="wave"`, 2 rounds). `lut_indexing="sigma"` uses SIGMA's 1-round Truncate-Reduce and a $J$-level DPF instead: the same accuracy for one more round per lookup, with smaller keys and less local compute (on a GPU, 0.49 s vs. 0.81 s per `BERT-base` block). Wave's probabilistic variant (`lut_indexing="wave_prob"`), where each party shifts its own share of the index, is local share truncation and is rejected, like `truncation="crypten"`; it cost the same rounds and bytes as `wave` at 7× the block error.
+`wave` reduces a LUT input to its bin index with Wave's Grotto DPF + DCF (`lut_indexing="wave"`, 2 rounds).
 
 ### 2.5 Ring width: could PriX use $\mathbb{Z}_{2^{32}}$?
 
@@ -262,7 +262,7 @@ GPU session: `NVIDIA A100-SXM4-40GB` (Google Colab), JAX `0.11.1`, commit `5b408
 | CrypTen approx. | 0.0023 ✗ | diverges ✗ | diverges ✗ | diverges ✗ |
 <!-- generated:ring_sweep:end -->
 
-Reading: only `wave` fits a 32-bit ring (at $f \le 12$, with block MAE 2–3× higher than at $f=16$ and little headroom); the range-extended LayerNorm of `default` and `sigma_ext` needs more than 32 bits at every $f$ (see the ✗ cells above). SHAFT and the CrypTen-style modes rely on local share truncation, which in 32 bits fails catastrophically with probability $|x|/2^{31}$ per element (thousands of failures per block); the iterative `exp`/`reciprocal` of `poly` and `crypten` also diverge below $f=16$ even in 64 bits. Curl's wavelet LUT products reach $2^{47}$ at $f=16$ and need $f \le 8$.
+Reading: only `wave` fits a 32-bit ring (at $f \le 12$, with block MAE 2–3× higher than at $f=16$ and little headroom); the range-extended LayerNorm of `default` needs more than 32 bits at every $f$ (see the ✗ cells above). SHAFT and the CrypTen-style modes rely on local share truncation, which in 32 bits fails catastrophically with probability $|x|/2^{31}$ per element (thousands of failures per block); the iterative `exp`/`reciprocal` of `poly` and `crypten` also diverge below $f=16$ even in 64 bits. Curl's wavelet LUT products reach $2^{47}$ at $f=16$ and need $f \le 8$.
 
 ### 2.6 Network: local, LAN and WAN
 
@@ -273,8 +273,9 @@ Reading: only `wave` fits a 32-bit ring (at $f \le 12$, with block MAE 2–3× h
 |---|---:|---:|---:|---:|---:|---:|---:|
 | PriX default | 87 | 79 | 1.71 | 3.60 | 3.42 | 3.54 | 0.00021 |
 | PriX FSS | 62 | 73 | 1.02 | 3.45 | 3.42 | 3.47 | 0.00021 |
-| SIGMA | 75 | 79 | 2.07 | 4.73 | 4.75 | 8.23 | 0.0014 |
 | FuseFSS | 64 | 44 | 1.81 | 3.34 | 3.27 | 6.46 | 0.00082 |
+| Wave | 61 | 63 | 0.87 | 2.73 | 2.78 | 4.70 | 0.0028 |
+| SIGMA | 75 | 79 | 2.07 | 4.73 | 4.75 | 8.23 | 0.0014 |
 | Curl | 72 | 66 | 0.72 | 1.89 | 1.79 | 3.29 | 0.019 |
 | SHAFT | 211 | 203 | 1.57 | 3.86 | 3.87 | 8.44 | 0.0011 |
 <!-- generated:fss_net:end -->
@@ -284,14 +285,14 @@ Reading: only `wave` fits a 32-bit ring (at $f \le 12$, with block MAE 2–3× h
 `benchmark_fss_modes.py --models gemma3_270m,gemma2_2b,qwen3_06b,smollm2_135m,vit_b16,smollm2_135m_full` runs one block of each model from `examples/llms/models/modern.py` (released dimensions, random weights, $L = 128$; ViT $L = 197$) and, for SmolLM2, all 30 layers end to end. Cells: seconds per block (local, 24 vCPUs) / block MAE against float64.
 
 <!-- generated:fss_modern:begin -->
-| Model | PriX default | PriX FSS | Wave | SIGMA | FuseFSS | Curl | SHAFT |
+| Model | PriX default | PriX FSS | FuseFSS | Wave | SIGMA | Curl | SHAFT |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Gemma 3 270M | 2.61 / 0.0017 | 3.16 / 0.0012 | 2.51 / 0.019 | 3.65 / 0.0076 | 3.03 / 0.0051 | 2.60 / 0.5 | 2.98 / 0.22 |
-| Gemma 2 2B | 10.50 / 0.0023 | 7.33 / 0.014 | 8.33 / 0.02 | 13.52 / 0.41 | 10.30 / 0.017 | 19.32 / 0.83 | 14.58 / 0.39 |
-| Qwen3 0.6B | 5.32 / 0.00011 | 4.61 / 8.2e-05 | 5.29 / 0.0047 | 8.33 / 0.00081 | 5.69 / 0.00071 | 2.91 / 0.044 | 5.16 / 0.0031 |
-| SmolLM2 135M | 2.37 / 9.7e-05 | 3.56 / 6.6e-05 | 1.59 / 0.0046 | 3.73 / 0.00051 | 2.11 / 0.00048 | 1.01 / 0.035 | 2.70 / 0.00088 |
-| ViT-B/16 | 5.76 / 0.00021 | 7.41 / 0.00011 | 4.40 / 0.0029 | 8.06 / 0.0012 | 5.07 / 0.00038 | 2.48 / 0.013 | 7.80 / 0.0011 |
-| SmolLM2 135M, 30 layers | 2.40 / 0.0011 | 1.94 / 0.00075 | 1.67 / 0.035 | 3.88 / 0.01 | 2.26 / 0.01 | 1.11 / 2.2e+07 | 2.68 / 0.0066 |
+| Gemma 3 270M | 2.61 / 0.0017 | 3.16 / 0.0012 | 3.03 / 0.0051 | 2.51 / 0.019 | 3.65 / 0.0076 | 2.60 / 0.5 | 2.98 / 0.22 |
+| Gemma 2 2B | 10.50 / 0.0023 | 7.33 / 0.014 | 10.30 / 0.017 | 8.33 / 0.02 | 13.52 / 0.41 | 19.32 / 0.83 | 14.58 / 0.39 |
+| Qwen3 0.6B | 5.32 / 0.00011 | 4.61 / 8.2e-05 | 5.69 / 0.00071 | 5.29 / 0.0047 | 8.33 / 0.00081 | 2.91 / 0.044 | 5.16 / 0.0031 |
+| SmolLM2 135M | 2.37 / 9.7e-05 | 3.56 / 6.6e-05 | 2.11 / 0.00048 | 1.59 / 0.0046 | 3.73 / 0.00051 | 1.01 / 0.035 | 2.70 / 0.00088 |
+| ViT-B/16 | 5.76 / 0.00021 | 7.41 / 0.00011 | 5.07 / 0.00038 | 4.40 / 0.0029 | 8.06 / 0.0012 | 2.48 / 0.013 | 7.80 / 0.0011 |
+| SmolLM2 135M, 30 layers | 2.40 / 0.0011 | 1.94 / 0.00075 | 2.26 / 0.01 | 1.67 / 0.035 | 3.88 / 0.01 | 1.11 / 2.2e+07 | 2.68 / 0.0066 |
 <!-- generated:fss_modern:end -->
 
 ### 2.8 Real checkpoints
@@ -302,13 +303,13 @@ Reading: only `wave` fits a 32-bit ring (at $f \le 12$, with block MAE 2–3× h
 > Even with the causal attention mask set to $-128$ (within CrypTen's `limit` exp domain), `shaft`, `poly`, and `crypten` diverge (`2e+09`) on all five dense checkpoints below (including non-causal `ViT-B/16`): massive activations ($\max|x| \in [747, 42175]$) push LayerNorm/RMSNorm variances outside Newton-Raphson `inv_sqrt`'s initial-guess range and trigger local-truncation wrap-around. On `Moonlight-16B-A3B` layer 1 (§2.9), where $\max|x| = 0.25$, `crypten` stays in range and achieves MAE 0.026.
 
 <!-- generated:real_weights:begin -->
-| Model (layer 6) | max \|x\| | PriX default | PriX FSS | FuseFSS | SIGMA | Curl | SHAFT | Poly | CrypTen |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Qwen3 0.6B | 6616 | 0.00056 | 0.00069 | 0.006 | 0.0041 | **4.4** | **5e+08** | **5e+08** | **8e+08** |
-| SmolLM2 135M | 747 | 0.0017 | 0.0017 | 0.0081 | 0.0086 | **1e+04** | **8e+08** | **8e+08** | **8e+08** |
-| Gemma 3 270M | 42175 | 0.031 | 0.068 | 0.12 | 0.18 | **90** | **8e+08** | **7e+08** | **8e+08** |
-| Gemma 2 2B | 834 | 0.0024 | 0.0023 | 0.0072 | **0.34** | **3** | **8e+08** | **8e+08** | **8e+08** |
-| ViT-B/16 | 990 | 0.0013 | 0.0013 | 0.0047 | 0.0061 | **28** | **7e+08** | **8e+08** | **8e+08** |
+| Model (layer 6) | max \|x\| | PriX default | PriX FSS | FuseFSS | Wave | SIGMA | Curl | SHAFT | Poly | CrypTen |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Qwen3 0.6B | 6616 | 0.00056 | 0.00069 | 0.006 | 0.0087 | 0.0041 | **4.4** | **5e+08** | **5e+08** | **8e+08** |
+| SmolLM2 135M | 747 | 0.0017 | 0.0017 | 0.0081 | 0.049 | 0.0086 | **1e+04** | **8e+08** | **8e+08** | **8e+08** |
+| Gemma 3 270M | 42175 | 0.031 | 0.068 | 0.12 | **1.9** | 0.18 | **90** | **8e+08** | **7e+08** | **8e+08** |
+| Gemma 2 2B | 834 | 0.0024 | 0.0023 | 0.0072 | 0.02 | **0.34** | **3** | **8e+08** | **8e+08** | **8e+08** |
+| ViT-B/16 | 990 | 0.0013 | 0.0013 | 0.0047 | **0.33** | 0.0061 | **28** | **7e+08** | **8e+08** | **8e+08** |
 <!-- generated:real_weights:end -->
 
 ### 2.9 Sparse Mixture-of-Experts (`Moonlight-16B-A3B`)

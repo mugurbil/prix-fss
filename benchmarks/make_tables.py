@@ -93,9 +93,9 @@ OP_ROWS = [
 FSS_COLS = [
     ("default", "PriX default", r'\texttt{mode="default"}'),
     ("fss", "PriX FSS", r'\texttt{mode="fss"}'),
+    ("fusefss", "FuseFSS", r'\texttt{mode="fusefss"}'),
     ("wave", "Wave", r'\texttt{mode="wave"}'),
     ("sigma", "SIGMA", r'\texttt{mode="sigma"}'),
-    ("fusefss", "FuseFSS", r'\texttt{mode="fusefss"}'),
     ("curl", "Curl", r'\texttt{mode="curl"}'),
     ("shaft", "SHAFT", r'\texttt{mode="shaft"}'),
 ]
@@ -582,10 +582,9 @@ def accuracy_table(a):
         for m in [
             "default",
             "fss",
+            "fusefss",
             "wave",
             "sigma",
-            "fusefss",
-            "sigma_ext",
             "curl",
             "shaft",
             "poly",
@@ -647,16 +646,16 @@ def accuracy_table(a):
 
 # ----------------------------------------------------------------- FSS tables
 def fss_tables(d, d_online=None):
-    """Write tab:wave_primitives and tab:keysize tables + BERT macros."""
+    """Write tab:fss_primitives and tab:keysize tables + BERT macros."""
     if d is None:
         return None
     if not guard(
-        "tab:wave_primitives/keysize/fss_bert_base",
+        "tab:fss_primitives/keysize/fss_bert_base",
         variant_entries(d) + variant_entries(d_online, "online:"),
     ):
         return None
     prov_row(
-        "tab:wave_primitives, tab:keysize, docs §2.1 table",
+        "tab:fss_primitives, tab:keysize, docs §2.1 table",
         "benchmark_fss_modes.py",
         d,
     )
@@ -825,25 +824,36 @@ def fss_tables(d, d_online=None):
                     )
                 if p.get("mae") is not None:
                     macro(f"BertBase{K}MAE", f"{p['mae']:.4f}")
-            sig_on_key = (
-                "sigma"
-                if "sigma" in d_online
-                and "bert_base" in d_online["sigma"].get("models", {})
-                else (
-                    "sigma_ext"
-                    if "sigma_ext" in d_online
-                    and "bert_base" in d_online["sigma_ext"].get("models", {})
-                    else None
-                )
-            )
+                    macro(f"BertBase{K}BlockMAE", f"{p['mae']:.2g}")
+                # One block: rounds, per-party online MB and key GB.
+                if p.get("block_rounds") is not None:
+                    macro(f"BertBase{K}BlockRounds", f"{p['block_rounds']:,}")
+                if p.get("online_bytes_1p") is not None:
+                    macro(
+                        f"BertBase{K}BlockOnlineMB",
+                        f"{p['online_bytes_1p'] / 1e6:.1f}",
+                    )
+                if p.get("key_bytes_1p_l128") is not None:
+                    macro(
+                        f"BertBase{K}BlockKeyGB",
+                        f"{p['key_bytes_1p_l128'] / 1e9:.2f}",
+                    )
+            base = dict(zip(keys, P, strict=True)).get("default")
+            for k, p in zip(keys, P, strict=True):
+                if k != "default" and base and p.get("mae") and base.get("mae"):
+                    K = k.replace("_", " ").title().replace(" ", "")
+                    macro(
+                        f"BertBase{K}VsDefaultMaeX",
+                        f"{p['mae'] / base['mae']:.1f}",
+                    )
             if (
                 d_online
                 and "bert_base" in d_online.get("default", {}).get("models", {})
-                and sig_on_key
+                and "bert_base" in d_online.get("sigma", {}).get("models", {})
             ):
                 ao = d_online["default"]["models"]["bert_base"]["total_time_s"]
-                bo = d_online[sig_on_key]["models"]["bert_base"]["total_time_s"]
-                macro("DefaultVsSigmaExtOnlineTimeX", f"{bo / ao:.1f}")
+                bo = d_online["sigma"]["models"]["bert_base"]["total_time_s"]
+                macro("DefaultVsSigmaOnlineTimeX", f"{bo / ao:.1f}")
     lines = lines[:-1]
     header = (
         r"\textbf{Benchmark} & \textbf{Metric} & "
@@ -960,9 +970,9 @@ def fss_tables(d, d_online=None):
     bert_presets = [
         ("default", "PriX default"),
         ("fss", "PriX FSS"),
+        ("fusefss", "FuseFSS"),
         ("wave", "Wave"),
         ("sigma", "SIGMA"),
-        ("fusefss", "FuseFSS"),
         ("curl", "Curl"),
         ("shaft", "SHAFT"),
     ]
@@ -1017,11 +1027,7 @@ def fss_tables(d, d_online=None):
             "PriX FSS (1-round FuseFSS spline gates + Wave-indexed spline LUTs)"
         ),
         "wave": "2-round Wave (Grotto DPF + DCF)",
-        "wave_sigma_tr": (
-            "Wave tables, SIGMA Truncate-Reduce indexing (3 rounds)"
-        ),
         "sigma": "SIGMA 0th-order Haar FSS LUTs + float_lut inv_sqrt",
-        "sigma_ext": "SIGMA with the default preset's LayerNorm domain",
         "fusefss": "FuseFSS 2-round spline gates (Ma et al., ICML 2026)",
         "curl": "Curl wavelet LUTs (one-hot) + `[EGK+20]`",
         "shaft": "SHAFT Fourier activations + ODE Softmax",
@@ -1030,9 +1036,7 @@ def fss_tables(d, d_online=None):
         "default": "`default`",
         "fss": "`fss`",
         "wave": "`wave`",
-        "wave_sigma_tr": '`wave`, `lut_indexing="sigma"`',
         "sigma": "`sigma`",
-        "sigma_ext": "`sigma` + wide `inv_sqrt`",
         "fusefss": "`fusefss`",
         "curl": "`curl`",
         "shaft": "`shaft`",
@@ -1096,10 +1100,6 @@ def fss_default_ablation_table(d):
         ),
         ("default_norange", r"-- range extension (\texttt{default\_norange})"),
         ("sigma", r'SIGMA (\texttt{mode="sigma"})'),
-        (
-            "sigma_ext_bior",
-            r"SIGMA + 1st-order splines (\texttt{sigma\_ext\_bior})",
-        ),
         ("sigma_paper", r"SIGMA paper settings ($f{=}12$, 50b)"),
         ("puma", r"PUMA ($f{=}18$, poly + SPU)"),
     ]
@@ -1668,9 +1668,9 @@ def ring_sweep_tables(d):
 NET_VARIANTS = [
     ("default", "PriX default"),
     ("fss", "PriX FSS"),
+    ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("sigma", "SIGMA"),
-    ("fusefss", "FuseFSS"),
     ("curl", "Curl"),
     ("shaft", "SHAFT"),
 ]
@@ -1771,9 +1771,9 @@ MODERN_ROWS = [
 MODERN_COLS = [
     ("default", "PriX default"),
     ("fss", "PriX FSS"),
+    ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("sigma", "SIGMA"),
-    ("fusefss", "FuseFSS"),
     ("curl", "Curl"),
     ("shaft", "SHAFT"),
 ]
@@ -1946,8 +1946,8 @@ PRG_VARIANTS = [
     ("default", "PriX default"),
     ("fss", "PriX FSS"),
     ("fusefss", "FuseFSS"),
-    ("sigma", "SIGMA"),
     ("wave", "Wave"),
+    ("sigma", "SIGMA"),
 ]
 # effective FSS PRG tag recorded by the driver -> PRG_CONFIGS key
 _PRG_TAGS = {
@@ -2067,7 +2067,6 @@ def prg_table():
 ATTR_FILES = [
     "real_weights_attribution_cpu.json",
     "real_weights_attribution_gemma_cpu.json",
-    "real_weights_attribution_sigma_gemma2_cpu.json",
 ]
 ATTR_MODEL = dict(RW_MODELS)
 
@@ -2251,9 +2250,7 @@ def moe_tables():
         ]
         tex_rows = []
         for v, lab in vcols:
-            r = e["variants"].get(v) or (
-                e["variants"].get("sigma_ext") if v == "sigma" else None
-            )
+            r = e["variants"].get(v)
             if not r or "mae" not in r:
                 continue
             tag = f"RwMoonlight{v.title().replace('_', '')}"

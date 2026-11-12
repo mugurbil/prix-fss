@@ -12,7 +12,7 @@
 # batch is checkpointed (rerun the same command to resume). Afterwards the shards are merged.
 #
 #   MODE=FULL       full validation sets (SST-2 872, MRPC 408, MNLI-m 9815) for
-#                   VARIANTS=default,fss,fusefss,sigma_ext,crypten (+ the fp32 plaintext reference, always included)
+#                   VARIANTS=default,fss,fusefss,sigma,crypten (+ the fp32 plaintext reference, always included)
 #   MODE=SUBSET1000 stratified seeded 1000-example subset (MRPC: all 408) for all collapsing presets
 #                   VARIANTS=wave,sigma,curl,shaft,poly (override with VARIANTS=...)
 #   SMOKE=1         tiny end-to-end check: bert_tiny_sst2, 16 examples, 2 shards, default variant (< 5 min)
@@ -57,7 +57,7 @@ if [ "$SMOKE" = "1" ]; then
 elif [ "$MODE" = "FULL" ]; then
   NUM_SHARDS=${NUM_SHARDS:-4}
   MODELS=${MODELS:-bert_base_mrpc,bert_base_sst2,bert_base_mnli}
-  VARIANTS=${VARIANTS:-default,fss,fusefss,sigma_ext,crypten}
+  VARIANTS=${VARIANTS:-default,fss,fusefss,sigma,crypten}
   MAX_SAMPLES=0
   SAMPLE=stratified  # irrelevant for the full split
   TAG=full

@@ -378,8 +378,13 @@ def _check_fission_opt_in():
         )
 
 
+# Interactive ways to reduce a secret LUT input to its bin index. Anything
+# else (in particular a party shifting its own share) is rejected.
+LUT_INDEXING_METHODS = ("exact", "egk", "wave", "sigma", "fission")
+
+
 def _check_insecure_settings():
-    """Refuse removed insecure settings."""
+    """Refuse insecure or unknown truncation and LUT-indexing settings."""
     if cfg.encoder.get("truncation", None) == "crypten":
         raise ValueError(
             "Insecure CrypTen truncation has been removed from PriX."
@@ -388,11 +393,11 @@ def _check_insecure_settings():
         raise ValueError(
             "Insecure CrypTen LUT indexing has been removed from PriX."
         )
-    if cfg.encoder.get("lut_indexing", None) == "wave_prob":
+    lut_indexing = cfg.encoder.get("lut_indexing", None)
+    if lut_indexing not in LUT_INDEXING_METHODS:
         raise ValueError(
-            "lut_indexing 'wave_prob' (each party shifts its own share of "
-            "the LUT index) has been removed from PriX: it is local share "
-            "truncation. Use lut_indexing 'wave' or 'sigma'."
+            f"Unknown encoder.lut_indexing {lut_indexing!r}; expected one "
+            f"of {', '.join(LUT_INDEXING_METHODS)}."
         )
     if cfg.encoder.get("lut_shift", None) == "local":
         raise ValueError(

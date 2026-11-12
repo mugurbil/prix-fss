@@ -51,7 +51,6 @@ VARIANT_LABELS = {
     "fusefss": "FuseFSS",
     "wave": "Wave",
     "sigma": "SIGMA",
-    "sigma_ext": "SIGMA (ext.\\ LN)",
     "curl": "Curl",
     "shaft": "SHAFT",
     "poly": "Poly",

@@ -320,7 +320,7 @@ class TestPresetConfigs(unittest.TestCase):
     def test_unknown_preset_name_raises(self):
         from prix.config.config import PrixConfig
 
-        for name in ("sigma_ext", "puma", "no_such_preset"):
+        for name in ("sigma_paper", "puma", "no_such_preset"):
             with self.assertRaisesRegex(ValueError, "unknown preset"):
                 PrixConfig.resolve_config_path(name)
 
@@ -393,9 +393,6 @@ class TestPresetConfigs(unittest.TestCase):
             "default_norange",
             "default_lutonly",
             "default_clip",
-            "sigma_ext",
-            "sigma_ext_bior",
-            "sigma_ext_fss48",
             "sigma_paper",
             "puma",
         }

@@ -13,10 +13,6 @@ Runs with 2 parties and a simulated dealer, comparing on identical inputs:
                 one-hot comparisons
   wave          mode="wave"
                 2-rd bior2.2 (pywt) LUT, (J+j)-level Grotto DPF + j-level DCF
-  wave_sigma_tr mode="wave"  lut_indexing="sigma"
-                3-rd bior2.2 (pywt) LUT, SIGMA 1-rd TR + J-level DPF: Wave's
-                accuracy for one more round, with smaller keys and less local
-                compute
   sigma         mode="sigma"
                 SIGMA (PoPETs'24) 0th-order Haar LUT protocols
   fusefss       mode="fusefss" (SIGMA + FuseFSS fused spline gates)
@@ -28,7 +24,7 @@ Runs with 2 parties and a simulated dealer, comparing on identical inputs:
                 1-round deferred-shift FuseFSS spline gates for GeLU, SiLU,
                 erf, sigmoid, tanh and softmax exp + Wave-indexed spline LUTs
                 + EGK, 48-bit FSS comparisons
-Any key of benchmarks/variants_ablation.py (e.g. sigma_ext, default_lutonly)
+Any key of benchmarks/variants_ablation.py (e.g. default_lutonly, sigma_paper)
 is accepted too.
 
 For every benchmark we report (medians over --repeats timed runs after one
@@ -139,12 +135,6 @@ VARIANTS = {
         "one-hot comparisons)",
     ),
     "wave": ("wave", None, None, 'Wave (mode="wave": 2-rd Grotto DPF+DCF)'),
-    "wave_sigma_tr": (
-        "wave",
-        "sigma",
-        "egk",
-        'Wave + SIGMA TR (3-rd, lut_indexing="sigma")',
-    ),
     "sigma": ("sigma", "sigma", "egk", 'SIGMA (mode="sigma")'),
     "fusefss": (
         "fusefss",

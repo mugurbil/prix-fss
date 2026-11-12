@@ -1095,7 +1095,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                         12,
                         base_j=20,
                     )
-                    wave._wave_bior_prob_r1_jit(
+                    wave._wave_bior_tr_r1_jit(
                         x_open,
                         x_lsb_sh,
                         s_seed,

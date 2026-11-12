@@ -456,7 +456,7 @@ class TestPRGs(unittest.TestCase):
         for ov in (
             {"encoder.truncation": "crypten"},
             {"encoder.lut_indexing": "crypten"},
-            {"encoder.lut_indexing": "wave_prob"},
+            {"encoder.lut_indexing": "local"},
             {"encoder.lut_shift": "local"},
         ):
             with self.assertRaises(ValueError):

@@ -1007,7 +1007,7 @@
       "online_only": false
     }
   },
-  "wave_det": {
+  "wave": {
     "title": "Wave (2-rd Grotto DPF+DCF, lut_indexing=\"wave\")",
     "mode": "wave",
     "config": {
@@ -1507,7 +1507,7 @@
           }
         }
       },
-      "variant": "wave_det",
+      "variant": "wave",
       "online_only": false
     }
   },
@@ -3593,7 +3593,7 @@
     "variants": [
       "default",
       "fss",
-      "wave_det",
+      "wave",
       "sigma",
       "fusefss",
       "curl",

@@ -205,7 +205,7 @@ checkpoint in the baseline's own framework (PyTorch for SHAFT, Flax for PUMA).
   power-of-two sequence lengths, and SST-2 at seq 128 is 82% padding. Even in fp32 plaintext,
   dropping the mask changes SST-2 head-128 accuracy from 94.5% to 57.0% (agreement 56%; MRPC:
   88.3% → 84.4%, agreement 91%). GLUE accuracy from SIGMA's BERT is therefore not meaningful; use
-  PriX's `sigma`/`sigma_ext` presets for fidelity and the official artifact for latency only.
+  PriX's `sigma` preset for fidelity and the official artifact for latency only.
 * **Threat model / ring:** 2PC semi-honest + trusted dealer (FSS keys) — same as PriX. Z_2^64
   storage with bw = 50-bit effective ring for bert-base, scale 12 fractional bits (vs PriX f=16).
 * **FSS PRG (cache-timing exposure):** the DPF/DCF tree PRG is software AES-128 with lookup

@@ -771,8 +771,8 @@ class SimulatedDealer(Dealer):
         g0 = prix.generators.get("prev")
         g1 = prix.generators.get("next")
         mode_s = str(mode)
-        k_glob = 7 if mode_s == "haar" else (9 if mode_s == "bior_prob" else 13)
-        k_przs = 4 if mode_s == "haar" else (9 if mode_s == "bior_prob" else 10)
+        k_glob = 7 if mode_s == "haar" else (9 if mode_s == "bior_tr" else 13)
+        k_przs = 4 if mode_s == "haar" else (9 if mode_s == "bior_tr" else 10)
         s_glob, c_glob = g_glob.next_offset(k_glob * n)
         s0, c0 = g0.next_offset(k_przs * n)
         s1, c1 = g1.next_offset(k_przs * n)
@@ -780,7 +780,7 @@ class SimulatedDealer(Dealer):
         # shares.
         if mode_s == "haar":
             _acct_fss_key(n, dpf_levels=int(J) + int(j_depth), ring_elems=4)
-        elif mode_s == "bior_prob":
+        elif mode_s == "bior_tr":
             _acct_fss_key(n, dpf_levels=int(J), ring_elems=9)
         else:
             _acct_fss_key(

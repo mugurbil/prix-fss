@@ -18,7 +18,7 @@ no-ops, and a case touching more than one function is flagged
 `multi_change`.
 
     JAX_PLATFORMS=cpu python benchmarks/real_weights_attribution.py \
-        [--gemma | --sigma-gemma2]
+        [--gemma]
 Writes benchmarks/results/real_weights_attribution_cpu_<cpu>.json.
 """
 
@@ -32,14 +32,19 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 import provenance  # noqa: E402
-from real_weights import EXTRA_OVERRIDES  # noqa: E402
 from real_weights import _load  # noqa: E402
 from real_weights import worker  # noqa: E402
 
 import prix  # noqa: E402
 
-# The sigma_ext LayerNorm (inv_sqrt) settings; see benchmark_fss_modes.
-EXT_LN = EXTRA_OVERRIDES["sigma_ext"]
+# The default preset's four-window range-extended LayerNorm (inv_sqrt) as
+# 0th-order (Haar) window tables, applied to the other presets.
+EXT_LN = {
+    "functions.inv_sqrt.method": "haar_scaled",
+    "functions.inv_sqrt.lut_max_bits": 16,
+    "functions.inv_sqrt.haar_size_bits": 12,
+    "functions.inv_sqrt.range_scales": [20, 12, 6, 0],
+}
 # Curl builds Haar tables as bin means (encoder.haar_sampling: mean); the
 # range-extended LayerNorm's e=20 window is only exact with point samples, so
 # the curl cases sample that one table "left".
@@ -58,34 +63,6 @@ GEMMA_CASES = {
         "LayerNorm range scales [24,16,8,0]": WIDE_LN,
         "both (two changes)": {**WIDE_CMP, **WIDE_LN},
     },
-}
-# SIGMA (ext. LN) on Gemma 2: copy ONE function's config from default at a time.
-_D = {  # default-preset settings for functions where sigma.yaml differs
-    "exp": {
-        "functions.exp.method": "bior",
-        "functions.exp.haar_size_bits": 5,
-        "functions.exp.bior_size_bits": 5,
-        "functions.exp.lut_max_bits": 4,
-    },
-    "gelu": {
-        "functions.gelu.method": "bior",
-        "functions.gelu.lut_max_bits": 3,
-        "functions.gelu.bior_size_bits": 5,
-        "functions.gelu.haar_size_bits": 5,
-    },
-    "reciprocal": {
-        "functions.reciprocal.method": "bior",
-        "functions.reciprocal.haar_size_bits": 8,
-        "functions.reciprocal.bior_size_bits": 8,
-    },
-    "sigmoid_tanh": {
-        "functions.sigmoid_tanh.method": "bior",
-        "functions.sigmoid_tanh.bior_size_bits": 8,
-    },
-    "fss_bits 48": {"mpc.fss_bits": 48},
-}
-SIGMA_GEMMA2_CASES = {
-    ("gemma2_2b", "sigma_ext"): {f"default {k}": v for k, v in _D.items()}
 }
 CASES = {
     # (model, variant): {intended label: overrides}; stored label is live.
@@ -199,7 +176,6 @@ def main(argv=None):
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--gemma", action="store_true")
-    ap.add_argument("--sigma-gemma2", action="store_true")
     ap.add_argument("--seq", type=int, default=128)
     ap.add_argument("--layer", type=int, default=6)
     ap.add_argument(
@@ -227,16 +203,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
     # Cost benchmark: explicit opt-in to the simulated dealer.
     provenance.use_simulated_dealer()
-    cases = (
-        GEMMA_CASES
-        if a.gemma
-        else SIGMA_GEMMA2_CASES
-        if a.sigma_gemma2
-        else CASES
-    )
-    stem = "real_weights_attribution" + (
-        "_gemma" if a.gemma else "_sigma_gemma2" if a.sigma_gemma2 else ""
-    )
+    cases = GEMMA_CASES if a.gemma else CASES
+    stem = "real_weights_attribution" + ("_gemma" if a.gemma else "")
     out_path = a.out or os.path.join(
         HERE, "results", f"{stem}_cpu_{provenance.cpu_slug()}.json"
     )

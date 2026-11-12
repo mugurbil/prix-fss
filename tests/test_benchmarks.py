@@ -237,12 +237,13 @@ def test_fss_variant_registry_and_apply_variant():
     from prix.config import cfg
 
     keys = b.all_variant_keys()
-    assert {"default", "sigma", "sigma_ext", "poly", "crypten", "wave"} <= set(
-        keys
-    )
+    assert {"default", "sigma", "default_lutonly", "poly", "wave"} <= set(keys)
     try:
         b.apply_variant(
-            "sigma_ext", fss_prg="chacha", fss_prg_rounds=20, prng="siphash24"
+            "default_haar",
+            fss_prg="chacha",
+            fss_prg_rounds=20,
+            prng="siphash24",
         )
         assert cfg.functions.inv_sqrt.method == "haar_scaled"
         assert (
@@ -307,7 +308,6 @@ def test_attribution_labels_derived_from_live_config():
     for (_, variant), tries in {
         **ra.CASES,
         **ra.GEMMA_CASES,
-        **ra.SIGMA_GEMMA2_CASES,
     }.items():
         import benchmark_fss_modes as b
 

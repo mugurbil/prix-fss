@@ -92,4 +92,4 @@ functions:
     method: "composite"
 mpc:
   protocol: "fss"
-  fss_bits: 64   # deliberate: full 64-bit FSS comparisons (exact for every share value). SIGMA itself uses n = 50 (preset sigma); sigma_ext_fss48 uses 48
+  fss_bits: 64   # deliberate: full 64-bit FSS comparisons (exact for every share value). SIGMA itself uses n = 50 (variant sigma_paper)

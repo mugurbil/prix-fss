@@ -558,7 +558,7 @@ class OnlineDealer(Dealer):
 
         if mode_s == "haar":
             _acct_fss_key(n, dpf_levels=J_i + j_i, ring_elems=4)
-        elif mode_s == "bior_prob":
+        elif mode_s == "bior_tr":
             _acct_fss_key(n, dpf_levels=J_i, ring_elems=9)
         else:
             _acct_fss_key(
@@ -571,7 +571,7 @@ class OnlineDealer(Dealer):
         )
         s_dpf = _seed(s_dpf_raw)
 
-        if mode_s in ("haar", "bior_prob"):
+        if mode_s in ("haar", "bior_tr"):
             bvr_rows = 3 if mode_s == "haar" else 8
             if comm.get().get_rank() == 0:
                 cw_dpf_i64, bvr_sh = OnlineDealerClient.get().request(
@@ -1450,7 +1450,7 @@ class OnlineDealerServer:
         cw_dpf = dpf_gen_jit(alpha_full, k0_dpf, k1_dpf, J_i + j_i)
         cw_dpf_i64 = jax.lax.bitcast_convert_type(cw_dpf, DATATYPE)
 
-        if mode_s in ("haar", "bior_prob"):
+        if mode_s in ("haar", "bior_tr"):
             comm.get().send(cw_dpf_i64, 1)
             if mode_s == "haar":
                 U = generate_random_ring_element(
