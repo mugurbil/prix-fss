@@ -13,8 +13,12 @@ Two parts, written to one results file:
     inputs every nonlinearity actually sees: per-row variance (LayerNorm) or
     mean square (RMSNorm) of every norm input, i.e. the inverse square root's
     argument, and |x| of every GeLU / SiLU activation input. Log2 histograms
-    and quantiles per model. Inputs: GLUE SST-2 dev sentences (BERT),
-    `hf_weights.TEXT` (decoders), the COCO image (ViT).
+    and quantiles per model, and the fraction of those inputs outside the
+    domains of the `fss` gates (|x| >= 2^7 for activations; norm statistic
+    >= 2^16 without and with the public prescale, which is calibrated on
+    disjoint inputs). Inputs: GLUE SST-2 dev sentences (BERT), WikiText-2
+    windows (decoders; calibration on `hf_weights.CALIB_TEXT`), a COCO image
+    (ViT).
 
   sweep (MPC, 2 parties): per preset, the error of inv_sqrt, reciprocal,
     exp, GeLU and SiLU on log-spaced input magnitudes (four points per
@@ -31,6 +35,7 @@ Writes benchmarks/results/range_study_cpu_<cpu>.json (merged into existing).
 
 import argparse
 import json
+import math
 import os
 import sys
 
@@ -63,6 +68,12 @@ SWEEP_VARIANTS = (
     "poly",
     "crypten",
 )
+# Domain bounds of the fss gates at f = 16 (docs/modes_and_configuration.md):
+# activation gates compare 14-bit masked inputs, power gates saturate at 2^16.
+FSS_ACT_LIMIT = 2.0**7
+FSS_VAR_LIMIT = 2.0**16
+FSS_VAR_BITS = 15
+FSS_ABS_BITS = 13
 LOG2_BINS = np.arange(-24, 33)  # histogram edges in log2 units
 OCTAVE_PTS = 4
 SOFTMAX_LENGTHS = (128, 512, 2048)
@@ -98,42 +109,100 @@ def _hist(values):
 
 
 def _hooked_forward(model, run):
-    """Run `run()` with hooks recording norm and activation inputs."""
+    """Run `run()` with hooks recording norm and activation inputs.
+
+    Returns ({norm module index: (row statistics, max |x|)}, |activation
+    inputs|); the row statistic is the inverse square root's argument.
+    """
     import torch
 
-    norm_in, act_in = [], []
+    norm_in, act_in = {}, []
     is_norm = ("LayerNorm", "RMSNorm")
     is_act = ("GELU", "SiLU", "Gelu", "Silu")
 
-    def norm_hook(mod, inp, _out):
-        x = inp[0].detach().double()
-        if "RMS" in type(mod).__name__:
-            s = (x**2).mean(-1)
-        else:
-            s = x.var(-1, unbiased=False)
-        norm_in.append(s.reshape(-1).numpy())
+    def norm_hook(idx):
+        def hook(mod, inp, _out):
+            x = inp[0].detach().double()
+            if "RMS" in type(mod).__name__:
+                s, c = (x**2).mean(-1), x
+            else:
+                s, c = x.var(-1, unbiased=False), x - x.mean(-1, keepdim=True)
+            rows, mx = norm_in.setdefault(idx, ([], 0.0))
+            rows.append(s.reshape(-1).numpy())
+            norm_in[idx] = (rows, max(mx, float(c.abs().max())))
+
+        return hook
 
     def act_hook(_mod, inp, _out):
         act_in.append(inp[0].detach().abs().double().reshape(-1).numpy())
 
     handles = []
-    for m in model.modules():
+    for i, m in enumerate(model.modules()):
         name = type(m).__name__
         if any(k in name for k in is_norm):
-            handles.append(m.register_forward_hook(norm_hook))
+            handles.append(m.register_forward_hook(norm_hook(i)))
         elif any(k in name for k in is_act):
             handles.append(m.register_forward_hook(act_hook))
     with torch.no_grad():
         run()
     for h in handles:
         h.remove()
-    return np.concatenate(norm_in), (
-        np.concatenate(act_in) if act_in else np.zeros(0)
+    return (
+        {i: (np.concatenate(r), mx) for i, (r, mx) in norm_in.items()},
+        np.concatenate(act_in) if act_in else np.zeros(0),
     )
 
 
-def stats_for(name, n_glue=32, seq=128):
-    """Return norm-input and activation-input statistics of model `name`."""
+def prescale_bits(max_abs, max_stat):
+    """Per-layer public prescale for `fss` from calibration maxima.
+
+    The rule of `prix.nn.calibrate_norm_prescale` at f = 16 for an inverse
+    square root accurate up to 2^16: the smallest s with max|x| / 2^s < 2^13
+    and max statistic / 4^s < 2^15.
+    """
+    b_abs = math.ceil(math.log2(max_abs)) - FSS_ABS_BITS if max_abs > 0 else 0
+    b_var = (
+        math.ceil((math.log2(max_stat) - FSS_VAR_BITS) / 2)
+        if max_stat > 0
+        else 0
+    )
+    return max(0, b_abs, b_var)
+
+
+def domain_fractions(norm_eval, norm_calib, act_eval):
+    """Fractions of real inputs outside the domains of `fss`'s gates.
+
+    `norm_eval`, `norm_calib`: {module: (row statistics, max |x|)} on the
+    evaluated and on the calibration inputs; the prescale of each module
+    comes from the calibration inputs only.
+    """
+    bits = {
+        i: prescale_bits(mx, float(s.max()))
+        for i, (s, mx) in norm_calib.items()
+    }
+    raw = np.concatenate([s for s, _ in norm_eval.values()])
+    scaled = np.concatenate(
+        [s / 4.0 ** bits.get(i, 0) for i, (s, _) in norm_eval.items()]
+    )
+    return {
+        "norm_frac_ge_2p16": float(np.mean(raw >= FSS_VAR_LIMIT)),
+        "norm_frac_ge_2p16_prescaled": float(np.mean(scaled >= FSS_VAR_LIMIT)),
+        "norm_max_prescaled": float(scaled.max()),
+        "prescale_bits_max": int(max(bits.values(), default=0)),
+        "act_frac_ge_2p7": (
+            float(np.mean(act_eval >= FSS_ACT_LIMIT)) if act_eval.size else None
+        ),
+    }
+
+
+def stats_for(name, n_glue=128, seq=128, n_windows=16, source="wikitext"):
+    """Return norm-input and activation-input statistics of model `name`.
+
+    Evaluated and calibration inputs are disjoint: GLUE validation sentences
+    [0, n) and [n, 2n) for BERT, WikiText-2 windows and `CALIB_TEXT` for the
+    decoders (a calibration set from another distribution), two COCO images
+    for ViT.
+    """
     import torch
 
     from examples.llms.models import hf_weights as hw
@@ -147,14 +216,22 @@ def stats_for(name, n_glue=32, seq=128):
             repo, attn_implementation="eager"
         ).eval()
         tok = AutoTokenizer.from_pretrained(repo)
-        df, cols = hw.load_glue_dataset(task, max_samples=n_glue)
+        df, cols = hw.load_glue_dataset(task, max_samples=2 * n_glue)
         texts = [tuple(df[c].iloc[i] for c in cols) for i in range(len(df))]
+        half = len(texts) // 2
 
-        def run():
-            for t in texts:
+        def forward(batch):
+            for t in batch:
                 model(**tok(*t, return_tensors="pt", truncation=True))
 
-        source = f"{task} validation head {len(texts)}"
+        def run():
+            forward(texts[:half])
+
+        def run_calib():
+            forward(texts[half:])
+
+        source_tag = f"{task} validation [0, {half})"
+        calib_tag = f"{task} validation [{half}, {len(texts)})"
     elif name == "vit_b16":
         from transformers import ViTForImageClassification
         from transformers import ViTImageProcessor
@@ -164,12 +241,18 @@ def stats_for(name, n_glue=32, seq=128):
             repo, attn_implementation="eager"
         ).eval()
         proc = ViTImageProcessor.from_pretrained(repo)
-        img = hw.load_image(hw.IMAGE_URL)
+        img, img_cal = (
+            hw.load_image(hw.IMAGE_URL),
+            hw.load_image(hw.CALIB_IMAGE_URL),
+        )
 
         def run():
             model(**proc(images=img, return_tensors="pt"))
 
-        source = hw.IMAGE_URL
+        def run_calib():
+            model(**proc(images=img_cal, return_tensors="pt"))
+
+        source_tag, calib_tag = hw.IMAGE_URL, hw.CALIB_IMAGE_URL
     else:
         from transformers import AutoModelForCausalLM
         from transformers import AutoTokenizer
@@ -179,18 +262,27 @@ def stats_for(name, n_glue=32, seq=128):
             repo, torch_dtype=torch.float32, attn_implementation="eager"
         ).eval()
         tok = AutoTokenizer.from_pretrained(repo)
-        ids = hw._decoder_inputs(tok, seq)
+        windows = hw.eval_token_windows(tok, seq, n_windows, source)
+        ids_cal = hw._decoder_inputs(tok, seq, hw.CALIB_TEXT)
 
         def run():
-            model(input_ids=ids)
+            for ids in windows:
+                model(input_ids=ids)
 
-        source = "TEXT"
+        def run_calib():
+            model(input_ids=ids_cal)
+
+        source_tag = f"{source} {n_windows} x {seq} tokens"
+        calib_tag = "CALIB_TEXT"
+    norm_cal, _ = _hooked_forward(model, run_calib)
     norm_in, act_in = _hooked_forward(model, run)
     return {
         "repo": repo,
-        "input": source,
-        "norm_input": _hist(norm_in),
+        "input": source_tag,
+        "calibration": calib_tag,
+        "norm_input": _hist(np.concatenate([s for s, _ in norm_in.values()])),
         "act_input": _hist(act_in) if act_in.size else None,
+        "fss_domain": domain_fractions(norm_in, norm_cal, act_in),
     }
 
 
@@ -298,7 +390,16 @@ def main(argv=None):
         default=",".join(map(str, SOFTMAX_LENGTHS)),
         help="softmax row lengths",
     )
-    p.add_argument("--n-glue", type=int, default=32)
+    p.add_argument("--n-glue", type=int, default=128)
+    p.add_argument(
+        "--n-windows", type=int, default=16, help="decoder input windows"
+    )
+    p.add_argument(
+        "--source",
+        default="wikitext",
+        choices=["wikitext", "builtin"],
+        help="decoder token source (builtin: no download, for smoke runs)",
+    )
     p.add_argument(
         "--fss-prg", default=None, choices=["chacha", "aes128", "auto"]
     )
@@ -326,13 +427,22 @@ def main(argv=None):
         stats = res.setdefault("stats", {})
         for name in [m for m in a.models.split(",") if m]:
             try:
-                stats[name] = stats_for(name, n_glue=a.n_glue)
+                stats[name] = stats_for(
+                    name,
+                    n_glue=a.n_glue,
+                    n_windows=a.n_windows,
+                    source=a.source,
+                )
             except Exception as e:  # noqa: BLE001  (e.g. gated checkpoint)
                 print(f"!!! {name}: {type(e).__name__}: {str(e)[:160]}")
                 continue
             q = stats[name]["norm_input"]["quantiles"]
+            fd = stats[name]["fss_domain"]
             print(
-                f"    {name:16s} norm input [{q['min']:.2e}, {q['max']:.2e}]",
+                f"    {name:16s} norm input [{q['min']:.2e}, {q['max']:.2e}]"
+                f"  >= 2^16: {fd['norm_frac_ge_2p16']:.2e} (prescaled "
+                f"{fd['norm_frac_ge_2p16_prescaled']:.2e})  |act| >= 2^7: "
+                f"{fd['act_frac_ge_2p7']}",
                 flush=True,
             )
         res["_env_stats"] = meta

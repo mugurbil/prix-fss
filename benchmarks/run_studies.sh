@@ -331,7 +331,7 @@ stage_ring_sweep() {
 
 stage_range() {  # real-checkpoint input ranges (plaintext) + per-preset error vs input magnitude (MPC)
   if [[ "$SMOKE" == "1" ]]; then
-    "$PY" benchmarks/range_study.py --models smollm2_135m --n-glue 4 --variants fss,shaft --lengths 128 \
+    "$PY" benchmarks/range_study.py --models smollm2_135m --n-glue 4 --n-windows 2 --source builtin --variants fss,shaft --lengths 128 \
       $PRG_FLAGS --out "$OUT/range_study_cpu_${CPU}.json"
     return
   fi

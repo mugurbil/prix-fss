@@ -77,6 +77,11 @@ PRESETS = [
     ("poly", "Poly", "#6250d6", "X", ":"),
     ("crypten", "CrypTen", "#e34948", "*", "--"),
 ]
+# Controls drawn in the depth figure only, in their base preset's colour.
+DEPTH_CONTROLS = [
+    ("sigma_mid", "SIGMA, midpoint tables", "#1baf7a", "^", ":"),
+    ("fss_ars", r"PriX FSS, $\Pi^{\mathrm{ARS}}$", "#2a78d6", "o", ":"),
+]
 PALETTE = {k: c for k, _, c, _, _ in PRESETS}
 PALETTE["baseline"] = "#444444"
 INK = "#333333"
@@ -455,7 +460,7 @@ def plot_fig_depth():
         1, len(curves), figsize=(3.5 * len(curves), 2.8), dpi=300, squeeze=False
     )
     for ax, (m, per) in zip(axes[0], curves.items(), strict=True):
-        for k, lab, col, mk, ls in PRESETS:
+        for k, lab, col, mk, ls in PRESETS + DEPTH_CONTROLS:
             if k not in per:
                 continue
             y = np.clip(np.asarray(per[k], float), 1e-7, 1e3)

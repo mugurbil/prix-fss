@@ -1089,11 +1089,22 @@ def fss_ablation_table(d):
         return
     keys = [
         ("fss", r"PriX FSS (\texttt{fss})"),
+        ("fss_nofold", r"-- truncation folding (\texttt{fss\_nofold})"),
+        (
+            "fss_ars",
+            r"$\Pi^{\text{ARS}}$ instead of $\mathsf{TruncPr}$ "
+            r"(\texttt{fss\_ars})",
+        ),
         ("fss_lut", r"FSS LUTs instead of spline gates (\texttt{fss\_lut})"),
         ("fss_lut_lutonly", r"-- tail gating (\texttt{fss\_lut\_lutonly})"),
         ("fss_lut_haar", r"-- 1st-order tables (\texttt{fss\_lut\_haar})"),
         ("fss_lut_norange", r"-- range extension (\texttt{fss\_lut\_norange})"),
         ("sigma", r'SIGMA (\texttt{mode="sigma"})'),
+        ("sigma_mid", r"SIGMA, midpoint tables (\texttt{sigma\_mid})"),
+        (
+            "sigma_egk",
+            r"SIGMA, $\mathsf{TruncPr}$ (\texttt{sigma\_egk})",
+        ),
         ("sigma_paper", r"SIGMA paper settings ($f{=}12$, 50b)"),
         ("puma", r"PUMA ($f{=}18$, poly + SPU)"),
     ]
@@ -2401,14 +2412,16 @@ def range_study_tables():
         header = (
             r"\textbf{Model} & \multicolumn{3}{c}{\textbf{Norm input "
             r"(variance / mean square)}} & \multicolumn{2}{c}{\textbf{"
-            r"Activation input} $|x|$} \\"
+            r"Activation input} $|x|$} & \multicolumn{3}{c}{\textbf{"
+            r"Outside \texttt{fss} domain (\%)}} \\"
             "\n"
-            r" & min & median & max & p99.9 & max \\"
+            r" & min & median & max & p99.9 & max & $|x| \ge 2^7$ & "
+            r"norm $\ge 2^{16}$ & prescaled \\"
             "\n\\midrule\n"
         )
         write(
             os.path.join(TABLES, "range_stats.tex"),
-            tabular("lrrrrr", header + "\n".join(stats) + "\n"),
+            tabular("lrrrrrrrr", header + "\n".join(stats) + "\n"),
         )
 
 
@@ -2433,12 +2446,13 @@ def llm_fidelity_tables():
     header = (
         r"\textbf{Model} & \textbf{Preset} & \textbf{Top-1 agr.\ (\%)} & "
         r"\textbf{KL} & \textbf{PPL (MPC / plain)} & "
-        r"\textbf{Last-layer NMAE} \\"
+        r"\textbf{Last-layer NMAE} & \textbf{Growth exp.} & "
+        r"\textbf{Syst.\ (\%)} \\"
         "\n\\midrule\n"
     )
     write(
         os.path.join(TABLES, "llm_fidelity.tex"),
-        tabular("llrrrr", header + "\n".join(rows) + "\n"),
+        tabular("llrrrrrr", header + "\n".join(rows) + "\n"),
     )
     prov_row("tab:llm_fidelity", "llm_fidelity.py", d, entries=entries)
 

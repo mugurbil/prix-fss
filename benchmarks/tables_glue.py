@@ -56,6 +56,10 @@ VARIANT_LABELS = {
     "crypten": "CrypTen",
     "sigma_paper": "SIGMA (paper)",
     "puma": "PUMA (paper)",
+    "sigma_mid": "SIGMA (midpoint tables)",
+    "sigma_egk": "SIGMA (TruncPr)",
+    "fss_ars": "PriX FSS (ARS)",
+    "fss_nofold": "PriX FSS (no folding)",
 }
 
 # GLUE accuracy numbers reported in original published papers for

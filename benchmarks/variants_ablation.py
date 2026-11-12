@@ -21,6 +21,9 @@ Groups:
     changes one component of fss_lut: 0th-order tables of the same sizes
     (fss_lut_haar), no range extension (fss_lut_norange), no tail gating
     (fss_lut_lutonly);
+  * controls: fss_nofold (no truncation folding), fss_ars / sigma_egk
+    (truncation protocol swapped between fss and sigma), sigma_mid
+    (midpoint-sampled tables: the zero-cost bias fix);
   * paper configurations: sigma_paper (SIGMA's published settings) and puma
     (PUMA / BumbleBee's approximations on top of `poly`).
 
@@ -116,6 +119,34 @@ ABLATION_VARIANTS = {
         ),
         "fss_lut without tail gating: one table of GeLU / SiLU over "
         "[-2^m, 2^m) that wraps outside",
+    ),
+    # ---------------- controls (one setting changed) ----------------
+    "fss_nofold": (
+        "fss",
+        {"encoder.matmul_defer_shift": False},
+        "fss without folding the linear layer's truncation into the gate: "
+        "every product truncates before its activation",
+    ),
+    "fss_ars": (
+        "fss",
+        {"encoder.trunc_pr": "sigma_ars"},
+        "fss with SIGMA's ARS truncation (standard functionality) in place "
+        "of TruncPr; isolates what the truncation choice contributes to "
+        "fss's cost",
+    ),
+    "sigma_egk": (
+        "sigma",
+        {"encoder.trunc_pr": "egk"},
+        "sigma with TruncPr in place of ARS: the same truncation "
+        "functionality as fss",
+    ),
+    "sigma_mid": (
+        "sigma",
+        {"encoder.haar_sampling": "mid"},
+        "sigma with midpoint-sampled 0th-order tables f(x_k + h/2): the "
+        "zero-cost removal of the first-order bias (GeLU, SiLU, reciprocal, "
+        "sigmoid/tanh, erf; the float inv_sqrt table already rounds its "
+        "index to nearest)",
     ),
     # ---------------- paper-configuration presets ----------------
     "sigma_paper": (

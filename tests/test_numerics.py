@@ -390,6 +390,10 @@ class TestPresetConfigs(unittest.TestCase):
             "fss_lut_lutonly",
             "sigma_paper",
             "puma",
+            "fss_nofold",
+            "fss_ars",
+            "sigma_egk",
+            "sigma_mid",
         }
         self.assertTrue(required <= set(ABLATION_VARIANTS))
         for name, (mode, ov, desc) in ABLATION_VARIANTS.items():

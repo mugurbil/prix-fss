@@ -23,6 +23,10 @@ PRESET_LABELS = {
     "poly": "Poly",
     "crypten": "CrypTen",
     "puma": "PUMA",
+    "sigma_mid": "SIGMA, midpoint tables",
+    "sigma_egk": "SIGMA, TruncPr",
+    "fss_ars": r"PriX FSS, $\Pi^{\text{ARS}}$",
+    "fss_nofold": "PriX FSS, no folding",
 }
 MODEL_LABELS = {
     "bert_base_sst2": "BERT-base (SST-2)",
@@ -124,6 +128,30 @@ def coverage(hist, iv):
     return float((counts * frac).sum() / total) if total else 0.0
 
 
+def _pct(frac):
+    """Format a fraction as a percentage; small nonzero values keep 1 digit."""
+    if frac is None:
+        return "--"
+    v = 100.0 * frac
+    if v == 0:
+        return "0"
+    return f"{v:.1f}" if v >= 0.1 else f"${texsci(float(f'{v:.1g}'))}$"
+
+
+def growth_exponent(values):
+    """Least-squares slope of log(value) against log(layer index).
+
+    0.5 is the growth of independent zero-mean errors, 1 of a bias that
+    points the same way in every layer. None with fewer than 4 layers or
+    non-positive values.
+    """
+    v = np.asarray(values, np.float64)
+    if v.size < 4 or not np.all(np.isfinite(v)) or np.any(v <= 0):
+        return None
+    x = np.log(np.arange(1, v.size + 1))
+    return float(np.polyfit(x, np.log(v), 1)[0])
+
+
 def range_tables(d):
     """Return (domain rows, stats rows, macros) from range_study results."""
     macros = {}
@@ -135,6 +163,7 @@ def range_tables(d):
         spans.append(math.log10(q["max"] / q["min"]))
         a = s.get("act_input") or {}
         aq = a.get("quantiles", {})
+        fd = s.get("fss_domain") or {}
         stat_rows.append(
             f"{MODEL_LABELS.get(m, m)} & ${texsci(q['min'])}$ & "
             f"${texsci(q['p50'])}$ & ${texsci(q['max'])}$ & "
@@ -143,9 +172,18 @@ def range_tables(d):
                 if aq
                 else "-- & --"
             )
+            + f" & {_pct(fd.get('act_frac_ge_2p7'))}"
+            + f" & {_pct(fd.get('norm_frac_ge_2p16'))}"
+            + f" & {_pct(fd.get('norm_frac_ge_2p16_prescaled'))}"
             + r" \\"
         )
         k = _key(m)
+        if fd:
+            macros[f"RangeAct{k}OverPct"] = _pct(fd.get("act_frac_ge_2p7"))
+            macros[f"RangeNorm{k}OverPct"] = _pct(fd.get("norm_frac_ge_2p16"))
+            macros[f"RangeNorm{k}OverPrescaledPct"] = _pct(
+                fd.get("norm_frac_ge_2p16_prescaled")
+            )
         macros[f"RangeNorm{k}Min"] = texsci(q["min"])
         macros[f"RangeNorm{k}Max"] = texsci(q["max"])
         if aq:
@@ -199,17 +237,25 @@ def llm_tables(d):
             if "error" in r:
                 rows.append(
                     f"{MODEL_LABELS.get(m, m)} & {PRESET_LABELS.get(v, v)} & "
-                    r"\multicolumn{4}{c}{failed} \\"
+                    r"\multicolumn{6}{c}{failed} \\"
                 )
                 continue
             agree = 100 * r["top1_agree"]
             last = r["layers"][-1]["nmae"]
+            slope = growth_exponent([x["nmae"] for x in r["layers"]])
+            share = r["layers"][-1].get("bias_share")
+            slope_s = "--" if slope is None else f"{slope:.2f}"
+            share_s = "--" if share is None else f"{100 * share:.0f}"
             rows.append(
                 f"{MODEL_LABELS.get(m, m)} & {PRESET_LABELS.get(v, v)} & "
                 f"{agree:.1f} & ${texsci(r['kl_mean'])}$ & "
                 f"{r['ppl_mpc']:.2f} / {r['ppl_plain']:.2f} & "
-                f"${texsci(last)}$ \\\\"
+                f"${texsci(last)}$ & {slope_s} & {share_s} \\\\"
             )
+            if slope is not None:
+                macros[f"{k}Growth"] = slope_s
+            if share is not None:
+                macros[f"{k}BiasShare"] = share_s
             macros[f"{k}Agree"] = f"{agree:.1f}"
             macros[f"{k}Kl"] = texsci(r["kl_mean"])
             macros[f"{k}Ppl"] = f"{r['ppl_mpc']:.2f}"

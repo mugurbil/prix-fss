@@ -12,9 +12,11 @@ checkpoint (`examples/llms/models/hf_weights.py: load_decoder_lm`) under each
 PriX preset, on disjoint windows of WikiText-2 test tokens, and compares with
 Hugging Face `transformers` in fp32:
 
-  * per layer l: MAE, normalized MAE (MAE / mean |h_l|), max error and mean
-    signed error of the hidden state h_l. The intermediate states are opened
-    for measurement only (an evaluation probe, not part of the protocol);
+  * per layer l: MAE, normalized MAE (MAE / mean |h_l|), max error, mean
+    signed error and the systematic share of the squared error (per-channel
+    mean error over positions) of the hidden state h_l. The intermediate
+    states are opened for measurement only (an evaluation probe, not part of
+    the protocol);
   * next-token prediction: top-1 agreement with the plaintext model, mean
     KL(p_plain || p_mpc) per position, and perplexity of the private and the
     plaintext model on the window's own next tokens.
@@ -58,6 +60,9 @@ DEFAULT_VARIANTS = (
     "shaft",
     "poly",
     "crypten",
+    # controls: zero-cost bias fix for SIGMA; fss on SIGMA's truncation
+    "sigma_mid",
+    "fss_ars",
 )
 
 
@@ -126,19 +131,32 @@ def token_metrics(logits, ref_logits, ids):
         "nll_mpc": float(-np.mean(lq[pos, nxt])) if finite else float("inf"),
         "nll_plain": float(-np.mean(lp[pos, nxt])),
         "finite": finite,
+        "n_positions": int(len(ref_logits)),
     }
 
 
 def layer_metrics(got, ref):
-    """Return MAE, normalized MAE, max error and mean signed error."""
+    """Return error size and its systematic share for one hidden state.
+
+    `got`, `ref`: (T, d). MAE, normalized MAE, max error and mean signed
+    error, plus a split of the mean squared error into a systematic part
+    (the per-channel mean error over the T positions, squared) and the rest:
+    `bias_share` = systematic / total. Independent zero-mean errors give a
+    share near 1 / T; a bias that repeats at every position gives a share
+    near 1.
+    """
     got, ref = np.asarray(got, np.float64), np.asarray(ref, np.float64)
     err = got - ref
     with np.errstate(invalid="ignore", over="ignore"):
+        mse = float((err**2).mean())
+        sys_mse = float((err.mean(0) ** 2).mean())
         return {
             "mae": float(np.abs(err).mean()),
             "nmae": float(np.abs(err).mean() / np.abs(ref).mean()),
             "max_err": float(np.abs(err).max()),
             "bias": float(err.mean()),
+            "rmse": float(np.sqrt(mse)),
+            "bias_share": sys_mse / mse if mse > 0 else 0.0,
         }
 
 
@@ -157,6 +175,7 @@ def summarize(windows):
     out["ppl_mpc"] = float(np.exp(np.mean([t["nll_mpc"] for t in tok])))
     out["ppl_plain"] = float(np.exp(np.mean([t["nll_plain"] for t in tok])))
     out["finite_frac"] = float(np.mean([t["finite"] for t in tok]))
+    out["n_positions"] = int(sum(t["n_positions"] for t in tok))
     return out
 
 

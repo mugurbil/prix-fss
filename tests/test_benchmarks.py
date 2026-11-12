@@ -2494,6 +2494,10 @@ def test_llm_fidelity_metrics():
     assert not bad["finite"] and bad["kl_mean"] == float("inf")
     lm = lf.layer_metrics(ref + 0.1, ref)
     assert abs(lm["bias"] - 0.1) < 1e-12 and abs(lm["mae"] - 0.1) < 1e-12
+    # a constant offset is all systematic; zero-mean noise is about 1 / T
+    assert abs(lm["bias_share"] - 1.0) < 1e-9
+    noise = rng.standard_normal((400, 11))
+    assert lf.layer_metrics(ref[:1] + noise, ref[:1])["bias_share"] < 0.05
     w = {"layers": [lm, lm], "tokens": same}
     s = lf.summarize([w, w])
     assert s["n_windows"] == 2 and len(s["layers"]) == 2
@@ -2509,6 +2513,59 @@ def test_range_study_grid_and_hist():
     h = rs._hist([0.25, 1.0, 4.0, 0.0])
     assert h["n"] == 3 and sum(h["counts"]) == 3
     assert h["quantiles"]["max"] == 4.0
+    # prescale from calibration maxima only; fractions on the evaluated rows
+    assert rs.prescale_bits(1.0, 2.0**15) == 0
+    assert rs.prescale_bits(1.0, 2.0**19) == 2
+    assert rs.prescale_bits(2.0**15, 1.0) == 2
+    ev = {0: (np.asarray([1.0, 2.0**18, 2.0**22]), 1.0)}
+    cal = {0: (np.asarray([2.0**19]), 1.0)}
+    fd = rs.domain_fractions(ev, cal, np.asarray([1.0, 200.0]))
+    assert fd["prescale_bits_max"] == 2
+    assert abs(fd["norm_frac_ge_2p16"] - 2 / 3) < 1e-12
+    assert abs(fd["norm_frac_ge_2p16_prescaled"] - 1 / 3) < 1e-12
+    assert fd["act_frac_ge_2p7"] == 0.5
+
+
+def test_tables_fidelity_growth_and_domain_columns():
+    import tables_fidelity as tf
+
+    lin = tf.growth_exponent([0.01 * k for k in range(1, 13)])
+    sq = tf.growth_exponent([0.01 * k**0.5 for k in range(1, 13)])
+    assert abs(lin - 1.0) < 1e-9 and abs(sq - 0.5) < 1e-9
+    assert tf.growth_exponent([1.0, 2.0]) is None
+    q = dict.fromkeys(("min", "p0.1", "p1", "p50", "p99", "p99.9"), 1.0)
+    hist = {"quantiles": {**q, "max": 100.0}}
+    d = {
+        "stats": {
+            "vit_b16": {
+                "norm_input": hist,
+                "act_input": hist,
+                "fss_domain": {
+                    "act_frac_ge_2p7": 0.0,
+                    "norm_frac_ge_2p16": 0.25,
+                    "norm_frac_ge_2p16_prescaled": 2e-5,
+                },
+            }
+        }
+    }
+    _, rows, macros = tf.range_tables(d)
+    assert rows[0].count("&") == 8
+    assert macros["RangeActVitOverPct"] == "0"
+    assert macros["RangeNormVitOverPct"] == "25.0"
+    layer = {"nmae": 0.1, "bias_share": 0.5}
+    run = {
+        "top1_agree": 1.0,
+        "kl_mean": 0.0,
+        "ppl_mpc": 2.0,
+        "ppl_plain": 2.0,
+        "layers": [dict(layer, nmae=0.1 * k) for k in range(1, 6)],
+    }
+    rows, macros = tf.llm_tables(
+        {"smollm2_135m": {"variants": {"sigma_mid": run}, "n_layers": 5}}
+    )
+    assert rows[0].count("&") == 7 and "midpoint" in rows[0]
+    assert macros["LlmSmolSigmaMidGrowth"] == "1.00"
+    assert macros["LlmSmolSigmaMidBiasShare"] == "50"
 
 
 def test_plot_paper_skips_and_removes_figures_without_results(
