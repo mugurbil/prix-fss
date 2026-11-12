@@ -365,7 +365,7 @@ PriX executes Protocol~$\Pi_{\text{Norm-Ext}}$ in $N$-party \texttt{default} and
     \end{itemize}
     \item \emph{Telescoping Normalization:} Combine $\share{r} = \share{y_0} + \sum_{k=0}^{K-2} \share{b_k}(\share{y_{k+1}} - \share{y_k}) + \text{saturation clamping}$ in 1 product round + $\mathsf{TruncPr}$. Compute normalized token $\share{y_j} = \mathsf{TruncPr}(\share{\tilde{x}_j} \cdot \share{r}, f) \cdot \gamma_j + \beta_j$.
 \end{enumerate}
-\textbf{Cost:} $\operatorname{inv\_sqrt}$: \texttt{fss\_lut}: 3 rds, 200.6 B, 3,537 B key; \texttt{default}: 7 rds, 288.1 B. Affine LayerNorm $(1, 128, 768)$: \texttt{fss\_lut}: 11 rds, 4.8 MB online, 7 MB key; \texttt{default}: 15 rds, 4.8 MB online, 24 MB dealer ($1.06 \times 10^{-5}$ MAE); vs.\ \textbf{10 rounds} (8 unweighted) in \texttt{fss} / \texttt{fusefss}.
+\textbf{Cost:} $\operatorname{inv\_sqrt}$: \texttt{fss\_lut}: 3 rds, 200.6 B, 3,537 B key; \texttt{default}: 7 rds, 288.1 B. Affine LayerNorm $(1, 128, 768)$: \texttt{fss\_lut}: 11 rds, 4.8 MB online, 7 MB key; \texttt{default}: 15 rds, 4.8 MB online, 24 MB dealer ($1.04 \times 10^{-5}$ MAE); vs.\ \textbf{10 rounds} (8 unweighted) in \texttt{fss} / \texttt{fusefss}.
 }
 
 \subsection{2-Round Comparisons Without FSS}
@@ -461,7 +461,7 @@ The opening is the only communication; a second round is needed only to truncate
     \item \emph{Local Evaluation:} Compute coarse index $\hat{x}_k$, evaluate leaf-folded vDCF at shifted starts $z_i = (\hat{x}_k - a_i) \bmod 2^k$ via fused C/AES-NI kernel to obtain $\share{d_i} = \share{\rho \cdot \mathbf{1}\{z_i < r_k\}}$. Contract with $(W_{\text{lo}}, W_{\text{hi}})$, and evaluate Horner recurrence $\share{\tilde{y}} = \sum_{j=0}^2 \share{e_j} \hat{x}_{\text{poly}}^j$ locally in $\Zring$.
     \item \emph{Round 2 (8 B/elem):} Execute 18-bit $\Pi^{\text{ARS}}$ truncation in \texttt{fusefss} (or in \texttt{fss} deferred-shift mode, defer shift into the next linear layer, achieving \textbf{1 round, 8 B/elem online, 600 B key}).
 \end{enumerate}
-\textbf{Cost:} \texttt{fusefss} GeLU: 2 rounds, 16.0 B/elem online, 1,064 B key (vs.\ SIGMA's 6 rounds, 56.3 B, 1,392 B key; 24\% smaller key, $3.5\times$ less online traffic, $5.0\times$ lower max error).
+\textbf{Cost:} \texttt{fusefss} GeLU: 2 rounds, 16.0 B/elem online, 1,064 B key (vs.\ SIGMA's 6 rounds, 56.3 B, 1,392 B key; 24\% smaller key, $3.5\times$ less online traffic, $3.8\times$ lower max error).
 }
 
 \paragraph{Exact-grid power gates ($x^{-1/2}, x^{-1}$).}
