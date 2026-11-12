@@ -38,7 +38,7 @@ pin each local party to its own chip via `TPU_VISIBLE_CHIPS` (the TPU analogue o
 | `"cpu"` | every process on CPU (`JAX_PLATFORMS=cpu`) |
 | `["tpu:0", "cpu", ...]` | explicit, one entry per party (`"tpu"` = next free chip) |
 
-Dealer (`OnlineDealerServer` / `OfflineDealerServer`) and Fission-evaluator processes always run on CPU. Chips are detected from `/dev/accel*` /
+Dealer (`OnlineDealerServer` / `OfflineDealerServer`) processes always run on CPU. Chips are detected from `/dev/accel*` /
 `/dev/vfio/*` without initializing JAX; override with `PRIX_TPU_CHIPS=<n>`. Setting
 `JAX_PLATFORMS=cpu` disables automatic TPU placement.
 

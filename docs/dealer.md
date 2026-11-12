@@ -122,7 +122,7 @@ automatically. Across machines, the dealer is the process with rank `world_size`
 used by the `"online"` dealer): run `prix.serve(rank=world_size, world_size=2,
 dealer=prix.dealer.Job(tr, n=100), transport="tcp", peers=PEERS, tls=TLS, session=SESSION)` on the
 dealer machine, and set `prix.cfg.mpc.dealer = "offline"` on the parties before `prix.init(...)`
-(peers list: parties, then the dealer, then any Fission evaluators; multi-host runs need the shared
+(peers list: parties, then the dealer; multi-host runs need the shared
 `session` secret, and with TLS the dealer needs its own `prix-rank-{world_size}` certificate, see
 [Transports](transports.md)). The dealer exits when party 0 shuts down; it is not contacted during
 the online phase.
@@ -195,5 +195,5 @@ security.
 - Bundles are single use (bundle ids plus the persistent ledger above) and must be kept secret like
   keys. Files are not encrypted; protect them in transit (the TCP transport with mutual TLS does)
   and at rest.
-- Input sharing, Fission evaluator round trips, and protocol randomness such as `prix.rand` stay
+- Input sharing and protocol randomness such as `prix.rand` stay
   online, as in the simulated setting.

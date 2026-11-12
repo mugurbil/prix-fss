@@ -92,8 +92,6 @@ from prix.dealer import ReplayDealer  # noqa: E402
 from prix.dealer import SimulatedDealer  # noqa: E402
 from prix.dealer import get_dealer  # noqa: E402
 from prix.dealer import set_dealer  # noqa: E402
-from prix.evaluator import EvaluatorClient  # noqa: E402
-from prix.evaluator import EvaluatorServer  # noqa: E402
 from prix.random import PRNGGenerator  # noqa: E402
 from prix.random import generate_kbit_random_tensor  # noqa: E402
 from prix.random import set_session_device as _rnd_set_session_device  # noqa: E402
@@ -174,7 +172,7 @@ def _setup_prng():
     # All seeds are 128 bits of OS entropy (never hard-coded): a party's "local"
     # seed is private to it, pairwise PRZS seeds are known only to the two
     # adjacent parties, and the "global" seed is known only to the MPC parties
-    # (not to the dealer or Fission evaluators).
+    # (not to the dealer).
     from prix.random import clear_agreed_tags
     from prix.random import fresh_seed
 
@@ -227,10 +225,8 @@ def security_profile():
       dealer            "online" | "offline" | "files" | "simulated"
       simulated_dealer  True if the insecure simulated dealer
                         (`cfg.mpc.dealer = "simulated"`) provides randomness
-      fission_reveal    True if a Fission evaluator sees permuted plaintext
-                        activations
-      secure            False if any component is insecure (simulated dealer,
-                        Fission reveal or plaintext TCP between hosts)
+      secure            False if any component is insecure (simulated dealer
+                        or plaintext TCP between hosts)
       plaintext_transport  True if TCP runs between hosts without TLS
                         (`tls=False`)
       prng              the requested cfg.mpc.prng; prng_effective: resolved tag
@@ -251,13 +247,11 @@ def security_profile():
         comm.is_initialized()
         and getattr(comm.get(), "plaintext_multi_host", False)
     )
-    fission = bool(_uses_fission())
     return {
         "dealer": dealer.canonical_dealer_mode(),
         "simulated_dealer": bool(sim),
-        "fission_reveal": fission,
         "plaintext_transport": plain,
-        "secure": not (sim or fission or plain),
+        "secure": not (sim or plain),
         "prng": str(getattr(cfg.mpc, "prng", "auto")),
         "prng_effective": prng_eff,
         "fss_prg": str(getattr(cfg.mpc, "fss_prg", "auto")),
@@ -302,92 +296,34 @@ def _load_config_keeping_opt_ins(cfg_file, overrides=None):
 
     Presets do not choose the dealer, so loading one must not undo the
     simulated-dealer opt-in (`mpc.simulated_dealer` with `mpc.dealer:
-    "simulated"`, as `provenance.use_simulated_dealer()` sets them) or the
-    Fission opt-in made before it. Keys named in `overrides` win.
+    "simulated"`, as `provenance.use_simulated_dealer()` sets them) made before
+    it. Keys named in `overrides` win.
     """
     overrides = overrides or {}
     prev_sim = bool(getattr(cfg.mpc, "simulated_dealer", False))
     prev_dealer = cfg.mpc.get("dealer", None)
-    prev_fission = bool(cfg.mpc.get("allow_fission_reveal", False))
     cfg.load_config(cfg_file)
     if prev_sim and "mpc.simulated_dealer" not in overrides:
         cfg.mpc.simulated_dealer = True
         if prev_dealer == "simulated" and "mpc.dealer" not in overrides:
             cfg.mpc.dealer = "simulated"
-    if prev_fission and "mpc.allow_fission_reveal" not in overrides:
-        cfg.mpc.allow_fission_reveal = True
-
-
-def _uses_fission():
-    """Return config keys currently configured to use the Fission evaluator."""
-    uses = []
-    if cfg.encoder.get("truncation", None) == "fission":
-        uses.append('encoder.truncation: "fission"')
-    funcs = getattr(cfg, "functions", None)
-    if funcs is not None and hasattr(funcs, "items"):
-        for fn_name, fn_cfg in funcs.items():
-            if (
-                hasattr(fn_cfg, "get")
-                and fn_cfg.get("method", None) == "fission"
-            ):
-                uses.append(f'functions.{fn_name}.method: "fission"')
-    return uses
-
-
-def _check_fission_evaluators(evaluator_size):
-    """Refuse Fission configurations when no evaluator process is present."""
-    if int(evaluator_size) >= 1:
-        return
-    uses = _uses_fission()
-    if uses:
-        raise ValueError(
-            "Fission mode requires at least one evaluator process "
-            f"(evaluator_size >= 1), but this session has "
-            f"evaluator_size={int(evaluator_size)} ({', '.join(uses)}). "
-            'Launch the session with mode="fission" or evaluator_size=1 '
-            "instead of switching into Fission mid-session."
-        )
-
-
-FISSION_OPT_IN_ENV = "PRIX_ALLOW_FISSION_REVEAL"
-
-
-def fission_opt_in():
-    """Return True if the user opted into Fission's plaintext reveal."""
-    if bool(cfg.mpc.get("allow_fission_reveal", False)):
-        return True
-    return os.environ.get(FISSION_OPT_IN_ENV, "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
-
-
-def _check_fission_opt_in():
-    """Refuse Fission configurations without an explicit opt-in."""
-    uses = _uses_fission()
-    if uses and not fission_opt_in():
-        raise ValueError(
-            "Fission reveals permuted plaintext activations to the evaluator "
-            "party, so it is not private under PriX's threat model "
-            f"({', '.join(uses)}). Opt in explicitly with "
-            "mpc.allow_fission_reveal = True (e.g. "
-            'overrides={"mpc.allow_fission_reveal": True}) or the '
-            f"environment variable {FISSION_OPT_IN_ENV}=1."
-        )
 
 
 # Interactive ways to reduce a secret LUT input to its bin index. Anything
 # else (in particular a party shifting its own share) is rejected.
-LUT_INDEXING_METHODS = ("exact", "egk", "wave", "sigma", "fission")
+LUT_INDEXING_METHODS = ("exact", "egk", "wave", "sigma")
 
 
 def _check_insecure_settings():
     """Refuse insecure or unknown truncation and LUT-indexing settings."""
-    if cfg.encoder.get("truncation", None) == "crypten":
+    truncation = cfg.encoder.get("truncation", None)
+    if truncation == "crypten":
         raise ValueError(
             "Insecure CrypTen truncation has been removed from PriX."
+        )
+    if truncation != "egk":
+        raise ValueError(
+            f"Unknown encoder.truncation {truncation!r}; expected 'egk'."
         )
     if cfg.encoder.get("lut_indexing", None) == "crypten":
         raise ValueError(
@@ -404,7 +340,6 @@ def _check_insecure_settings():
             "Insecure local LUT shift has been removed from PriX. "
             "Use lut_shift: 'exact'."
         )
-    _check_fission_opt_in()
 
 
 def _check_fss_world_size(world_size):
@@ -458,22 +393,19 @@ def set_mode(mode, device=None, overrides=None):
         with GMW comparisons and EGK truncation
       - 'crypten': CrypTen polynomial / Newton-Raphson / limit approximations
         with GMW comparisons, EGK truncation and PriX's softmax
-      - 'fission': Fission hybrid plaintext evaluator; reveals permuted
-        plaintext activations, so it needs
-        `mpc.allow_fission_reveal`
 
     HE linear layers are not a mode: set `mpc.he_linear: True` (through
     `overrides`) on a 2-party preset.
 
     Inside a running session the correlated-randomness source chosen at
-    `prix.init` (dealer mode and simulated-dealer opt-in) and the Fission
-    opt-in cannot change: those keys keep their session values.
+    `prix.init` (dealer mode and simulated-dealer opt-in) cannot change: those
+    keys keep their session values.
     """
     in_session = (
         comm.is_initialized()
         and comm.get().get_rank() < comm.get().get_world_size()
     )
-    session_keys = ("dealer", "simulated_dealer", "allow_fission_reveal")
+    session_keys = ("dealer", "simulated_dealer")
     kept = (
         {k: cfg.mpc.get(k, None) for k in session_keys} if in_session else None
     )
@@ -492,7 +424,6 @@ def set_mode(mode, device=None, overrides=None):
         _check_insecure_settings()
         if in_session:
             _check_fss_world_size(comm.get().get_world_size())
-            _check_fission_evaluators(comm.get().get_evaluators_size())
     except Exception:
         cfg.set_config(previous)
         raise
@@ -504,7 +435,6 @@ def set_mode(mode, device=None, overrides=None):
 def init(
     rank=0,
     world_size=1,
-    evaluator_size=0,
     mailbox=None,
     barrier=None,
     device=None,
@@ -521,16 +451,14 @@ def init(
     """Initialize PriX runtime and communication backends.
 
     Loads config, initializes communicator, PRNG generators, Wavelet
-    LookupTables, OnlineDealerClient (if configured), and EvaluatorClient (if
-    configured).
+    LookupTables, and OnlineDealerClient (if configured).
 
     Multi-host runs use `transport="tcp"` with `peers`, one "host:port" per
     process in rank order (MPC parties, then the dealer if
-    `cfg.mpc.dealer in ("online", "offline")`, then evaluators), and
-    optionally
+    `cfg.mpc.dealer in ("online", "offline")`), and optionally
     `tls={"certfile": ..., "keyfile": ..., "cafile": ...}` for mutually
-    authenticated, encrypted channels. Processes with rank >= world_size should
-    call `prix.serve(...)` instead. `network` ("lan", "wan" or
+    authenticated, encrypted channels. The dealer process (`rank == world_size`)
+    calls `prix.serve(...)` instead. `network` ("lan", "wan" or
     (latency_ms, bandwidth_mbps)) emulates a network on this process's TCP
     connections (pass it on every process).
     """
@@ -560,8 +488,6 @@ def init(
 
     _check_insecure_settings()
     _check_fss_world_size(world_size)
-    if int(world_size) >= 2 and int(rank) < int(world_size):
-        _check_fission_evaluators(evaluator_size)
     dealer.set_single_party_session(int(world_size) == 1)
     mode_name = dealer.canonical_dealer_mode(world_size=world_size)
     init_dealer = int(world_size) > 1 and dealer.uses_dealer_process(
@@ -570,7 +496,6 @@ def init(
     comm._init(
         rank=rank,
         world_size=world_size,
-        evaluator_size=evaluator_size,
         mailbox=mailbox,
         barrier=barrier,
         init_dealer=init_dealer,
@@ -591,22 +516,17 @@ def init(
         LookupTables(device=device)
         if mode_name == "online" and comm.get().get_world_size() > 1:
             OnlineDealerClient._init(device=device)
-        if comm.get().get_evaluators_size() > 0:
-            EvaluatorClient._init()
 
 
-def init_thread(rank, world_size, evaluator_size=0, device="cpu"):
+def init_thread(rank, world_size, device="cpu"):
     """Initialize PriX for a thread within a single process."""
     jax.config.update("jax_enable_x64", True)
     _check_insecure_settings()
     _check_fss_world_size(world_size)
-    if int(world_size) >= 2 and int(rank) < int(world_size):
-        _check_fission_evaluators(evaluator_size)
     comm._init(
         use_threads=True,
         rank=rank,
         world_size=world_size,
-        evaluator_size=evaluator_size,
     )
     if rank < world_size:
         dealer.set_single_party_session(int(world_size) == 1)
@@ -623,7 +543,6 @@ def uninit():
     if comm.is_initialized():
         if comm.get().get_rank() < comm.get().get_world_size():
             OnlineDealerClient.uninit()
-            EvaluatorClient.uninit()
             if (
                 dealer.canonical_dealer_mode() == "offline"
                 and comm.get().dealer_initialized
@@ -651,27 +570,25 @@ def is_initialized():
 def serve(
     rank,
     world_size,
-    evaluator_size=0,
     cfg_file=None,
     mode=None,
     dealer=None,
     **comm_kwargs,
 ):
-    """Run a helper process for multi-host deployments.
+    """Run the dealer helper process for multi-host deployments.
 
-    Serves the dealer (rank == world_size when `cfg.mpc.dealer` is `"online"`
-    or `"offline"`) or a Fission evaluator (any later rank). Takes the same
-    transport arguments as `prix.init` (e.g. `transport="tcp", peers=[...],
-    tls={...}`) and returns when the MPC parties shut down. With
-    `dealer=prix.dealer.Job(...)`, rank == world_size is the offline dealer
-    instead (`cfg.mpc.dealer = "offline"` on every process).
+    Serves the dealer (`rank == world_size` when `cfg.mpc.dealer` is `"online"`
+    or `"offline"`). Takes the same transport arguments as `prix.init` (e.g.
+    `transport="tcp", peers=[...], tls={...}`) and returns when the MPC parties
+    shut down. With `dealer=prix.dealer.Job(...)`, `rank == world_size` is the
+    offline dealer instead (`cfg.mpc.dealer = "offline"` on every process).
     """
     import prix.dealer as _dealer_mod
 
-    if int(rank) < int(world_size):
+    if int(rank) != int(world_size):
         raise ValueError(
-            "prix.serve is for dealer/evaluator ranks; MPC parties call "
-            "prix.init"
+            "prix.serve is for the dealer rank (rank == world_size); "
+            "MPC parties call prix.init"
         )
     overrides = comm_kwargs.pop("overrides", None)
     if cfg_file is not None or mode is not None:
@@ -682,29 +599,29 @@ def serve(
     _apply_overrides(overrides)
     if dealer is not None:
         cfg.mpc.dealer = "offline"
-    elif _dealer_mod.canonical_dealer_mode(
-        world_size=world_size
-    ) == "offline" and int(rank) == int(world_size):
+    elif _dealer_mod.canonical_dealer_mode(world_size=world_size) == "offline":
         raise ValueError(
             "cfg.mpc.dealer = 'offline' requires passing "
             "dealer=prix.dealer.Job(...) to prix.serve()"
         )
+    dealer_mode = _dealer_mod.canonical_dealer_mode(world_size=world_size)
+    if dealer_mode not in ("online", "offline"):
+        raise ValueError(
+            "prix.serve requires cfg.mpc.dealer in ('online', 'offline'), "
+            f"got {dealer_mode!r}"
+        )
     init(
         rank,
         world_size,
-        evaluator_size,
         cfg_file=None,
         mode=None,
         **comm_kwargs,
     )
     try:
-        dealer_mode = _dealer_mod.canonical_dealer_mode(world_size=world_size)
-        if dealer is not None and rank == world_size:
+        if dealer is not None:
             OfflineDealerServer(dealer)
-        elif dealer_mode == "online" and rank == world_size:
-            OnlineDealerServer()
         else:
-            EvaluatorServer()
+            OnlineDealerServer()
     finally:
         comm.uninit()
 

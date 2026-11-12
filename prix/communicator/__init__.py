@@ -65,7 +65,6 @@ def get():
 def _init(
     rank=0,
     world_size=1,
-    evaluator_size=0,
     mailbox=None,
     barrier=None,
     init_dealer=False,
@@ -100,7 +99,6 @@ def _init(
         cls.initialize(
             rank=rank,
             world_size=world_size,
-            evaluator_size=evaluator_size,
             init_dealer=init_dealer,
             peers=peers,
             tls=tls,
@@ -112,7 +110,6 @@ def _init(
         cls.initialize(
             rank=rank,
             world_size=world_size,
-            evaluator_size=evaluator_size,
             mailbox=mailbox,
             barrier=barrier,
             init_dealer=init_dealer,

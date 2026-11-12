@@ -1004,7 +1004,6 @@ def run_prix(
             )
             launcher = MultiProcessLauncher(
                 2,
-                0,
                 _prix_worker,
                 args,
                 cfg_file=cfg_path,

@@ -91,12 +91,9 @@ class PipelinedLinearExecutor:
         max_prod_bits = 52
         max_mb_prec = max(mb.precision for mb in microbatches)
         if isinstance(w_t, Array) and w_t.precision > f_cfg:
-            if cfg.encoder.truncation == "fission" or (
-                cfg.encoder.truncation == "egk"
-                and (
-                    w_t.precision + max_mb_prec > max_prod_bits
-                    or (not allow_double_defer and max_mb_prec > f_cfg)
-                )
+            if cfg.encoder.truncation == "egk" and (
+                w_t.precision + max_mb_prec > max_prod_bits
+                or (not allow_double_defer and max_mb_prec > f_cfg)
             ):
                 w_t = w_t.egk_trunc_pr(62, w_t.precision - f_cfg)
                 w_t.precision = f_cfg
@@ -109,20 +106,18 @@ class PipelinedLinearExecutor:
         in_flight_r2 = []
 
         def _launch_opening(x_k):
-            if x_k.precision > f_cfg and (
-                cfg.encoder.truncation == "fission"
-                or (
-                    cfg.encoder.truncation == "egk"
-                    and (
-                        (
-                            not allow_double_defer
-                            and isinstance(w_t, Array)
-                            and w_t.precision > f_cfg
-                        )
-                        or (
-                            isinstance(w_t, Array)
-                            and x_k.precision + w_t.precision > max_prod_bits
-                        )
+            if (
+                x_k.precision > f_cfg
+                and cfg.encoder.truncation == "egk"
+                and (
+                    (
+                        not allow_double_defer
+                        and isinstance(w_t, Array)
+                        and w_t.precision > f_cfg
+                    )
+                    or (
+                        isinstance(w_t, Array)
+                        and x_k.precision + w_t.precision > max_prod_bits
                     )
                 )
             ):
@@ -318,8 +313,6 @@ class PipelinedLinearExecutor:
                     out = out.egk_trunc_pr(62, m)
                     if deferred:
                         out.precision = f_cfg
-                elif method == "fission":
-                    out.precision = x_prec + w_prec
                 else:
                     raise ValueError(f"Unsupported truncation method {method}")
             else:

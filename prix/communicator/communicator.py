@@ -138,14 +138,6 @@ class Communicator:
         """Returns the size of the world."""
         raise NotImplementedError("get_world_size is not implemented")
 
-    def get_evaluators_size(self):
-        """Returns the number of evaluator processes."""
-        return getattr(self, "evaluator_size", 0)
-
-    def get_evaluator_size(self):
-        """Alias for get_evaluators_size."""
-        return self.get_evaluators_size()
-
     def get_dealer_rank(self):
         """Returns the rank of the dedicated dealer server process."""
         return self.get_world_size()
@@ -170,9 +162,8 @@ class Communicator:
             parties, summed over destinations (an all_reduce among 3 parties
             counts its payload twice). Arrays count ``nbytes`` at their true
             dtype; other objects count their wire-encoded size.
-          * ``eval_comm_bytes``: the same for traffic to/from helpers (the
-            dealer server and Fission evaluators), or all traffic of a helper
-            process.
+          * ``eval_comm_bytes``: the same for traffic to/from the dealer
+            server, or all traffic of the dealer process.
           * ``comm_wire_bytes``: everything sent including framing / headers
             (TCP, jax KV).
           * ``comm_bytes_by_dst``: ``{dst_rank: payload bytes}``.

@@ -17,14 +17,9 @@ import math
 import os
 import sys
 import unittest
-from unittest import mock
 
 import numpy as np
 import yaml
-
-# Fission reveals permuted plaintext to its evaluator; tests opt in per case.
-fission_opt_in = mock.patch.dict(os.environ, {"PRIX_ALLOW_FISSION_REVEAL": "1"})
-
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_DIR = os.path.join(ROOT, "prix", "config")
@@ -93,13 +88,11 @@ _METHOD_KEYS = {
         "poly": ("all_neg",),
         "limit": ("iterations",),
         "puma": ("iterations", "clip_lb"),
-        "fission": (),
     },
     "log": {
         "haar": _HAAR,
         "bior": _BIOR,
         "iter": ("iterations", "exp_iterations", "order"),
-        "fission": (),
     },
     "reciprocal": {
         "haar": ("all_pos",) + _HAAR,
@@ -107,13 +100,11 @@ _METHOD_KEYS = {
         "NR": ("all_pos", "initial", "nr_iters"),
         "spu": ("all_pos", "spu_iters", "spu_max_bits"),
         "fusefss": ("all_pos", "lut_max_bits", "spline_input_bits"),
-        "fission": (),
     },
     "sqrt": {
         "haar": _HAAR,
         "bior": _BIOR,
         "NR": ("nr_iters", "nr_initial"),
-        "fission": (),
     },
     "inv_sqrt": {
         "bior": _BIOR,
@@ -122,7 +113,6 @@ _METHOD_KEYS = {
         "fusefss": ("lut_max_bits", "spline_input_bits"),
         "NR": ("nr_iters", "nr_initial"),
         "spu": ("spu_iters", "spu_max_bits"),
-        "fission": (),
     },
     "sigmoid_tanh": {
         "haar": _ST_HAAR,
@@ -131,13 +121,11 @@ _METHOD_KEYS = {
         "reciprocal": (),
         "fourier": _ST_FS,
         "fusefss": _SPLINE,
-        "fission": (),
     },
     "trigonometry": {
         "haar": ("haar_size_bits",),
         "bior": ("bior_size_bits",),
         "NR": ("iterations",),
-        "fission": (),
     },
     "erf": {
         "haar": _HAAR,
@@ -146,7 +134,6 @@ _METHOD_KEYS = {
         "poly": (),
         "fourier": _FS,
         "fusefss": _SPLINE,
-        "fission": (),
     },
     "gelu": {
         "haar": _HAAR,
@@ -157,7 +144,6 @@ _METHOD_KEYS = {
         "erf": (),
         "fourier": _FS,
         "puma": (),
-        "fission": (),
     },
     "silu": {
         "haar": _HAAR,
@@ -168,15 +154,13 @@ _METHOD_KEYS = {
         "sigmoid": (),
         "fourier": _FS,
         "puma": (),
-        "fission": (),
     },
     "softmax": {
         "composite": (),
         "ode": ("ode_clip", "ode_iter_num", "ode_ub", "ode_lb"),
-        "fission": (),
     },
-    "log_softmax": {"composite": (), "fission": ()},
-    "layernorm": {"composite": (), "fission": ()},
+    "log_softmax": {"composite": ()},
+    "layernorm": {"composite": ()},
 }
 
 
@@ -473,11 +457,8 @@ class TestPresetLists(unittest.TestCase):
                 re.findall(r'`"(\w+)"`', api.group(1))
             ),
         }
-        # Mode loops run each preset, so they skip Fission (explicit opt-in).
-        runnable = self._presets() - {"fission"}
         for where, names in lists.items():
-            want = runnable if where.endswith("mode loop") else self._presets()
-            self.assertEqual(names, want, where)
+            self.assertEqual(names, self._presets(), where)
 
     def test_removed_preset_files_are_gone(self):
         from prix.config.config import PrixConfig
@@ -658,19 +639,6 @@ def _party_fss_lut(overrides):
     except ValueError:
         shifted["local_rejected"] = True
     out["shift"] = shifted
-    # per-row permutations
-    perm, inv = prix.approximations._fresh_row_perms_np(8, 16)
-    out["perm_ok"] = bool(
-        np.all(
-            np.take_along_axis(
-                np.take_along_axis(np.tile(np.arange(16), (8, 1)), perm, 1),
-                inv,
-                1,
-            )
-            == np.arange(16)
-        )
-    )
-    out["perm_distinct"] = len({tuple(r) for r in perm}) > 1
     return out
 
 
@@ -837,20 +805,6 @@ def _party_variants(names):
     return out
 
 
-def _party_fission():
-    import prix
-
-    rng = np.random.default_rng(3)
-    s = rng.normal(0, 2.0, size=(5, 12)).astype(np.float32)
-    ln = rng.normal(0.5, 2.0, size=(5, 12)).astype(np.float32)
-    return (
-        np.asarray(prix.array(s).softmax(dim=-1).reconstruct(), np.float64),
-        s,
-        np.asarray(prix.array(ln).layernorm().reconstruct(), np.float64),
-        ln,
-    )
-
-
 def _party_range_probe():
     import prix
     from prix import ringprobe
@@ -902,7 +856,6 @@ class TestMPCNumerics(unittest.TestCase):
         Y = -1000 * (1 << 20)
         self.assertLessEqual(abs(r["shift"]["exact"] - (Y >> 20)), 1)
         self.assertTrue(r["shift"]["local_rejected"])
-        self.assertTrue(r["perm_ok"] and r["perm_distinct"])
 
     def test_sigma_preset_fixes(self):
         r = _run(_party_sigma, "sigma")
@@ -972,20 +925,6 @@ class TestMPCNumerics(unittest.TestCase):
         self.assertTrue(
             np.all(rec_err <= np.maximum(0.01 / v, 2.0**-16)), rec_err
         )  # 1% or 4 ULP at f=18
-
-    @fission_opt_in
-    def test_fission_rowwise_per_row_permutation(self):
-        import prix
-
-        sm, s, ln, x = prix.run(
-            _party_fission,
-            world_size=2,
-            evaluator_size=1,
-            mode="fission",
-            timeout=900,
-        )
-        self.assertLess(np.abs(sm - _softmax(s)).max(), 1e-3)
-        self.assertLess(np.abs(ln - _layernorm(x)).max(), 1e-2)
 
     def test_all_ablation_variants(self):
         sys.path.insert(0, os.path.join(ROOT, "benchmarks"))

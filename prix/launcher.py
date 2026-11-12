@@ -33,7 +33,6 @@ from prix.config import cfg
 from prix.dealer import OfflineDealerServer
 from prix.dealer import OnlineDealerClient
 from prix.dealer import OnlineDealerServer
-from prix.evaluator import EvaluatorServer
 
 
 def _to_host_return_value(val):
@@ -146,8 +145,8 @@ def _dumps(obj):
 #
 # libtpu lets only one process own a TPU chip, so on a TPU VM every party
 # process is pinned to its own chip through the libtpu environment (the TPU
-# analogue of CUDA_VISIBLE_DEVICES). Processes without a chip (extra parties,
-# the dealer and evaluators) run on CPU. Ring arithmetic is exact mod 2^64 on
+# analogue of CUDA_VISIBLE_DEVICES). Processes without a chip (extra parties
+# and the dealer) run on CPU. Ring arithmetic is exact mod 2^64 on
 # every backend, so parties on different backends interoperate.
 # ==============================================================================
 
@@ -211,7 +210,7 @@ _CPU_ENV = {"JAX_PLATFORMS": "cpu"}
 
 
 def _default_helper_env():
-    """Return the environment passed to Dealer and Evaluator helpers."""
+    """Return the environment passed to the Dealer helper process."""
     platforms = os.environ.get("PRIX_HELPER_PLATFORMS")
     if platforms:
         return {"JAX_PLATFORMS": platforms}
@@ -369,10 +368,10 @@ def _apply_process_env(env):
 
 
 # ==============================================================================
-# Optional core pinning: every local process (parties, dealer,
-# evaluators) gets a disjoint set of CPUs, so parties sharing one host do not
-# compete for the same cores and per-party CPU time is comparable to a
-# deployment on separate machines.
+# Optional core pinning: every local process (parties and dealer) gets a
+# disjoint set of CPUs, so parties sharing one host do not compete for the
+# same cores and per-party CPU time is comparable to a deployment on separate
+# machines.
 # ==============================================================================
 
 _TRUE = ("1", "true", "yes", "on")
@@ -395,7 +394,7 @@ def plan_cpu_sets(
 
     `pin_cores` is True / False, None (read PRIX_PIN_CORES), or an explicit
     list with one CPU list per process. By default the CPUs this process may
-    use are split evenly (rank order: parties, then dealer, then evaluators);
+    use are split evenly (rank order: parties, then dealer);
     `cores_per_process` (or PRIX_PIN_CORES_PER_PROCESS) caps each set. Raises
     ValueError when there are fewer CPUs than processes.
     """
@@ -510,15 +509,6 @@ def _forget_inherited_session():
     OnlineDealerClient._reset()
     _dealer._DEALER_INSTANCES.clear()
     _dealer.reset_dealer_session()
-    try:
-        from prix.evaluator import EvaluatorClient
-
-        for attr in [
-            a for a in vars(EvaluatorClient) if a.endswith("__instance")
-        ]:
-            setattr(EvaluatorClient, attr, None)
-    except Exception:  # noqa: BLE001
-        pass
     _dealer.reset_weight_registry()
 
 
@@ -574,12 +564,11 @@ def _format_exit_code(name, code):
 
 
 class MultiProcessLauncher:
-    """Launch MPC parties, optional dealer server, and optional evaluators."""
+    """Launch MPC parties and an optional dealer server."""
 
     def __init__(
         self,
         world_size,
-        evaluator_size=0,
         run_process_fn=None,
         fn_args=None,
         cfg_file=None,
@@ -592,24 +581,10 @@ class MultiProcessLauncher:
         pin_cores=None,
         timeout=None,
     ):
-        # Support both (world_size, evaluator_size, run_process_fn, fn_args)
-        # and (world_size, run_process_fn, fn_args, cfg_file) signatures
-        if callable(evaluator_size):
-            if cfg_file is None:
-                cfg_file = fn_args
-            fn_args = run_process_fn
-            run_process_fn = evaluator_size
-            evaluator_size = (
-                getattr(fn_args, "evaluator_size", 0)
-                if fn_args is not None
-                else 0
-            )
-
         if mode is not None and cfg_file is None:
             cfg_file = mode
 
-        # Loading a preset for this run must not mutate the caller's config
-        # (e.g. run(..., mode="fission") leaving later runs in fission mode).
+        # Loading a preset for this run must not mutate the caller's config.
         import prix
         from prix import dealer as _dealer
 
@@ -623,14 +598,10 @@ class MultiProcessLauncher:
         # Refuse in caller's process so the error names the cause.
         try:
             prix._check_fss_world_size(world_size)
-            prix._check_fission_opt_in()
         except ValueError:
             if caller_config is not None:
                 cfg.set_config(caller_config)
             raise
-
-        if evaluator_size == 0 and bool(prix._uses_fission()):
-            evaluator_size = 1
 
         os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
         os.environ.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", "cuda_async")
@@ -664,7 +635,7 @@ class MultiProcessLauncher:
         run_process_fn = pack(run_process_fn)
 
         dealer_count = 1 if init_dealer else 0
-        total_ranks = world_size + dealer_count + evaluator_size
+        total_ranks = world_size + dealer_count
         # Disjoint CPU sets per process (rank order), or None when off.
         self.cpu_sets = plan_cpu_sets(total_ranks, pin_cores)
         cpu_of = (
@@ -687,7 +658,7 @@ class MultiProcessLauncher:
         self.transport = transport
         comm_kwargs = {}
         if transport == "tcp":
-            # Every process (parties, dealer, evaluators) gets its own loopback
+            # Every process (parties and dealer) gets its own loopback
             # port; parties talk over direct TCP as in multi-host runs.
             comm_kwargs = {
                 "transport": "tcp",
@@ -714,7 +685,6 @@ class MultiProcessLauncher:
 
         self.processes = []
         self.dealer_process = None
-        self.eval_processes = []
         # One pipe per process for its failure report (see `_failure`).
         self._error_pipes = {}
 
@@ -723,7 +693,7 @@ class MultiProcessLauncher:
             return self._error_pipes[name][1]
 
         # Per-party (device, env) and helper env; helpers default to CPU so
-        # Dealer / Evaluator processes never preallocate GPU VRAM.
+        # the Dealer process never preallocates GPU VRAM.
         device_plan = _plan_devices(device, world_size)
         if device_plan is not None:
             party_plan, helper_env = device_plan
@@ -758,7 +728,6 @@ class MultiProcessLauncher:
                 args=(
                     rank,
                     world_size,
-                    evaluator_size,
                     mailbox,
                     barrier,
                     run_process_fn,
@@ -784,7 +753,6 @@ class MultiProcessLauncher:
                 args=(
                     dealer_rank,
                     world_size,
-                    evaluator_size,
                     mailbox,
                     barrier,
                     OnlineDealerServer
@@ -802,33 +770,6 @@ class MultiProcessLauncher:
                     "error_pipe": error_pipe("Dealer"),
                 },
             )
-
-        for i in range(evaluator_size):
-            evaluator_rank = world_size + dealer_count + i
-            process_name = f"evaluator process {evaluator_rank}"
-            process = ctx.Process(
-                target=self.__class__._run_process,
-                name=process_name,
-                args=(
-                    evaluator_rank,
-                    world_size,
-                    evaluator_size,
-                    mailbox,
-                    barrier,
-                    EvaluatorServer,
-                    None,
-                    "cpu",
-                    cfg_file,
-                    None,
-                    shared,
-                ),
-                kwargs={
-                    "proc_env": helper_env,
-                    "cpus": cpu_of(evaluator_rank),
-                    "error_pipe": error_pipe(process_name),
-                },
-            )
-            self.eval_processes.append(process)
 
     @classmethod
     def _run_process(cls, *args, error_pipe=None, **kwargs):
@@ -856,7 +797,6 @@ class MultiProcessLauncher:
         cls,
         rank,
         world_size,
-        evaluator_size,
         mailbox,
         barrier,
         run_process_fn,
@@ -894,9 +834,8 @@ class MultiProcessLauncher:
         prix.init(
             rank,
             world_size,
-            evaluator_size,
-            mailbox,
-            barrier,
+            mailbox=mailbox,
+            barrier=barrier,
             device=device,
             cfg_file=cfg_file,
             **comm_kwargs,
@@ -930,12 +869,10 @@ class MultiProcessLauncher:
                 prix.uninit()
 
     def start(self):
-        """Start all launched dealer, party, and evaluator processes."""
+        """Start all launched dealer and party processes."""
         if self.dealer_process is not None:
             self.dealer_process.start()
         for process in self.processes:
-            process.start()
-        for process in self.eval_processes:
             process.start()
         # Drop parent's copy of send end so a crashed rank 0 shows up as EOF.
         self._result_send.close()
@@ -953,7 +890,6 @@ class MultiProcessLauncher:
             for p in (
                 self.dealer_process,
                 *self.processes,
-                *self.eval_processes,
             )
             if p is not None
         ]
@@ -1064,11 +1000,9 @@ class MultiProcessLauncher:
         """
         deadline = None if timeout is None else time.monotonic() + timeout
         pending = list(self.processes)
-        helpers = [
-            p
-            for p in [self.dealer_process] + self.eval_processes
-            if p is not None
-        ]
+        helpers = (
+            [self.dealer_process] if self.dealer_process is not None else []
+        )
         while pending:
             remaining = (
                 None
@@ -1111,8 +1045,6 @@ class MultiProcessLauncher:
                     raise err
         if self.dealer_process is not None:
             self.dealer_process.join(timeout=2.0)
-        for process in self.eval_processes:
-            process.join(timeout=2.0)
         if not self._result_received and self._result_recv.poll(0):
             self._receive_result()
         self.terminate()
@@ -1125,9 +1057,6 @@ class MultiProcessLauncher:
                 process.terminate()
         if self.dealer_process is not None and self.dealer_process.is_alive():
             self.dealer_process.terminate()
-        for process in self.eval_processes:
-            if process.is_alive():
-                process.terminate()
 
 
 def run(
@@ -1135,7 +1064,6 @@ def run(
     *args,
     world_size=2,
     mode=None,
-    evaluator_size=0,
     device=None,
     cfg_file=None,
     timeout=None,
@@ -1181,7 +1109,6 @@ def run(
     )
     launcher = MultiProcessLauncher(
         world_size=world_size,
-        evaluator_size=evaluator_size,
         run_process_fn=fn,
         fn_args=fn_args,
         cfg_file=cfg_file,
@@ -1217,7 +1144,6 @@ def run(
 def run_multiprocess(
     world_size=2,
     mode=None,
-    evaluator_size=0,
     device=None,
     cfg_file=None,
     start_method=None,
@@ -1250,7 +1176,6 @@ def run_multiprocess(
                 *args,
                 world_size=world_size,
                 mode=mode,
-                evaluator_size=evaluator_size,
                 device=device,
                 cfg_file=cfg_file,
                 start_method=start_method,
@@ -1270,18 +1195,15 @@ class MultiThreadLauncher:
     def __init__(
         self,
         world_size,
-        evaluator_size,
         run_process_fn,
         fn_args=None,
     ):
         env = os.environ.copy()
         env["WORLD_SIZE"] = str(world_size)
-        env["EVALUATOR_SIZE"] = str(evaluator_size)
         env["RENDEZVOUS"] = f"file:///tmp/prix-rendezvous-{uuid.uuid1()}"
 
         self.processes = []
         self.dealer_process = None
-        self.eval_processes = []
 
         if threading.current_thread() != threading.main_thread():
             return

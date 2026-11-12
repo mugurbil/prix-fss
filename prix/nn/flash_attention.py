@@ -157,7 +157,6 @@ def coalesced_linear(x, layers):
         or any(not isinstance(layer, Linear) for layer in layers)
         or prix.cfg.mpc.get("he_linear", False)
         or ringprobe.ENABLED
-        or prix.cfg.encoder.truncation == "fission"
     ):
         return tuple(layer(x) for layer in layers)
 

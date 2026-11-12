@@ -56,13 +56,11 @@ METHOD_KEYS = {
         "poly": ("all_neg",),
         "limit": ("all_neg", "iterations"),
         "puma": ("all_neg", "iterations", "clip_lb"),
-        "fission": ("all_neg",),
     },
     "log": {
         "haar": _HAAR,
         "bior": _BIOR,
         "iter": ("iterations", "exp_iterations", "order"),
-        "fission": (),
     },
     "reciprocal": {
         "haar": ("all_pos",) + _HAAR,
@@ -71,13 +69,11 @@ METHOD_KEYS = {
         "spu": ("all_pos", "spu_iters", "spu_max_bits"),
         "fusefss": ("all_pos", "lut_max_bits", "spline_input_bits"),
         "log": ("all_pos", "log_iters"),
-        "fission": ("all_pos",),
     },
     "sqrt": {
         "haar": _HAAR,
         "bior": _BIOR,
         "NR": ("nr_iters", "nr_initial"),
-        "fission": (),
     },
     "inv_sqrt": {
         "haar": _HAAR + ("haar_sampling",),
@@ -109,7 +105,6 @@ METHOD_KEYS = {
         "fusefss": ("lut_max_bits", "spline_input_bits"),
         "NR": ("nr_iters", "nr_initial"),
         "spu": ("spu_iters", "spu_max_bits"),
-        "fission": (),
     },
     "sigmoid_tanh": {
         "haar": _ST_HAAR,
@@ -121,7 +116,6 @@ METHOD_KEYS = {
         "reciprocal": (),
         "fourier": _ST_FS,
         "fusefss": _SPLINE,
-        "fission": (),
     },
     "trigonometry": {
         "haar": ("haar_size_bits",),
@@ -129,7 +123,6 @@ METHOD_KEYS = {
         "haar-lut-only": _HAAR,
         "bior-lut-only": _BIOR,
         "NR": ("iterations",),
-        "fission": (),
     },
     "erf": {
         "haar": _HAAR,
@@ -142,7 +135,6 @@ METHOD_KEYS = {
         "poly": (),
         "fourier": _FS,
         "fusefss": _SPLINE,
-        "fission": (),
     },
     "gelu": {
         "haar": _HAAR,
@@ -156,7 +148,6 @@ METHOD_KEYS = {
         "erf": (),
         "fourier": _FS,
         "puma": (),
-        "fission": (),
     },
     "silu": {
         "haar": _HAAR,
@@ -170,16 +161,13 @@ METHOD_KEYS = {
         "sigmoid": (),
         "fourier": _FS,
         "puma": (),
-        "fission": (),
     },
     "softmax": {
         "composite": (),
         "ode": ("ode_clip", "ode_iter_num", "ode_ub", "ode_lb"),
-        "fission": (),
     },
-    "log_softmax": {"composite": (), "fission": ()},
-    "layernorm": {"composite": ("prescale_bits",), "fission": ()},
-    "relu": {"fission": ()},
+    "log_softmax": {"composite": ()},
+    "layernorm": {"composite": ("prescale_bits",)},
 }
 
 
@@ -310,7 +298,6 @@ class PrixConfig:
         "poly": "poly.yaml",  # PUMA/BOLT/Nimbus-style piecewise polynomials
         "shaft": "shaft.yaml",
         "crypten": "crypten.yaml",  # CrypTen approximations + EGK
-        "fission": "fission.yaml",
     }
 
     @classmethod

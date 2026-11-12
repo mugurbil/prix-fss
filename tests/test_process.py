@@ -24,13 +24,6 @@ def get_args():
         help="The number of parties to launch (one process per party)",
     )
     parser.add_argument(
-        "--evaluator_size",
-        "-es",
-        type=int,
-        default=0,
-        help="The number of eval parties to launch (one process per party)",
-    )
-    parser.add_argument(
         "--device",
         "-d",
         required=False,
@@ -126,9 +119,7 @@ def main():
 
     print(f"{args.world_size} parties")
 
-    launcher = MultiProcessLauncher(
-        args.world_size, args.evaluator_size, _run_experiment, args
-    )
+    launcher = MultiProcessLauncher(args.world_size, _run_experiment, args)
     launcher.start()
     launcher.join()
     launcher.terminate()
@@ -138,13 +129,10 @@ class TestProcess(unittest.TestCase):
     def test_multiprocess_launcher_arithmetic(self):
         args = SimpleNamespace(
             world_size=2,
-            evaluator_size=0,
             device="cpu",
             multi_gpu=False,
         )
-        launcher = MultiProcessLauncher(
-            args.world_size, args.evaluator_size, _run_experiment, args
-        )
+        launcher = MultiProcessLauncher(args.world_size, _run_experiment, args)
         launcher.start()
         launcher.join(timeout=180)
         launcher.terminate()

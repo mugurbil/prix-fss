@@ -3,12 +3,11 @@
 ## 1. Top-Level Functions (`import prix`)
 
 ### Execution & Initialization
-- **`@prix.mpc.run_multiprocess(world_size=2, mode=None, evaluator_size=0, device=None, cfg_file=None, start_method=None, transport=None, tls=None)`** *(also `@prix.run_multiprocess`)*
-  Decorator that spawns `world_size` MPC processes (plus the online dealer process of the default `"online"` dealer mode and any evaluators), initializes PriX with the specified `mode` (see [Modes](modes_and_configuration.md)), executes the decorated function, and returns Party 0's return value to the caller.
-- **`prix.run(fn, *args, world_size=2, mode=None, evaluator_size=0, device=None, cfg_file=None, timeout=None, start_method=None, transport=None, tls=None, network=None, dealer=None, pin_cores=None, **kwargs)`**
+- **`@prix.mpc.run_multiprocess(world_size=2, mode=None, device=None, cfg_file=None, start_method=None, transport=None, tls=None)`** *(also `@prix.run_multiprocess`)*
+  Decorator that spawns `world_size` MPC processes (plus the online dealer process of the default `"online"` dealer mode), initializes PriX with the specified `mode` (see [Modes](modes_and_configuration.md)), executes the decorated function, and returns Party 0's return value to the caller.
+- **`prix.run(fn, *args, world_size=2, mode=None, device=None, cfg_file=None, timeout=None, start_method=None, transport=None, tls=None, network=None, dealer=None, pin_cores=None, **kwargs)`**
   Functional equivalent of `@prix.mpc.run_multiprocess`: runs `fn(*args, **kwargs)` across `world_size` MPC parties and returns Party 0's result.
   - With the default dealer (`mpc.dealer: "online"`) and two or more parties it also starts the online dealer process (rank `world_size`); with `mpc.dealer: "files"` or `"simulated"` it does not; with `dealer=prix.dealer.Job(...)` it sets `mpc.dealer: "offline"` and runs `OfflineDealerServer` at rank `world_size`.
-  - Automatically sets `evaluator_size=1` when `mode="fission"`. Fission needs the opt-in `mpc.allow_fission_reveal: True` or `PRIX_ALLOW_FISSION_REVEAL=1` in the parent ([Modes](modes_and_configuration.md)).
   - `network="lan" | "wan" | (latency_ms, bandwidth_mbps)` emulates a network between the local processes (`"lan"`: 0.1 ms one-way, 10 Gbit/s; `"wan"`: 20 ms, 100 Mbit/s; see [Transports](transports.md#emulating-lan-and-wan-on-one-machine)).
   - `dealer=prix.dealer.Job(trace, n)` runs an offline dealer process ([Dealers](dealer.md)).
   - `pin_cores=True` (or `PRIX_PIN_CORES=1`) gives every local process a disjoint CPU set and sizes its thread pools; `prix.launcher.runtime_env()` reports the placement.
@@ -23,19 +22,19 @@
   - `"tcp"` (default): direct peer-to-peer TCP over loopback, the same code path as a multi-host deployment, authenticated with a random per-run session secret. `tls={"certfile", "keyfile", "cafile"}` enables mutual TLS with certificates bound to ranks (CN/SAN `prix-rank-{rank}` or pinned `fingerprints`); use `{rank}` in `certfile`/`keyfile`, since every process, including the dealer, needs its own certificate. See [Transports](transports.md).
   - `"shm"`: shared memory between local processes, a single-host simulation shortcut.
 - **`prix.set_mode(mode, device=None, overrides=None)`**
-  Switches PriX's active configuration preset (`"fss"`, `"curl"`, `"wave"`, `"sigma"`, `"fusefss"`, `"poly"`, `"shaft"`, `"crypten"`, `"fission"`), applies `overrides`, and refreshes the lookup tables if already initialized. Inside a running session it keeps the session's `mpc.dealer`, `mpc.simulated_dealer` and `mpc.allow_fission_reveal` (the randomness source and Fission opt-in are fixed at `prix.init`).
-- **`prix.init(rank=0, world_size=1, evaluator_size=0, mailbox=None, barrier=None, device=None, cfg_file=None, mode=None, overrides=None, transport=None, peers=None, tls=None, session=None, network=None, timeout=None)`**
-  Initializes the communicator, PRNG streams, lookup tables, and the `OnlineDealer` / `Evaluator` clients for a single worker process. For multi-host runs pass `transport="tcp"`, `peers` (one `"host:port"` per process in rank order: parties, then the dealer if `mpc.dealer in ("online", "offline")`, then evaluators) and a shared `session` secret of at least 16 characters (or `PRIX_SESSION`).
+  Switches PriX's active configuration preset (`"fss"`, `"curl"`, `"wave"`, `"sigma"`, `"fusefss"`, `"poly"`, `"shaft"`, `"crypten"`), applies `overrides`, and refreshes the lookup tables if already initialized. Inside a running session it keeps the session's `mpc.dealer` and `mpc.simulated_dealer` (the randomness source is fixed at `prix.init`).
+- **`prix.init(rank=0, world_size=1, mailbox=None, barrier=None, device=None, cfg_file=None, mode=None, overrides=None, transport=None, peers=None, tls=None, session=None, network=None, timeout=None)`**
+  Initializes the communicator, PRNG streams, lookup tables, and the `OnlineDealer` client for a single worker process. For multi-host runs pass `transport="tcp"`, `peers` (one `"host:port"` per process in rank order: parties, then the dealer if `mpc.dealer in ("online", "offline")`) and a shared `session` secret of at least 16 characters (or `PRIX_SESSION`).
   - Raises for the simulated dealer (`mpc.dealer: "simulated"`) with two or more parties unless `mpc.simulated_dealer` or `PRIX_SIMULATED_DEALER=1` opts in; a single party (`world_size=1`) silently uses `SimulatedDealer`.
   - Raises for an unknown or non-cryptographic PRG (only `auto`, `aes128-ni`, `chacha12` and `siphash24` are accepted), or if the parties' resolved PRG tags disagree (unless all asked for `"auto"`, in which case they fall back to ChaCha).
   - Raises for the removed insecure local truncations (`encoder.truncation: "crypten"`, `encoder.lut_indexing: "crypten"`, `encoder.lut_shift: "local"`).
   - If PriX is already initialized in this process with a different `rank`/`world_size`, it raises (call `prix.uninit()` first); with the same values it is a no-op.
 - **`prix.security_profile()`**
-  The security-relevant settings of the current session as a dict: `dealer`, `simulated_dealer`, `fission_reveal`, `plaintext_transport`, `secure`, `prng`, `prng_effective`, `fss_prg`, `fss_prg_effective`, `fss_prg_rounds`, `seed_bits`, `world_size`, `aes`, `runtime` (= `prix.launcher.runtime_env()`). See [Security](security.md#prixsecurity_profile).
+  The security-relevant settings of the current session as a dict: `dealer`, `simulated_dealer`, `plaintext_transport`, `secure`, `prng`, `prng_effective`, `fss_prg`, `fss_prg_effective`, `fss_prg_rounds`, `seed_bits`, `world_size`, `aes`, `runtime` (= `prix.launcher.runtime_env()`). See [Security](security.md#prixsecurity_profile).
 - **`prix.launcher.runtime_env()`**
   Process placement of the calling process: `pinned`, `pinned_cpus`, `affinity`, `n_cpus`, `intra_op_threads`, `XLA_FLAGS`, `OMP_NUM_THREADS`, `transport`, `net_latency_ms`, `net_bandwidth_mbps`.
-- **`prix.serve(rank, world_size, evaluator_size=0, cfg_file=None, mode=None, dealer=None, **transport_kwargs)`**
-  Runs a helper process in a multi-host deployment and returns when the parties shut down: the online dealer (`mpc.dealer: "online"`, rank `world_size`), the offline dealer (`mpc.dealer: "offline"`, rank `world_size` with `dealer=prix.dealer.Job(...)`), or a Fission evaluator (later ranks).
+- **`prix.serve(rank, world_size, cfg_file=None, mode=None, dealer=None, **transport_kwargs)`**
+  Runs a dealer helper process in a multi-host deployment and returns when the parties shut down: the online dealer (`mpc.dealer: "online"`, rank `world_size`) or the offline dealer (`mpc.dealer: "offline"`, rank `world_size` with `dealer=prix.dealer.Job(...)`).
 - **`prix.uninit()`**
   Tears down active communicator and client connections.
 

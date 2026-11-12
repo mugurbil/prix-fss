@@ -110,7 +110,6 @@ RULES = [
             "tcp",
         },
     ),
-    ("prix/evaluator.py", {"integration", "prix", "regressions", "runtime"}),
     ("prix/he/*", {"he"}),
     ("prix/nn/*", CORE | MODELS),
     ("prix/optim/*", {"autograd", "training"}),

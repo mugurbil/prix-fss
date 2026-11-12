@@ -76,19 +76,8 @@ def where(self, condition, y):
         return self * cond_arr + y_masked
 
 
-def _at_base_precision(x):
-    """Reduce `x` to base precision under fission's deferred truncation."""
-    f = int(cfg.encoder.precision_bits)
-    if cfg.encoder.truncation == "fission" and x.precision > f:
-        y = x.egk_trunc_pr(62, x.precision - f)
-        y.precision = f
-        return y
-    return x
-
-
 def argmax(self, dim=None, keepdim=False, one_hot=True):
     """Return indices of the maximum value along `dim`."""
-    self = _at_base_precision(self)
     method = cfg.functions.max.method
 
     if self.dim() == 0:
@@ -111,7 +100,6 @@ def argmin(self, dim=None, keepdim=False, one_hot=True):
 
 def max(self, dim=None, keepdim=False, one_hot=True, return_argmax=True):
     """Returns the maximum value of all elements in the input tensor."""
-    self = _at_base_precision(self)
     method = cfg.functions.max.method
     if dim is None:
         if method in ["tree", "log_reduction", "double_log_reduction"]:

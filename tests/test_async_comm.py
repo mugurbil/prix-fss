@@ -190,7 +190,7 @@ def _worker_async_array():
 class TestAsyncComm(unittest.TestCase):
     def test_tcp_async_operations(self):
         launcher = MultiProcessLauncher(
-            2, 0, _worker_async_all_reduce, None, transport="tcp"
+            2, _worker_async_all_reduce, None, transport="tcp"
         )
         launcher.start()
         launcher.join()
@@ -198,7 +198,7 @@ class TestAsyncComm(unittest.TestCase):
 
     def test_shm_async_operations(self):
         launcher = MultiProcessLauncher(
-            2, 0, _worker_async_all_reduce, None, transport="shm"
+            2, _worker_async_all_reduce, None, transport="shm"
         )
         launcher.start()
         launcher.join()
@@ -206,7 +206,7 @@ class TestAsyncComm(unittest.TestCase):
 
     def test_async_array_reconstruct(self):
         launcher = MultiProcessLauncher(
-            2, 0, _worker_async_array, None, transport="tcp"
+            2, _worker_async_array, None, transport="tcp"
         )
         launcher.start()
         launcher.join()

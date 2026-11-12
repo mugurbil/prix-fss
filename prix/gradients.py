@@ -650,11 +650,7 @@ def _silu_bwd(ctx, g):  # s (1 + x (1 - s))
 
 
 def _beaver_relu():
-    method = getattr(cfg.functions, "relu", None)
-    fission = (
-        method is not None and getattr(method, "method", None) == "fission"
-    )
-    return not fission and getattr(cfg.mpc, "protocol", "beaver") != "fss"
+    return getattr(cfg.mpc, "protocol", "beaver") != "fss"
 
 
 @override("relu")
@@ -667,7 +663,7 @@ def _relu_override(fn, x):
 
 
 @rule("relu")
-def _relu_bwd(ctx, g):  # FSS / Fission ReLU: one extra comparison for the mask
+def _relu_bwd(ctx, g):  # FSS ReLU: one extra comparison for the mask
     x = ctx.args[0]
     return [(x, g * x.ge(0))]
 

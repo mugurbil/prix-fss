@@ -7,10 +7,10 @@
 
 """Peer-to-peer TCP communicator, optionally over mutually authenticated TLS.
 
-Every process (MPC parties, the dealer if used, and Fission evaluators)
-has an address in `peers`, indexed by rank. Each pair of processes shares one
-direct TCP connection; there is no coordinator in the data path. Messages use
-PriX's pickle-free wire format (`prix.communicator.wire`).
+Every process (MPC parties, and the dealer if used) has an address in `peers`,
+indexed by rank. Each pair of processes shares one direct TCP connection; there
+is no coordinator in the data path. Messages use PriX's pickle-free wire format
+(`prix.communicator.wire`).
 
 All sockets are non-blocking and every blocking wait keeps flushing pending
 outgoing data, so two parties that send large messages to each other at the
@@ -443,7 +443,6 @@ class TCPCommunicator(PeerCommunicator):
         cls,
         rank,
         world_size,
-        evaluator_size=0,
         init_dealer=False,
         peers=None,
         tls=None,
@@ -457,7 +456,6 @@ class TCPCommunicator(PeerCommunicator):
         cls._instance = cls(
             rank,
             world_size,
-            evaluator_size=evaluator_size,
             init_dealer=init_dealer,
             peers=peers,
             tls=tls,
@@ -470,7 +468,6 @@ class TCPCommunicator(PeerCommunicator):
         self,
         rank,
         world_size,
-        evaluator_size=0,
         init_dealer=False,
         peers=None,
         tls=None,
@@ -481,7 +478,6 @@ class TCPCommunicator(PeerCommunicator):
         super().__init__(
             rank,
             world_size,
-            evaluator_size=evaluator_size,
             init_dealer=init_dealer,
         )
         if num_streams is None:
@@ -494,11 +490,11 @@ class TCPCommunicator(PeerCommunicator):
                 "(or PRIX_PEERS)"
             )
         self.addresses = parse_peers(peers)
-        total = world_size + self.dealer_offset + evaluator_size
+        total = world_size + self.dealer_offset
         if len(self.addresses) != total:
             raise ValueError(
                 f"transport='tcp' needs {total} peer addresses "
-                f"(parties, dealer, evaluators); got {len(self.addresses)}"
+                f"(parties and dealer); got {len(self.addresses)}"
             )
         if timeout is not None:
             self._TIMEOUT_S = float(timeout)
@@ -858,7 +854,6 @@ class TCPCommunicator(PeerCommunicator):
                 f"PriX TCP: rank {self.rank} has no connection to rank {rank}"
             ) from None
 
-    # Used by the Fission fast path (permute_reveal_evaluate_share).
     def _put_to_mailbox(self, dst, payload):
         self._send_msg(self.rank, dst, payload)
 

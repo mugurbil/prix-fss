@@ -498,7 +498,7 @@ class Dealer:
     def generate_permutation(self, tensor_size, device=None):
         """Generate a random permutation shared by all MPC parties."""
         # Shared by all MPC parties (via the jointly-seeded "global" generator)
-        # but unknown to external dealers and Fission evaluators.
+        # but unknown to external dealers.
         import prix
         from prix.random import generate_permutation as _gen_perm
 

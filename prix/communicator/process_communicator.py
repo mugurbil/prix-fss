@@ -146,7 +146,6 @@ class InProcessCommunicator(Communicator):
         cls,
         rank,
         world_size,
-        evaluator_size=0,
         mailbox=None,
         barrier=None,
         init_dealer=False,
@@ -156,14 +155,11 @@ class InProcessCommunicator(Communicator):
             InProcessCommunicator.mailbox = mailbox
         if barrier is not None:
             InProcessCommunicator.barrier_obj = barrier
-        cls.tls.instance = cls(
-            rank, world_size, evaluator_size, init_dealer=init_dealer
-        )
+        cls.tls.instance = cls(rank, world_size, init_dealer=init_dealer)
 
-    def __init__(self, rank, world_size, evaluator_size=0, init_dealer=False):
+    def __init__(self, rank, world_size, init_dealer=False):
         self.rank = rank
         self.world_size = world_size
-        self.evaluator_size = evaluator_size
         self.dealer_initialized = init_dealer
         self.dealer_offset = 1 if init_dealer else 0
         self._pending = []
@@ -179,15 +175,7 @@ class InProcessCommunicator(Communicator):
         self._name = f"rank_{rank}"
         self._seq_id = 0
 
-        # Setup evaluator & dealer groups
-        eval_base = self.world_size + self.dealer_offset
-        self.eval_groups = [
-            [[i, eval_base + j] for j in range(self.evaluator_size)]
-            for i in range(self.world_size)
-        ]
-        self.eval_comm_group = [
-            eval_base + i for i in range(self.evaluator_size)
-        ]
+        # Setup dealer groups
         self.dealer_group = (
             list(range(self.world_size + 1)) if init_dealer else []
         )
@@ -713,10 +701,6 @@ class InProcessCommunicator(Communicator):
     def get_world_size(self):
         """Returns the size of the world."""
         return self.world_size
-
-    def get_evaluators_size(self):
-        """Returns the number of evaluators."""
-        return self.evaluator_size
 
     def get_rank(self):
         """Returns the rank of the current process."""

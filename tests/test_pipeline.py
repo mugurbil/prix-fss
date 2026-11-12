@@ -183,7 +183,7 @@ def _worker_pipelined_fss_mode():
 class TestPipeline(unittest.TestCase):
     def test_pipelined_linear(self):
         launcher = MultiProcessLauncher(
-            2, 0, _worker_pipelined_linear, None, transport="tcp"
+            2, _worker_pipelined_linear, None, transport="tcp"
         )
         launcher.start()
         launcher.join()
@@ -191,7 +191,7 @@ class TestPipeline(unittest.TestCase):
 
     def test_microbatch_mlp(self):
         launcher = MultiProcessLauncher(
-            2, 0, _worker_microbatch_pipeline, None, transport="tcp"
+            2, _worker_microbatch_pipeline, None, transport="tcp"
         )
         launcher.start()
         launcher.join()
@@ -199,7 +199,7 @@ class TestPipeline(unittest.TestCase):
 
     def test_microbatch_transformer(self):
         launcher = MultiProcessLauncher(
-            2, 0, _worker_transformer_block_pipeline, None, transport="tcp"
+            2, _worker_transformer_block_pipeline, None, transport="tcp"
         )
         launcher.start()
         launcher.join()

@@ -5,7 +5,6 @@ import os
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
 import jax
 import jax.numpy as jnp
@@ -22,9 +21,6 @@ from prix.random import generate_kbit_random_tensor
 from prix.random import generate_permutation
 from prix.random import generate_random_ring_element
 
-# Fission reveals permuted plaintext to its evaluator; tests opt in per case.
-fission_opt_in = mock.patch.dict(os.environ, {"PRIX_ALLOW_FISSION_REVEAL": "1"})
-
 
 def _fss_lut_overrides():
     """Overrides of the `fss_lut` variant (benchmarks/variants_ablation)."""
@@ -38,10 +34,8 @@ def _fss_lut_overrides():
     return dict(ABLATION_VARIANTS["fss_lut"][1])
 
 
-def _run_mpc(fn, world_size=2, evaluator_size=0, cfg_file=None):
-    launcher = MultiProcessLauncher(
-        world_size, evaluator_size, fn, None, cfg_file=cfg_file
-    )
+def _run_mpc(fn, world_size=2, cfg_file=None):
+    launcher = MultiProcessLauncher(world_size, fn, None, cfg_file=cfg_file)
     launcher.start()
     launcher.join()
     launcher.terminate()
@@ -329,37 +323,6 @@ def _worker_approximations():
     np.testing.assert_allclose(ln_out, ln_ref, rtol=0.05, atol=0.05)
 
 
-def _worker_fission():
-    x_val = jnp.array(
-        [[-1.0, 0.5, 1.5, 2.0], [0.2, -0.5, 1.0, 0.8]], dtype=jnp.float32
-    )
-    x = prix.array(x_val)
-
-    np.testing.assert_allclose(x.exp().reconstruct(), jnp.exp(x_val), atol=2e-2)
-    np.testing.assert_allclose(
-        x.gelu().reconstruct(),
-        jax.nn.gelu(x_val, approximate=False),
-        atol=2e-2,
-    )
-    np.testing.assert_allclose(
-        x.silu().reconstruct(), jax.nn.silu(x_val), atol=2e-2
-    )
-    np.testing.assert_allclose(
-        x.tanh().reconstruct(), jnp.tanh(x_val), atol=2e-2
-    )
-    np.testing.assert_allclose(
-        x.softmax(dim=-1).reconstruct(),
-        jax.nn.softmax(x_val, axis=-1),
-        atol=2e-2,
-    )
-
-    ln_out = x.layernorm().reconstruct()
-    mean = jnp.mean(x_val, axis=-1, keepdims=True)
-    var = jnp.var(x_val, axis=-1, keepdims=True)
-    ln_ref = (x_val - mean) / jnp.sqrt(var + 1e-5)
-    np.testing.assert_allclose(ln_out, ln_ref, atol=5e-2)
-
-
 def _worker_online_dealer():
     assert prix.get_dealer().NAME == "online"
     x_val = jnp.array([[1.5, -2.0], [0.5, 3.0]], dtype=jnp.float32)
@@ -596,16 +559,6 @@ class TestPrix(unittest.TestCase):
         approx_cfg = cfg.resolve_config_path("crypten")
         _run_mpc(_worker_approximations, cfg_file=approx_cfg)
 
-    @fission_opt_in
-    def test_06_fission_evaluator(self):
-        fission_cfg = cfg.resolve_config_path("fission")
-        _run_mpc(
-            _worker_fission,
-            world_size=2,
-            evaluator_size=1,
-            cfg_file=fission_cfg,
-        )
-
     def test_07_online_dealer(self):
         with tempfile.NamedTemporaryFile(
             "w", suffix=".yaml", delete=False
@@ -619,21 +572,18 @@ class TestPrix(unittest.TestCase):
             _run_mpc(
                 _worker_online_dealer,
                 world_size=2,
-                evaluator_size=0,
                 cfg_file=dealer_cfg,
             )
         finally:
             if os.path.exists(dealer_cfg):
                 os.remove(dealer_cfg)
 
-    @fission_opt_in
     def test_08_nn_and_llms(self):
-        fission_cfg = cfg.resolve_config_path("fission")
+        fss_cfg = cfg.resolve_config_path("fss")
         _run_mpc(
             _worker_nn_and_llms,
             world_size=2,
-            evaluator_size=1,
-            cfg_file=fission_cfg,
+            cfg_file=fss_cfg,
         )
 
     def test_09_shaft_and_poly(self):
@@ -672,17 +622,13 @@ class TestPrix(unittest.TestCase):
             )
         self.assertEqual(method, "poly")
 
-    @fission_opt_in
     def test_10_researcher_ergonomics(self):
-        for mode in ("crypten", "shaft", "curl", "fission"):
+        for mode in ("crypten", "shaft", "curl"):
             prix.set_mode(mode)
         prix.set_mode("fss")
 
         out_dec = _decorated_shaft_worker()
-        # Verify prix.run with args and auto-evaluator in fission mode
-        out_fission = prix.run(
-            _worker_ergonomics, 2.5, world_size=2, mode="fission"
-        )
+        out_run = prix.run(_worker_ergonomics, 2.5, world_size=2, mode="fss")
         prix.set_mode("fss")
 
         # Compare against NumPy/erf reference without initializing JAX here.
@@ -694,7 +640,7 @@ class TestPrix(unittest.TestCase):
             out_dec, _np_gelu([-1.0, 0.0, 1.0]), atol=5e-2
         )
         np.testing.assert_allclose(
-            out_fission, _np_gelu(np.full((2, 3), 3.5)), atol=5e-2
+            out_run, _np_gelu(np.full((2, 3), 3.5)), atol=5e-2
         )
 
 
