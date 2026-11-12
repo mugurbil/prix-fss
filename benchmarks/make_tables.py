@@ -16,7 +16,8 @@ Reads `benchmarks/results/*.json`:
 `--check` writes nothing and exits 1 if any generated output differs from
 the working tree.)
 
-Inputs (all optional; a missing file just skips its tables):
+Inputs (all optional; a missing file removes its tables, which the paper then
+shows as placeholders, and marks its docs blocks as pending):
     results/cpu_<host>.json             -> CPU tables
     results/gpu_<name>.json             -> GPU tables
     results/accuracy_sweep.json         -> accuracy table, docs ranges
@@ -91,13 +92,13 @@ OP_ROWS = [
     ("LayerNorm (4x32x64)", r"LayerNorm ($4\times 32\times 64$)"),
 ]
 FSS_COLS = [
-    ("default", "PriX default", r'\texttt{mode="default"}'),
     ("fss", "PriX FSS", r'\texttt{mode="fss"}'),
     ("fusefss", "FuseFSS", r'\texttt{mode="fusefss"}'),
     ("wave", "Wave", r'\texttt{mode="wave"}'),
     ("sigma", "SIGMA", r'\texttt{mode="sigma"}'),
     ("curl", "Curl", r'\texttt{mode="curl"}'),
     ("shaft", "SHAFT", r'\texttt{mode="shaft"}'),
+    ("poly", "Poly", r'\texttt{mode="poly"}'),
 ]
 ACC_ROWS = [
     ("exp(neg)", r"$\exp$, $[-8, 0]$"),
@@ -126,11 +127,11 @@ def _pct(v, more="fewer", less="more"):
     return f"{abs(v):.0f}% {more if v >= 0 else less}"
 
 
-def md_default_claims():
-    """Return README + docs §2.1 summary comparing default with SIGMA."""
-    if "default_vs_sigma" not in CLAIMS:
+def md_fss_claims():
+    """Return README + docs §2.1 summary comparing fss with SIGMA."""
+    if "fss_vs_sigma" not in CLAIMS:
         return None, None
-    cl, tx, mae_d, mae_s = CLAIMS["default_vs_sigma"]
+    cl, tx, mae_f, mae_s = CLAIMS["fss_vs_sigma"]
     parts = (
         f"{_pct(cl['Rounds'])} rounds, "
         f"{_pct(cl['Online'], 'less', 'more')} online traffic, "
@@ -138,22 +139,17 @@ def md_default_claims():
         f"{tx:.1f}× less CPU time"
     )
     readme = (
-        f"- **Strong default.** On BERT-base the default preset needs {parts} "
-        f"than SIGMA, with lower block error (MAE {mae_d:.2g} vs. "
-        f"{mae_s:.2g}) "
-        f"([details](docs/benchmarks.md"
-        f"#2-fss-and-wavelet-modes-default-wave-sigma-curl-shaft))."
+        f"- **Accurate and cheap.** On a BERT-base block the `fss` preset "
+        f"needs {parts} than SIGMA, with lower block error (MAE "
+        f"{mae_f:.2g} vs. {mae_s:.2g}) "
+        f"([details](docs/benchmarks.md))."
     )
     sigma_pct = MACROS.get("SigmaGeluKeyMatchPct", "?")
     docs = (
         f"- **vs. SIGMA**: PriX's `sigma` mode reproduces SIGMA's "
         f"communication and key sizes within {sigma_pct}% (Tables 2/5 of their "
-        f"paper). Against `sigma`, whose `float_lut` inverse square root "
-        f"covers every positive input, the `default` preset needs "
-        f"**{parts}** (block MAE {mae_d:.2g} vs. {mae_s:.2g}: first-order "
-        f"vs. zeroth-order tables). SIGMA's C++/CUDA build remains "
-        f"faster per PRG call (AES-NI; PriX is Python/XLA) and ships a "
-        f'cryptographic PRG (PriX: `fss_prg="chacha"`).'
+        f"paper). Against `sigma`, the `fss` preset needs **{parts}** "
+        f"(block MAE {mae_f:.2g} vs. {mae_s:.2g})."
     )
     return readme, docs
 
@@ -359,8 +355,15 @@ def body(lines):
     return (text[: -len(r" \\")] if text.endswith(r" \\") else text) + "\n"
 
 
-# --check: generated text by path, kept in memory (None: write to disk)
+# --check: generated text by path, kept in memory (None: write to disk); a
+# value of None marks a generated file this run removes
 CHECK_OUTPUTS = None
+WRITTEN = set()  # generated paths produced by this run
+REPLACED = set()  # (path, block name) pairs filled by this run
+PLACEHOLDER_MD = (
+    "_Pending: no current results. Regenerate with "
+    "`benchmarks/run_studies.sh`, then `make tables`._"
+)
 
 
 def read_output(path):
@@ -375,6 +378,7 @@ def read_output(path):
 
 def write(path, text):
     """Write `text` to `path` (or memory in --check mode); return if changed."""
+    WRITTEN.add(path)
     old = read_output(path)
     if old != text:
         if CHECK_OUTPUTS is not None:
@@ -384,6 +388,14 @@ def write(path, text):
             with open(path, "w") as f:
                 f.write(text)
     return old != text
+
+
+def remove_output(path):
+    """Remove generated file `path` (or record its removal in --check mode)."""
+    if CHECK_OUTPUTS is not None:
+        CHECK_OUTPUTS[path] = None
+    elif os.path.exists(path):
+        os.remove(path)
 
 
 def changed_outputs():
@@ -403,8 +415,9 @@ def replace_block(path, name, body):
     """Replace generated markdown block `name` in `path`."""
     s = read_output(path)
     b, e = f"<!-- generated:{name}:begin -->", f"<!-- generated:{name}:end -->"
-    if b not in s or e not in s:
+    if s is None or b not in s or e not in s:
         return False
+    REPLACED.add((path, name))
     new = (
         s[: s.index(b) + len(b)]
         + "\n"
@@ -580,7 +593,6 @@ def accuracy_table(a):
     modes = [
         m
         for m in [
-            "default",
             "fss",
             "fusefss",
             "wave",
@@ -681,6 +693,19 @@ def fss_tables(d, d_online=None):
         ("reciprocal", r"$1/x$"),
         ("inv_sqrt", r"$1/\sqrt{x}$"),
     ]:
+        for k in keys:
+            q = d[k]["primitives"].get(prim)
+            if q is None:
+                continue
+            tag = (
+                "Prim"
+                + _dw(prim).replace("_", " ").title().replace(" ", "")
+                + k.replace("_", " ").title().replace(" ", "")
+            )
+            macro(f"{tag}Rounds", str(q["rounds"]))
+            macro(f"{tag}OnlineB", f"{q['online_bytes_per_elem']:.1f}")
+            macro(f"{tag}KeyB", f"{q['key_bytes_per_elem_l128']:,.0f}")
+            macro(f"{tag}Mae", f"{q['mae']:.1e}")
         P = [d[k]["primitives"].get(prim) for k in keys]
         if any(p is None for p in P):
             continue
@@ -838,22 +863,22 @@ def fss_tables(d, d_online=None):
                         f"BertBase{K}BlockKeyGB",
                         f"{p['key_bytes_1p_l128'] / 1e9:.2f}",
                     )
-            base = dict(zip(keys, P, strict=True)).get("default")
+            base = dict(zip(keys, P, strict=True)).get("fss")
             for k, p in zip(keys, P, strict=True):
-                if k != "default" and base and p.get("mae") and base.get("mae"):
+                if k != "fss" and base and p.get("mae") and base.get("mae"):
                     K = k.replace("_", " ").title().replace(" ", "")
                     macro(
-                        f"BertBase{K}VsDefaultMaeX",
+                        f"BertBase{K}VsFssMaeX",
                         f"{p['mae'] / base['mae']:.1f}",
                     )
             if (
                 d_online
-                and "bert_base" in d_online.get("default", {}).get("models", {})
+                and "bert_base" in d_online.get("fss", {}).get("models", {})
                 and "bert_base" in d_online.get("sigma", {}).get("models", {})
             ):
-                ao = d_online["default"]["models"]["bert_base"]["total_time_s"]
+                ao = d_online["fss"]["models"]["bert_base"]["total_time_s"]
                 bo = d_online["sigma"]["models"]["bert_base"]["total_time_s"]
-                macro("DefaultVsSigmaOnlineTimeX", f"{bo / ao:.1f}")
+                macro("FssVsSigmaOnlineTimeX", f"{bo / ao:.1f}")
     lines = lines[:-1]
     header = (
         r"\textbf{Benchmark} & \textbf{Metric} & "
@@ -874,29 +899,10 @@ def fss_tables(d, d_online=None):
         ),
     )
 
-    # derived macros (default vs sigma, etc.)
+    # derived macros (fss vs sigma, etc.)
     def _bb(*ks):
         return all("bert_base" in d.get(k, {}).get("models", {}) for k in ks)
 
-    if _bb("default", "sigma"):
-        a, b = (
-            d["default"]["models"]["bert_base"],
-            d["sigma"]["models"]["bert_base"],
-        )
-        macro(
-            "DefaultVsSigmaRoundsPct",
-            f"{100 * (1 - a['total_rounds'] / b['total_rounds']):.0f}",
-        )
-        on_ratio = a["total_online_gb_1p"] / b["total_online_gb_1p"]
-        macro("DefaultVsSigmaOnlinePct", f"{100 * (1 - on_ratio):.0f}")
-        key_ratio = a["total_key_gb_1p_l128"] / b["total_key_gb_1p_l128"]
-        macro("DefaultVsSigmaKeyPct", f"{100 * (1 - key_ratio):.0f}")
-        macro(
-            "DefaultVsSigmaTimeX",
-            f"{b['total_time_s'] / a['total_time_s']:.1f}",
-        )
-        if a.get("mae") and b.get("mae"):
-            macro("DefaultVsSigmaMaeX", f"{b['mae'] / a['mae']:.1f}")
     if _bb("fss", "sigma"):
         fss_m, sig_m = (
             d["fss"]["models"]["bert_base"],
@@ -932,22 +938,22 @@ def fss_tables(d, d_online=None):
             f"{sig_m['total_time_s'] / fuse_m['total_time_s']:.1f}",
         )
     for m in (
-        "default",
         "fss",
         "fusefss",
         "wave",
         "sigma",
         "curl",
         "shaft",
+        "poly",
     ):
         if _bb(m):
             macro(
                 f"{m.capitalize()}BertRounds",
                 f"{d[m]['models']['bert_base']['total_rounds']:,}",
             )
-    if _bb("default", "sigma"):
+    if _bb("fss", "sigma"):
         a, b = (
-            d["default"]["models"]["bert_base"],
+            d["fss"]["models"]["bert_base"],
             d["sigma"]["models"]["bert_base"],
         )
         cl = {
@@ -957,7 +963,7 @@ def fss_tables(d, d_online=None):
             "Key": 100
             * (1 - a["total_key_gb_1p_l128"] / b["total_key_gb_1p_l128"]),
         }
-        CLAIMS["default_vs_sigma"] = (
+        CLAIMS["fss_vs_sigma"] = (
             cl,
             b["total_time_s"] / a["total_time_s"],
             a["mae"],
@@ -968,13 +974,13 @@ def fss_tables(d, d_online=None):
         macro("SigmaGeluKeyBytes", f"{g:,.0f}")
         macro("SigmaGeluKeyMatchPct", f"{100 * abs(g / 1430 - 1):.0f}")
     bert_presets = [
-        ("default", "PriX default"),
         ("fss", "PriX FSS"),
         ("fusefss", "FuseFSS"),
         ("wave", "Wave"),
         ("sigma", "SIGMA"),
         ("curl", "Curl"),
         ("shaft", "SHAFT"),
+        ("poly", "Poly"),
     ]
     tex_rows = []
     t4_on = load("fss_modes_gpu_t4_online.json")
@@ -1020,9 +1026,6 @@ def fss_tables(d, d_online=None):
     )
     # docs/benchmarks.md block
     desc = {
-        "default": (
-            "first-order spline FSS tables + SIGMA Truncate-Reduce + `[EGK+20]`"
-        ),
         "fss": (
             "PriX FSS (1-round FuseFSS spline gates + Wave-indexed spline LUTs)"
         ),
@@ -1031,15 +1034,16 @@ def fss_tables(d, d_online=None):
         "fusefss": "FuseFSS 2-round spline gates (Ma et al., ICML 2026)",
         "curl": "Curl wavelet LUTs (one-hot) + `[EGK+20]`",
         "shaft": "SHAFT Fourier activations + ODE Softmax",
+        "poly": "PUMA / Nimbus-style piecewise polynomials",
     }
     cfgname = {
-        "default": "`default`",
         "fss": "`fss`",
         "wave": "`wave`",
         "sigma": "`sigma`",
         "fusefss": "`fusefss`",
         "curl": "`curl`",
         "shaft": "`shaft`",
+        "poly": "`poly`",
     }
     P = {k: d[k]["models"].get("bert_base") for k in keys}
     P = {k: p for k, p in P.items() if p}
@@ -1076,29 +1080,19 @@ def fss_tables(d, d_online=None):
                 f"{c(k, 'total_time_s', '{:.1f} s')} | "
                 f"{c(k, 'mae', '{:.4f}')} |"
             )
-    md.append(
-        "| `crypten` / `poly` | CrypTen Newton/limit · PUMA "
-        "polynomials | see [benchmarks](docs/benchmarks.md) "
-        "| | | | |"
-    )
     return "\n".join(md)
 
 
-def fss_default_ablation_table(d):
-    """Write tab:fss_default_ablation LaTeX table from component ablation."""
+def fss_ablation_table(d):
+    """Write tab:fss_ablation LaTeX table from the component ablation."""
     if not d:
         return
     keys = [
-        ("default", r"PriX default"),
-        ("fss_lut", r"PriX FSS, LUT-only (\texttt{fss\_lut})"),
         ("fss", r"PriX FSS (\texttt{fss})"),
-        ("default_lutonly", r"-- tail gating (\texttt{default\_lutonly})"),
-        ("default_haar", r"-- 1st-order splines (\texttt{default\_haar})"),
-        (
-            "default_haar_mean",
-            r"-- 1st-order splines (\texttt{default\_haar\_mean})",
-        ),
-        ("default_norange", r"-- range extension (\texttt{default\_norange})"),
+        ("fss_lut", r"FSS LUTs instead of spline gates (\texttt{fss\_lut})"),
+        ("fss_lut_lutonly", r"-- tail gating (\texttt{fss\_lut\_lutonly})"),
+        ("fss_lut_haar", r"-- 1st-order tables (\texttt{fss\_lut\_haar})"),
+        ("fss_lut_norange", r"-- range extension (\texttt{fss\_lut\_norange})"),
         ("sigma", r'SIGMA (\texttt{mode="sigma"})'),
         ("sigma_paper", r"SIGMA paper settings ($f{=}12$, 50b)"),
         ("puma", r"PUMA ($f{=}18$, poly + SPU)"),
@@ -1133,7 +1127,7 @@ def fss_default_ablation_table(d):
         "\n\\midrule\n"
     )
     write(
-        os.path.join(TABLES, "fss_default_ablation.tex"),
+        os.path.join(TABLES, "fss_ablation.tex"),
         tabular("lrrrrr", header + "\n".join(lines) + "\n"),
     )
 
@@ -1511,7 +1505,7 @@ def write_macros():
         "through these macros.",
     ]
     for k in sorted(MACROS):
-        lines.append(f"\\newcommand{{\\{k}}}{{{MACROS[k]}}}")
+        lines.append(f"\\resdef{{{k}}}{{{MACROS[k]}}}")
     write(os.path.join(TABLES, "numbers.tex"), "\n".join(lines) + "\n")
 
 
@@ -1562,7 +1556,6 @@ def write_provenance():
 
 
 RING_MODES = [
-    ("default", "PriX default"),
     ("fss", "PriX FSS"),
     ("wave", "Wave"),
     ("sigma", "SIGMA"),
@@ -1666,13 +1659,13 @@ def ring_sweep_tables(d):
 
 
 NET_VARIANTS = [
-    ("default", "PriX default"),
     ("fss", "PriX FSS"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("sigma", "SIGMA"),
     ("curl", "Curl"),
     ("shaft", "SHAFT"),
+    ("poly", "Poly"),
 ]
 NET_PROFILES = [("local", "Local"), ("lan", "LAN"), ("wan", "WAN")]
 
@@ -1740,14 +1733,15 @@ def net_tables():
             + [row[6]]
         )
         lines.append(f"{label} & " + " & ".join(cells) + r" \\")
-    if "default" in times and "shaft" in times:
+    if "fss" in times and "shaft" in times:
         macro(
-            "NetWanShaftOverDefault",
-            f"{times['shaft'][2] / times['default'][2]:.1f}",
+            "NetWanShaftOverFss",
+            f"{times['shaft'][2] / times['fss'][2]:.1f}",
         )
+    if "fss" in times and "curl" in times:
         macro(
-            "NetWanCurlOverDefault",
-            f"{times['curl'][2] / times['default'][2]:.1f}",
+            "NetWanCurlOverFss",
+            f"{times['curl'][2] / times['fss'][2]:.1f}",
         )
     write(
         os.path.join(TABLES, "net.tex"),
@@ -1769,7 +1763,6 @@ MODERN_ROWS = [
     ("smollm2_135m_full", "SmolLM2 135M, 30 layers"),
 ]
 MODERN_COLS = [
-    ("default", "PriX default"),
     ("fss", "PriX FSS"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
@@ -1842,8 +1835,6 @@ RW_MODELS = [
     ("vit_b16", "ViT-B/16"),
 ]
 RW_VARIANTS = [
-    ("default", "PriX default"),
-    ("default_lutonly", "default, LUT-only act."),
     ("fss", "PriX FSS"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
@@ -1943,7 +1934,6 @@ PRG_CONFIGS = [
     ("chacha20", "ChaCha20"),
 ]
 PRG_VARIANTS = [
-    ("default", "PriX default"),
     ("fss", "PriX FSS"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
@@ -2183,7 +2173,7 @@ def moe_tables():
         ]
         tex_rows = []
         for r, t, rlab, tlab in MOE_CONFIGS:
-            m = runs[(r, t)]["default"]["models"]["moonlight_moe"]
+            m = runs[(r, t)]["fss"]["models"]["moonlight_moe"]
             tag = f"Moe{r.title()}{t.title()}"
             macro(f"{tag}BlockRounds", f"{m['block_rounds']:,}")
             macro(f"{tag}TotalRounds", f"{m['total_rounds']:,}")
@@ -2237,7 +2227,6 @@ def moe_tables():
         )
         e = rw["moonlight_16b"]["1"]
         vcols = [
-            ("default", "PriX default"),
             ("fss", "PriX FSS"),
             ("sigma", "SIGMA"),
             ("curl", "Curl"),
@@ -2378,31 +2367,162 @@ def glue_tables():
     return done
 
 
-def md_hero_caption(cpu, gpu, row="GPT2 (1-Block, seq=16)"):
-    """Return README caption under the hero figure."""
+def range_study_tables():
+    """Write range_domains.tex and range_stats.tex from range_study."""
+    import tables_fidelity as tf
 
-    def best(d):
-        px_d, _ = _crypten_prix(d)
-        if not d or not px_d or "crypten" not in d:
-            return None
-        modes = [m for m in px_d if m in d["crypten"]]
-        if not modes:
-            return None
-        return max(
-            d["crypten"][m]["llm"][row] / px_d[m]["llm"][row] for m in modes
+    d = load("range_study_cpu.json")
+    if not d:
+        return
+    sweep = d.get("sweep", {})
+    if sweep and not guard("tab:range_domains", variant_entries(sweep)):
+        return
+    dom, stats, macros = tf.range_tables(d)
+    for k, v in macros.items():
+        macro(k, v)
+    if dom:
+        header = (
+            r"\textbf{Preset} & $x^{-1/2}$ & \textbf{LN cov.\ (\%)} & "
+            r"$1/x$ & $e^{-x}$ & GeLU & SiLU & "
+            r"\textbf{Softmax pk.} & \textbf{Softmax flat} \\"
+            "\n\\midrule\n"
+        )
+        write(
+            os.path.join(TABLES, "range_domains.tex"),
+            tabular("lcrcccccc", header + "\n".join(dom) + "\n"),
+        )
+        prov_row(
+            "tab:range_domains",
+            "range_study.py --part sweep",
+            d,
+            entries=variant_entries(sweep),
+        )
+    if stats:
+        header = (
+            r"\textbf{Model} & \multicolumn{3}{c}{\textbf{Norm input "
+            r"(variance / mean square)}} & \multicolumn{2}{c}{\textbf{"
+            r"Activation input} $|x|$} \\"
+            "\n"
+            r" & min & median & max & p99.9 & max \\"
+            "\n\\midrule\n"
+        )
+        write(
+            os.path.join(TABLES, "range_stats.tex"),
+            tabular("lrrrrr", header + "\n".join(stats) + "\n"),
         )
 
-    c, g = best(cpu), best(gpu)
-    parts = [
-        f"{c:.1f}× faster on CPU" if c else None,
-        f"{g:.1f}× on a T4 GPU" if g else None,
+
+def llm_fidelity_tables():
+    """Write llm_fidelity.tex from llm_fidelity results."""
+    import tables_fidelity as tf
+
+    d = load("llm_fidelity_cpu.json")
+    if not d:
+        return
+    entries = [
+        (f"{m}:{v}", r.get("_env") or env_of(d))
+        for m, e in d.items()
+        if not m.startswith("_") and isinstance(e, dict)
+        for v, r in e.get("variants", {}).items()
     ]
-    return (
-        '<p align="center"><sub>One GPT-2 block, 2 parties, same protocols on '
-        "both sides: up to "
-        + " and ".join(p for p in parts if p)
-        + '. <a href="docs/benchmarks.md">More benchmarks</a></sub></p>'
+    if not guard("tab:llm_fidelity", entries):
+        return
+    rows, macros = tf.llm_tables(d)
+    for k, v in macros.items():
+        macro(k, v)
+    header = (
+        r"\textbf{Model} & \textbf{Preset} & \textbf{Top-1 agr.\ (\%)} & "
+        r"\textbf{KL} & \textbf{PPL (MPC / plain)} & "
+        r"\textbf{Last-layer NMAE} \\"
+        "\n\\midrule\n"
     )
+    write(
+        os.path.join(TABLES, "llm_fidelity.tex"),
+        tabular("llrrrr", header + "\n".join(rows) + "\n"),
+    )
+    prov_row("tab:llm_fidelity", "llm_fidelity.py", d, entries=entries)
+
+
+def baseline_tables():
+    """Write baselines_glue.tex: official artifacts vs PriX, same subsets."""
+    import tables_fidelity as tf
+
+    prix_glue = load("glue_baselines.json")
+    official = [load("shaft_glue_cpu.json"), load("puma_glue_cpu.json")]
+    if not prix_glue or not all(official):
+        return
+    rows, macros = tf.baseline_rows(prix_glue, official)
+    for k, v in macros.items():
+        macro(k, v)
+    header = (
+        r"\textbf{Task} & \textbf{System} & $n$ & \textbf{Acc.\ (\%)} & "
+        r"\textbf{Agree (\%)} & \textbf{Logit MAE} & "
+        r"\textbf{Finite (\%)} \\"
+        "\n\\midrule\n"
+    )
+    write(
+        os.path.join(TABLES, "baselines_glue.tex"),
+        tabular("llrrrrr", header + "\n".join(rows) + "\n"),
+    )
+    prov_row(
+        "tab:baselines_glue",
+        "baselines/{shaft,spu}/run_*_glue.py + benchmark_glue.py",
+        prix_glue,
+    )
+
+
+def audit_macros():
+    """Macros for the FuseFSS and SHAFT artifact audits (baselines/)."""
+    import tables_fidelity as tf
+
+    res = os.path.join(ROOT, "baselines", "results")
+    docs = []
+    for name in ("fusefss_mask_leak.json", "shaft_fourier_leak.json"):
+        path = os.path.join(res, name)
+        docs.append(json.load(open(path)) if os.path.exists(path) else None)
+    for k, v in tf.audit_macros(*docs).items():
+        macro(k, v)
+    tr = load("trunc_failure.json")
+    if tr and guard(
+        "macros:trunc_failure",
+        [
+            (f"{m}/{n}/{v}", r.get("_env"))
+            for m, layers in tr.get("models", {}).items()
+            for n, presets in layers.items()
+            for v, r in presets.items()
+            if r.get("_env")
+        ],
+    ):
+        for k, v in tf.trunc_failure_macros(tr).items():
+            macro(k, v)
+
+
+DOC_FILES = ("README.md", "docs/*.md")
+_BLOCK_RE = re.compile(r"<!-- generated:([A-Za-z0-9_]+):begin -->")
+
+
+def finalize_placeholders(docs=True):
+    r"""Remove tables this run did not produce; mark unfilled docs blocks.
+
+    A table whose results file is missing or refused is deleted rather than
+    left stale, and the paper's `\restable` shows a placeholder for it.
+    Generated README/docs blocks that no current result fills get
+    `PLACEHOLDER_MD`.
+    """
+    keep = {os.path.join(TABLES, "numbers.tex")}
+    for path in sorted(glob.glob(os.path.join(TABLES, "*.tex"))):
+        if path not in WRITTEN and path not in keep:
+            remove_output(path)
+    if not docs:
+        return
+    for pattern in DOC_FILES:
+        for path in sorted(glob.glob(os.path.join(ROOT, pattern))):
+            if os.path.basename(path) == "provenance.md":
+                continue
+            text = read_output(path) or ""
+            for name in _BLOCK_RE.findall(text):
+                if (path, name) not in REPLACED:
+                    replace_block(path, name, PLACEHOLDER_MD)
 
 
 def main(argv=None):
@@ -2502,7 +2622,7 @@ def main(argv=None):
     fss_md = fss_tables(
         load("fss_modes_cpu.json"), load("fss_modes_cpu_online.json")
     )
-    fss_default_ablation_table(load("fss_default_ablation_cpu.json"))
+    fss_ablation_table(load("fss_ablation_cpu.json"))
     docs_bench = os.path.join(ROOT, "docs", "benchmarks.md")
     if fss_md:
         replace_block(
@@ -2536,17 +2656,12 @@ def main(argv=None):
                     ],
                 ),
             )
-    replace_block(
-        os.path.join(ROOT, "README.md"),
-        "hero_caption",
-        md_hero_caption(cpu, gpu),
-    )
-    readme_claim, docs_claim = md_default_claims()
+    readme_claim, docs_claim = md_fss_claims()
     if readme_claim:
         replace_block(
-            os.path.join(ROOT, "README.md"), "default_claim", readme_claim
+            os.path.join(ROOT, "README.md"), "fss_claim", readme_claim
         )
-        replace_block(docs_bench, "default_claim", docs_claim)
+        replace_block(docs_bench, "fss_claim", docs_claim)
     prg_table()
     attribution_table()
     rw_md = real_weight_tables()
@@ -2620,8 +2735,13 @@ def main(argv=None):
     if train_md:
         replace_block(docs_bench, "training", train_md)
     glue_tables()
+    range_study_tables()
+    llm_fidelity_tables()
+    baseline_tables()
+    audit_macros()
     write_macros()
     write_provenance()
+    finalize_placeholders(docs=not args.no_docs)
     if args.check:
         print(
             f"nothing written, {len(MACROS)} macros, "

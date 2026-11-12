@@ -54,7 +54,6 @@ import prix.nn as nn  # noqa: E402
 # variant -> (mode, config overrides). Fission is excluded: its evaluator works
 # at 2f bits in the clear.
 VARIANTS = {
-    "default": ("default", {}),
     "fss": ("fss", {}),
     "wave": ("wave", {}),
     "sigma": ("sigma", {}),

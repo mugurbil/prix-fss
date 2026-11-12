@@ -65,7 +65,6 @@ sys.path.insert(0, HERE)
 import prix  # noqa: E402
 
 MODES = {  # key: (preset, overrides)
-    "default": ("default", {}),
     "fss": ("fss", {}),
     "fusefss": ("fusefss", {}),
     "sigma": ("sigma", {}),

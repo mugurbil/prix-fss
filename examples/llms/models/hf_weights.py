@@ -101,6 +101,91 @@ def _text_tag(text):
     return "text:sha256:" + hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
+def load_image(url):
+    """Return ``(PIL image, source)``; a smooth synthetic image offline."""
+    from PIL import Image
+
+    try:
+        import io
+        import urllib.request
+
+        img = Image.open(
+            io.BytesIO(urllib.request.urlopen(url, timeout=30).read())
+        ).convert("RGB")
+        return img, url
+    except Exception:  # noqa: BLE001
+        yy, xx = np.mgrid[0:224, 0:224]
+        img = Image.fromarray(
+            (
+                127
+                + 120
+                * np.stack(
+                    [
+                        np.sin(xx / 17),
+                        np.cos(yy / 23),
+                        np.sin((xx + yy) / 31),
+                    ],
+                    -1,
+                )
+            ).astype(np.uint8)
+        )
+        return img, "synthetic"
+
+
+def _decoder_layer(model, hc, name, layer, text):
+    """Return ``(weights, meta)`` of decoder layer ``layer`` of HF ``model``.
+
+    ``weights`` maps ``modern.DecoderBlock`` paths to torch tensors; ``hc``
+    is the text config and ``text`` the input tag recorded in ``meta``.
+    """
+    repo = REPOS[name]
+    lay = model.model.layers[layer]
+    off = 1.0 if name in GEMMA else 0.0  # Gemma RMSNorm scales by (1 + w)
+    a, m = lay.self_attn, lay.mlp
+    w = {
+        "attn_norm.weight": lay.input_layernorm.weight + off,
+        "attn.wq.weight": a.q_proj.weight,
+        "attn.wk.weight": a.k_proj.weight,
+        "attn.wv.weight": a.v_proj.weight,
+        "attn.wo.weight": a.o_proj.weight,
+        "mlp.gate.weight": m.gate_proj.weight,
+        "mlp.up.weight": m.up_proj.weight,
+        "mlp.down.weight": m.down_proj.weight,
+    }
+    if hasattr(a, "q_norm"):
+        w["attn.q_norm.weight"] = a.q_norm.weight + off
+        w["attn.k_norm.weight"] = a.k_norm.weight + off
+    if name in GEMMA:
+        w["attn_post_norm.weight"] = lay.post_attention_layernorm.weight + off
+        w["mlp_norm.weight"] = lay.pre_feedforward_layernorm.weight + off
+        w["mlp_post_norm.weight"] = lay.post_feedforward_layernorm.weight + off
+    else:
+        w["mlp_norm.weight"] = lay.post_attention_layernorm.weight
+    layer_types = getattr(hc, "layer_types", None) or None
+    ltype = layer_types[layer] if layer_types else "full_attention"
+    rp = getattr(hc, "rope_parameters", None)  # transformers >= 5
+    if isinstance(rp, dict) and ltype in rp and isinstance(rp[ltype], dict):
+        rope = float(rp[ltype]["rope_theta"])  # per-layer-type (Gemma 3)
+    elif isinstance(rp, dict) and "rope_theta" in rp:
+        rope = float(rp["rope_theta"])
+    elif getattr(hc, "rope_theta", None) is not None:  # transformers 4.x
+        rope = float(hc.rope_theta)
+        if name == "gemma3_270m" and ltype == "sliding_attention":
+            rope = float(getattr(hc, "rope_local_base_freq", 10000.0))
+    else:
+        raise ValueError(f"{repo}: cannot find rope_theta in the config")
+    meta = {
+        "repo": repo,
+        "layer": layer,
+        "input": _text_tag(text),
+        "rope_theta": rope,
+        "norm_eps": float(getattr(hc, "rms_norm_eps", 1e-6)),
+        "layer_type": ltype,
+        "sliding_window": getattr(hc, "sliding_window", None),
+    }
+    return w, meta
+
+
 def load_layer(name, layer, seq_len=128, text=None, image_url=None):
     """Return ``(weights, x, y_ref, meta)`` for one layer of ``name``.
 
@@ -121,37 +206,8 @@ def load_layer(name, layer, seq_len=128, text=None, image_url=None):
                 repo, torch_dtype=torch.float32, attn_implementation="eager"
             ).eval()
             proc = ViTImageProcessor.from_pretrained(repo)
-            try:
-                import io
-                import urllib.request
-
-                from PIL import Image
-
-                url = IMAGE_URL if image_url is None else image_url
-                img = Image.open(
-                    io.BytesIO(urllib.request.urlopen(url, timeout=30).read())
-                ).convert("RGB")
-                source = url
-            # Offline fallback: smooth synthetic image.
-            except Exception:  # noqa: BLE001
-                from PIL import Image
-
-                yy, xx = np.mgrid[0:224, 0:224]
-                img = Image.fromarray(
-                    (
-                        127
-                        + 120
-                        * np.stack(
-                            [
-                                np.sin(xx / 17),
-                                np.cos(yy / 23),
-                                np.sin((xx + yy) / 31),
-                            ],
-                            -1,
-                        )
-                    ).astype(np.uint8)
-                )
-                source = "synthetic"
+            url = IMAGE_URL if image_url is None else image_url
+            img, source = load_image(url)
             hs = model(
                 **proc(images=img, return_tensors="pt"),
                 output_hidden_states=True,
@@ -209,73 +265,125 @@ def load_layer(name, layer, seq_len=128, text=None, image_url=None):
                 if hasattr(model.config, "get_text_config")
                 else model.config
             )
-            lay = model.model.layers[layer]
-            off = (
-                1.0 if name in GEMMA else 0.0
-            )  # Gemma RMSNorm scales by (1 + w)
-            a, m = lay.self_attn, lay.mlp
-            w = {
-                "attn_norm.weight": lay.input_layernorm.weight + off,
-                "attn.wq.weight": a.q_proj.weight,
-                "attn.wk.weight": a.k_proj.weight,
-                "attn.wv.weight": a.v_proj.weight,
-                "attn.wo.weight": a.o_proj.weight,
-                "mlp.gate.weight": m.gate_proj.weight,
-                "mlp.up.weight": m.up_proj.weight,
-                "mlp.down.weight": m.down_proj.weight,
-            }
-            if hasattr(a, "q_norm"):
-                w["attn.q_norm.weight"] = a.q_norm.weight + off
-                w["attn.k_norm.weight"] = a.k_norm.weight + off
-            if name in GEMMA:
-                w["attn_post_norm.weight"] = (
-                    lay.post_attention_layernorm.weight + off
-                )
-                w["mlp_norm.weight"] = (
-                    lay.pre_feedforward_layernorm.weight + off
-                )
-                w["mlp_post_norm.weight"] = (
-                    lay.post_feedforward_layernorm.weight + off
-                )
-            else:
-                w["mlp_norm.weight"] = lay.post_attention_layernorm.weight
-            layer_types = getattr(hc, "layer_types", None) or None
-            ltype = layer_types[layer] if layer_types else "full_attention"
-            rp = getattr(hc, "rope_parameters", None)  # transformers >= 5
-            if (
-                isinstance(rp, dict)
-                and ltype in rp
-                and isinstance(rp[ltype], dict)
-            ):
-                rope = float(
-                    rp[ltype]["rope_theta"]
-                )  # per-layer-type (Gemma 3)
-            elif isinstance(rp, dict) and "rope_theta" in rp:
-                rope = float(rp["rope_theta"])
-            elif (
-                getattr(hc, "rope_theta", None) is not None
-            ):  # transformers 4.x
-                rope = float(hc.rope_theta)
-                if name == "gemma3_270m" and ltype == "sliding_attention":
-                    rope = float(getattr(hc, "rope_local_base_freq", 10000.0))
-            else:
-                raise ValueError(
-                    f"{repo}: cannot find rope_theta in the config"
-                )
-            meta = {
-                "repo": repo,
-                "layer": layer,
-                "input": _text_tag(text),
-                "rope_theta": rope,
-                "norm_eps": float(getattr(hc, "rms_norm_eps", 1e-6)),
-                "layer_type": ltype,
-                "sliding_window": getattr(hc, "sliding_window", None),
-            }
+            w, meta = _decoder_layer(model, hc, name, layer, text)
         weights = {k: _np(v) for k, v in w.items()}
         x, y = _np(hs[layer]), _np(hs[layer + 1])
     meta["n_layers_model"] = len(hs) - 1
     del model
     return weights, x, y, meta
+
+
+WIKITEXT = (
+    "Salesforce/wikitext",
+    "wikitext-2-raw-v1/test-00000-of-00001.parquet",
+)
+
+
+def eval_token_windows(tok, seq_len, n_seq, source="wikitext"):
+    """Return ``n_seq`` disjoint windows of ``seq_len`` token ids.
+
+    ``source="wikitext"`` chunks the WikiText-2 test split (downloaded with
+    ``hf_hub_download`` on first use), the standard perplexity input;
+    ``source="builtin"`` repeats ``TEXT`` (no download, for smoke runs).
+    """
+    import torch
+
+    if source == "builtin":
+        ids = _decoder_inputs(tok, seq_len * n_seq)[0]
+    elif source == "wikitext":
+        from huggingface_hub import hf_hub_download
+        import pandas as pd
+
+        path = hf_hub_download(WIKITEXT[0], WIKITEXT[1], repo_type="dataset")
+        text = "\n\n".join(pd.read_parquet(path)["text"])
+        ids = tok(text, return_tensors="pt")["input_ids"][0]
+    else:
+        raise ValueError(f"unknown token source {source!r}")
+    if ids.shape[0] < seq_len * n_seq:
+        raise ValueError(
+            f"{source}: {ids.shape[0]} tokens < {n_seq} x {seq_len}"
+        )
+    return [
+        torch.as_tensor(ids[i * seq_len : (i + 1) * seq_len]).reshape(1, -1)
+        for i in range(n_seq)
+    ]
+
+
+def load_decoder_lm(name, seq_len=128, n_seq=1, source="wikitext"):
+    """Return every layer of decoder LM ``name`` and plaintext references.
+
+    One model load. Returns ``(layers, head, refs, cal)``:
+      layers: ``[(weights, meta)]`` per decoder layer (numpy, as
+              ``load_layer``), for ``build_block`` / ``set_weights``;
+      head:   ``{"norm.weight", "lm_head.weight", "norm_eps", "repo"}``;
+      refs:   per evaluation window ``{"ids", "x", "hidden", "logits"}``,
+              ``x`` the embedding output, ``hidden[l]`` layer l's output and
+              ``logits`` the model's fp32 logits;
+      cal:    the embedding output of ``CALIB_TEXT`` (``seq_len`` tokens),
+              disjoint calibration data for the public norm prescale.
+    Gemma models are not supported (final logit softcapping, embedding
+    scaling and (1 + w) norms in the head).
+    """
+    import torch
+    from transformers import AutoModelForCausalLM
+    from transformers import AutoTokenizer
+
+    if name in GEMMA or name not in BASE_CONFIGS:
+        raise ValueError(f"load_decoder_lm supports {_LM_NAMES}, not {name!r}")
+    repo = REPOS[name]
+    with torch.no_grad():
+        model = AutoModelForCausalLM.from_pretrained(
+            repo, torch_dtype=torch.float32, attn_implementation="eager"
+        ).eval()
+        tok = AutoTokenizer.from_pretrained(repo)
+        hc = (
+            model.config.get_text_config()
+            if hasattr(model.config, "get_text_config")
+            else model.config
+        )
+        n_layers = len(model.model.layers)
+        layers = []
+        for i in range(n_layers):
+            w, meta = _decoder_layer(model, hc, name, i, None)
+            meta["input"] = source
+            layers.append(({k: _np(v) for k, v in w.items()}, meta))
+        head = {
+            "norm.weight": _np(model.model.norm.weight),
+            "lm_head.weight": _np(model.lm_head.weight),
+            "norm_eps": float(getattr(hc, "rms_norm_eps", 1e-6)),
+            "repo": repo,
+        }
+        outs = []
+
+        def hook(_mod, _inp, out):
+            outs.append(_np(out[0] if isinstance(out, tuple) else out))
+
+        handles = [
+            lay.register_forward_hook(hook) for lay in model.model.layers
+        ]
+        refs = []
+        for ids in eval_token_windows(tok, seq_len, n_seq, source):
+            outs.clear()
+            res = model(input_ids=ids, output_hidden_states=True)
+            refs.append(
+                {
+                    "ids": ids[0].numpy(),
+                    "x": _np(res.hidden_states[0]),
+                    "hidden": list(outs),
+                    "logits": _np(res.logits),
+                }
+            )
+        for h in handles:
+            h.remove()
+        cal_ids = _decoder_inputs(tok, seq_len, CALIB_TEXT)
+        cal = _np(
+            model(input_ids=cal_ids, output_hidden_states=True).hidden_states[0]
+        )
+    del model
+    return layers, head, refs, cal
+
+
+_LM_NAMES = ("qwen3_06b", "smollm2_135m")
 
 
 def build_block(name, meta):

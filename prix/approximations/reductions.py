@@ -39,26 +39,14 @@ def lt(self, y):
 
 def eq(self, y):
     """Returns self == y."""
-    from prix.protocols import _cmp_method
-
-    if comm.get().get_world_size() == 2 or (
-        comm.get().get_world_size() >= 2
-        and not comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
-        and _cmp_method() == "onehot"
-    ):
+    if comm.get().get_world_size() == 2:
         return (self - y)._eqz_2pc()
     return 1 - self.ne(y)
 
 
 def ne(self, y):
     """Returns self != y."""
-    from prix.protocols import _cmp_method
-
-    if comm.get().get_world_size() == 2 or (
-        comm.get().get_world_size() >= 2
-        and not comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
-        and _cmp_method() == "onehot"
-    ):
+    if comm.get().get_world_size() == 2:
         return 1 - self.eq(y)
     difference = self - y
     difference = type(difference).stack([difference, -difference])
@@ -72,12 +60,7 @@ def sign(self):
 
 def abs(self):
     """Computes the absolute value of a tensor."""
-    from prix.protocols import _onehot_active
-
-    if (
-        comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
-        or _onehot_active()
-    ):
+    if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
         return 2 * self.relu() - self
     return self * self.sign()
 
@@ -203,10 +186,7 @@ def _argmax_helper_pairwise(enc_tensor, dim=None):
 
 
 def _compute_pairwise_comparisons_for_steps(input_tensor, dim, steps):
-    from prix.protocols import _onehot_active
-
     use_fss = comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
-    use_onehot = not use_fss and _onehot_active()
     if use_fss:
         from prix import fss
     enc_tensor_reduced = input_tensor.clone()
@@ -219,8 +199,6 @@ def _compute_pairwise_comparisons_for_steps(input_tensor, dim, steps):
         )
         if use_fss:
             pairwise_max = fss.fss_max_pairwise(x, y)
-        elif use_onehot:
-            pairwise_max = y + (x - y).relu()
         else:
             pairwise_max = prix.where(x >= y, x, y)
         enc_tensor_reduced = prix.cat([pairwise_max, remainder], dim=dim)

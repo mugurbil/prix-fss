@@ -10,7 +10,7 @@ Unit tests for post-v0.3.0 roadmap features:
   - Workstream 3: Private `KVCache`, `CachedDecoderLM`, and
     `speculative_decode` (`prix.nn.generation`)
   - Workstream 4: Malicious transcript auditing
-    (`prix.security.malicious_audit`) and 3PC `RSS3Share`
+    (`prix.security.malicious_audit`)
   - Workstream 5: Private LoRA (`prix.nn.LoRALinear`, `inject_lora`) and
     INT8 GEMMs (`prix.nn.Int8Linear`)
   - Workstream 6: FlashAttention tiled online softmax & branch coalescing
@@ -30,7 +30,7 @@ import prix.nn as nn
 
 
 def _worker_kv_cache_and_speculative():
-    prix.set_mode("default")
+    prix.set_mode("fss")
     rng = np.random.default_rng(11)
     vocab_size, dim, n_layers, n_heads = 16, 8, 1, 2
 
@@ -115,7 +115,7 @@ def test_kv_cache_and_speculative_decoding():
 
 
 def _worker_lora_and_int8():
-    prix.set_mode("default")
+    prix.set_mode("fss")
     rng = np.random.default_rng(23)
     x_np = rng.standard_normal((4, 8)).astype(np.float32) * 0.5
     y_target_np = rng.standard_normal((4, 6)).astype(np.float32) * 0.2
@@ -186,7 +186,7 @@ def test_private_lora_and_int8_linear():
 
 
 def _worker_audit_and_flash_and_rag():
-    prix.set_mode("default")
+    prix.set_mode("fss")
     rng = np.random.default_rng(99)
     x_np = rng.standard_normal((2, 8, 8)).astype(np.float32) * 0.4
 
@@ -302,44 +302,7 @@ def _worker_audit_and_flash_and_rag():
     }
 
 
-def _worker_rss3():
-    prix.security.enable_experimental_rss3()
-    x_np = np.array([1.5, -2.0, 3.25], dtype=np.float32)
-    y_np = np.array([2.0, -0.5, 4.0], dtype=np.float32)
-    x_rss = prix.security.RSS3Share.share_from_plain(x_np, src=0)
-    y_rss = prix.security.RSS3Share.share_from_plain(y_np, src=1)
-    z_rss = (x_rss * y_rss) + x_rss
-    z_plain = np.asarray(z_rss.reconstruct())
-    ref = x_np * y_np + x_np
-    mul_err = float(np.max(np.abs(z_plain - ref)))
-
-    # Rectangular 3PC dealerless matmul + ReLU + mean
-    a_np = np.array(
-        [[1.25, -0.75, 0.5, -1.0], [-0.5, 1.5, -1.25, 0.25]],
-        dtype=np.float32,
-    )
-    b_np = np.array(
-        [
-            [0.5, -1.0, 0.25],
-            [-0.75, 0.5, 1.0],
-            [1.0, 0.25, -0.5],
-            [-0.25, 0.75, 0.5],
-        ],
-        dtype=np.float32,
-    )
-    a_rss = prix.security.RSS3Share.share_from_plain(a_np, src=0)
-    b_rss = prix.security.RSS3Share.share_from_plain(b_np, src=1)
-    mm_rss = (a_rss @ b_rss).relu()
-    mm_plain = np.asarray(mm_rss.reconstruct())
-    mm_ref = np.maximum(a_np @ b_np, 0.0)
-    mm_err = float(np.max(np.abs(mm_plain - mm_ref)))
-    mean_err = float(
-        np.abs(np.asarray(mm_rss.mean().reconstruct()) - np.mean(mm_ref))
-    )
-    return {"mul_err": mul_err, "mm_err": mm_err, "mean_err": mean_err}
-
-
-def test_audit_flash_rag_and_rss3():
+def test_audit_flash_and_rag():
     # Verify hardware AES-NI/VAES/NEON PRNG (`libprix_aes.so`) determinism.
     from prix.random import aes128_ctr_np
     from prix.random import aes_info
@@ -365,11 +328,6 @@ def test_audit_flash_rag_and_rss3():
     assert res["mha_linear_triple_calls"] == 0, res
     assert res["sacrifice_matmul_err"] < 1e-3, res
     assert res["sacrifice_tamper_caught"] is True, res
-
-    rss3 = prix.run(_worker_rss3, world_size=3, mode="crypten")
-    assert rss3["mul_err"] < 1e-3, rss3
-    assert rss3["mm_err"] < 1e-3, rss3
-    assert rss3["mean_err"] < 1e-3, rss3
 
 
 if __name__ == "__main__":

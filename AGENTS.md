@@ -40,7 +40,7 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 | `prix/nn/`, `prix/optim/`, `prix/autograd.py`, `prix/gradients.py` | Modules, PyTorch/JAX converters, generation, sharding, training |
 | `prix/he/` | RNS-BFV linear layers (`mpc.he_linear`) |
 | `prix/pipeline.py`, `prix/sharding.py`, `prix/profiling.py`, `prix/ringprobe.py` | Micro-batch pipelining, device sharding, profiling, ring-width probes |
-| `prix/security.py` | Transcript audit (debug only) and experimental RSS3 |
+| `prix/security.py` | Transcript audit and Beaver sacrifice check (debug only) |
 | `prix/config/` | Preset YAML files and the config loader |
 | `benchmarks/` | Study drivers, `provenance.py`, `make_tables.py`, committed `results/` |
 | `baselines/` | External comparisons (SIGMA, SPU/PUMA, SHAFT); see its README |
@@ -57,7 +57,7 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 
 ## Configuration
 
-- Each preset is deep-merged onto `default.yaml`; names map to files in `PrixConfig._PRESET_FILES`. `sigma`, `curl`, `wave`, `shaft` and `crypten` hold PriX's settings for each protocol family, with interactive truncation; `default` and `fss` are PriX's own. `puma` and the paper configurations are variants in `benchmarks/variants_ablation.py`, and HE linear layers are the `mpc.he_linear` switch, not presets.
+- Each preset is deep-merged onto `default.yaml`, which holds every key's base value and is not a mode; names map to files in `PrixConfig._PRESET_FILES`, and no mode means `fss` (`PrixConfig.DEFAULT_MODE`). `sigma`, `curl`, `wave`, `shaft` and `crypten` hold PriX's settings for each protocol family, with interactive truncation; `fss` is PriX's own. Presets without FSS compare with the GMW circuit (`prix.circuit`). `puma` and the paper configurations are variants in `benchmarks/variants_ablation.py`, and HE linear layers are the `mpc.he_linear` switch, not presets.
 - A new preset needs a `_PRESET_FILES` entry, a file in `prix/config/`, and an entry in every mode list that `tests/test_numerics.py::TestPresetLists` checks. Every preset must set `encoder.wavelet_method` explicitly.
 - A preset holds only its mode's `encoder` settings, methods, the parameters those methods read (even when equal to the default) and `mpc` protocol settings; `tests/test_numerics.py` enforces this with a method-to-keys table, which a new method must extend. Other values come from `default.yaml`, so an override that switches `method` on a preset must also set that method's sizes.
 - A new config key belongs in `docs/modes_and_configuration.md`. In a session, `set_mode` deliberately keeps `dealer` and `simulated_dealer`.
@@ -71,7 +71,7 @@ Do not weaken these for convenience, including in tests or benchmarks:
 - PRGs are cryptographic with 128-bit OS-entropy seeds (`auto`, `aes128-ni`, `chacha12`, `siphash24`; FSS trees also `chacha20`); every other PRG is rejected, including tags agreed with peers; an explicit AES request without AES-NI raises rather than falling back.
 - Insecure local truncation (`encoder.truncation: "crypten"`, `encoder.lut_indexing: "crypten"`, `encoder.lut_shift: "local"`) is unconditionally rejected, and `encoder.lut_indexing` accepts only the interactive methods in `prix.LUT_INDEXING_METHODS`. PriX uses interactive truncation: `trunc_pr: "egk"` (secure only under Curl's cutoff-revealing functionality; Li et al. 2023 show it misses the standard one) or `"sigma_ars"` (standard, 2 parties). Don't describe `egk` as secure without naming that functionality.
 - Offline bundles are single-use. The transport stays pickle-free, multi-host TCP requires rank-bound TLS (`tls=False` is an explicit, recorded opt-in), and TLS covers the dealer too.
-- Describe guarantees as semi-honest with a non-colluding dealer. `malicious_audit`, `active_security` and RSS3 are not malicious security.
+- Describe guarantees as semi-honest with a non-colluding dealer. `malicious_audit` and `active_security` are not malicious security.
 - A protocol must keep its faithful online cost (rounds and bytes) under all four dealer modes (`online`, `offline`, `files`, `simulated`); parity has a regression test.
 
 ## Numbers and benchmarks
@@ -79,7 +79,7 @@ Do not weaken these for convenience, including in tests or benchmarks:
 - **Never hand-edit generated content:** `paper/tables/*`, `docs/provenance.md`, and `<!-- generated:NAME:begin/end -->` blocks in `README.md` and `docs/`. Commit a results file, then run `make tables`.
 - **Any `benchmarks/make_tables.py` run without `--check` or `--no-docs` rewrites tracked files.** `--check` writes nothing and compares against the working tree.
 - `make_tables.py` refuses results lacking provenance or using an insecure PRG, and exits 2.
-- Most committed results were not produced by the current code and lack provenance; they await regeneration with `benchmarks/run_studies.sh`. Do not cite them as current. Until then `--check` exits 1 at HEAD and the check in `publish.yml` blocks releases.
+- No results are committed until the studies are rerun with `benchmarks/run_studies.sh`. `make_tables.py` deletes tables whose results are missing and marks docs blocks as pending; the paper's `\res{}`, `\restable` and `\resfig` render a red TBD for them, and `plot_paper.py` removes figures without results.
 - Drivers record `provenance.variant_env()` inside each variant, in the party process, after overrides are applied. Timing runs abort on load above `--max-load`.
 - Don't start FULL study stages without being asked: they run for hours to days, and they write into `benchmarks/results/` by default.
 

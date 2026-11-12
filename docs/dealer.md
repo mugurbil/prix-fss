@@ -43,7 +43,7 @@ import prix
 import prix.dealer
 
 prix.cfg.load_config(
-    "default"
+    "fss"
 )  # prng / fss_prg "auto": AES-128 or ChaCha12 (see Security)
 
 
@@ -173,28 +173,7 @@ transfer under emulated LAN/WAN, load and conversion time, and the online phase.
 > These numbers have not yet been regenerated with the current code.
 
 <!-- generated:dealer:begin -->
-| Mode · block | Dealer gen. | Shipped / party | Seed-compressed (λ=128) | Setup / model | Receive | Prepare | Online | Rounds |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| default · bert_base | 3.64 s | 1761 MB | 1707 MB | 57 MB | 6.86 s | 0.01 s | 1.62 s | 79.0 |
-| default · gpt2_64 | 1.91 s | 728 MB | 705 MB | 57 MB | 2.92 s | 0.01 s | 0.93 s | 77.0 |
-| fss · bert_base | 1.40 s | 613 MB | 572 MB | 57 MB | 2.47 s | 0.01 s | 2.06 s | 55.0 |
-| fss · gpt2_64 | 0.69 s | 226 MB | 210 MB | 57 MB | 0.99 s | 0.01 s | 1.06 s | 53.0 |
-| fusefss · bert_base | 3.34 s | 1729 MB | 1679 MB | 57 MB | 6.51 s | 0.01 s | 1.53 s | 63.0 |
-| fusefss · gpt2_64 | 1.61 s | 662 MB | 642 MB | 57 MB | 2.62 s | 0.01 s | 0.81 s | 61.0 |
-| sigma · bert_base | 4.13 s | 2157 MB | 2066 MB | 57 MB | 8.24 s | 0.01 s | 2.69 s | 75.0 |
-| sigma · gpt2_64 | 2.03 s | 860 MB | 823 MB | 57 MB | 3.27 s | 0.01 s | 1.20 s | 73.0 |
-| wave · bert_base | 2.03 s | 940 MB | 874 MB | 57 MB | 3.64 s | 0.01 s | 1.82 s | 61.0 |
-| wave · gpt2_64 | 0.84 s | 330 MB | 304 MB | 57 MB | 1.40 s | 0.01 s | 1.00 s | 59.0 |
-| curl · bert_base | 1.30 s | 497 MB | 443 MB | 57 MB | 2.27 s | 0.00 s | 1.01 s | 122.0 |
-| curl · gpt2_64 | 0.75 s | 212 MB | 189 MB | 57 MB | 0.96 s | 0.00 s | 0.71 s | 121.0 |
-| shaft · bert_base | 4.65 s | 1713 MB | 1570 MB | 57 MB | 6.75 s | 0.01 s | 2.05 s | 211.0 |
-| shaft · gpt2_64 | 2.05 s | 657 MB | 614 MB | 57 MB | 2.76 s | 0.01 s | 0.92 s | 211.0 |
-| crypten · bert_base | 3.32 s | 1161 MB | 805 MB | 57 MB | 9.19 s | 0.01 s | 3.05 s | 286.0 |
-| crypten · gpt2_64 | 4.98 s | 471 MB | 302 MB | 57 MB | 5.22 s | 0.01 s | 2.11 s | 285.0 |
-
-2 parties, one block per inference, CPU (`linux-workstation`), cryptographic PRNGs (AES-128-NI), medians of 3 inferences, commit `eb906f0`. Receive and online times are on loopback.
-- default/bert_base over emulated LAN: receiving one bundle takes 6.6 s, the online phase 1.6 s.
-- default/bert_base over emulated WAN: receiving one bundle takes 149.2 s, the online phase 9.5 s.
+_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
 <!-- generated:dealer:end -->
 
 Bundles currently carry each party's **expanded** material. A dealer can instead send some of it

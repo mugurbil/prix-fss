@@ -31,7 +31,6 @@ from prix.dealer.kernels import _sim_matmul_triple_jit
 from prix.dealer.kernels import _sim_mul_triple_and_pre_jit
 from prix.dealer.kernels import _sim_mul_triple_jit
 from prix.dealer.kernels import _sim_one_hot_jit
-from prix.dealer.kernels import _sim_onehot_cmp_jit
 from prix.dealer.kernels import _sim_spk_triples_jit
 from prix.dealer.kernels import _sim_spline_key_jit
 from prix.dealer.kernels import _sim_square_and_pre_jit
@@ -352,57 +351,6 @@ class SimulatedDealer(Dealer):
             (r_sh, oh_sh),
             ("arithmetic", "arithmetic"),
             device=(device, replicated_device(device)),
-        )
-
-    def generate_onehot_cmp(
-        self, n, kind, nbits, chunk_bits=0, mode="cmp", device=None
-    ):
-        """Generate one-hot comparison material for n elements.
-
-        Returns the dealer material of `prix.onehot_cmp`: (r arithmetic,
-        m binary, packed cdf|rest block).
-        """
-        from prix import onehot_cmp
-
-        if device is None:
-            device = self.device
-        n = int(n)
-        lay = onehot_cmp.resolve_v2_layout(kind, int(nbits), int(chunk_bits))
-        k_masks = 1
-        if mode in ("ltz_abs_lt", "ltz_abs_lt_neg"):
-            k_masks = 3
-        elif str(mode).startswith("multi_"):
-            k_masks = int(str(mode)[6:])
-
-        if mode == "cmp":
-            width = onehot_cmp.v2_material_width(lay, include_fused_relu=False)
-            bits = onehot_cmp.v2_preproc_bits(lay, n, False)
-        elif mode == "relu":
-            width = onehot_cmp.v2_material_width(lay, include_fused_relu=True)
-            bits = onehot_cmp.v2_preproc_bits(lay, n, True)
-        elif mode == "ltz_abs_lt":
-            width = onehot_cmp.v2_ltz_abs_lt_width(lay, with_neg=False)
-            bits = onehot_cmp.v2_ltz_abs_lt_preproc_bits(lay, n, False)
-        elif mode == "ltz_abs_lt_neg":
-            width = onehot_cmp.v2_ltz_abs_lt_width(lay, with_neg=True)
-            bits = onehot_cmp.v2_ltz_abs_lt_preproc_bits(lay, n, True)
-        elif str(mode).startswith("multi_"):
-            width = lay.total_words + k_masks * len(lay.monos)
-            bits = onehot_cmp.v2_multi_preproc_bits(lay, n, k_masks)
-        else:
-            raise ValueError(f"Unknown onehot_cmp mode: {mode}")
-
-        is_rank0 = self.rank == 0
-        _acct_preproc(bits)
-        tot = n * (1 + k_masks + width)
-        c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
-            tot, n * (1 + k_masks) if is_rank0 else 0
-        )
-        shares = _sim_onehot_cmp_jit(
-            c_loc, c0, c1, s_loc, sd0, sd1, n, lay, str(mode), is_rank0
-        )
-        return _wrap_shares(
-            shares, ("arithmetic", "binary", "arithmetic"), device=device
         )
 
     def egk_trunc_pr_rng(self, size, l_bits, m, device=None):

@@ -296,11 +296,11 @@ class PrixConfig:
     """Configuration object used to store configurable parameters for PriX."""
 
     _PKG_CONFIG_DIR = os.path.normpath(os.path.dirname(__file__))
+    # default.yaml holds every key's base value; each preset merges onto it.
     _DEFAULT_CONFIG_PATH = os.path.join(_PKG_CONFIG_DIR, "default.yaml")
+    DEFAULT_MODE = "fss"  # the preset used when no mode is given
 
     _PRESET_FILES = {
-        # PriX default: one-hot spline LUTs + exact floor + one-hot comparisons
-        "default": "default.yaml",
         # 2-party FSS: FuseFSS spline gates + Wave-indexed spline LUTs
         "fss": "fss.yaml",
         "curl": "curl.yaml",  # Curl (CAMLIS 2024) wavelet LUTs + EGK
@@ -318,7 +318,7 @@ class PrixConfig:
     def known_keys(cls):
         """Returns every dotted key that `default.yaml` or a preset defines."""
         keys = set()
-        for name in set(cls._PRESET_FILES.values()):
+        for name in set(cls._PRESET_FILES.values()) | {"default.yaml"}:
             path = os.path.join(cls._PKG_CONFIG_DIR, name)
             with open(path, encoding="utf-8") as stream:
                 keys |= _flat_keys(yaml.safe_load(stream))
@@ -373,7 +373,7 @@ class PrixConfig:
     def resolve_config_path(cls, config_file=None):
         """Resolve a preset name or YAML file path to a config path."""
         if config_file is None:
-            return cls._DEFAULT_CONFIG_PATH
+            config_file = cls.DEFAULT_MODE
         key = str(config_file).strip().lower()
         if key.endswith(".yaml") and not os.path.exists(config_file):
             key = os.path.basename(key)[:-5]

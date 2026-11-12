@@ -32,13 +32,12 @@ ALWAYS = {"benchmarks", "numerics", "security", "tiers"}
 # rules below pull them in.
 CORE = {
     "autograd",
-    "default_fss_opt",
+    "fss_opt",
     "encoder",
     "fused",
     "integration",
     "mode_ranges",
     "numerics",
-    "onehot_cmp",
     "bundles",
     "prix",
     "process",
@@ -78,7 +77,6 @@ RULES = [
     ("prix/array.py", CORE),
     ("prix/approximations/*", CORE),
     ("prix/circuit.py", CORE),
-    ("prix/onehot_cmp.py", CORE | {"dealer"}),
     ("prix/encoder.py", CORE),
     ("prix/fss/*", CORE),
     ("prix/io.py", CORE),

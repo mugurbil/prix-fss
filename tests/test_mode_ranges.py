@@ -32,7 +32,6 @@ slow = unittest.skipIf(
 )
 
 MODES = (
-    "default",
     "fss",
     "wave",
     "sigma",
@@ -199,8 +198,9 @@ class TestModeRanges(unittest.TestCase):
         self.assertFalse(bad, f"{mode}: " + "; ".join(bad))
 
 
-# default and fss run in every tier; the other presets with the slow tests.
-FAST_MODES = ("default", "fss")
+# fss and crypten (the Beaver + GMW path) run in every tier; the other presets
+# with the slow tests.
+FAST_MODES = ("fss", "crypten")
 for _m in MODES:
     _t = lambda self, m=_m: self._mode(m)  # noqa: E731
     _t = fission_opt_in(_t) if _m == "fission" else _t

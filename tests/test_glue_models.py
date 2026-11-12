@@ -48,7 +48,7 @@ def test_bert_sequence_classification_mask_and_hidden_states():
     }
 
     def _worker():
-        prix.set_mode("default")
+        prix.set_mode("fss")
         m = BertForSequenceClassification(
             vocab_size=32,
             emb_size=16,
@@ -92,7 +92,7 @@ def test_vit_classifier_plaintext_and_private():
     }
 
     def _worker():
-        prix.set_mode("default")
+        prix.set_mode("fss")
         m = ViTClassifier(
             dim=16, n_heads=2, ffn_dim=32, n_layers=2, num_labels=4
         )

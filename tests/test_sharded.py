@@ -79,7 +79,7 @@ def test_sharding_and_comm():
 
 
 def _worker_linear_and_ffn():
-    prix.set_mode("default")
+    prix.set_mode("fss")
     tp = _available_tp_degree()
     mesh = init_device_mesh(tp_degree=tp)
 
@@ -133,7 +133,7 @@ def test_parallel_linear_and_ffn():
 
 
 def _worker_parallel_mha_and_moe():
-    prix.set_mode("default")
+    prix.set_mode("fss")
     tp = _available_tp_degree()
     mesh = init_device_mesh(tp_degree=tp)
 

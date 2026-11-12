@@ -11,19 +11,13 @@
 
 PriX lets a model owner and a data owner run modern Transformers such as Gemma 3, Qwen3, ModernBERT and mixture-of-experts models with Kimi K2's architecture together without either side seeing the other's weights or inputs, using secure multi-party computation (MPC).
 
-<p align="center"><img src="https://raw.githubusercontent.com/mugurbil/prix/main/docs/figures/llm_latency.png" alt="GPT-2 block latency, CrypTen vs PriX, CPU and GPU, five modes" width="95%"/></p>
-<!-- generated:hero_caption:begin -->
-<p align="center"><sub>One GPT-2 block, 2 parties, same protocols on both sides: up to 13.2× faster on CPU and 2.7× on a T4 GPU. <a href="docs/benchmarks.md">More benchmarks</a></sub></p>
-<!-- generated:hero_caption:end -->
-<p align="center"><sub>Benchmark figures on this page and in the docs have not yet been regenerated with the current code; see <a href="docs/benchmarks.md">Benchmarks</a>.</sub></p>
-
 ## Why PriX?
 
 - **Fast.** MPC protocols compile into fused XLA kernels, with architecture-aware 64-bit ring matmuls (INT8 TensorCore or FP64 4-limb GEMM), AES-NI FSS key generation and evaluation (4-way interleaved, OpenMP-parallel), and asynchronous micro-batch software pipelining (`prix.pipeline`). No per-operation Python overhead.
 - **Every method, one API.** [Wave](https://doi.org/10.56553/popets-2025-0083), [SIGMA](https://doi.org/10.56553/popets-2024-0107), [FuseFSS](https://arxiv.org/abs/2606.09551), [Curl](https://eprint.iacr.org/2024/1127), [PUMA](https://arxiv.org/abs/2307.12533)-style polynomials, [SHAFT](https://www.ndss-symposium.org/ndss-paper/shaft-secure-handy-accurate-and-fast-transformer-inference/), [CrypTen](https://arxiv.org/abs/2109.00984) and [Fission](https://eprint.iacr.org/2025/653) are one `mode=` argument away, so comparing papers fairly is a `for` loop, not a port.
-<!-- generated:default_claim:begin -->
-- **Strong default.** On BERT-base the default preset needs 5% more rounds, 0% more online traffic, 17% smaller keys and 1.5× less CPU time than SIGMA, with lower block error (MAE 0.00021 vs. 0.0014) ([details](docs/benchmarks.md#2-fss-and-wavelet-modes-default-wave-sigma-curl-shaft)).
-<!-- generated:default_claim:end -->
+<!-- generated:fss_claim:begin -->
+_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
+<!-- generated:fss_claim:end -->
 - **Familiar.** `prix.nn` follows `torch.nn`, and existing models convert directly. Migration guides cover [PyTorch](docs/migrate_pytorch.md), [JAX](docs/migrate_jax.md) and [CrypTen](docs/migrate_crypten.md).
 
 ```python
@@ -44,7 +38,7 @@ if __name__ == "__main__":  # prix.run spawns processes that re-import this file
 ```
 
 > [!WARNING]
-> **Research prototype, not for real secrets.** PriX is secure against semi-honest (honest-but-curious) parties only, with a trusted, non-colluding dealer. By default `prix.run` starts a real online dealer process (`mpc.dealer: "online"`), and all PRGs are cryptographic (`mpc.prng` / `mpc.fss_prg: "auto"`: AES-128 with AES-NI on CPU, otherwise ChaCha12; 128-bit seeds). The simulated dealer (`mpc.dealer: "simulated"`, which gives every party the other's randomness) is **insecure** and only runs after an explicit opt-in (`mpc.simulated_dealer: true` or `PRIX_SIMULATED_DEALER=1`, for cost benchmarks); `prix.security_profile()` reports what a session uses. Offline dealing (`mpc.dealer: "offline"` or `"files"`) is available through `prix.dealer`. Multi-host runs need `transport="tcp"` with a shared random `session` secret (≥ 16 characters) and, on untrusted networks, mutual TLS (one certificate per rank, including the dealer, `CN=prix-rank-<r>`, or pinned fingerprints). `prix.security.malicious_audit()` is a transcript *consistency check* for debugging; it does not protect against a malicious party. `prix.security.RSS3Share` (3-party replicated sharing) is experimental and opt-in (`PRIX_EXPERIMENTAL_RSS3=1`). The hybrid HE linear layers (`mpc.he_linear: True`, `prix.he`) use a 128-bit RNS-BFV backend but are not yet evaluated. See [Security](docs/security.md).
+> **Research prototype, not for real secrets.** PriX is secure against semi-honest (honest-but-curious) parties only, with a trusted, non-colluding dealer. By default `prix.run` starts a real online dealer process (`mpc.dealer: "online"`), and all PRGs are cryptographic (`mpc.prng` / `mpc.fss_prg: "auto"`: AES-128 with AES-NI on CPU, otherwise ChaCha12; 128-bit seeds). The simulated dealer (`mpc.dealer: "simulated"`, which gives every party the other's randomness) is **insecure** and only runs after an explicit opt-in (`mpc.simulated_dealer: true` or `PRIX_SIMULATED_DEALER=1`, for cost benchmarks); `prix.security_profile()` reports what a session uses. Offline dealing (`mpc.dealer: "offline"` or `"files"`) is available through `prix.dealer`. Multi-host runs need `transport="tcp"` with a shared random `session` secret (≥ 16 characters) and, on untrusted networks, mutual TLS (one certificate per rank, including the dealer, `CN=prix-rank-<r>`, or pinned fingerprints). `prix.security.malicious_audit()` is a transcript *consistency check* for debugging; it does not protect against a malicious party. The hybrid HE linear layers (`mpc.he_linear: True`, `prix.he`) use a 128-bit RNS-BFV backend but are not yet evaluated. See [Security](docs/security.md).
 
 ## Installation
 
@@ -71,7 +65,6 @@ def eval_gelu():
 
 if __name__ == "__main__":
     for mode in [
-        "default",
         "fss",
         "curl",
         "wave",

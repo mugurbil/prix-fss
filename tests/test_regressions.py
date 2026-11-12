@@ -1269,7 +1269,7 @@ class TestChaChaPRG(unittest.TestCase):
 
 
 def _fss_lut_overrides():
-    """fss with default's tables (`fss_lut`, benchmarks/variants_ablation)."""
+    """fss with FSS LUTs instead of spline gates (`fss_lut` variant)."""
     bench = os.path.join(
         os.path.dirname(os.path.dirname(__file__)), "benchmarks"
     )
@@ -1297,7 +1297,7 @@ def _run_preset(fn, mode, overrides, timeout=300, **run_kwargs):
         return prix.run(fn, world_size=2, timeout=timeout, **run_kwargs)
 
 
-def _default_preset_checks():
+def _fss_lut_checks():
     from prix.dealer import get_preproc_stats
     from prix.dealer import reset_preproc_stats
 
@@ -1388,14 +1388,14 @@ def _sigma_key_size_check():
     return get_preproc_stats()["bytes_l128"] / 1000.0
 
 
-class TestDefaultPreset(unittest.TestCase):
-    def test_default_preset_simulated_and_online(self):
+class TestFssLut(unittest.TestCase):
+    def test_fss_lut_simulated_and_online(self):
         from scipy.special import erf
 
         ref_sim = None
         for dlr in ("simulated", "online"):
             res = _run_preset(
-                _default_preset_checks,
+                _fss_lut_checks,
                 "fss",
                 dict(_fss_lut_overrides(), **{"mpc.dealer": dlr}),
             )
@@ -1585,7 +1585,7 @@ class TestSoftmaxDenominator(unittest.TestCase):
     def test_denominator_just_below_one_keeps_probabilities_exact(self):
         # Nearly one-hot rows: the approximate exp makes the denominator
         # 0.9999..., which must not select a reciprocal or log bin below 1.
-        for mode in ("fusefss", "sigma", "default"):
+        for mode in ("fusefss", "sigma", "fss"):
             s, p, lp = _run_preset(
                 _near_one_hot_softmax, mode, {"mpc.dealer": "simulated"}
             )
@@ -1603,7 +1603,7 @@ class TestPrecisionAndModels(unittest.TestCase):
     def test_precision0_times_fraction_and_sigma_exp_range(self):
         # A precision-0 (bit) array times a public fraction must not round the
         # fraction (0.99998 -> 1), or split exp returns exp(0) = 1 for x < -16.
-        for mode in ("sigma", "default"):
+        for mode in ("sigma", "fss"):
             res = _run_preset(_fraction_and_exp_range_checks, mode, {})
             np.testing.assert_allclose(
                 res["bit_times_frac"], [0.25, 0.0, 0.0], atol=1e-4, err_msg=mode
@@ -1622,7 +1622,7 @@ class TestPrecisionAndModels(unittest.TestCase):
             )
 
     def test_modern_blocks_match_plaintext(self):
-        res = _run_preset(_modern_block_checks, "default", {}, timeout=900)
+        res = _run_preset(_modern_block_checks, "fss", {}, timeout=900)
         self.assertLess(res["qwen3_06b"], 5e-3)
         self.assertLess(res["vit_b16"], 5e-3)
         self.assertLess(
@@ -1658,7 +1658,7 @@ def _prescale_checks():
 
 class TestNormPrescale(unittest.TestCase):
     def test_calibrated_prescale_handles_massive_activations(self):
-        res = _run_preset(_prescale_checks, "default", {})
+        res = _run_preset(_prescale_checks, "fss", {})
         for name in ("layernorm", "rmsnorm"):
             got, ref, bits = res[name]
             self.assertGreaterEqual(
@@ -1677,14 +1677,21 @@ class TestNormPrescale(unittest.TestCase):
             )  # the 40000 row is right
 
     def test_prescale_targets_the_presets_inv_sqrt_domain(self):
-        # curl's bior inv_sqrt covers [0, 2), default_norange covers [0, 16),
+        # curl's bior inv_sqrt covers [0, 2), one bior_scaled window [0, 16),
         # and crypten's NR inv_sqrt covers about [0.15, 150]: a 2^15 variance
         # target leaves the 40000 row outside all three (curl returns large
         # errors for out-of-domain inputs).
         cases = (
             ("curl", {}, 0),
             ("crypten", {}, 7),
-            ("default", {"functions.inv_sqrt.range_scales": [12]}, 3),
+            (
+                "fss",
+                {
+                    "functions.inv_sqrt.method": "bior_scaled",
+                    "functions.inv_sqrt.range_scales": [12],
+                },
+                3,
+            ),
             ("fss", {"functions.inv_sqrt.lut_max_bits": 4}, 3),
         )
         for mode, overrides, var_bits in cases:
@@ -1859,7 +1866,7 @@ def _ranges_party():
 @slow
 class TestRangeFixes(unittest.TestCase):
     def test_long_softmax_large_xent_small_inv_sqrt(self):
-        for mode in ("default", "crypten", "sigma", "wave", "curl"):
+        for mode in ("fss", "crypten", "sigma", "wave", "curl"):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
                 r = prix.run(_ranges_party, world_size=2, timeout=600)
@@ -1901,9 +1908,9 @@ class TestSoftmaxMask(unittest.TestCase):
         for mode in (
             "shaft",
             "crypten",
-            "default",
+            "fss",
             "fission",
-        ):  # ode / limit exp / LUT / evaluator
+        ):  # ode / limit exp / spline gate / evaluator
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
                 y, s, keep = prix.run(
@@ -1949,7 +1956,7 @@ def _from_jax_mask_party():
 
 class TestImporterMasks(unittest.TestCase):
     def test_from_jax_finfo_min_mask_and_long_softmax(self):
-        for mode in ("default", "crypten"):
+        for mode in ("fss", "crypten"):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
                 y, ref, y2 = prix.run(
@@ -2016,24 +2023,47 @@ def _lut_override_party():
     return a, b
 
 
+def _public_rmatmul_low_precision_party():
+    x = prix.array(np.asarray([[0.0, 1.0], [1.0, 1.0]]), precision=8, src=0)
+    z = np.asarray([2, 3])
+    return np.asarray((z @ x).reconstruct()), np.asarray((x @ z).reconstruct())
+
+
+class TestPublicRmatmulDeferredShift(unittest.TestCase):
+    def test_public_left_matmul_of_low_precision_array(self):
+        # With matmul_defer_shift (fss), public @ private at precision p < f
+        # encoded the public operand at p but labelled the product p + f,
+        # dividing the result by 2^(f - p).
+        for mode in ("fss", "crypten"):
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config(mode)
+                zx, xz = prix.run(
+                    _public_rmatmul_low_precision_party,
+                    world_size=2,
+                    timeout=300,
+                )
+            np.testing.assert_allclose(zx, [3.0, 5.0], err_msg=mode)
+            np.testing.assert_allclose(xz, [3.0, 5.0], err_msg=mode)
+
+
 class TestMiscFixes(unittest.TestCase):
     def test_randn_is_standard_normal_in_lut_mode(self):
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config("default")
+            prix.cfg.load_config("fss")
             std = prix.run(_randn_party, world_size=2, timeout=300)
         self.assertAlmostEqual(std, 1.0, delta=0.05)
 
-    def test_gelu_gradient_tails_default(self):
-        # default's GeLU has exact tails, and its gradient must too (CrypTen's
+    def test_gelu_gradient_tails_fss(self):
+        # fss's GeLU has exact tails, and its gradient must too (CrypTen's
         # diverges beyond |x| ~ 2, in the forward pass as well, as documented)
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config("default")
+            prix.cfg.load_config("fss")
             g = prix.run(_grad_tails_party, world_size=2, timeout=300)
         np.testing.assert_allclose(g, [1.0, 0.0, 0.8675], atol=0.02)
 
     def test_windowed_inv_sqrt_tables_follow_overrides(self):
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config("default")
+            prix.cfg.load_config("fss")
             a, b = prix.run(_lut_override_party, world_size=2, timeout=300)
         ref = 1 / np.sqrt(np.array([0.5, 4.0, 300.0]))
         np.testing.assert_allclose(a, ref, rtol=2e-3)
@@ -2106,7 +2136,7 @@ def _coalesced_cached_decoder_party():
 
 
 class TestOptimizations(unittest.TestCase):
-    def test_aes128_fss_prg_default_and_sigma(self):
+    def test_aes128_fss_prg_fss_and_sigma(self):
         from scipy.special import erf
 
         for mode in ("fss", "sigma"):
@@ -2127,7 +2157,7 @@ class TestOptimizations(unittest.TestCase):
 
     def test_coalesced_cached_decoder_and_lora_fallback(self):
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config("default")
+            prix.cfg.load_config("fss")
             y_plain, y_lora = prix.run(
                 _coalesced_cached_decoder_party, world_size=2, timeout=300
             )
@@ -2288,7 +2318,7 @@ class TestSecurityMergeFixes(unittest.TestCase):
 
     def test_serve_preserves_allow_fission_reveal_with_mode_fission(self):
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config("default")
+            prix.cfg.load_config("fss")
             prix.cfg.mpc.allow_fission_reveal = True
             seen = {}
 

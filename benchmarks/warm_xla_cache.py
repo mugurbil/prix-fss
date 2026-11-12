@@ -21,7 +21,7 @@ _ROOT = os.path.normpath(
 )
 _BENCH = os.path.dirname(os.path.abspath(__file__))
 
-DEFAULT_MODES = ("default", "fss", "wave", "sigma", "fusefss")
+DEFAULT_MODES = ("fss", "wave", "sigma", "fusefss")
 DEFAULT_MODELS = ("bert_base", "bert_base_16")
 
 
@@ -254,7 +254,7 @@ def main(argv=None):
             modes = (
                 [v for v in args.modes.split(",") if v]
                 if args.modes is not None
-                else ["default", "fss"]
+                else ["fss"]
             )
             models = (
                 [v for v in args.models.split(",") if v]

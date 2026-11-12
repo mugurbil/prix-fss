@@ -45,7 +45,6 @@ TASK_LABELS = {
     "vit_b16": "ViT-B/16",
 }
 VARIANT_LABELS = {
-    "default": "PriX default",
     "fss": "PriX FSS",
     "fss_lut": "PriX FSS (LUT-only)",
     "fusefss": "FuseFSS",

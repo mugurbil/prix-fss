@@ -12,10 +12,10 @@
 # batch is checkpointed (rerun the same command to resume). Afterwards the shards are merged.
 #
 #   MODE=FULL       full validation sets (SST-2 872, MRPC 408, MNLI-m 9815) for
-#                   VARIANTS=default,fss,fusefss,sigma,crypten (+ the fp32 plaintext reference, always included)
+#                   VARIANTS=fss,fusefss,sigma,crypten (+ the fp32 plaintext reference, always included)
 #   MODE=SUBSET1000 stratified seeded 1000-example subset (MRPC: all 408) for all collapsing presets
 #                   VARIANTS=wave,sigma,curl,shaft,poly (override with VARIANTS=...)
-#   SMOKE=1         tiny end-to-end check: bert_tiny_sst2, 16 examples, 2 shards, default variant (< 5 min)
+#   SMOKE=1         tiny end-to-end check: bert_tiny_sst2, 16 examples, 2 shards, fss variant (< 5 min)
 #
 # Env knobs: NUM_SHARDS, CORES_PER_SHARD, MODELS, VARIANTS, BATCH_SIZE (16), SEQ_LEN (64), SEED (0),
 # PER_LAYER_ALL (1), CALIB_N (64), FSS_PRG / PRNG (passed to apply_variant, e.g. aes128), OUT_DIR,
@@ -48,7 +48,7 @@ SLUG=$("$PY" -c "import sys; sys.path.insert(0, 'benchmarks'); import provenance
 if [ "$SMOKE" = "1" ]; then
   NUM_SHARDS=${NUM_SHARDS:-2}
   MODELS=${MODELS:-bert_tiny_sst2}
-  VARIANTS=${VARIANTS:-default}
+  VARIANTS=${VARIANTS:-fss}
   MAX_SAMPLES=${MAX_SAMPLES:-16}
   SAMPLE=stratified
   BATCH_SIZE=${BATCH_SIZE_SMOKE:-4}
@@ -57,7 +57,7 @@ if [ "$SMOKE" = "1" ]; then
 elif [ "$MODE" = "FULL" ]; then
   NUM_SHARDS=${NUM_SHARDS:-4}
   MODELS=${MODELS:-bert_base_mrpc,bert_base_sst2,bert_base_mnli}
-  VARIANTS=${VARIANTS:-default,fss,fusefss,sigma,crypten}
+  VARIANTS=${VARIANTS:-fss,fusefss,sigma,crypten}
   MAX_SAMPLES=0
   SAMPLE=stratified  # irrelevant for the full split
   TAG=full

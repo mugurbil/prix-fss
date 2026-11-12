@@ -87,9 +87,7 @@ class TestTrainingConverges(unittest.TestCase):
         self.assertLess(losses[-1], 0.7 * losses[0], losses)
 
     def test_default_mode(self):
-        losses = _run(
-            functools.partial(_train_party, "sgd", 15), mode="default"
-        )
+        losses = _run(functools.partial(_train_party, "sgd", 15), mode="fss")
         self.assertLess(losses[-1], 0.6 * losses[0], losses)
 
     @unittest.skipIf(

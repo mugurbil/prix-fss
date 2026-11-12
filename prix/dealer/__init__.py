@@ -101,7 +101,6 @@ from prix.dealer.kernels import _sim_matmul_triple_jit
 from prix.dealer.kernels import _sim_mul_triple_and_pre_jit
 from prix.dealer.kernels import _sim_mul_triple_jit
 from prix.dealer.kernels import _sim_one_hot_jit
-from prix.dealer.kernels import _sim_onehot_cmp_jit
 from prix.dealer.kernels import _sim_spk_triples_jit
 from prix.dealer.kernels import _sim_square_and_pre_jit
 from prix.dealer.kernels import _sim_square_jit

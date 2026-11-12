@@ -17,14 +17,14 @@
 #   fss_main         main FSS tables: all variants x {bert_base(L=128), bert_base_16, bert_large,
 #                    gpt2_64, gpt2_128}, primitives + sublayers, 10 repeats, inline and online-only,
 #                    plus measured 12-layer bert_base_full                                       (~10 h)
-#   ablation         default-mode ablation variants (benchmarks/variants_ablation.py,
-#                    numerics WP) + sigma/default_lutonly on bert_base and bert_base_full,
+#   ablation         fss ablation variants (benchmarks/variants_ablation.py)
+#                    + sigma on bert_base and bert_base_full,
 #                    3 sessions x 10 repeats; GLUE per-layer drift                                (~2 d)
-#   glue_full        full GLUE validation sets (MRPC 408, SST-2 872, MNLI-m 9815) for default,
+#   glue_full        full GLUE validation sets (MRPC 408, SST-2 872, MNLI-m 9815) for
 #                    fss, fusefss, sigma, crypten, 4 shards x 6 pinned cores, resumable   (~4-5 d)
 #   glue_subset1000  stratified seeded 1000-example subsets (MRPC/SST-2: full split) for
 #                    wave, sigma, curl, shaft, poly                                          (~1.7 d)
-#   prg              {aes128, chacha12} (+ chacha20 if INCLUDE_CHACHA20=1) x {default, fss,
+#   prg              {aes128, chacha12} (+ chacha20 if INCLUDE_CHACHA20=1) x {fss,
 #                    fusefss, sigma, wave}, bert_base + primitives, 10 repeats             (~4.5 h)
 #   modern           modern LLM blocks (Gemma 2/3, Qwen3, SmolLM2, ViT-B/16) x 7 presets   (~35 min)
 #   moe              DeepSeek-V3/Moonlight MoE routing & top-k ablations                   (~25 min)
@@ -38,6 +38,12 @@
 #                    the one-change-at-a-time attribution                                        (~6 h)
 #   accuracy         per-function accuracy across all presets (accuracy_sweep.py, 10 reps)       (~30 min)
 #   ring_sweep       ring-width probe across presets and precisions f in {16,12,10,8}            (~1 h)
+#   range            input ranges of real checkpoints (plaintext hooks) and per-preset error vs input
+#                    magnitude, softmax/attention at L in {128, 512, 2048}                        (~2 h)
+#   llm_fidelity     SmolLM2-135M / Qwen3-0.6B end to end on WikiText-2 windows: per-layer error,
+#                    next-token agreement, KL and perplexity per preset                           (~1-2 d)
+#   baselines        official SHAFT (acc mode) and PUMA (SPU sim) artifacts and PriX's shaft / puma /
+#                    fss on the same GLUE subsets (head-128, seq 64)                              (~1 d)
 #   network          run_network.sh: local / lan (0.2 ms RTT, 10 Gbit/s) / lan1g (1 ms, 1 Gbit/s) / wan  (~8 h)
 #   multihost        two-host 12-layer BERT-base over TCP+TLS. FULL needs RANK and PEERS
 #                    (run the same command on both hosts); SMOKE runs both ranks on loopback     (~1 h per host pair)
@@ -82,20 +88,20 @@ CPU="$("$PY" -c "import sys; sys.path.insert(0, 'benchmarks'); import provenance
 FSS="$PY benchmarks/benchmark_fss_modes.py"
 LOG="$OUT/run_studies.log"
 
-ablation_variants() {  # default-mode ablation variants defined by the numerics WP (if merged)
+ablation_variants() {  # fss ablation variants (benchmarks/variants_ablation.py)
   "$PY" - <<'EOF'
 import sys
 sys.path.insert(0, "benchmarks")
 import benchmark_fss_modes as b
-print(",".join(dict.fromkeys(["default", "fss", "default_lutonly", "sigma", *b.NUMERICS_ABLATION])))
+print(",".join(dict.fromkeys(["fss", "sigma", *b.NUMERICS_ABLATION])))
 EOF
 }
 
 # ------------------------------------------------------------------------------------- stages
 stage_smoke() {
-  $FSS --modes default,sigma --models bert_base_16 --n-prim 64 --repeats 3 --skip-sublayers $PRG_FLAGS $LOADF \
+  $FSS --modes fss,sigma --models bert_base_16 --n-prim 64 --repeats 3 --skip-sublayers $PRG_FLAGS $LOADF \
     --out "$OUT/fss_modes_cpu_${CPU}.json" || return 1
-  "$PY" benchmarks/real_weights.py --models smollm2_135m --layers 2 --seq 16 --variants default --repeats 2 $PRG_FLAGS $LOADF \
+  "$PY" benchmarks/real_weights.py --models smollm2_135m --layers 2 --seq 16 --variants fss --repeats 2 $PRG_FLAGS $LOADF \
     --out "$OUT/real_weights_cpu_${CPU}.json" || return 1
   mkdir -p "$OUT/tables"
   "$PY" benchmarks/make_tables.py --results-dir "$OUT" --tables-dir "$OUT/tables" --no-docs || return 1
@@ -104,9 +110,9 @@ stage_smoke() {
 
 stage_fss_main() {
   if [[ "$SMOKE" == "1" ]]; then
-    $FSS --modes default,fss,sigma,fusefss --models bert_base_16 --n-prim 64 --repeats 2 --skip-sublayers $PRG_FLAGS $LOADF \
+    $FSS --modes fss,sigma,fusefss --models bert_base_16 --n-prim 64 --repeats 2 --skip-sublayers $PRG_FLAGS $LOADF \
       --out "$OUT/fss_modes_cpu_${CPU}.json" || return 1
-    $FSS --modes default --models bert_base_16 --skip-primitives --skip-sublayers --repeats 2 --online-only $PRG_FLAGS $LOADF \
+    $FSS --modes fss --models bert_base_16 --skip-primitives --skip-sublayers --repeats 2 --online-only $PRG_FLAGS $LOADF \
       --out "$OUT/fss_modes_cpu_online_${CPU}.json"
     return
   fi
@@ -114,22 +120,22 @@ stage_fss_main() {
     --out "$OUT/fss_modes_cpu_${CPU}.json" || return 1
   $FSS --models bert_base,bert_base_16,bert_large,gpt2_64,gpt2_128 --skip-primitives --skip-sublayers --repeats 10 --online-only \
     $PRG_FLAGS $LOADF --out "$OUT/fss_modes_cpu_online_${CPU}.json" || return 1
-  $FSS --modes default,fss,wave,sigma,fusefss,curl,shaft --models bert_base_full --skip-primitives --skip-sublayers --repeats 5 \
+  $FSS --modes fss,wave,sigma,fusefss,curl,shaft,poly --models bert_base_full --skip-primitives --skip-sublayers --repeats 5 \
     $PRG_FLAGS $LOADF --out "$OUT/fss_bert_base_full_cpu_${CPU}.json"
 }
 
 stage_ablation() {
   local V; V="$(ablation_variants)"
   if [[ "$SMOKE" == "1" ]]; then
-    $FSS --modes default,default_lutonly --models bert_base_16 --skip-primitives --skip-sublayers --repeats 1 --sessions 2 \
-      $PRG_FLAGS $LOADF --out "$OUT/fss_default_ablation_cpu_${CPU}.json" || return 1
-    "$PY" benchmarks/benchmark_glue.py --models bert_tiny_sst2 --variants default,default_lutonly --max-samples 8 --batch-size 4 \
+    $FSS --modes fss_lut,fss_lut_lutonly --models bert_base_16 --skip-primitives --skip-sublayers --repeats 1 --sessions 2 \
+      $PRG_FLAGS $LOADF --out "$OUT/fss_ablation_cpu_${CPU}.json" || return 1
+    "$PY" benchmarks/benchmark_glue.py --models bert_tiny_sst2 --variants fss_lut,fss_lut_lutonly --max-samples 8 --batch-size 4 \
       --calib-n 8 --per-layer-all $PRG_FLAGS --out-dir "$OUT/glue_ablation" || return 1
     "$PY" benchmarks/merge_glue_shards.py --in-dir "$OUT/glue_ablation" --out "$OUT/glue_ablation_${CPU}.json"
     return
   fi
   $FSS --modes "$V" --models bert_base,bert_base_full --skip-primitives --repeats 10 --sessions 3 $PRG_FLAGS $LOADF \
-    --out "$OUT/fss_default_ablation_cpu_${CPU}.json" || return 1
+    --out "$OUT/fss_ablation_cpu_${CPU}.json" || return 1
   # per-layer error / drift of every ablation variant on full MRPC (408), 3 MPC repetitions
   "$PY" benchmarks/benchmark_glue.py --models bert_base_mrpc --variants "$V" --max-samples 0 --per-layer-all --repeats 3 \
     $PRG_FLAGS --out-dir "$OUT/glue_ablation" || return 1
@@ -162,11 +168,11 @@ stage_training_mnist() {
 
 stage_modern() {
   if [[ "$SMOKE" == "1" ]]; then
-    $FSS --modes default,fss --models smollm2_135m --skip-primitives --skip-sublayers --repeats 1 \
+    $FSS --modes fss,sigma --models smollm2_135m --skip-primitives --skip-sublayers --repeats 1 \
       $PRG_FLAGS $LOADF --out "$OUT/fss_modern_cpu_${CPU}.json"
     return
   fi
-  $FSS --modes default,fss,wave,sigma,fusefss,curl,shaft \
+  $FSS --modes fss,wave,sigma,fusefss,curl,shaft,poly \
     --models gemma3_270m,gemma2_2b,qwen3_06b,smollm2_135m,vit_b16,smollm2_135m_full \
     --skip-primitives --skip-sublayers --repeats 3 $PRG_FLAGS $LOADF \
     --out "$OUT/fss_modern_cpu_${CPU}.json"
@@ -174,14 +180,14 @@ stage_modern() {
 
 stage_moe() {
   if [[ "$SMOKE" == "1" ]]; then
-    $FSS --modes default --models moonlight_moe --skip-primitives --skip-sublayers --repeats 1 --online-only \
+    $FSS --modes fss --models moonlight_moe --skip-primitives --skip-sublayers --repeats 1 --online-only \
       --moe-routing oblivious --topk-method argmax $PRG_FLAGS $LOADF \
       --out "$OUT/moe_oblivious_argmax_cpu_${CPU}.json"
     return
   fi
   for r in oblivious revealed; do
     for t in pairwise argmax; do
-      $FSS --modes default --models moonlight_moe --skip-primitives --skip-sublayers --repeats 3 --online-only \
+      $FSS --modes fss --models moonlight_moe --skip-primitives --skip-sublayers --repeats 3 --online-only \
         --moe-routing "$r" --topk-method "$t" $PRG_FLAGS $LOADF \
         --out "$OUT/moe_${r}_${t}_cpu_${CPU}.json" || return 1
     done
@@ -190,7 +196,7 @@ stage_moe() {
 
 stage_dealer() {
   if [[ "$SMOKE" == "1" ]]; then
-    "$PY" benchmarks/benchmark_dealer.py --modes default,fss --models tiny --n 1 --net local $PRG_FLAGS \
+    "$PY" benchmarks/benchmark_dealer.py --modes fss,sigma --models tiny --n 1 --net local $PRG_FLAGS \
       --out "$OUT/dealer_cpu_${CPU}.json"
     return
   fi
@@ -228,8 +234,8 @@ stage_crypten() {
 stage_trunc_failure() {
   local T="$PY benchmarks/trunc_failure_study.py"
   if [[ "$SMOKE" == "1" ]]; then
-    $T --models smollm2_135m --layers 6 --presets crypten,default --trials 2 --seq 16 --stress --stress-n 5000 \
-      --stress-presets default,sigma --out "$OUT/trunc_failure_${CPU}.json"
+    $T --models smollm2_135m --layers 6 --presets crypten,fss --trials 2 --seq 16 --stress --stress-n 5000 \
+      --stress-presets fss,sigma --out "$OUT/trunc_failure_${CPU}.json"
     return
   fi
   # Every preset uses EGK / SIGMA-ARS truncation: rare events, many trials
@@ -238,11 +244,11 @@ stage_trunc_failure() {
 }
 
 stage_prg() {
-  local models="bert_base" reps=10 variants="default,fss,fusefss,sigma,wave" extra="--skip-sublayers"
+  local models="bert_base" reps=10 variants="fss,fusefss,sigma,wave" extra="--skip-sublayers"
   local prgs="aes128 chacha12"
   [[ "${INCLUDE_CHACHA20:-0}" == "1" ]] && prgs="$prgs chacha20"
   # SMOKE: one primitive per PRG code path (AES-NI, ChaCha); the block dominates the run time
-  if [[ "$SMOKE" == "1" ]]; then models=""; reps=2; variants="default"; extra="--skip-sublayers --n-prim 64 --primitives gelu"; prgs="aes128 chacha12"; fi
+  if [[ "$SMOKE" == "1" ]]; then models=""; reps=2; variants="fss"; extra="--skip-sublayers --n-prim 64 --primitives gelu"; prgs="aes128 chacha12"; fi
   local ok=0
   for k in $prgs; do
     case "$k" in
@@ -258,14 +264,14 @@ stage_prg() {
 
 stage_real_weights() {
   if [[ "$SMOKE" == "1" ]]; then
-    "$PY" benchmarks/real_weights.py --models smollm2_135m --layers 2 --seq 16 --variants default,crypten --repeats 2 \
+    "$PY" benchmarks/real_weights.py --models smollm2_135m --layers 2 --seq 16 --variants fss,crypten --repeats 2 \
       $PRG_FLAGS $LOADF --out "$OUT/real_weights_cpu_${CPU}.json" || return 1
     "$PY" benchmarks/real_weights_attribution.py --models smollm2_135m --seq 16 --layer 2 $PRG_FLAGS \
       --out "$OUT/real_weights_attribution_cpu_${CPU}.json"
     return
   fi
   "$PY" benchmarks/real_weights.py --layers 2,6,12 --repeats 3 $PRG_FLAGS $LOADF --out "$OUT/real_weights_cpu_${CPU}.json" || return 1
-  "$PY" benchmarks/real_weights.py --models moonlight_16b --layers 1 --seq 32 --variants default,fss,fusefss,sigma,curl,crypten \
+  "$PY" benchmarks/real_weights.py --models moonlight_16b --layers 1 --seq 32 --variants fss,fusefss,sigma,curl,crypten \
     --repeats 3 --online-only $PRG_FLAGS $LOADF --out "$OUT/real_weights_moe_cpu_${CPU}.json" || return 1
   "$PY" benchmarks/real_weights_attribution.py $PRG_FLAGS --out "$OUT/real_weights_attribution_cpu_${CPU}.json" || return 1
   "$PY" benchmarks/real_weights_attribution.py --gemma $PRG_FLAGS --out "$OUT/real_weights_attribution_gemma_cpu_${CPU}.json"
@@ -281,7 +287,7 @@ stage_multihost() {
     "$PY" examples/multi_party_tcp.py --generate-certs "$certs" >/dev/null || return 1
     local base=$((29700 + RANDOM % 200))
     local peers="127.0.0.1:${base},127.0.0.1:$((base + 1))"
-    local args="--modes default --models bert_base_16 --skip-primitives --skip-sublayers --repeats 2 $PRG_FLAGS --ignore-load --peers $peers --tls-dir $certs --out $OUT/fss_multihost_loopback_${CPU}.json"
+    local args="--modes fss --models bert_base_16 --skip-primitives --skip-sublayers --repeats 2 $PRG_FLAGS --ignore-load --peers $peers --tls-dir $certs --out $OUT/fss_multihost_loopback_${CPU}.json"
     $FSS --rank 1 $args > "$OUT/multihost_rank1.log" 2>&1 &
     local pid=$!
     $FSS --rank 0 $args || { kill $pid 2>/dev/null; return 1; }
@@ -297,17 +303,17 @@ stage_multihost() {
   local peer_host; peer_host="$(echo "$PEERS" | cut -d, -f$((1 - RANK + 1)) | cut -d: -f1)"
   { echo "# ping"; ping -c 100 -i 0.2 "$peer_host" 2>&1 | tail -3; echo "# iperf3"; (command -v iperf3 >/dev/null && iperf3 -c "$peer_host" -t 10 2>&1 | tail -4) || echo "iperf3 not installed"; } \
     > "$OUT/multihost_link_rank${RANK}.txt"
-  $FSS --rank "$RANK" --peers "$PEERS" ${TLS_DIR:+--tls-dir "$TLS_DIR"} ${NO_TLS:+--no-tls} --modes default,fss,sigma,wave \
+  $FSS --rank "$RANK" --peers "$PEERS" ${TLS_DIR:+--tls-dir "$TLS_DIR"} ${NO_TLS:+--no-tls} --modes fss,sigma,wave \
     --models bert_base,bert_base_full --skip-primitives --skip-sublayers --repeats 5 $PRG_FLAGS $LOADF \
     --out "$OUT/fss_multihost_cpu_${CPU}.json" || return 1
-  $FSS --rank "$RANK" --peers "$PEERS" ${TLS_DIR:+--tls-dir "$TLS_DIR"} ${NO_TLS:+--no-tls} --modes default,fss,sigma,wave \
+  $FSS --rank "$RANK" --peers "$PEERS" ${TLS_DIR:+--tls-dir "$TLS_DIR"} ${NO_TLS:+--no-tls} --modes fss,sigma,wave \
     --models bert_base,bert_base_full --skip-primitives --skip-sublayers --repeats 5 --online-only $PRG_FLAGS $LOADF \
     --out "$OUT/fss_multihost_online_cpu_${CPU}.json"
 }
 
 stage_accuracy() {
   if [[ "$SMOKE" == "1" ]]; then
-    "$PY" benchmarks/accuracy_sweep.py --modes default,fss,sigma,shaft --reps 2 $PRG_FLAGS $LOADF \
+    "$PY" benchmarks/accuracy_sweep.py --modes fss,sigma,shaft --reps 2 $PRG_FLAGS $LOADF \
       --out "$OUT/accuracy_sweep_${CPU}.json"
     return
   fi
@@ -316,11 +322,48 @@ stage_accuracy() {
 
 stage_ring_sweep() {
   if [[ "$SMOKE" == "1" ]]; then
-    "$PY" benchmarks/ring_sweep.py --modes default,shaft --precisions 16 --seq 16 $PRG_FLAGS $LOADF \
+    "$PY" benchmarks/ring_sweep.py --modes fss,shaft --precisions 16 --seq 16 $PRG_FLAGS $LOADF \
       --out "$OUT/ring_sweep_${CPU}.json"
     return
   fi
   "$PY" benchmarks/ring_sweep.py $PRG_FLAGS $LOADF --out "$OUT/ring_sweep_${CPU}.json"
+}
+
+stage_range() {  # real-checkpoint input ranges (plaintext) + per-preset error vs input magnitude (MPC)
+  if [[ "$SMOKE" == "1" ]]; then
+    "$PY" benchmarks/range_study.py --models smollm2_135m --n-glue 4 --variants fss,shaft --lengths 128 \
+      $PRG_FLAGS --out "$OUT/range_study_cpu_${CPU}.json"
+    return
+  fi
+  "$PY" benchmarks/range_study.py $PRG_FLAGS --out "$OUT/range_study_cpu_${CPU}.json"
+}
+
+stage_llm_fidelity() {  # whole decoder LMs: per-layer error, next-token agreement, KL, perplexity
+  if [[ "$SMOKE" == "1" ]]; then
+    "$PY" benchmarks/llm_fidelity.py --models smollm2_135m --variants fss --n-seq 1 --seq 16 --source builtin \
+      --layers 2 $PRG_FLAGS --out "$OUT/llm_fidelity_cpu_${CPU}.json"
+    return
+  fi
+  "$PY" benchmarks/llm_fidelity.py --models smollm2_135m,qwen3_06b --n-seq 16 --seq 128 $PRG_FLAGS \
+    --out "$OUT/llm_fidelity_cpu_${CPU}.json"
+}
+
+stage_baselines() {  # official SHAFT / PUMA artifacts and PriX's presets on the same GLUE subsets
+  local SV="$ROOT/baselines/third_party/venvs/shaft/bin/python" PV="$ROOT/baselines/third_party/venvs/spu/bin/python"
+  [[ -x "$SV" ]] || bash baselines/shaft/setup.sh || return 1
+  [[ -x "$PV" ]] || bash baselines/spu/setup.sh || return 1
+  local subsets="sst2_head_n128 mrpc_head_n128 mnli_head_n128"
+  [[ "$SMOKE" == "1" ]] && subsets="sst2_head_n4"
+  for sub in $subsets; do
+    local task="${sub%%_*}"
+    "$SV" baselines/shaft/run_shaft_glue.py --subset "$sub" --seq-len 64 --mode acc \
+      --out "$OUT/shaft_glue_cpu.json" || return 1
+    "$PV" baselines/spu/run_puma_glue.py --subset "$sub" --seq-len 64 --mode sim --approx puma \
+      --out "$OUT/puma_glue_cpu.json" || return 1
+    "$PY" benchmarks/benchmark_glue.py --models "bert_base_${task}" --variants shaft,puma,fss \
+      --subset-file "baselines/subsets/${sub}.json" --seq-len 64 $PRG_FLAGS --out-dir "$OUT/glue_baselines" || return 1
+  done
+  "$PY" benchmarks/merge_glue_shards.py --in-dir "$OUT/glue_baselines" --out "$OUT/glue_baselines_${CPU}.json"
 }
 
 stage_tables() {  # every table from the stage outputs in $OUT, with the provenance guard (strict)
@@ -328,7 +371,7 @@ stage_tables() {  # every table from the stage outputs in $OUT, with the provena
   "$PY" benchmarks/make_tables.py --results-dir "$OUT" --tables-dir "$OUT/tables" --no-docs
 }
 
-STAGES_ALL="smoke fss_main modern moe dealer ablation glue_full glue_subset1000 prg training_mnist trunc_failure real_weights accuracy ring_sweep network crypten multihost tables"
+STAGES_ALL="smoke fss_main modern moe dealer ablation glue_full glue_subset1000 prg training_mnist trunc_failure real_weights accuracy ring_sweep range llm_fidelity baselines network crypten multihost tables"
 
 run_stage() {
   local s="$1" t0 t1 rc

@@ -24,7 +24,7 @@ has no offline/online split and generates triples inline under `TFP`. Pass
 `--prix-inline` to also (or instead) time PriX with inline simulated-dealer
 randomness generation under `'prix'`.
 
-Additional PriX presets (`default`, `fss`, `crypten`, `poly`, `shaft`) remain
+Additional PriX presets (`fss`, `crypten`, `poly`, `shaft`) remain
 selectable via `--modes` when benchmarking PriX alone (`--framework prix`), and
 legacy CrypTen/SHAFT/Poly compatibility shims remain only for explicit `--modes`
 invocations with `--shaft-root`.
@@ -52,7 +52,6 @@ os.environ.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", "cuda_async")
 
 MODES = [
     # (key, title, config file (CrypTen-fork name))
-    ("default", "PriX default", "default.yaml"),
     ("fss", "PriX FSS", "fss.yaml"),
     ("crypten", "CrypTen approximations", "approximations.yaml"),
     ("poly", "PUMA/Nimbus piecewise poly", "poly.yaml"),

@@ -5,19 +5,23 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Render publication-quality vector PDF figures for the PriX ePrint paper.
+"""Render the paper's vector PDF figures from benchmarks/results/*.json.
 
-Figures produced:
-- paper/figures/fig1_teaser.pdf: Speedup teaser vs CrypTen across CPU, T4,
-  A100 (PriX online phase)
-- paper/figures/fig3_crypten_speedup.pdf: Per-block speedup across CPU, T4,
-  A100 with geomean lines
-- paper/figures/fig4_fss_landscape.pdf: Rounds vs online traffic Pareto
-  bubble plot on BERT-base block
-- paper/figures/fig5_network.pdf: Network scaling (Local, LAN, WAN) per
-  protocol preset
-- paper/figures/fig6_real_weights.pdf: Real-checkpoint accuracy heatmap across
-  models and presets
+Every figure is drawn only from results files; a figure whose inputs are
+missing is skipped (and removed, so no stale figure survives), and the paper
+shows a placeholder for it.
+
+Figures produced (paper/figures/):
+- fig_range.pdf: norm-input distributions of real checkpoints against each
+  preset's accurate inv_sqrt domain (range_study)
+- fig_sweep.pdf: error vs input magnitude for inv_sqrt and GeLU per preset
+  (range_study)
+- fig_depth.pdf: per-layer hidden-state error of whole decoder LMs
+  (llm_fidelity)
+- fig_tradeoff.pdf: block error vs rounds on BERT-base, marker area = key
+  size (benchmark_fss_modes)
+- fig3_crypten_speedup.pdf: PriX vs CrypTen per-block speedup (appendix)
+- fig6_real_weights.pdf: real-checkpoint layer error heatmap (real_weights)
 """
 
 import json
@@ -61,19 +65,22 @@ plt.rcParams.update(
     }
 )
 
-# Color palette: consistent across all figures
-PALETTE = {
-    "default": "#1f77b4",  # Primary Navy / Blue
-    "fss": "#4c78a8",
-    "fusefss": "#e7298a",
-    "wave": "#0099cc",  # Cyan / Blue
-    "sigma": "#d95f02",  # Vermillion
-    "curl": "#2ca02c",  # Green
-    "shaft": "#9467bd",  # Purple
-    "poly": "#17becf",  # Sky blue
-    "crypten": "#7f7f7f",  # Neutral gray
-    "baseline": "#444444",
-}
+# Categorical hues in fixed order (validated reference palette), one per
+# preset; markers and line styles give a second, print-safe encoding.
+PRESETS = [
+    ("fss", "PriX FSS", "#2a78d6", "o", "-"),
+    ("fusefss", "FuseFSS", "#eb6834", "s", "--"),
+    ("sigma", "SIGMA", "#1baf7a", "^", "-."),
+    ("wave", "Wave", "#eda100", "v", ":"),
+    ("curl", "Curl", "#e87ba4", "D", "--"),
+    ("shaft", "SHAFT", "#008300", "P", "-."),
+    ("poly", "Poly", "#6250d6", "X", ":"),
+    ("crypten", "CrypTen", "#e34948", "*", "--"),
+]
+PALETTE = {k: c for k, _, c, _, _ in PRESETS}
+PALETTE["baseline"] = "#444444"
+INK = "#333333"
+MUTED = "#888888"
 
 
 def load_json(filename):
@@ -106,155 +113,6 @@ def _load_cpu_crypten():
             if all(m in d.get("crypten", {}) and m in px_d for m in modes):
                 return d, label
     return None, "CPU"
-
-
-def plot_fig1_teaser():
-    """Fig 1: 2-panel teaser: accuracy-rounds frontier & compiler speedup."""
-    fss_cpu = load_json("fss_modes_cpu.json")
-    cpu, cpu_label = _load_cpu_crypten()
-    t4 = load_json("gpu_tesla_t4.json")
-    a100 = load_json("gpu_nvidia_a100-sxm4-40gb.json")
-
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.0, 3.0), dpi=300)
-
-    # Panel (a): Protocol trade-off space on BERT-base block
-    presets_a = [
-        ("default", "PriX default", PALETTE["default"]),
-        ("fss", "PriX FSS", PALETTE["fss"]),
-        ("fusefss", "FuseFSS", PALETTE["fusefss"]),
-        ("wave", "Wave", PALETTE["wave"]),
-        ("sigma", "SIGMA", PALETTE["sigma"]),
-        ("curl", "Curl", PALETTE["curl"]),
-        ("shaft", "SHAFT", PALETTE["shaft"]),
-    ]
-    offsets_a = {
-        "curl": ((140, 1.8e-2), "left", "center"),
-        "wave": ((76, 5.2e-3), "left", "center"),
-        "sigma": ((110, 1.9e-3), "left", "center"),
-        "fusefss": ((98, 6.2e-4), "left", "center"),
-        "default": ((112, 2.0e-4), "left", "center"),
-        "fss": ((82, 7.5e-5), "left", "center"),
-        "shaft": ((224, 4.5e-3), "right", "bottom"),
-    }
-    for k, lbl, col in presets_a:
-        if k not in fss_cpu or "bert_base" not in fss_cpu[k].get("models", {}):
-            continue
-        bb = fss_cpu[k]["models"]["bert_base"]
-        rds = bb["block_rounds"]
-        mae = bb["mae"]
-        key_gb = bb.get("key_bytes_1p_l128", 0) / 1e9
-        sz = 50 + (key_gb / 2.5) * 160
-        is_ours = k in ("default", "fss")
-        ax1.scatter(
-            rds,
-            mae,
-            s=sz,
-            color=col,
-            edgecolors="#111111",
-            linewidth=1.2 if is_ours else 0.8,
-            zorder=5,
-            marker="*" if is_ours else "o",
-        )
-        xytext, ha, va = offsets_a.get(
-            k, ((rds, mae * 1.5), "center", "bottom")
-        )
-        ax1.annotate(
-            f"{lbl}\n{rds} rds · {mae:.4f}",
-            xy=(rds, mae),
-            xytext=xytext,
-            ha=ha,
-            va=va,
-            fontsize=7.5,
-            fontweight="bold" if is_ours else "normal",
-            bbox=dict(
-                boxstyle="round,pad=0.2",
-                fc="#ffffff",
-                ec=col,
-                lw=0.9,
-                alpha=0.9,
-            ),
-            arrowprops=dict(
-                arrowstyle="->", color=col, lw=0.85, shrinkA=2, shrinkB=4
-            ),
-            zorder=6,
-        )
-
-    ax1.set_yscale("log")
-    ax1.set_xlim(42, 232)
-    ax1.set_ylim(4e-5, 5e-2)
-    ax1.set_xlabel(
-        "Rounds per Transformer Block (lower is better)", fontsize=8.5
-    )
-    ax1.set_ylabel("Block Mean Absolute Error (MAE)", fontsize=8.5)
-    ax1.set_title(
-        "(a) Block Error vs. Rounds Across Protocols",
-        fontweight="bold",
-        fontsize=9.5,
-    )
-    ax1.grid(True, linestyle=":", alpha=0.6)
-
-    # Panel (b): Speedup over PyTorch Curl across platforms
-    platforms = [cpu_label, "T4 GPU", "A100 GPU"]
-    online_speedups = []
-    for d in [cpu, t4, a100]:
-        px_d = d.get("prix_online") or d.get("prix", {})
-        os_list = []
-        for m in ("curl",):
-            for b in px_d[m]["llm"]:
-                c_val = d["crypten"][m]["llm"][b]
-                p_val = px_d[m]["llm"][b]
-                c_s = c_val["total_s"] if isinstance(c_val, dict) else c_val
-                p_s = p_val["total_s"] if isinstance(p_val, dict) else p_val
-                os_list.append(c_s / p_s)
-        online_speedups.append(float(np.exp(np.mean(np.log(os_list)))))
-
-    y = np.arange(len(platforms))
-    h = 0.52
-    bars = ax2.barh(
-        y,
-        online_speedups,
-        height=h,
-        label="PriX (online phase)",
-        color="#1f77b4",
-        edgecolor="#0b3c61",
-    )
-    ax2.axvline(
-        1.0,
-        color="#d62728",
-        linestyle="--",
-        linewidth=1.2,
-        label="PyTorch Curl (1.0x)",
-    )
-    ax2.set_yticks(y)
-    ax2.set_yticklabels(platforms, fontweight="bold", fontsize=8.0)
-    ax2.invert_yaxis()
-    ax2.set_xlabel("Speedup over PyTorch Curl (Geometric Mean)", fontsize=8.5)
-    ax2.set_xlim(0, max(online_speedups) * 1.25)
-    ax2.set_title(
-        "(b) Speedup Over PyTorch Curl (Matched Math)",
-        fontweight="bold",
-        fontsize=9.5,
-    )
-    ax2.grid(axis="x", linestyle=":", alpha=0.7)
-
-    for b in bars:
-        w = b.get_width()
-        ax2.text(
-            w + 0.1,
-            b.get_y() + b.get_height() / 2,
-            f"{w:.2f}x",
-            va="center",
-            ha="left",
-            fontsize=8.0,
-            fontweight="bold",
-            color="#0b3c61",
-        )
-    ax2.legend(loc="lower right", fontsize=7.5, framealpha=0.92)
-
-    plt.tight_layout()
-    fig.savefig(os.path.join(FIGS, "fig1_teaser.pdf"))
-    plt.close(fig)
-    print("Generated paper/figures/fig1_teaser.pdf")
 
 
 def plot_fig3_crypten_speedup():
@@ -341,362 +199,6 @@ def plot_fig3_crypten_speedup():
     print("Generated paper/figures/fig3_crypten_speedup.pdf")
 
 
-def plot_fig4_fss_landscape():
-    """Fig 4: Protocol Pareto trade-off space (rounds, traffic, accuracy)."""
-    fss_cpu = load_json("fss_modes_cpu.json")
-
-    presets = [
-        ("default", "PriX default", PALETTE["default"]),
-        ("fss", "PriX FSS", PALETTE["fss"]),
-        ("fusefss", "FuseFSS", PALETTE["fusefss"]),
-        ("wave", "Wave", PALETTE["wave"]),
-        ("sigma", "SIGMA", PALETTE["sigma"]),
-        ("curl", "Curl", PALETTE["curl"]),
-        ("shaft", "SHAFT", PALETTE["shaft"]),
-    ]
-
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.5, 4.0), dpi=300)
-
-    # Panel (a): Efficiency Trade-off Space
-    pts = {}
-    for key, label, color in presets:
-        if (
-            key not in fss_cpu
-            or "models" not in fss_cpu[key]
-            or "bert_base" not in fss_cpu[key]["models"]
-        ):
-            continue
-        bb = fss_cpu[key]["models"]["bert_base"]
-        rounds = bb["block_rounds"]
-        online_mb = (bb["online_bytes_1p"] * 2) / (1024 * 1024)
-        key_mb = bb.get("key_bytes_1p_l128", bb.get("key_bytes_1p", 0)) / (
-            1024 * 1024
-        )
-        pts[key] = (rounds, online_mb, key_mb, label, color)
-
-    for _key, (rounds, online_mb, key_mb, _label, color) in pts.items():
-        s = 50 + (key_mb / 2100.0) * 180
-        ax1.scatter(
-            rounds,
-            online_mb,
-            s=s,
-            color=color,
-            alpha=0.85,
-            edgecolors="#111111",
-            linewidth=1.1,
-            zorder=4,
-        )
-
-    offsets_a = {
-        "fss": ((92, 6), "left", "bottom"),
-        "wave": ((39, 255), "left", "bottom"),
-        "sigma": ((96, 250), "left", "bottom"),
-        "default": ((115, 130), "left", "bottom"),
-        "curl": ((138, 395), "left", "center"),
-        "fusefss": ((162, 42), "left", "bottom"),
-        "shaft": ((228, 215), "right", "bottom"),
-    }
-
-    for p_key, (rounds, online_mb, key_mb, p_label, color) in pts.items():
-        xytext, ha, va = offsets_a.get(
-            p_key, ((rounds + 2, online_mb + 10), "left", "center")
-        )
-        txt = (
-            f"{p_label}\n{rounds} rds · {online_mb:.0f} MB\n"
-            f"key: {key_mb:.0f} MB"
-        )
-        ax1.annotate(
-            txt,
-            xy=(rounds, online_mb),
-            xytext=xytext,
-            ha=ha,
-            va=va,
-            fontsize=7.5,
-            fontweight="bold",
-            color="#222222",
-            bbox=dict(
-                boxstyle="round,pad=0.25",
-                fc="#ffffff",
-                ec=color,
-                lw=1.1,
-                alpha=0.95,
-            ),
-            arrowprops=dict(
-                arrowstyle="->", color=color, lw=0.9, shrinkA=2, shrinkB=5
-            ),
-            zorder=6,
-        )
-
-    legend_elements = [
-        ax1.scatter(
-            [],
-            [],
-            s=50 + (500 / 2100.0) * 180,
-            color="#888888",
-            alpha=0.6,
-            edgecolors="#222222",
-            label="500 MB key",
-        ),
-        ax1.scatter(
-            [],
-            [],
-            s=50 + (1000 / 2100.0) * 180,
-            color="#888888",
-            alpha=0.6,
-            edgecolors="#222222",
-            label="1,000 MB key",
-        ),
-        ax1.scatter(
-            [],
-            [],
-            s=50 + (2000 / 2100.0) * 180,
-            color="#888888",
-            alpha=0.6,
-            edgecolors="#222222",
-            label="2,000 MB key",
-        ),
-    ]
-    leg = ax1.legend(
-        handles=legend_elements,
-        loc="upper left",
-        title="Bubble: Offline Key",
-        title_fontsize=8,
-        fontsize=7.5,
-        frameon=True,
-        facecolor="#ffffff",
-        edgecolor="#cccccc",
-        framealpha=0.95,
-        borderpad=0.5,
-    )
-    leg.get_title().set_fontweight("bold")
-
-    ax1.set_xlabel(
-        "Rounds per Transformer Block (lower is better)", fontsize=8.5
-    )
-    ax1.set_ylabel("Online Traffic per Block (2-Party, MB)", fontsize=8.5)
-    ax1.set_title(
-        "(a) Protocol Round vs. Traffic Trade-off Space",
-        fontweight="bold",
-        fontsize=9.5,
-    )
-    ax1.grid(True, linestyle=":", alpha=0.6)
-    ax1.set_xlim(35, 235)
-    ax1.set_ylim(0, 480)
-
-    # Panel (b): The True Pareto Frontier: Downstream Task Accuracy vs. Rounds
-    def _blk_rds(key, fallback):
-        return (
-            (fss_cpu or {})
-            .get(key, {})
-            .get("models", {})
-            .get("bert_base", {})
-            .get("block_rounds", fallback)
-        )
-
-    glue_acc = {
-        "default": (
-            _blk_rds("default", 79),
-            94.5,
-            "PriX default (Ours)",
-            PALETTE["default"],
-        ),
-        "fss": (_blk_rds("fss", 55), 94.5, "PriX FSS", PALETTE["fss"]),
-        "wave": (_blk_rds("wave", 61), 43.0, "Wave", PALETTE["wave"]),
-        "sigma": (_blk_rds("sigma", 75), 44.5, "SIGMA", PALETTE["sigma"]),
-        "curl": (_blk_rds("curl", 122), 44.5, "Curl", PALETTE["curl"]),
-        "shaft": (_blk_rds("shaft", 211), 46.9, "SHAFT", PALETTE["shaft"]),
-    }
-
-    ax2.axhspan(90, 100, color="#d9f0a3", alpha=0.35, zorder=1)
-    ax2.axhspan(30, 55, color="#fee0d2", alpha=0.35, zorder=1)
-    ax2.axhline(
-        94.5,
-        color="#238b45",
-        linestyle="--",
-        linewidth=1.1,
-        label="FP32 Plaintext (94.5%)",
-        zorder=2,
-    )
-    ax2.axhline(
-        50.0,
-        color="#cb181d",
-        linestyle=":",
-        linewidth=1.1,
-        label="Random Guessing Baseline",
-        zorder=2,
-    )
-
-    ax2.text(
-        135,
-        96.5,
-        "High Fidelity (>90%)",
-        color="#238b45",
-        fontsize=7.5,
-        fontweight="bold",
-        ha="center",
-    )
-    ax2.text(
-        145,
-        32.0,
-        "Near-Chance Accuracy (<55%)",
-        color="#cb181d",
-        fontsize=7.5,
-        fontweight="bold",
-        ha="center",
-    )
-
-    for k, (rds, acc, _lbl, col) in glue_acc.items():
-        is_default = k in ("default", "fss")
-        sz = 140 if is_default else 75
-        marker = "*" if is_default else "o"
-        ax2.scatter(
-            rds,
-            acc,
-            s=sz,
-            color=col,
-            marker=marker,
-            edgecolors="#111111",
-            linewidth=1.2,
-            zorder=5,
-        )
-
-    # Connect the true Pareto frontier (Plaintext baseline to PriX default).
-    ax2.plot(
-        [40, glue_acc["default"][0]],
-        [94.5, 94.5],
-        color=PALETTE["default"],
-        linestyle="-",
-        linewidth=1.8,
-        zorder=4,
-    )
-
-    offsets_b = {
-        "fss": ((52, 82), "center", "top"),
-        "default": ((96, 82), "left", "top"),
-        "wave": ((50, 57), "center", "bottom"),
-        "sigma": ((84, 57), "left", "bottom"),
-        "curl": ((126, 57), "left", "bottom"),
-        "shaft": ((206, 60), "center", "bottom"),
-    }
-
-    for k, (rds, acc, lbl, col) in glue_acc.items():
-        xytext, ha, va = offsets_b[k]
-        fw = "bold" if k in ("default", "fss") else "normal"
-        ax2.annotate(
-            f"{lbl}\n{acc:.1f}% Acc",
-            xy=(rds, acc),
-            xytext=xytext,
-            ha=ha,
-            va=va,
-            fontsize=7.5,
-            fontweight=fw,
-            color="#111111",
-            bbox=dict(
-                boxstyle="round,pad=0.2",
-                fc="#ffffff",
-                ec=col,
-                lw=1.1 if k in ("default", "fss") else 0.8,
-                alpha=0.95,
-            ),
-            arrowprops=dict(
-                arrowstyle="->", color=col, lw=0.9, shrinkA=2, shrinkB=4
-            ),
-            zorder=6,
-        )
-
-    ax2.set_xlabel(
-        "Rounds per Transformer Block (lower is better)", fontsize=8.5
-    )
-    ax2.set_ylabel("12-Layer BERT-base SST-2 Accuracy (%)", fontsize=8.5)
-    ax2.set_title(
-        "(b) The True Pareto Frontier: Accuracy vs. Rounds",
-        fontweight="bold",
-        fontsize=9.5,
-    )
-    ax2.grid(True, linestyle=":", alpha=0.6)
-    ax2.set_xlim(35, 235)
-    ax2.set_ylim(25, 104)
-    ax2.legend(loc="upper right", fontsize=7.5, framealpha=0.92)
-
-    plt.tight_layout()
-    fig.savefig(os.path.join(FIGS, "fig4_fss_landscape.pdf"))
-    plt.close(fig)
-    print("Generated paper/figures/fig4_fss_landscape.pdf")
-
-
-def plot_fig5_network():
-    """Fig 5: Local / LAN / WAN latency per protocol preset on BERT-base."""
-    local = load_json("fss_net_local_cpu.json")
-    lan = load_json("fss_net_lan_cpu.json")
-    wan = load_json("fss_net_wan_cpu.json")
-
-    envs = [
-        ("Local (shared)", local),
-        ("LAN (0.2 ms)", lan),
-        ("WAN (40 ms)", wan),
-    ]
-
-    candidate_presets = [
-        ("default", "PriX default", PALETTE["default"]),
-        ("fss", "PriX FSS", PALETTE["fss"]),
-        ("fusefss", "FuseFSS", PALETTE["fusefss"]),
-        ("wave", "Wave", PALETTE["wave"]),
-        ("sigma", "SIGMA", PALETTE["sigma"]),
-        ("curl", "Curl", PALETTE["curl"]),
-        ("shaft", "SHAFT", PALETTE["shaft"]),
-    ]
-    presets = [
-        p
-        for p in candidate_presets
-        if all(
-            env_data is not None
-            and p[0] in env_data
-            and "models" in env_data[p[0]]
-            and "bert_base" in env_data[p[0]]["models"]
-            for _, env_data in envs
-        )
-    ]
-
-    x = np.arange(len(presets))
-    w = 0.26
-
-    fig, ax = plt.subplots(figsize=(6.5, 3.4), dpi=300)
-
-    for env_idx, (env_name, env_data) in enumerate(envs):
-        vals = []
-        for key, _, _ in presets:
-            t = env_data[key]["models"]["bert_base"]["block_time_s"]
-            vals.append(t)
-        offset = (env_idx - 1) * w
-        ax.bar(
-            x + offset,
-            vals,
-            width=w,
-            label=env_name,
-            edgecolor="#333333",
-            linewidth=0.6,
-            color=["#9ecae1", "#4292c6", "#084594"][env_idx],
-        )
-
-    ax.set_yscale("log")
-    ax.set_xticks(x)
-    ax.set_xticklabels([p[1] for p in presets], fontweight="bold")
-    ax.set_ylabel("Block Latency (seconds, log scale)")
-    ax.set_title(
-        "Network Latency Scaling on BERT-base (Local vs LAN vs WAN)",
-        fontweight="bold",
-    )
-    ax.grid(axis="y", linestyle=":", alpha=0.7)
-    ax.legend(
-        loc="upper left", frameon=True, facecolor="#ffffff", edgecolor="#e0e0e0"
-    )
-
-    plt.tight_layout()
-    fig.savefig(os.path.join(FIGS, "fig5_network.pdf"))
-    plt.close(fig)
-    print("Generated paper/figures/fig5_network.pdf")
-
-
 def plot_fig6_real_weights():
     """Fig 6: Accuracy heatmap across Hugging Face checkpoints and presets."""
     rw = load_json("real_weights_cpu.json")
@@ -710,7 +212,6 @@ def plot_fig6_real_weights():
     ]
 
     presets = [
-        ("default", "PriX def."),
         ("fss", "PriX FSS"),
         ("fusefss", "FuseFSS"),
         ("wave", "Wave"),
@@ -816,14 +317,238 @@ def plot_fig6_real_weights():
     print("Generated paper/figures/fig6_real_weights.pdf")
 
 
+def _save(fig, name):
+    path = os.path.join(FIGS, name)
+    fig.savefig(path)
+    plt.close(fig)
+    print(f"Generated paper/figures/{name}")
+
+
+def _style(ax):
+    ax.grid(True, which="major", linestyle=":", alpha=0.7)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+
+
+def _domain(x, rel_err, tol=0.01):
+    import tables_fidelity as tf
+
+    return tf.accurate_interval(x, rel_err, tol)
+
+
+def plot_fig_range():
+    """Norm-input histograms per model vs each preset's inv_sqrt domain."""
+    d = load_json("range_study_cpu.json")
+    if not d or not d.get("stats") or not d.get("sweep"):
+        return False
+    import tables_fidelity as tf
+
+    stats, sweep = d["stats"], d["sweep"]
+    presets = [p for p in PRESETS if p[0] in sweep]
+    fig, (ax, axd) = plt.subplots(
+        2,
+        1,
+        figsize=(6.6, 3.9),
+        dpi=300,
+        sharex=True,
+        gridspec_kw={"height_ratios": [2.2, 0.25 * len(presets) + 0.4]},
+    )
+    greys = ["#222222", "#555555", "#777777", "#999999", "#444444", "#666666"]
+    styles = ["-", "--", "-.", ":", (0, (5, 1)), (0, (1, 1))]
+    for i, (m, s) in enumerate(stats.items()):
+        h = s["norm_input"]
+        edges = np.asarray(h["log2_edges"], float)
+        cnt = np.asarray(h["counts"], float)
+        frac = cnt / max(cnt.sum(), 1)
+        ax.step(
+            edges[:-1],
+            frac,
+            where="post",
+            color=greys[i % len(greys)],
+            linestyle=styles[i % len(styles)],
+            linewidth=1.4,
+            label=tf.MODEL_LABELS.get(m, m),
+        )
+    ax.set_yscale("log")
+    ax.set_ylim(bottom=1e-5)
+    ax.set_ylabel("Fraction of norm rows")
+    ax.legend(fontsize=7, ncol=2, frameon=False, loc="upper left")
+    _style(ax)
+    for j, (k, _lab, col, _, _) in enumerate(presets):
+        f = sweep[k]["functions"].get("inv_sqrt", {})
+        iv = _domain(f["x"], f["rel_err"]) if "rel_err" in f else None
+        if iv:
+            axd.barh(
+                j,
+                np.log2(iv[1]) - np.log2(iv[0]),
+                left=np.log2(iv[0]),
+                height=0.6,
+                color=col,
+            )
+    axd.set_yticks(range(len(presets)))
+    axd.set_yticklabels([p[1] for p in presets], fontsize=7)
+    axd.invert_yaxis()
+    axd.set_xlabel(r"Row variance / mean square of the norm input ($\log_2$)")
+    axd.set_title(
+        r"Inputs where each preset's $x^{-1/2}$ is within 1%", fontsize=8
+    )
+    for side in ("top", "right"):
+        axd.spines[side].set_visible(False)
+    fig.tight_layout()
+    _save(fig, "fig_range.pdf")
+    return True
+
+
+def plot_fig_sweep():
+    """Relative error vs input magnitude: inv_sqrt and GeLU per preset."""
+    d = load_json("range_study_cpu.json")
+    if not d or not d.get("sweep"):
+        return False
+    sweep = d["sweep"]
+    fig, axes = plt.subplots(1, 2, figsize=(7.0, 2.8), dpi=300, sharey=True)
+    for ax, (fn, title) in zip(
+        axes,
+        (("inv_sqrt", r"$x^{-1/2}$"), ("gelu", "GeLU (both signs)")),
+        strict=False,
+    ):
+        for k, lab, col, mk, ls in PRESETS:
+            f = sweep.get(k, {}).get("functions", {}).get(fn, {})
+            if "rel_err" not in f:
+                continue
+            x, e = np.abs(np.asarray(f["x"])), np.asarray(f["rel_err"])
+            mags = np.unique(x)
+            worst = np.array([e[x == m].max() for m in mags])
+            ax.plot(
+                np.log2(mags),
+                np.clip(worst, 1e-7, 1e3),
+                color=col,
+                linestyle=ls,
+                marker=mk,
+                markersize=3,
+                markevery=8,
+                linewidth=1.2,
+                label=lab,
+            )
+        ax.set_yscale("log")
+        ax.axhline(0.01, color=MUTED, linewidth=0.8, linestyle=":")
+        ax.set_title(title, fontsize=9)
+        ax.set_xlabel(r"$\log_2 |x|$")
+        _style(ax)
+    axes[0].set_ylabel("Relative error (worst per magnitude)")
+    axes[1].legend(fontsize=6.5, frameon=False, ncol=2, loc="upper left")
+    fig.tight_layout()
+    _save(fig, "fig_sweep.pdf")
+    return True
+
+
+def plot_fig_depth():
+    """Per-layer NMAE of the hidden state for whole decoder LMs."""
+    d = load_json("llm_fidelity_cpu.json")
+    if not d:
+        return False
+    import tables_fidelity as tf
+
+    curves = tf.layer_curves(d)
+    if not curves:
+        return False
+    fig, axes = plt.subplots(
+        1, len(curves), figsize=(3.5 * len(curves), 2.8), dpi=300, squeeze=False
+    )
+    for ax, (m, per) in zip(axes[0], curves.items(), strict=True):
+        for k, lab, col, mk, ls in PRESETS:
+            if k not in per:
+                continue
+            y = np.clip(np.asarray(per[k], float), 1e-7, 1e3)
+            ax.plot(
+                np.arange(1, len(y) + 1),
+                y,
+                color=col,
+                linestyle=ls,
+                marker=mk,
+                markersize=3,
+                linewidth=1.2,
+                label=lab,
+            )
+        ax.set_yscale("log")
+        ax.set_title(tf.MODEL_LABELS.get(m, m), fontsize=9)
+        ax.set_xlabel("Layer")
+        _style(ax)
+    axes[0][0].set_ylabel("Hidden-state NMAE")
+    axes[0][-1].legend(fontsize=6.5, frameon=False, ncol=2)
+    fig.tight_layout()
+    _save(fig, "fig_depth.pdf")
+    return True
+
+
+def plot_fig_tradeoff():
+    """Block MAE vs rounds on BERT-base; marker area proportional to key."""
+    d = load_json("fss_modes_cpu.json")
+    if not d:
+        return False
+    pts = []
+    for k, lab, col, mk, _ in PRESETS:
+        m = d.get(k, {}).get("models", {}).get("bert_base")
+        if m and m.get("mae") and m.get("total_rounds"):
+            pts.append((k, lab, col, mk, m))
+    if not pts:
+        return False
+    keys = np.asarray([p[4].get("total_key_gb_1p_l128", 1.0) for p in pts])
+    area = 30 + 300 * keys / keys.max()
+    fig, ax = plt.subplots(figsize=(4.2, 3.0), dpi=300)
+    for (_, lab, col, mk, m), a in zip(pts, area, strict=True):
+        ax.scatter(
+            m["block_rounds"] if "block_rounds" in m else m["total_rounds"],
+            m["mae"],
+            s=a,
+            color=col,
+            marker=mk,
+            edgecolor="white",
+            linewidth=1.0,
+            label=lab,
+            zorder=3,
+        )
+    ax.set_yscale("log")
+    ax.set_xlabel("Rounds per block")
+    ax.set_ylabel("Block MAE")
+    ax.legend(fontsize=6.5, frameon=False, ncol=2, markerscale=0.5)
+    _style(ax)
+    fig.tight_layout()
+    _save(fig, "fig_tradeoff.pdf")
+    return True
+
+
+FIGURES = {
+    "fig_range.pdf": plot_fig_range,
+    "fig_sweep.pdf": plot_fig_sweep,
+    "fig_depth.pdf": plot_fig_depth,
+    "fig_tradeoff.pdf": plot_fig_tradeoff,
+    "fig3_crypten_speedup.pdf": lambda: _guarded(plot_fig3_crypten_speedup),
+    "fig6_real_weights.pdf": lambda: (
+        load_json("real_weights_cpu.json") is not None
+        and _guarded(plot_fig6_real_weights)
+    ),
+}
+
+
+def _guarded(fn):
+    """Run an older figure function; False if its inputs are missing."""
+    try:
+        fn()
+        return True
+    except (TypeError, KeyError, AttributeError, ValueError) as e:
+        print(f"skip {fn.__name__}: {type(e).__name__}: {e}", file=sys.stderr)
+        plt.close("all")
+        return False
+
+
 def main():
-    """Generate all ePrint paper figures."""
-    plot_fig1_teaser()
-    plot_fig3_crypten_speedup()
-    plot_fig4_fss_landscape()
-    plot_fig5_network()
-    plot_fig6_real_weights()
-    print("All paper figures successfully generated in paper/figures/")
+    """Render every figure; remove figures whose inputs are missing."""
+    for name, fn in FIGURES.items():
+        if not fn():
+            path = os.path.join(FIGS, name)
+            if os.path.exists(path):
+                os.remove(path)
+            print(f"skipped {name} (no current results)")
 
 
 if __name__ == "__main__":

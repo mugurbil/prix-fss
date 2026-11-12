@@ -2,6 +2,7 @@
 
 import math
 import os
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -23,6 +24,18 @@ from prix.random import generate_random_ring_element
 
 # Fission reveals permuted plaintext to its evaluator; tests opt in per case.
 fission_opt_in = mock.patch.dict(os.environ, {"PRIX_ALLOW_FISSION_REVEAL": "1"})
+
+
+def _fss_lut_overrides():
+    """Overrides of the `fss_lut` variant (benchmarks/variants_ablation)."""
+    bench = os.path.join(
+        os.path.dirname(os.path.dirname(__file__)), "benchmarks"
+    )
+    if bench not in sys.path:
+        sys.path.insert(0, bench)
+    from variants_ablation import ABLATION_VARIANTS
+
+    return dict(ABLATION_VARIANTS["fss_lut"][1])
 
 
 def _run_mpc(fn, world_size=2, evaluator_size=0, cfg_file=None):
@@ -557,8 +570,27 @@ class TestPrix(unittest.TestCase):
         _run_mpc(_worker_binary_and_comparisons)
 
     def test_04_wavelet_luts(self):
-        default_cfg = cfg.resolve_config_path("default")
-        _run_mpc(_worker_approximations, cfg_file=default_cfg)
+        # fss with first-order spline FSS LUTs (the fss_lut variant), whose
+        # exp also takes positive inputs
+        import yaml
+
+        with open(cfg.resolve_config_path("fss")) as f:
+            preset = yaml.safe_load(f)
+        for key, val in _fss_lut_overrides().items():
+            node = preset
+            *path, leaf = key.split(".")
+            for part in path:
+                node = node.setdefault(part, {})
+            node[leaf] = val
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".yaml", delete=False
+        ) as f:
+            yaml.safe_dump(preset, f)
+            lut_cfg = f.name
+        try:
+            _run_mpc(_worker_approximations, cfg_file=lut_cfg)
+        finally:
+            os.remove(lut_cfg)
 
     def test_05_approximations(self):
         approx_cfg = cfg.resolve_config_path("crypten")
@@ -578,8 +610,8 @@ class TestPrix(unittest.TestCase):
         with tempfile.NamedTemporaryFile(
             "w", suffix=".yaml", delete=False
         ) as f:
-            default_cfg = cfg.resolve_config_path("default")
-            with open(default_cfg) as src:
+            fss_cfg = cfg.resolve_config_path("fss")
+            with open(fss_cfg) as src:
                 content = src.read()
             f.write(content)
             dealer_cfg = f.name
@@ -644,14 +676,14 @@ class TestPrix(unittest.TestCase):
     def test_10_researcher_ergonomics(self):
         for mode in ("crypten", "shaft", "curl", "fission"):
             prix.set_mode(mode)
-        prix.set_mode("default")
+        prix.set_mode("fss")
 
         out_dec = _decorated_shaft_worker()
         # Verify prix.run with args and auto-evaluator in fission mode
         out_fission = prix.run(
             _worker_ergonomics, 2.5, world_size=2, mode="fission"
         )
-        prix.set_mode("default")
+        prix.set_mode("fss")
 
         # Compare against NumPy/erf reference without initializing JAX here.
         def _np_gelu(x):

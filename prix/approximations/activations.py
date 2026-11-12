@@ -59,16 +59,10 @@ _PUMA_GELU_F1 = (
 
 def _puma_gelu(self):
     """Evaluate PUMA / BumbleBee 4-segment GeLU with batched comparisons."""
-    from prix.protocols import _onehot_active
-
     if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
         from prix import fss
 
         bits = fss.fss_lt_multi_const(self, [-4.0, -1.95, 3.0])
-    elif _onehot_active():
-        from prix.protocols import _onehot_lt_multi
-
-        bits = _onehot_lt_multi(self, [-4.0, -1.95, 3.0])
     else:
         bits = prix.stack([self + 4.0, self + 1.95, self - 3.0]) < 0
     polys = _poly_rows(
@@ -87,17 +81,10 @@ def _puma_sigmoid(self):
     [1, 2]. PUMA does not publish a SiLU/sigmoid polynomial; this is the exp +
     reciprocal sigmoid of SPU, which PUMA runs on.
     """
-    from prix.protocols import _onehot_active
-
     if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
         from prix import fss
 
         relu_x, ltz = fss.fss_relu(self, return_ltz=True)
-        abs_x = 2 * relu_x - self
-    elif _onehot_active():
-        from prix.protocols import _onehot_relu
-
-        relu_x, ltz = _onehot_relu(self, return_ltz=True)
         abs_x = 2 * relu_x - self
     else:
         ltz = self < 0
@@ -116,14 +103,6 @@ def _ltz_and_abs_lt(self, width, return_neg_part=False):
         from prix import fss
 
         return fss.fss_ltz_and_abs_lt(
-            self, width, return_neg_part=return_neg_part
-        )
-    from prix.protocols import _onehot_active
-
-    if _onehot_active():
-        from prix.protocols import _onehot_ltz_and_abs_lt
-
-        return _onehot_ltz_and_abs_lt(
             self, width, return_neg_part=return_neg_part
         )
     ltz_all = prix.stack([self, self - width, -self - width])._ltz()
@@ -507,16 +486,10 @@ def _clipped_lut_only(self, fn_name, method):
     f = int(cfg.encoder.precision_bits)
     width = float(2 ** int(fcfg.lut_max_bits))
     top = width - 2.0 ** (-f)
-    from prix.protocols import _onehot_active
-
     if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
         from prix import fss
 
         bits = fss.fss_lt_multi_const(self, [-width, top])
-    elif _onehot_active():
-        from prix.protocols import _onehot_lt_multi
-
-        bits = _onehot_lt_multi(self, [-width, top])
     else:
         bits = prix.stack([self + width, self - top]) < 0
     sel = prix.stack([bits[0], 1 - bits[1]])
@@ -567,27 +540,6 @@ def gelu(self):
                 kind=method,
             )
         elif cfg.encoder.lut_indexing == "exact":
-            from prix.protocols import _onehot_active
-
-            if _onehot_active():
-                from prix.protocols import _exact_truncmod_with_onehot_cmp
-
-                msb, lsb, (_, check, neg_part) = (
-                    _exact_truncmod_with_onehot_cmp(
-                        self + width,
-                        truncation,
-                        self,
-                        "ltz_abs_lt_neg",
-                        width=width,
-                    )
-                )
-                tbl = luts.get_lut(f"gelu_{method}_sym", self.device)
-                lut = (
-                    msb.evaluate_bior_lut(tbl, lsb, truncation)
-                    if method == "bior"
-                    else msb.evaluate_lut(tbl)
-                )
-                return (self - neg_part) - lut * check
             if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
                 _, check, neg_part = _ltz_and_abs_lt(
                     self, width, return_neg_part=True
@@ -713,27 +665,6 @@ def silu(self):
                 kind=method,
             )
         elif cfg.encoder.lut_indexing == "exact":
-            from prix.protocols import _onehot_active
-
-            if _onehot_active():
-                from prix.protocols import _exact_truncmod_with_onehot_cmp
-
-                msb, lsb, (_, check, neg_part) = (
-                    _exact_truncmod_with_onehot_cmp(
-                        self + width,
-                        truncation,
-                        self,
-                        "ltz_abs_lt_neg",
-                        width=width,
-                    )
-                )
-                tbl = luts.get_lut(f"silu_{method}_sym", self.device)
-                lut = (
-                    msb.evaluate_bior_lut(tbl, lsb, truncation)
-                    if method == "bior"
-                    else msb.evaluate_lut(tbl)
-                )
-                return (self - neg_part) - lut * check
             if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
                 _, check, neg_part = _ltz_and_abs_lt(
                     self, width, return_neg_part=True
@@ -836,12 +767,6 @@ def relu(self):
         from prix import fss
 
         return fss.fss_relu(self)
-    from prix.protocols import _onehot_active
-
-    if _onehot_active():
-        from prix.protocols import _onehot_relu
-
-        return _onehot_relu(self)
     return self * self.ge(0)
 
 

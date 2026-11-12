@@ -26,13 +26,27 @@ CONFIGS = [
     ("crypten", "online", 2, "1"),
     ("crypten", "simulated", 3, "0"),
     ("crypten", "online", 3, "0"),
-    ("default", "simulated", 2, "1"),
-    ("default", "online", 2, "0"),
+    ("curl", "simulated", 2, "1"),
+    ("curl", "online", 3, "0"),
     ("fss", "simulated", 2, "1"),
     ("fss", "online", 2, "0"),
     ("sigma", "online", 2, "1"),
     ("wave", "online", 2, "0"),
 ]
+
+# Per-config overrides. Curl's `egk` LUT indexing rounds each table index up
+# at random (Curl's boundary error), so two runs of the same softmax differ
+# by up to ~0.3; exact indexing makes runs repeatable, which lets replay be
+# checked against a direct run. Curl's own accuracy is covered by
+# tests/test_mode_ranges.py and tests/test_regressions.py.
+MODE_CFG = {"curl": {"encoder": {"lut_indexing": "exact"}}}
+
+# "forward" and "grad" and "moe" are errors against plaintext; "replay" is the
+# difference between a replayed and a direct MPC run (truncation noise only).
+TOL = {"forward": 0.02, "replay": 5e-3, "grad": 0.02, "moe": 0.05}
+# Curl's coarse tables (exp: 2^5 bior2.2 entries on [-64, 0)) give a
+# repeatable softmax error of ~0.06 under exact indexing.
+MODE_TOL = {"curl": {"forward": 0.1}}
 
 
 def _workload(fused):
@@ -56,15 +70,15 @@ def _workload(fused):
     x = prix.array(x_np, src=1)
 
     def step():
-        return mlp(x).softmax(dim=-1).reconstruct()
+        return np.asarray(mlp(x).softmax(dim=-1).reconstruct())
 
+    direct = step()
     pre = dealer.record(step)
     with dealer.replay(pre):
         y = step()
     e = np.exp(ref - ref.max(-1, keepdims=True))
-    out["replay"] = float(
-        np.abs(np.asarray(y) - e / e.sum(-1, keepdims=True)).max()
-    )
+    out["forward"] = float(np.abs(direct - e / e.sum(-1, keepdims=True)).max())
+    out["replay"] = float(np.abs(y - direct).max())
 
     # 2. One autograd step: gradient of sum(relu(x W)) w.r.t. W.
     w_np = rng.uniform(-1, 1, size=(8, 3)).astype(np.float32)
@@ -102,6 +116,8 @@ class TestFeatureMatrix(unittest.TestCase):
         for mode, dlr, ws, fused in CONFIGS:
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
+                for section, values in MODE_CFG.get(mode, {}).items():
+                    getattr(prix.cfg, section).update(values)
                 prix.cfg.mpc.dealer = dlr
                 prix.cfg.mpc.simulated_dealer = (
                     dlr == "simulated"
@@ -112,7 +128,7 @@ class TestFeatureMatrix(unittest.TestCase):
                     timeout=900,
                 )
             tag = f"{mode}/{dlr}/{ws}pc/fused={fused}"
-            for k, tol in (("replay", 0.02), ("grad", 0.02), ("moe", 0.05)):
+            for k, tol in {**TOL, **MODE_TOL.get(mode, {})}.items():
                 if not r[k] <= tol:
                     bad.append(f"{tag}: {k} error {r[k]:.3g} > {tol}")
         self.assertFalse(bad, "\n".join(bad))

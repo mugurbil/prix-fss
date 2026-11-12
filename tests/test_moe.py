@@ -48,7 +48,7 @@ def _run(fn, mode="crypten", timeout=900):
 
 class TestTopK(unittest.TestCase):
     def test_topk_mask(self):
-        for mode in ("crypten", "default"):
+        for mode in ("crypten", "fss"):
             s, out = _run(_topk_party, mode)
             for (method, k), m in [
                 (key, v) for key, v in out.items() if key != "dim0"
@@ -126,8 +126,8 @@ class TestMoEBlock(unittest.TestCase):
     def test_moe_layer_crypten(self):
         self._check({}, 1, "crypten", 3e-2)
 
-    def test_moe_layer_default(self):
-        self._check({}, 1, "default", 5e-2)
+    def test_moe_layer_fss(self):
+        self._check({}, 1, "fss", 5e-2)
 
     def test_q_lora_and_dense_layer(self):
         self._check({"q_lora_rank": 6}, 0, "crypten", 3e-2)

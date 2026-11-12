@@ -272,16 +272,13 @@ class TestPresetConfigs(unittest.TestCase):
                 | (SPLINE_INPUT_ENCODER_KEYS if spline_input else set()),
                 f,
             )
-            cmp_keys = {"cmp", "cmp_bits", "cmp_chunk_bits", "masked_weights"}
             self.assertLessEqual(
                 set(preset["mpc"]) - HE_KEYS,
-                {"protocol", "fss_bits"} | cmp_keys,
+                {"protocol", "fss_bits", "masked_weights"},
                 f,
             )
             if preset["mpc"]["protocol"] != "fss":
                 self.assertNotIn("fss_bits", preset["mpc"], f)
-            else:  # FSS presets compare with DCF keys
-                self.assertFalse(cmp_keys & set(preset["mpc"]), f)
             self.assertLessEqual(set(preset.get("nn", {})), {"gradients"}, f)
             functions = preset["functions"]
             for fn, fcfg in functions.items():
@@ -334,10 +331,9 @@ class TestPresetConfigs(unittest.TestCase):
                 cfg.functions.inv_sqrt.lut_max_bits,
                 cfg.functions.gelu.lut_max_bits,
                 cfg.functions.softmax.method,
-                cfg.mpc.cmp,
                 cfg.mpc.masked_weights,
             ),
-            (6, 7, 1, 2, "composite", "gmw", False),
+            (6, 7, 1, 2, "composite", False),
         )
         _, cfg = _load("sigma")
         self.assertEqual(cfg.encoder.haar_sampling, "left")
@@ -378,7 +374,7 @@ class TestPresetConfigs(unittest.TestCase):
         )
         self.assertEqual(cfg.encoder.truncation, "egk")
         self.assertEqual(cfg.encoder.lut_indexing, "egk")
-        _, cfg = _load("default")
+        _, cfg = _load("fss")
         self.assertEqual(cfg.encoder.lut_shift, "exact")
 
     def test_variants_reference_valid_modes(self):
@@ -388,11 +384,10 @@ class TestPresetConfigs(unittest.TestCase):
         from prix.config.config import PrixConfig
 
         required = {
-            "default_haar",
-            "default_haar_mean",
-            "default_norange",
-            "default_lutonly",
-            "default_clip",
+            "fss_lut",
+            "fss_lut_haar",
+            "fss_lut_norange",
+            "fss_lut_lutonly",
             "sigma_paper",
             "puma",
         }
@@ -482,14 +477,15 @@ class TestPresetLists(unittest.TestCase):
         from prix.config.config import PrixConfig
 
         files = set(os.listdir(os.path.join(ROOT, "prix", "config")))
-        used = set(PrixConfig._PRESET_FILES.values())
+        used = set(PrixConfig._PRESET_FILES.values()) | {"default.yaml"}
         self.assertEqual({f for f in files if f.endswith(".yaml")}, used)
+        self.assertNotIn("default", PrixConfig._PRESET_FILES)
 
 
 # ----------------------------------------------------------------------- tables
 class TestTables(unittest.TestCase):
     def setUp(self):
-        self.prix, self.cfg = _load("default")
+        self.prix, self.cfg = _load("fss")
         from prix.luts import LookupTables
 
         self.LT = LookupTables
@@ -576,7 +572,17 @@ def _run(fn, mode, timeout=900, **kw):
     return prix.run(fn, world_size=2, mode=mode, timeout=timeout, **kw)
 
 
-def _party_default():
+# fss with first-order Chebyshev-node tables for inv_sqrt (four windows) and
+# erf, as in the fss_lut variant.
+_FSS_LUT_METHODS = {
+    "functions.inv_sqrt.method": "bior_scaled",
+    "functions.erf.method": "bior",
+    "functions.erf.bior_size_bits": 8,
+    "functions.erf.lut_max_bits": 5,
+}
+
+
+def _party_fss_lut(overrides):
     import jax.numpy as jnp
 
     import prix
@@ -584,6 +590,7 @@ def _party_default():
     from prix.array import Array
     from prix.config import cfg
 
+    prix.set_mode("fss", overrides=overrides)
     out = {}
     # public @ precision-0 private
     bits = prix.array(np.asarray([[-1.0, 2.0], [3.0, -4.0]], np.float32)) < 0
@@ -632,7 +639,9 @@ def _party_default():
         jnp.int64(wrap(Y - s0)) if rank == 0 else jnp.int64(wrap(-s1))
     )
     shifted = {}
-    with cfg.temp_override({"encoder.lut_shift": "exact"}):
+    with cfg.temp_override(
+        {"encoder.lut_shift": "exact", "encoder.bior_defer_shift": False}
+    ):
         y = fss._bior_final_shift(hat, bvr, j, rank == 0, (1,), None)
     y = Array.from_shares(y.share.reshape(1), precision=0)
     shifted["exact"] = int(np.asarray(y.reconstruct())[0])
@@ -860,8 +869,8 @@ def _party_range_probe():
 
 # -------------------------------------------------------------------- MPC tests
 class TestMPCNumerics(unittest.TestCase):
-    def test_default_preset_fixes(self):
-        r = _run(_party_default, "default")
+    def test_fss_lut_fixes(self):
+        r = _run(_party_fss_lut, "fss", overrides=_FSS_LUT_METHODS)
         bits = np.asarray([[1, 0], [0, 1]], np.float64)
         w = np.asarray([[0.25, 1.5], [-0.75, 0.125]])
         np.testing.assert_allclose(r["pubmat"], w @ bits, atol=1e-6)
@@ -942,8 +951,6 @@ class TestMPCNumerics(unittest.TestCase):
         self.assertLess(np.abs(got / v**-0.5 - 1).max(), 0.02)
         # 4 rounds of LUT + the batched comparison (8 GMW rounds) + 1 mux round
         self.assertLessEqual(rounds, 14, rounds)
-        _, got = run("default", {"encoder.lut_indexing": "egk"})
-        self.assertLess(np.abs(got / v**-0.5 - 1).max(), 0.02)
 
     def test_puma_variant(self):
         r = _run(_party_puma, "poly", overrides=_puma_overrides())
@@ -1007,7 +1014,8 @@ class TestMPCNumerics(unittest.TestCase):
         from prix.config import cfg
 
         with cfg.temp_override({}):
-            cfg.set_mode("default")
+            cfg.set_mode("fss")
+            cfg.functions.gelu.method = "bior"
             # Valid override for active method ('bior')
             self.assertEqual(
                 cfg.validate_overrides(
@@ -1069,7 +1077,7 @@ class TestMPCNumerics(unittest.TestCase):
             "functions.gelu.no_such_param",
         ):
             with cfg.temp_override({}):
-                cfg.set_mode("default")
+                cfg.set_mode("fss")
                 self.assertEqual(cfg.unknown_keys({dead: 1}), [dead])
                 with self.assertRaisesRegex(ValueError, "Unknown config key"):
                     with cfg.temp_override({dead: True}):
@@ -1077,11 +1085,11 @@ class TestMPCNumerics(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Unknown"):
                     cfg.validate_overrides({dead: True}, strict=True)
                 with self.assertRaisesRegex(ValueError, "Unknown config key"):
-                    prix.set_mode("default", overrides={dead: True})
+                    prix.set_mode("fss", overrides={dead: True})
         # Keys defined only by a preset, per-function Haar sampling and the
         # shorthand `{fn: method}` overrides stay valid in every mode.
         with cfg.temp_override({}):
-            cfg.set_mode("default")
+            cfg.set_mode("fss")
             self.assertEqual(
                 cfg.unknown_keys(
                     {
@@ -1093,7 +1101,7 @@ class TestMPCNumerics(unittest.TestCase):
                 ),
                 [],
             )
-            prix.set_mode("default", overrides={"gelu": "haar"})
+            prix.set_mode("fss", overrides={"gelu": "haar"})
             self.assertEqual(cfg.functions.gelu.method, "haar")
 
     def test_range_probe_unit_and_mpc(self):

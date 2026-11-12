@@ -91,7 +91,6 @@ N_LAYERS = {
 }
 # All on secure truncation: trunc_pr egk, except sigma_ars in sigma/fusefss.
 DEFAULT_PRESETS = (
-    "default",
     "fss",
     "fusefss",
     "sigma",
@@ -494,7 +493,7 @@ def main():
         help="also run the synthetic stress mode",
     )
     p.add_argument("--stress-only", action="store_true")
-    p.add_argument("--stress-presets", default="default,sigma,crypten")
+    p.add_argument("--stress-presets", default="fss,sigma,crypten")
     p.add_argument(
         "--stress-n",
         type=int,

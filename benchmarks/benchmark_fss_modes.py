@@ -8,9 +8,6 @@
 """FSS / wavelet-LUT mode benchmark for PriX on CPU or GPU.
 
 Runs with 2 parties and a simulated dealer, comparing on identical inputs:
-  default       mode="default"
-                PriX without FSS: one-hot spline LUTs + exact floor + 2-round
-                one-hot comparisons
   wave          mode="wave"
                 2-rd bior2.2 (pywt) LUT, (J+j)-level Grotto DPF + j-level DCF
   sigma         mode="sigma"
@@ -20,11 +17,13 @@ Runs with 2 parties and a simulated dealer, comparing on identical inputs:
                 Curl 4-rd bior2.2 (pywt) LUTs (pre-expanded one-hot + EGK trunc)
   shaft         mode="shaft"
                 SHAFT Fourier activations + ODE softmax
+  poly          mode="poly"
+                PUMA / BOLT / Nimbus-style piecewise polynomials
   fss           mode="fss"
                 1-round deferred-shift FuseFSS spline gates for GeLU, SiLU,
                 erf, sigmoid, tanh and softmax exp + Wave-indexed spline LUTs
                 + EGK, 48-bit FSS comparisons
-Any key of benchmarks/variants_ablation.py (e.g. default_lutonly, sigma_paper)
+Any key of benchmarks/variants_ablation.py (e.g. fss_lut_lutonly, sigma_paper)
 is accepted too.
 
 For every benchmark we report (medians over --repeats timed runs after one
@@ -81,7 +80,7 @@ Usage:
   python benchmarks/benchmark_fss_modes.py --modes wave,sigma \
       --models bert_base,bert_base_16 --repeats 10
   # Full measured model:
-  python benchmarks/benchmark_fss_modes.py --modes default \
+  python benchmarks/benchmark_fss_modes.py --modes fss \
       --models bert_base_full --skip-primitives --skip-sublayers
   # Two hosts (TCP, optional mutual TLS; certificates via
   # examples/multi_party_tcp.py --generate-certs DIR):
@@ -117,23 +116,16 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import provenance  # noqa: E402
 
 MAIN_VARIANTS = (
-    "default",
     "fss",
     "wave",
     "sigma",
     "fusefss",
     "curl",
     "shaft",
+    "poly",
 )
 VARIANTS = {
     # key: (mode, lut_indexing, truncation, title)
-    "default": (
-        "default",
-        None,
-        None,
-        "PriX default (one-hot spline LUTs + exact floor + "
-        "one-hot comparisons)",
-    ),
     "wave": ("wave", None, None, 'Wave (mode="wave": 2-rd Grotto DPF+DCF)'),
     "sigma": ("sigma", "sigma", "egk", 'SIGMA (mode="sigma")'),
     "fusefss": (
@@ -144,6 +136,7 @@ VARIANTS = {
     ),
     "curl": ("curl", None, None, 'Curl (mode="curl")'),
     "shaft": ("shaft", None, None, 'SHAFT (mode="shaft")'),
+    "poly": ("poly", None, None, 'Piecewise poly (mode="poly")'),
     "fss": (
         "fss",
         None,
@@ -154,7 +147,7 @@ VARIANTS = {
 }
 EXTRA_OVERRIDES = {}
 
-# Default-mode ablation variants live in
+# Ablation variants live in
 # benchmarks/variants_ablation.py, owned by the numerics work package. Accepted
 # formats per key: (mode, lut_indexing, truncation, title) or {"mode": ...,
 # "lut_indexing": ..., "truncation": ..., "overrides": {...}, "title": ...};
