@@ -151,7 +151,7 @@ We reimplement the main protocol families on one fixed-point substrate (\S\ref{s
 Two effects decide accuracy at depth:
 \begin{itemize}
     \item \textbf{Range.} The inverse square root of LayerNorm and RMSNorm sees row variances spanning \res{RangeNormOrders} orders of magnitude in released checkpoints (up to $\res{RangeNormGemmaThreeMax}$ in Gemma~3), and activations and attention logits likewise leave the intervals that tables and Newton iterations assume. Outside its interval, an approximation is not slightly wrong but arbitrarily wrong. This affects Newton iterations and bounded tables; SIGMA's floating-point table covers every positive input and is not affected.
-    \item \textbf{Resolution.} A piecewise-constant table errs by up to half a bin's rise, and by half of that on average in the direction of the function's slope (Proposition~\ref{prop:spline}). The second part is a bias: it has the same sign at every position and does not average out. Sampling each bin at its midpoint removes the bias at no cost but leaves the first-order error; only finer tables or higher-order pieces remove that. We measure all three options (\texttt{sigma\_mid}, \texttt{sigma\_big}, \texttt{fss}).
+    \item \textbf{Resolution.} A left-sampled piecewise-constant table errs by up to a bin's rise, and by half of that on average in the direction of the function's slope (Proposition~\ref{prop:spline}). The mean part is a bias: it has the same sign at every position and does not average out. Sampling each bin at its midpoint removes the bias and halves the worst-case error at no cost, leaving a first-order error; only finer tables or higher-order pieces remove that. We measure all three options (\texttt{sigma\_mid}, \texttt{sigma\_big}, \texttt{fss}).
 \end{itemize}
 
 \paragraph{What we build.}
@@ -244,8 +244,8 @@ SIGMA stores one value per bin; Wave and Curl store biorthogonal wavelet coeffic
 \label{prop:spline}
 Let $g \in C^2[x_k, x_k + h]$ with $M_2 = \max |g''|$ on the bin, and let $x$ be uniform on the bin.
 \begin{enumerate}
-    \item[(a)] A piecewise-constant table returning $g(x_k)$ has mean error $\mathbb{E}[g(x) - g(x_k)] = \tfrac{1}{2} g'(x_k)\, h + O(h^2)$.
-    \item[(a$'$)] Returning the midpoint value $g(x_k + h/2)$ instead has mean error $\tfrac{1}{24} g''(x_k)\, h^2 + O(h^3)$, and the same worst-case error $\tfrac12 |g'| h + O(h^2)$ as (a).
+    \item[(a)] A piecewise-constant table returning $g(x_k)$ has worst-case error $|g'(x_k)|\, h + O(h^2)$ and mean error $\mathbb{E}[g(x) - g(x_k)] = \tfrac{1}{2} g'(x_k)\, h + O(h^2)$.
+    \item[(a$'$)] Returning the midpoint value $g(x_k + h/2)$ halves the worst-case error to $\tfrac12 |g'(x_k)|\, h + O(h^2)$ and reduces the mean error to at most $M_2 h^2 / 24$ in magnitude ($\tfrac{1}{24} g'' h^2$ when $g''$ is constant).
     \item[(b)] The line $p_k$ through $g$ at the Chebyshev nodes $x_k + \tfrac{2 \pm \sqrt{2}}{4}h$ satisfies $|g(x) - p_k(x)| \le M_2 h^2 / 16$, and its mean error is at most $M_2 h^2/16$ in magnitude ($-g'' h^2/48$ when $g''$ is constant).
 \end{enumerate}
 \end{proposition}
@@ -311,7 +311,7 @@ The proof is in Appendix~\ref{app:proofs}.
 \protocolbox{Protocol $\Pi_{\text{Gate}}$: degree-2 spline gate}{prot:gate}{
 \textbf{Parameters.} Pieces $[a_i, a_{i+1})$, $i < m$, with public coefficient vectors $A_i \in \mathbb{Z}^3$; index width $k$ (input bits $+$ index fraction bits); polynomial scale $f_{\text{poly}}$.
 
-\textbf{Offline (dealer).} Sample $r \leftarrow \Zring$ per element. Let $r_k = (r \gg s_{\text{idx}}) \bmod 2^k$ and $r_p = (r \gg s_{\text{poly}}) \bmod 2^{f_{\text{poly}}}$. Generate a leaf-folded vector DCF key pair $(K_0, K_1) \leftarrow \mathsf{vDCF.Gen}(r_k, \rho, k)$ with $\rho = (1, -r_p, r_p^2)$, and give $(K_b, \share{r}_b)$ to party $b$.
+\textbf{Offline (dealer).} Sample $r \leftarrow \Zring$ per element. Let $r_k = (r \gg s_{\text{idx}}) \bmod 2^k$ and $r_p = (r \gg s_{\text{poly}}) \bmod 2^{f_{\text{poly}}}$. Generate a leaf-folded vector DCF key pair $(K_0, K_1) \leftarrow \mathsf{vDCF.Gen}(r_k, \rho, k)$ with $\rho = (1, -r_p, r_p^2)$, and give $(K_b, \share{r}_b, \share{\rho}_b)$ to party $b$.
 
 \textbf{Online.}
 \begin{enumerate}
@@ -464,7 +464,7 @@ The \texttt{fss} power gates saturate above $2^{16}$, and its activation gates f
 \paragraph{Whole decoder models.}
 We run SmolLM2-135M (\res{LlmSmolLayers} layers) and Qwen3-0.6B (\res{LlmQwenLayers} layers) end to end, including the final norm and the LM head, on \res{LlmSmolWindows} disjoint 128-token windows of WikiText-2 under every preset, and open the hidden state after each layer for measurement.
 Figure~\ref{fig:depth} shows the per-layer NMAE and Table~\ref{tab:llm} the next-token metrics: top-1 agreement with the plaintext model, mean KL divergence from the plaintext next-token distribution, and perplexity, together with the growth exponent $\gamma$ and the systematic share of the last layer's error (\S\ref{sec:bias}).
-The controls \texttt{sigma\_mid} and \texttt{fss\_ars} run alongside the presets.
+The controls \texttt{sigma\_mid}, \texttt{sigma\_big} and \texttt{fss\_ars} run alongside the presets.
 % PILOT (2026-11-12, SmolLM2-135M, 8 windows x 64 tokens, 512 positions; not
 % a result). top-1 / last-layer NMAE / systematic share:
 %   fss 99.8% / 2.0e-3 / 10%;  sigma 97.9% / 2.3e-2 / 28%;
@@ -677,7 +677,7 @@ On a command from both parties, $\mathcal{F}_{\text{dealer}}$ samples fresh rand
     \item \texttt{(Triple, shape)}: $A, B \leftarrow \Zring^{\text{shape}}$, $C = AB$; shares of $A, B, C$.
     \item \texttt{(TruncMask, $\ell, m$)}: $r \leftarrow \Zring$; shares of $r$ and $\lfloor (r \bmod 2^\ell)/2^m \rfloor$.
     \item \texttt{(DCF, $n$, $\beta$)}: $r \leftarrow \Zring$; shares of $r$ and $\mathsf{DCF.Gen}(r \bmod 2^n, \beta)$.
-    \item \texttt{(Gate, $k$, $s_{\text{idx}}$, $s_{\text{poly}}$)}: $r \leftarrow \Zring$; shares of $r$ and $\mathsf{vDCF.Gen}(r_k, (1, -r_p, r_p^2), k)$.
+    \item \texttt{(Gate, $k$, $s_{\text{idx}}$, $s_{\text{poly}}$)}: $r \leftarrow \Zring$, $\rho = (1, -r_p, r_p^2)$; shares of $r$, $\rho$ and $\mathsf{vDCF.Gen}(r_k, \rho, k)$.
 \end{itemize}
 \end{minipage}%
 }
@@ -687,14 +687,14 @@ On a command from both parties, $\mathcal{F}_{\text{dealer}}$ samples fresh rand
 
 \begin{proof}[Proof of Theorem~\ref{thm:gate}]
 Fix the corrupted party $b$ and an input $x$ with shares $\share{x}_0, \share{x}_1$.
-Party $b$'s view is $V = (\share{x}_b, \share{r}_b, K_b, \hat{x})$ with $\hat{x} = x + r$; everything else it computes is a deterministic function of $V$.
-The simulator $\mathcal{S}$, given $\share{x}_b$ and the public parameters, outputs $(\share{x}_b, \rho_b, \mathsf{Sim}_{\mathsf{vDCF}}(1^\lambda, b, k, 3), c)$ with $\rho_b, c$ uniform in $\Zring$ and $\mathsf{Sim}_{\mathsf{vDCF}}$ the key simulator of Boyle et al.~\cite{boyle2021fss}.
+Party $b$'s view is $V = (\share{x}_b, \share{r}_b, \share{\rho}_b, K_b, \hat{x})$ with $\hat{x} = x + r$; everything else it computes is a deterministic function of $V$.
+The simulator $\mathcal{S}$, given $\share{x}_b$ and the public parameters, outputs $(\share{x}_b, \tilde{r}_b, \tilde{\rho}_b, \mathsf{Sim}_{\mathsf{vDCF}}(1^\lambda, b, k, 3), c)$ with $\tilde{r}_b \in \Zring$, $\tilde{\rho}_b \in \Zring^3$ and $c \in \Zring$ uniform, and $\mathsf{Sim}_{\mathsf{vDCF}}$ the key simulator of Boyle et al.~\cite{boyle2021fss}.
 
 \emph{Hybrid 1} replaces $K_b$ in the real view by $\mathsf{Sim}_{\mathsf{vDCF}}(1^\lambda, b, k, 3)$.
-A distinguisher between the real view and Hybrid~1 yields one against DCF key privacy: the reduction knows $x$, samples $r$ and $\share{r}_b$ itself, submits the threshold $r_k$ and payload $(1, -r_p, r_p^2)$ to the DCF challenger, and assembles $V$ from the challenge key and its own values.
-The reduction chooses $(\alpha, \beta)$ as a function of $r$, which key privacy permits: it holds for every threshold and payload, so it holds given any information about them, here $\share{r}_b$ and $\hat{x}$.
+A distinguisher between the real view and Hybrid~1 yields one against DCF key privacy: the reduction knows $x$, samples $r$, $\share{r}_b$ and $\share{\rho}_b$ itself, submits the threshold $r_k$ and payload $(1, -r_p, r_p^2)$ to the DCF challenger, and assembles $V$ from the challenge key and its own values.
+The reduction chooses $(\alpha, \beta)$ as a function of $r$, which key privacy permits: it holds for every threshold and payload, so it holds given any information about them, here $(\share{r}_b, \share{\rho}_b, \hat{x})$.
 
-\emph{Hybrid 2} is the simulator's output. In Hybrid~1 the key is independent of $r$, and $(\share{r}_b, \hat{x}) = (\share{r}_b, x + \share{r}_b + \share{r}_{1-b})$ with $\share{r}_{1-b}$ uniform and unseen, so the pair is uniform on $\Zring^2$ and independent of $x$: Hybrid~1 and Hybrid~2 are identically distributed.
+\emph{Hybrid 2} is the simulator's output. In Hybrid~1 the key is independent of $r$, and $(\share{r}_b, \share{\rho}_b, \hat{x}) = (\share{r}_b, \rho - \share{\rho}_{1-b}, x + \share{r}_b + \share{r}_{1-b})$ with $(\share{r}_{1-b}, \share{\rho}_{1-b})$ uniform on $\Zring \times \Zring^3$ and unseen, so the tuple is uniform on $\Zring \times \Zring^3 \times \Zring$ and independent of $x$: Hybrid~1 and Hybrid~2 are identically distributed.
 
 Correctness of the output shares is Lemma~\ref{lem:gate}.
 A deferred output shift is a local relabelling of scale, and a standalone truncation is a call to the truncation functionality.

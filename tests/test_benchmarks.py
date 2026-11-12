@@ -1854,10 +1854,10 @@ def test_dealer_tables_reports_recorded_prg_names(tmp_path, monkeypatch):
     }
     sample = {
         "_env": env,
-        "default/tiny": {
+        "fss/bert_base": {
             "secure": {
                 "_env": env,
-                "gen_s": 0.5,
+                "gen_s": 0.42,
                 "bundle_mb_1p": 10.0,
                 "key_mb_1p_l128": 1.0,
                 "setup_mb_1p": 2.0,
@@ -1868,10 +1868,12 @@ def test_dealer_tables_reports_recorded_prg_names(tmp_path, monkeypatch):
             }
         },
     }
+    monkeypatch.setattr(mt, "MACROS", {})
     md = mt.dealer_tables(sample)
     assert md is not None
     assert "AES-128-NI" in md
     assert "SipHash-2-4" not in md
+    assert mt.MACROS["BertBaseFssBlockOfflineS"] == "0.42"
 
 
 def test_launcher_forwards_large_timeout_to_tcp_comm():

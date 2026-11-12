@@ -42,7 +42,7 @@ local,lan,wan`) use `prix.run(network=...)` (the TCP transport's emulation),
 which applies to the dealer's transfer and the online phase alike.
 
 Usage:
-  python benchmarks/benchmark_dealer.py --modes default,sigma \
+  python benchmarks/benchmark_dealer.py --modes fss,sigma \
     --models bert_base --n 3
 """
 
@@ -210,7 +210,7 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument(
-        "--modes", default="default,fss,fusefss,sigma,wave,curl,shaft,crypten"
+        "--modes", default="fss,fusefss,sigma,wave,curl,shaft,crypten"
     )
     ap.add_argument("--models", default="bert_base,gpt2_64")
     ap.add_argument(

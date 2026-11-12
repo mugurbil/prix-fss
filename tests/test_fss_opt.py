@@ -720,8 +720,8 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                 if name != "fss":
                     for k, v in ABLATION_VARIANTS[name][1].items():
                         setattr(prix.cfg, k, v)
-                prix.cfg.mpc.dealer = "simulated"
-                prix.cfg.mpc.simulated_dealer = True
+                    prix.cfg.mpc.dealer = "simulated"
+                    prix.cfg.mpc.simulated_dealer = True
                 got = prix.run(
                     _spline_boundary_party,
                     {"gelu": x},

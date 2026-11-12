@@ -124,12 +124,12 @@ def _hooked_forward(model, run):
         def hook(mod, inp, _out):
             x = inp[0].detach().double()
             if "RMS" in type(mod).__name__:
-                s, c = (x**2).mean(-1), x
+                s = (x**2).mean(-1)
             else:
-                s, c = x.var(-1, unbiased=False), x - x.mean(-1, keepdim=True)
+                s = x.var(-1, unbiased=False)
             rows, mx = norm_in.setdefault(idx, ([], 0.0))
             rows.append(s.reshape(-1).numpy())
-            norm_in[idx] = (rows, max(mx, float(c.abs().max())))
+            norm_in[idx] = (rows, max(mx, float(x.abs().max())))
 
         return hook
 
