@@ -94,6 +94,9 @@ _FSS_LUT = {
     "functions.silu.method": "bior",
     "functions.silu.bior_size_bits": 7,
     "functions.silu.lut_max_bits": 4,
+    "functions.reciprocal.method": "bior",
+    "functions.reciprocal.bior_size_bits": 10,
+    "functions.reciprocal.lut_max_bits": 6,
     "functions.inv_sqrt.method": "bior_scaled",
 }
 

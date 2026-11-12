@@ -180,6 +180,33 @@ def _tpu_chip_env(chip, port):
     }
 
 
+def _visible_cuda_devices():
+    """Return local CUDA GPU IDs as strings without initializing JAX."""
+    override = os.environ.get("PRIX_CUDA_DEVICES")
+    if override is not None:
+        return [g.strip() for g in override.split(",") if g.strip()]
+    vis = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if vis is not None:
+        items = [g.strip() for g in vis.split(",") if g.strip()]
+        return [
+            g for g in items if g not in ("-1", "NoDevFiles", "none", "None")
+        ]
+    suffixes = []
+    for p in glob.glob("/dev/nvidia[0-9]*"):
+        sfx = os.path.basename(p).removeprefix("nvidia")
+        if sfx.isdigit():
+            suffixes.append(sfx)
+    return sorted(suffixes, key=int)
+
+
+def _cuda_gpu_env(gpu_id):
+    """Return CUDA environment variables giving exclusive use of one GPU."""
+    return {
+        "JAX_PLATFORMS": "cuda,cpu",
+        "CUDA_VISIBLE_DEVICES": str(gpu_id),
+    }
+
+
 _CPU_ENV = {"JAX_PLATFORMS": "cpu"}
 
 
@@ -207,9 +234,12 @@ def _plan_devices(device, world_size):
         else None.
       - "tpu": party r gets chip r; parties beyond the chip count fall back to
         CPU.
+      - "cuda": when at least `world_size` GPUs are visible, pin party r to
+        GPU r via CUDA_VISIBLE_DEVICES; otherwise returns None so single-GPU
+        hosts keep sharing one GPU.
       - "cpu": every process runs on CPU (JAX_PLATFORMS=cpu).
       - a list/tuple with one entry per party, each "tpu:<chip>", "tpu" (next
-        free chip) or "cpu".
+        free chip), "cuda:<id>", "cuda" (next free GPU) or "cpu".
       - any other string (e.g. "cuda:0"): passed through unchanged
         (returns None).
     """
@@ -246,29 +276,56 @@ def _plan_devices(device, world_size):
                 f"PriX: {n_chips} TPU chip(s) for {world_size} parties; "
                 f"parties {list(range(n_chips, world_size))} run on CPU."
             )
+    elif str(device).lower() == "cuda":
+        gpus = _visible_cuda_devices()
+        if len(gpus) < world_size:
+            return None
+        specs = [f"cuda:{gpus[r]}" for r in range(world_size)]
     elif str(device).lower() == "cpu":
         return [("cpu", dict(_CPU_ENV))] * world_size, dict(_CPU_ENV)
     else:
         return None
 
-    used = {int(s.split(":", 1)[1]) for s in specs if s.startswith("tpu:")}
-    ports = iter(_free_ports(world_size))
+    used_tpu = {int(s.split(":", 1)[1]) for s in specs if s.startswith("tpu:")}
+    used_cuda = {s.split(":", 1)[1] for s in specs if s.startswith("cuda:")}
+    free_cuda = None
+    has_tpu = any(s == "tpu" or s.startswith("tpu:") for s in specs)
+    ports = iter(_free_ports(world_size)) if has_tpu else None
     plan = []
     for s in specs:
         if s == "tpu":
-            chip = next(c for c in itertools.count() if c not in used)
-            used.add(chip)
+            chip = next(c for c in itertools.count() if c not in used_tpu)
+            used_tpu.add(chip)
             s = f"tpu:{chip}"
+        elif s == "cuda":
+            if free_cuda is None:
+                free_cuda = iter(
+                    g for g in _visible_cuda_devices() if g not in used_cuda
+                )
+            try:
+                gpu_id = next(free_cuda)
+            except StopIteration:
+                raise ValueError(
+                    "not enough visible CUDA GPUs for all parties in "
+                    f"device={specs}"
+                ) from None
+            used_cuda.add(gpu_id)
+            s = f"cuda:{gpu_id}"
         if s.startswith("tpu:"):
             plan.append(
                 ("tpu:0", _tpu_chip_env(int(s.split(":", 1)[1]), next(ports)))
             )
+        elif s.startswith("cuda:"):
+            gpu_id = s.split(":", 1)[1]
+            if not gpu_id:
+                raise ValueError(f"empty CUDA device id in {s!r}")
+            plan.append(("cuda:0", _cuda_gpu_env(gpu_id)))
         elif s == "cpu":
             plan.append(("cpu", dict(_CPU_ENV)))
         else:
             raise ValueError(
-                f"per-party device must be 'tpu', 'tpu:<chip>' or 'cpu', "
-                f"got {s!r}"
+                "per-party device must be 'tpu', 'tpu:<chip>', 'cuda', "
+                f"'cuda:<id>' or 'cpu', got {s!r}"
             )
     chips = [
         e["TPU_VISIBLE_CHIPS"] for _, e in plan if "TPU_VISIBLE_CHIPS" in e
@@ -276,6 +333,15 @@ def _plan_devices(device, world_size):
     if len(chips) != len(set(chips)):
         raise ValueError(
             f"two parties were assigned the same TPU chip: {specs}"
+        )
+    gpus = [
+        e["CUDA_VISIBLE_DEVICES"]
+        for _, e in plan
+        if "CUDA_VISIBLE_DEVICES" in e
+    ]
+    if len(gpus) != len(set(gpus)):
+        raise ValueError(
+            f"two parties were assigned the same CUDA GPU: {specs}"
         )
     if chips and _jax_backend_initialized():
         import jax
@@ -287,7 +353,7 @@ def _plan_devices(device, world_size):
                 "chips. Restart the runtime and launch PriX before running "
                 "any JAX code, or pass device='cpu'."
             )
-    return plan, dict(_CPU_ENV)
+    return plan, _default_helper_env()
 
 
 def _apply_process_env(env):

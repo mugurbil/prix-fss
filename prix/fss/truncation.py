@@ -13,14 +13,20 @@ import numpy as np
 
 from prix import ringprobe
 import prix.communicator as comm
+from prix.fss.primitives import _SEED_MASK
 from prix.fss.primitives import DATATYPE
 from prix.fss.primitives import _aes128_dcf_eval_arith_jax
 from prix.fss.primitives import _aes128_dcf_gen_arith_jax
+from prix.fss.primitives import _bit_at_u32
+from prix.fss.primitives import _chacha_block
+from prix.fss.primitives import _chacha_rounds
 from prix.fss.primitives import _cw_pack
-from prix.fss.primitives import _cw_unpack
 from prix.fss.primitives import _fss_jit
+from prix.fss.primitives import _lane_select
 from prix.fss.primitives import _prg4
 from prix.fss.primitives import _smask
+from prix.fss.primitives import _u64
+from prix.fss.primitives import _u64_to_u32_pair
 from prix.fss.primitives import _use_aes_fss
 from prix.fss.primitives import seed_from_raw
 from prix.random import _prg_raw
@@ -52,8 +58,14 @@ def _dcf_gen_arith_xla_jit(
         alpha_i = (alpha >> shift) & jnp.uint64(1)
         go_right = alpha_i == jnp.uint64(1)
 
-        s0L, t0L, v0L, s0R, t0R, v0R = _prg4(s0, True)
-        s1L, t1L, v1L, s1R, t1R, v1R = _prg4(s1, True)
+        s01 = jnp.stack([s0, s1], axis=1)
+        sL, tL, vL, sR, tR, vR = _prg4(s01, True)
+        s0L, s1L = sL[:, 0], sL[:, 1]
+        s0R, s1R = sR[:, 0], sR[:, 1]
+        t0L, t1L = tL[0], tL[1]
+        t0R, t1R = tR[0], tR[1]
+        v0L, v1L = vL[0], vL[1]
+        v0R, v1R = vR[0], vR[1]
 
         s_lose_0 = jnp.where(go_right, s0L, s0R)
         s_lose_1 = jnp.where(go_right, s1L, s1R)
@@ -166,35 +178,63 @@ def _dcf_eval_arith_xla_jit(
     nbits_i32: jnp.ndarray,
 ):
     pid = jnp.asarray(party_id, dtype=jnp.int32)
-    s = _smask(s_init, True)
-    t = jnp.full_like(x, pid.astype(jnp.uint64))
-    acc = jnp.zeros(x.shape, dtype=DATATYPE)
     nb = jnp.asarray(nbits_i32, dtype=jnp.int32)
+    nb_u = nb.astype(jnp.uint32)
+    rounds = _chacha_rounds()
+    one = jnp.uint64(1)
+    zero = jnp.uint64(0)
+    one32 = jnp.uint32(1)
+    zero32 = jnp.uint32(0)
+
+    s0_lo = jnp.broadcast_to(s_init[0] & _SEED_MASK, x.shape) | (
+        pid.astype(jnp.uint64) & one
+    )
+    s0_hi = jnp.broadcast_to(s_init[1], x.shape)
+    st = _lane_select(s0_lo, s0_hi)
+    acc = jnp.zeros(x.shape, dtype=DATATYPE)
+    x_lo32, x_hi32 = _u64_to_u32_pair(x)
 
     def body(i, carry):
-        s, t, acc = carry
-        shift = jnp.minimum(
-            (nb - jnp.int32(1) - i).astype(jnp.uint64), jnp.uint64(63)
-        )
-        x_i = (x >> shift) & jnp.uint64(1)
-        go_right = x_i == jnp.uint64(1)
+        st, acc = carry
+        lo = st[0]
+        t32 = lo.astype(jnp.uint32) & one32
+        t_mask = zero - t32.astype(jnp.uint64)
+        shift32 = (nb_u - one32 - i.astype(jnp.uint32)) & jnp.uint32(63)
+        x_i32 = _bit_at_u32(x_lo32, x_hi32, shift32)
+        r_m32 = zero32 - x_i32
+        l_m32 = ~r_m32
 
-        sL, tL, vL, sR, tR, vR = _prg4(s, True)
-        s_cw, t_cw_L, t_cw_R = _cw_unpack(cw_pad[i], True)
+        w = _chacha_block(st, 0x50524734, rounds)
+        w_s_lo = (w[0] & l_m32) | (w[4] & r_m32)
+        w_s_hi = (w[1] & l_m32) | (w[5] & r_m32)
+        w_s2_lo = (w[2] & l_m32) | (w[6] & r_m32)
+        w_s2_hi = (w[3] & l_m32) | (w[7] & r_m32)
+        w_t = (w[8] & l_m32) | (w[9] & r_m32)
+        w_v_lo = (w[10] & l_m32) | (w[12] & r_m32)
+        w_v_hi = (w[11] & l_m32) | (w[13] & r_m32)
+
+        s_nr_lo = _u64(w_s_lo, w_s_hi) & _SEED_MASK
+        s_nr_hi = _u64(w_s2_lo, w_s2_hi)
+        t_nr32 = w_t & one32
+        v_raw = jax.lax.bitcast_convert_type(_u64(w_v_lo, w_v_hi), DATATYPE)
+
+        cw_lo = cw_pad[i, 0]
+        cw_hi = cw_pad[i, 1]
+        t_cw32 = (cw_lo.astype(jnp.uint32) >> x_i32) & one32
         v_cw = v_cw_pad[i]
 
-        s_next_raw = jnp.where(go_right, sR, sL)
-        t_next_raw = jnp.where(go_right, tR, tL)
-        v_raw = jnp.where(go_right, vR, vL)
-        t_cw = jnp.where(go_right, t_cw_R, t_cw_L)
+        acc = acc + (v_raw + jnp.where(t32 == one32, v_cw, jnp.int64(0)))
+        s_next_lo = s_nr_lo ^ ((cw_lo & _SEED_MASK) & t_mask)
+        s_next_hi = s_nr_hi ^ (cw_hi & t_mask)
+        t_next32 = t_nr32 ^ (t32 & t_cw32)
+        st_next = _lane_select(
+            s_next_lo | t_next32.astype(jnp.uint64), s_next_hi
+        )
+        return st_next, acc
 
-        acc = acc + (v_raw + jnp.where(t == jnp.uint64(1), v_cw, jnp.int64(0)))
-        s_next = s_next_raw ^ jnp.where(t == jnp.uint64(1), s_cw, jnp.uint64(0))
-        t_next = t_next_raw ^ (t & t_cw)
-        return s_next, t_next, acc
-
-    _, t_end, acc = jax.lax.fori_loop(jnp.int32(0), nb, body, (s, t, acc))
-    acc = acc + jnp.where(t_end == jnp.uint64(1), g_cw, jnp.int64(0))
+    st_end, acc = jax.lax.fori_loop(jnp.int32(0), nb, body, (st, acc))
+    t_end = st_end[0] & one
+    acc = acc + jnp.where(t_end == one, g_cw, jnp.int64(0))
     return jnp.where(pid == 1, -acc, acc)
 
 

@@ -84,6 +84,61 @@ class TestPlanDevices(unittest.TestCase):
         self.assertEqual(plan, [("cpu", {"JAX_PLATFORMS": "cpu"})] * 2)
         self.assertEqual(helper_env, {"JAX_PLATFORMS": "cpu"})
 
+    def test_cuda_auto_and_list_placement(self):
+        with mock.patch.dict(
+            os.environ, {"PRIX_TPU_CHIPS": "0", "PRIX_CUDA_DEVICES": "0,1"}
+        ):
+            plan, helper_env = launcher._plan_devices("cuda", 2)
+        self.assertEqual([d for d, _ in plan], ["cuda:0", "cuda:0"])
+        self.assertEqual(
+            [e["CUDA_VISIBLE_DEVICES"] for _, e in plan], ["0", "1"]
+        )
+        self.assertEqual(
+            [e["JAX_PLATFORMS"] for _, e in plan], ["cuda,cpu", "cuda,cpu"]
+        )
+        self.assertEqual(helper_env, {"JAX_PLATFORMS": "cpu"})
+
+        with mock.patch.dict(
+            os.environ, {"PRIX_TPU_CHIPS": "0", "PRIX_CUDA_DEVICES": "0"}
+        ):
+            self.assertIsNone(launcher._plan_devices("cuda", 2))
+        with mock.patch.dict(
+            os.environ, {"PRIX_TPU_CHIPS": "0", "PRIX_CUDA_DEVICES": ""}
+        ):
+            self.assertIsNone(launcher._plan_devices("cuda", 2))
+
+        with mock.patch.dict(
+            os.environ, {"CUDA_VISIBLE_DEVICES": "-1, 3, 5, NoDevFiles"}
+        ):
+            os.environ.pop("PRIX_CUDA_DEVICES", None)
+            self.assertEqual(launcher._visible_cuda_devices(), ["3", "5"])
+
+        plan, _ = launcher._plan_devices(["cuda:2", "cuda:3"], 2)
+        self.assertEqual([d for d, _ in plan], ["cuda:0", "cuda:0"])
+        self.assertEqual(
+            [e["CUDA_VISIBLE_DEVICES"] for _, e in plan], ["2", "3"]
+        )
+
+        with mock.patch.dict(
+            os.environ, {"PRIX_TPU_CHIPS": "0", "PRIX_CUDA_DEVICES": "0,2,3"}
+        ):
+            plan, _ = launcher._plan_devices(["cuda:2", "cuda"], 2)
+        self.assertEqual(
+            [e["CUDA_VISIBLE_DEVICES"] for _, e in plan], ["2", "0"]
+        )
+
+        plan, _ = launcher._plan_devices(["cuda:0", "cpu"], 2)
+        self.assertEqual([d for d, _ in plan], ["cuda:0", "cpu"])
+        self.assertEqual(plan[1], ("cpu", {"JAX_PLATFORMS": "cpu"}))
+
+        with self.assertRaises(ValueError):
+            launcher._plan_devices(["cuda:1", "cuda:1"], 2)
+        with mock.patch.dict(
+            os.environ, {"PRIX_TPU_CHIPS": "0", "PRIX_CUDA_DEVICES": "0"}
+        ):
+            with self.assertRaises(ValueError):
+                launcher._plan_devices(["cuda:0", "cuda"], 2)
+
 
 def _backend_and_sum():
     import jax

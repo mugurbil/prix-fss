@@ -2,13 +2,13 @@
 # GeLU, SiLU, erf, sigmoid, tanh and softmax's exp are 1-round FuseFSS
 # degree-2 spline gates (16 intervals, 8 B/elem online) whose output shift is
 # deferred into the next product (spline_defer_shift) and which read the
-# producing matmul's untruncated output (matmul_defer_shift). Reciprocal, log,
-# sqrt and trigonometry are first-order Chebyshev-node spline LUTs with
-# Wave's Grotto DPF + arithmetic DCF indexing and deferred output shift
-# (bior_scale_bits: 12, bior_defer_shift: True); inv_sqrt is a 2-round
-# saturating spline gate on the exact 2^-f grid (391 pieces, 16 B/elem
-# online); products use [EGK+20] TruncPr; comparisons are 48-bit DPF/DCF
-# (fss_bits: 48).
+# producing matmul's untruncated output (matmul_defer_shift). Log, sqrt and
+# trigonometry are first-order Chebyshev-node spline LUTs with Wave's Grotto
+# DPF + arithmetic DCF indexing and deferred output shift (bior_scale_bits: 12,
+# bior_defer_shift: True); reciprocal and inv_sqrt are 2-round saturating
+# spline gates on the exact 2^-f grid (16 B/elem online; reciprocal keeps f+14
+# bits, or f+12 for softmax's denominator, inv_sqrt keeps f+14 bits); products
+# use [EGK+20] TruncPr; comparisons are 48-bit DPF/DCF (fss_bits: 48).
 encoder:
   precision_bits: 16
   truncation: "egk"
@@ -40,10 +40,10 @@ functions:
     bior_size_bits: 8
     lut_max_bits: 6
   reciprocal:
-    method: "bior"
+    method: "fusefss"
     all_pos: True
-    bior_size_bits: 10
     lut_max_bits: 6
+    spline_input_bits: 30
   sqrt:
     method: "bior"
     bior_size_bits: 6

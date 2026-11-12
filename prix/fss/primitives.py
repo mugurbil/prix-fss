@@ -89,6 +89,7 @@ def reveal_packed_bits(bit_share, async_op: bool = False):
 # "expand 16-byte k" constants) or hardware AES-NI.
 # ------------------------------------------------------------------------------
 _SEED_MASK = np.uint64(0xFFFFFFFFFFFFFFFC)
+_SEED_MASK_U32 = np.uint32(0xFFFFFFFC)
 _TAU = (0x61707865, 0x3120646E, 0x79622D36, 0x6B206574)  # "expand 16-byte k"
 
 # ------------------------------------------------------------------------------
@@ -291,6 +292,28 @@ def _chacha_block(seed, nonce: int, rounds: int):
 
 def _u64(w_lo, w_hi):
     return w_lo.astype(jnp.uint64) | (w_hi.astype(jnp.uint64) << jnp.uint64(32))
+
+
+def _u64_to_u32_pair(a):
+    """Splits a uint64/int64 array into `(lo32, hi32)` uint32 arrays."""
+    a_u = jax.lax.bitcast_convert_type(jnp.asarray(a), jnp.uint64)
+    return a_u.astype(jnp.uint32), (a_u >> jnp.uint64(32)).astype(jnp.uint32)
+
+
+def _bit_at_u32(x_lo32, x_hi32, shift):
+    """Extracts bit `shift` (in `[0, 63]`) from `(lo32, hi32)` as uint32."""
+    if isinstance(shift, int):
+        if shift < 32:
+            if shift == 0:
+                return x_lo32 & jnp.uint32(1)
+            return (x_lo32 >> jnp.uint32(shift)) & jnp.uint32(1)
+        sh = shift - 32
+        if sh == 0:
+            return x_hi32 & jnp.uint32(1)
+        return (x_hi32 >> jnp.uint32(sh)) & jnp.uint32(1)
+    sh = jnp.asarray(shift, dtype=jnp.uint32)
+    word = jnp.where(sh >= jnp.uint32(32), x_hi32, x_lo32)
+    return (word >> (sh & jnp.uint32(31))) & jnp.uint32(1)
 
 
 def _lane_select(lo, hi):

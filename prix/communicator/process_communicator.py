@@ -18,6 +18,8 @@ import numpy as np
 from .communicator import AsyncCommHandle
 from .communicator import Communicator
 from .communicator import _logging
+from .tcp_communicator import _is_non_cpu_jax_array
+from .tcp_communicator import _reduce_2p_on_device
 
 _SHM_MSG = struct.Struct("<BIII")  # kind, seq_id, slot, n_elements
 _SHM_DATA = 0
@@ -488,10 +490,15 @@ class InProcessCommunicator(Communicator):
     @_logging
     def all_reduce(self, array, op="sum", batched=False, async_op=False):
         """Reduces array data across all parties; all get the final result."""
+        raw = (
+            [a.share if hasattr(a, "share") else a for a in array]
+            if batched
+            else (array.share if hasattr(array, "share") else array)
+        )
         if batched:
             payload = self._to_transport_batch(array)
         else:
-            payload = self._to_transport(array)
+            payload = self._to_transport(raw)
 
         # The shared-memory path is chosen only from symmetric data (op, dtype,
         # size), so both parties always take the same path for the same
@@ -503,6 +510,7 @@ class InProcessCommunicator(Communicator):
         ):
             peer = 1 - self.rank
             parts = payload if batched else [payload]
+            raw_parts = raw if batched else [raw]
             total_n = sum(int(p.size) for p in parts)
             seq_id = self._next_seq_id()
             self._shm.send(seq_id, [p.reshape(-1) for p in parts], total_n)
@@ -522,12 +530,16 @@ class InProcessCommunicator(Communicator):
                     sz = int(p.size)
                     o = other[offset : offset + sz].reshape(p.shape)
                     offset += sz
-                    res = p + o if op == "sum" else p ^ o
-                    out.append(
-                        self._from_transport(
-                            res, device=devices[k] if batched else devices
+                    rk = raw_parts[k]
+                    if _is_non_cpu_jax_array(rk):
+                        out.append(_reduce_2p_on_device(rk, o, op))
+                    else:
+                        res = p + o if op == "sum" else p ^ o
+                        out.append(
+                            self._from_transport(
+                                res, device=devices[k] if batched else devices
+                            )
                         )
-                    )
                 return out if batched else out[0]
 
             if async_op:

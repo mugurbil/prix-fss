@@ -55,7 +55,7 @@ _MAX_MESSAGE = int(os.environ.get("PRIX_MAX_MESSAGE_BYTES", str(4 << 30)))
 _MAX_PEER_BUFFER = int(
     os.environ.get("PRIX_MAX_PEER_BUFFER_BYTES", str(16 << 30))
 )
-_RECV_CHUNK = 1 << 20  # frame buffers grow as data arrives, never ahead of it
+_RECV_CHUNK = 16 << 20  # frame buffers grow as data arrives, never ahead of it
 _MIN_SESSION_LEN = 16
 
 
@@ -399,6 +399,33 @@ class _Peer:
     def pending_tls(self):
         """Return whether the TLS socket has buffered unread bytes."""
         return isinstance(self.sock, ssl.SSLSocket) and self.sock.pending() > 0
+
+
+def _is_non_cpu_jax_array(a):
+    """Return True if `a` is a JAX array residing on a non-CPU device."""
+    if not isinstance(a, jax.Array):
+        return False
+    return any(d.platform != "cpu" for d in a.devices())
+
+
+@jax.jit
+def _dev_add2_jit(a, b):
+    return a + b
+
+
+@jax.jit
+def _dev_xor2_jit(a, b):
+    return a ^ b
+
+
+def _reduce_2p_on_device(local_jax, peer_np, op: str):
+    """Move peer NumPy payload to `local_jax.sharding` and reduce on device."""
+    peer_dev = jax.device_put(peer_np, local_jax.sharding)
+    if op == "sum":
+        return _dev_add2_jit(local_jax, peer_dev)
+    if op in ("xor", "bxor"):
+        return _dev_xor2_jit(local_jax, peer_dev)
+    raise NotImplementedError(f"Unsupported reduction op: {op}")
 
 
 class TCPCommunicator(PeerCommunicator):
@@ -896,6 +923,11 @@ class TCPCommunicator(PeerCommunicator):
     @_logging
     def all_reduce(self, array, op="sum", batched=False, async_op=False):
         """Reduce array data across all parties and return to all."""
+        raw = (
+            [a.share if hasattr(a, "share") else a for a in array]
+            if batched
+            else (array.share if hasattr(array, "share") else array)
+        )
         payload = self._host_payload(array, batched)
         seq_id = self._next_seq_id()
         for dst in range(self.world_size):
@@ -907,8 +939,29 @@ class TCPCommunicator(PeerCommunicator):
             if batched
             else self._get_device(array)
         )
+        fast_2p = self.world_size == 2 and op in ("sum", "xor", "bxor")
 
         def _do_wait():
+            if fast_2p:
+                peer_payload = self._recv_msg(
+                    1 - self.rank, self.rank, tag=seq_id
+                )
+                if batched:
+                    return [
+                        _reduce_2p_on_device(raw[k], peer_payload[k], op)
+                        if _is_non_cpu_jax_array(raw[k])
+                        else self._device_put(
+                            self._np_reduce([payload[k], peer_payload[k]], op),
+                            devices[k],
+                        )
+                        for k in range(len(payload))
+                    ]
+                if _is_non_cpu_jax_array(raw):
+                    return _reduce_2p_on_device(raw, peer_payload, op)
+                return self._device_put(
+                    self._np_reduce([payload, peer_payload], op), devices
+                )
+
             received = [
                 payload
                 if r == self.rank

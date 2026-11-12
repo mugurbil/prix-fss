@@ -10,6 +10,7 @@
 import os
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 from scipy.special import erf
@@ -484,6 +485,43 @@ def _empty_fusefss_2f_party():
     )
 
 
+def _fss_reciprocal_and_max_party(x_np, s_np, a_np, b_np):
+    """Worker evaluating fss's reciprocal, softmax and fss_max_pairwise."""
+    c = prix.comm.get()
+    x = prix.array(x_np, src=0)
+    c.set_verbosity(True)
+    c.reset_communication_stats()
+    y_rec = x.reciprocal()
+    rec_rounds, rec_bytes = int(c.comm_rounds), int(c.comm_bytes)
+    c.set_verbosity(False)
+
+    s = prix.array(s_np, src=0)
+    c.set_verbosity(True)
+    c.reset_communication_stats()
+    y_sm = s.softmax(dim=-1)
+    sm_rounds = int(c.comm_rounds)
+    c.set_verbosity(False)
+
+    a = prix.array(a_np, src=0)
+    b = prix.array(b_np, src=1)
+    c.set_verbosity(True)
+    c.reset_communication_stats()
+    y_max = prix.fss.fss_max_pairwise(a, b)
+    max_rounds, max_bytes = int(c.comm_rounds), int(c.comm_bytes)
+    c.set_verbosity(False)
+
+    return {
+        "rec": (
+            rec_rounds,
+            rec_bytes,
+            int(y_rec.precision),
+            np.asarray(y_rec.reconstruct()),
+        ),
+        "sm": (sm_rounds, np.asarray(y_sm.reconstruct())),
+        "max": (max_rounds, max_bytes, np.asarray(y_max.reconstruct())),
+    }
+
+
 class TestDefaultFSSOptimizations(unittest.TestCase):
     """Regression test suite for default, fss, and fss_lut optimizations."""
 
@@ -800,6 +838,77 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             np.testing.assert_allclose(
                 got, sm, atol=1e-3, err_msg=f"{dlr}/softmax"
             )
+
+    def test_fss_reciprocal_and_max_pairwise(self):
+        """Test fss's fusefss reciprocal, softmax, and 2-round pairwise max."""
+        rng = np.random.default_rng(17)
+        x_np = np.array(
+            [0.1, 0.25, 0.5, 1.0, 2.5, 10.0, 50.0, 100.0], dtype=np.float32
+        )
+        xq = np.round(x_np.astype(np.float64) * 2.0**16) / 2.0**16
+        rec_ref = 1.0 / np.minimum(xq, 64.0)
+        s_np = (rng.standard_normal((4, 128)) * 3.0).astype(np.float32)
+        sm_exp = np.exp(s_np.astype(np.float64) - s_np.max(-1, keepdims=True))
+        sm_ref = sm_exp / sm_exp.sum(-1, keepdims=True)
+        a_np = rng.uniform(-10.0, 10.0, size=(128,)).astype(np.float32)
+        b_np = rng.uniform(-10.0, 10.0, size=(128,)).astype(np.float32)
+        max_ref = np.maximum(a_np, b_np)
+
+        results = {}
+        for dlr in ("online", "simulated"):
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("fss")
+                prix.cfg.mpc.dealer = dlr
+                prix.cfg.mpc.simulated_dealer = dlr == "simulated"
+                r = prix.run(
+                    _fss_reciprocal_and_max_party,
+                    x_np,
+                    s_np,
+                    a_np,
+                    b_np,
+                    world_size=2,
+                    timeout=600,
+                )
+            results[dlr] = r
+            rec_r, rec_b, rec_prec, rec_got = r["rec"]
+            self.assertEqual(rec_r, 2, f"{dlr}/rec_rounds")
+            self.assertEqual(rec_b, 128, f"{dlr}/rec_bytes")
+            self.assertEqual(rec_prec, 30, f"{dlr}/rec_prec")
+            np.testing.assert_allclose(
+                rec_got,
+                rec_ref,
+                rtol=2e-4,
+                atol=2e-4,
+                err_msg=f"{dlr}/rec_val",
+            )
+
+            sm_r, sm_got = r["sm"]
+            self.assertEqual(sm_r, 20, f"{dlr}/sm_rounds")
+            np.testing.assert_allclose(
+                sm_got, sm_ref, atol=1e-2, err_msg=f"{dlr}/sm_val"
+            )
+            np.testing.assert_allclose(
+                sm_got.sum(-1), 1.0, atol=5e-3, err_msg=f"{dlr}/sm_sum"
+            )
+
+            max_r, max_b, max_got = r["max"]
+            self.assertEqual(max_r, 2, f"{dlr}/max_rounds")
+            self.assertEqual(max_b, 1040, f"{dlr}/max_bytes")
+            np.testing.assert_allclose(
+                max_got, max_ref, atol=2.0**-15, err_msg=f"{dlr}/max_val"
+            )
+
+        self.assertEqual(
+            results["online"]["rec"][:3], results["simulated"]["rec"][:3]
+        )
+        self.assertEqual(
+            results["online"]["max"][:2], results["simulated"]["max"][:2]
+        )
+        np.testing.assert_allclose(
+            results["online"]["max"][2],
+            results["simulated"]["max"][2],
+            atol=2.0**-15,
+        )
 
     def test_empty_spline_outputs_match_nonempty_precision(self):
         """Empty spline gates match non-empty precision & clamp out_bits."""
@@ -1741,6 +1850,173 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                     np.asarray(wins1[2][1]),
                     err_msg=f"{prg}/gw_dpf_cw w=2",
                 )
+
+                for r_v, n_v, nb_v in ((20, 16, 14), (40, 8, 47)):
+                    alpha_v = rng.randint(
+                        0, 1 << nb_v, size=n_v, dtype=np.uint64
+                    )
+                    beta_v = rng.randint(
+                        -(1 << 40), 1 << 40, size=(n_v, 3), dtype=np.int64
+                    )
+                    k0_v = jnp.asarray(
+                        (
+                            rng.randint(
+                                0, 2**31, size=(2, n_v), dtype=np.uint64
+                            )
+                            << np.uint64(32)
+                        )
+                        | rng.randint(0, 2**32, size=(2, n_v), dtype=np.uint64)
+                    )
+                    k1_v = jnp.asarray(
+                        (
+                            rng.randint(
+                                0, 2**31, size=(2, n_v), dtype=np.uint64
+                            )
+                            << np.uint64(32)
+                        )
+                        | rng.randint(0, 2**32, size=(2, n_v), dtype=np.uint64)
+                    )
+                    x_v = rng.randint(
+                        0, 1 << nb_v, size=(r_v, n_v), dtype=np.uint64
+                    )
+                    x_v[0] = alpha_v
+                    x_v[1] = (alpha_v - np.uint64(1)) & np.uint64(
+                        (1 << nb_v) - 1
+                    )
+                    cw_v, vcw_v, gcw_v = spline.vdcf_gen_jit(
+                        jnp.asarray(alpha_v),
+                        jnp.asarray(beta_v),
+                        k0_v,
+                        k1_v,
+                        nb_v,
+                    )
+                    d0_v = spline.vdcf_eval_jit(
+                        jnp.asarray(x_v), k0_v, cw_v, vcw_v, gcw_v, 0, nb_v
+                    )
+                    d1_v = spline.vdcf_eval_jit(
+                        jnp.asarray(x_v), k1_v, cw_v, vcw_v, gcw_v, 1, nb_v
+                    )
+                    got_v = np.asarray(d0_v, dtype=np.uint64) + np.asarray(
+                        d1_v, dtype=np.uint64
+                    )
+                    exp_v = (x_v < alpha_v[None, :])[..., None].astype(
+                        np.uint64
+                    ) * beta_v[None, :, :].astype(np.uint64)
+                    np.testing.assert_array_equal(
+                        got_v,
+                        exp_v,
+                        err_msg=f"{prg}/vdcf R={r_v} N={n_v} nbits={nb_v}",
+                    )
+
+                s_args = spline.spec_args(
+                    "gelu",
+                    {
+                        "degree": 2,
+                        "intervals": 16,
+                        "bound": 4.0,
+                        "input_bits": 7,
+                        "coeff_bits": 12,
+                        "frac_bits": 6,
+                        "poly_bits": 11,
+                    },
+                    16,
+                    30,
+                )
+                starts_sp, _, _, nb_sp, _ = spline.spec_from_args(*s_args)
+                W_sp, W_lo_sp, W_hi_sp, a_last_sp = spline._tables_cached(
+                    *s_args
+                )
+                shift_sp, poly_shift_sp, poly_nb_sp = (
+                    spline.poly_params_from_args(*s_args)
+                )
+                n_sp = 15
+                n_pad = 16
+                r_sp_p = rng.randint(
+                    -(1 << 22), 1 << 22, size=(n_pad,), dtype=np.int64
+                )
+                k0_sp_p = jnp.asarray(
+                    (
+                        rng.randint(0, 2**31, size=(2, n_pad), dtype=np.uint64)
+                        << np.uint64(32)
+                    )
+                    | rng.randint(0, 2**32, size=(2, n_pad), dtype=np.uint64)
+                )
+                k1_sp_p = jnp.asarray(
+                    (
+                        rng.randint(0, 2**31, size=(2, n_pad), dtype=np.uint64)
+                        << np.uint64(32)
+                    )
+                    | rng.randint(0, 2**32, size=(2, n_pad), dtype=np.uint64)
+                )
+                rho_sp_p, cw_sp_p, vcw_sp_p, gcw_sp_p = spline.spline_gen_jit(
+                    jnp.asarray(r_sp_p),
+                    k0_sp_p,
+                    k1_sp_p,
+                    nb_sp,
+                    3,
+                    shift_sp,
+                    poly_shift_sp,
+                    poly_nb_sp,
+                )
+                rho_m = rng.randint(
+                    -(1 << 40),
+                    1 << 40,
+                    size=rho_sp_p.shape,
+                    dtype=np.int64,
+                )
+                rho0_sp_p = jnp.asarray(
+                    np.asarray(rho_sp_p, dtype=np.int64) - rho_m
+                )
+                rho1_sp_p = jnp.asarray(rho_m)
+                xh_sp_p = rng.randint(
+                    -(1 << 22), 1 << 22, size=(n_pad,), dtype=np.int64
+                )
+                sp_tables = (
+                    jnp.asarray(starts_sp),
+                    jnp.asarray(W_sp),
+                    jnp.asarray(a_last_sp),
+                )
+                sp_w = (jnp.asarray(W_lo_sp), jnp.asarray(W_hi_sp))
+                for pid_s, rho_s_p, s_s_p in (
+                    (0, rho0_sp_p, k0_sp_p),
+                    (1, rho1_sp_p, k1_sp_p),
+                ):
+                    y_untiled = spline.spline_eval_jit(
+                        jnp.asarray(xh_sp_p),
+                        rho_s_p,
+                        s_s_p,
+                        cw_sp_p,
+                        vcw_sp_p,
+                        gcw_sp_p,
+                        *sp_tables,
+                        pid_s,
+                        nb_sp,
+                        shift_sp,
+                        *sp_w,
+                        poly_shift_sp,
+                        poly_nb_sp,
+                    )
+                    with mock.patch.object(spline, "_EVAL_LANES", 64):
+                        y_tiled = spline.spline_eval_jit(
+                            jnp.asarray(xh_sp_p[:n_sp]),
+                            rho_s_p[:n_sp],
+                            s_s_p[:, :n_sp],
+                            cw_sp_p[:, :, :n_sp],
+                            vcw_sp_p[:, :n_sp, :],
+                            gcw_sp_p[:n_sp, :, :],
+                            *sp_tables,
+                            pid_s,
+                            nb_sp,
+                            shift_sp,
+                            *sp_w,
+                            poly_shift_sp,
+                            poly_nb_sp,
+                        )
+                    np.testing.assert_array_equal(
+                        np.asarray(y_tiled),
+                        np.asarray(y_untiled[:n_sp]),
+                        err_msg=f"{prg}/spline_tiled pid={pid_s}",
+                    )
 
         # 3. 2-party end-to-end inv_sqrt under ChaCha12 (online & simulated).
         v_np = np.array(

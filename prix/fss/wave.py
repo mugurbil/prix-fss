@@ -18,12 +18,19 @@ import prix.communicator as comm
 from prix.config import cfg
 from prix.encoder import to_jax
 from prix.fss.comparisons import dpf_gen_jit
+from prix.fss.primitives import _SEED_MASK
 from prix.fss.primitives import DATATYPE
 from prix.fss.primitives import _aes128_grotto_parities_jax
+from prix.fss.primitives import _bit_at_u32
+from prix.fss.primitives import _chacha_block
+from prix.fss.primitives import _chacha_rounds
 from prix.fss.primitives import _cw_unpack
 from prix.fss.primitives import _fss_jit
+from prix.fss.primitives import _lane_select
 from prix.fss.primitives import _prg2
 from prix.fss.primitives import _smask
+from prix.fss.primitives import _u64
+from prix.fss.primitives import _u64_to_u32_pair
 from prix.fss.primitives import _use_aes_fss
 from prix.fss.primitives import seed_from_raw
 from prix.fss.truncation import dcf_eval_arith_jit
@@ -69,18 +76,24 @@ def _grotto_segment_parities_xla_jit(
     J: int,
     j_depth_i32: jnp.ndarray,
 ):
+    one = jnp.uint64(1)
+    zero = jnp.uint64(0)
+    one32 = jnp.uint32(1)
+    zero32 = jnp.uint32(0)
+    rounds = _chacha_rounds()
+
     s_tree = _smask(s_init, True)[..., None, :]
     t_tree = jnp.full_like(
-        x_J[None, :], jnp.asarray(party_id, dtype=jnp.uint64)
+        x_J[None, :], jnp.asarray(party_id, dtype=jnp.uint64) & one
     )
 
     for lvl in range(J):
         sL, tL, sR, tR = _prg2(s_tree, True, barrier=True)
         s_cw, t_cw_L, t_cw_R = _cw_unpack(cw_pad[lvl][..., None, :], True)
 
-        t_is_1 = t_tree == jnp.uint64(1)
-        sL_next = sL ^ jnp.where(t_is_1, s_cw, jnp.uint64(0))
-        sR_next = sR ^ jnp.where(t_is_1, s_cw, jnp.uint64(0))
+        t_is_1 = t_tree == one
+        sL_next = sL ^ jnp.where(t_is_1, s_cw, zero)
+        sR_next = sR ^ jnp.where(t_is_1, s_cw, zero)
         tL_next = tL ^ (t_tree & t_cw_L)
         tR_next = tR ^ (t_tree & t_cw_R)
 
@@ -91,48 +104,67 @@ def _grotto_segment_parities_xla_jit(
             1 << (lvl + 1), -1
         )
 
-    t_top = t_tree
-    beta = jnp.zeros_like(t_tree)
+    t_top32 = t_tree.astype(jnp.uint32) & one32
+    st_tree = _lane_select((s_tree[0] & _SEED_MASK) | t_tree, s_tree[1])
     jd = jnp.asarray(j_depth_i32, dtype=jnp.int32)
+    jd_u = jd.astype(jnp.uint32)
+    z_lo32, z_hi32 = _u64_to_u32_pair(z_lo)
+    x_J_lo32, _ = _u64_to_u32_pair(x_J)
 
-    def low_body(k, carry):
-        s_cur, t_cur, beta_cur = carry
-        shift = jnp.minimum(
-            (jd - jnp.int32(1) - k).astype(jnp.uint64), jnp.uint64(63)
-        )
-        z_k = ((z_lo >> shift) & jnp.uint64(1))[None, :]
-        sL, tL, sR, tR = _prg2(s_cur, True)
-        s_cw, t_cw_L, t_cw_R = _cw_unpack(cw_pad[J + k][..., None, :], True)
+    def low_body(k, st):
+        lo = st[0]
+        lo32 = lo.astype(jnp.uint32)
+        t32 = lo32 & one32
+        beta_b1 = lo32 & jnp.uint32(2)
+        t_mask = zero - t32.astype(jnp.uint64)
+        shift32 = (jd_u - one32 - k.astype(jnp.uint32)) & jnp.uint32(63)
+        z_k32 = _bit_at_u32(z_lo32, z_hi32, shift32)[None, :]
+        r_m32 = zero32 - z_k32
+        l_m32 = ~r_m32
 
-        go_right = z_k == jnp.uint64(1)
-        s_nr = jnp.where(go_right, sR, sL)
-        t_nr = jnp.where(go_right, tR, tL)
-        t_cw = jnp.where(go_right, t_cw_R, t_cw_L)
+        w = _chacha_block(st, 0x50524734, rounds)
+        w_s_lo = (w[0] & l_m32) | (w[4] & r_m32)
+        w_s_hi = (w[1] & l_m32) | (w[5] & r_m32)
+        w_s2_lo = (w[2] & l_m32) | (w[6] & r_m32)
+        w_s2_hi = (w[3] & l_m32) | (w[7] & r_m32)
+        w_t = (w[8] & l_m32) | (w[9] & r_m32)
 
-        s_next = s_nr ^ jnp.where(t_cur == jnp.uint64(1), s_cw, jnp.uint64(0))
-        t_next = t_nr ^ (t_cur & t_cw)
-        beta_next = beta_cur ^ ((jnp.uint64(1) - z_k) & (t_cur ^ t_next))
-        return s_next, t_next, beta_next
+        s_nr_lo = _u64(w_s_lo, w_s_hi) & _SEED_MASK
+        s_nr_hi = _u64(w_s2_lo, w_s2_hi)
+        t_nr32 = w_t & one32
 
-    _, _, beta = jax.lax.fori_loop(
-        jnp.int32(0), jd, low_body, (s_tree, t_tree, beta)
-    )
+        cw_lvl = cw_pad[J + k]
+        cw_lo = cw_lvl[0][None, :]
+        cw_hi = cw_lvl[1][None, :]
+        t_cw32 = (cw_lo.astype(jnp.uint32) >> z_k32) & one32
+
+        s_next_lo = s_nr_lo ^ ((cw_lo & _SEED_MASK) & t_mask)
+        s_next_hi = s_nr_hi ^ (cw_hi & t_mask)
+        t_next32 = t_nr32 ^ (t32 & t_cw32)
+        beta_next_b1 = beta_b1 ^ (((one32 - z_k32) & (t32 ^ t_next32)) << one32)
+        st_next_lo = s_next_lo | (beta_next_b1 | t_next32).astype(jnp.uint64)
+        return _lane_select(st_next_lo, s_next_hi)
+
+    st_end = jax.lax.fori_loop(jnp.int32(0), jd, low_body, st_tree)
+    beta32 = (st_end[0].astype(jnp.uint32) >> one32) & one32
     q = jnp.where(
         jd > jnp.int32(0),
-        t_top ^ beta ^ jnp.roll(beta, shift=-1, axis=0),
-        t_top,
+        t_top32 ^ beta32 ^ jnp.roll(beta32, shift=-1, axis=0),
+        t_top32,
     )
 
     two_J = 1 << J
     idx = (
-        jnp.arange(two_J, dtype=jnp.uint64)[:, None]
-        + (x_J[None, :] & jnp.uint64(two_J - 1))
-    ) & jnp.uint64(two_J - 1)
+        jnp.arange(two_J, dtype=jnp.uint32)[:, None]
+        + (x_J_lo32[None, :] & jnp.uint32(two_J - 1))
+    ) & jnp.uint32(two_J - 1)
     if J > 5:
         return jnp.take_along_axis(
             q.astype(jnp.bool_), idx.astype(jnp.int32), axis=0
         )
-    return jnp.take_along_axis(q, idx.astype(jnp.int32), axis=0)
+    return jnp.take_along_axis(q, idx.astype(jnp.int32), axis=0).astype(
+        jnp.uint64
+    )
 
 
 def grotto_segment_parities_jit(
