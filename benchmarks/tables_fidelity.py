@@ -25,6 +25,7 @@ PRESET_LABELS = {
     "puma": "PUMA",
     "sigma_mid": "SIGMA, midpoint tables",
     "sigma_egk": "SIGMA, TruncPr",
+    "sigma_big": r"SIGMA, $8\times$ tables",
     "fss_ars": r"PriX FSS, $\Pi^{\text{ARS}}$",
     "fss_nofold": "PriX FSS, no folding",
 }

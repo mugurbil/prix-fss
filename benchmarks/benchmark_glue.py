@@ -14,6 +14,9 @@ PriX presets:
   - bert_base_sst2 : textattack/bert-base-uncased-SST-2 on SST-2 validation
                      (12 layers, d=768)
   - bert_base_mrpc : textattack/bert-base-uncased-MRPC on MRPC validation
+  - bert_base_rte  : textattack/bert-base-uncased-RTE on RTE validation (277
+                     examples; the plaintext model is near 73%, so many
+                     examples have small logit margins)
                      (12 layers, d=768)
   - bert_base_mnli : textattack/bert-base-uncased-MNLI on MNLI-matched
                      validation (12 layers, d=768)

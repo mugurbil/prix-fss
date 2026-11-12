@@ -8,10 +8,10 @@
 #
 # K shards (default 4) run concurrently; shard i is pinned with taskset to cores
 # [i*C, (i+1)*C) with C = nproc/K (6 on 24 cores) and JAX/XLA thread limits, and each runs the
-# selected variants one after another. Models are processed in order MRPC, SST-2, MNLI; every
+# selected variants one after another. Models are processed in order RTE, MRPC, SST-2, MNLI; every
 # batch is checkpointed (rerun the same command to resume). Afterwards the shards are merged.
 #
-#   MODE=FULL       full validation sets (SST-2 872, MRPC 408, MNLI-m 9815) for
+#   MODE=FULL       full validation sets (RTE 277, SST-2 872, MRPC 408, MNLI-m 9815) for
 #                   VARIANTS=fss,fusefss,sigma,crypten (+ the fp32 plaintext reference, always included)
 #   MODE=SUBSET1000 stratified seeded 1000-example subset (MRPC: all 408) for all collapsing presets
 #                   VARIANTS=wave,sigma,curl,shaft,poly (override with VARIANTS=...)
@@ -56,14 +56,14 @@ if [ "$SMOKE" = "1" ]; then
   TAG=smoke
 elif [ "$MODE" = "FULL" ]; then
   NUM_SHARDS=${NUM_SHARDS:-4}
-  MODELS=${MODELS:-bert_base_mrpc,bert_base_sst2,bert_base_mnli}
+  MODELS=${MODELS:-bert_base_rte,bert_base_mrpc,bert_base_sst2,bert_base_mnli}
   VARIANTS=${VARIANTS:-fss,fusefss,sigma,crypten}
   MAX_SAMPLES=0
   SAMPLE=stratified  # irrelevant for the full split
   TAG=full
 elif [ "$MODE" = "SUBSET1000" ]; then
   NUM_SHARDS=${NUM_SHARDS:-4}
-  MODELS=${MODELS:-bert_base_mrpc,bert_base_sst2,bert_base_mnli}
+  MODELS=${MODELS:-bert_base_rte,bert_base_mrpc,bert_base_sst2,bert_base_mnli}
   VARIANTS=${VARIANTS:-wave,sigma,curl,shaft,poly}
   MAX_SAMPLES=${MAX_SAMPLES:-1000}
   SAMPLE=stratified

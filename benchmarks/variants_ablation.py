@@ -23,7 +23,8 @@ Groups:
     (fss_lut_lutonly);
   * controls: fss_nofold (no truncation folding), fss_ars / sigma_egk
     (truncation protocol swapped between fss and sigma), sigma_mid
-    (midpoint-sampled tables: the zero-cost bias fix);
+    (midpoint-sampled tables: the zero-cost bias fix), sigma_big (8x larger
+    tables: SIGMA near fss's accuracy);
   * paper configurations: sigma_paper (SIGMA's published settings) and puma
     (PUMA / BumbleBee's approximations on top of `poly`).
 
@@ -147,6 +148,18 @@ ABLATION_VARIANTS = {
         "zero-cost removal of the first-order bias (GeLU, SiLU, reciprocal, "
         "sigmoid/tanh, erf; the float inv_sqrt table already rounds its "
         "index to nearest)",
+    ),
+    "sigma_big": (
+        "sigma",
+        {
+            "functions.gelu.haar_size_bits": 11,
+            "functions.silu.haar_size_bits": 13,
+            "functions.reciprocal.haar_size_bits": 13,
+            "functions.inv_sqrt.mantissa_bits": 10,
+        },
+        "sigma with 8x larger GeLU, SiLU, reciprocal and inv_sqrt tables: "
+        "SIGMA's protocols at table sizes that approach fss's error, for a "
+        "cost comparison at similar accuracy",
     ),
     # ---------------- paper-configuration presets ----------------
     "sigma_paper": (

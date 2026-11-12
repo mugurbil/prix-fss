@@ -272,7 +272,7 @@ The control \texttt{sigma\_mid} changes only SIGMA's sampling point, and the abl
 A table over $[-B, B]$ says nothing about $|x| \ge B$, yet ViT-B/16's GeLU inputs reach $\res{RangeActVitMax}$ (Table~\ref{tab:range_stats}).
 Outside a small interval, GeLU and SiLU equal $\operatorname{ReLU}$ to within table precision.
 PriX therefore tabulates only the correction $\operatorname{ReLU}(x) - g(x)$, which decays to zero, and multiplies it by the secret bit $\mathbf{1}\{|x| < B\}$: inside, the output is the spline; outside, it is $\operatorname{ReLU}(x)$ exactly (tail-safe gating).
-The spline gates of \S\ref{sec:spline_gate} reach the same result with a constant last piece; their limit is the bit width of the masked comparison, $|x| < 2^7$ for activations at $f=16$ (\S\ref{sec:limitations}); \res{RangeActVitOverPct}\% of ViT-B/16's activation inputs lie beyond it (Table~\ref{tab:range_stats}).
+The spline gates of \S\ref{sec:spline_gate} reach the same result with a constant last piece; their limit is the bit width of the masked comparison, $|x| < 2^7$ for activations at $f=16$ (\S\ref{sec:limitations}); \res{RangeActQwenOverPct}\% of Qwen3's and \res{RangeActBertOverPct}\% of BERT-base's activation inputs lie beyond it (Table~\ref{tab:range_stats}).
 
 %======================================================================
 \section{The \texttt{fss} Protocols}
@@ -301,10 +301,10 @@ When $s_{\text{idx}} > 0$, the index $u$ is computed from the opened sum, and $(
 The gate may therefore select the neighbouring piece for inputs within one index step $2^{s_{\text{idx}}}$ of a boundary.
 \begin{lemma}
 \label{lem:gate}
-Let every piece $A_i$ approximate $g$ within $\epsilon$ on $[a_i - 2^{s_{\text{idx}}}, a_{i+1} + 2^{s_{\text{idx}}})$.
+Let every piece $A_i$ approximate $g$ within $\epsilon$ on $[a_i - 2^{s_{\text{idx}}}, a_{i+1})$.
 Then for every $x$ in the gate's domain and every mask $r$, the reconstructed output of $\Pi_{\text{Gate}}$ equals $A_j(x)$ for a piece $j$ with $|A_j(x) - g(x)| \le \epsilon$, up to the rounding of the integer Horner evaluation.
 \end{lemma}
-PriX fits every piece on its interval widened by one index step, so the lemma's premise holds by construction; the power gates use $s_{\text{idx}} = 0$ and always select the exact piece.
+PriX fits every piece on its interval extended downward by one index step, so the lemma's premise holds by construction (a regression test sweeps the inputs around every boundary); the power gates use $s_{\text{idx}} = 0$ and always select the exact piece.
 The proof is in Appendix~\ref{app:proofs}.
 
 \protocolbox{Protocol $\Pi_{\text{Gate}}$: degree-2 spline gate}{prot:gate}{
@@ -464,6 +464,15 @@ The \texttt{fss} power gates saturate above $2^{16}$, and its activation gates f
 We run SmolLM2-135M (\res{LlmSmolLayers} layers) and Qwen3-0.6B (\res{LlmQwenLayers} layers) end to end, including the final norm and the LM head, on \res{LlmSmolWindows} disjoint 128-token windows of WikiText-2 under every preset, and open the hidden state after each layer for measurement.
 Figure~\ref{fig:depth} shows the per-layer NMAE and Table~\ref{tab:llm} the next-token metrics: top-1 agreement with the plaintext model, mean KL divergence from the plaintext next-token distribution, and perplexity, together with the growth exponent $\gamma$ and the systematic share of the last layer's error (\S\ref{sec:bias}).
 The controls \texttt{sigma\_mid} and \texttt{fss\_ars} run alongside the presets.
+% PILOT (2026-11-12, SmolLM2-135M, 2 windows x 64 tokens, not a result):
+% fss top-1 100%, last-layer NMAE 1.8e-3, systematic share 11%;
+% sigma 97.7%, 2.1e-2, 36%; sigma_mid 99.2%, 1.2e-2, 10%; fss_ars 99.2%, 2.0e-3.
+% gamma is about 0.2 for all three: the error rises over the first ~10 layers
+% and then plateaus, it does NOT grow linearly. Midpoint sampling removes
+% sigma's systematic share but only halves its error. If the full runs agree,
+% rewrite Sec. 3.2 and the abstract: the bias is real and removable for free,
+% but most of fss's advantage is the second-order error of its pieces, and
+% "accumulates over layers" must become "does not average out".
 % TODO(results): describe growth per preset (gamma near 1 vs. 1/2, systematic
 % share), which presets keep next-token agreement, and whether sigma_mid
 % closes the gap to fss. If it does, the bias claim is about sampling, not
@@ -486,7 +495,8 @@ The error of \texttt{sigma} grows with exponent $\gamma = \res{LlmSmolSigmaGrowt
 \end{table}
 
 \paragraph{GLUE.}
-Table~\ref{tab:glue} reports accuracy and agreement with the plaintext prediction of 12-layer BERT-base on the full SST-2, MRPC and MNLI-matched validation sets, with Wilson 95\% intervals and exact McNemar tests against plaintext.
+Table~\ref{tab:glue} reports accuracy and agreement with the plaintext prediction of 12-layer BERT-base on the full RTE, SST-2, MRPC and MNLI-matched validation sets, with Wilson 95\% intervals and exact McNemar tests against plaintext.
+RTE is the sensitive one: its plaintext model is correct on fewer than three in four examples, so many logit margins are small and approximation error flips predictions that the easier tasks absorb.
 % TODO(results): summarize which presets match plaintext on the full sets.
 
 \begin{table*}[t]
@@ -502,7 +512,7 @@ Table~\ref{tab:glue} reports accuracy and agreement with the plaintext predictio
 Table~\ref{tab:ablation} changes one component at a time and reports cost and the error after one and twelve BERT-base layers.
 From \texttt{fss} itself: no folding of the linear layer's truncation (\texttt{fss\_nofold}), $\Pi^{\text{ARS}}$ in place of $\mathsf{TruncPr}$ (\texttt{fss\_ars}), and first-order tables in place of the spline gates (\texttt{fss\_lut}).
 From \texttt{fss\_lut}: 0th-order tables of the same size (\texttt{fss\_lut\_haar}), no range extension of $x^{-1/2}$ (\texttt{fss\_lut\_norange}), and no tail gating (\texttt{fss\_lut\_lutonly}).
-From \texttt{sigma}: midpoint-sampled tables (\texttt{sigma\_mid}), $\mathsf{TruncPr}$ in place of $\Pi^{\text{ARS}}$ (\texttt{sigma\_egk}), and SIGMA's published precision and comparison width (\texttt{sigma\_paper}).
+From \texttt{sigma}: midpoint-sampled tables (\texttt{sigma\_mid}), $\mathsf{TruncPr}$ in place of $\Pi^{\text{ARS}}$ (\texttt{sigma\_egk}), SIGMA's published precision and comparison width (\texttt{sigma\_paper}), and tables eight times larger (\texttt{sigma\_big}), the size at which SIGMA's GeLU reaches the error of the \texttt{fss} gate, for a cost comparison at similar accuracy.
 % TODO(results): state how much of fss's saving over sigma remains in the
 % fss_ars row (same truncation functionality), and against sigma_paper.
 
@@ -538,6 +548,13 @@ Table~\ref{tab:cost} reports one BERT-base block ($L = 128$): rounds, per-party 
 Against SIGMA, \texttt{fss} needs \res{FssVsSigmaRoundsPct}\% fewer rounds, \res{FssVsSigmaOnlinePct}\% less online traffic and \res{FssVsSigmaKeyPct}\% smaller keys, runs \res{FssVsSigmaTimeX}$\times$ faster on CPU, and has \res{FssVsSigmaMaeX}$\times$ lower block error.
 These headline numbers compare the two presets as configured, with different truncation protocols; the rows \texttt{fss\_ars} and \texttt{sigma\_egk} of Table~\ref{tab:ablation} give the comparison under one truncation functionality.
 Table~\ref{tab:net} adds LAN and WAN links, where rounds dominate.
+
+\paragraph{Whole model and preprocessing.}
+The online phase is not the whole cost of a dealer-based protocol.
+For all twelve BERT-base blocks at $L = 128$, \texttt{fss} needs \res{BertBaseFssRounds} rounds, \res{BertBaseFssOnlineGB}~GB of online traffic and \res{BertBaseFssKeyGB}~GB of keys per party per inference (\texttt{sigma}: \res{BertBaseSigmaRounds} rounds, \res{BertBaseSigmaOnlineGB}~GB, \res{BertBaseSigmaKeyGB}~GB).
+Keys are single-use, so this is a per-query cost: generating one block's correlated randomness takes the dealer \res{BertBaseFssBlockOfflineS}~s (\texttt{sigma}: \res{BertBaseSigmaBlockOfflineS}~s), and shipping one party's keys for the model takes \res{BertBaseFssKeyShipLanS}~s over 10~Gbit/s and \res{BertBaseFssKeyShipWanMin}~min over 100~Mbit/s (\texttt{sigma}: \res{BertBaseSigmaKeyShipLanS}~s and \res{BertBaseSigmaKeyShipWanMin}~min).
+% TODO(results): say which of key size, key generation and online traffic
+% dominates, and where fss saves most.
 
 \begin{table*}[t]
 \centering
@@ -690,7 +707,7 @@ A deferred output shift is a local relabelling of scale, and a standalone trunca
 Write $x = x_h 2^{s} + x_l$ and $r = r_h 2^{s} + r_l$ with $s = s_{\text{idx}}$ and $x_l, r_l < 2^{s}$.
 Then $u = (x_h + r_h + c) \bmod 2^k$ with carry $c = \mathbf{1}\{x_l + r_l \ge 2^{s}\}$, so the comparisons of $(u - a_i) \bmod 2^k$ with $r_k$ evaluate $\mathbf{1}\{x_h + c \ge a_i\}$ (the wrap of the $k$-bit subtraction is a public function of $u$ and $a_i$ and is absorbed in the tables $W_i$).
 The gate thus selects the piece containing $x_h + c$, which is the piece of $x$ or, when $x$ lies in the last index step before a boundary, the next one.
-In both cases $x$ lies in the selected piece's interval widened by one index step, where the premise bounds its error by $\epsilon$.
+In both cases $x$ lies in the selected piece's interval extended downward by one index step, where the premise bounds its error by $\epsilon$.
 Summation by parts gives $\share{e} = \rho\,(A_0 + \sum_{i \le j} W_i) = \rho A_j$ for the selected $j$, the coefficients of $A_j$ re-expanded around $r_p$, and Horner's rule at $\hat{x}_p$ returns $A_j(x)$.
 \end{proof}
 

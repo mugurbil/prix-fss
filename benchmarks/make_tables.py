@@ -847,6 +847,29 @@ def fss_tables(d, d_online=None):
                         f"BertBase{K}OnlineTimeS",
                         f"{d_online[k]['models']['bert_base']['total_time_s']:.1f}",
                     )
+                # Preprocessing: time to ship one party's keys for the whole
+                # model, and the dealer's generation time for one block.
+                ship = p.get("key_transfer_s") or p.get(
+                    "key_transfer_s_extrapolated", {}
+                )
+                if "lan_10gbps" in ship:
+                    macro(
+                        f"BertBase{K}KeyShipLanS", f"{ship['lan_10gbps']:.0f}"
+                    )
+                if "wan_100mbps" in ship:
+                    macro(
+                        f"BertBase{K}KeyShipWanMin",
+                        f"{ship['wan_100mbps'] / 60:.0f}",
+                    )
+                off = (
+                    (d_online or {})
+                    .get(k, {})
+                    .get("models", {})
+                    .get("bert_base", {})
+                    .get("time_offline_s")
+                )
+                if off is not None:
+                    macro(f"BertBase{K}BlockOfflineS", f"{off:.1f}")
                 if p.get("mae") is not None:
                     macro(f"BertBase{K}MAE", f"{p['mae']:.4f}")
                     macro(f"BertBase{K}BlockMAE", f"{p['mae']:.2g}")
@@ -1105,6 +1128,7 @@ def fss_ablation_table(d):
             "sigma_egk",
             r"SIGMA, $\mathsf{TruncPr}$ (\texttt{sigma\_egk})",
         ),
+        ("sigma_big", r"SIGMA, $8\times$ tables (\texttt{sigma\_big})"),
         ("sigma_paper", r"SIGMA paper settings ($f{=}12$, 50b)"),
         ("puma", r"PUMA ($f{=}18$, poly + SPU)"),
     ]

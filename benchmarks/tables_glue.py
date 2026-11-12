@@ -41,6 +41,7 @@ TASK_LABELS = {
     "bert_tiny_sst2": "SST-2 (tiny)",
     "bert_base_sst2": "SST-2",
     "bert_base_mrpc": "MRPC",
+    "bert_base_rte": "RTE",
     "bert_base_mnli": "MNLI-m",
     "vit_b16": "ViT-B/16",
 }
@@ -58,6 +59,7 @@ VARIANT_LABELS = {
     "puma": "PUMA (paper)",
     "sigma_mid": "SIGMA (midpoint tables)",
     "sigma_egk": "SIGMA (TruncPr)",
+    "sigma_big": "SIGMA (8x tables)",
     "fss_ars": "PriX FSS (ARS)",
     "fss_nofold": "PriX FSS (no folding)",
 }

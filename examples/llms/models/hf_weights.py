@@ -424,6 +424,7 @@ GLUE_MODELS = {
     "bert_tiny_sst2": ("M-FAC/bert-tiny-finetuned-sst2", "sst2", 2, None),
     "bert_base_sst2": ("textattack/bert-base-uncased-SST-2", "sst2", 2, None),
     "bert_base_mrpc": ("textattack/bert-base-uncased-MRPC", "mrpc", 2, None),
+    "bert_base_rte": ("textattack/bert-base-uncased-RTE", "rte", 2, None),
     "bert_base_mnli": (
         "textattack/bert-base-uncased-MNLI",
         "mnli",
@@ -435,6 +436,7 @@ GLUE_MODELS = {
 GLUE_DATASETS = {
     "sst2": ("SetFit/sst2", "dev.jsonl", ("text",)),
     "mrpc": ("SetFit/mrpc", "validation.jsonl", ("text1", "text2")),
+    "rte": ("SetFit/rte", "validation.jsonl", ("text1", "text2")),
     "mnli": ("SetFit/mnli", "validation_matched.jsonl", ("text1", "text2")),
 }
 # Same SetFit repos; used for norm-prescale calibration.
@@ -525,7 +527,7 @@ def sample_tag(n_total, max_samples=None, sample="head", seed=0):
 def load_glue_dataset(
     task, max_samples=None, sample="head", seed=0, split="validation"
 ):
-    """Load a GLUE split for ``task`` ('sst2', 'mrpc', 'mnli') from SetFit.
+    """Load a GLUE split for ``task`` (a key of ``GLUE_DATASETS``) from SetFit.
 
     Downloads via ``hf_hub_download`` + ``pandas`` on first use. ``split`` is
     "validation" (SST-2 dev, MRPC validation, MNLI validation_matched) or

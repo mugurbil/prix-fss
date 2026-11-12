@@ -483,6 +483,14 @@ def _fss_reciprocal_and_max_party(x_np, s_np, a_np, b_np):
     }
 
 
+def _spline_boundary_party(xs):
+    """Worker evaluating fss's GeLU and SiLU gates on `xs[fn]`."""
+    return {
+        fn: np.asarray(getattr(prix.array(x, src=0), fn)().reconstruct())
+        for fn, x in xs.items()
+    }
+
+
 class TestDefaultFSSOptimizations(unittest.TestCase):
     """Regression test suite for fss and fss_lut optimizations."""
 
@@ -652,6 +660,48 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                 timeout=600,
             )
         self.assertEqual(len(outs), 1)
+
+    def test_fss_spline_gate_near_piece_boundaries(self):
+        """Inputs within one index step of a boundary are as accurate as any.
+
+        The index of a coarse gate is taken from the opened x + r, so a carry
+        out of the dropped bits can select the next piece; every piece is
+        fitted one index step below its start, which keeps the error bound.
+        """
+        from scipy.special import erf
+        from scipy.special import expit
+
+        from prix.fss import spline
+
+        refs = {
+            "gelu": (lambda v: 0.5 * v * (1 + erf(v / np.sqrt(2))), 4.0, 1e-3),
+            "silu": (lambda v: v * expit(v), 8.0, 4e-3),
+        }
+        step = 2.0**-6  # spline_frac_bits: 6
+        off = np.arange(-1024, 1025, 8) * 2.0**-16  # one index step each way
+        xs = {}
+        for fn, (_, bound, _) in refs.items():
+            edges = spline._edges(
+                fn, {"intervals": 16, "bound": bound, "degree": 2}, 6
+            )
+            self.assertTrue(np.all(np.abs(off) <= step))
+            near = (edges[:, None] + off[None, :]).ravel()
+            far = np.linspace(-1.2 * bound, 1.2 * bound, near.size)
+            # four copies: independent masks, so both carry values occur
+            xs[fn] = np.tile(np.concatenate([near, far]), 4)
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config("fss")
+            prix.cfg.mpc.dealer = "simulated"
+            prix.cfg.mpc.simulated_dealer = True
+            got = prix.run(
+                _spline_boundary_party, xs, world_size=2, timeout=600
+            )
+        for fn, (ref, _, tol) in refs.items():
+            x = np.round(xs[fn] * 2.0**16) / 2.0**16
+            err = np.abs(got[fn] - ref(x)).reshape(4, 2, -1)
+            near, far = err[:, 0].max(), err[:, 1].max()
+            self.assertLess(near, tol, fn)
+            self.assertLess(near, 1.5 * far, fn)
 
     def test_fss_inv_sqrt_spline_gate(self):
         """Test fss's 2-round exact-grid spline inv_sqrt under both dealers."""
