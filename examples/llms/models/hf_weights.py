@@ -80,8 +80,22 @@ def _np(t):
     return t.detach().to("cpu").float().numpy()
 
 
+def _dtype_kw(dt):
+    """Return ``from_pretrained`` dtype kwarg for transformers 4.x and >= 5."""
+    import transformers
+
+    key = (
+        "dtype"
+        if int(transformers.__version__.split(".")[0]) >= 5
+        else "torch_dtype"
+    )
+    return {key: dt}
+
+
 def _decoder_inputs(tok, seq_len, text=None):
-    ids = tok(TEXT if text is None else text, return_tensors="pt")["input_ids"]
+    ids = tok(
+        TEXT if text is None else text, return_tensors="pt", verbose=False
+    )["input_ids"]
     while (
         ids.shape[1] < seq_len
     ):  # repeat the passage if it is shorter than seq_len
@@ -203,7 +217,7 @@ def load_layer(name, layer, seq_len=128, text=None, image_url=None):
             from transformers import ViTModel
 
             model = ViTModel.from_pretrained(
-                repo, torch_dtype=torch.float32, attn_implementation="eager"
+                repo, attn_implementation="eager", **_dtype_kw(torch.float32)
             ).eval()
             proc = ViTImageProcessor.from_pretrained(repo)
             url = IMAGE_URL if image_url is None else image_url
@@ -255,7 +269,7 @@ def load_layer(name, layer, seq_len=128, text=None, image_url=None):
             from transformers import AutoTokenizer
 
             model = AutoModelForCausalLM.from_pretrained(
-                repo, torch_dtype=torch.float32, attn_implementation="eager"
+                repo, attn_implementation="eager", **_dtype_kw(torch.float32)
             ).eval()
             tok = AutoTokenizer.from_pretrained(repo)
             ids = _decoder_inputs(tok, seq_len, text)
@@ -296,7 +310,7 @@ def eval_token_windows(tok, seq_len, n_seq, source="wikitext"):
 
         path = hf_hub_download(WIKITEXT[0], WIKITEXT[1], repo_type="dataset")
         text = "\n\n".join(pd.read_parquet(path)["text"])
-        ids = tok(text, return_tensors="pt")["input_ids"][0]
+        ids = tok(text, return_tensors="pt", verbose=False)["input_ids"][0]
     else:
         raise ValueError(f"unknown token source {source!r}")
     if ids.shape[0] < seq_len * n_seq:
@@ -333,7 +347,7 @@ def load_decoder_lm(name, seq_len=128, n_seq=1, source="wikitext"):
     repo = REPOS[name]
     with torch.no_grad():
         model = AutoModelForCausalLM.from_pretrained(
-            repo, torch_dtype=torch.float32, attn_implementation="eager"
+            repo, attn_implementation="eager", **_dtype_kw(torch.float32)
         ).eval()
         tok = AutoTokenizer.from_pretrained(repo)
         hc = (
@@ -574,7 +588,7 @@ def load_bert_classifier(name_or_repo):
 
     tok = AutoTokenizer.from_pretrained(repo)
     hf_model = AutoModelForSequenceClassification.from_pretrained(
-        repo, torch_dtype=torch.float32
+        repo, **_dtype_kw(torch.float32)
     ).eval()
     cfg = hf_model.config
     n_labels = int(num_labels if num_labels is not None else cfg.num_labels)
@@ -633,7 +647,7 @@ def load_vit_classifier(
     from transformers import ViTImageProcessor
 
     hf_model = ViTForImageClassification.from_pretrained(
-        repo, torch_dtype=torch.float32, attn_implementation="eager"
+        repo, attn_implementation="eager", **_dtype_kw(torch.float32)
     ).eval()
     proc = ViTImageProcessor.from_pretrained(repo)
     eps = float(hf_model.config.layer_norm_eps)

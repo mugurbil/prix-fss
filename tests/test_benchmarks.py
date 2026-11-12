@@ -2528,6 +2528,81 @@ def test_range_study_grid_and_hist():
     assert fd["act_frac_ge_2p9"] == 0.5
 
 
+def test_hf_weights_dtype_kw_verbose_and_range_vit(monkeypatch, tmp_path):
+    import huggingface_hub
+    import pandas as pd
+    from PIL import Image
+    import range_study as rs
+    import torch
+    import transformers
+
+    from examples.llms.models import hf_weights as hw
+
+    monkeypatch.setattr(transformers, "__version__", "5.20.1")
+    assert hw._dtype_kw("fp32") == {"dtype": "fp32"}
+    monkeypatch.setattr(transformers, "__version__", "4.45.0")
+    assert hw._dtype_kw("fp32") == {"torch_dtype": "fp32"}
+
+    monkeypatch.setattr(
+        huggingface_hub, "hf_hub_download", lambda *a, **kw: str(tmp_path / "x")
+    )
+    monkeypatch.setattr(
+        pd, "read_parquet", lambda _p: pd.DataFrame({"text": ["a", "b"]})
+    )
+    seen_kwargs = []
+
+    def fake_tok(text, **kw):
+        seen_kwargs.append(kw)
+        return {"input_ids": torch.arange(12, dtype=torch.long).reshape(1, -1)}
+
+    wins = hw.eval_token_windows(
+        fake_tok, seq_len=4, n_seq=2, source="wikitext"
+    )
+    assert len(wins) == 2 and all(tuple(w.shape) == (1, 4) for w in wins)
+    assert seen_kwargs[0].get("verbose") is False
+
+    class DummyViT(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.ln = torch.nn.LayerNorm(4)
+            self.act = torch.nn.GELU()
+
+        def forward(self, pixel_values):
+            return self.act(self.ln(pixel_values))
+
+    class DummyProc:
+        def __call__(self, images, return_tensors="pt"):
+            assert isinstance(images, Image.Image)
+            return {
+                "pixel_values": torch.tensor(
+                    [[[1.0, 2.0, 3.0, 4.0], [2.0, 4.0, 6.0, 8.0]]]
+                )
+            }
+
+    monkeypatch.setattr(
+        transformers.ViTForImageClassification,
+        "from_pretrained",
+        staticmethod(lambda *a, **kw: DummyViT()),
+    )
+    monkeypatch.setattr(
+        transformers.ViTImageProcessor,
+        "from_pretrained",
+        staticmethod(lambda *a, **kw: DummyProc()),
+    )
+    imgs = iter(
+        [
+            (Image.new("RGB", (224, 224)), "synthetic"),
+            (Image.new("RGB", (224, 224)), "synthetic_calib"),
+        ]
+    )
+    monkeypatch.setattr(hw, "load_image", lambda _url: next(imgs))
+    out = rs.stats_for("vit_b16")
+    assert out["input"] == "synthetic"
+    assert out["calibration"] == "synthetic_calib"
+    assert out["norm_input"]["n"] == 2
+    assert out["act_input"]["n"] == 8
+
+
 def test_tables_fidelity_growth_and_domain_columns():
     import tables_fidelity as tf
 

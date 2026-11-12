@@ -238,10 +238,10 @@ def stats_for(name, n_glue=128, seq=128, n_windows=16, source="wikitext"):
 
         repo = hw.REPOS[name]
         model = ViTForImageClassification.from_pretrained(
-            repo, attn_implementation="eager"
+            repo, attn_implementation="eager", **hw._dtype_kw(torch.float32)
         ).eval()
         proc = ViTImageProcessor.from_pretrained(repo)
-        img, img_cal = (
+        (img, source_tag), (img_cal, calib_tag) = (
             hw.load_image(hw.IMAGE_URL),
             hw.load_image(hw.CALIB_IMAGE_URL),
         )
@@ -251,15 +251,13 @@ def stats_for(name, n_glue=128, seq=128, n_windows=16, source="wikitext"):
 
         def run_calib():
             model(**proc(images=img_cal, return_tensors="pt"))
-
-        source_tag, calib_tag = hw.IMAGE_URL, hw.CALIB_IMAGE_URL
     else:
         from transformers import AutoModelForCausalLM
         from transformers import AutoTokenizer
 
         repo = hw.REPOS[name]
         model = AutoModelForCausalLM.from_pretrained(
-            repo, torch_dtype=torch.float32, attn_implementation="eager"
+            repo, attn_implementation="eager", **hw._dtype_kw(torch.float32)
         ).eval()
         tok = AutoTokenizer.from_pretrained(repo)
         windows = hw.eval_token_windows(tok, seq, n_windows, source)
