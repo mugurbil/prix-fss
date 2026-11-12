@@ -220,7 +220,8 @@ class SimulatedDealer(Dealer):
         n = int(np.prod(s)) if len(s) > 0 else 1
         n_a = k_rounds * n
         n_b = k_rounds * 2 * n
-        _acct_preproc(64 * (n_a + 2 * n_b))
+        for _ in range(k_rounds):  # one binary triple per round, as online
+            _acct_preproc(64 * 5 * n)
         c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
             n_a + 2 * n_b, (n_a + n_b) if is_rank0 else 0
         )
@@ -242,7 +243,12 @@ class SimulatedDealer(Dealer):
         n_b = k_rounds * 2 * n
         tot_przs = 5 * n + n_a + 2 * n_b
         tot_loc = (3 * n + n_a + n_b) if is_rank0 else 0
-        _acct_preproc(64 * tot_przs)
+        # Count as the online dealer's unfused calls: the A2B AND triple,
+        # one SPK triple per round, and a B2A pair (1 ring + 1 binary bit).
+        _acct_preproc(64 * 3 * n)
+        for _ in range(k_rounds):
+            _acct_preproc(64 * 5 * n)
+        _acct_preproc(65 * n)
         c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(tot_przs, tot_loc)
         return _sim_ltz_rng_and_pre_jit(
             x_share, c_loc, c0, c1, s_loc, sd0, sd1, s, k_rounds, is_rank0

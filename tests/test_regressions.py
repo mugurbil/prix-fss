@@ -1229,17 +1229,23 @@ class TestChaChaPRG(unittest.TestCase):
                     tag,
                 )
                 x64 = res["x"].astype(np.float64)
-                ref_tol = {"fss": 5e-3, "wave": 2e-2}[
-                    mode
-                ]  # wave: 16-knot GeLU, max error 0.016 (paper)
+                # fss: spline gate, max error 6e-4 (docs); wave: 16-knot
+                # GeLU, max error 0.016 (paper).
+                ref_tol = {"fss": 8e-4, "wave": 2e-2}[mode]
                 np.testing.assert_allclose(
                     res["gelu"],
                     0.5 * x64 * (1 + erf(x64 / np.sqrt(2))),
                     atol=ref_tol,
                     err_msg=tag,
                 )
+                # The fss gate's masks pick its 2^-11 grid point and, within
+                # 1/64 of an interval start, which overlapping piece it
+                # evaluates, so two runs differ by up to twice its error.
                 np.testing.assert_allclose(
-                    res["gelu"], base["gelu"], atol=3e-4, err_msg=tag
+                    res["gelu"],
+                    base["gelu"],
+                    atol={"fss": 2 * ref_tol, "wave": 3e-4}[mode],
+                    err_msg=tag,
                 )
                 np.testing.assert_array_equal(
                     res["ltz"], [1.0, 0.0, 1.0, 0.0], err_msg=tag

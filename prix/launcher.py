@@ -1007,7 +1007,8 @@ class MultiProcessLauncher:
         if not non_transport and reports and not silent:
             # A peer killed silently (e.g. SIGKILL) can close its sockets a few
             # milliseconds before the kernel finishes reaping it; wait briefly
-            # before running `terminate()`.
+            # before running `terminate()`. Reading `exitcode` reaps a child,
+            # so reclassify after every pass, including the last.
             deadline = time.monotonic() + 0.5
             while not non_transport and not silent:
                 live = [
@@ -1016,13 +1017,16 @@ class MultiProcessLauncher:
                     if p.exitcode is None
                 ]
                 rem = deadline - time.monotonic()
-                if not live or rem <= 0:
-                    break
-                if not multiprocessing.connection.wait(live, timeout=rem):
-                    break
+                timed_out = (
+                    bool(live)
+                    and rem > 0
+                    and not (multiprocessing.connection.wait(live, timeout=rem))
+                )
                 exited_map.update(self._reap_exited())
                 self._drain_error_pipes(reports)
                 non_transport, silent = _classify()
+                if not live or rem <= 0 or timed_out:
+                    break
 
         if non_transport:
             chosen = min(non_transport, key=lambda r: r[1])
