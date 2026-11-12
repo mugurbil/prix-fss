@@ -62,6 +62,7 @@ VARIANT_LABELS = {
     "sigma_big": "SIGMA (8x tables)",
     "fss_ars": "PriX FSS (ARS)",
     "fss_nofold": "PriX FSS (no folding)",
+    "fss_narrow": "PriX FSS (gates to 2^7)",
 }
 
 # GLUE accuracy numbers reported in original published papers for

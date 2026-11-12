@@ -1112,6 +1112,10 @@ def fss_ablation_table(d):
         return
     keys = [
         ("fss", r"PriX FSS (\texttt{fss})"),
+        (
+            "fss_narrow",
+            r"activation gates to $|x| < 2^7$ only (\texttt{fss\_narrow})",
+        ),
         ("fss_nofold", r"-- truncation folding (\texttt{fss\_nofold})"),
         (
             "fss_ars",
@@ -2439,7 +2443,7 @@ def range_study_tables():
             r"Activation input} $|x|$} & \multicolumn{3}{c}{\textbf{"
             r"Outside \texttt{fss} domain (\%)}} \\"
             "\n"
-            r" & min & median & max & p99.9 & max & $|x| \ge 2^7$ & "
+            r" & min & median & max & p99.9 & max & $|x| \ge 2^9$ & "
             r"norm $\ge 2^{16}$ & prescaled \\"
             "\n\\midrule\n"
         )

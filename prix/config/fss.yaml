@@ -57,7 +57,7 @@ functions:
     spline_degree: 2
     spline_intervals: 16
     spline_bound: 6.0
-    spline_input_bits: 7
+    spline_input_bits: 9   # valid for |x| < 512; released checkpoints reach |x| = 277 at their activations
     spline_coeff_bits: 12
     spline_frac_bits: 6
     spline_poly_bits: 11
@@ -69,7 +69,7 @@ functions:
     spline_degree: 2
     spline_intervals: 16
     spline_bound: 4.0
-    spline_input_bits: 7
+    spline_input_bits: 9   # valid for |x| < 512; released checkpoints reach |x| = 277 at their activations
     spline_coeff_bits: 12
     spline_frac_bits: 6
     spline_poly_bits: 11
@@ -78,7 +78,7 @@ functions:
     spline_degree: 2
     spline_intervals: 16
     spline_bound: 4.0
-    spline_input_bits: 7
+    spline_input_bits: 9   # valid for |x| < 512; released checkpoints reach |x| = 277 at their activations
     spline_coeff_bits: 12
     spline_frac_bits: 6
     spline_poly_bits: 11
@@ -87,7 +87,7 @@ functions:
     spline_degree: 2
     spline_intervals: 16
     spline_bound: 8.0
-    spline_input_bits: 7
+    spline_input_bits: 9   # valid for |x| < 512; released checkpoints reach |x| = 277 at their activations
     spline_coeff_bits: 12
     spline_frac_bits: 6
     spline_poly_bits: 11

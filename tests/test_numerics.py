@@ -395,6 +395,7 @@ class TestPresetConfigs(unittest.TestCase):
             "sigma_egk",
             "sigma_mid",
             "sigma_big",
+            "fss_narrow",
         }
         self.assertTrue(required <= set(ABLATION_VARIANTS))
         for name, (mode, ov, desc) in ABLATION_VARIANTS.items():

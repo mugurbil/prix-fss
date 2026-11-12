@@ -123,7 +123,7 @@
 \begin{abstract}
 Many recent protocols make the nonlinear layers of transformers cheaper to evaluate under secure two-party computation (2PC), but each is validated on single operators or shallow models, in its own codebase and with its own fixed-point conventions.
 We reimplement the main families (SIGMA, Wave, FuseFSS, Curl, SHAFT, PUMA-style polynomials and CrypTen) on one substrate and evaluate them where they are used: whole models with released weights.
-The inputs that real checkpoints feed to their nonlinearities span \res{RangeNormOrders} orders of magnitude at the normalization layers alone, far outside the intervals most prior tables were designed for, and piecewise-constant tables add a bias whose sign follows the function's slope, so it accumulates over layers instead of cancelling.
+The inputs that real checkpoints feed to their nonlinearities span \res{RangeNormOrders} orders of magnitude at the normalization layers alone, far outside the intervals most prior tables were designed for. Where inputs are in range, table sizes chosen on single operators are too coarse for deep models, and part of their error is a bias with the sign of the function's slope, which does not average out.
 
 We present PriX, a 2PC framework for transformers built on JAX and XLA, and its protocol preset \texttt{fss}.
 It evaluates GeLU, SiLU and softmax's exponential with one-round spline gates whose key size does not grow with the number of spline pieces, and the inverse square root and reciprocal with two-round spline gates accurate on the whole fixed-point grid up to $2^{16}$.
@@ -151,7 +151,7 @@ We reimplement the main protocol families on one fixed-point substrate (\S\ref{s
 Two effects decide accuracy at depth:
 \begin{itemize}
     \item \textbf{Range.} The inverse square root of LayerNorm and RMSNorm sees row variances spanning \res{RangeNormOrders} orders of magnitude in released checkpoints (up to $\res{RangeNormGemmaThreeMax}$ in Gemma~3), and activations and attention logits likewise leave the intervals that tables and Newton iterations assume. Outside its interval, an approximation is not slightly wrong but arbitrarily wrong. This affects Newton iterations and bounded tables; SIGMA's floating-point table covers every positive input and is not affected.
-    \item \textbf{Bias.} A piecewise-constant table errs in the direction of the function's slope by half a bin width on average (Proposition~\ref{prop:spline}). These errors do not cancel across layers, so they grow with depth even where every input is in range. Sampling each bin at its midpoint removes the first-order term at no cost; we evaluate that control too (\texttt{sigma\_mid}).
+    \item \textbf{Resolution.} A piecewise-constant table errs by up to half a bin's rise, and by half of that on average in the direction of the function's slope (Proposition~\ref{prop:spline}). The second part is a bias: it has the same sign at every position and does not average out. Sampling each bin at its midpoint removes the bias at no cost but leaves the first-order error; only finer tables or higher-order pieces remove that. We measure all three options (\texttt{sigma\_mid}, \texttt{sigma\_big}, \texttt{fss}).
 \end{itemize}
 
 \paragraph{What we build.}
@@ -159,13 +159,13 @@ PriX's \texttt{fss} preset removes both failure modes without spending more roun
 \begin{itemize}
     \item GeLU, SiLU and softmax's $\exp$ are degree-2 spline gates: one opening of the masked input and one vector distributed comparison function (DCF) select the active piece for all piece boundaries at once, so the key does not grow with the number of pieces (\S\ref{sec:spline_gate}).
     \item The inverse square root and the reciprocal are two-round spline gates whose pieces are chosen on the exact $2^{-f}$ grid, accurate to $10^{-5}$ relative error from one unit in the last place (ULP) up to $2^{16}$ (\S\ref{sec:power_gates}). A public per-layer prescale, calibrated on separate data, brings the largest variances into that range.
-    \item Lookup tables, where used, store a line per bin fitted at two Chebyshev nodes, whose bias is second order in the bin width.
+    \item Lookup tables, where used, store a line per bin fitted at two Chebyshev nodes, whose error and bias are second order in the bin width.
 \end{itemize}
 
 \paragraph{Contributions.}
 \begin{enumerate}
     \item A like-for-like evaluation of seven private-transformer approximation families on one substrate, checked against the original SHAFT and PUMA artifacts on identical inputs, on whole models with released weights (BERT-base on GLUE, SmolLM2-135M and Qwen3-0.6B end to end, and layers of Gemma~2, Gemma~3 and ViT).
-    \item A diagnosis of where approximations fail at depth: measured input ranges of released checkpoints against each protocol's accurate domain, an analysis of bias accumulation, and one-component-at-a-time attribution.
+    \item A diagnosis of where approximations fail at depth: measured input ranges of released checkpoints against each protocol's accurate domain, a split of table error into its bias and the rest with a control for each, and one-component-at-a-time attribution.
     \item Two FSS protocols: a spline gate with one vector DCF for all pieces, and exact-grid power gates for $x^{-1/2}$ and $x^{-1}$, with simulation-based security proofs.
     \item An audit of two released artifacts. In FuseFSS's spline path for inputs wider than 16 bits, one party's offline key reveals the input mask, and that party recovers every activation exactly. In SHAFT, the opened Fourier argument reveals the input to within one period to both parties, and exactly to the party that generates the randomness under the artifact's default provider. PriX ships repaired versions.
 \end{enumerate}
@@ -216,8 +216,8 @@ The column ``LN cov.'' is the smallest fraction, over the six models, of real no
 The rest of the inputs are why a public prescale (\S\ref{sec:power_gates}) is part of the protocol.
 
 \paragraph{The same test for \texttt{fss}.}
-The \texttt{fss} gates have bounded domains too: $|x| < 2^7$ for activations and $2^{16}$ for the power gates.
-The last three columns of Table~\ref{tab:range_stats} give the fraction of real inputs outside them: activation inputs with $|x| \ge 2^7$, normalization inputs of at least $2^{16}$, and the latter after a prescale calibrated on \emph{other} data (disjoint GLUE sentences, a second image, and for the decoders a passage from a different source than the evaluated WikiText-2 windows).
+The \texttt{fss} gates have bounded domains too: $|x| < 2^9$ for activations and $2^{16}$ for the power gates.
+The last three columns of Table~\ref{tab:range_stats} give the fraction of real inputs outside them: activation inputs with $|x| \ge 2^9$, normalization inputs of at least $2^{16}$, and the latter after a prescale calibrated on \emph{other} data (disjoint GLUE sentences, a second image, and for the decoders a passage from a different source than the evaluated WikiText-2 windows).
 % TODO(results): state the measured fractions; if any is nonzero, say so here and in Limitations.
 In the accuracy experiments every preset, not only \texttt{fss}, runs with a prescale calibrated for its own inverse square root's domain, so a preset that fails there fails for a reason the prescale cannot repair.
 
@@ -230,12 +230,12 @@ In the accuracy experiments every preset, not only \texttt{fss}, runs with a pre
 
 \begin{table*}[t]
 \centering
-\caption{Inputs seen by normalization and activation layers of released checkpoints (plaintext, real data), and the fraction of them outside the domains of the \texttt{fss} gates: activation inputs with $|x| \ge 2^7$, and normalization inputs $\ge 2^{16}$ without and with the public prescale (calibrated on disjoint data).}
+\caption{Inputs seen by normalization and activation layers of released checkpoints (plaintext, real data), and the fraction of them outside the domains of the \texttt{fss} gates: activation inputs with $|x| \ge 2^9$, and normalization inputs $\ge 2^{16}$ without and with the public prescale (calibrated on disjoint data).}
 \label{tab:range_stats}
 \restable{\textwidth}{range_stats}
 \end{table*}
 
-\subsection{Bias Accumulates over Layers}
+\subsection{Table Error and Its Bias at Depth}
 \label{sec:bias}
 Lookup-table protocols reduce the masked input to a bin index and return per-bin parameters.
 SIGMA stores one value per bin; Wave and Curl store biorthogonal wavelet coefficients.
@@ -255,24 +255,25 @@ Let $g \in C^2[x_k, x_k + h]$ with $M_2 = \max |g''|$ on the bin, and let $x$ be
 
 Write the error of the residual stream after block $\ell$ as $\Delta_\ell$.
 To first order, $\Delta_{\ell+1} \approx (I + J_\ell)\Delta_\ell + \eta_\ell$, where $J_\ell$ is the block's Jacobian and $\eta_\ell$ the error the block's own approximations add.
-Zero-mean, independent $\eta_\ell$ add in quadrature and grow as $\sqrt{\ell}$; a component of $\eta_\ell$ with nonzero mean adds linearly.
-By (a), a piecewise-constant table's mean error has the sign of $g'$; for GeLU, SiLU and $\exp$ that sign is fixed over most of the input range, so the bias points the same way in every layer.
-Two remedies exist.
-Sampling at the midpoint (a$'$) removes the first-order bias with no change to the protocol, but leaves the worst-case error at $\tfrac12 |g'| h$.
-A Chebyshev line costs the same lookup (two words per bin, one product) and makes both the bias and the worst-case error second order (b).
+If the Jacobians neither amplified nor damped errors, zero-mean independent $\eta_\ell$ would add in quadrature and grow as $\sqrt{\ell}$, and a component with nonzero mean would add linearly.
+By (a), a piecewise-constant table's mean error has the sign of $g'$; for GeLU, SiLU and $\exp$ that sign is fixed over most of the input range, so such a component exists.
+Real blocks do damp errors, though: every normalization rescales the stream, and LayerNorm subtracts each row's mean, which removes the part of a bias common to a row's channels.
+How the error grows is therefore an empirical question, and so is how much of it is bias.
 
-This argument has two gaps that only measurement can close.
-First, LayerNorm subtracts each row's mean, so the part of a bias that is common to a row's channels is removed at the next normalization; only its projection off the all-ones direction survives.
-Second, the bias is first order only where inputs spread over a bin; an input distribution concentrated near bin edges behaves differently.
-\S\ref{sec:eval_depth} therefore measures two quantities per preset: the exponent $\gamma$ of the error's growth with depth, $\text{NMAE}_\ell \propto \ell^{\gamma}$ ($\gamma = \tfrac12$ for independent zero-mean errors, $1$ for a persistent bias), and the \emph{systematic share} of the squared error, the fraction explained by the per-channel mean error over positions (about $1/L$ for independent errors).
-The control \texttt{sigma\_mid} changes only SIGMA's sampling point, and the ablation in \S\ref{sec:eval_ablation} swaps only the table order.
+Three remedies address different terms of Proposition~\ref{prop:spline}.
+Sampling at the midpoint (a$'$) removes the first-order bias with no change to the protocol, but leaves the worst-case error at $\tfrac12 |g'| h$.
+Halving $h$ halves both, at the price of a table twice as large and a deeper FSS tree.
+A Chebyshev line or a spline piece makes both second order (b) at the same lookup cost.
+
+\S\ref{sec:eval_depth} measures two quantities per preset: the exponent $\gamma$ of the error's growth with depth, $\text{NMAE}_\ell \propto \ell^{\gamma}$, and the \emph{systematic share} of the squared error, the fraction explained by the per-channel mean error over positions (about $1/L$ for independent errors).
+Three controls separate the remedies: \texttt{sigma\_mid} changes only SIGMA's sampling point, \texttt{sigma\_big} only its table sizes (eight times larger), and the ablation in \S\ref{sec:eval_ablation} swaps only the table order.
 
 \subsection{Tails}
 \label{sec:tails}
 A table over $[-B, B]$ says nothing about $|x| \ge B$, yet ViT-B/16's GeLU inputs reach $\res{RangeActVitMax}$ (Table~\ref{tab:range_stats}).
 Outside a small interval, GeLU and SiLU equal $\operatorname{ReLU}$ to within table precision.
 PriX therefore tabulates only the correction $\operatorname{ReLU}(x) - g(x)$, which decays to zero, and multiplies it by the secret bit $\mathbf{1}\{|x| < B\}$: inside, the output is the spline; outside, it is $\operatorname{ReLU}(x)$ exactly (tail-safe gating).
-The spline gates of \S\ref{sec:spline_gate} reach the same result with a constant last piece; their limit is the bit width of the masked comparison, $|x| < 2^7$ for activations at $f=16$ (\S\ref{sec:limitations}); \res{RangeActQwenOverPct}\% of Qwen3's and \res{RangeActBertOverPct}\% of BERT-base's activation inputs lie beyond it (Table~\ref{tab:range_stats}).
+The spline gates of \S\ref{sec:spline_gate} reach the same result with a constant last piece; their limit is the bit width of the masked comparison, which \texttt{fss} sets to $|x| < 2^9$ for activations: the largest activation input in the six checkpoints is $\res{RangeActQwenMax}$, in Qwen3 (Table~\ref{tab:range_stats}).
 
 %======================================================================
 \section{The \texttt{fss} Protocols}
@@ -442,7 +443,7 @@ We check this three ways.
 \label{sec:eval_range}
 Figure~\ref{fig:sweep} and Table~\ref{tab:range_domains} sweep each nonlinearity over magnitudes from $2^{-16}$ to $2^{24}$ under MPC.
 SHAFT's Newton inverse square root is accurate only on a narrow band of variances, and its ODE softmax degrades on peaked rows (column ``Softmax pk.'': maximum probability error times the row length $L = \res{RangeSoftmaxL}$).
-The \texttt{fss} power gates saturate above $2^{16}$, and its activation gates fail for $|x| \ge 2^7$, the limit of their masked comparison.
+The \texttt{fss} power gates saturate above $2^{16}$, and its activation gates fail for $|x| \ge 2^9$, the limit of their masked comparison.
 
 \begin{figure}[t]
 \centering
@@ -464,20 +465,16 @@ The \texttt{fss} power gates saturate above $2^{16}$, and its activation gates f
 We run SmolLM2-135M (\res{LlmSmolLayers} layers) and Qwen3-0.6B (\res{LlmQwenLayers} layers) end to end, including the final norm and the LM head, on \res{LlmSmolWindows} disjoint 128-token windows of WikiText-2 under every preset, and open the hidden state after each layer for measurement.
 Figure~\ref{fig:depth} shows the per-layer NMAE and Table~\ref{tab:llm} the next-token metrics: top-1 agreement with the plaintext model, mean KL divergence from the plaintext next-token distribution, and perplexity, together with the growth exponent $\gamma$ and the systematic share of the last layer's error (\S\ref{sec:bias}).
 The controls \texttt{sigma\_mid} and \texttt{fss\_ars} run alongside the presets.
-% PILOT (2026-11-12, SmolLM2-135M, 2 windows x 64 tokens, not a result):
-% fss top-1 100%, last-layer NMAE 1.8e-3, systematic share 11%;
-% sigma 97.7%, 2.1e-2, 36%; sigma_mid 99.2%, 1.2e-2, 10%; fss_ars 99.2%, 2.0e-3.
-% gamma is about 0.2 for all three: the error rises over the first ~10 layers
-% and then plateaus, it does NOT grow linearly. Midpoint sampling removes
-% sigma's systematic share but only halves its error. If the full runs agree,
-% rewrite Sec. 3.2 and the abstract: the bias is real and removable for free,
-% but most of fss's advantage is the second-order error of its pieces, and
-% "accumulates over layers" must become "does not average out".
-% TODO(results): describe growth per preset (gamma near 1 vs. 1/2, systematic
-% share), which presets keep next-token agreement, and whether sigma_mid
-% closes the gap to fss. If it does, the bias claim is about sampling, not
-% about table order, and the text of Sec. 3.2 and the abstract must say so.
-With \texttt{fss}, SmolLM2's predictions agree with plaintext on \res{LlmSmolFssAgree}\% of positions (perplexity \res{LlmSmolFssPpl} vs.\ \res{LlmSmolPplPlain} in plaintext); with \texttt{sigma}, on \res{LlmSmolSigmaAgree}\%, and with midpoint-sampled tables (\texttt{sigma\_mid}), on \res{LlmSmolSigmaMidAgree}\%.
+% PILOT (2026-11-12, SmolLM2-135M, 8 windows x 64 tokens, 512 positions; not
+% a result). top-1 / last-layer NMAE / systematic share:
+%   fss 99.8% / 2.0e-3 / 10%;  sigma 97.9% / 2.3e-2 / 28%;
+%   sigma_mid 98.4% / 1.3e-2 / 9%;  sigma_big 99.4% / 3.2e-3 / 17%.
+% gamma is 0.4-0.5 over the first 10 layers for all four and near 0 after:
+% no linear growth. Midpoint sampling removes sigma's bias but only halves its
+% error; 8x tables bring it within 1.6x of fss at 45% more rounds.
+% TODO(results): confirm on the full run and write the paragraph to that
+% effect; quote sigma_big's key size from the ablation table.
+With \texttt{fss}, SmolLM2's predictions agree with plaintext on \res{LlmSmolFssAgree}\% of positions (perplexity \res{LlmSmolFssPpl} vs.\ \res{LlmSmolPplPlain} in plaintext); with \texttt{sigma}, on \res{LlmSmolSigmaAgree}\%, with midpoint-sampled tables (\texttt{sigma\_mid}), on \res{LlmSmolSigmaMidAgree}\%, and with tables eight times larger (\texttt{sigma\_big}), on \res{LlmSmolSigmaBigAgree}\%.
 The error of \texttt{sigma} grows with exponent $\gamma = \res{LlmSmolSigmaGrowth}$ and a systematic share of \res{LlmSmolSigmaBiasShare}\%; that of \texttt{sigma\_mid} with $\gamma = \res{LlmSmolSigmaMidGrowth}$ and \res{LlmSmolSigmaMidBiasShare}\%; that of \texttt{fss} with $\gamma = \res{LlmSmolFssGrowth}$ and \res{LlmSmolFssBiasShare}\%.
 
 \begin{figure}[t]
@@ -510,7 +507,7 @@ RTE is the sensitive one: its plaintext model is correct on fewer than three in 
 \label{sec:eval_ablation}
 \paragraph{Ablation.}
 Table~\ref{tab:ablation} changes one component at a time and reports cost and the error after one and twelve BERT-base layers.
-From \texttt{fss} itself: no folding of the linear layer's truncation (\texttt{fss\_nofold}), $\Pi^{\text{ARS}}$ in place of $\mathsf{TruncPr}$ (\texttt{fss\_ars}), and first-order tables in place of the spline gates (\texttt{fss\_lut}).
+From \texttt{fss} itself: activation gates two bits narrower, valid only for $|x| < 2^7$ (\texttt{fss\_narrow}), no folding of the linear layer's truncation (\texttt{fss\_nofold}), $\Pi^{\text{ARS}}$ in place of $\mathsf{TruncPr}$ (\texttt{fss\_ars}), and first-order tables in place of the spline gates (\texttt{fss\_lut}).
 From \texttt{fss\_lut}: 0th-order tables of the same size (\texttt{fss\_lut\_haar}), no range extension of $x^{-1/2}$ (\texttt{fss\_lut\_norange}), and no tail gating (\texttt{fss\_lut\_lutonly}).
 From \texttt{sigma}: midpoint-sampled tables (\texttt{sigma\_mid}), $\mathsf{TruncPr}$ in place of $\Pi^{\text{ARS}}$ (\texttt{sigma\_egk}), SIGMA's published precision and comparison width (\texttt{sigma\_paper}), and tables eight times larger (\texttt{sigma\_big}), the size at which SIGMA's GeLU reaches the error of the \texttt{fss} gate, for a cost comparison at similar accuracy.
 % TODO(results): state how much of fss's saving over sigma remains in the
@@ -613,7 +610,7 @@ We reported both issues to the authors with proof-of-concept scripts and patches
 %======================================================================
 \begin{itemize}
     \item \textbf{Semi-honest security with a dealer.} PriX does not protect against malicious parties or a colluding dealer; extending it needs authenticated triples, verifiable truncation and authenticated FSS~\cite{shark2025,lightshark2026}.
-    \item \textbf{Ranges are not checked at run time.} The \texttt{fss} activation gates are wrong for $|x| \ge 2^7$ and its power gates saturate above $2^{16}$. Real inputs stay inside these bounds only with the calibrated prescale; an input distribution unlike the calibration data can leave them.
+    \item \textbf{Ranges are not checked at run time.} The \texttt{fss} activation gates are wrong for $|x| \ge 2^9$, by the size of the input, and its power gates saturate above $2^{16}$. The activation bound exceeds every activation input we observed, but it is a choice: with FuseFSS's 7-bit gates (\texttt{fss\_narrow}), two DCF levels cheaper, inputs of BERT-base and Qwen3 already exceed it. Normalization inputs stay in range only with the calibrated prescale; an input distribution unlike the calibration data can leave either bound.
     \item \textbf{$\mathsf{TruncPr}$'s functionality.} Presets using $\mathsf{TruncPr}$ are secure for the functionality that reveals a random rounding cutoff, not for the standard one~\cite{li2023efficient}; \texttt{sigma} and \texttt{fusefss} use the standard $\Pi^{\text{ARS}}$.
     \item \textbf{The prescale is public.} It reveals one integer per normalization layer about the server's model (\S\ref{sec:power_gates}).
     \item \textbf{Chosen inputs.} A client is free to submit inputs unlike the calibration data. Out-of-domain activations then yield wrong outputs, not leakage: the gates' openings stay uniform whatever the input.
@@ -641,8 +638,8 @@ Systematizations note how hard these systems are to compare~\cite{sok2026private
 \section{Conclusion}
 \label{sec:conclusion}
 %======================================================================
-Approximations for private transformers are accurate on the intervals their designers chose; released models leave those intervals, and biased tables accumulate error over layers.
-Measured on whole models with released weights, the remedy is not more rounds: covering the inputs real models produce, fitting lines instead of steps, and evaluating splines with one vector DCF give an accurate two-party preset that is also cheaper than SIGMA.
+Approximations for private transformers are accurate on the intervals their designers chose; released models leave those intervals, and tables sized on single operators are too coarse at depth.
+Measured on whole models with released weights, the remedy is not more rounds: covering the inputs real models produce, fitting second-order pieces instead of steps, and evaluating splines with one vector DCF give an accurate two-party preset that is also cheaper than SIGMA.
 
 %======================================================================
 \section*{Ethics Considerations}

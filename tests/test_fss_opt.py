@@ -703,6 +703,37 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             self.assertLess(near, tol, fn)
             self.assertLess(near, 1.5 * far, fn)
 
+    def test_fss_activation_gates_cover_512(self):
+        """fss's GeLU gate is accurate up to |x| < 2^9; 7-bit gates wrap."""
+        from scipy.special import erf
+
+        rng = np.random.default_rng(5)
+        x = np.concatenate(
+            [rng.normal(0, 2, 256), rng.uniform(-500, 500, 256), [138.1, 277.1]]
+        )
+        xq = np.round(x * 2.0**16) / 2.0**16
+        ref = 0.5 * xq * (1 + erf(xq / np.sqrt(2)))
+        errs = {}
+        for name in ("fss", "fss_narrow"):
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("fss")
+                if name != "fss":
+                    for k, v in ABLATION_VARIANTS[name][1].items():
+                        setattr(prix.cfg, k, v)
+                prix.cfg.mpc.dealer = "simulated"
+                prix.cfg.mpc.simulated_dealer = True
+                got = prix.run(
+                    _spline_boundary_party,
+                    {"gelu": x},
+                    world_size=2,
+                    timeout=600,
+                )
+            errs[name] = np.abs(got["gelu"] - ref)
+        self.assertLess(errs["fss"].max(), 1e-3)
+        small = np.abs(xq) < 127
+        self.assertLess(errs["fss_narrow"][small].max(), 1e-3)
+        self.assertGreater(errs["fss_narrow"][~small].max(), 100.0)
+
     def test_fss_inv_sqrt_spline_gate(self):
         """Test fss's 2-round exact-grid spline inv_sqrt under both dealers."""
         rng = np.random.default_rng(3)

@@ -28,6 +28,7 @@ PRESET_LABELS = {
     "sigma_big": r"SIGMA, $8\times$ tables",
     "fss_ars": r"PriX FSS, $\Pi^{\text{ARS}}$",
     "fss_nofold": "PriX FSS, no folding",
+    "fss_narrow": r"PriX FSS, gates to $2^7$",
 }
 MODEL_LABELS = {
     "bert_base_sst2": "BERT-base (SST-2)",
@@ -173,14 +174,14 @@ def range_tables(d):
                 if aq
                 else "-- & --"
             )
-            + f" & {_pct(fd.get('act_frac_ge_2p7'))}"
+            + f" & {_pct(fd.get('act_frac_ge_2p9'))}"
             + f" & {_pct(fd.get('norm_frac_ge_2p16'))}"
             + f" & {_pct(fd.get('norm_frac_ge_2p16_prescaled'))}"
             + r" \\"
         )
         k = _key(m)
         if fd:
-            macros[f"RangeAct{k}OverPct"] = _pct(fd.get("act_frac_ge_2p7"))
+            macros[f"RangeAct{k}OverPct"] = _pct(fd.get("act_frac_ge_2p9"))
             macros[f"RangeNorm{k}OverPct"] = _pct(fd.get("norm_frac_ge_2p16"))
             macros[f"RangeNorm{k}OverPrescaledPct"] = _pct(
                 fd.get("norm_frac_ge_2p16_prescaled")

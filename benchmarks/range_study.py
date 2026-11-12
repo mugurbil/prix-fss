@@ -14,7 +14,7 @@ Two parts, written to one results file:
     mean square (RMSNorm) of every norm input, i.e. the inverse square root's
     argument, and |x| of every GeLU / SiLU activation input. Log2 histograms
     and quantiles per model, and the fraction of those inputs outside the
-    domains of the `fss` gates (|x| >= 2^7 for activations; norm statistic
+    domains of the `fss` gates (|x| >= 2^9 for activations; norm statistic
     >= 2^16 without and with the public prescale, which is calibrated on
     disjoint inputs). Inputs: GLUE SST-2 dev sentences (BERT), WikiText-2
     windows (decoders; calibration on `hf_weights.CALIB_TEXT`), a COCO image
@@ -69,8 +69,8 @@ SWEEP_VARIANTS = (
     "crypten",
 )
 # Domain bounds of the fss gates at f = 16 (docs/modes_and_configuration.md):
-# activation gates compare 14-bit masked inputs, power gates saturate at 2^16.
-FSS_ACT_LIMIT = 2.0**7
+# activation gates are valid for |x| < 2^9, power gates saturate at 2^16.
+FSS_ACT_LIMIT = 2.0**9
 FSS_VAR_LIMIT = 2.0**16
 FSS_VAR_BITS = 15
 FSS_ABS_BITS = 13
@@ -189,7 +189,7 @@ def domain_fractions(norm_eval, norm_calib, act_eval):
         "norm_frac_ge_2p16_prescaled": float(np.mean(scaled >= FSS_VAR_LIMIT)),
         "norm_max_prescaled": float(scaled.max()),
         "prescale_bits_max": int(max(bits.values(), default=0)),
-        "act_frac_ge_2p7": (
+        "act_frac_ge_2p9": (
             float(np.mean(act_eval >= FSS_ACT_LIMIT)) if act_eval.size else None
         ),
     }
@@ -441,8 +441,8 @@ def main(argv=None):
             print(
                 f"    {name:16s} norm input [{q['min']:.2e}, {q['max']:.2e}]"
                 f"  >= 2^16: {fd['norm_frac_ge_2p16']:.2e} (prescaled "
-                f"{fd['norm_frac_ge_2p16_prescaled']:.2e})  |act| >= 2^7: "
-                f"{fd['act_frac_ge_2p7']}",
+                f"{fd['norm_frac_ge_2p16_prescaled']:.2e})  |act| >= 2^9: "
+                f"{fd['act_frac_ge_2p9']}",
                 flush=True,
             )
         res["_env_stats"] = meta

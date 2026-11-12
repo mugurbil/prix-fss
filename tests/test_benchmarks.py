@@ -2519,11 +2519,11 @@ def test_range_study_grid_and_hist():
     assert rs.prescale_bits(2.0**15, 1.0) == 2
     ev = {0: (np.asarray([1.0, 2.0**18, 2.0**22]), 1.0)}
     cal = {0: (np.asarray([2.0**19]), 1.0)}
-    fd = rs.domain_fractions(ev, cal, np.asarray([1.0, 200.0]))
+    fd = rs.domain_fractions(ev, cal, np.asarray([1.0, 600.0]))
     assert fd["prescale_bits_max"] == 2
     assert abs(fd["norm_frac_ge_2p16"] - 2 / 3) < 1e-12
     assert abs(fd["norm_frac_ge_2p16_prescaled"] - 1 / 3) < 1e-12
-    assert fd["act_frac_ge_2p7"] == 0.5
+    assert fd["act_frac_ge_2p9"] == 0.5
 
 
 def test_tables_fidelity_growth_and_domain_columns():
@@ -2541,7 +2541,7 @@ def test_tables_fidelity_growth_and_domain_columns():
                 "norm_input": hist,
                 "act_input": hist,
                 "fss_domain": {
-                    "act_frac_ge_2p7": 0.0,
+                    "act_frac_ge_2p9": 0.0,
                     "norm_frac_ge_2p16": 0.25,
                     "norm_frac_ge_2p16_prescaled": 2e-5,
                 },

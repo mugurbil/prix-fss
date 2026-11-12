@@ -60,8 +60,10 @@ DEFAULT_VARIANTS = (
     "shaft",
     "poly",
     "crypten",
-    # controls: zero-cost bias fix for SIGMA; fss on SIGMA's truncation
+    # controls: SIGMA with midpoint and with 8x tables; fss on SIGMA's
+    # truncation
     "sigma_mid",
+    "sigma_big",
     "fss_ars",
 )
 

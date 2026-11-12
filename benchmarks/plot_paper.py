@@ -80,6 +80,7 @@ PRESETS = [
 # Controls drawn in the depth figure only, in their base preset's colour.
 DEPTH_CONTROLS = [
     ("sigma_mid", "SIGMA, midpoint tables", "#1baf7a", "^", ":"),
+    ("sigma_big", r"SIGMA, $8\times$ tables", "#1baf7a", "^", "--"),
     ("fss_ars", r"PriX FSS, $\Pi^{\mathrm{ARS}}$", "#2a78d6", "o", ":"),
 ]
 PALETTE = {k: c for k, _, c, _, _ in PRESETS}

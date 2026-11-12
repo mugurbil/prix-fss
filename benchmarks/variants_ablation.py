@@ -21,7 +21,8 @@ Groups:
     changes one component of fss_lut: 0th-order tables of the same sizes
     (fss_lut_haar), no range extension (fss_lut_norange), no tail gating
     (fss_lut_lutonly);
-  * controls: fss_nofold (no truncation folding), fss_ars / sigma_egk
+  * controls: fss_narrow (activation gates up to 2^7 only), fss_nofold (no
+    truncation folding), fss_ars / sigma_egk
     (truncation protocol swapped between fss and sigma), sigma_mid
     (midpoint-sampled tables: the zero-cost bias fix), sigma_big (8x larger
     tables: SIGMA near fss's accuracy);
@@ -127,6 +128,18 @@ ABLATION_VARIANTS = {
         {"encoder.matmul_defer_shift": False},
         "fss without folding the linear layer's truncation into the gate: "
         "every product truncates before its activation",
+    ),
+    "fss_narrow": (
+        "fss",
+        {
+            "functions.gelu.spline_input_bits": 7,
+            "functions.silu.spline_input_bits": 7,
+            "functions.erf.spline_input_bits": 7,
+            "functions.sigmoid_tanh.spline_input_bits": 7,
+        },
+        "fss with activation gates valid only for |x| < 2^7 (two fewer DCF "
+        "levels per gate); released BERT-base and Qwen3 checkpoints have "
+        "activation inputs above that bound",
     ),
     "fss_ars": (
         "fss",

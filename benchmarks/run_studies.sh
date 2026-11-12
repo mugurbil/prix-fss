@@ -20,7 +20,7 @@
 #   ablation         fss ablation variants (benchmarks/variants_ablation.py)
 #                    + sigma on bert_base and bert_base_full,
 #                    3 sessions x 10 repeats; GLUE per-layer drift                                (~2 d)
-#   glue_full        full GLUE validation sets (MRPC 408, SST-2 872, MNLI-m 9815) for
+#   glue_full        full GLUE validation sets (RTE 277, MRPC 408, SST-2 872, MNLI-m 9815) for
 #                    fss, fusefss, sigma, crypten, 4 shards x 6 pinned cores, resumable   (~4-5 d)
 #   glue_subset1000  stratified seeded 1000-example subsets (MRPC/SST-2: full split) for
 #                    wave, sigma, curl, shaft, poly                                          (~1.7 d)
@@ -41,7 +41,8 @@
 #   range            input ranges of real checkpoints (plaintext hooks) and per-preset error vs input
 #                    magnitude, softmax/attention at L in {128, 512, 2048}                        (~2 h)
 #   llm_fidelity     SmolLM2-135M / Qwen3-0.6B end to end on WikiText-2 windows: per-layer error,
-#                    next-token agreement, KL and perplexity per preset                           (~1-2 d)
+#                    next-token agreement, KL and perplexity per preset and control variant
+#                    (sigma_mid, sigma_big, fss_ars)                                              (~2-4 d)
 #   baselines        official SHAFT (acc mode) and PUMA (SPU sim) artifacts and PriX's shaft / puma /
 #                    fss on the same GLUE subsets (head-128, seq 64)                              (~1 d)
 #   network          run_network.sh: local / lan (0.2 ms RTT, 10 Gbit/s) / lan1g (1 ms, 1 Gbit/s) / wan  (~8 h)
