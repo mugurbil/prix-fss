@@ -25,7 +25,7 @@
     linkcolor=blue!70!black,
     citecolor=blue!70!black,
     urlcolor=blue!70!black,
-    pdftitle={PriX: Private Transformers Accelerated with JAX},
+    pdftitle={PriX: Private Transformers Accelerated},
     pdfauthor={\ifanon Anonymous Authors\else Mehmet Ugurbil\fi}
 }
 
@@ -87,7 +87,7 @@
   \end{figure}
 }
 
-\title{\textbf{PriX: Private Transformers Accelerated with JAX}}
+\title{\textbf{PriX: Private Transformers Accelerated}}
 
 \ifanon
 \author{Anonymous Submission}
@@ -158,7 +158,7 @@ Our root-cause analysis isolates two primary failure modes: normalization inputs
 \label{fig:teaser}
 \end{figure}
 
-To resolve these challenges, we introduce \textbf{PriX} (\emph{Private Transformers Accelerated with JAX}), a high-performance MPC framework built on JAX and XLA~\cite{bradbury2018jax}.
+To resolve these challenges, we introduce \textbf{PriX} (\emph{Private Transformers Accelerated}), a high-performance MPC framework built on JAX and XLA~\cite{bradbury2018jax}.
 PriX compiles the local computation between communication rounds into fused XLA kernels on CPUs, GPUs, and TPUs, eliminating Python interpreter overhead.
 PriX unifies 9 protocol presets spanning 7 protocol families behind one API and one fixed-point layer.
 PriX provides three accurate modes for private transformers:
