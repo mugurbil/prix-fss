@@ -1,0 +1,5736 @@
+{
+  "fss/bert_base": {
+    "secure": {
+      "recv_s": 9.094090394995874,
+      "prepare_s": 0.011383543009287678,
+      "online_s": 4.1049979380040895,
+      "rounds": 53.0,
+      "online_mb_1p": 34.674496,
+      "bundle_mb_1p": 645.783552,
+      "gen_s": 4.070082550009829,
+      "setup_mb_1p": 56.702976,
+      "setup_recv_s": 20.87805599400599,
+      "bind_s": 0.36568921800062526,
+      "key_mb_1p": 604.699808,
+      "key_mb_1p_l128": 604.699808,
+      "mae": 0.00010495392302023454,
+      "_env": {
+        "git": {
+          "describe": "v0.3.0-285-g5e6a5f90928b",
+          "commit": "5e6a5f90928bdaecb45e37d15239ab0d8a2484cd",
+          "dirty": false,
+          "diff_sha256": null,
+          "untracked_py": []
+        },
+        "cfg_hash": "ba1aaca544436b5c",
+        "cfg_hash_noprg": "982b65c71a3f388f",
+        "prg": {
+          "source": "prix.security_profile",
+          "verified": true,
+          "profile": {
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "fission_reveal": false,
+            "plaintext_transport": false,
+            "secure": true,
+            "prng": "aes128",
+            "prng_effective": "aes128-ni",
+            "fss_prg": "auto",
+            "fss_prg_effective": "aes128-ni",
+            "fss_prg_rounds": null,
+            "seed_bits": 128,
+            "world_size": 2,
+            "aes": {
+              "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+              "arch": "x86_64",
+              "vaes": false,
+              "openmp": true,
+              "threads": 8
+            },
+            "runtime": {
+              "pinned": true,
+              "pinned_cpus": [
+                0,
+                1
+              ],
+              "affinity": [
+                0,
+                1
+              ],
+              "n_cpus": 2,
+              "intra_op_threads": 2,
+              "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+              "OMP_NUM_THREADS": "2",
+              "transport": "tcp",
+              "net_latency_ms": null,
+              "net_bandwidth_mbps": null
+            }
+          },
+          "fss_prg_effective": "aes128-ni",
+          "prng_effective": "aes128-ni",
+          "session_secure": true,
+          "secure": true
+        },
+        "simulated_dealer": false,
+        "security_profile": {
+          "dealer": "offline",
+          "simulated_dealer": false,
+          "fission_reveal": false,
+          "plaintext_transport": false,
+          "secure": true,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "auto",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1
+            ],
+            "affinity": [
+              0,
+              1
+            ],
+            "n_cpus": 2,
+            "intra_op_threads": 2,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+            "OMP_NUM_THREADS": "2",
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
+          }
+        },
+        "runtime_env": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1
+          ],
+          "affinity": [
+            0,
+            1
+          ],
+          "n_cpus": 2,
+          "intra_op_threads": 2,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+          "OMP_NUM_THREADS": "2",
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        },
+        "host": "ugurbil.c.googlers.com",
+        "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+        "nproc": 8,
+        "loadavg": [
+          7.0439453125,
+          4.0712890625,
+          3.79150390625
+        ],
+        "affinity": [
+          0,
+          1
+        ],
+        "n_affinity": 2,
+        "PRIX_PIN_CORES": "1",
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+        "network": {},
+        "python": "3.13.15",
+        "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+        "timestamp": "2026-11-13T00:11:26+00:00",
+        "jax": "0.12.0",
+        "backend": "cpu",
+        "prix_version": "0.4.0",
+        "cfg": {
+          "communicator": {
+            "verbose": false
+          },
+          "debug": {
+            "debug_mode": false
+          },
+          "encoder": {
+            "precision_bits": 16,
+            "truncation": "egk",
+            "lut_indexing": "wave",
+            "trunc_pr": "egk",
+            "wavelet_method": "minimax",
+            "haar_sampling": "left",
+            "lut_shift": "exact",
+            "bior_scale_bits": 12,
+            "bior_defer_shift": true,
+            "spline_scale_bits": 14,
+            "spline_defer_shift": true,
+            "matmul_defer_shift": true
+          },
+          "functions": {
+            "max": {
+              "method": "tree"
+            },
+            "exp": {
+              "method": "fusefss",
+              "iterations": 8,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 3,
+              "all_neg": true,
+              "neg_lut_size": 256,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 12.0,
+              "spline_input_bits": 12,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 12
+            },
+            "log": {
+              "method": "bior",
+              "iterations": 2,
+              "exp_iterations": 8,
+              "order": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 6
+            },
+            "reciprocal": {
+              "method": "fusefss",
+              "nr_iters": 10,
+              "log_iters": 1,
+              "all_pos": true,
+              "initial": null,
+              "haar_size_bits": 10,
+              "bior_size_bits": 10,
+              "lut_max_bits": 6,
+              "spline_input_bits": 30
+            },
+            "sqrt": {
+              "method": "bior",
+              "nr_iters": 3,
+              "nr_initial": null,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 6
+            },
+            "inv_sqrt": {
+              "method": "fusefss",
+              "saturate": true,
+              "window_endpoint_tables": true,
+              "range_scales": [
+                20,
+                12,
+                6,
+                0
+              ],
+              "haar_size_bits": 16,
+              "bior_size_bits": 12,
+              "lut_max_bits": 16,
+              "spline_input_bits": 30,
+              "tailored_0_lut_max_bits": 0,
+              "tailored_0_haar_size_bits": 12,
+              "tailored_1_lut_max_bits": 8,
+              "tailored_1_haar_size_bits": 8
+            },
+            "sigmoid_tanh": {
+              "method": "fusefss",
+              "terms": 32,
+              "haar_size_bits": 9,
+              "bior_size_bits": 9,
+              "sigmoid_lut_max_bits": 4,
+              "tanh_lut_max_bits": 3,
+              "sigmoid_fs_period": 16,
+              "sigmoid_fs_terms": 8,
+              "tanh_fs_period": 16,
+              "tanh_fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 6.0,
+              "spline_input_bits": 9,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "trigonometry": {
+              "method": "bior",
+              "iterations": 10,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5
+            },
+            "erf": {
+              "method": "fusefss",
+              "iterations": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5,
+              "fs_period": 16,
+              "fs_terms": 5,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 9,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "gelu": {
+              "method": "fusefss",
+              "haar_size_bits": 5,
+              "bior_size_bits": 5,
+              "lut_max_bits": 2,
+              "fs_period": 8,
+              "fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 9,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "silu": {
+              "method": "fusefss",
+              "haar_size_bits": 5,
+              "bior_size_bits": 7,
+              "lut_max_bits": 4,
+              "fs_period": 16,
+              "fs_terms": 12,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 8.0,
+              "spline_input_bits": 9,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "softmax": {
+              "method": "composite",
+              "ode_clip": true,
+              "ode_iter_num": 16,
+              "ode_ub": 12,
+              "ode_lb": -4
+            },
+            "log_softmax": {
+              "method": "composite"
+            },
+            "layernorm": {
+              "method": "composite",
+              "prescale_bits": 0
+            }
+          },
+          "mpc": {
+            "active_security": false,
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "allow_fission_reveal": false,
+            "prng": "aes128",
+            "fss_prg": "auto",
+            "fss_prg_rounds": 12,
+            "protocol": "fss",
+            "masked_weights": true,
+            "fss_bits": 48,
+            "he_linear": false,
+            "he_backend": "auto",
+            "he_poly_degree": 8192,
+            "he_plain_bits": "auto",
+            "he_flood_bits": 80,
+            "he_num_primes": 6,
+            "he_allow_insecure_toy": false,
+            "he_weight_int_bits": 6
+          }
+        },
+        "model": "bert_base",
+        "n": 3
+      },
+      "trace_s": 12.25000294300844,
+      "trace_requests": 46,
+      "net": "local",
+      "secure": true
+    },
+    "secure_lan": {
+      "recv_s": 8.100739486006205,
+      "prepare_s": 0.008842566996463574,
+      "online_s": 3.6525129880028544,
+      "rounds": 53.0,
+      "online_mb_1p": 34.674496,
+      "bundle_mb_1p": 645.783552,
+      "gen_s": 3.443000448998646,
+      "setup_mb_1p": 56.702976,
+      "setup_recv_s": 16.79573867400177,
+      "bind_s": 0.18403798301005736,
+      "key_mb_1p": 604.699808,
+      "key_mb_1p_l128": 604.699808,
+      "mae": 0.00010570444412268583,
+      "_env": {
+        "git": {
+          "describe": "v0.3.0-285-g5e6a5f90928b",
+          "commit": "5e6a5f90928bdaecb45e37d15239ab0d8a2484cd",
+          "dirty": false,
+          "diff_sha256": null,
+          "untracked_py": []
+        },
+        "cfg_hash": "ba1aaca544436b5c",
+        "cfg_hash_noprg": "982b65c71a3f388f",
+        "prg": {
+          "source": "prix.security_profile",
+          "verified": true,
+          "profile": {
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "fission_reveal": false,
+            "plaintext_transport": false,
+            "secure": true,
+            "prng": "aes128",
+            "prng_effective": "aes128-ni",
+            "fss_prg": "auto",
+            "fss_prg_effective": "aes128-ni",
+            "fss_prg_rounds": null,
+            "seed_bits": 128,
+            "world_size": 2,
+            "aes": {
+              "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+              "arch": "x86_64",
+              "vaes": false,
+              "openmp": true,
+              "threads": 8
+            },
+            "runtime": {
+              "pinned": true,
+              "pinned_cpus": [
+                0,
+                1
+              ],
+              "affinity": [
+                0,
+                1
+              ],
+              "n_cpus": 2,
+              "intra_op_threads": 2,
+              "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+              "OMP_NUM_THREADS": "2",
+              "transport": "tcp",
+              "net_latency_ms": "0.1",
+              "net_bandwidth_mbps": "10000.0"
+            }
+          },
+          "fss_prg_effective": "aes128-ni",
+          "prng_effective": "aes128-ni",
+          "session_secure": true,
+          "secure": true
+        },
+        "simulated_dealer": false,
+        "security_profile": {
+          "dealer": "offline",
+          "simulated_dealer": false,
+          "fission_reveal": false,
+          "plaintext_transport": false,
+          "secure": true,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "auto",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1
+            ],
+            "affinity": [
+              0,
+              1
+            ],
+            "n_cpus": 2,
+            "intra_op_threads": 2,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+            "OMP_NUM_THREADS": "2",
+            "transport": "tcp",
+            "net_latency_ms": "0.1",
+            "net_bandwidth_mbps": "10000.0"
+          }
+        },
+        "runtime_env": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1
+          ],
+          "affinity": [
+            0,
+            1
+          ],
+          "n_cpus": 2,
+          "intra_op_threads": 2,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+          "OMP_NUM_THREADS": "2",
+          "transport": "tcp",
+          "net_latency_ms": "0.1",
+          "net_bandwidth_mbps": "10000.0"
+        },
+        "host": "ugurbil.c.googlers.com",
+        "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+        "nproc": 8,
+        "loadavg": [
+          7.66015625,
+          5.08056640625,
+          4.17578125
+        ],
+        "affinity": [
+          0,
+          1
+        ],
+        "n_affinity": 2,
+        "PRIX_PIN_CORES": "1",
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+        "network": {
+          "PRIX_NET_LATENCY_MS": "0.1",
+          "PRIX_NET_BANDWIDTH_MBPS": "10000.0"
+        },
+        "python": "3.13.15",
+        "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+        "timestamp": "2026-11-13T00:12:50+00:00",
+        "jax": "0.12.0",
+        "backend": "cpu",
+        "prix_version": "0.4.0",
+        "cfg": {
+          "communicator": {
+            "verbose": false
+          },
+          "debug": {
+            "debug_mode": false
+          },
+          "encoder": {
+            "precision_bits": 16,
+            "truncation": "egk",
+            "lut_indexing": "wave",
+            "trunc_pr": "egk",
+            "wavelet_method": "minimax",
+            "haar_sampling": "left",
+            "lut_shift": "exact",
+            "bior_scale_bits": 12,
+            "bior_defer_shift": true,
+            "spline_scale_bits": 14,
+            "spline_defer_shift": true,
+            "matmul_defer_shift": true
+          },
+          "functions": {
+            "max": {
+              "method": "tree"
+            },
+            "exp": {
+              "method": "fusefss",
+              "iterations": 8,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 3,
+              "all_neg": true,
+              "neg_lut_size": 256,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 12.0,
+              "spline_input_bits": 12,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 12
+            },
+            "log": {
+              "method": "bior",
+              "iterations": 2,
+              "exp_iterations": 8,
+              "order": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 6
+            },
+            "reciprocal": {
+              "method": "fusefss",
+              "nr_iters": 10,
+              "log_iters": 1,
+              "all_pos": true,
+              "initial": null,
+              "haar_size_bits": 10,
+              "bior_size_bits": 10,
+              "lut_max_bits": 6,
+              "spline_input_bits": 30
+            },
+            "sqrt": {
+              "method": "bior",
+              "nr_iters": 3,
+              "nr_initial": null,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 6
+            },
+            "inv_sqrt": {
+              "method": "fusefss",
+              "saturate": true,
+              "window_endpoint_tables": true,
+              "range_scales": [
+                20,
+                12,
+                6,
+                0
+              ],
+              "haar_size_bits": 16,
+              "bior_size_bits": 12,
+              "lut_max_bits": 16,
+              "spline_input_bits": 30,
+              "tailored_0_lut_max_bits": 0,
+              "tailored_0_haar_size_bits": 12,
+              "tailored_1_lut_max_bits": 8,
+              "tailored_1_haar_size_bits": 8
+            },
+            "sigmoid_tanh": {
+              "method": "fusefss",
+              "terms": 32,
+              "haar_size_bits": 9,
+              "bior_size_bits": 9,
+              "sigmoid_lut_max_bits": 4,
+              "tanh_lut_max_bits": 3,
+              "sigmoid_fs_period": 16,
+              "sigmoid_fs_terms": 8,
+              "tanh_fs_period": 16,
+              "tanh_fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 6.0,
+              "spline_input_bits": 9,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "trigonometry": {
+              "method": "bior",
+              "iterations": 10,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5
+            },
+            "erf": {
+              "method": "fusefss",
+              "iterations": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5,
+              "fs_period": 16,
+              "fs_terms": 5,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 9,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "gelu": {
+              "method": "fusefss",
+              "haar_size_bits": 5,
+              "bior_size_bits": 5,
+              "lut_max_bits": 2,
+              "fs_period": 8,
+              "fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 9,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "silu": {
+              "method": "fusefss",
+              "haar_size_bits": 5,
+              "bior_size_bits": 7,
+              "lut_max_bits": 4,
+              "fs_period": 16,
+              "fs_terms": 12,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 8.0,
+              "spline_input_bits": 9,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "softmax": {
+              "method": "composite",
+              "ode_clip": true,
+              "ode_iter_num": 16,
+              "ode_ub": 12,
+              "ode_lb": -4
+            },
+            "log_softmax": {
+              "method": "composite"
+            },
+            "layernorm": {
+              "method": "composite",
+              "prescale_bits": 0
+            }
+          },
+          "mpc": {
+            "active_security": false,
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "allow_fission_reveal": false,
+            "prng": "aes128",
+            "fss_prg": "auto",
+            "fss_prg_rounds": 12,
+            "protocol": "fss",
+            "masked_weights": true,
+            "fss_bits": 48,
+            "he_linear": false,
+            "he_backend": "auto",
+            "he_poly_degree": 8192,
+            "he_plain_bits": "auto",
+            "he_flood_bits": 80,
+            "he_num_primes": 6,
+            "he_allow_insecure_toy": false,
+            "he_weight_int_bits": 6
+          }
+        },
+        "model": "bert_base",
+        "n": 3
+      },
+      "trace_s": 10.864239269008976,
+      "trace_requests": 46,
+      "net": "lan",
+      "secure": true
+    },
+    "secure_wan": {
+      "recv_s": 58.41285891699954,
+      "prepare_s": 0.016727209003875032,
+      "online_s": 7.648462840996217,
+      "rounds": 53.0,
+      "online_mb_1p": 34.674496,
+      "bundle_mb_1p": 645.783552,
+      "gen_s": 3.5796552570100175,
+      "setup_mb_1p": 56.702976,
+      "setup_recv_s": 21.610942832005094,
+      "bind_s": 9.517783403003705,
+      "key_mb_1p": 604.699808,
+      "key_mb_1p_l128": 604.699808,
+      "mae": 0.00010525084504720006,
+      "_env": {
+        "git": {
+          "describe": "v0.3.0-285-g5e6a5f90928b",
+          "commit": "5e6a5f90928bdaecb45e37d15239ab0d8a2484cd",
+          "dirty": false,
+          "diff_sha256": null,
+          "untracked_py": []
+        },
+        "cfg_hash": "ba1aaca544436b5c",
+        "cfg_hash_noprg": "982b65c71a3f388f",
+        "prg": {
+          "source": "prix.security_profile",
+          "verified": true,
+          "profile": {
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "fission_reveal": false,
+            "plaintext_transport": false,
+            "secure": true,
+            "prng": "aes128",
+            "prng_effective": "aes128-ni",
+            "fss_prg": "auto",
+            "fss_prg_effective": "aes128-ni",
+            "fss_prg_rounds": null,
+            "seed_bits": 128,
+            "world_size": 2,
+            "aes": {
+              "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+              "arch": "x86_64",
+              "vaes": false,
+              "openmp": true,
+              "threads": 8
+            },
+            "runtime": {
+              "pinned": true,
+              "pinned_cpus": [
+                0,
+                1
+              ],
+              "affinity": [
+                0,
+                1
+              ],
+              "n_cpus": 2,
+              "intra_op_threads": 2,
+              "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+              "OMP_NUM_THREADS": "2",
+              "transport": "tcp",
+              "net_latency_ms": "20.0",
+              "net_bandwidth_mbps": "100.0"
+            }
+          },
+          "fss_prg_effective": "aes128-ni",
+          "prng_effective": "aes128-ni",
+          "session_secure": true,
+          "secure": true
+        },
+        "simulated_dealer": false,
+        "security_profile": {
+          "dealer": "offline",
+          "simulated_dealer": false,
+          "fission_reveal": false,
+          "plaintext_transport": false,
+          "secure": true,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "auto",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1
+            ],
+            "affinity": [
+              0,
+              1
+            ],
+            "n_cpus": 2,
+            "intra_op_threads": 2,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+            "OMP_NUM_THREADS": "2",
+            "transport": "tcp",
+            "net_latency_ms": "20.0",
+            "net_bandwidth_mbps": "100.0"
+          }
+        },
+        "runtime_env": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1
+          ],
+          "affinity": [
+            0,
+            1
+          ],
+          "n_cpus": 2,
+          "intra_op_threads": 2,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+          "OMP_NUM_THREADS": "2",
+          "transport": "tcp",
+          "net_latency_ms": "20.0",
+          "net_bandwidth_mbps": "100.0"
+        },
+        "host": "ugurbil.c.googlers.com",
+        "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+        "nproc": 8,
+        "loadavg": [
+          1.92578125,
+          2.552734375,
+          3.265625
+        ],
+        "affinity": [
+          0,
+          1
+        ],
+        "n_affinity": 2,
+        "PRIX_PIN_CORES": "1",
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+        "network": {
+          "PRIX_NET_LATENCY_MS": "20.0",
+          "PRIX_NET_BANDWIDTH_MBPS": "100.0"
+        },
+        "python": "3.13.15",
+        "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+        "timestamp": "2026-11-13T00:21:29+00:00",
+        "jax": "0.12.0",
+        "backend": "cpu",
+        "prix_version": "0.4.0",
+        "cfg": {
+          "communicator": {
+            "verbose": false
+          },
+          "debug": {
+            "debug_mode": false
+          },
+          "encoder": {
+            "precision_bits": 16,
+            "truncation": "egk",
+            "lut_indexing": "wave",
+            "trunc_pr": "egk",
+            "wavelet_method": "minimax",
+            "haar_sampling": "left",
+            "lut_shift": "exact",
+            "bior_scale_bits": 12,
+            "bior_defer_shift": true,
+            "spline_scale_bits": 14,
+            "spline_defer_shift": true,
+            "matmul_defer_shift": true
+          },
+          "functions": {
+            "max": {
+              "method": "tree"
+            },
+            "exp": {
+              "method": "fusefss",
+              "iterations": 8,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 3,
+              "all_neg": true,
+              "neg_lut_size": 256,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 12.0,
+              "spline_input_bits": 12,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 12
+            },
+            "log": {
+              "method": "bior",
+              "iterations": 2,
+              "exp_iterations": 8,
+              "order": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 6
+            },
+            "reciprocal": {
+              "method": "fusefss",
+              "nr_iters": 10,
+              "log_iters": 1,
+              "all_pos": true,
+              "initial": null,
+              "haar_size_bits": 10,
+              "bior_size_bits": 10,
+              "lut_max_bits": 6,
+              "spline_input_bits": 30
+            },
+            "sqrt": {
+              "method": "bior",
+              "nr_iters": 3,
+              "nr_initial": null,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 6
+            },
+            "inv_sqrt": {
+              "method": "fusefss",
+              "saturate": true,
+              "window_endpoint_tables": true,
+              "range_scales": [
+                20,
+                12,
+                6,
+                0
+              ],
+              "haar_size_bits": 16,
+              "bior_size_bits": 12,
+              "lut_max_bits": 16,
+              "spline_input_bits": 30,
+              "tailored_0_lut_max_bits": 0,
+              "tailored_0_haar_size_bits": 12,
+              "tailored_1_lut_max_bits": 8,
+              "tailored_1_haar_size_bits": 8
+            },
+            "sigmoid_tanh": {
+              "method": "fusefss",
+              "terms": 32,
+              "haar_size_bits": 9,
+              "bior_size_bits": 9,
+              "sigmoid_lut_max_bits": 4,
+              "tanh_lut_max_bits": 3,
+              "sigmoid_fs_period": 16,
+              "sigmoid_fs_terms": 8,
+              "tanh_fs_period": 16,
+              "tanh_fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 6.0,
+              "spline_input_bits": 9,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "trigonometry": {
+              "method": "bior",
+              "iterations": 10,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5
+            },
+            "erf": {
+              "method": "fusefss",
+              "iterations": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5,
+              "fs_period": 16,
+              "fs_terms": 5,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 9,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "gelu": {
+              "method": "fusefss",
+              "haar_size_bits": 5,
+              "bior_size_bits": 5,
+              "lut_max_bits": 2,
+              "fs_period": 8,
+              "fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 9,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "silu": {
+              "method": "fusefss",
+              "haar_size_bits": 5,
+              "bior_size_bits": 7,
+              "lut_max_bits": 4,
+              "fs_period": 16,
+              "fs_terms": 12,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 8.0,
+              "spline_input_bits": 9,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "softmax": {
+              "method": "composite",
+              "ode_clip": true,
+              "ode_iter_num": 16,
+              "ode_ub": 12,
+              "ode_lb": -4
+            },
+            "log_softmax": {
+              "method": "composite"
+            },
+            "layernorm": {
+              "method": "composite",
+              "prescale_bits": 0
+            }
+          },
+          "mpc": {
+            "active_security": false,
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "allow_fission_reveal": false,
+            "prng": "aes128",
+            "fss_prg": "auto",
+            "fss_prg_rounds": 12,
+            "protocol": "fss",
+            "masked_weights": true,
+            "fss_bits": 48,
+            "he_linear": false,
+            "he_backend": "auto",
+            "he_poly_degree": 8192,
+            "he_plain_bits": "auto",
+            "he_flood_bits": 80,
+            "he_num_primes": 6,
+            "he_allow_insecure_toy": false,
+            "he_weight_int_bits": 6
+          }
+        },
+        "model": "bert_base",
+        "n": 3
+      },
+      "trace_s": 11.360054138989653,
+      "trace_requests": 46,
+      "net": "wan",
+      "secure": true
+    }
+  },
+  "fss/gpt2_64": {
+    "secure": {
+      "recv_s": 1.3106837520026602,
+      "prepare_s": 0.01222457000403665,
+      "online_s": 1.6861052940075751,
+      "rounds": 51.0,
+      "online_mb_1p": 14.578592,
+      "bundle_mb_1p": 242.675712,
+      "gen_s": 1.6443494019913487,
+      "setup_mb_1p": 56.702976,
+      "setup_recv_s": 12.232258617994376,
+      "bind_s": 0.17180878200451843,
+      "key_mb_1p": 226.858576,
+      "key_mb_1p_l128": 226.858576,
+      "mae": 0.0001048567940014807,
+      "_env": {
+        "git": {
+          "describe": "v0.3.0-285-g5e6a5f90928b",
+          "commit": "5e6a5f90928bdaecb45e37d15239ab0d8a2484cd",
+          "dirty": false,
+          "diff_sha256": null,
+          "untracked_py": []
+        },
+        "cfg_hash": "ba1aaca544436b5c",
+        "cfg_hash_noprg": "982b65c71a3f388f",
+        "prg": {
+          "source": "prix.security_profile",
+          "verified": true,
+          "profile": {
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "fission_reveal": false,
+            "plaintext_transport": false,
+            "secure": true,
+            "prng": "aes128",
+            "prng_effective": "aes128-ni",
+            "fss_prg": "auto",
+            "fss_prg_effective": "aes128-ni",
+            "fss_prg_rounds": null,
+            "seed_bits": 128,
+            "world_size": 2,
+            "aes": {
+              "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+              "arch": "x86_64",
+              "vaes": false,
+              "openmp": true,
+              "threads": 8
+            },
+            "runtime": {
+              "pinned": true,
+              "pinned_cpus": [
+                0,
+                1
+              ],
+              "affinity": [
+                0,
+                1
+              ],
+              "n_cpus": 2,
+              "intra_op_threads": 2,
+              "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+              "OMP_NUM_THREADS": "2",
+              "transport": "tcp",
+              "net_latency_ms": null,
+              "net_bandwidth_mbps": null
+            }
+          },
+          "fss_prg_effective": "aes128-ni",
+          "prng_effective": "aes128-ni",
+          "session_secure": true,
+          "secure": true
+        },
+        "simulated_dealer": false,
+        "security_profile": {
+          "dealer": "offline",
+          "simulated_dealer": false,
+          "fission_reveal": false,
+          "plaintext_transport": false,
+          "secure": true,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "auto",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1
+            ],
+            "affinity": [
+              0,
+              1
+            ],
+            "n_cpus": 2,
+            "intra_op_threads": 2,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+            "OMP_NUM_THREADS": "2",
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
+          }
+        },
+        "runtime_env": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1
+          ],
+          "affinity": [
+            0,
+            1
+          ],
+          "n_cpus": 2,
+          "intra_op_threads": 2,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+          "OMP_NUM_THREADS": "2",
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        },
+        "host": "ugurbil.c.googlers.com",
+        "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+        "nproc": 8,
+        "loadavg": [
+          2.79736328125,
+          2.7353515625,
+          3.2919921875
+        ],
+        "affinity": [
+          0,
+          1
+        ],
+        "n_affinity": 2,
+        "PRIX_PIN_CORES": "1",
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+        "network": {},
+        "python": "3.13.15",
+        "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+        "timestamp": "2026-11-13T00:22:18+00:00",
+        "jax": "0.12.0",
+        "backend": "cpu",
+        "prix_version": "0.4.0",
+        "cfg": {
+          "communicator": {
+            "verbose": false
+          },
+          "debug": {
+            "debug_mode": false
+          },
+          "encoder": {
+            "precision_bits": 16,
+            "truncation": "egk",
+            "lut_indexing": "wave",
+            "trunc_pr": "egk",
+            "wavelet_method": "minimax",
+            "haar_sampling": "left",
+            "lut_shift": "exact",
+            "bior_scale_bits": 12,
+            "bior_defer_shift": true,
+            "spline_scale_bits": 14,
+            "spline_defer_shift": true,
+            "matmul_defer_shift": true
+          },
+          "functions": {
+            "max": {
+              "method": "tree"
+            },
+            "exp": {
+              "method": "fusefss",
+              "iterations": 8,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 3,
+              "all_neg": true,
+              "neg_lut_size": 256,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 12.0,
+              "spline_input_bits": 12,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 12
+            },
+            "log": {
+              "method": "bior",
+              "iterations": 2,
+              "exp_iterations": 8,
+              "order": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 6
+            },
+            "reciprocal": {
+              "method": "fusefss",
+              "nr_iters": 10,
+              "log_iters": 1,
+              "all_pos": true,
+              "initial": null,
+              "haar_size_bits": 10,
+              "bior_size_bits": 10,
+              "lut_max_bits": 6,
+              "spline_input_bits": 30
+            },
+            "sqrt": {
+              "method": "bior",
+              "nr_iters": 3,
+              "nr_initial": null,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 6
+            },
+            "inv_sqrt": {
+              "method": "fusefss",
+              "saturate": true,
+              "window_endpoint_tables": true,
+              "range_scales": [
+                20,
+                12,
+                6,
+                0
+              ],
+              "haar_size_bits": 16,
+              "bior_size_bits": 12,
+              "lut_max_bits": 16,
+              "spline_input_bits": 30,
+              "tailored_0_lut_max_bits": 0,
+              "tailored_0_haar_size_bits": 12,
+              "tailored_1_lut_max_bits": 8,
+              "tailored_1_haar_size_bits": 8
+            },
+            "sigmoid_tanh": {
+              "method": "fusefss",
+              "terms": 32,
+              "haar_size_bits": 9,
+              "bior_size_bits": 9,
+              "sigmoid_lut_max_bits": 4,
+              "tanh_lut_max_bits": 3,
+              "sigmoid_fs_period": 16,
+              "sigmoid_fs_terms": 8,
+              "tanh_fs_period": 16,
+              "tanh_fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 6.0,
+              "spline_input_bits": 9,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "trigonometry": {
+              "method": "bior",
+              "iterations": 10,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5
+            },
+            "erf": {
+              "method": "fusefss",
+              "iterations": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5,
+              "fs_period": 16,
+              "fs_terms": 5,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 9,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "gelu": {
+              "method": "fusefss",
+              "haar_size_bits": 5,
+              "bior_size_bits": 5,
+              "lut_max_bits": 2,
+              "fs_period": 8,
+              "fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 9,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "silu": {
+              "method": "fusefss",
+              "haar_size_bits": 5,
+              "bior_size_bits": 7,
+              "lut_max_bits": 4,
+              "fs_period": 16,
+              "fs_terms": 12,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 8.0,
+              "spline_input_bits": 9,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "softmax": {
+              "method": "composite",
+              "ode_clip": true,
+              "ode_iter_num": 16,
+              "ode_ub": 12,
+              "ode_lb": -4
+            },
+            "log_softmax": {
+              "method": "composite"
+            },
+            "layernorm": {
+              "method": "composite",
+              "prescale_bits": 0
+            }
+          },
+          "mpc": {
+            "active_security": false,
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "allow_fission_reveal": false,
+            "prng": "aes128",
+            "fss_prg": "auto",
+            "fss_prg_rounds": 12,
+            "protocol": "fss",
+            "masked_weights": true,
+            "fss_bits": 48,
+            "he_linear": false,
+            "he_backend": "auto",
+            "he_poly_degree": 8192,
+            "he_plain_bits": "auto",
+            "he_flood_bits": 80,
+            "he_num_primes": 6,
+            "he_allow_insecure_toy": false,
+            "he_weight_int_bits": 6
+          }
+        },
+        "model": "gpt2_64",
+        "n": 3
+      },
+      "trace_s": 11.671764113998506,
+      "trace_requests": 45,
+      "net": "local",
+      "secure": true
+    }
+  },
+  "fusefss/bert_base": {
+    "secure": {
+      "recv_s": 113.66106052100076,
+      "prepare_s": 0.1109335470100632,
+      "online_s": 7.265655069000786,
+      "rounds": 54.0,
+      "online_mb_1p": 39.3808,
+      "bundle_mb_1p": 1732.810752,
+      "gen_s": 11.826223285010201,
+      "setup_mb_1p": 56.702976,
+      "setup_recv_s": 54.41533697998966,
+      "bind_s": 2.1206734130100813,
+      "key_mb_1p": 1682.511488,
+      "key_mb_1p_l128": 1682.511488,
+      "mae": 0.0003334281349898216,
+      "_env": {
+        "git": {
+          "describe": "v0.3.0-285-g5e6a5f90928b",
+          "commit": "5e6a5f90928bdaecb45e37d15239ab0d8a2484cd",
+          "dirty": false,
+          "diff_sha256": null,
+          "untracked_py": []
+        },
+        "cfg_hash": "62e68d2d8a6d8f8f",
+        "cfg_hash_noprg": "7c741a140cac9ed9",
+        "prg": {
+          "source": "prix.security_profile",
+          "verified": true,
+          "profile": {
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "fission_reveal": false,
+            "plaintext_transport": false,
+            "secure": true,
+            "prng": "aes128",
+            "prng_effective": "aes128-ni",
+            "fss_prg": "auto",
+            "fss_prg_effective": "aes128-ni",
+            "fss_prg_rounds": null,
+            "seed_bits": 128,
+            "world_size": 2,
+            "aes": {
+              "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+              "arch": "x86_64",
+              "vaes": false,
+              "openmp": true,
+              "threads": 8
+            },
+            "runtime": {
+              "pinned": true,
+              "pinned_cpus": [
+                0,
+                1
+              ],
+              "affinity": [
+                0,
+                1
+              ],
+              "n_cpus": 2,
+              "intra_op_threads": 2,
+              "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+              "OMP_NUM_THREADS": "2",
+              "transport": "tcp",
+              "net_latency_ms": null,
+              "net_bandwidth_mbps": null
+            }
+          },
+          "fss_prg_effective": "aes128-ni",
+          "prng_effective": "aes128-ni",
+          "session_secure": true,
+          "secure": true
+        },
+        "simulated_dealer": false,
+        "security_profile": {
+          "dealer": "offline",
+          "simulated_dealer": false,
+          "fission_reveal": false,
+          "plaintext_transport": false,
+          "secure": true,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "auto",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1
+            ],
+            "affinity": [
+              0,
+              1
+            ],
+            "n_cpus": 2,
+            "intra_op_threads": 2,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+            "OMP_NUM_THREADS": "2",
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
+          }
+        },
+        "runtime_env": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1
+          ],
+          "affinity": [
+            0,
+            1
+          ],
+          "n_cpus": 2,
+          "intra_op_threads": 2,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+          "OMP_NUM_THREADS": "2",
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        },
+        "host": "ugurbil.c.googlers.com",
+        "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+        "nproc": 8,
+        "loadavg": [
+          5.24658203125,
+          4.3544921875,
+          3.92041015625
+        ],
+        "affinity": [
+          0,
+          1
+        ],
+        "n_affinity": 2,
+        "PRIX_PIN_CORES": "1",
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+        "network": {},
+        "python": "3.13.15",
+        "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+        "timestamp": "2026-11-13T00:30:27+00:00",
+        "jax": "0.12.0",
+        "backend": "cpu",
+        "prix_version": "0.4.0",
+        "cfg": {
+          "communicator": {
+            "verbose": false
+          },
+          "debug": {
+            "debug_mode": false
+          },
+          "encoder": {
+            "precision_bits": 16,
+            "truncation": "egk",
+            "lut_indexing": "sigma",
+            "trunc_pr": "sigma_ars",
+            "wavelet_method": "minimax",
+            "haar_sampling": "left",
+            "lut_shift": "exact",
+            "bior_scale_bits": null,
+            "bior_defer_shift": false,
+            "spline_scale_bits": 14,
+            "spline_defer_shift": false,
+            "matmul_defer_shift": true
+          },
+          "functions": {
+            "max": {
+              "method": "tree"
+            },
+            "exp": {
+              "method": "fusefss",
+              "iterations": 8,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 3,
+              "all_neg": true,
+              "neg_lut_size": 256,
+              "spline_degree": 2,
+              "spline_intervals": 12,
+              "spline_bound": 12.0,
+              "spline_input_bits": 12,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 12
+            },
+            "log": {
+              "method": "haar",
+              "iterations": 2,
+              "exp_iterations": 8,
+              "order": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 6
+            },
+            "reciprocal": {
+              "method": "fusefss",
+              "nr_iters": 10,
+              "log_iters": 1,
+              "all_pos": true,
+              "initial": null,
+              "haar_size_bits": 10,
+              "bior_size_bits": 10,
+              "lut_max_bits": 6,
+              "spline_input_bits": 30
+            },
+            "sqrt": {
+              "method": "haar",
+              "nr_iters": 3,
+              "nr_initial": null,
+              "haar_size_bits": 8,
+              "bior_size_bits": 6,
+              "lut_max_bits": 6
+            },
+            "inv_sqrt": {
+              "method": "fusefss",
+              "saturate": true,
+              "window_endpoint_tables": true,
+              "range_scales": [
+                20,
+                12,
+                6,
+                0
+              ],
+              "haar_size_bits": 16,
+              "bior_size_bits": 12,
+              "lut_max_bits": 16,
+              "spline_input_bits": 30,
+              "tailored_0_lut_max_bits": 0,
+              "tailored_0_haar_size_bits": 12,
+              "tailored_1_lut_max_bits": 8,
+              "tailored_1_haar_size_bits": 8
+            },
+            "sigmoid_tanh": {
+              "method": "fusefss",
+              "terms": 32,
+              "haar_size_bits": 9,
+              "bior_size_bits": 9,
+              "sigmoid_lut_max_bits": 4,
+              "tanh_lut_max_bits": 3,
+              "sigmoid_fs_period": 16,
+              "sigmoid_fs_terms": 8,
+              "tanh_fs_period": 16,
+              "tanh_fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 12,
+              "spline_bound": 6.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "trigonometry": {
+              "method": "haar",
+              "iterations": 10,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5
+            },
+            "erf": {
+              "method": "fusefss",
+              "iterations": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5,
+              "fs_period": 16,
+              "fs_terms": 5,
+              "spline_degree": 2,
+              "spline_intervals": 12,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "gelu": {
+              "method": "fusefss",
+              "haar_size_bits": 5,
+              "bior_size_bits": 5,
+              "lut_max_bits": 2,
+              "fs_period": 8,
+              "fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 8,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "silu": {
+              "method": "fusefss",
+              "haar_size_bits": 5,
+              "bior_size_bits": 7,
+              "lut_max_bits": 4,
+              "fs_period": 16,
+              "fs_terms": 12,
+              "spline_degree": 2,
+              "spline_intervals": 8,
+              "spline_bound": 8.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "softmax": {
+              "method": "composite",
+              "ode_clip": true,
+              "ode_iter_num": 16,
+              "ode_ub": 12,
+              "ode_lb": -4
+            },
+            "log_softmax": {
+              "method": "composite"
+            },
+            "layernorm": {
+              "method": "composite",
+              "prescale_bits": 0
+            }
+          },
+          "mpc": {
+            "active_security": false,
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "allow_fission_reveal": false,
+            "prng": "aes128",
+            "fss_prg": "auto",
+            "fss_prg_rounds": 12,
+            "protocol": "fss",
+            "masked_weights": true,
+            "fss_bits": 64,
+            "he_linear": false,
+            "he_backend": "auto",
+            "he_poly_degree": 8192,
+            "he_plain_bits": "auto",
+            "he_flood_bits": 80,
+            "he_num_primes": 6,
+            "he_allow_insecure_toy": false,
+            "he_weight_int_bits": 6
+          }
+        },
+        "model": "bert_base",
+        "n": 3
+      },
+      "trace_s": 14.564503392990446,
+      "trace_requests": 47,
+      "net": "local",
+      "secure": true
+    }
+  },
+  "fusefss/gpt2_64": {
+    "secure": {
+      "recv_s": 5.632017625001026,
+      "prepare_s": 0.00907658800133504,
+      "online_s": 2.1234148779913085,
+      "rounds": 52.0,
+      "online_mb_1p": 16.538528,
+      "bundle_mb_1p": 663.899136,
+      "gen_s": 3.6448815890034894,
+      "setup_mb_1p": 56.702976,
+      "setup_recv_s": 21.15916223199747,
+      "bind_s": 0.20151358799193986,
+      "key_mb_1p": 644.24224,
+      "key_mb_1p_l128": 644.24224,
+      "mae": 0.0003301810384700084,
+      "_env": {
+        "git": {
+          "describe": "v0.3.0-285-g5e6a5f90928b",
+          "commit": "5e6a5f90928bdaecb45e37d15239ab0d8a2484cd",
+          "dirty": false,
+          "diff_sha256": null,
+          "untracked_py": []
+        },
+        "cfg_hash": "62e68d2d8a6d8f8f",
+        "cfg_hash_noprg": "7c741a140cac9ed9",
+        "prg": {
+          "source": "prix.security_profile",
+          "verified": true,
+          "profile": {
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "fission_reveal": false,
+            "plaintext_transport": false,
+            "secure": true,
+            "prng": "aes128",
+            "prng_effective": "aes128-ni",
+            "fss_prg": "auto",
+            "fss_prg_effective": "aes128-ni",
+            "fss_prg_rounds": null,
+            "seed_bits": 128,
+            "world_size": 2,
+            "aes": {
+              "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+              "arch": "x86_64",
+              "vaes": false,
+              "openmp": true,
+              "threads": 8
+            },
+            "runtime": {
+              "pinned": true,
+              "pinned_cpus": [
+                0,
+                1
+              ],
+              "affinity": [
+                0,
+                1
+              ],
+              "n_cpus": 2,
+              "intra_op_threads": 2,
+              "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+              "OMP_NUM_THREADS": "2",
+              "transport": "tcp",
+              "net_latency_ms": null,
+              "net_bandwidth_mbps": null
+            }
+          },
+          "fss_prg_effective": "aes128-ni",
+          "prng_effective": "aes128-ni",
+          "session_secure": true,
+          "secure": true
+        },
+        "simulated_dealer": false,
+        "security_profile": {
+          "dealer": "offline",
+          "simulated_dealer": false,
+          "fission_reveal": false,
+          "plaintext_transport": false,
+          "secure": true,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "auto",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1
+            ],
+            "affinity": [
+              0,
+              1
+            ],
+            "n_cpus": 2,
+            "intra_op_threads": 2,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+            "OMP_NUM_THREADS": "2",
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
+          }
+        },
+        "runtime_env": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1
+          ],
+          "affinity": [
+            0,
+            1
+          ],
+          "n_cpus": 2,
+          "intra_op_threads": 2,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+          "OMP_NUM_THREADS": "2",
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        },
+        "host": "ugurbil.c.googlers.com",
+        "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+        "nproc": 8,
+        "loadavg": [
+          4.50439453125,
+          4.3642578125,
+          3.96142578125
+        ],
+        "affinity": [
+          0,
+          1
+        ],
+        "n_affinity": 2,
+        "PRIX_PIN_CORES": "1",
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+        "network": {},
+        "python": "3.13.15",
+        "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+        "timestamp": "2026-11-13T00:31:48+00:00",
+        "jax": "0.12.0",
+        "backend": "cpu",
+        "prix_version": "0.4.0",
+        "cfg": {
+          "communicator": {
+            "verbose": false
+          },
+          "debug": {
+            "debug_mode": false
+          },
+          "encoder": {
+            "precision_bits": 16,
+            "truncation": "egk",
+            "lut_indexing": "sigma",
+            "trunc_pr": "sigma_ars",
+            "wavelet_method": "minimax",
+            "haar_sampling": "left",
+            "lut_shift": "exact",
+            "bior_scale_bits": null,
+            "bior_defer_shift": false,
+            "spline_scale_bits": 14,
+            "spline_defer_shift": false,
+            "matmul_defer_shift": true
+          },
+          "functions": {
+            "max": {
+              "method": "tree"
+            },
+            "exp": {
+              "method": "fusefss",
+              "iterations": 8,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 3,
+              "all_neg": true,
+              "neg_lut_size": 256,
+              "spline_degree": 2,
+              "spline_intervals": 12,
+              "spline_bound": 12.0,
+              "spline_input_bits": 12,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 12
+            },
+            "log": {
+              "method": "haar",
+              "iterations": 2,
+              "exp_iterations": 8,
+              "order": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 6
+            },
+            "reciprocal": {
+              "method": "fusefss",
+              "nr_iters": 10,
+              "log_iters": 1,
+              "all_pos": true,
+              "initial": null,
+              "haar_size_bits": 10,
+              "bior_size_bits": 10,
+              "lut_max_bits": 6,
+              "spline_input_bits": 30
+            },
+            "sqrt": {
+              "method": "haar",
+              "nr_iters": 3,
+              "nr_initial": null,
+              "haar_size_bits": 8,
+              "bior_size_bits": 6,
+              "lut_max_bits": 6
+            },
+            "inv_sqrt": {
+              "method": "fusefss",
+              "saturate": true,
+              "window_endpoint_tables": true,
+              "range_scales": [
+                20,
+                12,
+                6,
+                0
+              ],
+              "haar_size_bits": 16,
+              "bior_size_bits": 12,
+              "lut_max_bits": 16,
+              "spline_input_bits": 30,
+              "tailored_0_lut_max_bits": 0,
+              "tailored_0_haar_size_bits": 12,
+              "tailored_1_lut_max_bits": 8,
+              "tailored_1_haar_size_bits": 8
+            },
+            "sigmoid_tanh": {
+              "method": "fusefss",
+              "terms": 32,
+              "haar_size_bits": 9,
+              "bior_size_bits": 9,
+              "sigmoid_lut_max_bits": 4,
+              "tanh_lut_max_bits": 3,
+              "sigmoid_fs_period": 16,
+              "sigmoid_fs_terms": 8,
+              "tanh_fs_period": 16,
+              "tanh_fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 12,
+              "spline_bound": 6.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "trigonometry": {
+              "method": "haar",
+              "iterations": 10,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5
+            },
+            "erf": {
+              "method": "fusefss",
+              "iterations": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5,
+              "fs_period": 16,
+              "fs_terms": 5,
+              "spline_degree": 2,
+              "spline_intervals": 12,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "gelu": {
+              "method": "fusefss",
+              "haar_size_bits": 5,
+              "bior_size_bits": 5,
+              "lut_max_bits": 2,
+              "fs_period": 8,
+              "fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 8,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "silu": {
+              "method": "fusefss",
+              "haar_size_bits": 5,
+              "bior_size_bits": 7,
+              "lut_max_bits": 4,
+              "fs_period": 16,
+              "fs_terms": 12,
+              "spline_degree": 2,
+              "spline_intervals": 8,
+              "spline_bound": 8.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 12,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": 11
+            },
+            "softmax": {
+              "method": "composite",
+              "ode_clip": true,
+              "ode_iter_num": 16,
+              "ode_ub": 12,
+              "ode_lb": -4
+            },
+            "log_softmax": {
+              "method": "composite"
+            },
+            "layernorm": {
+              "method": "composite",
+              "prescale_bits": 0
+            }
+          },
+          "mpc": {
+            "active_security": false,
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "allow_fission_reveal": false,
+            "prng": "aes128",
+            "fss_prg": "auto",
+            "fss_prg_rounds": 12,
+            "protocol": "fss",
+            "masked_weights": true,
+            "fss_bits": 64,
+            "he_linear": false,
+            "he_backend": "auto",
+            "he_poly_degree": 8192,
+            "he_plain_bits": "auto",
+            "he_flood_bits": 80,
+            "he_num_primes": 6,
+            "he_allow_insecure_toy": false,
+            "he_weight_int_bits": 6
+          }
+        },
+        "model": "gpt2_64",
+        "n": 3
+      },
+      "trace_s": 17.817984029010404,
+      "trace_requests": 46,
+      "net": "local",
+      "secure": true
+    }
+  },
+  "sigma/bert_base": {
+    "secure": {
+      "recv_s": 127.86780331200862,
+      "prepare_s": 0.0651344679936301,
+      "online_s": 7.661785780990613,
+      "rounds": 75.0,
+      "online_mb_1p": 78.862016,
+      "bundle_mb_1p": 2157.080576,
+      "gen_s": 14.041278546996182,
+      "setup_mb_1p": 56.702976,
+      "setup_recv_s": 59.21134604199324,
+      "bind_s": 0.4111884599988116,
+      "key_mb_1p": 2065.956384,
+      "key_mb_1p_l128": 2065.956384,
+      "mae": 0.0013648198892840895,
+      "_env": {
+        "git": {
+          "describe": "v0.3.0-285-g5e6a5f90928b",
+          "commit": "5e6a5f90928bdaecb45e37d15239ab0d8a2484cd",
+          "dirty": false,
+          "diff_sha256": null,
+          "untracked_py": []
+        },
+        "cfg_hash": "b35bebfae0d617f0",
+        "cfg_hash_noprg": "b9651c2c8d8e75f5",
+        "prg": {
+          "source": "prix.security_profile",
+          "verified": true,
+          "profile": {
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "fission_reveal": false,
+            "plaintext_transport": false,
+            "secure": true,
+            "prng": "aes128",
+            "prng_effective": "aes128-ni",
+            "fss_prg": "auto",
+            "fss_prg_effective": "aes128-ni",
+            "fss_prg_rounds": null,
+            "seed_bits": 128,
+            "world_size": 2,
+            "aes": {
+              "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+              "arch": "x86_64",
+              "vaes": false,
+              "openmp": true,
+              "threads": 8
+            },
+            "runtime": {
+              "pinned": true,
+              "pinned_cpus": [
+                0,
+                1
+              ],
+              "affinity": [
+                0,
+                1
+              ],
+              "n_cpus": 2,
+              "intra_op_threads": 2,
+              "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+              "OMP_NUM_THREADS": "2",
+              "transport": "tcp",
+              "net_latency_ms": null,
+              "net_bandwidth_mbps": null
+            }
+          },
+          "fss_prg_effective": "aes128-ni",
+          "prng_effective": "aes128-ni",
+          "session_secure": true,
+          "secure": true
+        },
+        "simulated_dealer": false,
+        "security_profile": {
+          "dealer": "offline",
+          "simulated_dealer": false,
+          "fission_reveal": false,
+          "plaintext_transport": false,
+          "secure": true,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "auto",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1
+            ],
+            "affinity": [
+              0,
+              1
+            ],
+            "n_cpus": 2,
+            "intra_op_threads": 2,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+            "OMP_NUM_THREADS": "2",
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
+          }
+        },
+        "runtime_env": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1
+          ],
+          "affinity": [
+            0,
+            1
+          ],
+          "n_cpus": 2,
+          "intra_op_threads": 2,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+          "OMP_NUM_THREADS": "2",
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        },
+        "host": "ugurbil.c.googlers.com",
+        "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+        "nproc": 8,
+        "loadavg": [
+          5.1796875,
+          5.388671875,
+          4.966796875
+        ],
+        "affinity": [
+          0,
+          1
+        ],
+        "n_affinity": 2,
+        "PRIX_PIN_CORES": "1",
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+        "network": {},
+        "python": "3.13.15",
+        "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+        "timestamp": "2026-11-13T00:40:51+00:00",
+        "jax": "0.12.0",
+        "backend": "cpu",
+        "prix_version": "0.4.0",
+        "cfg": {
+          "communicator": {
+            "verbose": false
+          },
+          "debug": {
+            "debug_mode": false
+          },
+          "encoder": {
+            "precision_bits": 16,
+            "truncation": "egk",
+            "lut_indexing": "sigma",
+            "trunc_pr": "sigma_ars",
+            "wavelet_method": "minimax",
+            "haar_sampling": "left",
+            "lut_shift": "exact",
+            "bior_scale_bits": null,
+            "bior_defer_shift": false,
+            "spline_scale_bits": 14,
+            "spline_defer_shift": false,
+            "matmul_defer_shift": false
+          },
+          "functions": {
+            "max": {
+              "method": "tree"
+            },
+            "exp": {
+              "method": "split",
+              "iterations": 8,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 3,
+              "all_neg": true,
+              "neg_lut_size": 256,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 16.0,
+              "spline_input_bits": 12,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "log": {
+              "method": "haar",
+              "iterations": 2,
+              "exp_iterations": 8,
+              "order": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 6
+            },
+            "reciprocal": {
+              "method": "haar",
+              "nr_iters": 10,
+              "log_iters": 1,
+              "all_pos": true,
+              "initial": null,
+              "haar_size_bits": 10,
+              "bior_size_bits": 10,
+              "lut_max_bits": 6,
+              "spline_input_bits": 30
+            },
+            "sqrt": {
+              "method": "haar",
+              "nr_iters": 3,
+              "nr_initial": null,
+              "haar_size_bits": 8,
+              "bior_size_bits": 6,
+              "lut_max_bits": 6
+            },
+            "inv_sqrt": {
+              "method": "float_lut",
+              "saturate": true,
+              "window_endpoint_tables": true,
+              "range_scales": [
+                20,
+                12,
+                6,
+                0
+              ],
+              "haar_size_bits": 16,
+              "bior_size_bits": 12,
+              "lut_max_bits": 16,
+              "spline_input_bits": 30,
+              "tailored_0_lut_max_bits": 0,
+              "tailored_0_haar_size_bits": 12,
+              "tailored_1_lut_max_bits": 8,
+              "tailored_1_haar_size_bits": 8,
+              "mantissa_bits": 7
+            },
+            "sigmoid_tanh": {
+              "method": "haar",
+              "terms": 32,
+              "haar_size_bits": 8,
+              "bior_size_bits": 9,
+              "sigmoid_lut_max_bits": 6,
+              "tanh_lut_max_bits": 5,
+              "sigmoid_fs_period": 16,
+              "sigmoid_fs_terms": 8,
+              "tanh_fs_period": 16,
+              "tanh_fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 6.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "trigonometry": {
+              "method": "haar",
+              "iterations": 10,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5
+            },
+            "erf": {
+              "method": "haar",
+              "iterations": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5,
+              "fs_period": 16,
+              "fs_terms": 5,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "gelu": {
+              "method": "haar",
+              "haar_size_bits": 8,
+              "bior_size_bits": 5,
+              "lut_max_bits": 2,
+              "fs_period": 8,
+              "fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "silu": {
+              "method": "haar",
+              "haar_size_bits": 10,
+              "bior_size_bits": 7,
+              "lut_max_bits": 3,
+              "fs_period": 16,
+              "fs_terms": 12,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 8.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "softmax": {
+              "method": "composite",
+              "ode_clip": true,
+              "ode_iter_num": 16,
+              "ode_ub": 12,
+              "ode_lb": -4
+            },
+            "log_softmax": {
+              "method": "composite"
+            },
+            "layernorm": {
+              "method": "composite",
+              "prescale_bits": 0
+            }
+          },
+          "mpc": {
+            "active_security": false,
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "allow_fission_reveal": false,
+            "prng": "aes128",
+            "fss_prg": "auto",
+            "fss_prg_rounds": 12,
+            "protocol": "fss",
+            "masked_weights": true,
+            "fss_bits": 64,
+            "he_linear": false,
+            "he_backend": "auto",
+            "he_poly_degree": 8192,
+            "he_plain_bits": "auto",
+            "he_flood_bits": 80,
+            "he_num_primes": 6,
+            "he_allow_insecure_toy": false,
+            "he_weight_int_bits": 6
+          }
+        },
+        "model": "bert_base",
+        "n": 3
+      },
+      "trace_s": 19.171942408996983,
+      "trace_requests": 59,
+      "net": "local",
+      "secure": true
+    }
+  },
+  "sigma/gpt2_64": {
+    "secure": {
+      "recv_s": 5.752271588004078,
+      "prepare_s": 0.009806910995393991,
+      "online_s": 3.026160109002376,
+      "rounds": 73.0,
+      "online_mb_1p": 31.5544,
+      "bundle_mb_1p": 859.506688,
+      "gen_s": 4.625598511003773,
+      "setup_mb_1p": 56.702976,
+      "setup_recv_s": 22.165735484988545,
+      "bind_s": 0.1979954069975065,
+      "key_mb_1p": 823.3572,
+      "key_mb_1p_l128": 823.3572,
+      "mae": 0.0013760717240790903,
+      "_env": {
+        "git": {
+          "describe": "v0.3.0-285-g5e6a5f90928b",
+          "commit": "5e6a5f90928bdaecb45e37d15239ab0d8a2484cd",
+          "dirty": false,
+          "diff_sha256": null,
+          "untracked_py": []
+        },
+        "cfg_hash": "b35bebfae0d617f0",
+        "cfg_hash_noprg": "b9651c2c8d8e75f5",
+        "prg": {
+          "source": "prix.security_profile",
+          "verified": true,
+          "profile": {
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "fission_reveal": false,
+            "plaintext_transport": false,
+            "secure": true,
+            "prng": "aes128",
+            "prng_effective": "aes128-ni",
+            "fss_prg": "auto",
+            "fss_prg_effective": "aes128-ni",
+            "fss_prg_rounds": null,
+            "seed_bits": 128,
+            "world_size": 2,
+            "aes": {
+              "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+              "arch": "x86_64",
+              "vaes": false,
+              "openmp": true,
+              "threads": 8
+            },
+            "runtime": {
+              "pinned": true,
+              "pinned_cpus": [
+                0,
+                1
+              ],
+              "affinity": [
+                0,
+                1
+              ],
+              "n_cpus": 2,
+              "intra_op_threads": 2,
+              "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+              "OMP_NUM_THREADS": "2",
+              "transport": "tcp",
+              "net_latency_ms": null,
+              "net_bandwidth_mbps": null
+            }
+          },
+          "fss_prg_effective": "aes128-ni",
+          "prng_effective": "aes128-ni",
+          "session_secure": true,
+          "secure": true
+        },
+        "simulated_dealer": false,
+        "security_profile": {
+          "dealer": "offline",
+          "simulated_dealer": false,
+          "fission_reveal": false,
+          "plaintext_transport": false,
+          "secure": true,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "auto",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1
+            ],
+            "affinity": [
+              0,
+              1
+            ],
+            "n_cpus": 2,
+            "intra_op_threads": 2,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+            "OMP_NUM_THREADS": "2",
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
+          }
+        },
+        "runtime_env": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1
+          ],
+          "affinity": [
+            0,
+            1
+          ],
+          "n_cpus": 2,
+          "intra_op_threads": 2,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+          "OMP_NUM_THREADS": "2",
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        },
+        "host": "ugurbil.c.googlers.com",
+        "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+        "nproc": 8,
+        "loadavg": [
+          5.287109375,
+          5.40625,
+          5.0146484375
+        ],
+        "affinity": [
+          0,
+          1
+        ],
+        "n_affinity": 2,
+        "PRIX_PIN_CORES": "1",
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+        "network": {},
+        "python": "3.13.15",
+        "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+        "timestamp": "2026-11-13T00:42:23+00:00",
+        "jax": "0.12.0",
+        "backend": "cpu",
+        "prix_version": "0.4.0",
+        "cfg": {
+          "communicator": {
+            "verbose": false
+          },
+          "debug": {
+            "debug_mode": false
+          },
+          "encoder": {
+            "precision_bits": 16,
+            "truncation": "egk",
+            "lut_indexing": "sigma",
+            "trunc_pr": "sigma_ars",
+            "wavelet_method": "minimax",
+            "haar_sampling": "left",
+            "lut_shift": "exact",
+            "bior_scale_bits": null,
+            "bior_defer_shift": false,
+            "spline_scale_bits": 14,
+            "spline_defer_shift": false,
+            "matmul_defer_shift": false
+          },
+          "functions": {
+            "max": {
+              "method": "tree"
+            },
+            "exp": {
+              "method": "split",
+              "iterations": 8,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 3,
+              "all_neg": true,
+              "neg_lut_size": 256,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 16.0,
+              "spline_input_bits": 12,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "log": {
+              "method": "haar",
+              "iterations": 2,
+              "exp_iterations": 8,
+              "order": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 6
+            },
+            "reciprocal": {
+              "method": "haar",
+              "nr_iters": 10,
+              "log_iters": 1,
+              "all_pos": true,
+              "initial": null,
+              "haar_size_bits": 10,
+              "bior_size_bits": 10,
+              "lut_max_bits": 6,
+              "spline_input_bits": 30
+            },
+            "sqrt": {
+              "method": "haar",
+              "nr_iters": 3,
+              "nr_initial": null,
+              "haar_size_bits": 8,
+              "bior_size_bits": 6,
+              "lut_max_bits": 6
+            },
+            "inv_sqrt": {
+              "method": "float_lut",
+              "saturate": true,
+              "window_endpoint_tables": true,
+              "range_scales": [
+                20,
+                12,
+                6,
+                0
+              ],
+              "haar_size_bits": 16,
+              "bior_size_bits": 12,
+              "lut_max_bits": 16,
+              "spline_input_bits": 30,
+              "tailored_0_lut_max_bits": 0,
+              "tailored_0_haar_size_bits": 12,
+              "tailored_1_lut_max_bits": 8,
+              "tailored_1_haar_size_bits": 8,
+              "mantissa_bits": 7
+            },
+            "sigmoid_tanh": {
+              "method": "haar",
+              "terms": 32,
+              "haar_size_bits": 8,
+              "bior_size_bits": 9,
+              "sigmoid_lut_max_bits": 6,
+              "tanh_lut_max_bits": 5,
+              "sigmoid_fs_period": 16,
+              "sigmoid_fs_terms": 8,
+              "tanh_fs_period": 16,
+              "tanh_fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 6.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "trigonometry": {
+              "method": "haar",
+              "iterations": 10,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5
+            },
+            "erf": {
+              "method": "haar",
+              "iterations": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5,
+              "fs_period": 16,
+              "fs_terms": 5,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "gelu": {
+              "method": "haar",
+              "haar_size_bits": 8,
+              "bior_size_bits": 5,
+              "lut_max_bits": 2,
+              "fs_period": 8,
+              "fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "silu": {
+              "method": "haar",
+              "haar_size_bits": 10,
+              "bior_size_bits": 7,
+              "lut_max_bits": 3,
+              "fs_period": 16,
+              "fs_terms": 12,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 8.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "softmax": {
+              "method": "composite",
+              "ode_clip": true,
+              "ode_iter_num": 16,
+              "ode_ub": 12,
+              "ode_lb": -4
+            },
+            "log_softmax": {
+              "method": "composite"
+            },
+            "layernorm": {
+              "method": "composite",
+              "prescale_bits": 0
+            }
+          },
+          "mpc": {
+            "active_security": false,
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "allow_fission_reveal": false,
+            "prng": "aes128",
+            "fss_prg": "auto",
+            "fss_prg_rounds": 12,
+            "protocol": "fss",
+            "masked_weights": true,
+            "fss_bits": 64,
+            "he_linear": false,
+            "he_backend": "auto",
+            "he_poly_degree": 8192,
+            "he_plain_bits": "auto",
+            "he_flood_bits": 80,
+            "he_num_primes": 6,
+            "he_allow_insecure_toy": false,
+            "he_weight_int_bits": 6
+          }
+        },
+        "model": "gpt2_64",
+        "n": 3
+      },
+      "trace_s": 19.148819302004995,
+      "trace_requests": 58,
+      "net": "local",
+      "secure": true
+    }
+  },
+  "wave/bert_base": {
+    "secure": {
+      "recv_s": 11.207875801992486,
+      "prepare_s": 0.009460711007704958,
+      "online_s": 5.185268653003732,
+      "rounds": 61.0,
+      "online_mb_1p": 63.10704,
+      "bundle_mb_1p": 940.29824,
+      "gen_s": 4.91638454500935,
+      "setup_mb_1p": 56.702976,
+      "setup_recv_s": 22.117619374010246,
+      "bind_s": 0.324846974996035,
+      "key_mb_1p": 873.983552,
+      "key_mb_1p_l128": 873.983552,
+      "mae": 0.0028158461209129757,
+      "_env": {
+        "git": {
+          "describe": "v0.3.0-285-g5e6a5f90928b",
+          "commit": "5e6a5f90928bdaecb45e37d15239ab0d8a2484cd",
+          "dirty": false,
+          "diff_sha256": null,
+          "untracked_py": []
+        },
+        "cfg_hash": "5e7de92ccad47c7f",
+        "cfg_hash_noprg": "04284fa53c0056a4",
+        "prg": {
+          "source": "prix.security_profile",
+          "verified": true,
+          "profile": {
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "fission_reveal": false,
+            "plaintext_transport": false,
+            "secure": true,
+            "prng": "aes128",
+            "prng_effective": "aes128-ni",
+            "fss_prg": "auto",
+            "fss_prg_effective": "aes128-ni",
+            "fss_prg_rounds": null,
+            "seed_bits": 128,
+            "world_size": 2,
+            "aes": {
+              "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+              "arch": "x86_64",
+              "vaes": false,
+              "openmp": true,
+              "threads": 8
+            },
+            "runtime": {
+              "pinned": true,
+              "pinned_cpus": [
+                0,
+                1
+              ],
+              "affinity": [
+                0,
+                1
+              ],
+              "n_cpus": 2,
+              "intra_op_threads": 2,
+              "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+              "OMP_NUM_THREADS": "2",
+              "transport": "tcp",
+              "net_latency_ms": null,
+              "net_bandwidth_mbps": null
+            }
+          },
+          "fss_prg_effective": "aes128-ni",
+          "prng_effective": "aes128-ni",
+          "session_secure": true,
+          "secure": true
+        },
+        "simulated_dealer": false,
+        "security_profile": {
+          "dealer": "offline",
+          "simulated_dealer": false,
+          "fission_reveal": false,
+          "plaintext_transport": false,
+          "secure": true,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "auto",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1
+            ],
+            "affinity": [
+              0,
+              1
+            ],
+            "n_cpus": 2,
+            "intra_op_threads": 2,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+            "OMP_NUM_THREADS": "2",
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
+          }
+        },
+        "runtime_env": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1
+          ],
+          "affinity": [
+            0,
+            1
+          ],
+          "n_cpus": 2,
+          "intra_op_threads": 2,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+          "OMP_NUM_THREADS": "2",
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        },
+        "host": "ugurbil.c.googlers.com",
+        "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+        "nproc": 8,
+        "loadavg": [
+          8.080078125,
+          6.23193359375,
+          5.34765625
+        ],
+        "affinity": [
+          0,
+          1
+        ],
+        "n_affinity": 2,
+        "PRIX_PIN_CORES": "1",
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+        "network": {},
+        "python": "3.13.15",
+        "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+        "timestamp": "2026-11-13T00:44:12+00:00",
+        "jax": "0.12.0",
+        "backend": "cpu",
+        "prix_version": "0.4.0",
+        "cfg": {
+          "communicator": {
+            "verbose": false
+          },
+          "debug": {
+            "debug_mode": false
+          },
+          "encoder": {
+            "precision_bits": 16,
+            "truncation": "egk",
+            "lut_indexing": "wave",
+            "trunc_pr": "egk",
+            "wavelet_method": "pywt",
+            "haar_sampling": "mean",
+            "lut_shift": "exact",
+            "bior_scale_bits": 8,
+            "bior_defer_shift": true,
+            "spline_scale_bits": 14,
+            "spline_defer_shift": false,
+            "matmul_defer_shift": false
+          },
+          "functions": {
+            "max": {
+              "method": "tree"
+            },
+            "exp": {
+              "method": "bior",
+              "iterations": 8,
+              "haar_size_bits": 6,
+              "bior_size_bits": 5,
+              "lut_max_bits": 4,
+              "all_neg": true,
+              "neg_lut_size": 256,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 16.0,
+              "spline_input_bits": 12,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "log": {
+              "method": "bior",
+              "iterations": 2,
+              "exp_iterations": 8,
+              "order": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 6
+            },
+            "reciprocal": {
+              "method": "bior",
+              "nr_iters": 10,
+              "log_iters": 1,
+              "all_pos": true,
+              "initial": null,
+              "haar_size_bits": 10,
+              "bior_size_bits": 8,
+              "lut_max_bits": 6,
+              "spline_input_bits": 30
+            },
+            "sqrt": {
+              "method": "bior",
+              "nr_iters": 3,
+              "nr_initial": null,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 6
+            },
+            "inv_sqrt": {
+              "method": "bior_scaled",
+              "saturate": true,
+              "window_endpoint_tables": true,
+              "range_scales": [
+                20,
+                12,
+                6,
+                0
+              ],
+              "haar_size_bits": 16,
+              "bior_size_bits": 12,
+              "lut_max_bits": 16,
+              "spline_input_bits": 30,
+              "tailored_0_lut_max_bits": 0,
+              "tailored_0_haar_size_bits": 12,
+              "tailored_1_lut_max_bits": 8,
+              "tailored_1_haar_size_bits": 8
+            },
+            "sigmoid_tanh": {
+              "method": "bior",
+              "terms": 32,
+              "haar_size_bits": 9,
+              "bior_size_bits": 8,
+              "sigmoid_lut_max_bits": 6,
+              "tanh_lut_max_bits": 5,
+              "sigmoid_fs_period": 16,
+              "sigmoid_fs_terms": 8,
+              "tanh_fs_period": 16,
+              "tanh_fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 6.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "trigonometry": {
+              "method": "bior",
+              "iterations": 10,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5
+            },
+            "erf": {
+              "method": "bior",
+              "iterations": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5,
+              "fs_period": 16,
+              "fs_terms": 5,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "gelu": {
+              "method": "bior-lut-only",
+              "haar_size_bits": 5,
+              "bior_size_bits": 4,
+              "lut_max_bits": 3,
+              "fs_period": 8,
+              "fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "silu": {
+              "method": "bior-lut-only",
+              "haar_size_bits": 5,
+              "bior_size_bits": 4,
+              "lut_max_bits": 4,
+              "fs_period": 16,
+              "fs_terms": 12,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 8.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "softmax": {
+              "method": "composite",
+              "ode_clip": true,
+              "ode_iter_num": 16,
+              "ode_ub": 12,
+              "ode_lb": -4
+            },
+            "log_softmax": {
+              "method": "composite"
+            },
+            "layernorm": {
+              "method": "composite",
+              "prescale_bits": 0
+            }
+          },
+          "mpc": {
+            "active_security": false,
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "allow_fission_reveal": false,
+            "prng": "aes128",
+            "fss_prg": "auto",
+            "fss_prg_rounds": 12,
+            "protocol": "fss",
+            "masked_weights": true,
+            "fss_bits": 64,
+            "he_linear": false,
+            "he_backend": "auto",
+            "he_poly_degree": 8192,
+            "he_plain_bits": "auto",
+            "he_flood_bits": 80,
+            "he_num_primes": 6,
+            "he_allow_insecure_toy": false,
+            "he_weight_int_bits": 6
+          }
+        },
+        "model": "bert_base",
+        "n": 3
+      },
+      "trace_s": 13.287511539994739,
+      "trace_requests": 50,
+      "net": "local",
+      "secure": true
+    }
+  },
+  "wave/gpt2_64": {
+    "secure": {
+      "recv_s": 1.7624650369980372,
+      "prepare_s": 0.00905614199291449,
+      "online_s": 2.268378382999799,
+      "rounds": 59.0,
+      "online_mb_1p": 26.036208,
+      "bundle_mb_1p": 329.75872,
+      "gen_s": 2.0410782569815638,
+      "setup_mb_1p": 56.702976,
+      "setup_recv_s": 10.661960249999538,
+      "bind_s": 0.19488808100868482,
+      "key_mb_1p": 303.67312,
+      "key_mb_1p_l128": 303.67312,
+      "mae": 0.0028180086078234043,
+      "_env": {
+        "git": {
+          "describe": "v0.3.0-285-g5e6a5f90928b",
+          "commit": "5e6a5f90928bdaecb45e37d15239ab0d8a2484cd",
+          "dirty": false,
+          "diff_sha256": null,
+          "untracked_py": []
+        },
+        "cfg_hash": "5e7de92ccad47c7f",
+        "cfg_hash_noprg": "04284fa53c0056a4",
+        "prg": {
+          "source": "prix.security_profile",
+          "verified": true,
+          "profile": {
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "fission_reveal": false,
+            "plaintext_transport": false,
+            "secure": true,
+            "prng": "aes128",
+            "prng_effective": "aes128-ni",
+            "fss_prg": "auto",
+            "fss_prg_effective": "aes128-ni",
+            "fss_prg_rounds": null,
+            "seed_bits": 128,
+            "world_size": 2,
+            "aes": {
+              "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+              "arch": "x86_64",
+              "vaes": false,
+              "openmp": true,
+              "threads": 8
+            },
+            "runtime": {
+              "pinned": true,
+              "pinned_cpus": [
+                0,
+                1
+              ],
+              "affinity": [
+                0,
+                1
+              ],
+              "n_cpus": 2,
+              "intra_op_threads": 2,
+              "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+              "OMP_NUM_THREADS": "2",
+              "transport": "tcp",
+              "net_latency_ms": null,
+              "net_bandwidth_mbps": null
+            }
+          },
+          "fss_prg_effective": "aes128-ni",
+          "prng_effective": "aes128-ni",
+          "session_secure": true,
+          "secure": true
+        },
+        "simulated_dealer": false,
+        "security_profile": {
+          "dealer": "offline",
+          "simulated_dealer": false,
+          "fission_reveal": false,
+          "plaintext_transport": false,
+          "secure": true,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "auto",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1
+            ],
+            "affinity": [
+              0,
+              1
+            ],
+            "n_cpus": 2,
+            "intra_op_threads": 2,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+            "OMP_NUM_THREADS": "2",
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
+          }
+        },
+        "runtime_env": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1
+          ],
+          "affinity": [
+            0,
+            1
+          ],
+          "n_cpus": 2,
+          "intra_op_threads": 2,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+          "OMP_NUM_THREADS": "2",
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        },
+        "host": "ugurbil.c.googlers.com",
+        "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+        "nproc": 8,
+        "loadavg": [
+          7.80078125,
+          6.34228515625,
+          5.421875
+        ],
+        "affinity": [
+          0,
+          1
+        ],
+        "n_affinity": 2,
+        "PRIX_PIN_CORES": "1",
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+        "network": {},
+        "python": "3.13.15",
+        "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+        "timestamp": "2026-11-13T00:45:00+00:00",
+        "jax": "0.12.0",
+        "backend": "cpu",
+        "prix_version": "0.4.0",
+        "cfg": {
+          "communicator": {
+            "verbose": false
+          },
+          "debug": {
+            "debug_mode": false
+          },
+          "encoder": {
+            "precision_bits": 16,
+            "truncation": "egk",
+            "lut_indexing": "wave",
+            "trunc_pr": "egk",
+            "wavelet_method": "pywt",
+            "haar_sampling": "mean",
+            "lut_shift": "exact",
+            "bior_scale_bits": 8,
+            "bior_defer_shift": true,
+            "spline_scale_bits": 14,
+            "spline_defer_shift": false,
+            "matmul_defer_shift": false
+          },
+          "functions": {
+            "max": {
+              "method": "tree"
+            },
+            "exp": {
+              "method": "bior",
+              "iterations": 8,
+              "haar_size_bits": 6,
+              "bior_size_bits": 5,
+              "lut_max_bits": 4,
+              "all_neg": true,
+              "neg_lut_size": 256,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 16.0,
+              "spline_input_bits": 12,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "log": {
+              "method": "bior",
+              "iterations": 2,
+              "exp_iterations": 8,
+              "order": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 6
+            },
+            "reciprocal": {
+              "method": "bior",
+              "nr_iters": 10,
+              "log_iters": 1,
+              "all_pos": true,
+              "initial": null,
+              "haar_size_bits": 10,
+              "bior_size_bits": 8,
+              "lut_max_bits": 6,
+              "spline_input_bits": 30
+            },
+            "sqrt": {
+              "method": "bior",
+              "nr_iters": 3,
+              "nr_initial": null,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 6
+            },
+            "inv_sqrt": {
+              "method": "bior_scaled",
+              "saturate": true,
+              "window_endpoint_tables": true,
+              "range_scales": [
+                20,
+                12,
+                6,
+                0
+              ],
+              "haar_size_bits": 16,
+              "bior_size_bits": 12,
+              "lut_max_bits": 16,
+              "spline_input_bits": 30,
+              "tailored_0_lut_max_bits": 0,
+              "tailored_0_haar_size_bits": 12,
+              "tailored_1_lut_max_bits": 8,
+              "tailored_1_haar_size_bits": 8
+            },
+            "sigmoid_tanh": {
+              "method": "bior",
+              "terms": 32,
+              "haar_size_bits": 9,
+              "bior_size_bits": 8,
+              "sigmoid_lut_max_bits": 6,
+              "tanh_lut_max_bits": 5,
+              "sigmoid_fs_period": 16,
+              "sigmoid_fs_terms": 8,
+              "tanh_fs_period": 16,
+              "tanh_fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 6.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "trigonometry": {
+              "method": "bior",
+              "iterations": 10,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5
+            },
+            "erf": {
+              "method": "bior",
+              "iterations": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5,
+              "fs_period": 16,
+              "fs_terms": 5,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "gelu": {
+              "method": "bior-lut-only",
+              "haar_size_bits": 5,
+              "bior_size_bits": 4,
+              "lut_max_bits": 3,
+              "fs_period": 8,
+              "fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "silu": {
+              "method": "bior-lut-only",
+              "haar_size_bits": 5,
+              "bior_size_bits": 4,
+              "lut_max_bits": 4,
+              "fs_period": 16,
+              "fs_terms": 12,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 8.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "softmax": {
+              "method": "composite",
+              "ode_clip": true,
+              "ode_iter_num": 16,
+              "ode_ub": 12,
+              "ode_lb": -4
+            },
+            "log_softmax": {
+              "method": "composite"
+            },
+            "layernorm": {
+              "method": "composite",
+              "prescale_bits": 0
+            }
+          },
+          "mpc": {
+            "active_security": false,
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "allow_fission_reveal": false,
+            "prng": "aes128",
+            "fss_prg": "auto",
+            "fss_prg_rounds": 12,
+            "protocol": "fss",
+            "masked_weights": true,
+            "fss_bits": 64,
+            "he_linear": false,
+            "he_backend": "auto",
+            "he_poly_degree": 8192,
+            "he_plain_bits": "auto",
+            "he_flood_bits": 80,
+            "he_num_primes": 6,
+            "he_allow_insecure_toy": false,
+            "he_weight_int_bits": 6
+          }
+        },
+        "model": "gpt2_64",
+        "n": 3
+      },
+      "trace_s": 11.602876307995757,
+      "trace_requests": 49,
+      "net": "local",
+      "secure": true
+    }
+  },
+  "curl/bert_base": {
+    "secure": {
+      "recv_s": 2.5998174229898723,
+      "prepare_s": 9.060899901669472e-05,
+      "online_s": 2.19363097299356,
+      "rounds": 122.0,
+      "online_mb_1p": 204.500992,
+      "bundle_mb_1p": 496.982016,
+      "gen_s": 2.5970920030085836,
+      "setup_mb_1p": 56.702976,
+      "setup_recv_s": 17.29692711099051,
+      "bind_s": 0.16287736799858976,
+      "key_mb_1p": 439.053312,
+      "key_mb_1p_l128": 439.053312,
+      "mae": 0.008474554341288002,
+      "_env": {
+        "git": {
+          "describe": "v0.3.0-285-g5e6a5f90928b",
+          "commit": "5e6a5f90928bdaecb45e37d15239ab0d8a2484cd",
+          "dirty": false,
+          "diff_sha256": null,
+          "untracked_py": []
+        },
+        "cfg_hash": "f5d815626a821b66",
+        "cfg_hash_noprg": "570c89da4a2220ee",
+        "prg": {
+          "source": "prix.security_profile",
+          "verified": true,
+          "profile": {
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "fission_reveal": false,
+            "plaintext_transport": false,
+            "secure": true,
+            "prng": "aes128",
+            "prng_effective": "aes128-ni",
+            "fss_prg": "auto",
+            "fss_prg_effective": "aes128-ni",
+            "fss_prg_rounds": null,
+            "seed_bits": 128,
+            "world_size": 2,
+            "aes": {
+              "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+              "arch": "x86_64",
+              "vaes": false,
+              "openmp": true,
+              "threads": 8
+            },
+            "runtime": {
+              "pinned": true,
+              "pinned_cpus": [
+                0,
+                1
+              ],
+              "affinity": [
+                0,
+                1
+              ],
+              "n_cpus": 2,
+              "intra_op_threads": 2,
+              "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+              "OMP_NUM_THREADS": "2",
+              "transport": "tcp",
+              "net_latency_ms": null,
+              "net_bandwidth_mbps": null
+            }
+          },
+          "fss_prg_effective": "aes128-ni",
+          "prng_effective": "aes128-ni",
+          "session_secure": true,
+          "secure": true
+        },
+        "simulated_dealer": false,
+        "security_profile": {
+          "dealer": "offline",
+          "simulated_dealer": false,
+          "fission_reveal": false,
+          "plaintext_transport": false,
+          "secure": true,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "auto",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1
+            ],
+            "affinity": [
+              0,
+              1
+            ],
+            "n_cpus": 2,
+            "intra_op_threads": 2,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+            "OMP_NUM_THREADS": "2",
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
+          }
+        },
+        "runtime_env": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1
+          ],
+          "affinity": [
+            0,
+            1
+          ],
+          "n_cpus": 2,
+          "intra_op_threads": 2,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+          "OMP_NUM_THREADS": "2",
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        },
+        "host": "ugurbil.c.googlers.com",
+        "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+        "nproc": 8,
+        "loadavg": [
+          6.07177734375,
+          6.15380859375,
+          5.4267578125
+        ],
+        "affinity": [
+          0,
+          1
+        ],
+        "n_affinity": 2,
+        "PRIX_PIN_CORES": "1",
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+        "network": {},
+        "python": "3.13.15",
+        "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+        "timestamp": "2026-11-13T00:46:07+00:00",
+        "jax": "0.12.0",
+        "backend": "cpu",
+        "prix_version": "0.4.0",
+        "cfg": {
+          "communicator": {
+            "verbose": false
+          },
+          "debug": {
+            "debug_mode": false
+          },
+          "encoder": {
+            "precision_bits": 16,
+            "truncation": "egk",
+            "lut_indexing": "egk",
+            "trunc_pr": "egk",
+            "wavelet_method": "pywt",
+            "haar_sampling": "mean",
+            "lut_shift": "exact",
+            "bior_scale_bits": null,
+            "bior_defer_shift": false,
+            "spline_scale_bits": 14,
+            "spline_defer_shift": false,
+            "matmul_defer_shift": false
+          },
+          "functions": {
+            "max": {
+              "method": "log_reduction"
+            },
+            "exp": {
+              "method": "bior",
+              "iterations": 8,
+              "haar_size_bits": 6,
+              "bior_size_bits": 5,
+              "lut_max_bits": 6,
+              "all_neg": true,
+              "neg_lut_size": 256,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 16.0,
+              "spline_input_bits": 12,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "log": {
+              "method": "bior",
+              "iterations": 2,
+              "exp_iterations": 8,
+              "order": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 6
+            },
+            "reciprocal": {
+              "method": "bior",
+              "nr_iters": 10,
+              "log_iters": 1,
+              "all_pos": true,
+              "initial": null,
+              "haar_size_bits": 10,
+              "bior_size_bits": 7,
+              "lut_max_bits": 6,
+              "spline_input_bits": 30
+            },
+            "sqrt": {
+              "method": "bior",
+              "nr_iters": 3,
+              "nr_initial": null,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 6
+            },
+            "inv_sqrt": {
+              "method": "bior",
+              "saturate": true,
+              "window_endpoint_tables": true,
+              "range_scales": [
+                20,
+                12,
+                6,
+                0
+              ],
+              "haar_size_bits": 16,
+              "bior_size_bits": 10,
+              "lut_max_bits": 1,
+              "spline_input_bits": 30,
+              "tailored_0_lut_max_bits": 0,
+              "tailored_0_haar_size_bits": 12,
+              "tailored_1_lut_max_bits": 8,
+              "tailored_1_haar_size_bits": 8
+            },
+            "sigmoid_tanh": {
+              "method": "bior",
+              "terms": 32,
+              "haar_size_bits": 9,
+              "bior_size_bits": 8,
+              "sigmoid_lut_max_bits": 6,
+              "tanh_lut_max_bits": 5,
+              "sigmoid_fs_period": 16,
+              "sigmoid_fs_terms": 8,
+              "tanh_fs_period": 16,
+              "tanh_fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 6.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "trigonometry": {
+              "method": "bior",
+              "iterations": 10,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5
+            },
+            "erf": {
+              "method": "bior",
+              "iterations": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5,
+              "fs_period": 16,
+              "fs_terms": 5,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "gelu": {
+              "method": "bior-lut-only",
+              "haar_size_bits": 5,
+              "bior_size_bits": 4,
+              "lut_max_bits": 2,
+              "fs_period": 8,
+              "fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "silu": {
+              "method": "bior-lut-only",
+              "haar_size_bits": 5,
+              "bior_size_bits": 4,
+              "lut_max_bits": 4,
+              "fs_period": 16,
+              "fs_terms": 12,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 8.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "softmax": {
+              "method": "composite",
+              "ode_clip": true,
+              "ode_iter_num": 16,
+              "ode_ub": 12,
+              "ode_lb": -4
+            },
+            "log_softmax": {
+              "method": "composite"
+            },
+            "layernorm": {
+              "method": "composite",
+              "prescale_bits": 0
+            }
+          },
+          "mpc": {
+            "active_security": false,
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "allow_fission_reveal": false,
+            "prng": "aes128",
+            "fss_prg": "auto",
+            "fss_prg_rounds": 12,
+            "protocol": "beaver",
+            "masked_weights": false,
+            "fss_bits": 48,
+            "he_linear": false,
+            "he_backend": "auto",
+            "he_poly_degree": 8192,
+            "he_plain_bits": "auto",
+            "he_flood_bits": 80,
+            "he_num_primes": 6,
+            "he_allow_insecure_toy": false,
+            "he_weight_int_bits": 6
+          }
+        },
+        "model": "bert_base",
+        "n": 3
+      },
+      "trace_s": 10.540296300998307,
+      "trace_requests": 73,
+      "net": "local",
+      "secure": true
+    }
+  },
+  "curl/gpt2_64": {
+    "secure": {
+      "recv_s": 1.2396437279967358,
+      "prepare_s": 9.790901094675064e-05,
+      "online_s": 1.2384145020041615,
+      "rounds": 121.0,
+      "online_mb_1p": 101.64224,
+      "bundle_mb_1p": 212.419584,
+      "gen_s": 1.3097257030021865,
+      "setup_mb_1p": 56.702976,
+      "setup_recv_s": 11.267796864995034,
+      "bind_s": 0.24317096899903845,
+      "key_mb_1p": 188.458368,
+      "key_mb_1p_l128": 188.458368,
+      "mae": 0.010370917229326482,
+      "_env": {
+        "git": {
+          "describe": "v0.3.0-285-g5e6a5f90928b",
+          "commit": "5e6a5f90928bdaecb45e37d15239ab0d8a2484cd",
+          "dirty": false,
+          "diff_sha256": null,
+          "untracked_py": []
+        },
+        "cfg_hash": "f5d815626a821b66",
+        "cfg_hash_noprg": "570c89da4a2220ee",
+        "prg": {
+          "source": "prix.security_profile",
+          "verified": true,
+          "profile": {
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "fission_reveal": false,
+            "plaintext_transport": false,
+            "secure": true,
+            "prng": "aes128",
+            "prng_effective": "aes128-ni",
+            "fss_prg": "auto",
+            "fss_prg_effective": "aes128-ni",
+            "fss_prg_rounds": null,
+            "seed_bits": 128,
+            "world_size": 2,
+            "aes": {
+              "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+              "arch": "x86_64",
+              "vaes": false,
+              "openmp": true,
+              "threads": 8
+            },
+            "runtime": {
+              "pinned": true,
+              "pinned_cpus": [
+                0,
+                1
+              ],
+              "affinity": [
+                0,
+                1
+              ],
+              "n_cpus": 2,
+              "intra_op_threads": 2,
+              "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+              "OMP_NUM_THREADS": "2",
+              "transport": "tcp",
+              "net_latency_ms": null,
+              "net_bandwidth_mbps": null
+            }
+          },
+          "fss_prg_effective": "aes128-ni",
+          "prng_effective": "aes128-ni",
+          "session_secure": true,
+          "secure": true
+        },
+        "simulated_dealer": false,
+        "security_profile": {
+          "dealer": "offline",
+          "simulated_dealer": false,
+          "fission_reveal": false,
+          "plaintext_transport": false,
+          "secure": true,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "auto",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1
+            ],
+            "affinity": [
+              0,
+              1
+            ],
+            "n_cpus": 2,
+            "intra_op_threads": 2,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+            "OMP_NUM_THREADS": "2",
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
+          }
+        },
+        "runtime_env": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1
+          ],
+          "affinity": [
+            0,
+            1
+          ],
+          "n_cpus": 2,
+          "intra_op_threads": 2,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+          "OMP_NUM_THREADS": "2",
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        },
+        "host": "ugurbil.c.googlers.com",
+        "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+        "nproc": 8,
+        "loadavg": [
+          5.41943359375,
+          5.94873046875,
+          5.3896484375
+        ],
+        "affinity": [
+          0,
+          1
+        ],
+        "n_affinity": 2,
+        "PRIX_PIN_CORES": "1",
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+        "network": {},
+        "python": "3.13.15",
+        "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+        "timestamp": "2026-11-13T00:46:55+00:00",
+        "jax": "0.12.0",
+        "backend": "cpu",
+        "prix_version": "0.4.0",
+        "cfg": {
+          "communicator": {
+            "verbose": false
+          },
+          "debug": {
+            "debug_mode": false
+          },
+          "encoder": {
+            "precision_bits": 16,
+            "truncation": "egk",
+            "lut_indexing": "egk",
+            "trunc_pr": "egk",
+            "wavelet_method": "pywt",
+            "haar_sampling": "mean",
+            "lut_shift": "exact",
+            "bior_scale_bits": null,
+            "bior_defer_shift": false,
+            "spline_scale_bits": 14,
+            "spline_defer_shift": false,
+            "matmul_defer_shift": false
+          },
+          "functions": {
+            "max": {
+              "method": "log_reduction"
+            },
+            "exp": {
+              "method": "bior",
+              "iterations": 8,
+              "haar_size_bits": 6,
+              "bior_size_bits": 5,
+              "lut_max_bits": 6,
+              "all_neg": true,
+              "neg_lut_size": 256,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 16.0,
+              "spline_input_bits": 12,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "log": {
+              "method": "bior",
+              "iterations": 2,
+              "exp_iterations": 8,
+              "order": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 6
+            },
+            "reciprocal": {
+              "method": "bior",
+              "nr_iters": 10,
+              "log_iters": 1,
+              "all_pos": true,
+              "initial": null,
+              "haar_size_bits": 10,
+              "bior_size_bits": 7,
+              "lut_max_bits": 6,
+              "spline_input_bits": 30
+            },
+            "sqrt": {
+              "method": "bior",
+              "nr_iters": 3,
+              "nr_initial": null,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 6
+            },
+            "inv_sqrt": {
+              "method": "bior",
+              "saturate": true,
+              "window_endpoint_tables": true,
+              "range_scales": [
+                20,
+                12,
+                6,
+                0
+              ],
+              "haar_size_bits": 16,
+              "bior_size_bits": 10,
+              "lut_max_bits": 1,
+              "spline_input_bits": 30,
+              "tailored_0_lut_max_bits": 0,
+              "tailored_0_haar_size_bits": 12,
+              "tailored_1_lut_max_bits": 8,
+              "tailored_1_haar_size_bits": 8
+            },
+            "sigmoid_tanh": {
+              "method": "bior",
+              "terms": 32,
+              "haar_size_bits": 9,
+              "bior_size_bits": 8,
+              "sigmoid_lut_max_bits": 6,
+              "tanh_lut_max_bits": 5,
+              "sigmoid_fs_period": 16,
+              "sigmoid_fs_terms": 8,
+              "tanh_fs_period": 16,
+              "tanh_fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 6.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "trigonometry": {
+              "method": "bior",
+              "iterations": 10,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5
+            },
+            "erf": {
+              "method": "bior",
+              "iterations": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5,
+              "fs_period": 16,
+              "fs_terms": 5,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "gelu": {
+              "method": "bior-lut-only",
+              "haar_size_bits": 5,
+              "bior_size_bits": 4,
+              "lut_max_bits": 2,
+              "fs_period": 8,
+              "fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "silu": {
+              "method": "bior-lut-only",
+              "haar_size_bits": 5,
+              "bior_size_bits": 4,
+              "lut_max_bits": 4,
+              "fs_period": 16,
+              "fs_terms": 12,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 8.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "softmax": {
+              "method": "composite",
+              "ode_clip": true,
+              "ode_iter_num": 16,
+              "ode_ub": 12,
+              "ode_lb": -4
+            },
+            "log_softmax": {
+              "method": "composite"
+            },
+            "layernorm": {
+              "method": "composite",
+              "prescale_bits": 0
+            }
+          },
+          "mpc": {
+            "active_security": false,
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "allow_fission_reveal": false,
+            "prng": "aes128",
+            "fss_prg": "auto",
+            "fss_prg_rounds": 12,
+            "protocol": "beaver",
+            "masked_weights": false,
+            "fss_bits": 48,
+            "he_linear": false,
+            "he_backend": "auto",
+            "he_poly_degree": 8192,
+            "he_plain_bits": "auto",
+            "he_flood_bits": 80,
+            "he_num_primes": 6,
+            "he_allow_insecure_toy": false,
+            "he_weight_int_bits": 6
+          }
+        },
+        "model": "gpt2_64",
+        "n": 3
+      },
+      "trace_s": 8.360151733999373,
+      "trace_requests": 72,
+      "net": "local",
+      "secure": true
+    }
+  },
+  "shaft/bert_base": {
+    "secure": {
+      "recv_s": 6.153192148995004,
+      "prepare_s": 0.00944115400488954,
+      "online_s": 3.2014308429934317,
+      "rounds": 225.0,
+      "online_mb_1p": 471.998464,
+      "bundle_mb_1p": 914.159616,
+      "gen_s": 5.124054697997053,
+      "setup_mb_1p": 56.702976,
+      "setup_recv_s": 23.889223513993784,
+      "bind_s": 0.1882960130024003,
+      "key_mb_1p": 758.96928,
+      "key_mb_1p_l128": 758.96928,
+      "mae": 0.0010951931378740583,
+      "_env": {
+        "git": {
+          "describe": "v0.3.0-285-g5e6a5f90928b",
+          "commit": "5e6a5f90928bdaecb45e37d15239ab0d8a2484cd",
+          "dirty": false,
+          "diff_sha256": null,
+          "untracked_py": []
+        },
+        "cfg_hash": "23320fb2ee8bad00",
+        "cfg_hash_noprg": "3432be23f0653464",
+        "prg": {
+          "source": "prix.security_profile",
+          "verified": true,
+          "profile": {
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "fission_reveal": false,
+            "plaintext_transport": false,
+            "secure": true,
+            "prng": "aes128",
+            "prng_effective": "aes128-ni",
+            "fss_prg": "auto",
+            "fss_prg_effective": "aes128-ni",
+            "fss_prg_rounds": null,
+            "seed_bits": 128,
+            "world_size": 2,
+            "aes": {
+              "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+              "arch": "x86_64",
+              "vaes": false,
+              "openmp": true,
+              "threads": 8
+            },
+            "runtime": {
+              "pinned": true,
+              "pinned_cpus": [
+                0,
+                1
+              ],
+              "affinity": [
+                0,
+                1
+              ],
+              "n_cpus": 2,
+              "intra_op_threads": 2,
+              "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+              "OMP_NUM_THREADS": "2",
+              "transport": "tcp",
+              "net_latency_ms": null,
+              "net_bandwidth_mbps": null
+            }
+          },
+          "fss_prg_effective": "aes128-ni",
+          "prng_effective": "aes128-ni",
+          "session_secure": true,
+          "secure": true
+        },
+        "simulated_dealer": false,
+        "security_profile": {
+          "dealer": "offline",
+          "simulated_dealer": false,
+          "fission_reveal": false,
+          "plaintext_transport": false,
+          "secure": true,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "auto",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1
+            ],
+            "affinity": [
+              0,
+              1
+            ],
+            "n_cpus": 2,
+            "intra_op_threads": 2,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+            "OMP_NUM_THREADS": "2",
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
+          }
+        },
+        "runtime_env": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1
+          ],
+          "affinity": [
+            0,
+            1
+          ],
+          "n_cpus": 2,
+          "intra_op_threads": 2,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+          "OMP_NUM_THREADS": "2",
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        },
+        "host": "ugurbil.c.googlers.com",
+        "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+        "nproc": 8,
+        "loadavg": [
+          4.888671875,
+          5.6865234375,
+          5.34326171875
+        ],
+        "affinity": [
+          0,
+          1
+        ],
+        "n_affinity": 2,
+        "PRIX_PIN_CORES": "1",
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+        "network": {},
+        "python": "3.13.15",
+        "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+        "timestamp": "2026-11-13T00:48:13+00:00",
+        "jax": "0.12.0",
+        "backend": "cpu",
+        "prix_version": "0.4.0",
+        "cfg": {
+          "communicator": {
+            "verbose": false
+          },
+          "debug": {
+            "debug_mode": false
+          },
+          "encoder": {
+            "precision_bits": 16,
+            "truncation": "egk",
+            "lut_indexing": "egk",
+            "trunc_pr": "egk",
+            "wavelet_method": "minimax",
+            "haar_sampling": "left",
+            "lut_shift": "exact",
+            "bior_scale_bits": null,
+            "bior_defer_shift": false,
+            "spline_scale_bits": 14,
+            "spline_defer_shift": false,
+            "matmul_defer_shift": false
+          },
+          "functions": {
+            "max": {
+              "method": "log_reduction"
+            },
+            "exp": {
+              "method": "limit",
+              "iterations": 8,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 3,
+              "all_neg": false,
+              "neg_lut_size": 256,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 16.0,
+              "spline_input_bits": 12,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "log": {
+              "method": "iter",
+              "iterations": 2,
+              "exp_iterations": 8,
+              "order": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 6
+            },
+            "reciprocal": {
+              "method": "NR",
+              "nr_iters": 10,
+              "log_iters": 1,
+              "all_pos": true,
+              "initial": null,
+              "haar_size_bits": 10,
+              "bior_size_bits": 10,
+              "lut_max_bits": 6,
+              "spline_input_bits": 30
+            },
+            "sqrt": {
+              "method": "NR",
+              "nr_iters": 5,
+              "nr_initial": null,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 6
+            },
+            "inv_sqrt": {
+              "method": "NR",
+              "saturate": true,
+              "window_endpoint_tables": true,
+              "range_scales": [
+                20,
+                12,
+                6,
+                0
+              ],
+              "haar_size_bits": 16,
+              "bior_size_bits": 12,
+              "lut_max_bits": 16,
+              "spline_input_bits": 30,
+              "tailored_0_lut_max_bits": 0,
+              "tailored_0_haar_size_bits": 12,
+              "tailored_1_lut_max_bits": 8,
+              "tailored_1_haar_size_bits": 8,
+              "nr_iters": 5,
+              "nr_initial": null
+            },
+            "sigmoid_tanh": {
+              "method": "fourier",
+              "terms": 32,
+              "haar_size_bits": 9,
+              "bior_size_bits": 9,
+              "sigmoid_lut_max_bits": 4,
+              "tanh_lut_max_bits": 3,
+              "sigmoid_fs_period": 16,
+              "sigmoid_fs_terms": 8,
+              "tanh_fs_period": 16,
+              "tanh_fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 6.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "trigonometry": {
+              "method": "NR",
+              "iterations": 10,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5
+            },
+            "erf": {
+              "method": "fourier",
+              "iterations": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5,
+              "fs_period": 16,
+              "fs_terms": 5,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "gelu": {
+              "method": "fourier",
+              "haar_size_bits": 5,
+              "bior_size_bits": 5,
+              "lut_max_bits": 2,
+              "fs_period": 8,
+              "fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "silu": {
+              "method": "fourier",
+              "haar_size_bits": 5,
+              "bior_size_bits": 7,
+              "lut_max_bits": 4,
+              "fs_period": 16,
+              "fs_terms": 12,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 8.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "softmax": {
+              "method": "ode",
+              "ode_clip": true,
+              "ode_iter_num": 16,
+              "ode_ub": 12,
+              "ode_lb": -4
+            },
+            "log_softmax": {
+              "method": "composite"
+            },
+            "layernorm": {
+              "method": "composite",
+              "prescale_bits": 0
+            }
+          },
+          "mpc": {
+            "active_security": false,
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "allow_fission_reveal": false,
+            "prng": "aes128",
+            "fss_prg": "auto",
+            "fss_prg_rounds": 12,
+            "protocol": "beaver",
+            "masked_weights": true,
+            "fss_bits": 48,
+            "he_linear": false,
+            "he_backend": "auto",
+            "he_poly_degree": 8192,
+            "he_plain_bits": "auto",
+            "he_flood_bits": 80,
+            "he_num_primes": 6,
+            "he_allow_insecure_toy": false,
+            "he_weight_int_bits": 6
+          }
+        },
+        "model": "bert_base",
+        "n": 3
+      },
+      "trace_s": 8.630136047009728,
+      "trace_requests": 211,
+      "net": "local",
+      "secure": true
+    }
+  },
+  "shaft/gpt2_64": {
+    "secure": {
+      "recv_s": 2.0945835409947904,
+      "prepare_s": 0.00982759399630595,
+      "online_s": 1.5459552059910493,
+      "rounds": 225.0,
+      "online_mb_1p": 178.589696,
+      "bundle_mb_1p": 347.372544,
+      "gen_s": 2.4534634510055184,
+      "setup_mb_1p": 56.702976,
+      "setup_recv_s": 11.791055777997826,
+      "bind_s": 0.20834726700559258,
+      "key_mb_1p": 298.29168,
+      "key_mb_1p_l128": 298.29168,
+      "mae": 0.0010880297103489738,
+      "_env": {
+        "git": {
+          "describe": "v0.3.0-285-g5e6a5f90928b",
+          "commit": "5e6a5f90928bdaecb45e37d15239ab0d8a2484cd",
+          "dirty": false,
+          "diff_sha256": null,
+          "untracked_py": []
+        },
+        "cfg_hash": "23320fb2ee8bad00",
+        "cfg_hash_noprg": "3432be23f0653464",
+        "prg": {
+          "source": "prix.security_profile",
+          "verified": true,
+          "profile": {
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "fission_reveal": false,
+            "plaintext_transport": false,
+            "secure": true,
+            "prng": "aes128",
+            "prng_effective": "aes128-ni",
+            "fss_prg": "auto",
+            "fss_prg_effective": "aes128-ni",
+            "fss_prg_rounds": null,
+            "seed_bits": 128,
+            "world_size": 2,
+            "aes": {
+              "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+              "arch": "x86_64",
+              "vaes": false,
+              "openmp": true,
+              "threads": 8
+            },
+            "runtime": {
+              "pinned": true,
+              "pinned_cpus": [
+                0,
+                1
+              ],
+              "affinity": [
+                0,
+                1
+              ],
+              "n_cpus": 2,
+              "intra_op_threads": 2,
+              "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+              "OMP_NUM_THREADS": "2",
+              "transport": "tcp",
+              "net_latency_ms": null,
+              "net_bandwidth_mbps": null
+            }
+          },
+          "fss_prg_effective": "aes128-ni",
+          "prng_effective": "aes128-ni",
+          "session_secure": true,
+          "secure": true
+        },
+        "simulated_dealer": false,
+        "security_profile": {
+          "dealer": "offline",
+          "simulated_dealer": false,
+          "fission_reveal": false,
+          "plaintext_transport": false,
+          "secure": true,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "auto",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1
+            ],
+            "affinity": [
+              0,
+              1
+            ],
+            "n_cpus": 2,
+            "intra_op_threads": 2,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+            "OMP_NUM_THREADS": "2",
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
+          }
+        },
+        "runtime_env": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1
+          ],
+          "affinity": [
+            0,
+            1
+          ],
+          "n_cpus": 2,
+          "intra_op_threads": 2,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+          "OMP_NUM_THREADS": "2",
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        },
+        "host": "ugurbil.c.googlers.com",
+        "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+        "nproc": 8,
+        "loadavg": [
+          5.1044921875,
+          5.63330078125,
+          5.33984375
+        ],
+        "affinity": [
+          0,
+          1
+        ],
+        "n_affinity": 2,
+        "PRIX_PIN_CORES": "1",
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+        "network": {},
+        "python": "3.13.15",
+        "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+        "timestamp": "2026-11-13T00:48:53+00:00",
+        "jax": "0.12.0",
+        "backend": "cpu",
+        "prix_version": "0.4.0",
+        "cfg": {
+          "communicator": {
+            "verbose": false
+          },
+          "debug": {
+            "debug_mode": false
+          },
+          "encoder": {
+            "precision_bits": 16,
+            "truncation": "egk",
+            "lut_indexing": "egk",
+            "trunc_pr": "egk",
+            "wavelet_method": "minimax",
+            "haar_sampling": "left",
+            "lut_shift": "exact",
+            "bior_scale_bits": null,
+            "bior_defer_shift": false,
+            "spline_scale_bits": 14,
+            "spline_defer_shift": false,
+            "matmul_defer_shift": false
+          },
+          "functions": {
+            "max": {
+              "method": "log_reduction"
+            },
+            "exp": {
+              "method": "limit",
+              "iterations": 8,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 3,
+              "all_neg": false,
+              "neg_lut_size": 256,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 16.0,
+              "spline_input_bits": 12,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "log": {
+              "method": "iter",
+              "iterations": 2,
+              "exp_iterations": 8,
+              "order": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 6
+            },
+            "reciprocal": {
+              "method": "NR",
+              "nr_iters": 10,
+              "log_iters": 1,
+              "all_pos": true,
+              "initial": null,
+              "haar_size_bits": 10,
+              "bior_size_bits": 10,
+              "lut_max_bits": 6,
+              "spline_input_bits": 30
+            },
+            "sqrt": {
+              "method": "NR",
+              "nr_iters": 5,
+              "nr_initial": null,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 6
+            },
+            "inv_sqrt": {
+              "method": "NR",
+              "saturate": true,
+              "window_endpoint_tables": true,
+              "range_scales": [
+                20,
+                12,
+                6,
+                0
+              ],
+              "haar_size_bits": 16,
+              "bior_size_bits": 12,
+              "lut_max_bits": 16,
+              "spline_input_bits": 30,
+              "tailored_0_lut_max_bits": 0,
+              "tailored_0_haar_size_bits": 12,
+              "tailored_1_lut_max_bits": 8,
+              "tailored_1_haar_size_bits": 8,
+              "nr_iters": 5,
+              "nr_initial": null
+            },
+            "sigmoid_tanh": {
+              "method": "fourier",
+              "terms": 32,
+              "haar_size_bits": 9,
+              "bior_size_bits": 9,
+              "sigmoid_lut_max_bits": 4,
+              "tanh_lut_max_bits": 3,
+              "sigmoid_fs_period": 16,
+              "sigmoid_fs_terms": 8,
+              "tanh_fs_period": 16,
+              "tanh_fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 6.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "trigonometry": {
+              "method": "NR",
+              "iterations": 10,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5
+            },
+            "erf": {
+              "method": "fourier",
+              "iterations": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5,
+              "fs_period": 16,
+              "fs_terms": 5,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "gelu": {
+              "method": "fourier",
+              "haar_size_bits": 5,
+              "bior_size_bits": 5,
+              "lut_max_bits": 2,
+              "fs_period": 8,
+              "fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "silu": {
+              "method": "fourier",
+              "haar_size_bits": 5,
+              "bior_size_bits": 7,
+              "lut_max_bits": 4,
+              "fs_period": 16,
+              "fs_terms": 12,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 8.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "softmax": {
+              "method": "ode",
+              "ode_clip": true,
+              "ode_iter_num": 16,
+              "ode_ub": 12,
+              "ode_lb": -4
+            },
+            "log_softmax": {
+              "method": "composite"
+            },
+            "layernorm": {
+              "method": "composite",
+              "prescale_bits": 0
+            }
+          },
+          "mpc": {
+            "active_security": false,
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "allow_fission_reveal": false,
+            "prng": "aes128",
+            "fss_prg": "auto",
+            "fss_prg_rounds": 12,
+            "protocol": "beaver",
+            "masked_weights": true,
+            "fss_bits": 48,
+            "he_linear": false,
+            "he_backend": "auto",
+            "he_poly_degree": 8192,
+            "he_plain_bits": "auto",
+            "he_flood_bits": 80,
+            "he_num_primes": 6,
+            "he_allow_insecure_toy": false,
+            "he_weight_int_bits": 6
+          }
+        },
+        "model": "gpt2_64",
+        "n": 3
+      },
+      "trace_s": 5.788763395990827,
+      "trace_requests": 211,
+      "net": "local",
+      "secure": true
+    }
+  },
+  "crypten/bert_base": {
+    "secure": {
+      "recv_s": 5.67476999599603,
+      "prepare_s": 0.013980875999550335,
+      "online_s": 2.8340996180049842,
+      "rounds": 330.0,
+      "online_mb_1p": 414.527488,
+      "bundle_mb_1p": 941.959168,
+      "gen_s": 5.085254385005101,
+      "setup_mb_1p": 56.702976,
+      "setup_recv_s": 21.296550122991903,
+      "bind_s": 0.20890221299487166,
+      "key_mb_1p": 583.64032,
+      "key_mb_1p_l128": 583.64032,
+      "mae": 0.0023224092173389868,
+      "_env": {
+        "git": {
+          "describe": "v0.3.0-285-g5e6a5f90928b",
+          "commit": "5e6a5f90928bdaecb45e37d15239ab0d8a2484cd",
+          "dirty": false,
+          "diff_sha256": null,
+          "untracked_py": []
+        },
+        "cfg_hash": "27aff0e9429cabe0",
+        "cfg_hash_noprg": "892687e16d93eb18",
+        "prg": {
+          "source": "prix.security_profile",
+          "verified": true,
+          "profile": {
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "fission_reveal": false,
+            "plaintext_transport": false,
+            "secure": true,
+            "prng": "aes128",
+            "prng_effective": "aes128-ni",
+            "fss_prg": "auto",
+            "fss_prg_effective": "aes128-ni",
+            "fss_prg_rounds": null,
+            "seed_bits": 128,
+            "world_size": 2,
+            "aes": {
+              "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+              "arch": "x86_64",
+              "vaes": false,
+              "openmp": true,
+              "threads": 8
+            },
+            "runtime": {
+              "pinned": true,
+              "pinned_cpus": [
+                0,
+                1
+              ],
+              "affinity": [
+                0,
+                1
+              ],
+              "n_cpus": 2,
+              "intra_op_threads": 2,
+              "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+              "OMP_NUM_THREADS": "2",
+              "transport": "tcp",
+              "net_latency_ms": null,
+              "net_bandwidth_mbps": null
+            }
+          },
+          "fss_prg_effective": "aes128-ni",
+          "prng_effective": "aes128-ni",
+          "session_secure": true,
+          "secure": true
+        },
+        "simulated_dealer": false,
+        "security_profile": {
+          "dealer": "offline",
+          "simulated_dealer": false,
+          "fission_reveal": false,
+          "plaintext_transport": false,
+          "secure": true,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "auto",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1
+            ],
+            "affinity": [
+              0,
+              1
+            ],
+            "n_cpus": 2,
+            "intra_op_threads": 2,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+            "OMP_NUM_THREADS": "2",
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
+          }
+        },
+        "runtime_env": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1
+          ],
+          "affinity": [
+            0,
+            1
+          ],
+          "n_cpus": 2,
+          "intra_op_threads": 2,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+          "OMP_NUM_THREADS": "2",
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        },
+        "host": "ugurbil.c.googlers.com",
+        "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+        "nproc": 8,
+        "loadavg": [
+          4.697265625,
+          5.37109375,
+          5.26806640625
+        ],
+        "affinity": [
+          0,
+          1
+        ],
+        "n_affinity": 2,
+        "PRIX_PIN_CORES": "1",
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+        "network": {},
+        "python": "3.13.15",
+        "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+        "timestamp": "2026-11-13T00:50:05+00:00",
+        "jax": "0.12.0",
+        "backend": "cpu",
+        "prix_version": "0.4.0",
+        "cfg": {
+          "communicator": {
+            "verbose": false
+          },
+          "debug": {
+            "debug_mode": false
+          },
+          "encoder": {
+            "precision_bits": 16,
+            "truncation": "egk",
+            "lut_indexing": "egk",
+            "trunc_pr": "egk",
+            "wavelet_method": "minimax",
+            "haar_sampling": "left",
+            "lut_shift": "exact",
+            "bior_scale_bits": null,
+            "bior_defer_shift": false,
+            "spline_scale_bits": 14,
+            "spline_defer_shift": false,
+            "matmul_defer_shift": false
+          },
+          "functions": {
+            "max": {
+              "method": "log_reduction"
+            },
+            "exp": {
+              "method": "limit",
+              "iterations": 8,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 3,
+              "all_neg": false,
+              "neg_lut_size": 256,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 16.0,
+              "spline_input_bits": 12,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "log": {
+              "method": "iter",
+              "iterations": 2,
+              "exp_iterations": 8,
+              "order": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 6
+            },
+            "reciprocal": {
+              "method": "NR",
+              "nr_iters": 10,
+              "log_iters": 1,
+              "all_pos": false,
+              "initial": null,
+              "haar_size_bits": 10,
+              "bior_size_bits": 10,
+              "lut_max_bits": 6,
+              "spline_input_bits": 30
+            },
+            "sqrt": {
+              "method": "NR",
+              "nr_iters": 3,
+              "nr_initial": null,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 6
+            },
+            "inv_sqrt": {
+              "method": "NR",
+              "saturate": true,
+              "window_endpoint_tables": true,
+              "range_scales": [
+                20,
+                12,
+                6,
+                0
+              ],
+              "haar_size_bits": 16,
+              "bior_size_bits": 12,
+              "lut_max_bits": 16,
+              "spline_input_bits": 30,
+              "tailored_0_lut_max_bits": 0,
+              "tailored_0_haar_size_bits": 12,
+              "tailored_1_lut_max_bits": 8,
+              "tailored_1_haar_size_bits": 8
+            },
+            "sigmoid_tanh": {
+              "method": "reciprocal",
+              "terms": 32,
+              "haar_size_bits": 9,
+              "bior_size_bits": 9,
+              "sigmoid_lut_max_bits": 4,
+              "tanh_lut_max_bits": 3,
+              "sigmoid_fs_period": 16,
+              "sigmoid_fs_terms": 8,
+              "tanh_fs_period": 16,
+              "tanh_fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 6.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "trigonometry": {
+              "method": "NR",
+              "iterations": 10,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5
+            },
+            "erf": {
+              "method": "Taylor",
+              "iterations": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5,
+              "fs_period": 16,
+              "fs_terms": 5,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "gelu": {
+              "method": "erf",
+              "haar_size_bits": 5,
+              "bior_size_bits": 5,
+              "lut_max_bits": 2,
+              "fs_period": 8,
+              "fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "silu": {
+              "method": "sigmoid",
+              "haar_size_bits": 5,
+              "bior_size_bits": 7,
+              "lut_max_bits": 4,
+              "fs_period": 16,
+              "fs_terms": 12,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 8.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "softmax": {
+              "method": "composite",
+              "ode_clip": true,
+              "ode_iter_num": 16,
+              "ode_ub": 12,
+              "ode_lb": -4
+            },
+            "log_softmax": {
+              "method": "composite"
+            },
+            "layernorm": {
+              "method": "composite",
+              "prescale_bits": 0
+            }
+          },
+          "mpc": {
+            "active_security": false,
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "allow_fission_reveal": false,
+            "prng": "aes128",
+            "fss_prg": "auto",
+            "fss_prg_rounds": 12,
+            "protocol": "beaver",
+            "masked_weights": true,
+            "fss_bits": 48,
+            "he_linear": false,
+            "he_backend": "auto",
+            "he_poly_degree": 8192,
+            "he_plain_bits": "auto",
+            "he_flood_bits": 80,
+            "he_num_primes": 6,
+            "he_allow_insecure_toy": false,
+            "he_weight_int_bits": 6
+          }
+        },
+        "model": "bert_base",
+        "n": 3
+      },
+      "trace_s": 9.601993400006904,
+      "trace_requests": 288,
+      "net": "local",
+      "secure": true
+    }
+  },
+  "crypten/gpt2_64": {
+    "secure": {
+      "recv_s": 2.5572462569980416,
+      "prepare_s": 0.011594897994655184,
+      "online_s": 1.809039952000603,
+      "rounds": 329.0,
+      "online_mb_1p": 182.663168,
+      "bundle_mb_1p": 422.71232,
+      "gen_s": 3.080430564994458,
+      "setup_mb_1p": 56.702976,
+      "setup_recv_s": 13.195973238005536,
+      "bind_s": 0.18778434699925128,
+      "key_mb_1p": 253.716992,
+      "key_mb_1p_l128": 253.716992,
+      "mae": 0.0012781481615682377,
+      "_env": {
+        "git": {
+          "describe": "v0.3.0-285-g5e6a5f90928b",
+          "commit": "5e6a5f90928bdaecb45e37d15239ab0d8a2484cd",
+          "dirty": false,
+          "diff_sha256": null,
+          "untracked_py": []
+        },
+        "cfg_hash": "27aff0e9429cabe0",
+        "cfg_hash_noprg": "892687e16d93eb18",
+        "prg": {
+          "source": "prix.security_profile",
+          "verified": true,
+          "profile": {
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "fission_reveal": false,
+            "plaintext_transport": false,
+            "secure": true,
+            "prng": "aes128",
+            "prng_effective": "aes128-ni",
+            "fss_prg": "auto",
+            "fss_prg_effective": "aes128-ni",
+            "fss_prg_rounds": null,
+            "seed_bits": 128,
+            "world_size": 2,
+            "aes": {
+              "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+              "arch": "x86_64",
+              "vaes": false,
+              "openmp": true,
+              "threads": 8
+            },
+            "runtime": {
+              "pinned": true,
+              "pinned_cpus": [
+                0,
+                1
+              ],
+              "affinity": [
+                0,
+                1
+              ],
+              "n_cpus": 2,
+              "intra_op_threads": 2,
+              "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+              "OMP_NUM_THREADS": "2",
+              "transport": "tcp",
+              "net_latency_ms": null,
+              "net_bandwidth_mbps": null
+            }
+          },
+          "fss_prg_effective": "aes128-ni",
+          "prng_effective": "aes128-ni",
+          "session_secure": true,
+          "secure": true
+        },
+        "simulated_dealer": false,
+        "security_profile": {
+          "dealer": "offline",
+          "simulated_dealer": false,
+          "fission_reveal": false,
+          "plaintext_transport": false,
+          "secure": true,
+          "prng": "aes128",
+          "prng_effective": "aes128-ni",
+          "fss_prg": "auto",
+          "fss_prg_effective": "aes128-ni",
+          "fss_prg_rounds": null,
+          "seed_bits": 128,
+          "world_size": 2,
+          "aes": {
+            "path": "/usr/local/google/home/ugurbil/.gemini/jetski/scratch/prix/prix/csrc/libprix_aes-3161b28fcc96ff69.so",
+            "arch": "x86_64",
+            "vaes": false,
+            "openmp": true,
+            "threads": 8
+          },
+          "runtime": {
+            "pinned": true,
+            "pinned_cpus": [
+              0,
+              1
+            ],
+            "affinity": [
+              0,
+              1
+            ],
+            "n_cpus": 2,
+            "intra_op_threads": 2,
+            "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+            "OMP_NUM_THREADS": "2",
+            "transport": "tcp",
+            "net_latency_ms": null,
+            "net_bandwidth_mbps": null
+          }
+        },
+        "runtime_env": {
+          "pinned": true,
+          "pinned_cpus": [
+            0,
+            1
+          ],
+          "affinity": [
+            0,
+            1
+          ],
+          "n_cpus": 2,
+          "intra_op_threads": 2,
+          "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+          "OMP_NUM_THREADS": "2",
+          "transport": "tcp",
+          "net_latency_ms": null,
+          "net_bandwidth_mbps": null
+        },
+        "host": "ugurbil.c.googlers.com",
+        "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+        "nproc": 8,
+        "loadavg": [
+          4.69140625,
+          5.28466796875,
+          5.244140625
+        ],
+        "affinity": [
+          0,
+          1
+        ],
+        "n_affinity": 2,
+        "PRIX_PIN_CORES": "1",
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=2",
+        "network": {},
+        "python": "3.13.15",
+        "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
+        "timestamp": "2026-11-13T00:50:50+00:00",
+        "jax": "0.12.0",
+        "backend": "cpu",
+        "prix_version": "0.4.0",
+        "cfg": {
+          "communicator": {
+            "verbose": false
+          },
+          "debug": {
+            "debug_mode": false
+          },
+          "encoder": {
+            "precision_bits": 16,
+            "truncation": "egk",
+            "lut_indexing": "egk",
+            "trunc_pr": "egk",
+            "wavelet_method": "minimax",
+            "haar_sampling": "left",
+            "lut_shift": "exact",
+            "bior_scale_bits": null,
+            "bior_defer_shift": false,
+            "spline_scale_bits": 14,
+            "spline_defer_shift": false,
+            "matmul_defer_shift": false
+          },
+          "functions": {
+            "max": {
+              "method": "log_reduction"
+            },
+            "exp": {
+              "method": "limit",
+              "iterations": 8,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 3,
+              "all_neg": false,
+              "neg_lut_size": 256,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 16.0,
+              "spline_input_bits": 12,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "log": {
+              "method": "iter",
+              "iterations": 2,
+              "exp_iterations": 8,
+              "order": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 6
+            },
+            "reciprocal": {
+              "method": "NR",
+              "nr_iters": 10,
+              "log_iters": 1,
+              "all_pos": false,
+              "initial": null,
+              "haar_size_bits": 10,
+              "bior_size_bits": 10,
+              "lut_max_bits": 6,
+              "spline_input_bits": 30
+            },
+            "sqrt": {
+              "method": "NR",
+              "nr_iters": 3,
+              "nr_initial": null,
+              "haar_size_bits": 6,
+              "bior_size_bits": 6,
+              "lut_max_bits": 6
+            },
+            "inv_sqrt": {
+              "method": "NR",
+              "saturate": true,
+              "window_endpoint_tables": true,
+              "range_scales": [
+                20,
+                12,
+                6,
+                0
+              ],
+              "haar_size_bits": 16,
+              "bior_size_bits": 12,
+              "lut_max_bits": 16,
+              "spline_input_bits": 30,
+              "tailored_0_lut_max_bits": 0,
+              "tailored_0_haar_size_bits": 12,
+              "tailored_1_lut_max_bits": 8,
+              "tailored_1_haar_size_bits": 8
+            },
+            "sigmoid_tanh": {
+              "method": "reciprocal",
+              "terms": 32,
+              "haar_size_bits": 9,
+              "bior_size_bits": 9,
+              "sigmoid_lut_max_bits": 4,
+              "tanh_lut_max_bits": 3,
+              "sigmoid_fs_period": 16,
+              "sigmoid_fs_terms": 8,
+              "tanh_fs_period": 16,
+              "tanh_fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 6.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "trigonometry": {
+              "method": "NR",
+              "iterations": 10,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5
+            },
+            "erf": {
+              "method": "Taylor",
+              "iterations": 8,
+              "haar_size_bits": 8,
+              "bior_size_bits": 8,
+              "lut_max_bits": 5,
+              "fs_period": 16,
+              "fs_terms": 5,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "gelu": {
+              "method": "erf",
+              "haar_size_bits": 5,
+              "bior_size_bits": 5,
+              "lut_max_bits": 2,
+              "fs_period": 8,
+              "fs_terms": 8,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 4.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "silu": {
+              "method": "sigmoid",
+              "haar_size_bits": 5,
+              "bior_size_bits": 7,
+              "lut_max_bits": 4,
+              "fs_period": 16,
+              "fs_terms": 12,
+              "spline_degree": 2,
+              "spline_intervals": 16,
+              "spline_bound": 8.0,
+              "spline_input_bits": 7,
+              "spline_coeff_bits": 16,
+              "spline_frac_bits": 6,
+              "spline_poly_bits": null
+            },
+            "softmax": {
+              "method": "composite",
+              "ode_clip": true,
+              "ode_iter_num": 16,
+              "ode_ub": 12,
+              "ode_lb": -4
+            },
+            "log_softmax": {
+              "method": "composite"
+            },
+            "layernorm": {
+              "method": "composite",
+              "prescale_bits": 0
+            }
+          },
+          "mpc": {
+            "active_security": false,
+            "dealer": "offline",
+            "simulated_dealer": false,
+            "allow_fission_reveal": false,
+            "prng": "aes128",
+            "fss_prg": "auto",
+            "fss_prg_rounds": 12,
+            "protocol": "beaver",
+            "masked_weights": true,
+            "fss_bits": 48,
+            "he_linear": false,
+            "he_backend": "auto",
+            "he_poly_degree": 8192,
+            "he_plain_bits": "auto",
+            "he_flood_bits": 80,
+            "he_num_primes": 6,
+            "he_allow_insecure_toy": false,
+            "he_weight_int_bits": 6
+          }
+        },
+        "model": "gpt2_64",
+        "n": 3
+      },
+      "trace_s": 7.312989519996336,
+      "trace_requests": 287,
+      "net": "local",
+      "secure": true
+    }
+  },
+  "_env": {
+    "git_commit": "5e6a5f9",
+    "prix_version": "0.4.0",
+    "host": "ugurbil.c.googlers.com",
+    "n": 3,
+    "loadavg_1m": 4.69140625,
+    "python": "3.13.15",
+    "timestamp": "2026-11-13T00:50:50",
+    "nets": [
+      "local",
+      "lan",
+      "wan"
+    ]
+  }
+}

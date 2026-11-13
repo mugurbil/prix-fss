@@ -30,22 +30,45 @@ The PyTorch baseline is the official Curl reference implementation ([jimouris/cu
 ### 1.2 CPU
 
 <!-- generated:cpu_env:begin -->
-_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
+cpu_model: `Intel(R) Xeon(R) CPU @ 2.20GHz` · python_version: `3.13.15` · jax_version: `0.12.0` · torch_version: `2.14.1+cpu` · prix_commit: `5e6a5f90928bdaecb45e37d15239ab0d8a2484cd` · timestamp_utc: `2026-11-12T22:49:39Z` · loadavg_1m_at_start: `6.44189453125`
 <!-- generated:cpu_env:end -->
 
 #### Transformer blocks: latency (ms)
 <!-- generated:cpu_llm_latency:begin -->
-_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
+| Model | CrypTen · Curl LUTs | PriX · Curl LUTs |
+|---|---:|---:|
+| BertTiny (2-Block, seq=16) | 1032.95 | 318.62 |
+| BertBase (1-Block, seq=16) | 3552.84 | 875.75 |
+| GPT2 (1-Block, seq=16) | 4837.58 | 811.95 |
+| Llama (1-Block, d=768, seq=16) | 3462.75 | 1076.64 |
+| ModernBert (1-Block, seq=16) | 2366.48 | 583.68 |
 <!-- generated:cpu_llm_latency:end -->
 
 #### Transformer blocks: PriX speedup over CrypTen
 <!-- generated:cpu_llm_speedup:begin -->
-_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
+| Model | Curl LUTs |
+|---|---:|
+| BertTiny (2-Block, seq=16) | **3.24x** |
+| BertBase (1-Block, seq=16) | **4.06x** |
+| GPT2 (1-Block, seq=16) | **5.96x** |
+| Llama (1-Block, d=768, seq=16) | **3.22x** |
+| ModernBert (1-Block, seq=16) | **4.05x** |
 <!-- generated:cpu_llm_speedup:end -->
 
 #### Primitives and nonlinearities (ms, CrypTen / PriX)
 <!-- generated:cpu_ops:begin -->
-_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
+| Benchmark | Curl LUTs |
+|---|---:|
+| Private MatMul (128x128) | 34.34 / 7.08 (**4.85x**) |
+| Private Mul (128x128) | 13.29 / 6.21 (**2.14x**) |
+| Comparison / ReLU (32x64) | 28.48 / 9.23 (**3.08x**) |
+| Exp (32x64) | 54.56 / 15.10 (**3.61x**) |
+| Reciprocal (32x64) | 38.99 / 9.65 (**4.04x**) |
+| InvSqrt (32x64) | 213.30 / 22.64 (**9.42x**) |
+| GeLU (32x64) | 27.94 / 6.71 (**4.17x**) |
+| SiLU (32x64) | 20.38 / 7.38 (**2.76x**) |
+| Softmax (4x32x32) | 363.65 / 87.14 (**4.17x**) |
+| LayerNorm (4x32x64) | 57.54 / 16.41 (**3.51x**) |
 <!-- generated:cpu_ops:end -->
 
 ### 1.3 GPU (NVIDIA Tesla T4, Google Colab)
@@ -161,7 +184,15 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 `bash benchmarks/run_network.sh` runs one `BERT-base` block ($L=128$, 2 parties) per variant with the TCP transport's built-in network emulation (`PRIX_NET_LATENCY_MS` one-way delay, `PRIX_NET_BANDWIDTH_MBPS` per direction): now local (no emulation), `lan` (0.1 ms one-way / 10 Gbit/s, 0.2 ms RTT), `lan1g` (0.5 ms / 1 Gbit/s) and WAN (20 ms / 100 Mbit/s), 10 repeats, for `bert_base` ($L=128$) and `bert_base_16`; emulation details in [Transports](transports.md#emulating-lan-and-wan-on-one-machine). Rounds and online bytes are per block and per party; key bytes at $\lambda = 128$.
 
 <!-- generated:fss_net:begin -->
-_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
+| Variant | Rounds | Online MB | Key GB | Local s | LAN s | WAN s | Block MAE |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| PriX FSS | 53 | 35 | 0.60 | 7.15 | 7.54 | 7.60 | 0.00011 |
+| FuseFSS | 54 | 39 | 1.68 | 6.25 | 6.16 | 10.01 | 0.00034 |
+| Wave | 61 | 63 | 0.87 | 5.46 | 5.68 | 11.22 | 0.0028 |
+| SIGMA | 75 | 79 | 2.07 | 9.73 | 9.83 | 16.97 | 0.0014 |
+| Curl | 122 | 205 | 0.44 | 2.98 | 2.95 | 21.30 | 0.0085 |
+| SHAFT | 225 | 472 | 0.76 | 4.37 | 4.32 | 45.72 | 0.0011 |
+| Poly | 261 | 374 | 0.59 | 3.71 | 3.83 | 37.80 | 0.0023 |
 <!-- generated:fss_net:end -->
 
 ### 2.7 Modern architectures
