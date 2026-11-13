@@ -369,6 +369,74 @@ def _square(x):
     return r2
 
 
+def _square_and_mul_untruncated(x, w):
+    """Compute untruncated `(x * x, x * w)` in a single communication round."""
+    from prix.array import Array
+
+    if getattr(cfg.mpc, "protocol", "beaver") == "fss":
+        comm.check_fss_parties()
+    dealer = get_dealer()
+    is_rank0 = comm.get().get_rank() == 0
+    if use_fused_kernels() and hasattr(dealer, "square_and_pre"):
+        eps_sq_sh, r_sh, r2_sh = dealer.square_and_pre(x.share)
+    else:
+        r, r2 = dealer.square(x.size(), device=x.device)
+        eps_sq_sh = _sub_jit(x.share, r.share)
+        r_sh, r2_sh = r.share, r2.share
+
+    use_masked_w = (
+        masked_weights_active()
+        and getattr(w, "_is_parameter", False)
+        and (
+            not getattr(dealer, "MASKED_WEIGHTS", False)
+            or getattr(w, "_wview", None) is not None
+        )
+    )
+    if use_masked_w:
+        a_w, c_w = dealer.generate_linear_triple(
+            x.size(),
+            w.size(),
+            "mul",
+            device=(x.device, x.device),
+            _w_plain=getattr(w, "_plain_encoded", None),
+            _wview=getattr(w, "_wview", None),
+            _dev_b=w.device,
+            **_w_src_kw(w),
+        )
+        eps_w_sh = _sub_jit(x.share, a_w.share)
+        opened = comm.get().all_reduce(
+            jnp.stack([eps_sq_sh, eps_w_sh], axis=0), op="sum"
+        )
+        sq_sh = _square_combine_jit(r_sh, r2_sh, opened[0], is_rank0)
+        xw_sh = _linear_mul_combine(c_w.share, opened[1], w.share)
+    else:
+        a_w, b_w, c_w = dealer.generate_additive_triple(
+            x.size(),
+            w.size(),
+            "mul",
+            device=(x.device, w.device, x.device),
+        )
+        eps_w_sh = _sub_jit(x.share, a_w.share)
+        delta_w_sh = _sub_jit(w.share, b_w.share)
+        if x.size() == w.size() and x.device == w.device:
+            opened = comm.get().all_reduce(
+                jnp.stack([eps_sq_sh, eps_w_sh, delta_w_sh], axis=0), op="sum"
+            )
+            eps_sq, eps_w, delta_w = opened[0], opened[1], opened[2]
+        else:
+            eps_sq, eps_w, delta_w = comm.get().all_reduce(
+                [eps_sq_sh, eps_w_sh, delta_w_sh], op="sum", batched=True
+            )
+        sq_sh = _square_combine_jit(r_sh, r2_sh, eps_sq, is_rank0)
+        xw_sh = _beaver_mul_combine(
+            c_w.share, eps_w, delta_w, a_w.share, b_w.share, is_rank0
+        )
+    return (
+        Array.from_shares(sq_sh, precision=0, device=x.device),
+        Array.from_shares(xw_sh, precision=0, device=x.device),
+    )
+
+
 @jax.jit
 def _egk_pre_reveal(
     x_share,
@@ -510,6 +578,153 @@ def _egk_trunc_pr_impl(x, ring_bits, m):
         c, r.share, b.share, int(ring_bits), int(m), is_rank0
     )
     return Array.from_shares(y_share, precision=x.precision, device=x.device)
+
+
+def _egk_trunc_pr_batch(items, ring_bits=62):
+    """Truncate `(x, m)` pairs together in a single communication round."""
+    from prix.array import Array
+    from prix.array import Ptype
+
+    if len(items) == 1:
+        x0, m0 = items[0]
+        return (_egk_trunc_pr(x0, ring_bits, m0),)
+
+    use_sigma_ars = comm.fss_active(
+        getattr(cfg.encoder, "trunc_pr", "egk") == "sigma_ars"
+    )
+    dealer = get_dealer()
+    party_id = comm.get().get_rank()
+    is_rank0 = party_id == 0
+    msgs = []
+    meta = []
+
+    if use_sigma_ars:
+        from prix.fss.truncation import _ARS_GAP_BITS
+        from prix.fss.truncation import _sigma_ars_eval_jit
+
+        for x, m in items:
+            ringprobe.record("trunc_egk", x.share)
+            f_i = int(m)
+            x_flat = x.share.reshape(-1)
+            if f_i <= 0 or int(x_flat.size) == 0:
+                meta.append(("noop", x, None))
+                continue
+            key = dealer.generate_sigma_tr_key(
+                x.size(), j_depth=f_i, device=x.device, with_msb=True
+            )
+            r_sh = key[0]
+            shifted = (
+                x_flat + jnp.int64(1 << _ARS_GAP_BITS) if is_rank0 else x_flat
+            )
+            msgs.append(shifted + r_sh.reshape(-1))
+            meta.append(("sigma", x, (f_i, int(x_flat.size), key)))
+        if msgs:
+            opened_cat = comm.get().all_reduce(
+                jnp.concatenate(msgs, axis=0), op="sum"
+            )
+        else:
+            opened_cat = None
+        outs = []
+        offset = 0
+        for kind, x, info in meta:
+            if kind == "noop":
+                outs.append(x)
+                continue
+            (
+                f_i,
+                n_i,
+                (_, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, msb_sh),
+            ) = info
+            x_hat = opened_cat[offset : offset + n_i]
+            offset += n_i
+            y_flat = _sigma_ars_eval_jit(
+                x_hat,
+                r_hi_sh.reshape(-1),
+                msb_sh.reshape(-1),
+                s_dcf,
+                cw_dcf,
+                v_cw_dcf,
+                g_cw_dcf,
+                party_id,
+                f_i,
+            )
+            outs.append(
+                Array.from_shares(
+                    y_flat.reshape(x.size()),
+                    precision=x.precision,
+                    device=x.device,
+                    ptype=Ptype.arithmetic,
+                )
+            )
+    else:
+        fused = use_fused_kernels() and hasattr(dealer, "egk_rng_and_pre")
+        for x, m in items:
+            ringprobe.record("trunc_egk", x.share)
+            m_i = int(m)
+            x_flat = x.share.reshape(-1)
+            if m_i <= 0 or int(x_flat.size) == 0:
+                meta.append(("noop", x, None))
+                continue
+            if fused:
+                enc_c_sh, r_sh, b_sh = dealer.egk_rng_and_pre(
+                    x.share, ring_bits, m_i
+                )
+            else:
+                r, r_p, b = dealer.egk_trunc_pr_rng(
+                    x.size(), ring_bits, m_i, device=x.device
+                )
+                enc_c_sh = _egk_pre_reveal(
+                    x.share,
+                    r.share,
+                    r_p.share,
+                    b.share,
+                    int(ring_bits),
+                    m_i,
+                    is_rank0,
+                )
+                r_sh, b_sh = r.share, b.share
+            msgs.append(enc_c_sh.reshape(-1))
+            meta.append(("egk", x, (m_i, int(x_flat.size), r_sh, b_sh)))
+        if msgs:
+            opened_cat = comm.get().all_reduce(
+                jnp.concatenate(msgs, axis=0), op="sum"
+            )
+        else:
+            opened_cat = None
+        outs = []
+        offset = 0
+        for kind, x, info in meta:
+            if kind == "noop":
+                outs.append(x)
+                continue
+            m_i, n_i, r_sh, b_sh = info
+            c_flat = opened_cat[offset : offset + n_i]
+            offset += n_i
+            y_sh = _egk_post_reveal(
+                c_flat.reshape(x.size()),
+                r_sh,
+                b_sh,
+                int(ring_bits),
+                m_i,
+                is_rank0,
+            )
+            outs.append(
+                Array.from_shares(y_sh, precision=x.precision, device=x.device)
+            )
+
+    if ringprobe.ENABLED:
+        sig = (
+            getattr(cfg.encoder, "trunc_pr", "egk") == "sigma_ars"
+            and comm.get().get_world_size() == 2
+        )
+        tag = ringprobe.trunc_tag("trunc_sigma" if sig else "trunc_egk")
+        l_val = ringprobe.SIGMA_ARS_L if sig else int(ring_bits)
+        for (x, m), y in zip(items, outs, strict=True):
+            if int(m) > 0:
+                ringprobe.record_trunc_outcome(
+                    tag, x.share, y.share, int(m), bits=True, l=l_val
+                )
+    return tuple(outs)
 
 
 _LUT_DOT_CHUNK_ELEMS = 1 << 22

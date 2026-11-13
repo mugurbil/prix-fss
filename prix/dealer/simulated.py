@@ -614,6 +614,42 @@ class SimulatedDealer(Dealer):
         )
         return _place_tuple(outs, shape, device=device)
 
+    def generate_radix4_max_key(self, size, nbits=63, device=None):
+        """Generate correlated 4-way FSS max keys and one-hot mask tables."""
+        import prix
+        from prix.fss import _tfp_radix4_max_key_jit
+        from prix.fss import dpf_cw_levels
+        from prix.fss import fss_prg_lanes
+
+        if device is None:
+            device = self.device
+        shape = tuple(size)
+        n = int(np.prod(shape)) if len(shape) > 0 else 1
+        nbits_i = int(nbits)
+        is_rank0 = self.rank == 0
+        g_glob = prix.generators.get("global")
+        g0 = prix.generators.get("prev")
+        g1 = prix.generators.get("next")
+        lanes = fss_prg_lanes()
+        dpf_lvls = dpf_cw_levels(nbits_i, True)
+        _acct_fss_key(n, dpf_levels=6 * dpf_lvls, ring_elems=45, bit_elems=12)
+        s_glob, c_glob = g_glob.next_offset((9 + 12 * lanes) * n)
+        s0, c0 = g0.next_offset(57 * n)
+        s1, c1 = g1.next_offset(57 * n)
+        outs = _tfp_radix4_max_key_jit(
+            c_glob,
+            c0,
+            c1,
+            s_glob,
+            s0,
+            s1,
+            shape,
+            nbits_i,
+            is_rank0,
+            lanes,
+        )
+        return _place_tuple(outs, shape, device=device)
+
     def generate_sigma_tr_key(self, size, j_depth, device=None, with_msb=False):
         """Generate the key for SIGMA's 1-round faithful Truncate-Reduce.
 

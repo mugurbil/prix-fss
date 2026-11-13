@@ -12,6 +12,7 @@ from prix.approximations.activations import _ltz_and_abs_lt  # noqa: F401
 from prix.approximations.activations import _prescale_bits  # noqa: F401
 from prix.approximations.activations import _puma_gelu  # noqa: F401
 from prix.approximations.activations import _puma_sigmoid  # noqa: F401
+from prix.approximations.activations import _rms_normalize  # noqa: F401
 from prix.approximations.activations import erf
 from prix.approximations.activations import gelu
 from prix.approximations.activations import hardtanh

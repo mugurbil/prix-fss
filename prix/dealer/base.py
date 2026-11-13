@@ -267,6 +267,7 @@ RANDOMNESS_METHODS = (
             "generate_trig_triple",
             "generate_permutation",
             "generate_dcf_key",
+            "generate_radix4_max_key",
             "generate_sigma_tr_key",
             "generate_wave_key",
             "generate_gated_wave_key",

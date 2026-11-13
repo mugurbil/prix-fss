@@ -192,10 +192,22 @@ class DecoderAttention(nn.Module):
         q, k = _rope(q, self.cos, self.sin), _rope(k, self.cos, self.sin)
         k, v = _repeat_kv(k, self.n_rep), _repeat_kv(v, self.n_rep)
         q, k, v = _swap(q, 1, 2), _swap(k, 1, 2), _swap(v, 1, 2)  # (b, h, t, d)
-        scores = q @ _swap(k, 2, 3)
-        scores = scores * (c.query_scale or c.head_dim**-0.5)
+        q_scale = c.query_scale or c.head_dim**-0.5
+        kt = _swap(k, 2, 3)
         if c.softcap:
-            scores = _act(scores * (1.0 / c.softcap), "tanh") * c.softcap
+            eff_scale = q_scale / c.softcap
+            scores = (
+                q.matmul(kt, scale=eff_scale)
+                if isinstance(q, prix.Array)
+                else (q @ kt) * eff_scale
+            )
+            scores = _act(scores, "tanh") * c.softcap
+        else:
+            scores = (
+                q.matmul(kt, scale=q_scale)
+                if isinstance(q, prix.Array)
+                else (q @ kt) * q_scale
+            )
         p = _causal_softmax(scores)
         out = _reshape(_swap(p @ v, 1, 2), b, t, c.n_heads * c.head_dim)
         return self.wo(out)

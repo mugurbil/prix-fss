@@ -255,7 +255,10 @@ class CachedCausalAttention(Module):
         v_exp = _swap(v_exp, 1, 2)  # (B, H, T_total, D_h)
 
         scale = 1.0 / math.sqrt(self.head_dim)
-        scores = (q @ _swap(k_exp, 2, 3)) * scale  # (B, H, T_step, T_total)
+        kt = _swap(k_exp, 2, 3)
+        scores = (
+            q.matmul(kt, scale=scale) if _is_private(q) else (q @ kt) * scale
+        )  # (B, H, T_step, T_total)
 
         if t_step == 1 and t_total == start_pos + 1:
             # Single-token decode step attends to all cached prefix positions

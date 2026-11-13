@@ -80,7 +80,7 @@ _SPLINE = (
     "spline_poly_bits",
 )
 _METHOD_KEYS = {
-    "max": {"tree": (), "log_reduction": ()},
+    "max": {"tree": (), "radix4_tree": (), "log_reduction": ()},
     "exp": {
         "split": ("all_neg", "neg_lut_size"),
         "fusefss": ("all_neg",) + _SPLINE,

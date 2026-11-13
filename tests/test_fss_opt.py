@@ -7,6 +7,7 @@
 
 """Tests for fss and fss_lut optimizations."""
 
+import math
 import os
 import sys
 import unittest
@@ -615,9 +616,9 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         self.assertEqual(prod_rounds, 3, "fss/prod_rounds")
         self.assertEqual(prod_prec, 16, "fss/prod_prec")
 
-        # Softmax on (4, 128) executes in 20 rounds
+        # Softmax on (4, 128) executes in 19 rounds
         sm_rounds, sm_got = r["softmax"]
-        self.assertEqual(sm_rounds, 20, "fss/sm_rounds")
+        self.assertEqual(sm_rounds, 19, "fss/sm_rounds")
         s64 = r["s_np"].astype(np.float64)
         sm_ref = np.exp(s64 - s64.max(-1, keepdims=True))
         sm_ref = sm_ref / sm_ref.sum(-1, keepdims=True)
@@ -856,7 +857,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             )
 
             sm_r, sm_got = r["sm"]
-            self.assertEqual(sm_r, 20, f"{dlr}/sm_rounds")
+            self.assertEqual(sm_r, 19, f"{dlr}/sm_rounds")
             np.testing.assert_allclose(
                 sm_got, sm_ref, atol=1e-2, err_msg=f"{dlr}/sm_val"
             )
@@ -972,7 +973,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             ln_rounds, ln_prec, ln_got = r["ln"]
             self.assertEqual(ln_prec, 16, f"{mode}/ln_prec")
             if mode == "fss":
-                self.assertEqual(ln_rounds, 8, f"{mode}/ln_rounds")
+                self.assertEqual(ln_rounds, 7, f"{mode}/ln_rounds")
             np.testing.assert_allclose(
                 ln_got, ln_ref, atol=1e-2, err_msg=f"{mode}/ln"
             )
@@ -2157,3 +2158,665 @@ with prix.cfg.temp_override(
                 self.assertEqual(_snap(cache_dir), snap_before)
             finally:
                 _chmod_tree(cache_dir, 0o700)
+
+
+def _ln_sm_bert_rounds_party(use_radix4: bool, run_bert: bool = True):
+    """Worker checking LayerNorm, RMSNorm, Softmax, and BERT block rounds."""
+    from examples.llms.models.bert import BertLayer
+    import prix.nn as nn
+
+    c = prix.comm.get()
+    rng = np.random.default_rng(123)
+    x_ln_np = rng.standard_normal((1, 8, 768)).astype(np.float32)
+    x_sm_np = rng.standard_normal((1, 2, 128)).astype(np.float32)
+
+    ln = nn.LayerNorm(768)
+    ln_w, ln_b = np.asarray(ln.weight), np.asarray(ln.bias)
+    ln.make_private(src=0)
+
+    rms = nn.RMSNorm(768)
+    rms_w = np.asarray(rms.weight)
+    rms.make_private(src=0)
+
+    x_ln = prix.array(x_ln_np, src=0)
+    # Warmup once so OnlineDealer static weight masks are opened in setup.
+    _ = ln(x_ln)
+    _ = rms(x_ln)
+
+    c.set_verbosity(True)
+    c.reset_communication_stats()
+    ln_out = ln(x_ln)
+    ln_rounds = int(c.comm_rounds)
+
+    c.reset_communication_stats()
+    rms_out = rms(x_ln)
+    rms_rounds = int(c.comm_rounds)
+
+    x_sm = prix.array(x_sm_np, src=0)
+    ov = {"functions.max.method": "radix4_tree"} if use_radix4 else {}
+    with prix.cfg.temp_override(ov):
+        c.reset_communication_stats()
+        sm_out = x_sm.softmax(dim=-1)
+        sm_rounds = int(c.comm_rounds)
+    c.set_verbosity(False)
+
+    out = {
+        "ln_rounds": ln_rounds,
+        "ln_got": np.asarray(ln_out.reconstruct()),
+        "ln_w": ln_w,
+        "ln_b": ln_b,
+        "x_ln": x_ln_np,
+        "rms_rounds": rms_rounds,
+        "rms_got": np.asarray(rms_out.reconstruct()),
+        "rms_w": rms_w,
+        "sm_rounds": sm_rounds,
+        "sm_got": np.asarray(sm_out.reconstruct()),
+        "x_sm": x_sm_np,
+    }
+
+    if run_bert:
+        mha = nn.MultiheadAttention(768, 12)
+        ln1 = nn.LayerNorm(768)
+        fc1 = nn.Linear(768, 3072)
+        act = nn.GELU()
+        fc2 = nn.Linear(3072, 768)
+        ln2 = nn.LayerNorm(768)
+
+        def block_fn(z):
+            h = ln1(z + mha(z))
+            ff = fc2(act(fc1(h)))
+            return ln2(h + ff)
+
+        x_bert_np = rng.standard_normal((1, 128, 768)).astype(np.float32)
+        ref_block = np.asarray(block_fn(x_bert_np))
+        for m in (mha, ln1, fc1, fc2, ln2):
+            m.make_private(src=0)
+
+        layer = BertLayer(768, 12)
+        layer.eval()
+        ref_bert = np.asarray(layer(x_bert_np))
+        layer.make_private(src=0)
+
+        x_bert = prix.array(x_bert_np, src=0)
+        with prix.cfg.temp_override(ov):
+            _ = block_fn(x_bert)
+            _ = layer(x_bert)
+            c.set_verbosity(True)
+            c.reset_communication_stats()
+            y_block = block_fn(x_bert)
+            block_rounds = int(c.comm_rounds)
+            c.reset_communication_stats()
+            y_bert = layer(x_bert)
+            bert_layer_rounds = int(c.comm_rounds)
+            c.set_verbosity(False)
+        out["bert_rounds"] = block_rounds
+        out["bert_layer_rounds"] = bert_layer_rounds
+        out["bert_mae"] = float(
+            np.mean(np.abs(np.asarray(y_block.reconstruct()) - ref_block))
+        )
+        out["bert_layer_mae"] = float(
+            np.mean(np.abs(np.asarray(y_bert.reconstruct()) - ref_bert))
+        )
+    return out
+
+
+def _scaled_matmul_and_ln_variants_party():
+    """Worker testing scaled matmul, LayerNorm variants, and autograd."""
+    import prix.nn as nn
+
+    c = prix.comm.get()
+    rng = np.random.default_rng(42)
+    a_np = rng.uniform(-1.5, 1.5, size=(2, 5, 8)).astype(np.float32)
+    b_np = rng.uniform(-1.5, 1.5, size=(2, 8, 6)).astype(np.float32)
+    w_a = rng.uniform(-0.5, 0.5, size=(8, 8)).astype(np.float32)
+    w_b = rng.uniform(-0.5, 0.5, size=(6, 6)).astype(np.float32)
+
+    a = prix.array(a_np, src=0)
+    b = prix.array(b_np, src=1 if c.get_world_size() > 1 else 0)
+    wa = prix.array(w_a, src=0)
+    wb = prix.array(w_b, src=0)
+
+    scales = [0.125, -0.25, 128**-0.5, -(80**-0.5), 0.0]
+    base_res = {}
+    defer_res = {}
+    for s in scales:
+        c.set_verbosity(True)
+        c.reset_communication_stats()
+        y_fold = a.matmul(b, scale=s)
+        rds_fold = int(c.comm_rounds)
+        c.reset_communication_stats()
+        _ = a.matmul(b) * s
+        rds_unfold = int(c.comm_rounds)
+        c.set_verbosity(False)
+        base_res[s] = (
+            rds_fold,
+            rds_unfold,
+            int(y_fold.precision),
+            np.asarray(y_fold.reconstruct()),
+        )
+
+        # Deferred operands (precision 2f in fss/fusefss)
+        ad = a.matmul(wa)
+        bd = b.matmul(wb)
+        c.set_verbosity(True)
+        c.reset_communication_stats()
+        yd = ad.matmul(bd, scale=s)
+        rds_d = int(c.comm_rounds)
+        c.reset_communication_stats()
+        _ = ad.matmul(bd) * s
+        rds_d_unfold = int(c.comm_rounds)
+        c.set_verbosity(False)
+        defer_res[s] = (
+            rds_d,
+            rds_d_unfold,
+            int(yd.precision),
+            np.asarray(yd.reconstruct()),
+        )
+
+    # Autograd check on scaled matmul and layernorm
+    ag_x = prix.array(a_np[0], src=0, requires_grad=True)
+    ag_y = prix.array(b_np[0], src=0, requires_grad=True)
+    loss_fold = ag_x.matmul(ag_y, scale=0.125).sum()
+    loss_fold.backward()
+    gx_fold = np.asarray(ag_x.grad.reconstruct())
+    gy_fold = np.asarray(ag_y.grad.reconstruct())
+
+    ag_x2 = prix.array(a_np[0], src=0, requires_grad=True)
+    ag_y2 = prix.array(b_np[0], src=0, requires_grad=True)
+    loss_ref = (ag_x2.matmul(ag_y2) * 0.125).sum()
+    loss_ref.backward()
+    gx_ref = np.asarray(ag_x2.grad.reconstruct())
+    gy_ref = np.asarray(ag_y2.grad.reconstruct())
+
+    x_ln_np = rng.uniform(-1.0, 1.0, size=(3, 12)).astype(np.float32)
+    w_pub = rng.uniform(0.5, 1.5, size=(12,)).astype(np.float32)
+    b_pub = rng.uniform(-0.3, 0.3, size=(12,)).astype(np.float32)
+    x_ln = prix.array(x_ln_np, src=0)
+    w_priv_nonparam = prix.array(w_pub, src=0)
+
+    out_none = np.asarray(x_ln.layernorm().reconstruct())
+    out_pub = np.asarray(x_ln.layernorm(weight=w_pub, bias=b_pub).reconstruct())
+    out_priv = np.asarray(
+        x_ln.layernorm(weight=w_priv_nonparam, bias=b_pub).reconstruct()
+    )
+
+    ag_ln_x = prix.array(x_ln_np, src=0, requires_grad=True)
+    ag_ln_w = prix.array(w_pub, src=0, requires_grad=True)
+    ag_ln_x.layernorm(weight=ag_ln_w).sum().backward()
+    ag_ln_gx = np.asarray(ag_ln_x.grad.reconstruct())
+    ag_ln_gw = np.asarray(ag_ln_w.grad.reconstruct())
+
+    # Large activation times a large private weight on a non-power-of-two
+    # row: `diff * weight` must keep a plain product's headroom.
+    x_big_np = rng.standard_normal((2, 768)).astype(np.float32)
+    x_big_np[:, 5] = 3000.0
+    w_big_np = np.ones((768,), dtype=np.float32)
+    w_big_np[5] = 64.0
+    out_big = np.asarray(
+        prix.array(x_big_np, src=0)
+        .layernorm(weight=prix.array(w_big_np, src=0))
+        .reconstruct()
+    )
+
+    ln_mod = nn.LayerNorm(12)
+    ln_mod_ref_w = np.asarray(ln_mod.weight)
+    ln_mod_ref_b = np.asarray(ln_mod.bias)
+    ln_mod.make_private(src=0)
+    c.set_verbosity(True)
+    c.reset_communication_stats()
+    out_mod = ln_mod(x_ln)
+    mod_rounds = int(c.comm_rounds)
+    c.set_verbosity(False)
+
+    return {
+        "a": a_np,
+        "b": b_np,
+        "wa": w_a,
+        "wb": w_b,
+        "base": base_res,
+        "defer": defer_res,
+        "gx_fold": gx_fold,
+        "gy_fold": gy_fold,
+        "gx_ref": gx_ref,
+        "gy_ref": gy_ref,
+        "x_ln": x_ln_np,
+        "w_pub": w_pub,
+        "b_pub": b_pub,
+        "out_none": out_none,
+        "out_pub": out_pub,
+        "out_priv": out_priv,
+        "x_big": x_big_np,
+        "w_big": w_big_np,
+        "out_big": out_big,
+        "ag_ln_gx": ag_ln_gx,
+        "ag_ln_gw": ag_ln_gw,
+        "mod_rounds": mod_rounds,
+        "out_mod": np.asarray(out_mod.reconstruct()),
+        "ln_mod_w": ln_mod_ref_w,
+        "ln_mod_b": ln_mod_ref_b,
+    }
+
+
+def _norm_rounds_party():
+    """Worker counting private-weight LayerNorm and RMSNorm rounds."""
+    import prix.nn as nn
+
+    c = prix.comm.get()
+    rng = np.random.default_rng(5)
+    out = {}
+    for d in (12, 16):
+        x = prix.array(rng.uniform(-1, 1, (3, d)).astype(np.float32), src=0)
+        for name, mod in (("ln", nn.LayerNorm(d)), ("rms", nn.RMSNorm(d))):
+            mod.make_private(src=0)
+            # Warmup once so OnlineDealer static weight masks are opened.
+            _ = mod(x)
+            c.set_verbosity(True)
+            c.reset_communication_stats()
+            _ = mod(x)
+            out[(name, d)] = int(c.comm_rounds)
+            c.set_verbosity(False)
+    return out
+
+
+def _radix4_lengths_party():
+    """Worker testing radix4_tree max and argmax across lengths and PRGs."""
+    c = prix.comm.get()
+    rng = np.random.default_rng(99)
+    lengths = [1, 2, 3, 4, 5, 6, 7, 14, 16, 17, 128]
+    results = {}
+    with prix.cfg.temp_override({"functions.max.method": "radix4_tree"}):
+        for n in lengths:
+            arr_np = rng.uniform(-5.0, 5.0, size=(3, n)).astype(np.float32)
+            x = prix.array(arr_np, src=0)
+            c.set_verbosity(True)
+            c.reset_communication_stats()
+            y = x.max(dim=-1, keepdim=False, return_argmax=False)
+            rds = int(c.comm_rounds)
+            c.set_verbosity(False)
+            results[n] = (rds, arr_np, np.asarray(y.reconstruct()))
+
+        arr_ag = np.array(
+            [[-3.0, 1.5, 4.2, -0.5, 2.1], [5.0, -1.0, 0.2, 3.3, 4.9]],
+            dtype=np.float32,
+        )
+        x_ag = prix.array(arr_ag, src=0)
+        idx_got = np.asarray(x_ag.argmax(dim=-1, one_hot=False).reconstruct())
+        all_max_got = float(x_ag.max().reconstruct())
+    return results, arr_ag, idx_got, all_max_got
+
+
+def _parity_build_model():
+    import prix.nn as nn
+    import prix.nn.module as mod
+
+    mod._PARAM_KEY = None
+    return nn.Sequential(
+        nn.LayerNorm(16),
+        nn.MultiheadAttention(16, 4),
+    )
+
+
+def _parity_forward(model, x):
+    ln, mha = model[0], model[1]
+    h = ln(x)
+    with prix.cfg.temp_override({"functions.max.method": "radix4_tree"}):
+        return mha(h)
+
+
+def _parity_trace_step():
+    model = _parity_build_model()
+    model.make_private(src=0)
+    x = prix.array(np.zeros((1, 16, 16), dtype=np.float32), src=1)
+    _parity_forward(model, x)
+
+
+def _parity_gen_dir_party(trace_json, out_dir):
+    import prix.dealer as dealer
+
+    return dealer.generate_to_dir(trace_json, out_dir, n=1, compress=False)
+
+
+def _parity_live_party():
+    from prix.dealer import get_preproc_stats
+    from prix.dealer import reset_preproc_stats
+
+    c = prix.comm.get()
+    rng = np.random.default_rng(77)
+    xa = rng.normal(size=(1, 16, 16)).astype(np.float32)
+    model = _parity_build_model()
+    ref = np.asarray(_parity_forward(model, xa))
+    model.make_private(src=0)
+    x = prix.array(xa, src=1)
+    # Warmup once so OnlineDealer static weight masks are opened before timing.
+    _ = _parity_forward(model, x)
+
+    reset_preproc_stats()
+    c.set_verbosity(True)
+    c.reset_communication_stats()
+    y = _parity_forward(model, x)
+    rounds = int(c.comm_rounds)
+    nbytes = int(c.comm_bytes)
+    c.set_verbosity(False)
+    ks = get_preproc_stats()
+    return {
+        "rounds": rounds,
+        "bytes": nbytes,
+        "key_bytes_l128": int(ks["bytes_l128"]),
+        "got": np.asarray(y.reconstruct()),
+        "ref": ref,
+    }
+
+
+def _parity_replay_party(source, files_dir=None):
+    import prix.dealer as dealer
+
+    c = prix.comm.get()
+    rank = c.get_rank()
+    rng = np.random.default_rng(77)
+    xa = rng.normal(size=(1, 16, 16)).astype(np.float32)
+    model = _parity_build_model()
+    ref = np.asarray(_parity_forward(model, xa))
+    model.make_private(src=0)
+
+    if source == "offline":
+        setup = dealer.receive_setup()
+        pre = dealer.receive()
+    else:
+        setup = dealer.load(f"{files_dir}/setup_party{rank}.prixpre")
+        pre = dealer.load(f"{files_dir}/party{rank}_00000.prixpre")
+    dealer.bind_setup(setup)
+    dealer.prepare(pre)
+
+    executed = []
+
+    class _Innermost:
+        def call(self, dealer_obj, name, call, *a, **k):
+            executed.append(name)
+            return call(*a, **k)
+
+    x = prix.array(xa, src=1)
+    with dealer.replay(pre):
+        icpt = _Innermost()
+        dealer.push_interceptor(icpt)
+        try:
+            c.set_verbosity(True)
+            c.reset_communication_stats()
+            y = _parity_forward(model, x)
+            rounds = int(c.comm_rounds)
+            nbytes = int(c.comm_bytes)
+            c.set_verbosity(False)
+        finally:
+            dealer.pop_interceptor(icpt)
+    return {
+        "rounds": rounds,
+        "bytes": nbytes,
+        "key_bytes_l128": int(pre.meta["key_bytes_1p_l128"]),
+        "executed": executed,
+        "got": np.asarray(y.reconstruct()),
+        "ref": ref,
+    }
+
+
+class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
+    """Tests for 7-round LayerNorm, 19/13-round Softmax, and scaled QK^T."""
+
+    def test_layernorm_rmsnorm_softmax_and_bert_rounds(self):
+        """Pin LayerNorm (7), RMSNorm (6), Softmax (19/13), and BERT (45/39)."""
+        r_fss = prix.run(
+            _ln_sm_bert_rounds_party, False, world_size=2, mode="fss"
+        )
+        self.assertEqual(r_fss["ln_rounds"], 7)
+        self.assertEqual(r_fss["rms_rounds"], 6)
+        self.assertEqual(r_fss["sm_rounds"], 19)
+        self.assertEqual(r_fss["bert_rounds"], 45)
+        self.assertEqual(r_fss["bert_layer_rounds"], 47)
+        self.assertLess(r_fss["bert_mae"], 1e-3)
+        self.assertLess(r_fss["bert_layer_mae"], 1e-3)
+
+        # Reference checks
+        x_ln = r_fss["x_ln"]
+        mu = x_ln.mean(axis=-1, keepdims=True)
+        var = x_ln.var(axis=-1, keepdims=True)
+        ln_ref = (x_ln - mu) / np.sqrt(var + 1e-5) * r_fss["ln_w"] + r_fss[
+            "ln_b"
+        ]
+        np.testing.assert_allclose(r_fss["ln_got"], ln_ref, atol=2e-3)
+
+        rms_ref = (
+            x_ln
+            / np.sqrt(np.mean(x_ln * x_ln, axis=-1, keepdims=True) + 1e-5)
+            * r_fss["rms_w"]
+        )
+        np.testing.assert_allclose(r_fss["rms_got"], rms_ref, atol=2e-3)
+
+        ex = np.exp(r_fss["x_sm"] - r_fss["x_sm"].max(axis=-1, keepdims=True))
+        sm_ref = ex / ex.sum(axis=-1, keepdims=True)
+        np.testing.assert_allclose(r_fss["sm_got"], sm_ref, atol=2e-3)
+
+        # radix4_tree max: 13-round Softmax and 39-round BERT block
+        r_r4 = prix.run(
+            _ln_sm_bert_rounds_party, True, world_size=2, mode="fss"
+        )
+        self.assertEqual(r_r4["sm_rounds"], 13)
+        self.assertEqual(r_r4["bert_rounds"], 39)
+        self.assertEqual(r_r4["bert_layer_rounds"], 41)
+        self.assertLess(r_r4["bert_mae"], 1e-3)
+        self.assertLess(r_r4["bert_layer_mae"], 1e-3)
+        np.testing.assert_allclose(r_r4["sm_got"], sm_ref, atol=2e-3)
+
+        # fusefss keeps sigma_ars security (20-round Softmax, 7-round LN)
+        r_ff = prix.run(
+            _ln_sm_bert_rounds_party, False, False, world_size=2, mode="fusefss"
+        )
+        self.assertEqual(r_ff["ln_rounds"], 7)
+        self.assertEqual(r_ff["rms_rounds"], 6)
+        self.assertEqual(r_ff["sm_rounds"], 20)
+        np.testing.assert_allclose(r_ff["ln_got"], ln_ref, atol=2e-3)
+
+    def test_scaled_matmul_and_layernorm_variants_across_modes(self):
+        """Scaled matmul and fused LayerNorm work across presets & 3PC."""
+        for mode, ws, atol in [
+            ("fss", 2, 3e-3),
+            ("fusefss", 2, 3e-3),
+            ("sigma", 2, 2e-2),
+            ("wave", 2, 2e-2),
+            ("curl", 2, 5e-2),
+            ("curl", 3, 5e-2),
+            ("poly", 2, 2e-2),
+        ]:
+            r = prix.run(
+                _scaled_matmul_and_ln_variants_party,
+                world_size=ws,
+                mode=mode,
+                timeout=600,
+            )
+            ab_ref = r["a"] @ r["b"]
+            abd_ref = (r["a"] @ r["wa"]) @ (r["b"] @ r["wb"])
+            for s, (rds_fold, rds_unfold, prec, got) in r["base"].items():
+                self.assertEqual(prec, 16, f"{mode}/ws={ws}/s={s}")
+                if s != 0.0:
+                    # A non-power-of-two scale folds only where the product
+                    # already carries the mantissa's bits (deferred GEMM).
+                    pow2 = math.frexp(abs(s))[0] == 0.5
+                    if pow2 and mode not in ("fss", "fusefss"):
+                        self.assertLess(
+                            rds_fold, rds_unfold, f"{mode}/ws={ws}/s={s}"
+                        )
+                    else:
+                        self.assertLessEqual(
+                            rds_fold, rds_unfold, f"{mode}/ws={ws}/s={s}"
+                        )
+                np.testing.assert_allclose(
+                    got, ab_ref * s, atol=3e-3, err_msg=f"{mode}/base/s={s}"
+                )
+            for s, (rds_d, rds_d_unfold, prec_d, got_d) in r["defer"].items():
+                self.assertEqual(prec_d, 16, f"{mode}/defer/s={s}")
+                if s != 0.0:
+                    if mode == "fss" or math.frexp(abs(s))[0] == 0.5:
+                        self.assertLess(
+                            rds_d, rds_d_unfold, f"{mode}/defer/ws={ws}/s={s}"
+                        )
+                    else:
+                        self.assertLessEqual(
+                            rds_d, rds_d_unfold, f"{mode}/defer/ws={ws}/s={s}"
+                        )
+                np.testing.assert_allclose(
+                    got_d, abd_ref * s, atol=5e-3, err_msg=f"{mode}/defer/s={s}"
+                )
+
+            np.testing.assert_allclose(r["gx_fold"], r["gx_ref"], atol=1e-3)
+            np.testing.assert_allclose(r["gy_fold"], r["gy_ref"], atol=1e-3)
+
+            x = r["x_ln"]
+            ln0 = (x - x.mean(-1, keepdims=True)) / np.sqrt(
+                x.var(-1, keepdims=True) + 1e-5
+            )
+            np.testing.assert_allclose(
+                r["out_none"], ln0, atol=atol, err_msg=f"{mode}/ln_none"
+            )
+            np.testing.assert_allclose(
+                r["out_pub"],
+                ln0 * r["w_pub"] + r["b_pub"],
+                atol=atol,
+                err_msg=f"{mode}/ln_pub",
+            )
+            np.testing.assert_allclose(
+                r["out_priv"],
+                ln0 * r["w_pub"] + r["b_pub"],
+                atol=atol,
+                err_msg=f"{mode}/ln_priv",
+            )
+            if mode in ("fss", "fusefss"):
+                xb = r["x_big"]
+                big_ref = (
+                    (xb - xb.mean(-1, keepdims=True))
+                    / np.sqrt(xb.var(-1, keepdims=True) + 1e-5)
+                    * r["w_big"]
+                )
+                np.testing.assert_allclose(
+                    r["out_big"],
+                    big_ref,
+                    rtol=1e-3,
+                    atol=1e-2,
+                    err_msg=f"{mode}/ln_big",
+                )
+            np.testing.assert_allclose(
+                r["out_mod"],
+                ln0 * r["ln_mod_w"] + r["ln_mod_b"],
+                atol=atol,
+                err_msg=f"{mode}/ln_mod",
+            )
+            self.assertTrue(np.all(np.isfinite(r["ag_ln_gx"])))
+            self.assertTrue(np.all(np.isfinite(r["ag_ln_gw"])))
+
+    def test_norm_rounds_across_modes(self):
+        """Pin private-weight LayerNorm / RMSNorm rounds per preset.
+
+        Row width 16 is a power of two; 12 is not, and needs the public
+        `sqrt(d / 2^ceil(log2 d))` factor, which costs `wave` one round (its
+        `inv_sqrt` output keeps extra bits, so the factor cannot fold).
+        """
+        for mode, ln16, ln12 in [
+            ("fss", 7, 7),
+            ("fusefss", 7, 7),
+            ("sigma", 11, 11),
+            ("wave", 8, 9),
+            ("curl", 9, 9),
+            ("poly", 46, 46),
+        ]:
+            r = prix.run(_norm_rounds_party, world_size=2, mode=mode)
+            self.assertEqual(r[("ln", 16)], ln16, f"{mode}/ln16")
+            self.assertEqual(r[("ln", 12)], ln12, f"{mode}/ln12")
+            self.assertEqual(r[("rms", 16)], ln16 - 1, f"{mode}/rms16")
+            self.assertEqual(r[("rms", 12)], ln12 - 1, f"{mode}/rms12")
+
+    def test_radix4_tree_lengths_and_prgs(self):
+        """radix4_tree hits 2*ceil(log_4(n)) rounds under auto & chacha12."""
+
+        for fss_prg in ("auto", "chacha12"):
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("fss")
+                with prix.cfg.temp_override(
+                    {
+                        "mpc.fss_prg": fss_prg,
+                        "mpc.prng": (
+                            "chacha12" if fss_prg == "chacha12" else "auto"
+                        ),
+                    }
+                ):
+                    res, arr_ag, idx_got, all_max_got = prix.run(
+                        _radix4_lengths_party, world_size=2
+                    )
+            for n, (rds, arr_np, got) in res.items():
+                exp_rds = 0 if n <= 1 else 2 * int(math.ceil(math.log(n, 4)))
+                self.assertEqual(rds, exp_rds, f"{fss_prg}/n={n}")
+                np.testing.assert_allclose(
+                    got,
+                    arr_np.max(axis=-1),
+                    atol=2e-4,
+                    err_msg=f"{fss_prg}/n={n}",
+                )
+            np.testing.assert_array_equal(
+                np.round(idx_got).astype(int), np.argmax(arr_ag, axis=-1)
+            )
+            self.assertAlmostEqual(all_max_got, float(arr_ag.max()), places=3)
+
+    def test_four_dealer_parity_with_radix4_and_fused_norm_attn(self):
+        """All 4 dealers match rounds, online bytes, and preprocessing keys."""
+        import tempfile
+
+        import prix.dealer as dealer
+
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config("fss")
+            r_online = prix.run(_parity_live_party, world_size=2, timeout=600)
+
+            with prix.cfg.temp_override(
+                {"mpc.dealer": "simulated", "mpc.simulated_dealer": True}
+            ):
+                r_sim = prix.run(_parity_live_party, world_size=2, timeout=600)
+
+            tr = dealer.trace(_parity_trace_step, world_size=2)
+            r3_items = [
+                it for it in tr.items if it[0] == "generate_radix4_max_key"
+            ]
+            self.assertGreater(len(r3_items), 0)
+
+            with prix.cfg.temp_override({"mpc.dealer": "offline"}):
+                r_offline = prix.run(
+                    _parity_replay_party,
+                    "offline",
+                    world_size=2,
+                    dealer=dealer.Job(tr, n=1),
+                    timeout=600,
+                )
+
+            with tempfile.TemporaryDirectory() as d:
+                prix.run(_parity_gen_dir_party, tr.to_json(), d, world_size=1)
+                with prix.cfg.temp_override({"mpc.dealer": "files"}):
+                    r_files = prix.run(
+                        _parity_replay_party,
+                        "files",
+                        d,
+                        world_size=2,
+                        timeout=600,
+                    )
+
+        self.assertEqual(r_offline["executed"], [])
+        self.assertEqual(r_files["executed"], [])
+        for tag, r in [
+            ("simulated", r_sim),
+            ("offline", r_offline),
+            ("files", r_files),
+        ]:
+            self.assertEqual(r["rounds"], r_online["rounds"], f"{tag}/rounds")
+            self.assertEqual(r["bytes"], r_online["bytes"], f"{tag}/bytes")
+            self.assertEqual(
+                r["key_bytes_l128"],
+                r_online["key_bytes_l128"],
+                f"{tag}/key_bytes_l128",
+            )
+            np.testing.assert_allclose(
+                r["got"], r["ref"], atol=1e-2, err_msg=f"{tag}/acc"
+            )
+        np.testing.assert_allclose(r_online["got"], r_online["ref"], atol=1e-2)

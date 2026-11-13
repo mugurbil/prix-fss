@@ -6,6 +6,7 @@ import math
 import jax
 import jax.numpy as jnp
 
+import prix
 import prix.nn as nn
 from prix.nn.module import _next_init_key
 
@@ -74,7 +75,12 @@ class Attention(nn.Module):
             batch_size, seq_len, self.num_heads, self.search_dim
         ).transpose(1, 2)
 
-        attn = query.matmul(key) / (query.size(-1) ** 0.5)
+        scale = query.size(-1) ** -0.5
+        attn = (
+            query.matmul(key, scale=scale)
+            if isinstance(query, prix.Array)
+            else query.matmul(key) * scale
+        )
         keep = (
             jnp.tril(jnp.ones((seq_len, seq_len), dtype=bool)) if mask else None
         )

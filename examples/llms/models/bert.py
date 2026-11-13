@@ -81,7 +81,7 @@ class BertSelfAttention(nn.Module):
         keep = _keep_mask(attention_mask)
 
         if isinstance(q, prix.Array):
-            weights = q @ k.transpose(-2, -1) * scale
+            weights = q.matmul(k.transpose(-2, -1), scale=scale)
             weights = weights.softmax(dim=-1, mask=keep)
             emb_rich = weights @ v
             emb_rich = emb_rich.transpose(1, 2).reshape(B, T, C)

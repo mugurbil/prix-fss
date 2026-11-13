@@ -53,7 +53,9 @@ import prix.communicator as comm
 from prix.fss.comparisons import _b2a_combine_jit
 from prix.fss.comparisons import _drelu_mul_combine_jit
 from prix.fss.comparisons import _ltz_abs_lt_combine_jit
+from prix.fss.comparisons import _radix4_e7_re7_jit
 from prix.fss.comparisons import _tfp_dcf_key_jit
+from prix.fss.comparisons import _tfp_radix4_max_key_jit
 from prix.fss.comparisons import dpf_cw_levels
 from prix.fss.comparisons import dpf_eval_lt_jit
 from prix.fss.comparisons import dpf_gen_jit
@@ -61,6 +63,7 @@ from prix.fss.comparisons import fss_lt_multi_const
 from prix.fss.comparisons import fss_ltz
 from prix.fss.comparisons import fss_ltz_and_abs_lt
 from prix.fss.comparisons import fss_max_pairwise
+from prix.fss.comparisons import fss_max_radix4
 from prix.fss.comparisons import fss_msb_eval_3way_jit
 from prix.fss.comparisons import fss_msb_eval_jit
 from prix.fss.comparisons import fss_msb_eval_multi_jit

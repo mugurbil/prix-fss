@@ -43,6 +43,7 @@ _ANY_FN_KEYS = ("haar_sampling",)
 METHOD_KEYS = {
     "max": {
         "tree": (),
+        "radix4_tree": (),
         "log_reduction": (),
         "double_log_reduction": (),
         "accelerated_cascade": (),

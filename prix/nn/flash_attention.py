@@ -271,10 +271,10 @@ class FlashMultiheadAttention(MultiheadAttention):
         scale = self.head_dim**-0.5
 
         scores = (
-            q.matmul(k.transpose(-2, -1))
+            q.matmul(k.transpose(-2, -1), scale=scale)
             if _is_private(q)
-            else jnp.matmul(q, jnp.swapaxes(k, -2, -1))
-        ) * scale
+            else jnp.matmul(q, jnp.swapaxes(k, -2, -1)) * scale
+        )
         keep = None
         if attn_mask is not None:
             am = jnp.asarray(attn_mask, dtype=jnp.float32)

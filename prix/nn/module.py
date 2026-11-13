@@ -772,7 +772,7 @@ class MultiheadAttention(Module):
         v = self._split_heads(v_lin)
         scale = self.head_dim**-0.5
         if isinstance(q, prix.Array):
-            scores = q.matmul(k.transpose(-2, -1)) * scale
+            scores = q.matmul(k.transpose(-2, -1), scale=scale)
             keep = None
             if attn_mask is not None:
                 # Additive float mask: very negative entries (-inf, finfo.min,
@@ -906,9 +906,16 @@ def calibrate_norm_prescale(
     for path, mod in model.named_modules():
         if mod in seen:
             mx, ms = seen[mod]
+            d_mod = (
+                int(mod.shape[-1])
+                if hasattr(mod, "shape") and mod.shape
+                else int(mod.weight.shape[-1])
+            )
+            m_d = math.ceil(math.log2(max(1, d_mod)))
+            eff_var_bits = min(var_bits, (59 - 2 * f) - m_d)
             bits_abs = math.ceil(math.log2(mx)) - limit_bits if mx > 0 else 0
             bits_var = (
-                math.ceil((math.log2(ms) - var_bits) / 2) if ms > 0 else 0
+                math.ceil((math.log2(ms) - eff_var_bits) / 2) if ms > 0 else 0
             )
             bits = max(0, bits_abs, bits_var)
             mod.prescale_bits = bits
@@ -979,18 +986,14 @@ class RMSNorm(Module):
         """Applies root mean square normalization over the last dimension."""
         if isinstance(x, prix.Array):
             from prix.approximations import _prescale_bits
+            from prix.approximations import _rms_normalize
             from prix.approximations import norm_prescale
 
             s = _prescale_bits(self.prescale_bits)
             xs = norm_prescale(
                 x, s
             )  # x / 2^s: same result, 4^s times smaller squares
-            return (
-                xs
-                * (
-                    xs.pow(2).mean(-1, keepdim=True) + self.eps / 4.0**s
-                ).inv_sqrt()
-            ) * self.weight
+            return _rms_normalize(xs, self.weight, self.eps, s)
         _observe_norm_input(self, x)
         return (
             x

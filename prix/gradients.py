@@ -236,7 +236,9 @@ def _swap_last(a):
 
 
 @override("matmul", "__matmul__")
-def _matmul_override(fn, x, y):
+def _matmul_override(fn, x, y, scale=None):
+    if scale is not None:
+        return x.matmul(y) * scale
     # 1-D operands: promote to 2-D for the 2-D rule, then drop added axes.
     if x.dim() >= 2 and np.ndim(y.share if _is_array(y) else y) >= 2:
         return NotImplemented

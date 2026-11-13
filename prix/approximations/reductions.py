@@ -102,7 +102,12 @@ def max(self, dim=None, keepdim=False, one_hot=True, return_argmax=True):
     """Returns the maximum value of all elements in the input tensor."""
     method = cfg.functions.max.method
     if dim is None:
-        if method in ["tree", "log_reduction", "double_log_reduction"]:
+        if method in [
+            "tree",
+            "radix4_tree",
+            "log_reduction",
+            "double_log_reduction",
+        ]:
             max_result = _max_helper_all_tree_reductions(self, method=method)
         else:
             with cfg.temp_override({"functions.max.method": method}):
@@ -112,6 +117,7 @@ def max(self, dim=None, keepdim=False, one_hot=True, return_argmax=True):
     else:
         if not return_argmax and method in [
             "tree",
+            "radix4_tree",
             "log_reduction",
             "double_log_reduction",
             "accelerated_cascade",
@@ -206,6 +212,62 @@ def _max_helper_tree_reduction(enc_tensor, dim=None):
         inp, dim_used, steps
     )
     return enc_tensor_reduced.squeeze(dim_used)
+
+
+def _max_helper_radix4_tree_reduction(enc_tensor, dim=None):
+    use_fss = comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
+    if not use_fss:
+        return _max_helper_tree_reduction(enc_tensor, dim)
+    if enc_tensor.dim() == 0:
+        return enc_tensor
+    from prix import fss
+
+    cur = enc_tensor.flatten() if dim is None else enc_tensor.clone()
+    dim_used = 0 if dim is None else (dim + cur.dim() if dim < 0 else dim)
+    while cur.size(dim_used) > 1:
+        m = cur.size(dim_used)
+        if m == 2:
+            x0, x1 = cur.split([1, 1], dim=dim_used)
+            cur = fss.fss_max_pairwise(x0, x1)
+            break
+        q, r = divmod(m, 4)
+        if r == 0:
+            x0, x1, x2, x3 = cur.split([q, q, q, q], dim=dim_used)
+            cur = fss.fss_max_radix4(x0, x1, x2, x3)
+        elif r == 1:
+            x0, x1, x2, x3, rem = cur.split([q, q, q, q, 1], dim=dim_used)
+            cur = prix.cat(
+                [fss.fss_max_radix4(x0, x1, x2, x3), rem], dim=dim_used
+            )
+        elif r == 2:
+            if q > 0:
+                x0, x1, x2, x3, u0, u1 = cur.split(
+                    [q, q, q, q, 1, 1], dim=dim_used
+                )
+                cur = fss.fss_max_radix4(
+                    prix.cat([x0, u0], dim=dim_used),
+                    prix.cat([x1, u1], dim=dim_used),
+                    prix.cat([x2, u0], dim=dim_used),
+                    prix.cat([x3, u0], dim=dim_used),
+                )
+            else:
+                x0, x1 = cur.split([1, 1], dim=dim_used)
+                cur = fss.fss_max_pairwise(x0, x1)
+        else:  # r == 3
+            if q > 0:
+                x0, x1, x2, x3, u0, u1, u2 = cur.split(
+                    [q, q, q, q, 1, 1, 1], dim=dim_used
+                )
+                cur = fss.fss_max_radix4(
+                    prix.cat([x0, u0], dim=dim_used),
+                    prix.cat([x1, u1], dim=dim_used),
+                    prix.cat([x2, u2], dim=dim_used),
+                    prix.cat([x3, u0], dim=dim_used),
+                )
+            else:
+                u0, u1, u2 = cur.split([1, 1, 1], dim=dim_used)
+                cur = fss.fss_max_radix4(u0, u1, u2, u0)
+    return cur.squeeze(dim_used)
 
 
 def _max_helper_log_reduction(enc_tensor, dim=None):
@@ -305,6 +367,8 @@ def _max_helper_all_tree_reductions(
 ):
     if method == "tree":
         return _max_helper_tree_reduction(enc_tensor, dim)
+    elif method == "radix4_tree":
+        return _max_helper_radix4_tree_reduction(enc_tensor, dim)
     elif method == "log_reduction":
         return _max_helper_log_reduction(enc_tensor, dim)
     elif method == "double_log_reduction":
@@ -349,6 +413,7 @@ def _argmax_helper(
         )
     elif method in [
         "tree",
+        "radix4_tree",
         "log_reduction",
         "double_log_reduction",
         "accelerated_cascade",

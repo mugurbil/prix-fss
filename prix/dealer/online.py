@@ -477,6 +477,65 @@ class OnlineDealer(Dealer):
             outs = (r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh, w_sh)
         return _place_tuple(outs, shape, device=device)
 
+    def generate_radix4_max_key(self, size, nbits=63, device=None):
+        """Generate correlated 4-way FSS max keys via the online dealer."""
+        from prix.fss import dpf_cw_levels
+
+        if device is None:
+            device = self.device
+        generator = OnlineDealerClient.get().get_generator()
+        shape = tuple(size)
+        n = int(np.prod(shape)) if len(shape) > 0 else 1
+        nbits_i = int(nbits)
+        dpf_lvls = dpf_cw_levels(nbits_i, True)
+        _acct_fss_key(n, dpf_levels=6 * dpf_lvls, ring_elems=45, bit_elems=12)
+
+        r_in_sh = generate_random_ring_element(
+            (3,) + shape, generator=generator
+        )
+        s_raw = generate_random_ring_element(
+            _seed_shape(6 * n), generator=generator
+        )
+        s_init = _seed(s_raw)
+        msb_raw = generate_kbit_random_tensor(
+            (6 * n,), bitlength=1, generator=generator
+        )
+        msb_r_sh = jax.lax.bitcast_convert_type(msb_raw, jnp.uint64)
+        rB_sh = generate_kbit_random_tensor(
+            (6 * n,), bitlength=1, generator=generator
+        )
+
+        if comm.get().get_rank() == 0:
+            res = OnlineDealerClient.get().request(
+                "radix4_max_key", None, shape, nbits_i
+            )
+            cw_all = jax.lax.bitcast_convert_type(
+                to_jax(res[0], dtype=DATATYPE), jnp.uint64
+            )
+            msb_r_sh = jax.lax.bitcast_convert_type(
+                to_jax(res[1], dtype=DATATYPE), jnp.uint64
+            )
+            e7_sh = to_jax(res[2], dtype=DATATYPE)
+            re7_sh = to_jax(res[3], dtype=DATATYPE)
+        else:
+            dealer_rank = comm.get().get_dealer_rank()
+            old_v = comm.get().is_verbose()
+            comm.get().set_verbosity(False)
+            try:
+                cw_i64 = comm.get().recv(src=dealer_rank)
+            finally:
+                comm.get().set_verbosity(old_v)
+            cw_all = jax.lax.bitcast_convert_type(
+                to_jax(cw_i64, dtype=DATATYPE), jnp.uint64
+            )
+            e7_sh = generate_random_ring_element((3, 7, n), generator=generator)
+            re7_sh = generate_random_ring_element(
+                (3, 7, n), generator=generator
+            )
+
+        outs = (r_in_sh, s_init, cw_all, msb_r_sh, rB_sh, e7_sh, re7_sh)
+        return _place_tuple(outs, shape, device=device)
+
     def generate_wave_key(
         self, size, J=5, j_depth=14, mode="bior", device=None
     ):
@@ -1025,6 +1084,7 @@ class OnlineDealerServer:
             "weight_mask",
             "masked_linear",
             "dcf_key",
+            "radix4_max_key",
             "wave_key",
             "gated_wave_key",
             "spline_key",
@@ -1300,6 +1360,66 @@ class OnlineDealerServer:
             w_0 = r0 * r_in - self._get_additive_prss(shape, remove_rank=True)
             return (cw_i64, msb_0, rA_0, w_0)
         return (cw_i64, msb_0, rA_0)
+
+    def radix4_max_key(self, shape, nbits):
+        """Generate 4-way FSS max keys and one-hot mask tables on the dealer."""
+        from prix.fss import _radix4_e7_re7_jit
+        from prix.fss import dpf_gen_jit
+
+        shape = tuple(shape)
+        n = int(np.prod(shape)) if len(shape) > 0 else 1
+        nbits_i = int(nbits)
+
+        r_in = self._get_additive_prss((3,) + shape).reshape(3, n)
+        s0_raw = generate_random_ring_element(
+            _seed_shape(6 * n), generator=self.generators[0]
+        )
+        s1_raw = generate_random_ring_element(
+            _seed_shape(6 * n), generator=self.generators[1]
+        )
+        k0_0 = _seed(s0_raw)
+        k1_0 = _seed(s1_raw)
+
+        r6 = jnp.concatenate(
+            [
+                r_in[0],
+                r_in[1],
+                r_in[2],
+                r_in[0] - r_in[1],
+                r_in[0] - r_in[2],
+                r_in[1] - r_in[2],
+            ],
+            axis=0,
+        )
+        neg_r6_u = jax.lax.bitcast_convert_type(-r6, jnp.uint64)
+        low_mask = (
+            (jnp.uint64(1) << jnp.uint64(nbits_i)) - jnp.uint64(1)
+            if nbits_i < 64
+            else ~jnp.uint64(0)
+        )
+        alpha = neg_r6_u & low_mask
+        msb_r = (
+            ((neg_r6_u >> jnp.uint64(nbits_i)) & jnp.uint64(1)).astype(DATATYPE)
+            if nbits_i < 64
+            else jnp.zeros((6 * n,), dtype=DATATYPE)
+        )
+        _ = generate_kbit_random_tensor(
+            (6 * n,), bitlength=1, generator=self.generators[0]
+        )
+        msb_1 = generate_kbit_random_tensor(
+            (6 * n,), bitlength=1, generator=self.generators[1]
+        )
+        msb_0 = msb_r ^ msb_1
+
+        cw_all = dpf_gen_jit(alpha, k0_0, k1_0, nbits_i, True)
+        cw_i64 = jax.lax.bitcast_convert_type(cw_all, DATATYPE)
+        comm.get().send(cw_i64, 1)
+
+        rB = self._get_binary_prss((6 * n,), bitlength=1)
+        e7_full, re7_full = _radix4_e7_re7_jit(rB, r_in)
+        e7_0 = e7_full - self._get_additive_prss((3, 7, n), remove_rank=True)
+        re7_0 = re7_full - self._get_additive_prss((3, 7, n), remove_rank=True)
+        return (cw_i64, msb_0, e7_0, re7_0)
 
     def wave_key(self, shape, J, j_depth, mode):
         """Generate Wave DPF/DCF keys and Beaver tuple shares."""

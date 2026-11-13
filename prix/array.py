@@ -847,11 +847,146 @@ class Array(TensorOpsMixin):
         """Multiply unit-bounded (`[0, 1]`) operands, folding both shifts."""
         return self._arithmetic_function(y, "mul", allow_double_defer=True)
 
-    def matmul(self, y):
-        """Matrix-multiply `self` with `y`."""
+    def matmul(self, y, scale=None):
+        """Matrix-multiply `self` with `y`, optionally folding `scale`."""
+        if scale is None:
+            return _matmul_promoting_1d(
+                self, y, lambda a, b: a._arithmetic_function(b, "matmul")
+            )
+        s_val = float(scale)
+        if s_val == 1.0:
+            return _matmul_promoting_1d(
+                self, y, lambda a, b: a._arithmetic_function(b, "matmul")
+            )
         return _matmul_promoting_1d(
-            self, y, lambda a, b: a._arithmetic_function(b, "matmul")
+            self, y, lambda a, b: a._scaled_matmul(b, s_val)
         )
+
+    def _scaled_matmul(self, y, scale: float):
+        """2-D+ matrix product `(self @ y) * scale` with folded truncation."""
+        if not isinstance(y, Array):
+            return self._arithmetic_function(jnp.asarray(y) * scale, "matmul")
+        if scale == 0.0:
+            batch = jnp.broadcast_shapes(
+                self.share.shape[:-2], y.share.shape[:-2]
+            )
+            out_shape = batch + (self.share.shape[-2], y.share.shape[-1])
+            f = int(cfg.encoder.precision_bits)
+            return Array.from_shares(
+                jnp.zeros(out_shape, dtype=DATATYPE),
+                precision=f,
+                device=self.device,
+                ptype=self.ptype,
+            )
+        f = int(cfg.encoder.precision_bits)
+        if (
+            cfg.encoder.truncation != "egk"
+            or self.precision <= 0
+            or y.precision <= 0
+        ):
+            return self._arithmetic_function(y, "matmul") * scale
+
+        result = self.clone()
+        y_arg = y
+        m_mant, exp2 = math.frexp(abs(scale))
+        if m_mant == 0.5:
+            # Exact power of two: |scale| = 2^(exp2 - 1), no integer multiply.
+            k_pow = exp2 - 1
+            if (
+                result.precision > f and y_arg.precision > f
+            ) or result.precision + y_arg.precision > 52:
+                if result.precision >= y_arg.precision and result.precision > f:
+                    reduced = result.egk_trunc_pr(62, result.precision - f)
+                    result.share, result.precision = reduced.share, f
+                if y_arg.precision > f and (
+                    result.precision > f
+                    or result.precision + y_arg.precision > 52
+                ):
+                    y_arg = y_arg.egk_trunc_pr(62, y_arg.precision - f)
+                    y_arg.precision = f
+            p_prod = result.precision + y_arg.precision
+            shift = (p_prod - f) - k_pow
+            if shift < 0 and p_prod + (-shift) > 52:
+                return self._arithmetic_function(y, "matmul") * scale
+            if shift >= 62:
+                return self._arithmetic_function(y, "matmul") * scale
+            beaver_out = _beaver_protocol("matmul", result, y_arg)
+            result.share = (
+                -beaver_out.share if scale < 0.0 else beaver_out.share
+            )
+            if shift > 0:
+                out = result.egk_trunc_pr(62, shift)
+                result.share = out.share
+            elif shift < 0:
+                result.share = result.share * jnp.int64(1 << (-shift))
+            result.precision = f
+            return result
+
+        # Non-power-of-two scale: |scale| = m_mant * 2^exp2, m_mant in (0.5, 1).
+        needs_pre = (
+            result.precision > f and y_arg.precision > f
+        ) or result.precision + y_arg.precision > 52
+        if (
+            needs_pre
+            and result.precision >= y_arg.precision
+            and result.precision > f
+            and result.precision + f <= 52
+        ):
+            m_int = int(round(math.copysign(m_mant, scale) * (1 << f)))
+            result.share = result.share * jnp.int64(m_int)
+            reduced = result.egk_trunc_pr(62, result.precision)
+            result.share, result.precision = reduced.share, f
+            if y_arg.precision > f and result.precision + y_arg.precision > 52:
+                y_arg = y_arg.egk_trunc_pr(62, y_arg.precision - f)
+                y_arg.precision = f
+            shift = (result.precision + y_arg.precision - f) - exp2
+            if not (0 < shift < 62):
+                return self._arithmetic_function(y, "matmul") * scale
+            beaver_out = _beaver_protocol("matmul", result, y_arg)
+            result.share = beaver_out.share
+            out = result.egk_trunc_pr(62, shift)
+            result.share, result.precision = out.share, f
+            return result
+
+        if needs_pre:
+            if result.precision >= y_arg.precision and result.precision > f:
+                reduced = result.egk_trunc_pr(62, result.precision - f)
+                result.share, result.precision = reduced.share, f
+            if y_arg.precision > f and (
+                result.precision > f or result.precision + y_arg.precision > 52
+            ):
+                if y_arg.precision + f <= 52:
+                    m_int = int(round(math.copysign(m_mant, scale) * (1 << f)))
+                    y_scaled = y_arg.clone()
+                    y_scaled.share = y_scaled.share * jnp.int64(m_int)
+                    y_arg = y_scaled.egk_trunc_pr(62, y_arg.precision)
+                    y_arg.precision = f
+                    shift = (result.precision + y_arg.precision - f) - exp2
+                    if 0 < shift < 62:
+                        beaver_out = _beaver_protocol("matmul", result, y_arg)
+                        result.share = beaver_out.share
+                        out = result.egk_trunc_pr(62, shift)
+                        result.share, result.precision = out.share, f
+                        return result
+                return self._arithmetic_function(y, "matmul") * scale
+
+        # The mantissa adds f bits to the product. Fold it only where the
+        # unfolded product already carries them (a deferred GEMM shift), so
+        # folding never narrows the valid range.
+        p_prod = result.precision + y_arg.precision
+        if p_prod + f > 52 or not (
+            needs_pre or _defer_gemm_shift("matmul", p_prod)
+        ):
+            return self._arithmetic_function(y, "matmul") * scale
+        m_int = int(round(math.copysign(m_mant, scale) * (1 << f)))
+        shift = p_prod - exp2
+        if not (0 < shift < 62):
+            return self._arithmetic_function(y, "matmul") * scale
+        beaver_out = _beaver_protocol("matmul", result, y_arg)
+        result.share = beaver_out.share * jnp.int64(m_int)
+        out = result.egk_trunc_pr(62, shift)
+        result.share, result.precision = out.share, f
+        return result
 
     def __matmul__(self, other):
         return self.matmul(other)
@@ -1190,24 +1325,48 @@ _SPLINE_GATE_FNS = {
     "tanh": "sigmoid_tanh",
     "erf": "erf",
     "exp": "exp",
+    "reciprocal": "reciprocal",
+    "inv_sqrt": "inv_sqrt",
 }
 
 
-def _gate_reads_deferred(name, x):
+def _gate_reads_deferred(name, x, rest_args=(), kwargs=None):
     node = _SPLINE_GATE_FNS.get(name)
     if (
         node is None
         or not isinstance(x, Array)
         or getattr(cfg.functions, node).method != "fusefss"
+        or (comm.is_initialized() and comm.get().get_world_size() != 2)
     ):
         return False
     from prix.fss import spline
 
-    return spline.accepts_input_precision(
-        spline.params_from_cfg(getattr(cfg.functions, node)),
-        x.precision,
-        cfg.encoder.precision_bits,
-    )
+    fcfg = getattr(cfg.functions, node)
+    f = int(cfg.encoder.precision_bits)
+    if name in spline.POWER_GATES:
+        if getattr(cfg.encoder, "trunc_pr", "egk") != "egk":
+            return False
+        if name == "reciprocal":
+            kw = kwargs or {}
+            in_01 = (
+                bool(rest_args[0])
+                if rest_args
+                else bool(kw.get("input_in_01", False))
+            )
+            if in_01 or not bool(fcfg.all_pos):
+                return False
+            at_least_one = (
+                bool(rest_args[1])
+                if len(rest_args) > 1
+                else bool(kw.get("at_least_one", False))
+            )
+            gate_name = "reciprocal_ge1" if at_least_one else "reciprocal"
+            params = spline.power_params(gate_name, fcfg, f)
+        else:
+            params = spline.power_params(name, fcfg, f)
+    else:
+        params = spline.params_from_cfg(fcfg)
+    return spline.accepts_input_precision(params, x.precision, f)
 
 
 def _base_precision_inputs(fn):
@@ -1216,8 +1375,10 @@ def _base_precision_inputs(fn):
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
-        if args and _gate_reads_deferred(name, args[0]):
-            return fn(*args, **kwargs)
+        if args and _gate_reads_deferred(name, args[0], args[1:], kwargs):
+            rest = tuple(_to_base_precision(a) for a in args[1:])
+            kwargs = {k: _to_base_precision(v) for k, v in kwargs.items()}
+            return fn(args[0], *rest, **kwargs)
         args = tuple(_to_base_precision(a) for a in args)
         kwargs = {k: _to_base_precision(v) for k, v in kwargs.items()}
         return fn(*args, **kwargs)

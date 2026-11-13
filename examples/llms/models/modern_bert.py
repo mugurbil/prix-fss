@@ -104,7 +104,13 @@ class ModernBertAttention(nn.Module):
         ).transpose(1, 2)
         query, key = apply_rotary_pos_emb(query, key, cos, sin)
 
-        attn = query.matmul(key.transpose(2, 3)) / (query.size(-1) ** 0.5)
+        scale = query.size(-1) ** -0.5
+        kt = key.transpose(2, 3)
+        attn = (
+            query.matmul(kt, scale=scale)
+            if isinstance(query, prix.Array)
+            else query.matmul(kt) * scale
+        )
 
         keep = None
         if (

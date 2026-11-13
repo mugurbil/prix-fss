@@ -9,10 +9,12 @@
 
 import math
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
 import prix
+from prix import protocols
 from prix import ringprobe
 from prix.approximations.dispatch import _cached_fourier_coeffs
 from prix.approximations.dispatch import _chebyshev_polynomials
@@ -894,6 +896,161 @@ def _prescale_bits(prescale_bits):
     )
 
 
+def _has_named_sharding(arr):
+    return isinstance(
+        getattr(arr, "device", None), jax.sharding.NamedSharding
+    ) or isinstance(
+        getattr(arr.share, "sharding", None), jax.sharding.NamedSharding
+    )
+
+
+def _mul_inv_std_ratio(dw, v_tilde, ratio, eps, s, f):
+    """Compute `dw / sqrt(v_tilde / ratio + eps / 4^s)` at precision f.
+
+    `v_tilde = ratio * variance` is a sum of squares shifted by a power of
+    two. The public `1 / ratio` is applied after the truncations, so `dw`
+    keeps the headroom of a plain product: on the `inv_sqrt` input where the
+    gate reads a wider input directly, otherwise as `sqrt(ratio)` on the
+    `inv_sqrt` output, folded into the product's truncation when the bits fit.
+    """
+    from prix.array import Array
+    from prix.array import _gate_reads_deferred
+
+    k = min(f, 14)
+    v_wide = (
+        Array.from_shares(
+            v_tilde.share * jnp.int64(int(round((1 << k) / ratio))),
+            precision=f + k,
+            device=v_tilde.device,
+        )
+        + eps / 4.0**s
+    )
+    if _gate_reads_deferred("inv_sqrt", v_wide):
+        return dw * v_wide.inv_sqrt()
+
+    inv_std = (v_tilde + eps * ratio / 4.0**s).inv_sqrt()
+    alpha = math.sqrt(ratio)
+    p_inv = int(inv_std.precision)
+    k_out = min(k, 46 - f - p_inv)
+    if cfg.encoder.truncation != "egk" or k_out < 12:
+        return (dw * inv_std) * alpha
+    inv_scaled = Array.from_shares(
+        inv_std.share * jnp.int64(int(round(alpha * (1 << k_out)))),
+        precision=p_inv + k_out,
+        device=inv_std.device,
+    )
+    return dw * inv_scaled
+
+
+def _rms_normalize(diff, weight, eps, s):
+    """Compute `(diff / sqrt(mean(diff^2) + eps / 4^s)) * weight`.
+
+    Sums untruncated squares before a single power-of-two shift and opens and
+    truncates `diff * weight` in the same rounds as the variance path.
+    """
+    from prix.array import Array
+    from prix.array import _to_base_precision
+    from prix.encoder import encode
+
+    has_weight = weight is not None and not (
+        isinstance(weight, (int, float, np.number)) and float(weight) == 1.0
+    )
+    need_grad = prix.is_grad_enabled() and (
+        diff.requires_grad
+        or (isinstance(weight, Array) and weight.requires_grad)
+    )
+    f = int(cfg.encoder.precision_bits)
+    if (
+        need_grad
+        or getattr(cfg.mpc, "active_security", False)
+        or cfg.encoder.truncation != "egk"
+        or f <= 0
+        or diff.dim() == 0
+        or diff.size(-1) <= 1
+        or int(diff.nelement()) == 0
+        or _has_named_sharding(diff)
+        or (isinstance(weight, Array) and _has_named_sharding(weight))
+    ):
+        variance = diff.square().mean(-1, keepdim=True)
+        inv_std = (variance + eps / 4.0**s).inv_sqrt()
+        out = diff * inv_std
+        if has_weight:
+            out = out * weight
+        return out
+
+    diff_f = _to_base_precision(diff)
+    if diff_f.precision < f:
+        diff_f = diff_f.clone()
+        diff_f.encode_(f)
+
+    d = int(diff_f.size(-1))
+    m_d = int(math.ceil(math.log2(d)))
+    ratio = d / float(1 << m_d)
+    alpha = math.sqrt(ratio)
+    s_alpha = min(f, 14)
+    eps_scaled = (float(eps) * ratio) / (4.0**s)
+
+    if has_weight and isinstance(weight, Array):
+        w_f = _to_base_precision(weight)
+        if w_f.precision < f:
+            w_f = w_f.clone()
+            w_f.encode_(f)
+        sq_2f, dw_2f = protocols._square_and_mul_untruncated(diff_f, w_f)
+        sq_sum = Array.from_shares(
+            jnp.sum(sq_2f.share, axis=-1, keepdims=True),
+            precision=2 * f,
+            device=diff_f.device,
+        )
+        v_tilde, dw_trunc = protocols._egk_trunc_pr_batch(
+            [(sq_sum, f + m_d), (dw_2f, f)]
+        )
+        v_tilde.precision = f
+        dw_trunc.precision = f
+        if ratio == 1.0:
+            return dw_trunc * (v_tilde + eps_scaled).inv_sqrt()
+        return _mul_inv_std_ratio(dw_trunc, v_tilde, ratio, eps, s, f)
+
+    sq_2f = protocols._square(diff_f)
+    sq_sum = Array.from_shares(
+        jnp.sum(sq_2f.share, axis=-1, keepdims=True),
+        precision=2 * f,
+        device=diff_f.device,
+    )
+    if has_weight:
+        w_eff = jnp.asarray(weight, dtype=jnp.float32) * np.float32(alpha)
+        w_enc = encode(w_eff, precision=f, device=diff_f.device)
+        dw_2f = Array.from_shares(
+            diff_f.share * w_enc, precision=2 * f, device=diff_f.device
+        )
+        v_tilde, dw_trunc = protocols._egk_trunc_pr_batch(
+            [(sq_sum, f + m_d), (dw_2f, f)]
+        )
+        v_tilde.precision = f
+        dw_trunc.precision = f
+        inv_std = (v_tilde + eps_scaled).inv_sqrt()
+        return dw_trunc * inv_std
+
+    if ratio != 1.0:
+        alpha_int = int(round(alpha * (1 << s_alpha)))
+        dw_2f = Array.from_shares(
+            diff_f.share * jnp.int64(alpha_int),
+            precision=f + s_alpha,
+            device=diff_f.device,
+        )
+        v_tilde, dw_trunc = protocols._egk_trunc_pr_batch(
+            [(sq_sum, f + m_d), (dw_2f, s_alpha)]
+        )
+        v_tilde.precision = f
+        dw_trunc.precision = f
+        inv_std = (v_tilde + eps_scaled).inv_sqrt()
+        return dw_trunc * inv_std
+
+    v_tilde = sq_sum.egk_trunc_pr(62, f + m_d)
+    v_tilde.precision = f
+    inv_std = (v_tilde + eps_scaled).inv_sqrt()
+    return diff_f * inv_std
+
+
 def layernorm(self, weight=None, bias=None, eps=1e-5, prescale_bits=None):
     """Computes layer normalization over the last dimension."""
     ln_cfg = getattr(cfg.functions, "layernorm", None)
@@ -902,16 +1059,10 @@ def layernorm(self, weight=None, bias=None, eps=1e-5, prescale_bits=None):
         s = _prescale_bits(prescale_bits)
         mean = self.mean(-1, keepdim=True)
         diff = norm_prescale(self - mean, s)
-        variance = diff.square().mean(-1, keepdim=True)
-        inv_std = (variance + eps / 4.0**s).inv_sqrt()
-        out = diff * inv_std
+        out = _rms_normalize(diff, weight, eps, s)
     else:
         raise ValueError(f"Unrecognized method {method} for layernorm")
 
-    if weight is not None and not (
-        isinstance(weight, (int, float)) and weight == 1
-    ):
-        out = out * weight
     if bias is not None and not (isinstance(bias, (int, float)) and bias == 0):
         out = out + bias
     return out

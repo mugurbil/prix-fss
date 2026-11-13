@@ -1060,3 +1060,326 @@ def fss_lt_multi_const(x, thresholds, thresholds_are_raw: bool = False):
         device=x.device,
         ptype=Ptype.arithmetic,
     )
+
+
+def _build_radix4_tabs():
+    tabs = np.zeros((3, 8, 8), dtype=np.int64)
+    for c_hat in range(8):
+        ch0, ch1, ch2 = (c_hat >> 0) & 1, (c_hat >> 1) & 1, (c_hat >> 2) & 1
+        for m in range(8):
+            b0 = ch0 ^ ((m >> 0) & 1)
+            b1 = ch1 ^ ((m >> 1) & 1)
+            b2 = ch2 ^ ((m >> 2) & 1)
+            tabs[0, c_hat, m] = b0 & b1 & b2
+            tabs[1, c_hat, m] = b0 & (1 - b1) & b2
+            tabs[2, c_hat, m] = b0 & (1 - b1) & (1 - b2)
+    return tabs
+
+
+_RADIX4_TABS_NP = _build_radix4_tabs()
+
+
+@jax.jit
+def _radix4_e7_re7_jit(rB_flat_i64, r_in_3n):
+    """Build `(3, 7, n)` one-hot and `r_i * one-hot` tables for 4-way max."""
+    n = r_in_3n.shape[1]
+    m6 = (rB_flat_i64.reshape(6, n)) & jnp.int64(1)
+    trip0 = m6[0] + (m6[3] << 1) + (m6[4] << 2)
+    trip1 = m6[1] + (m6[3] << 1) + (m6[5] << 2)
+    trip2 = m6[2] + (m6[4] << 1) + (m6[5] << 2)
+    trips = jnp.stack([trip0, trip1, trip2], axis=0)
+    u7 = jnp.arange(7, dtype=DATATYPE)[None, :, None]
+    e7 = (trips[:, None, :] == u7).astype(DATATYPE)
+    re7 = e7 * r_in_3n[:, None, :]
+    return e7, re7
+
+
+@functools.partial(jax.jit, static_argnames=("shape", "lanes"))
+def _tfp_radix4_prep_jit(
+    c_glob,
+    c0,
+    c1,
+    s_glob,
+    s0,
+    s1,
+    shape,
+    nbits_i32,
+    is_rank0: bool,
+    lanes: int = 1,
+):
+    """Generate masks, PRZS shares, and 6*n DPF inputs for 4-way max."""
+    n = int(np.prod(shape)) if len(shape) > 0 else 1
+    k_glob = 9 + 12 * lanes
+    glob_raw = _prg_raw(s_glob, c_glob, (k_glob, n))
+    r_in = glob_raw[0:3]
+    rB_bits = (glob_raw[3:9] & jnp.int64(1)).reshape(-1)
+    k0_lo = glob_raw[9:15].reshape(-1)
+    k1_lo = glob_raw[15:21].reshape(-1)
+    if lanes == 2:
+        k0_hi = glob_raw[21:27].reshape(-1)
+        k1_hi = glob_raw[27:33].reshape(-1)
+        k0_0 = seed_from_raw(k0_lo, k0_hi)
+        k1_0 = seed_from_raw(k1_lo, k1_hi)
+    else:
+        k0_0 = seed_from_raw(k0_lo)
+        k1_0 = seed_from_raw(k1_lo)
+
+    r6 = jnp.concatenate(
+        [
+            r_in[0],
+            r_in[1],
+            r_in[2],
+            r_in[0] - r_in[1],
+            r_in[0] - r_in[2],
+            r_in[1] - r_in[2],
+        ],
+        axis=0,
+    )
+    neg_r6_u = jax.lax.bitcast_convert_type(-r6, jnp.uint64)
+    nb_u = jnp.asarray(nbits_i32, dtype=jnp.uint64)
+    sh = jnp.minimum(nb_u, jnp.uint64(63))
+    low_mask = jnp.where(
+        nb_u >= jnp.uint64(64),
+        ~jnp.uint64(0),
+        (jnp.uint64(1) << sh) - jnp.uint64(1),
+    )
+    alpha = neg_r6_u & low_mask
+    msb_r = jnp.where(
+        nb_u >= jnp.uint64(64),
+        jnp.uint64(0),
+        (neg_r6_u >> sh) & jnp.uint64(1),
+    )
+    s_init = jnp.where(is_rank0, k0_0, k1_0)
+
+    p0 = _prg_raw(s0, c0, (57, n))
+    p1 = _prg_raw(s1, c1, (57, n))
+    diff_a = p0[:45] - p1[:45]
+    diff_b = (p0[45:] ^ p1[45:]) & jnp.int64(1)
+
+    r_in_sh = (diff_a[0:3] + jnp.where(is_rank0, r_in, jnp.int64(0))).reshape(
+        (3,) + shape
+    )
+    e7_full, re7_full = _radix4_e7_re7_jit(rB_bits, r_in)
+    e7_sh = diff_a[3:24].reshape(3, 7, n) + jnp.where(
+        is_rank0, e7_full, jnp.int64(0)
+    )
+    re7_sh = diff_a[24:45].reshape(3, 7, n) + jnp.where(
+        is_rank0, re7_full, jnp.int64(0)
+    )
+    msb_r_sh = jax.lax.bitcast_convert_type(
+        diff_b[0:6].reshape(-1), jnp.uint64
+    ) ^ jnp.where(is_rank0, msb_r, jnp.uint64(0))
+    rB_sh = diff_b[6:12].reshape(-1) ^ jnp.where(
+        is_rank0, rB_bits, jnp.int64(0)
+    )
+    return alpha, k0_0, k1_0, r_in_sh, s_init, msb_r_sh, rB_sh, e7_sh, re7_sh
+
+
+def _tfp_radix4_max_key_impl(
+    c_glob,
+    c0,
+    c1,
+    s_glob,
+    s0,
+    s1,
+    shape,
+    nbits: int,
+    is_rank0: bool,
+    lanes: int = 1,
+    early_term: bool = True,
+):
+    nbits_i = int(nbits)
+    alpha, k0_0, k1_0, r_in_sh, s_init, msb_r_sh, rB_sh, e7_sh, re7_sh = (
+        _tfp_radix4_prep_jit(
+            c_glob,
+            c0,
+            c1,
+            s_glob,
+            s0,
+            s1,
+            shape,
+            np.int32(nbits_i),
+            is_rank0,
+            lanes,
+        )
+    )
+    cw_all = dpf_gen_jit(alpha, k0_0, k1_0, nbits_i, early_term=early_term)
+    return r_in_sh, s_init, cw_all, msb_r_sh, rB_sh, e7_sh, re7_sh
+
+
+_tfp_radix4_max_key_aes_jit = _fss_jit(
+    _tfp_radix4_max_key_impl,
+    static_argnames=("shape", "nbits", "lanes", "early_term"),
+    eager_aes=False,
+)
+
+
+def _tfp_radix4_max_key_jit(
+    c_glob,
+    c0,
+    c1,
+    s_glob,
+    s0,
+    s1,
+    shape,
+    nbits: int,
+    is_rank0: bool,
+    lanes: int = 1,
+    early_term: bool = True,
+):
+    """Generate correlated 4-way FSS max keys in TFP (`SimulatedDealer`)."""
+    if _use_aes_fss():
+        return _tfp_radix4_max_key_aes_jit(
+            c_glob,
+            c0,
+            c1,
+            s_glob,
+            s0,
+            s1,
+            shape,
+            int(nbits),
+            is_rank0,
+            lanes,
+            early_term,
+        )
+    return _tfp_radix4_max_key_impl(
+        c_glob,
+        c0,
+        c1,
+        s_glob,
+        s0,
+        s1,
+        shape,
+        nbits,
+        is_rank0,
+        lanes,
+        early_term,
+    )
+
+
+@jax.jit
+def _radix4_diff_mask_jit(x0, x1, x2, x3, r_in_sh):
+    f0 = x0.reshape(-1)
+    d_sh = jnp.stack(
+        [x1.reshape(-1) - f0, x2.reshape(-1) - f0, x3.reshape(-1) - f0], axis=0
+    )
+    return d_sh + r_in_sh.reshape(3, -1)
+
+
+@_fss_jit(static_argnames=("nbits",))
+def _radix4_r1_eval_jit(
+    d_hat,
+    s_init,
+    cw_all,
+    msb_r_sh,
+    rB_sh,
+    party_id: int,
+    nbits: int,
+):
+    x6 = jnp.concatenate(
+        [
+            d_hat[0],
+            d_hat[1],
+            d_hat[2],
+            d_hat[0] - d_hat[1],
+            d_hat[0] - d_hat[2],
+            d_hat[1] - d_hat[2],
+        ],
+        axis=0,
+    )
+    return _fss_msb_xor_pack_jit(
+        x6, s_init, cw_all, msb_r_sh, rB_sh, party_id, nbits
+    )
+
+
+@functools.partial(jax.jit, static_argnames=("shape",))
+def _radix4_r2_combine_jit(
+    x0_share,
+    d_hat,
+    r_in_sh,
+    packed_z,
+    e7_sh,
+    re7_sh,
+    shape,
+    is_rank0: bool,
+):
+    n = int(np.prod(shape)) if len(shape) > 0 else 1
+    if n == 0:
+        return jnp.zeros(shape, dtype=DATATYPE)
+    f0 = x0_share.reshape(-1)
+    r_in_flat = r_in_sh.reshape(3, n)
+    z_ltz = _unpack_bits_1d_jit(packed_z, 6 * n).reshape(6, n)
+    ch = jnp.int64(1) - z_ltz
+    idx0 = ch[0] + (ch[3] << 1) + (ch[4] << 2)
+    idx1 = ch[1] + (ch[3] << 1) + (ch[5] << 2)
+    idx2 = ch[2] + (ch[4] << 1) + (ch[5] << 2)
+
+    tabs = jnp.asarray(_RADIX4_TABS_NP, dtype=DATATYPE)
+    t_all = jnp.stack(
+        [tabs[0, idx0].T, tabs[1, idx1].T, tabs[2, idx2].T], axis=0
+    )
+    one_r0 = jnp.where(is_rank0, jnp.int64(1), jnp.int64(0))
+    e8_last = one_r0 - jnp.sum(e7_sh, axis=1, keepdims=True)
+    e_sh = jnp.concatenate([e7_sh, e8_last], axis=1)
+    re8_last = r_in_flat[:, None, :] - jnp.sum(re7_sh, axis=1, keepdims=True)
+    re_sh = jnp.concatenate([re7_sh, re8_last], axis=1)
+
+    w_sh = jnp.sum(t_all * e_sh, axis=1)
+    rw_sh = jnp.sum(t_all * re_sh, axis=1)
+    out_flat = f0 + jnp.sum(w_sh * d_hat - rw_sh, axis=0)
+    return out_flat.reshape(shape)
+
+
+def fss_max_radix4(x0, x1, x2, x3):
+    """Evaluate 2-round 4-way maximum `max(x0, x1, x2, x3)`."""
+    from prix.array import Array
+    from prix.array import Ptype
+    from prix.dealer import get_dealer
+
+    shape = x0.size()
+    if (
+        x1.size() != shape
+        or x2.size() != shape
+        or x3.size() != shape
+        or x1.precision != x0.precision
+        or x2.precision != x0.precision
+        or x3.precision != x0.precision
+    ):
+        return fss_max_pairwise(
+            fss_max_pairwise(x0, x1), fss_max_pairwise(x2, x3)
+        )
+    if int(x0.share.size) == 0:
+        return x0.clone()
+
+    for xi in (x0, x1, x2, x3):
+        ringprobe.record("cmp", xi.share)
+    dealer = get_dealer()
+    nbits = get_fss_nbits()
+    party_id = comm.get().get_rank()
+    r_in_sh, s_init, cw_all, msb_r_sh, rB_sh, e7_sh, re7_sh = (
+        dealer.generate_radix4_max_key(shape, nbits=nbits, device=x0.device)
+    )
+    d_hat = comm.get().all_reduce(
+        _radix4_diff_mask_jit(x0.share, x1.share, x2.share, x3.share, r_in_sh),
+        op="sum",
+    )
+    packed_z_sh = _radix4_r1_eval_jit(
+        d_hat, s_init, cw_all, msb_r_sh, rB_sh, party_id, nbits
+    )
+    packed_z = comm.get().all_reduce(packed_z_sh, op="bxor")
+    out_share = _radix4_r2_combine_jit(
+        x0.share,
+        d_hat,
+        r_in_sh,
+        packed_z,
+        e7_sh,
+        re7_sh,
+        shape,
+        party_id == 0,
+    )
+    return Array.from_shares(
+        out_share,
+        precision=x0.precision,
+        device=x0.device,
+        ptype=Ptype.arithmetic,
+    )
