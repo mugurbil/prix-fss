@@ -21,12 +21,13 @@ BASELINES="$(cd "$HERE/.." && pwd)"
 SIGMA_DIR="${SIGMA_DIR:-$BASELINES/third_party/ezpc/GPU-MPC/experiments/sigma}"
 
 PARTY=both; PEER=127.0.0.1; GPUS=0,1; MODEL=bert-base; SEQ=128; THREADS="$(nproc)"; REPS=1; NETEM=""; IFACE="${IFACE:-lo}"
-OUT=""; DRY=0
+OUT=""; DRY=0; GPUS_SET=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --party) PARTY="$2"; shift 2;;
     --peer) PEER="$2"; shift 2;;
-    --gpus) GPUS="$2"; shift 2;;
+    --gpus) GPUS="$2"; GPUS_SET=1; shift 2;;
+    --single-gpu) GPUS="0,0"; GPUS_SET=1; shift;;
     --model) MODEL="$2"; shift 2;;
     --seq-len) SEQ="$2"; shift 2;;
     --threads) THREADS="$2"; shift 2;;
@@ -40,6 +41,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 (( (SEQ & (SEQ - 1)) == 0 )) || { echo "SIGMA supports power-of-two seq lengths only" >&2; exit 2; }
+if [[ $DRY == 0 && $GPUS_SET == 0 && "$GPUS" == "0,1" ]] && command -v nvidia-smi >/dev/null 2>&1; then
+  N_GPUS="$(nvidia-smi -L 2>/dev/null | wc -l || echo 0)"
+  if [[ "$N_GPUS" == "1" ]]; then
+    echo "[sigma] 1 GPU detected; falling back to --single-gpu (0,0)" >&2
+    GPUS="0,0"
+  fi
+fi
 OUT="${OUT:-$BASELINES/runs/sigma/${MODEL}_s${SEQ}}"
 IFS=, read -r -a GPU_ARR <<< "$GPUS"
 run() { echo "+ $*"; [[ $DRY == 1 ]] || eval "$@"; }

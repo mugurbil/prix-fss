@@ -426,7 +426,7 @@ Every number is generated from a results file that records the code version, the
 A comparison on one substrate is only meaningful if each preset behaves like the system it is named after.
 We check this three ways.
 (i)~SHAFT and PUMA: we run the official artifacts~\cite{kei2025shaft,dong2023puma} and PriX's \texttt{shaft} and \texttt{puma} on the same GLUE examples with identical tokenization (Table~\ref{tab:baselines}).
-(ii)~SIGMA: its artifact needs a GPU and loads no weights, so we compare costs; PriX's \texttt{sigma} reproduces the GeLU key size of SIGMA's Table~2 within \res{SigmaGeluKeyMatchPct}\%.
+(ii)~SIGMA and FuseFSS: we also evaluate the official C++ artifacts~\cite{gupta2024sigma,fusefss2026} directly on CPU over TCP loopback (with float32 weights loaded into SIGMA's \texttt{sytorch}/\texttt{llama} backend and FuseFSS's scalar-gate evaluator, plus GPU launchers in the artifact); PriX's \texttt{sigma} reproduces the GeLU key size of SIGMA's Table~2 within \res{SigmaGeluKeyMatchPct}\%, while Appendix~\ref{app:fss_artifacts} compares both artifacts' measured cost and accuracy side by side with PriX (Table~\ref{tab:baselines_fss}).
 (iii)~Curl: PriX's \texttt{curl} runs Curl's published configuration, and Appendix~\ref{app:crypten} compares it with the official PyTorch implementation at identical protocol mathematics.
 
 % TODO(results): state whether the official artifacts agree with PriX's presets
@@ -582,7 +582,7 @@ Keys are single-use, so this is a per-query cost: generating one block's correla
 \paragraph{Composition.}
 In the semi-honest, non-colluding dealer model, every preset is a sequential composition of Beaver products, FSS gates, comparisons and interactive truncation; every opened value is masked by fresh uniform randomness, and tables, piece boundaries, window scales and prescales are public.
 $\mathsf{TruncPr}$ with ring bound $\ell = 62$ is correct, and its opening uniform, whenever $|x| < 2^{61}$; a larger value wraps.
-We instrumented every $\mathsf{TruncPr}$ call while running released checkpoints at 2, 6 and 12 layers: of \res{TruncCalls} calls, \res{TruncFailures} wrapped.
+We instrumented every $\mathsf{TruncPr}$ call while running released checkpoints at 2, 6 and 12 layers: of $\res{TruncCalls}$ calls, \res{TruncFailures} wrapped.
 
 \paragraph{FuseFSS: the offline key reveals the input mask.}
 FuseFSS's released artifact (\texttt{ponyyuhan/FuseFSS} at commit \texttt{6f8dbbe}) compiles a mask-aware spline by re-expanding each piece's polynomial around $-r$, which makes the piece coefficients $(c_0 - c_1 r + c_2 r^2,\; c_1 - 2 c_2 r,\; c_2)$ depend on $r$.
@@ -591,6 +591,7 @@ From one party's key and the public spline, the linear term's difference gives a
 On the artifact's own key generation, this recovers $r$ in \res{AuditFusefssAllRecovered} one of \res{AuditFusefssTrials} trials for each of \res{AuditFusefssConfigs} input widths from \res{AuditFusefssMinBits} to 64 bits; inputs of at most 16 bits use a shared dense table and do not leak.
 \emph{Scope.} The leaking path is the artifact's implementation of the paper's mask-aware spline gate, its main construction. The artifact's end-to-end model benchmark does not exercise it: its gate inputs are at most 16 bits wide and take the dense table. The flaw therefore does not invalidate FuseFSS's reported costs, but the construction as released is not secure at the input widths a 64-bit ring needs.
 Separately, the GPU model benchmark reuses one scalar mask for a whole tensor, so the openings reveal all pairwise differences $x_i - x_j$.
+In addition, \texttt{keygen\_dcf\_lt} (\texttt{include/suf/crypto/dcf.hpp}) tracks control bit $t_1$ locally without updating bit~0 of \texttt{s1.lo}, yet signs leaf word $g$ on \texttt{s1.lo \& 1} while both the CPU and CUDA evaluators flip \texttt{s\_keep.lo} at each tree level; exact cutpoint hits ($x = \alpha$) wrap by $\approx 2^{63}$ in \res{AuditFusefssLeafCorruptPct}\% of keys across \res{AuditFusefssLeafTrials} trials on each of \res{AuditFusefssLeafConfigs} bit widths (\res{AuditFusefssLeafFixedFailures} failures after negating $g$).
 PriX's \texttt{fusefss} shares the mask monomials inside the vector DCF and samples an independent mask per element.
 
 \paragraph{SHAFT: the Fourier mask is not reduced modulo the period.}
@@ -796,5 +797,23 @@ Both frameworks run Curl's published configuration on the same inputs; PriX's on
 \caption{PriX online-phase speedup over PyTorch Curl in \texttt{curl} mode (geometric mean dashed).}
 \label{fig:crypten}
 \end{figure*}
+
+\subsection{Official SIGMA and FuseFSS Artifacts vs.\ PriX}
+\label{app:fss_artifacts}
+We also benchmarked the unmodified upstream C++ artifacts of SIGMA~\cite{gupta2024sigma} (\texttt{mpc-msri/EzPC} @ \texttt{f24bf3e}, \texttt{sytorch}/\texttt{llama} over TCP loopback on $\mathbb{Z}_{2^{50}}, f=12$) and FuseFSS~\cite{fusefss2026} (\texttt{ponyyuhan/FuseFSS} @ \texttt{6f8dbbe}, scalar-gate stack on CPU because its Transformer bridge is \texttt{\#ifdef SUF\_HAVE\_CUDA}) via \texttt{benchmarks/run\_studies.sh fss\_baselines} (Table~\ref{tab:baselines_fss}).
+
+Three design choices explain why official FuseFSS's raw scalar-gate counters look smaller per element on paper than PriX's standalone gates:
+(i)~\emph{Single-mask batch reuse:} \texttt{GpuSecureSufProgram} generates one \texttt{IntervalLutKeyV2} with one scalar mask $r_{\text{in}}$ reused across every element of a vector, amortizing the gate key over $N$ elements. With per-element fresh masks needed for security, upstream \texttt{lut16} requires 524\,KB/elem (vs.\ 680\,B in PriX \texttt{fss}) and \texttt{spline} requires 15.6--33.8\,KB/elem (one 32-bit DCF per piece boundary) vs.\ 1,064--2,768\,B in PriX \texttt{fusefss} (one shared leaf-folded vector DCF across all boundaries, \S\ref{sec:spline_gate}).
+(ii)~\emph{Input width and truncation:} upstream \texttt{lut16} opens a 16-bit masked value (2\,B/elem) and \texttt{spline} opens a 32-bit value (4\,B/elem) without interactive ARS truncation, outputting $(2f+16)=40$-bit shares directly (whereas PriX operates in $\mathbb{Z}_{2^{64}}$ at 8\,B/elem, runs \texttt{sigma\_ars} in standalone \texttt{fusefss} for 2 rounds / 16\,B, and achieves 1 round / 8\,B securely in \texttt{fss} only by folding the deferred shift into downstream GEMMs).
+(iii)~\emph{CPU evaluation cost and correctness:} upstream \texttt{dmpf.cpp} evaluates $m$ separate ChaCha20 scalar DCFs per element, whereas PriX evaluates one shared induced subtree with pipelined AES-NI; additionally, upstream \texttt{dcf.hpp:149} corrupts exact boundary hits unless $g$ is corrected (\S\ref{sec:security}).
+
+Against official SIGMA C++ on 12-layer BERT-base ($L = 128$), SIGMA loops sequentially over the 12 attention heads (paying per-head matmul and softmax rounds), whereas PriX batches all heads in 4D tensor rounds and avoids separate activation truncations via deferred shifts.
+
+\begin{table*}[t]
+\centering
+\caption{Official SIGMA C++ ($\mathbb{Z}_{2^{50}}, f{=}12$) and FuseFSS C++ scalar-gate artifacts vs.\ PriX ($\mathbb{Z}_{2^{64}}, f{=}16$) on CPU. $^\dagger$Direct 65{,}536-entry table with single-mask batch reuse. $^\ddagger$32-bit degree-2 DMPF without ARS truncation and with unshared \texttt{dmpf.deltas}; $^*$interior MAE excluding exact cutpoint hits corrupted by \texttt{dcf.hpp:149}.}
+\label{tab:baselines_fss}
+\restable{\textwidth}{baselines_fss}
+\end{table*}
 
 \end{document}

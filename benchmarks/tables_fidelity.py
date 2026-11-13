@@ -318,8 +318,8 @@ def baseline_rows(prix_glue, official):
     return rows, macros
 
 
-def audit_macros(fusefss, shaft):
-    """Return macros for the two artifact audits (trials per config)."""
+def audit_macros(fusefss, shaft, fusefss_dcf=None):
+    """Return macros for the artifact audits (trials per config)."""
     m = {}
     if fusefss:
         leaking = [r for r in fusefss["results"] if r.get("dcf_path")]
@@ -331,6 +331,15 @@ def audit_macros(fusefss, shaft):
             else "not every"
         )
         m["AuditFusefssMinBits"] = str(min(r["in_bits"] for r in leaking))
+    if fusefss_dcf:
+        rows = fusefss_dcf.get("results", [])
+        n_bad = sum(int(r.get("cutpoint_corrupt", 0)) for r in rows)
+        n_tot = sum(int(r.get("trials", fusefss_dcf["trials"])) for r in rows)
+        n_fix = sum(int(r.get("fixed_failures", 0)) for r in rows)
+        m["AuditFusefssLeafTrials"] = f"{fusefss_dcf['trials']:,}"
+        m["AuditFusefssLeafConfigs"] = str(len(rows))
+        m["AuditFusefssLeafCorruptPct"] = f"{100.0 * n_bad / max(1, n_tot):.0f}"
+        m["AuditFusefssLeafFixedFailures"] = str(n_fix)
     if shaft:
         fns = shaft["functions"]
         m["AuditShaftTrials"] = f"{shaft['n_per_function']:,}"
@@ -341,6 +350,172 @@ def audit_macros(fusefss, shaft):
             else "not every"
         )
     return m
+
+
+def _ext_val(st, key):
+    if not isinstance(st, dict):
+        return None
+    if key in st:
+        return st[key]
+    return st.get(f"{key}_extrapolated")
+
+
+def _fmt_fuse_key(st):
+    kb = float(st.get("key_bytes_per_elem", 0.0))
+    k1 = float(st.get("key_bytes_per_elem_unreused", kb))
+    k1_s = f"{k1 / 1e3:.0f}k" if k1 >= 1e5 else f"{k1 / 1e3:.1f}k"
+    return f"{kb:.1f} ({k1_s})"
+
+
+def _fmt_mae_cell(st):
+    mae = st.get("mae")
+    corrupt = int(st.get("corrupt_elems", 0) or 0)
+    if corrupt > 0 and st.get("mae_interior") is not None:
+        return f"${texsci(mae)}$ (${texsci(st['mae_interior'])}$$^*$)"
+    return f"${texsci(mae)}$"
+
+
+def fss_baseline_rows(prix_doc, sigma_cpu, fusefss_cpu):
+    """Render official SIGMA / FuseFSS CPU vs PriX comparison LaTeX table."""
+    sigma_v = (sigma_cpu or {}).get("variants", {}).get("sigma_official_cpu")
+    sigma_v = sigma_v or {}
+    fuse_vars = (fusefss_cpu or {}).get("variants", {})
+    fuse_lut = fuse_vars.get("fusefss_lut16_cpu", {})
+    fuse_sp = fuse_vars.get("fusefss_spline_cpu", {})
+
+    prims_spec = [
+        ("gelu", r"$\operatorname{GeLU}$"),
+        ("silu", r"$\operatorname{SiLU}$"),
+        ("exp", r"$\exp$"),
+        ("reciprocal", r"$1/x$"),
+        ("inv_sqrt", r"$x^{-1/2}$"),
+    ]
+    sys_specs = [
+        ("Official SIGMA C++", sigma_v, False),
+        (
+            r"Official FuseFSS (\texttt{lut16}, 1-mask$^\dagger$)",
+            fuse_lut,
+            True,
+        ),
+        (
+            r"Official FuseFSS (\texttt{spline}, 1-mask$^\ddagger$)",
+            fuse_sp,
+            True,
+        ),
+        (r"PriX \texttt{sigma}", prix_doc.get("sigma", {}), False),
+        (r"PriX \texttt{fusefss}", prix_doc.get("fusefss", {}), False),
+        (r"PriX \texttt{fss}", prix_doc.get("fss", {}), False),
+    ]
+
+    lines = [
+        r"\textbf{Workload} & \textbf{System} & \textbf{Rounds} & "
+        r"\textbf{Online} & \textbf{Key ($\lambda{=}128$)} & "
+        r"\textbf{CPU} & \textbf{MAE} \\",
+        r"\midrule",
+        r"\multicolumn{7}{@{}l}{\textit{Scalar gates (B/elem online \& key; "
+        r"ms CPU; FuseFSS un-reused gate key in parens)}} \\",
+    ]
+    for pkey, plabel in prims_spec:
+        group = []
+        for sname, body, is_fuse in sys_specs:
+            st = (body.get("primitives") or {}).get(pkey)
+            if not st:
+                continue
+            kb = st.get("key_bytes_per_elem_l128", st.get("key_bytes_per_elem"))
+            kstr = _fmt_fuse_key(st) if is_fuse else f"{float(kb):,.0f}"
+            group.append(
+                (
+                    sname,
+                    str(int(st["rounds"])),
+                    f"{float(st['online_bytes_per_elem']):.1f} B",
+                    kstr,
+                    f"{float(st['time_ms']):.1f} ms",
+                    _fmt_mae_cell(st),
+                )
+            )
+        if not group:
+            continue
+        lines.append(
+            f"\\multirow{{{len(group)}}}{{*}}{{{plabel}}}"
+            f" & {group[0][0]} & {' & '.join(group[0][1:])} \\\\"
+        )
+        for row in group[1:]:
+            lines.append(f" & {row[0]} & {' & '.join(row[1:])} \\\\")
+        lines.append(r"\midrule")
+
+    sig_mods = sigma_v.get("models") or {}
+    prix_mods = (prix_doc.get("fss") or {}).get("models") or {}
+    m_key = (
+        "bert_base"
+        if ("bert_base" in sig_mods and "bert_base" in prix_mods)
+        else (
+            "bert_base_16"
+            if ("bert_base_16" in sig_mods and "bert_base_16" in prix_mods)
+            else None
+        )
+    )
+    macros = {}
+    if m_key:
+        seq = 128 if m_key == "bert_base" else 16
+        lines.append(
+            f"\\multicolumn{{7}}{{@{{}}l}}{{\\textit{{12-layer BERT-base "
+            f"($L = {seq}$; 1P online MB, 1P key GB, CPU s, block MAE)}}}} \\\\"
+        )
+        mod_systems = [
+            ("Official SIGMA C++", sigma_v),
+            (r"PriX \texttt{sigma\_paper}", prix_doc.get("sigma_paper", {})),
+            (r"PriX \texttt{sigma}", prix_doc.get("sigma", {})),
+            (r"PriX \texttt{fusefss}", prix_doc.get("fusefss", {})),
+            (r"PriX \texttt{fss}", prix_doc.get("fss", {})),
+        ]
+        mgroup = []
+        for sname, body in mod_systems:
+            st = (body.get("models") or {}).get(m_key)
+            if not st:
+                continue
+            rds = int(_ext_val(st, "total_rounds"))
+            on_mb = float(_ext_val(st, "total_online_gb_1p")) * 1000.0
+            key_gb = float(_ext_val(st, "total_key_gb_1p"))
+            t_s = float(_ext_val(st, "total_time_s"))
+            mae = float(st["mae"])
+            mgroup.append(
+                (
+                    sname,
+                    f"{rds:,}",
+                    f"{on_mb:.1f} MB",
+                    f"{key_gb:.2f} GB",
+                    f"{t_s:.2f} s",
+                    f"${texsci(mae)}$",
+                )
+            )
+            if sname == "Official SIGMA C++":
+                macros["BaseOfficialSigmaBertRounds"] = f"{rds:,}"
+                macros["BaseOfficialSigmaBertOnlineMB"] = f"{on_mb:.0f}"
+                macros["BaseOfficialSigmaBertKeyGB"] = f"{key_gb:.2f}"
+                macros["BaseOfficialSigmaBertTimeS"] = f"{t_s:.1f}"
+                macros["BaseOfficialSigmaBertMae"] = texsci(mae)
+                fss_st = prix_mods.get(m_key)
+                if fss_st:
+                    fss_rds = float(_ext_val(fss_st, "total_rounds"))
+                    if fss_rds > 0:
+                        macros["BaseFssVsOfficialSigmaRoundsX"] = (
+                            f"{rds / fss_rds:.1f}"
+                        )
+        if mgroup:
+            lbl = f"BERT-base ($L={seq}$)"
+            lines.append(
+                f"\\multirow{{{len(mgroup)}}}{{*}}{{{lbl}}}"
+                f" & {mgroup[0][0]} & {' & '.join(mgroup[0][1:])} \\\\"
+            )
+            for row in mgroup[1:]:
+                lines.append(f" & {row[0]} & {' & '.join(row[1:])} \\\\")
+
+    tex = (
+        "\\begin{tabular}{@{}llrrrrl@{}}\n\\toprule\n"
+        + "\n".join(lines)
+        + "\n\\bottomrule\n\\end{tabular}\n"
+    )
+    return tex, macros
 
 
 def trunc_failure_macros(d):

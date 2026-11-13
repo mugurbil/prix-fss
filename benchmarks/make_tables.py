@@ -2513,7 +2513,11 @@ def audit_macros():
 
     res = os.path.join(ROOT, "baselines", "results")
     docs = []
-    for name in ("fusefss_mask_leak.json", "shaft_fourier_leak.json"):
+    for name in (
+        "fusefss_mask_leak.json",
+        "shaft_fourier_leak.json",
+        "fusefss_dcf_leaf_bug.json",
+    ):
         path = os.path.join(res, name)
         docs.append(json.load(open(path)) if os.path.exists(path) else None)
     for k, v in tf.audit_macros(*docs).items():
@@ -2531,6 +2535,38 @@ def audit_macros():
     ):
         for k, v in tf.trunc_failure_macros(tr).items():
             macro(k, v)
+
+
+def fss_baseline_tables():
+    """Write baselines_fss.tex: official SIGMA/FuseFSS CPU vs PriX."""
+    import tables_fidelity as tf
+
+    prix_doc = load("fss_baselines_prix_cpu.json")
+    sigma_cpu = load("sigma_official_cpu.json")
+    fusefss_cpu = load("fusefss_official_cpu.json")
+    if not (prix_doc and sigma_cpu and fusefss_cpu):
+        return
+    if not guard("tab:baselines_fss", variant_entries(prix_doc)):
+        return
+    for label, bdoc in (
+        ("sigma_official_cpu", sigma_cpu),
+        ("fusefss_official_cpu", fusefss_cpu),
+    ):
+        meta = (bdoc or {}).get("meta") or {}
+        if meta.get("tree_clean") is not True:
+            reason = f"{label}: tree_clean is not True"
+            REFUSED.append(("tab:baselines_fss", reason))
+            print(f"REFUSED tab:baselines_fss: {reason}", file=sys.stderr)
+            return
+    tex, macros = tf.fss_baseline_rows(prix_doc, sigma_cpu, fusefss_cpu)
+    for k, v in macros.items():
+        macro(k, v)
+    write(os.path.join(TABLES, "baselines_fss.tex"), tex)
+    prov_row(
+        "tab:baselines_fss",
+        "baselines/{sigma,fusefss}/run_*_cpu.py + benchmark_fss_modes.py",
+        prix_doc,
+    )
 
 
 DOC_FILES = ("README.md", "docs/*.md")
@@ -2774,6 +2810,7 @@ def main(argv=None):
     range_study_tables()
     llm_fidelity_tables()
     baseline_tables()
+    fss_baseline_tables()
     audit_macros()
     write_macros()
     write_provenance()

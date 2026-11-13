@@ -576,3 +576,314 @@ def test_shaft_repo_clean_if_present():
         ["git", "-C", shaft_dir, "status", "--porcelain"], text=True
     ).strip()
     assert out == "", f"SHAFT checkout is dirty:\n{out}"
+
+
+def test_launch_fusefss_gpu_dry_run():
+    """Verify FuseFSS GPU launcher dry-run, --single-gpu, and seq-len check."""
+    import sys
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    script = os.path.join(root, "baselines", "fusefss", "launch_fusefss_gpu.py")
+
+    r = subprocess.run(
+        [
+            sys.executable,
+            script,
+            "--dry-run",
+            "--models",
+            "bert-base",
+            "--seq-len",
+            "128",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "gpu_mpc_vendor/sigma bert-base 128 0" in r.stdout
+    assert "gpu_mpc_upstream/sigma bert-base 128 1" in r.stdout
+    assert "CUDA_VISIBLE_DEVICES=0" in r.stdout
+    assert "CUDA_VISIBLE_DEVICES=1" in r.stdout
+
+    r_single = subprocess.run(
+        [
+            sys.executable,
+            script,
+            "--dry-run",
+            "--single-gpu",
+            "--models",
+            "bert-base",
+            "--seq-len",
+            "128",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "CUDA_VISIBLE_DEVICES=0" in r_single.stdout
+    assert "CUDA_VISIBLE_DEVICES=1" not in r_single.stdout
+
+    r_bad = subprocess.run(
+        [sys.executable, script, "--dry-run", "--seq-len", "100"],
+        capture_output=True,
+        text=True,
+    )
+    assert r_bad.returncode == 2
+
+
+def test_compare_fss_baselines_formatting():
+    """Unit-test normalization and table formatting in compare_fss_baselines."""
+    import sys
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from benchmarks import compare_fss_baselines as cmp_mod
+
+    prix_doc = {
+        "fss": {
+            "primitives": {
+                "gelu": {
+                    "rounds": 1,
+                    "online_bytes_1p": 2048.0,
+                    "online_bytes_per_elem": 8.0,
+                    "key_bytes_1p": 174080.0,
+                    "key_bytes_per_elem": 680.0,
+                    "time_s": 0.005,
+                    "time_ms": 5.0,
+                    "mae": 1.1e-4,
+                }
+            },
+            "models": {
+                "bert_base": {
+                    "measured": False,
+                    "total_rounds_extrapolated": 636,
+                    "total_online_gb_1p_extrapolated": 0.4,
+                    "total_key_gb_1p_extrapolated": 6.8,
+                    "total_time_s_extrapolated": 12.0,
+                    "mae": 2.0e-4,
+                }
+            },
+        }
+    }
+    sigma_doc = {
+        "runs": {
+            "bert-base_s128": {
+                "variants": {
+                    "sigma_official": {
+                        "online_time_s": 4.2,
+                        "online_comm_bytes_P0": 2000.0,
+                        "key_bytes_P0": 8000.0,
+                    }
+                }
+            }
+        }
+    }
+    fusefss_doc = {
+        "variants": {
+            "fusefss_spline_cpu": {
+                "primitives": {
+                    "silu": {
+                        "rounds": 1,
+                        "online_bytes_1p": 1024.0,
+                        "online_bytes_per_elem": 4.0,
+                        "key_bytes_1p": 29432.0,
+                        "key_bytes_per_elem": 114.97,
+                        "key_bytes_per_elem_unreused": 29432.0,
+                        "time_s": 0.05,
+                        "time_ms": 50.0,
+                        "mae": 1.2e5,
+                        "mae_interior": 9.8e-5,
+                        "corrupt_elems": 2,
+                    }
+                }
+            }
+        }
+    }
+
+    rows = cmp_mod.normalize_comparison_rows(
+        prix_doc=prix_doc,
+        sigma_doc=sigma_doc,
+        fusefss_doc=fusefss_doc,
+        device="cuda",
+    )
+    sigma_row = next(r for r in rows if r["variant"] == "sigma_official")
+    assert sigma_row["online_bytes_1p"] == pytest.approx(1000.0)
+    assert sigma_row["key_bytes_1p"] == pytest.approx(8000.0)
+    assert sigma_row["time_s"] == pytest.approx(4.2)
+
+    table = cmp_mod.format_comparison_table(rows)
+    assert "prix:fss" in table
+    assert "official:sigma_official" in table
+    assert "2 bad" in table
+    assert "Z_2^64" in table
+
+
+def test_sigma_and_fusefss_repos_clean_if_present():
+    """Verify upstream SIGMA and FuseFSS checkouts have clean git trees."""
+    import sys
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    common = os.path.join(root, "baselines", "common")
+    if common not in sys.path:
+        sys.path.insert(0, common)
+    import artifact
+
+    ezpc_dir = os.path.join(root, "baselines", "third_party", "ezpc")
+    fusefss_dir = os.path.join(root, "baselines", "third_party", "FuseFSS")
+    if not os.path.isdir(ezpc_dir) and not os.path.isdir(fusefss_dir):
+        pytest.skip("neither ezpc nor FuseFSS checkout present")
+    if os.path.isdir(os.path.join(ezpc_dir, "GPU-MPC")):
+        assert artifact.tree_is_clean(ezpc_dir, paths=("GPU-MPC",))
+    if os.path.isdir(fusefss_dir):
+        assert artifact.tree_is_clean(fusefss_dir)
+
+
+def test_sigma_cpu_and_fusefss_cpu_smoke_if_built(tmp_path):
+    """Run tiny CPU smoke tests if SIGMA / FuseFSS CPU binaries are built."""
+    import json
+    import sys
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sigma_bin = os.path.join(
+        root, "baselines", "third_party", "sigma-cpu-build", "bench_sigma_cpu"
+    )
+    fuse_bin = os.path.join(
+        root,
+        "baselines",
+        "third_party",
+        "fusefss-cpu-build",
+        "bench_fusefss_cpu",
+    )
+    if not os.path.isfile(sigma_bin) and not os.path.isfile(fuse_bin):
+        pytest.skip("SIGMA / FuseFSS CPU binaries not built")
+
+    env = {**os.environ, "JAX_PLATFORMS": "cpu"}
+    if os.path.isfile(sigma_bin):
+        out_sigma = tmp_path / "sigma_cpu.json"
+        subprocess.run(
+            [
+                sys.executable,
+                os.path.join(root, "baselines", "sigma", "run_sigma_cpu.py"),
+                "--primitives",
+                "gelu",
+                "--n-prim",
+                "32",
+                "--skip-sublayers",
+                "--models",
+                "",
+                "--warmup",
+                "0",
+                "--repeats",
+                "1",
+                "--threads",
+                "1",
+                "--out",
+                str(out_sigma),
+            ],
+            env=env,
+            check=True,
+        )
+        doc = json.loads(out_sigma.read_text())
+        gelu = doc["variants"]["sigma_official_cpu"]["primitives"]["gelu"]
+        assert gelu["rounds"] >= 1
+        assert gelu["mae"] < 0.02
+
+    if os.path.isfile(fuse_bin):
+        out_default = tmp_path / "fusefss_default.json"
+        subprocess.run(
+            [
+                sys.executable,
+                os.path.join(
+                    root, "baselines", "fusefss", "run_fusefss_cpu.py"
+                ),
+                "--variants",
+                "lut16,spline",
+                "--primitives",
+                "gelu,silu",
+                "--n-prim",
+                "32",
+                "--skip-sublayers",
+                "--warmup",
+                "0",
+                "--repeats",
+                "1",
+                "--threads",
+                "1",
+                "--out",
+                str(out_default),
+            ],
+            env=env,
+            check=True,
+        )
+        doc_def = json.loads(out_default.read_text())["variants"]
+        for prim in ("gelu", "silu"):
+            lut_mae = doc_def["fusefss_lut16_cpu"]["primitives"][prim]["mae"]
+            assert lut_mae < 0.02
+            assert (
+                doc_def["fusefss_spline_cpu"]["primitives"][prim][
+                    "mae_interior"
+                ]
+                < 0.02
+            )
+
+        out_fixed = tmp_path / "fusefss_fixed.json"
+        subprocess.run(
+            [
+                sys.executable,
+                os.path.join(
+                    root, "baselines", "fusefss", "run_fusefss_cpu.py"
+                ),
+                "--variants",
+                "spline",
+                "--primitives",
+                "silu",
+                "--n-prim",
+                "32",
+                "--skip-sublayers",
+                "--warmup",
+                "0",
+                "--repeats",
+                "1",
+                "--threads",
+                "1",
+                "--fix-dcf-leaf",
+                "--out",
+                str(out_fixed),
+            ],
+            env=env,
+            check=True,
+        )
+        doc_fix = json.loads(out_fixed.read_text())["variants"]
+        silu_fix = doc_fix["fusefss_spline_cpu"]["primitives"]["silu"]
+        assert silu_fix["corrupt_elems"] == 0
+        assert silu_fix["mae"] < 0.02
+
+
+def test_fusefss_dcf_leaf_bug_poc(tmp_path):
+    """Verify FuseFSS dcf.hpp:149 leaf-sign bug PoC when FuseFSS is present."""
+    import json
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    fusefss_dir = os.path.join(root, "baselines", "third_party", "FuseFSS")
+    if not os.path.isdir(fusefss_dir):
+        pytest.skip("baselines/third_party/FuseFSS not present")
+    out = tmp_path / "dcf_leaf.json"
+    subprocess.run(
+        [
+            "bash",
+            os.path.join(root, "baselines", "fusefss", "run_dcf_leaf_bug.sh"),
+            "--trials",
+            "40",
+            "--seed",
+            "1",
+            "--out",
+            str(out),
+        ],
+        check=True,
+    )
+    doc = json.loads(out.read_text())
+    assert len(doc["results"]) == 4
+    for row in doc["results"]:
+        assert row["off_cutpoint_failures"] == 0
+        assert row["cutpoint_corrupt"] > 0
+        assert row["fixed_failures"] == 0

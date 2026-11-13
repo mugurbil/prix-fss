@@ -1,0 +1,42 @@
+{
+  "experiment": "fusefss_dcf_leaf_bug",
+  "trials": 1000,
+  "seed": 1,
+  "bug_site": "include/suf/crypto/dcf.hpp:149",
+  "results": [
+    {
+      "in_bits": 24,
+      "trials": 1000,
+      "off_cutpoint_failures": 0,
+      "cutpoint_corrupt": 246,
+      "fixed_failures": 0
+    },
+    {
+      "in_bits": 32,
+      "trials": 1000,
+      "off_cutpoint_failures": 0,
+      "cutpoint_corrupt": 248,
+      "fixed_failures": 0
+    },
+    {
+      "in_bits": 48,
+      "trials": 1000,
+      "off_cutpoint_failures": 0,
+      "cutpoint_corrupt": 250,
+      "fixed_failures": 0
+    },
+    {
+      "in_bits": 64,
+      "trials": 1000,
+      "off_cutpoint_failures": 0,
+      "cutpoint_corrupt": 244,
+      "fixed_failures": 0
+    }
+  ],
+  "artifact": {
+    "url": "https://github.com/ponyyuhan/FuseFSS.git",
+    "commit": "6f8dbbe87f5cb434985ed3b8ded30dc637de1cd2"
+  },
+  "compiler": "g++ (Debian 15.2.0-14) 15.2.0",
+  "date": "2026-11-13"
+}

@@ -29,13 +29,23 @@ baselines/
   spu/setup.sh             SPU venv (Python 3.11, spu 0.9.5 wheel, jax 0.4.34, flax, transformers 4.45.0)
   spu/run_puma_glue.py     SPU/PUMA driver (sim or nodectl); loads PUMA's runtime config (bench_bert/3pc.json)
                            and hack_gelu/hack_softmax from the pinned puma_benchmarks clone at run time
-  sigma/setup_cuda.sh      build SIGMA on a CUDA host
-  sigma/launch_sigma.sh    run P0/P1 (each = dealer pass + online) on 1 host/2 GPUs or 2 hosts
+  sigma/setup_cpu.sh       build SIGMA C++/sytorch/LLAMA CPU harness (rootless, no CUDA)
+  sigma/bench_sigma_cpu.cpp  3-process (DEALER, SERVER, CLIENT) SIGMA CPU TCP loopback harness
+  sigma/run_sigma_cpu.py   SIGMA CPU primitives/sublayers/models runner (with float64 MAE)
+  sigma/setup_cuda.sh      build SIGMA on a CUDA host (auto-detects nvcc/GPU_ARCH/Eigen3)
+  sigma/launch_sigma.sh    run P0/P1 (each = dealer pass + online) on 1-2 GPUs (--single-gpu) or 2 hosts
   sigma/parse_sigma_logs.py  SIGMA dealer.txt/evaluator.txt -> JSON
   sigma/export_sigma_weights.py  HF checkpoint + subset embeddings -> sytorch format (+ numpy check)
   results/smoke_cpu.json   smoke-run results (schema below)
+  fusefss/setup_cpu.sh     build FuseFSS CPU library, run upstream ctest, build bench_fusefss_cpu
+  fusefss/bench_fusefss_cpu.cpp  dealer + 2PC TCP loopback scalar-gate CPU harness
+  fusefss/run_fusefss_cpu.py     FuseFSS CPU lut16/spline gate runner (with float64 MAE)
+  fusefss/setup_cuda.sh    build FuseFSS CUDA core, gate benches & paired GPU-MPC binaries
+  fusefss/launch_fusefss_gpu.py  run paired FuseFSS/SIGMA GPU binaries (supports --single-gpu)
   fusefss/run_mask_leak.sh FuseFSS artifact mask leak: one party's key recovers r_in (CPU, g++; see fusefss/README.md)
   results/fusefss_mask_leak.json  its result
+  fusefss/run_dcf_leaf_bug.sh  FuseFSS dcf.hpp:149 cutpoint leaf-sign corruption PoC (CPU, g++; see fusefss/README.md)
+  results/fusefss_dcf_leaf_bug.json  its result
   shaft/run_fourier_leak.sh  SHAFT artifact Fourier leak: opened delta recovers x (TFP exact; see shaft/README_fourier_leak.md)
   results/shaft_fourier_leak.json  its result
 ```
@@ -183,12 +193,15 @@ checkpoint in the baseline's own framework (PyTorch for SHAFT, Flax for PUMA).
 
 * **Pinned:** `github.com/mpc-msri/GPU-MPC` now returns 404; GPU-MPC lives in
   `mpc-msri/EzPC/GPU-MPC` @ `f24bf3e022dde3493cf0ffe3ebd92dd73936b734` (2024-05-31).
-* **Build (CUDA host only; this host has no GPU):**
-  `CUDA_VERSION=11.7 GPU_ARCH=86 bash baselines/sigma/setup_cuda.sh [--correctness]` (sparse
-  clone, submodules CUTLASS + SEAL, CUTLASS and sytorch builds as in upstream `setup.sh` without
-  sudo/apt/CIFAR, then `make sigma`). Upstream tested Ubuntu 20.04, CUDA 11.7, CMake 3.27, g++-9.
-* **Run:** `bash baselines/sigma/launch_sigma.sh --party both --gpus 0,1 --seq-len 128 --reps 3`
-  (one host, two GPUs) or `--party 0|1 --peer <ip>` on two hosts; `--netem lan|wan` applies the
+* **Build (CPU, rootless):**
+  `bash baselines/sigma/setup_cpu.sh` (unpacks `libeigen3-dev` locally, compiles `sytorch`/`llama` CPU static library and `bench_sigma_cpu`, leaves `baselines/third_party/ezpc/GPU-MPC` clean).
+* **Run (CPU):**
+  `JAX_PLATFORMS=cpu .venv/bin/python baselines/sigma/run_sigma_cpu.py --models bert_base --repeats 5`
+  Runs 3 OS processes (`1=DEALER`, `2=SERVER`, `3=CLIENT`) over TCP loopback using `LlamaTransformer<u64>` (`Z_2^50` / `Z_2^37` for `bert_tiny`, `f=12`, OpenMP + AES-NI PRG).
+* **Build (CUDA host only; auto-detects `nvcc`/`GPU_ARCH`):**
+  `bash baselines/sigma/setup_cuda.sh [--correctness]` (or pass `CUDA_VERSION=... GPU_ARCH=...`; installs `cmake` via `uv` and unpacks `libeigen3-dev` rootlessly if absent, builds CUTLASS + sytorch, then `make sigma`). Upstream tested Ubuntu 20.04, CUDA 11.7, CMake 3.27, g++-9.
+* **Run (GPU):** `bash baselines/sigma/launch_sigma.sh --party both --gpus 0,1 --seq-len 128 --reps 3`
+  (or `--single-gpu` for 1-GPU Colab T4/L4/A100 — also auto-selected when only 1 GPU is visible — or `--party 0|1 --peer <ip>` on two hosts; `--netem lan|wan` applies the
   same `tc` shaping as PriX's `run_network.sh`. Each party process runs SIGMA's dealer pass
   (`SIGMAKeygen`, keys in CPU RAM, ≈20 GB key buffer for bert-base) followed by the online 2PC;
   there is no separate dealer process in the artifact. `parse_sigma_logs.py` turns
@@ -217,11 +230,33 @@ checkpoint in the baseline's own framework (PyTorch for SHAFT, Flax for PUMA).
   The key-schedule tables `t4_0S..t4_3S[256]` exist **once**, though, and are indexed by bytes of
   the seed-derived round key: the bank conflicts in key expansion depend on the secret seed. That
   is the channel of published shared-memory timing attacks on GPU AES (Jiang, Fei, Kaeli,
+tables on GPU AES (Jiang, Fei, Kaeli,
   HPCA 2016 and GLSVLSI 2017; verify these citations). The attacker in that model shares the GPU
   (co-tenant, time-slicing, MIG) or times kernels remotely; it is not the MPC peer, which never
   runs the other party's kernels. The dealer is the most exposed role: it expands both parties'
   seeds. No attack on SIGMA itself has been shown here. PriX runs no table-based AES: AES-NI on
   CPU and constant-time ChaCha12 (ARX) on GPU.
+
+## FuseFSS (ICML 2026) — `ponyyuhan/FuseFSS`
+
+See [fusefss/README.md](fusefss/README.md) for setup, security findings, and caveats.
+* **CPU (scalar gates only):**
+  `bash baselines/fusefss/setup_cpu.sh` followed by
+  `JAX_PLATFORMS=cpu .venv/bin/python baselines/fusefss/run_fusefss_cpu.py --variants lut16,spline`.
+  Upstream gates `GpuSecureSufProgram` and the Transformer bridge behind `#ifdef SUF_HAVE_CUDA`, so CPU benchmarks evaluate FuseFSS's C++17 interval-LUT (`lut16`) and degree-2 DMPF (`spline`) gates across a dealer process and two TCP loopback parties.
+* **GPU (CUDA host):**
+  `bash baselines/fusefss/setup_cuda.sh` followed by
+  `.venv/bin/python baselines/fusefss/launch_fusefss_gpu.py --models bert-base --seq-len 128 [--single-gpu]`.
+
+## Unified PriX vs. SIGMA / FuseFSS comparison
+
+```bash
+JAX_PLATFORMS=cpu .venv/bin/python benchmarks/compare_fss_baselines.py --device cpu --smoke
+JAX_PLATFORMS=cpu .venv/bin/python benchmarks/compare_fss_baselines.py --device cpu --auto-setup
+.venv/bin/python benchmarks/compare_fss_baselines.py --device cuda --single-gpu --auto-setup
+```
+
+Runs PriX (`fss`, `fusefss`, `sigma`, `sigma_paper` via `benchmark_fss_modes.py --online-only`) alongside official SIGMA and FuseFSS on CPU or CUDA, normalizes directional 1-party communication (`Total Comm / 2` for GPU logs), and prints a side-by-side table with ring/scope caveats.
 
 ---
 

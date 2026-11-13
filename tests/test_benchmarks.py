@@ -2660,3 +2660,173 @@ def test_plot_paper_skips_and_removes_figures_without_results(
     pp.main()
     assert not (fig_dir / "fig_range.pdf").exists()
     assert not list(fig_dir.iterdir())
+
+
+def test_fss_baseline_tables_and_dcf_audit_macros(tmp_path):
+    """Verify baselines_fss table generation, clean check, and nb 09."""
+    import json
+
+    import tables_fidelity as tf
+
+    m3 = tf.audit_macros(
+        {
+            "trials": 1000,
+            "results": [{"in_bits": 64, "dcf_path": 1000, "r_recovered": 1000}],
+        },
+        {
+            "n_per_function": 1000,
+            "functions": {"gelu": {"n": 1000, "tfp_exact_recovered": 1000}},
+        },
+        {
+            "trials": 1000,
+            "results": [
+                {
+                    "in_bits": 24,
+                    "trials": 1000,
+                    "cutpoint_corrupt": 250,
+                    "fixed_failures": 0,
+                },
+                {
+                    "in_bits": 32,
+                    "trials": 1000,
+                    "cutpoint_corrupt": 250,
+                    "fixed_failures": 0,
+                },
+            ],
+        },
+    )
+    assert m3["AuditFusefssLeafTrials"] == "1,000"
+    assert m3["AuditFusefssLeafConfigs"] == "2"
+    assert m3["AuditFusefssLeafCorruptPct"] == "25"
+    assert m3["AuditFusefssLeafFixedFailures"] == "0"
+
+    env = {
+        "git": {"commit": "abc", "diff_sha256": None},
+        "cfg_hash": "h-base",
+        "cfg_hash_noprg": "n-base",
+        "prg": {"fss_prg_effective": "aes128", "secure": True},
+        "cpu": "TestCPU",
+    }
+    p_row = {
+        "rounds": 1,
+        "online_bytes_per_elem": 8.0,
+        "key_bytes_per_elem_l128": 680.0,
+        "time_ms": 10.0,
+        "mae": 1e-4,
+    }
+    prix_doc = {
+        v: {
+            "_env": env,
+            "primitives": {"gelu": dict(p_row)},
+            "models": {
+                "bert_base": {
+                    "measured": False,
+                    "total_rounds_extrapolated": 540 if v == "fss" else 900,
+                    "total_online_gb_1p_extrapolated": 0.4,
+                    "total_key_gb_1p_extrapolated": 7.2,
+                    "total_time_s_extrapolated": 26.0,
+                    "mae": 1e-4,
+                }
+            },
+        }
+        for v in ("fss", "fusefss", "sigma")
+    }
+    sigma_doc = {
+        "meta": {"tree_clean": True},
+        "variants": {
+            "sigma_official_cpu": {
+                "primitives": {
+                    "gelu": {
+                        "rounds": 8,
+                        "online_bytes_per_elem": 36.2,
+                        "key_bytes_per_elem": 1498.0,
+                        "time_ms": 300.0,
+                        "mae": 7e-4,
+                    }
+                },
+                "models": {
+                    "bert_base": {
+                        "measured": False,
+                        "total_rounds_extrapolated": 7056,
+                        "total_online_gb_1p_extrapolated": 0.825,
+                        "total_key_gb_1p_extrapolated": 23.3,
+                        "total_time_s_extrapolated": 82.0,
+                        "mae": 2e-3,
+                    }
+                },
+            }
+        },
+    }
+    fuse_doc = {
+        "meta": {"tree_clean": True},
+        "variants": {
+            "fusefss_lut16_cpu": {
+                "primitives": {
+                    "gelu": {
+                        "rounds": 1,
+                        "online_bytes_per_elem": 2.0,
+                        "key_bytes_per_elem": 8.0,
+                        "key_bytes_per_elem_unreused": 524328.0,
+                        "time_ms": 5.0,
+                        "mae": 7e-5,
+                    }
+                }
+            },
+            "fusefss_spline_cpu": {
+                "primitives": {
+                    "gelu": {
+                        "rounds": 1,
+                        "online_bytes_per_elem": 4.0,
+                        "key_bytes_per_elem": 0.24,
+                        "key_bytes_per_elem_unreused": 15608.0,
+                        "time_ms": 4000.0,
+                        "mae": 500.0,
+                        "mae_interior": 1.1e-4,
+                        "corrupt_elems": 5,
+                    }
+                }
+            },
+        },
+    }
+
+    p, td = _run_make_tables(
+        tmp_path,
+        {
+            "fss_baselines_prix_cpu.json": prix_doc,
+            "sigma_official_cpu.json": sigma_doc,
+            "fusefss_official_cpu.json": fuse_doc,
+        },
+    )
+    assert p.returncode == 0, p.stderr
+    tex = (td / "baselines_fss.tex").read_text()
+    assert "Official SIGMA C++" in tex
+    assert "Official FuseFSS" in tex
+    assert "PriX" in tex
+    nums = (td / "numbers.tex").read_text()
+    assert "BaseOfficialSigmaBertRounds" in nums
+    assert "BaseFssVsOfficialSigmaRoundsX" in nums
+
+    dirty_sigma = {**sigma_doc, "meta": {"tree_clean": False}}
+    dirty_dir = tmp_path / "dirty"
+    dirty_dir.mkdir()
+    p_bad, td_bad = _run_make_tables(
+        dirty_dir,
+        {
+            "fss_baselines_prix_cpu.json": prix_doc,
+            "sigma_official_cpu.json": dirty_sigma,
+            "fusefss_official_cpu.json": fuse_doc,
+        },
+    )
+    assert p_bad.returncode == 2
+    assert "tree_clean" in p_bad.stderr
+    assert not (td_bad / "baselines_fss.tex").exists()
+
+    nb_path = os.path.join(ROOT, "examples", "09_fss_baselines_gpu.ipynb")
+    nb = json.loads(open(nb_path).read())
+    assert nb["nbformat"] >= 4
+    src = "\n".join("".join(c.get("source", [])) for c in nb["cells"])
+    assert "XLA_PYTHON_CLIENT_PREALLOCATE" in src
+    assert "XLA_PYTHON_CLIENT_ALLOCATOR" in src
+    assert "cuda_async" in src
+    assert "memory.used" in src and "1024" in src
+    assert "compare_fss_baselines.py" in src

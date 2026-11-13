@@ -45,6 +45,8 @@
 #                    (sigma_mid, sigma_big, fss_ars)                                              (~2-4 d)
 #   baselines        official SHAFT (acc mode) and PUMA (SPU sim) artifacts and PriX's shaft / puma /
 #                    fss on the same GLUE subsets (head-128, seq 64)                              (~1 d)
+#   fss_baselines    official SIGMA C++ & FuseFSS C++ scalar-gate baselines vs PriX fss/fusefss/sigma/
+#                    sigma_paper on CPU (tcp loopback + float64 MAE)                              (~20 min)
 #   network          run_network.sh: local / lan (0.2 ms RTT, 10 Gbit/s) / lan1g (1 ms, 1 Gbit/s) / wan  (~8 h)
 #   multihost        two-host 12-layer BERT-base over TCP+TLS. FULL needs RANK and PEERS
 #                    (run the same command on both hosts); SMOKE runs both ranks on loopback     (~1 h per host pair)
@@ -367,12 +369,47 @@ stage_baselines() {  # official SHAFT / PUMA artifacts and PriX's presets on the
   "$PY" benchmarks/merge_glue_shards.py --in-dir "$OUT/glue_baselines" --out "$OUT/glue_baselines_${CPU}.json"
 }
 
+stage_fss_baselines() {  # official SIGMA C++ & FuseFSS CPU scalar gates vs PriX
+  local SB="$ROOT/baselines/third_party/sigma-cpu-build/bench_sigma_cpu"
+  local FB="$ROOT/baselines/third_party/fusefss-cpu-build/bench_fusefss_cpu"
+  [[ -x "$SB" ]] || bash baselines/sigma/setup_cpu.sh || return 1
+  [[ -x "$FB" ]] || bash baselines/fusefss/setup_cpu.sh || return 1
+  if [[ "$SMOKE" == "1" ]]; then
+    "$PY" baselines/sigma/run_sigma_cpu.py --primitives gelu,silu --n-prim 64 \
+      --skip-sublayers --models bert_base_16 --warmup 0 --repeats 2 --threads 2 \
+      --out "$OUT/sigma_official_cpu_${CPU}.json" || return 1
+    "$PY" baselines/fusefss/run_fusefss_cpu.py \
+      --primitives gelu,silu,exp,reciprocal,inv_sqrt --n-prim 256 \
+      --skip-sublayers --warmup 0 --repeats 2 --threads 2 \
+      --out "$OUT/fusefss_official_cpu_${CPU}.json" || return 1
+    $FSS --modes fss,fusefss,sigma,sigma_paper --models bert_base_16 \
+      --primitives gelu,silu,exp,reciprocal,inv_sqrt --n-prim 256 --repeats 2 \
+      --skip-sublayers --online-only $PRG_FLAGS $LOADF \
+      --out "$OUT/fss_baselines_prix_cpu_${CPU}.json"
+    return
+  fi
+  local maxl="${PRIX_MAX_LOAD:-2.0}"
+  [[ "$IGNORE_LOAD" == "1" ]] && maxl="0"
+  "$PY" baselines/sigma/run_sigma_cpu.py --primitives gelu,silu --n-prim 4096 \
+    --models bert_base,bert_base_16 --warmup 1 --repeats 5 \
+    --threads "${SIGMA_THREADS:-4}" --max-load "$maxl" \
+    --out "$OUT/sigma_official_cpu_${CPU}.json" || return 1
+  "$PY" baselines/fusefss/run_fusefss_cpu.py \
+    --primitives gelu,silu,exp,reciprocal,inv_sqrt --n-prim 4096 \
+    --warmup 1 --repeats 5 --threads "${FUSEFSS_THREADS:-4}" \
+    --max-load "$maxl" --out "$OUT/fusefss_official_cpu_${CPU}.json" || return 1
+  $FSS --modes fss,fusefss,sigma,sigma_paper --models bert_base,bert_base_16 \
+    --primitives gelu,silu,exp,reciprocal,inv_sqrt --n-prim 4096 --repeats 10 \
+    --online-only $PRG_FLAGS $LOADF \
+    --out "$OUT/fss_baselines_prix_cpu_${CPU}.json"
+}
+
 stage_tables() {  # every table from the stage outputs in $OUT, with the provenance guard (strict)
   mkdir -p "$OUT/tables"
   "$PY" benchmarks/make_tables.py --results-dir "$OUT" --tables-dir "$OUT/tables" --no-docs
 }
 
-STAGES_ALL="smoke fss_main modern moe dealer ablation glue_full glue_subset1000 prg training_mnist trunc_failure real_weights accuracy ring_sweep range llm_fidelity baselines network crypten multihost tables"
+STAGES_ALL="smoke fss_main modern moe dealer ablation glue_full glue_subset1000 prg training_mnist trunc_failure real_weights accuracy ring_sweep range llm_fidelity baselines fss_baselines network crypten multihost tables"
 
 run_stage() {
   local s="$1" t0 t1 rc
