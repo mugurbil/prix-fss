@@ -208,7 +208,13 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 `benchmarks/real_weights.py` loads one layer (layer 6) of each released checkpoint (`examples/llms/models/hf_weights.py`; the plaintext PriX block reproduces `transformers` to float32 round-off), feeds it the real hidden states of a fixed English passage (a COCO image for ViT), and compares every mode with the `transformers` output. Real checkpoints carry *massive activations* (residual entries up to several thousand, LayerNorm/RMSNorm input variances above $10^4$), which random-weight blocks never produce. Cells: mean absolute error; bold when it exceeds 5% of the mean output magnitude. `benchmarks/real_weights_attribution.py` changes one setting at a time to attribute failures (so far: SIGMA's LayerNorm range, ViT's GeLU tails, SIGMA on Gemma 2's zeroth-order tanh).
 
 <!-- generated:real_weights:begin -->
-_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
+| Model (layer 6) | max \|x\| | PriX FSS | FuseFSS | Wave | SIGMA | Curl | SHAFT | Poly | CrypTen |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Qwen3 0.6B | 6616 | 0.00053 | 0.0008 | 0.0087 | 0.0041 | **0.19** | **0.21** | **0.23** | **0.23** |
+| SmolLM2 135M | 747 | 0.002 | 0.0036 | 0.049 | 0.0086 | **0.36** | 0.041 | 0.034 | 0.004 |
+| Gemma 3 270M | 42175 | 0.027 | 0.098 | **1.9** | 0.18 | **6.7** | 0.72 | **2.8** | **4e+08** |
+| Gemma 2 2B | 834 | 0.0029 | 0.0042 | 0.02 | **0.34** | **0.33** | **0.17** | **0.34** | **0.34** |
+| ViT-B/16 | 990 | 0.0013 | 0.0022 | **0.33** | 0.0061 | **3.4** | 0.045 | 0.085 | **7e+05** |
 <!-- generated:real_weights:end -->
 
 ### 2.9 Sparse Mixture-of-Experts (`Moonlight-16B-A3B`)
