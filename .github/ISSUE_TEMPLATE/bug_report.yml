@@ -19,7 +19,6 @@ body:
         - shaft
         - poly
         - crypten
-        - fission
         - multiple / other
     validations:
       required: true

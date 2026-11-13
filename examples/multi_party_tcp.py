@@ -18,19 +18,7 @@ Quick examples (run each line in a separate terminal):
        python3 examples/multi_party_tcp.py --rank 0 --dealer simulated
        python3 examples/multi_party_tcp.py --rank 1 --dealer simulated
 
-  3. Four terminals in Fission hybrid-evaluator mode (parties, online dealer,
-     evaluator; each needs PRIX_ALLOW_FISSION_REVEAL=1 since the evaluator sees
-     permuted plaintext activations):
-       PRIX_ALLOW_FISSION_REVEAL=1 python3 examples/multi_party_tcp.py \
-           --rank 0 --mode fission
-       PRIX_ALLOW_FISSION_REVEAL=1 python3 examples/multi_party_tcp.py \
-           --rank 1 --mode fission
-       PRIX_ALLOW_FISSION_REVEAL=1 python3 examples/multi_party_tcp.py \
-           --rank 2 --mode fission   # online dealer
-       PRIX_ALLOW_FISSION_REVEAL=1 python3 examples/multi_party_tcp.py \
-           --rank 3 --mode fission   # evaluator
-
-  4. Two separate machines over a LAN or WAN (with mutual TLS):
+  3. Two separate machines over a LAN or WAN (with mutual TLS):
        # Generate a test CA and per-party certs once, then copy to each host:
        python3 examples/multi_party_tcp.py --generate-certs /tmp/prix_certs
 
@@ -60,7 +48,7 @@ from prix.config.config import PrixConfig
 import prix.nn as nn
 
 
-def generate_certs(out_dir: str, num_ranks: int = 4) -> None:
+def generate_certs(out_dir: str, num_ranks: int = 3) -> None:
     """Generate a self-signed CA and RFC 5280 per-rank leaf certificates."""
     os.makedirs(out_dir, exist_ok=True)
     ca_key = os.path.join(out_dir, "ca.key")
@@ -261,7 +249,7 @@ def main() -> None:
         default=int(os.environ.get("RANK", -1)),
         help=(
             "Rank of this process (0..world_size-1 for parties; "
-            ">=world_size for dealer/evaluator)."
+            "world_size for the online dealer)."
         ),
     )
     parser.add_argument(
@@ -338,10 +326,8 @@ def main() -> None:
         args.dealer == "simulated"
     )  # --dealer simulated is the explicit opt-in
     cfg.communicator.verbose = True
-    evaluator_size = 1 if args.mode == "fission" else 0
-    total_ranks = (
-        args.world_size + (1 if args.dealer == "online" else 0) + evaluator_size
-    )
+    n_dealer = int(args.dealer == "online")
+    total_ranks = args.world_size + n_dealer
 
     if args.peers:
         peers = [p.strip() for p in args.peers.split(",") if p.strip()]
@@ -349,11 +335,10 @@ def main() -> None:
         peers = [f"127.0.0.1:{args.base_port + r}" for r in range(total_ranks)]
 
     if len(peers) != total_ranks:
-        n_dealer = int(args.dealer == "online")
         raise ValueError(
             f"Mode '{args.mode}' with dealer='{args.dealer}' requires "
             f"{total_ranks} processes (world_size={args.world_size}, "
-            f"dealer={n_dealer}, evaluators={evaluator_size}), "
+            f"dealer={n_dealer}), "
             f"but got {len(peers)} peers: {peers}"
         )
 
@@ -371,12 +356,11 @@ def main() -> None:
         f"(mode={args.mode}, dealer={args.dealer}, tls={tls_state})..."
     )
 
-    # Helper processes (online dealer or Fission evaluator) call prix.serve(...)
+    # Helper process (online dealer) calls prix.serve(...)
     if args.rank >= args.world_size:
         prix.serve(
             rank=args.rank,
             world_size=args.world_size,
-            evaluator_size=evaluator_size,
             transport="tcp",
             peers=peers,
             tls=tls,
@@ -389,7 +373,6 @@ def main() -> None:
     prix.init(
         rank=args.rank,
         world_size=args.world_size,
-        evaluator_size=evaluator_size,
         transport="tcp",
         peers=peers,
         tls=tls,

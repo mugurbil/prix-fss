@@ -84,7 +84,6 @@ FORMAT_VERSION = 1
 _HASH_EXCLUDE = {
     ("mpc", "dealer"),
     ("mpc", "simulated_dealer"),
-    ("mpc", "allow_fission_reveal"),
     # Folded into the resolved fss_prg tag ("chacha12", ...).
     ("mpc", "fss_prg_rounds"),
 }

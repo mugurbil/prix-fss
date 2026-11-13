@@ -10,15 +10,11 @@
 import os
 import sys
 import unittest
-from unittest import mock
 
 import numpy as np
 
 import prix
 import prix.nn as nn
-
-# Fission reveals permuted plaintext to its evaluator; tests opt in per case.
-fission_opt_in = mock.patch.dict(os.environ, {"PRIX_ALLOW_FISSION_REVEAL": "1"})
 
 
 def _large_return():
@@ -50,20 +46,6 @@ def _matmul_1d():
         got = np.asarray(fn(v, prix.array(w)).reconstruct())
         out[name] = (got, got, got, fn(v, w))
     return out
-
-
-def _fission_deferred_precision():
-    rs = np.random.RandomState(0)
-    x = rs.randn(8, 8).astype(np.float32) * 0.5
-    w = rs.randn(8, 8).astype(np.float32) * 0.3
-    X, W = prix.array(x), prix.array(w)
-    a, b = X.matmul(W), X.matmul(W.t())  # deferred truncation under fission
-    ap, bp = x @ w, x @ w.T
-    return {
-        "a@b.T": (np.asarray(a.matmul(b.t()).reconstruct()), ap @ bp.T),
-        "x@a": (np.asarray(X.matmul(a).reconstruct()), x @ ap),
-        "a*b": (np.asarray((a * b).reconstruct()), ap * bp),
-    }
 
 
 def _mha_vs_plaintext():
@@ -395,18 +377,6 @@ def _three_party_ops():
     )
 
 
-def _fission_multi_eval():
-    rs = np.random.RandomState(42)
-    x_np = rs.randn(4, 8).astype(np.float32)
-    x = prix.array(x_np, src=0)
-    return (
-        x_np,
-        np.asarray(x.gelu().reconstruct()),
-        np.asarray(x.softmax(dim=-1).reconstruct()),
-        np.asarray(x.layernorm().reconstruct()),
-    )
-
-
 def _dense_mode_sweep():
     grid = np.linspace(-1.75, 1.75, 64, dtype=np.float32)
     rs = np.random.RandomState(7)
@@ -443,26 +413,13 @@ class TestRegressions(unittest.TestCase):
                 self.assertEqual(got.shape, ref.shape, name)
                 np.testing.assert_allclose(got, ref, atol=1e-2, err_msg=name)
 
-    @fission_opt_in
-    def test_fission_mul_with_deferred_truncation(self):
-        res = prix.run(
-            _fission_deferred_precision,
-            world_size=2,
-            mode="fission",
-            timeout=180,
-        )
-        for name, (got, ref) in res.items():
-            np.testing.assert_allclose(got, ref, atol=1e-2, err_msg=name)
-
-    @fission_opt_in
     def test_run_mode_does_not_change_caller_config(self):
-        before = prix.cfg.encoder.truncation
-        prix.run(_large_return, world_size=2, mode="fission", timeout=180)
-        self.assertEqual(prix.cfg.encoder.truncation, before)
+        before = prix.cfg.encoder.lut_indexing
+        prix.run(_large_return, world_size=2, mode="curl", timeout=180)
+        self.assertEqual(prix.cfg.encoder.lut_indexing, before)
 
-    @fission_opt_in
     def test_multihead_attention_matches_plaintext(self):
-        for mode in ("wave", "sigma", "shaft", "fission"):
+        for mode in ("wave", "sigma", "shaft"):
             got, plain = prix.run(
                 _mha_vs_plaintext, world_size=2, mode=mode, timeout=180
             )
@@ -550,30 +507,6 @@ class TestRegressions(unittest.TestCase):
         np.testing.assert_allclose(relu_o, np.maximum(x_np, 0.0), atol=1e-2)
         np.testing.assert_allclose(div_o, x_np / div_np, atol=1e-2)
 
-    @fission_opt_in
-    def test_fission_multi_evaluator_and_online_dealer(self):
-        from scipy.special import erf
-
-        for eval_size, dlr in ((2, "simulated"), (1, "online")):
-            x_np, g, sm, ln = _run_preset(
-                _fission_multi_eval,
-                "fission",
-                {"mpc.dealer": dlr},
-                timeout=180,
-                evaluator_size=eval_size,
-            )
-            x64 = x_np.astype(np.float64)
-            gelu_ref = 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0)))
-            ex = np.exp(x64 - np.max(x64, axis=-1, keepdims=True))
-            sm_ref = ex / np.sum(ex, axis=-1, keepdims=True)
-            ln_ref = (x64 - x64.mean(-1, keepdims=True)) / np.sqrt(
-                x64.var(-1, keepdims=True) + 1e-5
-            )
-            np.testing.assert_allclose(g, gelu_ref, atol=1e-4)
-            np.testing.assert_allclose(sm, sm_ref, atol=1e-4)
-            np.testing.assert_allclose(ln, ln_ref, atol=1e-4)
-
-    @fission_opt_in
     def test_dense_accuracy_and_range_invariants_all_modes(self):
         from scipy.special import erf
 
@@ -584,7 +517,6 @@ class TestRegressions(unittest.TestCase):
             ("poly", 0.03),
             ("shaft", 0.07),
             ("crypten", 0.08),
-            ("fission", 1e-3),
         ):
             res = prix.run(
                 _dense_mode_sweep, world_size=2, mode=mode, timeout=180
@@ -1903,14 +1835,12 @@ def _masked_softmax_party():
 
 @slow
 class TestSoftmaxMask(unittest.TestCase):
-    @fission_opt_in
     def test_mask_in_every_softmax_method(self):
         for mode in (
             "shaft",
             "crypten",
             "fss",
-            "fission",
-        ):  # ode / limit exp / spline gate / evaluator
+        ):  # ode / limit exp / spline gate
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
                 y, s, keep = prix.run(
@@ -1971,36 +1901,6 @@ class TestImporterMasks(unittest.TestCase):
                 atol=2e-4,
                 err_msg=f"{mode}: softmax pattern over 128",
             )
-
-
-def _fission_party():
-    rng = np.random.default_rng(4)
-    x_np, w_np = (
-        rng.uniform(-1, 1, size=(3, 4)).astype(np.float32),
-        rng.uniform(-1, 1, size=(4, 5)).astype(np.float32),
-    )
-    a = prix.array(x_np, src=0) @ prix.array(
-        w_np, src=1
-    )  # precision 2f under fission
-    ref = x_np @ w_np
-    return (
-        np.asarray(a.square().reconstruct()),
-        ref**2,
-        np.asarray(a.max(dim=-1)[0].reconstruct()),
-        ref.max(-1),
-    )
-
-
-class TestFissionPrecision(unittest.TestCase):
-    @fission_opt_in
-    def test_square_and_max_of_deferred_products(self):
-        with prix.cfg.temp_override({}):
-            prix.cfg.load_config("fission")
-            sq, sq_ref, mx, mx_ref = prix.run(
-                _fission_party, world_size=2, timeout=300
-            )
-        np.testing.assert_allclose(sq, sq_ref, atol=1e-2)
-        np.testing.assert_allclose(mx, mx_ref, atol=1e-2)
 
 
 def _randn_party():
@@ -2315,30 +2215,6 @@ class TestSecurityMergeFixes(unittest.TestCase):
         self.assertEqual(prescale_prec, 16)
         np.testing.assert_allclose(got0, ref0, atol=1e-2)
         np.testing.assert_allclose(got2, ref2, atol=1e-2)
-
-    def test_serve_preserves_allow_fission_reveal_with_mode_fission(self):
-        with prix.cfg.temp_override({}):
-            prix.cfg.load_config("fss")
-            prix.cfg.mpc.allow_fission_reveal = True
-            seen = {}
-
-            def _fake_init(*args, **kwargs):
-                seen["allow_fission_reveal"] = prix.cfg.mpc.allow_fission_reveal
-
-            with (
-                mock.patch("prix.init", side_effect=_fake_init),
-                mock.patch(
-                    "prix.EvaluatorServer", side_effect=RuntimeError("stop")
-                ),
-            ):
-                with self.assertRaises(RuntimeError):
-                    prix.serve(
-                        rank=3,
-                        world_size=2,
-                        evaluator_size=1,
-                        mode="fission",
-                    )
-            self.assertTrue(seen["allow_fission_reveal"])
 
 
 if __name__ == "__main__":

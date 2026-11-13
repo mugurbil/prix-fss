@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Official Curl and Fission (jimouris/curl) on the shared op workload.
+"""Official Curl (jimouris/curl) on the shared op workload.
 
 Also runs Curl's own model classes. One run is one config that Curl ships,
 unmodified, on the pinned clone:
@@ -8,7 +8,6 @@ unmodified, on the pinned clone:
     approximations.yaml  the CrypTen-style approximations as this fork ships
                          them (this is Curl's code, not
                          facebookresearch/CrypTen, and is labelled so)
-    fission.yaml         Fission, with Curl's own evaluator process
 
 The only setting we may change is ``mpc.provider``; it is written into a
 temporary copy of the YAML, never the clone. Whatever fails or returns wrong
@@ -42,10 +41,9 @@ import artifact  # noqa: E402
 import ops_task  # noqa: E402
 
 CURL_DIR = os.path.join(BASELINES, "third_party", "curl")
-CONFIGS = {  # shipped config -> (variant name, evaluators)
-    "default.yaml": ("curl_luts", 0),
-    "approximations.yaml": ("curl_crypten_style", 0),
-    "fission.yaml": ("curl_fission", 1),
+CONFIGS = {  # shipped config -> variant name
+    "default.yaml": "curl_luts",
+    "approximations.yaml": "curl_crypten_style",
 }
 MODELS = {
     "BertTiny (2-Block, seq=16)": ("bert", (1, 16, 128)),
@@ -149,7 +147,7 @@ def worker(a):
         )
         artifact.write_variant(
             a.out,
-            f"{CONFIGS[a.config][0]}_{a.provider.lower()}",
+            f"{CONFIGS[a.config]}_{a.provider.lower()}",
             meta,
             ops,
             models,
@@ -202,19 +200,14 @@ def worker(a):
     log(f"wrote {a.out}")
 
 
-def threat_model(config, provider):
+def threat_model(provider):
     """Return the threat-model label of a run."""
     if provider == "TFP":
         return (
             "2PC, rank 0 generates correlated randomness (TFP): cost model, "
             "not secure against rank 0"
         )
-    base = "2PC semi-honest + trusted third-party dealer (TTP)"
-    return (
-        base + " + non-colluding plaintext evaluator"
-        if config == "fission.yaml"
-        else base
-    )
+    return "2PC semi-honest + trusted third-party dealer (TTP)"
 
 
 def main(argv=None):
@@ -263,7 +256,7 @@ def main(argv=None):
         else {"mpc.provider": args.provider}
     )
     conf["mpc"]["provider"] = args.provider
-    args.threat_model = threat_model(args.config, args.provider)
+    args.threat_model = threat_model(args.provider)
     args.out = os.path.abspath(args.out)
     # upstream's launcher looks at these
     args.device, args.multi_gpu, args.world_size = "cpu", False, 2
@@ -286,9 +279,7 @@ def main(argv=None):
         curl.cfg.load_config(
             f.name
         )  # the parent decides whether to start a dealer from this
-        launcher = MultiProcessLauncher(
-            2, CONFIGS[args.config][1], worker, args, cfg_file=f.name
-        )
+        launcher = MultiProcessLauncher(2, 0, worker, args, cfg_file=f.name)
         launcher.start()
         launcher.join()
         launcher.terminate()

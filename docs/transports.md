@@ -16,8 +16,8 @@ PriX parties exchange messages through a **transport**. Pick one based on what y
 
 ## The Peer-to-Peer TCP Transport
 
-- **Direct connections.** Every pair of processes (MPC parties, the dealer process if
-  `mpc.dealer in ("online", "offline")`, and Fission evaluators) shares one TCP connection. There is
+- **Direct connections.** Every pair of processes (MPC parties and the dealer process if
+  `mpc.dealer in ("online", "offline")`) shares one TCP connection. There is
   no coordinator in the data path.
 - **No pickle.** Messages use a small binary format that only carries plain data (numbers,
   strings, lists, dicts, and numeric arrays), so a malicious peer cannot make the receiver run
@@ -44,8 +44,8 @@ We include a ready-to-run script, [`examples/multi_party_tcp.py`](../examples/mu
 
 ### 1. Single-Process Launcher (Default `prix.run`)
 
-When prototyping on one machine, `prix.run` spawns the processes (the parties, the online dealer
-process at rank `world_size`, and any Fission evaluators), assigns free loopback TCP ports and a
+When prototyping on one machine, `prix.run` spawns the processes (the parties and the online dealer
+process at rank `world_size`), assigns free loopback TCP ports and a
 random session secret automatically:
 
 ```python
@@ -67,7 +67,7 @@ same machine; each process binds to its own port on `127.0.0.1` (`29500`, `29501
 
 > [!IMPORTANT]
 > `examples/multi_party_tcp.py` defaults to `--dealer online`, which requires a third terminal for
-> the dealer process ([section 3](#3-three-terminals-on-one-machine-online-dealer-or-fission-evaluator)).
+> the dealer process ([section 3](#3-three-terminals-on-one-machine-online-dealer)).
 > For a quick two-terminal **cost/debug** run without a dealer process (no privacy), pass
 > `--dealer simulated` (which opts in to the insecure simulated dealer inside the example script):
 
@@ -89,11 +89,10 @@ python3 examples/multi_party_tcp.py --rank 0 --mode shaft --workload transformer
 python3 examples/multi_party_tcp.py --rank 1 --mode shaft --workload transformer --dealer simulated
 ```
 
-### 3. Three Terminals on One Machine (Online Dealer or `fission` Evaluator)
+### 3. Three Terminals on One Machine (Online Dealer)
 
-When you use the default **online dealer** (`cfg.mpc.dealer = "online"`) or a **Fission plaintext evaluator** (`mode="fission"`), the helper process has `rank >= world_size` and calls `prix.serve(...)`. Ranks are ordered parties, then the dealer (`online` or `offline`), then evaluators:
+When you use the default **online dealer** (`cfg.mpc.dealer = "online"`), the dealer helper process has `rank == world_size` and calls `prix.serve(...)`. Ranks are ordered parties first, then the dealer (`online` or `offline`):
 
-#### With a non-colluding online dealer (`--dealer online`, default):
 ```bash
 # Terminal 1 (Party 0)
 python3 examples/multi_party_tcp.py --rank 0 --mode curl --dealer online
@@ -103,25 +102,11 @@ python3 examples/multi_party_tcp.py --rank 1 --mode curl --dealer online
 python3 examples/multi_party_tcp.py --rank 2 --mode curl --dealer online
 ```
 
-#### With a Fission hybrid evaluator (`--mode fission`):
-Fission reveals permuted plaintext activations to the evaluator, so every process needs `PRIX_ALLOW_FISSION_REVEAL=1`. With the default `--dealer online`, run four processes: the online dealer is rank 2 and the evaluator is rank 3:
-```bash
-# Terminal 1 (Party 0)
-PRIX_ALLOW_FISSION_REVEAL=1 python3 examples/multi_party_tcp.py --rank 0 --mode fission
-# Terminal 2 (Party 1)
-PRIX_ALLOW_FISSION_REVEAL=1 python3 examples/multi_party_tcp.py --rank 1 --mode fission
-# Terminal 3 (Online dealer, rank 2)
-PRIX_ALLOW_FISSION_REVEAL=1 python3 examples/multi_party_tcp.py --rank 2 --mode fission
-# Terminal 4 (Fission evaluator, rank 3)
-PRIX_ALLOW_FISSION_REVEAL=1 python3 examples/multi_party_tcp.py --rank 3 --mode fission
-```
-With `--dealer simulated` (insecure, for cost runs; also needs `PRIX_SIMULATED_DEALER=1`), the evaluator is rank 2 and only 3 terminals are needed.
-
 ### 4. Separate Machines Over a LAN or WAN
 
-To run across separate computers or cloud VMs (e.g., `10.0.0.1`, `10.0.0.2`, `10.0.0.3`), pass `--peers` (or set `PRIX_PEERS`) with each process's reachable `host:port` in rank order (**MPC parties first, then the dealer if `mpc.dealer in ("online", "offline")`, then evaluators**), and give every process the same random session secret through `PRIX_SESSION` (at least 16 characters, e.g. `python3 -c "import secrets; print(secrets.token_hex(16))"`):
+To run across separate computers or cloud VMs (e.g., `10.0.0.1`, `10.0.0.2`, `10.0.0.3`), pass `--peers` (or set `PRIX_PEERS`) with each process's reachable `host:port` in rank order (**MPC parties first, then the dealer if `mpc.dealer in ("online", "offline")`**), and give every process the same random session secret through `PRIX_SESSION` (at least 16 characters, e.g. `python3 -c "import secrets; print(secrets.token_hex(16))"`):
 
-1. **(Optional, recommended on untrusted networks) Generate a CA and per-rank certificates** (CN `prix-rank-<r>` for ranks 0–3) on one machine and copy `ca.pem` plus each rank's `party<rank>.{pem,key}` to the corresponding machine:
+1. **(Optional, recommended on untrusted networks) Generate a CA and per-rank certificates** (CN `prix-rank-<r>` for ranks 0–2) on one machine and copy `ca.pem` plus each rank's `party<rank>.{pem,key}` to the corresponding machine:
    ```bash
    python3 examples/multi_party_tcp.py --generate-certs ./prix_certs
    ```
@@ -183,7 +168,7 @@ Pass `PRIX_BIND_HOST=0.0.0.0` and `PRIX_SESSION` at `docker run` time rather tha
 
 ## Writing Your Own Multi-Host Script
 
-In your own code, computing parties call `prix.init(...)` and helper processes (online/offline dealer or Fission evaluators) call `prix.serve(...)`. With the default `mpc.dealer: "online"`, the dealer is rank `world_size` and must run on some host:
+In your own code, computing parties call `prix.init(...)` and the dealer helper process (online/offline dealer) calls `prix.serve(...)`. With the default `mpc.dealer: "online"`, the dealer is rank `world_size` and must run on some host:
 
 ```python
 # Run on Host A (RANK=0), Host B (RANK=1) and the dealer host (RANK=2)
@@ -203,7 +188,7 @@ TLS = {
     "cafile": "ca.pem",
 }
 
-if RANK >= 2:
+if RANK == 2:
     prix.serve(
         rank=RANK,
         world_size=2,
@@ -231,21 +216,6 @@ w = prix.array(weights if RANK == 1 else None, src=1, broadcast_size=True)
 y = (x @ w).gelu().reconstruct()
 
 prix.uninit()
-```
-
-A Fission evaluator on another host runs (here after the dealer, so rank 3; every process sets `PRIX_ALLOW_FISSION_REVEAL=1`):
-
-```python
-prix.serve(
-    rank=3,
-    world_size=2,
-    evaluator_size=1,
-    mode="fission",
-    transport="tcp",
-    peers=PEERS_WITH_DEALER_AND_EVALUATOR,
-    tls=TLS,
-    session=SESSION,
-)
 ```
 
 Useful environment variables:
@@ -276,7 +246,7 @@ prix.init(
 
 The same settings are available as environment variables (`PRIX_NET_LATENCY_MS`,
 `PRIX_NET_BANDWIDTH_MBPS`). The emulation applies to every TCP connection of the process,
-including the dealer's and Fission evaluators'. How it works:
+including the dealer's. How it works:
 
 - **Same host only.** Every frame carries its sender's departure time (`time.monotonic()`, a
   16-byte frame header while emulation is on), so emulation raises `ValueError` unless every peer
@@ -285,7 +255,7 @@ including the dealer's and Fission evaluators'. How it works:
 - **Link occupancy** is computed at arrival, in link order: a frame is delivered at
   `max(departure, link idle) + size / rate + latency`.
 - **Shared uplink.** A sender's outgoing bandwidth is shared across all its destinations, so the
-  dealer's and evaluators' broadcasts queue behind each other.
+  dealer's broadcasts queue behind each other.
 - It models per-frame latency and bandwidth only: no TCP slow start or packet loss.
 
 `benchmarks/run_network.sh` runs the FSS modes under these profiles (one-way latency / bandwidth):
@@ -310,8 +280,8 @@ transports, once per destination, and only on the sending rank:
 - **`comm_bytes`:** payload bytes this party sends to other computing parties, summed over
   destinations (an `all_reduce` among 3 parties counts its payload twice). Arrays count `nbytes`
   at their true dtype; other objects (`send_obj`) their wire-encoded size.
-- **`eval_comm_bytes`:** the same for traffic to or from helpers (the online/offline dealer and Fission
-  evaluators), or all traffic of a helper process.
+- **`eval_comm_bytes`:** the same for traffic to or from the dealer helper (online or offline
+  dealer), or all traffic of a dealer process.
 - **`comm_wire_bytes`:** everything sent, including framing and headers.
 - **`comm_bytes_by_dst`:** `{dst_rank: payload bytes}`.
 - **Rounds** (`comm_rounds`, `eval_comm_rounds`): synchronous wait points. A round is counted when
@@ -324,7 +294,7 @@ transports, once per destination, and only on the sending rank:
 
 Parties that share one host compete for the same cores. `prix.run(..., pin_cores=True)` (or
 `PRIX_PIN_CORES=1`) splits the CPUs this process may use evenly into disjoint sets, one per local
-process in rank order (parties, dealer, evaluators), pins each process and sizes its XLA /
+process in rank order (parties, then dealer), pins each process and sizes its XLA /
 OpenMP / BLAS thread pools to its set. `PRIX_PIN_CORES_PER_PROCESS` caps the set size, and
 `pin_cores` also accepts an explicit list of CPU lists. `prix.launcher.runtime_env()` reports the
 placement actually in force (`pinned`, `pinned_cpus`, `affinity`, `n_cpus`, `intra_op_threads`,
@@ -373,7 +343,7 @@ A CA signature alone is not enough: any participant holding a CA-signed certific
 | `certfile`, `keyfile` | May contain `{rank}`, replaced by this process's rank, so one `tls` dict serves every process (as `prix.run` needs). |
 | `check_hostname` | `True` additionally enables DNS hostname checking (off by default because peers are often addressed by IP). |
 
-Every process needs its own certificate, **including the online dealer, the offline dealer and Fission evaluators** (they are ranks `world_size`, `world_size + 1`, ...). `examples/multi_party_tcp.py --generate-certs DIR` creates a CA and certificates with `CN=prix-rank-0` … `prix-rank-3`.
+Every process needs its own certificate, **including the online dealer and the offline dealer** (at rank `world_size`). `examples/multi_party_tcp.py --generate-certs DIR` creates a CA and certificates with `CN=prix-rank-0` … `prix-rank-2`.
 
 ### Creating certificates manually with `openssl`
 
@@ -450,4 +420,4 @@ outputs = pipelined_linear(x_microbatches, weight, bias)
 
 ## Security Notes
 
-The transport protects messages in flight (TLS) and authenticates the processes of a run (session HMAC, rank-bound certificates). It does not change PriX's threat model (semi-honest parties, non-colluding dealer and evaluators); see [Security](security.md).
+The transport protects messages in flight (TLS) and authenticates the processes of a run (session HMAC, rank-bound certificates). It does not change PriX's threat model (semi-honest parties, non-colluding dealer); see [Security](security.md).

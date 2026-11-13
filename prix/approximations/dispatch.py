@@ -25,142 +25,10 @@ import prix.communicator as comm
 from prix.config import cfg
 from prix.encoder import DATATYPE
 from prix.encoder import to_jax
-from prix.evaluator import EvaluatorClient
-from prix.evaluator import check_supported as check_evaluator_supported
 import prix.fss as fss
-from prix.random import _invert_permutation
 from prix.random import fourier_series
 
 _LUT_METHODS = ("haar", "bior")
-
-
-def _fresh_perm_np(n):
-    """Sample a fresh permutation shared by all MPC parties.
-
-    Uses the jointly-seeded "global" generator, unknown to the Fission
-    evaluator. Never cached or reused.
-    """
-    gen = prix.generators.get("global")
-    if gen is None:
-        raise RuntimeError(
-            "prix.init() must be called before Fission evaluation"
-        )
-    perm = gen.next_permutation(int(n))
-    return perm, _invert_permutation(perm)
-
-
-def _fresh_row_perms_np(rows, cols):
-    """Sample one fresh, independent column permutation per row and its inverse.
-
-    Row-wise Fission ops (layernorm / softmax / log_softmax) only need each
-    row's multiset, so each row gets its own column permutation. A single
-    column permutation shared by every row (as before) let the evaluator line
-    up columns across rows and learn the activation matrix up to one row and
-    one column permutation, e.g. the token Gram matrix X X^T and per-feature
-    statistics.
-    """
-    gen = prix.generators.get("global")
-    if gen is None:
-        raise RuntimeError(
-            "prix.init() must be called before Fission evaluation"
-        )
-    keys = gen.next_uint64((int(rows), int(cols)))
-    perm = np.argsort(keys, axis=1, kind="stable").astype(np.int64)
-    inv = np.argsort(perm, axis=1, kind="stable").astype(np.int64)
-    return perm, inv
-
-
-def permute_reveal_evaluate_share(self, func, **extra):
-    """Apply permute-and-split-reveal evaluation via Fission EvaluatorClient.
-
-    `extra` holds plaintext function parameters (e.g. layernorm `eps`) that
-    are forwarded to the evaluator in the request message.
-
-    What the evaluator sees: elementwise functions get the flattened tensor
-    under one uniformly random permutation; row-wise functions get the rows
-    under a random row permutation with an independent random column
-    permutation per row. Values are permuted, not masked: the evaluator learns
-    the multiset of each row (row-wise ops) or of the whole tensor
-    (elementwise ops).
-    """
-    check_evaluator_supported(func)
-    shape = self.size()
-    communicator = comm.get()
-    if communicator.get_evaluators_size() < 1:
-        raise ValueError(
-            f"Fission evaluation ({func!r}) requires at least one evaluator "
-            "process (evaluator_size >= 1), but this session was initialized "
-            "with evaluator_size=0. Launch with mode='fission' or pass "
-            "evaluator_size=1 to prix.run() / prix.init()."
-        )
-    if (
-        communicator.get_evaluators_size() == 1
-        and hasattr(communicator, "_put_to_mailbox")
-        and cfg.mpc.dealer == "simulated"
-        and prix.dealer.active() is None
-    ):
-        arr_np = np.asarray(self.share)
-        if func in ("layernorm", "softmax", "log_softmax") and arr_np.ndim > 1:
-            flat_np = arr_np.reshape(-1, arr_np.shape[-1])
-            perm_np, inv_perm_np = _fresh_perm_np(flat_np.shape[0])
-            col_perm_np, inv_col_perm_np = _fresh_row_perms_np(
-                flat_np.shape[0], flat_np.shape[1]
-            )
-            shuffled_np = np.take_along_axis(
-                flat_np[perm_np], col_perm_np, axis=1
-            )
-        else:
-            flat_np = arr_np.reshape(-1)
-            perm_np, inv_perm_np = _fresh_perm_np(flat_np.shape[0])
-            inv_col_perm_np = None
-            shuffled_np = flat_np[perm_np]
-
-        eval_rank = communicator.get_world_size() + communicator.dealer_offset
-        if communicator.get_rank() == 0:
-            communicator.send_obj(
-                {
-                    "function": func,
-                    "scale": self.scale,
-                    "array_size": shuffled_np.shape,
-                    **extra,
-                },
-                eval_rank,
-                EvaluatorClient.get().eval_comm_group,
-            )
-        communicator._put_to_mailbox(eval_rank, shuffled_np)
-        _, recv_np = communicator._get_from_mailbox(src=eval_rank)
-        if inv_col_perm_np is not None:
-            out_np = np.take_along_axis(
-                np.asarray(recv_np), inv_col_perm_np, axis=1
-            )[inv_perm_np].reshape(shape)
-        else:
-            out_np = recv_np[inv_perm_np].reshape(shape)
-        out = self.shallow_copy()
-        out.share = to_jax(out_np, device=self.device, dtype=DATATYPE)
-        out.precision = cfg.encoder.precision_bits
-        return out
-
-    if func in ("layernorm", "softmax", "log_softmax") and self.dim() > 1:
-        result = self.flatten(0, -2)
-        col_perm_np, inv_col_perm_np = _fresh_row_perms_np(
-            result.size(0), result.size(-1)
-        )
-        result = result.shallow_copy()
-        result.share = jnp.take_along_axis(
-            result.share, jnp.asarray(col_perm_np), axis=1
-        )
-    else:
-        result = self.flatten()
-        inv_col_perm_np = None
-    result, inv_perm = result.shuffle()
-    result = EvaluatorClient.get().evaluator_request(func, result, **extra)
-    result = result.unshuffle(inv_perm)
-    if inv_col_perm_np is not None:
-        result = result.shallow_copy()
-        result.share = jnp.take_along_axis(
-            result.share, jnp.asarray(inv_col_perm_np), axis=1
-        )
-    return result.reshape(shape)
 
 
 def _eval_haar_lut(x, lut_table, truncation):
@@ -176,7 +44,7 @@ def _eval_haar_lut(x, lut_table, truncation):
         return fss.wave_haar_lut(msb, lut_table, truncation=0)
     if cfg.encoder.lut_indexing == "exact":
         msb, _ = _exact_truncmod(x, truncation)
-    elif cfg.encoder.lut_indexing in ("egk", "fission"):
+    elif cfg.encoder.lut_indexing == "egk":
         msb = x.egk_trunc_pr(62, truncation)
     else:
         raise ValueError(
@@ -193,7 +61,7 @@ def _eval_bior_lut(x, lut_table, truncation):
         return fss.wave_bior_lut(x, lut_table, truncation=truncation)
     if cfg.encoder.lut_indexing == "exact":
         msb, lsb = _exact_truncmod(x, truncation)
-    elif cfg.encoder.lut_indexing in ("egk", "fission"):
+    elif cfg.encoder.lut_indexing == "egk":
         msb, lsb = x.egk_truncmod_pr(62, truncation)
     else:
         raise ValueError(
@@ -584,8 +452,6 @@ def _fourier_series(
         trunc_method = cfg.encoder.truncation
         if trunc_method == "egk":
             res = res.egk_trunc_pr(62, res.precision)
-        elif trunc_method == "fission":
-            res.precision = 2 * res.precision
         else:
             raise ValueError(f"Unsupported truncation method {trunc_method}")
 

@@ -7,8 +7,8 @@ debug:
   debug_mode: False   # repr() of an Array opens its value (collective; reveals it): debugging only
 encoder:
   precision_bits: 16
-  truncation: "egk"      # fixed-point rescaling (>> f) after every product: egk | fission
-  lut_indexing: "exact"   # LUT input -> bin index (>> j) before lookup: exact | egk | fission | wave | sigma
+  truncation: "egk"      # fixed-point rescaling (>> f) after every product: egk
+  lut_indexing: "exact"   # LUT input -> bin index (>> j) before lookup: exact | egk | wave | sigma
   trunc_pr: "egk"   # interactive 1-round truncation: egk ([EGK+20] TruncPr, Curl cutoff-revealing F_TruncPr) | sigma_ars (SIGMA's faithful ARS, standard security, larger keys)
   wavelet_method: "minimax" # first-order tables: minimax = PriX per-bin line through two Chebyshev nodes (a spline, not a wavelet) | pywt = PyWavelets bior2.2 coefficients (Curl, Wave). Required in every preset (no default)
   haar_sampling: "left"     # 0th-order (Haar/DPF) tables: left = f(x_k) (SIGMA) | mean = bin average (PyWT Haar coefficient, Curl) | mid = f(x_k + h/2); override per function with functions.<fn>.haar_sampling
@@ -156,7 +156,6 @@ mpc:
   active_security: False   # Beaver-sacrifice consistency check on mul/matmul/conv (prix.security); NOT malicious security
   dealer: "online"         # online: a separate, non-colluding dealer process (OnlineDealerServer, secure default) | offline: offline dealer process (OfflineDealerServer) ships pre-generated bundles | files: replay pre-generated .prixpre bundles from disk | simulated: INSECURE simulated dealer (parties derive randomness from shared seeds; NO privacy; needs simulated_dealer: True)
   simulated_dealer: False  # explicit opt-in to the insecure simulated dealer (mpc.dealer: "simulated"); also PRIX_SIMULATED_DEALER=1; recorded by prix.security_profile()
-  allow_fission_reveal: False  # explicit opt-in to Fission (mode "fission" or any method "fission"): the evaluator sees permuted plaintext activations, so it is NOT private; also PRIX_ALLOW_FISSION_REVEAL=1; recorded by prix.security_profile()
   prng: "auto"             # stream PRG for triples / masks (128-bit keys): auto (aes128-ni on CPU with AES-NI, else chacha12) | aes128-ni | chacha12 | siphash24
   fss_prg: "auto"          # PRG for DPF/DCF trees (128-bit seeds): auto (aes128-ni on CPU with AES-NI, else chacha<fss_prg_rounds>) | aes128-ni (fixed-key AES MMO) | chacha | chacha12 | chacha20
   fss_prg_rounds: 12       # ChaCha rounds when fss_prg resolves to chacha (12 | 20)

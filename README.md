@@ -14,7 +14,7 @@ PriX lets a model owner and a data owner run modern Transformers such as Gemma 3
 ## Why PriX?
 
 - **Fast.** MPC protocols compile into fused XLA kernels, with architecture-aware 64-bit ring matmuls (INT8 TensorCore or FP64 4-limb GEMM), AES-NI FSS key generation and evaluation (4-way interleaved, OpenMP-parallel), and asynchronous micro-batch software pipelining (`prix.pipeline`). No per-operation Python overhead.
-- **Every method, one API.** [Wave](https://doi.org/10.56553/popets-2025-0083), [SIGMA](https://doi.org/10.56553/popets-2024-0107), [FuseFSS](https://arxiv.org/abs/2606.09551), [Curl](https://eprint.iacr.org/2024/1127), [PUMA](https://arxiv.org/abs/2307.12533)-style polynomials, [SHAFT](https://www.ndss-symposium.org/ndss-paper/shaft-secure-handy-accurate-and-fast-transformer-inference/), [CrypTen](https://arxiv.org/abs/2109.00984) and [Fission](https://eprint.iacr.org/2025/653) are one `mode=` argument away, so comparing papers fairly is a `for` loop, not a port.
+- **Every method, one API.** [Wave](https://doi.org/10.56553/popets-2025-0083), [SIGMA](https://doi.org/10.56553/popets-2024-0107), [FuseFSS](https://arxiv.org/abs/2606.09551), [Curl](https://eprint.iacr.org/2024/1127), [PUMA](https://arxiv.org/abs/2307.12533)-style polynomials, [SHAFT](https://www.ndss-symposium.org/ndss-paper/shaft-secure-handy-accurate-and-fast-transformer-inference/) and [CrypTen](https://arxiv.org/abs/2109.00984) are one `mode=` argument away, so comparing papers fairly is a `for` loop, not a port.
 <!-- generated:fss_claim:begin -->
 - **Accurate and cheap.** On a BERT-base block the `fss` preset needs 29% fewer rounds, 56% less online traffic, 71% smaller keys and 2.3× less CPU time than SIGMA, with lower block error (MAE 0.00011 vs. 0.0014) ([details](docs/benchmarks.md)).
 <!-- generated:fss_claim:end -->
@@ -163,7 +163,7 @@ Tests: `make test-changed` (relevant to your diff), `make test-quick` or `make t
 }
 ```
 
-PriX implements protocols from CrypTen (Knott et al., NeurIPS 2021), SIGMA (Gupta et al., PoPETs 2024), FuseFSS (Ma et al., ICML 2026), Wave (Reis et al., PoPETs 2025), Curl (Santos et al., CAMLIS 2024), PUMA (Dong et al., 2023), SHAFT (Kei & Chow, NDSS 2025), Fission (Ugurbil et al., IEEE CNS 2025) and TruncPr (Escudero et al., CRYPTO 2020); full citations are in the [paper](paper/prix.pdf).
+PriX implements protocols from CrypTen (Knott et al., NeurIPS 2021), SIGMA (Gupta et al., PoPETs 2024), FuseFSS (Ma et al., ICML 2026), Wave (Reis et al., PoPETs 2025), Curl (Santos et al., CAMLIS 2024), PUMA (Dong et al., 2023), SHAFT (Kei & Chow, NDSS 2025) and TruncPr (Escudero et al., CRYPTO 2020); full citations are in the [paper](paper/prix.pdf).
 
 Research prototype; not production-ready. Use at your own risk.
 

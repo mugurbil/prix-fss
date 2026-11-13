@@ -10,7 +10,6 @@
 import functools
 import os
 import unittest
-from unittest import mock
 
 import jax
 import jax.numpy as jnp
@@ -18,10 +17,6 @@ import numpy as np
 
 import prix
 import prix.nn as nn
-
-# Fission reveals permuted plaintext to its evaluator; tests opt in per case.
-fission_opt_in = mock.patch.dict(os.environ, {"PRIX_ALLOW_FISSION_REVEAL": "1"})
-
 
 jax.config.update("jax_enable_x64", True)
 
@@ -90,10 +85,7 @@ class TestTrainingConverges(unittest.TestCase):
         losses = _run(functools.partial(_train_party, "sgd", 15), mode="fss")
         self.assertLess(losses[-1], 0.6 * losses[0], losses)
 
-    @unittest.skipIf(
-        __import__("os").environ.get("PRIX_SLOW_TESTS", "1") == "0", "slow test"
-    )
-    @fission_opt_in
+    @unittest.skipIf(os.environ.get("PRIX_SLOW_TESTS", "1") == "0", "slow test")
     def test_every_mode_trains(self):
         """The same SGD run in every preset using each mode's approximations."""
         bad = []
@@ -103,7 +95,6 @@ class TestTrainingConverges(unittest.TestCase):
             "curl",
             "poly",
             "shaft",
-            "fission",
         ):
             losses = _run(functools.partial(_train_party, "sgd", 10), mode=mode)
             if not losses[-1] < 0.8 * losses[0]:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Set up the official Curl artifact (jimouris/curl, CAMLIS'24), which also holds Fission's code.
+# Set up the official Curl artifact (jimouris/curl, CAMLIS'24).
 #
 #   bash baselines/curl/setup.sh
 #

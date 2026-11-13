@@ -23,7 +23,6 @@ from prix.approximations.dispatch import _msb_onehot_normalize
 from prix.approximations.dispatch import _mul_pow2_factor
 from prix.approximations.dispatch import _onehot_combine
 from prix.approximations.dispatch import _shl
-from prix.approximations.dispatch import permute_reveal_evaluate_share
 import prix.communicator as comm
 from prix.config import cfg
 import prix.fss as fss
@@ -248,8 +247,6 @@ def exp(self):
         )
         both = both + c0_bcast
         return (prix.stack([in_pos, in_neg]) * both).sum(0)
-    elif method == "fission":
-        return permute_reveal_evaluate_share(self, "exp")
     else:
         raise ValueError(f"Invalid method {method} given for exp function")
 
@@ -316,8 +313,6 @@ def log(self, input_in_01=False, at_least_one=False):
                 h = 1 - self * exp(-y)
                 y = y - h.polynomial([1 / (i + 1) for i in range(order)])
         return y
-    elif method == "fission":
-        return permute_reveal_evaluate_share(self, "log")
     else:
         raise ValueError(f"Invalid method {method} given for log function")
 
@@ -360,7 +355,7 @@ def reciprocal(self, input_in_01=False, at_least_one=False):
     all_pos = cfg.functions.reciprocal.all_pos
     initial = cfg.functions.reciprocal.initial
 
-    if not all_pos and method != "fission":
+    if not all_pos:
         sgn = self.sign()
         pos = sgn * self
         with cfg.temp_override(pos_override):
@@ -425,8 +420,6 @@ def reciprocal(self, input_in_01=False, at_least_one=False):
         log_iters = cfg.functions.reciprocal.log_iters
         with cfg.temp_override({"functions.log.iterations": log_iters}):
             return exp(-log(self))
-    elif method == "fission":
-        return permute_reveal_evaluate_share(self, "reciprocal")
     else:
         raise ValueError(
             f"Invalid method {method} given for reciprocal function"
@@ -682,8 +675,6 @@ def inv_sqrt(self):
         for _ in range(iters):
             y = y.mul(3 - self * y.square()).div(2)
         return y
-    elif method == "fission":
-        return permute_reveal_evaluate_share(self, "inv_sqrt")
     else:
         raise ValueError(f"Invalid method {method} given for inv_sqrt function")
 
@@ -721,8 +712,6 @@ def sqrt(self):
     elif method == "NR":
         with cfg.temp_override({"functions.inv_sqrt.method": "NR"}):
             return inv_sqrt(self).mul(self)
-    elif method == "fission":
-        return permute_reveal_evaluate_share(self, "sqrt")
     else:
         raise ValueError(f"Invalid method {method} given for sqrt function")
 
@@ -812,11 +801,6 @@ def cossin(self):
             return cos_val, sin_val
     elif method == "NR":
         return self._eix()
-    elif method == "fission":
-        return (
-            permute_reveal_evaluate_share(self, "cos"),
-            permute_reveal_evaluate_share(self, "sin"),
-        )
     else:
         raise ValueError(f"Invalid method {method} given for cossin function")
 
@@ -883,10 +867,7 @@ def polynomial(self, coeffs, func="mul"):
         terms = prix.cat([terms, new_terms])
 
     terms = terms[: coeffs.shape[0]]
-    if (
-        not isinstance(coeffs, prix.Array)
-        and cfg.encoder.truncation != "fission"
-    ):
+    if not isinstance(coeffs, prix.Array):
         bcast_shape = (coeffs.shape[0],) + (1,) * (terms.dim() - 1)
         coeffs_enc = prix.encoder.encode(
             jnp.reshape(jnp.asarray(coeffs, dtype=jnp.float32), bcast_shape),

@@ -35,24 +35,15 @@ class PeerCommunicator(Communicator):
     BYTES_PER_ELEMENT = 8
     _instance = None
 
-    def __init__(self, rank, world_size, evaluator_size=0, init_dealer=False):
+    def __init__(self, rank, world_size, init_dealer=False):
         self.rank = rank
         self.world_size = world_size
-        self.evaluator_size = evaluator_size
         self.dealer_initialized = init_dealer
         self.dealer_offset = 1 if init_dealer else 0
         self._barrier_counter = 0
         self.reset_communication_stats()
         self._name = f"rank_{rank}"
 
-        eval_base = self.world_size + self.dealer_offset
-        self.eval_groups = [
-            [[i, eval_base + j] for j in range(self.evaluator_size)]
-            for i in range(self.world_size)
-        ]
-        self.eval_comm_group = [
-            eval_base + i for i in range(self.evaluator_size)
-        ]
         self.dealer_group = (
             list(range(self.world_size + 1)) if init_dealer else []
         )
@@ -354,10 +345,6 @@ class PeerCommunicator(Communicator):
     def get_world_size(self):
         """Return the number of computing parties."""
         return self.world_size
-
-    def get_evaluators_size(self):
-        """Return the number of evaluator processes."""
-        return self.evaluator_size
 
     def get_rank(self):
         """Return the rank of the current process."""

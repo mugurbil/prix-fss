@@ -28,7 +28,7 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 | Path | Purpose |
 |---|---|
 | `prix/__init__.py` | Public API, session lifecycle (`init`, `uninit`, `serve`, `set_mode`), PRG agreement, `security_profile()` |
-| `prix/launcher.py` | `prix.run` / `run_multiprocess`: spawns parties, dealer and evaluator; start method, core pinning, device planning |
+| `prix/launcher.py` | `prix.run` / `run_multiprocess`: spawns parties and dealer; start method, core pinning, device planning |
 | `prix/array.py`, `prix/tensor_ops.py`, `prix/protocols.py`, `prix/circuit.py` | `prix.Array`: secret-shared tensor, tensor views/reductions, arithmetic ring protocols/truncation, and binary/A2B/B2A circuits |
 | `prix/approximations/`, `prix/luts.py` | Nonlinearities (`dispatch`, `elementary`, `activations`, `reductions`) dispatched on `cfg.functions.<fn>.method`; table construction |
 | `prix/fss/` | DPF/DCF protocols (`primitives`, `comparisons`, `truncation`, `wave`): SIGMA comparisons and truncation, Wave LUTs |
@@ -36,7 +36,6 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 | `prix/ring.py` | 64-bit fixed-point ring matmul kernels (int8-digit exact matmul for TPU/GPU) |
 | `prix/random.py`, `prix/csrc/aes_prng.c` | PRGs (AES-NI, ChaCha, SipHash); the C library is compiled on first use, so `gcc` is needed for AES |
 | `prix/communicator/` | Transports: `process` (shared memory), `tcp` (HMAC auth, mTLS required between hosts) on the `peer_communicator` base; `wire.py` is the pickle-free format |
-| `prix/evaluator.py` | Fission's plaintext evaluator party |
 | `prix/nn/`, `prix/optim/`, `prix/autograd.py`, `prix/gradients.py` | Modules, PyTorch/JAX converters, generation, sharding, training |
 | `prix/he/` | RNS-BFV linear layers (`mpc.he_linear`) |
 | `prix/pipeline.py`, `prix/sharding.py`, `prix/profiling.py`, `prix/ringprobe.py` | Micro-batch pipelining, device sharding, profiling, ring-width probes |
@@ -49,7 +48,7 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 
 ## How a computation runs
 
-1. `prix.run(fn, world_size=2, mode=...)` starts one process per party, plus a dealer at rank `world_size` (when `mpc.dealer in ("online", "offline")`) and any Fission evaluators, then sends each the config snapshot.
+1. `prix.run(fn, world_size=2, mode=...)` starts one process per party, plus a dealer at rank `world_size` (when `mpc.dealer in ("online", "offline")`), then sends each the config snapshot.
 2. `prix.init` sets up the communicator, exchanges resolved PRG tags and seeds, and refuses insecure settings.
 3. `Array` ops call `prix.get_dealer()` for correlated randomness, then communicate. Nonlinearities pick their protocol from `prix.cfg`.
 4. Protocols run as fused XLA kernels over whole tensors, not per-element Python. Keep new work in that shape: `@jit` kernels, no Python loops over elements.

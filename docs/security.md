@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Research prototype: not suitable for protecting real secrets.** Security is semi-honest, with a non-colluding dealer. Defaults: a real online dealer process (`mpc.dealer: "online"`, started by `prix.run`), cryptographic PRGs (`mpc.prng` / `mpc.fss_prg` = `"auto"`: AES-128 with AES-NI on CPU, otherwise ChaCha12) and 128-bit seeds from OS entropy. The insecure *simulated* dealer (`mpc.dealer: "simulated"`) runs only after an explicit opt-in, and `prix.security_profile()` reports it.
 
-- **Threat model.** Semi-honest, dishonest-majority 2PC (and $N$-party additive sharing for the modes that do not use FSS; FSS protocols are 2-party only) in the preprocessing model. The dealer (`"online"` or `"offline"`) and Fission evaluators are semi-honest third parties that must not collude with any party. `cfg.mpc.active_security` is a Beaver-consistency check, not malicious security.
+- **Threat model.** Semi-honest, dishonest-majority 2PC (and $N$-party additive sharing for the modes that do not use FSS; FSS protocols are 2-party only) in the preprocessing model. The dealer (`"online"` or `"offline"`) is a semi-honest third party that must not collude with any party. `cfg.mpc.active_security` is a Beaver-consistency check, not malicious security.
 
 ## Correlated randomness (the dealer)
 
@@ -38,7 +38,7 @@
 
 ## Truncation security
 
-Local share truncation as in SecureML and CrypTen (`encoder.truncation: "crypten"`, `encoder.lut_indexing: "crypten"`, `encoder.lut_shift: "local"`) has each party shift its own share without communication. It fails with probability about $|x|/2^{64}$ per element (a catastrophic wrap-around), and both the wrap and the rounding are fixed by the secret together with one party's share, so the protocol is not simulatable. PriX rejects these settings unconditionally, in every preset and runtime option, and `encoder.lut_indexing` accepts only the interactive methods `exact`, `egk`, `wave`, `sigma` and `fission`.
+Local share truncation as in SecureML and CrypTen (`encoder.truncation: "crypten"`, `encoder.lut_indexing: "crypten"`, `encoder.lut_shift: "local"`) has each party shift its own share without communication. It fails with probability about $|x|/2^{64}$ per element (a catastrophic wrap-around), and both the wrap and the rounding are fixed by the secret together with one party's share, so the protocol is not simulatable. PriX rejects these settings unconditionally, in every preset and runtime option, and `encoder.lut_indexing` accepts only the interactive methods `exact`, `egk`, `wave` and `sigma`.
 
 `encoder.trunc_pr` selects the interactive truncation behind every product rescaling (`encoder.truncation: "egk"`), `Array.div(int)` and `encoder.lut_shift: "exact"`. The two choices realize different ideal functionalities:
 
@@ -59,9 +59,8 @@ Returns the security-relevant settings of the running session as a plain dict (b
 |---|---|
 | `dealer` | `"online"`, `"offline"`, `"files"`, or `"simulated"` |
 | `simulated_dealer` | `True` if the insecure simulated dealer (`mpc.dealer: "simulated"`) provides the randomness |
-| `fission_reveal` | `True` if a Fission evaluator sees permuted plaintext activations |
 | `plaintext_transport` | `True` if TCP runs between hosts without TLS (`tls=False`) |
-| `secure` | `False` if the simulated dealer, a Fission evaluator or plaintext multi-host TCP is in use |
+| `secure` | `False` if the simulated dealer or plaintext multi-host TCP is in use |
 | `prng`, `prng_effective` | requested `cfg.mpc.prng` and its resolved tag |
 | `fss_prg`, `fss_prg_effective`, `fss_prg_rounds` | requested `cfg.mpc.fss_prg`, its resolved tag, and the ChaCha rounds (or `None`) |
 | `seed_bits` | PRG key size (128) |
@@ -79,5 +78,4 @@ Returns the security-relevant settings of the running session as a plain dict (b
 - **Transport.** Peer-to-peer TCP with a pickle-free wire format. Single-host exemptions apply strictly to loopback interfaces (`127.0.0.0/8`, `::1`, `localhost`), so non-loopback local NIC/LAN addresses and wildcard `PRIX_BIND_HOST` cannot bypass multi-host checks. Multi-host runs require a session secret of at least 16 characters, which authenticates every connection with a mutual HMAC-SHA256 handshake. Mutual TLS binds each certificate to its rank (CN/SAN `prix-rank-{rank}` or pinned fingerprints); the dealer is a rank too and needs its own certificate. Multi-host runs require TLS; `tls=False` opts in to plaintext for cost measurements on a trusted isolated network and is reported by `prix.security_profile()` ([Transports](transports.md#certificates--mutual-tls-reference)).
 - **Hybrid HE linear layers** (`mpc.he_linear: True` on a 2-party preset, `prix.he`). Secure RNS-BFV backend: $N = 8192$, six 31-bit NTT primes ($\log_2 q \approx 186$), plaintext modulus $t = 2^l$ ($l = 45$ under FSS, 52 otherwise), every returned coefficient masked and flooded with 80 bits of statistical noise, keys/noise/masks from the OS CSPRNG. The server is rank 1, so the model must be secret-shared with `.make_private(src=1)`. Each layer costs one HE round trip for all rows plus one secure comparison (the $\mathbb{Z}_t \to \mathbb{Z}_{2^{64}}$ lift), so the dealer is still needed for those comparison keys. The TenSEAL backend (`mpc.he_backend: "seal"`) is an insecure toy and is rejected. Settings: the `mpc.he_*` keys in [`prix/config/default.yaml`](../prix/config/default.yaml).
 - **`prix.security.malicious_audit()` / `TranscriptAuditor`** is a transcript *consistency/debug check*. It offers **no protection against a malicious party**.
-- **Fission.** The evaluator sees randomly *permuted*, not masked, plaintext values: for row-wise ops (softmax, LayerNorm) each row's multiset, under an independent column permutation per row; for elementwise ops the whole tensor's multiset. It computes in float64. Shuffled activations can be aligned across layers to reconstruct weights (Li et al., 2026), so Fission has no simulation-based guarantee against the evaluator: every Fission configuration raises unless `mpc.allow_fission_reveal: True` or `PRIX_ALLOW_FISSION_REVEAL=1` is set.
 - **Input ranges.** LUT modes are exact only on their configured domains. The `fss` preset sizes the softmax reciprocal from the sequence length and its `inv_sqrt` gate is accurate on $[2^{-16}, 2^{16})$ and saturates above, but every other function's range is documented in [Modes & Configuration](modes_and_configuration.md#5-accuracy-and-valid-input-ranges) and is **not** checked at run time.

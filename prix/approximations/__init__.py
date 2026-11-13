@@ -28,8 +28,6 @@ from prix.approximations.dispatch import _eval_bior_lut  # noqa: F401
 from prix.approximations.dispatch import _eval_haar_lut  # noqa: F401
 from prix.approximations.dispatch import _float_kmax  # noqa: F401
 from prix.approximations.dispatch import _fourier_series
-from prix.approximations.dispatch import _fresh_perm_np  # noqa: F401
-from prix.approximations.dispatch import _fresh_row_perms_np  # noqa: F401
 from prix.approximations.dispatch import _fss_cmp_max_real_bits  # noqa: F401
 from prix.approximations.dispatch import _msb_onehot_normalize  # noqa: F401
 from prix.approximations.dispatch import _mul_pow2_factor  # noqa: F401
@@ -37,7 +35,6 @@ from prix.approximations.dispatch import _on_sum_of_exps  # noqa: F401
 from prix.approximations.dispatch import _onehot_combine  # noqa: F401
 from prix.approximations.dispatch import _poly_rows  # noqa: F401
 from prix.approximations.dispatch import _shl  # noqa: F401
-from prix.approximations.dispatch import permute_reveal_evaluate_share
 from prix.approximations.elementary import _eix
 from prix.approximations.elementary import _float_lut_inv_sqrt  # noqa: F401
 from prix.approximations.elementary import _nexp_lut  # noqa: F401
@@ -59,7 +56,6 @@ from prix.approximations.elementary import reciprocal
 from prix.approximations.elementary import sin
 from prix.approximations.elementary import sqrt
 from prix.approximations.reductions import _argmax_helper  # noqa: F401
-from prix.approximations.reductions import _at_base_precision  # noqa: F401
 from prix.approximations.reductions import _max_helper_all_tree_reductions  # noqa: F401
 from prix.approximations.reductions import _one_hot_to_index  # noqa: F401
 from prix.approximations.reductions import _pool2d_reshape  # noqa: F401
@@ -91,7 +87,6 @@ from prix.random import generate_random_ring_element  # noqa: F401
 
 __all__ = [
     "LookupTables",
-    "permute_reveal_evaluate_share",
     "_fourier_series",
     "exp",
     "log",

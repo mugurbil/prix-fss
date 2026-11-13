@@ -8,7 +8,7 @@
 """
 Regression tests for core security: PRG selection,
 128-bit seeds, the simulated dealer opt-in, record/replay single use,
-Fission evaluator masks, and the AES-NI library.
+and the AES-NI library.
 """
 
 import ctypes
@@ -25,12 +25,7 @@ import numpy as np
 import prix
 from prix import random as rand
 
-# Fission reveals permuted plaintext to its evaluator; tests opt in per case.
-fission_opt_in = mock.patch.dict(os.environ, {"PRIX_ALLOW_FISSION_REVEAL": "1"})
-
-
-# Presets checked for the dealer's view (fission's evaluator sees masked data
-# by design; it has its own tests).
+# Presets checked for the dealer's view.
 DEALER_VIEW_MODES = (
     (
         "fss",
@@ -45,8 +40,7 @@ DEALER_VIEW_MODES = (
     if os.environ.get("PRIX_SLOW_TESTS", "1") != "0"
     else ("fss", "crypten")
 )
-# Presets checked for what a party receives (fission's evaluator opens masked
-# activations by design).
+# Presets checked for what a party receives.
 VIEW_MODES = DEALER_VIEW_MODES
 COST_EQUALITY_MODES = (
     DEALER_VIEW_MODES
@@ -210,11 +204,6 @@ def _dealer_mode_guard_party():
     except RuntimeError as e:
         return str(e)
     return ""
-
-
-def _fission_party():
-    x = prix.array(np.linspace(-2, 2, 16, dtype=np.float32), src=0)
-    return np.asarray(x.exp().reconstruct())
 
 
 # ------------------------------------------------------------------------------
@@ -442,9 +431,7 @@ class TestPRGs(unittest.TestCase):
                 )
                 self.assertEqual(str(prix.cfg.mpc.prng), "auto", mode)
                 self.assertEqual(str(prix.cfg.mpc.fss_prg), "auto", mode)
-                self.assertIn(
-                    prix.cfg.encoder.truncation, ("egk", "fission"), mode
-                )
+                self.assertEqual(prix.cfg.encoder.truncation, "egk", mode)
                 self.assertNotEqual(
                     prix.cfg.encoder.lut_indexing, "crypten", mode
                 )
@@ -454,6 +441,7 @@ class TestPRGs(unittest.TestCase):
         """Insecure truncation / LUT methods are unconditionally rejected."""
         for ov in (
             {"encoder.truncation": "crypten"},
+            {"encoder.truncation": "local"},
             {"encoder.lut_indexing": "crypten"},
             {"encoder.lut_indexing": "local"},
             {"encoder.lut_shift": "local"},
@@ -587,37 +575,6 @@ def _three_party_uncaught_override():
         return x.relu().reconstruct()
 
 
-def _fission_without_evaluator_session():
-    msg_set_mode = None
-    try:
-        prix.set_mode("fission")
-    except ValueError as e:
-        msg_set_mode = str(e)
-    trunc_after = prix.cfg.encoder.truncation
-
-    msg_override = None
-    x = prix.array(np.array([-1.0, 0.5, 1.5], dtype=np.float32), src=0)
-    with prix.cfg.temp_override({"functions.gelu.method": "fission"}):
-        try:
-            x.gelu()
-        except ValueError as e:
-            msg_override = str(e)
-    return (
-        msg_set_mode,
-        trunc_after,
-        msg_override,
-        np.asarray(x.relu().reconstruct()),
-    )
-
-
-def _fission_single_fn_override():
-    x = prix.array(np.array([-1.0, 0.0, 1.0], dtype=np.float32), src=0)
-    return (
-        prix.comm.get().get_evaluators_size(),
-        np.asarray(x.gelu().reconstruct()),
-    )
-
-
 def _three_party_mid_session_overrides():
     """Curl has no FSS; selecting FSS mid-session raises on use."""
     x = prix.array(np.array([-1.0, 0.5, 1.5], dtype=np.float32), src=0)
@@ -673,7 +630,6 @@ class TestFSSWorldSize(unittest.TestCase):
         "curl",
         "poly",
         "shaft",
-        "fission",
     )
 
     def test_check_covers_every_preset(self):
@@ -764,39 +720,6 @@ class TestFSSWorldSize(unittest.TestCase):
         )
         self.assertIn("2-party only", message)
         self.assertEqual(protocol, "beaver")  # the session keeps its mode
-
-    @fission_opt_in
-    def test_fission_without_evaluator_raises_and_restores_mode(self):
-        with prix.cfg.temp_override({}):
-            prix.cfg.load_config("fission")
-            prix._check_fission_evaluators(1)
-            with self.assertRaisesRegex(ValueError, "evaluator_size >= 1"):
-                prix._check_fission_evaluators(0)
-        msg_mode, trunc_after, msg_ov, relu_out = prix.run(
-            _fission_without_evaluator_session,
-            world_size=2,
-            mode="crypten",
-            timeout=180,
-        )
-        self.assertIn("evaluator_size >= 1", msg_mode or "")
-        self.assertEqual(trunc_after, "egk")
-        self.assertIn("evaluator_size >= 1", msg_ov or "")
-        np.testing.assert_allclose(relu_out, [0.0, 0.5, 1.5], atol=1e-2)
-
-    @fission_opt_in
-    def test_fission_override_at_launch_spawns_evaluator(self):
-        with prix.cfg.temp_override({}):
-            prix.cfg.load_config("crypten")
-            prix.cfg.functions.gelu.method = "fission"
-            eval_size, gelu_out = prix.run(
-                _fission_single_fn_override,
-                world_size=2,
-                timeout=180,
-            )
-        self.assertEqual(eval_size, 1)
-        np.testing.assert_allclose(
-            gelu_out, [-0.158655, 0.0, 0.841345], atol=1e-2
-        )
 
 
 # ------------------------------------------------------------------------------
@@ -996,7 +919,6 @@ class TestDealerSecurity(unittest.TestCase):
         prof, keys = _run(_profile_party)
         self.assertEqual(prof["dealer"], "online")
         self.assertFalse(prof["simulated_dealer"])
-        self.assertFalse(prof["fission_reveal"])
         self.assertTrue(prof["secure"])
         self.assertEqual(prof["seed_bits"], 128)
         self.assertIn(prof["prng_effective"], ("aes128-ni", "chacha12"))
@@ -2013,64 +1935,6 @@ class TestBundleSingleUse(unittest.TestCase):
         """Files-mode parties never fall back to local generation off-replay."""
         err = _run(_dealer_mode_guard_party, overrides=FILES)
         self.assertIn("replay", err)
-
-
-class TestFissionMasks(unittest.TestCase):
-    def test_evaluator_masks_from_os_csprng(self):
-        """Fission output masks do not depend on cfg.mpc.prng."""
-        from prix import evaluator as ev
-
-        orig = rand.PRNGGenerator.next_uint64
-
-        def boom(self, shape):
-            raise AssertionError(
-                "evaluator masks must not come from PRNGGenerator"
-            )
-
-        rand.PRNGGenerator.next_uint64 = boom
-        try:
-            with prix.cfg.temp_override({"mpc.prng": "siphash24"}):
-                m1 = ev._csprng_ring_elements((1000,))
-                m2 = ev._csprng_ring_elements((1000,))
-        finally:
-            rand.PRNGGenerator.next_uint64 = orig
-        self.assertEqual(m1.dtype, np.int64)
-        self.assertFalse(np.array_equal(m1, m2))
-        bits = np.unpackbits(m1.view(np.uint8))
-        self.assertAlmostEqual(bits.mean(), 0.5, delta=0.02)
-
-    def test_fission_requires_explicit_opt_in(self):
-        """Fission is refused without an opt-in and recorded as insecure."""
-        opt_in = {"mpc.allow_fission_reveal": True}
-        with mock.patch.dict(os.environ):
-            os.environ.pop(prix.FISSION_OPT_IN_ENV, None)
-            with prix.cfg.temp_override({}):
-                prix.cfg.load_config("fission")
-                with self.assertRaisesRegex(ValueError, "allow_fission"):
-                    prix._check_fission_opt_in()
-                prix.cfg.mpc.allow_fission_reveal = True
-                prix._check_fission_opt_in()
-            with self.assertRaisesRegex(ValueError, "allow_fission"):
-                _run(_fission_party, mode="fission", timeout=120)
-            with self.assertRaisesRegex(ValueError, "allow_fission"):
-                _run(
-                    _fission_party,
-                    mode="crypten",
-                    overrides={"functions.exp.method": "fission"},
-                    timeout=120,
-                )
-            prof, _ = _run(
-                _profile_party, mode="fission", overrides=opt_in, timeout=300
-            )
-        self.assertTrue(prof["fission_reveal"])
-        self.assertFalse(prof["secure"])
-
-    @fission_opt_in
-    def test_fission_end_to_end(self):
-        out = _run(_fission_party, mode="fission")
-        np.testing.assert_allclose(
-            out, np.exp(np.linspace(-2, 2, 16)), rtol=2e-2, atol=2e-2
-        )
 
 
 if __name__ == "__main__":

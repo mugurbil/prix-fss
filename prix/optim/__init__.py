@@ -41,8 +41,6 @@ def _inv_sqrt_small(x):
     from prix.config import cfg
 
     method = cfg.functions.inv_sqrt.method
-    if method == "fission":  # exact (plaintext evaluator)
-        return x.inv_sqrt()
     # (threshold, log2 s): NR is valid on ~[0.15, 150]; LUT tables on [~0.1, 16)
     tiers = (
         [(0.15, 8), (6e-4, 12)]

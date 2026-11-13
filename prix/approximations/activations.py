@@ -22,7 +22,6 @@ from prix.approximations.dispatch import _fourier_series
 from prix.approximations.dispatch import _fss_spline_wave_active
 from prix.approximations.dispatch import _on_sum_of_exps
 from prix.approximations.dispatch import _poly_rows
-from prix.approximations.dispatch import permute_reveal_evaluate_share
 from prix.approximations.elementary import _puma_exp
 from prix.approximations.elementary import norm_prescale
 import prix.communicator as comm
@@ -240,8 +239,6 @@ def sigmoid(self):
         return _fourier_series(
             self, terms, period, alpha=alpha, beta_sin=beta_sin
         )
-    elif method == "fission":
-        return permute_reveal_evaluate_share(self, "sigmoid")
     else:
         raise ValueError(f"Unrecognized method {method} for sigmoid")
 
@@ -360,8 +357,6 @@ def tanh(self):
             "tanh", float(width), int(terms)
         )
         return _fourier_series(self, terms, period, beta_sin=beta_sin)
-    elif method == "fission":
-        return permute_reveal_evaluate_share(self, "tanh")
     else:
         raise ValueError(f"Unrecognized method {method} for tanh")
 
@@ -474,8 +469,6 @@ def erf(self):
         terms = getattr(cfg.functions.erf, "fs_terms", 5)
         _, _, beta_sin = _cached_fourier_coeffs("erf", float(width), int(terms))
         return _fourier_series(self, terms, period, beta_sin=beta_sin)
-    elif method == "fission":
-        return permute_reveal_evaluate_share(self, "erf")
     else:
         raise ValueError(f"Unrecognized method {method} for erf")
 
@@ -627,8 +620,6 @@ def gelu(self):
         return relu_x + do_fs * _fourier_series(
             abs_x, terms, period, beta_sin=beta_sin
         )
-    elif method == "fission":
-        return permute_reveal_evaluate_share(self, "gelu")
     else:
         raise ValueError(f"Unrecognized method {method} for gelu")
 
@@ -752,17 +743,12 @@ def silu(self):
         return relu_x + do_fs * _fourier_series(
             abs_x, terms, period, beta_sin=beta_sin
         )
-    elif method == "fission":
-        return permute_reveal_evaluate_share(self, "silu")
     else:
         raise ValueError(f"Unrecognized method {method} for silu")
 
 
 def relu(self):
     """Computes a Rectified Linear function on the input tensor."""
-    method = getattr(cfg.functions, "relu", None)
-    if method is not None and getattr(method, "method", None) == "fission":
-        return permute_reveal_evaluate_share(self, "relu")
     if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
         from prix import fss
 
@@ -871,12 +857,6 @@ def softmax(self, dim=-1, mask=None, **kwargs):
         for _ in range(iter_num):
             g = g + (x - g.mul(x).sum(dim=dim, keepdim=True)) * g
         return g
-    elif method == "fission":
-        if dim not in (-1, self.dim() - 1):
-            raise ValueError(
-                f"Dimension {dim} not supported for fission softmax"
-            )
-        return permute_reveal_evaluate_share(self, "softmax")
     else:
         raise ValueError(f"Unrecognized method {method} for softmax")
 
@@ -899,12 +879,6 @@ def log_softmax(self, dim=-1, **kwargs):
         return logits - _on_sum_of_exps(
             normalize_term, "log", int(self.size(dim))
         )
-    elif method == "fission":
-        if dim not in (-1, self.dim() - 1):
-            raise ValueError(
-                f"Dimension {dim} not supported for fission log_softmax"
-            )
-        return permute_reveal_evaluate_share(self, "log_softmax")
     else:
         raise ValueError(f"Unrecognized method {method} for log_softmax")
 
@@ -931,8 +905,6 @@ def layernorm(self, weight=None, bias=None, eps=1e-5, prescale_bits=None):
         variance = diff.square().mean(-1, keepdim=True)
         inv_std = (variance + eps / 4.0**s).inv_sqrt()
         out = diff * inv_std
-    elif method == "fission":
-        out = permute_reveal_evaluate_share(self, "layernorm", eps=float(eps))
     else:
         raise ValueError(f"Unrecognized method {method} for layernorm")
 

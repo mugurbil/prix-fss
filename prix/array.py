@@ -662,16 +662,6 @@ class Array(TensorOpsMixin):
                             )
                     return result
 
-            if (
-                not additive_func
-                and cfg.encoder.truncation == "fission"
-                and result.precision > cfg.encoder.precision_bits
-            ):
-                result = result.egk_trunc_pr(
-                    62, result.precision - cfg.encoder.precision_bits
-                )
-                result.precision = cfg.encoder.precision_bits
-
             # A deferred-shift operand (precision f + s, e.g. a bior LUT with
             # `encoder.bior_defer_shift`) multiplies a public value encoded at
             # f, and the truncation below removes f + s bits.
@@ -714,14 +704,7 @@ class Array(TensorOpsMixin):
                 y_arg = y
                 f = int(cfg.encoder.precision_bits)
                 max_prod_bits = 58 if allow_double_defer else 52
-                if cfg.encoder.truncation == "fission":
-                    if result.precision > f:
-                        reduced = result.egk_trunc_pr(62, result.precision - f)
-                        result.share, result.precision = reduced.share, f
-                    if y_arg.precision > f:
-                        y_arg = y_arg.egk_trunc_pr(62, y_arg.precision - f)
-                        y_arg.precision = f
-                elif cfg.encoder.truncation == "egk":
+                if cfg.encoder.truncation == "egk":
                     if (
                         not allow_double_defer
                         and result.precision > f
@@ -771,9 +754,6 @@ class Array(TensorOpsMixin):
                             result.precision, cfg.encoder.precision_bits
                         )
                         return result
-                    elif method == "fission":
-                        result.precision = 2 * result.precision
-                        return result
                     else:
                         raise ValueError(
                             f"Unsupported truncation method {method}"
@@ -804,9 +784,6 @@ class Array(TensorOpsMixin):
                     if method == "egk":
                         out = result.egk_trunc_pr(62, result.precision)
                         result.share = out.share
-                        return result
-                    elif method == "fission":
-                        result.precision = result.precision + y_arg.precision
                         return result
                     else:
                         raise ValueError(
@@ -890,14 +867,6 @@ class Array(TensorOpsMixin):
         """Public `other` @ private `self` (both at least 2-D)."""
         result = self.clone()
         if (
-            cfg.encoder.truncation == "fission"
-            and result.precision > cfg.encoder.precision_bits
-        ):
-            result = result.egk_trunc_pr(
-                62, result.precision - cfg.encoder.precision_bits
-            )
-            result.precision = cfg.encoder.precision_bits
-        if (
             result.precision == 0
             and cfg.encoder.precision_bits > 0
             and _has_fraction(other)
@@ -924,9 +893,6 @@ class Array(TensorOpsMixin):
                 if deferred:
                     out.precision = f
                 return out
-            elif method == "fission":
-                result.precision = 2 * result.precision
-                return result
             else:
                 raise ValueError(f"Unsupported truncation method {method}")
         return result
@@ -1027,9 +993,7 @@ class Array(TensorOpsMixin):
         """Square `self` elementwise in-place."""
         method = cfg.encoder.truncation
         f = int(cfg.encoder.precision_bits)
-        if (method == "fission" and self.precision > f) or (
-            method == "egk" and self.precision > f and 2 * self.precision > 48
-        ):
+        if method == "egk" and self.precision > f and 2 * self.precision > 48:
             reduced = self.egk_trunc_pr(62, self.precision - f)
             self.share, self.precision = reduced.share, f
         sq = _square(self)
@@ -1040,8 +1004,6 @@ class Array(TensorOpsMixin):
                     self.precision = f
                 else:
                     sq = sq.egk_trunc_pr(62, self.precision)
-            elif method == "fission":
-                self.precision = 2 * self.precision
             else:
                 raise ValueError(f"Unsupported truncation method {method}")
         self.share = sq.share
@@ -1204,8 +1166,7 @@ def _to_base_precision(x):
     A deferred-shift output (e.g. a Wave bior LUT with
     `encoder.bior_defer_shift`) carries precision f + s. Products absorb the
     extra s bits in their own truncation; every other consumer (nonlinearities,
-    comparisons) expects f, so it pays the `>> s` here. Fission defers
-    truncation on purpose and handles its own operands.
+    comparisons) expects f, so it pays the `>> s` here.
     """
     if (
         isinstance(x, Array)

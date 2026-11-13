@@ -7,8 +7,8 @@
 
 """
 Device placement of local MPC parties (`prix.launcher._plan_devices`): one
-TPU chip per party on TPU VMs, CPU for parties without a chip and for dealer /
-evaluator processes.
+TPU chip per party on TPU VMs, CPU for parties without a chip and for dealer
+processes.
 
 TPU hosts are simulated with PRIX_TPU_CHIPS; only the planning is checked here
 (no TPU is initialized). The end-to-end tests run real parties on CPU.
@@ -20,9 +20,6 @@ from unittest import mock
 
 import prix
 from prix import launcher
-
-# Fission reveals permuted plaintext to its evaluator; tests opt in per case.
-fission_opt_in = mock.patch.dict(os.environ, {"PRIX_ALLOW_FISSION_REVEAL": "1"})
 
 
 class TestPlanDevices(unittest.TestCase):
@@ -50,7 +47,7 @@ class TestPlanDevices(unittest.TestCase):
             self.assertEqual(e["ALLOW_MULTIPLE_LIBTPU_LOAD"], "1")
         self.assertEqual(
             helper_env, {"JAX_PLATFORMS": "cpu"}
-        )  # dealer / evaluators never take a chip
+        )  # dealer never takes a chip
 
     def test_fewer_chips_than_parties(self):
         with mock.patch.dict(os.environ, {"PRIX_TPU_CHIPS": "1"}):
@@ -177,7 +174,7 @@ class TestLaunchWithDevices(unittest.TestCase):
             self.assertEqual((backend, platforms), ("cpu", "cpu"))
             self.assertAlmostEqual(total, 3.0, places=3)
 
-    def test_device_cpu_with_dealer_and_evaluator(self):
+    def test_device_cpu_with_dealer(self):
         cfg = prix.cfg
         old = cfg.mpc.dealer
         cfg.mpc.dealer = "online"
@@ -187,15 +184,6 @@ class TestLaunchWithDevices(unittest.TestCase):
             )
         finally:
             cfg.mpc.dealer = old
-        self.assertEqual(backend, "cpu")
-        self.assertAlmostEqual(total, 3.0, places=3)
-        with fission_opt_in:
-            backend, _, total = prix.run(
-                _backend_and_sum,
-                world_size=2,
-                device="cpu",
-                mode="fission",
-            )
         self.assertEqual(backend, "cpu")
         self.assertAlmostEqual(total, 3.0, places=3)
 
@@ -225,7 +213,7 @@ class TestHelperPlacement(unittest.TestCase):
     def test_cuda_launcher_pins_helpers_to_cpu_without_tpu_plan(self):
         with mock.patch.dict(os.environ, {"PRIX_TPU_CHIPS": "0"}):
             mpc_launcher = launcher.MultiProcessLauncher(
-                2, 1, _backend_and_sum, device="cuda:0"
+                2, _backend_and_sum, device="cuda:0"
             )
             try:
                 self.assertIsNone(mpc_launcher.devices)

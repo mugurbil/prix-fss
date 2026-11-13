@@ -51,8 +51,7 @@ from prix import ringprobe  # noqa: E402
 from prix.config import cfg  # noqa: E402
 import prix.nn as nn  # noqa: E402
 
-# variant -> (mode, config overrides). Fission is excluded: its evaluator works
-# at 2f bits in the clear.
+# variant -> (mode, config overrides).
 VARIANTS = {
     "fss": ("fss", {}),
     "wave": ("wave", {}),

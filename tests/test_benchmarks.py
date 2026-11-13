@@ -1881,7 +1881,7 @@ def test_launcher_forwards_large_timeout_to_tcp_comm():
     from prix.launcher import MultiProcessLauncher
 
     l_big = MultiProcessLauncher(
-        2, 0, _noop_launcher_fn, transport="tcp", timeout=7200
+        2, _noop_launcher_fn, transport="tcp", timeout=7200
     )
     try:
         assert l_big._ipc_refs[2][3]["timeout"] == 7200.0
@@ -1889,7 +1889,7 @@ def test_launcher_forwards_large_timeout_to_tcp_comm():
         _close_launcher_pipes(l_big)
 
     l_small = MultiProcessLauncher(
-        2, 0, _noop_launcher_fn, transport="tcp", timeout=300
+        2, _noop_launcher_fn, transport="tcp", timeout=300
     )
     try:
         assert "timeout" not in l_small._ipc_refs[2][3]
