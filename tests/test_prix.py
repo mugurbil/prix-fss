@@ -219,13 +219,21 @@ def _worker_approximations():
     x = prix.array(x_val)
 
     with cfg.temp_override(
-        {"functions.exp.all_neg": True, "functions.exp.bior_size_bits": 8}
+        {
+            "functions.exp.all_neg": True,
+            "functions.exp.bior_size_bits": 8,
+            "functions.exp.lut_size_bits": 8,
+        }
     ):
         np.testing.assert_allclose(
             neg.exp().reconstruct(), jnp.exp(neg_val), rtol=0.05, atol=0.05
         )
     with cfg.temp_override(
-        {"functions.exp.all_neg": False, "functions.exp.bior_size_bits": 8}
+        {
+            "functions.exp.all_neg": False,
+            "functions.exp.bior_size_bits": 8,
+            "functions.exp.lut_size_bits": 8,
+        }
     ):
         np.testing.assert_allclose(
             x.exp().reconstruct(), jnp.exp(x_val), rtol=0.08, atol=0.08
@@ -266,7 +274,9 @@ def _worker_approximations():
         rtol=0.1,
         atol=0.1,
     )
-    with cfg.temp_override({"functions.silu.bior_size_bits": 7}):
+    with cfg.temp_override(
+        {"functions.silu.bior_size_bits": 7, "functions.silu.lut_size_bits": 7}
+    ):
         np.testing.assert_allclose(
             x.silu().reconstruct(), jax.nn.silu(x_val), rtol=0.08, atol=0.08
         )

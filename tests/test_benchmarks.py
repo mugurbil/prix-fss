@@ -298,7 +298,7 @@ def test_attribution_labels_derived_from_live_config():
             _resolved(mode),
         )
         assert case["noop"]
-    scaled = {"functions.inv_sqrt.method": "bior_scaled"}
+    scaled = {"functions.inv_sqrt.method": "spline_lut_scaled"}
     both = ra.annotate(
         {
             "_env": {

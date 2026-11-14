@@ -662,9 +662,9 @@ class Array(TensorOpsMixin):
                             )
                     return result
 
-            # A deferred-shift operand (precision f + s, e.g. a bior LUT with
-            # `encoder.bior_defer_shift`) multiplies a public value encoded at
-            # f, and the truncation below removes f + s bits.
+            # A deferred-shift operand (precision f + s, e.g. a first-order LUT
+            # with `encoder.lut_defer_shift`) multiplies a public value encoded
+            # at f, and the truncation below removes f + s bits.
             enc_prec = result.precision
             if (
                 not additive_func
@@ -1301,8 +1301,8 @@ class Array(TensorOpsMixin):
 def _to_base_precision(x):
     """Returns `x` truncated to precision f if it is an `egk` operand above f.
 
-    A deferred-shift output (e.g. a Wave bior LUT with
-    `encoder.bior_defer_shift`) carries precision f + s. Products absorb the
+    A deferred-shift output (e.g. a Wave first-order LUT with
+    `encoder.lut_defer_shift`) carries precision f + s. Products absorb the
     extra s bits in their own truncation; every other consumer (nonlinearities,
     comparisons) expects f, so it pays the `>> s` here.
     """

@@ -1995,8 +1995,8 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                 prix.cfg.load_config("fss")
                 prix.cfg.mpc.fss_prg = "chacha12"
                 prix.cfg.mpc.prng = "chacha12"
-                prix.cfg.functions.inv_sqrt.method = "bior_scaled"
-                prix.cfg.functions.inv_sqrt.bior_size_bits = 6
+                prix.cfg.functions.inv_sqrt.method = "spline_lut_scaled"
+                prix.cfg.functions.inv_sqrt.lut_size_bits = 6
                 prix.cfg.mpc.dealer = dlr
                 prix.cfg.mpc.simulated_dealer = dlr == "simulated"
                 e2e[dlr] = prix.run(
@@ -2023,8 +2023,8 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         if prix.random.aes_available():
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config("fss")
-                prix.cfg.functions.inv_sqrt.method = "bior_scaled"
-                prix.cfg.functions.inv_sqrt.bior_size_bits = 6
+                prix.cfg.functions.inv_sqrt.method = "spline_lut_scaled"
+                prix.cfg.functions.inv_sqrt.lut_size_bits = 6
                 prix.cfg.mpc.dealer = "simulated"
                 prix.cfg.mpc.simulated_dealer = True
                 _, _, _, aes_got = prix.run(

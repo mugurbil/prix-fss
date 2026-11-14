@@ -17,8 +17,10 @@ import yaml
 
 _HAAR = ("haar_size_bits", "lut_max_bits")
 _BIOR = ("bior_size_bits", "lut_max_bits")
+_SPLINE_LUT = ("lut_size_bits", "lut_max_bits")
 _ST_HAAR = ("haar_size_bits", "sigmoid_lut_max_bits", "tanh_lut_max_bits")
 _ST_BIOR = ("bior_size_bits", "sigmoid_lut_max_bits", "tanh_lut_max_bits")
+_ST_SPLINE_LUT = ("lut_size_bits", "sigmoid_lut_max_bits", "tanh_lut_max_bits")
 _ST_FS = (
     "sigmoid_fs_period",
     "sigmoid_fs_terms",
@@ -54,6 +56,7 @@ METHOD_KEYS = {
         "fusefss": ("all_neg",) + _SPLINE,
         "haar": ("all_neg",) + _HAAR,
         "bior": ("all_neg",) + _BIOR,
+        "spline_lut": ("all_neg",) + _SPLINE_LUT,
         "poly": ("all_neg",),
         "limit": ("all_neg", "iterations"),
         "puma": ("all_neg", "iterations", "clip_lb"),
@@ -61,11 +64,13 @@ METHOD_KEYS = {
     "log": {
         "haar": _HAAR,
         "bior": _BIOR,
+        "spline_lut": _SPLINE_LUT,
         "iter": ("iterations", "exp_iterations", "order"),
     },
     "reciprocal": {
         "haar": ("all_pos",) + _HAAR,
         "bior": ("all_pos",) + _BIOR,
+        "spline_lut": ("all_pos",) + _SPLINE_LUT,
         "NR": ("all_pos", "initial", "nr_iters"),
         "spu": ("all_pos", "spu_iters", "spu_max_bits"),
         "fusefss": ("all_pos", "lut_max_bits", "spline_input_bits"),
@@ -74,11 +79,13 @@ METHOD_KEYS = {
     "sqrt": {
         "haar": _HAAR,
         "bior": _BIOR,
+        "spline_lut": _SPLINE_LUT,
         "NR": ("nr_iters", "nr_initial"),
     },
     "inv_sqrt": {
         "haar": _HAAR + ("haar_sampling",),
         "bior": _BIOR,
+        "spline_lut": _SPLINE_LUT,
         "haar_scaled": (
             "range_scales",
             "saturate",
@@ -92,6 +99,13 @@ METHOD_KEYS = {
             "saturate",
             "window_endpoint_tables",
             "bior_size_bits",
+            "lut_max_bits",
+        ),
+        "spline_lut_scaled": (
+            "range_scales",
+            "saturate",
+            "window_endpoint_tables",
+            "lut_size_bits",
             "lut_max_bits",
         ),
         "tailored_haar": (
@@ -110,8 +124,10 @@ METHOD_KEYS = {
     "sigmoid_tanh": {
         "haar": _ST_HAAR,
         "bior": _ST_BIOR,
+        "spline_lut": _ST_SPLINE_LUT,
         "haar-lut-only": _ST_HAAR,
         "bior-lut-only": _ST_BIOR,
+        "spline_lut-lut-only": _ST_SPLINE_LUT,
         "chebyshev": ("terms",),
         "poly": (),
         "reciprocal": (),
@@ -121,15 +137,19 @@ METHOD_KEYS = {
     "trigonometry": {
         "haar": ("haar_size_bits",),
         "bior": ("bior_size_bits",),
+        "spline_lut": ("lut_size_bits",),
         "haar-lut-only": _HAAR,
         "bior-lut-only": _BIOR,
+        "spline_lut-lut-only": _SPLINE_LUT,
         "NR": ("iterations",),
     },
     "erf": {
         "haar": _HAAR,
         "bior": _BIOR,
+        "spline_lut": _SPLINE_LUT,
         "haar-lut-only": _HAAR,
         "bior-lut-only": _BIOR,
+        "spline_lut-lut-only": _SPLINE_LUT,
         "Taylor": ("iterations",),
         "taylor": ("iterations",),
         "tanh": (),
@@ -140,10 +160,13 @@ METHOD_KEYS = {
     "gelu": {
         "haar": _HAAR,
         "bior": _BIOR,
+        "spline_lut": _SPLINE_LUT,
         "haar-lut-only": _HAAR,
         "bior-lut-only": _BIOR,
+        "spline_lut-lut-only": _SPLINE_LUT,
         "haar-clip": _HAAR,
         "bior-clip": _BIOR,
+        "spline_lut-clip": _SPLINE_LUT,
         "fusefss": _SPLINE,
         "poly": (),
         "erf": (),
@@ -153,10 +176,13 @@ METHOD_KEYS = {
     "silu": {
         "haar": _HAAR,
         "bior": _BIOR,
+        "spline_lut": _SPLINE_LUT,
         "haar-lut-only": _HAAR,
         "bior-lut-only": _BIOR,
+        "spline_lut-lut-only": _SPLINE_LUT,
         "haar-clip": _HAAR,
         "bior-clip": _BIOR,
+        "spline_lut-clip": _SPLINE_LUT,
         "fusefss": _SPLINE,
         "poly": (),
         "sigmoid": (),

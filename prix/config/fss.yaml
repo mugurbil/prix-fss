@@ -3,22 +3,22 @@
 # degree-2 spline gates (16 intervals, 8 B/elem online) whose output shift is
 # deferred into the next product (spline_defer_shift) and which read the
 # producing matmul's untruncated output (matmul_defer_shift). Log, sqrt and
-# trigonometry are first-order Chebyshev-node spline LUTs with Wave's Grotto
-# DPF + arithmetic DCF indexing and deferred output shift (bior_scale_bits: 12,
-# bior_defer_shift: True); reciprocal and inv_sqrt are 2-round saturating
-# spline gates on the exact 2^-f grid (16 B/elem online; reciprocal keeps f+14
-# bits, or f+12 for softmax's denominator, inv_sqrt keeps f+14 bits); products
-# use [EGK+20] TruncPr; comparisons are 48-bit DPF/DCF (fss_bits: 48).
+# trigonometry are first-order Chebyshev-node spline LUTs (method: spline_lut)
+# with Wave's Grotto DPF + arithmetic DCF indexing and deferred output shift
+# (lut_scale_bits: 12, lut_defer_shift: True); reciprocal and inv_sqrt are
+# 2-round saturating spline gates on the exact 2^-f grid (16 B/elem online;
+# reciprocal keeps f+14 bits, or f+12 for softmax's denominator, inv_sqrt keeps
+# f+14 bits); products use [EGK+20] TruncPr; comparisons are 48-bit DPF/DCF
+# (fss_bits: 48).
 encoder:
   precision_bits: 16
   truncation: "egk"
   lut_indexing: "wave"
   trunc_pr: "egk"
-  wavelet_method: "minimax"
   haar_sampling: "left"
   lut_shift: "exact"
-  bior_scale_bits: 12
-  bior_defer_shift: True
+  lut_scale_bits: 12
+  lut_defer_shift: True
   spline_scale_bits: 14
   spline_defer_shift: True
   matmul_defer_shift: True   # spline gates read the producing matmul's 2f output directly
@@ -36,8 +36,8 @@ functions:
     spline_frac_bits: 6
     spline_poly_bits: 12
   log:
-    method: "bior"
-    bior_size_bits: 8
+    method: "spline_lut"
+    lut_size_bits: 8
     lut_max_bits: 6
   reciprocal:
     method: "fusefss"
@@ -45,8 +45,8 @@ functions:
     lut_max_bits: 6
     spline_input_bits: 30
   sqrt:
-    method: "bior"
-    bior_size_bits: 6
+    method: "spline_lut"
+    lut_size_bits: 6
     lut_max_bits: 6
   inv_sqrt:
     method: "fusefss"
@@ -62,8 +62,8 @@ functions:
     spline_frac_bits: 6
     spline_poly_bits: 11
   trigonometry:
-    method: "bior"
-    bior_size_bits: 8
+    method: "spline_lut"
+    lut_size_bits: 8
   erf:
     method: "fusefss"
     spline_degree: 2

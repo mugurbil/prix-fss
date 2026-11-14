@@ -10,11 +10,10 @@ encoder:
   truncation: "egk"      # fixed-point rescaling (>> f) after every product: egk
   lut_indexing: "exact"   # LUT input -> bin index (>> j) before lookup: exact | egk | wave | sigma
   trunc_pr: "egk"   # interactive 1-round truncation: egk ([EGK+20] TruncPr, Curl cutoff-revealing F_TruncPr) | sigma_ars (SIGMA's faithful ARS, standard security, larger keys)
-  wavelet_method: "minimax" # first-order tables: minimax = PriX per-bin line through two Chebyshev nodes (a spline, not a wavelet) | pywt = PyWavelets bior2.2 coefficients (Curl, Wave). Required in every preset (no default)
   haar_sampling: "left"     # 0th-order (Haar/DPF) tables: left = f(x_k) (SIGMA) | mean = bin average (PyWT Haar coefficient, Curl) | mid = f(x_k + h/2); override per function with functions.<fn>.haar_sampling
   lut_shift: "exact"         # final >> j of first-order LUT outputs: exact = interactive TruncPr / ARS (+1 round, +8 B/elem)
-  bior_scale_bits: null      # Wave bior LUTs: extra output scale s <= j (slope rounded at 2^(f+s-j), output at 2^(f+s)); null = j; 0 = Wave paper tables (no final shift)
-  bior_defer_shift: False    # Wave bior LUTs: return the output at precision f+s and fold the >> s into the next product's truncation (2 rounds)
+  lut_scale_bits: null       # Wave first-order LUTs (spline_lut / bior): extra output scale s <= j (slope rounded at 2^(f+s-j), output at 2^(f+s)); null = j; 0 = Wave paper tables (no final shift)
+  lut_defer_shift: False     # Wave first-order LUTs (spline_lut / bior): return the output at precision f+s and fold the >> s into the next product's truncation (2 rounds)
   spline_scale_bits: 14     # FuseFSS deferred shift: extra output bits s (output at 2^(f+s)); null = gate's natural scale - f
   spline_defer_shift: False # FuseFSS spline gates: return output at precision f+s and fold >> s into the next product's truncation (1 round, 8 B/elem)
   matmul_defer_shift: False # matmul/conv outputs stay at 2f; a FuseFSS spline gate reads them directly, every other consumer truncates once (egk only)
@@ -22,10 +21,11 @@ functions:
   max:
     method: "tree"
   exp:
-    method: "bior"
+    method: "spline_lut"
     iterations: 8
     haar_size_bits: 6
     bior_size_bits: 6
+    lut_size_bits: 6
     lut_max_bits: 3
     all_neg: True
     neg_lut_size: 256 # 2^8
@@ -37,37 +37,41 @@ functions:
     spline_frac_bits: 6
     spline_poly_bits: null
   log:
-    method: "bior"
+    method: "spline_lut"
     iterations: 2
     exp_iterations: 8
     order: 8
     haar_size_bits: 8
     bior_size_bits: 8
+    lut_size_bits: 8
     lut_max_bits: 6
   reciprocal:
-    method: "bior"
+    method: "spline_lut"
     nr_iters: 10
     log_iters: 1
     all_pos: True
     initial: null
     haar_size_bits: 10
     bior_size_bits: 10
+    lut_size_bits: 10
     lut_max_bits: 6
     spline_input_bits: 30   # fusefss: one exact-grid spline gate, correct for x < 2^30 (saturating at 2^lut_max_bits; softmax widens it to the row length); wrong at and above 2^30
   sqrt:
-    method: "bior"
+    method: "spline_lut"
     nr_iters: 3
     nr_initial: null
     haar_size_bits: 6
     bior_size_bits: 6
+    lut_size_bits: 6
     lut_max_bits: 6
   inv_sqrt:
-    method: "bior_scaled"   # one first-order spline table per window T_e(v) = 2^(e/2) v^(-1/2), v in [0, 2^16), evaluated on x*2^e for e in range_scales and selected with one batched FSS comparison
+    method: "spline_lut_scaled" # one first-order Chebyshev-node spline table per window T_e(v) = 2^(e/2) v^(-1/2), v in [0, 2^16), evaluated on x*2^e for e in range_scales and selected with one batched FSS comparison
     saturate: True          # x >= 2^16 -> T(2^16) and x < 1 ULP -> 2^(f/2): 2 extra thresholds in the same comparison batch, same mux round (no extra round)
     window_endpoint_tables: True # windows whose inputs all lie on knots (e = 20: v is a multiple of 16) use endpoint tables c0 = f(x_k): exact (to 1 ULP) there
     range_scales: [20, 12, 6, 0] # windows [2^-16, 2^-4), [2^-4, 16), [16, 1024), [1024, 2^16): the e=20 window is exact to 1 ULP (endpoint table) and no boundary at x=1.0
     haar_size_bits: 16
-    bior_size_bits: 12       # 2^12 knots over [0, 2^16): spacing 16, minimax interpolation maintains full transformer fidelity
+    bior_size_bits: 12       # 2^12 knots over [0, 2^16) for bior2.2 wavelet tables
+    lut_size_bits: 12        # 2^12 knots over [0, 2^16): spacing 16, Chebyshev-node minimax interpolation maintains full transformer fidelity
     lut_max_bits: 16
     spline_input_bits: 30   # fusefss: one exact-grid spline gate, correct for x < 2^30 (saturating at 2^lut_max_bits); wrong at and above 2^30
     tailored_0_lut_max_bits: 0
@@ -75,10 +79,11 @@ functions:
     tailored_1_lut_max_bits: 8
     tailored_1_haar_size_bits: 8
   sigmoid_tanh:
-    method: "bior"
+    method: "spline_lut"
     terms: 32
     haar_size_bits: 9
     bior_size_bits: 9
+    lut_size_bits: 9
     sigmoid_lut_max_bits: 4
     tanh_lut_max_bits: 3
     sigmoid_fs_period: 16
@@ -93,16 +98,18 @@ functions:
     spline_frac_bits: 6
     spline_poly_bits: null
   trigonometry:
-    method: "bior"
+    method: "spline_lut"
     iterations: 10
     haar_size_bits: 8
     bior_size_bits: 8
+    lut_size_bits: 8
     lut_max_bits: 5
   erf:
-    method: "bior"
+    method: "spline_lut"
     iterations: 8
     haar_size_bits: 8
     bior_size_bits: 8
+    lut_size_bits: 8
     lut_max_bits: 5
     fs_period: 16
     fs_terms: 5
@@ -114,9 +121,10 @@ functions:
     spline_frac_bits: 6
     spline_poly_bits: null
   gelu:
-    method: "bior"      # ReLU(x) - LUT(|x|) on |x| < 2^lut_max_bits: exact tails, needed for real checkpoints (ViT FFN inputs reach |x| ~ 46)
+    method: "spline_lut" # ReLU(x) - LUT(|x|) on |x| < 2^lut_max_bits: exact tails, needed for real checkpoints (ViT FFN inputs reach |x| ~ 46)
     haar_size_bits: 5
-    bior_size_bits: 5   # 32-knot first-order spline table of GELU(|x|) - ReLU(|x|) over [0, 4) (gate |x| < 4: |GELU(4) - ReLU(4)| = 1.3e-4)
+    bior_size_bits: 5
+    lut_size_bits: 5    # 32-knot first-order Chebyshev-node spline table of GELU(|x|) - ReLU(|x|) over [0, 4) (gate |x| < 4: |GELU(4) - ReLU(4)| = 1.3e-4)
     lut_max_bits: 2
     fs_period: 8
     fs_terms: 8
@@ -128,9 +136,10 @@ functions:
     spline_frac_bits: 6
     spline_poly_bits: null
   silu:
-    method: "bior"      # ReLU(x) - LUT(|x|) on |x| < 2^lut_max_bits: exact tails
+    method: "spline_lut" # ReLU(x) - LUT(|x|) on |x| < 2^lut_max_bits: exact tails
     haar_size_bits: 5
-    bior_size_bits: 7   # 128-knot first-order spline table of SiLU(|x|) - ReLU(|x|) over [0, 16)
+    bior_size_bits: 7
+    lut_size_bits: 7    # 128-knot first-order Chebyshev-node spline table of SiLU(|x|) - ReLU(|x|) over [0, 16)
     lut_max_bits: 4
     fs_period: 16
     fs_terms: 12

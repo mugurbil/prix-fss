@@ -1393,12 +1393,15 @@ def _lut_shift_mode():
     return mode
 
 
-def _bior_scale_bits(j_depth: int) -> int:
-    """Returns the extra bior LUT output scale `s` (encoder.bior_scale_bits)."""
-    s = getattr(cfg.encoder, "bior_scale_bits", None)
+_FIRST_ORDER_KINDS = ("bior", "spline_lut")
+
+
+def _lut_scale_bits(j_depth: int) -> int:
+    """Returns the extra first-order LUT output scale `s` (`lut_scale_bits`)."""
+    s = getattr(cfg.encoder, "lut_scale_bits", None)
     s = int(j_depth) if s is None else int(s)
     if s < 0:
-        raise ValueError(f"encoder.bior_scale_bits must be >= 0, got {s}")
+        raise ValueError(f"encoder.lut_scale_bits must be >= 0, got {s}")
     s = min(s, int(j_depth))
     f = int(cfg.encoder.precision_bits)
     if 0 < s < int(j_depth) and int(j_depth) > f:
@@ -1406,11 +1409,11 @@ def _bior_scale_bits(j_depth: int) -> int:
     return s
 
 
-def _bior_final_shift(hat_4, bvr_sh, s: int, is_rank0: bool, shape, device):
-    """Returns the bior LUT output as an `Array`.
+def _lut_final_shift(hat_4, bvr_sh, s: int, is_rank0: bool, shape, device):
+    """Returns the first-order LUT output as an `Array`.
 
     The raw output is at scale 2^(f + s). With `s == 0` it is returned as is
-    (Wave's two rounds); with `encoder.bior_defer_shift` it is returned at
+    (Wave's two rounds); with `encoder.lut_defer_shift` it is returned at
     precision f + s so that the next product's truncation removes the extra
     s bits; otherwise `>> s` runs via interactive truncation (+1 round).
     """
@@ -1420,7 +1423,7 @@ def _bior_final_shift(hat_4, bvr_sh, s: int, is_rank0: bool, shape, device):
     _lut_shift_mode()
     f = int(cfg.encoder.precision_bits)
     y_raw = _wave_bior_r2_jit(hat_4, bvr_sh, s, is_rank0, shift=False)
-    defer = bool(getattr(cfg.encoder, "bior_defer_shift", False))
+    defer = bool(getattr(cfg.encoder, "lut_defer_shift", False))
     y = Array.from_shares(
         y_raw.reshape(shape),
         precision=f + s if defer else f,
@@ -1585,7 +1588,7 @@ def wave_bior_lut(x, luts, truncation):
     is_rank0 = party_id == 0
     chunk = _lut_chunk(size)
     n_per = int(x_flat.size) // K
-    s_out = _bior_scale_bits(j_depth)
+    s_out = _lut_scale_bits(j_depth)
 
     def _eval_windows(fn_r1, per_elem):
         if K == 1:
@@ -1624,9 +1627,7 @@ def wave_bior_lut(x, luts, truncation):
             [x_open, x_lsb_sh, s_dpf, cw_dpf, bvr_sh],
         )
         hat_4 = comm.get().all_reduce(hat_4_sh, op="sum")
-        return _bior_final_shift(
-            hat_4, bvr_sh, s_out, is_rank0, shape, x.device
-        )
+        return _lut_final_shift(hat_4, bvr_sh, s_out, is_rank0, shape, x.device)
 
     (
         r_sh,
@@ -1659,7 +1660,7 @@ def wave_bior_lut(x, luts, truncation):
         ],
     )
     hat_4 = comm.get().all_reduce(hat_4_sh, op="sum")
-    return _bior_final_shift(hat_4, bvr_sh, s_out, is_rank0, shape, x.device)
+    return _lut_final_shift(hat_4, bvr_sh, s_out, is_rank0, shape, x.device)
 
 
 def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
@@ -1708,9 +1709,9 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
     j_depth = int(truncation)
     chunk = _lut_chunk(size)
     n_per = int(x.share.size)
-    s_out = _bior_scale_bits(j_depth) if kind == "bior" else 0
+    s_out = _lut_scale_bits(j_depth) if kind in _FIRST_ORDER_KINDS else 0
 
-    if kind == "bior" and cfg.encoder.lut_indexing == "sigma":
+    if kind in _FIRST_ORDER_KINDS and cfg.encoder.lut_indexing == "sigma":
         import prix.fss as _fss
 
         x_shift = x + float(width)
@@ -1777,7 +1778,7 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
         check_arr = Array.from_shares(
             check_sh, precision=0, device=x.device, ptype=Ptype.arithmetic
         )
-        lut_arr = _bior_final_shift(
+        lut_arr = _lut_final_shift(
             hat_lut, bvr_sh_lut, s_out, is_rank0, shape, x.device
         )
         return relu_arr - lut_arr * check_arr
@@ -1792,7 +1793,7 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
     else:
         raise ValueError(f"Unsupported gate_mode {gate_mode!r}")
 
-    wave_mode = "bior" if kind == "bior" else "haar"
+    wave_mode = "bior" if kind in _FIRST_ORDER_KINDS else "haar"
     raw_key = dealer.generate_gated_wave_key(
         shape,
         nbits=nbits,
@@ -1842,7 +1843,7 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
     wkey = win_keys[0]
     if kind == "haar" or j_depth == 0:
         s_dpf_lut, cw_dpf_lut, bvr_sh_lut = wkey
-        if kind == "bior":
+        if kind in _FIRST_ORDER_KINDS:
             tbl_1d, _ = _bior_coeffs(lut_jax[0], lut_jax[1], 0, s_out, base_j=0)
         else:
             tbl_1d = lut_jax
@@ -1902,8 +1903,8 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
     z_cmp = h_cmp_r2.wait()
     hat_lut = h_lut_r2.wait()
 
-    if kind == "bior" and j_depth > 0:
-        lut_arr = _bior_final_shift(
+    if kind in _FIRST_ORDER_KINDS and j_depth > 0:
+        lut_arr = _lut_final_shift(
             hat_lut, bvr_sh_lut, s_out, is_rank0, shape, x.device
         )
     else:
@@ -1998,8 +1999,8 @@ def fss_multi_lut_and_lt(
         K = int(tables_jax.shape[0])
         j_depths_t = tuple(int(jk) for jk in j_depths)
         base_j = int(truncation)
-        s_out = _bior_scale_bits(base_j) if kind == "bior" else 0
-        wave_mode = "bior" if kind == "bior" else "haar"
+        s_out = _lut_scale_bits(base_j) if kind in _FIRST_ORDER_KINDS else 0
+        wave_mode = "bior" if kind in _FIRST_ORDER_KINDS else "haar"
         chunk = _lut_chunk(size)
         n_per = int(x.share.size)
 
@@ -2044,7 +2045,7 @@ def fss_multi_lut_and_lt(
             wkey = win_keys[k]
             if kind == "haar" or jk == 0:
                 s_dpf_k, cw_dpf_k, bvr_sh_k = wkey
-                if kind == "bior":
+                if kind in _FIRST_ORDER_KINDS:
                     tbl_k, _ = _bior_coeffs(
                         tables_jax[k, 0],
                         tables_jax[k, 1],
@@ -2158,10 +2159,10 @@ def fss_multi_lut_and_lt(
             y_list.append(y_k)
 
         y_raw_all = jnp.stack(y_list, axis=0).reshape((K,) + x.size())
-        if kind == "bior":
+        if kind in _FIRST_ORDER_KINDS:
             _lut_shift_mode()
             f = int(cfg.encoder.precision_bits)
-            defer = bool(getattr(cfg.encoder, "bior_defer_shift", False))
+            defer = bool(getattr(cfg.encoder, "lut_defer_shift", False))
             ys_arr = Array.from_shares(
                 y_raw_all,
                 precision=f + s_out if defer else f,
@@ -2199,9 +2200,9 @@ def fss_multi_lut_and_lt(
     xs_flat = xs.share.reshape(-1)
     n_per = int(xs_flat.size) // K
     chunk = _lut_chunk(size)
-    s_out = _bior_scale_bits(j_depth) if kind == "bior" else 0
+    s_out = _lut_scale_bits(j_depth) if kind in _FIRST_ORDER_KINDS else 0
 
-    if kind == "bior":
+    if kind in _FIRST_ORDER_KINDS:
         if cfg.encoder.lut_indexing == "sigma":
             import prix.fss as _fss
 
@@ -2283,7 +2284,7 @@ def fss_multi_lut_and_lt(
             )
         return jnp.concatenate(outs, axis=-1)
 
-    if kind == "bior":
+    if kind in _FIRST_ORDER_KINDS:
         if cfg.encoder.lut_indexing == "sigma":
             hat_lut_sh = _eval_windows(
                 lambda xo, xl, sd, cw, b, tbl: _wave_bior_tr_r1_jit(
@@ -2345,8 +2346,8 @@ def fss_multi_lut_and_lt(
         device=x.device,
         ptype=Ptype.arithmetic,
     )
-    if kind == "bior":
-        ys_arr = _bior_final_shift(
+    if kind in _FIRST_ORDER_KINDS:
+        ys_arr = _lut_final_shift(
             hat_lut, bvr_sh_lut, s_out, is_rank0, shape_xs, xs.device
         )
     else:

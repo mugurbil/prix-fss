@@ -1,6 +1,6 @@
 # AGENTS.md
 
-PriX (`prix-jax` on PyPI) runs Transformers under secure multi-party computation (MPC) in JAX/XLA, with one API over many published protocols (`mode=`). It is a research prototype with a companion paper, so **security claims and reported numbers matter as much as the code**.
+PriX (`prix-jax`, unpublished pre-release) runs Transformers under secure multi-party computation (MPC) in JAX/XLA, with one API over many published protocols (`mode=`). It is a research prototype with a companion paper, so **security claims and reported numbers matter as much as the code**. Because the software is not yet published, **do not add backward-compatibility aliases, deprecated config keys, or legacy fallback shims**—update callers and tests directly when renaming or cleaning up APIs and configuration keys.
 
 Read before changing the matching area: `docs/security.md` (threat model, dealers, PRGs), `docs/modes_and_configuration.md` (presets, config keys, valid input ranges), `docs/provenance.md` (benchmark rules).
 
@@ -57,7 +57,7 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 ## Configuration
 
 - Each preset is deep-merged onto `default.yaml`, which holds every key's base value and is not a mode; names map to files in `PrixConfig._PRESET_FILES`, and no mode means `fss` (`PrixConfig.DEFAULT_MODE`). `sigma`, `curl`, `wave`, `shaft` and `crypten` hold PriX's settings for each protocol family, with interactive truncation; `fss` is PriX's own. Presets without FSS compare with the GMW circuit (`prix.circuit`). `puma` and the paper configurations are variants in `benchmarks/variants_ablation.py`, and HE linear layers are the `mpc.he_linear` switch, not presets.
-- A new preset needs a `_PRESET_FILES` entry, a file in `prix/config/`, and an entry in every mode list that `tests/test_numerics.py::TestPresetLists` checks. Every preset must set `encoder.wavelet_method` explicitly.
+- A new preset needs a `_PRESET_FILES` entry, a file in `prix/config/`, and an entry in every mode list that `tests/test_numerics.py::TestPresetLists` checks. First-order table methods are distinct: `spline_lut*` (`lut_size_bits`) builds per-bin Chebyshev-node minimax lines, while `bior*` (`bior_size_bits`) builds PyWavelets `bior2.2` (`bior(5,3)`) wavelet coefficients.
 - A preset holds only its mode's `encoder` settings, methods, the parameters those methods read (even when equal to the default) and `mpc` protocol settings; `tests/test_numerics.py` enforces this with a method-to-keys table, which a new method must extend. Other values come from `default.yaml`, so an override that switches `method` on a preset must also set that method's sizes.
 - A new config key belongs in `docs/modes_and_configuration.md`. In a session, `set_mode` deliberately keeps `dealer` and `simulated_dealer`.
 
@@ -92,6 +92,7 @@ Do not weaken these for convenience, including in tests or benchmarks:
 
 ## Change checklist
 
+- **No backward-compatibility shims.** PriX is unpublished: remove old names cleanly rather than keeping aliases or fallback code paths.
 - Add a regression test. Exercise every affected mode with `prix.run(fn, world_size=2, mode=...)`, under the default `online` dealer and, where relevant, opted-in `simulated`.
 - Update `docs/` for API or config changes. Version bumps touch both `pyproject.toml` and `prix/__init__.py`; the publish workflow requires both to match the tag.
 - External PRs are for substantial, pre-discussed contributions; small fixes go through issues (`CONTRIBUTING.md`).

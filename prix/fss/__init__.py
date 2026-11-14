@@ -129,9 +129,9 @@ from prix.fss.truncation import dcf_eval_arith_jit
 from prix.fss.truncation import dcf_gen_arith_jit
 from prix.fss.truncation import sigma_ars_trunc
 from prix.fss.truncation import sigma_tr_trunc
-from prix.fss.wave import _bior_final_shift
 from prix.fss.wave import _bior_inner_products
 from prix.fss.wave import _lut_chunk
+from prix.fss.wave import _lut_final_shift
 from prix.fss.wave import _lut_shift_mode
 from prix.fss.wave import _map_chunks
 from prix.fss.wave import _tfp_gated_wave_key_jit

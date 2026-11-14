@@ -15,10 +15,13 @@ import numpy as np
 
 import prix
 from prix import ringprobe
+from prix.approximations.dispatch import _FIRST_ORDER_LUT_METHODS
+from prix.approximations.dispatch import _LUT_METHODS
 from prix.approximations.dispatch import _eval_bior_lut
 from prix.approximations.dispatch import _eval_haar_lut
 from prix.approximations.dispatch import _float_kmax
 from prix.approximations.dispatch import _fss_spline_wave_active
+from prix.approximations.dispatch import _lut_size_bits
 from prix.approximations.dispatch import _msb_onehot_normalize
 from prix.approximations.dispatch import _mul_pow2_factor
 from prix.approximations.dispatch import _onehot_combine
@@ -104,18 +107,14 @@ def _nexp_lut(self, method):
                 c, luts.get_lut("nexp_high", self.device), size_bits
             )
         return t0 * t1
-    elif method in ("haar", "bior"):
+    elif method in _LUT_METHODS:
         width = float(2**cfg.functions.exp.lut_max_bits)
         truncation = (
             cfg.functions.exp.lut_max_bits
             + cfg.encoder.precision_bits
-            - (
-                cfg.functions.exp.bior_size_bits
-                if method == "bior"
-                else cfg.functions.exp.haar_size_bits
-            )
+            - _lut_size_bits(cfg.functions.exp, method)
         )
-        if _fss_spline_wave_active():
+        if _fss_spline_wave_active(method):
             return fss.fss_gated_lut(
                 self,
                 width,
@@ -125,7 +124,11 @@ def _nexp_lut(self, method):
                 gate_mode="lt_mul",
             )
         check = self < width
-        lut_fn = _eval_bior_lut if method == "bior" else _eval_haar_lut
+        lut_fn = (
+            _eval_bior_lut
+            if method in _FIRST_ORDER_LUT_METHODS
+            else _eval_haar_lut
+        )
         lut = lut_fn(
             self, luts.get_lut(f"nexp_{method}", self.device), truncation
         )
@@ -167,7 +170,7 @@ def exp(self):
         w = float(2 ** int(fcfg.spline_input_bits))
         ringprobe.record_range("exp.fusefss", self, -w, 0.0)
         return spline.spline_gate(self, "exp", spline.params_from_cfg(fcfg))
-    if method in ("split", "haar", "bior"):
+    if method in ("split", "haar", "bior", "spline_lut"):
         if cfg.functions.exp.all_neg:
             return _nexp_lut(-self, method)
         if method == "split":
@@ -176,24 +179,19 @@ def exp(self):
         ringprobe.record_range(f"exp.{method}", self, -w, w)
         luts = LookupTables(self.device)
         shifted = self + (2**cfg.functions.exp.lut_max_bits)
-        if method == "haar":
-            truncation = (
-                cfg.functions.exp.lut_max_bits
-                + cfg.encoder.precision_bits
-                - cfg.functions.exp.haar_size_bits
-            )
-            return _eval_haar_lut(
-                shifted, luts.get_lut("exp_haar", self.device), truncation
-            )
-        elif method == "bior":
-            truncation = (
-                cfg.functions.exp.lut_max_bits
-                + cfg.encoder.precision_bits
-                - cfg.functions.exp.bior_size_bits
-            )
-            return _eval_bior_lut(
-                shifted, luts.get_lut("exp_bior", self.device), truncation
-            )
+        truncation = (
+            cfg.functions.exp.lut_max_bits
+            + cfg.encoder.precision_bits
+            - _lut_size_bits(cfg.functions.exp, method)
+        )
+        lut_fn = (
+            _eval_bior_lut
+            if method in _FIRST_ORDER_LUT_METHODS
+            else _eval_haar_lut
+        )
+        return lut_fn(
+            shifted, luts.get_lut(f"exp_{method}", self.device), truncation
+        )
     elif method == "limit":
         iters = cfg.functions.exp.iterations
         result = 1 + self.div(2**iters)
@@ -260,7 +258,7 @@ def log(self, input_in_01=False, at_least_one=False):
     """
     ge1 = "_ge1" if at_least_one else ""
     if input_in_01:
-        factor = 32 if cfg.functions.log.method in ("haar", "bior") else 100
+        factor = 32 if cfg.functions.log.method in _LUT_METHODS else 100
         return log(self.mul(factor)) - math.log(factor)
 
     iterations = cfg.functions.log.iterations
@@ -268,7 +266,7 @@ def log(self, input_in_01=False, at_least_one=False):
     order = cfg.functions.log.order
     method = cfg.functions.log.method
 
-    if method in ("haar", "bior"):
+    if method in _LUT_METHODS:
         ringprobe.record_range(
             f"log.{method}",
             self,
@@ -276,28 +274,21 @@ def log(self, input_in_01=False, at_least_one=False):
             float(2**cfg.functions.log.lut_max_bits),
         )
         luts = LookupTables(self.device)
-        if method == "haar":
-            log_truncation = (
-                cfg.functions.log.lut_max_bits
-                + cfg.encoder.precision_bits
-                - cfg.functions.log.haar_size_bits
-            )
-            return _eval_haar_lut(
-                self,
-                luts.get_lut(f"log_haar{ge1}", self.device),
-                log_truncation,
-            )
-        elif method == "bior":
-            log_truncation = (
-                cfg.functions.log.lut_max_bits
-                + cfg.encoder.precision_bits
-                - cfg.functions.log.bior_size_bits
-            )
-            return _eval_bior_lut(
-                self,
-                luts.get_lut(f"log_bior{ge1}", self.device),
-                log_truncation,
-            )
+        log_truncation = (
+            cfg.functions.log.lut_max_bits
+            + cfg.encoder.precision_bits
+            - _lut_size_bits(cfg.functions.log, method)
+        )
+        lut_fn = (
+            _eval_bior_lut
+            if method in _FIRST_ORDER_LUT_METHODS
+            else _eval_haar_lut
+        )
+        return lut_fn(
+            self,
+            luts.get_lut(f"log_{method}{ge1}", self.device),
+            log_truncation,
+        )
     elif method == "iter":
         term1 = self.div(120)
         term2 = exp(self.mul(2).add(1.0).neg()).mul(20)
@@ -361,7 +352,7 @@ def reciprocal(self, input_in_01=False, at_least_one=False):
         with cfg.temp_override(pos_override):
             return sgn * reciprocal(pos)
 
-    if method in ("haar", "bior"):
+    if method in _LUT_METHODS:
         ringprobe.record_range(
             f"reciprocal.{method}",
             self,
@@ -369,28 +360,21 @@ def reciprocal(self, input_in_01=False, at_least_one=False):
             float(2**cfg.functions.reciprocal.lut_max_bits),
         )
         luts = LookupTables(self.device)
-        if method == "haar":
-            reciprocal_truncation = (
-                cfg.functions.reciprocal.lut_max_bits
-                + cfg.encoder.precision_bits
-                - cfg.functions.reciprocal.haar_size_bits
-            )
-            return _eval_haar_lut(
-                self,
-                luts.get_lut(f"reciprocal_haar{ge1}", self.device),
-                reciprocal_truncation,
-            )
-        elif method == "bior":
-            reciprocal_truncation = (
-                cfg.functions.reciprocal.lut_max_bits
-                + cfg.encoder.precision_bits
-                - cfg.functions.reciprocal.bior_size_bits
-            )
-            return _eval_bior_lut(
-                self,
-                luts.get_lut(f"reciprocal_bior{ge1}", self.device),
-                reciprocal_truncation,
-            )
+        reciprocal_truncation = (
+            cfg.functions.reciprocal.lut_max_bits
+            + cfg.encoder.precision_bits
+            - _lut_size_bits(cfg.functions.reciprocal, method)
+        )
+        lut_fn = (
+            _eval_bior_lut
+            if method in _FIRST_ORDER_LUT_METHODS
+            else _eval_haar_lut
+        )
+        return lut_fn(
+            self,
+            luts.get_lut(f"reciprocal_{method}{ge1}", self.device),
+            reciprocal_truncation,
+        )
     elif method == "fusefss":
         from prix.fss import spline
 
@@ -438,12 +422,12 @@ def _range_ext_inv_sqrt(self, kind):
         )
     scales = sorted(set(int(e) for e in icfg.range_scales))
     max_bits = int(icfg.lut_max_bits)
-    size_bits = int(
-        icfg.bior_size_bits if kind == "bior" else icfg.haar_size_bits
-    )
+    size_bits = _lut_size_bits(icfg, kind)
     truncation = max_bits + f - size_bits
-    evaluate = _eval_bior_lut if kind == "bior" else _eval_haar_lut
-    prefix = "inv_sqrt_bior_s" if kind == "bior" else "inv_sqrt_haar_s"
+    evaluate = (
+        _eval_bior_lut if kind in _FIRST_ORDER_LUT_METHODS else _eval_haar_lut
+    )
+    prefix = f"inv_sqrt_{kind}_s"
     saturate = bool(getattr(icfg, "saturate", True))
     ringprobe.record_range(
         f"inv_sqrt.{kind}_scaled",
@@ -471,7 +455,7 @@ def _range_ext_inv_sqrt(self, kind):
     if saturate:
         cmp_thresholds += [x_hi, 2.0 ** (-f)]
 
-    if _fss_spline_wave_active() and all(
+    if _fss_spline_wave_active(kind) and all(
         int(truncation) >= int(e) for e in scales
     ):
         j_depths = [int(truncation) - int(e) for e in scales]
@@ -564,12 +548,14 @@ def inv_sqrt(self):
         "haar_scaled",
         "bior",
         "bior_scaled",
+        "spline_lut",
+        "spline_lut_scaled",
         "tailored_haar",
     ):
         luts = LookupTables(self.device)
-        if method == "haar":
+        if method in _LUT_METHODS:
             ringprobe.record_range(
-                "inv_sqrt.haar",
+                f"inv_sqrt.{method}",
                 self,
                 2.0 ** (-int(cfg.encoder.precision_bits)),
                 float(2**cfg.functions.inv_sqrt.lut_max_bits),
@@ -577,30 +563,24 @@ def inv_sqrt(self):
             truncation = (
                 cfg.functions.inv_sqrt.lut_max_bits
                 + cfg.encoder.precision_bits
-                - cfg.functions.inv_sqrt.haar_size_bits
+                - _lut_size_bits(cfg.functions.inv_sqrt, method)
             )
-            return _eval_haar_lut(
-                self, luts.get_lut("inv_sqrt_haar", self.device), truncation
+            lut_fn = (
+                _eval_bior_lut
+                if method in _FIRST_ORDER_LUT_METHODS
+                else _eval_haar_lut
+            )
+            return lut_fn(
+                self,
+                luts.get_lut(f"inv_sqrt_{method}", self.device),
+                truncation,
             )
         elif method == "haar_scaled":
             return _range_ext_inv_sqrt(self, "haar")
-        elif method == "bior":
-            ringprobe.record_range(
-                "inv_sqrt.bior",
-                self,
-                2.0 ** (-int(cfg.encoder.precision_bits)),
-                float(2**cfg.functions.inv_sqrt.lut_max_bits),
-            )
-            truncation = (
-                cfg.functions.inv_sqrt.lut_max_bits
-                + cfg.encoder.precision_bits
-                - cfg.functions.inv_sqrt.bior_size_bits
-            )
-            return _eval_bior_lut(
-                self, luts.get_lut("inv_sqrt_bior", self.device), truncation
-            )
         elif method == "bior_scaled":
             return _range_ext_inv_sqrt(self, "bior")
+        elif method == "spline_lut_scaled":
+            return _range_ext_inv_sqrt(self, "spline_lut")
         elif method == "tailored_haar":
             icfg = cfg.functions.inv_sqrt
             f = int(cfg.encoder.precision_bits)
@@ -683,7 +663,7 @@ def sqrt(self):
     """Computes the square root of the input."""
     method = cfg.functions.sqrt.method
 
-    if method in ("haar", "bior"):
+    if method in _LUT_METHODS:
         ringprobe.record_range(
             f"sqrt.{method}",
             self,
@@ -691,24 +671,19 @@ def sqrt(self):
             float(2**cfg.functions.sqrt.lut_max_bits),
         )
         luts = LookupTables(self.device)
-        if method == "haar":
-            truncation = (
-                cfg.functions.sqrt.lut_max_bits
-                + cfg.encoder.precision_bits
-                - cfg.functions.sqrt.haar_size_bits
-            )
-            return _eval_haar_lut(
-                self, luts.get_lut("sqrt_haar", self.device), truncation
-            )
-        elif method == "bior":
-            truncation = (
-                cfg.functions.sqrt.lut_max_bits
-                + cfg.encoder.precision_bits
-                - cfg.functions.sqrt.bior_size_bits
-            )
-            return _eval_bior_lut(
-                self, luts.get_lut("sqrt_bior", self.device), truncation
-            )
+        truncation = (
+            cfg.functions.sqrt.lut_max_bits
+            + cfg.encoder.precision_bits
+            - _lut_size_bits(cfg.functions.sqrt, method)
+        )
+        lut_fn = (
+            _eval_bior_lut
+            if method in _FIRST_ORDER_LUT_METHODS
+            else _eval_haar_lut
+        )
+        return lut_fn(
+            self, luts.get_lut(f"sqrt_{method}", self.device), truncation
+        )
     elif method == "NR":
         with cfg.temp_override({"functions.inv_sqrt.method": "NR"}):
             return inv_sqrt(self).mul(self)
@@ -738,67 +713,51 @@ def _eix(self):
 def cossin(self):
     """Computes cosine and sine of input."""
     method = cfg.functions.trigonometry.method
-    if method in ("haar", "bior"):
+    if method in _LUT_METHODS:
         luts = LookupTables(self.device)
         sgn = self.sign()
         x = sgn * self
         x = x * (1.0 / (2 * np.pi))
         x = x.mod(2**cfg.encoder.precision_bits)
-        if method == "haar":
-            trig_truncation = (
-                cfg.encoder.precision_bits
-                - cfg.functions.trigonometry.haar_size_bits
-            )
-            cos_val = _eval_haar_lut(
-                x, luts.get_lut("cos_haar", self.device), trig_truncation
-            )
-            sin_val = _eval_haar_lut(
-                x, luts.get_lut("sin_haar", self.device), trig_truncation
-            )
-        elif method == "bior":
-            trig_truncation = (
-                cfg.encoder.precision_bits
-                - cfg.functions.trigonometry.bior_size_bits
-            )
-            cos_val = _eval_bior_lut(
-                x, luts.get_lut("cos_bior", self.device), trig_truncation
-            )
-            sin_val = _eval_bior_lut(
-                x, luts.get_lut("sin_bior", self.device), trig_truncation
-            )
+        trig_truncation = cfg.encoder.precision_bits - _lut_size_bits(
+            cfg.functions.trigonometry, method
+        )
+        lut_fn = (
+            _eval_bior_lut
+            if method in _FIRST_ORDER_LUT_METHODS
+            else _eval_haar_lut
+        )
+        cos_val = lut_fn(
+            x, luts.get_lut(f"cos_{method}", self.device), trig_truncation
+        )
+        sin_val = lut_fn(
+            x, luts.get_lut(f"sin_{method}", self.device), trig_truncation
+        )
         sin_val = sgn * sin_val
         return cos_val, sin_val
-    elif method in ("haar-lut-only", "bior-lut-only"):
+    elif method in ("haar-lut-only", "bior-lut-only", "spline_lut-lut-only"):
+        kind = method[: -len("-lut-only")]
         w = float(2**cfg.functions.trigonometry.lut_max_bits)
         ringprobe.record_range(f"cossin.{method}", self, -w, w)
         luts = LookupTables(self.device)
         x = self + (2**cfg.functions.trigonometry.lut_max_bits)
-        if method == "haar-lut-only":
-            truncation = (
-                cfg.functions.trigonometry.lut_max_bits
-                + cfg.encoder.precision_bits
-                - cfg.functions.trigonometry.haar_size_bits
-            )
-            cos_val = _eval_haar_lut(
-                x, luts.get_lut("cos_haar_lut_only", self.device), truncation
-            )
-            sin_val = _eval_haar_lut(
-                x, luts.get_lut("sin_haar_lut_only", self.device), truncation
-            )
-            return cos_val, sin_val
-        elif method == "bior-lut-only":
-            truncation = (
-                cfg.functions.trigonometry.lut_max_bits
-                + cfg.encoder.precision_bits
-                - cfg.functions.trigonometry.bior_size_bits
-            )
-            cos_val = _eval_bior_lut(
-                x, luts.get_lut("cos_bior_lut_only", self.device), truncation
-            )
-            sin_val = _eval_bior_lut(
-                x, luts.get_lut("sin_bior_lut_only", self.device), truncation
-            )
-            return cos_val, sin_val
+        truncation = (
+            cfg.functions.trigonometry.lut_max_bits
+            + cfg.encoder.precision_bits
+            - _lut_size_bits(cfg.functions.trigonometry, kind)
+        )
+        lut_fn = (
+            _eval_bior_lut
+            if kind in _FIRST_ORDER_LUT_METHODS
+            else _eval_haar_lut
+        )
+        cos_val = lut_fn(
+            x, luts.get_lut(f"cos_{kind}_lut_only", self.device), truncation
+        )
+        sin_val = lut_fn(
+            x, luts.get_lut(f"sin_{kind}_lut_only", self.device), truncation
+        )
+        return cos_val, sin_val
     elif method == "NR":
         return self._eix()
     else:

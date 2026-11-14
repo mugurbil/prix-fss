@@ -5,11 +5,13 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Wavelet look-up tables (Haar / bior(5,3)) for PriX's nonlinearities.
+"""Piecewise-constant and piecewise-linear lookup tables for nonlinearities.
 
 `LookupTables` builds, caches (in memory and on disk) and serves the
-fixed-point tables that the LUT-based modes (`default`, `fss`, `curl`,
-`wave`, `sigma`, `fusefss`) evaluate with FSS or one-hot protocols. Tables are
+fixed-point tables that the LUT-based modes (`fss`, `curl`, `wave`, `sigma`,
+`fusefss`) evaluate with FSS or one-hot protocols: 0th-order Haar/step tables,
+1st-order PyWavelets `bior(5,3)` wavelet tables (`bior`), and PriX's 1st-order
+Chebyshev-node minimax linear spline tables (`spline_lut`). Tables are
 regenerated lazily from the current `prix.cfg` whenever the configured domain
 (`lut_max_bits`), resolution (`*_size_bits`) or `precision_bits` change.
 """
@@ -81,57 +83,81 @@ class LookupTables:
         {
             "exp_haar",
             "exp_bior",
+            "exp_spline_lut",
             "nexp_low",
             "nexp_high",
             "nexp_haar",
             "nexp_bior",
+            "nexp_spline_lut",
             "log_haar",
             "log_bior",
+            "log_spline_lut",
             "reciprocal_haar",
             "reciprocal_bior",
+            "reciprocal_spline_lut",
             "reciprocal_haar_ge1",
             "reciprocal_bior_ge1",
+            "reciprocal_spline_lut_ge1",
             "log_haar_ge1",
             "log_bior_ge1",
+            "log_spline_lut_ge1",
             "sqrt_haar",
             "sqrt_bior",
+            "sqrt_spline_lut",
             "inv_sqrt_haar",
             "inv_sqrt_bior",
+            "inv_sqrt_spline_lut",
             "inv_sqrt_tailored_haar_0",
             "inv_sqrt_tailored_haar_1",
             "inv_sqrt_float",
             "sin_haar",
             "sin_bior",
+            "sin_spline_lut",
             "sin_haar_lut_only",
             "sin_bior_lut_only",
+            "sin_spline_lut_lut_only",
             "cos_haar",
             "cos_bior",
+            "cos_spline_lut",
             "cos_haar_lut_only",
             "cos_bior_lut_only",
+            "cos_spline_lut_lut_only",
             "sigmoid_haar",
             "sigmoid_bior",
+            "sigmoid_spline_lut",
             "sigmoid_haar_lut_only",
             "sigmoid_bior_lut_only",
+            "sigmoid_spline_lut_lut_only",
             "tanh_haar",
             "tanh_bior",
+            "tanh_spline_lut",
             "tanh_haar_lut_only",
             "tanh_bior_lut_only",
+            "tanh_spline_lut_lut_only",
             "erf_haar",
             "erf_bior",
+            "erf_spline_lut",
             "erf_haar_lut_only",
             "erf_bior_lut_only",
+            "erf_spline_lut_lut_only",
             "gelu_haar",
             "gelu_bior",
+            "gelu_spline_lut",
             "gelu_haar_sym",
             "gelu_bior_sym",
+            "gelu_spline_lut_sym",
             "gelu_haar_lut_only",
             "gelu_bior_lut_only",
+            "gelu_spline_lut_lut_only",
             "silu_haar",
             "silu_bior",
+            "silu_spline_lut",
             "silu_haar_sym",
             "silu_bior_sym",
+            "silu_spline_lut_sym",
             "silu_haar_lut_only",
             "silu_bior_lut_only",
+            "silu_spline_lut_lut_only",
         }
     )
 
@@ -387,40 +413,10 @@ class LookupTables:
         cls._mem_cache[mem_key] = arr_i64
         dict.__setitem__(cls.LUTs, name, arr_i64)
 
-    _WAVELET_METHODS = {
-        "minimax": "minimax",
-        "spline": "minimax",
-        "pywt": "pywt",
-    }
-
     @classmethod
-    def wavelet_method(cls):
-        """Return the configured first-order table construction method.
-
-        `encoder.wavelet_method` must be set explicitly (every preset yaml
-        sets it, see tests/test_numerics.py):
-          pywt: bior2.2 approximation coefficients from PyWavelets' filter bank
-          minimax / spline: PriX's per-bin line through two Chebyshev nodes
-        It does not depend on `lut_indexing`.
-        """
-        val = getattr(cfg.encoder, "wavelet_method", None)
-        if val is None:
-            raise ValueError(
-                "encoder.wavelet_method is not set: choose 'pywt' (PyWavelets "
-                "bior2.2, Curl / Wave) or 'minimax' (PriX Chebyshev-node "
-                "splines) explicitly in the preset or overrides"
-            )
-        key = str(val).lower()
-        if key not in cls._WAVELET_METHODS:
-            raise ValueError(
-                "encoder.wavelet_method must be one of "
-                f"{sorted(cls._WAVELET_METHODS)}, got {val!r}"
-            )
-        return cls._WAVELET_METHODS[key]
-
-    @classmethod
-    def generate_bior(
+    def _build_first_order_table(
         cls,
+        kind,
         max_bits,
         lut_bits,
         function,
@@ -431,14 +427,14 @@ class LookupTables:
     ):
         """Generate a (2, 2^lut_bits) first-order LUT at scale 2^(f + j).
 
-        Here j = max_bits + f - lut_bits. `endpoint=True` stores the line
-        through (x_k, f(x_k)) and (x_k + h, f(x_k + h)) (exact at the knots),
-        used where every input lies on a knot (`_inv_sqrt_window_endpoint`).
+        `kind` is `"bior"` (PyWavelets `bior2.2` / `bior(5,3)` filter-bank
+        coefficients) or `"spline_lut"` (per-bin line through two Chebyshev
+        nodes). `endpoint=True` stores the line through `(x_k, f(x_k))` and
+        `(x_k + h, f(x_k + h))` (exact at knots, `_inv_sqrt_window_endpoint`).
         """
-        wavelet_method = "endpoint" if endpoint else cls.wavelet_method()
+        build_kind = "endpoint" if endpoint else kind
         mem_key = (
-            "bior",
-            wavelet_method,
+            build_kind,
             name,
             int(cfg.encoder.precision_bits),
             int(max_bits),
@@ -453,7 +449,7 @@ class LookupTables:
         cpath = None
         try:
             cpath = cls._cache_path(
-                f"bior_{wavelet_method}",
+                build_kind,
                 name,
                 max_bits,
                 lut_bits,
@@ -473,7 +469,7 @@ class LookupTables:
         scale = 2**cfg.encoder.precision_bits
         max_element = 2**max_bits
         depth = max_bits + cfg.encoder.precision_bits - lut_bits
-        if wavelet_method == "endpoint":
+        if build_kind == "endpoint":
             num_intervals = 2 ** (int(lut_bits) + int(bool(negative_values)))
             h = (
                 (2.0 * max_element) / float(num_intervals)
@@ -490,7 +486,7 @@ class LookupTables:
                 )  # bin 0: f(0) may be singular; use a flat bin
             coeffs = np.stack([function(x0), function(x1)], axis=0)
             arr_np = cls._to_int64_np(coeffs * scale * (2**depth))
-        elif wavelet_method == "minimax":
+        elif build_kind == "spline_lut":
             num_intervals = 2 ** (int(lut_bits) + int(bool(negative_values)))
             h = (
                 (2.0 * max_element) / float(num_intervals)
@@ -574,11 +570,57 @@ class LookupTables:
         dict.__setitem__(cls.LUTs, name, arr_i64)
 
     @classmethod
-    def _inv_sqrt_window_endpoint(cls, e):
+    def generate_bior(
+        cls,
+        max_bits,
+        lut_bits,
+        function,
+        name,
+        negative_values=False,
+        device=None,
+        endpoint=False,
+    ):
+        """Generate a (2, 2^lut_bits) PyWavelets bior2.2 wavelet LUT."""
+        cls._build_first_order_table(
+            "bior",
+            max_bits,
+            lut_bits,
+            function,
+            name,
+            negative_values=negative_values,
+            device=device,
+            endpoint=endpoint,
+        )
+
+    @classmethod
+    def generate_spline_lut(
+        cls,
+        max_bits,
+        lut_bits,
+        function,
+        name,
+        negative_values=False,
+        device=None,
+        endpoint=False,
+    ):
+        """Generate a (2, 2^lut_bits) Chebyshev-node minimax spline LUT."""
+        cls._build_first_order_table(
+            "spline_lut",
+            max_bits,
+            lut_bits,
+            function,
+            name,
+            negative_values=negative_values,
+            device=device,
+            endpoint=endpoint,
+        )
+
+    @classmethod
+    def _inv_sqrt_window_endpoint(cls, e, size_bits=None):
         """Return True if every input of range window `e` lies on a table knot.
 
         v = x * 2^e has resolution 2^(e - f), a multiple of the knot spacing
-        h = 2^(lut_max_bits - bior_size_bits) (the e = 20 window of `default`:
+        h = 2^(lut_max_bits - size_bits) (the e = 20 window of `default`:
         2^4 = h = 16). The interpolation offset is then always 0, so a
         first-order table returns its left coefficient c0; an endpoint table
         (c0 = f(x_k)) is exact there, while a Chebyshev-node line has error
@@ -588,8 +630,14 @@ class LookupTables:
         icfg = cfg.functions.inv_sqrt
         if not bool(getattr(icfg, "window_endpoint_tables", True)):
             return False
+        if size_bits is None:
+            size_bits = (
+                icfg.lut_size_bits
+                if str(getattr(icfg, "method", "")).startswith("spline_lut")
+                else icfg.bior_size_bits
+            )
         f = int(cfg.encoder.precision_bits)
-        h_bits = int(icfg.lut_max_bits) - int(icfg.bior_size_bits)
+        h_bits = int(icfg.lut_max_bits) - int(size_bits)
         return int(e) - f >= h_bits
 
     @classmethod
@@ -624,6 +672,7 @@ class LookupTables:
         return (
             name in cls._BUILTIN_LUT_NAMES
             or name.startswith("inv_sqrt_bior_s")
+            or name.startswith("inv_sqrt_spline_lut_s")
             or name.startswith("inv_sqrt_haar_s")
         )
 
@@ -681,6 +730,15 @@ class LookupTables:
                 negative_values=True,
                 device=device,
             )
+        elif name == "exp_spline_lut":
+            cls.generate_spline_lut(
+                cfg.functions.exp.lut_max_bits,
+                cfg.functions.exp.lut_size_bits,
+                np.exp,
+                "exp_spline_lut",
+                negative_values=True,
+                device=device,
+            )
         elif name in ("nexp_low", "nexp_high"):
             size = int(cfg.functions.exp.neg_lut_size)
             mem_key = (
@@ -716,6 +774,14 @@ class LookupTables:
                 "nexp_bior",
                 device=device,
             )
+        elif name == "nexp_spline_lut":
+            cls.generate_spline_lut(
+                cfg.functions.exp.lut_max_bits,
+                cfg.functions.exp.lut_size_bits,
+                lambda x: np.exp(-x),
+                "nexp_spline_lut",
+                device=device,
+            )
         elif name in ("log_haar", "log_haar_ge1"):
             cls.generate_haar(
                 cfg.functions.log.lut_max_bits,
@@ -728,6 +794,14 @@ class LookupTables:
             cls.generate_bior(
                 cfg.functions.log.lut_max_bits,
                 cfg.functions.log.bior_size_bits,
+                _log_ge1 if name.endswith("_ge1") else np.log,
+                name,
+                device=device,
+            )
+        elif name in ("log_spline_lut", "log_spline_lut_ge1"):
+            cls.generate_spline_lut(
+                cfg.functions.log.lut_max_bits,
+                cfg.functions.log.lut_size_bits,
                 _log_ge1 if name.endswith("_ge1") else np.log,
                 name,
                 device=device,
@@ -748,6 +822,14 @@ class LookupTables:
                 name,
                 device=device,
             )
+        elif name in ("reciprocal_spline_lut", "reciprocal_spline_lut_ge1"):
+            cls.generate_spline_lut(
+                cfg.functions.reciprocal.lut_max_bits,
+                cfg.functions.reciprocal.lut_size_bits,
+                _reciprocal_ge1 if name.endswith("_ge1") else np.reciprocal,
+                name,
+                device=device,
+            )
         elif name == "sqrt_haar":
             cls.generate_haar(
                 cfg.functions.sqrt.lut_max_bits,
@@ -762,6 +844,14 @@ class LookupTables:
                 cfg.functions.sqrt.bior_size_bits,
                 np.sqrt,
                 "sqrt_bior",
+                device=device,
+            )
+        elif name == "sqrt_spline_lut":
+            cls.generate_spline_lut(
+                cfg.functions.sqrt.lut_max_bits,
+                cfg.functions.sqrt.lut_size_bits,
+                np.sqrt,
+                "sqrt_spline_lut",
                 device=device,
             )
         elif name == "inv_sqrt_haar":
@@ -796,6 +886,14 @@ class LookupTables:
                 "inv_sqrt_bior",
                 device=device,
             )
+        elif name == "inv_sqrt_spline_lut":
+            cls.generate_spline_lut(
+                cfg.functions.inv_sqrt.lut_max_bits,
+                cfg.functions.inv_sqrt.lut_size_bits,
+                lambda x: np.reciprocal(np.sqrt(x)),
+                "inv_sqrt_spline_lut",
+                device=device,
+            )
         elif name.startswith("inv_sqrt_bior_s"):
             # Window table for the range-extended inv_sqrt:
             # T_e(v) = 2^(e/2) * v^(-1/2), so that x^(-1/2) = T_e(2^e x).
@@ -809,7 +907,23 @@ class LookupTables:
                 ),
                 name,
                 device=device,
-                endpoint=cls._inv_sqrt_window_endpoint(e),
+                endpoint=cls._inv_sqrt_window_endpoint(
+                    e, cfg.functions.inv_sqrt.bior_size_bits
+                ),
+            )
+        elif name.startswith("inv_sqrt_spline_lut_s"):
+            e = int(name[len("inv_sqrt_spline_lut_s") :])
+            cls.generate_spline_lut(
+                cfg.functions.inv_sqrt.lut_max_bits,
+                cfg.functions.inv_sqrt.lut_size_bits,
+                lambda x, _k=float(2 ** (e / 2)): (
+                    _k * np.reciprocal(np.sqrt(x))
+                ),
+                name,
+                device=device,
+                endpoint=cls._inv_sqrt_window_endpoint(
+                    e, cfg.functions.inv_sqrt.lut_size_bits
+                ),
             )
         elif name == "inv_sqrt_float":
             cls._generate_float_lut(
@@ -848,6 +962,14 @@ class LookupTables:
                 "sin_bior",
                 device=device,
             )
+        elif name == "sin_spline_lut":
+            cls.generate_spline_lut(
+                0,
+                cfg.functions.trigonometry.lut_size_bits,
+                lambda x: np.sin(x * np.pi * 2),
+                "sin_spline_lut",
+                device=device,
+            )
         elif name == "sin_haar_lut_only":
             cls.generate_haar(
                 cfg.functions.trigonometry.lut_max_bits,
@@ -866,6 +988,15 @@ class LookupTables:
                 negative_values=True,
                 device=device,
             )
+        elif name == "sin_spline_lut_lut_only":
+            cls.generate_spline_lut(
+                cfg.functions.trigonometry.lut_max_bits,
+                cfg.functions.trigonometry.lut_size_bits,
+                lambda x: np.sin(x * np.pi * 2),
+                "sin_spline_lut_lut_only",
+                negative_values=True,
+                device=device,
+            )
         elif name == "cos_haar":
             cls.generate_haar(
                 0,
@@ -880,6 +1011,14 @@ class LookupTables:
                 cfg.functions.trigonometry.bior_size_bits,
                 lambda x: np.cos(x * np.pi * 2),
                 "cos_bior",
+                device=device,
+            )
+        elif name == "cos_spline_lut":
+            cls.generate_spline_lut(
+                0,
+                cfg.functions.trigonometry.lut_size_bits,
+                lambda x: np.cos(x * np.pi * 2),
+                "cos_spline_lut",
                 device=device,
             )
         elif name == "cos_haar_lut_only":
@@ -900,6 +1039,15 @@ class LookupTables:
                 negative_values=True,
                 device=device,
             )
+        elif name == "cos_spline_lut_lut_only":
+            cls.generate_spline_lut(
+                cfg.functions.trigonometry.lut_max_bits,
+                cfg.functions.trigonometry.lut_size_bits,
+                lambda x: np.cos(x * np.pi * 2),
+                "cos_spline_lut_lut_only",
+                negative_values=True,
+                device=device,
+            )
         elif name == "sigmoid_haar":
             cls.generate_haar(
                 cfg.functions.sigmoid_tanh.sigmoid_lut_max_bits,
@@ -914,6 +1062,14 @@ class LookupTables:
                 cfg.functions.sigmoid_tanh.bior_size_bits,
                 sigmoid_fn,
                 "sigmoid_bior",
+                device=device,
+            )
+        elif name == "sigmoid_spline_lut":
+            cls.generate_spline_lut(
+                cfg.functions.sigmoid_tanh.sigmoid_lut_max_bits,
+                cfg.functions.sigmoid_tanh.lut_size_bits,
+                sigmoid_fn,
+                "sigmoid_spline_lut",
                 device=device,
             )
         elif name == "sigmoid_haar_lut_only":
@@ -934,6 +1090,15 @@ class LookupTables:
                 negative_values=True,
                 device=device,
             )
+        elif name == "sigmoid_spline_lut_lut_only":
+            cls.generate_spline_lut(
+                cfg.functions.sigmoid_tanh.sigmoid_lut_max_bits,
+                cfg.functions.sigmoid_tanh.lut_size_bits,
+                sigmoid_fn,
+                "sigmoid_spline_lut_lut_only",
+                negative_values=True,
+                device=device,
+            )
         elif name == "tanh_haar":
             cls.generate_haar(
                 cfg.functions.sigmoid_tanh.tanh_lut_max_bits,
@@ -948,6 +1113,14 @@ class LookupTables:
                 cfg.functions.sigmoid_tanh.bior_size_bits,
                 np.tanh,
                 "tanh_bior",
+                device=device,
+            )
+        elif name == "tanh_spline_lut":
+            cls.generate_spline_lut(
+                cfg.functions.sigmoid_tanh.tanh_lut_max_bits,
+                cfg.functions.sigmoid_tanh.lut_size_bits,
+                np.tanh,
+                "tanh_spline_lut",
                 device=device,
             )
         elif name == "tanh_haar_lut_only":
@@ -968,6 +1141,15 @@ class LookupTables:
                 negative_values=True,
                 device=device,
             )
+        elif name == "tanh_spline_lut_lut_only":
+            cls.generate_spline_lut(
+                cfg.functions.sigmoid_tanh.tanh_lut_max_bits,
+                cfg.functions.sigmoid_tanh.lut_size_bits,
+                np.tanh,
+                "tanh_spline_lut_lut_only",
+                negative_values=True,
+                device=device,
+            )
         elif name == "erf_haar":
             cls.generate_haar(
                 cfg.functions.erf.lut_max_bits,
@@ -982,6 +1164,14 @@ class LookupTables:
                 cfg.functions.erf.bior_size_bits,
                 erf_fn,
                 "erf_bior",
+                device=device,
+            )
+        elif name == "erf_spline_lut":
+            cls.generate_spline_lut(
+                cfg.functions.erf.lut_max_bits,
+                cfg.functions.erf.lut_size_bits,
+                erf_fn,
+                "erf_spline_lut",
                 device=device,
             )
         elif name == "erf_haar_lut_only":
@@ -1002,6 +1192,15 @@ class LookupTables:
                 negative_values=True,
                 device=device,
             )
+        elif name == "erf_spline_lut_lut_only":
+            cls.generate_spline_lut(
+                cfg.functions.erf.lut_max_bits,
+                cfg.functions.erf.lut_size_bits,
+                erf_fn,
+                "erf_spline_lut_lut_only",
+                negative_values=True,
+                device=device,
+            )
         elif name == "gelu_haar":
             cls.generate_haar(
                 cfg.functions.gelu.lut_max_bits,
@@ -1016,6 +1215,14 @@ class LookupTables:
                 cfg.functions.gelu.bior_size_bits,
                 lambda x: relu_fn(x) - gelu_fn(x),
                 "gelu_bior",
+                device=device,
+            )
+        elif name == "gelu_spline_lut":
+            cls.generate_spline_lut(
+                cfg.functions.gelu.lut_max_bits,
+                cfg.functions.gelu.lut_size_bits,
+                lambda x: relu_fn(x) - gelu_fn(x),
+                "gelu_spline_lut",
                 device=device,
             )
         elif name == "gelu_haar_sym":
@@ -1033,6 +1240,15 @@ class LookupTables:
                 cfg.functions.gelu.bior_size_bits,
                 lambda x: relu_fn(x) - gelu_fn(x),
                 "gelu_bior_sym",
+                negative_values=True,
+                device=device,
+            )
+        elif name == "gelu_spline_lut_sym":
+            cls.generate_spline_lut(
+                cfg.functions.gelu.lut_max_bits,
+                cfg.functions.gelu.lut_size_bits,
+                lambda x: relu_fn(x) - gelu_fn(x),
+                "gelu_spline_lut_sym",
                 negative_values=True,
                 device=device,
             )
@@ -1054,6 +1270,15 @@ class LookupTables:
                 negative_values=True,
                 device=device,
             )
+        elif name == "gelu_spline_lut_lut_only":
+            cls.generate_spline_lut(
+                cfg.functions.gelu.lut_max_bits,
+                cfg.functions.gelu.lut_size_bits,
+                gelu_fn,
+                "gelu_spline_lut_lut_only",
+                negative_values=True,
+                device=device,
+            )
         elif name == "silu_haar":
             cls.generate_haar(
                 cfg.functions.silu.lut_max_bits,
@@ -1068,6 +1293,14 @@ class LookupTables:
                 cfg.functions.silu.bior_size_bits,
                 lambda x: relu_fn(x) - silu_fn(x),
                 "silu_bior",
+                device=device,
+            )
+        elif name == "silu_spline_lut":
+            cls.generate_spline_lut(
+                cfg.functions.silu.lut_max_bits,
+                cfg.functions.silu.lut_size_bits,
+                lambda x: relu_fn(x) - silu_fn(x),
+                "silu_spline_lut",
                 device=device,
             )
         elif name == "silu_haar_sym":
@@ -1085,6 +1318,15 @@ class LookupTables:
                 cfg.functions.silu.bior_size_bits,
                 lambda x: relu_fn(x) - silu_fn(x),
                 "silu_bior_sym",
+                negative_values=True,
+                device=device,
+            )
+        elif name == "silu_spline_lut_sym":
+            cls.generate_spline_lut(
+                cfg.functions.silu.lut_max_bits,
+                cfg.functions.silu.lut_size_bits,
+                lambda x: relu_fn(x) - silu_fn(x),
+                "silu_spline_lut_sym",
                 negative_values=True,
                 device=device,
             )
@@ -1106,6 +1348,15 @@ class LookupTables:
                 negative_values=True,
                 device=device,
             )
+        elif name == "silu_spline_lut_lut_only":
+            cls.generate_spline_lut(
+                cfg.functions.silu.lut_max_bits,
+                cfg.functions.silu.lut_size_bits,
+                silu_fn,
+                "silu_spline_lut_lut_only",
+                negative_values=True,
+                device=device,
+            )
         else:
             raise KeyError(f"Unknown LUT name: {name}")
 
@@ -1121,8 +1372,12 @@ class LookupTables:
         lut_methods = (
             "haar",
             "bior",
+            "spline_lut",
+            "bior_scaled",
+            "spline_lut_scaled",
             "haar-lut-only",
             "bior-lut-only",
+            "spline_lut-lut-only",
             "tailored_haar",
             "split",
         )
@@ -1144,7 +1399,17 @@ class LookupTables:
             cls._build_lut_by_name("erf_haar", device=device)
         if cfg.functions.gelu.method in lut_methods:
             cls._build_lut_by_name("gelu_haar", device=device)
-            cls._build_lut_by_name("gelu_bior_sym", device=device)
+            sym_name = (
+                "gelu_spline_lut_sym"
+                if str(cfg.functions.gelu.method).startswith("spline_lut")
+                else "gelu_bior_sym"
+            )
+            cls._build_lut_by_name(sym_name, device=device)
         if cfg.functions.silu.method in lut_methods:
             cls._build_lut_by_name("silu_haar", device=device)
-            cls._build_lut_by_name("silu_bior_sym", device=device)
+            sym_name = (
+                "silu_spline_lut_sym"
+                if str(cfg.functions.silu.method).startswith("spline_lut")
+                else "silu_bior_sym"
+            )
+            cls._build_lut_by_name(sym_name, device=device)

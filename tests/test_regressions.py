@@ -707,7 +707,7 @@ class TestRegressions(unittest.TestCase):
             )
 
     def test_wave_bior_deferred_shift(self):
-        # encoder.bior_defer_shift: Wave's 2 rounds / 40 B per element; the
+        # encoder.lut_defer_shift: Wave's 2 rounds / 40 B per element; the
         # >> s rides on the next product's truncation, and any other consumer
         # pays it first, so every result is at the right scale.
         from scipy.special import erf
@@ -724,8 +724,8 @@ class TestRegressions(unittest.TestCase):
                 "wave",
                 {
                     "mpc.dealer": dlr,
-                    "encoder.bior_defer_shift": True,
-                    "encoder.bior_scale_bits": 8,
+                    "encoder.lut_defer_shift": True,
+                    "encoder.lut_scale_bits": 8,
                 },
                 timeout=300,
             )
@@ -1630,7 +1630,7 @@ class TestNormPrescale(unittest.TestCase):
             (
                 "fss",
                 {
-                    "functions.inv_sqrt.method": "bior_scaled",
+                    "functions.inv_sqrt.method": "spline_lut_scaled",
                     "functions.inv_sqrt.range_scales": [12],
                 },
                 3,
@@ -1982,9 +1982,9 @@ class TestMiscFixes(unittest.TestCase):
 
 
 _EXT_LN = {
-    "functions.inv_sqrt.method": "bior_scaled",
+    "functions.inv_sqrt.method": "spline_lut_scaled",
     "functions.inv_sqrt.lut_max_bits": 16,
-    "functions.inv_sqrt.bior_size_bits": 12,
+    "functions.inv_sqrt.lut_size_bits": 12,
     "functions.inv_sqrt.range_scales": [24, 16, 8, 0],
     "encoder.lut_indexing": "egk",
 }

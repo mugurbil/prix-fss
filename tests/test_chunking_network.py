@@ -29,7 +29,7 @@ def _lut_party(chunk):
         return orig(fn, n, ch, per_elem, **st)
 
     wave._map_chunks = spy  # every LUT path calls the wave-module name
-    prix.cfg.functions.inv_sqrt.method = "bior_scaled"  # fss uses a spline
+    prix.cfg.functions.inv_sqrt.method = "spline_lut_scaled"
     xs = (
         np.random.default_rng(0)
         .uniform(0.05, 50, size=(2000,))

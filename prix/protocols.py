@@ -888,13 +888,13 @@ def _evaluate_bior_lut(x, luts, scale, bias):
     shape = x.size()
     x_flat = x.flatten()
     bias = int(bias)
-    defer = bool(getattr(cfg.encoder, "bior_defer_shift", False))
+    defer = bool(getattr(cfg.encoder, "lut_defer_shift", False))
     l0, l1 = luts[..., 0, :], luts[..., 1, :]
     if defer:
-        from prix.fss.wave import _bior_scale_bits
+        from prix.fss.wave import _lut_scale_bits
 
         f = int(cfg.encoder.precision_bits)
-        s_out = _bior_scale_bits(bias) if bias > 0 else 0
+        s_out = _lut_scale_bits(bias) if bias > 0 else 0
         if bias == s_out:
             c0s = l0
         else:

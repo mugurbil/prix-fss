@@ -1114,6 +1114,11 @@ def fss_ablation_table(d):
             r"(\texttt{fss\_ars})",
         ),
         ("fss_lut", r"FSS LUTs instead of spline gates (\texttt{fss\_lut})"),
+        (
+            "fss_lut_bior",
+            r"-- Chebyshev fit $\to$ \texttt{bior(5,3)} wavelets "
+            r"(\texttt{fss\_lut\_bior})",
+        ),
         ("fss_lut_lutonly", r"-- tail gating (\texttt{fss\_lut\_lutonly})"),
         ("fss_lut_haar", r"-- 1st-order tables (\texttt{fss\_lut\_haar})"),
         ("fss_lut_norange", r"-- range extension (\texttt{fss\_lut\_norange})"),

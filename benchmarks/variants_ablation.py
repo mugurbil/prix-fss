@@ -17,10 +17,11 @@ merged on top of default.yaml.
 
 Groups:
   * fss ablations (paper Sec. "What matters"): fss_lut swaps the spline
-    gates for first-order Chebyshev-node tables, and each further variant
-    changes one component of fss_lut: 0th-order tables of the same sizes
-    (fss_lut_haar), no range extension (fss_lut_norange), no tail gating
-    (fss_lut_lutonly);
+    gates for first-order Chebyshev-node tables (`spline_lut`), and each
+    further variant changes one component of fss_lut: PyWavelets `bior(5,3)`
+    wavelet tables of the same sizes (fss_lut_bior), 0th-order tables of the
+    same sizes (fss_lut_haar), no range extension (fss_lut_norange), no tail
+    gating (fss_lut_lutonly);
   * controls: fss_narrow (activation gates up to 2^7 only), fss_nofold (no
     truncation folding), fss_ars / sigma_egk
     (truncation protocol swapped between fss and sigma), sigma_mid
@@ -38,30 +39,60 @@ Groups:
 _FSS_LUT = {
     "encoder.spline_defer_shift": False,
     "encoder.matmul_defer_shift": False,
-    "functions.exp.method": "bior",
-    "functions.exp.bior_size_bits": 6,
+    "functions.exp.method": "spline_lut",
+    "functions.exp.lut_size_bits": 6,
     "functions.exp.lut_max_bits": 3,
-    "functions.sigmoid_tanh.method": "bior",
-    "functions.sigmoid_tanh.bior_size_bits": 9,
+    "functions.sigmoid_tanh.method": "spline_lut",
+    "functions.sigmoid_tanh.lut_size_bits": 9,
     "functions.sigmoid_tanh.sigmoid_lut_max_bits": 4,
     "functions.sigmoid_tanh.tanh_lut_max_bits": 3,
-    "functions.erf.method": "bior",
-    "functions.erf.bior_size_bits": 8,
+    "functions.erf.method": "spline_lut",
+    "functions.erf.lut_size_bits": 8,
     "functions.erf.lut_max_bits": 5,
-    "functions.gelu.method": "bior",
-    "functions.gelu.bior_size_bits": 5,
+    "functions.gelu.method": "spline_lut",
+    "functions.gelu.lut_size_bits": 5,
     "functions.gelu.lut_max_bits": 2,
-    "functions.silu.method": "bior",
-    "functions.silu.bior_size_bits": 7,
+    "functions.silu.method": "spline_lut",
+    "functions.silu.lut_size_bits": 7,
     "functions.silu.lut_max_bits": 4,
-    "functions.reciprocal.method": "bior",
-    "functions.reciprocal.bior_size_bits": 10,
+    "functions.reciprocal.method": "spline_lut",
+    "functions.reciprocal.lut_size_bits": 10,
     "functions.reciprocal.lut_max_bits": 6,
-    "functions.inv_sqrt.method": "bior_scaled",
+    "functions.inv_sqrt.method": "spline_lut_scaled",
+    "functions.inv_sqrt.lut_size_bits": 12,
 }
 
+# PyWavelets bior(5,3) (`bior2.2`) wavelet tables with the exact same sizes,
+# ranges, and 2PC Wave-indexed protocol as `_FSS_LUT`, isolating Chebyshev-node
+# minimax line fits vs. wavelet filter-bank coefficients.
+_FSS_LUT_BIOR = dict(
+    _FSS_LUT,
+    **{
+        "functions.exp.method": "bior",
+        "functions.exp.bior_size_bits": 6,
+        "functions.log.method": "bior",
+        "functions.log.bior_size_bits": 8,
+        "functions.reciprocal.method": "bior",
+        "functions.reciprocal.bior_size_bits": 10,
+        "functions.sqrt.method": "bior",
+        "functions.sqrt.bior_size_bits": 6,
+        "functions.trigonometry.method": "bior",
+        "functions.trigonometry.bior_size_bits": 8,
+        "functions.sigmoid_tanh.method": "bior",
+        "functions.sigmoid_tanh.bior_size_bits": 9,
+        "functions.erf.method": "bior",
+        "functions.erf.bior_size_bits": 8,
+        "functions.gelu.method": "bior",
+        "functions.gelu.bior_size_bits": 5,
+        "functions.silu.method": "bior",
+        "functions.silu.bior_size_bits": 7,
+        "functions.inv_sqrt.method": "bior_scaled",
+        "functions.inv_sqrt.bior_size_bits": 12,
+    },
+)
+
 # 0th-order tables with the same number of entries as _FSS_LUT's
-# (haar_size_bits = bior_size_bits), so only the table order changes.
+# (haar_size_bits = lut_size_bits), so only the table order changes.
 _FSS_LUT_HAAR = dict(
     _FSS_LUT,
     **{
@@ -92,9 +123,16 @@ ABLATION_VARIANTS = {
     "fss_lut": (
         "fss",
         dict(_FSS_LUT),
-        "fss with first-order Chebyshev-node tables as Wave-indexed FSS LUTs "
-        "(3-round tail-safe GeLU/SiLU, four-window inv_sqrt) instead of "
-        "spline gates",
+        "fss with first-order Chebyshev-node spline tables (`spline_lut`) as "
+        "Wave-indexed FSS LUTs (3-round tail-safe GeLU/SiLU, four-window "
+        "inv_sqrt) instead of spline gates",
+    ),
+    "fss_lut_bior": (
+        "fss",
+        dict(_FSS_LUT_BIOR),
+        "fss_lut with PyWavelets bior(5,3) (`bior2.2`) wavelet tables of the "
+        "same sizes and identical online protocol, isolating Chebyshev-node "
+        "minimax line fits vs. wavelet filter-bank coefficients",
     ),
     "fss_lut_haar": (
         "fss",
@@ -115,8 +153,8 @@ ABLATION_VARIANTS = {
         dict(
             _FSS_LUT,
             **{
-                "functions.gelu.method": "bior-lut-only",
-                "functions.silu.method": "bior-lut-only",
+                "functions.gelu.method": "spline_lut-lut-only",
+                "functions.silu.method": "spline_lut-lut-only",
             },
         ),
         "fss_lut without tail gating: one table of GeLU / SiLU over "

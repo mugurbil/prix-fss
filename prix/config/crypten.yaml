@@ -5,7 +5,6 @@ encoder:
   truncation: "egk"
   lut_indexing: "egk"
   trunc_pr: "egk"
-  wavelet_method: "minimax"
   haar_sampling: "left"   # unused: no LUTs
   lut_shift: "exact"      # unused
 functions:

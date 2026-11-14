@@ -6,7 +6,6 @@ encoder:
   truncation: "egk"
   lut_indexing: "sigma"
   trunc_pr: "sigma_ars"   # SIGMA's faithful ARS with input gap (FSS DCF)
-  wavelet_method: "minimax"
   haar_sampling: "left"   # SIGMA stores f at the truncated index
   lut_shift: "exact"
 functions:

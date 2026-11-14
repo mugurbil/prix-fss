@@ -10,11 +10,10 @@ encoder:
   truncation: "egk"
   lut_indexing: "wave"
   trunc_pr: "egk"
-  wavelet_method: "pywt"
   haar_sampling: "mean"   # Wave builds its Haar tables like Curl
   lut_shift: "exact"
-  bior_scale_bits: 8       # extra output bits; s >= 8 is as accurate as s = j
-  bior_defer_shift: True   # fold >> s into the next product (2 rounds)
+  lut_scale_bits: 8        # extra output bits; s >= 8 is as accurate as s = j
+  lut_defer_shift: True    # fold >> s into the next product (2 rounds)
 functions:
   max:
     method: "tree"

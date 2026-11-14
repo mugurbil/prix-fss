@@ -51,8 +51,8 @@ EXT_LN = {
 EXT_LN_CURL = {**EXT_LN, "functions.inv_sqrt.haar_sampling": "left"}
 # fss_lut's first-order tail-safe sigmoid / tanh table, for other presets.
 TANH_SPLINE = {
-    "functions.sigmoid_tanh.method": "bior",
-    "functions.sigmoid_tanh.bior_size_bits": 9,
+    "functions.sigmoid_tanh.method": "spline_lut",
+    "functions.sigmoid_tanh.lut_size_bits": 9,
     "functions.sigmoid_tanh.sigmoid_lut_max_bits": 4,
     "functions.sigmoid_tanh.tanh_lut_max_bits": 3,
 }
@@ -73,17 +73,17 @@ GEMMA_CASES = {
 }
 CASES = {
     # (model, variant): {intended label: overrides}; stored label is live.
-    # fss_lut has tail-safe GeLU/SiLU ("bior"), so the activation cases start
-    # from the LUT-only variant (`fss_lut_lutonly`).
+    # fss_lut has tail-safe GeLU/SiLU ("spline_lut"), so the activation cases
+    # start from the LUT-only variant (`fss_lut_lutonly`).
     ("vit_b16", "fss_lut_lutonly"): {
-        "gelu with tails": {"functions.gelu.method": "bior"},
+        "gelu with tails": {"functions.gelu.method": "spline_lut"},
         "gelu LUT-only over a wider table": {
             "functions.gelu.lut_max_bits": 5,
-            "functions.gelu.bior_size_bits": 7,
+            "functions.gelu.lut_size_bits": 7,
         },
     },
     ("smollm2_135m", "fss_lut_lutonly"): {
-        "silu with tails": {"functions.silu.method": "bior"}
+        "silu with tails": {"functions.silu.method": "spline_lut"}
     },
     # Gemma 2's attention-logit soft-capping cap * tanh(x / cap).
     ("gemma2_2b", "sigma"): {"tail-safe sigmoid/tanh spline": TANH_SPLINE},
