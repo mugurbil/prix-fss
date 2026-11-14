@@ -93,6 +93,21 @@ def summarize(reps):
         "n_reps": len(rlist),
         "online_time_s_median": med(online),
         "online_time_s_reps": online,
+        "dealer_time_s_median": med(
+            [
+                max(
+                    filter(
+                        None,
+                        [
+                            get(r, "P0", "dealer", "total_time_s"),
+                            get(r, "P1", "dealer", "total_time_s"),
+                        ],
+                    ),
+                    default=None,
+                )
+                for r in rlist
+            ]
+        ),
         "dealer_time_s_median_P0": med(
             [get(r, "P0", "dealer", "total_time_s") for r in rlist]
         ),

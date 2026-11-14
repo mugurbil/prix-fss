@@ -374,10 +374,7 @@ stage_fss_baselines() {  # official SIGMA C++, FuseFSS, Curl & SHAFT vs PriX
   local FB="$ROOT/baselines/third_party/fusefss-cpu-build/bench_fusefss_cpu"
   [[ -x "$SB" ]] || bash baselines/sigma/setup_cpu.sh || return 1
   [[ -x "$FB" ]] || bash baselines/fusefss/setup_cpu.sh || return 1
-  ( source "$ROOT/baselines/common/env.sh"
-    clone_pinned https://github.com/jimouris/curl.git "$TP/curl" "${CURL_COMMIT:-b1147490af77706c83c810604cac3c059d2ae457}"
-    clone_pinned https://github.com/andeskyl/SHAFT.git "$TP/shaft" "${SHAFT_COMMIT:-e7536c94d256a7437f543c0a47fa2208247c91e2}"
-  ) || return 1
+  ( source "$ROOT/baselines/common/env.sh" && clone_pytorch_baselines ) || return 1
   if [[ "$SMOKE" == "1" ]]; then
     "$PY" baselines/sigma/run_sigma_cpu.py --primitives gelu,silu --n-prim 64 \
       --skip-sublayers --models bert_base_16 --warmup 0 --repeats 2 --threads 2 \
@@ -391,7 +388,9 @@ stage_fss_baselines() {  # official SIGMA C++, FuseFSS, Curl & SHAFT vs PriX
       --skip-sublayers --online-only $PRG_FLAGS $LOADF \
       --out "$OUT/fss_baselines_prix_cpu_${CPU}.json" || return 1
     "$PY" benchmarks/benchmark_prix_vs_crypten.py --framework rotate --device cpu \
-      --modes curl,shaft,fss --comm-stats --skip-micro --llm-models BertBase \
+      --modes curl,shaft,fss --prix-inline --prix-online-only --comm-stats \
+      --skip-micro \
+      --llm-models BertBase $PRG_FLAGS $LOADF \
       --warmup 0 --repeats 1 --llm-warmup 0 --llm-repeats 1 \
       --crypten-root "$ROOT/baselines/third_party/curl" \
       --shaft-root "$ROOT/baselines/third_party/shaft" \
@@ -413,7 +412,9 @@ stage_fss_baselines() {  # official SIGMA C++, FuseFSS, Curl & SHAFT vs PriX
     --online-only $PRG_FLAGS $LOADF \
     --out "$OUT/fss_baselines_prix_cpu_${CPU}.json" || return 1
   "$PY" benchmarks/benchmark_prix_vs_crypten.py --framework rotate --device cpu \
-    --modes curl,shaft,fss --comm-stats --llm-models BertBase \
+    --modes curl,shaft,fss --prix-inline --prix-online-only --comm-stats \
+    --llm-models BertBase \
+    --max-load "${PRIX_MAX_LOAD:-2.0}" $PRG_FLAGS $LOADF \
     --warmup 2 --repeats 5 --llm-warmup 1 --llm-repeats 5 \
     --crypten-root "$ROOT/baselines/third_party/curl" \
     --shaft-root "$ROOT/baselines/third_party/shaft" \

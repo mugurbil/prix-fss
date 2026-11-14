@@ -502,6 +502,7 @@ def _add_model_totals(st, n_layers, measured):
                 "total_online_gb_2p": 2 * st["online_bytes_1p"] / 1e9,
                 "total_key_gb_1p": st["key_bytes_1p"] / 1e9,
                 "total_time_s": st["time_s"],
+                "total_time_offline_s": st["time_offline_s"],
             }
         )
         key_total = st["key_bytes_1p"]
@@ -521,6 +522,7 @@ def _add_model_totals(st, n_layers, measured):
                 ),
                 "total_key_gb_1p" + sfx: st["key_bytes_1p"] * n_layers / 1e9,
                 "total_time_s" + sfx: st["time_s"] * n_layers,
+                "total_time_offline_s" + sfx: st["time_offline_s"] * n_layers,
             }
         )
         key_total = st["key_bytes_1p"] * n_layers

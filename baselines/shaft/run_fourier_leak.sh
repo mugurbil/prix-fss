@@ -11,7 +11,6 @@
 source "$(dirname "${BASH_SOURCE[0]}")/../common/env.sh"
 
 SHAFT_URL="https://github.com/andeskyl/SHAFT.git"
-SHAFT_COMMIT="e7536c94d256a7437f543c0a47fa2208247c91e2"
 SRC="$TP/shaft"
 PY="$TP/venvs/shaft/bin/python"
 OUT="$BASELINES_DIR/results/shaft_fourier_leak.json"

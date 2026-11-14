@@ -45,7 +45,8 @@ them):
                       party sessions, each with fresh OS-entropy MPC seeds
 With --online-only also:
   time_offline_s          wall-clock of the record run (randomness generation +
-                          one online pass)
+                          one online pass); models also get
+                          total_time_offline_s[_extrapolated] over the layers
   preproc_held_bytes_1p   correlated randomness ONE party holds for the online
                           phase
 Models: one block is measured and 12/24-layer totals are named *_extrapolated
@@ -757,6 +758,8 @@ def add_totals(st, n_layers, measured):
                 "total_time_s": st["time_s"],
             }
         )
+        if "time_offline_s" in st:
+            st["total_time_offline_s"] = st["time_offline_s"]
         key_total = st["key_bytes_1p_l128"]
         sfx = ""
     else:
@@ -780,6 +783,8 @@ def add_totals(st, n_layers, measured):
                 "total_time_s" + sfx: st["time_s"] * n_layers,
             }
         )
+        if "time_offline_s" in st:
+            st["total_time_offline_s" + sfx] = st["time_offline_s"] * n_layers
         key_total = st["key_bytes_1p_l128"] * n_layers
     # What a real dealer would need to ship one party's keys (not in time_s).
     st["key_transfer_s" + sfx] = {

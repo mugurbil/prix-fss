@@ -2573,99 +2573,91 @@ def _pytorch_entries(doc, prefix="pytorch:"):
     if not isinstance(doc, dict):
         return []
     fenv = env_of(doc)
-    px = doc.get("prix_online") or doc.get("prix") or {}
     return [
-        (f"{prefix}{m}", v.get("_env") or fenv)
-        for m, v in px.items()
+        (f"{prefix}{fw}:{m}", v.get("_env") or fenv)
+        for fw in ("prix", "prix_online")
+        for m, v in (doc.get(fw) or {}).items()
         if isinstance(v, dict)
     ]
 
 
-def _check_clean_external(table, checks):
-    for label, flag in checks:
+def _refuse(table, reason):
+    REFUSED.append((table, reason))
+    print(f"REFUSED {table}: {reason}", file=sys.stderr)
+
+
+def _artifact_clean(table, label, doc):
+    """Check an official C++/CUDA results file ran on a clean pinned tree."""
+    if ((doc or {}).get("meta") or {}).get("tree_clean") is True:
+        return True
+    _refuse(table, f"{label}: tree_clean is not True")
+    return False
+
+
+def _pytorch_clean(table, label, doc):
+    """Check the Curl and SHAFT clones behind a PyTorch results file."""
+    meta = (doc or {}).get("metadata") or {}
+    flags = [("curl", meta.get("crypten_tree_clean"))]
+    if "shaft" in (doc.get("crypten") or {}):
+        flags.append(("shaft", meta.get("shaft_tree_clean")))
+    for name, flag in flags:
         if flag is not True:
-            reason = f"{label}: tree_clean is not True"
-            REFUSED.append((table, reason))
-            print(f"REFUSED {table}: {reason}", file=sys.stderr)
+            _refuse(table, f"{label}_{name}: tree_clean is not True")
             return False
     return True
 
 
 def decomp_external_table():
-    """Write decomp_external.tex: Impl x Prot = Total across 4 artifacts."""
+    """Write decomp_external.tex: artifact -> PriX preset -> PriX fss factors.
+
+    The CPU inputs are required. Each GPU input that is missing or refused
+    leaves its GPU cells empty and the CPU table intact.
+    """
     import tables_fidelity as tf
 
+    table = "tab:decomp"
     prix_cpu = load("fss_baselines_prix_cpu.json")
     sigma_cpu = load("sigma_official_cpu.json")
     fusefss_cpu = load("fusefss_official_cpu.json")
     if not (prix_cpu and sigma_cpu and fusefss_cpu):
         return
     pytorch_cpu = load("pytorch_baselines_cpu.json")
-
-    cmp_gpu = load("compare_fss_gpu.json")
-    prix_gpu = load("fss_baselines_prix_gpu.json") or (
-        _alias_extrapolated(cmp_gpu["prix"])
-        if isinstance(cmp_gpu, dict) and cmp_gpu.get("prix")
-        else None
-    )
-    sigma_gpu = load("sigma_official_gpu.json") or (
-        cmp_gpu.get("sigma") if isinstance(cmp_gpu, dict) else None
-    )
-    fusefss_gpu = load("fusefss_official_gpu.json") or (
-        cmp_gpu.get("fusefss") if isinstance(cmp_gpu, dict) else None
-    )
-    pytorch_gpu = load("pytorch_baselines_gpu.json") or (
-        cmp_gpu.get("pytorch") if isinstance(cmp_gpu, dict) else None
-    )
-
-    cpu_entries = variant_entries(prix_cpu) + _pytorch_entries(
+    entries = variant_entries(prix_cpu) + _pytorch_entries(
         pytorch_cpu, "pytorch_cpu:"
     )
-    if not guard("tab:decomp", cpu_entries):
+    if not guard(table, entries):
         return
+    if not (
+        _artifact_clean(table, "sigma_official_cpu", sigma_cpu)
+        and _artifact_clean(table, "fusefss_official_cpu", fusefss_cpu)
+        and (
+            not pytorch_cpu or _pytorch_clean(table, "pytorch_cpu", pytorch_cpu)
+        )
+    ):
+        return
+
+    cmp_gpu = load("compare_fss_gpu.json") or {}
+    gpu_table = "tab:decomp_gpu"
+    prix_gpu = load("fss_baselines_prix_gpu.json") or (
+        _alias_extrapolated(cmp_gpu["prix"]) if cmp_gpu.get("prix") else None
+    )
+    pytorch_gpu = load("pytorch_baselines_gpu.json") or cmp_gpu.get("pytorch")
     gpu_entries = variant_entries(prix_gpu, "gpu:") + _pytorch_entries(
         pytorch_gpu, "pytorch_gpu:"
     )
-    if gpu_entries and not guard("tab:decomp_gpu", gpu_entries):
-        return
-
-    clean_checks = [
-        ("sigma_official_cpu", (sigma_cpu.get("meta") or {}).get("tree_clean")),
-        (
-            "fusefss_official_cpu",
-            (fusefss_cpu.get("meta") or {}).get("tree_clean"),
-        ),
-    ]
-    if pytorch_cpu:
-        pm = pytorch_cpu.get("metadata") or {}
-        clean_checks.append(("pytorch_cpu_curl", pm.get("crypten_tree_clean")))
-        if "shaft" in (pytorch_cpu.get("crypten") or {}):
-            clean_checks.append(
-                ("pytorch_cpu_shaft", pm.get("shaft_tree_clean"))
-            )
-    if sigma_gpu:
-        clean_checks.append(
-            (
-                "sigma_official_gpu",
-                (sigma_gpu.get("meta") or {}).get("tree_clean"),
-            )
-        )
-    if fusefss_gpu:
-        clean_checks.append(
-            (
-                "fusefss_official_gpu",
-                (fusefss_gpu.get("meta") or {}).get("tree_clean"),
-            )
-        )
-    if pytorch_gpu:
-        pgm = pytorch_gpu.get("metadata") or {}
-        clean_checks.append(("pytorch_gpu_curl", pgm.get("crypten_tree_clean")))
-        if "shaft" in (pytorch_gpu.get("crypten") or {}):
-            clean_checks.append(
-                ("pytorch_gpu_shaft", pgm.get("shaft_tree_clean"))
-            )
-    if not _check_clean_external("tab:decomp", clean_checks):
-        return
+    if gpu_entries and not guard(gpu_table, gpu_entries):
+        prix_gpu = pytorch_gpu = None
+        gpu_entries = []
+    if pytorch_gpu and not _pytorch_clean(
+        gpu_table, "pytorch_gpu", pytorch_gpu
+    ):
+        gpu_entries = [e for e in gpu_entries if not e[0].startswith("pytorch")]
+        pytorch_gpu = None
+    official_gpu = {}
+    for name in ("sigma", "fusefss"):
+        doc = load(f"{name}_official_gpu.json") or cmp_gpu.get(name)
+        if doc and _artifact_clean(gpu_table, f"{name}_official_gpu", doc):
+            official_gpu[name] = doc
 
     tex, macros = tf.decomp_external_rows(
         prix_cpu,
@@ -2673,18 +2665,18 @@ def decomp_external_table():
         fusefss_cpu,
         pytorch_cpu=pytorch_cpu,
         prix_gpu=prix_gpu,
-        sigma_gpu=sigma_gpu,
-        fusefss_gpu=fusefss_gpu,
+        sigma_gpu=official_gpu.get("sigma"),
+        fusefss_gpu=official_gpu.get("fusefss"),
         pytorch_gpu=pytorch_gpu,
     )
     for k, v in macros.items():
         macro(k, v)
     write(os.path.join(TABLES, "decomp_external.tex"), tex)
     prov_row(
-        "tab:decomp",
+        table,
         "run_studies.sh fss_baselines / compare_fss_baselines.py",
         prix_cpu,
-        entries=cpu_entries,
+        entries=entries + gpu_entries,
     )
 
 

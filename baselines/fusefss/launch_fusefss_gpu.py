@@ -31,38 +31,19 @@ sys.path.insert(0, os.path.join(BASELINES, "common"))
 
 import artifact  # noqa: E402
 
+sys.path.insert(0, os.path.join(BASELINES, "sigma"))
+
+import parse_sigma_logs  # noqa: E402
+
 TP = os.path.join(BASELINES, "third_party")
 FUSEFSS_DIR = os.path.join(TP, "FuseFSS")
 
 MODELS = ("bert-tiny", "bert-base", "bert-large", "gpt2")
 VARIANTS = ("fusefss", "sigma")
 
-_RE_TOTAL_TIME_MS = re.compile(
-    r"Total\s+Time\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)\s*(ms|s)", re.I
-)
-_RE_COMM_BYTES = re.compile(
-    r"Total\s+Comm(?:unication)?\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)\s*(B|bytes|KB|MB|GB)?",
-    re.I,
-)
-_RE_KEY_SIZE = re.compile(
-    r"(?:Key\s+Size|Total\s+Key)\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)\s*(B|bytes|KB|MB|GB)?",
-    re.I,
-)
 _RE_BENCH_MS = re.compile(
     r"(?:avg|mean|median|eval)[^0-9]*([0-9]+(?:\.[0-9]+)?)\s*ms", re.I
 )
-
-_UNIT_MULT = {
-    "": 1.0,
-    "b": 1.0,
-    "bytes": 1.0,
-    "kb": 1e3,
-    "kib": 1024.0,
-    "mb": 1e6,
-    "mib": float(1 << 20),
-    "gb": 1e9,
-    "gib": float(1 << 30),
-}
 
 
 def _detect_gpu_count():
@@ -75,31 +56,43 @@ def _detect_gpu_count():
         return 0
 
 
-def _scale_bytes(val_str, unit):
-    val = float(val_str)
-    return val * _UNIT_MULT.get((unit or "").lower(), 1.0)
+def read_run_stats(work_dir, model, seq_len):
+    """Read one run's dealer.txt / evaluator.txt of both parties.
 
-
-def parse_sigma_gpu_log(text):
-    """Extract timing, communication (1P & bidir), and key bytes from logs."""
-    time_s = None
-    for m in _RE_TOTAL_TIME_MS.finditer(text):
-        v = float(m.group(1))
-        time_s = v if m.group(2).lower() == "s" else v / 1000.0
-    comm_bidir = None
-    for m in _RE_COMM_BYTES.finditer(text):
-        comm_bidir = _scale_bytes(m.group(1), m.group(2))
-    key_bytes = None
-    for m in _RE_KEY_SIZE.finditer(text):
-        key_bytes = _scale_bytes(m.group(1), m.group(2))
+    The GPU-MPC binary writes its statistics to
+    ``output/P<p>/models/<model>-<seq>/`` and not to stdout. Each party's
+    process first runs the dealer pass (key generation) and then the online
+    evaluation, so a run's offline and online times are the slower party's.
+    ``Total Comm`` is one party's bytesSent + bytesReceived.
+    """
+    stats = {}
+    for party in (0, 1):
+        for name in ("dealer", "evaluator"):
+            path = _stats_path(work_dir, party, model, seq_len, name)
+            if not os.path.isfile(path):
+                raise RuntimeError(f"the run wrote no {path}")
+            stats[party, name] = parse_sigma_logs.parse_file(path)
+    bidir = stats[0, "evaluator"]["total_comm_bytes"]
     return {
-        "time_s": time_s,
-        "online_bytes_bidir": comm_bidir,
-        "online_bytes_1p": (
-            comm_bidir / 2.0 if comm_bidir is not None else None
+        "time_s": max(stats[p, "evaluator"]["total_time_s"] for p in (0, 1)),
+        "time_offline_s": max(
+            stats[p, "dealer"]["total_time_s"] for p in (0, 1)
         ),
-        "key_bytes_1p": key_bytes,
+        "online_bytes_bidir": bidir,
+        "online_bytes_1p": bidir / 2.0,
+        "key_bytes_1p": stats[0, "dealer"]["key_size_bytes"],
     }
+
+
+def _stats_path(work_dir, party, model, seq_len, name):
+    return os.path.join(
+        work_dir,
+        "output",
+        f"P{party}",
+        "models",
+        f"{model}-{seq_len}",
+        f"{name}.txt",
+    )
 
 
 def _variant_paths(variant):
@@ -161,14 +154,16 @@ def _run_model_pair(
     os.makedirs(os.path.join(work_dir, "output", "P0"), exist_ok=True)
     os.makedirs(os.path.join(work_dir, "output", "P1"), exist_ok=True)
 
-    times = []
-    online_1p = []
-    online_bidir = []
-    key_sizes = []
+    runs = []
     for _ in range(repeats):
+        # A stale file from an earlier run must not pass for this one's.
+        for party in (0, 1):
+            for name in ("dealer", "evaluator"):
+                path = _stats_path(work_dir, party, model, seq_len, name)
+                if os.path.exists(path):
+                    os.remove(path)
         env0 = {**os.environ, "CUDA_VISIBLE_DEVICES": g0}
         env1 = {**os.environ, "CUDA_VISIBLE_DEVICES": g1}
-        t0 = time.perf_counter()
         p0 = subprocess.Popen(
             cmd0,
             cwd=work_dir,
@@ -188,38 +183,24 @@ def _run_model_pair(
         )
         out0, _ = p0.communicate(timeout=timeout)
         out1, _ = p1.communicate(timeout=timeout)
-        wall = time.perf_counter() - t0
         if p0.returncode != 0 or p1.returncode != 0:
             raise RuntimeError(
                 f"{variant} GPU {model} s={seq_len} failed "
                 f"(rc0={p0.returncode}, rc1={p1.returncode}):\n"
                 f"P0:\n{out0[-800:]}\nP1:\n{out1[-800:]}"
             )
-        p0_parsed = parse_sigma_gpu_log(out0)
-        p1_parsed = parse_sigma_gpu_log(out1)
-        t_meas = p0_parsed["time_s"] or p1_parsed["time_s"] or wall
-        times.append(t_meas)
-        if p0_parsed["online_bytes_1p"] is not None:
-            online_1p.append(p0_parsed["online_bytes_1p"])
-            online_bidir.append(p0_parsed["online_bytes_bidir"])
-        if p0_parsed["key_bytes_1p"] is not None:
-            key_sizes.append(p0_parsed["key_bytes_1p"])
+        runs.append(read_run_stats(work_dir, model, seq_len))
 
-    # Delegate detailed output parsing to baselines/sigma/parse_sigma_logs.py if
-    # run logs were written to P0/P1 files cleanly inside a temp dir.
     res = {
         "model": model,
         "seq_len": seq_len,
-        "time_samples": times,
-        "time_s": float(statistics.median(times)),
         "gpus": list(gpus),
-        "n_samples": len(times),
+        "n_samples": len(runs),
+        "time_samples": [r["time_s"] for r in runs],
+        "time_offline_samples": [r["time_offline_s"] for r in runs],
     }
-    if online_1p:
-        res["online_bytes_1p"] = float(statistics.median(online_1p))
-        res["online_bytes_bidir"] = float(statistics.median(online_bidir))
-    if key_sizes:
-        res["key_bytes_1p"] = float(statistics.median(key_sizes))
+    for key in runs[0]:
+        res[key] = float(statistics.median(r[key] for r in runs))
     return vkey, res
 
 

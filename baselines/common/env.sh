@@ -41,3 +41,13 @@ clone_pinned() {
   git -C "$dir" -c advice.detachedHead=false checkout -q "$commit"
   echo "[baselines] $dir @ $(git -C "$dir" rev-parse HEAD)" >&2
 }
+
+# Pinned commits of the PyTorch artifacts, shared by the setup scripts and the benchmark drivers.
+CURL_COMMIT="${CURL_COMMIT:-b1147490af77706c83c810604cac3c059d2ae457}"
+SHAFT_COMMIT="${SHAFT_COMMIT:-e7536c94d256a7437f543c0a47fa2208247c91e2}"
+
+# Clones only (no venvs): benchmark_prix_vs_crypten.py imports both from the clones.
+clone_pytorch_baselines() {
+  clone_pinned https://github.com/jimouris/curl.git "$TP/curl" "$CURL_COMMIT"
+  clone_pinned https://github.com/andeskyl/SHAFT.git "$TP/shaft" "$SHAFT_COMMIT"
+}

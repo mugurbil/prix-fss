@@ -11,7 +11,6 @@
 # use the CPU wheel of the same torch version because the PriX evaluation host has no GPU.
 source "$(dirname "${BASH_SOURCE[0]}")/../common/env.sh"
 
-SHAFT_COMMIT="${SHAFT_COMMIT:-e7536c94d256a7437f543c0a47fa2208247c91e2}"
 VENV="$TP/venvs/shaft"
 
 ensure_uv

@@ -71,17 +71,16 @@ def main():
     extra = f"cuda{m.group(1)}" if m and int(m.group(1)) >= 13 else "cuda12"
     print(f"driver CUDA {m.group(1) if m else '?'} -> jax[{extra}]")
     if crypten:
+        # The commits pinned in baselines/common/env.sh, as the paper cites.
+        env = "source /content/prix/baselines/common/env.sh && clone_pinned"
         sh(
-            "if [ -d /content/curl ]; then git -C /content/curl pull -q; "
-            "else git clone -q https://github.com/jimouris/curl.git "
-            "/content/curl; fi"
+            f"bash -c '{env} https://github.com/jimouris/curl.git "
+            '/content/curl "$CURL_COMMIT"\''
         )
         if shaft:
             sh(
-                "if [ -d /content/prix/baselines/third_party/shaft ]; then "
-                "git -C /content/prix/baselines/third_party/shaft pull -q; "
-                "else git clone -q https://github.com/andeskyl/SHAFT.git "
-                "/content/prix/baselines/third_party/shaft; fi"
+                f"bash -c '{env} https://github.com/andeskyl/SHAFT.git "
+                '"$TP/shaft" "$SHAFT_COMMIT"\''
             )
         sh(
             f"pip install -q{_numpy_pin()} onnx onnxruntime omegaconf "

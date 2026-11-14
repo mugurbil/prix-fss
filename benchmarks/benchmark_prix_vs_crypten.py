@@ -60,7 +60,7 @@ MODES = [
 ]
 MODE_KEYS = [m[0] for m in MODES]
 CRYPTEN_MODES = ("curl",)
-BASELINE_MODES = ("curl", "shaft", "crypten", "poly")
+BASELINE_MODES = ("curl", "shaft")
 _LLM_LABELS = (
     "BertTiny (2-Block, seq=16)",
     "BertBase (1-Block, seq=16)",
@@ -107,7 +107,8 @@ def _bench_fn(
     return_samples=False,
     prepare=None,
     return_last_out=False,
-    key_stats_fn=None,
+    key_reset=None,
+    key_stats=None,
 ):
     """Return median wall time (ms) over `repeats` runs.
 
@@ -120,6 +121,11 @@ def _bench_fn(
     randomness, then replay it). If `return_last_out` is True, appends the
     output of the final `fn()` call to the returned tuple without running `fn`
     an extra time.
+
+    `key_reset`, if given, is called before each run's `prepare`, and
+    `key_stats` after the run; it returns that run's correlated-randomness
+    sizes (`bytes`, `bytes_l128`) or None, and the medians join the
+    communication statistics.
     """
     import contextlib
 
@@ -136,8 +142,8 @@ def _bench_fn(
     for idx in range(n_rep):
         if barrier is not None:
             barrier()
-        if key_stats_fn is not None:
-            key_stats_fn[0]()
+        if key_reset is not None:
+            key_reset()
         ctx = prepare()
         if barrier is not None:
             barrier()
@@ -150,10 +156,9 @@ def _bench_fn(
                 sync_fn(out)
         ctx = None
         times.append((time.perf_counter() - t0) * 1000.0)  # ms
-        if key_stats_fn is not None:
-            ks = key_stats_fn[1]()
-            if ks is not None:
-                ks_list.append(ks)
+        ks = key_stats() if key_stats is not None else None
+        if ks is not None:
+            ks_list.append(ks)
         if return_last_out and idx + 1 == n_rep:
             last_out = out
         else:
@@ -362,8 +367,14 @@ def _cfg_path(root, cfg_name):
     return path
 
 
-def _merged_config(root, cfg_name, tmp_dir, tag, fallback_root=None):
-    """default.yaml <- mode yaml, simulated dealer on; written to tmp_dir."""
+def _merged_config(
+    root, cfg_name, tmp_dir, tag, fallback_root=None, prix_mpc=None
+):
+    """default.yaml <- mode yaml, simulated dealer on; written to tmp_dir.
+
+    `prix_mpc` holds `mpc` settings for the PriX side only (the PRGs asked
+    for on the command line).
+    """
     import yaml
 
     with open(os.path.join(_config_dir(root), "default.yaml")) as f:
@@ -434,6 +445,7 @@ def _merged_config(root, cfg_name, tmp_dir, tag, fallback_root=None):
     else:  # PriX side: the simulated dealer needs an explicit opt-in
         merged.setdefault("mpc", {})["dealer"] = "simulated"
         merged["mpc"]["simulated_dealer"] = True
+        merged["mpc"].update(prix_mpc or {})
     merged.setdefault("functions", {}).setdefault("exp", {}).setdefault(
         "all_neg", False
     )
@@ -747,56 +759,65 @@ def _llm_specs():
 
 
 def _pytorch_plain_ref(raw_m, x_t):
+    """Plaintext float output of a baseline BERT encoder stack on `x_t`.
+
+    The baselines' `crypten.nn` modules do not run on plain tensors, so this
+    evaluates the same layers with `torch.nn.functional` on the module's
+    weights. tests/test_benchmarks.py checks it against the PriX model's own
+    plaintext forward on shared weights.
+    """
     import torch
     import torch.nn.functional as fn
 
-    if not getattr(raw_m, "full", True) and hasattr(raw_m, "encoder"):
-        x = x_t
-        for layer in raw_m.encoder.layer:
-            sa = layer.attention.self
-            B, T, C = x.shape
-            nh, hd = sa.n_heads, sa.head_size
-            q = (
-                fn.linear(x, sa.query.weight, sa.query.bias)
-                .view(B, T, nh, hd)
-                .transpose(1, 2)
-            )
-            k = (
-                fn.linear(x, sa.key.weight, sa.key.bias)
-                .view(B, T, nh, hd)
-                .transpose(1, 2)
-            )
-            v = (
-                fn.linear(x, sa.value.weight, sa.value.bias)
-                .view(B, T, nh, hd)
-                .transpose(1, 2)
-            )
-            w = torch.softmax((q @ k.transpose(-2, -1)) * (hd**-0.5), dim=-1)
-            ctx = (w @ v).transpose(1, 2).reshape(B, T, C)
-            ao = layer.attention.output
-            x = fn.linear(ctx, ao.dense.weight, ao.dense.bias) + x
-            ln1 = ao.LayerNorm
-            x = fn.layer_norm(
-                x,
-                (C,),
-                getattr(ln1, "weight", None),
-                getattr(ln1, "bias", None),
-                getattr(ln1, "eps", 1e-5),
-            )
-            im = layer.intermediate
-            h = fn.gelu(fn.linear(x, im.dense.weight, im.dense.bias))
-            oo = layer.output
-            x = fn.linear(h, oo.dense.weight, oo.dense.bias) + x
-            ln2 = oo.LayerNorm
-            x = fn.layer_norm(
-                x,
-                (C,),
-                getattr(ln2, "weight", None),
-                getattr(ln2, "bias", None),
-                getattr(ln2, "eps", 1e-5),
-            )
-        return x
-    return raw_m(x_t)
+    if getattr(raw_m, "full", True) or not hasattr(raw_m, "encoder"):
+        raise NotImplementedError(
+            f"no plaintext reference for {type(raw_m).__name__}"
+        )
+    x = x_t
+    for layer in raw_m.encoder.layer:
+        sa = layer.attention.self
+        B, T, C = x.shape
+        nh, hd = sa.n_heads, sa.head_size
+        q = (
+            fn.linear(x, sa.query.weight, sa.query.bias)
+            .view(B, T, nh, hd)
+            .transpose(1, 2)
+        )
+        k = (
+            fn.linear(x, sa.key.weight, sa.key.bias)
+            .view(B, T, nh, hd)
+            .transpose(1, 2)
+        )
+        v = (
+            fn.linear(x, sa.value.weight, sa.value.bias)
+            .view(B, T, nh, hd)
+            .transpose(1, 2)
+        )
+        w = torch.softmax((q @ k.transpose(-2, -1)) * (hd**-0.5), dim=-1)
+        ctx = (w @ v).transpose(1, 2).reshape(B, T, C)
+        ao = layer.attention.output
+        x = fn.linear(ctx, ao.dense.weight, ao.dense.bias) + x
+        ln1 = ao.LayerNorm
+        x = fn.layer_norm(
+            x,
+            (C,),
+            getattr(ln1, "weight", None),
+            getattr(ln1, "bias", None),
+            getattr(ln1, "eps", 1e-5),
+        )
+        im = layer.intermediate
+        h = fn.gelu(fn.linear(x, im.dense.weight, im.dense.bias))
+        oo = layer.output
+        x = fn.linear(h, oo.dense.weight, oo.dense.bias) + x
+        ln2 = oo.LayerNorm
+        x = fn.layer_norm(
+            x,
+            (C,),
+            getattr(ln2, "weight", None),
+            getattr(ln2, "bias", None),
+            getattr(ln2, "eps", 1e-5),
+        )
+    return x
 
 
 def _run_workload(
@@ -808,7 +829,8 @@ def _run_workload(
     sync,
     no_grad,
     prepare_for=None,
-    key_stats_fn=None,
+    key_reset=None,
+    key_stats=None,
 ):
     """Run micro + LLM benchmarks inside one MPC party."""
     rank = comm.get().get_rank()
@@ -834,7 +856,8 @@ def _run_workload(
             return_samples=True,
             prepare=prepare,
             return_last_out=True,
-            key_stats_fn=key_stats_fn,
+            key_reset=key_reset,
+            key_stats=key_stats,
         )
         ms, stats, samples, last_out = (
             res if comm_get is not None else (res[0], None, res[1], res[2])
@@ -916,7 +939,7 @@ def _run_workload(
                     .uniform(-1.0, 1.0, size=shape)
                     .astype(np.float32)
                 )
-                ref_np = None
+                ref_np, ref_err = None, None
                 try:
                     if fw.startswith("prix"):
                         import jax
@@ -937,8 +960,11 @@ def _run_workload(
                                 ref_x.detach().cpu().numpy().astype(np.float64)
                             )
                             del ref_x
-                except Exception:
-                    ref_np = None
+                except Exception as e:
+                    ref_err = f"plaintext reference failed: {e!r}"
+                    if rank == 0:
+                        print(f"{tag} {label}: {ref_err}", flush=True)
+                        out["accuracy"]["llm"][label] = {"error": ref_err}
                 m = _share_model(raw_m)
                 m.eval()
                 x = to_private(x_np)
@@ -1094,9 +1120,13 @@ def _prix_worker(a):
 
             return _prep
 
-        key_stats_fn = (lambda: None, lambda: last_ks[0])
+        key_reset = None
+
+        def key_stats():
+            return last_ks[0]
+
     else:
-        key_stats_fn = (reset_preproc_stats, get_preproc_stats)
+        key_reset, key_stats = reset_preproc_stats, get_preproc_stats
 
     _run_workload(
         a,
@@ -1108,7 +1138,8 @@ def _prix_worker(a):
         sync=sync,
         no_grad=prix.no_grad,
         prepare_for=prepare_for,
-        key_stats_fn=key_stats_fn,
+        key_reset=key_reset,
+        key_stats=key_stats,
     )
 
 
@@ -1129,7 +1160,13 @@ def run_prix(
     for key, _title, cfg_name in MODES:
         if key not in modes:
             continue
-        cfg_path = _merged_config(prix_root, cfg_name, tmp_dir, "prix")
+        cfg_path = _merged_config(
+            prix_root,
+            cfg_name,
+            tmp_dir,
+            "prix",
+            prix_mpc=bench_args.get("prix_mpc"),
+        )
         suffix = "_online" if online_only else ""
         # One process pair per part (micro ops, then each LLM): compiled
         # kernels and dealer state accumulate in a process, and FSS modes on
@@ -1771,6 +1808,23 @@ if __name__ == "__main__":
     parser.add_argument("--llm-repeats", type=int, default=3)
     parser.add_argument("--skip-micro", action="store_true")
     parser.add_argument(
+        "--max-load",
+        type=float,
+        default=2.0,
+        help="Abort when the 1-minute load average is above this at the start",
+    )
+    parser.add_argument("--ignore-load", action="store_true")
+    parser.add_argument(
+        "--prng",
+        default=None,
+        help="PriX mpc.prng (default: the preset's)",
+    )
+    parser.add_argument(
+        "--fss-prg",
+        default=None,
+        help="PriX mpc.fss_prg (default: the preset's)",
+    )
+    parser.add_argument(
         "--llm-models",
         default=None,
         help="Comma-separated LLM substrings to benchmark (default: all 5)",
@@ -1819,6 +1873,16 @@ if __name__ == "__main__":
             f"unknown modes {sorted(unknown)}; choose from {MODE_KEYS}"
         )
     llm_indices = _parse_llm_indices(args.llm_models)
+    if args.framework != "report":
+        # Launchers check once; the runs they start raise the load themselves.
+        _bench_dir = os.path.dirname(os.path.abspath(__file__))
+        if _bench_dir not in sys.path:
+            sys.path.insert(0, _bench_dir)
+        import provenance
+
+        provenance.check_load(
+            args.max_load, args.ignore_load, what="PyTorch baseline benchmark"
+        )
     if not args.shaft_root and "shaft" in modes:
         for cand in [
             os.path.join(args.prix_root, "baselines", "third_party", "shaft"),
@@ -1919,6 +1983,10 @@ if __name__ == "__main__":
             "--out",
             args.out,
         ] + (["--comm-stats"] if args.comm_stats else [])
+        cmd_base.append("--ignore-load")
+        for flag, val in (("--prng", args.prng), ("--fss-prg", args.fss_prg)):
+            if val:
+                cmd_base.extend([flag, val])
         if args.skip_micro:
             cmd_base.append("--skip-micro")
         if args.llm_models:
@@ -1941,7 +2009,7 @@ if __name__ == "__main__":
                 ["--framework", "prix", "--prix-online-only"],
                 ["--framework", "crypten"],
             ]
-        order_log = []
+        order_log, failed_runs = [], []
         for i, m in enumerate(modes):
             order = runs[i % len(runs) :] + runs[: i % len(runs)]
             for r in order:
@@ -1968,7 +2036,10 @@ if __name__ == "__main__":
                 print(
                     f"[rotate] {m}: {' '.join(r[1:])} (load {load})", flush=True
                 )
-                subprocess.run(cmd_base + ["--modes", m] + r, check=True)
+                # A failed run must not stop the session, nor pass for done.
+                rc = subprocess.run(cmd_base + ["--modes", m] + r).returncode
+                if rc != 0:
+                    failed_runs.append(f"{m}: {' '.join(r[1:])}")
         with open(args.out) as f:
             data = json.load(f)
         meta = data.setdefault("metadata", {})
@@ -1985,6 +2056,11 @@ if __name__ == "__main__":
             cmd_base[:2] + ["--framework", "report", "--out", args.out],
             check=True,
         )
+        if failed_runs:
+            raise SystemExit(
+                "[rotate] FAILED runs (their entries hold `errors`): "
+                + "; ".join(failed_runs)
+            )
         sys.exit(0)
 
     if args.framework == "all":
@@ -2014,6 +2090,10 @@ if __name__ == "__main__":
         ]
         if args.shaft_root:
             cmd_base.extend(["--shaft-root", args.shaft_root])
+        cmd_base.append("--ignore-load")
+        for flag, val in (("--prng", args.prng), ("--fss-prg", args.fss_prg)):
+            if val:
+                cmd_base.extend([flag, val])
         if args.skip_micro:
             cmd_base.append("--skip-micro")
         if args.llm_models:
@@ -2086,6 +2166,11 @@ if __name__ == "__main__":
         comm_stats=args.comm_stats,
         skip_micro=args.skip_micro,
         llm_indices=llm_indices,
+        prix_mpc={
+            k: v
+            for k, v in (("prng", args.prng), ("fss_prg", args.fss_prg))
+            if v
+        },
     )
 
     if args.framework in ("prix", "crypten"):
@@ -2134,5 +2219,12 @@ if __name__ == "__main__":
         data.setdefault(key, {}).update(res)
         with open(args.out, "w") as f:
             json.dump(data, f, indent=2)
+        failed = {
+            m: sorted(r["errors"])
+            for m, r in res.items()
+            if isinstance(r, dict) and r.get("errors")
+        }
+        if failed:
+            raise SystemExit(f"[{key}] FAILED parts per mode: {failed}")
     elif args.framework == "report":
         print_report(data)

@@ -578,6 +578,40 @@ def test_shaft_repo_clean_if_present():
     assert out == "", f"SHAFT checkout is dirty:\n{out}"
 
 
+def test_launch_fusefss_gpu_reads_the_stats_files(tmp_path):
+    """Times, traffic and key size come from dealer.txt / evaluator.txt."""
+    import sys
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sys.path.insert(0, os.path.join(root, "baselines", "fusefss"))
+    import launch_fusefss_gpu as lf
+
+    for party in (0, 1):
+        dd = tmp_path / "output" / f"P{party}" / "models" / "bert-base-128"
+        dd.mkdir(parents=True)
+        (dd / "dealer.txt").write_text(
+            f"Batch=1\nTotal time={4000000 + 500000 * party} us\n"
+            "Per-inference time=4000000 us\n"
+            "Key size=21474836480 B (20.000000 GB)\n"
+        )
+        (dd / "evaluator.txt").write_text(
+            f"Batch=1\nTotal time={900000 - 100000 * party} us\n"
+            "Comm time=400000 us\n\n"
+            "Total Comm=1073741824 B (1.000000 GB)\n"
+        )
+    st = lf.read_run_stats(str(tmp_path), "bert-base", 128)
+    assert st == {
+        "time_s": 0.9,
+        "time_offline_s": 4.5,
+        "online_bytes_bidir": 1073741824.0,
+        "online_bytes_1p": 536870912.0,
+        "key_bytes_1p": 21474836480.0,
+    }
+    os.remove(lf._stats_path(str(tmp_path), 1, "bert-base", 128, "dealer"))
+    with pytest.raises(RuntimeError, match="wrote no"):
+        lf.read_run_stats(str(tmp_path), "bert-base", 128)
+
+
 def test_launch_fusefss_gpu_dry_run():
     """Verify FuseFSS GPU launcher dry-run, --single-gpu, and seq-len check."""
     import sys

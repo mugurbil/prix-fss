@@ -267,7 +267,7 @@ def _collect_pytorch_rows(pytorch_doc):
     if not isinstance(pytorch_doc, dict):
         return []
     rows = []
-    px_map = pytorch_doc.get("prix_online") or pytorch_doc.get("prix") or {}
+    px_map = pytorch_doc.get("prix") or pytorch_doc.get("prix_online") or {}
     ct_map = pytorch_doc.get("crypten") or {}
     pairs = []
     for mode, body in ct_map.items():
@@ -303,205 +303,47 @@ def _collect_pytorch_rows(pytorch_doc):
     return rows
 
 
-def _ratio(num, den):
-    if num is None or den is None or den <= 0:
-        return None
-    v = float(num) / float(den)
-    return v if v == v else None
-
-
-def _decomp_pair(
-    art, mid, target, keys=("rounds", "online", "key", "time", "mae")
-):
-    impl_x, prot_x, tot_x = {}, {}, {}
-    for k in keys:
-        a = (art or {}).get(k)
-        m = (mid or {}).get(k)
-        t = (target or {}).get(k)
-        impl_x[k] = _ratio(a, m)
-        prot_x[k] = _ratio(m, t)
-        tot_x[k] = _ratio(a, t)
-    return {"impl_x": impl_x, "prot_x": prot_x, "total_x": tot_x}
-
-
-def _find_sigma_model(sigma_doc, workload):
-    variants = (sigma_doc or {}).get("variants") or {}
-    for vk in ("sigma_official_cpu", "sigma_official_gpu"):
-        m = (variants.get(vk) or {}).get("models", {}).get(workload)
-        if m:
-            return _extract_model_metrics(m)
-    spec = MODEL_TO_GPU_SPEC.get(workload)
-    if spec:
-        tag = f"{spec[0]}_s{spec[1]}"
-        rbody = (sigma_doc or {}).get("runs", {}).get(tag, {})
-        for vbody in (rbody.get("variants") or {}).values():
-            mm = _extract_model_metrics(vbody)
-            if mm:
-                return mm
-    return None
-
-
 def compute_decomposition(
-    prix_doc=None, sigma_doc=None, fusefss_doc=None, pytorch_doc=None
+    prix_doc=None,
+    sigma_doc=None,
+    fusefss_doc=None,
+    pytorch_doc=None,
+    device="cpu",
 ):
     """Factor external-artifact gaps into implementation and protocol gains.
 
-    For each 2PC baseline family X in {SIGMA, FuseFSS, Curl, SHAFT}, reports:
-      impl_x  = Artifact(X) / PriX(mode=x)
-      prot_x  = PriX(mode=x) / PriX(mode=fss)
-      total_x = Artifact(X) / PriX(mode=fss) == impl_x * prot_x
+    Returns {block: {factor: {metric: ratio}}} from the chains that
+    `tables_fidelity.decomp_blocks` builds for the paper table, with this
+    run's device under the metric `time`. The factors of a block multiply to
+    its `tot`. `time` is of whole runs (offline + online) where every system
+    of the block has one and of the online phase otherwise; `time_offline`
+    and `time_online` are the same chain for each phase alone.
     """
+    if BENCH_DIR not in sys.path:
+        sys.path.insert(0, BENCH_DIR)
+    import tables_fidelity as tf
+
+    gpu = device != "cpu"
+    blocks = tf.decomp_blocks(
+        prix_doc,
+        sigma_doc,
+        fusefss_doc,
+        pytorch_cpu=pytorch_doc,
+        prix_gpu=prix_doc if gpu else None,
+        fusefss_gpu=fusefss_doc if gpu else None,
+    )
     decomp = {}
-    p_vars = (
-        prix_doc.get("variants", prix_doc) if isinstance(prix_doc, dict) else {}
-    )
-    fss_b = p_vars.get("fss") or {}
-    sig_b = p_vars.get("sigma") or {}
-    fuse_b = p_vars.get("fusefss") or {}
-
-    for m_name in ("bert_base", "bert_base_16"):
-        sm = _find_sigma_model(sigma_doc, m_name)
-        pm_s = _extract_model_metrics((sig_b.get("models") or {}).get(m_name))
-        pm_f = _extract_model_metrics((fss_b.get("models") or {}).get(m_name))
-        if sm and pm_s and pm_f:
-            art = {
-                "rounds": sm.get("rounds"),
-                "online": sm.get("online_bytes_1p"),
-                "key": sm.get("key_bytes_1p"),
-                "time": sm.get("time_s"),
-                "mae": sm.get("mae"),
+    for block in blocks:
+        timed = "gpu" if block["id"].endswith("_gpu") else "cpu"
+        decomp[block["id"]] = {
+            name.lower(): {
+                m.replace(timed, "time"): v
+                for m, v in ratios.items()
+                if m in ("rounds", "online", "key", "mae")
+                or m.startswith(timed)
             }
-            mid = {
-                "rounds": pm_s.get("rounds"),
-                "online": pm_s.get("online_bytes_1p"),
-                "key": (sig_b.get("models", {}).get(m_name) or {}).get(
-                    "total_key_gb_1p_l128",
-                    (sig_b.get("models", {}).get(m_name) or {}).get(
-                        "total_key_gb_1p_l128_extrapolated"
-                    ),
-                ),
-                "time": pm_s.get("time_s"),
-                "mae": pm_s.get("mae"),
-            }
-            if mid["key"] is not None:
-                mid["key"] = float(mid["key"]) * 1e9
-            else:
-                mid["key"] = pm_s.get("key_bytes_1p")
-            tgt = {
-                "rounds": pm_f.get("rounds"),
-                "online": pm_f.get("online_bytes_1p"),
-                "key": (fss_b.get("models", {}).get(m_name) or {}).get(
-                    "total_key_gb_1p_l128",
-                    (fss_b.get("models", {}).get(m_name) or {}).get(
-                        "total_key_gb_1p_l128_extrapolated"
-                    ),
-                ),
-                "time": pm_f.get("time_s"),
-                "mae": pm_f.get("mae"),
-            }
-            if tgt["key"] is not None:
-                tgt["key"] = float(tgt["key"]) * 1e9
-            else:
-                tgt["key"] = pm_f.get("key_bytes_1p")
-            decomp[f"sigma:{m_name}"] = _decomp_pair(art, mid, tgt)
-            break
-
-    fg_sp = (
-        (
-            ((fusefss_doc or {}).get("variants") or {}).get(
-                "fusefss_spline_cpu"
-            )
-            or {}
-        )
-        .get("primitives", {})
-        .get("gelu")
-    )
-    pf_g = (fuse_b.get("primitives") or {}).get("gelu")
-    px_g = (fss_b.get("primitives") or {}).get("gelu")
-    if fg_sp and pf_g and px_g:
-        art = {
-            "rounds": fg_sp.get("rounds"),
-            "online": fg_sp.get("online_bytes_per_elem"),
-            "key": fg_sp.get(
-                "key_bytes_per_elem_unreused", fg_sp.get("key_bytes_per_elem")
-            ),
-            "time": fg_sp.get("time_ms"),
-            "mae": fg_sp.get("mae_interior", fg_sp.get("mae")),
+            for name, ratios in tf.decomp_ratios(block).items()
         }
-        mid = {
-            "rounds": pf_g.get("rounds"),
-            "online": pf_g.get("online_bytes_per_elem"),
-            "key": pf_g.get("key_bytes_per_elem_l128"),
-            "time": pf_g.get("time_ms"),
-            "mae": pf_g.get("mae"),
-        }
-        tgt = {
-            "rounds": px_g.get("rounds"),
-            "online": px_g.get("online_bytes_per_elem"),
-            "key": px_g.get("key_bytes_per_elem_l128"),
-            "time": px_g.get("time_ms"),
-            "mae": px_g.get("mae"),
-        }
-        decomp["fusefss:gelu"] = _decomp_pair(art, mid, tgt)
-
-    if isinstance(pytorch_doc, dict):
-        ct = pytorch_doc.get("crypten") or {}
-        px = pytorch_doc.get("prix_online") or pytorch_doc.get("prix") or {}
-        lbl = "BertBase (1-Block, seq=16)"
-        f_px = px.get("fss") or {}
-        if lbl in (f_px.get("llm") or {}):
-            f_cm = ((f_px.get("comm") or {}).get("llm") or {}).get(lbl) or {}
-            f_ac = ((f_px.get("accuracy") or {}).get("llm") or {}).get(
-                lbl
-            ) or {}
-            tgt = {
-                "rounds": f_cm.get("rounds"),
-                "online": f_cm.get("bytes"),
-                "key": f_cm.get("key_bytes_1p_l128")
-                or f_cm.get("key_bytes_1p"),
-                "time": f_px["llm"].get(lbl),
-                "mae": f_ac.get("mae") if isinstance(f_ac, dict) else None,
-            }
-            for base_m in ("curl", "shaft"):
-                ab = ct.get(base_m) or {}
-                mb = px.get(base_m) or {}
-                a_llms = ab.get("llm") or {}
-                m_llms = mb.get("llm") or {}
-                if lbl in a_llms and lbl in m_llms:
-                    acm = ((ab.get("comm") or {}).get("llm") or {}).get(
-                        lbl
-                    ) or {}
-                    mcm = ((mb.get("comm") or {}).get("llm") or {}).get(
-                        lbl
-                    ) or {}
-                    aac = ((ab.get("accuracy") or {}).get("llm") or {}).get(
-                        lbl
-                    ) or {}
-                    mac = ((mb.get("accuracy") or {}).get("llm") or {}).get(
-                        lbl
-                    ) or {}
-                    art = {
-                        "rounds": acm.get("rounds"),
-                        "online": acm.get("bytes"),
-                        "key": None,
-                        "time": ab["llm"].get(lbl),
-                        "mae": (
-                            aac.get("mae") if isinstance(aac, dict) else None
-                        ),
-                    }
-                    mid = {
-                        "rounds": mcm.get("rounds"),
-                        "online": mcm.get("bytes"),
-                        "key": mcm.get("key_bytes_1p_l128")
-                        or mcm.get("key_bytes_1p"),
-                        "time": mb["llm"].get(lbl),
-                        "mae": (
-                            mac.get("mae") if isinstance(mac, dict) else None
-                        ),
-                    }
-                    decomp[f"{base_m}:bert_base_16"] = _decomp_pair(
-                        art, mid, tgt
-                    )
     return decomp
 
 
@@ -622,23 +464,32 @@ def format_comparison_table(rows, decomp=None):
     if decomp:
         out_lines.append("\n### Implementation vs. Protocol Decomposition")
         out_lines.append(
-            "| Family | Rounds (Impl / Prot / Tot) | Online (I/P/T) | "
-            "Key (I/P/T) | Time (I/P/T) |"
+            "Factors along artifact -> matched PriX preset(s) -> PriX fss; "
+            "above 1x favors the right-hand system."
         )
-        out_lines.append("|---|---|---|---|---|")
-
-        def _triplet(d_pair, metric):
-            iv = d_pair["impl_x"].get(metric)
-            pv = d_pair["prot_x"].get(metric)
-            tv = d_pair["total_x"].get(metric)
-            fmt = lambda x: f"{x:.2f}x" if x is not None else "-"  # noqa: E731
-            return f"{fmt(iv)} / {fmt(pv)} / {fmt(tv)}"
-
-        for fam, dp in sorted(decomp.items()):
+        metrics = (
+            "rounds",
+            "online",
+            "key",
+            "time",
+            "time_offline",
+            "time_online",
+            "mae",
+        )
+        out_lines.append("| Block | Factors | " + " | ".join(metrics) + " |")
+        out_lines.append("|---|---|" + "---|" * len(metrics))
+        for block_id, factors in sorted(decomp.items()):
+            cells = [
+                " / ".join(
+                    "-" if f.get(m) is None else f"{f[m]:.2f}x"
+                    for f in factors.values()
+                )
+                for m in metrics
+            ]
             out_lines.append(
-                f"| {fam} | {_triplet(dp, 'rounds')} | "
-                f"{_triplet(dp, 'online')} | {_triplet(dp, 'key')} | "
-                f"{_triplet(dp, 'time')} |"
+                f"| {block_id} | {' / '.join(factors)} | "
+                + " | ".join(cells)
+                + " |"
             )
 
     out_lines.append("\nNotes:")
@@ -751,11 +602,7 @@ def _ensure_pytorch_clones(auto_setup, crypten_root, shaft_root):
             [
                 "bash",
                 "-c",
-                "source baselines/common/env.sh && "
-                'clone_pinned https://github.com/jimouris/curl.git "$TP/curl" '
-                "b1147490af77706c83c810604cac3c059d2ae457 && "
-                "clone_pinned https://github.com/andeskyl/SHAFT.git "
-                '"$TP/shaft" e7536c94d256a7437f543c0a47fa2208247c91e2',
+                "source baselines/common/env.sh && clone_pytorch_baselines",
             ],
             cwd=REPO_ROOT,
             check=True,
@@ -1065,6 +912,9 @@ def main(argv=None):
                 args.device,
                 "--modes",
                 "curl,shaft,fss",
+                "--prix-inline",
+                "--prix-online-only",
+                "--ignore-load",
                 "--comm-stats",
                 "--llm-models",
                 "BertBase",
@@ -1119,6 +969,7 @@ def main(argv=None):
         sigma_doc=sigma_doc,
         fusefss_doc=fuse_doc,
         pytorch_doc=pytorch_doc,
+        device=args.device,
     )
     table_text = format_comparison_table(rows, decomp=decomp)
     print(table_text, flush=True)

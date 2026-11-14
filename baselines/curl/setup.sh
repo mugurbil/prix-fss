@@ -12,7 +12,6 @@
 # pinned commit (2025-04), which is how we avoid patching upstream.
 source "$(dirname "${BASH_SOURCE[0]}")/../common/env.sh"
 
-CURL_COMMIT="${CURL_COMMIT:-b1147490af77706c83c810604cac3c059d2ae457}"
 VENV="$TP/venvs/curl"
 
 ensure_uv

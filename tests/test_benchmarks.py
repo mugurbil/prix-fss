@@ -2835,12 +2835,12 @@ def test_fss_baseline_tables_and_dcf_audit_macros(tmp_path):
 
 
 def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
-    """Verify Impl x Prot = Total decomposition table and tree_clean gates."""
+    """Verify the decomposition table, its factors and its refusal gates."""
     import benchmark_prix_vs_crypten as bpvc
     import compare_fss_baselines as cfb
 
     assert bpvc.CRYPTEN_MODES == ("curl",)
-    assert "shaft" in bpvc.BASELINE_MODES
+    assert bpvc.BASELINE_MODES == ("curl", "shaft")
 
     env_cpu = {
         "git": {"commit": "abc", "diff_sha256": None},
@@ -2862,6 +2862,7 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
                     "online_bytes_per_elem": 8.0,
                     "key_bytes_per_elem_l128": 680.0,
                     "time_ms": 20.0,
+                    "time_offline_s": 0.05,
                     "mae": 1e-4,
                 }
             },
@@ -2873,6 +2874,7 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
                     "total_key_gb_1p_extrapolated": 7.22,
                     "total_key_gb_1p_l128_extrapolated": 7.22,
                     "total_time_s_extrapolated": 26.0,
+                    "total_time_offline_s_extrapolated": 39.0,
                     "mae": 1e-4,
                 }
             },
@@ -2885,6 +2887,7 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
                     "online_bytes_per_elem": 16.0,
                     "key_bytes_per_elem_l128": 1064.0,
                     "time_ms": 40.0,
+                    "time_offline_s": 0.1,
                     "mae": 2e-4,
                 }
             },
@@ -2919,9 +2922,25 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
                     "total_key_gb_1p_extrapolated": 24.79,
                     "total_key_gb_1p_l128_extrapolated": 24.79,
                     "total_time_s_extrapolated": 90.0,
+                    "total_time_offline_s_extrapolated": 120.0,
                     "mae": 1.4e-3,
                 }
             },
+        },
+    }
+    prix_cpu["sigma_paper"] = {
+        "_env": env_cpu,
+        "models": {
+            "bert_base": {
+                "measured": False,
+                "total_rounds_extrapolated": 900,
+                "total_online_gb_1p_extrapolated": 0.6,
+                "total_key_gb_1p_extrapolated": 20.0,
+                "total_key_gb_1p_l128_extrapolated": 20.0,
+                "total_time_s_extrapolated": 80.0,
+                "total_time_offline_s_extrapolated": 100.0,
+                "mae": 2.0e-3,
+            }
         },
     }
     sigma_cpu = {
@@ -2935,6 +2954,7 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
                         "total_online_gb_1p_extrapolated": 0.825,
                         "total_key_gb_1p_extrapolated": 23.3,
                         "total_time_s_extrapolated": 180.0,
+                        "total_time_offline_s_extrapolated": 60.0,
                         "mae": 2.18e-3,
                     }
                 }
@@ -2952,6 +2972,7 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
                         "key_bytes_per_elem": 8.0,
                         "key_bytes_per_elem_unreused": 524328.0,
                         "time_ms": 8.0,
+                        "time_offline_s": 2.0,
                         "mae": 7e-5,
                     }
                 }
@@ -2964,6 +2985,7 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
                         "key_bytes_per_elem": 0.24,
                         "key_bytes_per_elem_unreused": 15608.0,
                         "time_ms": 4000.0,
+                        "time_offline_s": 1.0,
                         "mae": 500.0,
                         "mae_interior": 1.1e-4,
                         "corrupt_elems": 5,
@@ -2990,7 +3012,7 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
                 "accuracy": {"llm": {lbl: {"mae": 1.2e-3}}},
             },
         },
-        "prix_online": {
+        "prix": {
             "curl": {
                 "_env": env_cpu,
                 "llm": {lbl: 875.0},
@@ -3035,10 +3057,23 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
             },
         },
     }
+    pt_cpu["prix_online"] = {
+        mode: {"_env": env_cpu, "llm": {lbl: ms}}
+        for mode, ms in (("curl", 500.0), ("shaft", 250.0), ("fss", 150.0))
+    }
     prix_gpu = {
         k: {**v, "_env": env_gpu}
         for k, v in prix_cpu.items()
         if k in ("fss", "fusefss", "sigma")
+    }
+    prix_gpu["sigma_paper"] = {
+        "_env": env_gpu,
+        "models": {
+            "bert_base": {
+                **prix_cpu["sigma_paper"]["models"]["bert_base"],
+                "total_time_s_extrapolated": 1.0,
+            }
+        },
     }
     prix_gpu["fss"] = {
         **prix_gpu["fss"],
@@ -3046,6 +3081,7 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
             "bert_base": {
                 **prix_cpu["fss"]["models"]["bert_base"],
                 "total_time_s_extrapolated": 0.6,
+                "total_time_offline_s_extrapolated": 1.5,
             }
         },
     }
@@ -3055,6 +3091,7 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
             "bert_base": {
                 **prix_cpu["fusefss"]["models"]["bert_base"],
                 "total_time_s_extrapolated": 0.7,
+                "total_time_offline_s_extrapolated": 2.1,
             }
         },
     }
@@ -3088,6 +3125,7 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
                 "models": {
                     "bert_base": {
                         "time_s": 0.9,
+                        "time_offline_s": 3.0,
                         "online_bytes_1p": 0.7e9,
                         "key_bytes_1p": 21.0e9,
                     }
@@ -3097,8 +3135,43 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
     }
 
     dec = cfb.compute_decomposition(prix_cpu, sigma_cpu, fuse_cpu, pt_cpu)
-    assert "sigma:bert_base" in dec and "fusefss:gelu" in dec
-    assert "curl:bert_base_16" in dec and "shaft:bert_base_16" in dec
+    assert set(dec) == {
+        "sigma:bert_base",
+        "fusefss:gelu",
+        "curl:bert_base_16",
+        "shaft:bert_base_16",
+    }
+    # The artifact runs SIGMA's published settings, so its implementation
+    # factor is against sigma_paper and the ring change is its own factor.
+    sig = dec["sigma:bert_base"]
+    assert list(sig) == ["impl", "ring", "prot", "tot"]
+    assert sig["impl"]["rounds"] == pytest.approx(7056 / 900)
+    assert sig["ring"]["online"] == pytest.approx(0.6 / 0.946)
+    # Whole runs: the artifact's dealer plus online time against PriX's
+    # record run; each phase alone is reported next to it.
+    assert sig["impl"]["time"] == pytest.approx((60.0 + 180.0) / 100.0)
+    assert sig["prot"]["time"] == pytest.approx(120.0 / 39.0)
+    assert sig["impl"]["time_online"] == pytest.approx(180.0 / 80.0)
+    assert sig["impl"]["time_offline"] == pytest.approx(60.0 / 20.0)
+    for block in dec.values():
+        for metric, tot in block["tot"].items():
+            parts = [f[metric] for k, f in block.items() if k != "tot"]
+            if tot is not None and None not in parts:
+                assert np.prod(parts) == pytest.approx(tot)
+    # FuseFSS: fresh-mask key and interior MAE of the upstream spline.
+    assert dec["fusefss:gelu"]["impl"]["key"] == pytest.approx(15608 / 1064)
+    assert dec["fusefss:gelu"]["impl"]["mae"] == pytest.approx(1.1e-4 / 2e-4)
+    assert dec["curl:bert_base_16"]["impl"]["time"] == pytest.approx(4.0)
+    assert dec["curl:bert_base_16"]["impl"]["key"] is None
+    # Against PriX's online phase alone: the artifact's whole run over it.
+    assert dec["curl:bert_base_16"]["impl"]["time_online"] == pytest.approx(7.0)
+    assert dec["curl:bert_base_16"]["impl"]["time_offline"] is None
+    assert dec["curl:bert_base_16"]["prot"]["time_offline"] == pytest.approx(
+        375.0 / 100.0
+    )
+    assert dec["shaft:bert_base_16"]["impl"]["rounds"] == pytest.approx(
+        120 / 215
+    )
 
     good_dir = tmp_path / "good"
     good_dir.mkdir()
@@ -3124,13 +3197,86 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
         if line.startswith(r"\resdef{"):
             k, v = line[len(r"\resdef{") : -1].split("}{", 1)
             macros[k] = v
-    assert "DecompSigmaImplRoundsX" in macros
-    assert "DecompSigmaImplGpuX" in macros
-    assert "DecompCurlImplCpuX" in macros and "DecompShaftProtRoundsX" in macros
-    prod = float(macros["DecompSigmaImplRoundsX"]) * float(
-        macros["DecompSigmaProtRoundsX"]
+    assert (
+        r"7.8$\times$ / 1.0$\times$ / 1.7$\times$ (\textbf{13.1$\times$})"
+        in tex
     )
-    assert abs(prod - float(macros["DecompSigmaTotRoundsX"])) < 0.5
+    assert r"Impl.\ / Ring\ / Prot.\ (Total)" in tex
+    for name, want in {
+        "DecompSigmaImplRoundsX": "7.8",
+        "DecompSigmaRingRoundsX": "1.0",
+        "DecompSigmaProtRoundsX": "1.7",
+        "DecompSigmaTotRoundsX": "13.1",
+        "DecompSigmaRingOnlineX": "0.63",
+        "DecompSigmaImplCpuX": "2.4",
+        "DecompSigmaTotCpuX": "6.2",
+        "DecompSigmaImplCpuOfflineX": "3.0",
+        "DecompSigmaProtCpuOnlineX": "3.5",
+        "DecompSigmaImplGpuX": "0.80",
+        "DecompFuseImplCpuX": "50.0",
+        "DecompFuseImplCpuOnlineX": "100",
+        "DecompFuseImplCpuOfflineX": "16.7",
+        "DecompFuseImplKeyX": "14.7",
+        "DecompFuseUnreusedKeyKB": "15.6",
+        "DecompFuseModelImplGpuX": "1.9",
+        "DecompFuseModelImplGpuOnlineX": "1.3",
+        "DecompCurlImplCpuX": "4.0",
+        "DecompCurlImplCpuOnlineX": "7.0",
+        "DecompCurlProtCpuOnlineX": "3.3",
+        "DecompShaftTotCpuOnlineX": "21.3",
+        "DecompCurlProtRoundsX": "2.6",
+        "DecompShaftImplRoundsX": "0.56",
+    }.items():
+        assert macros[name] == want, name
+    assert "DecompCurlImplKeyX" not in macros  # the artifact reports no keys
+    # PriX times in the PyTorch blocks: inline total (offline + online).
+    assert r"875.0\,ms (375.0\,ms + 500.0\,ms)" in tex
+    assert r"3.50\,s &" in tex  # the artifact has no phases to split
+    assert r"240.00\,s (60.00\,s + 180.00\,s)" in tex
+    assert r"39.00\,s (13.00\,s + 26.00\,s)" in tex
+    assert r"5.00\,s (1.00\,s + 4.00\,s)" in tex
+    # No offline time from the SIGMA GPU artifact: the GPU column stays on
+    # the online phase for every system of the block.
+    assert r"800.0\,ms & $2.2" in tex and r"600.0\,ms & $1.0" in tex
+    assert "DecompSigmaImplGpuOfflineX" not in macros
+    # The FuseFSS GPU launcher reports its dealer pass, so that block has
+    # whole runs; so does a SIGMA GPU entry with parse_sigma_logs' field.
+    assert r"3.90\,s (3.00\,s + 900.0\,ms)" in tex
+    import tables_fidelity as tf
+
+    rec = tf._model_rec(
+        {"online_time_s_median": 0.8, "dealer_time_s_median": 2.0},
+        record_run=False,
+    )
+    assert rec["total"] == pytest.approx(2.8)
+
+    # A refused GPU input empties the GPU cells and keeps the CPU table.
+    mixed_gpu = {
+        **prix_gpu,
+        "fss": {
+            **prix_gpu["fss"],
+            "_env": {**env_gpu, "git": {"commit": "def", "diff_sha256": None}},
+        },
+    }
+    d0 = tmp_path / "mixed_gpu"
+    d0.mkdir()
+    p_gpu, td_gpu = _run_make_tables(
+        d0,
+        {
+            "fss_baselines_prix_cpu.json": prix_cpu,
+            "sigma_official_cpu.json": sigma_cpu,
+            "fusefss_official_cpu.json": fuse_cpu,
+            "pytorch_baselines_cpu.json": pt_cpu,
+            "fss_baselines_prix_gpu.json": mixed_gpu,
+            "sigma_official_gpu.json": sigma_gpu,
+        },
+    )
+    assert p_gpu.returncode == 2
+    assert "tab:decomp_gpu" in p_gpu.stderr
+    nums_gpu = (td_gpu / "numbers.tex").read_text()
+    assert "DecompSigmaImplRoundsX" in nums_gpu
+    assert "DecompSigmaProtGpuX" not in nums_gpu
+    assert "SHAFT" in (td_gpu / "decomp_external.tex").read_text()
 
     dirty_pt = dict(pt_cpu, metadata={"crypten_tree_clean": False})
     d1 = tmp_path / "dirty_pt"
@@ -3150,10 +3296,10 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
 
     mixed_pt = {
         **pt_cpu,
-        "prix_online": {
-            **pt_cpu["prix_online"],
+        "prix": {
+            **pt_cpu["prix"],
             "fss": {
-                **pt_cpu["prix_online"]["fss"],
+                **pt_cpu["prix"]["fss"],
                 "_env": {
                     **env_cpu,
                     "git": {"commit": "def", "diff_sha256": None},
@@ -3175,3 +3321,184 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
     assert p_mix.returncode == 2
     assert "mixed code" in p_mix.stderr
     assert not (td_mix / "decomp_external.tex").exists()
+
+
+def test_pytorch_plain_ref_matches_prix_plaintext_forward():
+    """The baselines' float reference equals PriX's on shared weights."""
+    import types
+
+    import benchmark_prix_vs_crypten as bpvc
+
+    torch = pytest.importorskip("torch")
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    from examples.llms.models.bert import BertModel
+
+    model = BertModel(
+        vocab_size=16, emb_size=32, seq_len=8, n_heads=4, n_layers=2, full=False
+    )
+
+    def mirror(mod, *attrs):
+        vals = {a: getattr(mod, a) for a in attrs}
+        for name in ("weight", "bias"):
+            vals[name] = torch.from_numpy(np.array(getattr(mod, name)))
+        return types.SimpleNamespace(**vals)
+
+    layers = []
+    for layer in model.encoder.layer:
+        sa, so = layer.attention.self, layer.attention.output
+        layers.append(
+            types.SimpleNamespace(
+                attention=types.SimpleNamespace(
+                    self=types.SimpleNamespace(
+                        n_heads=sa.n_heads,
+                        head_size=sa.head_size,
+                        query=mirror(sa.query),
+                        key=mirror(sa.key),
+                        value=mirror(sa.value),
+                    ),
+                    output=types.SimpleNamespace(
+                        dense=mirror(so.dense),
+                        LayerNorm=mirror(so.LayerNorm, "eps"),
+                    ),
+                ),
+                intermediate=types.SimpleNamespace(
+                    dense=mirror(layer.intermediate.dense)
+                ),
+                output=types.SimpleNamespace(
+                    dense=mirror(layer.output.dense),
+                    LayerNorm=mirror(layer.output.LayerNorm, "eps"),
+                ),
+            )
+        )
+    twin = types.SimpleNamespace(
+        full=False, encoder=types.SimpleNamespace(layer=layers)
+    )
+    x = np.random.RandomState(0).uniform(-1, 1, (1, 8, 32)).astype(np.float32)
+    got = bpvc._pytorch_plain_ref(twin, torch.from_numpy(x)).numpy()
+    np.testing.assert_allclose(got, np.asarray(model(x)), atol=2e-5)
+
+    with pytest.raises(NotImplementedError):
+        bpvc._pytorch_plain_ref(types.SimpleNamespace(full=True), None)
+
+
+_LISTING_DRIVER = """
+import json
+import sys
+
+import numpy as np
+import torch
+
+import listing_left
+import listing_right
+import prix
+from listing_left import infer_torch
+
+if __name__ == "__main__":
+    rs = np.random.RandomState(0)
+    torch.manual_seed(0)
+    net = torch.nn.Sequential(
+        torch.nn.Linear(8, 16),
+        torch.nn.GELU(),
+        torch.nn.LayerNorm(16),
+        torch.nn.Linear(16, 4),
+    ).eval()
+    x_cal = rs.uniform(-1, 1, (8, 8)).astype(np.float32)
+    x_in = rs.uniform(-1, 1, (2, 8)).astype(np.float32)
+    ref = net(torch.from_numpy(x_in)).detach().numpy()
+    err = {}
+
+    def check(name, got, want):
+        err[name] = float(np.abs(np.asarray(got) - np.asarray(want)).max())
+
+    # The left listing's own sweep over presets, with each result checked.
+__SWEEP__
+
+    params = {
+        "w": rs.uniform(-0.5, 0.5, (8, 4)).astype(np.float32),
+        "b": np.zeros(4, np.float32),
+    }
+    y = prix.run(listing_left.infer_jax, params, x_in, x_in, world_size=2)
+    check("jax", y, listing_left.apply(params, x_in))
+
+    x_blk = rs.uniform(-1, 1, (1, 4, 32)).astype(np.float32)
+    check("block", *prix.run(listing_right.run_block, x_blk, world_size=2))
+
+    x_b = rs.uniform(0, 1, (4, 784)).astype(np.float32)
+    y_b = np.eye(10, dtype=np.float32)[[1, 3, 5, 7]]
+    loss = prix.run(listing_right.train_step, x_b, y_b, world_size=2)
+    err["loss"] = float(np.asarray(loss))
+    json.dump(err, open(sys.argv[1], "w"))
+"""
+
+
+def test_paper_api_listings_run(tmp_path):
+    """The code listings of the paper's API figure run as printed.
+
+    Both listings become modules (party workers must be importable), the left
+    one's preset sweep runs on a small PyTorch model, and every function they
+    define is called under `prix.run` and checked against plaintext.
+    """
+    import ast
+    import json
+    import re
+    import subprocess
+    import textwrap
+
+    pytest.importorskip("torch")
+    tex = open(os.path.join(ROOT, "paper", "prix.tex")).read()
+    left, right = re.findall(
+        r"\\begin\{lstlisting\}\[style=pythonstyle\]\n(.*?)\\end\{lstlisting\}",
+        tex,
+        re.S,
+    )
+    tree = ast.parse(left)
+    sweep = [n for n in tree.body if isinstance(n, ast.For)]
+    assert len(sweep) == 1 and "prix.run(infer_torch" in ast.unparse(sweep[0])
+    tree.body = [n for n in tree.body if not isinstance(n, ast.For)]
+    (tmp_path / "listing_left.py").write_text(ast.unparse(tree) + "\n")
+    # A worker for the right listing's Block, which the figure only defines.
+    (tmp_path / "listing_right.py").write_text(
+        right
+        + textwrap.dedent(
+            """
+
+            def run_block(x):
+                block = Block(d=32, h=4, ffn=64)
+                ref = block(x)
+                block.make_private(src=1)
+                return ref, block(prix.array(x, src=0)).reconstruct()
+            """
+        )
+    )
+    sweep_src = ast.unparse(sweep[0]) + "\n    check(mode, y, ref)"
+    (tmp_path / "driver.py").write_text(
+        _LISTING_DRIVER.replace("__SWEEP__", textwrap.indent(sweep_src, "    "))
+    )
+    out = tmp_path / "err.json"
+    p = subprocess.run(
+        [sys.executable, str(tmp_path / "driver.py"), str(out)],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join([str(tmp_path), ROOT]),
+            "JAX_PLATFORMS": "cpu",
+        },
+    )
+    assert p.returncode == 0, p.stderr[-3000:]
+    err = json.loads(out.read_text())
+    # Fixed-point tolerances per preset on a 2-layer MLP with a LayerNorm.
+    tol = {
+        "fss": 5e-3,
+        "sigma": 5e-2,
+        "curl": 0.1,
+        "shaft": 5e-2,
+        "jax": 2e-3,
+        "block": 5e-3,
+    }
+    assert set(err) == {*tol, "loss"}
+    for name, bound in tol.items():
+        assert err[name] < bound, (name, err[name])
+    # Ten classes at initialization: cross-entropy near ln(10).
+    assert abs(err["loss"] - np.log(10)) < 0.5
