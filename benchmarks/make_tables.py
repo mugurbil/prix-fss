@@ -2569,6 +2569,125 @@ def fss_baseline_tables():
     )
 
 
+def _pytorch_entries(doc, prefix="pytorch:"):
+    if not isinstance(doc, dict):
+        return []
+    fenv = env_of(doc)
+    px = doc.get("prix_online") or doc.get("prix") or {}
+    return [
+        (f"{prefix}{m}", v.get("_env") or fenv)
+        for m, v in px.items()
+        if isinstance(v, dict)
+    ]
+
+
+def _check_clean_external(table, checks):
+    for label, flag in checks:
+        if flag is not True:
+            reason = f"{label}: tree_clean is not True"
+            REFUSED.append((table, reason))
+            print(f"REFUSED {table}: {reason}", file=sys.stderr)
+            return False
+    return True
+
+
+def decomp_external_table():
+    """Write decomp_external.tex: Impl x Prot = Total across 4 artifacts."""
+    import tables_fidelity as tf
+
+    prix_cpu = load("fss_baselines_prix_cpu.json")
+    sigma_cpu = load("sigma_official_cpu.json")
+    fusefss_cpu = load("fusefss_official_cpu.json")
+    if not (prix_cpu and sigma_cpu and fusefss_cpu):
+        return
+    pytorch_cpu = load("pytorch_baselines_cpu.json")
+
+    cmp_gpu = load("compare_fss_gpu.json")
+    prix_gpu = load("fss_baselines_prix_gpu.json") or (
+        _alias_extrapolated(cmp_gpu["prix"])
+        if isinstance(cmp_gpu, dict) and cmp_gpu.get("prix")
+        else None
+    )
+    sigma_gpu = load("sigma_official_gpu.json") or (
+        cmp_gpu.get("sigma") if isinstance(cmp_gpu, dict) else None
+    )
+    fusefss_gpu = load("fusefss_official_gpu.json") or (
+        cmp_gpu.get("fusefss") if isinstance(cmp_gpu, dict) else None
+    )
+    pytorch_gpu = load("pytorch_baselines_gpu.json") or (
+        cmp_gpu.get("pytorch") if isinstance(cmp_gpu, dict) else None
+    )
+
+    cpu_entries = variant_entries(prix_cpu) + _pytorch_entries(
+        pytorch_cpu, "pytorch_cpu:"
+    )
+    if not guard("tab:decomp", cpu_entries):
+        return
+    gpu_entries = variant_entries(prix_gpu, "gpu:") + _pytorch_entries(
+        pytorch_gpu, "pytorch_gpu:"
+    )
+    if gpu_entries and not guard("tab:decomp_gpu", gpu_entries):
+        return
+
+    clean_checks = [
+        ("sigma_official_cpu", (sigma_cpu.get("meta") or {}).get("tree_clean")),
+        (
+            "fusefss_official_cpu",
+            (fusefss_cpu.get("meta") or {}).get("tree_clean"),
+        ),
+    ]
+    if pytorch_cpu:
+        pm = pytorch_cpu.get("metadata") or {}
+        clean_checks.append(("pytorch_cpu_curl", pm.get("crypten_tree_clean")))
+        if "shaft" in (pytorch_cpu.get("crypten") or {}):
+            clean_checks.append(
+                ("pytorch_cpu_shaft", pm.get("shaft_tree_clean"))
+            )
+    if sigma_gpu:
+        clean_checks.append(
+            (
+                "sigma_official_gpu",
+                (sigma_gpu.get("meta") or {}).get("tree_clean"),
+            )
+        )
+    if fusefss_gpu:
+        clean_checks.append(
+            (
+                "fusefss_official_gpu",
+                (fusefss_gpu.get("meta") or {}).get("tree_clean"),
+            )
+        )
+    if pytorch_gpu:
+        pgm = pytorch_gpu.get("metadata") or {}
+        clean_checks.append(("pytorch_gpu_curl", pgm.get("crypten_tree_clean")))
+        if "shaft" in (pytorch_gpu.get("crypten") or {}):
+            clean_checks.append(
+                ("pytorch_gpu_shaft", pgm.get("shaft_tree_clean"))
+            )
+    if not _check_clean_external("tab:decomp", clean_checks):
+        return
+
+    tex, macros = tf.decomp_external_rows(
+        prix_cpu,
+        sigma_cpu,
+        fusefss_cpu,
+        pytorch_cpu=pytorch_cpu,
+        prix_gpu=prix_gpu,
+        sigma_gpu=sigma_gpu,
+        fusefss_gpu=fusefss_gpu,
+        pytorch_gpu=pytorch_gpu,
+    )
+    for k, v in macros.items():
+        macro(k, v)
+    write(os.path.join(TABLES, "decomp_external.tex"), tex)
+    prov_row(
+        "tab:decomp",
+        "run_studies.sh fss_baselines / compare_fss_baselines.py",
+        prix_cpu,
+        entries=cpu_entries,
+    )
+
+
 DOC_FILES = ("README.md", "docs/*.md")
 _BLOCK_RE = re.compile(r"<!-- generated:([A-Za-z0-9_]+):begin -->")
 
@@ -2811,6 +2930,7 @@ def main(argv=None):
     llm_fidelity_tables()
     baseline_tables()
     fss_baseline_tables()
+    decomp_external_table()
     audit_macros()
     write_macros()
     write_provenance()

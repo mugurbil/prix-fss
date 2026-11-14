@@ -45,8 +45,8 @@
 #                    (sigma_mid, sigma_big, fss_ars)                                              (~2-4 d)
 #   baselines        official SHAFT (acc mode) and PUMA (SPU sim) artifacts and PriX's shaft / puma /
 #                    fss on the same GLUE subsets (head-128, seq 64)                              (~1 d)
-#   fss_baselines    official SIGMA C++ & FuseFSS C++ scalar-gate baselines vs PriX fss/fusefss/sigma/
-#                    sigma_paper on CPU (tcp loopback + float64 MAE)                              (~20 min)
+#   fss_baselines    official SIGMA C++, FuseFSS C++, Curl PyTorch & SHAFT PyTorch baselines vs PriX
+#                    on CPU (implementation vs protocol decomposition; tcp loopback + float64 MAE) (~25 min)
 #   network          run_network.sh: local / lan (0.2 ms RTT, 10 Gbit/s) / lan1g (1 ms, 1 Gbit/s) / wan  (~8 h)
 #   multihost        two-host 12-layer BERT-base over TCP+TLS. FULL needs RANK and PEERS
 #                    (run the same command on both hosts); SMOKE runs both ranks on loopback     (~1 h per host pair)
@@ -369,11 +369,15 @@ stage_baselines() {  # official SHAFT / PUMA artifacts and PriX's presets on the
   "$PY" benchmarks/merge_glue_shards.py --in-dir "$OUT/glue_baselines" --out "$OUT/glue_baselines_${CPU}.json"
 }
 
-stage_fss_baselines() {  # official SIGMA C++ & FuseFSS CPU scalar gates vs PriX
+stage_fss_baselines() {  # official SIGMA C++, FuseFSS, Curl & SHAFT vs PriX
   local SB="$ROOT/baselines/third_party/sigma-cpu-build/bench_sigma_cpu"
   local FB="$ROOT/baselines/third_party/fusefss-cpu-build/bench_fusefss_cpu"
   [[ -x "$SB" ]] || bash baselines/sigma/setup_cpu.sh || return 1
   [[ -x "$FB" ]] || bash baselines/fusefss/setup_cpu.sh || return 1
+  ( source "$ROOT/baselines/common/env.sh"
+    clone_pinned https://github.com/jimouris/curl.git "$TP/curl" "${CURL_COMMIT:-b1147490af77706c83c810604cac3c059d2ae457}"
+    clone_pinned https://github.com/andeskyl/SHAFT.git "$TP/shaft" "${SHAFT_COMMIT:-e7536c94d256a7437f543c0a47fa2208247c91e2}"
+  ) || return 1
   if [[ "$SMOKE" == "1" ]]; then
     "$PY" baselines/sigma/run_sigma_cpu.py --primitives gelu,silu --n-prim 64 \
       --skip-sublayers --models bert_base_16 --warmup 0 --repeats 2 --threads 2 \
@@ -385,7 +389,13 @@ stage_fss_baselines() {  # official SIGMA C++ & FuseFSS CPU scalar gates vs PriX
     $FSS --modes fss,fusefss,sigma,sigma_paper --models bert_base_16 \
       --primitives gelu,silu,exp,reciprocal,inv_sqrt --n-prim 256 --repeats 2 \
       --skip-sublayers --online-only $PRG_FLAGS $LOADF \
-      --out "$OUT/fss_baselines_prix_cpu_${CPU}.json"
+      --out "$OUT/fss_baselines_prix_cpu_${CPU}.json" || return 1
+    "$PY" benchmarks/benchmark_prix_vs_crypten.py --framework rotate --device cpu \
+      --modes curl,shaft,fss --comm-stats --skip-micro --llm-models BertBase \
+      --warmup 0 --repeats 1 --llm-warmup 0 --llm-repeats 1 \
+      --crypten-root "$ROOT/baselines/third_party/curl" \
+      --shaft-root "$ROOT/baselines/third_party/shaft" \
+      --out "$OUT/pytorch_baselines_cpu_${CPU}.json" --overwrite
     return
   fi
   local maxl="${PRIX_MAX_LOAD:-2.0}"
@@ -401,7 +411,13 @@ stage_fss_baselines() {  # official SIGMA C++ & FuseFSS CPU scalar gates vs PriX
   $FSS --modes fss,fusefss,sigma,sigma_paper --models bert_base,bert_base_16 \
     --primitives gelu,silu,exp,reciprocal,inv_sqrt --n-prim 4096 --repeats 10 \
     --online-only $PRG_FLAGS $LOADF \
-    --out "$OUT/fss_baselines_prix_cpu_${CPU}.json"
+    --out "$OUT/fss_baselines_prix_cpu_${CPU}.json" || return 1
+  "$PY" benchmarks/benchmark_prix_vs_crypten.py --framework rotate --device cpu \
+    --modes curl,shaft,fss --comm-stats --llm-models BertBase \
+    --warmup 2 --repeats 5 --llm-warmup 1 --llm-repeats 5 \
+    --crypten-root "$ROOT/baselines/third_party/curl" \
+    --shaft-root "$ROOT/baselines/third_party/shaft" \
+    --out "$OUT/pytorch_baselines_cpu_${CPU}.json" --overwrite
 }
 
 stage_tables() {  # every table from the stage outputs in $OUT, with the provenance guard (strict)

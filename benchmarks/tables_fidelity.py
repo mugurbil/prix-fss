@@ -539,3 +539,637 @@ def trunc_failure_macros(d):
         "TruncCalls": f"{n / 10**e:.2f}\\times10^{{{e}}}",
         "TruncFailures": f"{k:,}",
     }
+
+
+def _ratio(num, den):
+    if num is None or den is None or float(den) <= 0:
+        return None
+    v = float(num) / float(den)
+    return v if math.isfinite(v) else None
+
+
+def _fmt_x(val):
+    if val is None:
+        return "--"
+    if val >= 100.0:
+        return f"{val:.0f}"
+    if val >= 1.0:
+        return f"{val:.1f}"
+    return f"{val:.2f}"
+
+
+def _fmt_decomp_cell(art, mid, tgt, bold=True):
+    ir = _ratio(art, mid)
+    pr = _ratio(mid, tgt)
+    tr = _ratio(art, tgt)
+    if ir is not None and pr is not None and tr is not None:
+        tot = (
+            rf"\textbf{{{_fmt_x(tr)}$\times$}}"
+            if bold
+            else f"{_fmt_x(tr)}$\\times$"
+        )
+        return rf"{_fmt_x(ir)}$\times$ / {_fmt_x(pr)}$\times$ ({tot})"
+    if pr is not None:
+        return rf"-- / {_fmt_x(pr)}$\times$ (--)"
+    return "--"
+
+
+def _fmt_mb_or_gb(gb):
+    if gb is None:
+        return "--"
+    if gb < 1.0:
+        return f"{gb * 1000.0:.1f} MB"
+    return f"{gb:.2f} GB"
+
+
+def _prix_model_rec(doc, vkey, m_key):
+    st = ((doc or {}).get(vkey) or {}).get("models", {}).get(m_key)
+    if not isinstance(st, dict):
+        return None
+    on_gb = _ext_val(st, "total_online_gb_1p")
+    if on_gb is None and st.get("online_bytes_1p") is not None:
+        on_gb = float(st["online_bytes_1p"]) / 1e9
+    key_gb = _ext_val(st, "total_key_gb_1p_l128") or _ext_val(
+        st, "total_key_gb_1p"
+    )
+    if key_gb is None:
+        kb = st.get("key_bytes_1p_l128", st.get("key_bytes_1p"))
+        key_gb = float(kb) / 1e9 if kb is not None else None
+    rds = _ext_val(st, "total_rounds") or st.get("rounds")
+    t_s = _ext_val(st, "total_time_s") or st.get("time_s")
+    return {
+        "rounds": float(rds) if rds is not None else None,
+        "online_gb": float(on_gb) if on_gb is not None else None,
+        "key_gb": float(key_gb) if key_gb is not None else None,
+        "time_s": float(t_s) if t_s is not None else None,
+        "mae": float(st["mae"]) if st.get("mae") is not None else None,
+    }
+
+
+def _official_model_rec(st):
+    if not isinstance(st, dict):
+        return None
+    rds = _ext_val(st, "total_rounds") or st.get("rounds")
+    on_gb = _ext_val(st, "total_online_gb_1p")
+    if on_gb is None:
+        if st.get("online_bytes_1p") is not None:
+            on_gb = float(st["online_bytes_1p"]) / 1e9
+        elif st.get("online_comm_bytes_P0") is not None:
+            on_gb = float(st["online_comm_bytes_P0"]) / 2e9
+    key_gb = _ext_val(st, "total_key_gb_1p")
+    if key_gb is None:
+        kb = (
+            st.get("key_bytes_1p")
+            or st.get("key_size_bytes_P0")
+            or st.get("key_bytes_P0")
+        )
+        key_gb = float(kb) / 1e9 if kb is not None else None
+    t_s = (
+        _ext_val(st, "total_time_s")
+        or st.get("time_s")
+        or st.get("online_time_s_median")
+        or st.get("time_per_sample_s")
+    )
+    if t_s is None and st.get("online_time_ms") is not None:
+        t_s = float(st["online_time_ms"]) / 1000.0
+    return {
+        "rounds": float(rds) if rds is not None else None,
+        "online_gb": float(on_gb) if on_gb is not None else None,
+        "key_gb": float(key_gb) if key_gb is not None else None,
+        "time_s": float(t_s) if t_s is not None else None,
+        "mae": float(st["mae"]) if st.get("mae") is not None else None,
+    }
+
+
+def _lookup_sigma_model(doc, m_key):
+    if not isinstance(doc, dict):
+        return None
+    variants = doc.get("variants") or {}
+    for vk in ("sigma_official_cpu", "sigma_official_gpu"):
+        m = (variants.get(vk) or {}).get("models", {}).get(m_key)
+        if m:
+            return _official_model_rec(m)
+    spec_map = {"bert_base": "bert-base_s128", "bert_base_16": "bert-base_s16"}
+    tag = spec_map.get(m_key)
+    if tag:
+        r_vars = (doc.get("runs") or {}).get(tag, {}).get("variants") or {}
+        for vb in r_vars.values():
+            rec = _official_model_rec(vb)
+            if rec:
+                return rec
+    return None
+
+
+def _pytorch_rec(doc, fw, mode, label="BertBase (1-Block, seq=16)"):
+    if not isinstance(doc, dict):
+        return None
+    fw_d = doc.get(fw)
+    if not fw_d and fw == "prix_online":
+        fw_d = doc.get("prix")
+    body = (fw_d or {}).get(mode)
+    if not isinstance(body, dict) or label not in (body.get("llm") or {}):
+        return None
+    cm = ((body.get("comm") or {}).get("llm") or {}).get(label) or {}
+    ac = ((body.get("accuracy") or {}).get("llm") or {}).get(label) or {}
+    kb = cm.get("key_bytes_1p_l128", cm.get("key_bytes_1p"))
+    return {
+        "rounds": float(cm["rounds"]) if cm.get("rounds") is not None else None,
+        "online_mb": (
+            float(cm["bytes"]) / 1e6 if cm.get("bytes") is not None else None
+        ),
+        "key_mb": float(kb) / 1e6 if kb is not None else None,
+        "time_ms": float(body["llm"][label]),
+        "mae": (
+            float(ac["mae"])
+            if isinstance(ac, dict) and ac.get("mae") is not None
+            else None
+        ),
+    }
+
+
+def _emit_decomp_macros(macros, prefix, art, mid, tgt, keys):
+    for m_key, suffix in keys:
+        a = (art or {}).get(m_key)
+        m = (mid or {}).get(m_key)
+        t = (tgt or {}).get(m_key)
+        ir = _ratio(a, m)
+        pr = _ratio(m, t)
+        tr = _ratio(a, t)
+        if ir is not None:
+            macros[f"{prefix}Impl{suffix}X"] = _fmt_x(ir)
+        if pr is not None:
+            macros[f"{prefix}Prot{suffix}X"] = _fmt_x(pr)
+        if tr is not None:
+            macros[f"{prefix}Tot{suffix}X"] = _fmt_x(tr)
+
+
+def decomp_external_rows(
+    prix_cpu,
+    sigma_cpu,
+    fusefss_cpu,
+    pytorch_cpu=None,
+    prix_gpu=None,
+    sigma_gpu=None,
+    fusefss_gpu=None,
+    pytorch_gpu=None,
+):
+    """Render external-artifact Impl x Prot = Total decomposition table."""
+    lines = [
+        r"\textbf{Baseline} & \textbf{System / Factor} & \textbf{Rounds} & "
+        r"\textbf{Online 1P} & \textbf{Key ($\lambda{=}128$)} & "
+        r"\textbf{CPU} & \textbf{GPU} & \textbf{MAE} \\",
+        r"\midrule",
+    ]
+    macros = {}
+
+    # 1. SIGMA: 12L BERT-base (prefer L=128; fallback L=16 for SMOKE)
+    m_key = None
+    for cand in ("bert_base", "bert_base_16"):
+        if _lookup_sigma_model(sigma_cpu, cand) and _prix_model_rec(
+            prix_cpu, "fss", cand
+        ):
+            m_key = cand
+            break
+    if m_key:
+        seq = 128 if m_key == "bert_base" else 16
+        sig_art = _lookup_sigma_model(sigma_cpu, m_key)
+        sig_gpu = _lookup_sigma_model(sigma_gpu, m_key)
+        sig_pap = _prix_model_rec(prix_cpu, "sigma_paper", m_key)
+        sig_pap_g = _prix_model_rec(prix_gpu, "sigma_paper", m_key)
+        sig_px = _prix_model_rec(prix_cpu, "sigma", m_key)
+        sig_px_g = _prix_model_rec(prix_gpu, "sigma", m_key)
+        fss_px = _prix_model_rec(prix_cpu, "fss", m_key)
+        fss_px_g = _prix_model_rec(prix_gpu, "fss", m_key)
+
+        srows = []
+        for sname, cpu_r, gpu_r in [
+            (r"Official SIGMA (EzPC, 50b, $f{=}12$)", sig_art, sig_gpu),
+            (r"PriX \texttt{sigma\_paper} (50b, $f{=}12$)", sig_pap, sig_pap_g),
+            (r"PriX \texttt{sigma} (64b, $f{=}16$)", sig_px, sig_px_g),
+            (r"PriX \texttt{fss} (64b, $f{=}16$)", fss_px, fss_px_g),
+        ]:
+            if not cpu_r:
+                continue
+            gt_s = (
+                f"{gpu_r['time_s']:.2f}\\,s"
+                if gpu_r and gpu_r.get("time_s") is not None
+                else "--"
+            )
+            mae_s = (
+                f"${texsci(cpu_r['mae'])}$"
+                if cpu_r.get("mae") is not None
+                else "--"
+            )
+            srows.append(
+                (
+                    sname,
+                    f"{int(cpu_r['rounds']):,}" if cpu_r["rounds"] else "--",
+                    _fmt_mb_or_gb(cpu_r["online_gb"]),
+                    _fmt_mb_or_gb(cpu_r["key_gb"]),
+                    f"{cpu_r['time_s']:.2f}\\,s"
+                    if cpu_r.get("time_s") is not None
+                    else "--",
+                    gt_s,
+                    mae_s,
+                )
+            )
+        if sig_art and sig_px and fss_px:
+            gt_a = sig_gpu["time_s"] if sig_gpu else None
+            gt_m = sig_px_g["time_s"] if sig_px_g else None
+            gt_t = fss_px_g["time_s"] if fss_px_g else None
+            srows.append(
+                (
+                    r"\emph{Impl.\ / Prot.\ (Total)}",
+                    _fmt_decomp_cell(
+                        sig_art["rounds"], sig_px["rounds"], fss_px["rounds"]
+                    ),
+                    _fmt_decomp_cell(
+                        sig_art["online_gb"],
+                        sig_px["online_gb"],
+                        fss_px["online_gb"],
+                    ),
+                    _fmt_decomp_cell(
+                        sig_art["key_gb"], sig_px["key_gb"], fss_px["key_gb"]
+                    ),
+                    _fmt_decomp_cell(
+                        sig_art["time_s"], sig_px["time_s"], fss_px["time_s"]
+                    ),
+                    _fmt_decomp_cell(gt_a, gt_m, gt_t),
+                    _fmt_decomp_cell(
+                        sig_art["mae"], sig_px["mae"], fss_px["mae"]
+                    ),
+                )
+            )
+            _emit_decomp_macros(
+                macros,
+                "DecompSigma",
+                {
+                    "rounds": sig_art["rounds"],
+                    "online": sig_art["online_gb"],
+                    "key": sig_art["key_gb"],
+                    "cpu": sig_art["time_s"],
+                    "gpu": gt_a,
+                    "mae": sig_art["mae"],
+                },
+                {
+                    "rounds": sig_px["rounds"],
+                    "online": sig_px["online_gb"],
+                    "key": sig_px["key_gb"],
+                    "cpu": sig_px["time_s"],
+                    "gpu": gt_m,
+                    "mae": sig_px["mae"],
+                },
+                {
+                    "rounds": fss_px["rounds"],
+                    "online": fss_px["online_gb"],
+                    "key": fss_px["key_gb"],
+                    "cpu": fss_px["time_s"],
+                    "gpu": gt_t,
+                    "mae": fss_px["mae"],
+                },
+                (
+                    ("rounds", "Rounds"),
+                    ("online", "Online"),
+                    ("key", "Key"),
+                    ("cpu", "Cpu"),
+                    ("gpu", "Gpu"),
+                    ("mae", "Mae"),
+                ),
+            )
+        blk = f"\\shortstack[l]{{\\textbf{{SIGMA}}\\\\12L BERT ($L={seq}$)}}"
+        lines.append(
+            f"\\multirow{{{len(srows)}}}{{*}}{{{blk}}}"
+            f" & {srows[0][0]} & {' & '.join(srows[0][1:])} \\\\"
+        )
+        for row in srows[1:]:
+            lines.append(f" & {row[0]} & {' & '.join(row[1:])} \\\\")
+        lines.append(r"\midrule")
+
+    # 2. FuseFSS: GeLU scalar gate (+ 12L BERT GPU if present)
+    fuse_vars = (fusefss_cpu or {}).get("variants", {})
+    flut = (
+        (fuse_vars.get("fusefss_lut16_cpu") or {})
+        .get("primitives", {})
+        .get("gelu")
+    )
+    fsp = (
+        (fuse_vars.get("fusefss_spline_cpu") or {})
+        .get("primitives", {})
+        .get("gelu")
+    )
+    pf_g = (
+        ((prix_cpu or {}).get("fusefss") or {}).get("primitives") or {}
+    ).get("gelu")
+    px_g = ((prix_cpu or {}).get("fss") or {}).get("primitives", {}).get("gelu")
+    if fsp and pf_g and px_g:
+        frows = []
+        lut_lbl = r"Official FuseFSS (\texttt{lut16}, 1-mask$^\dagger$)"
+        sp_lbl = r"Official FuseFSS (\texttt{spline}, 1-mask$^\ddagger$)"
+        for sname, st, is_fuse in [
+            (lut_lbl, flut, True),
+            (sp_lbl, fsp, True),
+            (r"PriX \texttt{fusefss} (fresh, ARS)", pf_g, False),
+            (r"PriX \texttt{fss} (deferred shift)", px_g, False),
+        ]:
+            if not st:
+                continue
+            kb = st.get("key_bytes_per_elem_l128", st.get("key_bytes_per_elem"))
+            kstr = (
+                _fmt_fuse_key(st) + r"\,B"
+                if is_fuse
+                else f"{float(kb):,.0f}\\,B"
+            )
+            frows.append(
+                (
+                    sname,
+                    str(int(st["rounds"])),
+                    f"{float(st['online_bytes_per_elem']):.1f}\\,B",
+                    kstr,
+                    f"{float(st['time_ms']):.1f}\\,ms",
+                    "--",
+                    _fmt_mae_cell(st),
+                )
+            )
+        f_unr_k = fsp.get(
+            "key_bytes_per_elem_unreused", fsp.get("key_bytes_per_elem")
+        )
+        f_mae = fsp.get("mae_interior", fsp.get("mae"))
+        pf_k = pf_g.get(
+            "key_bytes_per_elem_l128", pf_g.get("key_bytes_per_elem")
+        )
+        px_k = px_g.get(
+            "key_bytes_per_elem_l128", px_g.get("key_bytes_per_elem")
+        )
+        frows.append(
+            (
+                r"\emph{Impl.$^\S$ / Prot.\ (Total)}",
+                _fmt_decomp_cell(fsp["rounds"], pf_g["rounds"], px_g["rounds"]),
+                _fmt_decomp_cell(
+                    fsp["online_bytes_per_elem"],
+                    pf_g["online_bytes_per_elem"],
+                    px_g["online_bytes_per_elem"],
+                ),
+                _fmt_decomp_cell(f_unr_k, pf_k, px_k),
+                _fmt_decomp_cell(
+                    fsp["time_ms"], pf_g["time_ms"], px_g["time_ms"]
+                ),
+                "--",
+                _fmt_decomp_cell(f_mae, pf_g.get("mae"), px_g.get("mae")),
+            )
+        )
+        if f_unr_k is not None:
+            macros["DecompFuseUnreusedKeyKB"] = f"{float(f_unr_k) / 1e3:.1f}"
+        _emit_decomp_macros(
+            macros,
+            "DecompFuse",
+            {
+                "rounds": fsp["rounds"],
+                "online": fsp["online_bytes_per_elem"],
+                "key": f_unr_k,
+                "cpu": fsp["time_ms"],
+                "mae": f_mae,
+            },
+            {
+                "rounds": pf_g["rounds"],
+                "online": pf_g["online_bytes_per_elem"],
+                "key": pf_k,
+                "cpu": pf_g["time_ms"],
+                "mae": pf_g.get("mae"),
+            },
+            {
+                "rounds": px_g["rounds"],
+                "online": px_g["online_bytes_per_elem"],
+                "key": px_k,
+                "cpu": px_g["time_ms"],
+                "mae": px_g.get("mae"),
+            },
+            (
+                ("rounds", "Rounds"),
+                ("online", "Online"),
+                ("key", "Key"),
+                ("cpu", "Cpu"),
+                ("mae", "Mae"),
+            ),
+        )
+        blk = r"\shortstack[l]{\textbf{FuseFSS}\\GeLU gate (per elem.)}"
+        lines.append(
+            f"\\multirow{{{len(frows)}}}{{*}}{{{blk}}}"
+            f" & {frows[0][0]} & {' & '.join(frows[0][1:])} \\\\"
+        )
+        for row in frows[1:]:
+            lines.append(f" & {row[0]} & {' & '.join(row[1:])} \\\\")
+        lines.append(r"\midrule")
+
+        fg_mod = _official_model_rec(
+            (
+                ((fusefss_gpu or {}).get("variants") or {}).get(
+                    "fusefss_official_gpu"
+                )
+                or {}
+            )
+            .get("models", {})
+            .get("bert_base")
+        )
+        pf_mod_g = _prix_model_rec(prix_gpu, "fusefss", "bert_base")
+        px_mod_g = _prix_model_rec(prix_gpu, "fss", "bert_base")
+        if fg_mod and pf_mod_g and px_mod_g:
+            fgrows = [
+                (
+                    r"Official FuseFSS (GPU bridge)",
+                    "--",
+                    _fmt_mb_or_gb(fg_mod["online_gb"]),
+                    _fmt_mb_or_gb(fg_mod["key_gb"]),
+                    "--",
+                    f"{fg_mod['time_s']:.2f}\\,s"
+                    if fg_mod["time_s"] is not None
+                    else "--",
+                    "--",
+                ),
+                (
+                    r"PriX \texttt{fusefss} / \texttt{fss} (GPU)",
+                    "--",
+                    f"{_fmt_mb_or_gb(pf_mod_g['online_gb'])} / "
+                    f"{_fmt_mb_or_gb(px_mod_g['online_gb'])}",
+                    f"{_fmt_mb_or_gb(pf_mod_g['key_gb'])} / "
+                    f"{_fmt_mb_or_gb(px_mod_g['key_gb'])}",
+                    "--",
+                    f"{pf_mod_g['time_s']:.2f} / {px_mod_g['time_s']:.2f}\\,s",
+                    "--",
+                ),
+                (
+                    r"\emph{Impl.\ / Prot.\ (Total)}",
+                    "--",
+                    _fmt_decomp_cell(
+                        fg_mod["online_gb"],
+                        pf_mod_g["online_gb"],
+                        px_mod_g["online_gb"],
+                    ),
+                    _fmt_decomp_cell(
+                        fg_mod["key_gb"], pf_mod_g["key_gb"], px_mod_g["key_gb"]
+                    ),
+                    "--",
+                    _fmt_decomp_cell(
+                        fg_mod["time_s"], pf_mod_g["time_s"], px_mod_g["time_s"]
+                    ),
+                    "--",
+                ),
+            ]
+            _emit_decomp_macros(
+                macros,
+                "DecompFuseModel",
+                {
+                    "online": fg_mod["online_gb"],
+                    "key": fg_mod["key_gb"],
+                    "gpu": fg_mod["time_s"],
+                },
+                {
+                    "online": pf_mod_g["online_gb"],
+                    "key": pf_mod_g["key_gb"],
+                    "gpu": pf_mod_g["time_s"],
+                },
+                {
+                    "online": px_mod_g["online_gb"],
+                    "key": px_mod_g["key_gb"],
+                    "gpu": px_mod_g["time_s"],
+                },
+                (("online", "Online"), ("key", "Key"), ("gpu", "Gpu")),
+            )
+            blk_g = r"\shortstack[l]{\textbf{FuseFSS}\\12L BERT GPU}"
+            lines.append(
+                f"\\multirow{{{len(fgrows)}}}{{*}}{{{blk_g}}}"
+                f" & {fgrows[0][0]} & {' & '.join(fgrows[0][1:])} \\\\"
+            )
+            for row in fgrows[1:]:
+                lines.append(f" & {row[0]} & {' & '.join(row[1:])} \\\\")
+            lines.append(r"\midrule")
+
+    # 3 & 4. Curl and SHAFT (PyTorch 1-block BERT-base, L=16)
+    pt_fss_c = _pytorch_rec(pytorch_cpu, "prix_online", "fss")
+    pt_fss_g = _pytorch_rec(pytorch_gpu, "prix_online", "fss")
+    pt_specs = [
+        (
+            "curl",
+            "DecompCurl",
+            r"\shortstack[l]{\textbf{Curl}\\1-Blk ($L{=}16$)}",
+            r"Official Curl (PyTorch, TFP)",
+            r"PriX \texttt{curl} (same protocol)",
+        ),
+        (
+            "shaft",
+            "DecompShaft",
+            r"\shortstack[l]{\textbf{SHAFT}\\1-Blk ($L{=}16$)}",
+            r"Official SHAFT (PyTorch, local trunc.$^\parallel$)",
+            r"PriX \texttt{shaft} ($\mathsf{TruncPr}$ + $\bmod P$)",
+        ),
+    ]
+    for mode_k, mpref, blk_lbl, art_lbl, mid_lbl in pt_specs:
+        art_c = _pytorch_rec(pytorch_cpu, "crypten", mode_k)
+        mid_c = _pytorch_rec(pytorch_cpu, "prix_online", mode_k)
+        art_g = _pytorch_rec(pytorch_gpu, "crypten", mode_k)
+        mid_g = _pytorch_rec(pytorch_gpu, "prix_online", mode_k)
+        if not (art_c and mid_c and pt_fss_c):
+            continue
+        prows = []
+        for sname, cr, gr in [
+            (art_lbl, art_c, art_g),
+            (mid_lbl, mid_c, mid_g),
+            (r"PriX \texttt{fss} (ours)", pt_fss_c, pt_fss_g),
+        ]:
+            k_str = f"{cr['key_mb']:.1f} MB" if cr.get("key_mb") else "--"
+            g_str = (
+                f"{gr['time_ms']:.1f}\\,ms"
+                if gr and gr.get("time_ms") is not None
+                else "--"
+            )
+            m_str = (
+                f"${texsci(cr['mae'])}$" if cr.get("mae") is not None else "--"
+            )
+            prows.append(
+                (
+                    sname,
+                    f"{int(cr['rounds']):,}" if cr["rounds"] else "--",
+                    f"{cr['online_mb']:.1f} MB"
+                    if cr["online_mb"] is not None
+                    else "--",
+                    k_str,
+                    f"{cr['time_ms']:.1f}\\,ms",
+                    g_str,
+                    m_str,
+                )
+            )
+        gt_a = art_g["time_ms"] if art_g else None
+        gt_m = mid_g["time_ms"] if mid_g else None
+        gt_t = pt_fss_g["time_ms"] if pt_fss_g else None
+        prows.append(
+            (
+                r"\emph{Impl.\ / Prot.\ (Total)}",
+                _fmt_decomp_cell(
+                    art_c["rounds"], mid_c["rounds"], pt_fss_c["rounds"]
+                ),
+                _fmt_decomp_cell(
+                    art_c["online_mb"],
+                    mid_c["online_mb"],
+                    pt_fss_c["online_mb"],
+                ),
+                _fmt_decomp_cell(
+                    art_c["key_mb"], mid_c["key_mb"], pt_fss_c["key_mb"]
+                ),
+                _fmt_decomp_cell(
+                    art_c["time_ms"], mid_c["time_ms"], pt_fss_c["time_ms"]
+                ),
+                _fmt_decomp_cell(gt_a, gt_m, gt_t),
+                _fmt_decomp_cell(art_c["mae"], mid_c["mae"], pt_fss_c["mae"]),
+            )
+        )
+        _emit_decomp_macros(
+            macros,
+            mpref,
+            {
+                "rounds": art_c["rounds"],
+                "online": art_c["online_mb"],
+                "key": art_c["key_mb"],
+                "cpu": art_c["time_ms"],
+                "gpu": gt_a,
+                "mae": art_c["mae"],
+            },
+            {
+                "rounds": mid_c["rounds"],
+                "online": mid_c["online_mb"],
+                "key": mid_c["key_mb"],
+                "cpu": mid_c["time_ms"],
+                "gpu": gt_m,
+                "mae": mid_c["mae"],
+            },
+            {
+                "rounds": pt_fss_c["rounds"],
+                "online": pt_fss_c["online_mb"],
+                "key": pt_fss_c["key_mb"],
+                "cpu": pt_fss_c["time_ms"],
+                "gpu": gt_t,
+                "mae": pt_fss_c["mae"],
+            },
+            (
+                ("rounds", "Rounds"),
+                ("online", "Online"),
+                ("key", "Key"),
+                ("cpu", "Cpu"),
+                ("gpu", "Gpu"),
+                ("mae", "Mae"),
+            ),
+        )
+        lines.append(
+            f"\\multirow{{{len(prows)}}}{{*}}{{{blk_lbl}}}"
+            f" & {prows[0][0]} & {' & '.join(prows[0][1:])} \\\\"
+        )
+        for row in prows[1:]:
+            lines.append(f" & {row[0]} & {' & '.join(row[1:])} \\\\")
+        lines.append(r"\midrule")
+
+    if lines[-1] == r"\midrule":
+        lines.pop()
+    tex = (
+        "\\begin{tabular}{@{}llrrrrrr@{}}\n\\toprule\n"
+        + "\n".join(lines)
+        + "\n\\bottomrule\n\\end{tabular}\n"
+    )
+    return tex, macros

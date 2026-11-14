@@ -2830,3 +2830,348 @@ def test_fss_baseline_tables_and_dcf_audit_macros(tmp_path):
     assert "cuda_async" in src
     assert "memory.used" in src and "1024" in src
     assert "compare_fss_baselines.py" in src
+    assert "--crypten --shaft" in src
+    assert "--include-pytorch" in src
+
+
+def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
+    """Verify Impl x Prot = Total decomposition table and tree_clean gates."""
+    import benchmark_prix_vs_crypten as bpvc
+    import compare_fss_baselines as cfb
+
+    assert bpvc.CRYPTEN_MODES == ("curl",)
+    assert "shaft" in bpvc.BASELINE_MODES
+
+    env_cpu = {
+        "git": {"commit": "abc", "diff_sha256": None},
+        "cfg_hash": "h-base",
+        "cfg_hash_noprg": "n-base",
+        "prg": {"fss_prg_effective": "aes128", "secure": True},
+        "cpu": "TestCPU",
+    }
+    env_gpu = {
+        **env_cpu,
+        "prg": {"fss_prg_effective": "chacha12", "secure": True},
+    }
+    prix_cpu = {
+        "fss": {
+            "_env": env_cpu,
+            "primitives": {
+                "gelu": {
+                    "rounds": 1,
+                    "online_bytes_per_elem": 8.0,
+                    "key_bytes_per_elem_l128": 680.0,
+                    "time_ms": 20.0,
+                    "mae": 1e-4,
+                }
+            },
+            "models": {
+                "bert_base": {
+                    "measured": False,
+                    "total_rounds_extrapolated": 540,
+                    "total_online_gb_1p_extrapolated": 0.378,
+                    "total_key_gb_1p_extrapolated": 7.22,
+                    "total_key_gb_1p_l128_extrapolated": 7.22,
+                    "total_time_s_extrapolated": 26.0,
+                    "mae": 1e-4,
+                }
+            },
+        },
+        "fusefss": {
+            "_env": env_cpu,
+            "primitives": {
+                "gelu": {
+                    "rounds": 2,
+                    "online_bytes_per_elem": 16.0,
+                    "key_bytes_per_elem_l128": 1064.0,
+                    "time_ms": 40.0,
+                    "mae": 2e-4,
+                }
+            },
+            "models": {
+                "bert_base": {
+                    "measured": False,
+                    "total_rounds_extrapolated": 648,
+                    "total_online_gb_1p_extrapolated": 0.473,
+                    "total_key_gb_1p_extrapolated": 20.19,
+                    "total_key_gb_1p_l128_extrapolated": 20.19,
+                    "total_time_s_extrapolated": 50.0,
+                    "mae": 3e-4,
+                }
+            },
+        },
+        "sigma": {
+            "_env": env_cpu,
+            "primitives": {
+                "gelu": {
+                    "rounds": 6,
+                    "online_bytes_per_elem": 56.0,
+                    "key_bytes_per_elem_l128": 1392.0,
+                    "time_ms": 80.0,
+                    "mae": 8e-4,
+                }
+            },
+            "models": {
+                "bert_base": {
+                    "measured": False,
+                    "total_rounds_extrapolated": 900,
+                    "total_online_gb_1p_extrapolated": 0.946,
+                    "total_key_gb_1p_extrapolated": 24.79,
+                    "total_key_gb_1p_l128_extrapolated": 24.79,
+                    "total_time_s_extrapolated": 90.0,
+                    "mae": 1.4e-3,
+                }
+            },
+        },
+    }
+    sigma_cpu = {
+        "meta": {"tree_clean": True},
+        "variants": {
+            "sigma_official_cpu": {
+                "models": {
+                    "bert_base": {
+                        "measured": False,
+                        "total_rounds_extrapolated": 7056,
+                        "total_online_gb_1p_extrapolated": 0.825,
+                        "total_key_gb_1p_extrapolated": 23.3,
+                        "total_time_s_extrapolated": 180.0,
+                        "mae": 2.18e-3,
+                    }
+                }
+            }
+        },
+    }
+    fuse_cpu = {
+        "meta": {"tree_clean": True},
+        "variants": {
+            "fusefss_lut16_cpu": {
+                "primitives": {
+                    "gelu": {
+                        "rounds": 1,
+                        "online_bytes_per_elem": 2.0,
+                        "key_bytes_per_elem": 8.0,
+                        "key_bytes_per_elem_unreused": 524328.0,
+                        "time_ms": 8.0,
+                        "mae": 7e-5,
+                    }
+                }
+            },
+            "fusefss_spline_cpu": {
+                "primitives": {
+                    "gelu": {
+                        "rounds": 1,
+                        "online_bytes_per_elem": 4.0,
+                        "key_bytes_per_elem": 0.24,
+                        "key_bytes_per_elem_unreused": 15608.0,
+                        "time_ms": 4000.0,
+                        "mae": 500.0,
+                        "mae_interior": 1.1e-4,
+                        "corrupt_elems": 5,
+                    }
+                }
+            },
+        },
+    }
+    lbl = "BertBase (1-Block, seq=16)"
+    pt_cpu = {
+        "metadata": {
+            "crypten_tree_clean": True,
+            "shaft_tree_clean": True,
+        },
+        "crypten": {
+            "curl": {
+                "llm": {lbl: 3500.0},
+                "comm": {"llm": {lbl: {"rounds": 116.0, "bytes": 65e6}}},
+                "accuracy": {"llm": {lbl: {"mae": 1e-2}}},
+            },
+            "shaft": {
+                "llm": {lbl: 3200.0},
+                "comm": {"llm": {lbl: {"rounds": 120.0, "bytes": 169e6}}},
+                "accuracy": {"llm": {lbl: {"mae": 1.2e-3}}},
+            },
+        },
+        "prix_online": {
+            "curl": {
+                "_env": env_cpu,
+                "llm": {lbl: 875.0},
+                "comm": {
+                    "llm": {
+                        lbl: {
+                            "rounds": 105.0,
+                            "bytes": 63.8e6,
+                            "key_bytes_1p_l128": 80.4e6,
+                        }
+                    }
+                },
+                "accuracy": {"llm": {lbl: {"mae": 1e-2}}},
+            },
+            "shaft": {
+                "_env": env_cpu,
+                "llm": {lbl: 400.0},
+                "comm": {
+                    "llm": {
+                        lbl: {
+                            "rounds": 215.0,
+                            "bytes": 8.0e6,
+                            "key_bytes_1p_l128": 59.3e6,
+                        }
+                    }
+                },
+                "accuracy": {"llm": {lbl: {"mae": 1.1e-3}}},
+            },
+            "fss": {
+                "_env": env_cpu,
+                "llm": {lbl: 250.0},
+                "comm": {
+                    "llm": {
+                        lbl: {
+                            "rounds": 41.0,
+                            "bytes": 3.1e6,
+                            "key_bytes_1p_l128": 42.5e6,
+                        }
+                    }
+                },
+                "accuracy": {"llm": {lbl: {"mae": 1.0e-4}}},
+            },
+        },
+    }
+    prix_gpu = {
+        k: {**v, "_env": env_gpu}
+        for k, v in prix_cpu.items()
+        if k in ("fss", "fusefss", "sigma")
+    }
+    prix_gpu["fss"] = {
+        **prix_gpu["fss"],
+        "models": {
+            "bert_base": {
+                **prix_cpu["fss"]["models"]["bert_base"],
+                "total_time_s_extrapolated": 0.6,
+            }
+        },
+    }
+    prix_gpu["fusefss"] = {
+        **prix_gpu["fusefss"],
+        "models": {
+            "bert_base": {
+                **prix_cpu["fusefss"]["models"]["bert_base"],
+                "total_time_s_extrapolated": 0.7,
+            }
+        },
+    }
+    prix_gpu["sigma"] = {
+        **prix_gpu["sigma"],
+        "models": {
+            "bert_base": {
+                **prix_cpu["sigma"]["models"]["bert_base"],
+                "total_time_s_extrapolated": 1.6,
+            }
+        },
+    }
+    sigma_gpu = {
+        "meta": {"tree_clean": True},
+        "runs": {
+            "bert-base_s128": {
+                "variants": {
+                    "sigma_official": {
+                        "online_time_s_median": 0.8,
+                        "online_comm_bytes_P0": 1.6e9,
+                        "key_size_bytes_P0": 23.3e9,
+                    }
+                }
+            }
+        },
+    }
+    fuse_gpu = {
+        "meta": {"tree_clean": True},
+        "variants": {
+            "fusefss_official_gpu": {
+                "models": {
+                    "bert_base": {
+                        "time_s": 0.9,
+                        "online_bytes_1p": 0.7e9,
+                        "key_bytes_1p": 21.0e9,
+                    }
+                }
+            }
+        },
+    }
+
+    dec = cfb.compute_decomposition(prix_cpu, sigma_cpu, fuse_cpu, pt_cpu)
+    assert "sigma:bert_base" in dec and "fusefss:gelu" in dec
+    assert "curl:bert_base_16" in dec and "shaft:bert_base_16" in dec
+
+    good_dir = tmp_path / "good"
+    good_dir.mkdir()
+    p, td = _run_make_tables(
+        good_dir,
+        {
+            "fss_baselines_prix_cpu.json": prix_cpu,
+            "sigma_official_cpu.json": sigma_cpu,
+            "fusefss_official_cpu.json": fuse_cpu,
+            "pytorch_baselines_cpu.json": pt_cpu,
+            "fss_baselines_prix_gpu.json": prix_gpu,
+            "sigma_official_gpu.json": sigma_gpu,
+            "fusefss_official_gpu.json": fuse_gpu,
+        },
+    )
+    assert p.returncode == 0, p.stderr
+    tex = (td / "decomp_external.tex").read_text()
+    for token in ("SIGMA", "FuseFSS", "Curl", "SHAFT", "Impl."):
+        assert token in tex
+    nums_txt = (td / "numbers.tex").read_text()
+    macros = {}
+    for line in nums_txt.splitlines():
+        if line.startswith(r"\resdef{"):
+            k, v = line[len(r"\resdef{") : -1].split("}{", 1)
+            macros[k] = v
+    assert "DecompSigmaImplRoundsX" in macros
+    assert "DecompSigmaImplGpuX" in macros
+    assert "DecompCurlImplCpuX" in macros and "DecompShaftProtRoundsX" in macros
+    prod = float(macros["DecompSigmaImplRoundsX"]) * float(
+        macros["DecompSigmaProtRoundsX"]
+    )
+    assert abs(prod - float(macros["DecompSigmaTotRoundsX"])) < 0.5
+
+    dirty_pt = dict(pt_cpu, metadata={"crypten_tree_clean": False})
+    d1 = tmp_path / "dirty_pt"
+    d1.mkdir()
+    p_bad, td_bad = _run_make_tables(
+        d1,
+        {
+            "fss_baselines_prix_cpu.json": prix_cpu,
+            "sigma_official_cpu.json": sigma_cpu,
+            "fusefss_official_cpu.json": fuse_cpu,
+            "pytorch_baselines_cpu.json": dirty_pt,
+        },
+    )
+    assert p_bad.returncode == 2
+    assert "tree_clean" in p_bad.stderr
+    assert not (td_bad / "decomp_external.tex").exists()
+
+    mixed_pt = {
+        **pt_cpu,
+        "prix_online": {
+            **pt_cpu["prix_online"],
+            "fss": {
+                **pt_cpu["prix_online"]["fss"],
+                "_env": {
+                    **env_cpu,
+                    "git": {"commit": "def", "diff_sha256": None},
+                },
+            },
+        },
+    }
+    d2 = tmp_path / "mixed_pt"
+    d2.mkdir()
+    p_mix, td_mix = _run_make_tables(
+        d2,
+        {
+            "fss_baselines_prix_cpu.json": prix_cpu,
+            "sigma_official_cpu.json": sigma_cpu,
+            "fusefss_official_cpu.json": fuse_cpu,
+            "pytorch_baselines_cpu.json": mixed_pt,
+        },
+    )
+    assert p_mix.returncode == 2
+    assert "mixed code" in p_mix.stderr
+    assert not (td_mix / "decomp_external.tex").exists()

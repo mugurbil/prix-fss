@@ -60,6 +60,14 @@ MODES = [
 ]
 MODE_KEYS = [m[0] for m in MODES]
 CRYPTEN_MODES = ("curl",)
+BASELINE_MODES = ("curl", "shaft", "crypten", "poly")
+_LLM_LABELS = (
+    "BertTiny (2-Block, seq=16)",
+    "BertBase (1-Block, seq=16)",
+    "GPT2 (1-Block, seq=16)",
+    "Llama (1-Block, d=768, seq=16)",
+    "ModernBert (1-Block, seq=16)",
+)
 SHAFT_BASELINE_LABEL = (
     "SHAFT baseline runs against official upstream andeskyl/SHAFT repository "
     "(NDSS 2025); TFP simulated dealer"
@@ -99,6 +107,7 @@ def _bench_fn(
     return_samples=False,
     prepare=None,
     return_last_out=False,
+    key_stats_fn=None,
 ):
     """Return median wall time (ms) over `repeats` runs.
 
@@ -122,11 +131,13 @@ def _bench_fn(
             if sync_fn is not None:
                 sync_fn(out)
             del out
-    times, comm = [], []
+    times, comm, ks_list = [], [], []
     n_rep = int(repeats)
     for idx in range(n_rep):
         if barrier is not None:
             barrier()
+        if key_stats_fn is not None:
+            key_stats_fn[0]()
         ctx = prepare()
         if barrier is not None:
             barrier()
@@ -139,6 +150,10 @@ def _bench_fn(
                 sync_fn(out)
         ctx = None
         times.append((time.perf_counter() - t0) * 1000.0)  # ms
+        if key_stats_fn is not None:
+            ks = key_stats_fn[1]()
+            if ks is not None:
+                ks_list.append(ks)
         if return_last_out and idx + 1 == n_rep:
             last_out = out
         else:
@@ -162,6 +177,11 @@ def _bench_fn(
         "rounds": float(np.median(arr[:, 1])),
         "bytes": float(np.median(arr[:, 2])),
     }
+    if ks_list:
+        stats["key_bytes_1p"] = float(np.median([k["bytes"] for k in ks_list]))
+        stats["key_bytes_1p_l128"] = float(
+            np.median([k["bytes_l128"] for k in ks_list])
+        )
     if return_last_out:
         return (
             (median_ms, stats, samples, last_out)
@@ -181,6 +201,20 @@ def _git_head(repo_dir):
             text=True,
         ).strip()
         return out or None
+    except Exception:
+        return None
+
+
+def _git_clean(repo_dir):
+    if not repo_dir or not os.path.isdir(repo_dir):
+        return None
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", repo_dir, "status", "--porcelain"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        return out == ""
     except Exception:
         return None
 
@@ -228,8 +262,14 @@ def _collect_metadata(args):
         "device": args.device,
         "prix_commit": _git_head(args.prix_root),
         "crypten_commit": _git_head(args.crypten_root),
+        "crypten_tree_clean": _git_clean(args.crypten_root),
         "shaft_commit": (
             _git_head(args.shaft_root)
+            if getattr(args, "shaft_root", None)
+            else None
+        ),
+        "shaft_tree_clean": (
+            _git_clean(args.shaft_root)
             if getattr(args, "shaft_root", None)
             else None
         ),
@@ -389,6 +429,8 @@ def _merged_config(root, cfg_name, tmp_dir, tag, fallback_root=None):
                     merged["functions"][shaft_k] = prix_fns[p_grp][p_k]
     if fallback_root is not None:
         merged.setdefault("mpc", {})["provider"] = "TFP"
+        if isinstance(merged.get("cost"), dict):
+            merged["cost"]["estimate_cost"] = False
     else:  # PriX side: the simulated dealer needs an explicit opt-in
         merged.setdefault("mpc", {})["dealer"] = "simulated"
         merged["mpc"]["simulated_dealer"] = True
@@ -704,8 +746,69 @@ def _llm_specs():
     return specs
 
 
+def _pytorch_plain_ref(raw_m, x_t):
+    import torch
+    import torch.nn.functional as fn
+
+    if not getattr(raw_m, "full", True) and hasattr(raw_m, "encoder"):
+        x = x_t
+        for layer in raw_m.encoder.layer:
+            sa = layer.attention.self
+            B, T, C = x.shape
+            nh, hd = sa.n_heads, sa.head_size
+            q = (
+                fn.linear(x, sa.query.weight, sa.query.bias)
+                .view(B, T, nh, hd)
+                .transpose(1, 2)
+            )
+            k = (
+                fn.linear(x, sa.key.weight, sa.key.bias)
+                .view(B, T, nh, hd)
+                .transpose(1, 2)
+            )
+            v = (
+                fn.linear(x, sa.value.weight, sa.value.bias)
+                .view(B, T, nh, hd)
+                .transpose(1, 2)
+            )
+            w = torch.softmax((q @ k.transpose(-2, -1)) * (hd**-0.5), dim=-1)
+            ctx = (w @ v).transpose(1, 2).reshape(B, T, C)
+            ao = layer.attention.output
+            x = fn.linear(ctx, ao.dense.weight, ao.dense.bias) + x
+            ln1 = ao.LayerNorm
+            x = fn.layer_norm(
+                x,
+                (C,),
+                getattr(ln1, "weight", None),
+                getattr(ln1, "bias", None),
+                getattr(ln1, "eps", 1e-5),
+            )
+            im = layer.intermediate
+            h = fn.gelu(fn.linear(x, im.dense.weight, im.dense.bias))
+            oo = layer.output
+            x = fn.linear(h, oo.dense.weight, oo.dense.bias) + x
+            ln2 = oo.LayerNorm
+            x = fn.layer_norm(
+                x,
+                (C,),
+                getattr(ln2, "weight", None),
+                getattr(ln2, "bias", None),
+                getattr(ln2, "eps", 1e-5),
+            )
+        return x
+    return raw_m(x_t)
+
+
 def _run_workload(
-    a, fw, mod, comm, to_private, sync, no_grad, prepare_for=None
+    a,
+    fw,
+    mod,
+    comm,
+    to_private,
+    sync,
+    no_grad,
+    prepare_for=None,
+    key_stats_fn=None,
 ):
     """Run micro + LLM benchmarks inside one MPC party."""
     rank = comm.get().get_rank()
@@ -731,6 +834,7 @@ def _run_workload(
             return_samples=True,
             prepare=prepare,
             return_last_out=True,
+            key_stats_fn=key_stats_fn,
         )
         ms, stats, samples, last_out = (
             res if comm_get is not None else (res[0], None, res[1], res[2])
@@ -805,22 +909,61 @@ def _run_workload(
             llm_specs = [llm_specs[part]]
         if part != "micro" and a.get("llm_repeats", 0) > 0:
             for label, builder, shape in llm_specs:
-                m = _share_model(builder().to(a["device"]))
-                m.eval()
+                raw_m = builder().to(a["device"])
+                raw_m.eval()
                 x_np = (
                     np.random.RandomState(123)
                     .uniform(-1.0, 1.0, size=shape)
                     .astype(np.float32)
                 )
+                ref_np = None
+                try:
+                    if fw.startswith("prix"):
+                        import jax
+                        import jax.numpy as jnp
+
+                        ref_x = raw_m(jnp.asarray(x_np))
+                        jax.block_until_ready(ref_x)
+                        ref_np = np.asarray(ref_x, dtype=np.float64)
+                        del ref_x
+                    else:
+                        import torch
+
+                        with torch.no_grad():
+                            ref_x = _pytorch_plain_ref(
+                                raw_m, torch.from_numpy(x_np).to(a["device"])
+                            )
+                            ref_np = (
+                                ref_x.detach().cpu().numpy().astype(np.float64)
+                            )
+                            del ref_x
+                except Exception:
+                    ref_np = None
+                m = _share_model(raw_m)
+                m.eval()
                 x = to_private(x_np)
-                bench(
+                last_out = bench(
                     "llm",
                     label,
                     lambda m=m, x=x: m(x),
                     a["llm_warmup"],
                     a["llm_repeats"],
                 )
+                if last_out is not None and ref_np is not None:
+                    try:
+                        val_np = _reveal_np(last_out)
+                        if rank == 0:
+                            err = np.abs(val_np.astype(np.float64) - ref_np)
+                            out["accuracy"]["llm"][label] = {
+                                "mae": float(np.mean(err)),
+                                "max_abs_err": float(np.max(err)),
+                            }
+                    except Exception as e:
+                        if rank == 0:
+                            out["accuracy"]["llm"][label] = {"error": str(e)}
+                del last_out
                 del m
+                del raw_m
                 del x
                 gc.collect()
                 if not fw.startswith("prix") and str(a["device"]).startswith(
@@ -934,14 +1077,26 @@ def _prix_worker(a):
         if hasattr(x, "share"):
             x.share.block_until_ready()
 
+    from prix.dealer import get_preproc_stats
+    from prix.dealer import reset_preproc_stats
+
+    last_ks = [None]
     prepare_for = None
     if a.get("online_only"):
         import prix.dealer as dealer
 
         def prepare_for(fn):
-            return lambda: dealer.replay(
-                dealer.record(fn)
-            )  # record is untimed; the run replays it
+            def _prep():
+                reset_preproc_stats()
+                pre = dealer.record(fn)
+                last_ks[0] = get_preproc_stats()
+                return dealer.replay(pre)
+
+            return _prep
+
+        key_stats_fn = (lambda: None, lambda: last_ks[0])
+    else:
+        key_stats_fn = (reset_preproc_stats, get_preproc_stats)
 
     _run_workload(
         a,
@@ -953,6 +1108,7 @@ def _prix_worker(a):
         sync=sync,
         no_grad=prix.no_grad,
         prepare_for=prepare_for,
+        key_stats_fn=key_stats_fn,
     )
 
 
@@ -978,9 +1134,12 @@ def run_prix(
         # One process pair per part (micro ops, then each LLM): compiled
         # kernels and dealer state accumulate in a process, and FSS modes on
         # GPU outgrow a 12 GB Colab host when everything shares one process.
-        parts = ["micro"]
+        parts = [] if bench_args.get("skip_micro") else ["micro"]
         if bench_args.get("llm_repeats", 0) > 0:
-            parts += list(range(N_LLM_SPECS))
+            llm_idxs = bench_args.get("llm_indices")
+            parts += (
+                list(range(N_LLM_SPECS)) if llm_idxs is None else list(llm_idxs)
+            )
         merged = {}
         for p in parts:
             part = _fresh_part(
@@ -1299,6 +1458,7 @@ def _launch_baseline_mp(
     env = os.environ.copy()
     env["WORLD_SIZE"] = str(world_size)
     env["RENDEZVOUS"] = f"file:///tmp/crypten-rendezvous-{uuid.uuid1()}"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     processes = []
     for rank in range(world_size):
         p = ctx.Process(
@@ -1335,7 +1495,7 @@ def run_baseline(
     """Run baseline benchmark modes (SHAFT or CrypTen/Curl)."""
     results = {}
     for key, _title, cfg_name in MODES:
-        if key not in modes or key not in CRYPTEN_MODES:
+        if key not in modes or key not in BASELINE_MODES:
             continue
         is_shaft = key.startswith("shaft")
         if is_shaft:
@@ -1361,9 +1521,12 @@ def run_baseline(
 
         # One process pair per part (micro ops, then each LLM) so freed
         # GPU/host allocations cannot starve later models on Colab T4/12 GB.
-        parts = ["micro"]
+        parts = [] if bench_args.get("skip_micro") else ["micro"]
         if bench_args.get("llm_repeats", 0) > 0:
-            parts += list(range(N_LLM_SPECS))
+            llm_idxs = bench_args.get("llm_indices")
+            parts += (
+                list(range(N_LLM_SPECS)) if llm_idxs is None else list(llm_idxs)
+            )
         merged = {}
         for p in parts:
             part = _fresh_part(
@@ -1551,6 +1714,20 @@ def print_report(data):
                     )
 
 
+def _parse_llm_indices(spec):
+    if not spec:
+        return None
+    wanted = [s.strip().lower() for s in spec.split(",") if s.strip()]
+    idxs = [
+        i
+        for i, lab in enumerate(_LLM_LABELS)
+        if any(w in lab.lower() for w in wanted)
+    ]
+    if not idxs:
+        raise SystemExit(f"--llm-models={spec!r} matched none of {_LLM_LABELS}")
+    return idxs
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description="Benchmark PriX (JAX) vs CrypTen (PyTorch)"
@@ -1592,6 +1769,12 @@ if __name__ == "__main__":
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--llm-warmup", type=int, default=1)
     parser.add_argument("--llm-repeats", type=int, default=3)
+    parser.add_argument("--skip-micro", action="store_true")
+    parser.add_argument(
+        "--llm-models",
+        default=None,
+        help="Comma-separated LLM substrings to benchmark (default: all 5)",
+    )
     parser.add_argument(
         "--out",
         default=os.path.join(
@@ -1635,6 +1818,7 @@ if __name__ == "__main__":
         parser.error(
             f"unknown modes {sorted(unknown)}; choose from {MODE_KEYS}"
         )
+    llm_indices = _parse_llm_indices(args.llm_models)
     if not args.shaft_root and "shaft" in modes:
         for cand in [
             os.path.join(args.prix_root, "baselines", "third_party", "shaft"),
@@ -1645,12 +1829,17 @@ if __name__ == "__main__":
             if cand and os.path.isdir(cand):
                 args.shaft_root = os.path.abspath(cand)
                 break
-    if not os.path.isabs(args.crypten_root):
-        cand = os.path.abspath(
-            os.path.join(args.prix_root, "..", args.crypten_root)
-        )
-        if os.path.isdir(cand):
-            args.crypten_root = cand
+    if not os.path.isdir(args.crypten_root):
+        for cand in [
+            os.path.join(args.prix_root, "baselines", "third_party", "curl"),
+            os.environ.get("CRYPTEN_ROOT"),
+            os.path.abspath(
+                os.path.join(args.prix_root, "..", args.crypten_root)
+            ),
+        ]:
+            if cand and os.path.isdir(cand):
+                args.crypten_root = os.path.abspath(cand)
+                break
 
     if str(args.device).startswith("cuda") and args.framework in (
         "all",
@@ -1690,10 +1879,18 @@ if __name__ == "__main__":
         entry = existing.get(target_key, {}).get(mode)
         if not isinstance(entry, dict):
             return False
-        if entry.get("errors") or not entry.get("micro"):
+        if entry.get("errors") or (
+            not args.skip_micro and not entry.get("micro")
+        ):
             return False
-        if llm_repeats > 0 and len(entry.get("llm", {})) != N_LLM_SPECS:
-            return False
+        if llm_repeats > 0:
+            if llm_indices is not None:
+                if not all(
+                    _LLM_LABELS[i] in entry.get("llm", {}) for i in llm_indices
+                ):
+                    return False
+            elif len(entry.get("llm", {})) != N_LLM_SPECS:
+                return False
         return True
 
     if args.framework == "rotate":
@@ -1722,6 +1919,10 @@ if __name__ == "__main__":
             "--out",
             args.out,
         ] + (["--comm-stats"] if args.comm_stats else [])
+        if args.skip_micro:
+            cmd_base.append("--skip-micro")
+        if args.llm_models:
+            cmd_base.extend(["--llm-models", args.llm_models])
         if args.shaft_root:
             cmd_base.extend(["--shaft-root", args.shaft_root])
         if args.prix_inline and args.prix_online_only:
@@ -1744,7 +1945,7 @@ if __name__ == "__main__":
         for i, m in enumerate(modes):
             order = runs[i % len(runs) :] + runs[: i % len(runs)]
             for r in order:
-                if "crypten" in r and m not in CRYPTEN_MODES:
+                if "crypten" in r and m not in BASELINE_MODES:
                     continue
                 target_key = (
                     "crypten"
@@ -1813,6 +2014,10 @@ if __name__ == "__main__":
         ]
         if args.shaft_root:
             cmd_base.extend(["--shaft-root", args.shaft_root])
+        if args.skip_micro:
+            cmd_base.append("--skip-micro")
+        if args.llm_models:
+            cmd_base.extend(["--llm-models", args.llm_models])
         if args.comm_stats:
             cmd_base.append("--comm-stats")
         if args.prix_inline and args.prix_online_only:
@@ -1879,6 +2084,8 @@ if __name__ == "__main__":
         llm_warmup=args.llm_warmup,
         llm_repeats=args.llm_repeats,
         comm_stats=args.comm_stats,
+        skip_micro=args.skip_micro,
+        llm_indices=llm_indices,
     )
 
     if args.framework in ("prix", "crypten"):
