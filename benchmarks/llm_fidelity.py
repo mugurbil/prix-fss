@@ -29,7 +29,7 @@ convention; the embedding lookup is plaintext at the data owner).
 
 Usage (from the repository root; needs torch and transformers):
     JAX_PLATFORMS=cpu python benchmarks/llm_fidelity.py \
-        --models smollm2_135m --variants fss,sigma --n-seq 8 --seq 128
+        --models smollm2_135m --variants spline,sigma --n-seq 8 --seq 128
 Writes benchmarks/results/llm_fidelity_cpu_<cpu>.json (merged into existing).
 """
 
@@ -52,7 +52,7 @@ import prix  # noqa: E402
 
 DEFAULT_MODELS = ("smollm2_135m", "qwen3_06b")
 DEFAULT_VARIANTS = (
-    "fss",
+    "spline",
     "fusefss",
     "sigma",
     "wave",
@@ -60,11 +60,11 @@ DEFAULT_VARIANTS = (
     "shaft",
     "poly",
     "crypten",
-    # controls: SIGMA with midpoint and with 8x tables; fss on SIGMA's
+    # controls: SIGMA with midpoint and with 8x tables; spline on SIGMA's
     # truncation
     "sigma_mid",
     "sigma_big",
-    "fss_ars",
+    "spline_ars",
 )
 
 

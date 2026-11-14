@@ -171,8 +171,25 @@ class RowParallelLinear(Linear):
     def forward(self, x):
         """Apply row-parallel linear projection."""
         m = self.mesh
-        target_in = col_sharded(m, ndim=x.ndim)
-        if not _is_on_mesh(x) or getattr(x, "sharding", None) != target_in:
+        sh = getattr(x, "sharding", None)
+        has_tp_last = (
+            isinstance(sh, jax.sharding.NamedSharding)
+            and len(sh.spec) == x.ndim
+            and sh.spec[-1] == "tp"
+        )
+        if not has_tp_last:
+            if (
+                isinstance(sh, jax.sharding.NamedSharding)
+                and len(sh.spec) >= 1
+                and sh.spec[0] == "dp"
+                and x.ndim >= 2
+            ):
+                b_prefix = ("dp",) + (None,) * max(0, x.ndim - 2)
+                target_in = jax.sharding.NamedSharding(
+                    m, jax.sharding.PartitionSpec(*b_prefix, "tp")
+                )
+            else:
+                target_in = col_sharded(m, ndim=x.ndim)
             x = shard_array(x, target_in)
         return super().forward(x)
 

@@ -14,7 +14,7 @@ import math
 import numpy as np
 
 PRESET_LABELS = {
-    "fss": "PriX FSS",
+    "spline": "PriX spline",
     "fusefss": "FuseFSS",
     "sigma": "SIGMA",
     "wave": "Wave",
@@ -26,9 +26,9 @@ PRESET_LABELS = {
     "sigma_mid": "SIGMA, midpoint tables",
     "sigma_egk": "SIGMA, TruncPr",
     "sigma_big": r"SIGMA, $8\times$ tables",
-    "fss_ars": r"PriX FSS, $\Pi^{\text{ARS}}$",
-    "fss_nofold": "PriX FSS, no folding",
-    "fss_narrow": r"PriX FSS, gates to $2^7$",
+    "spline_ars": r"PriX spline, $\Pi^{\text{ARS}}$",
+    "spline_nofold": "PriX spline, no folding",
+    "spline_narrow": r"PriX spline, gates to $2^7$",
 }
 MODEL_LABELS = {
     "bert_base_sst2": "BERT-base (SST-2)",
@@ -285,7 +285,7 @@ BASELINE_SYSTEMS = (
     ("shaft", r"SHAFT in PriX (\texttt{shaft})"),
     ("puma_puma_sim", "PUMA artifact (official, 3PC)"),
     ("puma", r"PUMA in PriX (\texttt{puma})"),
-    ("fss", r"PriX FSS (\texttt{fss})"),
+    ("spline", r"PriX spline (\texttt{spline})"),
 )
 
 
@@ -404,7 +404,7 @@ def fss_baseline_rows(prix_doc, sigma_cpu, fusefss_cpu):
         ),
         (r"PriX \texttt{sigma}", prix_doc.get("sigma", {}), False),
         (r"PriX \texttt{fusefss}", prix_doc.get("fusefss", {}), False),
-        (r"PriX \texttt{fss}", prix_doc.get("fss", {}), False),
+        (r"PriX \texttt{spline}", prix_doc.get("spline", {}), False),
     ]
 
     lines = [
@@ -444,7 +444,7 @@ def fss_baseline_rows(prix_doc, sigma_cpu, fusefss_cpu):
         lines.append(r"\midrule")
 
     sig_mods = sigma_v.get("models") or {}
-    prix_mods = (prix_doc.get("fss") or {}).get("models") or {}
+    prix_mods = (prix_doc.get("spline") or {}).get("models") or {}
     m_key = (
         "bert_base"
         if ("bert_base" in sig_mods and "bert_base" in prix_mods)
@@ -466,7 +466,7 @@ def fss_baseline_rows(prix_doc, sigma_cpu, fusefss_cpu):
             (r"PriX \texttt{sigma\_paper}", prix_doc.get("sigma_paper", {})),
             (r"PriX \texttt{sigma}", prix_doc.get("sigma", {})),
             (r"PriX \texttt{fusefss}", prix_doc.get("fusefss", {})),
-            (r"PriX \texttt{fss}", prix_doc.get("fss", {})),
+            (r"PriX \texttt{spline}", prix_doc.get("spline", {})),
         ]
         mgroup = []
         for sname, body in mod_systems:
@@ -498,7 +498,7 @@ def fss_baseline_rows(prix_doc, sigma_cpu, fusefss_cpu):
                 if fss_st:
                     fss_rds = float(_ext_val(fss_st, "total_rounds"))
                     if fss_rds > 0:
-                        macros["BaseFssVsOfficialSigmaRoundsX"] = (
+                        macros["BaseSplineVsOfficialSigmaRoundsX"] = (
                             f"{rds / fss_rds:.1f}"
                         )
         if mgroup:
@@ -813,9 +813,9 @@ def decomp_blocks(
     """Return the decomposition blocks, one per external artifact.
 
     A block has display `rows` of (TeX name, record) and a `chain` of records
-    from the artifact to PriX `fss`; factor i is chain[i] / chain[i + 1], named
-    `factors[i]`, and their product is chain[0] / chain[-1]. Records hold
-    rounds, bytes (`online`, `key`), seconds (`cpu`, `gpu`, and their
+    from the artifact to PriX `spline`; factor i is chain[i] / chain[i + 1],
+    named `factors[i]`, and their product is chain[0] / chain[-1]. Records
+    hold rounds, bytes (`online`, `key`), seconds (`cpu`, `gpu`, and their
     `*_online` and `*_offline` parts) and `mae`; see `_block` for the times.
     """
     blocks = []
@@ -824,7 +824,7 @@ def decomp_blocks(
     # runs SIGMA's published settings, so the implementation factor compares
     # it with `sigma_paper`; `sigma_paper` -> `sigma` is the move to the
     # common ring and precision.
-    sigma_presets = ("sigma_paper", "sigma", "fss")
+    sigma_presets = ("sigma_paper", "sigma", "spline")
     for m_key in ("bert_base", "bert_base_16"):
         cpu = [_sigma_model(sigma_cpu, m_key)] + [
             _prix_model(prix_cpu, v, m_key) for v in sigma_presets
@@ -844,7 +844,7 @@ def decomp_blocks(
                     r"Official SIGMA (EzPC, 50b, $f{=}12$)",
                     r"PriX \texttt{sigma\_paper} (50b, $f{=}12$)",
                     r"PriX \texttt{sigma} (64b, $f{=}16$)",
-                    r"PriX \texttt{fss} (64b, $f{=}16$)",
+                    r"PriX \texttt{spline} (64b, $f{=}16$)",
                 ),
                 [_row(c, c, g) for c, g in zip(cpu, gpu, strict=True)],
                 (("Impl", "Impl."), ("Ring", "Ring"), ("Prot", "Prot.")),
@@ -856,7 +856,7 @@ def decomp_blocks(
     flut = _gelu_gate(fusefss_cpu, "fusefss_lut16_cpu")
     fsp = _gelu_gate(fusefss_cpu, "fusefss_spline_cpu")
     pf_g = _gelu_gate(prix_cpu, "fusefss")
-    px_g = _gelu_gate(prix_cpu, "fss")
+    px_g = _gelu_gate(prix_cpu, "spline")
     if fsp and pf_g and px_g:
         lut_name = r"Official FuseFSS (\texttt{lut16}, 1-mask$^\dagger$)"
         blocks.append(
@@ -867,7 +867,7 @@ def decomp_blocks(
                 (
                     r"Official FuseFSS (\texttt{spline}, 1-mask$^\ddagger$)",
                     r"PriX \texttt{fusefss} (fresh, ARS)",
-                    r"PriX \texttt{fss} (deferred shift)",
+                    r"PriX \texttt{spline} (deferred shift)",
                 ),
                 [
                     _official_gate_rec(fsp),
@@ -888,7 +888,7 @@ def decomp_blocks(
             (f_gpu.get("models") or {}).get("bert_base"), record_run=False
         ),
         _prix_model(prix_gpu, "fusefss", "bert_base"),
-        _prix_model(prix_gpu, "fss", "bert_base"),
+        _prix_model(prix_gpu, "spline", "bert_base"),
     ]
     if all(models):
         blocks.append(
@@ -899,7 +899,7 @@ def decomp_blocks(
                 (
                     r"Official FuseFSS (GPU bridge)",
                     r"PriX \texttt{fusefss} (GPU)",
-                    r"PriX \texttt{fss} (GPU)",
+                    r"PriX \texttt{spline} (GPU)",
                 ),
                 [
                     _row({"online": m["online"], "key": m["key"]}, gpu=m)
@@ -929,7 +929,7 @@ def decomp_blocks(
             r"Impl.$^\P$",
         ),
     ):
-        sides = (("crypten", mode), ("prix", mode), ("prix", "fss"))
+        sides = (("crypten", mode), ("prix", mode), ("prix", "spline"))
         counters = [_pytorch_rec(pytorch_cpu, fw, m) for fw, m in sides]
         if not all(counters):
             continue
@@ -946,7 +946,7 @@ def decomp_blocks(
                 f"{mode}:bert_base_16",
                 prefix,
                 rf"\textbf{{{title}}}\\1-Blk ($L{{=}}16$)",
-                (art_name, mid_name, r"PriX \texttt{fss} (ours)"),
+                (art_name, mid_name, r"PriX \texttt{spline} (ours)"),
                 chain,
                 (("Impl", impl_tex), ("Prot", "Prot.")),
             )

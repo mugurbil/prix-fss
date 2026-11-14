@@ -5,45 +5,134 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Multi-Accelerator / Multi-Instance Benchmark for PriX.
+"""Multi-Accelerator / Multi-TPU Inference & Training Benchmark for PriX.
 
-Covers `prix.sharding` and `prix.nn.sharded`.
+Evaluates orthogonal two-tier parallelism (`prix.sharding` & `prix.nn.sharded`):
+  1. Tensor-Parallel Inference (`tp_infer`): shards large Transformer models
+     (e.g., `qwen3_8b`, `qwen3_14b`, `bert_large`) across `tp = 1, 2, 4, 8`
+     accelerators per party via `ColumnParallelLinear`, `RowParallelLinear`,
+     `ParallelMultiheadAttention`, and `ParallelFFN`, enabling private 2PC
+     inference on models whose int64 shares exceed a single 16 GB TPU/GPU chip
+     at `tp = 1` with zero extra inter-party MPC rounds or bytes.
+  2. Data-Parallel Private Training (`dp_train`): shards mini-batches across
+     `dp = 1, 2, 4, 8` accelerators per party (`batch_sharded(mesh)`) while
+     replicating weights / LoRA adapters (`replicated(mesh)`), reducing
+     parameter gradients locally over TPU ICI / NVLink via XLA GSPMD `psum`
+     with zero extra inter-party MPC rounds or bytes.
 
-Supports two execution modes:
-1. Multi-Instance Distributed Mode (e.g., 2 GCP GPU/TPU VMs, each with K
-   accelerators):
-   Party 0 (VM 0):
-     python benchmarks/benchmark_multidevice.py --rank 0 \
-       --peers 10.128.0.2:29500,10.128.0.3:29500 --tp-degrees 1,2,4
-   Party 1 (VM 1):
-     python benchmarks/benchmark_multidevice.py --rank 1 \
-       --peers 10.128.0.2:29500,10.128.0.3:29500 --tp-degrees 1,2,4
-
-2. Single-Host Multi-Device Mode (or Simulated XLA CPU Devices):
-   XLA_FLAGS="--xla_force_host_platform_device_count=4" JAX_PLATFORMS=cpu \
-     python benchmarks/benchmark_multidevice.py --tp-degrees 1,2
+Supports both execution topologies:
+  - Multi-Instance GCP Mode (e.g., 2 Cloud TPU `v5litepod-4` or `v5litepod-8`
+    slices, or 2 multi-GPU VMs):
+      python benchmarks/benchmark_multidevice.py --device tpu --rank 0 \
+        --peers 10.128.0.2:29500,10.128.0.3:29500 --tls-dir /certs \
+        --infer-model qwen3_8b --tp-degrees 1,2,4,8 \
+        --train-model bert_small --dp-degrees 1,2,4,8
+  - Single-Host Multi-Device Mode (or Simulated XLA CPU Devices):
+      XLA_FLAGS="--xla_force_host_platform_device_count=4" JAX_PLATFORMS=cpu \
+        python benchmarks/benchmark_multidevice.py --infer-model tiny_tp \
+        --train-model tiny_bert --tp-degrees 1,2 --dp-degrees 1,2
 """
 
 import argparse
+import datetime
+import gc
 import json
 import os
 from pathlib import Path
+import sys
 import time
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 
-import prix
-import prix.communicator as comm
-import prix.nn as nn
-from prix.sharding import get_party_devices
-from prix.sharding import init_device_mesh
-from prix.sharding import replicated
-from prix.sharding import shard_array
+BENCH_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(BENCH_DIR)
+for _p in (REPO, BENCH_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from benchmark_fss_modes import TransformerBlock  # noqa: E402
+from benchmark_fss_modes import apply_variant  # noqa: E402
+from benchmark_fss_modes import variant_spec  # noqa: E402
+import provenance  # noqa: E402
+
+import prix  # noqa: E402
+import prix.communicator as comm  # noqa: E402
+from prix.communicator import tcp_communicator  # noqa: E402
+import prix.dealer as dealer  # noqa: E402
+import prix.nn as nn  # noqa: E402
+from prix.sharding import batch_sharded  # noqa: E402
+from prix.sharding import get_party_devices  # noqa: E402
+from prix.sharding import init_device_mesh  # noqa: E402
+from prix.sharding import replicated  # noqa: E402
+from prix.sharding import shard_array  # noqa: E402
+
+TP_INFER_MODELS = {
+    "tiny_tp": {
+        "kind": "encoder",
+        "n_layers": 2,
+        "dim": 128,
+        "heads": 4,
+        "ffn": 512,
+        "seq_len": 32,
+        "swiglu": False,
+        "act": "gelu",
+    },
+    "bert_large": {
+        "kind": "encoder",
+        "n_layers": 24,
+        "dim": 1024,
+        "heads": 16,
+        "ffn": 4096,
+        "seq_len": 128,
+        "swiglu": False,
+        "act": "gelu",
+    },
+    "qwen3_8b": {
+        "kind": "decoder",
+        "n_layers": 36,
+        "dim": 4096,
+        "heads": 32,
+        "ffn": 12288,
+        "seq_len": 128,
+        "swiglu": True,
+        "act": "silu",
+    },
+    "qwen3_14b": {
+        "kind": "decoder",
+        "n_layers": 40,
+        "dim": 5120,
+        "heads": 40,
+        "ffn": 17408,
+        "seq_len": 128,
+        "swiglu": True,
+        "act": "silu",
+    },
+}
+
+DP_TRAIN_MODELS = {
+    "tiny_bert": {
+        "n_layers": 2,
+        "dim": 128,
+        "heads": 4,
+        "ffn": 512,
+        "seq_len": 32,
+        "num_classes": 4,
+    },
+    "bert_small": {
+        "n_layers": 4,
+        "dim": 256,
+        "heads": 4,
+        "ffn": 1024,
+        "seq_len": 64,
+        "num_classes": 4,
+    },
+}
 
 
 class ParallelTransformerBlock(nn.Module):
-    """Tensor/head-parallel Transformer layer (Pre-LN + MHA + FFN)."""
+    """Tensor/head-parallel Transformer encoder layer (Pre-LN + MHA + FFN)."""
 
     def __init__(self, embed_dim, num_heads, ffn_dim, mesh=None):
         super().__init__()
@@ -56,22 +145,16 @@ class ParallelTransformerBlock(nn.Module):
             embed_dim, ffn_dim, activation="gelu", bias=True, mesh=mesh
         )
         self._mesh = mesh
+        self.shard_parameters(mesh)
 
     def shard_parameters(self, mesh=None):
         """Shard layer parameters across the device mesh."""
-        m = mesh or self._mesh
-        self.ln1.set_parameter(
-            "weight", shard_array(self.ln1.weight, replicated(m))
-        )
-        self.ln1.set_parameter(
-            "bias", shard_array(self.ln1.bias, replicated(m))
-        )
-        self.ln2.set_parameter(
-            "weight", shard_array(self.ln2.weight, replicated(m))
-        )
-        self.ln2.set_parameter(
-            "bias", shard_array(self.ln2.bias, replicated(m))
-        )
+        if mesh is not None:
+            self._mesh = mesh
+        m = self._mesh
+        for ln in (self.ln1, self.ln2):
+            ln.set_parameter("weight", shard_array(ln.weight, replicated(m)))
+            ln.set_parameter("bias", shard_array(ln.bias, replicated(m)))
         self.attn.shard_parameters(m)
         return self
 
@@ -85,10 +168,116 @@ class ParallelTransformerBlock(nn.Module):
         return out
 
     def forward(self, x):
-        """Run the sharded Transformer block forward pass."""
+        """Run the sharded Transformer encoder block forward pass."""
         x = x + self.attn(self.ln1(x))
         x = x + self.ffn(self.ln2(x))
         return x
+
+
+class ParallelDecoderBlock(nn.Module):
+    """Tensor/head-parallel Decoder layer (RMSNorm + MHA + SwiGLU FFN)."""
+
+    def __init__(self, embed_dim, num_heads, ffn_dim, mesh=None):
+        super().__init__()
+        self.norm1 = nn.RMSNorm(embed_dim)
+        self.attn = nn.ParallelMultiheadAttention(
+            embed_dim, num_heads, bias=False, mesh=mesh
+        )
+        self.norm2 = nn.RMSNorm(embed_dim)
+        self.ffn = nn.ParallelFFN(
+            embed_dim,
+            ffn_dim,
+            activation="silu",
+            bias=False,
+            swiglu=True,
+            mesh=mesh,
+        )
+        self._mesh = mesh
+        self.shard_parameters(mesh)
+
+    def shard_parameters(self, mesh=None):
+        """Shard decoder block parameters across the device mesh."""
+        if mesh is not None:
+            self._mesh = mesh
+        m = self._mesh
+        for rn in (self.norm1, self.norm2):
+            rn.set_parameter("weight", shard_array(rn.weight, replicated(m)))
+        self.attn.shard_parameters(m)
+        return self
+
+    def make_private(self, mode=True, src=0):
+        """Secret-share (or open) the block and re-shard parameters."""
+        if mode and not self.private:
+            self.shard_parameters()
+        out = super().make_private(mode=mode, src=src)
+        if mode:
+            self.shard_parameters()
+        return out
+
+    def forward(self, x):
+        """Run the sharded Decoder block forward pass."""
+        x = x + self.attn(self.norm1(x))
+        x = x + self.ffn(self.norm2(x))
+        return x
+
+
+class ParallelTransformerStack(nn.Module):
+    """Multi-layer tensor-parallel Transformer stack."""
+
+    def __init__(self, spec: dict, mesh):
+        super().__init__()
+        n_layers = int(spec["n_layers"])
+        d, h, f = int(spec["dim"]), int(spec["heads"]), int(spec["ffn"])
+        cls = (
+            ParallelDecoderBlock
+            if spec.get("swiglu", False)
+            else ParallelTransformerBlock
+        )
+        self.blocks = nn.ModuleList(
+            [cls(d, h, f, mesh=mesh) for _ in range(n_layers)]
+        )
+        self.final_norm = (
+            nn.RMSNorm(d) if spec.get("swiglu", False) else nn.LayerNorm(d)
+        )
+        self.final_norm.set_parameter(
+            "weight", shard_array(self.final_norm.weight, replicated(mesh))
+        )
+        if "bias" in self.final_norm._parameters:
+            self.final_norm.set_parameter(
+                "bias", shard_array(self.final_norm.bias, replicated(mesh))
+            )
+
+    def forward(self, x):
+        """Run all sharded Transformer blocks sequentially."""
+        for blk in self.blocks:
+            x = blk(x)
+        return self.final_norm(x)
+
+
+def estimate_tp_model_params(spec: dict) -> int:
+    """Return total block + norm parameter count for `spec`."""
+    d, f, n_l = int(spec["dim"]), int(spec["ffn"]), int(spec["n_layers"])
+    if spec.get("swiglu", False):
+        per_block = 4 * d * d + 3 * d * f + 2 * d
+        return n_l * per_block + d
+    per_block = 4 * (d * d + d) + (d * f + f) + (f * d + d) + 4 * d
+    return n_l * per_block + 2 * d
+
+
+def _is_oom_error(exc: BaseException) -> bool:
+    if isinstance(exc, MemoryError):
+        return True
+    msg = str(exc).lower()
+    return any(
+        tok in msg
+        for tok in (
+            "resource_exhausted",
+            "out of memory",
+            "oom",
+            "cannot allocate memory",
+            "failed to allocate",
+        )
+    )
 
 
 def _block_until_ready(x):
@@ -103,8 +292,11 @@ def _bench_module(mod_fn, x_sh, warmup=1, iters=3):
         out = mod_fn(x_sh)
         _block_until_ready(out)
 
-    prix.cfg.comm.verbose = True
-    comm.get().reset_communication_stats()
+    c = comm.get()
+    c.set_verbosity(True)
+    dealer.reset_preproc_stats()
+    c.barrier()
+    c.reset_communication_stats()
     latencies = []
     for _ in range(iters):
         t0 = time.perf_counter()
@@ -112,198 +304,619 @@ def _bench_module(mod_fn, x_sh, warmup=1, iters=3):
         _block_until_ready(out)
         latencies.append((time.perf_counter() - t0) * 1000.0)
 
-    c = comm.get()
+    pre_st = dealer.get_preproc_stats()
+    n_it = max(1, iters)
     return {
         "median_ms": float(np.median(latencies)),
         "mean_ms": float(np.mean(latencies)),
-        "rounds": int(round(c.comm_rounds / max(1, iters))),
-        "bytes": int(round(c.comm_bytes / max(1, iters))),
+        "rounds": int(round(c.comm_rounds / n_it)),
+        "bytes": int(round(c.comm_bytes / n_it)),
+        "online_mb": float(c.comm_bytes / n_it / 1e6),
+        "key_gb_l128": float(pre_st.get("bytes_1p_l128", 0) / n_it / 1e9),
     }
 
 
-def _run_suite_for_tp(tp_degree, args):
-    prix.set_mode(args.mode)
-    mesh = init_device_mesh(tp_degree=tp_degree)
-    B, T, D = args.batch_size, args.seq_len, args.embed_dim
-    H, F = args.num_heads, args.ffn_dim
+def _resolve_infer_spec(args) -> tuple[str, dict]:
+    if args.infer_model == "custom":
+        return "custom", {
+            "kind": "encoder",
+            "n_layers": int(args.n_layers),
+            "dim": int(args.embed_dim),
+            "heads": int(args.num_heads),
+            "ffn": int(args.ffn_dim),
+            "seq_len": int(args.seq_len),
+            "swiglu": False,
+            "act": "gelu",
+        }
+    spec = dict(TP_INFER_MODELS[args.infer_model])
+    if args.seq_len_override is not None:
+        spec["seq_len"] = int(args.seq_len_override)
+    return args.infer_model, spec
 
-    rng = np.random.default_rng(123)
-    x_np = rng.standard_normal((B, T, D)).astype(np.float32) * 0.5
-    x_sh = shard_array(prix.array(x_np), replicated(mesh))
 
-    results = {}
+def _run_tp_infer(tp_list, args, env_rec):
+    model_name, spec = _resolve_infer_spec(args)
+    b_sz = int(args.batch_size)
+    seq_l = int(spec["seq_len"])
+    dim = int(spec["dim"])
+    n_params = estimate_tp_model_params(spec)
+    # Each parameter uses an 8-byte int64 share (+ 8-byte plain_encoded on owner
+    # + masked-weight cache), so >= 16 B/param on the weight-owning party.
+    weight_gb_1p = (n_params * 16.0) / 1e9
+    share_only_gb = (n_params * 8.0) / 1e9
 
-    # 1. ParallelFFN
-    ffn = nn.ParallelFFN(
-        D, F, activation="gelu", bias=True, mesh=mesh
-    ).make_private()
-    results["parallel_ffn"] = _bench_module(
-        ffn, x_sh, warmup=args.warmup, iters=args.iters
+    c = comm.get()
+    avail = len(get_party_devices(tp_degree=1, dp_degree=1))
+    # Total available devices per party:
+    all_local = len(jax.local_devices())
+    ws = c.get_world_size()
+    dedicated = os.environ.get("PRIX_DEDICATED_HOST", "").lower() in (
+        "1",
+        "true",
+        "yes",
     )
+    avail = all_local if (dedicated or ws <= 1) else max(1, all_local // ws)
 
-    # 2. ParallelMultiheadAttention
-    mha = nn.ParallelMultiheadAttention(
-        D, H, bias=True, mesh=mesh
-    ).make_private()
-    results["parallel_mha"] = _bench_module(
-        mha, x_sh, warmup=args.warmup, iters=args.iters
-    )
+    tp_runs = {}
+    for tp in tp_list:
+        if tp > avail:
+            prix.print(
+                f"  [tp_infer:{model_name}] skipping tp={tp} "
+                f"(only {avail} devices/party available)"
+            )
+            continue
+        if int(spec["heads"]) % tp != 0 or int(spec["ffn"]) % tp != 0:
+            prix.print(
+                f"  [tp_infer:{model_name}] skipping tp={tp} "
+                f"(heads={spec['heads']} or ffn={spec['ffn']} not divisible)"
+            )
+            continue
 
-    # 3. Full ParallelTransformerBlock
-    block = ParallelTransformerBlock(D, H, F, mesh=mesh).make_private()
-    results["transformer_block"] = _bench_module(
-        block, x_sh, warmup=args.warmup, iters=args.iters
-    )
-
-    # 4. ShardedMoE
-    if args.num_experts >= tp_degree:
-        moe = nn.ShardedMoE(
-            dim=D,
-            n_experts=args.num_experts,
-            top_k=min(2, args.num_experts),
-            ffn_dim=D,
-            n_shared=1,
-            mesh=mesh,
-        ).make_private()
-        results["sharded_moe"] = _bench_module(
-            moe, x_sh, warmup=args.warmup, iters=args.iters
+        per_chip_gb = weight_gb_1p / tp
+        pre_oom = args.max_chip_gb is not None and per_chip_gb > float(
+            args.max_chip_gb
         )
+        local_oom = 1 if pre_oom else 0
+        model = None
+        x_sh = None
+        stats = None
+        err_msg = None
+
+        if not pre_oom:
+            try:
+                mesh = init_device_mesh(tp_degree=tp, dp_degree=1)
+                rng = np.random.default_rng(123)
+                x_np = (
+                    rng.standard_normal((b_sz, seq_l, dim)).astype(np.float32)
+                    * 0.25
+                )
+                model = ParallelTransformerStack(spec, mesh).make_private(src=1)
+                model.eval()
+                x_sh = shard_array(prix.array(x_np, src=0), replicated(mesh))
+                with prix.no_grad():
+                    stats = _bench_module(
+                        model, x_sh, warmup=args.warmup, iters=args.iters
+                    )
+            except Exception as exc:  # noqa: BLE001
+                if _is_oom_error(exc):
+                    local_oom = 1
+                    err_msg = str(exc).splitlines()[0][:200]
+                else:
+                    raise
+        else:
+            err_msg = (
+                f"estimated {per_chip_gb:.2f} GB/chip exceeds "
+                f"--max-chip-gb={args.max_chip_gb:.2f}"
+            )
+
+        any_oom = int(
+            np.asarray(c.all_reduce(jnp.asarray(local_oom, dtype=jnp.int64)))
+        )
+        if any_oom > 0 or stats is None:
+            rec = {
+                "tp_degree": int(tp),
+                "status": "oom",
+                "error": err_msg or "peer rank OOM",
+                "param_count": int(n_params),
+                "share_gb_total": float(share_only_gb),
+                "est_mem_gb_per_chip": float(per_chip_gb),
+                "_env": env_rec,
+            }
+            prix.print(
+                f"  [tp_infer:{model_name}] tp={tp}: OOM "
+                f"({per_chip_gb:.2f} GB/chip)"
+            )
+        else:
+            med_s = stats["median_ms"] / 1000.0
+            tpm = 60.0 * (b_sz * seq_l) / max(med_s, 1e-12)
+            rec = {
+                "tp_degree": int(tp),
+                "status": "ok",
+                "param_count": int(n_params),
+                "share_gb_total": float(share_only_gb),
+                "est_mem_gb_per_chip": float(per_chip_gb),
+                "median_ms": stats["median_ms"],
+                "mean_ms": stats["mean_ms"],
+                "time_s": float(med_s),
+                "tokens_per_min": float(tpm),
+                "rounds": stats["rounds"],
+                "bytes": stats["bytes"],
+                "online_mb": stats["online_mb"],
+                "key_gb_l128": stats["key_gb_l128"],
+                "_env": env_rec,
+            }
+            prix.print(
+                f"  [tp_infer:{model_name}] tp={tp}: {med_s:.3f} s "
+                f"({tpm:,.1f} tok/min), {stats['rounds']} rds, "
+                f"{stats['online_mb']:.1f} MB, {per_chip_gb:.2f} GB/chip"
+            )
+        tp_runs[str(tp)] = rec
+        del model, x_sh
+        gc.collect()
+        jax.clear_caches()
+
+    # Annotate speedup relative to smallest non-OOM tp degree:
+    ok_tps = sorted(
+        int(k) for k, v in tp_runs.items() if v.get("status") == "ok"
+    )
+    if ok_tps:
+        base_tp = ok_tps[0]
+        base_ms = tp_runs[str(base_tp)]["median_ms"]
+        for k in ok_tps:
+            v = tp_runs[str(k)]
+            v["base_tp"] = int(base_tp)
+            v["speedup_vs_base"] = float(base_ms / max(v["median_ms"], 1e-12))
 
     return {
-        "tp_degree": int(tp_degree),
-        "backend": jax.default_backend(),
-        "party_devices": [str(d) for d in mesh.devices.flat],
-        "config": {
-            "mode": args.mode,
-            "batch_size": B,
-            "seq_len": T,
-            "embed_dim": D,
-            "num_heads": H,
-            "ffn_dim": F,
-            "num_experts": args.num_experts,
-        },
-        "benchmarks": results,
+        "model": model_name,
+        "spec": spec,
+        "batch_size": b_sz,
+        "param_count": int(n_params),
+        "share_gb_total": float(share_only_gb),
+        "runs": tp_runs,
+        "_env": env_rec,
     }
 
 
-def main():
-    """Run the multi-accelerator or multi-instance benchmark CLI."""
-    parser = argparse.ArgumentParser(
-        description="PriX Multi-Accelerator & Multi-Instance Benchmark"
+def _make_dp_classifier(spec: dict):
+    class SequenceClassifier(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.blocks = nn.ModuleList(
+                [
+                    TransformerBlock(spec["dim"], spec["heads"], spec["ffn"])
+                    for _ in range(spec["n_layers"])
+                ]
+            )
+            self.head = nn.Linear(spec["dim"], spec["num_classes"])
+
+        def forward(self, x):
+            h = x
+            for blk in self.blocks:
+                h = blk(h)
+            return self.head(h.mean(dim=1))
+
+    return SequenceClassifier()
+
+
+def _run_dp_train(dp_list, regimes, args, env_rec):
+    model_name = args.train_model
+    spec = dict(DP_TRAIN_MODELS[model_name])
+    if args.seq_len_override is not None:
+        spec["seq_len"] = int(args.seq_len_override)
+    seq_l = int(spec["seq_len"])
+    dim = int(spec["dim"])
+    k_cls = int(spec["num_classes"])
+    per_dev_b = max(1, int(args.dp_per_device_batch))
+
+    c = comm.get()
+    all_local = len(jax.local_devices())
+    ws = c.get_world_size()
+    dedicated = os.environ.get("PRIX_DEDICATED_HOST", "").lower() in (
+        "1",
+        "true",
+        "yes",
     )
-    parser.add_argument(
+    avail = all_local if (dedicated or ws <= 1) else max(1, all_local // ws)
+
+    # Sample deterministic initial parameters so every dp degree starts equal
+    import prix.nn.module as pm
+
+    old_key = pm._PARAM_KEY
+    pm._PARAM_KEY = jax.random.PRNGKey(42)
+    try:
+        ref_mod = _make_dp_classifier(spec)
+        init_params = {
+            k: np.asarray(v, dtype=np.float32)
+            for k, v in ref_mod.named_parameters()
+        }
+    finally:
+        pm._PARAM_KEY = old_key
+
+    max_dp = max([d for d in dp_list if d <= avail] or [1])
+    max_global_b = max(per_dev_b * max_dp, int(args.dp_global_batch or 0))
+    rng = np.random.default_rng(777)
+    x_pool = (
+        rng.standard_normal((max_global_b, seq_l, dim)).astype(np.float32)
+        * 0.35
+    )
+    y_idx = rng.integers(0, k_cls, size=(max_global_b,), dtype=np.int64)
+    y_pool = np.eye(k_cls, dtype=np.float32)[y_idx]
+
+    regime_out = {}
+    for regime in regimes:
+        dp_runs = {}
+        for dp in dp_list:
+            if dp > avail:
+                prix.print(
+                    f"  [dp_train:{model_name}:{regime}] skipping dp={dp} "
+                    f"(only {avail} devices/party available)"
+                )
+                continue
+            g_batch = (
+                int(args.dp_global_batch)
+                if args.dp_global_batch
+                else per_dev_b * dp
+            )
+            if g_batch % dp != 0:
+                continue
+
+            mesh = init_device_mesh(tp_degree=1, dp_degree=dp)
+            mod = _make_dp_classifier(spec)
+            for full_k, val in init_params.items():
+                mod_k, p_k = full_k.rsplit(".", 1)
+                dict(mod.named_modules())[mod_k].set_parameter(
+                    p_k, jnp.asarray(val)
+                )
+            if regime == "lora":
+                nn.inject_lora(mod.blocks, rank=4, alpha=8.0)
+                mod.to(replicated(mesh))
+                for sub in mod.blocks.modules():
+                    if isinstance(sub, nn.LoRALinear):
+                        sub.make_private(src=1)
+                mod.head.make_private(src=1)
+            else:
+                mod.to(replicated(mesh))
+                mod.make_private(src=1)
+            mod.train()
+
+            trainable = []
+            for p in mod.parameters():
+                if isinstance(p, prix.Array):
+                    p.requires_grad = True
+                    trainable.append(p)
+            opt = prix.optim.SGD(trainable, lr=0.02, momentum=0.9)
+
+            x_np = x_pool[:g_batch]
+            y_np = y_pool[:g_batch]
+
+            def _step(m=mod, o=opt, msh=mesh, xb=x_np, yb=y_np):
+                m.zero_grad()
+                x_sh = shard_array(
+                    prix.array(xb, src=0), batch_sharded(msh, ndim=3)
+                )
+                y_sh = shard_array(
+                    prix.array(yb, src=0), batch_sharded(msh, ndim=2)
+                )
+                logits = m(x_sh)
+                diff = logits - y_sh
+                loss = (diff * diff).mean()
+                loss.backward()
+                o.step()
+                return loss
+
+            for _ in range(args.warmup):
+                l_w = _step()
+                _block_until_ready(l_w)
+
+            c.set_verbosity(True)
+            dealer.reset_preproc_stats()
+            c.barrier()
+            c.reset_communication_stats()
+            step_times = []
+            last_loss = None
+            for _ in range(args.iters):
+                t0 = time.perf_counter()
+                last_loss = _step()
+                _block_until_ready(last_loss)
+                step_times.append(time.perf_counter() - t0)
+
+            pre_st = dealer.get_preproc_stats()
+            n_it = max(1, args.iters)
+            med_s = float(np.median(step_times))
+            tokens_step = int(g_batch * seq_l)
+            tpm = 60.0 * tokens_step / max(med_s, 1e-12)
+            loss_val = float(np.asarray(last_loss.reconstruct()))
+            rds = int(round(c.comm_rounds / n_it))
+            mb = float(c.comm_bytes / n_it / 1e6)
+
+            dp_runs[str(dp)] = {
+                "dp_degree": int(dp),
+                "global_batch": int(g_batch),
+                "per_device_batch": int(g_batch // dp),
+                "step_time_s": med_s,
+                "tokens_per_min": float(tpm),
+                "examples_per_min": float(60.0 * g_batch / max(med_s, 1e-12)),
+                "rounds": rds,
+                "online_mb": mb,
+                "key_gb_l128": float(
+                    pre_st.get("bytes_1p_l128", 0) / n_it / 1e9
+                ),
+                "loss": loss_val,
+                "_env": env_rec,
+            }
+            prix.print(
+                f"  [dp_train:{model_name}:{regime}] dp={dp} (B={g_batch}): "
+                f"{med_s:.3f} s/step ({tpm:,.1f} tok/min), "
+                f"{rds} rds, {mb:.1f} MB, loss={loss_val:.4f}"
+            )
+            del mod, trainable, opt
+            gc.collect()
+            jax.clear_caches()
+
+        if "1" in dp_runs:
+            base_tpm = dp_runs["1"]["tokens_per_min"]
+            for v in dp_runs.values():
+                v["throughput_scale_vs_dp1"] = float(
+                    v["tokens_per_min"] / max(base_tpm, 1e-12)
+                )
+        regime_out[regime] = dp_runs
+
+    return {
+        "model": model_name,
+        "spec": spec,
+        "regimes": regime_out,
+        "_env": env_rec,
+    }
+
+
+def _party_body(args):
+    title = apply_variant(
+        args.mode,
+        fss_prg=args.fss_prg,
+        fss_prg_rounds=None,
+        prng=args.prng,
+    )
+    env_rec = provenance.variant_env(extra={"variant": args.mode})
+    tp_list = [int(x.strip()) for x in args.tp_degrees.split(",") if x.strip()]
+    dp_list = [int(x.strip()) for x in args.dp_degrees.split(",") if x.strip()]
+    regimes = [r.strip() for r in args.regime.split(",") if r.strip()]
+
+    out = {
+        "title": title,
+        "backend": jax.default_backend(),
+        "local_devices": [str(d) for d in jax.local_devices()],
+        "_env": env_rec,
+    }
+    if args.task in ("all", "tp_infer"):
+        out["tp_infer"] = _run_tp_infer(tp_list, args, env_rec)
+    if args.task in ("all", "dp_train"):
+        out["dp_train"] = _run_dp_train(dp_list, regimes, args, env_rec)
+    return out
+
+
+def _tls_for(tls_dir, rank, no_tls=False):
+    if no_tls:
+        return False
+    if not tls_dir:
+        return None
+    return {
+        "certfile": os.path.join(tls_dir, f"party{rank}.pem"),
+        "keyfile": os.path.join(tls_dir, f"party{rank}.key"),
+        "cafile": os.path.join(tls_dir, "ca.pem"),
+    }
+
+
+def parse_args(argv=None):
+    """Parse CLI flags for `benchmark_multidevice.py`."""
+    p = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument(
+        "--device",
+        default="cpu",
+        help="accelerator backend: 'cpu', 'cuda', or 'tpu'",
+    )
+    p.add_argument(
+        "--task",
+        default="all",
+        choices=["all", "tp_infer", "dp_train"],
+        help="benchmark section(s) to run (default: all)",
+    )
+    p.add_argument(
         "--rank",
         type=int,
         default=None,
         help="Party rank (0 or 1) for TCP multi-instance mode",
     )
-    parser.add_argument(
+    p.add_argument(
         "--world-size",
         type=int,
         default=2,
         help="Number of MPC parties (default: 2)",
     )
-    parser.add_argument(
+    p.add_argument(
         "--peers",
         type=str,
         default=None,
-        help=(
-            "Comma-separated host:port list for TCP multi-instance mode "
-            "(e.g. 10.128.0.2:29500,10.128.0.3:29500)"
-        ),
+        help="Comma-separated host:port list for TCP multi-instance mode",
     )
-    parser.add_argument(
+    p.add_argument(
+        "--tls-dir",
+        default=None,
+        help="directory with ca.pem, party<rank>.pem, party<rank>.key (mTLS)",
+    )
+    p.add_argument(
+        "--no-tls",
+        action="store_true",
+        help="plaintext TCP on isolated VPC for cost measurement",
+    )
+    p.add_argument(
         "--num-streams",
         type=int,
         default=4,
         help="Parallel TCP streams per peer",
     )
-    parser.add_argument(
+    p.add_argument(
+        "--mode", type=str, default="spline", help="PriX mode preset"
+    )
+    p.add_argument(
+        "--infer-model",
+        default="tiny_tp",
+        choices=[*TP_INFER_MODELS, "custom"],
+        help="model preset for tensor-parallel inference",
+    )
+    p.add_argument(
         "--tp-degrees",
         type=str,
-        default="1,2",
+        default="1,2,4,8",
         help="Comma-separated TP degrees to benchmark",
     )
-    parser.add_argument(
-        "--mode", type=str, default="fss", help="PriX mode preset"
+    p.add_argument(
+        "--max-chip-gb",
+        type=float,
+        default=None,
+        help="optional per-chip HBM cap in GB (marks larger TP=1 runs as OOM)",
     )
-    parser.add_argument("--batch-size", type=int, default=1)
-    parser.add_argument("--seq-len", type=int, default=32)
-    parser.add_argument("--embed-dim", type=int, default=128)
-    parser.add_argument("--num-heads", type=int, default=4)
-    parser.add_argument("--ffn-dim", type=int, default=512)
-    parser.add_argument("--num-experts", type=int, default=4)
-    parser.add_argument("--warmup", type=int, default=1)
-    parser.add_argument("--iters", type=int, default=2)
-    parser.add_argument(
+    p.add_argument(
+        "--train-model",
+        default="tiny_bert",
+        choices=list(DP_TRAIN_MODELS),
+        help="model preset for data-parallel private training",
+    )
+    p.add_argument(
+        "--dp-degrees",
+        type=str,
+        default="1,2,4,8",
+        help="Comma-separated DP degrees to benchmark",
+    )
+    p.add_argument(
+        "--dp-per-device-batch",
+        type=int,
+        default=4,
+        help="per-accelerator micro-batch size for weak-scaling DP training",
+    )
+    p.add_argument(
+        "--dp-global-batch",
+        type=int,
+        default=None,
+        help="optional fixed global batch size for strong-scaling DP training",
+    )
+    p.add_argument(
+        "--regime",
+        default="lora,full",
+        help="comma-separated training regimes: lora, full",
+    )
+    p.add_argument("--batch-size", type=int, default=1)
+    p.add_argument("--n-layers", type=int, default=2)
+    p.add_argument("--seq-len", type=int, default=32)
+    p.add_argument(
+        "--seq-len-override",
+        type=int,
+        default=None,
+        help="override preset sequence length",
+    )
+    p.add_argument("--embed-dim", type=int, default=128)
+    p.add_argument("--num-heads", type=int, default=4)
+    p.add_argument("--ffn-dim", type=int, default=512)
+    p.add_argument("--num-experts", type=int, default=4)
+    p.add_argument("--warmup", type=int, default=1)
+    p.add_argument("--iters", type=int, default=3)
+    p.add_argument(
+        "--fss-prg",
+        default="auto",
+        choices=["chacha", "aes128", "auto"],
+    )
+    p.add_argument(
+        "--prng",
+        default="auto",
+        choices=["auto", "aes128", "chacha12", "siphash24"],
+    )
+    p.add_argument("--max-load", type=float, default=2.0)
+    p.add_argument("--ignore-load", action="store_true")
+    p.add_argument(
         "--output", type=str, default="benchmarks/results/multidevice.json"
     )
-    args = parser.parse_args()
-    import provenance
+    return p.parse_args(argv)
 
-    # Cost benchmark: explicit opt-in to the simulated dealer.
+
+def main(argv=None):
+    """Run the multi-accelerator / multi-TPU benchmark CLI."""
+    args = parse_args(argv)
+    load = provenance.check_load(
+        args.max_load, args.ignore_load, what="multidevice benchmark"
+    )
+    base_mode = variant_spec(args.mode)[0]
+    prix.cfg.load_config(base_mode)
+    if args.fss_prg:
+        prix.cfg.mpc.fss_prg = args.fss_prg
+    if args.prng:
+        prix.cfg.mpc.prng = args.prng
     provenance.use_simulated_dealer()
+    os.environ.setdefault("PRIX_TCP_STREAMS", str(args.num_streams))
 
-    tp_list = [int(x.strip()) for x in args.tp_degrees.split(",") if x.strip()]
-
+    t_start = time.perf_counter()
     if args.peers is not None:
         if args.rank is None:
             raise ValueError(
                 "--rank must be specified when --peers is provided"
             )
         peers = [p.strip() for p in args.peers.split(",") if p.strip()]
-        # Multi-host TCP: every process passes the same peers list and session
-        # secret (PRIX_SESSION, >= 16 chars, required across hosts).
+        all_loopback = all(
+            tcp_communicator.is_local_host(h)
+            for h, _ in tcp_communicator.parse_peers(peers)
+        )
+        if not all_loopback:
+            os.environ.setdefault("PRIX_BIND_HOST", "0.0.0.0")
         prix.init(
             rank=args.rank,
             world_size=args.world_size,
             transport="tcp",
             peers=peers,
             session=os.environ.get("PRIX_SESSION"),
+            tls=_tls_for(args.tls_dir, args.rank, args.no_tls),
+            device=args.device,
         )
         try:
-            avail = len(get_party_devices())
-            all_runs = []
-            for tp in tp_list:
-                if tp > avail:
-                    if args.rank == 0:
-                        print(
-                            f"Skipping tp_degree={tp} "
-                            f"(only {avail} local devices available)"
-                        )
-                    continue
-                res = _run_suite_for_tp(tp, args)
-                all_runs.append(res)
-                if args.rank == 0:
-                    print(json.dumps(res, indent=2))
-            if args.rank == 0 and args.output:
-                out_path = Path(args.output)
-                out_path.parent.mkdir(parents=True, exist_ok=True)
-                out_path.write_text(json.dumps(all_runs, indent=2))
+            party_res = _party_body(args)
         finally:
             prix.uninit()
+        if args.rank != 0:
+            return
     else:
+        party_res = prix.run(
+            _party_body,
+            args,
+            world_size=args.world_size,
+            device=args.device,
+        )
 
-        def _local_worker():
-            avail = len(get_party_devices())
-            runs = []
-            for tp in tp_list:
-                if tp > avail:
-                    if comm.get().get_rank() == 0:
-                        print(
-                            f"Skipping tp_degree={tp} "
-                            f"(only {avail} devices per party available)"
-                        )
-                    continue
-                runs.append(_run_suite_for_tp(tp, args))
-            return runs
-
-        all_runs = prix.run(_local_worker, world_size=args.world_size)
-        print(json.dumps(all_runs, indent=2))
-        if args.output:
-            out_path = Path(args.output)
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_text(json.dumps(all_runs, indent=2))
+    wall_s = time.perf_counter() - t_start
+    payload = {
+        "_meta": {
+            "args": dict(vars(args)),
+            "loadavg_start": load,
+            "wall_s": wall_s,
+        },
+        "_env": {
+            **provenance.host_info(),
+            "git": provenance.git_info(),
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(
+                timespec="seconds"
+            ),
+            "prg": (party_res.get("_env") or {}).get("prg"),
+            "simulated_dealer": provenance.simulated_dealer(),
+        },
+        args.mode: party_res,
+    }
+    if args.output:
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(provenance._plain(payload), indent=2))
+        print(
+            f"Saved multidevice results to {args.output} (wall {wall_s:.1f} s)"
+        )
 
 
 if __name__ == "__main__":

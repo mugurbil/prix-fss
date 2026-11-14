@@ -30,7 +30,7 @@ def _pack_bits_1d_jit(padded_u64):
     """Packs a 1D uint64 array of {0,1} values into 64-bit words."""
     blocks = (padded_u64 & jnp.uint64(1)).reshape(-1, 64)
     shifted = blocks << _BIT_SHIFTS_U64[None, :]
-    packed = jnp.bitwise_or.reduce(shifted, axis=1)
+    packed = jnp.sum(shifted, axis=1)
     return jax.lax.bitcast_convert_type(packed, DATATYPE)
 
 

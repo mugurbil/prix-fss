@@ -127,29 +127,37 @@ Suppose Party 0 has internal VPC IP `10.128.0.2` and Party 1 has internal VPC IP
 **On Party 0 (`10.128.0.2`):**
 ```bash
 python benchmarks/benchmark_multidevice.py \
+  --device tpu \
   --rank 0 \
   --peers 10.128.0.2:29500,10.128.0.3:29500 \
+  --tls-dir /certs \
   --num-streams 4 \
-  --tp-degrees 1,2 \
-  --output benchmarks/results/multidevice_party0.json
+  --infer-model qwen3_8b --tp-degrees 1,2,4,8 \
+  --train-model bert_small --dp-degrees 1,2,4,8 \
+  --output benchmarks/results/multidevice_tpu.json
 ```
 
 **On Party 1 (`10.128.0.3`):**
 ```bash
 python benchmarks/benchmark_multidevice.py \
+  --device tpu \
   --rank 1 \
   --peers 10.128.0.2:29500,10.128.0.3:29500 \
+  --tls-dir /certs \
   --num-streams 4 \
-  --tp-degrees 1,2
+  --infer-model qwen3_8b --tp-degrees 1,2,4,8 \
+  --train-model bert_small --dp-degrees 1,2,4,8
 ```
 
 ### Single-Host Multi-Device Simulation (No Extra Hardware Needed)
 
-You can test and benchmark the exact same XLA GSPMD shardings on a single CPU workstation by exposing 4 virtual XLA host devices (2 devices per party across 2 parties):
+You can test and benchmark the exact same XLA GSPMD tensor-parallel (`tp`) and data-parallel (`dp`) shardings on a single CPU workstation by exposing 4 virtual XLA host devices (2 devices per party across 2 parties):
 
 ```bash
 XLA_FLAGS="--xla_force_host_platform_device_count=4" JAX_PLATFORMS=cpu \
-  python benchmarks/benchmark_multidevice.py --tp-degrees 1,2
+  python benchmarks/benchmark_multidevice.py \
+  --infer-model tiny_tp --tp-degrees 1,2 \
+  --train-model tiny_bert --dp-degrees 1,2
 ```
 
 ---
@@ -177,7 +185,7 @@ docker run --rm --gpus all --network host \
   -e PRIX_SESSION="$PRIX_SESSION" -e PRIX_BIND_HOST=0.0.0.0 \
   prix:gpu python3 benchmarks/benchmark_fss_modes.py \
     --rank 0 --peers 10.128.0.2:29500,10.128.0.3:29500 \
-    --device cuda --tls-dir /certs --modes fss,sigma
+    --device cuda --tls-dir /certs --modes spline,sigma
 ```
 
 See [Transports](transports.md) for the single-use `PRIX_SESSION`, certificate generation, and `PRIX_COMPILE_LOCK` details.

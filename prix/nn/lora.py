@@ -146,7 +146,26 @@ class LoRALinear(Module):
             else jnp.swapaxes(self.lora_B, -1, -2)
         )
         if hasattr(x, "matmul"):
-            low_rank = x.matmul(a_t).matmul(b_t) * self.scaling
+            from prix.pipeline import execute_with_pipeline
+            from prix.pipeline import get_active_pipeline
+
+            pipe = get_active_pipeline()
+            if (
+                pipe is not None
+                and pipe.num_microbatches > 1
+                and isinstance(x, prix.Array)
+                and isinstance(self.lora_A, prix.Array)
+                and isinstance(self.lora_B, prix.Array)
+                and x.ndim > 0
+                and x.shape[pipe.active_dim % x.ndim] >= pipe.num_microbatches
+            ):
+                h = execute_with_pipeline(pipe, x, self.lora_A, None)
+                low_rank = (
+                    execute_with_pipeline(pipe, h, self.lora_B, None)
+                    * self.scaling
+                )
+            else:
+                low_rank = x.matmul(a_t).matmul(b_t) * self.scaling
         else:
             low_rank = jnp.matmul(jnp.matmul(x, a_t), b_t) * self.scaling
         return base_out + low_rank

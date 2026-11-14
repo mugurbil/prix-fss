@@ -154,7 +154,7 @@ class TestFromJax(unittest.TestCase):
 
     def test_models_default(self):
         for name in ("mlp", "attn"):
-            y, ref = _run(functools.partial(_party, name), mode="fss")
+            y, ref = _run(functools.partial(_party, name), mode="spline")
             tol = 2 * _models_tol(name)
             np.testing.assert_allclose(
                 y,
@@ -228,7 +228,7 @@ def _flax_party():
 @unittest.skipUnless(HAVE_FLAX, "needs flax")
 class TestFromFlax(unittest.TestCase):
     def test_flax_transformer_block(self):
-        y, ref = _run(_flax_party, mode="fss")
+        y, ref = _run(_flax_party, mode="spline")
         np.testing.assert_allclose(y, ref, atol=4e-2 * (1 + np.abs(ref).max()))
 
 
@@ -259,7 +259,7 @@ def _nnx_party():
 @unittest.skipUnless(HAVE_FLAX, "needs flax")
 class TestFromFlaxNnx(unittest.TestCase):
     def test_nnx_mlp(self):
-        y, ref = _run(_nnx_party, mode="fss")
+        y, ref = _run(_nnx_party, mode="spline")
         np.testing.assert_allclose(y, ref, atol=3e-2 * (1 + np.abs(ref).max()))
 
 
@@ -293,7 +293,7 @@ def _eqx_party():
 @unittest.skipUnless(HAVE_EQX, "needs equinox")
 class TestFromEquinox(unittest.TestCase):
     def test_equinox_mlp(self):
-        y, ref = _run(_eqx_party, mode="fss")
+        y, ref = _run(_eqx_party, mode="spline")
         np.testing.assert_allclose(y, ref, atol=3e-2 * (1 + np.abs(ref).max()))
 
 

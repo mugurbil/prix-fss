@@ -28,7 +28,7 @@ from prix import random as rand
 # Presets checked for the dealer's view.
 DEALER_VIEW_MODES = (
     (
-        "fss",
+        "spline",
         "sigma",
         "curl",
         "wave",
@@ -38,14 +38,14 @@ DEALER_VIEW_MODES = (
         "crypten",
     )
     if os.environ.get("PRIX_SLOW_TESTS", "1") != "0"
-    else ("fss", "crypten")
+    else ("spline", "crypten")
 )
 # Presets checked for what a party receives.
 VIEW_MODES = DEALER_VIEW_MODES
 COST_EQUALITY_MODES = (
     DEALER_VIEW_MODES
     if os.environ.get("PRIX_SLOW_TESTS", "1") != "0"
-    else ("crypten", "sigma", "fss")
+    else ("crypten", "sigma", "spline")
 )
 SIM = {"mpc.dealer": "simulated", "mpc.simulated_dealer": True}
 # Bundle-file mode: parties replay pre-generated bundles with no dealer process.
@@ -55,7 +55,7 @@ FILES = {"mpc.dealer": "files"}
 def _run(
     fn,
     *args,
-    mode="fss",
+    mode="spline",
     overrides=None,
     world_size=2,
     timeout=600,
@@ -447,7 +447,7 @@ class TestPRGs(unittest.TestCase):
             {"encoder.lut_shift": "local"},
         ):
             with self.assertRaises(ValueError):
-                prix.set_mode("fss", overrides=ov)
+                prix.set_mode("spline", overrides=ov)
 
 
 class TestAESLibrary(unittest.TestCase):
@@ -620,7 +620,7 @@ class TestFSSWorldSize(unittest.TestCase):
     """FSS protocols are 2-party only; more parties must raise."""
 
     FSS_MODES = (
-        "fss",
+        "spline",
         "wave",
         "sigma",
         "fusefss",
@@ -665,7 +665,7 @@ class TestFSSWorldSize(unittest.TestCase):
 
     def test_single_party_spline_gate_raises(self):
         with prix.cfg.temp_override({}):
-            prix.init(mode="fss")
+            prix.init(mode="spline")
             try:
                 x = prix.array(np.array([1.0, 4.0], dtype=np.float32))
                 with self.assertRaisesRegex(ValueError, "2-party only"):
@@ -676,7 +676,7 @@ class TestFSSWorldSize(unittest.TestCase):
                 prix.uninit()
 
     def test_run_raises_for_fss_modes(self):
-        for kwargs in ({"mode": "sigma"}, {"mode": "wave"}, {"mode": "fss"}):
+        for kwargs in ({"mode": "sigma"}, {"mode": "wave"}, {"mode": "spline"}):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config("crypten")
                 before = prix.cfg.mpc.protocol
@@ -1914,9 +1914,9 @@ class TestBundleSingleUse(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             os.environ["PRIX_BUNDLE_LEDGER"] = os.path.join(d, "ledger")
             try:
-                tr = dealer.trace(_trace_workload, world_size=2, mode="fss")
+                tr = dealer.trace(_trace_workload, world_size=2, mode="spline")
                 with prix.cfg.temp_override({}):
-                    prix.cfg.load_config("fss")
+                    prix.cfg.load_config("spline")
                     setup, bundles = dealer.generate(tr, n=2)
                     dealer.write_bundles(setup, bundles, d)
                 ids0 = [b[0].meta["bundle_id"] for b in bundles]

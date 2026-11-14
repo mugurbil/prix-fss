@@ -338,21 +338,31 @@ def _reduce_args(ctx):
     return dim, bool(keepdim)
 
 
-def _expand_back(g, x_shape, dim, keepdim):
+def _expand_back(g, x_shape, dim, keepdim, device=None):
+    import jax
+
     dims = _norm_dims(dim, len(x_shape))
     if not keepdim and dim is not None:
         for d in dims:
             g = g.unsqueeze(d)
     elif dim is None and not keepdim:
         g = g.reshape((1,) * len(x_shape)) if len(x_shape) else g
-    return g.expand(x_shape) if len(x_shape) else g
+    out = g.expand(x_shape) if len(x_shape) else g
+    if (
+        isinstance(device, jax.sharding.NamedSharding)
+        and getattr(out, "device", None) != device
+    ):
+        from prix.sharding import shard_array
+
+        out = shard_array(out, device)
+    return out
 
 
 @rule("sum")
 def _sum_bwd(ctx, g):
     x = ctx.args[0]
     dim, keepdim = _reduce_args(ctx)
-    return [(x, _expand_back(g, _shape(x), dim, keepdim))]
+    return [(x, _expand_back(g, _shape(x), dim, keepdim, device=x.device))]
 
 
 @rule("mean")
@@ -364,7 +374,7 @@ def _mean_bwd(ctx, g):
         if _shape(x)
         else 1
     )
-    gx = _expand_back(g, _shape(x), dim, keepdim)
+    gx = _expand_back(g, _shape(x), dim, keepdim, device=x.device)
     return [(x, gx.div(n) if n > 1 else gx)]
 
 

@@ -65,7 +65,7 @@ def eval_gelu():
 
 if __name__ == "__main__":
     for mode in [
-        "fss",
+        "spline",
         "curl",
         "wave",
         "sigma",
@@ -101,7 +101,7 @@ if __name__ == "__main__":
         print(prix.run(multiply, world_size=2))
 ```
 
-Modes that use FSS, including `fss`, `wave` and `sigma`, support exactly 2 parties and raise `ValueError` with more. Every preset and setting is described in [Modes & configuration](modes_and_configuration.md).
+Modes that use FSS, including `spline`, `wave` and `sigma`, support exactly 2 parties and raise `ValueError` with more. Every preset and setting is described in [Modes & configuration](modes_and_configuration.md).
 
 ## 5. Where correlated randomness comes from
 

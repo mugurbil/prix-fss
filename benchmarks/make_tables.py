@@ -92,7 +92,7 @@ OP_ROWS = [
     ("LayerNorm (4x32x64)", r"LayerNorm ($4\times 32\times 64$)"),
 ]
 FSS_COLS = [
-    ("fss", "PriX FSS", r'\texttt{mode="fss"}'),
+    ("spline", "PriX spline", r'\texttt{mode="spline"}'),
     ("fusefss", "FuseFSS", r'\texttt{mode="fusefss"}'),
     ("wave", "Wave", r'\texttt{mode="wave"}'),
     ("sigma", "SIGMA", r'\texttt{mode="sigma"}'),
@@ -128,7 +128,7 @@ def _pct(v, more="fewer", less="more"):
 
 
 def md_fss_claims():
-    """Return README + docs §2.1 summary comparing fss with SIGMA."""
+    """Return README + docs §2.1 summary comparing spline with SIGMA."""
     if "fss_vs_sigma" not in CLAIMS:
         return None, None
     cl, tx, mae_f, mae_s = CLAIMS["fss_vs_sigma"]
@@ -139,7 +139,7 @@ def md_fss_claims():
         f"{tx:.1f}× less CPU time"
     )
     readme = (
-        f"- **Accurate and cheap.** On a BERT-base block the `fss` preset "
+        f"- **Accurate and cheap.** On a BERT-base block the `spline` preset "
         f"needs {parts} than SIGMA, with lower block error (MAE "
         f"{mae_f:.2g} vs. {mae_s:.2g}) "
         f"([details](docs/benchmarks.md))."
@@ -148,7 +148,7 @@ def md_fss_claims():
     docs = (
         f"- **vs. SIGMA**: PriX's `sigma` mode reproduces SIGMA's "
         f"communication and key sizes within {sigma_pct}% (Tables 2/5 of their "
-        f"paper). Against `sigma`, the `fss` preset needs **{parts}** "
+        f"paper). Against `sigma`, the `spline` preset needs **{parts}** "
         f"(block MAE {mae_f:.2g} vs. {mae_s:.2g})."
     )
     return readme, docs
@@ -593,7 +593,7 @@ def accuracy_table(a):
     modes = [
         m
         for m in [
-            "fss",
+            "spline",
             "fusefss",
             "wave",
             "sigma",
@@ -877,22 +877,22 @@ def fss_tables(d, d_online=None):
                         f"BertBase{K}BlockKeyGB",
                         f"{p['key_bytes_1p_l128'] / 1e9:.2f}",
                     )
-            base = dict(zip(keys, P, strict=True)).get("fss")
+            base = dict(zip(keys, P, strict=True)).get("spline")
             for k, p in zip(keys, P, strict=True):
-                if k != "fss" and base and p.get("mae") and base.get("mae"):
+                if k != "spline" and base and p.get("mae") and base.get("mae"):
                     K = k.replace("_", " ").title().replace(" ", "")
                     macro(
-                        f"BertBase{K}VsFssMaeX",
+                        f"BertBase{K}VsSplineMaeX",
                         f"{p['mae'] / base['mae']:.1f}",
                     )
             if (
                 d_online
-                and "bert_base" in d_online.get("fss", {}).get("models", {})
+                and "bert_base" in d_online.get("spline", {}).get("models", {})
                 and "bert_base" in d_online.get("sigma", {}).get("models", {})
             ):
-                ao = d_online["fss"]["models"]["bert_base"]["total_time_s"]
+                ao = d_online["spline"]["models"]["bert_base"]["total_time_s"]
                 bo = d_online["sigma"]["models"]["bert_base"]["total_time_s"]
-                macro("FssVsSigmaOnlineTimeX", f"{bo / ao:.1f}")
+                macro("SplineVsSigmaOnlineTimeX", f"{bo / ao:.1f}")
     lines = lines[:-1]
     header = (
         r"\textbf{Benchmark} & \textbf{Metric} & "
@@ -913,31 +913,31 @@ def fss_tables(d, d_online=None):
         ),
     )
 
-    # derived macros (fss vs sigma, etc.)
+    # derived macros (spline vs sigma, etc.)
     def _bb(*ks):
         return all("bert_base" in d.get(k, {}).get("models", {}) for k in ks)
 
-    if _bb("fss", "sigma"):
+    if _bb("spline", "sigma"):
         fss_m, sig_m = (
-            d["fss"]["models"]["bert_base"],
+            d["spline"]["models"]["bert_base"],
             d["sigma"]["models"]["bert_base"],
         )
         macro(
-            "FssVsSigmaRoundsPct",
+            "SplineVsSigmaRoundsPct",
             f"{100 * (1 - fss_m['total_rounds'] / sig_m['total_rounds']):.0f}",
         )
         fss_on_ratio = fss_m["total_online_gb_1p"] / sig_m["total_online_gb_1p"]
-        macro("FssVsSigmaOnlinePct", f"{100 * (1 - fss_on_ratio):.0f}")
+        macro("SplineVsSigmaOnlinePct", f"{100 * (1 - fss_on_ratio):.0f}")
         fss_key_ratio = (
             fss_m["total_key_gb_1p_l128"] / sig_m["total_key_gb_1p_l128"]
         )
-        macro("FssVsSigmaKeyPct", f"{100 * (1 - fss_key_ratio):.0f}")
+        macro("SplineVsSigmaKeyPct", f"{100 * (1 - fss_key_ratio):.0f}")
         macro(
-            "FssVsSigmaTimeX",
+            "SplineVsSigmaTimeX",
             f"{sig_m['total_time_s'] / fss_m['total_time_s']:.1f}",
         )
         if fss_m.get("mae") and sig_m.get("mae"):
-            macro("FssVsSigmaMaeX", f"{sig_m['mae'] / fss_m['mae']:.1f}")
+            macro("SplineVsSigmaMaeX", f"{sig_m['mae'] / fss_m['mae']:.1f}")
     if _bb("fusefss", "sigma"):
         fuse_m, sig_m = (
             d["fusefss"]["models"]["bert_base"],
@@ -952,7 +952,7 @@ def fss_tables(d, d_online=None):
             f"{sig_m['total_time_s'] / fuse_m['total_time_s']:.1f}",
         )
     for m in (
-        "fss",
+        "spline",
         "fusefss",
         "wave",
         "sigma",
@@ -965,9 +965,9 @@ def fss_tables(d, d_online=None):
                 f"{m.capitalize()}BertRounds",
                 f"{d[m]['models']['bert_base']['total_rounds']:,}",
             )
-    if _bb("fss", "sigma"):
+    if _bb("spline", "sigma"):
         a, b = (
-            d["fss"]["models"]["bert_base"],
+            d["spline"]["models"]["bert_base"],
             d["sigma"]["models"]["bert_base"],
         )
         cl = {
@@ -988,7 +988,7 @@ def fss_tables(d, d_online=None):
         macro("SigmaGeluKeyBytes", f"{g:,.0f}")
         macro("SigmaGeluKeyMatchPct", f"{100 * abs(g / 1430 - 1):.0f}")
     bert_presets = [
-        ("fss", "PriX FSS"),
+        ("spline", "PriX spline"),
         ("fusefss", "FuseFSS"),
         ("wave", "Wave"),
         ("sigma", "SIGMA"),
@@ -1040,8 +1040,9 @@ def fss_tables(d, d_online=None):
     )
     # docs/benchmarks.md block
     desc = {
-        "fss": (
-            "PriX FSS (1-round FuseFSS spline gates + Wave-indexed spline LUTs)"
+        "spline": (
+            "PriX spline (1-round FuseFSS spline gates + Wave-indexed "
+            "spline LUTs)"
         ),
         "wave": "2-round Wave (Grotto DPF + DCF)",
         "sigma": "SIGMA 0th-order Haar FSS LUTs + float_lut inv_sqrt",
@@ -1051,7 +1052,7 @@ def fss_tables(d, d_online=None):
         "poly": "PUMA / Nimbus-style piecewise polynomials",
     }
     cfgname = {
-        "fss": "`fss`",
+        "spline": "`spline`",
         "wave": "`wave`",
         "sigma": "`sigma`",
         "fusefss": "`fusefss`",
@@ -1098,30 +1099,33 @@ def fss_tables(d, d_online=None):
 
 
 def fss_ablation_table(d):
-    """Write tab:fss_ablation LaTeX table from the component ablation."""
+    """Write tab:fss_ablation LaTeX table and equal-accuracy / ARS macros."""
     if not d:
         return
+    entries = variant_entries(d)
+    if entries and not guard("tab:ablation", entries):
+        return
     keys = [
-        ("fss", r"PriX FSS (\texttt{fss})"),
+        ("spline", r"PriX spline (\texttt{spline})"),
         (
-            "fss_narrow",
-            r"activation gates to $|x| < 2^7$ only (\texttt{fss\_narrow})",
+            "spline_narrow",
+            r"activation gates to $|x| < 2^7$ only (\texttt{spline\_narrow})",
         ),
-        ("fss_nofold", r"-- truncation folding (\texttt{fss\_nofold})"),
+        ("spline_nofold", r"-- truncation folding (\texttt{spline\_nofold})"),
         (
-            "fss_ars",
+            "spline_ars",
             r"$\Pi^{\text{ARS}}$ instead of $\mathsf{TruncPr}$ "
-            r"(\texttt{fss\_ars})",
+            r"(\texttt{spline\_ars})",
         ),
-        ("fss_lut", r"FSS LUTs instead of spline gates (\texttt{fss\_lut})"),
+        ("table", r"FSS LUTs instead of spline gates (\texttt{table})"),
         (
-            "fss_lut_bior",
+            "table_bior",
             r"-- Chebyshev fit $\to$ \texttt{bior(5,3)} wavelets "
-            r"(\texttt{fss\_lut\_bior})",
+            r"(\texttt{table\_bior})",
         ),
-        ("fss_lut_lutonly", r"-- tail gating (\texttt{fss\_lut\_lutonly})"),
-        ("fss_lut_haar", r"-- 1st-order tables (\texttt{fss\_lut\_haar})"),
-        ("fss_lut_norange", r"-- range extension (\texttt{fss\_lut\_norange})"),
+        ("table_lutonly", r"-- tail gating (\texttt{table\_lutonly})"),
+        ("table_haar", r"-- 1st-order tables (\texttt{table\_haar})"),
+        ("table_norange", r"-- range extension (\texttt{table\_norange})"),
         ("sigma", r'SIGMA (\texttt{mode="sigma"})'),
         ("sigma_mid", r"SIGMA, midpoint tables (\texttt{sigma\_mid})"),
         (
@@ -1132,13 +1136,21 @@ def fss_ablation_table(d):
         ("sigma_paper", r"SIGMA paper settings ($f{=}12$, 50b)"),
         ("puma", r"PUMA ($f{=}18$, poly + SPU)"),
     ]
+
+    def _blk_rds(m):
+        return m.get("block_rounds", m.get("rounds", m.get("total_rounds")))
+
+    def _blk_time(m):
+        return m.get("block_time_s", m.get("time_s"))
+
     lines = []
     for k, label in keys:
         if k not in d or not isinstance(d[k], dict):
             continue
         m1 = d[k].get("models", {}).get("bert_base", {})
         m12 = d[k].get("models", {}).get("bert_base_full", {})
-        rds = str(m1.get("rounds", m1.get("total_rounds", "--")))
+        r_val = _blk_rds(m1)
+        rds = str(r_val) if r_val is not None else "--"
         on_mb = (
             f"{m1['online_bytes_1p'] / 1e6:.1f}"
             if "online_bytes_1p" in m1
@@ -1149,21 +1161,97 @@ def fss_ablation_table(d):
             if "key_bytes_1p_l128" in m1
             else "--"
         )
+        t_val = _blk_time(m1)
+        t_str = f"{t_val:.2f}" if t_val is not None else "--"
         mae1 = f"${texsci(m1['mae'])}$" if "mae" in m1 else "--"
         mae12 = f"${texsci(m12['mae'])}$" if "mae" in m12 else "--"
         lines.append(
-            f"{label} & {rds} & {on_mb} & {key_gb} & {mae1} & {mae12} \\\\"
+            f"{label} & {rds} & {on_mb} & {key_gb} & {t_str} & "
+            f"{mae1} & {mae12} \\\\"
         )
     if not lines:
         return
+    if entries:
+        prov_row(
+            "tab:ablation",
+            "benchmarks/benchmark_fss_modes.py (run_studies.sh ablation)",
+            d,
+            fallback_file="results/fss_ablation_cpu.json",
+            entries=entries,
+        )
+
+    def _bb_m(k):
+        return (d.get(k) or {}).get("models", {}).get("bert_base")
+
+    sb = _bb_m("sigma_big")
+    if sb:
+        if _blk_rds(sb) is not None:
+            macro("SigmaBigBlockRounds", f"{int(_blk_rds(sb))}")
+        if "online_bytes_1p" in sb:
+            macro("SigmaBigBlockOnlineMB", f"{sb['online_bytes_1p'] / 1e6:.1f}")
+        if "key_bytes_1p_l128" in sb:
+            macro("SigmaBigBlockKeyGB", f"{sb['key_bytes_1p_l128'] / 1e9:.2f}")
+        if _blk_time(sb) is not None:
+            macro("SigmaBigBlockTimeS", f"{_blk_time(sb):.2f}")
+        if "mae" in sb:
+            macro("SigmaBigBlockMAE", texsci(sb["mae"]))
+    sb_full = (d.get("sigma_big") or {}).get("models", {}).get("bert_base_full")
+    if sb_full and "mae" in sb_full:
+        macro("SigmaBigFullMAE", texsci(sb_full["mae"]))
+
+    sp = _bb_m("spline")
+    if sp and sb:
+        sp_r, sb_r = _blk_rds(sp), _blk_rds(sb)
+        if sp_r and sb_r:
+            macro("SplineVsSigmaBigRoundsPct", f"{100 * (1 - sp_r / sb_r):.0f}")
+        if sp.get("online_bytes_1p") and sb.get("online_bytes_1p"):
+            on_r = sp["online_bytes_1p"] / sb["online_bytes_1p"]
+            macro("SplineVsSigmaBigOnlinePct", f"{100 * (1 - on_r):.0f}")
+        if sp.get("key_bytes_1p_l128") and sb.get("key_bytes_1p_l128"):
+            k_ratio = sp["key_bytes_1p_l128"] / sb["key_bytes_1p_l128"]
+            macro("SplineVsSigmaBigKeyPct", f"{100 * (1 - k_ratio):.0f}")
+            macro(
+                "SigmaBigOverSplineKeyX",
+                f"{sb['key_bytes_1p_l128'] / sp['key_bytes_1p_l128']:.1f}",
+            )
+        sp_t, sb_t = _blk_time(sp), _blk_time(sb)
+        if sp_t and sb_t:
+            macro("SplineVsSigmaBigTimeX", f"{sb_t / sp_t:.1f}")
+        if sp.get("mae") and sb.get("mae"):
+            macro("SplineVsSigmaBigMaeX", f"{sb['mae'] / sp['mae']:.1f}")
+
+    sa = _bb_m("spline_ars")
+    sg = _bb_m("sigma")
+    if sa:
+        if _blk_rds(sa) is not None:
+            macro("SplineArsBlockRounds", f"{int(_blk_rds(sa))}")
+        if "key_bytes_1p_l128" in sa:
+            macro("SplineArsBlockKeyGB", f"{sa['key_bytes_1p_l128'] / 1e9:.2f}")
+        if _blk_time(sa) is not None:
+            macro("SplineArsBlockTimeS", f"{_blk_time(sa):.2f}")
+    if sa and sg:
+        sa_r, sg_r = _blk_rds(sa), _blk_rds(sg)
+        if sa_r and sg_r:
+            macro("SplineArsVsSigmaRoundsPct", f"{100 * (1 - sa_r / sg_r):.0f}")
+        if sa.get("online_bytes_1p") and sg.get("online_bytes_1p"):
+            on_r = sa["online_bytes_1p"] / sg["online_bytes_1p"]
+            macro("SplineArsVsSigmaOnlinePct", f"{100 * (1 - on_r):.0f}")
+        if sa.get("key_bytes_1p_l128") and sg.get("key_bytes_1p_l128"):
+            k_r = sa["key_bytes_1p_l128"] / sg["key_bytes_1p_l128"]
+            macro("SplineArsVsSigmaKeyPct", f"{100 * (1 - k_r):.0f}")
+        sa_t, sg_t = _blk_time(sa), _blk_time(sg)
+        if sa_t and sg_t:
+            macro("SplineArsVsSigmaTimeX", f"{sg_t / sa_t:.1f}")
+
     header = (
         r"\textbf{Configuration} & \textbf{Blk Rds} & \textbf{Online MB} & "
-        r"\textbf{Key GB} & \textbf{1L MAE} & \textbf{12L MAE} \\"
+        r"\textbf{Key GB} & \textbf{Time (s)} & "
+        r"\textbf{1L MAE} & \textbf{12L MAE} \\"
         "\n\\midrule\n"
     )
     write(
         os.path.join(TABLES, "fss_ablation.tex"),
-        tabular("lrrrrr", header + "\n".join(lines) + "\n"),
+        tabular("lrrrrrr", header + "\n".join(lines) + "\n"),
     )
 
 
@@ -1419,7 +1507,7 @@ def md_fss_gpu(
         else ""
     )
     out = [
-        f"GPU session: `{gpu_name}` (Google Colab), JAX `{env.get('jax')}`, "
+        f"GPU session: `{gpu_name}`, JAX `{env.get('jax')}`, "
         f"commit `{env.get('git_commit')}`, {env.get('repeats')} repeats, "
         f"both parties on one GPU.{t4_line} CPU column: the session of "
         f"§2.1/§2.2.",
@@ -1577,9 +1665,9 @@ def write_provenance():
         ]
     lines += [
         "",
-        "GPU results are produced on Google Colab with "
-        "`examples/05_prix_vs_crypten_gpu.ipynb` and "
-        "`examples/06_protocols_gpu.ipynb` and copied into "
+        "GPU results are produced with "
+        "`DEVICE=cuda bash benchmarks/run_studies.sh "
+        "fss_main fss_baselines throughput crypten` into "
         "`benchmarks/results/`.",
     ]
     path = os.path.join(ROOT, "docs", "provenance.md")
@@ -1594,7 +1682,7 @@ def write_provenance():
 
 
 RING_MODES = [
-    ("fss", "PriX FSS"),
+    ("spline", "PriX spline"),
     ("wave", "Wave"),
     ("sigma", "SIGMA"),
     ("curl", "Curl"),
@@ -1697,7 +1785,7 @@ def ring_sweep_tables(d):
 
 
 NET_VARIANTS = [
-    ("fss", "PriX FSS"),
+    ("spline", "PriX spline"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("sigma", "SIGMA"),
@@ -1771,15 +1859,15 @@ def net_tables():
             + [row[6]]
         )
         lines.append(f"{label} & " + " & ".join(cells) + r" \\")
-    if "fss" in times and "shaft" in times:
+    if "spline" in times and "shaft" in times:
         macro(
-            "NetWanShaftOverFss",
-            f"{times['shaft'][2] / times['fss'][2]:.1f}",
+            "NetWanShaftOverSpline",
+            f"{times['shaft'][2] / times['spline'][2]:.1f}",
         )
-    if "fss" in times and "curl" in times:
+    if "spline" in times and "curl" in times:
         macro(
-            "NetWanCurlOverFss",
-            f"{times['curl'][2] / times['fss'][2]:.1f}",
+            "NetWanCurlOverSpline",
+            f"{times['curl'][2] / times['spline'][2]:.1f}",
         )
     write(
         os.path.join(TABLES, "net.tex"),
@@ -1801,7 +1889,7 @@ MODERN_ROWS = [
     ("smollm2_135m_full", "SmolLM2 135M, 30 layers"),
 ]
 MODERN_COLS = [
-    ("fss", "PriX FSS"),
+    ("spline", "PriX spline"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("sigma", "SIGMA"),
@@ -1873,7 +1961,7 @@ RW_MODELS = [
     ("vit_b16", "ViT-B/16"),
 ]
 RW_VARIANTS = [
-    ("fss", "PriX FSS"),
+    ("spline", "PriX spline"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("sigma", "SIGMA"),
@@ -1972,7 +2060,7 @@ PRG_CONFIGS = [
     ("chacha20", "ChaCha20"),
 ]
 PRG_VARIANTS = [
-    ("fss", "PriX FSS"),
+    ("spline", "PriX spline"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("sigma", "SIGMA"),
@@ -2211,7 +2299,7 @@ def moe_tables():
         ]
         tex_rows = []
         for r, t, rlab, tlab in MOE_CONFIGS:
-            m = runs[(r, t)]["fss"]["models"]["moonlight_moe"]
+            m = runs[(r, t)]["spline"]["models"]["moonlight_moe"]
             tag = f"Moe{r.title()}{t.title()}"
             macro(f"{tag}BlockRounds", f"{m['block_rounds']:,}")
             macro(f"{tag}TotalRounds", f"{m['total_rounds']:,}")
@@ -2265,7 +2353,7 @@ def moe_tables():
         )
         e = rw["moonlight_16b"]["1"]
         vcols = [
-            ("fss", "PriX FSS"),
+            ("spline", "PriX spline"),
             ("sigma", "SIGMA"),
             ("curl", "Curl"),
             ("crypten", "CrypTen"),
@@ -2354,6 +2442,230 @@ def training_tables(d, name="training_mnist_cpu.json"):
     return md
 
 
+def finetuning_tables(d, name="training_finetune_cpu.json"):
+    """Write training_finetune.tex and return docs §3.2 markdown table."""
+    import tables_training
+
+    if not d or "prix" not in d:
+        return None
+    try:
+        rows = tables_training.render_finetune(d)
+        md = tables_training.render_finetune_md(d)
+    except _prov.ProvenanceError as e:
+        REFUSED.append(("tab:training_finetune", str(e)))
+        print(f"REFUSED [tab:training_finetune] {e}", file=sys.stderr)
+        return None
+    if not rows:
+        return None
+    entries = tables_training.finetune_entries(d)
+    prov_row(
+        "docs §3.2, tab:training_finetune",
+        "benchmark_finetuning.py",
+        d,
+        fallback_file=f"results/{name}",
+        entries=entries,
+    )
+    for k, v in tables_training.finetune_macros(d).items():
+        macro(k, v)
+    write(
+        os.path.join(TABLES, "training_finetune.tex"),
+        tabular(tables_training.FINETUNE_COLSPEC, rows),
+    )
+    return md
+
+
+def throughput_tables(d, name="throughput_cpu.json"):
+    """Write throughput LaTeX tables and return docs Markdown pair."""
+    import tables_throughput
+
+    if not d:
+        return None, None
+    try:
+        pre_rows = tables_throughput.render_prefill(d)
+        pre_md = tables_throughput.render_prefill_md(d)
+        dec_rows = tables_throughput.render_decode(d)
+        dec_md = tables_throughput.render_decode_md(d)
+    except _prov.ProvenanceError as e:
+        REFUSED.append(("tab:throughput", str(e)))
+        print(f"REFUSED [tab:throughput] {e}", file=sys.stderr)
+        return None, None
+    if not pre_rows and not dec_rows:
+        return None, None
+    entries = tables_throughput.collect_entries(d)
+    prov_row(
+        "docs §2.10, tab:throughput",
+        "benchmark_throughput.py",
+        d,
+        fallback_file=f"results/{name}",
+        entries=entries,
+    )
+    for k, v in tables_throughput.macros(d).items():
+        macro(k, v)
+    if pre_rows:
+        write(
+            os.path.join(TABLES, "throughput_prefill.tex"),
+            tabular(tables_throughput.PREFILL_COLSPEC, pre_rows),
+        )
+    if dec_rows:
+        write(
+            os.path.join(TABLES, "throughput_decode.tex"),
+            tabular(tables_throughput.DECODE_COLSPEC, dec_rows),
+        )
+    return pre_md or None, dec_md or None
+
+
+def multidevice_tables(d=None):
+    """Write `multidevice.tex` and `MultiDev*` macros from multidevice JSON."""
+    if d is None:
+        d = (
+            load("multidevice_tpu.json")
+            or load("multidevice_gpu.json")
+            or load("multidevice_cpu.json")
+            or load("multidevice.json")
+        )
+    if not d:
+        return None
+    mode_key = (
+        "spline"
+        if isinstance(d.get("spline"), dict)
+        else next(
+            (
+                k
+                for k, v in d.items()
+                if not k.startswith("_") and isinstance(v, dict)
+            ),
+            None,
+        )
+    )
+    if not mode_key:
+        return None
+    me = d[mode_key]
+    fenv = me.get("_env") or env_of(d)
+    entries = [(mode_key, fenv)]
+    tp_inf = me.get("tp_infer") or {}
+    if isinstance(tp_inf, dict) and tp_inf.get("_env"):
+        entries.append((mode_key, tp_inf["_env"]))
+    for rec in (tp_inf.get("runs") or {}).values():
+        if isinstance(rec, dict):
+            entries.append((mode_key, rec.get("_env") or fenv))
+    dp_trn = me.get("dp_train") or {}
+    if isinstance(dp_trn, dict) and dp_trn.get("_env"):
+        entries.append((mode_key, dp_trn["_env"]))
+    for reg_runs in (dp_trn.get("regimes") or {}).values():
+        if isinstance(reg_runs, dict):
+            for rec in reg_runs.values():
+                if isinstance(rec, dict):
+                    entries.append((mode_key, rec.get("_env") or fenv))
+    if not guard("tab:multidevice", entries):
+        return None
+
+    tp_lines = []
+    tp_runs = tp_inf.get("runs") or {}
+    tp_model = str(tp_inf.get("model", "model")).replace("_", "\\_")
+    for k in sorted(tp_runs, key=lambda x: int(x)):
+        rec = tp_runs[k]
+        est = float(rec.get("est_mem_gb_per_chip", 0.0))
+        mem_s = f"{est:.1f} GB" if est >= 0.1 else f"{est * 1e3:.1f} MB"
+        w_lbl = f"\\texttt{{{tp_model}}} (TP infer)"
+        sh_lbl = f"$\\text{{tp}}={rec.get('tp_degree', k)}$"
+        if rec.get("status") == "oom":
+            tp_lines.append(
+                f"{w_lbl} & {sh_lbl} & {mem_s} & OOM & -- & -- & -- \\\\"
+            )
+        else:
+            t_s = rec.get("time_s", rec.get("median_ms", 0.0) / 1000.0)
+            tp_lines.append(
+                f"{w_lbl} & {sh_lbl} & {mem_s} & {t_s:.2f} & "
+                f"{rec['tokens_per_min']:,.1f} & {int(rec['rounds']):,} & "
+                f"{rec['online_mb']:.1f} \\\\"
+            )
+
+    dp_lines = []
+    dp_regs = dp_trn.get("regimes") or {}
+    dp_model = str(dp_trn.get("model", "model")).replace("_", "\\_")
+    reg_order = [r for r in ("lora", "full") if r in dp_regs] + [
+        r for r in dp_regs if r not in ("lora", "full")
+    ]
+    for reg in reg_order:
+        runs = dp_regs.get(reg) or {}
+        reg_lbl = "LoRA" if reg == "lora" else reg.capitalize()
+        for k in sorted(runs, key=lambda x: int(x)):
+            rec = runs[k]
+            w_lbl = f"\\texttt{{{dp_model}}} ({reg_lbl} DP)"
+            sh_lbl = f"$\\text{{dp}}={rec.get('dp_degree', k)}$"
+            b_lbl = f"$B{{=}}{int(rec['global_batch'])}$"
+            dp_lines.append(
+                f"{w_lbl} & {sh_lbl} & {b_lbl} & {rec['step_time_s']:.2f} & "
+                f"{rec['tokens_per_min']:,.0f} & {int(rec['rounds']):,} & "
+                f"{rec['online_mb']:.1f} \\\\"
+            )
+
+    if not tp_lines and not dp_lines:
+        return None
+
+    prov_row(
+        "tab:multidevice",
+        "benchmarks/benchmark_multidevice.py (run_studies.sh multidevice)",
+        d,
+        fallback_file="results/multidevice.json",
+        entries=entries,
+    )
+
+    if tp_runs:
+        macro("MultiDevTpModel", f"\\texttt{{{tp_model}}}")
+        sh_gb = tp_inf.get("share_gb_total")
+        if sh_gb is not None:
+            fmt_gb = (
+                f"{sh_gb:.1f}"
+                if sh_gb >= 1.0
+                else (f"{sh_gb:.2f}" if sh_gb >= 0.01 else f"{sh_gb:.3f}")
+            )
+            macro("MultiDevTpShareGB", fmt_gb)
+        ok_tp = [
+            tp_runs[k]
+            for k in sorted(tp_runs, key=lambda x: int(x))
+            if tp_runs[k].get("status") == "ok"
+        ]
+        if ok_tp:
+            pk = ok_tp[-1]
+            macro("MultiDevTpMaxDeg", str(int(pk["tp_degree"])))
+            macro("MultiDevTpMaxTokMin", f"{pk['tokens_per_min']:,.1f}")
+            macro(
+                "MultiDevTpMaxSpeedupX",
+                f"{pk.get('speedup_vs_base', 1.0):.2f}",
+            )
+            macro("MultiDevTpRounds", f"{int(pk['rounds']):,}")
+
+    if dp_lines:
+        macro("MultiDevDpModel", f"\\texttt{{{dp_model}}}")
+        pref_reg = "lora" if dp_regs.get("lora") else reg_order[0]
+        runs = dp_regs[pref_reg]
+        pk = runs[max(runs, key=lambda x: int(x))]
+        macro("MultiDevDpMaxDeg", str(int(pk["dp_degree"])))
+        macro("MultiDevDpMaxTokMin", f"{pk['tokens_per_min']:,.0f}")
+        macro(
+            "MultiDevDpMaxScaleX",
+            f"{pk.get('throughput_scale_vs_dp1', 1.0):.2f}",
+        )
+        macro("MultiDevDpRounds", f"{int(pk['rounds']):,}")
+
+    body_rows = list(tp_lines)
+    if tp_lines and dp_lines:
+        body_rows.append("\\midrule")
+    body_rows.extend(dp_lines)
+    header = (
+        r"\textbf{Workload} & \textbf{Shard} & \textbf{Chip Mem / $B$} & "
+        r"\textbf{Time (s)} & \textbf{Tok/min} & \textbf{Rounds} & "
+        r"\textbf{Online MB} \\"
+        "\n\\midrule\n"
+    )
+    write(
+        os.path.join(TABLES, "multidevice.tex"),
+        tabular("llrrrrr", header + "\n".join(body_rows) + "\n"),
+    )
+    return True
+
+
 def glue_tables():
     """Write glue_full.tex, glue_subset1000.tex, and glue_layer_drift.tex.
 
@@ -2440,7 +2752,7 @@ def range_study_tables():
             r"\textbf{Model} & \multicolumn{3}{c}{\textbf{Norm input "
             r"(variance / mean square)}} & \multicolumn{2}{c}{\textbf{"
             r"Activation input} $|x|$} & \multicolumn{3}{c}{\textbf{"
-            r"Outside \texttt{fss} domain (\%)}} \\"
+            r"Outside \texttt{spline} domain (\%)}} \\"
             "\n"
             r" & min & median & max & p99.9 & max & $|x| \ge 2^9$ & "
             r"norm $\ge 2^{16}$ & prescaled \\"
@@ -2613,7 +2925,7 @@ def _pytorch_clean(table, label, doc):
 
 
 def decomp_external_table():
-    """Write decomp_external.tex: artifact -> PriX preset -> PriX fss factors.
+    """Write decomp_external.tex: artifact -> preset -> spline factors.
 
     The CPU inputs are required. Each GPU input that is missing or refused
     leaves its GPU cells empty and the CPU table intact.
@@ -2869,41 +3181,34 @@ def main(argv=None):
     ring_md = ring_sweep_tables(load("ring_sweep.json"))
     if ring_md:
         replace_block(docs_bench, "ring_sweep", ring_md)
+    fss_gpu = load("fss_modes_gpu.json")
+    fss_gpu_on = load("fss_modes_gpu_online.json")
+    fss_t4 = load("fss_modes_gpu_t4.json")
+    fss_t4_on = load("fss_modes_gpu_t4_online.json")
     fss_gpu_md = md_fss_gpu(
-        load("fss_modes_gpu.json"),
+        fss_gpu,
         load("fss_modes_cpu.json"),
-        load("fss_modes_gpu_online.json"),
+        fss_gpu_on,
         load("fss_modes_cpu_online.json"),
-        t4=load("fss_modes_gpu_t4.json"),
-        t4_online=load("fss_modes_gpu_t4_online.json"),
+        t4=fss_t4,
+        t4_online=fss_t4_on,
     )
     if fss_gpu_md:
         replace_block(docs_bench, "fss_gpu", fss_gpu_md)
-        src_f = (
-            "fss_modes_gpu.json"
-            if os.path.exists(os.path.join(RES, "fss_modes_gpu.json"))
-            else "fss_modes_gpu_online.json"
-        )
-        env = env_of(load(src_f))
-        PROVENANCE.append(
-            (
-                "docs §2.4 (FSS modes on A100 GPU)",
-                "benchmark_fss_modes.py --device cuda (Colab notebook 06)",
-                f"results/{src_f}",
-                env.get("git_commit"),
-                env.get("timestamp"),
+        src_d = fss_gpu or fss_gpu_on
+        if src_d:
+            prov_row(
+                "docs §2.4 (FSS modes on GPU)",
+                "benchmark_fss_modes.py --device cuda",
+                src_d,
+                fallback_file="results/fss_modes_gpu.json",
             )
-        )
-        if os.path.exists(os.path.join(RES, "fss_modes_gpu_t4_online.json")):
-            env_t4 = env_of(load("fss_modes_gpu_t4_online.json"))
-            PROVENANCE.append(
-                (
-                    "tab:fss_summary (T4 Online), docs §2.4",
-                    "benchmark_fss_modes.py --device cuda (Colab notebook 06)",
-                    "results/fss_modes_gpu_t4_online.json",
-                    env_t4.get("git_commit"),
-                    env_t4.get("timestamp"),
-                )
+        if fss_t4_on:
+            prov_row(
+                "tab:fss_summary (T4 Online), docs §2.4",
+                "benchmark_fss_modes.py --device cuda",
+                fss_t4_on,
+                fallback_file="results/fss_modes_gpu_t4_online.json",
             )
         write_provenance()
     if acc_md:
@@ -2922,6 +3227,37 @@ def main(argv=None):
     ) or training_tables(load("training_cpu.json"), "training_cpu.json")
     if train_md:
         replace_block(docs_bench, "training", train_md)
+    ft_md = finetuning_tables(load("training_finetune_cpu.json"))
+    if ft_md:
+        replace_block(docs_bench, "training_finetune", ft_md)
+    tput_cpu = load("throughput_cpu.json")
+    tput_gpu = load("throughput_gpu.json")
+    tput_pre_md, tput_dec_md = throughput_tables(
+        tput_cpu or tput_gpu,
+        name="throughput_cpu.json" if tput_cpu else "throughput_gpu.json",
+    )
+    if tput_cpu and tput_gpu:
+        import tables_throughput
+
+        try:
+            tables_throughput.check(tput_gpu, "tab:throughput_gpu")
+            prov_row(
+                "tab:throughput_gpu",
+                "benchmark_throughput.py --device cuda",
+                tput_gpu,
+                fallback_file="results/throughput_gpu.json",
+                entries=tables_throughput.collect_entries(tput_gpu),
+            )
+            for k, v in tables_throughput.macros(tput_gpu).items():
+                macro(f"Gpu{k}", v)
+        except _prov.ProvenanceError as e:
+            REFUSED.append(("tab:throughput_gpu", str(e)))
+            print(f"REFUSED [tab:throughput_gpu] {e}", file=sys.stderr)
+    if tput_pre_md:
+        replace_block(docs_bench, "throughput_prefill", tput_pre_md)
+    if tput_dec_md:
+        replace_block(docs_bench, "throughput_decode", tput_dec_md)
+    multidevice_tables()
     glue_tables()
     range_study_tables()
     llm_fidelity_tables()

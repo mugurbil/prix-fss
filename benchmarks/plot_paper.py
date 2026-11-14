@@ -68,7 +68,7 @@ plt.rcParams.update(
 # Categorical hues in fixed order (validated reference palette), one per
 # preset; markers and line styles give a second, print-safe encoding.
 PRESETS = [
-    ("fss", "PriX FSS", "#2a78d6", "o", "-"),
+    ("spline", "PriX spline", "#2a78d6", "o", "-"),
     ("fusefss", "FuseFSS", "#eb6834", "s", "--"),
     ("sigma", "SIGMA", "#1baf7a", "^", "-."),
     ("wave", "Wave", "#eda100", "v", ":"),
@@ -81,7 +81,7 @@ PRESETS = [
 DEPTH_CONTROLS = [
     ("sigma_mid", "SIGMA, midpoint tables", "#1baf7a", "^", ":"),
     ("sigma_big", r"SIGMA, $8\times$ tables", "#1baf7a", "^", "--"),
-    ("fss_ars", r"PriX FSS, $\Pi^{\mathrm{ARS}}$", "#2a78d6", "o", ":"),
+    ("spline_ars", r"PriX spline, $\Pi^{\mathrm{ARS}}$", "#2a78d6", "o", ":"),
 ]
 PALETTE = {k: c for k, _, c, _, _ in PRESETS}
 PALETTE["baseline"] = "#444444"
@@ -218,7 +218,7 @@ def plot_fig6_real_weights():
     ]
 
     presets = [
-        ("fss", "PriX FSS"),
+        ("spline", "PriX spline"),
         ("fusefss", "FuseFSS"),
         ("wave", "Wave"),
         ("sigma", "SIGMA"),
@@ -235,7 +235,6 @@ def plot_fig6_real_weights():
         row_text = []
         for p_idx, (p_key, _) in enumerate(presets):
             val = None
-            nmae = None
             if (
                 rw
                 and m_key in rw
@@ -244,17 +243,16 @@ def plot_fig6_real_weights():
             ):
                 entry = rw[m_key]["6"]["variants"].get(p_key)
                 if entry:
-                    val = entry.get("mae")
-                    nmae = entry.get("nmae")
+                    val = entry.get("nmae")
+                    if val is None:
+                        val = entry.get("mae")
 
             if val is None:
                 matrix_nmae[m_idx, p_idx] = np.nan
                 row_text.append("--")
             else:
-                matrix_nmae[m_idx, p_idx] = min(
-                    nmae if nmae is not None else val, 100.0
-                )
-                if val < 0.01:
+                matrix_nmae[m_idx, p_idx] = min(val, 100.0)
+                if val < 0.1:
                     row_text.append(f"{val:.3f}")
                 elif val < 1.0:
                     row_text.append(f"{val:.2f}")
@@ -310,12 +308,19 @@ def plot_fig6_real_weights():
             )
 
     ax.set_title(
-        "Real Checkpoint Accuracy across Protocols "
-        "(Layer MAE, green = accurate)",
+        "Layer-6 Normalized Output Error across Checkpoints "
+        "(NMAE = MAE / mean|y|; bold < 0.02)",
         fontweight="bold",
+        fontsize=9.5,
     )
-    cbar = fig.colorbar(im, ax=ax, fraction=0.03, pad=0.04)
-    cbar.set_label("nMAE (normalized error)", fontsize=8.5)
+    cbar = fig.colorbar(im, ax=ax, fraction=0.03, pad=0.03)
+    cbar.ax.axhline(0.05, color="#111111", linestyle="--", linewidth=1.1)
+    cbar.set_ticks([1e-3, 1e-2, 5e-2, 1.0, 10.0])
+    cbar.set_ticklabels(
+        ["0.001 (0.1%)", "0.01 (1%)", "0.05 (5% fail)", "1.0 (100%)", "≥10"]
+    )
+    cbar.ax.tick_params(labelsize=7.5)
+    cbar.set_label("NMAE (normalized error)", fontsize=8.5)
 
     plt.tight_layout()
     fig.savefig(os.path.join(FIGS, "fig6_real_weights.pdf"))

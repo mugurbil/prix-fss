@@ -69,7 +69,7 @@ def _run(mode, dealer_mode):
 
 class TestMaskedWeights(unittest.TestCase):
     def test_online_dealer_never_sees_weights(self):
-        for mode in ("fss", "sigma"):
+        for mode in ("spline", "sigma"):
             r = _run(mode, "online")
             ref = _plain(r["xa"], r["ws"])
             for out in r["outs"]:
@@ -92,7 +92,7 @@ class TestMaskedWeights(unittest.TestCase):
                     )
 
     def test_simulated_and_online_dealers_agree(self):
-        a, b = _run("fss", "simulated"), _run("fss", "online")
+        a, b = _run("spline", "simulated"), _run("spline", "online")
         np.testing.assert_allclose(a["outs"][0], b["outs"][0], atol=2e-2)
 
 
@@ -124,7 +124,7 @@ class TestSimulatedSplineKey(unittest.TestCase):
             }
         ):
             return prix.run(
-                _spline_party, world_size=2, mode="fss", timeout=600
+                _spline_party, world_size=2, mode="spline", timeout=600
             )
 
     def test_preset_keeps_simulated_opt_in_and_matches_online(self):
@@ -456,7 +456,7 @@ class TestOfflineDealer(unittest.TestCase):
 
     def test_network_modes(self):
         for mode in (
-            "fss",
+            "spline",
             "sigma",
             "crypten",
             "curl",
@@ -474,7 +474,7 @@ class TestOfflineDealer(unittest.TestCase):
 
         import prix.dealer as dealer
 
-        ctx = _session("fss", SECURE)
+        ctx = _session("spline", SECURE)
         try:
             tr = dealer.trace(_trace_step)
             with tempfile.TemporaryDirectory() as d:
@@ -493,7 +493,7 @@ class TestOfflineDealer(unittest.TestCase):
             ctx.__exit__(None, None, None)
         # The default preset is secure now (prng/fss_prg auto); the dealer
         # must refuse an explicitly selected non-cryptographic PRG.
-        ctx = _session("fss", SECURE)
+        ctx = _session("spline", SECURE)
         try:
             tr = dealer.trace(_trace_step)
             msg = prix.run(_refuse_party, tr.to_json(), world_size=1)
@@ -507,7 +507,7 @@ class TestOfflineDealer(unittest.TestCase):
         import prix.dealer as dealer
         import prix.nn.module as mod
 
-        ctx = _session("fss", SECURE)
+        ctx = _session("spline", SECURE)
         try:
             mod._PARAM_KEY = None
             tr = dealer.trace(_coalesced_trace_step)

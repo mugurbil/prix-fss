@@ -245,7 +245,7 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
 
         for mode, overrides, limit in (
             ("crypten", {}, 62),  # GMW comparison
-            ("fss", {"mpc.he_linear": True}, 45),  # fss_bits 48
+            ("spline", {"mpc.he_linear": True}, 45),  # fss_bits 48
         ):
             with cfg.temp_override({}):
                 cfg.set_mode(mode)
@@ -854,7 +854,7 @@ class TestHESecurityDistributed(unittest.TestCase):
         import prix
 
         got, x_np, u_np, w1_np, b1_np, w2_np, b2_np = prix.run(
-            _worker_he_linear_fss_deferred, world_size=2, mode="fss"
+            _worker_he_linear_fss_deferred, world_size=2, mode="spline"
         )
         z = x_np @ u_np
         h1 = z @ w1_np.T + b1_np

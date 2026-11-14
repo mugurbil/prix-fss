@@ -16,27 +16,27 @@ dotted config keys and are applied on top of the preset yaml, which is itself
 merged on top of default.yaml.
 
 Groups:
-  * fss ablations (paper Sec. "What matters"): fss_lut swaps the spline
+  * spline ablations (paper Sec. "What matters"): table swaps the spline
     gates for first-order Chebyshev-node tables (`spline_lut`), and each
-    further variant changes one component of fss_lut: PyWavelets `bior(5,3)`
-    wavelet tables of the same sizes (fss_lut_bior), 0th-order tables of the
-    same sizes (fss_lut_haar), no range extension (fss_lut_norange), no tail
-    gating (fss_lut_lutonly);
-  * controls: fss_narrow (activation gates up to 2^7 only), fss_nofold (no
-    truncation folding), fss_ars / sigma_egk
-    (truncation protocol swapped between fss and sigma), sigma_mid
+    further variant changes one component of table: PyWavelets `bior(5,3)`
+    wavelet tables of the same sizes (table_bior), 0th-order tables of the
+    same sizes (table_haar), no range extension (table_norange), no tail
+    gating (table_lutonly);
+  * controls: spline_narrow (activation gates up to 2^7 only), spline_nofold (no
+    truncation folding), spline_ars / sigma_egk
+    (truncation protocol swapped between spline and sigma), sigma_mid
     (midpoint-sampled tables: the zero-cost bias fix), sigma_big (8x larger
-    tables: SIGMA near fss's accuracy);
+    tables: SIGMA near spline's accuracy);
   * paper configurations: sigma_paper (SIGMA's published settings) and puma
     (PUMA / BumbleBee's approximations on top of `poly`).
 
 `python benchmarks/variants_ablation.py` prints the table.
 """
 
-# fss with first-order Chebyshev-node tables in place of its spline gates,
+# spline with first-order Chebyshev-node tables in place of its spline gates,
 # evaluated as Wave-indexed FSS LUTs (tail-safe GeLU/SiLU, correct for every
-# input). The other fss ablations each change one component of it.
-_FSS_LUT = {
+# input). The other spline ablations each change one component of it.
+_TABLE = {
     "encoder.spline_defer_shift": False,
     "encoder.matmul_defer_shift": False,
     "functions.exp.method": "spline_lut",
@@ -63,10 +63,10 @@ _FSS_LUT = {
 }
 
 # PyWavelets bior(5,3) (`bior2.2`) wavelet tables with the exact same sizes,
-# ranges, and 2PC Wave-indexed protocol as `_FSS_LUT`, isolating Chebyshev-node
+# ranges, and 2PC Wave-indexed protocol as `_TABLE`, isolating Chebyshev-node
 # minimax line fits vs. wavelet filter-bank coefficients.
-_FSS_LUT_BIOR = dict(
-    _FSS_LUT,
+_TABLE_BIOR = dict(
+    _TABLE,
     **{
         "functions.exp.method": "bior",
         "functions.exp.bior_size_bits": 6,
@@ -91,10 +91,10 @@ _FSS_LUT_BIOR = dict(
     },
 )
 
-# 0th-order tables with the same number of entries as _FSS_LUT's
+# 0th-order tables with the same number of entries as _TABLE's
 # (haar_size_bits = lut_size_bits), so only the table order changes.
-_FSS_LUT_HAAR = dict(
-    _FSS_LUT,
+_TABLE_HAAR = dict(
+    _TABLE,
     **{
         "encoder.haar_sampling": "left",
         "functions.exp.method": "haar",
@@ -119,78 +119,78 @@ _FSS_LUT_HAAR = dict(
 )
 
 ABLATION_VARIANTS = {
-    # ---------------- fss ablations ----------------
-    "fss_lut": (
-        "fss",
-        dict(_FSS_LUT),
-        "fss with first-order Chebyshev-node spline tables (`spline_lut`) as "
+    # ---------------- spline ablations ----------------
+    "table": (
+        "spline",
+        dict(_TABLE),
+        "spline with first-order Chebyshev-node tables (`spline_lut`) as "
         "Wave-indexed FSS LUTs (3-round tail-safe GeLU/SiLU, four-window "
         "inv_sqrt) instead of spline gates",
     ),
-    "fss_lut_bior": (
-        "fss",
-        dict(_FSS_LUT_BIOR),
-        "fss_lut with PyWavelets bior(5,3) (`bior2.2`) wavelet tables of the "
+    "table_bior": (
+        "spline",
+        dict(_TABLE_BIOR),
+        "table with PyWavelets bior(5,3) (`bior2.2`) wavelet tables of the "
         "same sizes and identical online protocol, isolating Chebyshev-node "
         "minimax line fits vs. wavelet filter-bank coefficients",
     ),
-    "fss_lut_haar": (
-        "fss",
-        dict(_FSS_LUT_HAAR),
-        "fss_lut with 0th-order (piecewise-constant) tables of the same "
+    "table_haar": (
+        "spline",
+        dict(_TABLE_HAAR),
+        "table with 0th-order (piecewise-constant) tables of the same "
         "sizes, point-sampled f(x_k) (SIGMA-style); range extension and "
         "tail gating kept",
     ),
-    "fss_lut_norange": (
-        "fss",
-        dict(_FSS_LUT, **{"functions.inv_sqrt.range_scales": [12]}),
-        "fss_lut without range extension: one inv_sqrt window over [0, 16) "
+    "table_norange": (
+        "spline",
+        dict(_TABLE, **{"functions.inv_sqrt.range_scales": [12]}),
+        "table without range extension: one inv_sqrt window over [0, 16) "
         "(SIGMA-like bounded domain), same table builder and knot spacing; "
         "inputs >= 16 saturate",
     ),
-    "fss_lut_lutonly": (
-        "fss",
+    "table_lutonly": (
+        "spline",
         dict(
-            _FSS_LUT,
+            _TABLE,
             **{
                 "functions.gelu.method": "spline_lut-lut-only",
                 "functions.silu.method": "spline_lut-lut-only",
             },
         ),
-        "fss_lut without tail gating: one table of GeLU / SiLU over "
+        "table without tail gating: one table of GeLU / SiLU over "
         "[-2^m, 2^m) that wraps outside",
     ),
     # ---------------- controls (one setting changed) ----------------
-    "fss_nofold": (
-        "fss",
+    "spline_nofold": (
+        "spline",
         {"encoder.matmul_defer_shift": False},
-        "fss without folding the linear layer's truncation into the gate: "
+        "spline without folding the linear layer's truncation into the gate: "
         "every product truncates before its activation",
     ),
-    "fss_narrow": (
-        "fss",
+    "spline_narrow": (
+        "spline",
         {
             "functions.gelu.spline_input_bits": 7,
             "functions.silu.spline_input_bits": 7,
             "functions.erf.spline_input_bits": 7,
             "functions.sigmoid_tanh.spline_input_bits": 7,
         },
-        "fss with activation gates valid only for |x| < 2^7 (two fewer DCF "
+        "spline with activation gates valid only for |x| < 2^7 (two fewer DCF "
         "levels per gate); released BERT-base and Qwen3 checkpoints have "
         "activation inputs above that bound",
     ),
-    "fss_ars": (
-        "fss",
+    "spline_ars": (
+        "spline",
         {"encoder.trunc_pr": "sigma_ars"},
-        "fss with SIGMA's ARS truncation (standard functionality) in place "
+        "spline with SIGMA's ARS truncation (standard functionality) in place "
         "of TruncPr; isolates what the truncation choice contributes to "
-        "fss's cost",
+        "spline's cost",
     ),
     "sigma_egk": (
         "sigma",
         {"encoder.trunc_pr": "egk"},
         "sigma with TruncPr in place of ARS: the same truncation "
-        "functionality as fss",
+        "functionality as spline",
     ),
     "sigma_mid": (
         "sigma",
@@ -209,7 +209,7 @@ ABLATION_VARIANTS = {
             "functions.inv_sqrt.mantissa_bits": 10,
         },
         "sigma with 8x larger GeLU, SiLU, reciprocal and inv_sqrt tables: "
-        "SIGMA's protocols at table sizes that approach fss's error, for a "
+        "SIGMA's protocols at table sizes that approach spline's error, for a "
         "cost comparison at similar accuracy",
     ),
     # ---------------- paper-configuration presets ----------------

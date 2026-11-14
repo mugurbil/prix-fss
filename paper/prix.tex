@@ -25,7 +25,7 @@
     linkcolor=blue!70!black,
     citecolor=blue!70!black,
     urlcolor=blue!70!black,
-    pdftitle={PriX: Private Transformers Accelerated},
+    pdftitle={PriX: Private Transformers Accelerated with Accurate Single-DCF Spline Gates},
     pdfauthor={\ifanon Anonymous Authors\else Mehmet Ugurbil\fi}
 }
 
@@ -91,7 +91,7 @@
   \end{figure}
 }
 
-\title{\textbf{PriX: Private Transformers Accelerated}}
+\title{\textbf{PriX: Private Transformers Accelerated with Accurate Single-DCF Spline Gates}}
 
 \ifanon
 \author{Anonymous Submission}
@@ -125,13 +125,15 @@
 \maketitle
 
 \begin{abstract}
-Many recent protocols make the nonlinear layers of transformers cheaper to evaluate under secure two-party computation (2PC), but each is validated on single operators or shallow models, in its own C++, CUDA, or PyTorch codebase and with its own fixed-point conventions---entangling runtime engineering with protocol design.
-We evaluate the main families both against their unmodified official 2PC artifacts (SIGMA, FuseFSS, Curl, and SHAFT, plus 3PC PUMA on GLUE) and on one JAX/XLA substrate at whole-model scale, factoring each end-to-end difference into an implementation factor (the artifact against PriX's preset for the same protocol) and a protocol factor (that preset against \texttt{fss}).
-On whole released checkpoints, inputs fed to nonlinearities span \res{RangeNormOrders} orders of magnitude at the normalization layers alone, outside most prior tables; where inputs are in range, coarse piecewise-constant tables accumulate slope-signed bias with depth.
+Protocols for the nonlinear layers of transformers under secure two-party computation (2PC) are validated on single operators or shallow models, each in its own codebase with its own fixed-point conventions.
+On whole released checkpoints they meet inputs they were not designed for: the arguments of the normalization layers alone span \res{RangeNormOrders} orders of magnitude, outside most prior tables, and where inputs are in range, piecewise-constant tables are too coarse to preserve a deep model's predictions; part of their error is a bias with the sign of the function's slope.
 
-We present PriX, a 2PC framework for transformers built on JAX and XLA, and its protocol preset \texttt{fss}, which evaluates activations and $\exp$ with one-round spline gates whose key size is independent of the number of pieces and $x^{-1/2}, 1/x$ with two-round exact-grid power gates up to $2^{16}$.
-Against official SIGMA on BERT-base, the round count changes by a factor of \res{DecompSigmaTotRoundsX} (\res{DecompSigmaImplRoundsX} from batching attention heads at SIGMA's published settings, \res{DecompSigmaProtRoundsX} from \texttt{fss} gates) and the key size by \res{DecompSigmaTotKeyX} (\res{DecompSigmaProtKeyX} from the protocol), with \res{FssVsSigmaMaeX}$\times$ lower block error than PriX's matched \texttt{sigma}; against PyTorch Curl, PriX's \texttt{curl} changes BERT-base CPU time by a factor of \res{DecompCurlImplCpuX} at the same protocol, both sides generating their randomness inline, and \texttt{fss} then changes rounds by \res{DecompCurlProtRoundsX} and online traffic by \res{DecompCurlProtOnlineX} (factors above one favor PriX).
-On SmolLM2-135M end to end, \texttt{fss} agrees with plaintext on \res{LlmSmolFssAgree}\% of next-token predictions.
+We present \texttt{spline}, a 2PC protocol suite that evaluates activations and $\exp$ with one-round spline gates whose key size is independent of the number of pieces, and $x^{-1/2}$ and $1/x$ with two-round exact-grid power gates up to $2^{16}$, with simulation-based security proofs.
+On a BERT-base block, \texttt{spline} needs \res{SplineVsSigmaRoundsPct}\% fewer rounds, \res{SplineVsSigmaOnlinePct}\% less online traffic and \res{SplineVsSigmaKeyPct}\% smaller keys than SIGMA at \res{SplineVsSigmaMaeX}$\times$ lower error; under SIGMA's $\Pi^{\text{ARS}}$ truncation (\texttt{spline\_ars}), it still saves \res{SplineArsVsSigmaRoundsPct}\% of rounds and \res{SplineArsVsSigmaKeyPct}\% of key size, and against SIGMA with $8\times$ tables matching \texttt{spline}'s accuracy (\texttt{sigma\_big}), \texttt{spline} needs \res{SplineVsSigmaBigRoundsPct}\% fewer rounds, \res{SigmaBigOverSplineKeyX}$\times$ smaller keys (\res{SplineVsSigmaBigKeyPct}\% less), and \res{SplineVsSigmaBigTimeX}$\times$ less block time.
+On SmolLM2-135M end to end, \texttt{spline} agrees with plaintext on \res{LlmSmolSplineAgree}\% of next-token predictions.
+
+To compare on equal terms, we implement \texttt{spline} and six prior protocol families in PriX, one JAX/XLA framework, check each reimplementation against its unmodified official artifact (SIGMA, FuseFSS, Curl, and SHAFT, plus 3PC PUMA on GLUE), and factor each end-to-end difference into an implementation factor (the artifact against PriX's preset for the same protocol) and a protocol factor (that preset against \texttt{spline}): against official SIGMA on BERT-base, rounds change by \res{DecompSigmaTotRoundsX} (\res{DecompSigmaImplRoundsX} from batching attention heads, \res{DecompSigmaProtRoundsX} from the \texttt{spline} gates) and key size by \res{DecompSigmaTotKeyX} (\res{DecompSigmaProtKeyX} from the protocol), with factors above one favoring PriX.
+The comparison also uncovers input-recovery flaws in the released FuseFSS and SHAFT artifacts, for which PriX provides repaired versions.
 \end{abstract}
 
 %======================================================================
@@ -146,37 +148,44 @@ A line of protocols has made these cheaper: function secret sharing (FSS) lookup
 
 Each of these approximations is accurate on some interval of inputs, chosen when the protocol was designed.
 The papers validate them on single operators, on random inputs, or on shallow models, and each ships in its own C++, CUDA, or PyTorch codebase with its own ring, precision, and communication stack, so they are rarely compared on equal terms~\cite{sok2026transformer}.
-Two questions are therefore open: when a framework beats an existing system, how much comes from runtime engineering versus the cryptographic protocol, and do the approximations stay accurate inside whole models with released weights?
-
-\paragraph{Implementation vs.\ protocol gains.}
-To avoid comparing PyTorch loops or hand-written C++/CUDA kernels blindly against JAX/XLA, we benchmark the unmodified external 2PC artifacts of SIGMA, FuseFSS, Curl, and SHAFT directly alongside two PriX configurations on CPU and GPU: the matching protocol preset \texttt{mode=}$x$ and our preset \texttt{mode="fss"} (\S\ref{sec:eval_decomp}, Table~\ref{tab:decomp}).
-This yields a multiplicative factorization $\text{Artifact } X \xrightarrow{\text{Impl.\ }\Delta} \text{PriX }\texttt{mode=}x \xrightarrow{\text{Prot.\ }\Delta} \text{PriX }\texttt{fss}$, in which a factor above one favors the system on the right.
-The first factor holds the protocol family fixed and changes the system: one batched 4D round per attention layer in place of SIGMA's per-head loop (\res{DecompSigmaImplRoundsX}$\times$ on rounds, at SIGMA's published ring and precision), one shared vector DCF in place of FuseFSS's $m$ per-boundary DCFs (\res{DecompFuseImplKeyX}$\times$ on unreused keys), and XLA operator fusion for Curl (\res{DecompCurlImplCpuX}$\times$ on CPU BERT-base time).
-It is a pure implementation factor for SIGMA and Curl: PriX's \texttt{fusefss} and \texttt{shaft} also add per-element masking and interactive truncation where the artifacts use batch-shared masks or local shifts, which costs rounds, and the table marks those factors.
-The second factor holds the compiler, ring, and PRG fixed and changes the protocol; for SIGMA, a third factor in between accounts for moving from its published 50-bit, $f{=}12$ settings to the common 64-bit, $f{=}16$ ones.
+Two questions are therefore open: do the approximations stay accurate inside whole models with released weights, and when one system beats another, how much comes from the cryptographic protocol and how much from runtime engineering?
 
 \paragraph{What we find on accuracy.}
 We reimplement the main protocol families on one fixed-point substrate (\S\ref{sec:substrate}), check the reimplementations against the original artifacts (\S\ref{sec:eval_fidelity}), and measure the inputs that released checkpoints actually feed to each nonlinearity (\S\ref{sec:diagnosis}).
-Two effects decide accuracy at depth:
+Two effects decide accuracy on whole models:
 \begin{itemize}
     \item \textbf{Range.} The inverse square root of LayerNorm and RMSNorm sees row variances spanning \res{RangeNormOrders} orders of magnitude in released checkpoints (up to $\res{RangeNormGemmaThreeMax}$ in Gemma~3), and activations and attention logits likewise leave the intervals that tables and Newton iterations assume. Outside its interval, an approximation is not slightly wrong but arbitrarily wrong. This affects Newton iterations and bounded tables; SIGMA's floating-point table covers every positive input and is not affected.
-    \item \textbf{Resolution.} A left-sampled piecewise-constant table errs by up to a bin's rise, and by half of that on average in the direction of the function's slope (Proposition~\ref{prop:spline}). The mean part is a bias: it has the same sign at every position and does not average out. Sampling each bin at its midpoint removes the bias and halves the worst-case error at no cost, leaving a first-order error; only finer tables or higher-order pieces remove that. We measure all three options (\texttt{sigma\_mid}, \texttt{sigma\_big}, \texttt{fss}).
+    \item \textbf{Resolution.} A left-sampled piecewise-constant table errs by up to a bin's rise, and by half of that on average in the direction of the function's slope (Proposition~\ref{prop:spline}). The mean part is a bias: it has the same sign at every position and does not average out. Sampling each bin at its midpoint removes the bias and halves the worst-case error at no cost, leaving a first-order error; only finer tables or higher-order pieces remove that. We measure all three options (\texttt{sigma\_mid}, \texttt{sigma\_big}, \texttt{spline}), and how the error grows with depth rather than assuming it (\S\ref{sec:eval_depth}).
 \end{itemize}
 
 \paragraph{What we build.}
-PriX's \texttt{fss} preset removes both failure modes without spending more rounds or key material than SIGMA, also when both use the same truncation protocol (\S\ref{sec:eval_ablation}):
+PriX's \texttt{spline} preset removes both failure modes without spending more rounds or key material than SIGMA, also when both use the same truncation protocol (\S\ref{sec:eval_ablation}):
 \begin{itemize}
     \item GeLU, SiLU and softmax's $\exp$ are degree-2 spline gates: one opening of the masked input and one vector distributed comparison function (DCF) select the active piece for all piece boundaries at once, so the key does not grow with the number of pieces (\S\ref{sec:spline_gate}).
     \item The inverse square root and the reciprocal are two-round spline gates whose pieces are chosen on the exact $2^{-f}$ grid, accurate to $10^{-5}$ relative error from one unit in the last place (ULP) up to $2^{16}$ (\S\ref{sec:power_gates}). A public per-layer prescale, calibrated on separate data, brings the largest variances into that range.
-    \item Lookup tables, where used (\texttt{log}, \texttt{sqrt}, \texttt{sin}/\texttt{cos}, and the \texttt{fss\_lut} ablation family), store per-bin lines fitted at two Chebyshev nodes (\texttt{spline\_lut}) rather than Wave and Curl's $\text{bior}(5,3)$ wavelet filter-bank coefficients, making both worst-case error and bias second order in the bin width without cross-bin filter smearing.
+    \item Lookup tables, where used (\texttt{log}, \texttt{sqrt}, \texttt{sin}/\texttt{cos}, and the \texttt{table} ablation family), store per-bin lines fitted at two Chebyshev nodes (\texttt{spline\_lut}) rather than Wave and Curl's $\text{bior}(5,3)$ wavelet filter-bank coefficients, making both worst-case error and bias second order in the bin width without cross-bin filter smearing.
 \end{itemize}
-Models are written or imported through a PyTorch- and JAX-compatible Python API (Figure~\ref{fig:api}, \S\ref{sec:substrate}).
+All presets run in PriX, whose PyTorch- and JAX-compatible Python API is described in Appendix~\ref{app:api}.
+
+\paragraph{Implementation vs.\ protocol gains.}
+A protocol's reported speedup mixes the protocol with the system it ships in.
+We therefore benchmark the unmodified 2PC artifacts of SIGMA, FuseFSS, Curl, and SHAFT alongside two PriX configurations on CPU and GPU: the matching preset \texttt{mode=}$x$ and \texttt{mode="spline"} (\S\ref{sec:eval_decomp}, Table~\ref{tab:decomp}).
+This yields a factorization $\text{Artifact } X \xrightarrow{\text{Impl.\ }\Delta} \text{PriX }\texttt{mode=}x \xrightarrow{\text{Prot.\ }\Delta} \text{PriX }\texttt{spline}$, in which a factor above one favors the system on the right.
+The first factor holds the protocol family fixed and changes the system (for example, one batched 4D round per attention layer in place of SIGMA's per-head loop: \res{DecompSigmaImplRoundsX}$\times$ on rounds at SIGMA's published ring and precision); the second holds the compiler, ring, and PRG fixed and changes the protocol.
+Where PriX's preset differs from the artifact at the protocol level (per-element masks and interactive truncation in \texttt{fusefss} and \texttt{shaft}), the table marks the factor as not an implementation gain alone.
+
+\paragraph{Artifact audit.}
+Reimplementing each family against its released code surfaced two flaws (\S\ref{sec:security}).
+In FuseFSS's spline path for inputs wider than 16 bits, one party's offline key reveals the input mask, and that party recovers every activation exactly.
+In SHAFT, the opened Fourier argument reveals the input to within one period to both parties.
+PriX's presets for both use repaired constructions.
 
 \paragraph{Contributions.}
 \begin{enumerate}
-    \item An external-artifact and substrate evaluation factoring total end-to-end improvements against the official 2PC artifacts of SIGMA, FuseFSS, Curl, and SHAFT (CPU and GPU, plus 3PC PUMA on GLUE) into implementation gains vs.\ protocol gains, alongside a controlled seven-family evaluation on whole models with released weights (BERT-base on GLUE, SmolLM2-135M and Qwen3-0.6B end to end, and layers of Gemma~2, Gemma~3 and ViT).
-    \item A diagnosis of where approximations fail at depth: measured input ranges of released checkpoints against each protocol's accurate domain, a split of table error into its bias and the rest with a control for each, and one-component-at-a-time attribution.
-    \item Two FSS protocols: a spline gate with one vector DCF for all pieces, and exact-grid power gates for $x^{-1/2}$ and $x^{-1}$, with simulation-based security proofs.
+    \item Two FSS protocols: a spline gate with one vector DCF for all pieces, and exact-grid power gates for $x^{-1/2}$ and $x^{-1}$, with simulation-based security proofs. Together they form the preset \texttt{spline}, which we compare with SIGMA at its published settings, at common settings, under one truncation functionality, and at equal accuracy.
+    \item A diagnosis of where approximations fail on released models: measured input ranges of six checkpoints against each protocol's accurate domain, a split of table error into its bias and the rest with a control for each, and one-component-at-a-time attribution, on BERT-base on GLUE, SmolLM2-135M and Qwen3-0.6B end to end, and layers of Gemma~2, Gemma~3 and ViT.
+    \item An evaluation of seven protocol families on one substrate, checked against the official 2PC artifacts of SIGMA, FuseFSS, Curl, and SHAFT (CPU and GPU, plus 3PC PUMA on GLUE), that factors each end-to-end difference into an implementation gain and a protocol gain.
+    \item An audit of two released artifacts. In FuseFSS's spline path for inputs wider than 16 bits, one party's offline key reveals the input mask, and that party recovers every activation exactly. In SHAFT, the opened Fourier argument reveals the input to within one period to both parties, and exactly to the party that generates the randomness under the artifact's default provider. PriX ships repaired versions.
 \end{enumerate}
 
 %======================================================================
@@ -208,7 +217,7 @@ The parties learn nothing beyond the output and public metadata (shapes, sequenc
 Probabilistic truncation $\mathsf{TruncPr}$~\cite{escudero2020improved}, used by most presets, realizes a functionality that additionally reveals a uniformly random rounding cutoff~\cite{santos2024curl}; it does not realize the standard functionality with a hidden rounding coin~\cite{li2023efficient}. SIGMA's deterministic $\Pi^{\text{ARS}}$ realizes the standard one (Appendix~\ref{app:truncation}).
 
 %======================================================================
-\section{Why Approximations Fail at Depth}
+\section{Why Approximations Fail on Released Models}
 \label{sec:diagnosis}
 %======================================================================
 
@@ -221,14 +230,14 @@ The large values come from \emph{massive activations}, a handful of residual-str
 
 Figure~\ref{fig:range} (bottom) and Table~\ref{tab:range_domains} give, for each preset, the interval on which its inverse square root stays within 1\% of the exact value, measured under MPC on a grid of four points per octave.
 Inputs outside the interval are not slightly wrong: tables saturate or wrap, and Newton iterations started outside their basin diverge (Figure~\ref{fig:sweep}).
-The column ``LN cov.'' is the smallest fraction, over the six models, of real normalization inputs that fall inside the interval without prescaling: \res{RangeCoverShaft}\% for SHAFT's Newton iteration and \res{RangeCoverFss}\% for \texttt{fss}.
+The column ``LN cov.'' is the smallest fraction, over the six models, of real normalization inputs that fall inside the interval without prescaling: \res{RangeCoverShaft}\% for SHAFT's Newton iteration and \res{RangeCoverSpline}\% for \texttt{spline}.
 The rest of the inputs are why a public prescale (\S\ref{sec:power_gates}) is part of the protocol.
 
-\paragraph{The same test for \texttt{fss}.}
-The \texttt{fss} gates have bounded domains too: $|x| < 2^9$ for activations and $2^{16}$ for the power gates.
+\paragraph{The same test for \texttt{spline}.}
+The \texttt{spline} gates have bounded domains too: $|x| < 2^9$ for activations and $2^{16}$ for the power gates.
 The last three columns of Table~\ref{tab:range_stats} give the fraction of real inputs outside them: activation inputs with $|x| \ge 2^9$, normalization inputs of at least $2^{16}$, and the latter after a prescale calibrated on \emph{other} data (disjoint GLUE sentences, a second image, and for the decoders a passage from a different source than the evaluated WikiText-2 windows).
 % TODO(results): state the measured fractions; if any is nonzero, say so here and in Limitations.
-In the accuracy experiments every preset, not only \texttt{fss}, runs with a prescale calibrated for its own inverse square root's domain, so a preset that fails there fails for a reason the prescale cannot repair.
+In the accuracy experiments every preset, not only \texttt{spline}, runs with a prescale calibrated for its own inverse square root's domain, so a preset that fails there fails for a reason the prescale cannot repair.
 
 \begin{figure}[t]
 \centering
@@ -239,12 +248,12 @@ In the accuracy experiments every preset, not only \texttt{fss}, runs with a pre
 
 \begin{table*}[t]
 \centering
-\caption{Inputs seen by normalization and activation layers of released checkpoints (plaintext, real data), and the fraction of them outside the domains of the \texttt{fss} gates: activation inputs with $|x| \ge 2^9$, and normalization inputs $\ge 2^{16}$ without and with the public prescale (calibrated on disjoint data).}
+\caption{Inputs seen by normalization and activation layers of released checkpoints (plaintext, real data), and the fraction of them outside the domains of the \texttt{spline} gates: activation inputs with $|x| \ge 2^9$, and normalization inputs $\ge 2^{16}$ without and with the public prescale (calibrated on disjoint data).}
 \label{tab:range_stats}
 \restable{\textwidth}{range_stats}
 \end{table*}
 
-\subsection{Table Error and Its Bias at Depth}
+\subsection{Table Error and Its Bias}
 \label{sec:bias}
 Lookup-table protocols reduce the masked input to a bin index and return per-bin parameters.
 SIGMA stores one value per bin; Wave and Curl store biorthogonal wavelet coefficients.
@@ -277,7 +286,7 @@ A Chebyshev line or a spline piece makes both second order (b) at the same looku
 Wave~\cite{reis2025wave} and Curl~\cite{santos2024curl} also store two words $(c_{0,k}, c_{1,k})$ per bin and evaluate the linear hat combination $(1 - u)c_{0,k} + u c_{1,k}$---the synthesis scaling basis of the $\text{bior}(5,3)$ wavelet---yet they populate $(c_{0,k}, c_{1,k})$ via multi-level $\text{bior}(5,3)$ discrete wavelet analysis filter banks (\texttt{pywt} \texttt{bior2.2}).
 Because the five-tap analysis filter enforces knot continuity ($c_{1,k} = c_{0,k+1}$) with negative side-lobes across neighbouring bins, it smears steep gradients near poles ($x^{-1/2}$, $1/x$, $\log x$) and rings at slope kinks and clamping boundaries.
 Fitting each bin independently to the line through its two Chebyshev nodes (\texttt{spline\_lut}, Proposition~\ref{prop:spline}(b)) permits discontinuous per-bin endpoints and drops directly into the identical $(2, 2^J)$ two-word table protocol at zero extra rounds, online traffic, or key material (e.g., $5.6\times$ lower worst-case error on $x^{-1/2}$ over $[0.25, 16)$ and $2.1\times$ on $\log$ over $[0.5, 64)$ at matching table sizes).
-PriX's \texttt{wave} and \texttt{curl} presets retain faithful $\text{bior}(5,3)$ filter-bank tables; \texttt{fss} and \texttt{fss\_lut} use \texttt{spline\_lut}, and \texttt{fss\_lut\_bior} (\S\ref{sec:eval_ablation}) isolates this coefficient swap at identical cost.
+PriX's \texttt{wave} and \texttt{curl} presets retain faithful $\text{bior}(5,3)$ filter-bank tables; \texttt{spline} and \texttt{table} use \texttt{spline\_lut}, and \texttt{table\_bior} (\S\ref{sec:eval_ablation}) isolates this coefficient swap at identical cost.
 
 \S\ref{sec:eval_depth} measures two quantities per preset: the exponent $\gamma$ of the error's growth with depth, $\text{NMAE}_\ell \propto \ell^{\gamma}$, and the \emph{systematic share} of the squared error, the fraction explained by the per-channel mean error over positions (about $1/L$ for independent errors).
 Three controls separate the remedies: \texttt{sigma\_mid} changes only SIGMA's sampling point, \texttt{sigma\_big} only its table sizes (eight times larger), and the ablation in \S\ref{sec:eval_ablation} swaps both the table order and wavelet vs.\ Chebyshev coefficients.
@@ -287,10 +296,10 @@ Three controls separate the remedies: \texttt{sigma\_mid} changes only SIGMA's s
 A table over $[-B, B]$ says nothing about $|x| \ge B$, yet ViT-B/16's GeLU inputs reach $\res{RangeActVitMax}$ (Table~\ref{tab:range_stats}).
 Outside a small interval, GeLU and SiLU equal $\operatorname{ReLU}$ to within table precision.
 PriX therefore tabulates only the correction $\operatorname{ReLU}(x) - g(x)$, which decays to zero, and multiplies it by the secret bit $\mathbf{1}\{|x| < B\}$: inside, the output is the spline; outside, it is $\operatorname{ReLU}(x)$ exactly (tail-safe gating).
-The spline gates of \S\ref{sec:spline_gate} reach the same result with a constant last piece; their limit is the bit width of the masked comparison, which \texttt{fss} sets to $|x| < 2^9$ for activations: the largest activation input in the six checkpoints is $\res{RangeActQwenMax}$, in Qwen3 (Table~\ref{tab:range_stats}).
+The spline gates of \S\ref{sec:spline_gate} reach the same result with a constant last piece; their limit is the bit width of the masked comparison, which \texttt{spline} sets to $|x| < 2^9$ for activations: the largest activation input in the six checkpoints is $\res{RangeActQwenMax}$, in Qwen3 (Table~\ref{tab:range_stats}).
 
 %======================================================================
-\section{The \texttt{fss} Protocols}
+\section{The \texttt{spline} Protocols}
 \label{sec:protocols}
 %======================================================================
 
@@ -331,27 +340,27 @@ The proof is in Appendix~\ref{app:proofs}.
 \begin{enumerate}
     \item Open $\hat{x} = x + r$ (one round, 8 B/elem).
     \item Locally: $u = (\hat{x} \gg s_{\text{idx}}) \bmod 2^k$; $\share{d_i} = \mathsf{vDCF.Eval}(K_b, (u - a_i) \bmod 2^k)$ for every $i$; $\share{e} = \share{\rho}\,A_0 + \sum_i \share{d_i}\, W_i$ with the public wrap-corrected tables $W_i$; output $\share{y} = \sum_{j=0}^{2} \share{e_j}\, \hat{x}_p^{\,j}$.
-    \item The output carries $s$ extra fractional bits. In \texttt{fss} the shift is deferred into the next product's truncation, so the gate costs one round; a standalone gate truncates in a second round.
+    \item The output carries $s$ extra fractional bits. In \texttt{spline} the shift is deferred into the next product's truncation, so the gate costs one round; a standalone gate truncates in a second round.
 \end{enumerate}
-\textbf{Cost (GeLU, measured).} \texttt{fss}: \res{PrimGeluFssRounds} round(s), \res{PrimGeluFssOnlineB}~B/elem online, \res{PrimGeluFssKeyB}~B/elem key. SIGMA: \res{PrimGeluSigmaRounds} rounds, \res{PrimGeluSigmaOnlineB}~B/elem, \res{PrimGeluSigmaKeyB}~B/elem.
+\textbf{Cost (GeLU, measured).} \texttt{spline}: \res{PrimGeluSplineRounds} round(s), \res{PrimGeluSplineOnlineB}~B/elem online, \res{PrimGeluSplineKeyB}~B/elem key. SIGMA: \res{PrimGeluSigmaRounds} rounds, \res{PrimGeluSigmaOnlineB}~B/elem, \res{PrimGeluSigmaKeyB}~B/elem.
 }
 
-\paragraph{Piece construction and reduced-width Horner in \texttt{fss}.}
-For symmetric activations, \texttt{fss} partitions $[-B, B]$ ($B = 3.5$ for GeLU and $\tanh$, $6$ for SiLU and $\sigma$, $3$ for $\operatorname{erf}$) into $16$ interior pieces whose breakpoints equidistribute $|g'''(x)|^{1/3}$---the asymptotic optimal density for uniform quadratic splines---and snaps them to the coarse index grid $2^{-f_{\text{idx}}}$ with $f_{\text{idx}} = 6$ ($s_{\text{idx}} = f - f_{\text{idx}} = 10$).
+\paragraph{Piece construction and reduced-width Horner in \texttt{spline}.}
+For symmetric activations, \texttt{spline} partitions $[-B, B]$ ($B = 3.5$ for GeLU and $\tanh$, $6$ for SiLU and $\sigma$, $3$ for $\operatorname{erf}$) into $16$ interior pieces whose breakpoints equidistribute $|g'''(x)|^{1/3}$---the asymptotic optimal density for uniform quadratic splines---and snaps them to the coarse index grid $2^{-f_{\text{idx}}}$ with $f_{\text{idx}} = 6$ ($s_{\text{idx}} = f - f_{\text{idx}} = 10$).
 For softmax's $\exp$ on $[-16, 0]$, the $16$ interior breakpoints follow $3\ln u$ for uniform $u \in [e^{-16/3}, 1]$, equidistributing $(e^x)^{1/3}$.
 Adding two exact constant or linear tail pieces ($0$ and $x$ for GeLU/SiLU; $0$ and $1$ for $\exp$) gives $m = 18$ pieces, indexed at $k = 9 + 6 = 15$ bits for $|x| < 2^9$ activations and $k = 12 + 6 = 18$ bits for $\exp$ on $(-2^{12}, 0]$.
 Each interior piece is fitted by least squares on $256$ Chebyshev nodes over the 1-coarse-ULP widened interval $[a_i - 2^{-f_{\text{idx}}}, a_{i+1}]$ of Lemma~\ref{lem:gate}, centred at its $2^{-f}$-quantized midpoint to keep coefficients within $b_{\text{coeff}} = 16$ fractional bits, with cyclic differences $W_i = A_{(i-1) \bmod m} - A_i$ so $\sum_i W_i \equiv 0 \pmod{2^{64}}$.
 Local Horner evaluation shifts $\hat{x}$ to $f_{\text{poly}} = 11$ fractional bits ($12$ for $\exp$, $s_{\text{poly}} = f - f_{\text{poly}}$) so $2 f_{\text{poly}} + b_{\text{coeff}}$ stays well inside $\Zring$ without intermediate truncations; the $2^{\ell_{\text{poly}}}$ wrap between $\hat{x}_p$ and $x_p + r_p$ is absorbed into two public binomial-shift tables $(W_{\text{lo}}, W_{\text{hi}})$ selected per boundary by the public carry check on $\hat{x}_p$, adding zero DCF payload or online traffic.
 
 \paragraph{Deferred shifts and folding the linear layer's truncation.}
-In \texttt{fss}, gate outputs retain $f + 14 = 30$ fractional bits (\texttt{spline\_defer\_shift}) so their rescale folds into the next linear layer's truncation, leaving one online round (8~B/elem).
+In \texttt{spline}, gate outputs retain $f + 14 = 30$ fractional bits (\texttt{spline\_defer\_shift}) so their rescale folds into the next linear layer's truncation, leaving one online round (8~B/elem).
 Conversely, a gate reads $\hat{x}$ through two shifts ($s_{\text{idx}}$ and $s_{\text{poly}}$): when its input is the untruncated $2f$-bit product of a matrix multiplication (\texttt{matmul\_defer\_shift}), the gate absorbs the extra $f$ bits in both shifts, removing the product's truncation round from every linear-then-activation pair.
 
 \subsection{Exact-Grid Power Gates for \texorpdfstring{$x^{-1/2}$}{x\^{}(-1/2)} and \texorpdfstring{$1/x$}{1/x}}
 \label{sec:power_gates}
 The same gate evaluates the inverse square root of LayerNorm and the reciprocal of softmax, but these functions have a pole at $0$ and need resolution near it.
 PriX indexes them at full precision ($f_{\text{idx}} = f_{\text{poly}} = f = 16$, $s_{\text{idx}} = 0$, $k = 30 + 16 = 46$ bits covering $|x| < 2^{30}$), so piece boundaries fall exactly on the $2^{-16}$ grid, and builds the pieces greedily: exact constants on the first $16$ ULPs (or constant $1$ below $1$ for softmax's reciprocal on $[1, L]$), then exponential and binary search for the widest midpoint-centred $256$-node Chebyshev piece---quadratic near the pole, switching to linear on wide outer intervals where quantized $(x - o_i)^2$ underflows at shared scale $58 - \lceil -p f \rceil$---whose error simulated under the gate's exact integer Horner arithmetic stays below $\max(\tfrac{1}{16}\,\text{ULP}, 10^{-5}|x^{p}|)$.
-For $x^{-1/2}$ on $[2^{-16}, 2^{16})$, this yields $391$ pieces; because summation by parts folds every piece into one 46-bit vector DCF, key size depends on $k$ rather than $m$: \res{PrimInvSqrtFssKeyB}~B/elem for the inverse square root and \res{PrimReciprocalFssKeyB}~B/elem for the reciprocal, at \res{PrimInvSqrtFssRounds} rounds (16~B/elem online) each, keeping outputs at $f + 14$ bits when followed immediately by LayerNorm's scale product.
+For $x^{-1/2}$ on $[2^{-16}, 2^{16})$, this yields $391$ pieces; because summation by parts folds every piece into one 46-bit vector DCF, key size depends on $k$ rather than $m$: \res{PrimInvSqrtSplineKeyB}~B/elem for the inverse square root and \res{PrimReciprocalSplineKeyB}~B/elem for the reciprocal, at \res{PrimInvSqrtSplineRounds} rounds (16~B/elem online) each, keeping outputs at $f + 14$ bits when followed immediately by LayerNorm's scale product.
 Above $2^{16}$ (the reciprocal: above 64, or the row length in softmax) the gates saturate.
 
 \paragraph{Public prescale.}
@@ -359,7 +368,7 @@ Variances above $2^{16}$ occur (\S\ref{sec:ranges}).
 Before computing the variance, a norm layer may divide its centred input by a public power of two $2^s$ (one $\mathsf{TruncPr}$ round) and multiply the result by $2^{s}$ again, which is exact for $1/\sqrt{\cdot}$.
 PriX chooses $s$ per layer by running the model in plaintext on calibration data disjoint from the evaluated inputs (\texttt{prix.nn.calibrate\_norm\_prescale}); $s$ is part of the public model description.
 This is leakage about the server's model that the ideal functionality must include: one integer per normalization layer, a coarse bound on that layer's largest activation on the calibration data. It does not depend on the client's input.
-The prescale is not specific to \texttt{fss}: every preset is calibrated the same way for its own inverse square root's domain.
+The prescale is not specific to \texttt{spline}: every preset is calibrated the same way for its own inverse square root's domain.
 
 \subsection{Softmax and LayerNorm}
 Softmax subtracts the row maximum (a tree of comparisons), evaluates $\exp$ with a one-round gate on $(-\infty, 0]$, sums locally, and evaluates the reciprocal of the sum with a power gate on $[1, L]$; the normalization is one product.
@@ -376,7 +385,7 @@ The power gates are $\Pi_{\text{Gate}}$ with $s_{\text{idx}} = 0$ followed by on
 Softmax and LayerNorm are sequential compositions of gates, comparisons, Beaver products and truncations, each of which opens only freshly masked values; their security follows from the composition theorem for semi-honest protocols~\cite{canetti2000security}, with the truncation functionality of \S\ref{sec:background}.
 
 %======================================================================
-\section{One Substrate for Many Protocols}
+\section{A Common Substrate for the Comparison}
 \label{sec:substrate}
 %======================================================================
 
@@ -393,18 +402,9 @@ We implement each family from its paper and released code and use the family's o
 Running every family at $f = 16$ on $\Zring$ is not neutral.
 SIGMA, for example, was published with $f = 12$ and 50-bit comparisons; FSS keys grow with the comparison width, so \texttt{sigma} pays for precision SIGMA did not ask for.
 We therefore report SIGMA twice: at the common settings (\texttt{sigma}) and at its published ones (\texttt{sigma\_paper}).
-The truncation protocols also differ: \texttt{fss} uses $\mathsf{TruncPr}$ and \texttt{sigma} uses $\Pi^{\text{ARS}}$, which realizes a stronger functionality (\S\ref{sec:background}) with larger keys.
-The controls \texttt{fss\_ars} (\texttt{fss} with $\Pi^{\text{ARS}}$) and \texttt{sigma\_egk} (\texttt{sigma} with $\mathsf{TruncPr}$) separate what the gates save from what the truncation saves (Table~\ref{tab:ablation}).
+The truncation protocols also differ: \texttt{spline} uses $\mathsf{TruncPr}$ and \texttt{sigma} uses $\Pi^{\text{ARS}}$, which realizes a stronger functionality (\S\ref{sec:background}) with larger keys.
+The controls \texttt{spline\_ars} (\texttt{spline} with $\Pi^{\text{ARS}}$) and \texttt{sigma\_egk} (\texttt{sigma} with $\mathsf{TruncPr}$) separate what the gates save from what the truncation saves (Table~\ref{tab:ablation}).
 Holding the runtime, ring, PRG, and transport fixed across presets in \S\ref{sec:eval_cost} (Table~\ref{tab:cost}) isolates the \emph{protocol} cost of each family; \S\ref{sec:eval_decomp} (Table~\ref{tab:decomp}) separately benchmarks the unmodified upstream C++, CUDA, and PyTorch artifacts against their matched PriX presets to measure the \emph{implementation} gap directly.
-
-\paragraph{Programming interface.}
-PriX exposes a PyTorch- and JAX-compatible Python surface over the shared substrate (Figure~\ref{fig:api}).
-\texttt{prix.Array} supports standard Python/NumPy tensor indexing, broadcasting, linear algebra, and reverse-mode autograd (\texttt{backward}, \texttt{prix.optim.SGD}/\texttt{Adam}) whose backward passes execute under whichever MPC preset is active; \texttt{prix.nn} mirrors \texttt{torch.nn} (\texttt{MultiheadAttention}, \texttt{LayerNorm}, \texttt{RMSNorm}, \texttt{MoE}).
-Modules accept plaintext NumPy or JAX arrays before \texttt{.make\_private(src=...)}---serving as an exact reference and letting \texttt{calibrate\_norm\_prescale} measure normalization shifts on public calibration data---and secret-shared \texttt{prix.Array}s afterward.
-Existing PyTorch~\cite{paszke2019pytorch} modules convert via \texttt{torch.fx} symbolic tracing (\texttt{from\_pytorch}, requiring no ONNX export or dummy input), and JAX, Flax, or Equinox \texttt{apply(params, x)} functions convert via \texttt{jax.make\_jaxpr} (\texttt{from\_jax}); unsupported operations raise \texttt{NotImplementedError} rather than silently opening shares.
-
-Unlike C++ or DSL frameworks~\cite{chandran2019ezpc,gupta2024sigma,keller2020mpspdz} that bind model code to one ring or per-head scalar loops, and unlike SecretFlow-SPU~\cite{ma2023spu}, which lowers static JAX programs into a separate MPC IR, PriX keeps share arithmetic inside JAX/XLA~\cite{bradbury2018jax} across CPU, GPU, and TPU.
-Relative to CrypTen's~\cite{knott2021crypten} PyTorch interface, PriX switches among all eight protocol presets via one \texttt{mode=} argument without touching model code, separates single-use offline preprocessing from online execution in two lines (\texttt{dealer.record}/\texttt{replay}), makes ownership and disclosure explicit (\texttt{.make\_private(src=...)}, \texttt{.reconstruct(dst=...)}), and enforces safe defaults at \texttt{prix.init}: \texttt{prix.run} launches a separate non-colluding online dealer process instead of CrypTen's trusted-first-party (\texttt{TFP}) provider, negotiates cryptographic PRGs (AES-NI or ChaCha12), uses a pickle-free wire format, and rejects local share truncation and unopted-in simulated dealers.
 
 \paragraph{Compiled execution.}
 Between two communication rounds, a protocol performs many small local steps on every element.
@@ -416,71 +416,8 @@ The dealer runs as a separate process (online), ships pre-generated single-use b
 A regression test checks that rounds, online bytes and online computation are identical under all four modes.
 Products with static model weights use masked-weight correlations: the server opens $W - B$ once for a dealer mask $B$, and later products are local apart from the input's opening, so the dealer never sees the weights.
 
-\begin{figure*}[t]
-\centering
-\begin{minipage}[t]{0.488\textwidth}
-\begin{lstlisting}[style=pythonstyle]
-import jax, prix, prix.nn as nn
-
-def infer_torch(net, x_cal, x_in):
-    model = nn.from_pytorch(net)     # torch.fx
-    nn.calibrate_norm_prescale(model, x_cal)
-    model.make_private(src=1).eval() # server
-    pre = prix.dealer.record(        # offline
-        model, prix.zeros(*x_in.shape))
-    with prix.dealer.replay(pre):    # online
-        x = prix.array(x_in, src=0)  # client
-        return model(x).reconstruct(dst=0)
-
-def apply(p, x):
-    return jax.nn.gelu(x @ p["w"] + p["b"])
-
-def infer_jax(params, x0, x_in):   # Flax/JAX
-    m = nn.from_jax(apply, params, x0)
-    m = m.make_private(src=1)
-    x = prix.array(x_in, src=0)
-    return m(x).reconstruct(dst=0)
-
-for mode in ("fss", "sigma", "curl", "shaft"):
-    y = prix.run(infer_torch, net, x_cal, x_in,
-                 world_size=2, mode=mode)
-\end{lstlisting}
-\end{minipage}\hfill
-\begin{minipage}[t]{0.488\textwidth}
-\begin{lstlisting}[style=pythonstyle]
-import prix, prix.nn as nn
-
-class Block(nn.Module):
-    def __init__(self, d=768, h=12, ffn=3072):
-        super().__init__()
-        self.attn = nn.MultiheadAttention(d, h)
-        self.ln1 = nn.LayerNorm(d)
-        self.ln2 = nn.LayerNorm(d)
-        self.ff = nn.Sequential(
-            nn.Linear(d, ffn), nn.GELU(),
-            nn.Linear(ffn, d))
-
-    def forward(self, x):
-        x = self.ln1(x + self.attn(x, x, x))
-        return self.ln2(x + self.ff(x))
-
-def train_step(x_b, y_b):
-    mlp = nn.Sequential(
-        nn.Linear(784, 128), nn.GELU(),
-        nn.Linear(128, 10)).make_private(src=1)
-    mlp.train()
-    opt = prix.optim.SGD(
-        mlp.parameters(), lr=0.1, momentum=0.9)
-    loss = nn.CrossEntropyLoss()(
-        mlp(prix.array(x_b, src=0)),
-        prix.array(y_b, src=0))
-    loss.backward(); opt.step()
-    return loss.reconstruct()
-\end{lstlisting}
-\end{minipage}
-\caption{Programming interface in PriX. \textbf{Left:} importing PyTorch (\texttt{from\_pytorch} via \texttt{torch.fx}) and JAX/Flax/Equinox (\texttt{from\_jax} via \texttt{jaxpr}) models, calibrating normalization prescales on plaintext data, separating single-use offline randomness from online evaluation (\texttt{dealer.record}/\texttt{replay}), revealing outputs only to the client (\texttt{dst=0}), and sweeping protocol presets via \texttt{mode=}. \textbf{Right:} authoring a Transformer block with \texttt{prix.nn} and running reverse-mode private training under the active MPC preset.}
-\label{fig:api}
-\end{figure*}
+\paragraph{Interface.}
+Models are written against a \texttt{torch.nn}-like module API or imported from PyTorch and JAX, and the preset is one \texttt{mode=} argument, so every preset runs the same model code (Appendix~\ref{app:api}).
 
 \begin{table*}[t]
 \centering
@@ -491,7 +428,7 @@ def train_step(x_b, y_b):
 \toprule
 \textbf{Preset} & \textbf{Nonlinearities} & \textbf{Truncation / comparison} \\
 \midrule
-\texttt{fss} (ours) & 1-round spline gates (GeLU, SiLU, $\exp$), 2-round power gates ($x^{-1/2}$, $1/x$), \texttt{spline\_lut} & $\mathsf{TruncPr}$ / DCF \\
+\texttt{spline} (ours) & 1-round spline gates (GeLU, SiLU, $\exp$), 2-round power gates ($x^{-1/2}$, $1/x$), \texttt{spline\_lut} & $\mathsf{TruncPr}$ / DCF \\
 \texttt{fusefss}~\cite{fusefss2026} & FuseFSS piece layout on $\Pi_{\text{Gate}}$, on top of \texttt{sigma} & $\Pi^{\text{ARS}}$ / DCF \\
 \texttt{sigma}~\cite{gupta2024sigma} & point-sampled DPF tables, 13-bit floating-point $x^{-1/2}$ table & $\Pi^{\text{ARS}}$ / DCF \\
 \texttt{wave}~\cite{reis2025wave} & biorthogonal wavelet tables, Grotto DPF indexing & $\mathsf{TruncPr}$ / DCF \\
@@ -538,7 +475,7 @@ We check this three ways.
 \label{sec:eval_range}
 Figure~\ref{fig:sweep} and Table~\ref{tab:range_domains} sweep each nonlinearity over magnitudes from $2^{-16}$ to $2^{24}$ under MPC.
 SHAFT's Newton inverse square root is accurate only on a narrow band of variances, and its ODE softmax degrades on peaked rows (column ``Softmax pk.'': maximum probability error times the row length $L = \res{RangeSoftmaxL}$).
-The \texttt{fss} power gates saturate above $2^{16}$, and its activation gates fail for $|x| \ge 2^9$, the limit of their masked comparison.
+The \texttt{spline} power gates saturate above $2^{16}$, and its activation gates fail for $|x| \ge 2^9$, the limit of their masked comparison.
 
 \begin{figure}[t]
 \centering
@@ -559,18 +496,18 @@ The \texttt{fss} power gates saturate above $2^{16}$, and its activation gates f
 \paragraph{Whole decoder models.}
 We run SmolLM2-135M (\res{LlmSmolLayers} layers) and Qwen3-0.6B (\res{LlmQwenLayers} layers) end to end, including the final norm and the LM head, on \res{LlmSmolWindows} disjoint 128-token windows of WikiText-2 under every preset, and open the hidden state after each layer for measurement.
 Figure~\ref{fig:depth} shows the per-layer NMAE and Table~\ref{tab:llm} the next-token metrics: top-1 agreement with the plaintext model, mean KL divergence from the plaintext next-token distribution, and perplexity, together with the growth exponent $\gamma$ and the systematic share of the last layer's error (\S\ref{sec:bias}).
-The controls \texttt{sigma\_mid}, \texttt{sigma\_big} and \texttt{fss\_ars} run alongside the presets.
+The controls \texttt{sigma\_mid}, \texttt{sigma\_big} and \texttt{spline\_ars} run alongside the presets.
 % PILOT (2026-11-12, SmolLM2-135M, 8 windows x 64 tokens, 512 positions; not
 % a result). top-1 / last-layer NMAE / systematic share:
-%   fss 99.8% / 2.0e-3 / 10%;  sigma 97.9% / 2.3e-2 / 28%;
+%   spline 99.8% / 2.0e-3 / 10%;  sigma 97.9% / 2.3e-2 / 28%;
 %   sigma_mid 98.4% / 1.3e-2 / 9%;  sigma_big 99.4% / 3.2e-3 / 17%.
 % gamma is 0.4-0.5 over the first 10 layers for all four and near 0 after:
 % no linear growth. Midpoint sampling removes sigma's bias but only halves its
-% error; 8x tables bring it within 1.6x of fss at 45% more rounds.
+% error; 8x tables bring it within 1.6x of spline at 45% more rounds.
 % TODO(results): confirm on the full run and write the paragraph to that
 % effect; quote sigma_big's key size from the ablation table.
-With \texttt{fss}, SmolLM2's predictions agree with plaintext on \res{LlmSmolFssAgree}\% of positions (perplexity \res{LlmSmolFssPpl} vs.\ \res{LlmSmolPplPlain} in plaintext); with \texttt{sigma}, on \res{LlmSmolSigmaAgree}\%, with midpoint-sampled tables (\texttt{sigma\_mid}), on \res{LlmSmolSigmaMidAgree}\%, and with tables eight times larger (\texttt{sigma\_big}), on \res{LlmSmolSigmaBigAgree}\%.
-The error of \texttt{sigma} grows with exponent $\gamma = \res{LlmSmolSigmaGrowth}$ and a systematic share of \res{LlmSmolSigmaBiasShare}\%; that of \texttt{sigma\_mid} with $\gamma = \res{LlmSmolSigmaMidGrowth}$ and \res{LlmSmolSigmaMidBiasShare}\%; that of \texttt{fss} with $\gamma = \res{LlmSmolFssGrowth}$ and \res{LlmSmolFssBiasShare}\%.
+With \texttt{spline}, SmolLM2's predictions agree with plaintext on \res{LlmSmolSplineAgree}\% of positions (perplexity \res{LlmSmolSplinePpl} vs.\ \res{LlmSmolPplPlain} in plaintext); with \texttt{sigma}, on \res{LlmSmolSigmaAgree}\%, with midpoint-sampled tables (\texttt{sigma\_mid}), on \res{LlmSmolSigmaMidAgree}\%, and with tables eight times larger (\texttt{sigma\_big}), on \res{LlmSmolSigmaBigAgree}\%.
+The error of \texttt{sigma} grows with exponent $\gamma = \res{LlmSmolSigmaGrowth}$ and a systematic share of \res{LlmSmolSigmaBiasShare}\%; that of \texttt{sigma\_mid} with $\gamma = \res{LlmSmolSigmaMidGrowth}$ and \res{LlmSmolSigmaMidBiasShare}\%; that of \texttt{spline} with $\gamma = \res{LlmSmolSplineGrowth}$ and \res{LlmSmolSplineBiasShare}\%.
 
 \begin{figure}[t]
 \centering
@@ -602,11 +539,11 @@ RTE is the sensitive one: its plaintext model is correct on fewer than three in 
 \label{sec:eval_ablation}
 \paragraph{Ablation.}
 Table~\ref{tab:ablation} changes one component at a time and reports cost and the error after one and twelve BERT-base layers.
-From \texttt{fss} itself: activation gates two bits narrower, valid only for $|x| < 2^7$ (\texttt{fss\_narrow}), no folding of the linear layer's truncation (\texttt{fss\_nofold}), $\Pi^{\text{ARS}}$ in place of $\mathsf{TruncPr}$ (\texttt{fss\_ars}), and first-order tables in place of the spline gates (\texttt{fss\_lut}).
-From \texttt{fss\_lut}: $\text{bior}(5,3)$ wavelet filter-bank coefficients in place of Chebyshev-node minimax line fits at identical table sizes, rounds, and bytes (\texttt{fss\_lut\_bior}), 0th-order tables of the same size (\texttt{fss\_lut\_haar}), no range extension of $x^{-1/2}$ (\texttt{fss\_lut\_norange}), and no tail gating (\texttt{fss\_lut\_lutonly}).
-From \texttt{sigma}: midpoint-sampled tables (\texttt{sigma\_mid}), $\mathsf{TruncPr}$ in place of $\Pi^{\text{ARS}}$ (\texttt{sigma\_egk}), SIGMA's published precision and comparison width (\texttt{sigma\_paper}), and tables eight times larger (\texttt{sigma\_big}), the size at which SIGMA's GeLU reaches the error of the \texttt{fss} gate, for a cost comparison at similar accuracy.
-% TODO(results): state how much of fss's saving over sigma remains in the
-% fss_ars row (same truncation functionality), and against sigma_paper.
+From \texttt{spline} itself: activation gates two bits narrower, valid only for $|x| < 2^7$ (\texttt{spline\_narrow}), no folding of the linear layer's truncation (\texttt{spline\_nofold}), $\Pi^{\text{ARS}}$ in place of $\mathsf{TruncPr}$ (\texttt{spline\_ars}), and first-order tables in place of the spline gates (\texttt{table}).
+From \texttt{table}: $\text{bior}(5,3)$ wavelet filter-bank coefficients in place of Chebyshev-node minimax line fits at identical table sizes, rounds, and bytes (\texttt{table\_bior}), 0th-order tables of the same size (\texttt{table\_haar}), no range extension of $x^{-1/2}$ (\texttt{table\_norange}), and no tail gating (\texttt{table\_lutonly}).
+From \texttt{sigma}: midpoint-sampled tables (\texttt{sigma\_mid}), $\mathsf{TruncPr}$ in place of $\Pi^{\text{ARS}}$ (\texttt{sigma\_egk}), SIGMA's published precision and comparison width (\texttt{sigma\_paper}), and tables eight times larger (\texttt{sigma\_big}), the size at which SIGMA's GeLU reaches the error of the \texttt{spline} gate, for a cost comparison at similar accuracy.
+Holding the truncation functionality fixed at $\Pi^{\text{ARS}}$ (\texttt{spline\_ars}: \res{SplineArsBlockRounds} rounds, \res{SplineArsBlockKeyGB}~GB keys, \res{SplineArsBlockTimeS}~s), the gates still save \res{SplineArsVsSigmaRoundsPct}\% of rounds, \res{SplineArsVsSigmaOnlinePct}\% of online traffic and \res{SplineArsVsSigmaKeyPct}\% of key size over \texttt{sigma} (\res{SplineArsVsSigmaTimeX}$\times$ faster on CPU).
+At equal accuracy, \texttt{sigma\_big} requires \res{SigmaBigBlockRounds} rounds, \res{SigmaBigBlockOnlineMB}~MB online, \res{SigmaBigBlockKeyGB}~GB of keys, and \res{SigmaBigBlockTimeS}~s per block (1-layer MAE $\res{SigmaBigBlockMAE}$), so \texttt{spline} saves \res{SplineVsSigmaBigRoundsPct}\% of rounds, \res{SplineVsSigmaBigOnlinePct}\% of online traffic, and \res{SigmaBigOverSplineKeyX}$\times$ in key size (\res{SplineVsSigmaBigTimeX}$\times$ faster).
 
 \begin{table}[t]
 \centering
@@ -630,23 +567,33 @@ Figure~\ref{fig:rw} shows the layer-6 error of every preset on five checkpoints.
 \begin{figure*}[t]
 \centering
 \resfig{0.88\textwidth}{fig6_real_weights}
-\caption{Layer-6 output error of released checkpoints under each preset.}
+\caption{Layer-6 normalized output error ($\text{NMAE} = \text{MAE}/\text{mean}|y|$, against fp32 \texttt{transformers}) on released checkpoints with real inputs and disjointly calibrated norm prescales (raw MAE and $\max|x|$ in Table~\ref{tab:real_weights}). Bold marks $\text{NMAE} < 0.02$ ($2\%$); errors above the $0.05$ ($5\%$) dashed mark on the colorbar (orange/red) indicate out-of-domain nonlinearities or diverging iterations.}
 \label{fig:rw}
 \end{figure*}
 
 \subsection{Cost}
 \label{sec:eval_cost}
 Table~\ref{tab:cost} reports one BERT-base block ($L = 128$): rounds, per-party online traffic and key size, time on CPU and GPU, and block error; Figure~\ref{fig:tradeoff} plots error against rounds.
-Against SIGMA, \texttt{fss} needs \res{FssVsSigmaRoundsPct}\% fewer rounds, \res{FssVsSigmaOnlinePct}\% less online traffic and \res{FssVsSigmaKeyPct}\% smaller keys, runs \res{FssVsSigmaTimeX}$\times$ faster on CPU, and has \res{FssVsSigmaMaeX}$\times$ lower block error.
-These headline numbers compare the two presets as configured, with different truncation protocols; the rows \texttt{fss\_ars} and \texttt{sigma\_egk} of Table~\ref{tab:ablation} give the comparison under one truncation functionality.
+Against SIGMA, \texttt{spline} needs \res{SplineVsSigmaRoundsPct}\% fewer rounds, \res{SplineVsSigmaOnlinePct}\% less online traffic and \res{SplineVsSigmaKeyPct}\% smaller keys, runs \res{SplineVsSigmaTimeX}$\times$ faster on CPU, and has \res{SplineVsSigmaMaeX}$\times$ lower block error.
+These headline numbers compare the two presets as configured, with different truncation protocols; the rows \texttt{spline\_ars} and \texttt{sigma\_egk} of Table~\ref{tab:ablation} give the comparison under one truncation functionality.
 Table~\ref{tab:net} adds LAN and WAN links, where rounds dominate.
 
 \paragraph{Whole model and preprocessing.}
 The online phase is not the whole cost of a dealer-based protocol.
-For all twelve BERT-base blocks at $L = 128$, \texttt{fss} needs \res{BertBaseFssRounds} rounds, \res{BertBaseFssOnlineGB}~GB of online traffic and \res{BertBaseFssKeyGB}~GB of keys per party per inference (\texttt{sigma}: \res{BertBaseSigmaRounds} rounds, \res{BertBaseSigmaOnlineGB}~GB, \res{BertBaseSigmaKeyGB}~GB).
-Keys are single-use, so this is a per-query cost: generating one block's correlated randomness takes the dealer \res{BertBaseFssBlockOfflineS}~s (\texttt{sigma}: \res{BertBaseSigmaBlockOfflineS}~s), and shipping one party's keys for the model takes \res{BertBaseFssKeyShipLanS}~s over 10~Gbit/s and \res{BertBaseFssKeyShipWanMin}~min over 100~Mbit/s (\texttt{sigma}: \res{BertBaseSigmaKeyShipLanS}~s and \res{BertBaseSigmaKeyShipWanMin}~min).
+For all twelve BERT-base blocks at $L = 128$, \texttt{spline} needs \res{BertBaseSplineRounds} rounds, \res{BertBaseSplineOnlineGB}~GB of online traffic and \res{BertBaseSplineKeyGB}~GB of keys per party per inference (\texttt{sigma}: \res{BertBaseSigmaRounds} rounds, \res{BertBaseSigmaOnlineGB}~GB, \res{BertBaseSigmaKeyGB}~GB).
+Keys are single-use, so this is a per-query cost: generating one block's correlated randomness takes the dealer \res{BertBaseSplineBlockOfflineS}~s (\texttt{sigma}: \res{BertBaseSigmaBlockOfflineS}~s), and shipping one party's keys for the model takes \res{BertBaseSplineKeyShipLanS}~s over 10~Gbit/s and \res{BertBaseSplineKeyShipWanMin}~min over 100~Mbit/s (\texttt{sigma}: \res{BertBaseSigmaKeyShipLanS}~s and \res{BertBaseSigmaKeyShipWanMin}~min).
 % TODO(results): say which of key size, key generation and online traffic
-% dominates, and where fss saves most.
+% dominates, and where spline saves most.
+
+\paragraph{Pipelined throughput and KV-cached decoding.}
+Batching ($B$) and micro-batch pipelining ($M$, overlapping one micro-batch's network rounds with another's XLA kernels) raise sustained \texttt{spline} throughput substantially when RTT dominates (Tables~\ref{tab:throughput_prefill}--\ref{tab:throughput_decode}, Appendix~\ref{app:extra}): BERT-base prefill reaches \res{TputPreBertBaseSplineLocalPeakTokMin}~tok/min locally (\res{TputPreBertBaseSplineLocalPipeX}$\times$ from pipelining) and \res{TputPreBertBaseSplineWanPeakTokMin}~tok/min over WAN (\res{TputPreBertBaseSplineWanPipeX}$\times$), while KV-cached autoregressive decoding on a SmolLM2 block reaches \res{TputDecSmollmBlockSplineLocalPeakTokMin}~tok/min locally and \res{TputDecSmollmBlockSplineWanPeakTokMin}~tok/min over WAN (\res{TputDecSmollmBlockSplineWanPipeX}$\times$).
+
+\paragraph{Private fine-tuning (LoRA vs.\ full).}
+Under 2PC fine-tuning on \res{FtModel} (Table~\ref{tab:training_finetune}, Appendix~\ref{app:extra}), \texttt{spline} reaches \res{FtSplineLoraAcc}\% test accuracy with LoRA and \res{FtSplineFullAcc}\% with full fine-tuning (\texttt{sigma} LoRA: \res{FtSigmaLoraAcc}\%, \texttt{crypten} LoRA: \res{FtCryptenLoraAcc}\%), while freezing the base weights cuts per-step online communication by \res{FtLoraVsFullOnlineX}$\times$ and reaches \res{FtSplineLoraTokMin}~tok/min (\res{FtSplineLoraPipeX}$\times$ from micro-batch pipelining).
+
+\paragraph{Multi-accelerator tensor and data parallelism.}
+Orthogonal intra-party XLA GSPMD sharding scales both inference and training across multi-chip TPU/GPU slices per party without adding inter-party MPC rounds or traffic (Table~\ref{tab:multidevice}, Appendix~\ref{app:extra}).
+Tensor-parallel inference shards \res{MultiDevTpModel} (\res{MultiDevTpShareGB}~GB of $\Zring$ weight shares, exceeding a single 16~GB chip at $\text{tp}=1$) up to $\text{tp}=\res{MultiDevTpMaxDeg}$ at \res{MultiDevTpMaxTokMin}~tok/min (\res{MultiDevTpMaxSpeedupX}$\times$ over the smallest fitting degree) in \res{MultiDevTpRounds} MPC rounds; data-parallel LoRA training on \res{MultiDevDpModel} reduces gradients locally over accelerator interconnects (\texttt{psum}) up to $\text{dp}=\res{MultiDevDpMaxDeg}$, scaling throughput by \res{MultiDevDpMaxScaleX}$\times$ to \res{MultiDevDpMaxTokMin}~tok/min at an invariant \res{MultiDevDpRounds} MPC rounds per step.
 
 \begin{table*}[t]
 \centering
@@ -672,7 +619,7 @@ Keys are single-use, so this is a per-query cost: generating one block's correla
 \subsection{External Implementations: Implementation vs.\ Protocol Gains}
 \label{sec:eval_decomp}
 To separate runtime engineering from protocol improvements, Table~\ref{tab:decomp} benchmarks four unmodified external 2PC artifacts directly against PriX on identical shapes: SIGMA~\cite{gupta2024sigma} (\texttt{mpc-msri/EzPC} @ \texttt{f24bf3e}, C++/CUDA), FuseFSS~\cite{fusefss2026} (\texttt{ponyyuhan/FuseFSS} @ \texttt{6f8dbbe}, C++ scalar gates and CUDA bridge), Curl~\cite{santos2024curl} (\texttt{jimouris/curl} @ \texttt{b114749}, PyTorch), and SHAFT~\cite{kei2025shaft} (\texttt{andeskyl/SHAFT} @ \texttt{e7536c9}, PyTorch). (Honest-majority 3PC SPU/PUMA uses a distinct threat model and stays scoped to GLUE accuracy in Table~\ref{tab:baselines}.)
-For each baseline $X$, the last row of its block factors every metric into $\text{Impl.\ }\Delta = \text{Artifact}(X)/\text{PriX}(\texttt{mode=}x)$ (holding the protocol family fixed while moving to PriX) times $\text{Prot.\ }\Delta = \text{PriX}(\texttt{mode=}x)/\text{PriX}(\texttt{fss})$ (holding XLA, $\Zring$, and the PRG fixed while changing the protocol).
+For each baseline $X$, the last row of its block factors every metric into $\text{Impl.\ }\Delta = \text{Artifact}(X)/\text{PriX}(\texttt{mode=}x)$ (holding the protocol family fixed while moving to PriX) times $\text{Prot.\ }\Delta = \text{PriX}(\texttt{mode=}x)/\text{PriX}(\texttt{spline})$ (holding XLA, $\Zring$, and the PRG fixed while changing the protocol).
 A factor above $1\times$ favors the system on the right, one below $1\times$ the system on the left, and the printed factors multiply to the total up to rounding.
 The official SIGMA artifact runs at its published settings, so its implementation factor is taken against \texttt{sigma\_paper}, and a separate \emph{Ring} factor $\text{PriX}(\texttt{sigma\_paper})/\text{PriX}(\texttt{sigma})$ carries the move to 64 bits and $f{=}16$.
 Times are of whole runs, printed as total (offline $+$ online), and the time factors are of the totals.
@@ -683,7 +630,7 @@ Where a system of a block has no offline time, the column gives the online phase
 
 \begin{table*}[t]
 \centering
-\caption{Decomposition of the differences from unmodified external 2PC artifacts into \emph{Implementation $\Delta$} ($\text{Artifact}(X) / \text{PriX}(\texttt{mode=}x)$) and \emph{Protocol $\Delta$} ($\text{PriX}(\texttt{mode=}x) / \text{PriX}(\texttt{fss})$), whose product is the total ($>1\times$ favors PriX; printed factors are rounded). For SIGMA, $x$ is \texttt{sigma\_paper} and \emph{Ring} is $\text{PriX}(\texttt{sigma\_paper})/\text{PriX}(\texttt{sigma})$. Times are whole runs, total (offline $+$ online), and their factors are of the totals: offline is the dealer (a process on CPU, a pass inside each party on GPU) for the SIGMA and FuseFSS artifacts and the whole run minus the separately timed online phase for PriX; the Curl and SHAFT artifacts have no separate phases, and a column without an offline time for every system of a block gives the online phase. FuseFSS key size shows amortized 1-mask reuse (and per-element unreused gate key in parentheses). $^\dagger$Direct 65{,}536-entry table with single-mask batch amortization; $^\ddagger$32-bit DMPF without ARS truncation; $^\S$FuseFSS key factor compares unreused gate keys (\res{DecompFuseUnreusedKeyKB}\,KB); $^\P$the factor also reflects protocol-level differences between the artifact and PriX's preset (per-element masks and ARS truncation for FuseFSS, interactive truncation for SHAFT), so it is not an implementation gain alone; $^*$interior MAE excluding exact piece boundaries; $^\parallel$official SHAFT uses 0-round local truncation.}
+\caption{Decomposition of the differences from unmodified external 2PC artifacts into \emph{Implementation $\Delta$} ($\text{Artifact}(X) / \text{PriX}(\texttt{mode=}x)$) and \emph{Protocol $\Delta$} ($\text{PriX}(\texttt{mode=}x) / \text{PriX}(\texttt{spline})$), whose product is the total ($>1\times$ favors PriX; printed factors are rounded). For SIGMA, $x$ is \texttt{sigma\_paper} and \emph{Ring} is $\text{PriX}(\texttt{sigma\_paper})/\text{PriX}(\texttt{sigma})$. Times are whole runs, total (offline $+$ online), and their factors are of the totals: offline is the dealer (a process on CPU, a pass inside each party on GPU) for the SIGMA and FuseFSS artifacts and the whole run minus the separately timed online phase for PriX; the Curl and SHAFT artifacts have no separate phases, and a column without an offline time for every system of a block gives the online phase. FuseFSS key size shows amortized 1-mask reuse (and per-element unreused gate key in parentheses). $^\dagger$Direct 65{,}536-entry table with single-mask batch amortization; $^\ddagger$32-bit DMPF without ARS truncation; $^\S$FuseFSS key factor compares unreused gate keys (\res{DecompFuseUnreusedKeyKB}\,KB); $^\P$the factor also reflects protocol-level differences between the artifact and PriX's preset (per-element masks and ARS truncation for FuseFSS, interactive truncation for SHAFT), so it is not an implementation gain alone; $^*$interior MAE excluding exact piece boundaries; $^\parallel$official SHAFT uses 0-round local truncation.}
 \label{tab:decomp}
 \restable{\textwidth}{decomp_external}
 \end{table*}
@@ -694,26 +641,48 @@ At SIGMA's published settings (\texttt{sigma\_paper}), the implementation factor
 Moving to 64 bits and $f{=}16$ (\texttt{sigma}) changes online traffic by \res{DecompSigmaRingOnlineX}$\times$, key size by \res{DecompSigmaRingKeyX}$\times$, and MAE by \res{DecompSigmaRingMaeX}$\times$.
 On GPU the artifact's kernels are hand-written CUDA, and an implementation factor below one there means that they are faster than PriX's compiled ones at the same protocol.
 % TODO(results): GPU runs against official SIGMA are pending; report \res{DecompSigmaImplGpuX} and \res{DecompSigmaTotGpuX} here once fss_baselines has run on GPU.
-From \texttt{sigma} to \texttt{fss}, the protocol factors are \res{DecompSigmaProtRoundsX}$\times$ on rounds, \res{DecompSigmaProtOnlineX}$\times$ on online traffic, \res{DecompSigmaProtKeyX}$\times$ on key size, \res{DecompSigmaProtCpuX}$\times$ on CPU time (\res{DecompSigmaProtCpuOfflineX}$\times$ offline, \res{DecompSigmaProtCpuOnlineX}$\times$ online), and \res{DecompSigmaProtMaeX}$\times$ on MAE, for totals of \res{DecompSigmaTotRoundsX}$\times$ on rounds and \res{DecompSigmaTotCpuX}$\times$ on CPU time.
+From \texttt{sigma} to \texttt{spline}, the protocol factors are \res{DecompSigmaProtRoundsX}$\times$ on rounds, \res{DecompSigmaProtOnlineX}$\times$ on online traffic, \res{DecompSigmaProtKeyX}$\times$ on key size, \res{DecompSigmaProtCpuX}$\times$ on CPU time (\res{DecompSigmaProtCpuOfflineX}$\times$ offline, \res{DecompSigmaProtCpuOnlineX}$\times$ online), and \res{DecompSigmaProtMaeX}$\times$ on MAE, for totals of \res{DecompSigmaTotRoundsX}$\times$ on rounds and \res{DecompSigmaTotCpuX}$\times$ on CPU time.
 On FuseFSS's scalar GeLU gate, PriX's \texttt{fusefss} draws a fresh mask per element and runs interactive ARS truncation, whereas upstream's \texttt{spline} amortizes one mask across the vector and omits ARS truncation.
-This adds a round and widens the 32-bit openings to $\Zring$, so the first factor on rounds (\res{DecompFuseImplRoundsX}$\times$) and on online bytes (\res{DecompFuseImplOnlineX}$\times$) reflects those protocol differences rather than an implementation effect; PriX's deferred-shift \texttt{fss} gate has protocol factors of \res{DecompFuseProtRoundsX}$\times$ and \res{DecompFuseProtOnlineX}$\times$ on the same two metrics.
-Replacing $m$ separate ChaCha20 scalar DCFs by one shared leaf-folded AES-NI vector DCF changes unreused gate keys by \res{DecompFuseImplKeyX}$\times$ (\res{DecompFuseTotKeyX}$\times$ in total with \texttt{fss}) and CPU gate time by \res{DecompFuseImplCpuX}$\times$ (\res{DecompFuseImplCpuOfflineX}$\times$ offline, \res{DecompFuseImplCpuOnlineX}$\times$ online; \res{DecompFuseTotCpuX}$\times$ in total). Appendix~\ref{app:fss_artifacts} gives all five scalar gates in Table~\ref{tab:baselines_fss}.
+This adds a round and widens the 32-bit openings to $\Zring$, so the first factor on rounds (\res{DecompFuseImplRoundsX}$\times$) and on online bytes (\res{DecompFuseImplOnlineX}$\times$) reflects those protocol differences rather than an implementation effect; PriX's deferred-shift \texttt{spline} gate has protocol factors of \res{DecompFuseProtRoundsX}$\times$ and \res{DecompFuseProtOnlineX}$\times$ on the same two metrics.
+Replacing $m$ separate ChaCha20 scalar DCFs by one shared leaf-folded AES-NI vector DCF changes unreused gate keys by \res{DecompFuseImplKeyX}$\times$ (\res{DecompFuseTotKeyX}$\times$ in total with \texttt{spline}) and CPU gate time by \res{DecompFuseImplCpuX}$\times$ (\res{DecompFuseImplCpuOfflineX}$\times$ offline, \res{DecompFuseImplCpuOnlineX}$\times$ online; \res{DecompFuseTotCpuX}$\times$ in total). Appendix~\ref{app:fss_artifacts} gives all five scalar gates in Table~\ref{tab:baselines_fss}.
 
 \paragraph{Curl and SHAFT (PyTorch vs.\ JAX/XLA).}
 On 1-block BERT-base ($L=16$), PriX's \texttt{curl} keeps Curl's wavelet LUTs, GMW comparisons, and $\mathsf{TruncPr}$, so its rounds and online traffic are within factors of \res{DecompCurlImplRoundsX} and \res{DecompCurlImplOnlineX} of the artifact's and the first factor measures compilation and transport: \res{DecompCurlImplCpuX}$\times$ on CPU time and \res{DecompCurlImplGpuX}$\times$ on GPU, with randomness generated inline on both sides.
-PriX can also generate that randomness ahead of time, which the artifact cannot: against PriX's online phase alone, the artifact's run is \res{DecompCurlImplCpuOnlineX}$\times$ longer on CPU for \texttt{curl} and \res{DecompCurlTotCpuOnlineX}$\times$ for \texttt{fss}.
-From \texttt{curl} to \texttt{fss}, the protocol factors are \res{DecompCurlProtRoundsX}$\times$ on rounds, \res{DecompCurlProtOnlineX}$\times$ on online traffic, \res{DecompCurlProtKeyX}$\times$ on key size, and \res{DecompCurlProtMaeX}$\times$ on block error, for totals of \res{DecompCurlTotRoundsX}$\times$ on rounds, \res{DecompCurlTotOnlineX}$\times$ on online traffic, and \res{DecompCurlTotCpuX}$\times$ on CPU time (Appendix~\ref{app:crypten} details five architectures).
+PriX can also generate that randomness ahead of time, which the artifact cannot: against PriX's online phase alone, the artifact's run is \res{DecompCurlImplCpuOnlineX}$\times$ longer on CPU for \texttt{curl} and \res{DecompCurlTotCpuOnlineX}$\times$ for \texttt{spline}.
+From \texttt{curl} to \texttt{spline}, the protocol factors are \res{DecompCurlProtRoundsX}$\times$ on rounds, \res{DecompCurlProtOnlineX}$\times$ on online traffic, \res{DecompCurlProtKeyX}$\times$ on key size, and \res{DecompCurlProtMaeX}$\times$ on block error, for totals of \res{DecompCurlTotRoundsX}$\times$ on rounds, \res{DecompCurlTotOnlineX}$\times$ on online traffic, and \res{DecompCurlTotCpuX}$\times$ on CPU time (Appendix~\ref{app:crypten} details five architectures).
 Against PyTorch SHAFT, PriX's \texttt{shaft} replaces the artifact's 0-round local share truncation by interactive $\mathsf{TruncPr}$ (for the cutoff-revealing functionality of \S\ref{sec:background}), so the first factor on rounds (\res{DecompShaftImplRoundsX}$\times$) reflects that truncation difference; masked-weight linear layers change online traffic by \res{DecompShaftImplOnlineX}$\times$.
-From \texttt{shaft} to \texttt{fss}, the protocol factors are \res{DecompShaftProtRoundsX}$\times$ on rounds and \res{DecompShaftProtOnlineX}$\times$ on online bytes, for totals of \res{DecompShaftTotRoundsX}$\times$ on rounds, \res{DecompShaftTotOnlineX}$\times$ on online traffic, and \res{DecompShaftTotCpuX}$\times$ on CPU time (\res{DecompShaftTotCpuOnlineX}$\times$ against PriX's online phase alone).
+From \texttt{shaft} to \texttt{spline}, the protocol factors are \res{DecompShaftProtRoundsX}$\times$ on rounds and \res{DecompShaftProtOnlineX}$\times$ on online bytes, for totals of \res{DecompShaftTotRoundsX}$\times$ on rounds, \res{DecompShaftTotOnlineX}$\times$ on online traffic, and \res{DecompShaftTotCpuX}$\times$ on CPU time (\res{DecompShaftTotCpuOnlineX}$\times$ against PriX's online phase alone).
 
 %======================================================================
-\section{Security Analysis}
+\section{Security Analysis and Artifact Audit}
 \label{sec:security}
 %======================================================================
 
+\paragraph{Composition.}
 In the semi-honest, non-colluding dealer model, every preset is a sequential composition of Beaver products, FSS gates, comparisons and interactive truncation; every opened value is masked by fresh uniform randomness, and tables, piece boundaries, window scales and prescales are public.
 $\mathsf{TruncPr}$ with ring bound $\ell = 62$ is correct, and its opening uniform, whenever $|x| < 2^{61}$; a larger value wraps.
 We instrumented every $\mathsf{TruncPr}$ call while running released checkpoints at 2, 6 and 12 layers: of $\res{TruncCalls}$ calls, \res{TruncFailures} wrapped.
+
+\paragraph{FuseFSS: the offline key reveals the input mask.}
+FuseFSS's released artifact (\texttt{ponyyuhan/FuseFSS} at commit \texttt{6f8dbbe}) compiles a mask-aware spline by re-expanding each piece's polynomial around $-r$, which makes the piece coefficients $(c_0 - c_1 r + c_2 r^2,\; c_1 - 2 c_2 r,\; c_2)$ depend on $r$.
+For inputs wider than 16 bits, \texttt{gen\_interval\_lut\_v2} (\texttt{src/interval\_lut.cpp}) and \texttt{gen\_dmpf\_key} (\texttt{src/dmpf.cpp}) store the differences of consecutive payloads unshared in both parties' keys.
+From one party's key and the public spline, the linear term's difference gives a congruence $2 \Delta c_2 \cdot r \equiv \delta \pmod{2^{64}}$ whose solutions, intersected over the piece order, determine $r$; every activation $x = \hat{x} - r$ then follows from the opening.
+On the artifact's own key generation, this recovers $r$ in \res{AuditFusefssAllRecovered} one of \res{AuditFusefssTrials} trials for each of \res{AuditFusefssConfigs} input widths from \res{AuditFusefssMinBits} to 64 bits; inputs of at most 16 bits use a shared dense table and do not leak.
+\emph{Scope.} The leaking path is the artifact's implementation of the paper's mask-aware spline gate, its main construction. The artifact's end-to-end model benchmark does not exercise it: its gate inputs are at most 16 bits wide and take the dense table. The flaw therefore does not invalidate FuseFSS's reported costs, but the construction as released is not secure at the input widths a 64-bit ring needs.
+Separately, the GPU model benchmark reuses one scalar mask for a whole tensor, so the openings reveal all pairwise differences $x_i - x_j$.
+In addition, \texttt{keygen\_dcf\_lt} (\texttt{include/suf/crypto/dcf.hpp}) tracks control bit $t_1$ locally without updating bit~0 of \texttt{s1.lo}, yet signs leaf word $g$ on \texttt{s1.lo \& 1} while both the CPU and CUDA evaluators flip \texttt{s\_keep.lo} at each tree level; exact cutpoint hits ($x = \alpha$) wrap by $\approx 2^{63}$ in \res{AuditFusefssLeafCorruptPct}\% of keys across \res{AuditFusefssLeafTrials} trials on each of \res{AuditFusefssLeafConfigs} bit widths (\res{AuditFusefssLeafFixedFailures} failures after negating $g$).
+PriX's \texttt{fusefss} shares the mask monomials inside the vector DCF and samples an independent mask per element.
+
+\paragraph{SHAFT: the Fourier mask is not reduced modulo the period.}
+SHAFT's released artifact (\texttt{andeskyl/SHAFT} at commit \texttt{e7536c9}) evaluates GeLU, erf, SiLU, sigmoid and tanh by opening $\delta = x - t$ (\texttt{\_fourier\_series}), where the trigonometric-triple provider draws $t$ as a real number in $[0, P)$ and never reduces it modulo the period $P$ (\texttt{generate\_trig\_triple}).
+The opening lies in $(x - P, x]$, so \emph{either} party learns $x$ to within one period from $\delta$ alone, whoever generates the randomness. This is the finding: it holds under any provider, including a trusted third party.
+Under the trusted-first-party provider, the artifact's default, in which party 0 generates all correlated randomness, party 0 additionally knows $t$ and recovers $x = \delta + t$ exactly.
+Driving the artifact's own functions recovers the input exactly in \res{AuditShaftAllRecovered} one of \res{AuditShaftTrials} trials for each of the \res{AuditShaftFunctions} activations under that provider.
+PriX's \texttt{shaft} samples $t$ uniformly in $\mathbb{Z}_{P \cdot 2^f}$ and reduces the opening modulo $P \cdot 2^f$, which hides $x \bmod P$ perfectly at the same cost.
+
+\paragraph{Disclosure.}
+We reported both issues to the authors with proof-of-concept scripts and patches before submission (\texttt{baselines/fusefss/}, \texttt{baselines/shaft/} in the artifact).
+% TODO(author): add the report dates and the authors' responses (acknowledged / fixed in commit ... / no reply).
 
 %======================================================================
 \section{Limitations}
@@ -721,13 +690,13 @@ We instrumented every $\mathsf{TruncPr}$ call while running released checkpoints
 %======================================================================
 \begin{itemize}
     \item \textbf{Semi-honest security with a dealer.} PriX does not protect against malicious parties or a colluding dealer; extending it needs authenticated triples, verifiable truncation and authenticated FSS~\cite{shark2025,lightshark2026}.
-    \item \textbf{Ranges are not checked at run time.} The \texttt{fss} activation gates are wrong for $|x| \ge 2^9$, by the size of the input, and its power gates saturate above $2^{16}$. The activation bound exceeds every activation input we observed, but it is a choice: with FuseFSS's 7-bit gates (\texttt{fss\_narrow}), two DCF levels cheaper, inputs of BERT-base and Qwen3 already exceed it. Normalization inputs stay in range only with the calibrated prescale; an input distribution unlike the calibration data can leave either bound.
+    \item \textbf{Ranges are not checked at run time.} The \texttt{spline} activation gates are wrong for $|x| \ge 2^9$, by the size of the input, and its power gates saturate above $2^{16}$. The activation bound exceeds every activation input we observed, but it is a choice: with FuseFSS's 7-bit gates (\texttt{spline\_narrow}), two DCF levels cheaper, inputs of BERT-base and Qwen3 already exceed it. Normalization inputs stay in range only with the calibrated prescale; an input distribution unlike the calibration data can leave either bound.
     \item \textbf{$\mathsf{TruncPr}$'s functionality.} Presets using $\mathsf{TruncPr}$ are secure for the functionality that reveals a random rounding cutoff, not for the standard one~\cite{li2023efficient}; \texttt{sigma} and \texttt{fusefss} use the standard $\Pi^{\text{ARS}}$.
     \item \textbf{The prescale is public.} It reveals one integer per normalization layer about the server's model (\S\ref{sec:power_gates}).
     \item \textbf{Chosen inputs.} A client is free to submit inputs unlike the calibration data. Out-of-domain activations then yield wrong outputs, not leakage: the gates' openings stay uniform whatever the input.
     \item \textbf{A dealer.} Dealer-free two-party protocols based on homomorphic encryption and oblivious transfer~\cite{pang2024bolt,lu2025bumblebee,li2024nimbus} need no third party at a much higher online communication cost; we do not compare against them, and our conclusions about approximations (ranges, bias) apply to their polynomial approximations only through the \texttt{poly} and \texttt{puma} rows.
     \item \textbf{Scale of the evaluation.} Whole-model runs stop at 0.6B parameters, multi-preset ablations and emulated-link sweeps run on one host with loopback links, external cost decompositions cover the four 2PC artifacts (CPU and GPU) while honest-majority 3PC SPU/PUMA is compared only on GLUE fidelity due to its different trust and communication model, and we report teacher-forced next-token fidelity rather than free-running generation.
-    \item \textbf{Two parties.} The \texttt{fss} protocols are two-party.
+    \item \textbf{Two parties.} The \texttt{spline} protocols are two-party.
 \end{itemize}
 
 %======================================================================
@@ -756,11 +725,12 @@ Measured on whole models with released weights, the remedy is not more rounds: c
 \section*{Ethics Considerations}
 %======================================================================
 All experiments use public checkpoints and public datasets (GLUE, WikiText-2, a COCO image); no personal data is processed.
+The two artifact vulnerabilities concern research prototypes; we reported them to the authors with proof-of-concept scripts and patches before publication, and PriX includes only the repaired versions.
 
 %======================================================================
 \section*{Open Science}
 %======================================================================
-PriX, its presets, the benchmark drivers and every results file behind the tables and figures are released under the MIT license with this submission.
+PriX, its presets, the benchmark drivers, the artifact-audit scripts and every results file behind the tables and figures are released under the MIT license with this submission.
 
 {\sloppy
 \bibliographystyle{plain}
@@ -842,6 +812,84 @@ The presets \texttt{curl}, \texttt{shaft}, \texttt{poly} and \texttt{crypten} us
 \end{enumerate}
 
 %======================================================================
+\section{Programming Interface}
+\label{app:api}
+%======================================================================
+PriX exposes a PyTorch- and JAX-compatible Python surface over the shared substrate (Figure~\ref{fig:api}).
+\texttt{prix.Array} supports standard Python/NumPy tensor indexing, broadcasting, linear algebra, and reverse-mode autograd (\texttt{backward}, \texttt{prix.optim.SGD}/\texttt{Adam}) whose backward passes execute under whichever MPC preset is active; \texttt{prix.nn} mirrors \texttt{torch.nn} (\texttt{MultiheadAttention}, \texttt{LayerNorm}, \texttt{RMSNorm}, \texttt{MoE}).
+Modules accept plaintext NumPy or JAX arrays before \texttt{.make\_private(src=...)}---serving as an exact reference and letting \texttt{calibrate\_norm\_prescale} measure normalization shifts on public calibration data---and secret-shared \texttt{prix.Array}s afterward.
+Existing PyTorch~\cite{paszke2019pytorch} modules convert via \texttt{torch.fx} symbolic tracing (\texttt{from\_pytorch}, requiring no ONNX export or dummy input), and JAX, Flax, or Equinox \texttt{apply(params, x)} functions convert via \texttt{jax.make\_jaxpr} (\texttt{from\_jax}); unsupported operations raise \texttt{NotImplementedError} rather than silently opening shares.
+
+Unlike C++ or DSL frameworks~\cite{chandran2019ezpc,gupta2024sigma,keller2020mpspdz} that bind model code to one ring or per-head scalar loops, and unlike SecretFlow-SPU~\cite{ma2023spu}, which lowers static JAX programs into a separate MPC IR, PriX keeps share arithmetic inside JAX/XLA~\cite{bradbury2018jax} across CPU, GPU, and TPU.
+Relative to CrypTen's~\cite{knott2021crypten} PyTorch interface, PriX switches among all eight protocol presets via one \texttt{mode=} argument without touching model code, separates single-use offline preprocessing from online execution in two lines (\texttt{dealer.record}/\texttt{replay}), makes ownership and disclosure explicit (\texttt{.make\_private(src=...)}, \texttt{.reconstruct(dst=...)}), and enforces safe defaults at \texttt{prix.init}: \texttt{prix.run} launches a separate non-colluding online dealer process instead of CrypTen's trusted-first-party (\texttt{TFP}) provider, negotiates cryptographic PRGs (AES-NI or ChaCha12), uses a pickle-free wire format, and rejects local share truncation and unopted-in simulated dealers.
+
+\begin{figure*}[t]
+\centering
+\begin{minipage}[t]{0.488\textwidth}
+\begin{lstlisting}[style=pythonstyle]
+import jax, prix, prix.nn as nn
+
+def infer_torch(net, x_cal, x_in):
+    model = nn.from_pytorch(net)     # torch.fx
+    nn.calibrate_norm_prescale(model, x_cal)
+    model.make_private(src=1).eval() # server
+    pre = prix.dealer.record(        # offline
+        model, prix.zeros(*x_in.shape))
+    with prix.dealer.replay(pre):    # online
+        x = prix.array(x_in, src=0)  # client
+        return model(x).reconstruct(dst=0)
+
+def apply(p, x):
+    return jax.nn.gelu(x @ p["w"] + p["b"])
+
+def infer_jax(params, x0, x_in):   # Flax/JAX
+    m = nn.from_jax(apply, params, x0)
+    m = m.make_private(src=1)
+    x = prix.array(x_in, src=0)
+    return m(x).reconstruct(dst=0)
+
+for mode in ("spline", "sigma", "curl", "shaft"):
+    y = prix.run(infer_torch, net, x_cal, x_in,
+                 world_size=2, mode=mode)
+\end{lstlisting}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.488\textwidth}
+\begin{lstlisting}[style=pythonstyle]
+import prix, prix.nn as nn
+
+class Block(nn.Module):
+    def __init__(self, d=768, h=12, ffn=3072):
+        super().__init__()
+        self.attn = nn.MultiheadAttention(d, h)
+        self.ln1 = nn.LayerNorm(d)
+        self.ln2 = nn.LayerNorm(d)
+        self.ff = nn.Sequential(
+            nn.Linear(d, ffn), nn.GELU(),
+            nn.Linear(ffn, d))
+
+    def forward(self, x):
+        x = self.ln1(x + self.attn(x, x, x))
+        return self.ln2(x + self.ff(x))
+
+def train_step(x_b, y_b):
+    mlp = nn.Sequential(
+        nn.Linear(784, 128), nn.GELU(),
+        nn.Linear(128, 10)).make_private(src=1)
+    mlp.train()
+    opt = prix.optim.SGD(
+        mlp.parameters(), lr=0.1, momentum=0.9)
+    loss = nn.CrossEntropyLoss()(
+        mlp(prix.array(x_b, src=0)),
+        prix.array(y_b, src=0))
+    loss.backward(); opt.step()
+    return loss.reconstruct()
+\end{lstlisting}
+\end{minipage}
+\caption{Programming interface in PriX. \textbf{Left:} importing PyTorch (\texttt{from\_pytorch} via \texttt{torch.fx}) and JAX/Flax/Equinox (\texttt{from\_jax} via \texttt{jaxpr}) models, calibrating normalization prescales on plaintext data, separating single-use offline randomness from online evaluation (\texttt{dealer.record}/\texttt{replay}), revealing outputs only to the client (\texttt{dst=0}), and sweeping protocol presets via \texttt{mode=}. \textbf{Right:} authoring a Transformer block with \texttt{prix.nn} and running reverse-mode private training under the active MPC preset.}
+\label{fig:api}
+\end{figure*}
+
+%======================================================================
 \section{Additional Results}
 \label{app:extra}
 %======================================================================
@@ -912,8 +960,8 @@ Supplementing the BERT-base decomposition in Table~\ref{tab:decomp}, Table~\ref{
 Complementing the model-level decomposition in \S\ref{sec:eval_decomp} (Table~\ref{tab:decomp}), Table~\ref{tab:baselines_fss} reports all five scalar gates of FuseFSS~\cite{fusefss2026} (\texttt{ponyyuhan/FuseFSS} @ \texttt{6f8dbbe}, CPU scalar-gate stack since its Transformer bridge requires \texttt{SUF\_HAVE\_CUDA}) alongside SIGMA~\cite{gupta2024sigma} (\texttt{mpc-msri/EzPC} @ \texttt{f24bf3e}, \texttt{sytorch}/\texttt{llama} on $\mathbb{Z}_{2^{50}}, f{=}12$) via \texttt{benchmarks/run\_studies.sh fss\_baselines}.
 
 Three design choices explain why official FuseFSS's raw scalar-gate counters look smaller per element than PriX's standalone gates:
-(i)~\emph{Single-mask batch amortization:} \texttt{GpuSecureSufProgram} generates one \texttt{IntervalLutKeyV2} with one scalar mask $r_{\text{in}}$ shared across a vector of $N$ elements, amortizing the gate key over $N$. Without batch amortization (one fresh mask per element), upstream \texttt{lut16} requires 524\,KB/elem (vs.\ 680\,B in PriX \texttt{fss}) and \texttt{spline} requires 15.6--33.8\,KB/elem (one 32-bit DCF per piece boundary) vs.\ 1,064--2,768\,B in PriX \texttt{fusefss} (one shared leaf-folded vector DCF across all boundaries, \S\ref{sec:spline_gate}).
-(ii)~\emph{Input width and truncation:} upstream \texttt{lut16} opens a 16-bit masked value (2\,B/elem) and \texttt{spline} opens a 32-bit value (4\,B/elem) without interactive ARS truncation, outputting $(2f+16)=40$-bit shares directly (whereas PriX operates in $\mathbb{Z}_{2^{64}}$ at 8\,B/elem, runs \texttt{sigma\_ars} in standalone \texttt{fusefss} for 2 rounds / 16\,B, and achieves 1 round / 8\,B in \texttt{fss} by folding the deferred shift into downstream GEMMs).
+(i)~\emph{Single-mask batch amortization:} \texttt{GpuSecureSufProgram} generates one \texttt{IntervalLutKeyV2} with one scalar mask $r_{\text{in}}$ shared across a vector of $N$ elements, amortizing the gate key over $N$. Without batch amortization (one fresh mask per element), upstream \texttt{lut16} requires 524\,KB/elem (vs.\ 680\,B in PriX \texttt{spline}) and \texttt{spline} requires 15.6--33.8\,KB/elem (one 32-bit DCF per piece boundary) vs.\ 1,064--2,768\,B in PriX \texttt{fusefss} (one shared leaf-folded vector DCF across all boundaries, \S\ref{sec:spline_gate}).
+(ii)~\emph{Input width and truncation:} upstream \texttt{lut16} opens a 16-bit masked value (2\,B/elem) and \texttt{spline} opens a 32-bit value (4\,B/elem) without interactive ARS truncation, outputting $(2f+16)=40$-bit shares directly (whereas PriX operates in $\mathbb{Z}_{2^{64}}$ at 8\,B/elem, runs \texttt{sigma\_ars} in standalone \texttt{fusefss} for 2 rounds / 16\,B, and achieves 1 round / 8\,B in \texttt{spline} by folding the deferred shift into downstream GEMMs).
 (iii)~\emph{CPU evaluation cost:} upstream \texttt{dmpf.cpp} evaluates $m$ separate ChaCha20 scalar DCFs per element, whereas PriX evaluates one shared induced subtree with pipelined AES-NI.
 
 Against official SIGMA C++ on 12-layer BERT-base ($L = 128$), SIGMA loops sequentially over the 12 attention heads (paying per-head matmul and softmax rounds), whereas PriX batches all heads in 4D tensor rounds and avoids separate activation truncations via deferred shifts.
@@ -923,6 +971,40 @@ Against official SIGMA C++ on 12-layer BERT-base ($L = 128$), SIGMA loops sequen
 \caption{Official SIGMA C++ ($\mathbb{Z}_{2^{50}}, f{=}12$) and FuseFSS C++ scalar-gate artifacts vs.\ PriX ($\mathbb{Z}_{2^{64}}, f{=}16$) on CPU. $^\dagger$Direct 65{,}536-entry table with single-mask batch amortization. $^\ddagger$32-bit degree-2 DMPF without ARS truncation; $^*$interior MAE excluding exact piece boundaries.}
 \label{tab:baselines_fss}
 \restable{\textwidth}{baselines_fss}
+\end{table*}
+
+\subsection{Throughput, Private Fine-Tuning, and Multi-Accelerator Scaling}
+\label{app:scaling}
+Tables~\ref{tab:throughput_prefill}--\ref{tab:throughput_decode} report sustained \texttt{spline} prefill and KV-cached autoregressive decode throughput across batch sizes $B$ and micro-batch pipeline depths $M$ (\S\ref{sec:eval_cost}).
+Table~\ref{tab:training_finetune} compares private LoRA and full Transformer fine-tuning across \texttt{spline}, \texttt{sigma}, and \texttt{crypten}.
+Table~\ref{tab:multidevice} reports intra-party tensor-parallel inference ($\text{tp} \in \{1, 2, 4, 8\}$) and data-parallel private training ($\text{dp} \in \{1, 2, 4, 8\}$) over XLA GSPMD device meshes.
+
+\begin{table*}[t]
+\centering
+\caption{Sustained prefill throughput (\texttt{mode="spline"}, 2 parties) across batch sizes $B$, micro-batch pipeline depths $M$, and network links.}
+\label{tab:throughput_prefill}
+\restable{\textwidth}{throughput_prefill}
+\end{table*}
+
+\begin{table*}[t]
+\centering
+\caption{Sustained KV-cached autoregressive decode throughput (\texttt{mode="spline"}, 2 parties) across $(B, M)$ configurations and network links.}
+\label{tab:throughput_decode}
+\restable{\textwidth}{throughput_decode}
+\end{table*}
+
+\begin{table*}[t]
+\centering
+\caption{Private 2PC Transformer fine-tuning (LoRA vs.\ full) under \texttt{spline}, \texttt{sigma}, and \texttt{crypten}.}
+\label{tab:training_finetune}
+\restable{\textwidth}{training_finetune}
+\end{table*}
+
+\begin{table*}[t]
+\centering
+\caption{Intra-party multi-accelerator scaling (\texttt{mode="spline"}, 2 parties): tensor-parallel inference ($\text{tp}$) and data-parallel private training ($\text{dp}$) with XLA GSPMD.}
+\label{tab:multidevice}
+\restable{\textwidth}{multidevice}
 \end{table*}
 
 \end{document}

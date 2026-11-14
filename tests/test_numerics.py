@@ -379,7 +379,7 @@ class TestPresetConfigs(unittest.TestCase):
         )
         self.assertEqual(cfg.encoder.truncation, "egk")
         self.assertEqual(cfg.encoder.lut_indexing, "egk")
-        _, cfg = _load("fss")
+        _, cfg = _load("spline")
         self.assertEqual(cfg.encoder.lut_shift, "exact")
         self.assertEqual(
             (
@@ -397,19 +397,19 @@ class TestPresetConfigs(unittest.TestCase):
         from prix.config.config import PrixConfig
 
         required = {
-            "fss_lut",
-            "fss_lut_bior",
-            "fss_lut_haar",
-            "fss_lut_norange",
-            "fss_lut_lutonly",
+            "table",
+            "table_bior",
+            "table_haar",
+            "table_norange",
+            "table_lutonly",
             "sigma_paper",
             "puma",
-            "fss_nofold",
-            "fss_ars",
+            "spline_nofold",
+            "spline_ars",
             "sigma_egk",
             "sigma_mid",
             "sigma_big",
-            "fss_narrow",
+            "spline_narrow",
         }
         self.assertTrue(required <= set(ABLATION_VARIANTS))
         for name, (mode, ov, desc) in ABLATION_VARIANTS.items():
@@ -502,7 +502,7 @@ class TestPresetLists(unittest.TestCase):
 # ----------------------------------------------------------------------- tables
 class TestTables(unittest.TestCase):
     def setUp(self):
-        self.prix, self.cfg = _load("fss")
+        self.prix, self.cfg = _load("spline")
         from prix.luts import LookupTables
 
         self.LT = LookupTables
@@ -606,8 +606,8 @@ def _run(fn, mode, timeout=900, **kw):
     return prix.run(fn, world_size=2, mode=mode, timeout=timeout, **kw)
 
 
-# fss with first-order Chebyshev-node tables for inv_sqrt (four windows) and
-# erf, as in the fss_lut variant.
+# spline with first-order Chebyshev-node tables for inv_sqrt (four windows) and
+# erf, as in the table variant.
 _FSS_LUT_METHODS = {
     "functions.inv_sqrt.method": "spline_lut_scaled",
     "functions.inv_sqrt.lut_size_bits": 12,
@@ -625,7 +625,7 @@ def _party_fss_lut(overrides):
     from prix.array import Array
     from prix.config import cfg
 
-    prix.set_mode("fss", overrides=overrides)
+    prix.set_mode("spline", overrides=overrides)
     out = {}
     # public @ precision-0 private
     bits = prix.array(np.asarray([[-1.0, 2.0], [3.0, -4.0]], np.float32)) < 0
@@ -865,7 +865,7 @@ def _party_fss_lut_vs_bior():
     xl = np.linspace(0.5, 4.0, 65, dtype=np.float32)
     xi = np.linspace(0.25, 4.0, 129, dtype=np.float32)
     out = {}
-    for name in ("fss_lut", "fss_lut_bior"):
+    for name in ("table", "table_bior"):
         mode, ov, _ = ABLATION_VARIANTS[name]
         prix.set_mode(mode, overrides=dict(ov))
         xg_sh = prix.array(xg)
@@ -927,7 +927,7 @@ def _party_range_probe():
 # -------------------------------------------------------------------- MPC tests
 class TestMPCNumerics(unittest.TestCase):
     def test_fss_lut_fixes(self):
-        r = _run(_party_fss_lut, "fss", overrides=_FSS_LUT_METHODS)
+        r = _run(_party_fss_lut, "spline", overrides=_FSS_LUT_METHODS)
         bits = np.asarray([[1, 0], [0, 1]], np.float64)
         w = np.asarray([[0.25, 1.5], [-0.75, 0.125]])
         np.testing.assert_allclose(r["pubmat"], w @ bits, atol=1e-6)
@@ -1056,7 +1056,7 @@ class TestMPCNumerics(unittest.TestCase):
         from prix.config import cfg
 
         with cfg.temp_override({}):
-            cfg.set_mode("fss")
+            cfg.set_mode("spline")
             cfg.functions.gelu.method = "bior"
             # Valid override for active method ('bior')
             self.assertEqual(
@@ -1119,7 +1119,7 @@ class TestMPCNumerics(unittest.TestCase):
             "functions.gelu.no_such_param",
         ):
             with cfg.temp_override({}):
-                cfg.set_mode("fss")
+                cfg.set_mode("spline")
                 self.assertEqual(cfg.unknown_keys({dead: 1}), [dead])
                 with self.assertRaisesRegex(ValueError, "Unknown config key"):
                     with cfg.temp_override({dead: True}):
@@ -1127,11 +1127,11 @@ class TestMPCNumerics(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Unknown"):
                     cfg.validate_overrides({dead: True}, strict=True)
                 with self.assertRaisesRegex(ValueError, "Unknown config key"):
-                    prix.set_mode("fss", overrides={dead: True})
+                    prix.set_mode("spline", overrides={dead: True})
         # Keys defined only by a preset, per-function Haar sampling and the
         # shorthand `{fn: method}` overrides stay valid in every mode.
         with cfg.temp_override({}):
-            cfg.set_mode("fss")
+            cfg.set_mode("spline")
             self.assertEqual(
                 cfg.unknown_keys(
                     {
@@ -1143,7 +1143,7 @@ class TestMPCNumerics(unittest.TestCase):
                 ),
                 [],
             )
-            prix.set_mode("fss", overrides={"gelu": "haar"})
+            prix.set_mode("spline", overrides={"gelu": "haar"})
             self.assertEqual(cfg.functions.gelu.method, "haar")
 
     def test_range_probe_unit_and_mpc(self):
@@ -1189,7 +1189,7 @@ class TestMPCNumerics(unittest.TestCase):
         self.assertIn("Domain violation", raised or "")
 
     def test_fss_lut_vs_bior_cost_and_accuracy(self):
-        """fss_lut and fss_lut_bior match online cost; minimax beats pywt."""
+        """table and table_bior match online cost; minimax beats pywt."""
         from prix.config import cfg
 
         xg = np.linspace(-3.95, 3.95, 129, dtype=np.float32).astype(np.float64)
@@ -1204,8 +1204,8 @@ class TestMPCNumerics(unittest.TestCase):
             {"mpc.dealer": "simulated", "mpc.simulated_dealer": True},
         ):
             with cfg.temp_override(dlr_ov):
-                res = _run(_party_fss_lut_vs_bior, "fss")
-            lut_r, bior_r = res["fss_lut"], res["fss_lut_bior"]
+                res = _run(_party_fss_lut_vs_bior, "spline")
+            lut_r, bior_r = res["table"], res["table_bior"]
             # Identical online rounds and bytes across GeLU, Softmax, LN, rsqrt.
             self.assertEqual(lut_r["costs"], bior_r["costs"])
             self.assertLess(

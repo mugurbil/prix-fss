@@ -581,6 +581,7 @@ def _place_tuple(tensors, shape, device=None):
     base_sh = adapt_sharding(dev, shape)
     base_spec = tuple(base_sh.spec)
     lead_ax = base_spec[0] if len(base_spec) > 0 else None
+    n_elems = int(np.prod(shape)) if len(shape) > 0 else 1
     rep_sh = jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec())
     out = []
     for t in tensors:
@@ -591,13 +592,23 @@ def _place_tuple(tensors, shape, device=None):
                 mesh, jax.sharding.PartitionSpec(None, *base_spec)
             )
         elif lead_ax is not None and t.ndim >= 1:
-            spec_t = (None,) * (t.ndim - 1) + (lead_ax,)
-            target = adapt_sharding(
-                jax.sharding.NamedSharding(
-                    mesh, jax.sharding.PartitionSpec(*spec_t)
-                ),
-                t.shape,
-            )
+            if t.shape[-1] == n_elems:
+                spec_t = (None,) * (t.ndim - 1) + (lead_ax,)
+            elif t.shape[0] == n_elems:
+                spec_t = (lead_ax,) + (None,) * (t.ndim - 1)
+            elif t.ndim == 3 and t.shape[1] == n_elems:
+                spec_t = (None, lead_ax, None)
+            else:
+                spec_t = None
+            if spec_t is not None:
+                target = adapt_sharding(
+                    jax.sharding.NamedSharding(
+                        mesh, jax.sharding.PartitionSpec(*spec_t)
+                    ),
+                    t.shape,
+                )
+            else:
+                target = rep_sh
         else:
             target = rep_sh
         out.append(to_jax(t, device=target, dtype=t.dtype))

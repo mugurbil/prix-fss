@@ -5,19 +5,19 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Colab GPU setup for the benchmark notebooks.
+"""Colab GPU setup for the GPU example notebooks.
 
 Installs PriX and a JAX whose CUDA plugin matches the driver, and optionally
 the CrypTen baseline:
 
     !git clone -q https://github.com/mugurbil/prix.git /content/prix
-    !python /content/prix/examples/colab_setup.py [--crypten] [--shaft]
+    !python /content/prix/examples/colab_setup.py [--crypten]
 
 Colab preinstalls JAX with one CUDA plugin; a plugin whose version differs from
 jaxlib's is silently ignored and leaves JAX on the CPU, so all JAX CUDA plugins
 are removed and the one for the driver's CUDA major version is installed.
 ``--crypten`` clones jimouris/curl, the PyTorch Curl / CrypTen baseline, and
-installs its dependencies; ``--shaft`` additionally clones andeskyl/SHAFT.
+installs its dependencies.
 """
 
 import glob
@@ -65,7 +65,6 @@ def _numpy_pin():
 def main():
     """Install PriX, matching JAX CUDA plugins, and optional CrypTen deps."""
     crypten = "--crypten" in sys.argv
-    shaft = "--shaft" in sys.argv
     out = subprocess.run(["nvidia-smi"], capture_output=True, text=True).stdout
     m = re.search(r"CUDA Version: (\d+)", out)
     extra = f"cuda{m.group(1)}" if m and int(m.group(1)) >= 13 else "cuda12"
@@ -77,11 +76,6 @@ def main():
             f"bash -c '{env} https://github.com/jimouris/curl.git "
             '/content/curl "$CURL_COMMIT"\''
         )
-        if shaft:
-            sh(
-                f"bash -c '{env} https://github.com/andeskyl/SHAFT.git "
-                '"$TP/shaft" "$SHAFT_COMMIT"\''
-            )
         sh(
             f"pip install -q{_numpy_pin()} onnx onnxruntime omegaconf "
             "pandas scikit-learn future"

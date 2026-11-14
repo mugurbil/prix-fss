@@ -106,7 +106,7 @@ bash baselines/fusefss/setup_cuda.sh
   --models bert-base --seq-len 128 [--single-gpu]
 ```
 
-And to compare directly against PriX (`fss`, `fusefss`, `sigma`, `sigma_paper`)
+And to compare directly against PriX (`spline`, `fusefss`, `sigma`, `sigma_paper`)
 and official SIGMA:
 
 ```bash

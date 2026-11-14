@@ -23,7 +23,7 @@ from prix.random import generate_random_ring_element
 
 
 def _fss_lut_overrides():
-    """Overrides of the `fss_lut` variant (benchmarks/variants_ablation)."""
+    """Overrides of the `table` variant (benchmarks/variants_ablation)."""
     bench = os.path.join(
         os.path.dirname(os.path.dirname(__file__)), "benchmarks"
     )
@@ -31,7 +31,7 @@ def _fss_lut_overrides():
         sys.path.insert(0, bench)
     from variants_ablation import ABLATION_VARIANTS
 
-    return dict(ABLATION_VARIANTS["fss_lut"][1])
+    return dict(ABLATION_VARIANTS["table"][1])
 
 
 def _run_mpc(fn, world_size=2, cfg_file=None):
@@ -543,11 +543,11 @@ class TestPrix(unittest.TestCase):
         _run_mpc(_worker_binary_and_comparisons)
 
     def test_04_wavelet_luts(self):
-        # fss with first-order spline FSS LUTs (the fss_lut variant), whose
+        # spline with first-order spline FSS LUTs (the table variant), whose
         # exp also takes positive inputs
         import yaml
 
-        with open(cfg.resolve_config_path("fss")) as f:
+        with open(cfg.resolve_config_path("spline")) as f:
             preset = yaml.safe_load(f)
         for key, val in _fss_lut_overrides().items():
             node = preset
@@ -573,7 +573,7 @@ class TestPrix(unittest.TestCase):
         with tempfile.NamedTemporaryFile(
             "w", suffix=".yaml", delete=False
         ) as f:
-            fss_cfg = cfg.resolve_config_path("fss")
+            fss_cfg = cfg.resolve_config_path("spline")
             with open(fss_cfg) as src:
                 content = src.read()
             f.write(content)
@@ -589,7 +589,7 @@ class TestPrix(unittest.TestCase):
                 os.remove(dealer_cfg)
 
     def test_08_nn_and_llms(self):
-        fss_cfg = cfg.resolve_config_path("fss")
+        fss_cfg = cfg.resolve_config_path("spline")
         _run_mpc(
             _worker_nn_and_llms,
             world_size=2,
@@ -635,11 +635,11 @@ class TestPrix(unittest.TestCase):
     def test_10_researcher_ergonomics(self):
         for mode in ("crypten", "shaft", "curl"):
             prix.set_mode(mode)
-        prix.set_mode("fss")
+        prix.set_mode("spline")
 
         out_dec = _decorated_shaft_worker()
-        out_run = prix.run(_worker_ergonomics, 2.5, world_size=2, mode="fss")
-        prix.set_mode("fss")
+        out_run = prix.run(_worker_ergonomics, 2.5, world_size=2, mode="spline")
+        prix.set_mode("spline")
 
         # Compare against NumPy/erf reference without initializing JAX here.
         def _np_gelu(x):

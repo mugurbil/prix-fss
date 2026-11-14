@@ -8,7 +8,7 @@
 """Piecewise-constant and piecewise-linear lookup tables for nonlinearities.
 
 `LookupTables` builds, caches (in memory and on disk) and serves the
-fixed-point tables that the LUT-based modes (`fss`, `curl`, `wave`, `sigma`,
+fixed-point tables that the LUT-based modes (`spline`, `curl`, `wave`, `sigma`,
 `fusefss`) evaluate with FSS or one-hot protocols: 0th-order Haar/step tables,
 1st-order PyWavelets `bior(5,3)` wavelet tables (`bior`), and PriX's 1st-order
 Chebyshev-node minimax linear spline tables (`spline_lut`). Tables are

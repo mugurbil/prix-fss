@@ -19,11 +19,11 @@ Runs with 2 parties and a simulated dealer, comparing on identical inputs:
                 SHAFT Fourier activations + ODE softmax
   poly          mode="poly"
                 PUMA / BOLT / Nimbus-style piecewise polynomials
-  fss           mode="fss"
+  spline           mode="spline"
                 1-round deferred-shift FuseFSS spline gates for GeLU, SiLU,
                 erf, sigmoid, tanh and softmax exp + Wave-indexed spline LUTs
                 + EGK, 48-bit FSS comparisons
-Any key of benchmarks/variants_ablation.py (e.g. fss_lut_lutonly, sigma_paper)
+Any key of benchmarks/variants_ablation.py (e.g. table_lutonly, sigma_paper)
 is accepted too.
 
 For every benchmark we report (medians over --repeats timed runs after one
@@ -81,7 +81,7 @@ Usage:
   python benchmarks/benchmark_fss_modes.py --modes wave,sigma \
       --models bert_base,bert_base_16 --repeats 10
   # Full measured model:
-  python benchmarks/benchmark_fss_modes.py --modes fss \
+  python benchmarks/benchmark_fss_modes.py --modes spline \
       --models bert_base_full --skip-primitives --skip-sublayers
   # Two hosts (TCP, optional mutual TLS; certificates via
   # examples/multi_party_tcp.py --generate-certs DIR):
@@ -117,7 +117,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import provenance  # noqa: E402
 
 MAIN_VARIANTS = (
-    "fss",
+    "spline",
     "wave",
     "sigma",
     "fusefss",
@@ -138,12 +138,12 @@ VARIANTS = {
     "curl": ("curl", None, None, 'Curl (mode="curl")'),
     "shaft": ("shaft", None, None, 'SHAFT (mode="shaft")'),
     "poly": ("poly", None, None, 'Piecewise poly (mode="poly")'),
-    "fss": (
-        "fss",
+    "spline": (
+        "spline",
         None,
         None,
-        'PriX FSS (mode="fss": 1-round FuseFSS spline gates + Wave-indexed '
-        "spline LUTs + EGK, fss_bits=48)",
+        'PriX spline (mode="spline": 1-round FuseFSS spline gates + '
+        "Wave-indexed spline LUTs + EGK, fss_bits=48)",
     ),
 }
 EXTRA_OVERRIDES = {}

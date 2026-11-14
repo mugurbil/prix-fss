@@ -21,6 +21,8 @@ logging.getLogger("jax._src.xla_bridge").setLevel(logging.CRITICAL)
 # 75% of VRAM before spawned MPC parties ever start, leaving parties OOM.
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 os.environ.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", "cuda_async")
+if os.environ.get("JAX_PLATFORMS") == "cpu":
+    os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
 
 import jax  # noqa: E402
 import jax.numpy as jnp  # noqa: E402
@@ -369,7 +371,7 @@ def set_mode(mode, device=None, overrides=None):
     """Switch PriX's MPC approximation backend in one line.
 
     Supported modes:
-      - 'fss': the mode used when none is given; 2-party FSS with 1-round
+      - 'spline': the mode used when none is given; 2-party FSS with 1-round
         deferred-shift FuseFSS degree-2 spline gates for GeLU, SiLU, erf,
         sigmoid, tanh and softmax exp,
         a 2-round exact-grid FuseFSS spline gate for inv_sqrt, Wave-indexed

@@ -180,6 +180,165 @@ def _worker_pipelined_fss_mode():
     )
 
 
+def _worker_pipelined_autograd_and_lora():
+    rng = np.random.default_rng(7)
+    x_np = rng.normal(0.0, 0.5, (4, 12)).astype(np.float32)
+    y_np = np.eye(4, dtype=np.float32)[[0, 2, 1, 3]]
+
+    # 1. Standard vs pipelined MLP forward + backward gradients
+    fc1_a, fc2_a = nn.Linear(12, 16), nn.Linear(16, 4)
+    fc1_b, fc2_b = nn.Linear(12, 16), nn.Linear(16, 4)
+    fc1_b.set_parameter("weight", fc1_a.weight)
+    fc1_b.set_parameter("bias", fc1_a.bias)
+    fc2_b.set_parameter("weight", fc2_a.weight)
+    fc2_b.set_parameter("bias", fc2_a.bias)
+
+    mlp_std = nn.Sequential(fc1_a, nn.GELU(), fc2_a).make_private(src=0)
+    mlp_pipe = nn.Sequential(fc1_b, nn.GELU(), fc2_b).make_private(src=0)
+    mlp_std.train()
+    mlp_pipe.train()
+
+    loss_fn = nn.CrossEntropyLoss()
+    x_std = prix.array(x_np, src=1, requires_grad=True)
+    y_enc = prix.array(y_np, src=1)
+    with MicroBatchPipeline(num_microbatches=1, dim=0):
+        loss_std = loss_fn(mlp_std(x_std), y_enc)
+        loss_std.backward()
+
+    x_pipe = prix.array(x_np, src=1, requires_grad=True)
+    with MicroBatchPipeline(num_microbatches=2, dim=0):
+        loss_pipe = loss_fn(mlp_pipe(x_pipe), y_enc)
+        loss_pipe.backward()
+
+    # 2. LoRALinear 3D sequence forward + backward under MicroBatchPipeline
+    seq_np = rng.normal(0.0, 0.4, (4, 6, 12)).astype(np.float32)
+    base_a = nn.Linear(12, 8)
+    base_b = nn.Linear(12, 8)
+    base_b.set_parameter("weight", base_a.weight)
+    base_b.set_parameter("bias", base_a.bias)
+    lora_std = nn.LoRALinear.from_linear(base_a, rank=4, alpha=8.0)
+    lora_pipe = nn.LoRALinear.from_linear(base_b, rank=4, alpha=8.0)
+    lora_pipe.set_parameter("lora_A", lora_std.lora_A)
+    # Give lora_B non-zero values so lora_A receives a non-zero gradient too
+    b_init = rng.normal(0.0, 0.2, lora_std.lora_B.shape).astype(np.float32)
+    lora_std.set_parameter("lora_B", b_init)
+    lora_pipe.set_parameter("lora_B", b_init)
+    lora_std.make_private(src=0).train()
+    lora_pipe.make_private(src=0).train()
+
+    s_std = prix.array(seq_np, src=1, requires_grad=True)
+    loss_l_std = (lora_std(s_std) * lora_std(s_std)).mean()
+    loss_l_std.backward()
+
+    s_pipe = prix.array(seq_np, src=1, requires_grad=True)
+    with MicroBatchPipeline(num_microbatches=2, dim=0):
+        loss_l_pipe = (lora_pipe(s_pipe) * lora_pipe(s_pipe)).mean()
+        loss_l_pipe.backward()
+
+    return {
+        "loss_std": np.asarray(loss_std.reconstruct()),
+        "loss_pipe": np.asarray(loss_pipe.reconstruct()),
+        "dx_std": np.asarray(x_std.grad.reconstruct()),
+        "dx_pipe": np.asarray(x_pipe.grad.reconstruct()),
+        "grads_std": [
+            np.asarray(p.grad.reconstruct()) for p in mlp_std.parameters()
+        ],
+        "grads_pipe": [
+            np.asarray(p.grad.reconstruct()) for p in mlp_pipe.parameters()
+        ],
+        "lora_loss_std": np.asarray(loss_l_std.reconstruct()),
+        "lora_loss_pipe": np.asarray(loss_l_pipe.reconstruct()),
+        "lora_a_std": np.asarray(lora_std.lora_A.grad.reconstruct()),
+        "lora_a_pipe": np.asarray(lora_pipe.lora_A.grad.reconstruct()),
+        "lora_b_std": np.asarray(lora_std.lora_B.grad.reconstruct()),
+        "lora_b_pipe": np.asarray(lora_pipe.lora_B.grad.reconstruct()),
+    }
+
+
+def _worker_pipelined_coalesced_linear():
+    from prix.nn.flash_attention import coalesced_linear
+
+    rng = np.random.default_rng(23)
+    x_np = rng.normal(0.0, 0.5, (4, 6, 16)).astype(np.float32)
+    q_proj = nn.Linear(16, 16).make_private(src=0)
+    k_proj = nn.Linear(16, 8).make_private(src=0)
+    v_proj = nn.Linear(16, 8).make_private(src=0)
+    for m in (q_proj, k_proj, v_proj):
+        m.eval()
+
+    x = prix.array(x_np, src=1)
+    c = prix.comm.get()
+    c.set_verbosity(True)
+
+    with prix.no_grad():
+        q_s, k_s, v_s = coalesced_linear(x, (q_proj, k_proj, v_proj))
+
+        pipe = MicroBatchPipeline(num_microbatches=2, dim=0)
+        c.reset_communication_stats()
+        with pipe:
+            q_p, k_p, v_p = coalesced_linear(x, (q_proj, k_proj, v_proj))
+        rounds_coal = int(c.comm_rounds)
+
+        c.reset_communication_stats()
+        with pipe:
+            _ = (q_proj(x), k_proj(x), v_proj(x))
+        rounds_sep = int(c.comm_rounds)
+
+        def _fn(z):
+            with pipe:
+                return coalesced_linear(z, (q_proj, k_proj, v_proj))[0]
+
+        pre = prix.dealer.record(_fn, x)
+        with prix.dealer.replay(pre):
+            q_rep = _fn(x)
+
+    return (
+        [np.asarray(t.reconstruct()) for t in (q_s, k_s, v_s)],
+        [np.asarray(t.reconstruct()) for t in (q_p, k_p, v_p)],
+        np.asarray(q_rep.reconstruct()),
+        rounds_coal,
+        rounds_sep,
+    )
+
+
+def _worker_pipelined_cached_decode():
+    rng = np.random.default_rng(31)
+    vocab, dim = 24, 16
+    embed_w = rng.normal(0.0, 0.3, (vocab, dim)).astype(np.float32)
+    lm = nn.CachedDecoderLM(
+        vocab_size=vocab, dim=dim, n_layers=1, n_heads=2, ffn_dim=32
+    ).make_private(src=0)
+    lm.eval()
+
+    tok_ids = rng.integers(0, vocab, size=(4, 5), dtype=np.int64)
+    p_emb = prix.array(embed_w[tok_ids], src=1)
+    w_emb_priv = prix.array(embed_w, src=0)
+
+    def embed_fn(ids):
+        oh = np.eye(vocab, dtype=np.float32)[np.asarray(ids, dtype=np.int64)]
+        return prix.array(oh, src=1).matmul(w_emb_priv)
+
+    with prix.no_grad():
+        c_full = lm.init_cache()
+        c_last = lm.init_cache()
+        log_full = np.asarray(lm(p_emb, kv_cache=c_full).reconstruct())
+        log_last = np.asarray(
+            lm(p_emb, kv_cache=c_last, last_only=True).reconstruct()
+        )
+        toks_std, _ = nn.generate_cached(
+            lm, p_emb, new_tokens=3, embed_fn=embed_fn
+        )
+        toks_pipe, _ = nn.generate_cached(
+            lm,
+            p_emb,
+            new_tokens=3,
+            embed_fn=embed_fn,
+            pipeline=MicroBatchPipeline(num_microbatches=2, dim=0),
+            last_only=True,
+        )
+    return log_full, log_last, toks_std, toks_pipe
+
+
 class TestPipeline(unittest.TestCase):
     def test_pipelined_linear(self):
         launcher = MultiProcessLauncher(
@@ -218,7 +377,7 @@ class TestPipeline(unittest.TestCase):
 
         for dlr in ("online", "simulated"):
             with prix.cfg.temp_override({}):
-                prix.cfg.load_config("fss")
+                prix.cfg.load_config("spline")
                 prix.cfg.mpc.dealer = dlr
                 if dlr == "simulated":
                     prix.cfg.mpc.simulated_dealer = True
@@ -240,6 +399,74 @@ class TestPipeline(unittest.TestCase):
             np.testing.assert_allclose(y_pipe, y_std, atol=5e-3, err_msg=dlr)
             np.testing.assert_allclose(y_pipe, y_replay, atol=5e-3, err_msg=dlr)
             np.testing.assert_allclose(y_pipe, ref, atol=1e-2, err_msg=dlr)
+
+    def test_pipelined_autograd_and_lora(self):
+        for dlr in ("online", "simulated"):
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("spline")
+                prix.cfg.mpc.dealer = dlr
+                if dlr == "simulated":
+                    prix.cfg.mpc.simulated_dealer = True
+                out = prix.run(
+                    _worker_pipelined_autograd_and_lora,
+                    world_size=2,
+                    timeout=600,
+                )
+            np.testing.assert_allclose(
+                out["loss_pipe"], out["loss_std"], atol=5e-3, err_msg=dlr
+            )
+            np.testing.assert_allclose(
+                out["dx_pipe"], out["dx_std"], atol=5e-3, err_msg=dlr
+            )
+            for g_p, g_s in zip(
+                out["grads_pipe"], out["grads_std"], strict=True
+            ):
+                np.testing.assert_allclose(g_p, g_s, atol=5e-3, err_msg=dlr)
+            np.testing.assert_allclose(
+                out["lora_loss_pipe"],
+                out["lora_loss_std"],
+                atol=5e-3,
+                err_msg=dlr,
+            )
+            np.testing.assert_allclose(
+                out["lora_a_pipe"], out["lora_a_std"], atol=5e-3, err_msg=dlr
+            )
+            np.testing.assert_allclose(
+                out["lora_b_pipe"], out["lora_b_std"], atol=5e-3, err_msg=dlr
+            )
+
+    def test_pipelined_coalesced_linear(self):
+        for dlr in ("online", "simulated"):
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("spline")
+                prix.cfg.mpc.dealer = dlr
+                if dlr == "simulated":
+                    prix.cfg.mpc.simulated_dealer = True
+                std_outs, pipe_outs, q_rep, r_coal, r_sep = prix.run(
+                    _worker_pipelined_coalesced_linear,
+                    world_size=2,
+                    timeout=600,
+                )
+            for t_p, t_s in zip(pipe_outs, std_outs, strict=True):
+                np.testing.assert_allclose(t_p, t_s, atol=5e-3, err_msg=dlr)
+            np.testing.assert_allclose(
+                q_rep, pipe_outs[0], atol=5e-3, err_msg=dlr
+            )
+            self.assertLess(r_coal, r_sep)
+
+    def test_pipelined_cached_decode(self):
+        log_full, log_last, toks_std, toks_pipe = prix.run(
+            _worker_pipelined_cached_decode,
+            world_size=2,
+            mode="spline",
+            timeout=600,
+        )
+        self.assertEqual(log_full.shape, (4, 5, 24))
+        self.assertEqual(log_last.shape, (4, 1, 24))
+        np.testing.assert_allclose(
+            log_last[:, 0, :], log_full[:, -1, :], atol=5e-3
+        )
+        np.testing.assert_array_equal(toks_pipe, toks_std)
 
 
 if __name__ == "__main__":

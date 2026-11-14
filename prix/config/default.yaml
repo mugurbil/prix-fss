@@ -1,6 +1,6 @@
 # Base value and documentation of every config key. This file is not a mode:
 # each preset in prix/config/ is deep-merged onto it, and a session with no
-# mode uses the `fss` preset (PrixConfig.DEFAULT_MODE).
+# mode uses the `spline` preset (PrixConfig.DEFAULT_MODE).
 communicator:
   verbose: False
 debug:

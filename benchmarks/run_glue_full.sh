@@ -12,10 +12,10 @@
 # batch is checkpointed (rerun the same command to resume). Afterwards the shards are merged.
 #
 #   MODE=FULL       full validation sets (RTE 277, SST-2 872, MRPC 408, MNLI-m 9815) for
-#                   VARIANTS=fss,fusefss,sigma,crypten (+ the fp32 plaintext reference, always included)
+#                   VARIANTS=spline,fusefss,sigma,crypten (+ the fp32 plaintext reference, always included)
 #   MODE=SUBSET1000 stratified seeded 1000-example subset (MRPC: all 408) for all collapsing presets
 #                   VARIANTS=wave,sigma,curl,shaft,poly (override with VARIANTS=...)
-#   SMOKE=1         tiny end-to-end check: bert_tiny_sst2, 16 examples, 2 shards, fss variant (< 5 min)
+#   SMOKE=1         tiny end-to-end check: bert_tiny_sst2, 16 examples, 2 shards, spline variant (< 5 min)
 #
 # Env knobs: NUM_SHARDS, CORES_PER_SHARD, MODELS, VARIANTS, BATCH_SIZE (16), SEQ_LEN (64), SEED (0),
 # PER_LAYER_ALL (1), CALIB_N (64), FSS_PRG / PRNG (passed to apply_variant, e.g. aes128), OUT_DIR,

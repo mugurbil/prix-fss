@@ -317,6 +317,257 @@ def plot_curves(results, path, metric="test_acc"):
     return path
 
 
+FINETUNE_MODE_ORDER = (
+    "spline",
+    "fusefss",
+    "wave",
+    "sigma",
+    "curl",
+    "shaft",
+    "poly",
+    "crypten",
+)
+FINETUNE_MODE_NAMES = {
+    "spline": "PriX spline",
+    "fusefss": "FuseFSS",
+    "wave": "Wave",
+    "sigma": "SIGMA",
+    "curl": "Curl",
+    "shaft": "SHAFT",
+    "poly": "Poly",
+    "crypten": "CrypTen",
+}
+FINETUNE_COLSPEC = "lllrrrrrr"
+FINETUNE_HEADER = (
+    "Model",
+    "Regime",
+    "Preset",
+    "MPC acc (\\%)",
+    "Plain acc (\\%)",
+    "Online MB",
+    "s/step",
+    "Peak tok/min",
+    "Pipe $\\times$",
+)
+FINETUNE_HEADER_MD = (
+    "Model",
+    "Regime",
+    "Preset",
+    "MPC acc (%)",
+    "Plain acc (%)",
+    "Online MB (1P)",
+    "s/step",
+    "Peak tok/min",
+    "Pipe speedup",
+)
+
+
+def finetune_entries(d):
+    """Collect `(mode_key, _env)` across PriX fine-tuning results."""
+    entries = []
+    for mode, me in ((d or {}).get("prix") or {}).items():
+        if mode.startswith("_") or not isinstance(me, dict):
+            continue
+        entries.append((mode, me.get("_env")))
+        for mod_dict in (me.get("models") or {}).values():
+            if not isinstance(mod_dict, dict):
+                continue
+            for reg_res in mod_dict.values():
+                if isinstance(reg_res, dict):
+                    entries.append((mode, reg_res.get("_env")))
+    return entries
+
+
+def check_finetune(d):
+    """Assert provenance consistency over PriX fine-tuning results."""
+    entries = finetune_entries(d)
+    if not entries:
+        return None
+    if any(e is None for _, e in entries):
+        raise provenance.ProvenanceError(
+            "[tab:training_finetune] result without a per-result _env; "
+            "rerun benchmark_finetuning.py"
+        )
+    return provenance.assert_consistent(entries, "tab:training_finetune")
+
+
+def _finetune_rows(d):
+    prix_d = (d or {}).get("prix") or {}
+    plain_d = (d or {}).get("plaintext") or {}
+    modes = [m for m in FINETUNE_MODE_ORDER if m in prix_d] + [
+        m
+        for m in prix_d
+        if not m.startswith("_") and m not in FINETUNE_MODE_ORDER
+    ]
+    models_seen = []
+    for m in modes:
+        for m_name in prix_d[m].get("models") or {}:
+            if m_name not in models_seen:
+                models_seen.append(m_name)
+
+    rows = []
+    for m_name in models_seen:
+        for regime in ("lora", "full"):
+            plain_acc = ((plain_d.get(m_name) or {}).get(regime) or {}).get(
+                "test_acc"
+            )
+            for mode in modes:
+                r = ((prix_d[mode].get("models") or {}).get(m_name) or {}).get(
+                    regime
+                )
+                if not isinstance(r, dict):
+                    continue
+                rows.append((m_name, regime, mode, r, plain_acc))
+    return rows
+
+
+def render_finetune(results):
+    """Render LaTeX rows for `training_finetune.tex`."""
+    d = _load(results)
+    check_finetune(d)
+    rows = _finetune_rows(d)
+    if not rows:
+        return ""
+    lines = [" & ".join(FINETUNE_HEADER) + " \\\\", "\\midrule"]
+    for m_name, regime, mode, r, plain_acc in rows:
+        m_tex = m_name.replace("_", "\\_")
+        reg_lbl = "LoRA" if regime == "lora" else "Full"
+        mb = (
+            f"{r['online_bytes_1p'] / 1e6:.1f}"
+            if r.get("online_bytes_1p") is not None
+            else "--"
+        )
+        tpm = (
+            f"{r['peak_tokens_per_min']:,.0f}"
+            if r.get("peak_tokens_per_min")
+            else "--"
+        )
+        px = (
+            f"{r['pipeline_speedup']:.2f}$\\times$"
+            if r.get("pipeline_speedup")
+            else "--"
+        )
+        lines.append(
+            " & ".join(
+                [
+                    f"\\texttt{{{m_tex}}}",
+                    reg_lbl,
+                    FINETUNE_MODE_NAMES.get(mode, mode),
+                    _f_acc(r.get("test_acc")),
+                    _f_acc(plain_acc),
+                    mb,
+                    _f_s(r.get("time_s")),
+                    tpm,
+                    px,
+                ]
+            )
+            + " \\\\"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def render_finetune_md(results):
+    """Render Markdown table for `docs/benchmarks.md` §3.2."""
+    d = _load(results)
+    check_finetune(d)
+    rows = _finetune_rows(d)
+    if not rows:
+        return ""
+    hdr = FINETUNE_HEADER_MD
+    md = ["| " + " | ".join(hdr) + " |", "|---|---|---|" + "---:|" * 6]
+    for m_name, regime, mode, r, plain_acc in rows:
+        reg_lbl = "LoRA" if regime == "lora" else "Full"
+        mb = (
+            f"{r['online_bytes_1p'] / 1e6:.1f}"
+            if r.get("online_bytes_1p") is not None
+            else "--"
+        )
+        tpm = (
+            f"**{r['peak_tokens_per_min']:,.1f}**"
+            if r.get("peak_tokens_per_min")
+            else "--"
+        )
+        px = (
+            f"{r['pipeline_speedup']:.2f}x"
+            if r.get("pipeline_speedup")
+            else "--"
+        )
+        md.append(
+            "| "
+            + " | ".join(
+                [
+                    f"`{m_name}`",
+                    reg_lbl,
+                    FINETUNE_MODE_NAMES.get(mode, mode),
+                    _f_acc(r.get("test_acc")),
+                    _f_acc(plain_acc),
+                    mb,
+                    _f_s(r.get("time_s")),
+                    tpm,
+                    px,
+                ]
+            )
+            + " |"
+        )
+    return "\n".join(md)
+
+
+def finetune_macros(results):
+    """Build LaTeX macro dictionary for Transformer fine-tuning results."""
+    d = _load(results)
+    out = {}
+    by_key = {}
+    for m_name, regime, mode, r, _ in _finetune_rows(d):
+        by_key[(m_name, regime, mode)] = r
+        m_tag = "".join(p.capitalize() for p in m_name.split("_") if p)
+        tag = f"Ft{m_tag}{regime.capitalize()}{mode.capitalize()}"
+        if r.get("test_acc") is not None:
+            out[f"{tag}Acc"] = _f_acc(r["test_acc"])
+        if r.get("peak_tokens_per_min"):
+            out[f"{tag}TokMin"] = f"{r['peak_tokens_per_min']:,.0f}"
+        if r.get("time_s"):
+            out[f"{tag}StepS"] = f"{r['time_s']:.3f}"
+        if r.get("pipeline_speedup"):
+            out[f"{tag}PipeX"] = f"{r['pipeline_speedup']:.2f}"
+
+    # Headline fine-tuning macros (prefer bert_small, else tiny_bert)
+    pref_model = (
+        "bert_small"
+        if any(m == "bert_small" for m, _, _ in by_key)
+        else "tiny_bert"
+    )
+    if by_key:
+        p_tex = pref_model.replace("_", "\\_")
+        out["FtModel"] = f"\\texttt{{{p_tex}}}"
+    for mode in ("spline", "sigma", "crypten"):
+        m_cap = mode.capitalize()
+        for regime in ("lora", "full"):
+            r = by_key.get((pref_model, regime, mode))
+            if not r:
+                continue
+            r_cap = regime.capitalize()
+            if r.get("test_acc") is not None:
+                out[f"Ft{m_cap}{r_cap}Acc"] = _f_acc(r["test_acc"])
+            if r.get("peak_tokens_per_min"):
+                out[f"Ft{m_cap}{r_cap}TokMin"] = (
+                    f"{r['peak_tokens_per_min']:,.0f}"
+                )
+            if r.get("pipeline_speedup"):
+                out[f"Ft{m_cap}{r_cap}PipeX"] = f"{r['pipeline_speedup']:.2f}"
+    r_lora = by_key.get((pref_model, "lora", "spline"))
+    r_full = by_key.get((pref_model, "full", "spline"))
+    if (
+        r_lora
+        and r_full
+        and r_lora.get("online_bytes_1p")
+        and r_full.get("online_bytes_1p")
+    ):
+        out["FtLoraVsFullOnlineX"] = (
+            f"{r_full['online_bytes_1p'] / r_lora['online_bytes_1p']:.1f}"
+        )
+    return out
+
+
 if __name__ == "__main__":
     import argparse
 

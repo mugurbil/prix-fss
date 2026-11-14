@@ -256,7 +256,7 @@ JAX_PLATFORMS=cpu .venv/bin/python benchmarks/compare_fss_baselines.py --device 
 .venv/bin/python benchmarks/compare_fss_baselines.py --device cuda --single-gpu --auto-setup
 ```
 
-Runs PriX (`fss`, `fusefss`, `sigma`, `sigma_paper` via `benchmark_fss_modes.py --online-only`) alongside official SIGMA and FuseFSS on CPU or CUDA, normalizes directional 1-party communication (`Total Comm / 2` for GPU logs), and prints a side-by-side table with ring/scope caveats.
+Runs PriX (`spline`, `fusefss`, `sigma`, `sigma_paper` via `benchmark_fss_modes.py --online-only`) alongside official SIGMA and FuseFSS on CPU or CUDA, normalizes directional 1-party communication (`Total Comm / 2` for GPU logs), and prints a side-by-side table with ring/scope caveats.
 
 ---
 

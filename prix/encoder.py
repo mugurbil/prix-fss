@@ -108,11 +108,14 @@ def adapt_sharding(device, shape):
         if ndim > len(spec):
             cand = spec + (None,) * (ndim - len(spec))
         elif ndim < len(spec):
-            cand = spec[-ndim:]
-            if all(x is None for x in cand):
-                non_none = [x for x in spec if x is not None]
-                if non_none:
-                    cand = (None,) * (ndim - 1) + (non_none[0],)
+            if spec[0] is not None and all(x is None for x in spec[1:]):
+                cand = (spec[0],) + (None,) * (ndim - 1)
+            else:
+                cand = spec[-ndim:]
+                if all(x is None for x in cand):
+                    non_none = [x for x in spec if x is not None]
+                    if non_none:
+                        cand = (None,) * (ndim - 1) + (non_none[0],)
         else:
             cand = spec
         valid_spec = []

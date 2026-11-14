@@ -37,7 +37,7 @@ functions:
     lut_max_bits: 6
   inv_sqrt:
     method: "bior_scaled"   # Wave + PriX's four-window range extension (attribution only; not Wave): bior(5,3) window tables T_e(v), v in [0, 2^16)
-    range_scales: [20, 12, 6, 0] # same windows as fss_lut: x in [2^-16, 2^16), no boundary at x = 1
+    range_scales: [20, 12, 6, 0] # same windows as table: x in [2^-16, 2^16), no boundary at x = 1
     saturate: True
     window_endpoint_tables: True
     bior_size_bits: 12

@@ -14,7 +14,7 @@ Two parts, written to one results file:
     mean square (RMSNorm) of every norm input, i.e. the inverse square root's
     argument, and |x| of every GeLU / SiLU activation input. Log2 histograms
     and quantiles per model, and the fraction of those inputs outside the
-    domains of the `fss` gates (|x| >= 2^9 for activations; norm statistic
+    domains of the `spline` gates (|x| >= 2^9 for activations; norm statistic
     >= 2^16 without and with the public prescale, which is calibrated on
     disjoint inputs). Inputs: GLUE SST-2 dev sentences (BERT), WikiText-2
     windows (decoders; calibration on `hf_weights.CALIB_TEXT`), a COCO image
@@ -29,7 +29,7 @@ Two parts, written to one results file:
 Usage (from the repository root):
     JAX_PLATFORMS=cpu python benchmarks/range_study.py --part stats
     JAX_PLATFORMS=cpu python benchmarks/range_study.py --part sweep \
-        --variants fss,sigma,fusefss,shaft
+        --variants spline,sigma,fusefss,shaft
 Writes benchmarks/results/range_study_cpu_<cpu>.json (merged into existing).
 """
 
@@ -59,7 +59,7 @@ STATS_MODELS = (
     "vit_b16",
 )
 SWEEP_VARIANTS = (
-    "fss",
+    "spline",
     "fusefss",
     "sigma",
     "wave",
@@ -68,7 +68,7 @@ SWEEP_VARIANTS = (
     "poly",
     "crypten",
 )
-# Domain bounds of the fss gates at f = 16 (docs/modes_and_configuration.md):
+# Domain bounds of the spline gates at f = 16 (docs/modes_and_configuration.md):
 # activation gates are valid for |x| < 2^9, power gates saturate at 2^16.
 FSS_ACT_LIMIT = 2.0**9
 FSS_VAR_LIMIT = 2.0**16
@@ -154,7 +154,7 @@ def _hooked_forward(model, run):
 
 
 def prescale_bits(max_abs, max_stat):
-    """Per-layer public prescale for `fss` from calibration maxima.
+    """Per-layer public prescale for `spline` from calibration maxima.
 
     The rule of `prix.nn.calibrate_norm_prescale` at f = 16 for an inverse
     square root accurate up to 2^16: the smallest s with max|x| / 2^s < 2^13
@@ -170,7 +170,7 @@ def prescale_bits(max_abs, max_stat):
 
 
 def domain_fractions(norm_eval, norm_calib, act_eval):
-    """Fractions of real inputs outside the domains of `fss`'s gates.
+    """Fractions of real inputs outside the domains of `spline`'s gates.
 
     `norm_eval`, `norm_calib`: {module: (row statistics, max |x|)} on the
     evaluated and on the calibration inputs; the prescale of each module

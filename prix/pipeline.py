@@ -48,6 +48,7 @@ from prix.sharding import infer_triple_devices
 __all__ = [
     "PipelinedLinearExecutor",
     "pipelined_linear",
+    "execute_with_pipeline",
     "MicroBatchPipeline",
     "get_active_pipeline",
     "benchmark_overlap",
@@ -357,18 +358,103 @@ def pipelined_linear(
     return PipelinedLinearExecutor.execute(x_microbatches, weight, bias)
 
 
+def _pipelined_linear_bwd(ctx, g):
+    """Backward rule for `execute_with_pipeline` (`y = x @ weight.T + bias`)."""
+    from prix.gradients import _shape
+    from prix.gradients import _swap_last
+    from prix.gradients import _unbroadcast
+
+    x, weight, bias = ctx.args
+    grads = []
+    if isinstance(x, Array) and x.requires_grad:
+        bp = get_active_pipeline()
+        if (
+            bp is not None
+            and bp.num_microbatches > 1
+            and g.ndim > 0
+            and g.shape[bp.active_dim % g.ndim] >= bp.num_microbatches
+        ):
+            bd = bp.active_dim % g.ndim
+            g_mbs = bp.split_batch(g, dim=bd)
+            dx_mbs = PipelinedLinearExecutor.execute(g_mbs, weight.t(), None)
+            dx_raw = bp.merge_batch(dx_mbs, dim=bd)
+        else:
+            dx_raw = g.matmul(weight)
+        grads.append((x, _unbroadcast(dx_raw, _shape(x))))
+    if isinstance(weight, Array) and weight.requires_grad:
+        w_t_shape = (weight.shape[1], weight.shape[0])
+        dw_t = _unbroadcast(_swap_last(x).matmul(g), w_t_shape)
+        grads.append((weight, dw_t.t()))
+    if isinstance(bias, Array) and bias.requires_grad:
+        grads.append((bias, _unbroadcast(g, _shape(bias))))
+    return grads
+
+
+def execute_with_pipeline(
+    pipe: "MicroBatchPipeline",
+    x: Array,
+    weight: Array,
+    bias: Array | None = None,
+) -> Array:
+    """Split `x` along `pipe.active_dim`, run pipelined linear, and merge.
+
+    Records an autograd node when gradients are enabled so `MicroBatchPipeline`
+    supports reverse-mode differentiation in both forward and backward passes.
+    """
+    from prix import autograd
+
+    d = pipe.active_dim % x.ndim
+    needs_grad = autograd._ANY_REQUIRES_GRAD and autograd._needs_grad(
+        (x, weight, bias), {}
+    )
+    if not needs_grad:
+        mbs = pipe.split_batch(x, dim=d)
+        outs = PipelinedLinearExecutor.execute(mbs, weight, bias)
+        return pipe.merge_batch(outs, dim=d)
+
+    ctx = autograd.Context((x, weight, bias), {"dim": d})
+    with autograd.no_grad():
+        mbs = pipe.split_batch(x, dim=d)
+        outs = PipelinedLinearExecutor.execute(mbs, weight, bias)
+        out = pipe.merge_batch(outs, dim=d)
+    ctx.out = out
+    ctx.inputs = tuple(
+        a for a in (x, weight, bias) if isinstance(a, Array) and a.requires_grad
+    )
+    return autograd._mark(
+        out, autograd.Node("pipelined_linear", _pipelined_linear_bwd, ctx)
+    )
+
+
 class MicroBatchPipeline:
     """Orchestrator splitting batches into micro-batches for pipelined runs.
 
     Evaluates modules or layer callables using a pipelined compute/communication
-    schedule.
+    schedule. Can be used either via `pipeline.run(fn, x, dim=0)` or as a
+    context manager (`with MicroBatchPipeline(num_microbatches=4):`).
     """
 
-    def __init__(self, num_microbatches: int = 2):
+    def __init__(self, num_microbatches: int = 2, dim: int = 0):
         if num_microbatches < 1:
             raise ValueError("num_microbatches must be >= 1")
         self.num_microbatches = num_microbatches
-        self.active_dim = 0
+        self.active_dim = int(dim)
+        self._ctx_stack: list[tuple[MicroBatchPipeline | None, int]] = []
+
+    def __enter__(self) -> "MicroBatchPipeline":
+        prev_pipe = getattr(_PIPELINE_TLS, "active", None)
+        self._ctx_stack.append((prev_pipe, self.active_dim))
+        if self.num_microbatches > 1:
+            _PIPELINE_TLS.active = self
+        else:
+            _PIPELINE_TLS.active = None
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        prev_pipe, prev_dim = self._ctx_stack.pop()
+        self.active_dim = prev_dim
+        _PIPELINE_TLS.active = prev_pipe
+        return False
 
     def split_batch(self, x: Array, dim: int = 0) -> list[Array]:
         """Splits an Array along `dim` into `num_microbatches` slices."""

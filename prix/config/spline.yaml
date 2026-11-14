@@ -1,4 +1,4 @@
-# Preset fss: PriX's 2-party Function Secret Sharing configuration.
+# Preset spline: PriX's 2-party Function Secret Sharing configuration.
 # GeLU, SiLU, erf, sigmoid, tanh and softmax's exp are 1-round FuseFSS
 # degree-2 spline gates (16 intervals, 8 B/elem online) whose output shift is
 # deferred into the next product (spline_defer_shift) and which read the

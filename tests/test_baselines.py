@@ -674,7 +674,7 @@ def test_compare_fss_baselines_formatting():
     from benchmarks import compare_fss_baselines as cmp_mod
 
     prix_doc = {
-        "fss": {
+        "spline": {
             "primitives": {
                 "gelu": {
                     "rounds": 1,
@@ -746,7 +746,7 @@ def test_compare_fss_baselines_formatting():
     assert sigma_row["time_s"] == pytest.approx(4.2)
 
     table = cmp_mod.format_comparison_table(rows)
-    assert "prix:fss" in table
+    assert "prix:spline" in table
     assert "official:sigma_official" in table
     assert "2 bad" in table
     assert "Z_2^64" in table

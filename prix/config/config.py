@@ -313,11 +313,11 @@ class PrixConfig:
     _PKG_CONFIG_DIR = os.path.normpath(os.path.dirname(__file__))
     # default.yaml holds every key's base value; each preset merges onto it.
     _DEFAULT_CONFIG_PATH = os.path.join(_PKG_CONFIG_DIR, "default.yaml")
-    DEFAULT_MODE = "fss"  # the preset used when no mode is given
+    DEFAULT_MODE = "spline"  # the preset used when no mode is given
 
     _PRESET_FILES = {
         # 2-party FSS: FuseFSS spline gates + Wave-indexed spline LUTs
-        "fss": "fss.yaml",
+        "spline": "spline.yaml",
         "curl": "curl.yaml",  # Curl (CAMLIS 2024) wavelet LUTs + EGK
         "wave": "wave.yaml",  # Wave + PriX range-extended LayerNorm
         "sigma": "sigma.yaml",  # f=16, 64-bit comparisons

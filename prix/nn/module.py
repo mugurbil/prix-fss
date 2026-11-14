@@ -666,18 +666,14 @@ class Linear(Module):
 
             return PipelinedLinearExecutor.execute(x, self.weight, bias)
         if isinstance(x, Array) and isinstance(self.weight, Array):
-            from prix.pipeline import PipelinedLinearExecutor
+            from prix.pipeline import execute_with_pipeline
             from prix.pipeline import get_active_pipeline
 
             pipe = get_active_pipeline()
             if pipe is not None and pipe.num_microbatches > 1 and x.ndim > 0:
                 d = pipe.active_dim % x.ndim
                 if x.shape[d] >= pipe.num_microbatches:
-                    mbs = pipe.split_batch(x, dim=d)
-                    outs = PipelinedLinearExecutor.execute(
-                        mbs, self.weight, bias
-                    )
-                    return pipe.merge_batch(outs, dim=d)
+                    return execute_with_pipeline(pipe, x, self.weight, bias)
         w_t = (
             self.weight.t()
             if hasattr(self.weight, "t")

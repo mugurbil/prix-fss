@@ -27,7 +27,7 @@ slow = unittest.skipIf(
 )
 
 MODES = (
-    "fss",
+    "spline",
     "wave",
     "sigma",
     "fusefss",
@@ -192,9 +192,9 @@ class TestModeRanges(unittest.TestCase):
         self.assertFalse(bad, f"{mode}: " + "; ".join(bad))
 
 
-# fss and crypten (the Beaver + GMW path) run in every tier; the other presets
-# with the slow tests.
-FAST_MODES = ("fss", "crypten")
+# spline and crypten (the Beaver + GMW path) run in every tier; the other
+# presets with the slow tests.
+FAST_MODES = ("spline", "crypten")
 for _m in MODES:
     _t = lambda self, m=_m: self._mode(m)  # noqa: E731
     setattr(TestModeRanges, f"test_{_m}", _t if _m in FAST_MODES else slow(_t))

@@ -30,7 +30,7 @@ import prix.nn as nn
 
 
 def _worker_kv_cache_and_speculative():
-    prix.set_mode("fss")
+    prix.set_mode("spline")
     rng = np.random.default_rng(11)
     vocab_size, dim, n_layers, n_heads = 16, 8, 1, 2
 
@@ -115,7 +115,7 @@ def test_kv_cache_and_speculative_decoding():
 
 
 def _worker_lora_and_int8():
-    prix.set_mode("fss")
+    prix.set_mode("spline")
     rng = np.random.default_rng(23)
     x_np = rng.standard_normal((4, 8)).astype(np.float32) * 0.5
     y_target_np = rng.standard_normal((4, 6)).astype(np.float32) * 0.2
@@ -186,7 +186,7 @@ def test_private_lora_and_int8_linear():
 
 
 def _worker_audit_and_flash_and_rag():
-    prix.set_mode("fss")
+    prix.set_mode("spline")
     rng = np.random.default_rng(99)
     x_np = rng.standard_normal((2, 8, 8)).astype(np.float32) * 0.4
 

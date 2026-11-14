@@ -53,7 +53,7 @@ import prix.nn as nn  # noqa: E402
 
 # variant -> (mode, config overrides).
 VARIANTS = {
-    "fss": ("fss", {}),
+    "spline": ("spline", {}),
     "wave": ("wave", {}),
     "sigma": ("sigma", {}),
     "fusefss": ("fusefss", {}),

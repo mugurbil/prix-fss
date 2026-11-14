@@ -360,13 +360,21 @@ class CachedDecoderLM(Module):
         """Initialize an empty `KVCache` for this model."""
         return KVCache(self.n_layers)
 
-    def forward(self, x_emb, kv_cache: KVCache = None, start_pos: int = None):
+    def forward(
+        self,
+        x_emb,
+        kv_cache: KVCache = None,
+        start_pos: int = None,
+        last_only: bool = False,
+    ):
         """Run transformer decoder layers and project to vocabulary logits."""
         if start_pos is None and kv_cache is not None:
             start_pos = kv_cache.seq_len(0)
         h = x_emb
         for layer in self.layers:
             h = layer(h, kv_cache=kv_cache, start_pos=start_pos)
+        if last_only and h.shape[1] > 1:
+            h = h[:, -1:, :]
         return self.lm_head(self.norm(h))
 
 
@@ -383,24 +391,34 @@ def _greedy_token(logits_step):
 
 
 def generate_cached(
-    model: CachedDecoderLM, prompt_emb, new_tokens: int, embed_fn
+    model: CachedDecoderLM,
+    prompt_emb,
+    new_tokens: int,
+    embed_fn,
+    pipeline=None,
+    last_only: bool = False,
 ):
     """Autoregressive token-by-token generation using `KVCache`.
 
     `embed_fn(token_ids_2d)` maps `(B, T_step)` token IDs to `(B, T_step, D)`
     embeddings (secret-shared if `prompt_emb` is a `prix.Array`). Every
-    generated token is opened.
+    generated token is opened. Pass `pipeline=MicroBatchPipeline(M)` (or enter
+    one as a context manager) to overlap communication and compute across `B`.
     """
-    cache = model.init_cache()
-    logits = model(prompt_emb, kv_cache=cache)
-    next_tok = _greedy_token(logits[:, -1, :])
-    generated = [next_tok]
+    import contextlib
 
-    for _ in range(int(new_tokens) - 1):
-        step_emb = embed_fn(next_tok[:, None])
-        logits_step = model(step_emb, kv_cache=cache)
-        next_tok = _greedy_token(logits_step[:, -1, :])
-        generated.append(next_tok)
+    ctx = pipeline if pipeline is not None else contextlib.nullcontext()
+    with ctx:
+        cache = model.init_cache()
+        logits = model(prompt_emb, kv_cache=cache, last_only=last_only)
+        next_tok = _greedy_token(logits[:, -1, :])
+        generated = [next_tok]
+
+        for _ in range(int(new_tokens) - 1):
+            step_emb = embed_fn(next_tok[:, None])
+            logits_step = model(step_emb, kv_cache=cache)
+            next_tok = _greedy_token(logits_step[:, -1, :])
+            generated.append(next_tok)
 
     return np.stack(generated, axis=1), cache
 

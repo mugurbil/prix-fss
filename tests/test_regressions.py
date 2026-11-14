@@ -870,7 +870,7 @@ class TestRegressions(unittest.TestCase):
                 )
 
     def test_fss_folds_gemm_shift(self):
-        # fss: the deferred-output spline gates also read the 2f
+        # spline: the deferred-output spline gates also read the 2f
         # matmul output, so linear + GeLU drops the matmul's truncation.
         from scipy.special import erf
 
@@ -879,7 +879,7 @@ class TestRegressions(unittest.TestCase):
             for fold in (True, False):
                 results[dlr, fold] = _run_preset(
                     _fusefss_fold_checks,
-                    "fss",
+                    "spline",
                     {
                         "mpc.dealer": dlr,
                         "encoder.matmul_defer_shift": fold,
@@ -1139,7 +1139,7 @@ class TestChaChaPRG(unittest.TestCase):
         from scipy.special import erf
 
         for mode in (
-            "fss",
+            "spline",
             "wave",
         ):  # Grotto DPF + arithmetic DCF (spline and pywt tables)
             # Baseline: ChaCha20 under simulated dealer.
@@ -1172,22 +1172,22 @@ class TestChaChaPRG(unittest.TestCase):
                     tag,
                 )
                 x64 = res["x"].astype(np.float64)
-                # fss: spline gate, max error 6e-4 (docs); wave: 16-knot
+                # spline: spline gate, max error 6e-4 (docs); wave: 16-knot
                 # GeLU, max error 0.016 (paper).
-                ref_tol = {"fss": 8e-4, "wave": 2e-2}[mode]
+                ref_tol = {"spline": 8e-4, "wave": 2e-2}[mode]
                 np.testing.assert_allclose(
                     res["gelu"],
                     0.5 * x64 * (1 + erf(x64 / np.sqrt(2))),
                     atol=ref_tol,
                     err_msg=tag,
                 )
-                # The fss gate's masks pick its 2^-11 grid point and, within
+                # The spline gate's masks pick its 2^-11 grid point and, within
                 # 1/64 of an interval start, which overlapping piece it
                 # evaluates, so two runs differ by up to twice its error.
                 np.testing.assert_allclose(
                     res["gelu"],
                     base["gelu"],
-                    atol={"fss": 2 * ref_tol, "wave": 3e-4}[mode],
+                    atol={"spline": 2 * ref_tol, "wave": 3e-4}[mode],
                     err_msg=tag,
                 )
                 np.testing.assert_array_equal(
@@ -1212,7 +1212,7 @@ class TestChaChaPRG(unittest.TestCase):
 
 
 def _fss_lut_overrides():
-    """fss with FSS LUTs instead of spline gates (`fss_lut` variant)."""
+    """spline with FSS LUTs instead of spline gates (`table` variant)."""
     bench = os.path.join(
         os.path.dirname(os.path.dirname(__file__)), "benchmarks"
     )
@@ -1220,7 +1220,7 @@ def _fss_lut_overrides():
         sys.path.insert(0, bench)
     from variants_ablation import ABLATION_VARIANTS
 
-    return dict(ABLATION_VARIANTS["fss_lut"][1])
+    return dict(ABLATION_VARIANTS["table"][1])
 
 
 def _run_preset(fn, mode, overrides, timeout=300, **run_kwargs):
@@ -1331,7 +1331,7 @@ def _sigma_key_size_check():
     return get_preproc_stats()["bytes_l128"] / 1000.0
 
 
-class TestFssLut(unittest.TestCase):
+class TestTableVariant(unittest.TestCase):
     def test_fss_lut_simulated_and_online(self):
         from scipy.special import erf
 
@@ -1339,7 +1339,7 @@ class TestFssLut(unittest.TestCase):
         for dlr in ("simulated", "online"):
             res = _run_preset(
                 _fss_lut_checks,
-                "fss",
+                "spline",
                 dict(_fss_lut_overrides(), **{"mpc.dealer": dlr}),
             )
 
@@ -1528,7 +1528,7 @@ class TestSoftmaxDenominator(unittest.TestCase):
     def test_denominator_just_below_one_keeps_probabilities_exact(self):
         # Nearly one-hot rows: the approximate exp makes the denominator
         # 0.9999..., which must not select a reciprocal or log bin below 1.
-        for mode in ("fusefss", "sigma", "fss"):
+        for mode in ("fusefss", "sigma", "spline"):
             s, p, lp = _run_preset(
                 _near_one_hot_softmax, mode, {"mpc.dealer": "simulated"}
             )
@@ -1546,7 +1546,7 @@ class TestPrecisionAndModels(unittest.TestCase):
     def test_precision0_times_fraction_and_sigma_exp_range(self):
         # A precision-0 (bit) array times a public fraction must not round the
         # fraction (0.99998 -> 1), or split exp returns exp(0) = 1 for x < -16.
-        for mode in ("sigma", "fss"):
+        for mode in ("sigma", "spline"):
             res = _run_preset(_fraction_and_exp_range_checks, mode, {})
             np.testing.assert_allclose(
                 res["bit_times_frac"], [0.25, 0.0, 0.0], atol=1e-4, err_msg=mode
@@ -1565,7 +1565,7 @@ class TestPrecisionAndModels(unittest.TestCase):
             )
 
     def test_modern_blocks_match_plaintext(self):
-        res = _run_preset(_modern_block_checks, "fss", {}, timeout=900)
+        res = _run_preset(_modern_block_checks, "spline", {}, timeout=900)
         self.assertLess(res["qwen3_06b"], 5e-3)
         self.assertLess(res["vit_b16"], 5e-3)
         self.assertLess(
@@ -1601,7 +1601,7 @@ def _prescale_checks():
 
 class TestNormPrescale(unittest.TestCase):
     def test_calibrated_prescale_handles_massive_activations(self):
-        res = _run_preset(_prescale_checks, "fss", {})
+        res = _run_preset(_prescale_checks, "spline", {})
         for name in ("layernorm", "rmsnorm"):
             got, ref, bits = res[name]
             self.assertGreaterEqual(
@@ -1628,14 +1628,14 @@ class TestNormPrescale(unittest.TestCase):
             ("curl", {}, 0),
             ("crypten", {}, 7),
             (
-                "fss",
+                "spline",
                 {
                     "functions.inv_sqrt.method": "spline_lut_scaled",
                     "functions.inv_sqrt.range_scales": [12],
                 },
                 3,
             ),
-            ("fss", {"functions.inv_sqrt.lut_max_bits": 4}, 3),
+            ("spline", {"functions.inv_sqrt.lut_max_bits": 4}, 3),
         )
         for mode, overrides, var_bits in cases:
             res = _run_preset(_prescale_checks, mode, overrides)
@@ -1809,7 +1809,7 @@ def _ranges_party():
 @slow
 class TestRangeFixes(unittest.TestCase):
     def test_long_softmax_large_xent_small_inv_sqrt(self):
-        for mode in ("fss", "crypten", "sigma", "wave", "curl"):
+        for mode in ("spline", "crypten", "sigma", "wave", "curl"):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
                 r = prix.run(_ranges_party, world_size=2, timeout=600)
@@ -1850,7 +1850,7 @@ class TestSoftmaxMask(unittest.TestCase):
         for mode in (
             "shaft",
             "crypten",
-            "fss",
+            "spline",
         ):  # ode / limit exp / spline gate
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
@@ -1897,7 +1897,7 @@ def _from_jax_mask_party():
 
 class TestImporterMasks(unittest.TestCase):
     def test_from_jax_finfo_min_mask_and_long_softmax(self):
-        for mode in ("fss", "crypten"):
+        for mode in ("spline", "crypten"):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
                 y, ref, y2 = prix.run(
@@ -1942,10 +1942,10 @@ def _public_rmatmul_low_precision_party():
 
 class TestPublicRmatmulDeferredShift(unittest.TestCase):
     def test_public_left_matmul_of_low_precision_array(self):
-        # With matmul_defer_shift (fss), public @ private at precision p < f
+        # With matmul_defer_shift (spline), public @ private at precision p < f
         # encoded the public operand at p but labelled the product p + f,
         # dividing the result by 2^(f - p).
-        for mode in ("fss", "crypten"):
+        for mode in ("spline", "crypten"):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
                 zx, xz = prix.run(
@@ -1960,21 +1960,21 @@ class TestPublicRmatmulDeferredShift(unittest.TestCase):
 class TestMiscFixes(unittest.TestCase):
     def test_randn_is_standard_normal_in_lut_mode(self):
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config("fss")
+            prix.cfg.load_config("spline")
             std = prix.run(_randn_party, world_size=2, timeout=300)
         self.assertAlmostEqual(std, 1.0, delta=0.05)
 
     def test_gelu_gradient_tails_fss(self):
-        # fss's GeLU has exact tails, and its gradient must too (CrypTen's
+        # spline's GeLU has exact tails, and its gradient must too (CrypTen's
         # diverges beyond |x| ~ 2, in the forward pass as well, as documented)
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config("fss")
+            prix.cfg.load_config("spline")
             g = prix.run(_grad_tails_party, world_size=2, timeout=300)
         np.testing.assert_allclose(g, [1.0, 0.0, 0.8675], atol=0.02)
 
     def test_windowed_inv_sqrt_tables_follow_overrides(self):
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config("fss")
+            prix.cfg.load_config("spline")
             a, b = prix.run(_lut_override_party, world_size=2, timeout=300)
         ref = 1 / np.sqrt(np.array([0.5, 4.0, 300.0]))
         np.testing.assert_allclose(a, ref, rtol=2e-3)
@@ -2050,7 +2050,7 @@ class TestOptimizations(unittest.TestCase):
     def test_aes128_fss_prg_fss_and_sigma(self):
         from scipy.special import erf
 
-        for mode in ("fss", "sigma"):
+        for mode in ("spline", "sigma"):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
                 g, sm, ln, x_np = prix.run(
@@ -2068,7 +2068,7 @@ class TestOptimizations(unittest.TestCase):
 
     def test_coalesced_cached_decoder_and_lora_fallback(self):
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config("fss")
+            prix.cfg.load_config("spline")
             y_plain, y_lora = prix.run(
                 _coalesced_cached_decoder_party, world_size=2, timeout=300
             )
@@ -2202,7 +2202,7 @@ class TestSecurityMergeFixes(unittest.TestCase):
         from scipy.special import erf
 
         ref_in, outs = _run_preset(
-            _deferred_spline_none_params_worker, "fss", {}
+            _deferred_spline_none_params_worker, "spline", {}
         )
         ref = 0.5 * ref_in * (1.0 + erf(ref_in / np.sqrt(2.0)))
         for expected_prec, got_prec, got in outs:
@@ -2211,7 +2211,7 @@ class TestSecurityMergeFixes(unittest.TestCase):
 
     def test_non_power_of_two_mean_and_div_on_deferred_2f_input(self):
         plain, m_prec, m_got, d3_prec, d3_got = _run_preset(
-            _deferred_nonpow2_div_and_mean_worker, "fss", {}
+            _deferred_nonpow2_div_and_mean_worker, "spline", {}
         )
         self.assertEqual(m_prec, 16)
         self.assertEqual(d3_prec, 16)
@@ -2220,7 +2220,7 @@ class TestSecurityMergeFixes(unittest.TestCase):
 
     def test_rmsnorm_on_deferred_2f_residual_single_round_prescale(self):
         rounds, prescale_prec, got0, ref0, got2, ref2 = _run_preset(
-            _deferred_rmsnorm_worker, "fss", {}
+            _deferred_rmsnorm_worker, "spline", {}
         )
         self.assertEqual(rounds, 1)
         self.assertEqual(prescale_prec, 16)
@@ -2416,10 +2416,10 @@ class TestEmbeddingProtocols(unittest.TestCase):
         arith_expected_pre = 10 * (137 + 1) * 8
 
         configs = [
-            ("fss", {"mpc.dealer": "online"}, True),
-            ("fss", {"mpc.dealer": "simulated"}, True),
+            ("spline", {"mpc.dealer": "online"}, True),
+            ("spline", {"mpc.dealer": "simulated"}, True),
             (
-                "fss",
+                "spline",
                 {"mpc.dealer": "online", "mpc.fss_prg": "chacha12"},
                 True,
             ),
@@ -2478,35 +2478,37 @@ class TestEmbeddingProtocols(unittest.TestCase):
 
         import prix.dealer as dealer
 
-        tr = dealer.trace(_embed_dealer_parity_trace, world_size=2, mode="fss")
+        tr = dealer.trace(
+            _embed_dealer_parity_trace, world_size=2, mode="spline"
+        )
         results = {}
         results["online"] = _run_preset(
             functools.partial(_embed_dealer_parity_worker, "online"),
-            "fss",
+            "spline",
             {"mpc.dealer": "online"},
             timeout=240,
         )
         results["simulated"] = _run_preset(
             functools.partial(_embed_dealer_parity_worker, "simulated"),
-            "fss",
+            "spline",
             {"mpc.dealer": "simulated"},
             timeout=240,
         )
         results["offline"] = _run_preset(
             functools.partial(_embed_dealer_parity_worker, "offline"),
-            "fss",
+            "spline",
             {"mpc.dealer": "offline"},
             timeout=240,
             dealer=dealer.Job(tr, n=1),
         )
         with tempfile.TemporaryDirectory() as bdir:
             with prix.cfg.temp_override({}):
-                prix.cfg.load_config("fss")
+                prix.cfg.load_config("spline")
                 setup, bundles = dealer.generate(tr, n=1)
                 dealer.write_bundles(setup, bundles, bdir)
             results["files"] = _run_preset(
                 functools.partial(_embed_dealer_parity_worker, "files", bdir),
-                "fss",
+                "spline",
                 {"mpc.dealer": "files"},
                 timeout=240,
             )

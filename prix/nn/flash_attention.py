@@ -153,7 +153,6 @@ def coalesced_linear(x, layers):
     pipe = get_active_pipeline()
     if (
         isinstance(x, list)
-        or (pipe is not None and pipe.num_microbatches > 1)
         or any(not isinstance(layer, Linear) for layer in layers)
         or prix.cfg.mpc.get("he_linear", False)
         or ringprobe.ENABLED
@@ -202,12 +201,25 @@ def coalesced_linear(x, layers):
                 w_cat._plain_encoded = jnp.concatenate(
                     [w._plain_encoded for w in weights], axis=0
                 )
-        w_t = w_cat.t()
+        if (
+            pipe is not None
+            and pipe.num_microbatches > 1
+            and _is_private(x)
+            and x.ndim > 0
+            and x.shape[pipe.active_dim % x.ndim] >= pipe.num_microbatches
+        ):
+            from prix.pipeline import execute_with_pipeline
+
+            y_all = execute_with_pipeline(pipe, x, w_cat, None)
+        else:
+            w_t = w_cat.t()
+            y_all = (
+                x.matmul(w_t) if hasattr(x, "matmul") else jnp.matmul(x, w_t)
+            )
     else:
         w_cat = jnp.concatenate([jnp.asarray(w) for w in weights], axis=0)
         w_t = jnp.swapaxes(w_cat, -1, -2)
-
-    y_all = x.matmul(w_t) if hasattr(x, "matmul") else jnp.matmul(x, w_t)
+        y_all = x.matmul(w_t) if hasattr(x, "matmul") else jnp.matmul(x, w_t)
 
     outs = []
     offset = 0

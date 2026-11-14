@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Tests for fss and fss_lut optimizations."""
+"""Tests for spline and table optimizations."""
 
 import math
 import os
@@ -27,9 +27,9 @@ from variants_ablation import ABLATION_VARIANTS  # noqa: E402
 
 
 def _load(mode):
-    """Loads preset `mode` or the `fss_lut` variant (fss with FSS LUTs)."""
-    if mode == "fss_lut":
-        base, overrides, _ = ABLATION_VARIANTS["fss_lut"]
+    """Loads preset `mode` or the `table` variant (spline with FSS LUTs)."""
+    if mode == "table":
+        base, overrides, _ = ABLATION_VARIANTS["table"]
         prix.cfg.load_config(base)
         for k, v in overrides.items():
             setattr(prix.cfg, k, v)
@@ -38,7 +38,7 @@ def _load(mode):
 
 
 def _fss_ops_party():
-    """Worker evaluating fss_lut operations."""
+    """Worker evaluating table operations."""
     c = prix.comm.get()
     x_np = np.linspace(-6.0, 6.0, 256, dtype=np.float32)
     x_pos_np = np.linspace(0.0, 10.0, 256, dtype=np.float32)
@@ -109,7 +109,7 @@ def _fss_ops_party():
 
 
 def _fss_spline_party():
-    """Worker evaluating fss mode spline gates."""
+    """Worker evaluating spline mode spline gates."""
     c = prix.comm.get()
     x_np = np.linspace(-3.5, 3.5, 256, dtype=np.float32)
     x_pos_np = np.linspace(0.0, 10.0, 256, dtype=np.float32)
@@ -184,7 +184,7 @@ def _replay_step_party(mode):
             "inv_sqrt": v.inv_sqrt().reconstruct(),
             "softmax": s.softmax(dim=-1).reconstruct(),
         }
-        if mode == "fss":
+        if mode == "spline":
             w = prix.array(w_np, src=1)
             out["prod"] = (x @ w).reconstruct()
         return out
@@ -448,7 +448,7 @@ def _empty_fusefss_2f_party():
 
 
 def _fss_reciprocal_and_max_party(x_np, s_np, a_np, b_np):
-    """Worker evaluating fss's reciprocal, softmax and fss_max_pairwise."""
+    """Worker evaluating spline's reciprocal, softmax and fss_max_pairwise."""
     c = prix.comm.get()
     x = prix.array(x_np, src=0)
     c.set_verbosity(True)
@@ -485,7 +485,7 @@ def _fss_reciprocal_and_max_party(x_np, s_np, a_np, b_np):
 
 
 def _spline_boundary_party(xs):
-    """Worker evaluating fss's GeLU and SiLU gates on `xs[fn]`."""
+    """Worker evaluating spline's GeLU and SiLU gates on `xs[fn]`."""
     return {
         fn: np.asarray(getattr(prix.array(x, src=0), fn)().reconstruct())
         for fn, x in xs.items()
@@ -493,14 +493,14 @@ def _spline_boundary_party(xs):
 
 
 class TestDefaultFSSOptimizations(unittest.TestCase):
-    """Regression test suite for fss and fss_lut optimizations."""
+    """Regression test suite for spline and table optimizations."""
 
     def test_fss_lut_shared_mask_gates_and_inv_sqrt_online_and_simulated(self):
-        """Test fss_lut 3-round shared mask gates and unshifted inv_sqrt."""
+        """Test table 3-round shared mask gates and unshifted inv_sqrt."""
         results = {}
         for dlr in ("online", "simulated"):
             with prix.cfg.temp_override({}):
-                _load("fss_lut")
+                _load("table")
                 prix.cfg.mpc.dealer = dlr
                 prix.cfg.mpc.simulated_dealer = dlr == "simulated"
                 r = prix.run(_fss_ops_party, world_size=2, timeout=600)
@@ -578,9 +578,9 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         )
 
     def test_fss_preset_and_offline_replay(self):
-        """Test fss preset spline gates and offline preprocessing replay."""
+        """Test spline preset spline gates and offline preprocessing replay."""
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config("fss")
+            prix.cfg.load_config("spline")
             r = prix.run(_fss_spline_party, world_size=2, timeout=600)
 
         # 1 round and 2048 bytes (8 B/elem for N=256) at precision 30
@@ -594,40 +594,40 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         }
         for name, ref in ref_dict.items():
             rounds, nbytes, prec, got = r[name]
-            self.assertEqual(rounds, 1, f"fss/{name}_rounds")
-            self.assertEqual(nbytes, 2048, f"fss/{name}_bytes")
-            self.assertEqual(prec, 30, f"fss/{name}_prec")
+            self.assertEqual(rounds, 1, f"spline/{name}_rounds")
+            self.assertEqual(nbytes, 2048, f"spline/{name}_bytes")
+            self.assertEqual(prec, 30, f"spline/{name}_prec")
             np.testing.assert_allclose(
-                got, ref, atol=5e-3, err_msg=f"fss/{name}"
+                got, ref, atol=5e-3, err_msg=f"spline/{name}"
             )
 
         # exp in 1 round, 2048 bytes
         x_pos64 = r["x_pos_np"].astype(np.float64)
         exp_rounds, exp_bytes, exp_prec, exp_got = r["exp"]
-        self.assertEqual(exp_rounds, 1, "fss/exp_rounds")
-        self.assertEqual(exp_bytes, 2048, "fss/exp_bytes")
-        self.assertEqual(exp_prec, 30, "fss/exp_prec")
+        self.assertEqual(exp_rounds, 1, "spline/exp_rounds")
+        self.assertEqual(exp_bytes, 2048, "spline/exp_bytes")
+        self.assertEqual(exp_prec, 30, "spline/exp_prec")
         np.testing.assert_allclose(
-            exp_got, np.exp(-x_pos64), atol=5e-3, err_msg="fss/exp"
+            exp_got, np.exp(-x_pos64), atol=5e-3, err_msg="spline/exp"
         )
 
         # (x.gelu() @ w) executes in 3 rounds total: 1 gate + 1 open + 1 TruncPr
         prod_rounds, prod_prec, prod_val = r["prod"]
-        self.assertEqual(prod_rounds, 3, "fss/prod_rounds")
-        self.assertEqual(prod_prec, 16, "fss/prod_prec")
+        self.assertEqual(prod_rounds, 3, "spline/prod_rounds")
+        self.assertEqual(prod_prec, 16, "spline/prod_prec")
 
         # Softmax on (4, 128) executes in 19 rounds
         sm_rounds, sm_got = r["softmax"]
-        self.assertEqual(sm_rounds, 19, "fss/sm_rounds")
+        self.assertEqual(sm_rounds, 19, "spline/sm_rounds")
         s64 = r["s_np"].astype(np.float64)
         sm_ref = np.exp(s64 - s64.max(-1, keepdims=True))
         sm_ref = sm_ref / sm_ref.sum(-1, keepdims=True)
         np.testing.assert_allclose(
-            sm_got, sm_ref, atol=2e-3, err_msg="fss/softmax"
+            sm_got, sm_ref, atol=2e-3, err_msg="spline/softmax"
         )
 
-        # Preprocessing record and replay on fss and fss_lut
-        for m in ("fss", "fss_lut"):
+        # Preprocessing record and replay on spline and table
+        for m in ("spline", "table"):
             with prix.cfg.temp_override({}):
                 _load(m)
                 r_rep = prix.run(
@@ -647,11 +647,11 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                     err_msg=f"{m}/replay_{k}",
                 )
 
-        # Dealer trace and job serving on fss mode
+        # Dealer trace and job serving on spline mode
         import prix.dealer as dealer
 
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config("fss")
+            prix.cfg.load_config("spline")
             tr = dealer.trace(_trace_step_party, world_size=2)
             outs = prix.run(
                 _dealer_client_party,
@@ -691,7 +691,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             # four copies: independent masks, so both carry values occur
             xs[fn] = np.tile(np.concatenate([near, far]), 4)
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config("fss")
+            prix.cfg.load_config("spline")
             prix.cfg.mpc.dealer = "simulated"
             prix.cfg.mpc.simulated_dealer = True
             got = prix.run(
@@ -705,7 +705,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             self.assertLess(near, 1.5 * far, fn)
 
     def test_fss_activation_gates_cover_512(self):
-        """fss's GeLU gate is accurate up to |x| < 2^9; 7-bit gates wrap."""
+        """spline's GeLU gate is accurate up to |x| < 2^9; 7-bit gates wrap."""
         from scipy.special import erf
 
         rng = np.random.default_rng(5)
@@ -715,10 +715,10 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         xq = np.round(x * 2.0**16) / 2.0**16
         ref = 0.5 * xq * (1 + erf(xq / np.sqrt(2)))
         errs = {}
-        for name in ("fss", "fss_narrow"):
+        for name in ("spline", "spline_narrow"):
             with prix.cfg.temp_override({}):
-                prix.cfg.load_config("fss")
-                if name != "fss":
+                prix.cfg.load_config("spline")
+                if name != "spline":
                     for k, v in ABLATION_VARIANTS[name][1].items():
                         setattr(prix.cfg, k, v)
                     prix.cfg.mpc.dealer = "simulated"
@@ -730,13 +730,13 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                     timeout=600,
                 )
             errs[name] = np.abs(got["gelu"] - ref)
-        self.assertLess(errs["fss"].max(), 1e-3)
+        self.assertLess(errs["spline"].max(), 1e-3)
         small = np.abs(xq) < 127
-        self.assertLess(errs["fss_narrow"][small].max(), 1e-3)
-        self.assertGreater(errs["fss_narrow"][~small].max(), 100.0)
+        self.assertLess(errs["spline_narrow"][small].max(), 1e-3)
+        self.assertGreater(errs["spline_narrow"][~small].max(), 100.0)
 
     def test_fss_inv_sqrt_spline_gate(self):
-        """Test fss's 2-round exact-grid spline inv_sqrt under both dealers."""
+        """Test spline's 2-round exact-grid inv_sqrt gate under both dealers."""
         rng = np.random.default_rng(3)
         v_np = np.concatenate(
             [_INV_SQRT_SPECIAL, 2.0 ** rng.uniform(-16, 16, 495)]
@@ -747,7 +747,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         for dlr in ("online", "simulated"):
             for defer in (True, False):
                 with prix.cfg.temp_override({}):
-                    prix.cfg.load_config("fss")
+                    prix.cfg.load_config("spline")
                     prix.cfg.encoder.spline_defer_shift = defer
                     prix.cfg.mpc.dealer = dlr
                     prix.cfg.mpc.simulated_dealer = dlr == "simulated"
@@ -814,7 +814,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             )
 
     def test_fss_reciprocal_and_max_pairwise(self):
-        """Test fss's fusefss reciprocal, softmax, and 2-round pairwise max."""
+        """Test spline's reciprocal, softmax, and 2-round pairwise max."""
         rng = np.random.default_rng(17)
         x_np = np.array(
             [0.1, 0.25, 0.5, 1.0, 2.5, 10.0, 50.0, 100.0], dtype=np.float32
@@ -831,7 +831,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         results = {}
         for dlr in ("online", "simulated"):
             with prix.cfg.temp_override({}):
-                prix.cfg.load_config("fss")
+                prix.cfg.load_config("spline")
                 prix.cfg.mpc.dealer = dlr
                 prix.cfg.mpc.simulated_dealer = dlr == "simulated"
                 r = prix.run(
@@ -887,7 +887,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
     def test_empty_spline_outputs_match_nonempty_precision(self):
         """Empty spline gates match non-empty precision & clamp out_bits."""
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config("fss")
+            prix.cfg.load_config("spline")
             r_fss = prix.run(_empty_spline_party, world_size=2, timeout=300)
         self.assertEqual(r_fss["defer"], (30, 30))
         self.assertEqual(r_fss["nodefer"], (16, 16))
@@ -944,7 +944,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         gelu_div_v_ref = gelu_a / v
 
         configs = [
-            ("fss", {}),
+            ("spline", {}),
             ("wave", {}),
         ]
         for mode, ov in configs:
@@ -972,7 +972,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
 
             ln_rounds, ln_prec, ln_got = r["ln"]
             self.assertEqual(ln_prec, 16, f"{mode}/ln_prec")
-            if mode == "fss":
+            if mode == "spline":
                 self.assertEqual(ln_rounds, 7, f"{mode}/ln_rounds")
             np.testing.assert_allclose(
                 ln_got, ln_ref, atol=1e-2, err_msg=f"{mode}/ln"
@@ -1992,7 +1992,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         e2e = {}
         for dlr in ("online", "simulated"):
             with prix.cfg.temp_override({}):
-                prix.cfg.load_config("fss")
+                prix.cfg.load_config("spline")
                 prix.cfg.mpc.fss_prg = "chacha12"
                 prix.cfg.mpc.prng = "chacha12"
                 prix.cfg.functions.inv_sqrt.method = "spline_lut_scaled"
@@ -2022,7 +2022,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         )
         if prix.random.aes_available():
             with prix.cfg.temp_override({}):
-                prix.cfg.load_config("fss")
+                prix.cfg.load_config("spline")
                 prix.cfg.functions.inv_sqrt.method = "spline_lut_scaled"
                 prix.cfg.functions.inv_sqrt.lut_size_bits = 6
                 prix.cfg.mpc.dealer = "simulated"
@@ -2295,7 +2295,7 @@ def _scaled_matmul_and_ln_variants_party():
             np.asarray(y_fold.reconstruct()),
         )
 
-        # Deferred operands (precision 2f in fss/fusefss)
+        # Deferred operands (precision 2f in spline/fusefss)
         ad = a.matmul(wa)
         bd = b.matmul(wb)
         c.set_verbosity(True)
@@ -2563,7 +2563,7 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
     def test_layernorm_rmsnorm_softmax_and_bert_rounds(self):
         """Pin LayerNorm (7), RMSNorm (6), Softmax (19/13), and BERT (45/39)."""
         r_fss = prix.run(
-            _ln_sm_bert_rounds_party, False, world_size=2, mode="fss"
+            _ln_sm_bert_rounds_party, False, world_size=2, mode="spline"
         )
         self.assertEqual(r_fss["ln_rounds"], 7)
         self.assertEqual(r_fss["rms_rounds"], 6)
@@ -2595,7 +2595,7 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
 
         # radix4_tree max: 13-round Softmax and 39-round BERT block
         r_r4 = prix.run(
-            _ln_sm_bert_rounds_party, True, world_size=2, mode="fss"
+            _ln_sm_bert_rounds_party, True, world_size=2, mode="spline"
         )
         self.assertEqual(r_r4["sm_rounds"], 13)
         self.assertEqual(r_r4["bert_rounds"], 39)
@@ -2616,7 +2616,7 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
     def test_scaled_matmul_and_layernorm_variants_across_modes(self):
         """Scaled matmul and fused LayerNorm work across presets & 3PC."""
         for mode, ws, atol in [
-            ("fss", 2, 3e-3),
+            ("spline", 2, 3e-3),
             ("fusefss", 2, 3e-3),
             ("sigma", 2, 2e-2),
             ("wave", 2, 2e-2),
@@ -2638,7 +2638,7 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
                     # A non-power-of-two scale folds only where the product
                     # already carries the mantissa's bits (deferred GEMM).
                     pow2 = math.frexp(abs(s))[0] == 0.5
-                    if pow2 and mode not in ("fss", "fusefss"):
+                    if pow2 and mode not in ("spline", "fusefss"):
                         self.assertLess(
                             rds_fold, rds_unfold, f"{mode}/ws={ws}/s={s}"
                         )
@@ -2652,7 +2652,7 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
             for s, (rds_d, rds_d_unfold, prec_d, got_d) in r["defer"].items():
                 self.assertEqual(prec_d, 16, f"{mode}/defer/s={s}")
                 if s != 0.0:
-                    if mode == "fss" or math.frexp(abs(s))[0] == 0.5:
+                    if mode == "spline" or math.frexp(abs(s))[0] == 0.5:
                         self.assertLess(
                             rds_d, rds_d_unfold, f"{mode}/defer/ws={ws}/s={s}"
                         )
@@ -2686,7 +2686,7 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
                 atol=atol,
                 err_msg=f"{mode}/ln_priv",
             )
-            if mode in ("fss", "fusefss"):
+            if mode in ("spline", "fusefss"):
                 xb = r["x_big"]
                 big_ref = (
                     (xb - xb.mean(-1, keepdims=True))
@@ -2717,7 +2717,7 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
         `inv_sqrt` output keeps extra bits, so the factor cannot fold).
         """
         for mode, ln16, ln12 in [
-            ("fss", 7, 7),
+            ("spline", 7, 7),
             ("fusefss", 7, 7),
             ("sigma", 11, 11),
             ("wave", 8, 9),
@@ -2735,7 +2735,7 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
 
         for fss_prg in ("auto", "chacha12"):
             with prix.cfg.temp_override({}):
-                prix.cfg.load_config("fss")
+                prix.cfg.load_config("spline")
                 with prix.cfg.temp_override(
                     {
                         "mpc.fss_prg": fss_prg,
@@ -2768,7 +2768,7 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
         import prix.dealer as dealer
 
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config("fss")
+            prix.cfg.load_config("spline")
             r_online = prix.run(_parity_live_party, world_size=2, timeout=600)
 
             with prix.cfg.temp_override(

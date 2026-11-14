@@ -174,10 +174,10 @@ def row_sharded(mesh=None, axis=0, ndim=2):
 
 
 def head_sharded(mesh=None):
-    """Shards attention heads `(B, H, T, D_h)` along `'tp'`."""
-    return NamedSharding(
-        _resolve_mesh(mesh), PartitionSpec(None, "tp", None, None)
-    )
+    """Shards attention heads `(B, H, T, D_h)` along `'tp'` (and `'dp'`)."""
+    m = _resolve_mesh(mesh)
+    b_ax = "dp" if "dp" in m.axis_names else None
+    return NamedSharding(m, PartitionSpec(b_ax, "tp", None, None))
 
 
 def expert_sharded(mesh=None):

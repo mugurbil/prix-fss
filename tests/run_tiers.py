@@ -125,6 +125,7 @@ RULES = [
     ("examples/*", {"glue_models", "moe", "prix", "regressions"}),
     (".github/*", set()),
     ("Makefile", set()),
+    ("tests/conftest.py", set()),
     ("tests/run_tiers.py", set()),
 ]
 
@@ -261,6 +262,8 @@ def main(argv=None):
 
     env = dict(os.environ)
     env.setdefault("JAX_PLATFORMS", "cpu")
+    if env.get("JAX_PLATFORMS") == "cpu":
+        env.setdefault("CUDA_VISIBLE_DEVICES", "")
     # `import prix` caches compiled kernels in ~/.cache/prix/jax.
     env.setdefault("PRIX_SLOW_TESTS", "1" if args.tier == "full" else "0")
 

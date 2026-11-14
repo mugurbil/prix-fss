@@ -82,7 +82,7 @@ class TestTrainingConverges(unittest.TestCase):
         self.assertLess(losses[-1], 0.7 * losses[0], losses)
 
     def test_default_mode(self):
-        losses = _run(functools.partial(_train_party, "sgd", 15), mode="fss")
+        losses = _run(functools.partial(_train_party, "sgd", 15), mode="spline")
         self.assertLess(losses[-1], 0.6 * losses[0], losses)
 
     @unittest.skipIf(os.environ.get("PRIX_SLOW_TESTS", "1") == "0", "slow test")

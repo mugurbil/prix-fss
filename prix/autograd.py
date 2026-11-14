@@ -197,9 +197,11 @@ def _wrap(name, fn):
 
 def _backward(self, grad=None):
     """Accumulate d(self)/d(leaf) * grad into leaf `.grad` tensors."""
+    import jax
     import jax.numpy as jnp
 
     from prix.array import Array
+    from prix.sharding import shard_array
 
     if not self.requires_grad:
         raise RuntimeError("backward() on an Array that does not require grad")
@@ -242,6 +244,14 @@ def _backward(self, grad=None):
             for inp, gi in node.backward(node.ctx, g):
                 if gi is None or not getattr(inp, "requires_grad", False):
                     continue
+                if (
+                    isinstance(
+                        getattr(inp, "device", None),
+                        jax.sharding.NamedSharding,
+                    )
+                    and getattr(gi, "device", None) != inp.device
+                ):
+                    gi = shard_array(gi, inp.device)
                 k = id(inp)
                 grads[k] = gi if k not in grads else grads[k] + gi
             arr._node = None  # free the tape as we go (no retain_graph)

@@ -43,7 +43,7 @@ import prix
 import prix.dealer
 
 prix.cfg.load_config(
-    "fss"
+    "spline"
 )  # prng / fss_prg "auto": AES-128 or ChaCha12 (see Security)
 
 

@@ -21,6 +21,7 @@ import numpy as np
 import prix
 import prix.communicator as comm
 import prix.nn as nn
+from prix.sharding import batch_sharded
 from prix.sharding import col_sharded
 from prix.sharding import init_device_mesh
 from prix.sharding import replicated
@@ -79,7 +80,7 @@ def test_sharding_and_comm():
 
 
 def _worker_linear_and_ffn():
-    prix.set_mode("fss")
+    prix.set_mode("spline")
     tp = _available_tp_degree()
     mesh = init_device_mesh(tp_degree=tp)
 
@@ -133,7 +134,7 @@ def test_parallel_linear_and_ffn():
 
 
 def _worker_parallel_mha_and_moe():
-    prix.set_mode("fss")
+    prix.set_mode("spline")
     tp = _available_tp_degree()
     mesh = init_device_mesh(tp_degree=tp)
 
@@ -194,6 +195,107 @@ def _worker_parallel_mha_and_moe():
     }
 
 
+def _build_tiny_dp_classifier(rng_seed=11):
+    rng = np.random.default_rng(rng_seed)
+
+    class TinyClassifier(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.ln1 = nn.LayerNorm(8)
+            self.attn = nn.MultiheadAttention(embed_dim=8, num_heads=2)
+            self.ln2 = nn.LayerNorm(8)
+            self.fc1 = nn.Linear(8, 16)
+            self.fc2 = nn.Linear(16, 8)
+            self.head = nn.Linear(8, 4)
+
+        def forward(self, x):
+            x = x + self.attn(self.ln1(x))
+            x = x + self.fc2(self.fc1(self.ln2(x)).gelu())
+            return self.head(x.mean(dim=1))
+
+    mod = TinyClassifier()
+    for _, sub in mod.named_modules():
+        for pname, pval in list(sub._parameters.items()):
+            w = rng.standard_normal(pval.shape).astype(np.float32) * 0.2
+            if pname == "weight" and sub.__class__.__name__ == "LayerNorm":
+                w = np.ones(pval.shape, dtype=np.float32)
+            elif pname == "bias":
+                w = np.zeros(pval.shape, dtype=np.float32)
+            sub.set_parameter(pname, jnp.asarray(w))
+    return mod
+
+
+def _worker_dp_training(lora=False):
+    dp_max = _available_tp_degree()
+    rng = np.random.default_rng(99)
+    x_np = rng.standard_normal((4, 4, 8)).astype(np.float32) * 0.4
+    y_np = np.eye(4, dtype=np.float32)[np.array([0, 1, 2, 3])]
+
+    runs = {}
+    for dp in sorted({1, dp_max}):
+        mesh = init_device_mesh(tp_degree=1, dp_degree=dp)
+        mod = _build_tiny_dp_classifier(rng_seed=11)
+        if lora:
+            nn.inject_lora(
+                mod,
+                rank=2,
+                alpha=4.0,
+                target_names=(
+                    "q_proj",
+                    "k_proj",
+                    "v_proj",
+                    "out_proj",
+                    "fc1",
+                    "fc2",
+                ),
+            )
+            mod.to(replicated(mesh))
+            for sub in mod.modules():
+                if isinstance(sub, nn.LoRALinear):
+                    sub.make_private(src=1)
+            mod.head.make_private(src=1)
+        else:
+            mod.to(replicated(mesh))
+            mod.make_private(src=1)
+        mod.train()
+        trainable = [
+            p
+            for p in mod.parameters()
+            if isinstance(p, prix.Array) and p.requires_grad
+        ]
+        for p in mod.parameters():
+            if isinstance(p, prix.Array):
+                p.requires_grad = True
+        trainable = [p for p in mod.parameters() if isinstance(p, prix.Array)]
+        opt = prix.optim.SGD(trainable, lr=0.05)
+
+        comm.get().set_verbosity(True)
+        comm.get().reset_communication_stats()
+
+        x_sh = shard_array(prix.array(x_np, src=0), batch_sharded(mesh, ndim=3))
+        y_sh = shard_array(prix.array(y_np, src=0), batch_sharded(mesh, ndim=2))
+        logits = mod(x_sh)
+        diff = logits - y_sh
+        loss = (diff * diff).mean()
+        loss.backward()
+        grad_specs = [_sharding_spec(p.grad) for p in trainable]
+        grad_head = np.asarray(mod.head.weight.grad.reconstruct())
+        opt.step()
+        loss_val = float(np.asarray(loss.reconstruct()))
+        head_w = np.asarray(mod.head.weight.reconstruct())
+        runs[dp] = {
+            "rounds": int(comm.get().comm_rounds),
+            "bytes": int(comm.get().comm_bytes),
+            "loss": loss_val,
+            "grad_head": grad_head,
+            "head_w": head_w,
+            "x_spec": _sharding_spec(x_sh),
+            "logits_spec": _sharding_spec(logits),
+            "grad_specs": grad_specs,
+        }
+    return {"dp_max": dp_max, "runs": runs}
+
+
 class TestSharded(unittest.TestCase):
     def test_sharding_and_comm(self):
         res = prix.run(_worker_sharding_and_comm, world_size=2)
@@ -235,6 +337,52 @@ class TestSharded(unittest.TestCase):
                 _strip_trailing_none(res["q_heads_spec"]), (None, "tp")
             )
             self.assertEqual(_strip_trailing_none(res["w_gate_spec"]), ("tp",))
+
+    def test_data_parallel_training_parity_and_rounds(self):
+        for overrides in (
+            {},
+            {"mpc.fss_prg": "chacha12", "mpc.prng": "chacha12"},
+        ):
+            prix.cfg.load_config("spline")
+            with prix.cfg.temp_override(overrides):
+                res = prix.run(_worker_dp_training, False, world_size=2)
+            r1 = res["runs"][1]
+            self.assertTrue(np.isfinite(r1["loss"]))
+            if res["dp_max"] >= 2:
+                r2 = res["runs"][res["dp_max"]]
+                self.assertEqual(r2["x_spec"], ("dp", None, None))
+                self.assertEqual(r2["logits_spec"], ("dp", None))
+                for gs in r2["grad_specs"]:
+                    self.assertEqual(gs, ())
+                self.assertEqual(r1["rounds"], r2["rounds"])
+                self.assertEqual(r1["bytes"], r2["bytes"])
+                self.assertLess(abs(r1["loss"] - r2["loss"]), 5e-3)
+                self.assertLess(
+                    float(np.max(np.abs(r1["grad_head"] - r2["grad_head"]))),
+                    1e-2,
+                )
+                self.assertLess(
+                    float(np.max(np.abs(r1["head_w"] - r2["head_w"]))),
+                    5e-3,
+                )
+
+    def test_data_parallel_lora_training(self):
+        prix.cfg.load_config("spline")
+        with prix.cfg.temp_override(
+            {"mpc.fss_prg": "chacha12", "mpc.prng": "chacha12"}
+        ):
+            res = prix.run(_worker_dp_training, True, world_size=2)
+        r1 = res["runs"][1]
+        self.assertTrue(np.isfinite(r1["loss"]))
+        if res["dp_max"] >= 2:
+            r2 = res["runs"][res["dp_max"]]
+            self.assertEqual(r1["rounds"], r2["rounds"])
+            self.assertEqual(r1["bytes"], r2["bytes"])
+            self.assertLess(abs(r1["loss"] - r2["loss"]), 5e-3)
+            self.assertLess(
+                float(np.max(np.abs(r1["grad_head"] - r2["grad_head"]))),
+                1e-2,
+            )
 
 
 def test_parallel_mha_and_moe():
