@@ -53,19 +53,23 @@
 \lstdefinestyle{pythonstyle}{
     language=Python,
     backgroundcolor=\color{codebg},
-    basicstyle=\ttfamily\footnotesize,
+    basicstyle=\ttfamily\scriptsize,
     keywordstyle=\color{codekw}\bfseries,
+    morekeywords={with,as,True,False,None},
+    deletekeywords={print},
     commentstyle=\color{codecom}\itshape,
     stringstyle=\color{codestr},
     showstringspaces=false,
+    keepspaces=true,
+    columns=fixed,
     breaklines=true,
     frame=single,
     rulecolor=\color{black!15},
     numbers=none,
-    xleftmargin=4pt,
-    xrightmargin=4pt,
-    aboveskip=4pt,
-    belowskip=4pt
+    xleftmargin=3pt,
+    xrightmargin=3pt,
+    aboveskip=3pt,
+    belowskip=3pt
 }
 
 \newcommand{\share}[1]{\langle #1 \rangle}
@@ -165,6 +169,7 @@ PriX's \texttt{fss} preset removes both failure modes without spending more roun
     \item The inverse square root and the reciprocal are two-round spline gates whose pieces are chosen on the exact $2^{-f}$ grid, accurate to $10^{-5}$ relative error from one unit in the last place (ULP) up to $2^{16}$ (\S\ref{sec:power_gates}). A public per-layer prescale, calibrated on separate data, brings the largest variances into that range.
     \item Lookup tables, where used, store a line per bin fitted at two Chebyshev nodes, whose error and bias are second order in the bin width.
 \end{itemize}
+PriX exposes a PyTorch- and JAX-compatible Python API (Figure~\ref{fig:api}) that imports existing \texttt{torch.nn} or JAX/Flax models directly and switches protocol presets or offline/online dealers without changing model code.
 
 \paragraph{Contributions.}
 \begin{enumerate}
@@ -381,6 +386,15 @@ The truncation protocols also differ: \texttt{fss} uses $\mathsf{TruncPr}$ and \
 The controls \texttt{fss\_ars} (\texttt{fss} with $\Pi^{\text{ARS}}$) and \texttt{sigma\_egk} (\texttt{sigma} with $\mathsf{TruncPr}$) separate what the gates save from what the truncation saves (Table~\ref{tab:ablation}).
 Holding the runtime, ring, PRG, and transport fixed across presets in \S\ref{sec:eval_cost} (Table~\ref{tab:cost}) isolates the \emph{protocol} cost of each family; \S\ref{sec:eval_decomp} (Table~\ref{tab:decomp}) separately benchmarks the unmodified upstream C++, CUDA, and PyTorch artifacts against their matched PriX presets to measure the \emph{implementation} gap directly.
 
+\paragraph{Programming interface.}
+PriX exposes a PyTorch- and JAX-compatible Python surface over the shared substrate (Figure~\ref{fig:api}).
+\texttt{prix.Array} supports standard Python/NumPy tensor indexing, broadcasting, linear algebra, and reverse-mode autograd (\texttt{backward}, \texttt{prix.optim.SGD}/\texttt{Adam}) whose backward passes execute under whichever MPC preset is active; \texttt{prix.nn} mirrors \texttt{torch.nn} (\texttt{MultiheadAttention}, \texttt{LayerNorm}, \texttt{RMSNorm}, \texttt{MoE}).
+Modules accept plaintext NumPy or JAX arrays before \texttt{.make\_private(src=...)}---serving as an exact reference and letting \texttt{calibrate\_norm\_prescale} measure normalization shifts on public calibration data---and secret-shared \texttt{prix.Array}s afterward.
+Existing PyTorch~\cite{paszke2019pytorch} modules convert via \texttt{torch.fx} symbolic tracing (\texttt{from\_pytorch}, requiring no ONNX export or dummy input), and JAX, Flax, or Equinox \texttt{apply(params, x)} functions convert via \texttt{jax.make\_jaxpr} (\texttt{from\_jax}); unsupported operations raise \texttt{NotImplementedError} rather than silently opening shares.
+
+Unlike C++ or DSL frameworks~\cite{chandran2019ezpc,gupta2024sigma,keller2020mpspdz} that bind model code to one ring or per-head scalar loops, and unlike SecretFlow-SPU~\cite{ma2023spu}, which lowers static JAX programs into a separate MPC IR, PriX keeps share arithmetic inside JAX/XLA~\cite{bradbury2018jax} across CPU, GPU, and TPU.
+Relative to CrypTen's~\cite{knott2021crypten} PyTorch interface, PriX switches among all eight protocol presets via one \texttt{mode=} argument without touching model code, separates single-use offline preprocessing from online execution in two lines (\texttt{dealer.record}/\texttt{replay}), makes ownership and disclosure explicit (\texttt{.make\_private(src=...)}, \texttt{.reconstruct(dst=...)}), and enforces safe defaults at \texttt{prix.init}: \texttt{prix.run} launches a separate non-colluding online dealer process instead of CrypTen's trusted-first-party (\texttt{TFP}) provider (which caused SHAFT's exact recovery in \S\ref{sec:security}), negotiates cryptographic PRGs (AES-NI or ChaCha12), uses a pickle-free wire format, and rejects local share truncation and unopted-in simulated dealers.
+
 \paragraph{Compiled execution.}
 Between two communication rounds, a protocol performs many small local steps on every element.
 PriX compiles each such span into one XLA executable for the CPU or GPU at hand, and computes exact $\Zring$ matrix products on floating-point or INT8 matrix units by splitting operands into limbs and dropping the cross terms that vanish modulo $2^{64}$.
@@ -390,6 +404,72 @@ FSS trees are expanded with fixed-key AES-128 in Matyas--Meyer--Oseas mode via A
 The dealer runs as a separate process (online), ships pre-generated single-use bundles (offline), or is simulated by the parties for cost measurement only (every party can then derive the other's randomness).
 A regression test checks that rounds, online bytes and online computation are identical under all four modes.
 Products with static model weights use masked-weight correlations: the server opens $W - B$ once for a dealer mask $B$, and later products are local apart from the input's opening, so the dealer never sees the weights.
+
+\begin{figure*}[t]
+\centering
+\begin{minipage}[t]{0.488\textwidth}
+\begin{lstlisting}[style=pythonstyle]
+import jax, prix, prix.nn as nn
+
+def infer_torch(net, x_cal, x_in):
+    model = nn.from_pytorch(net)     # torch.fx
+    nn.calibrate_norm_prescale(model, x_cal)
+    model.make_private(src=1).eval() # server
+    pre = prix.dealer.record(        # offline
+        model, prix.zeros(*x_in.shape))
+    with prix.dealer.replay(pre):    # online
+        x = prix.array(x_in, src=0)  # client
+        return model(x).reconstruct(dst=0)
+
+def apply(p, x):
+    return jax.nn.gelu(x @ p["w"] + p["b"])
+
+def infer_jax(params, x0, x_in):   # Flax/JAX
+    m = nn.from_jax(apply, params, x0)
+    m = m.make_private(src=1)
+    x = prix.array(x_in, src=0)
+    return m(x).reconstruct(dst=0)
+
+for mode in ("fss", "sigma", "curl", "shaft"):
+    y = prix.run(infer_torch, net, x_cal, x_in,
+                 world_size=2, mode=mode)
+\end{lstlisting}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.488\textwidth}
+\begin{lstlisting}[style=pythonstyle]
+import prix, prix.nn as nn
+
+class Block(nn.Module):
+    def __init__(self, d=768, h=12, ffn=3072):
+        super().__init__()
+        self.attn = nn.MultiheadAttention(d, h)
+        self.ln1 = nn.LayerNorm(d)
+        self.ln2 = nn.LayerNorm(d)
+        self.ff = nn.Sequential(
+            nn.Linear(d, ffn), nn.GELU(),
+            nn.Linear(ffn, d))
+
+    def forward(self, x):
+        x = self.ln1(x + self.attn(x, x, x))
+        return self.ln2(x + self.ff(x))
+
+def train_step(x_b, y_b):
+    mlp = nn.Sequential(
+        nn.Linear(784, 128), nn.GELU(),
+        nn.Linear(128, 10)).make_private(src=1)
+    mlp.train()
+    opt = prix.optim.SGD(
+        mlp.parameters(), lr=0.1, momentum=0.9)
+    loss = nn.CrossEntropyLoss()(
+        mlp(prix.array(x_b, src=0)),
+        prix.array(y_b, src=0))
+    loss.backward(); opt.step()
+    return loss.reconstruct()
+\end{lstlisting}
+\end{minipage}
+\caption{Programming interface in PriX. \textbf{Left:} importing PyTorch (\texttt{from\_pytorch} via \texttt{torch.fx}) and JAX/Flax/Equinox (\texttt{from\_jax} via \texttt{jaxpr}) models, calibrating normalization prescales on plaintext data, separating single-use offline randomness from online evaluation (\texttt{dealer.record}/\texttt{replay}), revealing outputs only to the client (\texttt{dst=0}), and sweeping protocol presets via \texttt{mode=}. \textbf{Right:} authoring a Transformer block with \texttt{prix.nn} and running reverse-mode private training under the active MPC preset.}
+\label{fig:api}
+\end{figure*}
 
 \begin{table*}[t]
 \centering
@@ -650,8 +730,8 @@ We reported both issues to the authors with proof-of-concept scripts and patches
 \label{sec:related}
 %======================================================================
 \paragraph{MPC frameworks.}
-CrypTen~\cite{knott2021crypten} offers an eager PyTorch interface; EzPC~\cite{chandran2019ezpc}, CrypTFlow2~\cite{rathee2020cryptflow2} and SiRnn~\cite{rathee2021sirnn} compile to OT-based C++ protocols; MP-SPDZ~\cite{keller2020mpspdz} covers many security models; SecretFlow-SPU~\cite{ma2023spu}, which runs PUMA, compiles JAX programs to its own MPC IR.
-PriX keeps share arithmetic inside JAX/XLA.
+CrypTen~\cite{knott2021crypten} offers an eager PyTorch interface; EzPC~\cite{chandran2019ezpc}, CrypTFlow2~\cite{rathee2020cryptflow2} and SiRnn~\cite{rathee2021sirnn} compile to OT-based C++ protocols; MP-SPDZ~\cite{keller2020mpspdz} covers many security models; SecretFlow-SPU~\cite{ma2023spu}, which runs PUMA, lowers static JAX programs into a separate MPC IR.
+As detailed in \S\ref{sec:substrate}, PriX keeps share arithmetic inside JAX/XLA while preserving a PyTorch/JAX authoring surface and enforcing safe defaults across protocol presets.
 CryptGPU~\cite{tan2021cryptgpu}, Piranha~\cite{watson2022piranha}, Orca~\cite{jawalkar2024orca} and SIGMA~\cite{gupta2024sigma} implement GPU kernels by hand.
 
 \paragraph{Private transformer inference.}
