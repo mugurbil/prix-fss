@@ -272,6 +272,7 @@ RANDOMNESS_METHODS = (
             "generate_wave_key",
             "generate_gated_wave_key",
             "generate_spline_key",
+            "generate_dpf_embed_key",
         ]
     )
     | FUSED_RANDOMNESS_METHODS

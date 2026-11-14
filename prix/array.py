@@ -1163,14 +1163,17 @@ class Array(TensorOpsMixin):
             result.precision = out.precision
         return result
 
-    def evaluate_embed(self, embed):
-        """Evaluate a secret-shared embedding table lookup."""
-        result = self.clone()
-        result.share = _evaluate_embed(
-            result, embed.share, embed_obj=embed
-        ).share
-        result.precision = embed.precision
-        return result
+    def evaluate_embed(self, embed, method=None):
+        """Evaluate an embedding table lookup at secret-shared indices `self`.
+
+        Args:
+            embed: Embedding table `(vocab_size, embed_dim)`, either a
+                secret-shared `Array` or a public `jax.Array` / `np.ndarray`.
+            method: Lookup protocol (`None` / `"auto"` dispatches to `"fss"`
+                when 2-party FSS is active and `"arithmetic"` otherwise; or
+                explicit `"fss"` / `"arithmetic"`).
+        """
+        return _evaluate_embed(self, embed, method=method)
 
     def shuffle(self):
         """Randomly shuffle `self` along axis 0 with inverse permutation."""

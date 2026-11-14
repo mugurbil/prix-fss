@@ -1020,6 +1020,100 @@ def _aes128_grotto_parities_jax(
     )
 
 
+def _aes128_dpf_one_hot_gen_jax(alpha, k0_0, k1_0, nbits: int):
+    rest = alpha.shape
+    n = int(np.prod(rest)) if len(rest) > 0 else 1
+
+    def _cb(a_np, k0_np, k1_np):
+        lib = _require_aes()
+        a = _c_u64(a_np, (n,))
+        k0 = _c_u64(k0_np, (2, n))
+        k1 = _c_u64(k1_np, (2, n))
+        cw = np.empty((nbits, 2, n), dtype=np.uint64)
+        gcw = np.empty((n,), dtype=np.int64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        i64_p = ctypes.POINTER(ctypes.c_int64)
+        check_aes_rc(
+            lib.prix_aes128_dpf_one_hot_gen(
+                a.ctypes.data_as(u64_p),
+                k0.ctypes.data_as(u64_p),
+                k1.ctypes.data_as(u64_p),
+                cw.ctypes.data_as(u64_p),
+                gcw.ctypes.data_as(i64_p),
+                ctypes.c_size_t(n),
+                ctypes.c_int(nbits),
+            ),
+            "prix_aes128_dpf_one_hot_gen",
+        )
+        return (
+            cw.reshape((nbits, 2) + rest),
+            gcw.reshape(rest),
+        )
+
+    if not any(isinstance(v, jax.core.Tracer) for v in (alpha, k0_0, k1_0)):
+        return tuple(jnp.asarray(r) for r in _cb(alpha, k0_0, k1_0))
+    sh_cw = jax.ShapeDtypeStruct((nbits, 2) + rest, jnp.uint64)
+    sh_gcw = jax.ShapeDtypeStruct(rest, DATATYPE)
+    return jax.pure_callback(
+        _cb,
+        (sh_cw, sh_gcw),
+        alpha,
+        k0_0,
+        k1_0,
+        vmap_method="sequential",
+    )
+
+
+def _aes128_dpf_one_hot_eval_jax(
+    x_J, s_init, cw_all, g_cw, party_id: int, J: int, vocab_size: int
+):
+    n = int(x_J.size)
+    v = int(vocab_size)
+
+    def _cb(xj_np, s_np, cw_np, gcw_np, pid_np):
+        lib = _require_aes()
+        pid_i = int(np.asarray(pid_np).item())
+        xjc = _c_u64(xj_np, (n,))
+        sc = _c_u64(s_np, (2, n))
+        cwc = _c_u64(cw_np, (J, 2, n))
+        gcwc = _c_i64(gcw_np, (n,))
+        out = np.empty((n, v), dtype=np.int64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        i64_p = ctypes.POINTER(ctypes.c_int64)
+        check_aes_rc(
+            lib.prix_aes128_dpf_one_hot_eval(
+                xjc.ctypes.data_as(u64_p),
+                sc.ctypes.data_as(u64_p),
+                cwc.ctypes.data_as(u64_p),
+                gcwc.ctypes.data_as(i64_p),
+                out.ctypes.data_as(i64_p),
+                ctypes.c_size_t(n),
+                ctypes.c_int(pid_i),
+                ctypes.c_int(J),
+                ctypes.c_size_t(v),
+            ),
+            "prix_aes128_dpf_one_hot_eval",
+        )
+        return out
+
+    if not any(
+        isinstance(v_in, jax.core.Tracer)
+        for v_in in (x_J, s_init, cw_all, g_cw, party_id)
+    ):
+        return jnp.asarray(_cb(x_J, s_init, cw_all, g_cw, party_id))
+    sh_out = jax.ShapeDtypeStruct((n, v), DATATYPE)
+    return jax.pure_callback(
+        _cb,
+        sh_out,
+        x_J,
+        s_init,
+        cw_all,
+        g_cw,
+        jnp.asarray(party_id, dtype=jnp.int32),
+        vmap_method="sequential",
+    )
+
+
 def _prg2(seed, lanes: bool = True, barrier: bool = False):
     if _use_aes_fss():
         return _aes128_prg2_jax(seed)

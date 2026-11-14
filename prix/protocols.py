@@ -17,6 +17,7 @@ from prix.config import cfg
 from prix.dealer import get_dealer
 from prix.encoder import DATATYPE
 from prix.encoder import adapt_sharding
+from prix.encoder import encode
 from prix.encoder import replicated_device
 from prix.encoder import to_jax
 from prix.encoder import use_fused_kernels
@@ -948,37 +949,154 @@ def _evaluate_bior_lut(x, luts, scale, bias):
     return result
 
 
-def _evaluate_embed(x, embed_share, embed_obj=None):
-    """Evaluate an embedding lookup using secret-shared indices x."""
+def _resolve_embed_method(method):
+    """Return True if embedding lookup should use 2-party FSS DPF."""
+    if method is None:
+        m = "auto"
+    elif isinstance(method, str):
+        m = method.strip().lower()
+    else:
+        raise ValueError(
+            f"Unknown embedding method {method!r}; "
+            "expected 'auto', 'fss', or 'arithmetic'"
+        )
+    if m == "auto":
+        return comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
+    if m in ("fss", "dpf"):
+        return comm.fss_active(True)
+    if m in ("arithmetic", "one_hot", "beaver"):
+        return False
+    raise ValueError(
+        f"Unknown embedding method {method!r}; "
+        "expected 'auto', 'fss', or 'arithmetic'"
+    )
+
+
+def _unscale_embed_indices(x, use_fss: bool):
+    """Unscale fixed-point indices `x` (`precision > 0`) to `precision == 0`."""
+    if x.precision <= 0:
+        return x
+    from prix.array import Array
+
+    p = int(x.precision)
+    if x.nelement() == 0:
+        return Array.from_shares(
+            x.share, precision=0, device=x.device, ptype=x.ptype
+        )
+    if comm.get().get_world_size() == 1:
+        return Array.from_shares(
+            jax.lax.shift_right_arithmetic(x.share, jnp.int64(p)),
+            precision=0,
+            device=x.device,
+            ptype=x.ptype,
+        )
+    if use_fss:
+        from prix import fss
+
+        return fss.sigma_tr_trunc(x, p)
+    unscaled = x.egk_trunc_pr(62, p)
+    unscaled.precision = 0
+    return unscaled
+
+
+@jax.jit
+def _shift_one_hot_rows(one_hot_share, shift_amount):
+    size = one_hot_share.shape[1]
+    arange = jnp.arange(size, dtype=DATATYPE)
+    indices = (arange[None, :] - shift_amount[:, None]) % size
+    return jnp.take_along_axis(one_hot_share, indices, axis=1)
+
+
+def _evaluate_embed(
+    x, embed, embed_obj=None, method=None, return_one_hot=False
+):
+    """Evaluate an embedding lookup on secret-shared indices `x`.
+
+    Dispatches between 2-party FSS (BGI16 arithmetic-leaf DPF, `O(N log V)`
+    preprocessing) and `n`-party arithmetic one-hot Beaver lookup (`O(N V)`
+    preprocessing), supporting both secret-shared (`Array`) and public
+    (`jax.Array` / `np.ndarray`, 1 online round) embedding tables.
+    """
     from prix.array import Array
     from prix.array import IgnoreEncodings
+    from prix.array import Ptype
+
+    if embed_obj is not None and not isinstance(embed, Array):
+        table = embed_obj
+        if isinstance(table, Array):
+            table = table.clone()
+            table.share = embed
+    else:
+        table = embed
+
+    is_private_table = isinstance(table, Array)
+    embed_shape = table.size() if is_private_table else np.shape(table)
+    if len(embed_shape) != 2:
+        raise ValueError(
+            f"Embedding table must be 2-D (vocab_size, embed_dim), "
+            f"got shape {embed_shape}"
+        )
+    size = int(embed_shape[0])
+    embed_dim = int(embed_shape[1])
+    if size < 1:
+        raise ValueError(f"Embedding vocab_size must be >= 1, got {size}")
+
+    use_fss = _resolve_embed_method(method)
+    x_idx = _unscale_embed_indices(x, use_fss)
+    if use_fss:
+        from prix import fss
+
+        return fss.fss_embed(x_idx, table, return_one_hot=return_one_hot)
+
+    out_shape = x_idx.size() + (embed_dim,)
+    out_prec = (
+        table.precision if is_private_table else int(cfg.encoder.precision_bits)
+    )
+    if x_idx.nelement() == 0:
+        empty_out = Array.from_shares(
+            jnp.zeros(out_shape, dtype=DATATYPE),
+            precision=out_prec,
+            device=x_idx.device,
+            ptype=Ptype.arithmetic,
+        )
+        if return_one_hot:
+            empty_oh = Array.from_shares(
+                jnp.zeros((0, size), dtype=DATATYPE),
+                precision=0,
+                device=x_idx.device,
+                ptype=Ptype.arithmetic,
+            )
+            return empty_out, empty_oh
+        return empty_out
 
     dealer = get_dealer()
-    size = embed_share.shape[0]
-    shape = x.size() + (embed_share.shape[1],)
-    x_flat = x.flatten()
-
-    embed = Array.from_shares(embed_share, precision=0, device=x.device)
-    if embed_obj is not None and getattr(embed_obj, "_is_parameter", False):
-        embed._is_parameter = True
-        embed._plain_encoded = getattr(embed_obj, "_plain_encoded", None)
-        embed._wview = getattr(embed_obj, "_wview", None)
-        embed._w_src = getattr(embed_obj, "_w_src", 0)
+    x_flat = x_idx.flatten()
     r, one_hot_r = dealer.generate_one_hot(x_flat.size(), size, device=x.device)
 
     with IgnoreEncodings([x_flat, r]):
         z = x_flat - r
         shift_amount = z.reveal() % size
 
-    if shift_amount.ndim > 0 and shift_amount.size > 0:
-        arange = jnp.arange(size, dtype=DATATYPE)
-        indices = (arange[None, :] - shift_amount[:, None]) % size
-        one_hot_r = one_hot_r.gather(1, indices)
-        lookup = one_hot_r.matmul(embed)
+    oh_sh = _shift_one_hot_rows(one_hot_r.share, shift_amount.reshape(-1))
+    oh = Array.from_shares(
+        oh_sh, precision=0, device=x.device, ptype=Ptype.arithmetic
+    )
+    if is_private_table:
+        lookup = oh.matmul(table)
     else:
-        one_hot_r = one_hot_r.roll(int(shift_amount.item()))
-        lookup = one_hot_r.matmul(embed)
-    return lookup.reshape(shape)
+        embed_enc = encode(
+            table, precision=out_prec, device=replicated_device(x.device)
+        )
+        lookup = Array.from_shares(
+            _int64_matmul(oh_sh, embed_enc),
+            precision=out_prec,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+    out = lookup.reshape(out_shape)
+    if return_one_hot:
+        return out, oh
+    return out
 
 
 def _shuffle(x):

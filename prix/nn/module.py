@@ -793,12 +793,18 @@ class MultiheadAttention(Module):
 
 
 class Embedding(Module):
-    """Secret-shared embedding table evaluated via one-hot Beaver lookup."""
+    """Embedding table supporting 2-party FSS DPF and arithmetic lookups.
 
-    def __init__(self, vocab_size, embed_dim):
+    Supports both public (`emb = nn.Embedding(V, D)`, 1 online round on secret
+    indices) and secret-shared (`emb.make_private()`, 2 online rounds with
+    static-weight linear correlations) embedding tables.
+    """
+
+    def __init__(self, vocab_size, embed_dim, method=None):
         super().__init__()
         self.vocab_size = vocab_size
         self.embed_dim = embed_dim
+        self.method = method
         w = (
             jax.random.normal(
                 _next_init_key(), (vocab_size, embed_dim), dtype=jnp.float32
@@ -810,7 +816,7 @@ class Embedding(Module):
     def forward(self, x):
         """Looks up embeddings for indices `x`."""
         if isinstance(x, prix.Array):
-            return x.evaluate_embed(self.weight)
+            return x.evaluate_embed(self.weight, method=self.method)
         return self.weight[jnp.asarray(x, dtype=jnp.int64)]
 
 

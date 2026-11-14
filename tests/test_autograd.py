@@ -249,9 +249,16 @@ CASES = {
         [((6,), -2, 2)],
         3e-2,
     ),
+    "evaluate_embed": (
+        lambda w: prix.array(_EIDX, precision=0, src=1).evaluate_embed(w),
+        lambda w: w[_EIDX],
+        [((7, 5), -1, 1)],
+        1e-2,
+    ),
 }
 _T = np.eye(3, dtype=np.float32)[[0, 2, 1, 2]]
 _B = np.array([0, 1, 1, 0, 1, 0], dtype=np.float32)
+_EIDX = np.array([[2, 0, 2], [6, 2, 1]], dtype=np.int64)
 
 
 def _prix_ln(x, w, b):
@@ -331,6 +338,7 @@ NONLINEAR = [
     "pools",
     "cross_entropy",
     "bce_logits",
+    "evaluate_embed",
 ]
 LINEAR = [n for n in CASES if n not in NONLINEAR]
 
@@ -391,6 +399,18 @@ def _misc_party():
         res["inplace"] = False
     except RuntimeError:
         res["inplace"] = True
+    # Gradients with respect to discrete embedding indices are rejected.
+    idx_grad = prix.array(
+        np.array([0, 1], dtype=np.int64),
+        precision=0,
+        src=0,
+        requires_grad=True,
+    )
+    try:
+        idx_grad.evaluate_embed(np.ones((3, 2), dtype=np.float32))
+        res["embed_idx_grad"] = False
+    except NotImplementedError:
+        res["embed_idx_grad"] = True
     return res
 
 
@@ -404,6 +424,7 @@ class TestAutogradMisc(unittest.TestCase):
         np.testing.assert_allclose(r["detach"], [1.0, -2.0, 3.0], atol=1e-3)
         self.assertEqual(r["inference"], (True, False))
         self.assertTrue(r["inplace"])
+        self.assertTrue(r["embed_idx_grad"])
 
     def test_three_parties(self):
         with prix.cfg.temp_override({}):

@@ -1722,4 +1722,207 @@ int prix_aes128_spline_eval(const int64_t* x_hat, const int64_t* rho_sh, const u
     return 0;
 }
 
+// ------------------------------------------------------------------------------------------
+// Arithmetic full-domain DPF one-hot (Boyle-Gilboa-Ishai 2016) for FSS embedding lookup
+// ------------------------------------------------------------------------------------------
+
+int prix_aes128_dpf_one_hot_gen(const uint64_t* alpha, const uint64_t* k0_in, const uint64_t* k1_in,
+                                uint64_t* cw_out, int64_t* g_cw_out, size_t n, int nbits) {
+    if (nbits < 1 || nbits > 30) return -1;
+    if (n == 0) return 0;
+    if (!alpha || !k0_in || !k1_in || !cw_out || !g_cw_out) return -2;
+    __m128i rkL[11], rkR[11], rkV[11];
+    get_fss_round_keys(rkL, rkR, rkV);
+    const ptrdiff_t nb = (ptrdiff_t)((n + 3) / 4);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(g_prix_threads) if (nb >= PRIX_OMP_MIN_BATCHES && g_prix_threads > 1)
+#endif
+    for (ptrdiff_t b = 0; b < nb; ++b) {
+        size_t j0 = (size_t)b * 4;
+        uint64_t a[4], s_lo[8], s_hi[8], t[8];
+        for (int u = 0; u < 4; ++u) {
+            size_t j = clamp_idx(j0 + u, n);
+            a[u] = alpha[j];
+            s_lo[2 * u] = k0_in[j] & ~3ULL;
+            s_hi[2 * u] = k0_in[n + j];
+            s_lo[2 * u + 1] = k1_in[j] & ~3ULL;
+            s_hi[2 * u + 1] = k1_in[n + j];
+            t[2 * u] = 0ULL;
+            t[2 * u + 1] = 1ULL;
+        }
+        for (int lvl = 0; lvl < nbits; ++lvl) {
+            int shift = nbits - 1 - lvl;
+            __m128i x[8], yL[8], yR[8];
+            for (int v = 0; v < 8; ++v) x[v] = _mm_set_epi64x((long long)s_hi[v], (long long)s_lo[v]);
+            aes128_mmo8_same_key(x, rkL, yL);
+            aes128_mmo8_same_key(x, rkR, yR);
+            uint64_t* cw_lvl = cw_out + (size_t)lvl * 2 * n;
+            for (int u = 0; u < 4; ++u) {
+                const int p = 2 * u, q = 2 * u + 1;
+                uint64_t ai = (a[u] >> shift) & 1ULL;
+                uint64_t r0L_lo = lo64(yL[p]), r0L_hi = hi64(yL[p]), r0R_lo = lo64(yR[p]), r0R_hi = hi64(yR[p]);
+                uint64_t r1L_lo = lo64(yL[q]), r1L_hi = hi64(yL[q]), r1R_lo = lo64(yR[q]), r1R_hi = hi64(yR[q]);
+                uint64_t t0L = r0L_lo & 1ULL, t0R = r0R_lo & 1ULL, t1L = r1L_lo & 1ULL, t1R = r1R_lo & 1ULL;
+                uint64_t s_cw_lo = sel64(ai, r0L_lo ^ r1L_lo, r0R_lo ^ r1R_lo) & ~3ULL;
+                uint64_t s_cw_hi = sel64(ai, r0L_hi ^ r1L_hi, r0R_hi ^ r1R_hi);
+                uint64_t t_cw_L = t0L ^ t1L ^ ai ^ 1ULL;
+                uint64_t t_cw_R = t0R ^ t1R ^ ai;
+                if (j0 + u < n) {
+                    cw_lvl[j0 + u] = s_cw_lo | t_cw_L | (t_cw_R << 1);
+                    cw_lvl[n + j0 + u] = s_cw_hi;
+                }
+                uint64_t t_cw_keep = sel64(ai, t_cw_R, t_cw_L);
+                uint64_t m0 = 0ULL - t[p], m1 = 0ULL - t[q];
+                s_lo[p] = (sel64(ai, r0R_lo, r0L_lo) & ~3ULL) ^ (s_cw_lo & m0);
+                s_hi[p] = sel64(ai, r0R_hi, r0L_hi) ^ (s_cw_hi & m0);
+                s_lo[q] = (sel64(ai, r1R_lo, r1L_lo) & ~3ULL) ^ (s_cw_lo & m1);
+                s_hi[q] = sel64(ai, r1R_hi, r1L_hi) ^ (s_cw_hi & m1);
+                t[p] = sel64(ai, t0R, t0L) ^ (t[p] & t_cw_keep);
+                t[q] = sel64(ai, t1R, t1L) ^ (t[q] & t_cw_keep);
+            }
+        }
+        for (int u = 0; u < 4; ++u) {
+            if (j0 + u < n) {
+                const int p = 2 * u, q = 2 * u + 1;
+                uint64_t diff = 1ULL - s_hi[p] + s_hi[q];
+                uint64_t g = t[q] ? (0ULL - diff) : diff;
+                g_cw_out[j0 + u] = (int64_t)g;
+            }
+        }
+    }
+    return 0;
+}
+
+int prix_aes128_dpf_one_hot_eval(const uint64_t* x_J, const uint64_t* s_init, const uint64_t* cw_all,
+                                 const int64_t* g_cw, int64_t* out_i64, size_t n_elems, int party_id,
+                                 int J, size_t vocab_size) {
+    if (J < 1 || J > 30) return -1;
+    const size_t two_J = (size_t)1ULL << J;
+    if (vocab_size == 0 || vocab_size > two_J) return -1;
+    if (n_elems == 0) return 0;
+    if (!x_J || !s_init || !cw_all || !g_cw || !out_i64) return -2;
+    __m128i rkL[11], rkR[11], rkV[11];
+    get_fss_round_keys(rkL, rkR, rkV);
+    const size_t mask_J = two_J - 1;
+    const uint8_t t_init = (uint8_t)(party_id & 1);
+    const uint64_t* s0_lo_in = s_init;
+    const uint64_t* s0_hi_in = s_init + n_elems;
+    int failed = 0;
+
+#ifdef _OPENMP
+#pragma omp parallel num_threads(g_prix_threads) if (n_elems * two_J >= 4096 && n_elems >= 2 && g_prix_threads > 1)
+#endif
+    {
+        __m128i* tree_s = (__m128i*)malloc(two_J * sizeof(__m128i));
+        uint8_t* tree_t = (uint8_t*)malloc(two_J * sizeof(uint8_t));
+        uint64_t cw_lo_local[30];
+        uint64_t cw_hi_local[30];
+        int ok = tree_s && tree_t;
+        if (!ok) {
+#ifdef _OPENMP
+#pragma omp atomic write
+#endif
+            failed = 1;
+        }
+
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (ptrdiff_t jj = 0; jj < (ptrdiff_t)n_elems; ++jj) {
+            if (!ok) continue;
+            size_t j = (size_t)jj;
+            for (int lvl = 0; lvl < J; ++lvl) {
+                const uint64_t* cw_lvl = cw_all + (size_t)lvl * 2 * n_elems;
+                cw_lo_local[lvl] = cw_lvl[j];
+                cw_hi_local[lvl] = cw_lvl[n_elems + j];
+            }
+
+            tree_s[0] = _mm_set_epi64x((long long)s0_hi_in[j], (long long)(s0_lo_in[j] & ~3ULL));
+            tree_t[0] = t_init;
+            const __m128i mask_vec = _mm_set_epi64x(-1LL, (long long)(~3ULL));
+
+            for (int lvl = 0; lvl < J; ++lvl) {
+                size_t width = (size_t)1ULL << lvl;
+                uint64_t cw_lo = cw_lo_local[lvl];
+                uint64_t cw_hi = cw_hi_local[lvl];
+                __m128i cw_vec = _mm_set_epi64x((long long)cw_hi, (long long)(cw_lo & ~3ULL));
+                uint8_t t_cw_L = (uint8_t)(cw_lo & 1ULL);
+                uint8_t t_cw_R = (uint8_t)((cw_lo >> 1) & 1ULL);
+
+                if (lvl >= 3) {
+                    for (ptrdiff_t b = (ptrdiff_t)(width >> 3) - 1; b >= 0; --b) {
+                        size_t m0 = (size_t)b * 8;
+                        __m128i x[8], yL[8], yR[8];
+                        uint8_t t_in[8];
+                        for (int u = 0; u < 8; ++u) {
+                            x[u] = tree_s[m0 + (size_t)u];
+                            t_in[u] = tree_t[m0 + (size_t)u];
+                        }
+                        aes128_mmo8_same_key(x, rkL, yL);
+                        aes128_mmo8_same_key(x, rkR, yR);
+                        for (int u = 0; u < 8; ++u) {
+                            uint8_t tL = (uint8_t)(lo64(yL[u]) & 1ULL);
+                            uint8_t tR = (uint8_t)(lo64(yR[u]) & 1ULL);
+                            __m128i sL = _mm_and_si128(yL[u], mask_vec);
+                            __m128i sR = _mm_and_si128(yR[u], mask_vec);
+                            if (t_in[u]) {
+                                sL = _mm_xor_si128(sL, cw_vec);
+                                sR = _mm_xor_si128(sR, cw_vec);
+                                tL ^= t_cw_L;
+                                tR ^= t_cw_R;
+                            }
+                            size_t dst = 2 * (m0 + (size_t)u);
+                            tree_s[dst] = sL;
+                            tree_s[dst + 1] = sR;
+                            tree_t[dst] = tL;
+                            tree_t[dst + 1] = tR;
+                        }
+                    }
+                } else {
+                    for (ptrdiff_t m = (ptrdiff_t)width - 1; m >= 0; --m) {
+                        __m128i s_in = tree_s[m];
+                        uint8_t t_in = tree_t[m];
+                        __m128i yL, yR;
+                        aes128_mmo2(s_in, rkL, rkR, &yL, &yR);
+                        uint8_t tL = (uint8_t)(lo64(yL) & 1ULL);
+                        uint8_t tR = (uint8_t)(lo64(yR) & 1ULL);
+                        yL = _mm_and_si128(yL, mask_vec);
+                        yR = _mm_and_si128(yR, mask_vec);
+                        if (t_in) {
+                            yL = _mm_xor_si128(yL, cw_vec);
+                            yR = _mm_xor_si128(yR, cw_vec);
+                            tL ^= t_cw_L;
+                            tR ^= t_cw_R;
+                        }
+                        tree_s[2 * m] = yL;
+                        tree_s[2 * m + 1] = yR;
+                        tree_t[2 * m] = tL;
+                        tree_t[2 * m + 1] = tR;
+                    }
+                }
+            }
+
+            size_t xj = (size_t)(x_J[j] & mask_J);
+            uint64_t g_u = (uint64_t)g_cw[j];
+            int64_t* row = out_i64 + j * vocab_size;
+            if (party_id == 1) {
+                for (size_t i = 0; i < vocab_size; ++i) {
+                    size_t m = (i + xj) & mask_J;
+                    uint64_t val = hi64(tree_s[m]) + (tree_t[m] ? g_u : 0ULL);
+                    row[i] = (int64_t)(0ULL - val);
+                }
+            } else {
+                for (size_t i = 0; i < vocab_size; ++i) {
+                    size_t m = (i + xj) & mask_J;
+                    uint64_t val = hi64(tree_s[m]) + (tree_t[m] ? g_u : 0ULL);
+                    row[i] = (int64_t)val;
+                }
+            }
+        }
+        free(tree_s);
+        free(tree_t);
+    }
+    return failed ? -3 : 0;
+}
+
 #endif

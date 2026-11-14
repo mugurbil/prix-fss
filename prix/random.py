@@ -411,6 +411,14 @@ def _bind_aes(lib):
             ],
             ci,
         ),
+        "prix_aes128_dpf_one_hot_gen": (
+            [u64_p, u64_p, u64_p, u64_p, i64_p, sz, ci],
+            ci,
+        ),
+        "prix_aes128_dpf_one_hot_eval": (
+            [u64_p, u64_p, u64_p, i64_p, i64_p, sz, ci, ci, sz],
+            ci,
+        ),
     }
     for name, (argtypes, restype) in sigs.items():
         fn = getattr(

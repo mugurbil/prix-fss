@@ -69,6 +69,11 @@ from prix.fss.comparisons import fss_msb_eval_jit
 from prix.fss.comparisons import fss_msb_eval_multi_jit
 from prix.fss.comparisons import fss_relu
 from prix.fss.comparisons import get_fss_nbits
+from prix.fss.embedding import _tfp_dpf_embed_key_jit
+from prix.fss.embedding import dpf_one_hot_eval_jit
+from prix.fss.embedding import dpf_one_hot_gen_jit
+from prix.fss.embedding import embed_dpf_bits
+from prix.fss.embedding import fss_embed
 from prix.fss.primitives import _BIT_SHIFTS_U64
 from prix.fss.primitives import _CHACHA_ROUNDS_OK
 from prix.fss.primitives import _FSS_PRG_ALIASES
@@ -79,6 +84,8 @@ from prix.fss.primitives import _aes128_dcf_eval_arith_jax
 from prix.fss.primitives import _aes128_dcf_gen_arith_jax
 from prix.fss.primitives import _aes128_dpf_eval_lt_jax
 from prix.fss.primitives import _aes128_dpf_gen_jax
+from prix.fss.primitives import _aes128_dpf_one_hot_eval_jax
+from prix.fss.primitives import _aes128_dpf_one_hot_gen_jax
 from prix.fss.primitives import _aes128_grotto_parities_jax
 from prix.fss.primitives import _aes128_prg2_jax
 from prix.fss.primitives import _aes128_prg4_jax

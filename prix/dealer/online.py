@@ -938,6 +938,43 @@ class OnlineDealer(Dealer):
             outs = (r_sh, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf)
         return _place_tuple(outs, shape, device=device)
 
+    def generate_dpf_embed_key(self, size, J, device=None):
+        """Generate `J`-level arithmetic DPF embedding keys via dealer."""
+        if device is None:
+            device = self.device
+        generator = OnlineDealerClient.get().get_generator()
+        shape = tuple(size)
+        n = int(np.prod(shape)) if len(shape) > 0 else 1
+        j_i = int(J)
+        _acct_fss_key(n, dpf_levels=j_i, ring_elems=2)
+
+        r_sh = generate_random_ring_element((n,), generator=generator)
+        s_dpf_raw = generate_random_ring_element(
+            _seed_shape(n), generator=generator
+        )
+        s_dpf = _seed(s_dpf_raw)
+        if comm.get().get_rank() == 0:
+            cw_dpf_i64, g_cw = OnlineDealerClient.get().request(
+                "dpf_embed_key", None, shape, j_i
+            )
+            cw_dpf = jax.lax.bitcast_convert_type(
+                to_jax(cw_dpf_i64, dtype=DATATYPE), jnp.uint64
+            )
+            g_cw = to_jax(g_cw, dtype=DATATYPE)
+        else:
+            dealer_rank = comm.get().get_dealer_rank()
+            old_v = comm.get().is_verbose()
+            comm.get().set_verbosity(False)
+            try:
+                cw_dpf_i64, g_cw_np = comm.get().recv(src=dealer_rank)
+            finally:
+                comm.get().set_verbosity(old_v)
+            cw_dpf = jax.lax.bitcast_convert_type(
+                to_jax(cw_dpf_i64, dtype=DATATYPE), jnp.uint64
+            )
+            g_cw = to_jax(g_cw_np, dtype=DATATYPE)
+        return _place_tuple((r_sh, s_dpf, cw_dpf, g_cw), shape, device=device)
+
     @staticmethod
     def _init(device=None):
         OnlineDealerClient._init(device)
@@ -1089,6 +1126,7 @@ class OnlineDealerServer:
             "gated_wave_key",
             "spline_key",
             "sigma_tr_key",
+            "dpf_embed_key",
         }
     )
 
@@ -1756,3 +1794,26 @@ class OnlineDealerServer:
             msb_0 = msb_i64 - self._get_additive_prss((n,), remove_rank=True)
             return (cw_dcf_i64, v_cw_dcf, g_cw_dcf, r_hi_0, msb_0)
         return (cw_dcf_i64, v_cw_dcf, g_cw_dcf, r_hi_0)
+
+    def dpf_embed_key(self, shape, J):
+        """Generate `J`-level arithmetic DPF embedding keys on the dealer."""
+        from prix.fss import dpf_one_hot_gen_jit
+
+        shape = tuple(shape)
+        n = int(np.prod(shape)) if len(shape) > 0 else 1
+        j_i = int(J)
+        r_in = self._get_additive_prss((n,))
+        r_u = jax.lax.bitcast_convert_type(r_in, jnp.uint64)
+        s0_raw = generate_random_ring_element(
+            _seed_shape(n), generator=self.generators[0]
+        )
+        s1_raw = generate_random_ring_element(
+            _seed_shape(n), generator=self.generators[1]
+        )
+        k0 = _seed(s0_raw)
+        k1 = _seed(s1_raw)
+        alpha = r_u & jnp.uint64((1 << j_i) - 1)
+        cw_dpf, g_cw = dpf_one_hot_gen_jit(alpha, k0, k1, j_i)
+        cw_dpf_i64 = jax.lax.bitcast_convert_type(cw_dpf, DATATYPE)
+        comm.get().send((cw_dpf_i64, g_cw), 1)
+        return (cw_dpf_i64, g_cw)

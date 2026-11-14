@@ -37,7 +37,6 @@ NEW_METHODS = {}
 UNSUPPORTED = {
     "evaluate_lut",
     "evaluate_bior_lut",
-    "evaluate_embed",
     "shuffle",
     "unshuffle",
     "take",
@@ -478,6 +477,31 @@ def _norm_index(index):
 def _getitem_bwd(ctx, g):
     x, index = ctx.args[0], _norm_index(ctx.args[1])
     return [(x, _from_share(g, _zeros_share(_shape(x)).at[index].add(g.share)))]
+
+
+def _embed_forward(ctx, fn, x, embed, method=None):
+    if _is_array(x) and x.requires_grad:
+        raise NotImplementedError(
+            "Array.evaluate_embed does not support gradients with respect to "
+            "indices"
+        )
+    from prix.protocols import _evaluate_embed
+
+    out, oh = _evaluate_embed(x, embed, method=method, return_one_hot=True)
+    ctx.saved["oh"] = oh
+    return out
+
+
+@rule("evaluate_embed", forward=_embed_forward)
+def _embed_bwd(ctx, g):
+    embed = ctx.args[1]
+    if not (_is_array(embed) and embed.requires_grad):
+        return []
+    if g.nelement() == 0:
+        return [(embed, _from_share(embed, _zeros_share(_shape(embed))))]
+    oh = ctx.saved["oh"]
+    d = embed.size(1)
+    return [(embed, oh.t().matmul(g.reshape(-1, d)))]
 
 
 @rule("index_select")

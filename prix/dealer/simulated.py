@@ -895,3 +895,26 @@ class SimulatedDealer(Dealer):
             lanes,
         )
         return _place_tuple(outs, shape, device=device)
+
+    def generate_dpf_embed_key(self, size, J, device=None):
+        """Generate `J`-level arithmetic DPF embedding keys in TFP."""
+        import prix
+        from prix.fss import _tfp_dpf_embed_key_jit
+
+        if device is None:
+            device = self.device
+        shape = tuple(size)
+        n = int(np.prod(shape)) if len(shape) > 0 else 1
+        j_i = int(J)
+        is_rank0 = self.rank == 0
+        g_glob = prix.generators.get("global")
+        g0 = prix.generators.get("prev")
+        g1 = prix.generators.get("next")
+        s_glob, c_glob = g_glob.next_offset(5 * n)
+        s0, c0 = g0.next_offset(n)
+        s1, c1 = g1.next_offset(n)
+        _acct_fss_key(n, dpf_levels=j_i, ring_elems=2)
+        outs = _tfp_dpf_embed_key_jit(
+            c_glob, c0, c1, s_glob, s0, s1, shape, j_i, is_rank0
+        )
+        return _place_tuple(outs, shape, device=device)
