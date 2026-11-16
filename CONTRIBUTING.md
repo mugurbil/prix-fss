@@ -37,7 +37,7 @@ pip install -e ".[torch,test]"
 
 make test-changed                                                # tests relevant to your diff, as in PR CI
 make test-quick                                                  # every test file, without the slow matrices
-make test-full                                                   # everything, as CI requires before a release
+make test-full                                                   # everything, including the slow matrices
 python benchmarks/make_tables.py --check                         # generated numbers are up to date
 ```
 

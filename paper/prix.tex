@@ -1,51 +1,26 @@
-\PassOptionsToPackage{hyphens}{url}
-\documentclass[letterpaper,twocolumn,10pt]{article}
-\usepackage{usenix2019_v3}
-\usepackage{amsmath,amssymb,amsfonts,amsthm}
+\documentclass[sigconf,anonymous,review]{acmart}
+\usepackage{popets}
 \usepackage{booktabs}
 \usepackage{multirow}
-\usepackage{graphicx}
-\usepackage{xcolor}
-\usepackage{url}
-\usepackage{hyperref}
 \usepackage{listings}
 \usepackage{tikz}
 \usetikzlibrary{shapes.geometric, arrows.meta, positioning, fit, calc}
 
-\makeatletter
-\g@addto@macro{\UrlBreaks}{\UrlOrds\do\/\do-\do.\do_}
-\setlength{\@fptop}{0pt}
-\makeatother
+% Copyright
+\setcopyright{popets}
+\copyrightyear{YYYY}
 
-\newif\ifanon
-\anontrue % Set \anontrue for double-blind USENIX Security submission; \anonfalse for camera-ready/ePrint
-
-\hypersetup{
-    colorlinks=true,
-    linkcolor=blue!70!black,
-    citecolor=blue!70!black,
-    urlcolor=blue!70!black,
-    pdftitle={PriX: Private Machine Learning Accelerated with XLA},
-    pdfauthor={\ifanon Anonymous Authors\else Mehmet Ugurbil\fi}
-}
+% Issue info
+\acmYear{YYYY}
+\acmVolume{YYYY}
+\acmNumber{X}
+\acmDOI{XXXXXXX.XXXXXXX}
+\acmISBN{}
+\acmConference{Proceedings on Privacy Enhancing Technologies}
+\settopmatter{printacmref=false,printccs=false,printfolios=true}
 
 \definecolor{codebg}{rgb}{0.97,0.97,0.98}
 
-\newtheorem{lemma}{Lemma}
-\newtheorem{theorem}{Theorem}
-\newtheorem{proposition}{Proposition}
-
-\setlength{\textfloatsep}{4pt plus 1pt minus 1pt}
-\setlength{\floatsep}{4pt plus 1pt minus 1pt}
-\setlength{\intextsep}{4pt plus 1pt minus 1pt}
-\setlength{\dbltextfloatsep}{4pt plus 1pt minus 1pt}
-\setlength{\dblfloatsep}{4pt plus 1pt minus 1pt}
-\renewcommand{\topfraction}{0.95}
-\renewcommand{\bottomfraction}{0.95}
-\renewcommand{\textfraction}{0.05}
-\renewcommand{\floatpagefraction}{0.9}
-\renewcommand{\dbltopfraction}{0.95}
-\renewcommand{\dblfloatpagefraction}{0.9}
 \definecolor{codekw}{rgb}{0.1,0.2,0.7}
 \definecolor{codecom}{rgb}{0.35,0.45,0.35}
 \definecolor{codestr}{rgb}{0.65,0.15,0.15}
@@ -76,20 +51,6 @@
 \newcommand{\shareB}[1]{\langle #1 \rangle^{B}}
 \newcommand{\Zring}{\mathbb{Z}_{2^{64}}}
 
-\title{\textbf{PriX: Private Machine Learning Accelerated with XLA}}
-
-\ifanon
-\author{Anonymous Submission}
-\else
-\author{
-  Mehmet Ugurbil \\
-  \small Google \\
-  \small \texttt{mugurbil@gmail.com}
-}
-\fi
-
-\date{}
-
 % Result numbers: every number measured by a benchmark is a \res{Name} macro
 % defined in tables/numbers.tex (benchmarks/make_tables.py). A macro, table or
 % figure without current results renders as a red TBD.
@@ -105,9 +66,16 @@
 \IfFileExists{tables/numbers.tex}{\input{tables/numbers}}{}
 
 \begin{document}
-\emergencystretch=3em
 
-\maketitle
+\title[PriX: Private Machine Learning Accelerated with XLA]{PriX: Private Machine Learning Accelerated with XLA}
+
+\author{Mehmet Ugurbil}
+\affiliation{%
+  \institution{Google}
+  \country{USA}}
+\email{mugurbil@gmail.com}
+
+\renewcommand{\shortauthors}{Ugurbil}
 
 \begin{abstract}
 Private machine learning under secure multi-party computation (MPC) has split into incompatible silos: eager Python libraries incur severe per-operator dispatch and memory traffic between network rounds, while high-performance protocols ship in bespoke C++ or CUDA runtimes tied to one ring width, one hardware target, and inference-only execution.
@@ -117,9 +85,13 @@ We present \textbf{PriX}, an open-source framework and compiler architecture tha
 PriX fuses the local share arithmetic, lookup-table contractions, polynomial Horner recurrences, and carry-lookahead circuits between two network rounds into compiled XLA executables; evaluates bit-exact $\Zring$ matrix products on floating-point and INT8 matrix units via upper-triangular limb decompositions; expands function secret sharing (FSS) trees via pipelined AES-NI Matyas--Meyer--Oseas and ChaCha12 kernels; and enforces a non-colluding dealer architecture with masked-weight linear layers.
 Behind a single \texttt{mode=} switch, PriX unifies seven published MPC protocol families---FuseFSS, SIGMA, Wave, Curl, SHAFT, PUMA/Nimbus piecewise polynomials, and CrypTen---and composes every preset transparently with secret-shared reverse-mode autograd, LoRA fine-tuning, micro-batch communication--computation pipelining, and zero-extra-round intra-party XLA GSPMD tensor and data parallelism.
 
-Holding protocol mathematics identical (\texttt{mode="curl"}), PriX's compiled XLA execution achieves a \res{cpuLlmSpeedupGeomean}$\times$ geometric-mean speedup (up to \res{cpuLlmSpeedupMax}$\times$) over PyTorch Curl across five Transformer architectures on CPU and \res{cpuOpsSpeedupGeomean}$\times$ (up to \res{cpuOpsSpeedupMax}$\times$) across ten elementary MPC primitives.
+Holding protocol mathematics identical (\texttt{mode="curl"}), PriX's compiled online phase achieves a \res{cpuLlmSpeedupGeomean}$\times$ geometric-mean speedup (up to \res{cpuLlmSpeedupMax}$\times$) over PyTorch Curl, which generates its randomness inline (\res{SysDecompCurlImplCpuX}$\times$ on BERT-base when PriX does too), across five Transformer architectures on CPU and \res{cpuOpsSpeedupGeomean}$\times$ (up to \res{cpuOpsSpeedupMax}$\times$) across ten elementary MPC primitives.
 Benchmarked against unmodified upstream C++, CUDA, and PyTorch artifacts (SIGMA, FuseFSS, Curl, and SHAFT), PriX reduces end-to-end BERT-base rounds against official C++ SIGMA by \res{SysDecompSigmaImplRoundsX}$\times$ via batched 4D attention tensors while isolating protocol trade-offs across local, LAN, and WAN networks.
 \end{abstract}
+
+\keywords{secure multi-party computation, function secret sharing, private inference, private training, Transformers, compilers}
+
+\maketitle
 
 %======================================================================
 \section{Introduction}
@@ -127,6 +99,7 @@ Benchmarked against unmodified upstream C++, CUDA, and PyTorch artifacts (SIGMA,
 %======================================================================
 
 Secure multi-party computation (MPC) enables multiple distrusting parties to run machine learning inference and training over private inputs and private model weights without revealing their raw data to one another.
+A hospital, for example, can query a hosted clinical language model without disclosing patient notes to the provider, while the provider keeps its proprietary weights private from the hospital; the same guarantee lets several data holders fine-tune a shared model on records that none of them may export.
 Over the past five years, rapid cryptographic progress has produced a rich design space for private Transformers: distributed point and comparison function (DPF/DCF) lookup tables in SIGMA~\cite{gupta2024sigma} and Wave~\cite{reis2025wave}, fused interval comparisons in FuseFSS~\cite{fusefss2026}, wavelet-compressed one-hot tables in Curl~\cite{santos2024curl}, Fourier series and ODE-based softmax in SHAFT~\cite{kei2025shaft}, low-degree piecewise polynomials in PUMA~\cite{dong2023puma}, BumbleBee~\cite{lu2025bumblebee}, and Nimbus~\cite{li2024nimbus}, and limit/Newton iterations in CrypTen~\cite{knott2021crypten}.
 
 Despite this algorithmic progress, the systems landscape for private ML suffers from two structural bottlenecks:
@@ -235,6 +208,7 @@ Presets using probabilistic truncation $\mathsf{TruncPr}$~\cite{catrina2010secur
     \draw[arrow] (l3.south) -- (l4.north);
 \end{tikzpicture}%
 }
+\Description{Block diagram of four stacked layers: programming surface, multi-protocol engine, XLA-compiled local spans, and distributed runtime.}
 \caption{PriX four-layer architecture: (1) PyTorch/JAX-compatible programming interface, model converters, and secret-shared autograd; (2) seven published protocol presets sharing one fixed-point representation; (3) XLA-compiled local spans, exact limb GEMMs, and vectorized cryptographic PRGs; and (4) intra-party GSPMD sharding, micro-batch pipelining, non-colluding dealers, and pickle-free mTLS transports.}
 \label{fig:architecture}
 \end{figure*}
@@ -315,6 +289,7 @@ def train_step(x_b, y_b):
     return loss.reconstruct()
 \end{lstlisting}
 \end{minipage}
+\Description{Two Python code listings: model import and inference on the left, a Transformer block and a training step on the right.}
 \caption{Programming interface in PriX. \textbf{Left:} importing PyTorch (\texttt{from\_pytorch} via \texttt{torch.fx}) and JAX/Flax/Equinox (\texttt{from\_jax} via \texttt{jaxpr}) models, calibrating normalization prescales on plaintext data, separating single-use offline randomness from online evaluation (\texttt{dealer.record}/\texttt{replay}), revealing outputs only to the client (\texttt{dst=0}), and sweeping protocol presets via \texttt{mode=}. \textbf{Right:} authoring a Transformer block with \texttt{prix.nn} and running reverse-mode private training under the active MPC preset.}
 \label{fig:api}
 \end{figure*}
@@ -383,7 +358,7 @@ Single-host multiprocessing uses POSIX shared-memory ring buffers, while multi-h
 \textbf{Preset} & \textbf{Origin} & \textbf{Activations, Softmax \& Normalization} & \textbf{Trunc.\ / Cmp.\ / Parties} \\
 \midrule
 \texttt{fusefss} & FuseFSS~\cite{fusefss2026} & Degree-2 DMPF interval gates (GeLU, SiLU, $\exp$), log-spaced $x^{-1/2}, 1/x$ gates & $\Pi^{\text{ARS}}$ / DCF / $2$ \\
-\texttt{sigma} & SIGMA~\cite{gupta2024sigma} & Point-sampled DPF tables ($\Pi^{\text{TR}}$), 13-bit floating-point $x^{-1/2}$ LUT & $\Pi^{\text{ARS}}$ / DCF / $2$ \\
+\texttt{sigma} (default) & SIGMA~\cite{gupta2024sigma} & Point-sampled DPF tables ($\Pi^{\text{TR}}$), 13-bit floating-point $x^{-1/2}$ LUT & $\Pi^{\text{ARS}}$ / DCF / $2$ \\
 \texttt{wave} & Wave~\cite{reis2025wave} & $\text{bior}(5,3)$ wavelet tables, Grotto prefix-parity DPF + wrap DCF & $\mathsf{TruncPr}$ / DCF / $2$ \\
 \texttt{curl} & Curl~\cite{santos2024curl} & $\text{bior}(5,3)$ wavelet tables via one-hot masked rotations & $\mathsf{TruncPr}$ / GMW / $N \ge 2$ \\
 \texttt{shaft} & SHAFT~\cite{kei2025shaft} & Periodic Fourier series (GeLU, SiLU, $\tanh$), ODE softmax, Newton $x^{-1/2}$ & $\mathsf{TruncPr}$ / GMW / $N \ge 2$ \\
@@ -417,6 +392,10 @@ For $N \ge 2$ parties without FSS trees:
     \item \texttt{poly} implements the low-degree segmented polynomials of PUMA~\cite{dong2023puma}, BumbleBee~\cite{lu2025bumblebee}, and Nimbus~\cite{li2024nimbus}, evaluating interval indicator bits via batched 8-round Kogge--Stone carry-lookahead GMW circuits (A2B $\to$ 6 Boolean rounds $\to$ B2A; Appendix~\ref{app:kogge_stone}) and powers via Beaver multiplications.
     \item \texttt{crypten}~\cite{knott2021crypten} implements CrypTen's limit approximation $(1 + x/2^m)^{2^m}$ for $\exp$, Newton--Raphson iterations for $1/x$ and $x^{-1/2}$, and GMW ReLU/GeLU, upgraded from CrypTen's insecure local share shift to interactive $\mathsf{TruncPr}$.
 \end{itemize}
+
+\paragraph{Default preset.}
+With no \texttt{mode=} argument PriX runs \texttt{sigma}: its $\Pi^{\text{ARS}}$ truncation realizes the standard functionality (\S\ref{sec:security}), and its floating-point $x^{-1/2}$ table covers every positive input, so it needs no range assumption on LayerNorm variances.
+The other presets trade these properties for fewer rounds or smaller keys (Table~\ref{tab:sys_cost}).
 
 \paragraph{Interactive truncation enforcement.}
 Local share truncation ($\lfloor \share{x}_p / 2^f \rfloor$) introduces share-dependent carries that can fail catastrophically on large ring wraps and leak secret bits upon output reconstruction~\cite{mohassel2017secureml,gupta2024sigma}.
@@ -463,6 +442,12 @@ Orthogonally, along the \texttt{dp} mesh axis, each accelerator processes a loca
 \paragraph{Methodology and provenance.}
 CPU benchmarks run two party processes pinned to disjoint physical cores on an Intel Xeon workstation (2.20~GHz, AES-NI enabled) over loopback TCP; network scaling experiments add user-space traffic shaping for LAN ($0.2$~ms RTT, $10$~Gbit/s) and WAN ($40$~ms RTT, $100$~Mbit/s) links, and GPU experiments target NVIDIA Tesla T4 (16~GB, INT8 limb path) and NVIDIA A100-SXM4-40GB (FP64 Tensor Core limb path).
 Following standard MPC practice, each configuration executes one untimed warmup pass to populate the XLA compilation cache followed by 5--10 timed iterations with fresh single-use correlated randomness, reporting the median latency and mean absolute error (MAE) against 32-bit floating-point plaintext.
+\paragraph{Justification of synthetic and non-privacy datasets.}
+MPC protocols are data-oblivious: rounds, bytes, key sizes, and running time depend only on public tensor shapes, so we measure cost on synthetic inputs of the stated shapes.
+Accuracy does depend on the data distribution, so we measure it on activations of released checkpoints (Table~\ref{tab:real_weights}) in addition to synthetic blocks.
+We use MNIST only to compare secret-shared training with plaintext training and with CrypTen on a task both can run; it stands in for private training data and we draw no privacy conclusion from it.
+Transformer fine-tuning runs on a synthetic sequence-classification task for the same reason.
+
 Every table and macro in this paper is generated programmatically by \texttt{benchmarks/make\_tables.py}, which verifies commit hashes, resolved config digests, and cryptographic PRG tags from the recorded result JSONs (\texttt{docs/provenance.md}).
 
 \subsection{Isolating XLA Compilation: PriX vs.\ PyTorch Curl}
@@ -494,13 +479,14 @@ To measure the pure systems speedup of XLA span fusion, pruned limb GEMMs, and c
 \begin{figure*}[t]
 \centering
 \resfig{\textwidth}{fig3_crypten_speedup}
+\Description{Bar chart of PriX speedup over PyTorch Curl per model and primitive.}
 \caption{PriX online-phase speedup over PyTorch Curl at identical protocol mathematics (\texttt{curl} mode, geometric mean dashed).}
 \label{fig:crypten}
 \end{figure*}
 
 On Intel Xeon CPU, PriX outperforms PyTorch Curl in all \res{cpuNumFaster} of \res{cpuNumConfigs} benchmarked configurations:
 \begin{itemize}
-    \item \textbf{Transformer blocks:} PriX achieves a geometric-mean speedup of \textbf{\res{cpuLlmSpeedupGeomean}$\times$}, ranging from \res{cpuLlmSpeedupMin}$\times$ on \texttt{Llama-768} ($3{,}463\,\text{ms} \to \res{cpuPrixCurlLlama}\,\text{ms}$) and $4.06\times$ on \texttt{BertBase} ($3{,}553\,\text{ms} \to \res{cpuPrixCurlBertBase}\,\text{ms}$) up to \textbf{\res{cpuLlmSpeedupMax}$\times$} on \texttt{GPT2} ($4{,}838\,\text{ms} \to \res{cpuPrixCurlGPT}\,\text{ms}$).
+    \item \textbf{Transformer blocks:} PriX achieves a geometric-mean speedup of \textbf{\res{cpuLlmSpeedupGeomean}$\times$}, ranging from \res{cpuLlmSpeedupMin}$\times$ on \texttt{Llama-768} ($\res{cpuCryptenCurlLlama}\,\text{ms} \to \res{cpuPrixCurlLlama}\,\text{ms}$) and $\res{cpuSpCurlBertBase}\times$ on \texttt{BertBase} ($\res{cpuCryptenCurlBertBase}\,\text{ms} \to \res{cpuPrixCurlBertBase}\,\text{ms}$) up to \textbf{\res{cpuLlmSpeedupMax}$\times$} on \texttt{GPT2} ($\res{cpuCryptenCurlGPT}\,\text{ms} \to \res{cpuPrixCurlGPT}\,\text{ms}$).
     \item \textbf{Elementary primitives (Appendix~\ref{app:extra}, Table~\ref{tab:crypten_ops}):} PriX achieves a geometric-mean speedup of \textbf{\res{cpuOpsSpeedupGeomean}$\times$} (\res{cpuOpsSpeedupMin}$\times$--\res{cpuOpsSpeedupMax}$\times$), including $\res{cpuSpCurlMatMul}\times$ on private $128\times 128$ matrix multiplication (10 upper-triangular limbs vs.\ 16 eager PyTorch GEMMs), $\res{cpuSpCurlGeLU}\times$ on GeLU, $\res{cpuSpCurlSoftmax}\times$ on Softmax, and $\res{cpuSpCurlInvSqrt}\times$ on inverse square root, where XLA fuses multi-window shifts, GMW carry rounds, and wavelet gathers.
     \item \textbf{Inline randomness vs.\ online replay:} In Table~\ref{tab:crypten_llm}, PriX replays pre-recorded randomness while PyTorch Curl's \texttt{TFP} provider generates randomness inline; even when PriX generates correlated randomness inline on both parties (\S\ref{sec:eval_decomp}, Table~\ref{tab:sys_decomp}), PriX remains \res{SysDecompCurlImplCpuX}$\times$ faster on CPU and \res{SysDecompCurlImplGpuX}$\times$ faster on GPU.
 \end{itemize}
@@ -537,6 +523,7 @@ With compiler, ring ($\Zring, f{=}16$), PRG (AES-128 MMO), and dealer held const
 \begin{figure}[t]
 \centering
 \resfig{0.85\columnwidth}{fig_sys_tradeoff}
+\Description{Scatter plot of block mean absolute error against communication rounds for each preset, with marker area showing key size.}
 \caption{Block MAE vs.\ communication rounds across published protocol presets on BERT-base ($L = 128$); marker area is proportional to per-party offline key size.}
 \label{fig:sys_tradeoff}
 \end{figure}
@@ -578,13 +565,13 @@ Replacing PriX's 4-way pipelined C/AES-NI MMO kernel with software ChaCha12 slow
 
 \paragraph{End-to-end dealer preprocessing.}
 Table~\ref{tab:sys_dealer} measures the non-colluding dealer pipeline across \texttt{bert\_base} ($L=128$) and \texttt{gpt2\_64} ($L=64$).
-Masked-weight correlations keep one-time weight setup invariant at $57$~MB per block across every preset.
+Masked-weight correlations make the one-time weight setup the same size for every preset (Setup column).
 Because single-use correlations must be generated and transmitted per query, offline material trades off directly against online rounds: on \texttt{bert\_base}, \texttt{curl} generates a block bundle in \res{BertBaseCurlBlockOfflineS}~s (\res{BertBaseCurlShippedMB}~MB shipped) vs.\ \res{BertBaseWaveBlockOfflineS}~s (\res{BertBaseWaveShippedMB}~MB) for \texttt{wave}, \res{BertBaseFusefssBlockOfflineS}~s (\res{BertBaseFusefssShippedMB}~MB) for \texttt{fusefss}, and \res{BertBaseSigmaBlockOfflineS}~s (\res{BertBaseSigmaShippedMB}~MB) for \texttt{sigma}.
 
 \subsection{Training, Pipelining, and Multi-Accelerator Scaling}
 \label{sec:eval_scaling}
 \paragraph{Secret-shared training and LoRA fine-tuning.}
-Table~\ref{tab:training} evaluates end-to-end 2PC SGD training over 3 epochs on MNIST across logistic regression, a 3-layer MLP, and convolutional LeNet-5 (\texttt{Conv2d} + average pooling + linear layers), matching 32-bit floating-point plaintext test accuracy within $0.06$ percentage points while outperforming CrypTen training steps.
+Table~\ref{tab:training} evaluates end-to-end 2PC SGD training over 3 epochs on MNIST across logistic regression, a 3-layer MLP, and convolutional LeNet-5 (\texttt{Conv2d} + average pooling + linear layers), reporting test accuracy against 32-bit floating-point plaintext training and step time against CrypTen.
 For Transformer fine-tuning on \res{FtModel} (Appendix~\ref{app:extra}, Table~\ref{tab:sys_training_finetune}), private LoRA under \texttt{sigma} and \texttt{crypten} reaches \res{FtSigmaLoraAcc}\% and \res{FtCryptenLoraAcc}\% accuracy while freezing base weights reduces per-step online Beaver traffic by \res{FtSigmaLoraVsFullOnlineX}$\times$ and reaches \res{FtSigmaLoraTokMin}~tok/min (\res{FtSigmaLoraPipeX}$\times$ speedup from micro-batch pipelining).
 
 \begin{table}[t]
@@ -653,23 +640,31 @@ Hybrid HE--MPC two-party frameworks~\cite{juvekar2018gazelle,huang2022cheetah,ha
 PriX demonstrates that private machine learning need not choose between programmable Python interfaces and compiled accelerator performance.
 By expressing secret-shared arithmetic, FSS tree traversals, and carry-lookahead circuits as fused XLA spans backed by exact upper-triangular limb GEMMs and pipelined AES-NI/ChaCha12 PRGs, PriX accelerates published protocols by \res{cpuLlmSpeedupGeomean}$\times$ over eager PyTorch MPC, unifies seven protocol families on a single auditable substrate, and scales private inference and LoRA fine-tuning across pipelined networks and multi-accelerator GSPMD meshes.
 
-%======================================================================
-\section*{Ethics Considerations}
-%======================================================================
-All experiments evaluate publicly released model checkpoints on standard public benchmarks (MNIST, GLUE, WikiText-2, and COCO); no human-subjects or private user data was collected or processed.
-
-%======================================================================
-\section*{Open Science}
-%======================================================================
-PriX, all seven protocol presets, PyTorch/JAX converters, multi-device GSPMD sharding modules, benchmark drivers, and provenance-verified result files are released as open source under the MIT license.
-
-{\sloppy
-\bibliographystyle{plain}
-\bibliography{references}
-}
-
-\clearpage
+% End of the main body (12-page limit). Acknowledgements, Ethical
+% Considerations, Open Science, AI Use, References and the Appendix follow.
 \appendix
+
+\begin{ethics}
+This work studies cryptographic protocols and systems for computing on private data; it involves no human subjects, user studies, or collection of personal data, and was therefore not submitted to an external ethics panel such as an IRB.
+All experiments use synthetic inputs, publicly released model checkpoints, and public data (MNIST, a fixed English passage, and one COCO image).
+The external artifacts we benchmark are public open-source releases, run unmodified at the commits we cite.
+PriX provides semi-honest security with a non-colluding dealer; we state this limit (\S\ref{sec:limitations}) so that practitioners do not deploy it against stronger adversaries.
+\end{ethics}
+
+\begin{openscience}
+PriX, all seven protocol presets, the PyTorch/JAX converters, the multi-device GSPMD sharding modules, the benchmark drivers, the scripts that build and run the external baselines, and the provenance-verified result files that generate every table and number in this paper will be released as open source under the MIT license upon acceptance.
+% TODO(author): add the anonymized artifact link (e.g. anonymous.4open.science) before submission.
+\end{openscience}
+
+\begin{ai}
+% TODO(author): confirm that this statement matches your actual use before submission.
+AI-based tools were used in the development of the artifact (code, tests, and benchmark drivers), to draft and edit parts of the text, to search for related work, and for pre-submission review.
+No figures were generated with AI-based tools.
+We have manually verified and are responsible for the accuracy, originality, and integrity of the output of all AI-based tools.
+\end{ai}
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
 
 %======================================================================
 \section{Cryptographic Primitives}

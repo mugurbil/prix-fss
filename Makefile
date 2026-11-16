@@ -20,7 +20,7 @@ test test-changed:
 test-quick:
 	$(PYTHON) tests/run_tiers.py quick
 
-# everything, slow matrices included: what CI requires before publishing to PyPI
+# everything, slow matrices included
 test-full:
 	$(PYTHON) tests/run_tiers.py full
 
@@ -43,4 +43,4 @@ studies:
 	PY=$(PYTHON) bash benchmarks/run_studies.sh $(STAGES)
 
 paper:
-	cd paper && pdflatex -interaction=nonstopmode prix.tex && bibtex prix && pdflatex -interaction=nonstopmode prix.tex && pdflatex -interaction=nonstopmode prix.tex && rm -f prix.aux prix.blg prix.out prix.log
+	cd paper && pdflatex -interaction=nonstopmode prix.tex && bibtex prix && pdflatex -interaction=nonstopmode prix.tex && pdflatex -interaction=nonstopmode prix.tex && rm -f prix.aux prix.blg prix.out prix.log comment.cut

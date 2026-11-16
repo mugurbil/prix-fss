@@ -3,7 +3,7 @@
 
     changed   ALWAYS + files relevant to the diff against --base, slow off
     quick     every file, slow tests off
-    full      every file, slow tests on (release gate before PyPI publish)
+    full      every file, slow tests on
 
 The selection is fail-safe: a path no rule knows, or a base git cannot diff
 against, selects every file. A file that exceeds --timeout is killed and

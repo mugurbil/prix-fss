@@ -10,12 +10,12 @@ Already have code? See the migration guides for [PyTorch](migrate_pytorch.md), [
 ## 1. Installation
 
 ```bash
-pip install prix-jax
+git clone https://github.com/mugurbil/prix.git && cd prix && pip install -e .
 ```
 
 For CUDA 12 GPU acceleration on Linux / Google Colab:
 ```bash
-pip install -U "jax[cuda12]" prix-jax
+pip install -U "jax[cuda12]"
 ```
 
 Compiled kernels are cached in `~/.cache/prix/jax` (`$PRIX_CACHE_DIR/jax` if set, or `JAX_COMPILATION_CACHE_DIR`), so the first run of a mode compiles and later runs start in seconds. `PRIX_COMPILATION_CACHE=0` turns the cache off.

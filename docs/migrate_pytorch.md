@@ -3,7 +3,7 @@
 `prix.nn.from_pytorch` converts a `torch.nn.Module`, weights included, into a PriX module that runs under MPC. You can also write models directly with `prix.nn`, whose API follows `torch.nn`. New to PriX? Start with the [Quickstart](quickstart.md).
 
 ```bash
-pip install prix-jax torch
+git clone https://github.com/mugurbil/prix.git && cd prix && pip install -e ".[torch]"
 ```
 
 ## Convert a model

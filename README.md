@@ -1,6 +1,5 @@
 <p align="center"><img width="35%" src="https://raw.githubusercontent.com/mugurbil/prix/main/prix.png" alt="PriX logo" /></p>
 
-[![PyPI version](https://img.shields.io/pypi/v/prix-jax.svg)](https://pypi.org/project/prix-jax/)
 [![Tests](https://github.com/mugurbil/prix/actions/workflows/tests.yml/badge.svg)](https://github.com/mugurbil/prix/actions/workflows/tests.yml)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/mugurbil/prix/blob/main/examples/01_quickstart_mpc_basics.ipynb)
 [![GitHub license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/mugurbil/prix/blob/main/LICENSE)
@@ -42,11 +41,6 @@ if __name__ == "__main__":  # prix.run spawns processes that re-import this file
 
 ## Installation
 
-From PyPI:
-```bash
-pip install prix-jax
-```
-From source:
 ```bash
 git clone https://github.com/mugurbil/prix.git && cd prix && pip install -e .
 ```

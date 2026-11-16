@@ -4,12 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-  # The publish workflow calls this with the default tier: nothing reaches PyPI without the full suite.
-  workflow_call:
-    inputs:
-      tier:
-        type: string
-        default: full
   workflow_dispatch:
     inputs:
       tier:
@@ -68,7 +62,7 @@ jobs:
         if: matrix.python-version == '3.12'
         run: |
           python -m build --wheel
-          python -m pip uninstall -y prix-jax
+          python -m pip uninstall -y prix
           python -m pip install dist/*.whl
           cd /tmp && python -c "import prix; from prix.config.config import PrixConfig; assert len(PrixConfig._PRESET_FILES) >= 10; assert [prix.set_mode(m).mpc.dealer for m in PrixConfig._PRESET_FILES]"
           cd /tmp && python -c "import prix.random as r; assert r._get_aes_lib(), r._AES_ERROR"
