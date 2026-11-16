@@ -31,7 +31,7 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 | `prix/launcher.py` | `prix.run` / `run_multiprocess`: spawns parties and dealer; start method, core pinning, device planning |
 | `prix/array.py`, `prix/tensor_ops.py`, `prix/protocols.py`, `prix/circuit.py` | `prix.Array`: secret-shared tensor, tensor views/reductions, arithmetic ring protocols/truncation, and binary/A2B/B2A circuits |
 | `prix/approximations/`, `prix/luts.py` | Nonlinearities (`dispatch`, `elementary`, `activations`, `reductions`) dispatched on `cfg.functions.<fn>.method`; table construction |
-| `prix/fss/` | DPF/DCF protocols (`primitives`, `comparisons`, `truncation`, `wave`): SIGMA comparisons and truncation, Wave LUTs |
+| `prix/fss/` | DPF/DCF protocols (`primitives`, `comparisons`, `truncation`, `wave`, `fusefss`): SIGMA comparisons and truncation, Wave LUTs, FuseFSS DMPF gates |
 | `prix/dealer/` | Correlated randomness (`base`, `kernels`, `simulated`, `online`, `bundles`, `offline`): `Dealer`, `OnlineDealerServer`/`Client`, `SimulatedDealer`, `OfflineDealerServer`, `Job`, `Trace`/`Bundle`, interceptors, weight registry |
 | `prix/ring.py` | 64-bit fixed-point ring matmul kernels (int8-digit exact matmul for TPU/GPU) |
 | `prix/random.py`, `prix/csrc/aes_prng.c` | PRGs (AES-NI, ChaCha, SipHash); the C library is compiled on first use, so `gcc` is needed for AES |
@@ -42,9 +42,9 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 | `prix/security.py` | Transcript audit and Beaver sacrifice check (debug only) |
 | `prix/config/` | Preset YAML files and the config loader |
 | `benchmarks/` | Study drivers, `provenance.py`, `make_tables.py`, committed `results/` |
-| `baselines/` | External comparisons (SIGMA, SPU/PUMA, SHAFT); see its README |
+| `baselines/` | External comparisons (SIGMA, FuseFSS, SPU/PUMA, SHAFT); see its README |
 | `examples/` | Colab notebooks; `examples/llms/models/` is the model zoo and HF weight loading |
-| `paper/` | LaTeX paper; `paper/tables/` is generated |
+| `paper/` | Companion LaTeX paper (`prix.tex`); `paper/tables/` is generated |
 
 ## How a computation runs
 
@@ -56,8 +56,8 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 
 ## Configuration
 
-- Each preset is deep-merged onto `default.yaml`, which holds every key's base value and is not a mode; names map to files in `PrixConfig._PRESET_FILES`, and no mode means `spline` (`PrixConfig.DEFAULT_MODE`). `sigma`, `curl`, `wave`, `shaft` and `crypten` hold PriX's settings for each protocol family, with interactive truncation; `spline` is PriX's own. Presets without FSS compare with the GMW circuit (`prix.circuit`). `puma` and the paper configurations are variants in `benchmarks/variants_ablation.py`, and HE linear layers are the `mpc.he_linear` switch, not presets.
-- A new preset needs a `_PRESET_FILES` entry, a file in `prix/config/`, and an entry in every mode list that `tests/test_numerics.py::TestPresetLists` checks. First-order table methods are distinct: `spline_lut*` (`lut_size_bits`) builds per-bin Chebyshev-node minimax lines, while `bior*` (`bior_size_bits`) builds PyWavelets `bior2.2` (`bior(5,3)`) wavelet coefficients.
+- Each preset is deep-merged onto `default.yaml`, which holds every key's base value and is not a mode; names map to files in `PrixConfig._PRESET_FILES`, and no mode means `sigma` (`PrixConfig.DEFAULT_MODE`). `sigma`, `fusefss`, `wave`, `curl`, `poly`, `shaft` and `crypten` hold PriX's settings for each published protocol family, with interactive truncation. Presets without FSS compare with the GMW circuit (`prix.circuit`). `puma` and `sigma_paper` are variants in `benchmarks/variants_ablation.py`, and HE linear layers are the `mpc.he_linear` switch, not presets.
+- A new preset needs a `_PRESET_FILES` entry, a file in `prix/config/`, and an entry in every mode list that `tests/test_numerics.py::TestPresetLists` checks. Lookup table methods include `haar` (0th-order point-sampled tables) and `bior*` (`bior_size_bits`, PyWavelets `bior2.2` / `bior(5,3)` wavelet coefficients).
 - A preset holds only its mode's `encoder` settings, methods, the parameters those methods read (even when equal to the default) and `mpc` protocol settings; `tests/test_numerics.py` enforces this with a method-to-keys table, which a new method must extend. Other values come from `default.yaml`, so an override that switches `method` on a preset must also set that method's sizes.
 - A new config key belongs in `docs/modes_and_configuration.md`. In a session, `set_mode` deliberately keeps `dealer` and `simulated_dealer`.
 

@@ -42,7 +42,7 @@ local,lan,wan`) use `prix.run(network=...)` (the TCP transport's emulation),
 which applies to the dealer's transfer and the online phase alike.
 
 Usage:
-  python benchmarks/benchmark_dealer.py --modes spline,sigma \
+  python benchmarks/benchmark_dealer.py --modes fusefss,sigma \
     --models bert_base --n 3
 """
 
@@ -65,7 +65,6 @@ sys.path.insert(0, HERE)
 import prix  # noqa: E402
 
 MODES = {  # key: (preset, overrides)
-    "spline": ("spline", {}),
     "fusefss": ("fusefss", {}),
     "sigma": ("sigma", {}),
     "wave": (
@@ -209,9 +208,7 @@ def main():
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    ap.add_argument(
-        "--modes", default="spline,fusefss,sigma,wave,curl,shaft,crypten"
-    )
+    ap.add_argument("--modes", default="fusefss,sigma,wave,curl,shaft,crypten")
     ap.add_argument("--models", default="bert_base,gpt2_64")
     ap.add_argument(
         "--n",

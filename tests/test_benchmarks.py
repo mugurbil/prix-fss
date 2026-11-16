@@ -115,12 +115,12 @@ def test_fss_cli_prg_choices_and_defaults():
     import benchmark_fss_modes as b
 
     a = b.parse_args(
-        ["--fss-prg", "aes128", "--prng", "aes128", "--modes", "spline"]
+        ["--fss-prg", "aes128", "--prng", "aes128", "--modes", "fusefss"]
     )
     assert (
         a.fss_prg == "aes128"
         and a.prng == "aes128"
-        and a.variants == ["spline"]
+        and a.variants == ["fusefss"]
     )
     assert b.parse_args(["--fss-prg", "auto"]).fss_prg == "auto"
     assert (
@@ -238,22 +238,24 @@ def test_fss_variant_registry_and_apply_variant():
     from prix.config import cfg
 
     keys = b.all_variant_keys()
-    assert {"spline", "sigma", "table_lutonly", "poly", "wave"} <= set(keys)
+    assert {"fusefss", "sigma", "sigma_paper", "puma", "poly", "wave"} <= set(
+        keys
+    )
     try:
         b.apply_variant(
-            "table_haar",
+            "sigma_paper",
             fss_prg="chacha",
             fss_prg_rounds=20,
             prng="siphash24",
         )
-        assert cfg.functions.inv_sqrt.method == "haar_scaled"
+        assert cfg.encoder.precision_bits == 12 and cfg.mpc.fss_bits == 50
         assert (
             cfg.mpc.fss_prg == "chacha"
             and cfg.mpc.fss_prg_rounds == 20
             and cfg.mpc.prng == "siphash24"
         )
     finally:
-        cfg.set_mode("spline")
+        cfg.set_mode("sigma")
         from prix.random import sync_prng_mode
 
         sync_prng_mode()
@@ -266,76 +268,6 @@ def test_real_weights_latency_floor_and_cli():
     assert rw.latency_floor(100)["lan"] == pytest.approx(
         0.02
     )  # LAN = 0.1 ms one-way (0.2 ms RTT)
-
-
-def _resolved(mode, overrides=None):
-    import provenance
-
-    from prix.config.config import PrixConfig
-
-    c = PrixConfig()
-    c.set_mode(mode)
-    for k, v in (overrides or {}).items():
-        setattr(c, k, v)
-    return provenance.resolved_cfg(c)
-
-
-def test_attribution_labels_derived_from_live_config():
-    import real_weights_attribution as ra
-
-    # each "range-extended LayerNorm" case changes ONE function
-    for mode in ("sigma", "curl", "shaft", "crypten"):
-        case = ra.annotate(
-            {"_env": {"cfg": _resolved(mode, ra.EXT_LN)}}, _resolved(mode)
-        )
-        assert case["changed_groups"] == ["functions.inv_sqrt"], (
-            mode,
-            case["changed_groups"],
-        )
-        assert not case["multi_change"] and "haar_scaled" in case["label_live"]
-    # the dropped extra override was a no-op for shaft/crypten
-    for mode in ("shaft", "crypten"):
-        case = ra.annotate(
-            {"_env": {"cfg": _resolved(mode, {"encoder.lut_indexing": "egk"})}},
-            _resolved(mode),
-        )
-        assert case["noop"]
-    scaled = {"functions.inv_sqrt.method": "spline_lut_scaled"}
-    both = ra.annotate(
-        {
-            "_env": {
-                "cfg": _resolved(
-                    "spline", {**scaled, **ra.WIDE_CMP, **ra.WIDE_LN}
-                )
-            }
-        },
-        _resolved("spline", scaled),
-    )
-    assert both["multi_change"]
-    # every declared case is a single change against its preset, except combos
-    for (_, variant), tries in {
-        **ra.CASES,
-        **ra.GEMMA_CASES,
-    }.items():
-        import benchmark_fss_modes as b
-
-        mode, lut, trunc, _ = b.variant_spec(variant)
-        base_ov = {
-            **({"encoder.lut_indexing": lut} if lut else {}),
-            **({"encoder.truncation": trunc} if trunc else {}),
-            **b.EXTRA_OVERRIDES.get(variant, {}),
-        }
-        base = _resolved(mode, base_ov)
-        for label, ov in tries.items():
-            case = ra.annotate(
-                {"_env": {"cfg": _resolved(mode, {**base_ov, **ov})}}, base
-            )
-            assert case["multi_change"] == label.startswith("both"), (
-                variant,
-                label,
-                case["changed_groups"],
-            )
-            assert not case["noop"], (variant, label)
 
 
 # ---- make_tables provenance guard (lead) ----
@@ -355,7 +287,7 @@ def _prg_result(tag, eff, commit="abc", noprg="n1", secure=True):
     }
     return {
         v: {"_env": env, "models": {"bert_base": dict(st)}}
-        for v in ("default", "sigma", "wave")
+        for v in ("fusefss", "sigma", "wave")
     }
 
 
@@ -396,7 +328,7 @@ def test_make_tables_prg_table_has_aes_column_and_checks_effective_tag(
     }
     p, td = _run_make_tables(tmp_path, ok)
     assert p.returncode == 0, p.stderr
-    tex = (td / "prg.tex").read_text()
+    tex = (td / "sys_prg.tex").read_text()
     assert (
         "AES-128" in tex
         and "ChaCha12" in tex
@@ -450,15 +382,15 @@ def test_make_tables_check_reports_differences_without_writing(tmp_path):
     p = check()
     assert p.returncode == 0, p.stdout + p.stderr
     # a stale table is reported and left alone; a missing one is not created
-    (td / "prg.tex").write_text("stale\n")
+    (td / "sys_prg.tex").write_text("stale\n")
     (td / "numbers.tex").unlink()
     p = check()
     assert (
         p.returncode == 1
-        and "prg.tex" in p.stdout
+        and "sys_prg.tex" in p.stdout
         and "numbers.tex" in p.stdout
     )
-    assert (td / "prg.tex").read_text() == "stale\n" and not (
+    assert (td / "sys_prg.tex").read_text() == "stale\n" and not (
         td / "numbers.tex"
     ).exists()
 
@@ -495,9 +427,7 @@ def test_make_tables_check_leaves_docs_alone(tmp_path):
     assert not (tmp_path / "tab").exists()
 
 
-@pytest.mark.parametrize(
-    "script", ["run_studies.sh", "run_network.sh", "run_glue_full.sh"]
-)
+@pytest.mark.parametrize("script", ["run_studies.sh", "run_network.sh"])
 def test_study_scripts_have_no_machine_specific_paths(script):
     with open(os.path.join(BENCH, script)) as f:
         assert "/usr/local/google/" not in f.read()
@@ -505,14 +435,14 @@ def test_study_scripts_have_no_machine_specific_paths(script):
 
 def test_make_tables_refuses_results_without_provenance(tmp_path):
     bare = {
-        "default": {"models": {}, "primitives": {}, "sublayers": {}},
+        "sigma": {"models": {}, "primitives": {}, "sublayers": {}},
         "_env": {"fss_prg": "chacha"},
     }
     p, td = _run_make_tables(tmp_path, {"fss_modes_cpu.json": bare})
     assert (
         p.returncode == 2
         and "insecure" in p.stderr
-        and not (td / "fss_keysize.tex").exists()
+        and not (td / "sys_keysize.tex").exists()
     )
 
 
@@ -799,7 +729,7 @@ def test_finetuning_init_dataset_and_plaintext_parity():
     args = bf.parse_args(
         [
             "--modes",
-            "spline,sigma",
+            "fusefss,sigma",
             "--regimes",
             "lora,full",
             "--models",
@@ -818,7 +748,7 @@ def test_finetuning_init_dataset_and_plaintext_parity():
             "4",
         ]
     )
-    assert args.modes == ["spline", "sigma"]
+    assert args.modes == ["fusefss", "sigma"]
     assert args.regimes == ["lora", "full"]
     assert args.microbatches == [1, 2, 4]
 
@@ -864,7 +794,7 @@ def test_finetuning_table_and_provenance_guard(tmp_path):
             }
         },
         "prix": {
-            "spline": {
+            "fusefss": {
                 "_env": env_fss,
                 "models": {
                     "tiny_bert": {
@@ -905,17 +835,17 @@ def test_finetuning_table_and_provenance_guard(tmp_path):
         },
     }
     tex = tt.render_finetune(d)
-    assert "PriX spline" in tex and "SIGMA" in tex and "LoRA" in tex
+    assert "FuseFSS" in tex and "SIGMA" in tex and "LoRA" in tex
     assert "48,000" in tex and "1.45$\\times$" in tex
     md = tt.render_finetune_md(d)
-    assert "| `tiny_bert` | LoRA | PriX spline |" in md
+    assert "| `tiny_bert` | LoRA | FuseFSS |" in md
     mac = tt.finetune_macros(d)
-    assert mac["FtTinyBertLoraSplineAcc"] == "84.00"
-    assert mac["FtTinyBertLoraSplineTokMin"] == "48,000"
+    assert mac["FtTinyBertLoraFusefssAcc"] == "84.00"
+    assert mac["FtTinyBertLoraFusefssTokMin"] == "48,000"
 
     p, td = _run_make_tables(tmp_path, {"training_finetune_cpu_test.json": d})
     assert p.returncode == 0, p.stderr
-    assert (td / "training_finetune.tex").exists()
+    assert (td / "sys_training_finetune.tex").exists()
 
     bad = {
         **d,
@@ -931,7 +861,7 @@ def test_finetuning_table_and_provenance_guard(tmp_path):
         tt.render_finetune(bad)
     with pytest.raises(provenance.ProvenanceError, match="_env"):
         tt.render_finetune(
-            {"prix": {"spline": {"models": {"tiny_bert": {"lora": {}}}}}}
+            {"prix": {"fusefss": {"models": {"tiny_bert": {"lora": {}}}}}}
         )
 
 
@@ -950,7 +880,7 @@ def test_throughput_grid_scaling_and_cli():
     a = btp.parse_args(
         [
             "--modes",
-            "spline,curl",
+            "sigma,curl",
             "--nets",
             "local,wan",
             "--batch-sizes",
@@ -959,7 +889,7 @@ def test_throughput_grid_scaling_and_cli():
             "1,2",
         ]
     )
-    assert a.modes == ["spline", "curl"] and a.nets == ["local", "wan"]
+    assert a.modes == ["sigma", "curl"] and a.nets == ["local", "wan"]
     with pytest.raises(SystemExit):
         btp.parse_args(["--batch-sizes", "2", "--microbatches", "4"])
     with pytest.raises(SystemExit):
@@ -996,7 +926,7 @@ def test_throughput_tables_and_provenance_guard(tmp_path):
 
     env = {**_train_env(), "cfg_hash": "h-fss"}
     d = {
-        "spline": {
+        "sigma": {
             "_env": env,
             "nets": {
                 "wan": {
@@ -1069,19 +999,19 @@ def test_throughput_tables_and_provenance_guard(tmp_path):
     assert "92.0 (92%)" in ttp.render_prefill_md(d)
     assert "**1,000.0**" in ttp.render_decode_md(d)
     mac = ttp.macros(d)
-    assert mac["TputPreBertBaseSplineWanPeakTokMin"] == "6,000"
-    assert mac["TputDecSmollm2BlockSplineWanPeakTokMin"] == "1,000.0"
+    assert mac["TputPreBertBaseSigmaWanPeakTokMin"] == "6,000"
+    assert mac["TputDecSmollm2BlockSigmaWanPeakTokMin"] == "1,000.0"
 
     p, td = _run_make_tables(tmp_path, {"throughput_cpu_test.json": d})
     assert p.returncode == 0, p.stderr
-    assert (td / "throughput_prefill.tex").exists()
-    assert (td / "throughput_decode.tex").exists()
+    assert (td / "sys_throughput_prefill.tex").exists()
+    assert (td / "sys_throughput_decode.tex").exists()
 
     with pytest.raises(provenance.ProvenanceError, match="_env"):
-        ttp.render_prefill({"spline": {"nets": {}}})
+        ttp.render_prefill({"sigma": {"nets": {}}})
     insec = {
-        "spline": {
-            **d["spline"],
+        "sigma": {
+            **d["sigma"],
             "_env": {
                 **env,
                 "prg": {"secure": False, "fss_prg_effective": "bad"},
@@ -1092,30 +1022,7 @@ def test_throughput_tables_and_provenance_guard(tmp_path):
         ttp.render_decode(insec)
 
 
-# ---- trunc failure ----
-# prix/ringprobe.py (PRIX_RING_BITS, k=64 thresholds, truncation detector) and
-# benchmarks/trunc_failure_study.py.
-
-
-@pytest.fixture
-def _trunc_study():
-    """Imports driver without leaking PRIX_RING_PROBE / PRIX_RING_BITS."""
-    from prix import ringprobe as rp
-
-    saved = {
-        k: os.environ.get(k) for k in ("PRIX_RING_PROBE", "PRIX_RING_BITS")
-    }
-    old_enabled = rp.ENABLED
-    try:
-        import trunc_failure_study as tfs
-    finally:
-        for k, v in saved.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-        rp.enable(old_enabled)
-    return tfs
+# ---- ringprobe (PRIX_RING_BITS, k=64 thresholds, truncation detector) ----
 
 
 def test_trunc_ring_bits_env_parsing(monkeypatch):
@@ -1260,57 +1167,6 @@ def test_trunc_detector_accumulates_and_is_noop_when_disabled(monkeypatch):
     finally:
         rp.enable(old)
         rp.reset()
-
-
-def test_trunc_clopper_pearson_known_values(_trunc_study):
-    cp = _trunc_study.clopper_pearson
-    lo, hi = cp(0, 10)
-    assert lo == 0.0 and hi == pytest.approx(
-        1 - 0.025**0.1, rel=1e-9
-    )  # 0.30850
-    lo, hi = cp(5, 10)
-    assert lo == pytest.approx(0.18709, abs=1e-4) and hi == pytest.approx(
-        0.81291, abs=1e-4
-    )
-    lo, hi = cp(10, 10)
-    assert hi == 1.0 and lo == pytest.approx(0.025**0.1, rel=1e-9)
-    lo, hi = cp(0, 1_000_000)
-    assert hi == pytest.approx(
-        3.689e-6, rel=1e-3
-    )  # ~ rule of three (3/n) at 95% two-sided
-
-
-def test_trunc_study_report_helpers(_trunc_study):
-    tfs = _trunc_study
-    sites = {
-        "trunc_egk": {
-            "kind": "egk",
-            "n": 1000,
-            "calls": 1,
-            "failures": 10,
-            "pred_fail": 9.5,
-            "pred_var": 9.4,
-            "pred_fail_bound": 19.0,
-            "max_abs_err": 1e10,
-            "max_abs_err_ok": 1.0,
-            "max_abs_x": 2.0**60,
-            "fail_bitlen_hist": {"61": 10},
-            "l_values": [],
-        }
-    }
-    acc = tfs.merge_sites({}, sites)
-    tfs.merge_sites(acc, sites)
-    s = tfs.site_report(acc["trunc_egk"])
-    assert (
-        s["n"] == 2000
-        and s["failures"] == 20
-        and s["fail_bitlen_hist"] == {"61": 20}
-    )
-    assert (
-        s["predicted_in_ci_exact"] is True
-        and s["predicted_in_ci_bound"] is False
-    )
-    assert s["ci95"][0] < 0.01 < s["ci95"][1]
 
 
 # ---- glue ----
@@ -1550,7 +1406,7 @@ def test_glue_vit_reports_agreement_not_accuracy():
     assert (b["mcnemar_b_plain_only"], b["mcnemar_c_mpc_only"]) == (1, 0)
 
 
-def _shard_doc(i, k, rows, code="c1", cfg="h1", variant="spline"):
+def _shard_doc(i, k, rows, code="c1", cfg="h1", variant="sigma"):
     import numpy as np
 
     env = {
@@ -1604,7 +1460,7 @@ def test_glue_merge_shards_and_tables(tmp_path):
         p.write_text(json.dumps(_shard_doc(i, 2, rows)))
         paths.append(str(p))
     doc = mg.merge(paths)
-    r = doc["runs"]["bert_base_mrpc_full_s64"]["variants"]["spline"]
+    r = doc["runs"]["bert_base_mrpc_full_s64"]["variants"]["sigma"]
     assert (
         r["n_samples"] == 6
         and r["task_acc"] == 1.0
@@ -1616,8 +1472,8 @@ def test_glue_merge_shards_and_tables(tmp_path):
         0.5,
     ]
     body = tables_glue.render(doc)
-    assert "MRPC" in body and "PriX spline" in body and "\\\\" in body
-    assert tables_glue.layer_drift(doc)["bert_base_mrpc_full_s64"]["spline"][
+    assert "MRPC" in body and "SIGMA" in body and "\\\\" in body
+    assert tables_glue.layer_drift(doc)["bert_base_mrpc_full_s64"]["sigma"][
         "layer_nmae_all"
     ] == [0.1, 0.2]
     # mixed code / cfg across shards, missing shards, insecure PRG
@@ -1693,32 +1549,20 @@ def test_make_tables_handles_partial_fss_results(tmp_path):
     p, td = _run_make_tables(
         tmp_path,
         {
-            "fss_modes_cpu_testcpu.json": {"default": var, "sigma": var},
+            "fss_modes_cpu_testcpu.json": {"fusefss": var, "sigma": var},
         },
     )
     assert p.returncode == 0, p.stderr
-    assert "L{=}16" in (td / "fss_keysize.tex").read_text()
+    assert "L{=}16" in (td / "sys_keysize.tex").read_text()
 
 
-def test_accuracy_and_ring_sweep_cli_and_prg_args():
-    from prix import ringprobe as rp
-
-    saved_probe = os.environ.get("PRIX_RING_PROBE")
-    old_enabled = rp.ENABLED
-    try:
-        import accuracy_sweep as acc
-        import ring_sweep as rs
-    finally:
-        if saved_probe is None:
-            os.environ.pop("PRIX_RING_PROBE", None)
-        else:
-            os.environ["PRIX_RING_PROBE"] = saved_probe
-        rp.enable(old_enabled)
+def test_accuracy_sweep_cli_and_prg_args():
+    import accuracy_sweep as acc
 
     a = acc.parse_args(
         [
             "--modes",
-            "default,sigma",
+            "sigma,shaft",
             "--reps",
             "2",
             "--fss-prg",
@@ -1731,38 +1575,12 @@ def test_accuracy_and_ring_sweep_cli_and_prg_args():
         ]
     )
     assert (
-        a.modes == "default,sigma"
+        a.modes == "sigma,shaft"
         and a.reps == 2
         and a.fss_prg == "auto"
         and a.prng == "aes128"
         and a.ignore_load
         and a.out == "/tmp/acc.json"
-    )
-    r = rs.parse_args(
-        [
-            "--modes",
-            "default,shaft",
-            "--precisions",
-            "16,12",
-            "--seq",
-            "16",
-            "--fss-prg",
-            "auto",
-            "--prng",
-            "aes128",
-            "--ignore-load",
-            "--out",
-            "/tmp/ring.json",
-        ]
-    )
-    assert (
-        r.modes == "default,shaft"
-        and r.precisions == "16,12"
-        and r.seq == 16
-        and r.fss_prg == "auto"
-        and r.prng == "aes128"
-        and r.ignore_load
-        and r.out == "/tmp/ring.json"
     )
 
 
@@ -1790,7 +1608,7 @@ def test_make_tables_resolve_prefers_provenance_and_populates_prov_row(
             "cpu": "Test Xeon CPU",
             "timestamp": "2026-11-02T12:00:00",
         },
-        "default": {
+        "sigma": {
             "_env": env,
             "gelu": {"median_abs": 1e-4, "worst_run_max_abs": 1e-3},
         },
@@ -1831,7 +1649,6 @@ def test_accuracy_sweep_paper_bounds_and_modes():
 
     modes = [m.strip() for m in acc.DEFAULT_MODES.split(",")]
     for expected in (
-        "spline",
         "fusefss",
         "wave",
         "sigma",
@@ -1872,7 +1689,7 @@ def test_tables_glue_paper_comparison():
     import tables_glue as tg
 
     for v in (
-        "spline",
+        "fusefss",
         "wave",
         "shaft",
         "curl",
@@ -1905,7 +1722,6 @@ def test_prix_vs_crypten_micro_refs_and_modes():
 
     mode_keys = [m[0] for m in bpc.MODES]
     for expected in (
-        "spline",
         "crypten",
         "poly",
         "shaft",
@@ -2045,7 +1861,7 @@ def test_fss_run_variant_streams_progress_incrementally(monkeypatch):
 
     with prix.cfg.temp_override({}):
         bfm.run_variant(
-            "spline",
+            "sigma",
             n_prim=8,
             repeats=1,
             models=["bert_base"],
@@ -2062,7 +1878,7 @@ def test_fss_run_variant_streams_progress_incrementally(monkeypatch):
         for ev in events
     ]
     assert got_events == [
-        ("print", "=== SPLINE [prng chacha12, fss_prg chacha12] ==="),
+        ("print", "=== SIGMA [prng chacha12, fss_prg chacha12] ==="),
         ("timed", ""),
         ("print", "  gelu      "),
         ("timed", ""),
@@ -2082,81 +1898,6 @@ def test_fss_run_variant_streams_progress_incrementally(monkeypatch):
             skip_sublayers=True,
         )
     assert events == [("print", "=== CRYPTEN [prng chacha12] ===", True)]
-
-
-def test_ablation_includes_fss_and_fss_lut(tmp_path, monkeypatch):
-    """Verify ablation helper, Time column, and equal-accuracy/ARS macros."""
-    import subprocess
-
-    import make_tables as mt
-
-    monkeypatch.setattr(mt, "TABLES", str(tmp_path))
-    monkeypatch.setattr(mt, "MACROS", {})
-    monkeypatch.setattr(mt, "PROVENANCE", [])
-    monkeypatch.setattr(mt, "REFUSED", [])
-
-    def _env_for(k):
-        return {
-            "git": {"commit": "abc", "diff_sha256": None},
-            "cfg_hash": f"h_{k}",
-            "prg": {"secure": True, "fss_prg_effective": "aes128-ni"},
-        }
-
-    costs = {
-        "spline": (38, 12e6, 0.25e9, 0.40, 1e-3),
-        "spline_ars": (44, 14e6, 0.35e9, 0.45, 1e-3),
-        "table": (48, 16e6, 0.50e9, 0.55, 1.5e-3),
-        "table_haar": (48, 16e6, 0.50e9, 0.55, 5e-3),
-        "sigma": (62, 22e6, 0.90e9, 0.80, 8e-3),
-        "sigma_big": (62, 26e6, 2.50e9, 1.20, 1.1e-3),
-    }
-    sample = {
-        k: {
-            "_env": _env_for(k),
-            "models": {
-                "bert_base": {
-                    "rounds": rds,
-                    "online_bytes_1p": on_b,
-                    "key_bytes_1p_l128": k_b,
-                    "time_s": t_s,
-                    "mae": mae,
-                },
-                "bert_base_full": {"mae": mae * 2.0},
-            },
-        }
-        for k, (rds, on_b, k_b, t_s, mae) in costs.items()
-    }
-    mt.fss_ablation_table(sample)
-    tex = (tmp_path / "fss_ablation.tex").read_text()
-    assert r"\texttt{table}" in tex
-    assert r"\texttt{spline}" in tex
-    assert r"\textbf{Time (s)}" in tex
-    assert mt.MACROS["SigmaBigBlockRounds"] == "62"
-    assert mt.MACROS["SigmaBigBlockKeyGB"] == "2.50"
-    assert mt.MACROS["SigmaBigBlockTimeS"] == "1.20"
-    assert mt.MACROS["SigmaBigOverSplineKeyX"] == "10.0"
-    assert mt.MACROS["SplineVsSigmaBigKeyPct"] == "90"
-    assert mt.MACROS["SplineVsSigmaBigTimeX"] == "3.0"
-    assert mt.MACROS["SplineArsBlockRounds"] == "44"
-    assert mt.MACROS["SplineArsVsSigmaRoundsPct"] == "29"
-    assert mt.MACROS["SplineArsVsSigmaKeyPct"] == "61"
-
-    out = subprocess.check_output(
-        [
-            "bash",
-            "-c",
-            'eval "$(sed -n "/^ablation_variants()/,/^}/p" '
-            'benchmarks/run_studies.sh)"; ablation_variants',
-        ],
-        cwd=ROOT,
-        env={**os.environ, "PY": sys.executable},
-        text=True,
-    )
-    variants = out.strip().splitlines()[-1].split(",")
-    assert "table" in variants
-    assert "spline" in variants
-    assert "sigma_big" in variants
-    assert "spline_ars" in variants
 
 
 def _noop_launcher_fn():
@@ -2192,7 +1933,7 @@ def test_dealer_tables_reports_recorded_prg_names(tmp_path, monkeypatch):
     }
     sample = {
         "_env": env,
-        "spline/bert_base": {
+        "sigma/bert_base": {
             "secure": {
                 "_env": env,
                 "gen_s": 0.42,
@@ -2211,7 +1952,7 @@ def test_dealer_tables_reports_recorded_prg_names(tmp_path, monkeypatch):
     assert md is not None
     assert "AES-128-NI" in md
     assert "SipHash-2-4" not in md
-    assert mt.MACROS["BertBaseSplineBlockOfflineS"] == "0.42"
+    assert mt.MACROS["BertBaseSigmaBlockOfflineS"] == "0.42"
 
 
 def test_launcher_forwards_large_timeout_to_tcp_comm():
@@ -2328,7 +2069,7 @@ def test_colab_crypten_gpu_notebook_modes_and_online():
     modes = m.group(1).split(",")
     assert modes == ["curl"]
     assert modes == list(bpvc.CRYPTEN_MODES)
-    assert "spline" not in modes and "default" not in modes
+    assert "default" not in modes
     assert "--framework rotate" in src
     assert "--llm-models" in src
     assert "--ignore-load" in src
@@ -2528,7 +2269,7 @@ def test_crypten_outputs_accept_prix_online_only(tmp_path, monkeypatch):
                 }
             }
         }
-        for i, k in enumerate(("spline", "sigma"))
+        for i, k in enumerate(("fusefss", "sigma"))
     }
     (res_dir / "fss_modes_cpu.json").write_text(json.dumps(fss_cpu))
 
@@ -2793,97 +2534,10 @@ def test_dockerfile_and_warm_xla_cache_smoke(tmp_path):
     assert not list(parent_ledger.iterdir())
 
 
-# ---- range_study / llm_fidelity / tables_fidelity ----
-def test_tables_fidelity_interval_coverage_and_audits():
-    import tables_fidelity as tf
-
-    x = np.asarray([-4.0, -2.0, -1.0, 1.0, 2.0, 4.0, 8.0])
-    e = np.asarray([0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5])
-    # magnitude 4 fails on its negative input, 8 fails outright
-    assert tf.accurate_interval(x, e) == (1.0, 2.0)
-    assert tf.accurate_interval(x, np.ones_like(x)) is None
-    hist = {"log2_edges": [0, 1, 2, 3], "counts": [1, 1, 2]}
-    assert tf.coverage(hist, (1.0, 4.0)) == 0.5
-    assert tf.coverage(hist, None) == 0.0
-    m = tf.audit_macros(
-        {
-            "trials": 1000,
-            "results": [
-                {"in_bits": 64, "dcf_path": 1000, "r_recovered": 1000},
-                {"in_bits": 16, "dcf_path": 0, "r_recovered": 0},
-            ],
-        },
-        {
-            "n_per_function": 1000,
-            "functions": {"gelu": {"n": 1000, "tfp_exact_recovered": 1000}},
-        },
-    )
-    assert m["AuditFusefssConfigs"] == "1"
-    assert m["AuditFusefssAllRecovered"] == "every"
-    assert m["AuditShaftFunctions"] == "1"
-    assert tf.texsci(1490) == "1490" and tf.texsci(0) == "0"
-    tr = {
-        "models": {
-            "m": {
-                "2": {
-                    "spline": {"sites": {"trunc_egk": {"n": 10, "failures": 0}}}
-                }
-            }
-        }
-    }
-    assert tf.trunc_failure_macros(tr)["TruncFailures"] == "0"
-
-
-def test_llm_fidelity_metrics():
-    import llm_fidelity as lf
-
-    rng = np.random.default_rng(0)
-    ref = rng.standard_normal((5, 11))
-    ids = np.asarray([0, 3, 4, 1, 2])
-    same = lf.token_metrics(ref, ref, ids)
-    assert same["top1_agree"] == 1.0 and abs(same["kl_mean"]) < 1e-12
-    assert same["nll_mpc"] == same["nll_plain"]
-    bad = lf.token_metrics(np.full_like(ref, np.nan), ref, ids)
-    assert not bad["finite"] and bad["kl_mean"] == float("inf")
-    lm = lf.layer_metrics(ref + 0.1, ref)
-    assert abs(lm["bias"] - 0.1) < 1e-12 and abs(lm["mae"] - 0.1) < 1e-12
-    # a constant offset is all systematic; zero-mean noise is about 1 / T
-    assert abs(lm["bias_share"] - 1.0) < 1e-9
-    noise = rng.standard_normal((400, 11))
-    assert lf.layer_metrics(ref[:1] + noise, ref[:1])["bias_share"] < 0.05
-    w = {"layers": [lm, lm], "tokens": same}
-    s = lf.summarize([w, w])
-    assert s["n_windows"] == 2 and len(s["layers"]) == 2
-    assert s["ppl_mpc"] == s["ppl_plain"]
-
-
-def test_range_study_grid_and_hist():
-    import range_study as rs
-
-    g = rs._grid(-2, 2, 0)
-    assert g.min() == -4.0 and g.max() == 4.0 and len(g) == 2 * 17
-    assert np.all(rs._grid(0, 1, -1) < 0)
-    h = rs._hist([0.25, 1.0, 4.0, 0.0])
-    assert h["n"] == 3 and sum(h["counts"]) == 3
-    assert h["quantiles"]["max"] == 4.0
-    # prescale from calibration maxima only; fractions on the evaluated rows
-    assert rs.prescale_bits(1.0, 2.0**15) == 0
-    assert rs.prescale_bits(1.0, 2.0**19) == 2
-    assert rs.prescale_bits(2.0**15, 1.0) == 2
-    ev = {0: (np.asarray([1.0, 2.0**18, 2.0**22]), 1.0)}
-    cal = {0: (np.asarray([2.0**19]), 1.0)}
-    fd = rs.domain_fractions(ev, cal, np.asarray([1.0, 600.0]))
-    assert fd["prescale_bits_max"] == 2
-    assert abs(fd["norm_frac_ge_2p16"] - 2 / 3) < 1e-12
-    assert abs(fd["norm_frac_ge_2p16_prescaled"] - 1 / 3) < 1e-12
-    assert fd["act_frac_ge_2p9"] == 0.5
-
-
-def test_hf_weights_dtype_kw_verbose_and_range_vit(monkeypatch, tmp_path):
+# ---- hf_weights / plot_paper / tables_fidelity ----
+def test_hf_weights_dtype_kw_and_eval_windows(monkeypatch, tmp_path):
     import huggingface_hub
     import pandas as pd
-    from PIL import Image
-    import range_study as rs
     import torch
     import transformers
 
@@ -2912,89 +2566,6 @@ def test_hf_weights_dtype_kw_verbose_and_range_vit(monkeypatch, tmp_path):
     assert len(wins) == 2 and all(tuple(w.shape) == (1, 4) for w in wins)
     assert seen_kwargs[0].get("verbose") is False
 
-    class DummyViT(torch.nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.ln = torch.nn.LayerNorm(4)
-            self.act = torch.nn.GELU()
-
-        def forward(self, pixel_values):
-            return self.act(self.ln(pixel_values))
-
-    class DummyProc:
-        def __call__(self, images, return_tensors="pt"):
-            assert isinstance(images, Image.Image)
-            return {
-                "pixel_values": torch.tensor(
-                    [[[1.0, 2.0, 3.0, 4.0], [2.0, 4.0, 6.0, 8.0]]]
-                )
-            }
-
-    monkeypatch.setattr(
-        transformers.ViTForImageClassification,
-        "from_pretrained",
-        staticmethod(lambda *a, **kw: DummyViT()),
-    )
-    monkeypatch.setattr(
-        transformers.ViTImageProcessor,
-        "from_pretrained",
-        staticmethod(lambda *a, **kw: DummyProc()),
-    )
-    imgs = iter(
-        [
-            (Image.new("RGB", (224, 224)), "synthetic"),
-            (Image.new("RGB", (224, 224)), "synthetic_calib"),
-        ]
-    )
-    monkeypatch.setattr(hw, "load_image", lambda _url: next(imgs))
-    out = rs.stats_for("vit_b16")
-    assert out["input"] == "synthetic"
-    assert out["calibration"] == "synthetic_calib"
-    assert out["norm_input"]["n"] == 2
-    assert out["act_input"]["n"] == 8
-
-
-def test_tables_fidelity_growth_and_domain_columns():
-    import tables_fidelity as tf
-
-    lin = tf.growth_exponent([0.01 * k for k in range(1, 13)])
-    sq = tf.growth_exponent([0.01 * k**0.5 for k in range(1, 13)])
-    assert abs(lin - 1.0) < 1e-9 and abs(sq - 0.5) < 1e-9
-    assert tf.growth_exponent([1.0, 2.0]) is None
-    q = dict.fromkeys(("min", "p0.1", "p1", "p50", "p99", "p99.9"), 1.0)
-    hist = {"quantiles": {**q, "max": 100.0}}
-    d = {
-        "stats": {
-            "vit_b16": {
-                "norm_input": hist,
-                "act_input": hist,
-                "fss_domain": {
-                    "act_frac_ge_2p9": 0.0,
-                    "norm_frac_ge_2p16": 0.25,
-                    "norm_frac_ge_2p16_prescaled": 2e-5,
-                },
-            }
-        }
-    }
-    _, rows, macros = tf.range_tables(d)
-    assert rows[0].count("&") == 8
-    assert macros["RangeActVitOverPct"] == "0"
-    assert macros["RangeNormVitOverPct"] == "25.0"
-    layer = {"nmae": 0.1, "bias_share": 0.5}
-    run = {
-        "top1_agree": 1.0,
-        "kl_mean": 0.0,
-        "ppl_mpc": 2.0,
-        "ppl_plain": 2.0,
-        "layers": [dict(layer, nmae=0.1 * k) for k in range(1, 6)],
-    }
-    rows, macros = tf.llm_tables(
-        {"smollm2_135m": {"variants": {"sigma_mid": run}, "n_layers": 5}}
-    )
-    assert rows[0].count("&") == 7 and "midpoint" in rows[0]
-    assert macros["LlmSmolSigmaMidGrowth"] == "1.00"
-    assert macros["LlmSmolSigmaMidBiasShare"] == "50"
-
 
 def test_plot_paper_skips_and_removes_figures_without_results(
     tmp_path, monkeypatch
@@ -3007,48 +2578,14 @@ def test_plot_paper_skips_and_removes_figures_without_results(
     fig_dir = tmp_path / "figs"
     fig_dir.mkdir()
     monkeypatch.setattr(pp, "FIGS", str(fig_dir))
-    (fig_dir / "fig_range.pdf").write_text("stale")
+    (fig_dir / "fig_sys_tradeoff.pdf").write_text("stale")
     pp.main()
-    assert not (fig_dir / "fig_range.pdf").exists()
+    assert not (fig_dir / "fig_sys_tradeoff.pdf").exists()
     assert not list(fig_dir.iterdir())
 
 
-def test_fss_baseline_tables_and_dcf_audit_macros(tmp_path):
-    """Verify baselines_fss table generation and tree_clean refusal."""
-    import tables_fidelity as tf
-
-    m3 = tf.audit_macros(
-        {
-            "trials": 1000,
-            "results": [{"in_bits": 64, "dcf_path": 1000, "r_recovered": 1000}],
-        },
-        {
-            "n_per_function": 1000,
-            "functions": {"gelu": {"n": 1000, "tfp_exact_recovered": 1000}},
-        },
-        {
-            "trials": 1000,
-            "results": [
-                {
-                    "in_bits": 24,
-                    "trials": 1000,
-                    "cutpoint_corrupt": 250,
-                    "fixed_failures": 0,
-                },
-                {
-                    "in_bits": 32,
-                    "trials": 1000,
-                    "cutpoint_corrupt": 250,
-                    "fixed_failures": 0,
-                },
-            ],
-        },
-    )
-    assert m3["AuditFusefssLeafTrials"] == "1,000"
-    assert m3["AuditFusefssLeafConfigs"] == "2"
-    assert m3["AuditFusefssLeafCorruptPct"] == "25"
-    assert m3["AuditFusefssLeafFixedFailures"] == "0"
-
+def test_fss_baseline_tables_and_clean_guard(tmp_path):
+    """Verify sys_baselines_fss table generation and tree_clean refusal."""
     env = {
         "git": {"commit": "abc", "diff_sha256": None},
         "cfg_hash": "h-base",
@@ -3057,11 +2594,11 @@ def test_fss_baseline_tables_and_dcf_audit_macros(tmp_path):
         "cpu": "TestCPU",
     }
     p_row = {
-        "rounds": 1,
-        "online_bytes_per_elem": 8.0,
-        "key_bytes_per_elem_l128": 680.0,
+        "rounds": 2,
+        "online_bytes_per_elem": 16.0,
+        "key_bytes_per_elem_l128": 14144.0,
         "time_ms": 10.0,
-        "mae": 1e-4,
+        "mae": 2e-4,
     }
     prix_doc = {
         v: {
@@ -3070,15 +2607,15 @@ def test_fss_baseline_tables_and_dcf_audit_macros(tmp_path):
             "models": {
                 "bert_base": {
                     "measured": False,
-                    "total_rounds_extrapolated": 540 if v == "spline" else 900,
+                    "total_rounds_extrapolated": 684 if v == "fusefss" else 900,
                     "total_online_gb_1p_extrapolated": 0.4,
-                    "total_key_gb_1p_extrapolated": 7.2,
+                    "total_key_gb_1p_extrapolated": 24.8,
                     "total_time_s_extrapolated": 26.0,
-                    "mae": 1e-4,
+                    "mae": 1e-3,
                 }
             },
         }
-        for v in ("spline", "fusefss", "sigma")
+        for v in ("fusefss", "sigma")
     }
     sigma_doc = {
         "meta": {"tree_clean": True},
@@ -3147,13 +2684,13 @@ def test_fss_baseline_tables_and_dcf_audit_macros(tmp_path):
         },
     )
     assert p.returncode == 0, p.stderr
-    tex = (td / "baselines_fss.tex").read_text()
+    tex = (td / "sys_baselines_fss.tex").read_text()
     assert "Official SIGMA C++" in tex
     assert "Official FuseFSS" in tex
     assert "PriX" in tex
     nums = (td / "numbers.tex").read_text()
     assert "BaseOfficialSigmaBertRounds" in nums
-    assert "BaseSplineVsOfficialSigmaRoundsX" in nums
+    assert "BaseSigmaVsOfficialSigmaRoundsX" in nums
 
     dirty_sigma = {**sigma_doc, "meta": {"tree_clean": False}}
     dirty_dir = tmp_path / "dirty"
@@ -3168,7 +2705,7 @@ def test_fss_baseline_tables_and_dcf_audit_macros(tmp_path):
     )
     assert p_bad.returncode == 2
     assert "tree_clean" in p_bad.stderr
-    assert not (td_bad / "baselines_fss.tex").exists()
+    assert not (td_bad / "sys_baselines_fss.tex").exists()
 
 
 def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
@@ -3191,31 +2728,6 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
         "prg": {"fss_prg_effective": "chacha12", "secure": True},
     }
     prix_cpu = {
-        "spline": {
-            "_env": env_cpu,
-            "primitives": {
-                "gelu": {
-                    "rounds": 1,
-                    "online_bytes_per_elem": 8.0,
-                    "key_bytes_per_elem_l128": 680.0,
-                    "time_ms": 20.0,
-                    "time_offline_s": 0.05,
-                    "mae": 1e-4,
-                }
-            },
-            "models": {
-                "bert_base": {
-                    "measured": False,
-                    "total_rounds_extrapolated": 540,
-                    "total_online_gb_1p_extrapolated": 0.378,
-                    "total_key_gb_1p_extrapolated": 7.22,
-                    "total_key_gb_1p_l128_extrapolated": 7.22,
-                    "total_time_s_extrapolated": 26.0,
-                    "total_time_offline_s_extrapolated": 39.0,
-                    "mae": 1e-4,
-                }
-            },
-        },
         "fusefss": {
             "_env": env_cpu,
             "primitives": {
@@ -3378,30 +2890,16 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
                 },
                 "accuracy": {"llm": {lbl: {"mae": 1.1e-3}}},
             },
-            "spline": {
-                "_env": env_cpu,
-                "llm": {lbl: 250.0},
-                "comm": {
-                    "llm": {
-                        lbl: {
-                            "rounds": 41.0,
-                            "bytes": 3.1e6,
-                            "key_bytes_1p_l128": 42.5e6,
-                        }
-                    }
-                },
-                "accuracy": {"llm": {lbl: {"mae": 1.0e-4}}},
-            },
         },
     }
     pt_cpu["prix_online"] = {
         mode: {"_env": env_cpu, "llm": {lbl: ms}}
-        for mode, ms in (("curl", 500.0), ("shaft", 250.0), ("spline", 150.0))
+        for mode, ms in (("curl", 500.0), ("shaft", 250.0))
     }
     prix_gpu = {
         k: {**v, "_env": env_gpu}
         for k, v in prix_cpu.items()
-        if k in ("spline", "fusefss", "sigma")
+        if k in ("fusefss", "sigma")
     }
     prix_gpu["sigma_paper"] = {
         "_env": env_gpu,
@@ -3409,16 +2907,6 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
             "bert_base": {
                 **prix_cpu["sigma_paper"]["models"]["bert_base"],
                 "total_time_s_extrapolated": 1.0,
-            }
-        },
-    }
-    prix_gpu["spline"] = {
-        **prix_gpu["spline"],
-        "models": {
-            "bert_base": {
-                **prix_cpu["spline"]["models"]["bert_base"],
-                "total_time_s_extrapolated": 0.6,
-                "total_time_offline_s_extrapolated": 1.5,
             }
         },
     }
@@ -3481,13 +2969,13 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
     # The artifact runs SIGMA's published settings, so its implementation
     # factor is against sigma_paper and the ring change is its own factor.
     sig = dec["sigma:bert_base"]
-    assert list(sig) == ["impl", "ring", "prot", "tot"]
+    assert list(sig) == ["impl", "ring", "tot"]
     assert sig["impl"]["rounds"] == pytest.approx(7056 / 900)
     assert sig["ring"]["online"] == pytest.approx(0.6 / 0.946)
     # Whole runs: the artifact's dealer plus online time against PriX's
     # record run; each phase alone is reported next to it.
     assert sig["impl"]["time"] == pytest.approx((60.0 + 180.0) / 100.0)
-    assert sig["prot"]["time"] == pytest.approx(120.0 / 39.0)
+    assert sig["ring"]["time"] == pytest.approx(100.0 / 120.0)
     assert sig["impl"]["time_online"] == pytest.approx(180.0 / 80.0)
     assert sig["impl"]["time_offline"] == pytest.approx(60.0 / 20.0)
     for block in dec.values():
@@ -3495,7 +2983,7 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
             parts = [f[metric] for k, f in block.items() if k != "tot"]
             if tot is not None and None not in parts:
                 assert np.prod(parts) == pytest.approx(tot)
-    # FuseFSS: fresh-mask key and interior MAE of the upstream spline.
+    # FuseFSS: fresh-mask key and interior MAE of the upstream DMPF gate.
     assert dec["fusefss:gelu"]["impl"]["key"] == pytest.approx(15608 / 1064)
     assert dec["fusefss:gelu"]["impl"]["mae"] == pytest.approx(1.1e-4 / 2e-4)
     assert dec["curl:bert_base_16"]["impl"]["time"] == pytest.approx(4.0)
@@ -3503,9 +2991,6 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
     # Against PriX's online phase alone: the artifact's whole run over it.
     assert dec["curl:bert_base_16"]["impl"]["time_online"] == pytest.approx(7.0)
     assert dec["curl:bert_base_16"]["impl"]["time_offline"] is None
-    assert dec["curl:bert_base_16"]["prot"]["time_offline"] == pytest.approx(
-        375.0 / 100.0
-    )
     assert dec["shaft:bert_base_16"]["impl"]["rounds"] == pytest.approx(
         120 / 215
     )
@@ -3525,7 +3010,7 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
         },
     )
     assert p.returncode == 0, p.stderr
-    tex = (td / "decomp_external.tex").read_text()
+    tex = (td / "sys_decomp_external.tex").read_text()
     for token in ("SIGMA", "FuseFSS", "Curl", "SHAFT", "Impl."):
         assert token in tex
     nums_txt = (td / "numbers.tex").read_text()
@@ -3534,48 +3019,40 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
         if line.startswith(r"\resdef{"):
             k, v = line[len(r"\resdef{") : -1].split("}{", 1)
             macros[k] = v
-    assert (
-        r"7.8$\times$ / 1.0$\times$ / 1.7$\times$ (\textbf{13.1$\times$})"
-        in tex
-    )
-    assert r"Impl.\ / Ring\ / Prot.\ (Total)" in tex
+    assert r"7.8$\times$ / 1.0$\times$ (\textbf{7.8$\times$})" in tex
+    assert r"Impl.\ / Ring\ (Total)" in tex
     for name, want in {
-        "DecompSigmaImplRoundsX": "7.8",
-        "DecompSigmaRingRoundsX": "1.0",
-        "DecompSigmaProtRoundsX": "1.7",
-        "DecompSigmaTotRoundsX": "13.1",
-        "DecompSigmaRingOnlineX": "0.63",
-        "DecompSigmaImplCpuX": "2.4",
-        "DecompSigmaTotCpuX": "6.2",
-        "DecompSigmaImplCpuOfflineX": "3.0",
-        "DecompSigmaProtCpuOnlineX": "3.5",
-        "DecompSigmaImplGpuX": "0.80",
-        "DecompFuseImplCpuX": "50.0",
-        "DecompFuseImplCpuOnlineX": "100",
-        "DecompFuseImplCpuOfflineX": "16.7",
-        "DecompFuseImplKeyX": "14.7",
+        "SysDecompSigmaImplRoundsX": "7.8",
+        "SysDecompSigmaRingRoundsX": "1.0",
+        "SysDecompSigmaTotRoundsX": "7.8",
+        "SysDecompSigmaRingOnlineX": "0.63",
+        "SysDecompSigmaImplCpuX": "2.4",
+        "SysDecompSigmaTotCpuX": "2.0",
+        "SysDecompSigmaImplCpuOfflineX": "3.0",
+        "SysDecompSigmaImplGpuX": "0.80",
+        "SysDecompFuseImplCpuX": "50.0",
+        "SysDecompFuseImplCpuOnlineX": "100",
+        "SysDecompFuseImplCpuOfflineX": "16.7",
+        "SysDecompFuseImplKeyX": "14.7",
         "DecompFuseUnreusedKeyKB": "15.6",
-        "DecompFuseModelImplGpuX": "1.9",
-        "DecompFuseModelImplGpuOnlineX": "1.3",
-        "DecompCurlImplCpuX": "4.0",
-        "DecompCurlImplCpuOnlineX": "7.0",
-        "DecompCurlProtCpuOnlineX": "3.3",
-        "DecompShaftTotCpuOnlineX": "21.3",
-        "DecompCurlProtRoundsX": "2.6",
-        "DecompShaftImplRoundsX": "0.56",
+        "SysDecompFuseModelImplGpuX": "1.9",
+        "SysDecompFuseModelImplGpuOnlineX": "1.3",
+        "SysDecompCurlImplCpuX": "4.0",
+        "SysDecompCurlImplCpuOnlineX": "7.0",
+        "SysDecompShaftImplCpuOnlineX": "12.8",
+        "SysDecompShaftImplRoundsX": "0.56",
     }.items():
-        assert macros[name] == want, name
-    assert "DecompCurlImplKeyX" not in macros  # the artifact reports no keys
+        assert macros[name] == want, (name, macros.get(name), want)
+    assert "SysDecompCurlImplKeyX" not in macros  # the artifact reports no keys
     # PriX times in the PyTorch blocks: inline total (offline + online).
     assert r"875.0\,ms (375.0\,ms + 500.0\,ms)" in tex
     assert r"3.50\,s &" in tex  # the artifact has no phases to split
     assert r"240.00\,s (60.00\,s + 180.00\,s)" in tex
-    assert r"39.00\,s (13.00\,s + 26.00\,s)" in tex
     assert r"5.00\,s (1.00\,s + 4.00\,s)" in tex
     # No offline time from the SIGMA GPU artifact: the GPU column stays on
     # the online phase for every system of the block.
-    assert r"800.0\,ms & $2.2" in tex and r"600.0\,ms & $1.0" in tex
-    assert "DecompSigmaImplGpuOfflineX" not in macros
+    assert r"800.0\,ms &" in tex
+    assert "SysDecompSigmaImplGpuOfflineX" not in macros
     # The FuseFSS GPU launcher reports its dealer pass, so that block has
     # whole runs; so does a SIGMA GPU entry with parse_sigma_logs' field.
     assert r"3.90\,s (3.00\,s + 900.0\,ms)" in tex
@@ -3590,8 +3067,8 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
     # A refused GPU input empties the GPU cells and keeps the CPU table.
     mixed_gpu = {
         **prix_gpu,
-        "spline": {
-            **prix_gpu["spline"],
+        "sigma": {
+            **prix_gpu["sigma"],
             "_env": {**env_gpu, "git": {"commit": "def", "diff_sha256": None}},
         },
     }
@@ -3611,9 +3088,9 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
     assert p_gpu.returncode == 2
     assert "tab:decomp_gpu" in p_gpu.stderr
     nums_gpu = (td_gpu / "numbers.tex").read_text()
-    assert "DecompSigmaImplRoundsX" in nums_gpu
-    assert "DecompSigmaProtGpuX" not in nums_gpu
-    assert "SHAFT" in (td_gpu / "decomp_external.tex").read_text()
+    assert "SysDecompSigmaImplRoundsX" in nums_gpu
+    assert "SysDecompSigmaImplGpuX" not in nums_gpu
+    assert "SHAFT" in (td_gpu / "sys_decomp_external.tex").read_text()
 
     dirty_pt = dict(pt_cpu, metadata={"crypten_tree_clean": False})
     d1 = tmp_path / "dirty_pt"
@@ -3629,14 +3106,14 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
     )
     assert p_bad.returncode == 2
     assert "tree_clean" in p_bad.stderr
-    assert not (td_bad / "decomp_external.tex").exists()
+    assert not (td_bad / "sys_decomp_external.tex").exists()
 
     mixed_pt = {
         **pt_cpu,
         "prix": {
             **pt_cpu["prix"],
-            "spline": {
-                **pt_cpu["prix"]["spline"],
+            "curl": {
+                **pt_cpu["prix"]["curl"],
                 "_env": {
                     **env_cpu,
                     "git": {"commit": "def", "diff_sha256": None},
@@ -3657,7 +3134,7 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
     )
     assert p_mix.returncode == 2
     assert "mixed code" in p_mix.stderr
-    assert not (td_mix / "decomp_external.tex").exists()
+    assert not (td_mix / "sys_decomp_external.tex").exists()
 
 
 def test_pytorch_plain_ref_matches_prix_plaintext_forward():
@@ -3827,12 +3304,12 @@ def test_paper_api_listings_run(tmp_path):
     err = json.loads(out.read_text())
     # Fixed-point tolerances per preset on a 2-layer MLP with a LayerNorm.
     tol = {
-        "spline": 5e-3,
         "sigma": 5e-2,
+        "wave": 5e-2,
         "curl": 0.1,
         "shaft": 5e-2,
-        "jax": 2e-3,
-        "block": 5e-3,
+        "jax": 2e-2,
+        "block": 5e-2,
     }
     assert set(err) == {*tol, "loss"}
     for name, bound in tol.items():
@@ -3852,12 +3329,12 @@ def test_multidevice_tables_and_oom_row(tmp_path, monkeypatch):
 
     env = {
         "git": {"commit": "abc", "diff_sha256": None},
-        "cfg_hash": "h_spline",
+        "cfg_hash": "h_sigma",
         "prg": {"secure": True, "fss_prg_effective": "chacha12"},
     }
     sample = {
         "_env": env,
-        "spline": {
+        "sigma": {
             "_env": env,
             "tp_infer": {
                 "model": "qwen3_8b",
@@ -3925,21 +3402,21 @@ def test_multidevice_tables_and_oom_row(tmp_path, monkeypatch):
         },
     }
     assert mt.multidevice_tables(sample) is True
-    tex = (tmp_path / "multidevice.tex").read_text()
+    tex = (tmp_path / "sys_multidevice.tex").read_text()
     assert "OOM" in tex
     assert r"qwen3\_8b" in tex
     assert r"bert\_small" in tex
-    assert mt.MACROS["MultiDevTpModel"] == r"\texttt{qwen3\_8b}"
-    assert mt.MACROS["MultiDevTpShareGB"] == "62.4"
-    assert mt.MACROS["MultiDevTpMaxDeg"] == "8"
-    assert mt.MACROS["MultiDevTpMaxTokMin"] == "1,200.0"
-    assert mt.MACROS["MultiDevTpMaxSpeedupX"] == "1.88"
-    assert mt.MACROS["MultiDevTpRounds"] == "1,440"
-    assert mt.MACROS["MultiDevDpModel"] == r"\texttt{bert\_small}"
-    assert mt.MACROS["MultiDevDpMaxDeg"] == "4"
-    assert mt.MACROS["MultiDevDpMaxTokMin"] == "27,927"
-    assert mt.MACROS["MultiDevDpMaxScaleX"] == "3.64"
-    assert mt.MACROS["MultiDevDpRounds"] == "320"
+    assert mt.MACROS["SysMultiDevTpModel"] == r"\texttt{qwen3\_8b}"
+    assert mt.MACROS["SysMultiDevTpShareGB"] == "62.4"
+    assert mt.MACROS["SysMultiDevTpMaxDeg"] == "8"
+    assert mt.MACROS["SysMultiDevTpMaxTokMin"] == "1,200.0"
+    assert mt.MACROS["SysMultiDevTpMaxSpeedupX"] == "1.88"
+    assert mt.MACROS["SysMultiDevTpRounds"] == "1,440"
+    assert mt.MACROS["SysMultiDevDpModel"] == r"\texttt{bert\_small}"
+    assert mt.MACROS["SysMultiDevDpMaxDeg"] == "4"
+    assert mt.MACROS["SysMultiDevDpMaxTokMin"] == "27,927"
+    assert mt.MACROS["SysMultiDevDpMaxScaleX"] == "3.64"
+    assert mt.MACROS["SysMultiDevDpRounds"] == "320"
 
 
 def test_run_studies_trimmed_stages_and_gpu_flags():
@@ -3954,11 +3431,16 @@ def test_run_studies_trimmed_stages_and_gpu_flags():
     m = re.search(r'^STAGES_ALL="([^"]+)"', src, re.M)
     assert m is not None
     stages = m.group(1).split()
-    for dropped in ("moe", "training_mnist", "ring_sweep", "accuracy"):
+    for dropped in (
+        "moe",
+        "training_mnist",
+        "ring_sweep",
+        "accuracy",
+        "ablation",
+    ):
         assert dropped not in stages
     for kept in (
         "fss_main",
-        "ablation",
         "throughput",
         "training_finetune",
         "multidevice",
@@ -3968,10 +3450,56 @@ def test_run_studies_trimmed_stages_and_gpu_flags():
 
     tput_fn = re.search(r"^stage_throughput\(\) \{.*?^\}", src, re.M | re.S)
     assert tput_fn is not None
-    assert '--device "$DEVICE" --modes spline ' in tput_fn.group(0)
+    assert '--device "$DEVICE" --modes sigma,curl ' in tput_fn.group(0)
 
     ft_fn = re.search(
         r"^stage_training_finetune\(\) \{.*?^\}", src, re.M | re.S
     )
     assert ft_fn is not None
-    assert "--modes spline,sigma,crypten" in ft_fn.group(0)
+    assert "--modes sigma,crypten" in ft_fn.group(0)
+
+
+def test_main_branch_has_no_paper2_or_spline_preset():
+    """Guard Paper 1 public branch against Paper 2 files, presets, or prose."""
+    import glob
+
+    from prix.config.config import PrixConfig
+
+    # Build the banned preset token without embedding the literal in tests/.
+    banned = "sp" + "line"
+    assert banned not in PrixConfig._PRESET_FILES
+    assert PrixConfig.DEFAULT_MODE == "sigma"
+    for rel in (
+        f"paper/{banned}.tex",
+        f"prix/fss/{banned}.py",
+        f"prix/config/{banned}.yaml",
+        "reports",
+        "benchmarks/range_study.py",
+        "benchmarks/llm_fidelity.py",
+        "benchmarks/real_weights_attribution.py",
+        "benchmarks/trunc_failure_study.py",
+        "benchmarks/ring_sweep.py",
+        "benchmarks/run_glue_full.sh",
+        "baselines/shaft/fourier_leak.py",
+        "baselines/fusefss/dcf_leaf_bug.cpp",
+        "baselines/fusefss/mask_leak.cpp",
+    ):
+        assert not os.path.exists(os.path.join(ROOT, rel)), rel
+
+    scan_paths = [
+        os.path.join(ROOT, "README.md"),
+        os.path.join(ROOT, "AGENTS.md"),
+        os.path.join(ROOT, "paper", "prix.tex"),
+        *glob.glob(os.path.join(ROOT, "docs", "*.md")),
+    ]
+    for dirpath, _, filenames in os.walk(os.path.join(ROOT, "prix")):
+        for fn in filenames:
+            if fn.endswith((".py", ".c", ".yaml")):
+                scan_paths.append(os.path.join(dirpath, fn))
+    leaks = []
+    for path in sorted(scan_paths):
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        if banned in text.lower():
+            leaks.append(os.path.relpath(path, ROOT))
+    assert not leaks, f"unexpected {banned!r} references: {leaks}"

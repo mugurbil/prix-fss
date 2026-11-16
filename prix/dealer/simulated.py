@@ -20,10 +20,14 @@ from prix.dealer.base import _place_tuple
 from prix.dealer.base import _share_batch
 from prix.dealer.base import _share_batch_np
 from prix.dealer.base import _wrap_shares
+from prix.dealer.base import pop_fusefss_mask_slice
 from prix.dealer.kernels import _sim_b2a_rng_jit
 from prix.dealer.kernels import _sim_binary_triple_jit
 from prix.dealer.kernels import _sim_egk_rng_and_pre_jit
 from prix.dealer.kernels import _sim_egk_rng_jit
+from prix.dealer.kernels import _sim_fusefss_chunk_jit
+from prix.dealer.kernels import _sim_fusefss_key_jit
+from prix.dealer.kernels import _sim_fusefss_mask_jit
 from prix.dealer.kernels import _sim_linear_matmul_jit
 from prix.dealer.kernels import _sim_linear_mul_jit
 from prix.dealer.kernels import _sim_ltz_rng_and_pre_jit
@@ -32,7 +36,6 @@ from prix.dealer.kernels import _sim_mul_triple_and_pre_jit
 from prix.dealer.kernels import _sim_mul_triple_jit
 from prix.dealer.kernels import _sim_one_hot_jit
 from prix.dealer.kernels import _sim_spk_triples_jit
-from prix.dealer.kernels import _sim_spline_key_jit
 from prix.dealer.kernels import _sim_square_and_pre_jit
 from prix.dealer.kernels import _sim_square_jit
 from prix.dealer.kernels import _sim_trig_triple_jit
@@ -691,49 +694,100 @@ class SimulatedDealer(Dealer):
         )
         return _place_tuple(outs, shape, device=device)
 
-    def generate_spline_key(self, size, *spec, device=None):
-        """Generate a FuseFSS spline-gate key (`prix.fss.spline`).
+    def generate_fusefss_key(self, size, *spec, step=None, device=None):
+        """Generate a FuseFSS DMPF gate key (`prix.fss.fusefss`).
 
-        `spec` is `prix.fss.spline.spec_args(...)`. Returns `(r_sh, rho_sh,
-        s_init, cw_all, v_cw_all, g_cw)`: the input-mask share, the share of
-        `rho = (1, -r, r^2, ...)`, this party's `n` vector-DCF root seeds and
-        the correction words.
+        `spec` is `prix.fss.fusefss.spec_args(...)`. Returns `(r_sh, base_sh,
+        s_init, cw_all, v_cw_all, g_cw)` when `step is None`, `r_sh` when
+        `step == 'mask'`, or `(base_sh, s_init, cw_all, v_cw_all, g_cw)` when
+        `step == ('chunk', off, total_n)`.
         """
         import prix
-        from prix.fss import spline as fss_spline
+        from prix.fss import fusefss
 
         if device is None:
             device = self.device
-        _, _, coeffs, nbits, _ = fss_spline.spec_from_args(*spec)
+        starts, origins, coeffs, nbits, _, poly_shift = fusefss.spec_from_args(
+            *spec
+        )
         shape = tuple(size)
         n = int(np.prod(shape)) if len(shape) > 0 else 1
+        m_pieces = int(starts.shape[0])
         p = int(coeffs.shape[1])
         g_glob = prix.generators.get("global")
         g0 = prix.generators.get("prev")
         g1 = prix.generators.get("next")
-        s_glob, c_glob = g_glob.next_offset(5 * n)
+        pending = getattr(self, "_pending_fusefss_r", None)
+        if pending is None:
+            pending = self._pending_fusefss_r = []
+
+        if step == "mask":
+            s_glob, c_glob = g_glob.next_offset(n)
+            s0, c0 = g0.next_offset(n)
+            s1, c1 = g1.next_offset(n)
+            r, r_sh = _sim_fusefss_mask_jit(
+                c_glob, c0, c1, s_glob, s0, s1, n, self.rank == 0
+            )
+            pending.append([r, 0, n])
+            _acct_preproc(n * 64, n * 64)
+            return _place_tuple((r_sh.reshape(shape),), shape, device=device)[0]
+
+        if isinstance(step, (tuple, list)) and step and step[0] == "chunk":
+            _, off, total_n = step
+            r_sl = pop_fusefss_mask_slice(pending, off, n, total_n)
+            s_glob, c_glob = g_glob.next_offset(4 * m_pieces * n)
+            s0, c0 = g0.next_offset(p * n)
+            s1, c1 = g1.next_offset(p * n)
+            base_sh, s_init, cw_all, v_cw_all, g_cw = _sim_fusefss_chunk_jit(
+                r_sl,
+                c_glob,
+                c0,
+                c1,
+                s_glob,
+                s0,
+                s1,
+                jnp.asarray(starts),
+                jnp.asarray(origins),
+                jnp.asarray(coeffs),
+                n,
+                m_pieces,
+                p,
+                nbits,
+                poly_shift,
+                self.rank == 0,
+            )
+            bits = fusefss.fusefss_key_bits(n, m_pieces, p, nbits) - n * 64
+            _acct_preproc(bits, bits)
+            return _place_tuple(
+                (base_sh, s_init, cw_all, v_cw_all, g_cw),
+                shape,
+                device=device,
+            )
+
+        s_glob, c_glob = g_glob.next_offset((1 + 4 * m_pieces) * n)
         s0, c0 = g0.next_offset((1 + p) * n)
         s1, c1 = g1.next_offset((1 + p) * n)
-        shift, poly_shift, poly_nbits = fss_spline.poly_params_from_args(*spec)
-        r_sh, rho_sh, s_init, cw_all, v_cw_all, g_cw = _sim_spline_key_jit(
+        r_sh, base_sh, s_init, cw_all, v_cw_all, g_cw = _sim_fusefss_key_jit(
             c_glob,
             c0,
             c1,
             s_glob,
             s0,
             s1,
+            jnp.asarray(starts),
+            jnp.asarray(origins),
+            jnp.asarray(coeffs),
             n,
+            m_pieces,
             p,
             nbits,
-            shift,
             poly_shift,
-            poly_nbits,
             self.rank == 0,
         )
-        bits = fss_spline.spline_key_bits(n, p, nbits)
+        bits = fusefss.fusefss_key_bits(n, m_pieces, p, nbits)
         _acct_preproc(bits, bits)
         return _place_tuple(
-            (r_sh.reshape(shape), rho_sh, s_init, cw_all, v_cw_all, g_cw),
+            (r_sh.reshape(shape), base_sh, s_init, cw_all, v_cw_all, g_cw),
             shape,
             device=device,
         )

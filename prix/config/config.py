@@ -17,10 +17,8 @@ import yaml
 
 _HAAR = ("haar_size_bits", "lut_max_bits")
 _BIOR = ("bior_size_bits", "lut_max_bits")
-_SPLINE_LUT = ("lut_size_bits", "lut_max_bits")
 _ST_HAAR = ("haar_size_bits", "sigmoid_lut_max_bits", "tanh_lut_max_bits")
 _ST_BIOR = ("bior_size_bits", "sigmoid_lut_max_bits", "tanh_lut_max_bits")
-_ST_SPLINE_LUT = ("lut_size_bits", "sigmoid_lut_max_bits", "tanh_lut_max_bits")
 _ST_FS = (
     "sigmoid_fs_period",
     "sigmoid_fs_terms",
@@ -28,14 +26,13 @@ _ST_FS = (
     "tanh_fs_terms",
 )
 _FS = ("fs_period", "fs_terms")
-_SPLINE = (
-    "spline_degree",
-    "spline_intervals",
-    "spline_bound",
-    "spline_input_bits",
-    "spline_coeff_bits",
-    "spline_frac_bits",
-    "spline_poly_bits",
+_DMPF = (
+    "dmpf_degree",
+    "dmpf_intervals",
+    "dmpf_bound",
+    "dmpf_input_bits",
+    "dmpf_coeff_bits",
+    "dmpf_poly_bits",
 )
 # Per-function keys every function accepts (`prix.luts` reads
 # `functions.<fn>.haar_sampling` for any Haar table, before
@@ -53,10 +50,9 @@ METHOD_KEYS = {
     },
     "exp": {
         "split": ("all_neg", "neg_lut_size", "haar_size_bits", "lut_max_bits"),
-        "fusefss": ("all_neg",) + _SPLINE,
+        "fusefss": ("all_neg",) + _DMPF,
         "haar": ("all_neg",) + _HAAR,
         "bior": ("all_neg",) + _BIOR,
-        "spline_lut": ("all_neg",) + _SPLINE_LUT,
         "poly": ("all_neg",),
         "limit": ("all_neg", "iterations"),
         "puma": ("all_neg", "iterations", "clip_lb"),
@@ -64,28 +60,30 @@ METHOD_KEYS = {
     "log": {
         "haar": _HAAR,
         "bior": _BIOR,
-        "spline_lut": _SPLINE_LUT,
         "iter": ("iterations", "exp_iterations", "order"),
     },
     "reciprocal": {
         "haar": ("all_pos",) + _HAAR,
         "bior": ("all_pos",) + _BIOR,
-        "spline_lut": ("all_pos",) + _SPLINE_LUT,
         "NR": ("all_pos", "initial", "nr_iters"),
         "spu": ("all_pos", "spu_iters", "spu_max_bits"),
-        "fusefss": ("all_pos", "lut_max_bits", "spline_input_bits"),
+        "fusefss": (
+            "all_pos",
+            "lut_max_bits",
+            "dmpf_intervals",
+            "dmpf_input_bits",
+            "dmpf_poly_bits",
+        ),
         "log": ("all_pos", "log_iters"),
     },
     "sqrt": {
         "haar": _HAAR,
         "bior": _BIOR,
-        "spline_lut": _SPLINE_LUT,
         "NR": ("nr_iters", "nr_initial"),
     },
     "inv_sqrt": {
         "haar": _HAAR + ("haar_sampling",),
         "bior": _BIOR,
-        "spline_lut": _SPLINE_LUT,
         "haar_scaled": (
             "range_scales",
             "saturate",
@@ -101,13 +99,6 @@ METHOD_KEYS = {
             "bior_size_bits",
             "lut_max_bits",
         ),
-        "spline_lut_scaled": (
-            "range_scales",
-            "saturate",
-            "window_endpoint_tables",
-            "lut_size_bits",
-            "lut_max_bits",
-        ),
         "tailored_haar": (
             "tailored_0_haar_size_bits",
             "tailored_0_lut_max_bits",
@@ -117,57 +108,53 @@ METHOD_KEYS = {
             "haar_sampling",
         ),
         "float_lut": ("mantissa_bits", "float_max_bits"),
-        "fusefss": ("lut_max_bits", "spline_input_bits"),
+        "fusefss": (
+            "lut_max_bits",
+            "dmpf_intervals",
+            "dmpf_input_bits",
+            "dmpf_poly_bits",
+        ),
         "NR": ("nr_iters", "nr_initial"),
         "spu": ("spu_iters", "spu_max_bits"),
     },
     "sigmoid_tanh": {
         "haar": _ST_HAAR,
         "bior": _ST_BIOR,
-        "spline_lut": _ST_SPLINE_LUT,
         "haar-lut-only": _ST_HAAR,
         "bior-lut-only": _ST_BIOR,
-        "spline_lut-lut-only": _ST_SPLINE_LUT,
         "chebyshev": ("terms",),
         "poly": (),
         "reciprocal": (),
         "fourier": _ST_FS,
-        "fusefss": _SPLINE,
+        "fusefss": _DMPF,
     },
     "trigonometry": {
         "haar": ("haar_size_bits",),
         "bior": ("bior_size_bits",),
-        "spline_lut": ("lut_size_bits",),
         "haar-lut-only": _HAAR,
         "bior-lut-only": _BIOR,
-        "spline_lut-lut-only": _SPLINE_LUT,
         "NR": ("iterations",),
     },
     "erf": {
         "haar": _HAAR,
         "bior": _BIOR,
-        "spline_lut": _SPLINE_LUT,
         "haar-lut-only": _HAAR,
         "bior-lut-only": _BIOR,
-        "spline_lut-lut-only": _SPLINE_LUT,
         "Taylor": ("iterations",),
         "taylor": ("iterations",),
         "tanh": (),
         "poly": (),
         "fourier": _FS,
-        "fusefss": _SPLINE,
+        "fusefss": _DMPF,
     },
     "gelu": {
         "haar": _HAAR,
         "bior": _BIOR,
-        "spline_lut": _SPLINE_LUT,
         "haar-lut-only": _HAAR,
         "bior-lut-only": _BIOR,
-        "spline_lut-lut-only": _SPLINE_LUT,
         "haar-clip": _HAAR,
         "bior-clip": _BIOR,
-        "spline_lut-clip": _SPLINE_LUT,
-        "fusefss": _SPLINE,
+        "fusefss": _DMPF,
         "poly": (),
         "erf": (),
         "fourier": _FS,
@@ -176,14 +163,11 @@ METHOD_KEYS = {
     "silu": {
         "haar": _HAAR,
         "bior": _BIOR,
-        "spline_lut": _SPLINE_LUT,
         "haar-lut-only": _HAAR,
         "bior-lut-only": _BIOR,
-        "spline_lut-lut-only": _SPLINE_LUT,
         "haar-clip": _HAAR,
         "bior-clip": _BIOR,
-        "spline_lut-clip": _SPLINE_LUT,
-        "fusefss": _SPLINE,
+        "fusefss": _DMPF,
         "poly": (),
         "sigmoid": (),
         "fourier": _FS,
@@ -313,15 +297,13 @@ class PrixConfig:
     _PKG_CONFIG_DIR = os.path.normpath(os.path.dirname(__file__))
     # default.yaml holds every key's base value; each preset merges onto it.
     _DEFAULT_CONFIG_PATH = os.path.join(_PKG_CONFIG_DIR, "default.yaml")
-    DEFAULT_MODE = "spline"  # the preset used when no mode is given
+    DEFAULT_MODE = "sigma"  # the preset used when no mode is given
 
     _PRESET_FILES = {
-        # 2-party FSS: FuseFSS spline gates + Wave-indexed spline LUTs
-        "spline": "spline.yaml",
-        "curl": "curl.yaml",  # Curl (CAMLIS 2024) wavelet LUTs + EGK
+        "sigma": "sigma.yaml",  # SIGMA (PETS 2024): f=16, 64-bit comparisons
+        "fusefss": "fusefss.yaml",  # FuseFSS (ICML 2026) DMPF gates on sigma
         "wave": "wave.yaml",  # Wave + PriX range-extended LayerNorm
-        "sigma": "sigma.yaml",  # f=16, 64-bit comparisons
-        "fusefss": "fusefss.yaml",  # FuseFSS fused spline gates on sigma
+        "curl": "curl.yaml",  # Curl (CAMLIS 2024) wavelet LUTs + EGK
         "poly": "poly.yaml",  # PUMA/BOLT/Nimbus-style piecewise polynomials
         "shaft": "shaft.yaml",
         "crypten": "crypten.yaml",  # CrypTen approximations + EGK

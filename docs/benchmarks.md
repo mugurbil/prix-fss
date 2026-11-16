@@ -3,7 +3,7 @@
 Every table on this page is generated from `benchmarks/results/*.json` by `python benchmarks/make_tables.py`; the same files feed the paper. [`docs/provenance.md`](provenance.md) lists which script and commit produced each one.
 
 > [!NOTE]
-> No results have been generated with the current code yet; each block below is pending. Generate them with `bash benchmarks/run_studies.sh <stage>` (`SMOKE=1` for a quick check, `DEVICE=cuda` for GPU stages; stages `fss_main`, `modern`, `throughput`, `dealer`, `ablation`, `glue_full`, `glue_subset1000`, `prg`, `training_finetune`, `trunc_failure`, `real_weights`, `range`, `llm_fidelity`, `baselines`, `fss_baselines`, `network`, `crypten`, `multihost`, `multidevice`, `tables`) and `make tables`.
+> Generate or refresh benchmark results with `bash benchmarks/run_studies.sh <stage>` (`SMOKE=1` for a quick check, `DEVICE=cuda` for GPU stages; stages `fss_main`, `modern`, `throughput`, `dealer`, `glue_subset1000`, `prg`, `training_finetune`, `real_weights`, `baselines`, `fss_baselines`, `network`, `crypten`, `multihost`, `multidevice`, `tables`) and `make tables`.
 
 CPU runner for §1: `CRYPTEN_ROOT=/path/to/jimouris/curl bash benchmarks/run_studies.sh crypten`; GPU runs use `DEVICE=cuda bash benchmarks/run_studies.sh fss_main fss_baselines throughput crypten` (see [GCP multi-device setup](gcp_multidevice.md); interactive GPU demos in Colabs [05](../examples/05_prix_vs_crypten_gpu.ipynb) and [06](../examples/06_protocols_gpu.ipynb)).
 
@@ -113,7 +113,7 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
 <!-- generated:a100_ops:end -->
 
-## 2. Protocol presets: spline, FuseFSS, Wave, SIGMA, Curl, SHAFT, Poly
+## 2. Protocol presets: FuseFSS, Wave, SIGMA, Curl, SHAFT, Poly
 
 Two parties, CPU, $f=16$, `BERT-base` shapes ($L=128$). Online bytes and preprocessing key bytes are **per party**; key bytes count seed correction words at $\lambda=128$ (16 B per DPF level, as SIGMA/Orca do) so they are comparable with SIGMA's Table 2. Script: `benchmarks/benchmark_fss_modes.py`.
 
@@ -124,39 +124,38 @@ Two parties, CPU, $f=16$, `BERT-base` shapes ($L=128$). Online bytes and preproc
 <!-- generated:fss_bert_base:begin -->
 | `mode` | Nonlinearities | Rounds | Online | Key (λ=128) | CPU time | Block MAE |
 |---|---|---:|---:|---:|---:|---:|
-| `fusefss` | FuseFSS 2-round spline gates (Ma et al., ICML 2026) | **648** | **0.47 GB** | 20.2 GB | 77.5 s | **0.0003** |
-| `wave` | 2-round Wave (Grotto DPF + DCF) | 732 | 0.76 GB | 10.5 GB | 66.9 s | 0.0028 |
+| `wave` | 2-round Wave (Grotto DPF + DCF) | **732** | **0.76 GB** | 10.5 GB | 66.9 s | 0.0028 |
 | `sigma` | SIGMA 0th-order Haar FSS LUTs + float_lut inv_sqrt | 900 | 0.95 GB | 24.8 GB | 117.5 s | 0.0014 |
 | `curl` | Curl wavelet LUTs (one-hot) + `[EGK+20]` | 1,464 | 2.45 GB | **5.3 GB** | 62.2 s | 0.0085 |
-| `shaft` | SHAFT Fourier activations + ODE Softmax | 2,700 | 5.66 GB | 9.1 GB | 52.6 s | 0.0011 |
+| `shaft` | SHAFT Fourier activations + ODE Softmax | 2,700 | 5.66 GB | 9.1 GB | 52.6 s | **0.0011** |
 <!-- generated:fss_bert_base:end -->
 
 <!-- generated:fss_claim:begin -->
-_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
+- **vs. SIGMA**: PriX's `sigma` mode reproduces SIGMA's communication and key sizes within 3% (Tables 2/5 of their paper). Against `sigma`, the `wave` preset needs **19% fewer rounds, 20% less online traffic, 58% smaller keys and 1.8× less CPU time** (block MAE 0.0028 vs. 0.0014).
 <!-- generated:fss_claim:end -->
 
 ### 2.2 Sublayers and models
 <!-- generated:fss_sublayers:begin -->
-| Benchmark | Metric | **FuseFSS** | **Wave** | **SIGMA** | **Curl** | **SHAFT** | **Poly** |
-|---|---|---:|---:|---:|---:|---:|---:|
-| **GeLU `(1,128,3072)`** | rounds / online 1P | 2 / 6.3 MB | 2 / 15.7 MB | 6 / 22.1 MB | 4 / 15.7 MB | 12 / 217.1 MB | 15 / 235.9 MB |
-| | key 1P (λ=128) / time / MAE | 418 MB / 1.57 s / 5.4e-04 | 302 MB / 3.29 s / 2.0e-03 | 548 MB / 3.39 s / 7.6e-04 | 119 MB / 0.32 s / 2.5e-03 | 396 MB / 2.02 s / 9.8e-04 | 374 MB / 1.57 s / 9.1e-04 |
-| **Softmax `(1,12,128,128)`** | rounds / online 1P | 20 / 7.9 MB | 24 / 17.4 MB | 28 / 26.8 MB | 81 / 102.2 MB | 74 / 224.9 MB | 135 / 107.7 MB |
-| | key 1P (λ=128) / time / MAE | 549 MB / 2.03 s / 9.0e-06 | 527 MB / 2.51 s / 7.6e-05 | 671 MB / 3.13 s / 1.7e-05 | 217 MB / 0.87 s / 3.6e-03 | 319 MB / 1.53 s / 3.0e-04 | 169 MB / 0.81 s / 1.7e-04 |
-| **LayerNorm `(1,128,768)`** | rounds / online 1P | 10 / 4.7 MB | 11 / 4.8 MB | 14 / 4.7 MB | 12 / 4.7 MB | 63 / 4.8 MB | 49 / 4.8 MB |
-| | key 1P (λ=128) / time / MAE | 128 MB / 0.37 s / 9.2e-06 | 8 MB / 0.30 s / 2.8e-05 | 128 MB / 0.40 s / 5.6e-04 | 8 MB / 0.07 s / 2.2e-05 | 7 MB / 0.18 s / 9.9e-06 | 7 MB / 0.15 s / 8.8e-04 |
-| **`BERT-base` (12L, L=128)** | rounds / online 1P | 648 / 0.473 GB | 732 / 0.757 GB | 900 / 0.946 GB | 1,464 / 2.454 GB | 2,700 / 5.664 GB | 3,132 / 4.484 GB |
-| | key 1P (λ=128) / time / block MAE | 20.19 GB / 77.5 s / 0.0003 | 10.49 GB / 66.9 s / 0.0028 | 24.79 GB / 117.5 s / 0.0014 | 5.27 GB / 62.2 s / 0.0085 | 9.11 GB / 52.6 s / 0.0011 | 7.05 GB / 45.4 s / 0.0023 |
-| **`BERT-large` (24L, L=128)** | rounds / online 1P | 1,296 / 1.260 GB | 1,464 / 2.019 GB | 1,800 / 2.523 GB | 2,928 / 7.148 GB | 5,400 / 15.103 GB | 6,264 / 11.955 GB |
-| | key 1P (λ=128) / time / block MAE | 53.83 GB / 224.0 s / 0.0003 | 27.96 GB / 179.1 s / 0.0028 | 66.10 GB / 349.4 s / 0.0014 | 14.64 GB / 122.4 s / 0.0085 | 24.29 GB / 156.9 s / 0.0011 | 18.80 GB / 134.5 s / 0.0022 |
-| **`GPT-2` (12L, L=64)** | rounds / online 1P | 624 / 0.198 GB | 708 / 0.312 GB | 876 / 0.379 GB | 1,452 / 1.220 GB | 2,700 / 2.143 GB | 3,120 / 1.881 GB |
-| | key 1P (λ=128) / time / block MAE | 7.73 GB / 34.8 s / 0.0003 | 3.64 GB / 29.9 s / 0.0028 | 9.88 GB / 50.6 s / 0.0014 | 2.26 GB / 22.1 s / 0.0105 | 3.58 GB / 26.3 s / 0.0011 | 2.96 GB / 42.6 s / 0.0013 |
-| **`GPT-2` (12L, L=128)** | rounds / online 1P | 648 / 0.473 GB | 732 / 0.757 GB | 900 / 0.946 GB | 1,464 / 2.454 GB | 2,700 / 5.664 GB | 3,132 / 4.484 GB |
-| | key 1P (λ=128) / time / block MAE | 20.19 GB / 77.8 s / 0.0003 | 10.49 GB / 65.7 s / 0.0028 | 24.79 GB / 120.5 s / 0.0013 | 5.27 GB / 37.9 s / 0.0085 | 9.11 GB / 54.9 s / 0.0011 | 7.05 GB / 57.4 s / 0.0023 |
+| Benchmark | Metric | **Wave** | **SIGMA** | **Curl** | **SHAFT** | **Poly** |
+|---|---|---:|---:|---:|---:|---:|
+| **GeLU `(1,128,3072)`** | rounds / online 1P | 2 / 15.7 MB | 6 / 22.1 MB | 4 / 15.7 MB | 12 / 217.1 MB | 15 / 235.9 MB |
+| | key 1P (λ=128) / time / MAE | 302 MB / 3.29 s / 2.0e-03 | 548 MB / 3.39 s / 7.6e-04 | 119 MB / 0.32 s / 2.5e-03 | 396 MB / 2.02 s / 9.8e-04 | 374 MB / 1.57 s / 9.1e-04 |
+| **Softmax `(1,12,128,128)`** | rounds / online 1P | 24 / 17.4 MB | 28 / 26.8 MB | 81 / 102.2 MB | 74 / 224.9 MB | 135 / 107.7 MB |
+| | key 1P (λ=128) / time / MAE | 527 MB / 2.51 s / 7.6e-05 | 671 MB / 3.13 s / 1.7e-05 | 217 MB / 0.87 s / 3.6e-03 | 319 MB / 1.53 s / 3.0e-04 | 169 MB / 0.81 s / 1.7e-04 |
+| **LayerNorm `(1,128,768)`** | rounds / online 1P | 11 / 4.8 MB | 14 / 4.7 MB | 12 / 4.7 MB | 63 / 4.8 MB | 49 / 4.8 MB |
+| | key 1P (λ=128) / time / MAE | 8 MB / 0.30 s / 2.8e-05 | 128 MB / 0.40 s / 5.6e-04 | 8 MB / 0.07 s / 2.2e-05 | 7 MB / 0.18 s / 9.9e-06 | 7 MB / 0.15 s / 8.8e-04 |
+| **`BERT-base` (12L, L=128)** | rounds / online 1P | 732 / 0.757 GB | 900 / 0.946 GB | 1,464 / 2.454 GB | 2,700 / 5.664 GB | 3,132 / 4.484 GB |
+| | key 1P (λ=128) / time / block MAE | 10.49 GB / 66.9 s / 0.0028 | 24.79 GB / 117.5 s / 0.0014 | 5.27 GB / 62.2 s / 0.0085 | 9.11 GB / 52.6 s / 0.0011 | 7.05 GB / 45.4 s / 0.0023 |
+| **`BERT-large` (24L, L=128)** | rounds / online 1P | 1,464 / 2.019 GB | 1,800 / 2.523 GB | 2,928 / 7.148 GB | 5,400 / 15.103 GB | 6,264 / 11.955 GB |
+| | key 1P (λ=128) / time / block MAE | 27.96 GB / 179.1 s / 0.0028 | 66.10 GB / 349.4 s / 0.0014 | 14.64 GB / 122.4 s / 0.0085 | 24.29 GB / 156.9 s / 0.0011 | 18.80 GB / 134.5 s / 0.0022 |
+| **`GPT-2` (12L, L=64)** | rounds / online 1P | 708 / 0.312 GB | 876 / 0.379 GB | 1,452 / 1.220 GB | 2,700 / 2.143 GB | 3,120 / 1.881 GB |
+| | key 1P (λ=128) / time / block MAE | 3.64 GB / 29.9 s / 0.0028 | 9.88 GB / 50.6 s / 0.0014 | 2.26 GB / 22.1 s / 0.0105 | 3.58 GB / 26.3 s / 0.0011 | 2.96 GB / 42.6 s / 0.0013 |
+| **`GPT-2` (12L, L=128)** | rounds / online 1P | 732 / 0.757 GB | 900 / 0.946 GB | 1,464 / 2.454 GB | 2,700 / 5.664 GB | 3,132 / 4.484 GB |
+| | key 1P (λ=128) / time / block MAE | 10.49 GB / 65.7 s / 0.0028 | 24.79 GB / 120.5 s / 0.0013 | 5.27 GB / 37.9 s / 0.0085 | 9.11 GB / 54.9 s / 0.0011 | 7.05 GB / 57.4 s / 0.0023 |
 <!-- generated:fss_sublayers:end -->
 
 > [!IMPORTANT]
-> **Input range matters more than table resolution.** A LUT mode's Transformer-block error is dominated by inputs outside its tables, not by table accuracy: the softmax denominator $\sum_j e^{x_j-\max} \in [1, L]$ leaves a fixed reciprocal domain whenever attention is near-uniform, and LayerNorm's `inv_sqrt` sees row variances far above 16. PriX sizes the inverse table from the softmax length (as SIGMA §5.2.3 does), and the `spline` preset's `inv_sqrt` is a spline gate on the exact fixed-point grid (accurate on $[2^{-16}, 2^{16})$, saturating above). The `sigma` preset implements SIGMA's own `rsqrt`, a 13-bit float table that covers every positive input. See Section 6.3 of the paper.
+> **Input range matters more than table resolution.** A LUT mode's Transformer-block error is dominated by inputs outside its tables, not by table accuracy: the softmax denominator $\sum_j e^{x_j-\max} \in [1, L]$ leaves a fixed reciprocal domain whenever attention is near-uniform, and LayerNorm's `inv_sqrt` sees row variances far above 16. PriX sizes the inverse table from the softmax length (as SIGMA §5.2.3 does), and the `sigma` preset implements SIGMA's 13-bit float table that covers every positive input.
 
 ### 2.3 FSS modes on a GPU (NVIDIA A100)
 
@@ -170,13 +169,16 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 
 `wave` reduces a LUT input to its bin index with Wave's Grotto DPF + DCF (`lut_indexing="wave"`, 2 rounds).
 
-### 2.5 Ring width: could PriX use $\mathbb{Z}_{2^{32}}$?
+### 2.5 FSS tree PRG comparison (CPU)
 
-`benchmarks/ring_sweep.py` runs one `BERT-base`-shaped block ($L=128$, random weights) per mode at fixed-point precision $f \in \{16, 12, 10, 8\}$ with the ring probe on (`PRIX_RING_PROBE=1`, `prix/ringprobe.py`). The probe reconstructs every value where a 32-bit ring would first break and counts violations: TruncPr inputs $\ge 2^{29}$, comparison inputs $\ge 2^{30}$, LUT / Truncate-Reduce inputs $\ge 2^{31}$, and the *expected* number of catastrophic local (SecureML-style) truncations, $\sum |x| / 2^{31}$. When both are zero, the 64-bit result at precision $f$ is what a 32-bit ring would compute. Cells show block MAE; ✗ marks a configuration that would be wrong in 32 bits.
+`benchmark_fss_modes.py --fss-prg` isolates the CPU cost of expanding DPF/DCF trees under 4-way AES-128 MMO (AES-NI) vs. software ChaCha12.
 
-<!-- generated:ring_sweep:begin -->
-_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
-<!-- generated:ring_sweep:end -->
+<!-- generated:fss_prg:begin -->
+| Variant | AES-128 | ChaCha12 |
+|---|---:|---:|
+| Wave | 5.26 [0.23] | 75.79 [0.74] (14.42×) |
+| SIGMA | 9.27 [0.59] | 140.83 [7.09] (15.20×) |
+<!-- generated:fss_prg:end -->
 
 ### 2.6 Network: local, LAN and WAN
 
@@ -185,7 +187,6 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 <!-- generated:fss_net:begin -->
 | Variant | Rounds | Online MB | Key GB | Local s | LAN s | WAN s | Block MAE |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| FuseFSS | 54 | 39 | 1.68 | 6.25 | 6.16 | 10.01 | 0.00034 |
 | Wave | 61 | 63 | 0.87 | 5.46 | 5.68 | 11.22 | 0.0028 |
 | SIGMA | 75 | 79 | 2.07 | 9.73 | 9.83 | 16.97 | 0.0014 |
 | Curl | 122 | 205 | 0.44 | 2.98 | 2.95 | 21.30 | 0.0085 |
@@ -203,16 +204,16 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 
 ### 2.8 Real checkpoints
 
-`benchmarks/real_weights.py` loads one layer (layer 6) of each released checkpoint (`examples/llms/models/hf_weights.py`; the plaintext PriX block reproduces `transformers` to float32 round-off), feeds it the real hidden states of a fixed English passage (a COCO image for ViT), and compares every mode with the `transformers` output. Real checkpoints carry *massive activations* (residual entries up to several thousand, LayerNorm/RMSNorm input variances above $10^4$), which random-weight blocks never produce. Cells: mean absolute error; bold when it exceeds 5% of the mean output magnitude. `benchmarks/real_weights_attribution.py` changes one setting at a time to attribute failures (so far: SIGMA's LayerNorm range, ViT's GeLU tails, SIGMA on Gemma 2's zeroth-order tanh).
+`benchmarks/real_weights.py` loads one layer (layer 6) of each released checkpoint (`examples/llms/models/hf_weights.py`; the plaintext PriX block reproduces `transformers` to float32 round-off), feeds it the real hidden states of a fixed English passage (a COCO image for ViT), and compares every mode with the `transformers` output. Real checkpoints carry *massive activations* (residual entries up to several thousand, LayerNorm/RMSNorm input variances above $10^4$), which random-weight blocks never produce. Cells: mean absolute error; bold when it exceeds 5% of the mean output magnitude.
 
 <!-- generated:real_weights:begin -->
-| Model (layer 6) | max \|x\| | FuseFSS | Wave | SIGMA | Curl | SHAFT | Poly | CrypTen |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Qwen3 0.6B | 6616 | 0.0008 | 0.0087 | 0.0041 | **0.19** | **0.21** | **0.23** | **0.23** |
-| SmolLM2 135M | 747 | 0.0036 | 0.049 | 0.0086 | **0.36** | 0.041 | 0.034 | 0.004 |
-| Gemma 3 270M | 42175 | 0.098 | **1.9** | 0.18 | **6.7** | 0.72 | **2.8** | **4e+08** |
-| Gemma 2 2B | 834 | 0.0042 | 0.02 | **0.34** | **0.33** | **0.17** | **0.34** | **0.34** |
-| ViT-B/16 | 990 | 0.0022 | **0.33** | 0.0061 | **3.4** | 0.045 | 0.085 | **7e+05** |
+| Model (layer 6) | max \|x\| | Wave | SIGMA | Curl | SHAFT | Poly | CrypTen |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Qwen3 0.6B | 6616 | 0.0087 | 0.0041 | **0.19** | **0.21** | **0.23** | **0.23** |
+| SmolLM2 135M | 747 | 0.049 | 0.0086 | **0.36** | 0.041 | 0.034 | 0.004 |
+| Gemma 3 270M | 42175 | **1.9** | 0.18 | **6.7** | 0.72 | **2.8** | **4e+08** |
+| Gemma 2 2B | 834 | 0.02 | **0.34** | **0.33** | **0.17** | **0.34** | **0.34** |
+| ViT-B/16 | 990 | **0.33** | 0.0061 | **3.4** | 0.045 | 0.085 | **7e+05** |
 <!-- generated:real_weights:end -->
 
 ### 2.9 Sparse Mixture-of-Experts (`Moonlight-16B-A3B`)
@@ -223,7 +224,7 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 
 `Moonlight-16B-A3B` has **27 layers: 1 dense (layer 0) + 26 MoE**. The block benchmarked here is one MoE layer; the "26L" totals are extrapolated over the 26 MoE layers only (labelled `*_extrapolated` in new results), while `--models moonlight_moe_full` measures all 27 layers end to end. The tables include a WAN floor column (rounds × 40 ms).
 
-#### 26 MoE layers of `Moonlight-16B-A3B`: routing comparison ($L = 32$, `spline` preset, online phase)
+#### 26 MoE layers of `Moonlight-16B-A3B`: routing comparison ($L = 32$, `sigma` preset, online phase)
 <!-- generated:moe_routing:begin -->
 _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
 <!-- generated:moe_routing:end -->
@@ -261,7 +262,7 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 
 ### 3.2 Private Transformer Fine-Tuning: LoRA vs. Full & Presets
 
-`benchmarks/benchmark_finetuning.py` (`run_studies.sh training_finetune`) benchmarks 2-party Transformer sequence-classification fine-tuning across adaptation regimes (`lora` via `prix.nn.inject_lora` with frozen public base weights vs. `full` private fine-tuning), MPC presets (`spline`, `sigma`, `crypten`) matched against float32 plaintext JAX from identical initial weights and batch order, and `MicroBatchPipeline` training throughput (`tokens/min`).
+`benchmarks/benchmark_finetuning.py` (`run_studies.sh training_finetune`) benchmarks 2-party Transformer sequence-classification fine-tuning across adaptation regimes (`lora` via `prix.nn.inject_lora` with frozen public base weights vs. `full` private fine-tuning), MPC presets (`sigma`, `crypten`) matched against float32 plaintext JAX from identical initial weights and batch order, and `MicroBatchPipeline` training throughput (`tokens/min`).
 
 <!-- generated:training_finetune:begin -->
 _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
@@ -269,7 +270,7 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 
 ## 4. GLUE accuracy and external baselines
 
-`benchmarks/benchmark_glue.py` evaluates PriX presets on GLUE (SST-2, MRPC, MNLI; ViT reports agreement with plaintext, not accuracy) with seeded `head` / `random` / `stratified` sampling, Wilson confidence intervals and exact McNemar tests (`merge_glue_shards.py`); `run_studies.sh glue_full` and `glue_subset1000` drive the full and 1000-example runs. To compare against the official SHAFT, PUMA and SIGMA artifacts in [`baselines/`](../baselines/), evaluate exactly the same examples:
+`benchmarks/benchmark_glue.py` evaluates PriX presets on GLUE (SST-2, MRPC, MNLI; ViT reports agreement with plaintext, not accuracy) with seeded `head` / `random` / `stratified` sampling, Wilson confidence intervals and exact McNemar tests (`merge_glue_shards.py`); `run_studies.sh glue_subset1000` drives the 1000-example runs. To compare against the official SHAFT, PUMA and SIGMA artifacts in [`baselines/`](../baselines/), evaluate exactly the same examples:
 
 ```bash
 python benchmarks/benchmark_glue.py --subset-file baselines/subsets/mnli_stratified_n1000_s0.json ...

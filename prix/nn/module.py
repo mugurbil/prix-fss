@@ -854,9 +854,9 @@ def _inv_sqrt_var_bits():
 
     icfg = cfg.functions.inv_sqrt
     method = icfg.method
-    if method in ("haar", "bior", "spline_lut", "fusefss"):
+    if method in ("haar", "bior", "fusefss"):
         return int(icfg.lut_max_bits) - 1
-    if method in ("haar_scaled", "bior_scaled", "spline_lut_scaled"):
+    if method in ("haar_scaled", "bior_scaled"):
         min_scale = min(int(e) for e in icfg.range_scales)
         return int(icfg.lut_max_bits) - min_scale - 1
     if method == "tailored_haar":
@@ -1850,7 +1850,7 @@ def _reciprocal_upto(x, upper):
             {"functions.reciprocal.lut_max_bits": need_bits}
         ):
             return x.reciprocal()
-    if rc.method in ("haar", "bior", "spline_lut"):
+    if rc.method in ("haar", "bior"):
         s = (float(2 ** int(rc.lut_max_bits)) - 1.0) / float(upper)
         if s > 1:
             return (x * s).reciprocal(at_least_one=True) * s

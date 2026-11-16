@@ -28,8 +28,8 @@ CONFIGS = [
     ("crypten", "online", 3, "0"),
     ("curl", "simulated", 2, "1"),
     ("curl", "online", 3, "0"),
-    ("spline", "simulated", 2, "1"),
-    ("spline", "online", 2, "0"),
+    ("fusefss", "simulated", 2, "1"),
+    ("fusefss", "online", 2, "0"),
     ("sigma", "online", 2, "1"),
     ("wave", "online", 2, "0"),
 ]

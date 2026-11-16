@@ -29,7 +29,6 @@ def _lut_party(chunk):
         return orig(fn, n, ch, per_elem, **st)
 
     wave._map_chunks = spy  # every LUT path calls the wave-module name
-    prix.cfg.functions.inv_sqrt.method = "spline_lut_scaled"
     xs = (
         np.random.default_rng(0)
         .uniform(0.05, 50, size=(2000,))
@@ -60,17 +59,15 @@ def _rounds_party(k):
 
 class TestChunkedLut(unittest.TestCase):
     def test_chunked_matches_unchunked(self):
-        err_full, _ = prix.run(_lut_party, None, world_size=2, mode="spline")
-        err_chunk, calls = prix.run(
-            _lut_party, 333, world_size=2, mode="spline"
-        )
+        err_full, _ = prix.run(_lut_party, None, world_size=2, mode="wave")
+        err_chunk, calls = prix.run(_lut_party, 333, world_size=2, mode="wave")
         self.assertTrue(
             any(n > ch for n, ch in calls),
             "the LUT was not evaluated in chunks",
         )
-        # bior_scaled inv_sqrt on spline's Wave LUTs; worst case is ~1.1e-3 near
+        # bior_scaled inv_sqrt on wave's Wave LUTs; worst case is ~1.1e-3 near
         # the bottom window (x ~ 0.15).
-        self.assertLess(err_chunk, 1.5e-3)
+        self.assertLess(err_chunk, 2e-3)
         self.assertLess(abs(err_chunk - err_full), 5e-4)
 
 

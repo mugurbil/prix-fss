@@ -12,18 +12,13 @@ missing is skipped (and removed, so no stale figure survives), and the paper
 shows a placeholder for it.
 
 Figures produced (paper/figures/):
-- fig_range.pdf: norm-input distributions of real checkpoints against each
-  preset's accurate inv_sqrt domain (range_study)
-- fig_sweep.pdf: error vs input magnitude for inv_sqrt and GeLU per preset
-  (range_study)
-- fig_depth.pdf: per-layer hidden-state error of whole decoder LMs
-  (llm_fidelity)
-- fig_tradeoff.pdf: block error vs rounds on BERT-base, marker area = key
-  size (benchmark_fss_modes)
-- fig3_crypten_speedup.pdf: PriX vs CrypTen per-block speedup (appendix)
-- fig6_real_weights.pdf: real-checkpoint layer error heatmap (real_weights)
+- fig_sys_tradeoff.pdf: block error vs rounds on BERT-base across published
+  presets, marker area = key size (benchmark_fss_modes)
+- fig3_crypten_speedup.pdf: PriX vs PyTorch Curl per-block speedup
+  (benchmark_prix_vs_crypten)
 """
 
+import glob
 import json
 import os
 import sys
@@ -31,8 +26,6 @@ import sys
 import matplotlib
 
 matplotlib.use("Agg")
-from matplotlib.colors import LinearSegmentedColormap
-from matplotlib.colors import LogNorm
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -68,7 +61,6 @@ plt.rcParams.update(
 # Categorical hues in fixed order (validated reference palette), one per
 # preset; markers and line styles give a second, print-safe encoding.
 PRESETS = [
-    ("spline", "PriX spline", "#2a78d6", "o", "-"),
     ("fusefss", "FuseFSS", "#eb6834", "s", "--"),
     ("sigma", "SIGMA", "#1baf7a", "^", "-."),
     ("wave", "Wave", "#eda100", "v", ":"),
@@ -76,12 +68,6 @@ PRESETS = [
     ("shaft", "SHAFT", "#008300", "P", "-."),
     ("poly", "Poly", "#6250d6", "X", ":"),
     ("crypten", "CrypTen", "#e34948", "*", "--"),
-]
-# Controls drawn in the depth figure only, in their base preset's colour.
-DEPTH_CONTROLS = [
-    ("sigma_mid", "SIGMA, midpoint tables", "#1baf7a", "^", ":"),
-    ("sigma_big", r"SIGMA, $8\times$ tables", "#1baf7a", "^", "--"),
-    ("spline_ars", r"PriX spline, $\Pi^{\mathrm{ARS}}$", "#2a78d6", "o", ":"),
 ]
 PALETTE = {k: c for k, _, c, _, _ in PRESETS}
 PALETTE["baseline"] = "#444444"
@@ -205,129 +191,6 @@ def plot_fig3_crypten_speedup():
     print("Generated paper/figures/fig3_crypten_speedup.pdf")
 
 
-def plot_fig6_real_weights():
-    """Fig 6: Accuracy heatmap across Hugging Face checkpoints and presets."""
-    rw = load_json("real_weights_cpu.json")
-
-    models = [
-        ("qwen3_06b", "Qwen3-0.6B"),
-        ("smollm2_135m", "SmolLM2-135M"),
-        ("gemma3_270m", "Gemma 3-270M"),
-        ("gemma2_2b", "Gemma 2-2B"),
-        ("vit_b16", "ViT-B/16"),
-    ]
-
-    presets = [
-        ("spline", "PriX spline"),
-        ("fusefss", "FuseFSS"),
-        ("wave", "Wave"),
-        ("sigma", "SIGMA"),
-        ("curl", "Curl"),
-        ("shaft", "SHAFT"),
-        ("poly", "Poly"),
-        ("crypten", "CrypTen"),
-    ]
-
-    matrix_nmae = np.zeros((len(models), len(presets)))
-    matrix_text = []
-
-    for m_idx, (m_key, _m_name) in enumerate(models):
-        row_text = []
-        for p_idx, (p_key, _) in enumerate(presets):
-            val = None
-            if (
-                rw
-                and m_key in rw
-                and "6" in rw[m_key]
-                and "variants" in rw[m_key]["6"]
-            ):
-                entry = rw[m_key]["6"]["variants"].get(p_key)
-                if entry:
-                    val = entry.get("nmae")
-                    if val is None:
-                        val = entry.get("mae")
-
-            if val is None:
-                matrix_nmae[m_idx, p_idx] = np.nan
-                row_text.append("--")
-            else:
-                matrix_nmae[m_idx, p_idx] = min(val, 100.0)
-                if val < 0.1:
-                    row_text.append(f"{val:.3f}")
-                elif val < 1.0:
-                    row_text.append(f"{val:.2f}")
-                elif val < 100:
-                    row_text.append(f"{val:.1f}")
-                else:
-                    row_text.append(f"{val:.0e}")
-        matrix_text.append(row_text)
-
-    # Custom colormap: 0.0 -> deep green, 0.05 -> yellow, 1.0+ -> red
-    colors = [
-        "#238443",
-        "#78c679",
-        "#d9f0a3",
-        "#fed976",
-        "#fd8d3c",
-        "#e31a1c",
-        "#800026",
-    ]
-    cmap = LinearSegmentedColormap.from_list("acc_cmap", colors)
-
-    fig, ax = plt.subplots(figsize=(7.8, 3.3), dpi=300)
-    # Clip for visual contrast: 1e-4 to 10
-    display_matrix = np.clip(matrix_nmae, 1e-4, 10.0)
-    im = ax.imshow(
-        display_matrix,
-        cmap=cmap,
-        norm=LogNorm(vmin=1e-3, vmax=10.0),
-        aspect="auto",
-    )
-
-    ax.set_xticks(np.arange(len(presets)))
-    ax.set_yticks(np.arange(len(models)))
-    ax.set_xticklabels([p[1] for p in presets], fontweight="bold")
-    ax.set_yticklabels([m[1] for m in models], fontweight="bold")
-
-    # Add text labels in cells
-    for i in range(len(models)):
-        for j in range(len(presets)):
-            txt = matrix_text[i][j]
-            val = matrix_nmae[i, j]
-            color = "white" if (val < 0.005 or val > 5.0) else "black"
-            fontweight = "bold" if val < 0.02 else "normal"
-            ax.text(
-                j,
-                i,
-                txt,
-                ha="center",
-                va="center",
-                color=color,
-                fontsize=8,
-                fontweight=fontweight,
-            )
-
-    ax.set_title(
-        "Layer-6 Normalized Output Error across Checkpoints "
-        "(NMAE = MAE / mean|y|; bold < 0.02)",
-        fontweight="bold",
-        fontsize=9.5,
-    )
-    cbar = fig.colorbar(im, ax=ax, fraction=0.03, pad=0.03)
-    cbar.ax.axhline(0.05, color="#111111", linestyle="--", linewidth=1.1)
-    cbar.set_ticks([1e-3, 1e-2, 5e-2, 1.0, 10.0])
-    cbar.set_ticklabels(
-        ["0.001 (0.1%)", "0.01 (1%)", "0.05 (5% fail)", "1.0 (100%)", "≥10"]
-    )
-    cbar.ax.tick_params(labelsize=7.5)
-    cbar.set_label("NMAE (normalized error)", fontsize=8.5)
-
-    plt.tight_layout()
-    fig.savefig(os.path.join(FIGS, "fig6_real_weights.pdf"))
-    plt.close(fig)
-    print("Generated paper/figures/fig6_real_weights.pdf")
-
-
 def _save(fig, name):
     path = os.path.join(FIGS, name)
     fig.savefig(path)
@@ -341,174 +204,39 @@ def _style(ax):
         ax.spines[side].set_visible(False)
 
 
-def _domain(x, rel_err, tol=0.01):
-    import tables_fidelity as tf
-
-    return tf.accurate_interval(x, rel_err, tol)
-
-
-def plot_fig_range():
-    """Norm-input histograms per model vs each preset's inv_sqrt domain."""
-    d = load_json("range_study_cpu.json")
-    if not d or not d.get("stats") or not d.get("sweep"):
-        return False
-    import tables_fidelity as tf
-
-    stats, sweep = d["stats"], d["sweep"]
-    presets = [p for p in PRESETS if p[0] in sweep]
-    fig, (ax, axd) = plt.subplots(
-        2,
-        1,
-        figsize=(6.6, 3.9),
-        dpi=300,
-        sharex=True,
-        gridspec_kw={"height_ratios": [2.2, 0.25 * len(presets) + 0.4]},
-    )
-    greys = ["#222222", "#555555", "#777777", "#999999", "#444444", "#666666"]
-    styles = ["-", "--", "-.", ":", (0, (5, 1)), (0, (1, 1))]
-    for i, (m, s) in enumerate(stats.items()):
-        h = s["norm_input"]
-        edges = np.asarray(h["log2_edges"], float)
-        cnt = np.asarray(h["counts"], float)
-        frac = cnt / max(cnt.sum(), 1)
-        ax.step(
-            edges[:-1],
-            frac,
-            where="post",
-            color=greys[i % len(greys)],
-            linestyle=styles[i % len(styles)],
-            linewidth=1.4,
-            label=tf.MODEL_LABELS.get(m, m),
-        )
-    ax.set_yscale("log")
-    ax.set_ylim(bottom=1e-5)
-    ax.set_ylabel("Fraction of norm rows")
-    ax.legend(fontsize=7, ncol=2, frameon=False, loc="upper left")
-    _style(ax)
-    for j, (k, _lab, col, _, _) in enumerate(presets):
-        f = sweep[k]["functions"].get("inv_sqrt", {})
-        iv = _domain(f["x"], f["rel_err"]) if "rel_err" in f else None
-        if iv:
-            axd.barh(
-                j,
-                np.log2(iv[1]) - np.log2(iv[0]),
-                left=np.log2(iv[0]),
-                height=0.6,
-                color=col,
-            )
-    axd.set_yticks(range(len(presets)))
-    axd.set_yticklabels([p[1] for p in presets], fontsize=7)
-    axd.invert_yaxis()
-    axd.set_xlabel(r"Row variance / mean square of the norm input ($\log_2$)")
-    axd.set_title(
-        r"Inputs where each preset's $x^{-1/2}$ is within 1%", fontsize=8
-    )
-    for side in ("top", "right"):
-        axd.spines[side].set_visible(False)
-    fig.tight_layout()
-    _save(fig, "fig_range.pdf")
-    return True
-
-
-def plot_fig_sweep():
-    """Relative error vs input magnitude: inv_sqrt and GeLU per preset."""
-    d = load_json("range_study_cpu.json")
-    if not d or not d.get("sweep"):
-        return False
-    sweep = d["sweep"]
-    fig, axes = plt.subplots(1, 2, figsize=(7.0, 2.8), dpi=300, sharey=True)
-    for ax, (fn, title) in zip(
-        axes,
-        (("inv_sqrt", r"$x^{-1/2}$"), ("gelu", "GeLU (both signs)")),
-        strict=False,
-    ):
-        for k, lab, col, mk, ls in PRESETS:
-            f = sweep.get(k, {}).get("functions", {}).get(fn, {})
-            if "rel_err" not in f:
-                continue
-            x, e = np.abs(np.asarray(f["x"])), np.asarray(f["rel_err"])
-            mags = np.unique(x)
-            worst = np.array([e[x == m].max() for m in mags])
-            ax.plot(
-                np.log2(mags),
-                np.clip(worst, 1e-7, 1e3),
-                color=col,
-                linestyle=ls,
-                marker=mk,
-                markersize=3,
-                markevery=8,
-                linewidth=1.2,
-                label=lab,
-            )
-        ax.set_yscale("log")
-        ax.axhline(0.01, color=MUTED, linewidth=0.8, linestyle=":")
-        ax.set_title(title, fontsize=9)
-        ax.set_xlabel(r"$\log_2 |x|$")
-        _style(ax)
-    axes[0].set_ylabel("Relative error (worst per magnitude)")
-    axes[1].legend(fontsize=6.5, frameon=False, ncol=2, loc="upper left")
-    fig.tight_layout()
-    _save(fig, "fig_sweep.pdf")
-    return True
-
-
-def plot_fig_depth():
-    """Per-layer NMAE of the hidden state for whole decoder LMs."""
-    d = load_json("llm_fidelity_cpu.json")
-    if not d:
-        return False
-    import tables_fidelity as tf
-
-    curves = tf.layer_curves(d)
-    if not curves:
-        return False
-    fig, axes = plt.subplots(
-        1, len(curves), figsize=(3.5 * len(curves), 2.8), dpi=300, squeeze=False
-    )
-    for ax, (m, per) in zip(axes[0], curves.items(), strict=True):
-        for k, lab, col, mk, ls in PRESETS + DEPTH_CONTROLS:
-            if k not in per:
-                continue
-            y = np.clip(np.asarray(per[k], float), 1e-7, 1e3)
-            ax.plot(
-                np.arange(1, len(y) + 1),
-                y,
-                color=col,
-                linestyle=ls,
-                marker=mk,
-                markersize=3,
-                linewidth=1.2,
-                label=lab,
-            )
-        ax.set_yscale("log")
-        ax.set_title(tf.MODEL_LABELS.get(m, m), fontsize=9)
-        ax.set_xlabel("Layer")
-        _style(ax)
-    axes[0][0].set_ylabel("Hidden-state NMAE")
-    axes[0][-1].legend(fontsize=6.5, frameon=False, ncol=2)
-    fig.tight_layout()
-    _save(fig, "fig_depth.pdf")
-    return True
-
-
-def plot_fig_tradeoff():
+def _plot_tradeoff_presets(presets, filename):
     """Block MAE vs rounds on BERT-base; marker area proportional to key."""
     d = load_json("fss_modes_cpu.json")
     if not d:
         return False
     pts = []
-    for k, lab, col, mk, _ in PRESETS:
+    for k, lab, col, mk, _ in presets:
         m = d.get(k, {}).get("models", {}).get("bert_base")
-        if m and m.get("mae") and m.get("total_rounds"):
-            pts.append((k, lab, col, mk, m))
+        rds = (
+            m.get("block_rounds")
+            or m.get("total_rounds")
+            or m.get("total_rounds_extrapolated")
+            if m
+            else None
+        )
+        if m and m.get("mae") and rds:
+            pts.append((k, lab, col, mk, m, rds))
     if not pts:
         return False
-    keys = np.asarray([p[4].get("total_key_gb_1p_l128", 1.0) for p in pts])
+    keys = np.asarray(
+        [
+            p[4].get("key_bytes_1p_l128")
+            or p[4].get("total_key_gb_1p_l128")
+            or p[4].get("total_key_gb_1p_l128_extrapolated", 1.0)
+            for p in pts
+        ],
+        dtype=float,
+    )
     area = 30 + 300 * keys / keys.max()
     fig, ax = plt.subplots(figsize=(4.2, 3.0), dpi=300)
-    for (_, lab, col, mk, m), a in zip(pts, area, strict=True):
+    for (_, lab, col, mk, m, rds), a in zip(pts, area, strict=True):
         ax.scatter(
-            m["block_rounds"] if "block_rounds" in m else m["total_rounds"],
+            rds,
             m["mae"],
             s=a,
             color=col,
@@ -524,20 +252,18 @@ def plot_fig_tradeoff():
     ax.legend(fontsize=6.5, frameon=False, ncol=2, markerscale=0.5)
     _style(ax)
     fig.tight_layout()
-    _save(fig, "fig_tradeoff.pdf")
+    _save(fig, filename)
     return True
 
 
+def plot_fig_sys_tradeoff():
+    """Block MAE vs rounds on BERT-base across published presets."""
+    return _plot_tradeoff_presets(PRESETS, "fig_sys_tradeoff.pdf")
+
+
 FIGURES = {
-    "fig_range.pdf": plot_fig_range,
-    "fig_sweep.pdf": plot_fig_sweep,
-    "fig_depth.pdf": plot_fig_depth,
-    "fig_tradeoff.pdf": plot_fig_tradeoff,
+    "fig_sys_tradeoff.pdf": plot_fig_sys_tradeoff,
     "fig3_crypten_speedup.pdf": lambda: _guarded(plot_fig3_crypten_speedup),
-    "fig6_real_weights.pdf": lambda: (
-        load_json("real_weights_cpu.json") is not None
-        and _guarded(plot_fig6_real_weights)
-    ),
 }
 
 
@@ -554,6 +280,9 @@ def _guarded(fn):
 
 def main():
     """Render every figure; remove figures whose inputs are missing."""
+    for path in sorted(glob.glob(os.path.join(FIGS, "*.pdf"))):
+        if os.path.basename(path) not in FIGURES:
+            os.remove(path)
     for name, fn in FIGURES.items():
         if not fn():
             path = os.path.join(FIGS, name)

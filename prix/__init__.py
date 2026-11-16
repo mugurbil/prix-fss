@@ -371,23 +371,17 @@ def set_mode(mode, device=None, overrides=None):
     """Switch PriX's MPC approximation backend in one line.
 
     Supported modes:
-      - 'spline': the mode used when none is given; 2-party FSS with 1-round
-        deferred-shift FuseFSS degree-2 spline gates for GeLU, SiLU, erf,
-        sigmoid, tanh and softmax exp,
-        a 2-round exact-grid FuseFSS spline gate for inv_sqrt, Wave-indexed
-        first-order spline LUTs for the other nonlinearities, 48-bit DPF/DCF
-        comparisons and EGK product truncation
-      - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot), GMW
-        comparisons and EGK truncation, matching Curl's paper configuration
+      - 'sigma': the mode used when none is given; SIGMA Function Secret Sharing
+        (DPF/DCF comparisons, bit-packed B2A, static-weight correlations,
+        0th-order Haar FSS LUTs), f=16 and 64-bit comparisons (published f=12
+        and 50-bit comparisons available via variant 'sigma_paper')
+      - 'fusefss': FuseFSS (ICML 2026) DMPF piecewise-polynomial gates for GeLU,
+        SiLU, erf, sigmoid, tanh, exp, reciprocal and inv_sqrt on top of 'sigma'
       - 'wave': Wave (PoPETs 2025) 2-round FSS Wavelet Look-Up Tables
         (PyWavelets bior2.2 + deterministic DPF/DCF truncation + Beaver 8-tuple)
         with PriX's range-extended LayerNorm
-      - 'sigma': SIGMA Function Secret Sharing (DPF/DCF comparisons, bit-packed
-        B2A, static-weight correlations, 0th-order Haar FSS LUTs), f=16 and
-        64-bit comparisons (published f=12 and 50-bit comparisons available via
-        ablation variant 'sigma_paper')
-      - 'fusefss': FuseFSS (ICML 2026) fused spline gates for GeLU, SiLU,
-        erf, sigmoid, tanh, exp, reciprocal and inv_sqrt on top of 'sigma'
+      - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot), GMW
+        comparisons and EGK truncation, matching Curl's paper configuration
       - 'poly': PUMA / BOLT / Nimbus-style piecewise low-degree polynomials
         (no LUTs) with GMW comparisons; PUMA's own approximations are the
         'puma' variant in benchmarks/variants_ablation.py

@@ -69,7 +69,7 @@ def _run(mode, dealer_mode):
 
 class TestMaskedWeights(unittest.TestCase):
     def test_online_dealer_never_sees_weights(self):
-        for mode in ("spline", "sigma"):
+        for mode in ("fusefss", "sigma"):
             r = _run(mode, "online")
             ref = _plain(r["xa"], r["ws"])
             for out in r["outs"]:
@@ -92,11 +92,11 @@ class TestMaskedWeights(unittest.TestCase):
                     )
 
     def test_simulated_and_online_dealers_agree(self):
-        a, b = _run("spline", "simulated"), _run("spline", "online")
+        a, b = _run("fusefss", "simulated"), _run("fusefss", "online")
         np.testing.assert_allclose(a["outs"][0], b["outs"][0], atol=2e-2)
 
 
-def _spline_party():
+def _fusefss_party():
     from prix.dealer import SimulatedDealer
     from prix.dealer import get_dealer
     from prix.dealer import kernels
@@ -109,12 +109,12 @@ def _spline_party():
         simulated=isinstance(get_dealer(), SimulatedDealer),
         exp=np.asarray(x.exp().reconstruct()),
         gelu=np.asarray(x.gelu().reconstruct()),
-        fused=len(kernels._sim_spline_key_jit._prng_jit_cache) > 0,
+        fused=len(kernels._sim_fusefss_key_jit._prng_jit_cache) > 0,
     )
 
 
-class TestSimulatedSplineKey(unittest.TestCase):
-    """Simulated FuseFSS spline keys come from one fused kernel."""
+class TestSimulatedFusefssKey(unittest.TestCase):
+    """Simulated FuseFSS DMPF keys come from one fused kernel."""
 
     def _run(self, dealer_mode):
         with prix.cfg.temp_override(
@@ -124,12 +124,12 @@ class TestSimulatedSplineKey(unittest.TestCase):
             }
         ):
             return prix.run(
-                _spline_party, world_size=2, mode="spline", timeout=600
+                _fusefss_party, world_size=2, mode="fusefss", timeout=600
             )
 
     def test_preset_keeps_simulated_opt_in_and_matches_online(self):
         """`run(mode=...)` keeps the parent's simulated-dealer opt-in, its
-        spline keys use the fused kernel, and outputs match the online
+        FuseFSS keys use the fused kernel, and outputs match the online
         dealer's within fixed-point tolerance."""
         sim, onl = self._run("simulated"), self._run("online")
         self.assertEqual(sim["dealer"], "simulated")
@@ -456,7 +456,6 @@ class TestOfflineDealer(unittest.TestCase):
 
     def test_network_modes(self):
         for mode in (
-            "spline",
             "sigma",
             "crypten",
             "curl",
@@ -474,7 +473,7 @@ class TestOfflineDealer(unittest.TestCase):
 
         import prix.dealer as dealer
 
-        ctx = _session("spline", SECURE)
+        ctx = _session("sigma", SECURE)
         try:
             tr = dealer.trace(_trace_step)
             with tempfile.TemporaryDirectory() as d:
@@ -493,7 +492,7 @@ class TestOfflineDealer(unittest.TestCase):
             ctx.__exit__(None, None, None)
         # The default preset is secure now (prng/fss_prg auto); the dealer
         # must refuse an explicitly selected non-cryptographic PRG.
-        ctx = _session("spline", SECURE)
+        ctx = _session("sigma", SECURE)
         try:
             tr = dealer.trace(_trace_step)
             msg = prix.run(_refuse_party, tr.to_json(), world_size=1)
@@ -507,7 +506,7 @@ class TestOfflineDealer(unittest.TestCase):
         import prix.dealer as dealer
         import prix.nn.module as mod
 
-        ctx = _session("spline", SECURE)
+        ctx = _session("sigma", SECURE)
         try:
             mod._PARAM_KEY = None
             tr = dealer.trace(_coalesced_trace_step)

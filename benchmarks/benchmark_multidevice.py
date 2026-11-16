@@ -671,28 +671,32 @@ def _run_dp_train(dp_list, regimes, args, env_rec):
 
 
 def _party_body(args):
-    title = apply_variant(
-        args.mode,
-        fss_prg=args.fss_prg,
-        fss_prg_rounds=None,
-        prng=args.prng,
-    )
-    env_rec = provenance.variant_env(extra={"variant": args.mode})
+    modes = [m.strip() for m in args.modes.split(",") if m.strip()]
     tp_list = [int(x.strip()) for x in args.tp_degrees.split(",") if x.strip()]
     dp_list = [int(x.strip()) for x in args.dp_degrees.split(",") if x.strip()]
     regimes = [r.strip() for r in args.regime.split(",") if r.strip()]
 
-    out = {
-        "title": title,
-        "backend": jax.default_backend(),
-        "local_devices": [str(d) for d in jax.local_devices()],
-        "_env": env_rec,
-    }
-    if args.task in ("all", "tp_infer"):
-        out["tp_infer"] = _run_tp_infer(tp_list, args, env_rec)
-    if args.task in ("all", "dp_train"):
-        out["dp_train"] = _run_dp_train(dp_list, regimes, args, env_rec)
-    return out
+    results = {}
+    for mode_name in modes:
+        title = apply_variant(
+            mode_name,
+            fss_prg=args.fss_prg,
+            fss_prg_rounds=None,
+            prng=args.prng,
+        )
+        env_rec = provenance.variant_env(extra={"variant": mode_name})
+        out = {
+            "title": title,
+            "backend": jax.default_backend(),
+            "local_devices": [str(d) for d in jax.local_devices()],
+            "_env": env_rec,
+        }
+        if args.task in ("all", "tp_infer"):
+            out["tp_infer"] = _run_tp_infer(tp_list, args, env_rec)
+        if args.task in ("all", "dp_train"):
+            out["dp_train"] = _run_dp_train(dp_list, regimes, args, env_rec)
+        results[mode_name] = out
+    return results
 
 
 def _tls_for(tls_dir, rank, no_tls=False):
@@ -759,7 +763,10 @@ def parse_args(argv=None):
         help="Parallel TCP streams per peer",
     )
     p.add_argument(
-        "--mode", type=str, default="spline", help="PriX mode preset"
+        "--modes",
+        type=str,
+        default="sigma",
+        help="Comma-separated PriX mode presets",
     )
     p.add_argument(
         "--infer-model",
@@ -847,7 +854,10 @@ def main(argv=None):
     load = provenance.check_load(
         args.max_load, args.ignore_load, what="multidevice benchmark"
     )
-    base_mode = variant_spec(args.mode)[0]
+    modes = [m.strip() for m in args.modes.split(",") if m.strip()]
+    if not modes:
+        raise ValueError("--modes must specify at least one mode")
+    base_mode = variant_spec(modes[0])[0]
     prix.cfg.load_config(base_mode)
     if args.fss_prg:
         prix.cfg.mpc.fss_prg = args.fss_prg
@@ -893,6 +903,7 @@ def main(argv=None):
         )
 
     wall_s = time.perf_counter() - t_start
+    first_res = party_res.get(modes[0]) or {}
     payload = {
         "_meta": {
             "args": dict(vars(args)),
@@ -905,10 +916,10 @@ def main(argv=None):
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(
                 timespec="seconds"
             ),
-            "prg": (party_res.get("_env") or {}).get("prg"),
+            "prg": (first_res.get("_env") or {}).get("prg"),
             "simulated_dealer": provenance.simulated_dealer(),
         },
-        args.mode: party_res,
+        **party_res,
     }
     if args.output:
         out_path = Path(args.output)

@@ -28,14 +28,12 @@ from prix.encoder import to_jax
 import prix.fss as fss
 from prix.random import fourier_series
 
-_LUT_METHODS = ("haar", "bior", "spline_lut")
-_FIRST_ORDER_LUT_METHODS = ("bior", "spline_lut")
+_LUT_METHODS = ("haar", "bior")
+_FIRST_ORDER_LUT_METHODS = ("bior",)
 
 
 def _lut_size_bits(fcfg, method: str) -> int:
     """Return the table size-in-bits parameter read by `method`."""
-    if method.startswith("spline_lut"):
-        return int(fcfg.lut_size_bits)
     if method.startswith("bior"):
         return int(fcfg.bior_size_bits)
     return int(fcfg.haar_size_bits)
@@ -154,15 +152,13 @@ def _fss_cmp_max_real_bits():
     return None
 
 
-def _fss_spline_wave_active(method=None) -> bool:
+def _fss_gated_wave_active(method=None) -> bool:
     """Return True if PriX's shared-mask 2PC Wave-indexed FSS LUT is active."""
+    del method
     return comm.fss_active(
         cfg.encoder.lut_indexing == "wave"
         and getattr(cfg.mpc, "protocol", "beaver") == "fss"
-        and (
-            method in ("spline_lut", "spline_lut_scaled")
-            or int(getattr(cfg.mpc, "fss_bits", 64) or 64) < 64
-        )
+        and int(getattr(cfg.mpc, "fss_bits", 64) or 64) < 64
     )
 
 
@@ -523,11 +519,7 @@ def _on_sum_of_exps(x, fn_name, upper):
         extra = need_bits - int(fcfg.lut_max_bits)
         if extra > 0:
             override[f"functions.{fn_name}.lut_max_bits"] = need_bits
-            if method == "spline_lut":
-                override[f"functions.{fn_name}.lut_size_bits"] = (
-                    int(fcfg.lut_size_bits) + extra
-                )
-            elif method == "bior":
+            if method == "bior":
                 override[f"functions.{fn_name}.bior_size_bits"] = (
                     int(fcfg.bior_size_bits) + extra
                 )

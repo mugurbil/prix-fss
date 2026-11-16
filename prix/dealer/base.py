@@ -224,6 +224,21 @@ def _seed(raw):
     )
 
 
+def pop_fusefss_mask_slice(queue, off, c_len, total_n):
+    """Return `r[off : off + c_len]` from the matching pending mask stream."""
+    off_i, len_i, tot_i = int(off), int(c_len), int(total_n)
+    for idx, entry in enumerate(queue):
+        if entry[1] == off_i and entry[2] == tot_i:
+            r_sl = entry[0][off_i : off_i + len_i]
+            entry[1] = off_i + len_i
+            if entry[1] == tot_i:
+                del queue[idx]
+            return r_sl
+    raise RuntimeError(
+        f"missing pending FuseFSS mask slice ({off_i}, {len_i}, {tot_i})"
+    )
+
+
 def _acct_fss_key(n, dpf_levels=0, dcf_levels=0, ring_elems=0, bit_elems=0):
     """Account for one party's FSS key size for `n` elements.
 
@@ -271,7 +286,7 @@ RANDOMNESS_METHODS = (
             "generate_sigma_tr_key",
             "generate_wave_key",
             "generate_gated_wave_key",
-            "generate_spline_key",
+            "generate_fusefss_key",
             "generate_dpf_embed_key",
         ]
     )

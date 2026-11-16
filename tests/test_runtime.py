@@ -844,7 +844,7 @@ def _copy_params(src_model, dst_model):
 def _spec_party(gamma, same_draft):
     import prix.nn as nn
 
-    prix.set_mode("spline")
+    prix.set_mode("sigma")
     rng = np.random.default_rng(5)
     vocab, dim = 16, 8
     target = nn.CachedDecoderLM(

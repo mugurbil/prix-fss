@@ -3,7 +3,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Renderers for the range, LLM-fidelity, baseline and audit results.
+"""Renderers for external-artifact baseline and decomposition tables.
 
 Pure functions over the results JSON (no I/O): each returns LaTeX table
 rows and a dict of macro values, and `make_tables.py` writes them.
@@ -11,10 +11,7 @@ rows and a dict of macro values, and `make_tables.py` writes them.
 
 import math
 
-import numpy as np
-
 PRESET_LABELS = {
-    "spline": "PriX spline",
     "fusefss": "FuseFSS",
     "sigma": "SIGMA",
     "wave": "Wave",
@@ -23,12 +20,6 @@ PRESET_LABELS = {
     "poly": "Poly",
     "crypten": "CrypTen",
     "puma": "PUMA",
-    "sigma_mid": "SIGMA, midpoint tables",
-    "sigma_egk": "SIGMA, TruncPr",
-    "sigma_big": r"SIGMA, $8\times$ tables",
-    "spline_ars": r"PriX spline, $\Pi^{\text{ARS}}$",
-    "spline_nofold": "PriX spline, no folding",
-    "spline_narrow": r"PriX spline, gates to $2^7$",
 }
 MODEL_LABELS = {
     "bert_base_sst2": "BERT-base (SST-2)",
@@ -38,14 +29,6 @@ MODEL_LABELS = {
     "gemma2_2b": "Gemma-2-2B",
     "vit_b16": "ViT-B/16",
 }
-RANGE_FUNCTIONS = (
-    ("inv_sqrt", r"$x^{-1/2}$"),
-    ("reciprocal", r"$1/x$"),
-    ("exp", r"$e^{-x}$"),
-    ("gelu", r"GeLU"),
-    ("silu", r"SiLU"),
-)
-RANGE_TOL = 0.01
 
 
 def _dw(s):
@@ -83,209 +66,12 @@ def texsci(x):
     return f"{x / 10**e:.1f}\\times10^{{{e}}}"
 
 
-def accurate_interval(x, rel_err, tol=RANGE_TOL):
-    """Largest contiguous magnitude interval where `rel_err` < `tol`.
-
-    `x` may hold both signs (activations): a magnitude counts only if every
-    input of that magnitude is accurate. Returns (lo, hi) or None.
-    """
-    x, e = np.asarray(x, np.float64), np.asarray(rel_err, np.float64)
-    mags = np.unique(np.abs(x))
-    ok = np.array([bool(np.all(e[np.abs(x) == m] < tol)) for m in mags])
-    best, start = None, None
-    for i, good in enumerate(list(ok) + [False]):
-        if good and start is None:
-            start = i
-        elif not good and start is not None:
-            if best is None or i - start > best[1] - best[0]:
-                best = (start, i)
-            start = None
-    if best is None:
-        return None
-    return float(mags[best[0]]), float(mags[best[1] - 1])
-
-
-def _pow2(v):
-    k = math.log2(v)
-    return f"2^{{{round(k)}}}" if abs(k - round(k)) < 1e-9 else f"2^{{{k:.2f}}}"
-
-
-def _interval_tex(iv):
-    return "--" if iv is None else f"$[{_pow2(iv[0])}, {_pow2(iv[1])}]$"
-
-
-def coverage(hist, iv):
-    """Fraction of a log2 histogram's mass inside interval `iv`."""
-    if iv is None:
-        return 0.0
-    edges = np.asarray(hist["log2_edges"], np.float64)
-    counts = np.asarray(hist["counts"], np.float64)
-    lo, hi = math.log2(iv[0]), math.log2(iv[1])
-    # bin [e_k, e_k+1) counts if it lies inside [lo, hi]; partial bins are
-    # weighted by overlap
-    left, right = edges[:-1], edges[1:]
-    overlap = np.clip(np.minimum(right, hi) - np.maximum(left, lo), 0, None)
-    frac = overlap / (right - left)
-    total = counts.sum() + 0.0
-    return float((counts * frac).sum() / total) if total else 0.0
-
-
-def _pct(frac):
-    """Format a fraction as a percentage; small nonzero values keep 1 digit."""
-    if frac is None:
-        return "--"
-    v = 100.0 * frac
-    if v == 0:
-        return "0"
-    return f"{v:.1f}" if v >= 0.1 else f"${texsci(float(f'{v:.1g}'))}$"
-
-
-def growth_exponent(values):
-    """Least-squares slope of log(value) against log(layer index).
-
-    0.5 is the growth of independent zero-mean errors, 1 of a bias that
-    points the same way in every layer. None with fewer than 4 layers or
-    non-positive values.
-    """
-    v = np.asarray(values, np.float64)
-    if v.size < 4 or not np.all(np.isfinite(v)) or np.any(v <= 0):
-        return None
-    x = np.log(np.arange(1, v.size + 1))
-    return float(np.polyfit(x, np.log(v), 1)[0])
-
-
-def range_tables(d):
-    """Return (domain rows, stats rows, macros) from range_study results."""
-    macros = {}
-    stats = d.get("stats", {})
-    stat_rows = []
-    spans = []
-    for m, s in stats.items():
-        q = s["norm_input"]["quantiles"]
-        spans.append(math.log10(q["max"] / q["min"]))
-        a = s.get("act_input") or {}
-        aq = a.get("quantiles", {})
-        fd = s.get("fss_domain") or {}
-        stat_rows.append(
-            f"{MODEL_LABELS.get(m, m)} & ${texsci(q['min'])}$ & "
-            f"${texsci(q['p50'])}$ & ${texsci(q['max'])}$ & "
-            + (
-                f"${texsci(aq['p99.9'])}$ & ${texsci(aq['max'])}$"
-                if aq
-                else "-- & --"
-            )
-            + f" & {_pct(fd.get('act_frac_ge_2p9'))}"
-            + f" & {_pct(fd.get('norm_frac_ge_2p16'))}"
-            + f" & {_pct(fd.get('norm_frac_ge_2p16_prescaled'))}"
-            + r" \\"
-        )
-        k = _key(m)
-        if fd:
-            macros[f"RangeAct{k}OverPct"] = _pct(fd.get("act_frac_ge_2p9"))
-            macros[f"RangeNorm{k}OverPct"] = _pct(fd.get("norm_frac_ge_2p16"))
-            macros[f"RangeNorm{k}OverPrescaledPct"] = _pct(
-                fd.get("norm_frac_ge_2p16_prescaled")
-            )
-        macros[f"RangeNorm{k}Min"] = texsci(q["min"])
-        macros[f"RangeNorm{k}Max"] = texsci(q["max"])
-        if aq:
-            macros[f"RangeAct{k}Max"] = texsci(aq["max"])
-    if spans:
-        macros["RangeNormOrders"] = f"{max(spans):.0f}"
-    dom_rows = []
-    for v, r in d.get("sweep", {}).items():
-        cells = []
-        for fn, _ in RANGE_FUNCTIONS:
-            f = r.get("functions", {}).get(fn, {})
-            iv = (
-                accurate_interval(f["x"], f["rel_err"])
-                if "rel_err" in f
-                else None
-            )
-            cells.append(_interval_tex(iv))
-            if fn == "inv_sqrt" and iv is not None and stats:
-                cov = min(coverage(s["norm_input"], iv) for s in stats.values())
-                macros[f"RangeCover{_key(v)}"] = f"{100 * cov:.1f}"
-                cells.append(f"{100 * cov:.1f}")
-            elif fn == "inv_sqrt":
-                cells.append("--")
-        sm = r.get("softmax", {})
-        long = max(
-            (int(k.split("_")[1]) for k in sm if k.startswith("peaked_")),
-            default=None,
-        )
-        for kind in ("peaked", "flat"):
-            e = sm.get(f"{kind}_{long}", {})
-            cells.append(
-                f"${texsci(e['prob_max_err_xL'])}$"
-                if "prob_max_err_xL" in e
-                else "--"
-            )
-        if long:
-            macros["RangeSoftmaxL"] = str(long)
-        label = PRESET_LABELS.get(v, v)
-        dom_rows.append(f"{label} & " + " & ".join(cells) + r" \\")
-    return dom_rows, stat_rows, macros
-
-
-def llm_tables(d):
-    """Return (rows, macros) from llm_fidelity results."""
-    rows, macros = [], {}
-    for m, e in d.items():
-        if m.startswith("_") or not isinstance(e, dict):
-            continue
-        for v, r in e.get("variants", {}).items():
-            k = f"Llm{_key(m)}{_key(v)}"
-            if "error" in r:
-                rows.append(
-                    f"{MODEL_LABELS.get(m, m)} & {PRESET_LABELS.get(v, v)} & "
-                    r"\multicolumn{6}{c}{failed} \\"
-                )
-                continue
-            agree = 100 * r["top1_agree"]
-            last = r["layers"][-1]["nmae"]
-            slope = growth_exponent([x["nmae"] for x in r["layers"]])
-            share = r["layers"][-1].get("bias_share")
-            slope_s = "--" if slope is None else f"{slope:.2f}"
-            share_s = "--" if share is None else f"{100 * share:.0f}"
-            rows.append(
-                f"{MODEL_LABELS.get(m, m)} & {PRESET_LABELS.get(v, v)} & "
-                f"{agree:.1f} & ${texsci(r['kl_mean'])}$ & "
-                f"{r['ppl_mpc']:.2f} / {r['ppl_plain']:.2f} & "
-                f"${texsci(last)}$ & {slope_s} & {share_s} \\\\"
-            )
-            if slope is not None:
-                macros[f"{k}Growth"] = slope_s
-            if share is not None:
-                macros[f"{k}BiasShare"] = share_s
-            macros[f"{k}Agree"] = f"{agree:.1f}"
-            macros[f"{k}Kl"] = texsci(r["kl_mean"])
-            macros[f"{k}Ppl"] = f"{r['ppl_mpc']:.2f}"
-            macros[f"Llm{_key(m)}PplPlain"] = f"{r['ppl_plain']:.2f}"
-            macros[f"{k}LastNmae"] = texsci(last)
-        macros[f"Llm{_key(m)}Layers"] = str(e.get("n_layers", "?"))
-        macros[f"Llm{_key(m)}Windows"] = str(e.get("n_seq", "?"))
-    return rows, macros
-
-
-def layer_curves(d):
-    """Return {model: {variant: [nmae per layer]}} from llm_fidelity."""
-    out = {}
-    for m, e in d.items():
-        if m.startswith("_") or not isinstance(e, dict):
-            continue
-        for v, r in e.get("variants", {}).items():
-            if "layers" in r:
-                out.setdefault(m, {})[v] = [x["nmae"] for x in r["layers"]]
-    return out
-
-
 BASELINE_SYSTEMS = (
     ("shaft_tfp_acc", "SHAFT artifact (official)"),
     ("shaft", r"SHAFT in PriX (\texttt{shaft})"),
     ("puma_puma_sim", "PUMA artifact (official, 3PC)"),
     ("puma", r"PUMA in PriX (\texttt{puma})"),
-    ("spline", r"PriX spline (\texttt{spline})"),
+    ("sigma", r"SIGMA in PriX (\texttt{sigma})"),
 )
 
 
@@ -316,40 +102,6 @@ def baseline_rows(prix_glue, official):
                 f"{100 * r['agreement']:.1f}"
             )
     return rows, macros
-
-
-def audit_macros(fusefss, shaft, fusefss_dcf=None):
-    """Return macros for the artifact audits (trials per config)."""
-    m = {}
-    if fusefss:
-        leaking = [r for r in fusefss["results"] if r.get("dcf_path")]
-        m["AuditFusefssTrials"] = f"{fusefss['trials']:,}"
-        m["AuditFusefssConfigs"] = str(len(leaking))
-        m["AuditFusefssAllRecovered"] = (
-            "every"
-            if all(r["r_recovered"] == r["dcf_path"] for r in leaking)
-            else "not every"
-        )
-        m["AuditFusefssMinBits"] = str(min(r["in_bits"] for r in leaking))
-    if fusefss_dcf:
-        rows = fusefss_dcf.get("results", [])
-        n_bad = sum(int(r.get("cutpoint_corrupt", 0)) for r in rows)
-        n_tot = sum(int(r.get("trials", fusefss_dcf["trials"])) for r in rows)
-        n_fix = sum(int(r.get("fixed_failures", 0)) for r in rows)
-        m["AuditFusefssLeafTrials"] = f"{fusefss_dcf['trials']:,}"
-        m["AuditFusefssLeafConfigs"] = str(len(rows))
-        m["AuditFusefssLeafCorruptPct"] = f"{100.0 * n_bad / max(1, n_tot):.0f}"
-        m["AuditFusefssLeafFixedFailures"] = str(n_fix)
-    if shaft:
-        fns = shaft["functions"]
-        m["AuditShaftTrials"] = f"{shaft['n_per_function']:,}"
-        m["AuditShaftFunctions"] = str(len(fns))
-        m["AuditShaftAllRecovered"] = (
-            "every"
-            if all(f["tfp_exact_recovered"] == f["n"] for f in fns.values())
-            else "not every"
-        )
-    return m
 
 
 def _ext_val(st, key):
@@ -404,7 +156,6 @@ def fss_baseline_rows(prix_doc, sigma_cpu, fusefss_cpu):
         ),
         (r"PriX \texttt{sigma}", prix_doc.get("sigma", {}), False),
         (r"PriX \texttt{fusefss}", prix_doc.get("fusefss", {}), False),
-        (r"PriX \texttt{spline}", prix_doc.get("spline", {}), False),
     ]
 
     lines = [
@@ -444,13 +195,15 @@ def fss_baseline_rows(prix_doc, sigma_cpu, fusefss_cpu):
         lines.append(r"\midrule")
 
     sig_mods = sigma_v.get("models") or {}
-    prix_mods = (prix_doc.get("spline") or {}).get("models") or {}
+    sigma_prix_mods = (prix_doc.get("sigma") or {}).get("models") or {}
     m_key = (
         "bert_base"
-        if ("bert_base" in sig_mods and "bert_base" in prix_mods)
+        if ("bert_base" in sig_mods and "bert_base" in sigma_prix_mods)
         else (
             "bert_base_16"
-            if ("bert_base_16" in sig_mods and "bert_base_16" in prix_mods)
+            if (
+                "bert_base_16" in sig_mods and "bert_base_16" in sigma_prix_mods
+            )
             else None
         )
     )
@@ -466,7 +219,6 @@ def fss_baseline_rows(prix_doc, sigma_cpu, fusefss_cpu):
             (r"PriX \texttt{sigma\_paper}", prix_doc.get("sigma_paper", {})),
             (r"PriX \texttt{sigma}", prix_doc.get("sigma", {})),
             (r"PriX \texttt{fusefss}", prix_doc.get("fusefss", {})),
-            (r"PriX \texttt{spline}", prix_doc.get("spline", {})),
         ]
         mgroup = []
         for sname, body in mod_systems:
@@ -494,12 +246,12 @@ def fss_baseline_rows(prix_doc, sigma_cpu, fusefss_cpu):
                 macros["BaseOfficialSigmaBertKeyGB"] = f"{key_gb:.2f}"
                 macros["BaseOfficialSigmaBertTimeS"] = f"{t_s:.1f}"
                 macros["BaseOfficialSigmaBertMae"] = texsci(mae)
-                fss_st = prix_mods.get(m_key)
-                if fss_st:
-                    fss_rds = float(_ext_val(fss_st, "total_rounds"))
-                    if fss_rds > 0:
-                        macros["BaseSplineVsOfficialSigmaRoundsX"] = (
-                            f"{rds / fss_rds:.1f}"
+                sig_st = sigma_prix_mods.get(m_key)
+                if sig_st:
+                    sig_rds = float(_ext_val(sig_st, "total_rounds"))
+                    if sig_rds > 0:
+                        macros["BaseSigmaVsOfficialSigmaRoundsX"] = (
+                            f"{rds / sig_rds:.1f}"
                         )
         if mgroup:
             lbl = f"BERT-base ($L={seq}$)"
@@ -516,29 +268,6 @@ def fss_baseline_rows(prix_doc, sigma_cpu, fusefss_cpu):
         + "\n\\bottomrule\n\\end{tabular}\n"
     )
     return tex, macros
-
-
-def trunc_failure_macros(d):
-    """Total secure-truncation calls and wrap failures on real checkpoints.
-
-    Sums the `trunc_egk` site over every model, layer count and preset of
-    trunc_failure_study's real-checkpoint runs (stress runs excluded).
-    """
-    n = k = 0
-    for layers in (d or {}).get("models", {}).values():
-        for presets in layers.values():
-            for r in presets.values():
-                s = r.get("sites", {}).get("trunc_egk")
-                if s:
-                    n += int(s["n"])
-                    k += int(s["failures"])
-    if not n:
-        return {}
-    e = int(math.floor(math.log10(n)))
-    return {
-        "TruncCalls": f"{n / 10**e:.2f}\\times10^{{{e}}}",
-        "TruncFailures": f"{k:,}",
-    }
 
 
 # External-artifact decomposition (tab:decomp). `decomp_blocks` is the single
@@ -813,10 +542,11 @@ def decomp_blocks(
     """Return the decomposition blocks, one per external artifact.
 
     A block has display `rows` of (TeX name, record) and a `chain` of records
-    from the artifact to PriX `spline`; factor i is chain[i] / chain[i + 1],
-    named `factors[i]`, and their product is chain[0] / chain[-1]. Records
-    hold rounds, bytes (`online`, `key`), seconds (`cpu`, `gpu`, and their
-    `*_online` and `*_offline` parts) and `mae`; see `_block` for the times.
+    from the artifact to PriX's matching preset; factor i is
+    chain[i] / chain[i + 1], named `factors[i]`, and their product is
+    chain[0] / chain[-1]. Records hold rounds, bytes (`online`, `key`),
+    seconds (`cpu`, `gpu`, and their `*_online` and `*_offline` parts) and
+    `mae`; see `_block` for the times.
     """
     blocks = []
 
@@ -824,7 +554,13 @@ def decomp_blocks(
     # runs SIGMA's published settings, so the implementation factor compares
     # it with `sigma_paper`; `sigma_paper` -> `sigma` is the move to the
     # common ring and precision.
-    sigma_presets = ("sigma_paper", "sigma", "spline")
+    sigma_presets = ("sigma_paper", "sigma")
+    sigma_names = (
+        r"Official SIGMA (EzPC, 50b, $f{=}12$)",
+        r"PriX \texttt{sigma\_paper} (50b, $f{=}12$)",
+        r"PriX \texttt{sigma} (64b, $f{=}16$)",
+    )
+    sigma_factors = (("Impl", "Impl."), ("Ring", "Ring"))
     for m_key in ("bert_base", "bert_base_16"):
         cpu = [_sigma_model(sigma_cpu, m_key)] + [
             _prix_model(prix_cpu, v, m_key) for v in sigma_presets
@@ -838,16 +574,11 @@ def decomp_blocks(
         blocks.append(
             _block(
                 f"sigma:{m_key}",
-                "DecompSigma",
+                "SysDecompSigma",
                 rf"\textbf{{SIGMA}}\\12L BERT ($L={seq}$)",
-                (
-                    r"Official SIGMA (EzPC, 50b, $f{=}12$)",
-                    r"PriX \texttt{sigma\_paper} (50b, $f{=}12$)",
-                    r"PriX \texttt{sigma} (64b, $f{=}16$)",
-                    r"PriX \texttt{spline} (64b, $f{=}16$)",
-                ),
+                sigma_names,
                 [_row(c, c, g) for c, g in zip(cpu, gpu, strict=True)],
-                (("Impl", "Impl."), ("Ring", "Ring"), ("Prot", "Prot.")),
+                sigma_factors,
             )
         )
         break
@@ -856,25 +587,25 @@ def decomp_blocks(
     flut = _gelu_gate(fusefss_cpu, "fusefss_lut16_cpu")
     fsp = _gelu_gate(fusefss_cpu, "fusefss_spline_cpu")
     pf_g = _gelu_gate(prix_cpu, "fusefss")
-    px_g = _gelu_gate(prix_cpu, "spline")
-    if fsp and pf_g and px_g:
+    if fsp and pf_g:
         lut_name = r"Official FuseFSS (\texttt{lut16}, 1-mask$^\dagger$)"
+        fuse_names = (
+            r"Official FuseFSS (\texttt{spline}, 1-mask$^\ddagger$)",
+            r"PriX \texttt{fusefss} (fresh, ARS)",
+        )
+        fuse_chain = [
+            _official_gate_rec(fsp),
+            _gate_rec(pf_g, record_run=True),
+        ]
+        fuse_factors = (("Impl", r"Impl.$^{\S\P}$"),)
         blocks.append(
             _block(
                 "fusefss:gelu",
-                "DecompFuse",
+                "SysDecompFuse",
                 r"\textbf{FuseFSS}\\GeLU gate (per elem.)",
-                (
-                    r"Official FuseFSS (\texttt{spline}, 1-mask$^\ddagger$)",
-                    r"PriX \texttt{fusefss} (fresh, ARS)",
-                    r"PriX \texttt{spline} (deferred shift)",
-                ),
-                [
-                    _official_gate_rec(fsp),
-                    _gate_rec(pf_g, record_run=True),
-                    _gate_rec(px_g, record_run=True),
-                ],
-                (("Impl", r"Impl.$^{\S\P}$"), ("Prot", "Prot.")),
+                fuse_names,
+                fuse_chain,
+                fuse_factors,
                 extra_rows=[(lut_name, _official_gate_rec(flut))]
                 if flut
                 else (),
@@ -888,24 +619,22 @@ def decomp_blocks(
             (f_gpu.get("models") or {}).get("bert_base"), record_run=False
         ),
         _prix_model(prix_gpu, "fusefss", "bert_base"),
-        _prix_model(prix_gpu, "spline", "bert_base"),
     ]
     if all(models):
         blocks.append(
             _block(
                 "fusefss:bert_base_gpu",
-                "DecompFuseModel",
+                "SysDecompFuseModel",
                 r"\textbf{FuseFSS}\\12L BERT GPU",
                 (
                     r"Official FuseFSS (GPU bridge)",
                     r"PriX \texttt{fusefss} (GPU)",
-                    r"PriX \texttt{spline} (GPU)",
                 ),
                 [
                     _row({"online": m["online"], "key": m["key"]}, gpu=m)
                     for m in models
                 ],
-                (("Impl", r"Impl.$^\P$"), ("Prot", "Prot.")),
+                (("Impl", r"Impl.$^\P$"),),
             )
         )
 
@@ -914,7 +643,7 @@ def decomp_blocks(
     for mode, prefix, title, art_name, mid_name, impl_tex in (
         (
             "curl",
-            "DecompCurl",
+            "SysDecompCurl",
             "Curl",
             r"Official Curl (PyTorch, TFP)",
             r"PriX \texttt{curl} (same protocol)",
@@ -922,14 +651,14 @@ def decomp_blocks(
         ),
         (
             "shaft",
-            "DecompShaft",
+            "SysDecompShaft",
             "SHAFT",
             r"Official SHAFT (PyTorch, local trunc.$^\parallel$)",
             r"PriX \texttt{shaft} ($\mathsf{TruncPr}$ + $\bmod P$)",
             r"Impl.$^\P$",
         ),
     ):
-        sides = (("crypten", mode), ("prix", mode), ("prix", "spline"))
+        sides = (("crypten", mode), ("prix", mode))
         counters = [_pytorch_rec(pytorch_cpu, fw, m) for fw, m in sides]
         if not all(counters):
             continue
@@ -946,9 +675,9 @@ def decomp_blocks(
                 f"{mode}:bert_base_16",
                 prefix,
                 rf"\textbf{{{title}}}\\1-Blk ($L{{=}}16$)",
-                (art_name, mid_name, r"PriX \texttt{spline} (ours)"),
+                (art_name, mid_name),
                 chain,
-                (("Impl", impl_tex), ("Prot", "Prot.")),
+                (("Impl", impl_tex),),
             )
         )
     return blocks
@@ -993,11 +722,13 @@ def _fmt_factor_cell(ratios, metric):
     vals = [r[metric] for name, r in ratios.items() if name != "Tot"]
     if all(v is None for v in vals):
         return "--"
+    tot = ratios["Tot"][metric]
+    tot_s = "--" if tot is None else rf"\textbf{{{_fmt_x(tot)}$\times$}}"
+    if len(vals) == 1:
+        return tot_s
     parts = " / ".join(
         "--" if v is None else rf"{_fmt_x(v)}$\times$" for v in vals
     )
-    tot = ratios["Tot"][metric]
-    tot_s = "--" if tot is None else rf"\textbf{{{_fmt_x(tot)}$\times$}}"
     return f"{parts} ({tot_s})"
 
 
@@ -1018,7 +749,10 @@ def decomp_external_rows(*docs, **more_docs):
     for block in decomp_blocks(*docs, **more_docs):
         ratios = decomp_ratios(block)
         rows = [(name, *_fmt_rec_cells(rec)) for name, rec in block["rows"]]
-        factor_name = r"\ / ".join(block["factor_tex"]) + r"\ (Total)"
+        if len(block["factor_tex"]) == 1:
+            factor_name = block["factor_tex"][0]
+        else:
+            factor_name = r"\ / ".join(block["factor_tex"]) + r"\ (Total)"
         rows.append(
             (
                 rf"\emph{{{factor_name}}}",

@@ -200,7 +200,7 @@ class TestBundlesReplay(unittest.TestCase):
             )
 
     def test_modes(self):
-        for mode in ("spline", "sigma", "crypten", "wave"):
+        for mode in ("fusefss", "sigma", "crypten", "wave"):
             self._check(_run(mode), mode)
 
     def test_fused_kernels(self):
@@ -212,16 +212,16 @@ class TestBundlesReplay(unittest.TestCase):
             "fused pre-steps were not recomputed in replay",
         )
         self._check(
-            _run("spline", SIM, fused="mixed"), "spline/mixed fused+host"
+            _run("fusefss", SIM, fused="mixed"), "fusefss/mixed fused+host"
         )
 
     def test_simulated_dealer(self):
-        for mode in ("spline", "crypten"):
+        for mode in ("fusefss", "crypten"):
             self._check(_run(mode, SIM), f"{mode}/simulated")
 
     def test_online_dealer(self):
         self._check(_run("crypten", {"mpc.dealer": "online"}), "crypten/online")
-        self._check(_run("spline", {"mpc.dealer": "online"}), "spline/online")
+        self._check(_run("fusefss", {"mpc.dealer": "online"}), "fusefss/online")
 
 
 def _strict_party():
@@ -342,7 +342,7 @@ def _offline_online_party():
 class TestOfflineOnline(unittest.TestCase):
     def test_offline_online(self):
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config("spline")
+            prix.cfg.load_config("sigma")
             r = prix.run(_offline_online_party, world_size=2, timeout=600)
         self.assertEqual(r["shape"], (4, 8))
         for off, on in zip(r["off"], r["on"], strict=True):
@@ -512,7 +512,7 @@ class TestHostStagingAndOomFallback(unittest.TestCase):
 
     def test_disk_spill_and_single_count_key_stats(self):
         with prix.cfg.temp_override({"mpc.dealer": "online"}):
-            prix.cfg.load_config("spline")
+            prix.cfg.load_config("sigma")
             r = prix.run(
                 _disk_spill_and_key_stats_party, world_size=2, timeout=300
             )

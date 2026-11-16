@@ -318,7 +318,6 @@ def plot_curves(results, path, metric="test_acc"):
 
 
 FINETUNE_MODE_ORDER = (
-    "spline",
     "fusefss",
     "wave",
     "sigma",
@@ -328,7 +327,6 @@ FINETUNE_MODE_ORDER = (
     "crypten",
 )
 FINETUNE_MODE_NAMES = {
-    "spline": "PriX spline",
     "fusefss": "FuseFSS",
     "wave": "Wave",
     "sigma": "SIGMA",
@@ -391,13 +389,18 @@ def check_finetune(d):
     return provenance.assert_consistent(entries, "tab:training_finetune")
 
 
-def _finetune_rows(d):
+def _finetune_rows(d, exclude_modes=()):
+    excl = set(exclude_modes or ())
     prix_d = (d or {}).get("prix") or {}
     plain_d = (d or {}).get("plaintext") or {}
-    modes = [m for m in FINETUNE_MODE_ORDER if m in prix_d] + [
+    modes = [
+        m for m in FINETUNE_MODE_ORDER if m in prix_d and m not in excl
+    ] + [
         m
         for m in prix_d
-        if not m.startswith("_") and m not in FINETUNE_MODE_ORDER
+        if not m.startswith("_")
+        and m not in FINETUNE_MODE_ORDER
+        and m not in excl
     ]
     models_seen = []
     for m in modes:
@@ -421,11 +424,11 @@ def _finetune_rows(d):
     return rows
 
 
-def render_finetune(results):
+def render_finetune(results, exclude_modes=()):
     """Render LaTeX rows for `training_finetune.tex`."""
     d = _load(results)
     check_finetune(d)
-    rows = _finetune_rows(d)
+    rows = _finetune_rows(d, exclude_modes=exclude_modes)
     if not rows:
         return ""
     lines = [" & ".join(FINETUNE_HEADER) + " \\\\", "\\midrule"]
@@ -539,7 +542,7 @@ def finetune_macros(results):
     if by_key:
         p_tex = pref_model.replace("_", "\\_")
         out["FtModel"] = f"\\texttt{{{p_tex}}}"
-    for mode in ("spline", "sigma", "crypten"):
+    for mode in ("sigma", "crypten"):
         m_cap = mode.capitalize()
         for regime in ("lora", "full"):
             r = by_key.get((pref_model, regime, mode))
@@ -554,8 +557,8 @@ def finetune_macros(results):
                 )
             if r.get("pipeline_speedup"):
                 out[f"Ft{m_cap}{r_cap}PipeX"] = f"{r['pipeline_speedup']:.2f}"
-    r_lora = by_key.get((pref_model, "lora", "spline"))
-    r_full = by_key.get((pref_model, "full", "spline"))
+    r_lora = by_key.get((pref_model, "lora", "sigma"))
+    r_full = by_key.get((pref_model, "full", "sigma"))
     if (
         r_lora
         and r_full
@@ -565,6 +568,19 @@ def finetune_macros(results):
         out["FtLoraVsFullOnlineX"] = (
             f"{r_full['online_bytes_1p'] / r_lora['online_bytes_1p']:.1f}"
         )
+    for mode in ("sigma", "crypten"):
+        rl = by_key.get((pref_model, "lora", mode))
+        rf = by_key.get((pref_model, "full", mode))
+        if (
+            rl
+            and rf
+            and rl.get("online_bytes_1p")
+            and rf.get("online_bytes_1p")
+        ):
+            m_cap = mode.capitalize()
+            out[f"Ft{m_cap}LoraVsFullOnlineX"] = (
+                f"{rf['online_bytes_1p'] / rl['online_bytes_1p']:.1f}"
+            )
     return out
 
 

@@ -5,13 +5,12 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Tests for spline and table optimizations."""
+"""Tests for FSS LUT, DMPF gate, and LayerNorm/Softmax/Attention protocols."""
 
 import math
 import os
 import sys
 import unittest
-from unittest import mock
 
 import numpy as np
 from scipy.special import erf
@@ -20,96 +19,9 @@ import prix
 from prix.dealer import get_preproc_stats
 from prix.dealer import reset_preproc_stats
 
-_BENCH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "benchmarks")
-if _BENCH not in sys.path:
-    sys.path.insert(0, _BENCH)
-from variants_ablation import ABLATION_VARIANTS  # noqa: E402
 
-
-def _load(mode):
-    """Loads preset `mode` or the `table` variant (spline with FSS LUTs)."""
-    if mode == "table":
-        base, overrides, _ = ABLATION_VARIANTS["table"]
-        prix.cfg.load_config(base)
-        for k, v in overrides.items():
-            setattr(prix.cfg, k, v)
-    else:
-        prix.cfg.load_config(mode)
-
-
-def _fss_ops_party():
-    """Worker evaluating table operations."""
-    c = prix.comm.get()
-    x_np = np.linspace(-6.0, 6.0, 256, dtype=np.float32)
-    x_pos_np = np.linspace(0.0, 10.0, 256, dtype=np.float32)
-    s_np = (np.random.RandomState(42).randn(4, 128) * 0.05).astype(np.float32)
-    knots = [
-        2.0**-16,
-        2.0**-14,
-        2.0**-10,
-        2.0**-5,
-        0.25,
-        1.0,
-        16.0,
-        500.0,
-        42175.0,
-    ]
-    v_np = np.array(knots * 8)[:64].astype(np.float32)
-
-    x = prix.array(x_np, src=0)
-    x_neg = -prix.array(x_pos_np, src=0)
-    s = prix.array(s_np, src=0)
-    v = prix.array(v_np, src=0)
-
-    res = {}
-    for name, arg, op_fn in [
-        ("gelu", x, lambda a: a.gelu()),
-        ("silu", x, lambda a: a.silu()),
-        ("sigmoid", x, lambda a: a.sigmoid()),
-        ("tanh", x, lambda a: a.tanh()),
-        ("erf", x, lambda a: a.erf()),
-        ("exp", x_neg, lambda a: a.exp()),
-    ]:
-        c.set_verbosity(True)
-        c.reset_communication_stats()
-        y = op_fn(arg)
-        rounds = int(c.comm_rounds)
-        nbytes = int(c.comm_bytes)
-        c.set_verbosity(False)
-        res[name] = (rounds, nbytes, np.asarray(y.reconstruct()))
-
-    # Softmax on (4, 128)
-    c.set_verbosity(True)
-    c.reset_communication_stats()
-    sm = s.softmax(dim=-1)
-    sm_rounds = int(c.comm_rounds)
-    c.set_verbosity(False)
-    res["softmax"] = (sm_rounds, np.asarray(sm.reconstruct()))
-
-    # inv_sqrt on N = 64
-    c.set_verbosity(True)
-    c.reset_communication_stats()
-    reset_preproc_stats()
-    inv = v.inv_sqrt()
-    inv_rounds = int(c.comm_rounds)
-    inv_bytes = int(c.comm_bytes)
-    c.set_verbosity(False)
-    key_bytes = get_preproc_stats()["bytes_l128"]
-    res["inv_sqrt"] = (
-        inv_rounds,
-        inv_bytes,
-        key_bytes,
-        np.asarray(inv.reconstruct()),
-    )
-    res["x_np"] = x_np
-    res["x_pos_np"] = x_pos_np
-    res["s_np"] = s_np
-    res["v_np"] = v_np
-    return res
-
-
-def _fss_spline_party():
-    """Worker evaluating spline mode spline gates."""
+def _fss_fusefss_party():
+    """Worker evaluating fusefss DMPF gates."""
     c = prix.comm.get()
     x_np = np.linspace(-3.5, 3.5, 256, dtype=np.float32)
     x_pos_np = np.linspace(0.0, 10.0, 256, dtype=np.float32)
@@ -138,7 +50,7 @@ def _fss_spline_party():
         prec = int(y.precision)
         res[name] = (rounds, nbytes, prec, np.asarray(y.reconstruct()))
 
-    # (x.gelu() @ w): 1-round gelu + 1-round beaver + 1-round truncpr = 3 rounds
+    # (x.gelu() @ w): 2-round gelu + 1-round beaver (deferred 2f matmul) = 3 rds
     x_mat = prix.array(x_np.reshape(2, 128), src=0)
     w = prix.array(w_np[:128, :64], src=1)
     c.set_verbosity(True)
@@ -184,7 +96,7 @@ def _replay_step_party(mode):
             "inv_sqrt": v.inv_sqrt().reconstruct(),
             "softmax": s.softmax(dim=-1).reconstruct(),
         }
-        if mode == "spline":
+        if mode == "fusefss":
             w = prix.array(w_np, src=1)
             out["prod"] = (x @ w).reconstruct()
         return out
@@ -318,40 +230,6 @@ def _chacha_inv_sqrt_party():
     return rounds, comm_bytes, key_bytes_l128, np.asarray(y.reconstruct())
 
 
-_INV_SQRT_SPECIAL = [
-    0.0,
-    -1.0,
-    2.0**-16,
-    3 * 2.0**-16,
-    15 * 2.0**-16,
-    16 * 2.0**-16,
-    2.0**-4,
-    1.0 - 2.0**-16,
-    1.0,
-    15.99,
-    16.0,
-    1023.9,
-    1024.0,
-    65535.0,
-    65536.0,
-    1e5,
-    2.0**29,
-]
-
-
-def _inv_sqrt_party(v_np):
-    """Worker evaluating `inv_sqrt` with its rounds, bytes and precision."""
-    c = prix.comm.get()
-    v = prix.array(v_np, src=0)
-    c.set_verbosity(True)
-    c.reset_communication_stats()
-    y = v.inv_sqrt()
-    rounds = int(c.comm_rounds)
-    nbytes = int(c.comm_bytes)
-    c.set_verbosity(False)
-    return rounds, nbytes, int(y.precision), np.asarray(y.reconstruct())
-
-
 def _fusefss_power_party(v_np, s_np):
     """Worker evaluating fusefss's reciprocal, inv_sqrt and softmax."""
     c = prix.comm.get()
@@ -376,58 +254,6 @@ def _fusefss_power_party(v_np, s_np):
     return res
 
 
-def _empty_spline_party():
-    """Worker checking empty-tensor precision, shift guard, and clamping."""
-    from unittest import mock
-
-    import prix.fss.spline as spline_mod
-
-    empty = prix.array(np.zeros((0, 4), dtype=np.float32), src=0)
-    non_empty = prix.array(np.ones((1, 4), dtype=np.float32), src=0)
-    with prix.cfg.temp_override({"encoder.spline_defer_shift": True}):
-        defer_empty = int(empty.inv_sqrt().precision)
-        defer_nonempty = int(non_empty.inv_sqrt().precision)
-    p0 = prix.array(np.array([4, 16], dtype=np.int64), src=0, precision=0)
-    with prix.cfg.temp_override({"encoder.spline_defer_shift": False}):
-        nodefer_empty = int(empty.inv_sqrt().precision)
-        nodefer_nonempty = int(non_empty.inv_sqrt().precision)
-        p0_inv_sqrt = np.asarray(p0.inv_sqrt().reconstruct())
-
-    neg_shift_raised = False
-    params_gelu = spline_mod.params_from_cfg(prix.cfg.functions.gelu)
-    try:
-        spline_mod.spline_gate(empty, "gelu", params_gelu, out_bits=19)
-    except ValueError:
-        neg_shift_raised = True
-
-    seen_out_bits = {}
-
-    def _record_gate(x, fn, params, out_bits=None):
-        seen_out_bits["out_bits"] = out_bits
-
-    with (
-        prix.cfg.temp_override(
-            {
-                "encoder.precision_bits": 24,
-                "functions.reciprocal.lut_max_bits": 6,
-                "functions.reciprocal.spline_input_bits": 30,
-            }
-        ),
-        mock.patch("prix.fss.spline.spline_gate", side_effect=_record_gate),
-    ):
-        spline_mod.power_gate(
-            empty, "reciprocal", prix.cfg.functions.reciprocal
-        )
-
-    return {
-        "defer": (defer_empty, defer_nonempty),
-        "nodefer": (nodefer_empty, nodefer_nonempty),
-        "neg_shift_raised": neg_shift_raised,
-        "clamped_out_bits": seen_out_bits.get("out_bits"),
-        "p0_inv_sqrt": p0_inv_sqrt,
-    }
-
-
 def _empty_fusefss_2f_party():
     """Check empty 2f matmul input and wide reciprocal under fusefss."""
     from prix.nn.module import _reciprocal_upto
@@ -447,23 +273,9 @@ def _empty_fusefss_2f_party():
     )
 
 
-def _fss_reciprocal_and_max_party(x_np, s_np, a_np, b_np):
-    """Worker evaluating spline's reciprocal, softmax and fss_max_pairwise."""
+def _fss_max_party(a_np, b_np):
+    """Worker evaluating fss_max_pairwise."""
     c = prix.comm.get()
-    x = prix.array(x_np, src=0)
-    c.set_verbosity(True)
-    c.reset_communication_stats()
-    y_rec = x.reciprocal()
-    rec_rounds, rec_bytes = int(c.comm_rounds), int(c.comm_bytes)
-    c.set_verbosity(False)
-
-    s = prix.array(s_np, src=0)
-    c.set_verbosity(True)
-    c.reset_communication_stats()
-    y_sm = s.softmax(dim=-1)
-    sm_rounds = int(c.comm_rounds)
-    c.set_verbosity(False)
-
     a = prix.array(a_np, src=0)
     b = prix.array(b_np, src=1)
     c.set_verbosity(True)
@@ -471,119 +283,19 @@ def _fss_reciprocal_and_max_party(x_np, s_np, a_np, b_np):
     y_max = prix.fss.fss_max_pairwise(a, b)
     max_rounds, max_bytes = int(c.comm_rounds), int(c.comm_bytes)
     c.set_verbosity(False)
-
-    return {
-        "rec": (
-            rec_rounds,
-            rec_bytes,
-            int(y_rec.precision),
-            np.asarray(y_rec.reconstruct()),
-        ),
-        "sm": (sm_rounds, np.asarray(y_sm.reconstruct())),
-        "max": (max_rounds, max_bytes, np.asarray(y_max.reconstruct())),
-    }
-
-
-def _spline_boundary_party(xs):
-    """Worker evaluating spline's GeLU and SiLU gates on `xs[fn]`."""
-    return {
-        fn: np.asarray(getattr(prix.array(x, src=0), fn)().reconstruct())
-        for fn, x in xs.items()
-    }
+    return max_rounds, max_bytes, np.asarray(y_max.reconstruct())
 
 
 class TestDefaultFSSOptimizations(unittest.TestCase):
-    """Regression test suite for spline and table optimizations."""
+    """Regression test suite for FSS LUT and DMPF optimizations."""
 
-    def test_fss_lut_shared_mask_gates_and_inv_sqrt_online_and_simulated(self):
-        """Test table 3-round shared mask gates and unshifted inv_sqrt."""
-        results = {}
-        for dlr in ("online", "simulated"):
-            with prix.cfg.temp_override({}):
-                _load("table")
-                prix.cfg.mpc.dealer = dlr
-                prix.cfg.mpc.simulated_dealer = dlr == "simulated"
-                r = prix.run(_fss_ops_party, world_size=2, timeout=600)
-                results[dlr] = r
-
-            # (1) Gates take 3 rounds and 14400 bytes (56.25 B/elem for N=256)
-            x64 = r["x_np"].astype(np.float64)
-            ref_dict = {
-                "gelu": 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0))),
-                "silu": x64 / (1.0 + np.exp(-x64)),
-                "sigmoid": 1.0 / (1.0 + np.exp(-x64)),
-                "tanh": np.tanh(x64),
-                "erf": erf(x64),
-            }
-            for name, ref in ref_dict.items():
-                rounds, nbytes, got = r[name]
-                self.assertEqual(rounds, 3, f"{dlr}/{name}")
-                self.assertEqual(nbytes, 14400, f"{dlr}/{name}")
-                np.testing.assert_allclose(
-                    got, ref, atol=5e-3, err_msg=f"{dlr}/{name}"
-                )
-
-            # (2) exp(-x): 3 rounds and 14368 bytes (56.125 B/elem for N=256)
-            x_pos64 = r["x_pos_np"].astype(np.float64)
-            exp_rounds, exp_bytes, exp_got = r["exp"]
-            self.assertEqual(exp_rounds, 3, f"{dlr}/exp")
-            self.assertEqual(exp_bytes, 14368, f"{dlr}/exp")
-            np.testing.assert_allclose(
-                exp_got,
-                np.exp(-x_pos64),
-                atol=5e-3,
-                err_msg=f"{dlr}/exp",
-            )
-
-            # (3) Softmax takes 22 rounds and rows sum to 1.0
-            sm_rounds, sm_got = r["softmax"]
-            self.assertEqual(sm_rounds, 22, f"{dlr}/softmax")
-            s64 = r["s_np"].astype(np.float64)
-            sm_ref = np.exp(s64 - s64.max(-1, keepdims=True))
-            sm_ref = sm_ref / sm_ref.sum(-1, keepdims=True)
-            np.testing.assert_allclose(
-                sm_got, sm_ref, atol=2e-3, err_msg=f"{dlr}/softmax"
-            )
-            np.testing.assert_allclose(
-                sm_got.sum(-1), 1.0, atol=5e-3, err_msg=f"{dlr}/softmax_sum"
-            )
-
-            # (4) inv_sqrt takes 3 rounds, 12840 bytes (200.625 B/elem for N=64)
-            inv_rounds, inv_bytes, key_bytes, inv_got = r["inv_sqrt"]
-            self.assertEqual(inv_rounds, 3, f"{dlr}/inv_sqrt")
-            self.assertEqual(inv_bytes, 12840, f"{dlr}/inv_sqrt")
-            v64 = r["v_np"].astype(np.float64)
-            np.testing.assert_allclose(
-                inv_got,
-                v64**-0.5,
-                rtol=2e-3,
-                atol=2.0**-15,
-                err_msg=f"{dlr}/inv_sqrt",
-            )
-            if dlr == "simulated":
-                # Key size drops below 4500 B/elem due to per-window j_k
-                self.assertLess(key_bytes / 64.0, 4500.0)
-
-        # (5) simulated and online dealers keep identical rounds/online bytes
-        for k in ("gelu", "silu", "sigmoid", "tanh", "erf", "exp"):
-            self.assertEqual(
-                results["simulated"][k][:2], results["online"][k][:2], k
-            )
-        self.assertEqual(
-            results["simulated"]["softmax"][0], results["online"]["softmax"][0]
-        )
-        self.assertEqual(
-            results["simulated"]["inv_sqrt"][:2],
-            results["online"]["inv_sqrt"][:2],
-        )
-
-    def test_fss_preset_and_offline_replay(self):
-        """Test spline preset spline gates and offline preprocessing replay."""
+    def test_fusefss_preset_and_offline_replay(self):
+        """Test fusefss DMPF gates and offline preprocessing replay."""
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config("spline")
-            r = prix.run(_fss_spline_party, world_size=2, timeout=600)
+            prix.cfg.load_config("fusefss")
+            r = prix.run(_fss_fusefss_party, world_size=2, timeout=600)
 
-        # 1 round and 2048 bytes (8 B/elem for N=256) at precision 30
+        # 2 rounds and 4096 bytes (16 B/elem for N=256) at precision 16
         x64 = r["x_np"].astype(np.float64)
         ref_dict = {
             "gelu": 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0))),
@@ -594,42 +306,42 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         }
         for name, ref in ref_dict.items():
             rounds, nbytes, prec, got = r[name]
-            self.assertEqual(rounds, 1, f"spline/{name}_rounds")
-            self.assertEqual(nbytes, 2048, f"spline/{name}_bytes")
-            self.assertEqual(prec, 30, f"spline/{name}_prec")
+            self.assertEqual(rounds, 2, f"fusefss/{name}_rounds")
+            self.assertEqual(nbytes, 4096, f"fusefss/{name}_bytes")
+            self.assertEqual(prec, 16, f"fusefss/{name}_prec")
             np.testing.assert_allclose(
-                got, ref, atol=5e-3, err_msg=f"spline/{name}"
+                got, ref, atol=8e-3, err_msg=f"fusefss/{name}"
             )
 
-        # exp in 1 round, 2048 bytes
+        # exp in 2 rounds, 4096 bytes
         x_pos64 = r["x_pos_np"].astype(np.float64)
         exp_rounds, exp_bytes, exp_prec, exp_got = r["exp"]
-        self.assertEqual(exp_rounds, 1, "spline/exp_rounds")
-        self.assertEqual(exp_bytes, 2048, "spline/exp_bytes")
-        self.assertEqual(exp_prec, 30, "spline/exp_prec")
+        self.assertEqual(exp_rounds, 2, "fusefss/exp_rounds")
+        self.assertEqual(exp_bytes, 4096, "fusefss/exp_bytes")
+        self.assertEqual(exp_prec, 16, "fusefss/exp_prec")
         np.testing.assert_allclose(
-            exp_got, np.exp(-x_pos64), atol=5e-3, err_msg="spline/exp"
+            exp_got, np.exp(-x_pos64), atol=5e-3, err_msg="fusefss/exp"
         )
 
-        # (x.gelu() @ w) executes in 3 rounds total: 1 gate + 1 open + 1 TruncPr
-        prod_rounds, prod_prec, prod_val = r["prod"]
-        self.assertEqual(prod_rounds, 3, "spline/prod_rounds")
-        self.assertEqual(prod_prec, 16, "spline/prod_prec")
+        # (x.gelu() @ w) in fusefss has matmul_defer_shift=True -> 2 + 1 = 3 rds
+        prod_rounds, prod_prec, _ = r["prod"]
+        self.assertEqual(prod_rounds, 3, "fusefss/prod_rounds")
+        self.assertEqual(prod_prec, 32, "fusefss/prod_prec")
 
-        # Softmax on (4, 128) executes in 19 rounds
+        # Softmax on (4, 128) executes in 20 rounds
         sm_rounds, sm_got = r["softmax"]
-        self.assertEqual(sm_rounds, 19, "spline/sm_rounds")
+        self.assertEqual(sm_rounds, 20, "fusefss/sm_rounds")
         s64 = r["s_np"].astype(np.float64)
         sm_ref = np.exp(s64 - s64.max(-1, keepdims=True))
         sm_ref = sm_ref / sm_ref.sum(-1, keepdims=True)
         np.testing.assert_allclose(
-            sm_got, sm_ref, atol=2e-3, err_msg="spline/softmax"
+            sm_got, sm_ref, atol=2e-3, err_msg="fusefss/softmax"
         )
 
-        # Preprocessing record and replay on spline and table
-        for m in ("spline", "table"):
+        # Preprocessing record and replay on fusefss and wave
+        for m in ("fusefss", "wave"):
             with prix.cfg.temp_override({}):
-                _load(m)
+                prix.cfg.load_config(m)
                 r_rep = prix.run(
                     _replay_step_party,
                     m,
@@ -643,15 +355,15 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                 np.testing.assert_allclose(
                     r_rep["out"][k],
                     r_rep["rec"][k],
-                    atol=2e-3,
+                    atol=8e-3,
                     err_msg=f"{m}/replay_{k}",
                 )
 
-        # Dealer trace and job serving on spline mode
+        # Dealer trace and job serving on fusefss mode
         import prix.dealer as dealer
 
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config("spline")
+            prix.cfg.load_config("fusefss")
             tr = dealer.trace(_trace_step_party, world_size=2)
             outs = prix.run(
                 _dealer_client_party,
@@ -662,127 +374,18 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             )
         self.assertEqual(len(outs), 1)
 
-    def test_fss_spline_gate_near_piece_boundaries(self):
-        """Inputs within one index step of a boundary are as accurate as any.
-
-        The index of a coarse gate is taken from the opened x + r, so a carry
-        out of the dropped bits can select the next piece; every piece is
-        fitted one index step below its start, which keeps the error bound.
-        """
-        from scipy.special import erf
-        from scipy.special import expit
-
-        from prix.fss import spline
-
-        refs = {
-            "gelu": (lambda v: 0.5 * v * (1 + erf(v / np.sqrt(2))), 4.0, 1e-3),
-            "silu": (lambda v: v * expit(v), 8.0, 4e-3),
-        }
-        step = 2.0**-6  # spline_frac_bits: 6
-        off = np.arange(-1024, 1025, 8) * 2.0**-16  # one index step each way
-        xs = {}
-        for fn, (_, bound, _) in refs.items():
-            edges = spline._edges(
-                fn, {"intervals": 16, "bound": bound, "degree": 2}, 6
-            )
-            self.assertTrue(np.all(np.abs(off) <= step))
-            near = (edges[:, None] + off[None, :]).ravel()
-            far = np.linspace(-1.2 * bound, 1.2 * bound, near.size)
-            # four copies: independent masks, so both carry values occur
-            xs[fn] = np.tile(np.concatenate([near, far]), 4)
-        with prix.cfg.temp_override({}):
-            prix.cfg.load_config("spline")
-            prix.cfg.mpc.dealer = "simulated"
-            prix.cfg.mpc.simulated_dealer = True
-            got = prix.run(
-                _spline_boundary_party, xs, world_size=2, timeout=600
-            )
-        for fn, (ref, _, tol) in refs.items():
-            x = np.round(xs[fn] * 2.0**16) / 2.0**16
-            err = np.abs(got[fn] - ref(x)).reshape(4, 2, -1)
-            near, far = err[:, 0].max(), err[:, 1].max()
-            self.assertLess(near, tol, fn)
-            self.assertLess(near, 1.5 * far, fn)
-
-    def test_fss_activation_gates_cover_512(self):
-        """spline's GeLU gate is accurate up to |x| < 2^9; 7-bit gates wrap."""
-        from scipy.special import erf
-
-        rng = np.random.default_rng(5)
-        x = np.concatenate(
-            [rng.normal(0, 2, 256), rng.uniform(-500, 500, 256), [138.1, 277.1]]
-        )
-        xq = np.round(x * 2.0**16) / 2.0**16
-        ref = 0.5 * xq * (1 + erf(xq / np.sqrt(2)))
-        errs = {}
-        for name in ("spline", "spline_narrow"):
-            with prix.cfg.temp_override({}):
-                prix.cfg.load_config("spline")
-                if name != "spline":
-                    for k, v in ABLATION_VARIANTS[name][1].items():
-                        setattr(prix.cfg, k, v)
-                    prix.cfg.mpc.dealer = "simulated"
-                    prix.cfg.mpc.simulated_dealer = True
-                got = prix.run(
-                    _spline_boundary_party,
-                    {"gelu": x},
-                    world_size=2,
-                    timeout=600,
-                )
-            errs[name] = np.abs(got["gelu"] - ref)
-        self.assertLess(errs["spline"].max(), 1e-3)
-        small = np.abs(xq) < 127
-        self.assertLess(errs["spline_narrow"][small].max(), 1e-3)
-        self.assertGreater(errs["spline_narrow"][~small].max(), 100.0)
-
-    def test_fss_inv_sqrt_spline_gate(self):
-        """Test spline's 2-round exact-grid inv_sqrt gate under both dealers."""
-        rng = np.random.default_rng(3)
-        v_np = np.concatenate(
-            [_INV_SQRT_SPECIAL, 2.0 ** rng.uniform(-16, 16, 495)]
-        )
-        n = v_np.size
-        vq = np.round(v_np * 2.0**16) / 2.0**16
-        ref = np.where(vq >= 2.0**16, 2.0**-8, np.maximum(vq, 2.0**-16) ** -0.5)
-        for dlr in ("online", "simulated"):
-            for defer in (True, False):
-                with prix.cfg.temp_override({}):
-                    prix.cfg.load_config("spline")
-                    prix.cfg.encoder.spline_defer_shift = defer
-                    prix.cfg.mpc.dealer = dlr
-                    prix.cfg.mpc.simulated_dealer = dlr == "simulated"
-                    rounds, nbytes, prec, got = prix.run(
-                        _inv_sqrt_party, v_np, world_size=2, timeout=600
-                    )
-                tag = f"{dlr}/defer={defer}"
-                # 1 open of x + r and 1 TruncPr: 16 B/elem
-                self.assertEqual(rounds, 2, tag)
-                self.assertEqual(nbytes, 16 * n, tag)
-                self.assertEqual(prec, 30 if defer else 16, tag)
-                # Every input from 16 ULPs on within 1/16 ULP or 1e-5 relative,
-                # plus the TruncPr's rounding.
-                ulp = 2.0 ** -(30 if defer else 16)
-                tol = np.maximum(2.0**-16 * 0.0625 + ulp, 1e-5 * ref)
-                tiny = vq < 16 * 2.0**-16
-                np.testing.assert_array_less(
-                    np.abs(got - ref)[~tiny], tol[~tiny] + ulp, err_msg=tag
-                )
-                # x < 16 ULPs: exact constants (2^(f/2) for x < 1 ULP)
-                np.testing.assert_allclose(
-                    got[tiny], ref[tiny], atol=2 * ulp, rtol=0, err_msg=tag
-                )
-
-    def test_fusefss_reciprocal_and_inv_sqrt_spline_gates(self):
-        """Test fusefss's fused reciprocal, inv_sqrt and softmax reciprocal."""
+    def test_fusefss_reciprocal_and_inv_sqrt_dmpf_gates(self):
+        """Test fusefss's log-spaced DMPF reciprocal, inv_sqrt and softmax."""
         rng = np.random.default_rng(5)
         v_np = np.concatenate(
             [
-                [0.0, 2.0**-16, 15 * 2.0**-16, 1.0, 63.9, 64.0, 1e3],
-                2.0 ** rng.uniform(-12, 6, 249),
+                [0.0, 2.0**-10, 2.0**-6, 1.0, 63.9, 64.0, 1e3],
+                2.0 ** rng.uniform(-6, 6, 249),
             ]
         )
         n = v_np.size
-        vq = np.maximum(np.round(v_np * 2.0**16) / 2.0**16, 2.0**-16)
+        vq_rec = np.clip(np.round(v_np * 2.0**16) / 2.0**16, 2.0**-6, 64.0)
+        vq_rsq = np.clip(np.round(v_np * 2.0**16) / 2.0**16, 2.0**-10, 2.0**16)
         s_np = rng.standard_normal((4, 128)) * 3
         for dlr in ("online", "simulated"):
             with prix.cfg.temp_override({}):
@@ -793,8 +396,8 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                     _fusefss_power_party, v_np, s_np, world_size=2, timeout=600
                 )
             for name, ref in [
-                ("reciprocal", 1.0 / np.minimum(vq, 64.0)),
-                ("inv_sqrt", np.minimum(vq, 2.0**16) ** -0.5),
+                ("reciprocal", 1.0 / vq_rec),
+                ("inv_sqrt", vq_rsq**-0.5),
             ]:
                 rounds, nbytes, prec, got = r[name]
                 tag = f"{dlr}/{name}"
@@ -802,28 +405,20 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                 self.assertEqual(rounds, 2, tag)
                 self.assertEqual(nbytes, 16 * n, tag)
                 self.assertEqual(prec, 16, tag)
-                # fit within 1/16 ULP or 1e-5 relative, + SIGMA ARS floor
-                tol = np.maximum(2.0**-20, 1e-5 * ref) + 1.01 * 2.0**-16
-                np.testing.assert_array_less(np.abs(got - ref), tol, tag)
+                np.testing.assert_allclose(
+                    got, ref, rtol=1.5e-2, atol=2e-3, err_msg=tag
+                )
             rounds, _, _, got = r["softmax"]
             self.assertEqual(rounds, 20, f"{dlr}/softmax")
             sm = np.exp(s_np - s_np.max(-1, keepdims=True))
             sm = sm / sm.sum(-1, keepdims=True)
             np.testing.assert_allclose(
-                got, sm, atol=1e-3, err_msg=f"{dlr}/softmax"
+                got, sm, atol=2e-3, err_msg=f"{dlr}/softmax"
             )
 
-    def test_fss_reciprocal_and_max_pairwise(self):
-        """Test spline's reciprocal, softmax, and 2-round pairwise max."""
+    def test_fss_max_pairwise(self):
+        """Test 2-round pairwise max under sigma across online & simulated."""
         rng = np.random.default_rng(17)
-        x_np = np.array(
-            [0.1, 0.25, 0.5, 1.0, 2.5, 10.0, 50.0, 100.0], dtype=np.float32
-        )
-        xq = np.round(x_np.astype(np.float64) * 2.0**16) / 2.0**16
-        rec_ref = 1.0 / np.minimum(xq, 64.0)
-        s_np = (rng.standard_normal((4, 128)) * 3.0).astype(np.float32)
-        sm_exp = np.exp(s_np.astype(np.float64) - s_np.max(-1, keepdims=True))
-        sm_ref = sm_exp / sm_exp.sum(-1, keepdims=True)
         a_np = rng.uniform(-10.0, 10.0, size=(128,)).astype(np.float32)
         b_np = rng.uniform(-10.0, 10.0, size=(128,)).astype(np.float32)
         max_ref = np.maximum(a_np, b_np)
@@ -831,70 +426,30 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         results = {}
         for dlr in ("online", "simulated"):
             with prix.cfg.temp_override({}):
-                prix.cfg.load_config("spline")
+                prix.cfg.load_config("sigma")
                 prix.cfg.mpc.dealer = dlr
                 prix.cfg.mpc.simulated_dealer = dlr == "simulated"
-                r = prix.run(
-                    _fss_reciprocal_and_max_party,
-                    x_np,
-                    s_np,
+                max_r, max_b, max_got = prix.run(
+                    _fss_max_party,
                     a_np,
                     b_np,
                     world_size=2,
                     timeout=600,
                 )
-            results[dlr] = r
-            rec_r, rec_b, rec_prec, rec_got = r["rec"]
-            self.assertEqual(rec_r, 2, f"{dlr}/rec_rounds")
-            self.assertEqual(rec_b, 128, f"{dlr}/rec_bytes")
-            self.assertEqual(rec_prec, 30, f"{dlr}/rec_prec")
-            np.testing.assert_allclose(
-                rec_got,
-                rec_ref,
-                rtol=2e-4,
-                atol=2e-4,
-                err_msg=f"{dlr}/rec_val",
-            )
-
-            sm_r, sm_got = r["sm"]
-            self.assertEqual(sm_r, 19, f"{dlr}/sm_rounds")
-            np.testing.assert_allclose(
-                sm_got, sm_ref, atol=1e-2, err_msg=f"{dlr}/sm_val"
-            )
-            np.testing.assert_allclose(
-                sm_got.sum(-1), 1.0, atol=5e-3, err_msg=f"{dlr}/sm_sum"
-            )
-
-            max_r, max_b, max_got = r["max"]
+            results[dlr] = (max_r, max_b, max_got)
             self.assertEqual(max_r, 2, f"{dlr}/max_rounds")
             self.assertEqual(max_b, 1040, f"{dlr}/max_bytes")
             np.testing.assert_allclose(
                 max_got, max_ref, atol=2.0**-15, err_msg=f"{dlr}/max_val"
             )
 
-        self.assertEqual(
-            results["online"]["rec"][:3], results["simulated"]["rec"][:3]
-        )
-        self.assertEqual(
-            results["online"]["max"][:2], results["simulated"]["max"][:2]
-        )
+        self.assertEqual(results["online"][:2], results["simulated"][:2])
         np.testing.assert_allclose(
-            results["online"]["max"][2],
-            results["simulated"]["max"][2],
-            atol=2.0**-15,
+            results["online"][2], results["simulated"][2], atol=2.0**-15
         )
 
-    def test_empty_spline_outputs_match_nonempty_precision(self):
-        """Empty spline gates match non-empty precision & clamp out_bits."""
-        with prix.cfg.temp_override({}):
-            prix.cfg.load_config("spline")
-            r_fss = prix.run(_empty_spline_party, world_size=2, timeout=300)
-        self.assertEqual(r_fss["defer"], (30, 30))
-        self.assertEqual(r_fss["nodefer"], (16, 16))
-        self.assertTrue(r_fss["neg_shift_raised"])
-        self.assertEqual(r_fss["clamped_out_bits"], 10)
-        np.testing.assert_allclose(r_fss["p0_inv_sqrt"], [0.5, 0.25], atol=2e-4)
-
+    def test_empty_fusefss_2f_outputs(self):
+        """Empty 2f matmul input and wide reciprocal under fusefss."""
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("fusefss")
             in_prec, empty_prec, nonempty_prec, rec_wide = prix.run(
@@ -903,13 +458,13 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         self.assertEqual(in_prec, 32)
         self.assertEqual(empty_prec, 16)
         self.assertEqual(nonempty_prec, 16)
-        np.testing.assert_allclose(rec_wide, [0.25, 0.01], atol=2e-4)
+        np.testing.assert_allclose(rec_wide, [0.25, 0.01], atol=2e-3)
 
     def test_baseline_presets_untouched(self):
         """Test wave and fusefss baseline presets preserve rounds and bytes."""
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("wave")
-            wave_r, wave_b, wave_val = prix.run(
+            wave_r, wave_b, _ = prix.run(
                 _baseline_party, world_size=2, timeout=600
             )
         self.assertEqual(wave_r, 2, "wave/rounds")
@@ -917,14 +472,14 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
 
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("fusefss")
-            fuse_r, fuse_b, fuse_val = prix.run(
+            fuse_r, fuse_b, _ = prix.run(
                 _baseline_party, world_size=2, timeout=600
             )
         self.assertEqual(fuse_r, 2, "fusefss/rounds")
         self.assertEqual(fuse_b, 4096, "fusefss/bytes")  # 256 x 16 B
 
     def test_deferred_shift_square_and_double_mul_do_not_overflow(self):
-        """Test square, double-deferred mul/div, and 9-round layernorm."""
+        """Test square, double-deferred mul/div, and layernorm."""
         v = np.array([1.0, 4.0], dtype=np.float64)
         a = np.array([2.0, 6.0], dtype=np.float64)
         b = np.array([2.0, 2.5], dtype=np.float64)
@@ -944,7 +499,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         gelu_div_v_ref = gelu_a / v
 
         configs = [
-            ("spline", {}),
+            ("fusefss", {}),
             ("wave", {}),
         ]
         for mode, ov in configs:
@@ -956,11 +511,11 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                     _deferred_overflow_party, world_size=2, timeout=600
                 )
 
-            div_atol = 3e-2 if mode == "wave" else 5e-3
+            div_atol = 3e-2 if mode == "wave" else 1e-2
             for key, ref, atol in [
-                ("inv_sq", inv_sq_ref, 5e-3),
+                ("inv_sq", inv_sq_ref, 1e-2),
                 ("gelu_sq", gelu_sq_ref, 5e-2),
-                ("inv_mul_gelu", inv_mul_gelu_ref, 5e-3),
+                ("inv_mul_gelu", inv_mul_gelu_ref, 1e-2),
                 ("gelu_mul_silu", gelu_mul_silu_ref, 3e-2),
                 ("gelu_div_v", gelu_div_v_ref, div_atol),
             ]:
@@ -972,7 +527,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
 
             ln_rounds, ln_prec, ln_got = r["ln"]
             self.assertEqual(ln_prec, 16, f"{mode}/ln_prec")
-            if mode == "spline":
+            if mode == "fusefss":
                 self.assertEqual(ln_rounds, 7, f"{mode}/ln_rounds")
             np.testing.assert_allclose(
                 ln_got, ln_ref, atol=1e-2, err_msg=f"{mode}/ln"
@@ -986,7 +541,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         import prix.dealer.kernels as dealer_kernels
         import prix.fss as fss
         import prix.fss.comparisons as cmp_mod
-        import prix.fss.spline as spline
+        import prix.fss.fusefss as fusefss_mod
         import prix.fss.truncation as trunc
         import prix.fss.wave as wave
         import prix.protocols as protocols
@@ -1022,9 +577,9 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             gw_prep_before = _csz(wave._tfp_gated_wave_prep_jit)
             msb3_before = _csz(cmp_mod.fss_msb_eval_3way_jit)
             dpf_lt_before = _csz(cmp_mod.dpf_eval_lt_jit)
-            spline_before = _csz(spline.spline_eval_jit)
-            vdcf_before = _csz(spline.vdcf_eval_jit)
-            sim_spline_before = _csz(dealer_kernels._sim_spline_key_jit)
+            dmpf_before = _csz(fusefss_mod.dmpf_eval_jit)
+            vdcf_before = _csz(fusefss_mod.vdcf_eval_jit)
+            sim_fusefss_before = _csz(dealer_kernels._sim_fusefss_key_jit)
             bvr_mm_before = _csz(protocols._beaver_matmul_combine)
 
             x_open = jnp.arange(n_u, dtype=jnp.int64)
@@ -1232,52 +787,59 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                 _csz(wave._tfp_gated_wave_prep_jit) - gw_prep_before, 1
             )
 
-            spline_p = 3
-            spline_m = 4
-            starts_j = jnp.arange(spline_m, dtype=jnp.uint64)
-            W_j = jnp.zeros((spline_m, spline_p, spline_p), dtype=jnp.int64)
-            a_last_j = jnp.zeros((spline_p, spline_p), dtype=jnp.int64)
-            z_vdcf = jnp.zeros((spline_m, n_u), dtype=jnp.uint64)
+            dmpf_p = 3
+            dmpf_m = 4
+            starts_j = jnp.arange(dmpf_m, dtype=jnp.uint64)
+            origins_j = jnp.zeros((dmpf_m,), dtype=jnp.int64)
+            coeffs_j = jnp.zeros((dmpf_m, dmpf_p), dtype=jnp.int64)
+            z_vdcf = jnp.zeros((n_u,), dtype=jnp.uint64)
             for pid in (0, 1):
-                _, rho_sh_s, s_sp, cw_sp, vcw_sp, gcw_sp = (
-                    dealer_kernels._sim_spline_key_jit(
+                _, base_sh_s, s_sp, cw_sp, vcw_sp, gcw_sp = (
+                    dealer_kernels._sim_fusefss_key_jit(
                         c0_u,
                         c0_u,
                         c0_u,
                         s_u,
                         s_a,
                         s_b,
+                        starts_j,
+                        origins_j,
+                        coeffs_j,
                         n_u,
-                        spline_p,
+                        dmpf_m,
+                        dmpf_p,
                         6,
                         0,
-                        0,
-                        64,
                         pid == 0,
                     )
                 )
-                spline.spline_eval_jit(
+                fusefss_mod.dmpf_eval_jit(
                     x_open,
-                    rho_sh_s,
+                    base_sh_s,
                     s_sp,
                     cw_sp,
                     vcw_sp,
                     gcw_sp,
-                    starts_j,
-                    W_j,
-                    a_last_j,
+                    pid,
+                    dmpf_m,
+                    6,
+                    0,
+                )
+                fusefss_mod.vdcf_eval_jit(
+                    z_vdcf,
+                    s_sp[:, :n_u],
+                    cw_sp[:, :, :n_u],
+                    vcw_sp[:, :n_u, :],
+                    gcw_sp[:n_u],
                     pid,
                     6,
                 )
-                spline.vdcf_eval_jit(
-                    z_vdcf, s_sp, cw_sp, vcw_sp, gcw_sp, pid, 6
-                )
             self.assertEqual(
-                _csz(dealer_kernels._sim_spline_key_jit) - sim_spline_before,
+                _csz(dealer_kernels._sim_fusefss_key_jit) - sim_fusefss_before,
                 1,
             )
-            self.assertEqual(_csz(spline.spline_eval_jit) - spline_before, 1)
-            self.assertEqual(_csz(spline.vdcf_eval_jit) - vdcf_before, 1)
+            self.assertEqual(_csz(fusefss_mod.dmpf_eval_jit) - dmpf_before, 1)
+            self.assertEqual(_csz(fusefss_mod.vdcf_eval_jit) - vdcf_before, 1)
 
             mat_zeros = jnp.zeros((n_u, n_u), dtype=jnp.int64)
             for is_r0 in (True, False):
@@ -1818,7 +1380,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                     err_msg=f"{prg}/gw_dpf_cw w=2",
                 )
 
-                for r_v, n_v, nb_v in ((20, 16, 14), (40, 8, 47)):
+                for n_v, nb_v in ((16, 14), (8, 47)):
                     alpha_v = rng.randint(
                         0, 1 << nb_v, size=n_v, dtype=np.uint64
                     )
@@ -1844,145 +1406,35 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                         | rng.randint(0, 2**32, size=(2, n_v), dtype=np.uint64)
                     )
                     x_v = rng.randint(
-                        0, 1 << nb_v, size=(r_v, n_v), dtype=np.uint64
+                        0, 1 << nb_v, size=(n_v,), dtype=np.uint64
                     )
-                    x_v[0] = alpha_v
-                    x_v[1] = (alpha_v - np.uint64(1)) & np.uint64(
+                    x_v[0] = alpha_v[0]
+                    x_v[1] = (alpha_v[1] - np.uint64(1)) & np.uint64(
                         (1 << nb_v) - 1
                     )
-                    cw_v, vcw_v, gcw_v = spline.vdcf_gen_jit(
+                    cw_v, vcw_v, gcw_v = fusefss_mod.vdcf_gen_jit(
                         jnp.asarray(alpha_v),
                         jnp.asarray(beta_v),
                         k0_v,
                         k1_v,
                         nb_v,
                     )
-                    d0_v = spline.vdcf_eval_jit(
+                    d0_v = fusefss_mod.vdcf_eval_jit(
                         jnp.asarray(x_v), k0_v, cw_v, vcw_v, gcw_v, 0, nb_v
                     )
-                    d1_v = spline.vdcf_eval_jit(
+                    d1_v = fusefss_mod.vdcf_eval_jit(
                         jnp.asarray(x_v), k1_v, cw_v, vcw_v, gcw_v, 1, nb_v
                     )
                     got_v = np.asarray(d0_v, dtype=np.uint64) + np.asarray(
                         d1_v, dtype=np.uint64
                     )
-                    exp_v = (x_v < alpha_v[None, :])[..., None].astype(
+                    exp_v = (x_v < alpha_v)[..., None].astype(
                         np.uint64
-                    ) * beta_v[None, :, :].astype(np.uint64)
+                    ) * beta_v.astype(np.uint64)
                     np.testing.assert_array_equal(
                         got_v,
                         exp_v,
-                        err_msg=f"{prg}/vdcf R={r_v} N={n_v} nbits={nb_v}",
-                    )
-
-                s_args = spline.spec_args(
-                    "gelu",
-                    {
-                        "degree": 2,
-                        "intervals": 16,
-                        "bound": 4.0,
-                        "input_bits": 7,
-                        "coeff_bits": 12,
-                        "frac_bits": 6,
-                        "poly_bits": 11,
-                    },
-                    16,
-                    30,
-                )
-                starts_sp, _, _, nb_sp, _ = spline.spec_from_args(*s_args)
-                W_sp, W_lo_sp, W_hi_sp, a_last_sp = spline._tables_cached(
-                    *s_args
-                )
-                shift_sp, poly_shift_sp, poly_nb_sp = (
-                    spline.poly_params_from_args(*s_args)
-                )
-                n_sp = 15
-                n_pad = 16
-                r_sp_p = rng.randint(
-                    -(1 << 22), 1 << 22, size=(n_pad,), dtype=np.int64
-                )
-                k0_sp_p = jnp.asarray(
-                    (
-                        rng.randint(0, 2**31, size=(2, n_pad), dtype=np.uint64)
-                        << np.uint64(32)
-                    )
-                    | rng.randint(0, 2**32, size=(2, n_pad), dtype=np.uint64)
-                )
-                k1_sp_p = jnp.asarray(
-                    (
-                        rng.randint(0, 2**31, size=(2, n_pad), dtype=np.uint64)
-                        << np.uint64(32)
-                    )
-                    | rng.randint(0, 2**32, size=(2, n_pad), dtype=np.uint64)
-                )
-                rho_sp_p, cw_sp_p, vcw_sp_p, gcw_sp_p = spline.spline_gen_jit(
-                    jnp.asarray(r_sp_p),
-                    k0_sp_p,
-                    k1_sp_p,
-                    nb_sp,
-                    3,
-                    shift_sp,
-                    poly_shift_sp,
-                    poly_nb_sp,
-                )
-                rho_m = rng.randint(
-                    -(1 << 40),
-                    1 << 40,
-                    size=rho_sp_p.shape,
-                    dtype=np.int64,
-                )
-                rho0_sp_p = jnp.asarray(
-                    np.asarray(rho_sp_p, dtype=np.int64) - rho_m
-                )
-                rho1_sp_p = jnp.asarray(rho_m)
-                xh_sp_p = rng.randint(
-                    -(1 << 22), 1 << 22, size=(n_pad,), dtype=np.int64
-                )
-                sp_tables = (
-                    jnp.asarray(starts_sp),
-                    jnp.asarray(W_sp),
-                    jnp.asarray(a_last_sp),
-                )
-                sp_w = (jnp.asarray(W_lo_sp), jnp.asarray(W_hi_sp))
-                for pid_s, rho_s_p, s_s_p in (
-                    (0, rho0_sp_p, k0_sp_p),
-                    (1, rho1_sp_p, k1_sp_p),
-                ):
-                    y_untiled = spline.spline_eval_jit(
-                        jnp.asarray(xh_sp_p),
-                        rho_s_p,
-                        s_s_p,
-                        cw_sp_p,
-                        vcw_sp_p,
-                        gcw_sp_p,
-                        *sp_tables,
-                        pid_s,
-                        nb_sp,
-                        shift_sp,
-                        *sp_w,
-                        poly_shift_sp,
-                        poly_nb_sp,
-                    )
-                    with mock.patch.object(spline, "_EVAL_LANES", 64):
-                        y_tiled = spline.spline_eval_jit(
-                            jnp.asarray(xh_sp_p[:n_sp]),
-                            rho_s_p[:n_sp],
-                            s_s_p[:, :n_sp],
-                            cw_sp_p[:, :, :n_sp],
-                            vcw_sp_p[:, :n_sp, :],
-                            gcw_sp_p[:n_sp, :, :],
-                            *sp_tables,
-                            pid_s,
-                            nb_sp,
-                            shift_sp,
-                            *sp_w,
-                            poly_shift_sp,
-                            poly_nb_sp,
-                        )
-                    np.testing.assert_array_equal(
-                        np.asarray(y_tiled),
-                        np.asarray(y_untiled[:n_sp]),
-                        err_msg=f"{prg}/spline_tiled pid={pid_s}",
+                        err_msg=f"{prg}/vdcf N={n_v} nbits={nb_v}",
                     )
 
         # 3. 2-party end-to-end inv_sqrt under ChaCha12 (online & simulated).
@@ -1992,11 +1444,9 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         e2e = {}
         for dlr in ("online", "simulated"):
             with prix.cfg.temp_override({}):
-                prix.cfg.load_config("spline")
+                prix.cfg.load_config("wave")
                 prix.cfg.mpc.fss_prg = "chacha12"
                 prix.cfg.mpc.prng = "chacha12"
-                prix.cfg.functions.inv_sqrt.method = "spline_lut_scaled"
-                prix.cfg.functions.inv_sqrt.lut_size_bits = 6
                 prix.cfg.mpc.dealer = dlr
                 prix.cfg.mpc.simulated_dealer = dlr == "simulated"
                 e2e[dlr] = prix.run(
@@ -2007,8 +1457,8 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             np.testing.assert_allclose(
                 got,
                 v_np**-0.5,
-                rtol=3e-2,
-                atol=5e-3,
+                rtol=5e-3,
+                atol=2e-3,
                 err_msg=f"chacha12/{dlr}/inv_sqrt",
             )
         self.assertEqual(e2e["online"][1], e2e["simulated"][1])
@@ -2022,9 +1472,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         )
         if prix.random.aes_available():
             with prix.cfg.temp_override({}):
-                prix.cfg.load_config("spline")
-                prix.cfg.functions.inv_sqrt.method = "spline_lut_scaled"
-                prix.cfg.functions.inv_sqrt.lut_size_bits = 6
+                prix.cfg.load_config("wave")
                 prix.cfg.mpc.dealer = "simulated"
                 prix.cfg.mpc.simulated_dealer = True
                 _, _, _, aes_got = prix.run(
@@ -2295,7 +1743,7 @@ def _scaled_matmul_and_ln_variants_party():
             np.asarray(y_fold.reconstruct()),
         )
 
-        # Deferred operands (precision 2f in spline/fusefss)
+        # Deferred operands (precision 2f in fusefss)
         ad = a.matmul(wa)
         bd = b.matmul(wb)
         c.set_verbosity(True)
@@ -2558,66 +2006,57 @@ def _parity_replay_party(source, files_dir=None):
 
 
 class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
-    """Tests for 7-round LayerNorm, 19/13-round Softmax, and scaled QK^T."""
+    """Tests for LayerNorm, Softmax, radix4_tree max, and scaled QK^T."""
 
     def test_layernorm_rmsnorm_softmax_and_bert_rounds(self):
-        """Pin LayerNorm (7), RMSNorm (6), Softmax (19/13), and BERT (45/39)."""
-        r_fss = prix.run(
-            _ln_sm_bert_rounds_party, False, world_size=2, mode="spline"
-        )
-        self.assertEqual(r_fss["ln_rounds"], 7)
-        self.assertEqual(r_fss["rms_rounds"], 6)
-        self.assertEqual(r_fss["sm_rounds"], 19)
-        self.assertEqual(r_fss["bert_rounds"], 45)
-        self.assertEqual(r_fss["bert_layer_rounds"], 47)
-        self.assertLess(r_fss["bert_mae"], 1e-3)
-        self.assertLess(r_fss["bert_layer_mae"], 1e-3)
-
-        # Reference checks
-        x_ln = r_fss["x_ln"]
-        mu = x_ln.mean(axis=-1, keepdims=True)
-        var = x_ln.var(axis=-1, keepdims=True)
-        ln_ref = (x_ln - mu) / np.sqrt(var + 1e-5) * r_fss["ln_w"] + r_fss[
-            "ln_b"
-        ]
-        np.testing.assert_allclose(r_fss["ln_got"], ln_ref, atol=2e-3)
-
-        rms_ref = (
-            x_ln
-            / np.sqrt(np.mean(x_ln * x_ln, axis=-1, keepdims=True) + 1e-5)
-            * r_fss["rms_w"]
-        )
-        np.testing.assert_allclose(r_fss["rms_got"], rms_ref, atol=2e-3)
-
-        ex = np.exp(r_fss["x_sm"] - r_fss["x_sm"].max(axis=-1, keepdims=True))
-        sm_ref = ex / ex.sum(axis=-1, keepdims=True)
-        np.testing.assert_allclose(r_fss["sm_got"], sm_ref, atol=2e-3)
-
-        # radix4_tree max: 13-round Softmax and 39-round BERT block
-        r_r4 = prix.run(
-            _ln_sm_bert_rounds_party, True, world_size=2, mode="spline"
-        )
-        self.assertEqual(r_r4["sm_rounds"], 13)
-        self.assertEqual(r_r4["bert_rounds"], 39)
-        self.assertEqual(r_r4["bert_layer_rounds"], 41)
-        self.assertLess(r_r4["bert_mae"], 1e-3)
-        self.assertLess(r_r4["bert_layer_mae"], 1e-3)
-        np.testing.assert_allclose(r_r4["sm_got"], sm_ref, atol=2e-3)
-
-        # fusefss keeps sigma_ars security (20-round Softmax, 7-round LN)
+        """Pin LayerNorm, RMSNorm, Softmax, and BERT rounds (fusefss/sigma)."""
         r_ff = prix.run(
-            _ln_sm_bert_rounds_party, False, False, world_size=2, mode="fusefss"
+            _ln_sm_bert_rounds_party, False, world_size=2, mode="fusefss"
         )
         self.assertEqual(r_ff["ln_rounds"], 7)
         self.assertEqual(r_ff["rms_rounds"], 6)
         self.assertEqual(r_ff["sm_rounds"], 20)
-        np.testing.assert_allclose(r_ff["ln_got"], ln_ref, atol=2e-3)
+        self.assertLess(r_ff["bert_mae"], 5e-3)
+        self.assertLess(r_ff["bert_layer_mae"], 5e-3)
+
+        # Reference checks
+        x_ln = r_ff["x_ln"]
+        mu = x_ln.mean(axis=-1, keepdims=True)
+        var = x_ln.var(axis=-1, keepdims=True)
+        ln_ref = (x_ln - mu) / np.sqrt(var + 1e-5) * r_ff["ln_w"] + r_ff["ln_b"]
+        np.testing.assert_allclose(r_ff["ln_got"], ln_ref, atol=1e-2)
+
+        rms_ref = (
+            x_ln
+            / np.sqrt(np.mean(x_ln * x_ln, axis=-1, keepdims=True) + 1e-5)
+            * r_ff["rms_w"]
+        )
+        np.testing.assert_allclose(r_ff["rms_got"], rms_ref, atol=1e-2)
+
+        ex = np.exp(r_ff["x_sm"] - r_ff["x_sm"].max(axis=-1, keepdims=True))
+        sm_ref = ex / ex.sum(axis=-1, keepdims=True)
+        np.testing.assert_allclose(r_ff["sm_got"], sm_ref, atol=5e-3)
+
+        # radix4_tree max: saves 6 rounds on L=128 Softmax (20 -> 14)
+        r_r4 = prix.run(
+            _ln_sm_bert_rounds_party, True, False, world_size=2, mode="fusefss"
+        )
+        self.assertEqual(r_r4["sm_rounds"], 14)
+        np.testing.assert_allclose(r_r4["sm_got"], sm_ref, atol=5e-3)
+
+        # sigma keeps 11-round LN, 10-round RMSNorm, 28-round Softmax
+        r_sig = prix.run(
+            _ln_sm_bert_rounds_party, False, False, world_size=2, mode="sigma"
+        )
+        self.assertEqual(r_sig["ln_rounds"], 11)
+        self.assertEqual(r_sig["rms_rounds"], 10)
+        self.assertEqual(r_sig["sm_rounds"], 28)
+        np.testing.assert_allclose(r_sig["ln_got"], ln_ref, atol=2e-2)
 
     def test_scaled_matmul_and_layernorm_variants_across_modes(self):
         """Scaled matmul and fused LayerNorm work across presets & 3PC."""
         for mode, ws, atol in [
-            ("spline", 2, 3e-3),
-            ("fusefss", 2, 3e-3),
+            ("fusefss", 2, 1e-2),
             ("sigma", 2, 2e-2),
             ("wave", 2, 2e-2),
             ("curl", 2, 5e-2),
@@ -2638,7 +2077,7 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
                     # A non-power-of-two scale folds only where the product
                     # already carries the mantissa's bits (deferred GEMM).
                     pow2 = math.frexp(abs(s))[0] == 0.5
-                    if pow2 and mode not in ("spline", "fusefss"):
+                    if pow2 and mode != "fusefss":
                         self.assertLess(
                             rds_fold, rds_unfold, f"{mode}/ws={ws}/s={s}"
                         )
@@ -2652,7 +2091,7 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
             for s, (rds_d, rds_d_unfold, prec_d, got_d) in r["defer"].items():
                 self.assertEqual(prec_d, 16, f"{mode}/defer/s={s}")
                 if s != 0.0:
-                    if mode == "spline" or math.frexp(abs(s))[0] == 0.5:
+                    if math.frexp(abs(s))[0] == 0.5:
                         self.assertLess(
                             rds_d, rds_d_unfold, f"{mode}/defer/ws={ws}/s={s}"
                         )
@@ -2686,7 +2125,7 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
                 atol=atol,
                 err_msg=f"{mode}/ln_priv",
             )
-            if mode in ("spline", "fusefss"):
+            if mode == "fusefss":
                 xb = r["x_big"]
                 big_ref = (
                     (xb - xb.mean(-1, keepdims=True))
@@ -2696,8 +2135,8 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
                 np.testing.assert_allclose(
                     r["out_big"],
                     big_ref,
-                    rtol=1e-3,
-                    atol=1e-2,
+                    rtol=1.5e-2,
+                    atol=5e-2,
                     err_msg=f"{mode}/ln_big",
                 )
             np.testing.assert_allclose(
@@ -2717,7 +2156,6 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
         `inv_sqrt` output keeps extra bits, so the factor cannot fold).
         """
         for mode, ln16, ln12 in [
-            ("spline", 7, 7),
             ("fusefss", 7, 7),
             ("sigma", 11, 11),
             ("wave", 8, 9),
@@ -2735,7 +2173,7 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
 
         for fss_prg in ("auto", "chacha12"):
             with prix.cfg.temp_override({}):
-                prix.cfg.load_config("spline")
+                prix.cfg.load_config("sigma")
                 with prix.cfg.temp_override(
                     {
                         "mpc.fss_prg": fss_prg,
@@ -2768,7 +2206,7 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
         import prix.dealer as dealer
 
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config("spline")
+            prix.cfg.load_config("fusefss")
             r_online = prix.run(_parity_live_party, world_size=2, timeout=600)
 
             with prix.cfg.temp_override(
@@ -2817,6 +2255,6 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
                 f"{tag}/key_bytes_l128",
             )
             np.testing.assert_allclose(
-                r["got"], r["ref"], atol=1e-2, err_msg=f"{tag}/acc"
+                r["got"], r["ref"], atol=2e-2, err_msg=f"{tag}/acc"
             )
-        np.testing.assert_allclose(r_online["got"], r_online["ref"], atol=1e-2)
+        np.testing.assert_allclose(r_online["got"], r_online["ref"], atol=2e-2)

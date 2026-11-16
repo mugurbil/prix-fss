@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Side-by-side comparison of PriX vs. official SIGMA and FuseFSS baselines.
 
-Supports both ``--device cpu`` (PriX ``spline,fusefss,sigma,sigma_paper``,
+Supports both ``--device cpu`` (PriX ``fusefss,sigma,sigma_paper``,
 ``run_sigma_cpu.py``, and ``run_fusefss_cpu.py``) and ``--device cuda``
 (PriX CUDA modes, ``launch_sigma.sh``, and ``launch_fusefss_gpu.py``).
 
@@ -462,9 +462,9 @@ def format_comparison_table(rows, decomp=None):
                 )
 
     if decomp:
-        out_lines.append("\n### Implementation vs. Protocol Decomposition")
+        out_lines.append("\n### Implementation Comparison")
         out_lines.append(
-            "Factors along artifact -> matched PriX preset(s) -> PriX spline; "
+            "Factors along artifact -> matched PriX preset(s); "
             "above 1x favors the right-hand system."
         )
         metrics = (
@@ -626,7 +626,7 @@ def parse_args(argv=None):
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
-    ap.add_argument("--modes", default="spline,fusefss,sigma,sigma_paper")
+    ap.add_argument("--modes", default="fusefss,sigma,sigma_paper")
     ap.add_argument("--models", default=None)
     ap.add_argument("--primitives", default="gelu,silu,exp,reciprocal,inv_sqrt")
     ap.add_argument("--n-prim", type=int, default=None)
@@ -911,7 +911,7 @@ def main(argv=None):
                 "--device",
                 args.device,
                 "--modes",
-                "curl,shaft,spline",
+                "curl,shaft",
                 "--prix-inline",
                 "--prix-online-only",
                 "--ignore-load",

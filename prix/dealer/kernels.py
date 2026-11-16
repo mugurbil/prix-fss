@@ -437,46 +437,86 @@ def _sim_trig_triple_jit(
     return diff_t, diff_u, diff_v
 
 
-@prng_jit(
-    static_argnames=(
-        "n",
-        "p",
-        "nbits",
-        "index_shift",
-        "poly_shift",
-        "poly_nbits",
-    )
-)
-def _sim_spline_key_jit(
+@prng_jit(static_argnames=("n", "m_pieces", "p", "nbits", "poly_shift"))
+def _sim_fusefss_key_jit(
     c_glob,
     c0,
     c1,
     s_glob,
     s0,
     s1,
+    b_starts,
+    origins,
+    q_coeffs,
     n,
+    m_pieces,
     p,
     nbits,
-    index_shift,
     poly_shift,
-    poly_nbits,
     is_rank0,
 ):
-    """FuseFSS spline-gate key: masks, root seeds, DCF keys and shares."""
+    """FuseFSS DMPF gate key: masks, root seeds, DCF keys, and base shares."""
+    from prix.fss import fusefss
     from prix.fss import seed_from_raw
-    from prix.fss import spline as fss_spline
 
-    glob = _prg_raw(s_glob, c_glob, (5, n))
-    r = glob[0]
-    k0 = seed_from_raw(glob[1], glob[2])
-    k1 = seed_from_raw(glob[3], glob[4])
-    rho, cw_all, v_cw_all, g_cw = fss_spline.spline_gen_jit(
-        r, k0, k1, nbits, p, index_shift, poly_shift, poly_nbits
+    r = _prg_raw(s_glob, c_glob, (n,))
+    seeds_raw = _prg_raw(s_glob, c_glob + jnp.uint64(n), (4, n * m_pieces))
+    k0 = seed_from_raw(seeds_raw[0], seeds_raw[1])
+    k1 = seed_from_raw(seeds_raw[2], seeds_raw[3])
+    base, cw_all, v_cw_all, g_cw = fusefss.dmpf_gen_jit(
+        r, k0, k1, b_starts, origins, q_coeffs, nbits, poly_shift
     )
     diff = _prg_raw(s0, c0, (1 + p, n)) - _prg_raw(s1, c1, (1 + p, n))
     return (
         diff[0] + jnp.where(is_rank0, r, jnp.int64(0)),
-        diff[1:].T + jnp.where(is_rank0, rho, jnp.int64(0)),
+        diff[1:].T + jnp.where(is_rank0, base, jnp.int64(0)),
+        jnp.where(is_rank0, k0, k1),
+        cw_all,
+        v_cw_all,
+        g_cw,
+    )
+
+
+@prng_jit(static_argnames=("n",))
+def _sim_fusefss_mask_jit(c_glob, c0, c1, s_glob, s0, s1, n, is_rank0):
+    """Input masks `(r, r_sh)` for a chunked FuseFSS DMPF gate."""
+    r = _prg_raw(s_glob, c_glob, (n,))
+    diff = _prg_raw(s0, c0, (n,)) - _prg_raw(s1, c1, (n,))
+    return r, diff + jnp.where(is_rank0, r, jnp.int64(0))
+
+
+@prng_jit(static_argnames=("n", "m_pieces", "p", "nbits", "poly_shift"))
+def _sim_fusefss_chunk_jit(
+    r,
+    c_glob,
+    c0,
+    c1,
+    s_glob,
+    s0,
+    s1,
+    b_starts,
+    origins,
+    q_coeffs,
+    n,
+    m_pieces,
+    p,
+    nbits,
+    poly_shift,
+    is_rank0,
+):
+    """Chunked FuseFSS DMPF gate key slice for pre-drawn mask `r`."""
+    from prix.fss import fusefss
+    from prix.fss import seed_from_raw
+
+    seeds_raw = _prg_raw(s_glob, c_glob, (4, n * m_pieces))
+    k0 = seed_from_raw(seeds_raw[0], seeds_raw[1])
+    k1 = seed_from_raw(seeds_raw[2], seeds_raw[3])
+    base, cw_all, v_cw_all, g_cw = fusefss.dmpf_gen_jit(
+        r, k0, k1, b_starts, origins, q_coeffs, nbits, poly_shift
+    )
+    diff = _prg_raw(s0, c0, (p, n)) - _prg_raw(s1, c1, (p, n))
+    return (
+        diff.T + jnp.where(is_rank0, base, jnp.int64(0)),
         jnp.where(is_rank0, k0, k1),
         cw_all,
         v_cw_all,

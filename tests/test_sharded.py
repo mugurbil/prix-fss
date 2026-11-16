@@ -80,7 +80,7 @@ def test_sharding_and_comm():
 
 
 def _worker_linear_and_ffn():
-    prix.set_mode("spline")
+    prix.set_mode("fusefss")
     tp = _available_tp_degree()
     mesh = init_device_mesh(tp_degree=tp)
 
@@ -134,7 +134,7 @@ def test_parallel_linear_and_ffn():
 
 
 def _worker_parallel_mha_and_moe():
-    prix.set_mode("spline")
+    prix.set_mode("fusefss")
     tp = _available_tp_degree()
     mesh = init_device_mesh(tp_degree=tp)
 
@@ -343,7 +343,7 @@ class TestSharded(unittest.TestCase):
             {},
             {"mpc.fss_prg": "chacha12", "mpc.prng": "chacha12"},
         ):
-            prix.cfg.load_config("spline")
+            prix.cfg.load_config("sigma")
             with prix.cfg.temp_override(overrides):
                 res = prix.run(_worker_dp_training, False, world_size=2)
             r1 = res["runs"][1]
@@ -367,7 +367,7 @@ class TestSharded(unittest.TestCase):
                 )
 
     def test_data_parallel_lora_training(self):
-        prix.cfg.load_config("spline")
+        prix.cfg.load_config("sigma")
         with prix.cfg.temp_override(
             {"mpc.fss_prg": "chacha12", "mpc.prng": "chacha12"}
         ):

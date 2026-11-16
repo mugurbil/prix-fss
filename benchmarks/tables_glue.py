@@ -46,8 +46,6 @@ TASK_LABELS = {
     "vit_b16": "ViT-B/16",
 }
 VARIANT_LABELS = {
-    "spline": "PriX spline",
-    "table": "PriX spline (LUT-only)",
     "fusefss": "FuseFSS",
     "wave": "Wave",
     "sigma": "SIGMA",
@@ -57,12 +55,6 @@ VARIANT_LABELS = {
     "crypten": "CrypTen",
     "sigma_paper": "SIGMA (paper)",
     "puma": "PUMA (paper)",
-    "sigma_mid": "SIGMA (midpoint tables)",
-    "sigma_egk": "SIGMA (TruncPr)",
-    "sigma_big": "SIGMA (8x tables)",
-    "spline_ars": "PriX spline (ARS)",
-    "spline_nofold": "PriX spline (no folding)",
-    "spline_narrow": "PriX spline (gates to 2^7)",
 }
 
 # GLUE accuracy numbers reported in original published papers for

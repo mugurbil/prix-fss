@@ -2,7 +2,6 @@
 
 import math
 import os
-import sys
 import tempfile
 import unittest
 
@@ -20,18 +19,6 @@ from prix.random import chebyshev_series
 from prix.random import generate_kbit_random_tensor
 from prix.random import generate_permutation
 from prix.random import generate_random_ring_element
-
-
-def _fss_lut_overrides():
-    """Overrides of the `table` variant (benchmarks/variants_ablation)."""
-    bench = os.path.join(
-        os.path.dirname(os.path.dirname(__file__)), "benchmarks"
-    )
-    if bench not in sys.path:
-        sys.path.insert(0, bench)
-    from variants_ablation import ABLATION_VARIANTS
-
-    return dict(ABLATION_VARIANTS["table"][1])
 
 
 def _run_mpc(fn, world_size=2, cfg_file=None):
@@ -222,7 +209,6 @@ def _worker_approximations():
         {
             "functions.exp.all_neg": True,
             "functions.exp.bior_size_bits": 8,
-            "functions.exp.lut_size_bits": 8,
         }
     ):
         np.testing.assert_allclose(
@@ -232,7 +218,6 @@ def _worker_approximations():
         {
             "functions.exp.all_neg": False,
             "functions.exp.bior_size_bits": 8,
-            "functions.exp.lut_size_bits": 8,
         }
     ):
         np.testing.assert_allclose(
@@ -274,9 +259,7 @@ def _worker_approximations():
         rtol=0.1,
         atol=0.1,
     )
-    with cfg.temp_override(
-        {"functions.silu.bior_size_bits": 7, "functions.silu.lut_size_bits": 7}
-    ):
+    with cfg.temp_override({"functions.silu.bior_size_bits": 7}):
         np.testing.assert_allclose(
             x.silu().reconstruct(), jax.nn.silu(x_val), rtol=0.08, atol=0.08
         )
@@ -543,27 +526,8 @@ class TestPrix(unittest.TestCase):
         _run_mpc(_worker_binary_and_comparisons)
 
     def test_04_wavelet_luts(self):
-        # spline with first-order spline FSS LUTs (the table variant), whose
-        # exp also takes positive inputs
-        import yaml
-
-        with open(cfg.resolve_config_path("spline")) as f:
-            preset = yaml.safe_load(f)
-        for key, val in _fss_lut_overrides().items():
-            node = preset
-            *path, leaf = key.split(".")
-            for part in path:
-                node = node.setdefault(part, {})
-            node[leaf] = val
-        with tempfile.NamedTemporaryFile(
-            "w", suffix=".yaml", delete=False
-        ) as f:
-            yaml.safe_dump(preset, f)
-            lut_cfg = f.name
-        try:
-            _run_mpc(_worker_approximations, cfg_file=lut_cfg)
-        finally:
-            os.remove(lut_cfg)
+        lut_cfg = cfg.resolve_config_path("wave")
+        _run_mpc(_worker_approximations, cfg_file=lut_cfg)
 
     def test_05_approximations(self):
         approx_cfg = cfg.resolve_config_path("crypten")
@@ -573,7 +537,7 @@ class TestPrix(unittest.TestCase):
         with tempfile.NamedTemporaryFile(
             "w", suffix=".yaml", delete=False
         ) as f:
-            fss_cfg = cfg.resolve_config_path("spline")
+            fss_cfg = cfg.resolve_config_path("sigma")
             with open(fss_cfg) as src:
                 content = src.read()
             f.write(content)
@@ -589,7 +553,7 @@ class TestPrix(unittest.TestCase):
                 os.remove(dealer_cfg)
 
     def test_08_nn_and_llms(self):
-        fss_cfg = cfg.resolve_config_path("spline")
+        fss_cfg = cfg.resolve_config_path("sigma")
         _run_mpc(
             _worker_nn_and_llms,
             world_size=2,
@@ -635,11 +599,11 @@ class TestPrix(unittest.TestCase):
     def test_10_researcher_ergonomics(self):
         for mode in ("crypten", "shaft", "curl"):
             prix.set_mode(mode)
-        prix.set_mode("spline")
+        prix.set_mode("sigma")
 
         out_dec = _decorated_shaft_worker()
-        out_run = prix.run(_worker_ergonomics, 2.5, world_size=2, mode="spline")
-        prix.set_mode("spline")
+        out_run = prix.run(_worker_ergonomics, 2.5, world_size=2, mode="sigma")
+        prix.set_mode("sigma")
 
         # Compare against NumPy/erf reference without initializing JAX here.
         def _np_gelu(x):

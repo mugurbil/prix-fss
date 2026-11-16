@@ -1393,7 +1393,7 @@ def _lut_shift_mode():
     return mode
 
 
-_FIRST_ORDER_KINDS = ("bior", "spline_lut")
+_FIRST_ORDER_KINDS = ("bior",)
 
 
 def _lut_scale_bits(j_depth: int) -> int:

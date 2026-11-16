@@ -16,7 +16,7 @@ PriX lets a model owner and a data owner run modern Transformers such as Gemma 3
 - **Fast.** MPC protocols compile into fused XLA kernels, with architecture-aware 64-bit ring matmuls (INT8 TensorCore or FP64 4-limb GEMM), AES-NI FSS key generation and evaluation (4-way interleaved, OpenMP-parallel), and asynchronous micro-batch software pipelining (`prix.pipeline`). No per-operation Python overhead.
 - **Every method, one API.** [Wave](https://doi.org/10.56553/popets-2025-0083), [SIGMA](https://doi.org/10.56553/popets-2024-0107), [FuseFSS](https://arxiv.org/abs/2606.09551), [Curl](https://eprint.iacr.org/2024/1127), [PUMA](https://arxiv.org/abs/2307.12533)-style polynomials, [SHAFT](https://www.ndss-symposium.org/ndss-paper/shaft-secure-handy-accurate-and-fast-transformer-inference/) and [CrypTen](https://arxiv.org/abs/2109.00984) are one `mode=` argument away, so comparing papers fairly is a `for` loop, not a port.
 <!-- generated:fss_claim:begin -->
-_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
+- **Controlled protocol comparisons.** On a BERT-base block the `wave` preset needs 19% fewer rounds, 20% less online traffic, 58% smaller keys and 1.8× less CPU time than `sigma` (block MAE 0.0028 vs. 0.0014) ([details](docs/benchmarks.md)).
 <!-- generated:fss_claim:end -->
 - **Familiar.** `prix.nn` follows `torch.nn`, and existing models convert directly. Migration guides cover [PyTorch](docs/migrate_pytorch.md), [JAX](docs/migrate_jax.md) and [CrypTen](docs/migrate_crypten.md).
 
@@ -65,11 +65,10 @@ def eval_gelu():
 
 if __name__ == "__main__":
     for mode in [
-        "spline",
-        "curl",
-        "wave",
         "sigma",
         "fusefss",
+        "wave",
+        "curl",
         "poly",
         "shaft",
         "crypten",
@@ -137,7 +136,7 @@ Every approximation, truncation and bit-width is tunable through `prix.cfg`; see
 
 | | |
 |---|---|
-| [Paper (PDF)](paper/prix.pdf) · [LaTeX](paper/prix.tex) | *PriX: Private Accelerated Transformers via Secure Multi-Party Computation in JAX* |
+| [Paper (PDF)](paper/prix.pdf) · [LaTeX](paper/prix.tex) | *PriX: Private Machine Learning Accelerated with XLA* |
 | [Quickstart](docs/quickstart.md) | First private computation, secret sharing, choosing a mode, dealers, `prix.nn`, training. |
 | Migrating from [PyTorch](docs/migrate_pytorch.md) · [JAX](docs/migrate_jax.md) · [CrypTen](docs/migrate_crypten.md) | Converting models, API equivalents, and what changes under MPC. |
 | [Modes & configuration](docs/modes_and_configuration.md) | Every preset, every `prix.cfg` knob, valid input ranges per function. |
@@ -156,7 +155,7 @@ Tests: `make test-changed` (relevant to your diff), `make test-quick` or `make t
 ```bibtex
 @misc{ugurbil2026prix,
   author       = {Mehmet Ugurbil},
-  title        = {{PriX}: Private Transformers Accelerated with Accurate Single-{DCF} Spline Gates},
+  title        = {{PriX}: Private Machine Learning Accelerated with {XLA}},
   howpublished = {Cryptology ePrint Archive},
   year         = {2026},
   url          = {https://github.com/mugurbil/prix}

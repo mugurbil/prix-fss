@@ -1,10 +1,10 @@
 # Preset fusefss: FuseFSS (Ma, Li and Schmid, ICML 2026) on top of preset sigma.
 # FuseFSS compiles GeLU, SiLU, softmax's exp and reciprocal, and LayerNorm's
-# reciprocal square root into fused spline gates: open x + r once, select the
-# active interval with one vector-payload DCF on the masked input (evaluated
-# at every interval start), evaluate its polynomial locally in the public
-# x + r, and truncate once. Everything else is SIGMA's (preset sigma), as in
-# FuseFSS.
+# reciprocal square root into DMPF piecewise-polynomial gates: open x + r once,
+# select the active piece's re-centered polynomial coefficients with m
+# vector-payload DCFs at the masked piece boundaries, evaluate Horner locally in
+# the public masked input, and truncate once via SIGMA's ARS. Everything else is
+# SIGMA's (preset sigma).
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
@@ -20,69 +20,68 @@ functions:
   exp:
     method: "fusefss"
     all_neg: True
-    spline_degree: 2
-    spline_intervals: 12
-    spline_bound: 12.0      # exp(-12) < 2^-17: below the fixed-point grid
-    spline_input_bits: 12
-    spline_coeff_bits: 16
-    spline_frac_bits: 6
-    spline_poly_bits: 12
+    dmpf_degree: 2
+    dmpf_intervals: 16
+    dmpf_bound: 12.0      # exp(-12) < 2^-17: below the fixed-point grid
+    dmpf_input_bits: 12
+    dmpf_coeff_bits: 16
+    dmpf_poly_bits: 12
   log:
     method: "haar"
     haar_size_bits: 8
     lut_max_bits: 6
   reciprocal:
-    method: "fusefss"       # FuseFSS compiles softmax's reciprocal (Table 3, App. G): exact-grid spline gate
+    method: "fusefss"     # FuseFSS compiles softmax's reciprocal (Table 3, App. G): log-spaced DMPF gate
     all_pos: True
     lut_max_bits: 6
-    spline_input_bits: 30
+    dmpf_intervals: 36
+    dmpf_input_bits: 30
+    dmpf_poly_bits: 16
   sqrt:
     method: "haar"
     haar_size_bits: 8
     lut_max_bits: 6
   inv_sqrt:
-    method: "fusefss"       # FuseFSS compiles reciprocal-square-root (App. G): exact-grid spline gate
+    method: "fusefss"     # FuseFSS compiles reciprocal-square-root (App. G): log-spaced DMPF gate
     lut_max_bits: 16
-    spline_input_bits: 30
+    dmpf_intervals: 48
+    dmpf_input_bits: 30
+    dmpf_poly_bits: 16
   sigmoid_tanh:
     method: "fusefss"
-    spline_degree: 2
-    spline_intervals: 12
-    spline_bound: 6.0
-    spline_input_bits: 7
-    spline_coeff_bits: 12
-    spline_frac_bits: 6
-    spline_poly_bits: 11
+    dmpf_degree: 2
+    dmpf_intervals: 12
+    dmpf_bound: 6.0
+    dmpf_input_bits: 7
+    dmpf_coeff_bits: 12
+    dmpf_poly_bits: 11
   trigonometry:
     method: "haar"
     haar_size_bits: 8
   erf:
     method: "fusefss"
-    spline_degree: 2
-    spline_intervals: 12
-    spline_bound: 4.0
-    spline_input_bits: 7
-    spline_coeff_bits: 12
-    spline_frac_bits: 6
-    spline_poly_bits: 11
+    dmpf_degree: 2
+    dmpf_intervals: 12
+    dmpf_bound: 4.0
+    dmpf_input_bits: 7
+    dmpf_coeff_bits: 12
+    dmpf_poly_bits: 11
   gelu:
     method: "fusefss"
-    spline_degree: 2
-    spline_intervals: 8
-    spline_bound: 4.0
-    spline_input_bits: 7   # |x| < 128 (real ViT FFN inputs reach ~46)
-    spline_coeff_bits: 12
-    spline_frac_bits: 6
-    spline_poly_bits: 11
+    dmpf_degree: 2
+    dmpf_intervals: 16
+    dmpf_bound: 4.0
+    dmpf_input_bits: 7    # |x| < 128 (real ViT FFN inputs reach ~46)
+    dmpf_coeff_bits: 12
+    dmpf_poly_bits: 11
   silu:
     method: "fusefss"
-    spline_degree: 2
-    spline_intervals: 8
-    spline_bound: 8.0
-    spline_input_bits: 7
-    spline_coeff_bits: 12
-    spline_frac_bits: 6
-    spline_poly_bits: 11
+    dmpf_degree: 2
+    dmpf_intervals: 16
+    dmpf_bound: 8.0
+    dmpf_input_bits: 7
+    dmpf_coeff_bits: 12
+    dmpf_poly_bits: 11
   softmax:
     method: "composite"
   log_softmax:

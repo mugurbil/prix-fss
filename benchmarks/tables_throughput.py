@@ -22,7 +22,6 @@ if BENCH_DIR not in sys.path:
 import provenance  # noqa: E402
 
 MODE_ORDER = (
-    "spline",
     "fusefss",
     "wave",
     "sigma",
@@ -32,7 +31,6 @@ MODE_ORDER = (
     "crypten",
 )
 MODE_NAMES = {
-    "spline": "PriX spline",
     "fusefss": "FuseFSS",
     "wave": "Wave",
     "sigma": "SIGMA",
@@ -176,10 +174,13 @@ def _fmt_bw(cell, tex=True):
     return f"{mbps:.1f}"
 
 
-def prefill_rows(d):
+def prefill_rows(d, exclude_modes=()):
     """Extract structured summary rows for prefill/encoder throughput."""
+    excl = set(exclude_modes or ())
     rows = []
     for mode in _modes(d):
+        if mode in excl:
+            continue
         me = d[mode]
         for net in _nets(me):
             ne = me["nets"][net]
@@ -201,10 +202,13 @@ def prefill_rows(d):
     return rows
 
 
-def decode_rows(d):
+def decode_rows(d, exclude_modes=()):
     """Extract structured summary rows for KV-cached decode throughput."""
+    excl = set(exclude_modes or ())
     rows = []
     for mode in _modes(d):
+        if mode in excl:
+            continue
         me = d[mode]
         for net in _nets(me):
             ne = me["nets"][net]
@@ -226,11 +230,11 @@ def decode_rows(d):
     return rows
 
 
-def render_prefill(results):
+def render_prefill(results, exclude_modes=()):
     """Render LaTeX rows for `throughput_prefill.tex`."""
     d = _load(results)
     check(d, "tab:throughput_prefill")
-    rows = prefill_rows(d)
+    rows = prefill_rows(d, exclude_modes=exclude_modes)
     if not rows:
         return ""
     lines = [" & ".join(PREFILL_HEADER) + " \\\\", "\\midrule"]
@@ -287,11 +291,11 @@ def render_prefill_md(results):
     return "\n".join(md)
 
 
-def render_decode(results):
+def render_decode(results, exclude_modes=()):
     """Render LaTeX rows for `throughput_decode.tex` (KV-cached decode)."""
     d = _load(results)
     check(d, "tab:throughput_decode")
-    rows = decode_rows(d)
+    rows = decode_rows(d, exclude_modes=exclude_modes)
     if not rows:
         return ""
     lines = [" & ".join(DECODE_HEADER) + " \\\\", "\\midrule"]

@@ -42,12 +42,6 @@ baselines/
   fusefss/run_fusefss_cpu.py     FuseFSS CPU lut16/spline gate runner (with float64 MAE)
   fusefss/setup_cuda.sh    build FuseFSS CUDA core, gate benches & paired GPU-MPC binaries
   fusefss/launch_fusefss_gpu.py  run paired FuseFSS/SIGMA GPU binaries (supports --single-gpu)
-  fusefss/run_mask_leak.sh FuseFSS artifact mask leak: one party's key recovers r_in (CPU, g++; see fusefss/README.md)
-  results/fusefss_mask_leak.json  its result
-  fusefss/run_dcf_leaf_bug.sh  FuseFSS dcf.hpp:149 cutpoint leaf-sign corruption PoC (CPU, g++; see fusefss/README.md)
-  results/fusefss_dcf_leaf_bug.json  its result
-  shaft/run_fourier_leak.sh  SHAFT artifact Fourier leak: opened delta recovers x (TFP exact; see shaft/README_fourier_leak.md)
-  results/shaft_fourier_leak.json  its result
 ```
 
 ## Shared subsets
@@ -132,14 +126,10 @@ checkpoint in the baseline's own framework (PyTorch for SHAFT, Flax for PUMA).
   evaluation opens `delta = x − t` with `t ~ U[0, period)` drawn as a *real* number and encoded in
   fixed point (`tfp_provider.py`, `ttp_provider.py`, `approximations.py::_fourier_series`), without
   any reduction modulo the period. `delta ∈ (x − P, x]`, so every opening reveals the GELU/erf input
-  to within one period (P = 8 for GELU, 16 for erf). A secure variant would open `(x − t) mod P·2^f`
+  to within one period (P = 8 for GELU, 16 for erf). A secure variant opens `(x − t) mod P·2^f`
   with `t` uniform over `Z_{P·2^f}` (P·2^f a power of two), which hides `x mod P` perfectly and
   is all a P-periodic series needs. Under TFP rank 0 additionally knows `t` and so learns `x`
-  exactly. `baselines/shaft/run_fourier_leak.sh` demonstrates it against the artifact's own
-  `generate_trig_triple` / `_fourier_series` (`baselines/shaft/README_fourier_leak.md`): 5,000 of
-  5,000 GELU/erf/SiLU/sigmoid/tanh arguments recovered to 0 ULP under TFP, and the 2PC
-  `[delta, delta+P)` interval always contains the input. Report SHAFT's numbers as "as published";
-  its security is weaker than PriX's.
+  exactly. Report SHAFT's numbers as "as published"; its security is weaker than PriX's.
 * **Comparable:** accuracy/agreement/logit error on identical inputs; per-example latency and
   communication on the same CPU host (CrypTen's counters are rank 0's sends+receives).
   **Not comparable:** SHAFT's paper timings are GPU (cu118) with TFP; PriX starts from
@@ -256,7 +246,7 @@ JAX_PLATFORMS=cpu .venv/bin/python benchmarks/compare_fss_baselines.py --device 
 .venv/bin/python benchmarks/compare_fss_baselines.py --device cuda --single-gpu --auto-setup
 ```
 
-Runs PriX (`spline`, `fusefss`, `sigma`, `sigma_paper` via `benchmark_fss_modes.py --online-only`) alongside official SIGMA and FuseFSS on CPU or CUDA, normalizes directional 1-party communication (`Total Comm / 2` for GPU logs), and prints a side-by-side table with ring/scope caveats.
+Runs PriX (`fusefss`, `sigma`, `sigma_paper` via `benchmark_fss_modes.py --online-only`) alongside official SIGMA and FuseFSS on CPU or CUDA, normalizes directional 1-party communication (`Total Comm / 2` for GPU logs), and prints a side-by-side table with ring/scope caveats.
 
 ---
 

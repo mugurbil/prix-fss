@@ -24,6 +24,7 @@ from prix.dealer.base import _seed
 from prix.dealer.base import _seed_shape
 from prix.dealer.base import _weight_entry
 from prix.dealer.base import check_prg_security
+from prix.dealer.base import pop_fusefss_mask_slice
 from prix.dealer.base import prg_handshake_profile
 from prix.dealer.base import resolve_wview
 from prix.encoder import DATATYPE
@@ -840,33 +841,84 @@ class OnlineDealer(Dealer):
                 )
         return _place_tuple(tuple(outs), shape, device=device)
 
-    def generate_spline_key(self, size, *spec, device=None):
-        """Generate a FuseFSS spline-gate key (`prix.fss.spline`)."""
-        from prix.fss import spline as fss_spline
+    def generate_fusefss_key(self, size, *spec, step=None, device=None):
+        """Generate a FuseFSS DMPF gate key (`prix.fss.fusefss`)."""
+        from prix.fss import fusefss
 
         if device is None:
             device = self.device
         generator = OnlineDealerClient.get().get_generator()
-        _, _, coeffs, nbits, _ = fss_spline.spec_from_args(*spec)
+        starts, _, coeffs, nbits, _, _ = fusefss.spec_from_args(*spec)
         shape = tuple(size)
         n = int(np.prod(shape)) if len(shape) > 0 else 1
+        m_pieces = int(starts.shape[0])
         p = int(coeffs.shape[1])
-        bits = fss_spline.spline_key_bits(n, p, nbits)
+
+        if step == "mask":
+            _acct_preproc(n * 64, n * 64)
+            r_sh = generate_random_ring_element((n,), generator=generator)
+            if comm.get().get_rank() == 0:
+                OnlineDealerClient.get().request("fusefss_mask", None, n)
+            return _place_tuple((r_sh.reshape(shape),), shape, device=device)[0]
+
+        if isinstance(step, (tuple, list)) and step and step[0] == "chunk":
+            _, off, total_n = step
+            bits = fusefss.fusefss_key_bits(n, m_pieces, p, nbits) - n * 64
+            _acct_preproc(bits, bits)
+            s_raw = generate_random_ring_element(
+                _seed_shape(n * m_pieces), generator=generator
+            )
+            s_init = _seed(s_raw)
+            if comm.get().get_rank() == 0:
+                cw_i64, v_cw, g_cw, base_sh = OnlineDealerClient.get().request(
+                    "fusefss_chunk",
+                    None,
+                    int(off),
+                    n,
+                    int(total_n),
+                    *spec,
+                )
+                cw_i64 = to_jax(cw_i64, dtype=DATATYPE)
+                v_cw = to_jax(v_cw, dtype=DATATYPE)
+                g_cw = to_jax(g_cw, dtype=DATATYPE)
+                base_sh = to_jax(base_sh, dtype=DATATYPE)
+            else:
+                dealer_rank = comm.get().get_dealer_rank()
+                old_v = comm.get().is_verbose()
+                comm.get().set_verbosity(False)
+                try:
+                    cw_i64, v_np, g_np = comm.get().recv(src=dealer_rank)
+                finally:
+                    comm.get().set_verbosity(old_v)
+                cw_i64 = to_jax(cw_i64, dtype=DATATYPE)
+                v_cw = to_jax(v_np, dtype=DATATYPE)
+                g_cw = to_jax(g_np, dtype=DATATYPE)
+                base_sh = generate_random_ring_element(
+                    (n, p), generator=generator
+                )
+            cw_all = jax.lax.bitcast_convert_type(cw_i64, jnp.uint64)
+            return _place_tuple(
+                (base_sh, s_init, cw_all, v_cw, g_cw),
+                shape,
+                device=device,
+            )
+
+        bits = fusefss.fusefss_key_bits(n, m_pieces, p, nbits)
         _acct_preproc(bits, bits)
 
         r_sh = generate_random_ring_element((n,), generator=generator)
         s_raw = generate_random_ring_element(
-            _seed_shape(n), generator=generator
+            _seed_shape(n * m_pieces), generator=generator
         )
         s_init = _seed(s_raw)
         if comm.get().get_rank() == 0:
-            cw_i64, v_cw, g_cw, rho_sh = OnlineDealerClient.get().request(
-                "spline_key", None, shape, *spec
+            cw_i64, v_cw, g_cw, base_sh = OnlineDealerClient.get().request(
+                "fusefss_key", None, shape, *spec
             )
             cw_i64 = to_jax(cw_i64, dtype=DATATYPE)
             v_cw = to_jax(v_cw, dtype=DATATYPE)
             g_cw = to_jax(g_cw, dtype=DATATYPE)
-            rho_sh = to_jax(rho_sh, dtype=DATATYPE)
+            base_sh = to_jax(base_sh, dtype=DATATYPE)
         else:
             dealer_rank = comm.get().get_dealer_rank()
             old_v = comm.get().is_verbose()
@@ -878,10 +930,10 @@ class OnlineDealer(Dealer):
             cw_i64 = to_jax(cw_i64, dtype=DATATYPE)
             v_cw = to_jax(v_np, dtype=DATATYPE)
             g_cw = to_jax(g_np, dtype=DATATYPE)
-            rho_sh = generate_random_ring_element((n, p), generator=generator)
+            base_sh = generate_random_ring_element((n, p), generator=generator)
         cw_all = jax.lax.bitcast_convert_type(cw_i64, jnp.uint64)
         return _place_tuple(
-            (r_sh.reshape(shape), rho_sh, s_init, cw_all, v_cw, g_cw),
+            (r_sh.reshape(shape), base_sh, s_init, cw_all, v_cw, g_cw),
             shape,
             device=device,
         )
@@ -1124,7 +1176,9 @@ class OnlineDealerServer:
             "radix4_max_key",
             "wave_key",
             "gated_wave_key",
-            "spline_key",
+            "fusefss_key",
+            "fusefss_mask",
+            "fusefss_chunk",
             "sigma_tr_key",
             "dpf_embed_key",
         }
@@ -1136,6 +1190,7 @@ class OnlineDealerServer:
         self.device = "cpu"
         # weight id -> b (the dealer never receives the weights)
         self._weight_masks = {}
+        self._pending_fusefss_r = []
         self._local_gen = PRNGGenerator(seed=seed_to_key(fresh_seed()))
         self._setup_generators()
         logging.info("OnlineDealerServer Initialized")
@@ -1728,36 +1783,79 @@ class OnlineDealerServer:
         comm.get().send(tuple(p1_cws), 1)
         return tuple(p0_out)
 
-    def spline_key(self, shape, *spec):
-        """Generate FuseFSS spline-gate keys for both parties."""
-        from prix.fss import spline as fss_spline
+    def fusefss_key(self, shape, *spec):
+        """Generate FuseFSS DMPF gate keys for both parties."""
+        from prix.fss import fusefss
 
-        _, _, coeffs, nbits, _ = fss_spline.spec_from_args(*spec)
+        starts, origins, coeffs, nbits, _, poly_shift = fusefss.spec_from_args(
+            *spec
+        )
         shape = tuple(shape)
         n = int(np.prod(shape)) if len(shape) > 0 else 1
+        m_pieces = int(starts.shape[0])
         p = int(coeffs.shape[1])
         r_in = self._get_additive_prss((n,))
         s0_raw = generate_random_ring_element(
-            _seed_shape(n), generator=self.generators[0]
+            _seed_shape(n * m_pieces), generator=self.generators[0]
         )
         s1_raw = generate_random_ring_element(
-            _seed_shape(n), generator=self.generators[1]
+            _seed_shape(n * m_pieces), generator=self.generators[1]
         )
-        shift, poly_shift, poly_nbits = fss_spline.poly_params_from_args(*spec)
-        rho, cw_all, v_cw, g_cw = fss_spline.spline_gen_jit(
+        base, cw_all, v_cw, g_cw = fusefss.dmpf_gen_jit(
             r_in,
             _seed(s0_raw),
             _seed(s1_raw),
+            jnp.asarray(starts),
+            jnp.asarray(origins),
+            jnp.asarray(coeffs),
             nbits,
-            p,
-            shift,
             poly_shift,
-            poly_nbits,
         )
         cw_i64 = jax.lax.bitcast_convert_type(cw_all, DATATYPE)
         comm.get().send((cw_i64, v_cw, g_cw), 1)
-        rho_0 = rho - self._get_additive_prss((n, p), remove_rank=True)
-        return (cw_i64, v_cw, g_cw, rho_0)
+        base_0 = base - self._get_additive_prss((n, p), remove_rank=True)
+        return (cw_i64, v_cw, g_cw, base_0)
+
+    def fusefss_mask(self, n):
+        """Draw and stage `n` input masks for a chunked FuseFSS DMPF gate."""
+        n_i = int(n)
+        r_in = self._get_additive_prss((n_i,))
+        self._pending_fusefss_r.append([r_in, 0, n_i])
+        return np.zeros((1,), dtype=np.int64)
+
+    def fusefss_chunk(self, off, n, total_n, *spec):
+        """Generate one chunk of FuseFSS DMPF gate keys from staged masks."""
+        from prix.fss import fusefss
+
+        starts, origins, coeffs, nbits, _, poly_shift = fusefss.spec_from_args(
+            *spec
+        )
+        n_i = int(n)
+        m_pieces = int(starts.shape[0])
+        p = int(coeffs.shape[1])
+        r_in = pop_fusefss_mask_slice(
+            self._pending_fusefss_r, off, n_i, total_n
+        )
+        s0_raw = generate_random_ring_element(
+            _seed_shape(n_i * m_pieces), generator=self.generators[0]
+        )
+        s1_raw = generate_random_ring_element(
+            _seed_shape(n_i * m_pieces), generator=self.generators[1]
+        )
+        base, cw_all, v_cw, g_cw = fusefss.dmpf_gen_jit(
+            r_in,
+            _seed(s0_raw),
+            _seed(s1_raw),
+            jnp.asarray(starts),
+            jnp.asarray(origins),
+            jnp.asarray(coeffs),
+            nbits,
+            poly_shift,
+        )
+        cw_i64 = jax.lax.bitcast_convert_type(cw_all, DATATYPE)
+        comm.get().send((cw_i64, v_cw, g_cw), 1)
+        base_0 = base - self._get_additive_prss((n_i, p), remove_rank=True)
+        return (cw_i64, v_cw, g_cw, base_0)
 
     def sigma_tr_key(self, shape, j_depth, with_msb=False):
         """Generate SIGMA Truncate-Reduce DCF keys on the dealer side."""

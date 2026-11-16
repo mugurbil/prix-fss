@@ -22,7 +22,7 @@
   - `"tcp"` (default): direct peer-to-peer TCP over loopback, the same code path as a multi-host deployment, authenticated with a random per-run session secret. `tls={"certfile", "keyfile", "cafile"}` enables mutual TLS with certificates bound to ranks (CN/SAN `prix-rank-{rank}` or pinned `fingerprints`); use `{rank}` in `certfile`/`keyfile`, since every process, including the dealer, needs its own certificate. See [Transports](transports.md).
   - `"shm"`: shared memory between local processes, a single-host simulation shortcut.
 - **`prix.set_mode(mode, device=None, overrides=None)`**
-  Switches PriX's active configuration preset (`"spline"`, `"curl"`, `"wave"`, `"sigma"`, `"fusefss"`, `"poly"`, `"shaft"`, `"crypten"`), applies `overrides`, and refreshes the lookup tables if already initialized. Inside a running session it keeps the session's `mpc.dealer` and `mpc.simulated_dealer` (the randomness source is fixed at `prix.init`).
+  Switches PriX's active configuration preset (`"sigma"`, `"fusefss"`, `"wave"`, `"curl"`, `"poly"`, `"shaft"`, `"crypten"`), applies `overrides`, and refreshes the lookup tables if already initialized. Inside a running session it keeps the session's `mpc.dealer` and `mpc.simulated_dealer` (the randomness source is fixed at `prix.init`).
 - **`prix.init(rank=0, world_size=1, mailbox=None, barrier=None, device=None, cfg_file=None, mode=None, overrides=None, transport=None, peers=None, tls=None, session=None, network=None, timeout=None)`**
   Initializes the communicator, PRNG streams, lookup tables, and the `OnlineDealer` client for a single worker process. For multi-host runs pass `transport="tcp"`, `peers` (one `"host:port"` per process in rank order: parties, then the dealer if `mpc.dealer in ("online", "offline")`) and a shared `session` secret of at least 16 characters (or `PRIX_SESSION`).
   - Raises for the simulated dealer (`mpc.dealer: "simulated"`) with two or more parties unless `mpc.simulated_dealer` or `PRIX_SIMULATED_DEALER=1` opts in; a single party (`world_size=1`) silently uses `SimulatedDealer`.
@@ -86,7 +86,7 @@
 
 ### Shape & Indexing Operations
 - `reshape(*shape)`, `view(*shape)`, `transpose(dim0, dim1)`, `permute(*dims)`, `T`, `squeeze(dim=None)`, `unsqueeze(dim)`, `flatten(start_dim=0, end_dim=-1)`, `expand(*sizes)`, `repeat(*sizes)`, `roll(shifts, dims=None)`, `flip(dims)`, `pad(pad, mode="constant", value=0)`, `split(split_size, dim=0)`, `chunk(chunks, dim=0)`, `gather(dim, index)`, `take(index, dimension=None)`, `narrow(dim, start, length)`
-- **`evaluate_embed(embed, method=None)`**: Embedding lookup at secret-shared indices on a public (`jax.Array` / `np.ndarray`, 1 online round) or secret-shared (`prix.Array`, 2 online rounds) `(vocab_size, embed_dim)` table. `method` (`None` / `"auto"` | `"spline"` | `"arithmetic"`) selects between 2-party FSS full-domain arithmetic DPF ($O(N \log V)$ keys) and $n$-party arithmetic one-hot Beaver lookup ($O(NV)$ preprocessing).
+- **`evaluate_embed(embed, method=None)`**: Embedding lookup at secret-shared indices on a public (`jax.Array` / `np.ndarray`, 1 online round) or secret-shared (`prix.Array`, 2 online rounds) `(vocab_size, embed_dim)` table. `method` (`None` / `"auto"` | `"fss"` | `"arithmetic"`) selects between 2-party FSS full-domain arithmetic DPF ($O(N \log V)$ keys) and $n$-party arithmetic one-hot Beaver lookup ($O(NV)$ preprocessing).
 
 ---
 

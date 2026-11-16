@@ -159,7 +159,7 @@ docker run --rm --gpus all --network host \
   -e PRIX_SESSION="$SESSION" -e PRIX_BIND_HOST=0.0.0.0 \
   prix:gpu python3 examples/multi_party_tcp.py \
     --rank 0 --peers 10.0.0.1:29500,10.0.0.2:29500,10.0.0.3:29500 \
-    --mode spline --workload transformer --tls-dir /certs
+    --mode sigma --workload transformer --tls-dir /certs
 ```
 
 Pass `PRIX_BIND_HOST=0.0.0.0` and `PRIX_SESSION` at `docker run` time rather than baking `PRIX_BIND_HOST` into the image so local loopback runs inside containers continue to work. When sharing a writable cache directory among local party processes on one machine, PriX's cross-process compile lock (`PRIX_COMPILE_LOCK=1`, enabled by default) serializes cold cache misses with zero overhead on warm hits.

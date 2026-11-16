@@ -363,7 +363,9 @@ class TestAutograd(unittest.TestCase):
         self._compare(_run("crypten", NONLINEAR), NONLINEAR, "crypten")
 
     def test_nonlinear_default(self):
-        self._compare(_run("spline", NONLINEAR), NONLINEAR, "spline", scale=2.0)
+        self._compare(
+            _run("fusefss", NONLINEAR), NONLINEAR, "fusefss", scale=2.0
+        )
 
     def test_nonlinear_poly(self):
         names = [

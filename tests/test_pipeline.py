@@ -118,8 +118,8 @@ def _worker_pipelined_deferred_shift():
     x_raw = np.random.default_rng(11).normal(0, 1.5, (8, 16)).astype(np.float32)
     x = prix.array(x_raw, src=1)
 
-    with prix.cfg.temp_override({"encoder.spline_defer_shift": True}):
-        # 1. Test under sigma_ars (sync_trunc path in PipelinedLinearExecutor)
+    # 1. Test under sigma_ars (sync_trunc path in PipelinedLinearExecutor)
+    with prix.cfg.temp_override({"encoder.trunc_pr": "sigma_ars"}):
         y_std = model(x)
         pipeline = MicroBatchPipeline(num_microbatches=4)
         y_pipe = pipeline.run(model, x, dim=0)
@@ -130,17 +130,17 @@ def _worker_pipelined_deferred_shift():
             atol=5e-3,
         )
 
-        # 2. Test under egk (egk_async path in PipelinedLinearExecutor)
-        with prix.cfg.temp_override({"encoder.trunc_pr": "egk"}):
-            y_std2 = model(x)
-            pipeline2 = MicroBatchPipeline(num_microbatches=4)
-            y_pipe2 = pipeline2.run(model, x, dim=0)
-            assert y_pipe2.precision == 16
-            np.testing.assert_allclose(
-                np.asarray(y_pipe2.reconstruct()),
-                np.asarray(y_std2.reconstruct()),
-                atol=5e-3,
-            )
+    # 2. Test under egk (egk_async path in PipelinedLinearExecutor)
+    with prix.cfg.temp_override({"encoder.trunc_pr": "egk"}):
+        y_std2 = model(x)
+        pipeline2 = MicroBatchPipeline(num_microbatches=4)
+        y_pipe2 = pipeline2.run(model, x, dim=0)
+        assert y_pipe2.precision == 16
+        np.testing.assert_allclose(
+            np.asarray(y_pipe2.reconstruct()),
+            np.asarray(y_std2.reconstruct()),
+            atol=5e-3,
+        )
 
 
 def _worker_pipelined_fss_mode():
@@ -163,7 +163,7 @@ def _worker_pipelined_fss_mode():
 
     y_std = mlp(x)
     y_pipe = pipeline.run(mlp, x, dim=0)
-    assert y_pipe.precision == 16
+    assert y_pipe.precision == y_std.precision == 32
 
     pre = prix.dealer.record(lambda z: pipeline.run(mlp, z, dim=0), x)
     with prix.dealer.replay(pre):
@@ -368,7 +368,7 @@ class TestPipeline(unittest.TestCase):
         prix.run(
             _worker_pipelined_deferred_shift,
             world_size=2,
-            mode="fusefss",
+            mode="wave",
             timeout=600,
         )
 
@@ -377,7 +377,7 @@ class TestPipeline(unittest.TestCase):
 
         for dlr in ("online", "simulated"):
             with prix.cfg.temp_override({}):
-                prix.cfg.load_config("spline")
+                prix.cfg.load_config("fusefss")
                 prix.cfg.mpc.dealer = dlr
                 if dlr == "simulated":
                     prix.cfg.mpc.simulated_dealer = True
@@ -403,7 +403,7 @@ class TestPipeline(unittest.TestCase):
     def test_pipelined_autograd_and_lora(self):
         for dlr in ("online", "simulated"):
             with prix.cfg.temp_override({}):
-                prix.cfg.load_config("spline")
+                prix.cfg.load_config("fusefss")
                 prix.cfg.mpc.dealer = dlr
                 if dlr == "simulated":
                     prix.cfg.mpc.simulated_dealer = True
@@ -438,7 +438,7 @@ class TestPipeline(unittest.TestCase):
     def test_pipelined_coalesced_linear(self):
         for dlr in ("online", "simulated"):
             with prix.cfg.temp_override({}):
-                prix.cfg.load_config("spline")
+                prix.cfg.load_config("fusefss")
                 prix.cfg.mpc.dealer = dlr
                 if dlr == "simulated":
                     prix.cfg.mpc.simulated_dealer = True
@@ -458,7 +458,7 @@ class TestPipeline(unittest.TestCase):
         log_full, log_last, toks_std, toks_pipe = prix.run(
             _worker_pipelined_cached_decode,
             world_size=2,
-            mode="spline",
+            mode="sigma",
             timeout=600,
         )
         self.assertEqual(log_full.shape, (4, 5, 24))

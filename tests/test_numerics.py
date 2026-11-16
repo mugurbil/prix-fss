@@ -38,9 +38,8 @@ ENCODER_KEYS = {
 }
 # Read only by Wave first-order LUTs (lut_indexing wave).
 WAVE_ENCODER_KEYS = {"lut_scale_bits", "lut_defer_shift"}
-SPLINE_DEFER_ENCODER_KEYS = {"spline_scale_bits", "spline_defer_shift"}
-# Read only by FuseFSS spline gates (a preset with a `fusefss` method).
-SPLINE_INPUT_ENCODER_KEYS = {"matmul_defer_shift"}
+# Read only by FuseFSS DMPF gates (a preset with a `fusefss` method).
+DMPF_INPUT_ENCODER_KEYS = {"matmul_defer_shift"}
 HE_KEYS = {
     "he_linear",
     "he_backend",
@@ -53,10 +52,8 @@ HE_KEYS = {
 }
 _HAAR = ("haar_size_bits", "lut_max_bits")
 _BIOR = ("bior_size_bits", "lut_max_bits")
-_SPLINE_LUT = ("lut_size_bits", "lut_max_bits")
 _ST_HAAR = ("haar_size_bits", "sigmoid_lut_max_bits", "tanh_lut_max_bits")
 _ST_BIOR = ("bior_size_bits", "sigmoid_lut_max_bits", "tanh_lut_max_bits")
-_ST_SPLINE_LUT = ("lut_size_bits", "sigmoid_lut_max_bits", "tanh_lut_max_bits")
 _ST_FS = (
     "sigmoid_fs_period",
     "sigmoid_fs_terms",
@@ -71,29 +68,20 @@ _RANGE_EXT = (
     "bior_size_bits",
     "lut_max_bits",
 )
-_RANGE_EXT_SPLINE = (
-    "range_scales",
-    "saturate",
-    "window_endpoint_tables",
-    "lut_size_bits",
-    "lut_max_bits",
-)
-_SPLINE = (
-    "spline_degree",
-    "spline_intervals",
-    "spline_bound",
-    "spline_input_bits",
-    "spline_coeff_bits",
-    "spline_frac_bits",
-    "spline_poly_bits",
+_DMPF = (
+    "dmpf_degree",
+    "dmpf_intervals",
+    "dmpf_bound",
+    "dmpf_input_bits",
+    "dmpf_coeff_bits",
+    "dmpf_poly_bits",
 )
 _METHOD_KEYS = {
     "max": {"tree": (), "radix4_tree": (), "log_reduction": ()},
     "exp": {
         "split": ("all_neg", "neg_lut_size"),
-        "fusefss": ("all_neg",) + _SPLINE,
+        "fusefss": ("all_neg",) + _DMPF,
         "bior": ("all_neg",) + _BIOR,
-        "spline_lut": ("all_neg",) + _SPLINE_LUT,
         "poly": ("all_neg",),
         "limit": ("iterations",),
         "puma": ("iterations", "clip_lb"),
@@ -101,64 +89,65 @@ _METHOD_KEYS = {
     "log": {
         "haar": _HAAR,
         "bior": _BIOR,
-        "spline_lut": _SPLINE_LUT,
         "iter": ("iterations", "exp_iterations", "order"),
     },
     "reciprocal": {
         "haar": ("all_pos",) + _HAAR,
         "bior": ("all_pos",) + _BIOR,
-        "spline_lut": ("all_pos",) + _SPLINE_LUT,
         "NR": ("all_pos", "initial", "nr_iters"),
         "spu": ("all_pos", "spu_iters", "spu_max_bits"),
-        "fusefss": ("all_pos", "lut_max_bits", "spline_input_bits"),
+        "fusefss": (
+            "all_pos",
+            "lut_max_bits",
+            "dmpf_intervals",
+            "dmpf_input_bits",
+            "dmpf_poly_bits",
+        ),
     },
     "sqrt": {
         "haar": _HAAR,
         "bior": _BIOR,
-        "spline_lut": _SPLINE_LUT,
         "NR": ("nr_iters", "nr_initial"),
     },
     "inv_sqrt": {
         "bior": _BIOR,
-        "spline_lut": _SPLINE_LUT,
         "bior_scaled": _RANGE_EXT,
-        "spline_lut_scaled": _RANGE_EXT_SPLINE,
         "float_lut": ("mantissa_bits",),
-        "fusefss": ("lut_max_bits", "spline_input_bits"),
+        "fusefss": (
+            "lut_max_bits",
+            "dmpf_intervals",
+            "dmpf_input_bits",
+            "dmpf_poly_bits",
+        ),
         "NR": ("nr_iters", "nr_initial"),
         "spu": ("spu_iters", "spu_max_bits"),
     },
     "sigmoid_tanh": {
         "haar": _ST_HAAR,
         "bior": _ST_BIOR,
-        "spline_lut": _ST_SPLINE_LUT,
         "poly": (),
         "reciprocal": (),
         "fourier": _ST_FS,
-        "fusefss": _SPLINE,
+        "fusefss": _DMPF,
     },
     "trigonometry": {
         "haar": ("haar_size_bits",),
         "bior": ("bior_size_bits",),
-        "spline_lut": ("lut_size_bits",),
         "NR": ("iterations",),
     },
     "erf": {
         "haar": _HAAR,
         "bior": _BIOR,
-        "spline_lut": _SPLINE_LUT,
         "Taylor": ("iterations",),
         "poly": (),
         "fourier": _FS,
-        "fusefss": _SPLINE,
+        "fusefss": _DMPF,
     },
     "gelu": {
         "haar": _HAAR,
         "bior": _BIOR,
-        "spline_lut": _SPLINE_LUT,
         "bior-lut-only": _BIOR,
-        "spline_lut-lut-only": _SPLINE_LUT,
-        "fusefss": _SPLINE,
+        "fusefss": _DMPF,
         "poly": (),
         "erf": (),
         "fourier": _FS,
@@ -167,10 +156,8 @@ _METHOD_KEYS = {
     "silu": {
         "haar": _HAAR,
         "bior": _BIOR,
-        "spline_lut": _SPLINE_LUT,
         "bior-lut-only": _BIOR,
-        "spline_lut-lut-only": _SPLINE_LUT,
-        "fusefss": _SPLINE,
+        "fusefss": _DMPF,
         "poly": (),
         "sigmoid": (),
         "fourier": _FS,
@@ -257,13 +244,7 @@ class TestPresetConfigs(unittest.TestCase):
             extra_sections = set(preset) - {"encoder", "functions", "mpc", "nn"}
             self.assertFalse(extra_sections, f"{f}: {sorted(extra_sections)}")
             wave = preset["encoder"].get("lut_indexing") == "wave"
-            spline_defer = bool(
-                preset["encoder"].get("spline_defer_shift")
-            ) and any(
-                fcfg.get("method") == "fusefss"
-                for fcfg in preset["functions"].values()
-            )
-            spline_input = bool(
+            dmpf_input = bool(
                 preset["encoder"].get("matmul_defer_shift")
             ) and any(
                 fcfg.get("method") == "fusefss"
@@ -273,8 +254,7 @@ class TestPresetConfigs(unittest.TestCase):
                 set(preset["encoder"]),
                 ENCODER_KEYS
                 | (WAVE_ENCODER_KEYS if wave else set())
-                | (SPLINE_DEFER_ENCODER_KEYS if spline_defer else set())
-                | (SPLINE_INPUT_ENCODER_KEYS if spline_input else set()),
+                | (DMPF_INPUT_ENCODER_KEYS if dmpf_input else set()),
                 f,
             )
             self.assertLessEqual(
@@ -379,15 +359,16 @@ class TestPresetConfigs(unittest.TestCase):
         )
         self.assertEqual(cfg.encoder.truncation, "egk")
         self.assertEqual(cfg.encoder.lut_indexing, "egk")
-        _, cfg = _load("spline")
+        _, cfg = _load("fusefss")
         self.assertEqual(cfg.encoder.lut_shift, "exact")
+        self.assertTrue(cfg.encoder.matmul_defer_shift)
         self.assertEqual(
             (
-                cfg.functions.log.method,
-                cfg.functions.sqrt.method,
-                cfg.functions.trigonometry.method,
+                cfg.functions.gelu.method,
+                cfg.functions.gelu.dmpf_intervals,
+                cfg.functions.inv_sqrt.method,
             ),
-            ("spline_lut", "spline_lut", "spline_lut"),
+            ("fusefss", 16, "fusefss"),
         )
 
     def test_variants_reference_valid_modes(self):
@@ -397,21 +378,10 @@ class TestPresetConfigs(unittest.TestCase):
         from prix.config.config import PrixConfig
 
         required = {
-            "table",
-            "table_bior",
-            "table_haar",
-            "table_norange",
-            "table_lutonly",
             "sigma_paper",
             "puma",
-            "spline_nofold",
-            "spline_ars",
-            "sigma_egk",
-            "sigma_mid",
-            "sigma_big",
-            "spline_narrow",
         }
-        self.assertTrue(required <= set(ABLATION_VARIANTS))
+        self.assertEqual(set(ABLATION_VARIANTS), required)
         for name, (mode, ov, desc) in ABLATION_VARIANTS.items():
             self.assertIn(mode, PrixConfig._PRESET_FILES, name)
             self.assertIsInstance(ov, dict)
@@ -502,7 +472,7 @@ class TestPresetLists(unittest.TestCase):
 # ----------------------------------------------------------------------- tables
 class TestTables(unittest.TestCase):
     def setUp(self):
-        self.prix, self.cfg = _load("spline")
+        self.prix, self.cfg = _load("wave")
         from prix.luts import LookupTables
 
         self.LT = LookupTables
@@ -554,9 +524,7 @@ class TestTables(unittest.TestCase):
         """e=20 window (inputs on knots) is exact; e=12 is not endpoint."""
         self.assertTrue(self.LT._inv_sqrt_window_endpoint(20))
         self.assertFalse(self.LT._inv_sqrt_window_endpoint(12))
-        t = np.asarray(
-            self.LT.get_lut("inv_sqrt_spline_lut_s20"), dtype=np.float64
-        )
+        t = np.asarray(self.LT.get_lut("inv_sqrt_bior_s20"), dtype=np.float64)
         j = 16 + 16 - 12
         c0 = t[0] / 2.0 ** (16 + j)
         k = np.arange(1, 4096)
@@ -574,22 +542,9 @@ class TestTables(unittest.TestCase):
         self.assertAlmostEqual(t[0], 256.0, places=3)
         self.assertAlmostEqual(t[17 * 128 + 64], 3**-0.5, places=4)
 
-    def test_spline_lut_vs_bior_and_removed_legacy_keys(self):
+    def test_removed_legacy_keys(self):
         from prix.config import cfg
-        from prix.luts import LookupTables
 
-        with cfg.temp_override(
-            {
-                "functions.inv_sqrt.lut_size_bits": 12,
-                "functions.inv_sqrt.bior_size_bits": 12,
-                "functions.inv_sqrt.lut_max_bits": 4,
-            }
-        ):
-            t_spline = np.asarray(LookupTables.get_lut("inv_sqrt_spline_lut"))
-            t_bior = np.asarray(LookupTables.get_lut("inv_sqrt_bior"))
-        self.assertEqual(t_spline.shape, t_bior.shape)
-        self.assertFalse(np.array_equal(t_spline, t_bior))
-        # Removed legacy keys must be rejected by check_known_keys.
         for legacy in (
             "encoder.wavelet_method",
             "encoder.bior_scale_bits",
@@ -606,13 +561,14 @@ def _run(fn, mode, timeout=900, **kw):
     return prix.run(fn, world_size=2, mode=mode, timeout=timeout, **kw)
 
 
-# spline with first-order Chebyshev-node tables for inv_sqrt (four windows) and
-# erf, as in the table variant.
+# wave with first-order bior2.2 tables for inv_sqrt (four windows) and erf.
 _FSS_LUT_METHODS = {
-    "functions.inv_sqrt.method": "spline_lut_scaled",
-    "functions.inv_sqrt.lut_size_bits": 12,
-    "functions.erf.method": "spline_lut",
-    "functions.erf.lut_size_bits": 8,
+    "encoder.lut_defer_shift": False,
+    "encoder.lut_scale_bits": None,
+    "functions.inv_sqrt.method": "bior_scaled",
+    "functions.inv_sqrt.bior_size_bits": 12,
+    "functions.erf.method": "bior",
+    "functions.erf.bior_size_bits": 8,
     "functions.erf.lut_max_bits": 5,
 }
 
@@ -625,7 +581,7 @@ def _party_fss_lut(overrides):
     from prix.array import Array
     from prix.config import cfg
 
-    prix.set_mode("spline", overrides=overrides)
+    prix.set_mode("wave", overrides=overrides)
     out = {}
     # public @ precision-0 private
     bits = prix.array(np.asarray([[-1.0, 2.0], [3.0, -4.0]], np.float32)) < 0
@@ -853,55 +809,6 @@ def _party_variants(names):
     return out
 
 
-def _party_fss_lut_vs_bior():
-    sys.path.insert(0, os.path.join(ROOT, "benchmarks"))
-    from variants_ablation import ABLATION_VARIANTS
-
-    import prix
-    import prix.communicator as comm
-
-    c = comm.get()
-    xg = np.linspace(-3.95, 3.95, 129, dtype=np.float32)
-    xl = np.linspace(0.5, 4.0, 65, dtype=np.float32)
-    xi = np.linspace(0.25, 4.0, 129, dtype=np.float32)
-    out = {}
-    for name in ("table", "table_bior"):
-        mode, ov, _ = ABLATION_VARIANTS[name]
-        prix.set_mode(mode, overrides=dict(ov))
-        xg_sh = prix.array(xg)
-        s_sh = prix.array(_S)
-        ln_sh = prix.array(_LN)
-        xl_sh = prix.array(xl)
-        xi_sh = prix.array(xi)
-
-        c.reset_communication_stats()
-        yg_sh = xg_sh.gelu()
-        g_cost = (int(c.comm_rounds), int(c.comm_bytes))
-
-        c.reset_communication_stats()
-        ysm_sh = s_sh.softmax(dim=-1)
-        sm_cost = (int(c.comm_rounds), int(c.comm_bytes))
-
-        c.reset_communication_stats()
-        yln_sh = ln_sh.layernorm()
-        ln_cost = (int(c.comm_rounds), int(c.comm_bytes))
-
-        c.reset_communication_stats()
-        yi_sh = xi_sh.inv_sqrt()
-        i_cost = (int(c.comm_rounds), int(c.comm_bytes))
-
-        yl_sh = xl_sh.log()
-        out[name] = {
-            "costs": (g_cost, sm_cost, ln_cost, i_cost),
-            "gelu": np.asarray(yg_sh.reconstruct(), np.float64),
-            "softmax": np.asarray(ysm_sh.reconstruct(), np.float64),
-            "layernorm": np.asarray(yln_sh.reconstruct(), np.float64),
-            "inv_sqrt": np.asarray(yi_sh.reconstruct(), np.float64),
-            "log": np.asarray(yl_sh.reconstruct(), np.float64),
-        }
-    return out
-
-
 def _party_range_probe():
     import prix
     from prix import ringprobe
@@ -927,7 +834,7 @@ def _party_range_probe():
 # -------------------------------------------------------------------- MPC tests
 class TestMPCNumerics(unittest.TestCase):
     def test_fss_lut_fixes(self):
-        r = _run(_party_fss_lut, "spline", overrides=_FSS_LUT_METHODS)
+        r = _run(_party_fss_lut, "wave", overrides=_FSS_LUT_METHODS)
         bits = np.asarray([[1, 0], [0, 1]], np.float64)
         w = np.asarray([[0.25, 1.5], [-0.75, 0.125]])
         np.testing.assert_allclose(r["pubmat"], w @ bits, atol=1e-6)
@@ -1056,7 +963,7 @@ class TestMPCNumerics(unittest.TestCase):
         from prix.config import cfg
 
         with cfg.temp_override({}):
-            cfg.set_mode("spline")
+            cfg.set_mode("sigma")
             cfg.functions.gelu.method = "bior"
             # Valid override for active method ('bior')
             self.assertEqual(
@@ -1078,12 +985,12 @@ class TestMPCNumerics(unittest.TestCase):
             with cfg.temp_override(
                 {
                     "functions.gelu.method": "fusefss",
-                    "functions.gelu.spline_bound": 4.0,
+                    "functions.gelu.dmpf_bound": 4.0,
                 },
                 strict=True,
             ):
                 self.assertEqual(cfg.functions.gelu.method, "fusefss")
-                self.assertEqual(cfg.functions.gelu.spline_bound, 4.0)
+                self.assertEqual(cfg.functions.gelu.dmpf_bound, 4.0)
             # Parameter ignored by active method ('bior' ignores 'fs_terms')
             with self.assertRaisesRegex(ValueError, "not read by"):
                 with cfg.temp_override(
@@ -1119,7 +1026,7 @@ class TestMPCNumerics(unittest.TestCase):
             "functions.gelu.no_such_param",
         ):
             with cfg.temp_override({}):
-                cfg.set_mode("spline")
+                cfg.set_mode("sigma")
                 self.assertEqual(cfg.unknown_keys({dead: 1}), [dead])
                 with self.assertRaisesRegex(ValueError, "Unknown config key"):
                     with cfg.temp_override({dead: True}):
@@ -1127,11 +1034,11 @@ class TestMPCNumerics(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Unknown"):
                     cfg.validate_overrides({dead: True}, strict=True)
                 with self.assertRaisesRegex(ValueError, "Unknown config key"):
-                    prix.set_mode("spline", overrides={dead: True})
+                    prix.set_mode("sigma", overrides={dead: True})
         # Keys defined only by a preset, per-function Haar sampling and the
         # shorthand `{fn: method}` overrides stay valid in every mode.
         with cfg.temp_override({}):
-            cfg.set_mode("spline")
+            cfg.set_mode("sigma")
             self.assertEqual(
                 cfg.unknown_keys(
                     {
@@ -1143,7 +1050,7 @@ class TestMPCNumerics(unittest.TestCase):
                 ),
                 [],
             )
-            prix.set_mode("spline", overrides={"gelu": "haar"})
+            prix.set_mode("sigma", overrides={"gelu": "haar"})
             self.assertEqual(cfg.functions.gelu.method, "haar")
 
     def test_range_probe_unit_and_mpc(self):
@@ -1187,39 +1094,6 @@ class TestMPCNumerics(unittest.TestCase):
         self.assertEqual(stats["gelu.bior-lut-only"]["below_lo"], 1)
         self.assertEqual(stats["gelu.bior-lut-only"]["above_hi"], 1)
         self.assertIn("Domain violation", raised or "")
-
-    def test_fss_lut_vs_bior_cost_and_accuracy(self):
-        """table and table_bior match online cost; minimax beats pywt."""
-        from prix.config import cfg
-
-        xg = np.linspace(-3.95, 3.95, 129, dtype=np.float32).astype(np.float64)
-        xl = np.linspace(0.5, 4.0, 65, dtype=np.float32).astype(np.float64)
-        xi = np.linspace(0.25, 4.0, 129, dtype=np.float32).astype(np.float64)
-        ref_gelu = _gelu(xg)
-        ref_log = np.log(xl)
-        ref_inv_sqrt = xi**-0.5
-
-        for dlr_ov in (
-            {},
-            {"mpc.dealer": "simulated", "mpc.simulated_dealer": True},
-        ):
-            with cfg.temp_override(dlr_ov):
-                res = _run(_party_fss_lut_vs_bior, "spline")
-            lut_r, bior_r = res["table"], res["table_bior"]
-            # Identical online rounds and bytes across GeLU, Softmax, LN, rsqrt.
-            self.assertEqual(lut_r["costs"], bior_r["costs"])
-            self.assertLess(
-                np.abs(lut_r["gelu"] - ref_gelu).max(),
-                np.abs(bior_r["gelu"] - ref_gelu).max(),
-            )
-            self.assertLess(
-                np.abs(lut_r["log"] - ref_log).max(),
-                np.abs(bior_r["log"] - ref_log).max(),
-            )
-            self.assertLess(
-                np.abs(lut_r["inv_sqrt"] - ref_inv_sqrt).max(),
-                np.abs(bior_r["inv_sqrt"] - ref_inv_sqrt).max(),
-            )
 
 
 if __name__ == "__main__":

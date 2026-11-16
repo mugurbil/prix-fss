@@ -62,7 +62,6 @@ MODELS = {
 IGNORED = [
     "docs/*",
     "paper/*",
-    "reports/*",
     "*.md",
     "LICENSE",
     "prix.png",

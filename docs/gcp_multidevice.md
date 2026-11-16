@@ -185,7 +185,7 @@ docker run --rm --gpus all --network host \
   -e PRIX_SESSION="$PRIX_SESSION" -e PRIX_BIND_HOST=0.0.0.0 \
   prix:gpu python3 benchmarks/benchmark_fss_modes.py \
     --rank 0 --peers 10.128.0.2:29500,10.128.0.3:29500 \
-    --device cuda --tls-dir /certs --modes spline,sigma
+    --device cuda --tls-dir /certs --modes fusefss,sigma
 ```
 
 See [Transports](transports.md) for the single-use `PRIX_SESSION`, certificate generation, and `PRIX_COMPILE_LOCK` details.

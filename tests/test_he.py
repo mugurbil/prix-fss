@@ -245,7 +245,8 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
 
         for mode, overrides, limit in (
             ("crypten", {}, 62),  # GMW comparison
-            ("spline", {"mpc.he_linear": True}, 45),  # fss_bits 48
+            ("sigma", {"mpc.he_linear": True, "mpc.fss_bits": 48}, 45),
+            ("sigma", {"mpc.he_linear": True}, 61),  # fss_bits 64
         ):
             with cfg.temp_override({}):
                 cfg.set_mode(mode)
@@ -689,8 +690,10 @@ def _worker_he_linear_fss_deferred():
     w2_np = rng.normal(0, 0.25, size=(4, 8)).astype(np.float32)
     b2_np = rng.normal(0, 0.05, size=(4,)).astype(np.float32)
 
+    prev_matmul_defer = cfg.encoder.matmul_defer_shift
     cfg.mpc.he_linear = True
     cfg.mpc.he_backend = "bfv"
+    cfg.encoder.matmul_defer_shift = True
     try:
         fc1 = nn.Linear(8, 8)
         fc1.weight = jnp.asarray(w1_np)
@@ -707,7 +710,7 @@ def _worker_he_linear_fss_deferred():
         h1 = fc1(z)
         assert h1.precision == 16
         a1 = h1.gelu()
-        assert a1.precision == 30
+        assert a1.precision == 24
         y = fc2(a1)
         assert y.precision == 16
         return (
@@ -722,6 +725,7 @@ def _worker_he_linear_fss_deferred():
     finally:
         cfg.mpc.he_linear = False
         cfg.mpc.he_backend = "auto"
+        cfg.encoder.matmul_defer_shift = prev_matmul_defer
 
 
 class TestHESecurityDistributed(unittest.TestCase):
@@ -854,7 +858,7 @@ class TestHESecurityDistributed(unittest.TestCase):
         import prix
 
         got, x_np, u_np, w1_np, b1_np, w2_np, b2_np = prix.run(
-            _worker_he_linear_fss_deferred, world_size=2, mode="spline"
+            _worker_he_linear_fss_deferred, world_size=2, mode="wave"
         )
         z = x_np @ u_np
         h1 = z @ w1_np.T + b1_np
