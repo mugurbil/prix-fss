@@ -222,7 +222,8 @@ Useful environment variables:
 - `PRIX_PEERS`: comma-separated `host:port` list in rank order (used when `peers=` is omitted).
 - `PRIX_SESSION`: the session secret shared by all processes of one run (used when `session=` is omitted). It keys the HMAC handshake, so connections from other runs are rejected; required (≥ 16 characters) whenever any peer is non-loopback.
 - `PRIX_BIND_HOST`: local listen address (e.g. `0.0.0.0`) if a machine's advertised address is behind NAT. Cannot be set to a non-loopback or wildcard address (`0.0.0.0`, `::`, `""`) when all `peers` are loopback.
-- `PRIX_MAX_PEER_BUFFER_BYTES`: per-peer budget for received but unconsumed bytes (default 16 GiB).
+- `PRIX_MAX_MESSAGE_BYTES`: maximum single TCP frame size (default 16 GiB).
+- `PRIX_MAX_PEER_BUFFER_BYTES`: per-peer budget for received but unconsumed bytes (default 32 GiB).
 
 ---
 

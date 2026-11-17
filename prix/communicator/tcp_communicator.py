@@ -48,12 +48,12 @@ _NET_HDR = struct.Struct(
 _HELLO = struct.Struct("<5sI16s")  # magic, claimed rank, client nonce
 _NONCE = 16
 _MAC = 32
-_MAX_MESSAGE = int(os.environ.get("PRIX_MAX_MESSAGE_BYTES", str(4 << 30)))
+_MAX_MESSAGE = int(os.environ.get("PRIX_MAX_MESSAGE_BYTES", str(16 << 30)))
 # Upper bound on received-but-not-yet-consumed bytes per peer (frames are
 # buffered until the protocol asks for them). Exceeding it aborts the run
 # instead of exhausting memory.
 _MAX_PEER_BUFFER = int(
-    os.environ.get("PRIX_MAX_PEER_BUFFER_BYTES", str(16 << 30))
+    os.environ.get("PRIX_MAX_PEER_BUFFER_BYTES", str(32 << 30))
 )
 _RECV_CHUNK = 16 << 20  # frame buffers grow as data arrives, never ahead of it
 _MIN_SESSION_LEN = 16

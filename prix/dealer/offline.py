@@ -75,10 +75,15 @@ class OfflineDealerServer:
         c = comm.get()
         setup, bundles = generate(job.trace_json, n=job.n)
         queue = [setup] + bundles  # per step: one bundle per party
-        for step in queue:
-            for r, pre in enumerate(step):
+        del setup, bundles
+        while queue:
+            step = queue.pop(0)
+            for r in range(len(step)):
+                pre = step[r]
+                step[r] = None
                 if c.recv_obj(r) == "terminate":  # party 0 finished early
                     return
                 c.send(np.frombuffer(dumps(pre), dtype=np.uint8), r)
+                del pre
         # Stay connected until party 0 is done so queued data flushes.
         c.recv_obj(0)

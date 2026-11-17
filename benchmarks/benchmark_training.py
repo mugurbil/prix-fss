@@ -1053,43 +1053,43 @@ def _crypten_party(args):
     return out
 
 
-def run_crypten(args):
-    """Run CrypTen side; return {model: result} or {'_unavailable': msg}."""
-    root = args.crypten_root
-    if not root or not os.path.isdir(root):
-        return {
-            "_unavailable": (
-                f"crypten unavailable: no checkout (--crypten-root={root!r})"
-            )
+def _crypten_spawn_entry(rank, world_size, rendezvous_file, args, out_path):
+    """Spawned worker entry point for 2-party CrypTen/Curl training."""
+    os.environ.update(
+        {
+            "WORLD_SIZE": str(world_size),
+            "EVALUATOR_SIZE": "0",
+            "RANK": str(rank),
+            "RENDEZVOUS": f"file://{rendezvous_file}",
+            "DISTRIBUTED_BACKEND": "gloo",
+            "PYTHONDONTWRITEBYTECODE": "1",
         }
-    try:
-        import importlib
-
-        from benchmark_prix_vs_crypten import _apply_baseline_runtime_shims
-        from benchmark_prix_vs_crypten import _merged_config
-        import torch
-        import yaml
-
-        sys.path.insert(0, root)
-        _apply_baseline_runtime_shims(_shim_backend(args))
-        crypten = importlib.import_module(args.crypten_pkg)
-    except Exception as e:  # noqa: BLE001
-        return {"_unavailable": f"crypten unavailable: {type(e).__name__}: {e}"}
-    tmp = tempfile.mkdtemp(prefix="prix_train_crypten_")
-    # Same parity rule as the CrypTen comparison: CrypTen default.yaml <-
-    # approximations.yaml, then PriX's value for every setting both define.
-    args.crypten_cfg_path = _merged_config(
-        root, "approximations.yaml", tmp, "crypten", fallback_root=REPO
     )
-    with open(args.crypten_cfg_path) as f:
-        args.crypten_cfg = yaml.safe_load(f)
-    from curl.config import cfg as ccfg
+    sys.dont_write_bytecode = True
+    root = args.crypten_root
+    if root and root not in sys.path:
+        sys.path.insert(0, root)
 
-    ccfg.load_config(
+    import importlib
+
+    from benchmark_prix_vs_crypten import _apply_baseline_runtime_shims
+    import torch
+
+    _apply_baseline_runtime_shims(_shim_backend(args))
+    sym_mod = sys.modules.get("torch.onnx.symbolic_registry")
+    if sym_mod is not None and not hasattr(sym_mod, "_registry"):
+        sym_mod._registry = {}
+    crypten = importlib.import_module(args.crypten_pkg)
+    importlib.import_module(f"{args.crypten_pkg}.config").cfg.load_config(
         args.crypten_cfg_path
-    )  # the parent decides whether a TTP process is started
+    )
     cfg_file = args.crypten_cfg_path
     _orig_init = crypten.init
+    _orig_init(
+        config_file=cfg_file,
+        party_name=str(rank),
+        device=torch.device("cpu"),
+    )
     crypten.init = lambda config_file=None, party_name=None, device=None: (
         _orig_init(
             config_file=cfg_file if config_file is None else config_file,
@@ -1098,16 +1098,76 @@ def run_crypten(args):
         )
     )
     crypten.uninit = lambda: None
-    res = crypten.mpc.run_multiprocess(world_size=2)(
-        functools.partial(_crypten_party, args)
-    )()
-    if not res:
+    try:
+        out = _crypten_party(args)
+    finally:
+        # curl's DistributedCommunicator.shutdown() references `eval_group`
+        # instead of `eval_groups`; tear down torch.distributed directly.
+        if torch.distributed.is_initialized():
+            torch.distributed.destroy_process_group()
+    if rank == 0 and out_path is not None:
+        with open(out_path, "w") as f:
+            json.dump(provenance._plain(out), f)
+
+
+def run_crypten(args):
+    """Run CrypTen side; return {model: result} or {'_unavailable': msg}."""
+    root = args.crypten_root
+    if not root or not os.path.isdir(os.path.join(root, args.crypten_pkg)):
         return {
             "_unavailable": (
-                "crypten failed: a party exited with an error (see log)"
+                f"crypten unavailable: no checkout (--crypten-root={root!r})"
             )
         }
-    return res[0] if isinstance(res, list) else res
+    try:
+        import multiprocessing as mp
+        import shutil
+
+        from benchmark_prix_vs_crypten import _merged_config
+        import yaml
+    except Exception as e:  # noqa: BLE001
+        return {"_unavailable": f"crypten unavailable: {type(e).__name__}: {e}"}
+
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    tmp = tempfile.mkdtemp(prefix="prix_train_crypten_")
+    try:
+        # Same parity rule as the CrypTen comparison: CrypTen default.yaml <-
+        # approximations.yaml, then PriX's value for every setting both define.
+        args.crypten_cfg_path = _merged_config(
+            root, "approximations.yaml", tmp, "crypten", fallback_root=REPO
+        )
+        with open(args.crypten_cfg_path) as f:
+            args.crypten_cfg = yaml.safe_load(f)
+        out_path = os.path.join(tmp, "crypten_out.json")
+        rendezvous_file = os.path.join(tmp, "rendezvous")
+        ctx = mp.get_context("spawn")
+        procs = [
+            ctx.Process(
+                target=_crypten_spawn_entry,
+                args=(
+                    rank,
+                    2,
+                    rendezvous_file,
+                    args,
+                    out_path if rank == 0 else None,
+                ),
+            )
+            for rank in range(2)
+        ]
+        for p in procs:
+            p.start()
+        for p in procs:
+            p.join()
+        if any(p.exitcode != 0 for p in procs) or not os.path.exists(out_path):
+            return {
+                "_unavailable": (
+                    "crypten failed: a party exited with an error (see log)"
+                )
+            }
+        with open(out_path) as f:
+            return json.load(f)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 # ----------------------------------------------------------------------------
