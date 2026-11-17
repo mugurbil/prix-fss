@@ -461,6 +461,38 @@ def test_one_period_mask_leaks_input_range():
 
 
 @pytest.mark.skipif(
+    not os.path.isfile(SHAFT_PY),
+    reason="SHAFT venv not present (run baselines/shaft/setup.sh)",
+)
+def test_shaft_fourier_leak_recovers_inputs_exactly():
+    """Drive the artifact's own generate_trig_triple / _fourier_series: under
+    TFP the opened delta plus the src=0 mask recovers every Fourier argument
+    exactly (baselines/shaft/fourier_leak.py, README_fourier_leak.md)."""
+    out = subprocess.run(
+        [
+            SHAFT_PY,
+            os.path.join(BASELINES, "shaft", "fourier_leak.py"),
+            "--n",
+            "128",
+            "--seed",
+            "1",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert out.returncode == 0, out.stderr[-2000:]
+    res = json.loads(out.stdout)
+    assert res["all_exact"] is True
+    assert set(res["functions"]) >= {"gelu", "erf", "silu", "sigmoid", "tanh"}
+    for name, m in res["functions"].items():
+        # TFP attacker (rank 0 holds t): x = delta + t is bit-exact.
+        assert m["tfp_exact_recovered"] == m["n"], name
+        assert m["tfp_max_abs_err"] == 0.0, name
+        # 2PC attacker: opened delta always bounds x to [delta, delta + P).
+        assert m["twopc_interval_contains_x"] == m["n"], name
+
+
+@pytest.mark.skipif(
     not os.path.isdir(SHAFT),
     reason="SHAFT clone not present (run baselines/shaft/setup.sh)",
 )
@@ -642,27 +674,27 @@ def test_compare_fss_baselines_formatting():
     from benchmarks import compare_fss_baselines as cmp_mod
 
     prix_doc = {
-        "fusefss": {
+        "spline": {
             "primitives": {
                 "gelu": {
-                    "rounds": 2,
-                    "online_bytes_1p": 4096.0,
-                    "online_bytes_per_elem": 16.0,
-                    "key_bytes_1p": 3620864.0,
-                    "key_bytes_per_elem": 14144.0,
+                    "rounds": 1,
+                    "online_bytes_1p": 2048.0,
+                    "online_bytes_per_elem": 8.0,
+                    "key_bytes_1p": 174080.0,
+                    "key_bytes_per_elem": 680.0,
                     "time_s": 0.005,
                     "time_ms": 5.0,
-                    "mae": 2.1e-4,
+                    "mae": 1.1e-4,
                 }
             },
             "models": {
                 "bert_base": {
                     "measured": False,
-                    "total_rounds_extrapolated": 684,
-                    "total_online_gb_1p_extrapolated": 0.5,
-                    "total_key_gb_1p_extrapolated": 68.0,
-                    "total_time_s_extrapolated": 18.0,
-                    "mae": 5.0e-4,
+                    "total_rounds_extrapolated": 636,
+                    "total_online_gb_1p_extrapolated": 0.4,
+                    "total_key_gb_1p_extrapolated": 6.8,
+                    "total_time_s_extrapolated": 12.0,
+                    "mae": 2.0e-4,
                 }
             },
         }
@@ -714,7 +746,7 @@ def test_compare_fss_baselines_formatting():
     assert sigma_row["time_s"] == pytest.approx(4.2)
 
     table = cmp_mod.format_comparison_table(rows)
-    assert "prix:fusefss" in table
+    assert "prix:spline" in table
     assert "official:sigma_official" in table
     assert "2 bad" in table
     assert "Z_2^64" in table
@@ -859,3 +891,33 @@ def test_sigma_cpu_and_fusefss_cpu_smoke_if_built(tmp_path):
         silu_fix = doc_fix["fusefss_spline_cpu"]["primitives"]["silu"]
         assert silu_fix["corrupt_elems"] == 0
         assert silu_fix["mae"] < 0.02
+
+
+def test_fusefss_dcf_leaf_bug_poc(tmp_path):
+    """Verify FuseFSS dcf.hpp:149 leaf-sign bug PoC when FuseFSS is present."""
+    import json
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    fusefss_dir = os.path.join(root, "baselines", "third_party", "FuseFSS")
+    if not os.path.isdir(fusefss_dir):
+        pytest.skip("baselines/third_party/FuseFSS not present")
+    out = tmp_path / "dcf_leaf.json"
+    subprocess.run(
+        [
+            "bash",
+            os.path.join(root, "baselines", "fusefss", "run_dcf_leaf_bug.sh"),
+            "--trials",
+            "40",
+            "--seed",
+            "1",
+            "--out",
+            str(out),
+        ],
+        check=True,
+    )
+    doc = json.loads(out.read_text())
+    assert len(doc["results"]) == 4
+    for row in doc["results"]:
+        assert row["off_cutpoint_failures"] == 0
+        assert row["cutpoint_corrupt"] > 0
+        assert row["fixed_failures"] == 0

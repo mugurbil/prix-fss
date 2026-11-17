@@ -50,6 +50,7 @@ from prix.nn.module import Linear
 from prix.nn.module import Module
 from prix.nn.module import ModuleList
 from prix.nn.module import RMSNorm
+from prix.nn.module import observe_activation_input
 
 
 def _is_private(x):
@@ -307,7 +308,11 @@ class CachedDecoderBlock(Module):
 
     def _mlp(self, x):
         g_raw, u_raw = coalesced_linear(x, (self.gate_proj, self.up_proj))
-        g = g_raw.silu() if _is_private(g_raw) else jax.nn.silu(g_raw)
+        if _is_private(g_raw):
+            g = g_raw.silu()
+        else:
+            observe_activation_input("silu", g_raw)
+            g = jax.nn.silu(g_raw)
         return self.down_proj(g * u_raw)
 
     def forward(self, x, kv_cache: KVCache = None, start_pos: int = None):

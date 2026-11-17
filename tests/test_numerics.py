@@ -38,8 +38,11 @@ ENCODER_KEYS = {
 }
 # Read only by Wave first-order LUTs (lut_indexing wave).
 WAVE_ENCODER_KEYS = {"lut_scale_bits", "lut_defer_shift"}
-# Read only by FuseFSS DMPF gates (a preset with a `fusefss` method).
-DMPF_INPUT_ENCODER_KEYS = {"matmul_defer_shift"}
+# Read only by spline gates (a preset with a `spline` method).
+SPLINE_DEFER_ENCODER_KEYS = {"spline_scale_bits", "spline_defer_shift"}
+# Read only by spline gates and FuseFSS DMPF gates (a preset with a
+# `spline` or `fusefss` method).
+GATE_INPUT_ENCODER_KEYS = {"matmul_defer_shift"}
 HE_KEYS = {
     "he_linear",
     "he_backend",
@@ -52,8 +55,10 @@ HE_KEYS = {
 }
 _HAAR = ("haar_size_bits", "lut_max_bits")
 _BIOR = ("bior_size_bits", "lut_max_bits")
+_SPLINE_LUT = ("lut_size_bits", "lut_max_bits")
 _ST_HAAR = ("haar_size_bits", "sigmoid_lut_max_bits", "tanh_lut_max_bits")
 _ST_BIOR = ("bior_size_bits", "sigmoid_lut_max_bits", "tanh_lut_max_bits")
+_ST_SPLINE_LUT = ("lut_size_bits", "sigmoid_lut_max_bits", "tanh_lut_max_bits")
 _ST_FS = (
     "sigmoid_fs_period",
     "sigmoid_fs_terms",
@@ -68,6 +73,22 @@ _RANGE_EXT = (
     "bior_size_bits",
     "lut_max_bits",
 )
+_RANGE_EXT_SPLINE = (
+    "range_scales",
+    "saturate",
+    "window_endpoint_tables",
+    "lut_size_bits",
+    "lut_max_bits",
+)
+_SPLINE = (
+    "spline_degree",
+    "spline_intervals",
+    "spline_bound",
+    "spline_input_bits",
+    "spline_coeff_bits",
+    "spline_frac_bits",
+    "spline_poly_bits",
+)
 _DMPF = (
     "dmpf_degree",
     "dmpf_intervals",
@@ -80,7 +101,9 @@ _METHOD_KEYS = {
     "max": {"tree": (), "radix4_tree": (), "log_reduction": ()},
     "exp": {
         "split": ("all_neg", "neg_lut_size"),
+        "spline": ("all_neg",) + _SPLINE,
         "fusefss": ("all_neg",) + _DMPF,
+        "spline_lut": ("all_neg",) + _SPLINE_LUT,
         "bior": ("all_neg",) + _BIOR,
         "poly": ("all_neg",),
         "limit": ("iterations",),
@@ -89,11 +112,14 @@ _METHOD_KEYS = {
     "log": {
         "haar": _HAAR,
         "bior": _BIOR,
+        "spline_lut": _SPLINE_LUT,
         "iter": ("iterations", "exp_iterations", "order"),
     },
     "reciprocal": {
         "haar": ("all_pos",) + _HAAR,
         "bior": ("all_pos",) + _BIOR,
+        "spline_lut": ("all_pos",) + _SPLINE_LUT,
+        "spline": ("all_pos", "lut_max_bits", "spline_input_bits"),
         "NR": ("all_pos", "initial", "nr_iters"),
         "spu": ("all_pos", "spu_iters", "spu_max_bits"),
         "fusefss": (
@@ -107,11 +133,15 @@ _METHOD_KEYS = {
     "sqrt": {
         "haar": _HAAR,
         "bior": _BIOR,
+        "spline_lut": _SPLINE_LUT,
         "NR": ("nr_iters", "nr_initial"),
     },
     "inv_sqrt": {
         "bior": _BIOR,
         "bior_scaled": _RANGE_EXT,
+        "spline_lut": _SPLINE_LUT,
+        "spline_lut_scaled": _RANGE_EXT_SPLINE,
+        "spline": ("lut_max_bits", "spline_input_bits"),
         "float_lut": ("mantissa_bits",),
         "fusefss": (
             "lut_max_bits",
@@ -125,28 +155,36 @@ _METHOD_KEYS = {
     "sigmoid_tanh": {
         "haar": _ST_HAAR,
         "bior": _ST_BIOR,
+        "spline_lut": _ST_SPLINE_LUT,
         "poly": (),
         "reciprocal": (),
         "fourier": _ST_FS,
+        "spline": _SPLINE,
         "fusefss": _DMPF,
     },
     "trigonometry": {
         "haar": ("haar_size_bits",),
         "bior": ("bior_size_bits",),
+        "spline_lut": ("lut_size_bits",),
         "NR": ("iterations",),
     },
     "erf": {
         "haar": _HAAR,
         "bior": _BIOR,
+        "spline_lut": _SPLINE_LUT,
         "Taylor": ("iterations",),
         "poly": (),
         "fourier": _FS,
+        "spline": _SPLINE,
         "fusefss": _DMPF,
     },
     "gelu": {
         "haar": _HAAR,
         "bior": _BIOR,
         "bior-lut-only": _BIOR,
+        "spline_lut": _SPLINE_LUT,
+        "spline_lut-lut-only": _SPLINE_LUT,
+        "spline": _SPLINE,
         "fusefss": _DMPF,
         "poly": (),
         "erf": (),
@@ -157,6 +195,9 @@ _METHOD_KEYS = {
         "haar": _HAAR,
         "bior": _BIOR,
         "bior-lut-only": _BIOR,
+        "spline_lut": _SPLINE_LUT,
+        "spline_lut-lut-only": _SPLINE_LUT,
+        "spline": _SPLINE,
         "fusefss": _DMPF,
         "poly": (),
         "sigmoid": (),
@@ -244,17 +285,22 @@ class TestPresetConfigs(unittest.TestCase):
             extra_sections = set(preset) - {"encoder", "functions", "mpc", "nn"}
             self.assertFalse(extra_sections, f"{f}: {sorted(extra_sections)}")
             wave = preset["encoder"].get("lut_indexing") == "wave"
-            dmpf_input = bool(
-                preset["encoder"].get("matmul_defer_shift")
-            ) and any(
-                fcfg.get("method") == "fusefss"
-                for fcfg in preset["functions"].values()
+            methods = {
+                fcfg.get("method") for fcfg in preset["functions"].values()
+            }
+            spline_defer = (
+                bool(preset["encoder"].get("spline_defer_shift"))
+                and "spline" in methods
             )
+            gate_input = bool(
+                preset["encoder"].get("matmul_defer_shift")
+            ) and bool(methods & {"spline", "fusefss"})
             self.assertEqual(
                 set(preset["encoder"]),
                 ENCODER_KEYS
                 | (WAVE_ENCODER_KEYS if wave else set())
-                | (DMPF_INPUT_ENCODER_KEYS if dmpf_input else set()),
+                | (SPLINE_DEFER_ENCODER_KEYS if spline_defer else set())
+                | (GATE_INPUT_ENCODER_KEYS if gate_input else set()),
                 f,
             )
             self.assertLessEqual(
@@ -370,6 +416,18 @@ class TestPresetConfigs(unittest.TestCase):
             ),
             ("fusefss", 16, "fusefss"),
         )
+        _, cfg = _load("spline")
+        self.assertEqual(cfg.encoder.lut_shift, "exact")
+        self.assertEqual(
+            (
+                cfg.functions.gelu.method,
+                cfg.functions.inv_sqrt.method,
+                cfg.functions.log.method,
+                cfg.functions.sqrt.method,
+                cfg.functions.trigonometry.method,
+            ),
+            ("spline", "spline", "spline_lut", "spline_lut", "spline_lut"),
+        )
 
     def test_variants_reference_valid_modes(self):
         sys.path.insert(0, os.path.join(ROOT, "benchmarks"))
@@ -378,8 +436,19 @@ class TestPresetConfigs(unittest.TestCase):
         from prix.config.config import PrixConfig
 
         required = {
+            "table",
+            "table_bior",
+            "table_haar",
+            "table_norange",
+            "table_lutonly",
             "sigma_paper",
             "puma",
+            "spline_nofold",
+            "spline_egk",
+            "sigma_egk",
+            "sigma_mid",
+            "sigma_big",
+            "spline_narrow",
         }
         self.assertEqual(set(ABLATION_VARIANTS), required)
         for name, (mode, ov, desc) in ABLATION_VARIANTS.items():
@@ -541,6 +610,22 @@ class TestTables(unittest.TestCase):
         # X = 1 (e=0, m=0) -> x = 2^-16 -> 256; X = 2^16 * 3 (e=17, m=64) -> 3
         self.assertAlmostEqual(t[0], 256.0, places=3)
         self.assertAlmostEqual(t[17 * 128 + 64], 3**-0.5, places=4)
+
+    def test_spline_lut_differs_from_bior(self):
+        from prix.config import cfg
+        from prix.luts import LookupTables
+
+        with cfg.temp_override(
+            {
+                "functions.inv_sqrt.lut_size_bits": 12,
+                "functions.inv_sqrt.bior_size_bits": 12,
+                "functions.inv_sqrt.lut_max_bits": 4,
+            }
+        ):
+            t_spline = np.asarray(LookupTables.get_lut("inv_sqrt_spline_lut"))
+            t_bior = np.asarray(LookupTables.get_lut("inv_sqrt_bior"))
+        self.assertEqual(t_spline.shape, t_bior.shape)
+        self.assertFalse(np.array_equal(t_spline, t_bior))
 
     def test_removed_legacy_keys(self):
         from prix.config import cfg

@@ -247,6 +247,7 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
             ("crypten", {}, 62),  # GMW comparison
             ("sigma", {"mpc.he_linear": True, "mpc.fss_bits": 48}, 45),
             ("sigma", {"mpc.he_linear": True}, 61),  # fss_bits 64
+            ("spline", {"mpc.he_linear": True}, 45),  # fss_bits 48
         ):
             with cfg.temp_override({}):
                 cfg.set_mode(mode)

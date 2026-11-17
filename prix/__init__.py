@@ -356,8 +356,11 @@ def _check_fss_world_size(world_size):
     if cfg.encoder.get("trunc_pr", None) == "sigma_ars":
         uses.append('encoder.trunc_pr: "sigma_ars"')
     for fn_name, fcfg in cfg.functions.items():
-        if isinstance(fcfg, dict) and fcfg.get("method") == "fusefss":
-            uses.append(f'functions.{fn_name}.method: "fusefss"')
+        if isinstance(fcfg, dict) and fcfg.get("method") in (
+            "spline",
+            "fusefss",
+        ):
+            uses.append(f'functions.{fn_name}.method: "{fcfg.get("method")}"')
     if uses:
         raise ValueError(
             "These protocols are 2-party only, but this configuration uses "
@@ -371,10 +374,16 @@ def set_mode(mode, device=None, overrides=None):
     """Switch PriX's MPC approximation backend in one line.
 
     Supported modes:
-      - 'sigma': the mode used when none is given; SIGMA Function Secret Sharing
-        (DPF/DCF comparisons, bit-packed B2A, static-weight correlations,
-        0th-order Haar FSS LUTs), f=16 and 64-bit comparisons (published f=12
-        and 50-bit comparisons available via variant 'sigma_paper')
+      - 'spline': the mode used when none is given; 2-party FSS with 1-round
+        deferred-shift single-DCF degree-2 spline gates for GeLU, SiLU, erf,
+        sigmoid, tanh and softmax exp, 2-round exact-grid spline gates for
+        reciprocal and inv_sqrt, Wave-indexed first-order spline LUTs for
+        the other nonlinearities, 48-bit DPF/DCF comparisons and SIGMA's ARS
+        product truncation
+      - 'sigma': SIGMA Function Secret Sharing (DPF/DCF comparisons,
+        bit-packed B2A, static-weight correlations, 0th-order Haar FSS
+        LUTs), f=16 and 64-bit comparisons (published f=12 and 50-bit
+        comparisons available via variant 'sigma_paper')
       - 'fusefss': FuseFSS (ICML 2026) DMPF piecewise-polynomial gates for GeLU,
         SiLU, erf, sigmoid, tanh, exp, reciprocal and inv_sqrt on top of 'sigma'
       - 'wave': Wave (PoPETs 2025) 2-round FSS Wavelet Look-Up Tables

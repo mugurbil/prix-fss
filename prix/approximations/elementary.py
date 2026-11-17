@@ -158,6 +158,18 @@ def exp(self):
     """Approximates the exponential function."""
     method = cfg.functions.exp.method
 
+    if method == "spline":
+        from prix.fss import spline
+
+        fcfg = cfg.functions.exp
+        if not fcfg.all_neg:
+            raise ValueError(
+                "functions.exp.method 'spline' evaluates exp on x <= 0 "
+                "(softmax inputs); set functions.exp.all_neg: True"
+            )
+        w = float(2 ** int(fcfg.spline_input_bits))
+        ringprobe.record_range("exp.spline", self, -w, 0.0)
+        return spline.spline_gate(self, "exp", spline.params_from_cfg(fcfg))
     if method == "fusefss":
         from prix.fss import fusefss
 
@@ -170,7 +182,7 @@ def exp(self):
         w = float(2 ** int(fcfg.dmpf_input_bits))
         ringprobe.record_range("exp.fusefss", self, -w, 0.0)
         return fusefss.dmpf_gate(self, "exp", fusefss.params_from_cfg(fcfg))
-    if method in ("split", "haar", "bior"):
+    if method in ("split", "haar", "bior", "spline_lut"):
         if cfg.functions.exp.all_neg:
             return _nexp_lut(-self, method)
         if method == "split":
@@ -375,6 +387,16 @@ def reciprocal(self, input_in_01=False, at_least_one=False):
             luts.get_lut(f"reciprocal_{method}{ge1}", self.device),
             reciprocal_truncation,
         )
+    elif method == "spline":
+        from prix.fss import spline
+
+        fcfg = cfg.functions.reciprocal
+        lo = 1.0 if at_least_one else 2.0 ** (-int(cfg.encoder.precision_bits))
+        ringprobe.record_range(
+            "reciprocal.spline", self, lo, float(2**fcfg.spline_input_bits)
+        )
+        name = "reciprocal_ge1" if at_least_one else "reciprocal"
+        return spline.power_gate(self, name, fcfg)
     elif method == "fusefss":
         from prix.fss import fusefss
 
@@ -548,6 +570,8 @@ def inv_sqrt(self):
         "haar_scaled",
         "bior",
         "bior_scaled",
+        "spline_lut",
+        "spline_lut_scaled",
         "tailored_haar",
     ):
         luts = LookupTables(self.device)
@@ -577,6 +601,8 @@ def inv_sqrt(self):
             return _range_ext_inv_sqrt(self, "haar")
         elif method == "bior_scaled":
             return _range_ext_inv_sqrt(self, "bior")
+        elif method == "spline_lut_scaled":
+            return _range_ext_inv_sqrt(self, "spline_lut")
         elif method == "tailored_haar":
             icfg = cfg.functions.inv_sqrt
             f = int(cfg.encoder.precision_bits)
@@ -619,6 +645,17 @@ def inv_sqrt(self):
                 [y_0 - y_1, x_hi**-0.5 - y_1, 2.0 ** (f / 2.0) - y_0]
             )
             return y_1 + (sel * vals).sum(0)
+    elif method == "spline":
+        from prix.fss import spline
+
+        f = int(cfg.encoder.precision_bits)
+        ringprobe.record_range(
+            "inv_sqrt.spline",
+            self,
+            2.0 ** (-f),
+            float(2**cfg.functions.inv_sqrt.spline_input_bits),
+        )
+        return spline.power_gate(self, "inv_sqrt", cfg.functions.inv_sqrt)
     elif method == "fusefss":
         from prix.fss import fusefss
 
@@ -731,7 +768,7 @@ def cossin(self):
         )
         sin_val = sgn * sin_val
         return cos_val, sin_val
-    elif method in ("haar-lut-only", "bior-lut-only"):
+    elif method in ("haar-lut-only", "bior-lut-only", "spline_lut-lut-only"):
         kind = method[: -len("-lut-only")]
         w = float(2**cfg.functions.trigonometry.lut_max_bits)
         ringprobe.record_range(f"cossin.{method}", self, -w, w)

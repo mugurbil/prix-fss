@@ -286,6 +286,7 @@ RANDOMNESS_METHODS = (
             "generate_sigma_tr_key",
             "generate_wave_key",
             "generate_gated_wave_key",
+            "generate_spline_key",
             "generate_fusefss_key",
             "generate_dpf_embed_key",
         ]

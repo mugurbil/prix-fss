@@ -64,7 +64,9 @@ from .module import Sigmoid
 from .module import SiLU
 from .module import Softmax
 from .module import Tanh
+from .module import calibrate_activation_range
 from .module import calibrate_norm_prescale
+from .module import observe_activation_input
 from .quantized import Int8Linear
 from .quantized import quantize_per_channel_int8
 from .sharded import ColumnParallelLinear
@@ -132,7 +134,9 @@ __all__ = [
     "ModuleList",
     "Parameter",
     "RMSNorm",
+    "calibrate_activation_range",
     "calibrate_norm_prescale",
+    "observe_activation_input",
     "ReLU",
     "ReLU6",
     "SILU",

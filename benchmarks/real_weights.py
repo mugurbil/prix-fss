@@ -63,6 +63,7 @@ from examples.llms.models.hf_weights import set_weights  # noqa: E402
 import prix  # noqa: E402
 
 DEFAULT_VARIANTS = [
+    "spline",
     "wave",
     "sigma",
     "fusefss",

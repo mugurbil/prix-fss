@@ -318,6 +318,7 @@ def plot_curves(results, path, metric="test_acc"):
 
 
 FINETUNE_MODE_ORDER = (
+    "spline",
     "fusefss",
     "wave",
     "sigma",
@@ -327,6 +328,7 @@ FINETUNE_MODE_ORDER = (
     "crypten",
 )
 FINETUNE_MODE_NAMES = {
+    "spline": "PriX spline",
     "fusefss": "FuseFSS",
     "wave": "Wave",
     "sigma": "SIGMA",
@@ -542,7 +544,7 @@ def finetune_macros(results):
     if by_key:
         p_tex = pref_model.replace("_", "\\_")
         out["FtModel"] = f"\\texttt{{{p_tex}}}"
-    for mode in ("sigma", "crypten"):
+    for mode in ("spline", "sigma", "crypten"):
         m_cap = mode.capitalize()
         for regime in ("lora", "full"):
             r = by_key.get((pref_model, regime, mode))
@@ -557,8 +559,8 @@ def finetune_macros(results):
                 )
             if r.get("pipeline_speedup"):
                 out[f"Ft{m_cap}{r_cap}PipeX"] = f"{r['pipeline_speedup']:.2f}"
-    r_lora = by_key.get((pref_model, "lora", "sigma"))
-    r_full = by_key.get((pref_model, "full", "sigma"))
+    r_lora = by_key.get((pref_model, "lora", "spline"))
+    r_full = by_key.get((pref_model, "full", "spline"))
     if (
         r_lora
         and r_full

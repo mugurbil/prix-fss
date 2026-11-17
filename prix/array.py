@@ -75,9 +75,10 @@ def _defer_gemm_shift(op, p_out):
     """True if a GEMM output at precision `p_out` keeps its shift deferred.
 
     With `encoder.matmul_defer_shift`, a matmul or convolution of two
-    precision-f operands returns its output at 2f. A FuseFSS DMPF gate then
-    reads the 2f input directly (its polynomial shift absorbs the extra f
-    bits), and every other consumer truncates once, as the GEMM would have.
+    precision-f operands returns its output at 2f. A `spline` gate or FuseFSS
+    DMPF gate then reads the 2f input directly (its index and polynomial
+    shifts absorb the extra f bits), and every other consumer truncates
+    once, as the GEMM would have.
     """
     f = int(cfg.encoder.precision_bits)
     return (
@@ -1318,9 +1319,10 @@ def _to_base_precision(x):
     return x
 
 
-# Nonlinearities whose `fusefss` DMPF gate reads a deferred input directly
-# (`prix.fss.fusefss.accepts_input_precision`), with their config node.
-_FUSEFSS_GATE_FNS = {
+# Nonlinearities whose `spline` gate or `fusefss` DMPF gate reads a
+# deferred input directly (`accepts_input_precision` in `prix.fss.spline`
+# and `prix.fss.fusefss`), with their config node.
+_GATE_FNS = {
     "gelu": "gelu",
     "silu": "silu",
     "sigmoid": "sigmoid_tanh",
@@ -1333,19 +1335,21 @@ _FUSEFSS_GATE_FNS = {
 
 
 def _gate_reads_deferred(name, x, rest_args=(), kwargs=None):
-    node = _FUSEFSS_GATE_FNS.get(name)
-    if (
-        node is None
-        or not isinstance(x, Array)
-        or getattr(cfg.functions, node).method != "fusefss"
-        or (comm.is_initialized() and comm.get().get_world_size() != 2)
+    node = _GATE_FNS.get(name)
+    if node is None or not isinstance(x, Array):
+        return False
+    fcfg = getattr(cfg.functions, node)
+    if fcfg.method not in ("spline", "fusefss") or (
+        comm.is_initialized() and comm.get().get_world_size() != 2
     ):
         return False
-    from prix.fss import fusefss
+    if fcfg.method == "spline":
+        from prix.fss import spline as gates
+    else:
+        from prix.fss import fusefss as gates
 
-    fcfg = getattr(cfg.functions, node)
     f = int(cfg.encoder.precision_bits)
-    if name in fusefss.POWER_GATES:
+    if name in gates.POWER_GATES:
         if getattr(cfg.encoder, "trunc_pr", "egk") != "egk":
             return False
         if name == "reciprocal":
@@ -1363,12 +1367,12 @@ def _gate_reads_deferred(name, x, rest_args=(), kwargs=None):
                 else bool(kw.get("at_least_one", False))
             )
             gate_name = "reciprocal_ge1" if at_least_one else "reciprocal"
-            params = fusefss.power_params(gate_name, fcfg, f)
+            params = gates.power_params(gate_name, fcfg, f)
         else:
-            params = fusefss.power_params(name, fcfg, f)
+            params = gates.power_params(name, fcfg, f)
     else:
-        params = fusefss.params_from_cfg(fcfg)
-    return fusefss.accepts_input_precision(params, x.precision, f)
+        params = gates.params_from_cfg(fcfg)
+    return gates.accepts_input_precision(params, x.precision, f)
 
 
 def _base_precision_inputs(fn):

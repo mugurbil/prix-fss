@@ -92,6 +92,7 @@ OP_ROWS = [
     ("LayerNorm (4x32x64)", r"LayerNorm ($4\times 32\times 64$)"),
 ]
 FSS_COLS = [
+    ("spline", "PriX spline", r'\texttt{mode="spline"}'),
     ("fusefss", "FuseFSS", r'\texttt{mode="fusefss"}'),
     ("wave", "Wave", r'\texttt{mode="wave"}'),
     ("sigma", "SIGMA", r'\texttt{mode="sigma"}'),
@@ -136,10 +137,10 @@ def _pct(v, more="fewer", less="more"):
 
 
 def md_fss_claims():
-    """Return README + docs §2.1 summary comparing published presets."""
-    if "wave_vs_sigma" not in CLAIMS:
+    """Return README + docs §2.1 summary comparing spline with SIGMA."""
+    if "fss_vs_sigma" not in CLAIMS:
         return None, None
-    cl, tx, mae_w, mae_s = CLAIMS["wave_vs_sigma"]
+    cl, tx, mae_f, mae_s = CLAIMS["fss_vs_sigma"]
     parts = (
         f"{_pct(cl['Rounds'])} rounds, "
         f"{_pct(cl['Online'], 'less', 'more')} online traffic, "
@@ -147,17 +148,17 @@ def md_fss_claims():
         f"{tx:.1f}× less CPU time"
     )
     readme = (
-        f"- **Controlled protocol comparisons.** On a BERT-base block the "
-        f"`wave` preset needs {parts} than `sigma` (block MAE "
-        f"{mae_w:.2g} vs. {mae_s:.2g}) "
+        f"- **Accurate and cheap.** On a BERT-base block the `spline` preset "
+        f"needs {parts} than SIGMA, with lower block error (MAE "
+        f"{mae_f:.2g} vs. {mae_s:.2g}) "
         f"([details](docs/benchmarks.md))."
     )
     sigma_pct = MACROS.get("SigmaGeluKeyMatchPct", "?")
     docs = (
         f"- **vs. SIGMA**: PriX's `sigma` mode reproduces SIGMA's "
         f"communication and key sizes within {sigma_pct}% (Tables 2/5 of their "
-        f"paper). Against `sigma`, the `wave` preset needs **{parts}** "
-        f"(block MAE {mae_w:.2g} vs. {mae_s:.2g})."
+        f"paper). Against `sigma`, the `spline` preset needs **{parts}** "
+        f"(block MAE {mae_f:.2g} vs. {mae_s:.2g})."
     )
     return readme, docs
 
@@ -601,6 +602,7 @@ def accuracy_table(a):
     modes = [
         m
         for m in [
+            "spline",
             "fusefss",
             "wave",
             "sigma",
@@ -770,7 +772,11 @@ def fss_tables(d, d_online=None):
             hdr + "\n".join(out_lines) + "\n",
         )
 
-    prim_sys = _prim_tex(cols)
+    prim_full = _prim_tex(cols)
+    if prim_full:
+        write(os.path.join(TABLES, "fss_primitives.tex"), prim_full)
+    sys_cols = [c for c in cols if c[0] != "spline"]
+    prim_sys = _prim_tex(sys_cols)
     if prim_sys:
         write(os.path.join(TABLES, "sys_primitives.tex"), prim_sys)
 
@@ -923,6 +929,22 @@ def fss_tables(d, d_online=None):
                     f"BertBase{K}BlockKeyGB",
                     f"{p['key_bytes_1p_l128'] / 1e9:.2f}",
                 )
+        base = dict(zip(keys, P_bb, strict=True)).get("spline")
+        for k, p in zip(keys, P_bb, strict=True):
+            if k != "spline" and base and p.get("mae") and base.get("mae"):
+                K = k.replace("_", " ").title().replace(" ", "")
+                macro(
+                    f"BertBase{K}VsSplineMaeX",
+                    f"{p['mae'] / base['mae']:.1f}",
+                )
+        if (
+            d_online
+            and "bert_base" in d_online.get("spline", {}).get("models", {})
+            and "bert_base" in d_online.get("sigma", {}).get("models", {})
+        ):
+            ao = d_online["spline"]["models"]["bert_base"]["total_time_s"]
+            bo = d_online["sigma"]["models"]["bert_base"]["total_time_s"]
+            macro("SplineVsSigmaOnlineTimeX", f"{bo / ao:.1f}")
         if (
             d_online
             and "bert_base" in d_online.get("fusefss", {}).get("models", {})
@@ -932,14 +954,38 @@ def fss_tables(d, d_online=None):
             bo = d_online["sigma"]["models"]["bert_base"]["total_time_s"]
             macro("FusefssVsSigmaOnlineTimeX", f"{bo / ao:.1f}")
 
-    ks_sys = _keysize_tex(cols)
+    ks_full = _keysize_tex(cols)
+    if ks_full:
+        write(os.path.join(TABLES, "fss_keysize.tex"), ks_full)
+    ks_sys = _keysize_tex(sys_cols)
     if ks_sys:
         write(os.path.join(TABLES, "sys_keysize.tex"), ks_sys)
 
-    # derived macros (published presets vs sigma, etc.)
+    # derived macros (spline vs sigma, existing presets vs sigma, etc.)
     def _bb(*ks):
         return all("bert_base" in d.get(k, {}).get("models", {}) for k in ks)
 
+    if _bb("spline", "sigma"):
+        fss_m, sig_m = (
+            d["spline"]["models"]["bert_base"],
+            d["sigma"]["models"]["bert_base"],
+        )
+        macro(
+            "SplineVsSigmaRoundsPct",
+            f"{100 * (1 - fss_m['total_rounds'] / sig_m['total_rounds']):.0f}",
+        )
+        fss_on_ratio = fss_m["total_online_gb_1p"] / sig_m["total_online_gb_1p"]
+        macro("SplineVsSigmaOnlinePct", f"{100 * (1 - fss_on_ratio):.0f}")
+        fss_key_ratio = (
+            fss_m["total_key_gb_1p_l128"] / sig_m["total_key_gb_1p_l128"]
+        )
+        macro("SplineVsSigmaKeyPct", f"{100 * (1 - fss_key_ratio):.0f}")
+        macro(
+            "SplineVsSigmaTimeX",
+            f"{sig_m['total_time_s'] / fss_m['total_time_s']:.1f}",
+        )
+        if fss_m.get("mae") and sig_m.get("mae"):
+            macro("SplineVsSigmaMaeX", f"{sig_m['mae'] / fss_m['mae']:.1f}")
     if _bb("fusefss", "sigma"):
         fuse_m, sig_m = (
             d["fusefss"]["models"]["bert_base"],
@@ -980,22 +1026,6 @@ def fss_tables(d, d_online=None):
             "WaveVsSigmaTimeX",
             f"{sig_m['total_time_s'] / wav_m['total_time_s']:.1f}",
         )
-        cl = {
-            "Rounds": 100 * (1 - wav_m["total_rounds"] / sig_m["total_rounds"]),
-            "Online": 100
-            * (1 - wav_m["total_online_gb_1p"] / sig_m["total_online_gb_1p"]),
-            "Key": 100
-            * (
-                1
-                - wav_m["total_key_gb_1p_l128"] / sig_m["total_key_gb_1p_l128"]
-            ),
-        }
-        CLAIMS["wave_vs_sigma"] = (
-            cl,
-            sig_m["total_time_s"] / wav_m["total_time_s"],
-            wav_m["mae"],
-            sig_m["mae"],
-        )
     if _bb("curl", "sigma"):
         crl_m, sig_m = (
             d["curl"]["models"]["bert_base"],
@@ -1010,6 +1040,7 @@ def fss_tables(d, d_online=None):
             f"{sig_m['total_time_s'] / crl_m['total_time_s']:.1f}",
         )
     for m in (
+        "spline",
         "fusefss",
         "wave",
         "sigma",
@@ -1022,11 +1053,30 @@ def fss_tables(d, d_online=None):
                 f"{m.capitalize()}BertRounds",
                 f"{d[m]['models']['bert_base']['total_rounds']:,}",
             )
+    if _bb("spline", "sigma"):
+        a, b = (
+            d["spline"]["models"]["bert_base"],
+            d["sigma"]["models"]["bert_base"],
+        )
+        cl = {
+            "Rounds": 100 * (1 - a["total_rounds"] / b["total_rounds"]),
+            "Online": 100
+            * (1 - a["total_online_gb_1p"] / b["total_online_gb_1p"]),
+            "Key": 100
+            * (1 - a["total_key_gb_1p_l128"] / b["total_key_gb_1p_l128"]),
+        }
+        CLAIMS["fss_vs_sigma"] = (
+            cl,
+            b["total_time_s"] / a["total_time_s"],
+            a["mae"],
+            b["mae"],
+        )
     if "gelu" in d.get("sigma", {}).get("primitives", {}):
         g = d["sigma"]["primitives"]["gelu"]["key_bytes_per_elem_l128"]
         macro("SigmaGeluKeyBytes", f"{g:,.0f}")
         macro("SigmaGeluKeyMatchPct", f"{100 * abs(g / 1430 - 1):.0f}")
     bert_presets = [
+        ("spline", "PriX spline"),
         ("fusefss", "FuseFSS"),
         ("wave", "Wave"),
         ("sigma", "SIGMA"),
@@ -1034,6 +1084,7 @@ def fss_tables(d, d_online=None):
         ("shaft", "SHAFT"),
         ("poly", "Poly"),
     ]
+    tex_rows = []
     sys_tex_rows = []
     t4_on = load("fss_modes_gpu_t4_online.json")
     gpu_on = load("fss_modes_gpu_online.json")
@@ -1066,12 +1117,18 @@ def fss_tables(d, d_online=None):
             f"{lab} & {rds} & {on_mb:.1f} & {key_gb:.2f} & {cpu_t:.2f} & "
             f"{t4_t_str} & {gpu_t_str} & {mae:.5f} \\\\"
         )
-        sys_tex_rows.append(row_s)
+        tex_rows.append(row_s)
+        if k != "spline":
+            sys_tex_rows.append(row_s)
     fss_header = (
         "\\textbf{Preset} & \\textbf{Rounds} & \\textbf{Online MB} & "
         "\\textbf{Key GB} & \\textbf{CPU Time (s)} & \\textbf{T4 Online (s)} "
         "& \\textbf{A100 Online (s)} & \\textbf{Block MAE} \\\\\n"
         "\\midrule\n"
+    )
+    write(
+        os.path.join(TABLES, "fss_bert_base.tex"),
+        tabular("lrrrrrrr", fss_header + "\n".join(tex_rows) + "\n"),
     )
     if sys_tex_rows:
         write(
@@ -1080,6 +1137,10 @@ def fss_tables(d, d_online=None):
         )
     # docs/benchmarks.md block
     desc = {
+        "spline": (
+            "PriX spline (1-round single-DCF spline gates + Wave-indexed "
+            "spline LUTs)"
+        ),
         "wave": "2-round Wave (Grotto DPF + DCF)",
         "sigma": "SIGMA 0th-order Haar FSS LUTs + float_lut inv_sqrt",
         "fusefss": (
@@ -1090,6 +1151,7 @@ def fss_tables(d, d_online=None):
         "poly": "PUMA / Nimbus-style piecewise polynomials",
     }
     cfgname = {
+        "spline": "`spline`",
         "wave": "`wave`",
         "sigma": "`sigma`",
         "fusefss": "`fusefss`",
@@ -1133,6 +1195,168 @@ def fss_tables(d, d_online=None):
                 f"{c(k, 'mae', '{:.4f}')} |"
             )
     return "\n".join(md)
+
+
+def fss_ablation_table(d):
+    """Write tab:fss_ablation LaTeX table and equal-accuracy / ARS macros."""
+    if not d:
+        return
+    entries = variant_entries(d)
+    if entries and not guard("tab:ablation", entries):
+        return
+    keys = [
+        ("spline", r"PriX spline (\texttt{spline})"),
+        (
+            "spline_narrow",
+            r"activation gates to $|x| < 2^7$ only (\texttt{spline\_narrow})",
+        ),
+        ("spline_nofold", r"-- truncation folding (\texttt{spline\_nofold})"),
+        (
+            "spline_egk",
+            r"$\mathsf{TruncPr}$ instead of $\Pi^{\text{ARS}}$ "
+            r"(\texttt{spline\_egk})",
+        ),
+        ("table", r"FSS LUTs instead of spline gates (\texttt{table})"),
+        (
+            "table_bior",
+            r"-- Chebyshev fit $\to$ \texttt{bior(5,3)} wavelets "
+            r"(\texttt{table\_bior})",
+        ),
+        ("table_lutonly", r"-- tail gating (\texttt{table\_lutonly})"),
+        ("table_haar", r"-- 1st-order tables (\texttt{table\_haar})"),
+        ("table_norange", r"-- range extension (\texttt{table\_norange})"),
+        ("sigma", r'SIGMA (\texttt{mode="sigma"})'),
+        ("sigma_mid", r"SIGMA, midpoint tables (\texttt{sigma\_mid})"),
+        (
+            "sigma_egk",
+            r"SIGMA, $\mathsf{TruncPr}$ (\texttt{sigma\_egk})",
+        ),
+        ("sigma_big", r"SIGMA, $8\times$ tables (\texttt{sigma\_big})"),
+        ("sigma_paper", r"SIGMA paper settings ($f{=}12$, 50b)"),
+        ("puma", r"PUMA ($f{=}18$, poly + SPU)"),
+    ]
+
+    def _blk_rds(m):
+        return m.get("block_rounds", m.get("rounds", m.get("total_rounds")))
+
+    def _blk_time(m):
+        return m.get("block_time_s", m.get("time_s"))
+
+    lines = []
+    for k, label in keys:
+        if k not in d or not isinstance(d[k], dict):
+            continue
+        m1 = d[k].get("models", {}).get("bert_base", {})
+        m12 = d[k].get("models", {}).get("bert_base_full", {})
+        r_val = _blk_rds(m1)
+        rds = str(r_val) if r_val is not None else "--"
+        on_mb = (
+            f"{m1['online_bytes_1p'] / 1e6:.1f}"
+            if "online_bytes_1p" in m1
+            else "--"
+        )
+        key_gb = (
+            f"{m1['key_bytes_1p_l128'] / 1e9:.2f}"
+            if "key_bytes_1p_l128" in m1
+            else "--"
+        )
+        t_val = _blk_time(m1)
+        t_str = f"{t_val:.2f}" if t_val is not None else "--"
+        mae1 = f"${texsci(m1['mae'])}$" if "mae" in m1 else "--"
+        mae12 = f"${texsci(m12['mae'])}$" if "mae" in m12 else "--"
+        lines.append(
+            f"{label} & {rds} & {on_mb} & {key_gb} & {t_str} & "
+            f"{mae1} & {mae12} \\\\"
+        )
+    if not lines:
+        return
+    if entries:
+        prov_row(
+            "tab:ablation",
+            "benchmarks/benchmark_fss_modes.py (run_studies.sh ablation)",
+            d,
+            fallback_file="results/fss_ablation_cpu.json",
+            entries=entries,
+        )
+
+    def _bb_m(k):
+        return (d.get(k) or {}).get("models", {}).get("bert_base")
+
+    sb = _bb_m("sigma_big")
+    if sb:
+        if _blk_rds(sb) is not None:
+            macro("SigmaBigBlockRounds", f"{int(_blk_rds(sb))}")
+        if "online_bytes_1p" in sb:
+            macro("SigmaBigBlockOnlineMB", f"{sb['online_bytes_1p'] / 1e6:.1f}")
+        if "key_bytes_1p_l128" in sb:
+            macro("SigmaBigBlockKeyGB", f"{sb['key_bytes_1p_l128'] / 1e9:.2f}")
+        if _blk_time(sb) is not None:
+            macro("SigmaBigBlockTimeS", f"{_blk_time(sb):.2f}")
+        if "mae" in sb:
+            macro("SigmaBigBlockMAE", texsci(sb["mae"]))
+    sb_full = (d.get("sigma_big") or {}).get("models", {}).get("bert_base_full")
+    if sb_full and "mae" in sb_full:
+        macro("SigmaBigFullMAE", texsci(sb_full["mae"]))
+
+    sp = _bb_m("spline")
+    if sp and sb:
+        sp_r, sb_r = _blk_rds(sp), _blk_rds(sb)
+        if sp_r and sb_r:
+            macro("SplineVsSigmaBigRoundsPct", f"{100 * (1 - sp_r / sb_r):.0f}")
+        if sp.get("online_bytes_1p") and sb.get("online_bytes_1p"):
+            on_r = sp["online_bytes_1p"] / sb["online_bytes_1p"]
+            macro("SplineVsSigmaBigOnlinePct", f"{100 * (1 - on_r):.0f}")
+        if sp.get("key_bytes_1p_l128") and sb.get("key_bytes_1p_l128"):
+            k_ratio = sp["key_bytes_1p_l128"] / sb["key_bytes_1p_l128"]
+            macro("SplineVsSigmaBigKeyPct", f"{100 * (1 - k_ratio):.0f}")
+            macro(
+                "SigmaBigOverSplineKeyX",
+                f"{sb['key_bytes_1p_l128'] / sp['key_bytes_1p_l128']:.1f}",
+            )
+        sp_t, sb_t = _blk_time(sp), _blk_time(sb)
+        if sp_t and sb_t:
+            macro("SplineVsSigmaBigTimeX", f"{sb_t / sp_t:.1f}")
+        if sp.get("mae") and sb.get("mae"):
+            macro("SplineVsSigmaBigMaeX", f"{sb['mae'] / sp['mae']:.1f}")
+
+    se = _bb_m("spline_egk")
+    sg = _bb_m("sigma")
+    se_sig = _bb_m("sigma_egk")
+    if se:
+        if _blk_rds(se) is not None:
+            macro("SplineEgkBlockRounds", f"{int(_blk_rds(se))}")
+        if "key_bytes_1p_l128" in se:
+            macro("SplineEgkBlockKeyGB", f"{se['key_bytes_1p_l128'] / 1e9:.2f}")
+        if _blk_time(se) is not None:
+            macro("SplineEgkBlockTimeS", f"{_blk_time(se):.2f}")
+    if se and sg:
+        se_r, sg_r = _blk_rds(se), _blk_rds(sg)
+        if se_r and sg_r:
+            macro("SplineEgkVsSigmaRoundsPct", f"{100 * (1 - se_r / sg_r):.0f}")
+        if se.get("online_bytes_1p") and sg.get("online_bytes_1p"):
+            on_r = se["online_bytes_1p"] / sg["online_bytes_1p"]
+            macro("SplineEgkVsSigmaOnlinePct", f"{100 * (1 - on_r):.0f}")
+        if se.get("key_bytes_1p_l128") and sg.get("key_bytes_1p_l128"):
+            k_r = se["key_bytes_1p_l128"] / sg["key_bytes_1p_l128"]
+            macro("SplineEgkVsSigmaKeyPct", f"{100 * (1 - k_r):.0f}")
+        se_t, sg_t = _blk_time(se), _blk_time(sg)
+        if se_t and sg_t:
+            macro("SplineEgkVsSigmaTimeX", f"{sg_t / se_t:.1f}")
+    if se and se_sig:
+        if se.get("key_bytes_1p_l128") and se_sig.get("key_bytes_1p_l128"):
+            k_r = se["key_bytes_1p_l128"] / se_sig["key_bytes_1p_l128"]
+            macro("SplineEgkVsSigmaEgkKeyPct", f"{100 * (1 - k_r):.0f}")
+
+    header = (
+        r"\textbf{Configuration} & \textbf{Blk Rds} & \textbf{Online MB} & "
+        r"\textbf{Key GB} & \textbf{Time (s)} & "
+        r"\textbf{1L MAE} & \textbf{12L MAE} \\"
+        "\n\\midrule\n"
+    )
+    write(
+        os.path.join(TABLES, "fss_ablation.tex"),
+        tabular("lrrrrrr", header + "\n".join(lines) + "\n"),
+    )
 
 
 # ------------------------------------------------ markdown (docs/benchmarks.md)
@@ -1249,6 +1473,10 @@ def dealer_tables(d):
         "\\textbf{Shipped (MB)} & \\textbf{Setup (MB)} & "
         "\\textbf{Receive (s)} & \\textbf{Online (s)} & "
         "\\textbf{Rounds} \\\\\n\\midrule\n"
+    )
+    write(
+        os.path.join(TABLES, "dealer.tex"),
+        tabular("llrrrrrr", dealer_hdr + "\n".join(tex_rows)),
     )
     if sys_tex_rows:
         write(
@@ -1572,7 +1800,111 @@ def write_provenance():
     write(path, "\n".join(lines) + "\n" + manual + ("\n" if manual else ""))
 
 
+RING_MODES = [
+    ("spline", "PriX spline"),
+    ("wave", "Wave"),
+    ("sigma", "SIGMA"),
+    ("curl", "Curl"),
+    ("shaft", "SHAFT"),
+    ("poly", "Piecewise poly"),
+    ("crypten", "CrypTen approx."),
+]
+
+
+def ring_sweep_tables(d):
+    """Write ring_sweep.tex and return docs §2.5 markdown table."""
+    if not d:
+        return None
+    env = env_of(d)
+    entries = [
+        (f"{m}:f{f}", (d.get(m, {}).get(str(f)) or {}).get("_env") or env)
+        for m, _ in RING_MODES
+        if m in d
+        for f in d[m]
+        if not str(f).startswith("_") and isinstance(d[m][f], dict)
+    ] or [("ring_sweep", env)]
+    if not guard("tab:ring_sweep", entries):
+        return None
+    prov_row(
+        "docs §2.5, tab:ring_sweep",
+        "ring_sweep.py",
+        d,
+        fallback_file="results/ring_sweep.json",
+        entries=entries,
+    )
+    precs = sorted(
+        {int(f) for m, _ in RING_MODES if m in d for f in d[m]}, reverse=True
+    )
+
+    def cell(m, f):
+        r = d.get(m, {}).get(str(f), {}).get("bert_base_block")
+        if r is None:
+            return None, None, False
+        pr = r.get("probe", {})
+        viol = sum(s.get("viol_k32", 0) for s in pr.values())
+        efail = pr.get("trunc_local", {}).get("expected_fail_k32", 0.0)
+        ok32 = viol == 0 and efail < 1.0
+        mae = r.get("mae")
+        return (
+            mae,
+            (
+                max(
+                    s["max_abs_log2"]
+                    for s in pr.values()
+                    if s.get("max_abs_log2") is not None
+                )
+                if pr
+                else None
+            ),
+            ok32,
+        )
+
+    md = [
+        "| Mode | " + " | ".join(f"$f={f}$" for f in precs) + " |",
+        "|---|" + "---:|" * len(precs),
+    ]
+    tex = []
+    for m, label in RING_MODES:
+        if m not in d:
+            continue
+        mc, tc = [], []
+        for f in precs:
+            mae, mx, ok = cell(m, f)
+            if mae is None:
+                mc.append("n/a")
+                tc.append("--")  # noqa: E702
+                continue
+            v = f"{mae:.2g}" if mae < 1e3 else "diverges"
+            mc.append(f"{v} {'✓' if ok else '✗'}")
+            tc.append(f"{v}" + ("" if ok else r"$^{\times}$"))
+            macro(_dw(f"Ring{m.title().replace('_', '')}F{f}Mae"), v)
+            macro(
+                _dw(f"Ring{m.title().replace('_', '')}F{f}Ok"),
+                "yes" if ok else "no",
+            )
+            if mx is not None:
+                macro(
+                    _dw(f"Ring{m.title().replace('_', '')}F{f}MaxLog"),
+                    f"{mx:.1f}",
+                )
+        md.append(f"| {label} | " + " | ".join(mc) + " |")
+        tex.append(f"{label} & " + " & ".join(tc) + r" \\")
+    write(
+        os.path.join(TABLES, "ring_sweep.tex"),
+        tabular(
+            "l" + "r" * len(precs),
+            "Mode & "
+            + " & ".join(f"$f={f}$" for f in precs)
+            + " \\\\\n\\midrule\n"
+            + "\n".join(tex)
+            + "\n",
+        ),
+    )
+    return "\n".join(md)
+
+
 NET_VARIANTS = [
+    ("spline", "PriX spline"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("sigma", "SIGMA"),
@@ -1584,7 +1916,7 @@ NET_PROFILES = [("local", "Local"), ("lan", "LAN"), ("wan", "WAN")]
 
 
 def net_tables():
-    """Write sys_net.tex and return docs §2.6 markdown table."""
+    """Write net.tex and return docs §2.6 markdown table."""
     runs = {p: load(f"fss_net_{p}_cpu.json") for p, _ in NET_PROFILES}
     if not all(runs.values()):
         return None
@@ -1594,7 +1926,7 @@ def net_tables():
     ):
         return None
     prov_row(
-        "docs §2.6, tab:sys_net",
+        "docs §2.6, tab:net",
         "run_network.sh (benchmark_fss_modes.py)",
         runs["wan"],
     )
@@ -1634,10 +1966,8 @@ def net_tables():
         )
         md.append(f"| {label} | " + " | ".join(row) + " |")
         tex.append((v, label, row, ts))
-    if not times:
-        return None
     best = [min(t[i] for t in times.values()) for i in range(3)]
-    sys_lines = []
+    lines = []
     for _, label, row, ts in tex:
         cells = (
             row[:3]
@@ -1647,7 +1977,33 @@ def net_tables():
             ]
             + [row[6]]
         )
-        sys_lines.append(f"{label} & " + " & ".join(cells) + r" \\")
+        lines.append(f"{label} & " + " & ".join(cells) + r" \\")
+    sys_times = {v: ts for v, ts in times.items() if v != "spline"}
+    sys_lines = []
+    if sys_times:
+        sys_best = [min(t[i] for t in sys_times.values()) for i in range(3)]
+        for v, label, row, ts in tex:
+            if v == "spline":
+                continue
+            cells = (
+                row[:3]
+                + [
+                    (f"\\textbf{{{c}}}" if abs(t - b) < 1e-9 else c)
+                    for c, t, b in zip(row[3:6], ts, sys_best, strict=True)
+                ]
+                + [row[6]]
+            )
+            sys_lines.append(f"{label} & " + " & ".join(cells) + r" \\")
+    if "spline" in times and "shaft" in times:
+        macro(
+            "NetWanShaftOverSpline",
+            f"{times['shaft'][2] / times['spline'][2]:.1f}",
+        )
+    if "spline" in times and "curl" in times:
+        macro(
+            "NetWanCurlOverSpline",
+            f"{times['curl'][2] / times['spline'][2]:.1f}",
+        )
     if "fusefss" in times and "shaft" in times:
         macro(
             "NetWanShaftOverFusefss",
@@ -1667,6 +2023,10 @@ def net_tables():
         "Variant & Rounds & Online MB & Key GB & Local s & LAN s & WAN s & "
         "MAE \\\\\n\\midrule\n"
     )
+    write(
+        os.path.join(TABLES, "net.tex"),
+        tabular("lrrrrrrr", net_hdr + "\n".join(lines) + "\n"),
+    )
     if sys_lines:
         write(
             os.path.join(TABLES, "sys_net.tex"),
@@ -1684,6 +2044,7 @@ MODERN_ROWS = [
     ("smollm2_135m_full", "SmolLM2 135M, 30 layers"),
 ]
 MODERN_COLS = [
+    ("spline", "PriX spline"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("sigma", "SIGMA"),
@@ -1755,6 +2116,7 @@ RW_MODELS = [
     ("vit_b16", "ViT-B/16"),
 ]
 RW_VARIANTS = [
+    ("spline", "PriX spline"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("sigma", "SIGMA"),
@@ -1766,7 +2128,7 @@ RW_VARIANTS = [
 
 
 def real_weight_tables():
-    """Write sys_real_weights.tex and return docs §2.8 markdown table."""
+    """Write real_weights.tex and return docs §2.8 markdown table."""
     d = load("real_weights_cpu.json")
     if not d:
         return None
@@ -1802,50 +2164,66 @@ def real_weight_tables():
         for v, lab in RW_VARIANTS
         if any(v in d[m][lay[m]]["variants"] for m, _ in rows)
     ]
+    sys_cols = [(v, lab) for v, lab in cols if v != "spline"]
     md = [
         "| Model (layer 6) | max \\|x\\| | "
         + " | ".join(lab for _, lab in cols)
         + " |",
         "|---|---:|" + "---:|" * len(cols),
     ]
+    tex = []
     sys_tex = []
     for m, lab in rows:
         e = d[m][lay[m]]
-        ltag = (
-            lab.replace(" ", "")
-            .replace(".", "p")
-            .replace("/", "")
-            .replace("-", "")
-        )
-        if "x_max_abs" in e:
-            macro(_dw(f"Rw{ltag}MaxAbs"), f"{e['x_max_abs']:.0f}")
-        cm, sys_ct = [], []
+        cm, ct, sys_ct = [], [], []
         for v, _ in cols:
             r = e["variants"].get(v)
             if r is None or "mae" not in r:
                 cm.append("n/a" if r is None else "error")
-                sys_ct.append("--")  # noqa: E702
+                ct.append("--")  # noqa: E702
+                if v != "spline":
+                    sys_ct.append("--")
                 continue
             bad = r["nmae"] > 0.05
             val = f"{r['mae']:.2g}" if r["mae"] < 1e4 else f"{r['mae']:.0e}"
             cell_t = f"\\textbf{{{val}}}" if bad else val
             cm.append(f"**{val}**" if bad else val)
-            sys_ct.append(cell_t)
+            ct.append(cell_t)
+            if v != "spline":
+                sys_ct.append(cell_t)
+            ltag = (
+                lab.replace(" ", "")
+                .replace(".", "p")
+                .replace("/", "")
+                .replace("-", "")
+            )
             vtag = v.title().replace("_", "")
             macro(_dw(f"Rw{ltag}{vtag}Mae"), val)
             macro(_dw(f"Rw{ltag}{vtag}Nmae"), f"{r['nmae']:.1g}")
         md.append(f"| {lab} | {e['x_max_abs']:.0f} | " + " | ".join(cm) + " |")
-        if cols:
+        tex.append(f"{lab} & {e['x_max_abs']:.0f} & " + " & ".join(ct) + r" \\")
+        if sys_cols:
             sys_tex.append(
                 f"{lab} & {e['x_max_abs']:.0f} & " + " & ".join(sys_ct) + r" \\"
             )
-    if cols:
+    write(
+        os.path.join(TABLES, "real_weights.tex"),
+        tabular(
+            "lr" + "r" * len(cols),
+            "Model & $\\max|x|$ & "
+            + " & ".join(lab for _, lab in cols)
+            + " \\\\\n\\midrule\n"
+            + "\n".join(tex)
+            + "\n",
+        ),
+    )
+    if sys_cols:
         write(
             os.path.join(TABLES, "sys_real_weights.tex"),
             tabular(
-                "lr" + "r" * len(cols),
+                "lr" + "r" * len(sys_cols),
                 "Model & $\\max|x|$ & "
-                + " & ".join(lab for _, lab in cols)
+                + " & ".join(lab for _, lab in sys_cols)
                 + " \\\\\n\\midrule\n"
                 + "\n".join(sys_tex)
                 + "\n",
@@ -1860,6 +2238,7 @@ PRG_CONFIGS = [
     ("chacha20", "ChaCha20"),
 ]
 PRG_VARIANTS = [
+    ("spline", "PriX spline"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("sigma", "SIGMA"),
@@ -1895,7 +2274,7 @@ def _iqr_cell(p):
 
 
 def prg_table():
-    """Write paper/tables/sys_prg.tex and return docs PRG comparison table.
+    """Write paper/tables/prg.tex and return docs PRG comparison table.
 
     Every column must use the PRG it is labelled with (checked
     against the EFFECTIVE tag recorded by the driver: e.g. AES silently falls
@@ -1926,7 +2305,7 @@ def prg_table():
     if not guard("tab:prg", entries):
         return None
     prov_row(
-        "tab:sys_prg",
+        "tab:prg",
         "benchmark_fss_modes.py --fss-prg (run_studies.sh prg)",
         runs["aes128"],
     )
@@ -1935,6 +2314,7 @@ def prg_table():
         "| Variant | " + " | ".join(lab for _, lab in cfgs) + " |",
         "|---|" + "---:|" * len(cfgs),
     ]
+    tex = []
     sys_tex = []
     for v, lab in PRG_VARIANTS:
         if any(
@@ -1964,9 +2344,16 @@ def prg_table():
             + " | ".join(c.replace("$\\times$", "×") for c in cells)
             + " |"
         )
-        sys_tex.append(f"{lab} & " + " & ".join(cells) + r" \\")
+        row_s = f"{lab} & " + " & ".join(cells) + r" \\"
+        tex.append(row_s)
+        if v != "spline":
+            sys_tex.append(row_s)
     prg_hdr = (
         "Variant & " + " & ".join(lab for _, lab in cfgs) + " \\\\\n\\midrule\n"
+    )
+    write(
+        os.path.join(TABLES, "prg.tex"),
+        tabular("l" + "r" * len(cfgs), prg_hdr + "\n".join(tex) + "\n"),
     )
     if sys_tex:
         write(
@@ -1974,6 +2361,86 @@ def prg_table():
             tabular("l" + "r" * len(cfgs), prg_hdr + "\n".join(sys_tex) + "\n"),
         )
     return "\n".join(md)
+
+
+ATTR_FILES = [
+    "real_weights_attribution_cpu.json",
+    "real_weights_attribution_gemma_cpu.json",
+]
+ATTR_MODEL = dict(RW_MODELS)
+
+
+def attribution_table():
+    """Write paper/tables/attribution.tex for real-checkpoint failures."""
+    rows = []
+    for fn_ in ATTR_FILES:
+        d = load(fn_)
+        if not d:
+            continue
+        for m, entry in d.items():
+            for variant, cases in entry.get("cases", {}).items():
+                base = cases.get("baseline", {})
+                for label, r in cases.items():
+                    if label == "baseline":
+                        continue
+                    b = base.get("mae")
+                    a = r.get("mae")
+                    # Override unsupported by mode; see direct inv_sqrt test.
+                    if r.get("error"):
+                        continue
+                    rows.append(
+                        (ATTR_MODEL.get(m, m), variant, label, b, a, None)
+                    )
+    if not rows:
+        return None
+    attr_entries = []
+    for fn_ in ATTR_FILES:
+        d = load(fn_) or {}
+        attr_entries += [
+            (f"{m}:{v}:{lab}", r.get("_env") or env_of(d))
+            for m, entry in d.items()
+            if not m.startswith("_") and isinstance(entry, dict)
+            for v, cases in entry.get("cases", {}).items()
+            for lab, r in cases.items()
+        ]
+    if not guard("tab:attr", attr_entries):
+        return None
+    env = (load(ATTR_FILES[0]) or {}).get("_env", {})
+    prov_row(
+        "tab:attr",
+        "real_weights_attribution.py",
+        {"_env": env},
+        fallback_file="results/real_weights_attribution*.json",
+        entries=attr_entries,
+    )
+
+    def fmt(v):
+        return "--" if v is None else (f"{v:.2g}" if v < 1e4 else f"{v:.0e}")
+
+    def _sanitize_attr(s):
+        s = s.replace("2^-16", "$2^{-16}$")
+        s = s.replace("LUT(|x|) on |x| < 8", "LUT($|x|$) on $|x| < 8$")
+        s = s.replace("[-32, 32)", "$[-32, 32)$")
+        return s.replace("_", "\\_")
+
+    def _escape_underscores(s):
+        return s.replace("_", "\\_")
+
+    tex = [
+        f"{m} & {_escape_underscores(v)} & {_sanitize_attr(lab)} & "
+        f"{fmt(b)} & {('error' if err else fmt(a))} \\\\"
+        for m, v, lab, b, a, err in rows
+    ]
+    write(
+        os.path.join(TABLES, "attribution.tex"),
+        tabular(
+            "lllrr",
+            "Model & Mode & Change & Before & After \\\\\n\\midrule\n"
+            + "\n".join(tex)
+            + "\n",
+        ),
+    )
+    return True
 
 
 MOE_CONFIGS = [
@@ -2004,61 +2471,51 @@ def moe_tables():
             runs[("oblivious", "pairwise")],
         )
     if all(runs.values()) and moe_ok:
-        mode_k = next(
-            (
-                k
-                for k in ("sigma", "fusefss", "wave")
-                if all(k in runs[(r, t)] for r, t, _, _ in MOE_CONFIGS)
-            ),
-            None,
-        )
-        if mode_k:
-            # 26 = MoE layers of Moonlight-16B (27 layers incl. 1 dense); totals
-            # extrapolated from one measured layer. WAN floor = rounds x 40 ms.
-            md_rows = [
-                "| Routing | Top-k method | Rounds / blk | 26 MoE-layer rounds "
-                "(extrap.) | Online 1P (26L) | Key 1P (λ=128, 26L) | Online "
-                "time / blk | 26L online time (extrap.) | WAN latency floor "
-                "/ blk | Block MAE |",
-                "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
-            ]
-            tex_rows = []
-            for r, t, rlab, tlab in MOE_CONFIGS:
-                m = runs[(r, t)][mode_k]["models"]["moonlight_moe"]
-                tag = f"Moe{r.title()}{t.title()}"
-                macro(f"{tag}BlockRounds", f"{m['block_rounds']:,}")
-                macro(f"{tag}TotalRounds", f"{m['total_rounds']:,}")
-                macro(f"{tag}OnlineGB", f"{m['total_online_gb_1p']:.2f}")
-                macro(f"{tag}KeyGB", f"{m['total_key_gb_1p_l128']:.1f}")
-                macro(f"{tag}BlockTimeS", f"{m['block_time_s']:.2f}")
-                macro(f"{tag}TotalTimeS", f"{m['total_time_s']:.1f}")
-                macro(f"{tag}Mae", f"{m['mae']:.4f}")
-                wan = m["block_rounds"] * 0.040
-                macro(f"{tag}BlockWanFloorS", f"{wan:.1f}")
-                md_rows.append(
-                    f"| {rlab} | {tlab} | {m['block_rounds']:,} | "
-                    f"{m['total_rounds']:,} | {m['total_online_gb_1p']:.2f} "
-                    f"GB | {m['total_key_gb_1p_l128']:.1f} GB | "
-                    f"{m['block_time_s']:.2f} s | {m['total_time_s']:.1f} s | "
-                    f"{wan:.1f} s | {m['mae']:.4f} |"
-                )
-                tex_rows.append(
-                    f"{rlab} & {tlab} & {m['block_rounds']:,} & "
-                    f"{m['total_rounds']:,} & {m['total_online_gb_1p']:.2f} & "
-                    f"{m['total_key_gb_1p_l128']:.1f} & "
-                    f"{m['block_time_s']:.2f} & {m['total_time_s']:.1f} & "
-                    f"{wan:.1f} & {m['mae']:.4f} \\\\"
-                )
-            write(
-                os.path.join(TABLES, "moe.tex"),
-                tabular(
-                    "llrrrrrrrr",
-                    "Routing & Top-$k$ & Blk Rds & 26L Rds$^\\ast$ & Online "
-                    "GB & Key GB & Blk s & 26L s$^\\ast$ & WAN floor s & MAE "
-                    "\\\\\n\\midrule\n" + "\n".join(tex_rows) + "\n",
-                ),
+        # 26 = MoE layers of Moonlight-16B (27 layers incl. 1 dense); totals
+        # extrapolated from one measured layer. WAN floor = rounds x 40 ms RTT.
+        md_rows = [
+            "| Routing | Top-k method | Rounds / blk | 26 MoE-layer rounds "
+            "(extrap.) | Online 1P (26L) | Key 1P (λ=128, 26L) | Online time "
+            "/ blk | 26L online time (extrap.) | WAN latency floor / blk | "
+            "Block MAE |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+        tex_rows = []
+        for r, t, rlab, tlab in MOE_CONFIGS:
+            m = runs[(r, t)]["spline"]["models"]["moonlight_moe"]
+            tag = f"Moe{r.title()}{t.title()}"
+            macro(f"{tag}BlockRounds", f"{m['block_rounds']:,}")
+            macro(f"{tag}TotalRounds", f"{m['total_rounds']:,}")
+            macro(f"{tag}OnlineGB", f"{m['total_online_gb_1p']:.2f}")
+            macro(f"{tag}KeyGB", f"{m['total_key_gb_1p_l128']:.1f}")
+            macro(f"{tag}BlockTimeS", f"{m['block_time_s']:.2f}")
+            macro(f"{tag}TotalTimeS", f"{m['total_time_s']:.1f}")
+            macro(f"{tag}Mae", f"{m['mae']:.4f}")
+            wan = m["block_rounds"] * 0.040
+            macro(f"{tag}BlockWanFloorS", f"{wan:.1f}")
+            md_rows.append(
+                f"| {rlab} | {tlab} | {m['block_rounds']:,} | "
+                f"{m['total_rounds']:,} | {m['total_online_gb_1p']:.2f} GB | "
+                f"{m['total_key_gb_1p_l128']:.1f} GB | {m['block_time_s']:.2f} "
+                f"s | {m['total_time_s']:.1f} s | {wan:.1f} s | "
+                f"{m['mae']:.4f} |"
             )
-            md_routing = "\n".join(md_rows)
+            tex_rows.append(
+                f"{rlab} & {tlab} & {m['block_rounds']:,} & "
+                f"{m['total_rounds']:,} & {m['total_online_gb_1p']:.2f} & "
+                f"{m['total_key_gb_1p_l128']:.1f} & {m['block_time_s']:.2f} & "
+                f"{m['total_time_s']:.1f} & {wan:.1f} & {m['mae']:.4f} \\\\"
+            )
+        write(
+            os.path.join(TABLES, "moe.tex"),
+            tabular(
+                "llrrrrrrrr",
+                "Routing & Top-$k$ & Blk Rds & 26L Rds$^\\ast$ & Online GB & "
+                "Key GB & Blk s & 26L s$^\\ast$ & WAN floor s & MAE \\\\\n"
+                "\\midrule\n" + "\n".join(tex_rows) + "\n",
+            ),
+        )
+        md_routing = "\n".join(md_rows)
 
     rw = load("real_weights_moe_cpu.json")
     rw_moe_entries = (
@@ -2079,7 +2536,7 @@ def moe_tables():
         )
         e = rw["moonlight_16b"]["1"]
         vcols = [
-            ("fusefss", "FuseFSS"),
+            ("spline", "PriX spline"),
             ("sigma", "SIGMA"),
             ("curl", "Curl"),
             ("crypten", "CrypTen"),
@@ -2169,7 +2626,7 @@ def training_tables(d, name="training_mnist_cpu.json"):
 
 
 def finetuning_tables(d, name="training_finetune_cpu.json"):
-    """Write sys_training_finetune.tex and return docs §3.2 markdown table."""
+    """Write training_finetune.tex and return docs §3.2 markdown table."""
     import tables_training
 
     if not d or "prix" not in d:
@@ -2185,7 +2642,7 @@ def finetuning_tables(d, name="training_finetune_cpu.json"):
         return None
     entries = tables_training.finetune_entries(d)
     prov_row(
-        "docs §3.2, tab:sys_training_finetune",
+        "docs §3.2, tab:training_finetune",
         "benchmark_finetuning.py",
         d,
         fallback_file=f"results/{name}",
@@ -2194,9 +2651,15 @@ def finetuning_tables(d, name="training_finetune_cpu.json"):
     for k, v in tables_training.finetune_macros(d).items():
         macro(k, v)
     write(
-        os.path.join(TABLES, "sys_training_finetune.tex"),
+        os.path.join(TABLES, "training_finetune.tex"),
         tabular(tables_training.FINETUNE_COLSPEC, rows),
     )
+    sys_rows = tables_training.render_finetune(d, exclude_modes=("spline",))
+    if sys_rows:
+        write(
+            os.path.join(TABLES, "sys_training_finetune.tex"),
+            tabular(tables_training.FINETUNE_COLSPEC, sys_rows),
+        )
     return md
 
 
@@ -2211,6 +2674,12 @@ def throughput_tables(d, name="throughput_cpu.json"):
         pre_md = tables_throughput.render_prefill_md(d)
         dec_rows = tables_throughput.render_decode(d)
         dec_md = tables_throughput.render_decode_md(d)
+        sys_pre_rows = tables_throughput.render_prefill(
+            d, exclude_modes=("spline",)
+        )
+        sys_dec_rows = tables_throughput.render_decode(
+            d, exclude_modes=("spline",)
+        )
     except _prov.ProvenanceError as e:
         REFUSED.append(("tab:throughput", str(e)))
         print(f"REFUSED [tab:throughput] {e}", file=sys.stderr)
@@ -2229,13 +2698,23 @@ def throughput_tables(d, name="throughput_cpu.json"):
         macro(k, v)
     if pre_rows:
         write(
-            os.path.join(TABLES, "sys_throughput_prefill.tex"),
+            os.path.join(TABLES, "throughput_prefill.tex"),
             tabular(tables_throughput.PREFILL_COLSPEC, pre_rows),
         )
     if dec_rows:
         write(
-            os.path.join(TABLES, "sys_throughput_decode.tex"),
+            os.path.join(TABLES, "throughput_decode.tex"),
             tabular(tables_throughput.DECODE_COLSPEC, dec_rows),
+        )
+    if sys_pre_rows:
+        write(
+            os.path.join(TABLES, "sys_throughput_prefill.tex"),
+            tabular(tables_throughput.PREFILL_COLSPEC, sys_pre_rows),
+        )
+    if sys_dec_rows:
+        write(
+            os.path.join(TABLES, "sys_throughput_decode.tex"),
+            tabular(tables_throughput.DECODE_COLSPEC, sys_dec_rows),
         )
     return pre_md or None, dec_md or None
 
@@ -2358,7 +2837,7 @@ def _render_multidevice_mode(me, prefix=""):
 
 
 def multidevice_tables(d=None):
-    """Write `sys_multidevice.tex` and `SysMultiDev*` macros."""
+    """Write `multidevice.tex`, `sys_multidevice.tex`, and MultiDev macros."""
     if d is None:
         d = (
             load("multidevice_tpu.json")
@@ -2368,6 +2847,18 @@ def multidevice_tables(d=None):
         )
     if not d:
         return None
+    mode_key = (
+        "spline"
+        if isinstance(d.get("spline"), dict)
+        else next(
+            (
+                k
+                for k, v in d.items()
+                if not k.startswith("_") and isinstance(v, dict)
+            ),
+            None,
+        )
+    )
     sys_mode_key = next(
         (k for k in EXISTING_PRESETS if isinstance(d.get(k), dict)),
         None,
@@ -2375,22 +2866,33 @@ def multidevice_tables(d=None):
         (
             k
             for k, v in d.items()
-            if not k.startswith("_") and isinstance(v, dict)
+            if k != "spline" and not k.startswith("_") and isinstance(v, dict)
         ),
         None,
     )
-    if not sys_mode_key:
+    if not mode_key and not sys_mode_key:
         return None
-    entries = _collect_multidevice_entries(d, sys_mode_key)
+    entries = []
+    if mode_key:
+        entries.extend(_collect_multidevice_entries(d, mode_key))
+    if sys_mode_key and sys_mode_key != mode_key:
+        entries.extend(_collect_multidevice_entries(d, sys_mode_key))
     if not guard("tab:multidevice", entries):
         return None
 
-    sys_body_rows = _render_multidevice_mode(d[sys_mode_key], prefix="Sys")
-    if not sys_body_rows:
+    body_rows = (
+        _render_multidevice_mode(d[mode_key], prefix="") if mode_key else None
+    )
+    sys_body_rows = (
+        _render_multidevice_mode(d[sys_mode_key], prefix="Sys")
+        if sys_mode_key
+        else None
+    )
+    if not body_rows and not sys_body_rows:
         return None
 
     prov_row(
-        "tab:sys_multidevice",
+        "tab:multidevice",
         "benchmarks/benchmark_multidevice.py (run_studies.sh multidevice)",
         d,
         fallback_file="results/multidevice.json",
@@ -2402,10 +2904,16 @@ def multidevice_tables(d=None):
         r"\textbf{Online MB} \\"
         "\n\\midrule\n"
     )
-    write(
-        os.path.join(TABLES, "sys_multidevice.tex"),
-        tabular("llrrrrr", header + "\n".join(sys_body_rows) + "\n"),
-    )
+    if body_rows:
+        write(
+            os.path.join(TABLES, "multidevice.tex"),
+            tabular("llrrrrr", header + "\n".join(body_rows) + "\n"),
+        )
+    if sys_body_rows:
+        write(
+            os.path.join(TABLES, "sys_multidevice.tex"),
+            tabular("llrrrrr", header + "\n".join(sys_body_rows) + "\n"),
+        )
     return True
 
 
@@ -2460,6 +2968,85 @@ def glue_tables():
     return done
 
 
+def range_study_tables():
+    """Write range_domains.tex and range_stats.tex from range_study."""
+    import tables_fidelity as tf
+
+    d = load("range_study_cpu.json")
+    if not d:
+        return
+    sweep = d.get("sweep", {})
+    if sweep and not guard("tab:range_domains", variant_entries(sweep)):
+        return
+    dom, stats, macros = tf.range_tables(d)
+    for k, v in macros.items():
+        macro(k, v)
+    if dom:
+        header = (
+            r"\textbf{Preset} & $x^{-1/2}$ & \textbf{LN cov.\ (\%)} & "
+            r"$1/x$ & $e^{-x}$ & GeLU & SiLU & "
+            r"\textbf{Softmax pk.} & \textbf{Softmax flat} \\"
+            "\n\\midrule\n"
+        )
+        write(
+            os.path.join(TABLES, "range_domains.tex"),
+            tabular("lcrcccccc", header + "\n".join(dom) + "\n"),
+        )
+        prov_row(
+            "tab:range_domains",
+            "range_study.py --part sweep",
+            d,
+            entries=variant_entries(sweep),
+        )
+    if stats:
+        header = (
+            r"\textbf{Model} & \multicolumn{3}{c}{\textbf{Norm input "
+            r"(variance / mean square)}} & \multicolumn{2}{c}{\textbf{"
+            r"Activation input} $|x|$} & \multicolumn{3}{c}{\textbf{"
+            r"Outside \texttt{spline} domain (\%)}} \\"
+            "\n"
+            r" & min & median & max & p99.9 & max & $|x| \ge 2^{12}$ & "
+            r"norm $\ge 2^{16}$ & prescaled \\"
+            "\n\\midrule\n"
+        )
+        write(
+            os.path.join(TABLES, "range_stats.tex"),
+            tabular("lrrrrrrrr", header + "\n".join(stats) + "\n"),
+        )
+
+
+def llm_fidelity_tables():
+    """Write llm_fidelity.tex from llm_fidelity results."""
+    import tables_fidelity as tf
+
+    d = load("llm_fidelity_cpu.json")
+    if not d:
+        return
+    entries = [
+        (f"{m}:{v}", r.get("_env") or env_of(d))
+        for m, e in d.items()
+        if not m.startswith("_") and isinstance(e, dict)
+        for v, r in e.get("variants", {}).items()
+    ]
+    if not guard("tab:llm_fidelity", entries):
+        return
+    rows, macros = tf.llm_tables(d)
+    for k, v in macros.items():
+        macro(k, v)
+    header = (
+        r"\textbf{Model} & \textbf{Preset} & \textbf{Top-1 agr.\ (\%)} & "
+        r"\textbf{KL} & \textbf{PPL (MPC / plain)} & "
+        r"\textbf{Last-layer NMAE} & \textbf{Growth exp.} & "
+        r"\textbf{Syst.\ (\%)} \\"
+        "\n\\midrule\n"
+    )
+    write(
+        os.path.join(TABLES, "llm_fidelity.tex"),
+        tabular("llrrrrrr", header + "\n".join(rows) + "\n"),
+    )
+    prov_row("tab:llm_fidelity", "llm_fidelity.py", d, entries=entries)
+
+
 def baseline_tables():
     """Write baselines_glue.tex: official artifacts vs PriX, same subsets."""
     import tables_fidelity as tf
@@ -2488,8 +3075,38 @@ def baseline_tables():
     )
 
 
+def audit_macros():
+    """Macros for the FuseFSS and SHAFT artifact audits (baselines/)."""
+    import tables_fidelity as tf
+
+    res = os.path.join(ROOT, "baselines", "results")
+    docs = []
+    for name in (
+        "fusefss_mask_leak.json",
+        "shaft_fourier_leak.json",
+        "fusefss_dcf_leaf_bug.json",
+    ):
+        path = os.path.join(res, name)
+        docs.append(json.load(open(path)) if os.path.exists(path) else None)
+    for k, v in tf.audit_macros(*docs).items():
+        macro(k, v)
+    tr = load("trunc_failure.json")
+    if tr and guard(
+        "macros:trunc_failure",
+        [
+            (f"{m}/{n}/{v}", r.get("_env"))
+            for m, layers in tr.get("models", {}).items()
+            for n, presets in layers.items()
+            for v, r in presets.items()
+            if r.get("_env")
+        ],
+    ):
+        for k, v in tf.trunc_failure_macros(tr).items():
+            macro(k, v)
+
+
 def fss_baseline_tables():
-    """Write sys_baselines_fss.tex: official SIGMA/FuseFSS CPU vs PriX."""
+    """Write baselines_fss.tex: official SIGMA/FuseFSS CPU vs PriX."""
     import tables_fidelity as tf
 
     prix_doc = load("fss_baselines_prix_cpu.json")
@@ -2509,12 +3126,18 @@ def fss_baseline_tables():
             REFUSED.append(("tab:baselines_fss", reason))
             print(f"REFUSED tab:baselines_fss: {reason}", file=sys.stderr)
             return
-    sys_tex, sys_macros = tf.fss_baseline_rows(prix_doc, sigma_cpu, fusefss_cpu)
+    tex, macros = tf.fss_baseline_rows(prix_doc, sigma_cpu, fusefss_cpu)
+    for k, v in macros.items():
+        macro(k, v)
+    write(os.path.join(TABLES, "baselines_fss.tex"), tex)
+    sys_tex, sys_macros = tf.fss_baseline_rows(
+        prix_doc, sigma_cpu, fusefss_cpu, include_spline=False
+    )
     for k, v in sys_macros.items():
         macro(k, v)
     write(os.path.join(TABLES, "sys_baselines_fss.tex"), sys_tex)
     prov_row(
-        "tab:sys_baselines_fss",
+        "tab:baselines_fss",
         "baselines/{sigma,fusefss}/run_*_cpu.py + benchmark_fss_modes.py",
         prix_doc,
     )
@@ -2559,14 +3182,14 @@ def _pytorch_clean(table, label, doc):
 
 
 def decomp_external_table():
-    """Write sys_decomp_external.tex: artifact -> matched PriX preset factors.
+    """Write decomp_external.tex: artifact -> preset -> spline factors.
 
     The CPU inputs are required. Each GPU input that is missing or refused
     leaves its GPU cells empty and the CPU table intact.
     """
     import tables_fidelity as tf
 
-    table = "tab:sys_decomp"
+    table = "tab:decomp"
     prix_cpu = load("fss_baselines_prix_cpu.json")
     sigma_cpu = load("sigma_official_cpu.json")
     fusefss_cpu = load("fusefss_official_cpu.json")
@@ -2610,6 +3233,19 @@ def decomp_external_table():
         if doc and _artifact_clean(gpu_table, f"{name}_official_gpu", doc):
             official_gpu[name] = doc
 
+    tex, macros = tf.decomp_external_rows(
+        prix_cpu,
+        sigma_cpu,
+        fusefss_cpu,
+        pytorch_cpu=pytorch_cpu,
+        prix_gpu=prix_gpu,
+        sigma_gpu=official_gpu.get("sigma"),
+        fusefss_gpu=official_gpu.get("fusefss"),
+        pytorch_gpu=pytorch_gpu,
+    )
+    for k, v in macros.items():
+        macro(k, v)
+    write(os.path.join(TABLES, "decomp_external.tex"), tex)
     sys_tex, sys_macros = tf.decomp_external_rows(
         prix_cpu,
         sigma_cpu,
@@ -2619,6 +3255,7 @@ def decomp_external_table():
         sigma_gpu=official_gpu.get("sigma"),
         fusefss_gpu=official_gpu.get("fusefss"),
         pytorch_gpu=pytorch_gpu,
+        include_spline=False,
     )
     for k, v in sys_macros.items():
         macro(k, v)
@@ -2756,6 +3393,7 @@ def main(argv=None):
     fss_md = fss_tables(
         load("fss_modes_cpu.json"), load("fss_modes_cpu_online.json")
     )
+    fss_ablation_table(load("fss_ablation_cpu.json"))
     docs_bench = os.path.join(ROOT, "docs", "benchmarks.md")
     if fss_md:
         replace_block(
@@ -2795,9 +3433,8 @@ def main(argv=None):
             os.path.join(ROOT, "README.md"), "fss_claim", readme_claim
         )
         replace_block(docs_bench, "fss_claim", docs_claim)
-    prg_md = prg_table()
-    if prg_md:
-        replace_block(docs_bench, "fss_prg", prg_md)
+    prg_table()
+    attribution_table()
     rw_md = real_weight_tables()
     if rw_md:
         replace_block(docs_bench, "real_weights", rw_md)
@@ -2812,6 +3449,9 @@ def main(argv=None):
         replace_block(
             os.path.join(ROOT, "docs", "dealer.md"), "dealer", dealer_md
         )
+    ring_md = ring_sweep_tables(load("ring_sweep.json"))
+    if ring_md:
+        replace_block(docs_bench, "ring_sweep", ring_md)
     fss_gpu = load("fss_modes_gpu.json")
     fss_gpu_on = load("fss_modes_gpu_online.json")
     fss_t4 = load("fss_modes_gpu_t4.json")
@@ -2890,9 +3530,12 @@ def main(argv=None):
         replace_block(docs_bench, "throughput_decode", tput_dec_md)
     multidevice_tables()
     glue_tables()
+    range_study_tables()
+    llm_fidelity_tables()
     baseline_tables()
     fss_baseline_tables()
     decomp_external_table()
+    audit_macros()
     write_macros()
     write_provenance()
     finalize_placeholders(docs=not args.no_docs)

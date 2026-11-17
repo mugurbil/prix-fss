@@ -619,6 +619,7 @@ class TestFSSWorldSize(unittest.TestCase):
     """FSS protocols are 2-party only; more parties must raise."""
 
     FSS_MODES = (
+        "spline",
         "wave",
         "sigma",
         "fusefss",
@@ -654,6 +655,8 @@ class TestFSSWorldSize(unittest.TestCase):
             ("encoder.trunc_pr", "sigma_ars"),
             ("functions.inv_sqrt.method", "fusefss"),
             ("functions.gelu.method", "fusefss"),
+            ("functions.inv_sqrt.method", "spline"),
+            ("functions.gelu.method", "spline"),
         ):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config("crypten")
@@ -678,6 +681,7 @@ class TestFSSWorldSize(unittest.TestCase):
             {"mode": "sigma"},
             {"mode": "wave"},
             {"mode": "fusefss"},
+            {"mode": "spline"},
         ):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config("crypten")

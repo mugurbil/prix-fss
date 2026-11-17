@@ -61,6 +61,7 @@ def _swap(x, a, b):
 def _act(x, name):
     if _private(x):
         return getattr(x, "gelu" if name == "gelu_tanh" else name)()
+    nn.observe_activation_input("gelu" if name == "gelu_tanh" else name, x)
     if name == "gelu":
         return jax.nn.gelu(x, approximate=False)
     if name == "gelu_tanh":

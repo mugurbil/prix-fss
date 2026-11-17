@@ -31,7 +31,7 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 | `prix/launcher.py` | `prix.run` / `run_multiprocess`: spawns parties and dealer; start method, core pinning, device planning |
 | `prix/array.py`, `prix/tensor_ops.py`, `prix/protocols.py`, `prix/circuit.py` | `prix.Array`: secret-shared tensor, tensor views/reductions, arithmetic ring protocols/truncation, and binary/A2B/B2A circuits |
 | `prix/approximations/`, `prix/luts.py` | Nonlinearities (`dispatch`, `elementary`, `activations`, `reductions`) dispatched on `cfg.functions.<fn>.method`; table construction |
-| `prix/fss/` | DPF/DCF protocols (`primitives`, `comparisons`, `truncation`, `wave`, `fusefss`): SIGMA comparisons and truncation, Wave LUTs, FuseFSS DMPF gates |
+| `prix/fss/` | DPF/DCF protocols (`primitives`, `comparisons`, `truncation`, `wave`, `spline`, `fusefss`): SIGMA comparisons and truncation, Wave LUTs, single-DCF spline gates (`method: spline`), FuseFSS DMPF gates (`method: fusefss`) |
 | `prix/dealer/` | Correlated randomness (`base`, `kernels`, `simulated`, `online`, `bundles`, `offline`): `Dealer`, `OnlineDealerServer`/`Client`, `SimulatedDealer`, `OfflineDealerServer`, `Job`, `Trace`/`Bundle`, interceptors, weight registry |
 | `prix/ring.py` | 64-bit fixed-point ring matmul kernels (int8-digit exact matmul for TPU/GPU) |
 | `prix/random.py`, `prix/csrc/aes_prng.c` | PRGs (AES-NI, ChaCha, SipHash); the C library is compiled on first use, so `gcc` is needed for AES |
@@ -56,7 +56,7 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 
 ## Configuration
 
-- Each preset is deep-merged onto `default.yaml`, which holds every key's base value and is not a mode; names map to files in `PrixConfig._PRESET_FILES`, and no mode means `sigma` (`PrixConfig.DEFAULT_MODE`). `sigma`, `fusefss`, `wave`, `curl`, `poly`, `shaft` and `crypten` hold PriX's settings for each published protocol family, with interactive truncation. Presets without FSS compare with the GMW circuit (`prix.circuit`). `puma` and `sigma_paper` are variants in `benchmarks/variants_ablation.py`, and HE linear layers are the `mpc.he_linear` switch, not presets.
+- Each preset is deep-merged onto `default.yaml`, which holds every key's base value and is not a mode; names map to files in `PrixConfig._PRESET_FILES`, and no mode means `spline` (`PrixConfig.DEFAULT_MODE`), PriX's own 2-party FSS preset (spline gates, `spline_lut` tables, `sigma_ars` truncation). `sigma`, `fusefss`, `wave`, `curl`, `poly`, `shaft` and `crypten` hold PriX's settings for each published protocol family, with interactive truncation. Presets without FSS compare with the GMW circuit (`prix.circuit`). `puma`, `sigma_paper` and the spline ablations and controls (`table*`, `spline_egk`, `spline_narrow`, `spline_nofold`, `sigma_egk`, `sigma_mid`, `sigma_big`) are variants in `benchmarks/variants_ablation.py`, and HE linear layers are the `mpc.he_linear` switch, not presets.
 - A new preset needs a `_PRESET_FILES` entry, a file in `prix/config/`, and an entry in every mode list that `tests/test_numerics.py::TestPresetLists` checks. Lookup table methods include `haar` (0th-order point-sampled tables) and `bior*` (`bior_size_bits`, PyWavelets `bior2.2` / `bior(5,3)` wavelet coefficients).
 - A preset holds only its mode's `encoder` settings, methods, the parameters those methods read (even when equal to the default) and `mpc` protocol settings; `tests/test_numerics.py` enforces this with a method-to-keys table, which a new method must extend. Other values come from `default.yaml`, so an override that switches `method` on a preset must also set that method's sizes.
 - A new config key belongs in `docs/modes_and_configuration.md`. In a session, `set_mode` deliberately keeps `dealer` and `simulated_dealer`.
@@ -85,7 +85,7 @@ Do not weaken these for convenience, including in tests or benchmarks:
 ## Pitfalls
 
 - **Worker functions must be module-level.** `prix.run` falls back to `spawn` once JAX or an OpenMP pool (the AES library, torch) is live in the parent, and forking there deadlocks. Don't force `fork`; `PRIX_START_METHOD` overrides it for debugging.
-- **Ranges are not checked at run time.** LUT modes return silently wrong values outside their documented domains, so test on realistic ranges, including real-checkpoint activations (`prix.nn.calibrate_norm_prescale`).
+- **Ranges are not checked at run time.** LUT modes return silently wrong values outside their documented domains, so test on realistic ranges, including real-checkpoint activations (`prix.nn.calibrate_norm_prescale`, `prix.nn.calibrate_activation_range`). The `spline` activation gates wrap for $|x| \ge 2^{12}$.
 - **Fixed-point results are approximate.** Assert within tolerances derived from `encoder.precision_bits` and the table, and expect probabilistic truncation to be off by small amounts.
 - `jax_enable_x64` is switched on at `import prix`; the ring is 64-bit `DATATYPE`.
 - `tests/test_security.py`, `test_numerics.py`, `test_runtime.py`, `test_benchmarks.py` and `test_he.py` pin security and validity invariants, so a failure there usually means a real invariant broke.

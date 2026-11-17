@@ -28,13 +28,13 @@ inside every variant and cell record.
 
 Usage:
   # Smoke check (< 1 min):
-  python benchmarks/benchmark_throughput.py --modes sigma --nets local,lan \
+  python benchmarks/benchmark_throughput.py --modes spline --nets local,lan \
       --prefill-models tiny_encoder --decode-models tiny_decoder \
       --batch-sizes 1,4 --microbatches 1,2 --prompt-len 8 --new-tokens 4 \
       --warmup 1 --repeats 2 --ignore-load --out /tmp/throughput_smoke.json
 
   # Full study:
-  python benchmarks/benchmark_throughput.py --modes sigma,curl \
+  python benchmarks/benchmark_throughput.py --modes spline,sigma,curl \
       --nets local,lan,lan1g,wan --batch-sizes 1,4,8,16 --microbatches 1,2,4
 """
 
@@ -672,8 +672,8 @@ def parse_args(argv=None):
     )
     p.add_argument(
         "--modes",
-        default="sigma,curl",
-        help="comma-separated PriX variant keys (default: sigma,curl)",
+        default="spline",
+        help="comma-separated PriX variant keys (default: spline)",
     )
     p.add_argument(
         "--nets",

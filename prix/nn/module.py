@@ -854,9 +854,9 @@ def _inv_sqrt_var_bits():
 
     icfg = cfg.functions.inv_sqrt
     method = icfg.method
-    if method in ("haar", "bior", "fusefss"):
+    if method in ("haar", "bior", "spline_lut", "spline", "fusefss"):
         return int(icfg.lut_max_bits) - 1
-    if method in ("haar_scaled", "bior_scaled"):
+    if method in ("haar_scaled", "bior_scaled", "spline_lut_scaled"):
         min_scale = min(int(e) for e in icfg.range_scales)
         return int(icfg.lut_max_bits) - min_scale - 1
     if method == "tailored_haar":
@@ -922,6 +922,97 @@ def calibrate_norm_prescale(
             bits = max(0, bits_abs, bits_var)
             mod.prescale_bits = bits
             report[path] = (mx, bits)
+    return report
+
+
+# Set by calibrate_activation_range: function name -> max |input| seen in
+# plaintext.
+_ACT_OBSERVER = None
+# Activation function -> its config node.
+_ACT_NODES = {
+    "gelu": "gelu",
+    "silu": "silu",
+    "sigmoid": "sigmoid_tanh",
+    "tanh": "sigmoid_tanh",
+}
+
+
+def observe_activation_input(fn_name, x):
+    """Records a plaintext activation input for `calibrate_activation_range`.
+
+    Model code that evaluates its own plaintext GeLU, SiLU, sigmoid or tanh
+    calls this with the function name so the calibration sees its inputs.
+    """
+    if _ACT_OBSERVER is not None:
+        m = float(jnp.max(jnp.abs(x))) if x.size else 0.0
+        _ACT_OBSERVER[fn_name] = max(_ACT_OBSERVER.get(fn_name, 0.0), m)
+
+
+def _activation_bound(fn_name, precision_bits):
+    """Returns the bound `|x| < B` of `fn_name`'s active gate, or `None`."""
+    from prix.config import cfg
+
+    fcfg = getattr(cfg.functions, _ACT_NODES[fn_name])
+    if fcfg.method == "spline":
+        from prix.fss import spline as gates
+    elif fcfg.method == "fusefss":
+        from prix.fss import fusefss as gates
+    else:
+        return None
+    return gates.valid_upper_bound(fcfg, int(precision_bits))
+
+
+def calibrate_activation_range(
+    model, *inputs, precision_bits=None, margin_bits=1, strict=True
+):
+    """Checks plaintext activation inputs against the active gates' domains.
+
+    The `spline` and `fusefss` activation gates are exact for
+    `|x| < 2^input_bits` and return wrong values outside, unchecked at run
+    time. This runs `model(*inputs)` on plaintext inputs, records the largest
+    |input| of every GeLU, SiLU, sigmoid and tanh evaluated through `prix.nn`,
+    and compares it with the bound of the method configured for that
+    function, keeping `margin_bits` of headroom (`max |x| * 2^margin_bits`
+    must stay below the bound).
+
+    Returns `{function: (max |x|, bound, ok)}`; `bound` is `None` and `ok` is
+    `True` for a method without a bounded masked-input domain. With `strict`,
+    raises `ValueError` naming the functions that fail; widen
+    `functions.<fn>.spline_input_bits` (one DCF level per bit) or switch that
+    function's method. The check is as good as the calibration inputs:
+    inputs unlike them can still leave the domain. Run it before
+    `model.make_private()`.
+    """
+    global _ACT_OBSERVER
+    from prix.config import cfg
+
+    f = int(
+        precision_bits
+        if precision_bits is not None
+        else cfg.encoder.precision_bits
+    )
+    _ACT_OBSERVER = {}
+    try:
+        model(*inputs)
+        seen = dict(_ACT_OBSERVER)
+    finally:
+        _ACT_OBSERVER = None
+    report = {}
+    for fn_name, mx in sorted(seen.items()):
+        bound = _activation_bound(fn_name, f)
+        ok = bound is None or mx * 2.0 ** int(margin_bits) < bound
+        report[fn_name] = (mx, bound, ok)
+    bad = [k for k, v in report.items() if not v[2]]
+    if strict and bad:
+        raise ValueError(
+            "activation inputs leave the configured gate domain "
+            f"(with {int(margin_bits)} margin bit(s)): "
+            + ", ".join(
+                f"{k}: max |x| = {report[k][0]:.4g}, bound {report[k][1]:.4g}"
+                for k in bad
+            )
+            + ". Widen functions.<fn>.spline_input_bits or change the method."
+        )
     return report
 
 
@@ -1136,11 +1227,10 @@ class GELU(Module):
 
     def forward(self, x):
         """Applies GELU activation to `x`."""
-        return (
-            x.gelu()
-            if isinstance(x, prix.Array)
-            else jax.nn.gelu(x, approximate=False)
-        )
+        if isinstance(x, prix.Array):
+            return x.gelu()
+        observe_activation_input("gelu", x)
+        return jax.nn.gelu(x, approximate=False)
 
 
 class SiLU(Module):
@@ -1151,7 +1241,10 @@ class SiLU(Module):
 
     def forward(self, x):
         """Applies SiLU activation to `x`."""
-        return x.silu() if isinstance(x, prix.Array) else jax.nn.silu(x)
+        if isinstance(x, prix.Array):
+            return x.silu()
+        observe_activation_input("silu", x)
+        return jax.nn.silu(x)
 
 
 SILU = SiLU
@@ -1165,7 +1258,10 @@ class Tanh(Module):
 
     def forward(self, x):
         """Applies hyperbolic tangent activation to `x`."""
-        return x.tanh() if isinstance(x, prix.Array) else jnp.tanh(x)
+        if isinstance(x, prix.Array):
+            return x.tanh()
+        observe_activation_input("tanh", x)
+        return jnp.tanh(x)
 
 
 class Hardtanh(Module):
@@ -1195,7 +1291,10 @@ class Sigmoid(Module):
 
     def forward(self, x):
         """Applies sigmoid activation to `x`."""
-        return x.sigmoid() if isinstance(x, prix.Array) else jax.nn.sigmoid(x)
+        if isinstance(x, prix.Array):
+            return x.sigmoid()
+        observe_activation_input("sigmoid", x)
+        return jax.nn.sigmoid(x)
 
 
 class Softmax(Module):
@@ -1758,6 +1857,7 @@ class MoE(Module):
                     g.sum(dim=-1, keepdim=True), float(self.top_k)
                 )
         else:
+            observe_activation_input("sigmoid", logits)
             s = jax.nn.sigmoid(logits)
             m = _plain_topk_mask(s + self.e_score_correction_bias, self.top_k)
             g = s * m
@@ -1773,7 +1873,10 @@ class MoE(Module):
 
     @staticmethod
     def _silu(x):
-        return x.silu() if _is_private(x) else jax.nn.silu(x)
+        if _is_private(x):
+            return x.silu()
+        observe_activation_input("silu", x)
+        return jax.nn.silu(x)
 
     def _experts_dense(self, x2, g):
         """sum_e g_e Expert_e(x) over all experts (oblivious)."""
@@ -1836,13 +1939,13 @@ def _reciprocal_upto(x, upper):
 
     LUT reciprocals are accurate only for `x >~ 1` (and `pywt` bior2.2 LUTs
     ring below `1`), so scale `x` by `s = (2^lut_max_bits - 1) / upper` and
-    evaluate the `>= 1` table (`1/x ~= s / max(s x, 1)`). For `fusefss`,
-    widen `lut_max_bits` when `upper` exceeds `2^lut_max_bits`.
+    evaluate the `>= 1` table (`1/x ~= s / max(s x, 1)`). For `spline` and
+    `fusefss`, widen `lut_max_bits` when `upper` exceeds `2^lut_max_bits`.
     """
     from prix.config import cfg
 
     rc = cfg.functions.reciprocal
-    if rc.method == "fusefss" and float(upper) > float(
+    if rc.method in ("spline", "fusefss") and float(upper) > float(
         2 ** int(rc.lut_max_bits)
     ):
         need_bits = int(math.ceil(math.log2(float(upper) + 1.0)))
@@ -1850,7 +1953,7 @@ def _reciprocal_upto(x, upper):
             {"functions.reciprocal.lut_max_bits": need_bits}
         ):
             return x.reciprocal()
-    if rc.method in ("haar", "bior"):
+    if rc.method in ("haar", "bior", "spline_lut"):
         s = (float(2 ** int(rc.lut_max_bits)) - 1.0) / float(upper)
         if s > 1:
             return (x * s).reciprocal(at_least_one=True) * s

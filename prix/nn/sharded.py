@@ -34,6 +34,7 @@ from prix.nn.module import Linear
 from prix.nn.module import Module
 from prix.nn.module import MoE
 from prix.nn.module import MultiheadAttention
+from prix.nn.module import observe_activation_input
 from prix.sharding import _resolve_mesh
 from prix.sharding import col_sharded
 from prix.sharding import expert_sharded
@@ -306,9 +307,15 @@ class ParallelFFN(Module):
     def _act(self, h):
         is_priv = isinstance(h, prix.Array)
         if self.activation == "gelu":
-            return h.gelu() if is_priv else jax.nn.gelu(h, approximate=False)
+            if is_priv:
+                return h.gelu()
+            observe_activation_input("gelu", h)
+            return jax.nn.gelu(h, approximate=False)
         if self.activation in ("silu", "swish"):
-            return h.silu() if is_priv else jax.nn.silu(h)
+            if is_priv:
+                return h.silu()
+            observe_activation_input("silu", h)
+            return jax.nn.silu(h)
         if self.activation == "relu":
             return h.relu() if is_priv else jax.nn.relu(h)
         raise ValueError(f"Unsupported activation: {self.activation}")

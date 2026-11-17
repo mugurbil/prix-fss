@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Paper-configuration variants of PriX's presets.
+"""Ablation and paper-configuration variants of PriX's presets.
 
     ABLATION_VARIANTS = {name: (mode, overrides, description)}
 
@@ -15,10 +15,204 @@ Every entry runs as `prix.init(mode, overrides=overrides)` (or
 dotted config keys and are applied on top of the preset yaml, which is itself
 merged on top of default.yaml.
 
+Groups:
+  * spline ablations (paper Sec. "What matters"): table swaps the spline
+    gates for first-order Chebyshev-node tables (`spline_lut`), and each
+    further variant changes one component of table: PyWavelets `bior(5,3)`
+    wavelet tables of the same sizes (table_bior), 0th-order tables of the
+    same sizes (table_haar), no range extension (table_norange), no tail
+    gating (table_lutonly);
+  * controls: spline_narrow (activation gates up to 2^7 only), spline_nofold (no
+    truncation folding), spline_egk / sigma_egk
+    (truncation protocol swapped between spline and sigma), sigma_mid
+    (midpoint-sampled tables: the zero-cost bias fix), sigma_big (8x larger
+    tables: SIGMA near spline's accuracy);
+  * paper configurations: sigma_paper (SIGMA's published settings) and puma
+    (PUMA / BumbleBee's approximations on top of `poly`).
+
 `python benchmarks/variants_ablation.py` prints the table.
 """
 
+# spline with first-order Chebyshev-node tables in place of its spline gates,
+# evaluated as Wave-indexed FSS LUTs (tail-safe GeLU/SiLU, correct for every
+# input). The other spline ablations each change one component of it.
+_TABLE = {
+    "encoder.spline_defer_shift": False,
+    "encoder.matmul_defer_shift": False,
+    "functions.exp.method": "spline_lut",
+    "functions.exp.lut_size_bits": 6,
+    "functions.exp.lut_max_bits": 3,
+    "functions.sigmoid_tanh.method": "spline_lut",
+    "functions.sigmoid_tanh.lut_size_bits": 9,
+    "functions.sigmoid_tanh.sigmoid_lut_max_bits": 4,
+    "functions.sigmoid_tanh.tanh_lut_max_bits": 3,
+    "functions.erf.method": "spline_lut",
+    "functions.erf.lut_size_bits": 8,
+    "functions.erf.lut_max_bits": 5,
+    "functions.gelu.method": "spline_lut",
+    "functions.gelu.lut_size_bits": 5,
+    "functions.gelu.lut_max_bits": 2,
+    "functions.silu.method": "spline_lut",
+    "functions.silu.lut_size_bits": 7,
+    "functions.silu.lut_max_bits": 4,
+    "functions.reciprocal.method": "spline_lut",
+    "functions.reciprocal.lut_size_bits": 10,
+    "functions.reciprocal.lut_max_bits": 6,
+    "functions.inv_sqrt.method": "spline_lut_scaled",
+    "functions.inv_sqrt.lut_size_bits": 12,
+}
+
+# PyWavelets bior(5,3) (`bior2.2`) wavelet tables with the exact same sizes,
+# ranges, and 2PC Wave-indexed protocol as `_TABLE`, isolating Chebyshev-node
+# minimax line fits vs. wavelet filter-bank coefficients.
+_TABLE_BIOR = dict(
+    _TABLE,
+    **{
+        "functions.exp.method": "bior",
+        "functions.exp.bior_size_bits": 6,
+        "functions.log.method": "bior",
+        "functions.log.bior_size_bits": 8,
+        "functions.reciprocal.method": "bior",
+        "functions.reciprocal.bior_size_bits": 10,
+        "functions.sqrt.method": "bior",
+        "functions.sqrt.bior_size_bits": 6,
+        "functions.trigonometry.method": "bior",
+        "functions.trigonometry.bior_size_bits": 8,
+        "functions.sigmoid_tanh.method": "bior",
+        "functions.sigmoid_tanh.bior_size_bits": 9,
+        "functions.erf.method": "bior",
+        "functions.erf.bior_size_bits": 8,
+        "functions.gelu.method": "bior",
+        "functions.gelu.bior_size_bits": 5,
+        "functions.silu.method": "bior",
+        "functions.silu.bior_size_bits": 7,
+        "functions.inv_sqrt.method": "bior_scaled",
+        "functions.inv_sqrt.bior_size_bits": 12,
+    },
+)
+
+# 0th-order tables with the same number of entries as _TABLE's
+# (haar_size_bits = lut_size_bits), so only the table order changes.
+_TABLE_HAAR = dict(
+    _TABLE,
+    **{
+        "encoder.haar_sampling": "left",
+        "functions.exp.method": "haar",
+        "functions.exp.haar_size_bits": 6,
+        "functions.log.method": "haar",
+        "functions.log.haar_size_bits": 8,
+        "functions.reciprocal.method": "haar",
+        "functions.reciprocal.haar_size_bits": 10,
+        "functions.sqrt.method": "haar",
+        "functions.sqrt.haar_size_bits": 6,
+        "functions.sigmoid_tanh.method": "haar",
+        "functions.sigmoid_tanh.haar_size_bits": 9,
+        "functions.erf.method": "haar",
+        "functions.erf.haar_size_bits": 8,
+        "functions.gelu.method": "haar",
+        "functions.gelu.haar_size_bits": 5,
+        "functions.silu.method": "haar",
+        "functions.silu.haar_size_bits": 7,
+        "functions.inv_sqrt.method": "haar_scaled",
+        "functions.inv_sqrt.haar_size_bits": 12,
+    },
+)
+
 ABLATION_VARIANTS = {
+    # ---------------- spline ablations ----------------
+    "table": (
+        "spline",
+        dict(_TABLE),
+        "spline with first-order Chebyshev-node tables (`spline_lut`) as "
+        "Wave-indexed FSS LUTs (3-round tail-safe GeLU/SiLU, four-window "
+        "inv_sqrt) instead of spline gates",
+    ),
+    "table_bior": (
+        "spline",
+        dict(_TABLE_BIOR),
+        "table with PyWavelets bior(5,3) (`bior2.2`) wavelet tables of the "
+        "same sizes and identical online protocol, isolating Chebyshev-node "
+        "minimax line fits vs. wavelet filter-bank coefficients",
+    ),
+    "table_haar": (
+        "spline",
+        dict(_TABLE_HAAR),
+        "table with 0th-order (piecewise-constant) tables of the same "
+        "sizes, point-sampled f(x_k) (SIGMA-style); range extension and "
+        "tail gating kept",
+    ),
+    "table_norange": (
+        "spline",
+        dict(_TABLE, **{"functions.inv_sqrt.range_scales": [12]}),
+        "table without range extension: one inv_sqrt window over [0, 16) "
+        "(SIGMA-like bounded domain), same table builder and knot spacing; "
+        "inputs >= 16 saturate",
+    ),
+    "table_lutonly": (
+        "spline",
+        dict(
+            _TABLE,
+            **{
+                "functions.gelu.method": "spline_lut-lut-only",
+                "functions.silu.method": "spline_lut-lut-only",
+            },
+        ),
+        "table without tail gating: one table of GeLU / SiLU over "
+        "[-2^m, 2^m) that wraps outside",
+    ),
+    # ---------------- controls (one setting changed) ----------------
+    "spline_nofold": (
+        "spline",
+        {"encoder.matmul_defer_shift": False},
+        "spline without folding the linear layer's truncation into the gate: "
+        "every product truncates before its activation",
+    ),
+    "spline_narrow": (
+        "spline",
+        {
+            "functions.gelu.spline_input_bits": 7,
+            "functions.silu.spline_input_bits": 7,
+            "functions.erf.spline_input_bits": 7,
+            "functions.sigmoid_tanh.spline_input_bits": 7,
+        },
+        "spline with activation gates valid only for |x| < 2^7 (five fewer DCF "
+        "levels per gate); released BERT-base and Qwen3 checkpoints have "
+        "activation inputs above that bound",
+    ),
+    "spline_egk": (
+        "spline",
+        {"encoder.trunc_pr": "egk"},
+        "spline with [EGK+20] TruncPr (Curl's cutoff-revealing functionality) "
+        "in place of SIGMA's ARS; isolates what the truncation choice "
+        "contributes to spline's cost",
+    ),
+    "sigma_egk": (
+        "sigma",
+        {"encoder.trunc_pr": "egk"},
+        "sigma with TruncPr in place of ARS: the same truncation "
+        "functionality as spline_egk",
+    ),
+    "sigma_mid": (
+        "sigma",
+        {"encoder.haar_sampling": "mid"},
+        "sigma with midpoint-sampled 0th-order tables f(x_k + h/2): the "
+        "zero-cost removal of the first-order bias (GeLU, SiLU, reciprocal, "
+        "sigmoid/tanh, erf; the float inv_sqrt table already rounds its "
+        "index to nearest)",
+    ),
+    "sigma_big": (
+        "sigma",
+        {
+            "functions.gelu.haar_size_bits": 11,
+            "functions.silu.haar_size_bits": 13,
+            "functions.reciprocal.haar_size_bits": 13,
+            "functions.inv_sqrt.mantissa_bits": 10,
+        },
+        "sigma with 8x larger GeLU, SiLU, reciprocal and inv_sqrt tables: "
+        "SIGMA's protocols at table sizes that approach spline's error, for a "
+        "cost comparison at similar accuracy",
+    ),
+    # ---------------- paper-configuration presets ----------------
     "sigma_paper": (
         "sigma",
         {"encoder.precision_bits": 12, "mpc.fss_bits": 50},

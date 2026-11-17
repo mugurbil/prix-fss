@@ -765,7 +765,7 @@ def parse_args(argv=None):
     p.add_argument(
         "--modes",
         type=str,
-        default="sigma",
+        default="sigma,spline",
         help="Comma-separated PriX mode presets",
     )
     p.add_argument(

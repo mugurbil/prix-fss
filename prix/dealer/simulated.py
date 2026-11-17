@@ -36,6 +36,7 @@ from prix.dealer.kernels import _sim_mul_triple_and_pre_jit
 from prix.dealer.kernels import _sim_mul_triple_jit
 from prix.dealer.kernels import _sim_one_hot_jit
 from prix.dealer.kernels import _sim_spk_triples_jit
+from prix.dealer.kernels import _sim_spline_key_jit
 from prix.dealer.kernels import _sim_square_and_pre_jit
 from prix.dealer.kernels import _sim_square_jit
 from prix.dealer.kernels import _sim_trig_triple_jit
@@ -693,6 +694,53 @@ class SimulatedDealer(Dealer):
             bool(with_msb),
         )
         return _place_tuple(outs, shape, device=device)
+
+    def generate_spline_key(self, size, *spec, device=None):
+        """Generate a FuseFSS spline-gate key (`prix.fss.spline`).
+
+        `spec` is `prix.fss.spline.spec_args(...)`. Returns `(r_sh, rho_sh,
+        s_init, cw_all, v_cw_all, g_cw)`: the input-mask share, the share of
+        `rho = (1, -r, r^2, ...)`, this party's `n` vector-DCF root seeds and
+        the correction words.
+        """
+        import prix
+        from prix.fss import spline as fss_spline
+
+        if device is None:
+            device = self.device
+        _, _, coeffs, nbits, _ = fss_spline.spec_from_args(*spec)
+        shape = tuple(size)
+        n = int(np.prod(shape)) if len(shape) > 0 else 1
+        p = int(coeffs.shape[1])
+        g_glob = prix.generators.get("global")
+        g0 = prix.generators.get("prev")
+        g1 = prix.generators.get("next")
+        s_glob, c_glob = g_glob.next_offset(5 * n)
+        s0, c0 = g0.next_offset((1 + p) * n)
+        s1, c1 = g1.next_offset((1 + p) * n)
+        shift, poly_shift, poly_nbits = fss_spline.poly_params_from_args(*spec)
+        r_sh, rho_sh, s_init, cw_all, v_cw_all, g_cw = _sim_spline_key_jit(
+            c_glob,
+            c0,
+            c1,
+            s_glob,
+            s0,
+            s1,
+            n,
+            p,
+            nbits,
+            shift,
+            poly_shift,
+            poly_nbits,
+            self.rank == 0,
+        )
+        bits = fss_spline.spline_key_bits(n, p, nbits)
+        _acct_preproc(bits, bits)
+        return _place_tuple(
+            (r_sh.reshape(shape), rho_sh, s_init, cw_all, v_cw_all, g_cw),
+            shape,
+            device=device,
+        )
 
     def generate_fusefss_key(self, size, *spec, step=None, device=None):
         """Generate a FuseFSS DMPF gate key (`prix.fss.fusefss`).

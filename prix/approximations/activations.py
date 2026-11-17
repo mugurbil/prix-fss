@@ -120,6 +120,13 @@ def sigmoid(self):
     """Computes the sigmoid function."""
     method = cfg.functions.sigmoid_tanh.method
 
+    if method == "spline":
+        from prix.fss import spline
+
+        fcfg = cfg.functions.sigmoid_tanh
+        w = spline.valid_upper_bound(fcfg, int(self.precision))
+        ringprobe.record_range("sigmoid.spline", self, -w, w)
+        return spline.spline_gate(self, "sigmoid", spline.params_from_cfg(fcfg))
     if method == "fusefss":
         from prix.fss import fusefss
 
@@ -165,7 +172,7 @@ def sigmoid(self):
         eval_val = ltz + sgn * lut
         limit = 1 - ltz
         return limit + check * (eval_val - limit)
-    elif method in ("haar-lut-only", "bior-lut-only"):
+    elif method in ("haar-lut-only", "bior-lut-only", "spline_lut-lut-only"):
         kind = method[: -len("-lut-only")]
         w = float(2**cfg.functions.sigmoid_tanh.sigmoid_lut_max_bits)
         ringprobe.record_range(f"sigmoid.{method}", self, -w, w)
@@ -229,6 +236,13 @@ def tanh(self):
     """Computes the hyperbolic tangent function."""
     method = cfg.functions.sigmoid_tanh.method
 
+    if method == "spline":
+        from prix.fss import spline
+
+        fcfg = cfg.functions.sigmoid_tanh
+        w = spline.valid_upper_bound(fcfg, int(self.precision))
+        ringprobe.record_range("tanh.spline", self, -w, w)
+        return spline.spline_gate(self, "tanh", spline.params_from_cfg(fcfg))
     if method == "fusefss":
         from prix.fss import fusefss
 
@@ -270,7 +284,7 @@ def tanh(self):
             abs_val, luts.get_lut(f"tanh_{method}", self.device), st_truncation
         )
         return sgn * (1 - check + lut * check)
-    elif method in ("haar-lut-only", "bior-lut-only"):
+    elif method in ("haar-lut-only", "bior-lut-only", "spline_lut-lut-only"):
         kind = method[: -len("-lut-only")]
         w = float(2**cfg.functions.sigmoid_tanh.tanh_lut_max_bits)
         ringprobe.record_range(f"tanh.{method}", self, -w, w)
@@ -328,6 +342,13 @@ def erf(self):
     """Approximates the error function of the input tensor."""
     method = cfg.functions.erf.method
 
+    if method == "spline":
+        from prix.fss import spline
+
+        fcfg = cfg.functions.erf
+        w = spline.valid_upper_bound(fcfg, int(self.precision))
+        ringprobe.record_range("erf.spline", self, -w, w)
+        return spline.spline_gate(self, "erf", spline.params_from_cfg(fcfg))
     if method == "fusefss":
         from prix.fss import fusefss
 
@@ -367,7 +388,7 @@ def erf(self):
             abs_val, luts.get_lut(f"erf_{method}", self.device), erf_truncation
         )
         return sgn * (1 - check + lut * check)
-    elif method in ("haar-lut-only", "bior-lut-only"):
+    elif method in ("haar-lut-only", "bior-lut-only", "spline_lut-lut-only"):
         kind = method[: -len("-lut-only")]
         w = float(2**cfg.functions.erf.lut_max_bits)
         ringprobe.record_range(f"erf.{method}", self, -w, w)
@@ -448,6 +469,13 @@ def gelu(self):
     """Approximates the GELU function of the input tensor."""
     method = cfg.functions.gelu.method
 
+    if method == "spline":
+        from prix.fss import spline
+
+        fcfg = cfg.functions.gelu
+        w = spline.valid_upper_bound(fcfg, int(self.precision))
+        ringprobe.record_range("gelu.spline", self, -w, w)
+        return spline.spline_gate(self, "gelu", spline.params_from_cfg(fcfg))
     if method == "fusefss":
         from prix.fss import fusefss
 
@@ -508,7 +536,7 @@ def gelu(self):
             abs_val, luts.get_lut(f"gelu_{method}", self.device), truncation
         )
         return relu_val - lut * check
-    elif method in ("haar-lut-only", "bior-lut-only"):
+    elif method in ("haar-lut-only", "bior-lut-only", "spline_lut-lut-only"):
         kind = method[: -len("-lut-only")]
         w = float(2**cfg.functions.gelu.lut_max_bits)
         ringprobe.record_range(f"gelu.{method}", self, -w, w)
@@ -531,7 +559,7 @@ def gelu(self):
         return self * (1 + (self / math.sqrt(2)).erf()) / 2
     elif method == "puma":
         return _puma_gelu(self)
-    elif method in ("haar-clip", "bior-clip"):
+    elif method in ("haar-clip", "bior-clip", "spline_lut-clip"):
         return _clipped_lut_only(self, "gelu", method)
     elif method == "poly":
         ltz, do_poly, neg_part = _ltz_and_abs_lt(self, 3, return_neg_part=True)
@@ -565,6 +593,13 @@ def silu(self):
     """Approximates the SiLU (Swish) function of the input tensor."""
     method = cfg.functions.silu.method
 
+    if method == "spline":
+        from prix.fss import spline
+
+        fcfg = cfg.functions.silu
+        w = spline.valid_upper_bound(fcfg, int(self.precision))
+        ringprobe.record_range("silu.spline", self, -w, w)
+        return spline.spline_gate(self, "silu", spline.params_from_cfg(fcfg))
     if method == "fusefss":
         from prix.fss import fusefss
 
@@ -625,7 +660,7 @@ def silu(self):
             abs_val, luts.get_lut(f"silu_{method}", self.device), truncation
         )
         return relu_val - lut * check
-    elif method in ("haar-lut-only", "bior-lut-only"):
+    elif method in ("haar-lut-only", "bior-lut-only", "spline_lut-lut-only"):
         kind = method[: -len("-lut-only")]
         w = float(2**cfg.functions.silu.lut_max_bits)
         ringprobe.record_range(f"silu.{method}", self, -w, w)
@@ -648,7 +683,7 @@ def silu(self):
         return self * self.sigmoid()
     elif method == "puma":
         return self * _puma_sigmoid(self)
-    elif method in ("haar-clip", "bior-clip"):
+    elif method in ("haar-clip", "bior-clip", "spline_lut-clip"):
         return _clipped_lut_only(self, "silu", method)
     elif method == "poly":
         ltz, do_poly, neg_part = _ltz_and_abs_lt(self, 6, return_neg_part=True)

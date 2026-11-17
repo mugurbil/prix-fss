@@ -131,7 +131,7 @@ Two parties, CPU, $f=16$, `BERT-base` shapes ($L=128$). Online bytes and preproc
 <!-- generated:fss_bert_base:end -->
 
 <!-- generated:fss_claim:begin -->
-- **vs. SIGMA**: PriX's `sigma` mode reproduces SIGMA's communication and key sizes within 3% (Tables 2/5 of their paper). Against `sigma`, the `wave` preset needs **19% fewer rounds, 20% less online traffic, 58% smaller keys and 1.8× less CPU time** (block MAE 0.0028 vs. 0.0014).
+_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
 <!-- generated:fss_claim:end -->
 
 ### 2.2 Sublayers and models
@@ -174,10 +174,7 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 `benchmark_fss_modes.py --fss-prg` isolates the CPU cost of expanding DPF/DCF trees under 4-way AES-128 MMO (AES-NI) vs. software ChaCha12.
 
 <!-- generated:fss_prg:begin -->
-| Variant | AES-128 | ChaCha12 |
-|---|---:|---:|
-| Wave | 5.26 [0.23] | 75.79 [0.74] (14.42×) |
-| SIGMA | 9.27 [0.59] | 140.83 [7.09] (15.20×) |
+_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
 <!-- generated:fss_prg:end -->
 
 ### 2.6 Network: local, LAN and WAN

@@ -200,7 +200,7 @@ class TestBundlesReplay(unittest.TestCase):
             )
 
     def test_modes(self):
-        for mode in ("fusefss", "sigma", "crypten", "wave"):
+        for mode in ("spline", "fusefss", "sigma", "crypten", "wave"):
             self._check(_run(mode), mode)
 
     def test_fused_kernels(self):
@@ -214,14 +214,18 @@ class TestBundlesReplay(unittest.TestCase):
         self._check(
             _run("fusefss", SIM, fused="mixed"), "fusefss/mixed fused+host"
         )
+        self._check(
+            _run("spline", SIM, fused="mixed"), "spline/mixed fused+host"
+        )
 
     def test_simulated_dealer(self):
-        for mode in ("fusefss", "crypten"):
+        for mode in ("spline", "fusefss", "crypten"):
             self._check(_run(mode, SIM), f"{mode}/simulated")
 
     def test_online_dealer(self):
         self._check(_run("crypten", {"mpc.dealer": "online"}), "crypten/online")
         self._check(_run("fusefss", {"mpc.dealer": "online"}), "fusefss/online")
+        self._check(_run("spline", {"mpc.dealer": "online"}), "spline/online")
 
 
 def _strict_party():

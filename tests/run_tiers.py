@@ -45,6 +45,7 @@ CORE = {
     "regressions",
     "runtime",
     "security",
+    "spline",
 }
 MODELS = {
     "autograd",
@@ -119,6 +120,7 @@ RULES = [
     ("prix/profiling.py", {"profiling", "bundles"}),
     ("prix/ringprobe.py", {"integration"}),
     ("prix/security.py", {"runtime"}),
+    ("benchmarks/variants_ablation.py", {"spline", "numerics"}),
     ("benchmarks/*", {"process", "baselines"}),
     ("baselines/*", {"baselines"}),
     ("examples/*", {"glue_models", "moe", "prix", "regressions"}),

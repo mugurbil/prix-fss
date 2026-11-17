@@ -69,7 +69,7 @@ def _run(mode, dealer_mode):
 
 class TestMaskedWeights(unittest.TestCase):
     def test_online_dealer_never_sees_weights(self):
-        for mode in ("fusefss", "sigma"):
+        for mode in ("spline", "fusefss", "sigma"):
             r = _run(mode, "online")
             ref = _plain(r["xa"], r["ws"])
             for out in r["outs"]:
@@ -92,11 +92,14 @@ class TestMaskedWeights(unittest.TestCase):
                     )
 
     def test_simulated_and_online_dealers_agree(self):
-        a, b = _run("fusefss", "simulated"), _run("fusefss", "online")
-        np.testing.assert_allclose(a["outs"][0], b["outs"][0], atol=2e-2)
+        for mode in ("spline", "fusefss"):
+            a, b = _run(mode, "simulated"), _run(mode, "online")
+            np.testing.assert_allclose(
+                a["outs"][0], b["outs"][0], atol=2e-2, err_msg=mode
+            )
 
 
-def _fusefss_party():
+def _gate_key_party(kernel):
     from prix.dealer import SimulatedDealer
     from prix.dealer import get_dealer
     from prix.dealer import kernels
@@ -109,14 +112,14 @@ def _fusefss_party():
         simulated=isinstance(get_dealer(), SimulatedDealer),
         exp=np.asarray(x.exp().reconstruct()),
         gelu=np.asarray(x.gelu().reconstruct()),
-        fused=len(kernels._sim_fusefss_key_jit._prng_jit_cache) > 0,
+        fused=len(getattr(kernels, kernel)._prng_jit_cache) > 0,
     )
 
 
-class TestSimulatedFusefssKey(unittest.TestCase):
-    """Simulated FuseFSS DMPF keys come from one fused kernel."""
+class TestSimulatedGateKey(unittest.TestCase):
+    """Simulated spline and FuseFSS DMPF keys come from one fused kernel."""
 
-    def _run(self, dealer_mode):
+    def _run(self, mode, dealer_mode):
         with prix.cfg.temp_override(
             {
                 "mpc.dealer": dealer_mode,
@@ -124,21 +127,30 @@ class TestSimulatedFusefssKey(unittest.TestCase):
             }
         ):
             return prix.run(
-                _fusefss_party, world_size=2, mode="fusefss", timeout=600
+                _gate_key_party,
+                f"_sim_{mode}_key_jit",
+                world_size=2,
+                mode=mode,
+                timeout=600,
             )
 
     def test_preset_keeps_simulated_opt_in_and_matches_online(self):
         """`run(mode=...)` keeps the parent's simulated-dealer opt-in, its
-        FuseFSS keys use the fused kernel, and outputs match the online
+        gate keys use the fused kernel, and outputs match the online
         dealer's within fixed-point tolerance."""
-        sim, onl = self._run("simulated"), self._run("online")
-        self.assertEqual(sim["dealer"], "simulated")
-        self.assertTrue(sim["simulated"] and sim["fused"])
-        self.assertEqual(onl["dealer"], "online")
-        self.assertFalse(onl["simulated"])
-        np.testing.assert_allclose(sim["exp"], np.exp(sim["xa"]), atol=3e-2)
-        for k in ("exp", "gelu"):
-            np.testing.assert_allclose(sim[k], onl[k], atol=3e-2)
+        for mode in ("spline", "fusefss"):
+            with self.subTest(mode=mode):
+                sim = self._run(mode, "simulated")
+                onl = self._run(mode, "online")
+                self.assertEqual(sim["dealer"], "simulated")
+                self.assertTrue(sim["simulated"] and sim["fused"])
+                self.assertEqual(onl["dealer"], "online")
+                self.assertFalse(onl["simulated"])
+                np.testing.assert_allclose(
+                    sim["exp"], np.exp(sim["xa"]), atol=3e-2
+                )
+                for k in ("exp", "gelu"):
+                    np.testing.assert_allclose(sim[k], onl[k], atol=3e-2)
 
 
 class TestChunkedPrzs(unittest.TestCase):
@@ -456,6 +468,7 @@ class TestOfflineDealer(unittest.TestCase):
 
     def test_network_modes(self):
         for mode in (
+            "spline",
             "sigma",
             "crypten",
             "curl",

@@ -22,14 +22,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 PY=${PY:-.venv/bin/python}
 OUT=${OUT:-benchmarks/results}
-VARIANTS=${VARIANTS:-wave,sigma,fusefss,curl,shaft,poly}
+VARIANTS=${VARIANTS:-spline,wave,sigma,fusefss,curl,shaft,poly}
 PROFILES=${PROFILES:-local lan lan1g wan}
 REPEATS=${REPEATS:-10}
 MODELS=${MODELS:-bert_base,bert_base_16}
 PRG=${PRG:-"--fss-prg auto --prng auto"}
 EXTRA=${EXTRA:-}
 if [[ "${SMOKE:-0}" == "1" ]]; then
-  VARIANTS=${SMOKE_VARIANTS:-sigma}; PROFILES=${SMOKE_PROFILES:-local wan}; REPEATS=2; MODELS=bert_base_16
+  VARIANTS=${SMOKE_VARIANTS:-spline}; PROFILES=${SMOKE_PROFILES:-local wan}; REPEATS=2; MODELS=bert_base_16
   EXTRA="$EXTRA --ignore-load"
 fi
 mkdir -p "$OUT"

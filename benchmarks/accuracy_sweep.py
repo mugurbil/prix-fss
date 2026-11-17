@@ -25,7 +25,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_MODES = "fusefss,wave,sigma,curl,poly,shaft,crypten,puma"
+DEFAULT_MODES = "spline,fusefss,wave,sigma,curl,poly,shaft,crypten,puma"
 REPS = int(os.environ.get("REPS", "10"))
 rng = np.random.default_rng(0)
 
@@ -41,7 +41,7 @@ GRIDS = {
     "gelu": np.linspace(-6, 6, 241),
     "silu": np.linspace(-8, 8, 257),
     # Outlier activations and far-negative softmax logits (large attention
-    # masks): exposes LUT and DMPF gates' input-range limits.
+    # masks): exposes LUT and spline gates' input-range limits.
     "gelu(tail)": np.concatenate(
         [np.linspace(-300, -100, 101), np.linspace(100, 300, 101)]
     ),
@@ -70,7 +70,7 @@ PAPER_REPORTED_BOUNDS = {
     ("curl", "tanh"): {"median_abs": 0.01, "max_abs": 0.05},
     ("curl", "exp(neg)"): {"median_abs": 0.01, "max_abs": 0.05},
     ("curl", "softmax"): {"median_abs": 0.01, "max_abs": 0.05},
-    # SIGMA / FSS (PETS 2024): DPF/DCF LUTs
+    # SIGMA / FSS (PETS 2024): DPF/DCF splines & LUTs
     ("sigma", "gelu"): {"median_abs": 0.005, "max_abs": 0.03},
     ("sigma", "silu"): {"median_abs": 0.005, "max_abs": 0.03},
     ("sigma", "sigmoid"): {"median_abs": 0.005, "max_abs": 0.03},

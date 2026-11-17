@@ -22,6 +22,7 @@ if BENCH_DIR not in sys.path:
 import provenance  # noqa: E402
 
 MODE_ORDER = (
+    "spline",
     "fusefss",
     "wave",
     "sigma",
@@ -31,6 +32,7 @@ MODE_ORDER = (
     "crypten",
 )
 MODE_NAMES = {
+    "spline": "PriX spline",
     "fusefss": "FuseFSS",
     "wave": "Wave",
     "sigma": "SIGMA",
