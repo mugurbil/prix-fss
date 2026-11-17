@@ -796,11 +796,14 @@ class Embedding(Module):
     static-weight linear correlations) embedding tables.
     """
 
+    _MAX_CACHED_PUBLIC_ELEMS = 1 << 26  # cache int64 table up to 512 MiB
+
     def __init__(self, vocab_size, embed_dim, method=None):
         super().__init__()
         self.vocab_size = vocab_size
         self.embed_dim = embed_dim
         self.method = method
+        object.__setattr__(self, "_enc_cache", None)
         w = (
             jax.random.normal(
                 _next_init_key(), (vocab_size, embed_dim), dtype=jnp.float32
@@ -809,10 +812,39 @@ class Embedding(Module):
         )
         self.register_parameter("weight", w)
 
+    def _encoded_public_weight(self, x_device):
+        w = self.weight
+        if (
+            not isinstance(w, jax.Array)
+            or isinstance(w, jax.core.Tracer)
+            or w.size > self._MAX_CACHED_PUBLIC_ELEMS
+        ):
+            return None
+        prec = int(prix.cfg.encoder.precision_bits)
+        rep_dev = prix.encoder.replicated_device(x_device)
+        cache = self.__dict__.get("_enc_cache")
+        if (
+            cache is not None
+            and cache[0] is w
+            and cache[1] == prec
+            and cache[2] == rep_dev
+        ):
+            return cache[3]
+        enc = prix.encoder.encode(w, precision=prec, device=rep_dev)
+        object.__setattr__(self, "_enc_cache", (w, prec, rep_dev, enc))
+        return enc
+
     def forward(self, x):
         """Looks up embeddings for indices `x`."""
         if isinstance(x, prix.Array):
-            return x.evaluate_embed(self.weight, method=self.method)
+            enc_w = (
+                None
+                if isinstance(self.weight, prix.Array)
+                else self._encoded_public_weight(x.device)
+            )
+            return x.evaluate_embed(
+                self.weight, method=self.method, _encoded_table=enc_w
+            )
         return self.weight[jnp.asarray(x, dtype=jnp.int64)]
 
 

@@ -119,6 +119,7 @@ static inline __m128i _mm_set_epi64x(long long hi, long long lo) {
     return vreinterpretq_u8_u64(vld1q_u64(v));
 }
 static inline __m128i _mm_xor_si128(__m128i a, __m128i b) { return veorq_u8(a, b); }
+static inline __m128i _mm_and_si128(__m128i a, __m128i b) { return vandq_u8(a, b); }
 static inline void _mm_storeu_si128(__m128i* dst, __m128i v) { vst1q_u8((uint8_t*)dst, v); }
 static inline __m128i _mm_aesenc_si128(__m128i b, __m128i k) {
     return veorq_u8(vaesmcq_u8(vaeseq_u8(b, vdupq_n_u8(0))), k);
@@ -553,6 +554,39 @@ void prix_aes128_prg4(const uint64_t* seed, uint64_t* sL_out, uint64_t* tL_out, 
     }
 }
 
+static inline void dpf_gen_step4(const uint64_t a[4], uint64_t s_lo[8], uint64_t s_hi[8], uint64_t t[8],
+                                 uint64_t* cw_lvl, size_t j0, size_t n, int shift, const __m128i rkL[11],
+                                 const __m128i rkR[11]) {
+    __m128i x[8], yL[8], yR[8];
+    for (int v = 0; v < 8; ++v) x[v] = _mm_set_epi64x((long long)s_hi[v], (long long)s_lo[v]);
+    aes128_mmo8_same_key(x, rkL, yL);
+    aes128_mmo8_same_key(x, rkR, yR);
+    for (int u = 0; u < 4; ++u) {
+        const int p = 2 * u, q = 2 * u + 1;
+        uint64_t ai = (a[u] >> shift) & 1ULL;
+        uint64_t r0L_lo = lo64(yL[p]), r0L_hi = hi64(yL[p]), r0R_lo = lo64(yR[p]), r0R_hi = hi64(yR[p]);
+        uint64_t r1L_lo = lo64(yL[q]), r1L_hi = hi64(yL[q]), r1R_lo = lo64(yR[q]), r1R_hi = hi64(yR[q]);
+        uint64_t t0L = r0L_lo & 1ULL, t0R = r0R_lo & 1ULL, t1L = r1L_lo & 1ULL, t1R = r1R_lo & 1ULL;
+        // lose branch = L if alpha_i == 1 else R
+        uint64_t s_cw_lo = sel64(ai, r0L_lo ^ r1L_lo, r0R_lo ^ r1R_lo) & ~3ULL;
+        uint64_t s_cw_hi = sel64(ai, r0L_hi ^ r1L_hi, r0R_hi ^ r1R_hi);
+        uint64_t t_cw_L = t0L ^ t1L ^ ai ^ 1ULL;
+        uint64_t t_cw_R = t0R ^ t1R ^ ai;
+        if (j0 + u < n) {
+            cw_lvl[j0 + u] = s_cw_lo | t_cw_L | (t_cw_R << 1);
+            cw_lvl[n + j0 + u] = s_cw_hi;
+        }
+        uint64_t t_cw_keep = sel64(ai, t_cw_R, t_cw_L);
+        uint64_t m0 = 0ULL - t[p], m1 = 0ULL - t[q];
+        s_lo[p] = (sel64(ai, r0R_lo, r0L_lo) & ~3ULL) ^ (s_cw_lo & m0);
+        s_hi[p] = sel64(ai, r0R_hi, r0L_hi) ^ (s_cw_hi & m0);
+        s_lo[q] = (sel64(ai, r1R_lo, r1L_lo) & ~3ULL) ^ (s_cw_lo & m1);
+        s_hi[q] = sel64(ai, r1R_hi, r1L_hi) ^ (s_cw_hi & m1);
+        t[p] = sel64(ai, t0R, t0L) ^ (t[p] & t_cw_keep);
+        t[q] = sel64(ai, t1R, t1L) ^ (t[q] & t_cw_keep);
+    }
+}
+
 // DPF key generation for 1{x < alpha} (nbits levels), 4 elements = 8 seeds per iteration.
 int prix_aes128_dpf_gen(const uint64_t* alpha, const uint64_t* k0_in, const uint64_t* k1_in, uint64_t* cw_out,
                         size_t n, int nbits) {
@@ -579,36 +613,7 @@ int prix_aes128_dpf_gen(const uint64_t* alpha, const uint64_t* k0_in, const uint
             t[2 * u + 1] = 1ULL;
         }
         for (int lvl = 0; lvl < nbits; ++lvl) {
-            int shift = nbits - 1 - lvl;
-            __m128i x[8], yL[8], yR[8];
-            for (int v = 0; v < 8; ++v) x[v] = _mm_set_epi64x((long long)s_hi[v], (long long)s_lo[v]);
-            aes128_mmo8_same_key(x, rkL, yL);
-            aes128_mmo8_same_key(x, rkR, yR);
-            uint64_t* cw_lvl = cw_out + (size_t)lvl * 2 * n;
-            for (int u = 0; u < 4; ++u) {
-                const int p = 2 * u, q = 2 * u + 1;
-                uint64_t ai = (a[u] >> shift) & 1ULL;
-                uint64_t r0L_lo = lo64(yL[p]), r0L_hi = hi64(yL[p]), r0R_lo = lo64(yR[p]), r0R_hi = hi64(yR[p]);
-                uint64_t r1L_lo = lo64(yL[q]), r1L_hi = hi64(yL[q]), r1R_lo = lo64(yR[q]), r1R_hi = hi64(yR[q]);
-                uint64_t t0L = r0L_lo & 1ULL, t0R = r0R_lo & 1ULL, t1L = r1L_lo & 1ULL, t1R = r1R_lo & 1ULL;
-                // lose branch = L if alpha_i == 1 else R
-                uint64_t s_cw_lo = sel64(ai, r0L_lo ^ r1L_lo, r0R_lo ^ r1R_lo) & ~3ULL;
-                uint64_t s_cw_hi = sel64(ai, r0L_hi ^ r1L_hi, r0R_hi ^ r1R_hi);
-                uint64_t t_cw_L = t0L ^ t1L ^ ai ^ 1ULL;
-                uint64_t t_cw_R = t0R ^ t1R ^ ai;
-                if (j0 + u < n) {
-                    cw_lvl[j0 + u] = s_cw_lo | t_cw_L | (t_cw_R << 1);
-                    cw_lvl[n + j0 + u] = s_cw_hi;
-                }
-                uint64_t t_cw_keep = sel64(ai, t_cw_R, t_cw_L);
-                uint64_t m0 = 0ULL - t[p], m1 = 0ULL - t[q];
-                s_lo[p] = (sel64(ai, r0R_lo, r0L_lo) & ~3ULL) ^ (s_cw_lo & m0);
-                s_hi[p] = sel64(ai, r0R_hi, r0L_hi) ^ (s_cw_hi & m0);
-                s_lo[q] = (sel64(ai, r1R_lo, r1L_lo) & ~3ULL) ^ (s_cw_lo & m1);
-                s_hi[q] = sel64(ai, r1R_hi, r1L_hi) ^ (s_cw_hi & m1);
-                t[p] = sel64(ai, t0R, t0L) ^ (t[p] & t_cw_keep);
-                t[q] = sel64(ai, t1R, t1L) ^ (t[q] & t_cw_keep);
-            }
+            dpf_gen_step4(a, s_lo, s_hi, t, cw_out + (size_t)lvl * 2 * n, j0, n, nbits - 1 - lvl, rkL, rkR);
         }
     }
     return 0;
@@ -706,35 +711,7 @@ int prix_aes128_dpf_gen_et(const uint64_t* alpha, const uint64_t* k0_in, const u
             t[2 * u + 1] = 1ULL;
         }
         for (int lvl = 0; lvl < d; ++lvl) {
-            int shift = nbits - 1 - lvl;
-            __m128i x[8], yL[8], yR[8];
-            for (int v = 0; v < 8; ++v) x[v] = _mm_set_epi64x((long long)s_hi[v], (long long)s_lo[v]);
-            aes128_mmo8_same_key(x, rkL, yL);
-            aes128_mmo8_same_key(x, rkR, yR);
-            uint64_t* cw_lvl = cw_out + (size_t)lvl * 2 * n;
-            for (int u = 0; u < 4; ++u) {
-                const int p = 2 * u, q = 2 * u + 1;
-                uint64_t ai = (a[u] >> shift) & 1ULL;
-                uint64_t r0L_lo = lo64(yL[p]), r0L_hi = hi64(yL[p]), r0R_lo = lo64(yR[p]), r0R_hi = hi64(yR[p]);
-                uint64_t r1L_lo = lo64(yL[q]), r1L_hi = hi64(yL[q]), r1R_lo = lo64(yR[q]), r1R_hi = hi64(yR[q]);
-                uint64_t t0L = r0L_lo & 1ULL, t0R = r0R_lo & 1ULL, t1L = r1L_lo & 1ULL, t1R = r1R_lo & 1ULL;
-                uint64_t s_cw_lo = sel64(ai, r0L_lo ^ r1L_lo, r0R_lo ^ r1R_lo) & ~3ULL;
-                uint64_t s_cw_hi = sel64(ai, r0L_hi ^ r1L_hi, r0R_hi ^ r1R_hi);
-                uint64_t t_cw_L = t0L ^ t1L ^ ai ^ 1ULL;
-                uint64_t t_cw_R = t0R ^ t1R ^ ai;
-                if (j0 + u < n) {
-                    cw_lvl[j0 + u] = s_cw_lo | t_cw_L | (t_cw_R << 1);
-                    cw_lvl[n + j0 + u] = s_cw_hi;
-                }
-                uint64_t t_cw_keep = sel64(ai, t_cw_R, t_cw_L);
-                uint64_t m0 = 0ULL - t[p], m1 = 0ULL - t[q];
-                s_lo[p] = (sel64(ai, r0R_lo, r0L_lo) & ~3ULL) ^ (s_cw_lo & m0);
-                s_hi[p] = sel64(ai, r0R_hi, r0L_hi) ^ (s_cw_hi & m0);
-                s_lo[q] = (sel64(ai, r1R_lo, r1L_lo) & ~3ULL) ^ (s_cw_lo & m1);
-                s_hi[q] = sel64(ai, r1R_hi, r1L_hi) ^ (s_cw_hi & m1);
-                t[p] = sel64(ai, t0R, t0L) ^ (t[p] & t_cw_keep);
-                t[q] = sel64(ai, t1R, t1L) ^ (t[q] & t_cw_keep);
-            }
+            dpf_gen_step4(a, s_lo, s_hi, t, cw_out + (size_t)lvl * 2 * n, j0, n, nbits - 1 - lvl, rkL, rkR);
         }
         // Leaf level d: expand s^(d) with rkV into 128-bit leaf PRG and mask with 128-bit CDF step.
         __m128i x_leaf[8], yV[8];
@@ -979,6 +956,106 @@ int prix_aes128_dcf_eval_arith(const uint64_t* x, const uint64_t* s_init, const 
     return 0;
 }
 
+// Expand top `J` DPF tree levels in-place from 1 root into `2^J` leaves `(tree_s, tree_t)`.
+static inline void dpf_expand_full_tree(uint64_t s0_lo, uint64_t s0_hi, uint8_t t_init,
+                                        const uint64_t* cw_lo_local, const uint64_t* cw_hi_local, int J,
+                                        const __m128i rkL[11], const __m128i rkR[11], __m128i* tree_s,
+                                        uint8_t* tree_t) {
+    tree_s[0] = _mm_set_epi64x((long long)s0_hi, (long long)(s0_lo & ~3ULL));
+    tree_t[0] = t_init;
+    const __m128i mask_vec = _mm_set_epi64x(-1LL, (long long)(~3ULL));
+
+    for (int lvl = 0; lvl < J; ++lvl) {
+        size_t width = (size_t)1ULL << lvl;
+        uint64_t cw_lo = cw_lo_local[lvl];
+        uint64_t cw_hi = cw_hi_local[lvl];
+        __m128i cw_vec = _mm_set_epi64x((long long)cw_hi, (long long)(cw_lo & ~3ULL));
+        uint8_t t_cw_L = (uint8_t)(cw_lo & 1ULL);
+        uint8_t t_cw_R = (uint8_t)((cw_lo >> 1) & 1ULL);
+
+        if (lvl >= 5) {
+            for (ptrdiff_t b = (ptrdiff_t)(width >> 5) - 1; b >= 0; --b) {
+                size_t m0 = (size_t)b * 32;
+                __m128i x[32], yL[32], yR[32];
+                uint8_t t_in[32];
+                for (int u = 0; u < 32; ++u) {
+                    x[u] = tree_s[m0 + (size_t)u];
+                    t_in[u] = tree_t[m0 + (size_t)u];
+                }
+                aes128_mmo_batch(x, 32, rkL, yL);
+                aes128_mmo_batch(x, 32, rkR, yR);
+                for (int u = 0; u < 32; ++u) {
+                    uint8_t tL = (uint8_t)(lo64(yL[u]) & 1ULL);
+                    uint8_t tR = (uint8_t)(lo64(yR[u]) & 1ULL);
+                    __m128i sL = _mm_and_si128(yL[u], mask_vec);
+                    __m128i sR = _mm_and_si128(yR[u], mask_vec);
+                    if (t_in[u]) {
+                        sL = _mm_xor_si128(sL, cw_vec);
+                        sR = _mm_xor_si128(sR, cw_vec);
+                        tL ^= t_cw_L;
+                        tR ^= t_cw_R;
+                    }
+                    size_t dst = 2 * (m0 + (size_t)u);
+                    tree_s[dst] = sL;
+                    tree_s[dst + 1] = sR;
+                    tree_t[dst] = tL;
+                    tree_t[dst + 1] = tR;
+                }
+            }
+        } else if (lvl >= 3) {
+            for (ptrdiff_t b = (ptrdiff_t)(width >> 3) - 1; b >= 0; --b) {
+                size_t m0 = (size_t)b * 8;
+                __m128i x[8], yL[8], yR[8];
+                uint8_t t_in[8];
+                for (int u = 0; u < 8; ++u) {
+                    x[u] = tree_s[m0 + (size_t)u];
+                    t_in[u] = tree_t[m0 + (size_t)u];
+                }
+                aes128_mmo8_same_key(x, rkL, yL);
+                aes128_mmo8_same_key(x, rkR, yR);
+                for (int u = 0; u < 8; ++u) {
+                    uint8_t tL = (uint8_t)(lo64(yL[u]) & 1ULL);
+                    uint8_t tR = (uint8_t)(lo64(yR[u]) & 1ULL);
+                    __m128i sL = _mm_and_si128(yL[u], mask_vec);
+                    __m128i sR = _mm_and_si128(yR[u], mask_vec);
+                    if (t_in[u]) {
+                        sL = _mm_xor_si128(sL, cw_vec);
+                        sR = _mm_xor_si128(sR, cw_vec);
+                        tL ^= t_cw_L;
+                        tR ^= t_cw_R;
+                    }
+                    size_t dst = 2 * (m0 + (size_t)u);
+                    tree_s[dst] = sL;
+                    tree_s[dst + 1] = sR;
+                    tree_t[dst] = tL;
+                    tree_t[dst + 1] = tR;
+                }
+            }
+        } else {
+            for (ptrdiff_t m = (ptrdiff_t)width - 1; m >= 0; --m) {
+                __m128i s_in = tree_s[m];
+                uint8_t t_in = tree_t[m];
+                __m128i yL, yR;
+                aes128_mmo2(s_in, rkL, rkR, &yL, &yR);
+                uint8_t tL = (uint8_t)(lo64(yL) & 1ULL);
+                uint8_t tR = (uint8_t)(lo64(yR) & 1ULL);
+                yL = _mm_and_si128(yL, mask_vec);
+                yR = _mm_and_si128(yR, mask_vec);
+                if (t_in) {
+                    yL = _mm_xor_si128(yL, cw_vec);
+                    yR = _mm_xor_si128(yR, cw_vec);
+                    tL ^= t_cw_L;
+                    tR ^= t_cw_R;
+                }
+                tree_s[2 * m] = yL;
+                tree_s[2 * m + 1] = yR;
+                tree_t[2 * m] = tL;
+                tree_t[2 * m + 1] = tR;
+            }
+        }
+    }
+}
+
 int prix_aes128_grotto_parities(const uint64_t* x_J, const uint64_t* z_lo, const uint64_t* s_init,
                                 const uint64_t* cw_all, void* out_buf, size_t n_elems, int party_id, int J,
                                 int j_depth, int out_is_u8) {
@@ -1025,42 +1102,8 @@ int prix_aes128_grotto_parities(const uint64_t* x_J, const uint64_t* z_lo, const
                 cw_hi_local[lvl] = cw_lvl[n_elems + j];
             }
 
-            tree_s[0] = _mm_set_epi64x((long long)s0_hi_in[j], (long long)(s0_lo_in[j] & ~3ULL));
-            tree_t[0] = (uint8_t)t_init;
-
-            // Top J levels: full binary tree expansion in cache
-            for (int lvl = 0; lvl < J; ++lvl) {
-                size_t width = (size_t)1ULL << lvl;
-                uint64_t cw_lo = cw_lo_local[lvl];
-                uint64_t cw_hi = cw_hi_local[lvl];
-                __m128i cw_vec = _mm_set_epi64x((long long)cw_hi, (long long)(cw_lo & ~3ULL));
-                uint8_t t_cw_L = (uint8_t)(cw_lo & 1ULL);
-                uint8_t t_cw_R = (uint8_t)((cw_lo >> 1) & 1ULL);
-
-                // Expand backwards from m = width - 1 down to 0 in-place
-                for (ptrdiff_t m = (ptrdiff_t)width - 1; m >= 0; --m) {
-                    __m128i s_in = tree_s[m];
-                    uint8_t t_in = tree_t[m];
-                    __m128i yL, yR;
-                    aes128_mmo2(s_in, rkL, rkR, &yL, &yR);
-
-                    uint8_t tL = (uint8_t)(_mm_cvtsi128_si64(yL) & 1LL);
-                    uint8_t tR = (uint8_t)(_mm_cvtsi128_si64(yR) & 1LL);
-                    __m128i mask_vec = _mm_set_epi64x(-1LL, (long long)(~3ULL));
-                    yL = _mm_and_si128(yL, mask_vec);
-                    yR = _mm_and_si128(yR, mask_vec);
-                    if (t_in) {
-                        yL = _mm_xor_si128(yL, cw_vec);
-                        yR = _mm_xor_si128(yR, cw_vec);
-                        tL ^= t_cw_L;
-                        tR ^= t_cw_R;
-                    }
-                    tree_s[2 * m] = yL;
-                    tree_s[2 * m + 1] = yR;
-                    tree_t[2 * m] = tL;
-                    tree_t[2 * m + 1] = tR;
-                }
-            }
+            dpf_expand_full_tree(s0_lo_in[j], s0_hi_in[j], (uint8_t)t_init, cw_lo_local, cw_hi_local, J, rkL,
+                                 rkR, tree_s, tree_t);
 
             if (j_depth > 0) {
                 for (size_t m = 0; m < two_J; ++m) {
@@ -1085,7 +1128,7 @@ int prix_aes128_grotto_parities(const uint64_t* x_J, const uint64_t* z_lo, const
                         aes128_mmo8_same_key(&tree_s[m], rk, ys);
                         for (int u = 0; u < 8; ++u) {
                             uint8_t t_cur = tree_t[m + u];
-                            uint8_t t_nr = (uint8_t)(_mm_cvtsi128_si64(ys[u]) & 1LL);
+                            uint8_t t_nr = (uint8_t)(lo64(ys[u]) & 1ULL);
                             __m128i s_next = _mm_and_si128(ys[u], clear_low2);
                             if (t_cur) s_next = _mm_xor_si128(s_next, cw_vec);
                             uint8_t t_next = t_nr ^ (t_cur & t_cw);
@@ -1100,7 +1143,7 @@ int prix_aes128_grotto_parities(const uint64_t* x_J, const uint64_t* z_lo, const
                                              &ys[1], &ys[2], &ys[3]);
                         for (int u = 0; u < 4; ++u) {
                             uint8_t t_cur = tree_t[m + u];
-                            uint8_t t_nr = (uint8_t)(_mm_cvtsi128_si64(ys[u]) & 1LL);
+                            uint8_t t_nr = (uint8_t)(lo64(ys[u]) & 1ULL);
                             __m128i s_next = _mm_and_si128(ys[u], clear_low2);
                             if (t_cur) s_next = _mm_xor_si128(s_next, cw_vec);
                             uint8_t t_next = t_nr ^ (t_cur & t_cw);
@@ -1112,7 +1155,7 @@ int prix_aes128_grotto_parities(const uint64_t* x_J, const uint64_t* z_lo, const
                     for (; m < two_J; ++m) {
                         uint8_t t_cur = tree_t[m];
                         __m128i y = aes128_mmo(tree_s[m], rk);
-                        uint8_t t_nr = (uint8_t)(_mm_cvtsi128_si64(y) & 1LL);
+                        uint8_t t_nr = (uint8_t)(lo64(y) & 1ULL);
                         __m128i s_next = _mm_and_si128(y, clear_low2);
                         if (t_cur) s_next = _mm_xor_si128(s_next, cw_vec);
                         uint8_t t_next = t_nr ^ (t_cur & t_cw);
@@ -1751,35 +1794,7 @@ int prix_aes128_dpf_one_hot_gen(const uint64_t* alpha, const uint64_t* k0_in, co
             t[2 * u + 1] = 1ULL;
         }
         for (int lvl = 0; lvl < nbits; ++lvl) {
-            int shift = nbits - 1 - lvl;
-            __m128i x[8], yL[8], yR[8];
-            for (int v = 0; v < 8; ++v) x[v] = _mm_set_epi64x((long long)s_hi[v], (long long)s_lo[v]);
-            aes128_mmo8_same_key(x, rkL, yL);
-            aes128_mmo8_same_key(x, rkR, yR);
-            uint64_t* cw_lvl = cw_out + (size_t)lvl * 2 * n;
-            for (int u = 0; u < 4; ++u) {
-                const int p = 2 * u, q = 2 * u + 1;
-                uint64_t ai = (a[u] >> shift) & 1ULL;
-                uint64_t r0L_lo = lo64(yL[p]), r0L_hi = hi64(yL[p]), r0R_lo = lo64(yR[p]), r0R_hi = hi64(yR[p]);
-                uint64_t r1L_lo = lo64(yL[q]), r1L_hi = hi64(yL[q]), r1R_lo = lo64(yR[q]), r1R_hi = hi64(yR[q]);
-                uint64_t t0L = r0L_lo & 1ULL, t0R = r0R_lo & 1ULL, t1L = r1L_lo & 1ULL, t1R = r1R_lo & 1ULL;
-                uint64_t s_cw_lo = sel64(ai, r0L_lo ^ r1L_lo, r0R_lo ^ r1R_lo) & ~3ULL;
-                uint64_t s_cw_hi = sel64(ai, r0L_hi ^ r1L_hi, r0R_hi ^ r1R_hi);
-                uint64_t t_cw_L = t0L ^ t1L ^ ai ^ 1ULL;
-                uint64_t t_cw_R = t0R ^ t1R ^ ai;
-                if (j0 + u < n) {
-                    cw_lvl[j0 + u] = s_cw_lo | t_cw_L | (t_cw_R << 1);
-                    cw_lvl[n + j0 + u] = s_cw_hi;
-                }
-                uint64_t t_cw_keep = sel64(ai, t_cw_R, t_cw_L);
-                uint64_t m0 = 0ULL - t[p], m1 = 0ULL - t[q];
-                s_lo[p] = (sel64(ai, r0R_lo, r0L_lo) & ~3ULL) ^ (s_cw_lo & m0);
-                s_hi[p] = sel64(ai, r0R_hi, r0L_hi) ^ (s_cw_hi & m0);
-                s_lo[q] = (sel64(ai, r1R_lo, r1L_lo) & ~3ULL) ^ (s_cw_lo & m1);
-                s_hi[q] = sel64(ai, r1R_hi, r1L_hi) ^ (s_cw_hi & m1);
-                t[p] = sel64(ai, t0R, t0L) ^ (t[p] & t_cw_keep);
-                t[q] = sel64(ai, t1R, t1L) ^ (t[q] & t_cw_keep);
-            }
+            dpf_gen_step4(a, s_lo, s_hi, t, cw_out + (size_t)lvl * 2 * n, j0, n, nbits - 1 - lvl, rkL, rkR);
         }
         for (int u = 0; u < 4; ++u) {
             if (j0 + u < n) {
@@ -1837,70 +1852,8 @@ int prix_aes128_dpf_one_hot_eval(const uint64_t* x_J, const uint64_t* s_init, co
                 cw_hi_local[lvl] = cw_lvl[n_elems + j];
             }
 
-            tree_s[0] = _mm_set_epi64x((long long)s0_hi_in[j], (long long)(s0_lo_in[j] & ~3ULL));
-            tree_t[0] = t_init;
-            const __m128i mask_vec = _mm_set_epi64x(-1LL, (long long)(~3ULL));
-
-            for (int lvl = 0; lvl < J; ++lvl) {
-                size_t width = (size_t)1ULL << lvl;
-                uint64_t cw_lo = cw_lo_local[lvl];
-                uint64_t cw_hi = cw_hi_local[lvl];
-                __m128i cw_vec = _mm_set_epi64x((long long)cw_hi, (long long)(cw_lo & ~3ULL));
-                uint8_t t_cw_L = (uint8_t)(cw_lo & 1ULL);
-                uint8_t t_cw_R = (uint8_t)((cw_lo >> 1) & 1ULL);
-
-                if (lvl >= 3) {
-                    for (ptrdiff_t b = (ptrdiff_t)(width >> 3) - 1; b >= 0; --b) {
-                        size_t m0 = (size_t)b * 8;
-                        __m128i x[8], yL[8], yR[8];
-                        uint8_t t_in[8];
-                        for (int u = 0; u < 8; ++u) {
-                            x[u] = tree_s[m0 + (size_t)u];
-                            t_in[u] = tree_t[m0 + (size_t)u];
-                        }
-                        aes128_mmo8_same_key(x, rkL, yL);
-                        aes128_mmo8_same_key(x, rkR, yR);
-                        for (int u = 0; u < 8; ++u) {
-                            uint8_t tL = (uint8_t)(lo64(yL[u]) & 1ULL);
-                            uint8_t tR = (uint8_t)(lo64(yR[u]) & 1ULL);
-                            __m128i sL = _mm_and_si128(yL[u], mask_vec);
-                            __m128i sR = _mm_and_si128(yR[u], mask_vec);
-                            if (t_in[u]) {
-                                sL = _mm_xor_si128(sL, cw_vec);
-                                sR = _mm_xor_si128(sR, cw_vec);
-                                tL ^= t_cw_L;
-                                tR ^= t_cw_R;
-                            }
-                            size_t dst = 2 * (m0 + (size_t)u);
-                            tree_s[dst] = sL;
-                            tree_s[dst + 1] = sR;
-                            tree_t[dst] = tL;
-                            tree_t[dst + 1] = tR;
-                        }
-                    }
-                } else {
-                    for (ptrdiff_t m = (ptrdiff_t)width - 1; m >= 0; --m) {
-                        __m128i s_in = tree_s[m];
-                        uint8_t t_in = tree_t[m];
-                        __m128i yL, yR;
-                        aes128_mmo2(s_in, rkL, rkR, &yL, &yR);
-                        uint8_t tL = (uint8_t)(lo64(yL) & 1ULL);
-                        uint8_t tR = (uint8_t)(lo64(yR) & 1ULL);
-                        yL = _mm_and_si128(yL, mask_vec);
-                        yR = _mm_and_si128(yR, mask_vec);
-                        if (t_in) {
-                            yL = _mm_xor_si128(yL, cw_vec);
-                            yR = _mm_xor_si128(yR, cw_vec);
-                            tL ^= t_cw_L;
-                            tR ^= t_cw_R;
-                        }
-                        tree_s[2 * m] = yL;
-                        tree_s[2 * m + 1] = yR;
-                        tree_t[2 * m] = tL;
-                        tree_t[2 * m + 1] = tR;
-                    }
-                }
-            }
+            dpf_expand_full_tree(s0_lo_in[j], s0_hi_in[j], t_init, cw_lo_local, cw_hi_local, J, rkL, rkR, tree_s,
+                                 tree_t);
 
             size_t xj = (size_t)(x_J[j] & mask_J);
             uint64_t g_u = (uint64_t)g_cw[j];

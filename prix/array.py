@@ -1163,7 +1163,7 @@ class Array(TensorOpsMixin):
             result.precision = out.precision
         return result
 
-    def evaluate_embed(self, embed, method=None):
+    def evaluate_embed(self, embed, method=None, *, _encoded_table=None):
         """Evaluate an embedding table lookup at secret-shared indices `self`.
 
         Args:
@@ -1173,7 +1173,9 @@ class Array(TensorOpsMixin):
                 when 2-party FSS is active and `"arithmetic"` otherwise; or
                 explicit `"fss"` / `"arithmetic"`).
         """
-        return _evaluate_embed(self, embed, method=method)
+        return _evaluate_embed(
+            self, embed, method=method, encoded_table=_encoded_table
+        )
 
     def shuffle(self):
         """Randomly shuffle `self` along axis 0 with inverse permutation."""

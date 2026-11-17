@@ -281,6 +281,15 @@ stage_dealer() {
   "$PY" benchmarks/benchmark_dealer.py --net local,lan,wan $PRG_FLAGS --out "$OUT/dealer_cpu_${CPU}.json"
 }
 
+stage_embedding() {
+  if [[ "$SMOKE" == "1" ]]; then
+    "$PY" benchmarks/benchmark_embedding.py --models tiny --seq-lens 1,8 --repeats 1 $PRG_FLAGS $LOADF \
+      --out "$OUT/embedding_cpu_${CPU}.json"
+    return
+  fi
+  "$PY" benchmarks/benchmark_embedding.py $PRG_FLAGS $LOADF --out "$OUT/embedding_cpu_${CPU}.json"
+}
+
 stage_crypten() {
   local croot="${CRYPTEN_ROOT:-}"
   if [[ -z "$croot" && -d "$ROOT/../curl" ]]; then

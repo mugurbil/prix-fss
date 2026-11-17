@@ -22,12 +22,11 @@ from prix.fss.primitives import _aes128_dpf_eval_lt_jax
 from prix.fss.primitives import _bit_at_u32
 from prix.fss.primitives import _chacha_block
 from prix.fss.primitives import _chacha_rounds
-from prix.fss.primitives import _cw_pack
+from prix.fss.primitives import _dpf_gen_tree_xla
 from prix.fss.primitives import _fss_jit
 from prix.fss.primitives import _lane_select
 from prix.fss.primitives import _lanes
 from prix.fss.primitives import _pack_bits_1d_jit
-from prix.fss.primitives import _prg2
 from prix.fss.primitives import _smask
 from prix.fss.primitives import _u64
 from prix.fss.primitives import _u64_to_u32_pair
@@ -59,52 +58,11 @@ def _dpf_gen_xla_jit(
     nbits_i32: jnp.ndarray,
     use_et: bool,
 ):
-    s0 = _smask(k0_0, True)
-    s1 = _smask(k1_0, True)
-    t0 = jnp.zeros_like(alpha)
-    t1 = jnp.ones_like(alpha)
     nb = jnp.asarray(nbits_i32, dtype=jnp.int32)
-    cw_buf = jnp.zeros((_MAX_DPF_GEN_BITS, 2) + alpha.shape, dtype=jnp.uint64)
-
-    def body(i, carry):
-        s0, t0, s1, t1, cw_buf = carry
-        shift = jnp.minimum(
-            (nb - jnp.int32(1) - i).astype(jnp.uint64), jnp.uint64(63)
-        )
-        alpha_i = (alpha >> shift) & jnp.uint64(1)
-        s01 = jnp.stack([s0, s1], axis=1)
-        sL, tL, sR, tR = _prg2(s01, True)
-        s0L, s1L = sL[:, 0], sL[:, 1]
-        s0R, s1R = sR[:, 0], sR[:, 1]
-        t0L, t1L = tL[0], tL[1]
-        t0R, t1R = tR[0], tR[1]
-
-        go_right = alpha_i == jnp.uint64(1)
-        s_lose_0 = jnp.where(go_right, s0L, s0R)
-        s_lose_1 = jnp.where(go_right, s1L, s1R)
-        s_cw = s_lose_0 ^ s_lose_1
-
-        t_cw_L = t0L ^ t1L ^ alpha_i ^ jnp.uint64(1)
-        t_cw_R = t0R ^ t1R ^ alpha_i
-        cw_packed = _cw_pack(s_cw, t_cw_L, t_cw_R, True)
-
-        s0_keep = jnp.where(go_right, s0R, s0L)
-        s1_keep = jnp.where(go_right, s1R, s1L)
-        t0_keep = jnp.where(go_right, t0R, t0L)
-        t1_keep = jnp.where(go_right, t1R, t1L)
-        t_cw_keep = jnp.where(go_right, t_cw_R, t_cw_L)
-
-        s0_next = s0_keep ^ jnp.where(t0 == jnp.uint64(1), s_cw, jnp.uint64(0))
-        s1_next = s1_keep ^ jnp.where(t1 == jnp.uint64(1), s_cw, jnp.uint64(0))
-        t0_next = t0_keep ^ (t0 & t_cw_keep)
-        t1_next = t1_keep ^ (t1 & t_cw_keep)
-        cw_buf = cw_buf.at[i].set(cw_packed)
-        return s0_next, t0_next, s1_next, t1_next, cw_buf
-
     if use_et:
         tree_steps = nb - jnp.int32(7)
-        s0_d, _, s1_d, _, cw_buf = jax.lax.fori_loop(
-            jnp.int32(0), tree_steps, body, (s0, t0, s1, t1, cw_buf)
+        s0_d, _, s1_d, _, cw_buf = _dpf_gen_tree_xla(
+            alpha, k0_0, k1_0, nb, tree_steps, _MAX_DPF_GEN_BITS
         )
         s_d01 = jnp.stack([_smask(s0_d, True), _smask(s1_d, True)], axis=1)
         w01 = jax.lax.optimization_barrier(
@@ -142,8 +100,8 @@ def _dpf_gen_xla_jit(
         )
         return cw_buf.at[tree_steps].set(cw_leaf)
 
-    _, _, _, _, cw_buf = jax.lax.fori_loop(
-        jnp.int32(0), nb, body, (s0, t0, s1, t1, cw_buf)
+    _, _, _, _, cw_buf = _dpf_gen_tree_xla(
+        alpha, k0_0, k1_0, nb, nb, _MAX_DPF_GEN_BITS
     )
     return cw_buf
 

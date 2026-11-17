@@ -2418,7 +2418,7 @@ def test_curl_preset_matches_upstream_paper_config():
     assert merged["functions"]["reciprocal"]["bior_size_bits"] == 7
     assert merged["functions"]["inv_sqrt"]["lut_max_bits"] == 1
     assert merged["functions"]["gelu"]["lut_max_bits"] == 2
-    assert merged["mpc"]["masked_weights"] is False
+    assert merged["mpc"]["masked_weights"] is True
 
     upstream_path = os.path.abspath(
         os.path.join(ROOT, "..", "curl", "configs", "default.yaml")
@@ -4070,3 +4070,86 @@ def test_run_studies_trimmed_stages_and_gpu_flags():
     mdev_fn = re.search(r"^stage_multidevice\(\) \{.*?^\}", src, re.M | re.S)
     assert mdev_fn is not None
     assert '--modes "${MULTIDEV_MODES:-sigma,spline}"' in mdev_fn.group(0)
+
+
+def test_benchmark_embedding_models_and_analytical_costs():
+    """Verify benchmark_embedding defines models, presets, and cost formulas."""
+    import benchmark_embedding as be
+
+    assert set(be.METHOD_PRESETS) == {"fss", "arithmetic"}
+    for key in (
+        "tiny",
+        "bert_base",
+        "smollm2_135m",
+        "gpt2",
+        "llama3_1b",
+        "qwen3_06b",
+        "gemma3_270m",
+    ):
+        v, d, label = be.MODELS[key]
+        assert v >= 1 and d >= 1 and label
+
+    # Gemma-3-270M: V = 262144 -> J = 18; FSS key = 16*(18+1) = 304 B/tok vs
+    # arithmetic 8*(262144+1) = 2,097,160 B/tok (~6,898x smaller).
+    c_fss = be.analytical_costs("fss", 262144, 128, private_table=False)
+    c_ar = be.analytical_costs("arithmetic", 262144, 128, private_table=False)
+    assert c_fss["dpf_bits"] == 18
+    assert c_fss["expected_rounds"] == 1 and c_ar["expected_rounds"] == 1
+    assert c_fss["expected_online_bytes_1p"] == 128 * 8
+    assert c_fss["one_hot_key_bytes_1p_l128"] == 128 * 16 * 19
+    assert c_ar["one_hot_key_bytes_1p_l128"] == 128 * 8 * 262145
+
+    c_priv = be.analytical_costs("fss", 256, 4, private_table=True)
+    assert c_priv["expected_rounds"] == 2
+    assert c_priv["expected_online_bytes_1p"] == 4 * 8 + 4 * 256 * 8
+
+    # OOM guard cleanly skips oversized `(model, table, seq_len)` cases without
+    # spawning party processes when `max_mem_gb` is below the estimate.
+    skipped = be.run_benchmark(
+        methods=["fss"],
+        models=["llama3_8b"],
+        tables=["private"],
+        seq_lens=[128],
+        max_mem_gb=1.0,
+    )
+    case = skipped["methods"]["fss"]["models"]["llama3_8b"]["cases"][
+        "private_L128"
+    ]
+    assert case["skipped_oom_guard"] is True
+    assert case["estimated_peak_gb"] > 1.0
+
+
+def test_benchmark_embedding_online_dealer_smoke():
+    """Verify benchmark_embedding runs under the default online dealer."""
+    import benchmark_embedding as be
+    import provenance as p
+
+    out = be.run_benchmark(
+        methods=["fss", "arithmetic"],
+        models=["tiny"],
+        tables=["public", "private"],
+        seq_lens=[1, 4],
+        batch_size=1,
+        repeats=1,
+        dealer_mode="online",
+        online_only=False,
+    )
+    for method in ("fss", "arithmetic"):
+        mres = out["methods"][method]
+        assert mres["_env"]["simulated_dealer"] is False
+        ok, _ = p.env_prg_secure(mres["_env"])
+        assert ok is True
+        cases = mres["models"]["tiny"]["cases"]
+        for seq_len in (1, 4):
+            pub = cases[f"public_L{seq_len}"]
+            priv = cases[f"private_L{seq_len}"]
+            assert pub["rounds"] == 1
+            assert pub["online_bytes_1p"] == seq_len * 8
+            exp_pub = be.analytical_costs(method, 256, seq_len, False)
+            assert (
+                pub["key_bytes_1p_l128"] == exp_pub["one_hot_key_bytes_1p_l128"]
+            )
+            assert pub["mae"] < 1e-3
+            assert priv["rounds"] == 2
+            assert priv["online_bytes_1p"] == seq_len * 8 + seq_len * 256 * 8
+            assert priv["mae"] < 1e-3

@@ -75,12 +75,111 @@ def _int64_matmul(a, b):
     return res
 
 
+@jax.jit
+def _split_u16_f64(x):
+    """Split int64/uint64 `x` into four 16-bit unsigned float64 limb arrays."""
+    ux = jax.lax.bitcast_convert_type(x, jnp.uint64)
+    mask16 = jnp.uint64(0xFFFF)
+    return (
+        (ux & mask16).astype(jnp.float64),
+        ((ux >> 16) & mask16).astype(jnp.float64),
+        ((ux >> 32) & mask16).astype(jnp.float64),
+        (ux >> 48).astype(jnp.float64),
+    )
+
+
+@jax.jit
+def _int64_matmul_presplit16(a, b0, b1, b2, b3):
+    """Exact mod-2^64 matmul (`K <= 2^21`) with pre-split 16-bit RHS limbs."""
+    a0, a1, a2, a3 = _split_u16_f64(a)
+    if jax.default_backend() == "gpu":
+        if a0.ndim > b0.ndim:
+            pad = (1,) * (a0.ndim - b0.ndim)
+            b0, b1, b2, b3 = (
+                b0.reshape(pad + b0.shape),
+                b1.reshape(pad + b1.shape),
+                b2.reshape(pad + b2.shape),
+                b3.reshape(pad + b3.shape),
+            )
+        elif b0.ndim > a0.ndim:
+            pad = (1,) * (b0.ndim - a0.ndim)
+            a0, a1, a2, a3 = (
+                a0.reshape(pad + a0.shape),
+                a1.reshape(pad + a1.shape),
+                a2.reshape(pad + a2.shape),
+                a3.reshape(pad + a3.shape),
+            )
+        lhs = jnp.stack([a0, a0, a1, a0, a1, a2, a0, a1, a2, a3], axis=0)
+        rhs = jnp.stack([b0, b1, b0, b2, b1, b0, b3, b2, b1, b0], axis=0)
+        p = jnp.matmul(lhs, rhs).astype(jnp.uint64)
+        c0 = p[0]
+        c1 = p[1] + p[2]
+        c2 = p[3] + p[4] + p[5]
+        c3 = p[6] + p[7] + p[8] + p[9]
+    else:
+        # Convert each limb product to uint64 before summing, so every float64
+        # value stays below K * 2^32 <= 2^53 (exact for K <= 2^21, as on GPU).
+        def u(x):
+            return x.astype(jnp.uint64)
+
+        c0 = u(a0 @ b0)
+        c1 = u(a0 @ b1) + u(a1 @ b0)
+        c2 = u(a0 @ b2) + u(a1 @ b1) + u(a2 @ b0)
+        c3 = u(a0 @ b3) + u(a1 @ b2) + u(a2 @ b1) + u(a3 @ b0)
+    res = (
+        c0
+        + (c1 << jnp.uint64(16))
+        + (c2 << jnp.uint64(32))
+        + (c3 << jnp.uint64(48))
+    )
+    return jax.lax.bitcast_convert_type(res, DATATYPE)
+
+
+@jax.jit
+def _dot_i64_vec(a, b):
+    """Exact mod-2^64 vector-matrix dot `(1, K) @ (K, D)` in native int64."""
+    return jax.lax.dot_general(
+        a, b, (((1,), (0,)), ((), ())), preferred_element_type=DATATYPE
+    )
+
+
+_CPU_LIMB_TILE_ELEMS = 1 << 23  # ~256 MiB of 4x float64 limbs per RHS tile
+
+
+def _int64_matmul_presplit_lhs16(a0, a1, a2, a3, b):
+    """Exact mod-2^64 2-D CPU matmul (`K <= 2^21`) with pre-split LHS limbs."""
+    b0, b1, b2, b3 = _split_u16_f64(b)
+
+    def u(x):
+        return x.astype(jnp.uint64)
+
+    c0 = u(a0 @ b0)
+    c1 = u(a0 @ b1) + u(a1 @ b0)
+    c2 = u(a0 @ b2) + u(a1 @ b1) + u(a2 @ b0)
+    c3 = u(a0 @ b3) + u(a1 @ b2) + u(a2 @ b1) + u(a3 @ b0)
+    res = (
+        c0
+        + (c1 << jnp.uint64(16))
+        + (c2 << jnp.uint64(32))
+        + (c3 << jnp.uint64(48))
+    )
+    return jax.lax.bitcast_convert_type(res, DATATYPE)
+
+
 def _int64_matmul_exact(a, b):
     """Exact limb-split matmul for a single chunk with K <= _MATMUL_MAX_K_16."""
+    is_gpu = jax.default_backend() == "gpu"
+    if (
+        not is_gpu
+        and jax.default_backend() == "cpu"
+        and a.ndim == 2
+        and b.ndim == 2
+        and a.shape[0] == 1
+    ):
+        return _dot_i64_vec(a, b)
     ua = jax.lax.bitcast_convert_type(a, jnp.uint64)
     ub = jax.lax.bitcast_convert_type(b, jnp.uint64)
     k = a.shape[-1]
-    is_gpu = jax.default_backend() == "gpu"
     if is_gpu:
         if ua.ndim > ub.ndim:
             ub = ub.reshape((1,) * (ua.ndim - ub.ndim) + ub.shape)
@@ -103,7 +202,7 @@ def _int64_matmul_exact(a, b):
             c1 = p[1] + p[2]
             c2 = p[3] + p[4] + p[5]
         elif k <= 128:
-            c0 = (a0 @ b0).astype(jnp.uint64)
+            c0 = (a0 @ b0).astype(jnp.float64).astype(jnp.uint64)
             c1 = (a0 @ b1 + a1 @ b0).astype(jnp.float64).astype(jnp.uint64)
             c2 = (
                 (a0 @ b2 + a1 @ b1 + a2 @ b0)
@@ -120,43 +219,39 @@ def _int64_matmul_exact(a, b):
             )
         res = c0 + (c1 << jnp.uint64(22)) + (c2 << jnp.uint64(44))
         return jax.lax.bitcast_convert_type(res, DATATYPE)
-    else:
-        mask16 = jnp.uint64(0xFFFF)
-        a0 = (ua & mask16).astype(jnp.float64)
-        a1 = ((ua >> 16) & mask16).astype(jnp.float64)
-        a2 = ((ua >> 32) & mask16).astype(jnp.float64)
-        a3 = (ua >> 48).astype(jnp.float64)
-        b0 = (ub & mask16).astype(jnp.float64)
-        b1 = ((ub >> 16) & mask16).astype(jnp.float64)
-        b2 = ((ub >> 32) & mask16).astype(jnp.float64)
-        b3 = (ub >> 48).astype(jnp.float64)
 
-        if is_gpu:
-            lhs = jnp.stack([a0, a0, a1, a0, a1, a2, a0, a1, a2, a3], axis=0)
-            rhs = jnp.stack([b0, b1, b0, b2, b1, b0, b3, b2, b1, b0], axis=0)
-            p = jnp.matmul(lhs, rhs).astype(jnp.uint64)
-            c0 = p[0]
-            c1 = p[1] + p[2]
-            c2 = p[3] + p[4] + p[5]
-            c3 = p[6] + p[7] + p[8] + p[9]
-        else:
-            # Convert each limb product to uint64 before summing, so every
-            # float64 value stays below K * 2^32 <= 2^53 (exact for K <= 2^21,
-            # as on GPU).
-            def u(x):
-                return x.astype(jnp.uint64)
+    if (
+        not is_gpu
+        and a.ndim == 2
+        and b.ndim == 2
+        and b.size > _CPU_LIMB_TILE_ELEMS
+    ):
+        cols = int(b.shape[1])
+        tile = max(64, _CPU_LIMB_TILE_ELEMS // max(1, int(k)))
+        if tile < cols:
+            a0, a1, a2, a3 = _split_u16_f64(a)
+            m_rows = int(a.shape[0])
+            out = jnp.zeros((m_rows, cols), dtype=DATATYPE)
+            n_full = cols // tile
 
-            c0 = u(a0 @ b0)
-            c1 = u(a0 @ b1) + u(a1 @ b0)
-            c2 = u(a0 @ b2) + u(a1 @ b1) + u(a2 @ b0)
-            c3 = u(a0 @ b3) + u(a1 @ b2) + u(a2 @ b1) + u(a3 @ b0)
-        res = (
-            c0
-            + (c1 << jnp.uint64(16))
-            + (c2 << jnp.uint64(32))
-            + (c3 << jnp.uint64(48))
-        )
-        return jax.lax.bitcast_convert_type(res, DATATYPE)
+            def col_body(i, acc):
+                c0_idx = i * tile
+                b_sl = jax.lax.dynamic_slice(b, (0, c0_idx), (int(k), tile))
+                part = _int64_matmul_presplit_lhs16(a0, a1, a2, a3, b_sl)
+                return jax.lax.dynamic_update_slice(acc, part, (0, c0_idx))
+
+            out = jax.lax.fori_loop(0, n_full, col_body, out)
+            rem = cols - n_full * tile
+            if rem:
+                c0_idx = n_full * tile
+                part = _int64_matmul_presplit_lhs16(
+                    a0, a1, a2, a3, b[:, c0_idx:]
+                )
+                out = jax.lax.dynamic_update_slice(out, part, (0, c0_idx))
+            return out
+
+    b0, b1, b2, b3 = _split_u16_f64(b)
+    return _int64_matmul_presplit16(a, b0, b1, b2, b3)
 
 
 def _gpu_has_fast_fp64() -> bool:

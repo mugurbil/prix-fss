@@ -1,6 +1,6 @@
-# Preset curl: reproduces jimouris/curl's published configuration (configs/default.yaml:
-# bior2.2 wavelet one-hot LUTs, [EGK+20] TruncPr, 8-round GMW carry-lookahead comparisons,
-# and standard Beaver triples).
+# Preset curl: reproduces jimouris/curl's published approximations and comparisons
+# (configs/default.yaml: bior2.2 wavelet one-hot LUTs, [EGK+20] TruncPr, and
+# 8-round GMW carry-lookahead comparisons) on PriX's masked-weight linear layers.
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
@@ -62,4 +62,4 @@ functions:
     method: "composite"
 mpc:
   protocol: "beaver"
-  masked_weights: False
+  masked_weights: True

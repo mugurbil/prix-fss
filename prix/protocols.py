@@ -1007,8 +1007,213 @@ def _shift_one_hot_rows(one_hot_share, shift_amount):
     return jnp.take_along_axis(one_hot_share, indices, axis=1)
 
 
+_EMBED_ARITH_CHUNK_ELEMS = 1 << 22  # ~32 MiB of int64 shifted one-hot per chunk
+_EMBED_LIMB_MAX_ELEMS = 1 << 23  # ~256 MiB of float64 16-bit RHS limbs per tile
+_EMBED_LIMB_COL_TILE = 256
+
+
+def _prepare_embed_lookup(x, table, return_one_hot: bool):
+    """Validate `(vocab_size, embed_dim)` table and handle empty inputs."""
+    from prix.array import Array
+    from prix.array import Ptype
+
+    is_private_table = isinstance(table, Array)
+    embed_shape = table.size() if is_private_table else np.shape(table)
+    if len(embed_shape) != 2:
+        raise ValueError(
+            f"Embedding table must be 2-D (vocab_size, embed_dim), "
+            f"got shape {embed_shape}"
+        )
+    vocab_size = int(embed_shape[0])
+    embed_dim = int(embed_shape[1])
+    if vocab_size < 1:
+        raise ValueError(f"Embedding vocab_size must be >= 1, got {vocab_size}")
+    out_shape = x.size() + (embed_dim,)
+    out_prec = (
+        table.precision if is_private_table else int(cfg.encoder.precision_bits)
+    )
+    n_elems = int(x.nelement())
+    if n_elems == 0:
+        empty_out = Array.from_shares(
+            jnp.zeros(out_shape, dtype=DATATYPE),
+            precision=out_prec,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        if return_one_hot:
+            empty_oh = Array.from_shares(
+                jnp.zeros((0, vocab_size), dtype=DATATYPE),
+                precision=0,
+                device=x.device,
+                ptype=Ptype.arithmetic,
+            )
+            return None, (empty_out, empty_oh)
+        return None, empty_out
+    return (
+        is_private_table,
+        vocab_size,
+        embed_dim,
+        out_shape,
+        out_prec,
+        n_elems,
+    ), None
+
+
+def _public_embed_matmul_chunks(
+    n_elems,
+    chunk_size,
+    oh_chunk_fn,
+    table,
+    out_prec,
+    device,
+    encoded_table=None,
+):
+    """Contract chunked `(N, V)` int64 one-hot shares with public `table`."""
+    from prix.ring import _MATMUL_MAX_K_16
+    from prix.ring import _MATMUL_MAX_K_22
+    from prix.ring import _dot_i64_vec
+    from prix.ring import _int64_matmul_presplit16
+    from prix.ring import _split_u16_f64
+    from prix.ring import _use_int8_matmul
+
+    embed_enc = (
+        encoded_table
+        if encoded_table is not None
+        else encode(table, precision=out_prec, device=replicated_device(device))
+    )
+    if n_elems == 1 and jax.default_backend() == "cpu":
+        return _dot_i64_vec(oh_chunk_fn(0, 1), embed_enc)
+    if n_elems <= chunk_size:
+        return _int64_matmul(oh_chunk_fn(0, n_elems), embed_enc)
+
+    vocab_size, embed_dim = int(embed_enc.shape[0]), int(embed_enc.shape[1])
+    can_presplit16 = (
+        not _use_int8_matmul()
+        and _MATMUL_MAX_K_22 < vocab_size <= _MATMUL_MAX_K_16
+    )
+    if not can_presplit16:
+        return jnp.concatenate(
+            [
+                _int64_matmul(
+                    oh_chunk_fn(s, min(s + chunk_size, n_elems)), embed_enc
+                )
+                for s in range(0, n_elems, chunk_size)
+            ],
+            axis=0,
+        )
+
+    if vocab_size * embed_dim <= _EMBED_LIMB_MAX_ELEMS:
+        b0, b1, b2, b3 = _split_u16_f64(embed_enc)
+        return jnp.concatenate(
+            [
+                _int64_matmul_presplit16(
+                    oh_chunk_fn(s, min(s + chunk_size, n_elems)),
+                    b0,
+                    b1,
+                    b2,
+                    b3,
+                )
+                for s in range(0, n_elems, chunk_size)
+            ],
+            axis=0,
+        )
+
+    oh_chunks = [
+        oh_chunk_fn(s, min(s + chunk_size, n_elems))
+        for s in range(0, n_elems, chunk_size)
+    ]
+    col_parts = []
+    for d0 in range(0, embed_dim, _EMBED_LIMB_COL_TILE):
+        d1 = min(d0 + _EMBED_LIMB_COL_TILE, embed_dim)
+        b0, b1, b2, b3 = _split_u16_f64(embed_enc[:, d0:d1])
+        col_parts.append(
+            jnp.concatenate(
+                [
+                    _int64_matmul_presplit16(oh_c, b0, b1, b2, b3)
+                    for oh_c in oh_chunks
+                ],
+                axis=0,
+            )
+        )
+    return jnp.concatenate(col_parts, axis=1)
+
+
+def _finish_embed_lookup(
+    n_elems,
+    chunk_size,
+    oh_chunk_fn,
+    table,
+    meta,
+    device,
+    return_one_hot: bool = False,
+    encoded_table=None,
+):
+    """Complete embedding contraction from `oh_chunk_fn(start, end)`."""
+    from prix.array import Array
+    from prix.array import Ptype
+
+    is_private_table, _, _, out_shape, out_prec, _ = meta
+    if not is_private_table and not return_one_hot:
+        out_sh = _public_embed_matmul_chunks(
+            n_elems,
+            chunk_size,
+            oh_chunk_fn,
+            table,
+            out_prec,
+            device,
+            encoded_table=encoded_table,
+        )
+        return Array.from_shares(
+            out_sh.reshape(out_shape),
+            precision=out_prec,
+            device=device,
+            ptype=Ptype.arithmetic,
+        )
+
+    if n_elems <= chunk_size:
+        oh_sh = oh_chunk_fn(0, n_elems)
+    else:
+        oh_sh = jnp.concatenate(
+            [
+                oh_chunk_fn(s, min(s + chunk_size, n_elems))
+                for s in range(0, n_elems, chunk_size)
+            ],
+            axis=0,
+        )
+    oh = Array.from_shares(
+        oh_sh, precision=0, device=device, ptype=Ptype.arithmetic
+    )
+    if is_private_table:
+        lookup = oh.matmul(table)
+    else:
+        out_sh = _public_embed_matmul_chunks(
+            n_elems,
+            n_elems,
+            lambda _s, _e: oh_sh,
+            table,
+            out_prec,
+            device,
+            encoded_table=encoded_table,
+        )
+        lookup = Array.from_shares(
+            out_sh,
+            precision=out_prec,
+            device=device,
+            ptype=Ptype.arithmetic,
+        )
+    out = lookup.reshape(out_shape)
+    if return_one_hot:
+        return out, oh
+    return out
+
+
 def _evaluate_embed(
-    x, embed, embed_obj=None, method=None, return_one_hot=False
+    x,
+    embed,
+    embed_obj=None,
+    method=None,
+    return_one_hot=False,
+    encoded_table=None,
 ):
     """Evaluate an embedding lookup on secret-shared indices `x`.
 
@@ -1019,7 +1224,6 @@ def _evaluate_embed(
     """
     from prix.array import Array
     from prix.array import IgnoreEncodings
-    from prix.array import Ptype
 
     if embed_obj is not None and not isinstance(embed, Array):
         table = embed_obj
@@ -1029,74 +1233,43 @@ def _evaluate_embed(
     else:
         table = embed
 
-    is_private_table = isinstance(table, Array)
-    embed_shape = table.size() if is_private_table else np.shape(table)
-    if len(embed_shape) != 2:
-        raise ValueError(
-            f"Embedding table must be 2-D (vocab_size, embed_dim), "
-            f"got shape {embed_shape}"
-        )
-    size = int(embed_shape[0])
-    embed_dim = int(embed_shape[1])
-    if size < 1:
-        raise ValueError(f"Embedding vocab_size must be >= 1, got {size}")
-
+    meta, empty = _prepare_embed_lookup(x, table, return_one_hot)
     use_fss = _resolve_embed_method(method)
+    if meta is None:
+        return empty
+
     x_idx = _unscale_embed_indices(x, use_fss)
     if use_fss:
         from prix import fss
 
-        return fss.fss_embed(x_idx, table, return_one_hot=return_one_hot)
-
-    out_shape = x_idx.size() + (embed_dim,)
-    out_prec = (
-        table.precision if is_private_table else int(cfg.encoder.precision_bits)
-    )
-    if x_idx.nelement() == 0:
-        empty_out = Array.from_shares(
-            jnp.zeros(out_shape, dtype=DATATYPE),
-            precision=out_prec,
-            device=x_idx.device,
-            ptype=Ptype.arithmetic,
+        return fss.fss_embed(
+            x_idx,
+            table,
+            return_one_hot=return_one_hot,
+            encoded_table=encoded_table,
         )
-        if return_one_hot:
-            empty_oh = Array.from_shares(
-                jnp.zeros((0, size), dtype=DATATYPE),
-                precision=0,
-                device=x_idx.device,
-                ptype=Ptype.arithmetic,
-            )
-            return empty_out, empty_oh
-        return empty_out
 
+    _, size, _, _, _, n_elems = meta
     dealer = get_dealer()
     x_flat = x_idx.flatten()
     r, one_hot_r = dealer.generate_one_hot(x_flat.size(), size, device=x.device)
 
     with IgnoreEncodings([x_flat, r]):
         z = x_flat - r
-        shift_amount = z.reveal() % size
+        shift_flat = (z.reveal() % size).reshape(-1)
 
-    oh_sh = _shift_one_hot_rows(one_hot_r.share, shift_amount.reshape(-1))
-    oh = Array.from_shares(
-        oh_sh, precision=0, device=x.device, ptype=Ptype.arithmetic
+    chunk = max(16, _EMBED_ARITH_CHUNK_ELEMS // max(1, size))
+    oh_r_sh = one_hot_r.share
+    return _finish_embed_lookup(
+        n_elems,
+        chunk,
+        lambda s, e: _shift_one_hot_rows(oh_r_sh[s:e], shift_flat[s:e]),
+        table,
+        meta,
+        x.device,
+        return_one_hot=return_one_hot,
+        encoded_table=encoded_table,
     )
-    if is_private_table:
-        lookup = oh.matmul(table)
-    else:
-        embed_enc = encode(
-            table, precision=out_prec, device=replicated_device(x.device)
-        )
-        lookup = Array.from_shares(
-            _int64_matmul(oh_sh, embed_enc),
-            precision=out_prec,
-            device=x.device,
-            ptype=Ptype.arithmetic,
-        )
-    out = lookup.reshape(out_shape)
-    if return_one_hot:
-        return out, oh
-    return out
 
 
 def _shuffle(x):

@@ -1166,3 +1166,99 @@ def seed_from_raw(raw_lo, raw_hi=None):
 def cw_from_i64(cw_i64):
     """Bitcasts int64 correction words to uint64."""
     return jax.lax.bitcast_convert_type(cw_i64, jnp.uint64)
+
+
+def _pad_dpf_cw(cw_all: jnp.ndarray, max_bits: int = 64) -> jnp.ndarray:
+    """Pads DPF correction words along axis 0 to `max_bits` levels."""
+    lvls = int(cw_all.shape[0])
+    if lvls > max_bits:
+        raise ValueError(f"DPF levels {lvls} exceed {max_bits}")
+    if lvls < max_bits:
+        pad = max_bits - lvls
+        cw_all = jnp.pad(cw_all, ((0, pad),) + ((0, 0),) * (cw_all.ndim - 1))
+    return cw_all
+
+
+def _dpf_gen_tree_xla(
+    alpha: jnp.ndarray,
+    k0_0: jnp.ndarray,
+    k1_0: jnp.ndarray,
+    nbits_i32: jnp.ndarray,
+    steps_i32: jnp.ndarray,
+    max_bits: int,
+):
+    """Runs `steps_i32` levels of an `nbits_i32`-bit DPF key-gen tree walk."""
+    s0 = _smask(k0_0, True)
+    s1 = _smask(k1_0, True)
+    t0 = jnp.zeros_like(alpha)
+    t1 = jnp.ones_like(alpha)
+    nb = jnp.asarray(nbits_i32, dtype=jnp.int32)
+    steps = jnp.asarray(steps_i32, dtype=jnp.int32)
+    cw_buf = jnp.zeros((max_bits, 2) + alpha.shape, dtype=jnp.uint64)
+
+    def body(i, carry):
+        s0, t0, s1, t1, cw_buf = carry
+        shift = jnp.minimum(
+            (nb - jnp.int32(1) - i).astype(jnp.uint64), jnp.uint64(63)
+        )
+        alpha_i = (alpha >> shift) & jnp.uint64(1)
+        s01 = jnp.stack([s0, s1], axis=1)
+        sL, tL, sR, tR = _prg2(s01, True)
+        s0L, s1L = sL[:, 0], sL[:, 1]
+        s0R, s1R = sR[:, 0], sR[:, 1]
+        t0L, t1L = tL[0], tL[1]
+        t0R, t1R = tR[0], tR[1]
+
+        go_right = alpha_i == jnp.uint64(1)
+        s_cw = jnp.where(go_right, s0L ^ s1L, s0R ^ s1R)
+        t_cw_L = t0L ^ t1L ^ alpha_i ^ jnp.uint64(1)
+        t_cw_R = t0R ^ t1R ^ alpha_i
+        cw_packed = _cw_pack(s_cw, t_cw_L, t_cw_R, True)
+
+        s0_keep = jnp.where(go_right, s0R, s0L)
+        s1_keep = jnp.where(go_right, s1R, s1L)
+        t0_keep = jnp.where(go_right, t0R, t0L)
+        t1_keep = jnp.where(go_right, t1R, t1L)
+        t_cw_keep = jnp.where(go_right, t_cw_R, t_cw_L)
+
+        s0_next = s0_keep ^ jnp.where(t0 == jnp.uint64(1), s_cw, jnp.uint64(0))
+        s1_next = s1_keep ^ jnp.where(t1 == jnp.uint64(1), s_cw, jnp.uint64(0))
+        t0_next = t0_keep ^ (t0 & t_cw_keep)
+        t1_next = t1_keep ^ (t1 & t_cw_keep)
+        cw_buf = cw_buf.at[i].set(cw_packed)
+        return s0_next, t0_next, s1_next, t1_next, cw_buf
+
+    return jax.lax.fori_loop(
+        jnp.int32(0), steps, body, (s0, t0, s1, t1, cw_buf)
+    )
+
+
+def _dpf_expand_full_tree_xla(
+    s_init: jnp.ndarray,
+    cw_pad: jnp.ndarray,
+    party_id,
+    J: int,
+    n_ref: jnp.ndarray,
+):
+    """Expands top `J` DPF levels into `(s_tree, t_tree)` of `2^J` nodes."""
+    one = jnp.uint64(1)
+    zero = jnp.uint64(0)
+    s_tree = _smask(s_init, True)[..., None, :]
+    t_tree = jnp.full_like(
+        n_ref[None, :], jnp.asarray(party_id, dtype=jnp.uint64) & one
+    )
+    for lvl in range(J):
+        sL, tL, sR, tR = _prg2(s_tree, True, barrier=True)
+        s_cw, t_cw_L, t_cw_R = _cw_unpack(cw_pad[lvl][..., None, :], True)
+        t_is_1 = t_tree == one
+        sL_next = sL ^ jnp.where(t_is_1, s_cw, zero)
+        sR_next = sR ^ jnp.where(t_is_1, s_cw, zero)
+        tL_next = tL ^ (t_tree & t_cw_L)
+        tR_next = tR ^ (t_tree & t_cw_R)
+        s_tree = jnp.stack([sL_next, sR_next], axis=2).reshape(
+            2, 1 << (lvl + 1), -1
+        )
+        t_tree = jnp.stack([tL_next, tR_next], axis=1).reshape(
+            1 << (lvl + 1), -1
+        )
+    return s_tree, t_tree

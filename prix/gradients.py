@@ -489,7 +489,7 @@ def _getitem_bwd(ctx, g):
     return [(x, _from_share(g, _zeros_share(_shape(x)).at[index].add(g.share)))]
 
 
-def _embed_forward(ctx, fn, x, embed, method=None):
+def _embed_forward(ctx, fn, x, embed, method=None, *, _encoded_table=None):
     if _is_array(x) and x.requires_grad:
         raise NotImplementedError(
             "Array.evaluate_embed does not support gradients with respect to "
@@ -497,7 +497,13 @@ def _embed_forward(ctx, fn, x, embed, method=None):
         )
     from prix.protocols import _evaluate_embed
 
-    out, oh = _evaluate_embed(x, embed, method=method, return_one_hot=True)
+    out, oh = _evaluate_embed(
+        x,
+        embed,
+        method=method,
+        return_one_hot=True,
+        encoded_table=_encoded_table,
+    )
     ctx.saved["oh"] = oh
     return out
 

@@ -2174,15 +2174,29 @@ def _embed_protocol_worker():
     got_empty = np.asarray(emb_priv0(empty_idx).reconstruct())
     empty_rounds = int(c.comm_rounds)
 
-    # 5. Multi-chunk full-domain DPF evaluation (J=16 -> chunk=16 < 35).
+    # 5. Multi-chunk full-domain DPF evaluation (J=16 -> chunk <= 128 < 135)
+    # and public jax.Array weight cache + N=1 decode fast path.
     w_big = rng.normal(0.0, 0.25, size=(33000, 4)).astype(np.float32)
-    idx_big_np = rng.integers(0, 33000, size=(35,), dtype=np.int64)
+    idx_big_np = rng.integers(0, 33000, size=(135,), dtype=np.int64)
     idx_big = prix.array(idx_big_np, precision=0, src=1)
     c.reset_communication_stats()
     y_big = idx_big.evaluate_embed(w_big)
     big_rounds = int(c.comm_rounds)
     big_bytes = int(c.comm_bytes)
     got_big = np.asarray(y_big.reconstruct())
+
+    import jax.numpy as _jnp
+
+    emb_cached = nn.Embedding(600, 8)
+    w_c1 = rng.normal(0.0, 0.5, size=(600, 8)).astype(np.float32)
+    w_c2 = rng.normal(0.0, 0.5, size=(600, 8)).astype(np.float32)
+    emb_cached.weight = _jnp.asarray(w_c1)
+    idx_1_np = np.array([[419]], dtype=np.int64)
+    idx_1 = prix.array(idx_1_np, precision=0, src=1)
+    got_c1_a = np.asarray(emb_cached(idx_1).reconstruct())
+    got_c1_b = np.asarray(emb_cached(idx_1).reconstruct())
+    emb_cached.weight = _jnp.asarray(w_c2)
+    got_c2 = np.asarray(emb_cached(idx_1).reconstruct())
 
     bad_method_err = False
     try:
@@ -2202,6 +2216,7 @@ def _embed_protocol_worker():
         "v1": (got_v1, np.repeat(w1_np, 3, axis=0)),
         "empty": (empty_rounds, got_empty.shape),
         "big": (big_rounds, big_bytes, got_big, w_big[idx_big_np]),
+        "cache": (got_c1_a, got_c1_b, got_c2, w_c1[idx_1_np], w_c2[idx_1_np]),
         "bad_method_err": bad_method_err,
     }
 
@@ -2343,8 +2358,12 @@ class TestEmbeddingProtocols(unittest.TestCase):
 
             big_rounds, big_bytes, got_big, ref_big = res["big"]
             self.assertEqual(big_rounds, 1)
-            self.assertEqual(big_bytes, 35 * 8)
+            self.assertEqual(big_bytes, 135 * 8)
             np.testing.assert_allclose(got_big, ref_big, atol=1e-3)
+            got_c1_a, got_c1_b, got_c2, ref_c1, ref_c2 = res["cache"]
+            np.testing.assert_allclose(got_c1_a, ref_c1, atol=1e-3)
+            np.testing.assert_array_equal(got_c1_a, got_c1_b)
+            np.testing.assert_allclose(got_c2, ref_c2, atol=1e-3)
             self.assertTrue(res["bad_method_err"])
 
     def test_embedding_four_dealer_parity(self):

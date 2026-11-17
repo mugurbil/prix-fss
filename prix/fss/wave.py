@@ -24,11 +24,10 @@ from prix.fss.primitives import _aes128_grotto_parities_jax
 from prix.fss.primitives import _bit_at_u32
 from prix.fss.primitives import _chacha_block
 from prix.fss.primitives import _chacha_rounds
-from prix.fss.primitives import _cw_unpack
+from prix.fss.primitives import _dpf_expand_full_tree_xla
 from prix.fss.primitives import _fss_jit
 from prix.fss.primitives import _lane_select
-from prix.fss.primitives import _prg2
-from prix.fss.primitives import _smask
+from prix.fss.primitives import _pad_dpf_cw
 from prix.fss.primitives import _u64
 from prix.fss.primitives import _u64_to_u32_pair
 from prix.fss.primitives import _use_aes_fss
@@ -38,17 +37,6 @@ from prix.fss.truncation import dcf_gen_arith_jit
 from prix.random import _prg_raw
 
 _MAX_DPF_BITS = 64
-
-
-def _pad_dpf_cw(cw_all: jnp.ndarray) -> jnp.ndarray:
-    """Pads DPF correction words along axis 0 to `_MAX_DPF_BITS`."""
-    lvls = int(cw_all.shape[0])
-    if lvls > _MAX_DPF_BITS:
-        raise ValueError(f"DPF levels {lvls} exceed {_MAX_DPF_BITS}")
-    if lvls < _MAX_DPF_BITS:
-        pad = _MAX_DPF_BITS - lvls
-        cw_all = jnp.pad(cw_all, ((0, pad),) + ((0, 0),) * (cw_all.ndim - 1))
-    return cw_all
 
 
 @_fss_jit(static_argnames=("party_id", "J", "j_depth"))
@@ -76,33 +64,12 @@ def _grotto_segment_parities_xla_jit(
     J: int,
     j_depth_i32: jnp.ndarray,
 ):
-    one = jnp.uint64(1)
     zero = jnp.uint64(0)
     one32 = jnp.uint32(1)
     zero32 = jnp.uint32(0)
     rounds = _chacha_rounds()
 
-    s_tree = _smask(s_init, True)[..., None, :]
-    t_tree = jnp.full_like(
-        x_J[None, :], jnp.asarray(party_id, dtype=jnp.uint64) & one
-    )
-
-    for lvl in range(J):
-        sL, tL, sR, tR = _prg2(s_tree, True, barrier=True)
-        s_cw, t_cw_L, t_cw_R = _cw_unpack(cw_pad[lvl][..., None, :], True)
-
-        t_is_1 = t_tree == one
-        sL_next = sL ^ jnp.where(t_is_1, s_cw, zero)
-        sR_next = sR ^ jnp.where(t_is_1, s_cw, zero)
-        tL_next = tL ^ (t_tree & t_cw_L)
-        tR_next = tR ^ (t_tree & t_cw_R)
-
-        s_tree = jnp.stack([sL_next, sR_next], axis=2).reshape(
-            2, 1 << (lvl + 1), -1
-        )
-        t_tree = jnp.stack([tL_next, tR_next], axis=1).reshape(
-            1 << (lvl + 1), -1
-        )
+    s_tree, t_tree = _dpf_expand_full_tree_xla(s_init, cw_pad, party_id, J, x_J)
 
     t_top32 = t_tree.astype(jnp.uint32) & one32
     st_tree = _lane_select((s_tree[0] & _SEED_MASK) | t_tree, s_tree[1])

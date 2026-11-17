@@ -364,7 +364,7 @@ class TestPresetConfigs(unittest.TestCase):
                 cfg.functions.softmax.method,
                 cfg.mpc.masked_weights,
             ),
-            (6, 7, 1, 2, "composite", False),
+            (6, 7, 1, 2, "composite", True),
         )
         _, cfg = _load("sigma")
         self.assertEqual(cfg.encoder.haar_sampling, "left")
