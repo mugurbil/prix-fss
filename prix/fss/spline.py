@@ -609,7 +609,7 @@ def _edges(fn_name, params, eff_frac):
     return np.unique(edges_rounded)
 
 
-def _pieces(fn_name, params, f, eff_frac):
+def _pieces(fn_name, params, f, eff_frac, out_scale=1.0):
     """Pieces `[(start, origin, coef), ...]`: `P(x) = sum_k coef_k (x - o)^k`.
 
     `start = -inf` marks the piece that wraps through `-2^(input_bits)`.
@@ -617,7 +617,9 @@ def _pieces(fn_name, params, f, eff_frac):
     carries fall cleanly into a fitted polynomial piece.
     """
     if fn_name in POWER_GATES:
-        return _power_pieces(fn_name, params, f, eff_frac)
+        return _power_pieces(fn_name, params, f, eff_frac, out_scale=out_scale)
+    if float(out_scale) != 1.0:
+        raise ValueError("out_scale != 1.0 is supported only on power gates")
     d = int(params["degree"])
     edges = _edges(fn_name, params, eff_frac)
     lo, hi = float(edges[0]), float(edges[-1])
@@ -715,7 +717,7 @@ def _power_fit_ok(a, b, coef, origin, f, scale, ref_fn):
     return bool((np.abs(got - ref) <= tol).all())
 
 
-def _power_pieces(fn_name, params, f, eff_frac):
+def _power_pieces(fn_name, params, f, eff_frac, out_scale=1.0):
     """Pieces of a power gate (`POWER_GATES`) on the exact `2^-f` grid.
 
     Below the fitted range: `x^p` at 1 ULP for `x < 1` ULP and exact
@@ -730,16 +732,27 @@ def _power_pieces(fn_name, params, f, eff_frac):
     """
     if eff_frac != f:
         raise ValueError("power spline gates need frac_bits = poly_bits = f")
+    scale_f = float(out_scale)
+    if not 0.0 < scale_f <= 1.0:
+        raise ValueError(
+            f"power gate out_scale must be in (0, 1], got {scale_f}"
+        )
     power, ge1 = POWER_GATES[fn_name]
     scale = 2 * f + int(params["coeff_bits"])
     hi_u = int(round(float(params["bound"]) * 2.0**f))
     ulp = 2.0**-f
 
-    def fn(x):
-        return x**power
+    if scale_f == 1.0:
+
+        def fn(x):
+            return x**power
+    else:
+
+        def fn(x):
+            return scale_f * (x**power)
 
     if ge1:
-        pieces = [(-np.inf, 0.0, np.ones(1))]
+        pieces = [(-np.inf, 0.0, np.array([scale_f]))]
         a = 1 << f
     else:
         pieces = [(-np.inf, 0.0, np.array([fn(ulp)]))]
@@ -804,7 +817,7 @@ def power_params(fn_name, fcfg, f):
     }
 
 
-def power_gate(x, fn_name, fcfg):
+def power_gate(x, fn_name, fcfg, out_scale: float = 1.0):
     """Evaluates power gate `fn_name` on `x` (2 rounds, 16 B/elem online).
 
     With `encoder.spline_defer_shift` (egk), the output keeps
@@ -827,6 +840,14 @@ def power_gate(x, fn_name, fcfg):
             s_out = min(s_out, max(0, 58 - 2 * f - int(s_cfg)))
     else:
         s_out = 0
+    if float(out_scale) != 1.0:
+        return spline_gate(
+            x,
+            fn_name,
+            params,
+            out_bits=s_out,
+            out_scale=out_scale,
+        )
     return spline_gate(
         x,
         fn_name,
@@ -857,7 +878,7 @@ def _effective_poly_and_scale(params, f, eff_frac, target_scale=0):
 
 
 @functools.lru_cache(maxsize=64)
-def _spec_cached(fn_name, items, precision_bits, target_scale=0):
+def _spec_cached(fn_name, items, precision_bits, target_scale=0, out_scale=1.0):
     params = dict(items)
     f = int(precision_bits)
     d = int(params["degree"])
@@ -891,7 +912,9 @@ def _spec_cached(fn_name, items, precision_bits, target_scale=0):
         bias_coarse = 1 << (eff_frac + in_bits)
         half_poly = bias_poly
         half_coarse = bias_coarse
-        for start, origin, coef in _pieces(fn_name, params, eff_poly, eff_frac):
+        for start, origin, coef in _pieces(
+            fn_name, params, eff_poly, eff_frac, out_scale=out_scale
+        ):
             o_raw = int(round(origin * (1 << eff_poly)))
             if not -half_poly <= o_raw < half_poly:
                 raise ValueError(
@@ -917,7 +940,9 @@ def _spec_cached(fn_name, items, precision_bits, target_scale=0):
     else:
         half_coarse = 1 << (nbits - 1)
         half_full = 1 << (f + in_bits)
-        for start, origin, coef in _pieces(fn_name, params, f, eff_frac):
+        for start, origin, coef in _pieces(
+            fn_name, params, f, eff_frac, out_scale=out_scale
+        ):
             o_int = int(round(origin * (1 << f)))
             if not -half_full <= o_int < half_full:
                 raise ValueError(
@@ -959,10 +984,22 @@ SPEC_KEYS = (
 )
 
 
-def spline_spec(fn_name, params, precision_bits, target_scale: int = 0):
+def spline_spec(
+    fn_name,
+    params,
+    precision_bits,
+    target_scale: int = 0,
+    out_scale: float = 1.0,
+):
     """Returns `(starts, offsets, coeffs, nbits, scale)` for a spline gate."""
     items = tuple((k, params.get(k)) for k in SPEC_KEYS)
-    return _spec_cached(fn_name, items, int(precision_bits), int(target_scale))
+    return _spec_cached(
+        fn_name,
+        items,
+        int(precision_bits),
+        int(target_scale),
+        float(out_scale),
+    )
 
 
 def spec_args(fn_name, params, precision_bits, target_scale: int = 0):
@@ -995,6 +1032,7 @@ def spec_from_args(
     f=None,
     poly_bits=None,
     target_scale=0,
+    out_scale: float = 1.0,
 ):
     """Inverse of `spec_args`: the gate's public partition and coefficients."""
     if f is None:
@@ -1012,7 +1050,13 @@ def spec_from_args(
         "frac_bits": fb,
         "poly_bits": pb,
     }
-    return spline_spec(fn_name, params, f, int(target_scale))
+    return spline_spec(
+        fn_name,
+        params,
+        f,
+        int(target_scale),
+        out_scale=float(out_scale),
+    )
 
 
 def poly_params_from_args(
@@ -1102,8 +1146,8 @@ def spline_key_bits(n, p, nbits):
 
 
 @functools.lru_cache(maxsize=64)
-def _tables_cached(*args):
-    _, offsets, coeffs, _, _ = spec_from_args(*args)
+def _tables_cached(*args, out_scale: float = 1.0):
+    _, offsets, coeffs, _, _ = spec_from_args(*args, out_scale=out_scale)
     _, _, poly_nbits = poly_params_from_args(*args)
     return spline_wrap_tables(offsets, coeffs, poly_nbits)
 
@@ -1140,7 +1184,7 @@ def accepts_input_precision(params, p_in, f):
     )
 
 
-def spline_gate(x, fn_name, params, out_bits=None):
+def spline_gate(x, fn_name, params, out_bits=None, out_scale: float = 1.0):
     """Evaluates the spline gate for `fn_name` on `Array` `x`.
 
     - Round 1: open `x_hat = x + r_in` (8 B/elem); evaluate the gate's vector
@@ -1183,7 +1227,7 @@ def spline_gate(x, fn_name, params, out_bits=None):
         if s_cfg is not None:
             target_scale = f_out + int(s_cfg)
     starts, offsets, coeffs, nbits, scale = spline_spec(
-        fn_name, params, f, target_scale
+        fn_name, params, f, target_scale, out_scale=float(out_scale)
     )
     s_out = 0 if out_bits is None else int(out_bits)
     if not defer:
@@ -1201,7 +1245,7 @@ def spline_gate(x, fn_name, params, out_bits=None):
         out.precision = scale if defer else (f_out + s_out)
         return out
     s_args = spec_args(fn_name, params, f, target_scale)
-    W, W_lo, W_hi, a_last = _tables_cached(*s_args)
+    W, W_lo, W_hi, a_last = _tables_cached(*s_args, out_scale=float(out_scale))
     shift, poly_shift, poly_nbits = poly_params_from_args(*s_args)
     party_id = comm.get().get_rank()
     r_sh, rho_sh, s_init, cw_all, v_cw_all, g_cw = (

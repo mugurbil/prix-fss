@@ -641,9 +641,11 @@ def _sqrt_bwd(ctx, g):
 
 
 @rule("inv_sqrt")
-def _inv_sqrt_bwd(ctx, g):  # d/dx x^(-1/2) = -x^(-3/2) / 2
+def _inv_sqrt_bwd(ctx, g):  # d/dx (s * x^(-1/2)) = -(s * x^(-3/2)) / 2
     y = ctx.out
-    return [(ctx.args[0], ((g * y) * y.square()) * -0.5)]
+    s = float(ctx.kwargs.get("_out_scale", 1.0))
+    coef = -0.5 if s == 1.0 else -0.5 / (s * s)
+    return [(ctx.args[0], ((g * y) * y.square()) * coef)]
 
 
 @rule("sigmoid")

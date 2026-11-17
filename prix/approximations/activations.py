@@ -874,8 +874,9 @@ def _mul_inv_std_ratio(dw, v_tilde, ratio, eps, s, f):
     `v_tilde = ratio * variance` is a sum of squares shifted by a power of
     two. The public `1 / ratio` is applied after the truncations, so `dw`
     keeps the headroom of a plain product: on the `inv_sqrt` input where the
-    gate reads a wider input directly, otherwise as `sqrt(ratio)` on the
-    `inv_sqrt` output, folded into the product's truncation when the bits fit.
+    gate reads a wider input directly, in the `inv_sqrt` spline gate's public
+    table when `inv_sqrt` already keeps deferred output bits, or otherwise as
+    `sqrt(ratio)` folded into the product's truncation when the bits fit.
     """
     from prix.array import Array
     from prix.array import _gate_reads_deferred
@@ -892,8 +893,12 @@ def _mul_inv_std_ratio(dw, v_tilde, ratio, eps, s, f):
     if _gate_reads_deferred("inv_sqrt", v_wide):
         return dw * v_wide.inv_sqrt()
 
-    inv_std = (v_tilde + eps * ratio / 4.0**s).inv_sqrt()
     alpha = math.sqrt(ratio)
+    if cfg.functions.inv_sqrt.method == "spline":
+        inv_std = (v_tilde + eps * ratio / 4.0**s).inv_sqrt(_out_scale=alpha)
+        return dw * inv_std
+
+    inv_std = (v_tilde + eps * ratio / 4.0**s).inv_sqrt()
     p_inv = int(inv_std.precision)
     k_out = min(k, 46 - f - p_inv)
     if cfg.encoder.truncation != "egk" or k_out < 12:

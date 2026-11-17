@@ -561,9 +561,11 @@ def _spu_inv_sqrt(self):
     return _mul_pow2_factor(r, factor, q)
 
 
-def inv_sqrt(self):
+def inv_sqrt(self, *, _out_scale: float = 1.0):
     """Computes the inverse square root of the input."""
     method = cfg.functions.inv_sqrt.method
+    if method != "spline" and float(_out_scale) != 1.0:
+        return inv_sqrt(self) * float(_out_scale)
 
     if method in (
         "haar",
@@ -655,7 +657,12 @@ def inv_sqrt(self):
             2.0 ** (-f),
             float(2**cfg.functions.inv_sqrt.spline_input_bits),
         )
-        return spline.power_gate(self, "inv_sqrt", cfg.functions.inv_sqrt)
+        return spline.power_gate(
+            self,
+            "inv_sqrt",
+            cfg.functions.inv_sqrt,
+            out_scale=_out_scale,
+        )
     elif method == "fusefss":
         from prix.fss import fusefss
 

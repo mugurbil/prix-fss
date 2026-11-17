@@ -1943,6 +1943,183 @@ def _default_mode_party():
     )
 
 
+def _make_norm_modules(w576):
+    """Build non-pow2 and pow2 RMSNorm modules in a deterministic order."""
+    import prix.nn as nn
+
+    rms576 = nn.RMSNorm(576)
+    rms576._parameters["weight"] = jnp.asarray(w576)
+    rms576.make_private(src=1)
+    rms1024 = nn.RMSNorm(1024)
+    rms1024.make_private(src=1)
+    return rms576, rms1024
+
+
+def _eval_non_pow2_norms(
+    rms576, rms1024, x768, w768, b768, x576, x1024, w1024, b1024
+):
+    """Measure rounds, bytes, and outputs of LayerNorm and RMSNorm."""
+    c = prix.comm.get()
+    x768_s = prix.array(x768, src=0)
+    w768_s = prix.array(w768, src=1)
+    b768_s = prix.array(b768, src=1)
+    x576_s = prix.array(x576, src=0)
+    x1024_s = prix.array(x1024, src=0)
+    w1024_s = prix.array(w1024, src=1)
+    b1024_s = prix.array(b1024, src=1)
+
+    # Warm up static masked weights so first-call mask opening is excluded
+    # from steady-state per-forward round and byte counts.
+    rms576(x576_s)
+    rms1024(x1024_s)
+
+    c.set_verbosity(True)
+
+    def _measure(fn):
+        c.reset_communication_stats()
+        y = fn()
+        rds, nb = int(c.comm_rounds), int(c.comm_bytes)
+        return rds, nb, np.asarray(y.reconstruct())
+
+    return {
+        "ln768": _measure(lambda: x768_s.layernorm(w768_s, b768_s)),
+        "ln1024": _measure(lambda: x1024_s.layernorm(w1024_s, b1024_s)),
+        "rms576": _measure(lambda: rms576(x576_s)),
+        "rms1024": _measure(lambda: rms1024(x1024_s)),
+    }
+
+
+def _non_pow2_norm_party(x768, w768, b768, x576, w576, x1024, w1024, b1024):
+    """Worker measuring rounds, bytes, and outputs of norm layers."""
+    rms576, rms1024 = _make_norm_modules(w576)
+    return _eval_non_pow2_norms(
+        rms576, rms1024, x768, w768, b768, x576, x1024, w1024, b1024
+    )
+
+
+def _offline_non_pow2_norm_client(
+    x768, w768, b768, x576, w576, x1024, w1024, b1024
+):
+    """Replays one dealer bundle for `_non_pow2_norm_party`."""
+    import prix.dealer as dealer
+
+    rms576, rms1024 = _make_norm_modules(w576)
+    dealer.bind_setup(dealer.receive_setup())
+    pre = dealer.prepare(dealer.receive())
+    with dealer.replay(pre):
+        return [
+            _eval_non_pow2_norms(
+                rms576, rms1024, x768, w768, b768, x576, x1024, w1024, b1024
+            )
+        ]
+
+
+class TestSplineNormRatio(unittest.TestCase):
+    """Non-power-of-two LayerNorm/RMSNorm folds alpha into spline inv_sqrt."""
+
+    def test_out_scale_validation(self):
+        from prix.fss import spline
+
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config("spline")
+            f = int(prix.cfg.encoder.precision_bits)
+            p_inv = spline.power_params(
+                "inv_sqrt", prix.cfg.functions.inv_sqrt, f
+            )
+            with self.assertRaisesRegex(ValueError, "out_scale must be"):
+                spline.spline_spec("inv_sqrt", p_inv, f, out_scale=0.0)
+            with self.assertRaisesRegex(ValueError, "out_scale must be"):
+                spline.spline_spec("inv_sqrt", p_inv, f, out_scale=1.01)
+            p_gelu = spline.params_from_cfg(prix.cfg.functions.gelu)
+            with self.assertRaisesRegex(ValueError, "power gates"):
+                spline.spline_spec("gelu", p_gelu, f, out_scale=0.5)
+
+    def test_non_pow2_norm_folds_scale_across_dealers(self):
+        import prix.dealer as dealer
+
+        rng = np.random.default_rng(7)
+        x768 = rng.normal(0.0, 2.0, size=(2, 768)).astype(np.float32)
+        w768 = rng.uniform(0.5, 1.5, size=(768,)).astype(np.float32)
+        b768 = rng.uniform(-0.2, 0.2, size=(768,)).astype(np.float32)
+        x576 = rng.normal(0.0, 2.0, size=(2, 576)).astype(np.float32)
+        w576 = rng.uniform(0.5, 1.5, size=(576,)).astype(np.float32)
+        x1024 = rng.normal(0.0, 2.0, size=(2, 1024)).astype(np.float32)
+        w1024 = rng.uniform(0.5, 1.5, size=(1024,)).astype(np.float32)
+        b1024 = rng.uniform(-0.2, 0.2, size=(1024,)).astype(np.float32)
+        args = (x768, w768, b768, x576, w576, x1024, w1024, b1024)
+
+        def _ln_ref(x, w, b, eps=1e-5):
+            x64 = x.astype(np.float64)
+            mean = x64.mean(axis=-1, keepdims=True)
+            var = ((x64 - mean) ** 2).mean(axis=-1, keepdims=True)
+            return ((x64 - mean) / np.sqrt(var + eps)) * w + b
+
+        def _rms_ref(x, w, eps=1e-5):
+            x64 = x.astype(np.float64)
+            ms = (x64 * x64).mean(axis=-1, keepdims=True)
+            return (x64 / np.sqrt(ms + eps)) * w
+
+        ref_ln768 = _ln_ref(x768, w768, b768)
+        ref_rms576 = _rms_ref(x576, w576)
+
+        with prix.cfg.temp_override({}):
+            res_online = prix.run(
+                _non_pow2_norm_party,
+                *args,
+                world_size=2,
+                mode="spline",
+                timeout=600,
+            )
+
+        prev_env = os.environ.get("PRIX_SIMULATED_DEALER")
+        os.environ["PRIX_SIMULATED_DEALER"] = "1"
+        try:
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("spline")
+                prix.cfg.mpc.dealer = "simulated"
+                prix.cfg.mpc.simulated_dealer = True
+                res_sim = prix.run(
+                    _non_pow2_norm_party,
+                    *args,
+                    world_size=2,
+                    timeout=600,
+                )
+        finally:
+            if prev_env is None:
+                os.environ.pop("PRIX_SIMULATED_DEALER", None)
+            else:
+                os.environ["PRIX_SIMULATED_DEALER"] = prev_env
+
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config("spline")
+            tr = dealer.trace(lambda: _non_pow2_norm_party(*args), world_size=2)
+            (res_off,) = prix.run(
+                _offline_non_pow2_norm_client,
+                *args,
+                world_size=2,
+                dealer=dealer.Job(tr, n=1),
+                timeout=600,
+            )
+
+        for label, res in (
+            ("online", res_online),
+            ("simulated", res_sim),
+            ("offline", res_off),
+        ):
+            self.assertEqual(res["ln768"][0], 7, label)
+            self.assertEqual(res["ln1024"][0], 7, label)
+            self.assertEqual(res["rms576"][0], 6, label)
+            self.assertEqual(res["rms1024"][0], 6, label)
+            mae_ln = float(np.mean(np.abs(res["ln768"][2] - ref_ln768)))
+            mae_rms = float(np.mean(np.abs(res["rms576"][2] - ref_rms576)))
+            self.assertLess(mae_ln, 3e-5, f"{label} ln768 MAE={mae_ln}")
+            self.assertLess(mae_rms, 3e-5, f"{label} rms576 MAE={mae_rms}")
+
+        for key in ("ln768", "ln1024", "rms576", "rms1024"):
+            self.assertEqual(res_online[key][:2], res_sim[key][:2], key)
+            self.assertEqual(res_online[key][:2], res_off[key][:2], key)
+
+
 class TestSplineWorldSize(unittest.TestCase):
     def test_default_mode_runs_spline_not_dmpf(self):
         import prix.dealer as dealer
