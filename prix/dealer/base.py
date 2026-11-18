@@ -284,6 +284,7 @@ RANDOMNESS_METHODS = (
             "generate_radix4_max_key",
             "generate_sigma_tr_key",
             "generate_wave_key",
+            "generate_wave_full_key",
             "generate_gated_wave_key",
             "generate_spline_key",
             "generate_grotto_key",

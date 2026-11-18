@@ -634,10 +634,11 @@ class TestRegressions(unittest.TestCase):
             gelu_ref = 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0)))
 
             bior_rounds, bior_bytes, bior_out = res["bior"]
-            # Wave's 2 rounds (8B R1 + 32B R2): the preset defers the final
-            # >> s into the next product's secure truncation.
+            # Wave's 2 rounds (8 B R1 + 40 B R2 with GeLU's linear tail,
+            # Section 6.2): the preset defers the final >> s into the next
+            # product's secure truncation.
             self.assertEqual(bior_rounds, 2, f"{dlr}:bior_rounds")
-            self.assertEqual(bior_bytes, 128 * 40, f"{dlr}:bior_bytes")
+            self.assertEqual(bior_bytes, 128 * 48, f"{dlr}:bior_bytes")
             np.testing.assert_allclose(
                 bior_out, gelu_ref, atol=0.015, err_msg=f"{dlr}:bior_acc"
             )
@@ -652,7 +653,7 @@ class TestRegressions(unittest.TestCase):
             )
 
     def test_wave_bior_deferred_shift(self):
-        # encoder.lut_defer_shift: Wave's 2 rounds / 40 B per element; the
+        # encoder.lut_defer_shift: Wave's 2 rounds / 48 B per element; the
         # >> s rides on the next product's truncation, and any other consumer
         # pays it first, so every result is at the right scale.
         from scipy.special import erf
@@ -678,7 +679,7 @@ class TestRegressions(unittest.TestCase):
             x, z, w = res["x"], res["z"], res["w"].astype(np.float64)
             g = gelu(x)
             rounds, nbytes, extra, y = res["lut"]
-            self.assertEqual((rounds, nbytes, extra), (2, 128 * 40, 8), dlr)
+            self.assertEqual((rounds, nbytes, extra), (2, 128 * 48, 8), dlr)
             np.testing.assert_allclose(y, g, atol=0.015, err_msg=dlr)
             lin = res["lin_w"].astype(np.float64) @ g + res["lin_b"]
             refs = {

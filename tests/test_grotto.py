@@ -264,3 +264,153 @@ class TestGrottoSelectionProtocol(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _window_case(rng, nbits, J, j_depth, n=64):
+    """Random masks and window starts, with plaintext segment indicators."""
+    from prix.fss.comparisons import dpf_gen_jit
+
+    mask = (1 << nbits) - 1
+    alpha = rng.integers(0, 2**63, n, dtype=np.uint64) & np.uint64(mask)
+    e = rng.integers(0, 2**63, n, dtype=np.uint64) & np.uint64(mask)
+    # Half the windows start just below alpha so the one-hot is non-trivial.
+    near = rng.integers(0, 1 << (J + j_depth), n, dtype=np.uint64)
+    e[: n // 2] = (alpha[: n // 2] - near[: n // 2]) & np.uint64(mask)
+
+    def raw():
+        return jnp.asarray(rng.integers(-(2**62), 2**62, n, dtype=np.int64))
+
+    k0 = seed_from_raw(raw(), raw())
+    k1 = seed_from_raw(raw(), raw())
+    cw = dpf_gen_jit(jnp.asarray(alpha), k0, k1, nbits)
+    rel = (alpha.astype(object) - e.astype(object)) % (1 << nbits)
+    want = np.zeros((1 << J, n), dtype=np.uint64)
+    for c in range(n):
+        seg = rel[c] >> j_depth
+        if seg < (1 << J):
+            want[seg, c] = 1
+    return jnp.asarray(e.view(np.int64)), (k0, k1), cw, want
+
+
+class TestGrottoWindowParities(unittest.TestCase):
+    """Full-domain window parities equal the plaintext one-hot."""
+
+    def _check(self, prg):
+        from prix.fss import wave
+
+        rng = np.random.default_rng(5)
+        with prix.cfg.temp_override({"mpc.fss_prg": prg}):
+            for nbits, J, j_depth in (
+                (64, 4, 7),
+                (30, 5, 0),
+                (20, 3, 17),
+                (12, 4, 8),
+            ):
+                e, seeds, cw, want = _window_case(rng, nbits, J, j_depth)
+                got = [
+                    np.asarray(
+                        wave.grotto_window_parities_jit(
+                            e, seeds[b], cw, b, nbits, J, j_depth
+                        )
+                    )
+                    for b in (0, 1)
+                ]
+                np.testing.assert_array_equal(
+                    got[0] ^ got[1], want, err_msg=f"{prg} {nbits} {J}"
+                )
+
+    def test_chacha(self):
+        self._check("chacha12")
+
+    @unittest.skipUnless(aes_available(), "AES-NI not available")
+    def test_aes(self):
+        self._check("aes128-ni")
+
+
+_WAVE_X = np.concatenate(
+    [
+        np.linspace(-10.0, 10.0, 241),
+        [-(2.0**30), -3000.0, -16.5, -8.0, 7.999, 8.0, 64.5, 3000.0, 2.0**30],
+    ]
+).astype(np.float32)
+_WAVE_FNS = ("gelu", "silu", "sigmoid", "tanh", "erf")
+
+
+def _wave_full_party():
+    """Worker: `wave` preset activations with rounds and online bytes."""
+    c = prix.comm.get()
+    x = prix.array(_WAVE_X, src=0)
+    res = {}
+    for name in _WAVE_FNS:
+        c.set_verbosity(True)
+        c.reset_communication_stats()
+        y = getattr(x, name)()
+        res[name] = (int(c.comm_rounds), int(c.comm_bytes))
+        c.set_verbosity(False)
+        res[name] += (np.asarray(y.reconstruct()),)
+    return res
+
+
+def _offline_wave_full_client():
+    """Replays one dealer bundle for `_wave_full_party`."""
+    import prix.dealer as dealer
+
+    dealer.bind_setup(dealer.receive_setup())
+    pre = dealer.prepare(dealer.receive())
+    with dealer.replay(pre):
+        return [_wave_full_party()]
+
+
+class TestWaveFullDomain(unittest.TestCase):
+    """Wave Section 6.2: exact tails, 2 rounds, 40 (48) B/elem, all dealers."""
+
+    def _run(self, dealer_mode):
+        import prix.dealer as dealer
+
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config("wave")
+            if dealer_mode == "offline":
+                tr = dealer.trace(_wave_full_party, world_size=2)
+                (res,) = prix.run(
+                    _offline_wave_full_client,
+                    world_size=2,
+                    dealer=dealer.Job(tr, n=1),
+                    timeout=900,
+                )
+                return res
+            if dealer_mode == "simulated":
+                prix.cfg.mpc.dealer = "simulated"
+                prix.cfg.mpc.simulated_dealer = True
+                prev = os.environ.get("PRIX_SIMULATED_DEALER")
+                os.environ["PRIX_SIMULATED_DEALER"] = "1"
+                try:
+                    return prix.run(_wave_full_party, world_size=2, timeout=900)
+                finally:
+                    if prev is None:
+                        os.environ.pop("PRIX_SIMULATED_DEALER", None)
+                    else:
+                        os.environ["PRIX_SIMULATED_DEALER"] = prev
+            return prix.run(_wave_full_party, world_size=2, timeout=900)
+
+    def test_tails_costs_and_dealers(self):
+        x = _WAVE_X.astype(np.float64)
+        refs = {
+            "gelu": 0.5 * x * (1.0 + erf(x / np.sqrt(2.0))),
+            "silu": x * 0.5 * (1.0 + np.tanh(x / 2.0)),
+            "sigmoid": 0.5 * (1.0 + np.tanh(x / 2.0)),
+            "tanh": np.tanh(x),
+            "erf": erf(x),
+        }
+        n = _WAVE_X.size
+        runs = {d: self._run(d) for d in ("online", "simulated", "offline")}
+        for label, res in runs.items():
+            for name in _WAVE_FNS:
+                rounds, nbytes, got = res[name]
+                self.assertEqual(rounds, 2, f"{label}/{name}")
+                per = 48 if name in ("gelu", "silu") else 40
+                self.assertEqual(nbytes, per * n, f"{label}/{name}")
+                # Linear tails are exact up to the input's own rounding.
+                tol = 3e-4 + 1e-6 * np.abs(refs[name])
+                np.testing.assert_array_less(
+                    np.abs(got - refs[name]), tol, err_msg=f"{label}/{name}"
+                )

@@ -887,6 +887,68 @@ class OnlineDealer(Dealer):
             device=device,
         )
 
+    def generate_wave_full_key(
+        self, size, J, j_depth, nbits=64, linear=False, device=None
+    ):
+        """Generate a full-domain Wave LUT key via the online dealer."""
+        from prix.fss import wave
+
+        if device is None:
+            device = self.device
+        generator = OnlineDealerClient.get().get_generator()
+        shape = tuple(size)
+        n = int(np.prod(shape)) if len(shape) > 0 else 1
+        k = 2 + wave.wave_full_tuple_rows(bool(linear))
+        _acct_fss_key(
+            n, dpf_levels=int(nbits), dcf_levels=int(j_depth), ring_elems=k
+        )
+        r_sh = generate_random_ring_element((n,), generator=generator)
+        s_dpf = _seed(
+            generate_random_ring_element(_seed_shape(n), generator=generator)
+        )
+        s_dcf = _seed(
+            generate_random_ring_element(_seed_shape(n), generator=generator)
+        )
+        if comm.get().get_rank() == 0:
+            cw_dpf, cw_dcf, v_cw, g_cw, t_sh = OnlineDealerClient.get().request(
+                "wave_full_key",
+                None,
+                shape,
+                int(J),
+                int(j_depth),
+                int(nbits),
+                bool(linear),
+            )
+        else:
+            dealer_rank = comm.get().get_dealer_rank()
+            old_v = comm.get().is_verbose()
+            comm.get().set_verbosity(False)
+            try:
+                cw_dpf, cw_dcf, v_cw, g_cw = comm.get().recv(src=dealer_rank)
+            finally:
+                comm.get().set_verbosity(old_v)
+            t_sh = generate_random_ring_element((k - 1, n), generator=generator)
+        cw_dpf, cw_dcf = (
+            jax.lax.bitcast_convert_type(to_jax(c, dtype=DATATYPE), jnp.uint64)
+            for c in (cw_dpf, cw_dcf)
+        )
+        t_sh = to_jax(t_sh, dtype=DATATYPE)
+        return _place_tuple(
+            (
+                r_sh.reshape(shape),
+                t_sh[0],
+                s_dpf,
+                cw_dpf,
+                s_dcf,
+                cw_dcf,
+                to_jax(v_cw, dtype=DATATYPE),
+                to_jax(g_cw, dtype=DATATYPE),
+                t_sh[1:],
+            ),
+            shape,
+            device=device,
+        )
+
     def generate_grotto_key(self, size, *spec, device=None):
         """Generate a Grotto-selected spline-gate key (`prix.fss.grotto`)."""
         from prix.fss import grotto
@@ -1254,6 +1316,7 @@ class OnlineDealerServer:
             "dcf_key",
             "radix4_max_key",
             "wave_key",
+            "wave_full_key",
             "gated_wave_key",
             "spline_key",
             "grotto_key",
@@ -1894,6 +1957,47 @@ class OnlineDealerServer:
         comm.get().send((cw_i64, v_cw, g_cw), 1)
         rho_0 = rho - self._get_additive_prss((n, p), remove_rank=True)
         return (cw_i64, v_cw, g_cw, rho_0)
+
+    def wave_full_key(self, shape, J, j_depth, nbits, linear):
+        """Generate full-domain Wave LUT keys for both parties.
+
+        The product masks come from the dealer's private generator.
+        """
+        from prix.fss import wave
+
+        shape = tuple(shape)
+        n = int(np.prod(shape)) if len(shape) > 0 else 1
+        k = 2 + wave.wave_full_tuple_rows(bool(linear))
+        r_in = self._get_additive_prss((n,))
+        seeds = []
+        for _ in range(2):  # DPF seeds, then DCF seeds
+            for g in self.generators[:2]:
+                seeds.append(
+                    _seed(
+                        generate_random_ring_element(
+                            _seed_shape(n), generator=g
+                        )
+                    )
+                )
+        masks = generate_random_ring_element((5, n), generator=self._local_gen)
+        cw_dpf, r_lo, cw_dcf, v_cw, g_cw, rows = wave.wave_full_gen_jit(
+            r_in,
+            seeds[0],
+            seeds[1],
+            seeds[2],
+            seeds[3],
+            masks,
+            int(nbits),
+            int(j_depth),
+            bool(linear),
+        )
+        cw_dpf, cw_dcf = (
+            jax.lax.bitcast_convert_type(c, DATATYPE) for c in (cw_dpf, cw_dcf)
+        )
+        comm.get().send((cw_dpf, cw_dcf, v_cw, g_cw), 1)
+        plain = jnp.concatenate([r_lo[None], rows], axis=0)
+        t_0 = plain - self._get_additive_prss((k - 1, n), remove_rank=True)
+        return (cw_dpf, cw_dcf, v_cw, g_cw, t_0)
 
     def grotto_key(self, shape, *spec):
         """Generate Grotto-selected spline-gate keys for both parties.

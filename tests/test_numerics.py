@@ -155,6 +155,7 @@ _METHOD_KEYS = {
     "sigmoid_tanh": {
         "haar": _ST_HAAR,
         "bior": _ST_BIOR,
+        "bior-wave": _ST_BIOR,
         "spline_lut": _ST_SPLINE_LUT,
         "poly": (),
         "reciprocal": (),
@@ -171,6 +172,7 @@ _METHOD_KEYS = {
     "erf": {
         "haar": _HAAR,
         "bior": _BIOR,
+        "bior-wave": _BIOR,
         "spline_lut": _SPLINE_LUT,
         "Taylor": ("iterations",),
         "poly": (),
@@ -182,6 +184,7 @@ _METHOD_KEYS = {
         "haar": _HAAR,
         "bior": _BIOR,
         "bior-lut-only": _BIOR,
+        "bior-wave": _BIOR,
         "spline_lut": _SPLINE_LUT,
         "spline_lut-lut-only": _SPLINE_LUT,
         "spline": _SPLINE,
@@ -195,6 +198,7 @@ _METHOD_KEYS = {
         "haar": _HAAR,
         "bior": _BIOR,
         "bior-lut-only": _BIOR,
+        "bior-wave": _BIOR,
         "spline_lut": _SPLINE_LUT,
         "spline_lut-lut-only": _SPLINE_LUT,
         "spline": _SPLINE,
@@ -1174,7 +1178,7 @@ class TestMPCNumerics(unittest.TestCase):
             ringprobe.enable_range(False)
             ringprobe.reset_range()
 
-        stats, raised = _run(_party_range_probe, "wave")
+        stats, raised = _run(_party_range_probe, "curl")
         self.assertIn("gelu.bior-lut-only", stats)
         self.assertEqual(stats["gelu.bior-lut-only"]["violations"], 2)
         self.assertEqual(stats["gelu.bior-lut-only"]["below_lo"], 1)

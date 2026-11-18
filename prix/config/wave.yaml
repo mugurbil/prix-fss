@@ -1,9 +1,15 @@
 # Preset wave: the Wave preset plus PriX's range-extended LayerNorm (inv_sqrt).
 # Everything else (PyWT bior tables, Wave's 2-round LUTs, egk truncation) is
-# Wave, except for the bior LUT's final shift: Wave shifts shares locally,
-# which is insecure; here the tables keep s = 8 extra output bits and the
-# >> 8 is deferred into the next product's truncation, so the LUT keeps
-# Wave's 2 rounds and 40 B/elem (a non-product consumer pays one TruncPr).
+# Wave. Activations follow Wave Section 6.2 (`bior-wave`): one full-domain
+# DPF selects among the table's bins and two exact tails, so they are correct
+# for every input (2 rounds, 40 B/elem; 48 B/elem with GeLU/SiLU's linear
+# tail). Wave Figure 6 quantizes the slope 2^(f - 3j/2) (a_J << 1 - a_J) to f
+# bits so no shift is needed; here the tables keep s = 8 extra output bits
+# (more accurate) and the >> 8 is deferred into the next product's
+# truncation, so the LUT keeps Wave's 2 rounds (a non-product consumer pays
+# one TruncPr). Activation tables have 2^10 bins: the smallest size at which
+# every activation is within 2^-12 of exact at f = 16 (Wave's Table 1 uses
+# 2^11 to 2^13 bins at f = 24).
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
@@ -43,24 +49,24 @@ functions:
     bior_size_bits: 12
     lut_max_bits: 16
   sigmoid_tanh:
-    method: "bior"
-    bior_size_bits: 8
+    method: "bior-wave"
+    bior_size_bits: 10
     sigmoid_lut_max_bits: 6
     tanh_lut_max_bits: 5
   trigonometry:
     method: "bior"
     bior_size_bits: 8
   erf:
-    method: "bior"
-    bior_size_bits: 8
+    method: "bior-wave"
+    bior_size_bits: 10
     lut_max_bits: 5
   gelu:
-    method: "bior-lut-only"
-    bior_size_bits: 4
+    method: "bior-wave"
+    bior_size_bits: 10
     lut_max_bits: 3
   silu:
-    method: "bior-lut-only"
-    bior_size_bits: 4
+    method: "bior-wave"
+    bior_size_bits: 10
     lut_max_bits: 4
   softmax:
     method: "composite"

@@ -468,7 +468,8 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                 _baseline_party, world_size=2, timeout=600
             )
         self.assertEqual(wave_r, 2, "wave/rounds")
-        self.assertEqual(wave_b, 10240, "wave/bytes")  # 256 x 40 B
+        # 256 x 48 B: Wave Section 6.2 GeLU (40 B + 8 B for its linear tail)
+        self.assertEqual(wave_b, 12288, "wave/bytes")
 
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("fusefss")

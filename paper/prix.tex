@@ -435,7 +435,7 @@ Models are written against a \texttt{torch.nn}-like module API or imported from 
 \texttt{spline} (ours, default) & 1-round single-DCF spline gates (GeLU, SiLU, $\exp$), 2-round power gates ($x^{-1/2}$, $1/x$), \texttt{spline\_lut} & $\Pi^{\text{ARS}}$ / DCF \\
 \texttt{fusefss}~\cite{fusefss2026} & $m$-cutpoint DMPF piecewise-polynomial gates (GeLU, SiLU, $\exp$, $x^{-1/2}$, $1/x$) on top of \texttt{sigma} & $\Pi^{\text{ARS}}$ / DCF \\
 \texttt{sigma}~\cite{gupta2024sigma} & point-sampled DPF tables, 13-bit floating-point $x^{-1/2}$ table & $\Pi^{\text{ARS}}$ / DCF \\
-\texttt{wave}~\cite{reis2025wave} & biorthogonal wavelet tables, Grotto DPF indexing & $\mathsf{TruncPr}$ / DCF \\
+\texttt{wave}~\cite{reis2025wave} & biorthogonal wavelet tables, Grotto DPF indexing, full-domain activations with exact tails (Wave \S 6.2) & $\mathsf{TruncPr}$ / DCF \\
 \texttt{curl}~\cite{santos2024curl} & biorthogonal wavelet tables, one-hot lookup & $\mathsf{TruncPr}$ / GMW \\
 \texttt{shaft}~\cite{kei2025shaft} & Fourier series (GeLU, SiLU), ODE softmax, Newton $x^{-1/2}$ & $\mathsf{TruncPr}$ / GMW \\
 \texttt{poly}~\cite{dong2023puma,lu2025bumblebee,li2024nimbus} & piecewise low-degree polynomials (PUMA's: variant \texttt{puma}) & $\mathsf{TruncPr}$ / GMW \\
@@ -460,10 +460,10 @@ Every number is generated from a results file that records the code version, the
 \subsection{Are the Reimplementations Faithful?}
 \label{sec:eval_fidelity}
 A comparison on one substrate is only meaningful if each preset behaves like the system it is named after.
-We check this three ways.
+We check this four ways.
 (i)~SHAFT and PUMA: we run the official artifacts~\cite{kei2025shaft,dong2023puma} and PriX's \texttt{shaft} and \texttt{puma} on the same GLUE examples with identical tokenization for numerical fidelity (Table~\ref{tab:baselines}).
 (ii)~SIGMA and FuseFSS: PriX's \texttt{sigma} reproduces the GeLU key size of SIGMA's Table~2 within \res{SigmaGeluKeyMatchPct}\%, and we verify its communication and outputs directly against the upstream C++/CUDA artifacts (Appendix~\ref{app:fss_artifacts}).
-(iii)~Curl: PriX's \texttt{curl} runs Curl's published configuration, and Appendix~\ref{app:crypten} checks five transformer architectures against official PyTorch Curl. The next subsection (\S\ref{sec:eval_decomp}) decomposes cost and runtime against all four 2PC artifacts.
+(iii)~Wave: PriX's \texttt{wave} follows Wave's protocols, including its full-domain extension~\cite[\S 6.2]{reis2025wave}: one DPF over the whole input range selects among the $2^{10}$ table bins and two exact tails, at Wave's 2 rounds and 40~B/elem (48~B/elem with GeLU and SiLU's linear tail). (iv)~Curl: PriX's \texttt{curl} runs Curl's published configuration, and Appendix~\ref{app:crypten} checks five transformer architectures against official PyTorch Curl. The next subsection (\S\ref{sec:eval_decomp}) decomposes cost and runtime against all four 2PC artifacts.
 
 % TODO(results): state whether the official artifacts agree with PriX's presets
 % example by example, and how the official SHAFT behaves on BERT-base (its

@@ -41,6 +41,7 @@ from prix.dealer.kernels import _sim_spline_key_jit
 from prix.dealer.kernels import _sim_square_and_pre_jit
 from prix.dealer.kernels import _sim_square_jit
 from prix.dealer.kernels import _sim_trig_triple_jit
+from prix.dealer.kernels import _sim_wave_full_key_jit
 from prix.encoder import DATATYPE
 from prix.encoder import replicated_device
 from prix.encoder import to_jax
@@ -943,6 +944,49 @@ class SimulatedDealer(Dealer):
             2,
         )
         return _place_tuple(outs, shape, device=device)
+
+    def generate_wave_full_key(
+        self, size, J, j_depth, nbits=64, linear=False, device=None
+    ):
+        """Generate a full-domain Wave LUT key (`prix.fss.wave`, Section 6.2).
+
+        Returns `(r_sh, r_lo_sh, s_dpf, cw_dpf, s_dcf, cw_dcf, v_cw_dcf,
+        g_cw_dcf, t_sh)`: the `nbits`-level DPF for the mask, the `j_depth`
+        DCF of Wave's `bior` mode and the product-correlation shares.
+        """
+        import prix
+        from prix.fss import wave
+
+        if device is None:
+            device = self.device
+        shape = tuple(size)
+        n = int(np.prod(shape)) if len(shape) > 0 else 1
+        k = 2 + wave.wave_full_tuple_rows(bool(linear))
+        g_glob = prix.generators.get("global")
+        g0 = prix.generators.get("prev")
+        g1 = prix.generators.get("next")
+        s_glob, c_glob = g_glob.next_offset(14 * n)
+        s0, c0 = g0.next_offset(k * n)
+        s1, c1 = g1.next_offset(k * n)
+        _acct_fss_key(
+            n, dpf_levels=int(nbits), dcf_levels=int(j_depth), ring_elems=k
+        )
+        outs = _sim_wave_full_key_jit(
+            c_glob,
+            c0,
+            c1,
+            s_glob,
+            s0,
+            s1,
+            n,
+            int(nbits),
+            int(j_depth),
+            bool(linear),
+            self.rank == 0,
+        )
+        return _place_tuple(
+            (outs[0].reshape(shape),) + tuple(outs[1:]), shape, device=device
+        )
 
     def generate_gated_wave_key(
         self,

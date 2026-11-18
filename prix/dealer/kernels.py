@@ -490,6 +490,55 @@ def _sim_grotto_key_jit(
     )
 
 
+@prng_jit(static_argnames=("n", "nbits", "j_depth", "linear"))
+def _sim_wave_full_key_jit(
+    c_glob,
+    c0,
+    c1,
+    s_glob,
+    s0,
+    s1,
+    n,
+    nbits,
+    j_depth,
+    linear,
+    is_rank0,
+):
+    """Full-domain Wave LUT key: mask, DPF/DCF keys, product correlation."""
+    from prix.fss import seed_from_raw
+    from prix.fss import wave
+
+    glob = _prg_raw(s_glob, c_glob, (14, n))
+    r = glob[0]
+    seeds = [seed_from_raw(glob[1 + 2 * i], glob[2 + 2 * i]) for i in range(4)]
+    cw_dpf, r_lo, cw_dcf, v_cw, g_cw, rows = wave.wave_full_gen_jit(
+        r,
+        seeds[0],
+        seeds[1],
+        seeds[2],
+        seeds[3],
+        glob[9:14],
+        nbits,
+        j_depth,
+        linear,
+    )
+    k = 2 + wave.wave_full_tuple_rows(linear)
+    diff = _prg_raw(s0, c0, (k, n)) - _prg_raw(s1, c1, (k, n))
+    plain = jnp.concatenate([r[None], r_lo[None], rows], axis=0)
+    sh = diff + jnp.where(is_rank0, plain, jnp.int64(0))
+    return (
+        sh[0],
+        sh[1],
+        jnp.where(is_rank0, seeds[0], seeds[1]),
+        cw_dpf,
+        jnp.where(is_rank0, seeds[2], seeds[3]),
+        cw_dcf,
+        v_cw,
+        g_cw,
+        sh[2:],
+    )
+
+
 @prng_jit(static_argnames=("n", "m_pieces", "p", "nbits", "poly_shift"))
 def _sim_fusefss_key_jit(
     c_glob,

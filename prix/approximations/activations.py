@@ -116,6 +116,37 @@ def _ltz_and_abs_lt(self, width, return_neg_part=False):
     return ltz, check
 
 
+def _bior_wave(x, name, max_bits, size_cfg, left, right):
+    """Wave Section 6.2: a bior(5,3) table window plus exact tails.
+
+    One full-domain DPF selects among the `2^J` bins on `[-2^m, 2^m)` and the
+    two tails `c + d x` (`left` below, `right` above), 2 rounds
+    (`prix.fss.wave.wave_bior_full_lut`). 2 parties.
+    """
+    from prix.fss import wave
+
+    comm.check_fss_parties()
+    w = float(2**max_bits)
+    luts = LookupTables(x.device)
+    truncation = (
+        int(max_bits)
+        + int(cfg.encoder.precision_bits)
+        - _lut_size_bits(size_cfg, "bior")
+    )
+
+    def shifted(tail):  # c + d x = (c - d w) + d (x + w)
+        c, d = tail
+        return (c - d * w, d)
+
+    return wave.wave_bior_full_lut(
+        x + w,
+        luts.get_lut(f"{name}_bior_lut_only", x.device),
+        truncation,
+        shifted(left),
+        shifted(right),
+    )
+
+
 def sigmoid(self):
     """Computes the sigmoid function."""
     method = cfg.functions.sigmoid_tanh.method
@@ -172,6 +203,15 @@ def sigmoid(self):
         eval_val = ltz + sgn * lut
         limit = 1 - ltz
         return limit + check * (eval_val - limit)
+    elif method == "bior-wave":
+        return _bior_wave(
+            self,
+            "sigmoid",
+            cfg.functions.sigmoid_tanh.sigmoid_lut_max_bits,
+            cfg.functions.sigmoid_tanh,
+            (0.0, 0.0),
+            (1.0, 0.0),
+        )
     elif method in ("haar-lut-only", "bior-lut-only", "spline_lut-lut-only"):
         kind = method[: -len("-lut-only")]
         w = float(2**cfg.functions.sigmoid_tanh.sigmoid_lut_max_bits)
@@ -284,6 +324,15 @@ def tanh(self):
             abs_val, luts.get_lut(f"tanh_{method}", self.device), st_truncation
         )
         return sgn * (1 - check + lut * check)
+    elif method == "bior-wave":
+        return _bior_wave(
+            self,
+            "tanh",
+            cfg.functions.sigmoid_tanh.tanh_lut_max_bits,
+            cfg.functions.sigmoid_tanh,
+            (-1.0, 0.0),
+            (1.0, 0.0),
+        )
     elif method in ("haar-lut-only", "bior-lut-only", "spline_lut-lut-only"):
         kind = method[: -len("-lut-only")]
         w = float(2**cfg.functions.sigmoid_tanh.tanh_lut_max_bits)
@@ -388,6 +437,15 @@ def erf(self):
             abs_val, luts.get_lut(f"erf_{method}", self.device), erf_truncation
         )
         return sgn * (1 - check + lut * check)
+    elif method == "bior-wave":
+        return _bior_wave(
+            self,
+            "erf",
+            cfg.functions.erf.lut_max_bits,
+            cfg.functions.erf,
+            (-1.0, 0.0),
+            (1.0, 0.0),
+        )
     elif method in ("haar-lut-only", "bior-lut-only", "spline_lut-lut-only"):
         kind = method[: -len("-lut-only")]
         w = float(2**cfg.functions.erf.lut_max_bits)
@@ -536,6 +594,15 @@ def gelu(self):
             abs_val, luts.get_lut(f"gelu_{method}", self.device), truncation
         )
         return relu_val - lut * check
+    elif method == "bior-wave":
+        return _bior_wave(
+            self,
+            "gelu",
+            cfg.functions.gelu.lut_max_bits,
+            cfg.functions.gelu,
+            (0.0, 0.0),
+            (0.0, 1.0),
+        )
     elif method in ("haar-lut-only", "bior-lut-only", "spline_lut-lut-only"):
         kind = method[: -len("-lut-only")]
         w = float(2**cfg.functions.gelu.lut_max_bits)
@@ -660,6 +727,15 @@ def silu(self):
             abs_val, luts.get_lut(f"silu_{method}", self.device), truncation
         )
         return relu_val - lut * check
+    elif method == "bior-wave":
+        return _bior_wave(
+            self,
+            "silu",
+            cfg.functions.silu.lut_max_bits,
+            cfg.functions.silu,
+            (0.0, 0.0),
+            (0.0, 1.0),
+        )
     elif method in ("haar-lut-only", "bior-lut-only", "spline_lut-lut-only"):
         kind = method[: -len("-lut-only")]
         w = float(2**cfg.functions.silu.lut_max_bits)
