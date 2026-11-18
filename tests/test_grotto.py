@@ -429,6 +429,11 @@ class TestWaveArsVariant(unittest.TestCase):
     """`wave_ars` swaps TruncPr for SIGMA's ARS and nothing else."""
 
     def test_truncation_keys(self):
+        import sys
+
+        sys.path.insert(
+            0, os.path.join(os.path.dirname(__file__), "..", "benchmarks")
+        )
         from variants_ablation import ABLATION_VARIANTS
 
         import prix.dealer as dealer
