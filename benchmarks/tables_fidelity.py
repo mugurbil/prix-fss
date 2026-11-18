@@ -30,6 +30,7 @@ PRESET_LABELS = {
     "spline_nofold": "PriX spline, no folding",
     "spline_narrow": r"PriX spline, gates to $2^7$",
     "spline_grotto": "PriX spline, Grotto selection",
+    "wave_ars": r"Wave, $\Pi^{\text{ARS}}$",
 }
 MODEL_LABELS = {
     "bert_base_sst2": "BERT-base (SST-2)",

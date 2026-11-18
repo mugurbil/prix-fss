@@ -1217,6 +1217,10 @@ def fss_ablation_table(d):
             r"(\texttt{spline\_grotto})",
         ),
         (
+            "wave_ars",
+            r"\texttt{wave} with $\Pi^{\text{ARS}}$ (\texttt{wave\_ars})",
+        ),
+        (
             "spline_egk",
             r"$\mathsf{TruncPr}$ instead of $\Pi^{\text{ARS}}$ "
             r"(\texttt{spline\_egk})",

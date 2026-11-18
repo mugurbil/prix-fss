@@ -25,7 +25,8 @@ Groups:
   * controls: spline_narrow (activation gates up to 2^7 only), spline_nofold (no
     truncation folding), spline_grotto (Grotto's one-DPF piece selection and
     sign-corrected product instead of the vector DCF), spline_egk / sigma_egk
-    (truncation protocol swapped between spline and sigma), sigma_mid
+    (truncation protocol swapped between spline and sigma), wave_ars (wave with
+    ARS truncation), sigma_mid
     (midpoint-sampled tables: the zero-cost bias fix), sigma_big (8x larger
     tables: SIGMA near spline's accuracy);
   * paper configurations: sigma_paper (SIGMA's published settings) and puma
@@ -193,6 +194,12 @@ ABLATION_VARIANTS = {
         "spline with [EGK+20] TruncPr (Curl's cutoff-revealing functionality) "
         "in place of SIGMA's ARS; isolates what the truncation choice "
         "contributes to spline's cost",
+    ),
+    "wave_ars": (
+        "wave",
+        {"encoder.trunc_pr": "sigma_ars"},
+        "wave with SIGMA's ARS (the standard truncation functionality) in "
+        "place of TruncPr: the same truncation as spline and sigma",
     ),
     "sigma_egk": (
         "sigma",

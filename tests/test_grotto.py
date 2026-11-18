@@ -415,3 +415,36 @@ class TestWaveFullDomain(unittest.TestCase):
                 np.testing.assert_array_less(
                     np.abs(got - refs[name]), tol, err_msg=f"{label}/{name}"
                 )
+
+
+def _wave_ars_party():
+    """Worker: one activation followed by a product (one truncation)."""
+    rng = np.random.default_rng(0)
+    x = prix.array(rng.normal(0, 2, (4, 32)).astype(np.float32), src=0)
+    w = prix.array(rng.normal(0, 0.1, (32, 8)).astype(np.float32), src=1)
+    (x.gelu() @ w).reconstruct()
+
+
+class TestWaveArsVariant(unittest.TestCase):
+    """`wave_ars` swaps TruncPr for SIGMA's ARS and nothing else."""
+
+    def test_truncation_keys(self):
+        from variants_ablation import ABLATION_VARIANTS
+
+        import prix.dealer as dealer
+
+        mode, overrides, _ = ABLATION_VARIANTS["wave_ars"]
+        self.assertEqual(mode, "wave")
+        self.assertEqual(overrides, {"encoder.trunc_pr": "sigma_ars"})
+        methods = {}
+        for label, ov in (("wave", {}), ("wave_ars", overrides)):
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config(mode)
+                for k, v in ov.items():
+                    setattr(prix.cfg, k, v)
+                tr = dealer.trace(_wave_ars_party, world_size=2)
+            methods[label] = {it[0] for it in tr.items}
+        self.assertIn("egk_trunc_pr_rng", methods["wave"])
+        self.assertNotIn("generate_sigma_tr_key", methods["wave"])
+        self.assertIn("generate_sigma_tr_key", methods["wave_ars"])
+        self.assertNotIn("egk_trunc_pr_rng", methods["wave_ars"])

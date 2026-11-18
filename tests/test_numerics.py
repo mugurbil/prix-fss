@@ -454,6 +454,7 @@ class TestPresetConfigs(unittest.TestCase):
             "sigma_big",
             "spline_narrow",
             "spline_grotto",
+            "wave_ars",
         }
         self.assertEqual(set(ABLATION_VARIANTS), required)
         for name, (mode, ov, desc) in ABLATION_VARIANTS.items():
