@@ -198,7 +198,7 @@ class LookupTables:
             arr_i64 = jax.device_put(arr_i64, replicated_device(device))
         return arr_i64
 
-    _LUT_CACHE_VERSION = "v3"
+    _LUT_CACHE_VERSION = "v4"
 
     @classmethod
     def _safe_cache_dir(cls):
@@ -389,16 +389,14 @@ class LookupTables:
             sample_scale = 2**sample_bits
             depth_eff = max_bits + sample_bits - lut_bits
             if negative_values:
-                xs = np.linspace(
-                    -max_element + 1.0 / sample_scale,
-                    max_element,
-                    int(2 * max_element * sample_scale),
-                )
+                xs = -max_element + np.arange(
+                    int(2 * max_element * sample_scale)
+                ) / float(sample_scale)
             else:
-                xs = np.linspace(
+                xs = np.maximum(
+                    np.arange(int(max_element * sample_scale))
+                    / float(sample_scale),
                     1.0 / sample_scale,
-                    max_element,
-                    int(max_element * sample_scale),
                 )
             full = function(xs)
             coeffs, *_ = pywt.wavedec(full, "haar", level=depth_eff)
@@ -521,6 +519,10 @@ class LookupTables:
             # inv_sqrt) without materialising 2^(max_bits + f) samples. The
             # wavelet normalisation is then rescaled from 2^(depth_eff/2) to
             # the 2^(depth/2) that the on-line protocol expects.
+            # Coefficient k of `np.roll(coeffs, -2)` is centred on sample
+            # 2^depth_eff k + 2 of the analysed signal, so sample i sits at
+            # x_0 + (i - 2) / 2^sample_bits and knot k at the bin start x_k
+            # that the on-line protocol interpolates from.
             sample_bits = builtins.min(
                 int(cfg.encoder.precision_bits),
                 builtins.max(
@@ -531,11 +533,9 @@ class LookupTables:
             sample_scale = 2**sample_bits
             depth_eff = max_bits + sample_bits - lut_bits
             if negative_values:
-                xs = np.linspace(
-                    -max_element + 1.0 / sample_scale,
-                    max_element,
-                    int(2 * max_element * sample_scale),
-                )
+                xs = -max_element + (
+                    np.arange(int(2 * max_element * sample_scale)) - 2.0
+                ) / float(sample_scale)
                 full = function(xs)
                 coeffs, *_ = pywt.wavedec(full, "bior2.2", level=depth_eff)
                 coeffs = np.stack(
@@ -545,10 +545,12 @@ class LookupTables:
                     ]
                 )
             else:
-                xs = np.linspace(
+                # Samples left of 1 ULP (bin 0 only) use 1 ULP: these
+                # functions may be singular at and below 0.
+                xs = np.maximum(
+                    (np.arange(int(max_element * sample_scale)) - 2.0)
+                    / float(sample_scale),
                     1.0 / sample_scale,
-                    max_element,
-                    int(max_element * sample_scale),
                 )
                 full = function(xs)
                 coeffs, *_ = pywt.wavedec(full, "bior2.2", level=depth_eff)
