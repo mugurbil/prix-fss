@@ -23,7 +23,6 @@ import socket
 import threading
 import time
 import traceback
-import uuid
 
 import numpy as np
 
@@ -1187,36 +1186,3 @@ def run_multiprocess(
         return _wrapper
 
     return _decorator
-
-
-class MultiThreadLauncher:
-    """Thread-based launcher for single-process multi-party testing."""
-
-    def __init__(
-        self,
-        world_size,
-        run_process_fn,
-        fn_args=None,
-    ):
-        env = os.environ.copy()
-        env["WORLD_SIZE"] = str(world_size)
-        env["RENDEZVOUS"] = f"file:///tmp/prix-rendezvous-{uuid.uuid1()}"
-
-        self.processes = []
-        self.dealer_process = None
-
-        if threading.current_thread() != threading.main_thread():
-            return
-        self.threads = [
-            threading.Thread(
-                target=self._run,
-                args=(run_process_fn, rank, world_size, fn_args),
-            )
-            for rank in range(world_size)
-        ]
-        for t in self.threads:
-            t.start()
-
-    def _run(self, test_fn, rank, world_size, fn_args):
-        prix.init_thread(rank, world_size)
-        test_fn(fn_args)

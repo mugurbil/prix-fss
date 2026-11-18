@@ -1143,16 +1143,6 @@ def _prg4(seed, lanes: bool = True):
     return _chacha_prg4(seed)
 
 
-def _convert_g_lanes(seed, lanes: bool = True):
-    if _use_aes_fss():
-        _, _, vL, _, _, _ = _aes128_prg4_jax(_smask(seed, True))
-        return vL
-    w = _chacha_block(
-        _smask(seed, True), 0x47525043, _chacha_rounds()
-    )  # nonce "CPRG"
-    return jax.lax.bitcast_convert_type(_u64(w[0], w[1]), DATATYPE)
-
-
 def seed_from_raw(raw_lo, raw_hi=None):
     """Builds root seeds from raw int64/uint64 randomness."""
     lo = jax.lax.bitcast_convert_type(raw_lo, jnp.uint64) & _SEED_MASK
@@ -1161,11 +1151,6 @@ def seed_from_raw(raw_lo, raw_hi=None):
     return jnp.stack(
         [lo, jax.lax.bitcast_convert_type(raw_hi, jnp.uint64)], axis=0
     )
-
-
-def cw_from_i64(cw_i64):
-    """Bitcasts int64 correction words to uint64."""
-    return jax.lax.bitcast_convert_type(cw_i64, jnp.uint64)
 
 
 def _pad_dpf_cw(cw_all: jnp.ndarray, max_bits: int = 64) -> jnp.ndarray:

@@ -611,9 +611,7 @@ def _fused_replay(name, args, kwargs, payload):
 # Interceptors: record and replay
 # ----------------------------------------------------------------------------
 
-_STATE = (
-    threading.local()
-)  # per party (parties may be threads, see `prix.init_thread`)
+_STATE = threading.local()
 
 
 def active():

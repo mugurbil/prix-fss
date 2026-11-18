@@ -382,21 +382,6 @@ def _b2a_combine_jit(rA_share, z, is_rank0: bool):
     return jnp.where(is_rank0, res + z, res)
 
 
-@jax.jit
-def _drelu_mul_combine_jit(x_share, x_hat, rA_share, w_share, z):
-    """Computes additive shares of `relu(x) = x - b * x` in 0 extra rounds.
-
-    Given opened `x_hat = x + r_in` (Round 1) and opened `z = b ^ rB`
-    (Round 2):
-      (b * x)_i = z * x_i + (1 - 2*z) * (rA_i * x_hat - w_i)
-    where `w = rA * r_in (mod 2^64)`.
-    """
-    bx_share = z * x_share + (jnp.int64(1) - jnp.int64(2) * z) * (
-        rA_share * x_hat - w_share
-    )
-    return x_share - bx_share
-
-
 @_fss_jit(eager_aes=False)
 def _ltz_abs_lt_combine_jit(
     x_share, x_hat, rA_share, w_share, z_both, is_rank0: bool
@@ -433,27 +418,65 @@ def _tfp_dcf_prep_jit(
     lanes: int = 1,
 ):
     """Generates masks, PRZS shares, and DPF inputs in TFP."""
+    k_glob, k_przs = _dcf_mask_rows(mode, lanes)
     n = int(np.prod(shape)) if len(shape) > 0 else 1
-    is_multi = mode.startswith("multi_")
-    m_multi = int(mode.split("_")[1]) if is_multi else 0
-    k_glob = (
-        3 + m_multi + 2 * (lanes - 1) if is_multi else (4 + 2 * (lanes - 1))
-    )
     glob_raw = _prg_raw(s_glob, c_glob, (k_glob, n))
+    p0 = _prg_raw(s0, c0, (k_przs, n))
+    p1 = _prg_raw(s1, c1, (k_przs, n))
+    (alpha, k0, k1, r_in_sh, s_init, msb_r_sh, rA_sh, rB_sh, w_sh, _) = (
+        _dcf_mask_shares(
+            glob_raw, p0, p1, shape, nbits_i32, mode, is_rank0, lanes
+        )
+    )
+    out = (alpha, k0, k1, r_in_sh, s_init, msb_r_sh, rA_sh, rB_sh)
+    return out if w_sh is None else out + (w_sh,)
+
+
+def _dcf_mode_bits(mode):
+    """Returns (number of masked output bits, whether `r0 * r_in` is dealt)."""
+    if mode.startswith("multi_"):
+        return int(mode.split("_")[1]), False
+    return {
+        "ltz": (1, False),
+        "relu": (1, True),
+        "ltz_abs_lt_b2a": (2, False),
+        "ltz_abs_lt": (2, True),
+    }[mode]
+
+
+def _dcf_mask_rows(mode, lanes):
+    """Rows of the global stream and of the PRZS stream a DCF prep draws."""
+    n_bits, has_w = _dcf_mode_bits(mode)
+    m_multi = n_bits if mode.startswith("multi_") else 0
+    k_glob = 3 + m_multi + 2 * (lanes - 1) if m_multi else 4 + 2 * (lanes - 1)
+    return k_glob, 2 + 2 * n_bits + int(has_w)
+
+
+def _dcf_mask_shares(glob_raw, p0, p1, shape, nbits_i32, mode, is_rank0, lanes):
+    """Derives a DCF comparison's masks and shares from raw PRG rows.
+
+    `glob_raw` holds the jointly known rows (at least `_dcf_mask_rows(...)[0]`)
+    and `p0` / `p1` the two PRZS streams (at least `[1]` rows each). Returns
+    `(alpha, k0, k1, r_in_sh, s_init, msb_r_sh, rA_sh, rB_sh, w_sh, neg_r_u)`;
+    `w_sh` (a share of `r0 * r_in`) is `None` unless the mode deals it.
+    """
+    n_bits, has_w = _dcf_mode_bits(mode)
+    is_multi = mode.startswith("multi_")
+    m_multi = n_bits if is_multi else 0
     r_in = glob_raw[0]
-    k0_0 = seed_from_raw(
-        glob_raw[1],
-        glob_raw[3 + m_multi]
-        if (is_multi and lanes == 2)
-        else (glob_raw[4] if lanes == 2 else None),
-    )
-    k1_0 = seed_from_raw(
-        glob_raw[2],
-        glob_raw[4 + m_multi]
-        if (is_multi and lanes == 2)
-        else (glob_raw[5] if lanes == 2 else None),
-    )
-    r_bits = glob_raw[3 : 3 + m_multi] if is_multi else glob_raw[3]
+    hi0 = hi1 = None
+    if lanes == 2:  # high seed halves follow the output-bit rows
+        hi = 3 + (m_multi if is_multi else 1)
+        hi0, hi1 = glob_raw[hi], glob_raw[hi + 1]
+    k0 = seed_from_raw(glob_raw[1], hi0)
+    k1 = seed_from_raw(glob_raw[2], hi1)
+    if is_multi:
+        r_bits = glob_raw[3 : 3 + m_multi] & jnp.int64(1)
+    else:
+        r_raw = glob_raw[3]
+        r_bits = jnp.stack(
+            [(r_raw >> jnp.int64(i)) & jnp.int64(1) for i in range(n_bits)]
+        )
 
     neg_r_u = jax.lax.bitcast_convert_type(-r_in, jnp.uint64)
     nb_u = jnp.asarray(nbits_i32, dtype=jnp.uint64)
@@ -469,137 +492,30 @@ def _tfp_dcf_prep_jit(
         jnp.uint64(0),
         (neg_r_u >> sh) & jnp.uint64(1),
     )
-    s_init = jnp.where(is_rank0, k0_0, k1_0)
+    s_init = jnp.where(is_rank0, k0, k1)
 
-    if is_multi:
-        k_przs = 2 + 2 * m_multi
-        p0 = _prg_raw(s0, c0, (k_przs, n))
-        p1 = _prg_raw(s1, c1, (k_przs, n))
-        diff_a = p0[: 1 + m_multi] - p1[: 1 + m_multi]
-        diff_b = (p0[1 + m_multi :] ^ p1[1 + m_multi :]) & jnp.int64(1)
-        r_bits_m = r_bits & jnp.int64(1)
-        out_b2a_shape = (m_multi,) + shape
-        r_in_sh = (diff_a[0] + jnp.where(is_rank0, r_in, jnp.int64(0))).reshape(
-            shape
-        )
-        rA_sh = (
-            diff_a[1 : 1 + m_multi]
-            + jnp.where(is_rank0, r_bits_m, jnp.int64(0))
-        ).reshape(out_b2a_shape)
-        msb_r_sh = jax.lax.bitcast_convert_type(
-            diff_b[0], jnp.uint64
-        ) ^ jnp.where(is_rank0, msb_r, jnp.uint64(0))
-        rB_sh = (
-            diff_b[1 : 1 + m_multi]
-            ^ jnp.where(is_rank0, r_bits_m, jnp.int64(0))
-        ).reshape(out_b2a_shape)
-        return alpha, k0_0, k1_0, r_in_sh, s_init, msb_r_sh, rA_sh, rB_sh
-    elif mode == "ltz":
-        p0 = _prg_raw(s0, c0, (4, n))
-        p1 = _prg_raw(s1, c1, (4, n))
-        diff_a = p0[:2] - p1[:2]
-        diff_b = (p0[2:] ^ p1[2:]) & jnp.int64(1)
-        r0 = r_bits & jnp.int64(1)
-        r_in_sh = (diff_a[0] + jnp.where(is_rank0, r_in, jnp.int64(0))).reshape(
-            shape
-        )
-        rA_sh = (diff_a[1] + jnp.where(is_rank0, r0, jnp.int64(0))).reshape(
-            shape
-        )
-        msb_r_sh = jax.lax.bitcast_convert_type(
-            diff_b[0], jnp.uint64
-        ) ^ jnp.where(is_rank0, msb_r, jnp.uint64(0))
-        rB_sh = (diff_b[1] ^ jnp.where(is_rank0, r0, jnp.int64(0))).reshape(
-            shape
-        )
-        return alpha, k0_0, k1_0, r_in_sh, s_init, msb_r_sh, rA_sh, rB_sh
-    elif mode == "relu":
-        p0 = _prg_raw(s0, c0, (5, n))
-        p1 = _prg_raw(s1, c1, (5, n))
-        diff_a = p0[:3] - p1[:3]
-        diff_b = (p0[3:] ^ p1[3:]) & jnp.int64(1)
-        r0 = r_bits & jnp.int64(1)
-        w = r0 * r_in
-        r_in_sh = (diff_a[0] + jnp.where(is_rank0, r_in, jnp.int64(0))).reshape(
-            shape
-        )
-        rA_sh = (diff_a[1] + jnp.where(is_rank0, r0, jnp.int64(0))).reshape(
-            shape
-        )
-        w_sh = (diff_a[2] + jnp.where(is_rank0, w, jnp.int64(0))).reshape(shape)
-        msb_r_sh = jax.lax.bitcast_convert_type(
-            diff_b[0], jnp.uint64
-        ) ^ jnp.where(is_rank0, msb_r, jnp.uint64(0))
-        rB_sh = (diff_b[1] ^ jnp.where(is_rank0, r0, jnp.int64(0))).reshape(
-            shape
-        )
-        return (
-            alpha,
-            k0_0,
-            k1_0,
-            r_in_sh,
-            s_init,
-            msb_r_sh,
-            rA_sh,
-            rB_sh,
-            w_sh,
-        )
-    elif mode == "ltz_abs_lt_b2a":
-        p0 = _prg_raw(s0, c0, (6, n))
-        p1 = _prg_raw(s1, c1, (6, n))
-        diff_a = p0[:3] - p1[:3]
-        diff_b = (p0[3:] ^ p1[3:]) & jnp.int64(1)
-        r0 = r_bits & jnp.int64(1)
-        r1 = (r_bits >> jnp.int64(1)) & jnp.int64(1)
-        r_pair = jnp.stack([r0, r1], axis=0)
-        r_in_sh = (diff_a[0] + jnp.where(is_rank0, r_in, jnp.int64(0))).reshape(
-            shape
-        )
-        rA_sh = (
-            diff_a[1:3] + jnp.where(is_rank0, r_pair, jnp.int64(0))
-        ).reshape((2,) + shape)
-        msb_r_sh = jax.lax.bitcast_convert_type(
-            diff_b[0], jnp.uint64
-        ) ^ jnp.where(is_rank0, msb_r, jnp.uint64(0))
-        rB_sh = (
-            diff_b[1:3] ^ jnp.where(is_rank0, r_pair, jnp.int64(0))
-        ).reshape((2,) + shape)
-        return alpha, k0_0, k1_0, r_in_sh, s_init, msb_r_sh, rA_sh, rB_sh
-    else:
-        p0 = _prg_raw(s0, c0, (7, n))
-        p1 = _prg_raw(s1, c1, (7, n))
-        diff_a = p0[:4] - p1[:4]
-        diff_b = (p0[4:] ^ p1[4:]) & jnp.int64(1)
-        r0 = r_bits & jnp.int64(1)
-        r1 = (r_bits >> jnp.int64(1)) & jnp.int64(1)
-        r_pair = jnp.stack([r0, r1], axis=0)
-        w0 = r0 * r_in
-        r_in_sh = (diff_a[0] + jnp.where(is_rank0, r_in, jnp.int64(0))).reshape(
-            shape
-        )
-        rA_sh = (
-            diff_a[1:3] + jnp.where(is_rank0, r_pair, jnp.int64(0))
-        ).reshape((2,) + shape)
-        w_sh = (diff_a[3] + jnp.where(is_rank0, w0, jnp.int64(0))).reshape(
-            shape
-        )
-        msb_r_sh = jax.lax.bitcast_convert_type(
-            diff_b[0], jnp.uint64
-        ) ^ jnp.where(is_rank0, msb_r, jnp.uint64(0))
-        rB_sh = (
-            diff_b[1:3] ^ jnp.where(is_rank0, r_pair, jnp.int64(0))
-        ).reshape((2,) + shape)
-        return (
-            alpha,
-            k0_0,
-            k1_0,
-            r_in_sh,
-            s_init,
-            msb_r_sh,
-            rA_sh,
-            rB_sh,
-            w_sh,
-        )
+    # Arithmetic rows: r_in, the output bits, then r0 * r_in when dealt.
+    # Binary rows: msb(r), then the output bits.
+    n_a = 1 + n_bits + int(has_w)
+    diff_a = p0[:n_a] - p1[:n_a]
+    diff_b = (p0[n_a : n_a + 1 + n_bits] ^ p1[n_a : n_a + 1 + n_bits]) & (
+        jnp.int64(1)
+    )
+    zero = jnp.int64(0)
+    bits_shape = shape if n_bits == 1 and not is_multi else (n_bits,) + shape
+    r_in_sh = (diff_a[0] + jnp.where(is_rank0, r_in, zero)).reshape(shape)
+    rA_sh = (
+        diff_a[1 : 1 + n_bits] + jnp.where(is_rank0, r_bits, zero)
+    ).reshape(bits_shape)
+    msb_r_sh = jax.lax.bitcast_convert_type(diff_b[0], jnp.uint64) ^ jnp.where(
+        is_rank0, msb_r, jnp.uint64(0)
+    )
+    rB_sh = (diff_b[1:] ^ jnp.where(is_rank0, r_bits, zero)).reshape(bits_shape)
+    w_sh = None
+    if has_w:
+        w = r_bits[0] * r_in
+        w_sh = (diff_a[n_a - 1] + jnp.where(is_rank0, w, zero)).reshape(shape)
+    return alpha, k0, k1, r_in_sh, s_init, msb_r_sh, rA_sh, rB_sh, w_sh, neg_r_u
 
 
 def _tfp_dcf_key_impl(

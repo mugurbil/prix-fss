@@ -51,7 +51,6 @@ Simulated dealer key generation: `_tfp_dcf_key_jit`, `_tfp_wave_key_jit`,
 
 import prix.communicator as comm
 from prix.fss.comparisons import _b2a_combine_jit
-from prix.fss.comparisons import _drelu_mul_combine_jit
 from prix.fss.comparisons import _ltz_abs_lt_combine_jit
 from prix.fss.comparisons import _radix4_e7_re7_jit
 from prix.fss.comparisons import _tfp_dcf_key_jit
@@ -96,7 +95,6 @@ from prix.fss.primitives import _chacha_block
 from prix.fss.primitives import _chacha_core
 from prix.fss.primitives import _chacha_prg4
 from prix.fss.primitives import _chacha_rounds
-from prix.fss.primitives import _convert_g_lanes
 from prix.fss.primitives import _cw_pack
 from prix.fss.primitives import _cw_unpack
 from prix.fss.primitives import _fss_jit
@@ -113,7 +111,6 @@ from prix.fss.primitives import _smask
 from prix.fss.primitives import _u64
 from prix.fss.primitives import _unpack_bits_1d_jit
 from prix.fss.primitives import _use_aes_fss
-from prix.fss.primitives import cw_from_i64
 from prix.fss.primitives import fss_prg_lanes
 from prix.fss.primitives import fss_prg_tag
 from prix.fss.primitives import pack_bits
@@ -129,7 +126,6 @@ from prix.fss.truncation import dcf_eval_arith_jit
 from prix.fss.truncation import dcf_gen_arith_jit
 from prix.fss.truncation import sigma_ars_trunc
 from prix.fss.truncation import sigma_tr_trunc
-from prix.fss.wave import _bior_inner_products
 from prix.fss.wave import _lut_chunk
 from prix.fss.wave import _lut_final_shift
 from prix.fss.wave import _lut_shift_mode

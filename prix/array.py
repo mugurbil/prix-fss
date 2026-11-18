@@ -47,10 +47,8 @@ from prix.protocols import _matmul_promoting_1d
 from prix.protocols import _neg_jit
 from prix.protocols import _rsub_scalar_jit
 from prix.protocols import _secure_int_div
-from prix.protocols import _shuffle
 from prix.protocols import _square
 from prix.protocols import _sub_jit
-from prix.protocols import _unshuffle
 from prix.protocols import _w_src_kw  # noqa: F401
 from prix.protocols import masked_weights_active  # noqa: F401
 from prix.random import _przs_jit
@@ -348,16 +346,6 @@ class Array(TensorOpsMixin):
         return result
 
     @staticmethod
-    def PRSS(*size, device=None):  # noqa: N802
-        """Generate a Pseudo-Random Secret Share from local random elements."""
-        if len(size) == 1 and isinstance(size[0], (tuple, list)):
-            size = tuple(size[0])
-        share = generate_random_ring_element(size, device=device)
-        return Array.from_shares(
-            share, precision=None, device=device, ptype=Ptype.arithmetic
-        )
-
-    @staticmethod
     def rand(*sizes, bits=None, device=None, ptype=Ptype.arithmetic):
         """Generate uniform random private Array in [0, 1) or k-bit."""
         if len(sizes) == 1 and isinstance(sizes[0], (tuple, list)):
@@ -568,10 +556,6 @@ class Array(TensorOpsMixin):
     def encode_as_(self, other):
         """Rescale `self` in-place to match `other.precision`."""
         return self.encode_(other.precision)
-
-    def encode_as(self, other):
-        """Return a copy of `self` rescaled to `other.precision`."""
-        return self.clone().encode_(other.precision)
 
     def to(self, *args, **kwargs):
         """Convert this `Array` to a target sharing `ptype` or `device`."""
@@ -1176,19 +1160,6 @@ class Array(TensorOpsMixin):
         return _evaluate_embed(
             self, embed, method=method, encoded_table=_encoded_table
         )
-
-    def shuffle(self):
-        """Randomly shuffle `self` along axis 0 with inverse permutation."""
-        result = self.clone()
-        shuffled, inv_permutation = _shuffle(result)
-        result.share = shuffled.share
-        return result, inv_permutation
-
-    def unshuffle(self, inv_permutation):
-        """Apply `inv_permutation` to invert `shuffle()`."""
-        result = self.clone()
-        result.share = _unshuffle(result, inv_permutation).share
-        return result
 
     def __ixor__(self, y):
         if isinstance(y, Array):

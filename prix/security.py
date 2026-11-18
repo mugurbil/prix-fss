@@ -138,12 +138,6 @@ def get_active_auditor() -> TranscriptAuditor:
     return _ACTIVE_AUDITOR
 
 
-def record_opened(opened_array, tag: str = "all_reduce"):
-    """Record an opened array in the active TranscriptAuditor if present."""
-    if _ACTIVE_AUDITOR is not None:
-        _ACTIVE_AUDITOR.record(opened_array, tag=tag)
-
-
 @contextlib.contextmanager
 def malicious_audit(verify_on_exit: bool = True):
     """Context manager hashing all `all_reduce` openings across parties.

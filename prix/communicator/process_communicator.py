@@ -7,7 +7,6 @@
 
 """In-process and multiprocess communicator using queues and shared memory."""
 
-import functools
 import struct
 import threading
 
@@ -172,7 +171,6 @@ class InProcessCommunicator(Communicator):
         ):
             self._shm = InProcessCommunicator._get_shm_channel(self.rank)
         self.reset_communication_stats()
-        self._name = f"rank_{rank}"
         self._seq_id = 0
 
         # Setup dealer groups
@@ -180,11 +178,6 @@ class InProcessCommunicator(Communicator):
             list(range(self.world_size + 1)) if init_dealer else []
         )
         self.dealer_comm_group = [0, self.world_size] if init_dealer else []
-
-    def _next_seq_id(self):
-        s = self._seq_id
-        self._seq_id += 1
-        return s
 
     # One reader thread per process and pipe (survives re-initialisation).
     _shm_channel = None
@@ -270,35 +263,6 @@ class InProcessCommunicator(Communicator):
             self._pending.append((sender_rank, t, payload))
 
     @staticmethod
-    @functools.cache
-    def _default_device():
-        return jax.devices()[0]
-
-    @classmethod
-    def _get_device(cls, array):
-        if hasattr(array, "share"):
-            array = array.share
-        if isinstance(array, jnp.ndarray):
-            devs = array.devices()
-            if len(devs) == 1:
-                dev = next(iter(devs))
-                if dev != cls._default_device():
-                    return dev
-            elif len(devs) > 1:
-                return array.sharding
-        return None
-
-    @staticmethod
-    def _to_transport(array):
-        if isinstance(array, tuple):
-            return tuple(InProcessCommunicator._to_transport(x) for x in array)
-        if hasattr(array, "share"):
-            array = array.share
-        if isinstance(array, (np.ndarray, jnp.ndarray)):
-            return np.asarray(array)
-        return array
-
-    @staticmethod
     def _to_transport_batch(arrays):
         raw = [a.share if hasattr(a, "share") else a for a in arrays]
         return [np.asarray(x) for x in jax.device_get(raw)]
@@ -353,43 +317,6 @@ class InProcessCommunicator(Communicator):
         """Receives an array from an (optional) source src."""
         _, result = self._get_from_mailbox(src=src)
         return self._from_transport(result, device=self._get_device(array))
-
-    def isend(self, array, dst):
-        """Asynchronously sends the specified array to the destination dst."""
-        self.send(array, dst)
-
-        class Result:
-            def is_completed(self):
-                """Return True since send completes immediately."""
-                return True
-
-            def wait(self):
-                """Return None since send is synchronous."""
-                return None
-
-        return Result()
-
-    def irecv(self, array=None, src=None):
-        """Asynchronously receives an array from an (optional) source src."""
-        comm_self = self
-
-        class Result:
-            def __init__(self):
-                self.completed = False
-                self.value = None
-
-            def is_completed(self):
-                """Return whether the receive has completed."""
-                return self.completed
-
-            def wait(self):
-                """Block until the receive completes and return the array."""
-                if not self.completed:
-                    self.value = comm_self.recv(array, src=src)
-                    self.completed = True
-                return self.value
-
-        return Result()
 
     @_logging
     def scatter(self, scatter_list, src, size=None, async_op=False):
@@ -665,47 +592,8 @@ class InProcessCommunicator(Communicator):
             return _do_wait()
 
     @_logging
-    def broadcast_parallel(self, inputs_list, src_list, groups_list):
-        """Broadcasts a list of arrays across (src, group) pairs."""
-        assert len(inputs_list) == len(groups_list) == len(src_list), (
-            f"inputs_list ({len(inputs_list)}), src_list ({len(src_list)}), "
-            f"and groups_list ({len(groups_list)}) must have the same length"
-        )
-
-        for idx, (item, src, group) in enumerate(
-            zip(inputs_list, src_list, groups_list, strict=True)
-        ):
-            if self.rank == src:
-                payload = self._to_transport(item)
-                for dst in group:
-                    if dst != self.rank:
-                        self._put_to_mailbox(dst, payload)
-            elif self.rank in group:
-                _, payload = self._get_from_mailbox(src=src)
-                recv_arr = self._from_transport(
-                    payload, device=self._get_device(item)
-                )
-                if hasattr(item, "share"):
-                    item.share = recv_arr
-                else:
-                    inputs_list[idx] = recv_arr
-        return inputs_list
-
-    @_logging
     def barrier(self):
         """Synchronize all processes at the barrier."""
         if self.barrier_obj is not None and self.rank < self.world_size:
             self.barrier_obj.wait()
             self._account_sync_point()
-
-    def get_world_size(self):
-        """Returns the size of the world."""
-        return self.world_size
-
-    def get_rank(self):
-        """Returns the rank of the current process."""
-        return self.rank
-
-    def get_name(self):
-        """Returns the party name of the current rank."""
-        return self._name

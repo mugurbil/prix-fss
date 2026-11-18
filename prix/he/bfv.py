@@ -127,11 +127,6 @@ class RandomSource:
                 repr(insecure_test_seed).encode() + b"|" + label.encode()
             ).digest()
 
-    @property
-    def is_test(self) -> bool:
-        """Returns True if using a deterministic test seed."""
-        return self._seed is not None
-
     def bytes(self, n: int) -> bytes:
         """Returns `n` random bytes."""
         if self._seed is None:
@@ -711,14 +706,6 @@ class BFVContext:
         ).sum(axis=-2)
         res = integer + np.floor(frac + 0.5).astype(np.uint64)
         return (res & np.uint64(self.t - 1)).astype(np.int64)
-
-    # -- sampling -------------------------------------------------------------
-    def sample_uniform(self, lead_shape) -> np.ndarray:
-        """Samples uniform RNS polynomials of shape lead_shape + (L, N)."""
-        shape = tuple(lead_shape) + (self.L, self.N)
-        return _uniform_rns_from_bytes(
-            self.rng.bytes(16 * int(np.prod(shape))), shape, self.primes
-        )
 
     def sample_flood(self, lead_shape, log_bound: int) -> np.ndarray:
         """Samples uniform integers in [-2^log_bound, 2^log_bound) in RNS."""

@@ -145,11 +145,6 @@ def reset_trunc():
     _SEQ.update(calls=0, max_abs_x_before=0.0, first=None)
 
 
-def range_enabled():
-    """Returns whether the nonlinearity input-domain probe is enabled."""
-    return RANGE_ENABLED
-
-
 def enable_range(on=True, mode="record"):
     """Enables or disables the nonlinearity input-domain probe at runtime.
 

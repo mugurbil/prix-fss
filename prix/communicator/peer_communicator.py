@@ -42,7 +42,6 @@ class PeerCommunicator(Communicator):
         self.dealer_offset = 1 if init_dealer else 0
         self._barrier_counter = 0
         self.reset_communication_stats()
-        self._name = f"rank_{rank}"
 
         self.dealer_group = (
             list(range(self.world_size + 1)) if init_dealer else []
@@ -79,16 +78,6 @@ class PeerCommunicator(Communicator):
                 "PeerCommunicator requires an explicit `src` rank."
             )
         return src, self._recv_msg(src, self.rank)
-
-    @staticmethod
-    def _to_transport(array):
-        if isinstance(array, tuple):
-            return tuple(PeerCommunicator._to_transport(x) for x in array)
-        if hasattr(array, "share"):
-            array = array.share
-        if isinstance(array, (np.ndarray, jnp.ndarray)):
-            return np.asarray(array)
-        return array
 
     @staticmethod
     def _from_transport(payload):
@@ -136,43 +125,6 @@ class PeerCommunicator(Communicator):
                 "PeerCommunicator.recv requires an explicit `src` rank."
             )
         return self._from_transport(self._recv_msg(src, self.rank))
-
-    def isend(self, array, dst):
-        """Asynchronously send an array to destination rank `dst`."""
-        self.send(array, dst)
-
-        class Result:
-            def is_completed(self):
-                """Return True since send completes immediately."""
-                return True
-
-            def wait(self):
-                """Return None since send is synchronous."""
-                return None
-
-        return Result()
-
-    def irecv(self, array=None, src=None):
-        """Asynchronously receive an array from source rank `src`."""
-        comm_self = self
-
-        class Result:
-            def __init__(self):
-                self.completed = False
-                self.value = None
-
-            def is_completed(self):
-                """Return whether the receive has completed."""
-                return self.completed
-
-            def wait(self):
-                """Block until the receive completes and return the array."""
-                if not self.completed:
-                    self.value = comm_self.recv(array, src=src)
-                    self.completed = True
-                return self.value
-
-        return Result()
 
     @_logging
     def scatter(self, scatter_list, src, size=None, async_op=False):
@@ -309,26 +261,6 @@ class PeerCommunicator(Communicator):
         )
 
     @_logging
-    def broadcast_parallel(self, inputs_list, src_list, groups_list):
-        """Broadcast a list of arrays across (src, group) pairs."""
-        assert len(inputs_list) == len(groups_list) == len(src_list)
-        for idx, (item, src, group) in enumerate(
-            zip(inputs_list, src_list, groups_list, strict=True)
-        ):
-            if self.rank == src:
-                payload = self._to_transport(item)
-                for dst in group:
-                    if dst != self.rank:
-                        self._send_msg(self.rank, dst, payload)
-            elif self.rank in group:
-                recv_arr = self._from_transport(self._recv_msg(src, self.rank))
-                if hasattr(item, "share"):
-                    item.share = recv_arr
-                else:
-                    inputs_list[idx] = recv_arr
-        return inputs_list
-
-    @_logging
     def barrier(self):
         """Synchronize all parties at a barrier."""
         if self.world_size <= 1:
@@ -341,15 +273,3 @@ class PeerCommunicator(Communicator):
         for src in range(self.world_size):
             if src != self.rank:
                 self._recv_msg(src, self.rank)
-
-    def get_world_size(self):
-        """Return the number of computing parties."""
-        return self.world_size
-
-    def get_rank(self):
-        """Return the rank of the current process."""
-        return self.rank
-
-    def get_name(self):
-        """Return the party name of the current process."""
-        return self._name

@@ -405,11 +405,6 @@ class PrixConfig:
         self.load_config(config_file)
 
     @classmethod
-    def get_default_config_path(cls):
-        """Return the path to the default YAML configuration file."""
-        return cls._DEFAULT_CONFIG_PATH
-
-    @classmethod
     def resolve_config_path(cls, config_file=None):
         """Resolve a preset name or YAML file path to a config path."""
         if config_file is None:
@@ -471,7 +466,6 @@ class PrixConfig:
             "load_config",
             "set_mode",
             "set_config",
-            "get_default_config_path",
             "resolve_config_path",
             "temp_override",
             "validate_overrides",

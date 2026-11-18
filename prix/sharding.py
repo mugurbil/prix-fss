@@ -18,7 +18,6 @@ Beaver openings occur between corresponding party shards, and cross-shard
 reductions (`psum`) execute locally inside each party over NVLink or TPU ICI.
 """
 
-import contextlib
 import os
 
 import jax
@@ -112,40 +111,6 @@ def init_device_mesh(tp_degree=None, dp_degree=1, devices=None, backend=None):
         mesh = Mesh(dev_grid, ("dp", "tp"))
     _CURRENT_MESH = mesh
     return mesh
-
-
-def get_device_mesh():
-    """Returns the currently active intra-party JAX `Mesh` (or `None`)."""
-    return _CURRENT_MESH
-
-
-def set_device_mesh(mesh):
-    """Sets the active intra-party JAX `Mesh`."""
-    global _CURRENT_MESH
-    _CURRENT_MESH = mesh
-    return mesh
-
-
-@contextlib.contextmanager
-def device_mesh(
-    mesh=None, tp_degree=None, dp_degree=1, devices=None, backend=None
-):
-    """Context manager activating an intra-party `Mesh` in a `with` block."""
-    global _CURRENT_MESH
-    prev = _CURRENT_MESH
-    if mesh is None:
-        mesh = init_device_mesh(
-            tp_degree=tp_degree,
-            dp_degree=dp_degree,
-            devices=devices,
-            backend=backend,
-        )
-    else:
-        _CURRENT_MESH = mesh
-    try:
-        yield mesh
-    finally:
-        _CURRENT_MESH = prev
 
 
 def _resolve_mesh(mesh=None):

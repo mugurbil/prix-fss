@@ -17,7 +17,6 @@ from prix.launcher import MultiProcessLauncher
 from prix.random import PRNGGenerator
 from prix.random import chebyshev_series
 from prix.random import generate_kbit_random_tensor
-from prix.random import generate_permutation
 from prix.random import generate_random_ring_element
 
 
@@ -44,10 +43,6 @@ def _worker_encoder_and_random():
 
     kbit = generate_kbit_random_tensor((100,), bitlength=8, generator=g1)
     assert jnp.all((kbit >= 0) & (kbit < 256))
-
-    perm, inv_perm = generate_permutation(16, generator=g1)
-    arr = jnp.arange(16)
-    assert jnp.array_equal(arr[perm][inv_perm], arr)
 
     coeffs = chebyshev_series(jnp.tanh, 4.0, 10)
     assert coeffs.shape == (10,)

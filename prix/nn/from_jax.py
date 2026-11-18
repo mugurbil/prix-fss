@@ -120,10 +120,6 @@ def _div(a, b):
     return a / b
 
 
-def _relu(x):
-    return x.relu()
-
-
 def _max(a, b):
     """Compute max(a, b); for public scalar c, uses c + relu(x - c)."""
     if not _private(a) and not _private(b):
@@ -352,10 +348,6 @@ def _conv(
     out = x.conv2d(w, **kw) if nsp == 2 else x.conv1d(w, **kw)
     inv = list(np.argsort(dn.out_spec))
     return out.permute(*inv) if inv != list(range(len(inv))) else out
-
-
-def _ident(x, **_):
-    return x
 
 
 def _convert(x, new_dtype=None, **_):

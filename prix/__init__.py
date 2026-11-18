@@ -523,24 +523,6 @@ def init(
             OnlineDealerClient._init(device=device)
 
 
-def init_thread(rank, world_size, device="cpu"):
-    """Initialize PriX for a thread within a single process."""
-    jax.config.update("jax_enable_x64", True)
-    _check_insecure_settings()
-    _check_fss_world_size(world_size)
-    comm._init(
-        use_threads=True,
-        rank=rank,
-        world_size=world_size,
-    )
-    if rank < world_size:
-        dealer.set_single_party_session(int(world_size) == 1)
-        dealer.check_dealer_security(world_size)
-        _rnd_set_session_device(device)
-        _setup_prng()
-        LookupTables(device=device)
-
-
 def uninit():
     """Tear down the PriX session and reset communicator and PRNG state."""
     from prix.random import clear_agreed_tags
@@ -780,7 +762,6 @@ __all__ = [
     "get_dealer",
     "grad",
     "init",
-    "init_thread",
     "is_private_array",
     "is_grad_enabled",
     "is_initialized",

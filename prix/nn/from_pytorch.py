@@ -239,10 +239,6 @@ def _unsupported(m, what):
     raise NotImplementedError(f"{type(m).__name__}({what}) is not supported")
 
 
-def _dim(kwargs, args, i, name="dim", default=None):
-    return kwargs.get(name, args[i] if len(args) > i else default)
-
-
 def _function_table():
     import torch
     import torch.nn.functional as pt_fn

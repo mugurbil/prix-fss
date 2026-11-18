@@ -17,6 +17,8 @@ from prix import ringprobe
 import prix.communicator as comm
 from prix.config import cfg
 from prix.encoder import to_jax
+from prix.fss.comparisons import _dcf_mask_rows
+from prix.fss.comparisons import _dcf_mask_shares
 from prix.fss.comparisons import dpf_gen_jit
 from prix.fss.primitives import _SEED_MASK
 from prix.fss.primitives import DATATYPE
@@ -474,23 +476,7 @@ def _tfp_gated_wave_prep_jit(
 ):
     """Generates correlated comparison/Wave masks and PRZS shares in TFP."""
     n = int(np.prod(shape)) if len(shape) > 0 else 1
-    dcf_s = str(dcf_mode)
-    is_multi = dcf_s.startswith("multi_")
-    m_multi = int(dcf_s.split("_")[1]) if is_multi else 0
-
-    dcf_glob = (
-        (3 + m_multi + 2 * (lanes - 1)) if is_multi else (4 + 2 * (lanes - 1))
-    )
-    if is_multi:
-        dcf_przs = 2 + 2 * m_multi
-    elif dcf_s == "ltz":
-        dcf_przs = 4
-    elif dcf_s == "relu":
-        dcf_przs = 5
-    elif dcf_s == "ltz_abs_lt_b2a":
-        dcf_przs = 6
-    else:  # "ltz_abs_lt"
-        dcf_przs = 7
+    dcf_glob, dcf_przs = _dcf_mask_rows(str(dcf_mode), lanes)
 
     total_glob = dcf_glob
     total_przs = dcf_przs
@@ -507,185 +493,37 @@ def _tfp_gated_wave_prep_jit(
     p1 = _prg_raw(s1, c1, (total_przs, n))
 
     # 1. DCF comparison portion
-    r_in = glob_raw[0]
-    k0_cmp = seed_from_raw(
-        glob_raw[1],
-        glob_raw[3 + m_multi]
-        if (is_multi and lanes == 2)
-        else (glob_raw[4] if lanes == 2 else None),
+    (
+        alpha_cmp,
+        k0_cmp,
+        k1_cmp,
+        r_in_sh,
+        s_init_cmp,
+        msb_r_sh,
+        rA_sh,
+        rB_sh,
+        w_sh,
+        neg_r_u,
+    ) = _dcf_mask_shares(
+        glob_raw,
+        p0[:dcf_przs],
+        p1[:dcf_przs],
+        shape,
+        nbits_i32,
+        str(dcf_mode),
+        is_rank0,
+        lanes,
     )
-    k1_cmp = seed_from_raw(
-        glob_raw[2],
-        glob_raw[4 + m_multi]
-        if (is_multi and lanes == 2)
-        else (glob_raw[5] if lanes == 2 else None),
-    )
-    r_bits = glob_raw[3 : 3 + m_multi] if is_multi else glob_raw[3]
-
-    neg_r_u = jax.lax.bitcast_convert_type(-r_in, jnp.uint64)
-    nb_u = jnp.asarray(nbits_i32, dtype=jnp.uint64)
-    sh_nb = jnp.minimum(nb_u, jnp.uint64(63))
-    low_mask = jnp.where(
-        nb_u >= jnp.uint64(64),
-        ~jnp.uint64(0),
-        (jnp.uint64(1) << sh_nb) - jnp.uint64(1),
-    )
-    alpha_cmp = neg_r_u & low_mask
-    msb_r = jnp.where(
-        nb_u >= jnp.uint64(64),
-        jnp.uint64(0),
-        (neg_r_u >> sh_nb) & jnp.uint64(1),
-    )
-    s_init_cmp = jnp.where(is_rank0, k0_cmp, k1_cmp)
-
-    p0_dcf = p0[:dcf_przs]
-    p1_dcf = p1[:dcf_przs]
-
-    if is_multi:
-        diff_a = p0_dcf[: 1 + m_multi] - p1_dcf[: 1 + m_multi]
-        diff_b = (p0_dcf[1 + m_multi :] ^ p1_dcf[1 + m_multi :]) & jnp.int64(1)
-        r_bits_m = r_bits & jnp.int64(1)
-        out_b2a_shape = (m_multi,) + shape
-        r_in_sh = (diff_a[0] + jnp.where(is_rank0, r_in, jnp.int64(0))).reshape(
-            shape
-        )
-        rA_sh = (
-            diff_a[1 : 1 + m_multi]
-            + jnp.where(is_rank0, r_bits_m, jnp.int64(0))
-        ).reshape(out_b2a_shape)
-        msb_r_sh = jax.lax.bitcast_convert_type(
-            diff_b[0], jnp.uint64
-        ) ^ jnp.where(is_rank0, msb_r, jnp.uint64(0))
-        rB_sh = (
-            diff_b[1 : 1 + m_multi]
-            ^ jnp.where(is_rank0, r_bits_m, jnp.int64(0))
-        ).reshape(out_b2a_shape)
-        dcf_prep = (
-            r_in_sh,
-            s_init_cmp,
-            alpha_cmp,
-            k0_cmp,
-            k1_cmp,
-            msb_r_sh,
-            rA_sh,
-            rB_sh,
-        )
-    elif dcf_s == "ltz":
-        diff_a = p0_dcf[:2] - p1_dcf[:2]
-        diff_b = (p0_dcf[2:] ^ p1_dcf[2:]) & jnp.int64(1)
-        r0 = r_bits & jnp.int64(1)
-        r_in_sh = (diff_a[0] + jnp.where(is_rank0, r_in, jnp.int64(0))).reshape(
-            shape
-        )
-        rA_sh = (diff_a[1] + jnp.where(is_rank0, r0, jnp.int64(0))).reshape(
-            shape
-        )
-        msb_r_sh = jax.lax.bitcast_convert_type(
-            diff_b[0], jnp.uint64
-        ) ^ jnp.where(is_rank0, msb_r, jnp.uint64(0))
-        rB_sh = (diff_b[1] ^ jnp.where(is_rank0, r0, jnp.int64(0))).reshape(
-            shape
-        )
-        dcf_prep = (
-            r_in_sh,
-            s_init_cmp,
-            alpha_cmp,
-            k0_cmp,
-            k1_cmp,
-            msb_r_sh,
-            rA_sh,
-            rB_sh,
-        )
-    elif dcf_s == "relu":
-        diff_a = p0_dcf[:3] - p1_dcf[:3]
-        diff_b = (p0_dcf[3:] ^ p1_dcf[3:]) & jnp.int64(1)
-        r0 = r_bits & jnp.int64(1)
-        w = r0 * r_in
-        r_in_sh = (diff_a[0] + jnp.where(is_rank0, r_in, jnp.int64(0))).reshape(
-            shape
-        )
-        rA_sh = (diff_a[1] + jnp.where(is_rank0, r0, jnp.int64(0))).reshape(
-            shape
-        )
-        w_sh = (diff_a[2] + jnp.where(is_rank0, w, jnp.int64(0))).reshape(shape)
-        msb_r_sh = jax.lax.bitcast_convert_type(
-            diff_b[0], jnp.uint64
-        ) ^ jnp.where(is_rank0, msb_r, jnp.uint64(0))
-        rB_sh = (diff_b[1] ^ jnp.where(is_rank0, r0, jnp.int64(0))).reshape(
-            shape
-        )
-        dcf_prep = (
-            r_in_sh,
-            s_init_cmp,
-            alpha_cmp,
-            k0_cmp,
-            k1_cmp,
-            msb_r_sh,
-            rA_sh,
-            rB_sh,
-            w_sh,
-        )
-    elif dcf_s == "ltz_abs_lt_b2a":
-        diff_a = p0_dcf[:3] - p1_dcf[:3]
-        diff_b = (p0_dcf[3:] ^ p1_dcf[3:]) & jnp.int64(1)
-        r0 = r_bits & jnp.int64(1)
-        r1 = (r_bits >> jnp.int64(1)) & jnp.int64(1)
-        r_pair = jnp.stack([r0, r1], axis=0)
-        r_in_sh = (diff_a[0] + jnp.where(is_rank0, r_in, jnp.int64(0))).reshape(
-            shape
-        )
-        rA_sh = (
-            diff_a[1:3] + jnp.where(is_rank0, r_pair, jnp.int64(0))
-        ).reshape((2,) + shape)
-        msb_r_sh = jax.lax.bitcast_convert_type(
-            diff_b[0], jnp.uint64
-        ) ^ jnp.where(is_rank0, msb_r, jnp.uint64(0))
-        rB_sh = (
-            diff_b[1:3] ^ jnp.where(is_rank0, r_pair, jnp.int64(0))
-        ).reshape((2,) + shape)
-        dcf_prep = (
-            r_in_sh,
-            s_init_cmp,
-            alpha_cmp,
-            k0_cmp,
-            k1_cmp,
-            msb_r_sh,
-            rA_sh,
-            rB_sh,
-        )
-    else:  # "ltz_abs_lt"
-        diff_a = p0_dcf[:4] - p1_dcf[:4]
-        diff_b = (p0_dcf[4:] ^ p1_dcf[4:]) & jnp.int64(1)
-        r0 = r_bits & jnp.int64(1)
-        r1 = (r_bits >> jnp.int64(1)) & jnp.int64(1)
-        r_pair = jnp.stack([r0, r1], axis=0)
-        w0 = r0 * r_in
-        r_in_sh = (diff_a[0] + jnp.where(is_rank0, r_in, jnp.int64(0))).reshape(
-            shape
-        )
-        rA_sh = (
-            diff_a[1:3] + jnp.where(is_rank0, r_pair, jnp.int64(0))
-        ).reshape((2,) + shape)
-        w_sh = (diff_a[3] + jnp.where(is_rank0, w0, jnp.int64(0))).reshape(
-            shape
-        )
-        msb_r_sh = jax.lax.bitcast_convert_type(
-            diff_b[0], jnp.uint64
-        ) ^ jnp.where(is_rank0, msb_r, jnp.uint64(0))
-        rB_sh = (
-            diff_b[1:3] ^ jnp.where(is_rank0, r_pair, jnp.int64(0))
-        ).reshape((2,) + shape)
-        dcf_prep = (
-            r_in_sh,
-            s_init_cmp,
-            alpha_cmp,
-            k0_cmp,
-            k1_cmp,
-            msb_r_sh,
-            rA_sh,
-            rB_sh,
-            w_sh,
-        )
+    dcf_prep = (
+        r_in_sh,
+        s_init_cmp,
+        alpha_cmp,
+        k0_cmp,
+        k1_cmp,
+        msb_r_sh,
+        rA_sh,
+        rB_sh,
+    ) + (() if w_sh is None else (w_sh,))
 
     # 2. Wave window portions (sharing r_wave = -r_in)
     r_u = neg_r_u
@@ -1146,19 +984,6 @@ def _bior_matmul_from_coeffs(p, c0, c1, party_id: int, J: int):
     W_f64 = jnp.where(pid == 1, -W_f64, W_f64)
     u_a_b = jnp.matmul(W_f64, p.astype(jnp.float64)).astype(DATATYPE)
     return u_a_b[0], u_a_b[1], u_a_b[2]
-
-
-def _bior_inner_products(
-    p, table, party_id: int, J: int, j_depth: int, s: int, base_j: int = None
-):
-    """Computes `([u], [a_ip], [b_ip])` from segment parities and `table`."""
-    if table.ndim == 3:
-        c0, c1 = _bior_coeffs(
-            table[:, 0, :], table[:, 1, :], j_depth, s, base_j=base_j
-        )
-    else:
-        c0, c1 = _bior_coeffs(table[0], table[1], j_depth, s, base_j=base_j)
-    return _bior_matmul_from_coeffs(p, c0, c1, party_id, J)
 
 
 @_fss_jit(static_argnames=("J",), eager_aes=False)

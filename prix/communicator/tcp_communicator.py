@@ -31,7 +31,6 @@ import struct
 import time
 
 import jax
-import jax.numpy as jnp
 import numpy as np
 
 from . import wire
@@ -588,11 +587,6 @@ class TCPCommunicator(PeerCommunicator):
         self._seq_id = 0
         self._connect_all(total)
 
-    def _next_seq_id(self):
-        s = self._seq_id
-        self._seq_id += 1
-        return s
-
     # ------------------------------------------------------------------ setup
     def _connect_all(self, total):
         server_ctx, client_ctx = (
@@ -868,26 +862,6 @@ class TCPCommunicator(PeerCommunicator):
             lambda: not any(p.out for p in self._peers.values()),
             self._TIMEOUT_S,
         )
-
-    # ------------------------------------------------------------ collectives
-    @staticmethod
-    @functools.cache
-    def _default_device():
-        return jax.devices()[0]
-
-    @classmethod
-    def _get_device(cls, array):
-        if hasattr(array, "share"):
-            array = array.share
-        if isinstance(array, jnp.ndarray):
-            devs = array.devices()
-            if len(devs) == 1:
-                dev = next(iter(devs))
-                if dev != cls._default_device():
-                    return dev
-            elif len(devs) > 1:
-                return array.sharding
-        return None
 
     @staticmethod
     def _np_reduce(arrays, op):

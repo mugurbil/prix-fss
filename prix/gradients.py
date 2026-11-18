@@ -37,8 +37,6 @@ NEW_METHODS = {}
 UNSUPPORTED = {
     "evaluate_lut",
     "evaluate_bior_lut",
-    "shuffle",
-    "unshuffle",
     "take",
     "trace",
     "cos",

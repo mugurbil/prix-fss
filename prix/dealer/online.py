@@ -1119,16 +1119,6 @@ class OnlineDealerClient:
         def get_generator(self, device=None):
             return self.generator
 
-        def get_permutation_generator(self, device=None):
-            import prix
-
-            gen = prix.generators.get("global")
-            if gen is None:
-                raise RuntimeError(
-                    "prix.init() must be called before generating permutations"
-                )
-            return gen
-
         def request(self, func_name, device, *args, **kwargs):
             """Send one RPC request from party 0 to `OnlineDealerServer`."""
             if comm.get().get_rank() != 0:

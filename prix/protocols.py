@@ -1270,15 +1270,3 @@ def _evaluate_embed(
         return_one_hot=return_one_hot,
         encoded_table=encoded_table,
     )
-
-
-def _shuffle(x):
-    dealer = get_dealer()
-    permutation, inv_permutation = dealer.generate_permutation(
-        x.size(0), device=x.device
-    )
-    return x[permutation], inv_permutation
-
-
-def _unshuffle(x, inv_permutation):
-    return x[inv_permutation]

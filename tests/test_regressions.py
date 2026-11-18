@@ -56,7 +56,7 @@ def _mha_vs_plaintext():
     return np.asarray(mha.make_private(src=0)(x, x, x).reconstruct()), plain
 
 
-def _online_dealer_trig_and_perm():
+def _online_dealer_trig_and_rpc():
     assert prix.get_dealer().NAME == "online"
     dealer = prix.get_dealer()
     # The trig-triple mask t is uniform over the whole ring (perfect masking
@@ -70,11 +70,6 @@ def _online_dealer_trig_and_perm():
     np.testing.assert_allclose(
         u_raw[0] / 65536.0, np.sin(2 * np.pi * t_mod / 8.0), atol=1e-3
     )
-    # Verify permutation comes from joint MPC generator and matches parties.
-    perm, inv_perm = dealer.generate_permutation((16,))
-    p_np = np.asarray(perm)
-    ip_np = np.asarray(inv_perm)
-    assert np.array_equal(p_np[ip_np], np.arange(16))
     # Verify disallowed RPC is rejected on client before wire send
     rejected = False
     if prix.comm.get().get_rank() == 0:
@@ -86,7 +81,7 @@ def _online_dealer_trig_and_perm():
             rejected = True
     else:
         rejected = True
-    return bool(rejected), p_np
+    return bool(rejected)
 
 
 def _sigma_fss_checks():
@@ -398,11 +393,10 @@ class TestRegressions(unittest.TestCase):
         prev_dealer = prix.cfg.mpc.dealer
         try:
             prix.cfg.mpc.dealer = "online"
-            rejected, perm = prix.run(
-                _online_dealer_trig_and_perm, world_size=2, timeout=180
+            rejected = prix.run(
+                _online_dealer_trig_and_rpc, world_size=2, timeout=180
             )
             self.assertTrue(rejected)
-            self.assertEqual(sorted(perm.tolist()), list(range(16)))
         finally:
             prix.cfg.mpc.dealer = prev_dealer
 

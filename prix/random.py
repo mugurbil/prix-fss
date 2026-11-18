@@ -211,10 +211,6 @@ def prng_tag():
     return resolve_prng_tag()
 
 
-def _use_aes_ni():
-    return prng_tag() == "aes128-ni"
-
-
 def _tag_from_flag(tag):
     """Maps a PRG tag (None: the current one) to a concrete PRG tag."""
     if tag is None:
@@ -862,12 +858,6 @@ class PRNGGenerator:
         self._counter += n
         return stream_np(prng_tag(), self._key, c, shape)
 
-    def next_permutation(self, n):
-        """Draws a uniform random permutation of `0 .. n - 1`."""
-        n = int(n)
-        keys = self.next_uint64((n,))
-        return np.argsort(keys, kind="stable").astype(np.int64)
-
 
 # Kernels that draw randomness inside `jax.jit` resolve the PRG tag when they
 # are traced. The kernels in this module take the tag as a static argument;
@@ -1253,7 +1243,6 @@ def locked_jit(fn=None, *, static_argnames=()):
         def wrapper(*args, **kwargs):
             return _locked_jit_call(jf, state, static_spec, args, kwargs)
 
-        wrapper._jit = jf
         wrapper._cache_size = jf._cache_size
         wrapper.clear_cache = jf.clear_cache
         return wrapper
@@ -1419,25 +1408,6 @@ def generate_kbit_random_tensor(
         *size, bitlength=bitlength, generator=generator, device=device
     )
     return to_jax(arr_np, device=device, dtype=DATATYPE)
-
-
-def generate_permutation(size, generator=None, device=None, **kwargs):
-    """Generate a random permutation and its inverse."""
-    if isinstance(size, (tuple, list)):
-        size = size[0]
-    gen = _get_default_generator(generator, device)
-    perm_np = gen.next_permutation(int(size))
-    inv_perm_np = _invert_permutation(perm_np)
-    return to_jax(perm_np, device=device, dtype=DATATYPE), to_jax(
-        inv_perm_np, device=device, dtype=DATATYPE
-    )
-
-
-def _invert_permutation(perm_np):
-    """O(n) inverse of a permutation (cheaper than argsort's O(n log n))."""
-    inv = np.empty_like(perm_np)
-    inv[perm_np] = np.arange(perm_np.shape[0], dtype=perm_np.dtype)
-    return inv
 
 
 @functools.lru_cache(maxsize=10)

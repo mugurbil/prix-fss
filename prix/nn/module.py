@@ -128,15 +128,6 @@ class Module:
             raise ValueError(f"Parameter {name} does not exist.")
         self._parameters[name] = param
 
-    def set_parameter_from_shares(self, name, share, **kwargs):
-        """Sets parameter `name` from secret shares in a private model."""
-        assert self.private, (
-            "can only set parameters from shares in private models"
-        )
-        if name not in self._parameters:
-            raise ValueError(f"Parameter {name} does not exist.")
-        self._parameters[name] = prix.Array.from_shares(share, **kwargs)
-
     def parameters(self, recurse=True):
         """Yields module parameters (recursively by default)."""
         for _, param in self.named_parameters(recurse=recurse):

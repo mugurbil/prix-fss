@@ -280,7 +280,6 @@ RANDOMNESS_METHODS = (
             "generate_one_hot",
             "egk_trunc_pr_rng",
             "generate_trig_triple",
-            "generate_permutation",
             "generate_dcf_key",
             "generate_radix4_max_key",
             "generate_sigma_tr_key",
@@ -294,9 +293,7 @@ RANDOMNESS_METHODS = (
     | FUSED_RANDOMNESS_METHODS
 )
 
-_ICPT = (
-    threading.local()
-)  # per party: parties may be threads (prix.init_thread)
+_ICPT = threading.local()
 
 
 def _interceptors():
@@ -513,22 +510,6 @@ class Dealer:
             return functools.partial(_dispatch, self, func_name, bound)
         return object.__getattribute__(self, func_name)
 
-    def generate_permutation(self, tensor_size, device=None):
-        """Generate a random permutation shared by all MPC parties."""
-        # Shared by all MPC parties (via the jointly-seeded "global" generator)
-        # but unknown to external dealers.
-        import prix
-        from prix.random import generate_permutation as _gen_perm
-
-        if device is None:
-            device = self.device
-        gen = prix.generators.get("global")
-        if gen is None:
-            raise RuntimeError(
-                "prix.init() must be called before generating permutations"
-            )
-        return _gen_perm(tensor_size, generator=gen, device=device)
-
 
 class ReplayDealer(Dealer):
     """Party-side stand-in for `offline` and `files` dealer modes.
@@ -557,7 +538,7 @@ def _make_forbidden(name):
     return _forbidden
 
 
-for _method in sorted(RANDOMNESS_METHODS - {"generate_permutation"}):
+for _method in sorted(RANDOMNESS_METHODS):
     setattr(ReplayDealer, _method, _make_forbidden(_method))
 
 

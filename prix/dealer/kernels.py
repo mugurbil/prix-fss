@@ -337,55 +337,6 @@ def _sim_egk_rng_and_pre_jit(
     return enc_c_share, r_sh, b_sh
 
 
-def _przs_block_chunked(s0, c0, s1, c1, start, n_rows, width, n_xor, val_fn):
-    """Words [start, start + n_rows * width) of the PRZS as (n_rows, width).
-
-    Columns below `n_xor` combine the two streams by XOR (binary shares), the
-    rest by difference (arithmetic shares). When `val_fn` is given,
-    `val_fn(row0, rows)` returns the cleartext rows `[row0, row0 + rows)`,
-    combined the same way. Rows are generated in chunks of about
-    `_PRZS_CHUNK_U64` words written into the output, so scratch memory stays
-    O(chunk) instead of several copies of the block; the words equal one
-    `_prg_raw` call over the whole range.
-    """
-    c0 = _offset_jax(c0) + jnp.uint64(start)
-    c1 = _offset_jax(c1) + jnp.uint64(start)
-
-    def combine(a, b, add):
-        lo = a[:, :n_xor] ^ b[:, :n_xor]
-        hi = a[:, n_xor:] + b[:, n_xor:] if add else a[:, n_xor:] - b[:, n_xor:]
-        return jnp.concatenate([lo, hi], axis=1)
-
-    def rows_at(row0, rows):
-        off = jnp.asarray(row0).astype(jnp.uint64) * jnp.uint64(width)
-        a0 = _prg_raw(s0, c0 + off, (rows * width,)).reshape(rows, width)
-        a1 = _prg_raw(s1, c1 + off, (rows * width,)).reshape(rows, width)
-        d = combine(a0, a1, add=False)
-        if val_fn is not None:
-            d = combine(d, val_fn(row0, rows), add=True)
-        return d
-
-    chunk = max(1, _PRZS_CHUNK_U64 // max(1, width))
-    if n_rows <= chunk:
-        return rows_at(0, n_rows)
-    n_full = n_rows // chunk
-
-    def body(i, buf):
-        return jax.lax.dynamic_update_slice(
-            buf, rows_at(i * chunk, chunk), (i * chunk, 0)
-        )
-
-    buf = jax.lax.fori_loop(
-        0, n_full, body, jnp.zeros((n_rows, width), dtype=DATATYPE)
-    )
-    rem = n_rows - n_full * chunk
-    if rem:
-        buf = jax.lax.dynamic_update_slice(
-            buf, rows_at(n_full * chunk, rem), (n_full * chunk, 0)
-        )
-    return buf
-
-
 @functools.partial(
     jax.jit,
     static_argnames=(

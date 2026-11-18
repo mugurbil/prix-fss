@@ -29,8 +29,6 @@ import contextlib
 import functools
 import threading
 
-import numpy as np
-
 __all__ = [
     "no_grad",
     "enable_grad",
@@ -191,7 +189,6 @@ def _wrap(name, fn):
                 return res
         return _record(name, rule, fn, args, kwargs)
 
-    wrapped._prix_autograd_original = fn
     return wrapped
 
 
@@ -377,7 +374,3 @@ def grad(fn, argnums=0):
         return grads
 
     return wrapped
-
-
-def _np_int(x):
-    return int(np.asarray(x))

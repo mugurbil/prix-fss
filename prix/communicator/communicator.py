@@ -10,6 +10,8 @@
 import functools
 import timeit
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 
 
@@ -135,8 +137,8 @@ class Communicator:
         raise NotImplementedError("broadcast_obj is not implemented")
 
     def get_world_size(self):
-        """Returns the size of the world."""
-        raise NotImplementedError("get_world_size is not implemented")
+        """Returns the number of computing parties."""
+        return self.world_size
 
     def get_dealer_rank(self):
         """Returns the rank of the dedicated dealer server process."""
@@ -144,15 +146,43 @@ class Communicator:
 
     def get_rank(self):
         """Returns the rank of the current process."""
-        raise NotImplementedError("get_rank is not implemented")
+        return self.rank
 
-    def set_name(self, name: str):
-        """Sets the party name of the current process."""
-        self._name = name
+    def _next_seq_id(self):
+        s = self._seq_id
+        self._seq_id += 1
+        return s
 
-    def get_name(self):
-        """Returns the party name of the current process."""
-        return getattr(self, "_name", f"rank_{self.get_rank()}")
+    @staticmethod
+    @functools.cache
+    def _default_device():
+        return jax.devices()[0]
+
+    @classmethod
+    def _get_device(cls, array):
+        """Returns the non-default device or sharding `array` lives on."""
+        if hasattr(array, "share"):
+            array = array.share
+        if isinstance(array, jnp.ndarray):
+            devs = array.devices()
+            if len(devs) == 1:
+                dev = next(iter(devs))
+                if dev != cls._default_device():
+                    return dev
+            elif len(devs) > 1:
+                return array.sharding
+        return None
+
+    @staticmethod
+    def _to_transport(array):
+        """Converts arrays (or tuples of them) to host numpy for sending."""
+        if isinstance(array, tuple):
+            return tuple(Communicator._to_transport(x) for x in array)
+        if hasattr(array, "share"):
+            array = array.share
+        if isinstance(array, (np.ndarray, jnp.ndarray)):
+            return np.asarray(array)
+        return array
 
     def reset_communication_stats(self):
         """Resets communication statistics.
@@ -204,19 +234,6 @@ class Communicator:
             "wire_bytes": self.comm_wire_bytes,
             "bytes_by_dst": dict(self.comm_bytes_by_dst),
         }
-
-    def print_communication_stats(self):
-        """Prints communication statistics."""
-        import prix
-
-        prix.log("====Communication Stats====")
-        prix.log(f"MPC  Rounds: {self.comm_rounds}")
-        prix.log(f"MPC  Bytes : {self.comm_bytes}")
-        prix.log(f"MPC  Comm time: {self.comm_time}")
-        prix.log(f"Eval Rounds: {self.eval_comm_rounds}")
-        prix.log(f"Eval Bytes : {self.eval_comm_bytes}")
-        prix.log(f"Eval Comm time: {self.eval_comm_time}")
-        prix.log(f"Wire Bytes : {getattr(self, 'comm_wire_bytes', 0)}")
 
     # --------------------------------------------------------------- accounting
     # Transports call _account_send for every message they put on a channel
@@ -369,7 +386,7 @@ def _logging(func):
                     res = orig_wait()
                     wait_toc = timeit.default_timer()
                     total_comm = dispatch_time + (wait_toc - wait_tic)
-                    if func.__name__ in ("broadcast_parallel", "send_obj"):
+                    if func.__name__ == "send_obj":
                         self._log_eval_communication_time(total_comm)
                     else:
                         self._log_communication_time(total_comm)
@@ -380,7 +397,7 @@ def _logging(func):
 
             toc = timeit.default_timer()
 
-            if func.__name__ in ("broadcast_parallel", "send_obj"):
+            if func.__name__ == "send_obj":
                 self._log_eval_communication_time(toc - tic)
             else:
                 self._log_communication_time(toc - tic)
