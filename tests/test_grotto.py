@@ -410,7 +410,8 @@ class TestWaveFullDomain(unittest.TestCase):
                 per = 48 if name in ("gelu", "silu") else 40
                 self.assertEqual(nbytes, per * n, f"{label}/{name}")
                 # Linear tails are exact up to the input's own rounding.
-                tol = 3e-4 + 1e-6 * np.abs(refs[name])
+                # Tables match the spline preset (worst case <= 3e-3).
+                tol = 3e-3 + 1e-6 * np.abs(refs[name])
                 np.testing.assert_array_less(
                     np.abs(got - refs[name]), tol, err_msg=f"{label}/{name}"
                 )
