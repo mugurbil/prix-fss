@@ -1212,6 +1212,11 @@ def fss_ablation_table(d):
         ),
         ("spline_nofold", r"-- truncation folding (\texttt{spline\_nofold})"),
         (
+            "spline_grotto",
+            r"Grotto DPF selection instead of the vector DCF "
+            r"(\texttt{spline\_grotto})",
+        ),
+        (
             "spline_egk",
             r"$\mathsf{TruncPr}$ instead of $\Pi^{\text{ARS}}$ "
             r"(\texttt{spline\_egk})",

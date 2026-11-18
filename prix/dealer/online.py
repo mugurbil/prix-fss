@@ -887,6 +887,49 @@ class OnlineDealer(Dealer):
             device=device,
         )
 
+    def generate_grotto_key(self, size, *spec, device=None):
+        """Generate a Grotto-selected spline-gate key (`prix.fss.grotto`)."""
+        from prix.fss import grotto
+        from prix.fss import spline as fss_spline
+
+        if device is None:
+            device = self.device
+        generator = OnlineDealerClient.get().get_generator()
+        _, _, coeffs, nbits, _ = fss_spline.spec_from_args(*spec)
+        shape = tuple(size)
+        n = int(np.prod(shape)) if len(shape) > 0 else 1
+        p = int(coeffs.shape[1])
+        bits = grotto.grotto_key_bits(n, p, nbits)
+        _acct_preproc(bits, bits)
+
+        r_sh = generate_random_ring_element((n,), generator=generator)
+        s_raw = generate_random_ring_element(
+            _seed_shape(n), generator=generator
+        )
+        s_init = _seed(s_raw)
+        if comm.get().get_rank() == 0:
+            cw_i64, t_sh = OnlineDealerClient.get().request(
+                "grotto_key", None, shape, *spec
+            )
+            cw_i64 = to_jax(cw_i64, dtype=DATATYPE)
+            t_sh = to_jax(t_sh, dtype=DATATYPE)
+        else:
+            dealer_rank = comm.get().get_dealer_rank()
+            old_v = comm.get().is_verbose()
+            comm.get().set_verbosity(False)
+            try:
+                (cw_i64,) = comm.get().recv(src=dealer_rank)
+            finally:
+                comm.get().set_verbosity(old_v)
+            cw_i64 = to_jax(cw_i64, dtype=DATATYPE)
+            t_sh = generate_random_ring_element(
+                (grotto.tuple_words(p), n), generator=generator
+            )
+        cw_all = jax.lax.bitcast_convert_type(cw_i64, jnp.uint64)
+        return _place_tuple(
+            (r_sh.reshape(shape), s_init, cw_all, t_sh), shape, device=device
+        )
+
     def generate_fusefss_key(self, size, *spec, step=None, device=None):
         """Generate a FuseFSS DMPF gate key (`prix.fss.fusefss`)."""
         from prix.fss import fusefss
@@ -1213,6 +1256,7 @@ class OnlineDealerServer:
             "wave_key",
             "gated_wave_key",
             "spline_key",
+            "grotto_key",
             "fusefss_key",
             "fusefss_mask",
             "fusefss_chunk",
@@ -1850,6 +1894,48 @@ class OnlineDealerServer:
         comm.get().send((cw_i64, v_cw, g_cw), 1)
         rho_0 = rho - self._get_additive_prss((n, p), remove_rank=True)
         return (cw_i64, v_cw, g_cw, rho_0)
+
+    def grotto_key(self, shape, *spec):
+        """Generate Grotto-selected spline-gate keys for both parties.
+
+        The product masks `V`, `W` come from the dealer's private generator:
+        either party knowing them would learn the selection's sign.
+        """
+        from prix.fss import grotto
+        from prix.fss import spline as fss_spline
+
+        _, _, coeffs, nbits, _ = fss_spline.spec_from_args(*spec)
+        shape = tuple(shape)
+        n = int(np.prod(shape)) if len(shape) > 0 else 1
+        p = int(coeffs.shape[1])
+        r_in = self._get_additive_prss((n,))
+        s0_raw = generate_random_ring_element(
+            _seed_shape(n), generator=self.generators[0]
+        )
+        s1_raw = generate_random_ring_element(
+            _seed_shape(n), generator=self.generators[1]
+        )
+        v_mask = generate_random_ring_element((n,), generator=self._local_gen)
+        w_mask = generate_random_ring_element((p, n), generator=self._local_gen)
+        shift, poly_shift, poly_nbits = fss_spline.poly_params_from_args(*spec)
+        cw_all, t_plain = grotto.grotto_gen_jit(
+            r_in,
+            _seed(s0_raw),
+            _seed(s1_raw),
+            v_mask,
+            w_mask,
+            nbits,
+            p,
+            shift,
+            poly_shift,
+            poly_nbits,
+        )
+        cw_i64 = jax.lax.bitcast_convert_type(cw_all, DATATYPE)
+        comm.get().send((cw_i64,), 1)
+        t_0 = t_plain - self._get_additive_prss(
+            (grotto.tuple_words(p), n), remove_rank=True
+        )
+        return (cw_i64, t_0)
 
     def fusefss_key(self, shape, *spec):
         """Generate FuseFSS DMPF gate keys for both parties."""

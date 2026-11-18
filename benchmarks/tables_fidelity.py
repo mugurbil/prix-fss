@@ -29,6 +29,7 @@ PRESET_LABELS = {
     "spline_egk": r"PriX spline, $\mathsf{TruncPr}$",
     "spline_nofold": "PriX spline, no folding",
     "spline_narrow": r"PriX spline, gates to $2^7$",
+    "spline_grotto": "PriX spline, Grotto selection",
 }
 MODEL_LABELS = {
     "bert_base_sst2": "BERT-base (SST-2)",

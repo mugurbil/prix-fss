@@ -1247,29 +1247,56 @@ def spline_gate(x, fn_name, params, out_bits=None, out_scale: float = 1.0):
     s_args = spec_args(fn_name, params, f, target_scale)
     W, W_lo, W_hi, a_last = _tables_cached(*s_args, out_scale=float(out_scale))
     shift, poly_shift, poly_nbits = poly_params_from_args(*s_args)
-    party_id = comm.get().get_rank()
-    r_sh, rho_sh, s_init, cw_all, v_cw_all, g_cw = (
-        get_dealer().generate_spline_key(tuple(shape), *s_args, device=x.device)
-    )
-    x_hat = comm.get().all_reduce(flat + r_sh.reshape(-1), op="sum")
-    y = spline_eval_jit(
-        x_hat,
-        rho_sh,
-        s_init,
-        cw_all,
-        v_cw_all,
-        g_cw,
-        jnp.asarray(starts),
-        jnp.asarray(W),
-        jnp.asarray(a_last),
-        party_id,
-        nbits,
-        shift,
-        jnp.asarray(W_lo),
-        jnp.asarray(W_hi),
-        poly_shift,
-        poly_nbits,
-    )
+    selector = cfg.encoder.spline_selector
+    if selector == "grotto":
+        from prix.fss import grotto
+
+        y = grotto.grotto_eval(
+            flat,
+            shape,
+            s_args,
+            starts,
+            W,
+            W_lo,
+            W_hi,
+            a_last,
+            nbits,
+            shift,
+            poly_shift,
+            poly_nbits,
+            x.device,
+        )
+    elif selector == "vdcf":
+        party_id = comm.get().get_rank()
+        r_sh, rho_sh, s_init, cw_all, v_cw_all, g_cw = (
+            get_dealer().generate_spline_key(
+                tuple(shape), *s_args, device=x.device
+            )
+        )
+        x_hat = comm.get().all_reduce(flat + r_sh.reshape(-1), op="sum")
+        y = spline_eval_jit(
+            x_hat,
+            rho_sh,
+            s_init,
+            cw_all,
+            v_cw_all,
+            g_cw,
+            jnp.asarray(starts),
+            jnp.asarray(W),
+            jnp.asarray(a_last),
+            party_id,
+            nbits,
+            shift,
+            jnp.asarray(W_lo),
+            jnp.asarray(W_hi),
+            poly_shift,
+            poly_nbits,
+        )
+    else:
+        raise ValueError(
+            "encoder.spline_selector must be 'vdcf' or 'grotto', got "
+            f"{selector!r}"
+        )
     if defer:
         return Array.from_shares(
             y.reshape(shape),

@@ -28,6 +28,7 @@ from prix.dealer.kernels import _sim_egk_rng_jit
 from prix.dealer.kernels import _sim_fusefss_chunk_jit
 from prix.dealer.kernels import _sim_fusefss_key_jit
 from prix.dealer.kernels import _sim_fusefss_mask_jit
+from prix.dealer.kernels import _sim_grotto_key_jit
 from prix.dealer.kernels import _sim_linear_matmul_jit
 from prix.dealer.kernels import _sim_linear_mul_jit
 from prix.dealer.kernels import _sim_ltz_rng_and_pre_jit
@@ -740,6 +741,52 @@ class SimulatedDealer(Dealer):
             (r_sh.reshape(shape), rho_sh, s_init, cw_all, v_cw_all, g_cw),
             shape,
             device=device,
+        )
+
+    def generate_grotto_key(self, size, *spec, device=None):
+        """Generate a Grotto-selected spline-gate key (`prix.fss.grotto`).
+
+        `spec` is `prix.fss.spline.spec_args(...)`. Returns `(r_sh, s_init,
+        cw_all, t_sh)`: the input-mask share, this party's DPF root seeds,
+        the DPF correction words and the product-correlation shares.
+        """
+        import prix
+        from prix.fss import grotto
+        from prix.fss import spline as fss_spline
+
+        if device is None:
+            device = self.device
+        _, _, coeffs, nbits, _ = fss_spline.spec_from_args(*spec)
+        shape = tuple(size)
+        n = int(np.prod(shape)) if len(shape) > 0 else 1
+        p = int(coeffs.shape[1])
+        t_n = grotto.tuple_words(p)
+        g_glob = prix.generators.get("global")
+        g0 = prix.generators.get("prev")
+        g1 = prix.generators.get("next")
+        s_glob, c_glob = g_glob.next_offset((6 + p) * n)
+        s0, c0 = g0.next_offset((1 + t_n) * n)
+        s1, c1 = g1.next_offset((1 + t_n) * n)
+        shift, poly_shift, poly_nbits = fss_spline.poly_params_from_args(*spec)
+        r_sh, s_init, cw_all, t_sh = _sim_grotto_key_jit(
+            c_glob,
+            c0,
+            c1,
+            s_glob,
+            s0,
+            s1,
+            n,
+            p,
+            nbits,
+            shift,
+            poly_shift,
+            poly_nbits,
+            self.rank == 0,
+        )
+        bits = grotto.grotto_key_bits(n, p, nbits)
+        _acct_preproc(bits, bits)
+        return _place_tuple(
+            (r_sh.reshape(shape), s_init, cw_all, t_sh), shape, device=device
         )
 
     def generate_fusefss_key(self, size, *spec, step=None, device=None):

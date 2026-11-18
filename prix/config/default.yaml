@@ -16,6 +16,7 @@ encoder:
   lut_defer_shift: False     # Wave first-order LUTs (spline_lut / bior): return the output at precision f+s and fold the >> s into the next product's truncation (2 rounds)
   spline_scale_bits: 14     # spline gates with deferred shift: extra output bits s (output at 2^(f+s)); null = gate's natural scale - f
   spline_defer_shift: False # spline gates: return output at precision f+s and fold >> s into the next product's truncation (1 round, 8 B/elem)
+  spline_selector: "vdcf"  # spline gates' piece selection: vdcf = one vector DCF with mask-monomial payload (1 round) | grotto = one DPF with Grotto prefix parities + sign-corrected product (+1 round, ablation spline_grotto)
   matmul_defer_shift: False # matmul/conv outputs stay at 2f; a spline gate or FuseFSS DMPF gate reads them directly, every other consumer truncates once (egk only)
 functions:
   max:

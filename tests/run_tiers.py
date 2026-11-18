@@ -78,7 +78,7 @@ RULES = [
     ("prix/approximations/*", CORE),
     ("prix/circuit.py", CORE),
     ("prix/encoder.py", CORE),
-    ("prix/fss/*", CORE),
+    ("prix/fss/*", CORE | {"grotto"}),
     ("prix/io.py", CORE),
     ("prix/luts.py", CORE),
     ("prix/protocols.py", CORE),
@@ -93,6 +93,7 @@ RULES = [
         CORE
         | {
             "dealer",
+            "grotto",
             "matmul",
             "profiling",
             "feature_matrix",
@@ -120,7 +121,7 @@ RULES = [
     ("prix/profiling.py", {"profiling", "bundles"}),
     ("prix/ringprobe.py", {"integration"}),
     ("prix/security.py", {"runtime"}),
-    ("benchmarks/variants_ablation.py", {"spline", "numerics"}),
+    ("benchmarks/variants_ablation.py", {"spline", "grotto", "numerics"}),
     ("benchmarks/*", {"process", "baselines"}),
     ("baselines/*", {"baselines"}),
     ("examples/*", {"glue_models", "moe", "prix", "regressions"}),

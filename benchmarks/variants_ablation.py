@@ -23,7 +23,8 @@ Groups:
     same sizes (table_haar), no range extension (table_norange), no tail
     gating (table_lutonly);
   * controls: spline_narrow (activation gates up to 2^7 only), spline_nofold (no
-    truncation folding), spline_egk / sigma_egk
+    truncation folding), spline_grotto (Grotto's one-DPF piece selection and
+    sign-corrected product instead of the vector DCF), spline_egk / sigma_egk
     (truncation protocol swapped between spline and sigma), sigma_mid
     (midpoint-sampled tables: the zero-cost bias fix), sigma_big (8x larger
     tables: SIGMA near spline's accuracy);
@@ -166,6 +167,13 @@ ABLATION_VARIANTS = {
         {"encoder.matmul_defer_shift": False},
         "spline without folding the linear layer's truncation into the gate: "
         "every product truncates before its activation",
+    ),
+    "spline_grotto": (
+        "spline",
+        {"encoder.spline_selector": "grotto"},
+        "spline with Grotto's piece selection (one DPF, prefix parities, "
+        "sign-corrected product) in place of the vector DCF: identical "
+        "outputs, one more round and 8 (1 + p) B/elem per gate",
     ),
     "spline_narrow": (
         "spline",

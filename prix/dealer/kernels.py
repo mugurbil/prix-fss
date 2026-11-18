@@ -435,6 +435,61 @@ def _sim_spline_key_jit(
     )
 
 
+@prng_jit(
+    static_argnames=(
+        "n",
+        "p",
+        "nbits",
+        "index_shift",
+        "poly_shift",
+        "poly_nbits",
+    )
+)
+def _sim_grotto_key_jit(
+    c_glob,
+    c0,
+    c1,
+    s_glob,
+    s0,
+    s1,
+    n,
+    p,
+    nbits,
+    index_shift,
+    poly_shift,
+    poly_nbits,
+    is_rank0,
+):
+    """Grotto-selected spline-gate key: mask, DPF key, product correlation."""
+    from prix.fss import grotto
+    from prix.fss import seed_from_raw
+
+    glob = _prg_raw(s_glob, c_glob, (6 + p, n))
+    r = glob[0]
+    k0 = seed_from_raw(glob[1], glob[2])
+    k1 = seed_from_raw(glob[3], glob[4])
+    cw_all, t_plain = grotto.grotto_gen_jit(
+        r,
+        k0,
+        k1,
+        glob[5],
+        glob[6:],
+        nbits,
+        p,
+        index_shift,
+        poly_shift,
+        poly_nbits,
+    )
+    t_n = grotto.tuple_words(p)
+    diff = _prg_raw(s0, c0, (1 + t_n, n)) - _prg_raw(s1, c1, (1 + t_n, n))
+    return (
+        diff[0] + jnp.where(is_rank0, r, jnp.int64(0)),
+        jnp.where(is_rank0, k0, k1),
+        cw_all,
+        diff[1:] + jnp.where(is_rank0, t_plain, jnp.int64(0)),
+    )
+
+
 @prng_jit(static_argnames=("n", "m_pieces", "p", "nbits", "poly_shift"))
 def _sim_fusefss_key_jit(
     c_glob,

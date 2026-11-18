@@ -63,6 +63,7 @@ VARIANT_LABELS = {
     "spline_egk": "PriX spline (TruncPr)",
     "spline_nofold": "PriX spline (no folding)",
     "spline_narrow": "PriX spline (gates to 2^7)",
+    "spline_grotto": "PriX spline (Grotto selection)",
 }
 
 # GLUE accuracy numbers reported in original published papers for
