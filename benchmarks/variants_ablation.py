@@ -230,9 +230,14 @@ ABLATION_VARIANTS = {
     # ---------------- paper-configuration presets ----------------
     "sigma_paper": (
         "sigma",
-        {"encoder.precision_bits": 12, "mpc.fss_bits": 50},
-        "SIGMA's published settings: f = 12, 50-bit comparisons, point-sampled "
-        "tables, SIGMA GeLU/SiLU/nExp, 13-bit float rsqrt (ring stays Z_2^64)",
+        {
+            "encoder.precision_bits": 12,
+            "mpc.fss_bits": 50,
+            "encoder.trunc_pr": "sigma_ars_floor",
+        },
+        "SIGMA's published settings: f = 12, 50-bit comparisons, TrFloor "
+        "exact-floor ARS, point-sampled tables, SIGMA GeLU/SiLU/nExp, 13-bit "
+        "float rsqrt (ring stays Z_2^64)",
     ),
     # PUMA (Dong et al., 2023, 3PC ABY3 on SecretFlow-SPU) and BumbleBee
     # (Lu et al., NDSS 2025 / OpenBumbleBee, dealer-free 2PC HE+OT on SPU)

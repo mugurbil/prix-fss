@@ -210,5 +210,45 @@ class TestTrainingReplay(unittest.TestCase):
             np.testing.assert_allclose(a, b, atol=2e-2 * (1 + np.abs(a).max()))
 
 
+def _spline_sgd_momentum_party(steps=12):
+    rng = np.random.default_rng(7)
+    u, _, vt = np.linalg.svd(
+        rng.normal(size=(16, 4)).astype(np.float64), full_matrices=False
+    )
+    x_np = (np.sqrt(16.0 * 0.25) * (u @ vt)).astype(np.float32)
+    w_true = np.array(
+        [[0.4, -0.3, 0.2, -0.1], [-0.2, 0.5, -0.3, 0.4]], dtype=np.float32
+    )
+    t_np = (x_np @ w_true.T).astype(np.float32)
+    prix.nn.module._PARAM_KEY = None
+    model = nn.Linear(4, 2, bias=False)
+    model.set_parameter("weight", jnp.zeros((2, 4), dtype=jnp.float32))
+    model = model.make_private(src=0)
+    model.train()
+    x = prix.array(x_np, src=1)
+    t = prix.array(t_np, src=1)
+    opt = prix.optim.SGD(model.parameters(), lr=0.1, momentum=0.9)
+    losses = []
+    grad_max = 0.0
+    for _ in range(steps):
+        opt.zero_grad()
+        diff = model(x) - t
+        loss = (diff * diff).sum() * (1.0 / float(t_np.size))
+        loss.backward()
+        g = np.asarray(model.weight.grad.reconstruct(), dtype=np.float64)
+        grad_max = max(grad_max, float(np.max(np.abs(g))))
+        opt.step()
+        losses.append(float(loss.reconstruct()))
+    return losses, grad_max
+
+
+class TestSplineSGDMomentum(unittest.TestCase):
+    def test_spline_sgd_momentum_converges(self):
+        losses, grad_max = _run(_spline_sgd_momentum_party, mode="spline")
+        self.assertLess(losses[-1], 1e-2, losses)
+        self.assertLess(losses[-1], 0.1 * losses[0], losses)
+        self.assertTrue(np.isfinite(grad_max) and grad_max < 1.0, grad_max)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -10,7 +10,7 @@ encoder:
   precision_bits: 16
   truncation: "egk"
   lut_indexing: "sigma"
-  trunc_pr: "sigma_ars"   # SIGMA's faithful ARS with input gap (FSS DCF)
+  trunc_pr: "sigma_ars"   # SIGMA's faithful ARS with input gap and round-half-up (FSS DCF)
   haar_sampling: "left"   # SIGMA stores f at the truncated index
   lut_shift: "exact"
   matmul_defer_shift: True   # FuseFSS folds the producing GEMM's truncation into the gate: GeLU/SiLU read the 2f matmul output directly

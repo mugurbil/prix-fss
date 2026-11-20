@@ -444,6 +444,8 @@ class TestPRGs(unittest.TestCase):
             {"encoder.lut_indexing": "crypten"},
             {"encoder.lut_indexing": "local"},
             {"encoder.lut_shift": "local"},
+            {"encoder.trunc_pr": "unknown"},
+            {"encoder.trunc_pr": "local"},
         ):
             with self.assertRaises(ValueError):
                 prix.set_mode("sigma", overrides=ov)
@@ -653,6 +655,7 @@ class TestFSSWorldSize(unittest.TestCase):
             ("encoder.lut_indexing", "wave"),
             ("encoder.lut_indexing", "sigma"),
             ("encoder.trunc_pr", "sigma_ars"),
+            ("encoder.trunc_pr", "sigma_ars_floor"),
             ("functions.inv_sqrt.method", "fusefss"),
             ("functions.gelu.method", "fusefss"),
             ("functions.inv_sqrt.method", "spline"),

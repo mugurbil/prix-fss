@@ -1548,10 +1548,22 @@ def _sigma_ars_values():
 class TestSigmaARS(unittest.TestCase):
     """`sigma` preset: products use SIGMA's faithful ARS, not TruncPr."""
 
-    def test_sigma_products_are_exact_floor(self):
+    def test_sigma_products_are_round_half_up(self):
         for dlr in ("simulated", "online"):
             a_i, b_i, got = _run_preset(
                 _sigma_ars_values, "sigma", {"mpc.dealer": dlr}
+            )
+            exact = (
+                np.floor((a_i * b_i + 2.0**15) / 2.0**16) / 2.0**16
+            )  # floor((a*b*2^16 + 2^15) / 2^16) / 2^16 at f = 16
+            np.testing.assert_array_equal(got, exact, err_msg=dlr)
+
+    def test_sigma_ars_floor_is_exact_floor(self):
+        for dlr in ("simulated", "online"):
+            a_i, b_i, got = _run_preset(
+                _sigma_ars_values,
+                "sigma",
+                {"mpc.dealer": dlr, "encoder.trunc_pr": "sigma_ars_floor"},
             )
             exact = (
                 np.floor((a_i * b_i) / 2.0**16) / 2.0**16

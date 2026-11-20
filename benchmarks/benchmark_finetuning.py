@@ -536,11 +536,7 @@ def _prix_finetune_party(mode_key: str, args) -> dict:
                         rounds_l.append(int(c.comm_rounds))
                         bytes_l.append(int(c.comm_bytes))
                         keys_l.append(
-                            int(
-                                dealer.get_preproc_stats().get(
-                                    "bytes_1p_l128", 0
-                                )
-                            )
+                            int(dealer.get_preproc_stats().get("bytes_l128", 0))
                         )
 
                     online_times = []

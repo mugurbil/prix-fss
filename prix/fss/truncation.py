@@ -656,14 +656,22 @@ def _sigma_ars_eval_jit(
     )
 
 
-def sigma_ars_trunc(x, truncation: int):
+SIGMA_ARS_MODES = ("sigma_ars", "sigma_ars_floor")
+
+
+def sigma_ars_trunc(x, truncation: int, *, round_nearest: bool = True):
     """SIGMA's faithful truncation for fixed-point products (ARS with gap).
 
     Uses 1 online round (8 B/elem), a `truncation`-level arithmetic DCF, and
-    shares of (r, r >> f, MSB(r)) per element. Computes exact floor(x / 2^f) for
-    |x| < 2^62, unlike [EGK+20] TruncPr, which is off by one LSB with some
-    probability. Selected with `encoder.trunc_pr: "sigma_ars"` (the `sigma`
-    preset).
+    shares of (r, r >> f, MSB(r)) per element, realizing standard
+    simulation-based security (unlike [EGK+20] TruncPr, which reveals a random
+    rounding cutoff). When `round_nearest=True` (`encoder.trunc_pr:
+    "sigma_ars"`), party 0 adds `2^(f-1)` locally before opening to compute
+    deterministic round-half-up floor((x + 2^(f-1)) / 2^f) for
+    |x| < 2^62 - 2^(f-1) at zero extra rounds, traffic, or key size; when
+    `round_nearest=False` (`encoder.trunc_pr: "sigma_ars_floor"`), it computes
+    exact floor(x / 2^f) (`EzPC`'s `TruncateType::TrFloor`, used by
+    `sigma_paper`).
     """
     ringprobe.record(
         "trunc_egk", x.share
@@ -685,9 +693,8 @@ def sigma_ars_trunc(x, truncation: int):
             shape, j_depth=f, device=x.device, with_msb=True
         )
     )
-    shifted = (
-        x_flat + jnp.int64(1 << _ARS_GAP_BITS) if party_id == 0 else x_flat
-    )
+    offset = (1 << _ARS_GAP_BITS) + ((1 << (f - 1)) if round_nearest else 0)
+    shifted = x_flat + jnp.int64(offset) if party_id == 0 else x_flat
     x_hat = comm.get().all_reduce(shifted + r_sh.reshape(-1), op="sum")
     y = _sigma_ars_eval_jit(
         x_hat,
@@ -706,3 +713,8 @@ def sigma_ars_trunc(x, truncation: int):
         device=x.device,
         ptype=Ptype.arithmetic,
     )
+
+
+def sigma_ars_floor_trunc(x, truncation: int):
+    """SIGMA's exact-floor ARS (`encoder.trunc_pr: "sigma_ars_floor"`)."""
+    return sigma_ars_trunc(x, truncation, round_nearest=False)

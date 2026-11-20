@@ -591,13 +591,29 @@ def _apply_baseline_runtime_shims(backend="curl"):
 
     elif backend == "curl":
         import curl.communicator.communicator as c_comm
+        import curl.nn as c_nn
 
-        orig_log = c_comm.Communicator._log_communication
+        if not getattr(c_nn.Module.register_parameter, "_prix_safe_reg", False):
+            orig_reg = c_nn.Module.register_parameter
 
-        def safe_log(self, nbytes, *args, **kwargs):
-            return orig_log(self, nbytes)
+            def safe_reg(self, name, param, *args, **kwargs):
+                if isinstance(param, torch.Tensor) and not param.is_leaf:
+                    param = param.detach()
+                return orig_reg(self, name, param, *args, **kwargs)
 
-        c_comm.Communicator._log_communication = safe_log
+            safe_reg._prix_safe_reg = True
+            c_nn.Module.register_parameter = safe_reg
+
+        if not getattr(
+            c_comm.Communicator._log_communication, "_prix_safe_log", False
+        ):
+            orig_log = c_comm.Communicator._log_communication
+
+            def safe_log(self, nbytes, *args, **kwargs):
+                return orig_log(self, nbytes)
+
+            safe_log._prix_safe_log = True
+            c_comm.Communicator._log_communication = safe_log
 
 
 # ============================================================================

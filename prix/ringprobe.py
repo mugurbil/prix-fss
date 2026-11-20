@@ -31,7 +31,8 @@ shares ``x`` and the output shares ``y``. It reconstructs both (two extra
 openings, probe mode only) and counts the elements whose result is wrong, i.e.
 ``|y - x/d| >= TRUNC_TOL`` (d = divisor, 2^m for a shift). Every correct
 truncation path in PriX has ``|y - x/d| < 2``: EGK TruncPr is
-floor(x/2^m) + {0, 1} and SIGMA's ARS is the exact floor. A wrap-around
+floor(x/2^m) + {0, 1}, and SIGMA's ARS is round-half-up (or the exact floor
+under ``sigma_ars_floor``). A wrap-around
 instead is off by ~2^64/d (>= 2^2 for every d <= 2^62), so ``TRUNC_TOL = 2``
 separates the two cases exactly; ±1-ulp errors are by design of probabilistic
 truncation and are not failures. It also accumulates the PREDICTED failure

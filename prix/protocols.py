@@ -533,7 +533,8 @@ def _egk_trunc_pr(x, ring_bits, m, impl_fn=None):
     y = fn(x, ring_bits, m)
     if ringprobe.ENABLED:
         sig = (
-            getattr(cfg.encoder, "trunc_pr", "egk") == "sigma_ars"
+            getattr(cfg.encoder, "trunc_pr", "egk")
+            in ("sigma_ars", "sigma_ars_floor")
             and comm.get().get_world_size() == 2
         )
         ringprobe.record_trunc_outcome(
@@ -550,10 +551,13 @@ def _egk_trunc_pr(x, ring_bits, m, impl_fn=None):
 def _egk_trunc_pr_impl(x, ring_bits, m):
     from prix.array import Array
 
-    if comm.fss_active(getattr(cfg.encoder, "trunc_pr", "egk") == "sigma_ars"):
+    trunc_pr = getattr(cfg.encoder, "trunc_pr", "egk")
+    if comm.fss_active(trunc_pr in ("sigma_ars", "sigma_ars_floor")):
         from prix import fss
 
-        return fss.sigma_ars_trunc(x, m)
+        return fss.sigma_ars_trunc(
+            x, m, round_nearest=(trunc_pr == "sigma_ars")
+        )
     ringprobe.record("trunc_egk", x.share)
     dealer = get_dealer()
     is_rank0 = comm.get().get_rank() == 0
@@ -590,8 +594,9 @@ def _egk_trunc_pr_batch(items, ring_bits=62):
         x0, m0 = items[0]
         return (_egk_trunc_pr(x0, ring_bits, m0),)
 
+    trunc_pr = getattr(cfg.encoder, "trunc_pr", "egk")
     use_sigma_ars = comm.fss_active(
-        getattr(cfg.encoder, "trunc_pr", "egk") == "sigma_ars"
+        trunc_pr in ("sigma_ars", "sigma_ars_floor")
     )
     dealer = get_dealer()
     party_id = comm.get().get_rank()
@@ -603,6 +608,7 @@ def _egk_trunc_pr_batch(items, ring_bits=62):
         from prix.fss.truncation import _ARS_GAP_BITS
         from prix.fss.truncation import _sigma_ars_eval_jit
 
+        round_nearest = trunc_pr == "sigma_ars"
         for x, m in items:
             ringprobe.record("trunc_egk", x.share)
             f_i = int(m)
@@ -614,9 +620,10 @@ def _egk_trunc_pr_batch(items, ring_bits=62):
                 x.size(), j_depth=f_i, device=x.device, with_msb=True
             )
             r_sh = key[0]
-            shifted = (
-                x_flat + jnp.int64(1 << _ARS_GAP_BITS) if is_rank0 else x_flat
+            offset = (1 << _ARS_GAP_BITS) + (
+                (1 << (f_i - 1)) if round_nearest else 0
             )
+            shifted = x_flat + jnp.int64(offset) if is_rank0 else x_flat
             msgs.append(shifted + r_sh.reshape(-1))
             meta.append(("sigma", x, (f_i, int(x_flat.size), key)))
         if msgs:
@@ -715,7 +722,8 @@ def _egk_trunc_pr_batch(items, ring_bits=62):
 
     if ringprobe.ENABLED:
         sig = (
-            getattr(cfg.encoder, "trunc_pr", "egk") == "sigma_ars"
+            getattr(cfg.encoder, "trunc_pr", "egk")
+            in ("sigma_ars", "sigma_ars_floor")
             and comm.get().get_world_size() == 2
         )
         tag = ringprobe.trunc_tag("trunc_sigma" if sig else "trunc_egk")

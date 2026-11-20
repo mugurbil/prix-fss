@@ -15,7 +15,7 @@ encoder:
   precision_bits: 16
   truncation: "egk"
   lut_indexing: "wave"
-  trunc_pr: "sigma_ars"   # SIGMA's faithful ARS (standard truncation functionality)
+  trunc_pr: "sigma_ars"   # SIGMA's faithful ARS with deterministic round-half-up (standard truncation functionality)
   haar_sampling: "left"
   lut_shift: "exact"
   lut_scale_bits: 12

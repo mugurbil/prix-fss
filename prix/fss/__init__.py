@@ -119,11 +119,13 @@ from prix.fss.primitives import reveal_packed_bits
 from prix.fss.primitives import seed_from_raw
 from prix.fss.primitives import unpack_bits
 from prix.fss.truncation import _ARS_GAP_BITS
+from prix.fss.truncation import SIGMA_ARS_MODES
 from prix.fss.truncation import _sigma_ars_eval_jit
 from prix.fss.truncation import _sigma_tr_eval_jit
 from prix.fss.truncation import _tfp_sigma_tr_key_jit
 from prix.fss.truncation import dcf_eval_arith_jit
 from prix.fss.truncation import dcf_gen_arith_jit
+from prix.fss.truncation import sigma_ars_floor_trunc
 from prix.fss.truncation import sigma_ars_trunc
 from prix.fss.truncation import sigma_tr_trunc
 from prix.fss.wave import _lut_chunk

@@ -242,10 +242,9 @@ class PipelinedLinearExecutor:
                     and max(x_k.precision, w_t.precision) > f_cfg
                 )
                 out.precision = f_cfg if deferred else x_k.precision
-                if (
-                    method == "egk"
-                    and getattr(cfg.encoder, "trunc_pr", "egk") != "sigma_ars"
-                ):
+                if method == "egk" and getattr(
+                    cfg.encoder, "trunc_pr", "egk"
+                ) not in ("sigma_ars", "sigma_ars_floor"):
                     m = (
                         (x_k.precision + w_t.precision - f_cfg)
                         if deferred

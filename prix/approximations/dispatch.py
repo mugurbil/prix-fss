@@ -227,11 +227,13 @@ def _msb_onehot_normalize(
     with IgnoreEncodings([xs, S]):
         prod = xs * S
     shift = f + P - int(out_bits)
+    # sigma_ars already adds half-ULP for round-half-up inside egk_trunc_pr;
+    # only sigma_ars_floor still needs an explicit half-ULP shift here.
     if (
         round_nearest
         and shift > 0
         and comm.fss_active(
-            getattr(cfg.encoder, "trunc_pr", "egk") == "sigma_ars"
+            getattr(cfg.encoder, "trunc_pr", "egk") == "sigma_ars_floor"
         )
     ):
         if comm.get().get_rank() == 0:

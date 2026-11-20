@@ -314,6 +314,7 @@ def _load_config_keeping_opt_ins(cfg_file, overrides=None):
 # Interactive ways to reduce a secret LUT input to its bin index. Anything
 # else (in particular a party shifting its own share) is rejected.
 LUT_INDEXING_METHODS = ("exact", "egk", "wave", "sigma")
+TRUNC_PR_METHODS = ("egk", "sigma_ars", "sigma_ars_floor")
 
 
 def _check_insecure_settings():
@@ -342,6 +343,12 @@ def _check_insecure_settings():
             "Insecure local LUT shift has been removed from PriX. "
             "Use lut_shift: 'exact'."
         )
+    trunc_pr = cfg.encoder.get("trunc_pr", "egk")
+    if trunc_pr not in TRUNC_PR_METHODS:
+        raise ValueError(
+            f"Unknown encoder.trunc_pr {trunc_pr!r}; expected one "
+            f"of {', '.join(TRUNC_PR_METHODS)}."
+        )
 
 
 def _check_fss_world_size(world_size):
@@ -353,8 +360,8 @@ def _check_fss_world_size(world_size):
         uses.append('mpc.protocol: "fss"')
     if cfg.encoder.get("lut_indexing", None) in ("wave", "sigma"):
         uses.append(f'encoder.lut_indexing: "{cfg.encoder.lut_indexing}"')
-    if cfg.encoder.get("trunc_pr", None) == "sigma_ars":
-        uses.append('encoder.trunc_pr: "sigma_ars"')
+    if cfg.encoder.get("trunc_pr", None) in ("sigma_ars", "sigma_ars_floor"):
+        uses.append(f'encoder.trunc_pr: "{cfg.encoder.trunc_pr}"')
     for fn_name, fcfg in cfg.functions.items():
         if isinstance(fcfg, dict) and fcfg.get("method") in (
             "spline",
