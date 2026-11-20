@@ -1312,7 +1312,6 @@ def evaluate_he_linear_layer(
     weight,
     bias=None,
     params: Any | None = None,
-    backend: str | None = None,
 ):
     """Evaluates Y = x @ weight.T + bias under RNS-BFV.
 
@@ -1324,9 +1323,6 @@ def evaluate_he_linear_layer(
         bias: optional public array or secret-shared Array; added by both
             parties.
         params: optional `BFVParams`; defaults come from `mpc.he_*` config keys.
-        backend: "auto" | "bfv" (both: this secure NumPy RNS-BFV backend).
-            "seal" (the TenSEAL batching toy) is not a secure protocol backend
-            and raises.
 
     Falls back to the ordinary MPC matmul when world_size != 2.
     """
@@ -1337,17 +1333,6 @@ def evaluate_he_linear_layer(
     import prix.communicator as comm
     from prix.config import cfg
     from prix.encoder import encode
-
-    backend_mode = backend or "bfv"
-    if backend_mode not in ("auto", "bfv", "seal"):
-        raise ValueError(f"unknown he_backend {backend_mode!r}")
-    if backend_mode == "seal":
-        raise ValueError(
-            "he_backend='seal' (TenSEAL BFV batching with a prime plaintext "
-            "modulus) has no secure Z_2^64 <-> Z_p share conversion or circuit "
-            "privacy and is only available as an insecure toy via "
-            "prix.he.seal; use he_backend='bfv' (or 'auto')."
-        )
 
     try:
         c = comm.get()

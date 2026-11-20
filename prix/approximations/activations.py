@@ -19,7 +19,6 @@ from prix import ringprobe
 from prix.approximations.dispatch import _FIRST_ORDER_LUT_METHODS
 from prix.approximations.dispatch import _LUT_METHODS
 from prix.approximations.dispatch import _cached_fourier_coeffs
-from prix.approximations.dispatch import _chebyshev_polynomials
 from prix.approximations.dispatch import _eval_bior_lut
 from prix.approximations.dispatch import _eval_haar_lut
 from prix.approximations.dispatch import _fourier_series
@@ -33,7 +32,6 @@ import prix.communicator as comm
 from prix.config import cfg
 import prix.fss as fss
 from prix.luts import LookupTables
-from prix.random import chebyshev_series
 
 # PUMA / BumbleBee GeLU (Dong et al., 2023; Lu et al., NDSS 2025):
 # 0 | F0 [-4,-1.95) | F1 [-1.95,3] | x
@@ -233,9 +231,6 @@ def sigmoid(self):
             luts.get_lut(f"sigmoid_{kind}_lut_only", self.device),
             truncation,
         )
-    elif method == "chebyshev":
-        tanh_approx = tanh(self.div(2))
-        return tanh_approx.div(2) + 0.5
     elif method == "reciprocal":
         ltz = self._ltz()
         sgn = 1 - 2 * ltz
@@ -354,15 +349,6 @@ def tanh(self):
         )
     elif method == "reciprocal":
         return self.mul(2).sigmoid().mul(2).sub(1)
-    elif method == "chebyshev":
-        terms = cfg.functions.sigmoid_tanh.terms
-        coeffs = chebyshev_series(np.tanh, 1, terms)[1::2]
-        tanh_polys = _chebyshev_polynomials(self, terms)
-        tanh_polys_flipped = (
-            tanh_polys.unsqueeze(dim=-1).transpose(0, -1).squeeze(dim=0)
-        )
-        out = tanh_polys_flipped.matmul(coeffs)
-        return out.hardtanh()
     elif method == "poly":
         ltz, do_poly, neg_part = _ltz_and_abs_lt(
             self, 2.95, return_neg_part=True
@@ -472,8 +458,6 @@ def erf(self):
             multiplier = ((-1) ** n) / (math.factorial(n) * (2 * n + 1))
             output = output.add(self.pos_pow(2 * n + 1).mul(multiplier))
         return output.mul(2.0 / math.sqrt(math.pi))
-    elif method == "tanh":
-        return tanh(math.sqrt(4.0 / math.pi) * (self + 0.044715 * self.pow(3)))
     elif method == "poly":
         ltz, do_poly, neg_part = _ltz_and_abs_lt(
             self, 2.5, return_neg_part=True

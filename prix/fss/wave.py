@@ -1195,19 +1195,18 @@ def _lut_scale_bits(j_depth: int) -> int:
     return s
 
 
-def _lut_final_shift(hat_4, bvr_sh, s: int, is_rank0: bool, shape, device):
-    """Returns the first-order LUT output as an `Array`.
+def _lut_output(y_raw, s: int, shape, device):
+    """First-order LUT output at scale 2^(f + s).
 
-    The raw output is at scale 2^(f + s). With `s == 0` it is returned as is
-    (Wave's two rounds); with `encoder.lut_defer_shift` it is returned at
-    precision f + s so that the next product's truncation removes the extra
-    s bits; otherwise `>> s` runs via interactive truncation (+1 round).
+    With `s == 0` it is returned as is (Wave's two rounds); with
+    `encoder.lut_defer_shift` it is returned at precision `f + s` so the next
+    product's truncation removes the extra `s` bits; otherwise `>> s` runs via
+    interactive truncation (+1 round).
     """
     from prix.array import Array
     from prix.array import Ptype
 
     f = int(cfg.encoder.precision_bits)
-    y_raw = _wave_bior_r2_jit(hat_4, bvr_sh, s, is_rank0, shift=False)
     defer = bool(getattr(cfg.encoder, "lut_defer_shift", False))
     y = Array.from_shares(
         y_raw.reshape(shape),
@@ -1220,6 +1219,12 @@ def _lut_final_shift(hat_4, bvr_sh, s: int, is_rank0: bool, shape, device):
     y = y.egk_trunc_pr(62, int(s))
     y.precision = f
     return y
+
+
+def _lut_final_shift(hat_4, bvr_sh, s: int, is_rank0: bool, shape, device):
+    """Returns the first-order LUT output as an `Array`."""
+    y_raw = _wave_bior_r2_jit(hat_4, bvr_sh, s, is_rank0, shift=False)
+    return _lut_output(y_raw, s, shape, device)
 
 
 def wave_haar_lut(x, lut, truncation=0):
@@ -2519,23 +2524,3 @@ def wave_bior_full_lut(x, luts, truncation, left, right):
         hat, x_open, r_sh.reshape(-1), t_sh, is_rank0, linear
     )
     return _lut_output(y_raw, s_out, shape, x.device)
-
-
-def _lut_output(y_raw, s: int, shape, device):
-    """First-order LUT output at scale 2^(f + s), as in `_lut_final_shift`."""
-    from prix.array import Array
-    from prix.array import Ptype
-
-    f = int(cfg.encoder.precision_bits)
-    defer = bool(getattr(cfg.encoder, "lut_defer_shift", False))
-    y = Array.from_shares(
-        y_raw.reshape(shape),
-        precision=f + s if defer else f,
-        device=device,
-        ptype=Ptype.arithmetic,
-    )
-    if s == 0 or defer:
-        return y
-    y = y.egk_trunc_pr(62, int(s))
-    y.precision = f
-    return y

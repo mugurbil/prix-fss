@@ -12,10 +12,10 @@ import numpy as np
 import prix
 from prix.config import cfg
 from prix.encoder import DATATYPE
-from prix.encoder import FixedPointEncoder
+from prix.encoder import decode
+from prix.encoder import encode
 from prix.launcher import MultiProcessLauncher
 from prix.random import PRNGGenerator
-from prix.random import chebyshev_series
 from prix.random import generate_kbit_random_tensor
 from prix.random import generate_random_ring_element
 
@@ -28,11 +28,10 @@ def _run_mpc(fn, world_size=2, cfg_file=None):
 
 
 def _worker_encoder_and_random():
-    enc = FixedPointEncoder(precision_bits=16)
     vals = jnp.array([-3.5, 0.0, 1.25, 42.125], dtype=jnp.float32)
-    encoded = enc.encode(vals)
+    encoded = encode(vals, precision=16)
     assert encoded.dtype == DATATYPE
-    decoded = enc.decode(encoded)
+    decoded = decode(encoded, precision=16)
     np.testing.assert_allclose(np.asarray(decoded), np.asarray(vals), atol=1e-4)
 
     g1 = PRNGGenerator(seed=12345)
@@ -43,9 +42,6 @@ def _worker_encoder_and_random():
 
     kbit = generate_kbit_random_tensor((100,), bitlength=8, generator=g1)
     assert jnp.all((kbit >= 0) & (kbit < 256))
-
-    coeffs = chebyshev_series(jnp.tanh, 4.0, 10)
-    assert coeffs.shape == (10,)
 
 
 def _worker_arithmetic():
@@ -113,7 +109,7 @@ def _worker_binary_and_comparisons():
 
     # Binary conversions
     a_bin = a.to(prix.Ptype.binary)
-    a_back = a_bin.to(prix.Ptype.arithmetic, precision=a.encoder.precision_bits)
+    a_back = a_bin.to(prix.Ptype.arithmetic, precision=a.precision)
     np.testing.assert_allclose(a_back.reconstruct(), a_val, atol=1e-3)
 
     # Comparisons

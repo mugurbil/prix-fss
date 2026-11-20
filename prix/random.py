@@ -1414,17 +1414,6 @@ def generate_kbit_random_tensor(
     return to_jax(arr_np, device=device, dtype=DATATYPE)
 
 
-@functools.lru_cache(maxsize=10)
-def chebyshev_series(func, width, terms):
-    """Computes Chebyshev coefficients for `func` on `[-width, width]`."""
-    n_range = jnp.arange(start=0, stop=terms, dtype=jnp.float32)
-    x = width * jnp.cos((n_range + 0.5) * np.pi / terms)
-    y = func(x)
-    cos_term = jnp.cos(jnp.outer(n_range, n_range + 0.5) * np.pi / terms)
-    coeffs = (2.0 / terms) * jnp.sum(y * cos_term, axis=1)
-    return coeffs
-
-
 @functools.lru_cache(maxsize=16)
 def fourier_series(func, width, terms, step=1e-4):
     """Computes Fourier coefficients `(alpha, beta_cos, beta_sin)`."""

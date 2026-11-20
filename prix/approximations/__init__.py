@@ -23,7 +23,6 @@ from prix.approximations.activations import silu
 from prix.approximations.activations import softmax
 from prix.approximations.activations import tanh
 from prix.approximations.dispatch import _cached_fourier_coeffs  # noqa: F401
-from prix.approximations.dispatch import _chebyshev_polynomials  # noqa: F401
 from prix.approximations.dispatch import _eval_bior_lut  # noqa: F401
 from prix.approximations.dispatch import _eval_haar_lut  # noqa: F401
 from prix.approximations.dispatch import _float_kmax  # noqa: F401
@@ -64,7 +63,6 @@ from prix.approximations.reductions import adaptive_avg_pool2d
 from prix.approximations.reductions import adaptive_max_pool2d
 from prix.approximations.reductions import argmax
 from prix.approximations.reductions import argmin
-from prix.approximations.reductions import bernoulli
 from prix.approximations.reductions import dropout
 from prix.approximations.reductions import eq
 from prix.approximations.reductions import ge
@@ -79,7 +77,6 @@ from prix.approximations.reductions import randn
 from prix.approximations.reductions import sign
 from prix.approximations.reductions import topk_mask
 from prix.approximations.reductions import weighted_index
-from prix.approximations.reductions import weighted_sample
 from prix.approximations.reductions import where
 from prix.luts import LookupTables
 from prix.random import PRNGGenerator  # noqa: F401
@@ -127,8 +124,6 @@ __all__ = [
     "dropout",
     "topk_mask",
     "weighted_index",
-    "weighted_sample",
-    "bernoulli",
     "randn",
     "max_pool2d",
     "adaptive_avg_pool2d",

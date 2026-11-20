@@ -102,12 +102,7 @@ def max(self, dim=None, keepdim=False, one_hot=True, return_argmax=True):
     """Returns the maximum value of all elements in the input tensor."""
     method = cfg.functions.max.method
     if dim is None:
-        if method in [
-            "tree",
-            "radix4_tree",
-            "log_reduction",
-            "double_log_reduction",
-        ]:
+        if method in ["tree", "radix4_tree", "log_reduction"]:
             max_result = _max_helper_all_tree_reductions(self, method=method)
         else:
             with cfg.temp_override({"functions.max.method": method}):
@@ -119,8 +114,6 @@ def max(self, dim=None, keepdim=False, one_hot=True, return_argmax=True):
             "tree",
             "radix4_tree",
             "log_reduction",
-            "double_log_reduction",
-            "accelerated_cascade",
         ]:
             max_result = _max_helper_all_tree_reductions(
                 self, dim=dim, method=method
@@ -287,81 +280,6 @@ def _max_helper_log_reduction(enc_tensor, dim=None):
     return enc_max_vec
 
 
-def _max_helper_double_log_recursive(enc_tensor, dim):
-    n = enc_tensor.size(dim)
-    sqrt_n = int(math.sqrt(n))
-    count_sqrt_n = n // sqrt_n
-    if n == 1:
-        return enc_tensor
-    else:
-        size_arr = [sqrt_n * count_sqrt_n, n % sqrt_n]
-        split_enc_tensor, remainder = enc_tensor.split(size_arr, dim=dim)
-
-        updated_enc_tensor_size = [
-            sqrt_n,
-            enc_tensor.size(dim + 1) * count_sqrt_n,
-        ]
-        size_arr = [enc_tensor.size(i) for i in range(enc_tensor.dim())]
-        size_arr[dim], size_arr[dim + 1] = updated_enc_tensor_size
-        split_enc_tensor = split_enc_tensor.reshape(size_arr)
-
-        split_enc_max = _max_helper_double_log_recursive(split_enc_tensor, dim)
-
-        size_arr[dim], size_arr[dim + 1] = [
-            count_sqrt_n,
-            enc_tensor.size(dim + 1),
-        ]
-        enc_max_tensor = split_enc_max.reshape(size_arr)
-        full_max_tensor = prix.cat([enc_max_tensor, remainder], dim=dim)
-
-        with cfg.temp_override({"functions.max.method": "pairwise"}):
-            enc_max, _ = full_max_tensor.max(dim=dim, keepdim=True)
-        return enc_max
-
-
-def _max_helper_double_log_reduction(enc_tensor, dim=None):
-    if enc_tensor.dim() == 0:
-        return enc_tensor
-    inp, dim_used, size_arr = enc_tensor, dim, ()
-    if dim is None:
-        dim_used = 0
-        inp = enc_tensor.flatten()
-    dim_used = dim_used + inp.dim() if dim_used < 0 else dim_used
-    if inp.dim() > 1:
-        size_arr = [inp.size(i) for i in range(inp.dim()) if i != dim_used]
-    inp = inp.unsqueeze(dim_used + 1)
-    enc_max_val = _max_helper_double_log_recursive(inp, dim_used)
-    enc_max_val = enc_max_val.squeeze(dim_used + 1)
-    enc_max_val = enc_max_val.reshape(size_arr)
-    return enc_max_val
-
-
-def _max_helper_accelerated_cascade(enc_tensor, dim=None):
-    if enc_tensor.dim() == 0:
-        return enc_tensor
-    inp, dim_used = enc_tensor, dim
-    if dim is None:
-        dim_used = 0
-        inp = enc_tensor.flatten()
-    n = inp.size(dim_used)
-    if n < 3:
-        with cfg.temp_override({"functions.max.method": "pairwise"}):
-            enc_max, _ = inp.max(dim=dim_used)
-            return enc_max
-    steps = (
-        int(
-            math.log(
-                builtins.max(math.log(builtins.max(math.log(n), 1.01)), 1.01)
-            )
-        )
-        + 1
-    )
-    enc_tensor_reduced = _compute_pairwise_comparisons_for_steps(
-        inp, dim_used, steps
-    )
-    return _max_helper_double_log_reduction(enc_tensor_reduced, dim=dim_used)
-
-
 def _max_helper_all_tree_reductions(
     enc_tensor, dim=None, method="log_reduction"
 ):
@@ -371,10 +289,6 @@ def _max_helper_all_tree_reductions(
         return _max_helper_radix4_tree_reduction(enc_tensor, dim)
     elif method == "log_reduction":
         return _max_helper_log_reduction(enc_tensor, dim)
-    elif method == "double_log_reduction":
-        return _max_helper_double_log_reduction(enc_tensor, dim)
-    elif method == "accelerated_cascade":
-        return _max_helper_accelerated_cascade(enc_tensor, dim)
     else:
         raise RuntimeError(f"Unknown max method: {method}")
 
@@ -411,13 +325,7 @@ def _argmax_helper(
         result_args, result_val = _argmax_helper_pairwise(
             updated_enc_tensor, dim
         )
-    elif method in [
-        "tree",
-        "radix4_tree",
-        "log_reduction",
-        "double_log_reduction",
-        "accelerated_cascade",
-    ]:
+    elif method in ["tree", "radix4_tree", "log_reduction"]:
         result_args, result_val = _argmax_helper_all_tree_reductions(
             updated_enc_tensor, dim, method
         )
@@ -522,18 +430,6 @@ def weighted_index(self, dim=None):
     shifted.share = shifted.share.at[tuple(idx)].set(0)
 
     return gt_val - shifted
-
-
-def weighted_sample(self, dim=None):
-    """Samples a single value across dimension `dim` with weights in `self`."""
-    indices = self.weighted_index(dim)
-    sample = self.mul(indices).sum(dim)
-    return sample, indices
-
-
-def bernoulli(self):
-    """Return a tensor in {0, 1} sampled with probability `self`."""
-    return self > prix.rand(self.size(), device=self.device)
 
 
 def randn(*sizes, device=None):

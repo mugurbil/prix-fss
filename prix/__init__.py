@@ -73,7 +73,6 @@ _enable_compilation_cache()
 from prix import autograd as _autograd  # noqa: E402
 from prix import dealer  # noqa: E402
 from prix.approximations import LookupTables  # noqa: E402
-from prix.approximations import bernoulli  # noqa: E402
 from prix.approximations import randn  # noqa: E402
 from prix.array import Array  # noqa: E402
 from prix.array import IgnoreEncodings  # noqa: E402
@@ -281,15 +280,8 @@ def _runtime_env():
 def _apply_overrides(overrides):
     if not overrides:
         return
-    method_aliases = {"wave": "bior", "sigma": "haar"}
-    resolved = {}
+    cfg.check_known_keys(overrides)
     for k, v in overrides.items():
-        if "." not in k and hasattr(cfg.functions, k):
-            k = f"functions.{k}.method"
-            v = method_aliases.get(v, v)
-        resolved[k] = v
-    cfg.check_known_keys(resolved)
-    for k, v in resolved.items():
         setattr(cfg, k, v)
 
 
@@ -756,7 +748,6 @@ __all__ = [
     "Ptype",
     "arange",
     "array",
-    "bernoulli",
     "cat",
     "cfg",
     "comm",

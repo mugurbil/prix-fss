@@ -288,14 +288,6 @@ class Module:
             module.to(*args, **kwargs)
         return self
 
-    def cpu(self):
-        """Moves the module to CPU."""
-        return self.to("cpu")
-
-    def cuda(self, device=None):
-        """Moves the module to CUDA (or the specified device)."""
-        return self.to("cuda" if device is None else device)
-
     def _apply(self, fn):
         for module in self.children():
             module._apply(fn)

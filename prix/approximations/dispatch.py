@@ -462,23 +462,6 @@ def _fourier_series(
     return res
 
 
-def _chebyshev_polynomials(self, terms):
-    """Evaluates odd degree Chebyshev polynomials at x."""
-    if terms % 2 != 0 or terms < 6:
-        raise ValueError("Chebyshev terms must be even and >= 6")
-
-    polynomials = [self.clone()]
-    y = 4 * self.square() - 2
-    z = y - 1
-    polynomials.append(z.mul(self))
-
-    for k in range(2, terms // 2):
-        next_polynomial = y * polynomials[k - 1] - polynomials[k - 2]
-        polynomials.append(next_polynomial)
-
-    return prix.stack(polynomials)
-
-
 def _on_sum_of_exps(x, fn_name, upper):
     """Evaluate log(x) or 1/x on [1, upper] (e.g. a softmax denominator).
 

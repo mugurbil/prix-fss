@@ -414,10 +414,6 @@ def reciprocal(self, input_in_01=False, at_least_one=False):
         return result
     elif method == "spu":
         return _spu_reciprocal(self)
-    elif method == "log":
-        log_iters = cfg.functions.reciprocal.log_iters
-        with cfg.temp_override({"functions.log.iterations": log_iters}):
-            return exp(-log(self))
     else:
         raise ValueError(
             f"Invalid method {method} given for reciprocal function"

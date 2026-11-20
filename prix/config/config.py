@@ -55,8 +55,6 @@ METHOD_KEYS = {
         "tree": (),
         "radix4_tree": (),
         "log_reduction": (),
-        "double_log_reduction": (),
-        "accelerated_cascade": (),
         "pairwise": (),
     },
     "exp": {
@@ -90,7 +88,6 @@ METHOD_KEYS = {
             "dmpf_input_bits",
             "dmpf_poly_bits",
         ),
-        "log": ("all_pos", "log_iters"),
     },
     "sqrt": {
         "haar": _HAAR,
@@ -151,7 +148,6 @@ METHOD_KEYS = {
         "bior-lut-only": _ST_BIOR,
         "bior-wave": _ST_BIOR,
         "spline_lut-lut-only": _ST_SPLINE_LUT,
-        "chebyshev": ("terms",),
         "poly": (),
         "reciprocal": (),
         "fourier": _ST_FS,
@@ -176,7 +172,6 @@ METHOD_KEYS = {
         "bior-wave": _BIOR,
         "spline_lut-lut-only": _SPLINE_LUT,
         "Taylor": ("iterations",),
-        "tanh": (),
         "poly": (),
         "fourier": _FS,
         "spline": _SPLINE,

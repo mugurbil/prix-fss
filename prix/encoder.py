@@ -18,8 +18,6 @@ from prix.config import cfg
 
 jax.config.update("jax_enable_x64", True)
 
-PRECISION = 16
-
 
 def use_fused_kernels():
     """Return True if fused on-device JIT kernels should be used.
@@ -233,42 +231,3 @@ def decode(x, precision=None):
             jnp.float64
         ) / float(scale)
     return x
-
-
-class FixedPointEncoder:
-    """Encoder mapping floats/ints into scaled 64-bit fixed-point integers."""
-
-    def __init__(self, precision_bits=None):
-        if precision_bits is None:
-            precision_bits = cfg.encoder.precision_bits
-        self._precision_bits = int(precision_bits)
-
-    @property
-    def precision_bits(self):
-        """Return the number of fractional precision bits."""
-        return self._precision_bits
-
-    @precision_bits.setter
-    def precision_bits(self, value):
-        self._precision_bits = int(value)
-
-    @property
-    def scale(self):
-        """Return the fixed-point scaling factor 2**precision_bits."""
-        return int(2**self._precision_bits)
-
-    @property
-    def _scale(self):
-        return int(2**self._precision_bits)
-
-    @_scale.setter
-    def _scale(self, value):
-        self._precision_bits = int(np.log2(value))
-
-    def encode(self, x, device=None):
-        """Encode `x` using this encoder's precision and target `device`."""
-        return encode(x, precision=self._precision_bits, device=device)
-
-    def decode(self, tensor):
-        """Decode `tensor` using this encoder's precision."""
-        return decode(tensor, precision=self._precision_bits)

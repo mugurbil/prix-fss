@@ -973,8 +973,8 @@ class TestMPCNumerics(unittest.TestCase):
                     cfg.validate_overrides({dead: True}, strict=True)
                 with self.assertRaisesRegex(ValueError, "Unknown config key"):
                     prix.set_mode("sigma", overrides={dead: True})
-        # Keys defined only by a preset, per-function Haar sampling and the
-        # shorthand `{fn: method}` overrides stay valid in every mode.
+        # Preset keys and per-function Haar sampling stay valid in every mode;
+        # bare shorthand `{fn: method}` keys are rejected.
         with cfg.temp_override({}):
             cfg.set_mode("sigma")
             self.assertEqual(
@@ -988,8 +988,10 @@ class TestMPCNumerics(unittest.TestCase):
                 ),
                 [],
             )
-            prix.set_mode("sigma", overrides={"gelu": "haar"})
+            prix.set_mode("sigma", overrides={"functions.gelu.method": "haar"})
             self.assertEqual(cfg.functions.gelu.method, "haar")
+            with self.assertRaisesRegex(ValueError, "Unknown config key"):
+                prix.set_mode("sigma", overrides={"gelu": "haar"})
 
     def test_range_probe_unit_and_mpc(self):
         import warnings

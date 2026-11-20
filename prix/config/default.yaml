@@ -54,7 +54,6 @@ functions:
   reciprocal:
     method: "bior"
     nr_iters: 10
-    log_iters: 1
     spu_iters: 2
     spu_max_bits: 30
     all_pos: True
@@ -98,7 +97,6 @@ functions:
     spu_max_bits: 30
   sigmoid_tanh:
     method: "bior"
-    terms: 32
     haar_size_bits: 9
     bior_size_bits: 9
     lut_size_bits: 9   # spline_lut: 2^bits knots of the first-order Chebyshev-node table

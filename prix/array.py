@@ -20,7 +20,6 @@ from prix import protocols
 import prix.communicator as comm
 from prix.config import cfg
 from prix.encoder import DATATYPE
-from prix.encoder import FixedPointEncoder
 from prix.encoder import decode
 from prix.encoder import encode
 from prix.encoder import resolve_device
@@ -93,59 +92,6 @@ class Ptype(str, Enum):
 
     arithmetic = "arithmetic"
     binary = "binary"
-
-
-class _EncoderProxy:
-    """CrypTen-style `.encoder` view of an `Array`'s fixed-point settings."""
-
-    def __init__(self, array_obj):
-        self._array = array_obj
-
-    @property
-    def precision_bits(self):
-        return self._array.precision
-
-    @precision_bits.setter
-    def precision_bits(self, val):
-        self._array.precision = (
-            int(val) if val is not None else cfg.encoder.precision_bits
-        )
-
-    @property
-    def _precision_bits(self):
-        return self._array.precision
-
-    @_precision_bits.setter
-    def _precision_bits(self, val):
-        self._array.precision = (
-            int(val) if val is not None else cfg.encoder.precision_bits
-        )
-
-    @property
-    def scale(self):
-        return int(2**self._array.precision)
-
-    @scale.setter
-    def scale(self, val):
-        self._array.precision = int(round(math.log2(max(1, val))))
-
-    @property
-    def _scale(self):
-        return self.scale
-
-    @_scale.setter
-    def _scale(self, val):
-        self.scale = val
-
-    def encode(self, x, device=None):
-        return encode(
-            x,
-            precision=self._array.precision,
-            device=device or self._array.device,
-        )
-
-    def decode(self, x):
-        return decode(x, precision=self._array.precision)
 
 
 class IgnoreEncodings:
@@ -403,18 +349,6 @@ class Array(TensorOpsMixin):
         return int(2**self.precision)
 
     @property
-    def encoder(self):
-        """Return a CrypTen-style view of the fixed-point encoder settings."""
-        return _EncoderProxy(self)
-
-    @encoder.setter
-    def encoder(self, value):
-        if isinstance(value, (FixedPointEncoder, _EncoderProxy)):
-            self.precision = value.precision_bits
-        elif isinstance(value, int):
-            self.precision = value
-
-    @property
     def shape(self):
         """Return the shape of the underlying share."""
         return self.share.shape
@@ -540,8 +474,6 @@ class Array(TensorOpsMixin):
 
     def encode_(self, new_precision):
         """Rescale the fixed-point precision of this `Array` in-place."""
-        if isinstance(new_precision, (FixedPointEncoder, _EncoderProxy)):
-            new_precision = new_precision.precision_bits
         new_precision = int(new_precision)
         if self.precision == new_precision:
             return self
@@ -573,14 +505,6 @@ class Array(TensorOpsMixin):
                 self.device = device
                 self.share = jax.device_put(self.share, resolve_device(device))
             return self
-
-    def cpu(self):
-        """Move this `Array` to CPU."""
-        return self.to("cpu")
-
-    def cuda(self, *args, **kwargs):
-        """Move this `Array` to CUDA."""
-        return self.to("cuda")
 
     def _to_ptype(self, target_ptype, **kwargs):
         target_ptype = Ptype(target_ptype)

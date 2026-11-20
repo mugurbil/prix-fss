@@ -180,45 +180,6 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
             y / 2 ** (2 * f), xf @ Wf, atol=5e-3
         )  # fixed-point rounding
 
-    def test_seal_availability(self):
-        self.assertIsInstance(he.is_seal_available(), bool)
-
-    def test_seal_toy_requires_flag(self):
-        with self.assertRaises(RuntimeError):
-            he.SEALLinearClient(he.SEALParams())
-
-    def test_seal_toy_linear(self):
-        if not he.is_seal_available():
-            self.skipTest("tenseal not available")
-        params = he.SEALParams(
-            poly_modulus_degree=4096, plain_modulus=1073750017
-        )
-        client = he.SEALLinearClient(params, allow_insecure_toy=True)
-        server = he.SEALLinearServer(
-            np.array([[1, 2], [3, 4], [-1, 0], [2, -1]], dtype=np.int64),
-            client.export_public_context(),
-            params,
-            allow_insecure_toy=True,
-        )
-        X = np.array([[5, -3, 2, 7], [1, 1, 1, 1]], dtype=np.int64)
-        masked, r = server.evaluate_linear(client.encrypt(X))
-        t = params.plain_modulus
-        rec = (client.decrypt_shares(masked) + r) % t
-        rec = np.where(rec > t // 2, rec - t, rec)
-        np.testing.assert_array_equal(rec, X @ server.W)
-
-    def test_seal_context_caching(self):
-        if not he.is_seal_available():
-            self.skipTest("tenseal not available")
-        he.clear_seal_cache()
-        c1 = he.get_or_create_client(allow_insecure_toy=True)
-        c2 = he.get_or_create_client(allow_insecure_toy=True)
-        self.assertIs(c1, c2)
-        he.clear_seal_cache()
-        c3 = he.get_or_create_client(allow_insecure_toy=True)
-        self.assertIsNot(c1, c3)
-        he.clear_seal_cache()
-
     def test_he_linear_forward_fallback_and_config(self):
         import prix
 
@@ -323,18 +284,11 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
         self.assertEqual(bits, 52)
         np.testing.assert_allclose(res, expected, rtol=0, atol=0.05)
 
-    def test_he_linear_seal_backend_rejected(self):
+    def test_removed_he_backend_key_rejected(self):
         import prix
-        from prix.he import bfv
 
         with self.assertRaises(ValueError):
             prix.set_mode("spline", overrides={"mpc.he_backend": "seal"})
-        with self.assertRaisesRegex(ValueError, "insecure"):
-            bfv.evaluate_he_linear_layer(
-                np.ones((1, 4), dtype=np.float32),
-                np.ones((2, 4), dtype=np.float32),
-                backend="seal",
-            )
 
     def test_he_linear_multilayer_fractional_weights(self):
         import jax.numpy as jnp
@@ -628,9 +582,6 @@ class TestHESecurity(unittest.TestCase):
     def test_no_shared_seed(self):
         field_names = {f.name for f in dataclasses.fields(he.BFVParams)}
         self.assertNotIn("seed", field_names)
-        self.assertNotIn(
-            "seed", {f.name for f in dataclasses.fields(he.SEALParams)}
-        )
         a, b = he.BFVLinearClient(self.params), he.BFVLinearClient(self.params)
         self.assertFalse(np.array_equal(a.sk, b.sk))
         # Even with the same explicit test seed, streams are domain-separated.
@@ -638,12 +589,6 @@ class TestHESecurity(unittest.TestCase):
         s = he.RandomSource(123, "server").bytes(32)
         self.assertNotEqual(c, s)
         self.assertEqual(c, he.RandomSource(123, "client").bytes(32))
-
-    def test_seal_toy_is_gated(self):
-        with self.assertRaises(RuntimeError):
-            he.SEALLinearClient()
-        with self.assertRaises(RuntimeError):
-            he.SEALLinearServer(np.eye(2, dtype=np.int64), b"")
 
     # --- packing ------------------------------------------------------------
     def test_packing_targets_unique_and_not_wrapped(self):

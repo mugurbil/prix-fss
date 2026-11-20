@@ -57,8 +57,6 @@
   Secret-shared uniform random tensor in $[0, 1)$.
 - **`prix.randn(*sizes, device=None)`**
   Secret-shared standard normal $\mathcal{N}(0, 1)$ random tensor (Box–Muller).
-- **`prix.bernoulli(tensor)`**
-  Secret-shared Bernoulli draws with success probabilities `tensor`.
 - **`prix.cat(tensors, dim=0)`** / **`prix.stack(tensors, dim=0)`**
   Concatenates or stacks a list of `prix.Array` tensors along `dim`.
 - **`prix.where(condition, input_tensor, other)`**
