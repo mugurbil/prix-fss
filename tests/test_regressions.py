@@ -245,6 +245,27 @@ def _fusefss_fold_checks():
     return out
 
 
+def _fusefss_sigma_ars_ignores_worker():
+    """Verify `fusefss` under `sigma_ars` ignores `matmul_defer_shift`."""
+    from prix.fss import fusefss
+
+    rng = np.random.default_rng(23)
+    x_np = rng.normal(0.0, 0.5, size=(2, 8)).astype(np.float32)
+    w_np = rng.normal(0.0, 0.5, size=(8, 4)).astype(np.float32)
+    z = prix.array(x_np, src=0) @ prix.array(w_np, src=1)
+    accepted = fusefss.accepts_input_precision(
+        fusefss.params_from_cfg(prix.cfg.functions.gelu),
+        32,
+        int(prix.cfg.encoder.precision_bits),
+    )
+    return (
+        int(z.precision),
+        accepted,
+        np.asarray(z.reconstruct()),
+        x_np @ w_np,
+    )
+
+
 def _fusefss_checks():
     """FuseFSS DMPF gates: one opening + one truncation per nonlinearity."""
     from prix.dealer import get_preproc_stats
@@ -729,10 +750,10 @@ class TestRegressions(unittest.TestCase):
                 self.assertEqual(v[:3], results["online"][name][:3], name)
 
     def test_fusefss_folds_gemm_shift(self):
-        # encoder.matmul_defer_shift (preset fusefss): a matmul output stays at
-        # 2f and the GeLU/SiLU gate reads it directly, so matmul + GeLU costs
-        # the gate's 2 rounds and no matmul truncation. Every other consumer
-        # pays the one truncation the matmul would have paid.
+        # encoder.matmul_defer_shift with trunc_pr="egk" (fusefss_egk): a
+        # matmul output stays at 2f and the GeLU/SiLU gate reads it directly, so
+        # matmul + GeLU costs the gate's 2 rounds and no matmul truncation.
+        # Every other consumer pays the one truncation the matmul would have.
         from scipy.special import erf
 
         def gelu(v):
@@ -746,6 +767,7 @@ class TestRegressions(unittest.TestCase):
                     "fusefss",
                     {
                         "mpc.dealer": dlr,
+                        "encoder.trunc_pr": "egk",
                         "encoder.matmul_defer_shift": fold,
                     },
                     timeout=600,
@@ -778,7 +800,7 @@ class TestRegressions(unittest.TestCase):
             self.assertEqual(on["h"][3], 32, f"{dlr}: matmul output at 2f")
             self.assertEqual(off["h"][3], 16, dlr)
             self.assertEqual(on["h"][0], off["h"][0] - 1, dlr)
-            # matmul + GeLU: one round, 8 B/elem and the ARS key fewer.
+            # matmul + GeLU: one round, 8 B/elem and the truncation key fewer.
             n = 16 * 24
             for name in ("gelu", "silu_pub"):
                 msg = f"{dlr}:{name}"
@@ -815,41 +837,18 @@ class TestRegressions(unittest.TestCase):
                     val[:2], results["online", True][name][:2], name
                 )
 
-    def test_fusefss_egk_folds_gemm_shift(self):
-        # Under EGK TruncPr, DMPF gates also consume 2f matmul outputs directly,
-        # dropping the matmul's truncation round.
-        from scipy.special import erf
-
-        results = {}
-        for dlr in ("simulated", "online"):
-            for fold in (True, False):
-                results[dlr, fold] = _run_preset(
-                    _fusefss_fold_checks,
-                    "fusefss",
-                    {
-                        "mpc.dealer": dlr,
-                        "encoder.trunc_pr": "egk",
-                        "encoder.matmul_defer_shift": fold,
-                    },
-                    timeout=600,
-                )
-        n = 16 * 24
-        for dlr in ("simulated", "online"):
-            on, off = results[dlr, True], results[dlr, False]
-            x, w, b = (on[k].astype(np.float64) for k in "xwb")
-            h = x @ w + b
-            ref = 0.5 * h * (1 + erf(h / np.sqrt(2)))
-            for res in (on, off):
-                np.testing.assert_allclose(
-                    res["gelu"][4], ref, atol=0.01, err_msg=dlr
-                )
-            self.assertEqual(on["gelu"][0], off["gelu"][0] - 1, dlr)
-            self.assertEqual(on["gelu"][1], off["gelu"][1] - n * 8, dlr)
-        for name, val in results["simulated", True].items():
-            if isinstance(val, tuple):
-                self.assertEqual(
-                    val[:2], results["online", True][name][:2], name
-                )
+    def test_fusefss_sigma_ars_ignores_matmul_defer_shift(self):
+        # Under default sigma_ars, DMPF gates and GEMMs refuse deferred 2f
+        # gate inputs even if matmul_defer_shift=True is requested.
+        gemm_prec, accepted, got, ref = _run_preset(
+            _fusefss_sigma_ars_ignores_worker,
+            "fusefss",
+            {"encoder.matmul_defer_shift": True},
+            timeout=600,
+        )
+        self.assertEqual(gemm_prec, 16)
+        self.assertFalse(accepted)
+        np.testing.assert_allclose(got, ref, atol=2e-3)
 
     def test_fusefss_dmpf_gates(self):
         # FuseFSS (preset fusefss): each nonlinearity is an m-cutpoint DMPF
@@ -2084,7 +2083,7 @@ class TestSecurityMergeFixes(unittest.TestCase):
         ref_in, outs = _run_preset(
             _deferred_dmpf_none_params_worker,
             "fusefss",
-            {"encoder.matmul_defer_shift": True},
+            {"encoder.trunc_pr": "egk", "encoder.matmul_defer_shift": True},
         )
         ref = 0.5 * ref_in * (1.0 + erf(ref_in / np.sqrt(2.0)))
         for expected_prec, got_prec, got in outs:

@@ -72,16 +72,17 @@ _GEMM_OPS = ("matmul", "conv1d", "conv2d")
 def _defer_gemm_shift(op, p_out):
     """True if a GEMM output at precision `p_out` keeps its shift deferred.
 
-    With `encoder.matmul_defer_shift`, a matmul or convolution of two
-    precision-f operands returns its output at 2f. A `spline` gate or FuseFSS
-    DMPF gate then reads the 2f input directly (its index and polynomial
-    shifts absorb the extra f bits), and every other consumer truncates
-    once, as the GEMM would have.
+    With `encoder.matmul_defer_shift` and `encoder.trunc_pr == "egk"`, a matmul
+    or convolution of two precision-f operands returns its output at 2f. A
+    `spline` gate or FuseFSS DMPF gate then reads the 2f input directly (its
+    index and polynomial shifts absorb the extra f bits locally, which is
+    cutoff-revealing and therefore disabled under `sigma_ars`), and every other
+    consumer truncates once, as the GEMM would have.
     """
     f = int(cfg.encoder.precision_bits)
     return (
         op in _GEMM_OPS
-        and cfg.encoder.truncation == "egk"
+        and getattr(cfg.encoder, "trunc_pr", "egk") == "egk"
         and bool(getattr(cfg.encoder, "matmul_defer_shift", False))
         and p_out <= 2 * f
     )
@@ -1312,8 +1313,10 @@ def _gate_reads_deferred(name, x, rest_args=(), kwargs=None):
     if node is None or not isinstance(x, Array):
         return False
     fcfg = getattr(cfg.functions, node)
-    if fcfg.method not in ("spline", "fusefss") or (
-        comm.is_initialized() and comm.get().get_world_size() != 2
+    if (
+        fcfg.method not in ("spline", "fusefss")
+        or getattr(cfg.encoder, "trunc_pr", "egk") != "egk"
+        or (comm.is_initialized() and comm.get().get_world_size() != 2)
     ):
         return False
     if fcfg.method == "spline":
@@ -1323,8 +1326,6 @@ def _gate_reads_deferred(name, x, rest_args=(), kwargs=None):
 
     f = int(cfg.encoder.precision_bits)
     if name in gates.POWER_GATES:
-        if getattr(cfg.encoder, "trunc_pr", "egk") != "egk":
-            return False
         if name == "reciprocal":
             kw = kwargs or {}
             in_01 = (

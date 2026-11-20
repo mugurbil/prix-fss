@@ -691,9 +691,11 @@ def _worker_he_linear_fss_deferred():
     w2_np = rng.normal(0, 0.25, size=(4, 8)).astype(np.float32)
     b2_np = rng.normal(0, 0.05, size=(4,)).astype(np.float32)
 
+    prev_trunc_pr = cfg.encoder.trunc_pr
     prev_matmul_defer = cfg.encoder.matmul_defer_shift
     cfg.mpc.he_linear = True
     cfg.mpc.he_backend = "bfv"
+    cfg.encoder.trunc_pr = "egk"
     cfg.encoder.matmul_defer_shift = True
     try:
         fc1 = nn.Linear(8, 8)
@@ -726,6 +728,7 @@ def _worker_he_linear_fss_deferred():
     finally:
         cfg.mpc.he_linear = False
         cfg.mpc.he_backend = "auto"
+        cfg.encoder.trunc_pr = prev_trunc_pr
         cfg.encoder.matmul_defer_shift = prev_matmul_defer
 
 

@@ -475,6 +475,44 @@ def _deferred_spline_none_params_worker():
     return a_np @ b_np, outs
 
 
+def _sigma_ars_deferred_input_worker():
+    """Verify `sigma_ars` refuses local gate input shifts on >f operands."""
+    from prix.fss import spline as fss_spline
+
+    c = prix.comm.get()
+    c.set_verbosity(True)
+    rng = np.random.default_rng(19)
+    x_np = rng.normal(0.0, 0.5, size=(2, 8)).astype(np.float32)
+    w_np = rng.normal(0.0, 0.5, size=(8, 4)).astype(np.float32)
+    pos_np = np.linspace(0.5, 4.0, 8, dtype=np.float32)
+
+    with prix.cfg.temp_override({"encoder.matmul_defer_shift": True}):
+        z = prix.array(x_np, src=0) @ prix.array(w_np, src=1)
+        gemm_prec = int(z.precision)
+
+    pos_x = prix.array(pos_np, src=0)
+    y = pos_x.log()
+    y_prec = int(y.precision)
+    accepted = fss_spline.accepts_input_precision(
+        fss_spline.params_from_cfg(prix.cfg.functions.gelu),
+        y_prec,
+        int(prix.cfg.encoder.precision_bits),
+    )
+    c.reset_communication_stats()
+    g = y.gelu()
+    gelu_rounds = int(c.comm_rounds)
+    c.set_verbosity(False)
+    return (
+        gemm_prec,
+        y_prec,
+        accepted,
+        gelu_rounds,
+        int(g.precision),
+        np.asarray(g.reconstruct()),
+        pos_np,
+    )
+
+
 _S = np.random.default_rng(1).normal(0, 2.0, size=(4, 32)).astype(np.float32)
 _LN = np.random.default_rng(2).normal(0.5, 2.0, size=(4, 64)).astype(np.float32)
 
@@ -891,8 +929,9 @@ class TestSplinePreset(unittest.TestCase):
         np.testing.assert_allclose(r_fss["p0_inv_sqrt"], [0.5, 0.25], atol=2e-4)
 
     def test_fss_folds_gemm_shift(self):
-        # spline: the deferred-output spline gates also read the 2f
-        # matmul output, so linear + GeLU drops the matmul's truncation.
+        # spline with trunc_pr="egk" (spline_egk): the spline gates read the 2f
+        # matmul output directly, so linear + GeLU drops the matmul's
+        # truncation.
         from scipy.special import erf
 
         results = {}
@@ -903,6 +942,7 @@ class TestSplinePreset(unittest.TestCase):
                     "spline",
                     {
                         "mpc.dealer": dlr,
+                        "encoder.trunc_pr": "egk",
                         "encoder.matmul_defer_shift": fold,
                     },
                     timeout=600,
@@ -936,6 +976,31 @@ class TestSplinePreset(unittest.TestCase):
         for expected_prec, got_prec, got in outs:
             self.assertEqual(got_prec, expected_prec)
             np.testing.assert_allclose(got, ref, atol=5e-3)
+
+    def test_sigma_ars_never_shifts_deferred_input_in_gate(self):
+        """Under `sigma_ars`, gates never absorb >f inputs by shifting `x+r`."""
+        (
+            gemm_prec,
+            y_prec,
+            accepted,
+            gelu_rounds,
+            out_prec,
+            got,
+            pos_np,
+        ) = _run_preset(
+            _sigma_ars_deferred_input_worker,
+            "spline",
+            {},
+            timeout=600,
+        )
+        ref_log = np.log(pos_np.astype(np.float64))
+        ref = 0.5 * ref_log * (1.0 + erf(ref_log / np.sqrt(2.0)))
+        self.assertEqual(gemm_prec, 16)
+        self.assertEqual(y_prec, 28)
+        self.assertFalse(accepted)
+        self.assertEqual(gelu_rounds, 3)
+        self.assertEqual(out_prec, 16)
+        np.testing.assert_allclose(got, ref, atol=1e-2)
 
     def test_fss_lut_vs_bior_cost_and_accuracy(self):
         """table and table_bior match online cost; minimax beats pywt."""

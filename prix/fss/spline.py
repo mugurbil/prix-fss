@@ -829,7 +829,6 @@ def power_gate(x, fn_name, fcfg, out_scale: float = 1.0):
     s_cfg = getattr(cfg.encoder, "spline_scale_bits", None)
     defer = (
         bool(getattr(cfg.encoder, "spline_defer_shift", False))
-        and cfg.encoder.truncation == "egk"
         and s_cfg is not None
     )
     f = int(cfg.encoder.precision_bits)
@@ -1163,15 +1162,17 @@ def accepts_input_precision(params, p_in, f):
     A deferred GEMM output (`encoder.matmul_defer_shift`) arrives at `p_in`
     up to 2f. The gate's interval index (`x_hat >> (p_in - frac_bits)`) and
     reduced-precision polynomial (`x_hat >> (p_in - poly_bits)`) read the
-    masked input at any scale, so the input's extra bits cost nothing as long
-    as `p_in + input_bits + 1` fits the ring and both shifts stay positive.
+    masked input at any scale when `encoder.trunc_pr == "egk"` (shifting the
+    opened input locally is cutoff-revealing and disabled under `sigma_ars`),
+    so the input's extra bits cost nothing as long as `p_in + input_bits + 1`
+    fits the ring and both shifts stay positive.
     """
     from prix.config import cfg
 
     p_in, f = int(p_in), int(f)
     if p_in == f:
         return True
-    if p_in < f or cfg.encoder.truncation != "egk":
+    if p_in < f or getattr(cfg.encoder, "trunc_pr", "egk") != "egk":
         return False
     fb = params.get("frac_bits")
     pb = params.get("poly_bits")
@@ -1216,10 +1217,8 @@ def spline_gate(x, fn_name, params, out_bits=None, out_scale: float = 1.0):
             x = x.clone()
             x.encode_(f_out)
     f = int(x.precision)
-    defer = (
-        out_bits is None
-        and bool(getattr(cfg.encoder, "spline_defer_shift", False))
-        and cfg.encoder.truncation == "egk"
+    defer = out_bits is None and bool(
+        getattr(cfg.encoder, "spline_defer_shift", False)
     )
     target_scale = 0
     if defer:
@@ -1230,14 +1229,10 @@ def spline_gate(x, fn_name, params, out_bits=None, out_scale: float = 1.0):
         fn_name, params, f, target_scale, out_scale=float(out_scale)
     )
     s_out = 0 if out_bits is None else int(out_bits)
-    if not defer:
-        if s_out > 0 and cfg.encoder.truncation != "egk":
-            raise ValueError("spline gate out_bits > 0 needs egk truncation")
-        if scale - f_out - s_out < 0:
-            raise ValueError(
-                f"spline gate scale {scale} < precision {f_out} + out_bits "
-                f"{s_out}"
-            )
+    if not defer and scale - f_out - s_out < 0:
+        raise ValueError(
+            f"spline gate scale {scale} < precision {f_out} + out_bits {s_out}"
+        )
     shape = x.size()
     flat = x.share.reshape(-1)
     if int(flat.size) == 0:

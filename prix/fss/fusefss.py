@@ -642,7 +642,7 @@ def accepts_input_precision(params, p_in, f):
     p_in, f = int(p_in), int(f)
     if p_in == f:
         return True
-    if p_in < f or cfg.encoder.truncation != "egk":
+    if p_in < f or getattr(cfg.encoder, "trunc_pr", "egk") != "egk":
         return False
     pb = params.get("poly_bits")
     eff_poly = p_in if pb is None else min(p_in, int(pb))

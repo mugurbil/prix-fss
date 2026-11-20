@@ -379,6 +379,7 @@ class TestPipeline(unittest.TestCase):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config("fusefss")
                 # fusefss_egk's fold: GeLU reads the 2f pipelined product
+                prix.cfg.encoder.trunc_pr = "egk"
                 prix.cfg.encoder.matmul_defer_shift = True
                 prix.cfg.mpc.dealer = dlr
                 if dlr == "simulated":

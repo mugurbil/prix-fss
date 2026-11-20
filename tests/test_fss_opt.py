@@ -452,6 +452,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         """Empty 2f matmul input and wide reciprocal under folded fusefss."""
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("fusefss")
+            prix.cfg.encoder.trunc_pr = "egk"
             prix.cfg.encoder.matmul_defer_shift = True
             in_prec, empty_prec, nonempty_prec, rec_wide = prix.run(
                 _empty_fusefss_2f_party, world_size=2, timeout=300
