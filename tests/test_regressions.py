@@ -889,8 +889,10 @@ class TestRegressions(unittest.TestCase):
         for name, v in results["simulated"].items():
             self.assertEqual(v[2:4], results["online"][name][2:4], name)
         # Key accounting (simulated): 18 vector DCFs of 24 levels (7 input,
-        # 16 polynomial and 1 sign bit) per GeLU element plus the ARS key.
+        # 16 polynomial and 1 sign bit) per GeLU element (root seeds derived
+        # from the pairwise dealer stream) plus the ARS key.
         bits = fusefss.fusefss_key_bits(256, 18, 3, 24)
+        self.assertEqual(bits, 256 * (18 * (23 * 128 + 25 * 3 * 64) + 4 * 64))
         self.assertGreaterEqual(results["simulated"]["gelu"][4], bits)
         self.assertLess(results["simulated"]["gelu"][4], 256 * 19000 * 8)
 

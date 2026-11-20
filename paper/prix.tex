@@ -316,9 +316,9 @@ The key then depends on neither $m$ nor the function, as in Grotto, and the gate
 We prove its security in Appendix~\ref{app:proofs}.
 
 \paragraph{Idea.}
-Write the spline as the polynomial $A_0$ of its first piece plus, for each boundary $a_i$, the coefficient change $W_i = A_i - A_{i-1}$ times $\mathbf{1}\{x \ge a_i\}$.
-After the parties open $\hat{x} = x + r$, each comparison $\mathbf{1}\{x \ge a_i\}$ is a comparison of the public value $\hat{x} - a_i$ with the secret mask, up to a wrap term that is a public function of $\hat{x}$.
-With $u = \hat{x} \bmod 2^k$ for a $k$-bit index and $\rho = (1, -r, r^2)$, one vector DCF with threshold $r \bmod 2^k$ and payload $\rho$, evaluated at the $m$ public points $(u - a_i) \bmod 2^k$, yields shares of $\rho \cdot \mathbf{1}\{x < a_i\}$ for every boundary at once; summation by parts over the cyclic piece order removes the per-boundary wrap corrections.
+Order the $m$ piece starts $0 \le a_0 < \dots < a_{m-1} < 2^k$ on the $k$-bit index ring, and write the active piece's mask-re-expanded polynomial as $A_{m-1} + \sum_{i=0}^{m-1} W_i\,\mathbf{1}\{x^* < a_i\}$ with cyclic differences $W_i = A_{(i-1) \bmod m} - A_i$ ($\sum_i W_i \equiv 0 \pmod{2^{64}}$).
+After the parties open $\hat{x} = x + r$, reducing $\hat{x}$ and $r$ to $u$ and $r_k$ in $\mathbb{Z}_{2^k}$ gives $\mathbf{1}\{(u - a_i) \bmod 2^k < r_k\} = \mathbf{1}\{x^* < a_i\} - \mathbf{1}\{u < a_i\} + \mathbf{1}\{u < r_k\}$ for $x^* = (u - r_k) \bmod 2^k$.
+With $\rho = (1, -r, r^2)$, one vector DCF with threshold $r_k$ and payload $\rho$, evaluated at the $m$ public points $(u - a_i) \bmod 2^k$, yields shares of every boundary comparison at once: summation against $W_i$ cancels the secret wrap $\rho\,\mathbf{1}\{u < r_k\}\sum_i W_i = 0$ and leaves only the public sum $\sum_{u < a_i} W_i$ on $\share{\rho}$.
 The parties then hold shares of the active piece's coefficients expanded around the mask, and evaluate the quadratic at the public point $\hat{x}$ with Horner's rule locally.
 A \emph{vector DCF} is the DCF of Boyle et al.~\cite{boyle2021fss} with a payload in $\Zring^3$; \emph{leaf-folded} means the last tree level stores one payload correction per child in place of a seed correction word, which saves one PRG expansion per evaluation.
 
@@ -337,14 +337,14 @@ PriX fits every piece on its interval extended downward by one index step, so th
 The proof is in Appendix~\ref{app:proofs}.
 
 \protocolbox{Protocol $\Pi_{\text{Gate}}$: degree-2 spline gate}{prot:gate}{
-\textbf{Parameters.} Pieces $[a_i, a_{i+1})$, $i < m$, with public coefficient vectors $A_i \in \mathbb{Z}^3$; index width $k$ (input bits $+$ index fraction bits $f_{\text{idx}}$); polynomial width $\ell_{\text{poly}}$ (input bits $+$ polynomial fraction bits $f_{\text{poly}}$).
+\textbf{Parameters.} Ordered starts $0 \le a_0 < \dots < a_{m-1} < 2^k$ with public re-expansion matrices $A_i \in \Zring^{3 \times 3}$ and cyclic differences $W_i = A_{(i-1) \bmod m} - A_i$; index width $k$ (input bits $+ f_{\text{idx}} + 1$); polynomial width $\ell_{\text{poly}}$ ($64$ when $s_{\text{poly}} = 0$, else input bits $+ f_{\text{poly}} + 1$).
 
 \textbf{Offline (dealer).} Sample $r \leftarrow \Zring$ per element. Let $r_k = (r \gg s_{\text{idx}}) \bmod 2^k$ and $r_p = (r \gg s_{\text{poly}}) \bmod 2^{\ell_{\text{poly}}}$. Generate a leaf-folded vector DCF key pair $(K_0, K_1) \leftarrow \mathsf{vDCF.Gen}(r_k, \rho, k)$ with $\rho = (1, -r_p, r_p^2)$, and give $(K_b, \share{r}_b, \share{\rho}_b)$ to party $b$.
 
 \textbf{Online.}
 \begin{enumerate}
     \item Open $\hat{x} = x + r$ (one round, 8 B/elem).
-    \item Locally: $u = (\hat{x} \gg s_{\text{idx}}) \bmod 2^k$; $\share{d_i} = \mathsf{vDCF.Eval}(K_b, (u - a_i) \bmod 2^k)$ for every $i$; $\share{e} = \share{\rho}\,A_0 + \sum_i \share{d_i}\, W_i$ with the public wrap-corrected tables $W_i$; output $\share{y} = \sum_{j=0}^{2} \share{e_j}\, \hat{x}_p^{\,j}$.
+    \item Locally: $u = (\hat{x}' \gg s_{\text{idx}}) \bmod 2^k$ and $\hat{x}_p = (\hat{x}' \gg s_{\text{poly}}) \bmod 2^{\ell_{\text{poly}}}$ (with $\hat{x}' = \hat{x} + 2^{s_{\text{poly}} + \ell_{\text{poly}} - 1}$ when $s_{\text{poly}} > 0$, else $\hat{x}$); $\share{d_i} = \mathsf{vDCF.Eval}(K_b, (u - a_i) \bmod 2^k)$ for $i < m$; $\share{e} = \big(A_{m-1} + \sum_{u < a_i} W_i\big)\share{\rho} + \sum_{i=0}^{m-1} \widetilde{W}_i(u)\,\share{d_i}$ ($\widetilde{W}_i = W_i$ when $s_{\text{poly}} = 0$, else $W_{\text{hi},i}$ if $u < a_i$ and $W_{\text{lo},i}$ otherwise); output $\share{y} = \sum_{j=0}^{2} \share{e_j}\, \hat{x}_p^{\,j}$.
     \item The output carries $s$ extra fractional bits, removed by one $\Pi^{\text{ARS}}$ in a second round. With a coarse index ($s_{\text{idx}} > 0$, \texttt{spline\_egk}) $s$ is small enough to defer into the next product's truncation, so the gate costs one round.
 \end{enumerate}
 \textbf{Cost (GeLU, measured).} \texttt{spline}: \res{PrimGeluSplineRounds} round(s), \res{PrimGeluSplineOnlineB}~B/elem online, \res{PrimGeluSplineKeyB}~B/elem key. SIGMA: \res{PrimGeluSigmaRounds} rounds, \res{PrimGeluSigmaOnlineB}~B/elem, \res{PrimGeluSigmaKeyB}~B/elem. The same pieces under Grotto's selection (\texttt{spline\_grotto}): one more round and 32~B/elem more online. Grotto's published 64-bit degree-3 gates take 3 rounds and about 192~B/elem online (4 rounds with its carry correction)~\cite[Table~1]{storrier2023grotto}.
@@ -364,8 +364,8 @@ Under Curl's cutoff-revealing functionality (\texttt{spline\_egk}) the shifts ar
 \subsection{Exact-Grid Power Gates for \texorpdfstring{$x^{-1/2}$}{x\^{}(-1/2)} and \texorpdfstring{$1/x$}{1/x}}
 \label{sec:power_gates}
 The same gate evaluates the inverse square root of LayerNorm and the reciprocal of softmax, but these functions have a pole at $0$ and need resolution near it.
-PriX indexes them at full precision ($f_{\text{idx}} = f_{\text{poly}} = f = 16$, $s_{\text{idx}} = 0$, $k = 30 + 16 = 46$ bits covering $|x| < 2^{30}$), so piece boundaries fall exactly on the $2^{-16}$ grid, and builds the pieces greedily: exact constants on the first $16$ ULPs (or constant $1$ below $1$ for softmax's reciprocal on $[1, L]$), then exponential and binary search for the widest midpoint-centred $256$-node Chebyshev piece---quadratic near the pole, switching to linear on wide outer intervals where quantized $(x - o_i)^2$ underflows at shared scale $58 - \lceil -p f \rceil$---whose error simulated under the gate's exact integer Horner arithmetic stays below $\max(\tfrac{1}{16}\,\text{ULP}, 10^{-5}|x^{p}|)$.
-For $x^{-1/2}$ on $[2^{-16}, 2^{16})$, this yields $391$ pieces; because summation by parts folds every piece into one 46-bit vector DCF, key size depends on $k$ rather than $m$: \res{PrimInvSqrtSplineKeyB}~B/elem for the inverse square root and \res{PrimReciprocalSplineKeyB}~B/elem for the reciprocal, at \res{PrimInvSqrtSplineRounds} rounds (16~B/elem online) each, keeping outputs at $f + 14$ bits when followed immediately by LayerNorm's scale product.
+PriX indexes them at full precision ($f_{\text{idx}} = f_{\text{poly}} = f = 16$, $s_{\text{idx}} = 0$, $k = 30 + 16 + 1 = 47$ bits covering $|x| < 2^{30}$), so piece boundaries fall exactly on the $2^{-16}$ grid, and builds the pieces greedily: exact constants on the first $16$ ULPs (or constant $1$ below $1$ for softmax's reciprocal on $[1, L]$), then exponential and binary search for the widest midpoint-centred $256$-node Chebyshev piece---quadratic near the pole, switching to linear on wide outer intervals where the quantized quadratic coefficient underflows at shared scale $58 - \lceil -p f \rceil$ ($58$ on $[1, L]$)---whose error simulated under the gate's exact integer Horner arithmetic stays below $\max(\tfrac{1}{16}\,\text{ULP}, 10^{-5}|x^{p}|)$.
+For $x^{-1/2}$ on $[2^{-16}, 2^{16})$, this yields $391$ pieces; because summation by parts folds every piece into one 47-bit vector DCF, key size depends on $k$ rather than $m$: \res{PrimInvSqrtSplineKeyB}~B/elem for the inverse square root and \res{PrimReciprocalSplineKeyB}~B/elem for the reciprocal, at \res{PrimInvSqrtSplineRounds} rounds (16~B/elem online) each, keeping outputs at $f + 14$ bits when followed immediately by LayerNorm's scale product.
 Above $2^{16}$ (the reciprocal: above 64, or the row length in softmax) the gates saturate.
 
 \paragraph{Public prescale.}
@@ -377,7 +377,7 @@ The prescale is not specific to \texttt{spline}: every preset is calibrated the 
 
 \subsection{Softmax and LayerNorm}
 Softmax subtracts the row maximum (a tree of comparisons), evaluates $\exp$ with a spline gate on $(-\infty, 0]$, sums locally, and evaluates the reciprocal of the sum with a power gate on $[1, L]$; the normalization is one product.
-LayerNorm computes the mean locally, the variance with one product, and the inverse square root with one power gate.
+LayerNorm computes the mean locally, the variance with one product (shifting by $2^{f + \lceil \log_2 d \rceil}$ and folding $\sqrt{d / 2^{\lceil \log_2 d \rceil}}$ into the scale weight or into the power gate's public Chebyshev pieces when the width $d$ is not a power of two), and the inverse square root with one power gate.
 Appendix~\ref{app:softmax} lists the steps and rounds.
 
 \subsection{Security}
@@ -798,11 +798,12 @@ A deferred output shift is a local relabelling of scale, and a standalone trunca
 \end{proof}
 
 \begin{proof}[Proof of Lemma~\ref{lem:gate}]
-Write $x = x_h 2^{s} + x_l$ and $r = r_h 2^{s} + r_l$ with $s = s_{\text{idx}}$ and $x_l, r_l < 2^{s}$.
-Then $u = (x_h + r_h + c) \bmod 2^k$ with carry $c = \mathbf{1}\{x_l + r_l \ge 2^{s}\}$, so the comparisons of $(u - a_i) \bmod 2^k$ with $r_k$ evaluate $\mathbf{1}\{x_h + c \ge a_i\}$ (the wrap of the $k$-bit subtraction is a public function of $u$ and $a_i$ and is absorbed in the tables $W_i$).
-The gate thus selects the piece containing $x_h + c$, which is the piece of $x$ or, when $x$ lies in the last index step before a boundary, the next one.
-In both cases $x$ lies in the selected piece's interval extended downward by one index step, where the premise bounds its error by $\epsilon$.
-Summation by parts gives $\share{e} = \rho\,(A_0 + \sum_{i \le j} W_i) = \rho A_j$ for the selected $j$, the coefficients of $A_j$ re-expanded around $r_p$, and Horner's rule at $\hat{x}_p$ returns $A_j(x)$.
+Write the unsigned shifted input and mask as $x' = x_h 2^{s} + x_l$ and $r \bmod 2^{k+s} = r_h 2^{s} + r_l$ with $s = s_{\text{idx}}$ and $0 \le x_l, r_l < 2^{s}$.
+Then $u = (x_h + r_h + c) \bmod 2^k$ with carry $c = \mathbf{1}\{x_l + r_l \ge 2^{s}\}$, and $x^* = (u - r_k) \bmod 2^k = (x_h + c) \bmod 2^k$.
+For any $u, r_k, a_i \in [0, 2^k)$, modular subtraction satisfies $\mathbf{1}\{(u - a_i) \bmod 2^k < r_k\} = \mathbf{1}\{x^* < a_i\} - \mathbf{1}\{u < a_i\} + \mathbf{1}\{u < r_k\}$, so the vector DCF reconstructs $d_i = \big(\mathbf{1}\{x^* < a_i\} - \mathbf{1}\{u < a_i\} + \mathbf{1}\{u < r_k\}\big)\rho$.
+Because $\sum_{i=0}^{m-1} W_i \equiv 0 \pmod{2^{64}}$, the secret $+\mathbf{1}\{u < r_k\}$ term cancels and the public $-\mathbf{1}\{u < a_i\}$ terms cancel against $\sum_{u < a_i} W_i\,\rho$, leaving $e = \big(A_{m-1} + \sum_{x^* < a_i} W_i\big)\rho = A_j\,\rho$ for the piece $j$ containing $x^*$ (including the wrap-around piece $j = m - 1$ when $x^* < a_0$).
+When $s_{\text{poly}} > 0$ ($a_0 = 0$), $(W_{\text{lo}}, W_{\text{hi}})$ apply the binomial shift $X \mapsto X + 2^{\ell_{\text{poly}}}$ iff $u < r_k$ ($\hat{x}_p < r_p$ on the interior of $[-2^{\text{in}}, 2^{\text{in}})$), so $e$ holds $A_j$ re-expanded around $r_p$ and Horner's rule at $\hat{x}_p$ evaluates piece $j$.
+Since $c \in \{0, 1\}$, $x^*$ lies in the piece of $x$ or, in the last index step $2^s$ before a boundary, the next piece, where the widened fit bounds the error by $\epsilon$.
 \end{proof}
 
 \protocolbox{Protocol $\Pi_{\text{Softmax}}$}{prot:softmax}{

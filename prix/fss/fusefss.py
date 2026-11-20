@@ -631,7 +631,7 @@ def valid_upper_bound(fcfg, precision_bits):
 
 def fusefss_key_bits(n, m_pieces, p, nbits):
     """One party's key size in bits for `n` `m_pieces`-cutpoint DMPF gates."""
-    per_dcf = 128 + (nbits - 1) * 128 + (nbits + 1) * p * 64
+    per_dcf = (nbits - 1) * 128 + (nbits + 1) * p * 64
     return n * (m_pieces * per_dcf + (1 + p) * 64)
 
 

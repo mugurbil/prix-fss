@@ -820,9 +820,9 @@ def power_params(fn_name, fcfg, f):
 def power_gate(x, fn_name, fcfg, out_scale: float = 1.0):
     """Evaluates power gate `fn_name` on `x` (2 rounds, 16 B/elem online).
 
-    With `encoder.spline_defer_shift` (egk), the output keeps
-    `spline_scale_bits` extra bits for the next product; the gate's coefficient
-    scale is too wide to defer whole.
+    With `encoder.spline_defer_shift`, the output keeps `spline_scale_bits`
+    extra bits for the next product; the gate's coefficient scale is too wide
+    to defer whole.
     """
     from prix.config import cfg
 
@@ -1193,8 +1193,8 @@ def spline_gate(x, fn_name, params, out_bits=None, out_scale: float = 1.0):
       `2^scale` directly in 1 round (8 B/elem) for downstream folding into GEMM.
     - Otherwise truncates by `scale - f` (`x.egk_trunc_pr`, 2 rounds total).
     - `out_bits=s` instead always truncates by `scale - f - s` (2 rounds) and
-      returns shares at precision `f + s` (`s > 0` needs `egk` truncation), for
-      gates whose coefficient scale is too wide to defer whole.
+      returns shares at precision `f + s`, for gates whose coefficient scale is
+      too wide to defer whole.
     """
     from prix.array import Array
     from prix.array import Ptype
