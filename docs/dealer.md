@@ -173,20 +173,7 @@ transfer under emulated LAN/WAN, load and conversion time, and the online phase.
 > These numbers have not yet been regenerated with the current code.
 
 <!-- generated:dealer:begin -->
-| Mode · block | Dealer gen. | Shipped / party | Seed-compressed (λ=128) | Setup / model | Receive | Prepare | Online | Rounds |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| sigma · bert_base | 14.04 s | 2157 MB | 2066 MB | 57 MB | 127.87 s | 0.07 s | 7.66 s | 75.0 |
-| sigma · gpt2_64 | 4.63 s | 860 MB | 823 MB | 57 MB | 5.75 s | 0.01 s | 3.03 s | 73.0 |
-| wave · bert_base | 4.92 s | 940 MB | 874 MB | 57 MB | 11.21 s | 0.01 s | 5.19 s | 61.0 |
-| wave · gpt2_64 | 2.04 s | 330 MB | 304 MB | 57 MB | 1.76 s | 0.01 s | 2.27 s | 59.0 |
-| curl · bert_base | 2.60 s | 497 MB | 439 MB | 57 MB | 2.60 s | 0.00 s | 2.19 s | 122.0 |
-| curl · gpt2_64 | 1.31 s | 212 MB | 188 MB | 57 MB | 1.24 s | 0.00 s | 1.24 s | 121.0 |
-| shaft · bert_base | 5.12 s | 914 MB | 759 MB | 57 MB | 6.15 s | 0.01 s | 3.20 s | 225.0 |
-| shaft · gpt2_64 | 2.45 s | 347 MB | 298 MB | 57 MB | 2.09 s | 0.01 s | 1.55 s | 225.0 |
-| crypten · bert_base | 5.09 s | 942 MB | 584 MB | 57 MB | 5.67 s | 0.01 s | 2.83 s | 330.0 |
-| crypten · gpt2_64 | 3.08 s | 423 MB | 254 MB | 57 MB | 2.56 s | 0.01 s | 1.81 s | 329.0 |
-
-2 parties, one block per inference, CPU (`linux-workstation`), cryptographic PRNGs (AES-128-NI), medians of 3 inferences, commit `5e6a5f9`. Receive and online times are on loopback.
+_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
 <!-- generated:dealer:end -->
 
 Bundles currently carry each party's **expanded** material. A dealer can instead send some of it

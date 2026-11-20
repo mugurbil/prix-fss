@@ -4108,6 +4108,14 @@ def test_run_studies_trimmed_stages_and_gpu_flags():
     assert mdev_fn is not None
     assert '--modes "${MULTIDEV_MODES:-sigma,spline}"' in mdev_fn.group(0)
 
+    cry_fn = re.search(r"^stage_crypten\(\) \{.*?^\}", src, re.M | re.S)
+    assert cry_fn is not None
+    assert "baselines/third_party/curl" in cry_fn.group(0)
+
+    fb_fn = re.search(r"^stage_fss_baselines\(\) \{.*?^\}", src, re.M | re.S)
+    assert fb_fn is not None
+    assert "_wait_load" in fb_fn.group(0)
+
     net_src = open(os.path.join(BENCH, "run_network.sh")).read()
     assert "PROFILES=${PROFILES:-local lan wan}" in net_src
     assert "MODELS=${MODELS:-bert_base}" in net_src
@@ -4258,3 +4266,41 @@ def test_grotto_and_cpu_slug_resolution(tmp_path, monkeypatch):
     assert doc is not None
     assert doc["metadata"]["cpu_model"] == "AMD EPYC 7B13"
     assert label == "CPU (AMD EPYC 7B13)"
+
+
+def test_make_tables_ignores_stale_cpu_online_file(tmp_path, monkeypatch):
+    """_load_matching_online skips commit- or CPU-mismatched online files."""
+    import json
+
+    import make_tables as mt
+
+    monkeypatch.setattr(mt, "RES", str(tmp_path))
+
+    def _fss_doc(commit, cpu):
+        return {
+            "_env": {"git": {"commit": commit}, "cpu": cpu},
+            "spline": {"_env": {"git": {"commit": commit}, "cpu": cpu}},
+        }
+
+    main_doc = _fss_doc("commit_new", "AMD EPYC 7B13")
+    (tmp_path / "fss_modes_cpu_amd_epyc_7b13.json").write_text(
+        json.dumps(main_doc)
+    )
+    on_path = tmp_path / "fss_modes_cpu_online_amd_epyc_7b13.json"
+
+    on_path.write_text(json.dumps(_fss_doc("commit_old", "AMD EPYC 7B13")))
+    assert (
+        mt._load_matching_online(main_doc, "fss_modes_cpu_online.json") is None
+    )
+
+    on_path.write_text(json.dumps(_fss_doc("commit_new", "Intel Xeon")))
+    assert (
+        mt._load_matching_online(main_doc, "fss_modes_cpu_online.json") is None
+    )
+
+    matched = _fss_doc("commit_new", "AMD EPYC 7B13")
+    on_path.write_text(json.dumps(matched))
+    assert (
+        mt._load_matching_online(main_doc, "fss_modes_cpu_online.json")
+        == matched
+    )

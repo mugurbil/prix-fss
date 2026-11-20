@@ -30,45 +30,22 @@ The PyTorch baseline is the official Curl reference implementation ([jimouris/cu
 ### 1.2 CPU
 
 <!-- generated:cpu_env:begin -->
-cpu_model: `Intel(R) Xeon(R) CPU @ 2.20GHz` · python_version: `3.13.15` · jax_version: `0.12.0` · torch_version: `2.14.1+cpu` · prix_commit: `5e6a5f90928bdaecb45e37d15239ab0d8a2484cd` · timestamp_utc: `2026-11-12T22:49:39Z` · loadavg_1m_at_start: `6.44189453125`
+_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
 <!-- generated:cpu_env:end -->
 
 #### Transformer blocks: latency (ms)
 <!-- generated:cpu_llm_latency:begin -->
-| Model | CrypTen · Curl LUTs | PriX · Curl LUTs |
-|---|---:|---:|
-| BertTiny (2-Block, seq=16) | 1032.95 | 318.62 |
-| BertBase (1-Block, seq=16) | 3552.84 | 875.75 |
-| GPT2 (1-Block, seq=16) | 4837.58 | 811.95 |
-| Llama (1-Block, d=768, seq=16) | 3462.75 | 1076.64 |
-| ModernBert (1-Block, seq=16) | 2366.48 | 583.68 |
+_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
 <!-- generated:cpu_llm_latency:end -->
 
 #### Transformer blocks: PriX speedup over CrypTen
 <!-- generated:cpu_llm_speedup:begin -->
-| Model | Curl LUTs |
-|---|---:|
-| BertTiny (2-Block, seq=16) | **3.24x** |
-| BertBase (1-Block, seq=16) | **4.06x** |
-| GPT2 (1-Block, seq=16) | **5.96x** |
-| Llama (1-Block, d=768, seq=16) | **3.22x** |
-| ModernBert (1-Block, seq=16) | **4.05x** |
+_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
 <!-- generated:cpu_llm_speedup:end -->
 
 #### Primitives and nonlinearities (ms, CrypTen / PriX)
 <!-- generated:cpu_ops:begin -->
-| Benchmark | Curl LUTs |
-|---|---:|
-| Private MatMul (128x128) | 34.34 / 7.08 (**4.85x**) |
-| Private Mul (128x128) | 13.29 / 6.21 (**2.14x**) |
-| Comparison / ReLU (32x64) | 28.48 / 9.23 (**3.08x**) |
-| Exp (32x64) | 54.56 / 15.10 (**3.61x**) |
-| Reciprocal (32x64) | 38.99 / 9.65 (**4.04x**) |
-| InvSqrt (32x64) | 213.30 / 22.64 (**9.42x**) |
-| GeLU (32x64) | 27.94 / 6.71 (**4.17x**) |
-| SiLU (32x64) | 20.38 / 7.38 (**2.76x**) |
-| Softmax (4x32x32) | 363.65 / 87.14 (**4.17x**) |
-| LayerNorm (4x32x64) | 57.54 / 16.41 (**3.51x**) |
+_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
 <!-- generated:cpu_ops:end -->
 
 ### 1.3 GPU
@@ -101,12 +78,7 @@ Two parties, CPU, $f=16$, `BERT-base` shapes ($L=128$). Online bytes and preproc
 
 ### 2.1 `BERT-base`, per party
 <!-- generated:fss_bert_base:begin -->
-| `mode` | Nonlinearities | Rounds | Online | Key (λ=128) | CPU time | Block MAE |
-|---|---|---:|---:|---:|---:|---:|
-| `wave` | 2-round Wave (Grotto DPF + DCF) | **732** | **0.76 GB** | 10.5 GB | 66.9 s | 0.0028 |
-| `sigma` | SIGMA 0th-order Haar FSS LUTs + float_lut inv_sqrt | 900 | 0.95 GB | 24.8 GB | 117.5 s | 0.0014 |
-| `curl` | Curl wavelet LUTs (one-hot) + `[EGK+20]` | 1,464 | 2.45 GB | **5.3 GB** | 62.2 s | 0.0085 |
-| `shaft` | SHAFT Fourier activations + ODE Softmax | 2,700 | 5.66 GB | 9.1 GB | 52.6 s | **0.0011** |
+_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
 <!-- generated:fss_bert_base:end -->
 
 <!-- generated:fss_claim:begin -->
@@ -115,22 +87,7 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 
 ### 2.2 Sublayers and models
 <!-- generated:fss_sublayers:begin -->
-| Benchmark | Metric | **Wave** | **SIGMA** | **Curl** | **SHAFT** | **Poly** |
-|---|---|---:|---:|---:|---:|---:|
-| **GeLU `(1,128,3072)`** | rounds / online 1P | 2 / 15.7 MB | 6 / 22.1 MB | 4 / 15.7 MB | 12 / 217.1 MB | 15 / 235.9 MB |
-| | key 1P (λ=128) / time / MAE | 302 MB / 3.29 s / 2.0e-03 | 548 MB / 3.39 s / 7.6e-04 | 119 MB / 0.32 s / 2.5e-03 | 396 MB / 2.02 s / 9.8e-04 | 374 MB / 1.57 s / 9.1e-04 |
-| **Softmax `(1,12,128,128)`** | rounds / online 1P | 24 / 17.4 MB | 28 / 26.8 MB | 81 / 102.2 MB | 74 / 224.9 MB | 135 / 107.7 MB |
-| | key 1P (λ=128) / time / MAE | 527 MB / 2.51 s / 7.6e-05 | 671 MB / 3.13 s / 1.7e-05 | 217 MB / 0.87 s / 3.6e-03 | 319 MB / 1.53 s / 3.0e-04 | 169 MB / 0.81 s / 1.7e-04 |
-| **LayerNorm `(1,128,768)`** | rounds / online 1P | 11 / 4.8 MB | 14 / 4.7 MB | 12 / 4.7 MB | 63 / 4.8 MB | 49 / 4.8 MB |
-| | key 1P (λ=128) / time / MAE | 8 MB / 0.30 s / 2.8e-05 | 128 MB / 0.40 s / 5.6e-04 | 8 MB / 0.07 s / 2.2e-05 | 7 MB / 0.18 s / 9.9e-06 | 7 MB / 0.15 s / 8.8e-04 |
-| **`BERT-base` (12L, L=128)** | rounds / online 1P | 732 / 0.757 GB | 900 / 0.946 GB | 1,464 / 2.454 GB | 2,700 / 5.664 GB | 3,132 / 4.484 GB |
-| | key 1P (λ=128) / time / block MAE | 10.49 GB / 66.9 s / 0.0028 | 24.79 GB / 117.5 s / 0.0014 | 5.27 GB / 62.2 s / 0.0085 | 9.11 GB / 52.6 s / 0.0011 | 7.05 GB / 45.4 s / 0.0023 |
-| **`BERT-large` (24L, L=128)** | rounds / online 1P | 1,464 / 2.019 GB | 1,800 / 2.523 GB | 2,928 / 7.148 GB | 5,400 / 15.103 GB | 6,264 / 11.955 GB |
-| | key 1P (λ=128) / time / block MAE | 27.96 GB / 179.1 s / 0.0028 | 66.10 GB / 349.4 s / 0.0014 | 14.64 GB / 122.4 s / 0.0085 | 24.29 GB / 156.9 s / 0.0011 | 18.80 GB / 134.5 s / 0.0022 |
-| **`GPT-2` (12L, L=64)** | rounds / online 1P | 708 / 0.312 GB | 876 / 0.379 GB | 1,452 / 1.220 GB | 2,700 / 2.143 GB | 3,120 / 1.881 GB |
-| | key 1P (λ=128) / time / block MAE | 3.64 GB / 29.9 s / 0.0028 | 9.88 GB / 50.6 s / 0.0014 | 2.26 GB / 22.1 s / 0.0105 | 3.58 GB / 26.3 s / 0.0011 | 2.96 GB / 42.6 s / 0.0013 |
-| **`GPT-2` (12L, L=128)** | rounds / online 1P | 732 / 0.757 GB | 900 / 0.946 GB | 1,464 / 2.454 GB | 2,700 / 5.664 GB | 3,132 / 4.484 GB |
-| | key 1P (λ=128) / time / block MAE | 10.49 GB / 65.7 s / 0.0028 | 24.79 GB / 120.5 s / 0.0013 | 5.27 GB / 37.9 s / 0.0085 | 9.11 GB / 54.9 s / 0.0011 | 7.05 GB / 57.4 s / 0.0023 |
+_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
 <!-- generated:fss_sublayers:end -->
 
 > [!IMPORTANT]
@@ -161,13 +118,7 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 `bash benchmarks/run_network.sh` runs one `BERT-base` block ($L=128$, 2 parties) per variant with the TCP transport's built-in network emulation (`PRIX_NET_LATENCY_MS` one-way delay, `PRIX_NET_BANDWIDTH_MBPS` per direction): now local (no emulation), `lan` (0.1 ms one-way / 10 Gbit/s, 0.2 ms RTT), `lan1g` (0.5 ms / 1 Gbit/s) and WAN (20 ms / 100 Mbit/s), 10 repeats, for `bert_base` ($L=128$) and `bert_base_16`; emulation details in [Transports](transports.md#emulating-lan-and-wan-on-one-machine). Rounds and online bytes are per block and per party; key bytes at $\lambda = 128$.
 
 <!-- generated:fss_net:begin -->
-| Variant | Rounds | Online MB | Key GB | Local s | LAN s | WAN s | Block MAE |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Wave | 61 | 63 | 0.87 | 5.46 | 5.68 | 11.22 | 0.0028 |
-| SIGMA | 75 | 79 | 2.07 | 9.73 | 9.83 | 16.97 | 0.0014 |
-| Curl | 122 | 205 | 0.44 | 2.98 | 2.95 | 21.30 | 0.0085 |
-| SHAFT | 225 | 472 | 0.76 | 4.37 | 4.32 | 45.72 | 0.0011 |
-| Poly | 261 | 374 | 0.59 | 3.71 | 3.83 | 37.80 | 0.0023 |
+_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
 <!-- generated:fss_net:end -->
 
 ### 2.7 Modern architectures
@@ -183,13 +134,7 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 `benchmarks/real_weights.py` loads one layer (layer 6) of each released checkpoint (`examples/llms/models/hf_weights.py`; the plaintext PriX block reproduces `transformers` to float32 round-off), feeds it the real hidden states of a fixed English passage (a COCO image for ViT), and compares every mode with the `transformers` output. Real checkpoints carry *massive activations* (residual entries up to several thousand, LayerNorm/RMSNorm input variances above $10^4$), which random-weight blocks never produce. Cells: mean absolute error; bold when it exceeds 5% of the mean output magnitude.
 
 <!-- generated:real_weights:begin -->
-| Model (layer 6) | max \|x\| | Wave | SIGMA | Curl | SHAFT | Poly | CrypTen |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Qwen3 0.6B | 6616 | 0.0087 | 0.0041 | **0.19** | **0.21** | **0.23** | **0.23** |
-| SmolLM2 135M | 747 | 0.049 | 0.0086 | **0.36** | 0.041 | 0.034 | 0.004 |
-| Gemma 3 270M | 42175 | **1.9** | 0.18 | **6.7** | 0.72 | **2.8** | **4e+08** |
-| Gemma 2 2B | 834 | 0.02 | **0.34** | **0.33** | **0.17** | **0.34** | **0.34** |
-| ViT-B/16 | 990 | **0.33** | 0.0061 | **3.4** | 0.045 | 0.085 | **7e+05** |
+_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
 <!-- generated:real_weights:end -->
 
 ### 2.9 Sparse Mixture-of-Experts (`Moonlight-16B-A3B`)

@@ -222,6 +222,52 @@ def load(name):
     return _alias_extrapolated(d)
 
 
+def _env_commit(d):
+    e = env_of(d)
+    g = e.get("git")
+    if isinstance(g, dict) and g.get("commit"):
+        return g["commit"]
+    c = e.get("prix_commit") or e.get("git_commit")
+    if c:
+        return c
+    for _, ve in variant_entries(d):
+        if isinstance(ve, dict):
+            vg = ve.get("git")
+            if isinstance(vg, dict) and vg.get("commit"):
+                return vg["commit"]
+    return None
+
+
+def _env_cpu(d):
+    e = env_of(d)
+    m = e.get("cpu") or e.get("cpu_model")
+    if m:
+        return m
+    for _, ve in variant_entries(d):
+        if isinstance(ve, dict):
+            vm = ve.get("cpu") or ve.get("cpu_model")
+            if vm:
+                return vm
+    return None
+
+
+def _load_matching_online(d, name, same_cpu=True):
+    """Load `name` only when its commit (and CPU if `same_cpu`) matches `d`."""
+    d_on = load(name)
+    if d is None or d_on is None:
+        return None
+    c, c_on = _env_commit(d), _env_commit(d_on)
+    if c and c_on and c != c_on:
+        print(f"skip stale {name}: commit {c_on} != {c}", file=sys.stderr)
+        return None
+    if same_cpu:
+        m, m_on = _env_cpu(d), _env_cpu(d_on)
+        if m and m_on and m != m_on:
+            print(f"skip stale {name}: cpu {m_on!r} != {m!r}", file=sys.stderr)
+            return None
+    return d_on
+
+
 def variant_entries(d, prefix="", key_env="cfg_hash"):
     """Return (row key, env) for every variant of a results file."""
     out = []
@@ -1119,7 +1165,9 @@ def fss_tables(d, d_online=None):
     ]
     tex_rows = []
     sys_tex_rows = []
-    gpu_on = load("fss_modes_gpu_online.json")
+    gpu_on = _load_matching_online(
+        d, "fss_modes_gpu_online.json", same_cpu=False
+    )
     for k, lab in bert_presets:
         if k not in d or "bert_base" not in d[k].get("models", {}):
             continue
@@ -3391,9 +3439,9 @@ def main(argv=None):
     if gpu:
         macro("CryptenGpuName", gpu_label(gpu, "gpu_model"))
     acc_md = accuracy_table(load("accuracy_sweep.json"))
-    fss_md = fss_tables(
-        load("fss_modes_cpu.json"), load("fss_modes_cpu_online.json")
-    )
+    fss_cpu = load("fss_modes_cpu.json")
+    fss_cpu_on = _load_matching_online(fss_cpu, "fss_modes_cpu_online.json")
+    fss_md = fss_tables(fss_cpu, fss_cpu_on)
     fss_ablation_table(load("fss_ablation_cpu.json"))
     docs_bench = os.path.join(ROOT, "docs", "benchmarks.md")
     if fss_md:
@@ -3403,7 +3451,7 @@ def main(argv=None):
         replace_block(
             docs_bench,
             "fss_sublayers",
-            md_fss_sublayers(load("fss_modes_cpu.json")),
+            md_fss_sublayers(fss_cpu),
         )
     for d, tag in ((cpu, "cpu"), (gpu, "gpu")):
         t = md_crypten(d)
@@ -3454,12 +3502,16 @@ def main(argv=None):
     if ring_md:
         replace_block(docs_bench, "ring_sweep", ring_md)
     fss_gpu = load("fss_modes_gpu.json")
-    fss_gpu_on = load("fss_modes_gpu_online.json")
+    fss_gpu_on = (
+        _load_matching_online(fss_gpu, "fss_modes_gpu_online.json")
+        if fss_gpu
+        else load("fss_modes_gpu_online.json")
+    )
     fss_gpu_md = md_fss_gpu(
         fss_gpu,
-        load("fss_modes_cpu.json"),
+        fss_cpu,
         fss_gpu_on,
-        load("fss_modes_cpu_online.json"),
+        fss_cpu_on,
     )
     if fss_gpu_md:
         replace_block(docs_bench, "fss_gpu", fss_gpu_md)

@@ -104,6 +104,16 @@ else
   PRG_FLAGS="${PRG_FLAGS:---fss-prg auto --prng auto}"
 fi
 LOADF=""; [[ "$IGNORE_LOAD" == "1" ]] && LOADF="--ignore-load"
+_wait_load() {
+  local maxl="${1:-0}" waited=0 limit="${PRIX_LOAD_WAIT_S:-900}"
+  [[ "$IGNORE_LOAD" == "1" ]] && return 0
+  awk -v m="$maxl" 'BEGIN { exit !(m + 0 > 0) }' || return 0
+  while awk -v m="$maxl" '{ exit !($1 > m) }' /proc/loadavg; do
+    (( waited >= limit )) && break
+    sleep 5
+    (( waited += 5 ))
+  done
+}
 CPU="$("$PY" -c "import sys; sys.path.insert(0, 'benchmarks'); import provenance; print(provenance.cpu_slug())")"
 GPU_SLUG="cuda"
 if [[ "$DEVICE" == "cuda" ]] && command -v nvidia-smi >/dev/null 2>&1; then
@@ -277,6 +287,8 @@ stage_crypten() {
   local croot="${CRYPTEN_ROOT:-}"
   if [[ -z "$croot" && -d "$ROOT/../curl" ]]; then
     croot="$ROOT/../curl"
+  elif [[ -z "$croot" && -d "$ROOT/baselines/third_party/curl" ]]; then
+    croot="$ROOT/baselines/third_party/curl"
   fi
   if [[ -z "$croot" || ! -d "$croot" ]]; then
     if [[ "$SMOKE" == "1" ]]; then
@@ -286,19 +298,23 @@ stage_crypten() {
     echo "stage_crypten FULL requires CRYPTEN_ROOT=/path/to/jimouris/curl" >&2
     return 1
   fi
+  local sroot="${SHAFT_ROOT:-}"
+  if [[ -z "$sroot" && -d "$ROOT/baselines/third_party/shaft" ]]; then
+    sroot="$ROOT/baselines/third_party/shaft"
+  fi
   local -a extra=()
-  if [[ -n "${SHAFT_ROOT:-}" && -d "$SHAFT_ROOT" ]]; then
-    extra+=(--shaft-root "$SHAFT_ROOT")
+  if [[ -n "$sroot" && -d "$sroot" ]]; then
+    extra+=(--shaft-root "$sroot")
   fi
   if [[ "$SMOKE" == "1" ]]; then
     "$PY" benchmarks/benchmark_prix_vs_crypten.py --framework rotate --device "$DEVICE" \
       --modes curl --warmup 0 --repeats 1 --llm-warmup 0 --llm-repeats 1 \
-      --crypten-root "$croot" "${extra[@]}" --out "$OUT/${DEV_TAG}_${HW_SLUG}.json" --overwrite
+      $PRG_FLAGS $LOADF --crypten-root "$croot" "${extra[@]}" --out "$OUT/${DEV_TAG}_${HW_SLUG}.json" --overwrite
     return
   fi
   "$PY" benchmarks/benchmark_prix_vs_crypten.py --framework rotate --device "$DEVICE" \
     --modes curl --comm-stats --repeats 5 --llm-repeats 5 \
-    --crypten-root "$croot" "${extra[@]}" --out "$OUT/${DEV_TAG}_${HW_SLUG}.json" --overwrite
+    $PRG_FLAGS $LOADF --crypten-root "$croot" "${extra[@]}" --out "$OUT/${DEV_TAG}_${HW_SLUG}.json" --overwrite
 }
 
 stage_trunc_failure() {
@@ -508,10 +524,12 @@ stage_fss_baselines() {  # official SIGMA, FuseFSS, Curl & SHAFT baselines vs Pr
   fi
   local maxl="${PRIX_MAX_LOAD:-2.0}"
   [[ "$IGNORE_LOAD" == "1" ]] && maxl="0"
+  _wait_load "$maxl"
   "$PY" baselines/sigma/run_sigma_cpu.py --primitives gelu,silu --n-prim 4096 \
     --models bert_base,bert_base_16 --warmup 1 --repeats 5 \
     --threads "${SIGMA_THREADS:-4}" --max-load "$maxl" \
     --out "$OUT/sigma_official_cpu_${CPU}.json" || return 1
+  _wait_load "$maxl"
   "$PY" baselines/fusefss/run_fusefss_cpu.py \
     --primitives gelu,silu,exp,reciprocal,inv_sqrt --n-prim 4096 \
     --warmup 1 --repeats 5 --threads "${FUSEFSS_THREADS:-4}" \
@@ -557,6 +575,18 @@ if [[ $# -eq 0 ]]; then
 fi
 STAGES="$*"
 [[ "$STAGES" == "all" ]] && STAGES="$STAGES_ALL"
+if [[ "$*" == "all" && "$SMOKE" != "1" ]]; then
+  local_stages=()
+  for _s in $STAGES; do
+    [[ "$_s" == "smoke" ]] && continue
+    if [[ "$_s" == "multidevice" && "$DEVICE" == "cpu" && -z "${RANK:-}" && -z "${PEERS:-}" ]]; then
+      echo "=== skipping stage multidevice in 'all' on single-host CPU (run with DEVICE=cuda|tpu) ===" | tee -a "$LOG"
+      continue
+    fi
+    local_stages+=("$_s")
+  done
+  STAGES="${local_stages[*]}"
+fi
 SUMMARY=()
 FAILED=0
 for s in $STAGES; do
