@@ -430,22 +430,31 @@ class TestPRGs(unittest.TestCase):
                 )
                 self.assertEqual(str(prix.cfg.mpc.prng), "auto", mode)
                 self.assertEqual(str(prix.cfg.mpc.fss_prg), "auto", mode)
-                self.assertEqual(prix.cfg.encoder.truncation, "egk", mode)
+                expected_trunc = (
+                    "sigma_ars" if prix.cfg.mpc.protocol == "fss" else "egk"
+                )
+                self.assertEqual(
+                    prix.cfg.encoder.truncation, expected_trunc, mode
+                )
+                self.assertNotIn("trunc_pr", prix.cfg.encoder, mode)
+                self.assertNotIn("lut_shift", prix.cfg.encoder, mode)
+                self.assertNotIn("he_backend", prix.cfg.mpc, mode)
                 self.assertNotEqual(
                     prix.cfg.encoder.lut_indexing, "crypten", mode
                 )
-                self.assertEqual(prix.cfg.encoder.lut_shift, "exact", mode)
 
     def test_insecure_truncation_is_rejected(self):
-        """Insecure truncation / LUT methods are unconditionally rejected."""
+        """Insecure or removed truncation / LUT settings raise ValueError."""
         for ov in (
             {"encoder.truncation": "crypten"},
             {"encoder.truncation": "local"},
+            {"encoder.truncation": "unknown"},
             {"encoder.lut_indexing": "crypten"},
             {"encoder.lut_indexing": "local"},
             {"encoder.lut_shift": "local"},
-            {"encoder.trunc_pr": "unknown"},
-            {"encoder.trunc_pr": "local"},
+            {"encoder.lut_shift": "exact"},
+            {"encoder.trunc_pr": "egk"},
+            {"mpc.he_backend": "seal"},
         ):
             with self.assertRaises(ValueError):
                 prix.set_mode("sigma", overrides=ov)
@@ -582,7 +591,7 @@ def _three_party_mid_session_overrides():
     ops = {
         "mpc.protocol": ("fss", lambda: x * x),
         "encoder.lut_indexing": ("sigma", lambda: x.gelu()),
-        "encoder.trunc_pr": ("sigma_ars", lambda: x.egk_trunc_pr(62, 4)),
+        "encoder.truncation": ("sigma_ars", lambda: x.egk_trunc_pr(62, 4)),
         "functions.inv_sqrt.method": (
             "fusefss",
             lambda: (x * x + 1.0).inv_sqrt(),
@@ -655,8 +664,8 @@ class TestFSSWorldSize(unittest.TestCase):
         for key, value in (
             ("encoder.lut_indexing", "wave"),
             ("encoder.lut_indexing", "sigma"),
-            ("encoder.trunc_pr", "sigma_ars"),
-            ("encoder.trunc_pr", "sigma_ars_floor"),
+            ("encoder.truncation", "sigma_ars"),
+            ("encoder.truncation", "sigma_ars_floor"),
             ("functions.inv_sqrt.method", "fusefss"),
             ("functions.gelu.method", "fusefss"),
             ("functions.inv_sqrt.method", "spline"),

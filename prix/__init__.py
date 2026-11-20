@@ -314,19 +314,24 @@ def _load_config_keeping_opt_ins(cfg_file, overrides=None):
 # Interactive ways to reduce a secret LUT input to its bin index. Anything
 # else (in particular a party shifting its own share) is rejected.
 LUT_INDEXING_METHODS = ("exact", "egk", "wave", "sigma")
-TRUNC_PR_METHODS = ("egk", "sigma_ars", "sigma_ars_floor")
+TRUNCATION_METHODS = ("egk", "sigma_ars", "sigma_ars_floor")
 
 
 def _check_insecure_settings():
     """Refuse insecure or unknown truncation and LUT-indexing settings."""
     truncation = cfg.encoder.get("truncation", None)
-    if truncation == "crypten":
+    if truncation in ("crypten", "local"):
         raise ValueError(
-            "Insecure CrypTen truncation has been removed from PriX."
+            "Insecure local truncation has been removed from PriX."
         )
-    if truncation != "egk":
+    if truncation not in TRUNCATION_METHODS:
         raise ValueError(
-            f"Unknown encoder.truncation {truncation!r}; expected 'egk'."
+            f"Unknown encoder.truncation {truncation!r}; expected one of "
+            f"{', '.join(TRUNCATION_METHODS)}."
+        )
+    if "trunc_pr" in cfg.encoder:
+        raise ValueError(
+            "encoder.trunc_pr has been removed; use encoder.truncation."
         )
     if cfg.encoder.get("lut_indexing", None) == "crypten":
         raise ValueError(
@@ -338,17 +343,8 @@ def _check_insecure_settings():
             f"Unknown encoder.lut_indexing {lut_indexing!r}; expected one "
             f"of {', '.join(LUT_INDEXING_METHODS)}."
         )
-    if cfg.encoder.get("lut_shift", None) == "local":
-        raise ValueError(
-            "Insecure local LUT shift has been removed from PriX. "
-            "Use lut_shift: 'exact'."
-        )
-    trunc_pr = cfg.encoder.get("trunc_pr", "egk")
-    if trunc_pr not in TRUNC_PR_METHODS:
-        raise ValueError(
-            f"Unknown encoder.trunc_pr {trunc_pr!r}; expected one "
-            f"of {', '.join(TRUNC_PR_METHODS)}."
-        )
+    if "lut_shift" in cfg.encoder:
+        raise ValueError("encoder.lut_shift has been removed from PriX.")
 
 
 def _check_fss_world_size(world_size):
@@ -360,8 +356,8 @@ def _check_fss_world_size(world_size):
         uses.append('mpc.protocol: "fss"')
     if cfg.encoder.get("lut_indexing", None) in ("wave", "sigma"):
         uses.append(f'encoder.lut_indexing: "{cfg.encoder.lut_indexing}"')
-    if cfg.encoder.get("trunc_pr", None) in ("sigma_ars", "sigma_ars_floor"):
-        uses.append(f'encoder.trunc_pr: "{cfg.encoder.trunc_pr}"')
+    if cfg.encoder.get("truncation", None) in ("sigma_ars", "sigma_ars_floor"):
+        uses.append(f'encoder.truncation: "{cfg.encoder.truncation}"')
     for fn_name, fcfg in cfg.functions.items():
         if isinstance(fcfg, dict) and fcfg.get("method") in (
             "spline",

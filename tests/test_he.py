@@ -276,7 +276,6 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
 
             assert comm.get().get_world_size() == 2
             cfg.mpc.he_linear = True
-            cfg.mpc.he_backend = "bfv"
             try:
                 linear = nn.Linear(4, 6, bias=False)
                 linear.weight = jnp.asarray(W)
@@ -285,7 +284,6 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
                 return np.asarray(y.reconstruct())
             finally:
                 cfg.mpc.he_linear = False
-                cfg.mpc.he_backend = "auto"
 
         res = prix.run(_worker, world_size=2)
         np.testing.assert_allclose(res, x_plain @ W.T, atol=1e-3)
@@ -311,7 +309,6 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
             from prix.he import bfv as _bfv
 
             cfg.mpc.he_linear = True
-            cfg.mpc.he_backend = "bfv"
             try:
                 bits = _bfv.resolve_params().plain_bits
                 linear = nn.Linear(16, 3, bias=False)
@@ -321,7 +318,6 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
                 return bits, np.asarray(y.reconstruct())
             finally:
                 cfg.mpc.he_linear = False
-                cfg.mpc.he_backend = "auto"
 
         bits, res = prix.run(_worker, world_size=2, mode="crypten")
         self.assertEqual(bits, 52)
@@ -329,25 +325,16 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
 
     def test_he_linear_seal_backend_rejected(self):
         import prix
+        from prix.he import bfv
 
-        def _worker():
-            from prix.config import cfg
-            import prix.nn as nn
-
-            cfg.mpc.he_linear = True
-            cfg.mpc.he_backend = "seal"
-            try:
-                linear = nn.Linear(4, 2, bias=False).make_private(src=1)
-                try:
-                    linear(prix.array(np.ones((1, 4), dtype=np.float32), src=0))
-                except ValueError as e:
-                    return "insecure" in str(e)
-                return False
-            finally:
-                cfg.mpc.he_linear = False
-                cfg.mpc.he_backend = "auto"
-
-        self.assertTrue(prix.run(_worker, world_size=2))
+        with self.assertRaises(ValueError):
+            prix.set_mode("spline", overrides={"mpc.he_backend": "seal"})
+        with self.assertRaisesRegex(ValueError, "insecure"):
+            bfv.evaluate_he_linear_layer(
+                np.ones((1, 4), dtype=np.float32),
+                np.ones((2, 4), dtype=np.float32),
+                backend="seal",
+            )
 
     def test_he_linear_multilayer_fractional_weights(self):
         import jax.numpy as jnp
@@ -691,11 +678,10 @@ def _worker_he_linear_fss_deferred():
     w2_np = rng.normal(0, 0.25, size=(4, 8)).astype(np.float32)
     b2_np = rng.normal(0, 0.05, size=(4,)).astype(np.float32)
 
-    prev_trunc_pr = cfg.encoder.trunc_pr
+    prev_trunc = cfg.encoder.truncation
     prev_matmul_defer = cfg.encoder.matmul_defer_shift
     cfg.mpc.he_linear = True
-    cfg.mpc.he_backend = "bfv"
-    cfg.encoder.trunc_pr = "egk"
+    cfg.encoder.truncation = "egk"
     cfg.encoder.matmul_defer_shift = True
     try:
         fc1 = nn.Linear(8, 8)
@@ -727,8 +713,7 @@ def _worker_he_linear_fss_deferred():
         )
     finally:
         cfg.mpc.he_linear = False
-        cfg.mpc.he_backend = "auto"
-        cfg.encoder.trunc_pr = prev_trunc_pr
+        cfg.encoder.truncation = prev_trunc
         cfg.encoder.matmul_defer_shift = prev_matmul_defer
 
 

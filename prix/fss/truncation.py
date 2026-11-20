@@ -665,11 +665,11 @@ def sigma_ars_trunc(x, truncation: int, *, round_nearest: bool = True):
     Uses 1 online round (8 B/elem), a `truncation`-level arithmetic DCF, and
     shares of (r, r >> f, MSB(r)) per element, realizing standard
     simulation-based security (unlike [EGK+20] TruncPr, which reveals a random
-    rounding cutoff). When `round_nearest=True` (`encoder.trunc_pr:
+    rounding cutoff). When `round_nearest=True` (`encoder.truncation:
     "sigma_ars"`), party 0 adds `2^(f-1)` locally before opening to compute
     deterministic round-half-up floor((x + 2^(f-1)) / 2^f) for
     |x| < 2^62 - 2^(f-1) at zero extra rounds, traffic, or key size; when
-    `round_nearest=False` (`encoder.trunc_pr: "sigma_ars_floor"`), it computes
+    `round_nearest=False` (`encoder.truncation: "sigma_ars_floor"`), it computes
     exact floor(x / 2^f) (`EzPC`'s `TruncateType::TrFloor`, used by
     `sigma_paper`).
     """
@@ -716,5 +716,5 @@ def sigma_ars_trunc(x, truncation: int, *, round_nearest: bool = True):
 
 
 def sigma_ars_floor_trunc(x, truncation: int):
-    """SIGMA's exact-floor ARS (`encoder.trunc_pr: "sigma_ars_floor"`)."""
+    """SIGMA's exact-floor ARS (`encoder.truncation: "sigma_ars_floor"`)."""
     return sigma_ars_trunc(x, truncation, round_nearest=False)

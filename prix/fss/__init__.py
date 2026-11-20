@@ -130,7 +130,6 @@ from prix.fss.truncation import sigma_ars_trunc
 from prix.fss.truncation import sigma_tr_trunc
 from prix.fss.wave import _lut_chunk
 from prix.fss.wave import _lut_final_shift
-from prix.fss.wave import _lut_shift_mode
 from prix.fss.wave import _map_chunks
 from prix.fss.wave import _tfp_gated_wave_key_jit
 from prix.fss.wave import _tfp_wave_key_jit

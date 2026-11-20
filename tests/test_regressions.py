@@ -750,7 +750,7 @@ class TestRegressions(unittest.TestCase):
                 self.assertEqual(v[:3], results["online"][name][:3], name)
 
     def test_fusefss_folds_gemm_shift(self):
-        # encoder.matmul_defer_shift with trunc_pr="egk" (fusefss_egk): a
+        # encoder.matmul_defer_shift with truncation="egk" (fusefss_egk): a
         # matmul output stays at 2f and the GeLU/SiLU gate reads it directly, so
         # matmul + GeLU costs the gate's 2 rounds and no matmul truncation.
         # Every other consumer pays the one truncation the matmul would have.
@@ -767,7 +767,7 @@ class TestRegressions(unittest.TestCase):
                     "fusefss",
                     {
                         "mpc.dealer": dlr,
-                        "encoder.trunc_pr": "egk",
+                        "encoder.truncation": "egk",
                         "encoder.matmul_defer_shift": fold,
                     },
                     timeout=600,
@@ -1564,7 +1564,7 @@ class TestSigmaARS(unittest.TestCase):
             a_i, b_i, got = _run_preset(
                 _sigma_ars_values,
                 "sigma",
-                {"mpc.dealer": dlr, "encoder.trunc_pr": "sigma_ars_floor"},
+                {"mpc.dealer": dlr, "encoder.truncation": "sigma_ars_floor"},
             )
             exact = (
                 np.floor((a_i * b_i) / 2.0**16) / 2.0**16
@@ -2083,7 +2083,7 @@ class TestSecurityMergeFixes(unittest.TestCase):
         ref_in, outs = _run_preset(
             _deferred_dmpf_none_params_worker,
             "fusefss",
-            {"encoder.trunc_pr": "egk", "encoder.matmul_defer_shift": True},
+            {"encoder.truncation": "egk", "encoder.matmul_defer_shift": True},
         )
         ref = 0.5 * ref_in * (1.0 + erf(ref_in / np.sqrt(2.0)))
         for expected_prec, got_prec, got in outs:
@@ -2094,7 +2094,7 @@ class TestSecurityMergeFixes(unittest.TestCase):
         plain, m_prec, m_got, d3_prec, d3_got = _run_preset(
             _deferred_nonpow2_div_and_mean_worker,
             "fusefss",
-            {"encoder.trunc_pr": "egk", "encoder.matmul_defer_shift": True},
+            {"encoder.truncation": "egk", "encoder.matmul_defer_shift": True},
         )
         self.assertEqual(m_prec, 16)
         self.assertEqual(d3_prec, 16)
@@ -2105,7 +2105,7 @@ class TestSecurityMergeFixes(unittest.TestCase):
         rounds, prescale_prec, got0, ref0, got2, ref2 = _run_preset(
             _deferred_rmsnorm_worker,
             "fusefss",
-            {"encoder.trunc_pr": "egk", "encoder.matmul_defer_shift": True},
+            {"encoder.truncation": "egk", "encoder.matmul_defer_shift": True},
         )
         self.assertEqual(rounds, 1)
         self.assertEqual(prescale_prec, 16)

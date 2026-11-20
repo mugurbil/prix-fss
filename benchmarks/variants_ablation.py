@@ -126,7 +126,7 @@ _TABLE_HAAR = dict(
 # spline_egk: spline's activation and exp gates on a coarse index of the
 # opened input, deferring their output shift, under TruncPr.
 _SPLINE_EGK = {
-    "encoder.trunc_pr": "egk",
+    "encoder.truncation": "egk",
     "encoder.spline_scale_bits": 14,
     "encoder.spline_defer_shift": True,
     "encoder.matmul_defer_shift": True,
@@ -140,7 +140,7 @@ for _fn in ("gelu", "silu", "erf", "sigmoid_tanh"):
 # fusefss_egk: FuseFSS's fused GEMM truncation and reduced polynomial
 # precision, under TruncPr.
 _FUSEFSS_EGK = {
-    "encoder.trunc_pr": "egk",
+    "encoder.truncation": "egk",
     "encoder.matmul_defer_shift": True,
     "functions.exp.dmpf_poly_bits": 12,
 }
@@ -219,13 +219,13 @@ ABLATION_VARIANTS = {
     ),
     "sigma_egk": (
         "sigma",
-        {"encoder.trunc_pr": "egk"},
+        {"encoder.truncation": "egk"},
         "sigma with TruncPr in place of ARS: the same truncation "
         "functionality as spline_egk",
     ),
     "wave_egk": (
         "wave",
-        {"encoder.trunc_pr": "egk"},
+        {"encoder.truncation": "egk"},
         "wave with TruncPr in place of ARS, as Wave publishes it: the same "
         "truncation functionality as spline_egk",
     ),
@@ -239,7 +239,7 @@ ABLATION_VARIANTS = {
     ),
     "grotto_egk": (
         "grotto",
-        {"encoder.trunc_pr": "egk"},
+        {"encoder.truncation": "egk"},
         "grotto with TruncPr in place of ARS: the same truncation "
         "functionality as spline_egk",
     ),
@@ -269,7 +269,7 @@ ABLATION_VARIANTS = {
         {
             "encoder.precision_bits": 12,
             "mpc.fss_bits": 50,
-            "encoder.trunc_pr": "sigma_ars_floor",
+            "encoder.truncation": "sigma_ars_floor",
         },
         "SIGMA's published settings: f = 12, 50-bit comparisons, TrFloor "
         "exact-floor ARS, point-sampled tables, SIGMA GeLU/SiLU/nExp, 13-bit "

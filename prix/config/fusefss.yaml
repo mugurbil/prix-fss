@@ -13,11 +13,9 @@
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
-  truncation: "egk"
+  truncation: "sigma_ars"   # SIGMA's faithful ARS with input gap and round-half-up (FSS DCF)
   lut_indexing: "sigma"
-  trunc_pr: "sigma_ars"   # SIGMA's faithful ARS with input gap and round-half-up (FSS DCF)
   haar_sampling: "left"   # SIGMA stores f at the truncated index
-  lut_shift: "exact"
 functions:
   max:
     method: "tree"

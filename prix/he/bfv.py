@@ -1338,7 +1338,7 @@ def evaluate_he_linear_layer(
     from prix.config import cfg
     from prix.encoder import encode
 
-    backend_mode = backend or cfg.mpc.get("he_backend", "auto")
+    backend_mode = backend or "bfv"
     if backend_mode not in ("auto", "bfv", "seal"):
         raise ValueError(f"unknown he_backend {backend_mode!r}")
     if backend_mode == "seal":
@@ -1448,11 +1448,7 @@ def evaluate_he_linear_layer(
         y.reshape(orig_shape[:-1] + (out_features,)), dtype=x.share.dtype
     )
     if f_w > 0:
-        method = cfg.encoder.truncation
-        if method == "egk":
-            res = res.egk_trunc_pr(62, f_w)
-        else:
-            res = res.div_(1 << f_w)
+        res = res.egk_trunc_pr(62, f_w)
     if bias is not None:
         res = res.add(bias)
     return res

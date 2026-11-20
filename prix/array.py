@@ -72,9 +72,9 @@ _GEMM_OPS = ("matmul", "conv1d", "conv2d")
 def _defer_gemm_shift(op, p_out):
     """True if a GEMM output at precision `p_out` keeps its shift deferred.
 
-    With `encoder.matmul_defer_shift` and `encoder.trunc_pr == "egk"`, a matmul
-    or convolution of two precision-f operands returns its output at 2f. A
-    `spline` gate or FuseFSS DMPF gate then reads the 2f input directly (its
+    With `encoder.matmul_defer_shift` and `encoder.truncation == "egk"`, a
+    matmul or convolution of two precision-f operands returns its output at 2f.
+    A `spline` gate or FuseFSS DMPF gate then reads the 2f input directly (its
     index and polynomial shifts absorb the extra f bits locally, which is
     cutoff-revealing and therefore disabled under `sigma_ars`), and every other
     consumer truncates once, as the GEMM would have.
@@ -82,7 +82,7 @@ def _defer_gemm_shift(op, p_out):
     f = int(cfg.encoder.precision_bits)
     return (
         op in _GEMM_OPS
-        and getattr(cfg.encoder, "trunc_pr", "egk") == "egk"
+        and cfg.encoder.truncation == "egk"
         and bool(getattr(cfg.encoder, "matmul_defer_shift", False))
         and p_out <= 2 * f
     )
@@ -653,7 +653,6 @@ class Array(TensorOpsMixin):
             enc_prec = result.precision
             if (
                 not additive_func
-                and cfg.encoder.truncation == "egk"
                 and result.precision > cfg.encoder.precision_bits
             ):
                 enc_prec = cfg.encoder.precision_bits
@@ -689,31 +688,27 @@ class Array(TensorOpsMixin):
                 y_arg = y
                 f = int(cfg.encoder.precision_bits)
                 max_prod_bits = 58 if allow_double_defer else 52
-                if cfg.encoder.truncation == "egk":
+                if (
+                    not allow_double_defer
+                    and result.precision > f
+                    and y_arg.precision > f
+                ) or result.precision + y_arg.precision > max_prod_bits:
+                    if (
+                        result.precision >= y_arg.precision
+                        and result.precision > f
+                    ):
+                        reduced = result.egk_trunc_pr(62, result.precision - f)
+                        result.share, result.precision = reduced.share, f
                     if (
                         not allow_double_defer
                         and result.precision > f
                         and y_arg.precision > f
-                    ) or result.precision + y_arg.precision > max_prod_bits:
-                        if (
-                            result.precision >= y_arg.precision
-                            and result.precision > f
-                        ):
-                            reduced = result.egk_trunc_pr(
-                                62, result.precision - f
-                            )
-                            result.share, result.precision = reduced.share, f
-                        if (
-                            not allow_double_defer
-                            and result.precision > f
-                            and y_arg.precision > f
-                        ) or (
-                            y_arg.precision > f
-                            and result.precision + y_arg.precision
-                            > max_prod_bits
-                        ):
-                            y_arg = y_arg.egk_trunc_pr(62, y_arg.precision - f)
-                            y_arg.precision = f
+                    ) or (
+                        y_arg.precision > f
+                        and result.precision + y_arg.precision > max_prod_bits
+                    ):
+                        y_arg = y_arg.egk_trunc_pr(62, y_arg.precision - f)
+                        y_arg.precision = f
                 beaver_out = _beaver_protocol(
                     op,
                     result,
@@ -731,33 +726,23 @@ class Array(TensorOpsMixin):
                     result.precision = result.precision + enc_prec
                     return result
                 if self.precision > 0:
-                    method = cfg.encoder.truncation
-                    if method == "egk":
-                        out = result.egk_trunc_pr(62, result.precision)
-                        result.share = out.share
-                        result.precision = min(
-                            result.precision, cfg.encoder.precision_bits
-                        )
-                        return result
-                    else:
-                        raise ValueError(
-                            f"Unsupported truncation method {method}"
-                        )
+                    out = result.egk_trunc_pr(62, result.precision)
+                    result.share = out.share
+                    result.precision = min(
+                        result.precision, cfg.encoder.precision_bits
+                    )
+                    return result
                 else:
                     result.precision = self.precision
             else:
                 if result.precision > 0 and y_arg.precision > 0:
-                    method = cfg.encoder.truncation
                     f = int(cfg.encoder.precision_bits)
                     if _defer_gemm_shift(
                         op, result.precision + y_arg.precision
                     ):
                         result.precision = result.precision + y_arg.precision
                         return result
-                    if (
-                        method == "egk"
-                        and max(result.precision, y_arg.precision) > f
-                    ):
+                    if max(result.precision, y_arg.precision) > f:
                         # Deferred-shift operand: product at p_x + p_y, one
                         # truncation back to f.
                         out = result.egk_trunc_pr(
@@ -766,14 +751,9 @@ class Array(TensorOpsMixin):
                         result.share = out.share
                         result.precision = f
                         return result
-                    if method == "egk":
-                        out = result.egk_trunc_pr(62, result.precision)
-                        result.share = out.share
-                        return result
-                    else:
-                        raise ValueError(
-                            f"Unsupported truncation method {method}"
-                        )
+                    out = result.egk_trunc_pr(62, result.precision)
+                    result.share = out.share
+                    return result
                 elif y_arg.precision > 0:
                     result.precision = y_arg.precision
         return result
@@ -864,11 +844,7 @@ class Array(TensorOpsMixin):
                 ptype=self.ptype,
             )
         f = int(cfg.encoder.precision_bits)
-        if (
-            cfg.encoder.truncation != "egk"
-            or self.precision <= 0
-            or y.precision <= 0
-        ):
+        if self.precision <= 0 or y.precision <= 0:
             return self._arithmetic_function(y, "matmul") * scale
 
         result = self.clone()
@@ -997,7 +973,7 @@ class Array(TensorOpsMixin):
             result.precision = f
             return result
         f = int(cfg.encoder.precision_bits)
-        deferred = cfg.encoder.truncation == "egk" and result.precision > f
+        deferred = result.precision > f
         enc_prec = f if deferred else result.precision
         other_enc = encode(other, precision=enc_prec, device=self.device)
         result.share = jnp.matmul(other_enc, result.share)
@@ -1007,14 +983,10 @@ class Array(TensorOpsMixin):
             result.precision = result.precision + enc_prec
             return result
         if self.precision > 0:
-            method = cfg.encoder.truncation
-            if method == "egk":
-                out = result.egk_trunc_pr(62, result.precision)
-                if deferred:
-                    out.precision = f
-                return out
-            else:
-                raise ValueError(f"Unsupported truncation method {method}")
+            out = result.egk_trunc_pr(62, result.precision)
+            if deferred:
+                out.precision = f
+            return out
         return result
 
     def conv1d(self, kernel, **kwargs):
@@ -1111,21 +1083,17 @@ class Array(TensorOpsMixin):
 
     def square_(self):
         """Square `self` elementwise in-place."""
-        method = cfg.encoder.truncation
         f = int(cfg.encoder.precision_bits)
-        if method == "egk" and self.precision > f and 2 * self.precision > 48:
+        if self.precision > f and 2 * self.precision > 48:
             reduced = self.egk_trunc_pr(62, self.precision - f)
             self.share, self.precision = reduced.share, f
         sq = _square(self)
         if self.precision > 0:
-            if method == "egk":
-                if self.precision > f:
-                    sq = sq.egk_trunc_pr(62, 2 * self.precision - f)
-                    self.precision = f
-                else:
-                    sq = sq.egk_trunc_pr(62, self.precision)
+            if self.precision > f:
+                sq = sq.egk_trunc_pr(62, 2 * self.precision - f)
+                self.precision = f
             else:
-                raise ValueError(f"Unsupported truncation method {method}")
+                sq = sq.egk_trunc_pr(62, self.precision)
         self.share = sq.share
         return self
 
@@ -1273,7 +1241,7 @@ class Array(TensorOpsMixin):
 
 
 def _to_base_precision(x):
-    """Returns `x` truncated to precision f if it is an `egk` operand above f.
+    """Returns `x` truncated to precision f if it carries deferred bits above f.
 
     A deferred-shift output (e.g. a Wave first-order LUT with
     `encoder.lut_defer_shift`) carries precision f + s. Products absorb the
@@ -1283,7 +1251,6 @@ def _to_base_precision(x):
     if (
         isinstance(x, Array)
         and x.ptype == Ptype.arithmetic
-        and cfg.encoder.truncation == "egk"
         and x.precision > int(cfg.encoder.precision_bits)
     ):
         f = int(cfg.encoder.precision_bits)
@@ -1315,7 +1282,7 @@ def _gate_reads_deferred(name, x, rest_args=(), kwargs=None):
     fcfg = getattr(cfg.functions, node)
     if (
         fcfg.method not in ("spline", "fusefss")
-        or getattr(cfg.encoder, "trunc_pr", "egk") != "egk"
+        or cfg.encoder.truncation != "egk"
         or (comm.is_initialized() and comm.get().get_world_size() != 2)
     ):
         return False

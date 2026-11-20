@@ -7,23 +7,22 @@ debug:
   debug_mode: False   # repr() of an Array opens its value (collective; reveals it): debugging only
 encoder:
   precision_bits: 16
-  truncation: "egk"      # fixed-point rescaling (>> f) after every product: egk
+  truncation: "egk"   # interactive 1-round truncation & product rescaling: egk ([EGK+20] TruncPr, Curl cutoff-revealing F_TruncPr) | sigma_ars (SIGMA's faithful ARS, deterministic round-half-up, standard security) | sigma_ars_floor (SIGMA's exact-floor TrFloor ARS, used by sigma_paper)
   lut_indexing: "exact"   # LUT input -> bin index (>> j) before lookup: exact | egk | wave | sigma
-  trunc_pr: "egk"   # interactive 1-round truncation: egk ([EGK+20] TruncPr, Curl cutoff-revealing F_TruncPr) | sigma_ars (SIGMA's faithful ARS, deterministic round-half-up, standard security) | sigma_ars_floor (SIGMA's exact-floor TrFloor ARS, used by sigma_paper)
   haar_sampling: "left"     # 0th-order (Haar/DPF) tables: left = f(x_k) (SIGMA) | mean = bin average (PyWT Haar coefficient, Curl) | mid = f(x_k + h/2); override per function with functions.<fn>.haar_sampling
-  lut_shift: "exact"         # final >> j of first-order LUT outputs: exact = interactive TruncPr / ARS (+1 round, +8 B/elem)
   lut_scale_bits: null       # Wave first-order LUTs (spline_lut / bior): extra output scale s <= j (slope rounded at 2^(f+s-j), output at 2^(f+s)); null = j; 0 = Wave paper tables (no final shift)
   lut_defer_shift: False     # Wave first-order LUTs (spline_lut / bior): return the output at precision f+s and fold the >> s into the next product's truncation (2 rounds)
   spline_scale_bits: 14     # spline gates with deferred shift: extra output bits s (output at 2^(f+s)); null = gate's natural scale - f
   spline_defer_shift: False # spline gates: return output at precision f+s and fold >> s into the next product's truncation (1 round, 8 B/elem)
   spline_selector: "vdcf"  # spline gates' piece selection: vdcf = one vector DCF with mask-monomial payload (1 round) | grotto = one DPF with Grotto prefix parities + sign-corrected product (+1 round; preset grotto, ablation spline_grotto)
-  matmul_defer_shift: False # trunc_pr: "egk" only: matmul/conv outputs stay at 2f; a spline gate or FuseFSS DMPF gate reads them directly (shifting the opened 2f value locally: cutoff-revealing), every other consumer truncates once
+  matmul_defer_shift: False # truncation: "egk" only: matmul/conv outputs stay at 2f; a spline gate or FuseFSS DMPF gate reads them directly (shifting the opened 2f value locally: cutoff-revealing), every other consumer truncates once
 functions:
   max:
     method: "tree"
   exp:
     method: "bior"
     iterations: 8
+    clip_lb: -14.0   # puma: 0 below clip_lb, else (1 + x/2^iterations)^(2^iterations)
     haar_size_bits: 6
     bior_size_bits: 6
     lut_size_bits: 6   # spline_lut: 2^bits knots of the first-order Chebyshev-node table
@@ -56,6 +55,8 @@ functions:
     method: "bior"
     nr_iters: 10
     log_iters: 1
+    spu_iters: 2
+    spu_max_bits: 30
     all_pos: True
     initial: null
     haar_size_bits: 10
@@ -91,6 +92,10 @@ functions:
     tailored_0_haar_size_bits: 12
     tailored_1_lut_max_bits: 8
     tailored_1_haar_size_bits: 8
+    mantissa_bits: 7
+    float_max_bits: null
+    spu_iters: 2
+    spu_max_bits: 30
   sigmoid_tanh:
     method: "bior"
     terms: 32
@@ -212,7 +217,6 @@ mpc:
   # matmul (BOLT, IEEE S&P 2024; Cheetah, USENIX Security 2022). 2 parties;
   # rank 1 (the server) owns the weights: model.make_private(src=1).
   he_linear: False
-  he_backend: "auto" # auto | bfv (secure RNS-BFV, prix.he.bfv); seal = insecure TenSEAL toy, rejected
   he_poly_degree: 8192 # N of R_q = Z_q[X] / (X^N + 1); values below 8192 are raised to 8192 (128-bit security)
   he_plain_bits: "auto" # plaintext modulus t = 2^l: auto = min(52, fss_bits - 3) under FSS, else 52 (the share lift sizes its onehot comparison to plain_bits + 2)
   he_flood_bits: 80 # statistical flooding of every returned coefficient (>= 40)

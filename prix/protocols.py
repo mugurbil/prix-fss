@@ -515,7 +515,7 @@ def _secure_int_div(x, y):
             res = res.egk_trunc_pr(62, m)
     else:
         f = int(cfg.encoder.precision_bits)
-        if cfg.encoder.truncation == "egk" and res.precision > f:
+        if res.precision > f:
             res = res.egk_trunc_pr(62, res.precision - f)
             res.precision = f
         k = f + 4 + int(np.ceil(np.log2(float(d.max()))))
@@ -533,8 +533,7 @@ def _egk_trunc_pr(x, ring_bits, m, impl_fn=None):
     y = fn(x, ring_bits, m)
     if ringprobe.ENABLED:
         sig = (
-            getattr(cfg.encoder, "trunc_pr", "egk")
-            in ("sigma_ars", "sigma_ars_floor")
+            cfg.encoder.truncation in ("sigma_ars", "sigma_ars_floor")
             and comm.get().get_world_size() == 2
         )
         ringprobe.record_trunc_outcome(
@@ -551,12 +550,12 @@ def _egk_trunc_pr(x, ring_bits, m, impl_fn=None):
 def _egk_trunc_pr_impl(x, ring_bits, m):
     from prix.array import Array
 
-    trunc_pr = getattr(cfg.encoder, "trunc_pr", "egk")
-    if comm.fss_active(trunc_pr in ("sigma_ars", "sigma_ars_floor")):
+    trunc_mode = cfg.encoder.truncation
+    if comm.fss_active(trunc_mode in ("sigma_ars", "sigma_ars_floor")):
         from prix import fss
 
         return fss.sigma_ars_trunc(
-            x, m, round_nearest=(trunc_pr == "sigma_ars")
+            x, m, round_nearest=(trunc_mode == "sigma_ars")
         )
     ringprobe.record("trunc_egk", x.share)
     dealer = get_dealer()
@@ -594,9 +593,9 @@ def _egk_trunc_pr_batch(items, ring_bits=62):
         x0, m0 = items[0]
         return (_egk_trunc_pr(x0, ring_bits, m0),)
 
-    trunc_pr = getattr(cfg.encoder, "trunc_pr", "egk")
+    trunc_mode = cfg.encoder.truncation
     use_sigma_ars = comm.fss_active(
-        trunc_pr in ("sigma_ars", "sigma_ars_floor")
+        trunc_mode in ("sigma_ars", "sigma_ars_floor")
     )
     dealer = get_dealer()
     party_id = comm.get().get_rank()
@@ -608,7 +607,7 @@ def _egk_trunc_pr_batch(items, ring_bits=62):
         from prix.fss.truncation import _ARS_GAP_BITS
         from prix.fss.truncation import _sigma_ars_eval_jit
 
-        round_nearest = trunc_pr == "sigma_ars"
+        round_nearest = trunc_mode == "sigma_ars"
         for x, m in items:
             ringprobe.record("trunc_egk", x.share)
             f_i = int(m)
@@ -722,8 +721,7 @@ def _egk_trunc_pr_batch(items, ring_bits=62):
 
     if ringprobe.ENABLED:
         sig = (
-            getattr(cfg.encoder, "trunc_pr", "egk")
-            in ("sigma_ars", "sigma_ars_floor")
+            cfg.encoder.truncation in ("sigma_ars", "sigma_ars_floor")
             and comm.get().get_world_size() == 2
         )
         tag = ringprobe.trunc_tag("trunc_sigma" if sig else "trunc_egk")

@@ -27,7 +27,7 @@
   Initializes the communicator, PRNG streams, lookup tables, and the `OnlineDealer` client for a single worker process. For multi-host runs pass `transport="tcp"`, `peers` (one `"host:port"` per process in rank order: parties, then the dealer if `mpc.dealer in ("online", "offline")`) and a shared `session` secret of at least 16 characters (or `PRIX_SESSION`).
   - Raises for the simulated dealer (`mpc.dealer: "simulated"`) with two or more parties unless `mpc.simulated_dealer` or `PRIX_SIMULATED_DEALER=1` opts in; a single party (`world_size=1`) silently uses `SimulatedDealer`.
   - Raises for an unknown or non-cryptographic PRG (only `auto`, `aes128-ni`, `chacha12` and `siphash24` are accepted), or if the parties' resolved PRG tags disagree (unless all asked for `"auto"`, in which case they fall back to ChaCha).
-  - Raises for the removed insecure local truncations (`encoder.truncation: "crypten"`, `encoder.lut_indexing: "crypten"`, `encoder.lut_shift: "local"`).
+  - Raises for the removed insecure local truncations (`encoder.truncation: "crypten"`, `encoder.truncation: "local"`, `encoder.lut_indexing: "crypten"`).
   - If PriX is already initialized in this process with a different `rank`/`world_size`, it raises (call `prix.uninit()` first); with the same values it is a no-op.
 - **`prix.security_profile()`**
   The security-relevant settings of the current session as a dict: `dealer`, `simulated_dealer`, `plaintext_transport`, `secure`, `prng`, `prng_effective`, `fss_prg`, `fss_prg_effective`, `fss_prg_rounds`, `seed_bits`, `world_size`, `aes`, `runtime` (= `prix.launcher.runtime_env()`). See [Security](security.md#prixsecurity_profile).

@@ -1179,16 +1179,6 @@ def _wave_bior_r2_jit(
     return y_raw >> sh
 
 
-def _lut_shift_mode():
-    mode = str(getattr(cfg.encoder, "lut_shift", "exact"))
-    if mode != "exact":
-        raise ValueError(
-            "encoder.lut_shift must be 'exact' (insecure local lut_shift was "
-            f"removed), got {mode!r}"
-        )
-    return mode
-
-
 _FIRST_ORDER_KINDS = ("bior", "spline_lut")
 
 
@@ -1216,7 +1206,6 @@ def _lut_final_shift(hat_4, bvr_sh, s: int, is_rank0: bool, shape, device):
     from prix.array import Array
     from prix.array import Ptype
 
-    _lut_shift_mode()
     f = int(cfg.encoder.precision_bits)
     y_raw = _wave_bior_r2_jit(hat_4, bvr_sh, s, is_rank0, shift=False)
     defer = bool(getattr(cfg.encoder, "lut_defer_shift", False))
@@ -1956,7 +1945,6 @@ def fss_multi_lut_and_lt(
 
         y_raw_all = jnp.stack(y_list, axis=0).reshape((K,) + x.size())
         if kind in _FIRST_ORDER_KINDS:
-            _lut_shift_mode()
             f = int(cfg.encoder.precision_bits)
             defer = bool(getattr(cfg.encoder, "lut_defer_shift", False))
             ys_arr = Array.from_shares(
@@ -2538,7 +2526,6 @@ def _lut_output(y_raw, s: int, shape, device):
     from prix.array import Array
     from prix.array import Ptype
 
-    _lut_shift_mode()
     f = int(cfg.encoder.precision_bits)
     defer = bool(getattr(cfg.encoder, "lut_defer_shift", False))
     y = Array.from_shares(

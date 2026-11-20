@@ -465,7 +465,7 @@ def erf(self):
         return lut_fn(
             x, luts.get_lut(f"erf_{kind}_lut_only", self.device), truncation
         )
-    elif method in ("Taylor", "taylor"):
+    elif method == "Taylor":
         iters = cfg.functions.erf.iterations
         output = self.clone()
         for n in range(1, iters + 1):
@@ -494,33 +494,6 @@ def erf(self):
         return _fourier_series(self, terms, period, beta_sin=beta_sin)
     else:
         raise ValueError(f"Unrecognized method {method} for erf")
-
-
-def _clipped_lut_only(self, fn_name, method):
-    """Evaluate a clipped LUT-only ablation for GeLU / SiLU."""
-    fcfg = getattr(cfg.functions, fn_name)
-    f = int(cfg.encoder.precision_bits)
-    width = float(2 ** int(fcfg.lut_max_bits))
-    top = width - 2.0 ** (-f)
-    if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
-        from prix import fss
-
-        bits = fss.fss_lt_multi_const(self, [-width, top])
-    else:
-        bits = prix.stack([self + width, self - top]) < 0
-    sel = prix.stack([bits[0], 1 - bits[1]])
-    vals = prix.stack([-width - self, top - self])
-    xc = self + (sel * vals).sum(0)
-    luts = LookupTables(self.device)
-    x = xc + width
-    kind = method[: -len("-clip")]
-    truncation = int(fcfg.lut_max_bits) + f - _lut_size_bits(fcfg, kind)
-    lut_fn = (
-        _eval_bior_lut if kind in _FIRST_ORDER_LUT_METHODS else _eval_haar_lut
-    )
-    return lut_fn(
-        x, luts.get_lut(f"{fn_name}_{kind}_lut_only", self.device), truncation
-    )
 
 
 def gelu(self):
@@ -626,8 +599,6 @@ def gelu(self):
         return self * (1 + (self / math.sqrt(2)).erf()) / 2
     elif method == "puma":
         return _puma_gelu(self)
-    elif method in ("haar-clip", "bior-clip", "spline_lut-clip"):
-        return _clipped_lut_only(self, "gelu", method)
     elif method == "poly":
         ltz, do_poly, neg_part = _ltz_and_abs_lt(self, 3, return_neg_part=True)
         abs_x = self - 2 * neg_part
@@ -759,8 +730,6 @@ def silu(self):
         return self * self.sigmoid()
     elif method == "puma":
         return self * _puma_sigmoid(self)
-    elif method in ("haar-clip", "bior-clip", "spline_lut-clip"):
-        return _clipped_lut_only(self, "silu", method)
     elif method == "poly":
         ltz, do_poly, neg_part = _ltz_and_abs_lt(self, 6, return_neg_part=True)
         abs_x = self - 2 * neg_part
@@ -977,7 +946,7 @@ def _mul_inv_std_ratio(dw, v_tilde, ratio, eps, s, f):
     inv_std = (v_tilde + eps * ratio / 4.0**s).inv_sqrt()
     p_inv = int(inv_std.precision)
     k_out = min(k, 46 - f - p_inv)
-    if cfg.encoder.truncation != "egk" or k_out < 12:
+    if k_out < 12:
         return (dw * inv_std) * alpha
     inv_scaled = Array.from_shares(
         inv_std.share * jnp.int64(int(round(alpha * (1 << k_out)))),
@@ -1008,7 +977,6 @@ def _rms_normalize(diff, weight, eps, s):
     if (
         need_grad
         or getattr(cfg.mpc, "active_security", False)
-        or cfg.encoder.truncation != "egk"
         or f <= 0
         or diff.dim() == 0
         or diff.size(-1) <= 1

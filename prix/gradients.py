@@ -221,9 +221,7 @@ def _egk_bwd(ctx, g):  # x / 2^m
         ctx.args[0],
         int(ctx.args[2] if len(ctx.args) > 2 else ctx.kwargs["m"]),
     )
-    if cfg.encoder.truncation == "egk":
-        return [(x, g.egk_trunc_pr(62, m))]
-    return [(x, g.div(2**m))]
+    return [(x, g.egk_trunc_pr(62, m))]
 
 
 def _swap_last(a):

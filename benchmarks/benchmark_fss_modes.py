@@ -582,7 +582,7 @@ def run_variant(
         # DPF/DCF trees (and their PRG) appear only under protocol "fss" or
         # SIGMA's ARS truncation; one-hot presets use the stream PRG alone.
         if getattr(cfg.mpc, "protocol", "beaver") == "fss" or getattr(
-            cfg.encoder, "trunc_pr", "egk"
+            cfg.encoder, "truncation", "egk"
         ) in ("sigma_ars", "sigma_ars_floor"):
             prgs += f", fss_prg {prg.get('fss_prg_effective')}"
         print(f"=== {title} [{prgs}] ===", flush=True)

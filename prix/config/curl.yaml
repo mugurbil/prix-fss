@@ -6,9 +6,7 @@ encoder:
   precision_bits: 16
   truncation: "egk"
   lut_indexing: "egk"
-  trunc_pr: "egk"
   haar_sampling: "mean"   # Curl: pywt.wavedec(..., 'haar')
-  lut_shift: "exact"      # unused: Curl's one-hot LUT truncates with TruncPr
 functions:
   max:
     method: "log_reduction"

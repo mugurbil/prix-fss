@@ -9,7 +9,7 @@
 
 This module is kept only for micro-benchmarks of TenSEAL's `BFVTensor.mm`. It is
 NOT a secure two-party protocol and is not used by `prix.nn.Linear`
-(`mpc.he_backend='seal'` raises):
+(`evaluate_he_linear_layer(..., backend='seal')` raises):
 
   * the plaintext modulus is a prime (SIMD batching), so the parties' Z_{2^64}
     shares cannot be converted to Z_t shares locally; no secure conversion

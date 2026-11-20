@@ -17,11 +17,8 @@
 # 48-bit DPF/DCF (fss_bits: 48).
 encoder:
   precision_bits: 16
-  truncation: "egk"
+  truncation: "sigma_ars"   # SIGMA's faithful ARS with deterministic round-half-up (standard truncation functionality)
   lut_indexing: "wave"
-  trunc_pr: "sigma_ars"   # SIGMA's faithful ARS with deterministic round-half-up (standard truncation functionality)
-  haar_sampling: "left"
-  lut_shift: "exact"
   lut_scale_bits: 12
   lut_defer_shift: True
 functions:

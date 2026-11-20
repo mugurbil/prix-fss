@@ -1162,7 +1162,7 @@ def accepts_input_precision(params, p_in, f):
     A deferred GEMM output (`encoder.matmul_defer_shift`) arrives at `p_in`
     up to 2f. The gate's interval index (`x_hat >> (p_in - frac_bits)`) and
     reduced-precision polynomial (`x_hat >> (p_in - poly_bits)`) read the
-    masked input at any scale when `encoder.trunc_pr == "egk"` (shifting the
+    masked input at any scale when `encoder.truncation == "egk"` (shifting the
     opened input locally is cutoff-revealing and disabled under `sigma_ars`),
     so the input's extra bits cost nothing as long as `p_in + input_bits + 1`
     fits the ring and both shifts stay positive.
@@ -1172,7 +1172,7 @@ def accepts_input_precision(params, p_in, f):
     p_in, f = int(p_in), int(f)
     if p_in == f:
         return True
-    if p_in < f or getattr(cfg.encoder, "trunc_pr", "egk") != "egk":
+    if p_in < f or cfg.encoder.truncation != "egk":
         return False
     fb = params.get("frac_bits")
     pb = params.get("poly_bits")

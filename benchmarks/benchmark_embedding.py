@@ -18,7 +18,7 @@ downstream nonlinearity preset:
     same arithmetic one-hot lookup (`dealer.generate_one_hot`, `O(N V)`
     preprocessing).
   - Because one-hot shares have `precision == 0`, even secret-shared tables
-    (`oh.matmul(embed)`) require no fixed-point truncation (`trunc_pr` and
+    (`oh.matmul(embed)`) require no fixed-point truncation (`truncation` and
     `matmul_defer_shift` are never invoked), and all nine presets share
     `mpc.masked_weights: True` (opening `W - B` once at setup, so online matmul
     sends only `oh - A` of size `8 N V` bytes).

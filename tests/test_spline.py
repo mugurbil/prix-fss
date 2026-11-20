@@ -929,8 +929,8 @@ class TestSplinePreset(unittest.TestCase):
         np.testing.assert_allclose(r_fss["p0_inv_sqrt"], [0.5, 0.25], atol=2e-4)
 
     def test_fss_folds_gemm_shift(self):
-        # spline with trunc_pr="egk" (spline_egk): the spline gates read the 2f
-        # matmul output directly, so linear + GeLU drops the matmul's
+        # spline with truncation="egk" (spline_egk): the spline gates read the
+        # 2f matmul output directly, so linear + GeLU drops the matmul's
         # truncation.
         from scipy.special import erf
 
@@ -942,7 +942,7 @@ class TestSplinePreset(unittest.TestCase):
                     "spline",
                     {
                         "mpc.dealer": dlr,
-                        "encoder.trunc_pr": "egk",
+                        "encoder.truncation": "egk",
                         "encoder.matmul_defer_shift": fold,
                     },
                     timeout=600,
@@ -1943,7 +1943,7 @@ class TestActivationRange(unittest.TestCase):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config("spline")
                 self.assertEqual(prix.cfg.functions.gelu.spline_input_bits, 12)
-                self.assertEqual(prix.cfg.encoder.trunc_pr, "sigma_ars")
+                self.assertEqual(prix.cfg.encoder.truncation, "sigma_ars")
                 prix.cfg.mpc.dealer = dlr
                 prix.cfg.mpc.simulated_dealer = dlr == "simulated"
                 rounds, nbytes, got = prix.run(

@@ -92,9 +92,8 @@ class PipelinedLinearExecutor:
         max_prod_bits = 52
         max_mb_prec = max(mb.precision for mb in microbatches)
         if isinstance(w_t, Array) and w_t.precision > f_cfg:
-            if cfg.encoder.truncation == "egk" and (
-                w_t.precision + max_mb_prec > max_prod_bits
-                or (not allow_double_defer and max_mb_prec > f_cfg)
+            if w_t.precision + max_mb_prec > max_prod_bits or (
+                not allow_double_defer and max_mb_prec > f_cfg
             ):
                 w_t = w_t.egk_trunc_pr(62, w_t.precision - f_cfg)
                 w_t.precision = f_cfg
@@ -107,19 +106,15 @@ class PipelinedLinearExecutor:
         in_flight_r2 = []
 
         def _launch_opening(x_k):
-            if (
-                x_k.precision > f_cfg
-                and cfg.encoder.truncation == "egk"
-                and (
-                    (
-                        not allow_double_defer
-                        and isinstance(w_t, Array)
-                        and w_t.precision > f_cfg
-                    )
-                    or (
-                        isinstance(w_t, Array)
-                        and x_k.precision + w_t.precision > max_prod_bits
-                    )
+            if x_k.precision > f_cfg and (
+                (
+                    not allow_double_defer
+                    and isinstance(w_t, Array)
+                    and w_t.precision > f_cfg
+                )
+                or (
+                    isinstance(w_t, Array)
+                    and x_k.precision + w_t.precision > max_prod_bits
                 )
             ):
                 x_k = x_k.egk_trunc_pr(62, x_k.precision - f_cfg)
@@ -236,15 +231,9 @@ class PipelinedLinearExecutor:
                 if _defer_gemm_shift("matmul", x_k.precision + w_t.precision):
                     out.precision = x_k.precision + w_t.precision
                     return ("done", out)
-                method = cfg.encoder.truncation
-                deferred = (
-                    method == "egk"
-                    and max(x_k.precision, w_t.precision) > f_cfg
-                )
+                deferred = max(x_k.precision, w_t.precision) > f_cfg
                 out.precision = f_cfg if deferred else x_k.precision
-                if method == "egk" and getattr(
-                    cfg.encoder, "trunc_pr", "egk"
-                ) not in ("sigma_ars", "sigma_ars_floor"):
+                if cfg.encoder.truncation == "egk":
                     m = (
                         (x_k.precision + w_t.precision - f_cfg)
                         if deferred
@@ -278,7 +267,6 @@ class PipelinedLinearExecutor:
                 return (
                     "sync_trunc",
                     out,
-                    method,
                     x_k.precision,
                     w_t.precision,
                     f_cfg,
@@ -307,14 +295,11 @@ class PipelinedLinearExecutor:
                     y_share, precision=out.precision, device=out.device
                 )
             elif tag == "sync_trunc":
-                _, out, method, x_prec, w_prec, f_cfg, deferred = r2_item
-                if method == "egk":
-                    m = (x_prec + w_prec - f_cfg) if deferred else int(w_prec)
-                    out = out.egk_trunc_pr(62, m)
-                    if deferred:
-                        out.precision = f_cfg
-                else:
-                    raise ValueError(f"Unsupported truncation method {method}")
+                _, out, x_prec, w_prec, f_cfg, deferred = r2_item
+                m = (x_prec + w_prec - f_cfg) if deferred else int(w_prec)
+                out = out.egk_trunc_pr(62, m)
+                if deferred:
+                    out.precision = f_cfg
             else:
                 _, out = r2_item
 

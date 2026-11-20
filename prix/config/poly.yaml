@@ -5,9 +5,6 @@ encoder:
   precision_bits: 16
   truncation: "egk"       # probabilistic TruncPr after every product (paper Table 1); was "crypten" (local truncation)
   lut_indexing: "egk"
-  trunc_pr: "egk"
-  haar_sampling: "left"   # unused: no LUTs
-  lut_shift: "exact"      # unused
 functions:
   max:
     method: "log_reduction"

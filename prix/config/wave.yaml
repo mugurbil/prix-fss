@@ -15,11 +15,9 @@
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
-  truncation: "egk"
+  truncation: "sigma_ars"
   lut_indexing: "wave"
-  trunc_pr: "sigma_ars"
   haar_sampling: "mean"   # Wave builds its Haar tables like Curl
-  lut_shift: "exact"
   lut_scale_bits: 8        # extra output bits; s >= 8 is as accurate as s = j
   lut_defer_shift: True    # fold >> s into the next product (2 rounds)
 functions:

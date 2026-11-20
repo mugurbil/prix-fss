@@ -27,15 +27,10 @@ PRESET_FILES = sorted(f for f in os.listdir(CONFIG_DIR) if f.endswith(".yaml"))
 
 _erf = np.vectorize(math.erf)
 
-# What a preset may set, by selected method (prix/approximations.py, luts.py).
-ENCODER_KEYS = {
-    "precision_bits",
-    "truncation",
-    "lut_indexing",
-    "trunc_pr",
-    "haar_sampling",
-    "lut_shift",
-}
+# What a preset may set, by selected method (prix/approximations, prix/luts.py).
+ENCODER_KEYS = {"precision_bits", "truncation", "lut_indexing"}
+# Read only by Haar 0th-order / wavelet tables (`haar*`, `split`, `bior*`).
+HAAR_ENCODER_KEYS = {"haar_sampling"}
 # Read only by Wave first-order LUTs (lut_indexing wave).
 WAVE_ENCODER_KEYS = {"lut_scale_bits", "lut_defer_shift"}
 # Read only by spline gates (a preset with a `spline` method).
@@ -47,175 +42,12 @@ GATE_INPUT_ENCODER_KEYS = {"matmul_defer_shift"}
 SPLINE_SELECTOR_KEYS = {"spline_selector"}
 HE_KEYS = {
     "he_linear",
-    "he_backend",
     "he_poly_degree",
     "he_plain_bits",
     "he_flood_bits",
     "he_weight_int_bits",
     "he_num_primes",
     "he_allow_insecure_toy",
-}
-_HAAR = ("haar_size_bits", "lut_max_bits")
-_BIOR = ("bior_size_bits", "lut_max_bits")
-_SPLINE_LUT = ("lut_size_bits", "lut_max_bits")
-_ST_HAAR = ("haar_size_bits", "sigmoid_lut_max_bits", "tanh_lut_max_bits")
-_ST_BIOR = ("bior_size_bits", "sigmoid_lut_max_bits", "tanh_lut_max_bits")
-_ST_SPLINE_LUT = ("lut_size_bits", "sigmoid_lut_max_bits", "tanh_lut_max_bits")
-_ST_FS = (
-    "sigmoid_fs_period",
-    "sigmoid_fs_terms",
-    "tanh_fs_period",
-    "tanh_fs_terms",
-)
-_FS = ("fs_period", "fs_terms")
-_RANGE_EXT = (
-    "range_scales",
-    "saturate",
-    "window_endpoint_tables",
-    "bior_size_bits",
-    "lut_max_bits",
-)
-_RANGE_EXT_SPLINE = (
-    "range_scales",
-    "saturate",
-    "window_endpoint_tables",
-    "lut_size_bits",
-    "lut_max_bits",
-)
-_SPLINE = (
-    "spline_degree",
-    "spline_intervals",
-    "spline_bound",
-    "spline_input_bits",
-    "spline_coeff_bits",
-    "spline_frac_bits",
-    "spline_poly_bits",
-)
-_DMPF = (
-    "dmpf_degree",
-    "dmpf_intervals",
-    "dmpf_bound",
-    "dmpf_input_bits",
-    "dmpf_coeff_bits",
-    "dmpf_poly_bits",
-)
-_METHOD_KEYS = {
-    "max": {"tree": (), "radix4_tree": (), "log_reduction": ()},
-    "exp": {
-        "split": ("all_neg", "neg_lut_size"),
-        "spline": ("all_neg",) + _SPLINE,
-        "fusefss": ("all_neg",) + _DMPF,
-        "spline_lut": ("all_neg",) + _SPLINE_LUT,
-        "bior": ("all_neg",) + _BIOR,
-        "poly": ("all_neg",),
-        "limit": ("iterations",),
-        "puma": ("iterations", "clip_lb"),
-    },
-    "log": {
-        "haar": _HAAR,
-        "bior": _BIOR,
-        "spline_lut": _SPLINE_LUT,
-        "iter": ("iterations", "exp_iterations", "order"),
-    },
-    "reciprocal": {
-        "haar": ("all_pos",) + _HAAR,
-        "bior": ("all_pos",) + _BIOR,
-        "spline_lut": ("all_pos",) + _SPLINE_LUT,
-        "spline": ("all_pos", "lut_max_bits", "spline_input_bits"),
-        "NR": ("all_pos", "initial", "nr_iters"),
-        "spu": ("all_pos", "spu_iters", "spu_max_bits"),
-        "fusefss": (
-            "all_pos",
-            "lut_max_bits",
-            "dmpf_intervals",
-            "dmpf_input_bits",
-            "dmpf_poly_bits",
-        ),
-    },
-    "sqrt": {
-        "haar": _HAAR,
-        "bior": _BIOR,
-        "spline_lut": _SPLINE_LUT,
-        "NR": ("nr_iters", "nr_initial"),
-    },
-    "inv_sqrt": {
-        "bior": _BIOR,
-        "bior_scaled": _RANGE_EXT,
-        "spline_lut": _SPLINE_LUT,
-        "spline_lut_scaled": _RANGE_EXT_SPLINE,
-        "spline": ("lut_max_bits", "spline_input_bits"),
-        "float_lut": ("mantissa_bits",),
-        "fusefss": (
-            "lut_max_bits",
-            "dmpf_intervals",
-            "dmpf_input_bits",
-            "dmpf_poly_bits",
-        ),
-        "NR": ("nr_iters", "nr_initial"),
-        "spu": ("spu_iters", "spu_max_bits"),
-    },
-    "sigmoid_tanh": {
-        "haar": _ST_HAAR,
-        "bior": _ST_BIOR,
-        "bior-wave": _ST_BIOR,
-        "spline_lut": _ST_SPLINE_LUT,
-        "poly": (),
-        "reciprocal": (),
-        "fourier": _ST_FS,
-        "spline": _SPLINE,
-        "fusefss": _DMPF,
-    },
-    "trigonometry": {
-        "haar": ("haar_size_bits",),
-        "bior": ("bior_size_bits",),
-        "spline_lut": ("lut_size_bits",),
-        "NR": ("iterations",),
-    },
-    "erf": {
-        "haar": _HAAR,
-        "bior": _BIOR,
-        "bior-wave": _BIOR,
-        "spline_lut": _SPLINE_LUT,
-        "Taylor": ("iterations",),
-        "poly": (),
-        "fourier": _FS,
-        "spline": _SPLINE,
-        "fusefss": _DMPF,
-    },
-    "gelu": {
-        "haar": _HAAR,
-        "bior": _BIOR,
-        "bior-lut-only": _BIOR,
-        "bior-wave": _BIOR,
-        "spline_lut": _SPLINE_LUT,
-        "spline_lut-lut-only": _SPLINE_LUT,
-        "spline": _SPLINE,
-        "fusefss": _DMPF,
-        "poly": (),
-        "erf": (),
-        "fourier": _FS,
-        "puma": (),
-    },
-    "silu": {
-        "haar": _HAAR,
-        "bior": _BIOR,
-        "bior-lut-only": _BIOR,
-        "bior-wave": _BIOR,
-        "spline_lut": _SPLINE_LUT,
-        "spline_lut-lut-only": _SPLINE_LUT,
-        "spline": _SPLINE,
-        "fusefss": _DMPF,
-        "poly": (),
-        "sigmoid": (),
-        "fourier": _FS,
-        "puma": (),
-    },
-    "softmax": {
-        "composite": (),
-        "ode": ("ode_clip", "ode_iter_num", "ode_ub", "ode_lb"),
-    },
-    "log_softmax": {"composite": ()},
-    "layernorm": {"composite": ()},
 }
 
 
@@ -272,28 +104,39 @@ def _load(mode, overrides=None):
 # ---------------------------------------------------------------------- configs
 class TestPresetConfigs(unittest.TestCase):
     def test_every_preset_sets_table_knobs_explicitly(self):
-        """no silent inheritance of table construction from default."""
+        """default.yaml sets defaults; presets declare required keys."""
+        with open(os.path.join(CONFIG_DIR, "default.yaml")) as fh:
+            default_enc = (yaml.safe_load(fh) or {}).get("encoder", {})
+        for key in ENCODER_KEYS | HAAR_ENCODER_KEYS:
+            self.assertIn(
+                key, default_enc, f"default.yaml: encoder.{key} must be set"
+            )
         for f in PRESET_FILES:
             with open(os.path.join(CONFIG_DIR, f)) as fh:
                 enc = (yaml.safe_load(fh) or {}).get("encoder", {})
-            for key in ("haar_sampling", "lut_shift"):
+            for key in ENCODER_KEYS:
                 self.assertIn(
                     key, enc, f"{f}: encoder.{key} must be set explicitly"
                 )
 
     def test_presets_only_set_what_their_mode_reads(self):
         """A preset holds its mode's settings; shared ones stay in default."""
+        from prix.config.config import METHOD_KEYS
+
         for f in PRESET_FILES:
             if f == "default.yaml":
                 continue
             with open(os.path.join(CONFIG_DIR, f)) as fh:
                 preset = yaml.safe_load(fh)
-            extra_sections = set(preset) - {"encoder", "functions", "mpc", "nn"}
+            extra_sections = set(preset) - {"encoder", "functions", "mpc"}
             self.assertFalse(extra_sections, f"{f}: {sorted(extra_sections)}")
             wave = preset["encoder"].get("lut_indexing") == "wave"
             methods = {
                 fcfg.get("method") for fcfg in preset["functions"].values()
             }
+            uses_haar = any(
+                m == "split" or m.startswith(("haar", "bior")) for m in methods
+            )
             spline_defer = (
                 bool(preset["encoder"].get("spline_defer_shift"))
                 and "spline" in methods
@@ -304,6 +147,7 @@ class TestPresetConfigs(unittest.TestCase):
             self.assertEqual(
                 set(preset["encoder"]),
                 ENCODER_KEYS
+                | (HAAR_ENCODER_KEYS if uses_haar else set())
                 | (WAVE_ENCODER_KEYS if wave else set())
                 | (SPLINE_DEFER_ENCODER_KEYS if spline_defer else set())
                 | (GATE_INPUT_ENCODER_KEYS if gate_input else set())
@@ -322,11 +166,10 @@ class TestPresetConfigs(unittest.TestCase):
             )
             if preset["mpc"]["protocol"] != "fss":
                 self.assertNotIn("fss_bits", preset["mpc"], f)
-            self.assertLessEqual(set(preset.get("nn", {})), {"gradients"}, f)
             functions = preset["functions"]
             for fn, fcfg in functions.items():
                 allowed = (
-                    set(_METHOD_KEYS[fn].get(fcfg["method"], ()))
+                    set(METHOD_KEYS[fn].get(fcfg["method"], ()))
                     | {"method"}
                     | _indirect_keys(fn, functions)
                 )
@@ -344,18 +187,21 @@ class TestPresetConfigs(unittest.TestCase):
                 functions = yaml.safe_load(fh)["functions"]
             for fn, fcfg in functions.items():
                 self.assertIn(
-                    fcfg["method"], _METHOD_KEYS[fn], f"{f}: functions.{fn}"
+                    fcfg["method"], METHOD_KEYS[fn], f"{f}: functions.{fn}"
                 )
-        for fn, methods in _METHOD_KEYS.items():
-            self.assertIn(fn, METHOD_KEYS)
-            for m, params in methods.items():
-                self.assertIn(m, METHOD_KEYS[fn], f"{fn}.{m}")
-                self.assertLessEqual(
-                    set(params), set(METHOD_KEYS[fn][m]), f"{fn}.{m}"
+        with open(os.path.join(CONFIG_DIR, "default.yaml")) as fh:
+            default_fns = yaml.safe_load(fh)["functions"]
+        for fn, methods in METHOD_KEYS.items():
+            for param in set().union(*methods.values()):
+                if param == "haar_sampling" or (
+                    fn == "inv_sqrt" and param in ("nr_iters", "nr_initial")
+                ):
+                    continue
+                self.assertIn(
+                    param,
+                    default_fns[fn],
+                    f"default.yaml: functions.{fn}.{param} missing",
                 )
-        self.assertEqual(
-            set(METHOD_KEYS["softmax"]), set(_METHOD_KEYS["softmax"])
-        )
 
     def test_unknown_preset_name_raises(self):
         from prix.config.config import PrixConfig
@@ -380,6 +226,7 @@ class TestPresetConfigs(unittest.TestCase):
         )
         _, cfg = _load("sigma")
         self.assertEqual(cfg.encoder.haar_sampling, "left")
+        self.assertEqual(cfg.encoder.truncation, "sigma_ars")
         self.assertEqual(
             cfg.functions.inv_sqrt.method, "float_lut"
         )  # SIGMA's 13-bit float rsqrt
@@ -387,7 +234,7 @@ class TestPresetConfigs(unittest.TestCase):
             (cfg.encoder.precision_bits, cfg.mpc.fss_bits), (16, 64)
         )
         _, cfg = _load("wave")
-        self.assertEqual(cfg.encoder.lut_shift, "exact")
+        self.assertEqual(cfg.encoder.truncation, "sigma_ars")
         self.assertEqual(
             (cfg.encoder.lut_scale_bits, cfg.encoder.lut_defer_shift),
             (8, True),
@@ -418,7 +265,7 @@ class TestPresetConfigs(unittest.TestCase):
         self.assertEqual(cfg.encoder.truncation, "egk")
         self.assertEqual(cfg.encoder.lut_indexing, "egk")
         _, cfg = _load("fusefss")
-        self.assertEqual(cfg.encoder.lut_shift, "exact")
+        self.assertEqual(cfg.encoder.truncation, "sigma_ars")
         self.assertFalse(cfg.encoder.matmul_defer_shift)
         self.assertEqual(
             (
@@ -429,7 +276,7 @@ class TestPresetConfigs(unittest.TestCase):
             ("fusefss", 16, "fusefss"),
         )
         _, cfg = _load("spline")
-        self.assertEqual(cfg.encoder.lut_shift, "exact")
+        self.assertEqual(cfg.encoder.truncation, "sigma_ars")
         self.assertEqual(
             (
                 cfg.functions.gelu.method,
@@ -730,18 +577,10 @@ def _party_fss_lut(overrides):
         jnp.int64(wrap(Y - s0)) if rank == 0 else jnp.int64(wrap(-s1))
     )
     shifted = {}
-    with cfg.temp_override(
-        {"encoder.lut_shift": "exact", "encoder.lut_defer_shift": False}
-    ):
+    with cfg.temp_override({"encoder.lut_defer_shift": False}):
         y = fss._lut_final_shift(hat, bvr, j, rank == 0, (1,), None)
     y = Array.from_shares(y.share.reshape(1), precision=0)
     shifted["exact"] = int(np.asarray(y.reconstruct())[0])
-    try:
-        with cfg.temp_override({"encoder.lut_shift": "local"}):
-            fss._lut_final_shift(hat, bvr, j, rank == 0, (1,), None)
-        shifted["local_rejected"] = False
-    except ValueError:
-        shifted["local_rejected"] = True
     out["shift"] = shifted
     return out
 
@@ -959,7 +798,6 @@ class TestMPCNumerics(unittest.TestCase):
         self.assertLess(np.abs(r["erf"] - _erf(xe)).max(), 0.01)
         Y = -1000 * (1 << 20)
         self.assertLessEqual(abs(r["shift"]["exact"] - (Y >> 20)), 1)
-        self.assertTrue(r["shift"]["local_rejected"])
 
     def test_sigma_preset_fixes(self):
         r = _run(_party_sigma, "sigma")

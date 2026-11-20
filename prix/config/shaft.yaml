@@ -4,9 +4,6 @@ encoder:
   precision_bits: 16
   truncation: "egk"
   lut_indexing: "egk"
-  trunc_pr: "egk"
-  haar_sampling: "left"   # unused: no LUTs
-  lut_shift: "exact"      # unused
 functions:
   max:
     method: "log_reduction"

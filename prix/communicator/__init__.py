@@ -24,7 +24,7 @@ def check_fss_parties():
             "FSS protocols are 2-party only, but the configuration selects "
             f"one with world_size={world_size}. Use world_size=2, or settings "
             'without FSS (mpc.protocol: "beaver", encoder.lut_indexing not '
-            "wave | sigma, encoder.trunc_pr not sigma_ars | sigma_ars_floor)."
+            "wave | sigma, encoder.truncation not sigma_ars | sigma_ars_floor)."
         )
 
 

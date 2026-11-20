@@ -119,7 +119,7 @@ def _worker_pipelined_deferred_shift():
     x = prix.array(x_raw, src=1)
 
     # 1. Test under sigma_ars (sync_trunc path in PipelinedLinearExecutor)
-    with prix.cfg.temp_override({"encoder.trunc_pr": "sigma_ars"}):
+    with prix.cfg.temp_override({"encoder.truncation": "sigma_ars"}):
         y_std = model(x)
         pipeline = MicroBatchPipeline(num_microbatches=4)
         y_pipe = pipeline.run(model, x, dim=0)
@@ -131,7 +131,7 @@ def _worker_pipelined_deferred_shift():
         )
 
     # 2. Test under egk (egk_async path in PipelinedLinearExecutor)
-    with prix.cfg.temp_override({"encoder.trunc_pr": "egk"}):
+    with prix.cfg.temp_override({"encoder.truncation": "egk"}):
         y_std2 = model(x)
         pipeline2 = MicroBatchPipeline(num_microbatches=4)
         y_pipe2 = pipeline2.run(model, x, dim=0)
@@ -379,7 +379,7 @@ class TestPipeline(unittest.TestCase):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config("fusefss")
                 # fusefss_egk's fold: GeLU reads the 2f pipelined product
-                prix.cfg.encoder.trunc_pr = "egk"
+                prix.cfg.encoder.truncation = "egk"
                 prix.cfg.encoder.matmul_defer_shift = True
                 prix.cfg.mpc.dealer = dlr
                 if dlr == "simulated":

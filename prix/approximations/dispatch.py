@@ -112,12 +112,6 @@ def _poly_rows(x, rows, consts):
         highest = terms.index_select(0, jnp.asarray([terms.size(0) - 1]))
         terms = prix.cat([terms, terms * highest])
     terms = terms[:deg]
-    trunc_method = cfg.encoder.truncation
-    if trunc_method != "egk":
-        outs = []
-        for i in range(rows.shape[0]):
-            outs.append(x.polynomial(list(rows[i])) + float(consts[i]))
-        return prix.stack(outs)
     coeffs_enc = prix.encoder.encode(
         rows.reshape(rows.shape + (1,) * (terms.dim() - 1)),
         precision=terms.precision,
@@ -232,9 +226,7 @@ def _msb_onehot_normalize(
     if (
         round_nearest
         and shift > 0
-        and comm.fss_active(
-            getattr(cfg.encoder, "trunc_pr", "egk") == "sigma_ars_floor"
-        )
+        and comm.fss_active(cfg.encoder.truncation == "sigma_ars_floor")
     ):
         if comm.get().get_rank() == 0:
             prod.share = prod.share + jnp.int64(1 << (shift - 1))
@@ -463,11 +455,7 @@ def _fourier_series(
     res.share = sum_share
     res.precision = x.precision
     if res.precision > 0:
-        trunc_method = cfg.encoder.truncation
-        if trunc_method == "egk":
-            res = res.egk_trunc_pr(62, res.precision)
-        else:
-            raise ValueError(f"Unsupported truncation method {trunc_method}")
+        res = res.egk_trunc_pr(62, res.precision)
 
     if alpha is not None and float(alpha) != 0.0:
         res = res + float(alpha)

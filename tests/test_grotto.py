@@ -556,7 +556,7 @@ class TestWaveEgkVariant(unittest.TestCase):
 
         mode, overrides, _ = ABLATION_VARIANTS["wave_egk"]
         self.assertEqual(mode, "wave")
-        self.assertEqual(overrides, {"encoder.trunc_pr": "egk"})
+        self.assertEqual(overrides, {"encoder.truncation": "egk"})
         methods = {}
         for label, ov in (("wave", {}), ("wave_egk", overrides)):
             with prix.cfg.temp_override({}):
@@ -581,10 +581,12 @@ class TestWaveEgkVariant(unittest.TestCase):
         for preset in ("spline", "sigma", "wave", "fusefss", "grotto"):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(preset)
-                self.assertEqual(prix.cfg.encoder.trunc_pr, "sigma_ars", preset)
+                self.assertEqual(
+                    prix.cfg.encoder.truncation, "sigma_ars", preset
+                )
             mode, ov, _ = ABLATION_VARIANTS[f"{preset}_egk"]
             self.assertEqual(mode, preset)
-            self.assertEqual(ov["encoder.trunc_pr"], "egk")
+            self.assertEqual(ov["encoder.truncation"], "egk")
 
 
 _GROTTO_X = np.concatenate(

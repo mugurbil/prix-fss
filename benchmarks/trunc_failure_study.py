@@ -20,8 +20,8 @@ site; active only when the ring probe is enabled):
                    after multiplying by round(2^k / d)) and the secure final
                    shift of Wave bior LUTs. Theory: never fails for
                    |x| < 2^61, always fails outside.
-  trunc_sigma      the same call under `trunc_pr: sigma_ars` (SIGMA's ARS with
-                   a 2^62 gap).
+  trunc_sigma      the same call under `encoder.truncation: sigma_ars` (SIGMA's
+                   ARS with a 2^62 gap).
 
 PriX has no local (SecureML/CrypTen-style) share truncation, so every
 preset is measured on these two sites.

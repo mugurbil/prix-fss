@@ -49,7 +49,6 @@ def norm_prescale(x, bits):
         if (
             isinstance(x, Array)
             and x.ptype == Ptype.arithmetic
-            and cfg.encoder.truncation == "egk"
             and x.precision > f
         )
         else 0
@@ -225,13 +224,6 @@ def exp(self):
         is_neg, gt_neg5 = ltz_pair[0], ltz_pair[1]
         in_pos = 1 - is_neg
         in_neg = is_neg + gt_neg5 - 1
-        trunc_method = cfg.encoder.truncation
-        if trunc_method != "egk":
-            poly_pos = self.polynomial(pos_coeffs) + pos_c0
-            poly_neg = self.polynomial(neg_coeffs) + neg_c0
-            return (
-                prix.stack([in_pos, in_neg]) * prix.stack([poly_pos, poly_neg])
-            ).sum(0)
         x2 = self.square()
         x1_x2 = prix.stack([self, x2])
         terms = prix.cat([x1_x2, x1_x2 * x2])
@@ -520,7 +512,8 @@ def _float_lut_inv_sqrt(self):
     icfg = cfg.functions.inv_sqrt
     f = int(cfg.encoder.precision_bits)
     mb = int(getattr(icfg, "mantissa_bits", 7))
-    kmax = _float_kmax(int(getattr(icfg, "float_max_bits", 64 - f)))
+    fmax = getattr(icfg, "float_max_bits", None)
+    kmax = _float_kmax((64 - f) if fmax is None else int(fmax))
     ringprobe.record_range(
         "inv_sqrt.float_lut", self, 2.0 ** (-f), float(2**kmax)
     )
