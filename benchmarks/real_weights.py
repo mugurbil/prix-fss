@@ -65,6 +65,7 @@ import prix  # noqa: E402
 DEFAULT_VARIANTS = [
     "spline",
     "wave",
+    "grotto",
     "sigma",
     "fusefss",
     "curl",

@@ -55,6 +55,7 @@ import prix.nn as nn  # noqa: E402
 VARIANTS = {
     "spline": ("spline", {}),
     "wave": ("wave", {}),
+    "grotto": ("grotto", {}),
     "sigma": ("sigma", {}),
     "fusefss": ("fusefss", {}),
     "curl": ("curl", {}),

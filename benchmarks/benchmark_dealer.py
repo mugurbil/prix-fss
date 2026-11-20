@@ -68,10 +68,8 @@ MODES = {  # key: (preset, overrides)
     "spline": ("spline", {}),
     "fusefss": ("fusefss", {}),
     "sigma": ("sigma", {}),
-    "wave": (
-        "wave",
-        {"encoder.lut_indexing": "wave", "encoder.truncation": "egk"},
-    ),
+    "wave": ("wave", {}),
+    "grotto": ("grotto", {}),
     "curl": ("curl", {}),
     "shaft": ("shaft", {}),
     "crypten": ("crypten", {}),
@@ -210,7 +208,7 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument(
-        "--modes", default="spline,fusefss,sigma,wave,curl,shaft,crypten"
+        "--modes", default="spline,fusefss,sigma,wave,grotto,curl,shaft,crypten"
     )
     ap.add_argument("--models", default="bert_base,gpt2_64")
     ap.add_argument(

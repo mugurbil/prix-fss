@@ -131,7 +131,7 @@ MAIN_VARIANTS = (
 VARIANTS = {
     # key: (mode, lut_indexing, truncation, title)
     "wave": ("wave", None, None, 'Wave (mode="wave": 2-rd Grotto DPF+DCF)'),
-    "sigma": ("sigma", "sigma", "egk", 'SIGMA (mode="sigma")'),
+    "sigma": ("sigma", None, None, 'SIGMA (mode="sigma")'),
     "fusefss": (
         "fusefss",
         None,

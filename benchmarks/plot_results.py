@@ -20,6 +20,7 @@ import argparse
 import glob
 import json
 import os
+import sys
 
 import matplotlib
 
@@ -31,6 +32,8 @@ import numpy as np  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
 
 MODES = [
     ("curl", "Curl\nLUTs"),
@@ -261,15 +264,19 @@ def main():
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    xeon_cpu = os.path.join(HERE, "results", "cpu_intel_xeon.json")
-    epyc_cpu = os.path.join(HERE, "results", "cpu_amd_epyc_7b12.json")
-    ap.add_argument(
-        "--cpu",
-        default=xeon_cpu if os.path.exists(xeon_cpu) else epyc_cpu,
+    import make_tables
+
+    cpus = sorted(
+        glob.glob(os.path.join(HERE, "results", "cpu_*.json")),
+        key=make_tables._cand_rank,
     )
+    default_cpu = (
+        cpus[-1] if cpus else os.path.join(HERE, "results", "cpu.json")
+    )
+    ap.add_argument("--cpu", default=default_cpu)
     gpus = sorted(
         glob.glob(os.path.join(HERE, "results", "gpu_*.json")),
-        key=os.path.getmtime,
+        key=make_tables._cand_rank,
     )
     ap.add_argument("--gpu", default=gpus[-1] if gpus else None)
     ap.add_argument("--out", default=os.path.join(ROOT, "docs", "figures"))

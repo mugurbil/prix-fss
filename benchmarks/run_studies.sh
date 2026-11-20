@@ -130,7 +130,7 @@ ablation_variants() {  # spline ablation variants (benchmarks/variants_ablation.
 import sys
 sys.path.insert(0, "benchmarks")
 import benchmark_fss_modes as b
-print(",".join(dict.fromkeys(["spline", "sigma", *b.NUMERICS_ABLATION])))
+print(",".join(dict.fromkeys(["spline", "sigma", "grotto", *b.NUMERICS_ABLATION])))
 EOF
 }
 
@@ -354,7 +354,7 @@ stage_real_weights() {
     return
   fi
   "$PY" benchmarks/real_weights.py --layers 2,6,12 --repeats 3 $PRG_FLAGS $LOADF --out "$OUT/real_weights_cpu_${CPU}.json" || return 1
-  "$PY" benchmarks/real_weights.py --models moonlight_16b --layers 1 --seq 32 --variants spline,fusefss,sigma,curl,crypten \
+  "$PY" benchmarks/real_weights.py --models moonlight_16b --layers 1 --seq 32 --variants spline,fusefss,grotto,sigma,curl,crypten \
     --repeats 3 --online-only $PRG_FLAGS $LOADF --out "$OUT/real_weights_moe_cpu_${CPU}.json" || return 1
   "$PY" benchmarks/real_weights_attribution.py $PRG_FLAGS --out "$OUT/real_weights_attribution_cpu_${CPU}.json" || return 1
   "$PY" benchmarks/real_weights_attribution.py --gemma $PRG_FLAGS --out "$OUT/real_weights_attribution_gemma_cpu_${CPU}.json"

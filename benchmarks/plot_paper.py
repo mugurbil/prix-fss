@@ -73,6 +73,7 @@ PRESETS = [
     ("fusefss", "FuseFSS", "#eb6834", "s", "--"),
     ("sigma", "SIGMA", "#1baf7a", "^", "-."),
     ("wave", "Wave", "#eda100", "v", ":"),
+    ("grotto", "Grotto", "#8c564b", "h", "-."),
     ("curl", "Curl", "#e87ba4", "D", "--"),
     ("shaft", "SHAFT", "#008300", "P", "-."),
     ("poly", "Poly", "#6250d6", "X", ":"),
@@ -108,24 +109,36 @@ def load_json(filename):
 
 
 def _load_cpu_crypten():
-    """Load CPU Curl/CrypTen benchmark results (prefer Xeon, fallback EPYC)."""
+    """Load the newest CPU Curl/CrypTen benchmark results and CPU label."""
+    import make_tables
+
     modes = ("curl",)
-    for fname, label in (
-        ("cpu_intel_xeon.json", "CPU (Intel Xeon @ 2.20 GHz)"),
-        ("cpu_amd_epyc_7b12.json", "CPU (AMD EPYC)"),
-    ):
-        d = load_json(fname)
-        if d is not None:
-            px_d = d.get("prix_online") or d.get("prix", {})
-            if all(m in d.get("crypten", {}) and m in px_d for m in modes):
-                return d, label
+    paths = glob.glob(os.path.join(RESULTS, "cpu_*.json"))
+    default_cpu = os.path.join(RESULTS, "cpu.json")
+    if os.path.exists(default_cpu):
+        paths.append(default_cpu)
+    for path in sorted(paths, key=make_tables._cand_rank, reverse=True):
+        d = load_json(os.path.basename(path))
+        if d is None:
+            continue
+        px_d = d.get("prix_online") or d.get("prix", {})
+        if not all(m in d.get("crypten", {}) and m in px_d for m in modes):
+            continue
+        env = d.get("metadata") or d.get("_env") or {}
+        raw = str(env.get("cpu_model") or env.get("cpu") or "").strip()
+        raw = raw.replace("(R)", "").replace("(TM)", "")
+        raw = " ".join(raw.replace(" CPU ", " ").split())
+        return d, f"CPU ({raw})" if raw else "CPU"
     return None, "CPU"
 
 
 def _load_gpu_crypten():
     """Load the newest GPU Curl/CrypTen results and a label naming the GPU."""
+    import make_tables
+
     paths = sorted(
-        glob.glob(os.path.join(RESULTS, "gpu_*.json")), key=os.path.getmtime
+        glob.glob(os.path.join(RESULTS, "gpu_*.json")),
+        key=make_tables._cand_rank,
     )
     if not paths:
         return None, "GPU"
@@ -250,6 +263,7 @@ def plot_fig6_real_weights():
         ("spline", "PriX spline"),
         ("fusefss", "FuseFSS"),
         ("wave", "Wave"),
+        ("grotto", "Grotto"),
         ("sigma", "SIGMA"),
         ("curl", "Curl"),
         ("shaft", "SHAFT"),
@@ -303,7 +317,7 @@ def plot_fig6_real_weights():
     ]
     cmap = LinearSegmentedColormap.from_list("acc_cmap", colors)
 
-    fig, ax = plt.subplots(figsize=(7.8, 3.3), dpi=300)
+    fig, ax = plt.subplots(figsize=(8.4, 3.3), dpi=300)
     # Clip for visual contrast: 1e-4 to 10
     display_matrix = np.clip(matrix_nmae, 1e-4, 10.0)
     im = ax.imshow(

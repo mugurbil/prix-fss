@@ -1878,6 +1878,7 @@ def test_accuracy_sweep_paper_bounds_and_modes():
         "spline",
         "fusefss",
         "wave",
+        "grotto",
         "sigma",
         "curl",
         "poly",
@@ -2201,6 +2202,10 @@ def test_ablation_includes_fss_and_fss_lut(tmp_path, monkeypatch):
     variants = out.strip().splitlines()[-1].split(",")
     assert "table" in variants
     assert "spline" in variants
+    assert "grotto" in variants
+    assert "grotto_egk" in variants
+    assert "wave_egk" in variants
+    assert "fusefss_egk" in variants
     assert "sigma_big" in variants
     assert "spline_egk" in variants
 
@@ -4153,3 +4158,64 @@ def test_benchmark_embedding_online_dealer_smoke():
             assert priv["rounds"] == 2
             assert priv["online_bytes_1p"] == seq_len * 8 + seq_len * 256 * 8
             assert priv["mae"] < 1e-3
+
+
+def test_grotto_and_cpu_slug_resolution(tmp_path, monkeypatch):
+    """Verify grotto preset coverage and dynamic CPU JSON resolution."""
+    import json
+    import time
+
+    import accuracy_sweep as acc
+    import benchmark_dealer as bd
+    import benchmark_glue as bg
+    import llm_fidelity as lf
+    import make_tables as mt
+    import plot_paper as pp
+    import range_study as rs
+    import real_weights as rw
+    import ring_sweep as rsw
+
+    for table in (
+        mt.NET_VARIANTS,
+        mt.PRG_VARIANTS,
+        mt.RW_VARIANTS,
+        mt.MODERN_COLS,
+        mt.RING_MODES,
+        mt.FSS_COLS,
+        pp.PRESETS,
+    ):
+        assert "grotto" in [row[0] for row in table]
+    assert "grotto" in acc.DEFAULT_MODES.split(",")
+    assert "grotto" in rs.SWEEP_VARIANTS
+    assert "grotto" in rw.DEFAULT_VARIANTS
+    assert "grotto" in rsw.VARIANTS
+    assert "grotto" in lf.DEFAULT_VARIANTS
+    assert "grotto" in bg.DEFAULT_VARIANTS
+    assert "grotto" in bd.MODES
+    assert bd.MODES["wave"] == ("wave", {})
+
+    monkeypatch.setattr(pp, "RESULTS", str(tmp_path))
+    monkeypatch.setattr(mt, "RES", str(tmp_path))
+
+    def _cpu_doc(cpu_model, ts):
+        env = {
+            "git": {"commit": "abc", "diff_sha256": None},
+            "cfg_hash": "h1",
+            "prg": {"secure": True, "fss_prg_effective": "aes128"},
+            "timestamp": ts,
+        }
+        return {
+            "metadata": {"cpu_model": cpu_model},
+            "crypten": {"curl": {"llm": {}, "micro": {}}},
+            "prix_online": {"curl": {"_env": env, "llm": {}, "micro": {}}},
+        }
+
+    p_old = tmp_path / "cpu_intel_xeon.json"
+    p_new = tmp_path / "cpu_amd_epyc_7b13.json"
+    p_old.write_text(json.dumps(_cpu_doc("Intel(R) Xeon(R) CPU", "2026-11-13")))
+    time.sleep(0.01)
+    p_new.write_text(json.dumps(_cpu_doc("AMD EPYC 7B13", "2026-11-20")))
+    doc, label = pp._load_cpu_crypten()
+    assert doc is not None
+    assert doc["metadata"]["cpu_model"] == "AMD EPYC 7B13"
+    assert label == "CPU (AMD EPYC 7B13)"

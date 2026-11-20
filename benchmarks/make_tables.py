@@ -616,6 +616,7 @@ def accuracy_table(a):
             "spline",
             "fusefss",
             "wave",
+            "grotto",
             "sigma",
             "curl",
             "shaft",
@@ -1037,6 +1038,25 @@ def fss_tables(d, d_online=None):
             "WaveVsSigmaTimeX",
             f"{sig_m['total_time_s'] / wav_m['total_time_s']:.1f}",
         )
+    if _bb("grotto", "sigma"):
+        grt_m, sig_m = (
+            d["grotto"]["models"]["bert_base"],
+            d["sigma"]["models"]["bert_base"],
+        )
+        macro(
+            "GrottoVsSigmaRoundsPct",
+            f"{100 * (1 - grt_m['total_rounds'] / sig_m['total_rounds']):.0f}",
+        )
+        grt_on_ratio = grt_m["total_online_gb_1p"] / sig_m["total_online_gb_1p"]
+        macro("GrottoVsSigmaOnlinePct", f"{100 * (1 - grt_on_ratio):.0f}")
+        grt_key_ratio = (
+            grt_m["total_key_gb_1p_l128"] / sig_m["total_key_gb_1p_l128"]
+        )
+        macro("GrottoVsSigmaKeyPct", f"{100 * (1 - grt_key_ratio):.0f}")
+        macro(
+            "GrottoVsSigmaTimeX",
+            f"{sig_m['total_time_s'] / grt_m['total_time_s']:.1f}",
+        )
     if _bb("curl", "sigma"):
         crl_m, sig_m = (
             d["curl"]["models"]["bert_base"],
@@ -1054,6 +1074,7 @@ def fss_tables(d, d_online=None):
         "spline",
         "fusefss",
         "wave",
+        "grotto",
         "sigma",
         "curl",
         "shaft",
@@ -1783,7 +1804,9 @@ def write_provenance():
 
 RING_MODES = [
     ("spline", "PriX spline"),
+    ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
+    ("grotto", "Grotto"),
     ("sigma", "SIGMA"),
     ("curl", "Curl"),
     ("shaft", "SHAFT"),
@@ -1888,6 +1911,7 @@ NET_VARIANTS = [
     ("spline", "PriX spline"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
+    ("grotto", "Grotto"),
     ("sigma", "SIGMA"),
     ("curl", "Curl"),
     ("shaft", "SHAFT"),
@@ -2028,6 +2052,7 @@ MODERN_COLS = [
     ("spline", "PriX spline"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
+    ("grotto", "Grotto"),
     ("sigma", "SIGMA"),
     ("curl", "Curl"),
     ("shaft", "SHAFT"),
@@ -2100,6 +2125,7 @@ RW_VARIANTS = [
     ("spline", "PriX spline"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
+    ("grotto", "Grotto"),
     ("sigma", "SIGMA"),
     ("curl", "Curl"),
     ("shaft", "SHAFT"),
@@ -2222,6 +2248,7 @@ PRG_VARIANTS = [
     ("spline", "PriX spline"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
+    ("grotto", "Grotto"),
     ("sigma", "SIGMA"),
 ]
 # effective FSS PRG tag recorded by the driver -> PRG_CONFIGS key
@@ -2518,6 +2545,8 @@ def moe_tables():
         e = rw["moonlight_16b"]["1"]
         vcols = [
             ("spline", "PriX spline"),
+            ("fusefss", "FuseFSS"),
+            ("grotto", "Grotto"),
             ("sigma", "SIGMA"),
             ("curl", "Curl"),
             ("crypten", "CrypTen"),

@@ -56,6 +56,7 @@ DEFAULT_VARIANTS = (
     "fusefss",
     "sigma",
     "wave",
+    "grotto",
     "curl",
     "shaft",
     "poly",

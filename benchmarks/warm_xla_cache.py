@@ -21,7 +21,7 @@ _ROOT = os.path.normpath(
 )
 _BENCH = os.path.dirname(os.path.abspath(__file__))
 
-DEFAULT_MODES = ("spline", "wave", "sigma", "fusefss")
+DEFAULT_MODES = ("spline", "wave", "grotto", "sigma", "fusefss")
 DEFAULT_MODELS = ("bert_base", "bert_base_16")
 
 
