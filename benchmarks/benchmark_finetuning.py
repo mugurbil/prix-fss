@@ -681,7 +681,7 @@ def _prix_finetune_party(mode_key: str, args) -> dict:
                         jax.block_until_ready(loss.share)
                         with prix.no_grad():
                             loss_acc = (
-                                loss.copy()
+                                loss.clone()
                                 if loss_acc is None
                                 else loss_acc + loss
                             )

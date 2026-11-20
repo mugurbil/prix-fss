@@ -417,7 +417,7 @@ def a2b(self):
             self.share, precision=0, device=self.device, ptype=Ptype.binary
         )
         carry, _ = _spk_circuit(c, P)
-        binary_tensor = P.shallow_copy()
+        binary_tensor = P.clone()
         binary_tensor.share = _a2b_finalize(P.share, carry.share)
     else:
         shares = [

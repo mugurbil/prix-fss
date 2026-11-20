@@ -215,7 +215,7 @@ def _dyn_mask_and_alpha(
     static_argnames=("shape", "mode", "lanes"),
     eager_aes=False,  # fused PRG prep; AES C kernels run via pure_callback
 )
-def _tfp_wave_prep_jit(
+def _sim_wave_prep_jit(
     c_glob,
     c0,
     c1,
@@ -229,7 +229,7 @@ def _tfp_wave_prep_jit(
     is_rank0: bool,
     lanes: int = 2,
 ):
-    """Generates Wave masks, PRZS shares, and DPF/DCF targets in TFP."""
+    """Generates Wave masks, PRZS shares, and targets in SimulatedDealer."""
     n = int(np.prod(shape)) if len(shape) > 0 else 1
 
     if mode == "haar":
@@ -324,7 +324,7 @@ def _tfp_wave_prep_jit(
         )
 
 
-def _tfp_wave_key_impl(
+def _sim_wave_key_impl(
     c_glob,
     c0,
     c1,
@@ -340,7 +340,7 @@ def _tfp_wave_key_impl(
 ):
     J_i = int(J)
     jd_i = int(j_depth)
-    prep = _tfp_wave_prep_jit(
+    prep = _sim_wave_prep_jit(
         c_glob,
         c0,
         c1,
@@ -393,14 +393,14 @@ def _tfp_wave_key_impl(
         )
 
 
-_tfp_wave_key_aes_jit = _fss_jit(
-    _tfp_wave_key_impl,
+_sim_wave_key_aes_jit = _fss_jit(
+    _sim_wave_key_impl,
     static_argnames=("shape", "J", "j_depth", "mode", "lanes"),
     eager_aes=False,
 )
 
 
-def _tfp_wave_key_jit(
+def _sim_wave_key_jit(
     c_glob,
     c0,
     c1,
@@ -414,7 +414,7 @@ def _tfp_wave_key_jit(
     is_rank0: bool,
     lanes: int = 2,
 ):
-    """Generates correlated Wave FSS keys in the simulated TFP dealer.
+    """Generates correlated Wave FSS keys in SimulatedDealer.
 
     - `mode == 'haar'`: (J + j_depth)-level DPF key + Beaver multiplication
       triple (U, IP, U*IP).
@@ -423,7 +423,7 @@ def _tfp_wave_key_jit(
       (U, A, B, X, A*X - B, U*X, U*A, U*(A*X - B)).
     """
     if _use_aes_fss():
-        return _tfp_wave_key_aes_jit(
+        return _sim_wave_key_aes_jit(
             c_glob,
             c0,
             c1,
@@ -437,7 +437,7 @@ def _tfp_wave_key_jit(
             is_rank0,
             lanes,
         )
-    return _tfp_wave_key_impl(
+    return _sim_wave_key_impl(
         c_glob,
         c0,
         c1,
@@ -462,7 +462,7 @@ def _tfp_wave_key_jit(
     ),
     eager_aes=False,
 )
-def _tfp_gated_wave_prep_jit(
+def _sim_gated_wave_prep_jit(
     c_glob,
     c0,
     c1,
@@ -478,7 +478,7 @@ def _tfp_gated_wave_prep_jit(
     is_rank0: bool,
     lanes: int = 2,
 ):
-    """Generates correlated comparison/Wave masks and PRZS shares in TFP."""
+    """Generates comparison/Wave masks and PRZS shares in SimulatedDealer."""
     n = int(np.prod(shape)) if len(shape) > 0 else 1
     dcf_glob, dcf_przs = _dcf_mask_rows(str(dcf_mode), lanes)
 
@@ -601,7 +601,7 @@ def _tfp_gated_wave_prep_jit(
     return tuple(outs)
 
 
-def _tfp_gated_wave_key_impl(
+def _sim_gated_wave_key_impl(
     c_glob,
     c0,
     c1,
@@ -625,7 +625,7 @@ def _tfp_gated_wave_key_impl(
     window_kinds = tuple(
         "haar" if (wmode == "haar" or jk == 0) else "bior" for jk in j_depths_t
     )
-    prep = _tfp_gated_wave_prep_jit(
+    prep = _sim_gated_wave_prep_jit(
         c_glob,
         c0,
         c1,
@@ -699,8 +699,8 @@ def _tfp_gated_wave_key_impl(
     return tuple(outs)
 
 
-_tfp_gated_wave_key_aes_jit = _fss_jit(
-    _tfp_gated_wave_key_impl,
+_sim_gated_wave_key_aes_jit = _fss_jit(
+    _sim_gated_wave_key_impl,
     static_argnames=(
         "shape",
         "nbits",
@@ -714,7 +714,7 @@ _tfp_gated_wave_key_aes_jit = _fss_jit(
 )
 
 
-def _tfp_gated_wave_key_jit(
+def _sim_gated_wave_key_jit(
     c_glob,
     c0,
     c1,
@@ -735,7 +735,7 @@ def _tfp_gated_wave_key_jit(
     Returns a flat tuple: (*dcf_outs, *window_0_outs, *window_1_outs, ...).
     """
     if _use_aes_fss():
-        return _tfp_gated_wave_key_aes_jit(
+        return _sim_gated_wave_key_aes_jit(
             c_glob,
             c0,
             c1,
@@ -751,7 +751,7 @@ def _tfp_gated_wave_key_jit(
             is_rank0,
             lanes,
         )
-    return _tfp_gated_wave_key_impl(
+    return _sim_gated_wave_key_impl(
         c_glob,
         c0,
         c1,
@@ -1216,7 +1216,7 @@ def _lut_output(y_raw, s: int, shape, device):
     )
     if s == 0 or defer:
         return y
-    y = y.egk_trunc_pr(62, int(s))
+    y = y.trunc_pr(62, int(s))
     y.precision = f
     return y
 
@@ -1480,7 +1480,7 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
     f = int(cfg.encoder.precision_bits)
     if x.precision != f:
         if x.precision > f:
-            x = x.egk_trunc_pr(62, x.precision - f)
+            x = x.trunc_pr(62, x.precision - f)
             x.precision = f
         else:
             x = x.clone()
@@ -1959,7 +1959,7 @@ def fss_multi_lut_and_lt(
                 ptype=Ptype.arithmetic,
             )
             if s_out > 0 and not defer:
-                ys_arr = ys_arr.egk_trunc_pr(62, int(s_out))
+                ys_arr = ys_arr.trunc_pr(62, int(s_out))
                 ys_arr.precision = f
         else:
             ys_arr = Array.from_shares(

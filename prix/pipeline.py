@@ -95,7 +95,7 @@ class PipelinedLinearExecutor:
             if w_t.precision + max_mb_prec > max_prod_bits or (
                 not allow_double_defer and max_mb_prec > f_cfg
             ):
-                w_t = w_t.egk_trunc_pr(62, w_t.precision - f_cfg)
+                w_t = w_t.trunc_pr(62, w_t.precision - f_cfg)
                 w_t.precision = f_cfg
 
         dealer = get_dealer()
@@ -117,7 +117,7 @@ class PipelinedLinearExecutor:
                     and x_k.precision + w_t.precision > max_prod_bits
                 )
             ):
-                x_k = x_k.egk_trunc_pr(62, x_k.precision - f_cfg)
+                x_k = x_k.trunc_pr(62, x_k.precision - f_cfg)
                 x_k.precision = f_cfg
 
             dev_a, dev_b, dev_c = infer_triple_devices("matmul", x_k, w_t)
@@ -297,7 +297,7 @@ class PipelinedLinearExecutor:
             elif tag == "sync_trunc":
                 _, out, x_prec, w_prec, f_cfg, deferred = r2_item
                 m = (x_prec + w_prec - f_cfg) if deferred else int(w_prec)
-                out = out.egk_trunc_pr(62, m)
+                out = out.trunc_pr(62, m)
                 if deferred:
                     out.precision = f_cfg
             else:

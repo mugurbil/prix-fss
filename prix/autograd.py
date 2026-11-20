@@ -255,11 +255,8 @@ def _backward(self, grad=None):
 
 
 def _detach(self):
-    out = (
-        self.clone()
-        if self._node is None and not self.requires_grad
-        else self.shallow_copy()
-    )
+    with no_grad():
+        out = self.clone()
     out._node = None
     out.requires_grad = False
     return out

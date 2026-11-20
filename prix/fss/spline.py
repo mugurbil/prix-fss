@@ -1192,7 +1192,7 @@ def spline_gate(x, fn_name, params, out_bits=None, out_scale: float = 1.0):
       DCF at the `m` interval starts and the polynomial locally.
     - If `cfg.encoder.spline_defer_shift: True`, returns shares at scale
       `2^scale` directly in 1 round (8 B/elem) for downstream folding into GEMM.
-    - Otherwise truncates by `scale - f` (`x.egk_trunc_pr`, 2 rounds total).
+    - Otherwise truncates by `scale - f` (`x.trunc_pr`, 2 rounds total).
     - `out_bits=s` instead always truncates by `scale - f - s` (2 rounds) and
       returns shares at precision `f + s`, for gates whose coefficient scale is
       too wide to defer whole.
@@ -1305,6 +1305,6 @@ def spline_gate(x, fn_name, params, out_bits=None, out_scale: float = 1.0):
         device=x.device,
         ptype=Ptype.arithmetic,
     )
-    out = out.egk_trunc_pr(62, scale - f_out - s_out)
+    out = out.trunc_pr(62, scale - f_out - s_out)
     out.precision = f_out + s_out
     return out

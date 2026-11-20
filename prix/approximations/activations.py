@@ -998,7 +998,7 @@ def _rms_normalize(diff, weight, eps, s):
             precision=2 * f,
             device=diff_f.device,
         )
-        v_tilde, dw_trunc = protocols._egk_trunc_pr_batch(
+        v_tilde, dw_trunc = protocols._trunc_pr_batch(
             [(sq_sum, f + m_d), (dw_2f, f)]
         )
         v_tilde.precision = f
@@ -1019,7 +1019,7 @@ def _rms_normalize(diff, weight, eps, s):
         dw_2f = Array.from_shares(
             diff_f.share * w_enc, precision=2 * f, device=diff_f.device
         )
-        v_tilde, dw_trunc = protocols._egk_trunc_pr_batch(
+        v_tilde, dw_trunc = protocols._trunc_pr_batch(
             [(sq_sum, f + m_d), (dw_2f, f)]
         )
         v_tilde.precision = f
@@ -1034,7 +1034,7 @@ def _rms_normalize(diff, weight, eps, s):
             precision=f + s_alpha,
             device=diff_f.device,
         )
-        v_tilde, dw_trunc = protocols._egk_trunc_pr_batch(
+        v_tilde, dw_trunc = protocols._trunc_pr_batch(
             [(sq_sum, f + m_d), (dw_2f, s_alpha)]
         )
         v_tilde.precision = f
@@ -1042,7 +1042,7 @@ def _rms_normalize(diff, weight, eps, s):
         inv_std = (v_tilde + eps_scaled).inv_sqrt()
         return dw_trunc * inv_std
 
-    v_tilde = sq_sum.egk_trunc_pr(62, f + m_d)
+    v_tilde = sq_sum.trunc_pr(62, f + m_d)
     v_tilde.precision = f
     inv_std = (v_tilde + eps_scaled).inv_sqrt()
     return diff_f * inv_std

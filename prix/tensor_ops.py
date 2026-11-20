@@ -63,7 +63,7 @@ class TensorOpsMixin:
             )
         elif isinstance(index, list):
             index = jnp.asarray(index)
-        result = self.shallow_copy()
+        result = self.clone()
         result.share = self.share[index]
         if getattr(self, "_is_parameter", False):
             result._is_parameter = True
@@ -92,7 +92,7 @@ class TensorOpsMixin:
         """Reshape this `Array` to `shape`."""
         if len(shape) == 1 and isinstance(shape[0], (tuple, list)):
             shape = tuple(shape[0])
-        result = self.shallow_copy()
+        result = self.clone()
         result.share = self.share.reshape(shape)
         if getattr(self, "_is_parameter", False):
             result._is_parameter = True
@@ -126,7 +126,7 @@ class TensorOpsMixin:
             return self.permute(*dim0)
         axes = list(range(self.dim()))
         axes[dim0], axes[dim1] = axes[dim1], axes[dim0]
-        result = self.shallow_copy()
+        result = self.clone()
         result.share = jnp.transpose(self.share, axes)
         if getattr(self, "_is_parameter", False):
             result._is_parameter = True
@@ -149,7 +149,7 @@ class TensorOpsMixin:
         """Permute dimensions according to `dims`."""
         if len(dims) == 1 and isinstance(dims[0], (tuple, list)):
             dims = tuple(dims[0])
-        result = self.shallow_copy()
+        result = self.clone()
         result.share = jnp.transpose(self.share, dims)
         if getattr(self, "_is_parameter", False):
             result._is_parameter = True
@@ -163,7 +163,7 @@ class TensorOpsMixin:
 
     def squeeze(self, dim=None):
         """Remove singleton dimensions."""
-        result = self.shallow_copy()
+        result = self.clone()
         if dim is None:
             result.share = jnp.squeeze(self.share)
         else:
@@ -175,7 +175,7 @@ class TensorOpsMixin:
 
     def unsqueeze(self, dim):
         """Insert a singleton dimension at `dim`."""
-        result = self.shallow_copy()
+        result = self.clone()
         result.share = jnp.expand_dims(self.share, axis=dim)
         return result
 
@@ -188,7 +188,7 @@ class TensorOpsMixin:
         for i in range(self.dim()):
             if target_shape[offset + i] == -1:
                 target_shape[offset + i] = self.shape[i]
-        result = self.shallow_copy()
+        result = self.clone()
         result.share = jnp.broadcast_to(self.share, tuple(target_shape))
         return result
 
@@ -196,25 +196,25 @@ class TensorOpsMixin:
         """Tile `self` along each dimension by `sizes`."""
         if len(sizes) == 1 and isinstance(sizes[0], (tuple, list)):
             sizes = tuple(sizes[0])
-        result = self.shallow_copy()
+        result = self.clone()
         result.share = jnp.tile(self.share, sizes)
         return result
 
     def roll(self, shifts, dims=None):
         """Roll elements along `dims` by `shifts`."""
-        result = self.shallow_copy()
+        result = self.clone()
         result.share = jnp.roll(self.share, shift=shifts, axis=dims)
         return result
 
     def flip(self, dims):
         """Reverse elements along `dims`."""
-        result = self.shallow_copy()
+        result = self.clone()
         result.share = jnp.flip(self.share, axis=dims)
         return result
 
     def narrow(self, dim, start, length):
         """Slice `self` along `dim` from `start` with length `length`."""
-        result = self.shallow_copy()
+        result = self.clone()
         result.share = jax.lax.slice_in_dim(
             self.share, start, start + length, axis=dim
         )
@@ -237,7 +237,7 @@ class TensorOpsMixin:
         arrays = jnp.split(self.share, indices, axis=dim)
         results = []
         for arr in arrays:
-            r = self.shallow_copy()
+            r = self.clone()
             r.share = arr
             results.append(r)
         return tuple(results)
@@ -253,7 +253,7 @@ class TensorOpsMixin:
     def index_select(self, dim, index):
         """Select entries along `dim` at `index`."""
         idx = jnp.asarray(index, dtype=jnp.int64).reshape(-1)
-        result = self.shallow_copy()
+        result = self.clone()
         result.share = jnp.take(self.share, idx, axis=dim)
         return result
 
@@ -266,14 +266,14 @@ class TensorOpsMixin:
             if isinstance(index, Array)
             else jnp.asarray(index, dtype=jnp.int64)
         )
-        result = self.shallow_copy()
+        result = self.clone()
         result.share = jnp.take_along_axis(self.share, idx, axis=dim)
         return result
 
     def take(self, index, dimension=None):
         """Take elements from `self` at `index`."""
         idx = jnp.asarray(index, dtype=jnp.int64)
-        result = self.shallow_copy()
+        result = self.clone()
         if dimension is None or self.dim() == 0:
             result.share = jnp.take(self.share, idx)
         else:
@@ -287,7 +287,7 @@ class TensorOpsMixin:
         assert mode == "constant", (
             f"Padding with mode {mode} is currently unsupported"
         )
-        result = self.shallow_copy()
+        result = self.clone()
         if isinstance(pad[0], (tuple, list)):
             pad_width = list(pad)
         else:
@@ -393,19 +393,19 @@ class TensorOpsMixin:
             x = x.transpose(0, dim)
             return x if keepdim else x.squeeze(dim)
 
-        result = self.shallow_copy()
+        result = self.clone()
         result.share = jnp.sum(self.share, axis=dim, keepdims=keepdim)
         return result
 
     def cumsum(self, dim=0):
         """Compute cumulative sum of `self` along `dim`."""
-        result = self.shallow_copy()
+        result = self.clone()
         result.share = jnp.cumsum(self.share, axis=dim)
         return result
 
     def trace(self):
         """Return the sum along the diagonal of a 2D `Array`."""
-        result = self.shallow_copy()
+        result = self.clone()
         result.share = jnp.trace(self.share)
         return result
 
@@ -506,7 +506,7 @@ class TensorOpsMixin:
         if added_batch:
             summed = jnp.squeeze(summed, 0)
 
-        result = self.shallow_copy()
+        result = self.clone()
         result.share = summed
         pool_size = k[0] * k[1]
         return result.div(pool_size)

@@ -43,8 +43,8 @@ Wavelet look-up tables (`prix.fss.wave`, Wave, PoPETs 2025):
     Accepts per-window table stacks `(K, 2, size)` for range-extended
     evaluations.
 
-Simulated dealer key generation: `_tfp_dcf_key_jit`, `_tfp_wave_key_jit`,
-`_tfp_sigma_tr_key_jit`; preprocessing bytes are accounted through
+Simulated dealer key generation: `_sim_dcf_key_jit`, `_sim_wave_key_jit`,
+`_sim_sigma_tr_key_jit`; preprocessing bytes are accounted through
 `prix.dealer._acct_fss_key`.
 """
 # ruff: noqa: F401
@@ -53,8 +53,8 @@ import prix.communicator as comm
 from prix.fss.comparisons import _b2a_combine_jit
 from prix.fss.comparisons import _ltz_abs_lt_combine_jit
 from prix.fss.comparisons import _radix4_e7_re7_jit
-from prix.fss.comparisons import _tfp_dcf_key_jit
-from prix.fss.comparisons import _tfp_radix4_max_key_jit
+from prix.fss.comparisons import _sim_dcf_key_jit
+from prix.fss.comparisons import _sim_radix4_max_key_jit
 from prix.fss.comparisons import dpf_cw_levels
 from prix.fss.comparisons import dpf_eval_lt_jit
 from prix.fss.comparisons import dpf_gen_jit
@@ -68,7 +68,7 @@ from prix.fss.comparisons import fss_msb_eval_jit
 from prix.fss.comparisons import fss_msb_eval_multi_jit
 from prix.fss.comparisons import fss_relu
 from prix.fss.comparisons import get_fss_nbits
-from prix.fss.embedding import _tfp_dpf_embed_key_jit
+from prix.fss.embedding import _sim_dpf_embed_key_jit
 from prix.fss.embedding import dpf_one_hot_eval_jit
 from prix.fss.embedding import dpf_one_hot_gen_jit
 from prix.fss.embedding import embed_dpf_bits
@@ -122,7 +122,7 @@ from prix.fss.truncation import _ARS_GAP_BITS
 from prix.fss.truncation import SIGMA_ARS_MODES
 from prix.fss.truncation import _sigma_ars_eval_jit
 from prix.fss.truncation import _sigma_tr_eval_jit
-from prix.fss.truncation import _tfp_sigma_tr_key_jit
+from prix.fss.truncation import _sim_sigma_tr_key_jit
 from prix.fss.truncation import dcf_eval_arith_jit
 from prix.fss.truncation import dcf_gen_arith_jit
 from prix.fss.truncation import sigma_ars_floor_trunc
@@ -131,8 +131,8 @@ from prix.fss.truncation import sigma_tr_trunc
 from prix.fss.wave import _lut_chunk
 from prix.fss.wave import _lut_final_shift
 from prix.fss.wave import _map_chunks
-from prix.fss.wave import _tfp_gated_wave_key_jit
-from prix.fss.wave import _tfp_wave_key_jit
+from prix.fss.wave import _sim_gated_wave_key_jit
+from prix.fss.wave import _sim_wave_key_jit
 from prix.fss.wave import _unpack_gated_wave_key
 from prix.fss.wave import _wave_bior_r1_jit
 from prix.fss.wave import _wave_bior_r2_jit

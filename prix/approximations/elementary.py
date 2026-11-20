@@ -56,7 +56,7 @@ def norm_prescale(x, bits):
     shift = b + extra
     if shift <= 0:
         return x
-    y = x.egk_trunc_pr(62, shift)
+    y = x.trunc_pr(62, shift)
     if extra > 0:
         y.precision = f
     return y
@@ -83,11 +83,7 @@ def _nexp_lut(self, method):
             # LUT indices), so that is enough.
             x = fss.sigma_tr_trunc(self, step_bits)
         else:
-            x = (
-                self.egk_trunc_pr(62, step_bits)
-                if step_bits > 0
-                else self.clone()
-            )
+            x = self.trunc_pr(62, step_bits) if step_bits > 0 else self.clone()
         d = self < 16
         c = d * x + (1 - d) * (float(size * size - 1) / float(precision))
         if comm.fss_active(cfg.encoder.lut_indexing == "sigma"):
@@ -236,13 +232,13 @@ def exp(self):
             precision=terms.precision,
             device=terms.device,
         )
-        both = self.shallow_copy()
+        both = self.clone()
         both.share = jnp.sum(
             jnp.expand_dims(terms.share, axis=0) * coeffs_enc, axis=1
         )
         both.precision = terms.precision
         if both.precision > 0:
-            both = both.egk_trunc_pr(62, both.precision)
+            both = both.trunc_pr(62, both.precision)
         c0_bcast = jnp.reshape(
             jnp.asarray([pos_c0, neg_c0], dtype=jnp.float32),
             (2,) + (1,) * self.dim(),
@@ -862,11 +858,11 @@ def polynomial(self, coeffs, func="mul"):
             precision=terms.precision,
             device=terms.device,
         )
-        res = self.shallow_copy()
+        res = self.clone()
         res.share = jnp.sum(terms.share * coeffs_enc, axis=0)
         res.precision = terms.precision
         if res.precision > 0:
-            res = res.egk_trunc_pr(62, res.precision)
+            res = res.trunc_pr(62, res.precision)
         return res
 
     for _ in range(terms.dim() - 1):

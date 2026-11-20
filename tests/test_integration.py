@@ -289,13 +289,13 @@ def _int_div_party():
     )  # the attribute `prix.array` is the constructor
 
     calls = []
-    orig = pa._egk_trunc_pr_impl
+    orig = pa._trunc_pr_impl
 
     def counting(x, bits, m):
         calls.append(int(m))
         return orig(x, bits, m)
 
-    pa._egk_trunc_pr_impl = counting
+    pa._trunc_pr_impl = counting
     rng = np.random.default_rng(5)
     xa = rng.normal(scale=40, size=(4, 96))
     x = prix.array(xa, src=0)
@@ -310,12 +310,12 @@ def _int_div_party():
         "div_arr": np.abs(np.asarray(x.div(d).reconstruct()) - xa / d).max(),
     }
     res["truncs"] = len(calls)
-    pa._egk_trunc_pr_impl = orig
+    pa._trunc_pr_impl = orig
     # Built-in truncation-outcome hooks (no monkeypatching by the study driver).
     ringprobe.enable(True)
     ringprobe.reset()
     x.div(16)
-    x.egk_trunc_pr(62, 4)
+    x.trunc_pr(62, 4)
     ringprobe.enable(False)
     res["sites"] = sorted(ringprobe.trunc_outcomes())
     return res

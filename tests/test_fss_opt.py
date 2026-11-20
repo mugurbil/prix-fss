@@ -577,7 +577,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             r2_before = _csz(wave._wave_bior_r2_jit)
             dpf_gen_before = _csz(cmp_mod._dpf_gen_xla_jit)
             dcf_gen_before = _csz(trunc._dcf_gen_arith_xla_jit)
-            gw_prep_before = _csz(wave._tfp_gated_wave_prep_jit)
+            gw_prep_before = _csz(wave._sim_gated_wave_prep_jit)
             msb3_before = _csz(cmp_mod.fss_msb_eval_3way_jit)
             dpf_lt_before = _csz(cmp_mod.dpf_eval_lt_jit)
             dmpf_before = _csz(fusefss_mod.dmpf_eval_jit)
@@ -706,7 +706,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                     (47, 6, (20, 8, 0)),
                     (32, 4, (14, 6, 0)),
                 ]:
-                    wave._tfp_gated_wave_key_jit(
+                    wave._sim_gated_wave_key_jit(
                         c0_u,
                         c0_u,
                         c0_u,
@@ -723,7 +723,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                         2,
                     )
                 for jt, jd in ((6, 20), (4, 12)):
-                    wave._tfp_wave_key_jit(
+                    wave._sim_wave_key_jit(
                         c0_u,
                         c0_u,
                         c0_u,
@@ -738,7 +738,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                         2,
                     )
                 for jt, jd in ((6, 12), (4, 0)):
-                    wave._tfp_wave_key_jit(
+                    wave._sim_wave_key_jit(
                         c0_u,
                         c0_u,
                         c0_u,
@@ -753,7 +753,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                         2,
                     )
                 for jd in (20, 14, 8):
-                    trunc._tfp_sigma_tr_key_jit(
+                    trunc._sim_sigma_tr_key_jit(
                         c0_u,
                         c0_u,
                         c0_u,
@@ -767,7 +767,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                         True,
                     )
                 for nb in (47, 32):
-                    cmp_mod._tfp_dcf_key_jit(
+                    cmp_mod._sim_dcf_key_jit(
                         c0_u,
                         c0_u,
                         c0_u,
@@ -787,7 +787,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                 _csz(trunc._dcf_gen_arith_xla_jit) - dcf_gen_before, 1
             )
             self.assertEqual(
-                _csz(wave._tfp_gated_wave_prep_jit) - gw_prep_before, 1
+                _csz(wave._sim_gated_wave_prep_jit) - gw_prep_before, 1
             )
 
             dmpf_p = 3
@@ -1307,7 +1307,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                 c_gl = np.uint64(17)
                 c_p0 = np.uint64(31)
                 c_p1 = np.uint64(53)
-                gw0 = wave._tfp_gated_wave_key_jit(
+                gw0 = wave._sim_gated_wave_key_jit(
                     c_gl,
                     c_p0,
                     c_p1,
@@ -1323,7 +1323,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                     True,
                     2,
                 )
-                gw1 = wave._tfp_gated_wave_key_jit(
+                gw1 = wave._sim_gated_wave_key_jit(
                     c_gl,
                     c_p1,
                     c_p0,

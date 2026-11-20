@@ -172,7 +172,7 @@ def _neg_bwd(ctx, g):
     return [(ctx.args[0], -g)]
 
 
-@rule("clone", "copy", "shallow_copy")
+@rule("clone")
 def _identity_bwd(ctx, g):
     return [(ctx.args[0], g)]
 
@@ -215,13 +215,13 @@ def _square_bwd(ctx, g):
     return [(x, (g * x) * 2)]
 
 
-@rule("egk_trunc_pr")
-def _egk_bwd(ctx, g):  # x / 2^m
+@rule("trunc_pr")
+def _trunc_pr_bwd(ctx, g):  # x / 2^m
     x, m = (
         ctx.args[0],
         int(ctx.args[2] if len(ctx.args) > 2 else ctx.kwargs["m"]),
     )
-    return [(x, g.egk_trunc_pr(62, m))]
+    return [(x, g.trunc_pr(62, m))]
 
 
 def _swap_last(a):
@@ -782,7 +782,7 @@ def _unfold2d(x, kernel_size, stride=1, padding=0, dilation=1, pad_value=0.0):
         share, [(0, 0), (0, 0), (p[0], p[0]), (p[1], p[1])], constant_values=pv
     )
     R, C, oh, ow = _unfold_index(share.shape[-2], share.shape[-1], k, s, p, d)
-    out = x.shallow_copy()
+    out = x.clone()
     out.share = xp[:, :, R, C]
     if x.requires_grad and _grad_on():
         from prix import autograd

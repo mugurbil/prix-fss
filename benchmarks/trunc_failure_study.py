@@ -14,7 +14,7 @@ Every truncation is instrumented with the empirical detector
 `prix.ringprobe.record_trunc_outcome` (built into prix at every truncation
 site; active only when the ring probe is enabled):
 
-  trunc_egk        [EGK+20] TruncPr with l = 62 (`prix.protocols._egk_trunc_pr`
+  trunc_egk        [EGK+20] TruncPr with l = 62 (`prix.protocols._trunc_pr`
                    and the pipelined `prix.pipeline` path): every product,
                    every `.div(int)` (a power of two directly, any other d
                    after multiplying by round(2^k / d)) and the secure final
@@ -210,14 +210,14 @@ def install_hooks():
     """Verify that built-in truncation-outcome hooks are present in `prix`.
 
     `ringprobe.record_trunc_outcome` is built into
-    `prix.protocols._egk_trunc_pr` (which `Array.div_` and the Wave bior final
+    `prix.protocols._trunc_pr` (which `Array.div_` and the Wave bior final
     shift call) and `prix.pipeline._finalize_trunc_and_bias`; nothing is
     monkeypatched. Kept for callers.
     """
     import importlib
 
     pa = importlib.import_module("prix.array")
-    assert hasattr(pa, "_egk_trunc_pr_impl"), (
+    assert hasattr(pa, "_trunc_pr_impl"), (
         "this prix has no built-in truncation hooks"
     )
 
@@ -334,7 +334,7 @@ def stress_worker(args):
         shares(_stress_values(rng, e, n_per)).div_(STRESS_DIV_D)
     for e in STRESS_EGK_E:  # TruncPr / SIGMA ARS (whichever the preset selects)
         _set_suffix(f"@e{e}")
-        shares(_stress_values(rng, e, n_per)).egk_trunc_pr(62, F_BITS)
+        shares(_stress_values(rng, e, n_per)).trunc_pr(62, F_BITS)
     _set_suffix("")
     return _finish({}, variant, title, {"stress": True, "n_per_bucket": n_per})
 

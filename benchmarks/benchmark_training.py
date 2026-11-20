@@ -642,7 +642,7 @@ def _prix_party(args):
                 jax.block_until_ready(loss.share)
                 with prix.no_grad():
                     acc_box["acc"] = (
-                        loss.copy()
+                        loss.clone()
                         if acc_box["acc"] is None
                         else acc_box["acc"] + loss
                     )

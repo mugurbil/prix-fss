@@ -512,24 +512,24 @@ def _secure_int_div(x, y):
     if d.ndim == 0 and int(d) & (int(d) - 1) == 0:
         m = int(d).bit_length() - 1
         if m > 0:
-            res = res.egk_trunc_pr(62, m)
+            res = res.trunc_pr(62, m)
     else:
         f = int(cfg.encoder.precision_bits)
         if res.precision > f:
-            res = res.egk_trunc_pr(62, res.precision - f)
+            res = res.trunc_pr(62, res.precision - f)
             res.precision = f
         k = f + 4 + int(np.ceil(np.log2(float(d.max()))))
         r = np.round(np.ldexp(1.0, k) / d.astype(np.float64)).astype(np.int64)
         res.share = res.share * jnp.asarray(r, dtype=DATATYPE)
-        res = res.egk_trunc_pr(62, k)
+        res = res.trunc_pr(62, k)
     if np.any(neg):
         res.share = jnp.where(jnp.asarray(neg), -res.share, res.share)
     return res
 
 
-def _egk_trunc_pr(x, ring_bits, m, impl_fn=None):
+def _trunc_pr(x, ring_bits, m, impl_fn=None):
     """Apply interactive 1-round truncation by `m` bits."""
-    fn = _egk_trunc_pr_impl if impl_fn is None else impl_fn
+    fn = _trunc_pr_impl if impl_fn is None else impl_fn
     y = fn(x, ring_bits, m)
     if ringprobe.ENABLED:
         sig = (
@@ -547,7 +547,7 @@ def _egk_trunc_pr(x, ring_bits, m, impl_fn=None):
     return y
 
 
-def _egk_trunc_pr_impl(x, ring_bits, m):
+def _trunc_pr_impl(x, ring_bits, m):
     from prix.array import Array
 
     trunc_mode = cfg.encoder.truncation
@@ -584,14 +584,14 @@ def _egk_trunc_pr_impl(x, ring_bits, m):
     return Array.from_shares(y_share, precision=x.precision, device=x.device)
 
 
-def _egk_trunc_pr_batch(items, ring_bits=62):
+def _trunc_pr_batch(items, ring_bits=62):
     """Truncate `(x, m)` pairs together in a single communication round."""
     from prix.array import Array
     from prix.array import Ptype
 
     if len(items) == 1:
         x0, m0 = items[0]
-        return (_egk_trunc_pr(x0, ring_bits, m0),)
+        return (_trunc_pr(x0, ring_bits, m0),)
 
     trunc_mode = cfg.encoder.truncation
     use_sigma_ars = comm.fss_active(
@@ -949,7 +949,7 @@ def _evaluate_bior_lut(x, luts, scale, bias):
             result.precision = f + s_out
         else:
             lut = dlut * scaling + (2**bias) * lut0
-            result = lut.egk_trunc_pr(62, bias)
+            result = lut.trunc_pr(62, bias)
             result = result.reshape(shape)
             result.precision = x.precision
     return result
@@ -1000,7 +1000,7 @@ def _unscale_embed_indices(x, use_fss: bool):
         from prix import fss
 
         return fss.sigma_tr_trunc(x, p)
-    unscaled = x.egk_trunc_pr(62, p)
+    unscaled = x.trunc_pr(62, p)
     unscaled.precision = 0
     return unscaled
 

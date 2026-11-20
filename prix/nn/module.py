@@ -1994,7 +1994,7 @@ def _warn_revealed():
 def _scatter_rows(rows, idx, n):
     """Places `rows` `(len(idx), d)` at `idx` of an `(n, d)` zero matrix."""
     if _is_private(rows):
-        out = rows.shallow_copy()
+        out = rows.clone()
         out.share = (
             jnp.zeros((n,) + rows.share.shape[1:], rows.share.dtype)
             .at[jnp.asarray(idx)]

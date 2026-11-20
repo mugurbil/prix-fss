@@ -414,7 +414,7 @@ def _ltz_abs_lt_combine_jit(
     static_argnames=("shape", "mode", "lanes"),
     eager_aes=False,  # fused PRG prep; AES C kernels run via pure_callback
 )
-def _tfp_dcf_prep_jit(
+def _sim_dcf_prep_jit(
     c_glob,
     c0,
     c1,
@@ -427,7 +427,7 @@ def _tfp_dcf_prep_jit(
     is_rank0: bool,
     lanes: int = 1,
 ):
-    """Generates masks, PRZS shares, and DPF inputs in TFP."""
+    """Generates masks, PRZS shares, and DPF inputs in SimulatedDealer."""
     k_glob, k_przs = _dcf_mask_rows(mode, lanes)
     n = int(np.prod(shape)) if len(shape) > 0 else 1
     glob_raw = _prg_raw(s_glob, c_glob, (k_glob, n))
@@ -528,7 +528,7 @@ def _dcf_mask_shares(glob_raw, p0, p1, shape, nbits_i32, mode, is_rank0, lanes):
     return alpha, k0, k1, r_in_sh, s_init, msb_r_sh, rA_sh, rB_sh, w_sh, neg_r_u
 
 
-def _tfp_dcf_key_impl(
+def _sim_dcf_key_impl(
     c_glob,
     c0,
     c1,
@@ -543,7 +543,7 @@ def _tfp_dcf_key_impl(
     early_term: bool = True,
 ):
     nbits_i = int(nbits)
-    res = _tfp_dcf_prep_jit(
+    res = _sim_dcf_prep_jit(
         c_glob,
         c0,
         c1,
@@ -563,8 +563,8 @@ def _tfp_dcf_key_impl(
     return r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh
 
 
-_tfp_dcf_key_aes_jit = _fss_jit(
-    _tfp_dcf_key_impl,
+_sim_dcf_key_aes_jit = _fss_jit(
+    _sim_dcf_key_impl,
     static_argnames=(
         "shape",
         "nbits",
@@ -576,7 +576,7 @@ _tfp_dcf_key_aes_jit = _fss_jit(
 )
 
 
-def _tfp_dcf_key_jit(
+def _sim_dcf_key_jit(
     c_glob,
     c0,
     c1,
@@ -590,9 +590,9 @@ def _tfp_dcf_key_jit(
     lanes: int = 1,
     early_term: bool = True,
 ):
-    """Generates correlated FSS/DCF keys and B2A/DReLU masks in TFP."""
+    """Generates FSS/DCF keys and B2A/DReLU masks in SimulatedDealer."""
     if _use_aes_fss():
-        return _tfp_dcf_key_aes_jit(
+        return _sim_dcf_key_aes_jit(
             c_glob,
             c0,
             c1,
@@ -606,7 +606,7 @@ def _tfp_dcf_key_jit(
             lanes,
             early_term,
         )
-    return _tfp_dcf_key_impl(
+    return _sim_dcf_key_impl(
         c_glob,
         c0,
         c1,
@@ -979,7 +979,7 @@ def _radix4_e7_re7_jit(rB_flat_i64, r_in_3n):
 
 
 @functools.partial(jax.jit, static_argnames=("shape", "lanes"))
-def _tfp_radix4_prep_jit(
+def _sim_radix4_prep_jit(
     c_glob,
     c0,
     c1,
@@ -1059,7 +1059,7 @@ def _tfp_radix4_prep_jit(
     return alpha, k0_0, k1_0, r_in_sh, s_init, msb_r_sh, rB_sh, e7_sh, re7_sh
 
 
-def _tfp_radix4_max_key_impl(
+def _sim_radix4_max_key_impl(
     c_glob,
     c0,
     c1,
@@ -1074,7 +1074,7 @@ def _tfp_radix4_max_key_impl(
 ):
     nbits_i = int(nbits)
     alpha, k0_0, k1_0, r_in_sh, s_init, msb_r_sh, rB_sh, e7_sh, re7_sh = (
-        _tfp_radix4_prep_jit(
+        _sim_radix4_prep_jit(
             c_glob,
             c0,
             c1,
@@ -1091,14 +1091,14 @@ def _tfp_radix4_max_key_impl(
     return r_in_sh, s_init, cw_all, msb_r_sh, rB_sh, e7_sh, re7_sh
 
 
-_tfp_radix4_max_key_aes_jit = _fss_jit(
-    _tfp_radix4_max_key_impl,
+_sim_radix4_max_key_aes_jit = _fss_jit(
+    _sim_radix4_max_key_impl,
     static_argnames=("shape", "nbits", "lanes", "early_term"),
     eager_aes=False,
 )
 
 
-def _tfp_radix4_max_key_jit(
+def _sim_radix4_max_key_jit(
     c_glob,
     c0,
     c1,
@@ -1111,9 +1111,9 @@ def _tfp_radix4_max_key_jit(
     lanes: int = 1,
     early_term: bool = True,
 ):
-    """Generate correlated 4-way FSS max keys in TFP (`SimulatedDealer`)."""
+    """Generate correlated 4-way FSS max keys in SimulatedDealer."""
     if _use_aes_fss():
-        return _tfp_radix4_max_key_aes_jit(
+        return _sim_radix4_max_key_aes_jit(
             c_glob,
             c0,
             c1,
@@ -1126,7 +1126,7 @@ def _tfp_radix4_max_key_jit(
             lanes,
             early_term,
         )
-    return _tfp_radix4_max_key_impl(
+    return _sim_radix4_max_key_impl(
         c_glob,
         c0,
         c1,

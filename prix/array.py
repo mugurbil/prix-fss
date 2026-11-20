@@ -36,7 +36,6 @@ from prix.protocols import _beaver_protocol
 from prix.protocols import _div_scalar_jit
 from prix.protocols import _egk_post_reveal  # noqa: F401
 from prix.protocols import _egk_pre_reveal  # noqa: F401
-from prix.protocols import _egk_trunc_pr_impl
 from prix.protocols import _evaluate_bior_lut
 from prix.protocols import _evaluate_embed
 from prix.protocols import _evaluate_lut
@@ -48,6 +47,7 @@ from prix.protocols import _rsub_scalar_jit
 from prix.protocols import _secure_int_div
 from prix.protocols import _square
 from prix.protocols import _sub_jit
+from prix.protocols import _trunc_pr_impl
 from prix.protocols import _w_src_kw  # noqa: F401
 from prix.protocols import masked_weights_active  # noqa: F401
 from prix.random import _przs_jit
@@ -60,9 +60,9 @@ from prix.tensor_ops import TensorOpsMixin
 SENTINEL = -1
 
 
-def _egk_trunc_pr(x, ring_bits, m):
+def _trunc_pr(x, ring_bits, m):
     """Apply interactive 1-round truncation by `m` bits."""
-    return protocols._egk_trunc_pr(x, ring_bits, m, impl_fn=_egk_trunc_pr_impl)
+    return protocols._trunc_pr(x, ring_bits, m, impl_fn=_trunc_pr_impl)
 
 
 _GEMM_OPS = ("matmul", "conv1d", "conv2d")
@@ -372,7 +372,7 @@ class Array(TensorOpsMixin):
     def data(self, value):
         self.share = jnp.asarray(value, dtype=DATATYPE)
 
-    def copy(self):
+    def clone(self):
         """Return a shallow copy of this `Array`."""
         result = Array(
             src=SENTINEL,
@@ -382,14 +382,6 @@ class Array(TensorOpsMixin):
         )
         result.share = self.share
         return result
-
-    def clone(self):
-        """Return a copy of this `Array`."""
-        return self.copy()
-
-    def shallow_copy(self):
-        """Return a shallow copy of this `Array`."""
-        return self.copy()
 
     def copy_(self, other):
         """Copy share and metadata from `other` into `self` in-place."""
@@ -621,7 +613,7 @@ class Array(TensorOpsMixin):
                         result.precision >= y_arg.precision
                         and result.precision > f
                     ):
-                        reduced = result.egk_trunc_pr(62, result.precision - f)
+                        reduced = result.trunc_pr(62, result.precision - f)
                         result.share, result.precision = reduced.share, f
                     if (
                         not allow_double_defer
@@ -631,7 +623,7 @@ class Array(TensorOpsMixin):
                         y_arg.precision > f
                         and result.precision + y_arg.precision > max_prod_bits
                     ):
-                        y_arg = y_arg.egk_trunc_pr(62, y_arg.precision - f)
+                        y_arg = y_arg.trunc_pr(62, y_arg.precision - f)
                         y_arg.precision = f
                 beaver_out = _beaver_protocol(
                     op,
@@ -650,7 +642,7 @@ class Array(TensorOpsMixin):
                     result.precision = result.precision + enc_prec
                     return result
                 if self.precision > 0:
-                    out = result.egk_trunc_pr(62, result.precision)
+                    out = result.trunc_pr(62, result.precision)
                     result.share = out.share
                     result.precision = min(
                         result.precision, cfg.encoder.precision_bits
@@ -669,13 +661,13 @@ class Array(TensorOpsMixin):
                     if max(result.precision, y_arg.precision) > f:
                         # Deferred-shift operand: product at p_x + p_y, one
                         # truncation back to f.
-                        out = result.egk_trunc_pr(
+                        out = result.trunc_pr(
                             62, result.precision + y_arg.precision - f
                         )
                         result.share = out.share
                         result.precision = f
                         return result
-                    out = result.egk_trunc_pr(62, result.precision)
+                    out = result.trunc_pr(62, result.precision)
                     result.share = out.share
                     return result
                 elif y_arg.precision > 0:
@@ -781,13 +773,13 @@ class Array(TensorOpsMixin):
                 result.precision > f and y_arg.precision > f
             ) or result.precision + y_arg.precision > 52:
                 if result.precision >= y_arg.precision and result.precision > f:
-                    reduced = result.egk_trunc_pr(62, result.precision - f)
+                    reduced = result.trunc_pr(62, result.precision - f)
                     result.share, result.precision = reduced.share, f
                 if y_arg.precision > f and (
                     result.precision > f
                     or result.precision + y_arg.precision > 52
                 ):
-                    y_arg = y_arg.egk_trunc_pr(62, y_arg.precision - f)
+                    y_arg = y_arg.trunc_pr(62, y_arg.precision - f)
                     y_arg.precision = f
             p_prod = result.precision + y_arg.precision
             shift = (p_prod - f) - k_pow
@@ -800,7 +792,7 @@ class Array(TensorOpsMixin):
                 -beaver_out.share if scale < 0.0 else beaver_out.share
             )
             if shift > 0:
-                out = result.egk_trunc_pr(62, shift)
+                out = result.trunc_pr(62, shift)
                 result.share = out.share
             elif shift < 0:
                 result.share = result.share * jnp.int64(1 << (-shift))
@@ -819,23 +811,23 @@ class Array(TensorOpsMixin):
         ):
             m_int = int(round(math.copysign(m_mant, scale) * (1 << f)))
             result.share = result.share * jnp.int64(m_int)
-            reduced = result.egk_trunc_pr(62, result.precision)
+            reduced = result.trunc_pr(62, result.precision)
             result.share, result.precision = reduced.share, f
             if y_arg.precision > f and result.precision + y_arg.precision > 52:
-                y_arg = y_arg.egk_trunc_pr(62, y_arg.precision - f)
+                y_arg = y_arg.trunc_pr(62, y_arg.precision - f)
                 y_arg.precision = f
             shift = (result.precision + y_arg.precision - f) - exp2
             if not (0 < shift < 62):
                 return self._arithmetic_function(y, "matmul") * scale
             beaver_out = _beaver_protocol("matmul", result, y_arg)
             result.share = beaver_out.share
-            out = result.egk_trunc_pr(62, shift)
+            out = result.trunc_pr(62, shift)
             result.share, result.precision = out.share, f
             return result
 
         if needs_pre:
             if result.precision >= y_arg.precision and result.precision > f:
-                reduced = result.egk_trunc_pr(62, result.precision - f)
+                reduced = result.trunc_pr(62, result.precision - f)
                 result.share, result.precision = reduced.share, f
             if y_arg.precision > f and (
                 result.precision > f or result.precision + y_arg.precision > 52
@@ -844,13 +836,13 @@ class Array(TensorOpsMixin):
                     m_int = int(round(math.copysign(m_mant, scale) * (1 << f)))
                     y_scaled = y_arg.clone()
                     y_scaled.share = y_scaled.share * jnp.int64(m_int)
-                    y_arg = y_scaled.egk_trunc_pr(62, y_arg.precision)
+                    y_arg = y_scaled.trunc_pr(62, y_arg.precision)
                     y_arg.precision = f
                     shift = (result.precision + y_arg.precision - f) - exp2
                     if 0 < shift < 62:
                         beaver_out = _beaver_protocol("matmul", result, y_arg)
                         result.share = beaver_out.share
-                        out = result.egk_trunc_pr(62, shift)
+                        out = result.trunc_pr(62, shift)
                         result.share, result.precision = out.share, f
                         return result
                 return self._arithmetic_function(y, "matmul") * scale
@@ -869,7 +861,7 @@ class Array(TensorOpsMixin):
             return self._arithmetic_function(y, "matmul") * scale
         beaver_out = _beaver_protocol("matmul", result, y_arg)
         result.share = beaver_out.share * jnp.int64(m_int)
-        out = result.egk_trunc_pr(62, shift)
+        out = result.trunc_pr(62, shift)
         result.share, result.precision = out.share, f
         return result
 
@@ -907,7 +899,7 @@ class Array(TensorOpsMixin):
             result.precision = result.precision + enc_prec
             return result
         if self.precision > 0:
-            out = result.egk_trunc_pr(62, result.precision)
+            out = result.trunc_pr(62, result.precision)
             if deferred:
                 out.precision = f
             return out
@@ -981,17 +973,17 @@ class Array(TensorOpsMixin):
         _, remainder = self.divmod(y)
         return remainder
 
-    def egk_trunc_pr(self, ring_bits, m):
-        """Apply [EGK+20] TruncPr protocol by `m` bits."""
+    def trunc_pr(self, ring_bits, m):
+        """Truncate shares by `m` bits via the configured protocol."""
         if m == 0:
             return self.clone()
         result = self.clone()
-        result.share = _egk_trunc_pr(result, ring_bits, m).share
+        result.share = _trunc_pr(result, ring_bits, m).share
         return result
 
-    def egk_truncmod_pr(self, ring_bits, m):
-        """Apply [EGK+20] TruncModPr protocol by `m` bits."""
-        divisor = self.egk_trunc_pr(ring_bits, m)
+    def truncmod_pr(self, ring_bits, m):
+        """Return `(floor_approx, remainder)` for `m`-bit truncation."""
+        divisor = self.trunc_pr(ring_bits, m)
         with IgnoreEncodings([self, divisor]):
             remainder = self - divisor * (2**m)
         return divisor, remainder
@@ -1009,15 +1001,15 @@ class Array(TensorOpsMixin):
         """Square `self` elementwise in-place."""
         f = int(cfg.encoder.precision_bits)
         if self.precision > f and 2 * self.precision > 48:
-            reduced = self.egk_trunc_pr(62, self.precision - f)
+            reduced = self.trunc_pr(62, self.precision - f)
             self.share, self.precision = reduced.share, f
         sq = _square(self)
         if self.precision > 0:
             if self.precision > f:
-                sq = sq.egk_trunc_pr(62, 2 * self.precision - f)
+                sq = sq.trunc_pr(62, 2 * self.precision - f)
                 self.precision = f
             else:
-                sq = sq.egk_trunc_pr(62, self.precision)
+                sq = sq.trunc_pr(62, self.precision)
         self.share = sq.share
         return self
 
@@ -1178,7 +1170,7 @@ def _to_base_precision(x):
         and x.precision > int(cfg.encoder.precision_bits)
     ):
         f = int(cfg.encoder.precision_bits)
-        y = x.egk_trunc_pr(62, x.precision - f)
+        y = x.trunc_pr(62, x.precision - f)
         y.precision = f
         return y
     return x

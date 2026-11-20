@@ -560,7 +560,7 @@ class SimulatedDealer(Dealer):
         Supports `mode` in ('ltz', 'relu', 'ltz_abs_lt', 'multi_<M>').
         """
         import prix
-        from prix.fss import _tfp_dcf_key_jit
+        from prix.fss import _sim_dcf_key_jit
         from prix.fss import dpf_cw_levels
         from prix.fss import fss_prg_lanes
 
@@ -605,7 +605,7 @@ class SimulatedDealer(Dealer):
 
         s0, c0 = g0.next_offset(k_przs * n)
         s1, c1 = g1.next_offset(k_przs * n)
-        outs = _tfp_dcf_key_jit(
+        outs = _sim_dcf_key_jit(
             c_glob,
             c0,
             c1,
@@ -623,7 +623,7 @@ class SimulatedDealer(Dealer):
     def generate_radix4_max_key(self, size, nbits=63, device=None):
         """Generate correlated 4-way FSS max keys and one-hot mask tables."""
         import prix
-        from prix.fss import _tfp_radix4_max_key_jit
+        from prix.fss import _sim_radix4_max_key_jit
         from prix.fss import dpf_cw_levels
         from prix.fss import fss_prg_lanes
 
@@ -642,7 +642,7 @@ class SimulatedDealer(Dealer):
         s_glob, c_glob = g_glob.next_offset((9 + 12 * lanes) * n)
         s0, c0 = g0.next_offset(57 * n)
         s1, c1 = g1.next_offset(57 * n)
-        outs = _tfp_radix4_max_key_jit(
+        outs = _sim_radix4_max_key_jit(
             c_glob,
             c0,
             c1,
@@ -665,7 +665,7 @@ class SimulatedDealer(Dealer):
         SIGMA's arithmetic right shift with input gap (`fss.sigma_ars_trunc`).
         """
         import prix
-        from prix.fss import _tfp_sigma_tr_key_jit
+        from prix.fss import _sim_sigma_tr_key_jit
 
         if device is None:
             device = self.device
@@ -682,7 +682,7 @@ class SimulatedDealer(Dealer):
         _acct_fss_key(
             n, dcf_levels=int(j_depth), ring_elems=k
         )  # j-level arithmetic DCF + (r, r_hi[, msb_r]) shares
-        outs = _tfp_sigma_tr_key_jit(
+        outs = _sim_sigma_tr_key_jit(
             c_glob,
             c0,
             c1,
@@ -900,7 +900,7 @@ class SimulatedDealer(Dealer):
           U*(A*X - B)).
         """
         import prix
-        from prix.fss import _tfp_wave_key_jit
+        from prix.fss import _sim_wave_key_jit
 
         if device is None:
             device = self.device
@@ -929,7 +929,7 @@ class SimulatedDealer(Dealer):
                 dcf_levels=int(j_depth),
                 ring_elems=10,
             )
-        outs = _tfp_wave_key_jit(
+        outs = _sim_wave_key_jit(
             c_glob,
             c0,
             c1,
@@ -1000,7 +1000,7 @@ class SimulatedDealer(Dealer):
     ):
         """Generate correlated comparison and Wave FSS keys sharing one mask."""
         import prix
-        from prix.fss import _tfp_gated_wave_key_jit
+        from prix.fss import _sim_gated_wave_key_jit
         from prix.fss import dpf_cw_levels
         from prix.fss import fss_prg_lanes
 
@@ -1071,7 +1071,7 @@ class SimulatedDealer(Dealer):
         s0, c0 = g0.next_offset(total_przs * n)
         s1, c1 = g1.next_offset(total_przs * n)
 
-        outs = _tfp_gated_wave_key_jit(
+        outs = _sim_gated_wave_key_jit(
             c_glob,
             c0,
             c1,
@@ -1090,9 +1090,9 @@ class SimulatedDealer(Dealer):
         return _place_tuple(outs, shape, device=device)
 
     def generate_dpf_embed_key(self, size, J, device=None):
-        """Generate `J`-level arithmetic DPF embedding keys in TFP."""
+        """Generate arithmetic DPF embedding keys in SimulatedDealer."""
         import prix
-        from prix.fss import _tfp_dpf_embed_key_jit
+        from prix.fss import _sim_dpf_embed_key_jit
 
         if device is None:
             device = self.device
@@ -1107,7 +1107,7 @@ class SimulatedDealer(Dealer):
         s0, c0 = g0.next_offset(n)
         s1, c1 = g1.next_offset(n)
         _acct_fss_key(n, dpf_levels=j_i, ring_elems=2)
-        outs = _tfp_dpf_embed_key_jit(
+        outs = _sim_dpf_embed_key_jit(
             c_glob, c0, c1, s_glob, s0, s1, shape, j_i, is_rank0
         )
         return _place_tuple(outs, shape, device=device)

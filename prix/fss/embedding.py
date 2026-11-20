@@ -145,7 +145,7 @@ def dpf_one_hot_eval_jit(
 
 
 @_fss_jit(static_argnames=("shape",), eager_aes=False)
-def _tfp_dpf_embed_prep_jit(
+def _sim_dpf_embed_prep_jit(
     c_glob,
     c0,
     c1,
@@ -156,7 +156,7 @@ def _tfp_dpf_embed_prep_jit(
     J_i32,
     is_rank0: bool,
 ):
-    """Generates DPF embedding mask shares and root seeds in TFP."""
+    """Generates DPF embedding mask shares and root seeds in SimulatedDealer."""
     n = int(np.prod(shape)) if len(shape) > 0 else 1
     j_u = jnp.asarray(J_i32, dtype=jnp.uint64)
     sh = jnp.minimum(j_u, jnp.uint64(63))
@@ -176,30 +176,30 @@ def _tfp_dpf_embed_prep_jit(
     return alpha, k0_dpf, k1_dpf, r_sh, s_dpf
 
 
-def _tfp_dpf_embed_key_impl(
+def _sim_dpf_embed_key_impl(
     c_glob, c0, c1, s_glob, s0, s1, shape, J: int, is_rank0: bool
 ):
     J_i = int(J)
-    alpha, k0_dpf, k1_dpf, r_sh, s_dpf = _tfp_dpf_embed_prep_jit(
+    alpha, k0_dpf, k1_dpf, r_sh, s_dpf = _sim_dpf_embed_prep_jit(
         c_glob, c0, c1, s_glob, s0, s1, shape, np.int32(J_i), is_rank0
     )
     cw_dpf, g_cw = dpf_one_hot_gen_jit(alpha, k0_dpf, k1_dpf, J_i)
     return r_sh, s_dpf, cw_dpf, g_cw
 
 
-_tfp_dpf_embed_key_aes_jit = _fss_jit(
-    _tfp_dpf_embed_key_impl, static_argnames=("shape", "J"), eager_aes=False
+_sim_dpf_embed_key_aes_jit = _fss_jit(
+    _sim_dpf_embed_key_impl, static_argnames=("shape", "J"), eager_aes=False
 )
 
 
-def _tfp_dpf_embed_key_jit(
+def _sim_dpf_embed_key_jit(
     c_glob, c0, c1, s_glob, s0, s1, shape, J: int, is_rank0: bool
 ):
     """Generates `J`-level DPF embedding keys `(r_sh, s_dpf, cw_dpf, g_cw)`."""
     fn = (
-        _tfp_dpf_embed_key_aes_jit
+        _sim_dpf_embed_key_aes_jit
         if _use_aes_fss()
-        else _tfp_dpf_embed_key_impl
+        else _sim_dpf_embed_key_impl
     )
     return fn(c_glob, c0, c1, s_glob, s0, s1, shape, int(J), is_rank0)
 

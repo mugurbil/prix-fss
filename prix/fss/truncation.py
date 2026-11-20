@@ -272,7 +272,7 @@ def dcf_eval_arith_jit(
     static_argnames=("shape", "lanes", "with_msb"),
     eager_aes=False,
 )
-def _tfp_sigma_tr_prep_jit(
+def _sim_sigma_tr_prep_jit(
     c_glob,
     c0,
     c1,
@@ -285,7 +285,7 @@ def _tfp_sigma_tr_prep_jit(
     lanes: int = 2,
     with_msb: bool = False,
 ):
-    """Generates Truncate-Reduce mask shares and DCF inputs in TFP."""
+    """Generate Truncate-Reduce masks and DCF inputs in SimulatedDealer."""
     n = int(np.prod(shape)) if len(shape) > 0 else 1
     jd_u = jnp.asarray(j_depth_i32, dtype=jnp.uint64)
     sh = jnp.minimum(jd_u, jnp.uint64(63))
@@ -321,7 +321,7 @@ def _tfp_sigma_tr_prep_jit(
     return r_lo, k0_dcf, k1_dcf, r_sh, r_hi_sh, s_dcf, msb_sh
 
 
-def _tfp_sigma_tr_key_impl(
+def _sim_sigma_tr_key_impl(
     c_glob,
     c0,
     c1,
@@ -335,7 +335,7 @@ def _tfp_sigma_tr_key_impl(
     with_msb: bool = False,
 ):
     jd_i = int(j_depth)
-    res = _tfp_sigma_tr_prep_jit(
+    res = _sim_sigma_tr_prep_jit(
         c_glob,
         c0,
         c1,
@@ -355,14 +355,14 @@ def _tfp_sigma_tr_key_impl(
     return r_sh, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, res[6]
 
 
-_tfp_sigma_tr_key_aes_jit = _fss_jit(
-    _tfp_sigma_tr_key_impl,
+_sim_sigma_tr_key_aes_jit = _fss_jit(
+    _sim_sigma_tr_key_impl,
     static_argnames=("shape", "j_depth", "lanes", "with_msb"),
     eager_aes=False,
 )
 
 
-def _tfp_sigma_tr_key_jit(
+def _sim_sigma_tr_key_jit(
     c_glob,
     c0,
     c1,
@@ -375,14 +375,14 @@ def _tfp_sigma_tr_key_jit(
     lanes: int = 2,
     with_msb: bool = False,
 ):
-    """Generates SIGMA's 1-round faithful Truncate-Reduce keys in TFP.
+    """Generates SIGMA's 1-round Truncate-Reduce keys in SimulatedDealer.
 
     Implements Pi^TR_{n,f} (Theorem 4 / Wave Figure 5): generates mask `r_tr`,
     its high/low shares, and a single-path `j_depth`-level arithmetic DCF key
     for `1{x_hat_lo < r_lo}`.
     """
     if _use_aes_fss():
-        return _tfp_sigma_tr_key_aes_jit(
+        return _sim_sigma_tr_key_aes_jit(
             c_glob,
             c0,
             c1,
@@ -395,7 +395,7 @@ def _tfp_sigma_tr_key_jit(
             lanes,
             with_msb,
         )
-    return _tfp_sigma_tr_key_impl(
+    return _sim_sigma_tr_key_impl(
         c_glob,
         c0,
         c1,

@@ -751,7 +751,7 @@ def dmpf_gate(x, fn_name, params):
         device=x.device,
         ptype=Ptype.arithmetic,
     )
-    return out.egk_trunc_pr(62, scale - f_out)
+    return out.trunc_pr(62, scale - f_out)
 
 
 def power_gate(x, fn_name, fcfg):

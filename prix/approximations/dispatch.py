@@ -55,7 +55,7 @@ def _eval_haar_lut(x, lut_table, truncation):
     if cfg.encoder.lut_indexing == "exact":
         msb, _ = _exact_truncmod(x, truncation)
     elif cfg.encoder.lut_indexing == "egk":
-        msb = x.egk_trunc_pr(62, truncation)
+        msb = x.trunc_pr(62, truncation)
     else:
         raise ValueError(
             f"Unsupported lut_indexing {cfg.encoder.lut_indexing!r}"
@@ -72,7 +72,7 @@ def _eval_bior_lut(x, lut_table, truncation):
     if cfg.encoder.lut_indexing == "exact":
         msb, lsb = _exact_truncmod(x, truncation)
     elif cfg.encoder.lut_indexing == "egk":
-        msb, lsb = x.egk_truncmod_pr(62, truncation)
+        msb, lsb = x.truncmod_pr(62, truncation)
     else:
         raise ValueError(
             f"Unsupported lut_indexing {cfg.encoder.lut_indexing!r}"
@@ -89,7 +89,7 @@ def _exact_truncmod(x, m):
     lies in (-2^m, 2^m), so a comparison of it corrects q to the floor, exact
     unless TruncPr itself wraps (|x| >= 2^61).
     """
-    q, rem = x.egk_truncmod_pr(62, m)
+    q, rem = x.truncmod_pr(62, m)
     if m <= 0:
         return q, rem
     neg = rem._ltz()
@@ -117,11 +117,11 @@ def _poly_rows(x, rows, consts):
         precision=terms.precision,
         device=terms.device,
     )
-    res = x.shallow_copy()
+    res = x.clone()
     res.share = jnp.sum(jnp.expand_dims(terms.share, 0) * coeffs_enc, axis=1)
     res.precision = terms.precision
     if res.precision > 0:
-        res = res.egk_trunc_pr(62, res.precision)
+        res = res.trunc_pr(62, res.precision)
     c = jnp.asarray(
         np.asarray(consts, dtype=np.float64).reshape((-1,) + (1,) * x.dim())
     )
@@ -184,7 +184,7 @@ def _msb_onehot_normalize(
     f = int(cfg.encoder.precision_bits)
     if x.precision != f:
         if x.precision > f:
-            x = x.egk_trunc_pr(62, x.precision - f)
+            x = x.trunc_pr(62, x.precision - f)
             x.precision = f
         else:
             x = x.clone()
@@ -221,7 +221,7 @@ def _msb_onehot_normalize(
     with IgnoreEncodings([xs, S]):
         prod = xs * S
     shift = f + P - int(out_bits)
-    # sigma_ars already adds half-ULP for round-half-up inside egk_trunc_pr;
+    # sigma_ars already adds half-ULP for round-half-up inside trunc_pr;
     # only sigma_ars_floor still needs an explicit half-ULP shift here.
     if (
         round_nearest
@@ -230,7 +230,7 @@ def _msb_onehot_normalize(
     ):
         if comm.get().get_rank() == 0:
             prod.share = prod.share + jnp.int64(1 << (shift - 1))
-    t = prod.egk_trunc_pr(62, shift)
+    t = prod.trunc_pr(62, shift)
     t.precision = int(out_bits)
     return onehot, ks, t
 
@@ -256,7 +256,7 @@ def _mul_pow2_factor(r, factor, q):
     rr = r.clone()
     with IgnoreEncodings([rr, factor]):
         y = rr * factor
-    y = y.egk_trunc_pr(62, int(q))
+    y = y.trunc_pr(62, int(q))
     y.precision = f
     return y
 
@@ -388,7 +388,7 @@ def _fourier_series(
 
     x = self
     if x.precision > cfg.encoder.precision_bits:
-        x = x.egk_trunc_pr(62, x.precision - cfg.encoder.precision_bits)
+        x = x.trunc_pr(62, x.precision - cfg.encoder.precision_bits)
         x.precision = cfg.encoder.precision_bits
 
     terms_int = int(terms)
@@ -451,11 +451,11 @@ def _fourier_series(
             beta_cos_scaled,
         )
 
-    res = x.shallow_copy()
+    res = x.clone()
     res.share = sum_share
     res.precision = x.precision
     if res.precision > 0:
-        res = res.egk_trunc_pr(62, res.precision)
+        res = res.trunc_pr(62, res.precision)
 
     if alpha is not None and float(alpha) != 0.0:
         res = res + float(alpha)

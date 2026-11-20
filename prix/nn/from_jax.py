@@ -285,7 +285,7 @@ def _concatenate(*xs, dimension, **_):
 
 def _share_bind(prim, x, *rest, **params):
     """Apply index-only primitives (gather, dynamic_slice, rev, pad)."""
-    out = x.shallow_copy()
+    out = x.clone()
     if "fill_value" in params:
         params = dict(params, fill_value=0)
     if prim.name == "pad":

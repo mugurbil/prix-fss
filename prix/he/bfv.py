@@ -1433,7 +1433,7 @@ def evaluate_he_linear_layer(
         y.reshape(orig_shape[:-1] + (out_features,)), dtype=x.share.dtype
     )
     if f_w > 0:
-        res = res.egk_trunc_pr(62, f_w)
+        res = res.trunc_pr(62, f_w)
     if bias is not None:
         res = res.add(bias)
     return res

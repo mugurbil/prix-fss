@@ -591,7 +591,7 @@ def _three_party_mid_session_overrides():
     ops = {
         "mpc.protocol": ("fss", lambda: x * x),
         "encoder.lut_indexing": ("sigma", lambda: x.gelu()),
-        "encoder.truncation": ("sigma_ars", lambda: x.egk_trunc_pr(62, 4)),
+        "encoder.truncation": ("sigma_ars", lambda: x.trunc_pr(62, 4)),
         "functions.inv_sqrt.method": (
             "fusefss",
             lambda: (x * x + 1.0).inv_sqrt(),
