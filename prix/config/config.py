@@ -351,6 +351,7 @@ class PrixConfig:
         "sigma": "sigma.yaml",  # SIGMA (PETS 2024): f=16, 64-bit comparisons
         "fusefss": "fusefss.yaml",  # FuseFSS (ICML 2026) DMPF gates on sigma
         "wave": "wave.yaml",  # Wave + PriX range-extended LayerNorm
+        "grotto": "grotto.yaml",  # Grotto (CCS 2023) one-DPF spline gates
         "curl": "curl.yaml",  # Curl (CAMLIS 2024) wavelet LUTs + EGK
         "poly": "poly.yaml",  # PUMA/BOLT/Nimbus-style piecewise polynomials
         "shaft": "shaft.yaml",

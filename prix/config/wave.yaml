@@ -1,13 +1,14 @@
 # Preset wave: the Wave preset plus PriX's range-extended LayerNorm (inv_sqrt).
-# Everything else (PyWT bior tables, Wave's 2-round LUTs, egk truncation) is
-# Wave. Activations follow Wave Section 6.2 (`bior-wave`): one full-domain
+# Everything else (PyWT bior tables, Wave's 2-round LUTs) is Wave. Products
+# truncate with SIGMA's ARS (standard functionality), as in every FSS preset;
+# variant wave_egk keeps Wave's published TruncPr. Activations follow Wave Section 6.2 (`bior-wave`): one full-domain
 # DPF selects among the table's bins and two exact tails, so they are correct
 # for every input (2 rounds, 40 B/elem; 48 B/elem with GeLU/SiLU's linear
 # tail). Wave Figure 6 quantizes the slope 2^(f - 3j/2) (a_J << 1 - a_J) to f
 # bits so no shift is needed; here the tables keep s = 8 extra output bits
 # (more accurate) and the >> 8 is deferred into the next product's
 # truncation, so the LUT keeps Wave's 2 rounds (a non-product consumer pays
-# one TruncPr). Each activation table is the smallest whose worst-case and
+# one truncation). Each activation table is the smallest whose worst-case and
 # mean errors are at most the spline preset's at f = 16 (2^7 bins for GeLU and
 # SiLU, 2^8 for sigmoid and tanh, 2^9 for erf); Wave's Table 1 uses 2^11 to
 # 2^13 bins at f = 24, below what f = 16 represents.
@@ -16,7 +17,7 @@ encoder:
   precision_bits: 16
   truncation: "egk"
   lut_indexing: "wave"
-  trunc_pr: "egk"
+  trunc_pr: "sigma_ars"
   haar_sampling: "mean"   # Wave builds its Haar tables like Curl
   lut_shift: "exact"
   lut_scale_bits: 8        # extra output bits; s >= 8 is as accurate as s = j

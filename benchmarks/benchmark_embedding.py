@@ -19,7 +19,7 @@ downstream nonlinearity preset:
     preprocessing).
   - Because one-hot shares have `precision == 0`, even secret-shared tables
     (`oh.matmul(embed)`) require no fixed-point truncation (`trunc_pr` and
-    `matmul_defer_shift` are never invoked), and all eight presets share
+    `matmul_defer_shift` are never invoked), and all nine presets share
     `mpc.masked_weights: True` (opening `W - B` once at setup, so online matmul
     sends only `oh - A` of size `8 N V` bytes).
 

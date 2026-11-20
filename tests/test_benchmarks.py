@@ -1990,7 +1990,7 @@ def test_plot_paper_load_json_resolves_slugged_files(tmp_path, monkeypatch):
 
 
 def test_colab_fss_gpu_notebook_modes_and_demo_flags():
-    """Verify notebook 06 is a compact 7-preset GPU demo."""
+    """Verify notebook 06 is a compact 8-preset GPU demo."""
     import json
     import re
 
@@ -2184,7 +2184,7 @@ def test_ablation_includes_fss_and_fss_lut(tmp_path, monkeypatch):
     assert mt.MACROS["SplineVsSigmaBigTimeX"] == "2.7"
     assert mt.MACROS["SplineEgkBlockRounds"] == "38"
     assert mt.MACROS["SplineEgkVsSigmaRoundsPct"] == "39"
-    assert mt.MACROS["SplineEgkVsSigmaKeyPct"] == "72"
+    assert mt.MACROS["SplineEgkVsSigmaKeyCmp"] == r"72\% smaller"
     assert mt.MACROS["SplineEgkVsSigmaEgkKeyPct"] == "69"
 
     out = subprocess.check_output(
@@ -2550,8 +2550,8 @@ def test_crypten_outputs_accept_prix_online_only(tmp_path, monkeypatch):
         return payload
 
     cpu = _dataset(1.0)
-    t4 = _dataset(0.5)
-    a100 = _dataset(0.25)
+    gpu = _dataset(0.25)
+    gpu["metadata"] = {"gpu_model": "NVIDIA A100-SXM4-80GB"}
     assert "prix" not in cpu
 
     res_dir = tmp_path / "results"
@@ -2562,8 +2562,7 @@ def test_crypten_outputs_accept_prix_online_only(tmp_path, monkeypatch):
     fig_dir.mkdir()
 
     (res_dir / "cpu_intel_xeon.json").write_text(json.dumps(cpu))
-    (res_dir / "gpu_tesla_t4.json").write_text(json.dumps(t4))
-    (res_dir / "gpu_nvidia_a100-sxm4-40gb.json").write_text(json.dumps(a100))
+    (res_dir / "gpu_nvidia_a100_sxm4_80gb.json").write_text(json.dumps(gpu))
     fss_cpu = {
         k: {
             "models": {
@@ -2607,6 +2606,7 @@ def test_crypten_outputs_accept_prix_online_only(tmp_path, monkeypatch):
             == (cpu["prix_online"]["curl"]["llm"][mt.LLM_ROWS[0][0]])
         )
 
+        assert pp._load_gpu_crypten()[1] == "A100-SXM4-80GB GPU"
         pp.plot_fig3_crypten_speedup()
         assert (fig_dir / "fig3_crypten_speedup.pdf").exists()
     finally:

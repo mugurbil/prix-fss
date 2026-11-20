@@ -71,7 +71,7 @@ cpu_model: `Intel(R) Xeon(R) CPU @ 2.20GHz` · python_version: `3.13.15` · jax_
 | LayerNorm (4x32x64) | 57.54 / 16.41 (**3.51x**) |
 <!-- generated:cpu_ops:end -->
 
-### 1.3 GPU (NVIDIA Tesla T4)
+### 1.3 GPU
 
 <!-- generated:gpu_env:begin -->
 _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
@@ -92,28 +92,7 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
 <!-- generated:gpu_ops:end -->
 
-### 1.4 GPU (NVIDIA A100-SXM4-40GB)
-
-<!-- generated:a100_env:begin -->
-_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
-<!-- generated:a100_env:end -->
-
-#### Transformer blocks: latency (ms)
-<!-- generated:a100_llm_latency:begin -->
-_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
-<!-- generated:a100_llm_latency:end -->
-
-#### Transformer blocks: PriX speedup over CrypTen
-<!-- generated:a100_llm_speedup:begin -->
-_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
-<!-- generated:a100_llm_speedup:end -->
-
-#### Primitives and nonlinearities (ms, CrypTen / PriX)
-<!-- generated:a100_ops:begin -->
-_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
-<!-- generated:a100_ops:end -->
-
-## 2. Protocol presets: FuseFSS, Wave, SIGMA, Curl, SHAFT, Poly
+## 2. Protocol presets: FuseFSS, Wave, Grotto, SIGMA, Curl, SHAFT, Poly
 
 Two parties, CPU, $f=16$, `BERT-base` shapes ($L=128$). Online bytes and preprocessing key bytes are **per party**; key bytes count seed correction words at $\lambda=128$ (16 B per DPF level, as SIGMA/Orca do) so they are comparable with SIGMA's Table 2. Script: `benchmarks/benchmark_fss_modes.py`.
 
@@ -157,7 +136,7 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 > [!IMPORTANT]
 > **Input range matters more than table resolution.** A LUT mode's Transformer-block error is dominated by inputs outside its tables, not by table accuracy: the softmax denominator $\sum_j e^{x_j-\max} \in [1, L]$ leaves a fixed reciprocal domain whenever attention is near-uniform, and LayerNorm's `inv_sqrt` sees row variances far above 16. PriX sizes the inverse table from the softmax length (as SIGMA §5.2.3 does), and the `sigma` preset implements SIGMA's 13-bit float table that covers every positive input.
 
-### 2.3 FSS modes on a GPU (NVIDIA A100)
+### 2.3 FSS modes on a GPU
 
 Rounds, bytes, key sizes and errors are identical to the CPU session (the protocols do not change); only the local compute does. SIGMA's published GPU figures include host-to-device key transfer and use custom CUDA kernels, so they are not directly comparable with this column (see the warning above).
 

@@ -139,7 +139,7 @@ def dpf_gen_jit(
     return cw_buf[:lvls]
 
 
-@_fss_jit(static_argnames=("nbits", "early_term"))
+@_fss_jit(static_argnames=("nbits", "early_term", "shared_prefix"))
 def dpf_eval_lt_jit(
     x: jnp.ndarray,
     s_init: jnp.ndarray,
@@ -147,15 +147,25 @@ def dpf_eval_lt_jit(
     party_id: int,
     nbits: int = 63,
     early_term: bool = False,
+    shared_prefix: bool = False,
 ):
     """Vectorized DPF prefix-comparison evaluation returning a `{0, 1}` share.
 
     Computes an XOR share of `1{x < alpha}` for `nbits`-bit unsigned integer
-    `x`.
+    `x`. With `shared_prefix` (AES only), `x` is `(m, n)` with one key per
+    column (`s_init` `(2, 1, n)`, `cw_all` `(nbits, 2, 1, n)`), and each key's
+    `m` points are visited in sorted order so that common tree prefixes are
+    expanded once, as in Grotto's path memoizer.
     """
     if _use_aes_fss():
         return _aes128_dpf_eval_lt_jax(
-            x, s_init, cw_all, party_id, nbits, early_term=early_term
+            x,
+            s_init,
+            cw_all,
+            party_id,
+            nbits,
+            early_term=early_term,
+            shared_prefix=shared_prefix,
         )
     if nbits == 0:
         return jnp.zeros(x.shape, dtype=jnp.uint64)

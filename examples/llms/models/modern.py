@@ -308,6 +308,17 @@ QWEN3_06B = DecoderConfig(
     qk_norm=True,
     rope_theta=1e6,
 )
+QWEN3_8B = DecoderConfig(
+    "Qwen3 8B",
+    dim=4096,
+    n_heads=32,
+    n_kv_heads=8,
+    head_dim=128,
+    ffn_dim=12288,
+    n_layers=36,
+    qk_norm=True,
+    rope_theta=1e6,
+)
 SMOLLM2_135M = DecoderConfig(
     "SmolLM2 135M",
     dim=576,
@@ -398,6 +409,20 @@ MODERN_BLOCKS = {
         128,
         28,
         "Qwen3 0.6B",
+    ),
+    "qwen3_8b": (
+        lambda n=1: DecoderStack(QWEN3_8B, n),
+        4096,
+        128,
+        36,
+        "Qwen3 8B",
+    ),
+    "qwen3_8b_8": (
+        lambda n=1: DecoderStack(QWEN3_8B, n),
+        4096,
+        8,
+        36,
+        "Qwen3 8B (8 tokens)",
     ),
     "smollm2_135m": (
         lambda n=1: DecoderStack(SMOLLM2_135M, n),

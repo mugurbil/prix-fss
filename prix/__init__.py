@@ -381,8 +381,8 @@ def set_mode(mode, device=None, overrides=None):
     """Switch PriX's MPC approximation backend in one line.
 
     Supported modes:
-      - 'spline': the mode used when none is given; 2-party FSS with 1-round
-        deferred-shift single-DCF degree-2 spline gates for GeLU, SiLU, erf,
+      - 'spline': the mode used when none is given; 2-party FSS with 2-round
+        full-precision single-DCF degree-2 spline gates for GeLU, SiLU, erf,
         sigmoid, tanh and softmax exp, 2-round exact-grid spline gates for
         reciprocal and inv_sqrt, Wave-indexed first-order spline LUTs for
         the other nonlinearities, 48-bit DPF/DCF comparisons and SIGMA's ARS
@@ -394,8 +394,12 @@ def set_mode(mode, device=None, overrides=None):
       - 'fusefss': FuseFSS (ICML 2026) DMPF piecewise-polynomial gates for GeLU,
         SiLU, erf, sigmoid, tanh, exp, reciprocal and inv_sqrt on top of 'sigma'
       - 'wave': Wave (PoPETs 2025) 2-round FSS Wavelet Look-Up Tables
-        (PyWavelets bior2.2 + deterministic DPF/DCF truncation + Beaver 8-tuple)
+        (PyWavelets bior2.2 + deterministic DPF/DCF indexing + Beaver 8-tuple,
+        SIGMA's ARS product truncation)
         with PriX's range-extended LayerNorm
+      - 'grotto': Grotto (CCS 2023) spline gates: one DPF with prefix parities
+        selects the piece over 64-bit inputs, then a sign-corrected product
+        (3 rounds per activation, SIGMA's ARS truncation)
       - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot), GMW
         comparisons and EGK truncation, matching Curl's paper configuration
       - 'poly': PUMA / BOLT / Nimbus-style piecewise low-degree polynomials

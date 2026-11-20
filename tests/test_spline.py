@@ -616,7 +616,7 @@ class TestSplinePreset(unittest.TestCase):
             prix.cfg.load_config("spline")
             r = prix.run(_fss_spline_party, world_size=2, timeout=600)
 
-        # 1 round and 2048 bytes (8 B/elem for N=256) at precision 30
+        # 2 rounds and 4096 bytes (open + ARS, 16 B/elem for N=256) at f
         x64 = r["x_np"].astype(np.float64)
         ref_dict = {
             "gelu": 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0))),
@@ -627,26 +627,26 @@ class TestSplinePreset(unittest.TestCase):
         }
         for name, ref in ref_dict.items():
             rounds, nbytes, prec, got = r[name]
-            self.assertEqual(rounds, 1, f"spline/{name}_rounds")
-            self.assertEqual(nbytes, 2048, f"spline/{name}_bytes")
-            self.assertEqual(prec, 30, f"spline/{name}_prec")
+            self.assertEqual(rounds, 2, f"spline/{name}_rounds")
+            self.assertEqual(nbytes, 4096, f"spline/{name}_bytes")
+            self.assertEqual(prec, 16, f"spline/{name}_prec")
             np.testing.assert_allclose(
                 got, ref, atol=5e-3, err_msg=f"spline/{name}"
             )
 
-        # exp in 1 round, 2048 bytes
+        # exp in 2 rounds, 4096 bytes
         x_pos64 = r["x_pos_np"].astype(np.float64)
         exp_rounds, exp_bytes, exp_prec, exp_got = r["exp"]
-        self.assertEqual(exp_rounds, 1, "spline/exp_rounds")
-        self.assertEqual(exp_bytes, 2048, "spline/exp_bytes")
-        self.assertEqual(exp_prec, 30, "spline/exp_prec")
+        self.assertEqual(exp_rounds, 2, "spline/exp_rounds")
+        self.assertEqual(exp_bytes, 4096, "spline/exp_bytes")
+        self.assertEqual(exp_prec, 16, "spline/exp_prec")
         np.testing.assert_allclose(
             exp_got, np.exp(-x_pos64), atol=5e-3, err_msg="spline/exp"
         )
 
-        # (x.gelu() @ w) executes in 3 rounds total: 1 gate + 1 open + 1 TruncPr
+        # (x.gelu() @ w) executes in 4 rounds total: 2 gate + 1 open + 1 ARS
         prod_rounds, prod_prec, prod_val = r["prod"]
-        self.assertEqual(prod_rounds, 3, "spline/prod_rounds")
+        self.assertEqual(prod_rounds, 4, "spline/prod_rounds")
         self.assertEqual(prod_prec, 16, "spline/prod_prec")
 
         # Softmax on (4, 128) executes in 20 rounds
@@ -839,7 +839,7 @@ class TestSplinePreset(unittest.TestCase):
             rec_r, rec_b, rec_prec, rec_got = r["rec"]
             self.assertEqual(rec_r, 2, f"{dlr}/rec_rounds")
             self.assertEqual(rec_b, 128, f"{dlr}/rec_bytes")
-            self.assertEqual(rec_prec, 30, f"{dlr}/rec_prec")
+            self.assertEqual(rec_prec, 16, f"{dlr}/rec_prec")
             np.testing.assert_allclose(
                 rec_got,
                 rec_ref,
@@ -878,8 +878,11 @@ class TestSplinePreset(unittest.TestCase):
 
     def test_empty_spline_outputs_match_nonempty_precision(self):
         """Empty spline gates match non-empty precision & clamp out_bits."""
+        mode, overrides, _ = ABLATION_VARIANTS["spline_egk"]
         with prix.cfg.temp_override({}):
-            prix.cfg.load_config("spline")
+            prix.cfg.load_config(mode)
+            for k, v in overrides.items():
+                setattr(prix.cfg, k, v)
             r_fss = prix.run(_empty_spline_party, world_size=2, timeout=300)
         self.assertEqual(r_fss["defer"], (30, 30))
         self.assertEqual(r_fss["nodefer"], (16, 16))
@@ -926,7 +929,8 @@ class TestSplinePreset(unittest.TestCase):
         from scipy.special import erf
 
         ref_in, outs = _run_preset(
-            _deferred_spline_none_params_worker, "spline", {}
+            _deferred_spline_none_params_worker,
+            *ABLATION_VARIANTS["spline_egk"][:2],
         )
         ref = 0.5 * ref_in * (1.0 + erf(ref_in / np.sqrt(2.0)))
         for expected_prec, got_prec, got in outs:
@@ -1894,8 +1898,8 @@ class TestActivationRange(unittest.TestCase):
             )
         costs["offline"] = off[:2]
         self.assertLess(np.abs(off[2] - ref).max(), 1e-3, "offline")
-        # one opening of x + r, whatever the dealer
-        self.assertEqual(set(costs.values()), {(1, 8 * x.size)}, costs)
+        # one opening of x + r and one ARS, whatever the dealer
+        self.assertEqual(set(costs.values()), {(2, 16 * x.size)}, costs)
 
     def test_out_of_domain_input_wraps(self):
         x = np.array([1.0, 5000.0], dtype=np.float32)

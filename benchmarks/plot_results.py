@@ -17,6 +17,7 @@ paper/figures/.
 """
 
 import argparse
+import glob
 import json
 import os
 
@@ -54,7 +55,7 @@ OPS = [
     ("LayerNorm (4x32x64)", "LayerNorm"),
 ]
 SHORT_MODES = ["Curl"]
-PLATFORMS = [("cpu", "CPU · AMD EPYC 7B12"), ("gpu", "GPU · NVIDIA Tesla T4")]
+PLATFORMS = [("cpu", "CPU"), ("gpu", "GPU")]
 
 CRYPTEN_COLOR = "#9aa5b1"
 PRIX_COLOR = "#2563eb"
@@ -84,7 +85,7 @@ def _platform_title(plat, data, fallback):
         )
         return f"CPU · {' '.join(model.split())}"
     if plat == "gpu" and meta.get("gpu_model"):
-        return f"GPU · NVIDIA {meta['gpu_model']}"
+        return f"GPU · {meta['gpu_model']}"
     return fallback
 
 
@@ -266,9 +267,11 @@ def main():
         "--cpu",
         default=xeon_cpu if os.path.exists(xeon_cpu) else epyc_cpu,
     )
-    ap.add_argument(
-        "--gpu", default=os.path.join(HERE, "results", "gpu_tesla_t4.json")
+    gpus = sorted(
+        glob.glob(os.path.join(HERE, "results", "gpu_*.json")),
+        key=os.path.getmtime,
     )
+    ap.add_argument("--gpu", default=gpus[-1] if gpus else None)
     ap.add_argument("--out", default=os.path.join(ROOT, "docs", "figures"))
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)

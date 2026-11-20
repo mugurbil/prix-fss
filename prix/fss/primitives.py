@@ -538,7 +538,13 @@ def _aes128_dpf_gen_jax(
 
 
 def _aes128_dpf_eval_lt_jax(
-    x, s_init, cw_all, party_id: int, nbits: int, early_term: bool = False
+    x,
+    s_init,
+    cw_all,
+    party_id: int,
+    nbits: int,
+    early_term: bool = False,
+    shared_prefix: bool = False,
 ):
     orig_shape = x.shape
     cw_levels = (nbits - 6) if (early_term and nbits >= 8) else nbits
@@ -594,8 +600,13 @@ def _aes128_dpf_eval_lt_jax(
                 "prix_aes128_dpf_eval_lt_et",
             )
         else:
+            name = (
+                "prix_aes128_dpf_eval_lt_shared"
+                if shared_prefix and m_queries > 1
+                else "prix_aes128_dpf_eval_lt"
+            )
             check_aes_rc(
-                lib.prix_aes128_dpf_eval_lt(
+                getattr(lib, name)(
                     xc.ctypes.data_as(u64_p),
                     sc.ctypes.data_as(u64_p),
                     cwc.ctypes.data_as(u64_p),
@@ -605,7 +616,7 @@ def _aes128_dpf_eval_lt_jax(
                     ctypes.c_int(pid_i),
                     ctypes.c_int(nbits),
                 ),
-                "prix_aes128_dpf_eval_lt",
+                name,
             )
         return out.reshape(orig_shape)
 

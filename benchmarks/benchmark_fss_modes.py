@@ -13,6 +13,8 @@ Runs with 2 parties and a simulated dealer, comparing on identical inputs:
   sigma         mode="sigma"
                 SIGMA (PoPETs'24) 0th-order Haar LUT protocols
   fusefss       mode="fusefss" (SIGMA + FuseFSS DMPF gates)
+  grotto        mode="grotto"
+                Grotto (CCS'23) one-DPF spline gates over 64-bit inputs
   curl          mode="curl"
                 Curl 4-rd bior2.2 (pywt) LUTs (pre-expanded one-hot + EGK trunc)
   shaft         mode="shaft"
@@ -20,7 +22,7 @@ Runs with 2 parties and a simulated dealer, comparing on identical inputs:
   poly          mode="poly"
                 PUMA / BOLT / Nimbus-style piecewise polynomials
   spline        mode="spline"
-                1-round deferred-shift single-DCF spline gates for GeLU, SiLU,
+                2-round full-precision single-DCF spline gates for GeLU, SiLU,
                 erf, sigmoid, tanh and softmax exp + Wave-indexed spline LUTs
                 + SIGMA ARS, 48-bit FSS comparisons
 Any key of benchmarks/variants_ablation.py (e.g. table_lutonly, sigma_paper)
@@ -121,6 +123,7 @@ MAIN_VARIANTS = (
     "wave",
     "sigma",
     "fusefss",
+    "grotto",
     "curl",
     "shaft",
     "poly",
@@ -135,6 +138,12 @@ VARIANTS = {
         None,
         'FuseFSS (mode="fusefss": SIGMA + DMPF piecewise-polynomial gates)',
     ),
+    "grotto": (
+        "grotto",
+        None,
+        None,
+        'Grotto (mode="grotto": one-DPF prefix-parity spline gates)',
+    ),
     "curl": ("curl", None, None, 'Curl (mode="curl")'),
     "shaft": ("shaft", None, None, 'SHAFT (mode="shaft")'),
     "poly": ("poly", None, None, 'Piecewise poly (mode="poly")'),
@@ -142,7 +151,7 @@ VARIANTS = {
         "spline",
         None,
         None,
-        'PriX spline (mode="spline": 1-round single-DCF spline gates + '
+        'PriX spline (mode="spline": single-DCF spline gates + '
         "Wave-indexed spline LUTs + ARS, fss_bits=48)",
     ),
 }

@@ -18,6 +18,7 @@ PRESET_LABELS = {
     "fusefss": "FuseFSS",
     "sigma": "SIGMA",
     "wave": "Wave",
+    "grotto": "Grotto",
     "curl": "Curl",
     "shaft": "SHAFT",
     "poly": "Poly",
@@ -27,10 +28,11 @@ PRESET_LABELS = {
     "sigma_egk": "SIGMA, TruncPr",
     "sigma_big": r"SIGMA, $8\times$ tables",
     "spline_egk": r"PriX spline, $\mathsf{TruncPr}$",
-    "spline_nofold": "PriX spline, no folding",
     "spline_narrow": r"PriX spline, gates to $2^7$",
     "spline_grotto": "PriX spline, Grotto selection",
-    "wave_ars": r"Wave, $\Pi^{\text{ARS}}$",
+    "wave_egk": r"Wave, $\mathsf{TruncPr}$",
+    "fusefss_egk": r"FuseFSS, $\mathsf{TruncPr}$",
+    "grotto_egk": r"Grotto, $\mathsf{TruncPr}$",
 }
 MODEL_LABELS = {
     "bert_base_sst2": "BERT-base (SST-2)",

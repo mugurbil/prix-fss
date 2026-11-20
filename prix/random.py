@@ -358,6 +358,10 @@ def _bind_aes(lib):
             [u64_p, u64_p, u64_p, u64_p, sz, sz, ci, ci],
             ci,
         ),
+        "prix_aes128_dpf_eval_lt_shared": (
+            [u64_p, u64_p, u64_p, u64_p, sz, sz, ci, ci],
+            ci,
+        ),
         "prix_aes128_dpf_eval_lt_et": (
             [u64_p, u64_p, u64_p, u64_p, sz, sz, ci, ci],
             ci,

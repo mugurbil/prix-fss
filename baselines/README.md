@@ -85,6 +85,21 @@ checkpoint in the baseline's own framework (PyTorch for SHAFT, Flax for PUMA).
 
 ---
 
+## Grotto (CCS'23): piece selection on the authors' code
+
+* **Source:** the protocol repository the paper names (`github.com/DigitalLibertiesLab/grotto`) is not
+  public (HTTP 404, not in Software Heritage). Its DPF library `DigitalLibertiesLab/libdpf` @
+  `92f5fe193aa14455199a6ece02c0acd9e7978ab4` ships Grotto's prefix-parity evaluation
+  (`include/grotto/prefix_parity.hpp`) and gadget definitions, so the selection compute, which
+  dominates a Grotto gate, can run on the authors' code; the online protocol (sign correction,
+  ABY2.0-style products, networking) cannot.
+* **Install / run:** `bash baselines/grotto/setup.sh`, then
+  `OMP_NUM_THREADS=8 baselines/third_party/grotto-build/bench_prefix_parity 4096 5`
+  (one party, N elements, M = 18 / 98 / 330 / 391 cyclically shifted endpoints of a 64-bit DPF:
+  PriX's GeLU pieces, Grotto Table 1's 64-bit sigmoid and inverse sqrt, PriX's inv_sqrt gate).
+* **Compare with** `benchmark_fss_modes.py --modes spline,spline_grotto,grotto --primitives gelu,inv_sqrt`;
+  PriX times the whole gate for both parties on one host, so give the upstream kernel half the cores.
+
 ## SHAFT (NDSS'25) — `andeskyl/SHAFT`
 
 * **Pinned commit:** `e7536c94d256a7437f543c0a47fa2208247c91e2` (2026-10-06).

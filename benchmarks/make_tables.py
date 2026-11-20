@@ -55,11 +55,7 @@ REFUSED = []  # (table, reason)
 _LOADED_FROM = {}  # id(results dict) -> path relative to benchmarks/
 
 CRYPTEN_MODES = ["curl"]
-_CRYPTEN_TAG_FILES = {
-    "cpu": "cpu_intel_xeon.json",
-    "gpu": "gpu_tesla_t4.json",
-    "a100": "gpu_nvidia_a100-sxm4-40gb.json",
-}
+_CRYPTEN_TAG_FILES = {"cpu": "cpu_intel_xeon.json"}
 MODE_TITLES = {
     "crypten": "CrypTen Approx.",
     "poly": "Piecewise Poly",
@@ -95,6 +91,7 @@ FSS_COLS = [
     ("spline", "PriX spline", r'\texttt{mode="spline"}'),
     ("fusefss", "FuseFSS", r'\texttt{mode="fusefss"}'),
     ("wave", "Wave", r'\texttt{mode="wave"}'),
+    ("grotto", "Grotto", r'\texttt{mode="grotto"}'),
     ("sigma", "SIGMA", r'\texttt{mode="sigma"}'),
     ("curl", "Curl", r'\texttt{mode="curl"}'),
     ("shaft", "SHAFT", r'\texttt{mode="shaft"}'),
@@ -103,6 +100,7 @@ FSS_COLS = [
 EXISTING_PRESETS = (
     "fusefss",
     "wave",
+    "grotto",
     "sigma",
     "curl",
     "shaft",
@@ -134,6 +132,12 @@ CLAIMS = {}
 
 def _pct(v, more="fewer", less="more"):
     return f"{abs(v):.0f}% {more if v >= 0 else less}"
+
+
+def _key_cmp(ratio):
+    r"""LaTeX `N\% smaller` or `N\% larger` for a key-size ratio."""
+    v = 100 * (1 - ratio)
+    return f"{abs(v):.0f}\\% {'smaller' if v >= 0 else 'larger'}"
 
 
 def md_fss_claims():
@@ -185,7 +189,7 @@ def resolve(name):
         c
         for c in glob.glob(os.path.join(RES, stem + "_*.json"))
         if not os.path.basename(c)[len(stem) + 1 :].startswith(
-            ("online", "t4", "gpu")
+            ("online", "gpu")
         )
     ]
     if os.path.exists(p):
@@ -280,6 +284,13 @@ def prov_row(tables, script, d, fallback_file=None, entries=None):
 def env_of(d):
     """Return file-level provenance/metadata dictionary."""
     return (d or {}).get("_env") or (d or {}).get("metadata") or {}
+
+
+def gpu_label(d, key="gpu"):
+    """Short GPU name of a results file (e.g. `A100-SXM4-80GB`), or `GPU`."""
+    name = str(env_of(d).get(key) or "").strip()
+    name = re.sub(r"^(NVIDIA\s+)?(Tesla\s+)?", "", name)
+    return name or "GPU"
 
 
 def geomean(xs):
@@ -979,7 +990,7 @@ def fss_tables(d, d_online=None):
         fss_key_ratio = (
             fss_m["total_key_gb_1p_l128"] / sig_m["total_key_gb_1p_l128"]
         )
-        macro("SplineVsSigmaKeyPct", f"{100 * (1 - fss_key_ratio):.0f}")
+        macro("SplineVsSigmaKeyCmp", _key_cmp(fss_key_ratio))
         macro(
             "SplineVsSigmaTimeX",
             f"{sig_m['total_time_s'] / fss_m['total_time_s']:.1f}",
@@ -1079,6 +1090,7 @@ def fss_tables(d, d_online=None):
         ("spline", "PriX spline"),
         ("fusefss", "FuseFSS"),
         ("wave", "Wave"),
+        ("grotto", "Grotto"),
         ("sigma", "SIGMA"),
         ("curl", "Curl"),
         ("shaft", "SHAFT"),
@@ -1086,7 +1098,6 @@ def fss_tables(d, d_online=None):
     ]
     tex_rows = []
     sys_tex_rows = []
-    t4_on = load("fss_modes_gpu_t4_online.json")
     gpu_on = load("fss_modes_gpu_online.json")
     for k, lab in bert_presets:
         if k not in d or "bert_base" not in d[k].get("models", {}):
@@ -1099,11 +1110,6 @@ def fss_tables(d, d_online=None):
         mae = p.get("mae", 0.0)
         K = k.replace("_", " ").title().replace(" ", "")
         macro(f"CpuBertBase{K}BlockTimeS", f"{cpu_t:.2f}")
-        t4_t_str = "--"
-        if t4_on and k in t4_on and "bert_base" in t4_on[k].get("models", {}):
-            t4_t = t4_on[k]["models"]["bert_base"]["block_time_s"]
-            t4_t_str = f"{t4_t:.3f}"
-            macro(f"TFourBertBase{K}BlockOnlineTimeS", f"{t4_t:.3f}")
         gpu_t_str = "--"
         if (
             gpu_on
@@ -1115,33 +1121,34 @@ def fss_tables(d, d_online=None):
             macro(f"GpuBertBase{K}BlockOnlineTimeS", f"{gpu_t:.3f}")
         row_s = (
             f"{lab} & {rds} & {on_mb:.1f} & {key_gb:.2f} & {cpu_t:.2f} & "
-            f"{t4_t_str} & {gpu_t_str} & {mae:.5f} \\\\"
+            f"{gpu_t_str} & {mae:.5f} \\\\"
         )
         tex_rows.append(row_s)
         if k != "spline":
             sys_tex_rows.append(row_s)
     fss_header = (
         "\\textbf{Preset} & \\textbf{Rounds} & \\textbf{Online MB} & "
-        "\\textbf{Key GB} & \\textbf{CPU Time (s)} & \\textbf{T4 Online (s)} "
-        "& \\textbf{A100 Online (s)} & \\textbf{Block MAE} \\\\\n"
+        "\\textbf{Key GB} & \\textbf{CPU Time (s)} & "
+        f"\\textbf{{{gpu_label(gpu_on)} Online (s)}} & "
+        "\\textbf{Block MAE} \\\\\n"
         "\\midrule\n"
     )
     write(
         os.path.join(TABLES, "fss_bert_base.tex"),
-        tabular("lrrrrrrr", fss_header + "\n".join(tex_rows) + "\n"),
+        tabular("lrrrrrr", fss_header + "\n".join(tex_rows) + "\n"),
     )
     if sys_tex_rows:
         write(
             os.path.join(TABLES, "sys_bert_base.tex"),
-            tabular("lrrrrrrr", fss_header + "\n".join(sys_tex_rows) + "\n"),
+            tabular("lrrrrrr", fss_header + "\n".join(sys_tex_rows) + "\n"),
         )
     # docs/benchmarks.md block
     desc = {
         "spline": (
-            "PriX spline (1-round single-DCF spline gates + Wave-indexed "
-            "spline LUTs)"
+            "PriX spline (single-DCF spline gates + Wave-indexed spline LUTs)"
         ),
         "wave": "2-round Wave (Grotto DPF + DCF)",
+        "grotto": "Grotto one-DPF prefix-parity spline gates",
         "sigma": "SIGMA 0th-order Haar FSS LUTs + float_lut inv_sqrt",
         "fusefss": (
             "FuseFSS DMPF piecewise-polynomial gates (Ma et al., ICML 2026)"
@@ -1153,6 +1160,7 @@ def fss_tables(d, d_online=None):
     cfgname = {
         "spline": "`spline`",
         "wave": "`wave`",
+        "grotto": "`grotto`",
         "sigma": "`sigma`",
         "fusefss": "`fusefss`",
         "curl": "`curl`",
@@ -1210,15 +1218,25 @@ def fss_ablation_table(d):
             "spline_narrow",
             r"activation gates to $|x| < 2^7$ only (\texttt{spline\_narrow})",
         ),
-        ("spline_nofold", r"-- truncation folding (\texttt{spline\_nofold})"),
         (
             "spline_grotto",
             r"Grotto DPF selection instead of the vector DCF "
             r"(\texttt{spline\_grotto})",
         ),
         (
-            "wave_ars",
-            r"\texttt{wave} with $\Pi^{\text{ARS}}$ (\texttt{wave\_ars})",
+            "wave_egk",
+            r"\texttt{wave} with $\mathsf{TruncPr}$ (\texttt{wave\_egk})",
+        ),
+        (
+            "fusefss_egk",
+            r"\texttt{fusefss} with $\mathsf{TruncPr}$ "
+            r"(\texttt{fusefss\_egk})",
+        ),
+        ("grotto", r'Grotto (\texttt{mode="grotto"})'),
+        (
+            "grotto_egk",
+            r"\texttt{grotto} with $\mathsf{TruncPr}$ "
+            r"(\texttt{grotto\_egk})",
         ),
         (
             "spline_egk",
@@ -1347,7 +1365,7 @@ def fss_ablation_table(d):
             macro("SplineEgkVsSigmaOnlinePct", f"{100 * (1 - on_r):.0f}")
         if se.get("key_bytes_1p_l128") and sg.get("key_bytes_1p_l128"):
             k_r = se["key_bytes_1p_l128"] / sg["key_bytes_1p_l128"]
-            macro("SplineEgkVsSigmaKeyPct", f"{100 * (1 - k_r):.0f}")
+            macro("SplineEgkVsSigmaKeyCmp", _key_cmp(k_r))
         se_t, sg_t = _blk_time(se), _blk_time(sg)
         if se_t and sg_t:
             macro("SplineEgkVsSigmaTimeX", f"{sg_t / se_t:.1f}")
@@ -1609,35 +1627,19 @@ def md_fss_sublayers(d):
     return "\n".join(out)
 
 
-def md_fss_gpu(
-    gpu, cpu, gpu_online=None, cpu_online=None, t4=None, t4_online=None
-):
+def md_fss_gpu(gpu, cpu, gpu_online=None, cpu_online=None):
     """Build markdown CPU vs GPU block time table per FSS variant."""
-    src_gpu = (
-        gpu
-        if gpu is not None
-        else (
-            gpu_online
-            if gpu_online is not None
-            else (t4 if t4 is not None else t4_online)
-        )
-    )
+    src_gpu = gpu if gpu is not None else gpu_online
     if src_gpu is None:
         return None
     keys = [c for c in FSS_COLS if c[0] in src_gpu and c[0] in (cpu or {})]
     env = env_of(src_gpu)
     gpu_name = env.get("gpu") or "GPU"
-    t4_env = env_of(t4 or t4_online)
-    t4_line = (
-        f" T4 session: `{t4_env.get('gpu')}` "
-        f"(commit `{t4_env.get('git_commit')}`)."
-        if t4_env
-        else ""
-    )
+    cpu_name = env_of(cpu).get("cpu") or "CPU"
     out = [
         f"GPU session: `{gpu_name}`, JAX `{env.get('jax')}`, "
         f"commit `{env.get('git_commit')}`, {env.get('repeats')} repeats, "
-        f"both parties on one GPU.{t4_line} CPU column: the session of "
+        f"both parties on one GPU. CPU column: the session of "
         f"§2.1/§2.2.",
         "",
         "| Model | Metric | " + " | ".join(f"**{c[1]}**" for c in keys) + " |",
@@ -1652,7 +1654,7 @@ def md_fss_gpu(
         if not C or any(p is None for p in C):
             continue
         out.append(
-            f"| **{label}** | time, CPU (AMD EPYC 7B12, 24 vCPU) | "
+            f"| **{label}** | time, CPU ({cpu_name}) | "
             + " | ".join(f"{p['total_time_s']:.1f} s" for p in C)
             + " |"
         )
@@ -1664,22 +1666,6 @@ def md_fss_gpu(
             out.append(
                 "| | online time, CPU | "
                 + " | ".join(f"{p['total_time_s']:.1f} s" for p in CO)
-                + " |"
-            )
-        if t4 and all(c[0] in t4 and mod in t4[c[0]]["models"] for c in keys):
-            GT4 = [t4[c[0]]["models"][mod] for c in keys]
-            out.append(
-                "| | time, GPU (Tesla T4) | "
-                + " | ".join(f"{p['total_time_s']:.1f} s" for p in GT4)
-                + " |"
-            )
-        if t4_online and all(
-            c[0] in t4_online and mod in t4_online[c[0]]["models"] for c in keys
-        ):
-            GT4O = [t4_online[c[0]]["models"][mod] for c in keys]
-            out.append(
-                "| | online time, GPU (Tesla T4) | "
-                + " | ".join(f"{p['total_time_s']:.1f} s" for p in GT4O)
                 + " |"
             )
         if gpu and all(
@@ -1711,20 +1697,6 @@ def md_fss_gpu(
         if mod == "bert_base":
             for c in keys:
                 K = c[0].replace("_", " ").title().replace(" ", "")
-                if t4 and c[0] in t4 and mod in t4[c[0]]["models"]:
-                    macro(
-                        f"TFourBertBase{K}TimeS",
-                        f"{t4[c[0]]['models'][mod]['total_time_s']:.1f}",
-                    )
-                if (
-                    t4_online
-                    and c[0] in t4_online
-                    and mod in t4_online[c[0]]["models"]
-                ):
-                    macro(
-                        f"TFourBertBase{K}OnlineTimeS",
-                        f"{t4_online[c[0]]['models'][mod]['total_time_s']:.1f}",
-                    )
                 if gpu and c[0] in gpu and mod in gpu[c[0]]["models"]:
                     macro(
                         f"GpuBertBase{K}TimeS",
@@ -3368,12 +3340,9 @@ def main(argv=None):
             or [None]
         )[-1]
     )
-    t4_default = os.path.join(RES, "gpu_tesla_t4.json")
-    a100_default = os.path.join(RES, "gpu_nvidia_a100-sxm4-40gb.json")
-    gpu_path = args.gpu or (
-        t4_default
-        if os.path.exists(t4_default)
-        else (
+    gpu_path = (
+        args.gpu
+        or (
             sorted(glob.glob(os.path.join(RES, "gpu_*.json")), key=_cand_rank)
             or [None]
         )[-1]
@@ -3381,23 +3350,17 @@ def main(argv=None):
     tag_file = {
         "cpu": os.path.basename(cpu_path) if cpu_path else "?",
         "gpu": os.path.basename(gpu_path) if gpu_path else "?",
-        "a100": os.path.basename(a100_default)
-        if os.path.exists(a100_default)
-        else "?",
     }
     cpu = json.load(open(cpu_path)) if cpu_path else None
     gpu = json.load(open(gpu_path)) if gpu_path else None
-    a100 = (
-        json.load(open(a100_default)) if os.path.exists(a100_default) else None
-    )
-    for obj, path in ((cpu, cpu_path), (gpu, gpu_path), (a100, a100_default)):
+    for obj, path in ((cpu, cpu_path), (gpu, gpu_path)):
         if obj is not None and path:
             _LOADED_FROM[id(obj)] = os.path.relpath(path, HERE)
 
     crypten_tables(cpu, "cpu", "CPU")
     crypten_tables(gpu, "gpu", "GPU")
-    if a100:
-        crypten_tables(a100, "a100", "A100")
+    if gpu:
+        macro("CryptenGpuName", gpu_label(gpu, "gpu_model"))
     acc_md = accuracy_table(load("accuracy_sweep.json"))
     fss_md = fss_tables(
         load("fss_modes_cpu.json"), load("fss_modes_cpu_online.json")
@@ -3413,7 +3376,7 @@ def main(argv=None):
             "fss_sublayers",
             md_fss_sublayers(load("fss_modes_cpu.json")),
         )
-    for d, tag in ((cpu, "cpu"), (gpu, "gpu"), (a100, "a100")):
+    for d, tag in ((cpu, "cpu"), (gpu, "gpu")):
         t = md_crypten(d)
         if t:
             replace_block(docs_bench, f"{tag}_llm_latency", t[0])
@@ -3463,15 +3426,11 @@ def main(argv=None):
         replace_block(docs_bench, "ring_sweep", ring_md)
     fss_gpu = load("fss_modes_gpu.json")
     fss_gpu_on = load("fss_modes_gpu_online.json")
-    fss_t4 = load("fss_modes_gpu_t4.json")
-    fss_t4_on = load("fss_modes_gpu_t4_online.json")
     fss_gpu_md = md_fss_gpu(
         fss_gpu,
         load("fss_modes_cpu.json"),
         fss_gpu_on,
         load("fss_modes_cpu_online.json"),
-        t4=fss_t4,
-        t4_online=fss_t4_on,
     )
     if fss_gpu_md:
         replace_block(docs_bench, "fss_gpu", fss_gpu_md)
@@ -3482,13 +3441,6 @@ def main(argv=None):
                 "benchmark_fss_modes.py --device cuda",
                 src_d,
                 fallback_file="results/fss_modes_gpu.json",
-            )
-        if fss_t4_on:
-            prov_row(
-                "tab:fss_summary (T4 Online), docs §2.4",
-                "benchmark_fss_modes.py --device cuda",
-                fss_t4_on,
-                fallback_file="results/fss_modes_gpu_t4_online.json",
             )
         write_provenance()
     if acc_md:

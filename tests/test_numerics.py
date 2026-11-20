@@ -43,6 +43,8 @@ SPLINE_DEFER_ENCODER_KEYS = {"spline_scale_bits", "spline_defer_shift"}
 # Read only by spline gates and FuseFSS DMPF gates (a preset with a
 # `spline` or `fusefss` method).
 GATE_INPUT_ENCODER_KEYS = {"matmul_defer_shift"}
+# Read only by spline gates (a preset with a `spline` method).
+SPLINE_SELECTOR_KEYS = {"spline_selector"}
 HE_KEYS = {
     "he_linear",
     "he_backend",
@@ -304,7 +306,13 @@ class TestPresetConfigs(unittest.TestCase):
                 ENCODER_KEYS
                 | (WAVE_ENCODER_KEYS if wave else set())
                 | (SPLINE_DEFER_ENCODER_KEYS if spline_defer else set())
-                | (GATE_INPUT_ENCODER_KEYS if gate_input else set()),
+                | (GATE_INPUT_ENCODER_KEYS if gate_input else set())
+                | (
+                    SPLINE_SELECTOR_KEYS
+                    if "spline_selector" in preset["encoder"]
+                    and "spline" in methods
+                    else set()
+                ),
                 f,
             )
             self.assertLessEqual(
@@ -411,7 +419,7 @@ class TestPresetConfigs(unittest.TestCase):
         self.assertEqual(cfg.encoder.lut_indexing, "egk")
         _, cfg = _load("fusefss")
         self.assertEqual(cfg.encoder.lut_shift, "exact")
-        self.assertTrue(cfg.encoder.matmul_defer_shift)
+        self.assertFalse(cfg.encoder.matmul_defer_shift)
         self.assertEqual(
             (
                 cfg.functions.gelu.method,
@@ -447,14 +455,15 @@ class TestPresetConfigs(unittest.TestCase):
             "table_lutonly",
             "sigma_paper",
             "puma",
-            "spline_nofold",
             "spline_egk",
             "sigma_egk",
             "sigma_mid",
             "sigma_big",
             "spline_narrow",
             "spline_grotto",
-            "wave_ars",
+            "wave_egk",
+            "fusefss_egk",
+            "grotto_egk",
         }
         self.assertEqual(set(ABLATION_VARIANTS), required)
         for name, (mode, ov, desc) in ABLATION_VARIANTS.items():

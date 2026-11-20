@@ -69,6 +69,7 @@ if __name__ == "__main__":
         "sigma",
         "fusefss",
         "wave",
+        "grotto",
         "curl",
         "poly",
         "shaft",

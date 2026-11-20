@@ -323,10 +323,10 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             exp_got, np.exp(-x_pos64), atol=5e-3, err_msg="fusefss/exp"
         )
 
-        # (x.gelu() @ w) in fusefss has matmul_defer_shift=True -> 2 + 1 = 3 rds
+        # (x.gelu() @ w): gate 2 rds, product 1 rd and its ARS 1 rd
         prod_rounds, prod_prec, _ = r["prod"]
-        self.assertEqual(prod_rounds, 3, "fusefss/prod_rounds")
-        self.assertEqual(prod_prec, 32, "fusefss/prod_prec")
+        self.assertEqual(prod_rounds, 4, "fusefss/prod_rounds")
+        self.assertEqual(prod_prec, 16, "fusefss/prod_prec")
 
         # Softmax on (4, 128) executes in 20 rounds
         sm_rounds, sm_got = r["softmax"]
@@ -449,9 +449,10 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         )
 
     def test_empty_fusefss_2f_outputs(self):
-        """Empty 2f matmul input and wide reciprocal under fusefss."""
+        """Empty 2f matmul input and wide reciprocal under folded fusefss."""
         with prix.cfg.temp_override({}):
             prix.cfg.load_config("fusefss")
+            prix.cfg.encoder.matmul_defer_shift = True
             in_prec, empty_prec, nonempty_prec, rec_wide = prix.run(
                 _empty_fusefss_2f_party, world_size=2, timeout=300
             )

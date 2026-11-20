@@ -39,6 +39,7 @@ from prix.fss.comparisons import dpf_eval_lt_jit
 from prix.fss.comparisons import dpf_gen_jit
 from prix.fss.primitives import DATATYPE
 from prix.fss.primitives import _fss_jit
+from prix.fss.primitives import _use_aes_fss
 
 _EVAL_LANES = 1 << 19
 
@@ -197,9 +198,20 @@ def grotto_select_jit(
             f_i = jnp.einsum("nj,mnjs->mns", pw, e)
         else:
             f_i = jnp.einsum("nj,mjs->mns", pw, W)
-        b = jax.lax.map(
-            lambda zi: dpf_eval_lt_jit(zi, s_t, cw_t, party_id, nbits), z
-        )
+        if _use_aes_fss():
+            # One call for all m points: shared prefixes expanded once.
+            b = dpf_eval_lt_jit(
+                z,
+                s_t[:, None, :],
+                cw_t[:, :, None, :],
+                party_id,
+                nbits,
+                shared_prefix=True,
+            )
+        else:
+            b = jax.lax.map(
+                lambda zi: dpf_eval_lt_jit(zi, s_t, cw_t, party_id, nbits), z
+            )
         order = jnp.argsort(z, axis=0)
         b_s = jnp.take_along_axis(b, order, axis=0)
         f_s = jnp.take_along_axis(f_i, order[:, :, None], axis=0)

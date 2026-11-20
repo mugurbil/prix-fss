@@ -625,6 +625,7 @@ class TestFSSWorldSize(unittest.TestCase):
         "wave",
         "sigma",
         "fusefss",
+        "grotto",
     )
     OTHER_MODES = (
         "crypten",

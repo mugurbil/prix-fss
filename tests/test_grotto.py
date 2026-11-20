@@ -29,13 +29,13 @@ def _gate_cases(f):
         (
             "gelu",
             spline.params_from_cfg(fns.gelu),
-            f + 14,
+            0,
             np.linspace(-6.0, 6.0, 997),
         ),
         (
             "exp",
             spline.params_from_cfg(fns.exp),
-            f + 14,
+            0,
             np.linspace(-14.0, 0.0, 997),
         ),
         (
@@ -292,6 +292,122 @@ def _window_case(rng, nbits, J, j_depth, n=64):
     return jnp.asarray(e.view(np.int64)), (k0, k1), cw, want
 
 
+_EXACT_X = np.linspace(-7.0, 7.0, 509).astype(np.float32)
+_EXACT_A = np.random.default_rng(3).normal(0, 1, (8, 48)).astype(np.float32)
+_EXACT_W = np.random.default_rng(4).normal(0, 0.3, (48, 16)).astype(np.float32)
+
+
+def _exact_gate_party():
+    """Worker: GeLU, SiLU and exp, and GeLU of a matmul, reconstructed."""
+    x = prix.array(_EXACT_X, src=0)
+    h = prix.array(_EXACT_A, src=0) @ prix.array(_EXACT_W, src=1)
+    return [
+        np.asarray(x.gelu().reconstruct()),
+        np.asarray(x.silu().reconstruct()),
+        np.asarray((-x.abs()).exp().reconstruct()),
+        np.asarray(h.gelu().reconstruct()),
+    ]
+
+
+def _gate_runs(mode, overrides=None, n=3):
+    runs = []
+    for _ in range(n):
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config(mode)
+            for k, v in (overrides or {}).items():
+                setattr(prix.cfg, k, v)
+            runs.append(prix.run(_exact_gate_party, world_size=2))
+    return runs
+
+
+class TestGatesDeterministic(unittest.TestCase):
+    """FSS presets shift no opened value locally: outputs ignore masks."""
+
+    def test_spline_and_fusefss_outputs_do_not_depend_on_the_masks(self):
+        for mode in ("spline", "fusefss"):
+            runs = _gate_runs(mode)
+            for got in runs[1:]:
+                for a, b in zip(runs[0], got, strict=True):
+                    np.testing.assert_array_equal(a, b, err_msg=mode)
+
+    def test_egk_variants_depend_on_the_masks(self):
+        import sys
+
+        sys.path.insert(
+            0, os.path.join(os.path.dirname(__file__), "..", "benchmarks")
+        )
+        from variants_ablation import ABLATION_VARIANTS
+
+        for name in ("spline_egk", "fusefss_egk"):
+            mode, overrides, _ = ABLATION_VARIANTS[name]
+            runs = _gate_runs(mode, overrides, n=2)
+            self.assertFalse(
+                all(
+                    np.array_equal(a, b)
+                    for a, b in zip(runs[0], runs[1], strict=True)
+                ),
+                name,
+            )
+
+
+class TestSharedPrefixDpfEval(unittest.TestCase):
+    """The memoized multi-point DPF kernel equals per-point evaluation."""
+
+    @unittest.skipUnless(aes_available(), "AES-NI library unavailable")
+    def test_bit_exact_against_per_point(self):
+        from prix.fss.comparisons import dpf_eval_lt_jit
+        from prix.fss.comparisons import dpf_gen_jit
+
+        rng = np.random.default_rng(7)
+        n, m = 96, 41
+        with prix.cfg.temp_override({"mpc.fss_prg": "aes128-ni"}):
+            for nbits in (19, 46, 64):
+                mask = np.uint64((1 << nbits) - 1 if nbits < 64 else 2**64 - 1)
+                alpha = rng.integers(0, 2**64 - 1, n, dtype=np.uint64) & mask
+
+                def raw():
+                    return jnp.asarray(
+                        rng.integers(-(2**62), 2**62, n, dtype=np.int64)
+                    )
+
+                k0 = seed_from_raw(raw(), raw())
+                k1 = seed_from_raw(raw(), raw())
+                cw = dpf_gen_jit(jnp.asarray(alpha), k0, k1, nbits)
+                # Clustered points around alpha (long shared prefixes),
+                # duplicates, and a few uniform ones.
+                off = rng.integers(-64, 64, (m, n)).astype(np.int64)
+                z = (alpha[None, :].astype(np.int64) + off).view(np.uint64)
+                z[-5:] = rng.integers(0, 2**64 - 1, (5, n), dtype=np.uint64)
+                z[3] = z[2]
+                z &= mask
+                zj = jnp.asarray(z)
+                for pid, key in ((0, k0), (1, k1)):
+                    got = np.asarray(
+                        dpf_eval_lt_jit(
+                            zj,
+                            key[:, None, :],
+                            cw[:, :, None, :],
+                            pid,
+                            nbits,
+                            shared_prefix=True,
+                        )
+                    )
+                    want = np.stack(
+                        [
+                            np.asarray(
+                                dpf_eval_lt_jit(zj[q], key, cw, pid, nbits)
+                            )
+                            for q in range(m)
+                        ]
+                    )
+                    np.testing.assert_array_equal(got, want, f"{nbits}/{pid}")
+                    if pid == 0:
+                        s0 = got
+                np.testing.assert_array_equal(
+                    s0 ^ got, (z < alpha[None, :]).astype(np.uint64), nbits
+                )
+
+
 class TestGrottoWindowParities(unittest.TestCase):
     """Full-domain window parities equal the plaintext one-hot."""
 
@@ -417,7 +533,7 @@ class TestWaveFullDomain(unittest.TestCase):
                 )
 
 
-def _wave_ars_party():
+def _wave_egk_party():
     """Worker: one activation followed by a product (one truncation)."""
     rng = np.random.default_rng(0)
     x = prix.array(rng.normal(0, 2, (4, 32)).astype(np.float32), src=0)
@@ -425,8 +541,8 @@ def _wave_ars_party():
     (x.gelu() @ w).reconstruct()
 
 
-class TestWaveArsVariant(unittest.TestCase):
-    """`wave_ars` swaps TruncPr for SIGMA's ARS and nothing else."""
+class TestWaveEgkVariant(unittest.TestCase):
+    """`wave` truncates with ARS; `wave_egk` swaps in TruncPr, nothing else."""
 
     def test_truncation_keys(self):
         import sys
@@ -438,18 +554,108 @@ class TestWaveArsVariant(unittest.TestCase):
 
         import prix.dealer as dealer
 
-        mode, overrides, _ = ABLATION_VARIANTS["wave_ars"]
+        mode, overrides, _ = ABLATION_VARIANTS["wave_egk"]
         self.assertEqual(mode, "wave")
-        self.assertEqual(overrides, {"encoder.trunc_pr": "sigma_ars"})
+        self.assertEqual(overrides, {"encoder.trunc_pr": "egk"})
         methods = {}
-        for label, ov in (("wave", {}), ("wave_ars", overrides)):
+        for label, ov in (("wave", {}), ("wave_egk", overrides)):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
                 for k, v in ov.items():
                     setattr(prix.cfg, k, v)
-                tr = dealer.trace(_wave_ars_party, world_size=2)
+                tr = dealer.trace(_wave_egk_party, world_size=2)
             methods[label] = {it[0] for it in tr.items}
-        self.assertIn("egk_trunc_pr_rng", methods["wave"])
-        self.assertNotIn("generate_sigma_tr_key", methods["wave"])
-        self.assertIn("generate_sigma_tr_key", methods["wave_ars"])
-        self.assertNotIn("egk_trunc_pr_rng", methods["wave_ars"])
+        self.assertIn("generate_sigma_tr_key", methods["wave"])
+        self.assertNotIn("egk_trunc_pr_rng", methods["wave"])
+        self.assertIn("egk_trunc_pr_rng", methods["wave_egk"])
+        self.assertNotIn("generate_sigma_tr_key", methods["wave_egk"])
+
+    def test_every_fss_preset_has_an_egk_variant(self):
+        import sys
+
+        sys.path.insert(
+            0, os.path.join(os.path.dirname(__file__), "..", "benchmarks")
+        )
+        from variants_ablation import ABLATION_VARIANTS
+
+        for preset in ("spline", "sigma", "wave", "fusefss", "grotto"):
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config(preset)
+                self.assertEqual(prix.cfg.encoder.trunc_pr, "sigma_ars", preset)
+            mode, ov, _ = ABLATION_VARIANTS[f"{preset}_egk"]
+            self.assertEqual(mode, preset)
+            self.assertEqual(ov["encoder.trunc_pr"], "egk")
+
+
+_GROTTO_X = np.concatenate(
+    [
+        np.linspace(-6.0, 6.0, 121),
+        np.array([-6e4, -3e4, -5e3, -300.0, 300.0, 5e3, 3e4, 6e4]),
+    ]
+).astype(np.float32)
+_GROTTO_P = np.geomspace(2.0**-10, 2.0**15, 64).astype(np.float32)
+
+
+def _grotto_preset_party():
+    """Worker: `grotto` preset GeLU and inv_sqrt with rounds and bytes."""
+    c = prix.comm.get()
+    res = {}
+    for name, x_np, op in (
+        ("gelu", _GROTTO_X, lambda a: a.gelu()),
+        ("inv_sqrt", _GROTTO_P, lambda a: a.inv_sqrt()),
+    ):
+        x = prix.array(x_np, src=0)
+        c.set_verbosity(True)
+        c.reset_communication_stats()
+        y = op(x)
+        res[name] = (int(c.comm_rounds), int(c.comm_bytes))
+        c.set_verbosity(False)
+        res[name] += (np.asarray(y.reconstruct()),)
+    return res
+
+
+class TestGrottoPreset(unittest.TestCase):
+    """`grotto`: Grotto's selection over 64-bit inputs, 3 rounds per gate."""
+
+    def _run(self, dealer_mode):
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config("grotto")
+            if dealer_mode == "simulated":
+                prix.cfg.mpc.dealer = "simulated"
+                prix.cfg.mpc.simulated_dealer = True
+                prev = os.environ.get("PRIX_SIMULATED_DEALER")
+                os.environ["PRIX_SIMULATED_DEALER"] = "1"
+                try:
+                    return prix.run(
+                        _grotto_preset_party, world_size=2, timeout=900
+                    )
+                finally:
+                    if prev is None:
+                        os.environ.pop("PRIX_SIMULATED_DEALER", None)
+                    else:
+                        os.environ["PRIX_SIMULATED_DEALER"] = prev
+            return prix.run(_grotto_preset_party, world_size=2, timeout=900)
+
+    def test_wide_inputs_rounds_and_dealers(self):
+        x = _GROTTO_X.astype(np.float64)
+        p = _GROTTO_P.astype(np.float64)
+        refs = {
+            "gelu": 0.5 * x * (1.0 + erf(x / np.sqrt(2.0))),
+            "inv_sqrt": p**-0.5,
+        }
+        runs = {d: self._run(d) for d in ("online", "simulated")}
+        for label, res in runs.items():
+            for name, ref in refs.items():
+                rounds, _, got = res[name]
+                self.assertEqual(rounds, 3, f"{label}/{name}")
+                # Exact tails beyond spline's 2^12 (GeLU's linear one to 2^16).
+                tol = 3e-3 + 1e-6 * np.abs(ref)
+                if name == "inv_sqrt":
+                    tol = 2e-3 * np.abs(ref) + 1e-4
+                np.testing.assert_array_less(
+                    np.abs(got - ref), tol, err_msg=f"{label}/{name}"
+                )
+        for name in refs:
+            self.assertEqual(
+                runs["online"][name][:2], runs["simulated"][name][:2], name
+            )

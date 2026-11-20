@@ -4,7 +4,12 @@
 # select the active piece's re-centered polynomial coefficients with m
 # vector-payload DCFs at the masked piece boundaries, evaluate Horner locally in
 # the public masked input, and truncate once via SIGMA's ARS. Everything else is
-# SIGMA's (preset sigma).
+# SIGMA's (preset sigma). Every gate reads the full-precision opened input
+# (dmpf_poly_bits = f) after a truncated matmul, so no opened value is shifted
+# locally. Folding the GEMM truncation into the gate (FuseFSS's fusion) and a
+# reduced polynomial precision (dmpf_poly_bits < f) shift the opened value
+# locally, which only Curl's cutoff-revealing functionality allows; they are in
+# variant fusefss_egk.
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
@@ -13,7 +18,6 @@ encoder:
   trunc_pr: "sigma_ars"   # SIGMA's faithful ARS with input gap and round-half-up (FSS DCF)
   haar_sampling: "left"   # SIGMA stores f at the truncated index
   lut_shift: "exact"
-  matmul_defer_shift: True   # FuseFSS folds the producing GEMM's truncation into the gate: GeLU/SiLU read the 2f matmul output directly
 functions:
   max:
     method: "tree"
@@ -25,7 +29,7 @@ functions:
     dmpf_bound: 12.0      # exp(-12) < 2^-17: below the fixed-point grid
     dmpf_input_bits: 12
     dmpf_coeff_bits: 16
-    dmpf_poly_bits: 12
+    dmpf_poly_bits: 16
   log:
     method: "haar"
     haar_size_bits: 8
@@ -54,7 +58,7 @@ functions:
     dmpf_bound: 6.0
     dmpf_input_bits: 7
     dmpf_coeff_bits: 12
-    dmpf_poly_bits: 11
+    dmpf_poly_bits: 16
   trigonometry:
     method: "haar"
     haar_size_bits: 8
@@ -65,7 +69,7 @@ functions:
     dmpf_bound: 4.0
     dmpf_input_bits: 7
     dmpf_coeff_bits: 12
-    dmpf_poly_bits: 11
+    dmpf_poly_bits: 16
   gelu:
     method: "fusefss"
     dmpf_degree: 2
@@ -73,7 +77,7 @@ functions:
     dmpf_bound: 4.0
     dmpf_input_bits: 7    # |x| < 128 (real ViT FFN inputs reach ~46)
     dmpf_coeff_bits: 12
-    dmpf_poly_bits: 11
+    dmpf_poly_bits: 16
   silu:
     method: "fusefss"
     dmpf_degree: 2
@@ -81,7 +85,7 @@ functions:
     dmpf_bound: 8.0
     dmpf_input_bits: 7
     dmpf_coeff_bits: 12
-    dmpf_poly_bits: 11
+    dmpf_poly_bits: 16
   softmax:
     method: "composite"
   log_softmax:

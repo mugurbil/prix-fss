@@ -24,6 +24,7 @@ Figures produced (paper/figures/):
 - fig6_real_weights.pdf: real-checkpoint layer error heatmap (real_weights)
 """
 
+import glob
 import json
 import os
 import sys
@@ -121,11 +122,25 @@ def _load_cpu_crypten():
     return None, "CPU"
 
 
+def _load_gpu_crypten():
+    """Load the newest GPU Curl/CrypTen results and a label naming the GPU."""
+    paths = sorted(
+        glob.glob(os.path.join(RESULTS, "gpu_*.json")), key=os.path.getmtime
+    )
+    if not paths:
+        return None, "GPU"
+    d = load_json(os.path.basename(paths[-1]))
+    env = (d or {}).get("metadata") or (d or {}).get("_env") or {}
+    name = str(env.get("gpu_model") or "").strip()
+    for prefix in ("NVIDIA ", "Tesla "):
+        name = name.removeprefix(prefix)
+    return d, f"{name or 'GPU'} GPU"
+
+
 def plot_fig3_crypten_speedup():
     """Fig 3: Grouped speedup bars per Transformer block x mode."""
     cpu, cpu_label = _load_cpu_crypten()
-    t4 = load_json("gpu_tesla_t4.json")
-    a100 = load_json("gpu_nvidia_a100-sxm4-40gb.json")
+    gpu, gpu_label = _load_gpu_crypten()
 
     models = [
         ("BertTiny (2-Block, seq=16)", "BERT-tiny"),
@@ -135,8 +150,22 @@ def plot_fig3_crypten_speedup():
         ("ModernBert (1-Block, seq=16)", "ModernBERT"),
     ]
 
-    fig, axes = plt.subplots(1, 3, figsize=(11.5, 3.4), sharey=True, dpi=300)
-    datasets = [(cpu, cpu_label), (t4, "T4 GPU"), (a100, "A100 GPU")]
+    datasets = [
+        (d, label)
+        for d, label in ((cpu, cpu_label), (gpu, gpu_label))
+        if d is not None
+    ]
+    if not datasets:
+        return
+    fig, axes = plt.subplots(
+        1,
+        len(datasets),
+        figsize=(4.0 * len(datasets) + 0.5, 3.4),
+        sharey=True,
+        dpi=300,
+        squeeze=False,
+    )
+    axes = axes[0]
     modes = [("curl", "Curl (PriX online vs. PyTorch)")]
     mode_colors = [PALETTE["curl"]]
 

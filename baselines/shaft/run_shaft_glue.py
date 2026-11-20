@@ -132,6 +132,28 @@ def parse_args(argv=None):
         "--out", default=os.path.join(gt.RESULTS_DIR, "shaft_glue_cpu.json")
     )
     ap.add_argument("--no-token-check", action="store_true")
+    ap.add_argument(
+        "--trunc-audit",
+        choices=("off", "count", "exact"),
+        default="off",
+        help=(
+            "debug only, --mode mpc (breaks privacy: reconstructs every "
+            "truncated value): count = count CrypTen 2PC local-truncation "
+            "outputs off by more than 1 ULP; exact = also replace each "
+            "truncation by the exact quotient (reshared), to attribute "
+            "mpc-vs-acc differences to truncation"
+        ),
+    )
+    ap.add_argument(
+        "--checkpoint",
+        default=None,
+        help=(
+            "HF repo to evaluate instead of the subset's textattack model, "
+            "e.g. andeskyl/bert-base-cased-sst2 (SHAFT's own checkpoints); "
+            "the subset's texts are re-tokenized with its tokenizer and its "
+            "labels are used in GLUE order"
+        ),
+    )
     return ap.parse_args(argv)
 
 
@@ -157,13 +179,17 @@ def prepare(args):
 
     sub = gt.load_subset(args.subset)
     model_name = sub["model"]
-    repo = gt.GLUE_MODELS[model_name][0]
+    repo = args.checkpoint or gt.GLUE_MODELS[model_name][0]
     mdir = gt.resolve_model_dir(repo)
     tok = AutoTokenizer.from_pretrained(mdir)
     a, b, labels = gt.subset_texts(sub)
     ids, tt, am = gt.tokenize(tok, a, b, args.seq_len)
-    tok_ok = gt.check_token_digest(
-        sub, args.seq_len, ids, tt, am, strict=not args.no_token_check
+    tok_ok = (
+        None
+        if args.checkpoint
+        else gt.check_token_digest(
+            sub, args.seq_len, ids, tt, am, strict=not args.no_token_check
+        )
     )
     idx = list(sub["indices"])
     if args.limit > 0:
@@ -216,6 +242,39 @@ def prepare(args):
     }
 
 
+TRUNC_AUDIT = {"calls": 0, "elements": 0, "bad": 0}
+
+
+def install_trunc_audit(mode):
+    """Wrap CrypTen's 2PC local truncation (debug: reconstructs values)."""
+    import crypten.communicator as comm
+    from crypten.mpc.primitives import arithmetic as arith
+    import torch
+
+    orig = arith.ArithmeticSharedTensor.div_
+
+    def div_(self, y):
+        if isinstance(y, float) and int(y) == y:
+            y = int(y)
+        if not isinstance(y, int) or comm.get().get_world_size() != 2:
+            return orig(self, y)
+        before = self.get_plain_text()
+        orig(self, y)
+        after = self.get_plain_text()
+        want = before / y
+        ulp = 1.0 / self.encoder.scale
+        bad = (after - want).abs() > 2 * ulp
+        TRUNC_AUDIT["calls"] += 1
+        TRUNC_AUDIT["elements"] += int(want.numel())
+        TRUNC_AUDIT["bad"] += int(bad.sum())
+        if mode == "exact":
+            enc = self.encoder.encode(want)
+            self.share = enc if self.rank == 0 else torch.zeros_like(enc)
+        return self
+
+    arith.ArithmeticSharedTensor.div_ = div_
+
+
 def party_main(args):
     """Run in every party (rank 0 = model owner, rank 1 = input owner)."""
     import crypten as ct
@@ -226,6 +285,10 @@ def party_main(args):
     if args.threads > 0:
         torch.set_num_threads(args.threads)
     rank = comm.get().get_rank() if args.mode == "mpc" else 0
+    if args.trunc_audit != "off":
+        if args.mode != "mpc":
+            raise SystemExit("--trunc-audit needs --mode mpc")
+        install_trunc_audit(args.trunc_audit)
     data = prepare(args)
     model = data["model"]
     ids, tt, am = (
@@ -300,9 +363,17 @@ def party_main(args):
 
     if rank != 0:
         return None
-    mpc = gt.apply_label_perm(np.stack(logits), data["model_name"])
-    plain = gt.apply_label_perm(data["plain_logits_raw"], data["model_name"])
-    system = args.system_name or f"shaft_{args.provider.lower()}_{args.mode}"
+    if args.checkpoint:
+        mpc, plain = np.stack(logits), data["plain_logits_raw"]
+    else:
+        mpc = gt.apply_label_perm(np.stack(logits), data["model_name"])
+        plain = gt.apply_label_perm(
+            data["plain_logits_raw"], data["model_name"]
+        )
+    system = args.system_name or (
+        f"shaft_{args.provider.lower()}_{args.mode}"
+        + ("" if args.trunc_audit == "off" else f"_trunc_{args.trunc_audit}")
+    )
     res = gt.compute_result(
         mpc,
         plain,
@@ -331,6 +402,12 @@ def party_main(args):
                 **{kv.split("=", 1)[0]: kv.split("=", 1)[1] for kv in args.cfg},
             },
             "mode": args.mode,
+            "checkpoint": args.checkpoint,
+            "trunc_audit": (
+                None
+                if args.trunc_audit == "off"
+                else {"mode": args.trunc_audit, **TRUNC_AUDIT}
+            ),
             "provider": args.provider,
             "threat_model": (
                 "2PC semi-honest + trusted third-party dealer (CrypTen TTP)"

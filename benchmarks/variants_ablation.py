@@ -22,13 +22,18 @@ Groups:
     wavelet tables of the same sizes (table_bior), 0th-order tables of the
     same sizes (table_haar), no range extension (table_norange), no tail
     gating (table_lutonly);
-  * controls: spline_narrow (activation gates up to 2^7 only), spline_nofold (no
-    truncation folding), spline_grotto (Grotto's one-DPF piece selection and
-    sign-corrected product instead of the vector DCF), spline_egk / sigma_egk
-    (truncation protocol swapped between spline and sigma), wave_ars (wave with
-    ARS truncation), sigma_mid
+  * controls: spline_narrow (activation gates up to 2^7 only), spline_grotto
+    (Grotto's one-DPF piece selection and sign-corrected product instead of
+    the vector DCF), sigma_mid
     (midpoint-sampled tables: the zero-cost bias fix), sigma_big (8x larger
     tables: SIGMA near spline's accuracy);
+  * truncation axis: every FSS preset truncates with SIGMA's ARS and shifts
+    no opened value locally (the standard functionality); <preset>_egk
+    (spline_egk, sigma_egk, wave_egk, fusefss_egk, grotto_egk) swaps in
+    [EGK+20] TruncPr (Curl's cutoff-revealing functionality). spline_egk and
+    fusefss_egk also take what that functionality allows their gates: reading
+    the producing matmul's untruncated output and, for spline, a coarse gate
+    index with a deferred 1-round output;
   * paper configurations: sigma_paper (SIGMA's published settings) and puma
     (PUMA / BumbleBee's approximations on top of `poly`).
 
@@ -39,8 +44,6 @@ Groups:
 # evaluated as Wave-indexed FSS LUTs (tail-safe GeLU/SiLU, correct for every
 # input). The other spline ablations each change one component of it.
 _TABLE = {
-    "encoder.spline_defer_shift": False,
-    "encoder.matmul_defer_shift": False,
     "functions.exp.method": "spline_lut",
     "functions.exp.lut_size_bits": 6,
     "functions.exp.lut_max_bits": 3,
@@ -120,6 +123,30 @@ _TABLE_HAAR = dict(
     },
 )
 
+# spline_egk: spline's activation and exp gates on a coarse index of the
+# opened input, deferring their output shift, under TruncPr.
+_SPLINE_EGK = {
+    "encoder.trunc_pr": "egk",
+    "encoder.spline_scale_bits": 14,
+    "encoder.spline_defer_shift": True,
+    "encoder.matmul_defer_shift": True,
+    "functions.exp.spline_frac_bits": 6,
+    "functions.exp.spline_poly_bits": 12,
+}
+for _fn in ("gelu", "silu", "erf", "sigmoid_tanh"):
+    _SPLINE_EGK[f"functions.{_fn}.spline_frac_bits"] = 6
+    _SPLINE_EGK[f"functions.{_fn}.spline_poly_bits"] = 11
+
+# fusefss_egk: FuseFSS's fused GEMM truncation and reduced polynomial
+# precision, under TruncPr.
+_FUSEFSS_EGK = {
+    "encoder.trunc_pr": "egk",
+    "encoder.matmul_defer_shift": True,
+    "functions.exp.dmpf_poly_bits": 12,
+}
+for _fn in ("gelu", "silu", "erf", "sigmoid_tanh"):
+    _FUSEFSS_EGK[f"functions.{_fn}.dmpf_poly_bits"] = 11
+
 ABLATION_VARIANTS = {
     # ---------------- spline ablations ----------------
     "table": (
@@ -163,12 +190,6 @@ ABLATION_VARIANTS = {
         "[-2^m, 2^m) that wraps outside",
     ),
     # ---------------- controls (one setting changed) ----------------
-    "spline_nofold": (
-        "spline",
-        {"encoder.matmul_defer_shift": False},
-        "spline without folding the linear layer's truncation into the gate: "
-        "every product truncates before its activation",
-    ),
     "spline_grotto": (
         "spline",
         {"encoder.spline_selector": "grotto"},
@@ -190,21 +211,36 @@ ABLATION_VARIANTS = {
     ),
     "spline_egk": (
         "spline",
-        {"encoder.trunc_pr": "egk"},
-        "spline with [EGK+20] TruncPr (Curl's cutoff-revealing functionality) "
-        "in place of SIGMA's ARS; isolates what the truncation choice "
-        "contributes to spline's cost",
-    ),
-    "wave_ars": (
-        "wave",
-        {"encoder.trunc_pr": "sigma_ars"},
-        "wave with SIGMA's ARS (the standard truncation functionality) in "
-        "place of TruncPr: the same truncation as spline and sigma",
+        dict(_SPLINE_EGK),
+        "spline under Curl's cutoff-revealing functionality: [EGK+20] TruncPr "
+        "in place of SIGMA's ARS, activation and exp gates indexed coarsely "
+        "and returning their output for the next product in 1 round, and "
+        "gates reading the producing matmul's untruncated output",
     ),
     "sigma_egk": (
         "sigma",
         {"encoder.trunc_pr": "egk"},
         "sigma with TruncPr in place of ARS: the same truncation "
+        "functionality as spline_egk",
+    ),
+    "wave_egk": (
+        "wave",
+        {"encoder.trunc_pr": "egk"},
+        "wave with TruncPr in place of ARS, as Wave publishes it: the same "
+        "truncation functionality as spline_egk",
+    ),
+    "fusefss_egk": (
+        "fusefss",
+        dict(_FUSEFSS_EGK),
+        "fusefss under Curl's cutoff-revealing functionality: TruncPr in "
+        "place of ARS, gates reading the producing "
+        "matmul's untruncated output (FuseFSS's fusion) and polynomials "
+        "evaluated at reduced precision",
+    ),
+    "grotto_egk": (
+        "grotto",
+        {"encoder.trunc_pr": "egk"},
+        "grotto with TruncPr in place of ARS: the same truncation "
         "functionality as spline_egk",
     ),
     "sigma_mid": (

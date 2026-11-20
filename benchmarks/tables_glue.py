@@ -50,6 +50,7 @@ VARIANT_LABELS = {
     "table": "PriX spline (LUT-only)",
     "fusefss": "FuseFSS",
     "wave": "Wave",
+    "grotto": "Grotto",
     "sigma": "SIGMA",
     "curl": "Curl",
     "shaft": "SHAFT",
@@ -61,10 +62,11 @@ VARIANT_LABELS = {
     "sigma_egk": "SIGMA (TruncPr)",
     "sigma_big": "SIGMA (8x tables)",
     "spline_egk": "PriX spline (TruncPr)",
-    "spline_nofold": "PriX spline (no folding)",
     "spline_narrow": "PriX spline (gates to 2^7)",
     "spline_grotto": "PriX spline (Grotto selection)",
-    "wave_ars": "Wave (ARS)",
+    "wave_egk": "Wave (TruncPr)",
+    "fusefss_egk": "FuseFSS (TruncPr)",
+    "grotto_egk": "Grotto (TruncPr)",
 }
 
 # GLUE accuracy numbers reported in original published papers for

@@ -683,6 +683,89 @@ int prix_aes128_dpf_eval_lt(const uint64_t* x, const uint64_t* s_init, const uin
     return 0;
 }
 
+// prix_aes128_dpf_eval_lt at m public points per key with shared-prefix memoization
+// (Grotto's path memoizer, Storrier et al. CCS'23): each element's points are visited
+// in sorted order and every point re-expands only the levels below its longest common
+// prefix with the previous one. x is (m_queries, n_elems); outputs match
+// prix_aes128_dpf_eval_lt bit for bit.
+static int cmp_u64_idx(const void* a, const void* b) {
+    const uint64_t* x = (const uint64_t*)a;
+    const uint64_t* y = (const uint64_t*)b;
+    return (x[0] > y[0]) - (x[0] < y[0]);
+}
+
+int prix_aes128_dpf_eval_lt_shared(const uint64_t* x, const uint64_t* s_init, const uint64_t* cw_all,
+                                   uint64_t* out, size_t m_queries, size_t n_elems, int party_id, int nbits) {
+    if (nbits < 1 || nbits > 64) return -1;
+    if (m_queries == 0 || n_elems == 0) return 0;
+    if (!x || !s_init || !cw_all || !out) return -2;
+    __m128i rkL[11], rkR[11], rkV[11];
+    get_fss_round_keys(rkL, rkR, rkV);
+    const uint64_t t_init = (uint64_t)(party_id & 1);
+    const uint64_t vmask = nbits == 64 ? ~0ULL : ((1ULL << nbits) - 1ULL);
+    int failed = 0;
+#ifdef _OPENMP
+#pragma omp parallel num_threads(g_prix_threads) if (n_elems >= PRIX_OMP_MIN_BATCHES && g_prix_threads > 1)
+#endif
+    {
+        uint64_t* pts = (uint64_t*)malloc(2 * m_queries * sizeof(uint64_t));
+        if (!pts) {
+#ifdef _OPENMP
+#pragma omp atomic write
+#endif
+            failed = 1;
+        }
+        uint64_t s_lo[65], s_hi[65], t[65], acc[65];
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (ptrdiff_t jj = 0; jj < (ptrdiff_t)n_elems; ++jj) {
+            if (!pts) continue;
+            size_t j = (size_t)jj;
+            for (size_t q = 0; q < m_queries; ++q) {
+                pts[2 * q] = x[q * n_elems + j] & vmask;
+                pts[2 * q + 1] = q;
+            }
+            qsort(pts, m_queries, 2 * sizeof(uint64_t), cmp_u64_idx);
+            s_lo[0] = s_init[j] & ~3ULL;
+            s_hi[0] = s_init[n_elems + j];
+            t[0] = t_init;
+            acc[0] = 0ULL;
+            uint64_t prev = 0;
+            for (size_t k = 0; k < m_queries; ++k) {
+                uint64_t xv = pts[2 * k];
+                int start = 0;
+                if (k > 0) {
+                    uint64_t d = (xv ^ prev) << (64 - nbits);
+                    start = d ? __builtin_clzll(d) : nbits;
+                }
+                for (int lvl = start; lvl < nbits; ++lvl) {
+                    int shift = nbits - 1 - lvl;
+                    uint64_t bi = (xv >> shift) & 1ULL;
+                    const uint64_t* cw_lvl = cw_all + (size_t)lvl * 2 * n_elems;
+                    const __m128i* kk = bi ? rkR : rkL;
+                    __m128i v = _mm_set_epi64x((long long)s_hi[lvl], (long long)s_lo[lvl]);
+                    __m128i c = _mm_xor_si128(v, kk[0]);
+                    for (int r = 1; r < 10; ++r) c = _mm_aesenc_si128(c, kk[r]);
+                    c = _mm_xor_si128(_mm_aesenclast_si128(c, kk[10]), v);
+                    uint64_t cw_lo = cw_lvl[j], cw_hi = cw_lvl[n_elems + j];
+                    uint64_t y_lo = lo64(c);
+                    uint64_t msk = 0ULL - t[lvl];
+                    s_lo[lvl + 1] = (y_lo & ~3ULL) ^ ((cw_lo & ~3ULL) & msk);
+                    s_hi[lvl + 1] = hi64(c) ^ (cw_hi & msk);
+                    uint64_t tn = (y_lo & 1ULL) ^ (t[lvl] & ((cw_lo >> bi) & 1ULL));
+                    acc[lvl + 1] = acc[lvl] ^ ((1ULL - bi) & (t[lvl] ^ tn));
+                    t[lvl + 1] = tn;
+                }
+                out[pts[2 * k + 1] * n_elems + j] = acc[nbits] & 1ULL;
+                prev = xv;
+            }
+        }
+        free(pts);
+    }
+    return failed ? -3 : 0;
+}
+
 // Early-terminated DPF key generation for 1{x < alpha} (d = nbits - 7 tree levels + 1 128-bit CDF leaf).
 int prix_aes128_dpf_gen_et(const uint64_t* alpha, const uint64_t* k0_in, const uint64_t* k1_in, uint64_t* cw_out,
                            size_t n, int nbits) {

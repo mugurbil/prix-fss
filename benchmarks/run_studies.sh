@@ -148,11 +148,7 @@ stage_smoke() {
 stage_fss_main() {
   local fss_stem="fss_modes_cpu"
   if [[ "$DEVICE" == "cuda" ]]; then
-    if [[ "$GPU_SLUG" == *t4* ]]; then
-      fss_stem="fss_modes_gpu_t4"
-    else
-      fss_stem="fss_modes_gpu"
-    fi
+    fss_stem="fss_modes_gpu"
   elif [[ "$DEVICE" == "tpu" ]]; then
     fss_stem="fss_modes_tpu"
   fi
@@ -168,10 +164,10 @@ stage_fss_main() {
   $FSS --device "$DEVICE" --models bert_base,bert_base_16,bert_large,gpt2_64,gpt2_128 --skip-primitives --skip-sublayers --repeats 10 --online-only \
     $PRG_FLAGS $LOADF --out "$OUT/${fss_stem}_online_${HW_SLUG}.json" || return 1
   if [[ "$DEVICE" == "cpu" ]]; then
-    $FSS --device cpu --modes spline,wave,sigma,fusefss,curl,shaft,poly --models bert_base_full --skip-primitives --skip-sublayers --repeats 5 \
+    $FSS --device cpu --modes spline,wave,grotto,sigma,fusefss,curl,shaft,poly --models bert_base_full --skip-primitives --skip-sublayers --repeats 5 \
       $PRG_FLAGS $LOADF --out "$OUT/fss_bert_base_full_cpu_${CPU}.json"
   else
-    $FSS --device "$DEVICE" --modes spline,wave,sigma,fusefss,curl,shaft,poly --models bert_base_full --skip-primitives --skip-sublayers --repeats 5 \
+    $FSS --device "$DEVICE" --modes spline,wave,grotto,sigma,fusefss,curl,shaft,poly --models bert_base_full --skip-primitives --skip-sublayers --repeats 5 \
       $PRG_FLAGS $LOADF --out "$OUT/fss_bert_base_full_${DEV_TAG}_${HW_SLUG}.json"
   fi
 }
@@ -250,7 +246,7 @@ stage_modern() {
       $PRG_FLAGS $LOADF --out "$OUT/fss_modern_cpu_${CPU}.json"
     return
   fi
-  $FSS --modes spline,wave,sigma,fusefss,curl,shaft,poly \
+  $FSS --modes spline,wave,grotto,sigma,fusefss,curl,shaft,poly \
     --models gemma3_270m,gemma2_2b,qwen3_06b,smollm2_135m,vit_b16,smollm2_135m_full \
     --skip-primitives --skip-sublayers --repeats 3 $PRG_FLAGS $LOADF \
     --out "$OUT/fss_modern_cpu_${CPU}.json"
@@ -331,7 +327,7 @@ stage_trunc_failure() {
 }
 
 stage_prg() {
-  local models="bert_base" reps=10 variants="spline,fusefss,sigma,wave" extra="--skip-sublayers"
+  local models="bert_base" reps=10 variants="spline,fusefss,sigma,wave,grotto" extra="--skip-sublayers"
   local prgs="aes128 chacha12"
   [[ "${INCLUDE_CHACHA20:-0}" == "1" ]] && prgs="$prgs chacha20"
   # SMOKE: one primitive per PRG code path (AES-NI, ChaCha); the block dominates the run time

@@ -888,11 +888,11 @@ class TestRegressions(unittest.TestCase):
         # A real dealer runs the same online protocol as the simulated one.
         for name, v in results["simulated"].items():
             self.assertEqual(v[2:4], results["online"][name][2:4], name)
-        # Key accounting (simulated): 18 vector DCFs of 19 levels per GeLU
-        # element plus the ARS key.
-        bits = fusefss.fusefss_key_bits(256, 18, 3, 19)
+        # Key accounting (simulated): 18 vector DCFs of 24 levels (7 input,
+        # 16 polynomial and 1 sign bit) per GeLU element plus the ARS key.
+        bits = fusefss.fusefss_key_bits(256, 18, 3, 24)
         self.assertGreaterEqual(results["simulated"]["gelu"][4], bits)
-        self.assertLess(results["simulated"]["gelu"][4], 256 * 15500 * 8)
+        self.assertLess(results["simulated"]["gelu"][4], 256 * 19000 * 8)
 
     def test_prng_cpu_gpu_stream_sync_and_siphash(self):
         from prix.random import PRNGGenerator
@@ -2080,7 +2080,9 @@ class TestSecurityMergeFixes(unittest.TestCase):
         from scipy.special import erf
 
         ref_in, outs = _run_preset(
-            _deferred_dmpf_none_params_worker, "fusefss", {}
+            _deferred_dmpf_none_params_worker,
+            "fusefss",
+            {"encoder.matmul_defer_shift": True},
         )
         ref = 0.5 * ref_in * (1.0 + erf(ref_in / np.sqrt(2.0)))
         for expected_prec, got_prec, got in outs:
@@ -2091,7 +2093,7 @@ class TestSecurityMergeFixes(unittest.TestCase):
         plain, m_prec, m_got, d3_prec, d3_got = _run_preset(
             _deferred_nonpow2_div_and_mean_worker,
             "fusefss",
-            {"encoder.trunc_pr": "egk"},
+            {"encoder.trunc_pr": "egk", "encoder.matmul_defer_shift": True},
         )
         self.assertEqual(m_prec, 16)
         self.assertEqual(d3_prec, 16)
@@ -2102,7 +2104,7 @@ class TestSecurityMergeFixes(unittest.TestCase):
         rounds, prescale_prec, got0, ref0, got2, ref2 = _run_preset(
             _deferred_rmsnorm_worker,
             "fusefss",
-            {"encoder.trunc_pr": "egk"},
+            {"encoder.trunc_pr": "egk", "encoder.matmul_defer_shift": True},
         )
         self.assertEqual(rounds, 1)
         self.assertEqual(prescale_prec, 16)

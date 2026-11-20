@@ -1,0 +1,110 @@
+# Preset grotto: Grotto (Storrier et al., CCS 2023) spline evaluation on the
+# PriX substrate. GeLU, SiLU, erf, sigmoid, tanh, softmax's exp, reciprocal and
+# inv_sqrt are spline gates whose active piece is selected the way Grotto does
+# (encoder.spline_selector: grotto, prix/fss/grotto.py): one DPF evaluated by
+# prefix parity at the cyclically shifted piece boundaries, then a
+# sign-corrected product with a dealer correlation. As in Grotto's 64-bit
+# gadgets (Table 1: 64 = 48 + 16 bits), every gate indexes the full-precision
+# input (spline_frac_bits = spline_poly_bits = f, so no coarse-index carry)
+# over 47 integer bits (GeLU and SiLU: 16, see below), and its output is reduced to f fractional bits by one
+# standalone truncation after the polynomial (no deferred or folded shifts):
+# 3 rounds per activation, Grotto's round count. Product and gate-output
+# truncation is SIGMA's ARS (exact, standard functionality; Grotto+ reaches an
+# exact floor with an extra DCF round, plain Grotto shifts shares and
+# undershoots by half an ULP on average); grotto_egk swaps in TruncPr.
+# Deviations from Grotto: PriX's degree-2 pieces (Grotto uses degree 3 with
+# 84-330 parts at 64 bits) and PriX's piece construction, since PriX's
+# gates carry at most a degree-2 payload; Horner in Z_2^64, where Grotto lifts
+# the polynomial to a 128-bit ring, so GeLU's and SiLU's linear tail (scale
+# 2^(2f + 12) = 2^44) is exact only for |x| < 2^16 (constant tails keep 47
+# bits); log, sqrt and trigonometry use
+# spline's Chebyshev LUTs. Keys are documented in default.yaml, which supplies
+# everything not set here.
+encoder:
+  precision_bits: 16
+  truncation: "egk"
+  lut_indexing: "wave"
+  trunc_pr: "sigma_ars"
+  haar_sampling: "left"
+  lut_shift: "exact"
+  lut_scale_bits: 12
+  lut_defer_shift: False
+  spline_selector: "grotto"
+functions:
+  max:
+    method: "tree"
+  exp:
+    method: "spline"
+    all_neg: True
+    spline_degree: 2
+    spline_intervals: 16
+    spline_bound: 12.0
+    spline_input_bits: 47
+    spline_coeff_bits: 16
+    spline_frac_bits: 16
+    spline_poly_bits: 16
+  log:
+    method: "spline_lut"
+    lut_size_bits: 8
+    lut_max_bits: 6
+  reciprocal:
+    method: "spline"
+    all_pos: True
+    lut_max_bits: 6
+    spline_input_bits: 47
+  sqrt:
+    method: "spline_lut"
+    lut_size_bits: 6
+    lut_max_bits: 6
+  inv_sqrt:
+    method: "spline"
+    lut_max_bits: 16
+    spline_input_bits: 47
+  sigmoid_tanh:
+    method: "spline"
+    spline_degree: 2
+    spline_intervals: 16
+    spline_bound: 6.0
+    spline_input_bits: 47
+    spline_coeff_bits: 12
+    spline_frac_bits: 16
+    spline_poly_bits: 16
+  trigonometry:
+    method: "spline_lut"
+    lut_size_bits: 8
+  erf:
+    method: "spline"
+    spline_degree: 2
+    spline_intervals: 16
+    spline_bound: 4.0
+    spline_input_bits: 47
+    spline_coeff_bits: 12
+    spline_frac_bits: 16
+    spline_poly_bits: 16
+  gelu:
+    method: "spline"
+    spline_degree: 2
+    spline_intervals: 16
+    spline_bound: 4.0
+    spline_input_bits: 16  # linear tail x at scale 2^44 must fit the 64-bit ring
+    spline_coeff_bits: 12
+    spline_frac_bits: 16
+    spline_poly_bits: 16
+  silu:
+    method: "spline"
+    spline_degree: 2
+    spline_intervals: 16
+    spline_bound: 8.0
+    spline_input_bits: 16  # linear tail x at scale 2^44 must fit the 64-bit ring
+    spline_coeff_bits: 12
+    spline_frac_bits: 16
+    spline_poly_bits: 16
+  softmax:
+    method: "composite"
+  log_softmax:
+    method: "composite"
+  layernorm:
+    method: "composite"
+mpc:
+  protocol: "fss"
+  fss_bits: 64
