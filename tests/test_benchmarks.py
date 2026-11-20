@@ -4039,24 +4039,47 @@ def test_multidevice_tables_and_oom_row(tmp_path, monkeypatch):
 
 
 def test_run_studies_trimmed_stages_and_gpu_flags():
-    """Verify run_studies.sh syntax, trimmed STAGES_ALL, and GPU/mode flags."""
+    """Verify study script syntax, trimmed STAGES_ALL, and mode flags."""
     import re
     import subprocess
 
+    for name in ("run_studies.sh", "run_network.sh", "run_glue_full.sh"):
+        subprocess.run(["bash", "-n", os.path.join(BENCH, name)], check=True)
+
     sh_path = os.path.join(BENCH, "run_studies.sh")
-    subprocess.run(["bash", "-n", sh_path], check=True)
     src = open(sh_path).read()
 
     m = re.search(r'^STAGES_ALL="([^"]+)"', src, re.M)
     assert m is not None
     stages = m.group(1).split()
-    for dropped in ("moe", "training_mnist", "ring_sweep", "accuracy"):
+    for dropped in (
+        "moe",
+        "training_mnist",
+        "ring_sweep",
+        "accuracy",
+        "embedding",
+        "modern",
+        "glue_subset1000",
+        "multihost",
+    ):
         assert dropped not in stages
     for kept in (
+        "smoke",
         "fss_main",
-        "ablation",
         "throughput",
+        "dealer",
+        "ablation",
+        "glue_full",
+        "prg",
         "training_finetune",
+        "trunc_failure",
+        "real_weights",
+        "range",
+        "llm_fidelity",
+        "baselines",
+        "fss_baselines",
+        "network",
+        "crypten",
         "multidevice",
         "tables",
     ):
@@ -4064,17 +4087,33 @@ def test_run_studies_trimmed_stages_and_gpu_flags():
 
     tput_fn = re.search(r"^stage_throughput\(\) \{.*?^\}", src, re.M | re.S)
     assert tput_fn is not None
-    assert '--device "$DEVICE" --modes spline,sigma,curl ' in tput_fn.group(0)
+    assert (
+        '--device "$DEVICE" --modes spline --nets local,lan,wan'
+        in tput_fn.group(0)
+    )
 
     ft_fn = re.search(
         r"^stage_training_finetune\(\) \{.*?^\}", src, re.M | re.S
     )
     assert ft_fn is not None
-    assert "--modes spline,sigma,crypten" in ft_fn.group(0)
+    assert "--models bert_small --modes spline,sigma,crypten" in ft_fn.group(0)
+    assert "--iters 3" in ft_fn.group(0)
+
+    abl_fn = re.search(r"^stage_ablation\(\) \{.*?^\}", src, re.M | re.S)
+    assert abl_fn is not None
+    assert "--skip-sublayers --repeats 5 --sessions 3" in abl_fn.group(0)
+    assert "glue_ablation" not in abl_fn.group(0)
 
     mdev_fn = re.search(r"^stage_multidevice\(\) \{.*?^\}", src, re.M | re.S)
     assert mdev_fn is not None
     assert '--modes "${MULTIDEV_MODES:-sigma,spline}"' in mdev_fn.group(0)
+
+    net_src = open(os.path.join(BENCH, "run_network.sh")).read()
+    assert "PROFILES=${PROFILES:-local lan wan}" in net_src
+    assert "MODELS=${MODELS:-bert_base}" in net_src
+
+    glue_src = open(os.path.join(BENCH, "run_glue_full.sh")).read()
+    assert "PER_LAYER_ALL=${PER_LAYER_ALL:-0}" in glue_src
 
 
 def test_benchmark_embedding_models_and_analytical_costs():

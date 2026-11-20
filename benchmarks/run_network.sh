@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Plan WP-F: price the round counts. Runs the main FSS-mode variants (one BERT-base block,
-# L = 128 [bert_base] and L = 16 [bert_base_16], 2 parties, simulated dealer) under emulated
+# L = 128 [bert_base], 2 parties, simulated dealer) under emulated
 # network profiles using the TCP transport's built-in receive-side emulation
 # (PRIX_NET_LATENCY_MS one-way delay, PRIX_NET_BANDWIDTH_MBPS per direction; per frame, no TCP
 # slow start or loss -- validate once against `tc netem` on two hosts, see run_studies.sh multihost).
@@ -13,7 +13,7 @@
 # The simulated dealer never ships keys: the result's key_transfer_s* fields give the time a real
 # dealer would need per link speed; they are NOT part of time_s.
 #
-#   bash benchmarks/run_network.sh                    # all profiles
+#   bash benchmarks/run_network.sh                    # paper profiles (local, lan, wan)
 #   PROFILES="wan" bash benchmarks/run_network.sh
 #   SMOKE=1 bash benchmarks/run_network.sh            # < 5 min sanity run
 #
@@ -23,9 +23,9 @@ cd "$(dirname "$0")/.."
 PY=${PY:-.venv/bin/python}
 OUT=${OUT:-benchmarks/results}
 VARIANTS=${VARIANTS:-spline,wave,grotto,sigma,fusefss,curl,shaft,poly}
-PROFILES=${PROFILES:-local lan lan1g wan}
+PROFILES=${PROFILES:-local lan wan}
 REPEATS=${REPEATS:-10}
-MODELS=${MODELS:-bert_base,bert_base_16}
+MODELS=${MODELS:-bert_base}
 PRG=${PRG:-"--fss-prg auto --prng auto"}
 EXTRA=${EXTRA:-}
 if [[ "${SMOKE:-0}" == "1" ]]; then

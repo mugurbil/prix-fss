@@ -15,41 +15,39 @@
 #
 # Stages (FULL wall-time estimates on a 24-core Xeon @ 2.20 GHz, idle machine, AES PRG):
 #   smoke            end-to-end sanity: FSS bench + real-weights + make_tables on the results    (~5 min)
-#   fss_main         main FSS tables: all variants x {bert_base(L=128), bert_base_16, bert_large,
-#                    gpt2_64, gpt2_128}, primitives + sublayers, 10 repeats, inline and online-only,
-#                    plus measured 12-layer bert_base_full (CPU or DEVICE=cuda GPU)              (~10 h)
+#   fss_main         main FSS tables: all variants x {bert_base(L=128), bert_large, gpt2_64,
+#                    gpt2_128}, primitives + sublayers, 10 repeats (--online-only on GPU/TPU)   (~5 h)
 #   ablation         spline ablation variants (benchmarks/variants_ablation.py)
-#                    + sigma on bert_base and bert_base_full,
-#                    3 sessions x 10 repeats; GLUE per-layer drift                                (~2 d)
+#                    + sigma on bert_base and bert_base_full, 3 sessions x 5 repeats            (~4 h)
 #   glue_full        full GLUE validation sets (RTE 277, MRPC 408, SST-2 872, MNLI-m 9815) for
-#                    spline, fusefss, sigma, crypten, 4 shards x 6 pinned cores, resumable   (~4-5 d)
-#   glue_subset1000  stratified seeded 1000-example subsets (MRPC/SST-2: full split) for
-#                    wave, sigma, curl, shaft, poly                                          (~1.7 d)
+#                    spline, fusefss, sigma, crypten, 8 shards (>=64 cores) / 4 shards, resumable (~4-5 d)
 #   prg              {aes128, chacha12} (+ chacha20 if INCLUDE_CHACHA20=1) x {spline,
-#                    fusefss, sigma, wave}, bert_base + primitives, 10 repeats             (~4.5 h)
-#   modern           modern LLM blocks (Gemma 2/3, Qwen3, SmolLM2, ViT-B/16) x 7 presets   (~35 min)
-#   throughput       sustained tokens/min (prefill + KVCache decode) x (B, M) pipelining in spline (~15 min)
-#   dealer           OnlineDealerServer / offline bundles vs simulated dealer              (~25 min)
+#                    fusefss, sigma, wave, grotto}, bert_base only, 10 repeats                  (~2 h)
+#   throughput       sustained tokens/min (prefill + KVCache decode) x (B, M) in spline on
+#                    local, lan, wan                                                            (~15 min)
+#   dealer           OnlineDealerServer / offline bundles vs simulated dealer (spline,sigma on
+#                    bert_base, local)                                                          (~5 min)
 #   crypten          PriX (JAX, online) vs Curl/CrypTen (PyTorch) in curl mode (needs CRYPTEN_ROOT) (~8 min)
-#   training_finetune Private Transformer fine-tuning: LoRA vs Full x {spline, sigma, crypten}      (~30 min)
+#   training_finetune Private Transformer fine-tuning on bert_small: LoRA vs Full x {spline,
+#                    sigma, crypten}, 3 iters                                                   (~15 min)
 #   trunc_failure    empirical truncation-failure rates on real checkpoints (probe mode:
-#                    extra openings, never use its timings), Clopper-Pearson CIs vs predictions   (~10-15 h)
-#   real_weights     real-checkpoint layers (warm-up + repeats, separate calibration data) and
-#                    the one-change-at-a-time attribution                                        (~6 h)
+#                    extra openings, never use its timings), 2 trials, Clopper-Pearson CIs      (~2 h)
+#   real_weights     real-checkpoint layer 6 (warm-up + repeats, separate calibration data) and
+#                    one-change-at-a-time attribution                                           (~2 h)
 #   range            input ranges of real checkpoints (plaintext hooks) and per-preset error vs input
 #                    magnitude, softmax/attention at L in {128, 512, 2048}                        (~2 h)
-#   llm_fidelity     SmolLM2-135M / Qwen3-0.6B end to end on WikiText-2 windows: per-layer error,
+#   llm_fidelity     SmolLM2-135M / Qwen3-0.6B end to end on 8 WikiText-2 windows: per-layer error,
 #                    next-token agreement, KL and perplexity per preset and control variant
-#                    (sigma_mid, sigma_big, spline_egk)                                              (~2-4 d)
+#                    (sigma_mid, sigma_big, spline_egk)                                         (~1-2 d)
 #   baselines        official SHAFT (acc mode) and PUMA (SPU sim) artifacts and PriX's shaft / puma /
-#                    spline on the same GLUE subsets (head-128, seq 64)                              (~1 d)
+#                    spline on the same GLUE subsets (head-128, seq 64)                         (~1 d)
 #   fss_baselines    official SIGMA, FuseFSS, Curl & SHAFT baselines vs PriX on CPU or DEVICE=cuda
 #                    GPU (implementation vs protocol decomposition; tcp loopback + float64 MAE)  (~25 min)
-#   network          run_network.sh: local / lan (0.2 ms RTT, 10 Gbit/s) / lan1g (1 ms, 1 Gbit/s) / wan  (~8 h)
-#   multihost        two-host 12-layer BERT-base over TCP+TLS. FULL needs RANK and PEERS
-#                    (run the same command on both hosts); SMOKE runs both ranks on loopback     (~1 h per host pair)
-#   multidevice      multi-TPU / multi-GPU tensor-parallel inference + data-parallel training    (~30 min)
-#   tables           make_tables.py over $OUT (strict provenance guard), tables into $OUT/tables      (~10 s)
+#   network          run_network.sh: local / lan (0.2 ms RTT, 10 Gbit/s) / wan on bert_base     (~3 h)
+#   multidevice      multi-TPU / multi-GPU tensor-parallel inference + data-parallel training   (~30 min)
+#   tables           make_tables.py over $OUT (strict provenance guard), tables into $OUT/tables (~10 s)
+#   Optional manual stages outside `all`: glue_subset1000, modern, multihost, moe,
+#                    training_mnist, accuracy, ring_sweep, embedding.
 #
 # Environment:
 #   DEVICE        accelerator backend: cpu (default), cuda (or GPU=1), or tpu
@@ -159,16 +157,11 @@ stage_fss_main() {
       --out "$OUT/${fss_stem}_online_${HW_SLUG}.json"
     return
   fi
-  $FSS --device "$DEVICE" --models bert_base,bert_base_16,bert_large,gpt2_64,gpt2_128 --repeats 10 $PRG_FLAGS $LOADF \
+  $FSS --device "$DEVICE" --models bert_base,bert_large,gpt2_64,gpt2_128 --repeats 10 $PRG_FLAGS $LOADF \
     --out "$OUT/${fss_stem}_${HW_SLUG}.json" || return 1
-  $FSS --device "$DEVICE" --models bert_base,bert_base_16,bert_large,gpt2_64,gpt2_128 --skip-primitives --skip-sublayers --repeats 10 --online-only \
-    $PRG_FLAGS $LOADF --out "$OUT/${fss_stem}_online_${HW_SLUG}.json" || return 1
-  if [[ "$DEVICE" == "cpu" ]]; then
-    $FSS --device cpu --modes spline,wave,grotto,sigma,fusefss,curl,shaft,poly --models bert_base_full --skip-primitives --skip-sublayers --repeats 5 \
-      $PRG_FLAGS $LOADF --out "$OUT/fss_bert_base_full_cpu_${CPU}.json"
-  else
-    $FSS --device "$DEVICE" --modes spline,wave,grotto,sigma,fusefss,curl,shaft,poly --models bert_base_full --skip-primitives --skip-sublayers --repeats 5 \
-      $PRG_FLAGS $LOADF --out "$OUT/fss_bert_base_full_${DEV_TAG}_${HW_SLUG}.json"
+  if [[ "$DEVICE" != "cpu" ]]; then
+    $FSS --device "$DEVICE" --models bert_base,bert_large,gpt2_64,gpt2_128 --skip-primitives --skip-sublayers --repeats 10 --online-only \
+      $PRG_FLAGS $LOADF --out "$OUT/${fss_stem}_online_${HW_SLUG}.json"
   fi
 }
 
@@ -176,18 +169,11 @@ stage_ablation() {
   local V; V="$(ablation_variants)"
   if [[ "$SMOKE" == "1" ]]; then
     $FSS --modes spline,sigma,sigma_big,spline_egk,table,table_lutonly --models bert_base --skip-primitives --skip-sublayers --repeats 1 --sessions 1 \
-      $PRG_FLAGS $LOADF --out "$OUT/fss_ablation_cpu_${CPU}.json" || return 1
-    "$PY" benchmarks/benchmark_glue.py --models bert_tiny_sst2 --variants table,table_lutonly --max-samples 8 --batch-size 4 \
-      --calib-n 8 --per-layer-all $PRG_FLAGS --out-dir "$OUT/glue_ablation" || return 1
-    "$PY" benchmarks/merge_glue_shards.py --in-dir "$OUT/glue_ablation" --out "$OUT/glue_ablation_${CPU}.json"
+      $PRG_FLAGS $LOADF --out "$OUT/fss_ablation_cpu_${CPU}.json"
     return
   fi
-  $FSS --modes "$V" --models bert_base,bert_base_full --skip-primitives --repeats 10 --sessions 3 $PRG_FLAGS $LOADF \
-    --out "$OUT/fss_ablation_cpu_${CPU}.json" || return 1
-  # per-layer error / drift of every ablation variant on full MRPC (408), 3 MPC repetitions
-  "$PY" benchmarks/benchmark_glue.py --models bert_base_mrpc --variants "$V" --max-samples 0 --per-layer-all --repeats 3 \
-    $PRG_FLAGS --out-dir "$OUT/glue_ablation" || return 1
-  "$PY" benchmarks/merge_glue_shards.py --in-dir "$OUT/glue_ablation" --out "$OUT/glue_ablation_${CPU}.json"
+  $FSS --modes "$V" --models bert_base,bert_base_full --skip-primitives --skip-sublayers --repeats 5 --sessions 3 $PRG_FLAGS $LOADF \
+    --out "$OUT/fss_ablation_cpu_${CPU}.json"
 }
 
 glue_driver() {  # $1 = FULL | SUBSET1000
@@ -221,20 +207,20 @@ stage_training_finetune() {
       $PRG_FLAGS $LOADF --out "$OUT/training_finetune_cpu_${CPU}.json"
     return
   fi
-  "$PY" benchmarks/benchmark_finetuning.py --models tiny_bert,bert_small --modes spline,sigma,crypten \
-    --regimes lora,full --batch-size 16 --microbatches 1,2,4 --epochs 2 --iters 5 \
+  "$PY" benchmarks/benchmark_finetuning.py --models bert_small --modes spline,sigma,crypten \
+    --regimes lora,full --batch-size 16 --microbatches 1,2,4 --epochs 2 --iters 3 \
     $PRG_FLAGS $LOADF --out "$OUT/training_finetune_cpu_${CPU}.json"
 }
 
 stage_throughput() {
   if [[ "$SMOKE" == "1" ]]; then
-    "$PY" benchmarks/benchmark_throughput.py --device "$DEVICE" --modes spline,sigma,curl --nets local,wan \
+    "$PY" benchmarks/benchmark_throughput.py --device "$DEVICE" --modes spline --nets local,wan \
       --prefill-models bert_base --seq-len 16 --decode-models smollm2_block \
       --batch-sizes 1,4 --microbatches 1,2 --prompt-len 8 --new-tokens 3 \
       --warmup 1 --repeats 2 $PRG_FLAGS $LOADF --out "$OUT/throughput_${DEV_TAG}_${HW_SLUG}.json"
     return
   fi
-  "$PY" benchmarks/benchmark_throughput.py --device "$DEVICE" --modes spline,sigma,curl --nets local,lan,lan1g,wan \
+  "$PY" benchmarks/benchmark_throughput.py --device "$DEVICE" --modes spline --nets local,lan,wan \
     --prefill-models bert_base,smollm2_135m --decode-models smollm2_block,gpt2_block \
     --batch-sizes 1,4,8,16 --microbatches 1,2,4 --prompt-len 64 --new-tokens 16 \
     --warmup 1 --repeats 5 $PRG_FLAGS $LOADF --out "$OUT/throughput_${DEV_TAG}_${HW_SLUG}.json"
@@ -274,7 +260,8 @@ stage_dealer() {
       --out "$OUT/dealer_cpu_${CPU}.json"
     return
   fi
-  "$PY" benchmarks/benchmark_dealer.py --net local,lan,wan $PRG_FLAGS --out "$OUT/dealer_cpu_${CPU}.json"
+  "$PY" benchmarks/benchmark_dealer.py --modes spline,sigma --models bert_base --n 3 --net local $PRG_FLAGS \
+    --out "$OUT/dealer_cpu_${CPU}.json"
 }
 
 stage_embedding() {
@@ -321,13 +308,13 @@ stage_trunc_failure() {
       --stress-presets spline,sigma --out "$OUT/trunc_failure_${CPU}.json"
     return
   fi
-  # Every preset uses EGK / SIGMA-ARS truncation: rare events, many trials
-  $T --layers 2,6,12 --trials 10 --seq 64 --stress --stress-n 20000 \
+  # Every preset uses EGK / SIGMA-ARS truncation: rare events, 2 trials still yields >1e8 calls
+  $T --layers 2,6,12 --trials 2 --seq 64 --stress --stress-n 2000 \
     --out "$OUT/trunc_failure_egk_${CPU}.json"
 }
 
 stage_prg() {
-  local models="bert_base" reps=10 variants="spline,fusefss,sigma,wave,grotto" extra="--skip-sublayers"
+  local models="bert_base" reps=10 variants="spline,fusefss,sigma,wave,grotto" extra="--skip-primitives --skip-sublayers"
   local prgs="aes128 chacha12"
   [[ "${INCLUDE_CHACHA20:-0}" == "1" ]] && prgs="$prgs chacha20"
   # SMOKE: one primitive per PRG code path (AES-NI, ChaCha); the block dominates the run time
@@ -353,9 +340,7 @@ stage_real_weights() {
       --out "$OUT/real_weights_attribution_cpu_${CPU}.json"
     return
   fi
-  "$PY" benchmarks/real_weights.py --layers 2,6,12 --repeats 3 $PRG_FLAGS $LOADF --out "$OUT/real_weights_cpu_${CPU}.json" || return 1
-  "$PY" benchmarks/real_weights.py --models moonlight_16b --layers 1 --seq 32 --variants spline,fusefss,grotto,sigma,curl,crypten \
-    --repeats 3 --online-only $PRG_FLAGS $LOADF --out "$OUT/real_weights_moe_cpu_${CPU}.json" || return 1
+  "$PY" benchmarks/real_weights.py --layers 6 --repeats 3 $PRG_FLAGS $LOADF --out "$OUT/real_weights_cpu_${CPU}.json" || return 1
   "$PY" benchmarks/real_weights_attribution.py $PRG_FLAGS --out "$OUT/real_weights_attribution_cpu_${CPU}.json" || return 1
   "$PY" benchmarks/real_weights_attribution.py --gemma $PRG_FLAGS --out "$OUT/real_weights_attribution_gemma_cpu_${CPU}.json"
 }
@@ -456,7 +441,7 @@ stage_llm_fidelity() {  # whole decoder LMs: per-layer error, next-token agreeme
       --layers 2 $PRG_FLAGS --out "$OUT/llm_fidelity_cpu_${CPU}.json"
     return
   fi
-  "$PY" benchmarks/llm_fidelity.py --models smollm2_135m,qwen3_06b --n-seq 16 --seq 128 $PRG_FLAGS \
+  "$PY" benchmarks/llm_fidelity.py --models smollm2_135m,qwen3_06b --n-seq 8 --seq 128 $PRG_FLAGS \
     --out "$OUT/llm_fidelity_cpu_${CPU}.json"
 }
 
@@ -478,7 +463,7 @@ stage_baselines() {  # official SHAFT / PUMA artifacts and PriX's presets on the
   "$PY" benchmarks/merge_glue_shards.py --in-dir "$OUT/glue_baselines" --out "$OUT/glue_baselines_${CPU}.json"
 }
 
-stage_fss_baselines() {  # official SIGMA, FuseFSS, Curl & SHAFT vs PriX (CPU or DEVICE=cuda GPU)
+stage_fss_baselines() {  # official SIGMA, FuseFSS, Curl & SHAFT baselines vs PriX (CPU or DEVICE=cuda GPU)
   if [[ "$DEVICE" == "cuda" ]]; then
     local -a gpu_flags=(--device cuda --auto-setup --include-pytorch --out-dir "$OUT" --out "$OUT/compare_fss_gpu.json")
     local ngpu=0
@@ -550,7 +535,7 @@ stage_tables() {  # every table from the stage outputs in $OUT, with the provena
   "$PY" benchmarks/make_tables.py --results-dir "$OUT" --tables-dir "$OUT/tables" --no-docs
 }
 
-STAGES_ALL="smoke fss_main modern throughput dealer ablation glue_full glue_subset1000 prg training_finetune trunc_failure real_weights range llm_fidelity baselines fss_baselines network crypten multihost multidevice tables"
+STAGES_ALL="smoke fss_main throughput dealer ablation glue_full prg training_finetune trunc_failure real_weights range llm_fidelity baselines fss_baselines network crypten multidevice tables"
 
 run_stage() {
   local s="$1" t0 t1 rc

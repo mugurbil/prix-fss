@@ -452,7 +452,7 @@ Models are written against a \texttt{torch.nn}-like module API or imported from 
 
 \paragraph{Setup.}
 Two parties on one host communicate over loopback TCP; network experiments add emulated LAN (0.2~ms RTT, 10~Gbit/s) and WAN (40~ms RTT, 100~Mbit/s) links.
-Unless stated otherwise, we report the median of 10 timed runs after one untimed compilation run, each with fresh correlated randomness, and time the online phase (correlated randomness recorded beforehand and replayed).
+Unless stated otherwise, we report the median of 10 timed runs ($3 \times 5$ in Table~\ref{tab:ablation}) after one untimed compilation run, each with fresh correlated randomness: CPU block, primitive, ablation, network, and PRG cost runs include inline PRG key expansion under the simulated dealer, while GPU block timings (Table~\ref{tab:cost}), dealer experiments, and the online phases of Tables~\ref{tab:decomp}, \ref{tab:crypten_llm}, and~\ref{tab:baselines_fss} replay pre-recorded randomness.
 Errors are against fp32 plaintext.
 Probabilistic truncation makes every MPC run a random variable; accuracy tables give the mean over three runs with independent correlated randomness where stated.
 Network links are emulated on one host, so they model latency and bandwidth but not a second machine's memory or CPU contention.
@@ -535,7 +535,7 @@ RTE is the sensitive one: its plaintext model is correct on fewer than three in 
 
 \begin{table*}[t]
 \centering
-\caption{12-layer BERT-base on full GLUE validation sets: accuracy and agreement with the plaintext prediction (95\% Wilson intervals), McNemar $p$ against plaintext, and NMAE of the logits.}
+\caption{12-layer BERT-base on full GLUE validation sets: accuracy and agreement with the plaintext prediction (95\% Wilson intervals), McNemar $p$ against plaintext, and NMAE of the last hidden state ($\text{NMAE}_L$).}
 \label{tab:glue}
 \restable{\textwidth}{glue_full}
 \end{table*}

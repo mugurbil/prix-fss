@@ -6,8 +6,8 @@
 #
 # Full / subset GLUE accuracy runs, sharded over pinned core ranges.
 #
-# K shards (default 4) run concurrently; shard i is pinned with taskset to cores
-# [i*C, (i+1)*C) with C = nproc/K (6 on 24 cores) and JAX/XLA thread limits, and each runs the
+# K shards (default 8 on >=64 cores, else 4) run concurrently; shard i is pinned with taskset to cores
+# [i*C, (i+1)*C) with C = nproc/K (8 on 64 cores, 6 on 24 cores) and JAX/XLA thread limits, and each runs the
 # selected variants one after another. Models are processed in order RTE, MRPC, SST-2, MNLI; every
 # batch is checkpointed (rerun the same command to resume). Afterwards the shards are merged.
 #
@@ -18,7 +18,7 @@
 #   SMOKE=1         tiny end-to-end check: bert_tiny_sst2, 16 examples, 2 shards, spline variant (< 5 min)
 #
 # Env knobs: NUM_SHARDS, CORES_PER_SHARD, MODELS, VARIANTS, BATCH_SIZE (16), SEQ_LEN (64), SEED (0),
-# PER_LAYER_ALL (1), CALIB_N (64), FSS_PRG / PRNG (passed to apply_variant, e.g. aes128), OUT_DIR,
+# PER_LAYER_ALL (0), CALIB_N (64), FSS_PRG / PRNG (passed to apply_variant, e.g. aes128), OUT_DIR,
 # MERGED (output of the merge), PY. PRIX_PIN_CORES is passed through (and recorded per variant
 # in _env by provenance); the shard's taskset range is the outer bound for the two parties.
 #
@@ -41,7 +41,7 @@ SMOKE=${SMOKE:-0}
 SEED=${SEED:-0}
 BATCH_SIZE=${BATCH_SIZE:-16}
 SEQ_LEN=${SEQ_LEN:-64}
-PER_LAYER_ALL=${PER_LAYER_ALL:-1}
+PER_LAYER_ALL=${PER_LAYER_ALL:-0}
 CALIB_N=${CALIB_N:-64}
 SLUG=$("$PY" -c "import sys; sys.path.insert(0, 'benchmarks'); import provenance; print(provenance.cpu_slug())")
 
@@ -55,7 +55,7 @@ if [ "$SMOKE" = "1" ]; then
   CALIB_N=${CALIB_N_SMOKE:-16}
   TAG=smoke
 elif [ "$MODE" = "FULL" ]; then
-  NUM_SHARDS=${NUM_SHARDS:-4}
+  NUM_SHARDS=${NUM_SHARDS:-$(( NPROC >= 64 ? 8 : 4 ))}
   MODELS=${MODELS:-bert_base_rte,bert_base_mrpc,bert_base_sst2,bert_base_mnli}
   VARIANTS=${VARIANTS:-spline,fusefss,sigma,crypten}
   MAX_SAMPLES=0
