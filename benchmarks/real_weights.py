@@ -51,17 +51,17 @@ import benchmark_fss_modes as bfm  # noqa: E402
 from benchmark_fss_modes import EXTRA_OVERRIDES  # noqa: E402,F401
 from benchmark_fss_modes import apply_variant  # noqa: E402,F401
 from benchmark_fss_modes import variant_spec  # noqa: E402,F401
+import model_registry as hf_weights  # noqa: E402
+from model_registry import INKLING_REPOS  # noqa: E402
+from model_registry import MOE_REPOS  # noqa: E402
+from model_registry import REPOS  # noqa: E402
+from model_registry import build_block  # noqa: E402
+from model_registry import load_inkling_layer  # noqa: E402
+from model_registry import load_layer  # noqa: E402
+from model_registry import load_moe_layer  # noqa: E402
+from model_registry import set_weights  # noqa: E402
 import provenance  # noqa: E402
 
-from examples.llms.models import hf_weights  # noqa: E402
-from examples.llms.models.hf_weights import INKLING_REPOS  # noqa: E402
-from examples.llms.models.hf_weights import MOE_REPOS  # noqa: E402
-from examples.llms.models.hf_weights import REPOS  # noqa: E402
-from examples.llms.models.hf_weights import build_block  # noqa: E402
-from examples.llms.models.hf_weights import load_inkling_layer  # noqa: E402
-from examples.llms.models.hf_weights import load_layer  # noqa: E402
-from examples.llms.models.hf_weights import load_moe_layer  # noqa: E402
-from examples.llms.models.hf_weights import set_weights  # noqa: E402
 import prix  # noqa: E402
 
 DEFAULT_VARIANTS = [
@@ -115,12 +115,12 @@ def worker(args):
     if name in MOE_REPOS:
         import dataclasses
 
-        from examples.llms.models import moe
-        from examples.llms.models.hf_weights import _moe_cfg
+        from prix.models import moe
+        from prix.models.hf import moe_config
 
         blk = set_weights(
             moe.MoEBlock(
-                dataclasses.replace(_moe_cfg(name), expert_chunk=16),
+                dataclasses.replace(moe_config(name), expert_chunk=16),
                 layer=meta["layer"],
             ),
             weights,
@@ -128,10 +128,10 @@ def worker(args):
     elif name in INKLING_REPOS:
         import dataclasses
 
-        from examples.llms.models import inkling
-        from examples.llms.models.hf_weights import _inkling_cfg
+        from prix.models import inkling
+        from prix.models.hf import inkling_config
 
-        base_c = _inkling_cfg(name)
+        base_c = inkling_config(name)
         ef = meta.get("expert_files")
         loader = inkling.DiskExpertLoader(ef, base_c) if ef else None
         blk = set_weights(

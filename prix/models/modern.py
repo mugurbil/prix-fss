@@ -8,29 +8,23 @@
 """Single Transformer blocks of 2024-2025 open models.
 
 Written once for both plaintext JAX arrays (the accuracy reference) and
-secret-shared `prix.Array`s.
+secret-shared ``prix.Array``s.
 
 Each block follows the corresponding Hugging Face implementation; the
-dimensions are those of the released checkpoints (see `MODERN_BLOCKS`). What
-each one adds to the protocol study:
+dimensions are those of the released checkpoints:
 
-  - `Gemma3Block`     (Gemma 3 270M): GeGLU MLP, QK-norm, pre- and post-sublayer
-                      RMSNorms.
-  - `Gemma2Block`     (Gemma 2 2B):   attention-logit softcapping
-                      `c * tanh(x / c)` (c = 50).
-  - `Qwen3Block`      (Qwen3 0.6B):   grouped-query attention with per-head
-                      QK-norm.
-  - `LlamaStyleBlock` (SmolLM2 135M): Llama architecture (GQA, RoPE, SwiGLU),
-                      small enough to run all 30 layers end to end.
-  - `ViTBlock`        (ViT-B/16, also the SigLIP-B/16 vision tower): pre-LN
-                      encoder, 197 tokens.
+  - ``Gemma 3 270M``:  GeGLU MLP, QK-norm, pre- and post-sublayer RMSNorms.
+  - ``Gemma 2 2B``:    attention-logit softcapping ``c * tanh(x / c)`` (c = 50).
+  - ``Qwen3 0.6B/8B``: grouped-query attention with per-head QK-norm.
+  - ``SmolLM2 135M``:  Llama architecture (GQA, RoPE, SwiGLU).
+  - ``ViTBlock`` / ``ViTClassifier`` (ViT-B/16, SigLIP-B/16 vision tower):
+                       pre-LN encoder.
 
 The plaintext path matches the Hugging Face layers exactly (RoPE in the
-half-split `rotate_half` layout, GELU-tanh where the model uses it, Gemma's
-`(1 + w)` RMSNorm scale folded into the loaded weight; `hf_weights.py` loads
-checkpoints). Under MPC, GELU-tanh is evaluated with PriX's GELU approximation
-of the exact GELU; the two functions differ by <= 3e-4, which is part of the
-reported error against the real model.
+half-split ``rotate_half`` layout, GELU-tanh where the model uses it, Gemma's
+``(1 + w)`` RMSNorm scale folded into the loaded weight; ``prix.models.hf``
+loads checkpoints). Under MPC, GELU-tanh is evaluated with PriX's GELU
+approximation of the exact GELU; the two functions differ by <= 3e-4.
 """
 
 from dataclasses import dataclass
@@ -73,29 +67,6 @@ def _act(x, name):
     raise ValueError(name)
 
 
-def _softmax(x):
-    return x.softmax(dim=-1) if _private(x) else jax.nn.softmax(x, axis=-1)
-
-
-# exp(-1024) = 0, and |x| stays far inside the 48-bit FSS comparison range.
-_MASK_VALUE = -1024.0
-
-
-def _causal(scores):
-    """Apply public causal mask on (b, h, t, t) scores.
-
-    Masked logits get a public additive -1024 (-128 under CrypTen's `limit` exp,
-    see `prix.nn.causal_mask_value`).
-    """
-    t = scores.shape[-1]
-    mask = jnp.where(
-        jnp.tril(jnp.ones((t, t), dtype=bool)),
-        0.0,
-        nn.causal_mask_value(),
-    ).astype(jnp.float32)
-    return scores + mask
-
-
 def _causal_softmax(scores):
     """Apply causal softmax on (b, h, t, t) scores with a public mask."""
     t = scores.shape[-1]
@@ -106,7 +77,7 @@ def _causal_softmax(scores):
 
 
 def _repeat_kv(x, n_rep):
-    """(b, t, kv, d) -> (b, t, kv * n_rep, d)."""
+    """Repeat key/value heads: (b, t, kv, d) -> (b, t, kv * n_rep, d)."""
     if n_rep == 1:
         return x
     b, t, kv, d = x.shape
@@ -131,7 +102,7 @@ def _rope_tables(head_dim, max_len, theta):
 
 def _rope(x, cos, sin):
     """Apply Hugging Face half-split RoPE on (b, t, h, d)."""
-    b, t, h, d = x.shape
+    _, t, _, d = x.shape
     c, s = cos[:t, None, :], sin[:t, None, :]
     x1, x2 = x[..., : d // 2], x[..., d // 2 :]
     if _private(x):
@@ -385,57 +356,3 @@ class ViTClassifier(nn.Module):
         if return_hidden_states:
             return logits, hidden_states
         return logits
-
-
-# name -> (factory(n_layers), d_model, default seq_len, full_layers, label)
-MODERN_BLOCKS = {
-    "gemma3_270m": (
-        lambda n=1: DecoderStack(GEMMA3_270M, n),
-        640,
-        128,
-        18,
-        "Gemma 3 270M",
-    ),
-    "gemma2_2b": (
-        lambda n=1: DecoderStack(GEMMA2_2B, n),
-        2304,
-        128,
-        26,
-        "Gemma 2 2B",
-    ),
-    "qwen3_06b": (
-        lambda n=1: DecoderStack(QWEN3_06B, n),
-        1024,
-        128,
-        28,
-        "Qwen3 0.6B",
-    ),
-    "qwen3_8b": (
-        lambda n=1: DecoderStack(QWEN3_8B, n),
-        4096,
-        128,
-        36,
-        "Qwen3 8B",
-    ),
-    "qwen3_8b_8": (
-        lambda n=1: DecoderStack(QWEN3_8B, n),
-        4096,
-        8,
-        36,
-        "Qwen3 8B (8 tokens)",
-    ),
-    "smollm2_135m": (
-        lambda n=1: DecoderStack(SMOLLM2_135M, n),
-        576,
-        128,
-        30,
-        "SmolLM2 135M",
-    ),
-    "vit_b16": (
-        lambda n=1: nn.Sequential(*[ViTBlock() for _ in range(n)]),
-        768,
-        197,
-        12,
-        "ViT-B/16 (SigLIP-B/16 tower)",
-    ),
-}

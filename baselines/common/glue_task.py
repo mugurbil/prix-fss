@@ -53,7 +53,7 @@ SUBSET_DIR = os.path.join(BASELINES_DIR, "subsets")
 RESULTS_DIR = os.path.join(BASELINES_DIR, "results")
 
 # name -> (checkpoint repo, task, num_labels, label_perm)
-# Matches examples/llms/models/hf_weights.py.
+# Matches prix/models/hf.py.
 GLUE_MODELS = {
     "bert_base_sst2": ("textattack/bert-base-uncased-SST-2", "sst2", 2, None),
     "bert_base_mrpc": ("textattack/bert-base-uncased-MRPC", "mrpc", 2, None),

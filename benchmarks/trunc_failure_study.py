@@ -263,8 +263,8 @@ def _finish(res, variant, title, extra=None):
 def model_worker(args):
     """Run one checkpoint-layer truncation-failure trial in a party."""
     name, variant, weights, x, y, meta = args
-    from examples.llms.models.hf_weights import build_block
-    from examples.llms.models.hf_weights import set_weights
+    from prix.models.hf import build_block
+    from prix.models.hf import set_weights
     import prix.nn as nn
 
     title = _party_setup(variant)
@@ -345,7 +345,7 @@ def stress_worker(args):
 
 def hf_cached(name):
     """Return True if Hugging Face model `name` is present in local cache."""
-    from examples.llms.models.hf_weights import REPOS
+    from prix.models.hf import REPOS
 
     d = os.path.join(
         os.path.expanduser(
@@ -529,7 +529,7 @@ def main():
     }
     presets = [v for v in a.presets.split(",") if v]
     if not a.stress_only:
-        from examples.llms.models.hf_weights import load_layer
+        from model_registry import load_layer
 
         for name in [m for m in a.models.split(",") if m]:
             if not hf_cached(name):

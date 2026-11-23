@@ -260,13 +260,10 @@ def _resolve_fss_prg(name):
 
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from examples.llms.models import inkling as _inkling  # noqa: E402
-from examples.llms.models import moe as _moe  # noqa: E402
-from examples.llms.models.modern import MODERN_BLOCKS  # noqa: E402
+import model_registry as _reg  # noqa: E402
+from model_registry import MODERN_BLOCKS  # noqa: E402
 
-_moe.register(MODERN_BLOCKS)
-_inkling.register(MODERN_BLOCKS)
-_LAYER_PLAN = {**_moe.LAYER_PLAN, **_inkling.LAYER_PLAN}
+_LAYER_PLAN = _reg.LAYER_PLAN
 
 MODELS = {
     # name: (d_model, heads, ffn, seq_len, n_layers)
@@ -328,7 +325,7 @@ MODEL_NOTES = {
         "(the dense layer 0 is not included); moonlight_moe_full measures all "
         "27 layers"
     ),
-    **_inkling.MODEL_NOTES,
+    **_reg.MODEL_NOTES,
 }
 
 
@@ -859,8 +856,7 @@ def _party_main(args):
         )
         if v
     }
-    _moe.BENCH_OVERRIDES.update(moe_ovr)
-    _inkling.BENCH_OVERRIDES.update(moe_ovr)
+    _reg.BENCH_OVERRIDES.update(moe_ovr)
     out = {}
     for key in args.variants:
         out[key] = run_variant(
@@ -889,7 +885,7 @@ def _party_main(args):
         "prng_requested": getattr(args, "prng", None),
         "fss_prg_rounds": args.fss_prg_rounds,
         "online_only": ONLINE_ONLY,
-        "moe_overrides": dict(_moe.BENCH_OVERRIDES),
+        "moe_overrides": dict(_reg.BENCH_OVERRIDES),
         "devices": [str(d) for d in jax.devices()],
         "loadavg_start": getattr(args, "loadavg_start", None),
         "ignore_load": bool(getattr(args, "ignore_load", False)),

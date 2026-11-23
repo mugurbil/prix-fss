@@ -37,13 +37,14 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 | `prix/random.py`, `prix/csrc/aes_prng.c` | PRGs (AES-NI, ChaCha, SipHash); the C library is compiled on first use into `~/.cache/prix`, so `gcc` is needed for AES |
 | `prix/communicator/` | Transports: `process` (shared memory), `tcp` (HMAC auth, mTLS required between hosts) on the `peer_communicator` base; `wire.py` is the pickle-free format |
 | `prix/nn/` | Split layers (`base`, `linear`, `attention`, `norm`, `conv`, `activations`, `losses`, `moe`, `generation`, `sharded`, `from_pytorch`, `from_jax`), plus `experimental/` (`lora`, `quantized`, `flash_attention`, `rag`) |
+| `prix/models/` | Private Transformer, vision, and MoE architectures (`bert`, `gpt`, `llama`, `modern_bert`, `modern`, `moe`, `inkling`) and Hugging Face weight loading (`hf`) |
 | `prix/autograd/`, `prix/optim/` | Reverse-mode autograd (`engine`, `rules`) and private optimizers |
 | `prix/he/` | RNS-BFV linear layers (`ntt`, `bfv`, `linear`; enabled via `mpc.he_linear`) |
 | `prix/distributed/`, `prix/diagnostics/` | Micro-batch pipelining (`pipeline`), device sharding (`sharding`), profiling (`profiling`), ring-width probes (`ringprobe`), transcript/Beaver audit (`security`) |
 | `prix/config/` | Preset YAML files and the config loader |
-| `benchmarks/` | Study drivers, `provenance.py`, `make_tables.py`, committed `results/` |
+| `benchmarks/` | Study drivers, `model_registry.py`, `provenance.py`, `make_tables.py`, committed `results/` |
 | `baselines/` | External comparisons (SIGMA, FuseFSS, SPU/PUMA, SHAFT); see its README |
-| `examples/` | Colab notebooks; `examples/llms/models/` is the model zoo and HF weight loading |
+| `examples/` | Tutorial and Colab notebooks plus multi-party TCP example |
 | `paper/` | Companion LaTeX paper (`prix.tex`); `paper/tables/` is generated |
 
 ## How a computation runs

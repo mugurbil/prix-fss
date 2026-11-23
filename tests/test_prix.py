@@ -415,10 +415,11 @@ def _worker_shaft_and_poly():
 
 
 def _worker_nn_and_llms():
-    from examples.llms.models.bert import BertModel
-    from examples.llms.models.gpt import GPT
-    from examples.llms.models.llama import Llama
-    from examples.llms.models.modern_bert import ModernBertModel
+    from prix.models.bert import BertModel
+    from prix.models.gpt import GPT
+    from prix.models.llama import Llama
+    from prix.models.modern_bert import ModernBertForTokenClassification
+    from prix.models.modern_bert import ModernBertModel
 
     # Basic nn layers
     lin = prix.nn.Linear(4, 3)
@@ -430,15 +431,31 @@ def _worker_nn_and_llms():
     assert out.shape == (2, 3)
     np.testing.assert_allclose(out.reconstruct(), plain_out, atol=1e-2)
 
-    # Small BERT forward pass
+    x_emb_plain = jnp.ones((1, 4, 8), dtype=jnp.float32) * 0.1
+    x_emb = prix.array(x_emb_plain)
+
+    # Small BERT forward pass (plus secret token_ids with token_type_ids=None)
     bert = BertModel(
         vocab_size=16, emb_size=8, seq_len=4, n_heads=2, n_layers=1, full=False
-    ).make_private()
-    x_emb = prix.array(jnp.ones((1, 4, 8), dtype=jnp.float32) * 0.1)
+    )
+    ref_bert = bert(x_emb_plain)
+    bert.make_private()
     y_bert = bert(x_emb).reconstruct()
     assert y_bert.shape == (1, 4, 8) and bool(jnp.all(jnp.isfinite(y_bert)))
+    np.testing.assert_allclose(y_bert, ref_bert, atol=5e-2)
 
-    # Small GPT forward pass
+    bert_full = BertModel(
+        vocab_size=16, emb_size=8, seq_len=4, n_heads=2, n_layers=1, full=True
+    )
+    tok_ids = jnp.array([[1, 5, 10, 15]], dtype=jnp.int32)
+    ref_emb = bert_full.embeddings.compute_raw_embeddings(tok_ids)
+    bert_full.make_private()
+    priv_emb = bert_full.embeddings.compute_raw_embeddings(
+        prix.array(tok_ids, precision=0)
+    ).reconstruct()
+    np.testing.assert_allclose(priv_emb, ref_emb, atol=2e-2)
+
+    # Small GPT forward pass (plaintext + MPC parity, standard nn.Linear)
     gpt = GPT(
         embed_dim=8,
         num_heads=2,
@@ -446,11 +463,14 @@ def _worker_nn_and_llms():
         vocab_size=16,
         seq_len=4,
         full=False,
-    ).make_private()
+    )
+    ref_gpt = gpt(x_emb_plain)
+    gpt.make_private()
     y_gpt = gpt(x_emb).reconstruct()
     assert y_gpt.shape == (1, 4, 8) and bool(jnp.all(jnp.isfinite(y_gpt)))
+    np.testing.assert_allclose(y_gpt, ref_gpt, atol=5e-2)
 
-    # Small ModernBert forward pass
+    # Small ModernBert forward pass (plaintext + MPC parity)
     mbert = ModernBertModel(
         vocab_size=16,
         hidden_size=8,
@@ -459,25 +479,52 @@ def _worker_nn_and_llms():
         n_heads=2,
         n_layers=1,
         full=False,
-    ).make_private()
+    )
+    ref_mbert = mbert(x_emb_plain)
+    mbert.make_private()
     y_mbert = mbert(x_emb).reconstruct()
     assert y_mbert.shape == (1, 4, 8) and bool(jnp.all(jnp.isfinite(y_mbert)))
+    np.testing.assert_allclose(y_mbert, ref_mbert, atol=5e-2)
 
-    # Small Llama forward pass
+    # ModernBertForTokenClassification emits per-token logits (B, T, C)
+    mbert_tok = ModernBertForTokenClassification(
+        vocab_size=16,
+        hidden_size=8,
+        intermediate_size=16,
+        seq_len=4,
+        n_heads=2,
+        n_layers=1,
+        num_labels=3,
+    )
+    tok_logits = mbert_tok(tok_ids)
+    assert tok_logits.shape == (1, 4, 3)
+
+    # Small Llama forward pass (n_heads, plaintext + MPC, KV-cache RoPE offset)
     llama = Llama(
         embed_dim=8,
-        head_dim=2,
+        n_heads=2,
         n_layers=1,
         n_kv_heads=2,
         vocab_size=16,
         multiple_of=4,
         ffn_dim_multiplier=1.0,
-        seq_len=4,
+        seq_len=8,
         full=False,
         cache=True,
-    ).make_private()
+    )
+    assert llama.n_heads == 2 and llama.head_dim == 4
+    ref_full = llama(x_emb_plain)
+    llama.reset_cache()
+    ref_step0 = llama(x_emb_plain[:, :2, :])
+    ref_step1 = llama(x_emb_plain[:, 2:, :])
+    np.testing.assert_allclose(
+        jnp.concatenate([ref_step0, ref_step1], axis=1), ref_full, atol=1e-5
+    )
+    llama.reset_cache()
+    llama.make_private()
     y_llama = llama(x_emb).reconstruct()
     assert y_llama.shape == (1, 4, 8) and bool(jnp.all(jnp.isfinite(y_llama)))
+    np.testing.assert_allclose(y_llama, ref_full, atol=5e-2)
 
 
 def _worker_ergonomics(scale):

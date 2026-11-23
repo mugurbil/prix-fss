@@ -82,7 +82,7 @@ class TestTopK(unittest.TestCase):
 def _block(cfg_kw, layer, seed=0):
     import jax.numpy as jnp
 
-    from examples.llms.models import moe
+    from prix.models import moe
     import prix.nn.base as mod
 
     mod._PARAM_KEY = None
@@ -230,8 +230,8 @@ def _hf_party():
         DeepseekV3RotaryEmbedding,
     )
 
-    from examples.llms.models import moe
-    from examples.llms.models.hf_weights import set_weights
+    from prix.models import moe
+    from prix.models.hf import set_weights
 
     torch.manual_seed(0)
     errs = {}

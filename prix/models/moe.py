@@ -9,12 +9,12 @@
 
 Implements the DeepSeek-V3 architecture used by Kimi K2 and Moonlight. One
 block = RMSNorm -> MLA -> residual -> RMSNorm -> MoE (or a dense SwiGLU MLP for
-the first `first_k_dense` layers) -> residual, written once for plaintext JAX
-arrays and secret-shared `prix.Array`s (see `prix.nn.MLAttention` and
-`prix.nn.MoE`).
+the first ``first_k_dense`` layers) -> residual, written once for plaintext JAX
+arrays and secret-shared ``prix.Array``s (see ``prix.nn.MLAttention`` and
+``prix.nn.MoE``).
 
 Expert routing is oblivious by default: the top-k choice stays secret and every
-expert runs on every token (`prix.nn.MoE`). Dimensions come from the released
+expert runs on every token (``prix.nn.MoE``). Dimensions come from the released
 Hugging Face configs.
 """
 
@@ -24,8 +24,8 @@ import math
 
 import numpy as np
 
-from examples.llms.models.modern import DecoderConfig
-from examples.llms.models.modern import GatedMLP
+from prix.models.modern import DecoderConfig
+from prix.models.modern import GatedMLP
 import prix.nn as nn
 
 
@@ -337,43 +337,3 @@ def hf_config(c: MoEConfig, n_layers=None):
 def tiny(**overrides):
     """Return a copy of ``TINY_MOE`` with ``overrides`` applied."""
     return dataclasses.replace(TINY_MOE, **overrides)
-
-
-# Benchmark registry (random weights; real checkpoints go through
-# hf_weights.load_moe_layer). Kimi K2 is not registered: one MoE layer is
-# 16.9 B weights, which does not fit as random float32 parameters here.
-# e.g. {"routing": "revealed", "topk_method": "argmax"} from benchmark flags.
-BENCH_OVERRIDES = {}
-
-
-def _moonlight_stack(n=1):
-    """Build 1 MoE layer (layer 1) for n == 1, or layers 0..n-1 for n > 1."""
-    c = dataclasses.replace(MOONLIGHT_16B, expert_chunk=16, **BENCH_OVERRIDES)
-    if n == 1:
-        return nn.Sequential(MoEBlock(c, layer=1))
-    return nn.Sequential(*[MoEBlock(c, layer=i) for i in range(n)])
-
-
-# Layer composition of the registered models: Moonlight-16B-A3B has 27 layers,
-# 1 dense (layer 0, first_k_dense = 1) + 26 MoE. One measured block is an MoE
-# layer, so extrapolated totals cover the 26 MoE layers; `<model>_full` runs all
-# 27 layers.
-LAYER_PLAN = {
-    "moonlight_moe": {
-        "n_layers": MOONLIGHT_16B.n_layers,
-        "n_dense_layers": MOONLIGHT_16B.first_k_dense,
-        "n_moe_layers": MOONLIGHT_16B.n_layers - MOONLIGHT_16B.first_k_dense,
-    }
-}
-
-
-def register(blocks):
-    """Register MoE blocks in the benchmark block registry."""
-    blocks["moonlight_moe"] = (
-        _moonlight_stack,
-        2048,
-        32,
-        MOONLIGHT_16B.n_layers,
-        "Moonlight 16B-A3B (27 layers: 1 dense + 26 MoE)",
-    )
-    return blocks

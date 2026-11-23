@@ -203,7 +203,7 @@ def test_diverged_frac_flags_blowups_with_agreeing_argmax():
 def test_mnli_label_perm_matches_prix():
     """PriX permutes classifier rows by (1, 2, 0); output logits match."""
     sys.path.insert(0, ROOT)
-    from examples.llms.models.hf_weights import GLUE_MODELS as PRIX_MODELS
+    from prix.models.hf import GLUE_MODELS as PRIX_MODELS
 
     for k, v in gt.GLUE_MODELS.items():
         assert PRIX_MODELS[k] == v

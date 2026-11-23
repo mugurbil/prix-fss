@@ -1371,9 +1371,13 @@ def _modern_block_checks():
     import os
 
     sys.path.insert(
-        0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        0,
+        os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "benchmarks",
+        ),
     )
-    from examples.llms.models.modern import MODERN_BLOCKS
+    from model_registry import MODERN_BLOCKS
 
     out = {}
     for name in ("qwen3_06b", "gemma3_270m", "vit_b16"):

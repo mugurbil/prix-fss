@@ -24,7 +24,7 @@ def _run(fn, mode="spline", timeout=900):
 def _build_layer(layer_idx, cfg_kw=None, seed=0):
     import jax.numpy as jnp
 
-    from examples.llms.models import inkling
+    from prix.models import inkling
     import prix.nn.base as mod
 
     mod._PARAM_KEY = None
@@ -53,7 +53,7 @@ def _layer_party(layer_idx, cfg_kw=None):
 def _loop_model_party():
     import jax.numpy as jnp
 
-    from examples.llms.models import inkling
+    from prix.models import inkling
     import prix.nn.base as mod
 
     mod._PARAM_KEY = None
@@ -110,7 +110,7 @@ def _disk_loader_party(tmp_dir):
     import jax.numpy as jnp
     import torch
 
-    from examples.llms.models import inkling
+    from prix.models import inkling
 
     c = inkling.tiny(
         dim=32,
@@ -235,8 +235,8 @@ def _hf_parity_party():
         Inkling2LoopTextModel,
     )
 
-    from examples.llms.models import inkling
-    from examples.llms.models.hf_weights import set_weights
+    from prix.models import inkling
+    from prix.models.hf import set_weights
 
     torch.manual_seed(0)
     c = inkling.tiny()
@@ -292,7 +292,7 @@ class TestMatchesTransformers(unittest.TestCase):
         )
         from transformers.core_model_loading import Interleave
 
-        from examples.llms.models import inkling
+        from prix.models import inkling
 
         g = torch.Generator().manual_seed(0)
         # NVFP4 + interleave (w13_weight layout: E=4, rows=16, cols_packed=16)

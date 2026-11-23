@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
 """Private BERT model implementations for PriX."""
 
 import jax
@@ -38,10 +44,7 @@ class BertEmbeddings(nn.Module):
         """Sum word, position, and token-type embeddings before LayerNorm."""
         seq_len = input_ids.shape[1]
         if token_type_ids is None:
-            if isinstance(input_ids, prix.Array):
-                token_type_ids = input_ids
-            else:
-                token_type_ids = jnp.zeros_like(input_ids)
+            token_type_ids = jnp.zeros(input_ids.shape, dtype=jnp.int32)
         word_emb = self.word_embeddings(input_ids)
         pos_emb = self.position_embeddings.weight[:seq_len, :]
         type_emb = self.token_type_embeddings(token_type_ids)
@@ -335,7 +338,6 @@ class BertForSequenceClassification(nn.Module):
         return_hidden_states=False,
     ):
         """Compute classification logits from token IDs or raw embeddings."""
-        """Run BERT embeddings, encoder, and optional pooler."""
         if getattr(input_ids, "ndim", 2) == 3:
             return self.forward_from_embeddings(
                 input_ids,

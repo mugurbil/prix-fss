@@ -204,9 +204,8 @@ def stats_for(name, n_glue=128, seq=128, n_windows=16, source="wikitext"):
     decoders (a calibration set from another distribution), two COCO images
     for ViT.
     """
+    import model_registry as hw
     import torch
-
-    from examples.llms.models import hf_weights as hw
 
     if name.startswith("bert_base"):
         from transformers import AutoModelForSequenceClassification
@@ -239,7 +238,7 @@ def stats_for(name, n_glue=128, seq=128, n_windows=16, source="wikitext"):
 
         repo = hw.REPOS[name]
         model = ViTForImageClassification.from_pretrained(
-            repo, attn_implementation="eager", **hw._dtype_kw(torch.float32)
+            repo, attn_implementation="eager", **hw.dtype_kw(torch.float32)
         ).eval()
         proc = ViTImageProcessor.from_pretrained(repo)
         (img, source_tag), (img_cal, calib_tag) = (
@@ -258,7 +257,7 @@ def stats_for(name, n_glue=128, seq=128, n_windows=16, source="wikitext"):
 
         repo = hw.REPOS[name]
         model = AutoModelForCausalLM.from_pretrained(
-            repo, attn_implementation="eager", **hw._dtype_kw(torch.float32)
+            repo, attn_implementation="eager", **hw.dtype_kw(torch.float32)
         ).eval()
         tok = AutoTokenizer.from_pretrained(repo)
         windows = hw.eval_token_windows(tok, seq, n_windows, source)

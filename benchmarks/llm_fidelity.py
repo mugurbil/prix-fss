@@ -8,7 +8,7 @@
 """Whole-model fidelity of private decoder LMs against plaintext.
 
 Runs every decoder layer, the final RMSNorm and the LM head of a released
-checkpoint (`examples/llms/models/hf_weights.py: load_decoder_lm`) under each
+checkpoint (``benchmarks/model_registry.py: load_decoder_lm``) under each
 PriX preset, on disjoint windows of WikiText-2 test tokens, and compares with
 Hugging Face `transformers` in fp32:
 
@@ -45,9 +45,9 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 from benchmark_fss_modes import apply_variant  # noqa: E402
+import model_registry as hf_weights  # noqa: E402
 import provenance  # noqa: E402
 
-from examples.llms.models import hf_weights  # noqa: E402
 import prix  # noqa: E402
 
 DEFAULT_MODELS = ("smollm2_135m", "qwen3_06b")

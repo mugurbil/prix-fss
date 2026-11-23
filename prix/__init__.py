@@ -747,6 +747,7 @@ def log(*args, in_order=False, dst=0, level=logging.INFO):
         logging.log(level, *args)
 
 
+import prix.models as models  # noqa: E402
 import prix.nn as nn  # noqa: E402
 from prix.runtime.launcher import MultiProcessLauncher  # noqa: E402
 from prix.runtime.launcher import run  # noqa: E402
@@ -795,6 +796,7 @@ __all__ = [
     "load",
     "load_shares",
     "log",
+    "models",
     "mpc",
     "nn",
     "no_grad",

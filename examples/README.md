@@ -22,8 +22,9 @@ These notebooks are intended to be opened in Google Colab with a GPU or TPU runt
 | [07_colab_prix_vs_crypten_gpu.ipynb](07_colab_prix_vs_crypten_gpu.ipynb) | Colab GPU (T4 / L4 / A100) | Head-to-head GPU comparison of PriX vs. PyTorch Curl / CrypTen |
 | [08_colab_tpu.ipynb](08_colab_tpu.ipynb) | Colab TPU (v5e-1 / v6e-1 / v2-8) | Bit-exact int8-digit ring kernels, per-party TPU chip placement, and profiling |
 
-## Scripts and Model Zoo
+## Scripts
 
 - [multi_party_tcp.py](multi_party_tcp.py): Multi-host / multi-process TCP example (with certificate generation helper for mTLS).
-- [llms/models/](llms/models/): Private Transformer architectures (BERT, ModernBERT, GPT-2, LLaMA, MoE) and Hugging Face weight loaders.
 - [colab_setup.py](colab_setup.py): Helper invoked by the GPU Colab notebooks to match JAX CUDA plugins to the Colab driver.
+
+Private Transformer, vision, and MoE model definitions and Hugging Face checkpoint loaders live in `prix.models` (`prix/models/`).

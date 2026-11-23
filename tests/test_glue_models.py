@@ -9,9 +9,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from examples.llms.models.bert import BertForSequenceClassification
-from examples.llms.models.modern import ViTClassifier
 import prix
+from prix.models.bert import BertForSequenceClassification
+from prix.models.modern import ViTClassifier
 
 
 def test_bert_sequence_classification_mask_and_hidden_states():
@@ -130,8 +130,11 @@ def test_real_model_notebook_imports_and_calibration_call():
     src = "\n".join(
         "".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"
     )
-    imports = re.findall(r"^from (examples\.[\w.]+) import (\w+)$", src, re.M)
+    imports = re.findall(
+        r"^from (prix\.models\.[\w.]+) import (\w+)$", src, re.M
+    )
     assert imports
+    assert "from examples." not in src
     for mod, name in imports:
         assert hasattr(importlib.import_module(mod), name), (mod, name)
     assert "calibrate_norm_prescale(" in src

@@ -1370,9 +1370,9 @@ def _glue_df(n0=60, n1=30, n2=10):
 
 
 def test_glue_sampling_stratified_random_head():
-    from examples.llms.models.hf_weights import _stratified_counts
-    from examples.llms.models.hf_weights import sample_frame
-    from examples.llms.models.hf_weights import sample_tag
+    from model_registry import _stratified_counts
+    from model_registry import sample_frame
+    from model_registry import sample_tag
 
     df = _glue_df()
     s = sample_frame(df, 20, "stratified", seed=3)
@@ -2940,18 +2940,17 @@ def test_range_study_grid_and_hist():
 
 def test_hf_weights_dtype_kw_verbose_and_range_vit(monkeypatch, tmp_path):
     import huggingface_hub
+    import model_registry as hw
     import pandas as pd
     from PIL import Image
     import range_study as rs
     import torch
     import transformers
 
-    from examples.llms.models import hf_weights as hw
-
     monkeypatch.setattr(transformers, "__version__", "5.20.1")
-    assert hw._dtype_kw("fp32") == {"dtype": "fp32"}
+    assert hw.dtype_kw("fp32") == {"dtype": "fp32"}
     monkeypatch.setattr(transformers, "__version__", "4.45.0")
-    assert hw._dtype_kw("fp32") == {"torch_dtype": "fp32"}
+    assert hw.dtype_kw("fp32") == {"torch_dtype": "fp32"}
 
     monkeypatch.setattr(
         huggingface_hub, "hf_hub_download", lambda *a, **kw: str(tmp_path / "x")
@@ -3745,7 +3744,7 @@ def test_pytorch_plain_ref_matches_prix_plaintext_forward():
     torch = pytest.importorskip("torch")
     if ROOT not in sys.path:
         sys.path.insert(0, ROOT)
-    from examples.llms.models.bert import BertModel
+    from prix.models.bert import BertModel
 
     model = BertModel(
         vocab_size=16, emb_size=32, seq_len=8, n_heads=4, n_layers=2, full=False

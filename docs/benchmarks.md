@@ -123,7 +123,7 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 
 ### 2.7 Modern architectures
 
-`benchmark_fss_modes.py --models gemma3_270m,gemma2_2b,qwen3_06b,smollm2_135m,vit_b16,smollm2_135m_full` runs one block of each model from `examples/llms/models/modern.py` (released dimensions, random weights, $L = 128$; ViT $L = 197$) and, for SmolLM2, all 30 layers end to end. Cells: seconds per block (local, 24 vCPUs) / block MAE against float64.
+`benchmark_fss_modes.py --models gemma3_270m,gemma2_2b,qwen3_06b,smollm2_135m,vit_b16,smollm2_135m_full` runs one block of each model from `prix/models/modern.py` (registered in `benchmarks/model_registry.py`; released dimensions, random weights, $L = 128$; ViT $L = 197$) and, for SmolLM2, all 30 layers end to end. Cells: seconds per block (local, 24 vCPUs) / block MAE against float64.
 
 <!-- generated:fss_modern:begin -->
 _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
@@ -131,7 +131,7 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 
 ### 2.8 Real checkpoints
 
-`benchmarks/real_weights.py` loads one layer (layer 6) of each released checkpoint (`examples/llms/models/hf_weights.py`; the plaintext PriX block reproduces `transformers` to float32 round-off), feeds it the real hidden states of a fixed English passage (a COCO image for ViT), and compares every mode with the `transformers` output. Real checkpoints carry *massive activations* (residual entries up to several thousand, LayerNorm/RMSNorm input variances above $10^4$), which random-weight blocks never produce. Cells: mean absolute error; bold when it exceeds 5% of the mean output magnitude.
+`benchmarks/real_weights.py` loads one layer (layer 6) of each released checkpoint (`prix/models/hf.py` and `benchmarks/model_registry.py`; the plaintext PriX block reproduces `transformers` to float32 round-off), feeds it the real hidden states of a fixed English passage (a COCO image for ViT), and compares every mode with the `transformers` output. Real checkpoints carry *massive activations* (residual entries up to several thousand, LayerNorm/RMSNorm input variances above $10^4$), which random-weight blocks never produce. Cells: mean absolute error; bold when it exceeds 5% of the mean output magnitude.
 
 <!-- generated:real_weights:begin -->
 _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
@@ -155,7 +155,7 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
 <!-- generated:real_weights_moe:end -->
 
-`examples/llms/models/inkling.py` also implements Thinking Machines Lab's looped sparse-MoE architecture (`Inkling-2-Mini`: 24 physical / 48 logical looped layers, 128 routed experts with top-8 sigmoid routing, soft-capped SwiGLU, Block Attention Residuals, static/dynamic short causal convolutions, learned relative position bias, per-token attention sinks, and L2 head clipping) and registers `inkling2_mini`, `inkling2_mini_full_attn`, and `inkling2_tiny_loop` under `benchmark_fss_modes.py` (`bash benchmarks/run_studies.sh inkling`; `SMOKE=1` runs `inkling2_tiny_loop`).
+`prix/models/inkling.py` also implements Thinking Machines Lab's looped sparse-MoE architecture (`Inkling-2-Mini`: 24 physical / 48 logical looped layers, 128 routed experts with top-8 sigmoid routing, soft-capped SwiGLU, Block Attention Residuals, static/dynamic short causal convolutions, learned relative position bias, per-token attention sinks, and L2 head clipping) and registers `inkling2_mini`, `inkling2_mini_full_attn`, and `inkling2_tiny_loop` under `benchmark_fss_modes.py` (`bash benchmarks/run_studies.sh inkling`; `SMOKE=1` runs `inkling2_tiny_loop`).
 
 ### 2.10 Sustained Throughput (`tokens/min`) & Pipelining
 

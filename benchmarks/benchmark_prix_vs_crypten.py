@@ -704,11 +704,11 @@ N_LLM_SPECS = 5
 
 
 def _llm_specs():
-    from examples.llms.models.bert import BertModel
-    from examples.llms.models.bert import BertTiny
-    from examples.llms.models.gpt import GPT
-    from examples.llms.models.llama import Llama
-    from examples.llms.models.modern_bert import ModernBertModel
+    from prix.models.bert import BertModel
+    from prix.models.bert import BertTiny
+    from prix.models.gpt import GPT
+    from prix.models.llama import Llama
+    from prix.models.modern_bert import ModernBertModel
 
     specs = [
         (
@@ -744,7 +744,7 @@ def _llm_specs():
             "Llama (1-Block, d=768, seq=16)",
             lambda: Llama(
                 embed_dim=768,
-                head_dim=12,
+                n_heads=12,
                 n_layers=1,
                 n_kv_heads=4,
                 vocab_size=32000,

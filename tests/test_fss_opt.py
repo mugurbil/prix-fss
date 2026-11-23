@@ -1616,7 +1616,7 @@ with prix.cfg.temp_override(
 
 def _ln_sm_bert_rounds_party(use_radix4: bool, run_bert: bool = True):
     """Worker checking LayerNorm, RMSNorm, Softmax, and BERT block rounds."""
-    from examples.llms.models.bert import BertLayer
+    from prix.models.bert import BertLayer
     import prix.nn as nn
 
     c = prix.comm.get()

@@ -88,18 +88,18 @@ from merge_glue_shards import classification_metrics  # noqa: E402
 from merge_glue_shards import layer_acc_new  # noqa: E402
 from merge_glue_shards import layer_acc_update  # noqa: E402
 from merge_glue_shards import layer_fields  # noqa: E402
+from model_registry import CALIB_IMAGE_URL  # noqa: E402
+from model_registry import GLUE_MODELS  # noqa: E402
+from model_registry import load_bert_classifier  # noqa: E402
+from model_registry import load_glue_dataset  # noqa: E402
+from model_registry import load_vit_eval_batch  # noqa: E402
+from model_registry import sample_tag  # noqa: E402
+from model_registry import set_weights  # noqa: E402
 import provenance  # noqa: E402
 
-from examples.llms.models import modern  # noqa: E402
-from examples.llms.models.bert import BertForSequenceClassification  # noqa: E402
-from examples.llms.models.hf_weights import CALIB_IMAGE_URL  # noqa: E402
-from examples.llms.models.hf_weights import GLUE_MODELS  # noqa: E402
-from examples.llms.models.hf_weights import load_bert_classifier  # noqa: E402
-from examples.llms.models.hf_weights import load_glue_dataset  # noqa: E402
-from examples.llms.models.hf_weights import load_vit_classifier  # noqa: E402
-from examples.llms.models.hf_weights import sample_tag  # noqa: E402
-from examples.llms.models.hf_weights import set_weights  # noqa: E402
 import prix  # noqa: E402
+from prix.models import modern  # noqa: E402
+from prix.models.bert import BertForSequenceClassification  # noqa: E402
 import prix.nn as nn  # noqa: E402
 
 DEFAULT_VARIANTS = [
@@ -336,7 +336,7 @@ def prepare_bundle(
         n_imgs = (
             max_samples if (max_samples and max_samples > 0) else VIT_DEFAULT_N
         )
-        prix_model, x_emb, ref_logits, _ref_hs, meta = load_vit_classifier(
+        prix_model, x_emb, ref_logits, _ref_hs, meta = load_vit_eval_batch(
             n_images=n_imgs
         )
         s, e = shard_bounds(n_imgs, shard_index, num_shards)
@@ -348,7 +348,7 @@ def prepare_bundle(
         )
         calib_emb = None
         if calib is not None:
-            _, calib_emb, _, _, cmeta = load_vit_classifier(
+            _, calib_emb, _, _, cmeta = load_vit_eval_batch(
                 n_images=calib_n, image_url=CALIB_IMAGE_URL
             )
             calib = {**calib, "split": "calib_image", "source": cmeta["source"]}

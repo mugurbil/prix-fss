@@ -122,7 +122,7 @@ loss = nn.CrossEntropyLoss()(
 loss.backward()
 opt.step()
 ```
-**Private mixture of experts & modern Transformers**: `prix.nn.MLAttention` and `prix.nn.MoE` with secret top-k routing (no expert choice is revealed), private FSS embeddings (`prix.nn.Embedding`), and KV-cached decoding (`prix.nn.generate_cached`); `examples/llms/models/` includes BERT, ModernBERT, GPT-2, LLaMA, Gemma 2/3, Qwen3, ViT, Kimi K2 / Moonlight (`moe.py`), and Inkling-2-Mini (`inkling.py`).
+**Private mixture of experts & modern Transformers**: `prix.nn.MLAttention` and `prix.nn.MoE` with secret top-k routing (no expert choice is revealed), private FSS embeddings (`prix.nn.Embedding`), and KV-cached decoding (`prix.nn.generate_cached`); `prix.models` includes BERT, ModernBERT, GPT-2, LLaMA, Gemma 2/3, Qwen3, ViT, Kimi K2 / Moonlight (`prix.models.moe`), and Inkling-2-Mini (`prix.models.inkling`).
 
 PyTorch models convert with `prix.nn.from_pytorch(net)` and JAX models (Flax, Equinox, Haiku) with `prix.nn.from_jax(apply_fn, params, x)`; see the [PyTorch](docs/migrate_pytorch.md) and [JAX](docs/migrate_jax.md) guides. `prix.dealer` (`record` / `replay`) separates the offline and online phases ([quickstart](docs/quickstart.md#8-offline--online-timing-prixdealer)).
 

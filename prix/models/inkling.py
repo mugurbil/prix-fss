@@ -305,7 +305,7 @@ class L2Clip(nn.Module):
         if _private(x):
             d = int(x.shape[-1])
             ms = x.square().mean(dim=-1, keepdim=True)
-            inv_rms = (ms + 1e-12).inv_sqrt()
+            inv_rms = (ms + self.eps * self.eps).inv_sqrt()
             ratio = inv_rms * (self.threshold / math.sqrt(d))
             scale = 1.0 - (1.0 - ratio).relu()
             return x * scale
@@ -1393,96 +1393,3 @@ class DiskExpertLoader:
             arr._w_src = self._src
             out.append(arr)
         return tuple(out)
-
-
-# ---------------------------------------------------------------------------
-# Benchmark registry (MoE / looped-transformer track)
-# ---------------------------------------------------------------------------
-BENCH_OVERRIDES = {}
-
-
-def _inkling_mini_sliding(n=1):
-    """Build 1 sliding MoE layer (layer 1) or the full 24-layer looped stack."""
-    c = dataclasses.replace(INKLING2_MINI, expert_chunk=16, **BENCH_OVERRIDES)
-    if n == 1:
-        return InklingDecoderLayer(c, layer_idx=1)
-    return InklingTextModel(c)
-
-
-def _inkling_mini_full_attn(n=1):
-    """Build 1 full-attention MoE layer (layer 5, dynamic sconv + AttnRes)."""
-    c = dataclasses.replace(INKLING2_MINI, expert_chunk=16, **BENCH_OVERRIDES)
-    if n == 1:
-        return InklingDecoderLayer(c, layer_idx=5)
-    return InklingTextModel(c)
-
-
-def _inkling_tiny_loop(n=1):
-    """Build the tiny looped Inkling model (8 physical -> 16 logical layers)."""
-    c = dataclasses.replace(TINY_INKLING, **BENCH_OVERRIDES)
-    if n == 1:
-        return InklingTextModel(c)
-    return InklingTextModel(c)
-
-
-LAYER_PLAN = {
-    "inkling2_mini": {
-        "n_layers": INKLING2_MINI.total_n_layers,
-        "n_physical_layers": INKLING2_MINI.n_layers,
-        "n_logical_layers": INKLING2_MINI.total_n_layers,
-        "n_moe_layers": INKLING2_MINI.total_n_layers,
-        "n_sliding_logical": 40,
-        "n_full_logical": 8,
-        "loop_num_passes": INKLING2_MINI.loop_num_passes,
-    },
-    "inkling2_mini_full_attn": {
-        "n_layers": INKLING2_MINI.total_n_layers,
-        "n_physical_layers": INKLING2_MINI.n_layers,
-        "n_logical_layers": INKLING2_MINI.total_n_layers,
-        "n_moe_layers": INKLING2_MINI.total_n_layers,
-        "n_sliding_logical": 40,
-        "n_full_logical": 8,
-        "loop_num_passes": INKLING2_MINI.loop_num_passes,
-    },
-}
-
-MODEL_NOTES = {
-    "inkling2_mini": (
-        "Inkling-2-Mini has 24 physical layers (layers 6..17 looped 3x = 48 "
-        "logical layers: 40 sliding + 8 full attention, all 128-expert MoE); "
-        "the measured block is one sliding-attention MoE layer (layer 1) "
-        "extrapolated over 48 logical layer applications (cross-pass message "
-        "gates and dynamic full-attention convs excluded)"
-    ),
-    "inkling2_mini_full_attn": (
-        "Inkling-2-Mini full-attention MoE layer (layer 5: dynamic K/V short "
-        "convs + 3-query Block AttnRes + 128-expert soft-capped MoE); "
-        "extrapolated over 48 logical layers for comparison"
-    ),
-}
-
-
-def register(blocks):
-    """Register Inkling 2 Mini blocks in the benchmark block registry."""
-    blocks["inkling2_mini"] = (
-        _inkling_mini_sliding,
-        INKLING2_MINI.dim,
-        32,
-        INKLING2_MINI.total_n_layers,
-        "Inkling 2 Mini (24 phys / 48 logical looped, 128x MoE sliding blk)",
-    )
-    blocks["inkling2_mini_full_attn"] = (
-        _inkling_mini_full_attn,
-        INKLING2_MINI.dim,
-        32,
-        INKLING2_MINI.total_n_layers,
-        "Inkling 2 Mini (24 phys / 48 logical looped, 128x MoE full-attn blk)",
-    )
-    blocks["inkling2_tiny_loop"] = (
-        _inkling_tiny_loop,
-        TINY_INKLING.dim,
-        16,
-        1,
-        "Tiny Inkling looped stack (8 phys / 16 logical layers)",
-    )
-    return blocks

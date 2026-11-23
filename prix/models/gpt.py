@@ -1,46 +1,20 @@
 #!/usr/bin/env python3
-"""Private GPT-2 model implementation for PriX."""
 
-import math
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Private GPT-2 model implementation for PriX.
+
+Written once for both plaintext JAX arrays and secret-shared ``prix.Array``s.
+"""
 
 import jax
 import jax.numpy as jnp
 
 import prix
 import prix.nn as nn
-from prix.nn.base import _next_init_key
-
-
-class GPTLinear(nn.Module):
-    """Linear layer with uniform Xavier-style initialization."""
-
-    def __init__(self, in_features, out_features, bias=True):
-        super().__init__()
-        bound = 1.0 / math.sqrt(max(1, in_features))
-        w = jax.random.uniform(
-            _next_init_key(),
-            (in_features, out_features),
-            dtype=jnp.float32,
-            minval=-bound,
-            maxval=bound,
-        )
-        self.register_parameter("weight", w, requires_grad=False)
-        if bias:
-            b = jax.random.uniform(
-                _next_init_key(),
-                (out_features,),
-                dtype=jnp.float32,
-                minval=-bound,
-                maxval=bound,
-            )
-            self.register_parameter("bias", b)
-
-    def forward(self, x):
-        """Apply linear projection and optional bias."""
-        output = x.matmul(self.weight)
-        if hasattr(self, "bias") and "bias" in self._parameters:
-            output = output.add(self.bias)
-        return output
 
 
 class Attention(nn.Module):
@@ -48,51 +22,81 @@ class Attention(nn.Module):
 
     def __init__(self, embed_dim, num_heads):
         super().__init__()
-        assert embed_dim % num_heads == 0, (
-            "invalid heads and embedding dimension"
-        )
+        if embed_dim % num_heads != 0:
+            raise ValueError(
+                f"embed_dim ({embed_dim}) must be divisible by "
+                f"num_heads ({num_heads})"
+            )
 
         self.embed_dim = embed_dim
         self.num_heads = num_heads
-        self.search_dim = embed_dim // num_heads
+        self.head_dim = embed_dim // num_heads
 
-        self.c_attn = GPTLinear(embed_dim, 3 * embed_dim)
-        self.c_proj = GPTLinear(embed_dim, embed_dim)
+        self.c_attn = nn.Linear(embed_dim, 3 * embed_dim)
+        self.c_proj = nn.Linear(embed_dim, embed_dim)
 
     def forward(self, x, mask=True):
         """Compute multi-head self-attention with optional causal mask."""
-        batch_size = x.shape[0]
-        seq_len = x.shape[1]
+        batch_size, seq_len, _ = x.shape
+        qkv = self.c_attn(x)
+        is_private = isinstance(qkv, prix.Array)
 
-        query, key, value = self.c_attn(x).split(self.embed_dim, dim=2)
-        query = query.reshape(
-            batch_size, seq_len, self.num_heads, self.search_dim
-        ).transpose(1, 2)
-        key = key.reshape(
-            batch_size, seq_len, self.num_heads, self.search_dim
-        ).permute(0, 2, 3, 1)
-        value = value.reshape(
-            batch_size, seq_len, self.num_heads, self.search_dim
-        ).transpose(1, 2)
+        if is_private:
+            query, key, value = qkv.split(self.embed_dim, dim=2)
+            query = query.reshape(
+                batch_size, seq_len, self.num_heads, self.head_dim
+            ).transpose(1, 2)
+            key = key.reshape(
+                batch_size, seq_len, self.num_heads, self.head_dim
+            ).permute(0, 2, 3, 1)
+            value = value.reshape(
+                batch_size, seq_len, self.num_heads, self.head_dim
+            ).transpose(1, 2)
+        else:
+            query, key, value = jnp.split(qkv, 3, axis=2)
+            query = jnp.swapaxes(
+                jnp.reshape(
+                    query, (batch_size, seq_len, self.num_heads, self.head_dim)
+                ),
+                1,
+                2,
+            )
+            key = jnp.transpose(
+                jnp.reshape(
+                    key, (batch_size, seq_len, self.num_heads, self.head_dim)
+                ),
+                (0, 2, 3, 1),
+            )
+            value = jnp.swapaxes(
+                jnp.reshape(
+                    value, (batch_size, seq_len, self.num_heads, self.head_dim)
+                ),
+                1,
+                2,
+            )
 
-        scale = query.size(-1) ** -0.5
-        attn = (
-            query.matmul(key, scale=scale)
-            if isinstance(query, prix.Array)
-            else query.matmul(key) * scale
-        )
+        scale = self.head_dim**-0.5
         keep = (
             jnp.tril(jnp.ones((seq_len, seq_len), dtype=bool)) if mask else None
         )
-        attn = attn.softmax(dim=-1, mask=keep)
-
-        y = (
-            attn.matmul(value)
-            .transpose(1, 2)
-            .reshape(batch_size, seq_len, self.embed_dim)
-        )
-        y = self.c_proj(y)
-        return y
+        if is_private:
+            attn = query.matmul(key, scale=scale)
+            attn = attn.softmax(dim=-1, mask=keep)
+            y = (
+                attn.matmul(value)
+                .transpose(1, 2)
+                .reshape(batch_size, seq_len, self.embed_dim)
+            )
+        else:
+            attn = jnp.matmul(query, key) * scale
+            if keep is not None:
+                attn = jnp.where(keep, attn, -jnp.inf)
+            attn = jax.nn.softmax(attn, axis=-1)
+            y = jnp.reshape(
+                jnp.swapaxes(jnp.matmul(attn, value), 1, 2),
+                (batch_size, seq_len, self.embed_dim),
+            )
+        return self.c_proj(y)
 
 
 class GPTMLP(nn.Module):
@@ -100,9 +104,9 @@ class GPTMLP(nn.Module):
 
     def __init__(self, embed_dim):
         super().__init__()
-        self.c_fc = GPTLinear(embed_dim, embed_dim * 4)
+        self.c_fc = nn.Linear(embed_dim, embed_dim * 4)
         self.gelu = nn.GELU()
-        self.c_proj = GPTLinear(embed_dim * 4, embed_dim)
+        self.c_proj = nn.Linear(embed_dim * 4, embed_dim)
 
     def forward(self, x):
         """Apply two-layer GELU feed-forward network."""
@@ -149,9 +153,10 @@ class Transformer(nn.Module):
     def forward(self, x, target=None):
         """Compute hidden states for token IDs or input embeddings."""
         if self.full:
+            seq_len = x.shape[1]
             tok_embedding = self.wte(x)
-            pos_embedding = self.wpe.weight[: x.size()[1], :].reshape(
-                1, x.size()[1], -1
+            pos_embedding = self.wpe.weight[:seq_len, :].reshape(
+                1, seq_len, self.embed_dim
             )
             x = tok_embedding + pos_embedding
         x = self.h(x)

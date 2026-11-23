@@ -151,8 +151,8 @@ def input_ranges(name, x, weights, meta):
     """Plaintext statistics of what each nonlinearity sees in this layer."""
     import jax.numpy as jnp
 
-    from examples.llms.models.hf_weights import build_block
-    from examples.llms.models.hf_weights import set_weights
+    from prix.models.hf import build_block
+    from prix.models.hf import set_weights
 
     blk = set_weights(build_block(name, meta), weights)
     xs = jnp.asarray(x)
