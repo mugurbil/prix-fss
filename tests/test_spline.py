@@ -372,6 +372,30 @@ def _spline_boundary_party(xs):
     }
 
 
+def _gate_guard_party(x, cases):
+    """GeLU under each override set: the error, or rounds, bytes and output."""
+    c = prix.comm.get()
+    c.set_verbosity(True)
+    a = prix.array(x, src=0)
+    out = {}
+    for name, ov in cases.items():
+        with prix.cfg.temp_override(ov):
+            c.reset_communication_stats()
+            try:
+                y = a.gelu()
+            except ValueError as e:
+                out[name] = ("raised", str(e))
+                continue
+            out[name] = (
+                "ok",
+                int(c.comm_rounds),
+                int(c.comm_bytes),
+                int(y.precision),
+                np.asarray(y.reconstruct()),
+            )
+    return out
+
+
 def _deg1_party(xs):
     """Evaluates each gate on `xs[fn]`: output, rounds, online and key bytes."""
     c = prix.comm.get()
@@ -790,6 +814,54 @@ class TestSplinePreset(unittest.TestCase):
             near, far = err[:, 0].max(), err[:, 1].max()
             self.assertLess(near, tol, fn)
             self.assertLess(near, 1.5 * far, fn)
+
+    def test_standard_gates_refuse_local_shifts(self):
+        """Under sigma_ars no gate shifts the opened input, deferred or not.
+
+        A coarse index (with its reduced Horner bits) is Curl-only and
+        raises; `spline_poly_bits` alone is clamped to the full-precision
+        index; a deferred degree-2 gate would need reduced Horner bits to fit
+        2^(f+14) and raises instead of reducing them; a deferred degree-1
+        gate fits at full precision and stays a 1-round standard gate.
+        """
+        x = np.linspace(-3.5, 3.5, 64).astype(np.float32)
+        deg2 = {
+            "functions.gelu.spline_degree": 2,
+            "functions.gelu.spline_intervals": 16,
+        }
+        defer = {"encoder.spline_defer_shift": True}
+        cases = {
+            "coarse": {"functions.gelu.spline_frac_bits": 6},
+            "poly": {"functions.gelu.spline_poly_bits": 11},
+            "deg2_defer": {**deg2, **defer},
+            "deg1_defer": defer,
+        }
+        for dealer in ("online", "simulated"):
+            with self.subTest(dealer=dealer):
+                got = _run_preset(
+                    functools.partial(_gate_guard_party, x, cases),
+                    "spline",
+                    {"mpc.dealer": dealer},
+                    timeout=600,
+                )
+                for name, pattern in (
+                    ("coarse", "cutoff-revealing"),
+                    ("deg2_defer", "too small for degree 2"),
+                ):
+                    self.assertEqual(got[name][0], "raised", name)
+                    self.assertRegex(got[name][1], pattern)
+                xq = np.round(x.astype(np.float64) * 2.0**16) / 2.0**16
+                ref = 0.5 * xq * (1 + erf(xq / np.sqrt(2)))
+                # Clamped poly bits: the plain 2-round gate, same output.
+                status, rounds, nbytes, prec, y = got["poly"]
+                self.assertEqual(status, "ok")
+                self.assertEqual((rounds, nbytes, prec), (2, 16 * x.size, 16))
+                self.assertLess(np.abs(y - ref).max(), 2e-3)
+                status, rounds, nbytes, prec, y = got["deg1_defer"]
+                self.assertEqual(status, "ok")
+                self.assertEqual((rounds, nbytes), (1, 8 * x.size))
+                self.assertEqual(prec, 16 + 14)
+                self.assertLess(np.abs(y - ref).max(), 2e-3)
 
     def test_fss_activation_gates_beyond_narrow_domain(self):
         """spline's GeLU gate covers real activations; 7-bit gates wrap."""
